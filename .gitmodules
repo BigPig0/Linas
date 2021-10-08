@@ -1,0 +1,12 @@
+[submodule "thirdparty/libuv"]
+	path = thirdparty/libuv
+	url = https://gitee.com/ztwlla/libuv.git
+[submodule "thirdparty/mbedtls"]
+	path = thirdparty/mbedtls
+	url = https://gitee.com/ztwlla/mbedtls.git
+[submodule "common/utilc"]
+	path = common/utilc
+	url = https://gitee.com/ztwlla/utilc.git
+[submodule "modules/uvm"]
+	path = modules/uvm
+	url = https://gitee.com/BigPig0/uvm.git

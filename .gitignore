@@ -1,0 +1,7 @@
+*.suo
+*.sdf
+*.opensdf
+*.vs/
+*.user
+/out
+/demo/log
