@@ -412,13 +412,13 @@ int easyexif::EXIFInfo::parseFrom(const unsigned char *buf, unsigned len) {
     // except 0xD9 at the end of the image buffer, keep decrementing len until
     // an 0xFFD9 is found. If JPEG end marker 0xFFD9 is not found,
     // then we can be reasonably sure that the buffer is not a JPEG.
-    while (len > 2) {
-        if (buf[len - 1] == 0xD9 && buf[len - 2] == 0xFF)
-            break;
-        len--;
-    }
-    if (len <= 2)
-        return PARSE_EXIF_ERROR_NO_JPEG;
+    //while (len > 2) {
+    //    if (buf[len - 1] == 0xD9 && buf[len - 2] == 0xFF)
+    //        break;
+    //    len--;
+    //}
+    //if (len <= 2)
+    //    return PARSE_EXIF_ERROR_NO_JPEG;
 
     clear();
 
