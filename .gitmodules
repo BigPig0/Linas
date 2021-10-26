@@ -10,3 +10,6 @@
 [submodule "modules/uvm"]
 	path = modules/uvm
 	url = https://gitee.com/BigPig0/uvm.git
+[submodule "common/util"]
+	path = common/util
+	url = https://gitee.com/ztwlla/util.git
