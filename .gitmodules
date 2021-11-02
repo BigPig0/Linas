@@ -13,3 +13,9 @@
 [submodule "common/util"]
 	path = common/util
 	url = https://gitee.com/ztwlla/util.git
+[submodule "thirdparty/zlib"]
+	path = thirdparty/zlib
+	url = https://gitee.com/ztwlla/zlib.git
+[submodule "thirdparty/expat"]
+	path = thirdparty/expat
+	url = https://gitee.com/ztwlla/expat.git
