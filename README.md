@@ -20,7 +20,7 @@ Linas/
 │   ├── media/              媒体库：扫描、签名识别、EXIF、索引
 │   ├── storage/            存储：磁盘发现与容量统计
 │   ├── auth/               用户与认证
-│   ├── share/              文件共享（FTP）
+│   ├── share/              文件共享（FTP + WebDAV）
 │   ├── webapi/             Web API（REST）
 │   └── backup/             备份/同步
 └── apps/                   独立可执行程序

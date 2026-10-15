@@ -8,45 +8,13 @@
 #include "application.h"
 #include "config.h"
 #include "log.h"
+#include "share_path.h"
 
 namespace fs = std::filesystem;
 
 namespace linas {
 
 namespace {
-
-/** 将 FTP 路径（可含 . / ..）归一化为以 '/' 开头的虚拟路径。 */
-std::string NormalizeVPath(const std::string& base, const std::string& param) {
-    std::string combined;
-    if(param.empty())
-        combined = base;
-    else if(param.front() == '/')
-        combined = param;
-    else
-        combined = (base == "/") ? ("/" + param) : (base + "/" + param);
-
-    std::vector<std::string> parts;
-    std::stringstream ss(combined);
-    std::string seg;
-    while(std::getline(ss, seg, '/')) {
-        if(seg.empty() || seg == ".")
-            continue;
-        if(seg == "..") {
-            if(!parts.empty())
-                parts.pop_back();
-            continue;
-        }
-        parts.push_back(seg);
-    }
-
-    std::string out = "/";
-    for(size_t i = 0; i < parts.size(); ++i) {
-        out += parts[i];
-        if(i + 1 < parts.size())
-            out += '/';
-    }
-    return out;
-}
 
 std::string FormatListLine(const fs::directory_entry& entry) {
     std::error_code ec;
@@ -74,6 +42,7 @@ bool CShareManager::Init(CApplication& app) {
     m_user = CConfig::Get("Share", "user", "nas");
     m_password = CConfig::Get("Share", "password", "nas");
     m_port = CConfig::GetInt("Share", "ftpPort", 2121);
+    m_davPort = CConfig::GetInt("Share", "webdavPort", 8081);
 
     std::error_code ec;
     fs::create_directories(m_root, ec);
@@ -81,8 +50,13 @@ bool CShareManager::Init(CApplication& app) {
 }
 
 void CShareManager::Start() {
+    StartFtp();
+    StartWebDav();
+}
+
+void CShareManager::StartFtp() {
     if(!m_enable) {
-        LINAS_INFO("文件共享未启用");
+        LINAS_INFO("FTP 共享未启用");
         return;
     }
 
@@ -103,11 +77,36 @@ void CShareManager::Start() {
         LINAS_INFO("FTP 共享目录: %s 端口: %d", m_root.c_str(), m_port);
 }
 
+void CShareManager::StartWebDav() {
+    if(m_davPort <= 0) {
+        LINAS_INFO("WebDAV 共享未启用");
+        return;
+    }
+
+    m_davShare = std::make_unique<CWebDavShare>(m_root);
+    m_davServer = m_app->Net()->CreateHttpServer();
+    uvNetPlus::WebDav::CDavServer::Attach(*m_davServer, *m_davShare);
+    m_davServer->OnListen = [this](uvNetPlus::Http::CHttpServer&, std::string_view err) {
+        if(err.empty())
+            LINAS_INFO("WebDAV 共享目录: %s 端口: %d", m_root.c_str(), m_davPort);
+        else
+            LINAS_ERROR("WebDAV 监听失败: %.*s", static_cast<int>(err.size()), err.data());
+    };
+
+    if(!m_davServer->Listen("0.0.0.0", static_cast<uint32_t>(m_davPort)))
+        LINAS_ERROR("WebDAV 启动失败: 端口 %d", m_davPort);
+}
+
 void CShareManager::Stop() {
     if(m_server) {
         m_server->Close();
         m_server.reset();
     }
+    if(m_davServer) {
+        m_davServer->Close();
+        m_davServer.reset();
+    }
+    m_davShare.reset();
 }
 
 void CShareManager::OnRequest(uvNetPlus::Ftp::CFtpServer& server,
