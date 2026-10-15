@@ -12,8 +12,8 @@ target_include_directories(linas_media PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third
 
 target_link_libraries(linas_media PUBLIC linas_core linas_metadata)
 
-# 缩略图：ffmpeg（可选）
-if(LINAS_HAS_FFMPEG)
+# 缩略图：ffmpeg（可选；可用 -DLINAS_WITH_THUMBNAILS=OFF 关闭以减小体积）
+if(LINAS_HAS_FFMPEG AND LINAS_WITH_THUMBNAILS)
     target_include_directories(linas_media PRIVATE ${LINAS_AV_INC})
     target_compile_definitions(linas_media PRIVATE LINAS_HAS_FFMPEG)
     target_link_libraries(linas_media PUBLIC
