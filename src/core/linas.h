@@ -14,4 +14,5 @@
 #include "module.h"
 #include "scheduler.h"
 #include "database.h"
+#include "event_bus.h"
 #include "application.h"

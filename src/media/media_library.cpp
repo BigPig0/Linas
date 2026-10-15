@@ -6,10 +6,33 @@
 #include <sstream>
 
 #include "config.h"
+#include "cJSON.h"
+#include "event_bus.h"
 #include "log.h"
 #include "thumbnail.h"
 
 namespace linas {
+
+namespace {
+
+/** 发布媒体扫描进度事件（JSON）。 */
+void PublishScan(const char* state, const std::string& root,
+                 size_t indexed, size_t skipped, size_t removed) {
+    cJSON* json = cJSON_CreateObject();
+    cJSON_AddStringToObject(json, "state", state);
+    if(!root.empty())
+        cJSON_AddStringToObject(json, "root", root.c_str());
+    cJSON_AddNumberToObject(json, "indexed", static_cast<double>(indexed));
+    cJSON_AddNumberToObject(json, "skipped", static_cast<double>(skipped));
+    cJSON_AddNumberToObject(json, "removed", static_cast<double>(removed));
+    char* text = cJSON_PrintUnformatted(json);
+    CEventBus::Instance().Publish("media.scan", text != nullptr ? text : "{}");
+    if(text != nullptr)
+        cJSON_free(text);
+    cJSON_Delete(json);
+}
+
+} // namespace
 
 bool CMediaLibrary::Init(CApplication& app) {
     m_app = &app;
@@ -63,6 +86,7 @@ void CMediaLibrary::ScanNow() {
     m_index = m_incremental ? m_store.Index()
                             : std::map<std::string, std::pair<int64_t, uint64_t>>();
 
+    PublishScan("start", m_root, 0, 0, 0);
     m_scanner->Scan(m_root,
         [this](const MediaFile& file) { OnFile(file); },
         [this]() { OnScanDone(); });
@@ -104,6 +128,9 @@ void CMediaLibrary::OnFile(const MediaFile& file) {
 
     if(m_store.UpsertMedia(record))
         m_indexed++;
+
+    if((m_indexed + m_skipped) % 50 == 0)
+        PublishScan("progress", "", m_indexed, m_skipped, 0);
 }
 
 void CMediaLibrary::OnScanDone() {
@@ -113,6 +140,7 @@ void CMediaLibrary::OnScanDone() {
 
     LINAS_INFO("媒体库索引完成：更新 %zu，跳过(未变) %zu，删除(已消失) %zu",
                m_indexed, m_skipped, removed);
+    PublishScan("done", m_root, m_indexed, m_skipped, removed);
 }
 
 } // namespace linas

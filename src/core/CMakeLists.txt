@@ -3,6 +3,7 @@ add_library(linas_core STATIC
     config.cpp
     scheduler.cpp
     database.cpp
+    event_bus.cpp
     application.cpp)
 
 target_include_directories(linas_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

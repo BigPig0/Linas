@@ -9,6 +9,33 @@ const state = {
 };
 const isAdmin = () => state.role === 'admin';
 
+let ws = null;
+
+function connectWS() {
+  if (ws) return;
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ws?token=${encodeURIComponent(state.token)}`);
+  ws.onopen = () => { $('wsStatus').textContent = 'WS 已连接'; };
+  ws.onclose = () => { $('wsStatus').textContent = ''; ws = null; };
+  ws.onerror = () => { $('wsStatus').textContent = 'WS 连接失败'; };
+  ws.onmessage = (e) => handleWs(JSON.parse(e.data));
+}
+
+function disconnectWS() {
+  if (ws) { ws.close(); ws = null; }
+}
+
+function handleWs(msg) {
+  if (!msg || !msg.topic) return;
+  if (msg.topic === 'media.scan') {
+    const d = msg.data || {};
+    if (d.state === 'start') $('wsStatus').textContent = '扫描中…';
+    else if (d.state === 'progress') $('wsStatus').textContent = `扫描中… 已更新 ${d.indexed}`;
+    else if (d.state === 'done') $('wsStatus').textContent = `扫描完成：更新 ${d.indexed}，跳过 ${d.skipped}，删除 ${d.removed}`;
+    if (state.tab === 'media') loadTab('media');
+  }
+}
+
 const $ = (id) => document.getElementById(id);
 
 function api(path, options = {}) {
@@ -32,6 +59,7 @@ async function login(username, password) {
 }
 
 function logout() {
+  disconnectWS();
   api('/api/logout', { method: 'POST' }).catch(() => {});
   state.token = '';
   state.role = '';
@@ -54,6 +82,7 @@ function showMain() {
   document.querySelector('[data-tab="users"]').hidden = !isAdmin();
   if (!isAdmin() && state.tab === 'users') state.tab = 'disks';
   $('status').textContent = '已登录（' + (isAdmin() ? '管理员' : '普通用户') + '）';
+  connectWS();
   loadTab(state.tab);
 }
 
@@ -156,8 +185,13 @@ async function renderStorage(panel) {
 
 async function renderMedia(panel, promise) {
   const files = await promise;
-  if (!files.length) { panel.innerHTML = '<p>暂无媒体文件</p>'; return; }
-  let html = '<div class="gallery">';
+  let html = '<div class="toolbar"><button id="scanBtn">立即扫描</button></div>';
+  if (!files.length) {
+    panel.innerHTML = html + '<p>暂无媒体文件</p>';
+    bindScan(panel);
+    return;
+  }
+  html += '<div class="gallery">';
   for (const f of files) {
     const thumb = f.thumb
       ? `/api/media/thumb?path=${encodeURIComponent(f.thumb)}&token=${encodeURIComponent(state.token)}`
@@ -168,6 +202,14 @@ async function renderMedia(panel, promise) {
       '</figure>';
   }
   panel.innerHTML = html + '</div>';
+  bindScan(panel);
+}
+
+function bindScan(panel) {
+  const btn = panel.querySelector('#scanBtn');
+  if (btn) btn.onclick = () => {
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send('{"action":"scan"}');
+  };
 }
 
 async function renderUsers(panel, promise) {

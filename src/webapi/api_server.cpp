@@ -5,10 +5,13 @@
 #include <fstream>
 #include <sstream>
 
+#include <algorithm>
+
 #include "application.h"
 #include "auth_manager.h"
 #include "config.h"
 #include "cJSON.h"
+#include "event_bus.h"
 #include "log.h"
 #include "media_library.h"
 #include "storage_manager.h"
@@ -200,6 +203,16 @@ void CApiServer::Start() {
                                  uvNetPlus::Http::CHttpResponse& response) {
         Handle(msg, response);
     };
+    m_server->OnWebSocket = [this](uvNetPlus::Http::CHttpServer&,
+                                   uvNetPlus::WebSocket::CWebSocket& ws,
+                                   uvNetPlus::WebSocket::CWebSocketMsg& msg) {
+        OnWebSocket(ws, msg);
+    };
+
+    // 订阅事件总线，把进度事件转发给 WebSocket 客户端
+    CEventBus::Instance().Subscribe([this](const std::string& topic, const std::string& payload) {
+        Broadcast(topic, payload);
+    });
     m_server->OnListen = [](uvNetPlus::Http::CHttpServer&, std::string_view err) {
         if(err.empty())
             LINAS_INFO("HTTP API 服务已启动");
@@ -213,11 +226,78 @@ void CApiServer::Start() {
 }
 
 void CApiServer::Stop() {
+    for(auto* ws : m_wsClients) {
+        if(ws != nullptr)
+            ws->Close();
+    }
+    m_wsClients.clear();
+
     if(m_server) {
         m_server->Close();
         m_server.reset();
     }
     m_store.Close();
+}
+
+void CApiServer::OnWebSocket(uvNetPlus::WebSocket::CWebSocket& ws,
+                             uvNetPlus::WebSocket::CWebSocketMsg& msg) {
+    if(m_authRequired) {
+        std::string token;
+        size_t q = msg.path.find('?');
+        if(q != std::string::npos)
+            token = QueryValue(msg.path.substr(q + 1), "token");
+        if(token.empty()) {
+            for(const auto& kv : msg.headers) {
+                std::string key = kv.first;
+                for(char& c : key)
+                    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if(key == "authorization" && kv.second.rfind("Bearer ", 0) == 0)
+                    token = kv.second.substr(7);
+            }
+        }
+
+        auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
+        User user;
+        if(auth == nullptr || !auth->Validate(token, user)) {
+            LINAS_WARN("WebSocket 鉴权失败");
+            ws.Close(1008, "unauthorized");
+            return;
+        }
+    }
+
+    m_wsClients.push_back(&ws);
+    ws.OnClose = [this](uvNetPlus::WebSocket::CWebSocket& self) { RemoveWsClient(&self); };
+    ws.OnMessage = [this](uvNetPlus::WebSocket::CWebSocket&, std::string_view data,
+                          uvNetPlus::WebSocket::WS_OPCODE) {
+        LINAS_DEBUG("WebSocket 收到消息: %.*s", static_cast<int>(data.size()), data.data());
+        // 支持客户端触发一次媒体扫描：{"action":"scan"}
+        if(data.find("\"scan\"") != std::string_view::npos) {
+            auto* media = dynamic_cast<CMediaLibrary*>(m_app->FindModule("media"));
+            if(media != nullptr)
+                media->ScanNow();
+        }
+    };
+    ws.SendText("{\"topic\":\"hello\",\"data\":{\"app\":\"" + m_app->Name() + "\"}}");
+    LINAS_INFO("WebSocket 客户端已连接 (%zu)", m_wsClients.size());
+}
+
+void CApiServer::RemoveWsClient(uvNetPlus::WebSocket::CWebSocket* ws) {
+    m_wsClients.erase(std::remove(m_wsClients.begin(), m_wsClients.end(), ws),
+                      m_wsClients.end());
+}
+
+void CApiServer::Broadcast(const std::string& topic, const std::string& payload) {
+    LINAS_DEBUG("广播事件 %s -> %zu 客户端", topic.c_str(), m_wsClients.size());
+    if(m_wsClients.empty())
+        return;
+    std::string message = "{\"topic\":\"" + topic + "\",\"data\":"
+        + (payload.empty() ? "{}" : payload) + "}";
+
+    std::vector<uvNetPlus::WebSocket::CWebSocket*> clients = m_wsClients;
+    for(auto* ws : clients) {
+        if(ws != nullptr && ws->isConnected)
+            ws->SendText(message);
+    }
 }
 
 bool CApiServer::Authorize(uvNetPlus::Http::CHttpMsg& msg, const std::string& query, User& out) {
