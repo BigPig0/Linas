@@ -1,4 +1,5 @@
 #include "api_server.h"
+#include "module_registry.h"
 
 #include <cstdlib>
 #include <filesystem>
@@ -455,6 +456,13 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         cJSON_AddStringToObject(root, "app", m_app->Name().c_str());
         cJSON_AddStringToObject(root, "version", Version());
         cJSON_AddNumberToObject(root, "uptime", static_cast<double>(uptime));
+
+        cJSON* modules = cJSON_CreateArray();
+        for(const auto& name : m_app->ModuleNames())
+            cJSON_AddItemToArray(modules, cJSON_CreateString(name.c_str()));
+        cJSON_AddItemToObject(root, "modules", modules);
+        cJSON_AddNumberToObject(root, "media", static_cast<double>(m_store.CountMedia()));
+
         SendJson(response, root);
         cJSON_Delete(root);
         return;
@@ -781,5 +789,7 @@ void CApiServer::ServeThumb(const std::string& query, uvNetPlus::Http::CHttpResp
     }
     SendBinary(response, 200, "image/png", body);
 }
+
+LINAS_REGISTER_MODULE("webapi", CApiServer);
 
 } // namespace linas

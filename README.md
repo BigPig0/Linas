@@ -127,10 +127,18 @@ TOKEN=$(curl -s -X POST -d '{"username":"admin","password":"admin"}' \
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8080/api/disks
 ```
 
+## 模块与程序组装
+
+功能模块通过 `LINAS_REGISTER_MODULE("name", CType)` 自注册；程序用
+`app.AddModulesFromConfig("<默认列表>")` 组装，可用 `[Core] modules` 覆盖
+（逗号分隔）。因注册在静态初始化阶段完成，程序需整档链接模块库
+（`apps/CMakeLists.txt` 已处理）。`/api/health` 会返回当前启用的模块列表。
+
 ## 新增一个功能模块
 
 1. 在 `src/<name>/` 下实现一个类，继承 `linas::IModule`，实现
-   `Name() / Init() / Start() / Stop()`。
+   `Name() / Init() / Start() / Stop()`，并用 `LINAS_REGISTER_MODULE("name", CType)` 注册。
 2. 在 `src/<name>/CMakeLists.txt` 中构建静态库并链接依赖。
 3. 在 `src/CMakeLists.txt` 中 `add_subdirectory(<name>)`。
-4. 在需要它的 `apps/*/main.cpp` 中 `app.AddModule(std::make_unique<...>())`。
+4. 在需要的 `apps/*/CMakeLists.txt` 中把该库加入整档链接列表，并在
+   `main.cpp` 的默认模块列表里加上它的名字。

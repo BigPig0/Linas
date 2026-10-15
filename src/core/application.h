@@ -40,6 +40,12 @@ public:
     /** 注册功能模块（转移所有权）。 */
     void AddModule(std::unique_ptr<IModule> module);
 
+    /**
+     * 依据配置创建并注册模块：读取 [Core] modules（逗号分隔），
+     * 缺失时使用 defaultList。模块需已通过 LINAS_REGISTER_MODULE 注册。
+     */
+    void AddModulesFromConfig(const std::string& defaultList);
+
     /** 运行直至收到退出信号或调用 Stop()。返回进程退出码。 */
     int Run();
 
@@ -51,6 +57,7 @@ public:
     uvNetPlus::CNet*   Net() { return m_net.get(); }
     CScheduler&        Scheduler();
     IModule*           FindModule(const std::string& name);
+    std::vector<std::string> ModuleNames() const;
 
 private:
     bool InitLoop();

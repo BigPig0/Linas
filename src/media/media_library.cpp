@@ -9,6 +9,7 @@
 #include "cJSON.h"
 #include "event_bus.h"
 #include "log.h"
+#include "module_registry.h"
 #include "thumbnail.h"
 
 namespace linas {
@@ -177,5 +178,7 @@ void CMediaLibrary::OnScanDone() {
                m_indexed, m_skipped, removed);
     PublishScan("done", m_root, m_indexed, m_skipped, removed);
 }
+
+LINAS_REGISTER_MODULE("media", CMediaLibrary);
 
 } // namespace linas

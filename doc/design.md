@@ -70,6 +70,7 @@
 | `CLogger` | 对 `uvLogPlus` 的门面，统一日志系统生命周期，提供 `LINAS_*` 宏 |
 | `CConfig` | 对 `util::Settings` 的门面，按 `[Section]/key` 读取 INI 配置 |
 | `CDatabase` / `CQueryResult` | 对 `ludb` 的 sqlite 封装（打开/执行/查询） |
+| `CModuleRegistry` | 模块自注册表：模块在静态初始化时注册工厂，应用可按配置创建 |
 
 `CApplication::Run()` 的流程：
 
@@ -198,8 +199,17 @@ CREATE TABLE users (
 | `linas-share` | auth + share | FTP 文件共享 |
 | `linas-web` | storage + auth + media + webapi | Web 管理服务 |
 
-每个程序是约 20 行的 `main.cpp`：解析参数、创建 `CApplication`、注册模块、`Run()`。
-这样既能让每个功能独立部署，也能用一个进程组合多个功能。
+每个程序是约 20 行的 `main.cpp`：解析参数、创建 `CApplication`、
+`AddModulesFromConfig("<默认模块列表>")`、`Run()`。
+
+**模块自注册**：模块用 `LINAS_REGISTER_MODULE("name", CType)` 在静态初始化时
+注册工厂；`AddModulesFromConfig` 读取 `[Core] modules`（逗号分隔）创建模块，
+缺省时使用程序内置的默认列表。由于注册发生在静态库的静态初始化阶段，程序需
+整档链接模块库（`apps/CMakeLists.txt` 已用 `--whole-archive` 处理）。
+这样既能让每个功能独立部署，也能用一个进程按配置组合多个功能。
+
+**健康检查**：`/api/health` 返回应用名、版本、运行时长、当前启用的模块列表与
+媒体数量。
 
 ## 7. 构建与依赖
 
@@ -249,4 +259,4 @@ cmake --build build/Linas      # 不加 -j
 - **认证**：更细粒度的权限策略（角色+逐接口授权、令牌持久化/刷新已实现）。
 - **Web**：更完善的前端交互（WebSocket 进度推送、静态前端已提供）。
 - **元数据**：可切换的 ludb 后端（mysql 等）、迁移与索引优化。
-- **框架**：模块按配置文件自注册；统一指标/健康检查。
+- **框架**：更完善的指标采集（模块自注册 + 健康检查已实现）。

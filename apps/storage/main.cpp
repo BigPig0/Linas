@@ -1,8 +1,5 @@
-#include <memory>
-
 #include "app_args.h"
 #include "linas.h"
-#include "storage_manager.h"
 
 int main(int argc, char** argv) {
     linas::AppArgs args;
@@ -15,6 +12,6 @@ int main(int argc, char** argv) {
     if(!app.Init(args.config, args.logConfig))
         return 1;
 
-    app.AddModule(std::make_unique<linas::CStorageManager>());
+    app.AddModulesFromConfig("storage");
     return app.Run();
 }

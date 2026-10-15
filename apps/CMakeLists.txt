@@ -1,21 +1,26 @@
 # Linas 的多个独立可执行程序。
-# 每个程序只链接自己所需的功能模块。
+# 每个程序只链接自己所需的功能模块；由于模块通过静态初始化自注册，
+# 需要整档链接（--whole-archive）以保证注册代码被保留。
 
-add_executable(linas-media media/main.cpp)
-target_include_directories(linas-media PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/common)
-target_link_libraries(linas-media PRIVATE linas_media)
+function(linas_add_app name src)
+    add_executable(${name} ${src})
+    target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/common)
 
-add_executable(linas-storage storage/main.cpp)
-target_include_directories(linas-storage PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/common)
-target_link_libraries(linas-storage PRIVATE linas_storage)
+    if(MSVC)
+        foreach(module ${ARGN})
+            target_link_libraries(${name} PRIVATE "/WHOLEARCHIVE:$<TARGET_FILE:${module}>")
+        endforeach()
+        target_link_libraries(${name} PRIVATE ${ARGN})
+    else()
+        target_link_libraries(${name} PRIVATE
+            "-Wl,--whole-archive" ${ARGN} "-Wl,--no-whole-archive")
+    endif()
+endfunction()
 
-add_executable(linas-share share/main.cpp)
-target_include_directories(linas-share PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/common)
-target_link_libraries(linas-share PRIVATE linas_share linas_auth)
-
-add_executable(linas-web web/main.cpp)
-target_include_directories(linas-web PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/common)
-target_link_libraries(linas-web PRIVATE linas_webapi linas_media linas_storage linas_auth)
+linas_add_app(linas-media   media/main.cpp   linas_media)
+linas_add_app(linas-storage storage/main.cpp linas_storage)
+linas_add_app(linas-share   share/main.cpp   linas_share linas_auth)
+linas_add_app(linas-web     web/main.cpp     linas_webapi linas_media linas_storage linas_auth)
 
 install(TARGETS linas-media linas-storage linas-share linas-web
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})

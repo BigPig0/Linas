@@ -1,4 +1,5 @@
 #include "auth_manager.h"
+#include "module_registry.h"
 
 #include <ctime>
 #include <filesystem>
@@ -250,5 +251,7 @@ std::vector<User> CAuthManager::ListUsers() {
     }
     return users;
 }
+
+LINAS_REGISTER_MODULE("auth", CAuthManager);
 
 } // namespace linas

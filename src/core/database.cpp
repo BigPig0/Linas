@@ -1,7 +1,18 @@
 #include "database.h"
 
 #include "ludb.h"
+#include "ludb_sqlite.h"
 #include "log.h"
+
+namespace {
+
+// 强制链接 ludb 的 sqlite 后端归档成员，使其静态自注册生效。
+// （后端定义在 ludb_sqlite.cpp，与 ludb_sqlite_init 同一目标文件。）
+// volatile 防止编译器丢弃该引用。
+const void* volatile g_ludbSqliteAnchor =
+    reinterpret_cast<const void*>(&ludb_sqlite_init);
+
+} // namespace
 
 namespace linas {
 

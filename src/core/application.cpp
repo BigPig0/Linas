@@ -1,7 +1,10 @@
 #include "application.h"
 
+#include <sstream>
+
 #include "config.h"
 #include "log.h"
+#include "module_registry.h"
 #include "version.h"
 
 namespace linas {
@@ -52,6 +55,35 @@ bool CApplication::InitLoop() {
 void CApplication::AddModule(std::unique_ptr<IModule> module) {
     if(module != nullptr)
         m_modules.push_back(std::move(module));
+}
+
+void CApplication::AddModulesFromConfig(const std::string& defaultList) {
+    std::string list = CConfig::Get("Core", "modules", defaultList);
+
+    std::stringstream ss(list);
+    std::string name;
+    while(std::getline(ss, name, ',')) {
+        while(!name.empty() && (name.front() == ' ' || name.front() == '\t'))
+            name.erase(name.begin());
+        while(!name.empty() && (name.back() == ' ' || name.back() == '\t'))
+            name.pop_back();
+        if(name.empty())
+            continue;
+
+        auto module = CModuleRegistry::Instance().Create(name);
+        if(module != nullptr) {
+            AddModule(std::move(module));
+        } else {
+            LINAS_WARN("未注册的模块: %s", name.c_str());
+        }
+    }
+}
+
+std::vector<std::string> CApplication::ModuleNames() const {
+    std::vector<std::string> names;
+    for(const auto& module : m_modules)
+        names.push_back(module->Name());
+    return names;
 }
 
 IModule* CApplication::FindModule(const std::string& name) {
