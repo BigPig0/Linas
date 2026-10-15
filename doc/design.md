@@ -220,6 +220,10 @@ CREATE TABLE users (
   - `linas_database`：`ludb` + sqlite 后端（后端需整档链接 `--whole-archive`）。
 - 说明：`libuvnetplus.a` 以 `USE_TLS=ON` 编译，消费方必须一致定义 `USE_TLS`；
   其内部开启了 redis/amqp/sip，因此还需链接 hiredis/rabbitmq/osip。
+- 体积：静态链接的 ffmpeg 使可执行文件偏大；发布版默认剥离符号表
+  （`-s`，约 130MB → 27MB），并可用 `-DLINAS_WITH_THUMBNAILS=OFF` 完全去掉
+  ffmpeg（约 5.4MB）。同时启用 `-ffunction-sections/-fdata-sections` 与
+  `--gc-sections` 回收未用代码。
 
 ```bash
 cmake -S Linas -B build/Linas -DCMAKE_INSTALL_PREFIX=$HOME/install \

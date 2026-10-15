@@ -64,6 +64,15 @@ cmake --build $ROOT/build/Linas
 
 产物位于 `build/Linas/bin/`：`linas-media`、`linas-storage`、`linas-share`、`linas-web`。
 
+可选编译项（减小体积）：
+
+| 选项 | 默认 | 说明 |
+|---|---|---|
+| `-DLINAS_WITH_THUMBNAILS=OFF` | ON | 关闭媒体缩略图，不再链接 ffmpeg（可执行文件 ~27MB → ~5.4MB） |
+| `-DLINAS_STRIP=OFF` | ON | 保留发布版符号表（默认剥离，链接后 ~130MB → ~27MB） |
+
+> 体积主要来自静态链接的 ffmpeg；关闭缩略图或剥离符号表可显著减小。
+
 ## 运行
 
 在 `Linas/` 目录下运行（以便使用默认的 `./conf/...` 配置）：

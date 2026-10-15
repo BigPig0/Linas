@@ -23,11 +23,22 @@ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
+# 是否启用媒体缩略图（依赖 ffmpeg，会因静态链接显著增大可执行文件）
+option(LINAS_WITH_THUMBNAILS "启用媒体缩略图（需要 ffmpeg）" ON)
+# 是否剥离发布版可执行文件的符号表（GCC/Clang，可大幅减小体积）
+option(LINAS_STRIP "剥离发布版可执行文件符号表" ON)
+
 if(WIN32)
     add_definitions(-D_CRT_SECURE_NO_WARNINGS -DNOMINMAX -DWIN32_LEAN_AND_MEAN)
     add_compile_options(/utf-8)
 else()
     add_compile_options(-Wall -finput-charset=utf-8 -fexec-charset=utf-8)
+    # 函数/数据分节 + 回收未用节，减小体积
+    add_compile_options(-ffunction-sections -fdata-sections)
+    add_link_options(-Wl,--gc-sections)
+    if(LINAS_STRIP AND CMAKE_BUILD_TYPE STREQUAL "Release")
+        add_link_options(-s)
+    endif()
 endif()
 
 # ---- 依赖查找 ----
