@@ -52,6 +52,11 @@ private:
     /** 鉴权中间件：从请求中提取并校验令牌。 */
     bool Authorize(uvNetPlus::Http::CHttpMsg& msg, const std::string& query);
 
+    /** 提供静态前端资源（非 /api 路径）。 */
+    void ServeStatic(const std::string& path, uvNetPlus::Http::CHttpResponse& response);
+    /** 提供媒体缩略图字节流。 */
+    void ServeThumb(const std::string& query, uvNetPlus::Http::CHttpResponse& response);
+
     CApplication*                                m_app = nullptr;
     std::shared_ptr<uvNetPlus::Http::CHttpServer> m_server;
     CMetadataStore                               m_store;
@@ -59,6 +64,8 @@ private:
     int                                          m_port = 8080;
     bool                                         m_authRequired = true;
     int                                          m_sessionTtl = 86400;
+    std::string                                  m_staticDir = "./www";
+    std::string                                  m_thumbDir = "./data/thumbs";
     std::chrono::steady_clock::time_point        m_started;
 };
 

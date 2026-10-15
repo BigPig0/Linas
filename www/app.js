@@ -1,0 +1,124 @@
+'use strict';
+
+const TOKEN_KEY = 'linas_token';
+const state = { token: localStorage.getItem(TOKEN_KEY) || '', tab: 'disks' };
+
+const $ = (id) => document.getElementById(id);
+
+function api(path, options = {}) {
+  const headers = Object.assign({ 'Authorization': 'Bearer ' + state.token },
+                                options.headers || {});
+  return fetch(path, Object.assign({}, options, { headers }));
+}
+
+async function login(username, password) {
+  const res = await fetch('/api/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, password })
+  });
+  if (!res.ok) throw new Error('用户名或密码错误');
+  const data = await res.json();
+  state.token = data.token;
+  localStorage.setItem(TOKEN_KEY, state.token);
+}
+
+function logout() {
+  api('/api/logout', { method: 'POST' }).catch(() => {});
+  state.token = '';
+  localStorage.removeItem(TOKEN_KEY);
+  showLogin();
+}
+
+function showLogin() {
+  $('loginView').hidden = false;
+  $('mainView').hidden = true;
+  $('logoutBtn').hidden = true;
+  $('status').textContent = '';
+}
+
+function showMain() {
+  $('loginView').hidden = true;
+  $('mainView').hidden = false;
+  $('logoutBtn').hidden = false;
+  loadTab(state.tab);
+}
+
+function humanSize(bytes) {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let v = bytes, i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return v.toFixed(i === 0 ? 0 : 1) + ' ' + units[i];
+}
+
+function fmtTime(epoch) {
+  return epoch ? new Date(epoch * 1000).toLocaleString() : '-';
+}
+
+async function loadTab(tab) {
+  state.tab = tab;
+  document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+  const panel = $('panel');
+  panel.innerHTML = '加载中…';
+  try {
+    if (tab === 'disks') return renderDisks(panel, (await api('/api/disks')).json());
+    if (tab === 'media') return renderMedia(panel, (await api('/api/media?limit=60')).json());
+    if (tab === 'users') return renderUsers(panel, (await api('/api/users')).json());
+  } catch (e) {
+    if (String(e).includes('401')) { logout(); return; }
+    panel.innerHTML = '<p class="error">加载失败</p>';
+  }
+}
+
+async function renderDisks(panel, promise) {
+  const disks = await promise;
+  let html = '<table><thead><tr><th>设备</th><th>挂载点</th><th>类型</th><th>总量</th><th>可用</th><th>可移动</th></tr></thead><tbody>';
+  for (const d of disks) {
+    const pct = d.total ? Math.round((d.free / d.total) * 100) : 0;
+    html += `<tr><td>${d.name}</td><td>${d.mountPoint}</td><td>${d.fsType}</td>` +
+            `<td>${humanSize(d.total)}</td><td>${humanSize(d.free)} (${pct}%)</td>` +
+            `<td>${d.removable ? '是' : '否'}</td></tr>`;
+  }
+  panel.innerHTML = html + '</tbody></table>';
+}
+
+async function renderMedia(panel, promise) {
+  const files = await promise;
+  if (!files.length) { panel.innerHTML = '<p>暂无媒体文件</p>'; return; }
+  let html = '<div class="gallery">';
+  for (const f of files) {
+    const thumb = f.thumb
+      ? `/api/media/thumb?path=${encodeURIComponent(f.thumb)}&token=${encodeURIComponent(state.token)}`
+      : '';
+    html += '<figure class="item">' +
+      (thumb ? `<img src="${thumb}" loading="lazy" alt="">` : '<div class="noimg">无预览</div>') +
+      `<figcaption>${f.name}<br><small>${f.format} · ${humanSize(f.size)}</small></figcaption>` +
+      '</figure>';
+  }
+  panel.innerHTML = html + '</div>';
+}
+
+async function renderUsers(panel, promise) {
+  const users = await promise;
+  let html = '<table><thead><tr><th>ID</th><th>用户名</th><th>角色</th></tr></thead><tbody>';
+  for (const u of users)
+    html += `<tr><td>${u.id}</td><td>${u.name}</td><td>${u.role}</td></tr>`;
+  panel.innerHTML = html + '</tbody></table>';
+}
+
+$('loginForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('loginError').textContent = '';
+  try {
+    await login($('username').value, $('password').value);
+    showMain();
+  } catch (err) {
+    $('loginError').textContent = err.message;
+  }
+});
+
+$('logoutBtn').addEventListener('click', logout);
+$('refreshBtn').addEventListener('click', () => loadTab(state.tab));
+document.querySelectorAll('.tab').forEach(b => b.addEventListener('click', () => loadTab(b.dataset.tab)));
+
+if (state.token) showMain(); else showLogin();

@@ -14,6 +14,7 @@ Linas/
 ├── cmake/LinasDeps.cmake   依赖查找
 ├── conf/                   运行配置（linas.conf / uvlogplus.properties）
 ├── doc/design.md           系统设计文档
+├── www/                    静态管理前端（浏览器访问 http://host:8080/）
 ├── src/                    功能模块（编译为静态库 linas_*）
 │   ├── core/               核心框架：应用/模块/日志/配置/调度/数据库
 │   ├── metadata/           媒体元数据存储（sqlite）
@@ -87,7 +88,11 @@ Web API：
 | POST | `/api/logout` | 注销（公开） |
 | GET | `/api/disks` | 磁盘列表 |
 | GET | `/api/media?limit=&offset=` | 媒体列表（含 `thumb` 缩略图路径） |
+| GET | `/api/media/thumb?path=` | 缩略图字节流（`path` 须在 `thumbDir` 内） |
 | GET | `/api/users` | 用户列表 |
+
+浏览器打开 `http://host:8080/` 即为内置的静态管理前端（`www/`，由
+`[Web] staticDir` 指定）：登录后可查看磁盘、媒体（含缩略图）、用户。
 
 除公开接口外，需携带令牌：`Authorization: Bearer <token>`（也支持
 `X-Auth-Token` 或查询串 `?token=`）。鉴权由 `[Web] authRequired` 控制。
