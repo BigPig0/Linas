@@ -1,4 +1,5 @@
 #include "share_manager.h"
+#include "module_registry.h"
 
 #include <filesystem>
 #include <fstream>
@@ -537,5 +538,7 @@ void CShareManager::StartWebDav() {
     if(!m_davServer->Listen("0.0.0.0", static_cast<uint32_t>(m_davPort)))
         LINAS_ERROR("WebDAV 启动失败: 端口 %d", m_davPort);
 }
+
+LINAS_REGISTER_MODULE("share", CShareManager);
 
 } // namespace linas

@@ -138,18 +138,12 @@ endif()
 # ludb 的各后端通过静态初始化自注册，sqlite 后端必须整档链接。
 add_library(linas_database INTERFACE)
 target_include_directories(linas_database INTERFACE ${LINAS_LUDB_INC} ${LINAS_SQLITE3_INC})
-# 后端必须整档链接（否则自注册代码不会被取出）；
-# 后端引用核心 ludb 的符号，因此核心库需排在后端之后。
-if(MSVC)
-    target_link_libraries(linas_database INTERFACE
-        "/WHOLEARCHIVE:${LINAS_LUDB_SQLITE_LIB}"
-        ${LINAS_LUDB_LIB}
-        ${LINAS_SQLITE3_LIB}
-        ${LINAS_LUA_LIB})
-else()
-    target_link_libraries(linas_database INTERFACE
-        "-Wl,--whole-archive" ${LINAS_LUDB_SQLITE_LIB} "-Wl,--no-whole-archive"
-        ${LINAS_LUDB_LIB}
-        ${LINAS_SQLITE3_LIB}
-        ${LINAS_LUA_LIB})
-endif()
+# ludb 后端靠静态初始化自注册。Linas 通过 database.cpp 中对
+# ludb_sqlite_init 的符号引用，强制链接器取出后端归档成员
+# （见 src/core/database.cpp），因此无需 --whole-archive。
+# 后端引用核心 ludb 的符号，核心库排在后端之后。
+target_link_libraries(linas_database INTERFACE
+    ${LINAS_LUDB_SQLITE_LIB}
+    ${LINAS_LUDB_LIB}
+    ${LINAS_SQLITE3_LIB}
+    ${LINAS_LUA_LIB})

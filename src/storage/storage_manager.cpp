@@ -1,4 +1,5 @@
 #include "storage_manager.h"
+#include "module_registry.h"
 
 #include <cctype>
 #include <cerrno>
@@ -400,5 +401,7 @@ std::vector<StorageVolume> CStorageManager::ListVolumes() {
     }
     return volumes;
 }
+
+LINAS_REGISTER_MODULE("storage", CStorageManager);
 
 } // namespace linas

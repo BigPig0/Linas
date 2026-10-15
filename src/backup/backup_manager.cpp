@@ -1,4 +1,5 @@
 #include "backup_manager.h"
+#include "module_registry.h"
 
 #include <filesystem>
 
@@ -66,5 +67,7 @@ void CBackupManager::Execute() {
     }
     LINAS_INFO("备份完成: %s -> %s，共同步 %zu 个文件", m_source.c_str(), m_target.c_str(), copied);
 }
+
+LINAS_REGISTER_MODULE("backup", CBackupManager);
 
 } // namespace linas
