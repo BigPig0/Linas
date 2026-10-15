@@ -97,6 +97,9 @@ Web API：
 | POST | `/api/storage/volumes` | 新建存储卷（`{pool,name,quota?}`） |
 | POST | `/api/storage/volumes/quota` | 设置卷软配额（`{name,quota}`，0=不限） |
 | DELETE | `/api/storage/volumes?name=` | 删除存储卷 |
+| GET | `/api/storage/smart?device=` | 磁盘 SMART 健康（依赖 smartctl） |
+| POST | `/api/storage/mount` | 挂载设备（`{device,mountPoint,fsType}`，需 root） |
+| POST | `/api/storage/unmount` | 卸载（`{mountPoint}`，需 root） |
 | GET | `/api/users` | 用户列表（管理员） |
 | POST | `/api/users` | 新建用户 `{username,password,role}`（管理员） |
 | DELETE | `/api/users?name=` | 删除用户（管理员） |

@@ -30,6 +30,14 @@ struct StoragePool {
     uint64_t    freeBytes = 0;
 };
 
+/** 磁盘 SMART 健康信息。 */
+struct SmartInfo {
+    std::string device;
+    bool        available = false;   // 是否成功取到 SMART（如未安装 smartctl 则为 false）
+    std::string health;              // PASSED / FAILED / UNKNOWN
+    std::string detail;              // 原始输出摘要
+};
+
 /** 存储卷：存储池下的一个目录。 */
 struct StorageVolume {
     int         id = 0;
@@ -74,6 +82,15 @@ public:
     /** 设置卷的软配额（0=不限）。 */
     bool SetQuota(const std::string& name, uint64_t quota);
     std::vector<StorageVolume> ListVolumes();
+
+    /** 读取磁盘 SMART 健康（依赖 smartctl；不可用时 available=false）。 */
+    SmartInfo Smart(const std::string& device);
+
+    /** 挂载设备（需要 root 权限）。 */
+    bool Mount(const std::string& device, const std::string& mountPoint,
+               const std::string& fsType, std::string& error);
+    /** 卸载挂载点（需要 root 权限）。 */
+    bool Unmount(const std::string& mountPoint, std::string& error);
 
 private:
     bool InitSchema();
