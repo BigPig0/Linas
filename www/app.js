@@ -1,7 +1,13 @@
 'use strict';
 
 const TOKEN_KEY = 'linas_token';
-const state = { token: localStorage.getItem(TOKEN_KEY) || '', tab: 'disks' };
+const ROLE_KEY = 'linas_role';
+const state = {
+  token: localStorage.getItem(TOKEN_KEY) || '',
+  role: localStorage.getItem(ROLE_KEY) || '',
+  tab: 'disks'
+};
+const isAdmin = () => state.role === 'admin';
 
 const $ = (id) => document.getElementById(id);
 
@@ -20,13 +26,17 @@ async function login(username, password) {
   if (!res.ok) throw new Error('用户名或密码错误');
   const data = await res.json();
   state.token = data.token;
+  state.role = data.role || 'user';
   localStorage.setItem(TOKEN_KEY, state.token);
+  localStorage.setItem(ROLE_KEY, state.role);
 }
 
 function logout() {
   api('/api/logout', { method: 'POST' }).catch(() => {});
   state.token = '';
+  state.role = '';
   localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(ROLE_KEY);
   showLogin();
 }
 
@@ -41,6 +51,9 @@ function showMain() {
   $('loginView').hidden = true;
   $('mainView').hidden = false;
   $('logoutBtn').hidden = false;
+  document.querySelector('[data-tab="users"]').hidden = !isAdmin();
+  if (!isAdmin() && state.tab === 'users') state.tab = 'disks';
+  $('status').textContent = '已登录（' + (isAdmin() ? '管理员' : '普通用户') + '）';
   loadTab(state.tab);
 }
 
@@ -87,23 +100,28 @@ async function renderStorage(panel) {
   const pools = await (await api('/api/storage/pools')).json();
   const volumes = await (await api('/api/storage/volumes')).json();
 
-  let html = '<h3>存储池 <button id="newPool">新建池</button></h3>';
+  const admin = isAdmin();
+
+  let html = '<h3>存储池 ' + (admin ? '<button id="newPool">新建池</button>' : '') + '</h3>';
   html += '<table><thead><tr><th>名称</th><th>路径</th><th>总量</th><th>可用</th><th></th></tr></thead><tbody>';
   for (const p of pools) {
     html += `<tr><td>${p.name}</td><td>${p.path}</td><td>${humanSize(p.total)}</td>` +
-            `<td>${humanSize(p.free)}</td><td><button data-del-pool="${p.name}">删除</button></td></tr>`;
+            `<td>${humanSize(p.free)}</td><td>` +
+            (admin ? `<button data-del-pool="${p.name}">删除</button>` : '') + '</td></tr>';
   }
   html += '</tbody></table>';
 
-  html += '<h3>存储卷 <button id="newVolume">新建卷</button></h3>';
+  html += '<h3>存储卷 ' + (admin ? '<button id="newVolume">新建卷</button>' : '') + '</h3>';
   html += '<table><thead><tr><th>名称</th><th>池</th><th>路径</th><th>可用</th><th></th></tr></thead><tbody>';
   for (const v of volumes) {
     html += `<tr><td>${v.name}</td><td>${v.pool}</td><td>${v.path}</td>` +
-            `<td>${humanSize(v.free)}</td><td><button data-del-vol="${v.name}">删除</button></td></tr>`;
+            `<td>${humanSize(v.free)}</td><td>` +
+            (admin ? `<button data-del-vol="${v.name}">删除</button>` : '') + '</td></tr>';
   }
   panel.innerHTML = html + '</tbody></table>';
 
-  panel.querySelector('#newPool').onclick = async () => {
+  const newPoolBtn = panel.querySelector('#newPool');
+  if (newPoolBtn) newPoolBtn.onclick = async () => {
     const name = prompt('池名称'); if (!name) return;
     const path = prompt('池路径', './data/pool/' + name); if (!path) return;
     await api('/api/storage/pools', {
@@ -112,7 +130,8 @@ async function renderStorage(panel) {
     });
     loadTab('storage');
   };
-  panel.querySelector('#newVolume').onclick = async () => {
+  const newVolumeBtn = panel.querySelector('#newVolume');
+  if (newVolumeBtn) newVolumeBtn.onclick = async () => {
     const pool = prompt('所属池'); if (!pool) return;
     const name = prompt('卷名称'); if (!name) return;
     await api('/api/storage/volumes', {

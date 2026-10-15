@@ -4,6 +4,7 @@
 #include <memory>
 #include <string>
 
+#include "auth_manager.h"
 #include "i_http.h"
 #include "metadata.h"
 #include "module.h"
@@ -49,12 +50,20 @@ private:
     void HandleLogout(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
                       uvNetPlus::Http::CHttpResponse& response);
 
-    /** 鉴权中间件：从请求中提取并校验令牌。 */
-    bool Authorize(uvNetPlus::Http::CHttpMsg& msg, const std::string& query);
+    /** 鉴权中间件：从请求中提取并校验令牌；成功时输出用户。 */
+    bool Authorize(uvNetPlus::Http::CHttpMsg& msg, const std::string& query, User& out);
+
+    /** 授权：按角色判断是否有权访问该路径/方法。 */
+    static bool HasAccess(const User& user, const std::string& path,
+                          uvNetPlus::Http::METHOD method);
 
     /** 存储池/卷接口。 */
     void HandleStorage(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
                        const std::string& query, uvNetPlus::Http::CHttpResponse& response);
+
+    /** 用户管理接口（仅管理员）。 */
+    void HandleUsers(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                     const std::string& query, uvNetPlus::Http::CHttpResponse& response);
 
     /** 提供静态前端资源（非 /api 路径）。 */
     void ServeStatic(const std::string& path, uvNetPlus::Http::CHttpResponse& response);

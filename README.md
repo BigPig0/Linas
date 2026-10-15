@@ -95,13 +95,18 @@ Web API：
 | GET | `/api/storage/volumes` | 存储卷列表 |
 | POST | `/api/storage/volumes` | 新建存储卷（`{pool,name}`） |
 | DELETE | `/api/storage/volumes?name=` | 删除存储卷 |
-| GET | `/api/users` | 用户列表 |
+| GET | `/api/users` | 用户列表（管理员） |
+| POST | `/api/users` | 新建用户 `{username,password,role}`（管理员） |
+| DELETE | `/api/users?name=` | 删除用户（管理员） |
 
 浏览器打开 `http://host:8080/` 即为内置的静态管理前端（`www/`，由
 `[Web] staticDir` 指定）：登录后可查看磁盘、媒体（含缩略图）、用户。
 
 除公开接口外，需携带令牌：`Authorization: Bearer <token>`（也支持
 `X-Auth-Token` 或查询串 `?token=`）。鉴权由 `[Web] authRequired` 控制。
+
+授权按角色（`admin` / `user`）：普通用户只能只读访问磁盘/媒体/存储查询；
+用户管理与存储增删仅管理员可用，越权返回 403。
 
 ```bash
 TOKEN=$(curl -s -X POST -d '{"username":"admin","password":"admin"}' \

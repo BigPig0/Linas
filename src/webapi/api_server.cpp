@@ -121,6 +121,16 @@ std::string UrlDecode(const std::string& in) {
     return out;
 }
 
+std::string JsonString(const std::string& content, const char* key) {
+    cJSON* body = cJSON_Parse(content.c_str());
+    if(body == nullptr)
+        return "";
+    cJSON* item = cJSON_GetObjectItemCaseSensitive(body, key);
+    std::string value = cJSON_IsString(item) ? item->valuestring : "";
+    cJSON_Delete(body);
+    return value;
+}
+
 std::string MimeType(const std::string& path) {
     size_t dot = path.find_last_of('.');
     std::string ext = dot == std::string::npos ? "" : path.substr(dot + 1);
@@ -210,16 +220,36 @@ void CApiServer::Stop() {
     m_store.Close();
 }
 
-bool CApiServer::Authorize(uvNetPlus::Http::CHttpMsg& msg, const std::string& query) {
+bool CApiServer::Authorize(uvNetPlus::Http::CHttpMsg& msg, const std::string& query, User& out) {
     auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
     if(auth == nullptr) {
-        // 未注册认证模块时不做限制（便于单独运行 webapi）
+        // 未注册认证模块时不做限制（便于单独运行 webapi），视为管理员
+        out.role = "admin";
         return true;
     }
 
     std::string token = ExtractToken(msg, query);
-    User user;
-    return auth->Validate(token, user);
+    return auth->Validate(token, out);
+}
+
+bool CApiServer::HasAccess(const User& user, const std::string& path,
+                           uvNetPlus::Http::METHOD method) {
+    const bool admin = (user.role == "admin");
+
+    // 用户管理：仅管理员
+    if(path.rfind("/api/users", 0) == 0)
+        return admin;
+
+    // 存储：查询任意登录用户；增删仅管理员
+    if(path.rfind("/api/storage/", 0) == 0)
+        return method == uvNetPlus::Http::METHOD::GET || admin;
+
+    // 只读资源：任意登录用户
+    if(path == "/api/disks" || path.rfind("/api/media", 0) == 0)
+        return true;
+
+    // 默认仅管理员
+    return admin;
 }
 
 void CApiServer::HandleLogin(uvNetPlus::Http::CHttpMsg& msg,
@@ -252,10 +282,14 @@ void CApiServer::HandleLogin(uvNetPlus::Http::CHttpMsg& msg,
         return;
     }
 
+    User user;
+    auth->GetUser(username, user);
+
     cJSON* root = cJSON_CreateObject();
     cJSON_AddStringToObject(root, "token", token.c_str());
     cJSON_AddNumberToObject(root, "expiresIn", m_sessionTtl);
     cJSON_AddStringToObject(root, "username", username.c_str());
+    cJSON_AddStringToObject(root, "role", user.role.c_str());
     SendJson(response, root);
     cJSON_Delete(root);
 }
@@ -312,15 +346,28 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         return;
     }
 
-    // ---- 鉴权中间件 ----
-    if(m_authRequired && !Authorize(msg, query)) {
-        SendError(response, 401, "unauthorized");
-        return;
+    // ---- 鉴权 + 授权中间件 ----
+    User user;
+    if(m_authRequired) {
+        if(!Authorize(msg, query, user)) {
+            SendError(response, 401, "unauthorized");
+            return;
+        }
+        if(!HasAccess(user, path, msg.method)) {
+            SendError(response, 403, "forbidden");
+            return;
+        }
     }
 
     // ---- 存储池/卷（支持 GET/POST/DELETE）----
     if(path.rfind("/api/storage/", 0) == 0) {
         HandleStorage(msg, path, query, response);
+        return;
+    }
+
+    // ---- 用户管理（仅管理员）----
+    if(path.rfind("/api/users", 0) == 0) {
+        HandleUsers(msg, path, query, response);
         return;
     }
 
@@ -377,24 +424,56 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         return;
     }
 
-    if(path == "/api/users") {
+    SendError(response, 404, "not found");
+}
+
+void CApiServer::HandleUsers(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                             const std::string& query, uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    (void)path;
+
+    auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
+    if(auth == nullptr) {
+        SendError(response, 503, "auth module not available");
+        return;
+    }
+
+    if(msg.method == METHOD::GET) {
         cJSON* root = cJSON_CreateArray();
-        auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
-        if(auth != nullptr) {
-            for(const auto& user : auth->ListUsers()) {
-                cJSON* item = cJSON_CreateObject();
-                cJSON_AddNumberToObject(item, "id", user.id);
-                cJSON_AddStringToObject(item, "name", user.name.c_str());
-                cJSON_AddStringToObject(item, "role", user.role.c_str());
-                cJSON_AddItemToArray(root, item);
-            }
+        for(const auto& user : auth->ListUsers()) {
+            cJSON* item = cJSON_CreateObject();
+            cJSON_AddNumberToObject(item, "id", user.id);
+            cJSON_AddStringToObject(item, "name", user.name.c_str());
+            cJSON_AddStringToObject(item, "role", user.role.c_str());
+            cJSON_AddItemToArray(root, item);
         }
         SendJson(response, root);
         cJSON_Delete(root);
         return;
     }
 
-    SendError(response, 404, "not found");
+    if(msg.method == METHOD::POST) {
+        std::string name = JsonString(msg.content, "username");
+        std::string password = JsonString(msg.content, "password");
+        std::string role = JsonString(msg.content, "role");
+        if(role.empty())
+            role = "user";
+        if(name.empty() || password.empty()) {
+            SendError(response, 400, "username/password required");
+            return;
+        }
+        bool ok = auth->CreateUser(name, password, role);
+        SendError(response, ok ? 201 : 400, ok ? "created" : "create failed");
+        return;
+    }
+
+    if(msg.method == METHOD::DEL) {
+        bool ok = auth->RemoveUser(UrlDecode(QueryValue(query, "name")));
+        SendError(response, ok ? 200 : 404, ok ? "removed" : "not found");
+        return;
+    }
+
+    SendError(response, 405, "method not allowed");
 }
 
 void CApiServer::HandleStorage(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
