@@ -1,0 +1,130 @@
+#include "application.h"
+
+#include "config.h"
+#include "log.h"
+#include "version.h"
+
+namespace linas {
+
+CApplication::CApplication(std::string name) : m_name(std::move(name)) {}
+
+CApplication::~CApplication() {
+    ShutdownLoop();
+    CLogger::Shutdown();
+}
+
+bool CApplication::Init(const std::string& configFile, const std::string& logConfigFile) {
+    if(!CLogger::Init(logConfigFile)) {
+        // 日志系统初始化失败不阻止启动，但要在控制台给出提示。
+        fprintf(stderr, "Linas: 日志初始化失败\n");
+    }
+
+    if(!configFile.empty() && !CConfig::Load(configFile)) {
+        LINAS_ERROR("加载配置文件失败: %s", configFile.c_str());
+        return false;
+    }
+
+    return InitLoop();
+}
+
+bool CApplication::InitLoop() {
+    if(uv_loop_init(&m_loop) != 0) {
+        LINAS_FATAL("初始化事件循环失败");
+        return false;
+    }
+    m_loopReady = true;
+
+    m_scheduler = std::make_unique<CScheduler>(&m_loop);
+    m_net = uvNetPlus::CNet::Create(&m_loop);
+
+    m_sigInt.data = this;
+    uv_signal_init(&m_loop, &m_sigInt);
+    uv_signal_start(&m_sigInt, OnSignal, SIGINT);
+
+    m_sigTerm.data = this;
+    uv_signal_init(&m_loop, &m_sigTerm);
+    uv_signal_start(&m_sigTerm, OnSignal, SIGTERM);
+
+    LINAS_INFO("Linas %s v%s 初始化完成", m_name.c_str(), Version());
+    return true;
+}
+
+void CApplication::AddModule(std::unique_ptr<IModule> module) {
+    if(module != nullptr)
+        m_modules.push_back(std::move(module));
+}
+
+IModule* CApplication::FindModule(const std::string& name) {
+    for(auto& module : m_modules) {
+        if(name == module->Name())
+            return module.get();
+    }
+    return nullptr;
+}
+
+CScheduler& CApplication::Scheduler() {
+    return *m_scheduler;
+}
+
+int CApplication::Run() {
+    for(auto& module : m_modules) {
+        if(!module->Init(*this)) {
+            LINAS_FATAL("模块初始化失败: %s", module->Name());
+            return 1;
+        }
+        LINAS_INFO("模块已初始化: %s", module->Name());
+    }
+
+    for(auto& module : m_modules)
+        module->Start();
+
+    m_running = true;
+    LINAS_INFO("%s 启动完成，进入事件循环", m_name.c_str());
+    uv_run(&m_loop, UV_RUN_DEFAULT);
+    m_running = false;
+
+    for(auto it = m_modules.rbegin(); it != m_modules.rend(); ++it)
+        (*it)->Stop();
+    LINAS_INFO("%s 已停止", m_name.c_str());
+    return 0;
+}
+
+void CApplication::Stop() {
+    if(m_running)
+        uv_stop(&m_loop);
+}
+
+void CApplication::OnSignal(uv_signal_t* handle, int signum) {
+    CApplication* app = static_cast<CApplication*>(handle->data);
+    LINAS_INFO("收到信号 %d，准备退出", signum);
+    if(app != nullptr)
+        app->Stop();
+}
+
+void CApplication::ShutdownLoop() {
+    if(!m_loopReady)
+        return;
+
+    m_modules.clear();
+    m_scheduler.reset();
+
+    if(m_net) {
+        m_net->Close();
+        m_net.reset();
+    }
+
+    // 关闭信号与残留句柄，并等待 close 回调执行完毕。
+    uv_signal_stop(&m_sigInt);
+    uv_close(reinterpret_cast<uv_handle_t*>(&m_sigInt), nullptr);
+    uv_signal_stop(&m_sigTerm);
+    uv_close(reinterpret_cast<uv_handle_t*>(&m_sigTerm), nullptr);
+    for(int i = 0; i < 50; ++i) {
+        if(uv_run(&m_loop, UV_RUN_NOWAIT) == 0)
+            break;
+    }
+
+    uv_loop_close(&m_loop);
+    m_loopReady = false;
+}
+
+} // namespace linas

@@ -1,0 +1,6 @@
+add_library(linas_share STATIC
+    share_manager.cpp)
+
+target_include_directories(linas_share PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+
+target_link_libraries(linas_share PUBLIC linas_core)

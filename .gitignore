@@ -1,7 +1,18 @@
+# 构建产物
+/out/
+build/
+
+# 运行时数据
+/log/
+/data/
+/backup/
+/share/
+
+# 编辑器/IDE
 *.suo
 *.sdf
 *.opensdf
-*.vs/
 *.user
-/out
-/demo/log
+.vs/
+.idea/
+.vscode/
