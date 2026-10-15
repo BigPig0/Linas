@@ -158,8 +158,9 @@ Scan(root)
 请求进入 `CApiServer::Handle` 后按顺序处理：公开接口（`/api/health`、
 `/api/login`、`/api/logout`）→ 令牌校验（`Authorize`）→ 角色授权
 （`HasAccess`）→ 受保护接口。令牌来源支持 `Authorization: Bearer`、
-`X-Auth-Token` 与查询串 `token=`。会话由 `CAuthManager::Login/Validate/Logout`
-管理（内存、带过期时间）；未注册 auth 模块时不限制，便于单独运行 webapi。
+`X-Auth-Token` 与查询串 `token=`。会话由 `CAuthManager::Login/Validate/Logout/Refresh` 管理：内存缓存 + `sessions`
+表持久化，进程重启后仍有效；`/api/refresh` 可续期。未注册 auth 模块时不限制，
+便于单独运行 webapi。
 
 **角色授权**：`admin` 可访问全部；`user` 仅可只读访问 `/api/disks`、
 `/api/media*` 与 `/api/storage/*` 的 GET；用户管理与存储增删仅 `admin`，
@@ -240,7 +241,7 @@ cmake --build build/Linas      # 不加 -j
 - **媒体库**：按时间/地点分相册、更多格式、缩略图尺寸配置（缩略图/增量扫描已实现）。
 - **存储**：SMART 状态、挂载/卸载、卷容量配额（存储池/卷管理已实现）。
 - **共享**：SMB/SFTP 对接（WebDAV + 多共享 + 按角色权限已实现）。
-- **认证**：令牌持久化/刷新、更细粒度的权限策略（角色+逐接口授权已实现）。
+- **认证**：更细粒度的权限策略（角色+逐接口授权、令牌持久化/刷新已实现）。
 - **Web**：更完善的前端交互（WebSocket 进度推送、静态前端已提供）。
 - **元数据**：可切换的 ludb 后端（mysql 等）、迁移与索引优化。
 - **框架**：模块按配置文件自注册；统一指标/健康检查。

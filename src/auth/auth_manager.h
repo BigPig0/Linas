@@ -51,8 +51,11 @@ public:
     std::string Login(const std::string& name, const std::string& password,
                       int ttlSeconds = 86400);
 
-    /** 校验令牌；有效时输出对应用户。 */
+    /** 校验令牌；有效时输出对应用户（会话持久化于 sqlite，重启不掉线）。 */
     bool Validate(const std::string& token, User& out);
+
+    /** 续期令牌；成功返回新的过期时间（unix 秒），失败返回 0。 */
+    int64_t Refresh(const std::string& token, int ttlSeconds);
 
     /** 注销会话。 */
     void Logout(const std::string& token);

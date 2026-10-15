@@ -74,7 +74,7 @@ bool CAuthManager::Init(CApplication& app) {
 }
 
 bool CAuthManager::InitSchema() {
-    return m_db.Execute(
+    bool ok = m_db.Execute(
         "CREATE TABLE IF NOT EXISTS users ("
         "  id       INTEGER PRIMARY KEY AUTOINCREMENT,"
         "  name     TEXT UNIQUE,"
@@ -82,6 +82,18 @@ bool CAuthManager::InitSchema() {
         "  password TEXT,"
         "  role     TEXT"
         ");");
+    ok = ok && m_db.Execute(
+        "CREATE TABLE IF NOT EXISTS sessions ("
+        "  token    TEXT PRIMARY KEY,"
+        "  userId   INTEGER,"
+        "  name     TEXT,"
+        "  role     TEXT,"
+        "  expireAt INTEGER"
+        ");");
+    // 清理已过期会话
+    m_db.Execute("DELETE FROM sessions WHERE expireAt < " +
+                 std::to_string(static_cast<int64_t>(std::time(nullptr))) + ";");
+    return ok;
 }
 
 void CAuthManager::Stop() {
@@ -139,8 +151,14 @@ std::string CAuthManager::Login(const std::string& name, const std::string& pass
     session.expireAt = static_cast<int64_t>(std::time(nullptr)) + ttlSeconds;
 
     std::string token = MakeToken();
-    std::lock_guard<std::mutex> lock(m_sessionMutex);
-    m_sessions[token] = session;
+    {
+        std::lock_guard<std::mutex> lock(m_sessionMutex);
+        m_sessions[token] = session;
+    }
+    m_db.Execute("INSERT OR REPLACE INTO sessions(token,userId,name,role,expireAt) VALUES('"
+                 + token + "'," + std::to_string(session.userId)
+                 + ",'" + Escape(session.name) + "','" + Escape(session.role) + "',"
+                 + std::to_string(session.expireAt) + ");");
     LINAS_INFO("用户登录: %s", name.c_str());
     return token;
 }
@@ -149,23 +167,72 @@ bool CAuthManager::Validate(const std::string& token, User& out) {
     if(token.empty())
         return false;
 
-    std::lock_guard<std::mutex> lock(m_sessionMutex);
-    auto it = m_sessions.find(token);
-    if(it == m_sessions.end())
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    {
+        std::lock_guard<std::mutex> lock(m_sessionMutex);
+        auto it = m_sessions.find(token);
+        if(it != m_sessions.end()) {
+            if(it->second.expireAt < now) {
+                m_sessions.erase(it);
+                m_db.Execute("DELETE FROM sessions WHERE token='" + Escape(token) + "';");
+                return false;
+            }
+            out.id = it->second.userId;
+            out.name = it->second.name;
+            out.role = it->second.role;
+            return true;
+        }
+    }
+
+    // 内存未命中：查数据库（进程重启后的持久化会话）
+    auto result = m_db.Query(
+        "SELECT userId,name,role,expireAt FROM sessions WHERE token='" + Escape(token) + "';");
+    if(result == nullptr || !result->Next())
         return false;
-    if(it->second.expireAt < static_cast<int64_t>(std::time(nullptr))) {
-        m_sessions.erase(it);
+
+    Session session;
+    session.userId = result->GetInt(1);
+    session.name = result->GetString(2);
+    session.role = result->GetString(3);
+    session.expireAt = result->GetInt64(4);
+    if(session.expireAt < now) {
+        m_db.Execute("DELETE FROM sessions WHERE token='" + Escape(token) + "';");
         return false;
     }
-    out.id = it->second.userId;
-    out.name = it->second.name;
-    out.role = it->second.role;
+
+    {
+        std::lock_guard<std::mutex> lock(m_sessionMutex);
+        m_sessions[token] = session;
+    }
+    out.id = session.userId;
+    out.name = session.name;
+    out.role = session.role;
     return true;
 }
 
+int64_t CAuthManager::Refresh(const std::string& token, int ttlSeconds) {
+    User user;
+    if(!Validate(token, user))
+        return 0;
+
+    int64_t expireAt = static_cast<int64_t>(std::time(nullptr)) + ttlSeconds;
+    {
+        std::lock_guard<std::mutex> lock(m_sessionMutex);
+        auto it = m_sessions.find(token);
+        if(it != m_sessions.end())
+            it->second.expireAt = expireAt;
+    }
+    m_db.Execute("UPDATE sessions SET expireAt=" + std::to_string(expireAt)
+                 + " WHERE token='" + Escape(token) + "';");
+    return expireAt;
+}
+
 void CAuthManager::Logout(const std::string& token) {
-    std::lock_guard<std::mutex> lock(m_sessionMutex);
-    m_sessions.erase(token);
+    {
+        std::lock_guard<std::mutex> lock(m_sessionMutex);
+        m_sessions.erase(token);
+    }
+    m_db.Execute("DELETE FROM sessions WHERE token='" + Escape(token) + "';");
 }
 
 std::vector<User> CAuthManager::ListUsers() {
