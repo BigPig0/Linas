@@ -118,19 +118,54 @@ void CMediaLibrary::OnFile(const MediaFile& file) {
     MediaRecord record = ToRecord(file);
     if((file.kind == MediaKind::Image || file.kind == MediaKind::Video)
        && !m_thumbDir.empty()) {
-        std::string thumb = ThumbPath(file.path);
-        std::error_code ec;
-        if(std::filesystem::exists(thumb, ec)
-           || CThumbnailer::Generate(file.path, thumb, m_thumbSize)) {
-            record.thumb = thumb;
-        }
-    }
-
-    if(m_store.UpsertMedia(record))
+        // 缩略图在工作线程生成，避免阻塞事件循环
+        QueueThumb(std::move(record));
         m_indexed++;
+    } else {
+        if(m_store.UpsertMedia(record))
+            m_indexed++;
+    }
 
     if((m_indexed + m_skipped) % 50 == 0)
         PublishScan("progress", "", m_indexed, m_skipped, 0);
+}
+
+namespace {
+
+/** 缩略图异步任务：work 在线程池执行，after 回到事件循环线程落库。 */
+struct ThumbJob {
+    uv_work_t      req{};
+    CMediaLibrary* self = nullptr;
+    MediaRecord    record;
+    std::string    target;
+    bool           ok = false;
+};
+
+} // namespace
+
+void CMediaLibrary::QueueThumb(MediaRecord record) {
+    ThumbJob* job = new ThumbJob();
+    job->self = this;
+    job->record = std::move(record);
+    job->target = ThumbPath(job->record.path);
+    job->req.data = job;
+
+    uv_queue_work(m_app->Loop(), &job->req,
+        [](uv_work_t* req) {
+            ThumbJob* job = static_cast<ThumbJob*>(req->data);
+            std::error_code ec;
+            if(std::filesystem::exists(job->target, ec))
+                job->ok = true;
+            else
+                job->ok = CThumbnailer::Generate(job->record.path, job->target, job->self->m_thumbSize);
+        },
+        [](uv_work_t* req, int) {
+            ThumbJob* job = static_cast<ThumbJob*>(req->data);
+            if(job->ok)
+                job->record.thumb = job->target;
+            job->self->m_store.UpsertMedia(job->record);
+            delete job;
+        });
 }
 
 void CMediaLibrary::OnScanDone() {

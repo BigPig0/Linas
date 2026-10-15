@@ -47,6 +47,9 @@ private:
     void OnScanDone();
     std::string ThumbPath(const std::string& srcPath) const;
 
+    /** 在工作线程中生成缩略图，完成后回到事件循环线程落库。 */
+    void QueueThumb(MediaRecord record);
+
     CApplication*                  m_app = nullptr;
     CMetadataStore                 m_store;
     std::unique_ptr<CMediaScanner> m_scanner;
