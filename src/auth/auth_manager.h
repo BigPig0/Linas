@@ -1,6 +1,9 @@
 #pragma once
 
+#include <cstdint>
+#include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "database.h"
@@ -38,12 +41,35 @@ public:
                     const std::string& role = "user");
     bool RemoveUser(const std::string& name);
     bool Verify(const std::string& name, const std::string& password);
+    bool GetUser(const std::string& name, User& out);
     std::vector<User> ListUsers();
+
+    /**
+     * 登录：校验口令并签发会话令牌（内存会话，进程内有效）。
+     * @return 成功返回令牌；失败返回空串
+     */
+    std::string Login(const std::string& name, const std::string& password,
+                      int ttlSeconds = 86400);
+
+    /** 校验令牌；有效时输出对应用户。 */
+    bool Validate(const std::string& token, User& out);
+
+    /** 注销会话。 */
+    void Logout(const std::string& token);
 
 private:
     bool InitSchema();
 
-    CDatabase m_db;
+    struct Session {
+        int         userId = 0;
+        std::string name;
+        std::string role;
+        int64_t     expireAt = 0;
+    };
+
+    CDatabase                                 m_db;
+    std::mutex                                m_sessionMutex;
+    std::unordered_map<std::string, Session>  m_sessions;
 };
 
 } // namespace linas

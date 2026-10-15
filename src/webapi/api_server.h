@@ -15,18 +15,23 @@ class CApplication;
 /**
  * Web API 模块：基于 uvNetPlus HTTP 服务端的 REST 接口。
  *
- * 提供的接口（GET）：
- *   /api/health              健康检查
- *   /api/disks               磁盘列表
- *   /api/media?limit=&offset= 媒体列表
- *   /api/users               用户列表
+ * 公开接口：
+ *   GET  /api/health              健康检查
+ *   POST /api/login               登录（返回会话令牌）
+ *   POST /api/logout              注销
+ * 受保护接口（默认需要 Authorization: Bearer <token>）：
+ *   GET  /api/disks               磁盘列表
+ *   GET  /api/media?limit=&offset= 媒体列表
+ *   GET  /api/users               用户列表
  *
- * 各接口依赖的模块（storage/media/auth）若未注册，则返回空数据。
+ * 鉴权中间件：除公开接口外，未通过令牌校验的请求一律返回 401。
  *
  * 配置（linas.conf）：
- *   [Web]      host = 0.0.0.0
- *   [Web]      port = 8080
- *   [Database] file = ./data/linas.db
+ *   [Web]      host         = 0.0.0.0
+ *   [Web]      port         = 8080
+ *   [Web]      authRequired = true
+ *   [Web]      sessionTtl   = 86400
+ *   [Database] file         = ./data/linas.db
  */
 class CApiServer : public IModule {
 public:
@@ -37,15 +42,23 @@ public:
     void Stop() override;
 
 private:
-    void Handle(uvNetPlus::Http::CHttpServer& server,
-                uvNetPlus::Http::CHttpMsg& msg,
+    void Handle(uvNetPlus::Http::CHttpMsg& msg,
                 uvNetPlus::Http::CHttpResponse& response);
+    void HandleLogin(uvNetPlus::Http::CHttpMsg& msg,
+                     uvNetPlus::Http::CHttpResponse& response);
+    void HandleLogout(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                      uvNetPlus::Http::CHttpResponse& response);
+
+    /** 鉴权中间件：从请求中提取并校验令牌。 */
+    bool Authorize(uvNetPlus::Http::CHttpMsg& msg, const std::string& query);
 
     CApplication*                                m_app = nullptr;
     std::shared_ptr<uvNetPlus::Http::CHttpServer> m_server;
     CMetadataStore                               m_store;
     std::string                                  m_host = "0.0.0.0";
     int                                          m_port = 8080;
+    bool                                         m_authRequired = true;
+    int                                          m_sessionTtl = 86400;
     std::chrono::steady_clock::time_point        m_started;
 };
 
