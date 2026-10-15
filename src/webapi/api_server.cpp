@@ -1,6 +1,9 @@
 #include "api_server.h"
 
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 
 #include "application.h"
 #include "auth_manager.h"
@@ -11,6 +14,8 @@
 #include "media_library.h"
 
 namespace linas {
+
+namespace fs = std::filesystem;
 
 namespace {
 
@@ -84,6 +89,82 @@ void SendError(uvNetPlus::Http::CHttpResponse& response, int status, const char*
     cJSON_Delete(root);
 }
 
+void SendBinary(uvNetPlus::Http::CHttpResponse& response, int status,
+                const std::string& contentType, const std::string& body) {
+    std::string head = "Content-Type: " + contentType + "\r\n"
+        + "Content-Length: " + std::to_string(body.size()) + "\r\n";
+    response.WriteHead(status, "", head);
+    response.End(body);
+}
+
+std::string UrlDecode(const std::string& in) {
+    std::string out;
+    out.reserve(in.size());
+    for(size_t i = 0; i < in.size(); ++i) {
+        if(in[i] == '%' && i + 2 < in.size()) {
+            auto hex = [](char c) -> int {
+                if(c >= '0' && c <= '9') return c - '0';
+                if(c >= 'a' && c <= 'f') return c - 'a' + 10;
+                if(c >= 'A' && c <= 'F') return c - 'A' + 10;
+                return -1;
+            };
+            int hi = hex(in[i + 1]);
+            int lo = hex(in[i + 2]);
+            if(hi >= 0 && lo >= 0) {
+                out.push_back(static_cast<char>((hi << 4) | lo));
+                i += 2;
+                continue;
+            }
+        }
+        out.push_back(in[i]);
+    }
+    return out;
+}
+
+std::string MimeType(const std::string& path) {
+    size_t dot = path.find_last_of('.');
+    std::string ext = dot == std::string::npos ? "" : path.substr(dot + 1);
+    for(char& c : ext)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if(ext == "html" || ext == "htm") return "text/html; charset=utf-8";
+    if(ext == "js") return "application/javascript; charset=utf-8";
+    if(ext == "css") return "text/css; charset=utf-8";
+    if(ext == "json") return "application/json";
+    if(ext == "png") return "image/png";
+    if(ext == "jpg" || ext == "jpeg") return "image/jpeg";
+    if(ext == "gif") return "image/gif";
+    if(ext == "svg") return "image/svg+xml";
+    if(ext == "ico") return "image/x-icon";
+    return "application/octet-stream";
+}
+
+bool ReadFile(const std::string& path, std::string& out) {
+    std::ifstream in(path, std::ios::binary);
+    if(!in)
+        return false;
+    std::ostringstream buffer;
+    buffer << in.rdbuf();
+    out = buffer.str();
+    return true;
+}
+
+/** 判断 path 是否位于 dir 目录之内（防止目录穿越）。 */
+bool IsUnderDir(const std::string& dir, const std::string& path) {
+    std::error_code ec;
+    fs::path base = fs::weakly_canonical(fs::path(dir), ec);
+    fs::path target = fs::weakly_canonical(fs::path(path), ec);
+    if(ec)
+        return false;
+
+    auto baseStr = base.string();
+    auto targetStr = target.string();
+    if(targetStr.size() < baseStr.size())
+        return false;
+    if(targetStr.compare(0, baseStr.size(), baseStr) != 0)
+        return false;
+    return targetStr.size() == baseStr.size() || targetStr[baseStr.size()] == '/';
+}
+
 } // namespace
 
 bool CApiServer::Init(CApplication& app) {
@@ -92,6 +173,8 @@ bool CApiServer::Init(CApplication& app) {
     m_port = CConfig::GetInt("Web", "port", 8080);
     m_authRequired = CConfig::GetBool("Web", "authRequired", true);
     m_sessionTtl = CConfig::GetInt("Web", "sessionTtl", 86400);
+    m_staticDir = CConfig::Get("Web", "staticDir", "./www");
+    m_thumbDir = CConfig::Get("Media", "thumbDir", "./data/thumbs");
 
     std::string dbFile = CConfig::Get("Database", "file", "./data/linas.db");
     m_store.Open(dbFile);
@@ -223,6 +306,12 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         return;
     }
 
+    // ---- 静态前端资源（公开；页面本身再调用受保护的 API）----
+    if(path.compare(0, 4, "/api") != 0) {
+        ServeStatic(path, response);
+        return;
+    }
+
     // ---- 鉴权中间件 ----
     if(m_authRequired && !Authorize(msg, query)) {
         SendError(response, 401, "unauthorized");
@@ -235,6 +324,11 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
     }
 
     // ---- 受保护接口 ----
+    if(path == "/api/media/thumb") {
+        ServeThumb(query, response);
+        return;
+    }
+
     if(path == "/api/disks") {
         cJSON* root = cJSON_CreateArray();
         auto* disks = dynamic_cast<CDiskManager*>(m_app->FindModule("storage"));
@@ -295,6 +389,44 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
     }
 
     SendError(response, 404, "not found");
+}
+
+void CApiServer::ServeStatic(const std::string& path, uvNetPlus::Http::CHttpResponse& response) {
+    std::string rel = path;
+    if(rel.empty() || rel == "/")
+        rel = "/index.html";
+
+    fs::path fp = fs::path(m_staticDir) / rel.substr(1);
+    std::error_code ec;
+    if(fs::is_directory(fp, ec))
+        fp /= "index.html";
+
+    if(!fs::exists(fp, ec) || !IsUnderDir(m_staticDir, fp.string())) {
+        SendError(response, 404, "not found");
+        return;
+    }
+
+    std::string body;
+    if(!ReadFile(fp.string(), body)) {
+        SendError(response, 500, "read error");
+        return;
+    }
+    SendBinary(response, 200, MimeType(fp.string()), body);
+}
+
+void CApiServer::ServeThumb(const std::string& query, uvNetPlus::Http::CHttpResponse& response) {
+    std::string thumb = UrlDecode(QueryValue(query, "path"));
+    if(thumb.empty() || !IsUnderDir(m_thumbDir, thumb)) {
+        SendError(response, 403, "forbidden");
+        return;
+    }
+
+    std::string body;
+    if(!ReadFile(thumb, body)) {
+        SendError(response, 404, "not found");
+        return;
+    }
+    SendBinary(response, 200, "image/png", body);
 }
 
 } // namespace linas
