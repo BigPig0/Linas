@@ -1,0 +1,8 @@
+add_subdirectory(core)
+add_subdirectory(metadata)
+add_subdirectory(media)
+add_subdirectory(storage)
+add_subdirectory(auth)
+add_subdirectory(share)
+add_subdirectory(webapi)
+add_subdirectory(backup)

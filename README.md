@@ -1,2 +1,95 @@
 # Linas
-Lithium nas
+
+Lithium NAS —— 一个私有 NAS 系统的功能合集。
+
+Linas 不是一个单一程序，而是一组**功能模块**（媒体库、存储、文件共享、
+用户认证、元数据、Web API、备份……）以及一组**独立可执行程序**的集合。
+每个功能既可以单独运行，也可以组合在一个进程里（例如 `linas-web`）。
+
+## 目录结构
+
+```
+Linas/
+├── CMakeLists.txt          顶层构建：查找依赖、构建各模块与程序
+├── cmake/LinasDeps.cmake   依赖查找
+├── conf/                   运行配置（linas.conf / uvlogplus.properties）
+├── doc/design.md           系统设计文档
+├── src/                    功能模块（编译为静态库 linas_*）
+│   ├── core/               核心框架：应用/模块/日志/配置/调度/数据库
+│   ├── metadata/           媒体元数据存储（sqlite）
+│   ├── media/              媒体库：扫描、签名识别、EXIF、索引
+│   ├── storage/            存储：磁盘发现与容量统计
+│   ├── auth/               用户与认证
+│   ├── share/              文件共享（FTP）
+│   ├── webapi/             Web API（REST）
+│   └── backup/             备份/同步
+└── apps/                   独立可执行程序
+    ├── linas-media         媒体库服务
+    ├── linas-storage       存储管理服务
+    ├── linas-share         文件共享服务
+    └── linas-web           Web 管理服务
+```
+
+## 技术选型与约定（务必遵守）
+
+1. **网络一律使用 uvnetplus**：所有网络协议（HTTP/HTTPS、FTP、TCP/UDP、
+   WebSocket、Redis、AMQP、SIP、KCP…）都基于 `uvnetplus` 实现。
+   若某个新协议 `uvnetplus` 尚未提供，**先在 uvnetplus 中封装**，
+   再回到 Linas 使用；不在 Linas 里直接写 socket / 裸协议。
+2. **数据库一律使用 ludb**：不直接调用 sqlite3 或其它数据库驱动，
+   统一通过 `linas::CDatabase`（封装自 ludb）访问。
+3. **日志一律使用 uvlogplus**：通过 `linas::CLogger` / `LINAS_*` 宏输出，
+   不直接使用 printf / std::cout 作为日志。
+4. **完成一个功能就提交并推送**：每完成一个可工作的功能，
+   及时 `git commit` 并 `git push`，保持小步前进。
+
+## 依赖
+
+Linas **只包含自身的代码**，所有依赖都从 CMake 安装前缀查找，不引用任何
+其它项目的源码路径：
+
+- 自研基础库：`util`、`utilc`、`crypto`、`uvlogplus`、`uvnetplus`、`ludb`
+- 第三方库：`libuv`、`pugixml`、`cJSON`、`sqlite3`、`lua`、`mbedtls`、`hiredis`、
+  `rabbitmq-c`、`osip`
+
+## 编译
+
+```bash
+cmake -S $ROOT/Linas -B $ROOT/build/Linas \
+      -DCMAKE_INSTALL_PREFIX=$INSTALL -DCMAKE_BUILD_TYPE=Release
+cmake --build $ROOT/build/Linas
+```
+
+产物位于 `build/Linas/bin/`：`linas-media`、`linas-storage`、`linas-share`、`linas-web`。
+
+## 运行
+
+在 `Linas/` 目录下运行（以便使用默认的 `./conf/...` 配置）：
+
+```bash
+# 媒体库：扫描 ./media 并索引到 ./data/linas.db
+../build/Linas/bin/linas-media
+
+# Web 管理服务：http://127.0.0.1:8080/api/health
+../build/Linas/bin/linas-web
+
+# 指定配置文件
+../build/Linas/bin/linas-web --config ./conf/linas.conf
+```
+
+Web API（GET）：
+
+| 路径 | 说明 |
+|---|---|
+| `/api/health` | 健康检查 |
+| `/api/disks` | 磁盘列表 |
+| `/api/media?limit=&offset=` | 媒体列表 |
+| `/api/users` | 用户列表 |
+
+## 新增一个功能模块
+
+1. 在 `src/<name>/` 下实现一个类，继承 `linas::IModule`，实现
+   `Name() / Init() / Start() / Stop()`。
+2. 在 `src/<name>/CMakeLists.txt` 中构建静态库并链接依赖。
+3. 在 `src/CMakeLists.txt` 中 `add_subdirectory(<name>)`。
+4. 在需要它的 `apps/*/main.cpp` 中 `app.AddModule(std::make_unique<...>())`。

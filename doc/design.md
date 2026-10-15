@@ -1,0 +1,186 @@
+# Linas 系统设计
+
+> 版本：0.1.0 ｜ 状态：初始骨架
+> 本文描述 Linas（Lithium NAS）重新设计后的系统结构、分层、模块划分与
+> 约定，作为后续开发的依据。
+
+## 1. 背景与目标
+
+`MyNas` 与 `Linas` 原本是两个内容高度重合的仓库：都以一个早期的 “photo”
+图库程序为起点，通过 git 子模块引用同一批基础库。本次将二者合并为 **Linas**
+单仓，并重新设计为一个 NAS 系统的功能合集：
+
+- **一个仓库**：只保留 Linas；去掉全部 git 子模块。
+- **多功能合集，而非单一程序**：媒体库、存储、共享、用户、元数据、Web API、
+  备份等能力各自独立成模块，可自由组合。
+- **多个独立可执行程序**：每个功能可单独作为守护进程运行。
+- **统一风格**：C++20、CMake、统一命名与目录约定。
+
+## 2. 设计原则
+
+1. **只从安装前缀依赖**（遵循工作区 `AGENTS.md`）：
+   Linas 不引用其它项目源码，也不内置子模块；所有依赖（自研基础库与第三方库）
+   统一从 `-DCMAKE_INSTALL_PREFIX` 指定的前缀（约定 `$HOME/install`）查找。
+2. **网络统一走 uvnetplus**：所有网络协议基于 `uvnetplus` 实现；若缺少某协议，
+   先在 `uvnetplus` 中封装，再在 Linas 中使用。Linas 内不出现原生 socket 代码。
+3. **数据库统一走 ludb**：不直接调用 sqlite3 等驱动，统一经 `CDatabase`。
+4. **日志统一走 uvlogplus**：统一经 `CLogger` / `LINAS_*` 宏。
+5. **核心框架 + 功能模块 + 独立程序**：公共设施收敛到 core，功能各自成模块，
+   程序只挑选需要的模块。
+6. **分层清晰、依赖单向**：底层（core/metadata）不依赖上层；上层可依赖下层。
+7. **简单优先**：初始骨架只实现必要能力，避免过度抽象；为后续扩展留出插槽。
+8. **小步提交**：每完成一个可工作的功能即提交并推送。
+9. **风格统一**：见第 8 节。
+
+## 3. 总体架构
+
+```
+                         ┌───────────────────────────────────────────┐
+   可执行程序            │  linas-media  linas-storage  linas-share   │
+   (apps/)               │              linas-web                     │
+                         └───────────────┬───────────────────────────┘
+                                         │ AddModule(...)
+                         ┌───────────────▼───────────────────────────┐
+   功能模块              │ media  storage  share  auth  webapi  backup│
+   (src/*)               └───────────────┬───────────────────────────┘
+                                         │
+                         ┌───────────────▼───────────┐   ┌───────────┐
+   数据/元数据           │  metadata (sqlite)        │──▶│  ludb     │
+   (src/metadata)        └───────────────┬───────────┘   └───────────┘
+                                         │
+                         ┌───────────────▼───────────────────────────┐
+   核心框架              │ core: CApplication / IModule / CScheduler  │
+   (src/core)            │       CLogger / CConfig / CDatabase        │
+                         └───────────────┬───────────────────────────┘
+                                         │
+                         ┌───────────────▼───────────────────────────┐
+   平台依赖              │ uvnetplus / uvlogplus / util / utilc /     │
+                         │ crypto / libuv / sqlite3 / cJSON / ...     │
+                         └───────────────────────────────────────────┘
+                              （全部来自 $HOME/install）
+```
+
+## 4. 核心框架（src/core）
+
+| 组件 | 职责 |
+|---|---|
+| `CApplication` | 进程运行框架：初始化日志/配置、创建 `uv` 事件循环、创建 `uvNetPlus::CNet`、按生命周期驱动模块、处理退出信号 |
+| `IModule` | 功能模块生命周期接口：`Name/Init/Start/Stop` |
+| `CScheduler` | 基于 `uv_timer` 的周期任务调度（`Every/Cancel`） |
+| `CLogger` | 对 `uvLogPlus` 的门面，统一日志系统生命周期，提供 `LINAS_*` 宏 |
+| `CConfig` | 对 `util::Settings` 的门面，按 `[Section]/key` 读取 INI 配置 |
+| `CDatabase` / `CQueryResult` | 对 `ludb` 的 sqlite 封装（打开/执行/查询） |
+
+`CApplication::Run()` 的流程：
+
+```
+Init(日志 → 配置 → 事件循环 → CNet)  →  AddModule(...)
+Run(): 各模块 Init → 各模块 Start → uv_run() → 各模块 Stop → 关闭循环
+```
+
+模块通过 `CApplication&` 获得 `Loop()`、`Net()`、`Scheduler()`，并可用
+`FindModule("name")` 在进程内互相引用（例如 webapi 聚合 storage/media/auth）。
+
+## 5. 功能模块（src/*）
+
+| 模块 | 库 | 说明 | 状态 |
+|---|---|---|---|
+| metadata | `linas_metadata` | 媒体元数据存储（sqlite 建表、增删查） | 可用 |
+| media | `linas_media` | 目录扫描、文件签名识别（jpg/png/bmp/tif/gif/webp/avi/mp4/mov/mpeg）、EXIF（拍摄时间/GPS）、周期索引 | 可用 |
+| storage | `linas_storage` | 磁盘/挂载点发现与容量统计（Linux `/proc/mounts`+`statvfs`；Windows 逻辑盘） | 可用 |
+| auth | `linas_auth` | 用户表、`SHA1(salt+password)` 口令、管理员初始化 | 可用 |
+| share | `linas_share` | FTP 服务端（浏览/下载/上传/改名/增删目录，路径限定在共享根内） | 可用 |
+| webapi | `linas_webapi` | 基于 uvNetPlus 的 REST API（health/disks/media/users） | 可用 |
+| backup | `linas_backup` | 源目录周期性覆盖同步到目标目录 | 可用（默认关闭） |
+
+### 媒体扫描（media）
+
+`CMediaScanner` 用 libuv 异步完成目录遍历与文件头读取，不阻塞事件循环：
+
+```
+Scan(root)
+  └─ 目录队列 → uv_fs_scandir（并发上限 32）
+                  ├─ 子目录 → 入队
+                  └─ 文件   → uv_fs_open → uv_fs_read(前 64KB) → uv_fs_close
+                                 └─ 签名识别 + EXIF 解析 → 回调
+  └─ 队列空且无在途请求 → Done 回调
+```
+
+`CMediaLibrary : IModule` 组合扫描器与元数据存储：按 `scanInterval` 周期扫描，
+把识别结果 upsert 进 `media` 表。
+
+### 数据模型
+
+```sql
+-- metadata
+CREATE TABLE media (
+  path TEXT PRIMARY KEY, name TEXT, format TEXT, kind INTEGER,
+  size INTEGER, mtime INTEGER, taken INTEGER, latitude REAL, longitude REAL);
+
+-- auth
+CREATE TABLE users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE,
+  salt TEXT, password TEXT, role TEXT);
+```
+
+## 6. 进程划分（apps）
+
+| 程序 | 注册模块 | 用途 |
+|---|---|---|
+| `linas-media` | media | 媒体库扫描与索引 |
+| `linas-storage` | storage | 磁盘容量监控 |
+| `linas-share` | auth + share | FTP 文件共享 |
+| `linas-web` | storage + auth + media + webapi | Web 管理服务 |
+
+每个程序是约 20 行的 `main.cpp`：解析参数、创建 `CApplication`、注册模块、`Run()`。
+这样既能让每个功能独立部署，也能用一个进程组合多个功能。
+
+## 7. 构建与依赖
+
+- 顶层 `CMakeLists.txt` 设置 C++20、输出目录、编译选项，`include(LinasDeps)` 后
+  构建 `src/` 与 `apps/`。
+- `cmake/LinasDeps.cmake` 从前缀查找全部依赖，生成两个 INTERFACE 目标：
+  - `linas_platform`：公共头文件目录 + 常用库（UV/日志/网络/工具/加密/序列化/TLS）。
+  - `linas_database`：`ludb` + sqlite 后端（后端需整档链接 `--whole-archive`）。
+- 说明：`libuvnetplus.a` 以 `USE_TLS=ON` 编译，消费方必须一致定义 `USE_TLS`；
+  其内部开启了 redis/amqp/sip，因此还需链接 hiredis/rabbitmq/osip。
+
+```bash
+cmake -S Linas -B build/Linas -DCMAKE_INSTALL_PREFIX=$HOME/install \
+      -DCMAKE_BUILD_TYPE=Release
+cmake --build build/Linas      # 不加 -j
+```
+
+## 8. 代码风格规范
+
+- **语言**：C++20，禁止编译期扩展（`CXX_EXTENSIONS OFF`）。
+- **头文件**：`#pragma once`，头文件与源文件同目录、同名。
+- **命名空间**：统一 `linas`。
+- **命名**：类 `CXxx`、接口 `IXxx`、成员变量 `m_camelCase`、常量 `kXxx`、
+  方法 `PascalCase()`、局部变量 `camelCase`。
+- **头文件包含顺序**：自身头 → 本项目头 → 第三方头 → 标准库。
+- **注释**：中文，说明“为什么/约定”，不复述代码。
+- **错误处理**：`Init()` 返回 `bool` 表示成败；日志使用 `LINAS_*` 宏。
+
+## 9. 配置
+
+`conf/linas.conf`（INI，`key=value`，等号两侧无空格）按模块分 section：
+`[Database]`、`[Media]`、`[Storage]`、`[Share]`、`[Web]`、`[Auth]`、`[Backup]`。
+`conf/uvlogplus.properties` 为日志配置（控制台 + 滚动文件）。
+
+## 10. 已知问题
+
+- **uvnetplus FTP 命令表越界（已修复）**：`ftp_common.cpp` 中 `szFtpCmd`
+  数组少一项（缺 `"CONN"`），而 `FTP_CMD_COUNT` 为 37，导致收到未知命令时
+  越界读取并崩溃。本次已在 `uvnetplus` 源码补齐 `"CONN"` 并重新安装。
+- `util::Settings` 在缺键时向控制台打印 `No key/section` 调试信息，属上游行为。
+
+## 11. 后续路线图
+
+- **媒体库**：缩略图生成、按时间/地点分相册、增量扫描（mtime 比对）、更多格式。
+- **存储**：存储池/卷管理、SMART 状态、挂载/卸载操作。
+- **共享**：WebDAV 服务端、SMB/SFTP 对接、按用户/目录的访问控制。
+- **认证**：会话令牌、REST 鉴权中间件、角色权限模型。
+- **Web**：静态管理前端、任务进度推送（WebSocket）。
+- **元数据**：可切换的 ludb 后端（mysql 等）、迁移与索引优化。
+- **框架**：模块按配置文件自注册；统一指标/健康检查。
