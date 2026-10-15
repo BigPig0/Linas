@@ -710,6 +710,37 @@ void CApiServer::HandleStorage(uvNetPlus::Http::CHttpMsg& msg, const std::string
         return;
     }
 
+    // ---- 磁盘 SMART ----
+    if(path == "/api/storage/smart" && msg.method == METHOD::GET) {
+        SmartInfo info = storage->Smart(UrlDecode(QueryValue(query, "device")));
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddStringToObject(root, "device", info.device.c_str());
+        cJSON_AddBoolToObject(root, "available", info.available);
+        cJSON_AddStringToObject(root, "health", info.health.c_str());
+        cJSON_AddStringToObject(root, "detail", info.detail.c_str());
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    // ---- 挂载/卸载 ----
+    if(path == "/api/storage/mount" && msg.method == METHOD::POST) {
+        std::string error;
+        if(storage->Mount(jsonField("device"), jsonField("mountPoint"), jsonField("fsType"), error))
+            SendOk(response, 200, "mounted");
+        else
+            SendError(response, 400, error.c_str());
+        return;
+    }
+    if(path == "/api/storage/unmount" && msg.method == METHOD::POST) {
+        std::string error;
+        if(storage->Unmount(jsonField("mountPoint"), error))
+            SendOk(response, 200, "unmounted");
+        else
+            SendError(response, 400, error.c_str());
+        return;
+    }
+
     SendError(response, 404, "not found");
 }
 

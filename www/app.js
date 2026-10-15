@@ -115,14 +115,23 @@ async function loadTab(tab) {
 
 async function renderDisks(panel, promise) {
   const disks = await promise;
-  let html = '<table><thead><tr><th>设备</th><th>挂载点</th><th>类型</th><th>总量</th><th>可用</th><th>可移动</th></tr></thead><tbody>';
+  let html = '<table><thead><tr><th>设备</th><th>挂载点</th><th>类型</th><th>总量</th><th>可用</th><th>可移动</th><th></th></tr></thead><tbody>';
   for (const d of disks) {
     const pct = d.total ? Math.round((d.free / d.total) * 100) : 0;
     html += `<tr><td>${d.name}</td><td>${d.mountPoint}</td><td>${d.fsType}</td>` +
             `<td>${humanSize(d.total)}</td><td>${humanSize(d.free)} (${pct}%)</td>` +
-            `<td>${d.removable ? '是' : '否'}</td></tr>`;
+            `<td>${d.removable ? '是' : '否'}</td>` +
+            `<td><button data-smart="${d.name}">SMART</button></td></tr>`;
   }
   panel.innerHTML = html + '</tbody></table>';
+
+  panel.querySelectorAll('[data-smart]').forEach(b => b.onclick = async () => {
+    const res = await api('/api/storage/smart?device=' + encodeURIComponent(b.dataset.smart));
+    const info = await res.json();
+    alert(info.available
+      ? `${info.device}\n健康: ${info.health}\n${info.detail}`
+      : `${info.device}\n不可用: ${info.detail}`);
+  });
 }
 
 async function renderStorage(panel) {

@@ -1,5 +1,9 @@
 #include "storage_manager.h"
 
+#include <cctype>
+#include <cerrno>
+#include <cstdio>
+#include <cstring>
 #include <filesystem>
 
 #include "application.h"
@@ -11,7 +15,9 @@
 #else
 #include <fstream>
 #include <sstream>
+#include <sys/mount.h>
 #include <sys/statvfs.h>
+#include <sys/wait.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -273,6 +279,106 @@ bool CStorageManager::RemoveVolume(const std::string& name) {
         return false;
     }
     return m_db.Execute("DELETE FROM volumes WHERE name='" + Escape(name) + "';");
+}
+
+SmartInfo CStorageManager::Smart(const std::string& device) {
+    SmartInfo info;
+    info.device = device;
+
+    // 仅接受 /dev/ 下的设备路径，避免命令注入
+    if(device.rfind("/dev/", 0) != 0) {
+        info.detail = "非法设备路径";
+        return info;
+    }
+    for(char c : device) {
+        if(!(std::isalnum(static_cast<unsigned char>(c)) || c == '/' || c == '.' || c == '_' || c == '-')) {
+            info.detail = "非法设备路径";
+            return info;
+        }
+    }
+
+    std::string command = "smartctl -H " + device + " 2>&1";
+    FILE* pipe = popen(command.c_str(), "r");
+    if(pipe == nullptr) {
+        info.detail = "无法执行 smartctl";
+        return info;
+    }
+
+    std::string output;
+    char buffer[512];
+    while(fgets(buffer, sizeof(buffer), pipe) != nullptr)
+        output += buffer;
+    int status = pclose(pipe);
+    int exitCode = (status != -1 && WIFEXITED(status)) ? WEXITSTATUS(status) : -1;
+
+    if(output.empty() || exitCode == 127
+       || output.find("not found") != std::string::npos
+       || output.find("No such file") != std::string::npos) {
+        info.detail = "smartctl 不可用（未安装？）";
+        return info;
+    }
+
+    info.available = true;
+    if(output.find("PASSED") != std::string::npos || output.find("OK") != std::string::npos)
+        info.health = "PASSED";
+    else if(output.find("FAILED") != std::string::npos)
+        info.health = "FAILED";
+    else
+        info.health = "UNKNOWN";
+
+    size_t nl = output.find('\n');
+    info.detail = nl == std::string::npos ? output : output.substr(0, nl);
+    return info;
+}
+
+bool CStorageManager::Mount(const std::string& device, const std::string& mountPoint,
+                            const std::string& fsType, std::string& error) {
+    if(device.empty() || mountPoint.empty()) {
+        error = "device/mountPoint 不能为空";
+        return false;
+    }
+
+    std::error_code ec;
+    fs::create_directories(mountPoint, ec);
+
+#ifdef WINDOWS_IMPL
+    error = "Windows 暂不支持该操作";
+    return false;
+#else
+    std::string type = fsType;
+    if(type.empty())
+        type = "auto"; // mount(2) 不接受 auto，回车后由内核探测通常需指定类型
+
+    int ret = ::mount(device.c_str(), mountPoint.c_str(), type == "auto" ? nullptr : type.c_str(),
+                      0, nullptr);
+    if(ret != 0) {
+        error = std::strerror(errno);
+        return false;
+    }
+    LINAS_INFO("已挂载 %s -> %s", device.c_str(), mountPoint.c_str());
+    Refresh();
+    return true;
+#endif
+}
+
+bool CStorageManager::Unmount(const std::string& mountPoint, std::string& error) {
+    if(mountPoint.empty()) {
+        error = "mountPoint 不能为空";
+        return false;
+    }
+
+#ifdef WINDOWS_IMPL
+    error = "Windows 暂不支持该操作";
+    return false;
+#else
+    if(::umount2(mountPoint.c_str(), 0) != 0) {
+        error = std::strerror(errno);
+        return false;
+    }
+    LINAS_INFO("已卸载 %s", mountPoint.c_str());
+    Refresh();
+    return true;
+#endif
 }
 
 std::vector<StorageVolume> CStorageManager::ListVolumes() {
