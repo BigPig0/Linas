@@ -94,7 +94,8 @@ Web API：
 | POST | `/api/storage/pools` | 新建存储池（`{name,path}`） |
 | DELETE | `/api/storage/pools?name=` | 删除存储池 |
 | GET | `/api/storage/volumes` | 存储卷列表 |
-| POST | `/api/storage/volumes` | 新建存储卷（`{pool,name}`） |
+| POST | `/api/storage/volumes` | 新建存储卷（`{pool,name,quota?}`） |
+| POST | `/api/storage/volumes/quota` | 设置卷软配额（`{name,quota}`，0=不限） |
 | DELETE | `/api/storage/volumes?name=` | 删除存储卷 |
 | GET | `/api/users` | 用户列表（管理员） |
 | POST | `/api/users` | 新建用户 `{username,password,role}`（管理员） |

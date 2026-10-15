@@ -36,8 +36,10 @@ struct StorageVolume {
     std::string name;
     std::string pool;
     std::string path;
-    uint64_t    totalBytes = 0;
-    uint64_t    freeBytes = 0;
+    uint64_t    totalBytes = 0;   // 所在文件系统总容量
+    uint64_t    freeBytes = 0;    // 所在文件系统可用容量
+    uint64_t    quota = 0;        // 软配额（字节，0=不限）
+    uint64_t    usedBytes = 0;    // 卷目录已用（递归统计）
 };
 
 /**
@@ -67,13 +69,17 @@ public:
     bool RemovePool(const std::string& name);
     std::vector<StoragePool> ListPools();
 
-    bool CreateVolume(const std::string& pool, const std::string& name);
+    bool CreateVolume(const std::string& pool, const std::string& name, uint64_t quota = 0);
     bool RemoveVolume(const std::string& name);
+    /** 设置卷的软配额（0=不限）。 */
+    bool SetQuota(const std::string& name, uint64_t quota);
     std::vector<StorageVolume> ListVolumes();
 
 private:
     bool InitSchema();
     static bool Capacity(const std::string& path, uint64_t& total, uint64_t& free);
+    /** 递归统计目录下普通文件的总大小。 */
+    static uint64_t DirectoryUsage(const std::string& path);
 
     CApplication*         m_app = nullptr;
     CDatabase             m_db;

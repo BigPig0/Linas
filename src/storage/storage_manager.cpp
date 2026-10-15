@@ -103,19 +103,33 @@ bool CStorageManager::Init(CApplication& app) {
 }
 
 bool CStorageManager::InitSchema() {
-    return m_db.Execute(
-               "CREATE TABLE IF NOT EXISTS pools ("
-               "  id      INTEGER PRIMARY KEY AUTOINCREMENT,"
-               "  name    TEXT UNIQUE,"
-               "  path    TEXT"
-               ");")
-        && m_db.Execute(
-               "CREATE TABLE IF NOT EXISTS volumes ("
-               "  id      INTEGER PRIMARY KEY AUTOINCREMENT,"
-               "  name    TEXT UNIQUE,"
-               "  pool    TEXT,"
-               "  path    TEXT"
-               ");");
+    bool ok = m_db.Execute(
+        "CREATE TABLE IF NOT EXISTS pools ("
+        "  id      INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "  name    TEXT UNIQUE,"
+        "  path    TEXT"
+        ");");
+    ok = ok && m_db.Execute(
+        "CREATE TABLE IF NOT EXISTS volumes ("
+        "  id      INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "  name    TEXT UNIQUE,"
+        "  pool    TEXT,"
+        "  path    TEXT,"
+        "  quota   INTEGER"
+        ");");
+    // 兼容旧库：补充 quota 列（已存在时失败，忽略即可）
+    m_db.Execute("ALTER TABLE volumes ADD COLUMN quota INTEGER;");
+    return ok;
+}
+
+uint64_t CStorageManager::DirectoryUsage(const std::string& path) {
+    std::error_code ec;
+    uint64_t total = 0;
+    for(const auto& entry : fs::recursive_directory_iterator(path, ec)) {
+        if(entry.is_regular_file(ec))
+            total += entry.file_size(ec);
+    }
+    return total;
 }
 
 void CStorageManager::Start() {
@@ -214,7 +228,7 @@ std::vector<StoragePool> CStorageManager::ListPools() {
     return pools;
 }
 
-bool CStorageManager::CreateVolume(const std::string& poolName, const std::string& name) {
+bool CStorageManager::CreateVolume(const std::string& poolName, const std::string& name, uint64_t quota) {
     if(poolName.empty() || name.empty())
         return false;
 
@@ -234,12 +248,17 @@ bool CStorageManager::CreateVolume(const std::string& poolName, const std::strin
         return false;
     }
 
-    bool ok = m_db.Execute("INSERT OR REPLACE INTO volumes(name,pool,path) VALUES('"
+    bool ok = m_db.Execute("INSERT OR REPLACE INTO volumes(name,pool,path,quota) VALUES('"
                            + Escape(name) + "','" + Escape(poolName) + "','"
-                           + Escape(volumePath.string()) + "');");
+                           + Escape(volumePath.string()) + "'," + std::to_string(quota) + ");");
     if(ok)
         LINAS_INFO("已创建存储卷: %s (池 %s)", name.c_str(), poolName.c_str());
     return ok;
+}
+
+bool CStorageManager::SetQuota(const std::string& name, uint64_t quota) {
+    return m_db.Execute("UPDATE volumes SET quota=" + std::to_string(quota)
+                        + " WHERE name='" + Escape(name) + "';");
 }
 
 bool CStorageManager::RemoveVolume(const std::string& name) {
@@ -258,7 +277,7 @@ bool CStorageManager::RemoveVolume(const std::string& name) {
 
 std::vector<StorageVolume> CStorageManager::ListVolumes() {
     std::vector<StorageVolume> volumes;
-    auto result = m_db.Query("SELECT id,name,pool,path FROM volumes ORDER BY pool,name;");
+    auto result = m_db.Query("SELECT id,name,pool,path,quota FROM volumes ORDER BY pool,name;");
     if(result == nullptr)
         return volumes;
 
@@ -268,7 +287,9 @@ std::vector<StorageVolume> CStorageManager::ListVolumes() {
         volume.name = result->GetString(2);
         volume.pool = result->GetString(3);
         volume.path = result->GetString(4);
+        volume.quota = static_cast<uint64_t>(result->GetInt64(5));
         Capacity(volume.path, volume.totalBytes, volume.freeBytes);
+        volume.usedBytes = DirectoryUsage(volume.path);
         volumes.push_back(std::move(volume));
     }
     return volumes;
