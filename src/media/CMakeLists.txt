@@ -2,6 +2,7 @@ add_library(linas_media STATIC
     file_signature.cpp
     exif_parser.cpp
     media_scanner.cpp
+    thumbnail.cpp
     media_library.cpp
     third_party/easyexif/exif.cpp)
 
@@ -10,3 +11,18 @@ target_include_directories(linas_media PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(linas_media PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/easyexif)
 
 target_link_libraries(linas_media PUBLIC linas_core linas_metadata)
+
+# 缩略图：ffmpeg（可选）
+if(LINAS_HAS_FFMPEG)
+    target_include_directories(linas_media PRIVATE ${LINAS_AV_INC})
+    target_compile_definitions(linas_media PRIVATE LINAS_HAS_FFMPEG)
+    target_link_libraries(linas_media PUBLIC
+        ${LINAS_AVFORMAT_LIB}
+        ${LINAS_AVCODEC_LIB}
+        ${LINAS_SWSCALE_LIB}
+        ${LINAS_SWRESAMPLE_LIB}
+        ${LINAS_AVUTIL_LIB}
+        ${LINAS_X264_LIB}
+        ${LINAS_ZLIB_LIB}
+        m)
+endif()

@@ -51,6 +51,7 @@ Linas **只包含自身的代码**，所有依赖都从 CMake 安装前缀查找
 - 自研基础库：`util`、`utilc`、`crypto`、`uvlogplus`、`uvnetplus`、`ludb`
 - 第三方库：`libuv`、`pugixml`、`cJSON`、`sqlite3`、`lua`、`mbedtls`、`hiredis`、
   `rabbitmq-c`、`osip`
+- 可选：`ffmpeg`（`avformat`/`avcodec`/`swscale`/`avutil`/`x264`）—— 缺失时自动禁用媒体缩略图
 
 ## 编译
 
@@ -85,7 +86,7 @@ Web API：
 | POST | `/api/login` | 登录，body `{"username","password"}`，返回令牌（公开） |
 | POST | `/api/logout` | 注销（公开） |
 | GET | `/api/disks` | 磁盘列表 |
-| GET | `/api/media?limit=&offset=` | 媒体列表 |
+| GET | `/api/media?limit=&offset=` | 媒体列表（含 `thumb` 缩略图路径） |
 | GET | `/api/users` | 用户列表 |
 
 除公开接口外，需携带令牌：`Authorization: Bearer <token>`（也支持

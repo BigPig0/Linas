@@ -79,6 +79,23 @@ linas_require_lib(LINAS_AMQP_LIB        "rabbitmq")
 linas_require_lib(LINAS_OSIP_LIB        "osip2")
 linas_require_lib(LINAS_OSIPPARSER_LIB  "osipparser2")
 
+# ---- ffmpeg（媒体缩略图，可选）----
+find_path(LINAS_AV_INC NAMES libavformat/avformat.h PATHS "${_linas_prefix}/include" NO_DEFAULT_PATH)
+find_library(LINAS_AVFORMAT_LIB NAMES avformat PATHS "${_linas_prefix}/lib" NO_DEFAULT_PATH)
+find_library(LINAS_AVCODEC_LIB  NAMES avcodec  PATHS "${_linas_prefix}/lib" NO_DEFAULT_PATH)
+find_library(LINAS_AVUTIL_LIB   NAMES avutil   PATHS "${_linas_prefix}/lib" NO_DEFAULT_PATH)
+find_library(LINAS_SWSCALE_LIB  NAMES swscale  PATHS "${_linas_prefix}/lib" NO_DEFAULT_PATH)
+find_library(LINAS_SWRESAMPLE_LIB NAMES swresample PATHS "${_linas_prefix}/lib" NO_DEFAULT_PATH)
+find_library(LINAS_X264_LIB     NAMES x264     PATHS "${_linas_prefix}/lib" NO_DEFAULT_PATH)
+
+if(LINAS_AV_INC AND LINAS_AVFORMAT_LIB AND LINAS_AVCODEC_LIB AND LINAS_AVUTIL_LIB AND LINAS_SWSCALE_LIB)
+    set(LINAS_HAS_FFMPEG ON)
+    message(STATUS "Linas: ffmpeg found, 启用媒体缩略图")
+else()
+    set(LINAS_HAS_FFMPEG OFF)
+    message(WARNING "Linas: 未找到 ffmpeg，媒体缩略图将被禁用")
+endif()
+
 # ---- 公共平台依赖 ----
 # 注意：libuvnetplus.a 在 USE_TLS=ON 下编译，虚表包含 TLS 接口，
 #       因此消费方必须一致地定义 USE_TLS。

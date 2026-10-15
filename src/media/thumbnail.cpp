@@ -1,0 +1,165 @@
+#include "thumbnail.h"
+
+#include "log.h"
+
+#ifdef LINAS_HAS_FFMPEG
+
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/imgutils.h>
+#include <libswscale/swscale.h>
+}
+
+#include <cstdio>
+#include <fstream>
+#include <vector>
+
+namespace linas {
+
+namespace {
+
+/** 取出一帧（视频取首帧，图片取该帧）。 */
+bool DecodeFirstFrame(const std::string& path, AVFrame* frame) {
+    AVFormatContext* fmt = nullptr;
+    if(avformat_open_input(&fmt, path.c_str(), nullptr, nullptr) < 0)
+        return false;
+
+    bool ok = false;
+    AVCodecContext* dec = nullptr;
+
+    do {
+        if(avformat_find_stream_info(fmt, nullptr) < 0)
+            break;
+
+        const AVCodec* codec = nullptr;
+        int streamIndex = av_find_best_stream(fmt, AVMEDIA_TYPE_VIDEO, -1, -1, &codec, 0);
+        if(streamIndex < 0 || codec == nullptr)
+            break;
+
+        AVStream* stream = fmt->streams[streamIndex];
+        dec = avcodec_alloc_context3(codec);
+        if(dec == nullptr)
+            break;
+        if(avcodec_parameters_to_context(dec, stream->codecpar) < 0)
+            break;
+        if(avcodec_open2(dec, codec, nullptr) < 0)
+            break;
+
+        AVPacket* packet = av_packet_alloc();
+        if(packet == nullptr)
+            break;
+
+        while(av_read_frame(fmt, packet) >= 0) {
+            if(packet->stream_index == streamIndex) {
+                if(avcodec_send_packet(dec, packet) == 0
+                   && avcodec_receive_frame(dec, frame) == 0) {
+                    ok = true;
+                    break;
+                }
+            }
+            av_packet_unref(packet);
+        }
+        av_packet_free(&packet);
+    } while(false);
+
+    if(dec != nullptr)
+        avcodec_free_context(&dec);
+    if(fmt != nullptr)
+        avformat_close_input(&fmt);
+    return ok;
+}
+
+/** 把 RGB24 帧编码为 PNG 写入文件。 */
+bool EncodePng(const AVFrame* rgb, int width, int height, const std::string& dstPath) {
+    const AVCodec* encoder = avcodec_find_encoder(AV_CODEC_ID_PNG);
+    if(encoder == nullptr)
+        return false;
+
+    AVCodecContext* enc = avcodec_alloc_context3(encoder);
+    if(enc == nullptr)
+        return false;
+    enc->width = width;
+    enc->height = height;
+    enc->pix_fmt = AV_PIX_FMT_RGB24;
+    enc->time_base = AVRational{1, 25};
+
+    bool ok = false;
+    AVPacket* packet = nullptr;
+    if(avcodec_open2(enc, encoder, nullptr) == 0) {
+        packet = av_packet_alloc();
+        if(packet != nullptr && avcodec_send_frame(enc, const_cast<AVFrame*>(rgb)) == 0
+           && avcodec_receive_packet(enc, packet) == 0) {
+            std::ofstream out(dstPath, std::ios::binary);
+            if(out)
+                ok = out.write(reinterpret_cast<const char*>(packet->data), packet->size).good();
+        }
+    }
+
+    if(packet != nullptr)
+        av_packet_free(&packet);
+    avcodec_free_context(&enc);
+    return ok;
+}
+
+} // namespace
+
+bool CThumbnailer::Generate(const std::string& srcPath, const std::string& dstPath, int maxSize) {
+    if(maxSize <= 0)
+        maxSize = 320;
+
+    AVFrame* frame = av_frame_alloc();
+    if(frame == nullptr)
+        return false;
+
+    bool ok = false;
+    if(DecodeFirstFrame(srcPath, frame) && frame->width > 0 && frame->height > 0) {
+        int srcW = frame->width;
+        int srcH = frame->height;
+        double scale = static_cast<double>(maxSize) / (srcW > srcH ? srcW : srcH);
+        if(scale > 1.0)
+            scale = 1.0;
+        int dstW = srcW > 0 ? static_cast<int>(srcW * scale) : 1;
+        int dstH = srcH > 0 ? static_cast<int>(srcH * scale) : 1;
+        if(dstW < 1) dstW = 1;
+        if(dstH < 1) dstH = 1;
+
+        SwsContext* sws = sws_getContext(srcW, srcH, static_cast<AVPixelFormat>(frame->format),
+                                         dstW, dstH, AV_PIX_FMT_RGB24,
+                                         SWS_BILINEAR, nullptr, nullptr, nullptr);
+        if(sws != nullptr) {
+            AVFrame* rgb = av_frame_alloc();
+            if(rgb != nullptr) {
+                rgb->format = AV_PIX_FMT_RGB24;
+                rgb->width = dstW;
+                rgb->height = dstH;
+                if(av_frame_get_buffer(rgb, 32) == 0) {
+                    sws_scale(sws, frame->data, frame->linesize, 0, srcH, rgb->data, rgb->linesize);
+                    ok = EncodePng(rgb, dstW, dstH, dstPath);
+                }
+                av_frame_free(&rgb);
+            }
+            sws_freeContext(sws);
+        }
+    }
+
+    av_frame_free(&frame);
+    return ok;
+}
+
+} // namespace linas
+
+#else // !LINAS_HAS_FFMPEG
+
+namespace linas {
+
+bool CThumbnailer::Generate(const std::string& srcPath, const std::string& dstPath, int maxSize) {
+    (void)srcPath;
+    (void)dstPath;
+    (void)maxSize;
+    return false;
+}
+
+} // namespace linas
+
+#endif

@@ -86,7 +86,7 @@ Run(): 各模块 Init → 各模块 Start → uv_run() → 各模块 Stop → �
 | 模块 | 库 | 说明 | 状态 |
 |---|---|---|---|
 | metadata | `linas_metadata` | 媒体元数据存储（sqlite 建表、增删查） | 可用 |
-| media | `linas_media` | 目录扫描、文件签名识别（jpg/png/bmp/tif/gif/webp/avi/mp4/mov/mpeg）、EXIF（拍摄时间/GPS）、周期索引 | 可用 |
+| media | `linas_media` | 目录扫描、文件签名识别（jpg/png/bmp/tif/gif/webp/avi/mp4/mov/mpeg）、EXIF（拍摄时间/GPS）、增量索引、缩略图（ffmpeg） | 可用 |
 | storage | `linas_storage` | 磁盘/挂载点发现与容量统计（Linux `/proc/mounts`+`statvfs`；Windows 逻辑盘） | 可用 |
 | auth | `linas_auth` | 用户表、`SHA1(salt+password)` 口令、管理员初始化、内存会话（登录/校验/注销） | 可用 |
 | share | `linas_share` | FTP 服务端 + WebDAV 服务端（浏览/下载/上传/改名/增删/复制/移动，路径限定在共享根内） | 可用 |
@@ -108,6 +108,14 @@ Scan(root)
 
 `CMediaLibrary : IModule` 组合扫描器与元数据存储：按 `scanInterval` 周期扫描，
 把识别结果 upsert 进 `media` 表。
+
+**增量扫描**：扫描前从 `media` 表读取 `path -> (mtime,size)` 索引；命中且未变化
+的文件跳过重建；扫描结束后把未再出现的路径从库中删除。
+
+**缩略图**：对图片/视频用 ffmpeg（libavformat/libavcodec/libswscale）解码并
+缩放，编码为 PNG 存入 `thumbDir`，路径记录到 `media.thumb`；源文件不能解码时
+自动降级（无缩略图）。注意：当前缩略图在事件循环线程内同步生成，后续可移到
+工作线程。
 
 ### 共享服务（share）
 

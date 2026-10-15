@@ -1,7 +1,10 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "database.h"
@@ -32,6 +35,7 @@ struct MediaRecord {
     int64_t     taken = 0;   // 拍摄时间（unix 秒，0 表示未知）
     double      latitude = 0.0;
     double      longitude = 0.0;
+    std::string thumb;       // 缩略图路径（空表示无）
 };
 
 /**
@@ -46,6 +50,12 @@ public:
     bool RemoveMedia(const std::string& path);
     long long CountMedia();
     std::vector<MediaRecord> ListMedia(int limit, int offset);
+
+    /** 索引：path -> (mtime, size)，用于增量扫描比对。 */
+    std::map<std::string, std::pair<int64_t, uint64_t>> Index();
+
+    /** 删除不在 present 集合中的记录（源文件已消失），返回删除条数。 */
+    size_t RemoveMissing(const std::set<std::string>& present);
 
 private:
     bool InitSchema();
