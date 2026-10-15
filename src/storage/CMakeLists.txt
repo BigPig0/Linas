@@ -1,5 +1,5 @@
 add_library(linas_storage STATIC
-    disk_manager.cpp)
+    storage_manager.cpp)
 
 target_include_directories(linas_storage PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 

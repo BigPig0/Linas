@@ -3,9 +3,9 @@
 #include "api_server.h"
 #include "app_args.h"
 #include "auth_manager.h"
-#include "disk_manager.h"
 #include "linas.h"
 #include "media_library.h"
+#include "storage_manager.h"
 
 int main(int argc, char** argv) {
     linas::AppArgs args;
@@ -18,7 +18,7 @@ int main(int argc, char** argv) {
     if(!app.Init(args.config, args.logConfig))
         return 1;
 
-    app.AddModule(std::make_unique<linas::CDiskManager>());
+    app.AddModule(std::make_unique<linas::CStorageManager>());
     app.AddModule(std::make_unique<linas::CAuthManager>());
     app.AddModule(std::make_unique<linas::CMediaLibrary>());
     app.AddModule(std::make_unique<linas::CApiServer>());

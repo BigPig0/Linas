@@ -9,9 +9,9 @@
 #include "auth_manager.h"
 #include "config.h"
 #include "cJSON.h"
-#include "disk_manager.h"
 #include "log.h"
 #include "media_library.h"
+#include "storage_manager.h"
 
 namespace linas {
 
@@ -318,6 +318,12 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         return;
     }
 
+    // ---- 存储池/卷（支持 GET/POST/DELETE）----
+    if(path.rfind("/api/storage/", 0) == 0) {
+        HandleStorage(msg, path, query, response);
+        return;
+    }
+
     if(msg.method != METHOD::GET) {
         SendError(response, 405, "method not allowed");
         return;
@@ -331,7 +337,7 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
 
     if(path == "/api/disks") {
         cJSON* root = cJSON_CreateArray();
-        auto* disks = dynamic_cast<CDiskManager*>(m_app->FindModule("storage"));
+        auto* disks = dynamic_cast<CStorageManager*>(m_app->FindModule("storage"));
         if(disks != nullptr) {
             for(const auto& disk : disks->Disks()) {
                 cJSON* item = cJSON_CreateObject();
@@ -386,6 +392,88 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         SendJson(response, root);
         cJSON_Delete(root);
         return;
+    }
+
+    SendError(response, 404, "not found");
+}
+
+void CApiServer::HandleStorage(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                               const std::string& query, uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+
+    auto* storage = dynamic_cast<CStorageManager*>(m_app->FindModule("storage"));
+    if(storage == nullptr) {
+        SendError(response, 503, "storage module not available");
+        return;
+    }
+
+    auto jsonField = [&msg](const char* key) -> std::string {
+        cJSON* body = cJSON_Parse(msg.content.c_str());
+        if(body == nullptr)
+            return "";
+        cJSON* item = cJSON_GetObjectItemCaseSensitive(body, key);
+        std::string value = cJSON_IsString(item) ? item->valuestring : "";
+        cJSON_Delete(body);
+        return value;
+    };
+
+    // ---- 存储池 ----
+    if(path == "/api/storage/pools") {
+        if(msg.method == METHOD::GET) {
+            cJSON* root = cJSON_CreateArray();
+            for(const auto& pool : storage->ListPools()) {
+                cJSON* item = cJSON_CreateObject();
+                cJSON_AddNumberToObject(item, "id", pool.id);
+                cJSON_AddStringToObject(item, "name", pool.name.c_str());
+                cJSON_AddStringToObject(item, "path", pool.path.c_str());
+                cJSON_AddNumberToObject(item, "total", static_cast<double>(pool.totalBytes));
+                cJSON_AddNumberToObject(item, "free", static_cast<double>(pool.freeBytes));
+                cJSON_AddItemToArray(root, item);
+            }
+            SendJson(response, root);
+            cJSON_Delete(root);
+            return;
+        }
+        if(msg.method == METHOD::POST) {
+            bool ok = storage->CreatePool(jsonField("name"), jsonField("path"));
+            SendError(response, ok ? 201 : 400, ok ? "created" : "create failed");
+            return;
+        }
+        if(msg.method == METHOD::DEL) {
+            bool ok = storage->RemovePool(UrlDecode(QueryValue(query, "name")));
+            SendError(response, ok ? 200 : 404, ok ? "removed" : "not found");
+            return;
+        }
+    }
+
+    // ---- 存储卷 ----
+    if(path == "/api/storage/volumes") {
+        if(msg.method == METHOD::GET) {
+            cJSON* root = cJSON_CreateArray();
+            for(const auto& volume : storage->ListVolumes()) {
+                cJSON* item = cJSON_CreateObject();
+                cJSON_AddNumberToObject(item, "id", volume.id);
+                cJSON_AddStringToObject(item, "name", volume.name.c_str());
+                cJSON_AddStringToObject(item, "pool", volume.pool.c_str());
+                cJSON_AddStringToObject(item, "path", volume.path.c_str());
+                cJSON_AddNumberToObject(item, "total", static_cast<double>(volume.totalBytes));
+                cJSON_AddNumberToObject(item, "free", static_cast<double>(volume.freeBytes));
+                cJSON_AddItemToArray(root, item);
+            }
+            SendJson(response, root);
+            cJSON_Delete(root);
+            return;
+        }
+        if(msg.method == METHOD::POST) {
+            bool ok = storage->CreateVolume(jsonField("pool"), jsonField("name"));
+            SendError(response, ok ? 201 : 400, ok ? "created" : "create failed");
+            return;
+        }
+        if(msg.method == METHOD::DEL) {
+            bool ok = storage->RemoveVolume(UrlDecode(QueryValue(query, "name")));
+            SendError(response, ok ? 200 : 404, ok ? "removed" : "not found");
+            return;
+        }
     }
 
     SendError(response, 404, "not found");

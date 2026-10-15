@@ -62,6 +62,7 @@ async function loadTab(tab) {
   panel.innerHTML = '加载中…';
   try {
     if (tab === 'disks') return renderDisks(panel, (await api('/api/disks')).json());
+    if (tab === 'storage') return renderStorage(panel);
     if (tab === 'media') return renderMedia(panel, (await api('/api/media?limit=60')).json());
     if (tab === 'users') return renderUsers(panel, (await api('/api/users')).json());
   } catch (e) {
@@ -80,6 +81,58 @@ async function renderDisks(panel, promise) {
             `<td>${d.removable ? '是' : '否'}</td></tr>`;
   }
   panel.innerHTML = html + '</tbody></table>';
+}
+
+async function renderStorage(panel) {
+  const pools = await (await api('/api/storage/pools')).json();
+  const volumes = await (await api('/api/storage/volumes')).json();
+
+  let html = '<h3>存储池 <button id="newPool">新建池</button></h3>';
+  html += '<table><thead><tr><th>名称</th><th>路径</th><th>总量</th><th>可用</th><th></th></tr></thead><tbody>';
+  for (const p of pools) {
+    html += `<tr><td>${p.name}</td><td>${p.path}</td><td>${humanSize(p.total)}</td>` +
+            `<td>${humanSize(p.free)}</td><td><button data-del-pool="${p.name}">删除</button></td></tr>`;
+  }
+  html += '</tbody></table>';
+
+  html += '<h3>存储卷 <button id="newVolume">新建卷</button></h3>';
+  html += '<table><thead><tr><th>名称</th><th>池</th><th>路径</th><th>可用</th><th></th></tr></thead><tbody>';
+  for (const v of volumes) {
+    html += `<tr><td>${v.name}</td><td>${v.pool}</td><td>${v.path}</td>` +
+            `<td>${humanSize(v.free)}</td><td><button data-del-vol="${v.name}">删除</button></td></tr>`;
+  }
+  panel.innerHTML = html + '</tbody></table>';
+
+  panel.querySelector('#newPool').onclick = async () => {
+    const name = prompt('池名称'); if (!name) return;
+    const path = prompt('池路径', './data/pool/' + name); if (!path) return;
+    await api('/api/storage/pools', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, path })
+    });
+    loadTab('storage');
+  };
+  panel.querySelector('#newVolume').onclick = async () => {
+    const pool = prompt('所属池'); if (!pool) return;
+    const name = prompt('卷名称'); if (!name) return;
+    await api('/api/storage/volumes', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pool, name })
+    });
+    loadTab('storage');
+  };
+  panel.querySelectorAll('[data-del-pool]').forEach(b => b.onclick = async () => {
+    if (confirm('删除存储池 ' + b.dataset.delPool + ' ?')) {
+      await api('/api/storage/pools?name=' + encodeURIComponent(b.dataset.delPool), { method: 'DELETE' });
+      loadTab('storage');
+    }
+  });
+  panel.querySelectorAll('[data-del-vol]').forEach(b => b.onclick = async () => {
+    if (confirm('删除存储卷 ' + b.dataset.delVol + ' ?')) {
+      await api('/api/storage/volumes?name=' + encodeURIComponent(b.dataset.delVol), { method: 'DELETE' });
+      loadTab('storage');
+    }
+  });
 }
 
 async function renderMedia(panel, promise) {

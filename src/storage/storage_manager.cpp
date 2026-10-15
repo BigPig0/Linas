@@ -1,0 +1,277 @@
+#include "storage_manager.h"
+
+#include <filesystem>
+
+#include "application.h"
+#include "config.h"
+#include "log.h"
+
+#ifdef WINDOWS_IMPL
+#include <windows.h>
+#else
+#include <fstream>
+#include <sstream>
+#include <sys/statvfs.h>
+#endif
+
+namespace fs = std::filesystem;
+
+namespace linas {
+
+namespace {
+
+std::string Escape(const std::string& value) {
+    std::string out;
+    out.reserve(value.size());
+    for(char c : value) {
+        if(c == '\'')
+            out.push_back('\'');
+        out.push_back(c);
+    }
+    return out;
+}
+
+#ifndef WINDOWS_IMPL
+bool IsPseudoFs(const std::string& fs) {
+    static const char* kSkip[] = {
+        "proc", "sysfs", "devpts", "cgroup", "cgroup2", "securityfs", "debugfs",
+        "tracefs", "mqueue", "hugetlbfs", "fusectl", "configfs", "binfmt_misc",
+        "pstore", "bpf", "autofs", "rpc_pipefs", "nsfs", "overlay", "squashfs"
+    };
+    for(const char* s : kSkip) {
+        if(fs == s)
+            return true;
+    }
+    return false;
+}
+
+bool IsRemovable(const std::string& mountPoint) {
+    return mountPoint.rfind("/media/", 0) == 0 || mountPoint.rfind("/run/media/", 0) == 0;
+}
+#endif
+
+} // namespace
+
+bool CStorageManager::Capacity(const std::string& path, uint64_t& total, uint64_t& free) {
+    total = 0;
+    free = 0;
+#ifdef WINDOWS_IMPL
+    ULARGE_INTEGER freeBytes{}, totalBytes{};
+    if(GetDiskFreeSpaceExA(path.c_str(), &freeBytes, &totalBytes, nullptr)) {
+        total = totalBytes.QuadPart;
+        free = freeBytes.QuadPart;
+        return true;
+    }
+#else
+    struct statvfs vfs{};
+    if(statvfs(path.c_str(), &vfs) == 0) {
+        total = static_cast<uint64_t>(vfs.f_blocks) * vfs.f_frsize;
+        free = static_cast<uint64_t>(vfs.f_bavail) * vfs.f_frsize;
+        return true;
+    }
+#endif
+    return false;
+}
+
+bool CStorageManager::Init(CApplication& app) {
+    m_app = &app;
+    m_interval = static_cast<unsigned>(CConfig::GetInt("Storage", "pollInterval", 30));
+    m_defaultPool = CConfig::Get("Storage", "defaultPool", "");
+
+    std::string dbFile = CConfig::Get("Database", "file", "./data/linas.db");
+    std::error_code ec;
+    fs::create_directories(fs::path(dbFile).parent_path(), ec);
+
+    if(!m_db.Open(dbFile) || !InitSchema()) {
+        LINAS_ERROR("存储元数据初始化失败: %s", dbFile.c_str());
+        return false;
+    }
+
+    Refresh();
+
+    if(!m_defaultPool.empty()) {
+        auto pools = ListPools();
+        bool hasDefault = false;
+        for(const auto& pool : pools) {
+            if(pool.name == "default")
+                hasDefault = true;
+        }
+        if(!hasDefault)
+            CreatePool("default", m_defaultPool);
+    }
+    return true;
+}
+
+bool CStorageManager::InitSchema() {
+    return m_db.Execute(
+               "CREATE TABLE IF NOT EXISTS pools ("
+               "  id      INTEGER PRIMARY KEY AUTOINCREMENT,"
+               "  name    TEXT UNIQUE,"
+               "  path    TEXT"
+               ");")
+        && m_db.Execute(
+               "CREATE TABLE IF NOT EXISTS volumes ("
+               "  id      INTEGER PRIMARY KEY AUTOINCREMENT,"
+               "  name    TEXT UNIQUE,"
+               "  pool    TEXT,"
+               "  path    TEXT"
+               ");");
+}
+
+void CStorageManager::Start() {
+    if(m_interval > 0) {
+        m_timer = m_app->Scheduler().Every(
+            static_cast<uint64_t>(m_interval) * 1000,
+            [this]() { Refresh(); });
+    }
+}
+
+void CStorageManager::Stop() {
+    if(m_timer != 0) {
+        m_app->Scheduler().Cancel(m_timer);
+        m_timer = 0;
+    }
+    m_db.Close();
+}
+
+void CStorageManager::Refresh() {
+    m_disks.clear();
+
+#ifdef WINDOWS_IMPL
+    DWORD mask = GetLogicalDrives();
+    for(int i = 0; i < 26; ++i) {
+        if(!(mask & (1u << i)))
+            continue;
+        char root[4] = { static_cast<char>('A' + i), ':', '\\', '\0' };
+        DiskInfo disk;
+        disk.name = root;
+        disk.mountPoint = root;
+        disk.fsType = "windows";
+        Capacity(root, disk.totalBytes, disk.freeBytes);
+        disk.removable = GetDriveTypeA(root) == DRIVE_REMOVABLE;
+        m_disks.push_back(std::move(disk));
+    }
+#else
+    std::ifstream mounts("/proc/mounts");
+    std::string line;
+    while(std::getline(mounts, line)) {
+        std::istringstream iss(line);
+        std::string device, mountPoint, fsType;
+        iss >> device >> mountPoint >> fsType;
+        if(mountPoint.empty() || device.rfind("/dev/", 0) != 0 || IsPseudoFs(fsType))
+            continue;
+
+        DiskInfo disk;
+        disk.name = device;
+        disk.mountPoint = mountPoint;
+        disk.fsType = fsType;
+        Capacity(mountPoint, disk.totalBytes, disk.freeBytes);
+        disk.removable = IsRemovable(mountPoint);
+        m_disks.push_back(std::move(disk));
+    }
+#endif
+
+    LINAS_INFO("存储模块采集到 %zu 个挂载点", m_disks.size());
+}
+
+bool CStorageManager::CreatePool(const std::string& name, const std::string& path) {
+    if(name.empty() || path.empty())
+        return false;
+
+    std::error_code ec;
+    fs::create_directories(path, ec);
+    if(ec) {
+        LINAS_ERROR("创建存储池目录失败: %s", path.c_str());
+        return false;
+    }
+
+    bool ok = m_db.Execute("INSERT OR REPLACE INTO pools(name,path) VALUES('"
+                           + Escape(name) + "','" + Escape(path) + "');");
+    if(ok)
+        LINAS_INFO("已创建存储池: %s -> %s", name.c_str(), path.c_str());
+    return ok;
+}
+
+bool CStorageManager::RemovePool(const std::string& name) {
+    m_db.Execute("DELETE FROM volumes WHERE pool='" + Escape(name) + "';");
+    return m_db.Execute("DELETE FROM pools WHERE name='" + Escape(name) + "';");
+}
+
+std::vector<StoragePool> CStorageManager::ListPools() {
+    std::vector<StoragePool> pools;
+    auto result = m_db.Query("SELECT id,name,path FROM pools ORDER BY name;");
+    if(result == nullptr)
+        return pools;
+
+    while(result->Next()) {
+        StoragePool pool;
+        pool.id = result->GetInt(1);
+        pool.name = result->GetString(2);
+        pool.path = result->GetString(3);
+        Capacity(pool.path, pool.totalBytes, pool.freeBytes);
+        pools.push_back(std::move(pool));
+    }
+    return pools;
+}
+
+bool CStorageManager::CreateVolume(const std::string& poolName, const std::string& name) {
+    if(poolName.empty() || name.empty())
+        return false;
+
+    std::string poolPath;
+    auto result = m_db.Query("SELECT path FROM pools WHERE name='" + Escape(poolName) + "';");
+    if(result == nullptr || !result->Next()) {
+        LINAS_ERROR("存储池不存在: %s", poolName.c_str());
+        return false;
+    }
+    poolPath = result->GetString(1);
+
+    fs::path volumePath = fs::path(poolPath) / name;
+    std::error_code ec;
+    fs::create_directories(volumePath, ec);
+    if(ec) {
+        LINAS_ERROR("创建存储卷目录失败: %s", volumePath.string().c_str());
+        return false;
+    }
+
+    bool ok = m_db.Execute("INSERT OR REPLACE INTO volumes(name,pool,path) VALUES('"
+                           + Escape(name) + "','" + Escape(poolName) + "','"
+                           + Escape(volumePath.string()) + "');");
+    if(ok)
+        LINAS_INFO("已创建存储卷: %s (池 %s)", name.c_str(), poolName.c_str());
+    return ok;
+}
+
+bool CStorageManager::RemoveVolume(const std::string& name) {
+    auto result = m_db.Query("SELECT path FROM volumes WHERE name='" + Escape(name) + "';");
+    std::string path = (result != nullptr && result->Next()) ? result->GetString(1) : "";
+    if(path.empty())
+        return false;
+
+    std::error_code ec;
+    if(!fs::remove(path, ec)) {
+        LINAS_ERROR("删除存储卷目录失败（可能非空）: %s", path.c_str());
+        return false;
+    }
+    return m_db.Execute("DELETE FROM volumes WHERE name='" + Escape(name) + "';");
+}
+
+std::vector<StorageVolume> CStorageManager::ListVolumes() {
+    std::vector<StorageVolume> volumes;
+    auto result = m_db.Query("SELECT id,name,pool,path FROM volumes ORDER BY pool,name;");
+    if(result == nullptr)
+        return volumes;
+
+    while(result->Next()) {
+        StorageVolume volume;
+        volume.id = result->GetInt(1);
+        volume.name = result->GetString(2);
+        volume.pool = result->GetString(3);
+        volume.path = result->GetString(4);
+        Capacity(volume.path, volume.totalBytes, volume.freeBytes);
+        volumes.push_back(std::move(volume));
+    }
+    return volumes;
+}
+
+} // namespace linas

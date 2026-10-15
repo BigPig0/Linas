@@ -87,7 +87,7 @@ Run(): 各模块 Init → 各模块 Start → uv_run() → 各模块 Stop → �
 |---|---|---|---|
 | metadata | `linas_metadata` | 媒体元数据存储（sqlite 建表、增删查） | 可用 |
 | media | `linas_media` | 目录扫描、文件签名识别（jpg/png/bmp/tif/gif/webp/avi/mp4/mov/mpeg）、EXIF（拍摄时间/GPS）、增量索引、缩略图（ffmpeg） | 可用 |
-| storage | `linas_storage` | 磁盘/挂载点发现与容量统计（Linux `/proc/mounts`+`statvfs`；Windows 逻辑盘） | 可用 |
+| storage | `linas_storage` | 磁盘/挂载点发现与容量统计 + 存储池/卷管理（持久化于 sqlite） | 可用 |
 | auth | `linas_auth` | 用户表、`SHA1(salt+password)` 口令、管理员初始化、内存会话（登录/校验/注销） | 可用 |
 | share | `linas_share` | FTP 服务端 + WebDAV 服务端（浏览/下载/上传/改名/增删/复制/移动，路径限定在共享根内） | 可用 |
 | webapi | `linas_webapi` | 基于 uvNetPlus 的 REST API（health/login/logout/disks/media/users/thumb）+ 令牌鉴权中间件 + 静态前端托管 | 可用 |
@@ -116,6 +116,16 @@ Scan(root)
 缩放，编码为 PNG 存入 `thumbDir`，路径记录到 `media.thumb`；源文件不能解码时
 自动降级（无缩略图）。注意：当前缩略图在事件循环线程内同步生成，后续可移到
 工作线程。
+
+### 存储管理（storage）
+
+- **磁盘**：Linux 读取 `/proc/mounts` + `statvfs`，Windows 枚举逻辑盘，
+  过滤伪文件系统，输出容量与是否可移动。
+- **存储池**：具名根目录，持久化于 `pools(id,name,path)` 表；首次运行可按
+  `[Storage] defaultPool` 自动创建 `default` 池。
+- **存储卷**：存储池下的目录，持久化于 `volumes(id,name,pool,path)` 表；
+  创建即在池目录下建目录，删除要求目录为空。
+- 通过 Web API（`/api/storage/pools|volumes`）与前端「存储」页管理。
 
 ### 共享服务（share）
 
@@ -208,7 +218,7 @@ cmake --build build/Linas      # 不加 -j
 ## 11. 后续路线图
 
 - **媒体库**：缩略图生成、按时间/地点分相册、增量扫描（mtime 比对）、更多格式。
-- **存储**：存储池/卷管理、SMART 状态、挂载/卸载操作。
+- **存储**：SMART 状态、挂载/卸载、卷容量配额（存储池/卷管理已实现）。
 - **共享**：SMB/SFTP 对接、按用户/目录的访问控制（WebDAV 已实现）。
 - **认证**：角色权限模型（admin/user 已具备，尚未做逐接口授权）、令牌持久化/刷新。
 - **Web**：任务进度推送（WebSocket）、更完善的界面（静态前端已提供）。
