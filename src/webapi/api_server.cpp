@@ -268,6 +268,8 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
             cJSON_AddNumberToObject(item, "size", static_cast<double>(record.size));
             cJSON_AddNumberToObject(item, "mtime", static_cast<double>(record.mtime));
             cJSON_AddNumberToObject(item, "taken", static_cast<double>(record.taken));
+            if(!record.thumb.empty())
+                cJSON_AddStringToObject(item, "thumb", record.thumb.c_str());
             cJSON_AddItemToArray(root, item);
         }
         SendJson(response, root);

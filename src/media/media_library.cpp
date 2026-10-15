@@ -1,9 +1,13 @@
 #include "media_library.h"
 
 #include <filesystem>
+#include <functional>
+#include <iomanip>
+#include <sstream>
 
 #include "config.h"
 #include "log.h"
+#include "thumbnail.h"
 
 namespace linas {
 
@@ -13,9 +17,13 @@ bool CMediaLibrary::Init(CApplication& app) {
     std::string dbFile = CConfig::Get("Database", "file", "./data/linas.db");
     m_root = CConfig::Get("Media", "scanDir", "./media");
     m_interval = static_cast<unsigned>(CConfig::GetInt("Media", "scanInterval", 300));
+    m_incremental = CConfig::GetBool("Media", "incremental", true);
+    m_thumbDir = CConfig::Get("Media", "thumbDir", "./data/thumbs");
+    m_thumbSize = CConfig::GetInt("Media", "thumbSize", 320);
 
     std::error_code ec;
     std::filesystem::create_directories(std::filesystem::path(dbFile).parent_path(), ec);
+    std::filesystem::create_directories(m_thumbDir, ec);
 
     if(!m_store.Open(dbFile)) {
         LINAS_ERROR("媒体元数据存储打开失败: %s", dbFile.c_str());
@@ -23,7 +31,8 @@ bool CMediaLibrary::Init(CApplication& app) {
     }
 
     m_scanner = std::make_unique<CMediaScanner>(app.Loop());
-    LINAS_INFO("媒体库已就绪，扫描目录=%s 周期=%us", m_root.c_str(), m_interval);
+    LINAS_INFO("媒体库已就绪，扫描目录=%s 周期=%us 增量=%s 缩略图=%dpx",
+               m_root.c_str(), m_interval, m_incremental ? "是" : "否", m_thumbSize);
     return true;
 }
 
@@ -47,7 +56,13 @@ void CMediaLibrary::Stop() {
 void CMediaLibrary::ScanNow() {
     if(m_scanner == nullptr || m_scanner->Busy())
         return;
+
     m_indexed = 0;
+    m_skipped = 0;
+    m_seen.clear();
+    m_index = m_incremental ? m_store.Index()
+                            : std::map<std::string, std::pair<int64_t, uint64_t>>();
+
     m_scanner->Scan(m_root,
         [this](const MediaFile& file) { OnFile(file); },
         [this]() { OnScanDone(); });
@@ -57,13 +72,47 @@ bool CMediaLibrary::Scanning() const {
     return m_scanner != nullptr && m_scanner->Busy();
 }
 
+std::string CMediaLibrary::ThumbPath(const std::string& srcPath) const {
+    size_t h = std::hash<std::string>{}(srcPath);
+    std::ostringstream name;
+    name << m_thumbDir << "/" << std::hex << h << ".png";
+    return name.str();
+}
+
 void CMediaLibrary::OnFile(const MediaFile& file) {
-    if(m_store.UpsertMedia(ToRecord(file)))
+    m_seen.insert(file.path);
+
+    if(m_incremental) {
+        auto it = m_index.find(file.path);
+        if(it != m_index.end() && it->second.first == file.mtime
+           && it->second.second == file.size) {
+            m_skipped++;
+            return;
+        }
+    }
+
+    MediaRecord record = ToRecord(file);
+    if((file.kind == MediaKind::Image || file.kind == MediaKind::Video)
+       && !m_thumbDir.empty()) {
+        std::string thumb = ThumbPath(file.path);
+        std::error_code ec;
+        if(std::filesystem::exists(thumb, ec)
+           || CThumbnailer::Generate(file.path, thumb, m_thumbSize)) {
+            record.thumb = thumb;
+        }
+    }
+
+    if(m_store.UpsertMedia(record))
         m_indexed++;
 }
 
 void CMediaLibrary::OnScanDone() {
-    LINAS_INFO("媒体库索引完成，本次入库 %zu 个媒体文件", m_indexed);
+    size_t removed = 0;
+    if(m_incremental && !m_seen.empty())
+        removed = m_store.RemoveMissing(m_seen);
+
+    LINAS_INFO("媒体库索引完成：更新 %zu，跳过(未变) %zu，删除(已消失) %zu",
+               m_indexed, m_skipped, removed);
 }
 
 } // namespace linas

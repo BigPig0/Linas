@@ -56,14 +56,20 @@ bool CMetadataStore::InitSchema() {
         "  mtime     INTEGER,"
         "  taken     INTEGER,"
         "  latitude  REAL,"
-        "  longitude REAL"
+        "  longitude REAL,"
+        "  thumb     TEXT"
         ");";
-    return m_db.Execute(sql);
+    if(!m_db.Execute(sql))
+        return false;
+
+    // 兼容旧库：补充 thumb 列（已存在时会失败，忽略即可）。
+    m_db.Execute("ALTER TABLE media ADD COLUMN thumb TEXT;");
+    return true;
 }
 
 bool CMetadataStore::UpsertMedia(const MediaRecord& record) {
     std::string sql =
-        "INSERT OR REPLACE INTO media(path,name,format,kind,size,mtime,taken,latitude,longitude) VALUES('"
+        "INSERT OR REPLACE INTO media(path,name,format,kind,size,mtime,taken,latitude,longitude,thumb) VALUES('"
         + Escape(record.path) + "','"
         + Escape(record.name) + "','"
         + Escape(record.format) + "',"
@@ -72,7 +78,8 @@ bool CMetadataStore::UpsertMedia(const MediaRecord& record) {
         + std::to_string(record.mtime) + ","
         + std::to_string(record.taken) + ","
         + std::to_string(record.latitude) + ","
-        + std::to_string(record.longitude) + ");";
+        + std::to_string(record.longitude) + ",'"
+        + Escape(record.thumb) + "');";
     return m_db.Execute(sql);
 }
 
@@ -89,7 +96,7 @@ long long CMetadataStore::CountMedia() {
 
 std::vector<MediaRecord> CMetadataStore::ListMedia(int limit, int offset) {
     std::vector<MediaRecord> records;
-    std::string sql = "SELECT path,name,format,kind,size,mtime,taken,latitude,longitude"
+    std::string sql = "SELECT path,name,format,kind,size,mtime,taken,latitude,longitude,thumb"
                       " FROM media ORDER BY mtime DESC LIMIT "
                       + std::to_string(limit) + " OFFSET " + std::to_string(offset) + ";";
     auto result = m_db.Query(sql);
@@ -107,9 +114,43 @@ std::vector<MediaRecord> CMetadataStore::ListMedia(int limit, int offset) {
         record.taken = result->GetInt64(7);
         record.latitude = std::atof(result->GetString(8).c_str());
         record.longitude = std::atof(result->GetString(9).c_str());
+        record.thumb = result->GetString(10);
         records.push_back(std::move(record));
     }
     return records;
+}
+
+std::map<std::string, std::pair<int64_t, uint64_t>> CMetadataStore::Index() {
+    std::map<std::string, std::pair<int64_t, uint64_t>> index;
+    auto result = m_db.Query("SELECT path,mtime,size FROM media;");
+    if(result == nullptr)
+        return index;
+
+    while(result->Next()) {
+        std::string path = result->GetString(1);
+        index[path] = { result->GetInt64(2),
+                        static_cast<uint64_t>(result->GetInt64(3)) };
+    }
+    return index;
+}
+
+size_t CMetadataStore::RemoveMissing(const std::set<std::string>& present) {
+    std::vector<std::string> missing;
+    auto result = m_db.Query("SELECT path FROM media;");
+    if(result != nullptr) {
+        while(result->Next()) {
+            std::string path = result->GetString(1);
+            if(present.find(path) == present.end())
+                missing.push_back(path);
+        }
+    }
+
+    size_t removed = 0;
+    for(const auto& path : missing) {
+        if(RemoveMedia(path))
+            removed++;
+    }
+    return removed;
 }
 
 } // namespace linas

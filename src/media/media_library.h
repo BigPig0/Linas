@@ -1,7 +1,10 @@
 #pragma once
 
+#include <map>
 #include <memory>
+#include <set>
 #include <string>
+#include <utility>
 
 #include "application.h"
 #include "media_scanner.h"
@@ -13,13 +16,17 @@ namespace linas {
 /**
  * 媒体库模块。
  *
- * 周期性扫描配置的媒体目录，识别媒体文件并将元数据（含 EXIF 信息）
- * 落库到 sqlite，供 Web API 等其它模块查询。
+ * 周期性扫描配置的媒体目录，识别媒体文件并落库到 sqlite；支持：
+ *   * 增量扫描：mtime/size 未变则跳过，源文件消失则删除记录；
+ *   * 缩略图：对图片/视频生成 PNG 缩略图（依赖 ffmpeg，可选）。
  *
  * 配置（linas.conf）：
- *   [Database] file         = ./data/linas.db
- *   [Media]    scanDir      = ./media
- *   [Media]    scanInterval = 300   # 秒
+ *   [Database] file          = ./data/linas.db
+ *   [Media]    scanDir       = ./media
+ *   [Media]    scanInterval  = 300
+ *   [Media]    incremental   = true
+ *   [Media]    thumbDir      = ./data/thumbs
+ *   [Media]    thumbSize     = 320
  */
 class CMediaLibrary : public IModule {
 public:
@@ -38,6 +45,7 @@ public:
 private:
     void OnFile(const MediaFile& file);
     void OnScanDone();
+    std::string ThumbPath(const std::string& srcPath) const;
 
     CApplication*                  m_app = nullptr;
     CMetadataStore                 m_store;
@@ -45,7 +53,15 @@ private:
     uint64_t                       m_scanTimer = 0;
     std::string                    m_root;
     unsigned                       m_interval = 300;
+
+    bool                           m_incremental = true;
+    std::string                    m_thumbDir;
+    int                            m_thumbSize = 320;
+
+    std::map<std::string, std::pair<int64_t, uint64_t>> m_index; // path -> (mtime,size)
+    std::set<std::string>          m_seen;
     size_t                         m_indexed = 0;
+    size_t                         m_skipped = 0;
 };
 
 } // namespace linas
