@@ -89,7 +89,7 @@ Run(): 各模块 Init → 各模块 Start → uv_run() → 各模块 Stop → �
 | media | `linas_media` | 目录扫描、文件签名识别（jpg/png/bmp/tif/gif/webp/avi/mp4/mov/mpeg）、EXIF（拍摄时间/GPS）、周期索引 | 可用 |
 | storage | `linas_storage` | 磁盘/挂载点发现与容量统计（Linux `/proc/mounts`+`statvfs`；Windows 逻辑盘） | 可用 |
 | auth | `linas_auth` | 用户表、`SHA1(salt+password)` 口令、管理员初始化 | 可用 |
-| share | `linas_share` | FTP 服务端（浏览/下载/上传/改名/增删目录，路径限定在共享根内） | 可用 |
+| share | `linas_share` | FTP 服务端 + WebDAV 服务端（浏览/下载/上传/改名/增删/复制/移动，路径限定在共享根内） | 可用 |
 | webapi | `linas_webapi` | 基于 uvNetPlus 的 REST API（health/disks/media/users） | 可用 |
 | backup | `linas_backup` | 源目录周期性覆盖同步到目标目录 | 可用（默认关闭） |
 
@@ -108,6 +108,16 @@ Scan(root)
 
 `CMediaLibrary : IModule` 组合扫描器与元数据存储：按 `scanInterval` 周期扫描，
 把识别结果 upsert 进 `media` 表。
+
+### 共享服务（share）
+
+- **协议层在 uvnetplus**：FTP 使用 `uvNetPlus::Ftp`；WebDAV 使用新增的
+  `uvNetPlus::WebDav`（`webdav/webdav.h`），其中实现了 DAV 方法解析
+  （PROPFIND/PROPPATCH/MKCOL/COPY/MOVE/LOCK/UNLOCK）、请求头处理，
+  以及 207 Multi-Status / LOCK 应答 XML 的构造。
+- **Linas 只实现资源后端**：`CWebDavShare : IDavHandler` 基于
+  `std::filesystem` 提供 Stat/List/Read/Write/MkCol/Remove/Copy/Move，
+  路径经 `NormalizeVPath` 归一化，确保不越出共享根。
 
 ### 数据模型
 
@@ -179,7 +189,7 @@ cmake --build build/Linas      # 不加 -j
 
 - **媒体库**：缩略图生成、按时间/地点分相册、增量扫描（mtime 比对）、更多格式。
 - **存储**：存储池/卷管理、SMART 状态、挂载/卸载操作。
-- **共享**：WebDAV 服务端、SMB/SFTP 对接、按用户/目录的访问控制。
+- **共享**：SMB/SFTP 对接、按用户/目录的访问控制（WebDAV 已实现）。
 - **认证**：会话令牌、REST 鉴权中间件、角色权限模型。
 - **Web**：静态管理前端、任务进度推送（WebSocket）。
 - **元数据**：可切换的 ludb 后端（mysql 等）、迁移与索引优化。
