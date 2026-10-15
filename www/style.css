@@ -74,3 +74,5 @@ figcaption { padding: 8px; font-size: 12px; word-break: break-all; }
 figcaption small { color: var(--muted); }
 
 .error { color: #d33; }
+.muted { color: var(--muted); font-size: 13px; }
+.toolbar { margin-bottom: 12px; }

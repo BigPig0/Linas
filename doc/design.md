@@ -90,7 +90,7 @@ Run(): 各模块 Init → 各模块 Start → uv_run() → 各模块 Stop → �
 | storage | `linas_storage` | 磁盘/挂载点发现与容量统计 + 存储池/卷管理（持久化于 sqlite） | 可用 |
 | auth | `linas_auth` | 用户表、`SHA1(salt+password)` 口令、管理员初始化、内存会话（登录/校验/注销） | 可用 |
 | share | `linas_share` | FTP 服务端 + WebDAV 服务端（浏览/下载/上传/改名/增删/复制/移动，路径限定在共享根内） | 可用 |
-| webapi | `linas_webapi` | 基于 uvNetPlus 的 REST API（health/login/logout/disks/media/users/thumb）+ 令牌鉴权中间件 + 静态前端托管 | 可用 |
+| webapi | `linas_webapi` | REST API + 令牌鉴权/角色授权 + 静态前端托管 + WebSocket 进度推送 | 可用 |
 | backup | `linas_backup` | 源目录周期性覆盖同步到目标目录 | 可用（默认关闭） |
 
 ### 媒体扫描（media）
@@ -116,6 +116,16 @@ Scan(root)
 缩放，编码为 PNG 存入 `thumbDir`，路径记录到 `media.thumb`；源文件不能解码时
 自动降级（无缩略图）。注意：当前缩略图在事件循环线程内同步生成，后续可移到
 工作线程。
+
+### 进度推送（WebSocket）
+
+- **核心**：`CEventBus`（`src/core/event_bus.h`）提供进程内发布/订阅，载荷为 JSON。
+- **发布**：功能模块发布事件，如 media 在扫描开始/进行/结束时发布
+  `media.scan` 事件（`{"state":"start|progress|done","indexed":...}`）。
+- **订阅转发**：webapi 启动时订阅事件总线，并把事件广播给 `/ws` 上的
+  WebSocket 客户端；客户端连接需带令牌（`?token=` 或 `Authorization` 头）。
+- **控制**：客户端可发送 `{"action":"scan"}` 触发一次媒体扫描。
+- 协议由 uvnetplus 提供（`CHttpServer::OnWebSocket` / `CWebSocket`）。
 
 ### 存储管理（storage）
 
@@ -225,6 +235,6 @@ cmake --build build/Linas      # 不加 -j
 - **存储**：SMART 状态、挂载/卸载、卷容量配额（存储池/卷管理已实现）。
 - **共享**：SMB/SFTP 对接、按用户/目录的访问控制（WebDAV 已实现）。
 - **认证**：令牌持久化/刷新、更细粒度的权限策略（角色+逐接口授权已实现）。
-- **Web**：任务进度推送（WebSocket）、更完善的界面（静态前端已提供）。
+- **Web**：更完善的前端交互（WebSocket 进度推送、静态前端已提供）。
 - **元数据**：可切换的 ludb 后端（mysql 等）、迁移与索引优化。
 - **框架**：模块按配置文件自注册；统一指标/健康检查。

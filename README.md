@@ -108,6 +108,9 @@ Web API：
 授权按角色（`admin` / `user`）：普通用户只能只读访问磁盘/媒体/存储查询；
 用户管理与存储增删仅管理员可用，越权返回 403。
 
+另有 WebSocket 进度推送：`ws://host:8080/ws?token=<token>`，实时推送后台
+任务进度（如媒体扫描）；客户端发送 `{"action":"scan"}` 可触发一次扫描。
+
 ```bash
 TOKEN=$(curl -s -X POST -d '{"username":"admin","password":"admin"}' \
         http://127.0.0.1:8080/api/login | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])')

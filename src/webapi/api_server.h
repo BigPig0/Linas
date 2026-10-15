@@ -3,9 +3,11 @@
 #include <chrono>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "auth_manager.h"
 #include "i_http.h"
+#include "i_ws.h"
 #include "metadata.h"
 #include "module.h"
 
@@ -70,6 +72,12 @@ private:
     /** 提供媒体缩略图字节流。 */
     void ServeThumb(const std::string& query, uvNetPlus::Http::CHttpResponse& response);
 
+    /** WebSocket：连接建立回调（用于推送任务进度）。 */
+    void OnWebSocket(uvNetPlus::WebSocket::CWebSocket& ws,
+                     uvNetPlus::WebSocket::CWebSocketMsg& msg);
+    void RemoveWsClient(uvNetPlus::WebSocket::CWebSocket* ws);
+    void Broadcast(const std::string& topic, const std::string& payload);
+
     CApplication*                                m_app = nullptr;
     std::shared_ptr<uvNetPlus::Http::CHttpServer> m_server;
     CMetadataStore                               m_store;
@@ -80,6 +88,7 @@ private:
     std::string                                  m_staticDir = "./www";
     std::string                                  m_thumbDir = "./data/thumbs";
     std::chrono::steady_clock::time_point        m_started;
+    std::vector<uvNetPlus::WebSocket::CWebSocket*> m_wsClients;
 };
 
 } // namespace linas
