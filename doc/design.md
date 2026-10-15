@@ -141,11 +141,17 @@ Scan(root)
 
 - **协议层在 uvnetplus**：FTP 使用 `uvNetPlus::Ftp`；WebDAV 使用新增的
   `uvNetPlus::WebDav`（`webdav/webdav.h`），其中实现了 DAV 方法解析
-  （PROPFIND/PROPPATCH/MKCOL/COPY/MOVE/LOCK/UNLOCK）、请求头处理，
-  以及 207 Multi-Status / LOCK 应答 XML 的构造。
-- **Linas 只实现资源后端**：`CWebDavShare : IDavHandler` 基于
-  `std::filesystem` 提供 Stat/List/Read/Write/MkCol/Remove/Copy/Move，
-  路径经 `NormalizeVPath` 归一化，确保不越出共享根。
+  （PROPFIND/PROPPATCH/MKCOL/COPY/MOVE/LOCK/UNLOCK）、请求头处理、
+  207 Multi-Status / LOCK 应答 XML 的构造，以及鉴权回调（`Attach` 的
+  `AuthHandler`：返回 false 表示已写出应答、中止处理）。
+- **多共享 + 权限**：共享以 `[Share.<name>]` 段定义，含 `path`、`writable`、
+  `roles`（允许访问的角色，空=任意已登录）。管理员可访问全部共享；写入还需
+  该共享 `writable=true`。FTP 根目录列出可访问的共享；WebDAV 以 `/<share>/…`
+  暴露。`CAuthManager` 提供用户校验（未注册时回退到配置的 user/password）。
+- **WebDAV 鉴权**：请求进入前由 `AuthHandler` 做 Basic 认证并在写入类方法
+  （PUT/DELETE/MKCOL/COPY/MOVE/PROPPATCH/LOCK）上预判权限，越权返回 403，
+  不可见路径返回 404，未认证返回 401。
+- **拒绝访问的语义**：FTP 与 WebDAV 都以共享为单位做访问与写入控制。
 
 ### 鉴权中间件（webapi）
 
@@ -233,7 +239,7 @@ cmake --build build/Linas      # 不加 -j
 
 - **媒体库**：按时间/地点分相册、更多格式、缩略图尺寸配置（缩略图/增量扫描已实现）。
 - **存储**：SMART 状态、挂载/卸载、卷容量配额（存储池/卷管理已实现）。
-- **共享**：SMB/SFTP 对接、按用户/目录的访问控制（WebDAV 已实现）。
+- **共享**：SMB/SFTP 对接（WebDAV + 多共享 + 按角色权限已实现）。
 - **认证**：令牌持久化/刷新、更细粒度的权限策略（角色+逐接口授权已实现）。
 - **Web**：更完善的前端交互（WebSocket 进度推送、静态前端已提供）。
 - **元数据**：可切换的 ludb 后端（mysql 等）、迁移与索引优化。

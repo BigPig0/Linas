@@ -21,7 +21,7 @@ Linas/
 │   ├── media/              媒体库：扫描、签名识别、EXIF、索引
 │   ├── storage/            存储：磁盘发现与存储池/卷管理
 │   ├── auth/               用户与认证
-│   ├── share/              文件共享（FTP + WebDAV）
+│   ├── share/              文件共享（FTP + WebDAV，多共享 + 按角色权限）
 │   ├── webapi/             Web API（REST）
 │   └── backup/             备份/同步
 └── apps/                   独立可执行程序
@@ -107,6 +107,11 @@ Web API：
 
 授权按角色（`admin` / `user`）：普通用户只能只读访问磁盘/媒体/存储查询；
 用户管理与存储增删仅管理员可用，越权返回 403。
+
+文件共享（`linas-share`）支持多个共享目录，按角色控制访问与写入：
+每个共享在 `conf/linas.conf` 中以 `[Share.<name>]` 定义（`path` / `writable` /
+`roles`），用户来自 auth 模块，管理员可访问全部共享。FTP 与 WebDAV 均需认证
+（WebDAV 用 Basic，FTP 用 USER/PASS）。
 
 另有 WebSocket 进度推送：`ws://host:8080/ws?token=<token>`，实时推送后台
 任务进度（如媒体扫描）；客户端发送 `{"action":"scan"}` 可触发一次扫描。
