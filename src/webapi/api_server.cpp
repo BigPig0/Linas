@@ -92,6 +92,14 @@ void SendError(uvNetPlus::Http::CHttpResponse& response, int status, const char*
     cJSON_Delete(root);
 }
 
+void SendOk(uvNetPlus::Http::CHttpResponse& response, int status, const char* result) {
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddBoolToObject(root, "ok", true);
+    cJSON_AddStringToObject(root, "result", result);
+    SendJson(response, root, status);
+    cJSON_Delete(root);
+}
+
 void SendBinary(uvNetPlus::Http::CHttpResponse& response, int status,
                 const std::string& contentType, const std::string& body) {
     std::string head = "Content-Type: " + contentType + "\r\n"
@@ -122,6 +130,20 @@ std::string UrlDecode(const std::string& in) {
         out.push_back(in[i]);
     }
     return out;
+}
+
+uint64_t JsonUint(const std::string& content, const char* key) {
+    cJSON* body = cJSON_Parse(content.c_str());
+    if(body == nullptr)
+        return 0;
+    cJSON* item = cJSON_GetObjectItemCaseSensitive(body, key);
+    uint64_t value = 0;
+    if(cJSON_IsNumber(item))
+        value = static_cast<uint64_t>(item->valuedouble);
+    else if(cJSON_IsString(item))
+        value = strtoull(item->valuestring, nullptr, 10);
+    cJSON_Delete(body);
+    return value;
 }
 
 std::string JsonString(const std::string& content, const char* key) {
@@ -572,14 +594,18 @@ void CApiServer::HandleUsers(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
             SendError(response, 400, "username/password required");
             return;
         }
-        bool ok = auth->CreateUser(name, password, role);
-        SendError(response, ok ? 201 : 400, ok ? "created" : "create failed");
+        if(auth->CreateUser(name, password, role))
+            SendOk(response, 201, "created");
+        else
+            SendError(response, 400, "create failed");
         return;
     }
 
     if(msg.method == METHOD::DEL) {
-        bool ok = auth->RemoveUser(UrlDecode(QueryValue(query, "name")));
-        SendError(response, ok ? 200 : 404, ok ? "removed" : "not found");
+        if(auth->RemoveUser(UrlDecode(QueryValue(query, "name"))))
+            SendOk(response, 200, "removed");
+        else
+            SendError(response, 404, "not found");
         return;
     }
 
@@ -624,13 +650,17 @@ void CApiServer::HandleStorage(uvNetPlus::Http::CHttpMsg& msg, const std::string
             return;
         }
         if(msg.method == METHOD::POST) {
-            bool ok = storage->CreatePool(jsonField("name"), jsonField("path"));
-            SendError(response, ok ? 201 : 400, ok ? "created" : "create failed");
+            if(storage->CreatePool(jsonField("name"), jsonField("path")))
+                SendOk(response, 201, "created");
+            else
+                SendError(response, 400, "create failed");
             return;
         }
         if(msg.method == METHOD::DEL) {
-            bool ok = storage->RemovePool(UrlDecode(QueryValue(query, "name")));
-            SendError(response, ok ? 200 : 404, ok ? "removed" : "not found");
+            if(storage->RemovePool(UrlDecode(QueryValue(query, "name"))))
+                SendOk(response, 200, "removed");
+            else
+                SendError(response, 404, "not found");
             return;
         }
     }
@@ -647,6 +677,8 @@ void CApiServer::HandleStorage(uvNetPlus::Http::CHttpMsg& msg, const std::string
                 cJSON_AddStringToObject(item, "path", volume.path.c_str());
                 cJSON_AddNumberToObject(item, "total", static_cast<double>(volume.totalBytes));
                 cJSON_AddNumberToObject(item, "free", static_cast<double>(volume.freeBytes));
+                cJSON_AddNumberToObject(item, "quota", static_cast<double>(volume.quota));
+                cJSON_AddNumberToObject(item, "used", static_cast<double>(volume.usedBytes));
                 cJSON_AddItemToArray(root, item);
             }
             SendJson(response, root);
@@ -654,15 +686,28 @@ void CApiServer::HandleStorage(uvNetPlus::Http::CHttpMsg& msg, const std::string
             return;
         }
         if(msg.method == METHOD::POST) {
-            bool ok = storage->CreateVolume(jsonField("pool"), jsonField("name"));
-            SendError(response, ok ? 201 : 400, ok ? "created" : "create failed");
+            if(storage->CreateVolume(jsonField("pool"), jsonField("name"), JsonUint(msg.content, "quota")))
+                SendOk(response, 201, "created");
+            else
+                SendError(response, 400, "create failed");
             return;
         }
         if(msg.method == METHOD::DEL) {
-            bool ok = storage->RemoveVolume(UrlDecode(QueryValue(query, "name")));
-            SendError(response, ok ? 200 : 404, ok ? "removed" : "not found");
+            if(storage->RemoveVolume(UrlDecode(QueryValue(query, "name"))))
+                SendOk(response, 200, "removed");
+            else
+                SendError(response, 404, "not found");
             return;
         }
+    }
+
+    // ---- 卷配额 ----
+    if(path == "/api/storage/volumes/quota" && msg.method == METHOD::POST) {
+        if(storage->SetQuota(jsonField("name"), JsonUint(msg.content, "quota")))
+            SendOk(response, 200, "updated");
+        else
+            SendError(response, 404, "not found");
+        return;
     }
 
     SendError(response, 404, "not found");

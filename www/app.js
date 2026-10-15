@@ -141,11 +141,13 @@ async function renderStorage(panel) {
   html += '</tbody></table>';
 
   html += '<h3>存储卷 ' + (admin ? '<button id="newVolume">新建卷</button>' : '') + '</h3>';
-  html += '<table><thead><tr><th>名称</th><th>池</th><th>路径</th><th>可用</th><th></th></tr></thead><tbody>';
+  html += '<table><thead><tr><th>名称</th><th>池</th><th>已用</th><th>配额</th><th>可用</th><th></th></tr></thead><tbody>';
   for (const v of volumes) {
-    html += `<tr><td>${v.name}</td><td>${v.pool}</td><td>${v.path}</td>` +
-            `<td>${humanSize(v.free)}</td><td>` +
-            (admin ? `<button data-del-vol="${v.name}">删除</button>` : '') + '</td></tr>';
+    const quota = v.quota ? humanSize(v.quota) : '不限';
+    html += `<tr><td>${v.name}</td><td>${v.pool}</td><td>${humanSize(v.used)}</td>` +
+            `<td>${quota}</td><td>${humanSize(v.free)}</td><td>` +
+            (admin ? `<button data-quota="${v.name}">配额</button> <button data-del-vol="${v.name}">删除</button>` : '') +
+            '</td></tr>';
   }
   panel.innerHTML = html + '</tbody></table>';
 
@@ -174,6 +176,15 @@ async function renderStorage(panel) {
       await api('/api/storage/pools?name=' + encodeURIComponent(b.dataset.delPool), { method: 'DELETE' });
       loadTab('storage');
     }
+  });
+  panel.querySelectorAll('[data-quota]').forEach(b => b.onclick = async () => {
+    const input = prompt('配额（字节，0=不限）', '0');
+    if (input === null) return;
+    await api('/api/storage/volumes/quota', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: b.dataset.quota, quota: parseInt(input, 10) || 0 })
+    });
+    loadTab('storage');
   });
   panel.querySelectorAll('[data-del-vol]').forEach(b => b.onclick = async () => {
     if (confirm('删除存储卷 ' + b.dataset.delVol + ' ?')) {
