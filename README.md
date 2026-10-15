@@ -86,6 +86,7 @@ Web API：
 | GET | `/api/health` | 健康检查（公开） |
 | POST | `/api/login` | 登录，body `{"username","password"}`，返回令牌（公开） |
 | POST | `/api/logout` | 注销（公开） |
+| POST | `/api/refresh` | 令牌续期（公开，需有效令牌） |
 | GET | `/api/disks` | 磁盘列表 |
 | GET | `/api/media?limit=&offset=` | 媒体列表（含 `thumb` 缩略图路径） |
 | GET | `/api/media/thumb?path=` | 缩略图字节流（`path` 须在 `thumbDir` 内） |

@@ -51,6 +51,8 @@ private:
                      uvNetPlus::Http::CHttpResponse& response);
     void HandleLogout(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
                       uvNetPlus::Http::CHttpResponse& response);
+    void HandleRefresh(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                       uvNetPlus::Http::CHttpResponse& response);
 
     /** 鉴权中间件：从请求中提取并校验令牌；成功时输出用户。 */
     bool Authorize(uvNetPlus::Http::CHttpMsg& msg, const std::string& query, User& out);

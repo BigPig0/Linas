@@ -386,6 +386,32 @@ void CApiServer::HandleLogout(uvNetPlus::Http::CHttpMsg& msg, const std::string&
     cJSON_Delete(root);
 }
 
+void CApiServer::HandleRefresh(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                               uvNetPlus::Http::CHttpResponse& response) {
+    if(msg.method != uvNetPlus::Http::METHOD::POST) {
+        SendError(response, 405, "method not allowed");
+        return;
+    }
+
+    auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
+    if(auth == nullptr) {
+        SendError(response, 503, "auth module not available");
+        return;
+    }
+
+    int64_t expireAt = auth->Refresh(ExtractToken(msg, query), m_sessionTtl);
+    if(expireAt == 0) {
+        SendError(response, 401, "invalid token");
+        return;
+    }
+
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddNumberToObject(root, "expiresIn", m_sessionTtl);
+    cJSON_AddNumberToObject(root, "expireAt", static_cast<double>(expireAt));
+    SendJson(response, root);
+    cJSON_Delete(root);
+}
+
 void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
                         uvNetPlus::Http::CHttpResponse& response) {
     using uvNetPlus::Http::METHOD;
@@ -417,6 +443,10 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
     }
     if(path == "/api/logout") {
         HandleLogout(msg, query, response);
+        return;
+    }
+    if(path == "/api/refresh") {
+        HandleRefresh(msg, query, response);
         return;
     }
 
