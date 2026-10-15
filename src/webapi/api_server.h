@@ -52,6 +52,10 @@ private:
     /** 鉴权中间件：从请求中提取并校验令牌。 */
     bool Authorize(uvNetPlus::Http::CHttpMsg& msg, const std::string& query);
 
+    /** 存储池/卷接口。 */
+    void HandleStorage(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                       const std::string& query, uvNetPlus::Http::CHttpResponse& response);
+
     /** 提供静态前端资源（非 /api 路径）。 */
     void ServeStatic(const std::string& path, uvNetPlus::Http::CHttpResponse& response);
     /** 提供媒体缩略图字节流。 */

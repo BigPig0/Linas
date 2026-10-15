@@ -19,7 +19,7 @@ Linas/
 │   ├── core/               核心框架：应用/模块/日志/配置/调度/数据库
 │   ├── metadata/           媒体元数据存储（sqlite）
 │   ├── media/              媒体库：扫描、签名识别、EXIF、索引
-│   ├── storage/            存储：磁盘发现与容量统计
+│   ├── storage/            存储：磁盘发现与存储池/卷管理
 │   ├── auth/               用户与认证
 │   ├── share/              文件共享（FTP + WebDAV）
 │   ├── webapi/             Web API（REST）
@@ -89,6 +89,12 @@ Web API：
 | GET | `/api/disks` | 磁盘列表 |
 | GET | `/api/media?limit=&offset=` | 媒体列表（含 `thumb` 缩略图路径） |
 | GET | `/api/media/thumb?path=` | 缩略图字节流（`path` 须在 `thumbDir` 内） |
+| GET | `/api/storage/pools` | 存储池列表 |
+| POST | `/api/storage/pools` | 新建存储池（`{name,path}`） |
+| DELETE | `/api/storage/pools?name=` | 删除存储池 |
+| GET | `/api/storage/volumes` | 存储卷列表 |
+| POST | `/api/storage/volumes` | 新建存储卷（`{pool,name}`） |
+| DELETE | `/api/storage/volumes?name=` | 删除存储卷 |
 | GET | `/api/users` | 用户列表 |
 
 浏览器打开 `http://host:8080/` 即为内置的静态管理前端（`www/`，由
