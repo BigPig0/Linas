@@ -77,14 +77,25 @@ cmake --build $ROOT/build/Linas
 ../build/Linas/bin/linas-web --config ./conf/linas.conf
 ```
 
-Web API（GET）：
+Web API：
 
-| 路径 | 说明 |
-|---|---|
-| `/api/health` | 健康检查 |
-| `/api/disks` | 磁盘列表 |
-| `/api/media?limit=&offset=` | 媒体列表 |
-| `/api/users` | 用户列表 |
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/health` | 健康检查（公开） |
+| POST | `/api/login` | 登录，body `{"username","password"}`，返回令牌（公开） |
+| POST | `/api/logout` | 注销（公开） |
+| GET | `/api/disks` | 磁盘列表 |
+| GET | `/api/media?limit=&offset=` | 媒体列表 |
+| GET | `/api/users` | 用户列表 |
+
+除公开接口外，需携带令牌：`Authorization: Bearer <token>`（也支持
+`X-Auth-Token` 或查询串 `?token=`）。鉴权由 `[Web] authRequired` 控制。
+
+```bash
+TOKEN=$(curl -s -X POST -d '{"username":"admin","password":"admin"}' \
+        http://127.0.0.1:8080/api/login | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])')
+curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8080/api/disks
+```
 
 ## 新增一个功能模块
 
