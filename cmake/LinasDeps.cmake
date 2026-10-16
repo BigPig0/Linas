@@ -98,7 +98,8 @@ endif()
 
 # ---- 公共平台依赖 ----
 # 注意：libuvnetplus.a 在 USE_TLS=ON 下编译，虚表包含 TLS 接口，
-#       因此消费方必须一致地定义 USE_TLS。
+#       因此消费方必须一致地定义 USE_TLS；
+#       以 TLS_BACKEND=mbedtls 构建时 uvnetplus 还导出 SSH/SFTP 接口（USE_SSH）。
 add_library(linas_platform INTERFACE)
 target_include_directories(linas_platform INTERFACE
     ${LINAS_UV_INC}
@@ -112,7 +113,7 @@ target_include_directories(linas_platform INTERFACE
     ${LINAS_PUGIXML_INC}
     ${LINAS_ZLIB_INC}
     ${LINAS_MBEDTLS_INC})
-target_compile_definitions(linas_platform INTERFACE USE_TLS)
+target_compile_definitions(linas_platform INTERFACE USE_TLS USE_SSH)
 target_link_libraries(linas_platform INTERFACE
     ${LINAS_UVNETPLUS_LIB}
     ${LINAS_UVLOGPLUS_LIB}
