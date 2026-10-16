@@ -79,6 +79,11 @@ private:
     bool        m_enable = true;
     bool        m_requireAuth = true;
 
+    bool        m_tls = false;          // 是否启用 TLS（FTPS / HTTPS-WebDAV）
+    std::string m_tlsCert;
+    std::string m_tlsKey;
+    std::string m_tlsCa;
+
     std::shared_ptr<uvNetPlus::Ftp::CFtpServer>   m_server;
     std::shared_ptr<uvNetPlus::Http::CHttpServer> m_davServer;
     std::unique_ptr<CWebDavShare>                 m_davShare;

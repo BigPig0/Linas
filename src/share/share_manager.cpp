@@ -118,6 +118,10 @@ bool CShareManager::Init(CApplication& app) {
     m_fallbackPassword = CConfig::Get("Share", "password", "nas");
     m_ftpPort = CConfig::GetInt("Share", "ftpPort", 2121);
     m_davPort = CConfig::GetInt("Share", "webdavPort", 8081);
+    m_tls = CConfig::GetBool("Share", "tls", false);
+    m_tlsCert = CConfig::Get("Share", "tlsCert", "");
+    m_tlsKey = CConfig::Get("Share", "tlsKey", "");
+    m_tlsCa = CConfig::Get("Share", "tlsCa", "");
 
     LoadShares();
 
@@ -235,6 +239,17 @@ void CShareManager::StartFtp() {
         else
             LINAS_ERROR("FTP 监听失败: %.*s", static_cast<int>(err.size()), err.data());
     };
+
+#ifdef USE_TLS
+    if(m_tls && !m_tlsCert.empty() && !m_tlsKey.empty()) {
+        m_server->SetCrtFile(m_tlsCert);
+        m_server->SetKeyFile(m_tlsKey);
+        if(!m_tlsCa.empty())
+            m_server->SetCAFile(m_tlsCa);
+        m_server->EnableFtps();   // 显式 FTPS：AUTH TLS 后加密，数据通道随 PROT P
+        LINAS_INFO("FTP 已启用显式 FTPS");
+    }
+#endif
 
     if(m_server->Listen("0.0.0.0", static_cast<uint32_t>(m_ftpPort)))
         LINAS_INFO("FTP 监听端口: %d", m_ftpPort);
@@ -530,10 +545,20 @@ void CShareManager::StartWebDav() {
 
     m_davServer->OnListen = [this](uvNetPlus::Http::CHttpServer&, std::string_view err) {
         if(err.empty())
-            LINAS_INFO("WebDAV 监听端口: %d", m_davPort);
+            LINAS_INFO("WebDAV 监听端口: %d%s", m_davPort, m_tls ? " (HTTPS)" : "");
         else
             LINAS_ERROR("WebDAV 监听失败: %.*s", static_cast<int>(err.size()), err.data());
     };
+
+#ifdef USE_TLS
+    if(m_tls && !m_tlsCert.empty() && !m_tlsKey.empty()) {
+        m_davServer->UseTls();
+        m_davServer->SetCrtFile(m_tlsCert);
+        m_davServer->SetKeyFile(m_tlsKey);
+        if(!m_tlsCa.empty())
+            m_davServer->SetCAFile(m_tlsCa);
+    }
+#endif
 
     if(!m_davServer->Listen("0.0.0.0", static_cast<uint32_t>(m_davPort)))
         LINAS_ERROR("WebDAV 启动失败: 端口 %d", m_davPort);

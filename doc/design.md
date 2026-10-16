@@ -158,6 +158,8 @@ Scan(root)
   （PUT/DELETE/MKCOL/COPY/MOVE/PROPPATCH/LOCK）上预判权限，越权返回 403，
   不可见路径返回 404，未认证返回 401。
 - **拒绝访问的语义**：FTP 与 WebDAV 都以共享为单位做访问与写入控制。
+- **TLS**：`[Share] tls=true` + 证书/私钥时，WebDAV 走 **HTTPS-WebDAV**（完整可用），
+  FTP 走**显式 FTPS**（`AUTH TLS`；数据通道 `PROT P` 加密仍在完善，见已知问题）。
 
 ### 鉴权中间件（webapi）
 
@@ -253,13 +255,21 @@ cmake --build build/Linas      # 不加 -j
 - **uvnetplus FTP 命令表越界（已修复）**：`ftp_common.cpp` 中 `szFtpCmd`
   数组少一项（缺 `"CONN"`），而 `FTP_CMD_COUNT` 为 37，导致收到未知命令时
   越界读取并崩溃。本次已在 `uvnetplus` 源码补齐 `"CONN"` 并重新安装。
+- **未知 FTP 命令沿用上一条命令（已修复）**：`ParseCommand` 未识别命令时不
+  重置 `cmd`，会沿用上一条命令（如把 `EPSV` 当作 `PWD` 响应）。已在
+  `uvnetplus` 中未识别时置为 `CONN`。
+- **FTPS 数据通道加密待完善（uvnetplus）**：显式 FTPS 的控制通道
+  （`AUTH TLS`/`PBSZ`/`PROT P`）已可用，但 PASV 数据通道启用 TLS 后
+  mbedtls 读到 `PEER_CLOSE_NOTIFY`、数据未送达应用层（文件为 0 字节）。
+  已在 uvnetplus 中定位到 PASV 数据服务器的 TLS 接收路径，待继续排查；
+  当前加密文件共享请使用 HTTPS-WebDAV。
 - `util::Settings` 在缺键时向控制台打印 `No key/section` 调试信息，属上游行为。
 
 ## 11. 后续路线图
 
 - **媒体库**：按时间/地点分相册、更多格式、缩略图尺寸配置（缩略图/增量扫描已实现）。
 - **存储**：更完善的卷管理（存储池/卷/软配额/SMART/挂载卸载已实现）。
-- **共享**：SMB/SFTP 对接（WebDAV + 多共享 + 按角色权限已实现）。
+- **共享**：SMB/SFTP 对接（FTP/FTPS/WebDAV/HTTPS-WebDAV + 多共享 + 按角色权限已实现）。
 - **认证**：更细粒度的权限策略（角色+逐接口授权、令牌持久化/刷新已实现）。
 - **Web**：更完善的前端交互（WebSocket 进度推送、静态前端已提供）。
 - **元数据**：可切换的 ludb 后端（mysql 等）、迁移与索引优化。
