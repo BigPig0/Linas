@@ -129,8 +129,8 @@ Web API：
 
 启用 TLS（`[Share] tls=true` + `tlsCert`/`tlsKey`）后：
 - **WebDAV → HTTPS-WebDAV**：整个 HTTP 连接走 TLS（推荐，已完整可用）。
-- **FTP → FTPS**：显式 FTPS（RFC 4217，`AUTH TLS`），控制通道已加密；
-  数据通道（`PROT P`）加密仍在完善中（见 `doc/design.md` 已知问题）。
+- **FTP → FTPS**：显式 FTPS（RFC 4217，`AUTH TLS`），控制通道与数据通道
+  （`PBSZ`/`PROT P`）均加密，已完整可用。
 
 ```bash
 # 自签名测试证书
