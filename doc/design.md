@@ -159,7 +159,7 @@ Scan(root)
   不可见路径返回 404，未认证返回 401。
 - **拒绝访问的语义**：FTP 与 WebDAV 都以共享为单位做访问与写入控制。
 - **TLS**：`[Share] tls=true` + 证书/私钥时，WebDAV 走 **HTTPS-WebDAV**（完整可用），
-  FTP 走**显式 FTPS**（`AUTH TLS`；数据通道 `PROT P` 加密仍在完善，见已知问题）。
+  FTP 走**显式 FTPS**（`AUTH TLS`，`PBSZ`/`PROT P` 数据通道加密，控制与数据通道均完整可用）。
 
 ### 鉴权中间件（webapi）
 
@@ -258,11 +258,12 @@ cmake --build build/Linas      # 不加 -j
 - **未知 FTP 命令沿用上一条命令（已修复）**：`ParseCommand` 未识别命令时不
   重置 `cmd`，会沿用上一条命令（如把 `EPSV` 当作 `PWD` 响应）。已在
   `uvnetplus` 中未识别时置为 `CONN`。
-- **FTPS 数据通道加密待完善（uvnetplus）**：显式 FTPS 的控制通道
-  （`AUTH TLS`/`PBSZ`/`PROT P`）已可用，但 PASV 数据通道启用 TLS 后
-  mbedtls 读到 `PEER_CLOSE_NOTIFY`、数据未送达应用层（文件为 0 字节）。
-  已在 uvnetplus 中定位到 PASV 数据服务器的 TLS 接收路径，待继续排查；
-  当前加密文件共享请使用 HTTPS-WebDAV。
+- **FTPS 数据通道丢数据（已修复）**：TLS 引擎的 `ProcessRecv` 在同一个读取循环中
+  先解出应用数据、随后读到 `PEER_CLOSE_NOTIFY` 时直接 `return false`，丢弃了已解密的
+  数据（对端把数据与 close_notify 合并在同一段发送时表现为上传文件 0 字节）。
+  已在 uvnetplus 修复：先交付已解密数据，再把 close_notify 按优雅 EOF 处理
+  （新增 `CTcpSocketImpl::remoteClose()`，与明文 EOF 路径一致）。FTPS 控制+数据通道
+  现已完整可用（小文件与 2MB 文件上传/下载 md5 校验一致）。
 - `util::Settings` 在缺键时向控制台打印 `No key/section` 调试信息，属上游行为。
 
 ## 11. 后续路线图
