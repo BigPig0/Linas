@@ -11,12 +11,18 @@
 #include "share.h"
 #include "webdav_share.h"
 
+/* SSH/SFTP 接口来自 uvnetplus（以 mbedtls 后端 + USE_SSH 构建时可用） */
+#if defined(USE_SSH) || (defined(USE_TLS) && defined(USE_TLS_MBEDTLS))
+#include "i_ssh.h"
+#define LINAS_HAS_SFTP 1
+#endif
+
 namespace linas {
 
 class CApplication;
 
 /**
- * 文件共享模块：在一个或多个共享根上提供 FTP 与 WebDAV 访问，并接入统一认证。
+ * 文件共享模块：在一个或多个共享根上提供 FTP / WebDAV / SFTP 访问，并接入统一认证。
  *
  * 认证：优先使用 auth 模块（CAuthManager）校验用户名/口令；未注册时回退到
  * 配置中的 user/password。授权按共享定义的角色控制，写入再受 writable 限制。
@@ -26,6 +32,9 @@ class CApplication;
  *   [Share] enable      = true
  *   [Share] ftpPort     = 2121
  *   [Share] webdavPort  = 8081
+ *   [Share] sftpPort    = 2022         # 0 = 关闭
+ *   [Share] sftpRoot    =              # 留空 = 自动取所有共享的公共父目录
+ *   [Share] sftpHostKey = ./conf/ssh_host_rsa_key   # 缺失时用 ssh-keygen 生成
  *   [Share] requireAuth = true
  *   [Share] user        = nas          # auth 模块不可用时的回退凭据
  *   [Share] password    = nas
@@ -61,12 +70,38 @@ private:
     void LoadShares();
     void StartFtp();
     void StartWebDav();
+    void StartSftp();
     void HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
                    uvNetPlus::Ftp::CFtpMsg& msg,
                    uvNetPlus::Ftp::CFtpResponse& response);
 
     /** 从请求头解析 Basic 认证并校验；成功时写入 user。 */
     bool BasicAuth(const uvNetPlus::Http::CHttpMsg& msg, User& user) const;
+
+#if defined(LINAS_HAS_SFTP)
+    /** 一个 SFTP 挂载点：虚拟前缀（如 "/public"）→ 共享 */
+    struct SftpMount {
+        std::string      vpath;
+        const ShareDef*  share = nullptr;
+    };
+
+    /** 计算 SFTP 根目录与共享虚拟前缀（sftpRoot 显式配置或共享公共父目录）。 */
+    bool BuildSftpExposed();
+    bool EnsureHostKey(const std::string& path) const;
+    /** 按用户名取用户（auth 模块优先；回退凭据/免认证模式）。 */
+    bool LookupUser(const std::string& name, User& out) const;
+    /** 虚拟路径 → 所属共享（挂载点最长前缀匹配）。 */
+    const ShareDef* ShareOfVPath(const std::string& vpath) const;
+    /** SFTP 授权：读=共享可访问（中间目录放行以便导航）；写=共享可写。 */
+    bool SftpAllowed(const std::string& user, const std::string& vpath, bool write) const;
+
+    int         m_sftpPort = 2022;
+    std::string m_sftpRoot;        // 配置值；空 = 自动
+    std::string m_sftpRootAbs;     // 实际使用的绝对根
+    std::string m_sftpHostKey;
+    std::vector<SftpMount> m_sftpMounts;
+    std::shared_ptr<uvNetPlus::Ssh::CSSHServer> m_sshServer;
+#endif
 
     CApplication* m_app = nullptr;
     CAuthManager* m_auth = nullptr;   // 可能为 nullptr

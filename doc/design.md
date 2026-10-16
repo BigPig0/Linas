@@ -90,7 +90,7 @@ Run(): 各模块 Init → 各模块 Start → uv_run() → 各模块 Stop → �
 | media | `linas_media` | 目录扫描、文件签名识别（jpg/png/bmp/tif/gif/webp/avi/mp4/mov/mpeg）、EXIF（拍摄时间/GPS）、增量索引、缩略图（ffmpeg） | 可用 |
 | storage | `linas_storage` | 磁盘/挂载点发现与容量统计 + 存储池/卷管理（持久化于 sqlite） | 可用 |
 | auth | `linas_auth` | 用户表、`SHA1(salt+password)` 口令、管理员初始化、内存会话（登录/校验/注销） | 可用 |
-| share | `linas_share` | FTP 服务端 + WebDAV 服务端（浏览/下载/上传/改名/增删/复制/移动，路径限定在共享根内） | 可用 |
+| share | `linas_share` | FTP + WebDAV + SFTP 服务端（浏览/下载/上传/改名/增删/复制/移动，路径限定在共享根内） | 可用 |
 | webapi | `linas_webapi` | REST API + 令牌鉴权/角色授权 + 静态前端托管 + WebSocket 进度推送 | 可用 |
 | backup | `linas_backup` | 源目录周期性覆盖同步到目标目录 | 可用（默认关闭） |
 
@@ -149,15 +149,22 @@ Scan(root)
   `uvNetPlus::WebDav`（`webdav/webdav.h`），其中实现了 DAV 方法解析
   （PROPFIND/PROPPATCH/MKCOL/COPY/MOVE/LOCK/UNLOCK）、请求头处理、
   207 Multi-Status / LOCK 应答 XML 的构造，以及鉴权回调（`Attach` 的
-  `AuthHandler`：返回 false 表示已写出应答、中止处理）。
+  `AuthHandler`：返回 false 表示已写出应答、中止处理）；SFTP 使用 uvnetplus 的
+  SSH 服务端（`uvNetPlus::Ssh::CSSHServer`）与内置 SFTP v3 子系统。
 - **多共享 + 权限**：共享以 `[Share.<name>]` 段定义，含 `path`、`writable`、
   `roles`（允许访问的角色，空=任意已登录）。管理员可访问全部共享；写入还需
   该共享 `writable=true`。FTP 根目录列出可访问的共享；WebDAV 以 `/<share>/…`
   暴露。`CAuthManager` 提供用户校验（未注册时回退到配置的 user/password）。
+- **SFTP**：`[Share] sftpPort`（默认 2022）+ `sftpRoot`（留空自动取所有共享的
+  公共父目录）+ `sftpHostKey`（缺失时 `ssh-keygen` 生成）。认证走
+  `CSSHServer::OnAuth` → `CAuthManager`（仅口令）；授权走
+  `CSSHServer::OnSftpAccess(user, vpath, write)` → 共享前缀匹配 → `CanAccess`/
+  `CanWrite`，不可访问的共享在 READDIR 中被过滤（客户端看不到），中间目录
+  （通往可见共享的路径）放行以便导航；`sftpRoot` 之外的共享启动时告警且不暴露。
 - **WebDAV 鉴权**：请求进入前由 `AuthHandler` 做 Basic 认证并在写入类方法
   （PUT/DELETE/MKCOL/COPY/MOVE/PROPPATCH/LOCK）上预判权限，越权返回 403，
   不可见路径返回 404，未认证返回 401。
-- **拒绝访问的语义**：FTP 与 WebDAV 都以共享为单位做访问与写入控制。
+- **拒绝访问的语义**：FTP、WebDAV 与 SFTP 都以共享为单位做访问与写入控制。
 - **TLS**：`[Share] tls=true` + 证书/私钥时，WebDAV 走 **HTTPS-WebDAV**（完整可用），
   FTP 走**显式 FTPS**（`AUTH TLS`，`PBSZ`/`PROT P` 数据通道加密，控制与数据通道均完整可用）。
 
@@ -270,7 +277,7 @@ cmake --build build/Linas      # 不加 -j
 
 - **媒体库**：按时间/地点分相册、更多格式、缩略图尺寸配置（缩略图/增量扫描已实现）。
 - **存储**：更完善的卷管理（存储池/卷/软配额/SMART/挂载卸载已实现）。
-- **共享**：SMB/SFTP 对接（FTP/FTPS/WebDAV/HTTPS-WebDAV + 多共享 + 按角色权限已实现）。
+- **共享**：SMB 对接（FTP/FTPS/WebDAV/HTTPS-WebDAV/SFTP + 多共享 + 按角色权限已实现）。
 - **认证**：更细粒度的权限策略（角色+逐接口授权、令牌持久化/刷新已实现）。
 - **Web**：更完善的前端交互（WebSocket 进度推送、静态前端已提供）。
 - **元数据**：可切换的 ludb 后端（mysql 等）、迁移与索引优化。

@@ -1,6 +1,7 @@
 #include "share_manager.h"
 #include "module_registry.h"
 
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -118,6 +119,9 @@ bool CShareManager::Init(CApplication& app) {
     m_fallbackPassword = CConfig::Get("Share", "password", "nas");
     m_ftpPort = CConfig::GetInt("Share", "ftpPort", 2121);
     m_davPort = CConfig::GetInt("Share", "webdavPort", 8081);
+    m_sftpPort = CConfig::GetInt("Share", "sftpPort", 2022);
+    m_sftpRoot = CConfig::Get("Share", "sftpRoot", "");
+    m_sftpHostKey = CConfig::Get("Share", "sftpHostKey", "./conf/ssh_host_rsa_key");
     m_tls = CConfig::GetBool("Share", "tls", false);
     m_tlsCert = CConfig::Get("Share", "tlsCert", "");
     m_tlsKey = CConfig::Get("Share", "tlsKey", "");
@@ -137,6 +141,7 @@ bool CShareManager::Init(CApplication& app) {
 void CShareManager::Start() {
     StartFtp();
     StartWebDav();
+    StartSftp();
 }
 
 void CShareManager::Stop() {
@@ -149,6 +154,12 @@ void CShareManager::Stop() {
         m_davServer.reset();
     }
     m_davShare.reset();
+#if defined(LINAS_HAS_SFTP)
+    if(m_sshServer) {
+        m_sshServer->Close();
+        m_sshServer.reset();
+    }
+#endif
 }
 
 // ============================ 认证/授权 ============================
@@ -472,6 +483,237 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
             break;
     }
 }
+
+// ============================ SFTP（SSH 文件传输） ============================
+
+#if defined(LINAS_HAS_SFTP)
+
+namespace {
+
+/** a 是否为 b 的祖先目录（按路径段比较） */
+bool IsAncestorVPath(const std::string& a, const std::string& b) {
+    if(a == "/")
+        return b != "/";
+    if(b.size() <= a.size())
+        return false;
+    return b.compare(0, a.size(), a) == 0 && b[a.size()] == '/';
+}
+
+} // namespace
+
+bool CShareManager::EnsureHostKey(const std::string& path) const {
+    std::error_code ec;
+    if(fs::exists(path, ec))
+        return true;
+    fs::path p(path);
+    if(p.has_parent_path())
+        fs::create_directories(p.parent_path(), ec);
+    // 与 sshd_demo 一致：缺省用 ssh-keygen 生成 PEM 主机密钥
+    const std::string cmd =
+        "ssh-keygen -t rsa -b 2048 -m PEM -f '" + path + "' -N '' -q >/dev/null 2>&1";
+    return std::system(cmd.c_str()) == 0 && fs::exists(path, ec);
+}
+
+bool CShareManager::BuildSftpExposed() {
+    m_sftpMounts.clear();
+    m_sftpRootAbs.clear();
+    if(m_shares.empty())
+        return false;
+
+    std::error_code ec;
+    std::vector<fs::path> abs;
+    for(const auto& share : m_shares) {
+        fs::path p = fs::weakly_canonical(fs::path(share.path), ec);
+        if(ec) {
+            LINAS_ERROR("SFTP: 共享 %s 路径无效: %s", share.name.c_str(), share.path.c_str());
+            return false;
+        }
+        abs.push_back(p);
+    }
+
+    fs::path root;
+    if(!m_sftpRoot.empty()) {
+        root = fs::weakly_canonical(fs::path(m_sftpRoot), ec);
+        if(ec) {
+            LINAS_ERROR("SFTP: sftpRoot 无效: %s", m_sftpRoot.c_str());
+            return false;
+        }
+    } else {
+        // 自动：所有共享路径的公共父目录
+        root = abs[0].parent_path();
+        for(size_t i = 1; i < abs.size() && root != "/"; ++i) {
+            const std::string as = abs[i].string();
+            while(root != "/") {
+                const std::string rs = root.string();
+                if(as == rs)
+                    break;
+                if(as.size() > rs.size() && as.compare(0, rs.size(), rs) == 0 && as[rs.size()] == '/')
+                    break;
+                root = root.parent_path();
+            }
+        }
+        if(root == "/") {
+            LINAS_ERROR("SFTP: 共享没有公共父目录，请显式配置 [Share] sftpRoot");
+            return false;
+        }
+    }
+
+    if(!fs::is_directory(root, ec)) {
+        LINAS_ERROR("SFTP: 根目录不存在: %s", root.string().c_str());
+        return false;
+    }
+
+    const std::string rs = root.string();
+    for(size_t i = 0; i < m_shares.size(); ++i) {
+        const std::string as = abs[i].string();
+        std::string rel;
+        if(as == rs)
+            rel = "/";
+        else if(as.size() > rs.size() && as.compare(0, rs.size(), rs) == 0 && as[rs.size()] == '/')
+            rel = as.substr(rs.size());
+        if(rel.empty()) {
+            LINAS_WARN("SFTP: 共享 %s(%s) 不在 sftpRoot(%s) 内，SFTP 不暴露",
+                       m_shares[i].name.c_str(), as.c_str(), rs.c_str());
+            continue;
+        }
+        SftpMount mount;
+        mount.vpath = rel;
+        mount.share = &m_shares[i];
+        m_sftpMounts.push_back(mount);
+    }
+
+    if(m_sftpMounts.empty()) {
+        LINAS_ERROR("SFTP: sftpRoot(%s) 内没有任何共享", rs.c_str());
+        return false;
+    }
+    m_sftpRootAbs = rs;
+    return true;
+}
+
+bool CShareManager::LookupUser(const std::string& name, User& out) const {
+    if(m_auth != nullptr)
+        return m_auth->GetUser(name, out);
+    if(!m_requireAuth) {
+        out.name = name.empty() ? "guest" : name;
+        out.role = "admin";
+        return true;
+    }
+    if(name == m_fallbackUser) {
+        out.name = name;
+        out.role = "admin";
+        return true;
+    }
+    return false;
+}
+
+const ShareDef* CShareManager::ShareOfVPath(const std::string& vpath) const {
+    const ShareDef* best = nullptr;
+    size_t bestLen = 0;
+    for(const auto& m : m_sftpMounts) {
+        const std::string& p = m.vpath;
+        if(p == "/") {
+            if(bestLen < 1) {
+                best = m.share;
+                bestLen = 1;
+            }
+            continue;
+        }
+        if(vpath == p
+           || (vpath.size() > p.size() && vpath.compare(0, p.size(), p) == 0
+               && vpath[p.size()] == '/')) {
+            if(p.size() > bestLen) {
+                best = m.share;
+                bestLen = p.size();
+            }
+        }
+    }
+    return best;
+}
+
+bool CShareManager::SftpAllowed(const std::string& user, const std::string& vpath, bool write) const {
+    User u;
+    if(!LookupUser(user, u))
+        return false;
+
+    const ShareDef* share = ShareOfVPath(vpath);
+    if(write)
+        return share != nullptr && CanWrite(u, *share);
+    if(share != nullptr)
+        return CanAccess(u, *share);
+    // 中间目录（通往可访问共享的路径）放行以便导航；根目录本身允许列举
+    if(vpath == "/")
+        return true;
+    for(const auto& m : m_sftpMounts) {
+        if(CanAccess(u, *m.share) && IsAncestorVPath(vpath, m.vpath))
+            return true;
+    }
+    return false;
+}
+
+void CShareManager::StartSftp() {
+    if(!m_enable) {
+        LINAS_INFO("SFTP 共享未启用（[Share] enable=false）");
+        return;
+    }
+    if(m_sftpPort <= 0) {
+        LINAS_INFO("SFTP 共享未启用（sftpPort=0）");
+        return;
+    }
+    if(!BuildSftpExposed())
+        return;
+
+    auto server = m_app->Net()->CreateSshServer();
+    if(server == nullptr) {
+        LINAS_ERROR("SFTP: 创建 SSH 服务失败（uvnetplus 需以 TLS_BACKEND=mbedtls 构建）");
+        return;
+    }
+    if(!EnsureHostKey(m_sftpHostKey)) {
+        LINAS_ERROR("SFTP: 主机密钥不可用: %s（可用 ssh-keygen -t rsa -b 2048 -m PEM -f %s -N '' 生成）",
+                    m_sftpHostKey.c_str(), m_sftpHostKey.c_str());
+        return;
+    }
+    if(!server->AddHostKeyFile(m_sftpHostKey)) {
+        LINAS_ERROR("SFTP: 主机密钥加载失败: %s", m_sftpHostKey.c_str());
+        return;
+    }
+
+    server->OnAuth = [this](const uvNetPlus::Ssh::SshAuthInfo& info) {
+        if(info.method != uvNetPlus::Ssh::SshAuthMethod::Password)
+            return false;   // SFTP 仅口令认证（与 FTP/WebDAV 一致）
+        if(info.user.empty() || info.password.empty())
+            return false;
+        if(!m_requireAuth)
+            return true;
+        User u;
+        return Authenticate(info.user, info.password, u);
+    };
+    server->OnSftpRoot = [this](const std::string&) { return m_sftpRootAbs; };
+    server->OnSftpAccess = [this](const std::string& user, const std::string& path, bool write) {
+        return SftpAllowed(user, path, write);
+    };
+    server->OnListen = [](uvNetPlus::Ssh::CSSHServer&, std::string_view err) {
+        if(err.empty())
+            LINAS_INFO("SFTP 服务已就绪");
+        else
+            LINAS_ERROR("SFTP 监听失败: %.*s", static_cast<int>(err.size()), err.data());
+    };
+
+    if(server->Listen("0.0.0.0", static_cast<uint32_t>(m_sftpPort))) {
+        LINAS_INFO("SFTP 监听端口: %d（根: %s）", m_sftpPort, m_sftpRootAbs.c_str());
+        for(const auto& m : m_sftpMounts)
+            LINAS_INFO("SFTP 共享映射: %s → %s%s", m.vpath.c_str(), m.share->name.c_str(),
+                       m.share->writable ? "" : "（只读）");
+    }
+    m_sshServer = server;
+}
+
+#else
+
+void CShareManager::StartSftp() {
+    LINAS_INFO("SFTP 未编译（需要 uvnetplus 的 SSH 接口：USE_SSH）");
+}
+
+#endif // LINAS_HAS_SFTP
 
 // ============================ WebDAV ============================
 

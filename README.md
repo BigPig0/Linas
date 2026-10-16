@@ -124,8 +124,18 @@ Web API：
 
 文件共享（`linas-share`）支持多个共享目录，按角色控制访问与写入：
 每个共享在 `conf/linas.conf` 中以 `[Share.<name>]` 定义（`path` / `writable` /
-`roles`），用户来自 auth 模块，管理员可访问全部共享。FTP 与 WebDAV 均需认证
-（WebDAV 用 Basic，FTP 用 USER/PASS）。
+`roles`），用户来自 auth 模块，管理员可访问全部共享。FTP、WebDAV 与 SFTP 均需
+认证（WebDAV 用 Basic，FTP 用 USER/PASS，SFTP 用 SSH 口令）。
+
+SFTP（`[Share] sftpPort`，默认 2022）把同一套共享通过 SSH 暴露：共享按
+`/<相对路径>` 出现在根目录，`roles` / `writable` 决定可见性与写入，不可访问的
+共享在目录列举中直接隐藏、越权操作返回 Permission denied。主机密钥首次启动时
+用 `ssh-keygen` 自动生成到 `conf/ssh_host_rsa_key`。
+
+```bash
+sftp -P 2022 admin@127.0.0.1                    # 交互式（口令 = auth 模块密码）
+printf 'ls /\nget /private/a.txt\n' | sftp -b - -P 2022 admin@127.0.0.1
+```
 
 启用 TLS（`[Share] tls=true` + `tlsCert`/`tlsKey`）后：
 - **WebDAV → HTTPS-WebDAV**：整个 HTTP 连接走 TLS（推荐，已完整可用）。
