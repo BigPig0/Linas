@@ -127,6 +127,21 @@ Web API：
 `roles`），用户来自 auth 模块，管理员可访问全部共享。FTP 与 WebDAV 均需认证
 （WebDAV 用 Basic，FTP 用 USER/PASS）。
 
+启用 TLS（`[Share] tls=true` + `tlsCert`/`tlsKey`）后：
+- **WebDAV → HTTPS-WebDAV**：整个 HTTP 连接走 TLS（推荐，已完整可用）。
+- **FTP → FTPS**：显式 FTPS（RFC 4217，`AUTH TLS`），控制通道已加密；
+  数据通道（`PROT P`）加密仍在完善中（见 `doc/design.md` 已知问题）。
+
+```bash
+# 自签名测试证书
+openssl req -x509 -newkey rsa:2048 -keyout conf/server.key -out conf/server.crt \
+        -days 365 -nodes -subj "/CN=localhost"
+# FTPS
+curl --ssl-reqd -k --user admin:admin ftp://127.0.0.1:2121/
+# HTTPS-WebDAV
+curl -k --user admin:admin -X PROPFIND -H 'Depth: 1' https://127.0.0.1:8081/
+```
+
 另有 WebSocket 进度推送：`ws://host:8080/ws?token=<token>`，实时推送后台
 任务进度（如媒体扫描）；客户端发送 `{"action":"scan"}` 可触发一次扫描。
 
