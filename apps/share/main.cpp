@@ -4,7 +4,7 @@
 int main(int argc, char** argv) {
     linas::AppArgs args;
     if(!linas::ParseArgs(argc, argv, args) || args.help) {
-        linas::PrintUsage(argv[0], "文件共享服务（FTP + WebDAV + SFTP）");
+        linas::PrintUsage(argv[0], "文件共享服务（FTP + WebDAV + SFTP + SMB）");
         return args.help ? 0 : 2;
     }
 

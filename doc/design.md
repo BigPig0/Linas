@@ -89,8 +89,8 @@ Run(): 各模块 Init → 各模块 Start → uv_run() → 各模块 Stop → �
 | metadata | `linas_metadata` | 媒体元数据存储（sqlite 建表、增删查） | 可用 |
 | media | `linas_media` | 目录扫描、文件签名识别（jpg/png/bmp/tif/gif/webp/avi/mp4/mov/mpeg）、EXIF（拍摄时间/GPS）、增量索引、缩略图（ffmpeg） | 可用 |
 | storage | `linas_storage` | 磁盘/挂载点发现与容量统计 + 存储池/卷管理（持久化于 sqlite） | 可用 |
-| auth | `linas_auth` | 用户表、`SHA1(salt+password)` 口令、管理员初始化、内存会话（登录/校验/注销） | 可用 |
-| share | `linas_share` | FTP + WebDAV + SFTP 服务端（浏览/下载/上传/改名/增删/复制/移动，路径限定在共享根内） | 可用 |
+| auth | `linas_auth` | 用户表、`SHA1(salt+password)` 口令 + NT 哈希（SMB 用）、管理员初始化、内存会话（登录/校验/注销） | 可用 |
+| share | `linas_share` | FTP + WebDAV + SFTP + SMB2 服务端（浏览/下载/上传/改名/增删/复制/移动，路径限定在共享根内） | 可用 |
 | webapi | `linas_webapi` | REST API + 令牌鉴权/角色授权 + 静态前端托管 + WebSocket 进度推送 | 可用 |
 | backup | `linas_backup` | 源目录周期性覆盖同步到目标目录 | 可用（默认关闭） |
 
@@ -150,7 +150,9 @@ Scan(root)
   （PROPFIND/PROPPATCH/MKCOL/COPY/MOVE/LOCK/UNLOCK）、请求头处理、
   207 Multi-Status / LOCK 应答 XML 的构造，以及鉴权回调（`Attach` 的
   `AuthHandler`：返回 false 表示已写出应答、中止处理）；SFTP 使用 uvnetplus 的
-  SSH 服务端（`uvNetPlus::Ssh::CSSHServer`）与内置 SFTP v3 子系统。
+  SSH 服务端（`uvNetPlus::Ssh::CSSHServer`）与内置 SFTP v3 子系统；SMB2 使用
+  uvnetplus 的 SMB 服务端（`uvNetPlus::Smb::CSmbServer`，SMB 2.1 + NTLMv2 +
+  报文签名，协议/服务端在 uvnetplus 侧实现）。
 - **多共享 + 权限**：共享以 `[Share.<name>]` 段定义，含 `path`、`writable`、
   `roles`（允许访问的角色，空=任意已登录）。管理员可访问全部共享；写入还需
   该共享 `writable=true`。FTP 根目录列出可访问的共享；WebDAV 以 `/<share>/…`
@@ -163,10 +165,20 @@ Scan(root)
   `CSSHServer::OnSftpAccess(user, vpath, write)` → 共享前缀匹配 → `CanAccess`/
   `CanWrite`，不可访问的共享在 READDIR 中被过滤（客户端看不到），中间目录
   （通往可见共享的路径）放行以便导航；`sftpRoot` 之外的共享启动时告警且不暴露。
+- **SMB2**：`[Share] smbPort`（代码默认 445，样例配置 1445；0=关闭）、`smbName`
+  （服务端名，留空=主机名）、`smbSigningRequired`（要求报文签名）。客户端以
+  `\\主机\共享名` 直连（不实现 srvsvc 网络邻居枚举）。认证走 `CSmbServer::OnAuth`：
+  取 `CAuthManager` 存储的 NT 哈希（users 表 `ntHash` 列 = MD4(UTF-16LE(口令))，
+  创建/重置口令时写入；存量用户在该用户首次口令验证成功后自动回填），未注册
+  auth 模块时对回退凭据即时派生；`OnAnonymous` 在 `requireAuth=false` 时接受匿名
+  （guest）会话（guest 按管理员处理，与 WebDAV 免认证语义一致）。授权走
+  `OnShareConnect`：共享名（大小写不敏感）→ `CanAccess` 角色判定（不可见 =
+  共享不存在 → BAD_NETWORK_NAME）→ 挂载路径 + `writable` → readOnly。
 - **WebDAV 鉴权**：请求进入前由 `AuthHandler` 做 Basic 认证并在写入类方法
   （PUT/DELETE/MKCOL/COPY/MOVE/PROPPATCH/LOCK）上预判权限，越权返回 403，
   不可见路径返回 404，未认证返回 401。
-- **拒绝访问的语义**：FTP、WebDAV 与 SFTP 都以共享为单位做访问与写入控制。
+- **拒绝访问的语义**：FTP、WebDAV、SFTP 与 SMB 都以共享为单位做访问与写入控制
+  （SMB 只读共享的写入/删除/建目录在服务端返回 ACCESS_DENIED）。
 - **TLS**：`[Share] tls=true` + 证书/私钥时，WebDAV 走 **HTTPS-WebDAV**（完整可用），
   FTP 走**显式 FTPS**（`AUTH TLS`，`PBSZ`/`PROT P` 数据通道加密，控制与数据通道均完整可用）。
 
@@ -207,7 +219,7 @@ CREATE TABLE users (
 |---|---|---|
 | `linas-media` | media | 媒体库扫描与索引 |
 | `linas-storage` | storage | 磁盘容量监控 |
-| `linas-share` | auth + share | FTP 文件共享 |
+| `linas-share` | auth + share | 文件共享（FTP/WebDAV/SFTP/SMB） |
 | `linas-web` | storage + auth + media + webapi | Web 管理服务 |
 
 每个程序是约 20 行的 `main.cpp`：解析参数、创建 `CApplication`、
@@ -279,7 +291,7 @@ cmake --build build/Linas      # 不加 -j
 
 - **媒体库**：按时间/地点分相册、更多格式、缩略图尺寸配置（缩略图/增量扫描已实现）。
 - **存储**：更完善的卷管理（存储池/卷/软配额/SMART/挂载卸载已实现）。
-- **共享**：SMB 对接（FTP/FTPS/WebDAV/HTTPS-WebDAV/SFTP + 多共享 + 按角色权限已实现）。
+- **共享**：FTP/FTPS/WebDAV/HTTPS-WebDAV/SFTP/SMB2 与多共享 + 按角色权限均已实现。
 - **认证**：更细粒度的权限策略（角色+逐接口授权、令牌持久化/刷新已实现）。
 - **Web**：更完善的前端交互（WebSocket 进度推送、静态前端已提供）。
 - **元数据**：可切换的 ludb 后端（mysql 等）、迁移与索引优化。

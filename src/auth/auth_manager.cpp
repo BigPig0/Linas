@@ -10,6 +10,12 @@
 #include "log.h"
 #include "sha1.h"
 
+/* NT 哈希（MD4(UTF-16LE(口令))）来自 uvnetplus：SMB/NTLM 认证与 ntHash 列使用 */
+#if defined(USE_SMB) || (defined(USE_TLS) && defined(USE_TLS_MBEDTLS))
+#include "i_smb.h"
+#define LINAS_HAS_NTLM 1
+#endif
+
 namespace linas {
 
 namespace {
@@ -48,6 +54,55 @@ std::string Escape(const std::string& value) {
     return out;
 }
 
+/** 字节串 → 小写 16 进制 */
+std::string ToHex(const std::string& bytes) {
+    static const char* kHex = "0123456789abcdef";
+    std::string out;
+    out.reserve(bytes.size() * 2);
+    for(unsigned char c : bytes) {
+        out.push_back(kHex[c >> 4]);
+        out.push_back(kHex[c & 0x0F]);
+    }
+    return out;
+}
+
+int HexDigit(char c) {
+    if(c >= '0' && c <= '9')
+        return c - '0';
+    if(c >= 'a' && c <= 'f')
+        return c - 'a' + 10;
+    if(c >= 'A' && c <= 'F')
+        return c - 'A' + 10;
+    return -1;
+}
+
+/** 16 进制 → 字节串；长度非偶数或含非法字符返回 false */
+bool FromHex(const std::string& hex, std::string& out) {
+    if(hex.size() % 2 != 0)
+        return false;
+    out.clear();
+    out.reserve(hex.size() / 2);
+    for(size_t i = 0; i < hex.size(); i += 2) {
+        const int hi = HexDigit(hex[i]);
+        const int lo = HexDigit(hex[i + 1]);
+        if(hi < 0 || lo < 0)
+            return false;
+        out.push_back(static_cast<char>((hi << 4) | lo));
+    }
+    return true;
+}
+
+/** 明文口令 → NT 哈希 hex（32 字符）；未编译 SMB 接口时返回空串 */
+std::string NtHashHex(const std::string& password) {
+#if defined(LINAS_HAS_NTLM)
+    const std::string raw = uvNetPlus::Smb::NtlmHash(password);
+    return raw.size() == 16 ? ToHex(raw) : std::string();
+#else
+    (void)password;
+    return std::string();
+#endif
+}
+
 } // namespace
 
 bool CAuthManager::Init(CApplication& app) {
@@ -81,7 +136,8 @@ bool CAuthManager::InitSchema() {
         "  name     TEXT UNIQUE,"
         "  salt     TEXT,"
         "  password TEXT,"
-        "  role     TEXT"
+        "  role     TEXT,"
+        "  ntHash   TEXT"      // MD4(UTF-16LE(口令)) hex：SMB/NTLM 认证
         ");");
     ok = ok && m_db.Execute(
         "CREATE TABLE IF NOT EXISTS sessions ("
@@ -91,6 +147,20 @@ bool CAuthManager::InitSchema() {
         "  role     TEXT,"
         "  expireAt INTEGER"
         ");");
+
+    // 存量库迁移：users 表缺 ntHash 列时补齐（老库升级，口令验证成功后回填）
+    bool hasNtHash = false;
+    if(auto cols = m_db.Query("PRAGMA table_info(users);")) {
+        while(cols->Next()) {
+            if(cols->GetString(2) == "ntHash") {
+                hasNtHash = true;
+                break;
+            }
+        }
+    }
+    if(!hasNtHash)
+        m_db.Execute("ALTER TABLE users ADD COLUMN ntHash TEXT;");
+
     // 清理已过期会话
     m_db.Execute("DELETE FROM sessions WHERE expireAt < " +
                  std::to_string(static_cast<int64_t>(std::time(nullptr))) + ";");
@@ -105,8 +175,11 @@ bool CAuthManager::CreateUser(const std::string& name, const std::string& passwo
                               const std::string& role) {
     std::string salt = MakeSalt();
     std::string hash = HashPassword(salt, password);
-    std::string sql = "INSERT OR REPLACE INTO users(name,salt,password,role) VALUES('"
-        + Escape(name) + "','" + salt + "','" + hash + "','" + Escape(role) + "');";
+    // 同步派生 NT 哈希（SMB/NTLM 认证；未编译 SMB 接口时为空串）
+    const std::string ntHash = NtHashHex(password);
+    std::string sql = "INSERT OR REPLACE INTO users(name,salt,password,role,ntHash) VALUES('"
+        + Escape(name) + "','" + salt + "','" + hash + "','" + Escape(role) + "','"
+        + ntHash + "');";
     return m_db.Execute(sql);
 }
 
@@ -122,7 +195,24 @@ bool CAuthManager::Verify(const std::string& name, const std::string& password) 
 
     std::string salt = result->GetString(1);
     std::string expected = result->GetString(2);
-    return HashPassword(salt, password) == expected;
+    if(HashPassword(salt, password) != expected)
+        return false;
+
+    // 存量用户回填 NT 哈希（有明文口令时；仅当列为空，避免每次登录都写库）
+    const std::string ntHash = NtHashHex(password);
+    if(!ntHash.empty()) {
+        m_db.Execute("UPDATE users SET ntHash='" + ntHash + "' WHERE name='" + Escape(name)
+                     + "' AND (ntHash IS NULL OR ntHash='');");
+    }
+    return true;
+}
+
+bool CAuthManager::GetNtHash(const std::string& name, std::string& hash) {
+    auto result = m_db.Query(
+        "SELECT ntHash FROM users WHERE name='" + Escape(name) + "';");
+    if(result == nullptr || !result->Next())
+        return false;
+    return FromHex(result->GetString(1), hash) && hash.size() == 16;
 }
 
 bool CAuthManager::GetUser(const std::string& name, User& out) {
