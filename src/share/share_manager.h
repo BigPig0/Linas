@@ -136,6 +136,8 @@ private:
     std::string m_smbName;                // 空 = 主机名
     bool        m_smbSigningRequired = false;
     bool        m_smbEncryptData = false; // [Share] smbEncrypt：要求 SMB 3.x 会话加密
+    bool        m_smbIpc = false;        // [Share] smbIpc：开放 IPC$（srvsvc 枚举）
+    std::string m_smbComment;            // [Share] smbComment：服务端注释
     std::shared_ptr<uvNetPlus::Smb::CSmbServer> m_smbServer;
 #endif
 
