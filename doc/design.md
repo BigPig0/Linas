@@ -170,7 +170,14 @@ Scan(root)
   （服务端名，留空=主机名）、`smbSigningRequired`（要求报文签名）、
   `smbEncrypt`（要求 SMB 3.x 会话加密；匿名会话被拒，故不宜与 `requireAuth=false`
   同开）。单个共享可用 `[Share.<name>] smbEncrypt=true` 单独要求加密（TREE_CONNECT
-  ShareFlags）。客户端以 `\\主机\共享名` 直连（不实现 srvsvc 网络邻居枚举）。认证走 `CSmbServer::OnAuth`：
+  ShareFlags）。客户端以 `\\主机\共享名` 直连。
+- **SMB 网络邻居（IPC$/srvsvc）**：`[Share] smbIpc=true` 开放 IPC$ 命名管道与
+  srvsvc 接口，Windows/macOS 的“网络邻居”可枚举共享：`OnShareEnum` 用
+  `SharesFor(user)` 只给出该用户可见的共享（与 FTP 根目录、WebDAV 同一套角色
+  规则），服务端自动追加 `IPC$`；`smbComment` 为服务器注释
+  （srvsvc `NetrServerGetInfo`）。实测：impacket 以 admin 枚举到
+  public/private/adminonly/IPC$，以 bob（role=user）枚举到 public/private/IPC$。
+  仅支持 srvsvc（wkssvc/lsarpc 等未实现），NetBIOS/WSD 名称解析不在范围内。认证走 `CSmbServer::OnAuth`：
   取 `CAuthManager` 存储的 NT 哈希（users 表 `ntHash` 列 = MD4(UTF-16LE(口令))，
   创建/重置口令时写入；存量用户在该用户首次口令验证成功后自动回填），未注册
   auth 模块时对回退凭据即时派生；`OnAnonymous` 在 `requireAuth=false` 时接受匿名
