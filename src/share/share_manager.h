@@ -135,6 +135,7 @@ private:
     int         m_smbPort = 445;          // 代码默认标准端口；样例配置用 1445
     std::string m_smbName;                // 空 = 主机名
     bool        m_smbSigningRequired = false;
+    bool        m_smbEncryptData = false; // [Share] smbEncrypt：要求 SMB 3.x 会话加密
     std::shared_ptr<uvNetPlus::Smb::CSmbServer> m_smbServer;
 #endif
 

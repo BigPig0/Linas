@@ -95,6 +95,7 @@ void CShareManager::LoadShares() {
             continue;
         share.writable = CConfig::GetBool("Share." + name, "writable", true);
         share.roles = SplitList(CConfig::Get("Share." + name, "roles", ""));
+        share.smbEncrypt = CConfig::GetBool("Share." + name, "smbEncrypt", false);
         m_shares.push_back(std::move(share));
     }
 
@@ -127,6 +128,7 @@ bool CShareManager::Init(CApplication& app) {
     m_smbPort = CConfig::GetInt("Share", "smbPort", 445);
     m_smbName = CConfig::Get("Share", "smbName", "");
     m_smbSigningRequired = CConfig::GetBool("Share", "smbSigningRequired", false);
+    m_smbEncryptData = CConfig::GetBool("Share", "smbEncrypt", false);
 #endif
     m_tls = CConfig::GetBool("Share", "tls", false);
     m_tlsCert = CConfig::Get("Share", "tlsCert", "");
@@ -835,6 +837,11 @@ void CShareManager::StartSmb() {
     if(!m_smbName.empty())
         server->SetServerName(m_smbName);
     server->SetSigningRequired(m_smbSigningRequired);
+    // SMB 3.x 加密：smbEncrypt=true 要求整个会话加密（仅 3.x 方言，匿名会话被拒绝）
+    if(m_smbEncryptData) {
+        server->SetEncryptData(true);
+        LINAS_INFO("SMB: 已要求会话加密（仅 SMB 3.x，匿名会话将被拒绝）");
+    }
 
     // NTLMv2 认证：用户名/口令由 auth 模块校验（取存储的 NT 哈希）或回退凭据
     server->OnAuth = [this](const std::string& user, const std::string&, std::string& ntHash) {
@@ -868,6 +875,7 @@ void CShareManager::StartSmb() {
         out.root = def->path;
         out.readOnly = !def->writable;
         out.caseInsensitive = true;
+        out.encryptData = def->smbEncrypt;   // 共享级加密（3.x：TREE_CONNECT ShareFlags）
         LINAS_INFO("SMB: %s 挂载共享 %s → %s%s", u.name.c_str(), def->name.c_str(),
                    def->path.c_str(), def->writable ? "" : "（只读）");
         return true;
@@ -881,9 +889,10 @@ void CShareManager::StartSmb() {
     };
 
     if(server->Listen("0.0.0.0", static_cast<uint32_t>(m_smbPort))) {
-        LINAS_INFO("SMB 监听端口: %d（服务端名: %s，签名: %s）", m_smbPort,
+        LINAS_INFO("SMB 监听端口: %d（服务端名: %s，签名: %s，加密: %s）", m_smbPort,
                    m_smbName.empty() ? "(主机名)" : m_smbName.c_str(),
-                   m_smbSigningRequired ? "必须" : "允许");
+                   m_smbSigningRequired ? "必须" : "允许",
+                   m_smbEncryptData ? "必须" : "可选（3.1.1）");
         for(const auto& share : m_shares)
             LINAS_INFO("SMB 共享映射: \\\\<主机>\\%s → %s%s", share.name.c_str(),
                        share.path.c_str(), share.writable ? "" : "（只读）");
