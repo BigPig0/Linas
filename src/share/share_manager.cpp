@@ -152,6 +152,7 @@ bool CShareManager::Init(CApplication& app) {
             m_smbCiphers |= 1u << (uvNetPlus::Smb::kCipherAes256Gcm - 1);
     }
     m_smbComment = CConfig::Get("Share", "smbComment", "");
+    m_smbDomain = CConfig::Get("Share", "smbDomain", "WORKGROUP");
 #endif
     m_tls = CConfig::GetBool("Share", "tls", false);
     m_tlsCert = CConfig::Get("Share", "tlsCert", "");
@@ -879,6 +880,7 @@ void CShareManager::StartSmb() {
         server->SetAllowedCiphers(m_smbCiphers);
     if(!m_smbComment.empty())
         server->SetServerComment(m_smbComment);
+    server->SetDomainName(m_smbDomain);
 
     // NTLMv2 认证：用户名/口令由 auth 模块校验（取存储的 NT 哈希）或回退凭据
     server->OnAuth = [this](const std::string& user, const std::string&, std::string& ntHash) {
