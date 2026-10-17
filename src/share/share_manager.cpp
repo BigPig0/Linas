@@ -123,6 +123,11 @@ bool CShareManager::Init(CApplication& app) {
     m_sftpRoot = CConfig::Get("Share", "sftpRoot", "");
     m_sftpHostKey = CConfig::Get("Share", "sftpHostKey", "./conf/ssh_host_rsa_key");
     m_sftpAuthorizedKeys = CConfig::Get("Share", "sftpAuthorizedKeys", "./conf/authorized_keys.d");
+#if defined(LINAS_HAS_SMB)
+    m_smbPort = CConfig::GetInt("Share", "smbPort", 445);
+    m_smbName = CConfig::Get("Share", "smbName", "");
+    m_smbSigningRequired = CConfig::GetBool("Share", "smbSigningRequired", false);
+#endif
     m_tls = CConfig::GetBool("Share", "tls", false);
     m_tlsCert = CConfig::Get("Share", "tlsCert", "");
     m_tlsKey = CConfig::Get("Share", "tlsKey", "");
@@ -143,6 +148,7 @@ void CShareManager::Start() {
     StartFtp();
     StartWebDav();
     StartSftp();
+    StartSmb();
 }
 
 void CShareManager::Stop() {
@@ -159,6 +165,12 @@ void CShareManager::Stop() {
     if(m_sshServer) {
         m_sshServer->Close();
         m_sshServer.reset();
+    }
+#endif
+#if defined(LINAS_HAS_SMB)
+    if(m_smbServer) {
+        m_smbServer->Close();
+        m_smbServer.reset();
     }
 #endif
 }
@@ -603,13 +615,14 @@ bool CShareManager::BuildSftpExposed() {
 }
 
 bool CShareManager::LookupUser(const std::string& name, User& out) const {
-    if(m_auth != nullptr)
-        return m_auth->GetUser(name, out);
+    // 免认证模式：任意来访者按管理员处理（与 WebDAV 的 guest 语义一致）
     if(!m_requireAuth) {
         out.name = name.empty() ? "guest" : name;
         out.role = "admin";
         return true;
     }
+    if(m_auth != nullptr)
+        return m_auth->GetUser(name, out);
     if(name == m_fallbackUser) {
         out.name = name;
         out.role = "admin";
@@ -769,6 +782,122 @@ void CShareManager::StartSftp() {
 }
 
 #endif // LINAS_HAS_SFTP
+
+// ============================ SMB2（SMB 文件共享） ============================
+
+#if defined(LINAS_HAS_SMB)
+
+bool CShareManager::SmbAuth(const std::string& user, std::string& ntHash) const {
+    if(user.empty())
+        return false;
+    if(m_auth != nullptr)
+        return m_auth->GetNtHash(user, ntHash);   // 用户存在 + 已存 NT 哈希
+    // auth 模块不可用：回退凭据（即时派生 NT 哈希）
+    if(m_requireAuth && user != m_fallbackUser)
+        return false;
+    ntHash = uvNetPlus::Smb::NtlmHash(m_fallbackPassword);
+    return ntHash.size() == 16;
+}
+
+const ShareDef* CShareManager::FindShareNoCase(const std::string& name) const {
+    auto lower = [](std::string s) {
+        for(char& c : s)
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return s;
+    };
+    const std::string target = lower(name);
+    for(const auto& share : m_shares) {
+        if(lower(share.name) == target)
+            return &share;
+    }
+    return nullptr;
+}
+
+void CShareManager::StartSmb() {
+    if(!m_enable) {
+        LINAS_INFO("SMB 共享未启用（[Share] enable=false）");
+        return;
+    }
+    if(m_smbPort <= 0) {
+        LINAS_INFO("SMB 共享未启用（smbPort=0）");
+        return;
+    }
+    if(m_shares.empty()) {
+        LINAS_ERROR("SMB: 没有可用的共享");
+        return;
+    }
+
+    auto server = m_app->Net()->CreateSmbServer();
+    if(server == nullptr) {
+        LINAS_ERROR("SMB: 创建 SMB 服务失败（uvnetplus 需以 TLS_BACKEND=mbedtls 构建）");
+        return;
+    }
+    if(!m_smbName.empty())
+        server->SetServerName(m_smbName);
+    server->SetSigningRequired(m_smbSigningRequired);
+
+    // NTLMv2 认证：用户名/口令由 auth 模块校验（取存储的 NT 哈希）或回退凭据
+    server->OnAuth = [this](const std::string& user, const std::string&, std::string& ntHash) {
+        if(SmbAuth(user, ntHash))
+            return true;
+        LINAS_WARN("SMB: 用户 %s 认证失败（不存在或无 NT 哈希；"
+                   "存量用户需先用口令登录一次以自动回填）", user.c_str());
+        return false;
+    };
+    // 免认证模式：接受匿名（guest）会话
+    server->OnAnonymous = [this]() { return !m_requireAuth; };
+
+    // 树连接：共享名 → 挂载路径 + 只读；按角色判定可见性（不可见 = 共享不存在）
+    server->OnShareConnect = [this](const std::string& user, const std::string& share,
+                                    uvNetPlus::Smb::SmbShareInfo& out) {
+        const ShareDef* def = FindShareNoCase(share);
+        if(def == nullptr) {
+            LINAS_WARN("SMB: 共享不存在: %s", share.c_str());
+            return false;
+        }
+        User u;
+        if(!LookupUser(user, u)) {
+            LINAS_WARN("SMB: 用户 %s 不存在，拒绝共享 %s", user.c_str(), share.c_str());
+            return false;
+        }
+        if(!CanAccess(u, *def)) {
+            LINAS_WARN("SMB: 用户 %s(%s) 无权访问共享 %s", u.name.c_str(), u.role.c_str(),
+                       def->name.c_str());
+            return false;
+        }
+        out.root = def->path;
+        out.readOnly = !def->writable;
+        out.caseInsensitive = true;
+        LINAS_INFO("SMB: %s 挂载共享 %s → %s%s", u.name.c_str(), def->name.c_str(),
+                   def->path.c_str(), def->writable ? "" : "（只读）");
+        return true;
+    };
+
+    server->OnListen = [](uvNetPlus::Smb::CSmbServer&, std::string_view err) {
+        if(err.empty())
+            LINAS_INFO("SMB 服务已就绪");
+        else
+            LINAS_ERROR("SMB 监听失败: %.*s", static_cast<int>(err.size()), err.data());
+    };
+
+    if(server->Listen("0.0.0.0", static_cast<uint32_t>(m_smbPort))) {
+        LINAS_INFO("SMB 监听端口: %d（服务端名: %s，签名: %s）", m_smbPort,
+                   m_smbName.empty() ? "(主机名)" : m_smbName.c_str(),
+                   m_smbSigningRequired ? "必须" : "允许");
+        for(const auto& share : m_shares)
+            LINAS_INFO("SMB 共享映射: \\\\<主机>\\%s → %s%s", share.name.c_str(),
+                       share.path.c_str(), share.writable ? "" : "（只读）");
+    }
+    m_smbServer = server;
+}
+
+#else
+
+void CShareManager::StartSmb() {
+    LINAS_INFO("SMB 未编译（需要 uvnetplus 的 SMB 接口：USE_SMB）");
+}
+
+#endif // LINAS_HAS_SMB
 
 // ============================ WebDAV ============================
 

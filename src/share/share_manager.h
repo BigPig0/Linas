@@ -17,17 +17,25 @@
 #define LINAS_HAS_SFTP 1
 #endif
 
+/* SMB 接口来自 uvnetplus（以 mbedtls 后端 + USE_SMB 构建时可用） */
+#if defined(USE_SMB) || (defined(USE_TLS) && defined(USE_TLS_MBEDTLS))
+#include "i_smb.h"
+#define LINAS_HAS_SMB 1
+#endif
+
 namespace linas {
 
 class CApplication;
 
 /**
- * 文件共享模块：在一个或多个共享根上提供 FTP / WebDAV / SFTP 访问，并接入统一认证。
+ * 文件共享模块：在一个或多个共享根上提供 FTP / WebDAV / SFTP / SMB2 访问，并接入统一认证。
  *
  * 认证：优先使用 auth 模块（CAuthManager）校验用户名/口令；未注册时回退到
  * 配置中的 user/password。SFTP 另支持公钥认证（<sftpAuthorizedKeys>/<用户名>
- * 为该用户的 authorized_keys）。授权按共享定义的角色控制，写入再受 writable 限制。
- * 管理员（role=admin）总是可访问全部共享。
+ * 为该用户的 authorized_keys）。SMB2 使用 auth 模块存储的 NT 哈希（ntHash 列，
+ * 创建/改密时写入、口令验证成功后自动回填），未注册时对回退凭据即时计算。
+ * 授权按共享定义的角色控制，写入再受 writable 限制。管理员（role=admin）总是可
+ * 访问全部共享。
  *
  * 配置（linas.conf）：
  *   [Share] enable      = true
@@ -37,6 +45,9 @@ class CApplication;
  *   [Share] sftpRoot    =              # 留空 = 自动取所有共享的公共父目录
  *   [Share] sftpHostKey = ./conf/ssh_host_rsa_key   # 缺失时用 ssh-keygen 生成
  *   [Share] sftpAuthorizedKeys = ./conf/authorized_keys.d  # 目录：<目录>/<用户名> = 该用户公钥；空 = 关闭
+ *   [Share] smbPort     = 1445         # 0 = 关闭（标准端口 445 需 root）
+ *   [Share] smbName     =              # SMB 服务端名（留空 = 主机名）
+ *   [Share] smbSigningRequired = false # 要求 SMB2 报文签名
  *   [Share] requireAuth = true
  *   [Share] user        = nas          # auth 模块不可用时的回退凭据
  *   [Share] password    = nas
@@ -73,6 +84,7 @@ private:
     void StartFtp();
     void StartWebDav();
     void StartSftp();
+    void StartSmb();
     void HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
                    uvNetPlus::Ftp::CFtpMsg& msg,
                    uvNetPlus::Ftp::CFtpResponse& response);
@@ -112,6 +124,18 @@ private:
     std::string m_sftpAuthorizedKeys;  // 目录：<目录>/<用户名> = 该用户的 authorized_keys；空 = 关闭公钥认证
     std::vector<SftpMount> m_sftpMounts;
     std::shared_ptr<uvNetPlus::Ssh::CSSHServer> m_sshServer;
+#endif
+
+#if defined(LINAS_HAS_SMB)
+    /** 按共享名查找（SMB 共享名大小写不敏感） */
+    const ShareDef* FindShareNoCase(const std::string& name) const;
+    /** SMB 认证：查用户存在并输出 16 字节 NT 哈希（auth 模块优先；回退凭据即时计算）。 */
+    bool SmbAuth(const std::string& user, std::string& ntHash) const;
+
+    int         m_smbPort = 445;          // 代码默认标准端口；样例配置用 1445
+    std::string m_smbName;                // 空 = 主机名
+    bool        m_smbSigningRequired = false;
+    std::shared_ptr<uvNetPlus::Smb::CSmbServer> m_smbServer;
 #endif
 
     CApplication* m_app = nullptr;

@@ -24,6 +24,8 @@ struct User {
  * 用户与认证模块。
  *
  * 用户数据存放于 sqlite；密码使用 SHA1(salt + password) 摘要后存储。
+ * 另存 NT 哈希 ntHash = MD4(UTF-16LE(口令))（hex），供 SMB/NTLM 认证使用：
+ * 创建/重置口令时写入；存量用户在该用户首次口令验证成功后自动回填。
  *
  * 配置（linas.conf）：
  *   [Database] file = ./data/linas.db
@@ -43,6 +45,12 @@ public:
     bool Verify(const std::string& name, const std::string& password);
     bool GetUser(const std::string& name, User& out);
     std::vector<User> ListUsers();
+
+    /**
+     * 取用户的 NT 哈希（16 字节；SMB/NTLM 认证用）。
+     * 用户不存在或未存 NT 哈希（存量用户尚未回填）时返回 false。
+     */
+    bool GetNtHash(const std::string& name, std::string& hash);
 
     /**
      * 登录：校验口令并签发会话令牌（内存会话，进程内有效）。
