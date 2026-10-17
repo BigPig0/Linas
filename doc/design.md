@@ -174,6 +174,8 @@ Scan(root)
   （guest）会话（guest 按管理员处理，与 WebDAV 免认证语义一致）。授权走
   `OnShareConnect`：共享名（大小写不敏感）→ `CanAccess` 角色判定（不可见 =
   共享不存在 → BAD_NETWORK_NAME）→ 挂载路径 + `writable` → readOnly。
+  路径安全（`..` 越界、盘符/ADS 冒号、Windows 设备名等）由 uvnetplus 的 SMB
+  服务端统一拒绝（`STATUS_OBJECT_NAME_INVALID`），共享根外零落盘。
 - **WebDAV 鉴权**：请求进入前由 `AuthHandler` 做 Basic 认证并在写入类方法
   （PUT/DELETE/MKCOL/COPY/MOVE/PROPPATCH/LOCK）上预判权限，越权返回 403，
   不可见路径返回 404，未认证返回 401。
