@@ -151,8 +151,9 @@ Scan(root)
   207 Multi-Status / LOCK 应答 XML 的构造，以及鉴权回调（`Attach` 的
   `AuthHandler`：返回 false 表示已写出应答、中止处理）；SFTP 使用 uvnetplus 的
   SSH 服务端（`uvNetPlus::Ssh::CSSHServer`）与内置 SFTP v3 子系统；SMB2 使用
-  uvnetplus 的 SMB 服务端（`uvNetPlus::Smb::CSmbServer`，SMB 2.1 + NTLMv2 +
-  报文签名，协议/服务端在 uvnetplus 侧实现）。
+  uvnetplus 的 SMB 服务端（`uvNetPlus::Smb::CSmbServer`，SMB 2.0.2/2.1/3.0/3.0.2/3.1.1
+  + NTLMv2 + 报文签名（2.x HMAC-SHA256 / 3.x AES-128-CMAC）+ 可选 AES-128-CCM/GCM
+  加密，协议/服务端在 uvnetplus 侧实现）。
 - **多共享 + 权限**：共享以 `[Share.<name>]` 段定义，含 `path`、`writable`、
   `roles`（允许访问的角色，空=任意已登录）。管理员可访问全部共享；写入还需
   该共享 `writable=true`。FTP 根目录列出可访问的共享；WebDAV 以 `/<share>/…`
@@ -166,8 +167,10 @@ Scan(root)
   `CanWrite`，不可访问的共享在 READDIR 中被过滤（客户端看不到），中间目录
   （通往可见共享的路径）放行以便导航；`sftpRoot` 之外的共享启动时告警且不暴露。
 - **SMB2**：`[Share] smbPort`（代码默认 445，样例配置 1445；0=关闭）、`smbName`
-  （服务端名，留空=主机名）、`smbSigningRequired`（要求报文签名）。客户端以
-  `\\主机\共享名` 直连（不实现 srvsvc 网络邻居枚举）。认证走 `CSmbServer::OnAuth`：
+  （服务端名，留空=主机名）、`smbSigningRequired`（要求报文签名）、
+  `smbEncrypt`（要求 SMB 3.x 会话加密；匿名会话被拒，故不宜与 `requireAuth=false`
+  同开）。单个共享可用 `[Share.<name>] smbEncrypt=true` 单独要求加密（TREE_CONNECT
+  ShareFlags）。客户端以 `\\主机\共享名` 直连（不实现 srvsvc 网络邻居枚举）。认证走 `CSmbServer::OnAuth`：
   取 `CAuthManager` 存储的 NT 哈希（users 表 `ntHash` 列 = MD4(UTF-16LE(口令))，
   创建/重置口令时写入；存量用户在该用户首次口令验证成功后自动回填），未注册
   auth 模块时对回退凭据即时派生；`OnAnonymous` 在 `requireAuth=false` 时接受匿名
