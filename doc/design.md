@@ -182,7 +182,9 @@ Scan(root)
   监视目录后，SMB 写操作立即通知，外部改动 1 秒周期扫描通知）；`[Share]
   smbOplocks=true` 时授予客户端 oplock（客户端可缓存读写，冲突时服务端断链并等待
   应答后再完成新打开）；字节区间 LOCK（共享/独占、阻塞挂起、解锁校验）同样由
-  uvnetplus 服务端自动支持。认证走 `CSmbServer::OnAuth`：
+  uvnetplus 服务端自动支持。`smbSignAlgo`（auto/cmac/gmac，默认 auto 优先 GMAC）与
+  `smbCiphers`（加密算法白名单，默认全部、协商优先 256-GCM）用于按机器能力调优
+  （无 AES-NI 的机器可只留 128gcm）；3.1.1 的 I/O 上限为 8 MiB（2.0.2 回落 1 MiB）。认证走 `CSmbServer::OnAuth`：
   取 `CAuthManager` 存储的 NT 哈希（users 表 `ntHash` 列 = MD4(UTF-16LE(口令))，
   创建/重置口令时写入；存量用户在该用户首次口令验证成功后自动回填），未注册
   auth 模块时对回退凭据即时派生；`OnAnonymous` 在 `requireAuth=false` 时接受匿名

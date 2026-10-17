@@ -131,6 +131,26 @@ bool CShareManager::Init(CApplication& app) {
     m_smbEncryptData = CConfig::GetBool("Share", "smbEncrypt", false);
     m_smbIpc = CConfig::GetBool("Share", "smbIpc", false);
     m_smbOplocks = CConfig::GetBool("Share", "smbOplocks", false);
+    // 3.1.1 签名算法：auto / cmac / gmac
+    {
+        const std::string v = CConfig::Get("Share", "smbSignAlgo", "auto");
+        if(v == "cmac")
+            m_smbSignAlgo = uvNetPlus::Smb::kSignAlgAesCmac;
+        else if(v == "gmac")
+            m_smbSignAlgo = uvNetPlus::Smb::kSignAlgAesGmac;
+    }
+    // 加密算法白名单（逗号分隔：128ccm/128gcm/256ccm/256gcm；空 = 全部，优先 256-GCM）
+    {
+        const std::string v = CConfig::Get("Share", "smbCiphers", "");
+        if(v.find("128ccm") != std::string::npos)
+            m_smbCiphers |= 1u << (uvNetPlus::Smb::kCipherAes128Ccm - 1);
+        if(v.find("128gcm") != std::string::npos)
+            m_smbCiphers |= 1u << (uvNetPlus::Smb::kCipherAes128Gcm - 1);
+        if(v.find("256ccm") != std::string::npos)
+            m_smbCiphers |= 1u << (uvNetPlus::Smb::kCipherAes256Ccm - 1);
+        if(v.find("256gcm") != std::string::npos)
+            m_smbCiphers |= 1u << (uvNetPlus::Smb::kCipherAes256Gcm - 1);
+    }
     m_smbComment = CConfig::Get("Share", "smbComment", "");
 #endif
     m_tls = CConfig::GetBool("Share", "tls", false);
@@ -853,6 +873,10 @@ void CShareManager::StartSmb() {
         server->SetOplocksEnabled(true);
         LINAS_INFO("SMB: 已启用 oplock（客户端缓存；冲突时断链并等待应答）");
     }
+    if(m_smbSignAlgo)
+        server->SetSigningAlgorithm(m_smbSignAlgo);
+    if(m_smbCiphers)
+        server->SetAllowedCiphers(m_smbCiphers);
     if(!m_smbComment.empty())
         server->SetServerComment(m_smbComment);
 
