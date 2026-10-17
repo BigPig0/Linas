@@ -156,8 +156,10 @@ Scan(root)
   该共享 `writable=true`。FTP 根目录列出可访问的共享；WebDAV 以 `/<share>/…`
   暴露。`CAuthManager` 提供用户校验（未注册时回退到配置的 user/password）。
 - **SFTP**：`[Share] sftpPort`（默认 2022）+ `sftpRoot`（留空自动取所有共享的
-  公共父目录）+ `sftpHostKey`（缺失时 `ssh-keygen` 生成）。认证走
-  `CSSHServer::OnAuth` → `CAuthManager`（仅口令）；授权走
+  公共父目录）+ `sftpHostKey`（缺失时 `ssh-keygen` 生成）+ `sftpAuthorizedKeys`
+  （公钥认证目录）。认证走 `CSSHServer::OnAuth`：口令 → `CAuthManager`；
+  公钥 → `MatchAuthorizedKey(<sftpAuthorizedKeys>/<用户名>)`（用户须存在，
+  目录缺失自动创建、留空关闭）；授权走
   `CSSHServer::OnSftpAccess(user, vpath, write)` → 共享前缀匹配 → `CanAccess`/
   `CanWrite`，不可访问的共享在 READDIR 中被过滤（客户端看不到），中间目录
   （通往可见共享的路径）放行以便导航；`sftpRoot` 之外的共享启动时告警且不暴露。

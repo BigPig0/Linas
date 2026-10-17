@@ -122,6 +122,7 @@ bool CShareManager::Init(CApplication& app) {
     m_sftpPort = CConfig::GetInt("Share", "sftpPort", 2022);
     m_sftpRoot = CConfig::Get("Share", "sftpRoot", "");
     m_sftpHostKey = CConfig::Get("Share", "sftpHostKey", "./conf/ssh_host_rsa_key");
+    m_sftpAuthorizedKeys = CConfig::Get("Share", "sftpAuthorizedKeys", "./conf/authorized_keys.d");
     m_tls = CConfig::GetBool("Share", "tls", false);
     m_tlsCert = CConfig::Get("Share", "tlsCert", "");
     m_tlsKey = CConfig::Get("Share", "tlsKey", "");
@@ -499,6 +500,17 @@ bool IsAncestorVPath(const std::string& a, const std::string& b) {
     return b.compare(0, a.size(), a) == 0 && b[a.size()] == '/';
 }
 
+/** 用户名可安全用作文件名（非空、非 "."/".."、不含路径分隔符） */
+bool IsSafeKeyUserName(const std::string& name) {
+    if(name.empty() || name == "." || name == "..")
+        return false;
+    for(char c : name) {
+        if(c == '/' || c == '\\' || c == '\0')
+            return false;
+    }
+    return true;
+}
+
 } // namespace
 
 bool CShareManager::EnsureHostKey(const std::string& path) const {
@@ -650,6 +662,27 @@ bool CShareManager::SftpAllowed(const std::string& user, const std::string& vpat
     return false;
 }
 
+std::string CShareManager::AuthorizedKeysFile(const std::string& user) const {
+    if(m_sftpAuthorizedKeys.empty() || !IsSafeKeyUserName(user))
+        return "";
+    return (fs::path(m_sftpAuthorizedKeys) / user).string();
+}
+
+bool CShareManager::AuthenticatePublicKey(const uvNetPlus::Ssh::SshAuthInfo& info) const {
+    if(info.user.empty() || info.publicKeyBlob.empty())
+        return false;
+    if(!m_requireAuth)
+        return true;   // 免认证模式：与口令认证一致，直接放行
+    // 用户需存在（角色与共享授权按用户名判定）
+    User u;
+    if(!LookupUser(info.user, u))
+        return false;
+    const std::string file = AuthorizedKeysFile(info.user);
+    if(file.empty())
+        return false;  // 未配置公钥目录 → 不接受公钥认证
+    return uvNetPlus::Ssh::MatchAuthorizedKey(file, info.publicKeyBlob);
+}
+
 void CShareManager::StartSftp() {
     if(!m_enable) {
         LINAS_INFO("SFTP 共享未启用（[Share] enable=false）");
@@ -677,15 +710,37 @@ void CShareManager::StartSftp() {
         return;
     }
 
+    // 公钥认证目录：<目录>/<用户名> 为该用户的 authorized_keys（OpenSSH 格式）
+    if(m_sftpAuthorizedKeys.empty()) {
+        LINAS_INFO("SFTP 公钥认证关闭（sftpAuthorizedKeys 为空，仅口令认证）");
+    } else {
+        std::error_code ec;
+        if(fs::is_directory(m_sftpAuthorizedKeys, ec)) {
+            LINAS_INFO("SFTP 公钥认证目录: %s", m_sftpAuthorizedKeys.c_str());
+        } else if(fs::create_directories(m_sftpAuthorizedKeys, ec)) {
+            LINAS_INFO("SFTP 公钥认证目录已创建: %s（<用户名> 文件 = 该用户公钥）",
+                       m_sftpAuthorizedKeys.c_str());
+        } else {
+            LINAS_WARN("SFTP 公钥认证目录不可用: %s（仅口令认证）",
+                       m_sftpAuthorizedKeys.c_str());
+        }
+    }
+
     server->OnAuth = [this](const uvNetPlus::Ssh::SshAuthInfo& info) {
-        if(info.method != uvNetPlus::Ssh::SshAuthMethod::Password)
-            return false;   // SFTP 仅口令认证（与 FTP/WebDAV 一致）
-        if(info.user.empty() || info.password.empty())
+        using uvNetPlus::Ssh::SshAuthMethod;
+        if(info.user.empty())
             return false;
-        if(!m_requireAuth)
-            return true;
-        User u;
-        return Authenticate(info.user, info.password, u);
+        if(info.method == SshAuthMethod::Password) {
+            if(info.password.empty())
+                return false;
+            if(!m_requireAuth)
+                return true;
+            User u;
+            return Authenticate(info.user, info.password, u);
+        }
+        if(info.method == SshAuthMethod::PublicKey)
+            return AuthenticatePublicKey(info);   // 探测与带签名请求走同一判定
+        return false;   // none 等其它方法
     };
     server->OnSftpRoot = [this](const std::string&) { return m_sftpRootAbs; };
     server->OnSftpAccess = [this](const std::string& user, const std::string& path, bool write) {
