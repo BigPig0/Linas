@@ -21,7 +21,7 @@ Linas/
 │   ├── media/              媒体库：扫描、签名识别、EXIF、索引
 │   ├── storage/            存储：磁盘发现与存储池/卷管理
 │   ├── auth/               用户与认证
-│   ├── share/              文件共享（FTP + WebDAV，多共享 + 按角色权限）
+│   ├── share/              文件共享（FTP + WebDAV + SFTP，多共享 + 按角色权限）
 │   ├── webapi/             Web API（REST）
 │   └── backup/             备份/同步
 └── apps/                   独立可执行程序
@@ -125,15 +125,22 @@ Web API：
 文件共享（`linas-share`）支持多个共享目录，按角色控制访问与写入：
 每个共享在 `conf/linas.conf` 中以 `[Share.<name>]` 定义（`path` / `writable` /
 `roles`），用户来自 auth 模块，管理员可访问全部共享。FTP、WebDAV 与 SFTP 均需
-认证（WebDAV 用 Basic，FTP 用 USER/PASS，SFTP 用 SSH 口令）。
+认证（WebDAV 用 Basic，FTP 用 USER/PASS，SFTP 用 SSH 口令或公钥）。
 
 SFTP（`[Share] sftpPort`，默认 2022）把同一套共享通过 SSH 暴露：共享按
 `/<相对路径>` 出现在根目录，`roles` / `writable` 决定可见性与写入，不可访问的
 共享在目录列举中直接隐藏、越权操作返回 Permission denied。主机密钥首次启动时
 用 `ssh-keygen` 自动生成到 `conf/ssh_host_rsa_key`。
 
+公钥认证：`[Share] sftpAuthorizedKeys`（默认 `./conf/authorized_keys.d`，缺失时
+自动创建；留空 = 关闭）目录下，`<用户名>` 文件即该用户的 authorized_keys
+（OpenSSH 格式，`ssh-keygen -y` 的 `.pub` 行或 `~/.ssh/authorized_keys` 内容）；
+用户须存在于 auth 模块，认证后按该用户的角色授权。注意当前 mbedtls 构建不支持
+Ed25519，用户密钥请使用 RSA 或 ECDSA（如 `ssh-keygen -t ecdsa`）。
+
 ```bash
-sftp -P 2022 admin@127.0.0.1                    # 交互式（口令 = auth 模块密码）
+sftp -P 2022 admin@127.0.0.1                     # 交互式（口令 = auth 模块密码）
+sftp -P 2022 -i ~/.ssh/id_ecdsa admin@127.0.0.1  # 公钥认证
 printf 'ls /\nget /private/a.txt\n' | sftp -b - -P 2022 admin@127.0.0.1
 ```
 

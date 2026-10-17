@@ -11,6 +11,9 @@ build/
 # SSH 主机密钥（首次启动自动生成，不入库）
 conf/ssh_host_rsa_key*
 
+# SFTP 授权公钥（每用户一个文件，不入库）
+conf/authorized_keys.d/
+
 # 编辑器/IDE
 *.suo
 *.sdf

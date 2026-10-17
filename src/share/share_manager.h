@@ -25,7 +25,8 @@ class CApplication;
  * 文件共享模块：在一个或多个共享根上提供 FTP / WebDAV / SFTP 访问，并接入统一认证。
  *
  * 认证：优先使用 auth 模块（CAuthManager）校验用户名/口令；未注册时回退到
- * 配置中的 user/password。授权按共享定义的角色控制，写入再受 writable 限制。
+ * 配置中的 user/password。SFTP 另支持公钥认证（<sftpAuthorizedKeys>/<用户名>
+ * 为该用户的 authorized_keys）。授权按共享定义的角色控制，写入再受 writable 限制。
  * 管理员（role=admin）总是可访问全部共享。
  *
  * 配置（linas.conf）：
@@ -35,6 +36,7 @@ class CApplication;
  *   [Share] sftpPort    = 2022         # 0 = 关闭
  *   [Share] sftpRoot    =              # 留空 = 自动取所有共享的公共父目录
  *   [Share] sftpHostKey = ./conf/ssh_host_rsa_key   # 缺失时用 ssh-keygen 生成
+ *   [Share] sftpAuthorizedKeys = ./conf/authorized_keys.d  # 目录：<目录>/<用户名> = 该用户公钥；空 = 关闭
  *   [Share] requireAuth = true
  *   [Share] user        = nas          # auth 模块不可用时的回退凭据
  *   [Share] password    = nas
@@ -95,10 +97,19 @@ private:
     /** SFTP 授权：读=共享可访问（中间目录放行以便导航）；写=共享可写。 */
     bool SftpAllowed(const std::string& user, const std::string& vpath, bool write) const;
 
+    /**
+     * SFTP 公钥认证：用户需存在，且公钥匹配 <authorized_keys 目录>/<用户名>
+     * （OpenSSH authorized_keys 格式）。未配置目录时不接受公钥。
+     */
+    bool AuthenticatePublicKey(const uvNetPlus::Ssh::SshAuthInfo& info) const;
+    /** 某用户的 authorized_keys 文件路径；未配置或用户名不可用时返回空串。 */
+    std::string AuthorizedKeysFile(const std::string& user) const;
+
     int         m_sftpPort = 2022;
     std::string m_sftpRoot;        // 配置值；空 = 自动
     std::string m_sftpRootAbs;     // 实际使用的绝对根
     std::string m_sftpHostKey;
+    std::string m_sftpAuthorizedKeys;  // 目录：<目录>/<用户名> = 该用户的 authorized_keys；空 = 关闭公钥认证
     std::vector<SftpMount> m_sftpMounts;
     std::shared_ptr<uvNetPlus::Ssh::CSSHServer> m_sshServer;
 #endif
