@@ -130,6 +130,7 @@ bool CShareManager::Init(CApplication& app) {
     m_smbSigningRequired = CConfig::GetBool("Share", "smbSigningRequired", false);
     m_smbEncryptData = CConfig::GetBool("Share", "smbEncrypt", false);
     m_smbIpc = CConfig::GetBool("Share", "smbIpc", false);
+    m_smbOplocks = CConfig::GetBool("Share", "smbOplocks", false);
     m_smbComment = CConfig::Get("Share", "smbComment", "");
 #endif
     m_tls = CConfig::GetBool("Share", "tls", false);
@@ -848,6 +849,10 @@ void CShareManager::StartSmb() {
         server->SetIpcShare(true);
         LINAS_INFO("SMB: 已开放 IPC$（srvsvc → 网络邻居可枚举共享）");
     }
+    if(m_smbOplocks) {
+        server->SetOplocksEnabled(true);
+        LINAS_INFO("SMB: 已启用 oplock（客户端缓存；冲突时断链并等待应答）");
+    }
     if(!m_smbComment.empty())
         server->SetServerComment(m_smbComment);
 
@@ -914,11 +919,13 @@ void CShareManager::StartSmb() {
     };
 
     if(server->Listen("0.0.0.0", static_cast<uint32_t>(m_smbPort))) {
-        LINAS_INFO("SMB 监听端口: %d（服务端名: %s，签名: %s，加密: %s，IPC$/srvsvc: %s）",
+        LINAS_INFO("SMB 监听端口: %d（服务端名: %s，签名: %s，加密: %s，IPC$/srvsvc: %s，"
+                   "oplock: %s）",
                    m_smbPort, m_smbName.empty() ? "(主机名)" : m_smbName.c_str(),
                    m_smbSigningRequired ? "必须" : "允许",
                    m_smbEncryptData ? "必须" : "可选（3.1.1）",
-                   m_smbIpc ? "启用" : "关闭");
+                   m_smbIpc ? "启用" : "关闭",
+                   m_smbOplocks ? "授予" : "关闭");
         for(const auto& share : m_shares)
             LINAS_INFO("SMB 共享映射: \\\\<主机>\\%s → %s%s", share.name.c_str(),
                        share.path.c_str(), share.writable ? "" : "（只读）");
