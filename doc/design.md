@@ -204,6 +204,13 @@ Scan(root)
   取 `smbDomain`）、`lsarpc`（OpenPolicy2/Close）与 srvsvc 扩展（远程时间、统计、
   连接/会话/传输枚举、共享存在性检查；共享管理与磁盘枚举明确拒绝）；`samr`/`svcctl`/
   `winreg`/`netlogon`/`eventlog` 可 bind 但调用回 fault（工具“干净失败”）。
+- **SMB2 租约（Leasing）**：`[Share] smbLeases=true` → `CSmbServer::SetLeasesEnabled(true)`
+  （自动同时打开 oplock：同一套授予/断链机制）。Windows/macOS 客户端 CREATE 时默认携带
+  `SMB2_CREATE_REQUEST_LEASE[_V2]`，服务端按 R/H/W 缓存位授予（缺省请求给 READ|HANDLE），
+  冲突打开时发送 `SMB2_LEASE_BREAK_NOTIFICATION`（44 字节）并延迟新打开，客户端应答
+  （36 字节 `SMB2_LEASE_BREAK_ACKNOWLEDGEMENT`，兼容 44 字节通知式）后继续，5 秒超时兜底。
+  实测：自环 A 授予 0x07 → B 只读打开触发断链 0x07→0x03 + 延迟 + 应答后 B 完成；
+  真实 impacket 客户端以 V2 上下文请求租约被授予 0x07；租约关闭时请求仍可打开但不授予缓存。
 - **SMB 局域网发现（WSD + NBNS）**：`[Share] discover=true` 启动 uvnetplus 的
   `Discover::CDiscoverResponder`，让 Windows 资源管理器「网络」里直接出现本机：
   WSD（WS-Discovery，UDP `wsdPort` 默认 3702，组播 239.255.255.250）应答

@@ -141,6 +141,7 @@ private:
     bool        m_smbEncryptData = false; // [Share] smbEncrypt：要求 SMB 3.x 会话加密
     bool        m_smbIpc = false;        // [Share] smbIpc：开放 IPC$（srvsvc 枚举）
     bool        m_smbOplocks = false;    // [Share] smbOplocks：授予 oplock
+    bool        m_smbLeases = false;     // [Share] smbLeases：授予 SMB2 租约（R/H/W）
     uint16_t    m_smbSignAlgo = 0;       // [Share] smbSignAlgo：0 自动 / 1 CMAC / 2 GMAC
     std::string m_smbDomain = "WORKGROUP"; // [Share] smbDomain：域/工作组名（wkssvc/lsarpc）
     uint16_t    m_smbCiphers = 0;        // [Share] smbCiphers：加密算法白名单位掩码（0 = 全部）

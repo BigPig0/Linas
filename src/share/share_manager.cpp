@@ -131,6 +131,7 @@ bool CShareManager::Init(CApplication& app) {
     m_smbEncryptData = CConfig::GetBool("Share", "smbEncrypt", false);
     m_smbIpc = CConfig::GetBool("Share", "smbIpc", false);
     m_smbOplocks = CConfig::GetBool("Share", "smbOplocks", false);
+    m_smbLeases = CConfig::GetBool("Share", "smbLeases", false);
     // 3.1.1 签名算法：auto / cmac / gmac
     {
         const std::string v = CConfig::Get("Share", "smbSignAlgo", "auto");
@@ -898,6 +899,11 @@ void CShareManager::StartSmb() {
         server->SetOplocksEnabled(true);
         LINAS_INFO("SMB: 已启用 oplock（客户端缓存；冲突时断链并等待应答）");
     }
+    if(m_smbLeases) {
+        server->SetLeasesEnabled(true);
+        server->SetOplocksEnabled(true);   // 租约依赖同一套授予/断链机制
+        LINAS_INFO("SMB: 已启用 SMB2 租约（R/H/W 缓存位；冲突时发送 LEASE_BREAK 等应答）");
+    }
     if(m_smbSignAlgo)
         server->SetSigningAlgorithm(m_smbSignAlgo);
     if(m_smbCiphers)
@@ -970,12 +976,13 @@ void CShareManager::StartSmb() {
 
     if(server->Listen("0.0.0.0", static_cast<uint32_t>(m_smbPort))) {
         LINAS_INFO("SMB 监听端口: %d（服务端名: %s，签名: %s，加密: %s，IPC$/srvsvc: %s，"
-                   "oplock: %s）",
+                   "oplock: %s，租约: %s）",
                    m_smbPort, m_smbName.empty() ? "(主机名)" : m_smbName.c_str(),
                    m_smbSigningRequired ? "必须" : "允许",
                    m_smbEncryptData ? "必须" : "可选（3.1.1）",
                    m_smbIpc ? "启用" : "关闭",
-                   m_smbOplocks ? "授予" : "关闭");
+                   m_smbOplocks ? "授予" : "关闭",
+                   m_smbLeases ? "授予" : "关闭");
         for(const auto& share : m_shares)
             LINAS_INFO("SMB 共享映射: \\\\<主机>\\%s → %s%s", share.name.c_str(),
                        share.path.c_str(), share.writable ? "" : "（只读）");
