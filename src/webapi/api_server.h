@@ -96,6 +96,11 @@ private:
     void HandleMetrics(uvNetPlus::Http::CHttpResponse& response);
     /** 请求计数（在 Handle 末尾调用；path 已归一化） */
     void CountRequest(const std::string& method, const std::string& path, int status);
+    /** 容量/索引趋势：历史采样（GET /api/metrics/history?hours=&points=） */
+    void HandleMetricHistory(const std::string& query, uvNetPlus::Http::CHttpResponse& response);
+    /** 采样一次（容量/索引），按保留期清理；由定时器驱动 */
+    void SampleMetrics();
+
     /** 请求路径归一化（避免指标基数爆炸） */
     static std::string NormalizePath(const std::string& path);
 
@@ -144,6 +149,9 @@ private:
     std::string                                  m_metricsToken;   // [Web] metricsToken（可空）
     /** 请求计数：<方法>|<归一化路径>|<状态码> -> 次数 */
     std::map<std::string, uint64_t>              m_reqCounts;
+    unsigned                                     m_metricInterval = 300;   // 趋势采样周期（秒；0=关）
+    int                                          m_metricRetentionDays = 7; // 趋势保留天数
+    uint64_t                                     m_metricTimer = 0;
     std::string                                  m_staticDir = "./www";
     std::string                                  m_thumbDir = "./data/thumbs";
     std::chrono::steady_clock::time_point        m_started;

@@ -80,6 +80,16 @@ bool CMetadataStore::InitSchema() {
     m_db.Execute("CREATE INDEX IF NOT EXISTS idx_media_mtime ON media(mtime);");
     m_db.Execute("CREATE INDEX IF NOT EXISTS idx_media_kind ON media(kind);");
     m_db.Execute("CREATE INDEX IF NOT EXISTS idx_media_format ON media(format);");
+
+    // 指标采样（趋势图）：容量/索引随时间变化
+    m_db.Execute("CREATE TABLE IF NOT EXISTS metric_samples ("
+                 "  ts          BIGINT,"
+                 "  media_files BIGINT,"
+                 "  media_bytes BIGINT,"
+                 "  disk_used   BIGINT,"
+                 "  disk_total  BIGINT"
+                 ");");
+    m_db.Execute("CREATE INDEX IF NOT EXISTS idx_metric_ts ON metric_samples(ts);");
     return true;
 }
 
@@ -118,6 +128,54 @@ long long CMetadataStore::TotalMediaBytes() {
     if(result == nullptr || !result->Next())
         return 0;
     return result->GetInt64(1);
+}
+
+bool CMetadataStore::AddMetricSample(const MetricSample& sample) {
+    const std::string sql = SqlDialect(m_db.Backend()).ReplacePrefix("metric_samples",
+        "ts,media_files,media_bytes,disk_used,disk_total")
+        + " VALUES(" + std::to_string(sample.ts) + "," + std::to_string(sample.mediaFiles)
+        + "," + std::to_string(sample.mediaBytes) + "," + std::to_string(sample.diskUsed)
+        + "," + std::to_string(sample.diskTotal) + ");";
+    return m_db.Execute(sql);
+}
+
+std::vector<CMetadataStore::MetricSample> CMetadataStore::ListMetricSamples(int64_t fromTs,
+                                                                           int limit) {
+    std::vector<MetricSample> out;
+    if(limit <= 0 || limit > 1000000)
+        limit = 100000;
+    std::string sql = "SELECT ts,media_files,media_bytes,disk_used,disk_total FROM metric_samples";
+    if(fromTs > 0)
+        sql += " WHERE ts >= " + std::to_string(fromTs);
+    sql += " ORDER BY ts ASC LIMIT " + std::to_string(limit) + ";";
+    auto r = m_db.Query(sql);
+    if(r == nullptr)
+        return out;
+    while(r->Next()) {
+        MetricSample s;
+        s.ts = r->GetInt64(1);
+        s.mediaFiles = r->GetInt64(2);
+        s.mediaBytes = r->GetInt64(3);
+        s.diskUsed = r->GetInt64(4);
+        s.diskTotal = r->GetInt64(5);
+        out.push_back(s);
+    }
+    return out;
+}
+
+int CMetadataStore::PruneMetricSamples(int64_t beforeTs) {
+    if(beforeTs <= 0)
+        return 0;
+    auto before = m_db.Query("SELECT COUNT(*) FROM metric_samples WHERE ts < "
+                             + std::to_string(beforeTs) + ";");
+    int64_t count = 0;
+    if(before != nullptr && before->Next())
+        count = before->GetInt64(1);
+    if(count <= 0)
+        return 0;
+    if(!m_db.Execute("DELETE FROM metric_samples WHERE ts < " + std::to_string(beforeTs) + ";"))
+        return 0;
+    return static_cast<int>(count);
 }
 
 std::vector<MediaRecord> CMetadataStore::ListMedia(int limit, int offset) {

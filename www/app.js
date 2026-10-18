@@ -114,6 +114,42 @@ function fmtTime(epoch) {
   return epoch ? new Date(epoch * 1000).toLocaleString() : '-';
 }
 
+/**
+ * 极简内联 SVG 折线/面积图（无外部依赖）。
+ * points: [{ts, value}]；opts: {width, height, color, fmt, unit}
+ */
+function svgTrend(points, opts = {}) {
+  if (!points || points.length < 2)
+    return '<p class="muted">暂无足够采样点（按采样周期累积，稍后再看）</p>';
+  const w = opts.width || 560, h = opts.height || 130, padX = 44, padY = 18;
+  const fmt = opts.fmt || ((v) => String(Math.round(v)));
+  const xs = points.map(p => p.ts), ys = points.map(p => p.value);
+  const t0 = xs[0], t1 = xs[xs.length - 1];
+  const vMin = Math.min(...ys), vMax = Math.max(...ys);
+  const pad = (vMax - vMin) || Math.max(1, Math.abs(vMax) * 0.1);
+  const lo = vMin - pad * 0.15, hi = vMax + pad * 0.15;
+  const X = (t) => padX + (t - t0) / Math.max(1, t1 - t0) * (w - padX - 12);
+  const Y = (v) => h - padY - (v - lo) / (hi - lo) * (h - padY - 12);
+  const line = points.map((p, i) => `${i ? 'L' : 'M'}${X(p.ts).toFixed(1)},${Y(p.value).toFixed(1)}`).join(' ');
+  const area = `${line} L${X(t1).toFixed(1)},${h - padY} L${X(t0).toFixed(1)},${h - padY} Z`;
+  const color = opts.color || '#3b82f6';
+  const grid = [0, 0.5, 1].map(f => {
+    const y = padY + f * (h - padY - 12);
+    const v = hi - f * (hi - lo);
+    return `<line x1="${padX}" y1="${y.toFixed(1)}" x2="${w - 12}" y2="${y.toFixed(1)}" stroke="#e5e7eb" stroke-width="1"/>` +
+           `<text x="${padX - 6}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="10" fill="#888">${fmt(v)}</text>`;
+  }).join('');
+  const last = points[points.length - 1].value;
+  return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" style="width:100%;height:${h}px">` +
+    grid +
+    `<path d="${area}" fill="${color}" opacity="0.12"/>` +
+    `<path d="${line}" fill="none" stroke="${color}" stroke-width="2"/>` +
+    `<circle cx="${X(t1).toFixed(1)}" cy="${Y(last).toFixed(1)}" r="3" fill="${color}"/>` +
+    `<text x="${padX}" y="${h - 4}" font-size="10" fill="#888">${fmtTime(t0)}</text>` +
+    `<text x="${w - 12}" y="${h - 4}" text-anchor="end" font-size="10" fill="#888">${fmtTime(t1)}</text>` +
+    `</svg>`;
+}
+
 async function loadTab(tab) {
   state.tab = tab;
   document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
@@ -472,6 +508,21 @@ async function renderSystem(panel) {
       `（加密 ${sh.smbEncrypt ? '要求' : '可选'}，oplock ${sh.smbOplocks ? '开' : '关'}）</td></tr>` +
     `<tr><td>局域网发现</td><td>${sh.discover ? `开（WSD ${sh.wsdPort} / NBNS ${sh.nbnsPort}）` : '关'}</td></tr>` +
     '</tbody></table>';
+  // 容量/索引趋势（服务端按周期采样并落库）
+  let trend = null;
+  try { trend = await (await api('/api/metrics/history?hours=24&points=72')).json(); } catch (e) { trend = null; }
+  const series = (trend && trend.series) || [];
+  html += '<h3>容量/索引趋势（近 24 小时，采样间隔 ' + ((trend && trend.interval) || 0) + ' 秒）</h3>';
+  html += '<div class="trends">' +
+    '<div><div class="muted">媒体条目数</div>' +
+    svgTrend(series.map(p => ({ ts: p.ts, value: p.mediaFiles })), { fmt: (v) => Math.round(v) }) + '</div>' +
+    '<div><div class="muted">媒体容量</div>' +
+    svgTrend(series.map(p => ({ ts: p.ts, value: p.mediaBytes })), { color: '#10b981', fmt: humanSize }) + '</div>' +
+    '<div><div class="muted">磁盘使用率</div>' +
+    svgTrend(series.map(p => ({ ts: p.ts, value: p.diskTotal ? p.diskUsed / p.diskTotal * 100 : 0 })),
+             { color: '#f59e0b', fmt: (v) => v.toFixed(0) + '%' }) + '</div>' +
+    '</div>';
+
   let settings = null;
   try { settings = await (await api('/api/settings')).json(); } catch (e) { settings = null; }
   if (settings && settings.media) {

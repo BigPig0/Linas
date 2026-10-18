@@ -55,6 +55,22 @@ public:
     long long CountMedia();
     /** 媒体文件总字节数（Prometheus 指标/概览用） */
     long long TotalMediaBytes();
+
+    /*================ 指标采样（趋势图）================*/
+
+    /** 一次容量/索引采样 */
+    struct MetricSample {
+        int64_t   ts = 0;              // unix 秒
+        long long mediaFiles = 0;
+        long long mediaBytes = 0;
+        long long diskUsed = 0;        // 所有磁盘已用字节
+        long long diskTotal = 0;       // 所有磁盘总字节
+    };
+    bool AddMetricSample(const MetricSample& sample);
+    /** 取 ts >= fromTs 的采样（升序；最多 limit 条） */
+    std::vector<MetricSample> ListMetricSamples(int64_t fromTs, int limit = 100000);
+    /** 删除 ts < beforeTs 的采样，返回删除条数 */
+    int PruneMetricSamples(int64_t beforeTs);
     std::vector<MediaRecord> ListMedia(int limit, int offset);
 
     /** 索引：path -> (mtime, size)，用于增量扫描比对。 */
