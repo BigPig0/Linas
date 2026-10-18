@@ -74,14 +74,15 @@ std::string ExtractToken(const uvNetPlus::Http::CHttpMsg& msg, const std::string
     return QueryValue(query, "token");
 }
 
-void SendJson(uvNetPlus::Http::CHttpResponse& response, cJSON* root, int status = 200) {
+void SendJson(uvNetPlus::Http::CHttpResponse& response, cJSON* root, int status = 200,
+              const std::string& extraHeaders = "") {
     char* text = cJSON_PrintUnformatted(root);
     std::string body = text != nullptr ? text : "";
     if(text != nullptr)
         cJSON_free(text);
 
     std::string head = "Content-Type: application/json\r\nContent-Length: "
-        + std::to_string(body.size()) + "\r\n";
+        + std::to_string(body.size()) + "\r\n" + extraHeaders;
     response.WriteHead(status, "", head);
     response.End(body);
 }
@@ -542,11 +543,95 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         return;
     }
 
+    if(path == "/api/media/albums") {
+        // 相册分组：by=date|day|place|type|format
+        std::string by = QueryValue(query, "by");
+        if(by.empty())
+            by = "date";
+        const int limit = QueryInt(query, "limit", 200);
+        const int minItems = QueryInt(query, "minItems", 1);
+        cJSON* root = cJSON_CreateArray();
+        for(const auto& album : m_store.ListAlbums(by, limit, minItems)) {
+            cJSON* item = cJSON_CreateObject();
+            cJSON_AddStringToObject(item, "key", album.key.c_str());
+            cJSON_AddStringToObject(item, "label", album.label.c_str());
+            cJSON_AddNumberToObject(item, "count", static_cast<double>(album.count));
+            cJSON_AddNumberToObject(item, "from", static_cast<double>(album.from));
+            cJSON_AddNumberToObject(item, "to", static_cast<double>(album.to));
+            if(!album.cover.empty())
+                cJSON_AddStringToObject(item, "cover", album.cover.c_str());
+            if(!album.coverThumb.empty())
+                cJSON_AddStringToObject(item, "coverThumb", album.coverThumb.c_str());
+            cJSON_AddItemToArray(root, item);
+        }
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
     if(path == "/api/media") {
         int limit = QueryInt(query, "limit", 100);
+        if(limit <= 0 || limit > 500)
+            limit = 100;
         int offset = QueryInt(query, "offset", 0);
+        if(offset < 0)
+            offset = 0;
+
+        // 过滤查询（相册点开后按同一组键过滤）
+        CMetadataStore::Query filter;
+        filter.nameLike = QueryValue(query, "q");
+        filter.format = QueryValue(query, "format");
+        const std::string kind = QueryValue(query, "kind");
+        if(kind == "image")      filter.kind = MediaKindToInt(MediaKind::Image);
+        else if(kind == "video") filter.kind = MediaKindToInt(MediaKind::Video);
+        else if(kind == "audio") filter.kind = MediaKindToInt(MediaKind::Audio);
+        filter.timeFrom = QueryInt(query, "from", 0);
+        filter.timeTo   = QueryInt(query, "to", 0);
+        const std::string geo = QueryValue(query, "geo");
+        if(geo == "1")      filter.hasGeo = 1;
+        else if(geo == "0") filter.hasGeo = 0;
+        const std::string order = QueryValue(query, "order");
+        if(!order.empty())
+            filter.orderBy = order;
+
+        // album=2026-10（月）/ 2026-10-18（日）→ 时间区间
+        const std::string album = QueryValue(query, "album");
+        if(album.size() == 7) {          // YYYY-MM
+            std::tm tm{};
+            tm.tm_year = std::atoi(album.substr(0, 4).c_str()) - 1900;
+            tm.tm_mon = std::atoi(album.substr(5, 2).c_str()) - 1;
+            tm.tm_mday = 1;
+            tm.tm_isdst = -1;
+            const int64_t from = static_cast<int64_t>(std::mktime(&tm));
+            tm.tm_mon += 1;              // 下月 1 日（mktime 归一化）
+            filter.timeFrom = from;
+            filter.timeTo = static_cast<int64_t>(std::mktime(&tm)) - 1;
+        } else if(album.size() == 10) {  // YYYY-MM-DD
+            std::tm tm{};
+            tm.tm_year = std::atoi(album.substr(0, 4).c_str()) - 1900;
+            tm.tm_mon = std::atoi(album.substr(5, 2).c_str()) - 1;
+            tm.tm_mday = std::atoi(album.substr(8, 2).c_str());
+            tm.tm_isdst = -1;
+            filter.timeFrom = static_cast<int64_t>(std::mktime(&tm));
+            filter.timeTo = filter.timeFrom + 24 * 3600 - 1;
+        }
+
+        // place=31.23,121.47 → ~1km 网格（与 ListAlbums 口径一致）
+        const std::string place = QueryValue(query, "place");
+        if(!place.empty()) {
+            const size_t comma = place.find(',');
+            if(comma != std::string::npos) {
+                const double lat = std::atof(place.substr(0, comma).c_str());
+                const double lon = std::atof(place.substr(comma + 1).c_str());
+                filter.hasBox = true;
+                filter.latMin = lat - 0.005; filter.latMax = lat + 0.005;
+                filter.lonMin = lon - 0.005; filter.lonMax = lon + 0.005;
+            }
+        }
+
+        const long long total = m_store.CountMedia(filter);
         cJSON* root = cJSON_CreateArray();
-        for(const auto& record : m_store.ListMedia(limit, offset)) {
+        for(const auto& record : m_store.QueryMedia(filter, limit, offset)) {
             cJSON* item = cJSON_CreateObject();
             cJSON_AddStringToObject(item, "path", record.path.c_str());
             cJSON_AddStringToObject(item, "name", record.name.c_str());
@@ -555,11 +640,16 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
             cJSON_AddNumberToObject(item, "size", static_cast<double>(record.size));
             cJSON_AddNumberToObject(item, "mtime", static_cast<double>(record.mtime));
             cJSON_AddNumberToObject(item, "taken", static_cast<double>(record.taken));
+            if(record.latitude != 0 || record.longitude != 0) {
+                cJSON_AddNumberToObject(item, "latitude", record.latitude);
+                cJSON_AddNumberToObject(item, "longitude", record.longitude);
+            }
             if(!record.thumb.empty())
                 cJSON_AddStringToObject(item, "thumb", record.thumb.c_str());
             cJSON_AddItemToArray(root, item);
         }
-        SendJson(response, root);
+        SendJson(response, root, 200,
+                 "X-Total-Count: " + std::to_string(total) + "\r\n");
         cJSON_Delete(root);
         return;
     }

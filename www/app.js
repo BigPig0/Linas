@@ -5,7 +5,9 @@ const ROLE_KEY = 'linas_role';
 const state = {
   token: localStorage.getItem(TOKEN_KEY) || '',
   role: localStorage.getItem(ROLE_KEY) || '',
-  tab: 'disks'
+  tab: 'disks',
+  albumBy: 'date',   // 相册分组方式：date/day/place/type/format
+  albumKey: ''       // 已选相册（空 = 显示相册列表）
 };
 const isAdmin = () => state.role === 'admin';
 
@@ -205,14 +207,61 @@ async function renderStorage(panel) {
 
 async function renderMedia(panel, promise) {
   const files = await promise;
-  let html = '<div class="toolbar"><button id="scanBtn">立即扫描</button></div>';
-  if (!files.length) {
-    panel.innerHTML = html + '<p>暂无媒体文件</p>';
-    bindScan(panel);
+  const by = state.albumBy || 'date';
+  const album = state.albumKey || '';
+  let html = '<div class="toolbar">' +
+    '<button id="scanBtn">立即扫描</button>' +
+    '<label class="albumsel">相册：<select id="albumBy">' +
+    ['date:按月', 'day:按日', 'place:按地点', 'type:按类型', 'format:按格式']
+      .map(o => { const [v, t] = o.split(':'); return `<option value="${v}"${v === by ? ' selected' : ''}>${t}</option>`; })
+      .join('') +
+    '</select></label>' +
+    (album ? `<button id="albumClear">返回相册（当前：${album}）</button>` : '') +
+    '</div>';
+
+  if (!album) {
+    // 相册列表视图
+    let albums = [];
+    try {
+      albums = await (await api(`/api/media/albums?by=${by}`)).json();
+    } catch (e) {
+      panel.innerHTML = html + '<p class="error">相册加载失败</p>';
+      return;
+    }
+    if (!albums.length) {
+      panel.innerHTML = html + '<p>暂无相册（先扫描媒体目录）</p>';
+      bindMediaToolbar(panel, by);
+      return;
+    }
+    html += '<div class="albums">';
+    for (const a of albums) {
+      const cover = a.coverThumb
+        ? `/api/media/thumb?path=${encodeURIComponent(a.coverThumb)}&token=${encodeURIComponent(state.token)}`
+        : '';
+      html += '<figure class="album" data-album="' + a.key + '">' +
+        (cover ? `<img src="${cover}" loading="lazy" alt="">` : '<div class="noimg">无预览</div>') +
+        `<figcaption>${a.label}<br><small>${a.count} 项</small></figcaption>` +
+        '</figure>';
+    }
+    panel.innerHTML = html + '</div>';
+    panel.querySelectorAll('.album').forEach(f => f.onclick = () => {
+      state.albumKey = f.dataset.album;
+      loadTab('media');
+    });
+    bindMediaToolbar(panel, by);
     return;
   }
+
+  // 相册内容视图（按同一组键过滤）
+  const q = new URLSearchParams({ limit: '200' });
+  if (by === 'date' || by === 'day') q.set('album', album);
+  else if (by === 'place') q.set('place', album);
+  else if (by === 'type') q.set('kind', album === '1' ? 'image' : album === '2' ? 'video' : album === '3' ? 'audio' : '');
+  else if (by === 'format') q.set('format', album);
+  const items = await (await api('/api/media?' + q.toString())).json();
+
   html += '<div class="gallery">';
-  for (const f of files) {
+  for (const f of items) {
     const thumb = f.thumb
       ? `/api/media/thumb?path=${encodeURIComponent(f.thumb)}&token=${encodeURIComponent(state.token)}`
       : '';
@@ -222,14 +271,26 @@ async function renderMedia(panel, promise) {
       '</figure>';
   }
   panel.innerHTML = html + '</div>';
-  bindScan(panel);
+  bindMediaToolbar(panel, by);
 }
 
-function bindScan(panel) {
+function bindMediaToolbar(panel, by) {
+  const sel = panel.querySelector('#albumBy');
+  if (sel) sel.onchange = () => {
+    state.albumBy = sel.value;
+    state.albumKey = '';
+    loadTab('media');
+  };
+  const clear = panel.querySelector('#albumClear');
+  if (clear) clear.onclick = () => { state.albumKey = ''; loadTab('media'); };
   const btn = panel.querySelector('#scanBtn');
   if (btn) btn.onclick = () => {
     if (ws && ws.readyState === WebSocket.OPEN) ws.send('{"action":"scan"}');
   };
+}
+
+function bindScan(panel) {
+  bindMediaToolbar(panel, state.albumBy || 'date');
 }
 
 async function renderUsers(panel, promise) {

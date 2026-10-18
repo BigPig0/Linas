@@ -118,6 +118,29 @@ Scan(root)
 自动降级（无缩略图）。缩略图通过 `uv_queue_work` 在工作线程池生成，完成后回到
 事件循环线程落库，不阻塞事件循环。
 
+**相册化（L1）**：`CMetadataStore` 增加过滤查询与分组（`Query`/`QueryMedia`/
+`CountMedia(Query)`/`ListAlbums`），webapi 暴露相册视图：
+
+- `GET /api/media/albums?by=date|day|place|type|format&minItems=` →
+  `[{key,label,count,from,to,cover,coverThumb}]`。分组口径：`date`=按
+  `strftime('%Y-%m')`、`day`=按日、`place`=经纬度 ~1km 网格（保留 2 位小数，
+  `0.00,0.00` 显示为「无位置信息」）、`type`=照片/视频/音频、`format`=扩展名。
+  时间一律取「拍摄时间优先、缺失回退 mtime」（`CASE WHEN taken>0 THEN taken
+  ELSE mtime END`），封面取组内一条记录的缩略图。
+- `GET /api/media` 支持过滤：`album=YYYY-MM|YYYY-MM-DD`（时间区间）、
+  `place=lat,lon`（±0.005°）、`kind=image|video|audio`、`geo=1|0`、`format=`、
+  `q=`（名称包含，`%`/`_` 已转义 + `ESCAPE '\'`）、`from=/to=`（unix 秒）、
+  `order=time_desc|time_asc|name|size_desc`，并返回 `X-Total-Count` 响应头；
+  `limit` 上限 500。相册与过滤共用同一套查询，点开相册即按同一组键过滤。
+- 前端 `www/app.js`：媒体页顶部有「相册」分组选择器（月/日/地点/类型/格式），
+  默认展示相册卡片（含封面与条目数），点开进入内容网格，可返回相册列表。
+- 实测（`/tmp` 样例 + 真实 linas-web 进程）：5 张带 EXIF（拍摄时间 + GPS）的
+  JPEG → 月相册 `2026-10:3 / 2026-09:2`、日相册 `2026-10-18:3 / 09-03:1 /
+  09-02:1`、地点相册 `31.23,121.47:2 / 无位置信息:2 / 39.90,116.41:1`、
+  类型 `照片:5`、格式 `jpg:5`；过滤 `geo=1→3`、`geo=0→2`、`q=2026_09→2`、
+  `q=%25→0`（转义生效）、`from/to`、`order=time_asc`、`limit=2&offset=2`
+  与 `X-Total-Count` 全部符合预期。
+
 ### 进度推送（WebSocket）
 
 - **核心**：`CEventBus`（`src/core/event_bus.h`）提供进程内发布/订阅，载荷为 JSON。
@@ -323,7 +346,8 @@ cmake --build build/Linas      # 不加 -j
 
 ## 11. 后续路线图
 
-- **媒体库**：按时间/地点分相册、更多格式、缩略图尺寸配置（缩略图/增量扫描已实现）。
+- **媒体库**：按时间/地点/类型/格式分相册已实现（`/api/media/albums` + 前端相册视图）；
+  后续：更多格式（HEIC 等）、缩略图尺寸按相册可配、地点反向地理编码（需联网词库）。
 - **存储**：更完善的卷管理（存储池/卷/软配额/SMART/挂载卸载已实现）。
 - **共享**：FTP/FTPS/WebDAV/HTTPS-WebDAV/SFTP/SMB2 与多共享 + 按角色权限均已实现。
 - **认证**：更细粒度的权限策略（角色+逐接口授权、令牌持久化/刷新已实现）。
