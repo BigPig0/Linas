@@ -64,6 +64,15 @@ linas_require_lib(LINAS_UTILC_LIB       "utilc")
 linas_require_lib(LINAS_CRYPTO_LIB      "minicrypto;crypto")
 linas_require_lib(LINAS_LUDB_LIB        "ludb")
 linas_require_lib(LINAS_LUDB_SQLITE_LIB "ludb_sqlite")
+# L2：mysql 后端（可选；缺库时配置 backend=mysql 会明确报错）
+linas_require_lib(LINAS_LUDB_MYSQL_LIB  "ludb_mysql")
+linas_require_lib(LINAS_MARIADB_LIB     "mariadb;mariadbclient")
+# libmariadb 的 TLS 依赖系统 OpenSSL（注意不要取到安装前缀里的自研 libcrypto）
+# 系统可能只装了运行库（无 libssl.so 链接名），故按 soname 查找
+find_file(LINAS_SYS_SSL_LIB    NAMES libssl.so.3 libssl.so.1.1
+           PATHS /usr/lib/x86_64-linux-gnu /usr/lib NO_DEFAULT_PATH)
+find_file(LINAS_SYS_CRYPTO_LIB NAMES libcrypto.so.3 libcrypto.so.1.1
+           PATHS /usr/lib/x86_64-linux-gnu /usr/lib NO_DEFAULT_PATH)
 linas_require_lib(LINAS_LUA_LIB         "lua")
 linas_require_lib(LINAS_CJSON_LIB       "cjson")
 linas_require_lib(LINAS_SQLITE3_LIB     "sqlite3")
@@ -146,6 +155,10 @@ target_include_directories(linas_database INTERFACE ${LINAS_LUDB_INC} ${LINAS_SQ
 # 后端引用核心 ludb 的符号，核心库排在后端之后。
 target_link_libraries(linas_database INTERFACE
     ${LINAS_LUDB_SQLITE_LIB}
+    ${LINAS_LUDB_MYSQL_LIB}
     ${LINAS_LUDB_LIB}
     ${LINAS_SQLITE3_LIB}
+    ${LINAS_MARIADB_LIB}
+    ${LINAS_SYS_SSL_LIB}
+    ${LINAS_SYS_CRYPTO_LIB}
     ${LINAS_LUA_LIB})

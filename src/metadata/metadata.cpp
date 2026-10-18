@@ -1,5 +1,7 @@
 #include "metadata.h"
 
+#include "sql.h"
+
 #include <cstdlib>
 #include <ctime>
 
@@ -38,8 +40,12 @@ static std::string Escape(const std::string& value) {
     return out;
 }
 
+bool CMetadataStore::Open(const DbConfig& config) {
+    return m_db.Open(config) && InitSchema();
+}
+
 bool CMetadataStore::Open(const std::string& file) {
-    return m_db.Open(file) && InitSchema();
+    return Open(DbConfig{DbBackend::Sqlite, file, "127.0.0.1", 3306, "", "", ""});
 }
 
 void CMetadataStore::Close() {
@@ -47,30 +53,38 @@ void CMetadataStore::Close() {
 }
 
 bool CMetadataStore::InitSchema() {
-    const char* sql =
+    // L2：建表与索引按后端方言生成（sqlite / mysql 共用上层代码）
+    const std::string ddl =
         "CREATE TABLE IF NOT EXISTS media ("
-        "  path      TEXT PRIMARY KEY,"
-        "  name      TEXT,"
-        "  format    TEXT,"
+        "  path      VARCHAR(512) PRIMARY KEY,"   // MySQL 索引键上限 3072 字节（utf8mb4）
+
+        "  name      VARCHAR(255),"
+        "  format    VARCHAR(32),"
         "  kind      INTEGER,"
-        "  size      INTEGER,"
-        "  mtime     INTEGER,"
-        "  taken     INTEGER,"
-        "  latitude  REAL,"
-        "  longitude REAL,"
-        "  thumb     TEXT"
+        "  size      BIGINT,"
+        "  mtime     BIGINT,"
+        "  taken     BIGINT,"
+        "  latitude  DOUBLE,"
+        "  longitude DOUBLE,"
+        "  thumb     VARCHAR(512)"
         ");";
-    if(!m_db.Execute(sql))
+    if(!m_db.Execute(ddl))
         return false;
 
     // 兼容旧库：补充 thumb 列（已存在时会失败，忽略即可）。
-    m_db.Execute("ALTER TABLE media ADD COLUMN thumb TEXT;");
+    m_db.Execute("ALTER TABLE media ADD COLUMN thumb VARCHAR(512);");
+    // 索引：相册/过滤查询按有效时间、类型、格式、经纬度过滤
+    m_db.Execute("CREATE INDEX IF NOT EXISTS idx_media_taken ON media(taken);");
+    m_db.Execute("CREATE INDEX IF NOT EXISTS idx_media_mtime ON media(mtime);");
+    m_db.Execute("CREATE INDEX IF NOT EXISTS idx_media_kind ON media(kind);");
+    m_db.Execute("CREATE INDEX IF NOT EXISTS idx_media_format ON media(format);");
     return true;
 }
 
 bool CMetadataStore::UpsertMedia(const MediaRecord& record) {
     std::string sql =
-        "INSERT OR REPLACE INTO media(path,name,format,kind,size,mtime,taken,latitude,longitude,thumb) VALUES('"
+        SqlDialect(m_db.Backend()).ReplacePrefix("media",
+            "path,name,format,kind,size,mtime,taken,latitude,longitude,thumb") + " VALUES('"
         + Escape(record.path) + "','"
         + Escape(record.name) + "','"
         + Escape(record.format) + "',"
@@ -162,12 +176,12 @@ namespace {
 constexpr const char* kTimeExpr = "CASE WHEN taken>0 THEN taken ELSE mtime END";
 
 /** 把非 ASCII 转义为 %XX（sqlite LIKE 的大小写不敏感仅对 ASCII 生效）。 */
-/** LIKE 值转义：把 % _ \ 用反斜杠转义（配合 SQL 的 ESCAPE '\\'）。 */
+/** LIKE 值转义：用 '!' 作转义符（避免 MySQL 字符串内的反斜杠转义问题）。 */
 std::string EscapeLikeValue(const std::string& value) {
     std::string out;
     for(char c : value) {
-        if(c == '%' || c == '_' || c == '\\')
-            out.push_back('\\');
+        if(c == '%' || c == '_' || c == '!')
+            out.push_back('!');        // 自身也要转义
         out.push_back(c);
     }
     return out;
@@ -177,7 +191,7 @@ std::string EscapeLikeValue(const std::string& value) {
 std::string BuildWhere(const CMetadataStore::Query& query) {
     std::string where = "1=1";
     if(!query.nameLike.empty())
-        where += " AND name LIKE '%" + Escape(EscapeLikeValue(query.nameLike)) + "%' ESCAPE '\\'";
+        where += " AND name LIKE '%" + Escape(EscapeLikeValue(query.nameLike)) + "%' ESCAPE '!'";
     if(!query.format.empty())
         where += " AND format='" + Escape(query.format) + "'";
     if(query.kind >= 0)
@@ -316,20 +330,21 @@ std::vector<CMetadataStore::Album> CMetadataStore::ListAlbums(const std::string&
      *   type   : kind（1=照片 2=视频 3=音频）
      *   format : format
      */
+    const SqlDialect sql = DialectOf(m_db);
     std::string expr;
     std::string order;
     if(by == "date") {
-        expr = "strftime('%Y-%m', " + std::string(kTimeExpr) + ", 'unixepoch', 'localtime')";
-        order = "key DESC";
+        expr = sql.UnixToMonth(kTimeExpr);
+        order = "grp DESC";
     } else if(by == "day") {
-        expr = "strftime('%Y-%m-%d', " + std::string(kTimeExpr) + ", 'unixepoch', 'localtime')";
-        order = "key DESC";
+        expr = sql.UnixToDay(kTimeExpr);
+        order = "grp DESC";
     } else if(by == "place") {
-        expr = "printf('%.2f,%.2f', round(latitude*100)/100.0, round(longitude*100)/100.0)";
+        expr = sql.FormatLatLon("ROUND(latitude*100)/100.0", "ROUND(longitude*100)/100.0");
         order = "c DESC";
     } else if(by == "type") {
-        expr = "CAST(kind AS TEXT)";
-        order = "key ASC";
+        expr = sql.IsSqlite() ? "CAST(kind AS TEXT)" : "CAST(kind AS CHAR)";
+        order = "grp ASC";
     } else if(by == "format") {
         expr = "format";
         order = "c DESC";
@@ -338,13 +353,13 @@ std::vector<CMetadataStore::Album> CMetadataStore::ListAlbums(const std::string&
     }
 
     // 先取分组键/条目数/时间范围（封面另按分组条件查询，避免相关子查询里的列名遮蔽）
-    std::string sql =
-        "SELECT " + expr + " AS key, COUNT(*) AS c, MIN(" + kTimeExpr + ") AS tmin,"
+    const std::string groupSql =
+        "SELECT " + expr + " AS grp, COUNT(*) AS c, MIN(" + kTimeExpr + ") AS tmin,"
         " MAX(" + kTimeExpr + ") AS tmax"
-        " FROM media GROUP BY key HAVING c >= " + std::to_string(minItems)
+        " FROM media GROUP BY grp HAVING c >= " + std::to_string(minItems)
         + " ORDER BY " + order + " LIMIT " + std::to_string(limit) + ";";
 
-    auto result = m_db.Query(sql);
+    auto result = m_db.Query(groupSql);
     if(result == nullptr)
         return albums;
 

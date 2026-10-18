@@ -213,8 +213,8 @@ bool CApiServer::Init(CApplication& app) {
     m_staticDir = CConfig::Get("Web", "staticDir", "./www");
     m_thumbDir = CConfig::Get("Media", "thumbDir", "./data/thumbs");
 
-    std::string dbFile = CConfig::Get("Database", "file", "./data/linas.db");
-    m_store.Open(dbFile);
+    const DbConfig dbConfig = CApplication::DatabaseConfig();   // L2：后端可切换
+    m_store.Open(dbConfig);
     return true;
 }
 

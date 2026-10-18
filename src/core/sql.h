@@ -1,0 +1,45 @@
+#pragma once
+
+#include <string>
+
+#include "database.h"
+
+namespace linas {
+
+/**
+ * SQL 方言适配（L2）：把与后端相关的 SQL 片段集中在此，
+ * 使 sqlite 与 mysql/mariadb 共用同一套上层代码。
+ *
+ * 覆盖范围（Linas 实际用到的差异）：
+ *   * `INSERT OR REPLACE`（sqlite） ↔ `REPLACE INTO`（mysql）
+ *   * 自增主键 `INTEGER PRIMARY KEY AUTOINCREMENT` ↔ `INTEGER PRIMARY KEY AUTO_INCREMENT`
+ *   * 列存在性探测：`PRAGMA table_info(t)` ↔ `information_schema.COLUMNS`
+ *   * unix 秒 → 年/月、年/月/日：`strftime(...,'unixepoch','localtime')` ↔ `DATE_FORMAT(FROM_UNIXTIME(...))`
+ *   * 两位小数拼接：`printf('%.2f,%.2f',a,b)` ↔ `CONCAT(ROUND(a,2),',',ROUND(b,2))`
+ */
+struct SqlDialect {
+    explicit SqlDialect(DbBackend backend) : m_backend(backend) {}
+
+    bool IsSqlite() const { return m_backend == DbBackend::Sqlite; }
+
+    /** REPLACE 语义的插入前缀（含表名与列清单） */
+    std::string ReplacePrefix(const std::string& table, const std::string& columns) const;
+    /** 自增主键列定义（用于 CREATE TABLE） */
+    const char* AutoIncrementPk() const;
+    /** 探测列是否存在的查询（结果为一行一列：列名） */
+    std::string ColumnExistsSql(const std::string& table, const std::string& column) const;
+    /** unix 秒表达式 → "YYYY-MM" */
+    std::string UnixToMonth(const std::string& expr) const;
+    /** unix 秒表达式 → "YYYY-MM-DD" */
+    std::string UnixToDay(const std::string& expr) const;
+    /** 两个 double 表达式 → "aa.bb,cc.dd"（两位小数） */
+    std::string FormatLatLon(const std::string& latExpr, const std::string& lonExpr) const;
+
+private:
+    DbBackend m_backend;
+};
+
+/** 由连接取方言 */
+inline SqlDialect DialectOf(const CDatabase& db) { return SqlDialect(db.Backend()); }
+
+} // namespace linas

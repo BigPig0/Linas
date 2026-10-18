@@ -38,7 +38,7 @@ void PublishScan(const char* state, const std::string& root,
 bool CMediaLibrary::Init(CApplication& app) {
     m_app = &app;
 
-    std::string dbFile = CConfig::Get("Database", "file", "./data/linas.db");
+    const DbConfig dbConfig = CApplication::DatabaseConfig();   // L2：后端可切换
     m_root = CConfig::Get("Media", "scanDir", "./media");
     m_interval = static_cast<unsigned>(CConfig::GetInt("Media", "scanInterval", 300));
     m_incremental = CConfig::GetBool("Media", "incremental", true);
@@ -46,11 +46,12 @@ bool CMediaLibrary::Init(CApplication& app) {
     m_thumbSize = CConfig::GetInt("Media", "thumbSize", 320);
 
     std::error_code ec;
-    std::filesystem::create_directories(std::filesystem::path(dbFile).parent_path(), ec);
+    if(dbConfig.backend == DbBackend::Sqlite)
+        std::filesystem::create_directories(std::filesystem::path(dbConfig.file).parent_path(), ec);
     std::filesystem::create_directories(m_thumbDir, ec);
 
-    if(!m_store.Open(dbFile)) {
-        LINAS_ERROR("媒体元数据存储打开失败: %s", dbFile.c_str());
+    if(!m_store.Open(dbConfig)) {
+        LINAS_ERROR("媒体元数据存储打开失败: %s", dbConfig.Describe().c_str());
         return false;
     }
 

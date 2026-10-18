@@ -2,15 +2,15 @@
 
 #include "ludb.h"
 #include "ludb_sqlite.h"
+#include "ludb_mysql.h"
 #include "log.h"
 
 namespace {
 
-// 强制链接 ludb 的 sqlite 后端归档成员，使其静态自注册生效。
-// （后端定义在 ludb_sqlite.cpp，与 ludb_sqlite_init 同一目标文件。）
-// volatile 防止编译器丢弃该引用。
-const void* volatile g_ludbSqliteAnchor =
-    reinterpret_cast<const void*>(&ludb_sqlite_init);
+/* 强制链接 ludb 各后端的归档成员，使其静态自注册生效（mysql/sqlite 均按需链接）。
+ * volatile 防止编译器丢弃这些引用。 */
+const void* volatile g_ludbSqliteAnchor = reinterpret_cast<const void*>(&ludb_sqlite_init);
+const void* volatile g_ludbMysqlAnchor  = reinterpret_cast<const void*>(&ludb_mysql_init);
 
 } // namespace
 
@@ -39,27 +39,71 @@ long long CQueryResult::GetInt64(unsigned column) const {
     return ludb_rest_get_int64(static_cast<ludb_rest_t*>(m_rest), column);
 }
 
+std::string DbConfig::MySqlDsn() const {
+    return host + ":" + std::to_string(port) + "/" + dbname;
+}
+
+std::string DbConfig::Describe() const {
+    if(backend == DbBackend::MySql)
+        return "mysql://" + host + ":" + std::to_string(port) + "/" + dbname;
+    return "sqlite://" + file;
+}
+
 CDatabase::~CDatabase() {
     Close();
 }
 
 bool CDatabase::Open(const std::string& file) {
+    DbConfig config;
+    config.backend = DbBackend::Sqlite;
+    config.file = file;
+    return Open(config);
+}
+
+bool CDatabase::Open(const DbConfig& config) {
     Close();
+    m_backend = config.backend;
 
-    static bool sqliteReady = false;
-    if(!sqliteReady)
-        sqliteReady = ludb_init(ludb_db_sqlite);
-    if(!sqliteReady) {
-        LINAS_ERROR("ludb sqlite 后端未注册或初始化失败");
-        return false;
+    bool ok = false;
+    if(config.backend == DbBackend::MySql) {
+        static bool mysqlReady = false;
+        if(!mysqlReady)
+            mysqlReady = ludb_init(ludb_db_mysql);
+        if(!mysqlReady) {
+            LINAS_ERROR("ludb mysql 后端未注册或初始化失败（需链接 ludb_mysql + libmariadb）");
+            return false;
+        }
+        m_dbName = config.dbname;
+        m_conn = ludb_connect(ludb_db_mysql, config.MySqlDsn().c_str(),
+                              config.user.c_str(), config.password.c_str());
+        if(m_conn == nullptr) {
+            LINAS_ERROR("连接 MySQL 失败: %s（用户 %s）", config.Describe().c_str(),
+                        config.user.c_str());
+            return false;
+        }
+        ok = true;
+    } else {
+        static bool sqliteReady = false;
+        if(!sqliteReady)
+            sqliteReady = ludb_init(ludb_db_sqlite);
+        if(!sqliteReady) {
+            LINAS_ERROR("ludb sqlite 后端未注册或初始化失败");
+            return false;
+        }
+        m_dbName = config.file;
+        m_conn = ludb_connect(ludb_db_sqlite, config.file.c_str(), "", "");
+        if(m_conn == nullptr) {
+            LINAS_ERROR("打开数据库失败: %s", config.file.c_str());
+            return false;
+        }
+        ok = true;
     }
 
-    m_conn = ludb_connect(ludb_db_sqlite, file.c_str(), "", "");
-    if(m_conn == nullptr) {
-        LINAS_ERROR("打开数据库失败: %s", file.c_str());
+    if(!ok) {
+        m_dbName.clear();
         return false;
     }
-    LINAS_INFO("数据库已打开: %s", file.c_str());
+    LINAS_INFO("数据库已打开: %s", config.Describe().c_str());
     return true;
 }
 

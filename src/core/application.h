@@ -7,6 +7,7 @@
 #include "uv.h"
 #include "uvnetplus.h"
 
+#include "database.h"
 #include "module.h"
 #include "scheduler.h"
 #include "version.h"
@@ -29,6 +30,15 @@ public:
 
     CApplication(const CApplication&) = delete;
     CApplication& operator=(const CApplication&) = delete;
+
+    /**
+     * 读取 `[Database]` 配置（L2：后端可切换）：
+     *   backend=sqlite|mysql（默认 sqlite）
+     *   file=./data/linas.db                 （sqlite）
+     *   host/port/user/password/dbname       （mysql，dbname 默认 linas）
+     * 各模块用同一份配置各自打开连接。
+     */
+    static DbConfig DatabaseConfig();
 
     /**
      * 初始化：日志、配置文件、事件循环、网络环境。
