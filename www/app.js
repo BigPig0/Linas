@@ -168,7 +168,11 @@ async function renderStorage(panel) {
     const h = health.find(x => x.device === dev);
     if (!h) return '—';
     if (!h.available) return '不可测';
-    return h.health;
+    const extra = (h.temperature !== undefined ? ` ${h.temperature}°C` : '') +
+                  (h.reallocatedSectors ? ` 重映射 ${h.reallocatedSectors}` : '');
+    if (h.health === 'FAILED') return `<span class="error">FAILED${extra}</span>`;
+    if (h.health === 'WARN') return `<span class="warn">WARN${extra}</span>`;
+    return `${h.health}${extra}`;
   };
 
   const admin = isAdmin();

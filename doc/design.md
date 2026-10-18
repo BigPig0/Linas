@@ -208,7 +208,15 @@ after 阶段回事件循环写库并发布 `backup.task` 事件（webapi 转发�
   更新库，非法名/重名/目标已存在均拒绝并返回原因）、`POST /api/storage/volumes/move`
   （`{name,pool}`，同一文件系统用 `rename`，跨文件系统自动递归复制后删除源目录；
   库更新失败时改名会回滚目录）。
-- **磁盘健康**：`[Storage] smartInterval`（秒，0=关闭）启用后台周期采样——
+- **磁盘健康与阈值告警**：`smartctl -H -A` 解析健康结论与常用属性（温度 ID194/190、
+  通电小时 ID9、重映射扇区 ID5、待映射 ID197、接口 CRC ID199；NVMe 的 Temperature/
+  Power On Hours/Media and Data Integrity Errors），并按 `[Storage] smartTempWarnC`
+  （默认 50）/`smartTempCritC`（默认 60）/`smartMaxReallocated`（默认 0）判定
+  `health = PASSED | WARN | FAILED`（WARN 也会让 `/api/health` 变为 degraded 并给出理由）；
+  `/api/storage/smart` 返回单项明细、`/api/storage/health` 返回全部磁盘缓存明细，
+  `/metrics` 额外暴露 `linas_disk_temperature_celsius{device}` 与
+  `linas_disk_reallocated_sectors{device}`。
+- **磁盘健康采样**：`[Storage] smartInterval`（秒，0=关闭）启用后台周期采样——
   `uv_queue_work` 在工作线程对每个 `/dev/*` 挂载设备执行 `smartctl -H`，结果按设备
   缓存在存储模块；`GET /api/storage/health` 只读缓存（**不阻塞事件循环**），
   返回 device/mountPoint/available/health/detail；未安装 smartctl 时 available=false
