@@ -181,7 +181,18 @@ Scan(root)
   取 `smbDomain`）、`lsarpc`（OpenPolicy2/Close）与 srvsvc 扩展（远程时间、统计、
   连接/会话/传输枚举、共享存在性检查；共享管理与磁盘枚举明确拒绝）；`samr`/`svcctl`/
   `winreg`/`netlogon`/`eventlog` 可 bind 但调用回 fault（工具“干净失败”）。
-  NetBIOS/WSD 名称解析不在范围内。
+- **SMB 局域网发现（WSD + NBNS）**：`[Share] discover=true` 启动 uvnetplus 的
+  `Discover::CDiscoverResponder`，让 Windows 资源管理器「网络」里直接出现本机：
+  WSD（WS-Discovery，UDP `wsdPort` 默认 3702，组播 239.255.255.250）应答
+  Probe/Resolve 并组播 Hello/Bye，另在 `discoverMetaPort`（默认 5357）提供
+  `POST|GET /wsd` 的 GetMetadata 元数据（FriendlyName=注释、ModelName=`discoverModel`，
+  资源管理器据此显示友好名）；NBNS（UDP `nbnsPort` 默认 137）应答本机名与工作组名的
+  名称查询（正应答含本机 IP），供老系统与按名字访问使用。`discoverName`（空=主机名，
+  SMB 开启时与 `smbName` 一致）、`discoverWorkgroup`（空=`smbDomain`）、
+  `discoverComment`（空=`smbComment`）。标准端口 3702/5357 无需特权，NBNS 137 需 root，
+  非 root 时仅 WSD 生效。不实现 NetBIOS Computer Browser 与 mDNS/Bonjour。
+  实测：真实进程 WSD Probe → 1036 字节 ProbeMatch（含 XAddrs）、NBNS 名称/工作组查询
+  → 62 字节正应答、`POST /wsd` → 200/1857 字节元数据。
 - **SMB 目录监视与 oplock**：CHANGE_NOTIFY 由 uvnetplus 服务端自动支持（客户端
   监视目录后，SMB 写操作立即通知，外部改动 1 秒周期扫描通知）；`[Share]
   smbOplocks=true` 时授予客户端 oplock（客户端可缓存读写，冲突时服务端断链并等待
