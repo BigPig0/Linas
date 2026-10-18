@@ -568,7 +568,9 @@ async function renderBackup(panel) {
       `<td>${t.snapshot ? ('版本化' + (t.keepCount ? `（保留 ${t.keepCount} 份）` : '（不限份数）'))
                         : (t.mirror ? '镜像' : '同步')}</td>` +
       `<td>${t.enabled ? '是' : '否'}</td>` +
-      `<td>${t.lastRun ? fmtTime(t.lastRun) : '-'}</td>` +
+      `<td>${t.lastRun ? fmtTime(t.lastRun) : '-'}${t.retryCount ? `（重试 ${t.retryCount} 次` +
+          (t.maxBytesPerSec ? `，限速 ${(t.maxBytesPerSec / 1048576).toFixed(0)}MB/s` : '') + '）' : 
+          (t.maxBytesPerSec ? `（限速 ${(t.maxBytesPerSec / 1048576).toFixed(0)}MB/s）` : '')}</td>` +
       `<td>${result}</td><td>` +
       (admin ? `<button data-run-task="${t.name}">执行</button> ` +
                `<button data-edit-task="${t.name}">编辑</button> ` +
@@ -586,6 +588,9 @@ function bindBackupToolbar(panel, tasks) {
     const source = prompt('源目录', './media'); if (!source) return;
     const target = prompt('目标目录', './backup/' + name); if (!target) return;
     const interval = prompt('周期（秒，0=仅手动）', '3600');
+    const retryCount = parseInt(prompt('失败自动重试次数（0=不重试）', '0'), 10) || 0;
+    const retryDelaySec = retryCount ? (parseInt(prompt('重试间隔（秒）', '60'), 10) || 60) : 60;
+    const maxMB = parseInt(prompt('写入限速（MB/s，0=不限）', '0'), 10) || 0;
     const snapshot = confirm('版本化模式（每次复制到 target/<时间戳>/）？取消则为同步/镜像模式');
     let mirror = false, keepCount = 0;
     if (snapshot) {
@@ -596,7 +601,8 @@ function bindBackupToolbar(panel, tasks) {
     await api('/api/backup/tasks', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name, source, target, interval: parseInt(interval, 10) || 0,
-                             mirror, snapshot, keepCount, enabled: true })
+                             mirror, snapshot, keepCount, retryCount, retryDelaySec,
+                             maxBytesPerSec: maxMB * 1024 * 1024, enabled: true })
     });
     loadTab('backup');
   };
@@ -613,6 +619,9 @@ function bindBackupToolbar(panel, tasks) {
     const source = prompt('源目录', t.source); if (!source) return;
     const target = prompt('目标目录', t.target); if (!target) return;
     const interval = prompt('周期（秒，0=仅手动）', String(t.interval));
+    const retryCount = parseInt(prompt('失败自动重试次数（0=不重试）', String(t.retryCount || 0)), 10) || 0;
+    const retryDelaySec = retryCount ? (parseInt(prompt('重试间隔（秒）', String(t.retryDelaySec || 60)), 10) || 60) : (t.retryDelaySec || 60);
+    const maxMB = parseInt(prompt('写入限速（MB/s，0=不限）', String(Math.round((t.maxBytesPerSec || 0) / 1048576))), 10) || 0;
     const snapshot = confirm('版本化模式？取消 = 同步/镜像模式');
     let mirror = false, keepCount = 0;
     if (snapshot) {
@@ -623,7 +632,8 @@ function bindBackupToolbar(panel, tasks) {
     await api('/api/backup/tasks/update', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: t.name, source, target, interval: parseInt(interval, 10) || 0,
-                             mirror, snapshot, keepCount, enabled: t.enabled })
+                             mirror, snapshot, keepCount, retryCount, retryDelaySec,
+                             maxBytesPerSec: maxMB * 1024 * 1024, enabled: t.enabled })
     });
     loadTab('backup');
   });
