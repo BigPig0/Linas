@@ -24,6 +24,19 @@ namespace fs = std::filesystem;
 
 namespace {
 
+/** 来源地址：优先 X-Forwarded-For（反代场景），否则用对端地址（uvnetplus 透出） */
+std::string ClientIpOf(const uvNetPlus::Http::CHttpMsg& msg) {
+    for(const auto& kv : msg.headers) {
+        std::string key = kv.first;
+        for(char& c : key)
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if(key == "x-forwarded-for")
+            return kv.second;
+    }
+    return msg.remoteAddr;
+}
+
+
 int QueryInt(const std::string& query, const std::string& key, int defaultValue) {
     std::string token = key + "=";
     size_t pos = query.find(token);
@@ -383,7 +396,7 @@ void CApiServer::HandleLogin(uvNetPlus::Http::CHttpMsg& msg,
 
     std::string reason;
     std::string token = auth->Login(username, password, m_sessionTtl, &reason,
-                                   GetHeader(msg, "X-Forwarded-For"));
+                                   ClientIpOf(msg));
     if(token.empty()) {
         // 限速触发时用 429（附带剩余等待秒数说明）
         const int status = reason.find("频繁") != std::string::npos
@@ -474,7 +487,7 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         return;
     }
     if(path == "/api/login") {
-        m_clientIp = GetHeader(msg, "X-Forwarded-For");
+        m_clientIp = ClientIpOf(msg);
         HandleLogin(msg, response);
         return;
     }
@@ -507,7 +520,7 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         }
     }
     m_currentUser = user.name.empty() ? "guest" : user.name;
-    m_clientIp = GetHeader(msg, "X-Forwarded-For");   // 反代场景；直连时为空
+    m_clientIp = ClientIpOf(msg);
 
     // ---- 存储池/卷（支持 GET/POST/DELETE）----
     if(path.rfind("/api/storage/", 0) == 0) {
