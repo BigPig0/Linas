@@ -65,10 +65,25 @@ public:
     void Stop() override;
 
     // ---- 供 WebDAV 处理器使用的查询/授权接口 ----
+    /** 该用户可见的共享（不区分服务；等价 SharesFor(user, "")） */
     std::vector<const ShareDef*> SharesFor(const User& user) const;
+    /**
+     * 该用户在指定服务（ftp/webdav/smb/sftp）下可见的共享（L3 逐接口授权：
+     * `[Share.<name>] services=` 为空表示对所有服务可见）。
+     */
+    std::vector<const ShareDef*> SharesFor(const User& user, const std::string& service) const;
     const ShareDef* FindShare(const std::string& name) const;
     bool CanAccess(const User& user, const ShareDef& share) const;
+    /** L3：该共享是否开放给指定服务（`services=` 空 = 全部开放） */
+    bool ServiceAllowed(const ShareDef& share, const std::string& service) const;
+    /**
+     * 访问判定（L3）：角色（roles）+ 用户名白名单（users）+ 服务白名单（services）。
+     * 空白名单 = 不限制；管理员始终可访问（与既有角色语义一致）。
+     */
+    bool CanAccess(const User& user, const ShareDef& share, const std::string& service) const;
     bool CanWrite(const User& user, const ShareDef& share) const;
+    /** 写权限判定（L3：叠加服务白名单） */
+    bool CanWrite(const User& user, const ShareDef& share, const std::string& service) const;
 
     /**
      * 把虚拟路径解析为共享与共享内相对路径。
@@ -76,6 +91,10 @@ public:
      */
     bool Resolve(const User& user, const std::string& vpath,
                  const ShareDef*& share, std::string& rest) const;
+    /** 路径解析（L3：叠加服务白名单，service 为空表示不限定服务） */
+    bool Resolve(const User& user, const std::string& vpath,
+                 const ShareDef*& share, std::string& rest,
+                 const std::string& service) const;
 
     /** 校验凭据；auth 模块优先，否则回退到配置。 */
     bool Authenticate(const std::string& name, const std::string& password, User& out) const;
