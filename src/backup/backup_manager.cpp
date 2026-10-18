@@ -2,6 +2,7 @@
 #include "module_registry.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <ctime>
 #include <filesystem>
@@ -101,6 +102,8 @@ bool CBackupManager::InitSchema() {
         "  target     VARCHAR(1024),"
         "  interval_s BIGINT,"
         "  mirror     INTEGER,"
+        "  snapshot   INTEGER,"
+        "  keep_count BIGINT,"
         "  enabled    INTEGER,"
         "  last_run   BIGINT,"
         "  last_ms    BIGINT,"
@@ -108,6 +111,9 @@ bool CBackupManager::InitSchema() {
         "  last_deleted BIGINT,"
         "  last_error VARCHAR(1024)"
         ");");
+    // 兼容旧库（列已存在时会失败，忽略）
+    m_db.Execute("ALTER TABLE backup_tasks ADD COLUMN snapshot INTEGER;");
+    m_db.Execute("ALTER TABLE backup_tasks ADD COLUMN keep_count BIGINT;");
 }
 
 void CBackupManager::MigrateFromConfig() {
@@ -144,8 +150,9 @@ void CBackupManager::Stop() {
 
 std::vector<BackupTask> CBackupManager::ListTasks() {
     std::vector<BackupTask> tasks;
-    auto r = m_db.Query("SELECT id,name,source,target,interval_s,mirror,enabled,last_run,last_ms,"
-                        "last_copied,last_deleted,last_error FROM backup_tasks ORDER BY name;");
+    auto r = m_db.Query("SELECT id,name,source,target,interval_s,mirror,snapshot,keep_count,enabled,"
+                        "last_run,last_ms,last_copied,last_deleted,last_error"
+                        " FROM backup_tasks ORDER BY name;");
     if(r == nullptr)
         return tasks;
     while(r->Next()) {
@@ -156,12 +163,14 @@ std::vector<BackupTask> CBackupManager::ListTasks() {
         t.target = r->GetString(4);
         t.interval = static_cast<unsigned>(r->GetInt64(5));
         t.mirror = r->GetInt(6) != 0;
-        t.enabled = r->GetInt(7) != 0;
-        t.lastRun = r->GetInt64(8);
-        t.lastDurationMs = r->GetInt64(9);
-        t.lastCopied = static_cast<uint64_t>(r->GetInt64(10));
-        t.lastDeleted = static_cast<uint64_t>(r->GetInt64(11));
-        t.lastError = r->GetString(12);
+        t.snapshot = r->GetInt(7) != 0;
+        t.keepCount = r->GetInt(8);
+        t.enabled = r->GetInt(9) != 0;
+        t.lastRun = r->GetInt64(10);
+        t.lastDurationMs = r->GetInt64(11);
+        t.lastCopied = static_cast<uint64_t>(r->GetInt64(12));
+        t.lastDeleted = static_cast<uint64_t>(r->GetInt64(13));
+        t.lastError = r->GetString(14);
         t.running = std::find(m_running.begin(), m_running.end(), t.name) != m_running.end();
         tasks.push_back(std::move(t));
     }
@@ -183,6 +192,14 @@ bool CBackupManager::AddTask(const BackupTask& task, std::string& error) {
         error = "源/目标目录不能为空";
         return false;
     }
+    if(task.snapshot && task.mirror) {
+        error = "版本化模式与镜像模式不能同时启用";
+        return false;
+    }
+    if(task.keepCount < 0 || task.keepCount > 1000) {
+        error = "保留份数需为 0-1000（0 = 不限）";
+        return false;
+    }
     if(fs::path(task.source).lexically_normal() == fs::path(task.target).lexically_normal()) {
         error = "源与目标不能相同";
         return false;
@@ -197,10 +214,11 @@ bool CBackupManager::AddTask(const BackupTask& task, std::string& error) {
         }
     }
     const bool ok = m_db.Execute(
-        "INSERT INTO backup_tasks(name,source,target,interval_s,mirror,enabled) VALUES('"
-        + Escape(task.name) + "','" + Escape(task.source) + "','"
+        "INSERT INTO backup_tasks(name,source,target,interval_s,mirror,snapshot,keep_count,enabled)"
+        " VALUES('" + Escape(task.name) + "','" + Escape(task.source) + "','"
         + Escape(task.target) + "'," + std::to_string(task.interval) + ","
-        + (task.mirror ? "1" : "0") + "," + (task.enabled ? "1" : "0") + ");");
+        + (task.mirror ? "1" : "0") + "," + (task.snapshot ? "1" : "0") + ","
+        + std::to_string(task.keepCount) + "," + (task.enabled ? "1" : "0") + ");");
     if(!ok)
         error = "写入失败";
     else {
@@ -229,6 +247,14 @@ bool CBackupManager::UpdateTask(const BackupTask& task, std::string& error) {
         error = "源/目标目录不能为空";
         return false;
     }
+    if(task.snapshot && task.mirror) {
+        error = "版本化模式与镜像模式不能同时启用";
+        return false;
+    }
+    if(task.keepCount < 0 || task.keepCount > 1000) {
+        error = "保留份数需为 0-1000（0 = 不限）";
+        return false;
+    }
     if(fs::path(task.source).lexically_normal() == fs::path(task.target).lexically_normal()) {
         error = "源与目标不能相同";
         return false;
@@ -237,6 +263,8 @@ bool CBackupManager::UpdateTask(const BackupTask& task, std::string& error) {
         "UPDATE backup_tasks SET source='" + Escape(task.source) + "', target='"
         + Escape(task.target) + "', interval_s=" + std::to_string(task.interval)
         + ", mirror=" + (task.mirror ? "1" : "0")
+        + ", snapshot=" + (task.snapshot ? "1" : "0")
+        + ", keep_count=" + std::to_string(task.keepCount)
         + ", enabled=" + (task.enabled ? "1" : "0")
         + " WHERE name='" + Escape(task.name) + "';");
     if(!ok)
@@ -374,8 +402,90 @@ void CBackupManager::Execute(const BackupTask& task) {
         });
 }
 
+/** 版本化模式：复制到 target/<时间戳>/，并按 keep_count 轮转旧版本 */
+bool CBackupManager::SnapshotTree(const BackupTask& task, uint64_t& copied, uint64_t& deleted,
+                                  std::string& error) {
+    copied = 0;
+    deleted = 0;
+    error.clear();
+
+    std::error_code ec;
+    if(!fs::exists(task.source, ec) || !fs::is_directory(task.source, ec)) {
+        error = "源目录不存在或不是目录";
+        return false;
+    }
+    fs::create_directories(task.target, ec);
+    if(ec) {
+        error = "创建目标目录失败: " + ec.message();
+        return false;
+    }
+
+    // 版本目录名：YYYYmmdd-HHMMSS（同一秒内重复执行会冲突 → 加序号后缀）
+    char stamp[32] = {0};
+    {
+        std::time_t now = std::time(nullptr);
+        std::tm tm{};
+        localtime_r(&now, &tm);
+        std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &tm);
+    }
+    fs::path version = fs::path(task.target) / stamp;
+    for(int i = 1; fs::exists(version, ec) && i < 100; ++i)
+        version = fs::path(task.target) / (std::string(stamp) + "-" + std::to_string(i));
+
+    for(const auto& entry : fs::recursive_directory_iterator(
+            task.source, fs::directory_options::skip_permission_denied, ec)) {
+        if(ec)
+            break;
+        if(!entry.is_regular_file(ec))
+            continue;
+        const fs::path relative = fs::relative(entry.path(), task.source, ec);
+        if(ec)
+            break;
+        const fs::path destination = version / relative;
+        std::error_code mkEc;
+        fs::create_directories(destination.parent_path(), mkEc);
+        std::error_code copyEc;
+        fs::copy_file(entry.path(), destination, fs::copy_options::overwrite_existing, copyEc);
+        if(copyEc) {
+            error = "复制失败 " + entry.path().string() + ": " + copyEc.message();
+            return false;
+        }
+        copied++;
+    }
+
+    // 轮转：按版本目录名倒序，保留最近 keep_count 份（0 = 不限）
+    if(task.keepCount > 0) {
+        std::vector<fs::path> versions;
+        for(const auto& entry : fs::directory_iterator(
+                task.target, fs::directory_options::skip_permission_denied, ec)) {
+            if(ec)
+                break;
+            if(!entry.is_directory(ec))
+                continue;
+            const std::string name = entry.path().filename().string();
+            // 仅轮转形如 YYYYmmdd-HHMMSS[-n] 的目录，避免误删用户数据
+            if(name.size() >= 15 && std::isdigit(static_cast<unsigned char>(name[0]))
+               && name[8] == '-')
+                versions.push_back(entry.path());
+        }
+        std::sort(versions.begin(), versions.end(),
+                  [](const fs::path& a, const fs::path& b) {
+                      return a.filename().string() > b.filename().string();
+                  });
+        for(size_t i = static_cast<size_t>(task.keepCount); i < versions.size(); ++i) {
+            std::error_code rmEc;
+            fs::remove_all(versions[i], rmEc);
+            if(!rmEc)
+                deleted++;
+        }
+    }
+    return true;
+}
+
 bool CBackupManager::CopyTree(const BackupTask& task, uint64_t& copied, uint64_t& deleted,
                              std::string& error) {
+    if(task.snapshot)
+        return SnapshotTree(task, copied, deleted, error);
     copied = 0;
     deleted = 0;
     error.clear();
@@ -414,7 +524,7 @@ bool CBackupManager::CopyTree(const BackupTask& task, uint64_t& copied, uint64_t
     }
 
     // 镜像模式：删除目标中源已不存在的文件（自底向上，便于清空目录）
-    if(task.mirror) {
+    if(task.mirror) {   // 同步模式的镜像：删除目标中源已不存在的条目
         std::vector<fs::path> stale;
         for(const auto& entry : fs::recursive_directory_iterator(
                 task.target, fs::directory_options::skip_permission_denied, ec)) {
