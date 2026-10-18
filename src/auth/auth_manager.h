@@ -93,6 +93,15 @@ public:
     };
     /** 最近审计记录（倒序；userFilter 非空时按用户过滤） */
     std::vector<AuditEntry> ListAudit(int limit, int offset, const std::string& userFilter);
+    /** 导出用：按时间下界（unix 秒，0 = 不限）取记录，最多 limit 条（上限 100000） */
+    std::vector<AuditEntry> ListAuditRange(int64_t fromTs, int limit);
+    /**
+     * 清理早于保留期的审计记录（[Auth] auditRetentionDays，默认 90；0/负数 = 不清理）。
+     * 返回删除条数。保留期可通过 SetAuditRetentionDays 运行时调整（随后立即清理一次）。
+     */
+    int  PruneAudit(int retentionDays);
+    int  AuditRetentionDays() const { return m_auditRetentionDays; }
+    void SetAuditRetentionDays(int days) { m_auditRetentionDays = days; }
 
 private:
     bool InitSchema();
@@ -116,7 +125,10 @@ private:
     int  LockRemaining(const std::string& key);
     void ClearFailures(const std::string& key);
 
+    CApplication*                             m_app = nullptr;
     unsigned                                  m_minPasswordLength = 8;
+    int                                       m_auditRetentionDays = 90;
+    uint64_t                                  m_auditPruneTimer = 0;
     bool                                      m_requireStrongPassword = false;
     CDatabase                                 m_db;
     std::mutex                                m_sessionMutex;

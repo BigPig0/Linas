@@ -360,6 +360,13 @@ after 阶段回事件循环写库并发布 `backup.task` 事件（webapi 转发�
 失败返回原因（如「口令至少 10 个字符」）；**首个管理员为「策略告警放行」**，
 避免严格策略导致无法引导登录，日志会提示尽快重置。
 
+**审计保留期与导出**：`[Auth] auditRetentionDays`（默认 90 天，0 = 永久）——启动时与
+每日各清理一次过期记录，也可在「系统」页在线调整（写回配置并立即清理一次）。
+`GET /api/audit/export?from=&limit=`（仅管理员）导出 UTF-8 BOM 的 CSV
+（ts/time/user/ip/action/target/ok/detail，字段按 CSV 规则转义），
+`POST /api/audit/prune` 立即按保留期清理；导出与清理本身也写入审计
+（`audit.export` / `audit.prune`）。前端「审计」页提供「导出 CSV」。
+
 **服务端登录审计**：FTP/SFTP（口令认证）与 WebDAV（Basic）记录 `login` 审计
 （`target` 为服务名）；WebDAV 记录来源 IP（HTTP 层对端地址），FTP/SFTP/SMB 目前
 无来源地址（uvnetplus 的 FTP/SSH 会话未透出对端，见后续项）。SMB（NTLM）在
@@ -399,6 +406,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 | `media.scanDir` / `scanInterval` / `incremental` / `thumbSize` | 媒体模块重读设置并重建扫描定时器；`scanDir` 变化时立即重扫（媒体库以 `scanDir` 为唯一根） |
 | `storage.pollInterval` / `smartInterval` | 存储模块重建容量采集与 SMART 采样定时器 |
 | `web.sessionTtl` | 立即用于新签发的令牌 |
+| `auth.auditRetentionDays` / `minPasswordLength` / `requireStrongPassword` | 立即生效（保留期调整后立即清理一次；口令策略对后续创建/重置生效） |
 
 校验：`scanDir` 必须存在且为目录；周期 0-86400 秒；缩略图 0-4096 px；
 会话 60 秒-30 天；未提供任何可改字段返回 400。每次修改写入审计
@@ -538,7 +546,7 @@ cmake --build build/Linas      # 不加 -j
   （重映射扇区/温度阈值告警）、卷用量趋势。
 - **共享**：FTP/FTPS/WebDAV/HTTPS-WebDAV/SFTP/SMB2 与多共享 + 按角色权限均已实现。
 - **认证**：角色 + 逐接口授权（L3）、令牌持久化/刷新、**登录失败限速 + 审计日志**已实现。
-  后续：审计的导出/轮转与保留期、全局阈值限速（防用户名喷洒）、
+  后续：全局阈值限速（防用户名喷洒）、审计的按操作/结果筛选与图表、
   FTP/SSH 会话透出对端地址以便审计记录来源 IP。
 - **Web**：已提供 磁盘/共享/存储/媒体/备份/用户/系统/审计 页签；**共享支持在线增删改**
   （写回 `linas.conf` + 跨进程热重载 ≤5 秒），**媒体/存储/会话等运行时设置可在线修改并
