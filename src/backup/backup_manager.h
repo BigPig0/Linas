@@ -20,12 +20,14 @@ struct BackupTask {
     std::string source;                  // 源目录
     std::string target;                  // 目标目录
     unsigned    interval = 3600;         // 周期（秒）；0 = 仅手动执行
-    bool        mirror = false;          // true = 删除目标中源已不存在的文件（快照）
+    bool        mirror = false;          // 同步模式下：删除目标中源已不存在的文件
+    bool        snapshot = false;        // 版本化模式：每次执行复制到 target/<时间戳>/
+    int         keepCount = 0;           // 版本化：保留份数（0 = 不限）
     bool        enabled = true;
     int64_t     lastRun = 0;             // 上次执行（unix 秒）；0 = 未执行
     int64_t     lastDurationMs = 0;      // 上次耗时
     uint64_t    lastCopied = 0;          // 上次复制文件数
-    uint64_t    lastDeleted = 0;         // 上次删除文件数
+    uint64_t    lastDeleted = 0;         // 上次删除数（同步=文件；版本化=清理的版本目录）
     std::string lastError;               // 非空 = 上次失败原因
     bool        running = false;         // 运行时态（不入库）
 };
@@ -72,6 +74,9 @@ private:
     void Execute(const BackupTask& task);
     static bool CopyTree(const BackupTask& task, uint64_t& copied, uint64_t& deleted,
                          std::string& error);
+    /** 版本化模式：复制到 target/<时间戳>/ 并按 keep_count 轮转 */
+    static bool SnapshotTree(const BackupTask& task, uint64_t& copied, uint64_t& deleted,
+                             std::string& error);
 
     CApplication* m_app = nullptr;
     CDatabase     m_db;

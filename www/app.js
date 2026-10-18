@@ -557,11 +557,12 @@ async function renderBackup(panel) {
   for (const t of tasks) {
     const result = t.running ? '运行中…'
       : (t.error ? `<span class="error">失败：${t.error}</span>`
-                 : (t.lastRun ? `复制 ${t.copied}${t.deleted ? ' / 删除 ' + t.deleted : ''}（${(t.lastDurationMs / 1000).toFixed(1)}s）` : '未执行'));
+                 : (t.lastRun ? `复制 ${t.copied}${t.deleted ? ' / 清理 ' + t.deleted + ' 个版本' : ''}（${(t.lastDurationMs / 1000).toFixed(1)}s）` : '未执行'));
     html += `<tr><td>${t.name}</td>` +
       `<td>${t.source} → ${t.target}</td>` +
       `<td>${t.interval ? t.interval + 's' : '仅手动'}</td>` +
-      `<td>${t.mirror ? '镜像' : '同步'}</td>` +
+      `<td>${t.snapshot ? ('版本化' + (t.keepCount ? `（保留 ${t.keepCount} 份）` : '（不限份数）'))
+                        : (t.mirror ? '镜像' : '同步')}</td>` +
       `<td>${t.enabled ? '是' : '否'}</td>` +
       `<td>${t.lastRun ? fmtTime(t.lastRun) : '-'}</td>` +
       `<td>${result}</td><td>` +
@@ -581,10 +582,17 @@ function bindBackupToolbar(panel, tasks) {
     const source = prompt('源目录', './media'); if (!source) return;
     const target = prompt('目标目录', './backup/' + name); if (!target) return;
     const interval = prompt('周期（秒，0=仅手动）', '3600');
-    const mirror = confirm('镜像模式（删除目标中源已不存在的文件）？取消则为普通同步');
+    const snapshot = confirm('版本化模式（每次复制到 target/<时间戳>/）？取消则为同步/镜像模式');
+    let mirror = false, keepCount = 0;
+    if (snapshot) {
+      keepCount = parseInt(prompt('保留份数（0=不限）', '7'), 10) || 0;
+    } else {
+      mirror = confirm('镜像模式（删除目标中源已不存在的文件）？取消则为普通同步');
+    }
     await api('/api/backup/tasks', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, source, target, interval: parseInt(interval, 10) || 0, mirror, enabled: true })
+      body: JSON.stringify({ name, source, target, interval: parseInt(interval, 10) || 0,
+                             mirror, snapshot, keepCount, enabled: true })
     });
     loadTab('backup');
   };
@@ -601,11 +609,17 @@ function bindBackupToolbar(panel, tasks) {
     const source = prompt('源目录', t.source); if (!source) return;
     const target = prompt('目标目录', t.target); if (!target) return;
     const interval = prompt('周期（秒，0=仅手动）', String(t.interval));
-    const mirror = confirm('镜像模式？取消则为普通同步');
+    const snapshot = confirm('版本化模式？取消 = 同步/镜像模式');
+    let mirror = false, keepCount = 0;
+    if (snapshot) {
+      keepCount = parseInt(prompt('保留份数（0=不限）', String(t.keepCount || 7)), 10) || 0;
+    } else {
+      mirror = confirm('镜像模式（删除目标中源已不存在的文件）？');
+    }
     await api('/api/backup/tasks/update', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: t.name, source, target, interval: parseInt(interval, 10) || 0,
-                             mirror, enabled: t.enabled })
+                             mirror, snapshot, keepCount, enabled: t.enabled })
     });
     loadTab('backup');
   });

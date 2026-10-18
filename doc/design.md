@@ -163,10 +163,16 @@ HEIC/AVIF 只做识别（缩略图依赖 ffmpeg 的解码器，缺失时自动�
 - `DELETE /api/backup/tasks?name=`：删除（运行中拒绝；不删除已备份数据）
 - `POST /api/backup/run`：立即执行（运行中拒绝；启用与否都可手动执行）
 
-**执行**：work 阶段在 `uv_queue_work` 工作线程做目录复制（覆盖式）与镜像删除
-（仅在镜像模式下删除目标中源已不存在的条目，自底向上清理），after 阶段回事件循环
-写库并发布 `backup.task` 事件（webapi 转发给 WebSocket，前端在备份页自动刷新）。
-周期任务由 `CScheduler::Every` 驱动，任务增删改后重建定时器。
+**模式**：
+- `sync`（默认）：覆盖式同步到 `target/`；
+- `mirror`：在 sync 基础上删除目标中源已不存在的条目（自底向上清理）；
+- `snapshot`（版本化）：每次执行复制到 `target/YYYYmmdd-HHMMSS[-n]/`（同一秒重复执行
+  自动加序号后缀），并按 `keepCount` 轮转旧版本（0 = 不限；仅轮转形如时间戳的目录，
+  避免误删用户数据）。`snapshot` 与 `mirror` 互斥；`keepCount` 取值 0-1000。
+
+**执行**：work 阶段在 `uv_queue_work` 工作线程做目录复制/镜像删除/版本轮转，
+after 阶段回事件循环写库并发布 `backup.task` 事件（webapi 转发给 WebSocket，
+前端在备份页自动刷新）。周期任务由 `CScheduler::Every` 驱动，任务增删改后重建定时器。
 
 **兼容旧配置**：数据库为空且 `[Backup] enable=true` 时，用
 `[Backup] source/target/interval` 自动创建一个名为 `default` 的任务（其余情况不再读配置）。
@@ -526,6 +532,6 @@ cmake --build build/Linas      # 不加 -j
   → DDL/DML 全部被静默丢弃；`affected_rows()` 恒为 0），并在连接时显式关闭
   “默认强制 TLS”（预编译 libmariadb 默认要求 SSL，本地无证书的库会直接连不上）。
 - **备份**：多任务（建删改/立即执行/周期调度/镜像模式/执行结果与事件推送）已实现。
-  后续：备份历史与差异清单、保留策略（多版本快照/轮转）、限速与失败重试、源为多目录。
+  后续：备份差异清单、限速与失败重试、源为多目录、版本化快照的完整性校验（校验和）。
 - **框架**：模块自注册 + 健康检查 + **Prometheus `/metrics`**（见上）已实现。
   后续：指标的历史趋势（需时序存储）、审计的导出与保留期、按模块的队列/连接数指标。

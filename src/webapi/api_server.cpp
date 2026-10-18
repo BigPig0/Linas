@@ -960,6 +960,8 @@ void CApiServer::HandleBackup(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             cJSON_AddStringToObject(item, "target", t.target.c_str());
             cJSON_AddNumberToObject(item, "interval", t.interval);
             cJSON_AddBoolToObject(item, "mirror", t.mirror);
+            cJSON_AddBoolToObject(item, "snapshot", t.snapshot);
+            cJSON_AddNumberToObject(item, "keepCount", t.keepCount);
             cJSON_AddBoolToObject(item, "enabled", t.enabled);
             cJSON_AddBoolToObject(item, "running", t.running);
             cJSON_AddNumberToObject(item, "lastRun", static_cast<double>(t.lastRun));
@@ -983,6 +985,8 @@ void CApiServer::HandleBackup(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         task.target = jsonField("target");
         task.interval = static_cast<unsigned>(jsonInt("interval", 3600));
         task.mirror = jsonBool("mirror", false);
+        task.snapshot = jsonBool("snapshot", false);
+        task.keepCount = static_cast<int>(jsonInt("keepCount", 0));
         task.enabled = jsonBool("enabled", true);
         std::string error;
         if(backup->AddTask(task, error)) {
@@ -1001,6 +1005,8 @@ void CApiServer::HandleBackup(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         task.target = jsonField("target");
         task.interval = static_cast<unsigned>(jsonInt("interval", 3600));
         task.mirror = jsonBool("mirror", false);
+        task.snapshot = jsonBool("snapshot", false);
+        task.keepCount = static_cast<int>(jsonInt("keepCount", 0));
         task.enabled = jsonBool("enabled", true);
         std::string error;
         if(backup->UpdateTask(task, error)) {
