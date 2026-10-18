@@ -79,6 +79,13 @@ private:
     /** 共享现状（配置 + 逐服务可见性；不依赖本进程是否加载 share 模块）。 */
     void HandleShares(uvNetPlus::Http::CHttpResponse& response);
 
+    /**
+     * 运行时设置：GET 返回可在线修改项与当前值（含需重启项说明）；
+     * POST 校验 → 写回配置文件（保留其余内容）→ 热应用（媒体扫描/会话 TTL/存储周期）。
+     */
+    void HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                        uvNetPlus::Http::CHttpResponse& response);
+
     /** 健康检查增强（公开）：status=ok|degraded + 各组件摘要 */
     void HealthSummary(cJSON* root);
 

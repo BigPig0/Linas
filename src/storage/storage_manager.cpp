@@ -193,6 +193,28 @@ void CStorageManager::SampleSmartNow() {
         });
 }
 
+bool CStorageManager::ReloadSettings(std::string& error) {
+    error.clear();
+    if(!CConfig::Reload()) {
+        error = "重新读取配置文件失败";
+        return false;
+    }
+    m_interval = static_cast<unsigned>(CConfig::GetInt("Storage", "pollInterval", 30));
+    m_smartInterval = static_cast<unsigned>(CConfig::GetInt("Storage", "smartInterval", 0));
+
+    if(m_timer != 0) {
+        m_app->Scheduler().Cancel(m_timer);
+        m_timer = 0;
+    }
+    if(m_smartTimer != 0) {
+        m_app->Scheduler().Cancel(m_smartTimer);
+        m_smartTimer = 0;
+    }
+    Start();                                   // 重建定时器（并立即采样一次）
+    LINAS_INFO("存储设置已重载: 容量采集=%us SMART 采样=%us", m_interval, m_smartInterval);
+    return true;
+}
+
 void CStorageManager::Start() {
     if(m_interval > 0) {
         m_timer = m_app->Scheduler().Every(

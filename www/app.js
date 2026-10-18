@@ -466,11 +466,50 @@ async function renderSystem(panel) {
       `（加密 ${sh.smbEncrypt ? '要求' : '可选'}，oplock ${sh.smbOplocks ? '开' : '关'}）</td></tr>` +
     `<tr><td>局域网发现</td><td>${sh.discover ? `开（WSD ${sh.wsdPort} / NBNS ${sh.nbnsPort}）` : '关'}</td></tr>` +
     '</tbody></table>';
+  let settings = null;
+  try { settings = await (await api('/api/settings')).json(); } catch (e) { settings = null; }
+  if (settings && settings.media) {
+    const md2 = settings.media, st = settings.storage || {}, wb = settings.web || {};
+    html += '<h3>可在线修改的设置</h3>' +
+      '<table><tbody>' +
+      `<tr><td>媒体扫描目录</td><td><input id="setScanDir" value="${md2.scanDir}"></td></tr>` +
+      `<tr><td>扫描周期（秒）</td><td><input id="setScanInterval" type="number" value="${md2.scanInterval}"></td></tr>` +
+      `<tr><td>缩略图长边（px）</td><td><input id="setThumbSize" type="number" value="${md2.thumbSize}"></td></tr>` +
+      `<tr><td>容量采集周期（秒）</td><td><input id="setPoll" type="number" value="${st.pollInterval ?? 30}"></td></tr>` +
+      `<tr><td>SMART 采样周期（秒，0=关）</td><td><input id="setSmart" type="number" value="${st.smartInterval ?? 0}"></td></tr>` +
+      `<tr><td>会话有效期（秒）</td><td><input id="setTtl" type="number" value="${wb.sessionTtl ?? 86400}"></td></tr>` +
+      `<tr><td></td><td><button id="saveSettings">保存并热应用</button> ` +
+      '<span class="muted">写回 linas.conf 并立即生效（端口等需重启项见下方）</span></td></tr>' +
+      '</tbody></table>';
+    const rr = settings.restartRequired || {};
+    if (rr.share || rr.web) {
+      html += '<p class="muted">需重启生效：' +
+        `共享服务端口 FTP ${rr.share?.ftpPort} / WebDAV ${rr.share?.webdavPort} / ` +
+        `SFTP ${rr.share?.sftpPort} / SMB ${rr.share?.smbPort}；Web 端口 ${rr.web?.port}</p>`;
+    }
+  }
   html += '<h3>日志（尾部 200 行）</h3>' +
     `<pre class="logs">${(logs.lines || []).map(l => l.replace(/&/g, '&amp;').replace(/</g, '&lt;')).join('\n')}</pre>`;
   panel.innerHTML = html;
   const btn = panel.querySelector('#reloadLogs');
   if (btn) btn.onclick = () => renderSystem(panel);
+  const save = panel.querySelector('#saveSettings');
+  if (save) save.onclick = async () => {
+    const payload = {
+      scanDir: panel.querySelector('#setScanDir').value,
+      scanInterval: parseInt(panel.querySelector('#setScanInterval').value, 10),
+      thumbSize: parseInt(panel.querySelector('#setThumbSize').value, 10),
+      pollInterval: parseInt(panel.querySelector('#setPoll').value, 10),
+      smartInterval: parseInt(panel.querySelector('#setSmart').value, 10),
+      sessionTtl: parseInt(panel.querySelector('#setTtl').value, 10),
+    };
+    try {
+      const r = await (await api('/api/settings', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })).json();
+      alert('已应用：' + (r.applied || []).join(', '));
+    } catch (e) { alert('保存失败：' + e); }
+    loadTab('system');
+  };
 }
 
 async function renderAudit(panel) {

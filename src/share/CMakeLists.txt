@@ -1,5 +1,5 @@
 add_library(linas_share STATIC
-    config_writer.cpp
+    share_config.cpp
     share_edit.cpp
     share_manager.cpp
     webdav_share.cpp)

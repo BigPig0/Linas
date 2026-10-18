@@ -78,6 +78,43 @@ void CMediaLibrary::Stop() {
     m_store.Close();
 }
 
+bool CMediaLibrary::ReloadSettings(std::string& error) {
+    error.clear();
+    if(!CConfig::Reload()) {
+        error = "重新读取配置文件失败";
+        return false;
+    }
+    const std::string root = CConfig::Get("Media", "scanDir", "./media");
+    const unsigned interval = static_cast<unsigned>(CConfig::GetInt("Media", "scanInterval", 300));
+    const bool incremental = CConfig::GetBool("Media", "incremental", true);
+    const int thumbSize = CConfig::GetInt("Media", "thumbSize", 320);
+    const std::string thumbDir = CConfig::Get("Media", "thumbDir", "./data/thumbs");
+
+    const bool rootChanged = (root != m_root);
+    m_root = root;
+    m_interval = interval;
+    m_incremental = incremental;
+    m_thumbSize = thumbSize;
+    m_thumbDir = thumbDir;
+
+    if(rootChanged)
+        m_index = std::map<std::string, std::pair<int64_t, uint64_t>>();   // 换目录：不做增量比对
+    if(m_scanTimer != 0) {
+        m_app->Scheduler().Cancel(m_scanTimer);
+        m_scanTimer = 0;
+    }
+    if(m_interval > 0) {
+        m_scanTimer = m_app->Scheduler().Every(static_cast<uint64_t>(m_interval) * 1000,
+                                              [this]() { ScanNow(); });
+    }
+    LINAS_INFO("媒体设置已重载: scanDir=%s 周期=%us 增量=%s 缩略图=%dpx%s", m_root.c_str(),
+               m_interval, m_incremental ? "是" : "否", m_thumbSize,
+               rootChanged ? "（目录已变更，立即扫描）" : "");
+    if(rootChanged && !Scanning())
+        ScanNow();
+    return rootChanged;
+}
+
 void CMediaLibrary::ScanNow() {
     if(m_scanner == nullptr || m_scanner->Busy())
         return;

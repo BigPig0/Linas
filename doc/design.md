@@ -357,6 +357,23 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 返回文件，`/` 映射到 `index.html`，并通过路径归一化防止目录穿越。
 `/api/media/thumb?path=` 返回缩略图字节流（需令牌，且路径须在 `thumbDir` 内）。
 
+### 运行时设置（在线修改 + 热应用）
+
+`GET /api/settings`（仅管理员）返回**可在线修改**项与当前值，以及需重启才能生效的项
+（共享服务端口、Web 端口）。`POST /api/settings` 校验后**写回 linas.conf**（保留其余
+段落与注释，原子替换）并**立即热应用**：
+
+| 字段 | 生效方式 |
+|---|---|
+| `media.scanDir` / `scanInterval` / `incremental` / `thumbSize` | 媒体模块重读设置并重建扫描定时器；`scanDir` 变化时立即重扫（媒体库以 `scanDir` 为唯一根） |
+| `storage.pollInterval` / `smartInterval` | 存储模块重建容量采集与 SMART 采样定时器 |
+| `web.sessionTtl` | 立即用于新签发的令牌 |
+
+校验：`scanDir` 必须存在且为目录；周期 0-86400 秒；缩略图 0-4096 px；
+会话 60 秒-30 天；未提供任何可改字段返回 400。每次修改写入审计
+（`settings.update`，含被改字段）并记录日志。前端「系统」页提供该表单
+（保存即热应用，并显示需重启项）。
+
 ### 指标与健康（Prometheus + 健康检查）
 
 - `GET /metrics`：Prometheus 文本格式（`text/plain; version=0.0.4`）。凭据 =
@@ -492,9 +509,10 @@ cmake --build build/Linas      # 不加 -j
 - **认证**：角色 + 逐接口授权（L3）、令牌持久化/刷新、**登录失败限速 + 审计日志**已实现。
   后续：口令强度策略、审计的导出/轮转与保留期、全局阈值限速（防用户名喷洒）、
   FTP/WebDAV/SMB 登录也写入审计。
-- **Web**：已提供 磁盘/共享/存储/媒体/备份/用户/系统 页签；**共享支持在线增删改**
-  （写回 `linas.conf` + 跨进程热重载 ≤5 秒），备份支持任务管理。后续：系统页图表
-  （容量/索引趋势）、配置的其它段落在线编辑（媒体扫描目录/端口等）、审计日志。
+- **Web**：已提供 磁盘/共享/存储/媒体/备份/用户/系统/审计 页签；**共享支持在线增删改**
+  （写回 `linas.conf` + 跨进程热重载 ≤5 秒），**媒体/存储/会话等运行时设置可在线修改并
+  热应用**，备份支持任务管理。后续：系统页图表（容量/索引趋势）、端口等需重启项的
+  在线修改（需要优雅重启服务的能力）。
 - **元数据**：可切换的 ludb 后端（mysql 等）、迁移与索引优化。
 - **元数据后端（L2）**：`[Database] backend=sqlite|mysql` 可切换（含 MariaDB）。
   `CDatabase` 按 `DbConfig` 打开对应 ludb 后端；SQL 方言差异集中在 `src/core/sql.h`
