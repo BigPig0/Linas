@@ -121,6 +121,18 @@ private:
     };
     /** 记录一次失败并返回锁定剩余秒数（0 = 未锁定） */
     int  RecordFailure(const std::string& key);
+
+    /*---------- 来源 IP 全局限速（防用户名喷洒） ----------*/
+    struct IpFailState {
+        int     count = 0;
+        int64_t firstMs = 0;
+        int64_t lockUntilMs = 0;
+        int     lockLevel = 0;      // 反复触发时逐次加倍（上限 1 小时）
+    };
+    /** 记录一次来源 IP 失败；达到阈值时置 lockedSec（>0）表示本次触发锁定 */
+    void RecordIpFailure(const std::string& ip, int& lockedSec);
+    /** 该来源 IP 的锁定剩余秒数（0 = 未锁定） */
+    int  IpLockRemaining(const std::string& ip);
     /** 查询锁定剩余秒数（0 = 未锁定）；成功登录时清零 */
     int  LockRemaining(const std::string& key);
     void ClearFailures(const std::string& key);
@@ -133,7 +145,11 @@ private:
     CDatabase                                 m_db;
     std::mutex                                m_sessionMutex;
     std::mutex                                m_failMutex;
-    std::unordered_map<std::string, FailState> m_failures;
+    std::unordered_map<std::string, FailState>   m_failures;
+    std::unordered_map<std::string, IpFailState> m_ipFailures;
+    int                                       m_ipFailLimit = 30;       // 窗口内失败次数上限（0=关）
+    int                                       m_ipFailWindowSec = 300;  // 统计窗口（秒）
+    int                                       m_ipLockSec = 300;        // 首次锁定时长（秒）
     std::unordered_map<std::string, Session>  m_sessions;
 };
 
