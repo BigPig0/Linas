@@ -192,6 +192,10 @@ HEIC/AVIF 只做识别（缩略图依赖 ffmpeg 的解码器，缺失时自动�
   `[Storage] defaultPool` 自动创建 `default` 池。
 - **存储卷**：存储池下的目录，持久化于 `volumes(id,name,pool,path,quota)` 表；
   创建即在池目录下建目录，删除要求目录为空。
+- **多进程共用 sqlite**：`linas-web`/`linas-share`/… 常同时打开同一个 `linas.db`，
+  `CDatabase::Open`（sqlite）会设置 `PRAGMA busy_timeout=10000`、`journal_mode=WAL`、
+  `synchronous=NORMAL`，避免并发建表/迁移时出现 `database is locked` 导致模块初始化失败
+  （实测：两进程并发启动 3 轮均正常；修复前 linas-share 的 auth 初始化会因锁失败退出）。
 - **软配额**：每个卷可设 `quota`（字节，0=不限）；API 返回 `used`（卷目录递归
   统计）与 `quota`，前端展示用量。当前为“软”配额（仅统计/展示，不做写入拦截）。
 - **卷改名/换池**：`POST /api/storage/volumes/rename`（`{name,newName}`，目录改名 +
@@ -219,6 +223,20 @@ HEIC/AVIF 只做识别（缩略图依赖 ffmpeg 的解码器，缺失时自动�
   uvnetplus 的 SMB 服务端（`uvNetPlus::Smb::CSmbServer`，SMB 2.0.2/2.1/3.0/3.0.2/3.1.1
   + NTLMv2 + 报文签名（2.x HMAC-SHA256 / 3.x AES-128-CMAC）+ 可选 AES-128-CCM/GCM
   加密，协议/服务端在 uvnetplus 侧实现）。
+- **共享在线编辑（写回配置 + 热重载）**：`POST /api/shares`（新增）、
+  `POST /api/shares/update`、`DELETE /api/shares?name=`（均为管理员）会
+  **解析当前 `linas.conf` → 校验 → 原子写回（临时文件 + rename，保留其余段落与注释）**
+  → 本进程若加载了 share 模块立即 `Reload()`；**其它服务进程通过配置文件变更轮询
+  自动热重载**（`CShareManager::StartConfigWatch`，默认 5 秒，比对 mtime+size）。
+  校验规则：名称 1-32 字符且仅字母/数字/`_-.`、非 `IPC$`、大小写不敏感唯一；
+  路径非空、非文件系统根目录、已存在则必须是目录、不得与其它共享同目录；
+  删除时至少保留一个共享；`createDir=true` 时自动创建目录。
+  热重载关键点：`CConfig` 是 util::Settings 的**带缓存惰性读取**，因此
+  `CConfig::Reload()` 会先 `util::Settings::clearCache()` 再重读文件
+  （否则文件已变但读到的仍是启动时的旧值——热重载实际无效）。
+  实测（linas-share + linas-web 双进程，同一配置）：新增 `media2`（services=smb）
+  → 7 秒内 **SMB 枚举出现 media2 而 FTP/WebDAV 不含**；改为 `services=ftp,webdav`
+  → FTP/WebDAV 出现、SMB 移除；删除 → 三个服务均移除且配置无残留。
 - **细粒度权限（L3）**：共享除 `roles`（角色白名单）外新增
   `users=`（用户名白名单）与 `services=`（服务白名单：ftp/webdav/smb/sftp），
   统一由 `CShareManager::CanAccess(user, share, service)` 判定：
@@ -440,9 +458,9 @@ cmake --build build/Linas      # 不加 -j
   （重映射扇区/温度阈值告警）、卷用量趋势。
 - **共享**：FTP/FTPS/WebDAV/HTTPS-WebDAV/SFTP/SMB2 与多共享 + 按角色权限均已实现。
 - **认证**：更细粒度的权限策略（角色+逐接口授权、令牌持久化/刷新已实现）。
-- **Web**：已提供 磁盘/共享/存储/媒体/用户/系统 页签（共享为现状视图 + L3 可见性，
-  系统含服务状态与日志尾部）。后续：**共享在线编辑**（写回 `linas.conf` + 让 share 进程
-  热重载，需跨进程/重启语义）、备份任务界面、系统页的图表（容量/索引趋势）。
+- **Web**：已提供 磁盘/共享/存储/媒体/备份/用户/系统 页签；**共享支持在线增删改**
+  （写回 `linas.conf` + 跨进程热重载 ≤5 秒），备份支持任务管理。后续：系统页图表
+  （容量/索引趋势）、配置的其它段落在线编辑（媒体扫描目录/端口等）、审计日志。
 - **元数据**：可切换的 ludb 后端（mysql 等）、迁移与索引优化。
 - **元数据后端（L2）**：`[Database] backend=sqlite|mysql` 可切换（含 MariaDB）。
   `CDatabase` 按 `DbConfig` 打开对应 ludb 后端；SQL 方言差异集中在 `src/core/sql.h`

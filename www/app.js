@@ -364,10 +364,12 @@ async function renderShares(panel) {
     return;
   }
   const mark = (v) => v ? '✓' : '—';
-  let html = '<p class="muted">共享以配置文件为准（改配置后需重启对应程序）。' +
-    '「可见」列是该共享对四个服务的暴露情况（L3 的 services= 白名单）。</p>' +
+  let html = '<div class="toolbar">' +
+    (isAdmin() ? '<button id="newShare">新建共享</button> ' : '') +
+    '<span class="muted">共享定义保存在 linas.conf；保存后各服务进程会自动热重载（≤5 秒）。' +
+    '「可见」列是该共享对四个服务的暴露情况（services= 白名单）。</span></div>' +
     '<table><thead><tr><th>名称</th><th>路径</th><th>权限</th><th>角色</th><th>用户</th>' +
-    '<th>可见（FTP/DAV/SMB/SFTP）</th><th>SMB 加密</th></tr></thead><tbody>';
+    '<th>可见（FTP/DAV/SMB/SFTP）</th><th>SMB 加密</th><th></th></tr></thead><tbody>';
   for (const s of shares) {
     const vis = s.visible || {};
     html += `<tr><td>${s.name}</td>` +
@@ -376,9 +378,58 @@ async function renderShares(panel) {
       `<td>${(s.roles && s.roles.length) ? s.roles.join(',') : '任意已登录'}</td>` +
       `<td>${(s.users && s.users.length) ? s.users.join(',') : '不限'}</td>` +
       `<td>${mark(vis.ftp)}/${mark(vis.webdav)}/${mark(vis.smb)}/${mark(vis.sftp)}</td>` +
-      `<td>${s.smbEncrypt ? '要求' : '可选'}</td></tr>`;
+      `<td>${s.smbEncrypt ? '要求' : '可选'}</td>` +
+      `<td>` + (admin ? `<button data-edit-share="${s.name}">编辑</button> ` +
+                        `<button data-del-share="${s.name}">删除</button>` : '') + '</td></tr>';
   }
   panel.innerHTML = html + '</tbody></table>';
+  bindShares(panel, shares);
+}
+
+/** 通过一组 prompt 收集共享字段（简化表单，避免引入前端框架） */
+function askShare(def) {
+  const name = def ? def.name : prompt('共享名（字母/数字/_- .，1-32 字符）');
+  if (!name) return null;
+  const path = prompt('共享路径（目录）', def ? def.path : './share/' + name);
+  if (!path) return null;
+  const writable = confirm('允许写入（确定 = 读写，取消 = 只读）');
+  const roles = prompt('允许的角色（逗号分隔，空 = 任意已登录）', def ? (def.roles || []).join(',') : '');
+  const users = prompt('允许的用户名（逗号分隔，空 = 不限；管理员始终可访问）',
+                       def ? (def.users || []).join(',') : '');
+  const services = prompt('暴露给哪些服务（逗号分隔：ftp,webdav,smb,sftp；空 = 全部）',
+                          def ? (def.services || []).join(',') : '');
+  const smbEncrypt = confirm('该共享要求 SMB 3.x 加密？');
+  const createDir = confirm('若目录不存在，自动创建？');
+  return { name, path, writable, roles, users, services, smbEncrypt, createDir };
+}
+
+function bindShares(panel, shares) {
+  const newBtn = panel.querySelector('#newShare');
+  if (newBtn) newBtn.onclick = async () => {
+    const def = askShare(null);
+    if (!def) return;
+    try {
+      await api('/api/shares', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                 body: JSON.stringify(def) });
+    } catch (e) { alert('创建失败：' + e); }
+    loadTab('shares');
+  };
+  panel.querySelectorAll('[data-edit-share]').forEach(b => b.onclick = async () => {
+    const def = askShare(shares.find(x => x.name === b.dataset.editShare));
+    if (!def) return;
+    try {
+      await api('/api/shares/update', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                        body: JSON.stringify(def) });
+    } catch (e) { alert('保存失败：' + e); }
+    loadTab('shares');
+  });
+  panel.querySelectorAll('[data-del-share]').forEach(b => b.onclick = async () => {
+    if (!confirm('删除共享定义 ' + b.dataset.delShare + ' ？（不会删除目录内容）')) return;
+    try {
+      await api('/api/shares?name=' + encodeURIComponent(b.dataset.delShare), { method: 'DELETE' });
+    } catch (e) { alert('删除失败：' + e); }
+    loadTab('shares');
+  });
 }
 
 async function renderSystem(panel) {

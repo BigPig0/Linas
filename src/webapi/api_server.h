@@ -7,6 +7,7 @@
 
 #include "auth_manager.h"
 #include "backup_manager.h"
+#include "share_manager.h"
 #include "i_http.h"
 #include "i_ws.h"
 #include "metadata.h"

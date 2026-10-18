@@ -97,6 +97,11 @@ bool CDatabase::Open(const DbConfig& config) {
             return false;
         }
         ok = true;
+        // 多进程（linas-web + linas-share + …）共用同一个 sqlite 文件：
+        // 开启 WAL 并设置忙等待，避免并发建表/迁移时出现 "database is locked"
+        Execute("PRAGMA busy_timeout=10000;");
+        Execute("PRAGMA journal_mode=WAL;");
+        Execute("PRAGMA synchronous=NORMAL;");
     }
 
     if(!ok) {

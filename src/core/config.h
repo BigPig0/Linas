@@ -14,6 +14,10 @@ class CConfig {
 public:
     /** 加载配置文件。 */
     static bool Load(const std::string& file);
+    /** 当前配置文件路径（未加载时为空） */
+    static const std::string& File();
+    /** 重新读取当前配置文件（热重载用；替换进程内的配置快照） */
+    static bool Reload();
 
     static std::string Get(const std::string& section, const std::string& key,
                            const std::string& defaultValue = "");

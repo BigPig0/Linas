@@ -11,6 +11,7 @@
 #include "application.h"
 #include "auth_manager.h"
 #include "config.h"
+#include "config_writer.h"
 #include "cJSON.h"
 #include "event_bus.h"
 #include "log.h"
@@ -518,6 +519,172 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         return;
     }
 
+    // ---- 共享（GET 列表 + 增删改：写回 linas.conf 并热重载，仅管理员）----
+    if(path.rfind("/api/shares", 0) == 0) {
+        if(msg.method == METHOD::GET) {
+            HandleShares(response);
+            return;
+        }
+        // 增删改：解析配置 → 校验 → 写回 linas.conf → 本进程若加载了 share 模块则立即
+        // 重载；其它服务进程靠配置变更轮询（CShareManager::StartConfigWatch，≤5 秒）热重载。
+        auto applyChange = [this](const std::vector<ShareDef>& next, std::string& error) {
+            if(!CConfigWriter::WriteShares(CConfig::File(), next, error))
+                return false;
+            if(auto* share = dynamic_cast<CShareManager*>(m_app->FindModule("share")))
+                share->Reload();
+            return true;
+        };
+        auto jsonString = [&msg](const char* key) -> std::string {
+            cJSON* body = cJSON_Parse(msg.content.c_str());
+            if(body == nullptr)
+                return "";
+            cJSON* item = cJSON_GetObjectItemCaseSensitive(body, key);
+            std::string value = cJSON_IsString(item) ? item->valuestring : "";
+            cJSON_Delete(body);
+            return value;
+        };
+        auto jsonBoolField = [&msg](const char* key, bool fallback) -> bool {
+            cJSON* body = cJSON_Parse(msg.content.c_str());
+            if(body == nullptr)
+                return fallback;
+            cJSON* item = cJSON_GetObjectItemCaseSensitive(body, key);
+            bool value = cJSON_IsBool(item) ? cJSON_IsTrue(item) : fallback;
+            cJSON_Delete(body);
+            return value;
+        };
+        auto jsonListField = [&msg](const char* key) {
+            std::vector<std::string> out;
+            cJSON* body = cJSON_Parse(msg.content.c_str());
+            if(body == nullptr)
+                return out;
+            cJSON* item = cJSON_GetObjectItemCaseSensitive(body, key);
+            if(cJSON_IsArray(item)) {
+                cJSON* e = nullptr;
+                cJSON_ArrayForEach(e, item) {
+                    if(cJSON_IsString(e) && e->valuestring[0])
+                        out.push_back(e->valuestring);
+                }
+            } else if(cJSON_IsString(item)) {
+                std::string cur;
+                for(const char* p = item->valuestring; *p; ++p) {
+                    if(*p == ',') {
+                        if(!cur.empty()) out.push_back(cur);
+                        cur.clear();
+                    } else if(!std::isspace(static_cast<unsigned char>(*p))) {
+                        cur.push_back(*p);
+                    }
+                }
+                if(!cur.empty()) out.push_back(cur);
+            }
+            cJSON_Delete(body);
+            return out;
+        };
+        CConfig::Reload();             // 以磁盘上的最新配置为准（本进程可能未监听变更）
+        auto sameName = [](const std::string& a, const std::string& b) {
+            if(a.size() != b.size())
+                return false;
+            for(size_t i = 0; i < a.size(); ++i) {
+                if(std::tolower(static_cast<unsigned char>(a[i]))
+                   != std::tolower(static_cast<unsigned char>(b[i])))
+                    return false;
+            }
+            return true;
+        };
+
+        ShareDef def;
+        def.name = jsonString("name");
+        def.path = jsonString("path");
+        def.writable = jsonBoolField("writable", true);
+        def.roles = jsonListField("roles");
+        def.users = jsonListField("users");
+        def.services = jsonListField("services");
+        def.smbEncrypt = jsonBoolField("smbEncrypt", false);
+        const bool createDir = jsonBoolField("createDir", false);
+        std::string error;
+
+        // POST /api/shares：新增
+        if(path == "/api/shares" && msg.method == METHOD::POST) {
+            const std::vector<ShareDef> current = ParseSharesFromConfig();
+            if(!ValidateShareChange(current, def, true, error)) {
+                SendError(response, 400, error.c_str());
+                return;
+            }
+            if(createDir) {
+                std::error_code ec;
+                fs::create_directories(def.path, ec);
+                if(ec) {
+                    SendError(response, 400, ("创建共享目录失败: " + ec.message()).c_str());
+                    return;
+                }
+            }
+            std::vector<ShareDef> next = current;
+            next.push_back(def);
+            if(!applyChange(next, error)) {
+                SendError(response, 500, error.c_str());
+                return;
+            }
+            SendOk(response, 201, "created");
+            return;
+        }
+
+        // POST /api/shares/update：修改
+        if(path == "/api/shares/update" && msg.method == METHOD::POST) {
+            const std::vector<ShareDef> current = ParseSharesFromConfig();
+            if(!ValidateShareChange(current, def, false, error)) {
+                SendError(response, 400, error.c_str());
+                return;
+            }
+            if(createDir) {
+                std::error_code ec;
+                fs::create_directories(def.path, ec);
+                if(ec) {
+                    SendError(response, 400, ("创建共享目录失败: " + ec.message()).c_str());
+                    return;
+                }
+            }
+            std::vector<ShareDef> next;
+            for(const auto& other : current)
+                next.push_back(sameName(other.name, def.name) ? def : other);
+            if(!applyChange(next, error)) {
+                SendError(response, 500, error.c_str());
+                return;
+            }
+            SendOk(response, 200, "updated");
+            return;
+        }
+
+        // DELETE /api/shares?name=：删除定义
+        if(path == "/api/shares" && msg.method == METHOD::DEL) {
+            const std::string name = UrlDecode(QueryValue(query, "name"));
+            const std::vector<ShareDef> current = ParseSharesFromConfig();
+            std::vector<ShareDef> next;
+            bool found = false;
+            for(const auto& other : current) {
+                if(sameName(other.name, name))
+                    found = true;
+                else
+                    next.push_back(other);
+            }
+            if(!found) {
+                SendError(response, 404, "共享不存在");
+                return;
+            }
+            if(next.empty()) {
+                SendError(response, 400, "至少保留一个共享");
+                return;
+            }
+            if(!applyChange(next, error)) {
+                SendError(response, 500, error.c_str());
+                return;
+            }
+            SendOk(response, 200, "removed");
+            return;
+        }
+
+        SendError(response, 404, "not found");
+        return;
+    }
+
     if(msg.method != METHOD::GET) {
         SendError(response, 405, "method not allowed");
         return;
@@ -556,11 +723,6 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
 
     if(path == "/api/logs") {
         HandleLogs(query, response);
-        return;
-    }
-
-    if(path == "/api/shares") {
-        HandleShares(response);
         return;
     }
 
