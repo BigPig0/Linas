@@ -36,6 +36,7 @@ struct MediaRecord {
     double      latitude = 0.0;
     double      longitude = 0.0;
     std::string thumb;       // 缩略图路径（空表示无）
+    int64_t     durationMs = 0;  // 时长（毫秒；视频/音频，0 = 未知）
 };
 
 /**

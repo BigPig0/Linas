@@ -87,7 +87,7 @@ Run(): 各模块 Init → 各模块 Start → uv_run() → 各模块 Stop → �
 | 模块 | 库 | 说明 | 状态 |
 |---|---|---|---|
 | metadata | `linas_metadata` | 媒体元数据存储（sqlite 建表、增删查） | 可用 |
-| media | `linas_media` | 目录扫描、文件签名识别（jpg/png/bmp/tif/gif/webp/avi/mp4/mov/mpeg）、EXIF（拍摄时间/GPS）、增量索引、缩略图（ffmpeg） | 可用 |
+| media | `linas_media` | 目录扫描、文件签名识别（图片 jpg/png/bmp/tif/gif/webp/heic/avif；视频 avi/mp4/mov/mpeg/flv/webm/mkv/3gp；音频 mp3/flac/wav/ogg/aac/m4a）、EXIF（拍摄时间/GPS）、音视频时长、增量索引、缩略图（ffmpeg） | 可用 |
 | storage | `linas_storage` | 磁盘/挂载点发现与容量统计 + 存储池/卷管理（持久化于 sqlite） | 可用 |
 | auth | `linas_auth` | 用户表、`SHA1(salt+password)` 口令 + NT 哈希（SMB 用）、管理员初始化、内存会话（登录/校验/注销） | 可用 |
 | share | `linas_share` | FTP + WebDAV + SFTP + SMB2 服务端（浏览/下载/上传/改名/增删/复制/移动，路径限定在共享根内） | 可用 |
@@ -113,10 +113,19 @@ Scan(root)
 **增量扫描**：扫描前从 `media` 表读取 `path -> (mtime,size)` 索引；命中且未变化
 的文件跳过重建；扫描结束后把未再出现的路径从库中删除。
 
-**缩略图**：对图片/视频用 ffmpeg（libavformat/libavcodec/libswscale）解码并
+**缩略图与时长**：对图片/视频用 ffmpeg（libavformat/libavcodec/libswscale）解码并
 缩放，编码为 PNG 存入 `thumbDir`，路径记录到 `media.thumb`；源文件不能解码时
-自动降级（无缩略图）。缩略图通过 `uv_queue_work` 在工作线程池生成，完成后回到
-事件循环线程落库，不阻塞事件循环。
+自动降级（无缩略图）。视频与音频在同一工作线程任务里用容器时长探测（
+`CThumbnailer::ProbeDurationMs`），落库到 `media.duration_ms` 并由 API 以
+`duration`（毫秒）返回、前端显示 `m:ss`/`h:mm:ss`。该任务通过 `uv_queue_work`
+在工作线程池执行（work 只做解码/探测，after 回事件循环线程落库），不阻塞事件循环。
+
+**格式识别**：`CFileSignature::Detect` 按文件头识别——
+图片 `jpg/png/bmp/tif/gif/webp`，ISO BMFF 品牌 `heic/heix/hevc/hevx/mif1/msf1`
+→ `heic`、`avif/avis` → `avif`；视频 `avi/mpeg/flv`、EBML（`webm`/`mkv`）、
+`3gp*` → `3gp`、`qt  ` → `mov`、其余 BMFF → `mp4`；音频
+`flac/wav/mp3(ID3或帧同步)/aac(ADTS)/ogg`、`M4A `/`M4B ` → `m4a`。
+HEIC/AVIF 只做识别（缩略图依赖 ffmpeg 的解码器，缺失时自动降级为无预览）。
 
 **相册化（L1）**：`CMetadataStore` 增加过滤查询与分组（`Query`/`QueryMedia`/
 `CountMedia(Query)`/`ListAlbums`），webapi 暴露相册视图：
@@ -390,7 +399,9 @@ cmake --build build/Linas      # 不加 -j
 ## 11. 后续路线图
 
 - **媒体库**：按时间/地点/类型/格式分相册已实现（`/api/media/albums` + 前端相册视图）；
-  后续：更多格式（HEIC 等）、缩略图尺寸按相册可配、地点反向地理编码（需联网词库）。
+  格式识别扩展到 HEIC/AVIF/FLV/WebM/MKV/3GP 与音频 mp3/flac/wav/ogg/aac/m4a，
+  音视频时长已落库并在前端显示。后续：HEIC/AVIF **缩略图**（需 libheif 解码器）、
+  缩略图尺寸按相册可配、地点反向地理编码（需联网词库）。
 - **存储**：更完善的卷管理（存储池/卷/软配额/SMART/挂载卸载已实现）。
 - **共享**：FTP/FTPS/WebDAV/HTTPS-WebDAV/SFTP/SMB2 与多共享 + 按角色权限均已实现。
 - **认证**：更细粒度的权限策略（角色+逐接口授权、令牌持久化/刷新已实现）。

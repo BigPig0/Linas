@@ -655,6 +655,8 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
             cJSON_AddNumberToObject(item, "size", static_cast<double>(record.size));
             cJSON_AddNumberToObject(item, "mtime", static_cast<double>(record.mtime));
             cJSON_AddNumberToObject(item, "taken", static_cast<double>(record.taken));
+            if(record.durationMs > 0)
+                cJSON_AddNumberToObject(item, "duration", static_cast<double>(record.durationMs));
             if(record.latitude != 0 || record.longitude != 0) {
                 cJSON_AddNumberToObject(item, "latitude", record.latitude);
                 cJSON_AddNumberToObject(item, "longitude", record.longitude);

@@ -147,7 +147,20 @@ bool CThumbnailer::Generate(const std::string& srcPath, const std::string& dstPa
     return ok;
 }
 
+int64_t CThumbnailer::ProbeDurationMs(const std::string& srcPath)
+{
+    AVFormatContext* fmt = nullptr;
+    if(avformat_open_input(&fmt, srcPath.c_str(), nullptr, nullptr) < 0)
+        return 0;
+    int64_t ms = 0;
+    if(avformat_find_stream_info(fmt, nullptr) >= 0 && fmt->duration > 0)
+        ms = fmt->duration / (AV_TIME_BASE / 1000);       // AV_TIME_BASE = 1e6 → 毫秒
+    avformat_close_input(&fmt);
+    return ms;
+}
+
 } // namespace linas
+
 
 #else // !LINAS_HAS_FFMPEG
 
@@ -158,6 +171,11 @@ bool CThumbnailer::Generate(const std::string& srcPath, const std::string& dstPa
     (void)dstPath;
     (void)maxSize;
     return false;
+}
+
+int64_t CThumbnailer::ProbeDurationMs(const std::string&)
+{
+    return 0;
 }
 
 } // namespace linas
