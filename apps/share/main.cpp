@@ -12,6 +12,7 @@ int main(int argc, char** argv) {
     if(!app.Init(args.config, args.logConfig))
         return 1;
 
-    app.AddModulesFromConfig("auth,share");
+    // storage：硬配额校验（写入前按卷配额判定）
+    app.AddModulesFromConfig("auth,storage,share");
     return app.Run();
 }

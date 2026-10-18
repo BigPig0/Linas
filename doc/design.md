@@ -215,6 +215,21 @@ after 阶段回事件循环写库并发布 `backup.task` 事件（webapi 转发�
   更新库，非法名/重名/目标已存在均拒绝并返回原因）、`POST /api/storage/volumes/move`
   （`{name,pool}`，同一文件系统用 `rename`，跨文件系统自动递归复制后删除源目录；
   库更新失败时改名会回滚目录）。
+### 存储卷硬配额（写入拦截）
+
+- 卷新增 `enforce`（硬配额开关）：`POST /api/storage/volumes/quota {"name","quota","enforce"}`；
+  **用量按所在文件系统统计**（`capacity - available`，写入路径上开销恒定，不依赖递归扫描；
+  按目录精确配额需文件系统 project quota，当前未使用）。
+- `CStorageManager::CheckWriteAllowed(path, addBytes, error)`：按**最长前缀**找到硬配额卷，
+  `addBytes=0` 时只判断「是否还有余量」（大小未知的流式写入）。
+- 各服务接入：
+  - **WebDAV PUT**：按 `Content-Length` 预检，超限返回 **507 Insufficient Storage**；
+  - **FTP STOR/APPE**：开始前查余量（无余量回 552），流式写入时累计字节，超限即中断、
+    关闭并**删除已写的不完整文件**（客户端看到传输中断）；
+  - **SFTP**：`OnSftpAccess(write)` 时检查余量，无余量拒绝（Permission denied）；
+  - **SMB**：uvnetplus 的 SMB 服务内部完成文件写入，暂无写钩子 → 未接入（见待办）。
+- `linas-share` 的模块列表加入 `storage`（配额校验需要），操作记审计 `storage.quota`。
+
 - **磁盘健康与阈值告警**：`smartctl -H -A` 解析健康结论与常用属性（温度 ID194/190、
   通电小时 ID9、重映射扇区 ID5、待映射 ID197、接口 CRC ID199；NVMe 的 Temperature/
   Power On Hours/Media and Data Integrity Errors），并按 `[Storage] smartTempWarnC`

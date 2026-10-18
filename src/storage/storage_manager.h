@@ -54,7 +54,8 @@ struct StorageVolume {
     std::string path;
     uint64_t    totalBytes = 0;   // 所在文件系统总容量
     uint64_t    freeBytes = 0;    // 所在文件系统可用容量
-    uint64_t    quota = 0;        // 软配额（字节，0=不限）
+    uint64_t    quota = 0;        // 配额（字节，0=不限）
+    bool        enforce = false;  // 硬配额：写入前校验（用量按所在文件系统统计）
     uint64_t    usedBytes = 0;    // 卷目录已用（递归统计）
 };
 
@@ -98,7 +99,16 @@ public:
      */
     bool MoveVolume(const std::string& name, const std::string& newPool, std::string& error);
     /** 设置卷的软配额（0=不限）。 */
-    bool SetQuota(const std::string& name, uint64_t quota);
+    bool SetQuota(const std::string& name, uint64_t quota, bool enforce = false);
+    /**
+     * 硬配额写入校验：找包含 path 的卷（最长前缀），若该卷启用硬配额且配额不足则拒绝。
+     * 用量按**所在文件系统**统计（total-free；不依赖递归扫描，写入路径上开销恒定）。
+     * @param addBytes 本次写入字节数；0 = 只检查是否有余量（大小未知时）。
+     * @return 允许写入返回 true；否则 false 并给出 error（含配额/已用/剩余）。
+     */
+    bool CheckWriteAllowed(const std::string& path, uint64_t addBytes, std::string& error);
+    /** 卷配额余量（字节；UINT64_MAX = 不限）；用于服务端提示 */
+    uint64_t VolumeQuotaRemaining(const std::string& path);
     std::vector<StorageVolume> ListVolumes();
 
     /**

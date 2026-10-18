@@ -152,6 +152,16 @@ std::string UrlDecode(const std::string& in) {
     return out;
 }
 
+bool JsonBool(const std::string& content, const char* key) {
+    cJSON* root = cJSON_Parse(content.c_str());
+    if(root == nullptr)
+        return false;
+    cJSON* item = cJSON_GetObjectItemCaseSensitive(root, key);
+    const bool value = cJSON_IsTrue(item) || (cJSON_IsNumber(item) && item->valuedouble != 0);
+    cJSON_Delete(root);
+    return value;
+}
+
 uint64_t JsonUint(const std::string& content, const char* key) {
     cJSON* body = cJSON_Parse(content.c_str());
     if(body == nullptr)
@@ -2001,6 +2011,7 @@ void CApiServer::HandleStorage(uvNetPlus::Http::CHttpMsg& msg, const std::string
                 cJSON_AddNumberToObject(item, "total", static_cast<double>(volume.totalBytes));
                 cJSON_AddNumberToObject(item, "free", static_cast<double>(volume.freeBytes));
                 cJSON_AddNumberToObject(item, "quota", static_cast<double>(volume.quota));
+                cJSON_AddBoolToObject(item, "enforce", volume.enforce);
                 cJSON_AddNumberToObject(item, "used", static_cast<double>(volume.usedBytes));
                 cJSON_AddItemToArray(root, item);
             }
@@ -2026,8 +2037,13 @@ void CApiServer::HandleStorage(uvNetPlus::Http::CHttpMsg& msg, const std::string
 
     // ---- 卷配额 ----
     if(path == "/api/storage/volumes/quota" && msg.method == METHOD::POST) {
-        if(storage->SetQuota(jsonField("name"), JsonUint(msg.content, "quota")))
+        const bool enforce = JsonBool(msg.content, "enforce");
+        if(storage->SetQuota(jsonField("name"), JsonUint(msg.content, "quota"), enforce)) {
+            AuditAdmin("storage.quota", jsonField("name"), true,
+                       std::string(enforce ? "硬配额 " : "配额 ")
+                       + std::to_string(JsonUint(msg.content, "quota")) + " 字节");
             SendOk(response, 200, "updated");
+        }
         else
             SendError(response, 404, "not found");
         return;
