@@ -445,8 +445,14 @@ async function renderSystem(panel) {
   const rt = sys.runtime || {};
   const sh = cfg.share || {};
   const md = cfg.media || {};
+  let health = { status: '-', issues: [] };
+  try { health = await (await api('/api/health')).json(); } catch (e) { /* 忽略 */ }
+  const badge = health.status === 'ok' ? '正常'
+    : (health.status === 'degraded' ? `<span class="error">降级</span>` : health.status);
   let html = '<div class="toolbar"><button id="reloadLogs">刷新日志</button></div>';
   html += '<h3>运行状态</h3><table><tbody>' +
+    `<tr><td>健康状态</td><td>${badge}` +
+    ((health.issues && health.issues.length) ? `（${health.issues.join('；')}）` : '') + '</td></tr>' +
     `<tr><td>程序</td><td>${sys.app} v${sys.version}</td></tr>` +
     `<tr><td>运行时长</td><td>${Math.floor(sys.uptime / 60)} 分 ${sys.uptime % 60} 秒</td></tr>` +
     `<tr><td>监听</td><td>${sys.host}:${sys.port}（鉴权：${sys.authRequired ? '开' : '关'}）</td></tr>` +
