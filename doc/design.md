@@ -395,6 +395,16 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 返回文件，`/` 映射到 `index.html`，并通过路径归一化防止目录穿越。
 `/api/media/thumb?path=` 返回缩略图字节流（需令牌，且路径须在 `thumbDir` 内）。
 
+### 容量/索引趋势（趋势图）
+
+- webapi 按 `[Web] metricSampleInterval`（默认 300 秒，0=关闭）采样一次媒体条目数/媒体容量/
+  磁盘总量与已用，写入元数据库 `metric_samples`（启动即采一次），并按
+  `[Web] metricRetentionDays`（默认 7 天，0=永久）清理。
+- `GET /api/metrics/history?hours=24&points=60`（仅管理员）返回按时间**分桶平均**后的序列
+  （bucket = 区间/点数，取桶内最后一个时间戳，避免把原始点全推给前端）；
+  前端「系统」页用**内联 SVG**（无外部图表依赖）绘制三张趋势图：
+  媒体条目数、媒体容量、磁盘使用率。
+
 ### 运行时设置（在线修改 + 热应用）
 
 `GET /api/settings`（仅管理员）返回**可在线修改**项与当前值，以及需重启才能生效的项
@@ -550,8 +560,8 @@ cmake --build build/Linas      # 不加 -j
   FTP/SSH 会话透出对端地址以便审计记录来源 IP。
 - **Web**：已提供 磁盘/共享/存储/媒体/备份/用户/系统/审计 页签；**共享支持在线增删改**
   （写回 `linas.conf` + 跨进程热重载 ≤5 秒），**媒体/存储/会话等运行时设置可在线修改并
-  热应用**，备份支持任务管理。后续：系统页图表（容量/索引趋势）、端口等需重启项的
-  在线修改（需要优雅重启服务的能力）。
+  热应用**，备份支持任务管理，并已提供**容量/索引趋势图**（内联 SVG）。后续：
+  端口等需重启项的在线修改（需要优雅重启服务的能力）、趋势图的更细粒度与导出。
 - **元数据**：可切换的 ludb 后端（mysql 等）、迁移与索引优化。
 - **元数据后端（L2）**：`[Database] backend=sqlite|mysql` 可切换（含 MariaDB）。
   `CDatabase` 按 `DbConfig` 打开对应 ludb 后端；SQL 方言差异集中在 `src/core/sql.h`
