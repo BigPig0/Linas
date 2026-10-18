@@ -974,6 +974,7 @@ void CApiServer::HandleBackup(uvNetPlus::Http::CHttpMsg& msg, const std::string&
                                     static_cast<double>(t.lastDurationMs));
             cJSON_AddNumberToObject(item, "copied", static_cast<double>(t.lastCopied));
             cJSON_AddNumberToObject(item, "deleted", static_cast<double>(t.lastDeleted));
+            cJSON_AddNumberToObject(item, "skipped", static_cast<double>(t.lastSkipped));
             if(!t.lastError.empty())
                 cJSON_AddStringToObject(item, "error", t.lastError.c_str());
             cJSON_AddItemToArray(root, item);
