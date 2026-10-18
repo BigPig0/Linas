@@ -40,6 +40,9 @@ public:
      */
     static DbConfig DatabaseConfig();
 
+    /** 从日志配置解析滚动日志文件路径（Init 时调用） */
+    static std::string ParseLogFilePath(const std::string& logConfigFile);
+
     /**
      * 初始化：日志、配置文件、事件循环、网络环境。
      * @param configFile     业务配置文件（INI），为空则跳过
@@ -63,6 +66,8 @@ public:
     void Stop();
 
     const std::string& Name() const { return m_name; }
+    /** 日志文件路径（从日志配置的 RollingFile fileName 解析；空 = 未配置） */
+    const std::string& LogFilePath() const { return m_logFile; }
     uv_loop_t*         Loop() { return &m_loop; }
     uvNetPlus::CNet*   Net() { return m_net.get(); }
     CScheduler&        Scheduler();
@@ -75,6 +80,7 @@ private:
     static void OnSignal(uv_signal_t* handle, int signum);
 
     std::string                              m_name;
+    std::string                              m_logFile;   // 从日志配置解析出的滚动日志文件
     uv_loop_t                                m_loop{};
     bool                                     m_loopReady = false;
     std::unique_ptr<CScheduler>              m_scheduler;

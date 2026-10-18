@@ -1,6 +1,10 @@
 #include "application.h"
 
+#include <cctype>
+#include <fstream>
 #include <sstream>
+#include <utility>
+#include <vector>
 
 #include "config.h"
 #include "log.h"
@@ -37,6 +41,7 @@ bool CApplication::Init(const std::string& configFile, const std::string& logCon
         // 日志系统初始化失败不阻止启动，但要在控制台给出提示。
         fprintf(stderr, "Linas: 日志初始化失败\n");
     }
+    m_logFile = ParseLogFilePath(logConfigFile);
 
     if(!configFile.empty() && !CConfig::Load(configFile)) {
         LINAS_ERROR("加载配置文件失败: %s", configFile.c_str());
@@ -44,6 +49,53 @@ bool CApplication::Init(const std::string& configFile, const std::string& logCon
     }
 
     return InitLoop();
+}
+
+/* 从日志配置（uvlogplus properties）里解析滚动日志文件路径：
+ *   appender.<name>.type     = RollingFile | File
+ *   appender.<name>.fileName = ./log/linas.log
+ * 仅做行扫描（不把日志配置读进业务配置——CConfig 是全局单例）。 */
+std::string CApplication::ParseLogFilePath(const std::string& logConfigFile) {
+    if(logConfigFile.empty())
+        return std::string();
+    std::ifstream in(logConfigFile);
+    if(!in.is_open())
+        return std::string();
+
+    auto trim = [](std::string v) {
+        while(!v.empty() && std::isspace(static_cast<unsigned char>(v.front())))
+            v.erase(v.begin());
+        while(!v.empty() && std::isspace(static_cast<unsigned char>(v.back())))
+            v.pop_back();
+        return v;
+    };
+
+    std::string line, currentAppender, result;
+    while(std::getline(in, line)) {
+        const size_t hash = line.find_first_of("#;");
+        if(hash != std::string::npos)
+            line = line.substr(0, hash);
+        const size_t eq = line.find('=');
+        if(eq == std::string::npos)
+            continue;
+        const std::string key = trim(line.substr(0, eq));
+        const std::string val = trim(line.substr(eq + 1));
+        const std::string prefix = "appender.";
+        if(key.rfind(prefix, 0) != 0)
+            continue;
+        const size_t dot = key.find('.', prefix.size());
+        if(dot == std::string::npos)
+            continue;
+        const std::string name = key.substr(prefix.size(), dot - prefix.size());
+        const std::string prop = key.substr(dot + 1);
+        if(prop == "type" && (val == "RollingFile" || val == "File"))
+            currentAppender = name;
+        else if(prop == "fileName" && name == currentAppender && !val.empty()) {
+            result = val;                 // 取第一个文件类 appender 的日志文件
+            break;
+        }
+    }
+    return result;
 }
 
 bool CApplication::InitLoop() {

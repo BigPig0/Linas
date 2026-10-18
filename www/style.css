@@ -85,3 +85,7 @@ figcaption small { color: var(--muted); }
 .album .noimg { height: 130px; }
 .albumsel { font-size: 14px; color: var(--muted); }
 .albumsel select { margin-left: 4px; }
+
+/* 系统页：日志尾部 */
+pre.logs { max-height: 420px; overflow: auto; background: #1f2328; color: #d5d8dc;
+  padding: 10px; border-radius: 6px; font-size: 12px; line-height: 1.45; white-space: pre-wrap; }

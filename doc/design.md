@@ -275,12 +275,28 @@ Scan(root)
 便于单独运行 webapi。
 
 **角色授权**：`admin` 可访问全部；`user` 仅可只读访问 `/api/disks`、
-`/api/media*` 与 `/api/storage/*` 的 GET；用户管理与存储增删仅 `admin`，
-越权返回 403。
+`/api/media*` 与 `/api/storage/*` 的 GET；用户管理、存储增删、`/api/system`、
+`/api/logs`、`/api/shares` 仅 `admin`，越权返回 403。
 
 **静态前端**：非 `/api` 路径由 `ServeStatic` 从 `[Web] staticDir`（默认 `./www`）
 返回文件，`/` 映射到 `index.html`，并通过路径归一化防止目录穿越。
 `/api/media/thumb?path=` 返回缩略图字节流（需令牌，且路径须在 `thumbDir` 内）。
+
+### 系统状态 / 日志 / 共享现状（管理视图）
+
+用于「系统」与「共享」两个页签（均为管理员接口）：
+
+- `GET /api/system`：程序名/版本/运行时长/监听地址、**本进程已加载的模块**，
+  以及配置摘要（数据库后端与库名、日志文件、媒体扫描目录/周期/缩略图尺寸、
+  共享服务端口与开关（FTP/WebDAV/SFTP/SMB、`smbEncrypt`/`smbOplocks`/`smbLeases`/
+  `smbCompress`/`smbIpc`/`smbDomain`、局域网发现与 WSD/NBNS 端口）、Web 静态目录与会话 TTL）
+  与运行时概览（媒体条目数、磁盘数、存储池/卷数）。
+- `GET /api/logs?lines=N`（N ≤ 500）：从**滚动日志文件尾部**回看最多 256 KiB 取最后 N 行；
+  日志文件由日志配置（`appender.<name>.fileName`）在 `CApplication::Init` 时解析
+  （`CApplication::LogFilePath()`），避免把日志配置读进业务配置。
+- `GET /api/shares`：**以配置文件为准**列出共享（本进程未必加载 share 模块）：
+  名称/路径/是否存在/读写/角色白名单/用户白名单/`services` 白名单/SMB 共享级加密，
+  并按 L3 口径给出逐服务可见性派生（`visible.{ftp,webdav,smb,sftp}`）。
 
 ### 数据模型
 
@@ -315,7 +331,8 @@ CREATE TABLE users (
 这样既能让每个功能独立部署，也能用一个进程按配置组合多个功能。
 
 **健康检查**：`/api/health` 返回应用名、版本、运行时长、当前启用的模块列表与
-媒体数量。
+媒体数量。**前端页签**：磁盘 / 共享 / 存储 / 媒体 / 用户 / 系统（共享为现状视图，
+系统为服务状态 + 日志尾部）。
 
 ## 7. 构建与依赖
 
@@ -377,7 +394,9 @@ cmake --build build/Linas      # 不加 -j
 - **存储**：更完善的卷管理（存储池/卷/软配额/SMART/挂载卸载已实现）。
 - **共享**：FTP/FTPS/WebDAV/HTTPS-WebDAV/SFTP/SMB2 与多共享 + 按角色权限均已实现。
 - **认证**：更细粒度的权限策略（角色+逐接口授权、令牌持久化/刷新已实现）。
-- **Web**：更完善的前端交互（WebSocket 进度推送、静态前端已提供）。
+- **Web**：已提供 磁盘/共享/存储/媒体/用户/系统 页签（共享为现状视图 + L3 可见性，
+  系统含服务状态与日志尾部）。后续：**共享在线编辑**（写回 `linas.conf` + 让 share 进程
+  热重载，需跨进程/重启语义）、备份任务界面、系统页的图表（容量/索引趋势）。
 - **元数据**：可切换的 ludb 后端（mysql 等）、迁移与索引优化。
 - **元数据后端（L2）**：`[Database] backend=sqlite|mysql` 可切换（含 MariaDB）。
   `CDatabase` 按 `DbConfig` 打开对应 ludb 后端；SQL 方言差异集中在 `src/core/sql.h`
