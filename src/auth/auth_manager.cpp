@@ -125,6 +125,9 @@ bool CAuthManager::Init(CApplication& app) {
 
     m_app = &app;
     m_auditRetentionDays = CConfig::GetInt("Auth", "auditRetentionDays", 90);
+    m_ipFailLimit = CConfig::GetInt("Auth", "ipFailLimit", 30);
+    m_ipFailWindowSec = CConfig::GetInt("Auth", "ipFailWindowSec", 300);
+    m_ipLockSec = CConfig::GetInt("Auth", "ipLockSec", 300);
     if(m_auditRetentionDays > 0) {
         const int pruned = PruneAudit(m_auditRetentionDays);
         if(pruned > 0)
@@ -344,6 +347,45 @@ int CAuthManager::LockRemaining(const std::string& key) {
     return 0;
 }
 
+void CAuthManager::RecordIpFailure(const std::string& ip, int& lockedSec) {
+    lockedSec = 0;
+    if(ip.empty() || m_ipFailLimit <= 0)
+        return;
+    std::lock_guard<std::mutex> lock(m_failMutex);
+    const int64_t now = NowMsMonotonic();
+    IpFailState& st = m_ipFailures[ip];
+    if(st.firstMs == 0 || now - st.firstMs > static_cast<int64_t>(m_ipFailWindowSec) * 1000) {
+        st.firstMs = now;
+        st.count = 0;
+    }
+    st.count++;
+    if(st.count >= m_ipFailLimit) {
+        int lockSec = m_ipLockSec;
+        for(int i = 0; i < st.lockLevel && lockSec < 3600; ++i)
+            lockSec *= 2;
+        if(lockSec > 3600)
+            lockSec = 3600;
+        st.lockLevel++;
+        st.lockUntilMs = now + static_cast<int64_t>(lockSec) * 1000;
+        st.firstMs = now - static_cast<int64_t>(m_ipFailWindowSec) * 1000;
+        st.count = 0;
+        lockedSec = lockSec;
+    }
+}
+
+int CAuthManager::IpLockRemaining(const std::string& ip) {
+    if(ip.empty() || m_ipFailLimit <= 0)
+        return 0;
+    std::lock_guard<std::mutex> lock(m_failMutex);
+    auto it = m_ipFailures.find(ip);
+    if(it == m_ipFailures.end())
+        return 0;
+    const int64_t now = NowMsMonotonic();
+    if(it->second.lockUntilMs > now)
+        return static_cast<int>((it->second.lockUntilMs - now) / 1000 + 1);
+    return 0;
+}
+
 void CAuthManager::ClearFailures(const std::string& key) {
     std::lock_guard<std::mutex> lock(m_failMutex);
     m_failures.erase(key);
@@ -379,6 +421,20 @@ std::string CAuthManager::Login(const std::string& name, const std::string& pass
     if(reason != nullptr)
         reason->clear();
 
+    // 来源 IP 全局限速（防用户名喷洒）：命中则直接 429（reason 含「频繁」）
+    if(!clientIp.empty()) {
+        const int ipLocked = IpLockRemaining(clientIp);
+        if(ipLocked > 0) {
+            if(reason != nullptr)
+                *reason = "来源地址失败过于频繁，请 " + std::to_string(ipLocked) + " 秒后再试";
+            Audit(name, "login", "", false,
+                  "来源地址锁定中（剩余 " + std::to_string(ipLocked) + " 秒）", clientIp);
+            LINAS_WARN("登录被来源限速: %s（来源 %s，剩余 %d 秒）", name.c_str(),
+                       clientIp.c_str(), ipLocked);
+            return "";
+        }
+    }
+
     const int locked = LockRemaining(key);
     if(locked > 0) {
         if(reason != nullptr)
@@ -391,6 +447,14 @@ std::string CAuthManager::Login(const std::string& name, const std::string& pass
     }
 
     if(!Verify(name, password)) {
+        int ipLockSec = 0;
+        RecordIpFailure(clientIp, ipLockSec);
+        if(ipLockSec > 0) {
+            Audit(name, "ip.block", clientIp, false,
+                  "来源地址失败次数达到阈值，锁定 " + std::to_string(ipLockSec) + " 秒", clientIp);
+            LINAS_WARN("来源地址 %s 触发登录限速，锁定 %d 秒（最后用户名 %s）",
+                       clientIp.c_str(), ipLockSec, name.c_str());
+        }
         const int lockSec = RecordFailure(key);
         if(reason != nullptr) {
             *reason = lockSec > 0
