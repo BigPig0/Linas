@@ -127,6 +127,7 @@ async function loadTab(tab) {
     if (tab === 'backup') return renderBackup(panel);
     if (tab === 'users') return renderUsers(panel, (await api('/api/users')).json());
     if (tab === 'system') return renderSystem(panel);
+    if (tab === 'audit') return renderAudit(panel);
   } catch (e) {
     if (String(e).includes('401')) { logout(); return; }
     panel.innerHTML = '<p class="error">加载失败</p>';
@@ -464,6 +465,33 @@ async function renderSystem(panel) {
   panel.innerHTML = html;
   const btn = panel.querySelector('#reloadLogs');
   if (btn) btn.onclick = () => renderSystem(panel);
+}
+
+async function renderAudit(panel) {
+  let rows = [];
+  try { rows = await (await api('/api/audit?limit=200')).json(); } catch (e) { rows = []; }
+  let html = '<div class="toolbar"><button id="reloadAudit">刷新</button> ' +
+    '<span class="muted">最近 200 条：登录（成功/失败/锁定）与管理操作（共享/备份/存储/用户）。</span></div>';
+  if (!rows.length) {
+    panel.innerHTML = html + '<p>暂无审计记录</p>';
+    bindAudit(panel);
+    return;
+  }
+  html += '<table><thead><tr><th>时间</th><th>用户</th><th>来源</th><th>动作</th>' +
+    '<th>对象</th><th>结果</th><th>详情</th></tr></thead><tbody>';
+  for (const r of rows) {
+    html += `<tr><td>${fmtTime(r.ts)}</td><td>${r.user || '-'}</td><td>${r.ip || '-'}</td>` +
+      `<td>${r.action}</td><td>${r.target || '-'}</td>` +
+      `<td>${r.ok ? '成功' : '<span class="error">失败</span>'}</td>` +
+      `<td>${(r.detail || '').replace(/</g, '&lt;')}</td></tr>`;
+  }
+  panel.innerHTML = html + '</tbody></table>';
+  bindAudit(panel);
+}
+
+function bindAudit(panel) {
+  const btn = panel.querySelector('#reloadAudit');
+  if (btn) btn.onclick = () => renderAudit(panel);
 }
 
 async function renderBackup(panel) {

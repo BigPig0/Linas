@@ -334,6 +334,20 @@ HEIC/AVIF 只做识别（缩略图依赖 ffmpeg 的解码器，缺失时自动�
 表持久化，进程重启后仍有效；`/api/refresh` 可续期。未注册 auth 模块时不限制，
 便于单独运行 webapi。
 
+**登录限速（auth）**：按「用户名|来源」累计失败——5 分钟内 5 次失败即锁定
+（首次 30 秒，之后逐次翻倍，上限 15 分钟）；锁定期间即使口令正确也返回 429
+（`/api/login` 对锁定/限速返回 429，普通失败返回 401，响应体带剩余秒数说明）。
+成功登录清零计数；失败与锁定均写入审计日志。来源取 `X-Forwarded-For`
+（直连暂无来源地址，见待办：需要 uvnetplus HTTP 层透出对端地址）。
+
+**审计日志（auth.audit_log + `/api/audit`，仅管理员）**：记录时间/用户（操作者，
+登录尝试记录被尝试的用户名）/来源 IP/动作/对象/结果/详情；动作包括
+`login`（成功/失败/锁定）、`access`（越权拒绝）、`user.create|user.remove`、
+`share.create|share.update|share.remove`、`backup.create|backup.update|backup.remove|
+backup.run`、`pool.create|pool.remove`、`volume.create|volume.remove|volume.rename|
+volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`user=` 按
+**操作者**过滤，倒序返回，limit ≤ 500）。前端「审计」页签展示最近 200 条。
+
 **角色授权**：`admin` 可访问全部；`user` 仅可只读访问 `/api/disks`、
 `/api/media*` 与 `/api/storage/*` 的 GET；用户管理、存储增删、`/api/system`、
 `/api/logs`、`/api/shares` 仅 `admin`，越权返回 403。
@@ -457,7 +471,9 @@ cmake --build build/Linas      # 不加 -j
   后续：硬配额（写入拦截，需与 share/ftp/webdav 写入路径联动）、SMART 明细项
   （重映射扇区/温度阈值告警）、卷用量趋势。
 - **共享**：FTP/FTPS/WebDAV/HTTPS-WebDAV/SFTP/SMB2 与多共享 + 按角色权限均已实现。
-- **认证**：更细粒度的权限策略（角色+逐接口授权、令牌持久化/刷新已实现）。
+- **认证**：角色 + 逐接口授权（L3）、令牌持久化/刷新、**登录失败限速 + 审计日志**已实现。
+  后续：口令强度策略、审计的导出/轮转与保留期、按 IP 之外的维度（如全局阈值）限速、
+  直连来源地址（待 uvnetplus HTTP 层透出对端地址）。
 - **Web**：已提供 磁盘/共享/存储/媒体/备份/用户/系统 页签；**共享支持在线增删改**
   （写回 `linas.conf` + 跨进程热重载 ≤5 秒），备份支持任务管理。后续：系统页图表
   （容量/索引趋势）、配置的其它段落在线编辑（媒体扫描目录/端口等）、审计日志。
