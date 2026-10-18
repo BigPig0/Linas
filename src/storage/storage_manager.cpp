@@ -131,10 +131,12 @@ bool CStorageManager::InitSchema() {
         "  name    VARCHAR(255) UNIQUE,"
         "  pool    VARCHAR(255),"
         "  path    VARCHAR(512),"
-        "  quota   BIGINT"
+        "  quota   BIGINT,"
+        "  enforce INTEGER"
         ");");
     // 兼容旧库：补充 quota 列（已存在时失败，忽略即可）
     m_db.Execute("ALTER TABLE volumes ADD COLUMN quota BIGINT;");
+    m_db.Execute("ALTER TABLE volumes ADD COLUMN enforce INTEGER;");
     m_db.Execute("CREATE INDEX IF NOT EXISTS idx_volumes_pool ON volumes(pool);");
     return ok;
 }
@@ -345,16 +347,17 @@ bool CStorageManager::CreateVolume(const std::string& poolName, const std::strin
     }
 
     bool ok = m_db.Execute(SqlDialect(m_db.Backend()).ReplacePrefix("volumes",
-                           "name,pool,path,quota")
+                           "name,pool,path,quota,enforce")
                            + " VALUES('" + Escape(name) + "','" + Escape(poolName) + "','"
-                           + Escape(volumePath.string()) + "'," + std::to_string(quota) + ");");
+                           + Escape(volumePath.string()) + "'," + std::to_string(quota) + ",0);");
     if(ok)
         LINAS_INFO("已创建存储卷: %s (池 %s)", name.c_str(), poolName.c_str());
     return ok;
 }
 
-bool CStorageManager::SetQuota(const std::string& name, uint64_t quota) {
+bool CStorageManager::SetQuota(const std::string& name, uint64_t quota, bool enforce) {
     return m_db.Execute("UPDATE volumes SET quota=" + std::to_string(quota)
+                        + ", enforce=" + (enforce ? "1" : "0")
                         + " WHERE name='" + Escape(name) + "';");
 }
 
@@ -658,6 +661,76 @@ SmartInfo CStorageManager::Smart(const std::string& device) {
     return info;
 }
 
+uint64_t CStorageManager::VolumeQuotaRemaining(const std::string& path) {
+    const auto volumes = ListVolumes();
+    const StorageVolume* best = nullptr;
+    size_t bestLen = 0;
+    std::error_code ec;
+    const std::string target = fs::weakly_canonical(fs::path(path), ec).string();
+    for(const auto& v : volumes) {
+        if(v.quota == 0 || !v.enforce)
+            continue;
+        const std::string base = fs::weakly_canonical(fs::path(v.path), ec).string();
+        if(target.compare(0, base.size(), base) != 0)
+            continue;
+        if(target.size() != base.size() && target[base.size()] != '/')
+            continue;
+        if(base.size() > bestLen) {
+            best = &v;
+            bestLen = base.size();
+        }
+    }
+    if(best == nullptr)
+        return UINT64_MAX;                      // 未启用硬配额
+    std::error_code spaceEc;
+    const auto space = fs::space(best->path, spaceEc);
+    if(spaceEc)
+        return UINT64_MAX;                      // 取不到用量：不拦截（保守）
+    const uint64_t used = space.capacity > space.available ? space.capacity - space.available : 0;
+    return used >= best->quota ? 0 : best->quota - used;
+}
+
+bool CStorageManager::CheckWriteAllowed(const std::string& path, uint64_t addBytes,
+                                        std::string& error) {
+    error.clear();
+    // 先找最长前缀匹配的硬配额卷，以便错误信息里带卷名与数字
+    const auto volumes = ListVolumes();
+    const StorageVolume* best = nullptr;
+    size_t bestLen = 0;
+    std::error_code ec;
+    const std::string target = fs::weakly_canonical(fs::path(path), ec).string();
+    for(const auto& v : volumes) {
+        if(v.quota == 0 || !v.enforce)
+            continue;
+        const std::string base = fs::weakly_canonical(fs::path(v.path), ec).string();
+        if(target.compare(0, base.size(), base) != 0)
+            continue;
+        if(target.size() != base.size() && target[base.size()] != '/')
+            continue;
+        if(base.size() > bestLen) {
+            best = &v;
+            bestLen = base.size();
+        }
+    }
+    if(best == nullptr)
+        return true;
+
+    std::error_code spaceEc;
+    const auto space = fs::space(best->path, spaceEc);
+    if(spaceEc)
+        return true;                            // 无法统计：放行（避免误伤）
+    const uint64_t used = space.capacity > space.available ? space.capacity - space.available : 0;
+    const uint64_t remaining = used >= best->quota ? 0 : best->quota - used;
+    const bool ok = addBytes == 0 ? remaining > 0 : addBytes <= remaining;
+    if(!ok) {
+        error = "卷「" + best->name + "」配额不足：配额 " + std::to_string(best->quota)
+                + " 字节，已用 " + std::to_string(used) + "，本次需要 "
+                + std::to_string(addBytes) + "，剩余 " + std::to_string(remaining);
+        LINAS_WARN("硬配额拦截写入 %s：%s", path.c_str(), error.c_str());
+    }
+    return ok;
+}
+
 bool CStorageManager::Mount(const std::string& device, const std::string& mountPoint,
                             const std::string& fsType, std::string& error) {
     if(device.empty() || mountPoint.empty()) {
@@ -710,7 +783,8 @@ bool CStorageManager::Unmount(const std::string& mountPoint, std::string& error)
 
 std::vector<StorageVolume> CStorageManager::ListVolumes() {
     std::vector<StorageVolume> volumes;
-    auto result = m_db.Query("SELECT id,name,pool,path,quota FROM volumes ORDER BY pool,name;");
+    auto result = m_db.Query("SELECT id,name,pool,path,quota,enforce FROM volumes"
+                             " ORDER BY pool,name;");
     if(result == nullptr)
         return volumes;
 
@@ -721,6 +795,7 @@ std::vector<StorageVolume> CStorageManager::ListVolumes() {
         volume.pool = result->GetString(3);
         volume.path = result->GetString(4);
         volume.quota = static_cast<uint64_t>(result->GetInt64(5));
+        volume.enforce = result->GetInt(6) != 0;
         Capacity(volume.path, volume.totalBytes, volume.freeBytes);
         volume.usedBytes = DirectoryUsage(volume.path);
         volumes.push_back(std::move(volume));

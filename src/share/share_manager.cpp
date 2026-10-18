@@ -114,6 +114,7 @@ void CShareManager::LoadShares() {
 bool CShareManager::Init(CApplication& app) {
     m_app = &app;
     m_auth = dynamic_cast<CAuthManager*>(app.FindModule("auth"));
+    m_storage = dynamic_cast<CStorageManager*>(app.FindModule("storage"));   // 硬配额（可空）
 
     m_enable = CConfig::GetBool("Share", "enable", true);
     m_requireAuth = CConfig::GetBool("Share", "requireAuth", true);
@@ -675,6 +676,17 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
                 response.Reject("无写入权限");
                 break;
             }
+            // 硬配额：先看是否有余量（FTP 不预先告知大小），再在流式中按累计字节拦截
+            uint64_t quotaRemaining = UINT64_MAX;
+            if(m_storage != nullptr) {
+                std::string quotaError;
+                if(!m_storage->CheckWriteAllowed(file.string(), 0, quotaError)) {
+                    LINAS_WARN("FTP: 拒绝写入 %s（%s）", file.string().c_str(), quotaError.c_str());
+                    response.Reject("552 配额不足");
+                    break;
+                }
+                quotaRemaining = m_storage->VolumeQuotaRemaining(file.string());
+            }
             auto mode = msg.cmd == Cmd::APPE ? (std::ios::binary | std::ios::app)
                                              : (std::ios::binary | std::ios::trunc);
             auto out = std::make_shared<std::ofstream>(file, mode);
@@ -682,8 +694,27 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
                 response.Reject("无法写入文件");
                 break;
             }
-            response.OnReceiveData = [out](const char* data, uint32_t len) { out->write(data, len); };
-            response.OnReceiveComplete = [out]() { out->close(); };
+            auto written = std::make_shared<uint64_t>(0);
+            auto exceeded = std::make_shared<bool>(false);
+            const std::string target = file.string();
+            response.OnReceiveData = [out, written, exceeded, quotaRemaining, target](
+                                         const char* data, uint32_t len) {
+                if(*exceeded)
+                    return;
+                if(*written + len > quotaRemaining) {       // 硬配额超限：中断并清理
+                    *exceeded = true;
+                    out->close();
+                    std::error_code ec;
+                    fs::remove(target, ec);
+                    LINAS_WARN("FTP: 硬配额超限，已中断写入 %s（已写 %llu 字节，配额余量 %llu）",
+                               target.c_str(), static_cast<unsigned long long>(*written),
+                               static_cast<unsigned long long>(quotaRemaining));
+                    return;
+                }
+                out->write(data, len);
+                *written += len;
+            };
+            response.OnReceiveComplete = [out, exceeded]() { if(!*exceeded) out->close(); };
             response.Accept();
             break;
         }
@@ -919,14 +950,34 @@ const ShareDef* CShareManager::ShareOfVPath(const std::string& vpath) const {
     return best;
 }
 
+std::string CShareManager::FsPathOfVPath(const std::string& vpath) const {
+    // SFTP 视角：vpath 是相对 sftp 根（m_sftpRootAbs）的路径
+    if(m_sftpRootAbs.empty())
+        return std::string();
+    fs::path rel = fs::path(vpath).relative_path();      // 去掉前导 '/'
+    return (fs::path(m_sftpRootAbs) / rel).lexically_normal().string();
+}
+
 bool CShareManager::SftpAllowed(const std::string& user, const std::string& vpath, bool write) const {
     User u;
     if(!LookupUser(user, u))
         return false;
 
     const ShareDef* share = ShareOfVPath(vpath);
-    if(write)
-        return share != nullptr && CanWrite(u, *share, "sftp");
+    if(write) {
+        if(share == nullptr || !CanWrite(u, *share, "sftp"))
+            return false;
+        if(m_storage != nullptr) {                 // 硬配额：无余量则拒绝写入
+            std::string quotaError;
+            const std::string abs = FsPathOfVPath(vpath);
+            if(!abs.empty() && !m_storage->CheckWriteAllowed(abs, 0, quotaError)) {
+                LINAS_WARN("SFTP: 拒绝 %s 写入 %s（%s）", user.c_str(), vpath.c_str(),
+                           quotaError.c_str());
+                return false;
+            }
+        }
+        return true;
+    }
     if(share != nullptr)
         return CanAccess(u, *share, "sftp");
     // 中间目录（通往可访问共享的路径）放行以便导航；根目录本身允许列举
@@ -1325,6 +1376,22 @@ void CShareManager::StartWebDav() {
                 res.WriteHead(403, "Forbidden", "Content-Length: 0\r\n");
                 res.End();
                 return false;
+            }
+
+            // 硬配额：PUT 按 Content-Length 预检（未知长度则只检查是否有余量）
+            if(msg.method == METHOD::PUT && m_storage != nullptr && share != nullptr) {
+                const std::string length = GetHeader(msg, "Content-Length");
+                uint64_t need = 0;
+                if(!length.empty())
+                    need = static_cast<uint64_t>(std::strtoull(length.c_str(), nullptr, 10));
+                std::string quotaError;
+                const std::string abs = (fs::path(share->path) / rest).string();
+                if(!m_storage->CheckWriteAllowed(abs, need, quotaError)) {
+                    LINAS_WARN("WebDAV: 拒绝 PUT %s（%s）", path.c_str(), quotaError.c_str());
+                    res.WriteHead(507, "Insufficient Storage", "Content-Length: 0\r\n");
+                    res.End();
+                    return false;
+                }
             }
 
             m_davShare->SetUser(user);

@@ -10,6 +10,7 @@
 #include "i_http.h"
 #include "module.h"
 #include "share.h"
+#include "storage_manager.h"
 #include "webdav_share.h"
 
 /* SSH/SFTP 接口来自 uvnetplus（以 mbedtls 后端 + USE_SSH 构建时可用） */
@@ -155,6 +156,8 @@ private:
     bool LookupUser(const std::string& name, User& out) const;
     /** 虚拟路径 → 所属共享（挂载点最长前缀匹配）。 */
     const ShareDef* ShareOfVPath(const std::string& vpath) const;
+    /** 虚拟路径 -> 文件系统绝对路径（按共享/挂载表解析；失败返回空） */
+    std::string FsPathOfVPath(const std::string& vpath) const;
     /** SFTP 授权：读=共享可访问（中间目录放行以便导航）；写=共享可写。 */
     bool SftpAllowed(const std::string& user, const std::string& vpath, bool write) const;
 
@@ -197,7 +200,8 @@ private:
 #endif
 
     CApplication* m_app = nullptr;
-    CAuthManager* m_auth = nullptr;   // 可能为 nullptr
+    CAuthManager*    m_auth = nullptr;      // 可能为 nullptr
+    CStorageManager* m_storage = nullptr;   // 硬配额校验；未加载 storage 时为 nullptr
 
     // ---- 局域网发现（WSD / NBNS）：让 Windows「网络」列出本机 ----
     bool        m_discover = false;          // [Share] discover
