@@ -543,9 +543,17 @@ async function renderSystem(panel) {
       '</tbody></table>';
     const rr = settings.restartRequired || {};
     if (rr.share || rr.web) {
+      const live = rr.shareLive || {};
       html += '<p class="muted">需重启生效：' +
         `共享服务端口 FTP ${rr.share?.ftpPort} / WebDAV ${rr.share?.webdavPort} / ` +
-        `SFTP ${rr.share?.sftpPort} / SMB ${rr.share?.smbPort}；Web 端口 ${rr.web?.port}</p>`;
+        `SFTP ${rr.share?.sftpPort} / SMB ${rr.share?.smbPort}；Web 端口 ${rr.web?.port}` +
+        (Object.keys(live).length
+          ? `（当前生效：FTP ${live.ftp || '关'} / WebDAV ${live.webdav || '关'} / ` +
+            `SFTP ${live.sftp || '关'} / SMB ${live.smb || '关'}）`
+          : '') + '</p>' +
+        '<p><button id="restartShare">重启共享服务</button> ' +
+        '<button id="restartWeb">重启 Web 监听</button> ' +
+        '<span class="muted">共享服务重启只影响 FTP/WebDAV/SFTP/SMB 监听；Web 重启会断开当前连接（页面需刷新）。</span></p>';
     }
   }
   html += '<h3>日志（尾部 200 行）</h3>' +
@@ -553,6 +561,25 @@ async function renderSystem(panel) {
   panel.innerHTML = html;
   const btn = panel.querySelector('#reloadLogs');
   if (btn) btn.onclick = () => renderSystem(panel);
+  const restartShare = panel.querySelector('#restartShare');
+  if (restartShare) restartShare.onclick = async () => {
+    if (!confirm('重启共享服务监听（FTP/WebDAV/SFTP/SMB）？正在进行中的传输会中断。')) return;
+    try {
+      const r = await (await api('/api/settings/restart', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: 'share' }) })).json();
+      alert(r.detail || '已重启');
+    } catch (e) { alert('重启失败：' + e); }
+    loadTab('system');
+  };
+  const restartWeb = panel.querySelector('#restartWeb');
+  if (restartWeb) restartWeb.onclick = async () => {
+    if (!confirm('重启 Web 监听？当前页面会断开，需要手动刷新。')) return;
+    try {
+      await api('/api/settings/restart', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: 'web' }) });
+    } catch (e) { /* 连接会断开，忽略 */ }
+    setTimeout(() => location.reload(), 1500);
+  };
   const save = panel.querySelector('#saveSettings');
   if (save) save.onclick = async () => {
     const payload = {
