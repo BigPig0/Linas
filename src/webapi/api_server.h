@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "auth_manager.h"
+#include "backup_manager.h"
 #include "i_http.h"
 #include "i_ws.h"
 #include "metadata.h"
@@ -73,6 +74,10 @@ private:
 
     /** 共享现状（配置 + 逐服务可见性；不依赖本进程是否加载 share 模块）。 */
     void HandleShares(uvNetPlus::Http::CHttpResponse& response);
+
+    /** 备份任务（列表/新增/修改/删除/立即执行；仅管理员）。 */
+    void HandleBackup(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                      const std::string& query, uvNetPlus::Http::CHttpResponse& response);
 
     /** 用户管理接口（仅管理员）。 */
     void HandleUsers(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,

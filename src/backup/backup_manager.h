@@ -1,24 +1,48 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
+#include <memory>
 #include <string>
+#include <vector>
 
+#include "database.h"
 #include "module.h"
 
 namespace linas {
 
 class CApplication;
 
+/** 一个备份/同步任务。 */
+struct BackupTask {
+    int         id = 0;
+    std::string name;                    // 唯一
+    std::string source;                  // 源目录
+    std::string target;                  // 目标目录
+    unsigned    interval = 3600;         // 周期（秒）；0 = 仅手动执行
+    bool        mirror = false;          // true = 删除目标中源已不存在的文件（快照）
+    bool        enabled = true;
+    int64_t     lastRun = 0;             // 上次执行（unix 秒）；0 = 未执行
+    int64_t     lastDurationMs = 0;      // 上次耗时
+    uint64_t    lastCopied = 0;          // 上次复制文件数
+    uint64_t    lastDeleted = 0;         // 上次删除文件数
+    std::string lastError;               // 非空 = 上次失败原因
+    bool        running = false;         // 运行时态（不入库）
+};
+
 /**
- * 备份/同步模块。
+ * 备份/同步模块（多任务）。
  *
- * 周期性地把源目录同步到目标目录（覆盖式快照）。
+ * 任务持久化于 `backup_tasks` 表；每个启用且 `interval > 0` 的任务按周期在后台
+ * 工作线程执行（uv_queue_work，不阻塞事件循环），执行结果（时间/耗时/文件数/错误）
+ * 回写数据库并通过事件总线发布 `backup.task` 事件（webapi 转发给 WebSocket）。
+ *
+ * 兼容旧配置：数据库为空且 `[Backup] enable=true` 时，用
+ * `[Backup] source/target/interval` 自动创建一个名为 `default` 的任务。
  *
  * 配置（linas.conf）：
- *   [Backup] enable   = false
- *   [Backup] source   = ./media
- *   [Backup] target   = ./backup
- *   [Backup] interval = 3600   # 秒
+ *   [Database] backend/file/...   见 CApplication::DatabaseConfig()
+ *   [Backup]   enable/source/target/interval   仅用于首次迁移
  */
 class CBackupManager : public IModule {
 public:
@@ -28,18 +52,35 @@ public:
     void Start() override;
     void Stop() override;
 
-    /** 立即执行一次同步。 */
-    void RunOnce();
+    /*---------- 任务管理（DB） ----------*/
+    std::vector<BackupTask> ListTasks();
+    bool AddTask(const BackupTask& task, std::string& error);
+    bool UpdateTask(const BackupTask& task, std::string& error);
+    bool RemoveTask(const std::string& name, std::string& error);
+    /** 立即执行（已启用/未启用都可手动执行；正在运行则返回 false） */
+    bool RunTask(const std::string& name, std::string& error);
+    bool AnyRunning() const;
+    /** 该任务的运行状态（未找到返回 false） */
+    bool TaskState(const std::string& name, bool& running, int64_t& lastRun,
+                   uint64_t& copied, uint64_t& deleted, std::string& lastError) const;
 
 private:
-    void Execute();
+    bool InitSchema();
+    void MigrateFromConfig();
+    /** 按任务表重建周期定时器（CRUD 后调用） */
+    void Reschedule();
+    void Execute(const BackupTask& task);
+    static bool CopyTree(const BackupTask& task, uint64_t& copied, uint64_t& deleted,
+                         std::string& error);
 
     CApplication* m_app = nullptr;
-    std::string   m_source;
-    std::string   m_target;
-    unsigned      m_interval = 3600;
-    uint64_t      m_timer = 0;
-    bool          m_enable = false;
+    CDatabase     m_db;
+    std::map<std::string, uint64_t> m_timers;      // task name -> timer id
+    std::vector<std::string>        m_running;     // 正在运行的任务名
+    bool          m_confEnable = false;
+    std::string   m_confSource;
+    std::string   m_confTarget;
+    unsigned      m_confInterval = 3600;
 };
 
 } // namespace linas

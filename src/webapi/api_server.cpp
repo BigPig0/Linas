@@ -512,6 +512,12 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         return;
     }
 
+    // ---- 备份任务（支持 GET/POST/DELETE，仅管理员）----
+    if(path.rfind("/api/backup", 0) == 0) {
+        HandleBackup(msg, path, query, response);
+        return;
+    }
+
     if(msg.method != METHOD::GET) {
         SendError(response, 405, "method not allowed");
         return;
@@ -668,6 +674,124 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         SendJson(response, root, 200,
                  "X-Total-Count: " + std::to_string(total) + "\r\n");
         cJSON_Delete(root);
+        return;
+    }
+
+    SendError(response, 404, "not found");
+}
+
+void CApiServer::HandleBackup(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                              const std::string& query,
+                              uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+
+    auto* backup = dynamic_cast<CBackupManager*>(m_app->FindModule("backup"));
+    if(backup == nullptr) {
+        SendError(response, 503, "backup module not available");
+        return;
+    }
+
+    auto jsonField = [&msg](const char* key) -> std::string {
+        cJSON* body = cJSON_Parse(msg.content.c_str());
+        if(body == nullptr)
+            return "";
+        cJSON* item = cJSON_GetObjectItemCaseSensitive(body, key);
+        std::string value = cJSON_IsString(item) ? item->valuestring : "";
+        cJSON_Delete(body);
+        return value;
+    };
+    auto jsonInt = [&msg](const char* key, int64_t fallback) -> int64_t {
+        cJSON* body = cJSON_Parse(msg.content.c_str());
+        if(body == nullptr)
+            return fallback;
+        cJSON* item = cJSON_GetObjectItemCaseSensitive(body, key);
+        int64_t value = cJSON_IsNumber(item) ? static_cast<int64_t>(item->valuedouble) : fallback;
+        cJSON_Delete(body);
+        return value;
+    };
+    auto jsonBool = [&msg](const char* key, bool fallback) -> bool {
+        cJSON* body = cJSON_Parse(msg.content.c_str());
+        if(body == nullptr)
+            return fallback;
+        cJSON* item = cJSON_GetObjectItemCaseSensitive(body, key);
+        bool value = cJSON_IsBool(item) ? cJSON_IsTrue(item) : fallback;
+        cJSON_Delete(body);
+        return value;
+    };
+
+    if(path == "/api/backup/tasks" && msg.method == METHOD::GET) {
+        cJSON* root = cJSON_CreateArray();
+        for(const auto& t : backup->ListTasks()) {
+            cJSON* item = cJSON_CreateObject();
+            cJSON_AddNumberToObject(item, "id", t.id);
+            cJSON_AddStringToObject(item, "name", t.name.c_str());
+            cJSON_AddStringToObject(item, "source", t.source.c_str());
+            cJSON_AddStringToObject(item, "target", t.target.c_str());
+            cJSON_AddNumberToObject(item, "interval", t.interval);
+            cJSON_AddBoolToObject(item, "mirror", t.mirror);
+            cJSON_AddBoolToObject(item, "enabled", t.enabled);
+            cJSON_AddBoolToObject(item, "running", t.running);
+            cJSON_AddNumberToObject(item, "lastRun", static_cast<double>(t.lastRun));
+            cJSON_AddNumberToObject(item, "lastDurationMs",
+                                    static_cast<double>(t.lastDurationMs));
+            cJSON_AddNumberToObject(item, "copied", static_cast<double>(t.lastCopied));
+            cJSON_AddNumberToObject(item, "deleted", static_cast<double>(t.lastDeleted));
+            if(!t.lastError.empty())
+                cJSON_AddStringToObject(item, "error", t.lastError.c_str());
+            cJSON_AddItemToArray(root, item);
+        }
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/backup/tasks" && msg.method == METHOD::POST) {
+        BackupTask task;
+        task.name = jsonField("name");
+        task.source = jsonField("source");
+        task.target = jsonField("target");
+        task.interval = static_cast<unsigned>(jsonInt("interval", 3600));
+        task.mirror = jsonBool("mirror", false);
+        task.enabled = jsonBool("enabled", true);
+        std::string error;
+        if(backup->AddTask(task, error))
+            SendOk(response, 201, "created");
+        else
+            SendError(response, 400, error.c_str());
+        return;
+    }
+
+    if(path == "/api/backup/tasks/update" && msg.method == METHOD::POST) {
+        BackupTask task;
+        task.name = jsonField("name");
+        task.source = jsonField("source");
+        task.target = jsonField("target");
+        task.interval = static_cast<unsigned>(jsonInt("interval", 3600));
+        task.mirror = jsonBool("mirror", false);
+        task.enabled = jsonBool("enabled", true);
+        std::string error;
+        if(backup->UpdateTask(task, error))
+            SendOk(response, 200, "updated");
+        else
+            SendError(response, 400, error.c_str());
+        return;
+    }
+
+    if(path == "/api/backup/tasks" && msg.method == METHOD::DEL) {
+        std::string error;
+        if(backup->RemoveTask(UrlDecode(QueryValue(query, "name")), error))
+            SendOk(response, 200, "removed");
+        else
+            SendError(response, 400, error.c_str());
+        return;
+    }
+
+    if(path == "/api/backup/run" && msg.method == METHOD::POST) {
+        std::string error;
+        if(backup->RunTask(jsonField("name"), error))
+            SendOk(response, 202, "started");
+        else
+            SendError(response, 400, error.c_str());
         return;
     }
 
