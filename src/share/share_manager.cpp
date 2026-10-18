@@ -95,6 +95,13 @@ void CShareManager::LoadShares() {
             continue;
         share.writable = CConfig::GetBool("Share." + name, "writable", true);
         share.roles = SplitList(CConfig::Get("Share." + name, "roles", ""));
+        // L3：用户名白名单 + 服务白名单（ftp/webdav/smb/sftp，空 = 全部）
+        share.users = SplitList(CConfig::Get("Share." + name, "users", ""));
+        for(auto& svc : SplitList(CConfig::Get("Share." + name, "services", ""))) {
+            for(char& c : svc)
+                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            share.services.push_back(svc);
+        }
         share.smbEncrypt = CConfig::GetBool("Share." + name, "smbEncrypt", false);
         m_shares.push_back(std::move(share));
     }
@@ -105,8 +112,7 @@ void CShareManager::LoadShares() {
         share.name = "root";
         share.path = CConfig::Get("Share", "root", "./share");
         share.writable = CConfig::GetBool("Share", "writable", true);
-        share.roles = SplitList(CConfig::Get("Share", "roles", ""));
-        m_shares.push_back(std::move(share));
+        share.roles = SplitList(CConfig::Get("Share", "roles", ""));        m_shares.push_back(std::move(share));
     }
 }
 
@@ -244,8 +250,38 @@ bool CShareManager::Authenticate(const std::string& name, const std::string& pas
 }
 
 bool CShareManager::CanAccess(const User& user, const ShareDef& share) const {
+    return CanAccess(user, share, std::string());
+}
+
+bool CShareManager::ServiceAllowed(const ShareDef& share, const std::string& service) const {
+    if(service.empty() || share.services.empty())
+        return true;                       // 空 = 对所有服务可见
+    for(const auto& svc : share.services) {
+        if(svc == service)
+            return true;
+    }
+    return false;
+}
+
+bool CShareManager::CanAccess(const User& user, const ShareDef& share,
+                             const std::string& service) const {
+    // L3：服务白名单（逐接口授权）：空 = 所有服务可见
+    if(!ServiceAllowed(share, service))
+        return false;
     if(user.role == "admin")
-        return true;
+        return true;                       // 管理员始终可访问（与既有角色语义一致）
+    // L3：用户名白名单（非空时作为追加限制）
+    if(!share.users.empty()) {
+        bool listed = false;
+        for(const auto& name : share.users) {
+            if(name == user.name) {
+                listed = true;
+                break;
+            }
+        }
+        if(!listed)
+            return false;
+    }
     if(share.roles.empty())
         return true;
     for(const auto& role : share.roles) {
@@ -259,6 +295,11 @@ bool CShareManager::CanWrite(const User& user, const ShareDef& share) const {
     return share.writable && CanAccess(user, share);
 }
 
+bool CShareManager::CanWrite(const User& user, const ShareDef& share,
+                             const std::string& service) const {
+    return share.writable && CanAccess(user, share, service);
+}
+
 const ShareDef* CShareManager::FindShare(const std::string& name) const {
     for(const auto& share : m_shares) {
         if(share.name == name)
@@ -268,9 +309,14 @@ const ShareDef* CShareManager::FindShare(const std::string& name) const {
 }
 
 std::vector<const ShareDef*> CShareManager::SharesFor(const User& user) const {
+    return SharesFor(user, std::string());
+}
+
+std::vector<const ShareDef*> CShareManager::SharesFor(const User& user,
+                                                      const std::string& service) const {
     std::vector<const ShareDef*> shares;
     for(const auto& share : m_shares) {
-        if(CanAccess(user, share))
+        if(CanAccess(user, share, service))
             shares.push_back(&share);
     }
     return shares;
@@ -278,6 +324,12 @@ std::vector<const ShareDef*> CShareManager::SharesFor(const User& user) const {
 
 bool CShareManager::Resolve(const User& user, const std::string& vpath,
                             const ShareDef*& share, std::string& rest) const {
+    return Resolve(user, vpath, share, rest, std::string());
+}
+
+bool CShareManager::Resolve(const User& user, const std::string& vpath,
+                            const ShareDef*& share, std::string& rest,
+                            const std::string& service) const {
     std::string normalized = NormalizeVPath("/", vpath);
     if(normalized == "/") {
         share = nullptr;
@@ -287,7 +339,7 @@ bool CShareManager::Resolve(const User& user, const std::string& vpath,
 
     std::string name = FirstSegment(normalized, rest);
     const ShareDef* found = FindShare(name);
-    if(found == nullptr || !CanAccess(user, *found))
+    if(found == nullptr || !CanAccess(user, *found, service))
         return false;
 
     share = found;
@@ -342,7 +394,7 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
 
     // 解析当前路径 -> 文件系统路径
     auto fsPathOf = [&](const std::string& vpath, const ShareDef*& share, std::string& rest) -> fs::path {
-        if(!Resolve(session.user, vpath, share, rest))
+        if(!Resolve(session.user, vpath, share, rest, "ftp"))
             return {};
         if(share == nullptr)
             return {};
@@ -382,7 +434,7 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
 
             const ShareDef* share = nullptr;
             std::string rest;
-            if(!Resolve(session.user, target, share, rest)) {
+            if(!Resolve(session.user, target, share, rest, "ftp")) {
                 response.Reject("目录不存在");
                 break;
             }
@@ -408,14 +460,14 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
                 : NormalizeVPath(session.cwd, msg.cmdParam);
             const ShareDef* share = nullptr;
             std::string rest;
-            if(!Resolve(session.user, target, share, rest)) {
+            if(!Resolve(session.user, target, share, rest, "ftp")) {
                 response.Reject("目录不存在");
                 break;
             }
 
             std::string listing;
             if(share == nullptr) {
-                for(const ShareDef* s : SharesFor(session.user))
+                for(const ShareDef* s : SharesFor(session.user, "ftp"))
                     listing += DirLine(s->name);
             } else {
                 fs::path dir = ToFsPath(share->path, rest.empty() ? "/" : ("/" + rest));
@@ -465,7 +517,7 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
             const ShareDef* share = nullptr;
             std::string rest;
             fs::path file = fsPathOf(NormalizeVPath(session.cwd, msg.cmdParam), share, rest);
-            if(file.empty() || share == nullptr || !CanWrite(session.user, *share)) {
+            if(file.empty() || share == nullptr || !CanWrite(session.user, *share, "ftp")) {
                 response.Reject("无写入权限");
                 break;
             }
@@ -487,7 +539,7 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
             std::string rest;
             fs::path file = fsPathOf(NormalizeVPath(session.cwd, msg.cmdParam), share, rest);
             std::error_code ec;
-            if(!file.empty() && share != nullptr && CanWrite(session.user, *share) && fs::remove(file, ec) && !ec)
+            if(!file.empty() && share != nullptr && CanWrite(session.user, *share, "ftp") && fs::remove(file, ec) && !ec)
                 response.Accept();
             else
                 response.Reject("删除失败");
@@ -499,7 +551,7 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
             std::string rest;
             fs::path dir = fsPathOf(NormalizeVPath(session.cwd, msg.cmdParam), share, rest);
             std::error_code ec;
-            if(!dir.empty() && share != nullptr && CanWrite(session.user, *share)
+            if(!dir.empty() && share != nullptr && CanWrite(session.user, *share, "ftp")
                && fs::create_directory(dir, ec))
                 response.Accept(NormalizeVPath(session.cwd, msg.cmdParam));
             else
@@ -512,7 +564,7 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
             std::string rest;
             fs::path dir = fsPathOf(NormalizeVPath(session.cwd, msg.cmdParam), share, rest);
             std::error_code ec;
-            if(!dir.empty() && share != nullptr && CanWrite(session.user, *share)
+            if(!dir.empty() && share != nullptr && CanWrite(session.user, *share, "ftp")
                && fs::remove(dir, ec) && !ec)
                 response.Accept();
             else
@@ -532,7 +584,7 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
             fs::path from = fsPathOf(session.renameFrom, fromShare, fromRest);
             fs::path to = fsPathOf(NormalizeVPath(session.cwd, msg.cmdParam), toShare, toRest);
             std::error_code ec;
-            if(!from.empty() && !to.empty() && toShare != nullptr && CanWrite(session.user, *toShare)) {
+            if(!from.empty() && !to.empty() && toShare != nullptr && CanWrite(session.user, *toShare, "ftp")) {
                 fs::rename(from, to, ec);
             }
             if(!ec)
@@ -651,6 +703,11 @@ bool CShareManager::BuildSftpExposed() {
                        m_shares[i].name.c_str(), as.c_str(), rs.c_str());
             continue;
         }
+        if(!ServiceAllowed(m_shares[i], "sftp")) {
+            LINAS_INFO("SFTP: 共享 %s 未开放给 sftp（services 白名单），不暴露",
+                       m_shares[i].name.c_str());
+            continue;
+        }
         SftpMount mount;
         mount.vpath = rel;
         mount.share = &m_shares[i];
@@ -713,14 +770,14 @@ bool CShareManager::SftpAllowed(const std::string& user, const std::string& vpat
 
     const ShareDef* share = ShareOfVPath(vpath);
     if(write)
-        return share != nullptr && CanWrite(u, *share);
+        return share != nullptr && CanWrite(u, *share, "sftp");
     if(share != nullptr)
-        return CanAccess(u, *share);
+        return CanAccess(u, *share, "sftp");
     // 中间目录（通往可访问共享的路径）放行以便导航；根目录本身允许列举
     if(vpath == "/")
         return true;
     for(const auto& m : m_sftpMounts) {
-        if(CanAccess(u, *m.share) && IsAncestorVPath(vpath, m.vpath))
+        if(CanAccess(u, *m.share, "sftp") && IsAncestorVPath(vpath, m.vpath))
             return true;
     }
     return false;
@@ -929,7 +986,7 @@ void CShareManager::StartSmb() {
         User u;
         if(!LookupUser(user, u))
             return;
-        for(const ShareDef* def : SharesFor(u)) {
+        for(const ShareDef* def : SharesFor(u, "smb")) {
             if(def == nullptr)
                 continue;
             uvNetPlus::Smb::SmbShareEntry e;
@@ -953,7 +1010,7 @@ void CShareManager::StartSmb() {
             LINAS_WARN("SMB: 用户 %s 不存在，拒绝共享 %s", user.c_str(), share.c_str());
             return false;
         }
-        if(!CanAccess(u, *def)) {
+        if(!CanAccess(u, *def, "smb")) {
             LINAS_WARN("SMB: 用户 %s(%s) 无权访问共享 %s", u.name.c_str(), u.role.c_str(),
                        def->name.c_str());
             return false;
@@ -1086,7 +1143,7 @@ void CShareManager::StartWebDav() {
 
             const ShareDef* share = nullptr;
             std::string rest;
-            if(!Resolve(user, path, share, rest)) {
+            if(!Resolve(user, path, share, rest, "webdav")) {
                 res.WriteHead(404, "Not Found", "Content-Length: 0\r\n");
                 res.End();
                 return false;
@@ -1096,7 +1153,7 @@ void CShareManager::StartWebDav() {
                           || msg.method == METHOD::MKCOL || msg.method == METHOD::COPY
                           || msg.method == METHOD::MOVE || msg.method == METHOD::PROPPATCH
                           || msg.method == METHOD::LOCK || msg.method == METHOD::UNLOCK);
-            if(write && (share == nullptr || !CanWrite(user, *share))) {
+            if(write && (share == nullptr || !CanWrite(user, *share, "webdav"))) {
                 res.WriteHead(403, "Forbidden", "Content-Length: 0\r\n");
                 res.End();
                 return false;

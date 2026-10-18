@@ -94,7 +94,7 @@ bool CWebDavShare::List(const std::string& path, std::vector<uvNetPlus::WebDav::
         return false;
 
     if(share == nullptr) {
-        for(const ShareDef* s : m_manager.SharesFor(m_user)) {
+        for(const ShareDef* s : m_manager.SharesFor(m_user, "webdav")) {
             uvNetPlus::WebDav::CDavResource resource;
             resource.exists = true;
             resource.href = "/" + s->name;

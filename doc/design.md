@@ -177,6 +177,18 @@ Scan(root)
   uvnetplus 的 SMB 服务端（`uvNetPlus::Smb::CSmbServer`，SMB 2.0.2/2.1/3.0/3.0.2/3.1.1
   + NTLMv2 + 报文签名（2.x HMAC-SHA256 / 3.x AES-128-CMAC）+ 可选 AES-128-CCM/GCM
   加密，协议/服务端在 uvnetplus 侧实现）。
+- **细粒度权限（L3）**：共享除 `roles`（角色白名单）外新增
+  `users=`（用户名白名单）与 `services=`（服务白名单：ftp/webdav/smb/sftp），
+  统一由 `CShareManager::CanAccess(user, share, service)` 判定：
+  服务白名单对**所有**用户（含管理员）生效；用户名白名单与角色白名单对非管理员
+  生效（管理员始终可访问，与既有角色语义一致）。四处入口都带服务名：
+  FTP（`Resolve`/`SharesFor`/`CanWrite` → "ftp"）、WebDAV（入口预授权与根列举 →
+  "webdav"）、SMB（`OnShareEnum`/`OnShareConnect` → "smb"）、SFTP（启动时挂载表
+  按 `ServiceAllowed(...,"sftp")` 过滤 + `SftpAllowed` → "sftp"）。
+  实测（真实进程，4 个共享：`smbshare` 仅 smb、`bobshare` 仅 bob）：
+  FTP/WebDAV/SFTP 根列表均不含 `smbshare`（直连被拒/404/[Errno 13]），SMB srvsvc
+  枚举与 TREE_CONNECT 正常；`bobshare` 对 admin/bob 可见可用、对 alice 在四个
+  服务上均不可见（SMB 0xc00000cc）。
 - **多共享 + 权限**：共享以 `[Share.<name>]` 段定义，含 `path`、`writable`、
   `roles`（允许访问的角色，空=任意已登录）。管理员可访问全部共享；写入还需
   该共享 `writable=true`。FTP 根目录列出可访问的共享；WebDAV 以 `/<share>/…`
