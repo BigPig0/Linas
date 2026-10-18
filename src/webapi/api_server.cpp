@@ -543,6 +543,21 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         return;
     }
 
+    if(path == "/api/system") {
+        HandleSystem(response);
+        return;
+    }
+
+    if(path == "/api/logs") {
+        HandleLogs(query, response);
+        return;
+    }
+
+    if(path == "/api/shares") {
+        HandleShares(response);
+        return;
+    }
+
     if(path == "/api/media/albums") {
         // 相册分组：by=date|day|place|type|format
         std::string by = QueryValue(query, "by");
@@ -655,6 +670,224 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
     }
 
     SendError(response, 404, "not found");
+}
+
+void CApiServer::HandleSystem(uvNetPlus::Http::CHttpResponse& response)
+{
+    const auto uptime = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::steady_clock::now() - m_started).count();
+
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "app", m_app->Name().c_str());
+    cJSON_AddStringToObject(root, "version", Version());
+    cJSON_AddNumberToObject(root, "uptime", static_cast<double>(uptime));
+    cJSON_AddStringToObject(root, "host", m_host.c_str());
+    cJSON_AddNumberToObject(root, "port", m_port);
+    cJSON_AddBoolToObject(root, "authRequired", m_authRequired);
+
+    // 本进程已加载的模块（决定本进程实际提供哪些服务）
+    cJSON* modules = cJSON_CreateArray();
+    for(const auto& name : m_app->ModuleNames())
+        cJSON_AddItemToArray(modules, cJSON_CreateString(name.c_str()));
+    cJSON_AddItemToObject(root, "modules", modules);
+
+    // 配置摘要（只读展示；改配置请编辑 conf 后重启对应程序）
+    cJSON* config = cJSON_CreateObject();
+    const DbConfig db = CApplication::DatabaseConfig();
+    cJSON_AddStringToObject(config, "database", db.Describe().c_str());
+    cJSON_AddStringToObject(config, "logFile", m_app->LogFilePath().c_str());
+
+    cJSON* media = cJSON_CreateObject();
+    cJSON_AddStringToObject(media, "scanDir", CConfig::Get("Media", "scanDir", "./media").c_str());
+    cJSON_AddNumberToObject(media, "scanInterval",
+                            CConfig::GetInt("Media", "scanInterval", 300));
+    cJSON_AddNumberToObject(media, "thumbSize", CConfig::GetInt("Media", "thumbSize", 320));
+    cJSON_AddBoolToObject(media, "incremental", CConfig::GetBool("Media", "incremental", true));
+    cJSON_AddItemToObject(config, "media", media);
+
+    cJSON* share = cJSON_CreateObject();
+    cJSON_AddBoolToObject(share, "enable", CConfig::GetBool("Share", "enable", true));
+    cJSON_AddNumberToObject(share, "ftpPort", CConfig::GetInt("Share", "ftpPort", 2121));
+    cJSON_AddNumberToObject(share, "webdavPort", CConfig::GetInt("Share", "webdavPort", 8081));
+    cJSON_AddNumberToObject(share, "sftpPort", CConfig::GetInt("Share", "sftpPort", 2022));
+    cJSON_AddNumberToObject(share, "smbPort", CConfig::GetInt("Share", "smbPort", 445));
+    cJSON_AddBoolToObject(share, "smbEncrypt", CConfig::GetBool("Share", "smbEncrypt", false));
+    cJSON_AddBoolToObject(share, "smbOplocks", CConfig::GetBool("Share", "smbOplocks", false));
+    cJSON_AddBoolToObject(share, "smbLeases", CConfig::GetBool("Share", "smbLeases", false));
+    cJSON_AddBoolToObject(share, "smbCompress", CConfig::GetBool("Share", "smbCompress", false));
+    cJSON_AddBoolToObject(share, "smbIpc", CConfig::GetBool("Share", "smbIpc", false));
+    cJSON_AddStringToObject(share, "smbDomain",
+                            CConfig::Get("Share", "smbDomain", "WORKGROUP").c_str());
+    cJSON_AddBoolToObject(share, "discover", CConfig::GetBool("Share", "discover", false));
+    cJSON_AddNumberToObject(share, "wsdPort", CConfig::GetInt("Share", "wsdPort", 3702));
+    cJSON_AddNumberToObject(share, "nbnsPort", CConfig::GetInt("Share", "nbnsPort", 137));
+    cJSON_AddItemToObject(config, "share", share);
+
+    cJSON* web = cJSON_CreateObject();
+    cJSON_AddStringToObject(web, "staticDir", m_staticDir.c_str());
+    cJSON_AddNumberToObject(web, "sessionTtl", m_sessionTtl);
+    cJSON_AddItemToObject(config, "web", web);
+    cJSON_AddItemToObject(root, "config", config);
+
+    // 运行时概览：磁盘 / 存储池卷 / 媒体库
+    cJSON* runtime = cJSON_CreateObject();
+    cJSON_AddNumberToObject(runtime, "media", static_cast<double>(m_store.CountMedia()));
+    if(auto* storage = dynamic_cast<CStorageManager*>(m_app->FindModule("storage"))) {
+        cJSON* disks = cJSON_CreateArray();
+        for(const auto& disk : storage->Disks()) {
+            cJSON* d = cJSON_CreateObject();
+            cJSON_AddStringToObject(d, "mountPoint", disk.mountPoint.c_str());
+            cJSON_AddNumberToObject(d, "total", static_cast<double>(disk.totalBytes));
+            cJSON_AddNumberToObject(d, "free", static_cast<double>(disk.freeBytes));
+            cJSON_AddItemToArray(disks, d);
+        }
+        cJSON_AddItemToObject(runtime, "disks", disks);
+        cJSON_AddNumberToObject(runtime, "pools", static_cast<double>(storage->ListPools().size()));
+        cJSON_AddNumberToObject(runtime, "volumes",
+                                static_cast<double>(storage->ListVolumes().size()));
+    }
+    cJSON_AddItemToObject(root, "runtime", runtime);
+
+    SendJson(response, root);
+    cJSON_Delete(root);
+}
+
+void CApiServer::HandleLogs(const std::string& query, uvNetPlus::Http::CHttpResponse& response)
+{
+    int lines = QueryInt(query, "lines", 200);
+    if(lines <= 0)
+        lines = 200;
+    if(lines > 500)
+        lines = 500;                    // 限制返回量
+
+    const std::string logFile = m_app->LogFilePath();
+    if(logFile.empty()) {
+        SendError(response, 503, "log file not configured");
+        return;
+    }
+    std::ifstream in(logFile, std::ios::binary);
+    if(!in.is_open()) {
+        SendError(response, 404, "log file not found");
+        return;
+    }
+    // 从文件尾向前扫描取最后 lines 行（避免整文件读入内存）
+    in.seekg(0, std::ios::end);
+    const std::streamoff size = in.tellg();
+    const std::streamoff window = 256 * 1024;   // 最多回看 256 KiB
+    const std::streamoff begin = size > window ? size - window : 0;
+    in.seekg(begin);
+    std::string buf(static_cast<size_t>(size - begin), '\0');
+    in.read(&buf[0], static_cast<std::streamsize>(buf.size()));
+    buf.resize(static_cast<size_t>(in.gcount()));
+
+    std::vector<std::string> all;
+    std::string cur;
+    for(char c : buf) {
+        if(c == '\n') {
+            all.push_back(cur);
+            cur.clear();
+        } else if(c != '\r') {
+            cur.push_back(c);
+        }
+    }
+    if(!cur.empty())
+        all.push_back(cur);
+    const size_t from = all.size() > static_cast<size_t>(lines)
+                            ? all.size() - static_cast<size_t>(lines) : 0;
+
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "file", logFile.c_str());
+    cJSON_AddNumberToObject(root, "total", static_cast<double>(all.size()));
+    cJSON_AddBoolToObject(root, "truncated", begin > 0);
+    cJSON* arr = cJSON_CreateArray();
+    for(size_t i = from; i < all.size(); ++i)
+        cJSON_AddItemToArray(arr, cJSON_CreateString(all[i].c_str()));
+    cJSON_AddItemToObject(root, "lines", arr);
+    SendJson(response, root);
+    cJSON_Delete(root);
+}
+
+void CApiServer::HandleShares(uvNetPlus::Http::CHttpResponse& response)
+{
+    // 以配置文件为准（本进程可能未加载 share 模块）；同时给出逐服务可见性派生
+    std::vector<std::string> names;
+    {
+        const std::string list = CConfig::Get("Share", "shares", "");
+        std::string cur;
+        for(char c : list) {
+            if(c == ',') {
+                if(!cur.empty()) names.push_back(cur);
+                cur.clear();
+            } else if(!std::isspace(static_cast<unsigned char>(c))) {
+                cur.push_back(c);
+            }
+        }
+        if(!cur.empty())
+            names.push_back(cur);
+    }
+
+    auto splitList = [](const std::string& text) {
+        std::vector<std::string> out;
+        std::string cur;
+        for(char c : text) {
+            if(c == ',') {
+                if(!cur.empty()) out.push_back(cur);
+                cur.clear();
+            } else if(!std::isspace(static_cast<unsigned char>(c))) {
+                cur.push_back(c);
+            }
+        }
+        if(!cur.empty())
+            out.push_back(cur);
+        return out;
+    };
+
+    cJSON* root = cJSON_CreateArray();
+    for(const auto& name : names) {
+        const std::string section = "Share." + name;
+        const std::string path = CConfig::Get(section, "path", "");
+        if(path.empty())
+            continue;
+        const bool writable = CConfig::GetBool(section, "writable", true);
+        const auto roles = splitList(CConfig::Get(section, "roles", ""));
+        const auto users = splitList(CConfig::Get(section, "users", ""));
+        const auto services = splitList(CConfig::Get(section, "services", ""));
+        auto exposed = [&services](const std::string& svc) {
+            if(services.empty())
+                return true;
+            for(const auto& s : services)
+                if(s == svc)
+                    return true;
+            return false;
+        };
+
+        cJSON* item = cJSON_CreateObject();
+        cJSON_AddStringToObject(item, "name", name.c_str());
+        cJSON_AddStringToObject(item, "path", path.c_str());
+        cJSON_AddBoolToObject(item, "writable", writable);
+        cJSON_AddBoolToObject(item, "smbEncrypt",
+                              CConfig::GetBool(section, "smbEncrypt", false));
+        std::error_code ec;
+        cJSON_AddBoolToObject(item, "pathExists", fs::exists(path, ec));
+        cJSON* r = cJSON_CreateArray();
+        for(const auto& v : roles) cJSON_AddItemToArray(r, cJSON_CreateString(v.c_str()));
+        cJSON_AddItemToObject(item, "roles", r);
+        cJSON* u = cJSON_CreateArray();
+        for(const auto& v : users) cJSON_AddItemToArray(u, cJSON_CreateString(v.c_str()));
+        cJSON_AddItemToObject(item, "users", u);
+        cJSON* s = cJSON_CreateArray();
+        for(const auto& v : services) cJSON_AddItemToArray(s, cJSON_CreateString(v.c_str()));
+        cJSON_AddItemToObject(item, "services", s);
+        cJSON* vis = cJSON_CreateObject();   // 逐服务可见性（L3）
+        cJSON_AddBoolToObject(vis, "ftp", exposed("ftp"));
+        cJSON_AddBoolToObject(vis, "webdav", exposed("webdav"));
+        cJSON_AddBoolToObject(vis, "smb", exposed("smb"));
+        cJSON_AddBoolToObject(vis, "sftp", exposed("sftp"));
+        cJSON_AddItemToObject(item, "visible", vis);
+        cJSON_AddItemToArray(root, item);
+    }
+    SendJson(response, root);
+    cJSON_Delete(root);
 }
 
 void CApiServer::HandleUsers(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,

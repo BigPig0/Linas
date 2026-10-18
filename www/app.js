@@ -106,9 +106,11 @@ async function loadTab(tab) {
   panel.innerHTML = '加载中…';
   try {
     if (tab === 'disks') return renderDisks(panel, (await api('/api/disks')).json());
+    if (tab === 'shares') return renderShares(panel);
     if (tab === 'storage') return renderStorage(panel);
     if (tab === 'media') return renderMedia(panel, (await api('/api/media?limit=60')).json());
     if (tab === 'users') return renderUsers(panel, (await api('/api/users')).json());
+    if (tab === 'system') return renderSystem(panel);
   } catch (e) {
     if (String(e).includes('401')) { logout(); return; }
     panel.innerHTML = '<p class="error">加载失败</p>';
@@ -291,6 +293,64 @@ function bindMediaToolbar(panel, by) {
 
 function bindScan(panel) {
   bindMediaToolbar(panel, state.albumBy || 'date');
+}
+
+async function renderShares(panel) {
+  const shares = await (await api('/api/shares')).json();
+  if (!shares.length) {
+    panel.innerHTML = '<p>暂无共享（[Share] shares= 为空）</p>';
+    return;
+  }
+  const mark = (v) => v ? '✓' : '—';
+  let html = '<p class="muted">共享以配置文件为准（改配置后需重启对应程序）。' +
+    '「可见」列是该共享对四个服务的暴露情况（L3 的 services= 白名单）。</p>' +
+    '<table><thead><tr><th>名称</th><th>路径</th><th>权限</th><th>角色</th><th>用户</th>' +
+    '<th>可见（FTP/DAV/SMB/SFTP）</th><th>SMB 加密</th></tr></thead><tbody>';
+  for (const s of shares) {
+    const vis = s.visible || {};
+    html += `<tr><td>${s.name}</td>` +
+      `<td>${s.path}${s.pathExists ? '' : ' <span class="error">（目录不存在）</span>'}</td>` +
+      `<td>${s.writable ? '读写' : '只读'}</td>` +
+      `<td>${(s.roles && s.roles.length) ? s.roles.join(',') : '任意已登录'}</td>` +
+      `<td>${(s.users && s.users.length) ? s.users.join(',') : '不限'}</td>` +
+      `<td>${mark(vis.ftp)}/${mark(vis.webdav)}/${mark(vis.smb)}/${mark(vis.sftp)}</td>` +
+      `<td>${s.smbEncrypt ? '要求' : '可选'}</td></tr>`;
+  }
+  panel.innerHTML = html + '</tbody></table>';
+}
+
+async function renderSystem(panel) {
+  const sys = await (await api('/api/system')).json();
+  let logs = { lines: [] };
+  try {
+    logs = await (await api('/api/logs?lines=200')).json();   // 日志文件缺失时服务端返回错误
+  } catch (e) {
+    logs = { lines: ['（日志不可用：' + e + '）'] };
+  }
+  const cfg = sys.config || {};
+  const rt = sys.runtime || {};
+  const sh = cfg.share || {};
+  const md = cfg.media || {};
+  let html = '<div class="toolbar"><button id="reloadLogs">刷新日志</button></div>';
+  html += '<h3>运行状态</h3><table><tbody>' +
+    `<tr><td>程序</td><td>${sys.app} v${sys.version}</td></tr>` +
+    `<tr><td>运行时长</td><td>${Math.floor(sys.uptime / 60)} 分 ${sys.uptime % 60} 秒</td></tr>` +
+    `<tr><td>监听</td><td>${sys.host}:${sys.port}（鉴权：${sys.authRequired ? '开' : '关'}）</td></tr>` +
+    `<tr><td>本进程模块</td><td>${(sys.modules || []).join(', ')}</td></tr>` +
+    `<tr><td>数据库</td><td>${cfg.database}</td></tr>` +
+    `<tr><td>日志文件</td><td>${cfg.logFile || '(未配置)'}</td></tr>` +
+    `<tr><td>媒体库</td><td>扫描目录 ${md.scanDir}，周期 ${md.scanInterval}s，缩略图 ${md.thumbSize}px，` +
+      `已索引 ${rt.media}</td></tr>` +
+    `<tr><td>存储</td><td>池 ${rt.pools ?? '-'} 个 / 卷 ${rt.volumes ?? '-'} 个 / 磁盘 ${(rt.disks || []).length} 个</td></tr>` +
+    `<tr><td>共享服务端口</td><td>FTP ${sh.ftpPort} · WebDAV ${sh.webdavPort} · SFTP ${sh.sftpPort} · SMB ${sh.smbPort}` +
+      `（加密 ${sh.smbEncrypt ? '要求' : '可选'}，oplock ${sh.smbOplocks ? '开' : '关'}）</td></tr>` +
+    `<tr><td>局域网发现</td><td>${sh.discover ? `开（WSD ${sh.wsdPort} / NBNS ${sh.nbnsPort}）` : '关'}</td></tr>` +
+    '</tbody></table>';
+  html += '<h3>日志（尾部 200 行）</h3>' +
+    `<pre class="logs">${(logs.lines || []).map(l => l.replace(/&/g, '&amp;').replace(/</g, '&lt;')).join('\n')}</pre>`;
+  panel.innerHTML = html;
+  const btn = panel.querySelector('#reloadLogs');
+  if (btn) btn.onclick = () => renderSystem(panel);
 }
 
 async function renderUsers(panel, promise) {

@@ -65,6 +65,15 @@ private:
     void HandleStorage(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
                        const std::string& query, uvNetPlus::Http::CHttpResponse& response);
 
+    /** 系统状态：版本/运行时长/模块/配置摘要/服务端口（仅管理员）。 */
+    void HandleSystem(uvNetPlus::Http::CHttpResponse& response);
+
+    /** 日志尾部（仅管理员；lines ≤ 500，防目录穿越）。 */
+    void HandleLogs(const std::string& query, uvNetPlus::Http::CHttpResponse& response);
+
+    /** 共享现状（配置 + 逐服务可见性；不依赖本进程是否加载 share 模块）。 */
+    void HandleShares(uvNetPlus::Http::CHttpResponse& response);
+
     /** 用户管理接口（仅管理员）。 */
     void HandleUsers(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
                      const std::string& query, uvNetPlus::Http::CHttpResponse& response);
