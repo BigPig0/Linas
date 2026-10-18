@@ -1059,6 +1059,9 @@ void CApiServer::HealthSummary(cJSON* root) {
             if(smart.available && smart.health == "FAILED") {
                 degraded = true;
                 reasons.push_back("磁盘 SMART 失败: " + disk.name);
+            } else if(smart.available && smart.health == "WARN") {
+                degraded = true;                       // 触发阈值（温度/重映射/待映射）
+                reasons.push_back("磁盘 SMART 告警: " + disk.name + "（" + smart.detail + "）");
             }
         }
     }
@@ -1157,6 +1160,13 @@ void CApiServer::HandleMetrics(uvNetPlus::Http::CHttpResponse& response) {
                 << disk.totalBytes << "\n";
             out << "linas_disk_free_bytes{mount=\"" << disk.mountPoint << "\"} "
                 << disk.freeBytes << "\n";
+            const SmartInfo smart = storage->CachedSmart(disk.name);
+            if(smart.available && smart.temperatureC >= 0)
+                out << "linas_disk_temperature_celsius{device=\"" << disk.name << "\"} "
+                    << smart.temperatureC << "\n";
+            if(smart.available && smart.reallocatedSectors >= 0)
+                out << "linas_disk_reallocated_sectors{device=\"" << disk.name << "\"} "
+                    << smart.reallocatedSectors << "\n";
         }
     }
 
@@ -1837,6 +1847,14 @@ void CApiServer::HandleStorage(uvNetPlus::Http::CHttpMsg& msg, const std::string
             cJSON_AddStringToObject(item, "health",
                                     info.health.empty() ? "UNKNOWN" : info.health.c_str());
             cJSON_AddStringToObject(item, "detail", info.detail.c_str());
+            if(info.temperatureC >= 0)
+                cJSON_AddNumberToObject(item, "temperature", info.temperatureC);
+            if(info.reallocatedSectors >= 0)
+                cJSON_AddNumberToObject(item, "reallocatedSectors",
+                                        static_cast<double>(info.reallocatedSectors));
+            if(info.pendingSectors >= 0)
+                cJSON_AddNumberToObject(item, "pendingSectors",
+                                        static_cast<double>(info.pendingSectors));
             cJSON_AddItemToArray(root, item);
         }
         SendJson(response, root);
@@ -1852,6 +1870,20 @@ void CApiServer::HandleStorage(uvNetPlus::Http::CHttpMsg& msg, const std::string
         cJSON_AddBoolToObject(root, "available", info.available);
         cJSON_AddStringToObject(root, "health", info.health.c_str());
         cJSON_AddStringToObject(root, "detail", info.detail.c_str());
+        if(info.temperatureC >= 0)
+            cJSON_AddNumberToObject(root, "temperature", info.temperatureC);
+        if(info.powerOnHours >= 0)
+            cJSON_AddNumberToObject(root, "powerOnHours", static_cast<double>(info.powerOnHours));
+        if(info.reallocatedSectors >= 0)
+            cJSON_AddNumberToObject(root, "reallocatedSectors",
+                                    static_cast<double>(info.reallocatedSectors));
+        if(info.pendingSectors >= 0)
+            cJSON_AddNumberToObject(root, "pendingSectors",
+                                    static_cast<double>(info.pendingSectors));
+        if(info.mediaErrors >= 0)
+            cJSON_AddNumberToObject(root, "mediaErrors", static_cast<double>(info.mediaErrors));
+        if(!info.model.empty())
+            cJSON_AddStringToObject(root, "model", info.model.c_str());
         SendJson(response, root);
         cJSON_Delete(root);
         return;

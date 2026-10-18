@@ -88,6 +88,9 @@ bool CStorageManager::Init(CApplication& app) {
     m_defaultPool = CConfig::Get("Storage", "defaultPool", "");
     m_smartInterval = static_cast<unsigned>(
         CConfig::GetInt("Storage", "smartInterval", 0));   // 秒；0 = 不周期采样
+    m_smartTempWarnC = CConfig::GetInt("Storage", "smartTempWarnC", 50);
+    m_smartTempCritC = CConfig::GetInt("Storage", "smartTempCritC", 60);
+    m_smartMaxRealloc = CConfig::GetInt("Storage", "smartMaxReallocated", 0);
 
     const DbConfig dbConfig = CApplication::DatabaseConfig();   // L2：后端可切换
     std::error_code ec;
@@ -484,6 +487,12 @@ void CStorageManager::SetSmartInterval(unsigned intervalSec) {
     m_smartInterval = intervalSec;
 }
 
+void CStorageManager::SetSmartThresholds(int tempWarnC, int tempCritC, int64_t maxReallocated) {
+    m_smartTempWarnC = tempWarnC;
+    m_smartTempCritC = tempCritC;
+    m_smartMaxRealloc = maxReallocated < 0 ? 0 : maxReallocated;
+}
+
 SmartInfo CStorageManager::CachedSmart(const std::string& device) const {
     auto it = m_smartCache.find(device);
     if(it != m_smartCache.end())
@@ -510,7 +519,7 @@ SmartInfo CStorageManager::Smart(const std::string& device) {
         }
     }
 
-    std::string command = "smartctl -H " + device + " 2>&1";
+    std::string command = "smartctl -H -A " + device + " 2>&1";
     FILE* pipe = popen(command.c_str(), "r");
     if(pipe == nullptr) {
         info.detail = "无法执行 smartctl";
@@ -532,15 +541,120 @@ SmartInfo CStorageManager::Smart(const std::string& device) {
     }
 
     info.available = true;
+    std::string overall;
     if(output.find("PASSED") != std::string::npos || output.find("OK") != std::string::npos)
-        info.health = "PASSED";
+        overall = "PASSED";
     else if(output.find("FAILED") != std::string::npos)
-        info.health = "FAILED";
+        overall = "FAILED";
     else
-        info.health = "UNKNOWN";
+        overall = "UNKNOWN";
 
-    size_t nl = output.find('\n');
-    info.detail = nl == std::string::npos ? output : output.substr(0, nl);
+    // ---- 解析明细（ATA 属性表 / NVMe 文本）----
+    auto parseRaw = [](const std::string& line, const std::string& key, int64_t& out) {
+        const size_t p = line.find(key);
+        if(p == std::string::npos)
+            return false;
+        const char* s = line.c_str() + p + key.size();
+        while(*s == ' ' || *s == '\t')
+            ++s;
+        char* end = nullptr;
+        const long long v = std::strtoll(s, &end, 10);
+        if(end == s)
+            return false;
+        out = v;
+        return true;
+    };
+    std::istringstream lines(output);
+    std::string line;
+    while(std::getline(lines, line)) {
+        // ATA：ID# ATTRIBUTE_NAME ... RAW_VALUE（末列，可能带 "(Min/Max …)"）
+        const size_t name = line.find("_");
+        if(name != std::string::npos && line.size() > 8
+           && std::isdigit(static_cast<unsigned char>(line[2]))) {
+            auto rawValue = [&line]() -> int64_t {
+                // 取 " - " 之后的第一个数字（raw 值列）
+                const size_t dash = line.rfind(" - ");
+                if(dash == std::string::npos)
+                    return -1;
+                const char* s = line.c_str() + dash + 3;
+                while(*s == ' ' || *s == '\t')
+                    ++s;
+                char* end = nullptr;
+                const long long v = std::strtoll(s, &end, 10);
+                return end == s ? -1 : v;
+            };
+            if(line.find("Reallocated_Sector_Ct") != std::string::npos
+               || line.find("Reallocated_Event_Count") != std::string::npos)
+                info.reallocatedSectors = rawValue();
+            else if(line.find("Power_On_Hours") != std::string::npos)
+                info.powerOnHours = rawValue();
+            else if(line.find("Temperature_Celsius") != std::string::npos
+                    || line.find("Airflow_Temperature_Cel") != std::string::npos) {
+                const int64_t v = rawValue();
+                if(v >= 0)
+                    info.temperatureC = static_cast<int>(v);
+            } else if(line.find("Current_Pending_Sector") != std::string::npos)
+                info.pendingSectors = rawValue();
+            else if(line.find("UDMA_CRC_Error_Count") != std::string::npos)
+                info.crcErrors = rawValue();
+        } else {
+            // NVMe：Temperature: / Power On Hours: / Media and Data Integrity Errors:
+            int64_t v = -1;
+            if(line.find("Temperature:") != std::string::npos && parseRaw(line, "Temperature:", v)
+               && v >= -273 && v < 200)
+                info.temperatureC = static_cast<int>(v);
+            else if(line.find("Power On Hours:") != std::string::npos
+                    && parseRaw(line, "Power On Hours:", v))
+                info.powerOnHours = v;
+            else if(line.find("Media and Data Integrity Errors:") != std::string::npos
+                    && parseRaw(line, "Media and Data Integrity Errors:", v))
+                info.mediaErrors = v;
+            else if(line.find("Available Spare:") != std::string::npos
+                    && parseRaw(line, "Available Spare:", v) && v < 10) {
+                info.detail = "可用备用空间不足（" + std::to_string(v) + "%）";
+            }
+        }
+    }
+
+    // ---- 阈值判定：FAILED > WARN（温度/重映射）> PASSED ----
+    bool warn = false;
+    if(info.temperatureC >= 0 && m_smartTempCritC > 0 && info.temperatureC >= m_smartTempCritC)
+        warn = true;
+    else if(info.temperatureC >= 0 && m_smartTempWarnC > 0
+            && info.temperatureC >= m_smartTempWarnC)
+        warn = true;
+    if(info.reallocatedSectors > m_smartMaxRealloc || info.pendingSectors > 0)
+        warn = true;
+    if(info.mediaErrors > 0)
+        warn = true;
+
+    info.health = (overall == "FAILED") ? "FAILED" : (warn ? "WARN" : overall);
+
+    std::ostringstream summary;
+    summary << (overall.empty() ? "UNKNOWN" : overall);
+    if(info.temperatureC >= 0)
+        summary << " 温度=" << info.temperatureC << "C";
+    if(info.powerOnHours >= 0)
+        summary << " 通电=" << info.powerOnHours << "h";
+    if(info.reallocatedSectors >= 0)
+        summary << " 重映射=" << info.reallocatedSectors;
+    if(info.pendingSectors >= 0)
+        summary << " 待映射=" << info.pendingSectors;
+    if(warn && info.health == "WARN")
+        summary << "（超过阈值 [" << m_smartTempWarnC << "C/" << m_smartTempCritC << "C/重映射≤"
+                << m_smartMaxRealloc << "]）";
+    info.detail = summary.str();
+    if(info.model.empty()) {
+        const size_t dm = output.find("Device Model:");
+        if(dm != std::string::npos) {
+            const size_t e = output.find('\n', dm);
+            std::string m = output.substr(dm + 13, e == std::string::npos ? std::string::npos
+                                                                          : e - dm - 13);
+            size_t b = m.find_first_not_of(" \t\r");
+            size_t en = m.find_last_not_of(" \t\r");
+            info.model = (b == std::string::npos) ? std::string() : m.substr(b, en - b + 1);
+        }
+    }
     return info;
 }
 

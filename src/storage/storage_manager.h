@@ -31,12 +31,19 @@ struct StoragePool {
     uint64_t    freeBytes = 0;
 };
 
-/** 磁盘 SMART 健康信息。 */
+/** 磁盘 SMART 健康信息（含常用明细属性）。 */
 struct SmartInfo {
     std::string device;
     bool        available = false;   // 是否成功取到 SMART（如未安装 smartctl 则为 false）
-    std::string health;              // PASSED / FAILED / UNKNOWN
+    std::string health;              // PASSED / WARN / FAILED / UNKNOWN
     std::string detail;              // 原始输出摘要
+    int         temperatureC = -1;   // 温度（-1 = 未知）
+    int64_t     powerOnHours = -1;   // 通电小时（-1 = 未知）
+    int64_t     reallocatedSectors = -1;   // 重映射扇区（ID 5）
+    int64_t     pendingSectors = -1;       // 待映射扇区（ID 197）
+    int64_t     crcErrors = -1;            // 接口 CRC 错误（ID 199）
+    int64_t     mediaErrors = -1;          // NVMe 数据完整性错误
+    std::string model;               // 型号（如可解析）
 };
 
 /** 存储卷：存储池下的一个目录。 */
@@ -94,7 +101,11 @@ public:
     bool SetQuota(const std::string& name, uint64_t quota);
     std::vector<StorageVolume> ListVolumes();
 
-    /** 读取磁盘 SMART 健康（依赖 smartctl；不可用时 available=false）。会阻塞调用线程。 */
+    /**
+     * 读取磁盘 SMART 健康与明细（smartctl -H -A；不可用时 available=false）。
+     * 会阻塞调用线程（应在工作线程调用）。health = PASSED/WARN/FAILED/UNKNOWN，
+     * WARN 由阈值（温度/重映射）判定。
+     */
     SmartInfo Smart(const std::string& device);
 
     /**
@@ -102,6 +113,8 @@ public:
      * 结果按设备名缓存，`GET /api/storage/health` 直接读取缓存（不阻塞事件循环）。
      */
     void SetSmartInterval(unsigned intervalSec);
+    /** SMART 告警阈值（[Storage] smartTempWarnC/smartTempCritC/smartMaxReallocated） */
+    void SetSmartThresholds(int tempWarnC, int tempCritC, int64_t maxReallocated);
     /** 取缓存的 SMART 结果；无缓存返回 available=false 且 detail 说明原因。 */
     SmartInfo CachedSmart(const std::string& device) const;
     /** 立即在后台线程采样一次（已采样中则忽略）。 */
@@ -129,6 +142,9 @@ private:
     unsigned              m_smartInterval = 0;       // 秒；0 = 不采样
     uint64_t              m_smartTimer = 0;          // 周期采样定时器
     bool                  m_smartSampling = false;   // 采样进行中（避免重入）
+    int                   m_smartTempWarnC = 50;     // 温度告警阈值
+    int                   m_smartTempCritC = 60;     // 温度严重阈值
+    int64_t               m_smartMaxRealloc = 0;     // 重映射扇区上限（超过即告警）
     uint64_t              m_timer = 0;
     unsigned              m_interval = 30;
     std::string           m_defaultPool;
