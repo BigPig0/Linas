@@ -92,7 +92,7 @@ Run(): 各模块 Init → 各模块 Start → uv_run() → 各模块 Stop → �
 | auth | `linas_auth` | 用户表、`SHA1(salt+password)` 口令 + NT 哈希（SMB 用）、管理员初始化、内存会话（登录/校验/注销） | 可用 |
 | share | `linas_share` | FTP + WebDAV + SFTP + SMB2 服务端（浏览/下载/上传/改名/增删/复制/移动，路径限定在共享根内） | 可用 |
 | webapi | `linas_webapi` | REST API + 令牌鉴权/角色授权 + 静态前端托管 + WebSocket 进度推送 | 可用 |
-| backup | `linas_backup` | 源目录周期性覆盖同步到目标目录 | 可用（默认关闭） |
+| backup | `linas_backup` | 多任务备份/同步（任务持久化于 DB、周期调度、后台线程执行、镜像模式、执行结果回写 + 事件推送） | 可用 |
 
 ### 媒体扫描（media）
 
@@ -149,6 +149,30 @@ HEIC/AVIF 只做识别（缩略图依赖 ffmpeg 的解码器，缺失时自动�
   类型 `照片:5`、格式 `jpg:5`；过滤 `geo=1→3`、`geo=0→2`、`q=2026_09→2`、
   `q=%25→0`（转义生效）、`from/to`、`order=time_asc`、`limit=2&offset=2`
   与 `X-Total-Count` 全部符合预期。
+
+### 备份任务（backup）
+
+任务定义持久化于 `backup_tasks` 表（名称唯一、源/目标、周期秒、镜像模式、启用、
+上次执行时间/耗时/复制/删除/错误），由 `GET/POST/DELETE /api/backup/*` 管理：
+
+- `GET  /api/backup/tasks`：列表（含运行时态 running 与上次结果）
+- `POST /api/backup/tasks`：新建（`{name,source,target,interval,mirror,enabled}`）；
+  校验任务名（1–64 字符、不含路径分隔符）、源/目标非空且不相同、**同名拒绝**（不使用
+  REPLACE 语义，避免静默覆盖既有任务）
+- `POST /api/backup/tasks/update`：修改（任务必须已存在）
+- `DELETE /api/backup/tasks?name=`：删除（运行中拒绝；不删除已备份数据）
+- `POST /api/backup/run`：立即执行（运行中拒绝；启用与否都可手动执行）
+
+**执行**：work 阶段在 `uv_queue_work` 工作线程做目录复制（覆盖式）与镜像删除
+（仅在镜像模式下删除目标中源已不存在的条目，自底向上清理），after 阶段回事件循环
+写库并发布 `backup.task` 事件（webapi 转发给 WebSocket，前端在备份页自动刷新）。
+周期任务由 `CScheduler::Every` 驱动，任务增删改后重建定时器。
+
+**兼容旧配置**：数据库为空且 `[Backup] enable=true` 时，用
+`[Backup] source/target/interval` 自动创建一个名为 `default` 的任务（其余情况不再读配置）。
+
+`linas-web` 现在同时加载 `backup` 模块（与 storage/media/auth 一致），
+`linas-backup` 仍可用于只跑备份的部署。
 
 ### 进度推送（WebSocket）
 
@@ -431,4 +455,6 @@ cmake --build build/Linas      # 不加 -j
   期间修复了 ludb 的 mysql 后端两处缺陷（`ludb_mysql_conn::execute()` 原为空实现
   → DDL/DML 全部被静默丢弃；`affected_rows()` 恒为 0），并在连接时显式关闭
   “默认强制 TLS”（预编译 libmariadb 默认要求 SSL，本地无证书的库会直接连不上）。
+- **备份**：多任务（建删改/立即执行/周期调度/镜像模式/执行结果与事件推送）已实现。
+  后续：备份历史与差异清单、保留策略（多版本快照/轮转）、限速与失败重试、源为多目录。
 - **框架**：更完善的指标采集（模块自注册 + 健康检查已实现）。

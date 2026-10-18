@@ -36,6 +36,14 @@ function handleWs(msg) {
     else if (d.state === 'done') $('wsStatus').textContent = `扫描完成：更新 ${d.indexed}，跳过 ${d.skipped}，删除 ${d.removed}`;
     if (state.tab === 'media') loadTab('media');
   }
+  if (msg.topic === 'backup.task') {
+    const d = msg.data || {};
+    if (d.state === 'start') $('wsStatus').textContent = `备份 ${d.task} 执行中…`;
+    else if (d.state === 'done') $('wsStatus').textContent =
+      `备份 ${d.task} 完成：复制 ${d.copied}${d.deleted ? '，删除 ' + d.deleted : ''}`;
+    else if (d.state === 'error') $('wsStatus').textContent = `备份 ${d.task} 失败：${d.error || ''}`;
+    if (state.tab === 'backup' && d.state !== 'start') setTimeout(() => loadTab('backup'), 300);
+  }
 }
 
 const $ = (id) => document.getElementById(id);
@@ -116,6 +124,7 @@ async function loadTab(tab) {
     if (tab === 'shares') return renderShares(panel);
     if (tab === 'storage') return renderStorage(panel);
     if (tab === 'media') return renderMedia(panel, (await api('/api/media?limit=60')).json());
+    if (tab === 'backup') return renderBackup(panel);
     if (tab === 'users') return renderUsers(panel, (await api('/api/users')).json());
     if (tab === 'system') return renderSystem(panel);
   } catch (e) {
@@ -404,6 +413,83 @@ async function renderSystem(panel) {
   panel.innerHTML = html;
   const btn = panel.querySelector('#reloadLogs');
   if (btn) btn.onclick = () => renderSystem(panel);
+}
+
+async function renderBackup(panel) {
+  let tasks = [];
+  try { tasks = await (await api('/api/backup/tasks')).json(); } catch (e) { tasks = []; }
+  let html = '<div class="toolbar">' +
+    (isAdmin() ? '<button id="newBackup">新建任务</button> ' : '') +
+    '<span class="muted">备份/同步：把源目录覆盖同步到目标目录；镜像模式会删除目标中源已不存在的文件。' +
+    '任务在后台线程执行，不阻塞服务。</span></div>';
+
+  if (!tasks.length) {
+    panel.innerHTML = html + '<p>暂无备份任务</p>';
+    bindBackupToolbar(panel, tasks);
+    return;
+  }
+  html += '<table><thead><tr><th>名称</th><th>源 → 目标</th><th>周期</th><th>模式</th><th>启用</th>' +
+    '<th>上次执行</th><th>结果</th><th></th></tr></thead><tbody>';
+  for (const t of tasks) {
+    const result = t.running ? '运行中…'
+      : (t.error ? `<span class="error">失败：${t.error}</span>`
+                 : (t.lastRun ? `复制 ${t.copied}${t.deleted ? ' / 删除 ' + t.deleted : ''}（${(t.lastDurationMs / 1000).toFixed(1)}s）` : '未执行'));
+    html += `<tr><td>${t.name}</td>` +
+      `<td>${t.source} → ${t.target}</td>` +
+      `<td>${t.interval ? t.interval + 's' : '仅手动'}</td>` +
+      `<td>${t.mirror ? '镜像' : '同步'}</td>` +
+      `<td>${t.enabled ? '是' : '否'}</td>` +
+      `<td>${t.lastRun ? fmtTime(t.lastRun) : '-'}</td>` +
+      `<td>${result}</td><td>` +
+      (admin ? `<button data-run-task="${t.name}">执行</button> ` +
+               `<button data-edit-task="${t.name}">编辑</button> ` +
+               `<button data-del-task="${t.name}">删除</button>` : '') +
+      '</td></tr>';
+  }
+  panel.innerHTML = html + '</tbody></table>';
+  bindBackupToolbar(panel, tasks);
+}
+
+function bindBackupToolbar(panel, tasks) {
+  const newBtn = panel.querySelector('#newBackup');
+  if (newBtn) newBtn.onclick = async () => {
+    const name = prompt('任务名（唯一）'); if (!name) return;
+    const source = prompt('源目录', './media'); if (!source) return;
+    const target = prompt('目标目录', './backup/' + name); if (!target) return;
+    const interval = prompt('周期（秒，0=仅手动）', '3600');
+    const mirror = confirm('镜像模式（删除目标中源已不存在的文件）？取消则为普通同步');
+    await api('/api/backup/tasks', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, source, target, interval: parseInt(interval, 10) || 0, mirror, enabled: true })
+    });
+    loadTab('backup');
+  };
+  panel.querySelectorAll('[data-run-task]').forEach(b => b.onclick = async () => {
+    await api('/api/backup/run', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: b.dataset.runTask })
+    });
+    setTimeout(() => loadTab('backup'), 600);
+  });
+  panel.querySelectorAll('[data-edit-task]').forEach(b => b.onclick = async () => {
+    const t = tasks.find(x => x.name === b.dataset.editTask);
+    if (!t) return;
+    const source = prompt('源目录', t.source); if (!source) return;
+    const target = prompt('目标目录', t.target); if (!target) return;
+    const interval = prompt('周期（秒，0=仅手动）', String(t.interval));
+    const mirror = confirm('镜像模式？取消则为普通同步');
+    await api('/api/backup/tasks/update', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: t.name, source, target, interval: parseInt(interval, 10) || 0,
+                             mirror, enabled: t.enabled })
+    });
+    loadTab('backup');
+  });
+  panel.querySelectorAll('[data-del-task]').forEach(b => b.onclick = async () => {
+    if (!confirm('删除任务 ' + b.dataset.delTask + ' ？（不删除已备份数据）')) return;
+    await api('/api/backup/tasks?name=' + encodeURIComponent(b.dataset.delTask), { method: 'DELETE' });
+    loadTab('backup');
+  });
 }
 
 async function renderUsers(panel, promise) {

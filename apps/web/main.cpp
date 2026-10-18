@@ -12,6 +12,6 @@ int main(int argc, char** argv) {
     if(!app.Init(args.config, args.logConfig))
         return 1;
 
-    app.AddModulesFromConfig("storage,auth,media,webapi");
+    app.AddModulesFromConfig("storage,auth,media,backup,webapi");
     return app.Run();
 }
