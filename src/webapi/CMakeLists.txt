@@ -10,4 +10,5 @@ target_link_libraries(linas_webapi PUBLIC
     linas_storage
     linas_auth
     linas_media
-    linas_backup)
+    linas_backup
+    linas_share)

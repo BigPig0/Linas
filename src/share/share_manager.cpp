@@ -9,6 +9,7 @@
 #include "application.h"
 #include "base64.h"
 #include "config.h"
+#include "config_writer.h"
 #include "log.h"
 #include "share_path.h"
 
@@ -17,6 +18,19 @@ namespace fs = std::filesystem;
 namespace linas {
 
 namespace {
+
+/** 共享名比较：大小写不敏感（SMB/SFTP 语义） */
+bool IsSameName(const std::string& a, const std::string& b) {
+    if(a.size() != b.size())
+        return false;
+    for(size_t i = 0; i < a.size(); ++i) {
+        if(std::tolower(static_cast<unsigned char>(a[i]))
+           != std::tolower(static_cast<unsigned char>(b[i])))
+            return false;
+    }
+    return true;
+}
+
 
 std::vector<std::string> SplitList(const std::string& value) {
     std::vector<std::string> items;
@@ -84,27 +98,7 @@ struct FtpSession {
 // ============================ 生命周期 ============================
 
 void CShareManager::LoadShares() {
-    m_shares.clear();
-
-    std::string list = CConfig::Get("Share", "shares", "");
-    for(const auto& name : SplitList(list)) {
-        ShareDef share;
-        share.name = name;
-        share.path = CConfig::Get("Share." + name, "path", "");
-        if(share.path.empty())
-            continue;
-        share.writable = CConfig::GetBool("Share." + name, "writable", true);
-        share.roles = SplitList(CConfig::Get("Share." + name, "roles", ""));
-        // L3：用户名白名单 + 服务白名单（ftp/webdav/smb/sftp，空 = 全部）
-        share.users = SplitList(CConfig::Get("Share." + name, "users", ""));
-        for(auto& svc : SplitList(CConfig::Get("Share." + name, "services", ""))) {
-            for(char& c : svc)
-                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            share.services.push_back(svc);
-        }
-        share.smbEncrypt = CConfig::GetBool("Share." + name, "smbEncrypt", false);
-        m_shares.push_back(std::move(share));
-    }
+    m_shares = ParseSharesFromConfig();
 
     if(m_shares.empty()) {
         // 兼容旧配置：单个共享根
@@ -112,7 +106,8 @@ void CShareManager::LoadShares() {
         share.name = "root";
         share.path = CConfig::Get("Share", "root", "./share");
         share.writable = CConfig::GetBool("Share", "writable", true);
-        share.roles = SplitList(CConfig::Get("Share", "roles", ""));        m_shares.push_back(std::move(share));
+        share.roles = SplitList(CConfig::Get("Share", "roles", ""));
+        m_shares.push_back(std::move(share));
     }
 }
 
@@ -190,6 +185,7 @@ bool CShareManager::Init(CApplication& app) {
     m_tlsKey = CConfig::Get("Share", "tlsKey", "");
     m_tlsCa = CConfig::Get("Share", "tlsCa", "");
 
+    m_configFile = CConfig::File();
     LoadShares();
 
     std::error_code ec;
@@ -207,9 +203,155 @@ void CShareManager::Start() {
     StartSftp();
     StartSmb();
     StartDiscover();
+    StartConfigWatch(5);          // 配置文件变更轮询（在线编辑后热重载）
+}
+
+/*====================== 在线编辑：校验 / 写回 / 热重载 ======================*/
+
+bool CShareManager::ValidateShare(const ShareDef& share, bool isNew, std::string& error) const {
+    return ValidateShareChange(m_shares, share, isNew, error);
+}
+
+bool CShareManager::AddShare(const ShareDef& share, bool createDir, std::string& error) {
+    if(!ValidateShare(share, true, error))
+        return false;
+    if(createDir) {
+        std::error_code ec;
+        fs::create_directories(share.path, ec);
+        if(ec) {
+            error = "创建共享目录失败: " + ec.message();
+            return false;
+        }
+    }
+    std::vector<ShareDef> next = m_shares;
+    next.push_back(share);
+    if(!CConfigWriter::WriteShares(m_configFile, next, error))
+        return false;
+    if(!Reload()) {
+        error = "配置已写入但重载失败";
+        return false;
+    }
+    LINAS_INFO("已新增共享: %s → %s（%s）", share.name.c_str(), share.path.c_str(),
+               share.writable ? "读写" : "只读");
+    return true;
+}
+
+bool CShareManager::UpdateShare(const ShareDef& share, bool createDir, std::string& error) {
+    if(!ValidateShare(share, false, error))
+        return false;
+    bool found = false;
+    for(const auto& other : m_shares) {
+        if(IsSameName(other.name, share.name)) {
+            found = true;
+            break;
+        }
+    }
+    if(!found) {
+        error = "共享不存在";
+        return false;
+    }
+    if(createDir) {
+        std::error_code ec;
+        fs::create_directories(share.path, ec);
+        if(ec) {
+            error = "创建共享目录失败: " + ec.message();
+            return false;
+        }
+    }
+    std::vector<ShareDef> next;
+    for(const auto& other : m_shares) {
+        if(IsSameName(other.name, share.name))
+            next.push_back(share);
+        else
+            next.push_back(other);
+    }
+    if(!CConfigWriter::WriteShares(m_configFile, next, error))
+        return false;
+    if(!Reload()) {
+        error = "配置已写入但重载失败";
+        return false;
+    }
+    LINAS_INFO("已更新共享: %s → %s（%s）", share.name.c_str(), share.path.c_str(),
+               share.writable ? "读写" : "只读");
+    return true;
+}
+
+bool CShareManager::RemoveShare(const std::string& name, std::string& error) {
+    if(name.empty()) {
+        error = "缺少共享名";
+        return false;
+    }
+    std::vector<ShareDef> next;
+    bool found = false;
+    for(const auto& other : m_shares) {
+        if(IsSameName(other.name, name))
+            found = true;
+        else
+            next.push_back(other);
+    }
+    if(!found) {
+        error = "共享不存在";
+        return false;
+    }
+    if(next.empty()) {
+        error = "至少保留一个共享";
+        return false;
+    }
+    if(!CConfigWriter::WriteShares(m_configFile, next, error))
+        return false;
+    if(!Reload()) {
+        error = "配置已写入但重载失败";
+        return false;
+    }
+    LINAS_INFO("已删除共享定义: %s（目录保留）", name.c_str());
+    return true;
+}
+
+bool CShareManager::Reload() {
+    // util::Settings 是「带进程内缓存」的惰性读取：必须清缓存并重读文件，
+    // 否则配置已变但读到的仍是启动时的旧值（历史缺陷：热重载实际无效）
+    const bool reloaded = CConfig::Reload();
+    if(m_configFile.empty())
+        m_configFile = CConfig::File();
+    LINAS_INFO("共享配置重载: 文件重读=%s，shares=%s", reloaded ? "成功" : "失败（沿用旧配置）",
+               CConfig::Get("Share", "shares", "<none>").c_str());
+    LoadShares();
+    BuildSftpExposed();               // 重建 SFTP 挂载表（FTP/WebDAV/SMB 每次请求查表，自动生效）
+    m_lastReload = static_cast<int64_t>(std::time(nullptr));
+    // 记录当前配置状态，避免配置轮询把本次写入当成"外部变更"再触发一次
+    std::error_code ec;
+    const auto t = fs::last_write_time(m_configFile, ec);
+    m_lastStat = ec ? std::string() : (std::to_string(static_cast<long long>(t.time_since_epoch().count()))
+        + ":" + std::to_string(fs::file_size(m_configFile, ec)));
+    LINAS_INFO("共享配置已重载: %zu 个共享（配置文件 %s）", m_shares.size(),
+               m_configFile.c_str());
+    return !m_shares.empty();
+}
+
+void CShareManager::StartConfigWatch(unsigned intervalSec) {
+    if(intervalSec == 0 || m_configFile.empty())
+        return;
+    m_watchTimer = m_app->Scheduler().Every(
+        static_cast<uint64_t>(intervalSec) * 1000, [this]() {
+            std::error_code ec;
+            const auto t = fs::last_write_time(m_configFile, ec);
+            if(ec)
+                return;
+            const std::string stamp =
+                std::to_string(static_cast<long long>(t.time_since_epoch().count())) + ":"
+                + std::to_string(fs::file_size(m_configFile, ec));
+            if(stamp == m_lastStat)
+                return;
+            LINAS_INFO("检测到配置文件变更，热重载共享定义");
+            Reload();
+        });
 }
 
 void CShareManager::Stop() {
+    if(m_watchTimer != 0) {
+        m_app->Scheduler().Cancel(m_watchTimer);
+        m_watchTimer = 0;
+    }
     if(m_server) {
         m_server->Close();
         m_server.reset();
@@ -652,9 +794,11 @@ bool CShareManager::BuildSftpExposed() {
     std::vector<fs::path> abs;
     for(const auto& share : m_shares) {
         fs::path p = fs::weakly_canonical(fs::path(share.path), ec);
-        if(ec) {
-            LINAS_ERROR("SFTP: 共享 %s 路径无效: %s", share.name.c_str(), share.path.c_str());
-            return false;
+        if(ec) {   // 在线编辑期间路径可能暂时无效：跳过该共享而非整体失败
+            LINAS_WARN("SFTP: 共享 %s 路径无效（跳过）: %s", share.name.c_str(),
+                       share.path.c_str());
+            abs.push_back(fs::path("/nonexistent-linas-skip"));
+            continue;
         }
         abs.push_back(p);
     }

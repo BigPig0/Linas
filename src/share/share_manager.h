@@ -65,6 +65,23 @@ public:
     void Stop() override;
 
     // ---- 供 WebDAV 处理器使用的查询/授权接口 ----
+    /*---------- 在线编辑（写回 linas.conf + 热重载） ----------*/
+    /**
+     * 新增共享：校验名称/路径 → 写回配置文件 → 热重载。
+     * @param createDir true 时自动创建共享目录
+     */
+    bool AddShare(const ShareDef& share, bool createDir, std::string& error);
+    /** 修改共享（按名称定位）；不能改名（改名请删除后新增）。 */
+    bool UpdateShare(const ShareDef& share, bool createDir, std::string& error);
+    /** 删除共享（仅移除定义，不删除目录）。 */
+    bool RemoveShare(const std::string& name, std::string& error);
+    /** 从配置文件重新加载共享定义（热重载：FTP/WebDAV/SMB 立即生效，SFTP 挂载表重建） */
+    bool Reload();
+    /** 监听配置文件变化（秒；0 = 关闭），变更后自动 Reload() */
+    void StartConfigWatch(unsigned intervalSec);
+    /** 配置最后一次重载时间（unix 秒） */
+    int64_t LastReload() const { return m_lastReload; }
+
     /** 该用户可见的共享（不区分服务；等价 SharesFor(user, "")） */
     std::vector<const ShareDef*> SharesFor(const User& user) const;
     /**
@@ -107,6 +124,10 @@ private:
     void StartSmb();
     /** 局域网发现：WSD（WS-Discovery）+ NBNS 应答器 */
     void StartDiscover();
+    /** 写回配置前的一致性校验（名称/路径唯一性、路径合法性） */
+    bool ValidateShare(const ShareDef& share, bool isNew, std::string& error) const;
+    /** 重建 SFTP 挂载表（Reload 时调用） */
+    void BuildSftpMounts();
     void HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
                    uvNetPlus::Ftp::CFtpMsg& msg,
                    uvNetPlus::Ftp::CFtpResponse& response);
@@ -184,6 +205,10 @@ private:
     std::shared_ptr<uvNetPlus::Discover::CDiscoverResponder> m_discoverer;
 
     std::vector<ShareDef> m_shares;
+    std::string           m_configFile;      // 已加载的配置文件路径
+    uint64_t              m_watchTimer = 0;  // 配置变更轮询
+    std::string           m_lastStat;        // 上次看到的 (mtime,size)
+    int64_t               m_lastReload = 0;  // 上次重载时间
     std::string m_fallbackUser;
     std::string m_fallbackPassword;
     int         m_ftpPort = 2121;
