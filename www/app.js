@@ -305,7 +305,6 @@ async function renderMedia(panel, promise) {
   const by = state.albumBy || 'date';
   const album = state.albumKey || '';
   let html = '<div class="toolbar">' +
-    '<button id="exportAudit">导出 CSV</button>' +
     '<button id="scanBtn">立即扫描</button>' +
     '<label class="albumsel">相册：<select id="albumBy">' +
     ['date:按月', 'day:按日', 'place:按地点', 'type:按类型', 'format:按格式']
@@ -401,6 +400,7 @@ function bindScan(panel) {
 }
 
 async function renderShares(panel) {
+  const admin = isAdmin();
   const shares = await (await api('/api/shares')).json();
   if (!shares.length) {
     panel.innerHTML = '<p>暂无共享（[Share] shares= 为空）</p>';
@@ -408,7 +408,6 @@ async function renderShares(panel) {
   }
   const mark = (v) => v ? '✓' : '—';
   let html = '<div class="toolbar">' +
-    '<button id="exportAudit">导出 CSV</button>' +
     (isAdmin() ? '<button id="newShare">新建共享</button> ' : '') +
     '<span class="muted">共享定义保存在 linas.conf；保存后各服务进程会自动热重载（≤5 秒）。' +
     '「可见」列是该共享对四个服务的暴露情况（services= 白名单）。</span></div>' +
@@ -580,6 +579,7 @@ async function renderAudit(panel) {
   let rows = [];
   try { rows = await (await api('/api/audit?limit=200')).json(); } catch (e) { rows = []; }
   let html = '<div class="toolbar"><button id="reloadAudit">刷新</button> ' +
+    '<button id="exportAudit">导出 CSV</button> ' +
     '<span class="muted">最近 200 条：登录（成功/失败/锁定）与管理操作（共享/备份/存储/用户）。</span></div>';
   if (!rows.length) {
     panel.innerHTML = html + '<p>暂无审计记录</p>';
@@ -615,11 +615,13 @@ function bindAudit(panel) {
 }
 
 async function renderBackup(panel) {
+  const admin = isAdmin();
   let tasks = [];
   try { tasks = await (await api('/api/backup/tasks')).json(); } catch (e) { tasks = []; }
+  let history = [];
+  try { history = await (await api('/api/backup/history?limit=20')).json(); } catch (e) { history = []; }
   let html = '<div class="toolbar">' +
-    '<button id="exportAudit">导出 CSV</button>' +
-    (isAdmin() ? '<button id="newBackup">新建任务</button> ' : '') +
+    (admin ? '<button id="newBackup">新建任务</button> ' : '') +
     '<span class="muted">备份/同步：把源目录覆盖同步到目标目录；镜像模式会删除目标中源已不存在的文件。' +
     '任务在后台线程执行，不阻塞服务。</span></div>';
 
@@ -634,7 +636,9 @@ async function renderBackup(panel) {
     const result = t.running ? '运行中…'
       : (t.error ? `<span class="error">失败：${t.error}</span>`
                  : (t.lastRun ? `复制 ${t.copied}${t.skipped ? ' / 跳过 ' + t.skipped : ''}` +
-                     `${t.deleted ? ' / 清理 ' + t.deleted : ''}（${(t.lastDurationMs / 1000).toFixed(1)}s）`
+                     `${t.deleted ? ' / 清理 ' + t.deleted : ''}` +
+                     `${t.verified ? ' / 校验 ' + t.verified : ''}` +
+                     `${t.bytes ? ' / ' + humanSize(t.bytes) : ''}（${(t.lastDurationMs / 1000).toFixed(1)}s）`
                    : '未执行'));
     html += `<tr><td>${t.name}</td>` +
       `<td>${t.source} → ${t.target}</td>` +
@@ -651,7 +655,25 @@ async function renderBackup(panel) {
                `<button data-del-task="${t.name}">删除</button>` : '') +
       '</td></tr>';
   }
-  panel.innerHTML = html + '</tbody></table>';
+  html += '</tbody></table>';
+  html += '<h3>执行历史（最近 20 次）</h3>';
+  if (!history.length) {
+    html += '<p class="muted">暂无执行记录</p>';
+  } else {
+    html += '<table><thead><tr><th>任务</th><th>完成时间</th><th>结果</th><th>复制</th>' +
+      '<th>跳过</th><th>清理</th><th>校验</th><th>字节</th><th>耗时</th><th>错误</th></tr></thead><tbody>';
+    for (const h of history) {
+      const dur = h.finished && h.started ? (h.finished - h.started) : 0;
+      html += `<tr><td>${h.task}</td><td>${fmtTime(h.finished)}</td>` +
+        `<td>${h.ok ? '成功' : '<span class="error">失败</span>'}</td>` +
+        `<td>${h.copied}</td><td>${h.skipped}</td><td>${h.deleted}</td>` +
+        `<td>${h.verified}</td><td>${humanSize(h.bytes || 0)}</td>` +
+        `<td>${dur ? dur + 's' : '-'}</td>` +
+        `<td>${h.error ? `<span class="error">${h.error}</span>` : ''}</td></tr>`;
+    }
+    html += '</tbody></table>';
+  }
+  panel.innerHTML = html;
   bindBackupToolbar(panel, tasks);
 }
 
@@ -665,6 +687,7 @@ function bindBackupToolbar(panel, tasks) {
     const retryCount = parseInt(prompt('失败自动重试次数（0=不重试）', '0'), 10) || 0;
     const retryDelaySec = retryCount ? (parseInt(prompt('重试间隔（秒）', '60'), 10) || 60) : 60;
     const maxMB = parseInt(prompt('写入限速（MB/s，0=不限）', '0'), 10) || 0;
+    const verify = confirm('复制后做 SHA-1 校验（较慢，但可确认数据一致）？');
     const snapshot = confirm('版本化模式（每次复制到 target/<时间戳>/）？取消则为同步/镜像模式');
     let mirror = false, keepCount = 0;
     if (snapshot) {
@@ -676,7 +699,7 @@ function bindBackupToolbar(panel, tasks) {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name, source, target, interval: parseInt(interval, 10) || 0,
                              mirror, snapshot, keepCount, retryCount, retryDelaySec,
-                             maxBytesPerSec: maxMB * 1024 * 1024, enabled: true })
+                             maxBytesPerSec: maxMB * 1024 * 1024, verify, enabled: true })
     });
     loadTab('backup');
   };
@@ -696,6 +719,7 @@ function bindBackupToolbar(panel, tasks) {
     const retryCount = parseInt(prompt('失败自动重试次数（0=不重试）', String(t.retryCount || 0)), 10) || 0;
     const retryDelaySec = retryCount ? (parseInt(prompt('重试间隔（秒）', String(t.retryDelaySec || 60)), 10) || 60) : (t.retryDelaySec || 60);
     const maxMB = parseInt(prompt('写入限速（MB/s，0=不限）', String(Math.round((t.maxBytesPerSec || 0) / 1048576))), 10) || 0;
+    const verify = confirm('复制后做 SHA-1 校验？');
     const snapshot = confirm('版本化模式？取消 = 同步/镜像模式');
     let mirror = false, keepCount = 0;
     if (snapshot) {
@@ -707,7 +731,7 @@ function bindBackupToolbar(panel, tasks) {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: t.name, source, target, interval: parseInt(interval, 10) || 0,
                              mirror, snapshot, keepCount, retryCount, retryDelaySec,
-                             maxBytesPerSec: maxMB * 1024 * 1024, enabled: t.enabled })
+                             maxBytesPerSec: maxMB * 1024 * 1024, verify, enabled: t.enabled })
     });
     loadTab('backup');
   });

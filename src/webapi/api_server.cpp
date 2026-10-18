@@ -1011,6 +1011,9 @@ void CApiServer::HandleBackup(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             cJSON_AddNumberToObject(item, "copied", static_cast<double>(t.lastCopied));
             cJSON_AddNumberToObject(item, "deleted", static_cast<double>(t.lastDeleted));
             cJSON_AddNumberToObject(item, "skipped", static_cast<double>(t.lastSkipped));
+            cJSON_AddNumberToObject(item, "bytes", static_cast<double>(t.lastBytes));
+            cJSON_AddNumberToObject(item, "verified", static_cast<double>(t.lastVerified));
+            cJSON_AddBoolToObject(item, "verify", t.verify);
             if(!t.lastError.empty())
                 cJSON_AddStringToObject(item, "error", t.lastError.c_str());
             cJSON_AddItemToArray(root, item);
@@ -1032,6 +1035,7 @@ void CApiServer::HandleBackup(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         task.retryCount = static_cast<int>(jsonInt("retryCount", 0));
         task.retryDelaySec = static_cast<int>(jsonInt("retryDelaySec", 60));
         task.maxBytesPerSec = jsonInt("maxBytesPerSec", 0);
+        task.verify = jsonBool("verify", false);
         task.enabled = jsonBool("enabled", true);
         std::string error;
         if(backup->AddTask(task, error)) {
@@ -1055,6 +1059,7 @@ void CApiServer::HandleBackup(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         task.retryCount = static_cast<int>(jsonInt("retryCount", 0));
         task.retryDelaySec = static_cast<int>(jsonInt("retryDelaySec", 60));
         task.maxBytesPerSec = jsonInt("maxBytesPerSec", 0);
+        task.verify = jsonBool("verify", false);
         task.enabled = jsonBool("enabled", true);
         std::string error;
         if(backup->UpdateTask(task, error)) {
@@ -1075,6 +1080,32 @@ void CApiServer::HandleBackup(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         }
         else
             SendError(response, 400, error.c_str());
+        return;
+    }
+
+    // ---- 执行历史（最近 N 次；可按任务过滤）----
+    if(path == "/api/backup/history" && msg.method == METHOD::GET) {
+        const std::string task = UrlDecode(QueryValue(query, "task"));
+        const int limit = QueryInt(query, "limit", 100);
+        const int offset = QueryInt(query, "offset", 0);
+        cJSON* root = cJSON_CreateArray();
+        for(const auto& h : backup->ListHistory(task, limit, offset)) {
+            cJSON* item = cJSON_CreateObject();
+            cJSON_AddNumberToObject(item, "id", static_cast<double>(h.id));
+            cJSON_AddStringToObject(item, "task", h.task.c_str());
+            cJSON_AddNumberToObject(item, "started", static_cast<double>(h.started));
+            cJSON_AddNumberToObject(item, "finished", static_cast<double>(h.finished));
+            cJSON_AddBoolToObject(item, "ok", h.ok);
+            cJSON_AddNumberToObject(item, "copied", static_cast<double>(h.copied));
+            cJSON_AddNumberToObject(item, "skipped", static_cast<double>(h.skipped));
+            cJSON_AddNumberToObject(item, "deleted", static_cast<double>(h.deleted));
+            cJSON_AddNumberToObject(item, "verified", static_cast<double>(h.verified));
+            cJSON_AddNumberToObject(item, "bytes", static_cast<double>(h.bytes));
+            cJSON_AddStringToObject(item, "error", h.error.c_str());
+            cJSON_AddItemToArray(root, item);
+        }
+        SendJson(response, root);
+        cJSON_Delete(root);
         return;
     }
 
@@ -1141,6 +1172,7 @@ std::string CApiServer::NormalizePath(const std::string& rawPath) {
         "/api/metrics/history", "/api/media", "/api/media/albums",
         "/api/media/thumb", "/api/shares", "/api/shares/update", "/api/users",
         "/api/backup/tasks", "/api/backup/tasks/update", "/api/backup/run",
+        "/api/backup/history",
         "/api/storage/pools", "/api/storage/volumes", "/api/storage/volumes/quota",
         "/api/storage/volumes/rename", "/api/storage/volumes/move",
         "/api/storage/mount", "/api/storage/unmount", "/api/storage/smart",

@@ -6,8 +6,11 @@
 #include <chrono>
 #include <ctime>
 #include <thread>
+
+#include "sha1.h"
 #include <filesystem>
 #include <fstream>
+#include <set>
 
 #include <cJSON.h>
 
@@ -51,6 +54,8 @@ struct BackupJob {
     uint64_t       copied = 0;
     uint64_t       deleted = 0;
     uint64_t       skipped = 0;
+    uint64_t       verified = 0;
+    int64_t        bytes = 0;
     std::string    error;
     int64_t        startedMs = 0;
 };
@@ -97,6 +102,47 @@ private:
 
 
 } // namespace
+
+/** 源目录列表（支持 `,` 或 `;` 分隔的多个目录；按出现顺序） */
+std::vector<fs::path> SourceRoots(const std::string& source) {
+    std::vector<fs::path> out;
+    std::string cur;
+    auto flush = [&out, &cur]() {
+        size_t b = cur.find_first_not_of(" \t\r\n");
+        size_t e = cur.find_last_not_of(" \t\r\n");
+        if(b != std::string::npos)
+            out.emplace_back(cur.substr(b, e - b + 1));
+        cur.clear();
+    };
+    for(char c : source) {
+        if(c == ',' || c == ';')
+            flush();
+        else
+            cur += c;
+    }
+    flush();
+    return out;
+}
+
+/** 计算文件 SHA-1（hex）；失败返回 false */
+bool Sha1OfFile(const fs::path& path, std::string& hex) {
+    crypto::SHA1 sha;
+    uint8_t digest[20] = {0};
+    if(sha.File(path.string().c_str(), digest) == nullptr)
+        return false;
+    static const char* kHex = "0123456789abcdef";
+    hex.clear();
+    for(uint8_t b : digest) {
+        hex.push_back(kHex[b >> 4]);
+        hex.push_back(kHex[b & 0x0F]);
+    }
+    return true;
+}
+
+bool SameContent(const fs::path& a, const fs::path& b) {
+    std::string ha, hb;
+    return Sha1OfFile(a, ha) && Sha1OfFile(b, hb) && ha == hb;
+}
 
 /** 差异清单文件路径：<target>/.linas-backup-index */
 std::string CBackupManager::IndexPath(const BackupTask& task) {
@@ -145,6 +191,7 @@ bool CBackupManager::SaveIndex(const std::string& path,
 
 bool CBackupManager::Init(CApplication& app) {
     m_app = &app;
+    m_historyRetentionDays = CConfig::GetInt("Backup", "historyRetentionDays", 90);
     m_confEnable = CConfig::GetBool("Backup", "enable", false);
     m_confSource = CConfig::Get("Backup", "source", "./media");
     m_confTarget = CConfig::Get("Backup", "target", "./backup");
@@ -164,7 +211,7 @@ bool CBackupManager::Init(CApplication& app) {
 
 bool CBackupManager::InitSchema() {
     const SqlDialect sql = DialectOf(m_db);
-    return m_db.Execute(
+    if(!m_db.Execute(
         "CREATE TABLE IF NOT EXISTS backup_tasks ("
         "  id         " + std::string(sql.AutoIncrementPk()) + ","
         "  name       VARCHAR(128) UNIQUE,"
@@ -177,6 +224,9 @@ bool CBackupManager::InitSchema() {
         "  retry_count INTEGER,"
         "  retry_delay BIGINT,"
         "  max_bps    BIGINT,"
+        "  verify     INTEGER,"
+        "  last_bytes BIGINT,"
+        "  last_verified BIGINT,"
         "  enabled    INTEGER,"
         "  last_run   BIGINT,"
         "  last_ms    BIGINT,"
@@ -184,7 +234,8 @@ bool CBackupManager::InitSchema() {
         "  last_deleted BIGINT,"
         "  last_skipped BIGINT,"
         "  last_error VARCHAR(1024)"
-        ");");
+        ");"))
+        return false;
     // 兼容旧库（列已存在时会失败，忽略）
     m_db.Execute("ALTER TABLE backup_tasks ADD COLUMN snapshot INTEGER;");
     m_db.Execute("ALTER TABLE backup_tasks ADD COLUMN keep_count BIGINT;");
@@ -192,6 +243,26 @@ bool CBackupManager::InitSchema() {
     m_db.Execute("ALTER TABLE backup_tasks ADD COLUMN retry_delay BIGINT;");
     m_db.Execute("ALTER TABLE backup_tasks ADD COLUMN max_bps BIGINT;");
     m_db.Execute("ALTER TABLE backup_tasks ADD COLUMN last_skipped BIGINT;");
+    m_db.Execute("ALTER TABLE backup_tasks ADD COLUMN verify INTEGER;");
+    m_db.Execute("ALTER TABLE backup_tasks ADD COLUMN last_bytes BIGINT;");
+    m_db.Execute("ALTER TABLE backup_tasks ADD COLUMN last_verified BIGINT;");
+    // 执行历史（每次运行一条；成功与失败都记录）
+    const SqlDialect histSql = SqlDialect(m_db.Backend());
+    m_db.Execute(std::string("CREATE TABLE IF NOT EXISTS backup_history (")
+                 + "  id       " + histSql.AutoIncrementPk() + ","
+                 "  task     VARCHAR(255),"
+                 "  started  BIGINT,"
+                 "  finished BIGINT,"
+                 "  ok       INTEGER,"
+                 "  copied   BIGINT,"
+                 "  skipped  BIGINT,"
+                 "  deleted  BIGINT,"
+                 "  verified BIGINT,"
+                 "  bytes    BIGINT,"
+                 "  error    VARCHAR(1024)"
+                 ");");
+    m_db.Execute("CREATE INDEX IF NOT EXISTS idx_backup_history ON backup_history(task, started);");
+    return true;
 }
 
 void CBackupManager::MigrateFromConfig() {
@@ -229,8 +300,9 @@ void CBackupManager::Stop() {
 std::vector<BackupTask> CBackupManager::ListTasks() {
     std::vector<BackupTask> tasks;
     auto r = m_db.Query("SELECT id,name,source,target,interval_s,mirror,snapshot,keep_count,"
-                        "retry_count,retry_delay,max_bps,enabled,"
-                        "last_run,last_ms,last_copied,last_deleted,last_skipped,last_error"
+                        "retry_count,retry_delay,max_bps,verify,enabled,"
+                        "last_run,last_ms,last_copied,last_deleted,last_skipped,"
+                        "last_bytes,last_verified,last_error"
                         " FROM backup_tasks ORDER BY name;");
     if(r == nullptr)
         return tasks;
@@ -247,13 +319,16 @@ std::vector<BackupTask> CBackupManager::ListTasks() {
         t.retryCount = r->GetInt(9);
         t.retryDelaySec = static_cast<int>(r->GetInt64(10));
         t.maxBytesPerSec = r->GetInt64(11);
-        t.enabled = r->GetInt(12) != 0;
-        t.lastRun = r->GetInt64(13);
-        t.lastDurationMs = r->GetInt64(14);
-        t.lastCopied = static_cast<uint64_t>(r->GetInt64(15));
-        t.lastDeleted = static_cast<uint64_t>(r->GetInt64(16));
-        t.lastSkipped = static_cast<uint64_t>(r->GetInt64(17));
-        t.lastError = r->GetString(18);
+        t.verify = r->GetInt(12) != 0;
+        t.enabled = r->GetInt(13) != 0;
+        t.lastRun = r->GetInt64(14);
+        t.lastDurationMs = r->GetInt64(15);
+        t.lastCopied = static_cast<uint64_t>(r->GetInt64(16));
+        t.lastDeleted = static_cast<uint64_t>(r->GetInt64(17));
+        t.lastSkipped = static_cast<uint64_t>(r->GetInt64(18));
+        t.lastBytes = r->GetInt64(19);
+        t.lastVerified = static_cast<uint64_t>(r->GetInt64(20));
+        t.lastError = r->GetString(21);
         {
             auto it = m_retriesDone.find(t.name);
             t.lastRetries = (it == m_retriesDone.end()) ? 0 : it->second;
@@ -262,6 +337,57 @@ std::vector<BackupTask> CBackupManager::ListTasks() {
         tasks.push_back(std::move(t));
     }
     return tasks;
+}
+
+std::vector<CBackupManager::HistoryEntry> CBackupManager::ListHistory(const std::string& task,
+                                                                      int limit, int offset) {
+    std::vector<HistoryEntry> out;
+    if(limit <= 0 || limit > 1000)
+        limit = 100;
+    if(offset < 0)
+        offset = 0;
+    std::string sql = "SELECT id,task,started,finished,ok,copied,skipped,deleted,verified,bytes,"
+                      "error FROM backup_history";
+    if(!task.empty())
+        sql += " WHERE task='" + Escape(task) + "'";
+    sql += " ORDER BY finished DESC, id DESC LIMIT " + std::to_string(limit)
+         + " OFFSET " + std::to_string(offset) + ";";
+    auto r = m_db.Query(sql);
+    if(r == nullptr)
+        return out;
+    while(r->Next()) {
+        HistoryEntry e;
+        e.id = r->GetInt64(1);
+        e.task = r->GetString(2);
+        e.started = r->GetInt64(3);
+        e.finished = r->GetInt64(4);
+        e.ok = r->GetInt(5) != 0;
+        e.copied = static_cast<uint64_t>(r->GetInt64(6));
+        e.skipped = static_cast<uint64_t>(r->GetInt64(7));
+        e.deleted = static_cast<uint64_t>(r->GetInt64(8));
+        e.verified = static_cast<uint64_t>(r->GetInt64(9));
+        e.bytes = r->GetInt64(10);
+        e.error = r->GetString(11);
+        out.push_back(std::move(e));
+    }
+    return out;
+}
+
+int CBackupManager::PruneHistory(int retentionDays) {
+    if(retentionDays <= 0)
+        return 0;
+    const int64_t cutoff = static_cast<int64_t>(std::time(nullptr))
+                           - static_cast<int64_t>(retentionDays) * 86400;
+    auto before = m_db.Query("SELECT COUNT(*) FROM backup_history WHERE finished < "
+                             + std::to_string(cutoff) + ";");
+    int64_t count = 0;
+    if(before != nullptr && before->Next())
+        count = before->GetInt64(1);
+    if(count <= 0)
+        return 0;
+    if(!m_db.Execute("DELETE FROM backup_history WHERE finished < " + std::to_string(cutoff) + ";"))
+        return 0;
+    return static_cast<int>(count);
 }
 
 bool CBackupManager::AddTask(const BackupTask& task, std::string& error) {
@@ -314,13 +440,13 @@ bool CBackupManager::AddTask(const BackupTask& task, std::string& error) {
     }
     const bool ok = m_db.Execute(
         "INSERT INTO backup_tasks(name,source,target,interval_s,mirror,snapshot,keep_count,"
-        "retry_count,retry_delay,max_bps,enabled)"
+        "retry_count,retry_delay,max_bps,verify,enabled)"
         " VALUES('" + Escape(task.name) + "','" + Escape(task.source) + "','"
         + Escape(task.target) + "'," + std::to_string(task.interval) + ","
         + (task.mirror ? "1" : "0") + "," + (task.snapshot ? "1" : "0") + ","
         + std::to_string(task.keepCount) + "," + std::to_string(task.retryCount) + ","
         + std::to_string(task.retryDelaySec) + "," + std::to_string(task.maxBytesPerSec) + ","
-        + (task.enabled ? "1" : "0") + ");");
+        + (task.verify ? "1" : "0") + "," + (task.enabled ? "1" : "0") + ");");
     if(!ok)
         error = "写入失败";
     else {
@@ -382,6 +508,7 @@ bool CBackupManager::UpdateTask(const BackupTask& task, std::string& error) {
         + ", retry_count=" + std::to_string(task.retryCount)
         + ", retry_delay=" + std::to_string(task.retryDelaySec)
         + ", max_bps=" + std::to_string(task.maxBytesPerSec)
+        + ", verify=" + (task.verify ? "1" : "0")
         + ", enabled=" + (task.enabled ? "1" : "0")
         + " WHERE name='" + Escape(task.name) + "';");
     if(!ok)
@@ -488,7 +615,8 @@ void CBackupManager::StartRun(const BackupTask& task, int attempt) {
     uv_queue_work(m_app->Loop(), &job->req,
         [](uv_work_t* req) {                       // 工作线程：目录复制/镜像删除
             BackupJob* job = static_cast<BackupJob*>(req->data);
-            CopyTree(job->task, job->copied, job->deleted, job->skipped, job->error);
+            CopyTree(job->task, job->copied, job->deleted, job->skipped, job->error,
+                     job->verified, job->bytes);
         },
         [](uv_work_t* req, int) {                  // 事件循环线程：写库 + 事件
             BackupJob* job = static_cast<BackupJob*>(req->data);
@@ -499,6 +627,8 @@ void CBackupManager::StartRun(const BackupTask& task, int attempt) {
             t.lastCopied = job->copied;
             t.lastDeleted = job->deleted;
             t.lastSkipped = job->skipped;
+            t.lastVerified = job->verified;
+            t.lastBytes = job->bytes;
             t.lastError = job->error;
 
             self->m_db.Execute(
@@ -507,6 +637,8 @@ void CBackupManager::StartRun(const BackupTask& task, int attempt) {
                 + ", last_copied=" + std::to_string(t.lastCopied)
                 + ", last_deleted=" + std::to_string(t.lastDeleted)
                 + ", last_skipped=" + std::to_string(t.lastSkipped)
+                + ", last_bytes=" + std::to_string(t.lastBytes)
+                + ", last_verified=" + std::to_string(t.lastVerified)
                 + ", last_error='" + Escape(t.lastError)
                 + "' WHERE name='" + Escape(t.name) + "';");
 
@@ -527,6 +659,20 @@ void CBackupManager::StartRun(const BackupTask& task, int attempt) {
                            job->attempt + 1, t.lastError.c_str());
             }
             PublishTask(t.lastError.empty() ? "done" : "error", t, t.lastDurationMs);
+
+            // 执行历史（成功与失败都记），并按 [Backup] historyRetentionDays 清理
+            self->m_db.Execute(
+                SqlDialect(self->m_db.Backend()).ReplacePrefix("backup_history",
+                    "task,started,finished,ok,copied,skipped,deleted,verified,bytes,error")
+                + " VALUES('" + Escape(t.name) + "',"
+                + std::to_string(t.lastRun - t.lastDurationMs / 1000) + ","
+                + std::to_string(t.lastRun) + "," + (t.lastError.empty() ? "1" : "0") + ","
+                + std::to_string(t.lastCopied) + "," + std::to_string(t.lastSkipped) + ","
+                + std::to_string(t.lastDeleted) + "," + std::to_string(t.lastVerified) + ","
+                + std::to_string(t.lastBytes) + ",'" + Escape(t.lastError) + "');");
+            const int retention = self->m_historyRetentionDays;
+            if(retention > 0)
+                self->PruneHistory(retention);
 
             // 失败重试：按 retryCount/retryDelaySec 调度一次性重试（成功或次数用尽即停止）
             if(!t.lastError.empty() && job->attempt < t.retryCount) {
@@ -575,16 +721,25 @@ void CBackupManager::StartRun(const BackupTask& task, int attempt) {
 
 /** 版本化模式：复制到 target/<时间戳>/，并按 keep_count 轮转旧版本 */
 bool CBackupManager::SnapshotTree(const BackupTask& task, uint64_t& copied, uint64_t& deleted,
-                                  std::string& error) {
+                                  std::string& error, uint64_t& verified, int64_t& bytes) {
     copied = 0;
     deleted = 0;
+    verified = 0;
+    bytes = 0;
     error.clear();
     RateLimiter limiter(task.maxBytesPerSec);
 
     std::error_code ec;
-    if(!fs::exists(task.source, ec) || !fs::is_directory(task.source, ec)) {
-        error = "源目录不存在或不是目录";
+    const auto roots = SourceRoots(task.source);
+    if(roots.empty()) {
+        error = "未配置源目录";
         return false;
+    }
+    for(const auto& root : roots) {
+        if(!fs::exists(root, ec) || !fs::is_directory(root, ec)) {
+            error = "源目录不存在或不是目录: " + root.string();
+            return false;
+        }
     }
     fs::create_directories(task.target, ec);
     if(ec) {
@@ -604,26 +759,44 @@ bool CBackupManager::SnapshotTree(const BackupTask& task, uint64_t& copied, uint
     for(int i = 1; fs::exists(version, ec) && i < 100; ++i)
         version = fs::path(task.target) / (std::string(stamp) + "-" + std::to_string(i));
 
-    for(const auto& entry : fs::recursive_directory_iterator(
-            task.source, fs::directory_options::skip_permission_denied, ec)) {
-        if(ec)
-            break;
-        if(!entry.is_regular_file(ec))
-            continue;
-        const fs::path relative = fs::relative(entry.path(), task.source, ec);
-        if(ec)
-            break;
-        const fs::path destination = version / relative;
-        std::error_code mkEc;
-        fs::create_directories(destination.parent_path(), mkEc);
-        std::error_code copyEc;
-        fs::copy_file(entry.path(), destination, fs::copy_options::overwrite_existing, copyEc);
-        if(copyEc) {
-            error = "复制失败 " + entry.path().string() + ": " + copyEc.message();
-            return false;
+    std::set<std::string> seen;
+    for(const auto& root : roots) {
+        for(const auto& entry : fs::recursive_directory_iterator(
+                root, fs::directory_options::skip_permission_denied, ec)) {
+            if(ec)
+                break;
+            if(!entry.is_regular_file(ec))
+                continue;
+            const fs::path relative = fs::relative(entry.path(), root, ec);
+            if(ec)
+                break;
+            const std::string key = relative.string();
+            if(!seen.insert(key).second) {
+                LINAS_WARN("备份：相对路径重复，跳过 %s（来自 %s）", key.c_str(),
+                           root.string().c_str());
+                continue;
+            }
+            const fs::path destination = version / relative;
+            std::error_code mkEc;
+            fs::create_directories(destination.parent_path(), mkEc);
+            std::error_code copyEc;
+            fs::copy_file(entry.path(), destination, fs::copy_options::overwrite_existing, copyEc);
+            if(copyEc) {
+                error = "复制失败 " + entry.path().string() + ": " + copyEc.message();
+                return false;
+            }
+            const uint64_t size = entry.file_size(ec);
+            copied++;
+            bytes += static_cast<int64_t>(size);
+            limiter.Account(size);
+            if(task.verify) {
+                if(!SameContent(entry.path(), destination)) {
+                    error = "校验失败（SHA-1 不一致）: " + key;
+                    return false;
+                }
+                verified++;
+            }
         }
-        copied++;
-        limiter.Account(entry.file_size(ec));
     }
 
     // 轮转：按版本目录名倒序，保留最近 keep_count 份（0 = 不限）
@@ -656,21 +829,31 @@ bool CBackupManager::SnapshotTree(const BackupTask& task, uint64_t& copied, uint
 }
 
 bool CBackupManager::CopyTree(const BackupTask& task, uint64_t& copied, uint64_t& deleted,
-                             uint64_t& skipped, std::string& error) {
+                             uint64_t& skipped, std::string& error, uint64_t& verified,
+                             int64_t& bytes) {
     if(task.snapshot) {
         skipped = 0;                      // 版本化模式每次都完整复制
-        return SnapshotTree(task, copied, deleted, error);
+        return SnapshotTree(task, copied, deleted, error, verified, bytes);
     }
     copied = 0;
     deleted = 0;
     skipped = 0;
+    verified = 0;
+    bytes = 0;
     error.clear();
     RateLimiter limiter(task.maxBytesPerSec);
 
     std::error_code ec;
-    if(!fs::exists(task.source, ec) || !fs::is_directory(task.source, ec)) {
-        error = "源目录不存在或不是目录";
+    const auto roots = SourceRoots(task.source);
+    if(roots.empty()) {
+        error = "未配置源目录";
         return false;
+    }
+    for(const auto& root : roots) {
+        if(!fs::exists(root, ec) || !fs::is_directory(root, ec)) {
+            error = "源目录不存在或不是目录: " + root.string();
+            return false;
+        }
     }
     fs::create_directories(task.target, ec);
     if(ec) {
@@ -684,47 +867,63 @@ bool CBackupManager::CopyTree(const BackupTask& task, uint64_t& copied, uint64_t
     LoadIndex(indexFile, index);
     std::map<std::string, std::pair<int64_t, uint64_t>> newIndex;
 
-    // 复制/覆盖：源 -> 目标（仅复制新增或变化文件）
-    for(const auto& entry : fs::recursive_directory_iterator(
-            task.source, fs::directory_options::skip_permission_denied, ec)) {
-        if(ec)
-            break;
-        if(!entry.is_regular_file(ec))
-            continue;
-        const fs::path relative = fs::relative(entry.path(), task.source, ec);
-        if(ec)
-            break;
-        const std::string relKey = relative.string();
-        const int64_t mtime = static_cast<int64_t>(
-            fs::last_write_time(entry.path(), ec).time_since_epoch().count());
-        if(ec)
-            break;
-        const uint64_t size = entry.file_size(ec);
-        newIndex[relKey] = {mtime, size};
+    // 复制/覆盖：多个源目录合并到目标根（相对路径重复时保留第一个）
+    std::set<std::string> seen;
+    for(const auto& root : roots) {
+        for(const auto& entry : fs::recursive_directory_iterator(
+                root, fs::directory_options::skip_permission_denied, ec)) {
+            if(ec)
+                break;
+            if(!entry.is_regular_file(ec))
+                continue;
+            const fs::path relative = fs::relative(entry.path(), root, ec);
+            if(ec)
+                break;
+            const std::string relKey = relative.string();
+            if(!seen.insert(relKey).second) {
+                LINAS_WARN("备份：相对路径重复，跳过 %s（来自 %s）", relKey.c_str(),
+                           root.string().c_str());
+                continue;
+            }
+            const int64_t mtime = static_cast<int64_t>(
+                fs::last_write_time(entry.path(), ec).time_since_epoch().count());
+            if(ec)
+                break;
+            const uint64_t size = entry.file_size(ec);
+            newIndex[relKey] = {mtime, size};
 
-        const fs::path destination = fs::path(task.target) / relative;
-        std::error_code dexEc;
-        const bool destExists = fs::exists(destination, dexEc);
-        auto it = index.find(relKey);
-        if(destExists && it != index.end() && it->second.first == mtime
-           && it->second.second == size) {
-            skipped++;                    // 未变化：跳过
-            continue;
+            const fs::path destination = fs::path(task.target) / relative;
+            std::error_code dexEc;
+            const bool destExists = fs::exists(destination, dexEc);
+            auto it = index.find(relKey);
+            if(destExists && it != index.end() && it->second.first == mtime
+               && it->second.second == size) {
+                skipped++;                // 未变化：跳过
+                continue;
+            }
+            std::error_code mkEc;
+            fs::create_directories(destination.parent_path(), mkEc);
+            std::error_code copyEc;
+            fs::copy_file(entry.path(), destination, fs::copy_options::overwrite_existing, copyEc);
+            if(copyEc) {
+                error = "复制失败 " + entry.path().string() + ": " + copyEc.message();
+                return false;
+            }
+            copied++;
+            bytes += static_cast<int64_t>(size);
+            limiter.Account(size);
+            if(task.verify) {
+                if(!SameContent(entry.path(), destination)) {
+                    error = "校验失败（SHA-1 不一致）: " + relKey;
+                    return false;
+                }
+                verified++;
+            }
         }
-        std::error_code mkEc;
-        fs::create_directories(destination.parent_path(), mkEc);
-        std::error_code copyEc;
-        fs::copy_file(entry.path(), destination, fs::copy_options::overwrite_existing, copyEc);
-        if(copyEc) {
-            error = "复制失败 " + entry.path().string() + ": " + copyEc.message();
-            return false;
-        }
-        copied++;
-        limiter.Account(size);
     }
 
-    // 镜像模式：删除目标中源已不存在的文件（自底向上，便于清空目录）
-    if(task.mirror) {   // 同步模式的镜像：删除目标中源已不存在的条目
+    // 镜像模式：删除目标中「所有源目录都不存在」的条目（自底向上，便于清空目录）
+    if(task.mirror) {
         std::vector<fs::path> stale;
         for(const auto& entry : fs::recursive_directory_iterator(
                 task.target, fs::directory_options::skip_permission_denied, ec)) {
@@ -736,11 +935,17 @@ bool CBackupManager::CopyTree(const BackupTask& task, uint64_t& copied, uint64_t
             // 差异清单文件属于目标侧元数据，不参与镜像比对（否则每次都会被清理再重建）
             if(relative.filename().string().rfind(".linas-backup-index", 0) == 0)
                 continue;
-            const fs::path sourcePath = fs::path(task.source) / relative;
-            std::error_code existsEc;
-            if(!fs::exists(sourcePath, existsEc)) {
+            bool present = false;
+            for(const auto& root : roots) {
+                std::error_code existsEc;
+                if(fs::exists(root / relative, existsEc)) {
+                    present = true;
+                    break;
+                }
+            }
+            if(!present) {
                 stale.push_back(entry.path());
-                if(entry.is_regular_file(existsEc))
+                if(entry.is_regular_file(ec))
                     deleted++;
             }
         }
