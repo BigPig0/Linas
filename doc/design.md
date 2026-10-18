@@ -216,6 +216,13 @@ Scan(root)
   取 `smbDomain`）、`lsarpc`（OpenPolicy2/Close）与 srvsvc 扩展（远程时间、统计、
   连接/会话/传输枚举、共享存在性检查；共享管理与磁盘枚举明确拒绝）；`samr`/`svcctl`/
   `winreg`/`netlogon`/`eventlog` 可 bind 但调用回 fault（工具“干净失败”）。
+- **SMB3.1.1 压缩（框架）**：`[Share] smbCompress=true` → `CSmbServer::SetCompressionEnabled(true)`。
+  NEGOTIATE 中与客户端 `COMPRESSION_CAPABILITIES` 取交集；会话启用后 ≥1 KiB 的报文用
+  `SMB2_COMPRESSION_TRANSFORM_HEADER` 封装（SMB2 头部不压缩，签名按未压缩报文计算，
+  加密会话先压缩后加密）。**当前仅实现 COMPRESSION_NONE（原样存放，验证帧格式，无压缩
+  收益）**：LZNT1/LZ77/LZ77+Huffman/Pattern_V1 需权威位布局与真机验收后再放行（误实现
+  会破坏真实客户端数据）。实测：自环 16 MiB 往返一致且双方确实发出压缩变换报文；
+  叠加会话加密亦通过；服务端未开启时不协商。默认关闭。
 - **SMB2 租约（Leasing）**：`[Share] smbLeases=true` → `CSmbServer::SetLeasesEnabled(true)`
   （自动同时打开 oplock：同一套授予/断链机制）。Windows/macOS 客户端 CREATE 时默认携带
   `SMB2_CREATE_REQUEST_LEASE[_V2]`，服务端按 R/H/W 缓存位授予（缺省请求给 READ|HANDLE），
