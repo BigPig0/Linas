@@ -57,6 +57,44 @@ public:
     /** 删除不在 present 集合中的记录（源文件已消失），返回删除条数。 */
     size_t RemoveMissing(const std::set<std::string>& present);
 
+    /*================ 相册化（L1）：过滤查询与分组 ================*/
+
+    /** 媒体查询条件（各字段默认“不过滤”）。 */
+    struct Query {
+        std::string nameLike;      // 名称包含（大小写不敏感）
+        std::string format;        // jpg/png/mp4...
+        int         kind = -1;     // -1 = 全部，否则 MediaKindToInt
+        int64_t     timeFrom = 0;  // 拍摄时间（无拍摄时间用 mtime）下界（含）
+        int64_t     timeTo = 0;    // 上界（含；0 = 不限）
+        int         hasGeo = -1;   // -1 = 不限，1 = 仅带 GPS，0 = 仅无 GPS
+        double      latMin = 0, latMax = 0, lonMin = 0, lonMax = 0;   // 需同时设置
+        bool        hasBox = false;
+        std::string orderBy = "time_desc";  // time_desc / time_asc / name / size_desc
+    };
+
+    /** 按条件查询（分页）。 */
+    std::vector<MediaRecord> QueryMedia(const Query& query, int limit, int offset);
+    /** 按条件计数（用于分页/相册计数）。 */
+    long long CountMedia(const Query& query);
+
+    /** 相册分组结果。 */
+    struct Album {
+        std::string key;        // 分组键（如 2026-10 / 3 / 31.23,121.47）
+        std::string label;      // 展示名（如 2026年10月 / 照片 / 31.23,121.47）
+        long long   count = 0;  // 条目数
+        std::string cover;      // 封面文件路径
+        std::string coverThumb; // 封面缩略图（可能为空）
+        int64_t     from = 0;   // 组内最早拍摄时间
+        int64_t     to = 0;     // 组内最晚拍摄时间
+    };
+
+    /**
+     * 相册分组：
+     *   by = "date"（按年月）/ "day"（按日）/ "place"（按 ~1km 经纬度网格）/ "type" / "format"
+     * minItems：条目数下限（少于该值的组不返回）
+     */
+    std::vector<Album> ListAlbums(const std::string& by, int limit, int minItems);
+
 private:
     bool InitSchema();
 

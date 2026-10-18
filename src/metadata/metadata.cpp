@@ -153,4 +153,191 @@ size_t CMetadataStore::RemoveMissing(const std::set<std::string>& present) {
     return removed;
 }
 
+/*================ 相册化（L1）：过滤查询与分组 ================*/
+
+namespace {
+
+/** 有效时间：优先拍摄时间，缺失时退回文件 mtime。 */
+constexpr const char* kTimeExpr = "CASE WHEN taken>0 THEN taken ELSE mtime END";
+
+/** 把非 ASCII 转义为 %XX（sqlite LIKE 的大小写不敏感仅对 ASCII 生效）。 */
+/** LIKE 值转义：把 % _ \ 用反斜杠转义（配合 SQL 的 ESCAPE '\\'）。 */
+std::string EscapeLikeValue(const std::string& value) {
+    std::string out;
+    for(char c : value) {
+        if(c == '%' || c == '_' || c == '\\')
+            out.push_back('\\');
+        out.push_back(c);
+    }
+    return out;
+}
+
+/** 拼 WHERE 子句（不含 "WHERE"）。 */
+std::string BuildWhere(const CMetadataStore::Query& query) {
+    std::string where = "1=1";
+    if(!query.nameLike.empty())
+        where += " AND name LIKE '%" + Escape(EscapeLikeValue(query.nameLike)) + "%' ESCAPE '\\'";
+    if(!query.format.empty())
+        where += " AND format='" + Escape(query.format) + "'";
+    if(query.kind >= 0)
+        where += " AND kind=" + std::to_string(query.kind);
+    if(query.timeFrom > 0)
+        where += " AND " + std::string(kTimeExpr) + ">=" + std::to_string(query.timeFrom);
+    if(query.timeTo > 0)
+        where += " AND " + std::string(kTimeExpr) + "<=" + std::to_string(query.timeTo);
+    if(query.hasGeo == 1)
+        where += " AND (latitude<>0 OR longitude<>0)";
+    else if(query.hasGeo == 0)
+        where += " AND latitude=0 AND longitude=0";
+    if(query.hasBox)
+        where += " AND latitude>=" + std::to_string(query.latMin)
+               + " AND latitude<=" + std::to_string(query.latMax)
+               + " AND longitude>=" + std::to_string(query.lonMin)
+               + " AND longitude<=" + std::to_string(query.lonMax);
+    return where;
+}
+
+std::string BuildOrder(const std::string& orderBy) {
+    if(orderBy == "time_asc")
+        return std::string(kTimeExpr) + " ASC";
+    if(orderBy == "name")
+        return "name ASC";
+    if(orderBy == "size_desc")
+        return "size DESC";
+    return std::string(kTimeExpr) + " DESC";
+}
+
+MediaRecord ReadRecord(const CQueryResult& result) {
+    MediaRecord record;
+    record.path = result.GetString(1);
+    record.name = result.GetString(2);
+    record.format = result.GetString(3);
+    record.kind = MediaKindFromInt(result.GetInt(4));
+    record.size = static_cast<uint64_t>(result.GetInt64(5));
+    record.mtime = result.GetInt64(6);
+    record.taken = result.GetInt64(7);
+    record.latitude = std::atof(result.GetString(8).c_str());
+    record.longitude = std::atof(result.GetString(9).c_str());
+    record.thumb = result.GetString(10);
+    return record;
+}
+
+} // namespace
+
+std::vector<MediaRecord> CMetadataStore::QueryMedia(const Query& query, int limit, int offset) {
+    if(limit <= 0)
+        limit = 100;
+    std::vector<MediaRecord> records;
+    std::string sql = "SELECT path,name,format,kind,size,mtime,taken,latitude,longitude,thumb"
+                      " FROM media WHERE " + BuildWhere(query)
+                      + " ORDER BY " + BuildOrder(query.orderBy)
+                      + " LIMIT " + std::to_string(limit)
+                      + " OFFSET " + std::to_string(offset < 0 ? 0 : offset) + ";";
+    auto result = m_db.Query(sql);
+    if(result == nullptr)
+        return records;
+    while(result->Next())
+        records.push_back(ReadRecord(*result));
+    return records;
+}
+
+long long CMetadataStore::CountMedia(const Query& query) {
+    auto result = m_db.Query("SELECT COUNT(*) FROM media WHERE " + BuildWhere(query) + ";");
+    if(result == nullptr || !result->Next())
+        return 0;
+    return result->GetInt64(1);
+}
+
+std::vector<CMetadataStore::Album> CMetadataStore::ListAlbums(const std::string& by, int limit,
+                                                              int minItems) {
+    std::vector<Album> albums;
+    if(minItems < 1)
+        minItems = 1;
+    if(limit <= 0)
+        limit = 200;
+
+    /* 分组表达式 + 标签前缀 + 取键方式：
+     *   date   : strftime('%Y-%m', …) → "2026-10"
+     *   day    : strftime('%Y-%m-%d', …) → "2026-10-18"
+     *   place  : ~1km 网格（纬度/经度各保留 2 位小数）
+     *   type   : kind（1=照片 2=视频 3=音频）
+     *   format : format
+     */
+    std::string expr;
+    std::string order;
+    if(by == "date") {
+        expr = "strftime('%Y-%m', " + std::string(kTimeExpr) + ", 'unixepoch', 'localtime')";
+        order = "key DESC";
+    } else if(by == "day") {
+        expr = "strftime('%Y-%m-%d', " + std::string(kTimeExpr) + ", 'unixepoch', 'localtime')";
+        order = "key DESC";
+    } else if(by == "place") {
+        expr = "printf('%.2f,%.2f', round(latitude*100)/100.0, round(longitude*100)/100.0)";
+        order = "c DESC";
+    } else if(by == "type") {
+        expr = "CAST(kind AS TEXT)";
+        order = "key ASC";
+    } else if(by == "format") {
+        expr = "format";
+        order = "c DESC";
+    } else {
+        return albums;                 // 未知分组方式
+    }
+
+    // 组内时间范围与封面：取该组时间最新的一条作为封面（place/type/format 组同理）
+    std::string sql =
+        "SELECT " + expr + " AS key, COUNT(*) AS c, MIN(" + kTimeExpr + ") AS tmin,"
+        " MAX(" + kTimeExpr + ") AS tmax,"
+        " (SELECT path FROM media AS m2 WHERE " + expr + " IS NOT NULL"
+        "   AND (" + expr + ") IS (" + expr + ")" +
+        "   LIMIT 1) AS cover"
+        " FROM media GROUP BY key HAVING c >= " + std::to_string(minItems)
+        + " ORDER BY " + order + " LIMIT " + std::to_string(limit) + ";";
+
+    auto result = m_db.Query(sql);
+    if(result == nullptr)
+        return albums;
+
+    std::vector<Album> raw;
+    while(result->Next()) {
+        Album album;
+        album.key = result->GetString(1);
+        album.count = result->GetInt64(2);
+        album.from = result->GetInt64(3);
+        album.to = result->GetInt64(4);
+        album.cover = result->GetString(5);
+        raw.push_back(std::move(album));
+    }
+
+    // 标签与封面缩略图：逐组补齐（封面取组内第一条；缩略图随封面记录）
+    for(auto& album : raw) {
+        if(by == "type") {
+            int kind = std::atoi(album.key.c_str());
+            album.label = MediaKindName(MediaKindFromInt(kind));
+            if(kind == static_cast<int>(MediaKind::Image)) album.label = "照片";
+            else if(kind == static_cast<int>(MediaKind::Video)) album.label = "视频";
+            else if(kind == static_cast<int>(MediaKind::Audio)) album.label = "音频";
+            else album.label = "其它";
+        } else if(by == "date") {
+            album.label = album.key;      // 2026-10（前端可再本地化）
+        } else if(by == "day") {
+            album.label = album.key;
+        } else if(by == "place") {
+            album.label = album.key;
+            if(album.key == "0.00,0.00")
+                album.label = "无位置信息";
+        } else {
+            album.label = album.key;
+        }
+        if(!album.cover.empty()) {
+            auto row = m_db.Query("SELECT thumb FROM media WHERE path='"
+                                  + Escape(album.cover) + "';");
+            if(row != nullptr && row->Next())
+                album.coverThumb = row->GetString(1);
+        }
+        albums.push_back(std::move(album));
+    }
+    return albums;
+}
+
 } // namespace linas
