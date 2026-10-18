@@ -154,6 +154,29 @@ bool CShareManager::Init(CApplication& app) {
     m_smbComment = CConfig::Get("Share", "smbComment", "");
     m_smbDomain = CConfig::Get("Share", "smbDomain", "WORKGROUP");
 #endif
+
+    // ---- 局域网发现（WSD / NBNS）：让 Windows「网络」里出现本机 ----
+    m_discover = CConfig::GetBool("Share", "discover", false);
+    m_discoverName = CConfig::Get("Share", "discoverName", "");
+    m_discoverComment = CConfig::Get("Share", "discoverComment", "");
+    m_discoverModel = CConfig::Get("Share", "discoverModel", "Linas NAS");
+    m_discoverWorkgroup = CConfig::Get("Share", "discoverWorkgroup", "");
+    m_wsdPort = CConfig::GetInt("Share", "wsdPort", 3702);
+    m_nbnsPort = CConfig::GetInt("Share", "nbnsPort", 137);
+    m_discoverMetaPort = CConfig::GetInt("Share", "discoverMetaPort", 5357);
+#if defined(LINAS_HAS_SMB)
+    // 发现信息缺省复用 SMB 的名称/注释/工作组
+    if(m_discoverName.empty())
+        m_discoverName = m_smbName;
+    if(m_discoverComment.empty())
+        m_discoverComment = m_smbComment.empty() ? m_smbDomain : m_smbComment;
+    if(m_discoverWorkgroup.empty())
+        m_discoverWorkgroup = m_smbDomain;
+#endif
+    if(m_discoverWorkgroup.empty())
+        m_discoverWorkgroup = "WORKGROUP";
+    if(m_discoverComment.empty())
+        m_discoverComment = m_discoverWorkgroup;
     m_tls = CConfig::GetBool("Share", "tls", false);
     m_tlsCert = CConfig::Get("Share", "tlsCert", "");
     m_tlsKey = CConfig::Get("Share", "tlsKey", "");
@@ -175,6 +198,7 @@ void CShareManager::Start() {
     StartWebDav();
     StartSftp();
     StartSmb();
+    StartDiscover();
 }
 
 void CShareManager::Stop() {
@@ -966,6 +990,44 @@ void CShareManager::StartSmb() {
 }
 
 #endif // LINAS_HAS_SMB
+
+// ============================ 局域网发现（WSD / NBNS） ============================
+
+void CShareManager::StartDiscover() {
+    if(!m_discover) {
+        LINAS_INFO("局域网发现未启用（[Share] discover=false）");
+        return;
+    }
+    if(!m_enable)
+        return;
+    auto responder = m_app->Net()->CreateDiscoverResponder();
+    if(responder == nullptr) {
+        LINAS_ERROR("发现服务: 创建失败");
+        return;
+    }
+
+    uvNetPlus::Discover::DiscoverInfo info;
+    info.name = m_discoverName;                 // 空 = 主机名
+    info.workgroup = m_discoverWorkgroup;
+    info.comment = m_discoverComment;
+    info.model = m_discoverModel;
+    info.wsdPort = static_cast<uint16_t>(m_wsdPort);
+    info.nbnsPort = static_cast<uint16_t>(m_nbnsPort);
+    info.metaPort = static_cast<uint16_t>(m_discoverMetaPort);   // 0 = 不提供 WSD 元数据
+
+    if(!responder->Start(info)) {
+        LINAS_ERROR("发现服务: 启动失败");
+        return;
+    }
+    // WSD Probe → ProbeMatch（资源管理器的「网络」）；NBNS 名称查询 → 正应答。
+    LINAS_INFO("局域网发现已就绪: 名称=%s 工作组=%s WSD=%u NBNS=%u 元数据=%u",
+               m_discoverName.empty() ? "(主机名)" : m_discoverName.c_str(),
+               m_discoverWorkgroup.c_str(), static_cast<unsigned>(m_wsdPort),
+               static_cast<unsigned>(m_nbnsPort), static_cast<unsigned>(m_discoverMetaPort));
+    if(m_nbnsPort == 137)
+        LINAS_INFO("提示: NBNS 使用标准端口 137，需 root 权限；非 root 时仅 WSD（Win10/11 默认路径）生效");
+    m_discoverer = responder;
+}
 
 // ============================ WebDAV ============================
 

@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "auth_manager.h"
+#include "i_discover.h"
 #include "i_ftp.h"
 #include "i_http.h"
 #include "module.h"
@@ -85,6 +86,8 @@ private:
     void StartWebDav();
     void StartSftp();
     void StartSmb();
+    /** 局域网发现：WSD（WS-Discovery）+ NBNS 应答器 */
+    void StartDiscover();
     void HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
                    uvNetPlus::Ftp::CFtpMsg& msg,
                    uvNetPlus::Ftp::CFtpResponse& response);
@@ -147,6 +150,17 @@ private:
 
     CApplication* m_app = nullptr;
     CAuthManager* m_auth = nullptr;   // 可能为 nullptr
+
+    // ---- 局域网发现（WSD / NBNS）：让 Windows「网络」列出本机 ----
+    bool        m_discover = false;          // [Share] discover
+    std::string m_discoverName;              // discoverName（空 = 主机名）
+    std::string m_discoverComment;           // discoverComment（空 = smbComment/工作组）
+    std::string m_discoverModel = "Linas NAS";   // discoverModel（WSD ThisModel）
+    std::string m_discoverWorkgroup = "WORKGROUP"; // discoverWorkgroup（空 = smbDomain）
+    int         m_wsdPort = 3702;            // WS-Discovery UDP
+    int         m_nbnsPort = 137;            // NetBIOS 名称服务 UDP（<1024 需 root）
+    int         m_discoverMetaPort = 5357;   // WSD 元数据 HTTP（0 = 关闭）
+    std::shared_ptr<uvNetPlus::Discover::CDiscoverResponder> m_discoverer;
 
     std::vector<ShareDef> m_shares;
     std::string m_fallbackUser;
