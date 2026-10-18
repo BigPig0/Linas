@@ -231,6 +231,8 @@ bool CApiServer::Init(CApplication& app) {
     m_metricsToken = CConfig::Get("Web", "metricsToken", "");
     m_staticDir = CConfig::Get("Web", "staticDir", "./www");
     m_thumbDir = CConfig::Get("Media", "thumbDir", "./data/thumbs");
+    m_metricInterval = static_cast<unsigned>(CConfig::GetInt("Web", "metricSampleInterval", 300));
+    m_metricRetentionDays = CConfig::GetInt("Web", "metricRetentionDays", 7);
 
     const DbConfig dbConfig = CApplication::DatabaseConfig();   // L2：后端可切换
     m_store.Open(dbConfig);
@@ -274,6 +276,14 @@ void CApiServer::Start() {
     if(m_server->Listen(m_host, static_cast<uint32_t>(m_port)))
         LINAS_INFO("HTTP API 监听 %s:%d (鉴权: %s)", m_host.c_str(), m_port,
                    m_authRequired ? "开" : "关");
+
+    // 容量/索引趋势采样（趋势图数据源）
+    if(m_metricInterval > 0) {
+        SampleMetrics();
+        m_metricTimer = m_app->Scheduler().Every(
+            static_cast<uint64_t>(m_metricInterval) * 1000, [this]() { SampleMetrics(); });
+        LINAS_INFO("趋势采样已启动：每 %u 秒，保留 %d 天", m_metricInterval, m_metricRetentionDays);
+    }
 }
 
 void CApiServer::Stop() {
@@ -796,6 +806,11 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         return;
     }
 
+    if(path == "/api/metrics/history") {
+        HandleMetricHistory(query, response);
+        return;
+    }
+
     if(path == "/api/system") {
         HandleSystem(response);
         return;
@@ -1112,7 +1127,8 @@ std::string CApiServer::NormalizePath(const std::string& rawPath) {
     // 已知端点保持原样；其余归并到前缀，避免指标基数爆炸
     static const char* kKnown[] = {
         "/api/health", "/api/login", "/api/logout", "/api/refresh", "/api/system",
-        "/api/logs", "/api/audit", "/api/audit/export", "/api/audit/prune", "/api/disks", "/api/media", "/api/media/albums",
+        "/api/logs", "/api/audit", "/api/audit/export", "/api/audit/prune", "/api/disks",
+        "/api/metrics/history", "/api/media", "/api/media/albums",
         "/api/media/thumb", "/api/shares", "/api/shares/update", "/api/users",
         "/api/backup/tasks", "/api/backup/tasks/update", "/api/backup/run",
         "/api/storage/pools", "/api/storage/volumes", "/api/storage/volumes/quota",
@@ -1553,6 +1569,79 @@ void CApiServer::HandleAudit(const std::string& query, uvNetPlus::Http::CHttpRes
         cJSON_AddStringToObject(item, "detail", e.detail.c_str());
         cJSON_AddItemToArray(root, item);
     }
+    SendJson(response, root);
+    cJSON_Delete(root);
+}
+
+void CApiServer::SampleMetrics() {
+    CMetadataStore::MetricSample sample;
+    sample.ts = static_cast<int64_t>(std::time(nullptr));
+    sample.mediaFiles = m_store.CountMedia();
+    sample.mediaBytes = m_store.TotalMediaBytes();
+    if(auto* storage = dynamic_cast<CStorageManager*>(m_app->FindModule("storage"))) {
+        for(const auto& disk : storage->Disks()) {
+            sample.diskTotal += disk.totalBytes;
+            sample.diskUsed += (disk.totalBytes - disk.freeBytes);
+        }
+    }
+    m_store.AddMetricSample(sample);
+    if(m_metricRetentionDays > 0) {
+        const int64_t cutoff = sample.ts - static_cast<int64_t>(m_metricRetentionDays) * 86400;
+        m_store.PruneMetricSamples(cutoff);
+    }
+}
+
+void CApiServer::HandleMetricHistory(const std::string& query,
+                                     uvNetPlus::Http::CHttpResponse& response) {
+    int hours = QueryInt(query, "hours", 24);
+    if(hours < 1 || hours > 24 * 30)
+        hours = 24;
+    int points = QueryInt(query, "points", 60);
+    if(points < 5 || points > 500)
+        points = 60;
+
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    const int64_t from = now - static_cast<int64_t>(hours) * 3600;
+    const auto samples = m_store.ListMetricSamples(from);
+
+    // 分桶平均（避免把原始点全推给前端）
+    const int64_t span = now - from;
+    const int64_t bucket = std::max<int64_t>(1, span / points);
+    struct Bucket {
+        int64_t   ts = 0;
+        long long count = 0, files = 0, bytes = 0, used = 0, total = 0;
+    };
+    std::vector<Bucket> buckets;
+    for(const auto& s : samples) {
+        const size_t index = static_cast<size_t>((s.ts - from) / bucket);
+        if(buckets.size() <= index)
+            buckets.resize(index + 1);
+        Bucket& b = buckets[index];
+        b.ts = s.ts;                        // 取桶内最后一个时间戳
+        b.count++;
+        b.files += s.mediaFiles;
+        b.bytes += s.mediaBytes;
+        b.used += s.diskUsed;
+        b.total += s.diskTotal;
+    }
+
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddNumberToObject(root, "from", static_cast<double>(from));
+    cJSON_AddNumberToObject(root, "to", static_cast<double>(now));
+    cJSON_AddNumberToObject(root, "interval", static_cast<double>(m_metricInterval));
+    cJSON* series = cJSON_CreateArray();
+    for(const auto& b : buckets) {
+        if(b.count == 0)
+            continue;
+        cJSON* item = cJSON_CreateObject();
+        cJSON_AddNumberToObject(item, "ts", static_cast<double>(b.ts));
+        cJSON_AddNumberToObject(item, "mediaFiles", static_cast<double>(b.files / b.count));
+        cJSON_AddNumberToObject(item, "mediaBytes", static_cast<double>(b.bytes / b.count));
+        cJSON_AddNumberToObject(item, "diskUsed", static_cast<double>(b.used / b.count));
+        cJSON_AddNumberToObject(item, "diskTotal", static_cast<double>(b.total / b.count));
+        cJSON_AddItemToArray(series, item);
+    }
+    cJSON_AddItemToObject(root, "series", series);
     SendJson(response, root);
     cJSON_Delete(root);
 }

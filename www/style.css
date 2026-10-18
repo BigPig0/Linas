@@ -91,3 +91,7 @@ pre.logs { max-height: 420px; overflow: auto; background: #1f2328; color: #d5d8d
   padding: 10px; border-radius: 6px; font-size: 12px; line-height: 1.45; white-space: pre-wrap; }
 
 .warn { color: #b8860b; font-weight: 600; }
+
+.trends { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin: 8px 0 16px; }
+.trends > div { background: #fafafa; border: 1px solid #eee; border-radius: 6px; padding: 8px; }
+.trends .muted { margin-bottom: 4px; }
