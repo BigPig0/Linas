@@ -138,6 +138,7 @@ bool CShareManager::Init(CApplication& app) {
     m_smbIpc = CConfig::GetBool("Share", "smbIpc", false);
     m_smbOplocks = CConfig::GetBool("Share", "smbOplocks", false);
     m_smbLeases = CConfig::GetBool("Share", "smbLeases", false);
+    m_smbCompress = CConfig::GetBool("Share", "smbCompress", false);
     // 3.1.1 签名算法：auto / cmac / gmac
     {
         const std::string v = CConfig::Get("Share", "smbSignAlgo", "auto");
@@ -961,6 +962,11 @@ void CShareManager::StartSmb() {
         server->SetOplocksEnabled(true);   // 租约依赖同一套授予/断链机制
         LINAS_INFO("SMB: 已启用 SMB2 租约（R/H/W 缓存位；冲突时发送 LEASE_BREAK 等应答）");
     }
+    if(m_smbCompress) {
+        server->SetCompressionEnabled(true);
+        LINAS_INFO("SMB: 已启用 SMB3.1.1 压缩协商（当前仅 COMPRESSION_NONE：验证帧格式，"
+                   "无压缩收益；真实算法待真机验收后再放行）");
+    }
     if(m_smbSignAlgo)
         server->SetSigningAlgorithm(m_smbSignAlgo);
     if(m_smbCiphers)
@@ -1040,6 +1046,7 @@ void CShareManager::StartSmb() {
                    m_smbIpc ? "启用" : "关闭",
                    m_smbOplocks ? "授予" : "关闭",
                    m_smbLeases ? "授予" : "关闭");
+        LINAS_INFO("SMB 压缩协商: %s", m_smbCompress ? "启用（仅 NONE）" : "关闭");
         for(const auto& share : m_shares)
             LINAS_INFO("SMB 共享映射: \\\\<主机>\\%s → %s%s", share.name.c_str(),
                        share.path.c_str(), share.writable ? "" : "（只读）");
