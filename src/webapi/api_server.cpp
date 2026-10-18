@@ -381,12 +381,16 @@ void CApiServer::HandleLogin(uvNetPlus::Http::CHttpMsg& msg,
     std::string password = cJSON_IsString(pwdItem) ? pwdItem->valuestring : "";
     cJSON_Delete(body);
 
-    std::string token = auth->Login(username, password, m_sessionTtl);
+    std::string reason;
+    std::string token = auth->Login(username, password, m_sessionTtl, &reason,
+                                   GetHeader(msg, "X-Forwarded-For"));
     if(token.empty()) {
-        SendError(response, 401, "invalid credentials");
+        // 限速触发时用 429（附带剩余等待秒数说明）
+        const int status = reason.find("频繁") != std::string::npos
+                               || reason.find("锁定") != std::string::npos ? 429 : 401;
+        SendError(response, status, reason.empty() ? "invalid credentials" : reason.c_str());
         return;
     }
-
     User user;
     auth->GetUser(username, user);
 
@@ -470,6 +474,7 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         return;
     }
     if(path == "/api/login") {
+        m_clientIp = GetHeader(msg, "X-Forwarded-For");
         HandleLogin(msg, response);
         return;
     }
@@ -496,10 +501,13 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
             return;
         }
         if(!HasAccess(user, path, msg.method)) {
+            AuditAdmin("access", path, false, "权限不足（" + user.name + "）");
             SendError(response, 403, "forbidden");
             return;
         }
     }
+    m_currentUser = user.name.empty() ? "guest" : user.name;
+    m_clientIp = GetHeader(msg, "X-Forwarded-For");   // 反代场景；直连时为空
 
     // ---- 存储池/卷（支持 GET/POST/DELETE）----
     if(path.rfind("/api/storage/", 0) == 0) {
@@ -623,6 +631,7 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
                 SendError(response, 500, error.c_str());
                 return;
             }
+            AuditAdmin("share.create", def.name, true, def.path);
             SendOk(response, 201, "created");
             return;
         }
@@ -646,9 +655,11 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
             for(const auto& other : current)
                 next.push_back(sameName(other.name, def.name) ? def : other);
             if(!applyChange(next, error)) {
+                AuditAdmin("share.update", def.name, false, error);
                 SendError(response, 500, error.c_str());
                 return;
             }
+            AuditAdmin("share.update", def.name, true, def.path);
             SendOk(response, 200, "updated");
             return;
         }
@@ -674,9 +685,11 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
                 return;
             }
             if(!applyChange(next, error)) {
+                AuditAdmin("share.remove", name, false, error);
                 SendError(response, 500, error.c_str());
                 return;
             }
+            AuditAdmin("share.remove", name, true, "仅移除定义，目录保留");
             SendOk(response, 200, "removed");
             return;
         }
@@ -713,6 +726,11 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         }
         SendJson(response, root);
         cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/audit") {
+        HandleAudit(query, response);
         return;
     }
 
@@ -916,8 +934,10 @@ void CApiServer::HandleBackup(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         task.mirror = jsonBool("mirror", false);
         task.enabled = jsonBool("enabled", true);
         std::string error;
-        if(backup->AddTask(task, error))
+        if(backup->AddTask(task, error)) {
+            AuditAdmin("backup.create", task.name, true, task.source + " → " + task.target);
             SendOk(response, 201, "created");
+        }
         else
             SendError(response, 400, error.c_str());
         return;
@@ -932,8 +952,10 @@ void CApiServer::HandleBackup(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         task.mirror = jsonBool("mirror", false);
         task.enabled = jsonBool("enabled", true);
         std::string error;
-        if(backup->UpdateTask(task, error))
+        if(backup->UpdateTask(task, error)) {
+            AuditAdmin("backup.update", task.name, true, task.source + " → " + task.target);
             SendOk(response, 200, "updated");
+        }
         else
             SendError(response, 400, error.c_str());
         return;
@@ -941,8 +963,11 @@ void CApiServer::HandleBackup(uvNetPlus::Http::CHttpMsg& msg, const std::string&
 
     if(path == "/api/backup/tasks" && msg.method == METHOD::DEL) {
         std::string error;
-        if(backup->RemoveTask(UrlDecode(QueryValue(query, "name")), error))
+        const std::string taskName = UrlDecode(QueryValue(query, "name"));
+        if(backup->RemoveTask(taskName, error)) {
+            AuditAdmin("backup.remove", taskName, true);
             SendOk(response, 200, "removed");
+        }
         else
             SendError(response, 400, error.c_str());
         return;
@@ -950,14 +975,47 @@ void CApiServer::HandleBackup(uvNetPlus::Http::CHttpMsg& msg, const std::string&
 
     if(path == "/api/backup/run" && msg.method == METHOD::POST) {
         std::string error;
-        if(backup->RunTask(jsonField("name"), error))
+        if(backup->RunTask(jsonField("name"), error)) {
+            AuditAdmin("backup.run", jsonField("name"), true);
             SendOk(response, 202, "started");
+        }
         else
             SendError(response, 400, error.c_str());
         return;
     }
 
     SendError(response, 404, "not found");
+}
+
+void CApiServer::AuditAdmin(const std::string& action, const std::string& target, bool ok,
+                            const std::string& detail) {
+    if(auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth")))
+        auth->Audit(m_currentUser, action, target, ok, detail, m_clientIp);
+}
+
+void CApiServer::HandleAudit(const std::string& query, uvNetPlus::Http::CHttpResponse& response) {
+    auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
+    if(auth == nullptr) {
+        SendError(response, 503, "auth module not available");
+        return;
+    }
+    const int limit = QueryInt(query, "limit", 100);
+    const int offset = QueryInt(query, "offset", 0);
+    const std::string userFilter = UrlDecode(QueryValue(query, "user"));
+    cJSON* root = cJSON_CreateArray();
+    for(const auto& e : auth->ListAudit(limit, offset, userFilter)) {
+        cJSON* item = cJSON_CreateObject();
+        cJSON_AddNumberToObject(item, "ts", static_cast<double>(e.ts));
+        cJSON_AddStringToObject(item, "user", e.user.c_str());
+        cJSON_AddStringToObject(item, "ip", e.ip.c_str());
+        cJSON_AddStringToObject(item, "action", e.action.c_str());
+        cJSON_AddStringToObject(item, "target", e.target.c_str());
+        cJSON_AddBoolToObject(item, "ok", e.ok);
+        cJSON_AddStringToObject(item, "detail", e.detail.c_str());
+        cJSON_AddItemToArray(root, item);
+    }
+    SendJson(response, root);
+    cJSON_Delete(root);
 }
 
 void CApiServer::HandleSystem(uvNetPlus::Http::CHttpResponse& response)
@@ -1213,16 +1271,23 @@ void CApiServer::HandleUsers(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
             SendError(response, 400, "username/password required");
             return;
         }
-        if(auth->CreateUser(name, password, role))
+        if(auth->CreateUser(name, password, role)) {
+            AuditAdmin("user.create", name, true, "角色 " + role);
             SendOk(response, 201, "created");
-        else
+        }
+        else {
+            AuditAdmin("user.create", name, false, "创建失败");
             SendError(response, 400, "create failed");
+        }
         return;
     }
 
     if(msg.method == METHOD::DEL) {
-        if(auth->RemoveUser(UrlDecode(QueryValue(query, "name"))))
+        const std::string removed = UrlDecode(QueryValue(query, "name"));
+        if(auth->RemoveUser(removed)) {
+            AuditAdmin("user.remove", removed, true);
             SendOk(response, 200, "removed");
+        }
         else
             SendError(response, 404, "not found");
         return;
@@ -1269,15 +1334,20 @@ void CApiServer::HandleStorage(uvNetPlus::Http::CHttpMsg& msg, const std::string
             return;
         }
         if(msg.method == METHOD::POST) {
-            if(storage->CreatePool(jsonField("name"), jsonField("path")))
+            if(storage->CreatePool(jsonField("name"), jsonField("path"))) {
+                AuditAdmin("pool.create", jsonField("name"), true, jsonField("path"));
                 SendOk(response, 201, "created");
+            }
             else
                 SendError(response, 400, "create failed");
             return;
         }
         if(msg.method == METHOD::DEL) {
-            if(storage->RemovePool(UrlDecode(QueryValue(query, "name"))))
+            const std::string pool = UrlDecode(QueryValue(query, "name"));
+            if(storage->RemovePool(pool)) {
+                AuditAdmin("pool.remove", pool, true);
                 SendOk(response, 200, "removed");
+            }
             else
                 SendError(response, 404, "not found");
             return;
@@ -1332,16 +1402,20 @@ void CApiServer::HandleStorage(uvNetPlus::Http::CHttpMsg& msg, const std::string
     // ---- 卷改名 / 换池 ----
     if(path == "/api/storage/volumes/rename" && msg.method == METHOD::POST) {
         std::string error;
-        if(storage->RenameVolume(jsonField("name"), jsonField("newName"), error))
+        if(storage->RenameVolume(jsonField("name"), jsonField("newName"), error)) {
+            AuditAdmin("volume.rename", jsonField("name"), true, "→ " + jsonField("newName"));
             SendOk(response, 200, "renamed");
+        }
         else
             SendError(response, 400, error.empty() ? "rename failed" : error.c_str());
         return;
     }
     if(path == "/api/storage/volumes/move" && msg.method == METHOD::POST) {
         std::string error;
-        if(storage->MoveVolume(jsonField("name"), jsonField("pool"), error))
+        if(storage->MoveVolume(jsonField("name"), jsonField("pool"), error)) {
+            AuditAdmin("volume.move", jsonField("name"), true, "→ 池 " + jsonField("pool"));
             SendOk(response, 200, "moved");
+        }
         else
             SendError(response, 400, error.empty() ? "move failed" : error.c_str());
         return;

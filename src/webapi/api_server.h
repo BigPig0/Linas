@@ -76,6 +76,13 @@ private:
     /** 共享现状（配置 + 逐服务可见性；不依赖本进程是否加载 share 模块）。 */
     void HandleShares(uvNetPlus::Http::CHttpResponse& response);
 
+    /** 审计日志（仅管理员）：GET /api/audit?limit=&offset=&user= */
+    void HandleAudit(const std::string& query, uvNetPlus::Http::CHttpResponse& response);
+
+    /** 记录一条管理操作审计（用户/动作/对象/结果/详情；来源 IP 由请求头或空） */
+    void AuditAdmin(const std::string& action, const std::string& target, bool ok,
+                    const std::string& detail = "");
+
     /** 备份任务（列表/新增/修改/删除/立即执行；仅管理员）。 */
     void HandleBackup(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
                       const std::string& query, uvNetPlus::Http::CHttpResponse& response);
@@ -94,6 +101,10 @@ private:
                      uvNetPlus::WebSocket::CWebSocketMsg& msg);
     void RemoveWsClient(uvNetPlus::WebSocket::CWebSocket* ws);
     void Broadcast(const std::string& topic, const std::string& payload);
+
+    /** 当前请求的审计上下文（请求在事件循环线程内串行处理） */
+    std::string                                  m_currentUser;
+    std::string                                  m_clientIp;
 
     CApplication*                                m_app = nullptr;
     std::shared_ptr<uvNetPlus::Http::CHttpServer> m_server;

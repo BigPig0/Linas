@@ -53,11 +53,15 @@ public:
     bool GetNtHash(const std::string& name, std::string& hash);
 
     /**
-     * 登录：校验口令并签发会话令牌（内存会话，进程内有效）。
+     * 登录：校验口令并签发会话令牌（内存会话 + sessions 表持久化）。
+     * 失败会累计（按「用户名|来源」）：连续失败达到阈值后临时锁定并返回
+     * 429 语义的 reason（防在线暴力破解）。
+     * @param reason 失败原因（可选出参），成功时清空
      * @return 成功返回令牌；失败返回空串
      */
     std::string Login(const std::string& name, const std::string& password,
-                      int ttlSeconds = 86400);
+                      int ttlSeconds = 86400, std::string* reason = nullptr,
+                      const std::string& clientIp = std::string());
 
     /** 校验令牌；有效时输出对应用户（会话持久化于 sqlite，重启不掉线）。 */
     bool Validate(const std::string& token, User& out);
@@ -67,6 +71,19 @@ public:
 
     /** 注销会话。 */
     void Logout(const std::string& token);
+
+    /*---------- 审计日志 ----------*/
+    /** 追加一条审计记录（时间/用户/来源/动作/对象/结果/详情） */
+    void Audit(const std::string& user, const std::string& action,
+               const std::string& target, bool ok, const std::string& detail = "",
+               const std::string& clientIp = std::string());
+    struct AuditEntry {
+        int64_t     ts = 0;
+        std::string user, ip, action, target, detail;
+        bool        ok = true;
+    };
+    /** 最近审计记录（倒序；userFilter 非空时按用户过滤） */
+    std::vector<AuditEntry> ListAudit(int limit, int offset, const std::string& userFilter);
 
 private:
     bool InitSchema();
@@ -78,8 +95,22 @@ private:
         int64_t     expireAt = 0;
     };
 
+    /*---------- 登录失败限速 ----------*/
+    struct FailState {
+        int     count = 0;
+        int64_t firstMs = 0;
+        int64_t lockUntilMs = 0;
+    };
+    /** 记录一次失败并返回锁定剩余秒数（0 = 未锁定） */
+    int  RecordFailure(const std::string& key);
+    /** 查询锁定剩余秒数（0 = 未锁定）；成功登录时清零 */
+    int  LockRemaining(const std::string& key);
+    void ClearFailures(const std::string& key);
+
     CDatabase                                 m_db;
     std::mutex                                m_sessionMutex;
+    std::mutex                                m_failMutex;
+    std::unordered_map<std::string, FailState> m_failures;
     std::unordered_map<std::string, Session>  m_sessions;
 };
 

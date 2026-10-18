@@ -3,6 +3,7 @@
 #include "sql.h"
 #include "module_registry.h"
 
+#include <chrono>
 #include <ctime>
 #include <filesystem>
 #include <random>
@@ -153,6 +154,19 @@ bool CAuthManager::InitSchema() {
         "  expireAt BIGINT"
         ");");
     m_db.Execute("CREATE INDEX IF NOT EXISTS idx_sessions_expire ON sessions(expireAt);");
+    // 审计日志（登录/管理操作）
+    ok = ok && m_db.Execute(
+        "CREATE TABLE IF NOT EXISTS audit_log ("
+        "  id     " + std::string(sql.AutoIncrementPk()) + ","
+        "  ts     BIGINT,"
+        "  user   VARCHAR(255),"
+        "  ip     VARCHAR(64),"
+        "  action VARCHAR(64),"
+        "  target VARCHAR(255),"
+        "  ok     INTEGER,"
+        "  detail VARCHAR(1024)"
+        ");");
+    m_db.Execute("CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log(ts);");
 
     // 存量库迁移：users 表缺 ntHash 列时补齐（老库升级，口令验证成功后回填）
     bool hasNtHash = false;
@@ -234,14 +248,100 @@ bool CAuthManager::GetUser(const std::string& name, User& out) {
     return true;
 }
 
+namespace {
+
+int64_t NowMsMonotonic() {
+    return static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+constexpr int     kMaxFailures = 5;                  // 窗口内允许的失败次数
+constexpr int64_t kFailWindowMs = 5 * 60 * 1000;     // 统计窗口（5 分钟）
+constexpr int     kBaseLockSec = 30;                 // 首次锁定 30 秒，之后翻倍
+constexpr int     kMaxLockSec = 15 * 60;             // 最长锁定 15 分钟
+
+} // namespace
+
+int CAuthManager::LockRemaining(const std::string& key) {
+    std::lock_guard<std::mutex> lock(m_failMutex);
+    auto it = m_failures.find(key);
+    if(it == m_failures.end())
+        return 0;
+    const int64_t now = NowMsMonotonic();
+    if(it->second.lockUntilMs > now)
+        return static_cast<int>((it->second.lockUntilMs - now) / 1000 + 1);
+    return 0;
+}
+
+void CAuthManager::ClearFailures(const std::string& key) {
+    std::lock_guard<std::mutex> lock(m_failMutex);
+    m_failures.erase(key);
+}
+
+int CAuthManager::RecordFailure(const std::string& key) {
+    std::lock_guard<std::mutex> lock(m_failMutex);
+    const int64_t now = NowMsMonotonic();
+    FailState& st = m_failures[key];
+    if(st.firstMs == 0 || now - st.firstMs > kFailWindowMs) {   // 新窗口
+        st.firstMs = now;
+        st.count = 0;
+    }
+    st.count++;
+    if(st.count >= kMaxFailures) {
+        const int over = st.count - kMaxFailures;               // 第 5 次起锁定并逐次翻倍
+        int lockSec = kBaseLockSec;
+        for(int i = 0; i < over && lockSec < kMaxLockSec; ++i)
+            lockSec *= 2;
+        if(lockSec > kMaxLockSec)
+            lockSec = kMaxLockSec;
+        st.lockUntilMs = now + static_cast<int64_t>(lockSec) * 1000;
+        st.firstMs = now - kFailWindowMs;                        // 锁定期间不再续期统计窗口
+        return lockSec;
+    }
+    return 0;
+}
+
 std::string CAuthManager::Login(const std::string& name, const std::string& password,
-                                int ttlSeconds) {
-    if(!Verify(name, password))
+                                int ttlSeconds, std::string* reason,
+                                const std::string& clientIp) {
+    const std::string key = name + "|" + (clientIp.empty() ? "-" : clientIp);
+    if(reason != nullptr)
+        reason->clear();
+
+    const int locked = LockRemaining(key);
+    if(locked > 0) {
+        if(reason != nullptr)
+            *reason = "尝试过于频繁，请 " + std::to_string(locked) + " 秒后再试";
+        Audit(name, "login", "", false, "锁定中（剩余 " + std::to_string(locked) + " 秒）",
+              clientIp);
+        LINAS_WARN("登录被限速: %s（来源 %s，剩余 %d 秒）", name.c_str(),
+                   clientIp.empty() ? "-" : clientIp.c_str(), locked);
         return "";
+    }
+
+    if(!Verify(name, password)) {
+        const int lockSec = RecordFailure(key);
+        if(reason != nullptr) {
+            *reason = lockSec > 0
+                          ? "密码错误次数过多，已锁定 " + std::to_string(lockSec) + " 秒"
+                          : "用户名或密码错误";
+        }
+        Audit(name, "login", "", false, lockSec > 0 ? "密码错误（触发锁定）" : "密码错误",
+              clientIp);
+        LINAS_WARN("登录失败: %s（来源 %s）%s", name.c_str(),
+                   clientIp.empty() ? "-" : clientIp.c_str(),
+                   lockSec > 0 ? "—— 已锁定" : "");
+        return "";
+    }
 
     User user;
-    if(!GetUser(name, user))
+    if(!GetUser(name, user)) {
+        if(reason != nullptr)
+            *reason = "用户不存在";
+        Audit(name, "login", "", false, "用户不存在", clientIp);
         return "";
+    }
+    ClearFailures(key);                                  // 成功即清零失败计数
 
     Session session;
     session.userId = user.id;
@@ -259,8 +359,54 @@ std::string CAuthManager::Login(const std::string& name, const std::string& pass
                  + " VALUES('" + token + "'," + std::to_string(session.userId)
                  + ",'" + Escape(session.name) + "','" + Escape(session.role) + "',"
                  + std::to_string(session.expireAt) + ");");
-    LINAS_INFO("用户登录: %s", name.c_str());
+    LINAS_INFO("用户登录: %s（来源 %s）", name.c_str(),
+               clientIp.empty() ? "-" : clientIp.c_str());
+    Audit(user.name, "login", "", true, "登录成功", clientIp);
     return token;
+}
+
+/*====================== 审计日志 ======================*/
+
+void CAuthManager::Audit(const std::string& user, const std::string& action,
+                         const std::string& target, bool ok, const std::string& detail,
+                         const std::string& clientIp) {
+    if(!m_db.IsOpen())
+        return;
+    m_db.Execute(
+        SqlDialect(m_db.Backend()).ReplacePrefix("audit_log",
+            "ts,user,ip,action,target,ok,detail")
+        + " VALUES(" + std::to_string(static_cast<int64_t>(std::time(nullptr))) + ",'"
+        + Escape(user) + "','" + Escape(clientIp) + "','" + Escape(action) + "','"
+        + Escape(target) + "'," + (ok ? "1" : "0") + ",'" + Escape(detail) + "');");
+}
+
+std::vector<CAuthManager::AuditEntry> CAuthManager::ListAudit(int limit, int offset,
+                                                             const std::string& userFilter) {
+    std::vector<AuditEntry> out;
+    if(limit <= 0 || limit > 500)
+        limit = 100;
+    if(offset < 0)
+        offset = 0;
+    std::string sql = "SELECT ts,user,ip,action,target,ok,detail FROM audit_log";
+    if(!userFilter.empty())
+        sql += " WHERE user='" + Escape(userFilter) + "'";
+    sql += " ORDER BY ts DESC, id DESC LIMIT " + std::to_string(limit)
+         + " OFFSET " + std::to_string(offset) + ";";
+    auto r = m_db.Query(sql);
+    if(r == nullptr)
+        return out;
+    while(r->Next()) {
+        AuditEntry e;
+        e.ts = r->GetInt64(1);
+        e.user = r->GetString(2);
+        e.ip = r->GetString(3);
+        e.action = r->GetString(4);
+        e.target = r->GetString(5);
+        e.ok = r->GetInt(6) != 0;
+        e.detail = r->GetString(7);
+        out.push_back(std::move(e));
+    }
+    return out;
 }
 
 bool CAuthManager::Validate(const std::string& token, User& out) {
