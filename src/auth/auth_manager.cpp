@@ -3,6 +3,7 @@
 #include "sql.h"
 #include "module_registry.h"
 
+#include <cctype>
 #include <chrono>
 #include <ctime>
 #include <filesystem>
@@ -122,13 +123,21 @@ bool CAuthManager::Init(CApplication& app) {
         return false;
     }
 
+    m_minPasswordLength = static_cast<unsigned>(
+        CConfig::GetInt("Auth", "minPasswordLength", 8));
+    m_requireStrongPassword = CConfig::GetBool("Auth", "requireStrongPassword", false);
+
     // 首次运行时创建管理员账号
     auto result = m_db.Query("SELECT COUNT(*) FROM users;");
     long long count = (result != nullptr && result->Next()) ? result->GetInt64(1) : 0;
     if(count == 0) {
         std::string admin = CConfig::Get("Auth", "adminUser", "admin");
         std::string password = CConfig::Get("Auth", "adminPassword", "admin");
-        if(CreateUser(admin, password, "admin"))
+        std::string strengthError;
+        if(!CheckPasswordStrength(password, strengthError))
+            LINAS_WARN("默认管理员口令偏弱（%s），建议登录后在 Web 管理面重置",
+                       strengthError.c_str());
+        if(CreateUser(admin, password, "admin", false))   // 引导账号：策略告警放行
             LINAS_INFO("已创建默认管理员: %s", admin.c_str());
     }
     return true;
@@ -192,8 +201,52 @@ void CAuthManager::Stop() {
     m_db.Close();
 }
 
+bool CAuthManager::CheckPasswordStrength(const std::string& password,
+                                         std::string& error) const {
+    error.clear();
+    if(password.size() < m_minPasswordLength) {
+        error = "口令至少 " + std::to_string(m_minPasswordLength) + " 个字符";
+        return false;
+    }
+    if(m_requireStrongPassword) {
+        bool hasLower = false, hasUpper = false, hasDigit = false, hasOther = false;
+        for(unsigned char c : password) {
+            if(std::islower(c)) hasLower = true;
+            else if(std::isupper(c)) hasUpper = true;
+            else if(std::isdigit(c)) hasDigit = true;
+            else hasOther = true;
+        }
+        const int classes = (hasLower ? 1 : 0) + (hasUpper ? 1 : 0) + (hasDigit ? 1 : 0)
+                            + (hasOther ? 1 : 0);
+        if(classes < 2) {
+            error = "口令需包含至少两类字符（小写/大写/数字/符号）";
+            return false;
+        }
+    }
+    return true;
+}
+
 bool CAuthManager::CreateUser(const std::string& name, const std::string& password,
-                              const std::string& role) {
+                              const std::string& role, bool enforcePolicy) {
+    std::string ignored;
+    return CreateUser(name, password, role, enforcePolicy, ignored);
+}
+
+bool CAuthManager::CreateUser(const std::string& name, const std::string& password,
+                              const std::string& role, bool enforcePolicy,
+                              std::string& error) {
+    error.clear();
+    std::string strengthError;
+    if(!CheckPasswordStrength(password, strengthError)) {
+        if(enforcePolicy) {
+            LINAS_WARN("创建/重置用户 %s 被拒：%s", name.c_str(), strengthError.c_str());
+            error = strengthError;
+            return false;
+        }
+        // 引导场景（首个管理员）：策略不阻止启动，仅告警，便于登录后立即重置
+        LINAS_WARN("引导账号 %s 口令不符合强度策略（%s）：已放行，请尽快在管理面重置",
+                   name.c_str(), strengthError.c_str());
+    }
     std::string salt = MakeSalt();
     std::string hash = HashPassword(salt, password);
     // 同步派生 NT 哈希（SMB/NTLM 认证；未编译 SMB 接口时为空串）
@@ -202,7 +255,11 @@ bool CAuthManager::CreateUser(const std::string& name, const std::string& passwo
         "name,salt,password,role,ntHash") + " VALUES('"
         + Escape(name) + "','" + salt + "','" + hash + "','" + Escape(role) + "','"
         + ntHash + "');";
-    return m_db.Execute(sql);
+    if(!m_db.Execute(sql)) {
+        error = "写入数据库失败";
+        return false;
+    }
+    return true;
 }
 
 bool CAuthManager::RemoveUser(const std::string& name) {
