@@ -962,6 +962,11 @@ void CApiServer::HandleBackup(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             cJSON_AddBoolToObject(item, "mirror", t.mirror);
             cJSON_AddBoolToObject(item, "snapshot", t.snapshot);
             cJSON_AddNumberToObject(item, "keepCount", t.keepCount);
+            cJSON_AddNumberToObject(item, "retryCount", t.retryCount);
+            cJSON_AddNumberToObject(item, "retryDelaySec", t.retryDelaySec);
+            cJSON_AddNumberToObject(item, "maxBytesPerSec", static_cast<double>(t.maxBytesPerSec));
+            if(t.lastRetries)
+                cJSON_AddNumberToObject(item, "retries", t.lastRetries);
             cJSON_AddBoolToObject(item, "enabled", t.enabled);
             cJSON_AddBoolToObject(item, "running", t.running);
             cJSON_AddNumberToObject(item, "lastRun", static_cast<double>(t.lastRun));
@@ -987,6 +992,9 @@ void CApiServer::HandleBackup(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         task.mirror = jsonBool("mirror", false);
         task.snapshot = jsonBool("snapshot", false);
         task.keepCount = static_cast<int>(jsonInt("keepCount", 0));
+        task.retryCount = static_cast<int>(jsonInt("retryCount", 0));
+        task.retryDelaySec = static_cast<int>(jsonInt("retryDelaySec", 60));
+        task.maxBytesPerSec = jsonInt("maxBytesPerSec", 0);
         task.enabled = jsonBool("enabled", true);
         std::string error;
         if(backup->AddTask(task, error)) {
@@ -1007,6 +1015,9 @@ void CApiServer::HandleBackup(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         task.mirror = jsonBool("mirror", false);
         task.snapshot = jsonBool("snapshot", false);
         task.keepCount = static_cast<int>(jsonInt("keepCount", 0));
+        task.retryCount = static_cast<int>(jsonInt("retryCount", 0));
+        task.retryDelaySec = static_cast<int>(jsonInt("retryDelaySec", 60));
+        task.maxBytesPerSec = jsonInt("maxBytesPerSec", 0);
         task.enabled = jsonBool("enabled", true);
         std::string error;
         if(backup->UpdateTask(task, error)) {

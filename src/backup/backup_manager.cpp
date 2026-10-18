@@ -5,6 +5,7 @@
 #include <cctype>
 #include <chrono>
 #include <ctime>
+#include <thread>
 #include <filesystem>
 
 #include <cJSON.h>
@@ -45,6 +46,7 @@ struct BackupJob {
     uv_work_t      req{};
     CBackupManager* self = nullptr;
     BackupTask     task;
+    int            attempt = 0;          // 0 = 首次，>0 = 第 N 次重试
     uint64_t       copied = 0;
     uint64_t       deleted = 0;
     std::string    error;
@@ -64,12 +66,33 @@ std::string Escape(const std::string& value)
     return out;
 }
 
+
 int64_t NowMs()
 {
     return static_cast<int64_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count());
 }
+/** 写入节流：按 maxBytesPerSec 控制复制节奏（0 = 不限） */
+class RateLimiter {
+public:
+    explicit RateLimiter(int64_t bytesPerSec) : m_limit(bytesPerSec), m_startMs(NowMs()) {}
+    void Account(uint64_t bytes) {
+        if(m_limit <= 0)
+            return;
+        m_bytes += bytes;
+        const int64_t expectedMs = static_cast<int64_t>(m_bytes * 1000 / static_cast<uint64_t>(m_limit));
+        const int64_t elapsedMs = NowMs() - m_startMs;
+        if(expectedMs > elapsedMs)
+            std::this_thread::sleep_for(std::chrono::milliseconds(expectedMs - elapsedMs));
+    }
+private:
+    int64_t m_limit = 0;
+    uint64_t m_bytes = 0;
+    int64_t m_startMs = 0;
+};
+
+
 
 } // namespace
 
@@ -104,6 +127,9 @@ bool CBackupManager::InitSchema() {
         "  mirror     INTEGER,"
         "  snapshot   INTEGER,"
         "  keep_count BIGINT,"
+        "  retry_count INTEGER,"
+        "  retry_delay BIGINT,"
+        "  max_bps    BIGINT,"
         "  enabled    INTEGER,"
         "  last_run   BIGINT,"
         "  last_ms    BIGINT,"
@@ -114,6 +140,9 @@ bool CBackupManager::InitSchema() {
     // 兼容旧库（列已存在时会失败，忽略）
     m_db.Execute("ALTER TABLE backup_tasks ADD COLUMN snapshot INTEGER;");
     m_db.Execute("ALTER TABLE backup_tasks ADD COLUMN keep_count BIGINT;");
+    m_db.Execute("ALTER TABLE backup_tasks ADD COLUMN retry_count INTEGER;");
+    m_db.Execute("ALTER TABLE backup_tasks ADD COLUMN retry_delay BIGINT;");
+    m_db.Execute("ALTER TABLE backup_tasks ADD COLUMN max_bps BIGINT;");
 }
 
 void CBackupManager::MigrateFromConfig() {
@@ -150,7 +179,8 @@ void CBackupManager::Stop() {
 
 std::vector<BackupTask> CBackupManager::ListTasks() {
     std::vector<BackupTask> tasks;
-    auto r = m_db.Query("SELECT id,name,source,target,interval_s,mirror,snapshot,keep_count,enabled,"
+    auto r = m_db.Query("SELECT id,name,source,target,interval_s,mirror,snapshot,keep_count,"
+                        "retry_count,retry_delay,max_bps,enabled,"
                         "last_run,last_ms,last_copied,last_deleted,last_error"
                         " FROM backup_tasks ORDER BY name;");
     if(r == nullptr)
@@ -165,12 +195,19 @@ std::vector<BackupTask> CBackupManager::ListTasks() {
         t.mirror = r->GetInt(6) != 0;
         t.snapshot = r->GetInt(7) != 0;
         t.keepCount = r->GetInt(8);
-        t.enabled = r->GetInt(9) != 0;
-        t.lastRun = r->GetInt64(10);
-        t.lastDurationMs = r->GetInt64(11);
-        t.lastCopied = static_cast<uint64_t>(r->GetInt64(12));
-        t.lastDeleted = static_cast<uint64_t>(r->GetInt64(13));
-        t.lastError = r->GetString(14);
+        t.retryCount = r->GetInt(9);
+        t.retryDelaySec = static_cast<int>(r->GetInt64(10));
+        t.maxBytesPerSec = r->GetInt64(11);
+        t.enabled = r->GetInt(12) != 0;
+        t.lastRun = r->GetInt64(13);
+        t.lastDurationMs = r->GetInt64(14);
+        t.lastCopied = static_cast<uint64_t>(r->GetInt64(15));
+        t.lastDeleted = static_cast<uint64_t>(r->GetInt64(16));
+        t.lastError = r->GetString(17);
+        {
+            auto it = m_retriesDone.find(t.name);
+            t.lastRetries = (it == m_retriesDone.end()) ? 0 : it->second;
+        }
         t.running = std::find(m_running.begin(), m_running.end(), t.name) != m_running.end();
         tasks.push_back(std::move(t));
     }
@@ -200,6 +237,18 @@ bool CBackupManager::AddTask(const BackupTask& task, std::string& error) {
         error = "保留份数需为 0-1000（0 = 不限）";
         return false;
     }
+    if(task.retryCount < 0 || task.retryCount > 10) {
+        error = "重试次数需为 0-10";
+        return false;
+    }
+    if(task.retryDelaySec < 1 || task.retryDelaySec > 3600) {
+        error = "重试间隔需为 1-3600 秒";
+        return false;
+    }
+    if(task.maxBytesPerSec < 0 || task.maxBytesPerSec > (1LL << 40)) {
+        error = "限速需为 0（不限）或合理字节/秒";
+        return false;
+    }
     if(fs::path(task.source).lexically_normal() == fs::path(task.target).lexically_normal()) {
         error = "源与目标不能相同";
         return false;
@@ -214,11 +263,14 @@ bool CBackupManager::AddTask(const BackupTask& task, std::string& error) {
         }
     }
     const bool ok = m_db.Execute(
-        "INSERT INTO backup_tasks(name,source,target,interval_s,mirror,snapshot,keep_count,enabled)"
+        "INSERT INTO backup_tasks(name,source,target,interval_s,mirror,snapshot,keep_count,"
+        "retry_count,retry_delay,max_bps,enabled)"
         " VALUES('" + Escape(task.name) + "','" + Escape(task.source) + "','"
         + Escape(task.target) + "'," + std::to_string(task.interval) + ","
         + (task.mirror ? "1" : "0") + "," + (task.snapshot ? "1" : "0") + ","
-        + std::to_string(task.keepCount) + "," + (task.enabled ? "1" : "0") + ");");
+        + std::to_string(task.keepCount) + "," + std::to_string(task.retryCount) + ","
+        + std::to_string(task.retryDelaySec) + "," + std::to_string(task.maxBytesPerSec) + ","
+        + (task.enabled ? "1" : "0") + ");");
     if(!ok)
         error = "写入失败";
     else {
@@ -255,6 +307,18 @@ bool CBackupManager::UpdateTask(const BackupTask& task, std::string& error) {
         error = "保留份数需为 0-1000（0 = 不限）";
         return false;
     }
+    if(task.retryCount < 0 || task.retryCount > 10) {
+        error = "重试次数需为 0-10";
+        return false;
+    }
+    if(task.retryDelaySec < 1 || task.retryDelaySec > 3600) {
+        error = "重试间隔需为 1-3600 秒";
+        return false;
+    }
+    if(task.maxBytesPerSec < 0 || task.maxBytesPerSec > (1LL << 40)) {
+        error = "限速需为 0（不限）或合理字节/秒";
+        return false;
+    }
     if(fs::path(task.source).lexically_normal() == fs::path(task.target).lexically_normal()) {
         error = "源与目标不能相同";
         return false;
@@ -265,6 +329,9 @@ bool CBackupManager::UpdateTask(const BackupTask& task, std::string& error) {
         + ", mirror=" + (task.mirror ? "1" : "0")
         + ", snapshot=" + (task.snapshot ? "1" : "0")
         + ", keep_count=" + std::to_string(task.keepCount)
+        + ", retry_count=" + std::to_string(task.retryCount)
+        + ", retry_delay=" + std::to_string(task.retryDelaySec)
+        + ", max_bps=" + std::to_string(task.maxBytesPerSec)
         + ", enabled=" + (task.enabled ? "1" : "0")
         + " WHERE name='" + Escape(task.name) + "';");
     if(!ok)
@@ -353,15 +420,20 @@ bool CBackupManager::RunTask(const std::string& name, std::string& error) {
 }
 
 void CBackupManager::Execute(const BackupTask& task) {
+    StartRun(task, 0);
+}
+
+void CBackupManager::StartRun(const BackupTask& task, int attempt) {
     BackupJob* job = new BackupJob();
     job->self = this;
     job->task = task;
+    job->attempt = attempt;
     job->startedMs = NowMs();
     job->req.data = job;
     m_running.push_back(task.name);
 
     const std::string name = task.name;
-    PublishTask("start", task, 0);
+    PublishTask(attempt == 0 ? "start" : "retry", task, 0);
 
     uv_queue_work(m_app->Loop(), &job->req,
         [](uv_work_t* req) {                       // 工作线程：目录复制/镜像删除
@@ -390,14 +462,59 @@ void CBackupManager::Execute(const BackupTask& task) {
             if(it != self->m_running.end())
                 self->m_running.erase(it);
 
-            if(t.lastError.empty())
-                LINAS_INFO("备份任务 %s 完成: 复制 %llu，删除 %llu，耗时 %lldms", t.name.c_str(),
-                           static_cast<unsigned long long>(t.lastCopied),
+            if(t.lastError.empty()) {
+                LINAS_INFO("备份任务 %s 完成: 复制 %llu，清理 %llu，耗时 %lldms（重试 %d 次）",
+                           t.name.c_str(), static_cast<unsigned long long>(t.lastCopied),
                            static_cast<unsigned long long>(t.lastDeleted),
-                           static_cast<long long>(t.lastDurationMs));
-            else
-                LINAS_WARN("备份任务 %s 失败: %s", t.name.c_str(), t.lastError.c_str());
+                           static_cast<long long>(t.lastDurationMs), job->attempt);
+                self->m_retriesDone.erase(t.name);
+            } else {
+                LINAS_WARN("备份任务 %s 失败（第 %d 次尝试）: %s", t.name.c_str(),
+                           job->attempt + 1, t.lastError.c_str());
+            }
             PublishTask(t.lastError.empty() ? "done" : "error", t, t.lastDurationMs);
+
+            // 失败重试：按 retryCount/retryDelaySec 调度一次性重试（成功或次数用尽即停止）
+            if(!t.lastError.empty() && job->attempt < t.retryCount) {
+                const std::string taskName = t.name;
+                const int nextAttempt = job->attempt + 1;
+                self->m_retriesDone[taskName] = nextAttempt;
+                // 取消同任务上已有的重试定时器（避免叠加成"周期任务"）
+                {
+                    auto old = self->m_retryTimers.find(taskName);
+                    if(old != self->m_retryTimers.end()) {
+                        self->m_app->Scheduler().Cancel(static_cast<uint64_t>(old->second));
+                        self->m_retryTimers.erase(old);
+                    }
+                }
+                const uint64_t delayMs = static_cast<uint64_t>(t.retryDelaySec) * 1000;
+                // 注意：Scheduler 只有 Every；这里用「回调内取消自身」实现一次性，
+                // 通过 m_retryTimers 取 id（不能在 lambda 里捕获尚未赋值的 timerId）
+                self->m_retryTimers[taskName] = static_cast<int>(self->m_app->Scheduler().Every(
+                    delayMs, [self, taskName, nextAttempt]() {
+                        auto it = self->m_retryTimers.find(taskName);
+                        if(it != self->m_retryTimers.end()) {
+                            self->m_app->Scheduler().Cancel(static_cast<uint64_t>(it->second));
+                            self->m_retryTimers.erase(it);
+                        }
+                        BackupTask fresh;
+                        bool found = false;
+                        for(const auto& item : self->ListTasks())
+                            if(item.name == taskName) { fresh = item; found = true; }
+                        if(!found)
+                            return;
+                        if(std::find(self->m_running.begin(), self->m_running.end(), taskName)
+                           != self->m_running.end())
+                            return;                                    // 仍在执行中：本次跳过
+                        if(fresh.retryCount <= 0)
+                            return;                                    // 已被改为不重试
+                        LINAS_INFO("备份任务 %s 第 %d 次重试（间隔 %ds）", taskName.c_str(),
+                                   nextAttempt + 1, fresh.retryDelaySec);
+                        self->StartRun(fresh, nextAttempt);
+                    }));
+            } else if(!t.lastError.empty()) {
+                self->m_retriesDone.erase(t.name);
+            }
             delete job;
         });
 }
@@ -408,6 +525,7 @@ bool CBackupManager::SnapshotTree(const BackupTask& task, uint64_t& copied, uint
     copied = 0;
     deleted = 0;
     error.clear();
+    RateLimiter limiter(task.maxBytesPerSec);
 
     std::error_code ec;
     if(!fs::exists(task.source, ec) || !fs::is_directory(task.source, ec)) {
@@ -451,6 +569,7 @@ bool CBackupManager::SnapshotTree(const BackupTask& task, uint64_t& copied, uint
             return false;
         }
         copied++;
+        limiter.Account(entry.file_size(ec));
     }
 
     // 轮转：按版本目录名倒序，保留最近 keep_count 份（0 = 不限）
@@ -489,6 +608,7 @@ bool CBackupManager::CopyTree(const BackupTask& task, uint64_t& copied, uint64_t
     copied = 0;
     deleted = 0;
     error.clear();
+    RateLimiter limiter(task.maxBytesPerSec);
 
     std::error_code ec;
     if(!fs::exists(task.source, ec) || !fs::is_directory(task.source, ec)) {
@@ -521,6 +641,7 @@ bool CBackupManager::CopyTree(const BackupTask& task, uint64_t& copied, uint64_t
             return false;
         }
         copied++;
+        limiter.Account(entry.file_size(ec));
     }
 
     // 镜像模式：删除目标中源已不存在的文件（自底向上，便于清空目录）

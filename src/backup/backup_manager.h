@@ -23,9 +23,13 @@ struct BackupTask {
     bool        mirror = false;          // 同步模式下：删除目标中源已不存在的文件
     bool        snapshot = false;        // 版本化模式：每次执行复制到 target/<时间戳>/
     int         keepCount = 0;           // 版本化：保留份数（0 = 不限）
+    int         retryCount = 0;          // 失败自动重试次数（0 = 不重试）
+    int         retryDelaySec = 60;      // 重试间隔（秒）
+    int64_t     maxBytesPerSec = 0;      // 写入限速（字节/秒；0 = 不限）
     bool        enabled = true;
     int64_t     lastRun = 0;             // 上次执行（unix 秒）；0 = 未执行
     int64_t     lastDurationMs = 0;      // 上次耗时
+    int         lastRetries = 0;         // 上次执行触发的重试次数
     uint64_t    lastCopied = 0;          // 上次复制文件数
     uint64_t    lastDeleted = 0;         // 上次删除数（同步=文件；版本化=清理的版本目录）
     std::string lastError;               // 非空 = 上次失败原因
@@ -77,11 +81,15 @@ private:
     /** 版本化模式：复制到 target/<时间戳>/ 并按 keep_count 轮转 */
     static bool SnapshotTree(const BackupTask& task, uint64_t& copied, uint64_t& deleted,
                              std::string& error);
+    /** 一次执行（含失败重试调度） */
+    void StartRun(const BackupTask& task, int attempt);
 
     CApplication* m_app = nullptr;
     CDatabase     m_db;
     std::map<std::string, uint64_t> m_timers;      // task name -> timer id
     std::vector<std::string>        m_running;     // 正在运行的任务名
+    std::map<std::string, int>      m_retryTimers; // 任务名 -> 重试定时器 id
+    std::map<std::string, int>      m_retriesDone; // 任务名 -> 已重试次数（供状态展示）
     bool          m_confEnable = false;
     std::string   m_confSource;
     std::string   m_confTarget;
