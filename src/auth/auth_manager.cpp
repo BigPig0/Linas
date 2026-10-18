@@ -123,6 +123,20 @@ bool CAuthManager::Init(CApplication& app) {
         return false;
     }
 
+    m_app = &app;
+    m_auditRetentionDays = CConfig::GetInt("Auth", "auditRetentionDays", 90);
+    if(m_auditRetentionDays > 0) {
+        const int pruned = PruneAudit(m_auditRetentionDays);
+        if(pruned > 0)
+            LINAS_INFO("审计保留期 %d 天：启动清理 %d 条历史记录", m_auditRetentionDays, pruned);
+        // 每日清理一次（事件循环线程；单次 DELETE 很快）
+        m_auditPruneTimer = app.Scheduler().Every(24ull * 3600 * 1000, [this]() {
+            const int n = PruneAudit(m_auditRetentionDays);
+            if(n > 0)
+                LINAS_INFO("审计保留期 %d 天：清理 %d 条历史记录", m_auditRetentionDays, n);
+        });
+    }
+
     m_minPasswordLength = static_cast<unsigned>(
         CConfig::GetInt("Auth", "minPasswordLength", 8));
     m_requireStrongPassword = CConfig::GetBool("Auth", "requireStrongPassword", false);
@@ -464,6 +478,48 @@ std::vector<CAuthManager::AuditEntry> CAuthManager::ListAudit(int limit, int off
         out.push_back(std::move(e));
     }
     return out;
+}
+
+std::vector<CAuthManager::AuditEntry> CAuthManager::ListAuditRange(int64_t fromTs, int limit) {
+    std::vector<AuditEntry> out;
+    if(limit <= 0 || limit > 100000)
+        limit = 10000;
+    std::string sql = "SELECT ts,user,ip,action,target,ok,detail FROM audit_log";
+    if(fromTs > 0)
+        sql += " WHERE ts >= " + std::to_string(fromTs);
+    sql += " ORDER BY ts DESC, id DESC LIMIT " + std::to_string(limit) + ";";
+    auto r = m_db.Query(sql);
+    if(r == nullptr)
+        return out;
+    while(r->Next()) {
+        AuditEntry e;
+        e.ts = r->GetInt64(1);
+        e.user = r->GetString(2);
+        e.ip = r->GetString(3);
+        e.action = r->GetString(4);
+        e.target = r->GetString(5);
+        e.ok = r->GetInt(6) != 0;
+        e.detail = r->GetString(7);
+        out.push_back(std::move(e));
+    }
+    return out;
+}
+
+int CAuthManager::PruneAudit(int retentionDays) {
+    if(retentionDays <= 0)
+        return 0;                       // 0 = 永久保留
+    const int64_t cutoff = static_cast<int64_t>(std::time(nullptr))
+                           - static_cast<int64_t>(retentionDays) * 86400;
+    auto before = m_db.Query("SELECT COUNT(*) FROM audit_log WHERE ts < "
+                             + std::to_string(cutoff) + ";");
+    int64_t count = 0;
+    if(before != nullptr && before->Next())
+        count = before->GetInt64(1);
+    if(count <= 0)
+        return 0;
+    if(!m_db.Execute("DELETE FROM audit_log WHERE ts < " + std::to_string(cutoff) + ";"))
+        return 0;
+    return static_cast<int>(count);
 }
 
 bool CAuthManager::Validate(const std::string& token, User& out) {

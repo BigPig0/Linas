@@ -119,9 +119,10 @@ void SendOk(uvNetPlus::Http::CHttpResponse& response, int status, const char* re
 }
 
 void SendBinary(uvNetPlus::Http::CHttpResponse& response, int status,
-                const std::string& contentType, const std::string& body) {
+                const std::string& contentType, const std::string& body,
+                const std::string& extraHeaders = "") {
     std::string head = "Content-Type: " + contentType + "\r\n"
-        + "Content-Length: " + std::to_string(body.size()) + "\r\n";
+        + "Content-Length: " + std::to_string(body.size()) + "\r\n" + extraHeaders;
     response.statusCode = status;
     response.WriteHead(status, "", head);
     response.End(body);
@@ -569,6 +570,16 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
     // ---- 运行时设置（GET/POST，仅管理员）----
     if(path == "/api/settings") {
         HandleSettings(msg, query, response);
+        return;
+    }
+
+    // ---- 审计导出/清理（GET/POST，仅管理员；须在 405 守卫之前）----
+    if(path == "/api/audit/export" && msg.method == METHOD::GET) {
+        HandleAuditExport(query, response);
+        return;
+    }
+    if(path == "/api/audit/prune" && msg.method == METHOD::POST) {
+        HandleAuditPrune(response);
         return;
     }
 
@@ -1101,7 +1112,7 @@ std::string CApiServer::NormalizePath(const std::string& rawPath) {
     // 已知端点保持原样；其余归并到前缀，避免指标基数爆炸
     static const char* kKnown[] = {
         "/api/health", "/api/login", "/api/logout", "/api/refresh", "/api/system",
-        "/api/logs", "/api/audit", "/api/disks", "/api/media", "/api/media/albums",
+        "/api/logs", "/api/audit", "/api/audit/export", "/api/audit/prune", "/api/disks", "/api/media", "/api/media/albums",
         "/api/media/thumb", "/api/shares", "/api/shares/update", "/api/users",
         "/api/backup/tasks", "/api/backup/tasks/update", "/api/backup/run",
         "/api/storage/pools", "/api/storage/volumes", "/api/storage/volumes/quota",
@@ -1272,6 +1283,15 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
         cJSON_AddNumberToObject(web, "sessionTtl", CConfig::GetInt("Web", "sessionTtl", 86400));
         cJSON_AddItemToObject(root, "web", web);
 
+        cJSON* authObj = cJSON_CreateObject();
+        cJSON_AddNumberToObject(authObj, "auditRetentionDays",
+                                CConfig::GetInt("Auth", "auditRetentionDays", 90));
+        cJSON_AddNumberToObject(authObj, "minPasswordLength",
+                                CConfig::GetInt("Auth", "minPasswordLength", 8));
+        cJSON_AddBoolToObject(authObj, "requireStrongPassword",
+                              CConfig::GetBool("Auth", "requireStrongPassword", false));
+        cJSON_AddItemToObject(root, "auth", authObj);
+
         // 需重启才能生效的设置（只读展示）
         cJSON* restart = cJSON_CreateObject();
         cJSON* share = cJSON_CreateObject();
@@ -1370,6 +1390,32 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
         values.push_back(webValues);
     }
 
+    CConfigWriter::SectionValues authValues{"Auth", {}};
+    if(hasField("auditRetentionDays")) {
+        const int days = jsonNumber("auditRetentionDays", 90);
+        if(days < 0 || days > 3650) {
+            SendError(response, 400, "审计保留期需为 0-3650 天");
+            return;
+        }
+        authValues.second.push_back({"auditRetentionDays", std::to_string(days)});
+    }
+    if(hasField("minPasswordLength")) {
+        const int len = jsonNumber("minPasswordLength", 8);
+        if(len < 4 || len > 128) {
+            SendError(response, 400, "口令最小长度需为 4-128");
+            return;
+        }
+        authValues.second.push_back({"minPasswordLength", std::to_string(len)});
+    }
+    if(hasField("requireStrongPassword")) {
+        authValues.second.push_back({"requireStrongPassword",
+                                     jsonNumber("requireStrongPassword", 0) != 0 ? "true" : "false"});
+    }
+    if(!authValues.second.empty()) {
+        changed.push_back("auth");
+        values.push_back(authValues);
+    }
+
     if(values.empty()) {
         SendError(response, 400, "没有可修改的字段");
         return;
@@ -1386,6 +1432,15 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
     if(auto* storage = dynamic_cast<CStorageManager*>(m_app->FindModule("storage")))
         storage->ReloadSettings(error);
     m_sessionTtl = CConfig::GetInt("Web", "sessionTtl", m_sessionTtl);
+    if(!authValues.second.empty()) {
+        if(auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"))) {
+            CConfig::Reload();
+            auth->SetAuditRetentionDays(CConfig::GetInt("Auth", "auditRetentionDays", 90));
+            const int removed = auth->PruneAudit(auth->AuditRetentionDays());
+            if(removed > 0)
+                LINAS_INFO("审计保留期调整：清理 %d 条历史记录", removed);
+        }
+    }
 
     std::string joined;
     for(const auto& c : changed) {
@@ -1411,6 +1466,70 @@ void CApiServer::AuditAdmin(const std::string& action, const std::string& target
                             const std::string& detail) {
     if(auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth")))
         auth->Audit(m_currentUser, action, target, ok, detail, m_clientIp);
+}
+
+void CApiServer::HandleAuditExport(const std::string& query,
+                                   uvNetPlus::Http::CHttpResponse& response) {
+    auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
+    if(auth == nullptr) {
+        SendError(response, 503, "auth module not available");
+        return;
+    }
+    const int64_t from = static_cast<int64_t>(QueryInt(query, "from", 0));
+    int limit = QueryInt(query, "limit", 10000);
+    if(limit <= 0 || limit > 100000)
+        limit = 10000;
+    const auto rows = auth->ListAuditRange(from, limit);
+
+    auto csvField = [](const std::string& value) {
+        std::string out = "\"";
+        for(char c : value) {
+            if(c == '"')
+                out += "\"\"";
+            else if(c == '\n' || c == '\r')
+                out += ' ';
+            else
+                out += c;
+        }
+        out += '"';
+        return out;
+    };
+
+    std::string csv = "\xEF\xBB\xBF";                  // UTF-8 BOM，便于 Excel 直接打开
+    csv += "ts,time,user,ip,action,target,ok,detail\n";
+    for(const auto& e : rows) {
+        char stamp[32] = {0};
+        std::time_t t = static_cast<std::time_t>(e.ts);
+        std::tm tm{};
+        localtime_r(&t, &tm);
+        std::strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", &tm);
+        csv += std::to_string(e.ts) + "," + csvField(stamp) + "," + csvField(e.user) + ","
+               + csvField(e.ip) + "," + csvField(e.action) + "," + csvField(e.target) + ","
+               + (e.ok ? "1" : "0") + "," + csvField(e.detail) + "\n";
+    }
+
+    AuditAdmin("audit.export", "audit_log", true,
+               "导出 " + std::to_string(rows.size()) + " 条" + (from > 0 ? "（from=" + std::to_string(from) + "）" : ""));
+    SendBinary(response, 200, "text/csv; charset=utf-8", csv,
+               "Content-Disposition: attachment; filename=\"linas-audit.csv\"\r\n");
+}
+
+void CApiServer::HandleAuditPrune(uvNetPlus::Http::CHttpResponse& response) {
+    auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
+    if(auth == nullptr) {
+        SendError(response, 503, "auth module not available");
+        return;
+    }
+    const int days = auth->AuditRetentionDays();
+    const int removed = auth->PruneAudit(days);
+    AuditAdmin("audit.prune", "audit_log", true,
+               "保留 " + std::to_string(days) + " 天，清理 " + std::to_string(removed) + " 条");
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddBoolToObject(root, "ok", true);
+    cJSON_AddNumberToObject(root, "retentionDays", days);
+    cJSON_AddNumberToObject(root, "removed", removed);
+    SendJson(response, root);
+    cJSON_Delete(root);
 }
 
 void CApiServer::HandleAudit(const std::string& query, uvNetPlus::Http::CHttpResponse& response) {

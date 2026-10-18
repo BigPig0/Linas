@@ -268,6 +268,7 @@ async function renderMedia(panel, promise) {
   const by = state.albumBy || 'date';
   const album = state.albumKey || '';
   let html = '<div class="toolbar">' +
+    '<button id="exportAudit">导出 CSV</button>' +
     '<button id="scanBtn">立即扫描</button>' +
     '<label class="albumsel">相册：<select id="albumBy">' +
     ['date:按月', 'day:按日', 'place:按地点', 'type:按类型', 'format:按格式']
@@ -370,6 +371,7 @@ async function renderShares(panel) {
   }
   const mark = (v) => v ? '✓' : '—';
   let html = '<div class="toolbar">' +
+    '<button id="exportAudit">导出 CSV</button>' +
     (isAdmin() ? '<button id="newShare">新建共享</button> ' : '') +
     '<span class="muted">共享定义保存在 linas.conf；保存后各服务进程会自动热重载（≤5 秒）。' +
     '「可见」列是该共享对四个服务的暴露情况（services= 白名单）。</span></div>' +
@@ -482,6 +484,9 @@ async function renderSystem(panel) {
       `<tr><td>容量采集周期（秒）</td><td><input id="setPoll" type="number" value="${st.pollInterval ?? 30}"></td></tr>` +
       `<tr><td>SMART 采样周期（秒，0=关）</td><td><input id="setSmart" type="number" value="${st.smartInterval ?? 0}"></td></tr>` +
       `<tr><td>会话有效期（秒）</td><td><input id="setTtl" type="number" value="${wb.sessionTtl ?? 86400}"></td></tr>` +
+      `<tr><td>审计保留期（天，0=永久）</td><td><input id="setAuditDays" type="number" value="${(settings.auth || {}).auditRetentionDays ?? 90}"></td></tr>` +
+      `<tr><td>口令最小长度</td><td><input id="setPwLen" type="number" value="${(settings.auth || {}).minPasswordLength ?? 8}"> ` +
+      `<label><input id="setPwStrong" type="checkbox" ${(settings.auth || {}).requireStrongPassword ? 'checked' : ''}> 要求至少两类字符</label></td></tr>` +
       `<tr><td></td><td><button id="saveSettings">保存并热应用</button> ` +
       '<span class="muted">写回 linas.conf 并立即生效（端口等需重启项见下方）</span></td></tr>' +
       '</tbody></table>';
@@ -506,6 +511,9 @@ async function renderSystem(panel) {
       pollInterval: parseInt(panel.querySelector('#setPoll').value, 10),
       smartInterval: parseInt(panel.querySelector('#setSmart').value, 10),
       sessionTtl: parseInt(panel.querySelector('#setTtl').value, 10),
+      auditRetentionDays: parseInt(panel.querySelector('#setAuditDays').value, 10),
+      minPasswordLength: parseInt(panel.querySelector('#setPwLen').value, 10),
+      requireStrongPassword: panel.querySelector('#setPwStrong').checked,
     };
     try {
       const r = await (await api('/api/settings', { method: 'POST',
@@ -539,6 +547,17 @@ async function renderAudit(panel) {
 }
 
 function bindAudit(panel) {
+  const exp = panel.querySelector('#exportAudit');
+  if (exp) exp.onclick = () => {
+    api('/api/audit/export?limit=100000')
+      .then(r => r.blob()).then(b => {
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(b);
+        a.download = 'linas-audit.csv';
+        a.click();
+        URL.revokeObjectURL(a.href);
+      }).catch(e => alert('导出失败：' + e));
+  };
   const btn = panel.querySelector('#reloadAudit');
   if (btn) btn.onclick = () => renderAudit(panel);
 }
@@ -547,6 +566,7 @@ async function renderBackup(panel) {
   let tasks = [];
   try { tasks = await (await api('/api/backup/tasks')).json(); } catch (e) { tasks = []; }
   let html = '<div class="toolbar">' +
+    '<button id="exportAudit">导出 CSV</button>' +
     (isAdmin() ? '<button id="newBackup">新建任务</button> ' : '') +
     '<span class="muted">备份/同步：把源目录覆盖同步到目标目录；镜像模式会删除目标中源已不存在的文件。' +
     '任务在后台线程执行，不阻塞服务。</span></div>';

@@ -99,6 +99,11 @@ private:
     /** 请求路径归一化（避免指标基数爆炸） */
     static std::string NormalizePath(const std::string& path);
 
+    /** 审计导出（仅管理员）：GET /api/audit/export?format=csv&from=&limit= */
+    void HandleAuditExport(const std::string& query, uvNetPlus::Http::CHttpResponse& response);
+    /** 立即按保留期清理审计（仅管理员）：POST /api/audit/prune */
+    void HandleAuditPrune(uvNetPlus::Http::CHttpResponse& response);
+
     /** 审计日志（仅管理员）：GET /api/audit?limit=&offset=&user= */
     void HandleAudit(const std::string& query, uvNetPlus::Http::CHttpResponse& response);
 
