@@ -22,3 +22,5 @@ conf/authorized_keys.d/
 .vs/
 .idea/
 .vscode/
+conf/*.restart
+conf/*.share-state

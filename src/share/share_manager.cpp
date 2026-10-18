@@ -111,11 +111,7 @@ void CShareManager::LoadShares() {
     }
 }
 
-bool CShareManager::Init(CApplication& app) {
-    m_app = &app;
-    m_auth = dynamic_cast<CAuthManager*>(app.FindModule("auth"));
-    m_storage = dynamic_cast<CStorageManager*>(app.FindModule("storage"));   // 硬配额（可空）
-
+void CShareManager::LoadServiceConfig() {
     m_enable = CConfig::GetBool("Share", "enable", true);
     m_requireAuth = CConfig::GetBool("Share", "requireAuth", true);
     m_fallbackUser = CConfig::Get("Share", "user", "nas");
@@ -186,6 +182,15 @@ bool CShareManager::Init(CApplication& app) {
     m_tlsKey = CConfig::Get("Share", "tlsKey", "");
     m_tlsCa = CConfig::Get("Share", "tlsCa", "");
 
+}
+
+bool CShareManager::Init(CApplication& app) {
+    m_app = &app;
+    m_auth = dynamic_cast<CAuthManager*>(app.FindModule("auth"));
+    m_storage = dynamic_cast<CStorageManager*>(app.FindModule("storage"));   // 硬配额（可空）
+
+    LoadServiceConfig();
+
     m_configFile = CConfig::File();
     LoadShares();
 
@@ -198,6 +203,11 @@ bool CShareManager::Init(CApplication& app) {
     return true;
 }
 
+namespace {
+/** 写「生效端口」状态文件（定义见下；Start/重启后调用） */
+void WriteShareState(const std::string& configFile, const std::map<std::string, int>& ports);
+} // namespace
+
 void CShareManager::Start() {
     StartFtp();
     StartWebDav();
@@ -205,6 +215,99 @@ void CShareManager::Start() {
     StartSmb();
     StartDiscover();
     StartConfigWatch(5);          // 配置文件变更轮询（在线编辑后热重载）
+    WriteShareState(m_configFile, LivePorts());
+}
+
+std::string CShareManager::RestartMarkerPath(const std::string& configFile) {
+    return configFile + ".restart";
+}
+
+std::string CShareManager::StateFilePath(const std::string& configFile) {
+    return configFile + ".share-state";
+}
+
+namespace {
+
+/** 写「生效端口」状态文件（其它进程读取用；原子替换） */
+void WriteShareState(const std::string& configFile, const std::map<std::string, int>& ports) {
+    if(configFile.empty())
+        return;
+    const std::string path = configFile + ".share-state";
+    const std::string tmp = path + ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::trunc);
+        if(!out.is_open())
+            return;
+        out << "seen=" << static_cast<long long>(std::time(nullptr)) << "\n";
+        for(const auto& kv : ports)
+            out << kv.first << "=" << kv.second << "\n";
+    }
+    std::error_code ec;
+    fs::rename(tmp, path, ec);
+    if(ec)
+        fs::remove(tmp, ec);
+}
+
+} // namespace
+
+bool CShareManager::RestartServices(std::string& error) {
+    error.clear();
+    // 1) 关闭现有监听（配置轮询定时器不动）
+    if(m_server) {
+        m_server->Close();
+        m_server.reset();
+    }
+    if(m_davServer) {
+        m_davServer->Close();
+        m_davServer.reset();
+    }
+    m_davShare.reset();
+#if defined(LINAS_HAS_SFTP)
+    if(m_sshServer) {
+        m_sshServer->Close();
+        m_sshServer.reset();
+    }
+#endif
+#if defined(LINAS_HAS_SMB)
+    if(m_smbServer) {
+        m_smbServer->Close();
+        m_smbServer.reset();
+    }
+#endif
+
+    // 2) 重读配置（端口/加密/签名等）与共享定义
+    if(!CConfig::Reload()) {
+        error = "重新读取配置文件失败";
+        return false;
+    }
+    LoadServiceConfig();
+    LoadShares();
+    BuildSftpExposed();
+
+    // 3) 重新启动监听
+    StartFtp();
+    StartWebDav();
+    StartSftp();
+    StartSmb();
+    LINAS_INFO("共享服务已重启：FTP=%d WebDAV=%d SFTP=%d SMB=%d", m_ftpPort, m_davPort,
+               m_sftpPort, m_smbPort);
+    WriteShareState(m_configFile, LivePorts());
+    return true;
+}
+
+std::map<std::string, int> CShareManager::LivePorts() const {
+    std::map<std::string, int> out;
+    out["ftp"] = m_server ? m_ftpPort : 0;
+    out["webdav"] = m_davServer ? m_davPort : 0;
+    out["sftp"] = 0;
+    out["smb"] = 0;
+#if defined(LINAS_HAS_SFTP)
+    out["sftp"] = m_sshServer ? m_sftpPort : 0;
+#endif
+#if defined(LINAS_HAS_SMB)
+    out["smb"] = m_smbServer ? m_smbPort : 0;
+#endif
+    return out;
 }
 
 /*====================== 在线编辑：校验 / 写回 / 热重载 ======================*/
@@ -335,6 +438,15 @@ void CShareManager::StartConfigWatch(unsigned intervalSec) {
     m_watchTimer = m_app->Scheduler().Every(
         static_cast<uint64_t>(intervalSec) * 1000, [this]() {
             std::error_code ec;
+            // 其它进程请求重启监听（写标记文件）
+            const std::string marker = RestartMarkerPath(m_configFile);
+            if(fs::exists(marker, ec)) {
+                fs::remove(marker, ec);
+                std::string error;
+                LINAS_INFO("收到重启请求，重启文件服务监听");
+                if(!RestartServices(error))
+                    LINAS_ERROR("共享服务重启失败: %s", error.c_str());
+            }
             const auto t = fs::last_write_time(m_configFile, ec);
             if(ec)
                 return;

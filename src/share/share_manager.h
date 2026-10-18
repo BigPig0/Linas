@@ -1,5 +1,6 @@
 #pragma once
 
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -63,9 +64,27 @@ public:
 
     bool Init(CApplication& app) override;
     void Start() override;
+    /** 从 CConfig 读取服务相关配置（Init 与 RestartServices 共用） */
+    void LoadServiceConfig();
     void Stop() override;
 
     // ---- 供 WebDAV 处理器使用的查询/授权接口 ----
+    /*---------- 需重启项：优雅重启监听 ----------*/
+    /**
+     * 优雅重启文件服务监听（FTP/WebDAV/SFTP/SMB）：重读 [Share] 配置并重建监听，
+     * 用于端口/加密/签名等「需重启」项的在线生效；配置轮询定时器保持不动。
+     */
+    bool RestartServices(std::string& error);
+    /** 当前生效的监听端口（service -> port；未启用为 0） */
+    std::map<std::string, int> LivePorts() const;
+    /**
+     * 重启请求标记文件（`<config>.restart`）：其它进程（如 linas-web 的管理面）
+     * 只需写入该文件，本进程的配置轮询会检测到并执行 RestartServices()。
+     */
+    static std::string RestartMarkerPath(const std::string& configFile);
+    /** 生效端口状态文件（`<config>.share-state`）：重启/启动后写回，供其它进程读取 */
+    static std::string StateFilePath(const std::string& configFile);
+
     /*---------- 在线编辑（写回 linas.conf + 热重载） ----------*/
     /**
      * 新增共享：校验名称/路径 → 写回配置文件 → 热重载。

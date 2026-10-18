@@ -260,9 +260,7 @@ bool CApiServer::Init(CApplication& app) {
     return true;
 }
 
-void CApiServer::Start() {
-    m_started = std::chrono::steady_clock::now();
-
+void CApiServer::StartWebServer() {
     m_server = m_app->Net()->CreateHttpServer();
     m_server->OnRequest = [this](uvNetPlus::Http::CHttpServer&,
                                  uvNetPlus::Http::CHttpMsg& msg,
@@ -283,10 +281,6 @@ void CApiServer::Start() {
         OnWebSocket(ws, msg);
     };
 
-    // 订阅事件总线，把进度事件转发给 WebSocket 客户端
-    CEventBus::Instance().Subscribe([this](const std::string& topic, const std::string& payload) {
-        Broadcast(topic, payload);
-    });
     m_server->OnListen = [](uvNetPlus::Http::CHttpServer&, std::string_view err) {
         if(err.empty())
             LINAS_INFO("HTTP API 服务已启动");
@@ -298,6 +292,60 @@ void CApiServer::Start() {
         LINAS_INFO("HTTP API 监听 %s:%d (鉴权: %s)", m_host.c_str(), m_port,
                    m_authRequired ? "开" : "关");
 
+}
+
+void CApiServer::RestartWebServer() {
+    CConfig::Reload();                     // 端口等变更以磁盘配置为准
+    m_host = CConfig::Get("Web", "host", m_host);
+    m_port = CConfig::GetInt("Web", "port", m_port);
+    for(auto* ws : m_wsClients) {
+        if(ws != nullptr)
+            ws->Close();
+    }
+    m_wsClients.clear();
+    if(m_restartTimer != 0) {
+        m_app->Scheduler().Cancel(m_restartTimer);
+        m_restartTimer = 0;
+    }
+    if(m_server) {
+        m_server->Close();
+        m_server.reset();
+    }
+    StartWebServer();
+
+    // 旧监听可能尚未完全释放（同端口快速重建）：延迟校验 Listening()，
+    // 未就绪则重建（最多 10 次，每次 300ms）
+    m_restartRetry = 0;
+    m_restartTimer = m_app->Scheduler().Every(300, [this]() {
+        if(m_server && m_server->Listening()) {
+            m_app->Scheduler().Cancel(m_restartTimer);
+            m_restartTimer = 0;
+            LINAS_INFO("Web 监听已重启：%s:%d", m_host.c_str(), m_port);
+            return;
+        }
+        if(++m_restartRetry > 10) {
+            m_app->Scheduler().Cancel(m_restartTimer);
+            m_restartTimer = 0;
+            LINAS_ERROR("Web 监听重建失败：%s:%d", m_host.c_str(), m_port);
+            return;
+        }
+        if(m_server) {
+            m_server->Close();
+            m_server.reset();
+        }
+        StartWebServer();
+    });
+}
+
+void CApiServer::Start() {
+    m_started = std::chrono::steady_clock::now();
+
+    StartWebServer();
+
+    // 订阅事件总线，把进度事件转发给 WebSocket 客户端
+    CEventBus::Instance().Subscribe([this](const std::string& topic, const std::string& payload) {
+        Broadcast(topic, payload);
+    });
     // 容量/索引趋势采样（趋势图数据源）
     if(m_metricInterval > 0) {
         SampleMetrics();
@@ -601,6 +649,12 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
     // ---- 运行时设置（GET/POST，仅管理员）----
     if(path == "/api/settings") {
         HandleSettings(msg, query, response);
+        return;
+    }
+
+    // ---- 需重启项的优雅重启（POST，仅管理员）----
+    if(path == "/api/settings/restart" && msg.method == METHOD::POST) {
+        HandleRestart(msg, response);
         return;
     }
 
@@ -1217,6 +1271,74 @@ void CApiServer::CountRequest(const std::string& method, const std::string& path
     m_reqCounts[key]++;
 }
 
+void CApiServer::HandleRestart(const uvNetPlus::Http::CHttpMsg& msg,
+                               uvNetPlus::Http::CHttpResponse& response) {
+    std::string want = "share";
+    {
+        cJSON* body = cJSON_Parse(msg.content.c_str());
+        if(body != nullptr) {
+            cJSON* item = cJSON_GetObjectItemCaseSensitive(body, "target");
+            if(cJSON_IsString(item) && item->valuestring[0] != '\0')
+                want = item->valuestring;
+            cJSON_Delete(body);
+        }
+    }
+    if(want != "share" && want != "web" && want != "all") {
+        SendError(response, 400, "target 需为 share/web/all");
+        return;
+    }
+
+    bool ok = true;
+    std::string detail;
+    cJSON* root = cJSON_CreateObject();
+    cJSON* live = cJSON_CreateObject();
+
+    if(want == "share" || want == "all") {
+        // 跨进程协作：写重启标记，由加载 share 模块的进程（linas-share）的配置轮询执行；
+        // 若本进程也加载了 share 模块（单进程部署）则立即执行并删除标记。
+        auto* share = dynamic_cast<CShareManager*>(m_app->FindModule("share"));
+        const std::string marker = CShareManager::RestartMarkerPath(CConfig::File());
+        if(share != nullptr) {
+            std::string error;
+            if(share->RestartServices(error)) {
+                for(const auto& kv : share->LivePorts())
+                    cJSON_AddNumberToObject(live, kv.first.c_str(), kv.second);
+                detail += "共享服务已在本进程重启；";
+            } else {
+                ok = false;
+                detail += "共享服务重启失败：" + error + "；";
+            }
+        } else {
+            std::ofstream out(marker, std::ios::trunc);
+            if(out.is_open()) {
+                out << "restart\n";
+                detail += "已请求重启共享服务（linas-share 将在 ≤5 秒内重建监听）；";
+            } else {
+                ok = false;
+                detail += "无法写入重启标记：" + marker + "；";
+            }
+        }
+    }
+    if(want == "web" || want == "all") {
+        // 应答写完后延迟重启（当前连接会断开，客户端需重连）；
+        // 一次性定时器：回调内取消自身（id 存成员，避免捕获未赋值变量）
+        m_restartTimer = m_app->Scheduler().Every(400, [this]() {
+            m_app->Scheduler().Cancel(m_restartTimer);
+            m_restartTimer = 0;
+            RestartWebServer();
+        });
+        detail += "Web 监听将在 0.4 秒后重启（需重连）；";
+    }
+
+    cJSON_AddBoolToObject(root, "ok", ok);
+    cJSON_AddStringToObject(root, "target", want.c_str());
+    cJSON_AddStringToObject(root, "detail", detail.c_str());
+    cJSON_AddItemToObject(root, "ports", live);
+    AuditAdmin("settings.restart", want, ok, detail);
+    SendJson(response, root, ok ? 200 : 500);
+    cJSON_Delete(root);
+}
+
 void CApiServer::HandleMetrics(uvNetPlus::Http::CHttpResponse& response) {
     const auto uptime = std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::steady_clock::now() - m_started).count();
@@ -1384,6 +1506,30 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
         cJSON* webR = cJSON_CreateObject();
         cJSON_AddNumberToObject(webR, "port", m_port);
         cJSON_AddItemToObject(restart, "web", webR);
+        cJSON* live = cJSON_CreateObject();
+        bool haveLive = false;
+        if(auto* shareMod = dynamic_cast<CShareManager*>(m_app->FindModule("share"))) {
+            for(const auto& kv : shareMod->LivePorts()) {
+                cJSON_AddNumberToObject(live, kv.first.c_str(), kv.second);
+                haveLive = true;
+            }
+        } else {
+            // 读取 share 进程写回的生效端口（跨进程）
+            std::ifstream in(CShareManager::StateFilePath(CConfig::File()));
+            std::string line;
+            while(std::getline(in, line)) {
+                const size_t eq = line.find('=');
+                if(eq == std::string::npos || line.rfind("seen", 0) == 0)
+                    continue;
+                cJSON_AddNumberToObject(live, line.substr(0, eq).c_str(),
+                                        std::atoi(line.c_str() + eq + 1));
+                haveLive = true;
+            }
+        }
+        if(haveLive)
+            cJSON_AddItemToObject(restart, "shareLive", live);
+        else
+            cJSON_Delete(live);
         cJSON_AddItemToObject(root, "restartRequired", restart);
 
         SendJson(response, root);
