@@ -1,5 +1,6 @@
 add_library(linas_media STATIC
     file_signature.cpp
+    geo_index.cpp
     exif_parser.cpp
     media_scanner.cpp
     thumbnail.cpp

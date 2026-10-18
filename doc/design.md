@@ -243,6 +243,17 @@ after 阶段回事件循环写库并发布 `backup.task` 事件（webapi 转发�
   - **SMB**：uvnetplus 的 SMB 服务内部完成文件写入，暂无写钩子 → 未接入（见待办）。
 - `linas-share` 的模块列表加入 `storage`（配额校验需要），操作记审计 `storage.quota`。
 
+### 媒体：HEIC/AVIF 缩略图与离线反向地理编码
+
+- **缩略图回退**：ffmpeg 路径失败（HEIC/AVIF 等容器）时调用 ImageMagick
+  `convert <src>[0] -auto-orient -thumbnail NxN> -strip`，保持长边 ≤ `[Media] thumbSize`
+  且不裁剪（与 ffmpeg 路径一致）；工具名由 `[Media] convertBin` 配置（默认 `convert`，
+  留空 = 不使用）。实测 heic/avif 均生成 256x192 缩略图。
+- **离线反向地理编码**：`[Media] geoDbPath` 指向 CSV 地点表（`纬度,经度,名称`，
+  `#` 注释，逗号/制表符/分号分隔），载入时建 1° 网格索引；`by=place` 相册按
+  `geoRadiusKm`（默认 50km）取最近地点名，格式「名称（网格坐标）」，半径内无地点时
+  仍显示坐标。无网络依赖（词库由使用者提供）。
+
 - **磁盘健康与阈值告警**：`smartctl -H -A` 解析健康结论与常用属性（温度 ID194/190、
   通电小时 ID9、重映射扇区 ID5、待映射 ID197、接口 CRC ID199；NVMe 的 Temperature/
   Power On Hours/Media and Data Integrity Errors），并按 `[Storage] smartTempWarnC`

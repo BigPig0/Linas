@@ -10,6 +10,7 @@
 
 #include "auth_manager.h"
 #include "backup_manager.h"
+#include "geo_index.h"
 #include "share_manager.h"
 #include "i_http.h"
 #include "i_ws.h"
@@ -147,6 +148,8 @@ private:
     bool                                         m_authRequired = true;
     int                                          m_sessionTtl = 86400;
     std::string                                  m_metricsToken;   // [Web] metricsToken（可空）
+    CGeoIndex                                    m_geo;            // 离线反向地理编码（可空）
+    double                                       m_geoRadiusKm = 50;
     /** 请求计数：<方法>|<归一化路径>|<状态码> -> 次数 */
     std::map<std::string, uint64_t>              m_reqCounts;
     unsigned                                     m_metricInterval = 300;   // 趋势采样周期（秒；0=关）
