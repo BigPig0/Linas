@@ -126,11 +126,15 @@ async function loadTab(tab) {
 
 async function renderDisks(panel, promise) {
   const disks = await promise;
-  let html = '<table><thead><tr><th>设备</th><th>挂载点</th><th>类型</th><th>总量</th><th>可用</th><th>可移动</th><th></th></tr></thead><tbody>';
+  await loadDiskHealth();
+  let html = '<table><thead><tr><th>设备</th><th>挂载点</th><th>类型</th><th>总量</th><th>可用</th><th>健康</th><th>可移动</th><th></th></tr></thead><tbody>';
   for (const d of disks) {
     const pct = d.total ? Math.round((d.free / d.total) * 100) : 0;
+    const health = diskHealthOf(d.name);
+    const cls = health === 'FAILED' ? ' class="error"' : '';
     html += `<tr><td>${d.name}</td><td>${d.mountPoint}</td><td>${d.fsType}</td>` +
             `<td>${humanSize(d.total)}</td><td>${humanSize(d.free)} (${pct}%)</td>` +
+            `<td${cls}>${health}</td>` +
             `<td>${d.removable ? '是' : '否'}</td>` +
             `<td><button data-smart="${d.name}">SMART</button></td></tr>`;
   }
@@ -148,6 +152,14 @@ async function renderDisks(panel, promise) {
 async function renderStorage(panel) {
   const pools = await (await api('/api/storage/pools')).json();
   const volumes = await (await api('/api/storage/volumes')).json();
+  let health = [];
+  try { health = await (await api('/api/storage/health')).json(); } catch (e) { health = []; }
+  const healthOf = (dev) => {
+    const h = health.find(x => x.device === dev);
+    if (!h) return '—';
+    if (!h.available) return '不可测';
+    return h.health;
+  };
 
   const admin = isAdmin();
 
@@ -166,7 +178,10 @@ async function renderStorage(panel) {
     const quota = v.quota ? humanSize(v.quota) : '不限';
     html += `<tr><td>${v.name}</td><td>${v.pool}</td><td>${humanSize(v.used)}</td>` +
             `<td>${quota}</td><td>${humanSize(v.free)}</td><td>` +
-            (admin ? `<button data-quota="${v.name}">配额</button> <button data-del-vol="${v.name}">删除</button>` : '') +
+            (admin ? `<button data-quota="${v.name}">配额</button> ` +
+                     `<button data-rename-vol="${v.name}">改名</button> ` +
+                     `<button data-move-vol="${v.name}">换池</button> ` +
+                     `<button data-del-vol="${v.name}">删除</button>` : '') +
             '</td></tr>';
   }
   panel.innerHTML = html + '</tbody></table>';
@@ -203,6 +218,26 @@ async function renderStorage(panel) {
     await api('/api/storage/volumes/quota', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: b.dataset.quota, quota: parseInt(input, 10) || 0 })
+    });
+    loadTab('storage');
+  });
+  panel.querySelectorAll('[data-rename-vol]').forEach(b => b.onclick = async () => {
+    const oldName = b.dataset.renameVol;
+    const newName = prompt('新卷名', oldName);
+    if (!newName || newName === oldName) return;
+    await api('/api/storage/volumes/rename', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: oldName, newName })
+    });
+    loadTab('storage');
+  });
+  panel.querySelectorAll('[data-move-vol]').forEach(b => b.onclick = async () => {
+    const name = b.dataset.moveVol;
+    const pool = prompt('目标存储池名', '');
+    if (!pool) return;
+    await api('/api/storage/volumes/move', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, pool })
     });
     loadTab('storage');
   });
@@ -298,6 +333,16 @@ function bindMediaToolbar(panel, by) {
     if (ws && ws.readyState === WebSocket.OPEN) ws.send('{"action":"scan"}');
   };
 }
+
+/** 磁盘健康缓存（渲染磁盘页时懒加载一次），供表格显示 */
+const diskHealth = new Map();
+async function loadDiskHealth() {
+  try {
+    for (const h of await (await api('/api/storage/health')).json())
+      diskHealth.set(h.device, h.available ? h.health : '不可测');
+  } catch (e) { /* 忽略：健康信息不可用不影响磁盘列表 */ }
+}
+function diskHealthOf(device) { return diskHealth.get(device) || '—'; }
 
 function bindScan(panel) {
   bindMediaToolbar(panel, state.albumBy || 'date');

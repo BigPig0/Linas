@@ -88,7 +88,7 @@ Run(): 各模块 Init → 各模块 Start → uv_run() → 各模块 Stop → �
 |---|---|---|---|
 | metadata | `linas_metadata` | 媒体元数据存储（sqlite 建表、增删查） | 可用 |
 | media | `linas_media` | 目录扫描、文件签名识别（图片 jpg/png/bmp/tif/gif/webp/heic/avif；视频 avi/mp4/mov/mpeg/flv/webm/mkv/3gp；音频 mp3/flac/wav/ogg/aac/m4a）、EXIF（拍摄时间/GPS）、音视频时长、增量索引、缩略图（ffmpeg） | 可用 |
-| storage | `linas_storage` | 磁盘/挂载点发现与容量统计 + 存储池/卷管理（持久化于 sqlite） | 可用 |
+| storage | `linas_storage` | 磁盘/挂载点发现与容量统计 + 存储池/卷管理（建/删/改名/换池、软配额，持久化于 sqlite）+ SMART 健康后台采样与缓存 | 可用 |
 | auth | `linas_auth` | 用户表、`SHA1(salt+password)` 口令 + NT 哈希（SMB 用）、管理员初始化、内存会话（登录/校验/注销） | 可用 |
 | share | `linas_share` | FTP + WebDAV + SFTP + SMB2 服务端（浏览/下载/上传/改名/增删/复制/移动，路径限定在共享根内） | 可用 |
 | webapi | `linas_webapi` | REST API + 令牌鉴权/角色授权 + 静态前端托管 + WebSocket 进度推送 | 可用 |
@@ -170,6 +170,15 @@ HEIC/AVIF 只做识别（缩略图依赖 ffmpeg 的解码器，缺失时自动�
   创建即在池目录下建目录，删除要求目录为空。
 - **软配额**：每个卷可设 `quota`（字节，0=不限）；API 返回 `used`（卷目录递归
   统计）与 `quota`，前端展示用量。当前为“软”配额（仅统计/展示，不做写入拦截）。
+- **卷改名/换池**：`POST /api/storage/volumes/rename`（`{name,newName}`，目录改名 +
+  更新库，非法名/重名/目标已存在均拒绝并返回原因）、`POST /api/storage/volumes/move`
+  （`{name,pool}`，同一文件系统用 `rename`，跨文件系统自动递归复制后删除源目录；
+  库更新失败时改名会回滚目录）。
+- **磁盘健康**：`[Storage] smartInterval`（秒，0=关闭）启用后台周期采样——
+  `uv_queue_work` 在工作线程对每个 `/dev/*` 挂载设备执行 `smartctl -H`，结果按设备
+  缓存在存储模块；`GET /api/storage/health` 只读缓存（**不阻塞事件循环**），
+  返回 device/mountPoint/available/health/detail；未安装 smartctl 时 available=false
+  （前端显示「不可测」），FAILED 在「磁盘」页标红。
 - **SMART**：调用 `smartctl -H <device>` 读取健康状态（未安装时 `available=false`）；
   设备路径严格校验为 `/dev/` 前缀以防命令注入。
 - **挂载/卸载**：使用 `mount(2)`/`umount2(2)`，需要 root 权限，失败时返回系统错误。
@@ -402,7 +411,9 @@ cmake --build build/Linas      # 不加 -j
   格式识别扩展到 HEIC/AVIF/FLV/WebM/MKV/3GP 与音频 mp3/flac/wav/ogg/aac/m4a，
   音视频时长已落库并在前端显示。后续：HEIC/AVIF **缩略图**（需 libheif 解码器）、
   缩略图尺寸按相册可配、地点反向地理编码（需联网词库）。
-- **存储**：更完善的卷管理（存储池/卷/软配额/SMART/挂载卸载已实现）。
+- **存储**：存储池/卷（建删/改名/换池）/软配额/SMART 健康采样/挂载卸载已实现。
+  后续：硬配额（写入拦截，需与 share/ftp/webdav 写入路径联动）、SMART 明细项
+  （重映射扇区/温度阈值告警）、卷用量趋势。
 - **共享**：FTP/FTPS/WebDAV/HTTPS-WebDAV/SFTP/SMB2 与多共享 + 按角色权限均已实现。
 - **认证**：更细粒度的权限策略（角色+逐接口授权、令牌持久化/刷新已实现）。
 - **Web**：已提供 磁盘/共享/存储/媒体/用户/系统 页签（共享为现状视图 + L3 可见性，
