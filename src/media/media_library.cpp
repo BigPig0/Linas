@@ -118,10 +118,12 @@ void CMediaLibrary::OnFile(const MediaFile& file) {
     }
 
     MediaRecord record = ToRecord(file);
-    if((file.kind == MediaKind::Image || file.kind == MediaKind::Video)
-       && !m_thumbDir.empty()) {
-        // 缩略图在工作线程生成，避免阻塞事件循环
-        QueueThumb(std::move(record));
+    // 需要工作线程处理的场景：图片/视频生成缩略图，视频/音频探测时长
+    const bool needThumb = (file.kind == MediaKind::Image || file.kind == MediaKind::Video)
+                           && !m_thumbDir.empty();
+    const bool needDuration = (file.kind == MediaKind::Video || file.kind == MediaKind::Audio);
+    if(needThumb || needDuration) {
+        QueueThumb(std::move(record), needThumb, needDuration);
         m_indexed++;
     } else {
         if(m_store.UpsertMedia(record))
@@ -140,21 +142,29 @@ struct ThumbJob {
     CMediaLibrary* self = nullptr;
     MediaRecord    record;
     std::string    target;
+    bool           needThumb = true;     // 生成缩略图（图片/视频）
+    bool           needDuration = false; // 探测时长（视频/音频）
     bool           ok = false;
 };
 
 } // namespace
 
-void CMediaLibrary::QueueThumb(MediaRecord record) {
+void CMediaLibrary::QueueThumb(MediaRecord record, bool needThumb, bool needDuration) {
     ThumbJob* job = new ThumbJob();
     job->self = this;
     job->record = std::move(record);
+    job->needThumb = needThumb;
+    job->needDuration = needDuration;
     job->target = ThumbPath(job->record.path);
     job->req.data = job;
 
     uv_queue_work(m_app->Loop(), &job->req,
         [](uv_work_t* req) {
             ThumbJob* job = static_cast<ThumbJob*>(req->data);
+            if(job->needDuration)
+                job->record.durationMs = CThumbnailer::ProbeDurationMs(job->record.path);
+            if(!job->needThumb)
+                return;
             std::error_code ec;
             if(std::filesystem::exists(job->target, ec))
                 job->ok = true;

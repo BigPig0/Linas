@@ -20,6 +20,12 @@ public:
      * @return 成功与否
      */
     static bool Generate(const std::string& srcPath, const std::string& dstPath, int maxSize);
+
+    /**
+     * 探测媒体时长（毫秒；基于 ffmpeg 的容器时长）。
+     * 不支持的格式/无 ffmpeg 时返回 0。
+     */
+    static int64_t ProbeDurationMs(const std::string& srcPath);
 };
 
 } // namespace linas

@@ -95,6 +95,13 @@ function humanSize(bytes) {
   return v.toFixed(i === 0 ? 0 : 1) + ' ' + units[i];
 }
 
+function humanDuration(ms) {
+  const total = Math.round(ms / 1000);
+  const h = Math.floor(total / 3600), m = Math.floor((total % 3600) / 60), s2 = total % 60;
+  const pad = (v) => String(v).padStart(2, '0');
+  return h > 0 ? `${h}:${pad(m)}:${pad(s2)}` : `${m}:${pad(s2)}`;
+}
+
 function fmtTime(epoch) {
   return epoch ? new Date(epoch * 1000).toLocaleString() : '-';
 }
@@ -269,7 +276,8 @@ async function renderMedia(panel, promise) {
       : '';
     html += '<figure class="item">' +
       (thumb ? `<img src="${thumb}" loading="lazy" alt="">` : '<div class="noimg">无预览</div>') +
-      `<figcaption>${f.name}<br><small>${f.format} · ${humanSize(f.size)}</small></figcaption>` +
+      `<figcaption>${f.name}<br><small>${f.format} · ${humanSize(f.size)}` +
+      `${f.duration ? ' · ' + humanDuration(f.duration) : ''}</small></figcaption>` +
       '</figure>';
   }
   panel.innerHTML = html + '</div>';
