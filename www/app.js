@@ -561,7 +561,9 @@ async function renderBackup(panel) {
   for (const t of tasks) {
     const result = t.running ? '运行中…'
       : (t.error ? `<span class="error">失败：${t.error}</span>`
-                 : (t.lastRun ? `复制 ${t.copied}${t.deleted ? ' / 清理 ' + t.deleted + ' 个版本' : ''}（${(t.lastDurationMs / 1000).toFixed(1)}s）` : '未执行'));
+                 : (t.lastRun ? `复制 ${t.copied}${t.skipped ? ' / 跳过 ' + t.skipped : ''}` +
+                     `${t.deleted ? ' / 清理 ' + t.deleted : ''}（${(t.lastDurationMs / 1000).toFixed(1)}s）`
+                   : '未执行'));
     html += `<tr><td>${t.name}</td>` +
       `<td>${t.source} → ${t.target}</td>` +
       `<td>${t.interval ? t.interval + 's' : '仅手动'}</td>` +

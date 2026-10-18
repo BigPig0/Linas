@@ -31,6 +31,7 @@ struct BackupTask {
     int64_t     lastDurationMs = 0;      // 上次耗时
     int         lastRetries = 0;         // 上次执行触发的重试次数
     uint64_t    lastCopied = 0;          // 上次复制文件数
+    uint64_t    lastSkipped = 0;         // 上次跳过（未变化）文件数
     uint64_t    lastDeleted = 0;         // 上次删除数（同步=文件；版本化=清理的版本目录）
     std::string lastError;               // 非空 = 上次失败原因
     bool        running = false;         // 运行时态（不入库）
@@ -77,10 +78,16 @@ private:
     void Reschedule();
     void Execute(const BackupTask& task);
     static bool CopyTree(const BackupTask& task, uint64_t& copied, uint64_t& deleted,
-                         std::string& error);
+                         uint64_t& skipped, std::string& error);
     /** 版本化模式：复制到 target/<时间戳>/ 并按 keep_count 轮转 */
     static bool SnapshotTree(const BackupTask& task, uint64_t& copied, uint64_t& deleted,
                              std::string& error);
+    /** 同步模式的差异清单文件（记录上次已复制的 path/mtime/size，避免重复拷贝） */
+    static std::string IndexPath(const BackupTask& task);
+    static bool LoadIndex(const std::string& path,
+                          std::map<std::string, std::pair<int64_t, uint64_t>>& out);
+    static bool SaveIndex(const std::string& path,
+                          const std::map<std::string, std::pair<int64_t, uint64_t>>& index);
     /** 一次执行（含失败重试调度） */
     void StartRun(const BackupTask& task, int attempt);
 
