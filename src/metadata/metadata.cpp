@@ -1,6 +1,7 @@
 #include "metadata.h"
 
 #include <cstdlib>
+#include <ctime>
 
 #include "log.h"
 
@@ -207,6 +208,58 @@ std::string BuildOrder(const std::string& orderBy) {
     return std::string(kTimeExpr) + " DESC";
 }
 
+/**
+ * 由相册分组键构造等价过滤条件（与 webapi 的过滤口径一致）：
+ *   date = "YYYY-MM" / day = "YYYY-MM-DD" → 时间区间
+ *   place = "lat,lon"（~1km 网格）→ ±0.005° 经纬度框
+ *   type = kind 值 / format = 扩展名
+ * 返回 false 表示分组方式/键无法解析。
+ */
+bool BuildAlbumQuery(const std::string& key, const std::string& by, CMetadataStore::Query& out) {
+    out = CMetadataStore::Query();
+    if(by == "date" && key.size() == 7) {
+        std::tm tm{};
+        tm.tm_year = std::atoi(key.substr(0, 4).c_str()) - 1900;
+        tm.tm_mon = std::atoi(key.substr(5, 2).c_str()) - 1;
+        tm.tm_mday = 1;
+        tm.tm_isdst = -1;
+        out.timeFrom = static_cast<int64_t>(std::mktime(&tm));
+        tm.tm_mon += 1;
+        out.timeTo = static_cast<int64_t>(std::mktime(&tm)) - 1;
+        return out.timeFrom > 0;
+    }
+    if(by == "day" && key.size() == 10) {
+        std::tm tm{};
+        tm.tm_year = std::atoi(key.substr(0, 4).c_str()) - 1900;
+        tm.tm_mon = std::atoi(key.substr(5, 2).c_str()) - 1;
+        tm.tm_mday = std::atoi(key.substr(8, 2).c_str());
+        tm.tm_isdst = -1;
+        out.timeFrom = static_cast<int64_t>(std::mktime(&tm));
+        out.timeTo = out.timeFrom + 24 * 3600 - 1;
+        return out.timeFrom > 0;
+    }
+    if(by == "place") {
+        const size_t comma = key.find(',');
+        if(comma == std::string::npos)
+            return false;
+        const double lat = std::atof(key.substr(0, comma).c_str());
+        const double lon = std::atof(key.substr(comma + 1).c_str());
+        out.hasBox = true;
+        out.latMin = lat - 0.005; out.latMax = lat + 0.005;
+        out.lonMin = lon - 0.005; out.lonMax = lon + 0.005;
+        return true;
+    }
+    if(by == "type") {
+        out.kind = std::atoi(key.c_str());
+        return out.kind >= 0;
+    }
+    if(by == "format") {
+        out.format = key;
+        return true;
+    }
+    return false;
+}
+
 MediaRecord ReadRecord(const CQueryResult& result) {
     MediaRecord record;
     record.path = result.GetString(1);
@@ -284,13 +337,10 @@ std::vector<CMetadataStore::Album> CMetadataStore::ListAlbums(const std::string&
         return albums;                 // 未知分组方式
     }
 
-    // 组内时间范围与封面：取该组时间最新的一条作为封面（place/type/format 组同理）
+    // 先取分组键/条目数/时间范围（封面另按分组条件查询，避免相关子查询里的列名遮蔽）
     std::string sql =
         "SELECT " + expr + " AS key, COUNT(*) AS c, MIN(" + kTimeExpr + ") AS tmin,"
-        " MAX(" + kTimeExpr + ") AS tmax,"
-        " (SELECT path FROM media AS m2 WHERE " + expr + " IS NOT NULL"
-        "   AND (" + expr + ") IS (" + expr + ")" +
-        "   LIMIT 1) AS cover"
+        " MAX(" + kTimeExpr + ") AS tmax"
         " FROM media GROUP BY key HAVING c >= " + std::to_string(minItems)
         + " ORDER BY " + order + " LIMIT " + std::to_string(limit) + ";";
 
@@ -305,35 +355,30 @@ std::vector<CMetadataStore::Album> CMetadataStore::ListAlbums(const std::string&
         album.count = result->GetInt64(2);
         album.from = result->GetInt64(3);
         album.to = result->GetInt64(4);
-        album.cover = result->GetString(5);
         raw.push_back(std::move(album));
     }
 
-    // 标签与封面缩略图：逐组补齐（封面取组内第一条；缩略图随封面记录）
+    // 标签 + 封面：封面用与过滤 API 完全一致的分组条件取该组最新一条（含缩略图）
     for(auto& album : raw) {
         if(by == "type") {
             int kind = std::atoi(album.key.c_str());
-            album.label = MediaKindName(MediaKindFromInt(kind));
             if(kind == static_cast<int>(MediaKind::Image)) album.label = "照片";
             else if(kind == static_cast<int>(MediaKind::Video)) album.label = "视频";
             else if(kind == static_cast<int>(MediaKind::Audio)) album.label = "音频";
-            else album.label = "其它";
-        } else if(by == "date") {
-            album.label = album.key;      // 2026-10（前端可再本地化）
-        } else if(by == "day") {
-            album.label = album.key;
-        } else if(by == "place") {
-            album.label = album.key;
-            if(album.key == "0.00,0.00")
-                album.label = "无位置信息";
+            else album.label = MediaKindName(MediaKindFromInt(kind));
+        } else if(by == "place" && album.key == "0.00,0.00") {
+            album.label = "无位置信息";
         } else {
-            album.label = album.key;
+            album.label = album.key;      // 2026-10 / 2026-10-18 / 31.23,121.47 / jpg
         }
-        if(!album.cover.empty()) {
-            auto row = m_db.Query("SELECT thumb FROM media WHERE path='"
-                                  + Escape(album.cover) + "';");
-            if(row != nullptr && row->Next())
-                album.coverThumb = row->GetString(1);
+
+        Query cover;
+        if(!BuildAlbumQuery(album.key, by, cover))
+            continue;                    // 未知分组方式
+        auto rows = QueryMedia(cover, 1, 0);
+        if(!rows.empty()) {
+            album.cover = rows.front().path;
+            album.coverThumb = rows.front().thumb;
         }
         albums.push_back(std::move(album));
     }
