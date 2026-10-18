@@ -242,6 +242,17 @@ bool CApiServer::Init(CApplication& app) {
     m_staticDir = CConfig::Get("Web", "staticDir", "./www");
     m_thumbDir = CConfig::Get("Media", "thumbDir", "./data/thumbs");
     m_metricInterval = static_cast<unsigned>(CConfig::GetInt("Web", "metricSampleInterval", 300));
+    // 离线反向地理编码（地点表由 [Media] geoDbPath 提供）
+    m_geoRadiusKm = CConfig::GetInt("Media", "geoRadiusKm", 50);
+    const std::string geoDb = CConfig::Get("Media", "geoDbPath", "");
+    if(!geoDb.empty()) {
+        std::string geoError;
+        if(m_geo.Load(geoDb, geoError))
+            LINAS_INFO("反向地理编码：已加载 %zu 个地点（半径 %.0f km）", m_geo.Size(),
+                       m_geoRadiusKm);
+        else
+            LINAS_WARN("反向地理编码未启用：%s", geoError.c_str());
+    }
     m_metricRetentionDays = CConfig::GetInt("Web", "metricRetentionDays", 7);
 
     const DbConfig dbConfig = CApplication::DatabaseConfig();   // L2：后端可切换
@@ -842,7 +853,19 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         for(const auto& album : m_store.ListAlbums(by, limit, minItems)) {
             cJSON* item = cJSON_CreateObject();
             cJSON_AddStringToObject(item, "key", album.key.c_str());
-            cJSON_AddStringToObject(item, "label", album.label.c_str());
+            std::string label = album.label;
+            if(by == "place" && m_geo.Loaded()) {
+                // key 形如 "39.90,116.40"（~1km 网格中心）→ 最近地点名
+                const size_t comma = album.key.find(',');
+                if(comma != std::string::npos) {
+                    const double lat = std::strtod(album.key.c_str(), nullptr);
+                    const double lon = std::strtod(album.key.c_str() + comma + 1, nullptr);
+                    const std::string place = m_geo.Nearest(lat, lon, m_geoRadiusKm);
+                    if(!place.empty())
+                        label = place + "（" + album.key + "）";
+                }
+            }
+            cJSON_AddStringToObject(item, "label", label.c_str());
             cJSON_AddNumberToObject(item, "count", static_cast<double>(album.count));
             cJSON_AddNumberToObject(item, "from", static_cast<double>(album.from));
             cJSON_AddNumberToObject(item, "to", static_cast<double>(album.to));

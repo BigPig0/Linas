@@ -1,6 +1,62 @@
 #include "thumbnail.h"
 
+#include <cstdlib>
+#include <filesystem>
+#include <system_error>
+
+#include "config.h"
 #include "log.h"
+
+namespace fs = std::filesystem;
+
+namespace linas {
+
+namespace {
+
+/** shell 单引号转义（本地命令用，路径可能含空格/引号） */
+std::string ShellQuote(const std::string& value) {
+    std::string out = "'";
+    for(char c : value) {
+        if(c == '\'')
+            out += "'\\''";
+        else
+            out += c;
+    }
+    out += "'";
+    return out;
+}
+
+/**
+ * ImageMagick 回退：HEIC/AVIF 等 ffmpeg 可能不支持的格式用 convert 生成缩略图。
+ * 可执行文件名取 [Media] convertBin（默认 convert；留空 = 不使用）。
+ */
+bool GenerateWithConvert(const std::string& srcPath, const std::string& dstPath, int maxSize) {
+    const std::string bin = CConfig::Get("Media", "convertBin", "convert");
+    if(bin.empty())
+        return false;
+
+    const std::string size = std::to_string(maxSize);
+    const std::string cmd =
+        bin + " " + ShellQuote(srcPath + "[0]")
+        + " -auto-orient -thumbnail \"" + size + "x" + size + ">\""
+        + " -strip -quality 88 " + ShellQuote(dstPath) + " 2>/dev/null";
+    const int rc = std::system(cmd.c_str());
+    if(rc != 0) {
+        static bool warned = false;
+        if(!warned) {
+            warned = true;
+            LINAS_WARN("缩略图回退失败（%s 不可用？）：%s", bin.c_str(),
+                       srcPath.c_str());
+        }
+        return false;
+    }
+    std::error_code ec;
+    return fs::exists(dstPath, ec) && fs::file_size(dstPath, ec) > 0;
+}
+
+} // namespace
+
+} // namespace linas
 
 #ifdef LINAS_HAS_FFMPEG
 
@@ -144,7 +200,10 @@ bool CThumbnailer::Generate(const std::string& srcPath, const std::string& dstPa
     }
 
     av_frame_free(&frame);
-    return ok;
+    if(ok)
+        return true;
+    // HEIC/AVIF 等容器 ffmpeg 可能无法解析 → 用 ImageMagick 回退
+    return GenerateWithConvert(srcPath, dstPath, maxSize);
 }
 
 int64_t CThumbnailer::ProbeDurationMs(const std::string& srcPath)
@@ -167,10 +226,9 @@ int64_t CThumbnailer::ProbeDurationMs(const std::string& srcPath)
 namespace linas {
 
 bool CThumbnailer::Generate(const std::string& srcPath, const std::string& dstPath, int maxSize) {
-    (void)srcPath;
-    (void)dstPath;
-    (void)maxSize;
-    return false;
+    if(maxSize <= 0)
+        maxSize = 320;
+    return GenerateWithConvert(srcPath, dstPath, maxSize);
 }
 
 int64_t CThumbnailer::ProbeDurationMs(const std::string&)
