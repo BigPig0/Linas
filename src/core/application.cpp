@@ -11,6 +11,22 @@ namespace linas {
 
 CApplication::CApplication(std::string name) : m_name(std::move(name)) {}
 
+DbConfig CApplication::DatabaseConfig() {
+    DbConfig config;
+    const std::string backend = CConfig::Get("Database", "backend", "sqlite");
+    config.file = CConfig::Get("Database", "file", "./data/linas.db");
+    config.host = CConfig::Get("Database", "host", "127.0.0.1");
+    config.port = CConfig::GetInt("Database", "port", 3306);
+    config.dbname = CConfig::Get("Database", "dbname", "linas");
+    config.user = CConfig::Get("Database", "user", "");
+    config.password = CConfig::Get("Database", "password", "");
+    if(backend == "mysql" || backend == "mariadb")
+        config.backend = DbBackend::MySql;
+    else
+        config.backend = DbBackend::Sqlite;
+    return config;
+}
+
 CApplication::~CApplication() {
     ShutdownLoop();
     CLogger::Shutdown();

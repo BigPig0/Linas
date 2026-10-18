@@ -1,4 +1,6 @@
 #include "auth_manager.h"
+
+#include "sql.h"
 #include "module_registry.h"
 
 #include <ctime>
@@ -108,12 +110,14 @@ std::string NtHashHex(const std::string& password) {
 bool CAuthManager::Init(CApplication& app) {
     (void)app;
 
-    std::string dbFile = CConfig::Get("Database", "file", "./data/linas.db");
+    // L2：数据库后端可切换（sqlite / mysql），配置见 CApplication::DatabaseConfig()
+    const DbConfig dbConfig = CApplication::DatabaseConfig();
     std::error_code ec;
-    std::filesystem::create_directories(std::filesystem::path(dbFile).parent_path(), ec);
+    if(dbConfig.backend == DbBackend::Sqlite)
+        std::filesystem::create_directories(std::filesystem::path(dbConfig.file).parent_path(), ec);
 
-    if(!m_db.Open(dbFile) || !InitSchema()) {
-        LINAS_ERROR("用户数据库初始化失败: %s", dbFile.c_str());
+    if(!m_db.Open(dbConfig) || !InitSchema()) {
+        LINAS_ERROR("用户数据库初始化失败: %s", dbConfig.Describe().c_str());
         return false;
     }
 
@@ -130,36 +134,39 @@ bool CAuthManager::Init(CApplication& app) {
 }
 
 bool CAuthManager::InitSchema() {
+    const SqlDialect sql = DialectOf(m_db);
     bool ok = m_db.Execute(
         "CREATE TABLE IF NOT EXISTS users ("
-        "  id       INTEGER PRIMARY KEY AUTOINCREMENT,"
-        "  name     TEXT UNIQUE,"
-        "  salt     TEXT,"
-        "  password TEXT,"
-        "  role     TEXT,"
-        "  ntHash   TEXT"      // MD4(UTF-16LE(口令)) hex：SMB/NTLM 认证
+        "  id       " + std::string(sql.AutoIncrementPk()) + ","
+        "  name     VARCHAR(255) UNIQUE,"
+        "  salt     VARCHAR(255),"
+        "  password VARCHAR(255),"
+        "  role     VARCHAR(64),"
+        "  ntHash   VARCHAR(64)"      // MD4(UTF-16LE(口令)) hex：SMB/NTLM 认证
         ");");
     ok = ok && m_db.Execute(
         "CREATE TABLE IF NOT EXISTS sessions ("
-        "  token    TEXT PRIMARY KEY,"
+        "  token    VARCHAR(255) PRIMARY KEY,"
         "  userId   INTEGER,"
-        "  name     TEXT,"
-        "  role     TEXT,"
-        "  expireAt INTEGER"
+        "  name     VARCHAR(255),"
+        "  role     VARCHAR(64),"
+        "  expireAt BIGINT"
         ");");
+    m_db.Execute("CREATE INDEX IF NOT EXISTS idx_sessions_expire ON sessions(expireAt);");
 
     // 存量库迁移：users 表缺 ntHash 列时补齐（老库升级，口令验证成功后回填）
     bool hasNtHash = false;
-    if(auto cols = m_db.Query("PRAGMA table_info(users);")) {
+    if(auto cols = m_db.Query(sql.ColumnExistsSql("users", "ntHash"))) {
         while(cols->Next()) {
-            if(cols->GetString(2) == "ntHash") {
+            const std::string col = sql.IsSqlite() ? cols->GetString(2) : cols->GetString(1);
+            if(col == "ntHash") {
                 hasNtHash = true;
                 break;
             }
         }
     }
     if(!hasNtHash)
-        m_db.Execute("ALTER TABLE users ADD COLUMN ntHash TEXT;");
+        m_db.Execute("ALTER TABLE users ADD COLUMN ntHash VARCHAR(64);");
 
     // 清理已过期会话
     m_db.Execute("DELETE FROM sessions WHERE expireAt < " +
@@ -177,7 +184,8 @@ bool CAuthManager::CreateUser(const std::string& name, const std::string& passwo
     std::string hash = HashPassword(salt, password);
     // 同步派生 NT 哈希（SMB/NTLM 认证；未编译 SMB 接口时为空串）
     const std::string ntHash = NtHashHex(password);
-    std::string sql = "INSERT OR REPLACE INTO users(name,salt,password,role,ntHash) VALUES('"
+    std::string sql = SqlDialect(m_db.Backend()).ReplacePrefix("users",
+        "name,salt,password,role,ntHash") + " VALUES('"
         + Escape(name) + "','" + salt + "','" + hash + "','" + Escape(role) + "','"
         + ntHash + "');";
     return m_db.Execute(sql);
@@ -246,8 +254,9 @@ std::string CAuthManager::Login(const std::string& name, const std::string& pass
         std::lock_guard<std::mutex> lock(m_sessionMutex);
         m_sessions[token] = session;
     }
-    m_db.Execute("INSERT OR REPLACE INTO sessions(token,userId,name,role,expireAt) VALUES('"
-                 + token + "'," + std::to_string(session.userId)
+    m_db.Execute(SqlDialect(m_db.Backend()).ReplacePrefix("sessions",
+                     "token,userId,name,role,expireAt")
+                 + " VALUES('" + token + "'," + std::to_string(session.userId)
                  + ",'" + Escape(session.name) + "','" + Escape(session.role) + "',"
                  + std::to_string(session.expireAt) + ");");
     LINAS_INFO("用户登录: %s", name.c_str());

@@ -3,6 +3,7 @@ add_library(linas_core STATIC
     config.cpp
     scheduler.cpp
     database.cpp
+    sql.cpp
     event_bus.cpp
     module_registry.cpp
     application.cpp)

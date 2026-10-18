@@ -372,4 +372,15 @@ cmake --build build/Linas      # 不加 -j
 - **认证**：更细粒度的权限策略（角色+逐接口授权、令牌持久化/刷新已实现）。
 - **Web**：更完善的前端交互（WebSocket 进度推送、静态前端已提供）。
 - **元数据**：可切换的 ludb 后端（mysql 等）、迁移与索引优化。
+- **元数据后端（L2）**：`[Database] backend=sqlite|mysql` 可切换（含 MariaDB）。
+  `CDatabase` 按 `DbConfig` 打开对应 ludb 后端；SQL 方言差异集中在 `src/core/sql.h`
+  （`SqlDialect`：REPLACE 前缀、自增主键、列存在性探测、unix 秒→年月/日、
+  两位小数拼接），上层代码（用户/媒体/存储三个模块与 webapi）共用。表结构由程序
+  自动创建并建立索引（media: taken/mtime/kind/format；sessions.expireAt；volumes.pool）。
+  实测：sqlite 老库（走 ALTER 迁移）与新库（全新建表 + 6 个索引）、以及自建
+  MariaDB 实例（10.6）均通过——媒体扫描落库 5 行、相册分组与全部过滤（含 `%`/`_`
+  转义）结果与 sqlite 完全一致、用户创建/登录、存储池读取正常。
+  期间修复了 ludb 的 mysql 后端两处缺陷（`ludb_mysql_conn::execute()` 原为空实现
+  → DDL/DML 全部被静默丢弃；`affected_rows()` 恒为 0），并在连接时显式关闭
+  “默认强制 TLS”（预编译 libmariadb 默认要求 SSL，本地无证书的库会直接连不上）。
 - **框架**：更完善的指标采集（模块自注册 + 健康检查已实现）。

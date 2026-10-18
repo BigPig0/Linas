@@ -43,6 +43,9 @@ struct MediaRecord {
  */
 class CMetadataStore {
 public:
+    /** 按配置打开（L2：sqlite / mysql 可切换） */
+    bool Open(const DbConfig& config);
+    /** 兼容旧接口：sqlite 文件 */
     bool Open(const std::string& file);
     void Close();
 
