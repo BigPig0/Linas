@@ -39,8 +39,17 @@ public:
     bool Init(CApplication& app) override;
     void Stop() override;
 
+    /**
+     * 创建/重置用户口令。口令需满足强度策略（[Auth] minPasswordLength 默认 8、
+     * 可选 requireStrongPassword 需含至少两类字符）。
+     */
     bool CreateUser(const std::string& name, const std::string& password,
-                    const std::string& role = "user");
+                    const std::string& role = "user", bool enforcePolicy = true);
+    /** 同上；失败时经 error 给出原因（口令强度/写入失败） */
+    bool CreateUser(const std::string& name, const std::string& password,
+                    const std::string& role, bool enforcePolicy, std::string& error);
+    /** 口令强度校验（失败时给出原因） */
+    bool CheckPasswordStrength(const std::string& password, std::string& error) const;
     bool RemoveUser(const std::string& name);
     bool Verify(const std::string& name, const std::string& password);
     bool GetUser(const std::string& name, User& out);
@@ -107,6 +116,8 @@ private:
     int  LockRemaining(const std::string& key);
     void ClearFailures(const std::string& key);
 
+    unsigned                                  m_minPasswordLength = 8;
+    bool                                      m_requireStrongPassword = false;
     CDatabase                                 m_db;
     std::mutex                                m_sessionMutex;
     std::mutex                                m_failMutex;

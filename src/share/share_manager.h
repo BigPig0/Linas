@@ -113,8 +113,13 @@ public:
                  const ShareDef*& share, std::string& rest,
                  const std::string& service) const;
 
-    /** 校验凭据；auth 模块优先，否则回退到配置。 */
-    bool Authenticate(const std::string& name, const std::string& password, User& out) const;
+    /**
+     * 校验凭据；auth 模块优先，否则回退到配置。
+     * 结果写入审计日志（action=login，target=service，含来源 IP，若可得）。
+     */
+    bool Authenticate(const std::string& name, const std::string& password, User& out,
+                      const std::string& service = std::string(),
+                      const std::string& clientIp = std::string()) const;
 
 private:
     void LoadShares();
@@ -133,7 +138,8 @@ private:
                    uvNetPlus::Ftp::CFtpResponse& response);
 
     /** 从请求头解析 Basic 认证并校验；成功时写入 user。 */
-    bool BasicAuth(const uvNetPlus::Http::CHttpMsg& msg, User& user) const;
+    bool BasicAuth(const uvNetPlus::Http::CHttpMsg& msg, User& user,
+                   const std::string& service) const;
 
 #if defined(LINAS_HAS_SFTP)
     /** 一个 SFTP 挂载点：虚拟前缀（如 "/public"）→ 共享 */

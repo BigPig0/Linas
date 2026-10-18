@@ -1672,13 +1672,16 @@ void CApiServer::HandleUsers(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
             SendError(response, 400, "username/password required");
             return;
         }
-        if(auth->CreateUser(name, password, role)) {
+        std::string createError;
+        if(auth->CreateUser(name, password, role, true, createError)) {
             AuditAdmin("user.create", name, true, "角色 " + role);
             SendOk(response, 201, "created");
         }
         else {
-            AuditAdmin("user.create", name, false, "创建失败");
-            SendError(response, 400, "create failed");
+            if(createError.empty())
+                createError = "创建失败";
+            AuditAdmin("user.create", name, false, createError);
+            SendError(response, 400, createError.c_str());
         }
         return;
     }

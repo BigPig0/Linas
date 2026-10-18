@@ -377,18 +377,29 @@ void CShareManager::Stop() {
 
 // ============================ 认证/授权 ============================
 
-bool CShareManager::Authenticate(const std::string& name, const std::string& password, User& out) const {
+bool CShareManager::Authenticate(const std::string& name, const std::string& password, User& out,
+                                 const std::string& service, const std::string& clientIp) const {
+    const auto audit = [this, &name, &service, &clientIp](bool ok, const std::string& detail) {
+        if(m_auth != nullptr && !service.empty())
+            m_auth->Audit(name, "login", service, ok, detail, clientIp);
+    };
+
     if(m_auth != nullptr) {
-        if(m_auth->Verify(name, password) && m_auth->GetUser(name, out))
+        if(m_auth->Verify(name, password) && m_auth->GetUser(name, out)) {
+            audit(true, "密码登录成功");
             return true;
+        }
+        audit(false, "密码错误");
         return false;
     }
 
     if(name == m_fallbackUser && password == m_fallbackPassword) {
         out.name = name;
         out.role = "admin";
+        audit(true, "回退凭据登录成功（auth 模块不可用）");
         return true;
     }
+    audit(false, "回退凭据错误（auth 模块不可用）");
     return false;
 }
 
@@ -556,7 +567,7 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
                 session.user.role = "admin";
                 session.loggedIn = true;
                 response.Accept(session.user.name);
-            } else if(Authenticate(session.pendingUser, msg.cmdParam, session.user)) {
+            } else if(Authenticate(session.pendingUser, msg.cmdParam, session.user, "ftp")) {
                 session.loggedIn = true;
                 response.Accept();
             } else {
@@ -1002,7 +1013,7 @@ void CShareManager::StartSftp() {
             if(!m_requireAuth)
                 return true;
             User u;
-            return Authenticate(info.user, info.password, u);
+            return Authenticate(info.user, info.password, u, "sftp");
         }
         if(info.method == SshAuthMethod::PublicKey)
             return AuthenticatePublicKey(info);   // 探测与带签名请求走同一判定
@@ -1121,10 +1132,15 @@ void CShareManager::StartSmb() {
 
     // NTLMv2 认证：用户名/口令由 auth 模块校验（取存储的 NT 哈希）或回退凭据
     server->OnAuth = [this](const std::string& user, const std::string&, std::string& ntHash) {
-        if(SmbAuth(user, ntHash))
+        if(SmbAuth(user, ntHash)) {
+            if(m_auth != nullptr)
+                m_auth->Audit(user, "login", "smb", true, "NTLM 认证成功");
             return true;
+        }
         LINAS_WARN("SMB: 用户 %s 认证失败（不存在或无 NT 哈希；"
                    "存量用户需先用口令登录一次以自动回填）", user.c_str());
+        if(m_auth != nullptr)
+            m_auth->Audit(user, "login", "smb", false, "NTLM 认证失败（不存在或无 NT 哈希）");
         return false;
     };
     // 免认证模式：接受匿名（guest）会话
@@ -1246,7 +1262,8 @@ void CShareManager::StartDiscover() {
 
 // ============================ WebDAV ============================
 
-bool CShareManager::BasicAuth(const uvNetPlus::Http::CHttpMsg& msg, User& user) const {
+bool CShareManager::BasicAuth(const uvNetPlus::Http::CHttpMsg& msg, User& user,
+                              const std::string& service) const {
     std::string header = GetHeader(msg, "Authorization");
     if(header.rfind("Basic ", 0) != 0)
         return false;
@@ -1259,7 +1276,7 @@ bool CShareManager::BasicAuth(const uvNetPlus::Http::CHttpMsg& msg, User& user) 
 
     std::string name = decoded.substr(0, colon);
     std::string password = decoded.substr(colon + 1);
-    return Authenticate(name, password, user);
+    return Authenticate(name, password, user, service, msg.remoteAddr);
 }
 
 void CShareManager::StartWebDav() {
@@ -1279,7 +1296,7 @@ void CShareManager::StartWebDav() {
             if(!m_requireAuth) {
                 user.name = "guest";
                 user.role = "admin";
-            } else if(!BasicAuth(msg, user)) {
+            } else if(!BasicAuth(msg, user, "webdav")) {
                 res.WriteHead(401, "Unauthorized",
                     "WWW-Authenticate: Basic realm=\"Linas\"\r\nContent-Length: 0\r\n");
                 res.End();
