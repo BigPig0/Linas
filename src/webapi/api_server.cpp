@@ -1043,6 +1043,43 @@ void CApiServer::HandleStorage(uvNetPlus::Http::CHttpMsg& msg, const std::string
         return;
     }
 
+    // ---- 卷改名 / 换池 ----
+    if(path == "/api/storage/volumes/rename" && msg.method == METHOD::POST) {
+        std::string error;
+        if(storage->RenameVolume(jsonField("name"), jsonField("newName"), error))
+            SendOk(response, 200, "renamed");
+        else
+            SendError(response, 400, error.empty() ? "rename failed" : error.c_str());
+        return;
+    }
+    if(path == "/api/storage/volumes/move" && msg.method == METHOD::POST) {
+        std::string error;
+        if(storage->MoveVolume(jsonField("name"), jsonField("pool"), error))
+            SendOk(response, 200, "moved");
+        else
+            SendError(response, 400, error.empty() ? "move failed" : error.c_str());
+        return;
+    }
+
+    // ---- 磁盘健康汇总（读取后台采样缓存，不阻塞事件循环）----
+    if(path == "/api/storage/health" && msg.method == METHOD::GET) {
+        cJSON* root = cJSON_CreateArray();
+        for(const auto& disk : storage->Disks()) {
+            const SmartInfo info = storage->CachedSmart(disk.name);
+            cJSON* item = cJSON_CreateObject();
+            cJSON_AddStringToObject(item, "device", disk.name.c_str());
+            cJSON_AddStringToObject(item, "mountPoint", disk.mountPoint.c_str());
+            cJSON_AddBoolToObject(item, "available", info.available);
+            cJSON_AddStringToObject(item, "health",
+                                    info.health.empty() ? "UNKNOWN" : info.health.c_str());
+            cJSON_AddStringToObject(item, "detail", info.detail.c_str());
+            cJSON_AddItemToArray(root, item);
+        }
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
     // ---- 磁盘 SMART ----
     if(path == "/api/storage/smart" && msg.method == METHOD::GET) {
         SmartInfo info = storage->Smart(UrlDecode(QueryValue(query, "device")));

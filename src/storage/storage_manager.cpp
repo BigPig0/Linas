@@ -86,6 +86,8 @@ bool CStorageManager::Init(CApplication& app) {
     m_app = &app;
     m_interval = static_cast<unsigned>(CConfig::GetInt("Storage", "pollInterval", 30));
     m_defaultPool = CConfig::Get("Storage", "defaultPool", "");
+    m_smartInterval = static_cast<unsigned>(
+        CConfig::GetInt("Storage", "smartInterval", 0));   // 秒；0 = 不周期采样
 
     const DbConfig dbConfig = CApplication::DatabaseConfig();   // L2：后端可切换
     std::error_code ec;
@@ -144,11 +146,64 @@ uint64_t CStorageManager::DirectoryUsage(const std::string& path) {
     return total;
 }
 
+namespace {
+
+/** SMART 采样任务：work 逐设备执行 smartctl（阻塞在工作线程），after 回事件循环落缓存 */
+struct SmartJob {
+    uv_work_t                          req{};
+    CStorageManager*                   self = nullptr;
+    std::vector<std::string>           devices;
+    std::map<std::string, SmartInfo>   results;
+};
+
+} // namespace
+
+void CStorageManager::SampleSmartNow() {
+    if(m_smartSampling || m_disks.empty() || m_app == nullptr)
+        return;
+    SmartJob* job = new SmartJob();
+    job->self = this;
+    for(const auto& disk : m_disks) {
+        if(disk.name.rfind("/dev/", 0) == 0)
+            job->devices.push_back(disk.name);
+    }
+    if(job->devices.empty()) {
+        delete job;
+        return;
+    }
+    job->req.data = job;
+    m_smartSampling = true;
+    uv_queue_work(m_app->Loop(), &job->req,
+        [](uv_work_t* req) {
+            SmartJob* job = static_cast<SmartJob*>(req->data);
+            for(const auto& dev : job->devices)
+                job->results[dev] = job->self->Smart(dev);   // 阻塞在工作线程
+        },
+        [](uv_work_t* req, int) {
+            SmartJob* job = static_cast<SmartJob*>(req->data);
+            job->self->m_smartCache = std::move(job->results);
+            job->self->m_smartSampling = false;
+            size_t failed = 0;
+            for(const auto& kv : job->self->m_smartCache)
+                if(kv.second.health == "FAILED")
+                    ++failed;
+            LINAS_INFO("磁盘健康采样完成: %zu 个设备%s", job->self->m_smartCache.size(),
+                       failed ? "（有 FAILED！）" : "");
+            delete job;
+        });
+}
+
 void CStorageManager::Start() {
     if(m_interval > 0) {
         m_timer = m_app->Scheduler().Every(
             static_cast<uint64_t>(m_interval) * 1000,
             [this]() { Refresh(); });
+    }
+    if(m_smartInterval > 0) {                        // 磁盘健康周期采样（工作线程）
+        m_smartTimer = m_app->Scheduler().Every(
+            static_cast<uint64_t>(m_smartInterval) * 1000,
+            [this]() { SampleSmartNow(); });
+        SampleSmartNow();
     }
 }
 
@@ -156,6 +211,10 @@ void CStorageManager::Stop() {
     if(m_timer != 0) {
         m_app->Scheduler().Cancel(m_timer);
         m_timer = 0;
+    }
+    if(m_smartTimer != 0) {
+        m_app->Scheduler().Cancel(m_smartTimer);
+        m_smartTimer = 0;
     }
     m_db.Close();
 }
@@ -286,6 +345,131 @@ bool CStorageManager::RemoveVolume(const std::string& name) {
         return false;
     }
     return m_db.Execute("DELETE FROM volumes WHERE name='" + Escape(name) + "';");
+}
+
+/*====================== 卷改名 / 换池 ======================*/
+
+namespace {
+
+/** 校验卷名：非空、不含路径分隔符与保留字符 */
+bool ValidVolumeName(const std::string& name) {
+    if(name.empty() || name.size() > 128)
+        return false;
+    for(char c : name) {
+        if(c == '/' || c == '\\' || c == ':' || c < 0x20)
+            return false;
+    }
+    return name != "." && name != "..";
+}
+
+} // namespace
+
+bool CStorageManager::RenameVolume(const std::string& name, const std::string& newName,
+                                   std::string& error) {
+    if(!ValidVolumeName(newName)) {
+        error = "非法卷名";
+        return false;
+    }
+    auto r = m_db.Query("SELECT path FROM volumes WHERE name='" + Escape(name) + "';");
+    const std::string path = (r != nullptr && r->Next()) ? r->GetString(1) : "";
+    if(path.empty()) {
+        error = "卷不存在";
+        return false;
+    }
+    auto dup = m_db.Query("SELECT name FROM volumes WHERE name='" + Escape(newName) + "';");
+    if(dup != nullptr && dup->Next()) {
+        error = "同名卷已存在";
+        return false;
+    }
+
+    fs::path oldPath(path);
+    fs::path newPath = oldPath.parent_path() / newName;
+    std::error_code ec;
+    if(fs::exists(newPath, ec)) {
+        error = "目标目录已存在";
+        return false;
+    }
+    fs::rename(oldPath, newPath, ec);
+    if(ec) {
+        error = "目录改名失败: " + ec.message();
+        return false;
+    }
+    if(!m_db.Execute("UPDATE volumes SET name='" + Escape(newName) + "', path='"
+                     + Escape(newPath.string()) + "' WHERE name='" + Escape(name) + "';")) {
+        fs::rename(newPath, oldPath, ec);            // 回滚目录
+        error = "更新数据库失败（已回滚目录改名）";
+        return false;
+    }
+    LINAS_INFO("存储卷改名: %s → %s", name.c_str(), newName.c_str());
+    return true;
+}
+
+bool CStorageManager::MoveVolume(const std::string& name, const std::string& newPool,
+                                 std::string& error) {
+    auto r = m_db.Query("SELECT path,pool FROM volumes WHERE name='" + Escape(name) + "';");
+    std::string path, pool;
+    if(r != nullptr && r->Next()) {
+        path = r->GetString(1);
+        pool = r->GetString(2);
+    }
+    if(path.empty()) {
+        error = "卷不存在";
+        return false;
+    }
+    if(newPool == pool) {
+        error = "已在目标存储池";
+        return false;
+    }
+    auto p = m_db.Query("SELECT path FROM pools WHERE name='" + Escape(newPool) + "';");
+    const std::string poolPath = (p != nullptr && p->Next()) ? p->GetString(1) : "";
+    if(poolPath.empty()) {
+        error = "目标存储池不存在";
+        return false;
+    }
+    fs::path src(path);
+    fs::path dst = fs::path(poolPath) / name;
+    std::error_code ec;
+    if(fs::exists(dst, ec)) {
+        error = "目标池内已有同名目录";
+        return false;
+    }
+    fs::rename(src, dst, ec);                        // 同文件系统直接改名
+    if(ec) {
+        // 跨文件系统：递归复制后删除源目录
+        ec.clear();
+        fs::copy(src, dst, fs::copy_options::recursive | fs::copy_options::copy_symlinks, ec);
+        if(ec) {
+            error = "跨文件系统移动失败: " + ec.message();
+            return false;
+        }
+        std::error_code rmEc;
+        fs::remove_all(src, rmEc);
+        if(rmEc)
+            LINAS_WARN("卷源目录清理失败（可手工删除）: %s", src.string().c_str());
+    }
+    if(!m_db.Execute("UPDATE volumes SET pool='" + Escape(newPool) + "', path='"
+                     + Escape(dst.string()) + "' WHERE name='" + Escape(name) + "';")) {
+        error = "更新数据库失败（目录已移动，请手工核对）";
+        return false;
+    }
+    LINAS_INFO("存储卷换池: %s（%s → %s）", name.c_str(), pool.c_str(), newPool.c_str());
+    return true;
+}
+
+/*====================== 磁盘健康缓存 ======================*/
+
+void CStorageManager::SetSmartInterval(unsigned intervalSec) {
+    m_smartInterval = intervalSec;
+}
+
+SmartInfo CStorageManager::CachedSmart(const std::string& device) const {
+    auto it = m_smartCache.find(device);
+    if(it != m_smartCache.end())
+        return it->second;
+    SmartInfo info;
+    info.device = device;
+    info.detail = m_smartInterval > 0 ? "尚未采样" : "未启用周期采样（[Storage] smartInterval）";
+    return info;
 }
 
 SmartInfo CStorageManager::Smart(const std::string& device) {

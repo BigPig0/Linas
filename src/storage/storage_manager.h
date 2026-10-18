@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -79,12 +80,32 @@ public:
 
     bool CreateVolume(const std::string& pool, const std::string& name, uint64_t quota = 0);
     bool RemoveVolume(const std::string& name);
+    /**
+     * 卷改名：目录改名（同名目标已存在则失败）并更新库中 name/path。
+     * newName 不得含路径分隔符或与现有卷重名。
+     */
+    bool RenameVolume(const std::string& name, const std::string& newName, std::string& error);
+    /**
+     * 卷换池：把卷目录移动到目标池目录下并更新库中 pool/path。
+     * 同一文件系统用 rename；跨文件系统自动递归复制后删除源目录。
+     */
+    bool MoveVolume(const std::string& name, const std::string& newPool, std::string& error);
     /** 设置卷的软配额（0=不限）。 */
     bool SetQuota(const std::string& name, uint64_t quota);
     std::vector<StorageVolume> ListVolumes();
 
-    /** 读取磁盘 SMART 健康（依赖 smartctl；不可用时 available=false）。 */
+    /** 读取磁盘 SMART 健康（依赖 smartctl；不可用时 available=false）。会阻塞调用线程。 */
     SmartInfo Smart(const std::string& device);
+
+    /**
+     * 磁盘健康缓存：后台按 `intervalSec` 周期用工作线程采样（0 = 关闭），
+     * 结果按设备名缓存，`GET /api/storage/health` 直接读取缓存（不阻塞事件循环）。
+     */
+    void SetSmartInterval(unsigned intervalSec);
+    /** 取缓存的 SMART 结果；无缓存返回 available=false 且 detail 说明原因。 */
+    SmartInfo CachedSmart(const std::string& device) const;
+    /** 立即在后台线程采样一次（已采样中则忽略）。 */
+    void SampleSmartNow();
 
     /** 挂载设备（需要 root 权限）。 */
     bool Mount(const std::string& device, const std::string& mountPoint,
@@ -101,6 +122,10 @@ private:
     CApplication*         m_app = nullptr;
     CDatabase             m_db;
     std::vector<DiskInfo> m_disks;
+    std::map<std::string, SmartInfo> m_smartCache;   // device -> 采样结果
+    unsigned              m_smartInterval = 0;       // 秒；0 = 不采样
+    uint64_t              m_smartTimer = 0;          // 周期采样定时器
+    bool                  m_smartSampling = false;   // 采样进行中（避免重入）
     uint64_t              m_timer = 0;
     unsigned              m_interval = 30;
     std::string           m_defaultPool;
