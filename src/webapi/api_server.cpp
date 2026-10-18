@@ -12,6 +12,7 @@
 #include "auth_manager.h"
 #include "config.h"
 #include "config_writer.h"
+#include "share_config.h"
 #include "cJSON.h"
 #include "event_bus.h"
 #include "log.h"
@@ -565,6 +566,12 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         return;
     }
 
+    // ---- 运行时设置（GET/POST，仅管理员）----
+    if(path == "/api/settings") {
+        HandleSettings(msg, query, response);
+        return;
+    }
+
     // ---- 备份任务（支持 GET/POST/DELETE，仅管理员）----
     if(path.rfind("/api/backup", 0) == 0) {
         HandleBackup(msg, path, query, response);
@@ -580,7 +587,7 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         // 增删改：解析配置 → 校验 → 写回 linas.conf → 本进程若加载了 share 模块则立即
         // 重载；其它服务进程靠配置变更轮询（CShareManager::StartConfigWatch，≤5 秒）热重载。
         auto applyChange = [this](const std::vector<ShareDef>& next, std::string& error) {
-            if(!CConfigWriter::WriteShares(CConfig::File(), next, error))
+            if(!WriteSharesToConfig(CConfig::File(), next, error))
                 return false;
             if(auto* share = dynamic_cast<CShareManager*>(m_app->FindModule("share")))
                 share->Reload();
@@ -1185,6 +1192,193 @@ void CApiServer::HandleMetrics(uvNetPlus::Http::CHttpResponse& response) {
     response.End(body);
 }
 
+void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                                uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    (void)query;
+
+    auto jsonNumber = [&msg](const char* key, int fallback) -> int {
+        cJSON* body = cJSON_Parse(msg.content.c_str());
+        if(body == nullptr)
+            return fallback;
+        cJSON* item = cJSON_GetObjectItemCaseSensitive(body, key);
+        int value = cJSON_IsNumber(item) ? static_cast<int>(item->valuedouble) : fallback;
+        cJSON_Delete(body);
+        return value;
+    };
+    auto jsonText = [&msg](const char* key) -> std::string {
+        cJSON* body = cJSON_Parse(msg.content.c_str());
+        if(body == nullptr)
+            return "";
+        cJSON* item = cJSON_GetObjectItemCaseSensitive(body, key);
+        std::string value = cJSON_IsString(item) ? item->valuestring : "";
+        cJSON_Delete(body);
+        return value;
+    };
+    auto hasField = [&msg](const char* key) -> bool {
+        cJSON* body = cJSON_Parse(msg.content.c_str());
+        if(body == nullptr)
+            return false;
+        const bool found = cJSON_GetObjectItemCaseSensitive(body, key) != nullptr;
+        cJSON_Delete(body);
+        return found;
+    };
+
+    if(msg.method == METHOD::GET) {
+        CConfig::Reload();                       // 以磁盘上的当前值为准
+        cJSON* root = cJSON_CreateObject();
+        cJSON* media = cJSON_CreateObject();
+        cJSON_AddStringToObject(media, "scanDir", CConfig::Get("Media", "scanDir", "./media").c_str());
+        cJSON_AddNumberToObject(media, "scanInterval", CConfig::GetInt("Media", "scanInterval", 300));
+        cJSON_AddBoolToObject(media, "incremental", CConfig::GetBool("Media", "incremental", true));
+        cJSON_AddNumberToObject(media, "thumbSize", CConfig::GetInt("Media", "thumbSize", 320));
+        cJSON_AddStringToObject(media, "thumbDir", CConfig::Get("Media", "thumbDir", "./data/thumbs").c_str());
+        cJSON_AddItemToObject(root, "media", media);
+
+        cJSON* storage = cJSON_CreateObject();
+        cJSON_AddNumberToObject(storage, "pollInterval", CConfig::GetInt("Storage", "pollInterval", 30));
+        cJSON_AddNumberToObject(storage, "smartInterval", CConfig::GetInt("Storage", "smartInterval", 0));
+        cJSON_AddItemToObject(root, "storage", storage);
+
+        cJSON* web = cJSON_CreateObject();
+        cJSON_AddNumberToObject(web, "sessionTtl", CConfig::GetInt("Web", "sessionTtl", 86400));
+        cJSON_AddItemToObject(root, "web", web);
+
+        // 需重启才能生效的设置（只读展示）
+        cJSON* restart = cJSON_CreateObject();
+        cJSON* share = cJSON_CreateObject();
+        cJSON_AddNumberToObject(share, "ftpPort", CConfig::GetInt("Share", "ftpPort", 2121));
+        cJSON_AddNumberToObject(share, "webdavPort", CConfig::GetInt("Share", "webdavPort", 8081));
+        cJSON_AddNumberToObject(share, "sftpPort", CConfig::GetInt("Share", "sftpPort", 2022));
+        cJSON_AddNumberToObject(share, "smbPort", CConfig::GetInt("Share", "smbPort", 445));
+        cJSON_AddItemToObject(restart, "share", share);
+        cJSON* webR = cJSON_CreateObject();
+        cJSON_AddNumberToObject(webR, "port", m_port);
+        cJSON_AddItemToObject(restart, "web", webR);
+        cJSON_AddItemToObject(root, "restartRequired", restart);
+
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(msg.method != METHOD::POST) {
+        SendError(response, 405, "method not allowed");
+        return;
+    }
+
+    // 收集变更（仅接受白名单字段）
+    std::vector<CConfigWriter::SectionValues> values;
+    std::vector<std::string> changed;
+    CConfigWriter::SectionValues mediaValues{"Media", {}};
+    CConfigWriter::SectionValues storageValues{"Storage", {}};
+    CConfigWriter::SectionValues webValues{"Web", {}};
+    std::string error;
+
+    if(hasField("scanDir") || hasField("scanInterval") || hasField("incremental")
+       || hasField("thumbSize")) {
+        auto* media = dynamic_cast<CMediaLibrary*>(m_app->FindModule("media"));
+        CConfig::Reload();
+        const std::string scanDir = hasField("scanDir") ? jsonText("scanDir")
+                                                        : CConfig::Get("Media", "scanDir", "./media");
+        const int interval = hasField("scanInterval") ? jsonNumber("scanInterval", 300)
+                                                      : CConfig::GetInt("Media", "scanInterval", 300);
+        const int thumbSize = hasField("thumbSize") ? jsonNumber("thumbSize", 320)
+                                                    : CConfig::GetInt("Media", "thumbSize", 320);
+        bool incremental = hasField("incremental")
+                               ? jsonNumber("incremental", 1) != 0
+                               : CConfig::GetBool("Media", "incremental", true);
+        if(scanDir.empty()) {
+            SendError(response, 400, "scanDir 不能为空");
+            return;
+        }
+        if(interval < 0 || interval > 86400) {
+            SendError(response, 400, "scanInterval 需为 0-86400 秒");
+            return;
+        }
+        if(thumbSize < 0 || thumbSize > 4096) {
+            SendError(response, 400, "thumbSize 需为 0-4096 像素");
+            return;
+        }
+        std::error_code ec;
+        if(!fs::exists(scanDir, ec) || !fs::is_directory(scanDir, ec)) {
+            SendError(response, 400, "scanDir 不存在或不是目录");
+            return;
+        }
+        mediaValues.second = {{"scanDir", scanDir},
+                              {"scanInterval", std::to_string(interval)},
+                              {"incremental", incremental ? "true" : "false"},
+                              {"thumbSize", std::to_string(thumbSize)}};
+        changed.push_back("media");
+        values.push_back(mediaValues);
+        if(media == nullptr)
+            changed.push_back("media（本进程未加载，已写配置，其它进程重启后生效）");
+    }
+
+    if(hasField("pollInterval") || hasField("smartInterval")) {
+        CConfig::Reload();
+        const int poll = hasField("pollInterval") ? jsonNumber("pollInterval", 30)
+                                                  : CConfig::GetInt("Storage", "pollInterval", 30);
+        const int smart = hasField("smartInterval") ? jsonNumber("smartInterval", 0)
+                                                    : CConfig::GetInt("Storage", "smartInterval", 0);
+        if(poll < 0 || poll > 86400 || smart < 0 || smart > 86400) {
+            SendError(response, 400, "周期需为 0-86400 秒");
+            return;
+        }
+        storageValues.second = {{"pollInterval", std::to_string(poll)},
+                                {"smartInterval", std::to_string(smart)}};
+        changed.push_back("storage");
+        values.push_back(storageValues);
+    }
+
+    if(hasField("sessionTtl")) {
+        const int ttl = jsonNumber("sessionTtl", m_sessionTtl);
+        if(ttl < 60 || ttl > 30 * 86400) {
+            SendError(response, 400, "sessionTtl 需为 60 秒 - 30 天");
+            return;
+        }
+        webValues.second = {{"sessionTtl", std::to_string(ttl)}};
+        changed.push_back("web");
+        values.push_back(webValues);
+    }
+
+    if(values.empty()) {
+        SendError(response, 400, "没有可修改的字段");
+        return;
+    }
+    if(!CConfigWriter::SetValues(CConfig::File(), values, error)) {
+        AuditAdmin("settings.update", "config", false, error);
+        SendError(response, 500, error.c_str());
+        return;
+    }
+
+    // 热应用
+    if(auto* media = dynamic_cast<CMediaLibrary*>(m_app->FindModule("media")))
+        media->ReloadSettings(error);
+    if(auto* storage = dynamic_cast<CStorageManager*>(m_app->FindModule("storage")))
+        storage->ReloadSettings(error);
+    m_sessionTtl = CConfig::GetInt("Web", "sessionTtl", m_sessionTtl);
+
+    std::string joined;
+    for(const auto& c : changed) {
+        if(!joined.empty())
+            joined += ",";
+        joined += c;
+    }
+    AuditAdmin("settings.update", "config", true, "字段: " + joined);
+    LINAS_INFO("运行时设置已更新: %s", joined.c_str());
+
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddBoolToObject(root, "ok", true);
+    cJSON_AddStringToObject(root, "result", "updated");
+    cJSON* applied = cJSON_CreateArray();
+    for(const auto& c : changed)
+        cJSON_AddItemToArray(applied, cJSON_CreateString(c.c_str()));
+    cJSON_AddItemToObject(root, "applied", applied);
+    SendJson(response, root);
+    cJSON_Delete(root);
+}
+
 void CApiServer::AuditAdmin(const std::string& action, const std::string& target, bool ok,
                             const std::string& detail) {
     if(auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth")))
@@ -1218,6 +1412,7 @@ void CApiServer::HandleAudit(const std::string& query, uvNetPlus::Http::CHttpRes
 
 void CApiServer::HandleSystem(uvNetPlus::Http::CHttpResponse& response)
 {
+    CConfig::Reload();                 // 配置摘要以磁盘当前值为准
     const auto uptime = std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::steady_clock::now() - m_started).count();
 
@@ -1353,7 +1548,9 @@ void CApiServer::HandleLogs(const std::string& query, uvNetPlus::Http::CHttpResp
 
 void CApiServer::HandleShares(uvNetPlus::Http::CHttpResponse& response)
 {
-    // 以配置文件为准（本进程可能未加载 share 模块）；同时给出逐服务可见性派生
+    // 以**磁盘上的当前配置**为准（写回共享/设置后本进程快照可能滞后）
+    CConfig::Reload();
+    // 本进程可能未加载 share 模块；同时给出逐服务可见性派生
     std::vector<std::string> names;
     {
         const std::string list = CConfig::Get("Share", "shares", "");

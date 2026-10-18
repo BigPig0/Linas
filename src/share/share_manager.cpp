@@ -9,7 +9,7 @@
 #include "application.h"
 #include "base64.h"
 #include "config.h"
-#include "config_writer.h"
+#include "share_config.h"
 #include "log.h"
 #include "share_path.h"
 
@@ -225,7 +225,7 @@ bool CShareManager::AddShare(const ShareDef& share, bool createDir, std::string&
     }
     std::vector<ShareDef> next = m_shares;
     next.push_back(share);
-    if(!CConfigWriter::WriteShares(m_configFile, next, error))
+    if(!WriteSharesToConfig(m_configFile, next, error))
         return false;
     if(!Reload()) {
         error = "配置已写入但重载失败";
@@ -265,7 +265,7 @@ bool CShareManager::UpdateShare(const ShareDef& share, bool createDir, std::stri
         else
             next.push_back(other);
     }
-    if(!CConfigWriter::WriteShares(m_configFile, next, error))
+    if(!WriteSharesToConfig(m_configFile, next, error))
         return false;
     if(!Reload()) {
         error = "配置已写入但重载失败";
@@ -297,7 +297,7 @@ bool CShareManager::RemoveShare(const std::string& name, std::string& error) {
         error = "至少保留一个共享";
         return false;
     }
-    if(!CConfigWriter::WriteShares(m_configFile, next, error))
+    if(!WriteSharesToConfig(m_configFile, next, error))
         return false;
     if(!Reload()) {
         error = "配置已写入但重载失败";

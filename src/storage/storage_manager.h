@@ -107,6 +107,9 @@ public:
     /** 立即在后台线程采样一次（已采样中则忽略）。 */
     void SampleSmartNow();
 
+    /** 运行时重读 [Storage] pollInterval/smartInterval 并重建定时器 */
+    bool ReloadSettings(std::string& error);
+
     /** 挂载设备（需要 root 权限）。 */
     bool Mount(const std::string& device, const std::string& mountPoint,
                const std::string& fsType, std::string& error);

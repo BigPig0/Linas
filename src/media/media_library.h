@@ -38,6 +38,13 @@ public:
 
     /** 立即触发一次扫描（若已在扫描则忽略）。 */
     void ScanNow();
+
+    /**
+     * 运行时重读 `[Media]` 设置（scanDir/scanInterval/incremental/thumbSize/thumbDir）：
+     * 重新读取配置文件、更新参数、重建扫描定时器；scanDir 变化时立即触发一次扫描。
+     * 返回 scanDir 是否变化。
+     */
+    bool ReloadSettings(std::string& error);
     bool Scanning() const;
 
     CMetadataStore& Store() { return m_store; }
