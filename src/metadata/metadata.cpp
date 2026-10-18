@@ -113,6 +113,13 @@ long long CMetadataStore::CountMedia() {
     return result->GetInt64(1);
 }
 
+long long CMetadataStore::TotalMediaBytes() {
+    auto result = m_db.Query("SELECT COALESCE(SUM(size),0) FROM media;");
+    if(result == nullptr || !result->Next())
+        return 0;
+    return result->GetInt64(1);
+}
+
 std::vector<MediaRecord> CMetadataStore::ListMedia(int limit, int offset) {
     std::vector<MediaRecord> records;
     std::string sql = "SELECT path,name,format,kind,size,mtime,taken,latitude,longitude,thumb,"

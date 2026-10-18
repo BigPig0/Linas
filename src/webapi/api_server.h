@@ -1,6 +1,9 @@
 #pragma once
 
 #include <chrono>
+#include <map>
+
+#include <cJSON.h>
 #include <memory>
 #include <string>
 #include <vector>
@@ -76,6 +79,19 @@ private:
     /** 共享现状（配置 + 逐服务可见性；不依赖本进程是否加载 share 模块）。 */
     void HandleShares(uvNetPlus::Http::CHttpResponse& response);
 
+    /** 健康检查增强（公开）：status=ok|degraded + 各组件摘要 */
+    void HealthSummary(cJSON* root);
+
+    /**
+     * Prometheus 文本指标：GET /metrics（凭据：Bearer <会话令牌> 或 [Web] metricsToken；
+     * 未配置 metricsToken 时必须带有效会话令牌）。请求计数按「方法+归一化路径+状态」累计。
+     */
+    void HandleMetrics(uvNetPlus::Http::CHttpResponse& response);
+    /** 请求计数（在 Handle 末尾调用；path 已归一化） */
+    void CountRequest(const std::string& method, const std::string& path, int status);
+    /** 请求路径归一化（避免指标基数爆炸） */
+    static std::string NormalizePath(const std::string& path);
+
     /** 审计日志（仅管理员）：GET /api/audit?limit=&offset=&user= */
     void HandleAudit(const std::string& query, uvNetPlus::Http::CHttpResponse& response);
 
@@ -113,6 +129,9 @@ private:
     int                                          m_port = 8080;
     bool                                         m_authRequired = true;
     int                                          m_sessionTtl = 86400;
+    std::string                                  m_metricsToken;   // [Web] metricsToken（可空）
+    /** 请求计数：<方法>|<归一化路径>|<状态码> -> 次数 */
+    std::map<std::string, uint64_t>              m_reqCounts;
     std::string                                  m_staticDir = "./www";
     std::string                                  m_thumbDir = "./data/thumbs";
     std::chrono::steady_clock::time_point        m_started;

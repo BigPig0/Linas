@@ -97,6 +97,7 @@ void SendJson(uvNetPlus::Http::CHttpResponse& response, cJSON* root, int status 
 
     std::string head = "Content-Type: application/json\r\nContent-Length: "
         + std::to_string(body.size()) + "\r\n" + extraHeaders;
+    response.statusCode = status;              // 供请求计数/日志观测（WriteHead 不改该字段）
     response.WriteHead(status, "", head);
     response.End(body);
 }
@@ -120,6 +121,7 @@ void SendBinary(uvNetPlus::Http::CHttpResponse& response, int status,
                 const std::string& contentType, const std::string& body) {
     std::string head = "Content-Type: " + contentType + "\r\n"
         + "Content-Length: " + std::to_string(body.size()) + "\r\n";
+    response.statusCode = status;
     response.WriteHead(status, "", head);
     response.End(body);
 }
@@ -224,6 +226,7 @@ bool CApiServer::Init(CApplication& app) {
     m_port = CConfig::GetInt("Web", "port", 8080);
     m_authRequired = CConfig::GetBool("Web", "authRequired", true);
     m_sessionTtl = CConfig::GetInt("Web", "sessionTtl", 86400);
+    m_metricsToken = CConfig::Get("Web", "metricsToken", "");
     m_staticDir = CConfig::Get("Web", "staticDir", "./www");
     m_thumbDir = CConfig::Get("Media", "thumbDir", "./data/thumbs");
 
@@ -240,6 +243,14 @@ void CApiServer::Start() {
                                  uvNetPlus::Http::CHttpMsg& msg,
                                  uvNetPlus::Http::CHttpResponse& response) {
         Handle(msg, response);
+        // 请求计数（Prometheus /metrics）：状态码由各处理器写入 response
+        static const char* kMethods[] = {"OPTIONS", "HEAD", "GET", "POST", "PUT", "DELETE",
+                                        "TRACE", "CONNECT", "PROPFIND", "PROPPATCH",
+                                        "MKCOL", "COPY", "MOVE", "LOCK", "UNLOCK"};
+        const int mi = static_cast<int>(msg.method);
+        const std::string method = (mi >= 0 && mi < static_cast<int>(sizeof(kMethods) / sizeof(kMethods[0])))
+                                       ? kMethods[mi] : "OTHER";
+        CountRequest(method, NormalizePath(msg.path), response.statusCode ? response.statusCode : 200);
     };
     m_server->OnWebSocket = [this](uvNetPlus::Http::CHttpServer&,
                                    uvNetPlus::WebSocket::CWebSocket& ws,
@@ -471,7 +482,6 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         auto uptime = std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::steady_clock::now() - m_started).count();
         cJSON* root = cJSON_CreateObject();
-        cJSON_AddStringToObject(root, "status", "ok");
         cJSON_AddStringToObject(root, "app", m_app->Name().c_str());
         cJSON_AddStringToObject(root, "version", Version());
         cJSON_AddNumberToObject(root, "uptime", static_cast<double>(uptime));
@@ -481,6 +491,7 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
             cJSON_AddItemToArray(modules, cJSON_CreateString(name.c_str()));
         cJSON_AddItemToObject(root, "modules", modules);
         cJSON_AddNumberToObject(root, "media", static_cast<double>(m_store.CountMedia()));
+        HealthSummary(root);                 // status + 组件摘要（磁盘/备份/SMART）
 
         SendJson(response, root);
         cJSON_Delete(root);
@@ -497,6 +508,26 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
     }
     if(path == "/api/refresh") {
         HandleRefresh(msg, query, response);
+        return;
+    }
+
+    // ---- Prometheus 指标（/metrics；凭据 = 会话令牌或 [Web] metricsToken）----
+    if(path == "/metrics") {
+        const std::string token = ExtractToken(msg, query);
+        bool allowed = false;
+        if(!m_metricsToken.empty() && token == m_metricsToken) {
+            allowed = true;
+        } else if(m_app != nullptr) {
+            if(auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"))) {
+                User user;
+                allowed = auth->Validate(token, user) && user.role == "admin";
+            }
+        }
+        if(!allowed && m_authRequired) {
+            SendError(response, 401, "unauthorized");
+            return;
+        }
+        HandleMetrics(response);
         return;
     }
 
@@ -998,6 +1029,160 @@ void CApiServer::HandleBackup(uvNetPlus::Http::CHttpMsg& msg, const std::string&
     }
 
     SendError(response, 404, "not found");
+}
+
+void CApiServer::HealthSummary(cJSON* root) {
+    // 状态判定：任一条件成立即 degraded —— 磁盘可用 <10%、SMART FAILED、启用的备份任务上次失败
+    bool degraded = false;
+    std::vector<std::string> reasons;
+
+    if(auto* storage = dynamic_cast<CStorageManager*>(m_app->FindModule("storage"))) {
+        for(const auto& disk : storage->Disks()) {
+            if(disk.totalBytes > 0 && disk.freeBytes * 10 < disk.totalBytes) {
+                degraded = true;
+                reasons.push_back("磁盘空间不足: " + disk.mountPoint);
+            }
+            const SmartInfo smart = storage->CachedSmart(disk.name);
+            if(smart.available && smart.health == "FAILED") {
+                degraded = true;
+                reasons.push_back("磁盘 SMART 失败: " + disk.name);
+            }
+        }
+    }
+    if(auto* backup = dynamic_cast<CBackupManager*>(m_app->FindModule("backup"))) {
+        for(const auto& t : backup->ListTasks()) {
+            if(t.enabled && !t.lastError.empty()) {
+                degraded = true;
+                reasons.push_back("备份任务失败: " + t.name);
+            }
+        }
+    }
+
+    cJSON_AddStringToObject(root, "status", degraded ? "degraded" : "ok");
+    cJSON* issues = cJSON_CreateArray();
+    for(const auto& r : reasons)
+        cJSON_AddItemToArray(issues, cJSON_CreateString(r.c_str()));
+    cJSON_AddItemToObject(root, "issues", issues);
+}
+
+std::string CApiServer::NormalizePath(const std::string& rawPath) {
+    std::string path = rawPath;
+    const size_t q = path.find_first_of("?#");
+    if(q != std::string::npos)
+        path = path.substr(0, q);
+    // 已知端点保持原样；其余归并到前缀，避免指标基数爆炸
+    static const char* kKnown[] = {
+        "/api/health", "/api/login", "/api/logout", "/api/refresh", "/api/system",
+        "/api/logs", "/api/audit", "/api/disks", "/api/media", "/api/media/albums",
+        "/api/media/thumb", "/api/shares", "/api/shares/update", "/api/users",
+        "/api/backup/tasks", "/api/backup/tasks/update", "/api/backup/run",
+        "/api/storage/pools", "/api/storage/volumes", "/api/storage/volumes/quota",
+        "/api/storage/volumes/rename", "/api/storage/volumes/move",
+        "/api/storage/mount", "/api/storage/unmount", "/api/storage/smart",
+        "/api/storage/health", "/metrics",
+    };
+    for(const char* known : kKnown) {
+        if(path == known)
+            return path;
+    }
+    if(path.rfind("/api/", 0) == 0)
+        return "/api/other";
+    return "/static";
+}
+
+void CApiServer::CountRequest(const std::string& method, const std::string& path, int status) {
+    if(path == "/metrics")
+        return;                              // 抓取本身不计入
+    const std::string key = method + "|" + path + "|" + std::to_string(status);
+    m_reqCounts[key]++;
+}
+
+void CApiServer::HandleMetrics(uvNetPlus::Http::CHttpResponse& response) {
+    const auto uptime = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::steady_clock::now() - m_started).count();
+    std::ostringstream out;
+    out << "# HELP linas_info 应用信息（值恒为 1）\n# TYPE linas_info gauge\n";
+    out << "linas_info{app=\"" << m_app->Name() << "\",version=\"" << Version()
+        << "\"} 1\n";
+    out << "# HELP linas_uptime_seconds 进程运行时长\n# TYPE linas_uptime_seconds gauge\n";
+    out << "linas_uptime_seconds " << uptime << "\n";
+
+    out << "# HELP linas_module_up 模块加载状态\n# TYPE linas_module_up gauge\n";
+    for(const auto& name : m_app->ModuleNames())
+        out << "linas_module_up{name=\"" << name << "\"} 1\n";
+
+    // 健康状态（0=ok / 1=degraded）
+    {
+        cJSON* health = cJSON_CreateObject();
+        HealthSummary(health);
+        cJSON* status = cJSON_GetObjectItemCaseSensitive(health, "status");
+        const bool degraded = cJSON_IsString(status) && std::string(status->valuestring) == "degraded";
+        out << "# HELP linas_degraded 是否存在降级项（磁盘满/SMART 失败/备份失败）\n"
+               "# TYPE linas_degraded gauge\n";
+        out << "linas_degraded " << (degraded ? 1 : 0) << "\n";
+        cJSON_Delete(health);
+    }
+
+    // 媒体库
+    const long long mediaCount = m_store.CountMedia();
+    const long long mediaBytes = m_store.TotalMediaBytes();
+    out << "# HELP linas_media_files 媒体条目数\n# TYPE linas_media_files gauge\n";
+    out << "linas_media_files " << mediaCount << "\n";
+    out << "# HELP linas_media_bytes 媒体文件总字节数\n# TYPE linas_media_bytes gauge\n";
+    out << "linas_media_bytes " << mediaBytes << "\n";
+
+    // 存储
+    if(auto* storage = dynamic_cast<CStorageManager*>(m_app->FindModule("storage"))) {
+        out << "# HELP linas_storage_pools 存储池数量\n# TYPE linas_storage_pools gauge\n";
+        out << "linas_storage_pools " << storage->ListPools().size() << "\n";
+        out << "# HELP linas_storage_volumes 存储卷数量\n# TYPE linas_storage_volumes gauge\n";
+        out << "linas_storage_volumes " << storage->ListVolumes().size() << "\n";
+        out << "# HELP linas_disk_total_bytes 挂载点总容量\n# TYPE linas_disk_total_bytes gauge\n";
+        out << "# HELP linas_disk_free_bytes 挂载点可用容量\n# TYPE linas_disk_free_bytes gauge\n";
+        for(const auto& disk : storage->Disks()) {
+            out << "linas_disk_total_bytes{mount=\"" << disk.mountPoint << "\"} "
+                << disk.totalBytes << "\n";
+            out << "linas_disk_free_bytes{mount=\"" << disk.mountPoint << "\"} "
+                << disk.freeBytes << "\n";
+        }
+    }
+
+    // 备份任务
+    if(auto* backup = dynamic_cast<CBackupManager*>(m_app->FindModule("backup"))) {
+        out << "# HELP linas_backup_tasks 备份任务数量\n# TYPE linas_backup_tasks gauge\n";
+        out << "linas_backup_tasks " << backup->ListTasks().size() << "\n";
+        out << "# HELP linas_backup_last_run_timestamp 任务上次执行时间（unix 秒）\n"
+               "# TYPE linas_backup_last_run_timestamp gauge\n";
+        out << "# HELP linas_backup_last_copied 上次复制文件数\n"
+               "# TYPE linas_backup_last_copied gauge\n";
+        out << "# HELP linas_backup_last_error 上次是否失败（1=失败）\n"
+               "# TYPE linas_backup_last_error gauge\n";
+        for(const auto& t : backup->ListTasks()) {
+            out << "linas_backup_last_run_timestamp{task=\"" << t.name << "\"} " << t.lastRun
+                << "\n";
+            out << "linas_backup_last_copied{task=\"" << t.name << "\"} " << t.lastCopied
+                << "\n";
+            out << "linas_backup_last_error{task=\"" << t.name << "\"} "
+                << (t.lastError.empty() ? 0 : 1) << "\n";
+        }
+    }
+
+    // HTTP 请求计数
+    out << "# HELP linas_http_requests_total HTTP 请求数（按方法/归一化路径/状态）\n"
+           "# TYPE linas_http_requests_total counter\n";
+    for(const auto& kv : m_reqCounts) {
+        const size_t p1 = kv.first.find('|');
+        const size_t p2 = kv.first.find('|', p1 + 1);
+        if(p1 == std::string::npos || p2 == std::string::npos)
+            continue;
+        out << "linas_http_requests_total{method=\"" << kv.first.substr(0, p1)
+            << "\",path=\"" << kv.first.substr(p1 + 1, p2 - p1 - 1)
+            << "\",status=\"" << kv.first.substr(p2 + 1) << "\"} " << kv.second << "\n";
+    }
+
+    const std::string body = out.str();
+    response.SetHeader("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
+    response.End(body);
 }
 
 void CApiServer::AuditAdmin(const std::string& action, const std::string& target, bool ok,

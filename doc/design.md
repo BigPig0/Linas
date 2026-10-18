@@ -357,6 +357,23 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 返回文件，`/` 映射到 `index.html`，并通过路径归一化防止目录穿越。
 `/api/media/thumb?path=` 返回缩略图字节流（需令牌，且路径须在 `thumbDir` 内）。
 
+### 指标与健康（Prometheus + 健康检查）
+
+- `GET /metrics`：Prometheus 文本格式（`text/plain; version=0.0.4`）。凭据 =
+  `[Web] metricsToken`（固定令牌，建议）或管理员会话令牌；未授权返回 401。
+  指标：`linas_info`（应用/版本）、`linas_uptime_seconds`、`linas_module_up{name}`、
+  `linas_degraded`（0/1）、`linas_media_files`/`linas_media_bytes`、
+  `linas_storage_pools`/`linas_storage_volumes`、`linas_disk_total_bytes{mount}`/
+  `linas_disk_free_bytes{mount}`、`linas_backup_tasks`/`linas_backup_last_run_timestamp{task}`/
+  `linas_backup_last_copied{task}`/`linas_backup_last_error{task}`、
+  `linas_http_requests_total{method,path,status}`（路径归一化到已知端点，其余归并
+  `/api/other`，避免基数爆炸；抓取本身不计入）。
+- `GET /api/health`（公开）：`status` = `ok` / `degraded`，`issues[]` 列出原因——
+  任一磁盘可用 <10%、SMART FAILED、启用的备份任务上次失败即视为 degraded；
+  另含 app/version/uptime/modules/media。前端「系统」页显示该状态与原因。
+- 修复：未匹配的 `/api/*` 此前返回空 200，现统一 404（`response.statusCode` 也在
+  写头时同步，便于指标/日志观测）。
+
 ### 系统状态 / 日志 / 共享现状（管理视图）
 
 用于「系统」与「共享」两个页签（均为管理员接口）：
@@ -492,4 +509,5 @@ cmake --build build/Linas      # 不加 -j
   “默认强制 TLS”（预编译 libmariadb 默认要求 SSL，本地无证书的库会直接连不上）。
 - **备份**：多任务（建删改/立即执行/周期调度/镜像模式/执行结果与事件推送）已实现。
   后续：备份历史与差异清单、保留策略（多版本快照/轮转）、限速与失败重试、源为多目录。
-- **框架**：更完善的指标采集（模块自注册 + 健康检查已实现）。
+- **框架**：模块自注册 + 健康检查 + **Prometheus `/metrics`**（见上）已实现。
+  后续：指标的历史趋势（需时序存储）、审计的导出与保留期、按模块的队列/连接数指标。

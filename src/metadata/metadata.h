@@ -53,6 +53,8 @@ public:
     bool UpsertMedia(const MediaRecord& record);
     bool RemoveMedia(const std::string& path);
     long long CountMedia();
+    /** 媒体文件总字节数（Prometheus 指标/概览用） */
+    long long TotalMediaBytes();
     std::vector<MediaRecord> ListMedia(int limit, int offset);
 
     /** 索引：path -> (mtime, size)，用于增量扫描比对。 */
