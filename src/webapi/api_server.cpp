@@ -760,6 +760,20 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         return;
     }
 
+    // ---- 备份浏览/下载/恢复 ----
+    if(path == "/api/backup/browse") {
+        HandleBackupBrowse(query, response);
+        return;
+    }
+    if(path == "/api/backup/download") {
+        HandleBackupDownload(msg, query, response);
+        return;
+    }
+    if(path == "/api/backup/restore") {
+        HandleBackupRestore(msg, query, response);
+        return;
+    }
+
     // ---- 回收站（GET/POST，按共享权限）----
     if(path.rfind("/api/trash", 0) == 0) {
         HandleTrash(msg, path, query, response);
@@ -1446,7 +1460,8 @@ std::string CApiServer::NormalizePath(const std::string& rawPath) {
         "/api/metrics/history", "/api/media", "/api/media/file", "/api/media/albums",
         "/api/media/thumb", "/api/shares", "/api/shares/update", "/api/users",
         "/api/backup/tasks", "/api/backup/tasks/update", "/api/backup/run",
-        "/api/backup/history", "/api/files", "/api/files/download", "/api/files/upload",
+        "/api/backup/history", "/api/backup/browse", "/api/backup/download",
+        "/api/backup/restore", "/api/files", "/api/files/download", "/api/files/upload",
         "/api/files/mkdir", "/api/files/rename", "/api/share-links", "/s",
         "/api/storage/pools", "/api/storage/volumes", "/api/storage/volumes/quota",
         "/api/storage/volumes/rename", "/api/storage/volumes/move",
@@ -3767,6 +3782,286 @@ void CApiServer::HandleMediaMeta(uvNetPlus::Http::CHttpMsg& msg, const std::stri
     }
 
     SendError(response, 404, "not found");
+}
+
+
+/*====================== 备份：浏览 / 下载 / 恢复 ======================*/
+
+namespace {
+
+/** 恢复任务（uv_queue_work） */
+struct RestoreJob {
+    uv_work_t   req{};
+    CApiServer* self = nullptr;
+    std::string task;
+    std::string version;
+    std::string contentRoot;
+    std::string target;                       // 空 = 恢复到源目录
+    std::vector<std::string> paths;
+    bool        overwrite = false;
+    int         restored = 0;
+    int         skipped = 0;
+    int         failed = 0;
+    std::string error;
+};
+
+/** 递归复制（保持相对路径），返回复制文件数；overwrite=false 时跳过已存在文件 */
+int CopyTreeForRestore(const fs::path& src, const fs::path& dst, bool overwrite,
+                       int& skipped, std::string& error) {
+    std::error_code ec;
+    if(!fs::exists(src, ec)) {
+        error = "源不存在: " + src.string();
+        return -1;
+    }
+    if(!fs::is_directory(src, ec)) {
+        if(!overwrite && fs::exists(dst, ec)) {
+            skipped++;
+            return 0;
+        }
+        fs::create_directories(dst.parent_path(), ec);
+        fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
+        if(ec) {
+            error = "复制失败: " + src.string() + "（" + ec.message() + "）";
+            return -1;
+        }
+        return 1;
+    }
+    int copied = 0;
+    for(const auto& entry : fs::recursive_directory_iterator(
+            src, fs::directory_options::skip_permission_denied, ec)) {
+        if(ec)
+            break;
+        if(!entry.is_regular_file(ec))
+            continue;
+        if(entry.path().filename().string().rfind(".linas-backup-index", 0) == 0)
+            continue;                                  // 跳过内部清单
+        const fs::path relative = fs::relative(entry.path(), src, ec);
+        const fs::path out = dst / relative;
+        if(!overwrite && fs::exists(out, ec)) {
+            skipped++;
+            continue;
+        }
+        std::error_code mkEc;
+        fs::create_directories(out.parent_path(), mkEc);
+        std::error_code copyEc;
+        fs::copy_file(entry.path(), out, fs::copy_options::overwrite_existing, copyEc);
+        if(copyEc) {
+            error = "复制失败: " + entry.path().string() + "（" + copyEc.message() + "）";
+            return -1;
+        }
+        copied++;
+    }
+    return copied;
+}
+
+} // namespace
+
+void CApiServer::HandleBackupBrowse(const std::string& query,
+                                    uvNetPlus::Http::CHttpResponse& response) {
+    auto* backup = dynamic_cast<CBackupManager*>(m_app->FindModule("backup"));
+    if(backup == nullptr) {
+        SendError(response, 503, "backup module not available");
+        return;
+    }
+    const std::string task = UrlDecode(QueryValue(query, "task"));
+    const std::string version = UrlDecode(QueryValue(query, "version"));
+    const std::string path = UrlDecode(QueryValue(query, "path"));
+
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "task", task.c_str());
+    cJSON_AddStringToObject(root, "version", version.c_str());
+    cJSON_AddStringToObject(root, "path", path.c_str());
+
+    cJSON* versions = cJSON_CreateArray();
+    for(const auto& v : backup->ListVersions(task))
+        cJSON_AddItemToArray(versions, cJSON_CreateString(v.c_str()));
+    cJSON_AddItemToObject(root, "versions", versions);
+
+    std::vector<CBackupManager::BrowseEntry> entries;
+    std::string contentRoot;
+    std::string error;
+    if(version.empty() && !backup->ListVersions(task).empty()) {
+        // 版本化任务：先让前端挑一个版本（200，不当作错误）
+        cJSON_AddBoolToObject(root, "needsVersion", true);
+        cJSON_AddItemToObject(root, "entries", cJSON_CreateArray());
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+    if(!backup->Browse(task, version, path, entries, contentRoot, error)) {
+        cJSON_AddStringToObject(root, "error", error.c_str());
+        SendJson(response, root, error == "路径越界" ? 403 : 404);
+        cJSON_Delete(root);
+        return;
+    }
+    cJSON* list = cJSON_CreateArray();
+    for(const auto& item : entries) {
+        cJSON* node = cJSON_CreateObject();
+        cJSON_AddStringToObject(node, "name", item.name.c_str());
+        cJSON_AddBoolToObject(node, "isDir", item.isDir);
+        cJSON_AddNumberToObject(node, "size", static_cast<double>(item.size));
+        cJSON_AddNumberToObject(node, "mtime", static_cast<double>(item.mtime));
+        cJSON_AddItemToArray(list, node);
+    }
+    cJSON_AddItemToObject(root, "entries", list);
+    SendJson(response, root);
+    cJSON_Delete(root);
+}
+
+void CApiServer::HandleBackupDownload(const uvNetPlus::Http::CHttpMsg& msg,
+                                      const std::string& query,
+                                      uvNetPlus::Http::CHttpResponse& response) {
+    auto* backup = dynamic_cast<CBackupManager*>(m_app->FindModule("backup"));
+    if(backup == nullptr) {
+        SendError(response, 503, "backup module not available");
+        return;
+    }
+    const std::string task = UrlDecode(QueryValue(query, "task"));
+    const std::string version = UrlDecode(QueryValue(query, "version"));
+    const std::string path = UrlDecode(QueryValue(query, "path"));
+    std::string contentRoot;
+    std::string error;
+    if(!backup->ContentRoot(task, version, contentRoot, error)) {
+        SendError(response, 404, error.c_str());
+        return;
+    }
+    std::error_code ec;
+    const fs::path root = fs::weakly_canonical(fs::path(contentRoot), ec);
+    const fs::path target = path.empty() ? root : fs::weakly_canonical(root / path, ec);
+    const std::string targetStr = target.string();
+    const std::string rootStr = root.string();
+    if(ec || targetStr.size() <= rootStr.size()
+       || targetStr.compare(0, rootStr.size(), rootStr) != 0) {
+        SendError(response, 403, "路径越界");
+        return;
+    }
+    if(!fs::is_regular_file(targetStr, ec)) {
+        SendError(response, 404, "not found");
+        return;
+    }
+    const std::string name = fs::path(targetStr).filename().string();
+    ServeFileWithRange(msg, response, targetStr, MimeType(targetStr),
+                       "attachment; filename=\"" + name + "\"; filename*=UTF-8''"
+                       + UrlEncode(name));
+}
+
+void CApiServer::HandleBackupRestore(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                                     uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    auto* backup = dynamic_cast<CBackupManager*>(m_app->FindModule("backup"));
+    if(backup == nullptr) {
+        SendError(response, 503, "backup module not available");
+        return;
+    }
+    if(msg.method != METHOD::POST) {
+        SendError(response, 405, "method not allowed");
+        return;
+    }
+    std::string task, version, target, error;
+    std::vector<std::string> paths;
+    bool overwrite = false;
+    {
+        cJSON* body = cJSON_Parse(msg.content.c_str());
+        if(body == nullptr) {
+            SendError(response, 400, "invalid json");
+            return;
+        }
+        auto text = [body](const char* key) -> std::string {
+            cJSON* item = cJSON_GetObjectItemCaseSensitive(body, key);
+            return cJSON_IsString(item) ? item->valuestring : std::string();
+        };
+        task = text("task");
+        version = text("version");
+        target = text("target");
+        cJSON* ov = cJSON_GetObjectItemCaseSensitive(body, "overwrite");
+        overwrite = cJSON_IsTrue(ov) || (cJSON_IsNumber(ov) && ov->valuedouble != 0);
+        cJSON* arr = cJSON_GetObjectItemCaseSensitive(body, "paths");
+        if(cJSON_IsArray(arr)) {
+            const int count = cJSON_GetArraySize(arr);
+            for(int i = 0; i < count; ++i) {
+                cJSON* item = cJSON_GetArrayItem(arr, i);
+                if(cJSON_IsString(item))
+                    paths.push_back(item->valuestring);
+            }
+        }
+        cJSON_Delete(body);
+    }
+    if(target.empty()) {
+        SendError(response, 400, "必须指定 target（恢复目标目录）");
+        return;
+    }
+    if(paths.empty())
+        paths.push_back("");                      // 空路径 = 整个备份
+
+    std::string contentRoot;
+    if(!backup->ContentRoot(task, version, contentRoot, error)) {
+        SendError(response, 404, error.c_str());
+        return;
+    }
+
+    auto job = new RestoreJob();
+    job->self = this;
+    job->req.data = job;
+    job->task = task;
+    job->version = version;
+    job->contentRoot = contentRoot;
+    job->target = target;
+    job->paths = paths;
+    job->overwrite = overwrite;
+    uv_queue_work(m_app->Loop(), &job->req,
+        [](uv_work_t* req) {
+            RestoreJob* job = static_cast<RestoreJob*>(req->data);
+            std::error_code ec;
+            if(!fs::exists(job->target, ec)) {
+                fs::create_directories(job->target, ec);
+                if(ec) {
+                    job->error = "无法创建恢复目标目录";
+                    job->failed++;
+                    return;
+                }
+            }
+            for(const auto& path : job->paths) {
+                const fs::path src = path.empty() ? fs::path(job->contentRoot)
+                                                  : (fs::path(job->contentRoot) / path);
+                const fs::path dst = path.empty() ? fs::path(job->target)
+                                                  : (fs::path(job->target) / path);
+                std::string copyError;
+                const int copied = CopyTreeForRestore(src, dst, job->overwrite,
+                                                      job->skipped, copyError);
+                if(copied < 0) {
+                    job->failed++;
+                    if(job->error.empty())
+                        job->error = copyError;
+                } else {
+                    job->restored += copied;
+                }
+            }
+        },
+        [](uv_work_t* req, int) {
+            RestoreJob* job = static_cast<RestoreJob*>(req->data);
+            CApiServer* self = job->self;
+            LINAS_INFO("备份恢复完成: 任务 %s → %s（恢复 %d，跳过 %d，失败 %d）",
+                       job->task.c_str(), job->target.c_str(), job->restored, job->skipped,
+                       job->failed);
+            cJSON* payload = cJSON_CreateObject();
+            cJSON_AddStringToObject(payload, "state", job->failed > 0 ? "error" : "done");
+            cJSON_AddStringToObject(payload, "task", job->task.c_str());
+            cJSON_AddNumberToObject(payload, "restored", job->restored);
+            cJSON_AddNumberToObject(payload, "skipped", job->skipped);
+            cJSON_AddNumberToObject(payload, "failed", job->failed);
+            char* text = cJSON_PrintUnformatted(payload);
+            CEventBus::Instance().Publish("backup.restore", text != nullptr ? text : "{}");
+            cJSON_free(text);
+            cJSON_Delete(payload);
+            delete job;
+        });
+
+    AuditAdmin("backup.restore", task + " → " + target, true,
+               std::to_string(paths.size()) + " 项，overwrite=" + (overwrite ? "1" : "0"));
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddBoolToObject(root, "started", true);
+    SendJson(response, root, 202);
+    cJSON_Delete(root);
 }
 
 void CApiServer::HandleTrash(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,

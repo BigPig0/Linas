@@ -186,6 +186,16 @@ private:
     void HandleMediaMeta(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
                          const std::string& query, uvNetPlus::Http::CHttpResponse& response);
 
+    /*================ 备份：浏览 / 下载 / 恢复 ================*/
+    /** GET /api/backup/browse?task=&version=&path= */
+    void HandleBackupBrowse(const std::string& query, uvNetPlus::Http::CHttpResponse& response);
+    /** GET /api/backup/download?task=&version=&path=（带 Range） */
+    void HandleBackupDownload(const uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                              uvNetPlus::Http::CHttpResponse& response);
+    /** POST /api/backup/restore {task,version,paths[],target?,overwrite?}（后台执行） */
+    void HandleBackupRestore(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                             uvNetPlus::Http::CHttpResponse& response);
+
     /*================ 回收站 ================*/
     /** GET /api/trash?share= 列表；POST /api/trash/restore；POST /api/trash/purge */
     void HandleTrash(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,

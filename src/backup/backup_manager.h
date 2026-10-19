@@ -59,6 +59,10 @@ public:
     const char* Name() const override { return "backup"; }
 
     bool Init(CApplication& app) override;
+
+    /** 打开数据库并建表（Init 与单元测试共用） */
+    bool Open(const DbConfig& config);
+    void Close();
     void Start() override;
     void Stop() override;
 
@@ -77,6 +81,25 @@ public:
         int64_t     bytes = 0;
         std::string error;
     };
+    /*---------- 浏览 / 恢复 ----------*/
+    struct BrowseEntry {
+        std::string name;
+        bool        isDir = false;
+        uint64_t    size = 0;
+        int64_t     mtime = 0;
+    };
+    /** 列出可浏览的版本（版本化任务为时间戳目录，同步任务返回空） */
+    std::vector<std::string> ListVersions(const std::string& task);
+    /**
+     * 列出备份内容：version 为空且任务为版本化时返回空目录（只返回 versions），
+     * 否则列出 contentRoot 下 path 的一层子项。
+     */
+    bool Browse(const std::string& task, const std::string& version, const std::string& path,
+                std::vector<BrowseEntry>& out, std::string& contentRoot, std::string& error);
+    /** 备份内容根的绝对路径（浏览/下载/恢复共用；含版本子目录） */
+    bool ContentRoot(const std::string& task, const std::string& version, std::string& root,
+                     std::string& error);
+
     /** 历史记录（task 为空 = 全部；倒序） */
     std::vector<HistoryEntry> ListHistory(const std::string& task, int limit, int offset);
     /** 清理早于保留期的历史（[Backup] historyRetentionDays，默认 90；0=永久） */

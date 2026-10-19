@@ -134,16 +134,23 @@ bool CBackupManager::Init(CApplication& app) {
     m_confTarget = CConfig::Get("Backup", "target", "./backup");
     m_confInterval = static_cast<unsigned>(CConfig::GetInt("Backup", "interval", 3600));
 
-    const DbConfig dbConfig = CApplication::DatabaseConfig();
-    std::error_code ec;
-    if(dbConfig.backend == DbBackend::Sqlite)
-        fs::create_directories(fs::path(dbConfig.file).parent_path(), ec);
-    if(!m_db.Open(dbConfig) || !InitSchema()) {
-        LINAS_ERROR("备份任务数据库初始化失败: %s", dbConfig.Describe().c_str());
+    if(!Open(CApplication::DatabaseConfig())) {
+        LINAS_ERROR("备份任务数据库初始化失败");
         return false;
     }
     MigrateFromConfig();
     return true;
+}
+
+bool CBackupManager::Open(const DbConfig& config) {
+    std::error_code ec;
+    if(config.backend == DbBackend::Sqlite)
+        fs::create_directories(fs::path(config.file).parent_path(), ec);
+    return m_db.Open(config) && InitSchema();
+}
+
+void CBackupManager::Close() {
+    m_db.Close();
 }
 
 bool CBackupManager::InitSchema() {
@@ -275,6 +282,143 @@ std::vector<BackupTask> CBackupManager::ListTasks() {
         tasks.push_back(std::move(t));
     }
     return tasks;
+}
+
+std::vector<std::string> CBackupManager::ListVersions(const std::string& taskName) {
+    std::vector<std::string> out;
+    BackupTask task;
+    bool found = false;
+    for(const auto& item : ListTasks()) {
+        if(item.name == taskName) {
+            task = item;
+            found = true;
+            break;
+        }
+    }
+    if(!found || !task.snapshot)
+        return out;
+    std::error_code ec;
+    for(const auto& entry : fs::directory_iterator(
+            task.target, fs::directory_options::skip_permission_denied, ec)) {
+        if(ec)
+            break;
+        if(!entry.is_directory(ec))
+            continue;
+        const std::string name = entry.path().filename().string();
+        // 仅时间戳形态目录（与轮转规则一致）
+        if(name.size() >= 15 && std::isdigit(static_cast<unsigned char>(name[0]))
+           && name[8] == '-')
+            out.push_back(name);
+    }
+    std::sort(out.begin(), out.end(), [](const std::string& a, const std::string& b) {
+        return a > b;                                 // 新→旧
+    });
+    return out;
+}
+
+bool CBackupManager::ContentRoot(const std::string& taskName, const std::string& version,
+                                 std::string& root, std::string& error) {
+    error.clear();
+    BackupTask task;
+    bool found = false;
+    for(const auto& item : ListTasks()) {
+        if(item.name == taskName) {
+            task = item;
+            found = true;
+            break;
+        }
+    }
+    if(!found) {
+        error = "任务不存在";
+        return false;
+    }
+    std::error_code ec;
+    const fs::path target = fs::weakly_canonical(fs::path(task.target), ec);
+    if(ec || !fs::is_directory(target, ec)) {
+        error = "备份目标不存在";
+        return false;
+    }
+    if(!version.empty()) {
+        if(version.find('/') != std::string::npos || version.find("..") != std::string::npos) {
+            error = "无效版本";
+            return false;
+        }
+        const fs::path versionDir = target / version;
+        if(!fs::is_directory(versionDir, ec)) {
+            error = "版本不存在";
+            return false;
+        }
+        root = versionDir.string();
+        return true;
+    }
+    if(task.snapshot) {
+        error = "版本化任务需指定 version";
+        return false;
+    }
+    root = target.string();
+    return true;
+}
+
+bool CBackupManager::Browse(const std::string& taskName, const std::string& version,
+                            const std::string& path, std::vector<BrowseEntry>& out,
+                            std::string& contentRoot, std::string& error) {
+    out.clear();
+    if(!ContentRoot(taskName, version, contentRoot, error))
+        return false;
+    std::error_code ec;
+    const fs::path root = fs::weakly_canonical(fs::path(contentRoot), ec);
+    std::string rel = path;
+    while(!rel.empty() && rel.front() == '/')
+        rel.erase(0, 1);
+    const fs::path dir = rel.empty() ? root : fs::weakly_canonical(root / rel, ec);
+    const std::string dirStr = dir.string();
+    const std::string rootStr = root.string();
+    if(ec || dirStr.size() < rootStr.size()
+       || dirStr.compare(0, rootStr.size(), rootStr) != 0
+       || (dirStr.size() > rootStr.size() && dirStr[rootStr.size()] != '/')) {
+        error = "路径越界";
+        return false;
+    }
+    if(!fs::is_directory(dir, ec)) {
+        error = "不是目录";
+        return false;
+    }
+    std::vector<fs::directory_entry> items;
+    for(const auto& entry : fs::directory_iterator(
+            dir, fs::directory_options::skip_permission_denied, ec)) {
+        if(ec)
+            break;
+        items.push_back(entry);
+    }
+    std::sort(items.begin(), items.end(), [](const fs::directory_entry& a,
+                                             const fs::directory_entry& b) {
+        std::error_code e1, e2;
+        const bool da = a.is_directory(e1);
+        const bool db = b.is_directory(e2);
+        if(da != db)
+            return da;
+        return a.path().filename().string() < b.path().filename().string();
+    });
+    for(const auto& entry : items) {
+        std::error_code itemEc;
+        BrowseEntry item;
+        item.name = entry.path().filename().string();
+        if(item.name.rfind(".linas-backup-index", 0) == 0)
+            continue;                                  // 内部清单不属于备份内容
+        item.isDir = entry.is_directory(itemEc);
+        if(!item.isDir && !entry.is_regular_file(itemEc))
+            continue;
+        if(!item.isDir)
+            item.size = static_cast<uint64_t>(entry.file_size(itemEc));
+        const auto ft = fs::last_write_time(entry.path(), itemEc);
+        if(!itemEc) {
+            const auto sys = std::chrono::system_clock::now()
+                             + (ft - fs::file_time_type::clock::now());
+            item.mtime = std::chrono::system_clock::to_time_t(sys);
+        }
+        out.push_back(std::move(item));
+    }
+    return true;
 }
 
 std::vector<CBackupManager::HistoryEntry> CBackupManager::ListHistory(const std::string& task,

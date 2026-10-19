@@ -275,6 +275,45 @@ def main():
                                                token=token)[1])["entries"]),
                   "重复文件进入回收站")
 
+        # ---- 备份：浏览 / 下载 / 恢复 ----
+        code, body, _ = http("POST", base + "/api/backup/tasks", token=token,
+                             data={"name": "e2e_bk", "source": media,
+                                   "target": os.path.join(work, "backup"),
+                                   "interval": 0, "enabled": True})
+        check(code == 201, "创建备份任务")
+        http("POST", base + "/api/backup/run", token=token, data={"name": "e2e_bk"})
+        backed_up = False
+        for _ in range(60):
+            time.sleep(0.2)
+            tasks = json.loads(http("GET", base + "/api/backup/tasks", token=token)[1])
+            task = next((t for t in tasks if t["name"] == "e2e_bk"), {})
+            if task.get("lastRun") and not task.get("running"):
+                backed_up = task.get("copied", 0) > 0
+                break
+        check(backed_up, "备份执行完成（有复制）")
+        code, body, _ = http("GET", base + "/api/backup/browse?task=e2e_bk", token=token)
+        entries = json.loads(body).get("entries", [])
+        check(code == 200 and any(e["name"] == "docs" for e in entries), "浏览备份根目录")
+        check(not any(e["name"].startswith(".linas-backup-index") for e in entries),
+              "浏览结果不含内部清单")
+        code, body, _ = http("GET", base + "/api/backup/download?task=e2e_bk&path=docs/readme.txt",
+                             token=token, raw=True)
+        check(code == 200 and body == b"hello\n", "从备份下载文件")
+        restore_dir = os.path.join(work, "restored")
+        code, _, _ = http("POST", base + "/api/backup/restore", token=token,
+                          data={"task": "e2e_bk", "paths": [""], "target": restore_dir})
+        check(code == 202, "提交恢复任务")
+        restored = False
+        for _ in range(50):
+            time.sleep(0.2)
+            if os.path.exists(os.path.join(restore_dir, "docs", "readme.txt")):
+                restored = True
+                break
+        check(restored, "恢复文件已落盘")
+        check(os.path.exists(os.path.join(restore_dir, "docs", "readme.txt"))
+              and open(os.path.join(restore_dir, "docs", "readme.txt")).read() == "hello\n",
+              "恢复内容一致")
+
         # ---- 分享链接 ----
         code, body, _ = http("POST", base + "/api/share-links", token=token,
                              data={"share": "public", "path": "docs/readme.txt"})
