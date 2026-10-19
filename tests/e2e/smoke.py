@@ -128,6 +128,11 @@ def main():
     # 一份 4KB 的 JPEG 头 + 填充，用于媒体/文件测试
     with open(os.path.join(media, "pic.jpg"), "wb") as f:
         f.write(bytes.fromhex("ffd8ffe000104a4649460001") + b"\x00" * 4096)
+    # 重复检测只覆盖媒体库内的文件（按媒体类型识别），因此用两张完全相同的 JPEG
+    dup_bytes = bytes.fromhex("ffd8ffe000104a4649460001") + b"\x00" * 2048
+    for name in ("dup_a.jpg", "dup_b.jpg"):
+        with open(os.path.join(media, name), "wb") as f:
+            f.write(dup_bytes)
     os.makedirs(os.path.join(media, "docs"), exist_ok=True)
     open(os.path.join(media, "docs", "readme.txt"), "w").write("hello\n")
 
@@ -223,6 +228,31 @@ def main():
               "回收站还原")
         check(http("POST", base + "/api/trash/purge?share=public", token=token, data={})[0] == 200,
               "清空回收站")
+
+        # ---- 重复文件检测 ----
+        code, _, _ = http("POST", base + "/api/media/dedup/scan", token=token, data={})
+        check(code in (202, 409), "启动重复检测")
+        groups = []
+        for _ in range(60):
+            time.sleep(0.2)
+            st = json.loads(http("GET", base + "/api/media/dedup", token=token)[1])
+            if not st["running"]:
+                groups = st["groups"]
+                break
+        dup_group = next((g for g in groups
+                          if {"dup_a.jpg", "dup_b.jpg"} <= {p.split("/")[-1] for p in g["files"]}),
+                         None)
+        check(dup_group is not None, "重复检测识别同一内容（dup_a/dup_b）")
+        if dup_group:
+            victim = next(p for p in dup_group["files"] if p.endswith("dup_b.jpg"))
+            code, body, _ = http("POST", base + "/api/media/dedup/delete", token=token,
+                                 data={"paths": [victim]})
+            check(code == 200 and json.loads(body).get("removed") == 1, "删除重复文件")
+            check(not os.path.exists(victim), "重复文件已移走")
+            check(any(e["path"] == "dup_b.jpg"
+                      for e in json.loads(http("GET", base + "/api/trash?share=public",
+                                               token=token)[1])["entries"]),
+                  "重复文件进入回收站")
 
         # ---- 分享链接 ----
         code, body, _ = http("POST", base + "/api/share-links", token=token,

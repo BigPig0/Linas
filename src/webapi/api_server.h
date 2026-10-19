@@ -1,6 +1,8 @@
 #pragma once
 
+#include <atomic>
 #include <chrono>
+#include <mutex>
 #include <map>
 
 #include <cJSON.h>
@@ -51,6 +53,13 @@ public:
     bool Init(CApplication& app) override;
     void Start() override;
     void Stop() override;
+
+    /** 一组内容相同的文件（工作线程/测试需要，故置于 public） */
+    struct DedupGroup {
+        std::string              hash;      // SHA-1（hex）
+        uint64_t                 size = 0;
+        std::vector<std::string> paths;
+    };
 
 private:
     void Handle(uvNetPlus::Http::CHttpMsg& msg,
@@ -155,6 +164,16 @@ private:
                                  const std::string& relPath, const std::string& token,
                                  const std::string& pwQuery, const std::string& message);
 
+    /*================ 媒体：重复文件检测 ================*/
+
+    /** POST /api/media/dedup/scan（启动后台扫描）、GET /api/media/dedup（状态/结果） */
+    void HandleDedup(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                     const std::string& query, uvNetPlus::Http::CHttpResponse& response);
+    /** 启动一次后台扫描（已有在跑则忽略并返回 false） */
+    bool StartDedupScan();
+    /** 删除重复文件中的指定项（优先移入所属共享的回收站） */
+    bool RemoveDuplicate(const std::string& fsPath, std::string& error);
+
     /*================ 媒体：收藏与标签 ================*/
     /** POST /api/media/favorite {path,favorite}；POST /api/media/tags {path,tags[]} */
     void HandleMediaMeta(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
@@ -222,6 +241,14 @@ private:
     std::string                                  m_metricsToken;   // [Web] metricsToken（可空）
     CGeoIndex                                    m_geo;            // 离线反向地理编码（可空）
     CShareLinks                                  m_links;      // 分享链接（独立表）
+
+    /** 重复检测状态（工作线程写、事件循环读，用互斥保护结果集） */
+    std::atomic<bool>                            m_dedupRunning{false};
+    std::atomic<int>                             m_dedupTotal{0};
+    std::atomic<int>                             m_dedupProcessed{0};
+    int64_t                                      m_dedupScannedAt = 0;
+    std::vector<DedupGroup>                      m_dedupGroups;
+    std::mutex                                   m_dedupMutex;
     /** 已通过口令校验的链接会话：token -> (随机值, 过期时间) */
     std::map<std::string, std::pair<std::string, int64_t>> m_linkSessions;
 

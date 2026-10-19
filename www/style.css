@@ -155,3 +155,7 @@ table.files td:last-child { white-space: nowrap; }
 .gallery .star.on { color: #f59e0b; }
 .gallery .tags { color: #2563eb; }
 #lightbox .lb-tag { top: -8px; right: 40px; font-size: 16px; }
+
+.dedup-group { margin-bottom: 12px; }
+.dedup-group table { width: 100%; background: #fff; }
+.dedup-group td { font-size: 13px; word-break: break-all; }

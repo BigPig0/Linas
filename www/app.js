@@ -319,6 +319,7 @@ async function renderMedia(panel, promise) {
       .join('') +
     '</select></label>' +
     (album ? `<button id="albumClear">返回相册（当前：${album}）</button>` : '') +
+    '<button id="dedupBtn">重复文件</button>' +
     `<label class="albumsel"><input id="onlyFav" type="checkbox"${state.mediaFav ? ' checked' : ''}> 仅收藏</label>` +
     `<label class="albumsel">标签：<select id="tagFilter"><option value="">全部</option>` +
     (state.mediaTags || []).map(t =>
@@ -399,6 +400,8 @@ async function renderMedia(panel, promise) {
     } catch (err) { alert('收藏失败：' + err); }
     loadTab('media');
   });
+  const dedup = panel.querySelector('#dedupBtn');
+  if (dedup) dedup.onclick = () => openDedupDialog();
   const fav = panel.querySelector('#onlyFav');
   if (fav) fav.onchange = () => { state.mediaFav = fav.checked; loadTab('media'); };
   const tagSel = panel.querySelector('#tagFilter');
@@ -642,6 +645,92 @@ function fmtTrashTs(ts) {
   const s = String(ts);
   if (s.length !== 14) return s;
   return `${s.slice(0,4)}-${s.slice(4,6)}-${s.slice(6,8)} ${s.slice(8,10)}:${s.slice(10,12)}:${s.slice(12,14)}`;
+}
+
+/*==================== 重复文件检测 ====================*/
+
+async function openDedupDialog() {
+  let dlg = document.getElementById('dedupDialog');
+  if (!dlg) {
+    dlg = document.createElement('div');
+    dlg.id = 'dedupDialog';
+    dlg.className = 'modal';
+    dlg.innerHTML = '<div class="modal-box wide">' +
+      '<h3>重复文件</h3>' +
+      '<p class="muted">按文件大小筛选候选后逐个小文件做 SHA-1 比对（后台执行，不阻塞服务）。' +
+      '删除默认移入回收站。</p>' +
+      '<div class="row"><button id="dedupScan">开始扫描</button> ' +
+      '<button id="dedupRefresh">刷新</button> ' +
+      '<button id="dedupDelete" class="primary">删除选中的重复项</button> ' +
+      '<span id="dedupStatus" class="muted"></span></div>' +
+      '<div id="dedupList" class="link-list"></div>' +
+      '<div class="modal-actions"><button id="dedupClose">关闭</button></div></div>';
+    document.body.appendChild(dlg);
+    dlg.onclick = (e) => { if (e.target === dlg) dlg.style.display = 'none'; };
+    dlg.querySelector('#dedupClose').onclick = () => { dlg.style.display = 'none'; };
+    dlg.querySelector('#dedupScan').onclick = async () => {
+      try { await api('/api/media/dedup/scan', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: '{}' }); }
+      catch (e) { alert('启动扫描失败：' + e); }
+      pollDedup();
+    };
+    dlg.querySelector('#dedupRefresh').onclick = () => loadDedup();
+    dlg.querySelector('#dedupDelete').onclick = deleteSelectedDuplicates;
+  }
+  dlg.style.display = 'flex';
+  loadDedup();
+}
+
+let dedupTimer = null;
+
+async function pollDedup() {
+  clearTimeout(dedupTimer);
+  await loadDedup();
+  const status = document.getElementById('dedupStatus');
+  if (status && status.dataset.running === '1')
+    dedupTimer = setTimeout(pollDedup, 800);
+}
+
+async function loadDedup() {
+  const box = document.getElementById('dedupList');
+  const status = document.getElementById('dedupStatus');
+  if (!box || !status) return;
+  let st = { running: false, processed: 0, total: 0, groups: [], scannedAt: 0 };
+  try { st = await (await api('/api/media/dedup')).json(); } catch (e) { /* 忽略 */ }
+  status.dataset.running = st.running ? '1' : '0';
+  status.textContent = st.running
+    ? `扫描中… ${st.processed}/${st.total}`
+    : (st.scannedAt ? `上次扫描 ${new Date(st.scannedAt * 1000).toLocaleString()}，${st.groups.length} 组重复` : '尚未扫描');
+
+  if (!st.groups.length) {
+    box.innerHTML = '<p class="muted">没有发现重复文件</p>';
+    return;
+  }
+  let html = '';
+  st.groups.forEach((g, gi) => {
+    html += `<div class="dedup-group"><div class="muted">第 ${gi + 1} 组 · ${humanSize(g.size)} · ` +
+      `${g.count} 个文件（勾选要删除的，至少保留一个）</div><table><tbody>`;
+    g.files.forEach((f, fi) => {
+      html += `<tr><td><label><input type="checkbox" data-dedup="${encodeURIComponent(f)}"` +
+        `${fi === 0 ? '' : ' checked'}> ${f}</label></td></tr>`;
+    });
+    html += '</tbody></table></div>';
+  });
+  box.innerHTML = html;
+}
+
+async function deleteSelectedDuplicates() {
+  const boxes = Array.from(document.querySelectorAll('[data-dedup]'));
+  const paths = boxes.filter(b => b.checked).map(b => decodeURIComponent(b.dataset.dedup));
+  if (!paths.length) { alert('请先勾选要删除的重复文件'); return; }
+  if (!confirm(`删除 ${paths.length} 个文件？（默认移入回收站，可从回收站还原）`)) return;
+  try {
+    const r = await (await api('/api/media/dedup/delete', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paths }) })).json();
+    alert('已删除 ' + (r.removed || 0) + ' 个文件' + (r.warning ? ('\n' + r.warning) : ''));
+  } catch (e) { alert('删除失败：' + e); }
+  loadDedup();
+  loadTab('media');
 }
 
 /*==================== 分享链接 ====================*/
