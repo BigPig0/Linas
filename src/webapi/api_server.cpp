@@ -480,6 +480,10 @@ bool CApiServer::HasAccess(const User& user, const std::string& path,
     if(path == "/api/disks" || path.rfind("/api/media", 0) == 0)
         return true;
 
+    // 个人资料与自助改密：任意登录用户
+    if(path == "/api/profile" || path == "/api/password")
+        return true;
+
     // 文件管理器：任意登录用户（按共享的 roles/users/writable 逐请求判定）
     if(path.rfind("/api/files", 0) == 0)
         return true;
@@ -704,6 +708,49 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         cJSON_AddNumberToObject(root, "size", static_cast<double>(state->written));
         SendJson(response, root, 201);
         cJSON_Delete(root);
+        return;
+    }
+
+    // ---- 个人资料 / 自助改密（任意登录用户）----
+    if(path == "/api/profile" || path == "/api/password") {
+        auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
+        if(auth == nullptr) {
+            SendError(response, 503, "auth module not available");
+            return;
+        }
+        if(path == "/api/profile" && msg.method == METHOD::GET) {
+            cJSON* root = cJSON_CreateObject();
+            cJSON_AddStringToObject(root, "username", m_currentUser.c_str());
+            cJSON_AddStringToObject(root, "role", user.role.c_str());
+            cJSON_AddNumberToObject(root, "sessionTtl", m_sessionTtl);
+            SendJson(response, root);
+            cJSON_Delete(root);
+            return;
+        }
+        if(path == "/api/password" && msg.method == METHOD::POST) {
+            const std::string oldPassword = JsonString(msg.content, "oldPassword");
+            const std::string newPassword = JsonString(msg.content, "newPassword");
+            if(newPassword.empty()) {
+                SendError(response, 400, "缺少新口令");
+                return;
+            }
+            if(!auth->Verify(m_currentUser, oldPassword)) {
+                AuditAdmin("user.password", m_currentUser, false, "原口令错误");
+                SendError(response, 400, "原口令错误");
+                return;
+            }
+            std::string error;
+            if(!auth->CreateUser(m_currentUser, newPassword, user.role, true, error)) {
+                AuditAdmin("user.password", m_currentUser, false,
+                           error.empty() ? "修改失败" : error);
+                SendError(response, 400, error.empty() ? "修改失败" : error.c_str());
+                return;
+            }
+            AuditAdmin("user.password", m_currentUser, true, "自助修改");
+            SendOk(response, 200, "password changed");
+            return;
+        }
+        SendError(response, 405, "method not allowed");
         return;
     }
 

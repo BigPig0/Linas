@@ -127,3 +127,17 @@ pre.logs { max-height: 420px; overflow: auto; background: #1f2328; color: #d5d8d
 .files-bar .upload { cursor: pointer; padding: 4px 8px; border: 1px solid #ccc; border-radius: 4px; }
 table.files td:first-child { max-width: 520px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 table.files td:last-child { white-space: nowrap; }
+
+/* 通用弹窗 */
+.modal { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: none;
+  align-items: center; justify-content: center; z-index: 210; }
+.modal .modal-box { background: #fff; color: #222; border-radius: 8px; padding: 20px 22px;
+  min-width: 300px; max-width: 92vw; box-shadow: 0 8px 32px rgba(0,0,0,.25); }
+.modal .modal-box h3 { margin: 0 0 12px; }
+.modal .modal-box label { display: block; margin: 8px 0; font-size: 13px; color: #555; }
+.modal .modal-box input { display: block; width: 100%; margin-top: 4px; padding: 6px 8px;
+  border: 1px solid #ccc; border-radius: 4px; box-sizing: border-box; }
+.modal .modal-actions { margin-top: 14px; display: flex; justify-content: flex-end; gap: 8px; }
+.modal .modal-actions .primary { background: #2563eb; color: #fff; border-color: #2563eb; }
+.linkbtn { background: none; border: 0; color: #2563eb; cursor: pointer; padding: 0 4px; }
+#userBox { display: inline-flex; align-items: center; gap: 6px; }

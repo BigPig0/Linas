@@ -455,6 +455,14 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   前端「系统」页用**内联 SVG**（无外部图表依赖）绘制三张趋势图：
   媒体条目数、媒体容量、磁盘使用率。
 
+### 个人资料与自助改密
+
+- `GET /api/profile`：当前用户（username/role/sessionTtl）；
+- `POST /api/password`：`{oldPassword,newPassword}`——校验原口令后按口令强度策略重置**自己的**
+  口令（同时更新 NT 哈希，SMB 立即生效），原口令错误/新口令不合规返回 400 并说明原因；
+  只能修改自己（不接收用户名参数）。成功与失败均记审计（`user.password`）。
+- 前端头部显示当前用户，「修改密码」弹窗（原密码/新密码/确认，前端先校验两次一致）。
+
 ### 文件管理器（Web 端按共享浏览/上传/下载/改删）
 
 - 权限：新增 `src/share/share_access.{h,cpp}`（`ShareServiceAllowed`/`ShareAllows`/
