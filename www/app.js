@@ -82,6 +82,7 @@ function showLogin() {
   $('loginView').hidden = false;
   $('mainView').hidden = true;
   $('logoutBtn').hidden = true;
+  $('userBox').hidden = true;
   $('status').textContent = '';
 }
 
@@ -92,6 +93,8 @@ function showMain() {
   document.querySelector('[data-tab="users"]').hidden = !isAdmin();
   if (!isAdmin() && state.tab === 'users') state.tab = 'disks';
   $('status').textContent = '已登录（' + (isAdmin() ? '管理员' : '普通用户') + '）';
+  $('userBox').hidden = false;
+  loadProfile();
   connectWS();
   loadTab(state.tab);
 }
@@ -1007,6 +1010,69 @@ $('loginForm').addEventListener('submit', async (e) => {
 });
 
 $('logoutBtn').addEventListener('click', logout);
+
+/*==================== 个人资料 / 修改密码 ====================*/
+
+async function loadProfile() {
+  try {
+    const p = await (await api('/api/profile')).json();
+    $('userName').textContent = p.username + (p.role === 'admin' ? '（管理员）' : '');
+  } catch (e) {
+    $('userName').textContent = '';
+  }
+}
+
+function openPasswordDialog() {
+  let dlg = document.getElementById('pwdDialog');
+  if (!dlg) {
+    dlg = document.createElement('div');
+    dlg.id = 'pwdDialog';
+    dlg.className = 'modal';
+    dlg.innerHTML =
+      '<div class="modal-box">' +
+      '<h3>修改密码</h3>' +
+      '<label>原密码<input id="pwdOld" type="password" autocomplete="current-password"></label>' +
+      '<label>新密码<input id="pwdNew" type="password" autocomplete="new-password"></label>' +
+      '<label>确认新密码<input id="pwdNew2" type="password" autocomplete="new-password"></label>' +
+      '<p class="muted" id="pwdHint"></p>' +
+      '<div class="modal-actions"><button id="pwdCancel">取消</button>' +
+      '<button id="pwdOk" class="primary">确定</button></div>' +
+      '</div>';
+    document.body.appendChild(dlg);
+    dlg.onclick = (e) => { if (e.target === dlg) dlg.style.display = 'none'; };
+    dlg.querySelector('#pwdCancel').onclick = () => { dlg.style.display = 'none'; };
+  }
+  dlg.style.display = 'flex';
+  dlg.querySelector('#pwdOld').value = '';
+  dlg.querySelector('#pwdNew').value = '';
+  dlg.querySelector('#pwdNew2').value = '';
+  dlg.querySelector('#pwdHint').textContent = '';
+  dlg.querySelector('#pwdOk').onclick = async () => {
+    const hint = dlg.querySelector('#pwdHint');
+    const oldPwd = dlg.querySelector('#pwdOld').value;
+    const newPwd = dlg.querySelector('#pwdNew').value;
+    const again = dlg.querySelector('#pwdNew2').value;
+    if (!oldPwd || !newPwd) { hint.textContent = '请填写原密码与新密码'; return; }
+    if (newPwd !== again) { hint.textContent = '两次输入的新密码不一致'; return; }
+    try {
+      const res = await api('/api/password', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ oldPassword: oldPwd, newPassword: newPwd })
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        hint.textContent = body.error || ('修改失败（HTTP ' + res.status + '）');
+        return;
+      }
+      dlg.style.display = 'none';
+      alert('密码已修改');
+    } catch (e) {
+      hint.textContent = '修改失败：' + e;
+    }
+  };
+}
+
+$('pwdBtn').addEventListener('click', openPasswordDialog);
 $('refreshBtn').addEventListener('click', () => loadTab(state.tab));
 document.querySelectorAll('.tab').forEach(b => b.addEventListener('click', () => loadTab(b.dataset.tab)));
 
