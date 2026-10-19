@@ -16,6 +16,7 @@
 #include "i_http.h"
 #include "i_ws.h"
 #include "metadata.h"
+#include "metrics_bucket.h"
 #include "module.h"
 
 namespace linas {

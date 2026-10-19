@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Linas CI：依赖检查 → 构建（单线程）→ uvnetplus 测试 → Linas 单测/端到端 → 汇总
+#
+# 用法：
+#   bash scripts/ci.sh                 # 全量
+#   SKIP_E2E=1 bash scripts/ci.sh      # 跳过端到端（快速回归）
+#   SKIP_UVNETPLUS=1 bash scripts/ci.sh
+#
+# 说明：构建一律单线程（项目规则要求不使用 -j / 最多 -j1）。
+set -u -o pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+INSTALL="${INSTALL_PREFIX:-$HOME/install}"
+BUILD_ROOT="${BUILD_ROOT:-$ROOT/../build}"
+JOBS=1
+FAIL=0
+
+step() { printf '\n\033[1m== %s ==\033[0m\n' "$*"; }
+ok()   { printf '  \033[32m[ok]\033[0m %s\n' "$*"; }
+bad()  { printf '  \033[31m[FAIL]\033[0m %s\n' "$*"; FAIL=1; }
+
+step "环境检查"
+for tool in cmake g++; do
+    if command -v "$tool" >/dev/null 2>&1; then ok "$tool: $(command -v "$tool")"; else bad "缺少 $tool"; fi
+done
+[ -d "$INSTALL/include" ] && ok "依赖前缀 $INSTALL" || bad "依赖前缀不存在: $INSTALL（先构建 util/uvnetplus/ludb 等）"
+[ "$FAIL" = 0 ] || { echo; echo "环境不满足，终止"; exit 1; }
+
+step "构建 Linas（-j$JOBS）"
+cmake -S "$ROOT" -B "$BUILD_ROOT/Linas" \
+      -DCMAKE_INSTALL_PREFIX="$INSTALL" -DCMAKE_BUILD_TYPE=Release \
+      -DLINAS_BUILD_TESTS=ON > /tmp/linas_ci_configure.log 2>&1 \
+    && cmake --build "$BUILD_ROOT/Linas" -j "$JOBS" > /tmp/linas_ci_build.log 2>&1 \
+    && ok "构建完成" \
+    || { bad "构建失败（日志 /tmp/linas_ci_build.log）"; tail -30 /tmp/linas_ci_build.log; exit 1; }
+
+if [ "${SKIP_UVNETPLUS:-0}" != "1" ] && [ -x "$BUILD_ROOT/uvnetplus/test_runner" ]; then
+    step "uvnetplus 全量测试"
+    if ( cd "$BUILD_ROOT/uvnetplus" && ./test_runner > /tmp/uvnetplus_tests.log 2>&1 ); then
+        ok "$(grep -a 'Results:' /tmp/uvnetplus_tests.log | tail -1 | sed 's/.*Results: //')"
+    else
+        bad "uvnetplus 测试失败（日志 /tmp/uvnetplus_tests.log）"
+        grep -a '^\[FAIL\]' /tmp/uvnetplus_tests.log | head -10
+    fi
+fi
+
+step "Linas 单元测试"
+if "$BUILD_ROOT/Linas/bin/linas_test_runner" > /tmp/linas_unit.log 2>&1; then
+    ok "$(grep -a 'Results:' /tmp/linas_unit.log | tail -1 | sed 's/.*Results: //')"
+else
+    bad "单元测试失败"
+    grep -a '^\[FAIL\]' /tmp/linas_unit.log | head -20
+fi
+
+if [ "${SKIP_E2E:-0}" != "1" ] && [ -x "$BUILD_ROOT/Linas/bin/linas-web" ]; then
+    step "Linas 端到端冒烟"
+    if python3 "$ROOT/tests/e2e/smoke.py" \
+            --web "$BUILD_ROOT/Linas/bin/linas-web" \
+            --share "$BUILD_ROOT/Linas/bin/linas-share" \
+            --conf "$ROOT/conf/linas.conf" --www "$ROOT/www" > /tmp/linas_e2e.log 2>&1; then
+        ok "$(grep -c '\[ok\]' /tmp/linas_e2e.log) 项检查通过"
+    else
+        bad "端到端冒烟失败（日志 /tmp/linas_e2e.log）"
+        grep -a '\[FAIL\]' /tmp/linas_e2e.log | head -20
+    fi
+fi
+
+step "汇总"
+if [ "$FAIL" = 0 ]; then
+    printf '  \033[32m全部通过\033[0m\n'
+    exit 0
+fi
+printf '  \033[31m存在失败项\033[0m\n'
+exit 1

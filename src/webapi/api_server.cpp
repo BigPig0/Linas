@@ -1964,43 +1964,30 @@ void CApiServer::HandleMetricHistory(const std::string& query,
 
     const int64_t now = static_cast<int64_t>(std::time(nullptr));
     const int64_t from = now - static_cast<int64_t>(hours) * 3600;
-    const auto samples = m_store.ListMetricSamples(from);
-
-    // 分桶平均（避免把原始点全推给前端）
-    const int64_t span = now - from;
-    const int64_t bucket = std::max<int64_t>(1, span / points);
-    struct Bucket {
-        int64_t   ts = 0;
-        long long count = 0, files = 0, bytes = 0, used = 0, total = 0;
-    };
-    std::vector<Bucket> buckets;
-    for(const auto& s : samples) {
-        const size_t index = static_cast<size_t>((s.ts - from) / bucket);
-        if(buckets.size() <= index)
-            buckets.resize(index + 1);
-        Bucket& b = buckets[index];
-        b.ts = s.ts;                        // 取桶内最后一个时间戳
-        b.count++;
-        b.files += s.mediaFiles;
-        b.bytes += s.mediaBytes;
-        b.used += s.diskUsed;
-        b.total += s.diskTotal;
+    std::vector<MetricPoint> samples;
+    for(const auto& s : m_store.ListMetricSamples(from)) {
+        MetricPoint p;
+        p.ts = s.ts;
+        p.mediaFiles = s.mediaFiles;
+        p.mediaBytes = s.mediaBytes;
+        p.diskUsed = s.diskUsed;
+        p.diskTotal = s.diskTotal;
+        samples.push_back(p);
     }
+    const auto seriesPoints = BucketMetricSamples(samples, from, now, points);
 
     cJSON* root = cJSON_CreateObject();
     cJSON_AddNumberToObject(root, "from", static_cast<double>(from));
     cJSON_AddNumberToObject(root, "to", static_cast<double>(now));
     cJSON_AddNumberToObject(root, "interval", static_cast<double>(m_metricInterval));
     cJSON* series = cJSON_CreateArray();
-    for(const auto& b : buckets) {
-        if(b.count == 0)
-            continue;
+    for(const auto& p : seriesPoints) {
         cJSON* item = cJSON_CreateObject();
-        cJSON_AddNumberToObject(item, "ts", static_cast<double>(b.ts));
-        cJSON_AddNumberToObject(item, "mediaFiles", static_cast<double>(b.files / b.count));
-        cJSON_AddNumberToObject(item, "mediaBytes", static_cast<double>(b.bytes / b.count));
-        cJSON_AddNumberToObject(item, "diskUsed", static_cast<double>(b.used / b.count));
-        cJSON_AddNumberToObject(item, "diskTotal", static_cast<double>(b.total / b.count));
+        cJSON_AddNumberToObject(item, "ts", static_cast<double>(p.ts));
+        cJSON_AddNumberToObject(item, "mediaFiles", static_cast<double>(p.mediaFiles));
+        cJSON_AddNumberToObject(item, "mediaBytes", static_cast<double>(p.mediaBytes));
+        cJSON_AddNumberToObject(item, "diskUsed", static_cast<double>(p.diskUsed));
+        cJSON_AddNumberToObject(item, "diskTotal", static_cast<double>(p.diskTotal));
         cJSON_AddItemToArray(series, item);
     }
     cJSON_AddItemToObject(root, "series", series);

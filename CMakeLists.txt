@@ -48,10 +48,16 @@ include(LinasDeps)
 
 # ---- 选项目录 ----
 option(LINAS_BUILD_APPS "构建 Linas 可执行程序" ON)
+option(LINAS_BUILD_TESTS "构建 Linas 测试（单元 + 端到端冒烟）" ON)
 
 add_subdirectory(src)
 if(LINAS_BUILD_APPS)
     add_subdirectory(apps)
+endif()
+
+if(LINAS_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
 endif()
 
 # ---- 安装规则（可选） ----
