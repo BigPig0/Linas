@@ -185,6 +185,11 @@ HEIC/AVIF 只做识别（缩略图依赖 ffmpeg 的解码器，缺失时自动�
 `GET /api/backup/history?task=&limit=` 返回倒序记录，前端「备份」页展示最近 20 次
 （含复制/跳过/清理/校验/字节/耗时/错误）。任务结果新增 `lastBytes`/`lastVerified`。
 
+**全局带宽与内容校验**：`[Backup] globalMaxBytesPerSec`（0 = 不限）为**跨任务共享**的
+令牌桶（100ms 窗口结算），与每任务 `maxBytesPerSec` 叠加；`[Backup] compareContent=true`
+时，清单中尺寸相同但 mtime 变化的文件会先比 SHA-1，内容未变则跳过（避免无谓重传，
+代价是读放大）。
+
 **失败重试与限速**：`retryCount`（0-10，默认 0 = 不重试）与 `retryDelaySec`（1-3600，
 默认 60）——失败后按间隔调度一次性重试（同任务只保留一个重试定时器，避免叠加成周期任务），
 成功或次数用尽即停止；`maxBytesPerSec`（0 = 不限）在工作线程按已复制字节节流，

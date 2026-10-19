@@ -4,6 +4,8 @@
 #include <map>
 #include <memory>
 #include <string>
+
+#include "bandwidth.h"
 #include <vector>
 
 #include "database.h"
@@ -125,10 +127,12 @@ private:
     void Execute(const BackupTask& task);
     static bool CopyTree(const BackupTask& task, uint64_t& copied, uint64_t& deleted,
                          uint64_t& skipped, std::string& error, uint64_t& verified,
-                         int64_t& bytes);
+                         int64_t& bytes, CBandwidthLimiter* globalLimit = nullptr,
+                         bool compareContent = false);
     /** 版本化模式：复制到 target/<时间戳>/ 并按 keep_count 轮转 */
     static bool SnapshotTree(const BackupTask& task, uint64_t& copied, uint64_t& deleted,
-                             std::string& error, uint64_t& verified, int64_t& bytes);
+                             std::string& error, uint64_t& verified, int64_t& bytes,
+                             CBandwidthLimiter* globalLimit = nullptr);
     /** 一次执行（含失败重试调度） */
     void StartRun(const BackupTask& task, int attempt);
 
@@ -139,6 +143,8 @@ private:
     std::map<std::string, int>      m_retryTimers; // 任务名 -> 重试定时器 id
     std::map<std::string, int>      m_retriesDone; // 任务名 -> 已重试次数（供状态展示）
     int                             m_historyRetentionDays = 90;   // [Backup] historyRetentionDays
+    CBandwidthLimiter               m_globalLimit;                 // [Backup] globalMaxBytesPerSec
+    bool                            m_compareContent = false;      // [Backup] compareContent
     bool          m_confEnable = false;
     std::string   m_confSource;
     std::string   m_confTarget;
