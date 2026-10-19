@@ -38,7 +38,8 @@
 | POST | `/api/settings` | 管理员 | 修改 media/storage/web/auth 设置并热应用 |
 | POST | `/api/settings/restart` | 管理员 | `{target:"share"|"web"|"all"}` 优雅重启 |
 | GET | `/metrics` | metricsToken 或管理员令牌 | Prometheus 文本指标 |
-| GET | `/api/metrics/history?hours=&points=` | 管理员 | 容量/索引趋势（分桶平均）；`scope=volume&name=` 取卷维度 |
+| GET | `/api/metrics/history?hours=&points=` | 管理员 | 容量/索引趋势（分桶平均） |
+| GET | `/api/metrics/history?scope=volume&name=&hours=` | 管理员 | 卷用量趋势（used/total 采样） |
 | GET | `/api/audit?limit=&offset=&user=` | 管理员 | 审计记录 |
 | GET | `/api/audit/export?from=&limit=` | 管理员 | 导出 CSV（UTF-8 BOM） |
 | POST | `/api/audit/prune` | 管理员 | 按保留期立即清理 |

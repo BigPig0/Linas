@@ -4,6 +4,7 @@
 #include "test_framework.h"
 
 #include <cstdio>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -11,6 +12,8 @@
 
 #include "file_signature.h"
 #include "metadata.h"
+#include "schema.h"
+#include "storage_manager.h"
 #include "geo_index.h"
 #include "media_types.h"
 
@@ -339,4 +342,62 @@ TEST_CASE(Media_TagsBatchLookupEmpty) {
     CHECK(store.SetTags("/m/x.jpg", {"t"}));           // 未入库的 path 也允许（调用方负责校验）
     CHECK_EQ(store.TagsFor({"/m/x.jpg"}).at("/m/x.jpg").size(), static_cast<size_t>(1));
     store.Close();
+}
+
+
+/*==================== 卷用量采样（存储模块）====================*/
+
+namespace {
+
+bool OpenStorage(CStorageManager& storage) {
+    std::error_code ec;
+    const std::string file = "/tmp/linas_test_storage.db";
+    fs::remove(file, ec);
+    fs::remove(file + "-wal", ec);
+    fs::remove(file + "-shm", ec);
+    DbConfig cfg;
+    cfg.backend = DbBackend::Sqlite;
+    cfg.file = file;
+    return storage.Open(cfg);
+}
+
+} // namespace
+
+TEST_CASE(Storage_VolumeSamples_AddListPrune) {
+    CStorageManager storage;
+    CHECK(OpenStorage(storage));
+    CHECK(storage.AddVolumeSample("vol1", 100, 1000));
+    CHECK(storage.AddVolumeSample("vol1", 200, 1000));
+    CHECK(storage.AddVolumeSample("vol2", 50, 500));
+
+    auto samples = storage.ListVolumeSamples("vol1", 0);
+    CHECK_EQ(samples.size(), static_cast<size_t>(2));
+    CHECK_EQ(samples[0].volume, std::string("vol1"));
+    CHECK_EQ(samples[0].total, static_cast<uint64_t>(1000));
+    CHECK_EQ(storage.ListVolumeSamples("vol2", 0).size(), static_cast<size_t>(1));
+    CHECK(storage.ListVolumeSamples("nope", 0).empty());
+
+    // 时间下界过滤：取未来时间应无结果
+    const int64_t future = static_cast<int64_t>(std::time(nullptr)) + 3600;
+    CHECK(storage.ListVolumeSamples("vol1", future).empty());
+
+    // 清理：早于未来的全部删除
+    CHECK(storage.PruneVolumeSamples(future) >= 3);
+    CHECK(storage.ListVolumeSamples("vol1", 0).empty());
+    CHECK_EQ(storage.PruneVolumeSamples(0), 0);        // 0 = 不清理
+    storage.Close();
+}
+
+TEST_CASE(Storage_VolumeSamples_SchemaVersion) {
+    CStorageManager storage;
+    CHECK(OpenStorage(storage));
+    storage.Close();
+    // 迁移后 schema_version 中 storage=3（含 volume_samples）
+    CDatabase db;
+    DbConfig cfg;
+    cfg.backend = DbBackend::Sqlite;
+    cfg.file = "/tmp/linas_test_storage.db";
+    CHECK(db.Open(cfg));
+    CHECK_EQ(CSchema::Current(db, "storage"), 3);
+    db.Close();
 }

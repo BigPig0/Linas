@@ -76,6 +76,10 @@ public:
     const char* Name() const override { return "storage"; }
 
     bool Init(CApplication& app) override;
+
+    /** 打开数据库并建表（Init 与单元测试共用） */
+    bool Open(const DbConfig& config);
+    void Close();
     void Start() override;
     void Stop() override;
 
@@ -107,6 +111,22 @@ public:
      * @return 允许写入返回 true；否则 false 并给出 error（含配额/已用/剩余）。
      */
     bool CheckWriteAllowed(const std::string& path, uint64_t addBytes, std::string& error);
+    /*================ 卷用量趋势采样 ================*/
+
+    struct VolumeSample {
+        int64_t     ts = 0;
+        std::string volume;
+        uint64_t    used = 0;
+        uint64_t    total = 0;
+    };
+    /** 记录一次卷用量（按卷所在文件系统的 used/total） */
+    bool AddVolumeSample(const std::string& volume, uint64_t used, uint64_t total);
+    /** 取某卷从 fromTs 起的采样（升序） */
+    std::vector<VolumeSample> ListVolumeSamples(const std::string& volume, int64_t fromTs,
+                                               int limit = 20000);
+    /** 清理过期采样，返回删除条数 */
+    int PruneVolumeSamples(int64_t beforeTs);
+
     /** 卷配额余量（字节；UINT64_MAX = 不限）；用于服务端提示 */
     uint64_t VolumeQuotaRemaining(const std::string& path);
     std::vector<StorageVolume> ListVolumes();
