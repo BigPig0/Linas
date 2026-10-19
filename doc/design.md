@@ -500,6 +500,25 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - 媒体扫描跳过以 `.` 开头的目录；文件管理器列表隐藏回收站目录。
 - 前端「文件」页新增「回收站」视图：共享选择、还原、彻底删除、清空。
 
+### 认证增强：会话管理 / API Token / 两步验证
+
+- **会话管理**：`sessions` 增加 `ip/createdAt/lastSeenAt`（旧库 ALTER 迁移）；
+  `GET /api/sessions` 返回不透明 id（令牌 SHA-1 前 16 位，**不暴露原令牌**）、用户、来源、
+  最近活动、过期时间与 `current` 标记；`DELETE /api/sessions?id=` 踢下线
+  （普通用户仅自己，管理员可踢任意，立即从内存与库中移除）。校验时对 lastSeenAt
+  做 60 秒节流更新，避免每请求一次写库。
+- **API Token**：表 `api_tokens`（名称/用户/范围/前缀/盐+摘要/过期/最近使用），
+  令牌 64 位十六进制，仅创建时返回一次，库中只存 `SHA1(salt+token)`；
+  `scope=read` 的 Token **仅允许 GET**（写操作 403），`full` 等同会话；
+  `Validate()` 会话未命中后按前缀+摘要匹配 Token（过期自动删除），并节流记录 lastUsedAt。
+- **两步验证（TOTP）**：`users` 增加 `totpSecret/totpEnabled/recoveryCodes`；
+  `POST /api/2fa/setup`（Base32 密钥 + otpauth URL）→ `POST /api/2fa/enable`（校验 6 位码，
+  返回 8 个一次性恢复码）→ 登录第一步返回 `{need2fa, challenge}`（5 分钟、一次性），
+  `POST /api/login/2fa {challenge, code|恢复码}` 换取令牌；`POST /api/2fa/disable` 需口令+验证码。
+  TOTP 为自研 HMAC-SHA1（RFC 6238，30 秒步长、±1 步容差），已与独立的 Python 实现对拍。
+- 前端：头部「安全设置」弹窗——登录会话（含来源/最近活动/退出）、API Token
+  （新建只读或完整、仅显示一次、撤销）、两步验证（密钥/otpauth/验证码/恢复码/关闭）。
+
 ### 个人资料与自助改密
 
 - `GET /api/profile`：当前用户（username/role/sessionTtl）；

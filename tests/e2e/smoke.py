@@ -333,6 +333,88 @@ def main():
                    {"username": "admin", "password": new_password})[0] == 200, "新密码登录")
         current_password = new_password
 
+        # ---- 会话管理 / API Token / 2FA ----
+        code, body, _ = http("GET", base + "/api/sessions", token=token)
+        sessions = json.loads(body)
+        check(code == 200 and any(x["current"] for x in sessions), "会话列表含当前会话")
+        check(all(not x["id" ] == "" for x in sessions), "会话 id 为不透明标识")
+
+        code, body, _ = http("POST", base + "/api/api-tokens", token=token,
+                             data={"name": "e2e-ro", "scope": "read", "expiresSec": 600})
+        check(code == 201, "创建只读 API Token")
+        ro_token = json.loads(body).get("token", "")
+        check(bool(ro_token), "创建时返回完整令牌")
+        code, _, _ = http("GET", base + "/api/media?limit=1", token=ro_token)
+        check(code == 200, "只读 Token 允许 GET")
+        code, _, _ = http("POST", base + "/api/settings", token=ro_token, data={})
+        check(code == 403, "只读 Token 拒绝写操作（403）")
+        listed = json.loads(http("GET", base + "/api/api-tokens", token=token)[1])
+        check(all("token" not in item for item in listed), "列表不返回完整令牌")
+        tid = next(x["id"] for x in listed if x["name"] == "e2e-ro")
+        http("DELETE", base + "/api/api-tokens?id=%d" % tid, token=token)
+        check(http("GET", base + "/api/media", token=ro_token)[0] == 401,
+              "撤销后 Token 立即失效")
+
+        st = json.loads(http("POST", base + "/api/2fa/status", token=token, data={})[1])
+        if not st.get("enabled"):
+            setup = json.loads(http("POST", base + "/api/2fa/setup", token=token, data={})[1])
+            secret = setup["secret"]
+            check(bool(secret) and setup["otpauth"].startswith("otpauth://totp/"),
+                  "2FA 生成密钥与 otpauth 链接")
+            import base64 as b64
+            import hmac as hm
+            import hashlib as hl
+            import struct as stt
+
+            def totp(sec):
+                key = b64.b32decode(sec + "=" * ((8 - len(sec) % 8) % 8))
+                msg = stt.pack(">Q", int(time.time()) // 30)
+                mac = hm.new(key, msg, hl.sha1).digest()
+                off = mac[-1] & 0x0F
+                return "%06d" % ((stt.unpack(">I", mac[off:off + 4])[0] & 0x7FFFFFFF) % 1000000)
+
+            code, body, _ = http("POST", base + "/api/2fa/enable", token=token,
+                                 data={"code": totp(secret)})
+            check(code == 200, "用 TOTP 启用 2FA")
+            recovery = json.loads(body).get("recoveryCodes", [])
+            check(len(recovery) == 8, "生成 8 个恢复码")
+
+            code, body, _ = http("POST", base + "/api/login",
+                                 {"username": "admin", "password": current_password})
+            payload = json.loads(body)
+            check(code == 200 and payload.get("need2fa") and payload.get("challenge"),
+                  "2FA 登录第一步返回 challenge")
+            challenge = payload.get("challenge", "")
+            code, _, _ = http("POST", base + "/api/login/2fa",
+                              {"challenge": challenge, "code": "000000"})
+            check(code == 401, "错误验证码被拒")
+            code, body, _ = http("POST", base + "/api/login/2fa",
+                                 {"challenge": challenge, "code": totp(secret)})
+            check(code == 200 and json.loads(body).get("token"), "正确验证码登录成功")
+            check(http("POST", base + "/api/login/2fa",
+                       {"challenge": challenge, "code": totp(secret)})[0] == 401,
+                  "challenge 不可复用")
+
+            # 恢复码一次性
+            ch2 = json.loads(http("POST", base + "/api/login",
+                                  {"username": "admin", "password": current_password})[1])["challenge"]
+            check(http("POST", base + "/api/login/2fa",
+                       {"challenge": ch2, "code": recovery[0]})[0] == 200, "恢复码可登录")
+            ch3 = json.loads(http("POST", base + "/api/login",
+                                  {"username": "admin", "password": current_password})[1])["challenge"]
+            check(http("POST", base + "/api/login/2fa",
+                       {"challenge": ch3, "code": recovery[0]})[0] == 401,
+                  "恢复码只能用一次")
+
+            # 关闭 2FA（需口令 + 当前验证码）
+            new_token = json.loads(http("POST", base + "/api/login/2fa",
+                                        {"challenge": ch3, "code": recovery[1]})[1]).get("token", "")
+            code, _, _ = http("POST", base + "/api/2fa/disable", token=new_token,
+                              data={"password": current_password, "code": totp(secret)})
+            check(code == 200, "关闭 2FA")
+            token = json.loads(http("POST", base + "/api/login",
+                                    {"username": "admin", "password": current_password})[1])["token"]
+
         # ---- FTP（可选）----
         if not args.skip_ftp:
             try:

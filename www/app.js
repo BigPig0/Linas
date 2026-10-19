@@ -1565,6 +1565,132 @@ function openPasswordDialog() {
 }
 
 $('pwdBtn').addEventListener('click', openPasswordDialog);
+$('secBtn').addEventListener('click', openSecurityDialog);
+
+/*==================== 安全设置（会话 / API Token / 2FA） ====================*/
+
+async function openSecurityDialog(tab = 'sessions') {
+  let dlg = document.getElementById('secDialog');
+  if (!dlg) {
+    dlg = document.createElement('div');
+    dlg.id = 'secDialog';
+    dlg.className = 'modal';
+    dlg.innerHTML = '<div class="modal-box wide"><h3>安全设置</h3>' +
+      '<div class="row" id="secTabs">' +
+      '<button data-sec="sessions">登录会话</button>' +
+      '<button data-sec="tokens">API Token</button>' +
+      '<button data-sec="2fa">两步验证</button></div>' +
+      '<div id="secBody" class="link-list"></div>' +
+      '<div class="modal-actions"><button id="secClose">关闭</button></div></div>';
+    document.body.appendChild(dlg);
+    dlg.onclick = (e) => { if (e.target === dlg) dlg.style.display = 'none'; };
+    dlg.querySelector('#secClose').onclick = () => { dlg.style.display = 'none'; };
+    dlg.querySelectorAll('[data-sec]').forEach(b => b.onclick = () => renderSecurity(b.dataset.sec));
+  }
+  dlg.style.display = 'flex';
+  renderSecurity(tab);
+}
+
+async function renderSecurity(tab) {
+  const body = document.getElementById('secBody');
+  if (!body) return;
+  document.querySelectorAll('[data-sec]').forEach(b =>
+    b.classList.toggle('active', b.dataset.sec === tab));
+  body.innerHTML = '<p class="muted">加载中…</p>';
+  try {
+    if (tab === 'sessions') {
+      const rows = await (await api('/api/sessions')).json();
+      let html = '<table><thead><tr><th>用户</th><th>来源</th><th>最近活动</th><th>过期</th><th></th></tr></thead><tbody>';
+      for (const s of rows) {
+        html += `<tr><td>${s.user}${s.current ? '（当前）' : ''}</td><td>${s.ip || '-'}</td>` +
+          `<td>${s.lastSeenAt ? fmtTime(s.lastSeenAt) : '-'}</td>` +
+          `<td>${s.expiresAt ? fmtTime(s.expiresAt) : '-'}</td>` +
+          `<td><button data-kick="${s.id}">退出该会话</button></td></tr>`;
+      }
+      body.innerHTML = html + '</tbody></table>';
+      body.querySelectorAll('[data-kick]').forEach(b => b.onclick = async () => {
+        if (!confirm('终止该登录会话？')) return;
+        try { await api('/api/sessions?id=' + b.dataset.kick, { method: 'DELETE' }); }
+        catch (e) { alert('失败：' + e); }
+        renderSecurity('sessions');
+      });
+    } else if (tab === 'tokens') {
+      const rows = await (await api('/api/api-tokens')).json();
+      let html = '<div class="row"><button id="tokNew">新建 Token</button>' +
+        '<span class="muted">只读 Token 仅允许 GET 接口；令牌只在创建时显示一次</span></div>';
+      html += '<table><thead><tr><th>名称</th><th>用户</th><th>范围</th><th>前缀</th><th>最近使用</th><th></th></tr></thead><tbody>';
+      for (const t of rows) {
+        html += `<tr><td>${t.name}</td><td>${t.user}</td><td>${t.scope === 'read' ? '只读' : '完整'}</td>` +
+          `<td><code>${t.prefix}…</code></td>` +
+          `<td>${t.lastUsedAt ? fmtTime(t.lastUsedAt) : '未使用'}</td>` +
+          `<td><button data-tokdel="${t.id}">撤销</button></td></tr>`;
+      }
+      body.innerHTML = html + '</tbody></table>';
+      const create = body.querySelector('#tokNew');
+      if (create) create.onclick = async () => {
+        const name = prompt('Token 名称', 'my-token');
+        if (!name) return;
+        const readOnly = confirm('只读 Token（仅允许 GET）？取消 = 完整权限');
+        const days = parseInt(prompt('有效期（天，0 = 永久）', '30'), 10) || 0;
+        try {
+          const r = await (await api('/api/api-tokens', { method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name, scope: readOnly ? 'read' : 'full',
+                                   expiresSec: days * 86400 }) })).json();
+          prompt('请立即保存该 Token（只显示一次）：', r.token);
+        } catch (e) { alert('创建失败：' + e); }
+        renderSecurity('tokens');
+      };
+      body.querySelectorAll('[data-tokdel]').forEach(b => b.onclick = async () => {
+        if (!confirm('撤销该 Token？使用它的客户端会立即失效。')) return;
+        try { await api('/api/api-tokens?id=' + b.dataset.tokdel, { method: 'DELETE' }); }
+        catch (e) { alert('失败：' + e); }
+        renderSecurity('tokens');
+      });
+    } else {
+      const st = await (await api('/api/2fa/status', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: '{}' })).json();
+      if (!st.enabled) {
+        body.innerHTML = '<p class="muted">未启用。启用后登录需要输入验证器 App 的 6 位验证码。</p>' +
+          '<div class="row"><button id="tfSetup">获取密钥并启用</button></div><div id="tfBox"></div>';
+        body.querySelector('#tfSetup').onclick = async () => {
+          const r = await (await api('/api/2fa/setup', { method: 'POST',
+            headers: { 'Content-Type': 'application/json' }, body: '{}' })).json();
+          const box = body.querySelector('#tfBox');
+          box.innerHTML = `<p>在验证器 App 中添加以下密钥（Base32）：</p><p><code>${r.secret}</code></p>` +
+            `<p class="muted">或使用链接：<code>${r.otpauth}</code></p>` +
+            '<p><input id="tfCode" maxlength="6" placeholder="输入 6 位验证码"> ' +
+            '<button id="tfEnable">确认启用</button></p>';
+          box.querySelector('#tfEnable').onclick = async () => {
+            try {
+              const e = await (await api('/api/2fa/enable', { method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ code: box.querySelector('#tfCode').value }) })).json();
+              alert('已启用。恢复码（请离线保存，仅显示一次）：\n\n' + (e.recoveryCodes || []).join('\n'));
+            } catch (err) { alert('启用失败：' + err); }
+            renderSecurity('2fa');
+          };
+        };
+      } else {
+        body.innerHTML = '<p>已启用两步验证。</p>' +
+          '<div class="row"><input id="tfPwd" type="password" placeholder="当前口令"> ' +
+          '<input id="tfCode2" maxlength="6" placeholder="6 位验证码"> ' +
+          '<button id="tfDisable">关闭两步验证</button></div>';
+        body.querySelector('#tfDisable').onclick = async () => {
+          try {
+            await api('/api/2fa/disable', { method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ password: body.querySelector('#tfPwd').value,
+                                     code: body.querySelector('#tfCode2').value }) });
+          } catch (e) { alert('关闭失败：' + e); }
+          renderSecurity('2fa');
+        };
+      }
+    }
+  } catch (e) {
+    body.innerHTML = '<p class="error">加载失败：' + e + '</p>';
+  }
+}
 $('refreshBtn').addEventListener('click', () => loadTab(state.tab));
 document.querySelectorAll('.tab').forEach(b => b.addEventListener('click', () => loadTab(b.dataset.tab)));
 

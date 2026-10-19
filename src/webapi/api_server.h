@@ -186,6 +186,15 @@ private:
     void HandleMediaMeta(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
                          const std::string& query, uvNetPlus::Http::CHttpResponse& response);
 
+    /*================ 认证增强：会话 / API Token / 2FA ================*/
+    void HandleSessions(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                        uvNetPlus::Http::CHttpResponse& response);
+    void HandleApiTokens(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                         uvNetPlus::Http::CHttpResponse& response);
+    void HandleTwoFactor(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                         uvNetPlus::Http::CHttpResponse& response);
+    void HandleLogin2FA(uvNetPlus::Http::CHttpMsg& msg, uvNetPlus::Http::CHttpResponse& response);
+
     /*================ 备份：浏览 / 下载 / 恢复 ================*/
     /** GET /api/backup/browse?task=&version=&path= */
     void HandleBackupBrowse(const std::string& query, uvNetPlus::Http::CHttpResponse& response);

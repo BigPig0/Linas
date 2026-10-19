@@ -17,7 +17,8 @@ class CApplication;
 struct User {
     int         id = 0;
     std::string name;
-    std::string role;   // admin / user
+    std::string role;    // admin / user
+    std::string scope;   // 空 = 会话令牌（全权）；"read" = 只读 API Token
 };
 
 /**
@@ -48,6 +49,9 @@ public:
     /** 同上；失败时经 error 给出原因（口令强度/写入失败） */
     bool CreateUser(const std::string& name, const std::string& password,
                     const std::string& role, bool enforcePolicy, std::string& error);
+    /** 是否需要第二步验证（用户名 + 已启用 TOTP） */
+    bool NeedTwoFactor(const std::string& name);
+
     /** 口令强度校验（失败时给出原因） */
     bool CheckPasswordStrength(const std::string& password, std::string& error) const;
     bool RemoveUser(const std::string& name);
@@ -82,6 +86,60 @@ public:
 
     /** 注销会话。 */
     void Logout(const std::string& token);
+
+    /*---------- 会话管理 ----------*/
+    struct SessionInfo {
+        std::string id;          // 不透明标识（令牌摘要前缀，不暴露原令牌）
+        std::string user;
+        std::string role;
+        std::string ip;
+        int64_t     createdAt = 0;
+        int64_t     lastSeenAt = 0;
+        int64_t     expiresAt = 0;
+    };
+    /** 会话列表（user 为空 = 全部） */
+    std::vector<SessionInfo> ListSessions(const std::string& user);
+    /** 按不透明 id 踢下线（管理员可踢任意；普通用户仅自己） */
+    bool KickSession(const std::string& id, const std::string& requester, bool isAdmin,
+                     std::string& error);
+    /** 当前令牌对应的不透明 id（用于前端标记"当前会话"） */
+    std::string SessionIdOf(const std::string& token) const;
+
+    /*---------- API Token ----------*/
+    struct ApiToken {
+        int64_t     id = 0;
+        std::string name;
+        std::string user;
+        std::string scope;       // "read" | "full"
+        std::string prefix;      // 令牌前 8 位（展示用）
+        int64_t     expiresAt = 0;
+        int64_t     createdAt = 0;
+        int64_t     lastUsedAt = 0;
+    };
+    bool CreateApiToken(const std::string& user, const std::string& name,
+                        const std::string& scope, int64_t expiresAt, std::string& token,
+                        std::string& error);
+    std::vector<ApiToken> ListApiTokens(const std::string& user);
+    bool RemoveApiToken(int64_t id, const std::string& requester, bool isAdmin,
+                        std::string& error);
+
+    /*---------- 2FA（TOTP） ----------*/
+    /** 当前用户的 2FA 状态 */
+    bool TwoFactorEnabled(const std::string& user);
+    /** 生成/重置密钥（未启用状态；返回 Base32 密钥与 otpauth URL） */
+    bool StartTwoFactorSetup(const std::string& user, std::string& secret,
+                             std::string& otpauth);
+    /** 用一次验证码确认启用；返回恢复码（一次性） */
+    bool EnableTwoFactor(const std::string& user, const std::string& code,
+                         std::vector<std::string>& recoveryCodes, std::string& error);
+    /** 关闭 2FA（需口令 + 当前验证码） */
+    bool DisableTwoFactor(const std::string& user, const std::string& password,
+                          const std::string& code, std::string& error);
+    /** 校验 TOTP（时间步长 30s，允许 ±1 步） */
+    bool CheckTotp(const std::string& user, const std::string& code);
+    /** 登录第二步：challenge（登录第一步签发）+ code/恢复码 → 令牌 */
+    std::string LoginTwoFactor(const std::string& challenge, const std::string& code,
+                               std::string* reason = nullptr);
 
     /*---------- 审计日志 ----------*/
     /** 追加一条审计记录（时间/用户/来源/动作/对象/结果/详情） */
@@ -153,6 +211,9 @@ private:
     int                                       m_ipFailWindowSec = 300;  // 统计窗口（秒）
     int                                       m_ipLockSec = 300;        // 首次锁定时长（秒）
     std::unordered_map<std::string, Session>  m_sessions;
+
+    /** 2FA 登录挑战：challenge -> (user, expireAt) */
+    std::unordered_map<std::string, std::pair<std::string, int64_t>> m_twoFactorChallenges;
 };
 
 } // namespace linas

@@ -475,6 +475,9 @@ bool CApiServer::Authorize(uvNetPlus::Http::CHttpMsg& msg, const std::string& qu
 bool CApiServer::HasAccess(const User& user, const std::string& path,
                            uvNetPlus::Http::METHOD method) {
     const bool admin = (user.role == "admin");
+    // 只读 API Token：除登录/自助查询外一律只允许 GET
+    if(user.scope == "read" && method != uvNetPlus::Http::METHOD::GET)
+        return false;
 
     // 用户管理：仅管理员
     if(path.rfind("/api/users", 0) == 0)
@@ -494,8 +497,9 @@ bool CApiServer::HasAccess(const User& user, const std::string& path,
     if(path.rfind("/api/trash", 0) == 0)
         return true;
 
-    // 个人资料与自助改密：任意登录用户
-    if(path == "/api/profile" || path == "/api/password")
+    // 个人资料与自助改密 / 会话 / API Token / 2FA：任意登录用户
+    if(path == "/api/profile" || path == "/api/password" || path == "/api/sessions"
+       || path == "/api/api-tokens" || path.rfind("/api/2fa/", 0) == 0)
         return true;
 
     // 文件管理器：任意登录用户（按共享的 roles/users/writable 逐请求判定）
@@ -533,6 +537,15 @@ void CApiServer::HandleLogin(uvNetPlus::Http::CHttpMsg& msg,
     std::string reason;
     std::string token = auth->Login(username, password, m_sessionTtl, &reason,
                                    ClientIpOf(msg));
+    if(token.empty() && reason.rfind("2fa:", 0) == 0) {
+        // 已启用 2FA：返回 challenge，客户端再提交一次验证码
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "need2fa", true);
+        cJSON_AddStringToObject(root, "challenge", reason.substr(4).c_str());
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
     if(token.empty()) {
         // 限速触发时用 429（附带剩余等待秒数说明）
         const int status = reason.find("频繁") != std::string::npos
@@ -624,6 +637,10 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         return;
     }
     // ---- 首次启动引导（公开；仅在没有任何用户时可用）----
+    if(path == "/api/login/2fa") {
+        HandleLogin2FA(msg, response);
+        return;
+    }
     if(path == "/api/bootstrap") {
         HandleBootstrap(msg, response);
         return;
@@ -758,6 +775,20 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
     // ---- 分享链接（GET/POST/DELETE，登录用户）----
     if(path.rfind("/api/share-links", 0) == 0) {
         HandleShareLinks(msg, query, response);
+        return;
+    }
+
+    // ---- 认证增强：会话 / API Token / 2FA ----
+    if(path == "/api/sessions") {
+        HandleSessions(msg, query, response);
+        return;
+    }
+    if(path == "/api/api-tokens") {
+        HandleApiTokens(msg, query, response);
+        return;
+    }
+    if(path.rfind("/api/2fa/", 0) == 0) {
+        HandleTwoFactor(msg, path, response);
         return;
     }
 
@@ -1464,6 +1495,8 @@ std::string CApiServer::NormalizePath(const std::string& rawPath) {
         "/api/backup/history", "/api/backup/browse", "/api/backup/download",
         "/api/backup/restore", "/api/files", "/api/files/download", "/api/files/upload",
         "/api/files/mkdir", "/api/files/rename", "/api/share-links", "/s",
+        "/api/sessions", "/api/api-tokens", "/api/2fa/status", "/api/2fa/setup",
+        "/api/2fa/enable", "/api/2fa/disable", "/api/login/2fa",
         "/api/storage/pools", "/api/storage/volumes", "/api/storage/volumes/quota",
         "/api/storage/volumes/rename", "/api/storage/volumes/move",
         "/api/storage/mount", "/api/storage/unmount", "/api/storage/smart",
@@ -3881,6 +3914,259 @@ int CopyTreeForRestore(const fs::path& src, const fs::path& dst, bool overwrite,
 }
 
 } // namespace
+
+
+/*====================== 认证增强 ======================*/
+
+void CApiServer::HandleSessions(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                                uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
+    if(auth == nullptr) {
+        SendError(response, 503, "auth module not available");
+        return;
+    }
+    User user;
+    if(m_authRequired && !Authorize(msg, query, user)) {
+        SendError(response, 401, "unauthorized");
+        return;
+    }
+
+    if(msg.method == METHOD::GET) {
+        const bool isAdmin = user.role == "admin";
+        const std::string currentId = auth->SessionIdOf(ExtractToken(msg, query));
+        cJSON* root = cJSON_CreateArray();
+        for(const auto& session : auth->ListSessions(isAdmin ? "" : user.name)) {
+            cJSON* item = cJSON_CreateObject();
+            cJSON_AddStringToObject(item, "id", session.id.c_str());
+            cJSON_AddStringToObject(item, "user", session.user.c_str());
+            cJSON_AddStringToObject(item, "role", session.role.c_str());
+            cJSON_AddStringToObject(item, "ip", session.ip.c_str());
+            cJSON_AddNumberToObject(item, "createdAt", static_cast<double>(session.createdAt));
+            cJSON_AddNumberToObject(item, "lastSeenAt", static_cast<double>(session.lastSeenAt));
+            cJSON_AddNumberToObject(item, "expiresAt", static_cast<double>(session.expiresAt));
+            cJSON_AddBoolToObject(item, "current", session.id == currentId);
+            cJSON_AddItemToArray(root, item);
+        }
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(msg.method == METHOD::DEL) {
+        const std::string id = UrlDecode(QueryValue(query, "id"));
+        std::string error;
+        if(!auth->KickSession(id, user.name, user.role == "admin", error)) {
+            AuditAdmin("session.kick", id, false, error);
+            SendError(response, 400, error.c_str());
+            return;
+        }
+        AuditAdmin("session.kick", id, true);
+        SendOk(response, 200, "kicked");
+        return;
+    }
+
+    SendError(response, 405, "method not allowed");
+}
+
+void CApiServer::HandleApiTokens(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                                 uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
+    if(auth == nullptr) {
+        SendError(response, 503, "auth module not available");
+        return;
+    }
+    User user;
+    if(m_authRequired && !Authorize(msg, query, user)) {
+        SendError(response, 401, "unauthorized");
+        return;
+    }
+
+    if(msg.method == METHOD::GET) {
+        const bool isAdmin = user.role == "admin";
+        cJSON* root = cJSON_CreateArray();
+        for(const auto& token : auth->ListApiTokens(isAdmin ? "" : user.name)) {
+            cJSON* item = cJSON_CreateObject();
+            cJSON_AddNumberToObject(item, "id", static_cast<double>(token.id));
+            cJSON_AddStringToObject(item, "name", token.name.c_str());
+            cJSON_AddStringToObject(item, "user", token.user.c_str());
+            cJSON_AddStringToObject(item, "scope", token.scope.c_str());
+            cJSON_AddStringToObject(item, "prefix", token.prefix.c_str());
+            cJSON_AddNumberToObject(item, "expiresAt", static_cast<double>(token.expiresAt));
+            cJSON_AddNumberToObject(item, "createdAt", static_cast<double>(token.createdAt));
+            cJSON_AddNumberToObject(item, "lastUsedAt", static_cast<double>(token.lastUsedAt));
+            cJSON_AddItemToArray(root, item);
+        }
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(msg.method == METHOD::POST) {
+        const std::string name = JsonString(msg.content, "name");
+        std::string scope = JsonString(msg.content, "scope");
+        int64_t expiresSec = 0;
+        {
+            cJSON* body = cJSON_Parse(msg.content.c_str());
+            if(body != nullptr) {
+                cJSON* item = cJSON_GetObjectItemCaseSensitive(body, "expiresSec");
+                if(cJSON_IsNumber(item))
+                    expiresSec = static_cast<int64_t>(item->valuedouble);
+                cJSON_Delete(body);
+            }
+        }
+        if(name.empty()) {
+            SendError(response, 400, "缺少名称");
+            return;
+        }
+        if(scope != "read")
+            scope = "full";
+        const int64_t expiresAt = expiresSec > 0
+                                      ? static_cast<int64_t>(std::time(nullptr)) + expiresSec
+                                      : 0;
+        std::string token, error;
+        if(!auth->CreateApiToken(user.name, name, scope, expiresAt, token, error)) {
+            SendError(response, 400, error.c_str());
+            return;
+        }
+        AuditAdmin("apitoken.create", name, true, scope);
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "ok", true);
+        cJSON_AddStringToObject(root, "token", token.c_str());   // 仅此一次返回完整令牌
+        cJSON_AddStringToObject(root, "scope", scope.c_str());
+        cJSON_AddNumberToObject(root, "expiresAt", static_cast<double>(expiresAt));
+        SendJson(response, root, 201);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(msg.method == METHOD::DEL) {
+        const int64_t id = std::strtoll(UrlDecode(QueryValue(query, "id")).c_str(), nullptr, 10);
+        std::string error;
+        if(!auth->RemoveApiToken(id, user.name, user.role == "admin", error)) {
+            AuditAdmin("apitoken.remove", std::to_string(id), false, error);
+            SendError(response, 400, error.c_str());
+            return;
+        }
+        AuditAdmin("apitoken.remove", std::to_string(id), true);
+        SendOk(response, 200, "removed");
+        return;
+    }
+
+    SendError(response, 405, "method not allowed");
+}
+
+void CApiServer::HandleTwoFactor(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                                 uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
+    if(auth == nullptr) {
+        SendError(response, 503, "auth module not available");
+        return;
+    }
+    User user;
+    std::string query;
+    {
+        const size_t qpos = msg.path.find('?');
+        if(qpos != std::string::npos)
+            query = msg.path.substr(qpos + 1);
+    }
+    if(m_authRequired && !Authorize(msg, query, user)) {
+        SendError(response, 401, "unauthorized");
+        return;
+    }
+    if(msg.method != METHOD::POST) {
+        SendError(response, 405, "method not allowed");
+        return;
+    }
+
+    if(path == "/api/2fa/status" || path == "/api/2fa/setup") {
+        if(path == "/api/2fa/status") {
+            cJSON* root = cJSON_CreateObject();
+            cJSON_AddBoolToObject(root, "enabled", auth->TwoFactorEnabled(user.name));
+            SendJson(response, root);
+            cJSON_Delete(root);
+            return;
+        }
+        std::string secret, otpauth;
+        if(!auth->StartTwoFactorSetup(user.name, secret, otpauth)) {
+            SendError(response, 409, "已启用 2FA，请先关闭");
+            return;
+        }
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "ok", true);
+        cJSON_AddStringToObject(root, "secret", secret.c_str());
+        cJSON_AddStringToObject(root, "otpauth", otpauth.c_str());
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/2fa/enable") {
+        const std::string code = JsonString(msg.content, "code");
+        std::vector<std::string> recovery;
+        std::string error;
+        if(!auth->EnableTwoFactor(user.name, code, recovery, error)) {
+            AuditAdmin("2fa.enable", user.name, false, error);
+            SendError(response, 400, error.c_str());
+            return;
+        }
+        AuditAdmin("2fa.enable", user.name, true);
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "ok", true);
+        cJSON* arr = cJSON_CreateArray();
+        for(const auto& item : recovery)
+            cJSON_AddItemToArray(arr, cJSON_CreateString(item.c_str()));
+        cJSON_AddItemToObject(root, "recoveryCodes", arr);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/2fa/disable") {
+        const std::string password = JsonString(msg.content, "password");
+        const std::string code = JsonString(msg.content, "code");
+        std::string error;
+        if(!auth->DisableTwoFactor(user.name, password, code, error)) {
+            AuditAdmin("2fa.disable", user.name, false, error);
+            SendError(response, 400, error.c_str());
+            return;
+        }
+        AuditAdmin("2fa.disable", user.name, true);
+        SendOk(response, 200, "disabled");
+        return;
+    }
+
+    SendError(response, 404, "not found");
+}
+
+void CApiServer::HandleLogin2FA(uvNetPlus::Http::CHttpMsg& msg,
+                                uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    if(msg.method != METHOD::POST) {
+        SendError(response, 405, "method not allowed");
+        return;
+    }
+    auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
+    if(auth == nullptr) {
+        SendError(response, 503, "auth module not available");
+        return;
+    }
+    const std::string challenge = JsonString(msg.content, "challenge");
+    const std::string code = JsonString(msg.content, "code");
+    std::string reason;
+    const std::string token = auth->LoginTwoFactor(challenge, code, &reason);
+    if(token.empty()) {
+        SendError(response, 401, reason.empty() ? "验证失败" : reason.c_str());
+        return;
+    }
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "token", token.c_str());
+    cJSON_AddNumberToObject(root, "expiresIn", m_sessionTtl);
+    SendJson(response, root);
+    cJSON_Delete(root);
+}
 
 void CApiServer::HandleBackupBrowse(const std::string& query,
                                     uvNetPlus::Http::CHttpResponse& response) {

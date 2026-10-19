@@ -4,6 +4,7 @@
 #include "module_registry.h"
 
 #include <cctype>
+#include <cstring>
 #include <chrono>
 #include <ctime>
 #include <filesystem>
@@ -185,9 +186,32 @@ bool CAuthManager::InitSchema() {
         "  userId   INTEGER,"
         "  name     VARCHAR(255),"
         "  role     VARCHAR(64),"
-        "  expireAt BIGINT"
+        "  expireAt BIGINT,"
+        "  ip       VARCHAR(64),"
+        "  createdAt BIGINT,"
+        "  lastSeenAt BIGINT"
         ");");
     m_db.Execute("CREATE INDEX IF NOT EXISTS idx_sessions_expire ON sessions(expireAt);");
+    // 兼容旧库（列已存在时失败，忽略）
+    m_db.Execute("ALTER TABLE sessions ADD COLUMN ip VARCHAR(64);");
+    m_db.Execute("ALTER TABLE sessions ADD COLUMN createdAt BIGINT;");
+    m_db.Execute("ALTER TABLE sessions ADD COLUMN lastSeenAt BIGINT;");
+    m_db.Execute("ALTER TABLE users ADD COLUMN totpSecret VARCHAR(128);");
+    m_db.Execute("ALTER TABLE users ADD COLUMN totpEnabled INTEGER;");
+    m_db.Execute("ALTER TABLE users ADD COLUMN recoveryCodes VARCHAR(2048);");
+    m_db.Execute("CREATE TABLE IF NOT EXISTS api_tokens ("
+                 "  id        " + std::string(sql.AutoIncrementPk()) + ","
+                 "  name      VARCHAR(128),"
+                 "  user      VARCHAR(128),"
+                 "  scope     VARCHAR(16),"
+                 "  prefix    VARCHAR(16),"
+                 "  salt      VARCHAR(64),"
+                 "  digest    VARCHAR(64),"
+                 "  expiresAt BIGINT,"
+                 "  createdAt BIGINT,"
+                 "  lastUsedAt BIGINT"
+                 ");");
+    m_db.Execute("CREATE INDEX IF NOT EXISTS idx_api_tokens_user ON api_tokens(user);");
     // 审计日志（登录/管理操作）
     ok = ok && m_db.Execute(
         "CREATE TABLE IF NOT EXISTS audit_log ("
@@ -201,7 +225,7 @@ bool CAuthManager::InitSchema() {
         "  detail VARCHAR(1024)"
         ");");
     m_db.Execute("CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log(ts);");
-    CSchema::Set(m_db, "auth", 3);              // 结构版本（users/sessions/audit_log）
+    CSchema::Set(m_db, "auth", 4);              // 结构版本（+ api_tokens/totp/session 元数据）
 
     // 存量库迁移：users 表缺 ntHash 列时补齐（老库升级，口令验证成功后回填）
     bool hasNtHash = false;
@@ -493,6 +517,20 @@ std::string CAuthManager::Login(const std::string& name, const std::string& pass
     }
     ClearFailures(key);                                  // 成功即清零失败计数
 
+    // 已启用 2FA：第一步只签发一个短时 challenge，不直接给令牌
+    if(TwoFactorEnabled(name)) {
+        const std::string challenge = MakeToken();
+        {
+            std::lock_guard<std::mutex> lock(m_sessionMutex);
+            m_twoFactorChallenges[challenge] = {name,
+                static_cast<int64_t>(std::time(nullptr)) + 300};   // 5 分钟有效
+        }
+        if(reason != nullptr)
+            *reason = "2fa:" + challenge;
+        Audit(name, "login", "", false, "等待 2FA 验证", clientIp);
+        return "";
+    }
+
     Session session;
     session.userId = user.id;
     session.name = user.name;
@@ -504,11 +542,13 @@ std::string CAuthManager::Login(const std::string& name, const std::string& pass
         std::lock_guard<std::mutex> lock(m_sessionMutex);
         m_sessions[token] = session;
     }
-    m_db.Execute(SqlDialect(m_db.Backend()).ReplacePrefix("sessions",
-                     "token,userId,name,role,expireAt")
+    const int64_t nowSec = static_cast<int64_t>(std::time(nullptr));
+    m_db.Execute(SqlDialect(m_db.Backend()).ReplacePrefix(
+                     "sessions", "token,userId,name,role,expireAt,ip,createdAt,lastSeenAt")
                  + " VALUES('" + token + "'," + std::to_string(session.userId)
                  + ",'" + Escape(session.name) + "','" + Escape(session.role) + "',"
-                 + std::to_string(session.expireAt) + ");");
+                 + std::to_string(session.expireAt) + ",'" + Escape(clientIp) + "',"
+                 + std::to_string(nowSec) + "," + std::to_string(nowSec) + ");");
     LINAS_INFO("用户登录: %s（来源 %s）", name.c_str(),
                clientIp.empty() ? "-" : clientIp.c_str());
     Audit(user.name, "login", "", true, "登录成功", clientIp);
@@ -557,6 +597,459 @@ std::vector<CAuthManager::AuditEntry> CAuthManager::ListAudit(int limit, int off
         out.push_back(std::move(e));
     }
     return out;
+}
+
+
+/*====================== 会话管理 ======================*/
+
+namespace {
+
+std::string Sha1HexOf(const std::string& input) {
+    return crypto::SHA1::ComputeHex(reinterpret_cast<const uint8_t*>(input.data()),
+                                    input.size());
+}
+
+} // namespace
+
+std::string CAuthManager::SessionIdOf(const std::string& token) const {
+    if(token.empty())
+        return std::string();
+    return Sha1HexOf(token).substr(0, 16);
+}
+
+std::vector<CAuthManager::SessionInfo> CAuthManager::ListSessions(const std::string& user) {
+    std::vector<SessionInfo> out;
+    std::string sql = "SELECT token,userId,name,role,expireAt,ip,createdAt,lastSeenAt FROM sessions";
+    if(!user.empty())
+        sql += " WHERE name='" + Escape(user) + "'";
+    sql += " ORDER BY lastSeenAt DESC;";
+    auto r = m_db.Query(sql);
+    if(r == nullptr)
+        return out;
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    while(r->Next()) {
+        SessionInfo info;
+        const std::string token = r->GetString(1);
+        info.id = Sha1HexOf(token).substr(0, 16);
+        info.user = r->GetString(3);
+        info.role = r->GetString(4);
+        info.expiresAt = r->GetInt64(5);
+        if(info.expiresAt > 0 && info.expiresAt < now)
+            continue;                                  // 过期会话不展示
+        info.ip = r->GetString(6);
+        info.createdAt = r->GetInt64(7);
+        info.lastSeenAt = r->GetInt64(8);
+        out.push_back(std::move(info));
+    }
+    return out;
+}
+
+bool CAuthManager::KickSession(const std::string& id, const std::string& requester,
+                               bool isAdmin, std::string& error) {
+    error.clear();
+    if(id.empty()) {
+        error = "缺少会话 id";
+        return false;
+    }
+    auto r = m_db.Query("SELECT token,name FROM sessions;");
+    if(r == nullptr) {
+        error = "会话不存在";
+        return false;
+    }
+    std::string target;
+    std::string owner;
+    while(r->Next()) {
+        const std::string token = r->GetString(1);
+        if(Sha1HexOf(token).substr(0, 16) == id) {
+            target = token;
+            owner = r->GetString(2);
+            break;
+        }
+    }
+    if(target.empty()) {
+        error = "会话不存在";
+        return false;
+    }
+    if(!isAdmin && owner != requester) {
+        error = "无权终止他人的会话";
+        return false;
+    }
+    m_db.Execute("DELETE FROM sessions WHERE token='" + Escape(target) + "';");
+    {
+        std::lock_guard<std::mutex> lock(m_sessionMutex);
+        m_sessions.erase(target);
+    }
+    LINAS_INFO("会话已终止: %s（操作者 %s）", owner.c_str(), requester.c_str());
+    return true;
+}
+
+/*====================== API Token ======================*/
+
+bool CAuthManager::CreateApiToken(const std::string& user, const std::string& name,
+                                  const std::string& scope, int64_t expiresAt,
+                                  std::string& token, std::string& error) {
+    error.clear();
+    if(user.empty() || name.empty()) {
+        error = "缺少用户或名称";
+        return false;
+    }
+    std::string normalized = (scope == "read") ? "read" : "full";
+    // 32 字节随机 → 64 位十六进制
+    static const char* kHex = "0123456789abcdef";
+    std::string raw;
+    raw.reserve(64);
+    std::random_device rd;
+    std::mt19937_64 gen(rd() ^ static_cast<uint64_t>(std::time(nullptr)));
+    std::uniform_int_distribution<int> dist(0, 255);
+    for(int i = 0; i < 32; ++i) {
+        const int value = dist(gen);
+        raw.push_back(kHex[value >> 4]);
+        raw.push_back(kHex[value & 0x0F]);
+    }
+    const std::string prefix = raw.substr(0, 8);
+    const std::string salt = raw.substr(8, 8);
+    const std::string digest = Sha1HexOf(salt + raw);
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    if(!m_db.Execute(
+           SqlDialect(m_db.Backend()).ReplacePrefix(
+               "api_tokens", "name,user,scope,prefix,salt,digest,expiresAt,createdAt,lastUsedAt")
+           + " VALUES('" + Escape(name) + "','" + Escape(user) + "','" + normalized + "','"
+           + prefix + "','" + salt + "','" + digest + "'," + std::to_string(expiresAt) + ","
+           + std::to_string(now) + ",0);")) {
+        error = "写入数据库失败";
+        return false;
+    }
+    token = raw;
+    LINAS_INFO("已创建 API Token: %s（用户 %s，范围 %s）", name.c_str(), user.c_str(),
+               normalized.c_str());
+    return true;
+}
+
+std::vector<CAuthManager::ApiToken> CAuthManager::ListApiTokens(const std::string& user) {
+    std::vector<ApiToken> out;
+    std::string sql = "SELECT id,name,user,scope,prefix,expiresAt,createdAt,lastUsedAt "
+                      "FROM api_tokens";
+    if(!user.empty())
+        sql += " WHERE user='" + Escape(user) + "'";
+    sql += " ORDER BY id DESC;";
+    auto r = m_db.Query(sql);
+    if(r == nullptr)
+        return out;
+    while(r->Next()) {
+        ApiToken token;
+        token.id = r->GetInt64(1);
+        token.name = r->GetString(2);
+        token.user = r->GetString(3);
+        token.scope = r->GetString(4);
+        token.prefix = r->GetString(5);
+        token.expiresAt = r->GetInt64(6);
+        token.createdAt = r->GetInt64(7);
+        token.lastUsedAt = r->GetInt64(8);
+        out.push_back(std::move(token));
+    }
+    return out;
+}
+
+bool CAuthManager::RemoveApiToken(int64_t id, const std::string& requester, bool isAdmin,
+                                  std::string& error) {
+    error.clear();
+    auto r = m_db.Query("SELECT user FROM api_tokens WHERE id=" + std::to_string(id) + ";");
+    if(r == nullptr || !r->Next()) {
+        error = "Token 不存在";
+        return false;
+    }
+    if(!isAdmin && r->GetString(1) != requester) {
+        error = "无权删除他人的 Token";
+        return false;
+    }
+    return m_db.Execute("DELETE FROM api_tokens WHERE id=" + std::to_string(id) + ";");
+}
+
+/*====================== 2FA（TOTP）======================*/
+
+namespace {
+
+const char* kBase32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+std::string Base32Encode(const std::string& data) {
+    std::string out;
+    int buffer = 0;
+    int bits = 0;
+    for(unsigned char c : data) {
+        buffer = (buffer << 8) | c;
+        bits += 8;
+        while(bits >= 5) {
+            out.push_back(kBase32[(buffer >> (bits - 5)) & 0x1F]);
+            bits -= 5;
+        }
+    }
+    if(bits > 0)
+        out.push_back(kBase32[(buffer << (5 - bits)) & 0x1F]);
+    return out;
+}
+
+std::string Base32Decode(const std::string& text) {
+    std::string out;
+    int buffer = 0;
+    int bits = 0;
+    for(char c : text) {
+        if(c == '=')
+            break;
+        const char* pos = std::strchr(kBase32, std::toupper(static_cast<unsigned char>(c)));
+        if(pos == nullptr)
+            continue;
+        buffer = (buffer << 5) | static_cast<int>(pos - kBase32);
+        bits += 5;
+        if(bits >= 8) {
+            out.push_back(static_cast<char>((buffer >> (bits - 8)) & 0xFF));
+            bits -= 8;
+        }
+    }
+    return out;
+}
+
+/** HMAC-SHA1（RFC 2104）：密钥先按 64 字节块处理 */
+std::string HmacSha1(const std::string& key, const std::string& data) {
+    std::string k = key;
+    if(k.size() > 64)
+        k = std::string(reinterpret_cast<const char*>(crypto::SHA1().Compute(
+                            reinterpret_cast<const uint8_t*>(k.data()), k.size(), nullptr)),
+                        20);
+    k.resize(64, '\0');
+    std::string inner(64, '\0'), outer(64, '\0');
+    for(int i = 0; i < 64; ++i) {
+        inner[static_cast<size_t>(i)] = static_cast<char>(k[static_cast<size_t>(i)] ^ 0x36);
+        outer[static_cast<size_t>(i)] = static_cast<char>(k[static_cast<size_t>(i)] ^ 0x5C);
+    }
+    std::string innerData = inner + data;
+    uint8_t innerDigest[20] = {0};
+    {
+        crypto::SHA1 sha;
+        sha.Compute(reinterpret_cast<const uint8_t*>(innerData.data()), innerData.size(),
+                    innerDigest);
+    }
+    std::string outerData = outer;
+    outerData.append(reinterpret_cast<const char*>(innerDigest), 20);
+    uint8_t digest[20] = {0};
+    {
+        crypto::SHA1 sha;
+        sha.Compute(reinterpret_cast<const uint8_t*>(outerData.data()), outerData.size(),
+                    digest);
+    }
+    return std::string(reinterpret_cast<const char*>(digest), 20);
+}
+
+/** 计算 TOTP（RFC 6238，SHA-1，6 位，30 秒步长，允许 ±1 步） */
+bool TotpMatches(const std::string& secret, const std::string& code, int64_t now) {
+    if(code.size() != 6)
+        return false;
+    const std::string key = Base32Decode(secret);
+    if(key.empty())
+        return false;
+    const int64_t step = now / 30;
+    for(int offset = -1; offset <= 1; ++offset) {
+        const uint64_t counter = static_cast<uint64_t>(step + offset);
+        std::string message(8, '\0');
+        for(int i = 7; i >= 0; --i)
+            message[static_cast<size_t>(i)] = static_cast<char>((counter >> ((7 - i) * 8)) & 0xFF);
+        const std::string mac = HmacSha1(key, message);
+        if(mac.size() < 20)
+            continue;
+        const int start = mac[19] & 0x0F;
+        const uint32_t binary = ((static_cast<uint8_t>(mac[static_cast<size_t>(start)]) & 0x7F)
+                                 << 24)
+                                | ((static_cast<uint8_t>(mac[static_cast<size_t>(start) + 1])
+                                    & 0xFF) << 16)
+                                | ((static_cast<uint8_t>(mac[static_cast<size_t>(start) + 2])
+                                    & 0xFF) << 8)
+                                | (static_cast<uint8_t>(mac[static_cast<size_t>(start) + 3])
+                                   & 0xFF);
+        const int otp = static_cast<int>(binary % 1000000);
+        char buf[8] = {0};
+        snprintf(buf, sizeof(buf), "%06d", otp);
+        if(code == buf)
+            return true;
+    }
+    return false;
+}
+
+} // namespace
+
+bool CAuthManager::TwoFactorEnabled(const std::string& user) {
+    auto r = m_db.Query("SELECT totpEnabled FROM users WHERE name='" + Escape(user) + "';");
+    return r != nullptr && r->Next() && r->GetInt(1) != 0;
+}
+
+bool CAuthManager::NeedTwoFactor(const std::string& name) {
+    return TwoFactorEnabled(name);
+}
+
+bool CAuthManager::StartTwoFactorSetup(const std::string& user, std::string& secret,
+                                       std::string& otpauth) {
+    if(TwoFactorEnabled(user))
+        return false;                                  // 已启用：需先关闭
+    static const char* kSeed = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    std::random_device rd;
+    std::mt19937 gen(rd() ^ static_cast<unsigned>(std::time(nullptr)));
+    std::uniform_int_distribution<int> dist(0, 31);
+    std::string key(20, '\0');
+    for(auto& c : key)
+        c = static_cast<char>(dist(gen));
+    secret = Base32Encode(key);
+    otpauth = "otpauth://totp/" + std::string("Linas:") + user + "?secret=" + secret
+              + "&issuer=Linas&algorithm=SHA1&digits=6&period=30";
+    // 仅保存密钥，等待验证码确认后再置 enabled
+    return m_db.Execute("UPDATE users SET totpSecret='" + Escape(secret)
+                        + "', totpEnabled=0 WHERE name='" + Escape(user) + "';");
+}
+
+bool CAuthManager::EnableTwoFactor(const std::string& user, const std::string& code,
+                                   std::vector<std::string>& recoveryCodes,
+                                   std::string& error) {
+    error.clear();
+    auto r = m_db.Query("SELECT totpSecret FROM users WHERE name='" + Escape(user) + "';");
+    if(r == nullptr || !r->Next()) {
+        error = "用户不存在";
+        return false;
+    }
+    const std::string secret = r->GetString(1);
+    if(secret.empty()) {
+        error = "请先获取密钥";
+        return false;
+    }
+    if(!TotpMatches(secret, code, static_cast<int64_t>(std::time(nullptr)))) {
+        error = "验证码不正确";
+        return false;
+    }
+    // 生成 8 个一次性恢复码（存摘要）
+    recoveryCodes.clear();
+    std::string stored;
+    std::random_device rd;
+    std::mt19937 gen(rd() ^ static_cast<unsigned>(std::time(nullptr)));
+    std::uniform_int_distribution<int> dist(0, 15);
+    static const char* kHex = "0123456789abcdef";
+    for(int i = 0; i < 8; ++i) {
+        std::string codeText;
+        for(int j = 0; j < 10; ++j)
+            codeText.push_back(kHex[dist(gen)]);
+        recoveryCodes.push_back(codeText);
+        if(!stored.empty())
+            stored += ",";
+        stored += Sha1HexOf("recovery:" + codeText);
+    }
+    if(!m_db.Execute("UPDATE users SET totpEnabled=1, recoveryCodes='" + Escape(stored)
+                     + "' WHERE name='" + Escape(user) + "';")) {
+        error = "写入数据库失败";
+        return false;
+    }
+    LINAS_INFO("用户 %s 已启用 2FA", user.c_str());
+    return true;
+}
+
+bool CAuthManager::DisableTwoFactor(const std::string& user, const std::string& password,
+                                    const std::string& code, std::string& error) {
+    error.clear();
+    if(!Verify(user, password)) {
+        error = "口令错误";
+        return false;
+    }
+    if(!CheckTotp(user, code)) {
+        error = "验证码不正确";
+        return false;
+    }
+    return m_db.Execute("UPDATE users SET totpEnabled=0, totpSecret='', recoveryCodes='' "
+                        "WHERE name='" + Escape(user) + "';");
+}
+
+bool CAuthManager::CheckTotp(const std::string& user, const std::string& code) {
+    auto r = m_db.Query("SELECT totpSecret,totpEnabled FROM users WHERE name='" + Escape(user)
+                        + "';");
+    if(r == nullptr || !r->Next())
+        return false;
+    if(r->GetInt(2) == 0)
+        return true;                                   // 未启用：视为通过
+    return TotpMatches(r->GetString(1), code, static_cast<int64_t>(std::time(nullptr)));
+}
+
+std::string CAuthManager::LoginTwoFactor(const std::string& challenge, const std::string& code,
+                                         std::string* reason) {
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    std::string user;
+    {
+        std::lock_guard<std::mutex> lock(m_sessionMutex);
+        // 清理过期挑战
+        for(auto it = m_twoFactorChallenges.begin(); it != m_twoFactorChallenges.end();) {
+            if(it->second.second < now)
+                it = m_twoFactorChallenges.erase(it);
+            else
+                ++it;
+        }
+        auto it = m_twoFactorChallenges.find(challenge);
+        if(it == m_twoFactorChallenges.end()) {
+            if(reason != nullptr)
+                *reason = "验证已过期，请重新登录";
+            return "";
+        }
+        user = it->second.first;
+    }
+
+    bool ok = CheckTotp(user, code);
+    if(!ok) {
+        // 尝试恢复码（一次性）
+        auto r = m_db.Query("SELECT recoveryCodes FROM users WHERE name='" + Escape(user)
+                            + "';");
+        if(r != nullptr && r->Next()) {
+            const std::string stored = r->GetString(1);
+            const std::string digest = Sha1HexOf("recovery:" + code);
+            std::string updated;
+            std::vector<std::string> parts;
+            std::stringstream ss(stored);
+            std::string item;
+            while(std::getline(ss, item, ','))
+                parts.push_back(item);
+            for(const auto& part : parts) {
+                if(part == digest && !ok) {
+                    ok = true;                         // 命中：消耗该恢复码
+                    continue;
+                }
+                if(!updated.empty())
+                    updated += ",";
+                updated += part;
+            }
+            if(ok)
+                m_db.Execute("UPDATE users SET recoveryCodes='" + Escape(updated)
+                             + "' WHERE name='" + Escape(user) + "';");
+        }
+    }
+    if(!ok) {
+        if(reason != nullptr)
+            *reason = "验证码不正确";
+        Audit(user, "login", "", false, "2FA 验证码错误");
+        return "";
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_sessionMutex);
+        m_twoFactorChallenges.erase(challenge);
+    }
+
+    User foundUser;
+    if(!GetUser(user, foundUser))
+        return "";
+    // 复用会话签发逻辑：生成令牌并持久化
+    const std::string token = MakeToken();
+    const int64_t expireAt = now + 86400;
+    {
+        std::lock_guard<std::mutex> lock(m_sessionMutex);
+        m_sessions[token] = Session{foundUser.id, foundUser.name, foundUser.role, expireAt};
+    }
+    m_db.Execute(SqlDialect(m_db.Backend()).ReplacePrefix(
+                     "sessions", "token,userId,name,role,expireAt,ip,createdAt,lastSeenAt")
+                 + " VALUES('" + Escape(token) + "'," + std::to_string(foundUser.id) + ",'"
+                 + Escape(foundUser.name) + "','" + Escape(foundUser.role) + "',"
+                 + std::to_string(expireAt) + ",''," + std::to_string(now) + ","
+                 + std::to_string(now) + ");");
+    Audit(foundUser.name, "login", "", true, "2FA 验证成功");
+    return token;
 }
 
 std::vector<CAuthManager::AuditEntry> CAuthManager::ListAuditRange(int64_t fromTs, int limit) {
@@ -625,8 +1118,39 @@ bool CAuthManager::Validate(const std::string& token, User& out) {
     // 内存未命中：查数据库（进程重启后的持久化会话）
     auto result = m_db.Query(
         "SELECT userId,name,role,expireAt FROM sessions WHERE token='" + Escape(token) + "';");
-    if(result == nullptr || !result->Next())
+    if(result == nullptr || !result->Next()) {
+        // 再尝试 API Token：格式 <prefix8><salt8><random48>
+        if(token.size() >= 16) {
+            const std::string prefix = token.substr(0, 8);
+            const std::string salt = token.substr(8, 8);
+            const std::string digest = Sha1HexOf(salt + token);
+            auto tr = m_db.Query(
+                "SELECT id,name,user,scope,expiresAt FROM api_tokens WHERE prefix='"
+                + Escape(prefix) + "' AND digest='" + Escape(digest) + "';");
+            if(tr != nullptr && tr->Next()) {
+                const int64_t expiresAt = tr->GetInt64(5);
+                if(expiresAt > 0 && expiresAt < now) {
+                    m_db.Execute("DELETE FROM api_tokens WHERE id=" + std::to_string(tr->GetInt64(1))
+                                 + ";");
+                    return false;
+                }
+                out.name = tr->GetString(3);
+                out.scope = tr->GetString(4);
+                User full;
+                if(GetUser(out.name, full))
+                    out.role = full.role;
+                else
+                    out.role = "user";
+                // 节流更新 lastUsedAt（每 60 秒最多一次）
+                m_db.Execute("UPDATE api_tokens SET lastUsedAt=" + std::to_string(now)
+                             + " WHERE id=" + std::to_string(tr->GetInt64(1))
+                             + " AND (lastUsedAt=0 OR lastUsedAt<" + std::to_string(now - 60)
+                             + ");");
+                return true;
+            }
+        }
         return false;
+    }
 
     Session session;
     session.userId = result->GetInt(1);
@@ -642,6 +1166,9 @@ bool CAuthManager::Validate(const std::string& token, User& out) {
         std::lock_guard<std::mutex> lock(m_sessionMutex);
         m_sessions[token] = session;
     }
+    m_db.Execute("UPDATE sessions SET lastSeenAt=" + std::to_string(now)
+                 + " WHERE token='" + Escape(token) + "' AND (lastSeenAt IS NULL OR lastSeenAt<"
+                 + std::to_string(now - 60) + ");");
     out.id = session.userId;
     out.name = session.name;
     out.role = session.role;
