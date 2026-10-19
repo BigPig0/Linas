@@ -17,12 +17,13 @@
 | POST | `/api/password` | 登录 | 自助改密 `{oldPassword,newPassword}` |
 | GET | `/api/bootstrap` | 公开 | 是否需要首次引导 `{needed,minPasswordLength,requireStrongPassword}` |
 | POST | `/api/bootstrap` | 公开（仅无用户时） | 创建首个管理员；已初始化返回 409 |
-| GET | `/api/sessions` | 登录 | 在线会话列表（普通用户仅自己，管理员全部） |
-| DELETE | `/api/sessions?token=` | 登录 | 踢下线（普通用户仅自己） |
+| GET | `/api/sessions` | 登录 | 在线会话列表（id 为令牌摘要前缀；普通用户仅自己，管理员全部） |
+| DELETE | `/api/sessions?id=` | 登录 | 踢下线（普通用户仅自己，管理员可踢任意） |
 | GET | `/api/api-tokens` | 登录 | API Token 列表（仅显示前缀） |
 | POST | `/api/api-tokens` | 登录 | 创建 `{name,scope,expiresSec}` |
 | DELETE | `/api/api-tokens?id=` | 登录 | 撤销 |
-| POST | `/api/2fa/setup` | 登录 | 生成 TOTP 密钥与 otpauth URL |
+| POST | `/api/2fa/status` | 登录 | 当前用户 2FA 是否启用 |
+| POST | `/api/2fa/setup` | 登录 | 生成 TOTP 密钥与 otpauth URL（未启用时） |
 | POST | `/api/2fa/enable` | 登录 | 用一次验证码确认启用，返回恢复码 |
 | POST | `/api/2fa/disable` | 登录 | 关闭（需口令） |
 | POST | `/api/login/2fa` | 公开 | 二步登录 `{challenge,code}` |
