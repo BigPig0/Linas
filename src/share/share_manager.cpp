@@ -118,6 +118,7 @@ void CShareManager::LoadServiceConfig() {
     m_requireAuth = CConfig::GetBool("Share", "requireAuth", true);
     m_fallbackUser = CConfig::Get("Share", "user", "nas");
     m_fallbackPassword = CConfig::Get("Share", "password", "nas");
+    m_maxConcurrentTransfers = CConfig::GetInt("Share", "maxConcurrentTransfers", 0);
     m_ftpPort = CConfig::GetInt("Share", "ftpPort", 2121);
     m_davPort = CConfig::GetInt("Share", "webdavPort", 8081);
     m_sftpPort = CConfig::GetInt("Share", "sftpPort", 2022);
@@ -313,6 +314,28 @@ bool CShareManager::TrashOrDelete(const ShareDef& share, const std::string& relP
         return false;
     }
     return true;
+}
+
+bool CShareManager::BeginTransfer(std::string& error) {
+    error.clear();
+    std::lock_guard<std::mutex> lock(m_transferMutex);
+    if(m_maxConcurrentTransfers > 0 && m_activeTransfers >= m_maxConcurrentTransfers) {
+        error = "并发传输数已达上限（" + std::to_string(m_maxConcurrentTransfers) + "）";
+        return false;
+    }
+    m_activeTransfers++;
+    return true;
+}
+
+void CShareManager::EndTransfer() {
+    std::lock_guard<std::mutex> lock(m_transferMutex);
+    if(m_activeTransfers > 0)
+        m_activeTransfers--;
+}
+
+int CShareManager::ActiveTransfers() const {
+    std::lock_guard<std::mutex> lock(m_transferMutex);
+    return m_activeTransfers;
 }
 
 bool CShareManager::CheckQuota(const std::string& fsPath, uint64_t bytes,
@@ -771,10 +794,18 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
                 response.Reject("无法打开文件");
                 break;
             }
+            {
+                std::string limitError;
+                if(!BeginTransfer(limitError)) {
+                    response.Reject("450 " + limitError);
+                    break;
+                }
+            }
             std::ostringstream buffer;
             buffer << in.rdbuf();
             response.WriteData(buffer.str());
             response.EndData();
+            EndTransfer();
             break;
         }
 
@@ -786,6 +817,13 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
             if(file.empty() || share == nullptr || !CanWrite(session.user, *share, "ftp")) {
                 response.Reject("无写入权限");
                 break;
+            }
+            {
+                std::string limitError;
+                if(!BeginTransfer(limitError)) {
+                    response.Reject("450 " + limitError);
+                    break;
+                }
             }
             // 硬配额：先看是否有余量（FTP 不预先告知大小），再在流式中按累计字节拦截
             uint64_t quotaRemaining = UINT64_MAX;
@@ -808,7 +846,7 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
             auto written = std::make_shared<uint64_t>(0);
             auto exceeded = std::make_shared<bool>(false);
             const std::string target = file.string();
-            response.OnReceiveData = [out, written, exceeded, quotaRemaining, target](
+            response.OnReceiveData = [this, out, written, exceeded, quotaRemaining, target](
                                          const char* data, uint32_t len) {
                 if(*exceeded)
                     return;
@@ -825,7 +863,11 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
                 out->write(data, len);
                 *written += len;
             };
-            response.OnReceiveComplete = [out, exceeded]() { if(!*exceeded) out->close(); };
+            response.OnReceiveComplete = [this, out, exceeded]() {
+                if(!*exceeded)
+                    out->close();
+                EndTransfer();
+            };
             response.Accept();
             break;
         }

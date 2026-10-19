@@ -962,6 +962,10 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
             HandleFileDownload(msg, query, response);
             return;
         }
+        if(path == "/api/files/zip") {
+            HandleFilesZip(msg, query, response);
+            return;
+        }
         HandleFiles(msg, path, query, response);
         return;
     }
@@ -3543,6 +3547,19 @@ void CApiServer::HandleRemux(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
         SendError(response, 401, "unauthorized");
         return;
     }
+    if(msg.method == METHOD::GET) {
+        cJSON* root = cJSON_CreateObject();
+        cJSON* active = cJSON_CreateArray();
+        {
+            std::lock_guard<std::mutex> lock(m_remuxMutex);
+            for(const auto& path : m_remuxActive)
+                cJSON_AddItemToArray(active, cJSON_CreateString(path.c_str()));
+        }
+        cJSON_AddItemToObject(root, "active", active);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
     if(msg.method != METHOD::POST) {
         SendError(response, 405, "method not allowed");
         return;
@@ -4355,7 +4372,8 @@ void CApiServer::HandleBackupDownload(const uvNetPlus::Http::CHttpMsg& msg,
     const std::string name = fs::path(targetStr).filename().string();
     ServeFileWithRange(msg, response, targetStr, MimeType(targetStr),
                        "attachment; filename=\"" + name + "\"; filename*=UTF-8''"
-                       + UrlEncode(name));
+                       + UrlEncode(name),
+                       static_cast<uint64_t>(CConfig::GetInt("Web", "downloadMaxBytesPerSec", 0)));
 }
 
 void CApiServer::HandleBackupRestore(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
@@ -4543,6 +4561,58 @@ void CApiServer::HandleTrash(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
     SendError(response, 405, "method not allowed");
 }
 
+void CApiServer::HandleFilesZip(const uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                                uvNetPlus::Http::CHttpResponse& response) {
+    User user;
+    if(m_authRequired && !const_cast<CApiServer*>(this)->Authorize(
+            const_cast<uvNetPlus::Http::CHttpMsg&>(msg), query, user)) {
+        SendError(response, 401, "unauthorized");
+        return;
+    }
+    const std::string shareName = UrlDecode(QueryValue(query, "share"));
+    const std::string relPath = UrlDecode(QueryValue(query, "path"));
+    ShareDef share;
+    std::string fsPath;
+    if(!ResolveSharePath(user, shareName, relPath, false, share, fsPath, response))
+        return;
+    std::error_code ec;
+    if(!fs::is_directory(fsPath, ec)) {
+        SendError(response, 400, "path 必须是目录");
+        return;
+    }
+
+    const std::string baseName = fs::path(fsPath).filename().string();
+    auto zip = std::make_shared<CZipStream>(*m_app, response,
+                                            (baseName.empty() ? std::string("files")
+                                                              : baseName) + ".zip");
+    size_t added = 0;
+    const std::string trashName = CShareTrash::TrashDirName();
+    for(const auto& entry : fs::recursive_directory_iterator(
+            fsPath, fs::directory_options::skip_permission_denied, ec)) {
+        if(ec)
+            break;
+        if(!entry.is_regular_file(ec))
+            continue;
+        const std::string name = entry.path().filename().string();
+        if(name.rfind(".linas-backup-index", 0) == 0
+           || CShareTrash::IsTrashPath(entry.path().string()))
+            continue;                              // 内部清单与回收站不进归档
+        const fs::path relative = fs::relative(entry.path(), fsPath, ec);
+        if(ec)
+            break;
+        if(zip->AddFile(entry.path().string(), relative.string()))
+            added++;
+    }
+    if(added == 0) {
+        // 空目录：仍返回一个合法的空 zip
+        zip->Start();
+        return;
+    }
+    AuditAdmin("files.zip", shareName + ":" + relPath, true,
+               std::to_string(added) + " 个文件");
+    zip->Start();
+}
+
 void CApiServer::HandleFileDownload(const uvNetPlus::Http::CHttpMsg& msg,
                                     const std::string& query,
                                     uvNetPlus::Http::CHttpResponse& response) {
@@ -4566,7 +4636,8 @@ void CApiServer::HandleFileDownload(const uvNetPlus::Http::CHttpMsg& msg,
     const std::string name = fs::path(fsPath).filename().string();
     ServeFileWithRange(msg, response, fsPath, MimeType(fsPath),
                        "attachment; filename=\"" + name + "\"; filename*=UTF-8''"
-                       + UrlEncode(name));
+                       + UrlEncode(name),
+                       static_cast<uint64_t>(CConfig::GetInt("Web", "downloadMaxBytesPerSec", 0)));
 }
 
 bool CApiServer::HandleUploadHeaders(uvNetPlus::Http::CHttpMsg& msg,
@@ -4674,7 +4745,7 @@ void CApiServer::ServeMediaFile(const uvNetPlus::Http::CHttpMsg& msg, const std:
 void CApiServer::ServeFileWithRange(const uvNetPlus::Http::CHttpMsg& msg,
                                     uvNetPlus::Http::CHttpResponse& response,
                                     const std::string& fsPath, const std::string& contentType,
-                                    const std::string& disposition) {
+                                    const std::string& disposition, uint64_t bytesPerSec) {
     std::error_code ec;
     const uint64_t total = static_cast<uint64_t>(fs::file_size(fsPath, ec));
     if(ec) {
@@ -4767,17 +4838,29 @@ void CApiServer::ServeFileWithRange(const uvNetPlus::Http::CHttpMsg& msg,
         }
     };
 
-    // 背压：发送队列积压低于阈值才继续读下一块
-    const size_t kChunk = 256 * 1024;
+    // 背压：发送队列积压低于阈值才继续读下一块。
+    // 限速（bytesPerSec>0）通过调整块大小与泵间隔实现，避免在事件循环里 sleep。
+    size_t kChunk = 256 * 1024;
     const size_t kHighWater = 2 * 1024 * 1024;
-    auto pump = [this, &response, st, kChunk, kHighWater]() {
+    uint64_t pumpIntervalMs = 1;
+    if(bytesPerSec > 0) {
+        kChunk = static_cast<size_t>(std::max<uint64_t>(16 * 1024, bytesPerSec / 4));
+        kChunk = std::min<size_t>(kChunk, 256 * 1024);
+        pumpIntervalMs = std::max<uint64_t>(1, static_cast<uint64_t>(kChunk) * 1000
+                                                  / bytesPerSec);
+    }
+    // 限速时每个 tick 只发一块（配合间隔实现速率）；不限速时按队列水位尽量发满
+    const size_t tickBudget = bytesPerSec > 0 ? kChunk : kHighWater;
+    auto pump = [this, &response, st, kChunk, kHighWater, tickBudget, pumpIntervalMs]() {
         auto& res = response;
         if(st->cancelled) {
             m_app->Scheduler().Cancel(st->timer);
             st->timer = 0;
             return;
         }
-        while(st->remaining > 0 && res.PendingBytes() < kHighWater) {
+        size_t sentThisTick = 0;
+        while(st->remaining > 0 && res.PendingBytes() < kHighWater
+              && sentThisTick < tickBudget) {
             const size_t want = static_cast<size_t>(
                 std::min<uint64_t>(kChunk, st->remaining));
             std::vector<char> buf(want);
@@ -4789,6 +4872,7 @@ void CApiServer::ServeFileWithRange(const uvNetPlus::Http::CHttpMsg& msg,
             }
             res.Write(std::string_view(buf.data(), static_cast<size_t>(got)));
             st->remaining -= static_cast<uint64_t>(got);
+            sentThisTick += static_cast<size_t>(got);
         }
         if(st->remaining == 0) {
             m_app->Scheduler().Cancel(st->timer);
@@ -4796,8 +4880,9 @@ void CApiServer::ServeFileWithRange(const uvNetPlus::Http::CHttpMsg& msg,
             res.End();
         }
     };
-    st->timer = m_app->Scheduler().Every(1, pump);
-    pump();                                       // 先发第一块
+    // 注意：Scheduler::Every 的首次触发延迟为 0，会立刻执行一次，
+    // 因此这里不要再手动调用 pump()（否则会在同一 tick 多发一块，破坏限速节奏）。
+    st->timer = m_app->Scheduler().Every(pumpIntervalMs, pump);
 }
 
 void CApiServer::ServeThumb(const std::string& query, uvNetPlus::Http::CHttpResponse& response) {

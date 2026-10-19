@@ -1,6 +1,7 @@
 #pragma once
 
 #include <map>
+#include <mutex>
 #include <memory>
 #include <string>
 #include <vector>
@@ -80,6 +81,13 @@ public:
     /** 删除（启用回收站时移入回收站，否则永久删除） */
     bool TrashOrDelete(const ShareDef& share, const std::string& relPath,
                        std::string& error) const;
+
+    /*================ 传输控制（并发/限速）================*/
+    /** 尝试开始一次传输（并发上限 [Share] maxConcurrentTransfers，0=不限） */
+    bool BeginTransfer(std::string& error);
+    void EndTransfer();
+    /** 当前进行中的传输数 */
+    int  ActiveTransfers() const;
 
     /** 硬配额校验（转发 storage 模块；未加载 storage 时永真） */
     bool CheckQuota(const std::string& fsPath, uint64_t bytes, std::string& error) const;
@@ -227,6 +235,11 @@ private:
     CApplication* m_app = nullptr;
     CAuthManager*    m_auth = nullptr;      // 可能为 nullptr
     CStorageManager* m_storage = nullptr;   // 硬配额校验；未加载 storage 时为 nullptr
+
+    /* 并发传输控制 */
+    mutable std::mutex m_transferMutex;
+    int                m_activeTransfers = 0;
+    int                m_maxConcurrentTransfers = 0;   // 0 = 不限
 
     // ---- 局域网发现（WSD / NBNS）：让 Windows「网络」列出本机 ----
     bool        m_discover = false;          // [Share] discover

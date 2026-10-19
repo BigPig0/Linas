@@ -172,6 +172,14 @@ bool CWebDavShare::BeginPut(const std::string& path, uint64_t contentLength,
     if(fs::is_directory(fp, ec))
         return false;                       // 目标是目录：交给默认路径报错
 
+    {
+        std::string limitError;
+        if(!m_manager.BeginTransfer(limitError)) {
+            error = limitError;             // 非空 → 507 之前先由调用方回 507（并发上限）
+            return false;
+        }
+    }
+
     // 硬配额：Content-Length 已知时按该值预检（不足 → 507，请求体不会被接收）；
     // chunked（contentLength == 0，长度未知）只检查是否还有余量
     if(!m_manager.CheckQuota(fp.string(), contentLength, error)) {
@@ -183,8 +191,10 @@ bool CWebDavShare::BeginPut(const std::string& path, uint64_t contentLength,
         fs::create_directories(fp.parent_path(), ec);
     PutState state;
     state.out = std::make_shared<std::ofstream>(fp, std::ios::binary | std::ios::trunc);
-    if(!*state.out)
+    if(!*state.out) {
+        m_manager.EndTransfer();
         return false;                       // 打开失败：交给默认路径
+    }
     state.fsPath = fp.string();
     m_puts[path] = std::move(state);
     return true;                            // 接管请求体
@@ -210,6 +220,7 @@ void CWebDavShare::EndPut(const std::string& path, bool ok) {
     auto it = m_puts.find(path);
     if(it == m_puts.end())
         return;
+    m_manager.EndTransfer();
     it->second.out->close();
     if(!ok) {
         std::error_code ec;

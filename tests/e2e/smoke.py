@@ -314,6 +314,17 @@ def main():
               and open(os.path.join(restore_dir, "docs", "readme.txt")).read() == "hello\n",
               "恢复内容一致")
 
+        # ---- ZIP 打包下载 ----
+        code, body, hdr = http("GET", base + "/api/files/zip?share=public&path=", token=token,
+                               raw=True)
+        check(code == 200 and hdr.get("Content-Type") == "application/zip", "ZIP 打包下载")
+        import io as _io
+        import zipfile as _zip
+        archive = _zip.ZipFile(_io.BytesIO(body))
+        check(archive.testzip() is None, "ZIP 完整性校验")
+        check(archive.read("docs/readme.txt") == b"hello\n", "ZIP 内容与原文件一致")
+        check(all(".linas-trash" not in n for n in archive.namelist()), "ZIP 不含回收站")
+
         # ---- 分享链接 ----
         code, body, _ = http("POST", base + "/api/share-links", token=token,
                              data={"share": "public", "path": "docs/readme.txt"})
