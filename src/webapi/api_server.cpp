@@ -18,6 +18,7 @@
 #include "share_config.h"
 #include "cJSON.h"
 #include "event_bus.h"
+#include "sha1.h"
 #include "log.h"
 #include "media_library.h"
 #include "storage_manager.h"
@@ -731,6 +732,12 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         cJSON_AddNumberToObject(root, "size", static_cast<double>(state->written));
         SendJson(response, root, 201);
         cJSON_Delete(root);
+        return;
+    }
+
+    // ---- 重复文件检测（GET 状态 / POST 扫描与删除）----
+    if(path.rfind("/api/media/dedup", 0) == 0) {
+        HandleDedup(msg, path, query, response);
         return;
     }
 
@@ -3281,6 +3288,240 @@ void CApiServer::HandlePublicLink(uvNetPlus::Http::CHttpMsg& msg,
 
     SendHtml(response, 200, RenderPublicPage(link, share, full, token,
                                             link.hasPassword ? pw : std::string(), ""));
+}
+
+
+/*====================== 重复文件检测 ======================*/
+
+namespace {
+
+/** 后台扫描任务（uv_queue_work） */
+struct DedupJob {
+    uv_work_t                            req{};
+    CApiServer*                          self = nullptr;
+    std::vector<std::pair<std::string, uint64_t>> files;
+    std::vector<CApiServer::DedupGroup>  groups;
+    std::atomic<int>                     processed{0};
+    std::string                          error;
+};
+
+} // namespace
+
+bool CApiServer::StartDedupScan() {
+    if(m_dedupRunning.exchange(true))
+        return false;                                // 已在跑
+
+    auto job = new DedupJob();
+    job->self = this;
+    job->req.data = job;                             // uv_queue_work 回调通过 req->data 取回
+    job->files = m_store.ListPathSizes();            // 只取 size>0
+    m_dedupTotal = static_cast<int>(job->files.size());
+    m_dedupProcessed = 0;
+
+    uv_queue_work(m_app->Loop(), &job->req,
+        [](uv_work_t* req) {
+            DedupJob* job = static_cast<DedupJob*>(req->data);
+            // 1) 先按大小分组，只有同尺寸的文件才需要算哈希
+            std::map<uint64_t, std::vector<std::string>> bySize;
+            for(const auto& item : job->files)
+                bySize[item.second].push_back(item.first);
+            std::vector<std::string> candidates;
+            for(const auto& kv : bySize) {
+                if(kv.second.size() < 2)
+                    continue;
+                for(const auto& path : kv.second)
+                    candidates.push_back(path);
+            }
+            job->self->m_dedupTotal = static_cast<int>(candidates.size());
+
+            std::map<std::string, CApiServer::DedupGroup> byHash;
+            for(const auto& path : candidates) {
+                crypto::SHA1 sha;
+                uint8_t digest[20] = {0};
+                if(sha.File(path.c_str(), digest) != nullptr) {
+                    static const char* kHex = "0123456789abcdef";
+                    std::string hex;
+                    for(uint8_t b : digest) {
+                        hex.push_back(kHex[b >> 4]);
+                        hex.push_back(kHex[b & 0x0F]);
+                    }
+                    CApiServer::DedupGroup& group = byHash[hex];
+                    group.hash = hex;
+                    std::error_code ec;
+                    group.size = static_cast<uint64_t>(fs::file_size(path, ec));
+                    group.paths.push_back(path);
+                }
+                job->processed++;
+                job->self->m_dedupProcessed = job->processed.load();
+            }
+            for(auto& kv : byHash) {
+                if(kv.second.paths.size() > 1)
+                    job->groups.push_back(std::move(kv.second));
+            }
+        },
+        [](uv_work_t* req, int) {
+            DedupJob* job = static_cast<DedupJob*>(req->data);
+            CApiServer* self = job->self;
+            {
+                std::lock_guard<std::mutex> lock(self->m_dedupMutex);
+                self->m_dedupGroups = std::move(job->groups);
+                self->m_dedupScannedAt = static_cast<int64_t>(std::time(nullptr));
+            }
+            self->m_dedupRunning = false;
+            self->m_dedupProcessed = self->m_dedupTotal.load();
+            LINAS_INFO("重复文件检测完成：候选 %d 个，重复组 %zu 组",
+                       self->m_dedupTotal.load(), self->m_dedupGroups.size());
+            {
+                cJSON* payload = cJSON_CreateObject();
+                cJSON_AddStringToObject(payload, "state", "done");
+                cJSON_AddNumberToObject(payload, "groups", static_cast<double>(
+                    self->m_dedupGroups.size()));
+                char* text = cJSON_PrintUnformatted(payload);
+                CEventBus::Instance().Publish("media.dedup", text != nullptr ? text : "{}");
+                cJSON_free(text);
+                cJSON_Delete(payload);
+            }
+            delete job;
+        });
+    m_dedupRunning = true;
+    return true;
+}
+
+bool CApiServer::RemoveDuplicate(const std::string& fsPath, std::string& error) {
+    error.clear();
+    std::error_code ec;
+    if(!fs::is_regular_file(fsPath, ec)) {
+        error = "文件不存在";
+        return false;
+    }
+    // 优先移入所属共享的回收站（与文件管理器一致）
+    CConfig::Reload();
+    for(const auto& share : ParseSharesFromConfig()) {
+        const std::string root = fs::weakly_canonical(fs::path(share.path), ec).string();
+        const std::string target = fs::weakly_canonical(fs::path(fsPath), ec).string();
+        if(ec || target.size() <= root.size()
+           || target.compare(0, root.size(), root) != 0)
+            continue;
+        const std::string rel = target.substr(root.size() + 1);
+        if(CShareTrash::Enabled() && CShareTrash::MoveToTrash(share, rel, error))
+            return true;
+        if(!error.empty())
+            return false;
+    }
+    fs::remove(fsPath, ec);
+    if(ec) {
+        error = "删除失败: " + ec.message();
+        return false;
+    }
+    return true;
+}
+
+void CApiServer::HandleDedup(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                             const std::string& query, uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    User user;
+    if(m_authRequired && !Authorize(msg, query, user)) {
+        SendError(response, 401, "unauthorized");
+        return;
+    }
+
+    if(path == "/api/media/dedup/scan" && msg.method == METHOD::POST) {
+        if(!StartDedupScan()) {
+            SendError(response, 409, "扫描已在进行中");
+            return;
+        }
+        LINAS_INFO("开始重复文件检测（候选 %d 个）", m_dedupTotal.load());
+        AuditAdmin("media.dedup", "scan", true, "启动扫描");
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "started", true);
+        SendJson(response, root, 202);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/media/dedup" && msg.method == METHOD::GET) {
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "running", m_dedupRunning.load());
+        cJSON_AddNumberToObject(root, "processed", m_dedupProcessed.load());
+        cJSON_AddNumberToObject(root, "total", m_dedupTotal.load());
+        cJSON_AddNumberToObject(root, "scannedAt", static_cast<double>(m_dedupScannedAt));
+        cJSON* groups = cJSON_CreateArray();
+        {
+            std::lock_guard<std::mutex> lock(m_dedupMutex);
+            for(const auto& group : m_dedupGroups) {
+                cJSON* item = cJSON_CreateObject();
+                cJSON_AddStringToObject(item, "hash", group.hash.c_str());
+                cJSON_AddNumberToObject(item, "size", static_cast<double>(group.size));
+                cJSON_AddNumberToObject(item, "count",
+                                        static_cast<double>(group.paths.size()));
+                cJSON* files = cJSON_CreateArray();
+                for(const auto& file : group.paths)
+                    cJSON_AddItemToArray(files, cJSON_CreateString(file.c_str()));
+                cJSON_AddItemToObject(item, "files", files);
+                cJSON_AddItemToArray(groups, item);
+            }
+        }
+        cJSON_AddItemToObject(root, "groups", groups);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/media/dedup/delete" && msg.method == METHOD::POST) {
+        std::vector<std::string> files;
+        cJSON* body = cJSON_Parse(msg.content.c_str());
+        if(body == nullptr) {
+            SendError(response, 400, "invalid json");
+            return;
+        }
+        cJSON* arr = cJSON_GetObjectItemCaseSensitive(body, "paths");
+        if(cJSON_IsArray(arr)) {
+            const int count = cJSON_GetArraySize(arr);
+            for(int i = 0; i < count; ++i) {
+                cJSON* item = cJSON_GetArrayItem(arr, i);
+                if(cJSON_IsString(item))
+                    files.push_back(item->valuestring);
+            }
+        }
+        cJSON_Delete(body);
+        if(files.empty()) {
+            SendError(response, 400, "缺少 paths");
+            return;
+        }
+        const std::string mediaRoot = CConfig::Get("Media", "scanDir", "./media");
+        int removed = 0;
+        std::string firstError;
+        for(const auto& file : files) {
+            if(!IsUnderDir(mediaRoot, file)) {
+                if(firstError.empty())
+                    firstError = "路径不在媒体目录内: " + file;
+                continue;
+            }
+            std::string error;
+            if(RemoveDuplicate(file, error)) {
+                m_store.RemoveMedia(file);
+                removed++;
+            } else if(firstError.empty()) {
+                firstError = error;
+            }
+        }
+        AuditAdmin("media.dedup.delete", std::to_string(removed) + " 个文件", removed > 0,
+                   firstError);
+        if(removed == 0 && !firstError.empty()) {
+            SendError(response, 400, firstError.c_str());
+            return;
+        }
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "ok", true);
+        cJSON_AddNumberToObject(root, "removed", removed);
+        if(!firstError.empty())
+            cJSON_AddStringToObject(root, "warning", firstError.c_str());
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    SendError(response, 405, "method not allowed");
 }
 
 void CApiServer::HandleMediaMeta(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,

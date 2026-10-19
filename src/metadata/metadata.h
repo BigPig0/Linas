@@ -114,6 +114,9 @@ public:
     /** 全部出现过的标签及计数（用于前端标签云/筛选） */
     std::map<std::string, long long> AllTags();
 
+    /** 全部媒体的 (path,size)（重复文件检测用；只返回 size>0 的行） */
+    std::vector<std::pair<std::string, uint64_t>> ListPathSizes();
+
     /** 相册分组结果。 */
     struct Album {
         std::string key;        // 分组键（如 2026-10 / 3 / 31.23,121.47）

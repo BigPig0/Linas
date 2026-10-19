@@ -283,6 +283,16 @@ std::map<std::string, long long> CMetadataStore::AllTags() {
     return out;
 }
 
+std::vector<std::pair<std::string, uint64_t>> CMetadataStore::ListPathSizes() {
+    std::vector<std::pair<std::string, uint64_t>> out;
+    auto r = m_db.Query("SELECT path,size FROM media WHERE size>0 ORDER BY size,path;");
+    if(r == nullptr)
+        return out;
+    while(r->Next())
+        out.emplace_back(r->GetString(1), static_cast<uint64_t>(r->GetInt64(2)));
+    return out;
+}
+
 std::vector<MediaRecord> CMetadataStore::ListMedia(int limit, int offset) {
     std::vector<MediaRecord> records;
     std::string sql = "SELECT path,name,format,kind,size,mtime,taken,latitude,longitude,thumb,"
