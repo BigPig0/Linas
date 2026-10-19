@@ -15,6 +15,7 @@
 #include "backup_manager.h"
 #include "geo_index.h"
 #include "share_links.h"
+#include "zip_stream.h"
 #include "share_manager.h"
 #include "i_http.h"
 #include "i_ws.h"
@@ -129,12 +130,16 @@ private:
     void ServeFileWithRange(const uvNetPlus::Http::CHttpMsg& msg,
                             uvNetPlus::Http::CHttpResponse& response,
                             const std::string& fsPath, const std::string& contentType,
-                            const std::string& disposition = std::string());
+                            const std::string& disposition = std::string(),
+                            uint64_t bytesPerSec = 0);
 
     /*================ 文件管理器（按共享 + 权限）================*/
     /** GET /api/files?share=&path= 列目录；DELETE /api/files?share=&path= 删除 */
     void HandleFiles(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
                      const std::string& query, uvNetPlus::Http::CHttpResponse& response);
+    /** GET /api/files/zip?share=&path= 流式打包下载目录（不落盘） */
+    void HandleFilesZip(const uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                        uvNetPlus::Http::CHttpResponse& response);
     /** GET /api/files/download?share=&path= （带 Range） */
     void HandleFileDownload(const uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
                             uvNetPlus::Http::CHttpResponse& response);

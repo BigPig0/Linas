@@ -500,6 +500,21 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - 媒体扫描跳过以 `.` 开头的目录；文件管理器列表隐藏回收站目录。
 - 前端「文件」页新增「回收站」视图：共享选择、还原、彻底删除、清空。
 
+### 共享/下载：并发上限、限速、ZIP 打包
+
+- **并发传输上限**：`[Share] maxConcurrentTransfers`（0 = 不限）——FTP 上传/下载与
+  WebDAV PUT 通过 `CShareManager::BeginTransfer/EndTransfer` 计数，超限时 FTP 回
+  `450 并发传输数已达上限（N）`、WebDAV 以 507 拒绝；传输结束（含中断）自动释放。
+- **下载限速**：`[Web] downloadMaxBytesPerSec`（0 = 不限）作用于文件下载与备份下载；
+  通过「块大小 + 泵间隔」节流（默认块 256KB；限速时块 = 速率/4、间隔 = 块/速率），
+  不阻塞事件循环。实测 1MB/s 下 300KB 文件 0.269s（约 1.09MB/s）。
+- **ZIP 打包下载**：`GET /api/files/zip?share=&path=` —— 流式 ZIP（STORE 不压缩、
+  data descriptor 承载 CRC/大小），边读边发、不落盘、不整体载入内存；单 tick 受发送队列
+  积压与块大小约束；排除回收站与内部清单文件。前端在文件页可直接下载目录。
+  实现要点：`CZipStream` 以 `shared_from_this` 持有自身直到流结束（否则处理器返回后
+  泵会访问已销毁对象——本次修复的一处悬垂）。
+- **转封装可观测性**：`GET /api/media/remux` 返回进行中的任务路径。
+
 ### 存储运维：SMART 自检 / 磁盘休眠 / RAID 状态
 
 - **SMART 自检**：`POST /api/storage/smart/selftest {device,type:short|long|conveyance}` 调用
