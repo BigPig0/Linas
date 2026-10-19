@@ -649,6 +649,127 @@ function fmtTrashTs(ts) {
   return `${s.slice(0,4)}-${s.slice(4,6)}-${s.slice(6,8)} ${s.slice(8,10)}:${s.slice(10,12)}:${s.slice(12,14)}`;
 }
 
+/*==================== 备份浏览与恢复 ====================*/
+
+const backupBrowse = { task: '', version: '', path: '' };
+
+async function openBackupBrowser(task) {
+  let dlg = document.getElementById('backupBrowseDialog');
+  if (!dlg) {
+    dlg = document.createElement('div');
+    dlg.id = 'backupBrowseDialog';
+    dlg.className = 'modal';
+    dlg.innerHTML = '<div class="modal-box wide">' +
+      '<h3 id="bbTitle">备份内容</h3>' +
+      '<div class="row" id="bbVersions"></div>' +
+      '<div class="muted" id="bbCrumb"></div>' +
+      '<div id="bbList" class="link-list"></div>' +
+      '<div class="row"><button id="bbRestore">恢复到目录…</button>' +
+      '<span class="muted">恢复在后台执行；默认不覆盖同名文件</span></div>' +
+      '<div class="modal-actions"><button id="bbClose">关闭</button></div></div>';
+    document.body.appendChild(dlg);
+    dlg.onclick = (e) => { if (e.target === dlg) dlg.style.display = 'none'; };
+    dlg.querySelector('#bbClose').onclick = () => { dlg.style.display = 'none'; };
+    dlg.querySelector('#bbRestore').onclick = restoreCurrentBackupPath;
+  }
+  backupBrowse.task = task;
+  backupBrowse.version = '';
+  backupBrowse.path = '';
+  dlg.style.display = 'flex';
+  dlg.querySelector('#bbTitle').textContent = '备份内容：' + task;
+  await loadBackupBrowse();
+}
+
+async function loadBackupBrowse() {
+  const list = document.getElementById('bbList');
+  const crumb = document.getElementById('bbCrumb');
+  const versionsBox = document.getElementById('bbVersions');
+  if (!list || !crumb || !versionsBox) return;
+  list.innerHTML = '<p class="muted">加载中…</p>';
+  const q = new URLSearchParams({ task: backupBrowse.task, path: backupBrowse.path });
+  if (backupBrowse.version) q.set('version', backupBrowse.version);
+  let data = {};
+  try { data = await (await api('/api/backup/browse?' + q.toString())).json(); }
+  catch (e) { list.innerHTML = '<p class="error">读取失败：' + e + '</p>'; return; }
+
+  const versions = data.versions || [];
+  versionsBox.innerHTML = versions.length
+    ? '<label>版本：<select id="bbVersion"><option value="">请选择</option>' +
+      versions.map(v => `<option value="${v}"${v === backupBrowse.version ? ' selected' : ''}>${fmtTrashTs(Number(v.replace(/-/g, '')))}</option>`).join('') +
+      '</select></label>'
+    : '<span class="muted">同步任务（无版本）</span>';
+  const vsel = versionsBox.querySelector('#bbVersion');
+  if (vsel) vsel.onchange = () => {
+    backupBrowse.version = vsel.value;
+    backupBrowse.path = '';
+    loadBackupBrowse();
+  };
+
+  const parts = (backupBrowse.path || '').split('/').filter(Boolean);
+  const crumbs = [`<a href="#" data-bb-path="">根</a>`];
+  let acc = '';
+  for (const part of parts) {
+    acc = acc ? acc + '/' + part : part;
+    crumbs.push(`<a href="#" data-bb-path="${acc}">${part}</a>`);
+  }
+  crumb.innerHTML = '路径：' + crumbs.join(' / ');
+  crumb.querySelectorAll('[data-bb-path]').forEach(a => a.onclick = (e) => {
+    e.preventDefault();
+    backupBrowse.path = a.dataset.bbPath;
+    loadBackupBrowse();
+  });
+
+  if (data.needsVersion) {
+    list.innerHTML = '<p class="muted">请选择要浏览的版本</p>';
+    return;
+  }
+  if (data.error) {
+    list.innerHTML = `<p class="error">${data.error}</p>`;
+    return;
+  }
+  const entries = data.entries || [];
+  if (!entries.length) {
+    list.innerHTML = '<p class="muted">空目录</p>';
+    return;
+  }
+  let html = '<table><thead><tr><th>名称</th><th>大小</th><th>修改时间</th><th></th></tr></thead><tbody>';
+  for (const e of entries) {
+    const rel = backupBrowse.path ? backupBrowse.path + '/' + e.name : e.name;
+    const dl = `/api/backup/download?task=${encodeURIComponent(backupBrowse.task)}` +
+      (backupBrowse.version ? `&version=${encodeURIComponent(backupBrowse.version)}` : '') +
+      `&path=${encodeURIComponent(rel)}&token=${encodeURIComponent(state.token)}`;
+    html += `<tr><td>${e.isDir
+        ? `<a href="#" data-bb-dir="${rel}">📁 ${e.name}</a>`
+        : `📄 ${e.name}`}</td>` +
+      `<td>${e.isDir ? '-' : humanSize(e.size)}</td>` +
+      `<td>${e.mtime ? fmtTime(e.mtime) : '-'}</td>` +
+      `<td>${e.isDir ? '' : `<a href="${dl}">下载</a>`}</td></tr>`;
+  }
+  list.innerHTML = html + '</tbody></table>';
+  list.querySelectorAll('[data-bb-dir]').forEach(a => a.onclick = (e) => {
+    e.preventDefault();
+    backupBrowse.path = a.dataset.bbDir;
+    loadBackupBrowse();
+  });
+}
+
+async function restoreCurrentBackupPath() {
+  if (!backupBrowse.version && (document.getElementById('bbVersion'))) {
+    alert('请先选择一个版本');
+    return;
+  }
+  const target = prompt('恢复到哪个目录？（可新建）', '/tmp/restore');
+  if (!target) return;
+  const overwrite = confirm('覆盖同名文件？取消 = 跳过已存在的文件');
+  try {
+    const r = await (await api('/api/backup/restore', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ task: backupBrowse.task, version: backupBrowse.version,
+                             paths: [backupBrowse.path], target, overwrite }) })).json();
+    alert('已提交后台恢复' + (r.started ? '' : '（未启动）'));
+  } catch (e) { alert('提交失败：' + e); }
+}
+
 /*==================== 卷用量趋势 ====================*/
 
 async function openVolumeTrend(volume) {
@@ -1243,7 +1364,8 @@ async function renderBackup(panel) {
           (t.maxBytesPerSec ? `，限速 ${(t.maxBytesPerSec / 1048576).toFixed(0)}MB/s` : '') + '）' : 
           (t.maxBytesPerSec ? `（限速 ${(t.maxBytesPerSec / 1048576).toFixed(0)}MB/s）` : '')}</td>` +
       `<td>${result}</td><td>` +
-      (admin ? `<button data-run-task="${t.name}">执行</button> ` +
+      (admin ? `<button data-browse-task="${t.name}" data-snapshot="${t.snapshot ? 1 : 0}">浏览/恢复</button> ` +
+               `<button data-run-task="${t.name}">执行</button> ` +
                `<button data-edit-task="${t.name}">编辑</button> ` +
                `<button data-del-task="${t.name}">删除</button>` : '') +
       '</td></tr>';
@@ -1296,6 +1418,8 @@ function bindBackupToolbar(panel, tasks) {
     });
     loadTab('backup');
   };
+  panel.querySelectorAll('[data-browse-task]').forEach(b => b.onclick = () =>
+    openBackupBrowser(b.dataset.browseTask));
   panel.querySelectorAll('[data-run-task]').forEach(b => b.onclick = async () => {
     await api('/api/backup/run', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
