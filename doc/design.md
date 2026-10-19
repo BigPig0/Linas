@@ -455,6 +455,18 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   前端「系统」页用**内联 SVG**（无外部图表依赖）绘制三张趋势图：
   媒体条目数、媒体容量、磁盘使用率。
 
+### WebDAV 大文件流式上传
+
+- uvnetplus 提供 `CHttpServer::OnRequestHeaders` + `CHttpMsg::bodySink`（请求体逐块交付），
+  WebDAV 侧经 `IDavHandler::BeginPut/WritePut/EndPut` 边收边写：`BeginPut` 先按
+  `Content-Length` 做硬配额预检（不足 → **507**，请求体不被接收），随后分块落盘，
+  `EndPut` 收尾（失败时删除半成品）。历史上限 64MB 的「整体缓冲」路径仍适用于
+  非 PUT/分块请求。
+- `[Web] keepAliveSec` 与 `[Share] webdavKeepAliveSec`（默认 0 = 不回收）：HTTP 层默认
+  20 秒的空闲回收会在长传输中切断连接，故默认关闭（长上传/下载可自行配置）。
+- 实测：1GiB WebDAV PUT 成功（进程 RSS 8.5MB → 8.9MB，内容一致）；600MiB、2MiB/20MiB
+  「头部与请求体同一次发出」均 201；chunked PUT 回退缓冲路径亦 201；API 侧 70MB POST 仍 413。
+
 ### 需重启项的优雅重启
 
 `POST /api/settings/restart`（仅管理员）body `{"target":"share"|"web"|"all"}`：

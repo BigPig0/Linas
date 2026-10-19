@@ -1,6 +1,9 @@
 #pragma once
 
 #include <filesystem>
+#include <fstream>
+#include <map>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -30,6 +33,11 @@ public:
     bool List(const std::string& path, std::vector<uvNetPlus::WebDav::CDavResource>& out) override;
     bool Read(const std::string& path, std::string& out) override;
     bool Write(const std::string& path, std::string_view data) override;
+
+    /*---------- 流式 PUT（大文件；不经内存整体缓冲）----------*/
+    bool BeginPut(const std::string& path, uint64_t contentLength, std::string& error) override;
+    bool WritePut(const std::string& path, const char* data, size_t len) override;
+    void EndPut(const std::string& path, bool ok) override;
     bool MkCol(const std::string& path) override;
     bool Remove(const std::string& path) override;
     bool Copy(const std::string& src, const std::string& dst, bool overwrite) override;
@@ -41,6 +49,13 @@ private:
 
     CShareManager& m_manager;
     User           m_user;
+
+    /** 进行中的流式 PUT：虚拟路径 -> 输出流与真实路径 */
+    struct PutState {
+        std::shared_ptr<std::ofstream> out;
+        std::string                    fsPath;
+    };
+    std::map<std::string, PutState> m_puts;
 };
 
 } // namespace linas
