@@ -172,7 +172,8 @@ bool CWebDavShare::BeginPut(const std::string& path, uint64_t contentLength,
     if(fs::is_directory(fp, ec))
         return false;                       // 目标是目录：交给默认路径报错
 
-    // 硬配额：按 Content-Length 预检，不足则以 507 拒绝（请求体不会被接收）
+    // 硬配额：Content-Length 已知时按该值预检（不足 → 507，请求体不会被接收）；
+    // chunked（contentLength == 0，长度未知）只检查是否还有余量
     if(!m_manager.CheckQuota(fp.string(), contentLength, error)) {
         LINAS_WARN("WebDAV: 拒绝流式 PUT %s（%s）", path.c_str(), error.c_str());
         return false;                       // error 非空 → 507

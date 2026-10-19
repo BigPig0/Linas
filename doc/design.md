@@ -460,12 +460,16 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - uvnetplus 提供 `CHttpServer::OnRequestHeaders` + `CHttpMsg::bodySink`（请求体逐块交付），
   WebDAV 侧经 `IDavHandler::BeginPut/WritePut/EndPut` 边收边写：`BeginPut` 先按
   `Content-Length` 做硬配额预检（不足 → **507**，请求体不被接收），随后分块落盘，
-  `EndPut` 收尾（失败时删除半成品）。历史上限 64MB 的「整体缓冲」路径仍适用于
-  非 PUT/分块请求。
+  `EndPut` 收尾（失败时删除半成品）。**chunked（无 Content-Length）同样流式**：
+  块长度行/块扩展/尾部头均由 HTTP 层状态机解析，数据块直接交付 `bodySink`；
+  `BeginPut` 收到长度 0（未知）时只检查「是否还有余量」。上限 64MB 的整体缓冲路径
+  仅用于非 PUT 的普通请求。
 - `[Web] keepAliveSec` 与 `[Share] webdavKeepAliveSec`（默认 0 = 不回收）：HTTP 层默认
   20 秒的空闲回收会在长传输中切断连接，故默认关闭（长上传/下载可自行配置）。
-- 实测：1GiB WebDAV PUT 成功（进程 RSS 8.5MB → 8.9MB，内容一致）；600MiB、2MiB/20MiB
-  「头部与请求体同一次发出」均 201；chunked PUT 回退缓冲路径亦 201；API 侧 70MB POST 仍 413。
+- 实测：1GiB WebDAV PUT 成功（Content-Length 与 chunked 两种，RSS 8.5MB→11.9MB，内容一致）；
+  600MiB、2MiB/20MiB「头部与请求体同一次发出」均 201；chunked 边界用例（1 字节块、
+  块扩展+尾部头、逐字节发送、空体）全部 201；chunked 超配额 → 507 且无残留；
+  API 侧 70MB 缓冲式 POST 仍 413。
 
 ### 需重启项的优雅重启
 
