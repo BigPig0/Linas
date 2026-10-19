@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+"""Linas 端到端冒烟测试。
+
+真实起停 linas-share + linas-web，用 HTTP/FTP 客户端验证主要能力：
+  * 21 个 API 端点返回 200
+  * 媒体原文件 Range（206）
+  * 文件管理器：建目录 / 上传 / 下载 / 重命名 / 删除
+  * 回收站：列出 / 还原 / 清空
+  * 分享链接：匿名访问与下载
+  * 自助改密
+  * FTP 登录（可选）与 删除入回收站
+
+用法：
+  python3 tests/e2e/smoke.py --web build/Linas/bin/linas-web \
+      --share build/Linas/bin/linas-share \
+      --conf conf/linas.conf --www www
+  # 可选：--keep-logs 保留临时目录；--skip-ftp 跳过 FTP 段
+
+仅使用 Python 标准库；失败时打印服务日志尾部并以非 0 退出。
+"""
+import argparse
+import base64
+import ftplib
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+FAILED = []
+
+
+def log(msg):
+    print("  " + msg, flush=True)
+
+
+def check(cond, what):
+    if cond:
+        print("  [ok]   " + what, flush=True)
+    else:
+        print("  [FAIL] " + what, flush=True)
+        FAILED.append(what)
+
+
+def free_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def wait_port(port, timeout=20):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=1):
+                return True
+        except OSError:
+            time.sleep(0.2)
+    return False
+
+
+def http(method, url, data=None, token=None, headers=None, raw=False, timeout=30):
+    h = dict(headers or {})
+    if data is not None and "Content-Type" not in h:
+        h["Content-Type"] = "application/json"
+    if token:
+        h["Authorization"] = "Bearer " + token
+    body = None
+    if data is not None:
+        body = data if isinstance(data, (bytes, bytearray)) else json.dumps(data).encode()
+    req = urllib.request.Request(url, data=body, headers=h, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = resp.read()
+            return resp.status, (payload if raw else payload.decode(errors="replace")), dict(resp.headers)
+    except urllib.error.HTTPError as e:
+        payload = e.read()
+        return e.code, (payload if raw else payload.decode(errors="replace")), dict(e.headers)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--web", required=True, help="linas-web 可执行文件")
+    ap.add_argument("--share", required=True, help="linas-share 可执行文件")
+    ap.add_argument("--conf", required=True, help="配置模板（conf/linas.conf）")
+    ap.add_argument("--www", required=True, help="静态前端目录（www）")
+    ap.add_argument("--keep-logs", action="store_true")
+    ap.add_argument("--skip-ftp", action="store_true")
+    args = ap.parse_args()
+
+    work = tempfile.mkdtemp(prefix="linas_e2e_")
+    media = os.path.join(work, "media")
+    data_dir = os.path.join(work, "data")
+    os.makedirs(media, exist_ok=True)
+    os.makedirs(data_dir, exist_ok=True)
+
+    web_port = free_port()
+    ftp_port = free_port()
+    conf_path = os.path.join(work, "linas.conf")
+
+    template = open(args.conf, encoding="utf-8").read()
+    conf = template
+    replacements = [
+        ("file=./data/linas.db", "backend=sqlite\nfile=%s/linas.db" % data_dir),
+        ("scanDir=./media", "scanDir=" + media),
+        ("thumbDir=./data/thumbs", "thumbDir=%s/thumbs" % data_dir),
+        ("host=0.0.0.0\nport=8080", "host=127.0.0.1\nport=%d" % web_port),
+        ("staticDir=./www", "staticDir=" + os.path.abspath(args.www)),
+        ("ftpPort=2121", "ftpPort=%d" % ftp_port),
+        ("webdavPort=8081", "webdavPort=0"),
+        ("sftpPort=2022", "sftpPort=0"),
+        ("smbPort=1445", "smbPort=0"),
+        ("path=./share/public", "path=" + media),
+        ("shares=public,private", "shares=public"),
+    ]
+    for old, new in replacements:
+        conf = conf.replace(old, new)
+    # 测试共享必须可写（模板里 public 默认只读）
+    conf = conf.replace("[Share.public]\npath=%s\nwritable=false" % media,
+                        "[Share.public]\npath=%s\nwritable=true" % media)
+    open(conf_path, "w", encoding="utf-8").write(conf)
+
+    # 一份 4KB 的 JPEG 头 + 填充，用于媒体/文件测试
+    with open(os.path.join(media, "pic.jpg"), "wb") as f:
+        f.write(bytes.fromhex("ffd8ffe000104a4649460001") + b"\x00" * 4096)
+    os.makedirs(os.path.join(media, "docs"), exist_ok=True)
+    open(os.path.join(media, "docs", "readme.txt"), "w").write("hello\n")
+
+    env = dict(os.environ)
+    share_log = open(os.path.join(work, "share.log"), "w")
+    web_log = open(os.path.join(work, "web.log"), "w")
+    procs = []
+    try:
+        log_dir = os.path.join(os.path.dirname(os.path.abspath(args.conf)), "..", "log")
+        procs.append(subprocess.Popen(
+            [args.share, "--config", conf_path, "--log-config",
+             os.path.join(os.path.abspath(args.conf).rsplit("/", 1)[0], "uvlogplus.properties")],
+            stdout=share_log, stderr=subprocess.STDOUT, env=env))
+        procs.append(subprocess.Popen(
+            [args.web, "--config", conf_path, "--log-config",
+             os.path.join(os.path.abspath(args.conf).rsplit("/", 1)[0], "uvlogplus.properties")],
+            stdout=web_log, stderr=subprocess.STDOUT, env=env))
+
+        base = "http://127.0.0.1:%d" % web_port
+        check(wait_port(web_port), "linas-web 监听 %d" % web_port)
+        if not args.skip_ftp:
+            check(wait_port(ftp_port), "linas-share FTP 监听 %d" % ftp_port)
+        if FAILED:
+            return 1
+
+        # ---- 登录 ----
+        time.sleep(0.5)
+        code, body, _ = http("POST", base + "/api/login",
+                             {"username": "admin", "password": "admin"})
+        check(code == 200, "管理员登录")
+        token = json.loads(body)["token"]
+
+        # ---- 端点冒烟 ----
+        endpoints = [
+            "/api/health", "/api/system", "/api/disks", "/api/storage/pools",
+            "/api/storage/volumes", "/api/storage/health", "/api/shares",
+            "/api/media?limit=5", "/api/media/albums", "/api/media/file?path=" + media + "/pic.jpg",
+            "/api/files?share=public&path=", "/api/files/download?share=public&path=docs/readme.txt",
+            "/api/trash?share=public", "/api/share-links", "/api/backup/tasks",
+            "/api/backup/history", "/api/users", "/api/audit?limit=3", "/api/settings",
+            "/api/profile", "/api/logs?lines=3",
+        ]
+        bad = [(p, http("GET", base + p, token=token)[0]) for p in endpoints
+               if http("GET", base + p, token=token)[0] != 200]
+        check(not bad, "21 个 API 端点全部 200" + ("" if not bad else " -> %s" % bad))
+
+        # ---- 媒体 Range ----
+        code, _, hdr = http("GET", base + "/api/media/file?path=" + media + "/pic.jpg",
+                            token=token, raw=True, headers={"Range": "bytes=0-3"})
+        check(code == 206 and hdr.get("Content-Range", "").startswith("bytes 0-3/"),
+              "媒体原文件 Range -> 206")
+
+        # ---- 文件管理器 ----
+        check(http("POST", base + "/api/files/mkdir?share=public&path=e2e", token=token,
+                   data={})[0] == 201, "新建目录")
+        payload = b"x" * 100000
+        code, body, _ = http("PUT", base + "/api/files/upload?share=public&path=e2e/up.bin",
+                             data=payload, token=token,
+                             headers={"Content-Type": "application/octet-stream"})
+        check(code == 201, "上传 100KB")
+        check(os.path.getsize(os.path.join(media, "e2e", "up.bin")) == len(payload),
+              "上传落盘大小一致")
+        code, body, _ = http("GET", base + "/api/files/download?share=public&path=e2e/up.bin",
+                             token=token, raw=True)
+        check(code == 200 and body == payload, "下载内容一致")
+        check(http("POST", base + "/api/files/rename?share=public&path=e2e/up.bin",
+                   token=token, data={"newName": "moved.bin"})[0] == 200, "重命名")
+        check(os.path.exists(os.path.join(media, "e2e", "moved.bin")), "重命名后文件存在")
+
+        # ---- 回收站 ----
+        code, body, _ = http("DELETE", base + "/api/files?share=public&path=e2e", token=token)
+        check(code == 200 and json.loads(body).get("result") == "trashed", "删除进回收站")
+        entries = json.loads(http("GET", base + "/api/trash?share=public", token=token)[1])["entries"]
+        check(len(entries) == 1 and entries[0]["path"] == "e2e", "回收站列出条目")
+        code, _, _ = http("POST", base + "/api/trash/restore?share=public", token=token,
+                          data={"id": entries[0]["id"]})
+        check(code == 200 and os.path.exists(os.path.join(media, "e2e", "moved.bin")),
+              "回收站还原")
+        check(http("POST", base + "/api/trash/purge?share=public", token=token, data={})[0] == 200,
+              "清空回收站")
+
+        # ---- 分享链接 ----
+        code, body, _ = http("POST", base + "/api/share-links", token=token,
+                             data={"share": "public", "path": "docs/readme.txt"})
+        check(code == 201, "创建分享链接")
+        url = json.loads(body)["url"]
+        code, body, _ = http("GET", base + url)
+        check(code == 200 and "readme.txt" in body, "匿名访问分享页")
+        code, body, _ = http("GET", base + url + "/download", raw=True)
+        check(code == 200 and body == b"hello\n", "匿名下载分享文件")
+
+        # ---- 自助改密 ----
+        check(http("POST", base + "/api/password", token=token,
+                   data={"oldPassword": "admin", "newPassword": "Admin12345"})[0] == 200, "自助改密")
+        check(http("POST", base + "/api/login",
+                   {"username": "admin", "password": "Admin12345"})[0] == 200, "新密码登录")
+
+        # ---- FTP（可选）----
+        if not args.skip_ftp:
+            try:
+                ftp = ftplib.FTP()
+                ftp.connect("127.0.0.1", ftp_port, timeout=10)
+                ftp.login("admin", "Admin12345")
+                check(True, "FTP 登录（新口令）")
+                open(os.path.join(media, "ftp_del.txt"), "w").write("x")
+                ftp.delete("public/ftp_del.txt")
+                check(not os.path.exists(os.path.join(media, "ftp_del.txt")),
+                      "FTP 删除进回收站")
+                entries = json.loads(http("GET", base + "/api/trash?share=public",
+                                          token=json.loads(http("POST", base + "/api/login",
+                                          {"username": "admin", "password": "Admin12345"})[1])["token"])[1])["entries"]
+                check(any(e["path"] == "ftp_del.txt" for e in entries), "FTP 删除出现在回收站")
+                ftp.quit()
+            except Exception as exc:                      # noqa: BLE001
+                check(False, "FTP 用例异常: %s" % exc)
+
+        # ---- 未授权 ----
+        check(http("GET", base + "/api/files?share=public&path=")[0] == 401, "无凭据访问 -> 401")
+        check(http("GET", base + "/api/media/file?path=/etc/passwd", token=token)[0] == 403,
+              "媒体越权路径 -> 403")
+
+        return 0 if not FAILED else 1
+    finally:
+        for p in procs:
+            try:
+                p.terminate()
+                p.wait(timeout=10)
+            except Exception:                             # noqa: BLE001
+                try:
+                    p.kill()
+                except Exception:                         # noqa: BLE001
+                    pass
+        web_log.close()
+        share_log.close()
+        if FAILED:
+            print("\n---- share.log (tail) ----")
+            print(open(os.path.join(work, "share.log"), encoding="utf-8",
+                       errors="replace").read()[-3000:])
+            print("---- web.log (tail) ----")
+            print(open(os.path.join(work, "web.log"), encoding="utf-8",
+                       errors="replace").read()[-3000:])
+        if args.keep_logs or FAILED:
+            print("临时目录: " + work)
+        else:
+            shutil.rmtree(work, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

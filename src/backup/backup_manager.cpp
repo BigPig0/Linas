@@ -1,4 +1,6 @@
 #include "backup_manager.h"
+
+#include "backup_index.h"
 #include "module_registry.h"
 
 #include <algorithm>
@@ -103,27 +105,6 @@ private:
 
 } // namespace
 
-/** 源目录列表（支持 `,` 或 `;` 分隔的多个目录；按出现顺序） */
-std::vector<fs::path> SourceRoots(const std::string& source) {
-    std::vector<fs::path> out;
-    std::string cur;
-    auto flush = [&out, &cur]() {
-        size_t b = cur.find_first_not_of(" \t\r\n");
-        size_t e = cur.find_last_not_of(" \t\r\n");
-        if(b != std::string::npos)
-            out.emplace_back(cur.substr(b, e - b + 1));
-        cur.clear();
-    };
-    for(char c : source) {
-        if(c == ',' || c == ';')
-            flush();
-        else
-            cur += c;
-    }
-    flush();
-    return out;
-}
-
 /** 计算文件 SHA-1（hex）；失败返回 false */
 bool Sha1OfFile(const fs::path& path, std::string& hex) {
     crypto::SHA1 sha;
@@ -143,51 +124,6 @@ bool SameContent(const fs::path& a, const fs::path& b) {
     std::string ha, hb;
     return Sha1OfFile(a, ha) && Sha1OfFile(b, hb) && ha == hb;
 }
-
-/** 差异清单文件路径：<target>/.linas-backup-index */
-std::string CBackupManager::IndexPath(const BackupTask& task) {
-    return (fs::path(task.target) / ".linas-backup-index").string();
-}
-
-bool CBackupManager::LoadIndex(const std::string& path,
-                               std::map<std::string, std::pair<int64_t, uint64_t>>& out) {
-    out.clear();
-    std::ifstream in(path);
-    if(!in.is_open())
-        return false;                     // 首次执行：无清单
-    std::string line;
-    while(std::getline(in, line)) {
-        const size_t t1 = line.find('\t');
-        const size_t t2 = t1 == std::string::npos ? std::string::npos : line.find('\t', t1 + 1);
-        if(t1 == std::string::npos || t2 == std::string::npos)
-            continue;
-        const int64_t mtime = std::strtoll(line.substr(0, t1).c_str(), nullptr, 10);
-        const uint64_t size = static_cast<uint64_t>(
-            std::strtoull(line.substr(t1 + 1, t2 - t1 - 1).c_str(), nullptr, 10));
-        out[line.substr(t2 + 1)] = {mtime, size};
-    }
-    return true;
-}
-
-bool CBackupManager::SaveIndex(const std::string& path,
-                               const std::map<std::string, std::pair<int64_t, uint64_t>>& index) {
-    const std::string tmp = path + ".tmp";
-    {
-        std::ofstream out(tmp, std::ios::trunc);
-        if(!out.is_open())
-            return false;
-        for(const auto& kv : index)
-            out << kv.second.first << "\t" << kv.second.second << "\t" << kv.first << "\n";
-    }
-    std::error_code ec;
-    fs::rename(tmp, path, ec);
-    if(ec) {
-        fs::remove(tmp, ec);
-        return false;
-    }
-    return true;
-}
-
 
 bool CBackupManager::Init(CApplication& app) {
     m_app = &app;
@@ -730,14 +666,15 @@ bool CBackupManager::SnapshotTree(const BackupTask& task, uint64_t& copied, uint
     RateLimiter limiter(task.maxBytesPerSec);
 
     std::error_code ec;
-    const auto roots = SourceRoots(task.source);
+    const auto roots = CBackupIndex::SourceRoots(task.source);
     if(roots.empty()) {
         error = "未配置源目录";
         return false;
     }
-    for(const auto& root : roots) {
+    for(const auto& rootStr : roots) {
+        const fs::path root(rootStr);
         if(!fs::exists(root, ec) || !fs::is_directory(root, ec)) {
-            error = "源目录不存在或不是目录: " + root.string();
+            error = "源目录不存在或不是目录: " + rootStr;
             return false;
         }
     }
@@ -760,7 +697,8 @@ bool CBackupManager::SnapshotTree(const BackupTask& task, uint64_t& copied, uint
         version = fs::path(task.target) / (std::string(stamp) + "-" + std::to_string(i));
 
     std::set<std::string> seen;
-    for(const auto& root : roots) {
+    for(const auto& rootStr : roots) {
+        const fs::path root(rootStr);
         for(const auto& entry : fs::recursive_directory_iterator(
                 root, fs::directory_options::skip_permission_denied, ec)) {
             if(ec)
@@ -773,7 +711,7 @@ bool CBackupManager::SnapshotTree(const BackupTask& task, uint64_t& copied, uint
             const std::string key = relative.string();
             if(!seen.insert(key).second) {
                 LINAS_WARN("备份：相对路径重复，跳过 %s（来自 %s）", key.c_str(),
-                           root.string().c_str());
+                           rootStr.c_str());
                 continue;
             }
             const fs::path destination = version / relative;
@@ -844,14 +782,15 @@ bool CBackupManager::CopyTree(const BackupTask& task, uint64_t& copied, uint64_t
     RateLimiter limiter(task.maxBytesPerSec);
 
     std::error_code ec;
-    const auto roots = SourceRoots(task.source);
+    const auto roots = CBackupIndex::SourceRoots(task.source);
     if(roots.empty()) {
         error = "未配置源目录";
         return false;
     }
-    for(const auto& root : roots) {
+    for(const auto& rootStr : roots) {
+        const fs::path root(rootStr);
         if(!fs::exists(root, ec) || !fs::is_directory(root, ec)) {
-            error = "源目录不存在或不是目录: " + root.string();
+            error = "源目录不存在或不是目录: " + rootStr;
             return false;
         }
     }
@@ -862,14 +801,15 @@ bool CBackupManager::CopyTree(const BackupTask& task, uint64_t& copied, uint64_t
     }
 
     // 差异清单：上次已复制的 (mtime,size)，避免重复拷贝大文件
-    const std::string indexFile = IndexPath(task);
-    std::map<std::string, std::pair<int64_t, uint64_t>> index;
-    LoadIndex(indexFile, index);
-    std::map<std::string, std::pair<int64_t, uint64_t>> newIndex;
+    const std::string indexFile = CBackupIndex::IndexPath(task.target);
+    CBackupIndex::Map index;
+    CBackupIndex::Load(indexFile, index);
+    CBackupIndex::Map newIndex;
 
     // 复制/覆盖：多个源目录合并到目标根（相对路径重复时保留第一个）
     std::set<std::string> seen;
-    for(const auto& root : roots) {
+    for(const auto& rootStr : roots) {
+        const fs::path root(rootStr);
         for(const auto& entry : fs::recursive_directory_iterator(
                 root, fs::directory_options::skip_permission_denied, ec)) {
             if(ec)
@@ -882,7 +822,7 @@ bool CBackupManager::CopyTree(const BackupTask& task, uint64_t& copied, uint64_t
             const std::string relKey = relative.string();
             if(!seen.insert(relKey).second) {
                 LINAS_WARN("备份：相对路径重复，跳过 %s（来自 %s）", relKey.c_str(),
-                           root.string().c_str());
+                           rootStr.c_str());
                 continue;
             }
             const int64_t mtime = static_cast<int64_t>(
@@ -936,9 +876,9 @@ bool CBackupManager::CopyTree(const BackupTask& task, uint64_t& copied, uint64_t
             if(relative.filename().string().rfind(".linas-backup-index", 0) == 0)
                 continue;
             bool present = false;
-            for(const auto& root : roots) {
+            for(const auto& rootStr : roots) {
                 std::error_code existsEc;
-                if(fs::exists(root / relative, existsEc)) {
+                if(fs::exists(fs::path(rootStr) / relative, existsEc)) {
                     present = true;
                     break;
                 }
@@ -957,7 +897,7 @@ bool CBackupManager::CopyTree(const BackupTask& task, uint64_t& copied, uint64_t
         }
     }
 
-    SaveIndex(indexFile, newIndex);
+    CBackupIndex::Save(indexFile, newIndex);
     return true;
 }
 

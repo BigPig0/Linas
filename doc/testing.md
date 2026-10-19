@@ -1,0 +1,70 @@
+# 测试与回归
+
+Linas 的自动化回归分三层，一条命令可跑完：
+
+| 层 | 位置 | 覆盖 | 耗时 |
+|---|---|---|---|
+| 单元测试 | `tests/test_*.cpp`（`linas_test_runner`） | 纯逻辑：配置写回、SQL 方言、权限矩阵、回收站、分享链接、文件签名、地理索引、备份差异清单、指标分桶、口令强度 | < 2s |
+| 端到端冒烟 | `tests/e2e/smoke.py` | 真实 `linas-share` + `linas-web` 进程：21 个 API、Range、文件管理器、回收站、分享链接、改密、FTP 删除入回收站 | ~5s |
+| 依赖回归 | `uvnetplus/test_runner` | 网络库 141 个用例（uvnetplus 自带） | ~4 分钟 |
+
+## 常用命令
+
+```bash
+# 全量（构建 -j1 + uvnetplus + 单测 + 端到端）
+bash scripts/ci.sh
+
+# 快速：跳过端到端与 uvnetplus
+SKIP_E2E=1 SKIP_UVNETPLUS=1 bash scripts/ci.sh
+
+# 只跑单元测试（ctest）
+ctest --test-dir ../build/Linas --output-on-failure
+
+# 只跑某个用例
+../build/Linas/bin/linas_test_runner Share        # 名字含 Share
+../build/Linas/bin/linas_test_runner --filter Trash
+```
+
+## 写测试的约定
+
+- 用例放在 `tests/test_*.cpp`，用 `TEST_CASE(名字)` 静态注册；断言用
+  `CHECK/CHECK_EQ/CHECK_NE/CHECK_CONTAINS/CHECK_NOT_CONTAINS`（失败即返回）。
+- 临时文件统一放 `/tmp/linas_test_*`，用例结束前删除；数据库用独立 sqlite 文件。
+- 纯逻辑优先：需要启动进程的验证放到 `tests/e2e/smoke.py`。
+- 新增对外能力时**同时**补一条单测或一条 e2e 断言（提交信息里写明"实测/用例"）。
+
+## pre-push 钩子
+
+```bash
+git config core.hooksPath scripts/hooks
+chmod +x scripts/hooks/pre-push
+```
+
+推送 `master/main` 前自动跑"构建 + 单测"（`SKIP_PRE_PUSH=1 git push` 跳过，
+`E2E=1 git push` 连端到端一起跑）。
+
+## GitHub Actions
+
+`.github/workflows/ci.yml` 为模板：仓库镜像到 GitHub 后可直接使用；步骤与
+`scripts/ci.sh` 一致。Gitee 侧请用 `scripts/ci.sh`（或自建 runner 调用它）。
+
+### CI 依赖准备
+
+`scripts/ci.sh` 假定依赖已安装到 `$HOME/install`（`INSTALL_PREFIX` 可覆盖）。
+依赖构建顺序（各仓库单独构建，均单线程）：
+
+```bash
+for p in libuv pugixml cJSON mbedtls zlib util crypto uvlogplus uvnetplus ludb; do
+    cmake -S /path/to/$p -B ../build/$p -DCMAKE_INSTALL_PREFIX=$HOME/install \
+          -DCMAKE_BUILD_TYPE=Release
+    cmake --build ../build/$p -j1
+    cmake --install ../build/$p
+done
+```
+
+## 已知限制
+
+- 端到端脚本在缺少 `impacket`/`paramiko` 时自动跳过 SMB/SFTP 段（当前仅用 FTP）。
+- `tests/e2e/smoke.py` 使用随机端口，可与正在运行的本机实例共存。
+- 需要 root/真机的功能（RAID、磁盘休眠、SMART 自检）只做解析层与接口验证，
+  详见 `doc/design.md` 对应章节的"实测"备注。

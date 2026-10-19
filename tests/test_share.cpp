@@ -1,0 +1,358 @@
+/**
+ * 共享相关单元测试：权限矩阵、回收站、分享链接、共享段写回、路径归一化。
+ */
+#include "test_framework.h"
+
+#include <chrono>
+#include <ctime>
+#include <filesystem>
+#include <thread>
+#include <fstream>
+#include <sstream>
+
+#include "auth_manager.h"
+#include "share.h"
+#include "share_access.h"
+#include "share_config.h"
+#include "share_links.h"
+#include "trash.h"
+
+namespace fs = std::filesystem;
+using namespace linas;
+
+namespace {
+
+/** 建一个临时共享目录（带唯一后缀），返回路径 */
+std::string MakeShareDir(const std::string& name) {
+    const std::string path = "/tmp/linas_test_share_" + name;
+    std::error_code ec;
+    fs::remove_all(path, ec);
+    fs::create_directories(path, ec);
+    return path;
+}
+
+void WriteFile(const std::string& path, const std::string& content) {
+    std::ofstream out(path);
+    out << content;
+}
+
+std::string ReadFile(const std::string& path) {
+    std::ifstream in(path);
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+
+ShareDef MakeShare(const std::string& name, const std::string& path, bool writable = true,
+                   std::vector<std::string> roles = {},
+                   std::vector<std::string> users = {},
+                   std::vector<std::string> services = {}) {
+    ShareDef share;
+    share.name = name;
+    share.path = path;
+    share.writable = writable;
+    share.roles = std::move(roles);
+    share.users = std::move(users);
+    share.services = std::move(services);
+    return share;
+}
+
+User MakeUser(const std::string& name, const std::string& role) {
+    User user;
+    user.name = name;
+    user.role = role;
+    return user;
+}
+
+} // namespace
+
+/*==================== 共享权限矩阵 ====================*/
+
+TEST_CASE(Share_Access_AdminExemptFromRolesAndUsers) {
+    // 管理员不受 roles/users 限制，但**服务白名单仍然生效**（services 决定服务是否暴露）
+    const ShareDef share = MakeShare("s", "/tmp", false, {"vip"}, {"alice"}, {"smb"});
+    const User admin = MakeUser("bob", "admin");
+    CHECK(ShareAllows(admin, share, "smb"));
+    CHECK(!ShareAllows(admin, share, "ftp"));         // 未在 services 中 → 不暴露
+    CHECK(ShareAllows(admin, share, ""));             // 不指定服务 = 不校验白名单
+}
+
+TEST_CASE(Share_Access_ServiceWhitelist) {
+    const ShareDef share = MakeShare("s", "/tmp", true, {}, {}, {"ftp", "webdav"});
+    const User user = MakeUser("u", "user");
+    CHECK(ShareAllows(user, share, "ftp"));
+    CHECK(ShareAllows(user, share, "webdav"));
+    CHECK(!ShareAllows(user, share, "smb"));
+    CHECK(!ShareAllows(user, share, "sftp"));
+    CHECK(ShareAllows(user, share, ""));              // 空服务名 = 不校验白名单
+}
+
+TEST_CASE(Share_Access_UserWhitelist) {
+    const ShareDef share = MakeShare("s", "/tmp", true, {}, {"alice"});
+    CHECK(ShareAllows(MakeUser("alice", "user"), share));
+    CHECK(!ShareAllows(MakeUser("bob", "user"), share));
+}
+
+TEST_CASE(Share_Access_RoleWhitelist) {
+    const ShareDef share = MakeShare("s", "/tmp", true, {"vip"});
+    CHECK(ShareAllows(MakeUser("u", "vip"), share));
+    CHECK(!ShareAllows(MakeUser("u", "user"), share));
+}
+
+TEST_CASE(Share_Access_UserAndRoleAreIntersection) {
+    // 用户名白名单与角色白名单同时存在时需同时满足
+    const ShareDef share = MakeShare("s", "/tmp", true, {"vip"}, {"alice"});
+    CHECK(ShareAllows(MakeUser("alice", "vip"), share));
+    CHECK(!ShareAllows(MakeUser("alice", "user"), share));
+    CHECK(!ShareAllows(MakeUser("bob", "vip"), share));
+}
+
+TEST_CASE(Share_Access_WriteRequiresWritable) {
+    const ShareDef ro = MakeShare("s", "/tmp", false);
+    const ShareDef rw = MakeShare("s", "/tmp", true);
+    const User user = MakeUser("u", "user");
+    CHECK(!ShareAllowsWrite(user, ro));
+    CHECK(ShareAllowsWrite(user, rw));
+    CHECK(!ShareAllowsWrite(MakeUser("x", "user"), MakeShare("s", "/tmp", false, {"vip"})));
+}
+
+/*==================== 回收站 ====================*/
+
+TEST_CASE(Trash_MoveListRestore) {
+    const std::string root = MakeShareDir("trash1");
+    WriteFile(root + "/a.txt", "hello");
+    const ShareDef share = MakeShare("s", root);
+    std::string error;
+    CHECK(CShareTrash::MoveToTrash(share, "a.txt", error));
+    CHECK(!fs::exists(root + "/a.txt"));               // 源已移走
+    CHECK(fs::exists(CShareTrash::TrashRoot(share)));  // 回收站已建
+
+    const auto entries = CShareTrash::List(share);
+    CHECK_EQ(entries.size(), static_cast<size_t>(1));
+    CHECK_EQ(entries[0].relPath, std::string("a.txt"));
+    CHECK(!entries[0].isDir);
+    CHECK_EQ(entries[0].size, static_cast<uint64_t>(5));
+
+    CHECK(CShareTrash::Restore(share, entries[0].id, error));
+    CHECK_EQ(ReadFile(root + "/a.txt"), std::string("hello"));
+    CHECK(CShareTrash::List(share).empty());
+    fs::remove_all(root);
+}
+
+TEST_CASE(Trash_MoveDirectory) {
+    const std::string root = MakeShareDir("trash2");
+    fs::create_directories(root + "/dir/sub");
+    WriteFile(root + "/dir/sub/x.txt", "x");
+    const ShareDef share = MakeShare("s", root);
+    std::string error;
+    CHECK(CShareTrash::MoveToTrash(share, "dir", error));
+    CHECK(!fs::exists(root + "/dir"));
+    const auto entries = CShareTrash::List(share);
+    CHECK_EQ(entries.size(), static_cast<size_t>(1));
+    CHECK(entries[0].isDir);
+    CHECK(CShareTrash::Restore(share, entries[0].id, error));
+    CHECK_EQ(ReadFile(root + "/dir/sub/x.txt"), std::string("x"));
+    fs::remove_all(root);
+}
+
+TEST_CASE(Trash_RestoreConflictFails) {
+    const std::string root = MakeShareDir("trash3");
+    WriteFile(root + "/a.txt", "one");
+    const ShareDef share = MakeShare("s", root);
+    std::string error;
+    CHECK(CShareTrash::MoveToTrash(share, "a.txt", error));
+    WriteFile(root + "/a.txt", "occupied");            // 占用原路径
+    const auto entries = CShareTrash::List(share);
+    CHECK(!CShareTrash::Restore(share, entries[0].id, error));
+    CHECK_CONTAINS(error, "已存在");
+    CHECK_EQ(ReadFile(root + "/a.txt"), std::string("occupied"));  // 不覆盖
+    fs::remove_all(root);
+}
+
+TEST_CASE(Trash_PurgeOneAndAll) {
+    const std::string root = MakeShareDir("trash4");
+    WriteFile(root + "/a.txt", "a");
+    WriteFile(root + "/b.txt", "b");
+    const ShareDef share = MakeShare("s", root);
+    std::string error;
+    CHECK(CShareTrash::MoveToTrash(share, "a.txt", error));
+    CHECK(CShareTrash::MoveToTrash(share, "b.txt", error));
+    auto entries = CShareTrash::List(share);
+    CHECK_EQ(entries.size(), static_cast<size_t>(2));
+    CHECK(CShareTrash::Purge(share, entries[0].id, error));
+    CHECK_EQ(CShareTrash::List(share).size(), static_cast<size_t>(1));
+    CHECK(CShareTrash::Purge(share, "", error));       // 清空
+    CHECK(CShareTrash::List(share).empty());
+    fs::remove_all(root);
+}
+
+TEST_CASE(Trash_RejectsRootAndEscape) {
+    const std::string root = MakeShareDir("trash5");
+    const ShareDef share = MakeShare("s", root);
+    std::string error;
+    CHECK(!CShareTrash::MoveToTrash(share, "", error));       // 不能删共享根
+    CHECK(!CShareTrash::MoveToTrash(share, "../etc/passwd", error));  // 越界
+    CHECK(!CShareTrash::MoveToTrash(share, "nothere", error));        // 不存在
+    fs::remove_all(root);
+}
+
+TEST_CASE(Trash_RejectTrashItself) {
+    const std::string root = MakeShareDir("trash6");
+    const ShareDef share = MakeShare("s", root);
+    std::string error;
+    fs::create_directories(CShareTrash::TrashRoot(share));
+    CHECK(CShareTrash::IsTrashPath(CShareTrash::TrashRoot(share)));
+    CHECK(!CShareTrash::MoveToTrash(share, CShareTrash::TrashDirName(), error));
+    fs::remove_all(root);
+}
+
+/*==================== 分享链接 ====================*/
+
+namespace {
+
+bool OpenLinkDb(CShareLinks& links) {
+    DbConfig cfg;
+    cfg.backend = DbBackend::Sqlite;
+    cfg.file = "/tmp/linas_test_links.db";
+    std::error_code ec;
+    fs::remove(cfg.file, ec);
+    fs::remove(cfg.file + "-wal", ec);
+    fs::remove(cfg.file + "-shm", ec);
+    return links.Open(cfg);
+}
+
+} // namespace
+
+TEST_CASE(ShareLinks_CreateResolvePassword) {
+    CShareLinks links;
+    CHECK(OpenLinkDb(links));
+    CShareLinks::Link link;
+    std::string error;
+    CHECK(links.Create("public", "dir/file.txt", "secret", 0, "alice", link, error));
+    CHECK_EQ(link.token.size(), static_cast<size_t>(32));
+    CHECK(link.hasPassword);
+
+    CShareLinks::Link resolved;
+    CHECK(links.Resolve(link.token, resolved, error));
+    CHECK_EQ(resolved.share, std::string("public"));
+    CHECK_EQ(resolved.path, std::string("dir/file.txt"));
+    CHECK(links.CheckPassword(resolved, "secret"));
+    CHECK(!links.CheckPassword(resolved, "wrong"));
+    links.Close();
+}
+
+TEST_CASE(ShareLinks_NoPassword) {
+    CShareLinks links;
+    CHECK(OpenLinkDb(links));
+    CShareLinks::Link link;
+    std::string error;
+    CHECK(links.Create("public", "", "", 0, "alice", link, error));
+    CHECK(!link.hasPassword);
+    CShareLinks::Link resolved;
+    CHECK(links.Resolve(link.token, resolved, error));
+    CHECK(links.CheckPassword(resolved, ""));          // 无口令链接任意口令都通过
+    CHECK(links.CheckPassword(resolved, "anything"));
+    links.Close();
+}
+
+TEST_CASE(ShareLinks_ExpiredRejected) {
+    CShareLinks links;
+    CHECK(OpenLinkDb(links));
+    CShareLinks::Link link;
+    std::string error;
+    // 永久链接可访问
+    CHECK(links.Create("public", "x", "", 0, "alice", link, error));
+    CShareLinks::Link resolved;
+    CHECK(links.Resolve(link.token, resolved, error));
+    // 有效期 1 秒 → 等待后应拒绝
+    CShareLinks::Link expired;
+    CHECK(links.Create("public", "y", "", static_cast<int64_t>(std::time(nullptr)) + 1,
+                       "alice", expired, error));
+    std::this_thread::sleep_for(std::chrono::milliseconds(1600));
+    std::string resolveError;
+    CHECK(!links.Resolve(expired.token, resolved, resolveError));
+    CHECK_CONTAINS(resolveError, "过期");
+    links.Close();
+}
+
+TEST_CASE(ShareLinks_ListAndRemovePermissions) {
+    CShareLinks links;
+    CHECK(OpenLinkDb(links));
+    CShareLinks::Link a, b;
+    std::string error;
+    CHECK(links.Create("public", "a", "", 0, "alice", a, error));
+    CHECK(links.Create("public", "b", "", 0, "bob", b, error));
+    CHECK_EQ(links.List("").size(), static_cast<size_t>(2));       // 管理员视角
+    CHECK_EQ(links.List("alice").size(), static_cast<size_t>(1));  // 只看自己的
+    CHECK(!links.Remove(b.id, "alice", false, error));             // 不能删别人的
+    CHECK_CONTAINS(error, "无权");
+    CHECK(links.Remove(b.id, "bob", false, error));                // 本人可删
+    CHECK(links.Remove(a.id, "admin", true, error));               // 管理员可删他人
+    CHECK(links.List("").empty());
+    links.Close();
+}
+
+TEST_CASE(ShareLinks_TokenUnknownRejected) {
+    CShareLinks links;
+    CHECK(OpenLinkDb(links));
+    CShareLinks::Link link;
+    std::string error;
+    CHECK(!links.Resolve("deadbeef", link, error));
+    CHECK_CONTAINS(error, "不存在");
+    CHECK(!links.Resolve("", link, error));
+    links.Close();
+}
+
+/*==================== 共享段写回（WriteSharesToConfig）====================*/
+
+TEST_CASE(ShareConfig_WriteAndRewrite) {
+    const std::string cfg = "/tmp/linas_test_shares.conf";
+    WriteFile(cfg,
+              "[Database]\nfile=./data/linas.db\n\n"
+              "[Share]\nenable=true\nshares=old\n\n"
+              "[Share.old]\npath=/tmp/old\nwritable=false\n\n"
+              "[Media]\nscanDir=./media\n");
+
+    ShareDef a = MakeShare("alpha", "/tmp/alpha", true, {"admin"}, {"alice"}, {"smb", "ftp"});
+    ShareDef b = MakeShare("beta", "/tmp/beta", false);
+    std::string error;
+    CHECK(WriteSharesToConfig(cfg, {a, b}, error));
+    std::string content = ReadFile(cfg);
+    CHECK_CONTAINS(content, "shares=alpha,beta");
+    CHECK_NOT_CONTAINS(content, "[Share.old]");        // 旧共享段被移除
+    CHECK_CONTAINS(content, "[Share.alpha]");
+    CHECK_CONTAINS(content, "path=/tmp/alpha");
+    CHECK_CONTAINS(content, "writable=true");
+    CHECK_CONTAINS(content, "roles=admin");
+    CHECK_CONTAINS(content, "users=alice");
+    CHECK_CONTAINS(content, "services=smb,ftp");
+    CHECK_CONTAINS(content, "[Media]");                // 其它段保留
+    CHECK_CONTAINS(content, "[Database]");
+
+    // 再次写回（减少共享）应删除 beta 段
+    CHECK(WriteSharesToConfig(cfg, {a}, error));
+    content = ReadFile(cfg);
+    CHECK_CONTAINS(content, "shares=alpha");
+    CHECK_NOT_CONTAINS(content, "[Share.beta]");
+    CHECK_CONTAINS(content, "[Share.alpha]");
+    fs::remove(cfg);
+}
+
+/*==================== FTP/共享路径归一化 ====================*/
+
+TEST_CASE(Share_PathNormalize_NoTraversal) {
+    ShareDef share = MakeShare("s", "/tmp/linas_test_root");
+    std::error_code ec;
+    fs::remove_all(share.path, ec);
+    fs::create_directories(share.path + "/sub", ec);
+    WriteFile(share.path + "/sub/f.txt", "x");
+
+    // 用 CShareManager 的公共路径逻辑：通过回收站校验间接验证（越界拒绝）
+    std::string error;
+    CHECK(!CShareTrash::MoveToTrash(share, "../../etc/passwd", error));
+    CHECK(CShareTrash::MoveToTrash(share, "sub/f.txt", error));
+    const auto entries = CShareTrash::List(share);
+    CHECK_EQ(entries.size(), static_cast<size_t>(1));
+    CHECK_EQ(entries[0].relPath, std::string("sub/f.txt"));
+    fs::remove_all(share.path);
+}

@@ -107,6 +107,12 @@ bool CShareLinks::Create(const std::string& share, const std::string& path,
         error = "写入数据库失败";
         return false;
     }
+    {
+        auto r = m_db.Query("SELECT id FROM share_links WHERE token='" + Escape(link.token)
+                            + "';");
+        if(r != nullptr && r->Next())
+            link.id = r->GetInt64(1);
+    }
     out = link;
     LINAS_INFO("创建分享链接: %s（共享 %s，路径 %s，%s，%s）", link.token.c_str(),
                link.share.c_str(), link.path.empty() ? "/" : link.path.c_str(),
@@ -191,7 +197,8 @@ bool CShareLinks::Resolve(const std::string& token, Link& out, std::string& erro
         error = "链接已被禁用";
         return false;
     }
-    if(out.expiresAt > 0 && out.expiresAt < static_cast<int64_t>(std::time(nullptr))) {
+    // 到期时刻即失效（含等号：到点后不再可用）
+    if(out.expiresAt > 0 && out.expiresAt <= static_cast<int64_t>(std::time(nullptr))) {
         error = "链接已过期";
         return false;
     }

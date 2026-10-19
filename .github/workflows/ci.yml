@@ -1,0 +1,40 @@
+# Linas CI（GitHub Actions 模板）
+#
+# 说明：本仓库当前托管在 Gitee，Gitee 默认不提供 Actions runner。
+# 该工作流在镜像到 GitHub（或自建 runner 支持 GitHub Actions 语法）时可直接使用；
+# 日常回归请用 `bash scripts/ci.sh`（与工作流执行同样的步骤）。
+name: ci
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装系统依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake python3 libuv1-dev \
+            zlib1g-dev libssl-dev
+
+      - name: 缓存依赖前缀
+        uses: actions/cache@v4
+        with:
+          path: ~/install
+          key: linas-deps-${{ runner.os }}-${{ hashFiles('**/cmake/*.cmake') }}
+
+      - name: 准备依赖前缀
+        run: |
+          # 依赖（util / uvnetplus / ludb / mbedtls 等）需预先构建安装到 ~/install。
+          # 完整依赖构建脚本见 doc/testing.md「CI 依赖准备」。
+          echo "INSTALL=$HOME/install"
+          ls "$HOME/install/include" 2>/dev/null | head || true
+
+      - name: 构建与测试
+        run: SKIP_UVNETPLUS=1 bash scripts/ci.sh

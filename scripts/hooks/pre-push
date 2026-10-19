@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# git pre-push 钩子：推送前跑一次快速回归（构建 + 单测；默认跳过端到端）。
+#
+# 安装：
+#   git config core.hooksPath scripts/hooks
+#   chmod +x scripts/hooks/pre-push
+#
+# 跳过一次：
+#   SKIP_PRE_PUSH=1 git push
+# 含端到端：
+#   E2E=1 git push
+set -u
+
+[ "${SKIP_PRE_PUSH:-0}" = "1" ] && exit 0
+# 只对 master/main 生效，避免每个分支都跑
+remote="$1"
+url="$2"
+while read -r local_ref local_sha remote_ref remote_sha; do
+    case "$remote_ref" in
+        refs/heads/master|refs/heads/main) ;;
+        *) continue ;;
+    esac
+    echo "[pre-push] 运行快速回归（SKIP_PRE_PUSH=1 跳过）..."
+    ROOT="$(git rev-parse --show-toplevel)"
+    if [ "${E2E:-0}" = "1" ]; then
+        if ! bash "$ROOT/scripts/ci.sh"; then
+            echo "[pre-push] 回归失败，已阻止推送" >&2
+            exit 1
+        fi
+    else
+        if ! SKIP_E2E=1 SKIP_UVNETPLUS=1 bash "$ROOT/scripts/ci.sh"; then
+            echo "[pre-push] 回归失败，已阻止推送（E2E=1 可含端到端）" >&2
+            exit 1
+        fi
+    fi
+done
+exit 0
