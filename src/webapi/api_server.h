@@ -4,6 +4,7 @@
 #include <chrono>
 #include <mutex>
 #include <map>
+#include <set>
 
 #include <cJSON.h>
 #include <memory>
@@ -164,6 +165,12 @@ private:
                                  const std::string& relPath, const std::string& token,
                                  const std::string& pwQuery, const std::string& message);
 
+    /*================ 媒体：转封装 ================*/
+
+    /** POST /api/media/remux {path} → 后台把音视频流转成 mp4（202） */
+    void HandleRemux(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                     uvNetPlus::Http::CHttpResponse& response);
+
     /*================ 媒体：重复文件检测 ================*/
 
     /** POST /api/media/dedup/scan（启动后台扫描）、GET /api/media/dedup（状态/结果） */
@@ -249,6 +256,10 @@ private:
     int64_t                                      m_dedupScannedAt = 0;
     std::vector<DedupGroup>                      m_dedupGroups;
     std::mutex                                   m_dedupMutex;
+
+    /** 正在转封装的源文件（避免同一文件并发转封装） */
+    std::mutex                                   m_remuxMutex;
+    std::set<std::string>                        m_remuxActive;
     /** 已通过口令校验的链接会话：token -> (随机值, 过期时间) */
     std::map<std::string, std::pair<std::string, int64_t>> m_linkSessions;
 

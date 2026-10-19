@@ -21,6 +21,7 @@
 #include "sha1.h"
 #include "log.h"
 #include "media_library.h"
+#include "remux.h"
 #include "storage_manager.h"
 
 namespace linas {
@@ -732,6 +733,12 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         cJSON_AddNumberToObject(root, "size", static_cast<double>(state->written));
         SendJson(response, root, 201);
         cJSON_Delete(root);
+        return;
+    }
+
+    // ---- 媒体转封装（POST）----
+    if(path == "/api/media/remux") {
+        HandleRemux(msg, query, response);
         return;
     }
 
@@ -3336,6 +3343,103 @@ void CApiServer::HandlePublicLink(uvNetPlus::Http::CHttpMsg& msg,
                                             link.hasPassword ? pw : std::string(), ""));
 }
 
+
+/*====================== 转封装（remux）======================*/
+
+namespace {
+
+struct RemuxJob {
+    uv_work_t            req{};
+    CApiServer*          self = nullptr;
+    std::string          path;
+    std::string          output;
+    CVideoRemux::Result  result;
+    bool                 ok = false;
+    std::string          error;
+};
+
+} // namespace
+
+void CApiServer::HandleRemux(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                             uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    User user;
+    if(m_authRequired && !Authorize(msg, query, user)) {
+        SendError(response, 401, "unauthorized");
+        return;
+    }
+    if(msg.method != METHOD::POST) {
+        SendError(response, 405, "method not allowed");
+        return;
+    }
+
+    const std::string file = JsonString(msg.content, "path");
+    const std::string mediaRoot = CConfig::Get("Media", "scanDir", "./media");
+    if(file.empty() || !IsUnderDir(mediaRoot, file)) {
+        SendError(response, 400, "path 必须位于媒体目录内");
+        return;
+    }
+    std::error_code ec;
+    if(!fs::is_regular_file(file, ec)) {
+        SendError(response, 404, "文件不存在");
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_remuxMutex);
+        if(m_remuxActive.count(file) != 0) {
+            SendError(response, 409, "该文件正在转封装");
+            return;
+        }
+        m_remuxActive.insert(file);
+    }
+
+    auto job = new RemuxJob();
+    job->self = this;
+    job->req.data = job;
+    job->path = file;
+    job->output = CVideoRemux::SuggestOutput(file);
+
+    uv_queue_work(m_app->Loop(), &job->req,
+        [](uv_work_t* req) {
+            RemuxJob* job = static_cast<RemuxJob*>(req->data);
+            job->ok = CVideoRemux::Run(job->path, job->output, &job->result, job->error);
+        },
+        [](uv_work_t* req, int) {
+            RemuxJob* job = static_cast<RemuxJob*>(req->data);
+            CApiServer* self = job->self;
+            {
+                std::lock_guard<std::mutex> lock(self->m_remuxMutex);
+                self->m_remuxActive.erase(job->path);
+            }
+            cJSON* payload = cJSON_CreateObject();
+            cJSON_AddStringToObject(payload, "state", job->ok ? "done" : "error");
+            cJSON_AddStringToObject(payload, "path", job->path.c_str());
+            cJSON_AddStringToObject(payload, "output", job->output.c_str());
+            if(!job->ok)
+                cJSON_AddStringToObject(payload, "error", job->error.c_str());
+            char* text = cJSON_PrintUnformatted(payload);
+            CEventBus::Instance().Publish("media.remux", text != nullptr ? text : "{}");
+            cJSON_free(text);
+            cJSON_Delete(payload);
+            if(job->ok) {
+                LINAS_INFO("转封装完成: %s -> %s（视频 %d / 音频 %d 流）", job->path.c_str(),
+                           job->output.c_str(), job->result.videoStreams,
+                           job->result.audioStreams);
+                if(auto* media = dynamic_cast<CMediaLibrary*>(self->m_app->FindModule("media")))
+                    media->ScanNow();                  // 增量扫描收录新文件
+            } else {
+                LINAS_WARN("转封装失败: %s（%s）", job->path.c_str(), job->error.c_str());
+            }
+            delete job;
+        });
+
+    AuditAdmin("media.remux", file, true, "启动转封装");
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddBoolToObject(root, "started", true);
+    cJSON_AddStringToObject(root, "output", job->output.c_str());
+    SendJson(response, root, 202);
+    cJSON_Delete(root);
+}
 
 /*====================== 重复文件检测 ======================*/
 

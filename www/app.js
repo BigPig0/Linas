@@ -885,7 +885,9 @@ function openLightbox(index) {
   const stage = overlay.querySelector('.lb-stage');
   const src = mediaFileUrl(f.path);
   if (f.kind === 'video') {
-    stage.innerHTML = `<video src="${src}" controls autoplay playsinline></video>`;
+    stage.innerHTML = `<div class="lb-video"><video src="${src}" controls autoplay playsinline></video>` +
+      `<div class="lb-remux"><button id="lbRemux">生成兼容 mp4（转封装，不重新编码）</button>` +
+      `<span class="muted" id="lbRemuxHint"></span></div></div>`;
   } else if (f.kind === 'audio') {
     stage.innerHTML = `<div class="lb-audio"><div class="lb-audio-name">${f.name}</div>` +
                       `<audio src="${src}" controls autoplay></audio></div>`;
@@ -897,6 +899,19 @@ function openLightbox(index) {
     (f.duration ? ` · ${humanDuration(f.duration)}` : '') +
     ((f.tags && f.tags.length) ? ` · 标签：${f.tags.join(' / ')}` : '') +
     `（${index + 1}/${items.length}）`;
+  const remuxBtn = overlay.querySelector('#lbRemux');
+  if (remuxBtn) remuxBtn.onclick = async () => {
+    const hint = overlay.querySelector('#lbRemuxHint');
+    if (hint) hint.textContent = '已提交后台处理…';
+    try {
+      const r = await (await api('/api/media/remux', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: f.path }) })).json();
+      if (hint) hint.textContent = '后台处理中，完成后将出现在媒体库：' + (r.output || '');
+    } catch (e) {
+      if (hint) hint.textContent = '提交失败：' + e;
+    }
+  };
   const tagBtn = overlay.querySelector('.lb-tag');
   if (tagBtn) tagBtn.onclick = async (e) => {
     e.stopPropagation();

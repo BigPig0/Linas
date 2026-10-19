@@ -5,6 +5,7 @@ add_library(linas_media STATIC
     media_scanner.cpp
     thumbnail.cpp
     media_library.cpp
+    remux.cpp
     third_party/easyexif/exif.cpp)
 
 target_include_directories(linas_media PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
