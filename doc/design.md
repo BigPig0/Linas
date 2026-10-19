@@ -455,6 +455,25 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   前端「系统」页用**内联 SVG**（无外部图表依赖）绘制三张趋势图：
   媒体条目数、媒体容量、磁盘使用率。
 
+### 文件管理器（Web 端按共享浏览/上传/下载/改删）
+
+- 权限：新增 `src/share/share_access.{h,cpp}`（`ShareServiceAllowed`/`ShareAllows`/
+  `ShareAllowsWrite`），`CShareManager` 与 webapi 共用同一套规则（`linas-web` 通常不加载
+  share 模块，仍能按 `roles/users/services/writable` 判定）。
+- API（任意登录用户，逐共享判定）：
+  | 方法 | 路径 | 说明 |
+  |---|---|---|
+  | GET | `/api/files?share=&path=` | 列目录（目录在前，含 size/mtime；返回 `writable`） |
+  | GET | `/api/files/download?share=&path=` | 下载（带 Range/206，`Content-Disposition`） |
+  | PUT | `/api/files/upload?share=&path=` | 上传：请求头阶段接管请求体流式写临时文件，完成后原子改名 |
+  | POST | `/api/files/mkdir?share=&path=` | 新建目录 |
+  | POST | `/api/files/rename?share=&path=` | 重命名（body `newName`） |
+  | DELETE | `/api/files?share=&path=` | 删除（目录递归；禁止删共享根） |
+- 安全：相对路径 `weakly_canonical` 归一化并校验仍在共享根内（越界 403）；共享不存在/无权 404；
+  只读共享的写操作 403。上传前按 `Content-Length` 做硬配额预检（不足 507，请求体不接收）；
+  上传中断（客户端断开）自动删除临时文件。所有写操作记审计（files.upload/mkdir/rename/delete）。
+- 前端「文件」页：共享选择、面包屑、上一级、新建目录、多文件上传、下载/重命名/删除。
+
 ### WebDAV 大文件流式上传
 
 - uvnetplus 提供 `CHttpServer::OnRequestHeaders` + `CHttpMsg::bodySink`（请求体逐块交付），

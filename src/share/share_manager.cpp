@@ -1,4 +1,5 @@
 #include "share_manager.h"
+#include "share_access.h"
 #include "module_registry.h"
 
 #include <cstdlib>
@@ -529,50 +530,21 @@ bool CShareManager::CanAccess(const User& user, const ShareDef& share) const {
 }
 
 bool CShareManager::ServiceAllowed(const ShareDef& share, const std::string& service) const {
-    if(service.empty() || share.services.empty())
-        return true;                       // 空 = 对所有服务可见
-    for(const auto& svc : share.services) {
-        if(svc == service)
-            return true;
-    }
-    return false;
+    return ShareServiceAllowed(share, service);
 }
 
 bool CShareManager::CanAccess(const User& user, const ShareDef& share,
                              const std::string& service) const {
-    // L3：服务白名单（逐接口授权）：空 = 所有服务可见
-    if(!ServiceAllowed(share, service))
-        return false;
-    if(user.role == "admin")
-        return true;                       // 管理员始终可访问（与既有角色语义一致）
-    // L3：用户名白名单（非空时作为追加限制）
-    if(!share.users.empty()) {
-        bool listed = false;
-        for(const auto& name : share.users) {
-            if(name == user.name) {
-                listed = true;
-                break;
-            }
-        }
-        if(!listed)
-            return false;
-    }
-    if(share.roles.empty())
-        return true;
-    for(const auto& role : share.roles) {
-        if(role == user.role)
-            return true;
-    }
-    return false;
+    return ShareAllows(user, share, service);
 }
 
 bool CShareManager::CanWrite(const User& user, const ShareDef& share) const {
-    return share.writable && CanAccess(user, share);
+    return ShareAllowsWrite(user, share);
 }
 
 bool CShareManager::CanWrite(const User& user, const ShareDef& share,
                              const std::string& service) const {
-    return share.writable && CanAccess(user, share, service);
+    return ShareAllowsWrite(user, share, service);
 }
 
 const ShareDef* CShareManager::FindShare(const std::string& name) const {
