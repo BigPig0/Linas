@@ -11,6 +11,7 @@
 #include "auth_manager.h"
 #include "backup_manager.h"
 #include "geo_index.h"
+#include "share_links.h"
 #include "share_manager.h"
 #include "i_http.h"
 #include "i_ws.h"
@@ -133,6 +134,22 @@ private:
                           const std::string& relPath, bool write, ShareDef& share,
                           std::string& fsPath, uvNetPlus::Http::CHttpResponse& response);
 
+    /*================ 分享链接 ================*/
+    /** GET/POST/DELETE /api/share-links（登录用户；普通用户仅限自己创建的） */
+    void HandleShareLinks(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                          uvNetPlus::Http::CHttpResponse& response);
+    /**
+     * 公开访问（无需账号）：GET/POST /s/<token>（浏览/口令），
+     * GET /s/<token>/download?path=&pw= （含 Range）。只读，且限制在链接子树内。
+     */
+    void HandlePublicLink(uvNetPlus::Http::CHttpMsg& msg, uvNetPlus::Http::CHttpResponse& response);
+    /** 按名查找共享（以磁盘配置为准）；未找到返回 false */
+    bool FindShareByName(const std::string& name, ShareDef& out);
+    /** 渲染公开页面（文件或目录） */
+    std::string RenderPublicPage(const CShareLinks::Link& link, const ShareDef& share,
+                                 const std::string& relPath, const std::string& token,
+                                 const std::string& pwQuery, const std::string& message);
+
     /*================ 回收站 ================*/
     /** GET /api/trash?share= 列表；POST /api/trash/restore；POST /api/trash/purge */
     void HandleTrash(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
@@ -194,6 +211,10 @@ private:
     int                                          m_sessionTtl = 86400;
     std::string                                  m_metricsToken;   // [Web] metricsToken（可空）
     CGeoIndex                                    m_geo;            // 离线反向地理编码（可空）
+    CShareLinks                                  m_links;      // 分享链接（独立表）
+    /** 已通过口令校验的链接会话：token -> (随机值, 过期时间) */
+    std::map<std::string, std::pair<std::string, int64_t>> m_linkSessions;
+
     /** 进行中的上传（键 = 请求消息地址；完成时取回并改名落位） */
     struct UploadState;
     std::map<const void*, std::shared_ptr<UploadState>> m_uploads;

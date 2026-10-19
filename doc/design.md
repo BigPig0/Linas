@@ -455,6 +455,25 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   前端「系统」页用**内联 SVG**（无外部图表依赖）绘制三张趋势图：
   媒体条目数、媒体容量、磁盘使用率。
 
+### 分享链接（无账号可访问的只读链接）
+
+- 存储：`src/webapi/share_links.{h,cpp}` + 独立表 `share_links`
+  （token / share / path / salt+password / expires_at / created_by / created_at /
+  downloads / enabled）；token 为 32 位随机十六进制，口令用随机盐 + SHA-1（与用户口令同法）。
+- 管理 API（登录用户；普通用户仅能管理自己创建的链接，管理员可管理全部）：
+  | 方法 | 路径 | 说明 |
+  |---|---|---|
+  | POST | `/api/share-links` | `{share,path,password?,expiresSec?}` → 返回 `/s/<token>` |
+  | GET | `/api/share-links` | 列出（含 downloads/有效期/是否有口令） |
+  | DELETE | `/api/share-links?id=` | 撤销 |
+- 公开访问（**无需登录**，只读）：`GET /s/<token>` 渲染页面（目录可逐级浏览、文件可预览
+  图片/视频/音频并下载），`GET /s/<token>/download?path=` 下载（Range/206）。
+  口令链接：`POST /s/<token>`（表单）校验成功后下发 `linas_sl_<token>` Cookie（12 小时），
+  也支持 `?pw=` 查询串（页面内链接自动携带）。
+- 安全：链接禁用/过期 → 404；路径必须落在**共享内**且（链接指向子目录时）落在**链接子树内**
+  → 否则 403；只读，无上传/删除/重命名；越权尝试不影响其它文件。
+- 前端「文件」页新增「分享链接」弹窗：为当前共享/路径创建（口令/有效期）、列出、复制、撤销。
+
 ### 回收站（删除可还原）
 
 - 新增 `src/share/trash.{h,cpp}`：删除 → 移入 `<共享>/<[Share] trashDir>（默认 .linas-trash）/

@@ -1,5 +1,6 @@
 add_library(linas_webapi STATIC
-    api_server.cpp)
+    api_server.cpp
+    share_links.cpp)
 
 target_include_directories(linas_webapi PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
