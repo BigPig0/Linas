@@ -141,3 +141,8 @@ table.files td:last-child { white-space: nowrap; }
 .modal .modal-actions .primary { background: #2563eb; color: #fff; border-color: #2563eb; }
 .linkbtn { background: none; border: 0; color: #2563eb; cursor: pointer; padding: 0 4px; }
 #userBox { display: inline-flex; align-items: center; gap: 6px; }
+
+.modal-box.wide { min-width: 640px; max-width: 92vw; }
+.modal-box .row { margin: 10px 0; display: flex; gap: 8px; }
+.link-list { max-height: 46vh; overflow: auto; margin-top: 8px; }
+.link-list table { width: 100%; }

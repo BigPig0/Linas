@@ -434,6 +434,7 @@ async function renderFiles(panel) {
     '</select></label> ' +
     '<button id="filesUp">上一级</button> <button id="filesRefresh">刷新</button> ' +
     `<button id="filesTrash">${state.filesTrash ? '返回文件' : '回收站'}</button> ` +
+    '<button id="filesLinks">分享链接</button> ' +
     (writable ? '<button id="filesMkdir">新建目录</button> ' +
       '<label class="upload">上传<input id="filesUpload" type="file" multiple hidden></label>' : '') +
     '<span class="muted">路径：' + crumb.join(' / ') + '</span></div>';
@@ -489,6 +490,8 @@ function bindFiles(panel, writable) {
     state.filesTrash = !state.filesTrash;
     loadTab('files');
   };
+  const links = panel.querySelector('#filesLinks');
+  if (links) links.onclick = () => openShareLinks();
 
   const mkdir = panel.querySelector('#filesMkdir');
   if (mkdir) mkdir.onclick = async () => {
@@ -612,6 +615,76 @@ function fmtTrashTs(ts) {
   const s = String(ts);
   if (s.length !== 14) return s;
   return `${s.slice(0,4)}-${s.slice(4,6)}-${s.slice(6,8)} ${s.slice(8,10)}:${s.slice(10,12)}:${s.slice(12,14)}`;
+}
+
+/*==================== 分享链接 ====================*/
+
+async function openShareLinks() {
+  let dlg = document.getElementById('linksDialog');
+  if (!dlg) {
+    dlg = document.createElement('div');
+    dlg.id = 'linksDialog';
+    dlg.className = 'modal';
+    dlg.innerHTML = '<div class="modal-box wide">' +
+      '<h3>分享链接</h3>' +
+      '<p class="muted">对当前共享/路径生成只读公开链接（可设口令与有效期），无需账号即可访问。</p>' +
+      '<div class="row"><button id="linkCreate">为当前路径创建链接</button> ' +
+      '<button id="linkRefresh">刷新</button></div>' +
+      '<div id="linkList" class="link-list"></div>' +
+      '<div class="modal-actions"><button id="linkClose">关闭</button></div></div>';
+    document.body.appendChild(dlg);
+    dlg.onclick = (e) => { if (e.target === dlg) dlg.style.display = 'none'; };
+    dlg.querySelector('#linkClose').onclick = () => { dlg.style.display = 'none'; };
+    dlg.querySelector('#linkRefresh').onclick = () => loadShareLinks();
+    dlg.querySelector('#linkCreate').onclick = createShareLink;
+  }
+  dlg.style.display = 'flex';
+  loadShareLinks();
+}
+
+async function loadShareLinks() {
+  const box = document.getElementById('linkList');
+  if (!box) return;
+  let links = [];
+  try { links = await (await api('/api/share-links')).json(); } catch (e) { links = []; }
+  if (!links.length) { box.innerHTML = '<p class="muted">暂无链接</p>'; return; }
+  const now = Math.floor(Date.now() / 1000);
+  let html = '<table><thead><tr><th>共享/路径</th><th>口令</th><th>有效期</th><th>下载</th><th>链接</th><th></th></tr></thead><tbody>';
+  for (const l of links) {
+    const url = location.origin + l.url;
+    const exp = !l.expiresAt ? '永久'
+      : (l.expiresAt < now ? '<span class="error">已过期</span>'
+                           : Math.round((l.expiresAt - now) / 3600) + ' 小时后');
+    html += `<tr><td>${l.share}/${l.path || ''}</td><td>${l.hasPassword ? '有' : '无'}</td>` +
+      `<td>${exp}</td><td>${l.downloads}</td>` +
+      `<td><a href="${l.url}" target="_blank">打开</a> <button data-copy="${encodeURIComponent(url)}">复制</button></td>` +
+      `<td><button data-del-link="${l.id}">撤销</button></td></tr>`;
+  }
+  box.innerHTML = html + '</tbody></table>';
+  box.querySelectorAll('[data-copy]').forEach(b => b.onclick = () => {
+    const text = decodeURIComponent(b.dataset.copy);
+    navigator.clipboard ? navigator.clipboard.writeText(text).then(() => alert('已复制：' + text))
+                        : prompt('复制链接', text);
+  });
+  box.querySelectorAll('[data-del-link]').forEach(b => b.onclick = async () => {
+    if (!confirm('撤销该分享链接？')) return;
+    try { await api('/api/share-links?id=' + b.dataset.delLink, { method: 'DELETE' }); }
+    catch (e) { alert('撤销失败：' + e); }
+    loadShareLinks();
+  });
+}
+
+async function createShareLink() {
+  const pwd = prompt('访问口令（留空 = 无口令）', '') || '';
+  const hours = parseInt(prompt('有效期（小时，0 = 永久）', '0'), 10) || 0;
+  const payload = { share: state.filesShare, path: state.filesPath, password: pwd,
+                    expiresSec: hours * 3600 };
+  try {
+    const r = await (await api('/api/share-links', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })).json();
+    alert('已创建：' + location.origin + r.url);
+  } catch (e) { alert('创建失败：' + e); }
+  loadShareLinks();
 }
 
 /*================ 媒体灯箱：看原图 / 播放视频 / 听音频 ================*/

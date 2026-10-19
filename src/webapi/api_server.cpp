@@ -270,6 +270,8 @@ bool CApiServer::Init(CApplication& app) {
 
     const DbConfig dbConfig = CApplication::DatabaseConfig();   // L2：后端可切换
     m_store.Open(dbConfig);
+    if(!m_links.Open(dbConfig))
+        LINAS_WARN("分享链接数据库初始化失败（该功能不可用）");
     return true;
 }
 
@@ -390,6 +392,7 @@ void CApiServer::Stop() {
         m_server.reset();
     }
     m_store.Close();
+    m_links.Close();
 }
 
 void CApiServer::OnWebSocket(uvNetPlus::WebSocket::CWebSocket& ws,
@@ -481,7 +484,9 @@ bool CApiServer::HasAccess(const User& user, const std::string& path,
     if(path == "/api/disks" || path.rfind("/api/media", 0) == 0)
         return true;
 
-    // 回收站：任意登录用户（逐共享判定）
+    // 分享链接与回收站：任意登录用户（逐共享判定）
+    if(path.rfind("/api/share-links", 0) == 0)
+        return true;
     if(path.rfind("/api/trash", 0) == 0)
         return true;
 
@@ -647,6 +652,12 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         return;
     }
 
+    // ---- 公开分享链接（无需登录）：/s/<token>[/download] ----
+    if(path.rfind("/s/", 0) == 0) {
+        HandlePublicLink(msg, response);
+        return;
+    }
+
     // ---- 静态前端资源（公开；页面本身再调用受保护的 API）----
     if(path.compare(0, 4, "/api") != 0) {
         ServeStatic(path, response);
@@ -713,6 +724,12 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         cJSON_AddNumberToObject(root, "size", static_cast<double>(state->written));
         SendJson(response, root, 201);
         cJSON_Delete(root);
+        return;
+    }
+
+    // ---- 分享链接（GET/POST/DELETE，登录用户）----
+    if(path.rfind("/api/share-links", 0) == 0) {
+        HandleShareLinks(msg, query, response);
         return;
     }
 
@@ -1383,7 +1400,7 @@ std::string CApiServer::NormalizePath(const std::string& rawPath) {
         "/api/media/thumb", "/api/shares", "/api/shares/update", "/api/users",
         "/api/backup/tasks", "/api/backup/tasks/update", "/api/backup/run",
         "/api/backup/history", "/api/files", "/api/files/download", "/api/files/upload",
-        "/api/files/mkdir", "/api/files/rename",
+        "/api/files/mkdir", "/api/files/rename", "/api/share-links", "/s",
         "/api/storage/pools", "/api/storage/volumes", "/api/storage/volumes/quota",
         "/api/storage/volumes/rename", "/api/storage/volumes/move",
         "/api/storage/mount", "/api/storage/unmount", "/api/storage/smart",
@@ -2747,6 +2764,445 @@ void CApiServer::HandleFiles(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
     }
 
     SendError(response, 405, "method not allowed");
+}
+
+
+/*====================== 分享链接 ======================*/
+
+namespace {
+
+/** HTML 转义 */
+std::string HtmlEscape(const std::string& in) {
+    std::string out;
+    out.reserve(in.size());
+    for(char c : in) {
+        switch(c) {
+        case '&': out += "&amp;"; break;
+        case '<': out += "&lt;"; break;
+        case '>': out += "&gt;"; break;
+        case '"': out += "&quot;"; break;
+        case '\'': out += "&#39;"; break;
+        default: out.push_back(c);
+        }
+    }
+    return out;
+}
+
+/** 解析 Cookie 中的某个键 */
+std::string CookieValue(const uvNetPlus::Http::CHttpMsg& msg, const std::string& name) {
+    for(const auto& kv : msg.headers) {
+        if(kv.first.size() != 6)
+            continue;
+        std::string key = kv.first;
+        for(auto& c : key)
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if(key != "cookie")
+            continue;
+        const std::string& raw = kv.second;
+        size_t pos = 0;
+        while(pos < raw.size()) {
+            const size_t semi = raw.find(';', pos);
+            std::string item = raw.substr(pos, semi == std::string::npos ? std::string::npos
+                                                                         : semi - pos);
+            const size_t eq = item.find('=');
+            if(eq != std::string::npos) {
+                std::string key2 = item.substr(0, eq);
+                while(!key2.empty() && key2.front() == ' ')
+                    key2.erase(0, 1);
+                if(key2 == name)
+                    return item.substr(eq + 1);
+            }
+            if(semi == std::string::npos)
+                break;
+            pos = semi + 1;
+        }
+    }
+    return std::string();
+}
+
+std::string HumanSize(uint64_t bytes) {
+    static const char* kUnits[] = {"B", "KB", "MB", "GB", "TB"};
+    double value = static_cast<double>(bytes);
+    int unit = 0;
+    while(value >= 1024.0 && unit < 4) {
+        value /= 1024.0;
+        ++unit;
+    }
+    char buf[32] = {0};
+    std::snprintf(buf, sizeof(buf), unit == 0 ? "%.0f %s" : "%.1f %s", value, kUnits[unit]);
+    return buf;
+}
+
+/** 发送 HTML 应答（显式带 Content-Length：长连接下必须，否则客户端等待连接关闭） */
+void SendHtml(uvNetPlus::Http::CHttpResponse& response, int status, const std::string& html,
+              const std::string& extraHeaders = "") {
+    std::string head = "Content-Type: text/html; charset=utf-8\r\n"
+                       "Content-Length: " + std::to_string(html.size()) + "\r\n"
+                       + extraHeaders;
+    response.statusCode = status;
+    response.WriteHead(status, "", head);
+    response.End(html);
+}
+
+const char* kPageHead =
+    "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+    "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+    "<title>Linas 分享</title><style>"
+    "body{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;margin:0;background:#f6f7f9;color:#222}"
+    ".wrap{max-width:900px;margin:0 auto;padding:24px 16px}"
+    "h1{font-size:18px;margin:0 0 4px}.meta{color:#666;font-size:13px;margin-bottom:16px}"
+    "table{width:100%;border-collapse:collapse;background:#fff;border-radius:8px;overflow:hidden;"
+    "box-shadow:0 1px 3px rgba(0,0,0,.08)}"
+    "th,td{padding:10px 12px;text-align:left;border-bottom:1px solid #eee;font-size:14px}"
+    "th{background:#fafafa;color:#666;font-weight:500}a{color:#2563eb;text-decoration:none}"
+    "a:hover{text-decoration:underline}.box{background:#fff;border-radius:8px;padding:20px;"
+    "box-shadow:0 1px 3px rgba(0,0,0,.08);text-align:center}"
+    "img,video{max-width:100%;max-height:70vh;border-radius:6px}"
+    "audio{width:100%}.btn{display:inline-block;margin-top:14px;padding:8px 16px;background:#2563eb;"
+    "color:#fff;border-radius:6px}.err{color:#b91c1c;font-size:14px;margin-bottom:12px}"
+    "input[type=password]{padding:8px 10px;border:1px solid #ccc;border-radius:6px;width:220px}"
+    "button{padding:8px 14px;border-radius:6px;border:1px solid #2563eb;background:#2563eb;color:#fff}"
+    "</style></head><body><div class=\"wrap\">";
+
+} // namespace
+
+void CApiServer::HandleShareLinks(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                                 uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    User user;
+    if(m_authRequired && !Authorize(msg, query, user)) {
+        SendError(response, 401, "unauthorized");
+        return;
+    }
+    const std::string path = msg.path.substr(0, msg.path.find('?'));
+
+    if(path == "/api/share-links" && msg.method == METHOD::GET) {
+        cJSON* root = cJSON_CreateArray();
+        for(const auto& link : m_links.List(user.role == "admin" ? "" : user.name)) {
+            cJSON* item = cJSON_CreateObject();
+            cJSON_AddNumberToObject(item, "id", static_cast<double>(link.id));
+            cJSON_AddStringToObject(item, "token", link.token.c_str());
+            cJSON_AddStringToObject(item, "url", ("/s/" + link.token).c_str());
+            cJSON_AddStringToObject(item, "share", link.share.c_str());
+            cJSON_AddStringToObject(item, "path", link.path.c_str());
+            cJSON_AddBoolToObject(item, "hasPassword", link.hasPassword);
+            cJSON_AddNumberToObject(item, "expiresAt", static_cast<double>(link.expiresAt));
+            cJSON_AddStringToObject(item, "createdBy", link.createdBy.c_str());
+            cJSON_AddNumberToObject(item, "createdAt", static_cast<double>(link.createdAt));
+            cJSON_AddNumberToObject(item, "downloads", static_cast<double>(link.downloads));
+            cJSON_AddBoolToObject(item, "enabled", link.enabled);
+            cJSON_AddItemToArray(root, item);
+        }
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/share-links" && msg.method == METHOD::POST) {
+        const std::string shareName = JsonString(msg.content, "share");
+        const std::string relPath = JsonString(msg.content, "path");
+        const std::string password = JsonString(msg.content, "password");
+        int64_t expiresSec = 0;
+        {
+            cJSON* body = cJSON_Parse(msg.content.c_str());
+            if(body != nullptr) {
+                cJSON* item = cJSON_GetObjectItemCaseSensitive(body, "expiresSec");
+                if(cJSON_IsNumber(item))
+                    expiresSec = static_cast<int64_t>(item->valuedouble);
+                cJSON_Delete(body);
+            }
+        }
+        if(expiresSec < 0 || expiresSec > 365LL * 86400)
+            expiresSec = 0;
+        ShareDef share;
+        std::string fsPath;
+        if(!ResolveSharePath(user, shareName, relPath, false, share, fsPath, response))
+            return;
+        std::error_code ec;
+        if(!fs::exists(fsPath, ec)) {
+            SendError(response, 404, "path not found");
+            return;
+        }
+        CShareLinks::Link link;
+        std::string error;
+        const int64_t expiresAt = expiresSec > 0
+                                      ? static_cast<int64_t>(std::time(nullptr)) + expiresSec
+                                      : 0;
+        if(!m_links.Create(share.name, relPath, password, expiresAt, user.name, link, error)) {
+            SendError(response, 500, error.c_str());
+            return;
+        }
+        AuditAdmin("sharelink.create", share.name + ":" + (relPath.empty() ? "/" : relPath),
+                   true, link.hasPassword ? "有口令" : "无口令");
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "ok", true);
+        cJSON_AddStringToObject(root, "token", link.token.c_str());
+        cJSON_AddStringToObject(root, "url", ("/s/" + link.token).c_str());
+        cJSON_AddNumberToObject(root, "expiresAt", static_cast<double>(link.expiresAt));
+        cJSON_AddBoolToObject(root, "hasPassword", link.hasPassword);
+        SendJson(response, root, 201);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/share-links" && msg.method == METHOD::DEL) {
+        const int64_t id = std::strtoll(UrlDecode(QueryValue(query, "id")).c_str(), nullptr, 10);
+        std::string error;
+        if(!m_links.Remove(id, user.name, user.role == "admin", error)) {
+            AuditAdmin("sharelink.remove", std::to_string(id), false, error);
+            SendError(response, 400, error.c_str());
+            return;
+        }
+        AuditAdmin("sharelink.remove", std::to_string(id), true);
+        SendOk(response, 200, "removed");
+        return;
+    }
+
+    SendError(response, 405, "method not allowed");
+}
+
+bool CApiServer::FindShareByName(const std::string& name, ShareDef& out) {
+    CConfig::Reload();
+    for(const auto& share : ParseSharesFromConfig()) {
+        if(share.name == name) {
+            out = share;
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string CApiServer::RenderPublicPage(const CShareLinks::Link& link, const ShareDef& share,
+                                         const std::string& relPath, const std::string& token,
+                                         const std::string& pwQuery,
+                                         const std::string& message) {
+    std::string html = kPageHead;
+    const std::string base = "/s/" + token;
+    const std::string quote = pwQuery.empty() ? std::string() : ("&pw=" + pwQuery);
+    html += "<h1>" + HtmlEscape(share.name + (relPath.empty() ? "" : (" / " + relPath))) + "</h1>";
+    if(!message.empty())
+        html += "<p class=\"err\">" + HtmlEscape(message) + "</p>";
+
+    if(!relPath.empty())
+        html += "<p class=\"meta\"><a href=\"" + base + "?path="
+                + UrlEncode([&] {
+                      const size_t slash = relPath.find_last_of('/');
+                      return slash == std::string::npos ? std::string() : relPath.substr(0, slash);
+                  }()) + quote + "\">← 上一级</a></p>";
+
+    const std::string fsPath = (fs::path(share.path) / relPath).lexically_normal().string();
+    std::error_code ec;
+    if(fs::is_directory(fsPath, ec)) {
+        html += "<table><thead><tr><th>名称</th><th>大小</th><th></th></tr></thead><tbody>";
+        std::vector<fs::directory_entry> items;
+        for(const auto& entry : fs::directory_iterator(
+                fsPath, fs::directory_options::skip_permission_denied, ec)) {
+            if(ec)
+                break;
+            if(entry.path().filename().string() == CShareTrash::TrashDirName())
+                continue;
+            items.push_back(entry);
+        }
+        std::sort(items.begin(), items.end(), [](const fs::directory_entry& a,
+                                                 const fs::directory_entry& b) {
+            std::error_code e1, e2;
+            const bool da = a.is_directory(e1);
+            const bool db = b.is_directory(e2);
+            if(da != db)
+                return da;
+            return a.path().filename().string() < b.path().filename().string();
+        });
+        for(const auto& entry : items) {
+            std::error_code itemEc;
+            const std::string name = entry.path().filename().string();
+            const bool isDir = entry.is_directory(itemEc);
+            const std::string rel = relPath.empty() ? name : (relPath + "/" + name);
+            if(isDir) {
+                html += "<tr><td>📁 <a href=\"" + base + "?path=" + UrlEncode(rel) + quote
+                        + "\">" + HtmlEscape(name) + "</a></td><td>-</td><td></td></tr>";
+            } else if(entry.is_regular_file(itemEc)) {
+                html += "<tr><td>📄 " + HtmlEscape(name) + "</td><td>"
+                        + HumanSize(static_cast<uint64_t>(entry.file_size(itemEc)))
+                        + "</td><td><a href=\"" + base + "/download?path=" + UrlEncode(rel)
+                        + quote + "\">下载</a></td></tr>";
+            }
+        }
+        html += "</tbody></table>";
+    } else if(fs::is_regular_file(fsPath, ec)) {
+        const std::string name = fs::path(fsPath).filename().string();
+        const std::string lower = [&] {
+            std::string out = name;
+            for(auto& c : out)
+                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            return out;
+        }();
+        const std::string url = base + "/download?path=" + UrlEncode(relPath) + quote;
+        html += "<div class=\"box\">";
+        if(lower.size() > 4 && (lower.rfind(".jpg") != std::string::npos
+                                || lower.rfind(".jpeg") != std::string::npos
+                                || lower.rfind(".png") != std::string::npos
+                                || lower.rfind(".gif") != std::string::npos
+                                || lower.rfind(".webp") != std::string::npos
+                                || lower.rfind(".bmp") != std::string::npos))
+            html += "<img src=\"" + url + "\" alt=\"\">";
+        else if(lower.rfind(".mp4") != std::string::npos || lower.rfind(".webm") != std::string::npos
+                || lower.rfind(".mkv") != std::string::npos)
+            html += "<video src=\"" + url + "\" controls></video>";
+        else if(lower.rfind(".mp3") != std::string::npos || lower.rfind(".flac") != std::string::npos
+                || lower.rfind(".wav") != std::string::npos
+                || lower.rfind(".m4a") != std::string::npos)
+            html += "<audio src=\"" + url + "\" controls></audio>";
+        html += "<p>" + HtmlEscape(name) + "（"
+                + HumanSize(static_cast<uint64_t>(fs::file_size(fsPath, ec))) + "）</p>"
+                + "<a class=\"btn\" href=\"" + url + "\">下载</a></div>";
+    } else {
+        html += "<p class=\"err\">内容不存在或已被移除</p>";
+    }
+
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    if(link.expiresAt > 0)
+        html += "<p class=\"meta\">该链接将在 " + std::to_string((link.expiresAt - now) / 3600)
+                + " 小时后过期</p>";
+    html += "</div></body></html>";
+    return html;
+}
+
+void CApiServer::HandlePublicLink(uvNetPlus::Http::CHttpMsg& msg,
+                                  uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    std::string path = msg.path;
+    std::string query;
+    const size_t qpos = path.find('?');
+    if(qpos != std::string::npos) {
+        query = path.substr(qpos + 1);
+        path = path.substr(0, qpos);
+    }
+    if(path.rfind("/s/", 0) != 0) {
+        SendError(response, 404, "not found");
+        return;
+    }
+    const std::string rest = path.substr(3);
+    bool download = false;
+    const size_t slash = rest.find('/');
+    const std::string token = slash == std::string::npos ? rest : rest.substr(0, slash);
+    if(slash != std::string::npos) {
+        if(rest.substr(slash) != "/download") {
+            SendError(response, 404, "not found");
+            return;
+        }
+        download = true;
+    }
+
+    auto pageError = [&response](const std::string& message) {
+        SendHtml(response, 404, std::string(kPageHead) + "<p class=\"err\">"
+                 + HtmlEscape(message) + "</p></div></body></html>");
+    };
+
+    CShareLinks::Link link;
+    std::string error;
+    if(!m_links.Resolve(token, link, error)) {
+        pageError("链接不可用：" + error);
+        return;
+    }
+    ShareDef share;
+    if(!FindShareByName(link.share, share)) {
+        pageError("共享已被删除");
+        return;
+    }
+
+    // ---- 口令（Cookie 会话 / query 的 pw / POST 表单）----
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    bool authed = !link.hasPassword;
+    const std::string pw = UrlDecode(QueryValue(query, "pw"));
+    if(!authed) {
+        const std::string cookie = CookieValue(msg, "linas_sl_" + token);
+        auto it = m_linkSessions.find(token);
+        if(it != m_linkSessions.end() && !cookie.empty() && it->second.first == cookie
+           && it->second.second > now)
+            authed = true;
+    }
+    if(!authed && msg.method == METHOD::POST) {
+        const std::string key = "password=";
+        const size_t pos = msg.content.find(key);
+        std::string bodyPw;
+        if(pos != std::string::npos) {
+            const size_t end = msg.content.find('&', pos);
+            bodyPw = UrlDecode(msg.content.substr(pos + key.size(),
+                                                 end == std::string::npos
+                                                     ? std::string::npos
+                                                     : end - pos - key.size()));
+        }
+        if(m_links.CheckPassword(link, bodyPw)) {
+            const std::string value = std::to_string(now) + "-" + std::to_string(std::rand());
+            m_linkSessions[token] = {value, now + 12 * 3600};
+            SendHtml(response, 200, RenderPublicPage(link, share, link.path, token, "", ""),
+                     "Set-Cookie: linas_sl_" + token + "=" + value + "; Path=/s/" + token
+                     + "; HttpOnly; SameSite=Lax\r\n");
+            return;
+        }
+        SendHtml(response, 200, RenderPublicPage(link, share, link.path, token, "", "口令错误"));
+        return;
+    }
+    if(!authed && !pw.empty() && m_links.CheckPassword(link, pw)) {
+        const std::string value = std::to_string(now) + "-" + std::to_string(std::rand());
+        m_linkSessions[token] = {value, now + 12 * 3600};
+        authed = true;
+    }
+    if(!authed) {
+        const std::string form = std::string(kPageHead)
+            + "<div class=\"box\"><h1>" + HtmlEscape(share.name) + "</h1>"
+            + "<p class=\"meta\">该分享需要口令</p>"
+            + "<form method=\"post\" action=\"/s/" + token + "\">"
+            + "<input type=\"password\" name=\"password\" placeholder=\"请输入访问口令\"> "
+            + "<button type=\"submit\">进入</button></form></div></body></html>";
+        SendHtml(response, 200, form);
+        return;
+    }
+
+    // ---- 路径解析：限制在共享内，且（链接指向子目录时）限制在链接子树内 ----
+    const std::string reqPath = UrlDecode(QueryValue(query, "path"));
+    std::string full;
+    if(link.path.empty())
+        full = reqPath;
+    else
+        full = reqPath.empty() ? link.path : (link.path + "/" + reqPath);
+
+    std::error_code ec;
+    const fs::path root = fs::weakly_canonical(fs::path(share.path), ec);
+    const fs::path target = full.empty() ? root : fs::weakly_canonical(root / full, ec);
+    const std::string rootStr = root.string();
+    const std::string targetStr = target.string();
+    if(ec || targetStr.size() < rootStr.size()
+       || targetStr.compare(0, rootStr.size(), rootStr) != 0
+       || (targetStr.size() > rootStr.size() && targetStr[rootStr.size()] != '/')) {
+        SendError(response, 403, "forbidden");
+        return;
+    }
+    if(!link.path.empty()) {
+        const fs::path linkRoot = fs::weakly_canonical(root / link.path, ec);
+        const std::string linkStr = linkRoot.string();
+        if(ec || targetStr.size() < linkStr.size()
+           || targetStr.compare(0, linkStr.size(), linkStr) != 0) {
+            SendError(response, 403, "forbidden");
+            return;
+        }
+    }
+
+    if(download) {
+        if(!fs::is_regular_file(targetStr, ec)) {
+            SendError(response, 404, "not found");
+            return;
+        }
+        m_links.CountDownload(link.id);
+        const std::string name = fs::path(targetStr).filename().string();
+        ServeFileWithRange(msg, response, targetStr, MimeType(targetStr),
+                           "attachment; filename=\"" + name + "\"; filename*=UTF-8''"
+                           + UrlEncode(name));
+        return;
+    }
+
+    SendHtml(response, 200, RenderPublicPage(link, share, full, token,
+                                            link.hasPassword ? pw : std::string(), ""));
 }
 
 void CApiServer::HandleTrash(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
