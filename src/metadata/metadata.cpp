@@ -91,7 +91,40 @@ bool CMetadataStore::InitSchema() {
                  "  disk_total  BIGINT"
                  ");");
     m_db.Execute("CREATE INDEX IF NOT EXISTS idx_metric_ts ON metric_samples(ts);");
-    CSchema::Set(m_db, "metadata", 3);          // 结构版本（media/metric_samples）
+    // 版本化迁移：v4 增加收藏与标签表（步骤可重复执行，由版本号保证只跑一次）
+    {
+        std::vector<CSchema::Step> steps = {
+            [this](CDatabase& db) {                       // v1..v3：既有结构（已在上方创建）
+                return true;
+            },
+            [this](CDatabase& db) {
+                return true;
+            },
+            [this](CDatabase& db) {
+                return true;
+            },
+            [this](CDatabase& db) {                       // v4：收藏 + 标签
+                if(!db.Execute("CREATE TABLE IF NOT EXISTS media_favorites ("
+                               "  path       VARCHAR(512) PRIMARY KEY,"
+                               "  created_at BIGINT"
+                               ");"))
+                    return false;
+                return db.Execute("CREATE TABLE IF NOT EXISTS media_tags ("
+                                  "  path VARCHAR(512),"
+                                  "  tag  VARCHAR(64),"
+                                  "  PRIMARY KEY(path, tag)"
+                                  ");");
+            },
+        };
+        // 老库（无版本记录）先打标到 v3，再跑 v4
+        if(CSchema::Current(m_db, "metadata") == 0)
+            CSchema::Set(m_db, "metadata", 3);
+        std::string migrationError;
+        if(!CSchema::Migrate(m_db, "metadata", steps, migrationError)) {
+            LINAS_ERROR("媒体库结构迁移失败: %s", migrationError.c_str());
+            return false;
+        }
+    }
     return true;
 }
 
@@ -178,6 +211,76 @@ int CMetadataStore::PruneMetricSamples(int64_t beforeTs) {
     if(!m_db.Execute("DELETE FROM metric_samples WHERE ts < " + std::to_string(beforeTs) + ";"))
         return 0;
     return static_cast<int>(count);
+}
+
+bool CMetadataStore::SetFavorite(const std::string& path, bool favorite) {
+    if(favorite) {
+        return m_db.Execute(
+            SqlDialect(m_db.Backend()).ReplacePrefix("media_favorites", "path,created_at")
+            + " VALUES('" + Escape(path) + "',"
+            + std::to_string(static_cast<int64_t>(std::time(nullptr))) + ");");
+    }
+    return m_db.Execute("DELETE FROM media_favorites WHERE path='" + Escape(path) + "';");
+}
+
+std::set<std::string> CMetadataStore::FavoritePaths() {
+    std::set<std::string> out;
+    auto r = m_db.Query("SELECT path FROM media_favorites;");
+    if(r == nullptr)
+        return out;
+    while(r->Next())
+        out.insert(r->GetString(1));
+    return out;
+}
+
+std::map<std::string, std::vector<std::string>>
+CMetadataStore::TagsFor(const std::vector<std::string>& paths) {
+    std::map<std::string, std::vector<std::string>> out;
+    if(paths.empty())
+        return out;
+    std::string in;
+    for(const auto& p : paths) {
+        if(!in.empty())
+            in += ",";
+        in += "'" + Escape(p) + "'";
+    }
+    auto r = m_db.Query("SELECT path,tag FROM media_tags WHERE path IN (" + in
+                        + ") ORDER BY path,tag;");
+    if(r == nullptr)
+        return out;
+    while(r->Next())
+        out[r->GetString(1)].push_back(r->GetString(2));
+    return out;
+}
+
+bool CMetadataStore::SetTags(const std::string& path, const std::vector<std::string>& tags) {
+    if(!m_db.Execute("DELETE FROM media_tags WHERE path='" + Escape(path) + "';"))
+        return false;
+    for(const auto& tag : tags) {
+        std::string trimmed = tag;
+        size_t b = trimmed.find_first_not_of(" \t");
+        size_t e = trimmed.find_last_not_of(" \t");
+        if(b == std::string::npos)
+            continue;
+        trimmed = trimmed.substr(b, e - b + 1);
+        if(trimmed.empty() || trimmed.size() > 64)
+            continue;
+        if(!m_db.Execute(
+               SqlDialect(m_db.Backend()).ReplacePrefix("media_tags", "path,tag")
+               + " VALUES('" + Escape(path) + "','" + Escape(trimmed) + "');"))
+            return false;
+    }
+    return true;
+}
+
+std::map<std::string, long long> CMetadataStore::AllTags() {
+    std::map<std::string, long long> out;
+    auto r = m_db.Query("SELECT tag,COUNT(*) FROM media_tags GROUP BY tag ORDER BY tag;");
+    if(r == nullptr)
+        return out;
+    while(r->Next())
+        out[r->GetString(1)] = r->GetInt64(2);
+    return out;
 }
 
 std::vector<MediaRecord> CMetadataStore::ListMedia(int limit, int offset) {
@@ -276,6 +379,13 @@ std::string BuildWhere(const CMetadataStore::Query& query) {
         where += " AND (latitude<>0 OR longitude<>0)";
     else if(query.hasGeo == 0)
         where += " AND latitude=0 AND longitude=0";
+    if(query.favorite == 1)
+        where += " AND path IN (SELECT path FROM media_favorites)";
+    else if(query.favorite == 0)
+        where += " AND path NOT IN (SELECT path FROM media_favorites)";
+    if(!query.tag.empty())
+        where += " AND path IN (SELECT path FROM media_tags WHERE tag='"
+                 + Escape(query.tag) + "')";
     if(query.hasBox)
         where += " AND latitude>=" + std::to_string(query.latMin)
                + " AND latitude<=" + std::to_string(query.latMax)

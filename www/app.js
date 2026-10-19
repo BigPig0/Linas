@@ -308,6 +308,9 @@ async function renderMedia(panel, promise) {
   const files = await promise;
   const by = state.albumBy || 'date';
   const album = state.albumKey || '';
+  try {
+    state.mediaTags = (await (await api('/api/media/tags')).json()).map(t => t.tag);
+  } catch (e) { state.mediaTags = state.mediaTags || []; }
   let html = '<div class="toolbar">' +
     '<button id="scanBtn">立即扫描</button>' +
     '<label class="albumsel">相册：<select id="albumBy">' +
@@ -316,6 +319,11 @@ async function renderMedia(panel, promise) {
       .join('') +
     '</select></label>' +
     (album ? `<button id="albumClear">返回相册（当前：${album}）</button>` : '') +
+    `<label class="albumsel"><input id="onlyFav" type="checkbox"${state.mediaFav ? ' checked' : ''}> 仅收藏</label>` +
+    `<label class="albumsel">标签：<select id="tagFilter"><option value="">全部</option>` +
+    (state.mediaTags || []).map(t =>
+      `<option value="${t}"${t === state.mediaTag ? ' selected' : ''}>${t}</option>`).join('') +
+    '</select></label>' +
     '</div>';
 
   if (!album) {
@@ -357,6 +365,8 @@ async function renderMedia(panel, promise) {
   else if (by === 'place') q.set('place', album);
   else if (by === 'type') q.set('kind', album === '1' ? 'image' : album === '2' ? 'video' : album === '3' ? 'audio' : '');
   else if (by === 'format') q.set('format', album);
+  if (state.mediaFav) q.set('fav', '1');
+  if (state.mediaTag) q.set('tag', state.mediaTag);
   const items = await (await api('/api/media?' + q.toString())).json();
 
   state.mediaItems = items;           // 灯箱用：当前列表的原文件信息
@@ -366,16 +376,33 @@ async function renderMedia(panel, promise) {
       ? `/api/media/thumb?path=${encodeURIComponent(f.thumb)}&token=${encodeURIComponent(state.token)}`
       : '';
     html += `<figure class="item" data-media-idx="${i}">` +
+      `<button class="star${f.favorite ? ' on' : ''}" data-fav="${i}" title="收藏">` +
+      `${f.favorite ? '★' : '☆'}</button>` +
       (thumb ? `<img src="${thumb}" loading="lazy" alt="">` : '<div class="noimg">无预览</div>') +
       `<figcaption>${f.name}<br><small>${f.format} · ${humanSize(f.size)}` +
-      `${f.duration ? ' · ' + humanDuration(f.duration) : ''}</small></figcaption>` +
-      '</figure>';
+      `${f.duration ? ' · ' + humanDuration(f.duration) : ''}</small>` +
+      ((f.tags && f.tags.length) ? `<br><span class="tags">${f.tags.join(' / ')}</span>` : '') +
+      `</figcaption></figure>`;
   });
   panel.innerHTML = html + '</div>';
   bindMediaToolbar(panel, by);
   panel.querySelectorAll('[data-media-idx]').forEach(el => {
     el.onclick = () => openLightbox(Number(el.dataset.mediaIdx));
   });
+  panel.querySelectorAll('[data-fav]').forEach(btn => btn.onclick = async (e) => {
+    e.stopPropagation();
+    const f = items[Number(btn.dataset.fav)];
+    try {
+      await api('/api/media/favorite', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: f.path, favorite: !f.favorite }) });
+    } catch (err) { alert('收藏失败：' + err); }
+    loadTab('media');
+  });
+  const fav = panel.querySelector('#onlyFav');
+  if (fav) fav.onchange = () => { state.mediaFav = fav.checked; loadTab('media'); };
+  const tagSel = panel.querySelector('#tagFilter');
+  if (tagSel) tagSel.onchange = () => { state.mediaTag = tagSel.value; loadTab('media'); };
 }
 
 /*==================== 文件管理器（按共享） ====================*/
@@ -709,6 +736,7 @@ function openLightbox(index) {
       '<button class="lb-close" title="关闭 (Esc)">×</button>' +
       '<button class="lb-prev" title="上一个 (←)">‹</button>' +
       '<button class="lb-next" title="下一个 (→)">›</button>' +
+      '<button class="lb-tag" title="编辑标签">🏷</button>' +
       '<div class="lb-stage"></div>' +
       '<div class="lb-caption"></div>' +
       '</div>';
@@ -738,7 +766,23 @@ function openLightbox(index) {
   overlay.querySelector('.lb-caption').textContent =
     `${f.name} · ${f.format} · ${humanSize(f.size)}` +
     (f.duration ? ` · ${humanDuration(f.duration)}` : '') +
+    ((f.tags && f.tags.length) ? ` · 标签：${f.tags.join(' / ')}` : '') +
     `（${index + 1}/${items.length}）`;
+  const tagBtn = overlay.querySelector('.lb-tag');
+  if (tagBtn) tagBtn.onclick = async (e) => {
+    e.stopPropagation();
+    const input = prompt('标签（用逗号分隔，留空 = 清除）',
+                         (f.tags || []).join(','));
+    if (input === null) return;
+    const tags = input.split(',').map(t => t.trim()).filter(Boolean);
+    try {
+      await api('/api/media/tags', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: f.path, tags }) });
+    } catch (err) { alert('保存标签失败：' + err); }
+    f.tags = tags;
+    loadTab('media');
+  };
 }
 
 function closeLightbox() {

@@ -92,12 +92,27 @@ public:
         double      latMin = 0, latMax = 0, lonMin = 0, lonMax = 0;   // 需同时设置
         bool        hasBox = false;
         std::string orderBy = "time_desc";  // time_desc / time_asc / name / size_desc
+        int         favorite = -1;          // -1 = 不限，1 = 仅收藏，0 = 仅未收藏
+        std::string tag;                    // 非空 = 仅含该标签
     };
 
     /** 按条件查询（分页）。 */
     std::vector<MediaRecord> QueryMedia(const Query& query, int limit, int offset);
     /** 按条件计数（用于分页/相册计数）。 */
     long long CountMedia(const Query& query);
+
+    /*================ 收藏与标签 ================*/
+
+    /** 设置/取消收藏（path 必须存在于 media 表） */
+    bool SetFavorite(const std::string& path, bool favorite);
+    /** 全部收藏路径（通常远小于媒体总数） */
+    std::set<std::string> FavoritePaths();
+    /** 批量取若干媒体的标签（path -> tags）；无标签的 path 不出现 */
+    std::map<std::string, std::vector<std::string>> TagsFor(const std::vector<std::string>& paths);
+    /** 替换某媒体的标签集（空数组 = 清除全部标签） */
+    bool SetTags(const std::string& path, const std::vector<std::string>& tags);
+    /** 全部出现过的标签及计数（用于前端标签云/筛选） */
+    std::map<std::string, long long> AllTags();
 
     /** 相册分组结果。 */
     struct Album {

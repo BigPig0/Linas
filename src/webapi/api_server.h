@@ -155,6 +155,11 @@ private:
                                  const std::string& relPath, const std::string& token,
                                  const std::string& pwQuery, const std::string& message);
 
+    /*================ 媒体：收藏与标签 ================*/
+    /** POST /api/media/favorite {path,favorite}；POST /api/media/tags {path,tags[]} */
+    void HandleMediaMeta(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                         const std::string& query, uvNetPlus::Http::CHttpResponse& response);
+
     /*================ 回收站 ================*/
     /** GET /api/trash?share= 列表；POST /api/trash/restore；POST /api/trash/purge */
     void HandleTrash(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
