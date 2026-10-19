@@ -44,6 +44,14 @@ if [ "${SKIP_UVNETPLUS:-0}" != "1" ] && [ -x "$BUILD_ROOT/uvnetplus/test_runner"
     fi
 fi
 
+step "接口文档覆盖检查"
+if python3 "$ROOT/scripts/check_api_docs.py" > /tmp/linas_apidoc.log 2>&1; then
+    ok "$(tail -1 /tmp/linas_apidoc.log)"
+else
+    bad "doc/api.md 缺少路由（见 /tmp/linas_apidoc.log）"
+    tail -12 /tmp/linas_apidoc.log
+fi
+
 step "Linas 单元测试"
 if "$BUILD_ROOT/Linas/bin/linas_test_runner" > /tmp/linas_unit.log 2>&1; then
     ok "$(grep -a 'Results:' /tmp/linas_unit.log | tail -1 | sed 's/.*Results: //')"

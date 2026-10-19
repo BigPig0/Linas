@@ -1,6 +1,7 @@
 #include "backup_manager.h"
 
 #include "backup_index.h"
+#include "schema.h"
 #include "module_registry.h"
 
 #include <algorithm>
@@ -198,6 +199,7 @@ bool CBackupManager::InitSchema() {
                  "  error    VARCHAR(1024)"
                  ");");
     m_db.Execute("CREATE INDEX IF NOT EXISTS idx_backup_history ON backup_history(task, started);");
+    CSchema::Set(m_db, "backup", 2);            // 结构版本（backup_tasks/backup_history）
     return true;
 }
 

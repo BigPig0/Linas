@@ -17,11 +17,14 @@
   </header>
 
   <section id="loginView" class="card">
-    <h2>登录</h2>
+    <h2 id="loginTitle">登录</h2>
+    <p id="bootstrapHint" class="muted" hidden>首次启动：请设置管理员账号与口令</p>
     <form id="loginForm">
       <input id="username" placeholder="用户名" value="admin" autocomplete="username">
       <input id="password" type="password" placeholder="密码" autocomplete="current-password">
-      <button type="submit">登录</button>
+      <input id="password2" type="password" placeholder="确认口令（首次设置时填写）"
+             autocomplete="new-password" hidden>
+      <button type="submit" id="loginSubmit">登录</button>
     </form>
     <p id="loginError" class="error"></p>
   </section>

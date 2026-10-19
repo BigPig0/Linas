@@ -1,0 +1,148 @@
+# Web API 参考
+
+> 校验：`python3 scripts/check_api_docs.py`（缺任一路由即失败，已接入 `scripts/ci.sh`）。
+>
+> 约定：除标注「公开」者外，所有 `/api/*` 需要 `Authorization: Bearer <token>`
+> （也接受 `X-Auth-Token` 头或 `?token=` 查询参数，便于浏览器直接访问媒体/下载）。
+> 标记「管理员」的接口对普通用户返回 403。
+
+## 认证与个人
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| POST | `/api/login` | 公开 | `{username,password}` → `{token,expiresIn,username,role}`；失败 401，限速时 429 |
+| POST | `/api/logout` | 登录 | 注销当前令牌 |
+| POST | `/api/refresh` | 登录 | 续期 → `{expiresIn,expireAt}` |
+| GET | `/api/profile` | 登录 | 当前用户 `{username,role,sessionTtl}` |
+| POST | `/api/password` | 登录 | 自助改密 `{oldPassword,newPassword}` |
+| GET | `/api/bootstrap` | 公开 | 是否需要首次引导 `{needed,minPasswordLength,requireStrongPassword}` |
+| POST | `/api/bootstrap` | 公开（仅无用户时） | 创建首个管理员；已初始化返回 409 |
+| GET | `/api/sessions` | 登录 | 在线会话列表（普通用户仅自己，管理员全部） |
+| DELETE | `/api/sessions?token=` | 登录 | 踢下线（普通用户仅自己） |
+| GET | `/api/api-tokens` | 登录 | API Token 列表（仅显示前缀） |
+| POST | `/api/api-tokens` | 登录 | 创建 `{name,scope,expiresSec}` |
+| DELETE | `/api/api-tokens?id=` | 登录 | 撤销 |
+| POST | `/api/2fa/setup` | 登录 | 生成 TOTP 密钥与 otpauth URL |
+| POST | `/api/2fa/enable` | 登录 | 用一次验证码确认启用，返回恢复码 |
+| POST | `/api/2fa/disable` | 登录 | 关闭（需口令） |
+| POST | `/api/login/2fa` | 公开 | 二步登录 `{challenge,code}` |
+
+## 系统与运维
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/api/health` | 公开 | `status=ok|degraded`、`issues[]`、模块/媒体计数 |
+| GET | `/api/system` | 管理员 | 运行状态 + 配置摘要 + `schema`（各模块结构版本） |
+| GET | `/api/logs?lines=` | 管理员 | 日志尾部（≤2000 行，回看 ≤256KiB） |
+| GET | `/api/settings` | 管理员 | 可在线修改项 + 需重启项 + 生效端口 |
+| POST | `/api/settings` | 管理员 | 修改 media/storage/web/auth 设置并热应用 |
+| POST | `/api/settings/restart` | 管理员 | `{target:"share"|"web"|"all"}` 优雅重启 |
+| GET | `/metrics` | metricsToken 或管理员令牌 | Prometheus 文本指标 |
+| GET | `/api/metrics/history?hours=&points=` | 管理员 | 容量/索引趋势（分桶平均）；`scope=volume&name=` 取卷维度 |
+| GET | `/api/audit?limit=&offset=&user=` | 管理员 | 审计记录 |
+| GET | `/api/audit/export?from=&limit=` | 管理员 | 导出 CSV（UTF-8 BOM） |
+| POST | `/api/audit/prune` | 管理员 | 按保留期立即清理 |
+
+## 用户
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/api/users` | 管理员 | 用户列表 |
+| POST | `/api/users` | 管理员 | 创建/重置 `{username,password,role}`（口令强度校验） |
+| DELETE | `/api/users?name=` | 管理员 | 删除用户 |
+
+## 存储
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/api/disks` | 登录 | 磁盘/挂载点与容量 |
+| GET | `/api/storage/pools` | 登录 | 存储池列表 |
+| POST | `/api/storage/pools` | 管理员 | 创建 `{name,path}` |
+| DELETE | `/api/storage/pools?name=` | 管理员 | 删除 |
+| GET | `/api/storage/volumes` | 登录 | 卷列表（含 quota/enforce/used） |
+| POST | `/api/storage/volumes` | 管理员 | 创建 `{pool,name,quota}` |
+| DELETE | `/api/storage/volumes?name=` | 管理员 | 删除 |
+| POST | `/api/storage/volumes/quota` | 管理员 | 配额 `{name,quota,enforce}`（enforce=硬配额） |
+| POST | `/api/storage/volumes/rename` | 管理员 | 改名 `{name,newName}` |
+| POST | `/api/storage/volumes/move` | 管理员 | 换池 `{name,pool}` |
+| POST | `/api/storage/mount` | 管理员 | 挂载 `{device,mountPoint,fsType}`（需 root） |
+| POST | `/api/storage/unmount` | 管理员 | 卸载 `{mountPoint}`（需 root） |
+| GET | `/api/storage/smart?device=` | 登录 | 单盘 SMART 明细（按需采样） |
+| GET | `/api/storage/health` | 登录 | 全部磁盘的 SMART 缓存（温度/重映射/待映射） |
+| POST | `/api/storage/smart/selftest` | 管理员 | 触发自检 `{device,type:short|long}` |
+| POST | `/api/storage/disk/sleep` | 管理员 | 磁盘休眠 `{device}`（需权限） |
+| POST | `/api/storage/disk/wake` | 管理员 | 唤醒 `{device}` |
+| GET | `/api/storage/raid` | 登录 | RAID 状态（解析 /proc/mdstat + mdadm） |
+
+## 共享
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/api/shares` | 登录 | 共享现状 + 逐服务可见性 + 生效端口 |
+| POST | `/api/shares` | 管理员 | 新建共享（写回 conf + 热重载） |
+| POST | `/api/shares/update` | 管理员 | 修改共享 |
+| DELETE | `/api/shares?name=` | 管理员 | 删除共享 |
+
+## 文件管理器 / 回收站 / 分享链接
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/api/files?share=&path=` | 登录（按共享授权） | 列目录（目录在前；含 size/mtime） |
+| GET | `/api/files/download?share=&path=` | 同上 | 下载（Range/206、Content-Disposition） |
+| PUT | `/api/files/upload?share=&path=` | 同上（需可写） | 流式上传（请求头阶段接管；配额预检 507） |
+| POST | `/api/files/mkdir?share=&path=` | 同上 | 新建目录 |
+| POST | `/api/files/rename?share=&path=` | 同上 | 重命名 `{newName}` |
+| DELETE | `/api/files?share=&path=` | 同上 | 删除（进回收站；`trash=false` 时永久删除） |
+| GET | `/api/files/zip?share=&path=` | 同上 | 目录打包下载（流式 ZIP） |
+| GET | `/api/trash?share=` | 同上（需可读） | 回收站条目 |
+| POST | `/api/trash/restore?share=` | 同上（需可写） | 还原 `{id}`；目标已存在 → 400 |
+| POST | `/api/trash/purge?share=` | 同上 | 彻底删除 `{id}`（id 为空 = 清空） |
+| GET | `/api/share-links` | 登录 | 链接列表（普通用户仅自己） |
+| POST | `/api/share-links` | 登录（需读权限） | 创建 `{share,path,password?,expiresSec?}` |
+| DELETE | `/api/share-links?id=` | 登录（本人或管理员） | 撤销 |
+| GET | `/s/<token>` | 公开 | 分享页（目录浏览/文件预览；口令链接先表单） |
+| GET | `/s/<token>/download?path=` | 公开 | 分享下载（Range/206） |
+
+## 媒体
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/api/media?limit=&offset=&q=&format=&kind=&from=&to=&geo=&album=&place=&fav=&tag=&order=` | 登录 | 媒体列表（`X-Total-Count` 返回总数） |
+| GET | `/api/media/albums?by=date|day|place|type|format&limit=&minItems=` | 登录 | 相册分组（place 会做离线反查） |
+| GET | `/api/media/thumb?path=` | 登录 | 缩略图（限制在 thumbDir 内） |
+| GET | `/api/media/file?path=` | 登录 | 原文件（Range/206；限制在 scanDir 内） |
+| POST | `/api/media/favorite` | 登录 | 收藏/取消 `{path,favorite}` |
+| POST | `/api/media/tags` | 登录 | 设置标签 `{path,tags:[]}` |
+| POST | `/api/media/dedup/scan` | 登录 | 触发重复文件扫描 |
+| GET | `/api/media/dedup` | 登录 | 重复文件分组 |
+| POST | `/api/media/remux` | 登录 | 转封装为 mp4（`{path}`，后台执行） |
+
+## 备份
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/api/backup/tasks` | 管理员 | 任务列表（含上次结果/重试/限速/校验数） |
+| POST | `/api/backup/tasks` | 管理员 | 新建 `{name,source,target,interval,mirror,snapshot,keepCount,retryCount,retryDelaySec,maxBytesPerSec,verify,enabled}` |
+| POST | `/api/backup/tasks/update` | 管理员 | 修改 |
+| DELETE | `/api/backup/tasks?name=` | 管理员 | 删除 |
+| POST | `/api/backup/run` | 管理员 | 立即执行 `{name}` → 202 |
+| GET | `/api/backup/history?task=&limit=&offset=` | 管理员 | 执行历史 |
+| GET | `/api/backup/browse?task=&version=&path=` | 管理员 | 浏览备份内容（同步目标/版本目录） |
+| GET | `/api/backup/download?task=&version=&path=` | 管理员 | 从备份下载文件（Range） |
+| POST | `/api/backup/restore` | 管理员 | 恢复 `{task,version,paths:[],target?,overwrite?}` |
+
+## 错误约定
+
+| 状态码 | 含义 |
+|---|---|
+| 400 | 参数错误（响应体 `{"error":"原因"}`） |
+| 401 | 未认证/令牌无效 |
+| 403 | 已认证但无权限（或路径越权） |
+| 404 | 资源不存在 |
+| 405 | 方法不允许 |
+| 409 | 冲突（同名/已初始化/目标存在） |
+| 413 | 请求体过大（缓冲式接口上限 64MB） |
+| 416 | Range 不可满足 |
+| 429 | 登录限速 |
+| 500 | 服务端错误 |
+| 507 | 配额不足（硬配额写入拦截） |

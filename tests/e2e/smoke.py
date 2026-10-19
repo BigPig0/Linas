@@ -153,10 +153,25 @@ def main():
         if FAILED:
             return 1
 
-        # ---- 登录 ----
+        # ---- 首次引导（默认 conf 的 adminPassword 为空 → 走引导）----
         time.sleep(0.5)
+        current_password = "admin"
+        code, body, _ = http("GET", base + "/api/bootstrap")
+        check(code == 200, "查询引导状态")
+        needed = json.loads(body).get("needed")
+        check(isinstance(needed, bool), "引导状态含 needed 字段")
+        if needed:
+            current_password = "Admin12345"
+            code, body, _ = http("POST", base + "/api/bootstrap",
+                                 {"username": "admin", "password": current_password})
+            check(code == 201, "首次引导创建管理员")
+            code, _, _ = http("POST", base + "/api/bootstrap",
+                              {"username": "x", "password": "Xyz123456"})
+            check(code == 409, "已初始化后引导关闭（409）")
+
+        # ---- 登录 ----
         code, body, _ = http("POST", base + "/api/login",
-                             {"username": "admin", "password": "admin"})
+                             {"username": "admin", "password": current_password})
         check(code == 200, "管理员登录")
         token = json.loads(body)["token"]
 
@@ -220,25 +235,30 @@ def main():
         check(code == 200 and body == b"hello\n", "匿名下载分享文件")
 
         # ---- 自助改密 ----
+        new_password = "Admin67890"
         check(http("POST", base + "/api/password", token=token,
-                   data={"oldPassword": "admin", "newPassword": "Admin12345"})[0] == 200, "自助改密")
+                   data={"oldPassword": current_password, "newPassword": new_password})[0] == 200,
+              "自助改密")
         check(http("POST", base + "/api/login",
-                   {"username": "admin", "password": "Admin12345"})[0] == 200, "新密码登录")
+                   {"username": "admin", "password": new_password})[0] == 200, "新密码登录")
+        current_password = new_password
 
         # ---- FTP（可选）----
         if not args.skip_ftp:
             try:
                 ftp = ftplib.FTP()
                 ftp.connect("127.0.0.1", ftp_port, timeout=10)
-                ftp.login("admin", "Admin12345")
+                ftp.login("admin", current_password)
                 check(True, "FTP 登录（新口令）")
                 open(os.path.join(media, "ftp_del.txt"), "w").write("x")
                 ftp.delete("public/ftp_del.txt")
                 check(not os.path.exists(os.path.join(media, "ftp_del.txt")),
                       "FTP 删除进回收站")
+                relogin = json.loads(http("POST", base + "/api/login",
+                                          {"username": "admin",
+                                           "password": current_password})[1])["token"]
                 entries = json.loads(http("GET", base + "/api/trash?share=public",
-                                          token=json.loads(http("POST", base + "/api/login",
-                                          {"username": "admin", "password": "Admin12345"})[1])["token"])[1])["entries"]
+                                          token=relogin)[1])["entries"]
                 check(any(e["path"] == "ftp_del.txt" for e in entries), "FTP 删除出现在回收站")
                 ftp.quit()
             except Exception as exc:                      # noqa: BLE001
