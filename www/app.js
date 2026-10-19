@@ -232,6 +232,7 @@ async function renderStorage(panel) {
     const quota = v.quota ? (humanSize(v.quota) + (v.enforce ? '（硬）' : '')) : '不限';
     html += `<tr><td>${v.name}</td><td>${v.pool}</td><td>${humanSize(v.used)}</td>` +
             `<td>${quota}</td><td>${humanSize(v.free)}</td><td>` +
+            `<button data-trend="${v.name}">趋势</button> ` +
             (admin ? `<button data-quota="${v.name}">配额</button> ` +
                      `<button data-rename-vol="${v.name}">改名</button> ` +
                      `<button data-move-vol="${v.name}">换池</button> ` +
@@ -266,6 +267,7 @@ async function renderStorage(panel) {
       loadTab('storage');
     }
   });
+  panel.querySelectorAll('[data-trend]').forEach(b => b.onclick = () => openVolumeTrend(b.dataset.trend));
   panel.querySelectorAll('[data-quota]').forEach(b => b.onclick = async () => {
     const input = prompt('配额（GB，0=不限）', '0');
     if (input === null) return;
@@ -645,6 +647,44 @@ function fmtTrashTs(ts) {
   const s = String(ts);
   if (s.length !== 14) return s;
   return `${s.slice(0,4)}-${s.slice(4,6)}-${s.slice(6,8)} ${s.slice(8,10)}:${s.slice(10,12)}:${s.slice(12,14)}`;
+}
+
+/*==================== 卷用量趋势 ====================*/
+
+async function openVolumeTrend(volume) {
+  let dlg = document.getElementById('trendDialog');
+  if (!dlg) {
+    dlg = document.createElement('div');
+    dlg.id = 'trendDialog';
+    dlg.className = 'modal';
+    dlg.innerHTML = '<div class="modal-box wide"><h3 id="trendTitle">卷用量趋势</h3>' +
+      '<div id="trendBody" style="margin-top:8px"></div>' +
+      '<div class="modal-actions"><button id="trendClose">关闭</button></div></div>';
+    document.body.appendChild(dlg);
+    dlg.onclick = (e) => { if (e.target === dlg) dlg.style.display = 'none'; };
+    dlg.querySelector('#trendClose').onclick = () => { dlg.style.display = 'none'; };
+  }
+  dlg.style.display = 'flex';
+  dlg.querySelector('#trendTitle').textContent = '卷用量趋势：' + volume;
+  const body = dlg.querySelector('#trendBody');
+  body.innerHTML = '<p class="muted">加载中…</p>';
+  let data = null;
+  for (const hours of [24, 24 * 7]) {
+    try {
+      data = await (await api(`/api/metrics/history?scope=volume&name=${encodeURIComponent(volume)}&hours=${hours}`)).json();
+      if (data.series && data.series.length >= 2) break;
+    } catch (e) { data = null; }
+  }
+  const series = (data && data.series) || [];
+  if (series.length < 2) {
+    body.innerHTML = '<p class="muted">采样点不足（趋势按采样周期累积；可在「系统」页调整采样间隔）</p>';
+    return;
+  }
+  const used = series.map(p => ({ ts: p.ts, value: p.total ? p.used / p.total * 100 : 0 }));
+  const last = series[series.length - 1];
+  body.innerHTML = '<div class="muted">当前 ' + humanSize(last.used) + ' / ' +
+    humanSize(last.total) + '（' + (last.total ? (last.used / last.total * 100).toFixed(1) : '0') + '%）</div>' +
+    svgTrend(used, { color: '#f59e0b', fmt: (v) => v.toFixed(0) + '%' });
 }
 
 /*==================== 重复文件检测 ====================*/

@@ -1987,9 +1987,24 @@ void CApiServer::SampleMetrics() {
         }
     }
     m_store.AddMetricSample(sample);
+
+    // 卷用量（按卷所在文件系统；与硬配额口径一致，开销恒定）
+    if(auto* storage = dynamic_cast<CStorageManager*>(m_app->FindModule("storage"))) {
+        for(const auto& volume : storage->ListVolumes()) {
+            std::error_code ec;
+            const auto space = fs::space(volume.path, ec);
+            if(ec)
+                continue;
+            const uint64_t used = space.capacity > space.available
+                                      ? space.capacity - space.available : 0;
+            storage->AddVolumeSample(volume.name, used, space.capacity);
+        }
+    }
     if(m_metricRetentionDays > 0) {
         const int64_t cutoff = sample.ts - static_cast<int64_t>(m_metricRetentionDays) * 86400;
         m_store.PruneMetricSamples(cutoff);
+        if(auto* storage = dynamic_cast<CStorageManager*>(m_app->FindModule("storage")))
+            storage->PruneVolumeSamples(cutoff);
     }
 }
 
@@ -1998,12 +2013,43 @@ void CApiServer::HandleMetricHistory(const std::string& query,
     int hours = QueryInt(query, "hours", 24);
     if(hours < 1 || hours > 24 * 30)
         hours = 24;
+    const std::string scope = QueryValue(query, "scope");
+    const std::string volumeName = UrlDecode(QueryValue(query, "name"));
     int points = QueryInt(query, "points", 60);
     if(points < 5 || points > 500)
         points = 60;
 
     const int64_t now = static_cast<int64_t>(std::time(nullptr));
     const int64_t from = now - static_cast<int64_t>(hours) * 3600;
+    if(scope == "volume") {
+        if(volumeName.empty()) {
+            SendError(response, 400, "缺少 name");
+            return;
+        }
+        auto* storage = dynamic_cast<CStorageManager*>(m_app->FindModule("storage"));
+        if(storage == nullptr) {
+            SendError(response, 503, "storage module not available");
+            return;
+        }
+        const auto raw = storage->ListVolumeSamples(volumeName, from);
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddStringToObject(root, "volume", volumeName.c_str());
+        cJSON_AddNumberToObject(root, "from", static_cast<double>(from));
+        cJSON_AddNumberToObject(root, "to", static_cast<double>(now));
+        cJSON* series = cJSON_CreateArray();
+        for(const auto& item : raw) {
+            cJSON* node = cJSON_CreateObject();
+            cJSON_AddNumberToObject(node, "ts", static_cast<double>(item.ts));
+            cJSON_AddNumberToObject(node, "used", static_cast<double>(item.used));
+            cJSON_AddNumberToObject(node, "total", static_cast<double>(item.total));
+            cJSON_AddItemToArray(series, node);
+        }
+        cJSON_AddItemToObject(root, "series", series);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
     std::vector<MetricPoint> samples;
     for(const auto& s : m_store.ListMetricSamples(from)) {
         MetricPoint p;

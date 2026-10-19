@@ -96,13 +96,8 @@ bool CStorageManager::Init(CApplication& app) {
     m_smartTempCritC = CConfig::GetInt("Storage", "smartTempCritC", 60);
     m_smartMaxRealloc = CConfig::GetInt("Storage", "smartMaxReallocated", 0);
 
-    const DbConfig dbConfig = CApplication::DatabaseConfig();   // L2：后端可切换
-    std::error_code ec;
-    if(dbConfig.backend == DbBackend::Sqlite)
-        fs::create_directories(fs::path(dbConfig.file).parent_path(), ec);
-
-    if(!m_db.Open(dbConfig) || !InitSchema()) {
-        LINAS_ERROR("存储元数据初始化失败: %s", dbConfig.Describe().c_str());
+    if(!Open(CApplication::DatabaseConfig())) {                 // L2：后端可切换
+        LINAS_ERROR("存储元数据初始化失败");
         return false;
     }
 
@@ -119,6 +114,17 @@ bool CStorageManager::Init(CApplication& app) {
             CreatePool("default", m_defaultPool);
     }
     return true;
+}
+
+bool CStorageManager::Open(const DbConfig& config) {
+    std::error_code ec;
+    if(config.backend == DbBackend::Sqlite)
+        fs::create_directories(fs::path(config.file).parent_path(), ec);
+    return m_db.Open(config) && InitSchema();
+}
+
+void CStorageManager::Close() {
+    m_db.Close();
 }
 
 bool CStorageManager::InitSchema() {
@@ -141,7 +147,31 @@ bool CStorageManager::InitSchema() {
     // 兼容旧库：补充 quota 列（已存在时失败，忽略即可）
     m_db.Execute("ALTER TABLE volumes ADD COLUMN quota BIGINT;");
     m_db.Execute("ALTER TABLE volumes ADD COLUMN enforce INTEGER;");
-    CSchema::Set(m_db, "storage", 2);           // 结构版本（pools/volumes）
+    // 版本化迁移（v3：卷用量采样表）
+    {
+        std::vector<CSchema::Step> steps = {
+            [this](CDatabase& db) { return true; },   // v1：pools/volumes（上方已建）
+            [this](CDatabase& db) { return true; },   // v2：quota/enforce（上方 ALTER）
+            [this](CDatabase& db) {                   // v3：卷用量采样
+                if(!db.Execute("CREATE TABLE IF NOT EXISTS volume_samples ("
+                               "  ts     BIGINT,"
+                               "  volume VARCHAR(128),"
+                               "  used   BIGINT,"
+                               "  total  BIGINT"
+                               ");"))
+                    return false;
+                return db.Execute("CREATE INDEX IF NOT EXISTS idx_volume_samples "
+                                  "ON volume_samples(volume, ts);");
+            },
+        };
+        if(CSchema::Current(m_db, "storage") == 0)
+            CSchema::Set(m_db, "storage", 2);
+        std::string migrationError;
+        if(!CSchema::Migrate(m_db, "storage", steps, migrationError)) {
+            LINAS_ERROR("存储结构迁移失败: %s", migrationError.c_str());
+            return false;
+        }
+    }
     m_db.Execute("CREATE INDEX IF NOT EXISTS idx_volumes_pool ON volumes(pool);");
     return ok;
 }
@@ -709,6 +739,53 @@ bool CStorageManager::FindQuotaRule(const std::string& path, QuotaRule& out) con
         }
     }
     return found;
+}
+
+bool CStorageManager::AddVolumeSample(const std::string& volume, uint64_t used,
+                                      uint64_t total) {
+    return m_db.Execute(
+        SqlDialect(m_db.Backend()).ReplacePrefix("volume_samples", "ts,volume,used,total")
+        + " VALUES(" + std::to_string(static_cast<int64_t>(std::time(nullptr))) + ",'"
+        + Escape(volume) + "'," + std::to_string(used) + "," + std::to_string(total) + ");");
+}
+
+std::vector<CStorageManager::VolumeSample> CStorageManager::ListVolumeSamples(
+    const std::string& volume, int64_t fromTs, int limit) {
+    std::vector<VolumeSample> out;
+    if(limit <= 0 || limit > 200000)
+        limit = 20000;
+    std::string sql = "SELECT ts,volume,used,total FROM volume_samples WHERE volume='"
+                      + Escape(volume) + "'";
+    if(fromTs > 0)
+        sql += " AND ts>=" + std::to_string(fromTs);
+    sql += " ORDER BY ts ASC LIMIT " + std::to_string(limit) + ";";
+    auto r = m_db.Query(sql);
+    if(r == nullptr)
+        return out;
+    while(r->Next()) {
+        VolumeSample sample;
+        sample.ts = r->GetInt64(1);
+        sample.volume = r->GetString(2);
+        sample.used = static_cast<uint64_t>(r->GetInt64(3));
+        sample.total = static_cast<uint64_t>(r->GetInt64(4));
+        out.push_back(std::move(sample));
+    }
+    return out;
+}
+
+int CStorageManager::PruneVolumeSamples(int64_t beforeTs) {
+    if(beforeTs <= 0)
+        return 0;
+    auto before = m_db.Query("SELECT COUNT(*) FROM volume_samples WHERE ts<"
+                             + std::to_string(beforeTs) + ";");
+    int64_t count = 0;
+    if(before != nullptr && before->Next())
+        count = before->GetInt64(1);
+    if(count <= 0)
+        return 0;
+    if(!m_db.Execute("DELETE FROM volume_samples WHERE ts<" + std::to_string(beforeTs) + ";"))
+        return 0;
+    return static_cast<int>(count);
 }
 
 uint64_t CStorageManager::VolumeQuotaRemaining(const std::string& path) {
