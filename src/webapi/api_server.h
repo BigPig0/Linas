@@ -282,6 +282,7 @@ private:
     unsigned                                     m_metricInterval = 300;   // 趋势采样周期（秒；0=关）
     int                                          m_metricRetentionDays = 7; // 趋势保留天数
     uint64_t                                     m_metricTimer = 0;
+    bool                                         m_lastDegraded = false;   // 健康降级边沿通知
     uint64_t                                     m_restartTimer = 0;
     int                                          m_restartRetry = 0;
     std::string                                  m_staticDir = "./www";

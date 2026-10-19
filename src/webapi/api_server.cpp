@@ -20,6 +20,7 @@
 #include "event_bus.h"
 #include "sha1.h"
 #include "log.h"
+#include "notify.h"
 #include "media_library.h"
 #include "remux.h"
 #include "storage_manager.h"
@@ -2009,6 +2010,31 @@ void CApiServer::SampleMetrics() {
         }
     }
     m_store.AddMetricSample(sample);
+
+    // 健康降级边沿：仅在 ok → degraded 的状态变化时通知一次
+    {
+        cJSON* health = cJSON_CreateObject();
+        HealthSummary(health);
+        cJSON* status = cJSON_GetObjectItemCaseSensitive(health, "status");
+        const bool degraded = cJSON_IsString(status)
+                              && std::string(status->valuestring) == "degraded";
+        if(degraded && !m_lastDegraded) {
+            std::string issues;
+            cJSON* list = cJSON_GetObjectItemCaseSensitive(health, "issues");
+            const int count = cJSON_GetArraySize(list);
+            for(int i = 0; i < count; ++i) {
+                cJSON* item = cJSON_GetArrayItem(list, i);
+                if(cJSON_IsString(item)) {
+                    if(!issues.empty())
+                        issues += "；";
+                    issues += item->valuestring;
+                }
+            }
+            CNotifier::Instance().Notify("存储/备份状态降级", issues, "warn");
+        }
+        m_lastDegraded = degraded;
+        cJSON_Delete(health);
+    }
 
     // 卷用量（按卷所在文件系统；与硬配额口径一致，开销恒定）
     if(auto* storage = dynamic_cast<CStorageManager*>(m_app->FindModule("storage"))) {

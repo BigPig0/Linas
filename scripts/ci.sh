@@ -73,6 +73,18 @@ if [ "${SKIP_E2E:-0}" != "1" ] && [ -x "$BUILD_ROOT/Linas/bin/linas-web" ]; then
     fi
 fi
 
+if [ "${SKIP_E2E:-0}" != "1" ] && [ -x "$BUILD_ROOT/Linas/bin/linas-web" ]; then
+    step "通知通道（Webhook / SMTP）"
+    if python3 "$ROOT/tests/e2e/notify.py" \
+            --web "$BUILD_ROOT/Linas/bin/linas-web" \
+            --conf "$ROOT/conf/linas.conf" --www "$ROOT/www" > /tmp/linas_notify.log 2>&1; then
+        ok "$(grep -c '\[ok\]' /tmp/linas_notify.log) 项检查通过"
+    else
+        bad "通知测试失败（日志 /tmp/linas_notify.log）"
+        grep -a '\[FAIL\]' /tmp/linas_notify.log | head -10
+    fi
+fi
+
 step "汇总"
 if [ "$FAIL" = 0 ]; then
     printf '  \033[32m全部通过\033[0m\n'

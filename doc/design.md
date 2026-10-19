@@ -185,6 +185,12 @@ HEIC/AVIF 只做识别（缩略图依赖 ffmpeg 的解码器，缺失时自动�
 `GET /api/backup/history?task=&limit=` 返回倒序记录，前端「备份」页展示最近 20 次
 （含复制/跳过/清理/校验/字节/耗时/错误）。任务结果新增 `lastBytes`/`lastVerified`。
 
+**通知（Webhook / SMTP）**：`src/core/notify.{h,cpp}` —— 调用方（任意线程）只入队，
+后台线程经 `CNet::Post` 投递到事件循环，由 uvnetplus 的 HTTP 客户端（Webhook，JSON POST）
+或 TCP 客户端（SMTP 最小客户端：EHLO/AUTH LOGIN/MAIL/RCPT/DATA，支持隐式 TLS）发送；
+发送失败仅告警，不影响主流程；队列上限 256。触发点：**备份重试用尽仍失败**、
+**健康状态 ok→degraded 边沿**（磁盘空间/SMART/备份失败导致降级时各通知一次）。
+
 **全局带宽与内容校验**：`[Backup] globalMaxBytesPerSec`（0 = 不限）为**跨任务共享**的
 令牌桶（100ms 窗口结算），与每任务 `maxBytesPerSec` 叠加；`[Backup] compareContent=true`
 时，清单中尺寸相同但 mtime 变化的文件会先比 SHA-1，内容未变则跳过（避免无谓重传，
