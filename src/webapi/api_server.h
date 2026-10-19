@@ -109,6 +109,20 @@ private:
     /** 关闭后重建 HTTP 监听（延迟执行，避免打断当前应答） */
     void RestartWebServer();
 
+    /**
+     * 带 Range 的大文件响应（媒体原文件/文件下载共用）：
+     * 支持 `Range: bytes=a-b` / `bytes=a-` / `bytes=-n` → 206 + Content-Range，
+     * 非法区间 → 416；按发送队列积压做背压，不整体读入内存。
+     */
+    void ServeFileWithRange(const uvNetPlus::Http::CHttpMsg& msg,
+                            uvNetPlus::Http::CHttpResponse& response,
+                            const std::string& fsPath, const std::string& contentType,
+                            const std::string& disposition = std::string());
+
+    /** 媒体原文件：GET /api/media/file?path= （限制在媒体扫描目录内） */
+    void ServeMediaFile(const uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                        uvNetPlus::Http::CHttpResponse& response);
+
     /** 容量/索引趋势：历史采样（GET /api/metrics/history?hours=&points=） */
     void HandleMetricHistory(const std::string& query, uvNetPlus::Http::CHttpResponse& response);
     /** 采样一次（容量/索引），按保留期清理；由定时器驱动 */

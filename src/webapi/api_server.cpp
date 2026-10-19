@@ -854,6 +854,10 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
     }
 
     // ---- 受保护接口 ----
+    if(path == "/api/media/file") {
+        ServeMediaFile(msg, query, response);
+        return;
+    }
     if(path == "/api/media/thumb") {
         ServeThumb(query, response);
         return;
@@ -1249,7 +1253,7 @@ std::string CApiServer::NormalizePath(const std::string& rawPath) {
     static const char* kKnown[] = {
         "/api/health", "/api/login", "/api/logout", "/api/refresh", "/api/system",
         "/api/logs", "/api/audit", "/api/audit/export", "/api/audit/prune", "/api/disks",
-        "/api/metrics/history", "/api/media", "/api/media/albums",
+        "/api/metrics/history", "/api/media", "/api/media/file", "/api/media/albums",
         "/api/media/thumb", "/api/shares", "/api/shares/update", "/api/users",
         "/api/backup/tasks", "/api/backup/tasks/update", "/api/backup/run",
         "/api/backup/history",
@@ -2371,6 +2375,151 @@ void CApiServer::ServeStatic(const std::string& path, uvNetPlus::Http::CHttpResp
         return;
     }
     SendBinary(response, 200, MimeType(fp.string()), body);
+}
+
+void CApiServer::ServeMediaFile(const uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                                uvNetPlus::Http::CHttpResponse& response) {
+    const std::string file = UrlDecode(QueryValue(query, "path"));
+    const std::string root = CConfig::Get("Media", "scanDir", "./media");
+    if(file.empty() || !IsUnderDir(root, file)) {
+        SendError(response, 403, "forbidden");
+        return;
+    }
+    std::error_code ec;
+    if(!fs::is_regular_file(file, ec)) {
+        SendError(response, 404, "not found");
+        return;
+    }
+    ServeFileWithRange(msg, response, file, MimeType(file));
+}
+
+void CApiServer::ServeFileWithRange(const uvNetPlus::Http::CHttpMsg& msg,
+                                    uvNetPlus::Http::CHttpResponse& response,
+                                    const std::string& fsPath, const std::string& contentType,
+                                    const std::string& disposition) {
+    std::error_code ec;
+    const uint64_t total = static_cast<uint64_t>(fs::file_size(fsPath, ec));
+    if(ec) {
+        SendError(response, 404, "not found");
+        return;
+    }
+
+    // ---- 解析 Range（仅支持单区间）----
+    uint64_t start = 0;
+    uint64_t end = total > 0 ? total - 1 : 0;
+    bool partial = false;
+    const std::string range = GetHeader(msg, "Range");
+    if(!range.empty() && range.rfind("bytes=", 0) == 0 && range.find(',') == std::string::npos) {
+        const std::string spec = range.substr(6);
+        const size_t dash = spec.find('-');
+        if(dash == std::string::npos) {
+            SendError(response, 400, "bad range");
+            return;
+        }
+        const std::string first = spec.substr(0, dash);
+        const std::string last = spec.substr(dash + 1);
+        if(first.empty()) {                       // bytes=-N → 末尾 N 字节
+            const uint64_t suffix = std::strtoull(last.c_str(), nullptr, 10);
+            if(suffix > 0) {
+                start = suffix >= total ? 0 : total - suffix;
+                partial = true;
+            }
+        } else {
+            start = std::strtoull(first.c_str(), nullptr, 10);
+            if(!last.empty()) {
+                end = std::strtoull(last.c_str(), nullptr, 10);
+                if(end >= total && total > 0)
+                    end = total - 1;
+            }
+            partial = true;
+        }
+        if(total == 0 || start >= total || start > end) {
+            std::string head = "Content-Range: bytes */" + std::to_string(total)
+                               + "\r\nContent-Length: 0\r\nAccept-Ranges: bytes\r\n";
+            response.statusCode = 416;
+            response.WriteHead(416, "Range Not Satisfiable", head);
+            response.End();
+            return;
+        }
+    }
+
+    const uint64_t length = total == 0 ? 0 : (end - start + 1);
+    std::string head;
+    head += "Content-Type: " + contentType + "\r\n";
+    head += "Content-Length: " + std::to_string(length) + "\r\n";
+    head += "Accept-Ranges: bytes\r\n";
+    head += "Cache-Control: private, max-age=60\r\n";
+    head += "X-Content-Type-Options: nosniff\r\n";
+    if(!disposition.empty())
+        head += "Content-Disposition: " + disposition + "\r\n";
+    if(partial)
+        head += "Content-Range: bytes " + std::to_string(start) + "-" + std::to_string(end)
+                + "/" + std::to_string(total) + "\r\n";
+
+    const int status = partial ? 206 : 200;
+    response.async = true;                        // 回调返回后继续发送
+    response.statusCode = status;
+    response.WriteHead(status, partial ? "Partial Content" : "", head);
+
+    if(length == 0) {
+        response.End();
+        return;
+    }
+
+    struct Stream {
+        std::shared_ptr<std::ifstream> in;
+        uint64_t remaining = 0;
+        uint64_t timer = 0;
+        bool     cancelled = false;
+    };
+    auto st = std::make_shared<Stream>();
+    st->in = std::make_shared<std::ifstream>(fsPath, std::ios::binary);
+    st->in->seekg(static_cast<std::streamoff>(start), std::ios::beg);
+    if(!*st->in) {
+        response.End();
+        return;
+    }
+    st->remaining = length;
+
+    response.OnClose = [this, st](uvNetPlus::Http::CHttpResponse&) {
+        st->cancelled = true;
+        if(st->timer != 0) {
+            m_app->Scheduler().Cancel(st->timer);
+            st->timer = 0;
+        }
+    };
+
+    // 背压：发送队列积压低于阈值才继续读下一块
+    const size_t kChunk = 256 * 1024;
+    const size_t kHighWater = 2 * 1024 * 1024;
+    auto pump = [this, &response, st, kChunk, kHighWater]() {
+        auto& res = response;
+        if(st->cancelled) {
+            m_app->Scheduler().Cancel(st->timer);
+            st->timer = 0;
+            return;
+        }
+        while(st->remaining > 0 && res.PendingBytes() < kHighWater) {
+            const size_t want = static_cast<size_t>(
+                std::min<uint64_t>(kChunk, st->remaining));
+            std::vector<char> buf(want);
+            st->in->read(buf.data(), static_cast<std::streamsize>(want));
+            const std::streamsize got = st->in->gcount();
+            if(got <= 0) {                        // 文件被截断：按已发送长度结束
+                st->remaining = 0;
+                break;
+            }
+            res.Write(std::string_view(buf.data(), static_cast<size_t>(got)));
+            st->remaining -= static_cast<uint64_t>(got);
+        }
+        if(st->remaining == 0) {
+            m_app->Scheduler().Cancel(st->timer);
+            st->timer = 0;
+            res.End();
+        }
+    };
+    st->timer = m_app->Scheduler().Every(1, pump);
+    pump();                                       // 先发第一块
 }
 
 void CApiServer::ServeThumb(const std::string& query, uvNetPlus::Http::CHttpResponse& response) {
