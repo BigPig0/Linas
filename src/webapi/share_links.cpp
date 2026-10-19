@@ -6,6 +6,7 @@
 
 #include "log.h"
 #include "sha1.h"
+#include "schema.h"
 #include "sql.h"
 
 namespace linas {
@@ -72,6 +73,7 @@ bool CShareLinks::InitSchema() {
                      ");"))
         return false;
     m_db.Execute("CREATE INDEX IF NOT EXISTS idx_share_links_token ON share_links(token);");
+    CSchema::Set(m_db, "share_links", 1);
     return true;
 }
 

@@ -1,5 +1,7 @@
 #include "storage_manager.h"
 
+#include "schema.h"
+
 #include "sql.h"
 #include "module_registry.h"
 
@@ -139,6 +141,7 @@ bool CStorageManager::InitSchema() {
     // 兼容旧库：补充 quota 列（已存在时失败，忽略即可）
     m_db.Execute("ALTER TABLE volumes ADD COLUMN quota BIGINT;");
     m_db.Execute("ALTER TABLE volumes ADD COLUMN enforce INTEGER;");
+    CSchema::Set(m_db, "storage", 2);           // 结构版本（pools/volumes）
     m_db.Execute("CREATE INDEX IF NOT EXISTS idx_volumes_pool ON volumes(pool);");
     return ok;
 }

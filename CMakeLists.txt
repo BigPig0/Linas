@@ -60,8 +60,29 @@ if(LINAS_BUILD_TESTS)
     add_subdirectory(tests)
 endif()
 
-# ---- 安装规则（可选） ----
+# ---- 安装规则 ----
+# 头文件（供二次开发；运行部署可忽略）
 install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/src/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/linas
     FILES_MATCHING PATTERN "*.h")
+# 配置与前端资源
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/conf/linas.conf
     DESTINATION ${CMAKE_INSTALL_SYSCONFDIR}/linas)
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/conf/uvlogplus.properties
+    DESTINATION ${CMAKE_INSTALL_SYSCONFDIR}/linas)
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/conf/ssh_host_rsa_key
+              ${CMAKE_CURRENT_SOURCE_DIR}/conf/ssh_host_rsa_key.pub
+    DESTINATION ${CMAKE_INSTALL_SYSCONFDIR}/linas
+    OPTIONAL)
+install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/conf/authorized_keys.d
+    DESTINATION ${CMAKE_INSTALL_SYSCONFDIR}/linas/authorized_keys.d
+    OPTIONAL)
+install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/www/
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/linas/www)
+# 文档
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/doc/design.md
+              ${CMAKE_CURRENT_SOURCE_DIR}/doc/testing.md
+    DESTINATION ${CMAKE_INSTALL_DOCDIR})
+# systemd 单元（模板：安装脚本会替换前缀）
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/packaging/systemd/linas-web.service
+              ${CMAKE_CURRENT_SOURCE_DIR}/packaging/systemd/linas-share.service
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/linas/systemd)

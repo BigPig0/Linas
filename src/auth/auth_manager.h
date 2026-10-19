@@ -51,6 +51,8 @@ public:
     /** 口令强度校验（失败时给出原因） */
     bool CheckPasswordStrength(const std::string& password, std::string& error) const;
     bool RemoveUser(const std::string& name);
+    /** 是否已有任何用户（首次启动引导用） */
+    bool HasUsers();
     bool Verify(const std::string& name, const std::string& password);
     bool GetUser(const std::string& name, User& out);
     std::vector<User> ListUsers();

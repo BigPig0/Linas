@@ -1,5 +1,6 @@
 #include "metadata.h"
 
+#include "schema.h"
 #include "sql.h"
 
 #include <cstdlib>
@@ -90,6 +91,7 @@ bool CMetadataStore::InitSchema() {
                  "  disk_total  BIGINT"
                  ");");
     m_db.Execute("CREATE INDEX IF NOT EXISTS idx_metric_ts ON metric_samples(ts);");
+    CSchema::Set(m_db, "metadata", 3);          // 结构版本（media/metric_samples）
     return true;
 }
 

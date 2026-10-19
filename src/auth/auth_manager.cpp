@@ -12,6 +12,7 @@
 #include "application.h"
 #include "config.h"
 #include "log.h"
+#include "schema.h"
 #include "sha1.h"
 
 /* NT 哈希（MD4(UTF-16LE(口令))）来自 uvnetplus：SMB/NTLM 认证与 ntHash 列使用 */
@@ -148,14 +149,21 @@ bool CAuthManager::Init(CApplication& app) {
     auto result = m_db.Query("SELECT COUNT(*) FROM users;");
     long long count = (result != nullptr && result->Next()) ? result->GetInt64(1) : 0;
     if(count == 0) {
-        std::string admin = CConfig::Get("Auth", "adminUser", "admin");
-        std::string password = CConfig::Get("Auth", "adminPassword", "admin");
-        std::string strengthError;
-        if(!CheckPasswordStrength(password, strengthError))
-            LINAS_WARN("默认管理员口令偏弱（%s），建议登录后在 Web 管理面重置",
-                       strengthError.c_str());
-        if(CreateUser(admin, password, "admin", false))   // 引导账号：策略告警放行
-            LINAS_INFO("已创建默认管理员: %s", admin.c_str());
+        // 引导策略：
+        //   * conf 显式给了 adminPassword（非空）→ 沿用旧行为直接创建（兼容既有部署）；
+        //   * 留空 → 不创建，由 Web 首次访问引导设置管理员口令（POST /api/bootstrap）。
+        const std::string admin = CConfig::Get("Auth", "adminUser", "admin");
+        const std::string password = CConfig::Get("Auth", "adminPassword", "");
+        if(password.empty()) {
+            LINAS_INFO("用户表为空且未配置 adminPassword：首次访问管理面时引导设置管理员口令");
+        } else {
+            std::string strengthError;
+            if(!CheckPasswordStrength(password, strengthError))
+                LINAS_WARN("默认管理员口令偏弱（%s），建议登录后在 Web 管理面重置",
+                           strengthError.c_str());
+            if(CreateUser(admin, password, "admin", false))   // 引导账号：策略告警放行
+                LINAS_INFO("已创建默认管理员: %s", admin.c_str());
+        }
     }
     return true;
 }
@@ -193,6 +201,7 @@ bool CAuthManager::InitSchema() {
         "  detail VARCHAR(1024)"
         ");");
     m_db.Execute("CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log(ts);");
+    CSchema::Set(m_db, "auth", 3);              // 结构版本（users/sessions/audit_log）
 
     // 存量库迁移：users 表缺 ntHash 列时补齐（老库升级，口令验证成功后回填）
     bool hasNtHash = false;
@@ -277,6 +286,12 @@ bool CAuthManager::CreateUser(const std::string& name, const std::string& passwo
         return false;
     }
     return true;
+}
+
+bool CAuthManager::HasUsers() {
+    auto result = m_db.Query("SELECT COUNT(*) FROM users;");
+    const long long count = (result != nullptr && result->Next()) ? result->GetInt64(1) : 0;
+    return count > 0;
 }
 
 bool CAuthManager::RemoveUser(const std::string& name) {

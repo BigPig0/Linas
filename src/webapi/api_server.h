@@ -135,6 +135,10 @@ private:
                           const std::string& relPath, bool write, ShareDef& share,
                           std::string& fsPath, uvNetPlus::Http::CHttpResponse& response);
 
+    /*================ 首次启动引导 ================*/
+    /** GET /api/bootstrap（是否需要引导） / POST /api/bootstrap（创建首个管理员） */
+    void HandleBootstrap(uvNetPlus::Http::CHttpMsg& msg, uvNetPlus::Http::CHttpResponse& response);
+
     /*================ 分享链接 ================*/
     /** GET/POST/DELETE /api/share-links（登录用户；普通用户仅限自己创建的） */
     void HandleShareLinks(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,

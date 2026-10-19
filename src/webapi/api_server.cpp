@@ -12,6 +12,7 @@
 #include "auth_manager.h"
 #include "config.h"
 #include "config_writer.h"
+#include "schema.h"
 #include "share_access.h"
 #include "trash.h"
 #include "share_config.h"
@@ -612,10 +613,16 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
             cJSON_AddItemToArray(modules, cJSON_CreateString(name.c_str()));
         cJSON_AddItemToObject(root, "modules", modules);
         cJSON_AddNumberToObject(root, "media", static_cast<double>(m_store.CountMedia()));
+
         HealthSummary(root);                 // status + 组件摘要（磁盘/备份/SMART）
 
         SendJson(response, root);
         cJSON_Delete(root);
+        return;
+    }
+    // ---- 首次启动引导（公开；仅在没有任何用户时可用）----
+    if(path == "/api/bootstrap") {
+        HandleBootstrap(msg, response);
         return;
     }
     if(path == "/api/login") {
@@ -2015,6 +2022,19 @@ void CApiServer::HandleSystem(uvNetPlus::Http::CHttpResponse& response)
         cJSON_AddItemToArray(modules, cJSON_CreateString(name.c_str()));
     cJSON_AddItemToObject(root, "modules", modules);
 
+    // 数据库结构版本（各模块自报）
+    {
+        cJSON* schema = cJSON_CreateObject();
+        {
+            CDatabase db;
+            if(db.Open(CApplication::DatabaseConfig())) {
+                for(const auto& kv : CSchema::All(db))
+                    cJSON_AddNumberToObject(schema, kv.first.c_str(), kv.second);
+            }
+        }
+        cJSON_AddItemToObject(root, "schema", schema);
+    }
+
     // 配置摘要（只读展示；改配置请编辑 conf 后重启对应程序）
     cJSON* config = cJSON_CreateObject();
     const DbConfig db = CApplication::DatabaseConfig();
@@ -2852,6 +2872,51 @@ const char* kPageHead =
     "</style></head><body><div class=\"wrap\">";
 
 } // namespace
+
+void CApiServer::HandleBootstrap(uvNetPlus::Http::CHttpMsg& msg,
+                                 uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
+    if(auth == nullptr) {
+        SendError(response, 503, "auth module not available");
+        return;
+    }
+
+    if(msg.method == METHOD::GET) {
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "needed", !auth->HasUsers());
+        cJSON_AddNumberToObject(root, "minPasswordLength",
+                                CConfig::GetInt("Auth", "minPasswordLength", 8));
+        cJSON_AddBoolToObject(root, "requireStrongPassword",
+                              CConfig::GetBool("Auth", "requireStrongPassword", false));
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(msg.method != METHOD::POST) {
+        SendError(response, 405, "method not allowed");
+        return;
+    }
+    if(auth->HasUsers()) {
+        SendError(response, 409, "已初始化，引导已关闭");
+        return;
+    }
+    const std::string username = JsonString(msg.content, "username");
+    const std::string password = JsonString(msg.content, "password");
+    if(username.empty() || password.empty()) {
+        SendError(response, 400, "username/password required");
+        return;
+    }
+    std::string error;
+    if(!auth->CreateUser(username, password, "admin", true, error)) {
+        SendError(response, 400, error.empty() ? "创建失败" : error.c_str());
+        return;
+    }
+    auth->Audit(username, "bootstrap", "admin", true, "首次启动创建管理员", ClientIpOf(msg));
+    LINAS_INFO("首次启动引导完成：已创建管理员 %s", username.c_str());
+    SendOk(response, 201, "created");
+}
 
 void CApiServer::HandleShareLinks(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
                                  uvNetPlus::Http::CHttpResponse& response) {

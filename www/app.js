@@ -1158,6 +1158,29 @@ async function renderUsers(panel, promise) {
 $('loginForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   $('loginError').textContent = '';
+  if (state.bootstrap) {
+    const pwd = $('password').value;
+    if (pwd !== $('password2').value) {
+      $('loginError').textContent = '两次输入的口令不一致';
+      return;
+    }
+    try {
+      const res = await fetch('/api/bootstrap', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: $('username').value, password: pwd })
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error || ('设置失败（HTTP ' + res.status + '）'));
+      }
+      state.bootstrap = false;
+      await login($('username').value, pwd);
+      showMain();
+    } catch (err) {
+      $('loginError').textContent = err.message;
+    }
+    return;
+  }
   try {
     await login($('username').value, $('password').value);
     showMain();
@@ -1233,4 +1256,20 @@ $('pwdBtn').addEventListener('click', openPasswordDialog);
 $('refreshBtn').addEventListener('click', () => loadTab(state.tab));
 document.querySelectorAll('.tab').forEach(b => b.addEventListener('click', () => loadTab(b.dataset.tab)));
 
-if (state.token) showMain(); else showLogin();
+/** 检查是否需要首次引导（无任何用户时启用引导表单） */
+async function checkBootstrap() {
+  try {
+    const info = await (await fetch('/api/bootstrap')).json();
+    state.bootstrap = !!info.needed;
+    $('loginTitle').textContent = state.bootstrap ? '首次设置' : '登录';
+    $('bootstrapHint').hidden = !state.bootstrap;
+    $('password2').hidden = !state.bootstrap;
+    $('loginSubmit').textContent = state.bootstrap ? '创建管理员并登录' : '登录';
+    if (state.bootstrap)
+      $('password').placeholder = '设置管理员口令（至少 ' + (info.minPasswordLength || 8) + ' 位）';
+  } catch (e) {
+    state.bootstrap = false;
+  }
+}
+
+if (state.token) showMain(); else { showLogin(); checkBootstrap(); }
