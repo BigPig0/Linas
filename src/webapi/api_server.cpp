@@ -275,6 +275,9 @@ void CApiServer::StartWebServer() {
                                        ? kMethods[mi] : "OTHER";
         CountRequest(method, NormalizePath(msg.path), response.statusCode ? response.statusCode : 200);
     };
+    // 连接空闲回收（秒；0 = 不回收）：大文件上传/长请求期间连接可能被视为空闲，
+    // 默认不回收，避免长传输被切断（可按需在 [Web] keepAliveSec 配置）
+    m_server->SetKeepAlive(static_cast<uint32_t>(CConfig::GetInt("Web", "keepAliveSec", 0)));
     m_server->OnWebSocket = [this](uvNetPlus::Http::CHttpServer&,
                                    uvNetPlus::WebSocket::CWebSocket& ws,
                                    uvNetPlus::WebSocket::CWebSocketMsg& msg) {

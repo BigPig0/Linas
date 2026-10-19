@@ -157,6 +157,66 @@ bool CWebDavShare::Write(const std::string& path, std::string_view data) {
     return out.good();
 }
 
+bool CWebDavShare::BeginPut(const std::string& path, uint64_t contentLength,
+                            std::string& error) {
+    error.clear();
+    const ShareDef* share = nullptr;
+    std::string rest;
+    // 权限/根目录等交给默认路径（给出更准确的状态码）
+    if(!m_manager.Resolve(m_user, path, share, rest) || share == nullptr
+       || rest.empty() || !m_manager.CanWrite(m_user, *share))
+        return false;
+
+    const fs::path fp = FsOf(*share, rest);
+    std::error_code ec;
+    if(fs::is_directory(fp, ec))
+        return false;                       // 目标是目录：交给默认路径报错
+
+    // 硬配额：按 Content-Length 预检，不足则以 507 拒绝（请求体不会被接收）
+    if(!m_manager.CheckQuota(fp.string(), contentLength, error)) {
+        LINAS_WARN("WebDAV: 拒绝流式 PUT %s（%s）", path.c_str(), error.c_str());
+        return false;                       // error 非空 → 507
+    }
+
+    if(fp.has_parent_path())
+        fs::create_directories(fp.parent_path(), ec);
+    PutState state;
+    state.out = std::make_shared<std::ofstream>(fp, std::ios::binary | std::ios::trunc);
+    if(!*state.out)
+        return false;                       // 打开失败：交给默认路径
+    state.fsPath = fp.string();
+    m_puts[path] = std::move(state);
+    return true;                            // 接管请求体
+}
+
+bool CWebDavShare::WritePut(const std::string& path, const char* data, size_t len) {
+    auto it = m_puts.find(path);
+    if(it == m_puts.end())
+        return false;
+    it->second.out->write(data, static_cast<std::streamsize>(len));
+    if(!it->second.out->good()) {
+        LINAS_WARN("WebDAV: 流式 PUT 写入失败，清理半成品 %s", it->second.fsPath.c_str());
+        it->second.out->close();
+        std::error_code ec;
+        fs::remove(it->second.fsPath, ec);
+        m_puts.erase(it);
+        return false;                       // 中止传输
+    }
+    return true;
+}
+
+void CWebDavShare::EndPut(const std::string& path, bool ok) {
+    auto it = m_puts.find(path);
+    if(it == m_puts.end())
+        return;
+    it->second.out->close();
+    if(!ok) {
+        std::error_code ec;
+        fs::remove(it->second.fsPath, ec);
+    }
+    m_puts.erase(it);
+}
+
 bool CWebDavShare::MkCol(const std::string& path) {
     const ShareDef* share = nullptr;
     std::string rest;

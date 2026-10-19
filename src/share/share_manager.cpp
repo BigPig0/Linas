@@ -295,6 +295,14 @@ bool CShareManager::RestartServices(std::string& error) {
     return true;
 }
 
+bool CShareManager::CheckQuota(const std::string& fsPath, uint64_t bytes,
+                               std::string& error) const {
+    error.clear();
+    if(m_storage == nullptr)
+        return true;
+    return m_storage->CheckWriteAllowed(fsPath, bytes, error);
+}
+
 std::map<std::string, int> CShareManager::LivePorts() const {
     std::map<std::string, int> out;
     out["ftp"] = m_server ? m_ftpPort : 0;
@@ -1478,6 +1486,9 @@ void CShareManager::StartWebDav() {
 
     m_davShare = std::make_unique<CWebDavShare>(*this);
     m_davServer = m_app->Net()->CreateHttpServer();
+    // 连接空闲回收（秒；0 = 不回收）：WebDAV 大文件传输不应被空闲超时切断
+    m_davServer->SetKeepAlive(
+        static_cast<uint32_t>(CConfig::GetInt("Share", "webdavKeepAliveSec", 0)));
 
     uvNetPlus::WebDav::CDavServer::Attach(*m_davServer, *m_davShare,
         [this](const uvNetPlus::Http::CHttpMsg& msg, uvNetPlus::Http::CHttpResponse& res) -> bool {

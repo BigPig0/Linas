@@ -77,6 +77,8 @@ public:
     bool RestartServices(std::string& error);
     /** 当前生效的监听端口（service -> port；未启用为 0） */
     std::map<std::string, int> LivePorts() const;
+    /** 硬配额校验（转发 storage 模块；未加载 storage 时永真） */
+    bool CheckQuota(const std::string& fsPath, uint64_t bytes, std::string& error) const;
     /**
      * 重启请求标记文件（`<config>.restart`）：其它进程（如 linas-web 的管理面）
      * 只需写入该文件，本进程的配置轮询会检测到并执行 RestartServices()。
