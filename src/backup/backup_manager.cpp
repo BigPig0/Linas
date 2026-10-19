@@ -1,6 +1,7 @@
 #include "backup_manager.h"
 
 #include "backup_index.h"
+#include "notify.h"
 #include "schema.h"
 #include "module_registry.h"
 
@@ -799,6 +800,8 @@ void CBackupManager::StartRun(const BackupTask& task, int attempt) {
                     }));
             } else if(!t.lastError.empty()) {
                 self->m_retriesDone.erase(t.name);
+                // 重试用尽后仍失败 → 通知（若已配置）
+                CNotifier::Instance().Notify("备份失败: " + t.name, t.lastError, "error");
             }
             delete job;
         });

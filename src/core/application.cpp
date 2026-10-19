@@ -1,4 +1,5 @@
 #include "application.h"
+#include "notify.h"
 
 #include <cctype>
 #include <fstream>
@@ -32,6 +33,7 @@ DbConfig CApplication::DatabaseConfig() {
 }
 
 CApplication::~CApplication() {
+    CNotifier::Instance().Shutdown();
     ShutdownLoop();
     CLogger::Shutdown();
 }
@@ -115,6 +117,9 @@ bool CApplication::InitLoop() {
     m_sigTerm.data = this;
     uv_signal_init(&m_loop, &m_sigTerm);
     uv_signal_start(&m_sigTerm, OnSignal, SIGTERM);
+
+    // 通知（备份失败/存储降级）：需在事件循环创建之后配置
+    CNotifier::Instance().Configure(*this);
 
     LINAS_INFO("Linas %s v%s 初始化完成", m_name.c_str(), Version());
     return true;

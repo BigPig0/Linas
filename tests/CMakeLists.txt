@@ -32,4 +32,11 @@ if(Python3_FOUND AND LINAS_BUILD_APPS)
                 --conf ${CMAKE_SOURCE_DIR}/conf/linas.conf
                 --www ${CMAKE_SOURCE_DIR}/www)
     set_tests_properties(linas_e2e PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
+
+    add_test(NAME linas_notify
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/e2e/notify.py
+                --web $<TARGET_FILE:linas-web>
+                --conf ${CMAKE_SOURCE_DIR}/conf/linas.conf
+                --www ${CMAKE_SOURCE_DIR}/www)
+    set_tests_properties(linas_notify PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
 endif()
