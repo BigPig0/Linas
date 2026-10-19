@@ -88,8 +88,12 @@ void CMediaScanner::OnScanDir(uv_fs_t* req) {
                 continue;
 
             std::string path = dir + "/" + entry.name;
-            if(entry.type == UV_DIRENT_DIR)
+            if(entry.type == UV_DIRENT_DIR) {
+                // 跳过隐藏目录（.linas-trash 回收站等）
+                if(entry.name[0] == '.')
+                    continue;
                 state->dirs.push_back(path);
+            }
             else if(entry.type == UV_DIRENT_FILE || entry.type == UV_DIRENT_LINK)
                 state->self->ProbeHeader(state, path);
         }

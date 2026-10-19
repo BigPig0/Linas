@@ -455,6 +455,21 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   前端「系统」页用**内联 SVG**（无外部图表依赖）绘制三张趋势图：
   媒体条目数、媒体容量、磁盘使用率。
 
+### 回收站（删除可还原）
+
+- 新增 `src/share/trash.{h,cpp}`：删除 → 移入 `<共享>/<[Share] trashDir>（默认 .linas-trash）/
+  <YYYYmmdd-HHMMSS[-N]>/`，其中 `meta` 记录原相对路径、`item` 为被删文件/目录（整体移动）。
+  同秒多次删除自动加 `-N` 后缀，天然避免冲突；`rename` 失败（跨设备）退化为复制 + 删除；
+  `[Share] trash=false` 关闭（删除即永久删除）。
+- 四条删除路径统一走 `CShareManager::TrashOrDelete`：Web 文件管理器 DELETE、
+  **FTP DELE/RMD**、**WebDAV DELETE**、**SMB**（uvnetplus 新增 `OnDelete` 回调，
+  返回 1 表示应用已接管 → 库跳过 unlink/rmdir）。回收站不可删除自身。
+- API：`GET /api/trash?share=`（列出 id/原路径/类型/大小/时间）、
+  `POST /api/trash/restore {share,id}`（原路径已存在则 400，不覆盖）、
+  `POST /api/trash/purge {share,id?}`（id 为空 = 清空）；均记审计（trash.restore/purge）。
+- 媒体扫描跳过以 `.` 开头的目录；文件管理器列表隐藏回收站目录。
+- 前端「文件」页新增「回收站」视图：共享选择、还原、彻底删除、清空。
+
 ### 个人资料与自助改密
 
 - `GET /api/profile`：当前用户（username/role/sessionTtl）；

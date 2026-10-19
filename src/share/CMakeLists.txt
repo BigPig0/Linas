@@ -3,6 +3,7 @@ add_library(linas_share STATIC
     share_config.cpp
     share_edit.cpp
     share_manager.cpp
+    trash.cpp
     webdav_share.cpp)
 
 target_include_directories(linas_share PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

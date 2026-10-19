@@ -410,6 +410,8 @@ async function renderFiles(panel) {
   if (!names.includes(state.filesShare))
     state.filesShare = names[0];
 
+  if (state.filesTrash) return renderTrash(panel, shares);
+
   let data = { entries: [], writable: false };
   try {
     data = await (await api(fileApiUrl('/api/files', state.filesShare, state.filesPath))).json();
@@ -431,6 +433,7 @@ async function renderFiles(panel) {
     names.map(n => `<option value="${n}"${n === state.filesShare ? ' selected' : ''}>${n}</option>`).join('') +
     '</select></label> ' +
     '<button id="filesUp">上一级</button> <button id="filesRefresh">刷新</button> ' +
+    `<button id="filesTrash">${state.filesTrash ? '返回文件' : '回收站'}</button> ` +
     (writable ? '<button id="filesMkdir">新建目录</button> ' +
       '<label class="upload">上传<input id="filesUpload" type="file" multiple hidden></label>' : '') +
     '<span class="muted">路径：' + crumb.join(' / ') + '</span></div>';
@@ -481,6 +484,11 @@ function bindFiles(panel, writable) {
   if (up) up.onclick = () => { state.filesPath = parentRel(state.filesPath); loadTab('files'); };
   const refresh = panel.querySelector('#filesRefresh');
   if (refresh) refresh.onclick = () => loadTab('files');
+  const trash = panel.querySelector('#filesTrash');
+  if (trash) trash.onclick = () => {
+    state.filesTrash = !state.filesTrash;
+    loadTab('files');
+  };
 
   const mkdir = panel.querySelector('#filesMkdir');
   if (mkdir) mkdir.onclick = async () => {
@@ -528,6 +536,82 @@ function bindFiles(panel, writable) {
     } catch (e) { alert('删除失败：' + e); }
     loadTab('files');
   });
+}
+
+async function renderTrash(panel, shares) {
+  const names = shares.map(s => s.name);
+  let data = { entries: [], enabled: true, writable: false };
+  try {
+    data = await (await api(`/api/trash?share=${encodeURIComponent(state.filesShare)}`)).json();
+  } catch (e) {
+    data = { entries: [], enabled: false, writable: false, error: String(e) };
+  }
+  let html = '<div class="toolbar files-bar">' +
+    '<label>共享：<select id="filesShare">' +
+    names.map(n => `<option value="${n}"${n === state.filesShare ? ' selected' : ''}>${n}</option>`).join('') +
+    '</select></label> ' +
+    '<button id="filesTrash">返回文件</button> <button id="filesRefresh">刷新</button> ' +
+    (data.writable && data.entries.length ? '<button id="trashEmpty">清空回收站</button> ' : '') +
+    '<span class="muted">回收站（删除的文件会先移到这里，可还原或彻底删除）' +
+    (data.enabled ? '' : '——当前已在配置中关闭（删除即永久删除）') + '</span></div>';
+
+  if (data.error) {
+    html += `<p class="error">${data.error}</p>`;
+  } else if (!data.entries.length) {
+    html += '<p class="muted">回收站为空</p>';
+  } else {
+    html += '<table><thead><tr><th>原路径</th><th>类型</th><th>大小</th><th>删除时间</th><th>操作</th></tr></thead><tbody>';
+    for (const e of data.entries) {
+      html += `<tr><td>${e.path}</td><td>${e.isDir ? '目录' : '文件'}</td>` +
+        `<td>${e.isDir ? '-' : humanSize(e.size)}</td><td>${e.ts ? fmtTrashTs(e.ts) : '-'}</td><td>` +
+        (data.writable
+          ? `<button data-tr-restore="${e.id}">还原</button> ` +
+            `<button data-tr-purge="${e.id}">彻底删除</button>`
+          : '') + '</td></tr>';
+    }
+    html += '</tbody></table>';
+  }
+  panel.innerHTML = html;
+
+  const sel = panel.querySelector('#filesShare');
+  if (sel) sel.onchange = () => { state.filesShare = sel.value; loadTab('files'); };
+  const back = panel.querySelector('#filesTrash');
+  if (back) back.onclick = () => { state.filesTrash = false; loadTab('files'); };
+  const refresh = panel.querySelector('#filesRefresh');
+  if (refresh) refresh.onclick = () => loadTab('files');
+  const empty = panel.querySelector('#trashEmpty');
+  if (empty) empty.onclick = async () => {
+    if (!confirm('清空回收站？其中的文件将被永久删除。')) return;
+    try {
+      await api(`/api/trash/purge?share=${encodeURIComponent(state.filesShare)}`,
+                { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    } catch (e) { alert('清空失败：' + e); }
+    loadTab('files');
+  };
+  panel.querySelectorAll('[data-tr-restore]').forEach(b => b.onclick = async () => {
+    try {
+      await api(`/api/trash/restore?share=${encodeURIComponent(state.filesShare)}`,
+                { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ id: b.dataset.trRestore }) });
+    } catch (e) { alert('还原失败：' + e); }
+    loadTab('files');
+  });
+  panel.querySelectorAll('[data-tr-purge]').forEach(b => b.onclick = async () => {
+    if (!confirm('彻底删除该条目？不可恢复。')) return;
+    try {
+      await api(`/api/trash/purge?share=${encodeURIComponent(state.filesShare)}`,
+                { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ id: b.dataset.trPurge }) });
+    } catch (e) { alert('删除失败：' + e); }
+    loadTab('files');
+  });
+}
+
+/** 批次名 YYYYmmdd-HHMMSS → 可读时间 */
+function fmtTrashTs(ts) {
+  const s = String(ts);
+  if (s.length !== 14) return s;
+  return `${s.slice(0,4)}-${s.slice(4,6)}-${s.slice(6,8)} ${s.slice(8,10)}:${s.slice(10,12)}:${s.slice(12,14)}`;
 }
 
 /*================ 媒体灯箱：看原图 / 播放视频 / 听音频 ================*/

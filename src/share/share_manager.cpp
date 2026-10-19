@@ -1,5 +1,6 @@
 #include "share_manager.h"
 #include "share_access.h"
+#include "trash.h"
 #include "module_registry.h"
 
 #include <cstdlib>
@@ -293,6 +294,24 @@ bool CShareManager::RestartServices(std::string& error) {
     LINAS_INFO("共享服务已重启：FTP=%d WebDAV=%d SFTP=%d SMB=%d", m_ftpPort, m_davPort,
                m_sftpPort, m_smbPort);
     WriteShareState(m_configFile, LivePorts());
+    return true;
+}
+
+bool CShareManager::TrashOrDelete(const ShareDef& share, const std::string& relPath,
+                                  std::string& error) const {
+    if(CShareTrash::Enabled()) {
+        if(CShareTrash::MoveToTrash(share, relPath, error))
+            return true;
+        LINAS_WARN("移入回收站失败（改为直接删除）: %s（%s）", relPath.c_str(), error.c_str());
+        error.clear();
+    }
+    std::error_code ec;
+    const fs::path target = (fs::path(share.path) / relPath).lexically_normal();
+    fs::remove_all(target, ec);
+    if(ec) {
+        error = "删除失败: " + ec.message();
+        return false;
+    }
     return true;
 }
 
@@ -816,10 +835,16 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
             std::string rest;
             fs::path file = fsPathOf(NormalizeVPath(session.cwd, msg.cmdParam), share, rest);
             std::error_code ec;
-            if(!file.empty() && share != nullptr && CanWrite(session.user, *share, "ftp") && fs::remove(file, ec) && !ec)
-                response.Accept();
-            else
+            if(!file.empty() && share != nullptr && CanWrite(session.user, *share, "ftp")) {
+                std::string delError;
+                const std::string rel = fs::relative(file, fs::path(share->path), ec).string();
+                if(!ec && TrashOrDelete(*share, rel, delError))
+                    response.Accept();
+                else
+                    response.Reject("删除失败");
+            } else {
                 response.Reject("删除失败");
+            }
             break;
         }
 
@@ -841,11 +866,16 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
             std::string rest;
             fs::path dir = fsPathOf(NormalizeVPath(session.cwd, msg.cmdParam), share, rest);
             std::error_code ec;
-            if(!dir.empty() && share != nullptr && CanWrite(session.user, *share, "ftp")
-               && fs::remove(dir, ec) && !ec)
-                response.Accept();
-            else
+            if(!dir.empty() && share != nullptr && CanWrite(session.user, *share, "ftp")) {
+                std::string delError;
+                const std::string rel = fs::relative(dir, fs::path(share->path), ec).string();
+                if(!ec && !rel.empty() && TrashOrDelete(*share, rel, delError))
+                    response.Accept();
+                else
+                    response.Reject("删除目录失败");
+            } else {
                 response.Reject("删除目录失败");
+            }
             break;
         }
 
@@ -1300,6 +1330,27 @@ void CShareManager::StartSmb() {
             return false;
         }
         return true;
+    };
+
+    // 删除前接管：启用回收站时移入回收站并跳过库内 unlink
+    server->OnDelete = [this](const std::string& user, const std::string& shareName,
+                              const std::string& path, bool) -> int {
+        if(!CShareTrash::Enabled())
+            return 0;                                  // 未启用：走默认删除
+        const ShareDef* share = FindShare(shareName);
+        if(share == nullptr)
+            return 0;
+        std::error_code ec;
+        const std::string rel = fs::relative(path, fs::path(share->path), ec).string();
+        if(ec || rel.empty() || rel.rfind("..", 0) == 0)
+            return 0;
+        std::string error;
+        if(TrashOrDelete(*share, rel, error)) {
+            LINAS_INFO("SMB: %s 删除 %s（已按回收站策略处理）", user.c_str(), rel.c_str());
+            return 1;                                  // 已处理
+        }
+        LINAS_WARN("SMB: 回收站处理失败（拒绝删除）%s：%s", rel.c_str(), error.c_str());
+        return -1;
     };
 
     server->OnAuth = [this](const std::string& user, const std::string&, std::string& ntHash) {

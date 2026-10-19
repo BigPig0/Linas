@@ -133,6 +133,11 @@ private:
                           const std::string& relPath, bool write, ShareDef& share,
                           std::string& fsPath, uvNetPlus::Http::CHttpResponse& response);
 
+    /*================ 回收站 ================*/
+    /** GET /api/trash?share= 列表；POST /api/trash/restore；POST /api/trash/purge */
+    void HandleTrash(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                     const std::string& query, uvNetPlus::Http::CHttpResponse& response);
+
     /** 媒体原文件：GET /api/media/file?path= （限制在媒体扫描目录内） */
     void ServeMediaFile(const uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
                         uvNetPlus::Http::CHttpResponse& response);
