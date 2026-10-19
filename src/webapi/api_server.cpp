@@ -13,6 +13,7 @@
 #include "config.h"
 #include "config_writer.h"
 #include "share_access.h"
+#include "trash.h"
 #include "share_config.h"
 #include "cJSON.h"
 #include "event_bus.h"
@@ -480,6 +481,10 @@ bool CApiServer::HasAccess(const User& user, const std::string& path,
     if(path == "/api/disks" || path.rfind("/api/media", 0) == 0)
         return true;
 
+    // 回收站：任意登录用户（逐共享判定）
+    if(path.rfind("/api/trash", 0) == 0)
+        return true;
+
     // 个人资料与自助改密：任意登录用户
     if(path == "/api/profile" || path == "/api/password")
         return true;
@@ -708,6 +713,12 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         cJSON_AddNumberToObject(root, "size", static_cast<double>(state->written));
         SendJson(response, root, 201);
         cJSON_Delete(root);
+        return;
+    }
+
+    // ---- 回收站（GET/POST，按共享权限）----
+    if(path.rfind("/api/trash", 0) == 0) {
+        HandleTrash(msg, path, query, response);
         return;
     }
 
@@ -2613,6 +2624,8 @@ void CApiServer::HandleFiles(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
             const bool isDir = entry.is_directory(itemEc);
             if(!isDir && !entry.is_regular_file(itemEc))
                 continue;                              // 跳过符号链接/设备等
+            if(entry.path().filename().string() == CShareTrash::TrashDirName())
+                continue;                              // 隐藏回收站目录
             cJSON* item = cJSON_CreateObject();
             const std::string name = entry.path().filename().string();
             cJSON_AddStringToObject(item, "name", name.c_str());
@@ -2702,18 +2715,100 @@ void CApiServer::HandleFiles(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
             SendError(response, 404, "not found");
             return;
         }
+        // 启用回收站时删除 = 移入回收站（可还原）
+        if(CShareTrash::Enabled() && !CShareTrash::IsTrashPath(fsPath)) {
+            std::string trashError;
+            if(!CShareTrash::MoveToTrash(share, relPath, trashError)) {
+                AuditAdmin("files.delete", shareName + ":" + relPath, false, trashError);
+                SendError(response, 500, trashError.c_str());
+                return;
+            }
+            AuditAdmin("files.delete", shareName + ":" + relPath, true, "移入回收站");
+            cJSON* root = cJSON_CreateObject();
+            cJSON_AddBoolToObject(root, "ok", true);
+            cJSON_AddStringToObject(root, "result", "trashed");
+            SendJson(response, root);
+            cJSON_Delete(root);
+            return;
+        }
         const auto removed = fs::remove_all(fsPath, ec);
         if(ec) {
             AuditAdmin("files.delete", shareName + ":" + relPath, false, "删除失败");
             SendError(response, 500, "delete failed");
             return;
         }
-        AuditAdmin("files.delete", shareName + ":" + relPath, true);
+        AuditAdmin("files.delete", shareName + ":" + relPath, true, "永久删除");
         cJSON* root = cJSON_CreateObject();
         cJSON_AddBoolToObject(root, "ok", true);
         cJSON_AddNumberToObject(root, "removed", static_cast<double>(removed));
         SendJson(response, root);
         cJSON_Delete(root);
+        return;
+    }
+
+    SendError(response, 405, "method not allowed");
+}
+
+void CApiServer::HandleTrash(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                             const std::string& query, uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    User user;
+    if(m_authRequired && !Authorize(msg, query, user)) {
+        SendError(response, 401, "unauthorized");
+        return;
+    }
+    const std::string shareName = UrlDecode(QueryValue(query, "share"));
+
+    if(path == "/api/trash" && msg.method == METHOD::GET) {
+        ShareDef share;
+        std::string fsPath;
+        if(!ResolveSharePath(user, shareName, "", false, share, fsPath, response))
+            return;
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddStringToObject(root, "share", share.name.c_str());
+        cJSON_AddBoolToObject(root, "enabled", CShareTrash::Enabled());
+        cJSON_AddBoolToObject(root, "writable", ShareAllowsWrite(user, share, "webdav"));
+        cJSON* entries = cJSON_CreateArray();
+        for(const auto& item : CShareTrash::List(share)) {
+            cJSON* node = cJSON_CreateObject();
+            cJSON_AddStringToObject(node, "id", item.id.c_str());
+            cJSON_AddStringToObject(node, "path", item.relPath.c_str());
+            cJSON_AddBoolToObject(node, "isDir", item.isDir);
+            cJSON_AddNumberToObject(node, "size", static_cast<double>(item.size));
+            cJSON_AddNumberToObject(node, "ts", static_cast<double>(item.ts));
+            cJSON_AddItemToArray(entries, node);
+        }
+        cJSON_AddItemToObject(root, "entries", entries);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(msg.method == METHOD::POST
+       && (path == "/api/trash/restore" || path == "/api/trash/purge")) {
+        ShareDef share;
+        std::string fsPath;
+        if(!ResolveSharePath(user, shareName, "", true, share, fsPath, response))
+            return;
+        const std::string id = JsonString(msg.content, "id");
+        std::string error;
+        if(path == "/api/trash/restore") {
+            if(!CShareTrash::Restore(share, id, error)) {
+                AuditAdmin("trash.restore", shareName + ":" + id, false, error);
+                SendError(response, 400, error.c_str());
+                return;
+            }
+            AuditAdmin("trash.restore", shareName + ":" + id, true);
+            SendOk(response, 200, "restored");
+            return;
+        }
+        if(!CShareTrash::Purge(share, id, error)) {
+            AuditAdmin("trash.purge", shareName + ":" + id, false, error);
+            SendError(response, 400, error.c_str());
+            return;
+        }
+        AuditAdmin("trash.purge", shareName + ":" + (id.empty() ? "(全部)" : id), true);
+        SendOk(response, 200, "purged");
         return;
     }
 

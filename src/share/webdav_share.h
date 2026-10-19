@@ -56,6 +56,7 @@ private:
         std::string                    fsPath;
     };
     std::map<std::string, PutState> m_puts;
+    std::string m_lastError;      // 最近一次失败原因（回收站/删除等）
 };
 
 } // namespace linas

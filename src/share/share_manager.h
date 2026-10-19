@@ -77,6 +77,10 @@ public:
     bool RestartServices(std::string& error);
     /** 当前生效的监听端口（service -> port；未启用为 0） */
     std::map<std::string, int> LivePorts() const;
+    /** 删除（启用回收站时移入回收站，否则永久删除） */
+    bool TrashOrDelete(const ShareDef& share, const std::string& relPath,
+                       std::string& error) const;
+
     /** 硬配额校验（转发 storage 模块；未加载 storage 时永真） */
     bool CheckQuota(const std::string& fsPath, uint64_t bytes, std::string& error) const;
     /**

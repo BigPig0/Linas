@@ -236,9 +236,9 @@ bool CWebDavShare::Remove(const std::string& path) {
        || rest.empty() || !m_manager.CanWrite(m_user, *share))
         return false; // 不允许删除共享根
 
-    std::error_code ec;
-    fs::remove_all(FsOf(*share, rest), ec);
-    return !ec;
+    if(m_manager.TrashOrDelete(*share, rest, m_lastError))
+        return true;
+    return false;
 }
 
 bool CWebDavShare::Copy(const std::string& src, const std::string& dst, bool overwrite) {
