@@ -707,6 +707,107 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
     m_currentUser = user.name.empty() ? "guest" : user.name;
     m_clientIp = ClientIpOf(msg);
 
+    // ---- 存储运维：SMART 自检 / 磁盘休眠 / RAID 状态 ----
+    if(path.rfind("/api/storage/smart/selftest", 0) == 0
+       || path.rfind("/api/storage/disk/", 0) == 0
+       || path == "/api/storage/raid") {
+        auto* storage = dynamic_cast<CStorageManager*>(m_app->FindModule("storage"));
+        if(storage == nullptr) {
+            SendError(response, 503, "storage module not available");
+            return;
+        }
+        if(path == "/api/storage/smart/selftest" && msg.method == METHOD::GET) {
+            std::string error;
+            const std::string device = UrlDecode(QueryValue(query, "device"));
+            const auto history = storage->SelfTestHistory(device, error);
+            cJSON* root = cJSON_CreateObject();
+            cJSON_AddStringToObject(root, "device", device.c_str());
+            if(!error.empty())
+                cJSON_AddStringToObject(root, "error", error.c_str());
+            cJSON* list = cJSON_CreateArray();
+            for(const auto& item : history) {
+                cJSON* node = cJSON_CreateObject();
+                cJSON_AddNumberToObject(node, "index", item.index);
+                cJSON_AddStringToObject(node, "type", item.type.c_str());
+                cJSON_AddStringToObject(node, "status", item.status.c_str());
+                cJSON_AddNumberToObject(node, "remaining", item.remainingPercent);
+                if(item.lifeHours >= 0)
+                    cJSON_AddNumberToObject(node, "lifeHours",
+                                            static_cast<double>(item.lifeHours));
+                cJSON_AddItemToArray(list, node);
+            }
+            cJSON_AddItemToObject(root, "history", list);
+            SendJson(response, root);
+            cJSON_Delete(root);
+            return;
+        }
+        if(path == "/api/storage/smart/selftest" && msg.method == METHOD::POST) {
+            const std::string device = JsonString(msg.content, "device");
+            std::string type = JsonString(msg.content, "type");
+            if(type.empty())
+                type = "short";
+            std::string error;
+            if(!storage->StartSelfTest(device, type, error)) {
+                AuditAdmin("storage.selftest", device, false, error);
+                SendError(response, 400, error.c_str());
+                return;
+            }
+            AuditAdmin("storage.selftest", device, true, type);
+            SendOk(response, 202, "started");
+            return;
+        }
+        if(path == "/api/storage/disk/sleep" && msg.method == METHOD::POST) {
+            const std::string device = JsonString(msg.content, "device");
+            std::string error;
+            if(!storage->SleepDisk(device, error)) {
+                AuditAdmin("storage.sleep", device, false, error);
+                SendError(response, 400, error.c_str());
+                return;
+            }
+            AuditAdmin("storage.sleep", device, true);
+            SendOk(response, 200, "sleeping");
+            return;
+        }
+        if(path == "/api/storage/disk/wake" && msg.method == METHOD::POST) {
+            const std::string device = JsonString(msg.content, "device");
+            std::string error;
+            if(!storage->WakeDisk(device, error)) {
+                AuditAdmin("storage.wake", device, false, error);
+                SendError(response, 400, error.c_str());
+                return;
+            }
+            AuditAdmin("storage.wake", device, true);
+            SendOk(response, 200, "awake");
+            return;
+        }
+        if(path == "/api/storage/raid" && msg.method == METHOD::GET) {
+            std::string error;
+            const auto arrays = storage->ListRaid(error);
+            cJSON* root = cJSON_CreateObject();
+            cJSON_AddNumberToObject(root, "count", static_cast<double>(arrays.size()));
+            if(!error.empty())
+                cJSON_AddStringToObject(root, "note", error.c_str());
+            cJSON* list = cJSON_CreateArray();
+            for(const auto& array : arrays) {
+                cJSON* node = cJSON_CreateObject();
+                cJSON_AddStringToObject(node, "name", array.name.c_str());
+                cJSON_AddStringToObject(node, "level", array.level.c_str());
+                cJSON_AddStringToObject(node, "status", array.status.c_str());
+                cJSON_AddNumberToObject(node, "totalDevices", array.totalDevices);
+                cJSON_AddNumberToObject(node, "activeDevices", array.activeDevices);
+                if(!array.detail.empty())
+                    cJSON_AddStringToObject(node, "detail", array.detail.c_str());
+                cJSON_AddItemToArray(list, node);
+            }
+            cJSON_AddItemToObject(root, "arrays", list);
+            SendJson(response, root);
+            cJSON_Delete(root);
+            return;
+        }
+        SendError(response, 405, "method not allowed");
+        return;
+    }
+
     // ---- 存储池/卷（支持 GET/POST/DELETE）----
     if(path.rfind("/api/storage/", 0) == 0) {
         HandleStorage(msg, path, query, response);

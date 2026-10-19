@@ -71,8 +71,9 @@
 | POST | `/api/storage/unmount` | 管理员 | 卸载 `{mountPoint}`（需 root） |
 | GET | `/api/storage/smart?device=` | 登录 | 单盘 SMART 明细（按需采样） |
 | GET | `/api/storage/health` | 登录 | 全部磁盘的 SMART 缓存（温度/重映射/待映射） |
-| POST | `/api/storage/smart/selftest` | 管理员 | 触发自检 `{device,type:short|long}` |
-| POST | `/api/storage/disk/sleep` | 管理员 | 磁盘休眠 `{device}`（需权限） |
+| POST | `/api/storage/smart/selftest` | 管理员 | 触发自检 `{device,type:short|long|conveyance}` |
+| GET | `/api/storage/smart/selftest?device=` | 登录 | 自检历史（类型/状态/剩余%/寿命小时） |
+| POST | `/api/storage/disk/sleep` | 管理员 | 磁盘休眠 `{device}`（hdparm，需 root） |
 | POST | `/api/storage/disk/wake` | 管理员 | 唤醒 `{device}` |
 | GET | `/api/storage/raid` | 登录 | RAID 状态（解析 /proc/mdstat + mdadm） |
 

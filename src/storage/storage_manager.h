@@ -111,6 +111,41 @@ public:
      * @return 允许写入返回 true；否则 false 并给出 error（含配额/已用/剩余）。
      */
     bool CheckWriteAllowed(const std::string& path, uint64_t addBytes, std::string& error);
+    /*================ 运维：SMART 自检 / 休眠 / RAID ================*/
+
+    /** SMART 自检历史条目（smartctl -l selftest） */
+    struct SelfTestEntry {
+        int         index = 0;
+        std::string type;
+        std::string status;
+        int         remainingPercent = -1;
+        int64_t     lifeHours = -1;
+    };
+    /** 触发一次自检（short/long）；返回 false 时 error 给原因 */
+    bool StartSelfTest(const std::string& device, const std::string& type, std::string& error);
+    /** 读取自检历史（阻塞；调用方应在工作线程或接受短阻塞） */
+    std::vector<SelfTestEntry> SelfTestHistory(const std::string& device, std::string& error);
+
+    /** 让磁盘立即休眠（hdparm -y）；失败返回原因 */
+    bool SleepDisk(const std::string& device, std::string& error);
+    /** 唤醒磁盘（读一个块，触发 spin-up） */
+    bool WakeDisk(const std::string& device, std::string& error);
+
+    /** RAID 阵列信息（解析 /proc/mdstat + mdadm --detail --scan） */
+    struct RaidArray {
+        std::string name;
+        std::string level;        // raid1 / raid5 / linear ...
+        std::string status;       // active / degraded / inactive
+        int         totalDevices = 0;
+        int         activeDevices = 0;
+        std::string detail;       // mdadm --detail 摘要（可选）
+    };
+    std::vector<RaidArray> ListRaid(std::string& error);
+    /** 从指定 mdstat 文件解析（单测用；ListRaid 读取 [Storage] mdstatPath） */
+    std::vector<RaidArray> ListRaidFrom(const std::string& mdstatPath, std::string& error);
+    /** 解析 smartctl -l selftest 的文本（单测用） */
+    static std::vector<SelfTestEntry> ParseSelfTestHistory(const std::string& text);
+
     /*================ 卷用量趋势采样 ================*/
 
     struct VolumeSample {
@@ -172,6 +207,7 @@ private:
     unsigned              m_smartInterval = 0;       // 秒；0 = 不采样
     uint64_t              m_smartTimer = 0;          // 周期采样定时器
     bool                  m_smartSampling = false;   // 采样进行中（避免重入）
+    int                   m_selfTestHours = 0;        // 周期自检间隔（小时；0=关）
     int                   m_smartTempWarnC = 50;     // 温度告警阈值
     int                   m_smartTempCritC = 60;     // 温度严重阈值
     int64_t               m_smartMaxRealloc = 0;     // 重映射扇区上限（超过即告警）
