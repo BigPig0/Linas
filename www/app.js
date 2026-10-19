@@ -355,19 +355,84 @@ async function renderMedia(panel, promise) {
   else if (by === 'format') q.set('format', album);
   const items = await (await api('/api/media?' + q.toString())).json();
 
+  state.mediaItems = items;           // 灯箱用：当前列表的原文件信息
   html += '<div class="gallery">';
-  for (const f of items) {
+  items.forEach((f, i) => {
     const thumb = f.thumb
       ? `/api/media/thumb?path=${encodeURIComponent(f.thumb)}&token=${encodeURIComponent(state.token)}`
       : '';
-    html += '<figure class="item">' +
+    html += `<figure class="item" data-media-idx="${i}">` +
       (thumb ? `<img src="${thumb}" loading="lazy" alt="">` : '<div class="noimg">无预览</div>') +
       `<figcaption>${f.name}<br><small>${f.format} · ${humanSize(f.size)}` +
       `${f.duration ? ' · ' + humanDuration(f.duration) : ''}</small></figcaption>` +
       '</figure>';
-  }
+  });
   panel.innerHTML = html + '</div>';
   bindMediaToolbar(panel, by);
+  panel.querySelectorAll('[data-media-idx]').forEach(el => {
+    el.onclick = () => openLightbox(Number(el.dataset.mediaIdx));
+  });
+}
+
+/*================ 媒体灯箱：看原图 / 播放视频 / 听音频 ================*/
+
+function mediaFileUrl(path) {
+  return `/api/media/file?path=${encodeURIComponent(path)}&token=${encodeURIComponent(state.token)}`;
+}
+
+function openLightbox(index) {
+  const items = state.mediaItems || [];
+  if (!items.length) return;
+  if (index < 0) index = 0;
+  if (index >= items.length) index = items.length - 1;
+  state.lightboxIndex = index;
+  const f = items[index];
+  let overlay = document.getElementById('lightbox');
+  if (!overlay) {
+    overlay = document.createElement('div');
+    overlay.id = 'lightbox';
+    overlay.innerHTML =
+      '<div class="lb-inner">' +
+      '<button class="lb-close" title="关闭 (Esc)">×</button>' +
+      '<button class="lb-prev" title="上一个 (←)">‹</button>' +
+      '<button class="lb-next" title="下一个 (→)">›</button>' +
+      '<div class="lb-stage"></div>' +
+      '<div class="lb-caption"></div>' +
+      '</div>';
+    document.body.appendChild(overlay);
+    overlay.onclick = (e) => { if (e.target === overlay) closeLightbox(); };
+    overlay.querySelector('.lb-close').onclick = closeLightbox;
+    overlay.querySelector('.lb-prev').onclick = (e) => { e.stopPropagation(); openLightbox(state.lightboxIndex - 1); };
+    overlay.querySelector('.lb-next').onclick = (e) => { e.stopPropagation(); openLightbox(state.lightboxIndex + 1); };
+    document.addEventListener('keydown', (e) => {
+      if (!document.getElementById('lightbox')) return;
+      if (e.key === 'Escape') closeLightbox();
+      else if (e.key === 'ArrowLeft') openLightbox(state.lightboxIndex - 1);
+      else if (e.key === 'ArrowRight') openLightbox(state.lightboxIndex + 1);
+    });
+  }
+  overlay.style.display = 'flex';
+  const stage = overlay.querySelector('.lb-stage');
+  const src = mediaFileUrl(f.path);
+  if (f.kind === 'video') {
+    stage.innerHTML = `<video src="${src}" controls autoplay playsinline></video>`;
+  } else if (f.kind === 'audio') {
+    stage.innerHTML = `<div class="lb-audio"><div class="lb-audio-name">${f.name}</div>` +
+                      `<audio src="${src}" controls autoplay></audio></div>`;
+  } else {
+    stage.innerHTML = `<img src="${src}" alt="">`;
+  }
+  overlay.querySelector('.lb-caption').textContent =
+    `${f.name} · ${f.format} · ${humanSize(f.size)}` +
+    (f.duration ? ` · ${humanDuration(f.duration)}` : '') +
+    `（${index + 1}/${items.length}）`;
+}
+
+function closeLightbox() {
+  const overlay = document.getElementById('lightbox');
+  if (!overlay) return;
+  overlay.style.display = 'none';
+  overlay.querySelector('.lb-stage').innerHTML = '';   // 停止播放
 }
 
 function bindMediaToolbar(panel, by) {

@@ -95,3 +95,28 @@ pre.logs { max-height: 420px; overflow: auto; background: #1f2328; color: #d5d8d
 .trends { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin: 8px 0 16px; }
 .trends > div { background: #fafafa; border: 1px solid #eee; border-radius: 6px; padding: 8px; }
 .trends .muted { margin-bottom: 4px; }
+
+/* 媒体灯箱 */
+#lightbox { position: fixed; inset: 0; background: rgba(0,0,0,.86); display: none;
+  align-items: center; justify-content: center; z-index: 200; }
+#lightbox .lb-inner { position: relative; max-width: 94vw; max-height: 92vh; color: #eee;
+  display: flex; flex-direction: column; align-items: center; }
+#lightbox .lb-stage { display: flex; align-items: center; justify-content: center;
+  max-width: 94vw; max-height: 82vh; }
+#lightbox .lb-stage img, #lightbox .lb-stage video { max-width: 94vw; max-height: 82vh;
+  object-fit: contain; border-radius: 4px; background: #000; }
+#lightbox .lb-audio { display: flex; flex-direction: column; gap: 12px; align-items: center;
+  padding: 32px 48px; background: #1c1c1c; border-radius: 8px; }
+#lightbox .lb-audio audio { width: 420px; max-width: 80vw; }
+#lightbox .lb-caption { margin-top: 10px; font-size: 13px; color: #bbb; text-align: center; }
+#lightbox button { position: absolute; background: rgba(255,255,255,.12); color: #fff;
+  border: 0; border-radius: 50%; cursor: pointer; font-size: 26px; line-height: 1;
+  width: 40px; height: 40px; }
+#lightbox button:hover { background: rgba(255,255,255,.28); }
+#lightbox .lb-close { top: -8px; right: -8px; }
+#lightbox .lb-prev { left: -52px; top: 50%; transform: translateY(-50%); }
+#lightbox .lb-next { right: -52px; top: 50%; transform: translateY(-50%); }
+.gallery .item { cursor: zoom-in; }
+@media (max-width: 720px) {
+  #lightbox .lb-prev { left: 4px; } #lightbox .lb-next { right: 4px; }
+}
