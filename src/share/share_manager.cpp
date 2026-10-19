@@ -1186,6 +1186,19 @@ void CShareManager::StartSftp() {
     server->OnSftpAccess = [this](const std::string& user, const std::string& path, bool write) {
         return SftpAllowed(user, path, write);
     };
+    // 硬配额：SFTP 每次 WRITE 前按字节校验（拒绝时 PERMISSION_DENIED）
+    server->OnSftpWrite = [this](const std::string& user, const std::string& path,
+                                 uint64_t offset, size_t length) {
+        if(m_storage == nullptr || length == 0)
+            return true;
+        std::string quotaError;
+        if(!m_storage->CheckWriteAllowed(path, length, quotaError)) {
+            LINAS_WARN("SFTP: 拒绝 %s 写入 %s（+%zu@%llu，%s）", user.c_str(), path.c_str(),
+                       length, static_cast<unsigned long long>(offset), quotaError.c_str());
+            return false;
+        }
+        return true;
+    };
     server->OnListen = [](uvNetPlus::Ssh::CSSHServer&, std::string_view err) {
         if(err.empty())
             LINAS_INFO("SFTP 服务已就绪");
@@ -1294,6 +1307,21 @@ void CShareManager::StartSmb() {
     server->SetDomainName(m_smbDomain);
 
     // NTLMv2 认证：用户名/口令由 auth 模块校验（取存储的 NT 哈希）或回退凭据
+    // 硬配额：SMB 每次 WRITE 前按字节校验（拒绝时回 STATUS_DISK_FULL）
+    server->OnWrite = [this](const std::string& user, const std::string& share,
+                             const std::string& path, uint64_t offset, uint32_t length) {
+        if(m_storage == nullptr || length == 0)
+            return true;
+        std::string quotaError;
+        if(!m_storage->CheckWriteAllowed(path, length, quotaError)) {
+            LINAS_WARN("SMB: 拒绝 %s 写入 %s/%s（+%u@%llu，%s）", user.c_str(), share.c_str(),
+                       path.c_str(), length, static_cast<unsigned long long>(offset),
+                       quotaError.c_str());
+            return false;
+        }
+        return true;
+    };
+
     server->OnAuth = [this](const std::string& user, const std::string&, std::string& ntHash) {
         if(SmbAuth(user, ntHash)) {
             if(m_auth != nullptr)

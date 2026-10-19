@@ -155,6 +155,20 @@ private:
     int                   m_smartTempWarnC = 50;     // 温度告警阈值
     int                   m_smartTempCritC = 60;     // 温度严重阈值
     int64_t               m_smartMaxRealloc = 0;     // 重映射扇区上限（超过即告警）
+
+    /** 硬配额规则缓存（避免每次写入都查库；TTL 2 秒，SetQuota 后立即失效） */
+    struct QuotaRule {
+        std::string path;      // 卷目录（规范化）
+        std::string name;
+        uint64_t    quota = 0;
+    };
+    mutable std::vector<QuotaRule> m_quotaRules;
+    mutable int64_t                m_quotaRulesMs = 0;
+    mutable std::mutex             m_quotaMutex;
+    /** 刷新硬配额规则（TTL 内复用） */
+    void RefreshQuotaRules() const;
+    /** 查找 path 所属的硬配额卷（最长前缀）；命中返回 true 并填充 out（拷贝，避免悬垂） */
+    bool FindQuotaRule(const std::string& path, QuotaRule& out) const;
     uint64_t              m_timer = 0;
     unsigned              m_interval = 30;
     std::string           m_defaultPool;

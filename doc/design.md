@@ -239,9 +239,14 @@ after 阶段回事件循环写库并发布 `backup.task` 事件（webapi 转发�
   - **WebDAV PUT**：按 `Content-Length` 预检，超限返回 **507 Insufficient Storage**；
   - **FTP STOR/APPE**：开始前查余量（无余量回 552），流式写入时累计字节，超限即中断、
     关闭并**删除已写的不完整文件**（客户端看到传输中断）；
-  - **SFTP**：`OnSftpAccess(write)` 时检查余量，无余量拒绝（Permission denied）；
-  - **SMB**：uvnetplus 的 SMB 服务内部完成文件写入，暂无写钩子 → 未接入（见待办）。
+  - **SFTP**：uvnetplus 新增 `OnSftpWrite(user, path, offset, len)`——每次 WRITE 前按字节
+    校验（超限回 PERMISSION_DENIED）；`OnSftpAccess(write)` 仍做路径/权限判定；
+  - **SMB**：uvnetplus 新增 `OnWrite(user, share, path, offset, len)`——每次 WRITE 前按字节
+    校验（超限回 `STATUS_DISK_FULL`）；
+  - 配额规则带 2 秒缓存（`SetQuota` 立即失效），避免每次写入都查库；用量仍按 statvfs 实时取。
 - `linas-share` 的模块列表加入 `storage`（配额校验需要），操作记审计 `storage.quota`。
+- 实测：SMB/SFTP 上传超配额被拒（SMB `STATUS_DISK_FULL`、SFTP `PermissionError`），
+  余量充足时 100KiB/2MiB 上传成功且落盘内容 SHA-1 一致。
 
 ### 媒体：HEIC/AVIF 缩略图与离线反向地理编码
 

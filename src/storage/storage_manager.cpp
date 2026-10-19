@@ -17,6 +17,8 @@
 #include <windows.h>
 #else
 #include <fstream>
+#include <chrono>
+#include <mutex>
 #include <sstream>
 #include <sys/mount.h>
 #include <sys/statvfs.h>
@@ -356,6 +358,7 @@ bool CStorageManager::CreateVolume(const std::string& poolName, const std::strin
 }
 
 bool CStorageManager::SetQuota(const std::string& name, uint64_t quota, bool enforce) {
+    m_quotaRulesMs = 0;                           // 配额变更后立即失效缓存
     return m_db.Execute("UPDATE volumes SET quota=" + std::to_string(quota)
                         + ", enforce=" + (enforce ? "1" : "0")
                         + " WHERE name='" + Escape(name) + "';");
@@ -661,69 +664,79 @@ SmartInfo CStorageManager::Smart(const std::string& device) {
     return info;
 }
 
-uint64_t CStorageManager::VolumeQuotaRemaining(const std::string& path) {
-    const auto volumes = ListVolumes();
-    const StorageVolume* best = nullptr;
-    size_t bestLen = 0;
-    std::error_code ec;
-    const std::string target = fs::weakly_canonical(fs::path(path), ec).string();
-    for(const auto& v : volumes) {
+void CStorageManager::RefreshQuotaRules() const {
+    const int64_t now = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+    std::lock_guard<std::mutex> lock(m_quotaMutex);
+    if(m_quotaRulesMs != 0 && now - m_quotaRulesMs < 2000)
+        return;                                   // TTL 内复用
+    m_quotaRules.clear();
+    for(const auto& v : const_cast<CStorageManager*>(this)->ListVolumes()) {
         if(v.quota == 0 || !v.enforce)
             continue;
-        const std::string base = fs::weakly_canonical(fs::path(v.path), ec).string();
-        if(target.compare(0, base.size(), base) != 0)
+        QuotaRule rule;
+        std::error_code ec;
+        rule.path = fs::weakly_canonical(fs::path(v.path), ec).string();
+        rule.name = v.name;
+        rule.quota = v.quota;
+        m_quotaRules.push_back(std::move(rule));
+    }
+    m_quotaRulesMs = now;
+}
+
+bool CStorageManager::FindQuotaRule(const std::string& path, QuotaRule& out) const {
+    std::lock_guard<std::mutex> lock(m_quotaMutex);
+    std::error_code ec;
+    const std::string target = fs::weakly_canonical(fs::path(path), ec).string();
+    if(target.empty())
+        return false;
+    bool found = false;
+    size_t bestLen = 0;
+    for(const auto& rule : m_quotaRules) {
+        if(rule.path.size() > target.size())
             continue;
-        if(target.size() != base.size() && target[base.size()] != '/')
+        if(target.compare(0, rule.path.size(), rule.path) != 0)
             continue;
-        if(base.size() > bestLen) {
-            best = &v;
-            bestLen = base.size();
+        if(target.size() != rule.path.size() && target[rule.path.size()] != '/')
+            continue;
+        if(rule.path.size() > bestLen) {
+            out = rule;
+            bestLen = rule.path.size();
+            found = true;
         }
     }
-    if(best == nullptr)
-        return UINT64_MAX;                      // 未启用硬配额
+    return found;
+}
+
+uint64_t CStorageManager::VolumeQuotaRemaining(const std::string& path) {
+    RefreshQuotaRules();
+    QuotaRule rule;
+    if(!FindQuotaRule(path, rule))
+        return UINT64_MAX;                        // 未启用硬配额
     std::error_code spaceEc;
-    const auto space = fs::space(best->path, spaceEc);
+    const auto space = fs::space(rule.path, spaceEc);
     if(spaceEc)
-        return UINT64_MAX;                      // 取不到用量：不拦截（保守）
+        return UINT64_MAX;                        // 取不到用量：不拦截（保守）
     const uint64_t used = space.capacity > space.available ? space.capacity - space.available : 0;
-    return used >= best->quota ? 0 : best->quota - used;
+    return used >= rule.quota ? 0 : rule.quota - used;
 }
 
 bool CStorageManager::CheckWriteAllowed(const std::string& path, uint64_t addBytes,
                                         std::string& error) {
     error.clear();
-    // 先找最长前缀匹配的硬配额卷，以便错误信息里带卷名与数字
-    const auto volumes = ListVolumes();
-    const StorageVolume* best = nullptr;
-    size_t bestLen = 0;
-    std::error_code ec;
-    const std::string target = fs::weakly_canonical(fs::path(path), ec).string();
-    for(const auto& v : volumes) {
-        if(v.quota == 0 || !v.enforce)
-            continue;
-        const std::string base = fs::weakly_canonical(fs::path(v.path), ec).string();
-        if(target.compare(0, base.size(), base) != 0)
-            continue;
-        if(target.size() != base.size() && target[base.size()] != '/')
-            continue;
-        if(base.size() > bestLen) {
-            best = &v;
-            bestLen = base.size();
-        }
-    }
-    if(best == nullptr)
+    RefreshQuotaRules();
+    QuotaRule rule;
+    if(!FindQuotaRule(path, rule))
         return true;
-
     std::error_code spaceEc;
-    const auto space = fs::space(best->path, spaceEc);
+    const auto space = fs::space(rule.path, spaceEc);
     if(spaceEc)
-        return true;                            // 无法统计：放行（避免误伤）
+        return true;                              // 无法统计：放行（避免误伤）
     const uint64_t used = space.capacity > space.available ? space.capacity - space.available : 0;
-    const uint64_t remaining = used >= best->quota ? 0 : best->quota - used;
+    const uint64_t remaining = used >= rule.quota ? 0 : rule.quota - used;
     const bool ok = addBytes == 0 ? remaining > 0 : addBytes <= remaining;
     if(!ok) {
-        error = "卷「" + best->name + "」配额不足：配额 " + std::to_string(best->quota)
+        error = "卷「" + rule.name + "」配额不足：配额 " + std::to_string(rule.quota)
                 + " 字节，已用 " + std::to_string(used) + "，本次需要 "
                 + std::to_string(addBytes) + "，剩余 " + std::to_string(remaining);
         LINAS_WARN("硬配额拦截写入 %s：%s", path.c_str(), error.c_str());
