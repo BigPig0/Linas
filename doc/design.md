@@ -500,6 +500,21 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - 媒体扫描跳过以 `.` 开头的目录；文件管理器列表隐藏回收站目录。
 - 前端「文件」页新增「回收站」视图：共享选择、还原、彻底删除、清空。
 
+### 存储运维：SMART 自检 / 磁盘休眠 / RAID 状态
+
+- **SMART 自检**：`POST /api/storage/smart/selftest {device,type:short|long|conveyance}` 调用
+  `[Storage] smartctlBin -t <type> <dev>`；`GET /api/storage/smart/selftest?device=`
+  解析 `-l selftest`（序号/类型/状态/剩余%/寿命小时）；`[Storage] smartSelfTestHours`
+  （0=关）按小时对所有磁盘做短自检。设备路径做白名单校验（防命令注入）。
+- **磁盘休眠**：`POST /api/storage/disk/sleep {device}` 调 `hdparm -y`（通常需 root，
+  失败返回系统原因）；`wake` 读取一个块触发 spin-up（不依赖 hdparm）。
+- **RAID 状态**：`GET /api/storage/raid` 解析 `[Storage] mdstatPath`（默认 /proc/mdstat）
+  的阵列名/级别/状态/成员数（`[n/m]` 与 `[UU_]` 判定 degraded/inactive），并用
+  `mdadm --detail --scan` 补充明细（不存在则跳过）；无 mdstat 时返回 `note` 而非报错。
+- 可测性：`ListRaidFrom(path)` 与 `ParseSelfTestHistory(text)` 为纯解析入口，
+  单测覆盖健康/降级/inactive 与自检历史；前端磁盘页提供「自检/休眠」，
+  存储页展示 RAID 表（降级橙色、inactive 红色）。
+
 ### 认证增强：会话管理 / API Token / 两步验证
 
 - **会话管理**：`sessions` 增加 `ip/createdAt/lastSeenAt`（旧库 ALTER 迁移）；

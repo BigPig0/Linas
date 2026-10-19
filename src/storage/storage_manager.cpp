@@ -101,6 +101,20 @@ bool CStorageManager::Init(CApplication& app) {
         return false;
     }
 
+    // 周期 SMART 自检（小时；0 = 关闭）
+    m_selfTestHours = CConfig::GetInt("Storage", "smartSelfTestHours", 0);
+    if(m_selfTestHours > 0) {
+        app.Scheduler().Every(static_cast<uint64_t>(m_selfTestHours) * 3600ul * 1000ul,
+                              [this]() {
+            for(const auto& disk : Disks()) {
+                std::string error;
+                if(!StartSelfTest(disk.name, "short", error))
+                    LINAS_WARN("周期自检失败 %s: %s", disk.name.c_str(), error.c_str());
+            }
+        });
+        LINAS_INFO("已启用周期 SMART 自检：每 %d 小时（短自检）", m_selfTestHours);
+    }
+
     Refresh();
 
     if(!m_defaultPool.empty()) {
@@ -558,7 +572,8 @@ SmartInfo CStorageManager::Smart(const std::string& device) {
         }
     }
 
-    std::string command = "smartctl -H -A " + device + " 2>&1";
+    const std::string smartctl = CConfig::Get("Storage", "smartctlBin", "smartctl");
+    std::string command = smartctl + " -H -A " + device + " 2>&1";
     FILE* pipe = popen(command.c_str(), "r");
     if(pipe == nullptr) {
         info.detail = "无法执行 smartctl";
@@ -786,6 +801,282 @@ int CStorageManager::PruneVolumeSamples(int64_t beforeTs) {
     if(!m_db.Execute("DELETE FROM volume_samples WHERE ts<" + std::to_string(beforeTs) + ";"))
         return 0;
     return static_cast<int>(count);
+}
+
+
+/*====================== 运维：SMART 自检 / 休眠 / RAID ======================*/
+
+namespace {
+
+/** 设备路径白名单（防命令注入） */
+bool SafeDevice(const std::string& device) {
+    if(device.rfind("/dev/", 0) != 0)
+        return false;
+    for(char c : device) {
+        if(!(std::isalnum(static_cast<unsigned char>(c)) || c == '/' || c == '.' || c == '_'
+             || c == '-'))
+            return false;
+    }
+    return true;
+}
+
+/** 执行命令并收集 stdout（2>&1）；返回退出码 */
+int RunCapture(const std::string& command, std::string& output) {
+    output.clear();
+    FILE* pipe = popen(command.c_str(), "r");
+    if(pipe == nullptr)
+        return -1;
+    char buffer[4096];
+    while(fgets(buffer, sizeof(buffer), pipe) != nullptr)
+        output.append(buffer);
+    const int status = pclose(pipe);
+    return status;
+}
+
+std::string Trim(const std::string& s) {
+    size_t b = 0, e = s.size();
+    while(b < e && std::isspace(static_cast<unsigned char>(s[b])))
+        ++b;
+    while(e > b && std::isspace(static_cast<unsigned char>(s[e - 1])))
+        --e;
+    return s.substr(b, e - b);
+}
+
+} // namespace
+
+bool CStorageManager::StartSelfTest(const std::string& device, const std::string& type,
+                                    std::string& error) {
+    error.clear();
+    if(!SafeDevice(device)) {
+        error = "非法设备路径";
+        return false;
+    }
+    if(type != "short" && type != "long" && type != "conveyance") {
+        error = "自检类型需为 short/long/conveyance";
+        return false;
+    }
+    const std::string bin = CConfig::Get("Storage", "smartctlBin", "smartctl");
+    std::string output;
+    const int rc = RunCapture(bin + " -t " + type + " " + device + " 2>&1", output);
+    if(rc != 0) {
+        error = "smartctl 执行失败（" + std::to_string(rc) + "）：" + Trim(output).substr(0, 160);
+        LINAS_WARN("SMART 自检失败 %s: %s", device.c_str(), error.c_str());
+        return false;
+    }
+    LINAS_INFO("已触发 SMART %s 自检: %s", type.c_str(), device.c_str());
+    return true;
+}
+
+std::vector<CStorageManager::SelfTestEntry> CStorageManager::SelfTestHistory(
+    const std::string& device, std::string& error) {
+    error.clear();
+    std::vector<SelfTestEntry> out;
+    if(!SafeDevice(device)) {
+        error = "非法设备路径";
+        return out;
+    }
+    const std::string bin = CConfig::Get("Storage", "smartctlBin", "smartctl");
+    std::string output;
+    if(RunCapture(bin + " -l selftest " + device + " 2>&1", output) != 0) {
+        error = "smartctl 执行失败";
+        return out;
+    }
+    return ParseSelfTestHistory(output);
+}
+
+std::vector<CStorageManager::SelfTestEntry> CStorageManager::ParseSelfTestHistory(
+    const std::string& text) {
+    std::vector<SelfTestEntry> out;
+    // 行形如：
+    // # 1  Short offline  Completed without error  00%  1234  -
+    std::istringstream lines(text);
+    std::string line;
+    while(std::getline(lines, line)) {
+        const std::string trimmed = Trim(line);
+        if(trimmed.size() < 4 || trimmed[0] != '#')
+            continue;
+        std::istringstream fields(trimmed.substr(1));
+        SelfTestEntry entry;
+        std::string type1, type2;
+        if(!(fields >> entry.index >> type1 >> type2))
+            continue;
+        entry.type = type1 + (type2.empty() ? "" : " " + type2);
+        const size_t percent = trimmed.find('%');
+        if(percent != std::string::npos) {
+            size_t begin = percent;
+            while(begin > 0 && std::isdigit(static_cast<unsigned char>(trimmed[begin - 1])))
+                --begin;
+            entry.remainingPercent = std::atoi(trimmed.substr(begin, percent - begin).c_str());
+            std::string before = Trim(trimmed.substr(0, begin));
+            const size_t typePos = before.find(type2);
+            entry.status = typePos != std::string::npos
+                               ? Trim(before.substr(typePos + type2.size()))
+                               : before;
+            std::istringstream rest(trimmed.substr(percent + 1));
+            std::string token;
+            while(rest >> token) {
+                bool digits = !token.empty();
+                for(char c : token)
+                    if(!std::isdigit(static_cast<unsigned char>(c)))
+                        digits = false;
+                if(digits) {
+                    entry.lifeHours = std::strtoll(token.c_str(), nullptr, 10);
+                    break;
+                }
+            }
+        }
+        out.push_back(std::move(entry));
+    }
+    return out;
+}
+
+bool CStorageManager::SleepDisk(const std::string& device, std::string& error) {
+    error.clear();
+    if(!SafeDevice(device)) {
+        error = "非法设备路径";
+        return false;
+    }
+    const std::string bin = CConfig::Get("Storage", "hdparmBin", "hdparm");
+    std::string output;
+    const int rc = RunCapture(bin + " -y " + device + " 2>&1", output);
+    if(rc != 0) {
+        error = "hdparm 执行失败（需安装 hdparm 且通常需要 root）："
+                + Trim(output).substr(0, 160);
+        LINAS_WARN("磁盘休眠失败 %s: %s", device.c_str(), error.c_str());
+        return false;
+    }
+    LINAS_INFO("磁盘已休眠: %s", device.c_str());
+    return true;
+}
+
+bool CStorageManager::WakeDisk(const std::string& device, std::string& error) {
+    error.clear();
+    if(!SafeDevice(device)) {
+        error = "非法设备路径";
+        return false;
+    }
+    // 读取一个块即可触发 spin-up（不依赖 hdparm）
+    FILE* fp = fopen(device.c_str(), "rb");
+    if(fp == nullptr) {
+        error = "无法打开设备（权限不足？）";
+        return false;
+    }
+    char block[512];
+    const size_t got = fread(block, 1, sizeof(block), fp);
+    fclose(fp);
+    if(got == 0) {
+        error = "读取设备失败";
+        return false;
+    }
+    LINAS_INFO("磁盘已唤醒: %s", device.c_str());
+    return true;
+}
+
+std::vector<CStorageManager::RaidArray> CStorageManager::ListRaid(std::string& error) {
+    return ListRaidFrom(CConfig::Get("Storage", "mdstatPath", "/proc/mdstat"), error);
+}
+
+std::vector<CStorageManager::RaidArray> CStorageManager::ListRaidFrom(
+    const std::string& mdstatPath, std::string& error) {
+    error.clear();
+    std::vector<RaidArray> out;
+    std::ifstream in(mdstatPath);
+    if(!in.is_open()) {
+        error = "无法读取 " + mdstatPath + "（内核未启用 RAID 或权限不足）";
+        return out;
+    }
+    std::string line;
+    RaidArray current;
+    bool inArray = false;
+    auto flush = [&out, &current, &inArray]() {
+        if(inArray && !current.name.empty()) {
+            if(current.activeDevices == 0)
+                current.status = "inactive";
+            else if(current.totalDevices > 0 && current.activeDevices < current.totalDevices)
+                current.status = "degraded";
+            else if(current.status.empty())
+                current.status = "active";
+            out.push_back(current);
+        }
+        current = RaidArray();
+        inArray = false;
+    };
+    // 从一行里找 "[n/m]"（成员数/活动数）与 "[U_...]"（成员状态位）
+    auto scanProgress = [](const std::string& text, RaidArray& array) {
+        size_t pos = 0;
+        while((pos = text.find('[', pos)) != std::string::npos) {
+            const size_t close = text.find(']', pos);
+            if(close == std::string::npos)
+                break;
+            const std::string inner = text.substr(pos + 1, close - pos - 1);
+            const size_t slash = inner.find('/');
+            bool digits = slash != std::string::npos && slash > 0 && slash + 1 < inner.size();
+            if(digits) {
+                for(char c : inner) {
+                    if(c != '/' && !std::isdigit(static_cast<unsigned char>(c))) {
+                        digits = false;
+                        break;
+                    }
+                }
+            }
+            if(digits) {
+                array.totalDevices = std::atoi(inner.substr(0, slash).c_str());
+                array.activeDevices = std::atoi(inner.c_str() + slash + 1);
+            } else if(inner.find('U') != std::string::npos
+                      || inner.find('_') != std::string::npos) {
+                if(inner.find('_') != std::string::npos)
+                    array.status = "degraded";
+            }
+            pos = close + 1;
+        }
+    };
+
+    while(std::getline(in, line)) {
+        const std::string trimmed = Trim(line);
+        if(trimmed.empty()) {
+            flush();
+            continue;
+        }
+        if(trimmed.rfind("Personalities", 0) == 0 || trimmed.rfind("unused devices", 0) == 0)
+            continue;
+        // 阵列头：md0 : active raid1 sda1[0] sdb1[1]
+        if(trimmed[0] != ' ' && trimmed.find(" : ") != std::string::npos) {
+            flush();
+            const size_t colon = trimmed.find(" : ");
+            current.name = Trim(trimmed.substr(0, colon));
+            std::istringstream rest(trimmed.substr(colon + 3));
+            std::string token;
+            if(rest >> token)
+                current.status = token;               // active / inactive
+            if(rest >> token)
+                current.level = token;                // raid1 / raid5 / linear
+            while(rest >> token) {
+                if(token.find('[') != std::string::npos)
+                    current.totalDevices++;
+            }
+            current.activeDevices = current.totalDevices;
+            inArray = true;
+            continue;
+        }
+        if(inArray)
+            scanProgress(trimmed, current);           // [2/2] [UU] 之类的进度/状态行
+    }
+    flush();
+
+    // mdadm --detail --scan 作为补充（可选，不存在则跳过）
+    const std::string mdadmBin = CConfig::Get("Storage", "mdadmBin", "mdadm");
+    std::string scan;
+    if(RunCapture(mdadmBin + " --detail --scan 2>&1", scan) == 0) {
+        for(auto& array : out) {
+            std::istringstream lines(scan);
+            std::string detail;
+            while(std::getline(lines, detail)) {
+                if(detail.find(array.name) != std::string::npos)
+                    array.detail = Trim(detail);
+            }
+        }
+    }
+    return out;
 }
 
 uint64_t CStorageManager::VolumeQuotaRemaining(const std::string& path) {

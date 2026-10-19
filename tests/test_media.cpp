@@ -453,3 +453,80 @@ TEST_CASE(Media_RemuxRun_RejectsBadInput) {
                             error));
     CHECK_CONTAINS(error, "相同");
 }
+
+
+/*==================== 存储运维：RAID / SMART 自检解析 ====================*/
+
+TEST_CASE(Storage_Raid_ParsesHealthyAndDegraded) {
+    const std::string mdstat = "/tmp/linas_test_mdstat";
+    {
+        std::ofstream out(mdstat);
+        out << "Personalities : [raid1] [raid5]\n"
+               "md0 : active raid1 sda1[0] sdb1[1]\n"
+               "      1046528 blocks super 1.2 [2/2] [UU]\n"
+               "\n"
+               "md1 : active raid5 sdc1[0] sdd1[1] sde1[2]\n"
+               "      2093056 blocks super 1.2 level 5, 512k chunk, algorithm 2 [3/2] [UU_]\n"
+               "\n"
+               "unused devices: <none>\n";
+    }
+    CStorageManager storage;
+    std::string error;
+    const auto arrays = storage.ListRaidFrom(mdstat, error);
+    CHECK_EQ(arrays.size(), static_cast<size_t>(2));
+    CHECK_EQ(arrays[0].name, std::string("md0"));
+    CHECK_EQ(arrays[0].level, std::string("raid1"));
+    CHECK_EQ(arrays[0].status, std::string("active"));
+    CHECK_EQ(arrays[0].totalDevices, 2);
+    CHECK_EQ(arrays[0].activeDevices, 2);
+    CHECK_EQ(arrays[1].name, std::string("md1"));
+    CHECK_EQ(arrays[1].status, std::string("degraded"));
+    CHECK_EQ(arrays[1].totalDevices, 3);
+    CHECK_EQ(arrays[1].activeDevices, 2);
+    fs::remove(mdstat);
+}
+
+TEST_CASE(Storage_Raid_MissingFileReportsError) {
+    CStorageManager storage;
+    std::string error;
+    CHECK(storage.ListRaidFrom("/tmp/linas_test_mdstat_missing", error).empty());
+    CHECK(!error.empty());
+}
+
+TEST_CASE(Storage_Raid_InactiveArray) {
+    const std::string mdstat = "/tmp/linas_test_mdstat2";
+    {
+        std::ofstream out(mdstat);
+        out << "md2 : inactive sdf1[0]\n      1024 blocks super 1.2\n";
+    }
+    CStorageManager storage;
+    std::string error;
+    const auto arrays = storage.ListRaidFrom(mdstat, error);
+    CHECK_EQ(arrays.size(), static_cast<size_t>(1));
+    CHECK_EQ(arrays[0].status, std::string("inactive"));
+    fs::remove(mdstat);
+}
+
+TEST_CASE(Storage_SelfTestHistory_Parses) {
+    const std::string text =
+        "=== START OF READ SMART DATA SECTION ===\n"
+        "Num  Test_Description    Status                  Remaining  LifeTime(hours)  LBA\n"
+        "# 1  Short offline       Completed without error       00%      1234         -\n"
+        "# 2  Extended offline    Completed: read failure       60%      1200         445566\n"
+        "# 3  Short offline       Aborted by host               90%      1000         -\n";
+    const auto history = CStorageManager::ParseSelfTestHistory(text);
+    CHECK_EQ(history.size(), static_cast<size_t>(3));
+    CHECK_EQ(history[0].index, 1);
+    CHECK_EQ(history[0].type, std::string("Short offline"));
+    CHECK_EQ(history[0].status, std::string("Completed without error"));
+    CHECK_EQ(history[0].remainingPercent, 0);
+    CHECK_EQ(history[0].lifeHours, static_cast<int64_t>(1234));
+    CHECK_EQ(history[1].type, std::string("Extended offline"));
+    CHECK_CONTAINS(history[1].status, "read failure");
+    CHECK_EQ(history[1].remainingPercent, 60);
+    CHECK_EQ(history[2].remainingPercent, 90);
+}
+
+TEST_CASE(Storage_SelfTestHistory_Empty) {
+    CHECK(CStorageManager::ParseSelfTestHistory("no entries here\n").empty());
+}

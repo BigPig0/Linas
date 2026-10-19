@@ -186,10 +186,32 @@ async function renderDisks(panel, promise) {
             `<td>${humanSize(d.total)}</td><td>${humanSize(d.free)} (${pct}%)</td>` +
             `<td${cls}>${health}</td>` +
             `<td>${d.removable ? '是' : '否'}</td>` +
-            `<td><button data-smart="${d.name}">SMART</button></td></tr>`;
+            `<td><button data-smart="${d.name}">SMART</button> ` +
+            (isAdmin() ? `<button data-selftest="${d.name}">自检</button> ` +
+                         `<button data-sleep="${d.name}">休眠</button>` : '') +
+            '</td></tr>';
   }
   panel.innerHTML = html + '</tbody></table>';
 
+  panel.querySelectorAll('[data-selftest]').forEach(b => b.onclick = async () => {
+    const type = confirm('长自检（Extended）？取消 = 短自检（Short）') ? 'long' : 'short';
+    try {
+      await api('/api/storage/smart/selftest', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ device: b.dataset.selftest, type }) });
+      alert('已触发 ' + (type === 'long' ? '长' : '短') + '自检（后台执行，可能数分钟）');
+    } catch (e) { alert('触发失败：' + e); }
+    showSelfTest(b.dataset.selftest);
+  });
+  panel.querySelectorAll('[data-sleep]').forEach(b => b.onclick = async () => {
+    if (!confirm('让该磁盘立即休眠？')) return;
+    try {
+      await api('/api/storage/disk/sleep', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ device: b.dataset.sleep }) });
+      alert('已发送休眠指令');
+    } catch (e) { alert('操作失败：' + e); }
+  });
   panel.querySelectorAll('[data-smart]').forEach(b => b.onclick = async () => {
     const res = await api('/api/storage/smart?device=' + encodeURIComponent(b.dataset.smart));
     const info = await res.json();
@@ -197,6 +219,16 @@ async function renderDisks(panel, promise) {
       ? `${info.device}\n健康: ${info.health}\n${info.detail}`
       : `${info.device}\n不可用: ${info.detail}`);
   });
+}
+
+async function showSelfTest(device) {
+  try {
+    const r = await (await api('/api/storage/smart/selftest?device=' + encodeURIComponent(device))).json();
+    const rows = r.history || [];
+    alert(`${device} 自检历史（${rows.length} 条）\n\n` +
+      rows.map(h => `#${h.index} ${h.type}\n  ${h.status}  剩余 ${h.remaining}%  寿命 ${h.lifeHours ?? '-'}h`)
+          .join('\n') + (r.error ? ('\n\n' + r.error) : ''));
+  } catch (e) { alert('读取失败：' + e); }
 }
 
 async function renderStorage(panel) {
@@ -239,7 +271,27 @@ async function renderStorage(panel) {
                      `<button data-del-vol="${v.name}">删除</button>` : '') +
             '</td></tr>';
   }
-  panel.innerHTML = html + '</tbody></table>';
+  html += '</tbody></table>';
+
+  // RAID 阵列（无阵列时只提示）
+  html += '<h3>RAID 阵列</h3>';
+  if (!raid.arrays || !raid.arrays.length) {
+    html += '<p class="muted">未检测到 RAID 阵列' +
+      (raid.note ? ('（' + raid.note + '）') : '') + '</p>';
+  } else {
+    html += '<table><thead><tr><th>名称</th><th>级别</th><th>状态</th>' +
+      '<th>成员</th><th>mdadm</th></tr></thead><tbody>';
+    for (const a of raid.arrays) {
+      const cls = a.status === 'degraded' ? ' class="warn"'
+        : (a.status === 'inactive' ? ' class="error"' : '');
+      html += `<tr><td>${a.name}</td><td>${a.level}</td><td${cls}>${a.status}</td>` +
+        `<td>${a.activeDevices}/${a.totalDevices}</td>` +
+        `<td class="muted">${a.detail || '-'}</td></tr>`;
+    }
+    html += '</tbody></table>';
+  }
+
+  panel.innerHTML = html;
 
   const newPoolBtn = panel.querySelector('#newPool');
   if (newPoolBtn) newPoolBtn.onclick = async () => {
@@ -313,6 +365,8 @@ async function renderMedia(panel, promise) {
   try {
     state.mediaTags = (await (await api('/api/media/tags')).json()).map(t => t.tag);
   } catch (e) { state.mediaTags = state.mediaTags || []; }
+  let raid = { count: 0, arrays: [], note: '' };
+  try { raid = await (await api('/api/storage/raid')).json(); } catch (e) { /* 忽略 */ }
   let html = '<div class="toolbar">' +
     '<button id="scanBtn">立即扫描</button>' +
     '<label class="albumsel">相册：<select id="albumBy">' +
@@ -1094,6 +1148,8 @@ async function renderShares(panel) {
     return;
   }
   const mark = (v) => v ? '✓' : '—';
+  let raid = { count: 0, arrays: [], note: '' };
+  try { raid = await (await api('/api/storage/raid')).json(); } catch (e) { /* 忽略 */ }
   let html = '<div class="toolbar">' +
     (isAdmin() ? '<button id="newShare">新建共享</button> ' : '') +
     '<span class="muted">共享定义保存在 linas.conf；保存后各服务进程会自动热重载（≤5 秒）。' +
@@ -1334,6 +1390,8 @@ async function renderBackup(panel) {
   try { tasks = await (await api('/api/backup/tasks')).json(); } catch (e) { tasks = []; }
   let history = [];
   try { history = await (await api('/api/backup/history?limit=20')).json(); } catch (e) { history = []; }
+  let raid = { count: 0, arrays: [], note: '' };
+  try { raid = await (await api('/api/storage/raid')).json(); } catch (e) { /* 忽略 */ }
   let html = '<div class="toolbar">' +
     (admin ? '<button id="newBackup">新建任务</button> ' : '') +
     '<span class="muted">备份/同步：把源目录覆盖同步到目标目录；镜像模式会删除目标中源已不存在的文件。' +
