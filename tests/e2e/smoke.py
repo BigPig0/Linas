@@ -133,6 +133,10 @@ def main():
     for name in ("dup_a.jpg", "dup_b.jpg"):
         with open(os.path.join(media, name), "wb") as f:
             f.write(dup_bytes)
+    fixture = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fixtures",
+                           "sample.mp4")
+    if os.path.exists(fixture):
+        shutil.copy(fixture, os.path.join(media, "remux_src.mp4"))
     os.makedirs(os.path.join(media, "docs"), exist_ok=True)
     open(os.path.join(media, "docs", "readme.txt"), "w").write("hello\n")
 
@@ -228,6 +232,23 @@ def main():
               "回收站还原")
         check(http("POST", base + "/api/trash/purge?share=public", token=token, data={})[0] == 200,
               "清空回收站")
+
+        # ---- 转封装（remux，不重新编码）----
+        remux_src = os.path.join(media, "remux_src.mp4")
+        if os.path.exists(remux_src):
+            code, body, _ = http("POST", base + "/api/media/remux", token=token,
+                                 data={"path": remux_src})
+            check(code == 202, "提交转封装任务")
+            out = json.loads(body).get("output", "")
+            done = False
+            for _ in range(50):
+                time.sleep(0.2)
+                if out and os.path.exists(out) and os.path.getsize(out) > 0:
+                    done = True
+                    break
+            check(done, "转封装输出已生成")
+            check(os.path.basename(out) != os.path.basename(remux_src)
+                  and os.path.exists(remux_src), "不覆盖源文件")
 
         # ---- 重复文件检测 ----
         code, _, _ = http("POST", base + "/api/media/dedup/scan", token=token, data={})

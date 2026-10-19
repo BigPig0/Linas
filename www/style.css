@@ -159,3 +159,8 @@ table.files td:last-child { white-space: nowrap; }
 .dedup-group { margin-bottom: 12px; }
 .dedup-group table { width: 100%; background: #fff; }
 .dedup-group td { font-size: 13px; word-break: break-all; }
+
+.lb-video { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.lb-remux { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #bbb; }
+.lb-remux button { position: static; width: auto; height: auto; border-radius: 4px;
+  padding: 5px 10px; font-size: 12px; background: rgba(255,255,255,.16); }

@@ -12,6 +12,7 @@
 
 #include "file_signature.h"
 #include "metadata.h"
+#include "remux.h"
 #include "schema.h"
 #include "storage_manager.h"
 #include "geo_index.h"
@@ -400,4 +401,55 @@ TEST_CASE(Storage_VolumeSamples_SchemaVersion) {
     CHECK(db.Open(cfg));
     CHECK_EQ(CSchema::Current(db, "storage"), 3);
     db.Close();
+}
+
+
+/*==================== 转封装输出路径 ====================*/
+
+TEST_CASE(Media_RemuxSuggestOutput_Basic) {
+    std::error_code ec;
+    fs::remove("/tmp/linas_remux_a.mkv", ec);
+    fs::remove("/tmp/linas_remux_a.mp4", ec);
+    CHECK_EQ(CVideoRemux::SuggestOutput("/tmp/linas_remux_a.mkv"),
+             std::string("/tmp/linas_remux_a.mp4"));
+}
+
+TEST_CASE(Media_RemuxSuggestOutput_NoOverwrite) {
+    std::error_code ec;
+    fs::remove("/tmp/linas_remux_b.mp4", ec);
+    fs::remove("/tmp/linas_remux_b.remux.mp4", ec);
+    fs::remove("/tmp/linas_remux_b.remux-2.mp4", ec);
+    // 目标已被占用 → 退到 .remux.mp4
+    { std::ofstream out("/tmp/linas_remux_b.mp4"); out << "keep"; }
+    CHECK_EQ(CVideoRemux::SuggestOutput("/tmp/linas_remux_b.mkv"),
+             std::string("/tmp/linas_remux_b.remux.mp4"));
+    // 再占一个 → 追加序号
+    { std::ofstream out("/tmp/linas_remux_b.remux.mp4"); out << "keep"; }
+    CHECK_EQ(CVideoRemux::SuggestOutput("/tmp/linas_remux_b.mkv"),
+             std::string("/tmp/linas_remux_b.remux-2.mp4"));
+    fs::remove("/tmp/linas_remux_b.mp4", ec);
+    fs::remove("/tmp/linas_remux_b.remux.mp4", ec);
+}
+
+TEST_CASE(Media_RemuxSuggestOutput_SourceIsMp4) {
+    std::error_code ec;
+    fs::remove("/tmp/linas_remux_c.mp4", ec);
+    fs::remove("/tmp/linas_remux_c.remux.mp4", ec);
+    CHECK_EQ(CVideoRemux::SuggestOutput("/tmp/linas_remux_c.mp4"),
+             std::string("/tmp/linas_remux_c.remux.mp4"));
+}
+
+TEST_CASE(Media_RemuxRun_RejectsBadInput) {
+    std::string error;
+    CVideoRemux::Result result;
+    // 不存在的源
+    CHECK(!CVideoRemux::Run("/tmp/linas_remux_missing.mkv", "/tmp/linas_remux_out.mp4",
+                            &result, error));
+    CHECK(!error.empty());
+    fs::remove("/tmp/linas_remux_out.mp4");
+    // 源与目标相同
+    error.clear();
+    CHECK(!CVideoRemux::Run("/tmp/linas_remux_c.mp4", "/tmp/linas_remux_c.mp4", &result,
+                            error));
+    CHECK_CONTAINS(error, "相同");
 }

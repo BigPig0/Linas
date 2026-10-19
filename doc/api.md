@@ -116,7 +116,7 @@
 | POST | `/api/media/tags` | 登录 | 设置标签 `{path,tags:[]}` |
 | POST | `/api/media/dedup/scan` | 登录 | 触发重复文件扫描 |
 | GET | `/api/media/dedup` | 登录 | 重复文件分组 |
-| POST | `/api/media/remux` | 登录 | 转封装为 mp4（`{path}`，后台执行） |
+| POST | `/api/media/remux` | 登录 | 转封装为 mp4（`{path}`，后台执行；只重排容器不重新编码，输出不覆盖已有文件） |
 | POST | `/api/media/dedup/scan` | 登录 | 启动重复文件扫描（size 分组 → SHA-1；后台线程） |
 | GET | `/api/media/dedup` | 登录 | 扫描状态与分组结果 `{running,processed,total,groups[]}` |
 | POST | `/api/media/dedup/delete` | 登录 | 删除选定重复项 `{paths:[]}`（优先移入回收站） |
