@@ -12,6 +12,7 @@
 #include "auth_manager.h"
 #include "config.h"
 #include "config_writer.h"
+#include "share_access.h"
 #include "share_config.h"
 #include "cJSON.h"
 #include "event_bus.h"
@@ -232,6 +233,17 @@ bool IsUnderDir(const std::string& dir, const std::string& path) {
 
 } // namespace
 
+/** 上传状态（每个请求一份；以 CHttpMsg 地址为键，完成时取回） */
+struct CApiServer::UploadState {
+    std::shared_ptr<std::ofstream> out;
+    std::string tmpPath;
+    std::string fsPath;
+    std::string share;
+    std::string relPath;
+    uint64_t    written = 0;
+    bool        failed = false;
+};
+
 bool CApiServer::Init(CApplication& app) {
     m_app = &app;
     m_host = CConfig::Get("Web", "host", "0.0.0.0");
@@ -275,6 +287,13 @@ void CApiServer::StartWebServer() {
                                        ? kMethods[mi] : "OTHER";
         CountRequest(method, NormalizePath(msg.path), response.statusCode ? response.statusCode : 200);
     };
+    // 文件上传：在请求头阶段接管请求体（流式写盘，不在内存里攒整个文件）
+    m_server->OnRequestHeaders = [this](uvNetPlus::Http::CHttpServer&,
+                                        uvNetPlus::Http::CHttpMsg& msg,
+                                        uvNetPlus::Http::CHttpResponse& response) -> bool {
+        return HandleUploadHeaders(msg, response);
+    };
+
     // 连接空闲回收（秒；0 = 不回收）：大文件上传/长请求期间连接可能被视为空闲，
     // 默认不回收，避免长传输被切断（可按需在 [Web] keepAliveSec 配置）
     m_server->SetKeepAlive(static_cast<uint32_t>(CConfig::GetInt("Web", "keepAliveSec", 0)));
@@ -459,6 +478,10 @@ bool CApiServer::HasAccess(const User& user, const std::string& path,
 
     // 只读资源：任意登录用户
     if(path == "/api/disks" || path.rfind("/api/media", 0) == 0)
+        return true;
+
+    // 文件管理器：任意登录用户（按共享的 roles/users/writable 逐请求判定）
+    if(path.rfind("/api/files", 0) == 0)
         return true;
 
     // 默认仅管理员
@@ -646,6 +669,51 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
     // ---- 用户管理（仅管理员）----
     if(path.rfind("/api/users", 0) == 0) {
         HandleUsers(msg, path, query, response);
+        return;
+    }
+
+    // ---- 文件上传完成（请求体已流式写入临时文件）----
+    if(path == "/api/files/upload" && msg.bodyStreamed) {
+        auto it = m_uploads.find(&msg);
+        if(it == m_uploads.end()) {
+            SendError(response, 500, "upload state lost");
+            return;
+        }
+        auto state = it->second;
+        m_uploads.erase(it);
+        state->out->close();
+        std::error_code ec;
+        if(state->failed || !state->out->good()) {
+            fs::remove(state->tmpPath, ec);
+            AuditAdmin("files.upload", state->share + ":" + state->relPath, false, "写入失败");
+            SendError(response, 500, "write failed");
+            return;
+        }
+        fs::rename(state->tmpPath, state->fsPath, ec);
+        if(ec) {
+            fs::remove(state->tmpPath, ec);
+            AuditAdmin("files.upload", state->share + ":" + state->relPath, false,
+                       "落位失败");
+            SendError(response, 500, "rename failed");
+            return;
+        }
+        AuditAdmin("files.upload", state->share + ":" + state->relPath, true,
+                   std::to_string(state->written) + " 字节");
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "ok", true);
+        cJSON_AddNumberToObject(root, "size", static_cast<double>(state->written));
+        SendJson(response, root, 201);
+        cJSON_Delete(root);
+        return;
+    }
+
+    // ---- 文件管理器（GET/DELETE/POST，按共享权限）----
+    if(path.rfind("/api/files", 0) == 0) {
+        if(path == "/api/files/download") {
+            HandleFileDownload(msg, query, response);
+            return;
+        }
+        HandleFiles(msg, path, query, response);
         return;
     }
 
@@ -1256,7 +1324,8 @@ std::string CApiServer::NormalizePath(const std::string& rawPath) {
         "/api/metrics/history", "/api/media", "/api/media/file", "/api/media/albums",
         "/api/media/thumb", "/api/shares", "/api/shares/update", "/api/users",
         "/api/backup/tasks", "/api/backup/tasks/update", "/api/backup/run",
-        "/api/backup/history",
+        "/api/backup/history", "/api/files", "/api/files/download", "/api/files/upload",
+        "/api/files/mkdir", "/api/files/rename",
         "/api/storage/pools", "/api/storage/volumes", "/api/storage/volumes/quota",
         "/api/storage/volumes/rename", "/api/storage/volumes/move",
         "/api/storage/mount", "/api/storage/unmount", "/api/storage/smart",
@@ -2375,6 +2444,345 @@ void CApiServer::ServeStatic(const std::string& path, uvNetPlus::Http::CHttpResp
         return;
     }
     SendBinary(response, 200, MimeType(fp.string()), body);
+}
+
+
+/*====================== 文件管理器 ======================*/
+
+namespace {
+
+/** URL 编码（Content-Disposition 的 filename* 用） */
+std::string UrlEncode(const std::string& in) {
+    static const char* kHex = "0123456789ABCDEF";
+    std::string out;
+    for(unsigned char c : in) {
+        if((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+           || c == '-' || c == '_' || c == '.' || c == '~') {
+            out.push_back(static_cast<char>(c));
+        } else {
+            out.push_back('%');
+            out.push_back(kHex[c >> 4]);
+            out.push_back(kHex[c & 0x0F]);
+        }
+    }
+    return out;
+}
+
+} // namespace
+
+bool CApiServer::ResolveSharePath(const User& user, const std::string& shareName,
+                                  const std::string& relPath, bool write, ShareDef& share,
+                                  std::string& fsPath,
+                                  uvNetPlus::Http::CHttpResponse& response) {
+    CConfig::Reload();                          // 以磁盘配置为准（在线编辑后即时生效）
+    const auto shares = ParseSharesFromConfig();
+    bool found = false;
+    for(const auto& item : shares) {
+        if(item.name == shareName) {
+            share = item;
+            found = true;
+            break;
+        }
+    }
+    if(!found || !ShareAllows(user, share, "webdav")) {
+        SendError(response, 404, "share not found");
+        return false;
+    }
+    if(write && !ShareAllowsWrite(user, share, "webdav")) {
+        SendError(response, 403, "read-only share");
+        return false;
+    }
+
+    // 相对路径归一化：拒绝 .. 越界
+    std::string rel = relPath;
+    while(!rel.empty() && rel.front() == '/')
+        rel.erase(rel.begin());
+    std::error_code ec;
+    const fs::path root = fs::weakly_canonical(fs::path(share.path), ec);
+    if(ec) {
+        SendError(response, 404, "share path invalid");
+        return false;
+    }
+    fs::path target = rel.empty() ? root : fs::weakly_canonical(root / rel, ec);
+    if(ec) {
+        target = (root / rel).lexically_normal();
+    }
+    const std::string rootStr = root.string();
+    const std::string targetStr = target.string();
+    if(targetStr.size() < rootStr.size()
+       || targetStr.compare(0, rootStr.size(), rootStr) != 0
+       || (targetStr.size() > rootStr.size() && targetStr[rootStr.size()] != '/')) {
+        SendError(response, 403, "path escapes share");
+        return false;
+    }
+    fsPath = targetStr;
+    return true;
+}
+
+void CApiServer::HandleFiles(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                             const std::string& query, uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    User user;
+    if(m_authRequired && !Authorize(msg, query, user)) {
+        SendError(response, 401, "unauthorized");
+        return;
+    }
+    const std::string shareName = UrlDecode(QueryValue(query, "share"));
+    const std::string relPath = UrlDecode(QueryValue(query, "path"));
+
+    if(msg.method == METHOD::GET) {
+        ShareDef share;
+        std::string fsPath;
+        if(!ResolveSharePath(user, shareName, relPath, false, share, fsPath, response))
+            return;
+        std::error_code ec;
+        if(!fs::is_directory(fsPath, ec)) {
+            SendError(response, 404, "not a directory");
+            return;
+        }
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddStringToObject(root, "share", share.name.c_str());
+        cJSON_AddStringToObject(root, "path", relPath.c_str());
+        cJSON_AddBoolToObject(root, "writable", ShareAllowsWrite(user, share, "webdav"));
+        cJSON* entries = cJSON_CreateArray();
+        std::vector<fs::directory_entry> items;
+        for(const auto& entry : fs::directory_iterator(
+                fsPath, fs::directory_options::skip_permission_denied, ec)) {
+            if(ec)
+                break;
+            items.push_back(entry);
+        }
+        std::sort(items.begin(), items.end(),
+                  [](const fs::directory_entry& a, const fs::directory_entry& b) {
+                      std::error_code e1, e2;
+                      const bool da = a.is_directory(e1);
+                      const bool db = b.is_directory(e2);
+                      if(da != db)
+                          return da;                  // 目录在前
+                      return a.path().filename().string() < b.path().filename().string();
+                  });
+        for(const auto& entry : items) {
+            std::error_code itemEc;
+            const bool isDir = entry.is_directory(itemEc);
+            if(!isDir && !entry.is_regular_file(itemEc))
+                continue;                              // 跳过符号链接/设备等
+            cJSON* item = cJSON_CreateObject();
+            const std::string name = entry.path().filename().string();
+            cJSON_AddStringToObject(item, "name", name.c_str());
+            cJSON_AddBoolToObject(item, "isDir", isDir);
+            if(!isDir)
+                cJSON_AddNumberToObject(item, "size",
+                                        static_cast<double>(entry.file_size(itemEc)));
+            const auto ft = fs::last_write_time(entry.path(), itemEc);
+            if(!itemEc) {
+                const auto sys = std::chrono::system_clock::now()
+                                 + (ft - fs::file_time_type::clock::now());
+                cJSON_AddNumberToObject(item, "mtime",
+                                        static_cast<double>(std::chrono::system_clock::to_time_t(sys)));
+            }
+            cJSON_AddItemToArray(entries, item);
+        }
+        cJSON_AddItemToObject(root, "entries", entries);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(msg.method == METHOD::POST) {
+        if(path == "/api/files/mkdir") {
+            ShareDef share;
+            std::string fsPath;
+            if(!ResolveSharePath(user, shareName, relPath, true, share, fsPath, response))
+                return;
+            std::error_code ec;
+            if(fs::exists(fsPath, ec)) {
+                SendError(response, 409, "already exists");
+                return;
+            }
+            if(!fs::create_directories(fsPath, ec) || ec) {
+                SendError(response, 500, "mkdir failed");
+                return;
+            }
+            AuditAdmin("files.mkdir", shareName + ":" + relPath, true);
+            SendOk(response, 201, "created");
+            return;
+        }
+        if(path == "/api/files/rename") {
+            const std::string newName = JsonString(msg.content, "newName");
+            if(newName.empty() || newName.find('/') != std::string::npos
+               || newName == "." || newName == "..") {
+                SendError(response, 400, "invalid newName");
+                return;
+            }
+            ShareDef share;
+            std::string fsPath;
+            if(!ResolveSharePath(user, shareName, relPath, true, share, fsPath, response))
+                return;
+            if(relPath.empty()) {
+                SendError(response, 400, "cannot rename share root");
+                return;
+            }
+            std::error_code ec;
+            const fs::path target = fs::path(fsPath).parent_path() / newName;
+            if(fs::exists(target, ec)) {
+                SendError(response, 409, "target exists");
+                return;
+            }
+            fs::rename(fsPath, target, ec);
+            if(ec) {
+                SendError(response, 500, "rename failed");
+                return;
+            }
+            AuditAdmin("files.rename", shareName + ":" + relPath + " -> " + newName, true);
+            SendOk(response, 200, "renamed");
+            return;
+        }
+        SendError(response, 404, "not found");
+        return;
+    }
+
+    if(msg.method == METHOD::DEL) {
+        ShareDef share;
+        std::string fsPath;
+        if(!ResolveSharePath(user, shareName, relPath, true, share, fsPath, response))
+            return;
+        if(relPath.empty()) {
+            SendError(response, 400, "cannot delete share root");
+            return;
+        }
+        std::error_code ec;
+        if(!fs::exists(fsPath, ec)) {
+            SendError(response, 404, "not found");
+            return;
+        }
+        const auto removed = fs::remove_all(fsPath, ec);
+        if(ec) {
+            AuditAdmin("files.delete", shareName + ":" + relPath, false, "删除失败");
+            SendError(response, 500, "delete failed");
+            return;
+        }
+        AuditAdmin("files.delete", shareName + ":" + relPath, true);
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "ok", true);
+        cJSON_AddNumberToObject(root, "removed", static_cast<double>(removed));
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    SendError(response, 405, "method not allowed");
+}
+
+void CApiServer::HandleFileDownload(const uvNetPlus::Http::CHttpMsg& msg,
+                                    const std::string& query,
+                                    uvNetPlus::Http::CHttpResponse& response) {
+    User user;
+    if(m_authRequired && !const_cast<CApiServer*>(this)->Authorize(
+            const_cast<uvNetPlus::Http::CHttpMsg&>(msg), query, user)) {
+        SendError(response, 401, "unauthorized");
+        return;
+    }
+    const std::string shareName = UrlDecode(QueryValue(query, "share"));
+    const std::string relPath = UrlDecode(QueryValue(query, "path"));
+    ShareDef share;
+    std::string fsPath;
+    if(!ResolveSharePath(user, shareName, relPath, false, share, fsPath, response))
+        return;
+    std::error_code ec;
+    if(!fs::is_regular_file(fsPath, ec)) {
+        SendError(response, 404, "not found");
+        return;
+    }
+    const std::string name = fs::path(fsPath).filename().string();
+    ServeFileWithRange(msg, response, fsPath, MimeType(fsPath),
+                       "attachment; filename=\"" + name + "\"; filename*=UTF-8''"
+                       + UrlEncode(name));
+}
+
+bool CApiServer::HandleUploadHeaders(uvNetPlus::Http::CHttpMsg& msg,
+                                     uvNetPlus::Http::CHttpResponse& response) {
+    if(msg.method != uvNetPlus::Http::METHOD::PUT)
+        return true;
+    std::string path = msg.path;
+    std::string query;
+    const size_t qpos = path.find('?');
+    if(qpos != std::string::npos) {
+        query = path.substr(qpos + 1);
+        path = path.substr(0, qpos);
+    }
+    if(path != "/api/files/upload")
+        return true;
+
+    User user;
+    if(m_authRequired && !Authorize(msg, query, user)) {
+        SendError(response, 401, "unauthorized");
+        return false;
+    }
+    const std::string shareName = UrlDecode(QueryValue(query, "share"));
+    const std::string relPath = UrlDecode(QueryValue(query, "path"));
+    if(relPath.empty() || relPath.back() == '/') {
+        SendError(response, 400, "path must be a file");
+        return false;
+    }
+
+    ShareDef share;
+    std::string fsPath;
+    if(!ResolveSharePath(user, shareName, relPath, true, share, fsPath, response))
+        return false;
+
+    std::error_code ec;
+    if(fs::is_directory(fsPath, ec)) {
+        SendError(response, 409, "target is a directory");
+        return false;
+    }
+    // 硬配额：Content-Length 已知时按该值预检（不足 → 507，请求体不会被接收）
+    if(auto* storage = dynamic_cast<CStorageManager*>(m_app->FindModule("storage"))) {
+        std::string quotaError;
+        if(!storage->CheckWriteAllowed(fsPath, msg.contentLen, quotaError)) {
+            LINAS_WARN("文件上传被配额拒绝: %s（%s）", fsPath.c_str(), quotaError.c_str());
+            response.WriteHead(507, "Insufficient Storage", "Content-Length: 0\r\n");
+            response.End();
+            return false;
+        }
+    }
+
+    if(fs::path(fsPath).has_parent_path())
+        fs::create_directories(fs::path(fsPath).parent_path(), ec);
+
+    auto state = std::make_shared<UploadState>();
+    state->fsPath = fsPath;
+    state->share = shareName;
+    state->relPath = relPath;
+    state->tmpPath = fsPath + ".linas-upload";
+    state->out = std::make_shared<std::ofstream>(state->tmpPath,
+                                                 std::ios::binary | std::ios::trunc);
+    if(!*state->out) {
+        SendError(response, 500, "cannot write file");
+        return false;
+    }
+    const void* key = &msg;
+    m_uploads[key] = state;
+    // 客户端中断上传：关闭并删除临时文件（避免残留 .linas-upload）
+    response.OnClose = [this, key, state](uvNetPlus::Http::CHttpResponse&) {
+        if(state->out)
+            state->out->close();
+        std::error_code rmEc;
+        fs::remove(state->tmpPath, rmEc);
+        auto it = m_uploads.find(key);
+        if(it != m_uploads.end() && it->second == state)
+            m_uploads.erase(it);
+        LINAS_WARN("上传中断，已清理临时文件: %s", state->tmpPath.c_str());
+    };
+    msg.bodySink = [state](const char* data, size_t len) -> bool {
+        state->out->write(data, static_cast<std::streamsize>(len));
+        if(!state->out->good()) {
+            state->failed = true;
+            return false;
+        }
+        state->written += len;
+        return true;
+    };
+    return true;                                  // 接管请求体
 }
 
 void CApiServer::ServeMediaFile(const uvNetPlus::Http::CHttpMsg& msg, const std::string& query,

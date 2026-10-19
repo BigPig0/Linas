@@ -120,3 +120,10 @@ pre.logs { max-height: 420px; overflow: auto; background: #1f2328; color: #d5d8d
 @media (max-width: 720px) {
   #lightbox .lb-prev { left: 4px; } #lightbox .lb-next { right: 4px; }
 }
+
+/* 文件管理器 */
+.files-bar { flex-wrap: wrap; gap: 6px; }
+.files-bar label { display: inline-flex; align-items: center; gap: 4px; }
+.files-bar .upload { cursor: pointer; padding: 4px 8px; border: 1px solid #ccc; border-radius: 4px; }
+table.files td:first-child { max-width: 520px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+table.files td:last-child { white-space: nowrap; }

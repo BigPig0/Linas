@@ -1,4 +1,5 @@
 add_library(linas_share STATIC
+    share_access.cpp
     share_config.cpp
     share_edit.cpp
     share_manager.cpp

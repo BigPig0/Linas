@@ -119,6 +119,20 @@ private:
                             const std::string& fsPath, const std::string& contentType,
                             const std::string& disposition = std::string());
 
+    /*================ 文件管理器（按共享 + 权限）================*/
+    /** GET /api/files?share=&path= 列目录；DELETE /api/files?share=&path= 删除 */
+    void HandleFiles(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                     const std::string& query, uvNetPlus::Http::CHttpResponse& response);
+    /** GET /api/files/download?share=&path= （带 Range） */
+    void HandleFileDownload(const uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                            uvNetPlus::Http::CHttpResponse& response);
+    /** 上传：在请求头阶段接管请求体（流式写盘），完成时改名落位 */
+    bool HandleUploadHeaders(uvNetPlus::Http::CHttpMsg& msg, uvNetPlus::Http::CHttpResponse& response);
+    /** 解析共享与相对路径（含 .. 防护）；失败已写应答并返回 false */
+    bool ResolveSharePath(const User& user, const std::string& shareName,
+                          const std::string& relPath, bool write, ShareDef& share,
+                          std::string& fsPath, uvNetPlus::Http::CHttpResponse& response);
+
     /** 媒体原文件：GET /api/media/file?path= （限制在媒体扫描目录内） */
     void ServeMediaFile(const uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
                         uvNetPlus::Http::CHttpResponse& response);
@@ -175,6 +189,9 @@ private:
     int                                          m_sessionTtl = 86400;
     std::string                                  m_metricsToken;   // [Web] metricsToken（可空）
     CGeoIndex                                    m_geo;            // 离线反向地理编码（可空）
+    /** 进行中的上传（键 = 请求消息地址；完成时取回并改名落位） */
+    struct UploadState;
+    std::map<const void*, std::shared_ptr<UploadState>> m_uploads;
     double                                       m_geoRadiusKm = 50;
     /** 请求计数：<方法>|<归一化路径>|<状态码> -> 次数 */
     std::map<std::string, uint64_t>              m_reqCounts;

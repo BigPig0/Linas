@@ -160,6 +160,7 @@ async function loadTab(tab) {
     if (tab === 'shares') return renderShares(panel);
     if (tab === 'storage') return renderStorage(panel);
     if (tab === 'media') return renderMedia(panel, (await api('/api/media?limit=60')).json());
+    if (tab === 'files') return renderFiles(panel);
     if (tab === 'backup') return renderBackup(panel);
     if (tab === 'users') return renderUsers(panel, (await api('/api/users')).json());
     if (tab === 'system') return renderSystem(panel);
@@ -371,6 +372,158 @@ async function renderMedia(panel, promise) {
   bindMediaToolbar(panel, by);
   panel.querySelectorAll('[data-media-idx]').forEach(el => {
     el.onclick = () => openLightbox(Number(el.dataset.mediaIdx));
+  });
+}
+
+/*==================== 文件管理器（按共享） ====================*/
+
+function fileApiUrl(path, share, rel) {
+  const q = new URLSearchParams({ share: share || '', path: rel || '' });
+  return path + '?' + q.toString();
+}
+
+function joinRel(base, name) {
+  const b = (base || '').replace(/^\/+|\/+$/g, '');
+  return b ? b + '/' + name : name;
+}
+
+function parentRel(rel) {
+  const r = (rel || '').replace(/\/+$/, '');
+  const i = r.lastIndexOf('/');
+  return i < 0 ? '' : r.slice(0, i);
+}
+
+async function renderFiles(panel) {
+  state.filesShare = state.filesShare || '';
+  state.filesPath = state.filesPath || '';
+
+  let shares = [];
+  try { shares = await (await api('/api/shares')).json(); } catch (e) { shares = []; }
+  if (!shares.length) {
+    panel.innerHTML = '<p>暂无共享（请先在「共享」页创建）</p>';
+    return;
+  }
+  const names = shares.map(s => s.name);
+  if (!names.includes(state.filesShare))
+    state.filesShare = names[0];
+
+  let data = { entries: [], writable: false };
+  try {
+    data = await (await api(fileApiUrl('/api/files', state.filesShare, state.filesPath))).json();
+  } catch (e) {
+    data = { entries: [], writable: false, error: String(e) };
+  }
+  const writable = !!data.writable;
+  const crumb = [];
+  const parts = (state.filesPath || '').split('/').filter(Boolean);
+  crumb.push(`<a data-crumb="" href="#">${state.filesShare}</a>`);
+  let acc = '';
+  parts.forEach((p, i) => {
+    acc = acc ? acc + '/' + p : p;
+    crumb.push(`<a data-crumb="${acc}" href="#">${p}</a>`);
+  });
+
+  let html = '<div class="toolbar files-bar">' +
+    '<label>共享：<select id="filesShare">' +
+    names.map(n => `<option value="${n}"${n === state.filesShare ? ' selected' : ''}>${n}</option>`).join('') +
+    '</select></label> ' +
+    '<button id="filesUp">上一级</button> <button id="filesRefresh">刷新</button> ' +
+    (writable ? '<button id="filesMkdir">新建目录</button> ' +
+      '<label class="upload">上传<input id="filesUpload" type="file" multiple hidden></label>' : '') +
+    '<span class="muted">路径：' + crumb.join(' / ') + '</span></div>';
+
+  if (data.error) {
+    html += `<p class="error">${data.error}</p>`;
+  } else if (!data.entries.length) {
+    html += '<p class="muted">空目录</p>';
+  } else {
+    html += '<table class="files"><thead><tr><th>名称</th><th>大小</th><th>修改时间</th><th>操作</th></tr></thead><tbody>';
+    for (const e of data.entries) {
+      const rel = joinRel(state.filesPath, e.name);
+      const icon = e.isDir ? '📁' : '📄';
+      html += `<tr><td>${e.isDir
+          ? `<a href="#" data-dir="${rel}">${icon} ${e.name}</a>`
+          : `${icon} ${e.name}`}</td>` +
+        `<td>${e.isDir ? '-' : humanSize(e.size)}</td>` +
+        `<td>${e.mtime ? fmtTime(e.mtime) : '-'}</td><td>` +
+        (!e.isDir ? `<a href="${fileApiUrl('/api/files/download', state.filesShare, rel)}&token=${encodeURIComponent(state.token)}">下载</a> ` : '') +
+        (writable ? `<button data-rename="${rel}" data-name="${e.name}">重命名</button> ` +
+                    `<button data-del="${rel}" data-name="${e.name}">删除</button>` : '') +
+        '</td></tr>';
+    }
+    html += '</tbody></table>';
+  }
+  panel.innerHTML = html;
+  bindFiles(panel, writable);
+}
+
+function bindFiles(panel, writable) {
+  const shareSel = panel.querySelector('#filesShare');
+  if (shareSel) shareSel.onchange = () => {
+    state.filesShare = shareSel.value;
+    state.filesPath = '';
+    loadTab('files');
+  };
+  panel.querySelectorAll('[data-crumb]').forEach(a => a.onclick = (e) => {
+    e.preventDefault();
+    state.filesPath = a.dataset.crumb;
+    loadTab('files');
+  });
+  panel.querySelectorAll('[data-dir]').forEach(a => a.onclick = (e) => {
+    e.preventDefault();
+    state.filesPath = a.dataset.dir;
+    loadTab('files');
+  });
+  const up = panel.querySelector('#filesUp');
+  if (up) up.onclick = () => { state.filesPath = parentRel(state.filesPath); loadTab('files'); };
+  const refresh = panel.querySelector('#filesRefresh');
+  if (refresh) refresh.onclick = () => loadTab('files');
+
+  const mkdir = panel.querySelector('#filesMkdir');
+  if (mkdir) mkdir.onclick = async () => {
+    const name = prompt('新目录名称');
+    if (!name) return;
+    try {
+      await api(fileApiUrl('/api/files/mkdir', state.filesShare, joinRel(state.filesPath, name)),
+                { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    } catch (e) { alert('创建失败：' + e); }
+    loadTab('files');
+  };
+
+  const upload = panel.querySelector('#filesUpload');
+  if (upload) upload.onchange = async () => {
+    const files = Array.from(upload.files || []);
+    for (const f of files) {
+      const rel = joinRel(state.filesPath, f.name);
+      try {
+        const res = await api(fileApiUrl('/api/files/upload', state.filesShare, rel), {
+          method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: f
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+      } catch (e) {
+        alert(`上传 ${f.name} 失败：` + e);
+      }
+    }
+    loadTab('files');
+  };
+
+  panel.querySelectorAll('[data-rename]').forEach(b => b.onclick = async () => {
+    const nn = prompt('新名称', b.dataset.name);
+    if (!nn || nn === b.dataset.name) return;
+    try {
+      await api(fileApiUrl('/api/files/rename', state.filesShare, b.dataset.rename), {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ newName: nn })
+      });
+    } catch (e) { alert('重命名失败：' + e); }
+    loadTab('files');
+  });
+  panel.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
+    if (!confirm(`删除「${b.dataset.name}」？目录会连同内容一起删除。`)) return;
+    try {
+      await api(fileApiUrl('/api/files', state.filesShare, b.dataset.del), { method: 'DELETE' });
+    } catch (e) { alert('删除失败：' + e); }
+    loadTab('files');
   });
 }
 
