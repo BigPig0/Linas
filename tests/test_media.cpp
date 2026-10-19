@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "file_signature.h"
+#include "metadata.h"
 #include "geo_index.h"
 #include "media_types.h"
 
@@ -210,4 +211,132 @@ TEST_CASE(Geo_TabSeparated) {
     CHECK(geo.Load(csv, error));
     CHECK_EQ(geo.Nearest(39.9, 116.4, 1.0), std::string("TabCity"));
     fs::remove(csv);
+}
+
+
+/*==================== 收藏与标签（元数据存储）====================*/
+
+namespace {
+
+bool OpenStore(CMetadataStore& store) {
+    std::error_code ec;
+    const std::string file = "/tmp/linas_test_media.db";
+    fs::remove(file, ec);
+    fs::remove(file + "-wal", ec);
+    fs::remove(file + "-shm", ec);
+    DbConfig cfg;
+    cfg.backend = DbBackend::Sqlite;
+    cfg.file = file;
+    return store.Open(cfg);
+}
+
+MediaRecord MakeRecord(const std::string& path, const std::string& name) {
+    MediaRecord record;
+    record.path = path;
+    record.name = name;
+    record.format = "jpg";
+    record.kind = MediaKind::Image;
+    record.size = 100;
+    record.mtime = 1000;
+    record.taken = 1000;
+    return record;
+}
+
+} // namespace
+
+TEST_CASE(Media_FavoriteAddListRemove) {
+    CMetadataStore store;
+    CHECK(OpenStore(store));
+    CHECK(store.UpsertMedia(MakeRecord("/m/a.jpg", "a.jpg")));
+    CHECK(store.UpsertMedia(MakeRecord("/m/b.jpg", "b.jpg")));
+    CHECK(store.FavoritePaths().empty());
+
+    CHECK(store.SetFavorite("/m/a.jpg", true));
+    auto favorites = store.FavoritePaths();
+    CHECK_EQ(favorites.size(), static_cast<size_t>(1));
+    CHECK(favorites.count("/m/a.jpg") == 1);
+
+    CHECK(store.SetFavorite("/m/a.jpg", true));       // 幂等（REPLACE）
+    CHECK_EQ(store.FavoritePaths().size(), static_cast<size_t>(1));
+
+    CHECK(store.SetFavorite("/m/a.jpg", false));
+    CHECK(store.FavoritePaths().empty());
+    store.Close();
+}
+
+TEST_CASE(Media_FavoriteFilterQuery) {
+    CMetadataStore store;
+    CHECK(OpenStore(store));
+    CHECK(store.UpsertMedia(MakeRecord("/m/a.jpg", "a.jpg")));
+    CHECK(store.UpsertMedia(MakeRecord("/m/b.jpg", "b.jpg")));
+    CHECK(store.SetFavorite("/m/a.jpg", true));
+
+    CMetadataStore::Query onlyFav;
+    onlyFav.favorite = 1;
+    CHECK_EQ(store.CountMedia(onlyFav), static_cast<long long>(1));
+    const auto favs = store.QueryMedia(onlyFav, 10, 0);
+    CHECK_EQ(favs.size(), static_cast<size_t>(1));
+    CHECK_EQ(favs[0].path, std::string("/m/a.jpg"));
+
+    CMetadataStore::Query notFav;
+    notFav.favorite = 0;
+    CHECK_EQ(store.CountMedia(notFav), static_cast<long long>(1));
+    store.Close();
+}
+
+TEST_CASE(Media_TagsSetReplaceClear) {
+    CMetadataStore store;
+    CHECK(OpenStore(store));
+    CHECK(store.UpsertMedia(MakeRecord("/m/a.jpg", "a.jpg")));
+    CHECK(store.SetTags("/m/a.jpg", {"风景", "2026"}));
+
+    auto tags = store.TagsFor({"/m/a.jpg"});
+    CHECK_EQ(tags["/m/a.jpg"].size(), static_cast<size_t>(2));
+    auto all = store.AllTags();
+    CHECK_EQ(all["风景"], static_cast<long long>(1));
+    CHECK_EQ(all["2026"], static_cast<long long>(1));
+
+    // 替换：旧标签消失
+    CHECK(store.SetTags("/m/a.jpg", {"人物"}));
+    tags = store.TagsFor({"/m/a.jpg"});
+    CHECK_EQ(tags["/m/a.jpg"].size(), static_cast<size_t>(1));
+    CHECK_EQ(tags["/m/a.jpg"][0], std::string("人物"));
+    CHECK(store.AllTags().count("风景") == 0);
+
+    // 清除
+    CHECK(store.SetTags("/m/a.jpg", {}));
+    CHECK(store.TagsFor({"/m/a.jpg"}).empty());
+    CHECK(store.AllTags().empty());
+    store.Close();
+}
+
+TEST_CASE(Media_TagsFilterAndBlankIgnored) {
+    CMetadataStore store;
+    CHECK(OpenStore(store));
+    CHECK(store.UpsertMedia(MakeRecord("/m/a.jpg", "a.jpg")));
+    CHECK(store.UpsertMedia(MakeRecord("/m/b.jpg", "b.jpg")));
+    CHECK(store.SetTags("/m/a.jpg", {"x"}));
+    CHECK(store.SetTags("/m/b.jpg", {"y"}));
+    // 空白标签被忽略
+    CHECK(store.SetTags("/m/b.jpg", {"", "   ", " y "}));
+    const auto tags = store.TagsFor({"/m/a.jpg", "/m/b.jpg"});
+    CHECK_EQ(tags.at("/m/a.jpg").size(), static_cast<size_t>(1));
+    CHECK_EQ(tags.at("/m/b.jpg").size(), static_cast<size_t>(1));
+    CHECK_EQ(tags.at("/m/b.jpg")[0], std::string("y"));   // 已 trim
+
+    CMetadataStore::Query byTag;
+    byTag.tag = "x";
+    CHECK_EQ(store.CountMedia(byTag), static_cast<long long>(1));
+    byTag.tag = "nope";
+    CHECK_EQ(store.CountMedia(byTag), static_cast<long long>(0));
+    store.Close();
+}
+
+TEST_CASE(Media_TagsBatchLookupEmpty) {
+    CMetadataStore store;
+    CHECK(OpenStore(store));
+    CHECK(store.TagsFor({}).empty());                  // 空集合不查库
+    CHECK(store.SetTags("/m/x.jpg", {"t"}));           // 未入库的 path 也允许（调用方负责校验）
+    CHECK_EQ(store.TagsFor({"/m/x.jpg"}).at("/m/x.jpg").size(), static_cast<size_t>(1));
+    store.Close();
 }

@@ -146,3 +146,12 @@ table.files td:last-child { white-space: nowrap; }
 .modal-box .row { margin: 10px 0; display: flex; gap: 8px; }
 .link-list { max-height: 46vh; overflow: auto; margin-top: 8px; }
 .link-list table { width: 100%; }
+
+/* 媒体收藏与标签 */
+.gallery .item { position: relative; }
+.gallery .star { position: absolute; top: 6px; right: 6px; z-index: 2;
+  background: rgba(255,255,255,.85); border: 0; border-radius: 50%;
+  width: 30px; height: 30px; font-size: 17px; line-height: 1; cursor: pointer; color: #999; }
+.gallery .star.on { color: #f59e0b; }
+.gallery .tags { color: #2563eb; }
+#lightbox .lb-tag { top: -8px; right: 40px; font-size: 16px; }

@@ -734,6 +734,12 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         return;
     }
 
+    // ---- 媒体收藏/标签（POST，登录用户）----
+    if(path.rfind("/api/media/favorite", 0) == 0 || path.rfind("/api/media/tags", 0) == 0) {
+        HandleMediaMeta(msg, path, query, response);
+        return;
+    }
+
     // ---- 分享链接（GET/POST/DELETE，登录用户）----
     if(path.rfind("/api/share-links", 0) == 0) {
         HandleShareLinks(msg, query, response);
@@ -1115,6 +1121,10 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         const std::string order = QueryValue(query, "order");
         if(!order.empty())
             filter.orderBy = order;
+        const std::string fav = QueryValue(query, "fav");
+        if(fav == "1")      filter.favorite = 1;
+        else if(fav == "0") filter.favorite = 0;
+        filter.tag = UrlDecode(QueryValue(query, "tag"));
 
         // album=2026-10（月）/ 2026-10-18（日）→ 时间区间
         const std::string album = QueryValue(query, "album");
@@ -1152,8 +1162,16 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         }
 
         const long long total = m_store.CountMedia(filter);
+        const auto records = m_store.QueryMedia(filter, limit, offset);
+        const auto favorites = m_store.FavoritePaths();
+        std::vector<std::string> paths;
+        paths.reserve(records.size());
+        for(const auto& record : records)
+            paths.push_back(record.path);
+        const auto tags = m_store.TagsFor(paths);
+
         cJSON* root = cJSON_CreateArray();
-        for(const auto& record : m_store.QueryMedia(filter, limit, offset)) {
+        for(const auto& record : records) {
             cJSON* item = cJSON_CreateObject();
             cJSON_AddStringToObject(item, "path", record.path.c_str());
             cJSON_AddStringToObject(item, "name", record.name.c_str());
@@ -1170,6 +1188,14 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
             }
             if(!record.thumb.empty())
                 cJSON_AddStringToObject(item, "thumb", record.thumb.c_str());
+            cJSON_AddBoolToObject(item, "favorite", favorites.count(record.path) != 0);
+            auto tagIt = tags.find(record.path);
+            if(tagIt != tags.end()) {
+                cJSON* arr = cJSON_CreateArray();
+                for(const auto& tag : tagIt->second)
+                    cJSON_AddItemToArray(arr, cJSON_CreateString(tag.c_str()));
+                cJSON_AddItemToObject(item, "tags", arr);
+            }
             cJSON_AddItemToArray(root, item);
         }
         SendJson(response, root, 200,
@@ -3255,6 +3281,101 @@ void CApiServer::HandlePublicLink(uvNetPlus::Http::CHttpMsg& msg,
 
     SendHtml(response, 200, RenderPublicPage(link, share, full, token,
                                             link.hasPassword ? pw : std::string(), ""));
+}
+
+void CApiServer::HandleMediaMeta(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                                 const std::string& query, uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    User user;
+    if(m_authRequired && !Authorize(msg, query, user)) {
+        SendError(response, 401, "unauthorized");
+        return;
+    }
+    if(path == "/api/media/tags" && msg.method == METHOD::GET) {
+        cJSON* root = cJSON_CreateArray();
+        for(const auto& kv : m_store.AllTags()) {
+            cJSON* item = cJSON_CreateObject();
+            cJSON_AddStringToObject(item, "tag", kv.first.c_str());
+            cJSON_AddNumberToObject(item, "count", static_cast<double>(kv.second));
+            cJSON_AddItemToArray(root, item);
+        }
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+    if(msg.method != METHOD::POST) {
+        SendError(response, 405, "method not allowed");
+        return;
+    }
+
+    if(path == "/api/media/favorite") {
+        const std::string file = JsonString(msg.content, "path");
+        if(file.empty()) {
+            SendError(response, 400, "缺少 path");
+            return;
+        }
+        bool favorite = true;
+        {
+            cJSON* body = cJSON_Parse(msg.content.c_str());
+            if(body != nullptr) {
+                cJSON* item = cJSON_GetObjectItemCaseSensitive(body, "favorite");
+                if(cJSON_IsBool(item) || cJSON_IsNumber(item))
+                    favorite = cJSON_IsTrue(item) || (cJSON_IsNumber(item) && item->valuedouble != 0);
+                cJSON_Delete(body);
+            }
+        }
+        if(!m_store.SetFavorite(file, favorite)) {
+            SendError(response, 500, "更新失败");
+            return;
+        }
+        AuditAdmin(favorite ? "media.favorite" : "media.unfavorite", file, true);
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "ok", true);
+        cJSON_AddBoolToObject(root, "favorite", favorite);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/media/tags") {
+        const std::string file = JsonString(msg.content, "path");
+        if(file.empty()) {
+            SendError(response, 400, "缺少 path");
+            return;
+        }
+        std::vector<std::string> tags;
+        cJSON* body = cJSON_Parse(msg.content.c_str());
+        if(body == nullptr) {
+            SendError(response, 400, "invalid json");
+            return;
+        }
+        cJSON* arr = cJSON_GetObjectItemCaseSensitive(body, "tags");
+        if(cJSON_IsArray(arr)) {
+            const int count = cJSON_GetArraySize(arr);
+            for(int i = 0; i < count; ++i) {
+                cJSON* item = cJSON_GetArrayItem(arr, i);
+                if(cJSON_IsString(item))
+                    tags.push_back(item->valuestring);
+            }
+        }
+        cJSON_Delete(body);
+        if(!m_store.SetTags(file, tags)) {
+            SendError(response, 500, "更新失败");
+            return;
+        }
+        AuditAdmin("media.tags", file, true, std::to_string(tags.size()) + " 个标签");
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "ok", true);
+        cJSON* out = cJSON_CreateArray();
+        for(const auto& tag : tags)
+            cJSON_AddItemToArray(out, cJSON_CreateString(tag.c_str()));
+        cJSON_AddItemToObject(root, "tags", out);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    SendError(response, 404, "not found");
 }
 
 void CApiServer::HandleTrash(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
