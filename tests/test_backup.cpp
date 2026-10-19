@@ -8,6 +8,7 @@
 
 #include "backup_index.h"
 #include "backup_manager.h"
+#include "bandwidth.h"
 
 namespace fs = std::filesystem;
 using namespace linas;
@@ -236,4 +237,42 @@ TEST_CASE(Backup_Versions_NonSnapshotEmpty) {
     CHECK(backup.ListVersions("sync2").empty());
     CHECK(backup.ListVersions("nope").empty());
     backup.Close();
+}
+
+
+/*==================== 全局限速 ====================*/
+
+TEST_CASE(Backup_Bandwidth_DisabledIsNoop) {
+    CBandwidthLimiter limiter;
+    limiter.Configure(0);
+    CHECK_EQ(limiter.Limit(), static_cast<int64_t>(0));
+    const auto start = std::chrono::steady_clock::now();
+    limiter.Account(10 * 1024 * 1024);                 // 不限速：应立即返回
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start).count();
+    CHECK(ms < 50);
+}
+
+TEST_CASE(Backup_Bandwidth_Throttles) {
+    CBandwidthLimiter limiter;
+    // 1 MB/s：记 300KB 应约耗 300ms（允许一定误差）
+    limiter.Configure(1024 * 1024);
+    const auto start = std::chrono::steady_clock::now();
+    limiter.Account(300 * 1024);
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start).count();
+    CHECK(ms >= 200);
+    CHECK(ms < 1200);
+}
+
+TEST_CASE(Backup_Bandwidth_SharedAcrossCallers) {
+    // 两个「任务」共享同一限速器：第二个调用应被第一个消耗的额度拖慢
+    CBandwidthLimiter limiter;
+    limiter.Configure(1024 * 1024);
+    const auto start = std::chrono::steady_clock::now();
+    limiter.Account(200 * 1024);                       // 约 200ms
+    limiter.Account(200 * 1024);                       // 再约 200ms（累计 400ms）
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start).count();
+    CHECK(ms >= 300);
 }

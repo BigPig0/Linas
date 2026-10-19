@@ -129,6 +129,8 @@ bool SameContent(const fs::path& a, const fs::path& b) {
 bool CBackupManager::Init(CApplication& app) {
     m_app = &app;
     m_historyRetentionDays = CConfig::GetInt("Backup", "historyRetentionDays", 90);
+    m_compareContent = CConfig::GetBool("Backup", "compareContent", false);
+    m_globalLimit.Configure(CConfig::GetInt("Backup", "globalMaxBytesPerSec", 0));
     m_confEnable = CConfig::GetBool("Backup", "enable", false);
     m_confSource = CConfig::Get("Backup", "source", "./media");
     m_confTarget = CConfig::Get("Backup", "target", "./backup");
@@ -698,7 +700,8 @@ void CBackupManager::StartRun(const BackupTask& task, int attempt) {
         [](uv_work_t* req) {                       // 工作线程：目录复制/镜像删除
             BackupJob* job = static_cast<BackupJob*>(req->data);
             CopyTree(job->task, job->copied, job->deleted, job->skipped, job->error,
-                     job->verified, job->bytes);
+                     job->verified, job->bytes, &job->self->m_globalLimit,
+                     job->self->m_compareContent);
         },
         [](uv_work_t* req, int) {                  // 事件循环线程：写库 + 事件
             BackupJob* job = static_cast<BackupJob*>(req->data);
@@ -803,7 +806,8 @@ void CBackupManager::StartRun(const BackupTask& task, int attempt) {
 
 /** 版本化模式：复制到 target/<时间戳>/，并按 keep_count 轮转旧版本 */
 bool CBackupManager::SnapshotTree(const BackupTask& task, uint64_t& copied, uint64_t& deleted,
-                                  std::string& error, uint64_t& verified, int64_t& bytes) {
+                                  std::string& error, uint64_t& verified, int64_t& bytes,
+                                  CBandwidthLimiter* globalLimit) {
     copied = 0;
     deleted = 0;
     verified = 0;
@@ -873,6 +877,8 @@ bool CBackupManager::SnapshotTree(const BackupTask& task, uint64_t& copied, uint
             copied++;
             bytes += static_cast<int64_t>(size);
             limiter.Account(size);
+            if(globalLimit != nullptr)
+                globalLimit->Account(size);
             if(task.verify) {
                 if(!SameContent(entry.path(), destination)) {
                     error = "校验失败（SHA-1 不一致）: " + key;
@@ -914,10 +920,11 @@ bool CBackupManager::SnapshotTree(const BackupTask& task, uint64_t& copied, uint
 
 bool CBackupManager::CopyTree(const BackupTask& task, uint64_t& copied, uint64_t& deleted,
                              uint64_t& skipped, std::string& error, uint64_t& verified,
-                             int64_t& bytes) {
+                             int64_t& bytes, CBandwidthLimiter* globalLimit,
+                             bool compareContent) {
     if(task.snapshot) {
         skipped = 0;                      // 版本化模式每次都完整复制
-        return SnapshotTree(task, copied, deleted, error, verified, bytes);
+        return SnapshotTree(task, copied, deleted, error, verified, bytes, globalLimit);
     }
     copied = 0;
     deleted = 0;
@@ -981,11 +988,18 @@ bool CBackupManager::CopyTree(const BackupTask& task, uint64_t& copied, uint64_t
             const fs::path destination = fs::path(task.target) / relative;
             std::error_code dexEc;
             const bool destExists = fs::exists(destination, dexEc);
-            auto it = index.find(relKey);
+            const auto it = index.find(relKey);
             if(destExists && it != index.end() && it->second.first == mtime
                && it->second.second == size) {
                 skipped++;                // 未变化：跳过
                 continue;
+            }
+            // compareContent：尺寸与清单一致、仅 mtime 变化时，按内容判断是否真的变了
+            if(compareContent && destExists && it != index.end() && it->second.second == size) {
+                if(SameContent(entry.path(), destination)) {
+                    skipped++;            // 内容未变：跳过（避免无谓重传）
+                    continue;
+                }
             }
             std::error_code mkEc;
             fs::create_directories(destination.parent_path(), mkEc);
@@ -998,6 +1012,8 @@ bool CBackupManager::CopyTree(const BackupTask& task, uint64_t& copied, uint64_t
             copied++;
             bytes += static_cast<int64_t>(size);
             limiter.Account(size);
+            if(globalLimit != nullptr)
+                globalLimit->Account(size);
             if(task.verify) {
                 if(!SameContent(entry.path(), destination)) {
                     error = "校验失败（SHA-1 不一致）: " + relKey;
