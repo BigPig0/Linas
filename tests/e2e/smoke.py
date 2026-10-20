@@ -501,6 +501,77 @@ def main():
                   "普通用户删除重复文件 -> 403")
             check(os.path.exists(os.path.join(media, "pic.jpg")), "越权删除未生效")
 
+        # ---- 登录限速不得被伪造的 X-Forwarded-For 绕过 ----
+        http("POST", base + "/api/users", token=token,
+             data={"username": "ratelimit", "password": "Rate123456", "role": "user"})
+        codes = []
+        for i in range(6):
+            c, _, _ = http("POST", base + "/api/login",
+                           {"username": "ratelimit", "password": "wrongpass"},
+                           headers={"X-Forwarded-For": "10.0.0.%d" % (i + 1)})
+            codes.append(c)
+        check(429 in codes, "伪造 X-Forwarded-For 不能绕过登录限速（%s）" % codes)
+        check(http("POST", base + "/api/login",
+                   {"username": "ratelimit", "password": "Rate123456"})[0] == 429,
+              "锁定期内正确口令同样被限速（伪造 XFF 未分裂计数）")
+        http("DELETE", base + "/api/users?name=ratelimit", token=token)
+
+        # ---- 自助改密（此前因走 CreateUser 必然失败）----
+        http("POST", base + "/api/users", token=token,
+             data={"username": "pwuser", "password": "Old1234567", "role": "user"})
+        code, body, _ = http("POST", base + "/api/login",
+                             {"username": "pwuser", "password": "Old1234567"})
+        pw_token = json.loads(body).get("token", "") if code == 200 else ""
+        check(bool(pw_token), "普通用户登录")
+        if pw_token:
+            code, _, _ = http("POST", base + "/api/password", token=pw_token,
+                              data={"oldPassword": "Old1234567", "newPassword": "New12345678"})
+            check(code == 200, "自助改密成功")
+            check(http("POST", base + "/api/login",
+                       {"username": "pwuser", "password": "Old1234567"})[0] == 401,
+                  "旧口令已失效")
+            check(http("POST", base + "/api/login",
+                       {"username": "pwuser", "password": "New12345678"})[0] == 200,
+                  "新口令可登录")
+            # 管理员重置口令
+            code, _, _ = http("POST", base + "/api/users/password", token=token,
+                              data={"username": "pwuser", "password": "Reset123456"})
+            check(code == 200, "管理员重置口令")
+            check(http("POST", base + "/api/login",
+                       {"username": "pwuser", "password": "Reset123456"})[0] == 200,
+                  "重置后的口令可登录")
+            # 删用户 → 会话立即失效
+            code, body, _ = http("POST", base + "/api/login",
+                                 {"username": "pwuser", "password": "Reset123456"})
+            dead_token = json.loads(body).get("token", "") if code == 200 else ""
+            check(http("DELETE", base + "/api/users?name=pwuser", token=token)[0] == 200,
+                  "删除用户")
+            if dead_token:
+                check(http("GET", base + "/api/profile", token=dead_token)[0] == 401,
+                      "删号后会话立即失效")
+
+        # ---- 普通用户不得创建 ai 范围 Token ----
+        http("POST", base + "/api/users", token=token,
+             data={"username": "plainuser", "password": "Plain123456", "role": "user"})
+        code, body, _ = http("POST", base + "/api/login",
+                             {"username": "plainuser", "password": "Plain123456"})
+        plain_token = json.loads(body).get("token", "") if code == 200 else ""
+        if plain_token:
+            check(http("POST", base + "/api/api-tokens", token=plain_token,
+                       data={"name": "x", "scope": "ai"})[0] == 403,
+                  "普通用户创建 ai Token -> 403")
+            # 只读 Token 不得上传
+            code, body, _ = http("POST", base + "/api/api-tokens", token=plain_token,
+                                 data={"name": "ro", "scope": "read"})
+            ro_token = json.loads(body).get("token", "") if code == 201 else ""
+            if ro_token:
+                check(http("PUT", base + "/api/files/upload?share=public&path=ro.txt",
+                           data=b"x", token=ro_token,
+                           headers={"Content-Type": "application/octet-stream"})[0] == 403,
+                      "只读 Token 上传 -> 403")
+                check(not os.path.exists(os.path.join(media, "ro.txt")),
+                      "只读 Token 未落地文件")
+
         # ---- 外部图库（管理员登记 + 按用户授权）----
         code, body, _ = http("POST", base + "/api/media/libs", token=token,
                              data={"name": "外接图库", "path": external})
@@ -862,6 +933,16 @@ def main():
             code, _, _ = http("POST", base + "/api/login/2fa",
                               {"challenge": challenge, "code": "000000"})
             check(code == 401, "错误验证码被拒")
+            # 连续错误达到上限后挑战作废（6 位码不可爆破）——用另一个 challenge
+            code, body, _ = http("POST", base + "/api/login",
+                                 {"username": "admin", "password": current_password})
+            brute_challenge = json.loads(body).get("challenge", "")
+            for _ in range(6):
+                http("POST", base + "/api/login/2fa",
+                     {"challenge": brute_challenge, "code": "000001"})
+            check(http("POST", base + "/api/login/2fa",
+                       {"challenge": brute_challenge, "code": totp(secret)})[0] != 200,
+                  "2FA 错误次数超限后挑战作废")
             code, body, _ = http("POST", base + "/api/login/2fa",
                                  {"challenge": challenge, "code": totp(secret)})
             check(code == 200 and json.loads(body).get("token"), "正确验证码登录成功")

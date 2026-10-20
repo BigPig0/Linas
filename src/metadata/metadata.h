@@ -97,6 +97,7 @@ public:
         std::string orderBy = "time_desc";  // time_desc / time_asc / name / size_desc
         int         favorite = -1;          // -1 = 不限，1 = 仅收藏，0 = 仅未收藏
         std::string tag;                    // 非空 = 仅含该标签
+        std::string user;                   // 收藏/标签的归属用户（按用户隔离）
         int64_t     personId = 0;           // >0 = 仅该人物
         std::string aiKind;                 // 非空 = 仅含该 AI 标注类型
         std::string aiLabel;                // 非空（需同时给 aiKind）= 仅该标签
@@ -110,16 +111,18 @@ public:
 
     /*================ 收藏与标签 ================*/
 
-    /** 设置/取消收藏（path 必须存在于 media 表） */
-    bool SetFavorite(const std::string& path, bool favorite);
-    /** 全部收藏路径（通常远小于媒体总数） */
-    std::set<std::string> FavoritePaths();
-    /** 批量取若干媒体的标签（path -> tags）；无标签的 path 不出现 */
-    std::map<std::string, std::vector<std::string>> TagsFor(const std::vector<std::string>& paths);
-    /** 替换某媒体的标签集（空数组 = 清除全部标签） */
-    bool SetTags(const std::string& path, const std::vector<std::string>& tags);
-    /** 全部出现过的标签及计数（用于前端标签云/筛选） */
-    std::map<std::string, long long> AllTags();
+    /** 设置/取消收藏（path 必须存在于 media 表）；收藏按用户隔离 */
+    bool SetFavorite(const std::string& path, bool favorite, const std::string& user);
+    /** 某用户的全部收藏路径（通常远小于媒体总数） */
+    std::set<std::string> FavoritePaths(const std::string& user);
+    /** 批量取若干媒体的标签（path -> tags）；无标签的 path 不出现；按用户隔离 */
+    std::map<std::string, std::vector<std::string>> TagsFor(const std::vector<std::string>& paths,
+                                                            const std::string& user);
+    /** 替换某媒体的标签集（空数组 = 清除全部标签）；按用户隔离 */
+    bool SetTags(const std::string& path, const std::vector<std::string>& tags,
+                 const std::string& user);
+    /** 某用户出现过的标签及计数（用于前端标签云/筛选） */
+    std::map<std::string, long long> AllTags(const std::string& user);
 
     /** 全部媒体的 (path,size)（重复文件检测用；只返回 size>0 的行） */
     std::vector<std::pair<std::string, uint64_t>> ListPathSizes();

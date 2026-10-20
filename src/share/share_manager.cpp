@@ -549,10 +549,6 @@ bool CShareManager::Authenticate(const std::string& name, const std::string& pas
     };
 
     if(m_auth != nullptr) {
-        if(m_auth->Verify(name, password) && m_auth->GetUser(name, out)) {
-            audit(true, "密码登录成功");
-            return true;
-        }
         // 手机自动上传：允许把 full 权限的 API Token 当作 Basic 口令，
         // 避免在手机上长期保存主口令；用户名必须与 Token 归属一致。
         if(password.size() == 64) {
@@ -564,7 +560,14 @@ bool CShareManager::Authenticate(const std::string& name, const std::string& pas
                 return true;
             }
         }
-        audit(false, "密码错误");
+        // 口令登录：与 Web 登录同一套失败限速（此前共享协议可无限次试口令），
+        // 且启用 2FA 的账号被拒（这些协议无法承载二次验证，请改用 Token）。
+        std::string error;
+        if(m_auth->AuthenticateShare(name, password, out, error, clientIp)) {
+            audit(true, "密码登录成功");
+            return true;
+        }
+        audit(false, error.empty() ? "密码错误" : error);
         return false;
     }
 

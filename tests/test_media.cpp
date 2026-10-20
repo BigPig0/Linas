@@ -255,18 +255,18 @@ TEST_CASE(Media_FavoriteAddListRemove) {
     CHECK(OpenStore(store));
     CHECK(store.UpsertMedia(MakeRecord("/m/a.jpg", "a.jpg")));
     CHECK(store.UpsertMedia(MakeRecord("/m/b.jpg", "b.jpg")));
-    CHECK(store.FavoritePaths().empty());
+    CHECK(store.FavoritePaths("alice").empty());
 
-    CHECK(store.SetFavorite("/m/a.jpg", true));
-    auto favorites = store.FavoritePaths();
+    CHECK(store.SetFavorite("/m/a.jpg", true, "alice"));
+    auto favorites = store.FavoritePaths("alice");
     CHECK_EQ(favorites.size(), static_cast<size_t>(1));
     CHECK(favorites.count("/m/a.jpg") == 1);
 
-    CHECK(store.SetFavorite("/m/a.jpg", true));       // 幂等（REPLACE）
-    CHECK_EQ(store.FavoritePaths().size(), static_cast<size_t>(1));
+    CHECK(store.SetFavorite("/m/a.jpg", true, "alice"));       // 幂等（REPLACE）
+    CHECK_EQ(store.FavoritePaths("alice").size(), static_cast<size_t>(1));
 
-    CHECK(store.SetFavorite("/m/a.jpg", false));
-    CHECK(store.FavoritePaths().empty());
+    CHECK(store.SetFavorite("/m/a.jpg", false, "alice"));
+    CHECK(store.FavoritePaths("alice").empty());
     store.Close();
 }
 
@@ -275,10 +275,11 @@ TEST_CASE(Media_FavoriteFilterQuery) {
     CHECK(OpenStore(store));
     CHECK(store.UpsertMedia(MakeRecord("/m/a.jpg", "a.jpg")));
     CHECK(store.UpsertMedia(MakeRecord("/m/b.jpg", "b.jpg")));
-    CHECK(store.SetFavorite("/m/a.jpg", true));
+    CHECK(store.SetFavorite("/m/a.jpg", true, "alice"));
 
     CMetadataStore::Query onlyFav;
     onlyFav.favorite = 1;
+    onlyFav.user = "alice";
     CHECK_EQ(store.CountMedia(onlyFav), static_cast<long long>(1));
     const auto favs = store.QueryMedia(onlyFav, 10, 0);
     CHECK_EQ(favs.size(), static_cast<size_t>(1));
@@ -286,7 +287,41 @@ TEST_CASE(Media_FavoriteFilterQuery) {
 
     CMetadataStore::Query notFav;
     notFav.favorite = 0;
+    notFav.user = "alice";
     CHECK_EQ(store.CountMedia(notFav), static_cast<long long>(1));
+    store.Close();
+}
+
+TEST_CASE(Media_FavoriteAndTagsArePerUser) {
+    CMetadataStore store;
+    CHECK(OpenStore(store));
+    CHECK(store.UpsertMedia(MakeRecord("/m/a.jpg", "a.jpg")));
+    CHECK(store.SetFavorite("/m/a.jpg", true, "alice"));
+    CHECK(store.SetTags("/m/a.jpg", {"风景"}, "alice"));
+
+    // alice 看得到自己的收藏与标签
+    CHECK_EQ(store.FavoritePaths("alice").size(), static_cast<size_t>(1));
+    CHECK_EQ(store.TagsFor({"/m/a.jpg"}, "alice")["/m/a.jpg"].size(), static_cast<size_t>(1));
+    CHECK_EQ(store.AllTags("alice").size(), static_cast<size_t>(1));
+
+    // bob 看不到（收藏/标签不再全局共享）
+    CHECK(store.FavoritePaths("bob").empty());
+    CHECK(store.TagsFor({"/m/a.jpg"}, "bob").empty());
+    CHECK(store.AllTags("bob").empty());
+
+    // bob 自己的收藏与 alice 互不影响
+    CHECK(store.SetFavorite("/m/a.jpg", true, "bob"));
+    CHECK(store.SetFavorite("/m/a.jpg", false, "bob"));
+    CHECK_EQ(store.FavoritePaths("alice").size(), static_cast<size_t>(1));
+    CHECK(store.FavoritePaths("bob").empty());
+
+    // 查询过滤按用户
+    CMetadataStore::Query onlyFav;
+    onlyFav.favorite = 1;
+    onlyFav.user = "alice";
+    CHECK_EQ(store.CountMedia(onlyFav), static_cast<long long>(1));
+    onlyFav.user = "bob";
+    CHECK_EQ(store.CountMedia(onlyFav), static_cast<long long>(0));
     store.Close();
 }
 
@@ -294,25 +329,25 @@ TEST_CASE(Media_TagsSetReplaceClear) {
     CMetadataStore store;
     CHECK(OpenStore(store));
     CHECK(store.UpsertMedia(MakeRecord("/m/a.jpg", "a.jpg")));
-    CHECK(store.SetTags("/m/a.jpg", {"风景", "2026"}));
+    CHECK(store.SetTags("/m/a.jpg", {"风景", "2026"}, "alice"));
 
-    auto tags = store.TagsFor({"/m/a.jpg"});
+    auto tags = store.TagsFor({"/m/a.jpg"}, "alice");
     CHECK_EQ(tags["/m/a.jpg"].size(), static_cast<size_t>(2));
-    auto all = store.AllTags();
+    auto all = store.AllTags("alice");
     CHECK_EQ(all["风景"], static_cast<long long>(1));
     CHECK_EQ(all["2026"], static_cast<long long>(1));
 
     // 替换：旧标签消失
-    CHECK(store.SetTags("/m/a.jpg", {"人物"}));
-    tags = store.TagsFor({"/m/a.jpg"});
+    CHECK(store.SetTags("/m/a.jpg", {"人物"}, "alice"));
+    tags = store.TagsFor({"/m/a.jpg"}, "alice");
     CHECK_EQ(tags["/m/a.jpg"].size(), static_cast<size_t>(1));
     CHECK_EQ(tags["/m/a.jpg"][0], std::string("人物"));
-    CHECK(store.AllTags().count("风景") == 0);
+    CHECK(store.AllTags("alice").count("风景") == 0);
 
     // 清除
-    CHECK(store.SetTags("/m/a.jpg", {}));
-    CHECK(store.TagsFor({"/m/a.jpg"}).empty());
-    CHECK(store.AllTags().empty());
+    CHECK(store.SetTags("/m/a.jpg", {}, "alice"));
+    CHECK(store.TagsFor({"/m/a.jpg"}, "alice").empty());
+    CHECK(store.AllTags("alice").empty());
     store.Close();
 }
 
@@ -321,17 +356,18 @@ TEST_CASE(Media_TagsFilterAndBlankIgnored) {
     CHECK(OpenStore(store));
     CHECK(store.UpsertMedia(MakeRecord("/m/a.jpg", "a.jpg")));
     CHECK(store.UpsertMedia(MakeRecord("/m/b.jpg", "b.jpg")));
-    CHECK(store.SetTags("/m/a.jpg", {"x"}));
-    CHECK(store.SetTags("/m/b.jpg", {"y"}));
+    CHECK(store.SetTags("/m/a.jpg", {"x"}, "alice"));
+    CHECK(store.SetTags("/m/b.jpg", {"y"}, "alice"));
     // 空白标签被忽略
-    CHECK(store.SetTags("/m/b.jpg", {"", "   ", " y "}));
-    const auto tags = store.TagsFor({"/m/a.jpg", "/m/b.jpg"});
+    CHECK(store.SetTags("/m/b.jpg", {"", "   ", " y "}, "alice"));
+    const auto tags = store.TagsFor({"/m/a.jpg", "/m/b.jpg"}, "alice");
     CHECK_EQ(tags.at("/m/a.jpg").size(), static_cast<size_t>(1));
     CHECK_EQ(tags.at("/m/b.jpg").size(), static_cast<size_t>(1));
     CHECK_EQ(tags.at("/m/b.jpg")[0], std::string("y"));   // 已 trim
 
     CMetadataStore::Query byTag;
     byTag.tag = "x";
+    byTag.user = "alice";
     CHECK_EQ(store.CountMedia(byTag), static_cast<long long>(1));
     byTag.tag = "nope";
     CHECK_EQ(store.CountMedia(byTag), static_cast<long long>(0));
@@ -341,9 +377,9 @@ TEST_CASE(Media_TagsFilterAndBlankIgnored) {
 TEST_CASE(Media_TagsBatchLookupEmpty) {
     CMetadataStore store;
     CHECK(OpenStore(store));
-    CHECK(store.TagsFor({}).empty());                  // 空集合不查库
-    CHECK(store.SetTags("/m/x.jpg", {"t"}));           // 未入库的 path 也允许（调用方负责校验）
-    CHECK_EQ(store.TagsFor({"/m/x.jpg"}).at("/m/x.jpg").size(), static_cast<size_t>(1));
+    CHECK(store.TagsFor({}, "alice").empty());                  // 空集合不查库
+    CHECK(store.SetTags("/m/x.jpg", {"t"}, "alice"));           // 未入库的 path 也允许（调用方负责校验）
+    CHECK_EQ(store.TagsFor({"/m/x.jpg"}, "alice").at("/m/x.jpg").size(), static_cast<size_t>(1));
     store.Close();
 }
 

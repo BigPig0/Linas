@@ -45,6 +45,14 @@ static std::string Escape(const std::string& value) {
     }
     return out;
 }
+/** 首个管理员的用户名（用于把存量全局收藏/标签归属到具体用户；没有则空串） */
+std::string FirstAdminName(CDatabase& db) {
+    auto r = db.Query("SELECT name FROM users WHERE role='admin' ORDER BY id LIMIT 1;");
+    if(r == nullptr || !r->Next())
+        return std::string();
+    return r->GetString(1);
+}
+
 
 /** REAL 列取值为 double（CQueryResult 只提供字符串/整数读取） */
 double ToDouble(const std::string& text) {
@@ -120,16 +128,19 @@ bool CMetadataStore::InitSchema() {
             [this](CDatabase& db) {
                 return true;
             },
-            [this](CDatabase& db) {                       // v4：收藏 + 标签
+            [this](CDatabase& db) {                       // v4：收藏 + 标签（按用户隔离）
                 if(!db.Execute("CREATE TABLE IF NOT EXISTS media_favorites ("
-                               "  path       VARCHAR(512) PRIMARY KEY,"
-                               "  created_at BIGINT"
+                               "  path       VARCHAR(512),"
+                               "  user_name  VARCHAR(64) NOT NULL DEFAULT '',"
+                               "  created_at BIGINT,"
+                               "  PRIMARY KEY(path, user_name)"
                                ");"))
                     return false;
                 return db.Execute("CREATE TABLE IF NOT EXISTS media_tags ("
-                                  "  path VARCHAR(512),"
-                                  "  tag  VARCHAR(64),"
-                                  "  PRIMARY KEY(path, tag)"
+                                  "  path      VARCHAR(512),"
+                                  "  tag       VARCHAR(64),"
+                                  "  user_name VARCHAR(64) NOT NULL DEFAULT '',"
+                                  "  PRIMARY KEY(path, tag, user_name)"
                                   ");");
             },
             [this](CDatabase& db) {                       // v5：AI 识别结果
@@ -218,6 +229,47 @@ bool CMetadataStore::InitSchema() {
                     return false;
                 db.Execute("CREATE INDEX IF NOT EXISTS idx_media_lib ON media(lib_id);");
                 db.Execute("CREATE INDEX IF NOT EXISTS idx_media_thumb ON media(thumb);");
+                return true;
+            },
+            [this](CDatabase& db) {                       // v7：收藏/标签按用户隔离
+                // 存量库（v4 建的是全局表）→ 重建为带 user_name 的表；
+                // 存量数据归属首个管理员（没有则留空 = 共享历史数据）。
+                const std::string owner = FirstAdminName(db);
+                auto hasColumn = [&](const std::string& table, const std::string& column) {
+                    auto r = db.Query(SqlDialect(db.Backend()).ColumnExistsSql(table, column));
+                    if(r == nullptr || !r->Next())
+                        return false;
+                    return !r->GetString(1).empty();
+                };
+                if(!hasColumn("media_favorites", "user_name")) {
+                    if(!db.Execute("CREATE TABLE media_favorites_v7 ("
+                                   "  path       VARCHAR(512),"
+                                   "  user_name  VARCHAR(64) NOT NULL DEFAULT '',"
+                                   "  created_at BIGINT,"
+                                   "  PRIMARY KEY(path, user_name)"
+                                   ");"))
+                        return false;
+                    db.Execute("INSERT INTO media_favorites_v7(path,user_name,created_at) "
+                               "SELECT path,'" + Escape(owner) + "',created_at FROM "
+                               "media_favorites;");
+                    db.Execute("DROP TABLE media_favorites;");
+                    if(!db.Execute("ALTER TABLE media_favorites_v7 RENAME TO media_favorites;"))
+                        return false;
+                }
+                if(!hasColumn("media_tags", "user_name")) {
+                    if(!db.Execute("CREATE TABLE media_tags_v7 ("
+                                   "  path      VARCHAR(512),"
+                                   "  tag       VARCHAR(64),"
+                                   "  user_name VARCHAR(64) NOT NULL DEFAULT '',"
+                                   "  PRIMARY KEY(path, tag, user_name)"
+                                   ");"))
+                        return false;
+                    db.Execute("INSERT INTO media_tags_v7(path,tag,user_name) "
+                               "SELECT path,tag,'" + Escape(owner) + "' FROM media_tags;");
+                    db.Execute("DROP TABLE media_tags;");
+                    if(!db.Execute("ALTER TABLE media_tags_v7 RENAME TO media_tags;"))
+                        return false;
+                }
                 return true;
             },
         };
@@ -855,19 +907,23 @@ CMetadataStore::AiLabelsFor(const std::vector<std::string>& paths) {
     return out;
 }
 
-bool CMetadataStore::SetFavorite(const std::string& path, bool favorite) {
+bool CMetadataStore::SetFavorite(const std::string& path, bool favorite,
+                                 const std::string& user) {
     if(favorite) {
         return m_db.Execute(
-            SqlDialect(m_db.Backend()).ReplacePrefix("media_favorites", "path,created_at")
-            + " VALUES('" + Escape(path) + "',"
+            SqlDialect(m_db.Backend()).ReplacePrefix("media_favorites",
+                                                      "path,user_name,created_at")
+            + " VALUES('" + Escape(path) + "','" + Escape(user) + "',"
             + std::to_string(static_cast<int64_t>(std::time(nullptr))) + ");");
     }
-    return m_db.Execute("DELETE FROM media_favorites WHERE path='" + Escape(path) + "';");
+    return m_db.Execute("DELETE FROM media_favorites WHERE path='" + Escape(path)
+                         + "' AND user_name='" + Escape(user) + "';");
 }
 
-std::set<std::string> CMetadataStore::FavoritePaths() {
+std::set<std::string> CMetadataStore::FavoritePaths(const std::string& user) {
     std::set<std::string> out;
-    auto r = m_db.Query("SELECT path FROM media_favorites;");
+    auto r = m_db.Query("SELECT path FROM media_favorites WHERE user_name IN ('"
+                        + Escape(user) + "','');");
     if(r == nullptr)
         return out;
     while(r->Next())
@@ -876,7 +932,7 @@ std::set<std::string> CMetadataStore::FavoritePaths() {
 }
 
 std::map<std::string, std::vector<std::string>>
-CMetadataStore::TagsFor(const std::vector<std::string>& paths) {
+CMetadataStore::TagsFor(const std::vector<std::string>& paths, const std::string& user) {
     std::map<std::string, std::vector<std::string>> out;
     if(paths.empty())
         return out;
@@ -887,7 +943,7 @@ CMetadataStore::TagsFor(const std::vector<std::string>& paths) {
         in += "'" + Escape(p) + "'";
     }
     auto r = m_db.Query("SELECT path,tag FROM media_tags WHERE path IN (" + in
-                        + ") ORDER BY path,tag;");
+                        + ") AND user_name IN ('" + Escape(user) + "','') ORDER BY path,tag;");
     if(r == nullptr)
         return out;
     while(r->Next())
@@ -895,8 +951,11 @@ CMetadataStore::TagsFor(const std::vector<std::string>& paths) {
     return out;
 }
 
-bool CMetadataStore::SetTags(const std::string& path, const std::vector<std::string>& tags) {
-    if(!m_db.Execute("DELETE FROM media_tags WHERE path='" + Escape(path) + "';"))
+bool CMetadataStore::SetTags(const std::string& path, const std::vector<std::string>& tags,
+                             const std::string& user) {
+    // 标签按用户隔离：只清自己的
+    if(!m_db.Execute("DELETE FROM media_tags WHERE path='" + Escape(path)
+                     + "' AND user_name='" + Escape(user) + "';"))
         return false;
     for(const auto& tag : tags) {
         std::string trimmed = tag;
@@ -908,16 +967,18 @@ bool CMetadataStore::SetTags(const std::string& path, const std::vector<std::str
         if(trimmed.empty() || trimmed.size() > 64)
             continue;
         if(!m_db.Execute(
-               SqlDialect(m_db.Backend()).ReplacePrefix("media_tags", "path,tag")
-               + " VALUES('" + Escape(path) + "','" + Escape(trimmed) + "');"))
+               SqlDialect(m_db.Backend()).ReplacePrefix("media_tags", "path,tag,user_name")
+               + " VALUES('" + Escape(path) + "','" + Escape(trimmed) + "','"
+               + Escape(user) + "');"))
             return false;
     }
     return true;
 }
 
-std::map<std::string, long long> CMetadataStore::AllTags() {
+std::map<std::string, long long> CMetadataStore::AllTags(const std::string& user) {
     std::map<std::string, long long> out;
-    auto r = m_db.Query("SELECT tag,COUNT(*) FROM media_tags GROUP BY tag ORDER BY tag;");
+    auto r = m_db.Query("SELECT tag,COUNT(*) FROM media_tags WHERE user_name IN ('"
+                        + Escape(user) + "','') GROUP BY tag ORDER BY tag;");
     if(r == nullptr)
         return out;
     while(r->Next())
@@ -1041,12 +1102,14 @@ std::string BuildWhere(const CMetadataStore::Query& query) {
     else if(query.hasGeo == 0)
         where += " AND latitude=0 AND longitude=0";
     if(query.favorite == 1)
-        where += " AND path IN (SELECT path FROM media_favorites)";
+        where += " AND path IN (SELECT path FROM media_favorites WHERE user_name IN ('"
+                 + Escape(query.user) + "',''))";
     else if(query.favorite == 0)
-        where += " AND path NOT IN (SELECT path FROM media_favorites)";
+        where += " AND path NOT IN (SELECT path FROM media_favorites WHERE user_name IN ('"
+                 + Escape(query.user) + "',''))";
     if(!query.tag.empty())
         where += " AND path IN (SELECT path FROM media_tags WHERE tag='"
-                 + Escape(query.tag) + "')";
+                 + Escape(query.tag) + "' AND user_name IN ('" + Escape(query.user) + "',''))";
     if(!query.libs.empty()) {
         std::string in;
         for(int64_t libId : query.libs) {
