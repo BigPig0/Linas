@@ -73,10 +73,11 @@ bool ValidateShareChange(const std::vector<ShareDef>& current, const ShareDef& c
         return false;
     }
     for(char c : candidate.name) {
+        // 允许 '$'：SMB 约定用后缀 '$' 表示隐藏共享（IPC$ 仍单独拒绝）
         const bool ok = std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-'
-                        || c == '.';
+                        || c == '.' || c == '$';
         if(!ok) {
-            error = "共享名只允许字母/数字/下划线/中划线/点";
+            error = "共享名只允许字母/数字/下划线/中划线/点/\$";
             return false;
         }
     }

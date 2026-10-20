@@ -34,6 +34,34 @@ ctest --test-dir ../build/Linas --output-on-failure
 - 纯逻辑优先：需要启动进程的验证放到 `tests/e2e/smoke.py`。
 - 新增对外能力时**同时**补一条单测或一条 e2e 断言（提交信息里写明"实测/用例"）。
 
+## 覆盖率（gcov，零外部依赖）
+
+```bash
+bash scripts/coverage.sh            # 构建（Debug+--coverage）→ 跑单测+e2e → 文本报告
+bash scripts/coverage.sh --html     # 另生成 build/Linas/coverage/report.html
+SKIP_E2E=1 bash scripts/coverage.sh # 只跑单测（更快）
+```
+
+- 脚本会自动选用与 `g++` **同版本**的 `gcov-N`（版本不匹配时 gcov 会拒绝读取 `.gcno`）。
+- 报告按源文件列出「行覆盖」，按覆盖率升序、最差在前，末尾给合计与分档分布。
+- 当前基线：**6101/10556 = 57.8%**（35 个实现文件）。覆盖率低的主要是
+  WebDAV/SFTP/FTP 协议适配层（需要真实会话）与 `api_server.cpp` 的边角分支；
+  纯逻辑模块（`sql`/`bandwidth`/`share_access`/`metrics_bucket`/`event_bus`）为 100%。
+- 覆盖率构建是 `-O0`，**不要**用它做性能测试或安装产物；`ci.sh` 与 `package.sh`
+  已显式传 `-DLINAS_COVERAGE=OFF`，避免复用覆盖率缓存。
+
+## 发行包
+
+```bash
+bash scripts/package.sh              # 产物 dist/linas-<版本>-<日期>-<arch>.tar.xz
+bash scripts/package.sh --skip-build # 复用现有构建（需为 Release）
+```
+
+包内含 `prefix/`（标准安装布局）、`install.sh`、`SHA256SUMS`、`README`。
+自检方式：解压 → `sha256sum -c SHA256SUMS` → `./install.sh --prefix <临时目录> --no-user`
+→ 用安装后的 conf 启动 → `curl /api/bootstrap` 应返回 `{"needed":true,...}`；
+再次安装同一前缀时 conf 必须保留。
+
 ## pre-push 钩子
 
 ```bash

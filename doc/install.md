@@ -1,0 +1,126 @@
+# 安装与部署
+
+Linas 以**目录前缀**方式部署，不依赖包管理器：所有文件落在同一个前缀下
+（默认 `/opt/linas`），配置与数据分目录，升级只替换程序与前端，**不动 conf 与 data**。
+
+```
+<前缀>/
+├── bin/            linas-web  linas-share  linas-media  linas-storage
+├── conf/           linas.conf  uvlogplus.properties  authorized_keys.d/
+├── www/            管理前端（静态文件）
+├── doc/            design.md  api.md  testing.md  install.md
+├── data/           SQLite 数据库、缩略图、缓存
+└── log/            滚动日志（uvlogplus）
+```
+
+> 前缀布局与 systemd 单元的 `WorkingDirectory=/opt/linas` 一致；
+> 相对路径配置（`./data/linas.db`、`./www`、`./log/linas.log`）都以该目录为基准。
+
+## 一、从发行包安装（推荐）
+
+```bash
+tar -xJf linas-<版本>-<日期>-x86_64.tar.xz
+cd linas-<版本>-<日期>-x86_64
+
+# 先校验（包内 SHA256SUMS）
+sha256sum -c SHA256SUMS
+
+# 系统级安装（创建 linas 用户、安装并启用 systemd 单元）
+sudo ./install.sh --prefix /opt/linas --with-systemd
+
+# 或者用户目录安装（无需 root，也不装 systemd）
+./install.sh --prefix ~/linas --no-user
+```
+
+安装脚本的约定：
+
+| 行为 | 说明 |
+|---|---|
+| `bin/`、`www/`、`doc/` | 每次安装**覆盖**（程序与前端随包更新） |
+| `conf/` | **只补缺失文件**，已有配置一律保留（升级安全） |
+| `data/`、`log/`、`conf/authorized_keys.d/` | 不存在则创建；不删除任何内容 |
+| `--with-systemd` | 把单元模板里的 `/opt/linas` 替换为实际前缀，装入 `/etc/systemd/system` 并 `daemon-reload` |
+| `--no-user` | 跳过创建 `linas` 系统用户（非 root 时自动跳过） |
+
+## 二、从源码构建并安装
+
+```bash
+ROOT=/path/to/code
+cmake -S $ROOT/Linas -B $ROOT/build/Linas \
+      -DCMAKE_INSTALL_PREFIX=$HOME/install -DCMAKE_BUILD_TYPE=Release
+cmake --build $ROOT/build/Linas -j1
+cmake --install $ROOT/build/Linas --prefix /tmp/linas-stage   # 生成标准前缀布局
+$ROOT/Linas/packaging/install.sh --prefix /opt/linas --src /tmp/linas-stage --with-systemd
+```
+
+打包发行版：`bash scripts/package.sh`（产物在 `dist/`，含 `prefix/`、`install.sh`、
+`SHA256SUMS`、`README`）。
+
+## 三、首次启动
+
+```bash
+# systemd
+sudo systemctl enable --now linas-web linas-share
+systemctl status linas-web
+
+# 或手工前台运行（便于看日志）
+cd /opt/linas
+./bin/linas-web   --config conf/linas.conf --log-config conf/uvlogplus.properties
+./bin/linas-share --config conf/linas.conf --log-config conf/uvlogplus.properties
+```
+
+- 浏览器打开 `http://<主机>:8080/`。
+- `[Auth] adminPassword` **留空**（默认）→ 首次访问显示「首次设置」，创建管理员口令；
+  该入口在存在任何用户后自动关闭（再提交返回 409）。
+- 若在 conf 里显式写了 `adminPassword=...`，启动时会直接创建该管理员（兼容旧部署）。
+- SFTP 主机密钥 `conf/ssh_host_rsa_key` 在首次启动时用 `ssh-keygen` 自动生成
+  （发行包**不**内置私钥）。
+
+## 四、端口
+
+| 服务 | 默认端口 | 配置项 |
+|---|---|---|
+| Web 管理 / HTTP API | 8080 | `[Web] port` |
+| WebDAV | 8081 | `[Share] webdavPort` |
+| FTP | 2121 | `[Share] ftpPort` |
+| SFTP | 2022 | `[Share] sftpPort` |
+| SMB | 1445 | `[Share] smbPort` |
+
+端口置 `0` 表示不启动该服务。SMB 445 / SFTP 22 属于特权端口：systemd 单元已声明
+`AmbientCapabilities=CAP_NET_BIND_SERVICE`，非 root 运行也能绑定。
+
+## 五、升级
+
+```bash
+# 停服务（share 与 web 有 PartOf 关系，停 web 会一起停）
+sudo systemctl stop linas-web
+
+# 解压新包并安装到同一前缀：conf 保留，data 不动
+sudo ./install.sh --prefix /opt/linas --with-systemd
+sudo systemctl start linas-web
+```
+
+- 数据库结构由 `schema_version` 表按模块记录版本，启动时**幂等**升级（新增表/列）。
+  升级前建议备份：`sqlite3 data/linas.db ".backup '/path/linas-$(date +%F).db'"`。
+- 前端资源（`www/`）随包覆盖，浏览器可能缓存旧 JS：强制刷新（Ctrl+F5）即可。
+
+## 六、卸载
+
+```bash
+sudo systemctl disable --now linas-web linas-share
+sudo rm -f /etc/systemd/system/linas-{web,share}.service
+sudo systemctl daemon-reload
+# 先备份 data/ 与 conf/，再删除前缀
+sudo rm -rf /opt/linas
+```
+
+## 七、常见问题
+
+| 现象 | 排查 |
+|---|---|
+| 启动即退出 | `log/linas.log` 末尾；多为 conf 语法（section/键拼写）或数据库不可写 |
+| 8080 被占用 | 改 `[Web] port`，或 `ss -ltnp \| grep 8080` 找到占用进程 |
+| 首次访问没有「首次设置」 | 数据库里已有用户；用现有账号登录，或在 `data/` 备份后重建库 |
+| SFTP 起不来 | 缺 `ssh-keygen`；安装 `openssh-client` 或手工生成 PEM 私钥到 `conf/ssh_host_rsa_key` |
+| FTP/SMB 端口绑定失败 | 1024 以下端口需 root 或 `CAP_NET_BIND_SERVICE`（systemd 单元已配） |
+| 上传报 507 | 触发硬配额：查看「存储 → 卷」的 enforce 设置与剩余空间 |

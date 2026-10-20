@@ -12,6 +12,7 @@
 
 #include "auth_manager.h"
 #include "share.h"
+#include "share_path.h"
 #include "share_access.h"
 #include "share_config.h"
 #include "share_links.h"
@@ -355,4 +356,139 @@ TEST_CASE(Share_PathNormalize_NoTraversal) {
     CHECK_EQ(entries.size(), static_cast<size_t>(1));
     CHECK_EQ(entries[0].relPath, std::string("sub/f.txt"));
     fs::remove_all(share.path);
+}
+
+/*==================== 虚拟路径归一化 / 越界防护（share_path.h）====================*/
+
+TEST_CASE(Share_Path_NormalizeBasics) {
+    CHECK_EQ(NormalizeVPath("/", ""), std::string("/"));
+    CHECK_EQ(NormalizeVPath("/", "a"), std::string("/a"));
+    CHECK_EQ(NormalizeVPath("/", "a/b"), std::string("/a/b"));
+    CHECK_EQ(NormalizeVPath("/a", "b"), std::string("/a/b"));
+    CHECK_EQ(NormalizeVPath("/a/b", "c/d"), std::string("/a/b/c/d"));
+    // 绝对路径覆盖 base
+    CHECK_EQ(NormalizeVPath("/a/b", "/x/y"), std::string("/x/y"));
+    // 多余分隔符 / 当前目录
+    CHECK_EQ(NormalizeVPath("/", "//a///b/./c//"), std::string("/a/b/c"));
+    CHECK_EQ(NormalizeVPath("/a/b", ".."), std::string("/a"));
+    CHECK_EQ(NormalizeVPath("/a/b", "../.."), std::string("/"));
+}
+
+TEST_CASE(Share_Path_NormalizeCannotEscapeRoot) {
+    // ".." 在根处被钳制：越界路径被压回根内，而不是抛错或上跳
+    CHECK_EQ(NormalizeVPath("/", ".."), std::string("/"));
+    CHECK_EQ(NormalizeVPath("/", "../../.."), std::string("/"));
+    CHECK_EQ(NormalizeVPath("/a", "../../../../etc/passwd"), std::string("/etc/passwd"));
+    CHECK_EQ(NormalizeVPath("/a/b", "../../../x"), std::string("/x"));
+}
+
+TEST_CASE(Share_Path_ToFsPathStaysInsideRoot) {
+    const fs::path root = "/srv/share";
+    CHECK_EQ(ToFsPath(root.string(), "a/b.txt").string(), std::string("/srv/share/a/b.txt"));
+    CHECK_EQ(ToFsPath(root.string(), "/a/b.txt").string(), std::string("/srv/share/a/b.txt"));
+    // 穿越尝试：结果仍在共享根内（落到 <root>/etc/passwd）
+    CHECK_EQ(ToFsPath(root.string(), "../../etc/passwd").string(),
+             std::string("/srv/share/etc/passwd"));
+    // ".." 回到共享根本身（尾部分隔符等价，用 lexically_normal 比较）
+    CHECK_EQ(ToFsPath(root.string(), "..").string(), std::string("/srv/share/"));
+    // 归一化后的路径必须以 root 为前缀（不越界）
+    for(const char* evil : {"../x", "../../../../etc/shadow", "a/../../b", "/../.."}) {
+        const std::string out = ToFsPath(root.string(), evil).lexically_normal().string();
+        CHECK(out.rfind("/srv/share", 0) == 0);
+    }
+}
+
+/*==================== 共享变更校验（ValidateShareChange）====================*/
+
+namespace {
+
+std::string MakeDirForValidation(const std::string& name) {
+    const std::string path = "/tmp/linas_test_val_" + name;
+    std::error_code ec;
+    fs::remove_all(path, ec);
+    fs::create_directories(path, ec);
+    return path;
+}
+
+ShareDef CandidateShare(const std::string& name, const std::string& path) {
+    ShareDef share;
+    share.name = name;
+    share.path = path;
+    share.writable = true;
+    return share;
+}
+
+} // namespace
+
+TEST_CASE(Share_Validate_AcceptsValidNewShare) {
+    const std::string dir = MakeDirForValidation("ok");
+    std::string error;
+    CHECK(ValidateShareChange({}, CandidateShare("media", dir), true, error));
+    CHECK(error.empty());
+    fs::remove_all(dir);
+}
+
+TEST_CASE(Share_Validate_RejectsBadNames) {
+    const std::string dir = MakeDirForValidation("name");
+    std::string error;
+    CHECK(!ValidateShareChange({}, CandidateShare("", dir), true, error));
+    CHECK_CONTAINS(error, "共享名");
+    CHECK(!ValidateShareChange({}, CandidateShare(std::string(33, 'a'), dir), true, error));
+    CHECK(!ValidateShareChange({}, CandidateShare("bad name", dir), true, error));
+    CHECK(!ValidateShareChange({}, CandidateShare("bad/name", dir), true, error));
+    CHECK(!ValidateShareChange({}, CandidateShare("bad:name", dir), true, error));
+    // 允许的字符
+    CHECK(ValidateShareChange({}, CandidateShare("Photo_2026-a.b", dir), true, error));
+    fs::remove_all(dir);
+}
+
+TEST_CASE(Share_Validate_RejectsReservedAndRoot) {
+    const std::string dir = MakeDirForValidation("reserved");
+    std::string error;
+    CHECK(!ValidateShareChange({}, CandidateShare("IPC$", dir), true, error));
+    CHECK_CONTAINS(error, "保留");
+    // 普通隐藏共享（后缀 $）是允许的
+    CHECK(ValidateShareChange({}, CandidateShare("backup$", dir), true, error));
+    CHECK(!ValidateShareChange({}, CandidateShare("root", "/"), true, error));
+    CHECK_CONTAINS(error, "根目录");
+    CHECK(!ValidateShareChange({}, CandidateShare("empty", ""), true, error));
+    CHECK_CONTAINS(error, "不能为空");
+    fs::remove_all(dir);
+}
+
+TEST_CASE(Share_Validate_RejectsFileAsSharePath) {
+    const std::string dir = MakeDirForValidation("file");
+    const std::string file = dir + "/notadir.txt";
+    { std::ofstream out(file); out << "x"; }
+    std::string error;
+    CHECK(!ValidateShareChange({}, CandidateShare("f", file), true, error));
+    CHECK_CONTAINS(error, "不是目录");
+    fs::remove_all(dir);
+}
+
+TEST_CASE(Share_Validate_DuplicateNameAndDirectory) {
+    const std::string dirA = MakeDirForValidation("dupA");
+    const std::string dirB = MakeDirForValidation("dupB");
+    const std::vector<ShareDef> current = {CandidateShare("existing", dirA)};
+    std::string error;
+
+    // 新建同名 → 拒绝
+    CHECK(!ValidateShareChange(current, CandidateShare("existing", dirB), true, error));
+    CHECK_CONTAINS(error, "已存在");
+    // 大小写不敏感
+    CHECK(!ValidateShareChange(current, CandidateShare("EXISTING", dirB), true, error));
+    // 不同名但同一目录 → 拒绝
+    CHECK(!ValidateShareChange(current, CandidateShare("another", dirA), true, error));
+    CHECK_CONTAINS(error, "同一目录");
+    // 不同名不同目录 → 通过
+    CHECK(ValidateShareChange(current, CandidateShare("another", dirB), true, error));
+
+    // 修改：名字不存在 → 拒绝
+    CHECK(!ValidateShareChange(current, CandidateShare("missing", dirB), false, error));
+    CHECK_CONTAINS(error, "不存在");
+    // 修改自身（同目录）→ 允许
+    CHECK(ValidateShareChange(current, CandidateShare("existing", dirA), false, error));
+
+    fs::remove_all(dirA);
+    fs::remove_all(dirB);
 }
