@@ -824,8 +824,10 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
         case Cmd::APPE: {
             const ShareDef* share = nullptr;
             std::string rest;
-            fs::path file = fsPathOf(NormalizeVPath(session.cwd, msg.cmdParam), share, rest);
-            if(file.empty() || share == nullptr || !CanWrite(session.user, *share, "ftp")) {
+            const std::string vpath = NormalizeVPath(session.cwd, msg.cmdParam);
+            fs::path file = fsPathOf(vpath, share, rest);
+            if(file.empty() || share == nullptr || !CanWrite(session.user, *share, "ftp")
+               || IsTrashVPath(vpath)) {
                 response.Reject("无写入权限");
                 break;
             }
@@ -886,9 +888,11 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
         case Cmd::DELE: {
             const ShareDef* share = nullptr;
             std::string rest;
-            fs::path file = fsPathOf(NormalizeVPath(session.cwd, msg.cmdParam), share, rest);
+            const std::string vpath = NormalizeVPath(session.cwd, msg.cmdParam);
+            fs::path file = fsPathOf(vpath, share, rest);
             std::error_code ec;
-            if(!file.empty() && share != nullptr && CanWrite(session.user, *share, "ftp")) {
+            if(!file.empty() && share != nullptr && CanWrite(session.user, *share, "ftp")
+               && !IsTrashVPath(vpath)) {
                 std::string delError;
                 const std::string rel = fs::relative(file, fs::path(share->path), ec).string();
                 if(!ec && TrashOrDelete(*share, rel, delError))
@@ -904,10 +908,11 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
         case Cmd::MKD: {
             const ShareDef* share = nullptr;
             std::string rest;
-            fs::path dir = fsPathOf(NormalizeVPath(session.cwd, msg.cmdParam), share, rest);
+            const std::string vpath = NormalizeVPath(session.cwd, msg.cmdParam);
+            fs::path dir = fsPathOf(vpath, share, rest);
             std::error_code ec;
             if(!dir.empty() && share != nullptr && CanWrite(session.user, *share, "ftp")
-               && fs::create_directory(dir, ec))
+               && !IsTrashVPath(vpath) && fs::create_directory(dir, ec))
                 response.Accept(NormalizeVPath(session.cwd, msg.cmdParam));
             else
                 response.Reject("创建目录失败");
@@ -917,9 +922,11 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
         case Cmd::RMD: {
             const ShareDef* share = nullptr;
             std::string rest;
-            fs::path dir = fsPathOf(NormalizeVPath(session.cwd, msg.cmdParam), share, rest);
+            const std::string vpath = NormalizeVPath(session.cwd, msg.cmdParam);
+            fs::path dir = fsPathOf(vpath, share, rest);
             std::error_code ec;
-            if(!dir.empty() && share != nullptr && CanWrite(session.user, *share, "ftp")) {
+            if(!dir.empty() && share != nullptr && CanWrite(session.user, *share, "ftp")
+               && !IsTrashVPath(vpath)) {
                 std::string delError;
                 const std::string rel = fs::relative(dir, fs::path(share->path), ec).string();
                 if(!ec && !rel.empty() && TrashOrDelete(*share, rel, delError))
@@ -941,10 +948,15 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
             const ShareDef* fromShare = nullptr;
             const ShareDef* toShare = nullptr;
             std::string fromRest, toRest;
+            const std::string toVpath = NormalizeVPath(session.cwd, msg.cmdParam);
             fs::path from = fsPathOf(session.renameFrom, fromShare, fromRest);
-            fs::path to = fsPathOf(NormalizeVPath(session.cwd, msg.cmdParam), toShare, toRest);
+            fs::path to = fsPathOf(toVpath, toShare, toRest);
             std::error_code ec;
-            if(!from.empty() && !to.empty() && toShare != nullptr && CanWrite(session.user, *toShare, "ftp")) {
+            // 源与目标都必须在可写共享内，且都不是回收站目录
+            if(!from.empty() && !to.empty() && fromShare != nullptr && toShare != nullptr
+               && CanWrite(session.user, *fromShare, "ftp")
+               && CanWrite(session.user, *toShare, "ftp")
+               && !IsTrashVPath(session.renameFrom) && !IsTrashVPath(toVpath)) {
                 fs::rename(from, to, ec);
             }
             if(!ec)
@@ -1141,6 +1153,8 @@ bool CShareManager::SftpAllowed(const std::string& user, const std::string& vpat
     const ShareDef* share = ShareOfVPath(vpath);
     if(write) {
         if(share == nullptr || !CanWrite(u, *share, "sftp"))
+            return false;
+        if(IsTrashVPath(vpath))          // 回收站只由回收站 API 管理
             return false;
         if(m_storage != nullptr) {                 // 硬配额：无余量则拒绝写入
             std::string quotaError;
@@ -1373,6 +1387,8 @@ void CShareManager::StartSmb() {
     // 硬配额：SMB 每次 WRITE 前按字节校验（拒绝时回 STATUS_DISK_FULL）
     server->OnWrite = [this](const std::string& user, const std::string& share,
                              const std::string& path, uint64_t offset, uint32_t length) {
+        if(CShareTrash::IsTrashPath(path))     // 回收站只由回收站 API 管理
+            return false;
         if(m_storage == nullptr || length == 0)
             return true;
         std::string quotaError;
@@ -1388,6 +1404,8 @@ void CShareManager::StartSmb() {
     // 删除前接管：启用回收站时移入回收站并跳过库内 unlink
     server->OnDelete = [this](const std::string& user, const std::string& shareName,
                               const std::string& path, bool) -> int {
+        if(CShareTrash::IsTrashPath(path))             // 回收站目录不可直接删除
+            return -1;
         if(!CShareTrash::Enabled())
             return 0;                                  // 未启用：走默认删除
         const ShareDef* share = FindShare(shareName);

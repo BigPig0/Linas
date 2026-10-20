@@ -213,7 +213,7 @@ bool CWebDavShare::Write(const std::string& path, std::string_view data) {
     const ShareDef* share = nullptr;
     std::string rest;
     if(!m_manager.Resolve(m_user, path, share, rest) || share == nullptr
-       || !m_manager.CanWrite(m_user, *share))
+       || !m_manager.CanWrite(m_user, *share) || IsTrashVPath(path))
         return false;
 
     fs::path fp = FsOf(*share, rest);
@@ -256,7 +256,7 @@ bool CWebDavShare::BeginPut(const std::string& path, uint64_t contentLength,
     std::string rest;
     // 权限/根目录等交给默认路径（给出更准确的状态码）
     if(!m_manager.Resolve(m_user, path, share, rest) || share == nullptr
-       || rest.empty() || !m_manager.CanWrite(m_user, *share))
+       || rest.empty() || !m_manager.CanWrite(m_user, *share) || IsTrashVPath(path))
         return false;
 
     const fs::path fp = FsOf(*share, rest);
@@ -345,7 +345,7 @@ bool CWebDavShare::MkCol(const std::string& path) {
     const ShareDef* share = nullptr;
     std::string rest;
     if(!m_manager.Resolve(m_user, path, share, rest) || share == nullptr
-       || !m_manager.CanWrite(m_user, *share))
+       || !m_manager.CanWrite(m_user, *share) || IsTrashVPath(path))
         return false;
 
     std::error_code ec;
@@ -356,7 +356,7 @@ bool CWebDavShare::Remove(const std::string& path) {
     const ShareDef* share = nullptr;
     std::string rest;
     if(!m_manager.Resolve(m_user, path, share, rest) || share == nullptr
-       || rest.empty() || !m_manager.CanWrite(m_user, *share))
+       || rest.empty() || !m_manager.CanWrite(m_user, *share) || IsTrashVPath(path))
         return false; // 不允许删除共享根
 
     if(m_manager.TrashOrDelete(*share, rest, m_lastError))
@@ -368,9 +368,10 @@ bool CWebDavShare::Copy(const std::string& src, const std::string& dst, bool ove
     const ShareDef* srcShare = nullptr;
     const ShareDef* dstShare = nullptr;
     std::string srcRest, dstRest;
+    // 目的端按 webdav 服务白名单判定（否则可把数据搬进未授权 webdav 的共享）
     if(!m_manager.Resolve(m_user, src, srcShare, srcRest) || srcShare == nullptr
-       || !m_manager.Resolve(m_user, dst, dstShare, dstRest) || dstShare == nullptr
-       || !m_manager.CanWrite(m_user, *dstShare))
+       || !m_manager.Resolve(m_user, dst, dstShare, dstRest, "webdav") || dstShare == nullptr
+       || !m_manager.CanWrite(m_user, *dstShare) || IsTrashVPath(dst))
         return false;
 
     fs::path from = FsOf(*srcShare, srcRest);
@@ -393,8 +394,8 @@ bool CWebDavShare::Move(const std::string& src, const std::string& dst, bool ove
     const ShareDef* dstShare = nullptr;
     std::string srcRest, dstRest;
     if(!m_manager.Resolve(m_user, src, srcShare, srcRest) || srcShare == nullptr
-       || !m_manager.Resolve(m_user, dst, dstShare, dstRest) || dstShare == nullptr
-       || !m_manager.CanWrite(m_user, *dstShare))
+       || !m_manager.Resolve(m_user, dst, dstShare, dstRest, "webdav") || dstShare == nullptr
+       || !m_manager.CanWrite(m_user, *dstShare) || IsTrashVPath(dst))
         return false;
 
     fs::path from = FsOf(*srcShare, srcRest);

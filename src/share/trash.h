@@ -39,8 +39,12 @@ public:
     static std::string TrashRoot(const ShareDef& share);
     /** 是否启用（[Share] trash，默认 true） */
     static bool Enabled();
-    /** 路径是否位于回收站内 */
+    /** 路径是否位于回收站内（绝对路径匹配） */
     static bool IsTrashPath(const std::string& fsPath);
+    /** 相对路径是否指向回收站目录（按路径分段精确比较） */
+    static bool IsTrashRelPath(const std::string& relPath);
+    /** 回收站条目 id 是否合法批次名（YYYYMMDD-HHMMSS[-N]） */
+    static bool IsBatchName(const std::string& name);
     /**
      * 清理回收站里超过 days 天的条目（条目目录名为 YYYYMMDD-HHMMSS）。
      * @return 删除的条目数；days<=0 表示不清理

@@ -65,6 +65,29 @@ int64_t BatchStamp(const std::string& name) {
     return digits.empty() ? 0 : std::strtoll(digits.c_str(), nullptr, 10);
 }
 
+/** 批次名是否形如 YYYYMMDD-HHMMSS[-N]（用于拒绝伪造的批次目录） */
+bool IsBatchNameImpl(const std::string& name) {
+    // 8 位日期 + '-' + 6 位时间，可选 '-' + 数字后缀
+    if(name.size() < 15)
+        return false;
+    for(size_t i = 0; i < name.size(); ++i) {
+        const char c = name[i];
+        if(i == 8) {
+            if(c != '-')
+                return false;
+            continue;
+        }
+        if(i == 15) {
+            if(c != '-')
+                return false;
+            continue;
+        }
+        if(c < '0' || c > '9')
+            return false;
+    }
+    return true;
+}
+
 /** 读取批次 meta（原相对路径）；缺失返回空 */
 std::string ReadMeta(const fs::path& batch) {
     std::ifstream in(batch / kMetaName);
@@ -138,6 +161,31 @@ int CShareTrash::PruneOlderThan(const ShareDef& share, int days) {
     return removed;
 }
 
+bool CShareTrash::IsTrashRelPath(const std::string& relPath) {
+    const std::string name = TrashDirName();
+    if(name.empty())
+        return false;
+    std::string rel = relPath;
+    while(!rel.empty() && rel.front() == '/')
+        rel.erase(rel.begin());
+    size_t pos = 0;
+    while(pos <= rel.size()) {
+        const size_t slash = rel.find('/', pos);
+        const std::string seg = rel.substr(pos, slash == std::string::npos
+                                              ? std::string::npos : slash - pos);
+        if(seg == name)
+            return true;
+        if(slash == std::string::npos)
+            break;
+        pos = slash + 1;
+    }
+    return false;
+}
+
+bool CShareTrash::IsBatchName(const std::string& name) {
+    return IsBatchNameImpl(name);
+}
+
 bool CShareTrash::IsTrashPath(const std::string& fsPath) {
     const std::string name = TrashDirName();
     const std::string needle = "/" + name + "/";
@@ -184,6 +232,13 @@ bool CShareTrash::MoveToTrash(const ShareDef& share, const std::string& relPath,
     fs::create_directories(trashRoot, ec);
     if(ec) {
         error = "无法创建回收站: " + ec.message();
+        return false;
+    }
+    // 回收站根若是符号链接，清空/还原会作用到共享之外 —— 拒绝
+    std::error_code linkEc;
+    const fs::file_status st = fs::symlink_status(trashRoot, linkEc);
+    if(!linkEc && fs::is_symlink(st)) {
+        error = "回收站目录无效（不能是符号链接）";
         return false;
     }
     const std::string batch = NewBatchName(trashRoot);
@@ -269,14 +324,30 @@ std::vector<TrashEntry> CShareTrash::List(const ShareDef& share, int limit) {
 
 bool CShareTrash::Restore(const ShareDef& share, const std::string& id, std::string& error) {
     error.clear();
+    // 只接受合法批次名（杜绝 ../ 与任意目录名）
     if(id.empty() || id.find('/') != std::string::npos
-       || id.find("..") != std::string::npos) {
+       || id.find("..") != std::string::npos || !IsBatchNameImpl(id)) {
         error = "无效的回收站条目";
         return false;
     }
     std::error_code ec;
     const fs::path trashRoot = fs::path(TrashRoot(share));
     const fs::path batchDir = trashRoot / id;
+    // 批次目录必须真实位于回收站根内（防止符号链接/伪造目录）
+    const fs::path canonicalRoot = fs::weakly_canonical(trashRoot, ec);
+    if(ec) {
+        error = "回收站不存在";
+        return false;
+    }
+    const fs::path canonicalBatch = fs::weakly_canonical(batchDir, ec);
+    if(ec) {
+        error = "回收站条目不存在";
+        return false;
+    }
+    if(canonicalBatch.parent_path() != canonicalRoot) {
+        error = "回收站条目无效";
+        return false;
+    }
     const std::string rel = ReadMeta(batchDir);
     if(rel.empty()) {
         error = "回收站条目不存在";
@@ -287,7 +358,25 @@ bool CShareTrash::Restore(const ShareDef& share, const std::string& id, std::str
         error = "回收站条目已损坏";
         return false;
     }
-    const fs::path target = fs::path(share.path) / rel;
+    // 还原目标必须在共享根内（meta 被篡改成 ../.. 时拒绝）
+    const fs::path shareRoot = fs::weakly_canonical(fs::path(share.path), ec);
+    if(ec) {
+        error = "共享路径无效";
+        return false;
+    }
+    const fs::path target = fs::weakly_canonical(shareRoot / rel, ec);
+    if(ec) {
+        error = "回收站条目已损坏";
+        return false;
+    }
+    const std::string targetStr = target.string();
+    const std::string rootStr = shareRoot.string();
+    if(targetStr.size() <= rootStr.size()
+       || targetStr.compare(0, rootStr.size(), rootStr) != 0
+       || targetStr[rootStr.size()] != '/') {
+        error = "回收站条目已损坏（原路径越界）";
+        return false;
+    }
     if(fs::exists(target, ec)) {
         error = "原路径已存在同名文件/目录";
         return false;
@@ -320,11 +409,22 @@ bool CShareTrash::Purge(const ShareDef& share, const std::string& id, std::strin
     if(!fs::exists(trashRoot, ec))
         return true;
     if(id.empty()) {
+        // 回收站根是符号链接时，清空会删到共享之外 —— 拒绝
+        std::error_code linkEc;
+        const fs::file_status st = fs::symlink_status(trashRoot, linkEc);
+    if(!linkEc && fs::is_symlink(st)) {
+            error = "回收站目录无效（不能是符号链接）";
+            return false;
+        }
         uint64_t removed = 0;
         for(const auto& entry : fs::directory_iterator(
                 trashRoot, fs::directory_options::skip_permission_denied, ec)) {
             if(ec)
                 break;
+            // 只清理本模块命名的批次目录，避免误删用户放在回收站里的其它内容
+            std::error_code itemEc;
+            if(!entry.is_directory(itemEc) || !IsBatchNameImpl(entry.path().filename().string()))
+                continue;
             std::error_code rmEc;
             removed += fs::remove_all(entry.path(), rmEc);
         }
@@ -332,7 +432,8 @@ bool CShareTrash::Purge(const ShareDef& share, const std::string& id, std::strin
                    static_cast<unsigned long long>(removed));
         return true;
     }
-    if(id.find('/') != std::string::npos || id.find("..") != std::string::npos) {
+    if(id.find('/') != std::string::npos || id.find("..") != std::string::npos
+       || !IsBatchNameImpl(id)) {
         error = "无效的回收站条目";
         return false;
     }

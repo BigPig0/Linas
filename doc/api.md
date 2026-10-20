@@ -99,8 +99,8 @@
 | DELETE | `/api/files?share=&path=` | 同上 | 删除（进回收站；`trash=false` 时永久删除） |
 | GET | `/api/files/zip?share=&path=` | 同上 | 目录打包下载（流式 ZIP，不落盘） |
 | GET | `/api/trash?share=` | 同上（需可读） | 回收站条目 |
-| POST | `/api/trash/restore?share=` | 同上（需可写） | 还原 `{id}`；目标已存在 → 400 |
-| POST | `/api/trash/purge?share=` | 同上 | 彻底删除 `{id}`（id 为空 = 清空） |
+| POST | `/api/trash/restore?share=` | 同上（需可写） | 还原 `{id}`；目标已存在 → 400；**id 必须是 `YYYYMMDD-HHMMSS[-N]` 批次名**，伪造批次或越界原路径 → 400 |
+| POST | `/api/trash/purge?share=` | 同上 | 彻底删除 `{id}`（id 为空 = 清空；只清理合法批次目录） |
 | POST | `/api/trash/prune` | 管理员 | 立即清理所有根中超过 `[Share] trashRetentionDays` 的条目 |
 | GET | `/api/share-links` | 登录 | 链接列表（普通用户仅自己） |
 | POST | `/api/share-links` | 登录（需读权限） | 创建 `{share,path,password?,expiresSec?}` |
@@ -124,15 +124,15 @@
 | GET | `/api/media/file?path=` | 登录 | 原文件（Range/206；限制在 scanDir 内） |
 | POST | `/api/media/favorite` | 登录 | 收藏/取消 `{path,favorite}` |
 | POST | `/api/media/tags` | 登录 | 设置标签 `{path,tags:[]}` |
-| POST | `/api/media/dedup/scan` | 登录 | 触发重复文件扫描 |
-| GET | `/api/media/dedup` | 登录 | 重复文件分组 |
+| POST | `/api/media/dedup/scan` | **管理员** | 触发重复文件扫描（会作用于磁盘文件） |
+| GET | `/api/media/dedup` | **管理员** | 重复文件分组 |
 | POST | `/api/media/remux` | 登录 | 转封装为 mp4（`{path}`，后台执行；只重排容器不重新编码，输出不覆盖已有文件） |
 | GET | `/api/media/remux` | 登录 | 进行中的转封装任务列表 |
 | GET | `/api/media/people` | 登录 | 人物列表（id/key/name/cover/coverThumb/count） |
 | POST | `/api/media/people/<id>` | 登录 | 改名 `{name}` 或合并 `{mergeInto}`（人工纠正聚类） |
-| POST | `/api/media/dedup/scan` | 登录 | 启动重复文件扫描（size 分组 → SHA-1；后台线程） |
-| GET | `/api/media/dedup` | 登录 | 扫描状态与分组结果 `{running,processed,total,groups[]}` |
-| POST | `/api/media/dedup/delete` | 登录 | 删除选定重复项 `{paths:[]}`（优先移入回收站） |
+| POST | `/api/media/dedup/scan` | **管理员** | 启动重复文件扫描（size 分组 → SHA-1；后台线程） |
+| GET | `/api/media/dedup` | **管理员** | 扫描状态与分组结果 `{running,processed,total,groups[]}` |
+| POST | `/api/media/dedup/delete` | **管理员** | 删除选定重复项 `{paths:[]}`（优先移入回收站） |
 
 ## 影视库（Plex 式：电影 / 剧集）
 

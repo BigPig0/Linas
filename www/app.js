@@ -48,10 +48,51 @@ function handleWs(msg) {
 
 const $ = (id) => document.getElementById(id);
 
+/* HTML 转义：所有来自服务端的文本进入 innerHTML 前必须过这里（防存储型 XSS） */
+function esc(v) {
+  if (v === null || v === undefined) return '';
+  return String(v)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function api(path, options = {}) {
   const headers = Object.assign({ 'Authorization': 'Bearer ' + state.token },
                                 options.headers || {});
-  return fetch(path, Object.assign({}, options, { headers }));
+  return fetch(path, Object.assign({}, options, { headers })).then(async (res) => {
+    if (res.status === 401) {
+      handleUnauthorized();
+      throw new Error('登录已过期，请重新登录');
+    }
+    if (!res.ok) {
+      let msg = 'HTTP ' + res.status;
+      try {
+        const body = await res.json();
+        if (body && body.error) msg = body.error;
+      } catch (e) { /* 非 JSON 错误体，用状态码兜底 */ }
+      const err = new Error(msg);
+      err.status = res.status;
+      throw err;
+    }
+    return res;
+  });
+}
+
+/* 会话失效：回到登录页（避免 401 被当成空数据） */
+let handlingUnauthorized = false;
+function handleUnauthorized() {
+  if (handlingUnauthorized) return;
+  handlingUnauthorized = true;
+  disconnectWS();
+  state.token = '';
+  state.role = '';
+  localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(ROLE_KEY);
+  showLogin();
+  setTimeout(() => { handlingUnauthorized = false; }, 500);
 }
 
 async function login(username, password) {
@@ -184,13 +225,13 @@ async function renderDisks(panel, promise) {
     const pct = d.total ? Math.round((d.free / d.total) * 100) : 0;
     const health = diskHealthOf(d.name);
     const cls = health === 'FAILED' ? ' class="error"' : '';
-    html += `<tr><td>${d.name}</td><td>${d.mountPoint}</td><td>${d.fsType}</td>` +
+    html += `<tr><td>${esc(d.name)}</td><td>${esc(d.mountPoint)}</td><td>${esc(d.fsType)}</td>` +
             `<td>${humanSize(d.total)}</td><td>${humanSize(d.free)} (${pct}%)</td>` +
             `<td${cls}>${health}</td>` +
             `<td>${d.removable ? '是' : '否'}</td>` +
-            `<td><button data-smart="${d.name}">SMART</button> ` +
-            (isAdmin() ? `<button data-selftest="${d.name}">自检</button> ` +
-                         `<button data-sleep="${d.name}">休眠</button>` : '') +
+            `<td><button data-smart="${esc(d.name)}">SMART</button> ` +
+            (isAdmin() ? `<button data-selftest="${esc(d.name)}">自检</button> ` +
+                         `<button data-sleep="${esc(d.name)}">休眠</button>` : '') +
             '</td></tr>';
   }
   panel.innerHTML = html + '</tbody></table>';
@@ -238,6 +279,8 @@ async function renderStorage(panel) {
   const volumes = await (await api('/api/storage/volumes')).json();
   let health = [];
   try { health = await (await api('/api/storage/health')).json(); } catch (e) { health = []; }
+  let raid = { count: 0, arrays: [], note: '' };
+  try { raid = await (await api('/api/storage/raid')).json(); } catch (e) { /* 忽略：无 RAID 时不可用 */ }
   const healthOf = (dev) => {
     const h = health.find(x => x.device === dev);
     if (!h) return '—';
@@ -254,9 +297,9 @@ async function renderStorage(panel) {
   let html = '<h3>存储池 ' + (admin ? '<button id="newPool">新建池</button>' : '') + '</h3>';
   html += '<table><thead><tr><th>名称</th><th>路径</th><th>总量</th><th>可用</th><th></th></tr></thead><tbody>';
   for (const p of pools) {
-    html += `<tr><td>${p.name}</td><td>${p.path}</td><td>${humanSize(p.total)}</td>` +
+    html += `<tr><td>${esc(p.name)}</td><td>${esc(p.path)}</td><td>${humanSize(p.total)}</td>` +
             `<td>${humanSize(p.free)}</td><td>` +
-            (admin ? `<button data-del-pool="${p.name}">删除</button>` : '') + '</td></tr>';
+            (admin ? `<button data-del-pool="${esc(p.name)}">删除</button>` : '') + '</td></tr>';
   }
   html += '</tbody></table>';
 
@@ -264,13 +307,13 @@ async function renderStorage(panel) {
   html += '<table><thead><tr><th>名称</th><th>池</th><th>已用</th><th>配额</th><th>可用</th><th></th></tr></thead><tbody>';
   for (const v of volumes) {
     const quota = v.quota ? (humanSize(v.quota) + (v.enforce ? '（硬）' : '')) : '不限';
-    html += `<tr><td>${v.name}</td><td>${v.pool}</td><td>${humanSize(v.used)}</td>` +
+    html += `<tr><td>${esc(v.name)}</td><td>${esc(v.pool)}</td><td>${humanSize(v.used)}</td>` +
             `<td>${quota}</td><td>${humanSize(v.free)}</td><td>` +
-            `<button data-trend="${v.name}">趋势</button> ` +
-            (admin ? `<button data-quota="${v.name}">配额</button> ` +
-                     `<button data-rename-vol="${v.name}">改名</button> ` +
-                     `<button data-move-vol="${v.name}">换池</button> ` +
-                     `<button data-del-vol="${v.name}">删除</button>` : '') +
+            `<button data-trend="${esc(v.name)}">趋势</button> ` +
+            (admin ? `<button data-quota="${esc(v.name)}">配额</button> ` +
+                     `<button data-rename-vol="${esc(v.name)}">改名</button> ` +
+                     `<button data-move-vol="${esc(v.name)}">换池</button> ` +
+                     `<button data-del-vol="${esc(v.name)}">删除</button>` : '') +
             '</td></tr>';
   }
   html += '</tbody></table>';
@@ -286,9 +329,9 @@ async function renderStorage(panel) {
     for (const a of raid.arrays) {
       const cls = a.status === 'degraded' ? ' class="warn"'
         : (a.status === 'inactive' ? ' class="error"' : '');
-      html += `<tr><td>${a.name}</td><td>${a.level}</td><td${cls}>${a.status}</td>` +
+      html += `<tr><td>${esc(a.name)}</td><td>${esc(a.level)}</td><td${cls}>${esc(a.status)}</td>` +
         `<td>${a.activeDevices}/${a.totalDevices}</td>` +
-        `<td class="muted">${a.detail || '-'}</td></tr>`;
+        `<td class="muted">${esc(a.detail || '-')}</td></tr>`;
     }
     html += '</tbody></table>';
   }
@@ -379,7 +422,7 @@ async function renderMedia(panel, promise) {
     (state.mediaLibs && state.mediaLibs.length > 1
       ? '<label class="albumsel">图库：<select id="mediaLibSel"><option value="">全部</option>' +
         state.mediaLibs.map(l => `<option value="${l.id}"${String(l.id) === String(state.mediaLib || '') ? ' selected' : ''}>` +
-          `${l.id === 0 ? '我的相册' : l.name}</option>`).join('') + '</select></label>'
+          `${l.id === 0 ? '我的相册' : esc(l.name)}</option>`).join('') + '</select></label>'
       : '') +
     (isAdmin() ? '<button id="libsBtn">图库管理</button>' : '') +
     '<label class="albumsel">相册：<select id="albumBy">' +
@@ -388,7 +431,7 @@ async function renderMedia(panel, promise) {
       .map(o => { const [v, t] = o.split(':'); return `<option value="${v}"${v === by ? ' selected' : ''}>${t}</option>`; })
       .join('') +
     '</select></label>' +
-    (album ? `<button id="albumClear">返回相册（当前：${album}）</button>` : '') +
+    (album ? `<button id="albumClear">返回相册（当前：${esc(album)}）</button>` : '') +
     '<button id="dedupBtn">重复文件</button>' +
     '<button id="albumUploadBtn" title="上传到收件箱，系统会按拍摄时间归档到 YYYY/MM">上传到相册</button>' +
     '<input id="albumUploadInput" type="file" accept="image/*,video/*" multiple hidden>' +
@@ -396,7 +439,7 @@ async function renderMedia(panel, promise) {
     `<label class="albumsel"><input id="onlyFav" type="checkbox"${state.mediaFav ? ' checked' : ''}> 仅收藏</label>` +
     `<label class="albumsel">标签：<select id="tagFilter"><option value="">全部</option>` +
     (state.mediaTags || []).map(t =>
-      `<option value="${t}"${t === state.mediaTag ? ' selected' : ''}>${t}</option>`).join('') +
+      `<option value="${esc(t)}"${t === state.mediaTag ? ' selected' : ''}>${esc(t)}</option>`).join('') +
     '</select></label>' +
     '</div>';
 
@@ -422,7 +465,7 @@ async function renderMedia(panel, promise) {
         : '';
       html += '<figure class="album" data-album="' + a.key + '">' +
         (cover ? `<img src="${cover}" loading="lazy" alt="">` : '<div class="noimg">无预览</div>') +
-        `<figcaption>${by === 'person' && /^p_|^\d+$/.test(a.label) ? '未命名' : a.label}` +
+        `<figcaption>${by === 'person' && /^p_|^\d+$/.test(a.label) ? '未命名' : esc(a.label)}` +
         `<br><small>${a.count} 项</small></figcaption>` +
         '</figure>';
     }
@@ -456,10 +499,10 @@ async function renderMedia(panel, promise) {
     `<button class="star${f.favorite ? ' on' : ''}" data-fav="${i}" title="收藏">` +
     `${f.favorite ? '★' : '☆'}</button>` +
     (thumbOf(f) ? `<img src="${thumbOf(f)}" loading="lazy" alt="">` : '<div class="noimg">无预览</div>') +
-    `<figcaption>${f.name}<br><small>${f.format} · ${humanSize(f.size)}` +
+    `<figcaption>${esc(f.name)}<br><small>${esc(f.format)} · ${humanSize(f.size)}` +
     `${f.duration ? ' · ' + humanDuration(f.duration) : ''}</small>` +
-    ((f.tags && f.tags.length) ? `<br><span class="tags">${f.tags.join(' / ')}</span>` : '') +
-    ((f.ai && f.ai.length) ? `<br><span class="ai">${f.ai.join(' · ')}</span>` : '') +
+    ((f.tags && f.tags.length) ? `<br><span class="tags">${esc(f.tags.join(' / '))}</span>` : '') +
+    ((f.ai && f.ai.length) ? `<br><span class="ai">${esc(f.ai.join(' · '))}</span>` : '') +
     `</figcaption></figure>`;
 
   const bindItems = (root) => {
@@ -600,15 +643,15 @@ function videoPosterUrl(item) {
 function videoCard(item) {
   const poster = videoPosterUrl(item);
   const title = item.kind === 'episode'
-    ? `${item.seriesName} <small>${item.episodeLabel || ''}</small>`
-    : `${item.title}${item.year ? ' <small>(' + item.year + ')</small>' : ''}`;
+    ? `${esc(item.seriesName)} <small>${esc(item.episodeLabel || '')}</small>`
+    : `${esc(item.title)}${item.year ? ' <small>(' + item.year + ')</small>' : ''}`;
   const pct = item.durationMs > 0 && item.positionMs > 0
     ? Math.min(100, Math.round(item.positionMs / item.durationMs * 100)) : 0;
   return '<figure class="vcard" data-vid="' + item.id + '">' +
     (poster ? `<img src="${poster}" loading="lazy" alt="">` : '<div class="noimg">无封面</div>') +
     (item.watched ? '<span class="vbadge">已看</span>' : '') +
     (pct > 0 ? `<div class="vprogress"><i style="width:${pct}%"></i></div>` : '') +
-    `<figcaption>${title}</figcaption></figure>`;
+    `<figcaption>${esc(title)}</figcaption></figure>`;
 }
 
 async function renderVideos(panel) {
@@ -654,11 +697,11 @@ async function renderVideos(panel) {
   try {
     if (videoState.series) {
       const data = await (await api('/api/videos/series/' + encodeURIComponent(videoState.series))).json();
-      let list = '<h3>' + data.name + '</h3><div class="vlist">';
+      let list = '<h3>' + esc(data.name) + '</h3><div class="vlist">';
       for (const ep of (data.episodes || [])) {
         const pct = ep.durationMs > 0 && ep.positionMs > 0
           ? Math.min(100, Math.round(ep.positionMs / ep.durationMs * 100)) : 0;
-        list += `<div class="vrow" data-vid="${ep.id}"><span>${ep.episodeLabel || ''}</span>` +
+        list += `<div class="vrow" data-vid="${ep.id}"><span>${esc(ep.episodeLabel || '')}</span>` +
           `<span class="muted">${humanSize(ep.size)}${ep.durationMs ? ' · ' + humanDuration(ep.durationMs) : ''}</span>` +
           (ep.watched ? '<span class="vbadge">已看</span>' : (pct > 0 ? `<span class="muted">${pct}%</span>` : '')) +
           '<span></span></div>';
@@ -677,7 +720,7 @@ async function renderVideos(panel) {
           ? `/api/videos/series/poster?key=${encodeURIComponent(r.key)}&token=${encodeURIComponent(state.token)}` : '';
         grid += `<figure class="vcard" data-series="${encodeURIComponent(r.key)}">` +
           (poster ? `<img src="${poster}" loading="lazy" alt="">` : '<div class="noimg">无封面</div>') +
-          `<figcaption>${r.name}<br><small>${r.seasonCount} 季 · ${r.episodeCount} 集</small></figcaption></figure>`;
+          `<figcaption>${esc(r.name)}<br><small>${r.seasonCount} 季 · ${r.episodeCount} 集</small></figcaption></figure>`;
       }
       body.innerHTML = grid + '</div>';
       body.querySelectorAll('[data-series]').forEach(f => f.onclick = () => {
@@ -764,7 +807,7 @@ async function openVideoPlayer(id) {
   let tracks = '';
   (info.subtitles || []).forEach(s => {
     if (s.webPlayable)
-      tracks += `<track kind="subtitles" label="${s.name}" srclang="zh" src="${s.url}&token=${encodeURIComponent(state.token)}">`;
+      tracks += `<track kind="subtitles" label="${esc(s.name)}" srclang="zh" src="${esc(s.url)}&token=${encodeURIComponent(state.token)}">`;
   });
   overlay.innerHTML = '<div class="modal-box wide"><h3>' + title + '</h3>' +
     '<div class="row"><label class="albumsel">画质：<select id="vQuality">' +
@@ -904,8 +947,8 @@ async function renderMusic(panel) {
     for (const t of items) {
       list += `<div class="vrow" data-vid="${t.id}">` +
         `<span>${t.trackNo ? String(t.trackNo).padStart(2, '0') : '—'}</span>` +
-        `<span>${t.title || t.path.split('/').pop()}` +
-        `<br><small class="muted">${t.artist || ''}${t.album ? ' · ' + t.album : ''}</small></span>` +
+        `<span>${esc(t.title || t.path.split('/').pop())}` +
+        `<br><small class="muted">${esc(t.artist || '')}${t.album ? ' · ' + esc(t.album) : ''}</small></span>` +
         `<span class="muted">${t.durationMs ? humanDuration(t.durationMs) : ''}</span>` +
         (t.watched ? '<span class="vbadge">已听</span>' : '<span></span>') + '</div>';
     }
@@ -930,7 +973,7 @@ async function renderMusic(panel) {
       ? `/api/videos/poster?id=${g.coverId}&token=${encodeURIComponent(state.token)}` : '';
     grid += `<figure class="vcard" data-mkey="${encodeURIComponent(g.key)}">` +
       (poster ? `<img src="${poster}" loading="lazy" alt="">` : '<div class="noimg">♪</div>') +
-      `<figcaption>${g.name}${musicState.by === 'album' && g.artist ? '<br><small>' + g.artist + '</small>' : ''}` +
+      `<figcaption>${esc(g.name)}${musicState.by === 'album' && g.artist ? '<br><small>' + esc(g.artist) + '</small>' : ''}` +
       `<br><small>${g.trackCount} 首</small></figcaption></figure>`;
   }
   body.innerHTML = grid + '</div>';
@@ -961,7 +1004,7 @@ function bindMusicToolbar(panel) {
           body.innerHTML = items.length
             ? '<div class="vlist">' + items.map(t =>
                 `<div class="vrow" data-vid="${t.id}"><span>${t.trackNo || ''}</span>` +
-                `<span>${t.title}<br><small class="muted">${t.artist || ''}</small></span>` +
+                `<span>${esc(t.title)}<br><small class="muted">${esc(t.artist || '')}</small></span>` +
                 `<span class="muted">${t.durationMs ? humanDuration(t.durationMs) : ''}</span><span></span></div>`
               ).join('') + '</div>'
             : '<p class="muted">没有匹配</p>';
@@ -1021,11 +1064,11 @@ async function renderFiles(panel) {
   const crumb = [];
   const parts = (state.filesPath || '').split('/').filter(Boolean);
   const rootInfo = shares.find(s => s.key === state.filesShare) || { label: state.filesShare };
-  crumb.push(`<a data-crumb="" href="#">${rootInfo.label}</a>`);
+  crumb.push(`<a data-crumb="" href="#">${esc(rootInfo.label)}</a>`);
   let acc = '';
   parts.forEach((p, i) => {
     acc = acc ? acc + '/' + p : p;
-    crumb.push(`<a data-crumb="${acc}" href="#">${p}</a>`);
+    crumb.push(`<a data-crumb="${esc(acc)}" href="#">${esc(p)}</a>`);
   });
 
   let html = '<div class="toolbar files-bar">' +
@@ -1033,7 +1076,7 @@ async function renderFiles(panel) {
       ? '<span class="muted" title="只有你自己能访问">🔒 仅自己可见</span>' : '') +
     '<label>位置：<select id="filesShare">' +
     shares.map(r => `<option value="${r.key}"${r.key === state.filesShare ? ' selected' : ''}>` +
-      `${r.kind === 'netdisk' ? r.label + '（网盘）' : r.label}</option>`).join('') +
+      `${r.kind === 'netdisk' ? esc(r.label) + '（网盘）' : esc(r.label)}</option>`).join('') +
     '</select></label> ' +
     '<button id="filesUp">上一级</button> <button id="filesRefresh">刷新</button> ' +
     `<button id="filesTrash">${state.filesTrash ? '返回文件' : '回收站'}</button> ` +
@@ -1043,7 +1086,7 @@ async function renderFiles(panel) {
     '<span class="muted">路径：' + crumb.join(' / ') + '</span></div>';
 
   if (data.error) {
-    html += `<p class="error">${data.error}</p>`;
+    html += `<p class="error">${esc(data.error)}</p>`;
   } else if (!data.entries.length) {
     html += '<p class="muted">空目录</p>';
   } else {
@@ -1052,13 +1095,13 @@ async function renderFiles(panel) {
       const rel = joinRel(state.filesPath, e.name);
       const icon = e.isDir ? '📁' : '📄';
       html += `<tr><td>${e.isDir
-          ? `<a href="#" data-dir="${rel}">${icon} ${e.name}</a>`
-          : `${icon} ${e.name}`}</td>` +
+          ? `<a href="#" data-dir="${esc(rel)}">${icon} ${esc(e.name)}</a>`
+          : `${icon} ${esc(e.name)}`}</td>` +
         `<td>${e.isDir ? '-' : humanSize(e.size)}</td>` +
         `<td>${e.mtime ? fmtTime(e.mtime) : '-'}</td><td>` +
-        (!e.isDir ? `<a href="${fileApiUrl('/api/files/download', state.filesShare, rel)}&token=${encodeURIComponent(state.token)}">下载</a> ` : '') +
-        (writable ? `<button data-rename="${rel}" data-name="${e.name}">重命名</button> ` +
-                    `<button data-del="${rel}" data-name="${e.name}">删除</button>` : '') +
+        (!e.isDir ? `<a href="${esc(fileApiUrl('/api/files/download', state.filesShare, rel))}&token=${encodeURIComponent(state.token)}">下载</a> ` : '') +
+        (writable ? `<button data-rename="${esc(rel)}" data-name="${esc(e.name)}">重命名</button> ` +
+                    `<button data-del="${esc(rel)}" data-name="${esc(e.name)}">删除</button>` : '') +
         '</td></tr>';
     }
     html += '</tbody></table>';
@@ -1146,6 +1189,7 @@ function bindFiles(panel, writable) {
 
 async function renderTrash(panel, shares) {
   const names = shares.map(s => s.name);
+  const rootInfo = shares.find(s => s.key === state.filesShare) || { label: state.filesShare };
   let data = { entries: [], enabled: true, writable: false };
   try {
     data = await (await api(`/api/trash?share=${encodeURIComponent(state.filesShare)}`)).json();
@@ -1157,7 +1201,7 @@ async function renderTrash(panel, shares) {
       ? '<span class="muted" title="只有你自己能访问">🔒 仅自己可见</span>' : '') +
     '<label>位置：<select id="filesShare">' +
     shares.map(r => `<option value="${r.key}"${r.key === state.filesShare ? ' selected' : ''}>` +
-      `${r.kind === 'netdisk' ? r.label + '（网盘）' : r.label}</option>`).join('') +
+      `${r.kind === 'netdisk' ? esc(r.label) + '（网盘）' : esc(r.label)}</option>`).join('') +
     '</select></label> ' +
     '<button id="filesTrash">返回文件</button> <button id="filesRefresh">刷新</button> ' +
     (data.writable && data.entries.length ? '<button id="trashEmpty">清空回收站</button> ' : '') +
@@ -1165,17 +1209,17 @@ async function renderTrash(panel, shares) {
     (data.enabled ? '' : '——当前已在配置中关闭（删除即永久删除）') + '</span></div>';
 
   if (data.error) {
-    html += `<p class="error">${data.error}</p>`;
+    html += `<p class="error">${esc(data.error)}</p>`;
   } else if (!data.entries.length) {
     html += '<p class="muted">回收站为空</p>';
   } else {
     html += '<table><thead><tr><th>原路径</th><th>类型</th><th>大小</th><th>删除时间</th><th>操作</th></tr></thead><tbody>';
     for (const e of data.entries) {
-      html += `<tr><td>${e.path}</td><td>${e.isDir ? '目录' : '文件'}</td>` +
+      html += `<tr><td>${esc(e.path)}</td><td>${e.isDir ? '目录' : '文件'}</td>` +
         `<td>${e.isDir ? '-' : humanSize(e.size)}</td><td>${e.ts ? fmtTrashTs(e.ts) : '-'}</td><td>` +
         (data.writable
-          ? `<button data-tr-restore="${e.id}">还原</button> ` +
-            `<button data-tr-purge="${e.id}">彻底删除</button>`
+          ? `<button data-tr-restore="${esc(e.id)}">还原</button> ` +
+            `<button data-tr-purge="${esc(e.id)}">彻底删除</button>`
           : '') + '</td></tr>';
     }
     html += '</tbody></table>';
@@ -1278,9 +1322,9 @@ async function loadLibsDialog() {
   }
   let html = '<table><thead><tr><th>名称</th><th>路径</th><th>条目</th><th>授权用户</th><th></th></tr></thead><tbody>';
   for (const l of libs) {
-    html += `<tr><td>${l.name}</td><td class="muted">${l.path || ''}</td><td>${l.count || 0}</td>` +
-      `<td>${(l.users || []).join(', ') || '<span class="muted">仅管理员</span>'}</td>` +
-      `<td><button data-lib-users="${l.id}" data-users="${(l.users || []).join(',')}">授权</button> ` +
+    html += `<tr><td>${esc(l.name)}</td><td class="muted">${esc(l.path || '')}</td><td>${l.count || 0}</td>` +
+      `<td>${(l.users || []).length ? esc(l.users.join(', ')) : '<span class="muted">仅管理员</span>'}</td>` +
+      `<td><button data-lib-users="${l.id}" data-users="${esc((l.users || []).join(','))}">授权</button> ` +
       `<button data-lib-del="${l.id}">删除索引</button></td></tr>`;
   }
   box.innerHTML = html + '</tbody></table>';
@@ -1343,7 +1387,7 @@ async function loadPeople() {
       ? `/api/media/thumb?path=${encodeURIComponent(p.coverThumb)}&token=${encodeURIComponent(state.token)}`
       : '';
     html += `<tr><td>${cover ? `<img class="people-cover" src="${cover}" alt="">` : '-'}</td>` +
-      `<td>${p.name || '<span class="muted">未命名</span>'}</td>` +
+      `<td>${p.name ? esc(p.name) : '<span class="muted">未命名</span>'}</td>` +
       `<td>${p.count}</td>` +
       `<td><button data-rename="${p.id}">改名</button> ` +
       `<button data-merge="${p.id}">合并到…</button></td></tr>`;
@@ -1439,7 +1483,7 @@ async function loadBackupBrowse() {
   let acc = '';
   for (const part of parts) {
     acc = acc ? acc + '/' + part : part;
-    crumbs.push(`<a href="#" data-bb-path="${acc}">${part}</a>`);
+    crumbs.push(`<a href="#" data-bb-path="${esc(acc)}">${esc(part)}</a>`);
   }
   crumb.innerHTML = '路径：' + crumbs.join(' / ');
   crumb.querySelectorAll('[data-bb-path]').forEach(a => a.onclick = (e) => {
@@ -1453,7 +1497,7 @@ async function loadBackupBrowse() {
     return;
   }
   if (data.error) {
-    list.innerHTML = `<p class="error">${data.error}</p>`;
+    list.innerHTML = `<p class="error">${esc(data.error)}</p>`;
     return;
   }
   const entries = data.entries || [];
@@ -1468,11 +1512,11 @@ async function loadBackupBrowse() {
       (backupBrowse.version ? `&version=${encodeURIComponent(backupBrowse.version)}` : '') +
       `&path=${encodeURIComponent(rel)}&token=${encodeURIComponent(state.token)}`;
     html += `<tr><td>${e.isDir
-        ? `<a href="#" data-bb-dir="${rel}">📁 ${e.name}</a>`
-        : `📄 ${e.name}`}</td>` +
+        ? `<a href="#" data-bb-dir="${esc(rel)}">📁 ${esc(e.name)}</a>`
+        : `📄 ${esc(e.name)}`}</td>` +
       `<td>${e.isDir ? '-' : humanSize(e.size)}</td>` +
       `<td>${e.mtime ? fmtTime(e.mtime) : '-'}</td>` +
-      `<td>${e.isDir ? '' : `<a href="${dl}">下载</a>`}</td></tr>`;
+      `<td>${e.isDir ? '' : `<a href="${esc(dl)}">下载</a>`}</td></tr>`;
   }
   list.innerHTML = html + '</tbody></table>';
   list.querySelectorAll('[data-bb-dir]').forEach(a => a.onclick = (e) => {
@@ -1602,7 +1646,7 @@ async function loadDedup() {
       `${g.count} 个文件（勾选要删除的，至少保留一个）</div><table><tbody>`;
     g.files.forEach((f, fi) => {
       html += `<tr><td><label><input type="checkbox" data-dedup="${encodeURIComponent(f)}"` +
-        `${fi === 0 ? '' : ' checked'}> ${f}</label></td></tr>`;
+        `${fi === 0 ? '' : ' checked'}> ${esc(f)}</label></td></tr>`;
     });
     html += '</tbody></table></div>';
   });
@@ -1661,9 +1705,9 @@ async function loadShareLinks() {
     const exp = !l.expiresAt ? '永久'
       : (l.expiresAt < now ? '<span class="error">已过期</span>'
                            : Math.round((l.expiresAt - now) / 3600) + ' 小时后');
-    html += `<tr><td>${l.share}/${l.path || ''}</td><td>${l.hasPassword ? '有' : '无'}</td>` +
+    html += `<tr><td>${esc(l.share)}/${esc(l.path || '')}</td><td>${l.hasPassword ? '有' : '无'}</td>` +
       `<td>${exp}</td><td>${l.downloads}</td>` +
-      `<td><a href="${l.url}" target="_blank">打开</a> <button data-copy="${encodeURIComponent(url)}">复制</button></td>` +
+      `<td><a href="${esc(l.url)}" target="_blank">打开</a> <button data-copy="${encodeURIComponent(url)}">复制</button></td>` +
       `<td><button data-del-link="${l.id}">撤销</button></td></tr>`;
   }
   box.innerHTML = html + '</tbody></table>';
@@ -1735,14 +1779,14 @@ function openLightbox(index) {
   const stage = overlay.querySelector('.lb-stage');
   const src = mediaFileUrl(f.path);
   if (f.kind === 'video') {
-    stage.innerHTML = `<div class="lb-video"><video src="${src}" controls autoplay playsinline></video>` +
+    stage.innerHTML = `<div class="lb-video"><video src="${esc(src)}" controls autoplay playsinline></video>` +
       `<div class="lb-remux"><button id="lbRemux">生成兼容 mp4（转封装，不重新编码）</button>` +
       `<span class="muted" id="lbRemuxHint"></span></div></div>`;
   } else if (f.kind === 'audio') {
-    stage.innerHTML = `<div class="lb-audio"><div class="lb-audio-name">${f.name}</div>` +
-                      `<audio src="${src}" controls autoplay></audio></div>`;
+    stage.innerHTML = `<div class="lb-audio"><div class="lb-audio-name">${esc(f.name)}</div>` +
+                      `<audio src="${esc(src)}" controls autoplay></audio></div>`;
   } else {
-    stage.innerHTML = `<img src="${src}" alt="">`;
+    stage.innerHTML = `<img src="${esc(src)}" alt="">`;
   }
   overlay.querySelector('.lb-caption').textContent =
     `${f.name} · ${f.format} · ${humanSize(f.size)}` +
@@ -1833,15 +1877,15 @@ async function renderShares(panel) {
     '<th>可见（FTP/DAV/SMB/SFTP）</th><th>SMB 加密</th><th></th></tr></thead><tbody>';
   for (const s of shares) {
     const vis = s.visible || {};
-    html += `<tr><td>${s.name}</td>` +
-      `<td>${s.path}${s.pathExists ? '' : ' <span class="error">（目录不存在）</span>'}</td>` +
+    html += `<tr><td>${esc(s.name)}</td>` +
+      `<td>${esc(s.path)}${s.pathExists ? '' : ' <span class="error">（目录不存在）</span>'}</td>` +
       `<td>${s.writable ? '读写' : '只读'}</td>` +
-      `<td>${(s.roles && s.roles.length) ? s.roles.join(',') : '任意已登录'}</td>` +
-      `<td>${(s.users && s.users.length) ? s.users.join(',') : '不限'}</td>` +
+      `<td>${(s.roles && s.roles.length) ? esc(s.roles.join(',')) : '任意已登录'}</td>` +
+      `<td>${(s.users && s.users.length) ? esc(s.users.join(',')) : '不限'}</td>` +
       `<td>${mark(vis.ftp)}/${mark(vis.webdav)}/${mark(vis.smb)}/${mark(vis.sftp)}</td>` +
       `<td>${s.smbEncrypt ? '要求' : '可选'}</td>` +
-      `<td>` + (admin ? `<button data-edit-share="${s.name}">编辑</button> ` +
-                        `<button data-del-share="${s.name}">删除</button>` : '') + '</td></tr>';
+      `<td>` + (admin ? `<button data-edit-share="${esc(s.name)}">编辑</button> ` +
+                        `<button data-del-share="${esc(s.name)}">删除</button>` : '') + '</td></tr>';
   }
   panel.innerHTML = html + '</tbody></table>';
   bindShares(panel, shares);
@@ -1912,14 +1956,14 @@ async function renderSystem(panel) {
   let html = '<div class="toolbar"><button id="reloadLogs">刷新日志</button></div>';
   html += '<h3>运行状态</h3><table><tbody>' +
     `<tr><td>健康状态</td><td>${badge}` +
-    ((health.issues && health.issues.length) ? `（${health.issues.join('；')}）` : '') + '</td></tr>' +
-    `<tr><td>程序</td><td>${sys.app} v${sys.version}</td></tr>` +
+    ((health.issues && health.issues.length) ? `（${esc(health.issues.join('；'))}）` : '') + '</td></tr>' +
+    `<tr><td>程序</td><td>${esc(sys.app)} v${esc(sys.version)}</td></tr>` +
     `<tr><td>运行时长</td><td>${Math.floor(sys.uptime / 60)} 分 ${sys.uptime % 60} 秒</td></tr>` +
-    `<tr><td>监听</td><td>${sys.host}:${sys.port}（鉴权：${sys.authRequired ? '开' : '关'}）</td></tr>` +
-    `<tr><td>本进程模块</td><td>${(sys.modules || []).join(', ')}</td></tr>` +
-    `<tr><td>数据库</td><td>${cfg.database}</td></tr>` +
-    `<tr><td>日志文件</td><td>${cfg.logFile || '(未配置)'}</td></tr>` +
-    `<tr><td>媒体库</td><td>扫描目录 ${md.scanDir}，周期 ${md.scanInterval}s，缩略图 ${md.thumbSize}px，` +
+    `<tr><td>监听</td><td>${esc(sys.host)}:${sys.port}（鉴权：${sys.authRequired ? '开' : '关'}）</td></tr>` +
+    `<tr><td>本进程模块</td><td>${esc((sys.modules || []).join(', '))}</td></tr>` +
+    `<tr><td>数据库</td><td>${esc(cfg.database)}</td></tr>` +
+    `<tr><td>日志文件</td><td>${esc(cfg.logFile || '(未配置)')}</td></tr>` +
+    `<tr><td>媒体库</td><td>扫描目录 ${esc(md.scanDir)}，周期 ${md.scanInterval}s，缩略图 ${md.thumbSize}px，` +
       `已索引 ${rt.media}</td></tr>` +
     `<tr><td>存储</td><td>池 ${rt.pools ?? '-'} 个 / 卷 ${rt.volumes ?? '-'} 个 / 磁盘 ${(rt.disks || []).length} 个</td></tr>` +
     `<tr><td>共享服务端口</td><td>FTP ${sh.ftpPort} · WebDAV ${sh.webdavPort} · SFTP ${sh.sftpPort} · SMB ${sh.smbPort}` +
@@ -1947,7 +1991,7 @@ async function renderSystem(panel) {
     const md2 = settings.media, st = settings.storage || {}, wb = settings.web || {};
     html += '<h3>可在线修改的设置</h3>' +
       '<table><tbody>' +
-      `<tr><td>媒体扫描目录</td><td><input id="setScanDir" value="${md2.scanDir}"></td></tr>` +
+      `<tr><td>媒体扫描目录</td><td><input id="setScanDir" value="${esc(md2.scanDir)}"></td></tr>` +
       `<tr><td>扫描周期（秒）</td><td><input id="setScanInterval" type="number" value="${md2.scanInterval}"></td></tr>` +
       `<tr><td>缩略图长边（px）</td><td><input id="setThumbSize" type="number" value="${md2.thumbSize}"></td></tr>` +
       `<tr><td>容量采集周期（秒）</td><td><input id="setPoll" type="number" value="${st.pollInterval ?? 30}"></td></tr>` +
@@ -1975,7 +2019,7 @@ async function renderSystem(panel) {
     }
   }
   html += '<h3>日志（尾部 200 行）</h3>' +
-    `<pre class="logs">${(logs.lines || []).map(l => l.replace(/&/g, '&amp;').replace(/</g, '&lt;')).join('\n')}</pre>`;
+    `<pre class="logs">${(logs.lines || []).map(l => esc(l)).join('\n')}</pre>`;
   panel.innerHTML = html;
   const btn = panel.querySelector('#reloadLogs');
   if (btn) btn.onclick = () => renderSystem(panel);
@@ -2034,10 +2078,10 @@ async function renderAudit(panel) {
   html += '<table><thead><tr><th>时间</th><th>用户</th><th>来源</th><th>动作</th>' +
     '<th>对象</th><th>结果</th><th>详情</th></tr></thead><tbody>';
   for (const r of rows) {
-    html += `<tr><td>${fmtTime(r.ts)}</td><td>${r.user || '-'}</td><td>${r.ip || '-'}</td>` +
-      `<td>${r.action}</td><td>${r.target || '-'}</td>` +
+    html += `<tr><td>${fmtTime(r.ts)}</td><td>${esc(r.user || '-')}</td><td>${esc(r.ip || '-')}</td>` +
+      `<td>${esc(r.action)}</td><td>${esc(r.target || '-')}</td>` +
       `<td>${r.ok ? '成功' : '<span class="error">失败</span>'}</td>` +
-      `<td>${(r.detail || '').replace(/</g, '&lt;')}</td></tr>`;
+      `<td>${esc(r.detail || '')}</td></tr>`;
   }
   panel.innerHTML = html + '</tbody></table>';
   bindAudit(panel);
@@ -2081,14 +2125,14 @@ async function renderBackup(panel) {
     '<th>上次执行</th><th>结果</th><th></th></tr></thead><tbody>';
   for (const t of tasks) {
     const result = t.running ? '运行中…'
-      : (t.error ? `<span class="error">失败：${t.error}</span>`
+      : (t.error ? `<span class="error">失败：${esc(t.error)}</span>`
                  : (t.lastRun ? `复制 ${t.copied}${t.skipped ? ' / 跳过 ' + t.skipped : ''}` +
                      `${t.deleted ? ' / 清理 ' + t.deleted : ''}` +
                      `${t.verified ? ' / 校验 ' + t.verified : ''}` +
                      `${t.bytes ? ' / ' + humanSize(t.bytes) : ''}（${(t.lastDurationMs / 1000).toFixed(1)}s）`
                    : '未执行'));
-    html += `<tr><td>${t.name}</td>` +
-      `<td>${t.source} → ${t.target}</td>` +
+    html += `<tr><td>${esc(t.name)}</td>` +
+      `<td>${esc(t.source)} → ${esc(t.target)}</td>` +
       `<td>${t.interval ? t.interval + 's' : '仅手动'}</td>` +
       `<td>${t.snapshot ? ('版本化' + (t.keepCount ? `（保留 ${t.keepCount} 份）` : '（不限份数）'))
                         : (t.mirror ? '镜像' : '同步')}</td>` +
@@ -2097,10 +2141,10 @@ async function renderBackup(panel) {
           (t.maxBytesPerSec ? `，限速 ${(t.maxBytesPerSec / 1048576).toFixed(0)}MB/s` : '') + '）' : 
           (t.maxBytesPerSec ? `（限速 ${(t.maxBytesPerSec / 1048576).toFixed(0)}MB/s）` : '')}</td>` +
       `<td>${result}</td><td>` +
-      (admin ? `<button data-browse-task="${t.name}" data-snapshot="${t.snapshot ? 1 : 0}">浏览/恢复</button> ` +
-               `<button data-run-task="${t.name}">执行</button> ` +
-               `<button data-edit-task="${t.name}">编辑</button> ` +
-               `<button data-del-task="${t.name}">删除</button>` : '') +
+      (admin ? `<button data-browse-task="${esc(t.name)}" data-snapshot="${t.snapshot ? 1 : 0}">浏览/恢复</button> ` +
+               `<button data-run-task="${esc(t.name)}">执行</button> ` +
+               `<button data-edit-task="${esc(t.name)}">编辑</button> ` +
+               `<button data-del-task="${esc(t.name)}">删除</button>` : '') +
       '</td></tr>';
   }
   html += '</tbody></table>';
@@ -2112,12 +2156,12 @@ async function renderBackup(panel) {
       '<th>跳过</th><th>清理</th><th>校验</th><th>字节</th><th>耗时</th><th>错误</th></tr></thead><tbody>';
     for (const h of history) {
       const dur = h.finished && h.started ? (h.finished - h.started) : 0;
-      html += `<tr><td>${h.task}</td><td>${fmtTime(h.finished)}</td>` +
+      html += `<tr><td>${esc(h.task)}</td><td>${fmtTime(h.finished)}</td>` +
         `<td>${h.ok ? '成功' : '<span class="error">失败</span>'}</td>` +
         `<td>${h.copied}</td><td>${h.skipped}</td><td>${h.deleted}</td>` +
         `<td>${h.verified}</td><td>${humanSize(h.bytes || 0)}</td>` +
         `<td>${dur ? dur + 's' : '-'}</td>` +
-        `<td>${h.error ? `<span class="error">${h.error}</span>` : ''}</td></tr>`;
+        `<td>${h.error ? `<span class="error">${esc(h.error)}</span>` : ''}</td></tr>`;
     }
     html += '</tbody></table>';
   }
@@ -2196,7 +2240,7 @@ async function renderUsers(panel, promise) {
   const users = await promise;
   let html = '<table><thead><tr><th>ID</th><th>用户名</th><th>角色</th></tr></thead><tbody>';
   for (const u of users)
-    html += `<tr><td>${u.id}</td><td>${u.name}</td><td>${u.role}</td></tr>`;
+    html += `<tr><td>${u.id}</td><td>${esc(u.name)}</td><td>${esc(u.role)}</td></tr>`;
   panel.innerHTML = html + '</tbody></table>';
 }
 
@@ -2335,7 +2379,7 @@ async function renderSecurity(tab) {
       const rows = await (await api('/api/sessions')).json();
       let html = '<table><thead><tr><th>用户</th><th>来源</th><th>最近活动</th><th>过期</th><th></th></tr></thead><tbody>';
       for (const s of rows) {
-        html += `<tr><td>${s.user}${s.current ? '（当前）' : ''}</td><td>${s.ip || '-'}</td>` +
+        html += `<tr><td>${esc(s.user)}${s.current ? '（当前）' : ''}</td><td>${esc(s.ip || '-')}</td>` +
           `<td>${s.lastSeenAt ? fmtTime(s.lastSeenAt) : '-'}</td>` +
           `<td>${s.expiresAt ? fmtTime(s.expiresAt) : '-'}</td>` +
           `<td><button data-kick="${s.id}">退出该会话</button></td></tr>`;
@@ -2353,8 +2397,8 @@ async function renderSecurity(tab) {
         '<span class="muted">只读 Token 仅允许 GET 接口；令牌只在创建时显示一次</span></div>';
       html += '<table><thead><tr><th>名称</th><th>用户</th><th>范围</th><th>前缀</th><th>最近使用</th><th></th></tr></thead><tbody>';
       for (const t of rows) {
-        html += `<tr><td>${t.name}</td><td>${t.user}</td><td>${t.scope === 'read' ? '只读' : '完整'}</td>` +
-          `<td><code>${t.prefix}…</code></td>` +
+        html += `<tr><td>${esc(t.name)}</td><td>${esc(t.user)}</td><td>${t.scope === 'read' ? '只读' : '完整'}</td>` +
+          `<td><code>${esc(t.prefix)}…</code></td>` +
           `<td>${t.lastUsedAt ? fmtTime(t.lastUsedAt) : '未使用'}</td>` +
           `<td><button data-tokdel="${t.id}">撤销</button></td></tr>`;
       }
@@ -2390,8 +2434,8 @@ async function renderSecurity(tab) {
           const r = await (await api('/api/2fa/setup', { method: 'POST',
             headers: { 'Content-Type': 'application/json' }, body: '{}' })).json();
           const box = body.querySelector('#tfBox');
-          box.innerHTML = `<p>在验证器 App 中添加以下密钥（Base32）：</p><p><code>${r.secret}</code></p>` +
-            `<p class="muted">或使用链接：<code>${r.otpauth}</code></p>` +
+          box.innerHTML = `<p>在验证器 App 中添加以下密钥（Base32）：</p><p><code>${esc(r.secret)}</code></p>` +
+            `<p class="muted">或使用链接：<code>${esc(r.otpauth)}</code></p>` +
             '<p><input id="tfCode" maxlength="6" placeholder="输入 6 位验证码"> ' +
             '<button id="tfEnable">确认启用</button></p>';
           box.querySelector('#tfEnable').onclick = async () => {

@@ -578,17 +578,41 @@ std::string CAuthManager::Login(const std::string& name, const std::string& pass
 
 /*====================== 审计日志 ======================*/
 
+namespace {
+
+/** 审计字段收敛：去控制字符 + 限长（避免超长/不可见内容进入日志与页面） */
+std::string AuditField(const std::string& v, size_t maxLen) {
+    std::string out;
+    out.reserve(std::min(v.size(), maxLen));
+    for(char c : v) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        if(u < 0x20 || u == 0x7f)
+            continue;                       // 去控制字符
+        out.push_back(c);
+        if(out.size() >= maxLen)
+            break;
+    }
+    return out;
+}
+
+} // namespace
+
 void CAuthManager::Audit(const std::string& user, const std::string& action,
                          const std::string& target, bool ok, const std::string& detail,
                          const std::string& clientIp) {
     if(!m_db.IsOpen())
         return;
+    const std::string aUser = AuditField(user, 128);
+    const std::string aAction = AuditField(action, 64);
+    const std::string aTarget = AuditField(target, 256);
+    const std::string aDetail = AuditField(detail, 512);
+    const std::string aIp = AuditField(clientIp, 64);
     m_db.Execute(
         SqlDialect(m_db.Backend()).ReplacePrefix("audit_log",
             "ts,user,ip,action,target,ok,detail")
         + " VALUES(" + std::to_string(static_cast<int64_t>(std::time(nullptr))) + ",'"
-        + Escape(user) + "','" + Escape(clientIp) + "','" + Escape(action) + "','"
-        + Escape(target) + "'," + (ok ? "1" : "0") + ",'" + Escape(detail) + "');");
+        + Escape(aUser) + "','" + Escape(aIp) + "','" + Escape(aAction) + "','"
+        + Escape(aTarget) + "'," + (ok ? "1" : "0") + ",'" + Escape(aDetail) + "');");
 }
 
 std::vector<CAuthManager::AuditEntry> CAuthManager::ListAudit(int limit, int offset,
