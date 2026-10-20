@@ -93,6 +93,13 @@ def main():
     ap.add_argument("--www", required=True, help="静态前端目录（www）")
     ap.add_argument("--keep-logs", action="store_true")
     ap.add_argument("--skip-ftp", action="store_true")
+    ap.add_argument("--db-backend", default="sqlite", choices=["sqlite", "mysql"],
+                    help="元数据库后端（mysql 需真实 MySQL/MariaDB）")
+    ap.add_argument("--db-host", default="127.0.0.1")
+    ap.add_argument("--db-port", type=int, default=3306)
+    ap.add_argument("--db-name", default="linas")
+    ap.add_argument("--db-user", default="linas")
+    ap.add_argument("--db-password", default="")
     args = ap.parse_args()
 
     work = tempfile.mkdtemp(prefix="linas_e2e_")
@@ -162,6 +169,13 @@ def main():
     ]
     for old, new in replacements:
         conf = conf.replace(old, new)
+    # 数据库后端：sqlite（默认）或 mysql/mariadb
+    if args.db_backend == "mysql":
+        conf = conf.replace("backend=sqlite", "backend=mysql", 1)
+        conf = conf.replace("port=3306", "port=%d" % args.db_port, 1)
+        conf = conf.replace("dbname=linas", "dbname=%s" % args.db_name, 1)
+        conf = conf.replace("user=linas", "user=%s" % args.db_user, 1)
+        conf = conf.replace("password=\n", "password=%s\n" % args.db_password, 1)
     # 测试共享必须可写（模板里 public 默认只读）
     conf = conf.replace("[Share.public]\npath=%s\nwritable=false" % media,
                         "[Share.public]\npath=%s\nwritable=true" % media)

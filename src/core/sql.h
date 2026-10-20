@@ -34,6 +34,13 @@ struct SqlDialect {
     std::string UnixToDay(const std::string& expr) const;
     /** 两个 double 表达式 → "aa.bb,cc.dd"（两位小数） */
     std::string FormatLatLon(const std::string& latExpr, const std::string& lonExpr) const;
+    /** 索引是否已存在（查询语句：命中返回一行一列） */
+    std::string IndexExistsSql(const std::string& table, const std::string& index) const;
+    /** 建索引语句（MySQL 不支持 IF NOT EXISTS，须先查存在性） */
+    std::string CreateIndexSql(const std::string& index, const std::string& table,
+                                const std::string& columns) const;
+    /** 大小写不敏感的排序表达式 */
+    std::string CaseInsensitiveOrder(const std::string& expr) const;
 
 private:
     DbBackend m_backend;
@@ -41,5 +48,38 @@ private:
 
 /** 由连接取方言 */
 inline SqlDialect DialectOf(const CDatabase& db) { return SqlDialect(db.Backend()); }
+
+/**
+ * 列是否已存在。
+ * 用于「先查列、再 ALTER TABLE ADD COLUMN」：否则每次启动都会刷
+ * "duplicate column name" 错误日志（看着像故障，其实是幂等迁移的正常现象）。
+ */
+inline bool ColumnExists(CDatabase& db, const std::string& table, const std::string& column) {
+    const SqlDialect dialect(db.Backend());
+    auto existing = db.Query(dialect.ColumnExistsSql(table, column));
+    if(existing == nullptr)
+        return false;
+    // sqlite 的 PRAGMA table_info 返回**全部**列，必须逐行比对列名；
+    // （只取第一行会把"表里还有别的列"误判成"目标列已存在"）
+    while(existing->Next()) {
+        if(existing->GetString(1) == column)
+            return true;
+    }
+    return false;
+}
+
+/**
+ * 确保索引存在。
+ * MySQL 8 不支持 `CREATE INDEX IF NOT EXISTS`（此前这些语句在 MySQL 下被静默跳过，
+ * 索引全部缺失 → 查询退化为全表扫描），故先查存在性再创建。
+ */
+inline bool EnsureIndex(CDatabase& db, const std::string& index, const std::string& table,
+                        const std::string& columns) {
+    const SqlDialect dialect(db.Backend());
+    auto existing = db.Query(dialect.IndexExistsSql(table, index));
+    if(existing != nullptr && existing->Next())
+        return true;                       // 已存在
+    return db.Execute(dialect.CreateIndexSql(index, table, columns));
+}
 
 } // namespace linas

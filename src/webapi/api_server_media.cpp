@@ -1,0 +1,1114 @@
+#include "api_server.h"
+#include "api_server_util.h"
+
+#include "api_server.h"
+#include "module_registry.h"
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <algorithm>
+#include <chrono>
+#include "application.h"
+#include "auth_manager.h"
+#include "config.h"
+#include "config_writer.h"
+#include "schema.h"
+#include "share_access.h"
+#include "trash.h"
+#include "share_config.h"
+#include "cJSON.h"
+#include "event_bus.h"
+#include "sha1.h"
+#include "log.h"
+#include "notify.h"
+#include "random.h"
+#include "media_library.h"
+#include "transcoder.h"
+#include "video_library.h"
+#include "remux.h"
+#include "storage_manager.h"
+
+namespace linas {
+
+namespace {
+
+struct RemuxJob {
+    uv_work_t            req{};
+    CApiServer*          self = nullptr;
+    std::string          path;
+    std::string          output;
+    CVideoRemux::Result  result;
+    bool                 ok = false;
+    std::string          error;
+};
+
+} // namespace
+
+namespace {
+
+/** 后台扫描任务（uv_queue_work） */
+struct DedupJob {
+    uv_work_t                            req{};
+    CApiServer*                          self = nullptr;
+    std::vector<CApiServer::DedupRoot>   roots;
+    std::vector<CApiServer::DedupGroup>  groups;
+    std::atomic<int>                     processed{0};
+    std::string                          error;
+};
+
+} // namespace
+
+namespace {
+
+/** 从请求体里取一个文件结果对象（单条或批量元素） */
+struct AiResultInput {
+    std::string model;
+    std::string path;
+    int64_t     size = -1;
+    int64_t     mtime = -1;
+    bool        replace = true;
+    std::vector<CMetadataStore::AiItem>   items;
+    std::vector<CMetadataStore::AiPerson> people;
+};
+
+bool ParseAiResult(cJSON* obj, AiResultInput& out, std::string& error) {
+    if(!cJSON_IsObject(obj)) {
+        error = "结果项必须是对象";
+        return false;
+    }
+    auto text = [obj](const char* key) -> std::string {
+        cJSON* item = cJSON_GetObjectItemCaseSensitive(obj, key);
+        return cJSON_IsString(item) ? item->valuestring : std::string();
+    };
+    out.model = text("model");
+    out.path = text("path");
+    cJSON* size = cJSON_GetObjectItemCaseSensitive(obj, "size");
+    if(cJSON_IsNumber(size))
+        out.size = static_cast<int64_t>(size->valuedouble);
+    cJSON* mtime = cJSON_GetObjectItemCaseSensitive(obj, "mtime");
+    if(cJSON_IsNumber(mtime))
+        out.mtime = static_cast<int64_t>(mtime->valuedouble);
+    cJSON* replace = cJSON_GetObjectItemCaseSensitive(obj, "replace");
+    if(cJSON_IsBool(replace))
+        out.replace = cJSON_IsTrue(replace);
+    if(out.model.empty() || out.path.empty()) {
+        error = "model/path 不能为空";
+        return false;
+    }
+    cJSON* items = cJSON_GetObjectItemCaseSensitive(obj, "items");
+    if(cJSON_IsArray(items)) {
+        const int count = cJSON_GetArraySize(items);
+        for(int i = 0; i < count; ++i) {
+            cJSON* node = cJSON_GetArrayItem(items, i);
+            if(!cJSON_IsObject(node))
+                continue;
+            CMetadataStore::AiItem item;
+            cJSON* kind = cJSON_GetObjectItemCaseSensitive(node, "kind");
+            cJSON* label = cJSON_GetObjectItemCaseSensitive(node, "label");
+            if(!cJSON_IsString(kind) || !cJSON_IsString(label))
+                continue;
+            item.kind = kind->valuestring;
+            item.label = label->valuestring;
+            cJSON* score = cJSON_GetObjectItemCaseSensitive(node, "score");
+            if(cJSON_IsNumber(score))
+                item.score = score->valuedouble;
+            cJSON* box = cJSON_GetObjectItemCaseSensitive(node, "box");
+            if(cJSON_IsString(box))
+                item.box = box->valuestring;
+            cJSON* extra = cJSON_GetObjectItemCaseSensitive(node, "extra");
+            if(cJSON_IsString(extra))
+                item.extra = extra->valuestring;
+            out.items.push_back(std::move(item));
+        }
+    }
+    cJSON* people = cJSON_GetObjectItemCaseSensitive(obj, "people");
+    if(cJSON_IsArray(people)) {
+        const int count = cJSON_GetArraySize(people);
+        for(int i = 0; i < count; ++i) {
+            cJSON* node = cJSON_GetArrayItem(people, i);
+            if(!cJSON_IsObject(node))
+                continue;
+            CMetadataStore::AiPerson person;
+            cJSON* key = cJSON_GetObjectItemCaseSensitive(node, "key");
+            if(!cJSON_IsString(key) || std::string(key->valuestring).empty())
+                continue;
+            person.key = key->valuestring;
+            cJSON* name = cJSON_GetObjectItemCaseSensitive(node, "name");
+            if(cJSON_IsString(name))
+                person.name = name->valuestring;
+            cJSON* cover = cJSON_GetObjectItemCaseSensitive(node, "cover");
+            if(cJSON_IsString(cover))
+                person.cover = cover->valuestring;
+            out.people.push_back(std::move(person));
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+bool CApiServer::CanAccessLib(int64_t libId) {
+    if(libId < 0)
+        return false;
+    if(libId == 0)
+        return true;                                  // 自建相册：所有登录用户
+    return std::find(m_currentLibs.begin(), m_currentLibs.end(), libId) != m_currentLibs.end();
+}
+
+bool CApiServer::CheckMediaPathAccess(const std::string& fsPath, bool byThumb,
+                                      uvNetPlus::Http::CHttpResponse& response) {
+    if(fsPath.empty()) {
+        SendError(response, 400, "path required");
+        return false;
+    }
+    const int64_t libId = byThumb ? m_store.LibIdOfThumb(fsPath)
+                                  : m_store.LibIdOfPath(fsPath);
+    if(libId < 0) {
+        SendError(response, 403, "forbidden");     // 未索引/越界：统一 403，不泄露索引状态
+        return false;
+    }
+    if(!CanAccessLib(libId)) {
+        SendError(response, 403, "forbidden");
+        return false;
+    }
+    return true;
+}
+
+void CApiServer::HandleMediaLibs(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                                 const std::string& query,
+                                 uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    User user;
+    std::string authQuery = query;
+    if(m_authRequired && !Authorize(msg, authQuery, user)) {
+        SendError(response, 401, "unauthorized");
+        return;
+    }
+    const bool admin = (user.role == "admin");
+
+    // /api/media/libs/<id>/users
+    if(path.rfind("/api/media/libs/", 0) == 0) {
+        if(!admin) {
+            SendError(response, 403, "forbidden");
+            return;
+        }
+        if(msg.method != METHOD::POST) {
+            SendError(response, 405, "method not allowed");
+            return;
+        }
+        const std::string tail = path.substr(std::string("/api/media/libs/").size());
+        const size_t slash = tail.find('/');
+        const int64_t id = std::strtoll(UrlDecode(tail.substr(0, slash)).c_str(), nullptr, 10);
+        if(id <= 0 || slash == std::string::npos
+           || tail.substr(slash) != "/users") {
+            SendError(response, 400, "路径应为 /api/media/libs/<id>/users");
+            return;
+        }
+        std::vector<std::string> users;
+        cJSON* body = cJSON_Parse(msg.content.c_str());
+        if(body == nullptr) {
+            SendError(response, 400, "invalid json");
+            return;
+        }
+        cJSON* arr = cJSON_GetObjectItemCaseSensitive(body, "users");
+        if(cJSON_IsArray(arr)) {
+            const int count = cJSON_GetArraySize(arr);
+            for(int i = 0; i < count; ++i) {
+                cJSON* item = cJSON_GetArrayItem(arr, i);
+                if(cJSON_IsString(item) && std::string(item->valuestring) != "")
+                    users.push_back(item->valuestring);
+            }
+        }
+        cJSON_Delete(body);
+        if(!m_store.SetMediaLibUsers(id, users)) {
+            SendError(response, 500, "写入授权失败");
+            return;
+        }
+        AuditAdmin("media.lib.users", std::to_string(id), true,
+                   std::to_string(users.size()) + " 个用户");
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "ok", true);
+        cJSON_AddNumberToObject(root, "users", static_cast<double>(users.size()));
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/media/libs" && msg.method == METHOD::GET) {
+        cJSON* root = cJSON_CreateArray();
+        for(const auto& lib : m_store.ListMediaLibs()) {
+            if(!admin && !CanAccessLib(lib.id))
+                continue;
+            cJSON* node = cJSON_CreateObject();
+            cJSON_AddNumberToObject(node, "id", static_cast<double>(lib.id));
+            cJSON_AddStringToObject(node, "name", lib.name.c_str());
+            cJSON_AddNumberToObject(node, "count", static_cast<double>(lib.count));
+            if(admin) {
+                cJSON_AddStringToObject(node, "path", lib.path.c_str());
+                cJSON* users = cJSON_CreateArray();
+                for(const auto& name : lib.users)
+                    cJSON_AddItemToArray(users, cJSON_CreateString(name.c_str()));
+                cJSON_AddItemToObject(node, "users", users);
+            }
+            cJSON_AddItemToArray(root, node);
+        }
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/media/libs" && msg.method == METHOD::POST) {
+        if(!admin) {
+            SendError(response, 403, "forbidden");
+            return;
+        }
+        const std::string name = JsonString(msg.content, "name");
+        const std::string libPath = JsonString(msg.content, "path");
+        int64_t id = 0;
+        std::string error;
+        if(!m_store.CreateMediaLib(name, libPath, id, error)) {
+            SendError(response, 400, error.c_str());
+            return;
+        }
+        AuditAdmin("media.lib.create", name, true, libPath);
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "ok", true);
+        cJSON_AddNumberToObject(root, "id", static_cast<double>(id));
+        SendJson(response, root, 201);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/media/libs" && msg.method == METHOD::DEL) {
+        if(!admin) {
+            SendError(response, 403, "forbidden");
+            return;
+        }
+        const int64_t id = std::strtoll(UrlDecode(QueryValue(query, "id")).c_str(), nullptr, 10);
+        if(id <= 0) {
+            SendError(response, 400, "缺少 id");
+            return;
+        }
+        const int removed = m_store.RemoveMediaLib(id);
+        AuditAdmin("media.lib.remove", std::to_string(id), true,
+                   std::to_string(removed) + " 条索引（磁盘文件保留）");
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "ok", true);
+        cJSON_AddNumberToObject(root, "removed", removed);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    SendError(response, 405, "method not allowed");
+}
+
+
+void CApiServer::HandleRemux(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                             uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    User user;
+    if(m_authRequired && !Authorize(msg, query, user)) {
+        SendError(response, 401, "unauthorized");
+        return;
+    }
+    if(msg.method == METHOD::GET) {
+        cJSON* root = cJSON_CreateObject();
+        cJSON* active = cJSON_CreateArray();
+        {
+            std::lock_guard<std::mutex> lock(m_remuxMutex);
+            for(const auto& path : m_remuxActive)
+                cJSON_AddItemToArray(active, cJSON_CreateString(path.c_str()));
+        }
+        cJSON_AddItemToObject(root, "active", active);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+    if(msg.method != METHOD::POST) {
+        SendError(response, 405, "method not allowed");
+        return;
+    }
+
+    const std::string file = JsonString(msg.content, "path");
+    const std::string mediaRoot = CConfig::Get("Media", "scanDir", "./media");
+    if(file.empty() || !IsUnderDir(mediaRoot, file)) {
+        SendError(response, 400, "path 必须位于媒体目录内");
+        return;
+    }
+    std::error_code ec;
+    if(!fs::is_regular_file(file, ec)) {
+        SendError(response, 404, "文件不存在");
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_remuxMutex);
+        if(m_remuxActive.count(file) != 0) {
+            SendError(response, 409, "该文件正在转封装");
+            return;
+        }
+        m_remuxActive.insert(file);
+    }
+
+    auto job = new RemuxJob();
+    job->self = this;
+    job->req.data = job;
+    job->path = file;
+    job->output = CVideoRemux::SuggestOutput(file);
+
+    uv_queue_work(m_app->Loop(), &job->req,
+        [](uv_work_t* req) {
+            RemuxJob* job = static_cast<RemuxJob*>(req->data);
+            job->ok = CVideoRemux::Run(job->path, job->output, &job->result, job->error);
+        },
+        [](uv_work_t* req, int) {
+            RemuxJob* job = static_cast<RemuxJob*>(req->data);
+            CApiServer* self = job->self;
+            {
+                std::lock_guard<std::mutex> lock(self->m_remuxMutex);
+                self->m_remuxActive.erase(job->path);
+            }
+            cJSON* payload = cJSON_CreateObject();
+            cJSON_AddStringToObject(payload, "state", job->ok ? "done" : "error");
+            cJSON_AddStringToObject(payload, "path", job->path.c_str());
+            cJSON_AddStringToObject(payload, "output", job->output.c_str());
+            if(!job->ok)
+                cJSON_AddStringToObject(payload, "error", job->error.c_str());
+            char* text = cJSON_PrintUnformatted(payload);
+            CEventBus::Instance().Publish("media.remux", text != nullptr ? text : "{}");
+            cJSON_free(text);
+            cJSON_Delete(payload);
+            if(job->ok) {
+                LINAS_INFO("转封装完成: %s -> %s（视频 %d / 音频 %d 流）", job->path.c_str(),
+                           job->output.c_str(), job->result.videoStreams,
+                           job->result.audioStreams);
+                if(auto* media = dynamic_cast<CMediaLibrary*>(self->m_app->FindModule("media")))
+                    media->ScanNow();                  // 增量扫描收录新文件
+            } else {
+                LINAS_WARN("转封装失败: %s（%s）", job->path.c_str(), job->error.c_str());
+            }
+            delete job;
+        });
+
+    AuditAdmin("media.remux", file, true, "启动转封装");
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddBoolToObject(root, "started", true);
+    cJSON_AddStringToObject(root, "output", job->output.c_str());
+    SendJson(response, root, 202);
+    cJSON_Delete(root);
+}
+
+
+std::vector<CApiServer::DedupRoot> CApiServer::DedupRootsFor(const User& user) {
+    CConfig::Reload();
+    std::vector<DedupRoot> roots;
+    auto add = [&roots](const std::string& path, const std::string& name, bool writable) {
+        if(path.empty())
+            return;
+        std::error_code ec;
+        const std::string abs = fs::weakly_canonical(fs::path(path), ec).string();
+        if(ec || abs.empty())
+            return;
+        // 已经被更上层的根覆盖就跳过（避免同一文件被重复统计）
+        for(const auto& existing : roots) {
+            if(abs == existing.path || (abs.size() > existing.path.size()
+                && abs.compare(0, existing.path.size(), existing.path) == 0
+                && abs[existing.path.size()] == '/'))
+                return;
+        }
+        DedupRoot root;
+        root.path = abs;
+        root.share.name = name;
+        root.share.path = path;
+        root.share.writable = writable;
+        roots.push_back(std::move(root));
+    };
+
+    // 相册（照片/视频）—— 与网盘是两套存储，这里都覆盖
+    add(CConfig::Get("Media", "scanDir", "./photos"), "@album", true);
+    // 公共空间
+    add(CConfig::Get("Files", "root", "./files"), "@public", true);
+    // 私人空间（只有自己）
+    const std::string usersRoot = CConfig::Get("Files", "usersRoot", "./users");
+    if(!usersRoot.empty() && !user.name.empty())
+        add((fs::path(usersRoot) / user.name).string(), "@private", true);
+    // 用户可读的共享
+    for(const auto& share : ParseSharesFromConfig()) {
+        if(!ShareAllows(user, share, ""))
+            continue;
+        add(share.path, share.name, share.writable);
+    }
+    return roots;
+}
+
+bool CApiServer::StartDedupScan(const User& user) {
+    if(m_dedupRunning.exchange(true))
+        return false;                                // 已在跑
+
+    auto job = new DedupJob();
+    job->self = this;
+    job->req.data = job;                             // uv_queue_work 回调通过 req->data 取回
+    job->roots = DedupRootsFor(user);
+    m_dedupScope = user.name;
+    m_dedupRoots = job->roots;
+    m_dedupTotal = 0;
+    m_dedupProcessed = 0;
+
+    uv_queue_work(m_app->Loop(), &job->req,
+        [](uv_work_t* req) {
+            DedupJob* job = static_cast<DedupJob*>(req->data);
+            // 1) 枚举所有根下的候选文件（跳过回收站与上传中的临时文件）
+            std::vector<std::pair<std::string, uint64_t>> files;
+            for(const auto& root : job->roots) {
+                std::error_code ec;
+                for(const auto& entry : fs::recursive_directory_iterator(
+                        root.path, fs::directory_options::skip_permission_denied, ec)) {
+                    if(ec)
+                        break;
+                    std::error_code itemEc;
+                    if(!entry.is_regular_file(itemEc))
+                        continue;
+                    if(entry.path().filename().string()
+                           .rfind(".linas-part-", 0) == 0)
+                        continue;
+                    if(CShareTrash::IsTrashPath(entry.path().string()))
+                        continue;
+                    const uint64_t size = static_cast<uint64_t>(entry.file_size(itemEc));
+                    if(itemEc || size == 0)
+                        continue;
+                    files.emplace_back(entry.path().string(), size);
+                }
+            }
+            job->self->m_dedupTotal = static_cast<int>(files.size());
+
+            // 2) 先按大小分组，只有同尺寸的才需要算哈希
+            std::map<uint64_t, std::vector<std::string>> bySize;
+            for(const auto& item : files)
+                bySize[item.second].push_back(item.first);
+            std::vector<std::string> candidates;
+            for(const auto& kv : bySize) {
+                if(kv.second.size() < 2)
+                    continue;
+                for(const auto& path : kv.second)
+                    candidates.push_back(path);
+            }
+            job->self->m_dedupTotal = static_cast<int>(candidates.size());
+
+            std::map<std::string, CApiServer::DedupGroup> byHash;
+            for(const auto& path : candidates) {
+                crypto::SHA1 sha;
+                uint8_t digest[20] = {0};
+                if(sha.File(path.c_str(), digest) != nullptr) {
+                    static const char* kHex = "0123456789abcdef";
+                    std::string hex;
+                    for(uint8_t b : digest) {
+                        hex.push_back(kHex[b >> 4]);
+                        hex.push_back(kHex[b & 0x0F]);
+                    }
+                    CApiServer::DedupGroup& group = byHash[hex];
+                    group.hash = hex;
+                    std::error_code ec;
+                    group.size = static_cast<uint64_t>(fs::file_size(path, ec));
+                    group.paths.push_back(path);
+                }
+                job->processed++;
+                job->self->m_dedupProcessed = job->processed.load();
+            }
+            for(auto& kv : byHash) {
+                if(kv.second.paths.size() > 1)
+                    job->groups.push_back(std::move(kv.second));
+            }
+        },
+        [](uv_work_t* req, int) {
+            DedupJob* job = static_cast<DedupJob*>(req->data);
+            CApiServer* self = job->self;
+            {
+                std::lock_guard<std::mutex> lock(self->m_dedupMutex);
+                self->m_dedupGroups = std::move(job->groups);
+                self->m_dedupScannedAt = static_cast<int64_t>(std::time(nullptr));
+            }
+            self->m_dedupRunning = false;
+            self->m_dedupProcessed = self->m_dedupTotal.load();
+            LINAS_INFO("重复文件检测完成：扫描 %zu 个根，候选 %d 个，重复组 %zu 组",
+                       self->m_dedupRoots.size(), self->m_dedupTotal.load(),
+                       self->m_dedupGroups.size());
+            {
+                cJSON* payload = cJSON_CreateObject();
+                cJSON_AddStringToObject(payload, "state", "done");
+                cJSON_AddNumberToObject(payload, "groups", static_cast<double>(
+                    self->m_dedupGroups.size()));
+                char* text = cJSON_PrintUnformatted(payload);
+                CEventBus::Instance().Publish("media.dedup", text != nullptr ? text : "{}");
+                cJSON_free(text);
+                cJSON_Delete(payload);
+            }
+            delete job;
+        });
+    m_dedupRunning = true;
+    return true;
+}
+
+bool CApiServer::RemoveDuplicate(const std::string& fsPath, std::string& error) {
+    error.clear();
+    std::error_code ec;
+    if(!fs::is_regular_file(fsPath, ec)) {
+        error = "文件不存在";
+        return false;
+    }
+    const std::string target = fs::weakly_canonical(fs::path(fsPath), ec).string();
+    if(ec) {
+        error = "无法解析路径";
+        return false;
+    }
+    // 必须落在本次扫描覆盖的某个根内（防止越权删除）
+    const DedupRoot* matched = nullptr;
+    size_t bestLen = 0;
+    for(const auto& root : m_dedupRoots) {
+        if(target.size() > root.path.size()
+           && target.compare(0, root.path.size(), root.path) == 0
+           && target[root.path.size()] == '/' && root.path.size() > bestLen) {
+            matched = &root;
+            bestLen = root.path.size();
+        }
+    }
+    if(matched == nullptr) {
+        error = "路径不在可管理范围内";
+        return false;
+    }
+    const std::string rel = target.substr(matched->path.size() + 1);
+    if(CShareTrash::Enabled() && CShareTrash::MoveToTrash(matched->share, rel, error))
+        return true;
+    if(!error.empty())
+        return false;
+    fs::remove(target, ec);
+    if(ec) {
+        error = "删除失败: " + ec.message();
+        return false;
+    }
+    return true;
+}
+
+void CApiServer::HandleDedup(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                             const std::string& query, uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    User user;
+    if(m_authRequired && !Authorize(msg, query, user)) {
+        SendError(response, 401, "unauthorized");
+        return;
+    }
+    // 兜底：去重会删除磁盘文件，仅管理员可操作
+    if(user.role != "admin") {
+        SendError(response, 403, "forbidden");
+        return;
+    }
+
+    if(path == "/api/media/dedup/scan" && msg.method == METHOD::POST) {
+        if(!StartDedupScan(user)) {
+            SendError(response, 409, "扫描已在进行中");
+            return;
+        }
+        LINAS_INFO("开始重复文件检测（候选 %d 个）", m_dedupTotal.load());
+        AuditAdmin("media.dedup", "scan", true, "启动扫描");
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "started", true);
+        SendJson(response, root, 202);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/media/dedup" && msg.method == METHOD::GET) {
+        cJSON* root = cJSON_CreateObject();
+        // 结果按用户隔离：换人看必须自己再扫（私人空间不串）
+        const bool mine = (m_dedupScope == user.name);
+        if(!mine) {
+            cJSON_AddBoolToObject(root, "running", false);
+            cJSON_AddNumberToObject(root, "processed", 0);
+            cJSON_AddNumberToObject(root, "total", 0);
+            cJSON_AddNumberToObject(root, "scannedAt", 0);
+            cJSON_AddItemToObject(root, "groups", cJSON_CreateArray());
+            cJSON_AddStringToObject(root, "note", "尚未按当前用户扫描");
+            SendJson(response, root);
+            cJSON_Delete(root);
+            return;
+        }
+        cJSON_AddBoolToObject(root, "running", m_dedupRunning.load());
+        cJSON_AddNumberToObject(root, "processed", m_dedupProcessed.load());
+        cJSON_AddNumberToObject(root, "total", m_dedupTotal.load());
+        cJSON_AddNumberToObject(root, "scannedAt", static_cast<double>(m_dedupScannedAt));
+        cJSON* groups = cJSON_CreateArray();
+        {
+            std::lock_guard<std::mutex> lock(m_dedupMutex);
+            for(const auto& group : m_dedupGroups) {
+                cJSON* item = cJSON_CreateObject();
+                cJSON_AddStringToObject(item, "hash", group.hash.c_str());
+                cJSON_AddNumberToObject(item, "size", static_cast<double>(group.size));
+                cJSON_AddNumberToObject(item, "count",
+                                        static_cast<double>(group.paths.size()));
+                cJSON* files = cJSON_CreateArray();
+                for(const auto& file : group.paths)
+                    cJSON_AddItemToArray(files, cJSON_CreateString(file.c_str()));
+                cJSON_AddItemToObject(item, "files", files);
+                cJSON_AddItemToArray(groups, item);
+            }
+        }
+        cJSON_AddItemToObject(root, "groups", groups);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/media/dedup/delete" && msg.method == METHOD::POST) {
+        std::vector<std::string> files;
+        cJSON* body = cJSON_Parse(msg.content.c_str());
+        if(body == nullptr) {
+            SendError(response, 400, "invalid json");
+            return;
+        }
+        cJSON* arr = cJSON_GetObjectItemCaseSensitive(body, "paths");
+        if(cJSON_IsArray(arr)) {
+            const int count = cJSON_GetArraySize(arr);
+            for(int i = 0; i < count; ++i) {
+                cJSON* item = cJSON_GetArrayItem(arr, i);
+                if(cJSON_IsString(item))
+                    files.push_back(item->valuestring);
+            }
+        }
+        cJSON_Delete(body);
+        if(files.empty()) {
+            SendError(response, 400, "缺少 paths");
+            return;
+        }
+        // 删除前刷新一次可管理范围（含相册/公共/私人/共享），并校验每个路径都在其中
+        m_dedupRoots = DedupRootsFor(user);
+        int removed = 0;
+        std::string firstError;
+        for(const auto& file : files) {
+            std::string error;
+            if(RemoveDuplicate(file, error)) {
+                m_store.RemoveMedia(file);
+                removed++;
+            } else if(firstError.empty()) {
+                firstError = error;
+            }
+        }
+        AuditAdmin("media.dedup.delete", std::to_string(removed) + " 个文件", removed > 0,
+                   firstError);
+        if(removed == 0 && !firstError.empty()) {
+            SendError(response, 400, firstError.c_str());
+            return;
+        }
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "ok", true);
+        cJSON_AddNumberToObject(root, "removed", removed);
+        if(!firstError.empty())
+            cJSON_AddStringToObject(root, "warning", firstError.c_str());
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    SendError(response, 405, "method not allowed");
+}
+
+void CApiServer::HandleMediaMeta(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                                 const std::string& query, uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    User user;
+    if(m_authRequired && !Authorize(msg, query, user)) {
+        SendError(response, 401, "unauthorized");
+        return;
+    }
+    if(path == "/api/media/tags" && msg.method == METHOD::GET) {
+        cJSON* root = cJSON_CreateArray();
+        for(const auto& kv : m_store.AllTags(m_currentUser)) {
+            cJSON* item = cJSON_CreateObject();
+            cJSON_AddStringToObject(item, "tag", kv.first.c_str());
+            cJSON_AddNumberToObject(item, "count", static_cast<double>(kv.second));
+            cJSON_AddItemToArray(root, item);
+        }
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+    if(msg.method != METHOD::POST) {
+        SendError(response, 405, "method not allowed");
+        return;
+    }
+
+    if(path == "/api/media/favorite") {
+        const std::string file = JsonString(msg.content, "path");
+        if(file.empty()) {
+            SendError(response, 400, "缺少 path");
+            return;
+        }
+        bool favorite = true;
+        {
+            cJSON* body = cJSON_Parse(msg.content.c_str());
+            if(body != nullptr) {
+                cJSON* item = cJSON_GetObjectItemCaseSensitive(body, "favorite");
+                if(cJSON_IsBool(item) || cJSON_IsNumber(item))
+                    favorite = cJSON_IsTrue(item) || (cJSON_IsNumber(item) && item->valuedouble != 0);
+                cJSON_Delete(body);
+            }
+        }
+        if(!CanAccessLib(m_store.LibIdOfPath(file))) {
+            SendError(response, 403, "forbidden");
+            return;
+        }
+        if(!m_store.SetFavorite(file, favorite, m_currentUser)) {
+            SendError(response, 500, "更新失败");
+            return;
+        }
+        AuditAdmin(favorite ? "media.favorite" : "media.unfavorite", file, true);
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "ok", true);
+        cJSON_AddBoolToObject(root, "favorite", favorite);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/media/tags") {
+        const std::string file = JsonString(msg.content, "path");
+        if(file.empty()) {
+            SendError(response, 400, "缺少 path");
+            return;
+        }
+        std::vector<std::string> tags;
+        cJSON* body = cJSON_Parse(msg.content.c_str());
+        if(body == nullptr) {
+            SendError(response, 400, "invalid json");
+            return;
+        }
+        cJSON* arr = cJSON_GetObjectItemCaseSensitive(body, "tags");
+        if(cJSON_IsArray(arr)) {
+            const int count = cJSON_GetArraySize(arr);
+            for(int i = 0; i < count; ++i) {
+                cJSON* item = cJSON_GetArrayItem(arr, i);
+                if(cJSON_IsString(item))
+                    tags.push_back(item->valuestring);
+            }
+        }
+        cJSON_Delete(body);
+        if(!CanAccessLib(m_store.LibIdOfPath(file))) {
+            SendError(response, 403, "forbidden");
+            return;
+        }
+        if(!m_store.SetTags(file, tags, m_currentUser)) {
+            SendError(response, 500, "更新失败");
+            return;
+        }
+        AuditAdmin("media.tags", file, true, std::to_string(tags.size()) + " 个标签");
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "ok", true);
+        cJSON* out = cJSON_CreateArray();
+        for(const auto& tag : tags)
+            cJSON_AddItemToArray(out, cJSON_CreateString(tag.c_str()));
+        cJSON_AddItemToObject(root, "tags", out);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    SendError(response, 404, "not found");
+}
+
+
+void CApiServer::HandleAi(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                          const std::string& query, uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+
+    if(path == "/api/ai/models") {
+        if(msg.method == METHOD::GET) {
+            cJSON* root = cJSON_CreateArray();
+            for(const auto& model : m_store.ListAiModels()) {
+                cJSON* item = cJSON_CreateObject();
+                cJSON_AddStringToObject(item, "name", model.name.c_str());
+                cJSON_AddStringToObject(item, "version", model.version.c_str());
+                cJSON_AddStringToObject(item, "kind", model.kind.c_str());
+                cJSON_AddNumberToObject(item, "createdAt",
+                                        static_cast<double>(model.createdAt));
+                cJSON_AddItemToArray(root, item);
+            }
+            SendJson(response, root);
+            cJSON_Delete(root);
+            return;
+        }
+        if(msg.method == METHOD::POST) {
+            const std::string name = JsonString(msg.content, "name");
+            const std::string version = JsonString(msg.content, "version");
+            const std::string kind = JsonString(msg.content, "kind");
+            if(!m_store.RegisterAiModel(name, version, kind)) {
+                SendError(response, 400, "name/version 不能为空");
+                return;
+            }
+            SendOk(response, 201, "created");
+            return;
+        }
+        SendError(response, 405, "method not allowed");
+        return;
+    }
+
+    if(path == "/api/ai/media") {
+        if(msg.method != METHOD::GET) {
+            SendError(response, 405, "method not allowed");
+            return;
+        }
+        const std::string model = UrlDecode(QueryValue(query, "model"));
+        const int64_t since = QueryInt(query, "since", 0);
+        const std::string after = UrlDecode(QueryValue(query, "after"));
+        int limit = QueryInt(query, "limit", 100);
+        if(limit <= 0 || limit > 500)
+            limit = 100;
+        long long total = 0;
+        const auto items = m_store.ListAiWork(model, since, after, limit, total);
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddNumberToObject(root, "total", static_cast<double>(total));
+        cJSON_AddStringToObject(root, "model", model.c_str());
+        cJSON* list = cJSON_CreateArray();
+        for(const auto& item : items) {
+            cJSON* node = cJSON_CreateObject();
+            cJSON_AddStringToObject(node, "path", item.record.path.c_str());
+            cJSON_AddStringToObject(node, "name", item.record.name.c_str());
+            cJSON_AddStringToObject(node, "format", item.record.format.c_str());
+            cJSON_AddNumberToObject(node, "kind",
+                                    static_cast<double>(MediaKindToInt(item.record.kind)));
+            cJSON_AddNumberToObject(node, "size", static_cast<double>(item.record.size));
+            cJSON_AddNumberToObject(node, "mtime", static_cast<double>(item.record.mtime));
+            cJSON_AddNumberToObject(node, "taken", static_cast<double>(item.record.taken));
+            cJSON_AddBoolToObject(node, "analyzed", item.analyzed);
+            if(!item.record.thumb.empty())
+                cJSON_AddStringToObject(node, "thumb", item.record.thumb.c_str());
+            cJSON_AddStringToObject(node, "fileUrl",
+                                    ("/api/media/file?path=" + UrlEncode(item.record.path)).c_str());
+            cJSON_AddStringToObject(node, "thumbUrl",
+                                    ("/api/media/thumb?path=" + UrlEncode(item.record.thumb)).c_str());
+            cJSON_AddItemToArray(list, node);
+        }
+        cJSON_AddItemToObject(root, "items", list);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/ai/results") {
+        if(msg.method == METHOD::DEL) {
+            const std::string file = UrlDecode(QueryValue(query, "path"));
+            const std::string model = UrlDecode(QueryValue(query, "model"));
+            if(file.empty()) {
+                SendError(response, 400, "缺少 path");
+                return;
+            }
+            if(!m_store.ClearAiResults(file, model)) {
+                SendError(response, 500, "清理失败");
+                return;
+            }
+            SendOk(response, 200, "cleared");
+            return;
+        }
+        if(msg.method != METHOD::POST) {
+            SendError(response, 405, "method not allowed");
+            return;
+        }
+        cJSON* body = cJSON_Parse(msg.content.c_str());
+        if(body == nullptr) {
+            SendError(response, 400, "invalid json");
+            return;
+        }
+        // 单条或批量：{"results":[{...},...]} / {...}
+        std::vector<cJSON*> nodes;
+        cJSON* batch = cJSON_GetObjectItemCaseSensitive(body, "results");
+        if(cJSON_IsArray(batch)) {
+            const int count = cJSON_GetArraySize(batch);
+            for(int i = 0; i < count; ++i)
+                nodes.push_back(cJSON_GetArrayItem(batch, i));
+        } else {
+            nodes.push_back(body);
+        }
+
+        int accepted = 0;
+        int rejected = 0;
+        cJSON* results = cJSON_CreateArray();
+        for(cJSON* node : nodes) {
+            AiResultInput input;
+            std::string error;
+            cJSON* item = cJSON_CreateObject();
+            if(!ParseAiResult(node, input, error)) {
+                cJSON_AddBoolToObject(item, "ok", false);
+                cJSON_AddStringToObject(item, "error", error.c_str());
+                cJSON_AddItemToArray(results, item);
+                rejected++;
+                continue;
+            }
+            cJSON_AddStringToObject(item, "path", input.path.c_str());
+            cJSON_AddStringToObject(item, "model", input.model.c_str());
+
+            MediaRecord media;
+            if(!m_store.GetMedia(input.path, media)) {
+                cJSON_AddBoolToObject(item, "ok", false);
+                cJSON_AddStringToObject(item, "error", "文件不存在");
+                cJSON_AddItemToArray(results, item);
+                rejected++;
+                continue;
+            }
+            // 版本校验：AI 分析的必须是当前版本，否则让它重取（避免把旧结果挂到新文件上）
+            if(input.size >= 0 && input.mtime >= 0
+               && (static_cast<uint64_t>(input.size) != media.size
+                   || input.mtime != media.mtime)) {
+                cJSON_AddBoolToObject(item, "ok", false);
+                cJSON_AddStringToObject(item, "error", "文件已变更，请重新拉取");
+                cJSON_AddNumberToObject(item, "currentSize",
+                                        static_cast<double>(media.size));
+                cJSON_AddNumberToObject(item, "currentMtime",
+                                        static_cast<double>(media.mtime));
+                cJSON_AddItemToArray(results, item);
+                rejected++;
+                continue;
+            }
+            const int64_t size = input.size >= 0 ? input.size
+                                                 : static_cast<int64_t>(media.size);
+            const int64_t mtime = input.mtime >= 0 ? input.mtime : media.mtime;
+            if(!m_store.ReplaceAiResults(input.path, input.model, input.replace,
+                                         input.items, input.people, size, mtime, error)) {
+                cJSON_AddBoolToObject(item, "ok", false);
+                cJSON_AddStringToObject(item, "error", error.c_str());
+                cJSON_AddItemToArray(results, item);
+                rejected++;
+                continue;
+            }
+            cJSON_AddBoolToObject(item, "ok", true);
+            cJSON_AddNumberToObject(item, "items", static_cast<double>(input.items.size()));
+            cJSON_AddNumberToObject(item, "people", static_cast<double>(input.people.size()));
+            cJSON_AddItemToArray(results, item);
+            accepted++;
+        }
+        cJSON_Delete(body);
+
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "ok", rejected == 0);
+        cJSON_AddNumberToObject(root, "accepted", accepted);
+        cJSON_AddNumberToObject(root, "rejected", rejected);
+        cJSON_AddItemToObject(root, "results", results);
+        SendJson(response, root, accepted > 0 ? 200 : 400);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/ai/stats") {
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddNumberToObject(root, "media", static_cast<double>(m_store.CountMedia()));
+        cJSON* models = cJSON_CreateArray();
+        for(const auto& stat : m_store.AiStats()) {
+            cJSON* item = cJSON_CreateObject();
+            cJSON_AddStringToObject(item, "model", stat.model.c_str());
+            cJSON_AddNumberToObject(item, "analyzed", static_cast<double>(stat.analyzed));
+            cJSON_AddNumberToObject(item, "stale", static_cast<double>(stat.stale));
+            cJSON_AddItemToArray(models, item);
+        }
+        cJSON_AddItemToObject(root, "models", models);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    SendError(response, 404, "not found");
+}
+
+void CApiServer::HandlePeople(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                              const std::string& query, uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+
+    if(path == "/api/media/people") {
+        if(msg.method != METHOD::GET) {
+            SendError(response, 405, "method not allowed");
+            return;
+        }
+        cJSON* root = cJSON_CreateArray();
+        for(const auto& person : m_store.ListPeople()) {
+            cJSON* item = cJSON_CreateObject();
+            cJSON_AddNumberToObject(item, "id", static_cast<double>(person.id));
+            cJSON_AddStringToObject(item, "key", person.key.c_str());
+            cJSON_AddStringToObject(item, "name", person.name.c_str());
+            cJSON_AddNumberToObject(item, "count", static_cast<double>(person.count));
+            if(!person.cover.empty()) {
+                cJSON_AddStringToObject(item, "cover", person.cover.c_str());
+                MediaRecord cover;
+                if(m_store.GetMedia(person.cover, cover) && !cover.thumb.empty())
+                    cJSON_AddStringToObject(item, "coverThumb", cover.thumb.c_str());
+            }
+            cJSON_AddItemToArray(root, item);
+        }
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    // /api/media/people/<id>
+    if(msg.method != METHOD::POST) {
+        SendError(response, 405, "method not allowed");
+        return;
+    }
+    const std::string tail = path.substr(std::string("/api/media/people/").size());
+    const int64_t id = std::strtoll(UrlDecode(tail).c_str(), nullptr, 10);
+    if(id <= 0) {
+        SendError(response, 400, "无效的人物 id");
+        return;
+    }
+    const std::string name = JsonString(msg.content, "name");
+    int64_t mergeInto = 0;
+    {
+        cJSON* body = cJSON_Parse(msg.content.c_str());
+        if(body != nullptr) {
+            cJSON* item = cJSON_GetObjectItemCaseSensitive(body, "mergeInto");
+            if(cJSON_IsNumber(item))
+                mergeInto = static_cast<int64_t>(item->valuedouble);
+            cJSON_Delete(body);
+        }
+    }
+    if(mergeInto > 0) {
+        if(!m_store.MergePeople(id, mergeInto)) {
+            SendError(response, 400, "合并不允许（来源/目标无效或相同）");
+            return;
+        }
+        AuditAdmin("media.people.merge", std::to_string(id) + " -> "
+                   + std::to_string(mergeInto), true);
+        SendOk(response, 200, "merged");
+        return;
+    }
+    if(!m_store.RenamePerson(id, name)) {
+        SendError(response, 400, "改名失败");
+        return;
+    }
+    AuditAdmin("media.people.rename", std::to_string(id), true, name);
+    SendOk(response, 200, "renamed");
+}
+
+void CApiServer::ServeMediaFile(const uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                                uvNetPlus::Http::CHttpResponse& response) {
+    const std::string file = UrlDecode(QueryValue(query, "path"));
+    // 图库授权：外面目录直接 403；索引内条目还要按图库授权判定
+    if(!CheckMediaPathAccess(file, false, response))
+        return;
+    std::error_code ec;
+    if(!fs::is_regular_file(file, ec)) {
+        SendError(response, 404, "not found");
+        return;
+    }
+    ServeFileWithRange(msg, response, file, MimeType(file));
+}
+
+void CApiServer::ServeThumb(const std::string& query, uvNetPlus::Http::CHttpResponse& response) {
+    std::string thumb = UrlDecode(QueryValue(query, "path"));
+    if(!CheckMediaPathAccess(thumb, true, response))
+        return;
+
+    std::string body;
+    if(!ReadFile(thumb, body)) {
+        SendError(response, 404, "not found");
+        return;
+    }
+    SendBinary(response, 200, "image/png", body);
+}
+
+} // namespace linas

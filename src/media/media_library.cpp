@@ -61,7 +61,7 @@ bool CMediaLibrary::Init(CApplication& app) {
     m_app = &app;
 
     const DbConfig dbConfig = CApplication::DatabaseConfig();   // L2：后端可切换
-    m_root = CConfig::Get("Media", "scanDir", "./media");
+    m_root = CConfig::Get("Media", "scanDir", "./photos");
     m_interval = static_cast<unsigned>(CConfig::GetInt("Media", "scanInterval", 300));
     m_incremental = CConfig::GetBool("Media", "incremental", true);
     m_thumbDir = CConfig::Get("Media", "thumbDir", "./data/thumbs");
@@ -121,7 +121,7 @@ bool CMediaLibrary::ReloadSettings(std::string& error) {
         error = "重新读取配置文件失败";
         return false;
     }
-    const std::string root = CConfig::Get("Media", "scanDir", "./media");
+    const std::string root = CConfig::Get("Media", "scanDir", "./photos");
     const unsigned interval = static_cast<unsigned>(CConfig::GetInt("Media", "scanInterval", 300));
     const bool incremental = CConfig::GetBool("Media", "incremental", true);
     const int thumbSize = CConfig::GetInt("Media", "thumbSize", 320);

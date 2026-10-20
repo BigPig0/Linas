@@ -3,6 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <mutex>
+#include <fstream>
 #include <map>
 #include <set>
 
@@ -336,7 +337,16 @@ private:
     std::map<std::string, std::pair<int, int64_t>> m_linkFailures;
 
     /** 进行中的上传（键 = 请求消息地址；完成时取回并改名落位） */
-    struct UploadState;
+    /** 上传中的文件状态（webapi 与 files 两个编译单元共用 → 定义放在头里） */
+    struct UploadState {
+        std::shared_ptr<std::ofstream> out;
+        std::string tmpPath;
+        std::string fsPath;
+        std::string share;
+        std::string relPath;
+        uint64_t    written = 0;
+        bool        failed = false;
+    };
     std::map<const void*, std::shared_ptr<UploadState>> m_uploads;
     double                                       m_geoRadiusKm = 50;
     /** 请求计数：<方法>|<归一化路径>|<状态码> -> 次数 */

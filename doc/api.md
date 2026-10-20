@@ -36,7 +36,7 @@
 |---|---|---|---|
 | GET | `/api/health` | 公开 | `status=ok|degraded`、`issues[]`、模块/媒体计数 |
 | GET | `/api/system` | 管理员 | 运行状态 + 配置摘要 + `schema`（各模块结构版本） |
-| GET | `/api/logs?lines=` | 管理员 | 日志尾部（≤2000 行，回看 ≤256KiB） |
+| GET | `/api/logs?lines=` | 管理员 | 日志尾部（≤500 行，回看 ≤256KiB） |
 | GET | `/api/settings` | 管理员 | 可在线修改项 + 需重启项 + 生效端口 |
 | POST | `/api/settings` | 管理员 | 修改 media/storage/web/auth 设置并热应用 |
 | POST | `/api/settings/restart` | 管理员 | `{target:"share"|"web"|"all"}` 优雅重启 |
@@ -128,13 +128,11 @@
 | GET | `/api/media/file?path=` | 登录 | 原文件（Range/206；限制在 scanDir 内） |
 | POST | `/api/media/favorite` | 登录 | 收藏/取消 `{path,favorite}`（**按用户隔离**） |
 | POST | `/api/media/tags` | 登录 | 设置标签 `{path,tags:[]}`（**按用户隔离**） |
-| POST | `/api/media/dedup/scan` | **管理员** | 触发重复文件扫描（会作用于磁盘文件） |
-| GET | `/api/media/dedup` | **管理员** | 重复文件分组 |
 | POST | `/api/media/remux` | 登录 | 转封装为 mp4（`{path}`，后台执行；只重排容器不重新编码，输出不覆盖已有文件） |
 | GET | `/api/media/remux` | 登录 | 进行中的转封装任务列表 |
 | GET | `/api/media/people` | 登录 | 人物列表（id/key/name/cover/coverThumb/count） |
 | POST | `/api/media/people/<id>` | 登录 | 改名 `{name}` 或合并 `{mergeInto}`（人工纠正聚类） |
-| POST | `/api/media/dedup/scan` | **管理员** | 启动重复文件扫描（size 分组 → SHA-1；后台线程） |
+| POST | `/api/media/dedup/scan` | **管理员** | 启动重复文件扫描（size 分组 → SHA-1；后台线程；会作用于磁盘文件） |
 | GET | `/api/media/dedup` | **管理员** | 扫描状态与分组结果 `{running,processed,total,groups[]}` |
 | POST | `/api/media/dedup/delete` | **管理员** | 删除选定重复项 `{paths:[]}`（优先移入回收站） |
 

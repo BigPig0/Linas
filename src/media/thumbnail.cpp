@@ -153,9 +153,26 @@ bool EncodePng(const AVFrame* rgb, int width, int height, const std::string& dst
         packet = av_packet_alloc();
         if(packet != nullptr && avcodec_send_frame(enc, const_cast<AVFrame*>(rgb)) == 0
            && avcodec_receive_packet(enc, packet) == 0) {
-            std::ofstream out(dstPath, std::ios::binary);
-            if(out)
-                ok = out.write(reinterpret_cast<const char*>(packet->data), packet->size).good();
+            // 原子写：先写临时文件再 rename（崩溃时不会留下半截 PNG 被当成有效缩略图）
+            const std::string tmpPath = dstPath + ".tmp";
+            {
+                std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
+                if(out)
+                    ok = out.write(reinterpret_cast<const char*>(packet->data),
+                                   packet->size).good();
+                out.close();
+            }
+            if(ok) {
+                std::error_code ec;
+                fs::rename(tmpPath, dstPath, ec);
+                if(ec) {
+                    fs::remove(tmpPath, ec);       // 失败则清掉临时文件
+                    ok = false;
+                }
+            } else {
+                std::error_code ec;
+                fs::remove(tmpPath, ec);
+            }
         }
     }
 

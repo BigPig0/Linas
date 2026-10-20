@@ -60,6 +60,18 @@ else
     cat /tmp/linas_frontend.log
 fi
 
+step "前端冒烟（各页面渲染）"
+if command -v node >/dev/null 2>&1; then
+    if node "$ROOT/scripts/frontend_smoke.js" "$ROOT/www/app.js" > /tmp/linas_frontend_smoke.log 2>&1; then
+        ok "$(tail -1 /tmp/linas_frontend_smoke.log)"
+    else
+        bad "前端冒烟失败（见 /tmp/linas_frontend_smoke.log）"
+        grep -a '\[FAIL\]' /tmp/linas_frontend_smoke.log | head -10
+    fi
+else
+    bad "缺少 node（前端冒烟无法运行）"
+fi
+
 step "Linas 单元测试"
 if "$BUILD_ROOT/Linas/bin/linas_test_runner" > /tmp/linas_unit.log 2>&1; then
     ok "$(grep -a 'Results:' /tmp/linas_unit.log | tail -1 | sed 's/.*Results: //')"
@@ -68,8 +80,11 @@ else
     grep -a '^\[FAIL\]' /tmp/linas_unit.log | head -20
 fi
 
-if [ "${SKIP_E2E:-0}" != "1" ] && [ -x "$BUILD_ROOT/Linas/bin/linas-web" ]; then
+if [ "${SKIP_E2E:-0}" != "1" ]; then
     step "Linas 端到端冒烟"
+    if [ ! -x "$BUILD_ROOT/Linas/bin/linas-web" ] || [ ! -x "$BUILD_ROOT/Linas/bin/linas-share" ]; then
+        bad "端到端冒烟缺少可执行文件（$BUILD_ROOT/Linas/bin/linas-web|linas-share）"
+    fi
     if python3 "$ROOT/tests/e2e/smoke.py" \
             --web "$BUILD_ROOT/Linas/bin/linas-web" \
             --share "$BUILD_ROOT/Linas/bin/linas-share" \
@@ -81,8 +96,11 @@ if [ "${SKIP_E2E:-0}" != "1" ] && [ -x "$BUILD_ROOT/Linas/bin/linas-web" ]; then
     fi
 fi
 
-if [ "${SKIP_E2E:-0}" != "1" ] && [ -x "$BUILD_ROOT/Linas/bin/linas-web" ]; then
+if [ "${SKIP_E2E:-0}" != "1" ]; then
     step "通知通道（Webhook / SMTP）"
+    if [ ! -x "$BUILD_ROOT/Linas/bin/linas-web" ]; then
+        bad "通知测试缺少可执行文件（$BUILD_ROOT/Linas/bin/linas-web）"
+    fi
     if python3 "$ROOT/tests/e2e/notify.py" \
             --web "$BUILD_ROOT/Linas/bin/linas-web" \
             --conf "$ROOT/conf/linas.conf" --www "$ROOT/www" > /tmp/linas_notify.log 2>&1; then

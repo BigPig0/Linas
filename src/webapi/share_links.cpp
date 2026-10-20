@@ -64,7 +64,7 @@ bool CShareLinks::InitSchema() {
                      "  enabled    INTEGER"
                      ");"))
         return false;
-    m_db.Execute("CREATE INDEX IF NOT EXISTS idx_share_links_token ON share_links(token);");
+    EnsureIndex(m_db, "idx_share_links_token", "share_links", "token");
     CSchema::Set(m_db, "share_links", 1);
     return true;
 }

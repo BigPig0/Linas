@@ -81,6 +81,11 @@ bool CDatabase::Open(const DbConfig& config) {
                         config.user.c_str());
             return false;
         }
+        // MySQL 默认把反斜杠当转义符：上层按 SQL 标准只倍写单引号，
+        // 必须关掉反斜杠转义，否则 \' 之类输入可闭合字符串。
+        ludb_execute(static_cast<ludb_conn_t*>(m_conn),
+                     "SET SESSION sql_mode = IF(FIND_IN_SET('NO_BACKSLASH_ESCAPES',@@sql_mode)>0,"
+                     "@@sql_mode, CONCAT(@@sql_mode,',NO_BACKSLASH_ESCAPES'));");
         ok = true;
     } else {
         static bool sqliteReady = false;

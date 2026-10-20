@@ -38,6 +38,29 @@ std::string SqlDialect::UnixToDay(const std::string& expr) const {
     return "DATE_FORMAT(FROM_UNIXTIME(" + expr + "), '%Y-%m-%d')";
 }
 
+std::string SqlDialect::IndexExistsSql(const std::string& table,
+                                       const std::string& index) const {
+    if(IsSqlite())
+        return "SELECT name FROM sqlite_master WHERE type='index' AND name='" + index + "';";
+    return "SELECT DISTINCT INDEX_NAME FROM information_schema.STATISTICS "
+           "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='" + table + "' AND INDEX_NAME='"
+           + index + "';";
+}
+
+std::string SqlDialect::CreateIndexSql(const std::string& index, const std::string& table,
+                                        const std::string& columns) const {
+    if(IsSqlite())
+        return "CREATE INDEX IF NOT EXISTS " + index + " ON " + table + "(" + columns + ");";
+    return "CREATE INDEX " + index + " ON " + table + "(" + columns + ");";
+}
+
+std::string SqlDialect::CaseInsensitiveOrder(const std::string& expr) const {
+    // sqlite：COLLATE NOCASE；MySQL：默认排序规则通常已不区分大小写，用 LOWER 显式表达
+    if(IsSqlite())
+        return expr + " COLLATE NOCASE";
+    return "LOWER(" + expr + ")";
+}
+
 std::string SqlDialect::FormatLatLon(const std::string& latExpr,
                                      const std::string& lonExpr) const {
     if(IsSqlite())

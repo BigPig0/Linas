@@ -1,5 +1,9 @@
 add_library(linas_webapi STATIC
-    api_server.cpp
+    api_server.cpp          # 核心：生命周期、鉴权、路由分派
+    api_server_media.cpp    # 相册/媒体库/AI/去重/转封装
+    api_server_video.cpp    # 影视/音乐库、字幕
+    api_server_files.cpp    # 文件管理器、回收站、分享链接、公开页
+    api_server_admin.cpp    # 用户/会话/Token/2FA/设置/审计/系统/存储/备份
     share_links.cpp
     zip_stream.cpp)
 

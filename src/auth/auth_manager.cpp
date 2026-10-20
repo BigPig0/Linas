@@ -230,14 +230,20 @@ bool CAuthManager::InitSchema() {
         "  createdAt BIGINT,"
         "  lastSeenAt BIGINT"
         ");");
-    m_db.Execute("CREATE INDEX IF NOT EXISTS idx_sessions_expire ON sessions(expireAt);");
+    EnsureIndex(m_db, "idx_sessions_expire", "sessions", "expireAt");
     // 兼容旧库（列已存在时失败，忽略）
-    m_db.Execute("ALTER TABLE sessions ADD COLUMN ip VARCHAR(64);");
-    m_db.Execute("ALTER TABLE sessions ADD COLUMN createdAt BIGINT;");
-    m_db.Execute("ALTER TABLE sessions ADD COLUMN lastSeenAt BIGINT;");
-    m_db.Execute("ALTER TABLE users ADD COLUMN totpSecret VARCHAR(128);");
-    m_db.Execute("ALTER TABLE users ADD COLUMN totpEnabled INTEGER;");
-    m_db.Execute("ALTER TABLE users ADD COLUMN recoveryCodes VARCHAR(2048);");
+    if(!ColumnExists(m_db, "sessions", "ip"))
+            m_db.Execute("ALTER TABLE sessions ADD COLUMN ip VARCHAR(64);");
+    if(!ColumnExists(m_db, "sessions", "createdAt"))
+            m_db.Execute("ALTER TABLE sessions ADD COLUMN createdAt BIGINT;");
+    if(!ColumnExists(m_db, "sessions", "lastSeenAt"))
+            m_db.Execute("ALTER TABLE sessions ADD COLUMN lastSeenAt BIGINT;");
+    if(!ColumnExists(m_db, "users", "totpSecret"))
+            m_db.Execute("ALTER TABLE users ADD COLUMN totpSecret VARCHAR(128);");
+    if(!ColumnExists(m_db, "users", "totpEnabled"))
+            m_db.Execute("ALTER TABLE users ADD COLUMN totpEnabled INTEGER;");
+    if(!ColumnExists(m_db, "users", "recoveryCodes"))
+            m_db.Execute("ALTER TABLE users ADD COLUMN recoveryCodes VARCHAR(2048);");
     m_db.Execute("CREATE TABLE IF NOT EXISTS api_tokens ("
                  "  id        " + std::string(sql.AutoIncrementPk()) + ","
                  "  name      VARCHAR(128),"
@@ -250,7 +256,7 @@ bool CAuthManager::InitSchema() {
                  "  createdAt BIGINT,"
                  "  lastUsedAt BIGINT"
                  ");");
-    m_db.Execute("CREATE INDEX IF NOT EXISTS idx_api_tokens_user ON api_tokens(user);");
+    EnsureIndex(m_db, "idx_api_tokens_user", "api_tokens", "user");
     // 审计日志（登录/管理操作）
     ok = ok && m_db.Execute(
         "CREATE TABLE IF NOT EXISTS audit_log ("
@@ -263,7 +269,7 @@ bool CAuthManager::InitSchema() {
         "  ok     INTEGER,"
         "  detail VARCHAR(1024)"
         ");");
-    m_db.Execute("CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log(ts);");
+    EnsureIndex(m_db, "idx_audit_ts", "audit_log", "ts");
     CSchema::Set(m_db, "auth", 4);              // 结构版本（+ api_tokens/totp/session 元数据）
 
     // 存量库迁移：users 表缺 ntHash 列时补齐（老库升级，口令验证成功后回填）
@@ -278,7 +284,8 @@ bool CAuthManager::InitSchema() {
         }
     }
     if(!hasNtHash)
-        m_db.Execute("ALTER TABLE users ADD COLUMN ntHash VARCHAR(64);");
+        if(!ColumnExists(m_db, "users", "ntHash"))
+            m_db.Execute("ALTER TABLE users ADD COLUMN ntHash VARCHAR(64);");
 
     // 清理已过期会话
     m_db.Execute("DELETE FROM sessions WHERE expireAt < " +

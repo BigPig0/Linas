@@ -215,3 +215,36 @@ Linas 不提供手机 App，但可以**直接用第三方自动上传 App**（�
 | SFTP 起不来 | 缺 `ssh-keygen`；安装 `openssh-client` 或手工生成 PEM 私钥到 `conf/ssh_host_rsa_key` |
 | FTP/SMB 端口绑定失败 | 1024 以下端口需 root 或 `CAP_NET_BIND_SERVICE`（systemd 单元已配） |
 | 上传报 507 | 触发硬配额：查看「存储 → 卷」的 enforce 设置与剩余空间 |
+
+
+## 八、MySQL / MariaDB 后端（可选）
+
+Linas 的元数据默认用 sqlite；也可切换到 MySQL/MariaDB（表结构由程序自动创建）：
+
+```ini
+[Database]
+backend=mysql
+host=127.0.0.1
+port=3306
+dbname=linas
+user=linas
+password=你的口令
+```
+
+要点：
+
+- 连接建立时会自动 `SET SESSION sql_mode=...NO_BACKSLASH_ESCAPES`（否则反斜杠转义会让
+  字符串拼接出现注入风险）；索引按方言创建（MySQL 8 不支持
+  `CREATE INDEX IF NOT EXISTS`）。
+- **MariaDB 的 `'user'@'%'` 不匹配解析为 localhost 的连接**，需另建 `'user'@'localhost'` 账号。
+- 验收方式（需本机有 MySQL/MariaDB）：
+
+  ```bash
+  python3 tests/e2e/smoke.py --web ../build/Linas/bin/linas-web \
+      --share ../build/Linas/bin/linas-share --conf conf/linas.conf --www www \
+      --db-backend mysql --db-host 127.0.0.1 --db-port 3306 \
+      --db-name linas --db-user linas --db-password 你的口令
+  ```
+
+  该模式跑的是与 sqlite 完全相同的 203 项用例（建表、索引、扫描、相册分组、
+  收藏标签、备份、分享链接、票据、存储、审计等）。

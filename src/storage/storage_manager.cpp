@@ -159,8 +159,10 @@ bool CStorageManager::InitSchema() {
         "  enforce INTEGER"
         ");");
     // 兼容旧库：补充 quota 列（已存在时失败，忽略即可）
-    m_db.Execute("ALTER TABLE volumes ADD COLUMN quota BIGINT;");
-    m_db.Execute("ALTER TABLE volumes ADD COLUMN enforce INTEGER;");
+    if(!ColumnExists(m_db, "volumes", "quota"))
+            m_db.Execute("ALTER TABLE volumes ADD COLUMN quota BIGINT;");
+    if(!ColumnExists(m_db, "volumes", "enforce"))
+            m_db.Execute("ALTER TABLE volumes ADD COLUMN enforce INTEGER;");
     // 版本化迁移（v3：卷用量采样表）
     {
         std::vector<CSchema::Step> steps = {
@@ -174,8 +176,8 @@ bool CStorageManager::InitSchema() {
                                "  total  BIGINT"
                                ");"))
                     return false;
-                return db.Execute("CREATE INDEX IF NOT EXISTS idx_volume_samples "
-                                  "ON volume_samples(volume, ts);");
+                EnsureIndex(db, "idx_volume_samples", "volume_samples", "volume, ts");
+                return true;
             },
         };
         if(CSchema::Current(m_db, "storage") == 0)
@@ -186,7 +188,7 @@ bool CStorageManager::InitSchema() {
             return false;
         }
     }
-    m_db.Execute("CREATE INDEX IF NOT EXISTS idx_volumes_pool ON volumes(pool);");
+    EnsureIndex(m_db, "idx_volumes_pool", "volumes", "pool");
     return ok;
 }
 

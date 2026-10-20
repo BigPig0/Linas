@@ -99,13 +99,15 @@ bool CMetadataStore::InitSchema() {
         return false;
 
     // 兼容旧库：补充 thumb 列（已存在时会失败，忽略即可）。
-    m_db.Execute("ALTER TABLE media ADD COLUMN thumb VARCHAR(512);");
-    m_db.Execute("ALTER TABLE media ADD COLUMN duration_ms BIGINT;");
+    if(!ColumnExists(m_db, "media", "thumb"))
+            m_db.Execute("ALTER TABLE media ADD COLUMN thumb VARCHAR(512);");
+    if(!ColumnExists(m_db, "media", "duration_ms"))
+            m_db.Execute("ALTER TABLE media ADD COLUMN duration_ms BIGINT;");
     // 索引：相册/过滤查询按有效时间、类型、格式、经纬度过滤
-    m_db.Execute("CREATE INDEX IF NOT EXISTS idx_media_taken ON media(taken);");
-    m_db.Execute("CREATE INDEX IF NOT EXISTS idx_media_mtime ON media(mtime);");
-    m_db.Execute("CREATE INDEX IF NOT EXISTS idx_media_kind ON media(kind);");
-    m_db.Execute("CREATE INDEX IF NOT EXISTS idx_media_format ON media(format);");
+    EnsureIndex(m_db, "idx_media_taken", "media", "taken");
+    EnsureIndex(m_db, "idx_media_mtime", "media", "mtime");
+    EnsureIndex(m_db, "idx_media_kind", "media", "kind");
+    EnsureIndex(m_db, "idx_media_format", "media", "format");
 
     // 指标采样（趋势图）：容量/索引随时间变化
     m_db.Execute("CREATE TABLE IF NOT EXISTS metric_samples ("
@@ -115,7 +117,7 @@ bool CMetadataStore::InitSchema() {
                  "  disk_used   BIGINT,"
                  "  disk_total  BIGINT"
                  ");");
-    m_db.Execute("CREATE INDEX IF NOT EXISTS idx_metric_ts ON metric_samples(ts);");
+    EnsureIndex(m_db, "idx_metric_ts", "metric_samples", "ts");
     // 版本化迁移：v4 增加收藏与标签表（步骤可重复执行，由版本号保证只跑一次）
     {
         std::vector<CSchema::Step> steps = {
@@ -189,10 +191,9 @@ bool CMetadataStore::InitSchema() {
                                "  UNIQUE(person_id, path_hash, box)"
                                ");"))
                     return false;
-                db.Execute("CREATE INDEX IF NOT EXISTS idx_media_ai_path ON media_ai(path_hash);");
-                db.Execute("CREATE INDEX IF NOT EXISTS idx_media_ai_kind ON media_ai(kind, label);");
-                db.Execute("CREATE INDEX IF NOT EXISTS idx_media_people_person "
-                           "ON media_people(person_id);");
+                EnsureIndex(db, "idx_media_ai_path", "media_ai", "path_hash");
+                EnsureIndex(db, "idx_media_ai_kind", "media_ai", "kind, label");
+                EnsureIndex(db, "idx_media_people_person", "media_people", "person_id");
                 if(!db.Execute("ALTER TABLE media ADD COLUMN path_hash CHAR(40);"))
                     return true;                          // 列已存在：忽略（下面回填仍然要做）
                 // 回填已有行的 path_hash
@@ -227,8 +228,9 @@ bool CMetadataStore::InitSchema() {
                                "  PRIMARY KEY(lib_id, user_name)"
                                ");"))
                     return false;
-                db.Execute("CREATE INDEX IF NOT EXISTS idx_media_lib ON media(lib_id);");
-                db.Execute("CREATE INDEX IF NOT EXISTS idx_media_thumb ON media(thumb);");
+                EnsureIndex(db, "idx_media_lib", "media", "lib_id");
+                EnsureIndex(db, "idx_media_path_hash", "media", "path_hash");
+                EnsureIndex(db, "idx_media_thumb", "media", "thumb");
                 return true;
             },
             [this](CDatabase& db) {                       // v7：收藏/标签按用户隔离
@@ -236,10 +238,7 @@ bool CMetadataStore::InitSchema() {
                 // 存量数据归属首个管理员（没有则留空 = 共享历史数据）。
                 const std::string owner = FirstAdminName(db);
                 auto hasColumn = [&](const std::string& table, const std::string& column) {
-                    auto r = db.Query(SqlDialect(db.Backend()).ColumnExistsSql(table, column));
-                    if(r == nullptr || !r->Next())
-                        return false;
-                    return !r->GetString(1).empty();
+                    return ColumnExists(db, table, column);
                 };
                 if(!hasColumn("media_favorites", "user_name")) {
                     if(!db.Execute("CREATE TABLE media_favorites_v7 ("

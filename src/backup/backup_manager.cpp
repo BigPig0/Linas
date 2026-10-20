@@ -207,15 +207,24 @@ bool CBackupManager::InitSchema() {
         ");"))
         return false;
     // 兼容旧库（列已存在时会失败，忽略）
-    m_db.Execute("ALTER TABLE backup_tasks ADD COLUMN snapshot INTEGER;");
-    m_db.Execute("ALTER TABLE backup_tasks ADD COLUMN keep_count BIGINT;");
-    m_db.Execute("ALTER TABLE backup_tasks ADD COLUMN retry_count INTEGER;");
-    m_db.Execute("ALTER TABLE backup_tasks ADD COLUMN retry_delay BIGINT;");
-    m_db.Execute("ALTER TABLE backup_tasks ADD COLUMN max_bps BIGINT;");
-    m_db.Execute("ALTER TABLE backup_tasks ADD COLUMN last_skipped BIGINT;");
-    m_db.Execute("ALTER TABLE backup_tasks ADD COLUMN verify INTEGER;");
-    m_db.Execute("ALTER TABLE backup_tasks ADD COLUMN last_bytes BIGINT;");
-    m_db.Execute("ALTER TABLE backup_tasks ADD COLUMN last_verified BIGINT;");
+    if(!ColumnExists(m_db, "backup_tasks", "snapshot"))
+            m_db.Execute("ALTER TABLE backup_tasks ADD COLUMN snapshot INTEGER;");
+    if(!ColumnExists(m_db, "backup_tasks", "keep_count"))
+            m_db.Execute("ALTER TABLE backup_tasks ADD COLUMN keep_count BIGINT;");
+    if(!ColumnExists(m_db, "backup_tasks", "retry_count"))
+            m_db.Execute("ALTER TABLE backup_tasks ADD COLUMN retry_count INTEGER;");
+    if(!ColumnExists(m_db, "backup_tasks", "retry_delay"))
+            m_db.Execute("ALTER TABLE backup_tasks ADD COLUMN retry_delay BIGINT;");
+    if(!ColumnExists(m_db, "backup_tasks", "max_bps"))
+            m_db.Execute("ALTER TABLE backup_tasks ADD COLUMN max_bps BIGINT;");
+    if(!ColumnExists(m_db, "backup_tasks", "last_skipped"))
+            m_db.Execute("ALTER TABLE backup_tasks ADD COLUMN last_skipped BIGINT;");
+    if(!ColumnExists(m_db, "backup_tasks", "verify"))
+            m_db.Execute("ALTER TABLE backup_tasks ADD COLUMN verify INTEGER;");
+    if(!ColumnExists(m_db, "backup_tasks", "last_bytes"))
+            m_db.Execute("ALTER TABLE backup_tasks ADD COLUMN last_bytes BIGINT;");
+    if(!ColumnExists(m_db, "backup_tasks", "last_verified"))
+            m_db.Execute("ALTER TABLE backup_tasks ADD COLUMN last_verified BIGINT;");
     // 执行历史（每次运行一条；成功与失败都记录）
     const SqlDialect histSql = SqlDialect(m_db.Backend());
     m_db.Execute(std::string("CREATE TABLE IF NOT EXISTS backup_history (")
@@ -231,7 +240,7 @@ bool CBackupManager::InitSchema() {
                  "  bytes    BIGINT,"
                  "  error    VARCHAR(1024)"
                  ");");
-    m_db.Execute("CREATE INDEX IF NOT EXISTS idx_backup_history ON backup_history(task, started);");
+    EnsureIndex(m_db, "idx_backup_history", "backup_history", "task, started");
     CSchema::Set(m_db, "backup", 2);            // 结构版本（backup_tasks/backup_history）
     return true;
 }
