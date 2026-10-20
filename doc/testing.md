@@ -60,7 +60,7 @@ SKIP_E2E=1 bash scripts/coverage.sh # 只跑单测（更快）
 
 - 脚本会自动选用与 `g++` **同版本**的 `gcov-N`（版本不匹配时 gcov 会拒绝读取 `.gcno`）。
 - 报告按源文件列出「行覆盖」，按覆盖率升序、最差在前，末尾给合计与分档分布。
-- 当前基线：约 **61%**（97 个单测 + 91 项 e2e 之后；跑 `scripts/coverage.sh` 取最新值）（35 个实现文件）。覆盖率低的主要是
+- 当前基线：**7149/11409 = 62.7%**（35 个实现文件；106 单测 + 112 项 e2e 之后），已无 <30% 的文件。覆盖率低的主要是
   `api_server.cpp` 的边角分支、`exif_parser`（薄封装）与 `backup/storage` 的
   运维分支；纯逻辑模块（`sql`/`bandwidth`/`share_access`/`metrics_bucket`/`event_bus`）为 100%。
   加入 WebDAV/SFTP 的 e2e 后，`share/webdav_share.cpp` 从 0% 提升到 55.4%。
