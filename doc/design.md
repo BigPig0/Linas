@@ -1,8 +1,10 @@
 # Linas 系统设计
 
-> 版本：0.1.0 ｜ 状态：初始骨架
+> 版本：0.1.0 ｜ 状态：功能可用（网盘 / 相册 / 影视 / 音乐 / 共享 / 备份 / 运维）
 > 本文描述 Linas（Lithium NAS）重新设计后的系统结构、分层、模块划分与
-> 约定，作为后续开发的依据。
+> 约定，并记录各子系统的实现细节（与代码同步维护）。
+> 当前自动化回归：`bash scripts/ci.sh`（uvnetplus 141 + Linas 单测 137 +
+> e2e 203 + 通知 8 + 前端冒烟 12 页 + 接口文档 105/105）。
 
 ## 1. 背景与目标
 
@@ -93,6 +95,7 @@ Run(): 各模块 Init → 各模块 Start → uv_run() → 各模块 Stop → �
 | share | `linas_share` | FTP + WebDAV + SFTP + SMB2 服务端（浏览/下载/上传/改名/增删/复制/移动，路径限定在共享根内） | 可用 |
 | webapi | `linas_webapi` | REST API + 令牌鉴权/角色授权 + 静态前端托管 + WebSocket 进度推送 | 可用 |
 | backup | `linas_backup` | 多任务备份/同步（任务持久化于 DB、周期调度、后台线程执行、镜像模式、执行结果回写 + 事件推送） | 可用 |
+| video | `linas_video` | 影视/音乐库：目录解析（电影/剧集/歌手-专辑）、NFO 与本地海报、刮削（TMDB/Bangumi）、按需在线转码（fMP4）、播放进度与连播 | 可用 |
 
 ### 媒体扫描（media）
 
@@ -233,8 +236,9 @@ after 阶段回事件循环写库并发布 `backup.task` 事件（webapi 转发�
   `CDatabase::Open`（sqlite）会设置 `PRAGMA busy_timeout=10000`、`journal_mode=WAL`、
   `synchronous=NORMAL`，避免并发建表/迁移时出现 `database is locked` 导致模块初始化失败
   （实测：两进程并发启动 3 轮均正常；修复前 linas-share 的 auth 初始化会因锁失败退出）。
-- **软配额**：每个卷可设 `quota`（字节，0=不限）；API 返回 `used`（卷目录递归
-  统计）与 `quota`，前端展示用量。当前为“软”配额（仅统计/展示，不做写入拦截）。
+- **软配额**（默认）：每个卷可设 `quota`（字节，0=不限）；API 返回 `used`
+  （卷目录递归统计）与 `quota`，前端展示用量。**默认只统计展示、不拦截写入**；
+  同一卷另有 `enforce` 开关（默认 0），打开后即为下文的硬配额。
 - **卷改名/换池**：`POST /api/storage/volumes/rename`（`{name,newName}`，目录改名 +
   更新库，非法名/重名/目标已存在均拒绝并返回原因）、`POST /api/storage/volumes/move`
   （`{name,pool}`，同一文件系统用 `rename`，跨文件系统自动递归复制后删除源目录；
@@ -676,7 +680,9 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   前端据此提示"这台机器不支持转码"。
 
 **明确不做（与 Plex 的差别）**：
-1. **不联网刮削**（部署环境无外网；IMDb/TMDB 不可达）→ 用 NFO/本地图片/抽帧替代；
+1. **不自动联网刮削**（刮削一律由用户在界面上手动触发，且**不预刮削**）；
+   本机若无可达外网则用 NFO/本地图片/抽帧替代（在线刮削本身已实现：
+   TMDB / Bangumi 双 provider，base URL 可换成镜像或反代，见「在线刮削」小节）；
 2. **不做"后台预转码"**：不批量生成转码副本（占空间、与本机性能无关）；
    只做**按需在线转码**（点播时才转，见上）——4K HEVC/DoVi 在浏览器里通过转码可看，
    本机慢、换强机就能实时；能直连播放的编码仍优先直连（不浪费 CPU）；
@@ -865,7 +871,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 
 | 字段 | 生效方式 |
 |---|---|
-| `media.scanDir` / `scanInterval` / `incremental` / `thumbSize` | 媒体模块重读设置并重建扫描定时器；`scanDir` 变化时立即重扫（媒体库以 `scanDir` 为唯一根） |
+| `media.scanDir` / `scanInterval` / `incremental` / `thumbSize` | 媒体模块重读设置并重建扫描定时器；`scanDir` 变化时立即重扫（相册根 = `scanDir`；**外部图库**是登记在案的额外根，见「外部图库」小节） |
 | `storage.pollInterval` / `smartInterval` | 存储模块重建容量采集与 SMART 采样定时器 |
 | `web.sessionTtl` | 立即用于新签发的令牌 |
 | `auth.auditRetentionDays` / `minPasswordLength` / `requireStrongPassword` | 立即生效（保留期调整后立即清理一次；口令策略对后续创建/重置生效） |
@@ -910,17 +916,20 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 
 ### 数据模型
 
-```sql
--- metadata
-CREATE TABLE media (
-  path TEXT PRIMARY KEY, name TEXT, format TEXT, kind INTEGER,
-  size INTEGER, mtime INTEGER, taken INTEGER, latitude REAL, longitude REAL);
+当前共 **22 张表**（按模块归属，schema 版本由 `schema_version` 表按模块管理）：
 
--- auth
-CREATE TABLE users (
-  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE,
-  salt TEXT, password TEXT, role TEXT);
-```
+| 模块 | 表 |
+|---|---|
+| metadata | `media`（含 `thumb`/`duration_ms`/`lib_id`/`path_hash`）、`media_favorites`、`media_tags`（按用户）、`media_libs`、`media_lib_users`、`ai_models`、`media_ai`、`people`、`media_people`、`metric_samples` |
+| auth | `users`（含 `ntHash`/`totpSecret`/`totpEnabled`/`recoveryCodes`）、`sessions`、`api_tokens`、`audit_log` |
+| storage | `pools`、`volumes`（含 `enforce`）、`volume_samples` |
+| backup | `backup_tasks`、`backup_history` |
+| video | `video_items`、`video_progress` |
+| webapi | `share_links` |
+| core | `schema_version` |
+
+口令哈希列存 `pbkdf2-sha1$<次数>$<hex>`（存量单轮 SHA1 在登录时透明升级）；
+收藏与标签按用户隔离（`user_name` 入主键）。
 
 ## 6. 进程划分（apps）
 
@@ -929,7 +938,7 @@ CREATE TABLE users (
 | `linas-media` | media | 媒体库扫描与索引 |
 | `linas-storage` | storage | 磁盘容量监控 |
 | `linas-share` | auth + share | 文件共享（FTP/WebDAV/SFTP/SMB） |
-| `linas-web` | storage + auth + media + webapi | Web 管理服务 |
+| `linas-web` | storage + auth + media + video + backup + webapi | Web 管理服务（网盘/相册/影视/音乐/备份/管理面） |
 
 每个程序是约 20 行的 `main.cpp`：解析参数、创建 `CApplication`、
 `AddModulesFromConfig("<默认模块列表>")`、`Run()`。
@@ -941,8 +950,9 @@ CREATE TABLE users (
 这样既能让每个功能独立部署，也能用一个进程按配置组合多个功能。
 
 **健康检查**：`/api/health` 返回应用名、版本、运行时长、当前启用的模块列表与
-媒体数量。**前端页签**：磁盘 / 共享 / 存储 / 媒体 / 用户 / 系统（共享为现状视图，
-系统为服务状态 + 日志尾部）。
+媒体数量。**前端页签**（11 个）：磁盘 / 共享 / 存储 / 影视 / 音乐 / 相册 / 文件 /
+备份 / 用户 / 系统 / 审计（共享为现状视图，系统为服务状态 + 日志尾部；
+「用户」页仅管理员可见）。
 
 ## 7. 构建与依赖
 
@@ -978,8 +988,40 @@ cmake --build build/Linas      # 不加 -j
 ## 9. 配置
 
 `conf/linas.conf`（INI，`key=value`，等号两侧无空格）按模块分 section：
-`[Database]`、`[Media]`、`[Storage]`、`[Share]`、`[Web]`、`[Auth]`、`[Backup]`。
+`[Core]`、`[Database]`、`[Media]`、`[Video]`、`[Audio]`、`[Metadata]`、`[Files]`、
+`[Storage]`、`[Share]`、`[Share.<name>]`（每个共享一段）、`[Web]`、`[Auth]`、
+`[Backup]`、`[Notify]`。
 `conf/uvlogplus.properties` 为日志配置（控制台 + 滚动文件）。
+
+## 9·五、数据库后端与工程化
+
+- **MySQL/MariaDB 后端可用（本机真机验收）**：
+  * 之前的 MySQL 支持是「声称支持、实则不可用」：`Escape()` 只倍写单引号（MySQL 默认
+    把 `\` 当转义符）→ 连接建立时统一 `SET SESSION sql_mode=...NO_BACKSLASH_ESCAPES`；
+    `CREATE INDEX IF NOT EXISTS` 在 MySQL 8 不被支持 → 索引被静默跳过（全部缺失 →
+    查询退化为全表扫描）→ 改为方言化的 `EnsureIndex()`（先查存在性再建）；
+    `COLLATE NOCASE` 是 sqlite 语法 → 改为方言化的 `CaseInsensitiveOrder()`。
+  * 验收：本机 MariaDB 10.6 上跑通建表（22 张表）、索引、媒体扫描/相册分组、收藏与标签
+    （含中文）、备份任务、分享链接、票据、存储与审计等全部接口。
+  * 注意：MariaDB 的 `'user'@'%'` **不匹配** 解析为 localhost 的连接，需另建
+    `'user'@'localhost'` 账号。
+- **webapi 按域拆分**：`src/webapi/api_server.cpp` 原为 6360 行单文件，拆成
+  `api_server.cpp`（核心：生命周期/鉴权/路由分派）+ `api_server_media.cpp`
+  （相册/AI/去重/转封装）+ `api_server_video.cpp`（影视/音乐/字幕）
+  + `api_server_files.cpp`（文件管理器/回收站/分享链接/公开页）
+  + `api_server_admin.cpp`（用户/会话/Token/2FA/设置/审计/系统/存储/备份），
+  共用助手抽到 `api_server_util.h`（全部 inline）。
+  拆分是纯结构改动：函数集合与行为不变，由 203 项 e2e 与前端冒烟守住。
+- **前端冒烟（`scripts/frontend_smoke.js`）**：在 Node 里用最小 DOM/网络桩加载
+  `www/app.js` 并逐页渲染（磁盘/存储/相册/影视/音乐/文件/回收站/共享/系统/审计/
+  备份/用户），任何未声明变量或渲染期异常都会让 CI 失败。
+  这道门禁能抓住历史上出现过的问题：`renderStorage` 用了 `renderMedia` 里声明的 `raid`、
+  `renderTrash` 用了 `renderFiles` 里声明的 `rootInfo` —— 严格模式下直接 ReferenceError，
+  整页崩且没有任何自动化能发现。
+- **CI 硬门禁**：端到端/通知用例所需的可执行文件缺失时**直接判失败**（此前是静默跳过
+  却仍打印「全部通过」）。
+- **缩略图原子写**：先写 `*.tmp` 再 `rename`，崩溃不会留下半截 PNG 被当成有效缩略图。
+- **索引补齐**：`media(path_hash)`（每次原图鉴权都要按 path_hash 查）此前无索引。
 
 ## 10. 已知问题
 
@@ -1000,15 +1042,18 @@ cmake --build build/Linas      # 不加 -j
 ## 11. 后续路线图
 
 > 已完成项不再列在此处（见各章节与提交记录）。当前自动化回归：`bash scripts/ci.sh`
-> （uvnetplus 141 用例 + Linas 单测 86 + e2e 67 项 + 通知 8 项 + 接口文档覆盖检查）。
+> （uvnetplus 141 用例 + Linas 单测 137 + e2e 203 项 + 通知 8 项 + 前端冒烟 12 页
+> + 接口文档覆盖检查 105/105）。
 
-- **工程化**：单元测试框架/86 用例、e2e 冒烟（含通知通道）、`scripts/ci.sh`、
+- **工程化**：单元测试框架/137 用例、e2e 冒烟（含通知通道）、`scripts/ci.sh`、
+  前端冒烟（`scripts/frontend_smoke.js`：在 Node 里加载 app.js 并渲染各页面，
+  抓住未声明变量这类只在浏览器暴露的缺陷）、
   pre-push 钩子、GitHub Actions 模板、systemd 与安装脚本、schema 版本、
   首次启动引导、`doc/api.md` 与覆盖校验 均已落地。
   覆盖率统计（`scripts/coverage.sh`，当前 61.8%，无 <30% 文件）、发行包
   （`scripts/package.sh`）、前端静态一致性检查均已落地。
   后续：SMB e2e（需 `impacket`）、覆盖率门槛硬门禁、CI 中周期性跑覆盖率。
-- **媒体**：扫描/识别/EXIF/时长/缩略图（含 HEIC·AVIF）/5 种相册/地点反查/原文件 Range/
+- **媒体**：扫描/识别/EXIF/时长/缩略图（含 HEIC·AVIF）/8 种相册（月/日/地点/类型/格式/人物/物体/场景）/地点反查/原文件 Range/
   灯箱/标签收藏/重复检测/转封装 均已实现。
   后续：人脸/场景识别（需模型依赖，暂缓）、转封装的可选压缩、标签批量操作。
 - **存储**：池/卷/软硬配额/SMART 明细与阈值/自检/休眠/RAID 状态/卷用量趋势 已实现。

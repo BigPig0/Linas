@@ -1,0 +1,1961 @@
+#include "api_server.h"
+#include "api_server_util.h"
+
+#include "api_server.h"
+#include "module_registry.h"
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <algorithm>
+#include <chrono>
+#include "application.h"
+#include "auth_manager.h"
+#include "config.h"
+#include "config_writer.h"
+#include "schema.h"
+#include "share_access.h"
+#include "trash.h"
+#include "share_config.h"
+#include "cJSON.h"
+#include "event_bus.h"
+#include "sha1.h"
+#include "log.h"
+#include "notify.h"
+#include "random.h"
+#include "media_library.h"
+#include "transcoder.h"
+#include "video_library.h"
+#include "remux.h"
+#include "storage_manager.h"
+
+namespace linas {
+
+namespace {
+
+/** 恢复任务（uv_queue_work） */
+struct RestoreJob {
+    uv_work_t   req{};
+    CApiServer* self = nullptr;
+    std::string task;
+    std::string version;
+    std::string contentRoot;
+    std::string target;                       // 空 = 恢复到源目录
+    std::vector<std::string> paths;
+    bool        overwrite = false;
+    int         restored = 0;
+    int         skipped = 0;
+    int         failed = 0;
+    std::string error;
+};
+
+/** 递归复制（保持相对路径），返回复制文件数；overwrite=false 时跳过已存在文件 */
+int CopyTreeForRestore(const fs::path& src, const fs::path& dst, bool overwrite,
+                       int& skipped, std::string& error) {
+    std::error_code ec;
+    if(!fs::exists(src, ec)) {
+        error = "源不存在: " + src.string();
+        return -1;
+    }
+    if(!fs::is_directory(src, ec)) {
+        if(!overwrite && fs::exists(dst, ec)) {
+            skipped++;
+            return 0;
+        }
+        fs::create_directories(dst.parent_path(), ec);
+        fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
+        if(ec) {
+            error = "复制失败: " + src.string() + "（" + ec.message() + "）";
+            return -1;
+        }
+        return 1;
+    }
+    int copied = 0;
+    for(const auto& entry : fs::recursive_directory_iterator(
+            src, fs::directory_options::skip_permission_denied, ec)) {
+        if(ec)
+            break;
+        if(!entry.is_regular_file(ec))
+            continue;
+        if(entry.path().filename().string().rfind(".linas-backup-index", 0) == 0)
+            continue;                                  // 跳过内部清单
+        const fs::path relative = fs::relative(entry.path(), src, ec);
+        const fs::path out = dst / relative;
+        if(!overwrite && fs::exists(out, ec)) {
+            skipped++;
+            continue;
+        }
+        std::error_code mkEc;
+        fs::create_directories(out.parent_path(), mkEc);
+        std::error_code copyEc;
+        fs::copy_file(entry.path(), out, fs::copy_options::overwrite_existing, copyEc);
+        if(copyEc) {
+            error = "复制失败: " + entry.path().string() + "（" + copyEc.message() + "）";
+            return -1;
+        }
+        copied++;
+    }
+    return copied;
+}
+
+} // namespace
+
+void CApiServer::HandleBackup(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                              const std::string& query,
+                              uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+
+    auto* backup = dynamic_cast<CBackupManager*>(m_app->FindModule("backup"));
+    if(backup == nullptr) {
+        SendError(response, 503, "backup module not available");
+        return;
+    }
+
+    auto jsonField = [&msg](const char* key) -> std::string {
+        cJSON* body = cJSON_Parse(msg.content.c_str());
+        if(body == nullptr)
+            return "";
+        cJSON* item = cJSON_GetObjectItemCaseSensitive(body, key);
+        std::string value = cJSON_IsString(item) ? item->valuestring : "";
+        cJSON_Delete(body);
+        return value;
+    };
+    auto jsonInt = [&msg](const char* key, int64_t fallback) -> int64_t {
+        cJSON* body = cJSON_Parse(msg.content.c_str());
+        if(body == nullptr)
+            return fallback;
+        cJSON* item = cJSON_GetObjectItemCaseSensitive(body, key);
+        int64_t value = cJSON_IsNumber(item) ? static_cast<int64_t>(item->valuedouble) : fallback;
+        cJSON_Delete(body);
+        return value;
+    };
+    auto jsonBool = [&msg](const char* key, bool fallback) -> bool {
+        cJSON* body = cJSON_Parse(msg.content.c_str());
+        if(body == nullptr)
+            return fallback;
+        cJSON* item = cJSON_GetObjectItemCaseSensitive(body, key);
+        bool value = cJSON_IsBool(item) ? cJSON_IsTrue(item) : fallback;
+        cJSON_Delete(body);
+        return value;
+    };
+
+    if(path == "/api/backup/tasks" && msg.method == METHOD::GET) {
+        cJSON* root = cJSON_CreateArray();
+        for(const auto& t : backup->ListTasks()) {
+            cJSON* item = cJSON_CreateObject();
+            cJSON_AddNumberToObject(item, "id", t.id);
+            cJSON_AddStringToObject(item, "name", t.name.c_str());
+            cJSON_AddStringToObject(item, "source", t.source.c_str());
+            cJSON_AddStringToObject(item, "target", t.target.c_str());
+            cJSON_AddNumberToObject(item, "interval", t.interval);
+            cJSON_AddBoolToObject(item, "mirror", t.mirror);
+            cJSON_AddBoolToObject(item, "snapshot", t.snapshot);
+            cJSON_AddNumberToObject(item, "keepCount", t.keepCount);
+            cJSON_AddNumberToObject(item, "retryCount", t.retryCount);
+            cJSON_AddNumberToObject(item, "retryDelaySec", t.retryDelaySec);
+            cJSON_AddNumberToObject(item, "maxBytesPerSec", static_cast<double>(t.maxBytesPerSec));
+            if(t.lastRetries)
+                cJSON_AddNumberToObject(item, "retries", t.lastRetries);
+            cJSON_AddBoolToObject(item, "enabled", t.enabled);
+            cJSON_AddBoolToObject(item, "running", t.running);
+            cJSON_AddNumberToObject(item, "lastRun", static_cast<double>(t.lastRun));
+            cJSON_AddNumberToObject(item, "lastDurationMs",
+                                    static_cast<double>(t.lastDurationMs));
+            cJSON_AddNumberToObject(item, "copied", static_cast<double>(t.lastCopied));
+            cJSON_AddNumberToObject(item, "deleted", static_cast<double>(t.lastDeleted));
+            cJSON_AddNumberToObject(item, "skipped", static_cast<double>(t.lastSkipped));
+            cJSON_AddNumberToObject(item, "bytes", static_cast<double>(t.lastBytes));
+            cJSON_AddNumberToObject(item, "verified", static_cast<double>(t.lastVerified));
+            cJSON_AddBoolToObject(item, "verify", t.verify);
+            if(!t.lastError.empty())
+                cJSON_AddStringToObject(item, "error", t.lastError.c_str());
+            cJSON_AddItemToArray(root, item);
+        }
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/backup/tasks" && msg.method == METHOD::POST) {
+        BackupTask task;
+        task.name = jsonField("name");
+        task.source = jsonField("source");
+        task.target = jsonField("target");
+        task.interval = static_cast<unsigned>(jsonInt("interval", 3600));
+        task.mirror = jsonBool("mirror", false);
+        task.snapshot = jsonBool("snapshot", false);
+        task.keepCount = static_cast<int>(jsonInt("keepCount", 0));
+        task.retryCount = static_cast<int>(jsonInt("retryCount", 0));
+        task.retryDelaySec = static_cast<int>(jsonInt("retryDelaySec", 60));
+        task.maxBytesPerSec = jsonInt("maxBytesPerSec", 0);
+        task.verify = jsonBool("verify", false);
+        task.enabled = jsonBool("enabled", true);
+        std::string error;
+        if(backup->AddTask(task, error)) {
+            AuditAdmin("backup.create", task.name, true, task.source + " → " + task.target);
+            SendOk(response, 201, "created");
+        }
+        else
+            SendError(response, 400, error.c_str());
+        return;
+    }
+
+    if(path == "/api/backup/tasks/update" && msg.method == METHOD::POST) {
+        BackupTask task;
+        task.name = jsonField("name");
+        task.source = jsonField("source");
+        task.target = jsonField("target");
+        task.interval = static_cast<unsigned>(jsonInt("interval", 3600));
+        task.mirror = jsonBool("mirror", false);
+        task.snapshot = jsonBool("snapshot", false);
+        task.keepCount = static_cast<int>(jsonInt("keepCount", 0));
+        task.retryCount = static_cast<int>(jsonInt("retryCount", 0));
+        task.retryDelaySec = static_cast<int>(jsonInt("retryDelaySec", 60));
+        task.maxBytesPerSec = jsonInt("maxBytesPerSec", 0);
+        task.verify = jsonBool("verify", false);
+        task.enabled = jsonBool("enabled", true);
+        std::string error;
+        if(backup->UpdateTask(task, error)) {
+            AuditAdmin("backup.update", task.name, true, task.source + " → " + task.target);
+            SendOk(response, 200, "updated");
+        }
+        else
+            SendError(response, 400, error.c_str());
+        return;
+    }
+
+    if(path == "/api/backup/tasks" && msg.method == METHOD::DEL) {
+        std::string error;
+        const std::string taskName = UrlDecode(QueryValue(query, "name"));
+        if(backup->RemoveTask(taskName, error)) {
+            AuditAdmin("backup.remove", taskName, true);
+            SendOk(response, 200, "removed");
+        }
+        else
+            SendError(response, 400, error.c_str());
+        return;
+    }
+
+    // ---- 执行历史（最近 N 次；可按任务过滤）----
+    if(path == "/api/backup/history" && msg.method == METHOD::GET) {
+        const std::string task = UrlDecode(QueryValue(query, "task"));
+        const int limit = QueryInt(query, "limit", 100);
+        const int offset = QueryInt(query, "offset", 0);
+        cJSON* root = cJSON_CreateArray();
+        for(const auto& h : backup->ListHistory(task, limit, offset)) {
+            cJSON* item = cJSON_CreateObject();
+            cJSON_AddNumberToObject(item, "id", static_cast<double>(h.id));
+            cJSON_AddStringToObject(item, "task", h.task.c_str());
+            cJSON_AddNumberToObject(item, "started", static_cast<double>(h.started));
+            cJSON_AddNumberToObject(item, "finished", static_cast<double>(h.finished));
+            cJSON_AddBoolToObject(item, "ok", h.ok);
+            cJSON_AddNumberToObject(item, "copied", static_cast<double>(h.copied));
+            cJSON_AddNumberToObject(item, "skipped", static_cast<double>(h.skipped));
+            cJSON_AddNumberToObject(item, "deleted", static_cast<double>(h.deleted));
+            cJSON_AddNumberToObject(item, "verified", static_cast<double>(h.verified));
+            cJSON_AddNumberToObject(item, "bytes", static_cast<double>(h.bytes));
+            cJSON_AddStringToObject(item, "error", h.error.c_str());
+            cJSON_AddItemToArray(root, item);
+        }
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/backup/run" && msg.method == METHOD::POST) {
+        std::string error;
+        if(backup->RunTask(jsonField("name"), error)) {
+            AuditAdmin("backup.run", jsonField("name"), true);
+            SendOk(response, 202, "started");
+        }
+        else
+            SendError(response, 400, error.c_str());
+        return;
+    }
+
+    SendError(response, 404, "not found");
+}
+
+void CApiServer::HandleBackupBrowse(const std::string& query,
+                                    uvNetPlus::Http::CHttpResponse& response) {
+    auto* backup = dynamic_cast<CBackupManager*>(m_app->FindModule("backup"));
+    if(backup == nullptr) {
+        SendError(response, 503, "backup module not available");
+        return;
+    }
+    const std::string task = UrlDecode(QueryValue(query, "task"));
+    const std::string version = UrlDecode(QueryValue(query, "version"));
+    const std::string path = UrlDecode(QueryValue(query, "path"));
+
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "task", task.c_str());
+    cJSON_AddStringToObject(root, "version", version.c_str());
+    cJSON_AddStringToObject(root, "path", path.c_str());
+
+    cJSON* versions = cJSON_CreateArray();
+    for(const auto& v : backup->ListVersions(task))
+        cJSON_AddItemToArray(versions, cJSON_CreateString(v.c_str()));
+    cJSON_AddItemToObject(root, "versions", versions);
+
+    std::vector<CBackupManager::BrowseEntry> entries;
+    std::string contentRoot;
+    std::string error;
+    if(version.empty() && !backup->ListVersions(task).empty()) {
+        // 版本化任务：先让前端挑一个版本（200，不当作错误）
+        cJSON_AddBoolToObject(root, "needsVersion", true);
+        cJSON_AddItemToObject(root, "entries", cJSON_CreateArray());
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+    if(!backup->Browse(task, version, path, entries, contentRoot, error)) {
+        cJSON_AddStringToObject(root, "error", error.c_str());
+        SendJson(response, root, error == "路径越界" ? 403 : 404);
+        cJSON_Delete(root);
+        return;
+    }
+    cJSON* list = cJSON_CreateArray();
+    for(const auto& item : entries) {
+        cJSON* node = cJSON_CreateObject();
+        cJSON_AddStringToObject(node, "name", item.name.c_str());
+        cJSON_AddBoolToObject(node, "isDir", item.isDir);
+        cJSON_AddNumberToObject(node, "size", static_cast<double>(item.size));
+        cJSON_AddNumberToObject(node, "mtime", static_cast<double>(item.mtime));
+        cJSON_AddItemToArray(list, node);
+    }
+    cJSON_AddItemToObject(root, "entries", list);
+    SendJson(response, root);
+    cJSON_Delete(root);
+}
+
+void CApiServer::HandleBackupDownload(const uvNetPlus::Http::CHttpMsg& msg,
+                                      const std::string& query,
+                                      uvNetPlus::Http::CHttpResponse& response) {
+    auto* backup = dynamic_cast<CBackupManager*>(m_app->FindModule("backup"));
+    if(backup == nullptr) {
+        SendError(response, 503, "backup module not available");
+        return;
+    }
+    const std::string task = UrlDecode(QueryValue(query, "task"));
+    const std::string version = UrlDecode(QueryValue(query, "version"));
+    const std::string path = UrlDecode(QueryValue(query, "path"));
+    std::string contentRoot;
+    std::string error;
+    if(!backup->ContentRoot(task, version, contentRoot, error)) {
+        SendError(response, 404, error.c_str());
+        return;
+    }
+    std::error_code ec;
+    const fs::path root = fs::weakly_canonical(fs::path(contentRoot), ec);
+    const fs::path target = path.empty() ? root : fs::weakly_canonical(root / path, ec);
+    const std::string targetStr = target.string();
+    const std::string rootStr = root.string();
+    if(ec || targetStr.size() <= rootStr.size()
+       || targetStr.compare(0, rootStr.size(), rootStr) != 0) {
+        SendError(response, 403, "路径越界");
+        return;
+    }
+    if(!fs::is_regular_file(targetStr, ec)) {
+        SendError(response, 404, "not found");
+        return;
+    }
+    const std::string name = fs::path(targetStr).filename().string();
+    ServeFileWithRange(msg, response, targetStr, MimeType(targetStr),
+                       "attachment; filename=\"" + name + "\"; filename*=UTF-8''"
+                       + UrlEncode(name),
+                       static_cast<uint64_t>(CConfig::GetInt("Web", "downloadMaxBytesPerSec", 0)));
+}
+
+void CApiServer::HandleBackupRestore(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                                     uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    auto* backup = dynamic_cast<CBackupManager*>(m_app->FindModule("backup"));
+    if(backup == nullptr) {
+        SendError(response, 503, "backup module not available");
+        return;
+    }
+    if(msg.method != METHOD::POST) {
+        SendError(response, 405, "method not allowed");
+        return;
+    }
+    std::string task, version, target, error;
+    std::vector<std::string> paths;
+    bool overwrite = false;
+    {
+        cJSON* body = cJSON_Parse(msg.content.c_str());
+        if(body == nullptr) {
+            SendError(response, 400, "invalid json");
+            return;
+        }
+        auto text = [body](const char* key) -> std::string {
+            cJSON* item = cJSON_GetObjectItemCaseSensitive(body, key);
+            return cJSON_IsString(item) ? item->valuestring : std::string();
+        };
+        task = text("task");
+        version = text("version");
+        target = text("target");
+        cJSON* ov = cJSON_GetObjectItemCaseSensitive(body, "overwrite");
+        overwrite = cJSON_IsTrue(ov) || (cJSON_IsNumber(ov) && ov->valuedouble != 0);
+        cJSON* arr = cJSON_GetObjectItemCaseSensitive(body, "paths");
+        if(cJSON_IsArray(arr)) {
+            const int count = cJSON_GetArraySize(arr);
+            for(int i = 0; i < count; ++i) {
+                cJSON* item = cJSON_GetArrayItem(arr, i);
+                if(cJSON_IsString(item))
+                    paths.push_back(item->valuestring);
+            }
+        }
+        cJSON_Delete(body);
+    }
+    if(target.empty()) {
+        SendError(response, 400, "必须指定 target（恢复目标目录）");
+        return;
+    }
+    if(paths.empty())
+        paths.push_back("");                      // 空路径 = 整个备份
+
+    std::string contentRoot;
+    if(!backup->ContentRoot(task, version, contentRoot, error)) {
+        SendError(response, 404, error.c_str());
+        return;
+    }
+
+    auto job = new RestoreJob();
+    job->self = this;
+    job->req.data = job;
+    job->task = task;
+    job->version = version;
+    job->contentRoot = contentRoot;
+    job->target = target;
+    job->paths = paths;
+    job->overwrite = overwrite;
+    uv_queue_work(m_app->Loop(), &job->req,
+        [](uv_work_t* req) {
+            RestoreJob* job = static_cast<RestoreJob*>(req->data);
+            std::error_code ec;
+            if(!fs::exists(job->target, ec)) {
+                fs::create_directories(job->target, ec);
+                if(ec) {
+                    job->error = "无法创建恢复目标目录";
+                    job->failed++;
+                    return;
+                }
+            }
+            for(const auto& path : job->paths) {
+                const fs::path src = path.empty() ? fs::path(job->contentRoot)
+                                                  : (fs::path(job->contentRoot) / path);
+                const fs::path dst = path.empty() ? fs::path(job->target)
+                                                  : (fs::path(job->target) / path);
+                std::string copyError;
+                const int copied = CopyTreeForRestore(src, dst, job->overwrite,
+                                                      job->skipped, copyError);
+                if(copied < 0) {
+                    job->failed++;
+                    if(job->error.empty())
+                        job->error = copyError;
+                } else {
+                    job->restored += copied;
+                }
+            }
+        },
+        [](uv_work_t* req, int) {
+            RestoreJob* job = static_cast<RestoreJob*>(req->data);
+            CApiServer* self = job->self;
+            LINAS_INFO("备份恢复完成: 任务 %s → %s（恢复 %d，跳过 %d，失败 %d）",
+                       job->task.c_str(), job->target.c_str(), job->restored, job->skipped,
+                       job->failed);
+            cJSON* payload = cJSON_CreateObject();
+            cJSON_AddStringToObject(payload, "state", job->failed > 0 ? "error" : "done");
+            cJSON_AddStringToObject(payload, "task", job->task.c_str());
+            cJSON_AddNumberToObject(payload, "restored", job->restored);
+            cJSON_AddNumberToObject(payload, "skipped", job->skipped);
+            cJSON_AddNumberToObject(payload, "failed", job->failed);
+            char* text = cJSON_PrintUnformatted(payload);
+            CEventBus::Instance().Publish("backup.restore", text != nullptr ? text : "{}");
+            cJSON_free(text);
+            cJSON_Delete(payload);
+            delete job;
+        });
+
+    AuditAdmin("backup.restore", task + " → " + target, true,
+               std::to_string(paths.size()) + " 项，overwrite=" + (overwrite ? "1" : "0"));
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddBoolToObject(root, "started", true);
+    SendJson(response, root, 202);
+    cJSON_Delete(root);
+}
+
+void CApiServer::HandleUsers(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                             const std::string& query, uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    (void)path;
+
+    auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
+    if(auth == nullptr) {
+        SendError(response, 503, "auth module not available");
+        return;
+    }
+
+    if(msg.method == METHOD::GET) {
+        cJSON* root = cJSON_CreateArray();
+        for(const auto& user : auth->ListUsers()) {
+            cJSON* item = cJSON_CreateObject();
+            cJSON_AddNumberToObject(item, "id", user.id);
+            cJSON_AddStringToObject(item, "name", user.name.c_str());
+            cJSON_AddStringToObject(item, "role", user.role.c_str());
+            cJSON_AddItemToArray(root, item);
+        }
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(msg.method == METHOD::POST && (path == "/api/users/password"
+                                      || path == "/api/users/role")) {
+        // 管理员重置口令 / 改角色
+        const std::string target = JsonString(msg.content, "username");
+        if(target.empty()) {
+            SendError(response, 400, "缺少 username");
+            return;
+        }
+        if(path == "/api/users/password") {
+            const std::string password = JsonString(msg.content, "password");
+            if(password.empty()) {
+                SendError(response, 400, "缺少 password");
+                return;
+            }
+            std::string error;
+            if(!auth->SetPassword(target, password, error)) {
+                AuditAdmin("user.password.reset", target, false, error);
+                SendError(response, 400, error.empty() ? "重置失败" : error.c_str());
+                return;
+            }
+            // 改密后吊销该用户全部会话（含其 API Token 之外的会话）
+            const int revoked = auth->RevokeUserSessions(target);
+            AuditAdmin("user.password.reset", target, true,
+                       "吊销会话 " + std::to_string(revoked) + " 个");
+            SendOk(response, 200, "password reset");
+            return;
+        }
+        const std::string role = JsonString(msg.content, "role");
+        std::string error;
+        if(!auth->UpdateUserRole(target, role, error)) {
+            AuditAdmin("user.role", target, false, error);
+            SendError(response, 400, error.empty() ? "修改失败" : error.c_str());
+            return;
+        }
+        AuditAdmin("user.role", target, true, "角色 " + role + "（会话已吊销）");
+        SendOk(response, 200, "role updated");
+        return;
+    }
+
+    if(msg.method == METHOD::POST) {
+        std::string name = JsonString(msg.content, "username");
+        std::string password = JsonString(msg.content, "password");
+        std::string role = JsonString(msg.content, "role");
+        if(role.empty())
+            role = "user";
+        if(name.empty() || password.empty()) {
+            SendError(response, 400, "username/password required");
+            return;
+        }
+        std::string createError;
+        if(auth->CreateUser(name, password, role, true, createError)) {
+            AuditAdmin("user.create", name, true, "角色 " + role);
+            SendOk(response, 201, "created");
+        }
+        else {
+            if(createError.empty())
+                createError = "创建失败";
+            AuditAdmin("user.create", name, false, createError);
+            SendError(response, 400, createError.c_str());
+        }
+        return;
+    }
+
+    if(msg.method == METHOD::DEL) {
+        const std::string removed = UrlDecode(QueryValue(query, "name"));
+        if(auth->RemoveUser(removed)) {
+            AuditAdmin("user.remove", removed, true);
+            SendOk(response, 200, "removed");
+        }
+        else
+            SendError(response, 404, "not found");
+        return;
+    }
+
+    SendError(response, 405, "method not allowed");
+}
+
+
+void CApiServer::HandleSessions(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                                uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
+    if(auth == nullptr) {
+        SendError(response, 503, "auth module not available");
+        return;
+    }
+    User user;
+    if(m_authRequired && !Authorize(msg, query, user)) {
+        SendError(response, 401, "unauthorized");
+        return;
+    }
+
+    if(msg.method == METHOD::GET) {
+        const bool isAdmin = user.role == "admin";
+        const std::string currentId = auth->SessionIdOf(ExtractToken(msg, query));
+        cJSON* root = cJSON_CreateArray();
+        for(const auto& session : auth->ListSessions(isAdmin ? "" : user.name)) {
+            cJSON* item = cJSON_CreateObject();
+            cJSON_AddStringToObject(item, "id", session.id.c_str());
+            cJSON_AddStringToObject(item, "user", session.user.c_str());
+            cJSON_AddStringToObject(item, "role", session.role.c_str());
+            cJSON_AddStringToObject(item, "ip", session.ip.c_str());
+            cJSON_AddNumberToObject(item, "createdAt", static_cast<double>(session.createdAt));
+            cJSON_AddNumberToObject(item, "lastSeenAt", static_cast<double>(session.lastSeenAt));
+            cJSON_AddNumberToObject(item, "expiresAt", static_cast<double>(session.expiresAt));
+            cJSON_AddBoolToObject(item, "current", session.id == currentId);
+            cJSON_AddItemToArray(root, item);
+        }
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(msg.method == METHOD::DEL) {
+        const std::string id = UrlDecode(QueryValue(query, "id"));
+        std::string error;
+        if(!auth->KickSession(id, user.name, user.role == "admin", error)) {
+            AuditAdmin("session.kick", id, false, error);
+            SendError(response, 400, error.c_str());
+            return;
+        }
+        AuditAdmin("session.kick", id, true);
+        SendOk(response, 200, "kicked");
+        return;
+    }
+
+    SendError(response, 405, "method not allowed");
+}
+
+void CApiServer::HandleApiTokens(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                                 uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
+    if(auth == nullptr) {
+        SendError(response, 503, "auth module not available");
+        return;
+    }
+    User user;
+    if(m_authRequired && !Authorize(msg, query, user)) {
+        SendError(response, 401, "unauthorized");
+        return;
+    }
+
+    if(msg.method == METHOD::GET) {
+        const bool isAdmin = user.role == "admin";
+        cJSON* root = cJSON_CreateArray();
+        for(const auto& token : auth->ListApiTokens(isAdmin ? "" : user.name)) {
+            cJSON* item = cJSON_CreateObject();
+            cJSON_AddNumberToObject(item, "id", static_cast<double>(token.id));
+            cJSON_AddStringToObject(item, "name", token.name.c_str());
+            cJSON_AddStringToObject(item, "user", token.user.c_str());
+            cJSON_AddStringToObject(item, "scope", token.scope.c_str());
+            cJSON_AddStringToObject(item, "prefix", token.prefix.c_str());
+            cJSON_AddNumberToObject(item, "expiresAt", static_cast<double>(token.expiresAt));
+            cJSON_AddNumberToObject(item, "createdAt", static_cast<double>(token.createdAt));
+            cJSON_AddNumberToObject(item, "lastUsedAt", static_cast<double>(token.lastUsedAt));
+            cJSON_AddItemToArray(root, item);
+        }
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(msg.method == METHOD::POST) {
+        const std::string name = JsonString(msg.content, "name");
+        std::string scope = JsonString(msg.content, "scope");
+        int64_t expiresSec = 0;
+        {
+            cJSON* body = cJSON_Parse(msg.content.c_str());
+            if(body != nullptr) {
+                cJSON* item = cJSON_GetObjectItemCaseSensitive(body, "expiresSec");
+                if(cJSON_IsNumber(item))
+                    expiresSec = static_cast<int64_t>(item->valuedouble);
+                cJSON_Delete(body);
+            }
+        }
+        if(name.empty()) {
+            SendError(response, 400, "缺少名称");
+            return;
+        }
+        if(scope != "read" && scope != "ai")
+            scope = "full";
+        // ai 范围 Token 能读写全部 AI 结果与媒体路径：仅管理员可创建
+        if(scope == "ai" && user.role != "admin") {
+            SendError(response, 403, "forbidden");
+            return;
+        }
+        const int64_t expiresAt = expiresSec > 0
+                                      ? static_cast<int64_t>(std::time(nullptr)) + expiresSec
+                                      : 0;
+        std::string token, error;
+        if(!auth->CreateApiToken(user.name, name, scope, expiresAt, token, error)) {
+            SendError(response, 400, error.c_str());
+            return;
+        }
+        AuditAdmin("apitoken.create", name, true, scope);
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "ok", true);
+        cJSON_AddStringToObject(root, "token", token.c_str());   // 仅此一次返回完整令牌
+        cJSON_AddStringToObject(root, "scope", scope.c_str());
+        cJSON_AddNumberToObject(root, "expiresAt", static_cast<double>(expiresAt));
+        SendJson(response, root, 201);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(msg.method == METHOD::DEL) {
+        const int64_t id = std::strtoll(UrlDecode(QueryValue(query, "id")).c_str(), nullptr, 10);
+        std::string error;
+        if(!auth->RemoveApiToken(id, user.name, user.role == "admin", error)) {
+            AuditAdmin("apitoken.remove", std::to_string(id), false, error);
+            SendError(response, 400, error.c_str());
+            return;
+        }
+        AuditAdmin("apitoken.remove", std::to_string(id), true);
+        SendOk(response, 200, "removed");
+        return;
+    }
+
+    SendError(response, 405, "method not allowed");
+}
+
+void CApiServer::HandleTwoFactor(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                                 uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
+    if(auth == nullptr) {
+        SendError(response, 503, "auth module not available");
+        return;
+    }
+    User user;
+    std::string query;
+    {
+        const size_t qpos = msg.path.find('?');
+        if(qpos != std::string::npos)
+            query = msg.path.substr(qpos + 1);
+    }
+    if(m_authRequired && !Authorize(msg, query, user)) {
+        SendError(response, 401, "unauthorized");
+        return;
+    }
+    if(msg.method != METHOD::POST) {
+        SendError(response, 405, "method not allowed");
+        return;
+    }
+
+    if(path == "/api/2fa/status" || path == "/api/2fa/setup") {
+        if(path == "/api/2fa/status") {
+            cJSON* root = cJSON_CreateObject();
+            cJSON_AddBoolToObject(root, "enabled", auth->TwoFactorEnabled(user.name));
+            SendJson(response, root);
+            cJSON_Delete(root);
+            return;
+        }
+        std::string secret, otpauth;
+        if(!auth->StartTwoFactorSetup(user.name, secret, otpauth)) {
+            SendError(response, 409, "已启用 2FA，请先关闭");
+            return;
+        }
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "ok", true);
+        cJSON_AddStringToObject(root, "secret", secret.c_str());
+        cJSON_AddStringToObject(root, "otpauth", otpauth.c_str());
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/2fa/enable") {
+        const std::string code = JsonString(msg.content, "code");
+        std::vector<std::string> recovery;
+        std::string error;
+        if(!auth->EnableTwoFactor(user.name, code, recovery, error)) {
+            AuditAdmin("2fa.enable", user.name, false, error);
+            SendError(response, 400, error.c_str());
+            return;
+        }
+        AuditAdmin("2fa.enable", user.name, true);
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "ok", true);
+        cJSON* arr = cJSON_CreateArray();
+        for(const auto& item : recovery)
+            cJSON_AddItemToArray(arr, cJSON_CreateString(item.c_str()));
+        cJSON_AddItemToObject(root, "recoveryCodes", arr);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/2fa/disable") {
+        const std::string password = JsonString(msg.content, "password");
+        const std::string code = JsonString(msg.content, "code");
+        std::string error;
+        if(!auth->DisableTwoFactor(user.name, password, code, error)) {
+            AuditAdmin("2fa.disable", user.name, false, error);
+            SendError(response, 400, error.c_str());
+            return;
+        }
+        AuditAdmin("2fa.disable", user.name, true);
+        SendOk(response, 200, "disabled");
+        return;
+    }
+
+    SendError(response, 404, "not found");
+}
+
+void CApiServer::HandleLogin2FA(uvNetPlus::Http::CHttpMsg& msg,
+                                uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    if(msg.method != METHOD::POST) {
+        SendError(response, 405, "method not allowed");
+        return;
+    }
+    auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
+    if(auth == nullptr) {
+        SendError(response, 503, "auth module not available");
+        return;
+    }
+    const std::string challenge = JsonString(msg.content, "challenge");
+    const std::string code = JsonString(msg.content, "code");
+    std::string reason;
+    const std::string token = auth->LoginTwoFactor(challenge, code, &reason);
+    if(token.empty()) {
+        SendError(response, 401, reason.empty() ? "验证失败" : reason.c_str());
+        return;
+    }
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "token", token.c_str());
+    cJSON_AddNumberToObject(root, "expiresIn", m_sessionTtl);
+    SendJson(response, root);
+    cJSON_Delete(root);
+}
+
+void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                                uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    (void)query;
+
+    auto jsonNumber = [&msg](const char* key, int fallback) -> int {
+        cJSON* body = cJSON_Parse(msg.content.c_str());
+        if(body == nullptr)
+            return fallback;
+        cJSON* item = cJSON_GetObjectItemCaseSensitive(body, key);
+        int value = cJSON_IsNumber(item) ? static_cast<int>(item->valuedouble) : fallback;
+        cJSON_Delete(body);
+        return value;
+    };
+    auto jsonText = [&msg](const char* key) -> std::string {
+        cJSON* body = cJSON_Parse(msg.content.c_str());
+        if(body == nullptr)
+            return "";
+        cJSON* item = cJSON_GetObjectItemCaseSensitive(body, key);
+        std::string value = cJSON_IsString(item) ? item->valuestring : "";
+        cJSON_Delete(body);
+        return value;
+    };
+    auto hasField = [&msg](const char* key) -> bool {
+        cJSON* body = cJSON_Parse(msg.content.c_str());
+        if(body == nullptr)
+            return false;
+        const bool found = cJSON_GetObjectItemCaseSensitive(body, key) != nullptr;
+        cJSON_Delete(body);
+        return found;
+    };
+
+    if(msg.method == METHOD::GET) {
+        CConfig::Reload();                       // 以磁盘上的当前值为准
+        cJSON* root = cJSON_CreateObject();
+        cJSON* media = cJSON_CreateObject();
+        cJSON_AddStringToObject(media, "scanDir", CConfig::Get("Media", "scanDir", "./media").c_str());
+        cJSON_AddNumberToObject(media, "scanInterval", CConfig::GetInt("Media", "scanInterval", 300));
+        cJSON_AddBoolToObject(media, "incremental", CConfig::GetBool("Media", "incremental", true));
+        cJSON_AddNumberToObject(media, "thumbSize", CConfig::GetInt("Media", "thumbSize", 320));
+        cJSON_AddStringToObject(media, "thumbDir", CConfig::Get("Media", "thumbDir", "./data/thumbs").c_str());
+        cJSON_AddItemToObject(root, "media", media);
+
+        cJSON* storage = cJSON_CreateObject();
+        cJSON_AddNumberToObject(storage, "pollInterval", CConfig::GetInt("Storage", "pollInterval", 30));
+        cJSON_AddNumberToObject(storage, "smartInterval", CConfig::GetInt("Storage", "smartInterval", 0));
+        cJSON_AddItemToObject(root, "storage", storage);
+
+        cJSON* web = cJSON_CreateObject();
+        cJSON_AddNumberToObject(web, "sessionTtl", CConfig::GetInt("Web", "sessionTtl", 86400));
+        cJSON_AddItemToObject(root, "web", web);
+
+        cJSON* authObj = cJSON_CreateObject();
+        cJSON_AddNumberToObject(authObj, "auditRetentionDays",
+                                CConfig::GetInt("Auth", "auditRetentionDays", 90));
+        cJSON_AddNumberToObject(authObj, "minPasswordLength",
+                                CConfig::GetInt("Auth", "minPasswordLength", 8));
+        cJSON_AddBoolToObject(authObj, "requireStrongPassword",
+                              CConfig::GetBool("Auth", "requireStrongPassword", false));
+        cJSON_AddItemToObject(root, "auth", authObj);
+
+        // 需重启才能生效的设置（只读展示）
+        cJSON* restart = cJSON_CreateObject();
+        cJSON* share = cJSON_CreateObject();
+        cJSON_AddNumberToObject(share, "ftpPort", CConfig::GetInt("Share", "ftpPort", 2121));
+        cJSON_AddNumberToObject(share, "webdavPort", CConfig::GetInt("Share", "webdavPort", 8081));
+        cJSON_AddNumberToObject(share, "sftpPort", CConfig::GetInt("Share", "sftpPort", 2022));
+        cJSON_AddNumberToObject(share, "smbPort", CConfig::GetInt("Share", "smbPort", 445));
+        cJSON_AddItemToObject(restart, "share", share);
+        cJSON* webR = cJSON_CreateObject();
+        cJSON_AddNumberToObject(webR, "port", m_port);
+        cJSON_AddItemToObject(restart, "web", webR);
+        cJSON* live = cJSON_CreateObject();
+        bool haveLive = false;
+        if(auto* shareMod = dynamic_cast<CShareManager*>(m_app->FindModule("share"))) {
+            for(const auto& kv : shareMod->LivePorts()) {
+                cJSON_AddNumberToObject(live, kv.first.c_str(), kv.second);
+                haveLive = true;
+            }
+        } else {
+            // 读取 share 进程写回的生效端口（跨进程）
+            std::ifstream in(CShareManager::StateFilePath(CConfig::File()));
+            std::string line;
+            while(std::getline(in, line)) {
+                const size_t eq = line.find('=');
+                if(eq == std::string::npos || line.rfind("seen", 0) == 0)
+                    continue;
+                cJSON_AddNumberToObject(live, line.substr(0, eq).c_str(),
+                                        std::atoi(line.c_str() + eq + 1));
+                haveLive = true;
+            }
+        }
+        if(haveLive)
+            cJSON_AddItemToObject(restart, "shareLive", live);
+        else
+            cJSON_Delete(live);
+        cJSON_AddItemToObject(root, "restartRequired", restart);
+
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(msg.method != METHOD::POST) {
+        SendError(response, 405, "method not allowed");
+        return;
+    }
+
+    // 收集变更（仅接受白名单字段）
+    std::vector<CConfigWriter::SectionValues> values;
+    std::vector<std::string> changed;
+    CConfigWriter::SectionValues mediaValues{"Media", {}};
+    CConfigWriter::SectionValues storageValues{"Storage", {}};
+    CConfigWriter::SectionValues webValues{"Web", {}};
+    std::string error;
+
+    if(hasField("scanDir") || hasField("scanInterval") || hasField("incremental")
+       || hasField("thumbSize")) {
+        auto* media = dynamic_cast<CMediaLibrary*>(m_app->FindModule("media"));
+        CConfig::Reload();
+        const std::string scanDir = hasField("scanDir") ? jsonText("scanDir")
+                                                        : CConfig::Get("Media", "scanDir", "./media");
+        const int interval = hasField("scanInterval") ? jsonNumber("scanInterval", 300)
+                                                      : CConfig::GetInt("Media", "scanInterval", 300);
+        const int thumbSize = hasField("thumbSize") ? jsonNumber("thumbSize", 320)
+                                                    : CConfig::GetInt("Media", "thumbSize", 320);
+        bool incremental = hasField("incremental")
+                               ? jsonNumber("incremental", 1) != 0
+                               : CConfig::GetBool("Media", "incremental", true);
+        if(scanDir.empty()) {
+            SendError(response, 400, "scanDir 不能为空");
+            return;
+        }
+        if(interval < 0 || interval > 86400) {
+            SendError(response, 400, "scanInterval 需为 0-86400 秒");
+            return;
+        }
+        if(thumbSize < 0 || thumbSize > 4096) {
+            SendError(response, 400, "thumbSize 需为 0-4096 像素");
+            return;
+        }
+        std::error_code ec;
+        if(!fs::exists(scanDir, ec) || !fs::is_directory(scanDir, ec)) {
+            SendError(response, 400, "scanDir 不存在或不是目录");
+            return;
+        }
+        mediaValues.second = {{"scanDir", scanDir},
+                              {"scanInterval", std::to_string(interval)},
+                              {"incremental", incremental ? "true" : "false"},
+                              {"thumbSize", std::to_string(thumbSize)}};
+        changed.push_back("media");
+        values.push_back(mediaValues);
+        if(media == nullptr)
+            changed.push_back("media（本进程未加载，已写配置，其它进程重启后生效）");
+    }
+
+    if(hasField("pollInterval") || hasField("smartInterval")) {
+        CConfig::Reload();
+        const int poll = hasField("pollInterval") ? jsonNumber("pollInterval", 30)
+                                                  : CConfig::GetInt("Storage", "pollInterval", 30);
+        const int smart = hasField("smartInterval") ? jsonNumber("smartInterval", 0)
+                                                    : CConfig::GetInt("Storage", "smartInterval", 0);
+        if(poll < 0 || poll > 86400 || smart < 0 || smart > 86400) {
+            SendError(response, 400, "周期需为 0-86400 秒");
+            return;
+        }
+        storageValues.second = {{"pollInterval", std::to_string(poll)},
+                                {"smartInterval", std::to_string(smart)}};
+        changed.push_back("storage");
+        values.push_back(storageValues);
+    }
+
+    if(hasField("sessionTtl")) {
+        const int ttl = jsonNumber("sessionTtl", m_sessionTtl);
+        if(ttl < 60 || ttl > 30 * 86400) {
+            SendError(response, 400, "sessionTtl 需为 60 秒 - 30 天");
+            return;
+        }
+        webValues.second = {{"sessionTtl", std::to_string(ttl)}};
+        changed.push_back("web");
+        values.push_back(webValues);
+    }
+
+    CConfigWriter::SectionValues authValues{"Auth", {}};
+    if(hasField("auditRetentionDays")) {
+        const int days = jsonNumber("auditRetentionDays", 90);
+        if(days < 0 || days > 3650) {
+            SendError(response, 400, "审计保留期需为 0-3650 天");
+            return;
+        }
+        authValues.second.push_back({"auditRetentionDays", std::to_string(days)});
+    }
+    if(hasField("minPasswordLength")) {
+        const int len = jsonNumber("minPasswordLength", 8);
+        if(len < 4 || len > 128) {
+            SendError(response, 400, "口令最小长度需为 4-128");
+            return;
+        }
+        authValues.second.push_back({"minPasswordLength", std::to_string(len)});
+    }
+    if(hasField("requireStrongPassword")) {
+        authValues.second.push_back({"requireStrongPassword",
+                                     jsonNumber("requireStrongPassword", 0) != 0 ? "true" : "false"});
+    }
+    if(!authValues.second.empty()) {
+        changed.push_back("auth");
+        values.push_back(authValues);
+    }
+
+    if(values.empty()) {
+        SendError(response, 400, "没有可修改的字段");
+        return;
+    }
+    if(!CConfigWriter::SetValues(CConfig::File(), values, error)) {
+        AuditAdmin("settings.update", "config", false, error);
+        SendError(response, 500, error.c_str());
+        return;
+    }
+
+    // 热应用
+    if(auto* media = dynamic_cast<CMediaLibrary*>(m_app->FindModule("media")))
+        media->ReloadSettings(error);
+    if(auto* storage = dynamic_cast<CStorageManager*>(m_app->FindModule("storage")))
+        storage->ReloadSettings(error);
+    m_sessionTtl = CConfig::GetInt("Web", "sessionTtl", m_sessionTtl);
+    if(!authValues.second.empty()) {
+        if(auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"))) {
+            CConfig::Reload();
+            auth->SetAuditRetentionDays(CConfig::GetInt("Auth", "auditRetentionDays", 90));
+            const int removed = auth->PruneAudit(auth->AuditRetentionDays());
+            if(removed > 0)
+                LINAS_INFO("审计保留期调整：清理 %d 条历史记录", removed);
+        }
+    }
+
+    std::string joined;
+    for(const auto& c : changed) {
+        if(!joined.empty())
+            joined += ",";
+        joined += c;
+    }
+    AuditAdmin("settings.update", "config", true, "字段: " + joined);
+    LINAS_INFO("运行时设置已更新: %s", joined.c_str());
+
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddBoolToObject(root, "ok", true);
+    cJSON_AddStringToObject(root, "result", "updated");
+    cJSON* applied = cJSON_CreateArray();
+    for(const auto& c : changed)
+        cJSON_AddItemToArray(applied, cJSON_CreateString(c.c_str()));
+    cJSON_AddItemToObject(root, "applied", applied);
+    SendJson(response, root);
+    cJSON_Delete(root);
+}
+
+void CApiServer::HandleRestart(const uvNetPlus::Http::CHttpMsg& msg,
+                               uvNetPlus::Http::CHttpResponse& response) {
+    std::string want = "share";
+    {
+        cJSON* body = cJSON_Parse(msg.content.c_str());
+        if(body != nullptr) {
+            cJSON* item = cJSON_GetObjectItemCaseSensitive(body, "target");
+            if(cJSON_IsString(item) && item->valuestring[0] != '\0')
+                want = item->valuestring;
+            cJSON_Delete(body);
+        }
+    }
+    if(want != "share" && want != "web" && want != "all") {
+        SendError(response, 400, "target 需为 share/web/all");
+        return;
+    }
+
+    bool ok = true;
+    std::string detail;
+    cJSON* root = cJSON_CreateObject();
+    cJSON* live = cJSON_CreateObject();
+
+    if(want == "share" || want == "all") {
+        // 跨进程协作：写重启标记，由加载 share 模块的进程（linas-share）的配置轮询执行；
+        // 若本进程也加载了 share 模块（单进程部署）则立即执行并删除标记。
+        auto* share = dynamic_cast<CShareManager*>(m_app->FindModule("share"));
+        const std::string marker = CShareManager::RestartMarkerPath(CConfig::File());
+        if(share != nullptr) {
+            std::string error;
+            if(share->RestartServices(error)) {
+                for(const auto& kv : share->LivePorts())
+                    cJSON_AddNumberToObject(live, kv.first.c_str(), kv.second);
+                detail += "共享服务已在本进程重启；";
+            } else {
+                ok = false;
+                detail += "共享服务重启失败：" + error + "；";
+            }
+        } else {
+            std::ofstream out(marker, std::ios::trunc);
+            if(out.is_open()) {
+                out << "restart\n";
+                detail += "已请求重启共享服务（linas-share 将在 ≤5 秒内重建监听）；";
+            } else {
+                ok = false;
+                detail += "无法写入重启标记：" + marker + "；";
+            }
+        }
+    }
+    if(want == "web" || want == "all") {
+        // 应答写完后延迟重启（当前连接会断开，客户端需重连）；
+        // 一次性定时器：回调内取消自身（id 存成员，避免捕获未赋值变量）
+        m_restartTimer = m_app->Scheduler().Every(400, [this]() {
+            m_app->Scheduler().Cancel(m_restartTimer);
+            m_restartTimer = 0;
+            RestartWebServer();
+        });
+        detail += "Web 监听将在 0.4 秒后重启（需重连）；";
+    }
+
+    cJSON_AddBoolToObject(root, "ok", ok);
+    cJSON_AddStringToObject(root, "target", want.c_str());
+    cJSON_AddStringToObject(root, "detail", detail.c_str());
+    cJSON_AddItemToObject(root, "ports", live);
+    AuditAdmin("settings.restart", want, ok, detail);
+    SendJson(response, root, ok ? 200 : 500);
+    cJSON_Delete(root);
+}
+
+void CApiServer::HandleAudit(const std::string& query, uvNetPlus::Http::CHttpResponse& response) {
+    auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
+    if(auth == nullptr) {
+        SendError(response, 503, "auth module not available");
+        return;
+    }
+    const int limit = QueryInt(query, "limit", 100);
+    const int offset = QueryInt(query, "offset", 0);
+    const std::string userFilter = UrlDecode(QueryValue(query, "user"));
+    cJSON* root = cJSON_CreateArray();
+    for(const auto& e : auth->ListAudit(limit, offset, userFilter)) {
+        cJSON* item = cJSON_CreateObject();
+        cJSON_AddNumberToObject(item, "ts", static_cast<double>(e.ts));
+        cJSON_AddStringToObject(item, "user", e.user.c_str());
+        cJSON_AddStringToObject(item, "ip", e.ip.c_str());
+        cJSON_AddStringToObject(item, "action", e.action.c_str());
+        cJSON_AddStringToObject(item, "target", e.target.c_str());
+        cJSON_AddBoolToObject(item, "ok", e.ok);
+        cJSON_AddStringToObject(item, "detail", e.detail.c_str());
+        cJSON_AddItemToArray(root, item);
+    }
+    SendJson(response, root);
+    cJSON_Delete(root);
+}
+
+void CApiServer::HandleAuditExport(const std::string& query,
+                                   uvNetPlus::Http::CHttpResponse& response) {
+    auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
+    if(auth == nullptr) {
+        SendError(response, 503, "auth module not available");
+        return;
+    }
+    const int64_t from = static_cast<int64_t>(QueryInt(query, "from", 0));
+    int limit = QueryInt(query, "limit", 10000);
+    if(limit <= 0 || limit > 100000)
+        limit = 10000;
+    const auto rows = auth->ListAuditRange(from, limit);
+
+    auto csvField = [](const std::string& value) {
+        std::string out = "\"";
+        for(char c : value) {
+            if(c == '"')
+                out += "\"\"";
+            else if(c == '\n' || c == '\r')
+                out += ' ';
+            else
+                out += c;
+        }
+        out += '"';
+        return out;
+    };
+
+    std::string csv = "\xEF\xBB\xBF";                  // UTF-8 BOM，便于 Excel 直接打开
+    csv += "ts,time,user,ip,action,target,ok,detail\n";
+    for(const auto& e : rows) {
+        char stamp[32] = {0};
+        std::time_t t = static_cast<std::time_t>(e.ts);
+        std::tm tm{};
+        localtime_r(&t, &tm);
+        std::strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", &tm);
+        csv += std::to_string(e.ts) + "," + csvField(stamp) + "," + csvField(e.user) + ","
+               + csvField(e.ip) + "," + csvField(e.action) + "," + csvField(e.target) + ","
+               + (e.ok ? "1" : "0") + "," + csvField(e.detail) + "\n";
+    }
+
+    AuditAdmin("audit.export", "audit_log", true,
+               "导出 " + std::to_string(rows.size()) + " 条" + (from > 0 ? "（from=" + std::to_string(from) + "）" : ""));
+    SendBinary(response, 200, "text/csv; charset=utf-8", csv,
+               "Content-Disposition: attachment; filename=\"linas-audit.csv\"\r\n");
+}
+
+void CApiServer::HandleAuditPrune(uvNetPlus::Http::CHttpResponse& response) {
+    auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
+    if(auth == nullptr) {
+        SendError(response, 503, "auth module not available");
+        return;
+    }
+    const int days = auth->AuditRetentionDays();
+    const int removed = auth->PruneAudit(days);
+    AuditAdmin("audit.prune", "audit_log", true,
+               "保留 " + std::to_string(days) + " 天，清理 " + std::to_string(removed) + " 条");
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddBoolToObject(root, "ok", true);
+    cJSON_AddNumberToObject(root, "retentionDays", days);
+    cJSON_AddNumberToObject(root, "removed", removed);
+    SendJson(response, root);
+    cJSON_Delete(root);
+}
+
+void CApiServer::HandleSystem(uvNetPlus::Http::CHttpResponse& response)
+{
+    CConfig::Reload();                 // 配置摘要以磁盘当前值为准
+    const auto uptime = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::steady_clock::now() - m_started).count();
+
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "app", m_app->Name().c_str());
+    cJSON_AddStringToObject(root, "version", Version());
+    cJSON_AddNumberToObject(root, "uptime", static_cast<double>(uptime));
+    cJSON_AddStringToObject(root, "host", m_host.c_str());
+    cJSON_AddNumberToObject(root, "port", m_port);
+    cJSON_AddBoolToObject(root, "authRequired", m_authRequired);
+
+    // 本进程已加载的模块（决定本进程实际提供哪些服务）
+    cJSON* modules = cJSON_CreateArray();
+    for(const auto& name : m_app->ModuleNames())
+        cJSON_AddItemToArray(modules, cJSON_CreateString(name.c_str()));
+    cJSON_AddItemToObject(root, "modules", modules);
+
+    // 数据库结构版本（各模块自报）
+    {
+        cJSON* schema = cJSON_CreateObject();
+        {
+            CDatabase db;
+            if(db.Open(CApplication::DatabaseConfig())) {
+                for(const auto& kv : CSchema::All(db))
+                    cJSON_AddNumberToObject(schema, kv.first.c_str(), kv.second);
+            }
+        }
+        cJSON_AddItemToObject(root, "schema", schema);
+    }
+
+    // 配置摘要（只读展示；改配置请编辑 conf 后重启对应程序）
+    cJSON* config = cJSON_CreateObject();
+    const DbConfig db = CApplication::DatabaseConfig();
+    cJSON_AddStringToObject(config, "database", db.Describe().c_str());
+    cJSON_AddStringToObject(config, "logFile", m_app->LogFilePath().c_str());
+
+    cJSON* media = cJSON_CreateObject();
+    cJSON_AddStringToObject(media, "scanDir", CConfig::Get("Media", "scanDir", "./media").c_str());
+    cJSON_AddNumberToObject(media, "scanInterval",
+                            CConfig::GetInt("Media", "scanInterval", 300));
+    cJSON_AddNumberToObject(media, "thumbSize", CConfig::GetInt("Media", "thumbSize", 320));
+    cJSON_AddBoolToObject(media, "incremental", CConfig::GetBool("Media", "incremental", true));
+    cJSON_AddItemToObject(config, "media", media);
+
+    cJSON* share = cJSON_CreateObject();
+    cJSON_AddBoolToObject(share, "enable", CConfig::GetBool("Share", "enable", true));
+    cJSON_AddNumberToObject(share, "ftpPort", CConfig::GetInt("Share", "ftpPort", 2121));
+    cJSON_AddNumberToObject(share, "webdavPort", CConfig::GetInt("Share", "webdavPort", 8081));
+    cJSON_AddNumberToObject(share, "sftpPort", CConfig::GetInt("Share", "sftpPort", 2022));
+    cJSON_AddNumberToObject(share, "smbPort", CConfig::GetInt("Share", "smbPort", 445));
+    cJSON_AddBoolToObject(share, "smbEncrypt", CConfig::GetBool("Share", "smbEncrypt", false));
+    cJSON_AddBoolToObject(share, "smbOplocks", CConfig::GetBool("Share", "smbOplocks", false));
+    cJSON_AddBoolToObject(share, "smbLeases", CConfig::GetBool("Share", "smbLeases", false));
+    cJSON_AddBoolToObject(share, "smbCompress", CConfig::GetBool("Share", "smbCompress", false));
+    cJSON_AddBoolToObject(share, "smbIpc", CConfig::GetBool("Share", "smbIpc", false));
+    cJSON_AddStringToObject(share, "smbDomain",
+                            CConfig::Get("Share", "smbDomain", "WORKGROUP").c_str());
+    cJSON_AddBoolToObject(share, "discover", CConfig::GetBool("Share", "discover", false));
+    cJSON_AddNumberToObject(share, "wsdPort", CConfig::GetInt("Share", "wsdPort", 3702));
+    cJSON_AddNumberToObject(share, "nbnsPort", CConfig::GetInt("Share", "nbnsPort", 137));
+    cJSON_AddItemToObject(config, "share", share);
+
+    cJSON* web = cJSON_CreateObject();
+    cJSON_AddStringToObject(web, "staticDir", m_staticDir.c_str());
+    cJSON_AddNumberToObject(web, "sessionTtl", m_sessionTtl);
+    cJSON_AddItemToObject(config, "web", web);
+    cJSON_AddItemToObject(root, "config", config);
+
+    // 运行时概览：磁盘 / 存储池卷 / 媒体库
+    cJSON* runtime = cJSON_CreateObject();
+    cJSON_AddNumberToObject(runtime, "media", static_cast<double>(m_store.CountMedia()));
+    if(auto* storage = dynamic_cast<CStorageManager*>(m_app->FindModule("storage"))) {
+        cJSON* disks = cJSON_CreateArray();
+        for(const auto& disk : storage->Disks()) {
+            cJSON* d = cJSON_CreateObject();
+            cJSON_AddStringToObject(d, "mountPoint", disk.mountPoint.c_str());
+            cJSON_AddNumberToObject(d, "total", static_cast<double>(disk.totalBytes));
+            cJSON_AddNumberToObject(d, "free", static_cast<double>(disk.freeBytes));
+            cJSON_AddItemToArray(disks, d);
+        }
+        cJSON_AddItemToObject(runtime, "disks", disks);
+        cJSON_AddNumberToObject(runtime, "pools", static_cast<double>(storage->ListPools().size()));
+        cJSON_AddNumberToObject(runtime, "volumes",
+                                static_cast<double>(storage->ListVolumes().size()));
+    }
+    cJSON_AddItemToObject(root, "runtime", runtime);
+
+    SendJson(response, root);
+    cJSON_Delete(root);
+}
+
+void CApiServer::HandleLogs(const std::string& query, uvNetPlus::Http::CHttpResponse& response)
+{
+    int lines = QueryInt(query, "lines", 200);
+    if(lines <= 0)
+        lines = 200;
+    if(lines > 500)
+        lines = 500;                    // 限制返回量
+
+    const std::string logFile = m_app->LogFilePath();
+    if(logFile.empty()) {
+        SendError(response, 503, "log file not configured");
+        return;
+    }
+    std::ifstream in(logFile, std::ios::binary);
+    if(!in.is_open()) {
+        SendError(response, 404, "log file not found");
+        return;
+    }
+    // 从文件尾向前扫描取最后 lines 行（避免整文件读入内存）
+    in.seekg(0, std::ios::end);
+    const std::streamoff size = in.tellg();
+    const std::streamoff window = 256 * 1024;   // 最多回看 256 KiB
+    const std::streamoff begin = size > window ? size - window : 0;
+    in.seekg(begin);
+    std::string buf(static_cast<size_t>(size - begin), '\0');
+    in.read(&buf[0], static_cast<std::streamsize>(buf.size()));
+    buf.resize(static_cast<size_t>(in.gcount()));
+
+    std::vector<std::string> all;
+    std::string cur;
+    for(char c : buf) {
+        if(c == '\n') {
+            all.push_back(cur);
+            cur.clear();
+        } else if(c != '\r') {
+            cur.push_back(c);
+        }
+    }
+    if(!cur.empty())
+        all.push_back(cur);
+    const size_t from = all.size() > static_cast<size_t>(lines)
+                            ? all.size() - static_cast<size_t>(lines) : 0;
+
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "file", logFile.c_str());
+    cJSON_AddNumberToObject(root, "total", static_cast<double>(all.size()));
+    cJSON_AddBoolToObject(root, "truncated", begin > 0);
+    cJSON* arr = cJSON_CreateArray();
+    for(size_t i = from; i < all.size(); ++i)
+        cJSON_AddItemToArray(arr, cJSON_CreateString(all[i].c_str()));
+    cJSON_AddItemToObject(root, "lines", arr);
+    SendJson(response, root);
+    cJSON_Delete(root);
+}
+
+void CApiServer::HandleShares(uvNetPlus::Http::CHttpResponse& response)
+{
+    // 以**磁盘上的当前配置**为准（写回共享/设置后本进程快照可能滞后）
+    CConfig::Reload();
+    // 本进程可能未加载 share 模块；同时给出逐服务可见性派生
+    std::vector<std::string> names;
+    {
+        const std::string list = CConfig::Get("Share", "shares", "");
+        std::string cur;
+        for(char c : list) {
+            if(c == ',') {
+                if(!cur.empty()) names.push_back(cur);
+                cur.clear();
+            } else if(!std::isspace(static_cast<unsigned char>(c))) {
+                cur.push_back(c);
+            }
+        }
+        if(!cur.empty())
+            names.push_back(cur);
+    }
+
+    auto splitList = [](const std::string& text) {
+        std::vector<std::string> out;
+        std::string cur;
+        for(char c : text) {
+            if(c == ',') {
+                if(!cur.empty()) out.push_back(cur);
+                cur.clear();
+            } else if(!std::isspace(static_cast<unsigned char>(c))) {
+                cur.push_back(c);
+            }
+        }
+        if(!cur.empty())
+            out.push_back(cur);
+        return out;
+    };
+
+    cJSON* root = cJSON_CreateArray();
+    for(const auto& name : names) {
+        const std::string section = "Share." + name;
+        const std::string path = CConfig::Get(section, "path", "");
+        if(path.empty())
+            continue;
+        const bool writable = CConfig::GetBool(section, "writable", true);
+        const auto roles = splitList(CConfig::Get(section, "roles", ""));
+        const auto users = splitList(CConfig::Get(section, "users", ""));
+        const auto services = splitList(CConfig::Get(section, "services", ""));
+        auto exposed = [&services](const std::string& svc) {
+            if(services.empty())
+                return true;
+            for(const auto& s : services)
+                if(s == svc)
+                    return true;
+            return false;
+        };
+
+        cJSON* item = cJSON_CreateObject();
+        cJSON_AddStringToObject(item, "name", name.c_str());
+        cJSON_AddStringToObject(item, "path", path.c_str());
+        cJSON_AddBoolToObject(item, "writable", writable);
+        cJSON_AddBoolToObject(item, "smbEncrypt",
+                              CConfig::GetBool(section, "smbEncrypt", false));
+        std::error_code ec;
+        cJSON_AddBoolToObject(item, "pathExists", fs::exists(path, ec));
+        cJSON* r = cJSON_CreateArray();
+        for(const auto& v : roles) cJSON_AddItemToArray(r, cJSON_CreateString(v.c_str()));
+        cJSON_AddItemToObject(item, "roles", r);
+        cJSON* u = cJSON_CreateArray();
+        for(const auto& v : users) cJSON_AddItemToArray(u, cJSON_CreateString(v.c_str()));
+        cJSON_AddItemToObject(item, "users", u);
+        cJSON* s = cJSON_CreateArray();
+        for(const auto& v : services) cJSON_AddItemToArray(s, cJSON_CreateString(v.c_str()));
+        cJSON_AddItemToObject(item, "services", s);
+        cJSON* vis = cJSON_CreateObject();   // 逐服务可见性（L3）
+        cJSON_AddBoolToObject(vis, "ftp", exposed("ftp"));
+        cJSON_AddBoolToObject(vis, "webdav", exposed("webdav"));
+        cJSON_AddBoolToObject(vis, "smb", exposed("smb"));
+        cJSON_AddBoolToObject(vis, "sftp", exposed("sftp"));
+        cJSON_AddItemToObject(item, "visible", vis);
+        cJSON_AddItemToArray(root, item);
+    }
+    SendJson(response, root);
+    cJSON_Delete(root);
+}
+
+void CApiServer::HandleStorage(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                               const std::string& query, uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+
+    auto* storage = dynamic_cast<CStorageManager*>(m_app->FindModule("storage"));
+    if(storage == nullptr) {
+        SendError(response, 503, "storage module not available");
+        return;
+    }
+
+    auto jsonField = [&msg](const char* key) -> std::string {
+        cJSON* body = cJSON_Parse(msg.content.c_str());
+        if(body == nullptr)
+            return "";
+        cJSON* item = cJSON_GetObjectItemCaseSensitive(body, key);
+        std::string value = cJSON_IsString(item) ? item->valuestring : "";
+        cJSON_Delete(body);
+        return value;
+    };
+
+    // ---- 存储池 ----
+    if(path == "/api/storage/pools") {
+        if(msg.method == METHOD::GET) {
+            cJSON* root = cJSON_CreateArray();
+            for(const auto& pool : storage->ListPools()) {
+                cJSON* item = cJSON_CreateObject();
+                cJSON_AddNumberToObject(item, "id", pool.id);
+                cJSON_AddStringToObject(item, "name", pool.name.c_str());
+                cJSON_AddStringToObject(item, "path", pool.path.c_str());
+                cJSON_AddNumberToObject(item, "total", static_cast<double>(pool.totalBytes));
+                cJSON_AddNumberToObject(item, "free", static_cast<double>(pool.freeBytes));
+                cJSON_AddItemToArray(root, item);
+            }
+            SendJson(response, root);
+            cJSON_Delete(root);
+            return;
+        }
+        if(msg.method == METHOD::POST) {
+            if(storage->CreatePool(jsonField("name"), jsonField("path"))) {
+                AuditAdmin("pool.create", jsonField("name"), true, jsonField("path"));
+                SendOk(response, 201, "created");
+            }
+            else
+                SendError(response, 400, "create failed");
+            return;
+        }
+        if(msg.method == METHOD::DEL) {
+            const std::string pool = UrlDecode(QueryValue(query, "name"));
+            if(storage->RemovePool(pool)) {
+                AuditAdmin("pool.remove", pool, true);
+                SendOk(response, 200, "removed");
+            }
+            else
+                SendError(response, 404, "not found");
+            return;
+        }
+    }
+
+    // ---- 存储卷 ----
+    if(path == "/api/storage/volumes") {
+        if(msg.method == METHOD::GET) {
+            cJSON* root = cJSON_CreateArray();
+            for(const auto& volume : storage->ListVolumes()) {
+                cJSON* item = cJSON_CreateObject();
+                cJSON_AddNumberToObject(item, "id", volume.id);
+                cJSON_AddStringToObject(item, "name", volume.name.c_str());
+                cJSON_AddStringToObject(item, "pool", volume.pool.c_str());
+                cJSON_AddStringToObject(item, "path", volume.path.c_str());
+                cJSON_AddNumberToObject(item, "total", static_cast<double>(volume.totalBytes));
+                cJSON_AddNumberToObject(item, "free", static_cast<double>(volume.freeBytes));
+                cJSON_AddNumberToObject(item, "quota", static_cast<double>(volume.quota));
+                cJSON_AddBoolToObject(item, "enforce", volume.enforce);
+                cJSON_AddNumberToObject(item, "used", static_cast<double>(volume.usedBytes));
+                cJSON_AddItemToArray(root, item);
+            }
+            SendJson(response, root);
+            cJSON_Delete(root);
+            return;
+        }
+        if(msg.method == METHOD::POST) {
+            if(storage->CreateVolume(jsonField("pool"), jsonField("name"), JsonUint(msg.content, "quota")))
+                SendOk(response, 201, "created");
+            else
+                SendError(response, 400, "create failed");
+            return;
+        }
+        if(msg.method == METHOD::DEL) {
+            if(storage->RemoveVolume(UrlDecode(QueryValue(query, "name"))))
+                SendOk(response, 200, "removed");
+            else
+                SendError(response, 404, "not found");
+            return;
+        }
+    }
+
+    // ---- 卷配额 ----
+    if(path == "/api/storage/volumes/quota" && msg.method == METHOD::POST) {
+        const bool enforce = JsonBool(msg.content, "enforce");
+        if(storage->SetQuota(jsonField("name"), JsonUint(msg.content, "quota"), enforce)) {
+            AuditAdmin("storage.quota", jsonField("name"), true,
+                       std::string(enforce ? "硬配额 " : "配额 ")
+                       + std::to_string(JsonUint(msg.content, "quota")) + " 字节");
+            SendOk(response, 200, "updated");
+        }
+        else
+            SendError(response, 404, "not found");
+        return;
+    }
+
+    // ---- 卷改名 / 换池 ----
+    if(path == "/api/storage/volumes/rename" && msg.method == METHOD::POST) {
+        std::string error;
+        if(storage->RenameVolume(jsonField("name"), jsonField("newName"), error)) {
+            AuditAdmin("volume.rename", jsonField("name"), true, "→ " + jsonField("newName"));
+            SendOk(response, 200, "renamed");
+        }
+        else
+            SendError(response, 400, error.empty() ? "rename failed" : error.c_str());
+        return;
+    }
+    if(path == "/api/storage/volumes/move" && msg.method == METHOD::POST) {
+        std::string error;
+        if(storage->MoveVolume(jsonField("name"), jsonField("pool"), error)) {
+            AuditAdmin("volume.move", jsonField("name"), true, "→ 池 " + jsonField("pool"));
+            SendOk(response, 200, "moved");
+        }
+        else
+            SendError(response, 400, error.empty() ? "move failed" : error.c_str());
+        return;
+    }
+
+    // ---- 磁盘健康汇总（读取后台采样缓存，不阻塞事件循环）----
+    if(path == "/api/storage/health" && msg.method == METHOD::GET) {
+        cJSON* root = cJSON_CreateArray();
+        for(const auto& disk : storage->Disks()) {
+            const SmartInfo info = storage->CachedSmart(disk.name);
+            cJSON* item = cJSON_CreateObject();
+            cJSON_AddStringToObject(item, "device", disk.name.c_str());
+            cJSON_AddStringToObject(item, "mountPoint", disk.mountPoint.c_str());
+            cJSON_AddBoolToObject(item, "available", info.available);
+            cJSON_AddStringToObject(item, "health",
+                                    info.health.empty() ? "UNKNOWN" : info.health.c_str());
+            cJSON_AddStringToObject(item, "detail", info.detail.c_str());
+            if(info.temperatureC >= 0)
+                cJSON_AddNumberToObject(item, "temperature", info.temperatureC);
+            if(info.reallocatedSectors >= 0)
+                cJSON_AddNumberToObject(item, "reallocatedSectors",
+                                        static_cast<double>(info.reallocatedSectors));
+            if(info.pendingSectors >= 0)
+                cJSON_AddNumberToObject(item, "pendingSectors",
+                                        static_cast<double>(info.pendingSectors));
+            cJSON_AddItemToArray(root, item);
+        }
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    // ---- 磁盘 SMART ----
+    if(path == "/api/storage/smart" && msg.method == METHOD::GET) {
+        SmartInfo info = storage->Smart(UrlDecode(QueryValue(query, "device")));
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddStringToObject(root, "device", info.device.c_str());
+        cJSON_AddBoolToObject(root, "available", info.available);
+        cJSON_AddStringToObject(root, "health", info.health.c_str());
+        cJSON_AddStringToObject(root, "detail", info.detail.c_str());
+        if(info.temperatureC >= 0)
+            cJSON_AddNumberToObject(root, "temperature", info.temperatureC);
+        if(info.powerOnHours >= 0)
+            cJSON_AddNumberToObject(root, "powerOnHours", static_cast<double>(info.powerOnHours));
+        if(info.reallocatedSectors >= 0)
+            cJSON_AddNumberToObject(root, "reallocatedSectors",
+                                    static_cast<double>(info.reallocatedSectors));
+        if(info.pendingSectors >= 0)
+            cJSON_AddNumberToObject(root, "pendingSectors",
+                                    static_cast<double>(info.pendingSectors));
+        if(info.mediaErrors >= 0)
+            cJSON_AddNumberToObject(root, "mediaErrors", static_cast<double>(info.mediaErrors));
+        if(!info.model.empty())
+            cJSON_AddStringToObject(root, "model", info.model.c_str());
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    // ---- 挂载/卸载 ----
+    if(path == "/api/storage/mount" && msg.method == METHOD::POST) {
+        std::string error;
+        if(storage->Mount(jsonField("device"), jsonField("mountPoint"), jsonField("fsType"), error))
+            SendOk(response, 200, "mounted");
+        else
+            SendError(response, 400, error.c_str());
+        return;
+    }
+    if(path == "/api/storage/unmount" && msg.method == METHOD::POST) {
+        std::string error;
+        if(storage->Unmount(jsonField("mountPoint"), error))
+            SendOk(response, 200, "unmounted");
+        else
+            SendError(response, 400, error.c_str());
+        return;
+    }
+
+    SendError(response, 404, "not found");
+}
+
+void CApiServer::HandleMetrics(uvNetPlus::Http::CHttpResponse& response) {
+    const auto uptime = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::steady_clock::now() - m_started).count();
+    std::ostringstream out;
+    out << "# HELP linas_info 应用信息（值恒为 1）\n# TYPE linas_info gauge\n";
+    out << "linas_info{app=\"" << m_app->Name() << "\",version=\"" << Version()
+        << "\"} 1\n";
+    out << "# HELP linas_uptime_seconds 进程运行时长\n# TYPE linas_uptime_seconds gauge\n";
+    out << "linas_uptime_seconds " << uptime << "\n";
+
+    out << "# HELP linas_module_up 模块加载状态\n# TYPE linas_module_up gauge\n";
+    for(const auto& name : m_app->ModuleNames())
+        out << "linas_module_up{name=\"" << name << "\"} 1\n";
+
+    // 健康状态（0=ok / 1=degraded）
+    {
+        cJSON* health = cJSON_CreateObject();
+        HealthSummary(health);
+        cJSON* status = cJSON_GetObjectItemCaseSensitive(health, "status");
+        const bool degraded = cJSON_IsString(status) && std::string(status->valuestring) == "degraded";
+        out << "# HELP linas_degraded 是否存在降级项（磁盘满/SMART 失败/备份失败）\n"
+               "# TYPE linas_degraded gauge\n";
+        out << "linas_degraded " << (degraded ? 1 : 0) << "\n";
+        cJSON_Delete(health);
+    }
+
+    // 媒体库
+    const long long mediaCount = m_store.CountMedia();
+    const long long mediaBytes = m_store.TotalMediaBytes();
+    out << "# HELP linas_media_files 媒体条目数\n# TYPE linas_media_files gauge\n";
+    out << "linas_media_files " << mediaCount << "\n";
+    out << "# HELP linas_media_bytes 媒体文件总字节数\n# TYPE linas_media_bytes gauge\n";
+    out << "linas_media_bytes " << mediaBytes << "\n";
+
+    // 存储
+    if(auto* storage = dynamic_cast<CStorageManager*>(m_app->FindModule("storage"))) {
+        out << "# HELP linas_storage_pools 存储池数量\n# TYPE linas_storage_pools gauge\n";
+        out << "linas_storage_pools " << storage->ListPools().size() << "\n";
+        out << "# HELP linas_storage_volumes 存储卷数量\n# TYPE linas_storage_volumes gauge\n";
+        out << "linas_storage_volumes " << storage->ListVolumes().size() << "\n";
+        out << "# HELP linas_disk_total_bytes 挂载点总容量\n# TYPE linas_disk_total_bytes gauge\n";
+        out << "# HELP linas_disk_free_bytes 挂载点可用容量\n# TYPE linas_disk_free_bytes gauge\n";
+        for(const auto& disk : storage->Disks()) {
+            out << "linas_disk_total_bytes{mount=\"" << disk.mountPoint << "\"} "
+                << disk.totalBytes << "\n";
+            out << "linas_disk_free_bytes{mount=\"" << disk.mountPoint << "\"} "
+                << disk.freeBytes << "\n";
+            const SmartInfo smart = storage->CachedSmart(disk.name);
+            if(smart.available && smart.temperatureC >= 0)
+                out << "linas_disk_temperature_celsius{device=\"" << disk.name << "\"} "
+                    << smart.temperatureC << "\n";
+            if(smart.available && smart.reallocatedSectors >= 0)
+                out << "linas_disk_reallocated_sectors{device=\"" << disk.name << "\"} "
+                    << smart.reallocatedSectors << "\n";
+        }
+    }
+
+    // 备份任务
+    if(auto* backup = dynamic_cast<CBackupManager*>(m_app->FindModule("backup"))) {
+        out << "# HELP linas_backup_tasks 备份任务数量\n# TYPE linas_backup_tasks gauge\n";
+        out << "linas_backup_tasks " << backup->ListTasks().size() << "\n";
+        out << "# HELP linas_backup_last_run_timestamp 任务上次执行时间（unix 秒）\n"
+               "# TYPE linas_backup_last_run_timestamp gauge\n";
+        out << "# HELP linas_backup_last_copied 上次复制文件数\n"
+               "# TYPE linas_backup_last_copied gauge\n";
+        out << "# HELP linas_backup_last_error 上次是否失败（1=失败）\n"
+               "# TYPE linas_backup_last_error gauge\n";
+        for(const auto& t : backup->ListTasks()) {
+            out << "linas_backup_last_run_timestamp{task=\"" << t.name << "\"} " << t.lastRun
+                << "\n";
+            out << "linas_backup_last_copied{task=\"" << t.name << "\"} " << t.lastCopied
+                << "\n";
+            out << "linas_backup_last_error{task=\"" << t.name << "\"} "
+                << (t.lastError.empty() ? 0 : 1) << "\n";
+        }
+    }
+
+    // HTTP 请求计数
+    out << "# HELP linas_http_requests_total HTTP 请求数（按方法/归一化路径/状态）\n"
+           "# TYPE linas_http_requests_total counter\n";
+    for(const auto& kv : m_reqCounts) {
+        const size_t p1 = kv.first.find('|');
+        const size_t p2 = kv.first.find('|', p1 + 1);
+        if(p1 == std::string::npos || p2 == std::string::npos)
+            continue;
+        out << "linas_http_requests_total{method=\"" << kv.first.substr(0, p1)
+            << "\",path=\"" << kv.first.substr(p1 + 1, p2 - p1 - 1)
+            << "\",status=\"" << kv.first.substr(p2 + 1) << "\"} " << kv.second << "\n";
+    }
+
+    const std::string body = out.str();
+    response.SetHeader("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
+    response.End(body);
+}
+
+void CApiServer::SampleMetrics() {
+    CMetadataStore::MetricSample sample;
+    sample.ts = static_cast<int64_t>(std::time(nullptr));
+    sample.mediaFiles = m_store.CountMedia();
+    sample.mediaBytes = m_store.TotalMediaBytes();
+    if(auto* storage = dynamic_cast<CStorageManager*>(m_app->FindModule("storage"))) {
+        for(const auto& disk : storage->Disks()) {
+            sample.diskTotal += disk.totalBytes;
+            sample.diskUsed += (disk.totalBytes - disk.freeBytes);
+        }
+    }
+    m_store.AddMetricSample(sample);
+
+    // 健康降级边沿：仅在 ok → degraded 的状态变化时通知一次
+    {
+        cJSON* health = cJSON_CreateObject();
+        HealthSummary(health);
+        cJSON* status = cJSON_GetObjectItemCaseSensitive(health, "status");
+        const bool degraded = cJSON_IsString(status)
+                              && std::string(status->valuestring) == "degraded";
+        if(degraded && !m_lastDegraded) {
+            std::string issues;
+            cJSON* list = cJSON_GetObjectItemCaseSensitive(health, "issues");
+            const int count = cJSON_GetArraySize(list);
+            for(int i = 0; i < count; ++i) {
+                cJSON* item = cJSON_GetArrayItem(list, i);
+                if(cJSON_IsString(item)) {
+                    if(!issues.empty())
+                        issues += "；";
+                    issues += item->valuestring;
+                }
+            }
+            CNotifier::Instance().Notify("存储/备份状态降级", issues, "warn");
+        }
+        m_lastDegraded = degraded;
+        cJSON_Delete(health);
+    }
+
+    // 卷用量（按卷所在文件系统；与硬配额口径一致，开销恒定）
+    if(auto* storage = dynamic_cast<CStorageManager*>(m_app->FindModule("storage"))) {
+        for(const auto& volume : storage->ListVolumes()) {
+            std::error_code ec;
+            const auto space = fs::space(volume.path, ec);
+            if(ec)
+                continue;
+            const uint64_t used = space.capacity > space.available
+                                      ? space.capacity - space.available : 0;
+            storage->AddVolumeSample(volume.name, used, space.capacity);
+        }
+    }
+    if(m_metricRetentionDays > 0) {
+        const int64_t cutoff = sample.ts - static_cast<int64_t>(m_metricRetentionDays) * 86400;
+        m_store.PruneMetricSamples(cutoff);
+        if(auto* storage = dynamic_cast<CStorageManager*>(m_app->FindModule("storage")))
+            storage->PruneVolumeSamples(cutoff);
+    }
+}
+
+void CApiServer::HandleMetricHistory(const std::string& query,
+                                     uvNetPlus::Http::CHttpResponse& response) {
+    int hours = QueryInt(query, "hours", 24);
+    if(hours < 1 || hours > 24 * 30)
+        hours = 24;
+    const std::string scope = QueryValue(query, "scope");
+    const std::string volumeName = UrlDecode(QueryValue(query, "name"));
+    int points = QueryInt(query, "points", 60);
+    if(points < 5 || points > 500)
+        points = 60;
+
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    const int64_t from = now - static_cast<int64_t>(hours) * 3600;
+    if(scope == "volume") {
+        if(volumeName.empty()) {
+            SendError(response, 400, "缺少 name");
+            return;
+        }
+        auto* storage = dynamic_cast<CStorageManager*>(m_app->FindModule("storage"));
+        if(storage == nullptr) {
+            SendError(response, 503, "storage module not available");
+            return;
+        }
+        const auto raw = storage->ListVolumeSamples(volumeName, from);
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddStringToObject(root, "volume", volumeName.c_str());
+        cJSON_AddNumberToObject(root, "from", static_cast<double>(from));
+        cJSON_AddNumberToObject(root, "to", static_cast<double>(now));
+        cJSON* series = cJSON_CreateArray();
+        for(const auto& item : raw) {
+            cJSON* node = cJSON_CreateObject();
+            cJSON_AddNumberToObject(node, "ts", static_cast<double>(item.ts));
+            cJSON_AddNumberToObject(node, "used", static_cast<double>(item.used));
+            cJSON_AddNumberToObject(node, "total", static_cast<double>(item.total));
+            cJSON_AddItemToArray(series, node);
+        }
+        cJSON_AddItemToObject(root, "series", series);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    std::vector<MetricPoint> samples;
+    for(const auto& s : m_store.ListMetricSamples(from)) {
+        MetricPoint p;
+        p.ts = s.ts;
+        p.mediaFiles = s.mediaFiles;
+        p.mediaBytes = s.mediaBytes;
+        p.diskUsed = s.diskUsed;
+        p.diskTotal = s.diskTotal;
+        samples.push_back(p);
+    }
+    const auto seriesPoints = BucketMetricSamples(samples, from, now, points);
+
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddNumberToObject(root, "from", static_cast<double>(from));
+    cJSON_AddNumberToObject(root, "to", static_cast<double>(now));
+    cJSON_AddNumberToObject(root, "interval", static_cast<double>(m_metricInterval));
+    cJSON* series = cJSON_CreateArray();
+    for(const auto& p : seriesPoints) {
+        cJSON* item = cJSON_CreateObject();
+        cJSON_AddNumberToObject(item, "ts", static_cast<double>(p.ts));
+        cJSON_AddNumberToObject(item, "mediaFiles", static_cast<double>(p.mediaFiles));
+        cJSON_AddNumberToObject(item, "mediaBytes", static_cast<double>(p.mediaBytes));
+        cJSON_AddNumberToObject(item, "diskUsed", static_cast<double>(p.diskUsed));
+        cJSON_AddNumberToObject(item, "diskTotal", static_cast<double>(p.diskTotal));
+        cJSON_AddItemToArray(series, item);
+    }
+    cJSON_AddItemToObject(root, "series", series);
+    SendJson(response, root);
+    cJSON_Delete(root);
+}
+
+int CApiServer::PruneTrashes(bool verbose) {
+    const int days = CConfig::GetInt("Share", "trashRetentionDays", 0);
+    if(days <= 0)
+        return 0;
+    CConfig::Reload();
+    std::vector<ShareDef> roots;
+    auto add = [&roots](const std::string& path, const std::string& name) {
+        if(path.empty())
+            return;
+        ShareDef share;
+        share.name = name;
+        share.path = path;
+        share.writable = true;
+        roots.push_back(std::move(share));
+    };
+    add(CConfig::Get("Media", "scanDir", "./photos"), "@album");
+    add(CConfig::Get("Files", "root", "./files"), "@public");
+    const std::string usersRoot = CConfig::Get("Files", "usersRoot", "./users");
+    if(!usersRoot.empty()) {
+        if(auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"))) {
+            for(const auto& user : auth->ListUsers())
+                add((fs::path(usersRoot) / user.name).string(), "@private:" + user.name);
+        }
+    }
+    for(const auto& share : ParseSharesFromConfig())
+        add(share.path, share.name);
+
+    int total = 0;
+    for(const auto& root : roots) {
+        const int removed = CShareTrash::PruneOlderThan(root, days);
+        if(verbose && removed > 0)
+            LINAS_INFO("回收站清理 %s：%d 个条目", root.name.c_str(), removed);
+        total += removed;
+    }
+    return total;
+}
+
+} // namespace linas

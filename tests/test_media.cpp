@@ -250,6 +250,50 @@ MediaRecord MakeRecord(const std::string& path, const std::string& name) {
 
 } // namespace
 
+
+TEST_CASE(Media_LegacyFavoritesMigrateToOwner) {
+    // 存量库（v4 建的是全局收藏/标签表，无 user_name）→ v7 迁移必须保留数据并归属到首个管理员
+    const std::string file = "/tmp/linas_test_media_legacy.db";
+    std::error_code ec;
+    fs::remove(file, ec);
+    fs::remove(file + "-wal", ec);
+    fs::remove(file + "-shm", ec);
+    {
+        CDatabase db;
+        DbConfig cfg;
+        cfg.backend = DbBackend::Sqlite;
+        cfg.file = file;
+        CHECK(db.Open(cfg));
+        db.Execute("CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, "
+                   "salt TEXT, password TEXT, role TEXT);");
+        db.Execute("INSERT INTO users(name,salt,password,role) "
+                   "VALUES('admin','s','p','admin');");
+        db.Execute("CREATE TABLE media_favorites (path VARCHAR(512) PRIMARY KEY, "
+                   "created_at BIGINT);");
+        db.Execute("INSERT INTO media_favorites(path,created_at) VALUES('/m/old.jpg',1);");
+        db.Execute("CREATE TABLE media_tags (path VARCHAR(512), tag VARCHAR(64), "
+                   "PRIMARY KEY(path, tag));");
+        db.Execute("INSERT INTO media_tags(path,tag) VALUES('/m/old.jpg','旧标签');");
+        db.Close();
+    }
+    CMetadataStore store;
+    DbConfig cfg;
+    cfg.backend = DbBackend::Sqlite;
+    cfg.file = file;
+    CHECK(store.Open(cfg));
+    // 数据仍在，并归属到 admin
+    const auto favs = store.FavoritePaths("admin");
+    CHECK_EQ(favs.size(), static_cast<size_t>(1));
+    CHECK(favs.count("/m/old.jpg") == 1);
+    const auto tags = store.TagsFor({"/m/old.jpg"}, "admin");
+    CHECK_EQ(tags.at("/m/old.jpg").size(), static_cast<size_t>(1));
+    CHECK_EQ(tags.at("/m/old.jpg")[0], std::string("旧标签"));
+    // 其它用户看不到（迁移后是 admin 的私有数据）
+    CHECK(store.FavoritePaths("bob").empty());
+    store.Close();
+    fs::remove(file, ec);
+}
+
 TEST_CASE(Media_FavoriteAddListRemove) {
     CMetadataStore store;
     CHECK(OpenStore(store));

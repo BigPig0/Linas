@@ -80,10 +80,9 @@ bool CVideoStore::Open(const DbConfig& config) {
            "  updated_at  BIGINT"
            ");"))
         return false;
-    m_db.Execute("CREATE INDEX IF NOT EXISTS idx_video_kind ON video_items(kind);");
-    m_db.Execute("CREATE INDEX IF NOT EXISTS idx_video_series "
-                 "ON video_items(series_key, season, episode);");
-    m_db.Execute("CREATE INDEX IF NOT EXISTS idx_video_mtime ON video_items(mtime);");
+    EnsureIndex(m_db, "idx_video_kind", "video_items", "kind");
+    EnsureIndex(m_db, "idx_video_series", "video_items", "series_key, season, episode");
+    EnsureIndex(m_db, "idx_video_mtime", "video_items", "mtime");
     if(!m_db.Execute(
            "CREATE TABLE IF NOT EXISTS video_progress ("
            "  item_id     BIGINT NOT NULL,"
@@ -96,11 +95,16 @@ bool CVideoStore::Open(const DbConfig& config) {
            ");"))
         return false;
     // v2：刮削字段 + 音频标签（老库用 ALTER 补齐；失败说明列已存在，忽略）
-    m_db.Execute("ALTER TABLE video_items ADD COLUMN scraped_at BIGINT;");
-    m_db.Execute("ALTER TABLE video_items ADD COLUMN provider VARCHAR(32);");
-    m_db.Execute("ALTER TABLE video_items ADD COLUMN artist VARCHAR(256);");
-    m_db.Execute("ALTER TABLE video_items ADD COLUMN album VARCHAR(256);");
-    m_db.Execute("ALTER TABLE video_items ADD COLUMN track_no INTEGER;");
+    if(!ColumnExists(m_db, "video_items", "scraped_at"))
+            m_db.Execute("ALTER TABLE video_items ADD COLUMN scraped_at BIGINT;");
+    if(!ColumnExists(m_db, "video_items", "provider"))
+            m_db.Execute("ALTER TABLE video_items ADD COLUMN provider VARCHAR(32);");
+    if(!ColumnExists(m_db, "video_items", "artist"))
+            m_db.Execute("ALTER TABLE video_items ADD COLUMN artist VARCHAR(256);");
+    if(!ColumnExists(m_db, "video_items", "album"))
+            m_db.Execute("ALTER TABLE video_items ADD COLUMN album VARCHAR(256);");
+    if(!ColumnExists(m_db, "video_items", "track_no"))
+            m_db.Execute("ALTER TABLE video_items ADD COLUMN track_no INTEGER;");
     CSchema::Set(m_db, "video", 2);
     return true;
 }
@@ -334,7 +338,8 @@ std::vector<CVideoStore::Item> CVideoStore::List(const std::string& kind,
 
     std::string order = "mtime DESC";
     if(sort == "title")
-        order = "COALESCE(NULLIF(title,''),series_name) COLLATE NOCASE ASC";
+        order = SqlDialect(m_db.Backend())
+                    .CaseInsensitiveOrder("COALESCE(NULLIF(title,''),series_name)") + " ASC";
     else if(sort == "year_desc")
         order = "year DESC,mtime DESC";
     else if(sort == "added_desc")
@@ -411,7 +416,8 @@ std::vector<CVideoStore::AudioGroup> CVideoStore::ListAudioGroups(const std::str
     const std::string column = (by == "artist") ? "artist" : "album";
     auto r = m_db.Query("SELECT " + column + ",MIN(artist),COUNT(*),MAX(poster) "
                         "FROM video_items WHERE kind='audio' AND " + column + "<>'' "
-                        "GROUP BY " + column + " ORDER BY " + column + " COLLATE NOCASE "
+                        "GROUP BY " + column + " ORDER BY "
+                        + SqlDialect(m_db.Backend()).CaseInsensitiveOrder(column) + " "
                         "LIMIT " + std::to_string(limit) + ";");
     if(r == nullptr)
         return out;

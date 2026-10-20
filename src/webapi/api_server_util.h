@@ -1,0 +1,280 @@
+#pragma once
+
+// webapi 各编译单元共用的助手（拆分前全部藏在 api_server.cpp 的匿名命名空间里）。
+// 全部 inline，避免多编译单元重复定义。
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "cJSON.h"
+#include "config.h"
+#include "i_http.h"
+#include "uv.h"
+
+namespace linas {
+
+namespace fs = std::filesystem;
+
+
+/** 规范化路径（弱规范：存在则解析符号链接，不存在则按 cwd 归一化） */
+inline std::string CanonicalPath(const std::string& path) {
+    if(path.empty())
+        return path;
+    std::error_code ec;
+    const fs::path canonical = fs::weakly_canonical(fs::path(path), ec);
+    return ec ? fs::absolute(fs::path(path)).lexically_normal().string() : canonical.string();
+}
+
+
+/** 来源地址：优先 X-Forwarded-For（反代场景），否则用对端地址（uvnetplus 透出） */
+/**
+ * 取来源地址。
+ * 默认**不信任** X-Forwarded-For：若直接采信，任何人都能伪造该头绕过按来源的
+ * 登录限速。只有在明确配置 `[Auth] trustForwardedFor=true`（确有反代）时才采信，
+ * 且只取最左侧的一个地址并校验其格式。
+ */
+inline std::string ClientIpOf(const uvNetPlus::Http::CHttpMsg& msg) {
+    if(!CConfig::GetBool("Auth", "trustForwardedFor", false))
+        return msg.remoteAddr;
+    for(const auto& kv : msg.headers) {
+        std::string key = kv.first;
+        for(char& c : key)
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if(key != "x-forwarded-for")
+            continue;
+        std::string value = kv.second;
+        const size_t comma = value.find(',');
+        if(comma != std::string::npos)
+            value = value.substr(0, comma);
+        // 只接受纯 IP 字面量（否则视为伪造）
+        bool ok = !value.empty();
+        for(char c : value) {
+            if(!std::isdigit(static_cast<unsigned char>(c)) && c != '.' && c != ':')
+                ok = false;
+        }
+        if(ok)
+            return value;
+        break;
+    }
+    return msg.remoteAddr;
+}
+
+
+inline int QueryInt(const std::string& query, const std::string& key, int defaultValue) {
+    std::string token = key + "=";
+    size_t pos = query.find(token);
+    if(pos == std::string::npos)
+        return defaultValue;
+    pos += token.size();
+    size_t end = query.find('&', pos);
+    return std::atoi(query.substr(pos, end == std::string::npos ? end : end - pos).c_str());
+}
+
+inline std::string QueryValue(const std::string& query, const std::string& key) {
+    std::string token = key + "=";
+    size_t pos = query.find(token);
+    if(pos == std::string::npos)
+        return "";
+    pos += token.size();
+    size_t end = query.find('&', pos);
+    return query.substr(pos, end == std::string::npos ? end : end - pos);
+}
+
+/** 大小写不敏感地取请求头。 */
+inline std::string GetHeader(const uvNetPlus::Http::CHttpMsg& msg, const std::string& name) {
+    std::string lower;
+    for(char c : name)
+        lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    for(const auto& kv : msg.headers) {
+        std::string key = kv.first;
+        for(char& c : key)
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if(key == lower)
+            return kv.second;
+    }
+    return "";
+}
+
+/** 从 Authorization/X-Auth-Token/查询串中提取令牌。 */
+inline std::string ExtractToken(const uvNetPlus::Http::CHttpMsg& msg, const std::string& query) {
+    std::string auth = GetHeader(msg, "Authorization");
+    const std::string prefix = "Bearer ";
+    if(auth.rfind(prefix, 0) == 0)
+        return auth.substr(prefix.size());
+    if(!auth.empty())
+        return auth;
+
+    std::string headerToken = GetHeader(msg, "X-Auth-Token");
+    if(!headerToken.empty())
+        return headerToken;
+
+    return QueryValue(query, "token");
+}
+
+inline void SendJson(uvNetPlus::Http::CHttpResponse& response, cJSON* root, int status = 200,
+              const std::string& extraHeaders = "") {
+    char* text = cJSON_PrintUnformatted(root);
+    std::string body = text != nullptr ? text : "";
+    if(text != nullptr)
+        cJSON_free(text);
+
+    std::string head = "Content-Type: application/json\r\nContent-Length: "
+        + std::to_string(body.size()) + "\r\n" + extraHeaders;
+    response.statusCode = status;              // 供请求计数/日志观测（WriteHead 不改该字段）
+    response.WriteHead(status, "", head);
+    response.End(body);
+}
+
+inline void SendError(uvNetPlus::Http::CHttpResponse& response, int status, const char* message) {
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "error", message);
+    SendJson(response, root, status);
+    cJSON_Delete(root);
+}
+
+inline void SendOk(uvNetPlus::Http::CHttpResponse& response, int status, const char* result) {
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddBoolToObject(root, "ok", true);
+    cJSON_AddStringToObject(root, "result", result);
+    SendJson(response, root, status);
+    cJSON_Delete(root);
+}
+
+inline void SendBinary(uvNetPlus::Http::CHttpResponse& response, int status,
+                const std::string& contentType, const std::string& body,
+                const std::string& extraHeaders = "") {
+    std::string head = "Content-Type: " + contentType + "\r\n"
+        + "Content-Length: " + std::to_string(body.size()) + "\r\n" + extraHeaders;
+    response.statusCode = status;
+    response.WriteHead(status, "", head);
+    response.End(body);
+}
+
+inline std::string UrlDecode(const std::string& in) {
+    std::string out;
+    out.reserve(in.size());
+    for(size_t i = 0; i < in.size(); ++i) {
+        if(in[i] == '%' && i + 2 < in.size()) {
+            auto hex = [](char c) -> int {
+                if(c >= '0' && c <= '9') return c - '0';
+                if(c >= 'a' && c <= 'f') return c - 'a' + 10;
+                if(c >= 'A' && c <= 'F') return c - 'A' + 10;
+                return -1;
+            };
+            int hi = hex(in[i + 1]);
+            int lo = hex(in[i + 2]);
+            if(hi >= 0 && lo >= 0) {
+                out.push_back(static_cast<char>((hi << 4) | lo));
+                i += 2;
+                continue;
+            }
+        }
+        out.push_back(in[i]);
+    }
+    return out;
+}
+
+inline bool JsonBool(const std::string& content, const char* key) {
+    cJSON* root = cJSON_Parse(content.c_str());
+    if(root == nullptr)
+        return false;
+    cJSON* item = cJSON_GetObjectItemCaseSensitive(root, key);
+    const bool value = cJSON_IsTrue(item) || (cJSON_IsNumber(item) && item->valuedouble != 0);
+    cJSON_Delete(root);
+    return value;
+}
+
+inline uint64_t JsonUint(const std::string& content, const char* key) {
+    cJSON* body = cJSON_Parse(content.c_str());
+    if(body == nullptr)
+        return 0;
+    cJSON* item = cJSON_GetObjectItemCaseSensitive(body, key);
+    uint64_t value = 0;
+    if(cJSON_IsNumber(item))
+        value = static_cast<uint64_t>(item->valuedouble);
+    else if(cJSON_IsString(item))
+        value = strtoull(item->valuestring, nullptr, 10);
+    cJSON_Delete(body);
+    return value;
+}
+
+inline std::string JsonString(const std::string& content, const char* key) {
+    cJSON* body = cJSON_Parse(content.c_str());
+    if(body == nullptr)
+        return "";
+    cJSON* item = cJSON_GetObjectItemCaseSensitive(body, key);
+    std::string value = cJSON_IsString(item) ? item->valuestring : "";
+    cJSON_Delete(body);
+    return value;
+}
+
+inline std::string MimeType(const std::string& path) {
+    size_t dot = path.find_last_of('.');
+    std::string ext = dot == std::string::npos ? "" : path.substr(dot + 1);
+    for(char& c : ext)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if(ext == "html" || ext == "htm") return "text/html; charset=utf-8";
+    if(ext == "js") return "application/javascript; charset=utf-8";
+    if(ext == "css") return "text/css; charset=utf-8";
+    if(ext == "json") return "application/json";
+    if(ext == "png") return "image/png";
+    if(ext == "jpg" || ext == "jpeg") return "image/jpeg";
+    if(ext == "gif") return "image/gif";
+    if(ext == "svg") return "image/svg+xml";
+    if(ext == "ico") return "image/x-icon";
+    return "application/octet-stream";
+}
+
+inline bool ReadFile(const std::string& path, std::string& out) {
+    std::ifstream in(path, std::ios::binary);
+    if(!in)
+        return false;
+    std::ostringstream buffer;
+    buffer << in.rdbuf();
+    out = buffer.str();
+    return true;
+}
+
+/** 判断 path 是否位于 dir 目录之内（防止目录穿越）。 */
+inline bool IsUnderDir(const std::string& dir, const std::string& path) {
+    std::error_code ec;
+    fs::path base = fs::weakly_canonical(fs::path(dir), ec);
+    fs::path target = fs::weakly_canonical(fs::path(path), ec);
+    if(ec)
+        return false;
+
+    auto baseStr = base.string();
+    auto targetStr = target.string();
+    if(targetStr.size() < baseStr.size())
+        return false;
+    if(targetStr.compare(0, baseStr.size(), baseStr) != 0)
+        return false;
+    return targetStr.size() == baseStr.size() || targetStr[baseStr.size()] == '/';
+}
+
+
+/** URL 编码（Content-Disposition 的 filename* 用） */
+inline std::string UrlEncode(const std::string& in) {
+    static const char* kHex = "0123456789ABCDEF";
+    std::string out;
+    for(unsigned char c : in) {
+        if((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+           || c == '-' || c == '_' || c == '.' || c == '~') {
+            out.push_back(static_cast<char>(c));
+        } else {
+            out.push_back('%');
+            out.push_back(kHex[c >> 4]);
+            out.push_back(kHex[c & 0x0F]);
+        }
+    }
+    return out;
+}
+
+} // namespace linas
