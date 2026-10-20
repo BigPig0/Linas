@@ -539,11 +539,25 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - **前端**：「影视」页 = 海报墙（电影/剧集/继续观看/最近添加 + 搜索），剧集点进去是季/集列表，
   点开是内置播放器（HTML5 + Range），每 10 秒上报进度，关闭时再补报一次。
 
+**在线转码（`src/video/transcoder.*`）**：
+
+- `GET /api/videos/transcode?id=&maxHeight=720&vBitrate=2000&aBitrate=128&start=秒`
+  → 实时解码 → 缩放 → **libx264** 编码 H.264 + AAC → 封装成 **fragmented MP4**
+  （`movflags=frag_keyframe+empty_moov+default_base_moof`），通过分块 HTTP 边转边发，
+  浏览器可直接播放（Chrome/Edge 等支持渐进式 fMP4）。
+- 架构：生产者线程跑 ffmpeg 链路，队列上限 4MB 做背压；事件循环每 15ms 取数据写响应；
+  连接断开（`OnClose`）立即 `Cancel()`，不继续烧 CPU。
+- 编码器配置要点：`AV_CODEC_FLAG_GLOBAL_HEADER`（SPS/PPS 进 avcC，否则 mp4 解不出来）、
+  音频用 `AVAudioFifo` 切成恰好 `frame_size` 的帧（AAC 硬性要求）。
+- **能力与边界**：纯 CPU 软编，不依赖 `/dev/dri`；本机（4 核、无硬编）转 4K 会很慢，
+  但功能可用，**换到高性能机器即可实时**；构建未带 ffmpeg/x264 时接口返回 **501**，
+  前端据此提示"这台机器不支持转码"。
+
 **明确不做（与 Plex 的差别）**：
 1. **不联网刮削**（部署环境无外网；IMDb/TMDB 不可达）→ 用 NFO/本地图片/抽帧替代；
-2. **不做在线转码**：4K HEVC/DoVi 这类浏览器不支持的编码**无法在网页里播**（无 `/dev/dri`，
-   软件转码 4K 不现实）；能直连播放的编码（H.264/HEVC 视客户端）没问题，
-   也可先用相册页的「转封装」把容器换成 mp4；
+2. **不做"后台预转码"**：不批量生成转码副本（占空间、与本机性能无关）；
+   只做**按需在线转码**（点播时才转，见上）——4K HEVC/DoVi 在浏览器里通过转码可看，
+   本机慢、换强机就能实时；能直连播放的编码仍优先直连（不浪费 CPU）；
 3. 无 DLNA / 客户端 App / 合集 / 预告片 / 多版本（Plex 的生态能力）。
 
 ### 两套存储：网盘（文件）与相册（照片/视频）

@@ -745,6 +745,12 @@ async function openVideoPlayer(id) {
       tracks += `<track kind="subtitles" label="${s.name}" srclang="zh" src="${s.url}&token=${encodeURIComponent(state.token)}">`;
   });
   overlay.innerHTML = '<div class="modal-box wide"><h3>' + title + '</h3>' +
+    '<div class="row"><label class="albumsel">画质：<select id="vQuality">' +
+      '<option value="0">原画（直连）</option>' +
+      '<option value="1080">1080p（转码）</option>' +
+      '<option value="720">720p（转码）</option>' +
+      '<option value="480">480p（转码，最省）</option>' +
+    '</select></label><span class="muted" id="vHintT"></span></div>' +
     `<video id="vPlayer" controls autoplay playsinline style="width:100%;max-height:70vh;background:#000"` +
     ` src="/api/videos/stream?id=${info.id}&token=${encodeURIComponent(state.token)}">${tracks}</video>` +
     '<div class="muted" id="vHint"></div>' +
@@ -755,6 +761,25 @@ async function openVideoPlayer(id) {
 
   const player = overlay.querySelector('#vPlayer');
   const hint = overlay.querySelector('#vHint');
+  const quality = overlay.querySelector('#vQuality');
+  const hintT = overlay.querySelector('#vHintT');
+  if (quality) quality.onchange = () => {
+    const maxHeight = Number(quality.value);
+    const start = Math.floor(player.currentTime || 0);
+    if (maxHeight === 0) {
+      player.src = `/api/videos/stream?id=${info.id}&token=${encodeURIComponent(state.token)}`;
+      if (hintT) hintT.textContent = '';
+    } else {
+      player.src = `/api/videos/transcode?id=${info.id}&maxHeight=${maxHeight}` +
+        `&start=${start}&token=${encodeURIComponent(state.token)}`;
+      if (hintT) hintT.textContent = '转码需要 CPU；本机慢时请选更低画质';
+    }
+    player.play().catch(() => {});
+  };
+  player.onerror = () => {
+    if (hintT && quality && quality.value === '0')
+      hintT.textContent = '当前编码浏览器不支持，试试上面的「转码」档位';
+  };
   if (info.positionMs > 5000 && !info.watched) {
     player.currentTime = info.positionMs / 1000;
     hint.textContent = '已从上次位置继续播放';

@@ -149,6 +149,7 @@
 | GET | `/api/videos/item?id=` | 登录 | 详情 + 本人进度 + 字幕列表（`webPlayable` 标记） |
 | GET | `/api/videos/poster?id=` | 登录 | 封面（抽帧生成或本地 poster.jpg） |
 | GET | `/api/videos/stream?id=` | 登录 | 原文件播放（支持 Range/206） |
+| GET | `/api/videos/transcode?id=&maxHeight=&vBitrate=&aBitrate=&start=` | 登录 | **在线转码**为 H.264/AAC 的 fMP4（分块流式）；无编码器时 501 |
 | GET | `/api/videos/subtitle?id=&index=` | 登录 | 外挂字幕；SRT 自动转 WebVTT |
 | POST | `/api/videos/progress` | 登录 | `{id,positionMs,durationMs,watched}`；≥95% 自动标记看完 |
 
