@@ -755,7 +755,9 @@ cmake --build build/Linas      # 不加 -j
 - **工程化**：单元测试框架/86 用例、e2e 冒烟（含通知通道）、`scripts/ci.sh`、
   pre-push 钩子、GitHub Actions 模板、systemd 与安装脚本、schema 版本、
   首次启动引导、`doc/api.md` 与覆盖校验 均已落地。
-  后续：覆盖率统计、更多协议的 e2e（SFTP/SMB 在缺依赖时自动跳过）、发行包。
+  覆盖率统计（`scripts/coverage.sh`，当前 61.8%，无 <30% 文件）、发行包
+  （`scripts/package.sh`）、前端静态一致性检查均已落地。
+  后续：SMB e2e（需 `impacket`）、覆盖率门槛硬门禁、CI 中周期性跑覆盖率。
 - **媒体**：扫描/识别/EXIF/时长/缩略图（含 HEIC·AVIF）/5 种相册/地点反查/原文件 Range/
   灯箱/标签收藏/重复检测/转封装 均已实现。
   后续：人脸/场景识别（需模型依赖，暂缓）、转封装的可选压缩、标签批量操作。
