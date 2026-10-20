@@ -370,12 +370,14 @@ async function renderMedia(panel, promise) {
   let html = '<div class="toolbar">' +
     '<button id="scanBtn">立即扫描</button>' +
     '<label class="albumsel">相册：<select id="albumBy">' +
-    ['date:按月', 'day:按日', 'place:按地点', 'type:按类型', 'format:按格式']
+    ['date:按月', 'day:按日', 'place:按地点', 'type:按类型', 'format:按格式',
+     'person:按人物', 'object:按物体', 'scene:按场景']
       .map(o => { const [v, t] = o.split(':'); return `<option value="${v}"${v === by ? ' selected' : ''}>${t}</option>`; })
       .join('') +
     '</select></label>' +
     (album ? `<button id="albumClear">返回相册（当前：${album}）</button>` : '') +
     '<button id="dedupBtn">重复文件</button>' +
+    (by === 'person' ? '<button id="peopleBtn">人物管理</button>' : '') +
     `<label class="albumsel"><input id="onlyFav" type="checkbox"${state.mediaFav ? ' checked' : ''}> 仅收藏</label>` +
     `<label class="albumsel">标签：<select id="tagFilter"><option value="">全部</option>` +
     (state.mediaTags || []).map(t =>
@@ -404,7 +406,8 @@ async function renderMedia(panel, promise) {
         : '';
       html += '<figure class="album" data-album="' + a.key + '">' +
         (cover ? `<img src="${cover}" loading="lazy" alt="">` : '<div class="noimg">无预览</div>') +
-        `<figcaption>${a.label}<br><small>${a.count} 项</small></figcaption>` +
+        `<figcaption>${by === 'person' && /^p_|^\d+$/.test(a.label) ? '未命名' : a.label}` +
+        `<br><small>${a.count} 项</small></figcaption>` +
         '</figure>';
     }
     panel.innerHTML = html + '</div>';
@@ -417,45 +420,113 @@ async function renderMedia(panel, promise) {
   }
 
   // 相册内容视图（按同一组键过滤）
-  const q = new URLSearchParams({ limit: '200' });
+  // 分页 + 滚动加载：大相册（几千张）也不会一次性渲染，避免卡顿
+  const PAGE = 120;
+  const q = new URLSearchParams({ limit: String(PAGE), offset: '0' });
   if (by === 'date' || by === 'day') q.set('album', album);
   else if (by === 'place') q.set('place', album);
   else if (by === 'type') q.set('kind', album === '1' ? 'image' : album === '2' ? 'video' : album === '3' ? 'audio' : '');
   else if (by === 'format') q.set('format', album);
+  else if (by === 'person') q.set('person', album);
+  else if (by === 'object' || by === 'scene' || by === 'label') q.set('ai', by + ':' + album);
   if (state.mediaFav) q.set('fav', '1');
   if (state.mediaTag) q.set('tag', state.mediaTag);
-  const items = await (await api('/api/media?' + q.toString())).json();
 
-  state.mediaItems = items;           // 灯箱用：当前列表的原文件信息
-  html += '<div class="gallery">';
-  items.forEach((f, i) => {
-    const thumb = f.thumb
-      ? `/api/media/thumb?path=${encodeURIComponent(f.thumb)}&token=${encodeURIComponent(state.token)}`
-      : '';
-    html += `<figure class="item" data-media-idx="${i}">` +
-      `<button class="star${f.favorite ? ' on' : ''}" data-fav="${i}" title="收藏">` +
-      `${f.favorite ? '★' : '☆'}</button>` +
-      (thumb ? `<img src="${thumb}" loading="lazy" alt="">` : '<div class="noimg">无预览</div>') +
-      `<figcaption>${f.name}<br><small>${f.format} · ${humanSize(f.size)}` +
-      `${f.duration ? ' · ' + humanDuration(f.duration) : ''}</small>` +
-      ((f.tags && f.tags.length) ? `<br><span class="tags">${f.tags.join(' / ')}</span>` : '') +
-      `</figcaption></figure>`;
-  });
-  panel.innerHTML = html + '</div>';
+  const thumbOf = (f) => f.thumb
+    ? `/api/media/thumb?path=${encodeURIComponent(f.thumb)}&token=${encodeURIComponent(state.token)}`
+    : '';
+  const itemHtml = (f, i) => `<figure class="item" data-media-idx="${i}">` +
+    `<button class="star${f.favorite ? ' on' : ''}" data-fav="${i}" title="收藏">` +
+    `${f.favorite ? '★' : '☆'}</button>` +
+    (thumbOf(f) ? `<img src="${thumbOf(f)}" loading="lazy" alt="">` : '<div class="noimg">无预览</div>') +
+    `<figcaption>${f.name}<br><small>${f.format} · ${humanSize(f.size)}` +
+    `${f.duration ? ' · ' + humanDuration(f.duration) : ''}</small>` +
+    ((f.tags && f.tags.length) ? `<br><span class="tags">${f.tags.join(' / ')}</span>` : '') +
+    ((f.ai && f.ai.length) ? `<br><span class="ai">${f.ai.join(' · ')}</span>` : '') +
+    `</figcaption></figure>`;
+
+  const bindItems = (root) => {
+    root.querySelectorAll('[data-media-idx]:not([data-bound])').forEach(el => {
+      el.dataset.bound = '1';
+      el.onclick = () => openLightbox(Number(el.dataset.mediaIdx));
+    });
+    root.querySelectorAll('[data-fav]:not([data-fav-bound])').forEach(btn => {
+      btn.dataset.favBound = '1';
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const f = state.mediaItems[Number(btn.dataset.fav)];
+        if (!f) return;
+        try {
+          await api('/api/media/favorite', { method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: f.path, favorite: !f.favorite }) });
+        } catch (err) { alert('收藏失败：' + err); }
+        loadTab('media');
+      };
+    });
+  };
+
+  let first;
+  try {
+    first = await api('/api/media?' + q.toString());
+  } catch (e) {
+    panel.innerHTML = html + '<p class="error">媒体加载失败：' + e + '</p>';
+    bindMediaToolbar(panel, by);
+    return;
+  }
+  const items = await first.json();
+  const total = parseInt(first.headers.get('X-Total-Count') || '0', 10) || items.length;
+  state.mediaItems = items.slice();       // 灯箱用：当前已加载列表
+
+  html += `<div class="muted" id="galleryStat">共 ${total} 项（已显示 ${items.length}）</div>`;
+  html += '<div class="gallery" id="galleryGrid">' + items.map(itemHtml).join('') + '</div>';
+  html += '<div id="galleryMore" class="muted" style="padding:10px 0">' +
+    (items.length < total ? '向下滚动加载更多…' : '') + '</div>';
+  panel.innerHTML = html;
   bindMediaToolbar(panel, by);
-  panel.querySelectorAll('[data-media-idx]').forEach(el => {
-    el.onclick = () => openLightbox(Number(el.dataset.mediaIdx));
-  });
-  panel.querySelectorAll('[data-fav]').forEach(btn => btn.onclick = async (e) => {
-    e.stopPropagation();
-    const f = items[Number(btn.dataset.fav)];
+  bindItems(panel);
+
+  let offset = items.length;
+  let loading = false;
+  const more = panel.querySelector('#galleryMore');
+  const loadMore = async () => {
+    if (loading || !more || offset >= total) return;
+    loading = true;
+    more.textContent = '加载中…';
+    q.set('offset', String(offset));
     try {
-      await api('/api/media/favorite', { method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: f.path, favorite: !f.favorite }) });
-    } catch (err) { alert('收藏失败：' + err); }
-    loadTab('media');
-  });
+      const page = await api('/api/media?' + q.toString());
+      const list = await page.json();
+      const grid = panel.querySelector('#galleryGrid');
+      if (!grid) { loading = false; return; }
+      const start = state.mediaItems.length;
+      const holder = document.createElement('div');
+      holder.innerHTML = list.map((f, k) => itemHtml(f, start + k)).join('');
+      while (holder.firstChild) grid.appendChild(holder.firstChild);
+      state.mediaItems.push.apply(state.mediaItems, list);
+      bindItems(panel);
+      offset = state.mediaItems.length;
+      const stat = panel.querySelector('#galleryStat');
+      if (stat) stat.textContent = `共 ${total} 项（已显示 ${offset}）`;
+      more.textContent = offset >= total ? '（已全部加载）' : '向下滚动加载更多…';
+    } catch (e) {
+      more.textContent = '加载失败：' + e;
+    }
+    loading = false;
+  };
+  if (items.length < total) {
+    if ('IntersectionObserver' in window) {
+      const io = new IntersectionObserver((entries) => {
+        if (entries.some(en => en.isIntersecting)) loadMore();
+      }, { rootMargin: '600px' });
+      io.observe(more);
+    } else {
+      more.innerHTML = '<button id="galleryMoreBtn">加载更多</button>';
+      more.querySelector('#galleryMoreBtn').onclick = loadMore;
+    }
+  }
+  const peopleBtn = panel.querySelector('#peopleBtn');
+  if (peopleBtn) peopleBtn.onclick = () => openPeopleDialog();
   const dedup = panel.querySelector('#dedupBtn');
   if (dedup) dedup.onclick = () => openDedupDialog();
   const fav = panel.querySelector('#onlyFav');
@@ -701,6 +772,78 @@ function fmtTrashTs(ts) {
   const s = String(ts);
   if (s.length !== 14) return s;
   return `${s.slice(0,4)}-${s.slice(4,6)}-${s.slice(6,8)} ${s.slice(8,10)}:${s.slice(10,12)}:${s.slice(12,14)}`;
+}
+
+/*==================== 人物管理（AI 聚类的人工纠正） ====================*/
+
+async function openPeopleDialog() {
+  let dlg = document.getElementById('peopleDialog');
+  if (!dlg) {
+    dlg = document.createElement('div');
+    dlg.id = 'peopleDialog';
+    dlg.className = 'modal';
+    dlg.innerHTML = '<div class="modal-box wide"><h3>人物管理</h3>' +
+      '<p class="muted">名字与合并结果只影响 Linas 的展示；AI 侧重跑后仍按人物键聚合。</p>' +
+      '<div id="peopleList" class="link-list"></div>' +
+      '<div class="modal-actions"><button id="peopleClose">关闭</button></div></div>';
+    document.body.appendChild(dlg);
+    dlg.onclick = (e) => { if (e.target === dlg) dlg.style.display = 'none'; };
+    dlg.querySelector('#peopleClose').onclick = () => { dlg.style.display = 'none'; };
+  }
+  dlg.style.display = 'flex';
+  await loadPeople();
+}
+
+async function loadPeople() {
+  const box = document.getElementById('peopleList');
+  if (!box) return;
+  box.innerHTML = '<p class="muted">加载中…</p>';
+  let people = [];
+  try { people = await (await api('/api/media/people')).json(); }
+  catch (e) { box.innerHTML = '<p class="error">加载失败：' + e + '</p>'; return; }
+  if (!people.length) {
+    box.innerHTML = '<p class="muted">还没有人物结果（等 AI 回写 face 标注后出现）</p>';
+    return;
+  }
+  let html = '<table><thead><tr><th>封面</th><th>名字</th><th>照片数</th><th>操作</th></tr></thead><tbody>';
+  for (const p of people) {
+    const cover = p.coverThumb
+      ? `/api/media/thumb?path=${encodeURIComponent(p.coverThumb)}&token=${encodeURIComponent(state.token)}`
+      : '';
+    html += `<tr><td>${cover ? `<img class="people-cover" src="${cover}" alt="">` : '-'}</td>` +
+      `<td>${p.name || '<span class="muted">未命名</span>'}</td>` +
+      `<td>${p.count}</td>` +
+      `<td><button data-rename="${p.id}">改名</button> ` +
+      `<button data-merge="${p.id}">合并到…</button></td></tr>`;
+  }
+  box.innerHTML = html + '</tbody></table>';
+
+  box.querySelectorAll('[data-rename]').forEach(b => b.onclick = async () => {
+    const name = prompt('人物名字', '');
+    if (name === null) return;
+    try {
+      await api('/api/media/people/' + b.dataset.rename, { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name }) });
+    } catch (e) { alert('改名失败：' + e); }
+    loadPeople();
+    loadTab('media');
+  });
+  box.querySelectorAll('[data-merge]').forEach(b => b.onclick = async () => {
+    const others = people.filter(p => String(p.id) !== b.dataset.merge)
+      .map(p => `${p.id}:${p.name || '未命名'}(${p.count})`).join('，');
+    const input = prompt('合并到哪个人物？（输入 id）\n' + others, '');
+    if (!input) return;
+    const target = parseInt(input, 10);
+    if (!target || String(target) === b.dataset.merge) { alert('无效的目标 id'); return; }
+    try {
+      await api('/api/media/people/' + b.dataset.merge, { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mergeInto: target }) });
+    } catch (e) { alert('合并失败：' + e); }
+    loadPeople();
+    loadTab('media');
+  });
 }
 
 /*==================== 备份浏览与恢复 ====================*/

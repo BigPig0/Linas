@@ -114,7 +114,34 @@ sudo systemctl daemon-reload
 sudo rm -rf /opt/linas
 ```
 
-## 七、常见问题
+## 七、手机相册自动上传
+
+Linas 不提供手机 App，但可以**直接用第三方自动上传 App**（走 WebDAV），不必装 Nextcloud。
+
+1. **创建一个专用 Token**（不要用主口令）：
+   Web 界面 →「安全设置 → API Token → 新建」，范围选 **完整**，有效期按需（0 = 永久）。
+   记下一次性显示的 64 位 Token。
+2. **App 里填 WebDAV**（Android：FolderSync / Autosync / PhotoSync；iOS：PhotoSync / Documents）：
+
+   | 字段 | 值 |
+   |---|---|
+   | 服务器 / URL | `http://<主机>:8081/public`（`webdavPort` 默认 8081） |
+   | 用户名 | `admin`（必须与 Token 归属一致） |
+   | 密码 | 上一步的 **Token**（不是登录口令） |
+   | 远程目录 | 例如 `2026/10/`（不存在会自动创建） |
+   | 上传时机 | 仅 Wi-Fi、仅充电、后台定时 —— 按 App 能力设置 |
+
+3. **行为说明**：
+   - 上传完成**约 2 秒内**出现在「媒体」相册（不用等目录扫描）；
+   - EXIF 拍摄时间与 GPS 会被解析（用于「按地点」相册）；
+   - 同一个文件重复上传会返回 204 并被忽略（App 重试不会产生副本）；
+   - 上传中的临时文件是点文件（`.linas-part-*`），不会进相册，也不会被误索引；
+   - 想在手机端只读，就再建一个「只读」Token 用于浏览类 App。
+
+> 也支持 SMB（Android 兼容性最好）与 SFTP；但 **SFTP/SMB 上传不会触发即时索引**，
+> 要等下一次目录扫描（`[Media] scanInterval`，默认 300 秒），建议手机上传用 WebDAV。
+
+## 八、常见问题
 
 | 现象 | 排查 |
 |---|---|

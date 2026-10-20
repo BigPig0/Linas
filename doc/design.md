@@ -555,6 +555,11 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   `?ai=<kind>[:<label>]`；媒体条目带 `ai` 标签数组（face 已命名时显示名字）；
   `/api/media/people` 列表与改名/合并接口（人工纠正聚类）。
 - **触发方式**：Pull（AI 侧主动拉，Linas 不需要出站网络）；不实现 Push 以避免额外依赖。
+- **前端**：相册下拉新增「按人物 / 按物体 / 按场景」；人物相册用卡片（封面 + 名字 + 张数），
+  未命名人物显示「未命名」；工具栏「人物管理」弹窗支持**改名**与**合并**（人工纠正聚类）；
+  媒体条目显示 AI 标签（`face:张三 · object:cat`）。
+  大相册改为**分页 + 滚动加载**（每页 120，IntersectionObserver 预取 600px，
+  无 IO 时退化为「加载更多」按钮），并用 `X-Total-Count` 显示「共 N 项（已显示 M）」。
 
 ### 存储运维：SMART 自检 / 磁盘休眠 / RAID 状态
 
