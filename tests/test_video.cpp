@@ -1,0 +1,291 @@
+/**
+ * 影视库路径解析单元测试（不依赖文件系统，纯字符串逻辑）。
+ *
+ * 用例全部取自真实库的命名习惯：中文片名 + 发布组标记 + 第N季/第N集。
+ */
+#include "test_framework.h"
+
+#include <filesystem>
+
+#include "video_parser.h"
+
+using namespace linas;
+namespace fs = std::filesystem;
+
+TEST_CASE(Video_Movie_ChineseTitleWithReleaseTags) {
+    const VideoInfo info = ParseVideoPath("/videos/movie",
+                                          "/videos/movie/白蛇：缘起.BD.1080p.国语中英双字.mkv");
+    CHECK(!info.isEpisode);
+    CHECK_EQ(info.title, std::string("白蛇：缘起"));
+    CHECK_EQ(info.year, 0);
+}
+
+TEST_CASE(Video_Movie_BracketedChineseName) {
+    const VideoInfo info = ParseVideoPath(
+        "/videos/movie",
+        "/videos/movie/[阿丽塔：战斗天使].Alita.Battle.Angel.2019.UHD.BluRay.2160p.x265-10bit/"
+        "Alita.Battle.Angel.2019.mkv");
+    CHECK(!info.isEpisode);
+    CHECK_EQ(info.title, std::string("阿丽塔：战斗天使"));
+    CHECK_EQ(info.year, 2019);
+}
+
+TEST_CASE(Video_Movie_ChinesePrefixWithYearInsideName) {
+    const VideoInfo info = ParseVideoPath(
+        "/videos/movie",
+        "/videos/movie/变相怪杰2：面具之子.特效中英字幕.V2.Son.of.The.Mask.2005.BD1080P.x264.mkv");
+    CHECK(!info.isEpisode);
+    CHECK_EQ(info.title, std::string("变相怪杰2：面具之子"));
+    CHECK_EQ(info.year, 2005);
+}
+
+TEST_CASE(Video_Movie_EnglishDottedName) {
+    const VideoInfo info = ParseVideoPath(
+        "/videos/movie",
+        "/videos/movie/The.Wandering.Earth.2019.CHINESE.1080p.BluRay/"
+        "The.Wandering.Earth.2019.1080p.mkv");
+    CHECK(!info.isEpisode);
+    CHECK_EQ(info.title, std::string("The Wandering Earth"));
+    CHECK_EQ(info.year, 2019);
+}
+
+TEST_CASE(Video_Movie_FileAtRootWithoutYear) {
+    const VideoInfo info = ParseVideoPath("/videos/Videos",
+                                          "/videos/Videos/My.Trip.2020.1080p.WEB-DL.mp4");
+    CHECK(!info.isEpisode);
+    CHECK_EQ(info.title, std::string("My Trip"));
+    CHECK_EQ(info.year, 2020);
+}
+
+TEST_CASE(Video_Movie_ParentFolderYear) {
+    const VideoInfo info = ParseVideoPath("/videos/movie",
+                                          "/videos/movie/阿凡达 (2009)/阿凡达.mkv");
+    CHECK(!info.isEpisode);
+    CHECK_EQ(info.title, std::string("阿凡达"));
+    CHECK_EQ(info.year, 2009);
+}
+
+TEST_CASE(Video_Episode_ChineseSeasonEpisode) {
+    const VideoInfo info = ParseVideoPath(
+        "/videos/tv", "/videos/tv/生活大爆炸/第1季/生活大爆炸第1季第10集.mkv");
+    CHECK(info.isEpisode);
+    CHECK_EQ(info.seriesName, std::string("生活大爆炸"));
+    CHECK_EQ(info.season, 1);
+    CHECK_EQ(info.episode, 10);
+}
+
+TEST_CASE(Video_Episode_SxxExx) {
+    const VideoInfo info = ParseVideoPath("/videos/tv",
+                                          "/videos/tv/Show/Season 01/S01E02.mkv");
+    CHECK(info.isEpisode);
+    CHECK_EQ(info.seriesName, std::string("Show"));
+    CHECK_EQ(info.season, 1);
+    CHECK_EQ(info.episode, 2);
+}
+
+TEST_CASE(Video_Episode_SeasonDirAndNxM) {
+    const VideoInfo info = ParseVideoPath("/videos/tv",
+                                          "/videos/tv/Show/Season 2/Show - 2x05.mkv");
+    CHECK(info.isEpisode);
+    CHECK_EQ(info.season, 2);
+    CHECK_EQ(info.episode, 5);
+}
+
+TEST_CASE(Video_Episode_ChineseSeasonDirBareEpisode) {
+    const VideoInfo info = ParseVideoPath("/videos/tv",
+                                          "/videos/tv/某剧/第2季/第03集.mkv");
+    CHECK(info.isEpisode);
+    CHECK_EQ(info.seriesName, std::string("某剧"));
+    CHECK_EQ(info.season, 2);
+    CHECK_EQ(info.episode, 3);
+}
+
+TEST_CASE(Video_Episode_DefaultSeasonWhenMissing) {
+    const VideoInfo info = ParseVideoPath("/videos/tv", "/videos/tv/Series/EP07.mkv");
+    CHECK(info.isEpisode);
+    CHECK_EQ(info.season, 1);                 // 未标季时归入第 1 季
+    CHECK_EQ(info.episode, 7);
+}
+
+TEST_CASE(Video_SeriesKey_Normalized) {
+    CHECK_EQ(SeriesKeyOf("生活大爆炸"), std::string("生活大爆炸"));
+    CHECK_EQ(SeriesKeyOf("The  Big   Bang"), std::string("the big bang"));
+    CHECK_EQ(SeriesKeyOf(" Show.Name "), std::string("show name"));
+    CHECK_EQ(SeriesKeyOf(""), std::string(""));
+}
+
+TEST_CASE(Video_Extension_Recognised) {
+    CHECK(IsVideoExtension(".mkv"));
+    CHECK(IsVideoExtension(".MP4"));
+    CHECK(IsVideoExtension(".ts"));
+    CHECK(IsVideoExtension(".rmvb"));
+    CHECK(!IsVideoExtension(".jpg"));
+    CHECK(!IsVideoExtension("mkv"));
+}
+
+TEST_CASE(Video_Title_NoReleaseTagsLeft) {
+    const std::string title = CleanVideoTitle("Movie.2019.2160p.HDR.DTS-HD.MA.x265-GROUP");
+    CHECK_EQ(title, std::string("Movie"));
+    const std::string chinese = CleanVideoTitle("流浪地球2[HDR+杜比视界][IMAX满屏版][国语]");
+    CHECK(!chinese.empty());
+    CHECK_CONTAINS(chinese, std::string("流浪地球2"));
+}
+
+/*==================== 影视库存储（DB） ====================*/
+
+#include "video_store.h"
+
+namespace {
+
+bool OpenVideo(CVideoStore& store) {
+    std::error_code ec;
+    const std::string file = "/tmp/linas_test_video.db";
+    fs::remove(file, ec);
+    fs::remove(file + "-wal", ec);
+    fs::remove(file + "-shm", ec);
+    DbConfig cfg;
+    cfg.backend = DbBackend::Sqlite;
+    cfg.file = file;
+    return store.Open(cfg);
+}
+
+CVideoStore::Item MakeMovie(const std::string& path, const std::string& title, int year) {
+    CVideoStore::Item item;
+    item.path = path;
+    item.root = "/videos/movie";
+    item.kind = "movie";
+    item.title = title;
+    item.year = year;
+    item.mtime = 1700000000;
+    item.size = 100;
+    return item;
+}
+
+CVideoStore::Item MakeEpisode(const std::string& path, const std::string& series, int season,
+                              int episode) {
+    CVideoStore::Item item;
+    item.path = path;
+    item.root = "/videos/tv";
+    item.kind = "episode";
+    item.seriesName = series;
+    item.seriesKey = SeriesKeyOf(series);
+    item.season = season;
+    item.episode = episode;
+    item.mtime = 1700000000;
+    item.size = 200;
+    return item;
+}
+
+} // namespace
+
+TEST_CASE(VideoStore_UpsertKeepsIdAndListFilters) {
+    CVideoStore store;
+    CHECK(OpenVideo(store));
+    int64_t id = 0;
+    CHECK(store.Upsert(MakeMovie("/v/a.mkv", "Alpha", 2019), id));
+    int64_t id2 = 0;
+    CHECK(store.Upsert(MakeMovie("/v/b.mkv", "Beta", 2021), id2));
+    CHECK(store.Upsert(MakeEpisode("/v/s/S01E01.mkv", "Show", 1, 1), id2));
+    CHECK(store.Upsert(MakeEpisode("/v/s/S01E02.mkv", "Show", 1, 2), id2));
+
+    // 同一个 path 再写：id 不变、不会重复
+    auto again = MakeMovie("/v/a.mkv", "Alpha 2", 2019);
+    int64_t sameId = 0;
+    CHECK(store.Upsert(again, sameId));
+    CHECK_EQ(sameId, id);
+
+    long long total = 0;
+    const auto movies = store.List("movie", "", "title", 10, 0, total);
+    CHECK_EQ(total, static_cast<long long>(2));
+    CHECK_EQ(movies.size(), static_cast<size_t>(2));
+    CHECK_EQ(movies[0].title, std::string("Alpha 2"));      // 按标题升序
+    CHECK_EQ(store.Count("episode"), static_cast<long long>(2));
+
+    // 搜索
+    long long hit = 0;
+    store.List("", "show", "title", 10, 0, hit);
+    CHECK_EQ(hit, static_cast<long long>(2));
+    store.Close();
+}
+
+TEST_CASE(VideoStore_SeriesAndEpisodes) {
+    CVideoStore store;
+    CHECK(OpenVideo(store));
+    int64_t id = 0;
+    CHECK(store.Upsert(MakeEpisode("/v/s/1.mkv", "生活大爆炸", 1, 1), id));
+    CHECK(store.Upsert(MakeEpisode("/v/s/2.mkv", "生活大爆炸", 1, 2), id));
+    CHECK(store.Upsert(MakeEpisode("/v/s/3.mkv", "生活大爆炸", 2, 1), id));
+    CHECK(store.Upsert(MakeEpisode("/v/o/1.mkv", "Other Show", 1, 1), id));
+
+    const auto series = store.ListSeries("", 10);
+    CHECK_EQ(series.size(), static_cast<size_t>(2));
+    bool found = false;
+    for(const auto& row : series) {
+        if(row.seriesName == "生活大爆炸") {
+            found = true;
+            CHECK_EQ(row.episodeCount, static_cast<int64_t>(3));
+            CHECK_EQ(row.seasonCount, 2);
+        }
+    }
+    CHECK(found);
+
+    const auto episodes = store.ListEpisodes(SeriesKeyOf("生活大爆炸"));
+    CHECK_EQ(episodes.size(), static_cast<size_t>(3));
+    CHECK_EQ(episodes[0].season, 1);
+    CHECK_EQ(episodes[0].episode, 1);
+    CHECK_EQ(episodes[2].season, 2);                 // 先按季、再按集
+    store.Close();
+}
+
+TEST_CASE(VideoStore_ProgressAndContinue) {
+    CVideoStore store;
+    CHECK(OpenVideo(store));
+    int64_t a = 0, b = 0;
+    CHECK(store.Upsert(MakeMovie("/v/a.mkv", "A", 2020), a));
+    CHECK(store.Upsert(MakeMovie("/v/b.mkv", "B", 2021), b));
+
+    // 未看：不在继续观看
+    CHECK(store.ListContinue("alice", 10).empty());
+
+    // 看了 5 分钟：进继续观看
+    CHECK(store.SetProgress(a, "alice", 300000, 6000000, false));
+    auto cont = store.ListContinue("alice", 10);
+    CHECK_EQ(cont.size(), static_cast<size_t>(1));
+    CHECK_EQ(cont[0].id, a);
+
+    // 别人看不到
+    CHECK(store.ListContinue("bob", 10).empty());
+
+    // 刚开播 3 秒：不算"继续"
+    CHECK(store.SetProgress(b, "alice", 3000, 6000000, false));
+    CHECK_EQ(store.ListContinue("alice", 10).size(), static_cast<size_t>(1));
+
+    // 标记看完：移出继续观看，进度仍可读
+    CHECK(store.SetProgress(a, "alice", 6000000, 6000000, true));
+    CHECK(store.ListContinue("alice", 10).empty());
+    CVideoStore::Progress progress;
+    CHECK(store.GetProgress(a, "alice", progress));
+    CHECK(progress.watched);
+    CHECK_EQ(progress.positionMs, static_cast<int64_t>(6000000));
+
+    // 批量取进度
+    const auto all = store.ProgressFor("alice", {a, b});
+    CHECK_EQ(all.size(), static_cast<size_t>(2));
+    store.Close();
+}
+
+TEST_CASE(VideoStore_RemoveMissing) {
+    CVideoStore store;
+    CHECK(OpenVideo(store));
+    int64_t id = 0;
+    CHECK(store.Upsert(MakeMovie("/v/keep.mkv", "Keep", 2020), id));
+    CHECK(store.Upsert(MakeMovie("/v/gone.mkv", "Gone", 2020), id));
+    CHECK_EQ(store.Count("movie"), static_cast<long long>(2));
+    // 只见到一个文件 → 另一个被清理
+    CHECK_EQ(store.RemoveMissing({"/v/keep.mkv"}), 1);
+    CHECK_EQ(store.Count("movie"), static_cast<long long>(1));
+    CVideoStore::Item item;
+    CHECK(!store.GetByPath("/v/gone.mkv", item));
+    CHECK(store.GetByPath("/v/keep.mkv", item));
+    store.Close();
+}

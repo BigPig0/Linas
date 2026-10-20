@@ -76,7 +76,7 @@ namespace linas {
 namespace {
 
 /** 取出一帧（视频取首帧，图片取该帧）。 */
-bool DecodeFirstFrame(const std::string& path, AVFrame* frame) {
+bool DecodeFirstFrame(const std::string& path, AVFrame* frame, int64_t atMs = 0) {
     AVFormatContext* fmt = nullptr;
     if(avformat_open_input(&fmt, path.c_str(), nullptr, nullptr) < 0)
         return false;
@@ -105,6 +105,13 @@ bool DecodeFirstFrame(const std::string& path, AVFrame* frame) {
         AVPacket* packet = av_packet_alloc();
         if(packet == nullptr)
             break;
+
+        // 取指定位置的一帧（片头多是黑屏/厂标，封面取 10% 处效果更好）
+        if(atMs > 0) {
+            if(av_seek_frame(fmt, streamIndex, atMs * 1000, AVSEEK_FLAG_BACKWARD) < 0)
+                av_seek_frame(fmt, -1, atMs * 1000, AVSEEK_FLAG_BACKWARD);
+            avcodec_flush_buffers(dec);
+        }
 
         while(av_read_frame(fmt, packet) >= 0) {
             if(packet->stream_index == streamIndex) {
@@ -160,7 +167,8 @@ bool EncodePng(const AVFrame* rgb, int width, int height, const std::string& dst
 
 } // namespace
 
-bool CThumbnailer::Generate(const std::string& srcPath, const std::string& dstPath, int maxSize) {
+bool CThumbnailer::Generate(const std::string& srcPath, const std::string& dstPath, int maxSize,
+                           int64_t atMs) {
     if(maxSize <= 0)
         maxSize = 320;
 
@@ -169,7 +177,7 @@ bool CThumbnailer::Generate(const std::string& srcPath, const std::string& dstPa
         return false;
 
     bool ok = false;
-    if(DecodeFirstFrame(srcPath, frame) && frame->width > 0 && frame->height > 0) {
+    if(DecodeFirstFrame(srcPath, frame, atMs) && frame->width > 0 && frame->height > 0) {
         int srcW = frame->width;
         int srcH = frame->height;
         double scale = static_cast<double>(maxSize) / (srcW > srcH ? srcW : srcH);
@@ -225,7 +233,9 @@ int64_t CThumbnailer::ProbeDurationMs(const std::string& srcPath)
 
 namespace linas {
 
-bool CThumbnailer::Generate(const std::string& srcPath, const std::string& dstPath, int maxSize) {
+bool CThumbnailer::Generate(const std::string& srcPath, const std::string& dstPath, int maxSize,
+                           int64_t atMs) {
+    (void)atMs;
     if(maxSize <= 0)
         maxSize = 320;
     return GenerateWithConvert(srcPath, dstPath, maxSize);

@@ -162,6 +162,7 @@ async function loadTab(tab) {
     if (tab === 'disks') return renderDisks(panel, (await api('/api/disks')).json());
     if (tab === 'shares') return renderShares(panel);
     if (tab === 'storage') return renderStorage(panel);
+    if (tab === 'video') return renderVideos(panel);
     if (tab === 'media') return renderMedia(panel, (await api('/api/media?limit=60')).json());
     if (tab === 'files') return renderFiles(panel);
     if (tab === 'backup') return renderBackup(panel);
@@ -562,6 +563,194 @@ async function renderMedia(panel, promise) {
   if (fav) fav.onchange = () => { state.mediaFav = fav.checked; loadTab('media'); };
   const tagSel = panel.querySelector('#tagFilter');
   if (tagSel) tagSel.onchange = () => { state.mediaTag = tagSel.value; loadTab('media'); };
+}
+
+
+/*==================== 影视库（Plex 式） ====================*/
+
+const videoState = { view: 'movie', q: '', series: '' };
+
+function videoPosterUrl(item) {
+  return item.hasPoster
+    ? `/api/videos/poster?id=${item.id}&token=${encodeURIComponent(state.token)}`
+    : '';
+}
+
+function videoCard(item) {
+  const poster = videoPosterUrl(item);
+  const title = item.kind === 'episode'
+    ? `${item.seriesName} <small>${item.episodeLabel || ''}</small>`
+    : `${item.title}${item.year ? ' <small>(' + item.year + ')</small>' : ''}`;
+  const pct = item.durationMs > 0 && item.positionMs > 0
+    ? Math.min(100, Math.round(item.positionMs / item.durationMs * 100)) : 0;
+  return '<figure class="vcard" data-vid="' + item.id + '">' +
+    (poster ? `<img src="${poster}" loading="lazy" alt="">` : '<div class="noimg">无封面</div>') +
+    (item.watched ? '<span class="vbadge">已看</span>' : '') +
+    (pct > 0 ? `<div class="vprogress"><i style="width:${pct}%"></i></div>` : '') +
+    `<figcaption>${title}</figcaption></figure>`;
+}
+
+async function renderVideos(panel) {
+  let status = { scanning: false, progress: 0, movies: 0, episodes: 0, roots: 0 };
+  try { status = await (await api('/api/videos/status')).json(); } catch (e) { /* 忽略 */ }
+
+  let html = '<div class="toolbar">' +
+    '<button id="vRescan">重新扫描</button>' +
+    '<label class="albumsel">视图：<select id="vView">' +
+      ['movie:电影', 'series:剧集', 'continue:继续观看', 'recent:最近添加']
+        .map(o => { const [v, t] = o.split(':'); return `<option value="${v}"${v === videoState.view ? ' selected' : ''}>${t}</option>`; }).join('') +
+    '</select></label>' +
+    '<input id="vSearch" placeholder="搜索片名/剧名" value="' + (videoState.q || '') + '">' +
+    (videoState.series ? '<button id="vBack">返回剧集列表</button>' : '') +
+    '<span class="muted">' + (status.scanning
+      ? `扫描中… ${status.progress}%` : `电影 ${status.movies} · 剧集 ${status.episodes} 集`) + '</span>' +
+    '</div>';
+
+  if (!status.roots) {
+    panel.innerHTML = html + '<p>影视库还没有配置根目录。请在 conf 里设置 ' +
+      '<code>[Video] roots=/path/to/movies,/path/to/tv</code> 后重启或点「重新扫描」。</p>';
+    bindVideosToolbar(panel);
+    return;
+  }
+
+  panel.innerHTML = html + '<div id="vBody"><p class="muted">加载中…</p></div>';
+  bindVideosToolbar(panel);
+  const body = panel.querySelector('#vBody');
+  if (!body) return;
+
+  try {
+    if (videoState.series) {
+      const data = await (await api('/api/videos/series/' + encodeURIComponent(videoState.series))).json();
+      let list = '<h3>' + data.name + '</h3><div class="vlist">';
+      for (const ep of (data.episodes || [])) {
+        const pct = ep.durationMs > 0 && ep.positionMs > 0
+          ? Math.min(100, Math.round(ep.positionMs / ep.durationMs * 100)) : 0;
+        list += `<div class="vrow" data-vid="${ep.id}"><span>${ep.episodeLabel || ''}</span>` +
+          `<span class="muted">${humanSize(ep.size)}${ep.durationMs ? ' · ' + humanDuration(ep.durationMs) : ''}</span>` +
+          (ep.watched ? '<span class="vbadge">已看</span>' : (pct > 0 ? `<span class="muted">${pct}%</span>` : '')) +
+          '<span></span></div>';
+      }
+      body.innerHTML = list + '</div>';
+      body.querySelectorAll('[data-vid]').forEach(b => b.onclick = () => openVideoPlayer(Number(b.dataset.vid)));
+      return;
+    }
+
+    if (videoState.view === 'series') {
+      const rows = await (await api('/api/videos/series?q=' + encodeURIComponent(videoState.q || ''))).json();
+      if (!rows.length) { body.innerHTML = '<p class="muted">还没有剧集（或扫描未完成）</p>'; return; }
+      let grid = '<div class="vgrid">';
+      for (const r of rows) {
+        const poster = r.hasPoster
+          ? `/api/videos/series/poster?key=${encodeURIComponent(r.key)}&token=${encodeURIComponent(state.token)}` : '';
+        grid += `<figure class="vcard" data-series="${encodeURIComponent(r.key)}">` +
+          (poster ? `<img src="${poster}" loading="lazy" alt="">` : '<div class="noimg">无封面</div>') +
+          `<figcaption>${r.name}<br><small>${r.seasonCount} 季 · ${r.episodeCount} 集</small></figcaption></figure>`;
+      }
+      body.innerHTML = grid + '</div>';
+      body.querySelectorAll('[data-series]').forEach(f => f.onclick = () => {
+        videoState.series = decodeURIComponent(f.dataset.series);
+        renderVideos(panel);
+      });
+      return;
+    }
+
+    let url;
+    if (videoState.view === 'continue') url = '/api/videos/continue?limit=40';
+    else if (videoState.view === 'recent') url = '/api/videos/recent?days=30&limit=40';
+    else url = '/api/videos?kind=movie&limit=120&q=' + encodeURIComponent(videoState.q || '');
+    const data = await (await api(url)).json();
+    const items = Array.isArray(data) ? data : (data.items || []);
+    if (!items.length) {
+      body.innerHTML = '<p class="muted">没有内容（检查根目录，或点「重新扫描」）</p>';
+      return;
+    }
+    body.innerHTML = '<div class="vgrid">' + items.map(videoCard).join('') + '</div>';
+    body.querySelectorAll('[data-vid]').forEach(f => f.onclick = () => openVideoPlayer(Number(f.dataset.vid)));
+  } catch (e) {
+    body.innerHTML = '<p class="error">加载失败：' + e + '</p>';
+  }
+}
+
+function bindVideosToolbar(panel) {
+  const scan = panel.querySelector('#vRescan');
+  if (scan) scan.onclick = async () => {
+    try {
+      await api('/api/videos/rescan', { method: 'POST' });
+      alert('已开始扫描（进度可稍后刷新查看）');
+    } catch (e) { alert('触发失败：' + e); }
+    setTimeout(() => renderVideos(panel), 1500);
+  };
+  const view = panel.querySelector('#vView');
+  if (view) view.onchange = () => {
+    videoState.view = view.value;
+    videoState.series = '';
+    renderVideos(panel);
+  };
+  const search = panel.querySelector('#vSearch');
+  if (search) search.onchange = () => {
+    videoState.q = search.value.trim();
+    renderVideos(panel);
+  };
+  const back = panel.querySelector('#vBack');
+  if (back) back.onclick = () => { videoState.series = ''; renderVideos(panel); };
+}
+
+/** 播放器：Range 直连 + 每 10 秒上报进度 + 字幕轨 */
+async function openVideoPlayer(id) {
+  let info;
+  try { info = await (await api('/api/videos/item?id=' + id)).json(); }
+  catch (e) { alert('读取失败：' + e); return; }
+  let overlay = document.getElementById('videoPlayer');
+  if (overlay) overlay.remove();
+  overlay = document.createElement('div');
+  overlay.id = 'videoPlayer';
+  overlay.className = 'modal';
+  const title = info.kind === 'episode'
+    ? `${info.seriesName} ${info.episodeLabel || ''}` : `${info.title}${info.year ? ' (' + info.year + ')' : ''}`;
+  let tracks = '';
+  (info.subtitles || []).forEach(s => {
+    if (s.webPlayable)
+      tracks += `<track kind="subtitles" label="${s.name}" srclang="zh" src="${s.url}&token=${encodeURIComponent(state.token)}">`;
+  });
+  overlay.innerHTML = '<div class="modal-box wide"><h3>' + title + '</h3>' +
+    `<video id="vPlayer" controls autoplay playsinline style="width:100%;max-height:70vh;background:#000"` +
+    ` src="/api/videos/stream?id=${info.id}&token=${encodeURIComponent(state.token)}">${tracks}</video>` +
+    '<div class="muted" id="vHint"></div>' +
+    '<div class="modal-actions"><button id="vClose">关闭</button></div></div>';
+  document.body.appendChild(overlay);
+  overlay.onclick = (e) => { if (e.target === overlay) closeVideoPlayer(); };
+  overlay.querySelector('#vClose').onclick = closeVideoPlayer;
+
+  const player = overlay.querySelector('#vPlayer');
+  const hint = overlay.querySelector('#vHint');
+  if (info.positionMs > 5000 && !info.watched) {
+    player.currentTime = info.positionMs / 1000;
+    hint.textContent = '已从上次位置继续播放';
+  }
+  const report = async (force) => {
+    const position = Math.floor((player.currentTime || 0) * 1000);
+    const duration = Math.floor((player.duration || info.durationMs / 1000 || 0) * 1000);
+    const watched = player.ended;
+    try {
+      await api('/api/videos/progress', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: info.id, positionMs: position, durationMs: duration, watched }) });
+    } catch (e) { /* 忽略 */ }
+  };
+  let last = 0;
+  player.ontimeupdate = () => {
+    const now = Date.now();
+    if (now - last > 10000) { last = now; report(false); }
+  };
+  player.onended = () => report(true);
+  const closeTimer = setInterval(() => {
+    if (!document.getElementById('videoPlayer')) { clearInterval(closeTimer); report(false); }
+  }, 5000);
+}
+
+function closeVideoPlayer() {
+  const overlay = document.getElementById('videoPlayer');
+  if (overlay) overlay.remove();
 }
 
 /*==================== 文件管理器（按共享） ====================*/

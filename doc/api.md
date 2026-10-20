@@ -129,6 +129,27 @@
 | GET | `/api/media/dedup` | 登录 | 扫描状态与分组结果 `{running,processed,total,groups[]}` |
 | POST | `/api/media/dedup/delete` | 登录 | 删除选定重复项 `{paths:[]}`（优先移入回收站） |
 
+## 影视库（Plex 式：电影 / 剧集）
+
+> 与相册、网盘是**三套独立数据**：影视库只扫 `[Video] roots`，相册只扫 `[Media] scanDir`，
+> 网盘只认 `[Files]`。详情见 `doc/design.md`「影视库」。
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/api/videos?kind=&q=&sort=&limit=&offset=` | 登录 | 列表 `{total,items[]}`（含本人进度）；`sort=title\|year_desc\|added_desc` |
+| GET | `/api/videos/status` | 登录 | `{scanning,progress,movies,episodes,roots}` |
+| POST | `/api/videos/rescan` | 登录 | 触发后台扫描（202；进行中 409） |
+| GET | `/api/videos/series?q=&limit=` | 登录 | 剧集汇总（季数/集数/封面色） |
+| GET | `/api/videos/series/<key>` | 登录 | 某剧全部集（按季/集排序，含本人进度） |
+| GET | `/api/videos/series/poster?key=` | 登录 | 剧集封面 |
+| GET | `/api/videos/recent?days=&limit=` | 登录 | 最近入库 |
+| GET | `/api/videos/continue?limit=` | 登录 | 继续观看（有进度、未看完） |
+| GET | `/api/videos/item?id=` | 登录 | 详情 + 本人进度 + 字幕列表（`webPlayable` 标记） |
+| GET | `/api/videos/poster?id=` | 登录 | 封面（抽帧生成或本地 poster.jpg） |
+| GET | `/api/videos/stream?id=` | 登录 | 原文件播放（支持 Range/206） |
+| GET | `/api/videos/subtitle?id=&index=` | 登录 | 外挂字幕；SRT 自动转 WebVTT |
+| POST | `/api/videos/progress` | 登录 | `{id,positionMs,durationMs,watched}`；≥95% 自动标记看完 |
+
 ## AI 识别结果（外部 AI 回写）
 
 > 完整契约（字段语义、幂等与过期判定、参考客户端）见 `doc/ai-api.md`。

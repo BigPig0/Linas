@@ -1,6 +1,7 @@
 add_subdirectory(core)
 add_subdirectory(metadata)
 add_subdirectory(media)
+add_subdirectory(video)
 add_subdirectory(storage)
 add_subdirectory(auth)
 add_subdirectory(share)

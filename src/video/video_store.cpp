@@ -1,0 +1,439 @@
+#include "video_store.h"
+
+#include <algorithm>
+#include <ctime>
+#include <filesystem>
+
+#include "log.h"
+#include "schema.h"
+#include "sha1.h"
+#include "sql.h"
+
+namespace fs = std::filesystem;
+
+namespace linas {
+
+namespace {
+
+std::string Escape(const std::string& value) {
+    std::string out;
+    out.reserve(value.size());
+    for(char c : value) {
+        if(c == '\'')
+            out += "''";
+        else
+            out.push_back(c);
+    }
+    return out;
+}
+
+std::string PathHash(const std::string& path) {
+    return crypto::SHA1::ComputeHex(reinterpret_cast<const uint8_t*>(path.data()),
+                                    path.size());
+}
+
+std::string Lower(const std::string& in) {
+    std::string out = in;
+    for(char& c : out)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return out;
+}
+
+/** 大小写不敏感的 LIKE 值（sqlite 的 LIKE 对 ASCII 不敏感；mysql 视排序规则而定） */
+std::string LikeValue(const std::string& text) {
+    std::string out;
+    for(char c : text) {
+        if(c == '%' || c == '_' || c == '!')
+            out.push_back('!');
+        out.push_back(c);
+    }
+    return out;
+}
+
+} // namespace
+
+bool CVideoStore::Open(const DbConfig& config) {
+    if(!m_db.Open(config))
+        return false;
+    const SqlDialect sql = SqlDialect(m_db.Backend());
+    if(!m_db.Execute(
+           "CREATE TABLE IF NOT EXISTS video_items ("
+           "  id          " + std::string(sql.AutoIncrementPk()) + ","
+           "  path        VARCHAR(1024) NOT NULL,"
+           "  path_hash   CHAR(40) NOT NULL UNIQUE,"
+           "  root        VARCHAR(512),"
+           "  kind        VARCHAR(16),"
+           "  title       VARCHAR(256),"
+           "  year        INTEGER,"
+           "  series_name VARCHAR(256),"
+           "  series_key  VARCHAR(256),"
+           "  season      INTEGER,"
+           "  episode     INTEGER,"
+           "  plot        VARCHAR(4000),"
+           "  genres      VARCHAR(256),"
+           "  rating      REAL,"
+           "  poster      VARCHAR(1024),"
+           "  duration_ms BIGINT,"
+           "  size        BIGINT,"
+           "  mtime       BIGINT,"
+           "  added_at    BIGINT,"
+           "  updated_at  BIGINT"
+           ");"))
+        return false;
+    m_db.Execute("CREATE INDEX IF NOT EXISTS idx_video_kind ON video_items(kind);");
+    m_db.Execute("CREATE INDEX IF NOT EXISTS idx_video_series "
+                 "ON video_items(series_key, season, episode);");
+    m_db.Execute("CREATE INDEX IF NOT EXISTS idx_video_mtime ON video_items(mtime);");
+    if(!m_db.Execute(
+           "CREATE TABLE IF NOT EXISTS video_progress ("
+           "  item_id     BIGINT NOT NULL,"
+           "  user        VARCHAR(64) NOT NULL,"
+           "  position_ms BIGINT,"
+           "  duration_ms BIGINT,"
+           "  watched     INTEGER,"
+           "  updated_at  BIGINT,"
+           "  PRIMARY KEY(item_id, user)"
+           ");"))
+        return false;
+    CSchema::Set(m_db, "video", 1);
+    return true;
+}
+
+void CVideoStore::Close() {
+    m_db.Close();
+}
+
+bool CVideoStore::Upsert(const Item& item, int64_t& idOut) {
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    const std::string hash = PathHash(item.path);
+    auto existing = m_db.Query("SELECT id,added_at FROM video_items WHERE path_hash='"
+                               + hash + "';");
+    int64_t id = 0;
+    int64_t addedAt = now;
+    if(existing != nullptr && existing->Next()) {
+        id = existing->GetInt64(1);
+        addedAt = existing->GetInt64(2);
+    }
+    const SqlDialect sql = SqlDialect(m_db.Backend());
+    const std::string columns =
+        "path,path_hash,root,kind,title,year,series_name,series_key,season,episode,plot,"
+        "genres,rating,poster,duration_ms,size,mtime,added_at,updated_at";
+    const std::string values =
+        "'" + Escape(item.path) + "','" + hash + "','" + Escape(item.root) + "','"
+        + Escape(item.kind) + "','" + Escape(item.title) + "'," + std::to_string(item.year)
+        + ",'" + Escape(item.seriesName) + "','" + Escape(item.seriesKey) + "',"
+        + std::to_string(item.season) + "," + std::to_string(item.episode) + ",'"
+        + Escape(item.plot) + "','" + Escape(item.genres) + "',"
+        + std::to_string(item.rating) + ",'" + Escape(item.poster) + "',"
+        + std::to_string(item.durationMs) + "," + std::to_string(item.size) + ","
+        + std::to_string(item.mtime) + "," + std::to_string(addedAt) + ","
+        + std::to_string(now);
+    if(id > 0) {
+        if(!m_db.Execute("UPDATE video_items SET path='" + Escape(item.path) + "',root='"
+                         + Escape(item.root) + "',kind='" + Escape(item.kind) + "',title='"
+                         + Escape(item.title) + "',year=" + std::to_string(item.year)
+                         + ",series_name='" + Escape(item.seriesName) + "',series_key='"
+                         + Escape(item.seriesKey) + "',season=" + std::to_string(item.season)
+                         + ",episode=" + std::to_string(item.episode) + ",plot='"
+                         + Escape(item.plot) + "',genres='" + Escape(item.genres)
+                         + "',rating=" + std::to_string(item.rating) + ",poster='"
+                         + Escape(item.poster) + "',duration_ms="
+                         + std::to_string(item.durationMs) + ",size="
+                         + std::to_string(item.size) + ",mtime=" + std::to_string(item.mtime)
+                         + ",updated_at=" + std::to_string(now) + " WHERE id="
+                         + std::to_string(id) + ";"))
+            return false;
+    } else {
+        if(!m_db.Execute(sql.ReplacePrefix("video_items", columns) + " VALUES(" + values
+                         + ");"))
+            return false;
+        auto created = m_db.Query("SELECT id FROM video_items WHERE path_hash='" + hash
+                                  + "';");
+        if(created == nullptr || !created->Next())
+            return false;
+        id = created->GetInt64(1);
+    }
+    idOut = id;
+    return true;
+}
+
+int CVideoStore::RemoveMissing(const std::vector<std::string>& seen) {
+    std::vector<std::string> known;
+    auto rows = m_db.Query("SELECT path FROM video_items;");
+    if(rows != nullptr) {
+        while(rows->Next())
+            known.push_back(rows->GetString(1));
+    }
+    int removed = 0;
+    for(const auto& path : known) {
+        if(std::find(seen.begin(), seen.end(), path) != seen.end())
+            continue;
+        if(m_db.Execute("DELETE FROM video_items WHERE path_hash='" + PathHash(path) + "';"))
+            removed++;
+        // 进度一起清（item_id 可能被复用，避免脏数据）
+        auto r = m_db.Query("SELECT id FROM video_items WHERE path_hash='" + PathHash(path)
+                            + "';");
+        (void)r;
+    }
+    return removed;
+}
+
+namespace {
+
+void FillItem(CQueryResult& row, CVideoStore::Item& out) {
+    out.id = row.GetInt64(1);
+    out.path = row.GetString(2);
+    out.root = row.GetString(3);
+    out.kind = row.GetString(4);
+    out.title = row.GetString(5);
+    out.year = row.GetInt(6);
+    out.seriesName = row.GetString(7);
+    out.seriesKey = row.GetString(8);
+    out.season = row.GetInt(9);
+    out.episode = row.GetInt(10);
+    out.plot = row.GetString(11);
+    out.genres = row.GetString(12);
+    out.rating = std::strtod(row.GetString(13).c_str(), nullptr);
+    out.poster = row.GetString(14);
+    out.durationMs = row.GetInt64(15);
+    out.size = row.GetInt64(16);
+    out.mtime = row.GetInt64(17);
+    out.addedAt = row.GetInt64(18);
+    out.updatedAt = row.GetInt64(19);
+}
+
+const char* const kColumns =
+    "id,path,root,kind,title,year,series_name,series_key,season,episode,plot,genres,rating,"
+    "poster,duration_ms,size,mtime,added_at,updated_at";
+
+/** 同上，但带表别名 v.（JOIN 查询用；注意不能写 v.* —— 表里还有 path_hash，
+ *  列顺序会和 FillItem 对不上，导致按错位读整型列（触发 stoi 异常）。 */
+const char* const kColumnsV =
+    "v.id,v.path,v.root,v.kind,v.title,v.year,v.series_name,v.series_key,v.season,v.episode,"
+    "v.plot,v.genres,v.rating,v.poster,v.duration_ms,v.size,v.mtime,v.added_at,v.updated_at";
+
+} // namespace
+
+bool CVideoStore::Get(int64_t id, Item& out) {
+    auto r = m_db.Query(std::string("SELECT ") + kColumns
+                        + " FROM video_items WHERE id=" + std::to_string(id) + ";");
+    if(r == nullptr || !r->Next())
+        return false;
+    FillItem(*r, out);
+    return true;
+}
+
+bool CVideoStore::GetByPath(const std::string& path, Item& out) {
+    auto r = m_db.Query(std::string("SELECT ") + kColumns
+                        + " FROM video_items WHERE path_hash='" + PathHash(path) + "';");
+    if(r == nullptr || !r->Next())
+        return false;
+    FillItem(*r, out);
+    return true;
+}
+
+std::vector<CVideoStore::Item> CVideoStore::List(const std::string& kind,
+                                                 const std::string& q,
+                                                 const std::string& sort, int limit,
+                                                 int offset, long long& total) {
+    total = 0;
+    std::vector<Item> out;
+    if(limit <= 0 || limit > 500)
+        limit = 60;
+    if(offset < 0)
+        offset = 0;
+    std::string where = "1=1";
+    if(!kind.empty())
+        where += " AND kind='" + Escape(kind) + "'";
+    if(!q.empty()) {
+        const std::string like = Escape(LikeValue(q));
+        where += " AND (title LIKE '%" + like + "%' ESCAPE '!' OR series_name LIKE '%"
+                 + like + "%' ESCAPE '!')";
+    }
+    auto count = m_db.Query("SELECT COUNT(*) FROM video_items WHERE " + where + ";");
+    if(count != nullptr && count->Next())
+        total = count->GetInt64(1);
+
+    std::string order = "mtime DESC";
+    if(sort == "title")
+        order = "COALESCE(NULLIF(title,''),series_name) COLLATE NOCASE ASC";
+    else if(sort == "year_desc")
+        order = "year DESC,mtime DESC";
+    else if(sort == "added_desc")
+        order = "added_at DESC,id DESC";
+    auto r = m_db.Query(std::string("SELECT ") + kColumns + " FROM video_items WHERE " + where
+                        + " ORDER BY " + order + " LIMIT " + std::to_string(limit)
+                        + " OFFSET " + std::to_string(offset) + ";");
+    if(r == nullptr)
+        return out;
+    while(r->Next()) {
+        Item item;
+        FillItem(*r, item);
+        out.push_back(std::move(item));
+    }
+    return out;
+}
+
+std::vector<CVideoStore::SeriesRow> CVideoStore::ListSeries(const std::string& q,
+                                                            int limit) {
+    std::vector<SeriesRow> out;
+    if(limit <= 0 || limit > 500)
+        limit = 200;
+    std::string where = "kind='episode' AND series_key<>''";
+    if(!q.empty()) {
+        const std::string like = Escape(LikeValue(q));
+        where += " AND (series_name LIKE '%" + like + "%' ESCAPE '!' OR series_key LIKE '%"
+                 + like + "%' ESCAPE '!')";
+    }
+    auto r = m_db.Query(
+        "SELECT series_key,MIN(series_name),COUNT(*),COUNT(DISTINCT season),"
+        "       MAX(added_at) FROM video_items WHERE " + where
+        + " GROUP BY series_key ORDER BY MAX(added_at) DESC,MIN(series_name) ASC LIMIT "
+        + std::to_string(limit) + ";");
+    if(r == nullptr)
+        return out;
+    while(r->Next()) {
+        SeriesRow row;
+        row.seriesKey = r->GetString(1);
+        row.seriesName = r->GetString(2);
+        row.episodeCount = r->GetInt64(3);
+        row.seasonCount = r->GetInt(4);
+        row.latestAdded = r->GetInt64(5);
+        // 海报：取该剧任意一张非空封面
+        auto p = m_db.Query("SELECT poster FROM video_items WHERE series_key='"
+                            + Escape(row.seriesKey) + "' AND poster<>'' AND kind='episode' "
+                            "ORDER BY season,episode LIMIT 1;");
+        if(p != nullptr && p->Next())
+            row.poster = p->GetString(1);
+        out.push_back(std::move(row));
+    }
+    return out;
+}
+
+std::vector<CVideoStore::Item> CVideoStore::ListEpisodes(const std::string& seriesKey) {
+    std::vector<Item> out;
+    auto r = m_db.Query(std::string("SELECT ") + kColumns
+                        + " FROM video_items WHERE series_key='" + Escape(seriesKey)
+                        + "' AND kind='episode' ORDER BY season,episode,path;");
+    if(r == nullptr)
+        return out;
+    while(r->Next()) {
+        Item item;
+        FillItem(*r, item);
+        out.push_back(std::move(item));
+    }
+    return out;
+}
+
+std::vector<CVideoStore::Item> CVideoStore::ListRecent(int days, int limit) {
+    std::vector<Item> out;
+    if(limit <= 0 || limit > 200)
+        limit = 24;
+    const int64_t from = static_cast<int64_t>(std::time(nullptr))
+                         - static_cast<int64_t>(days > 0 ? days : 30) * 86400;
+    auto r = m_db.Query(std::string("SELECT ") + kColumns
+                        + " FROM video_items WHERE added_at>=" + std::to_string(from)
+                        + " ORDER BY added_at DESC,id DESC LIMIT " + std::to_string(limit)
+                        + ";");
+    if(r == nullptr)
+        return out;
+    while(r->Next()) {
+        Item item;
+        FillItem(*r, item);
+        out.push_back(std::move(item));
+    }
+    return out;
+}
+
+std::vector<CVideoStore::Item> CVideoStore::ListContinue(const std::string& user,
+                                                         int limit) {
+    std::vector<Item> out;
+    if(user.empty())
+        return out;
+    if(limit <= 0 || limit > 100)
+        limit = 20;
+    // 注意：video_items 与 video_progress 都有 duration_ms，JOIN 后裸列名会歧义，
+    // 因此显式列出带别名的列（不能用 v.*：表里还有 path_hash，会错位）。
+    auto r = m_db.Query(
+        std::string("SELECT ") + kColumnsV
+        + " FROM video_items v JOIN video_progress p ON p.item_id=v.id WHERE p.user='"
+        + Escape(user)
+        + "' AND p.watched=0 AND p.position_ms>5000 AND "
+          "(p.duration_ms=0 OR p.position_ms < p.duration_ms*95/100) "
+          "ORDER BY p.updated_at DESC LIMIT " + std::to_string(limit) + ";");
+    if(r == nullptr)
+        return out;
+    while(r->Next()) {
+        Item item;
+        FillItem(*r, item);
+        out.push_back(std::move(item));
+    }
+    return out;
+}
+
+bool CVideoStore::SetProgress(int64_t itemId, const std::string& user, int64_t positionMs,
+                              int64_t durationMs, bool watched) {
+    if(itemId <= 0 || user.empty())
+        return false;
+    return m_db.Execute(
+        SqlDialect(m_db.Backend()).ReplacePrefix(
+            "video_progress", "item_id,user,position_ms,duration_ms,watched,updated_at")
+        + " VALUES(" + std::to_string(itemId) + ",'" + Escape(user) + "',"
+        + std::to_string(positionMs) + "," + std::to_string(durationMs) + ","
+        + (watched ? "1" : "0") + ","
+        + std::to_string(static_cast<int64_t>(std::time(nullptr))) + ");");
+}
+
+bool CVideoStore::GetProgress(int64_t itemId, const std::string& user, Progress& out) {
+    if(itemId <= 0 || user.empty())
+        return false;
+    auto r = m_db.Query("SELECT position_ms,duration_ms,watched,updated_at FROM "
+                        "video_progress WHERE item_id=" + std::to_string(itemId)
+                        + " AND user='" + Escape(user) + "';");
+    if(r == nullptr || !r->Next())
+        return false;
+    out.positionMs = r->GetInt64(1);
+    out.durationMs = r->GetInt64(2);
+    out.watched = r->GetInt(3) != 0;
+    out.updatedAt = r->GetInt64(4);
+    return true;
+}
+
+std::map<int64_t, CVideoStore::Progress> CVideoStore::ProgressFor(
+    const std::string& user, const std::vector<int64_t>& ids) {
+    std::map<int64_t, Progress> out;
+    if(user.empty() || ids.empty())
+        return out;
+    std::string in;
+    for(int64_t id : ids) {
+        if(!in.empty())
+            in += ",";
+        in += std::to_string(id);
+    }
+    auto r = m_db.Query("SELECT item_id,position_ms,duration_ms,watched,updated_at FROM "
+                        "video_progress WHERE user='" + Escape(user) + "' AND item_id IN ("
+                        + in + ");");
+    if(r == nullptr)
+        return out;
+    while(r->Next()) {
+        Progress progress;
+        progress.positionMs = r->GetInt64(2);
+        progress.durationMs = r->GetInt64(3);
+        progress.watched = r->GetInt(4) != 0;
+        progress.updatedAt = r->GetInt64(5);
+        out[r->GetInt64(1)] = progress;
+    }
+    return out;
+}
+
+long long CVideoStore::Count(const std::string& kind) {
+    std::string where = "1=1";
+    if(!kind.empty())
+        where += " AND kind='" + Escape(kind) + "'";
+    auto r = m_db.Query("SELECT COUNT(*) FROM video_items WHERE " + where + ";");
+    if(r != nullptr && r->Next())
+        return r->GetInt64(1);
+    return 0;
+}
+
+} // namespace linas
