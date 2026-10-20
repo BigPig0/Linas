@@ -12,6 +12,7 @@
 
 #include "auth_manager.h"
 #include "share.h"
+#include "config.h"
 #include "share_path.h"
 #include "share_access.h"
 #include "share_config.h"
@@ -491,4 +492,93 @@ TEST_CASE(Share_Validate_DuplicateNameAndDirectory) {
 
     fs::remove_all(dirA);
     fs::remove_all(dirB);
+}
+
+/*==================== 共享配置解析（ParseSharesFromConfig）====================*/
+
+namespace {
+
+/** 用临时 conf 覆盖全局配置；析构时恢复为「空配置」（全部回落到默认值） */
+class ScopedConfig {
+public:
+    explicit ScopedConfig(const std::string& content) {
+        const std::string path = "/tmp/linas_test_parse_shares.conf";
+        { std::ofstream out(path, std::ios::trunc); out << content; }
+        m_ok = CConfig::Load(path);
+    }
+    ~ScopedConfig() {
+        const std::string empty = "/tmp/linas_test_empty.conf";
+        { std::ofstream out(empty, std::ios::trunc); }
+        CConfig::Load(empty);
+    }
+    bool ok() const { return m_ok; }
+
+private:
+    bool m_ok = false;
+};
+
+} // namespace
+
+TEST_CASE(Share_Parse_FullFields) {
+    ScopedConfig config(
+        "[Share]\n"
+        "shares=media, backup$\n"
+        "[Share.media]\n"
+        "path=/srv/media\n"
+        "writable=true\n"
+        "roles=admin,vip\n"
+        "users=alice, bob\n"
+        "services=ftp, webdav\n"
+        "[Share.backup$]\n"
+        "path=/srv/backup\n"
+        "writable=false\n");
+    CHECK(config.ok());
+    const auto shares = ParseSharesFromConfig();
+    CHECK_EQ(shares.size(), static_cast<size_t>(2));
+    CHECK_EQ(shares[0].name, std::string("media"));
+    CHECK_EQ(shares[0].path, std::string("/srv/media"));
+    CHECK(shares[0].writable);
+    CHECK_EQ(shares[0].roles.size(), static_cast<size_t>(2));
+    CHECK_EQ(shares[0].roles[1], std::string("vip"));
+    CHECK_EQ(shares[0].users.size(), static_cast<size_t>(2));
+    CHECK_EQ(shares[0].users[1], std::string("bob"));    // 已去空白
+    CHECK_EQ(shares[0].services.size(), static_cast<size_t>(2));
+    CHECK_EQ(shares[0].services[0], std::string("ftp")); // 已小写化
+    CHECK_EQ(shares[1].name, std::string("backup$"));
+    CHECK(!shares[1].writable);
+}
+
+TEST_CASE(Share_Parse_SkipsEntryWithoutPath) {
+    ScopedConfig config(
+        "[Share]\n"
+        "shares=good,bad\n"
+        "[Share.good]\n"
+        "path=/srv/good\n"
+        "[Share.bad]\n"
+        "writable=true\n");
+    CHECK(config.ok());
+    const auto shares = ParseSharesFromConfig();
+    CHECK_EQ(shares.size(), static_cast<size_t>(1));
+    CHECK_EQ(shares[0].name, std::string("good"));
+}
+
+TEST_CASE(Share_Parse_EmptyListAndDefaults) {
+    {
+        ScopedConfig config("[Share]\nshares=\n");
+        CHECK(config.ok());
+        CHECK(ParseSharesFromConfig().empty());
+    }
+    {
+        ScopedConfig defaults(
+            "[Share]\n"
+            "shares=solo\n"
+            "[Share.solo]\n"
+            "path=/srv/solo\n");             // 未写 writable → 默认 true
+        CHECK(defaults.ok());
+        const auto shares = ParseSharesFromConfig();
+        CHECK_EQ(shares.size(), static_cast<size_t>(1));
+        CHECK(shares[0].writable);
+        CHECK(shares[0].roles.empty());
+        CHECK(shares[0].services.empty());
+    }
 }

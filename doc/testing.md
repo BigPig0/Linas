@@ -4,8 +4,8 @@ Linas 的自动化回归分三层，一条命令可跑完：
 
 | 层 | 位置 | 覆盖 | 耗时 |
 |---|---|---|---|
-| 单元测试 | `tests/test_*.cpp`（`linas_test_runner`） | 纯逻辑：配置写回、SQL 方言、权限矩阵、回收站、分享链接、文件签名、地理索引、备份差异清单、指标分桶、口令强度 | < 2s |
-| 端到端冒烟 | `tests/e2e/smoke.py` | 真实 `linas-share` + `linas-web` 进程：API、Range、文件管理器、回收站、分享链接、备份浏览/恢复、重复检测、转封装、**WebDAV（PROPFIND/PUT/GET/Range/MKCOL/DELETE/鉴权/越界）**、**SFTP（上传/下载/删除）**、FTP | ~25s |
+| 单元测试 | `tests/test_*.cpp`（`linas_test_runner`，97 例） | 纯逻辑：配置写回、SQL 方言、权限矩阵、回收站、分享链接、文件签名、地理索引、备份差异清单、指标分桶、口令强度 | < 2s |
+| 端到端冒烟 | `tests/e2e/smoke.py`（91 项） | 真实 `linas-share` + `linas-web` 进程：API、Range、文件管理器、回收站、分享链接、备份浏览/恢复、重复检测、转封装、**WebDAV（PROPFIND/PUT/GET/Range/MKCOL/DELETE/鉴权/越界）**、**SFTP（上传/下载/删除）**、FTP | ~25s |
 | 通知通道 | `tests/e2e/notify.py` | 内置假 Webhook/假 SMTP：备份失败与健康降级通知的 JSON 与邮件头/正文 | ~20s |
 | 依赖回归 | `uvnetplus/test_runner` | 网络库 141 个用例（uvnetplus 自带） | ~4 分钟 |
 
@@ -56,7 +56,7 @@ SKIP_E2E=1 bash scripts/coverage.sh # 只跑单测（更快）
 
 - 脚本会自动选用与 `g++` **同版本**的 `gcov-N`（版本不匹配时 gcov 会拒绝读取 `.gcno`）。
 - 报告按源文件列出「行覆盖」，按覆盖率升序、最差在前，末尾给合计与分档分布。
-- 当前基线：**6430/10577 = 60.8%**（35 个实现文件）。覆盖率低的主要是
+- 当前基线：约 **61%**（97 个单测 + 91 项 e2e 之后；跑 `scripts/coverage.sh` 取最新值）（35 个实现文件）。覆盖率低的主要是
   `api_server.cpp` 的边角分支、`exif_parser`（薄封装）与 `backup/storage` 的
   运维分支；纯逻辑模块（`sql`/`bandwidth`/`share_access`/`metrics_bucket`/`event_bus`）为 100%。
   加入 WebDAV/SFTP 的 e2e 后，`share/webdav_share.cpp` 从 0% 提升到 55.4%。

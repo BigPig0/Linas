@@ -9,6 +9,10 @@ std::string g_file;   // 当前配置文件路径
 } // namespace
 
 bool CConfig::Load(const std::string& file) {
+    // 切换到另一个配置文件时必须先清缓存：util::Settings 是惰性读取并带进程内缓存，
+    // 否则会读到上一个文件的旧值（测试里换配置、以及将来支持多配置时都会踩到）。
+    if(file != g_file)
+        util::Settings::clearCache();
     const bool ok = util::Settings::loadFromProfile(file);
     if(ok)
         g_file = file;

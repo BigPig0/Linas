@@ -329,6 +329,30 @@ def main():
         check(archive.read("docs/readme.txt") == b"hello\n", "ZIP 内容与原文件一致")
         check(all(".linas-trash" not in n for n in archive.namelist()), "ZIP 不含回收站")
 
+        # ---- 版本化备份轮转（keepCount=2，跑 3 次应只留 2 个版本）----
+        snap_target = os.path.join(work, "snapshots")
+        code, _, _ = http("POST", base + "/api/backup/tasks", token=token,
+                          data={"name": "e2e_snap", "source": media, "target": snap_target,
+                                "interval": 0, "snapshot": True, "keepCount": 2,
+                                "enabled": True})
+        check(code == 201, "创建版本化备份任务")
+        for attempt in range(3):
+            http("POST", base + "/api/backup/run", token=token, data={"name": "e2e_snap"})
+            for _ in range(60):
+                time.sleep(0.2)
+                task = next((t for t in json.loads(
+                    http("GET", base + "/api/backup/tasks", token=token)[1])
+                    if t["name"] == "e2e_snap"), {})
+                if task.get("lastRun") and not task.get("running"):
+                    break
+            time.sleep(1.1)                     # 版本目录按秒命名，确保下一次是新的时间戳
+        versions = sorted(d for d in os.listdir(snap_target)
+                          if os.path.isdir(os.path.join(snap_target, d)))
+        check(len(versions) == 2, "轮转后仅保留 keepCount=2 个版本（实际 %d）" % len(versions))
+        if versions:
+            newest = os.path.join(snap_target, versions[-1])
+            check(os.path.isdir(os.path.join(newest, "docs")), "最新版本内容完整")
+
         # ---- 分享链接 ----
         code, body, _ = http("POST", base + "/api/share-links", token=token,
                              data={"share": "public", "path": "docs/readme.txt"})
