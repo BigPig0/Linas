@@ -530,6 +530,9 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - 网盘是一个**单一根**的伪共享：`ResolveSharePath` 对空共享名返回 `[Files] root` 的
   `ShareDef`（任意登录用户可读写，`[Files] writable=false` 可改只读），因此现有
   上传/下载/Range/建目录/改名/删除/打包 ZIP/回收站全部复用，无需第二套代码。
+- **私人空间隔离**：`ResolveSharePath` 对 `share=@private` 只返回 `<usersRoot>/<当前用户名>`，
+  目录不存在时按需创建；用户名在建号时即校验为 `[A-Za-z0-9._-]`（避免路径穿越/跨平台问题），
+  因此**无法**通过参数读到别人的目录；回收站也各自独立（`<私人目录>/.linas-trash`）。
 - **相册自动归档**：`[Media] inboxDir`（默认 `./inbox`）是收件箱；
   `linas-web` 每 5 秒扫描一次，对稳定 ≥3 秒的媒体文件按**拍摄时间**
   （EXIF `DateTimeOriginal`，缺失用 mtime）移动到 `<scanDir>/YYYY/MM/`，
@@ -539,7 +542,14 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - **路径一律绝对化**：`[Media] scanDir`/`thumbDir` 在初始化时按工作目录转绝对路径（并建目录），
   DB 里只存绝对路径；`/api/media/file` 与 `/api/media/thumb` 对配置根与实际路径都先规范化
   再判包含 —— 否则相对配置（出厂默认 `./photos`）在跨进程/换 cwd 后会失效。
-- `/api/files/roots` 给前端返回「我的文件 + 各个共享」；`/api/media/config` 返回
+- **去重覆盖网盘**：去重扫描不再是「媒体索引里的文件」，而是**按当前用户可见的根**
+  递归枚举：相册 + 公共空间 + 私人空间 + 该用户可读的共享（根的包含关系会去重，
+  避免重复统计）。结果按用户隔离（换人必须自己再扫）；删除时按「文件所属的根」
+  移入对应 `.linas-trash`，并有范围校验（不允许删范围外的文件）。
+- **回收站保留期**：`[Share] trashRetentionDays`（默认 30，0=不清理）。每 6 小时清理一次，
+  覆盖相册/公共空间/每个用户的私人空间/各共享；也可 `POST /api/trash/prune` 立即执行。
+  只删除目录名符合 `YYYYMMDD-HHMMSS` 的条目，其它目录不碰。
+- `/api/files/roots` 给前端返回「私人空间 + 公共空间 + 各个共享」；`/api/media/config` 返回
   `{scanDir,inboxDir,inboxShare,autoOrganize,filesRoot}`，前端据此显示相册上传按钮。
 
 ### 手机相册自动上传（WebDAV）

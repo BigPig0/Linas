@@ -511,6 +511,8 @@ bool CApiServer::HasAccess(const User& user, const std::string& path,
     // 分享链接与回收站：任意登录用户（逐共享判定）
     if(path.rfind("/api/share-links", 0) == 0)
         return true;
+    if(path == "/api/trash/prune")
+        return admin;                        // 全量清理仅管理员
     if(path.rfind("/api/trash", 0) == 0)
         return true;
 
@@ -992,10 +994,20 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         }
         if(path == "/api/files/roots") {
             cJSON* root = cJSON_CreateArray();
+            const std::string usersRoot = CConfig::Get("Files", "usersRoot", "./users");
+            if(!usersRoot.empty() && !user.name.empty()) {
+                cJSON* item = cJSON_CreateObject();
+                cJSON_AddStringToObject(item, "key", "@private");
+                cJSON_AddStringToObject(item, "label", "私人空间");
+                cJSON_AddStringToObject(item, "kind", "private");
+                cJSON_AddBoolToObject(item, "writable",
+                                      CConfig::GetBool("Files", "writable", true));
+                cJSON_AddItemToArray(root, item);
+            }
             {
                 cJSON* item = cJSON_CreateObject();
                 cJSON_AddStringToObject(item, "key", "");
-                cJSON_AddStringToObject(item, "label", "我的文件");
+                cJSON_AddStringToObject(item, "label", "公共空间");
                 cJSON_AddStringToObject(item, "kind", "netdisk");
                 cJSON_AddBoolToObject(item, "writable",
                                       CConfig::GetBool("Files", "writable", true));
@@ -2951,7 +2963,30 @@ bool CApiServer::ResolveSharePath(const User& user, const std::string& shareName
                                   uvNetPlus::Http::CHttpResponse& response) {
     CConfig::Reload();                          // 以磁盘配置为准（在线编辑后即时生效）
     bool found = false;
-    if(shareName.empty() || shareName == "@files") {
+    if(shareName == "@private") {
+        // 私人空间：<usersRoot>/<用户名>，只有本人能访问（其他人连根都看不到）
+        const std::string usersRoot = CConfig::Get("Files", "usersRoot", "./users");
+        bool safe = !user.name.empty() && user.name != "." && user.name != "..";
+        for(char c : user.name) {
+            const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                            || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
+            if(!ok) {
+                safe = false;
+                break;
+            }
+        }
+        if(usersRoot.empty() || !safe) {
+            SendError(response, 403, "私人空间不可用（用户名为空/含非法字符，或未配置 [Files] usersRoot）");
+            return false;
+        }
+        share.name = "@private";
+        share.path = (fs::path(usersRoot) / user.name).string();
+        share.writable = CConfig::GetBool("Files", "writable", true);
+        std::error_code mkEc;
+        fs::create_directories(share.path, mkEc);
+        found = true;
+    }
+    if(!found && (shareName.empty() || shareName == "@files")) {
         // 网盘：与「共享」是两套东西 —— 单一根目录（[Files] root），任意登录用户可读写，
         // 上传时由用户自己选择/新建子目录。
         share.name = "@files";
@@ -3663,6 +3698,45 @@ void CApiServer::HandlePublicLink(uvNetPlus::Http::CHttpMsg& msg,
 
 
 
+/*====================== 回收站保留期 ======================*/
+
+int CApiServer::PruneTrashes(bool verbose) {
+    const int days = CConfig::GetInt("Share", "trashRetentionDays", 0);
+    if(days <= 0)
+        return 0;
+    CConfig::Reload();
+    std::vector<ShareDef> roots;
+    auto add = [&roots](const std::string& path, const std::string& name) {
+        if(path.empty())
+            return;
+        ShareDef share;
+        share.name = name;
+        share.path = path;
+        share.writable = true;
+        roots.push_back(std::move(share));
+    };
+    add(CConfig::Get("Media", "scanDir", "./photos"), "@album");
+    add(CConfig::Get("Files", "root", "./files"), "@public");
+    const std::string usersRoot = CConfig::Get("Files", "usersRoot", "./users");
+    if(!usersRoot.empty()) {
+        if(auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"))) {
+            for(const auto& user : auth->ListUsers())
+                add((fs::path(usersRoot) / user.name).string(), "@private:" + user.name);
+        }
+    }
+    for(const auto& share : ParseSharesFromConfig())
+        add(share.path, share.name);
+
+    int total = 0;
+    for(const auto& root : roots) {
+        const int removed = CShareTrash::PruneOlderThan(root, days);
+        if(verbose && removed > 0)
+            LINAS_INFO("回收站清理 %s：%d 个条目", root.name.c_str(), removed);
+        total += removed;
+    }
+    return total;
+}
+
 /*====================== AI 识别结果 ======================*/
 
 namespace {
@@ -4141,7 +4215,7 @@ namespace {
 struct DedupJob {
     uv_work_t                            req{};
     CApiServer*                          self = nullptr;
-    std::vector<std::pair<std::string, uint64_t>> files;
+    std::vector<CApiServer::DedupRoot>   roots;
     std::vector<CApiServer::DedupGroup>  groups;
     std::atomic<int>                     processed{0};
     std::string                          error;
@@ -4149,23 +4223,91 @@ struct DedupJob {
 
 } // namespace
 
-bool CApiServer::StartDedupScan() {
+std::vector<CApiServer::DedupRoot> CApiServer::DedupRootsFor(const User& user) {
+    CConfig::Reload();
+    std::vector<DedupRoot> roots;
+    auto add = [&roots](const std::string& path, const std::string& name, bool writable) {
+        if(path.empty())
+            return;
+        std::error_code ec;
+        const std::string abs = fs::weakly_canonical(fs::path(path), ec).string();
+        if(ec || abs.empty())
+            return;
+        // 已经被更上层的根覆盖就跳过（避免同一文件被重复统计）
+        for(const auto& existing : roots) {
+            if(abs == existing.path || (abs.size() > existing.path.size()
+                && abs.compare(0, existing.path.size(), existing.path) == 0
+                && abs[existing.path.size()] == '/'))
+                return;
+        }
+        DedupRoot root;
+        root.path = abs;
+        root.share.name = name;
+        root.share.path = path;
+        root.share.writable = writable;
+        roots.push_back(std::move(root));
+    };
+
+    // 相册（照片/视频）—— 与网盘是两套存储，这里都覆盖
+    add(CConfig::Get("Media", "scanDir", "./photos"), "@album", true);
+    // 公共空间
+    add(CConfig::Get("Files", "root", "./files"), "@public", true);
+    // 私人空间（只有自己）
+    const std::string usersRoot = CConfig::Get("Files", "usersRoot", "./users");
+    if(!usersRoot.empty() && !user.name.empty())
+        add((fs::path(usersRoot) / user.name).string(), "@private", true);
+    // 用户可读的共享
+    for(const auto& share : ParseSharesFromConfig()) {
+        if(!ShareAllows(user, share, ""))
+            continue;
+        add(share.path, share.name, share.writable);
+    }
+    return roots;
+}
+
+bool CApiServer::StartDedupScan(const User& user) {
     if(m_dedupRunning.exchange(true))
         return false;                                // 已在跑
 
     auto job = new DedupJob();
     job->self = this;
     job->req.data = job;                             // uv_queue_work 回调通过 req->data 取回
-    job->files = m_store.ListPathSizes();            // 只取 size>0
-    m_dedupTotal = static_cast<int>(job->files.size());
+    job->roots = DedupRootsFor(user);
+    m_dedupScope = user.name;
+    m_dedupRoots = job->roots;
+    m_dedupTotal = 0;
     m_dedupProcessed = 0;
 
     uv_queue_work(m_app->Loop(), &job->req,
         [](uv_work_t* req) {
             DedupJob* job = static_cast<DedupJob*>(req->data);
-            // 1) 先按大小分组，只有同尺寸的文件才需要算哈希
+            // 1) 枚举所有根下的候选文件（跳过回收站与上传中的临时文件）
+            std::vector<std::pair<std::string, uint64_t>> files;
+            for(const auto& root : job->roots) {
+                std::error_code ec;
+                for(const auto& entry : fs::recursive_directory_iterator(
+                        root.path, fs::directory_options::skip_permission_denied, ec)) {
+                    if(ec)
+                        break;
+                    std::error_code itemEc;
+                    if(!entry.is_regular_file(itemEc))
+                        continue;
+                    if(entry.path().filename().string()
+                           .rfind(".linas-part-", 0) == 0)
+                        continue;
+                    if(CShareTrash::IsTrashPath(entry.path().string()))
+                        continue;
+                    const uint64_t size = static_cast<uint64_t>(entry.file_size(itemEc));
+                    if(itemEc || size == 0)
+                        continue;
+                    files.emplace_back(entry.path().string(), size);
+                }
+            }
+            job->self->m_dedupTotal = static_cast<int>(files.size());
+
+            // 2) 先按大小分组，只有同尺寸的才需要算哈希
             std::map<uint64_t, std::vector<std::string>> bySize;
-            for(const auto& item : job->files)
+            for(const auto& item : files)
                 bySize[item.second].push_back(item.first);
             std::vector<std::string> candidates;
             for(const auto& kv : bySize) {
@@ -4211,8 +4353,9 @@ bool CApiServer::StartDedupScan() {
             }
             self->m_dedupRunning = false;
             self->m_dedupProcessed = self->m_dedupTotal.load();
-            LINAS_INFO("重复文件检测完成：候选 %d 个，重复组 %zu 组",
-                       self->m_dedupTotal.load(), self->m_dedupGroups.size());
+            LINAS_INFO("重复文件检测完成：扫描 %zu 个根，候选 %d 个，重复组 %zu 组",
+                       self->m_dedupRoots.size(), self->m_dedupTotal.load(),
+                       self->m_dedupGroups.size());
             {
                 cJSON* payload = cJSON_CreateObject();
                 cJSON_AddStringToObject(payload, "state", "done");
@@ -4236,21 +4379,32 @@ bool CApiServer::RemoveDuplicate(const std::string& fsPath, std::string& error) 
         error = "文件不存在";
         return false;
     }
-    // 优先移入所属共享的回收站（与文件管理器一致）
-    CConfig::Reload();
-    for(const auto& share : ParseSharesFromConfig()) {
-        const std::string root = fs::weakly_canonical(fs::path(share.path), ec).string();
-        const std::string target = fs::weakly_canonical(fs::path(fsPath), ec).string();
-        if(ec || target.size() <= root.size()
-           || target.compare(0, root.size(), root) != 0)
-            continue;
-        const std::string rel = target.substr(root.size() + 1);
-        if(CShareTrash::Enabled() && CShareTrash::MoveToTrash(share, rel, error))
-            return true;
-        if(!error.empty())
-            return false;
+    const std::string target = fs::weakly_canonical(fs::path(fsPath), ec).string();
+    if(ec) {
+        error = "无法解析路径";
+        return false;
     }
-    fs::remove(fsPath, ec);
+    // 必须落在本次扫描覆盖的某个根内（防止越权删除）
+    const DedupRoot* matched = nullptr;
+    size_t bestLen = 0;
+    for(const auto& root : m_dedupRoots) {
+        if(target.size() > root.path.size()
+           && target.compare(0, root.path.size(), root.path) == 0
+           && target[root.path.size()] == '/' && root.path.size() > bestLen) {
+            matched = &root;
+            bestLen = root.path.size();
+        }
+    }
+    if(matched == nullptr) {
+        error = "路径不在可管理范围内";
+        return false;
+    }
+    const std::string rel = target.substr(matched->path.size() + 1);
+    if(CShareTrash::Enabled() && CShareTrash::MoveToTrash(matched->share, rel, error))
+        return true;
+    if(!error.empty())
+        return false;
+    fs::remove(target, ec);
     if(ec) {
         error = "删除失败: " + ec.message();
         return false;
@@ -4268,7 +4422,7 @@ void CApiServer::HandleDedup(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
     }
 
     if(path == "/api/media/dedup/scan" && msg.method == METHOD::POST) {
-        if(!StartDedupScan()) {
+        if(!StartDedupScan(user)) {
             SendError(response, 409, "扫描已在进行中");
             return;
         }
@@ -4283,6 +4437,19 @@ void CApiServer::HandleDedup(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
 
     if(path == "/api/media/dedup" && msg.method == METHOD::GET) {
         cJSON* root = cJSON_CreateObject();
+        // 结果按用户隔离：换人看必须自己再扫（私人空间不串）
+        const bool mine = (m_dedupScope == user.name);
+        if(!mine) {
+            cJSON_AddBoolToObject(root, "running", false);
+            cJSON_AddNumberToObject(root, "processed", 0);
+            cJSON_AddNumberToObject(root, "total", 0);
+            cJSON_AddNumberToObject(root, "scannedAt", 0);
+            cJSON_AddItemToObject(root, "groups", cJSON_CreateArray());
+            cJSON_AddStringToObject(root, "note", "尚未按当前用户扫描");
+            SendJson(response, root);
+            cJSON_Delete(root);
+            return;
+        }
         cJSON_AddBoolToObject(root, "running", m_dedupRunning.load());
         cJSON_AddNumberToObject(root, "processed", m_dedupProcessed.load());
         cJSON_AddNumberToObject(root, "total", m_dedupTotal.load());
@@ -4330,15 +4497,11 @@ void CApiServer::HandleDedup(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
             SendError(response, 400, "缺少 paths");
             return;
         }
-        const std::string mediaRoot = CConfig::Get("Media", "scanDir", "./media");
+        // 删除前刷新一次可管理范围（含相册/公共/私人/共享），并校验每个路径都在其中
+        m_dedupRoots = DedupRootsFor(user);
         int removed = 0;
         std::string firstError;
         for(const auto& file : files) {
-            if(!IsUnderDir(mediaRoot, file)) {
-                if(firstError.empty())
-                    firstError = "路径不在媒体目录内: " + file;
-                continue;
-            }
             std::string error;
             if(RemoveDuplicate(file, error)) {
                 m_store.RemoveMedia(file);
@@ -5004,6 +5167,19 @@ void CApiServer::HandleTrash(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
         return;
     }
     const std::string shareName = UrlDecode(QueryValue(query, "share"));
+
+    // 回收站保留期：立即清理所有根的过期条目（管理员）
+    if(path == "/api/trash/prune") {
+        if(msg.method != METHOD::POST) {
+            SendError(response, 405, "method not allowed");
+            return;
+        }
+        const int removed = PruneTrashes(true);
+        AuditAdmin("trash.prune", "all", true, std::to_string(removed) + " 个条目");
+        const std::string message = "pruned " + std::to_string(removed);
+        SendOk(response, 200, message.c_str());
+        return;
+    }
 
     if(path == "/api/trash" && msg.method == METHOD::GET) {
         ShareDef share;

@@ -41,6 +41,11 @@ public:
     static bool Enabled();
     /** 路径是否位于回收站内 */
     static bool IsTrashPath(const std::string& fsPath);
+    /**
+     * 清理回收站里超过 days 天的条目（条目目录名为 YYYYMMDD-HHMMSS）。
+     * @return 删除的条目数；days<=0 表示不清理
+     */
+    static int PruneOlderThan(const ShareDef& share, int days);
 
     /** 把共享内 relPath 移入回收站（error 给出原因） */
     static bool MoveToTrash(const ShareDef& share, const std::string& relPath,

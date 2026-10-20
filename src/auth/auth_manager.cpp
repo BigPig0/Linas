@@ -282,10 +282,31 @@ bool CAuthManager::CreateUser(const std::string& name, const std::string& passwo
     return CreateUser(name, password, role, enforcePolicy, ignored);
 }
 
+namespace {
+
+/** 用户名同时用作「私人空间」目录名：只允许可移植字符，避免路径穿越/平台差异 */
+bool SafeUserName(const std::string& name) {
+    if(name.empty() || name.size() > 64 || name == "." || name == "..")
+        return false;
+    for(char c : name) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                        || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
+        if(!ok)
+            return false;
+    }
+    return true;
+}
+
+} // namespace
+
 bool CAuthManager::CreateUser(const std::string& name, const std::string& password,
                               const std::string& role, bool enforcePolicy,
                               std::string& error) {
     error.clear();
+    if(!SafeUserName(name)) {
+        error = "用户名只允许字母/数字/下划线/中划线/点（1-64 字符）";
+        return false;
+    }
     std::string strengthError;
     if(!CheckPasswordStrength(password, strengthError)) {
         if(enforcePolicy) {
