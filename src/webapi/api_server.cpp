@@ -22,6 +22,7 @@
 #include "log.h"
 #include "notify.h"
 #include "media_library.h"
+#include "transcoder.h"
 #include "video_library.h"
 #include "remux.h"
 #include "storage_manager.h"
@@ -1749,7 +1750,7 @@ std::string CApiServer::NormalizePath(const std::string& rawPath) {
         "/api/backup/restore", "/api/files", "/api/files/download", "/api/files/upload",
         "/api/files/mkdir", "/api/files/rename", "/api/share-links", "/s",
         "/api/videos", "/api/videos/status", "/api/videos/rescan", "/api/videos/item",
-        "/api/videos/scrape", "/api/videos/scrape/status",
+        "/api/videos/scrape", "/api/videos/scrape/status", "/api/videos/transcode",
         "/api/videos/series", "/api/videos/recent", "/api/videos/continue",
         "/api/videos/poster", "/api/videos/stream", "/api/videos/subtitle",
         "/api/videos/progress",
@@ -4072,6 +4073,70 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         for(char& c : ext)
             c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         SendBinary(response, 200, ext == ".png" ? "image/png" : "image/jpeg", body);
+        return;
+    }
+
+    if(path == "/api/videos/transcode") {
+        const int64_t id = std::strtoll(UrlDecode(QueryValue(query, "id")).c_str(), nullptr, 10);
+        CVideoStore::Item item;
+        if(!store.Get(id, item)) {
+            SendError(response, 404, "not found");
+            return;
+        }
+        CTranscodeSession::Options options;
+        const int maxHeight = QueryInt(query, "maxHeight", 720);
+        options.maxHeight = maxHeight > 0 ? maxHeight : 0;
+        options.videoBitrateKbps = std::max(200, QueryInt(query, "vBitrate", 2000));
+        options.audioBitrateKbps = std::max(32, QueryInt(query, "aBitrate", 128));
+        const std::string start = QueryValue(query, "start");
+        options.startSec = start.empty() ? 0.0 : std::strtod(start.c_str(), nullptr);
+
+        std::string transcodeError;
+        auto session = CTranscodeSession::Create(item.path, options, transcodeError);
+        if(!session) {
+            // 无编码器/无 ffmpeg：明确告诉客户端，前端据此提示"这台机器不支持转码"
+            SendError(response, 501, transcodeError.empty() ? "transcode unavailable"
+                                                            : transcodeError.c_str());
+            return;
+        }
+        LINAS_INFO("在线转码开始：%s（%dp, %dkbps）", item.path.c_str(), options.maxHeight,
+                   options.videoBitrateKbps);
+        response.async = true;
+        response.chunked = true;          // 必须同时置位：否则连接会在处理函数返回时结束
+        response.WriteHead(200, "OK",
+                           "Content-Type: video/mp4\r\n"
+                           "Transfer-Encoding: chunked\r\n"
+                           "Cache-Control: no-store\r\n"
+                           "Accept-Ranges: none\r\n");
+        auto timerId = std::make_shared<uint64_t>(0);
+        auto finished = std::make_shared<bool>(false);
+        session->Start();
+        // 连接断开时让转码线程尽快停下（否则会继续烧 CPU）
+        response.OnClose = [session](uvNetPlus::Http::CHttpResponse&) { session->Cancel(); };
+        *timerId = m_app->Scheduler().Every(15, [this, session, timerId, finished, &response]() {
+            if(*finished)
+                return;
+            for(int i = 0; i < 8; ++i) {
+                if(response.PendingBytes() >= 2 * 1024 * 1024)
+                    return;                        // 背压：等发送队列排空
+                auto chunk = session->Take(256 * 1024);
+                if(!chunk.data.empty())
+                    response.Write(chunk.data);
+                if(chunk.finished) {
+                    *finished = true;
+                    if(*timerId != 0) {
+                        m_app->Scheduler().Cancel(*timerId);
+                        *timerId = 0;
+                    }
+                    if(!chunk.error.empty())
+                        LINAS_WARN("在线转码中断：%s", chunk.error.c_str());
+                    response.End();
+                    return;
+                }
+                if(chunk.data.empty())
+                    return;                        // 生产者还没产出，下个 tick 再来
+            }
+        });
         return;
     }
 

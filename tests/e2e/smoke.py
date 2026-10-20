@@ -528,6 +528,18 @@ def main():
                                    token=token, raw=True,
                                    headers={"Range": "bytes=0-1"})
             check(code == 206 and body, "影视播放 Range -> 206")
+            # 在线转码（无 ffmpeg/x264 的构建返回 501，跳过）
+            code, body, hdr = http("GET", base + "/api/videos/transcode?id=%d"
+                                   "&maxHeight=240&vBitrate=400" % first["id"],
+                                   token=token, raw=True, timeout=60)
+            if code == 501:
+                log("跳过在线转码（构建未包含 ffmpeg/x264）")
+            else:
+                check(code == 200 and hdr.get("Content-Type") == "video/mp4",
+                      "在线转码返回 video/mp4")
+                check(b"ftyp" in body[:32], "转码输出是 fMP4（ftyp 头）")
+                check(len(body) > 5000, "转码输出有实际数据（%d 字节）" % len(body))
+
             # 进度 / 继续观看
             http("POST", base + "/api/videos/progress", token=token,
                  data={"id": first["id"], "positionMs": 600000, "durationMs": 6000000})

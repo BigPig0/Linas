@@ -1,0 +1,609 @@
+#include "transcoder.h"
+
+#include <algorithm>
+#include <thread>
+#include <vector>
+
+#include "log.h"
+
+#ifdef LINAS_HAS_FFMPEG
+
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/avutil.h>
+#include <libavutil/channel_layout.h>
+#include <libavutil/audio_fifo.h>
+#include <libavutil/opt.h>
+#include <libswresample/swresample.h>
+#include <libswscale/swscale.h>
+}
+
+#endif
+
+namespace linas {
+
+#ifdef LINAS_HAS_FFMPEG
+
+namespace {
+
+constexpr size_t kHighWater = 4 * 1024 * 1024;    // 最多缓存 4MB，超过就让生产者等
+
+std::string AvError(int code) {
+    char buf[AV_ERROR_MAX_STRING_SIZE] = {0};
+    av_strerror(code, buf, sizeof(buf));
+    return buf;
+}
+
+/** 输出流（自定义 AVIO → 写进队列） */
+struct Output {
+    CTranscodeSession* self = nullptr;
+    AVFormatContext*   mux = nullptr;
+    AVIOContext*       io = nullptr;
+    AVStream*          video = nullptr;
+    AVStream*          audio = nullptr;
+    AVCodecContext*    venc = nullptr;
+    AVCodecContext*    aenc = nullptr;
+    SwsContext*        sws = nullptr;
+    SwrContext*        swr = nullptr;
+    AVAudioFifo*       fifo = nullptr;
+    int64_t            vPts = 0;
+    int64_t            aPts = 0;
+    int                outW = 0;
+    int                outH = 0;
+    int                frameRate = 30;
+    std::vector<uint8_t> vbuf;
+    std::vector<uint8_t> abuf;
+};
+
+} // namespace
+
+#endif // LINAS_HAS_FFMPEG
+
+/** AVIO 写回调需要访问私有方法 → 友元入口（必须在 linas 命名空间内声明） */
+struct SessionAccess {
+    static int Write(CTranscodeSession* self, const uint8_t* data, int size) {
+        return self != nullptr ? self->Append(data, size) : -1;
+    }
+};
+
+CTranscodeSession::~CTranscodeSession() {
+    Cancel();
+}
+
+void CTranscodeSession::Start() {
+    {
+        std::lock_guard<std::mutex> lock(m_stateMutex);
+        m_running = true;
+    }
+    // 关键：线程持有一份 shared_ptr，避免请求结束（timer/响应释放）后对象被销毁
+    std::shared_ptr<CTranscodeSession> self = shared_from_this();
+    std::thread([self]() { self->Worker(); }).detach();
+}
+
+bool CTranscodeSession::Running() const {
+    std::lock_guard<std::mutex> lock(m_stateMutex);
+    return m_running;
+}
+
+void CTranscodeSession::Cancel() {
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_cancelled = true;
+    }
+    m_cv.notify_all();
+    m_spaceCv.notify_all();
+    std::lock_guard<std::mutex> lock(m_stateMutex);
+    m_running = false;
+}
+
+CTranscodeSession::Chunk CTranscodeSession::Take(size_t maxBytes) {
+    Chunk chunk;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    while(!m_chunks.empty() && chunk.data.size() < maxBytes) {
+        std::string& front = m_chunks.front();
+        const size_t want = maxBytes - chunk.data.size();
+        if(front.size() <= want) {
+            chunk.data += front;
+            m_queued -= front.size();
+            m_chunks.pop_front();
+        } else {
+            chunk.data += front.substr(0, want);
+            front.erase(0, want);
+            m_queued -= want;
+        }
+    }
+    if(m_chunks.empty() && m_finished) {
+        chunk.finished = true;
+        chunk.error = m_error;
+    }
+    m_spaceCv.notify_all();
+    return chunk;
+}
+
+int CTranscodeSession::Append(const uint8_t* data, int size) {
+    if(size <= 0)
+        return 0;
+    std::unique_lock<std::mutex> lock(m_mutex);
+    // 背压：队列超过高水位就等消费者取走（或取消）
+    m_spaceCv.wait(lock, [this]() {
+        return m_cancelled || m_queued < kHighWater;
+    });
+    if(m_cancelled)
+        return AVERROR(EIO);
+    m_chunks.emplace_back(reinterpret_cast<const char*>(data), static_cast<size_t>(size));
+    m_queued += static_cast<size_t>(size);
+    lock.unlock();
+    m_cv.notify_all();
+    return size;
+}
+
+void CTranscodeSession::Finish(const std::string& error) {
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if(!error.empty())
+            m_error = error;
+        m_finished = true;
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_stateMutex);
+        m_running = false;
+    }
+    m_cv.notify_all();
+    m_spaceCv.notify_all();
+}
+
+#ifdef LINAS_HAS_FFMPEG
+
+namespace {
+
+int WriteCallback(void* opaque, const uint8_t* data, int size) {
+    return SessionAccess::Write(static_cast<CTranscodeSession*>(opaque), data, size);
+}
+
+/** 选编码器：优先 libx264；找不到说明构建没带 x264 */
+AVCodecContext* MakeVideoEncoder(const AVCodecParameters* src, int maxHeight, int bitrateKbps,
+                                 int frameRate, bool globalHeader, int& outW, int& outH,
+                                 std::string& error) {
+    const AVCodec* codec = avcodec_find_encoder_by_name("libx264");
+    if(codec == nullptr)
+        codec = avcodec_find_encoder(AV_CODEC_ID_H264);
+    if(codec == nullptr) {
+        error = "构建未包含 H.264 编码器（libx264），无法在线转码";
+        return nullptr;
+    }
+    int height = src->height;
+    if(maxHeight > 0 && height > maxHeight)
+        height = maxHeight;
+    height &= ~1;                                   // 偶数
+    if(height < 16)
+        height = 16;
+    int width = static_cast<int>(static_cast<int64_t>(src->width) * height / src->height);
+    width &= ~1;
+    if(width < 16)
+        width = 16;
+
+    AVCodecContext* ctx = avcodec_alloc_context3(codec);
+    if(ctx == nullptr) {
+        error = "分配编码器失败";
+        return nullptr;
+    }
+    ctx->width = width;
+    ctx->height = height;
+    ctx->time_base = AVRational{1, frameRate > 0 ? frameRate : 30};
+    ctx->framerate = AVRational{frameRate > 0 ? frameRate : 30, 1};
+    ctx->pix_fmt = AV_PIX_FMT_YUV420P;
+    ctx->bit_rate = static_cast<int64_t>(std::max(200, bitrateKbps)) * 1000;
+    ctx->rc_max_rate = ctx->bit_rate * 3 / 2;
+    ctx->rc_buffer_size = static_cast<int>(ctx->bit_rate);
+    ctx->gop_size = (frameRate > 0 ? frameRate : 30) * 2;
+    ctx->max_b_frames = 0;
+    ctx->thread_count = 0;                          // 自动
+    if(globalHeader)
+        ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;  // mp4 需要 avcC（SPS/PPS 放 extradata）
+    av_opt_set(ctx->priv_data, "preset", "veryfast", 0);
+    if(avcodec_open2(ctx, codec, nullptr) < 0) {
+        error = "打开 H.264 编码器失败";
+        avcodec_free_context(&ctx);
+        return nullptr;
+    }
+    outW = width;
+    outH = height;
+    return ctx;
+}
+
+AVCodecContext* MakeAudioEncoder(int sampleRate, int bitrateKbps, bool globalHeader,
+                                 std::string& error) {
+    const AVCodec* codec = avcodec_find_encoder(AV_CODEC_ID_AAC);
+    if(codec == nullptr) {
+        error = "构建未包含 AAC 编码器，无法转码音频（将只输出视频）";
+        return nullptr;
+    }
+    AVCodecContext* ctx = avcodec_alloc_context3(codec);
+    if(ctx == nullptr)
+        return nullptr;
+    ctx->sample_rate = sampleRate;
+    ctx->sample_fmt = AV_SAMPLE_FMT_FLTP;
+    av_channel_layout_default(&ctx->ch_layout, 2);
+    ctx->bit_rate = static_cast<int64_t>(std::max(32, bitrateKbps)) * 1000;
+    ctx->time_base = AVRational{1, sampleRate};
+    ctx->thread_count = 1;
+    if(globalHeader)
+        ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;  // mp4 需要 AudioSpecificConfig
+    if(avcodec_open2(ctx, codec, nullptr) < 0) {
+        avcodec_free_context(&ctx);
+        error = "打开 AAC 编码器失败";
+        return nullptr;
+    }
+    return ctx;
+}
+
+} // namespace
+
+#endif // LINAS_HAS_FFMPEG
+
+std::shared_ptr<CTranscodeSession> CTranscodeSession::Create(const std::string& source,
+                                                             const Options& options,
+                                                             std::string& error) {
+    error.clear();
+#ifndef LINAS_HAS_FFMPEG
+    error = "构建未启用 ffmpeg，无法在线转码";
+    (void)source;
+    (void)options;
+    return nullptr;
+#else
+    // 探测：能不能找到 H.264 编码器（决定 501 还是可以转）
+    const AVCodec* probe = avcodec_find_encoder_by_name("libx264");
+    if(probe == nullptr)
+        probe = avcodec_find_encoder(AV_CODEC_ID_H264);
+    if(probe == nullptr) {
+        error = "构建未包含 H.264 编码器（libx264），无法在线转码";
+        return nullptr;
+    }
+    AVFormatContext* fmt = nullptr;
+    if(avformat_open_input(&fmt, source.c_str(), nullptr, nullptr) < 0) {
+        error = "无法打开源文件";
+        return nullptr;
+    }
+    avformat_close_input(&fmt);
+
+    auto session = std::shared_ptr<CTranscodeSession>(new CTranscodeSession());
+    session->m_source = source;
+    session->m_options = options;
+    return session;
+#endif
+}
+
+#ifdef LINAS_HAS_FFMPEG
+
+void CTranscodeSession::Worker() {
+    AVFormatContext* in = nullptr;
+    Output out;
+    out.self = this;
+    AVFrame* vframe = nullptr;
+    AVFrame* aframe = nullptr;
+    AVPacket* packet = nullptr;
+    std::string fatal;
+
+    auto cleanup = [&]() {
+        if(out.fifo != nullptr)
+            av_audio_fifo_free(out.fifo);
+        if(out.swr != nullptr)
+            swr_free(&out.swr);
+        if(out.sws != nullptr)
+            sws_freeContext(out.sws);
+        if(out.venc != nullptr)
+            avcodec_free_context(&out.venc);
+        if(out.aenc != nullptr)
+            avcodec_free_context(&out.aenc);
+        if(out.mux != nullptr) {
+            if(out.mux->pb != nullptr)
+                out.mux->pb = nullptr;           // 自定义 IO 不归 muxer 释放
+            avformat_free_context(out.mux);
+        }
+        if(out.io != nullptr) {
+            av_freep(&out.io->buffer);
+            avio_context_free(&out.io);
+        }
+        if(vframe != nullptr)
+            av_frame_free(&vframe);
+        if(aframe != nullptr)
+            av_frame_free(&aframe);
+        if(packet != nullptr)
+            av_packet_free(&packet);
+        if(in != nullptr)
+            avformat_close_input(&in);
+        Finish(fatal);
+    };
+
+    if(avformat_open_input(&in, m_source.c_str(), nullptr, nullptr) < 0) {
+        fatal = "无法打开源文件";
+        cleanup();
+        return;
+    }
+    if(avformat_find_stream_info(in, nullptr) < 0) {
+        fatal = "无法读取源文件流信息";
+        cleanup();
+        return;
+    }
+    const int vIndex = av_find_best_stream(in, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+    if(vIndex < 0) {
+        fatal = "源文件没有视频流";
+        cleanup();
+        return;
+    }
+    const int aIndex = av_find_best_stream(in, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
+    AVStream* vIn = in->streams[vIndex];
+    AVRational fps = vIn->avg_frame_rate.num > 0 && vIn->avg_frame_rate.den > 0
+                         ? vIn->avg_frame_rate : AVRational{30, 1};
+    int frameRate = static_cast<int>(fps.num / (fps.den > 0 ? fps.den : 1));
+    if(frameRate <= 0 || frameRate > 120)
+        frameRate = 30;
+
+    // 输出容器（fMP4，可直接渐进播放）
+    if(avformat_alloc_output_context2(&out.mux, nullptr, "mp4", nullptr) < 0
+       || out.mux == nullptr) {
+        fatal = "创建 mp4 输出失败";
+        cleanup();
+        return;
+    }
+    out.mux->flags |= AVFMT_FLAG_CUSTOM_IO;
+    av_opt_set(out.mux->priv_data, "movflags",
+               "frag_keyframe+empty_moov+default_base_moof", 0);
+    unsigned char* iobuf = static_cast<unsigned char*>(av_malloc(32768));
+    out.io = avio_alloc_context(iobuf, 32768, 1, this, nullptr, WriteCallback, nullptr);
+    if(out.io == nullptr) {
+        av_free(iobuf);
+        fatal = "创建输出 IO 失败";
+        cleanup();
+        return;
+    }
+    out.mux->pb = out.io;
+
+    // 视频编码器
+    {
+        std::string error;
+        const bool globalHeader = (out.mux->oformat->flags & AVFMT_GLOBALHEADER) != 0;
+        out.venc = MakeVideoEncoder(vIn->codecpar, m_options.maxHeight,
+                                    m_options.videoBitrateKbps, frameRate, globalHeader,
+                                    out.outW, out.outH, error);
+        if(out.venc == nullptr) {
+            fatal = error;
+            cleanup();
+            return;
+        }
+        out.video = avformat_new_stream(out.mux, nullptr);
+        if(out.video == nullptr || avcodec_parameters_from_context(out.video->codecpar,
+                                                                   out.venc) < 0) {
+            fatal = "创建输出视频流失败";
+            cleanup();
+            return;
+        }
+        out.video->time_base = out.venc->time_base;
+        out.frameRate = frameRate;
+        out.sws = sws_getContext(vIn->codecpar->width, vIn->codecpar->height,
+                                 static_cast<AVPixelFormat>(vIn->codecpar->format),
+                                 out.outW, out.outH, AV_PIX_FMT_YUV420P, SWS_BILINEAR,
+                                 nullptr, nullptr, nullptr);
+        if(out.sws == nullptr) {
+            fatal = "创建缩放器失败";
+            cleanup();
+            return;
+        }
+    }
+
+    // 音频（可选；失败就只转视频）
+    AVStream* aIn = aIndex >= 0 ? in->streams[aIndex] : nullptr;
+    if(aIn != nullptr) {
+        std::string audioError;
+        out.aenc = MakeAudioEncoder(48000, m_options.audioBitrateKbps,
+                                    (out.mux->oformat->flags & AVFMT_GLOBALHEADER) != 0,
+                                    audioError);
+        if(out.aenc != nullptr) {
+            out.audio = avformat_new_stream(out.mux, nullptr);
+            if(out.audio == nullptr
+               || avcodec_parameters_from_context(out.audio->codecpar, out.aenc) < 0) {
+                avcodec_free_context(&out.aenc);
+                out.audio = nullptr;
+            } else {
+                out.audio->time_base = out.aenc->time_base;
+                AVChannelLayout inLayout;
+                if(aIn->codecpar->ch_layout.nb_channels > 0)
+                    av_channel_layout_copy(&inLayout, &aIn->codecpar->ch_layout);
+                else
+                    av_channel_layout_default(&inLayout, 2);
+                AVChannelLayout outLayout;
+                av_channel_layout_default(&outLayout, 2);
+                if(swr_alloc_set_opts2(&out.swr, &outLayout, AV_SAMPLE_FMT_FLTP, 48000,
+                                       &inLayout,
+                                       static_cast<AVSampleFormat>(aIn->codecpar->format),
+                                       aIn->codecpar->sample_rate, 0, nullptr) < 0
+                   || swr_init(out.swr) < 0) {
+                    swr_free(&out.swr);
+                    avcodec_free_context(&out.aenc);
+                    out.aenc = nullptr;
+                    out.audio = nullptr;
+                }
+                av_channel_layout_uninit(&inLayout);
+                av_channel_layout_uninit(&outLayout);
+            }
+        } else {
+            LINAS_WARN("在线转码：%s（只输出视频）", audioError.c_str());
+        }
+    }
+
+    if(avformat_write_header(out.mux, nullptr) < 0) {
+        fatal = "写 mp4 头失败";
+        cleanup();
+        return;
+    }
+
+    // 解码器
+    AVCodecContext* vdec = nullptr;
+    AVCodecContext* adec = nullptr;
+    const AVCodec* vcodec = avcodec_find_decoder(vIn->codecpar->codec_id);
+    if(vcodec != nullptr) {
+        vdec = avcodec_alloc_context3(vcodec);
+        if(vdec != nullptr && avcodec_parameters_to_context(vdec, vIn->codecpar) == 0)
+            avcodec_open2(vdec, vcodec, nullptr);
+    }
+    if(aIn != nullptr) {
+        const AVCodec* acodec = avcodec_find_decoder(aIn->codecpar->codec_id);
+        if(acodec != nullptr) {
+            adec = avcodec_alloc_context3(acodec);
+            if(adec != nullptr && avcodec_parameters_to_context(adec, aIn->codecpar) == 0)
+                avcodec_open2(adec, acodec, nullptr);
+        }
+    }
+    if(vdec == nullptr) {
+        fatal = "找不到视频解码器";
+        if(adec != nullptr)
+            avcodec_free_context(&adec);
+        cleanup();
+        return;
+    }
+
+    vframe = av_frame_alloc();
+    aframe = av_frame_alloc();
+    packet = av_packet_alloc();
+
+    // 拖动/续播：从指定位置开始
+    if(m_options.startSec > 0.5) {
+        const int64_t ts = static_cast<int64_t>(m_options.startSec / av_q2d(vIn->time_base));
+        av_seek_frame(in, vIndex, ts, AVSEEK_FLAG_BACKWARD);
+    }
+
+    auto encodeVideo = [&](AVFrame* frame) {
+        if(avcodec_send_frame(out.venc, frame) < 0)
+            return;
+        AVPacket* pkt = av_packet_alloc();
+        while(avcodec_receive_packet(out.venc, pkt) == 0) {
+            av_packet_rescale_ts(pkt, out.venc->time_base, out.video->time_base);
+            pkt->stream_index = out.video->index;
+            av_interleaved_write_frame(out.mux, pkt);
+            av_packet_unref(pkt);
+        }
+        av_packet_free(&pkt);
+    };
+    auto encodeAudio = [&](AVFrame* frame) {
+        if(out.aenc == nullptr)
+            return;
+        if(avcodec_send_frame(out.aenc, frame) < 0)
+            return;
+        AVPacket* pkt = av_packet_alloc();
+        while(avcodec_receive_packet(out.aenc, pkt) == 0) {
+            av_packet_rescale_ts(pkt, out.aenc->time_base, out.audio->time_base);
+            pkt->stream_index = out.audio->index;
+            av_interleaved_write_frame(out.mux, pkt);
+            av_packet_unref(pkt);
+        }
+        av_packet_free(&pkt);
+    };
+
+    AVFrame* rgb = nullptr;
+    while(true) {
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if(m_cancelled)
+                break;
+        }
+        const int ret = av_read_frame(in, packet);
+        if(ret < 0)
+            break;
+        if(packet->stream_index == vIndex) {
+            if(avcodec_send_packet(vdec, packet) == 0) {
+                while(avcodec_receive_frame(vdec, vframe) == 0) {
+                    if(rgb == nullptr) {
+                        rgb = av_frame_alloc();
+                        rgb->format = AV_PIX_FMT_YUV420P;
+                        rgb->width = out.outW;
+                        rgb->height = out.outH;
+                        av_frame_get_buffer(rgb, 0);
+                    }
+                    sws_scale(out.sws, vframe->data, vframe->linesize, 0,
+                              vframe->height, rgb->data, rgb->linesize);
+                    rgb->pts = out.vPts++;
+                    encodeVideo(rgb);
+                }
+            }
+        } else if(adec != nullptr && out.aenc != nullptr && packet->stream_index == aIndex) {
+            if(avcodec_send_packet(adec, packet) == 0) {
+                while(avcodec_receive_frame(adec, aframe) == 0) {
+                    // 重采样到 48k 立体声 fltp
+                    const int maxOut = static_cast<int>(av_rescale_rnd(
+                        swr_get_delay(out.swr, aframe->sample_rate) + aframe->nb_samples,
+                        48000, aframe->sample_rate, AV_ROUND_UP));
+                    uint8_t* outBuf[2] = {nullptr, nullptr};
+                    AVFrame* converted = av_frame_alloc();
+                    converted->format = AV_SAMPLE_FMT_FLTP;
+                    converted->sample_rate = 48000;
+                    av_channel_layout_default(&converted->ch_layout, 2);
+                    converted->nb_samples = maxOut;
+                    if(av_frame_get_buffer(converted, 0) == 0) {
+                        const int got = swr_convert(out.swr, converted->data, maxOut,
+                                                    const_cast<const uint8_t**>(aframe->data),
+                                                    aframe->nb_samples);
+                        if(got > 0) {
+                            converted->nb_samples = got;
+                            if(out.fifo == nullptr)
+                                out.fifo = av_audio_fifo_alloc(AV_SAMPLE_FMT_FLTP, 2, 4096);
+                            if(out.fifo != nullptr)
+                                av_audio_fifo_write(out.fifo, reinterpret_cast<void**>(
+                                                                  converted->data), got);
+                        }
+                    }
+                    (void)outBuf;
+                    av_frame_free(&converted);
+
+                    // AAC 编码器要求每次正好 frame_size 个样本：从 fifo 里切
+                    if(out.fifo != nullptr && out.aenc != nullptr) {
+                        while(av_audio_fifo_size(out.fifo) >= out.aenc->frame_size) {
+                            AVFrame* chunk = av_frame_alloc();
+                            chunk->format = AV_SAMPLE_FMT_FLTP;
+                            chunk->sample_rate = 48000;
+                            av_channel_layout_default(&chunk->ch_layout, 2);
+                            chunk->nb_samples = out.aenc->frame_size;
+                            if(av_frame_get_buffer(chunk, 0) != 0) {
+                                av_frame_free(&chunk);
+                                break;
+                            }
+                            if(av_audio_fifo_read(out.fifo,
+                                                  reinterpret_cast<void**>(chunk->data),
+                                                  out.aenc->frame_size) < 0) {
+                                av_frame_free(&chunk);
+                                break;
+                            }
+                            chunk->pts = out.aPts;
+                            out.aPts += chunk->nb_samples;
+                            encodeAudio(chunk);
+                            av_frame_free(&chunk);
+                        }
+                    }
+                }
+            }
+        }
+        av_packet_unref(packet);
+    }
+
+    // flush
+    encodeVideo(nullptr);
+    encodeAudio(nullptr);
+    av_write_trailer(out.mux);
+
+    if(adec != nullptr)
+        avcodec_free_context(&adec);
+    avcodec_free_context(&vdec);
+    if(rgb != nullptr)
+        av_frame_free(&rgb);
+    cleanup();
+}
+
+#else // !LINAS_HAS_FFMPEG
+
+void CTranscodeSession::Worker() {
+    Finish("构建未启用 ffmpeg，无法在线转码");
+}
+
+#endif
+
+} // namespace linas
