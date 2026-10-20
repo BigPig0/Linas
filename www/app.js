@@ -617,6 +617,8 @@ async function renderFiles(panel) {
   });
 
   let html = '<div class="toolbar files-bar">' +
+    (rootInfo.kind === 'private'
+      ? '<span class="muted" title="只有你自己能访问">🔒 仅自己可见</span>' : '') +
     '<label>位置：<select id="filesShare">' +
     shares.map(r => `<option value="${r.key}"${r.key === state.filesShare ? ' selected' : ''}>` +
       `${r.kind === 'netdisk' ? r.label + '（网盘）' : r.label}</option>`).join('') +
@@ -739,6 +741,8 @@ async function renderTrash(panel, shares) {
     data = { entries: [], enabled: false, writable: false, error: String(e) };
   }
   let html = '<div class="toolbar files-bar">' +
+    (rootInfo.kind === 'private'
+      ? '<span class="muted" title="只有你自己能访问">🔒 仅自己可见</span>' : '') +
     '<label>位置：<select id="filesShare">' +
     shares.map(r => `<option value="${r.key}"${r.key === state.filesShare ? ' selected' : ''}>` +
       `${r.kind === 'netdisk' ? r.label + '（网盘）' : r.label}</option>`).join('') +
@@ -1048,8 +1052,8 @@ async function openDedupDialog() {
     dlg.className = 'modal';
     dlg.innerHTML = '<div class="modal-box wide">' +
       '<h3>重复文件</h3>' +
-      '<p class="muted">按文件大小筛选候选后逐个小文件做 SHA-1 比对（后台执行，不阻塞服务）。' +
-      '删除默认移入回收站。</p>' +
+      '<p class="muted">扫描范围：相册 + 公共空间 + 私人空间 + 你可读的共享（按大小筛选候选，' +
+      '再逐个做 SHA-1 比对；后台执行，不阻塞服务）。删除会移入所在位置的回收站。</p>' +
       '<div class="row"><button id="dedupScan">开始扫描</button> ' +
       '<button id="dedupRefresh">刷新</button> ' +
       '<button id="dedupDelete" class="primary">删除选中的重复项</button> ' +

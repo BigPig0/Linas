@@ -90,8 +90,8 @@
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| GET | `/api/files/roots` | 登录 | 可用位置：首项为网盘「我的文件」（`key=""`），其后为配置的共享 |
-| GET | `/api/files?share=&path=` | 登录（按共享授权） | 列目录。**`share=` 留空 = 网盘**（`[Files] root`）；否则按共享 ACL |
+| GET | `/api/files/roots` | 登录 | 可用位置：「私人空间」（`key="@private"`，按账户隔离）、「公共空间」（`key=""`）、其后为配置的共享 |
+| GET | `/api/files?share=&path=` | 登录（按共享授权） | 列目录。`share=` 留空 = 公共空间（`[Files] root`）；`share=@private` = 自己的私人空间（`<usersRoot>/<用户名>`）；否则按共享 ACL |
 | GET | `/api/files/download?share=&path=` | 同上 | 下载（Range/206、Content-Disposition） |
 | PUT | `/api/files/upload?share=&path=` | 同上（需可写） | 流式上传（请求头阶段接管；配额预检 507） |
 | POST | `/api/files/mkdir?share=&path=` | 同上 | 新建目录 |
@@ -101,6 +101,7 @@
 | GET | `/api/trash?share=` | 同上（需可读） | 回收站条目 |
 | POST | `/api/trash/restore?share=` | 同上（需可写） | 还原 `{id}`；目标已存在 → 400 |
 | POST | `/api/trash/purge?share=` | 同上 | 彻底删除 `{id}`（id 为空 = 清空） |
+| POST | `/api/trash/prune` | 管理员 | 立即清理所有根中超过 `[Share] trashRetentionDays` 的条目 |
 | GET | `/api/share-links` | 登录 | 链接列表（普通用户仅自己） |
 | POST | `/api/share-links` | 登录（需读权限） | 创建 `{share,path,password?,expiresSec?}` |
 | DELETE | `/api/share-links?id=` | 登录（本人或管理员） | 撤销 |

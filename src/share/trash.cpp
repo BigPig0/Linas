@@ -90,6 +90,54 @@ std::string CShareTrash::TrashRoot(const ShareDef& share) {
     return (fs::path(share.path) / TrashDirName()).string();
 }
 
+int CShareTrash::PruneOlderThan(const ShareDef& share, int days) {
+    if(days <= 0 || share.path.empty())
+        return 0;
+    std::error_code ec;
+    const fs::path root = TrashRoot(share);
+    if(!fs::is_directory(root, ec))
+        return 0;
+    const int64_t cutoff = static_cast<int64_t>(std::time(nullptr))
+                           - static_cast<int64_t>(days) * 86400;
+    int removed = 0;
+    std::vector<fs::path> victims;
+    for(const auto& entry : fs::directory_iterator(
+            root, fs::directory_options::skip_permission_denied, ec)) {
+        if(ec)
+            break;
+        std::error_code itemEc;
+        if(!entry.is_directory(itemEc))
+            continue;
+        const std::string name = entry.path().filename().string();
+        int year = 0, mon = 0, day = 0, hour = 0, minute = 0, second = 0;
+        if(std::sscanf(name.c_str(), "%4d%2d%2d-%2d%2d%2d", &year, &mon, &day, &hour,
+                       &minute, &second) != 6)
+            continue;                        // 非本模块命名的目录：不碰
+        std::tm tm{};
+        tm.tm_year = year - 1900;
+        tm.tm_mon = mon - 1;
+        tm.tm_mday = day;
+        tm.tm_hour = hour;
+        tm.tm_min = minute;
+        tm.tm_sec = second;
+        tm.tm_isdst = -1;
+        const int64_t ts = static_cast<int64_t>(std::mktime(&tm));
+        if(ts > 0 && ts < cutoff)
+            victims.push_back(entry.path());
+    }
+    for(const auto& path : victims) {
+        std::error_code rmEc;
+        const auto before = fs::exists(path, rmEc);
+        fs::remove_all(path, rmEc);
+        if(before && !rmEc)
+            removed++;
+    }
+    if(removed > 0)
+        LINAS_INFO("回收站清理：%s 删除 %d 个过期条目（>%d 天）", share.path.c_str(), removed,
+                   days);
+    return removed;
+}
+
 bool CShareTrash::IsTrashPath(const std::string& fsPath) {
     const std::string name = TrashDirName();
     const std::string needle = "/" + name + "/";

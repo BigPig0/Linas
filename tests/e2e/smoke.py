@@ -123,6 +123,7 @@ def main():
         ("path=./share/public", "path=" + media),
         ("shares=public,private,inbox", "shares=public,inbox"),
         ("root=./files", "root=%s/files" % work),
+        ("usersRoot=./users", "usersRoot=%s/users" % work),
         ("inboxDir=./inbox", "inboxDir=%s/inbox" % work),
         ("path=./inbox", "path=%s/inbox" % work),
     ]
@@ -355,7 +356,8 @@ def main():
         inbox_dir = os.path.join(work, "inbox")
         code, body, _ = http("GET", base + "/api/files/roots", token=token)
         roots = json.loads(body) if code == 200 else []
-        check(bool(roots) and roots[0].get("kind") == "netdisk", "根列表首项为网盘「我的文件」")
+        check(bool(roots) and roots[0].get("kind") == "private",
+              "根列表首项为「私人空间」")
         code, _, _ = http("POST", base + "/api/files/mkdir?share=&path=nd-e2e", token=token,
                           data={})
         check(code == 201, "网盘新建目录")
@@ -393,6 +395,71 @@ def main():
         leftovers = [p for _, _, fs in os.walk(inbox_dir) for p in fs] if os.path.isdir(inbox_dir) else []
         check(not leftovers, "收件箱已清空")
         check(not os.path.exists(os.path.join(files_root, "IMG_E2E.jpg")), "相册内容不在网盘内")
+
+        # ---- 私人空间（按账户隔离）与公共空间并存 ----
+        code, body, _ = http("GET", base + "/api/files/roots", token=token)
+        roots = json.loads(body) if code == 200 else []
+        kinds = [r.get("kind") for r in roots]
+        check("private" in kinds and "netdisk" in kinds, "根列表含「私人空间」与「公共空间」")
+        # 新建用户 dave，写自己的私人空间
+        http("POST", base + "/api/users", token=token,
+             data={"username": "dave2", "password": "Dave123456", "role": "user"})
+        code, body, _ = http("POST", base + "/api/login",
+                             {"username": "dave2", "password": "Dave123456"})
+        dave = json.loads(body).get("token", "") if code == 200 else ""
+        check(bool(dave), "创建并登录普通用户")
+        if dave:
+            check(http("POST", base + "/api/files/mkdir?share=@private&path=notes",
+                       token=dave, data={})[0] == 201, "私人空间可建目录")
+            code, _, _ = http("PUT", base + "/api/files/upload?share=@private&path=notes/a.txt",
+                              data=b"dave private\n", token=dave,
+                              headers={"Content-Type": "application/octet-stream"})
+            check(code == 201, "写入自己的私人空间")
+            dave_entries = json.loads(http("GET", base + "/api/files?share=@private&path=notes",
+                                           token=dave)[1]).get("entries", [])
+            check(any(e["name"] == "a.txt" for e in dave_entries), "本人可见自己的私人文件")
+            admin_entries = json.loads(http("GET", base + "/api/files?share=@private&path=notes",
+                                            token=token)[1]).get("entries", [])
+            check(not any(e["name"] == "a.txt" for e in admin_entries),
+                  "管理员看不到他人私人空间（目录隔离）")
+            check(os.path.exists(os.path.join(work, "users", "dave2", "notes", "a.txt")),
+                  "私人文件落在 <usersRoot>/<用户名>/ 下")
+
+        # ---- 网盘参与去重（公共空间）+ 回收站保留期 ----
+        dup = os.urandom(2048)
+        for name in ("pub_dup_a.bin", "pub_dup_b.bin"):
+            http("PUT", base + "/api/files/upload?share=&path=" + name, data=dup, token=token,
+                 headers={"Content-Type": "application/octet-stream"})
+        code, _, _ = http("POST", base + "/api/media/dedup/scan", token=token, data={})
+        check(code in (202, 409), "启动去重扫描（含网盘）")
+        groups = []
+        for _ in range(80):
+            time.sleep(0.25)
+            st = json.loads(http("GET", base + "/api/media/dedup", token=token)[1])
+            if not st.get("running"):
+                groups = st.get("groups", [])
+                break
+        pub_group = next((g for g in groups
+                          if {"pub_dup_a.bin", "pub_dup_b.bin"}
+                          <= {os.path.basename(p) for p in g["files"]}), None)
+        check(pub_group is not None, "网盘（公共空间）的重复文件被检出")
+        if pub_group:
+            victim = next(p for p in pub_group["files"] if p.endswith("pub_dup_b.bin"))
+            code, body, _ = http("POST", base + "/api/media/dedup/delete", token=token,
+                                 data={"paths": [victim]})
+            check(code == 200 and json.loads(body).get("removed") == 1, "删除网盘重复项")
+            check(not os.path.exists(victim), "网盘重复项已移走")
+            check(os.path.exists(os.path.join(files_root, ".linas-trash")),
+                  "网盘删除进入所在根回收站（非硬删除）")
+
+        # 回收站保留期：造一条很旧的条目，prune 后应被清掉
+        old_dir = os.path.join(files_root, ".linas-trash", "20200101-000000")
+        os.makedirs(old_dir, exist_ok=True)
+        with open(os.path.join(old_dir, "item"), "w") as fh:
+            fh.write("old")
+        code, body, _ = http("POST", base + "/api/trash/prune", token=token, data={})
+        check(code == 200, "手动触发回收站保留期清理")
+        check(not os.path.exists(old_dir), "过期回收站条目已删除")
 
         # ---- 备份：浏览 / 下载 / 恢复 ----
         code, body, _ = http("POST", base + "/api/backup/tasks", token=token,

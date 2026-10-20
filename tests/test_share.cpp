@@ -582,3 +582,34 @@ TEST_CASE(Share_Parse_EmptyListAndDefaults) {
         CHECK(shares[0].services.empty());
     }
 }
+
+/*==================== 回收站保留期清理 ====================*/
+
+TEST_CASE(Trash_PruneOlderThan) {
+    const std::string root = MakeShareDir("prune");
+    const ShareDef share = MakeShare("s", root);
+    const std::string trash = root + "/" + CShareTrash::TrashDirName();
+    std::error_code ec;
+    // 很旧的一条（应被清）
+    fs::create_directories(trash + "/20200101-000000", ec);
+    { std::ofstream out(trash + "/20200101-000000/item"); out << "old"; }
+    { std::ofstream out(trash + "/20200101-000000/meta"); out << "{}"; }
+    // 未来的（不应被清）
+    fs::create_directories(trash + "/20990101-000000", ec);
+    { std::ofstream out(trash + "/20990101-000000/item"); out << "future"; }
+    // 非本模块命名（不应被清）
+    fs::create_directories(trash + "/keepme", ec);
+    { std::ofstream out(trash + "/keepme/file"); out << "x"; }
+
+    CHECK_EQ(CShareTrash::PruneOlderThan(share, 0), 0);        // 0 = 不清理
+    CHECK(fs::exists(trash + "/20200101-000000"));
+
+    CHECK_EQ(CShareTrash::PruneOlderThan(share, 30), 1);       // 只清 2020 那条
+    CHECK(!fs::exists(trash + "/20200101-000000"));
+    CHECK(fs::exists(trash + "/20990101-000000"));
+    CHECK(fs::exists(trash + "/keepme"));
+
+    // 没有回收站目录时安全返回 0
+    fs::remove_all(root, ec);
+    CHECK_EQ(CShareTrash::PruneOlderThan(share, 30), 0);
+}

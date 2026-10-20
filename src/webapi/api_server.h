@@ -56,6 +56,12 @@ public:
     void Start() override;
     void Stop() override;
 
+    /** 去重扫描的一个根（工作线程需要，故置于 public） */
+    struct DedupRoot {
+        std::string path;        // 规范化后的根目录
+        ShareDef    share;       // 删除时进该根的 .linas-trash
+    };
+
     /** 一组内容相同的文件（工作线程/测试需要，故置于 public） */
     struct DedupGroup {
         std::string              hash;      // SHA-1（hex）
@@ -174,6 +180,8 @@ private:
     /** /api/ai/{models,media,results,stats} */
     void HandleAi(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
                   const std::string& query, uvNetPlus::Http::CHttpResponse& response);
+    /** 清理所有根的过期回收站（[Share] trashRetentionDays） */
+    int PruneTrashes(bool verbose);
     /** /api/media/people（列表）/ /api/media/people/<id>（改名/合并） */
     void HandlePeople(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
                       const std::string& query, uvNetPlus::Http::CHttpResponse& response);
@@ -189,8 +197,10 @@ private:
     /** POST /api/media/dedup/scan（启动后台扫描）、GET /api/media/dedup（状态/结果） */
     void HandleDedup(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
                      const std::string& query, uvNetPlus::Http::CHttpResponse& response);
+    /** 当前用户可见的去重范围：相册 + 公共空间 + 私人空间 + 可读共享 */
+    std::vector<DedupRoot> DedupRootsFor(const User& user);
     /** 启动一次后台扫描（已有在跑则忽略并返回 false） */
-    bool StartDedupScan();
+    bool StartDedupScan(const User& user);
     /** 删除重复文件中的指定项（优先移入所属共享的回收站） */
     bool RemoveDuplicate(const std::string& fsPath, std::string& error);
 
@@ -287,6 +297,8 @@ private:
     std::atomic<int>                             m_dedupProcessed{0};
     int64_t                                      m_dedupScannedAt = 0;
     std::vector<DedupGroup>                      m_dedupGroups;
+    std::string                                  m_dedupScope;      // 结果所属用户（切换用户重新扫描）
+    std::vector<DedupRoot>                       m_dedupRoots;      // 本次扫描的根（删除时用）
     std::mutex                                   m_dedupMutex;
 
     /** 正在转封装的源文件（避免同一文件并发转封装） */
@@ -304,6 +316,7 @@ private:
     unsigned                                     m_metricInterval = 300;   // 趋势采样周期（秒；0=关）
     int                                          m_metricRetentionDays = 7; // 趋势保留天数
     uint64_t                                     m_metricTimer = 0;
+    uint64_t                                     m_trashTimer = 0;
     bool                                         m_lastDegraded = false;   // 健康降级边沿通知
     uint64_t                                     m_restartTimer = 0;
     int                                          m_restartRetry = 0;
