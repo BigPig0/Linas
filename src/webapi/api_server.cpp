@@ -506,6 +506,10 @@ bool CApiServer::HasAccess(const User& user, const std::string& path,
     if(path.rfind("/api/storage/", 0) == 0)
         return method == uvNetPlus::Http::METHOD::GET || admin;
 
+    // 去重扫描/删除会作用于磁盘文件：仅管理员
+    if(path.rfind("/api/media/dedup", 0) == 0)
+        return admin;
+
     // 只读资源：任意登录用户
     if(path == "/api/disks" || path.rfind("/api/media", 0) == 0)
         return true;
@@ -3066,6 +3070,11 @@ bool CApiServer::ResolveSharePath(const User& user, const std::string& shareName
         SendError(response, 403, "read-only share");
         return false;
     }
+    // 回收站目录只由回收站 API 管理：文件管理器不得写入/改动
+    if(write && CShareTrash::IsTrashRelPath(relPath)) {
+        SendError(response, 403, "forbidden");
+        return false;
+    }
 
     // 相对路径归一化：拒绝 .. 越界
     std::string rel = relPath;
@@ -3396,6 +3405,18 @@ void CApiServer::HandleBootstrap(uvNetPlus::Http::CHttpMsg& msg,
     }
     const std::string username = JsonString(msg.content, "username");
     const std::string password = JsonString(msg.content, "password");
+    // 用户名收敛：长度上限 + 禁控制字符（登录失败会把用户名写进审计）
+    if(username.size() > 64) {
+        SendError(response, 400, "invalid username");
+        return;
+    }
+    for(char c : username) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        if(u < 0x20 || u == 0x7f) {
+            SendError(response, 400, "invalid username");
+            return;
+        }
+    }
     if(username.empty() || password.empty()) {
         SendError(response, 400, "username/password required");
         return;
@@ -5193,6 +5214,11 @@ void CApiServer::HandleDedup(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
     User user;
     if(m_authRequired && !Authorize(msg, query, user)) {
         SendError(response, 401, "unauthorized");
+        return;
+    }
+    // 兜底：去重会删除磁盘文件，仅管理员可操作
+    if(user.role != "admin") {
+        SendError(response, 403, "forbidden");
         return;
     }
 

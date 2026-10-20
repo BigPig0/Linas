@@ -188,6 +188,46 @@ TEST_CASE(Trash_PurgeOneAndAll) {
     fs::remove_all(root);
 }
 
+TEST_CASE(Trash_RestoreRejectsForgedBatchAndEscape) {
+    const std::string root = MakeShareDir("trash6");
+    const ShareDef share = MakeShare("s", root);
+    std::string error;
+
+    // 伪造批次：meta 指向共享之外 → 还原必须被拒，且不落地
+    const fs::path batch = fs::path(root) / ".linas-trash" / "20990101-000000-1";
+    fs::create_directories(batch);
+    WriteFile((batch / "meta").string(), "../../escaped.txt\n");
+    WriteFile((batch / "item").string(), "pwn\n");
+    CHECK(!CShareTrash::Restore(share, "20990101-000000-1", error));
+    CHECK(!fs::exists((fs::path(root).parent_path() / "escaped.txt")));
+
+    // 非法批次名（../ 与普通目录名）一律拒绝
+    CHECK(!CShareTrash::Restore(share, "..", error));
+    CHECK(!CShareTrash::Restore(share, "notabatch", error));
+    CHECK(!CShareTrash::Purge(share, "..", error));
+
+    // 合法批次名仍可还原（先清掉伪造批次）
+    fs::remove_all(batch);
+    WriteFile(root + "/b.txt", "b");
+    CHECK(CShareTrash::MoveToTrash(share, "b.txt", error));
+    const auto entries = CShareTrash::List(share);
+    CHECK_EQ(entries.size(), static_cast<size_t>(1));
+    CHECK(CShareTrash::IsBatchName(entries[0].id));
+    CHECK(CShareTrash::Restore(share, entries[0].id, error));
+    CHECK(fs::exists(root + "/b.txt"));
+    fs::remove_all(root);
+}
+
+TEST_CASE(Trash_RelPathDetection) {
+    CHECK(CShareTrash::IsTrashRelPath(".linas-trash"));
+    CHECK(CShareTrash::IsTrashRelPath(".linas-trash/x.txt"));
+    CHECK(CShareTrash::IsTrashRelPath("sub/.linas-trash/x"));
+    CHECK(!CShareTrash::IsTrashRelPath("a.linas-trash/x"));   // 前缀不同，不算命中
+    CHECK(!CShareTrash::IsTrashRelPath("normal/file.txt"));
+    CHECK(IsTrashVPath("/public/.linas-trash/20260101-000000"));
+    CHECK(!IsTrashVPath("/public/photos/20260101-000000"));
+}
+
 TEST_CASE(Trash_RejectsRootAndEscape) {
     const std::string root = MakeShareDir("trash5");
     const ShareDef share = MakeShare("s", root);

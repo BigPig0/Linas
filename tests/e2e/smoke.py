@@ -296,6 +296,31 @@ def main():
         check(http("POST", base + "/api/trash/purge?share=public", token=token, data={})[0] == 200,
               "清空回收站")
 
+        # ---- 回收站：伪造批次不得越界还原（路径穿越）----
+        fake_batch = os.path.join(media, ".linas-trash", "20990101-000000-1")
+        os.makedirs(fake_batch, exist_ok=True)
+        with open(os.path.join(fake_batch, "meta"), "w") as f:
+            f.write("../../escaped.txt\n")
+        with open(os.path.join(fake_batch, "item"), "w") as f:
+            f.write("pwn\n")
+        escaped_path = os.path.join(work, "escaped.txt")
+        code, _, _ = http("POST", base + "/api/trash/restore?share=public", token=token,
+                          data={"id": "20990101-000000-1"})
+        check(code != 200, "伪造回收站批次还原被拒（HTTP %s）" % code)
+        check(not os.path.exists(escaped_path), "越界还原未落地到共享之外")
+        code, _, _ = http("POST", base + "/api/trash/restore?share=public", token=token,
+                          data={"id": ".."})
+        check(code != 200, "非法回收站 id 被拒（HTTP %s）" % code)
+        shutil.rmtree(fake_batch, ignore_errors=True)
+
+        # ---- 文件管理器不得写入回收站目录 ----
+        code, _, _ = http("PUT", base + "/api/files/upload?share=public&path=.linas-trash/x.txt",
+                          data=b"x", token=token,
+                          headers={"Content-Type": "application/octet-stream"})
+        check(code != 200, "写入回收站目录被拒（HTTP %s）" % code)
+        check(not os.path.exists(os.path.join(media, ".linas-trash", "x.txt")),
+              "回收站目录内没有落地文件")
+
         # ---- 转封装（remux，不重新编码）----
         remux_src = os.path.join(media, "remux_src.mp4")
         if os.path.exists(remux_src):
@@ -312,6 +337,13 @@ def main():
             check(done, "转封装输出已生成")
             check(os.path.basename(out) != os.path.basename(remux_src)
                   and os.path.exists(remux_src), "不覆盖源文件")
+
+        # ---- 审计：登录失败的用户名原样落库（前端负责转义，接口不得 500）----
+        xss_name = "<img src=x onerror=alert(1)>"
+        code, _, _ = http("POST", base + "/api/login", {"username": xss_name, "password": "x"})
+        check(code == 401, "含 HTML 的用户名登录失败返回 401")
+        code, body, _ = http("GET", base + "/api/audit?limit=50", token=token)
+        check(code == 200 and xss_name in body, "审计记录保留原始用户名（前端需转义）")
 
         # ---- 重复文件检测 ----
         code, _, _ = http("POST", base + "/api/media/dedup/scan", token=token, data={})
@@ -461,6 +493,13 @@ def main():
                   "管理员看不到他人私人空间（目录隔离）")
             check(os.path.exists(os.path.join(work, "users", "dave2", "notes", "a.txt")),
                   "私人文件落在 <usersRoot>/<用户名>/ 下")
+            # 去重会删除磁盘文件：仅管理员可操作
+            check(http("POST", base + "/api/media/dedup/scan", token=dave, data={})[0] == 403,
+                  "普通用户启动去重扫描 -> 403")
+            check(http("POST", base + "/api/media/dedup/delete", token=dave,
+                       data={"paths": [os.path.join(media, "pic.jpg")]})[0] == 403,
+                  "普通用户删除重复文件 -> 403")
+            check(os.path.exists(os.path.join(media, "pic.jpg")), "越权删除未生效")
 
         # ---- 外部图库（管理员登记 + 按用户授权）----
         code, body, _ = http("POST", base + "/api/media/libs", token=token,

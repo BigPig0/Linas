@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+#include "trash.h"
+
 namespace linas {
 
 /**
@@ -41,6 +43,24 @@ inline std::string NormalizeVPath(const std::string& base, const std::string& pa
             out += '/';
     }
     return out;
+}
+
+/**
+ * 虚拟路径是否指向回收站目录（文件协议须隐藏/拒绝：回收站只由回收站 API 管理）。
+ * 判定按路径分段精确比较，避免 "a.linas-trash" 之类误伤。
+ */
+inline bool IsTrashVPath(const std::string& vpath) {
+    const std::string name = CShareTrash::TrashDirName();
+    if(name.empty())
+        return false;
+    const std::string normalized = NormalizeVPath("/", vpath);
+    std::stringstream ss(normalized);
+    std::string seg;
+    while(std::getline(ss, seg, '/')) {
+        if(seg == name)
+            return true;
+    }
+    return false;
 }
 
 /** 由共享根目录与虚拟路径得到实际文件系统路径（已确保不越出根）。 */
