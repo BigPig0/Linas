@@ -37,6 +37,12 @@ public:
         int64_t     mtime = 0;
         int64_t     addedAt = 0;
         int64_t     updatedAt = 0;
+        int64_t     scrapedAt = 0;     // 上次刮削时间（0 = 没刮过）
+        std::string provider;          // tmdb / bangumi
+        // 音频（kind = "audio"）标签
+        std::string artist;
+        std::string album;
+        int         trackNo = 0;
     };
 
     struct Progress {
@@ -60,6 +66,10 @@ public:
 
     /** 按 path 幂等写入（保留首次 added_at）；返回记录 id */
     bool Upsert(const Item& item, int64_t& idOut);
+    /** 写入刮削结果（只更新刮削字段，不碰扫描产生的路径/大小等） */
+    bool SetScraped(int64_t id, const std::string& provider, const std::string& title,
+                    const std::string& plot, const std::string& genres, int year,
+                    double rating, const std::string& poster);
     /** 删除不在 seen 中的记录（全量扫描后清理已删除文件），返回删除条数 */
     int  RemoveMissing(const std::vector<std::string>& seen);
     bool Get(int64_t id, Item& out);

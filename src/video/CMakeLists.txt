@@ -1,4 +1,5 @@
 add_library(linas_video STATIC
+    scraper.cpp
     video_parser.cpp
     video_store.cpp
     video_library.cpp)
