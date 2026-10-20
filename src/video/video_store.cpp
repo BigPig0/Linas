@@ -442,6 +442,46 @@ std::vector<CVideoStore::Item> CVideoStore::ListContinue(const std::string& user
     return out;
 }
 
+std::vector<CVideoStore::Item> CVideoStore::ListPlayed(const std::string& user, int limit) {
+    std::vector<Item> out;
+    if(user.empty())
+        return out;
+    if(limit <= 0 || limit > 200)
+        limit = 40;
+    auto r = m_db.Query(
+        std::string("SELECT ") + kColumnsV
+        + " FROM video_items v JOIN video_progress p ON p.item_id=v.id WHERE p.user='"
+        + Escape(user) + "' ORDER BY p.updated_at DESC LIMIT " + std::to_string(limit) + ";");
+    if(r == nullptr)
+        return out;
+    while(r->Next()) {
+        Item item;
+        FillItem(*r, item);
+        out.push_back(std::move(item));
+    }
+    return out;
+}
+
+bool CVideoStore::NextEpisode(int64_t id, int64_t& nextId) {
+    nextId = 0;
+    Item current;
+    if(!Get(id, current) || current.kind != "episode" || current.seriesKey.empty())
+        return false;
+    // 同剧：先找同季的下一集，再找下一季最小的一集（按 季,集,路径 排序）
+    auto r = m_db.Query(
+        std::string("SELECT ") + kColumns
+        + " FROM video_items WHERE series_key='" + Escape(current.seriesKey)
+        + "' AND kind='episode' AND (season > " + std::to_string(current.season)
+        + " OR (season = " + std::to_string(current.season) + " AND episode > "
+        + std::to_string(current.episode) + ")) ORDER BY season,episode,path LIMIT 1;");
+    if(r == nullptr || !r->Next())
+        return false;
+    Item next;
+    FillItem(*r, next);
+    nextId = next.id;
+    return true;
+}
+
 bool CVideoStore::SetProgress(int64_t itemId, const std::string& user, int64_t positionMs,
                               int64_t durationMs, bool watched) {
     if(itemId <= 0 || user.empty())

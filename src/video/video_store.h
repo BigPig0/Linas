@@ -97,6 +97,10 @@ public:
     std::vector<Item> ListRecent(int days, int limit);
     /** 继续观看（有进度、未看完） */
     std::vector<Item> ListContinue(const std::string& user, int limit);
+    /** 最近播放（按播放时间倒序；含已看完的） */
+    std::vector<Item> ListPlayed(const std::string& user, int limit);
+    /** 同剧的下一集（按季/集排序）；没有则 nextId=0 */
+    bool NextEpisode(int64_t id, int64_t& nextId);
 
     bool SetProgress(int64_t itemId, const std::string& user, int64_t positionMs,
                      int64_t durationMs, bool watched);

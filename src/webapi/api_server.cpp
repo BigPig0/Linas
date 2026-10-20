@@ -1787,7 +1787,7 @@ std::string CApiServer::NormalizePath(const std::string& rawPath) {
         "/api/files/mkdir", "/api/files/rename", "/api/share-links", "/s",
         "/api/videos", "/api/videos/status", "/api/videos/rescan", "/api/videos/item",
         "/api/videos/scrape", "/api/videos/scrape/status", "/api/videos/transcode",
-        "/api/videos/albums",
+        "/api/videos/albums", "/api/videos/played",
         "/api/videos/series", "/api/videos/recent", "/api/videos/continue",
         "/api/videos/poster", "/api/videos/stream", "/api/videos/subtitle",
         "/api/videos/progress",
@@ -4237,6 +4237,20 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         return;
     }
 
+    if(path == "/api/videos/played") {
+        cJSON* root = cJSON_CreateArray();
+        for(const auto& item : store.ListPlayed(me, QueryInt(query, "limit", 40))) {
+            cJSON* node = VideoToJson(item);
+            CVideoStore::Progress progress;
+            if(store.GetProgress(item.id, me, progress))
+                AttachProgress(node, progress);
+            cJSON_AddItemToArray(root, node);
+        }
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
     if(path == "/api/videos/continue") {
         cJSON* root = cJSON_CreateArray();
         for(const auto& item : store.ListContinue(me, QueryInt(query, "limit", 20))) {
@@ -4262,6 +4276,18 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         CVideoStore::Progress progress;
         if(store.GetProgress(id, me, progress))
             AttachProgress(root, progress);
+        int64_t nextId = 0;
+        if(store.NextEpisode(id, nextId) && nextId > 0) {
+            CVideoStore::Item next;
+            if(store.Get(nextId, next)) {
+                cJSON_AddNumberToObject(root, "nextEpisodeId", static_cast<double>(nextId));
+                cJSON_AddStringToObject(root, "nextEpisodeLabel",
+                                        (std::string("S") + (next.season < 10 ? "0" : "")
+                                         + std::to_string(next.season) + "E"
+                                         + (next.episode < 10 ? "0" : "")
+                                         + std::to_string(next.episode)).c_str());
+            }
+        }
         cJSON* subs = cJSON_CreateArray();
         int index = 0;
         for(const auto& sub : FindSubtitles(item.path)) {
