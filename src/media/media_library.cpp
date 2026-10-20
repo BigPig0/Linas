@@ -312,74 +312,105 @@ void CMediaLibrary::OrganizeInbox() {
     std::error_code ec;
     if(!fs::is_directory(inbox, ec))
         return;
+    if(m_inboxBusy.exchange(true))
+        return;                                 // 上一轮还没跑完
 
-    // 收集候选（递归：手机 App 可能自己建了子目录；统一按拍摄时间归位）
-    std::vector<fs::path> candidates;
-    const int64_t now = static_cast<int64_t>(std::time(nullptr));
-    for(const auto& entry : fs::recursive_directory_iterator(
-            inbox, fs::directory_options::skip_permission_denied, ec)) {
-        if(ec)
-            break;
-        std::error_code itemEc;
-        if(!entry.is_regular_file(itemEc))
-            continue;
-        const std::string name = entry.path().filename().string();
-        if(name.empty() || name[0] == '.')
-            continue;                            // 跳过点文件（上传中的 .linas-part-*）
-        // 稳定性：刚写入的文件先等 3 秒（FTP/SMB 没有原子落盘）
-        const auto ft = fs::last_write_time(entry.path(), itemEc);
-        if(!itemEc) {
-            const auto sys = std::chrono::system_clock::now()
-                             + (ft - fs::file_time_type::clock::now());
-            if(now - std::chrono::system_clock::to_time_t(sys) < 3)
-                continue;
-        }
-        candidates.push_back(entry.path());
-    }
+    // 探测与移动都是阻塞 IO → 放到工作线程，事件循环只负责入库与缩略图
+    struct InboxJob {
+        uv_work_t                      req{};
+        CMediaLibrary*                 self = nullptr;
+        std::string                    inbox;
+        std::string                    root;
+        std::vector<std::pair<MediaFile, std::string>> results;   // (记录, 目标路径)
+        int                            moved = 0;
+    };
+    auto* job = new InboxJob();
+    job->self = this;
+    job->inbox = inbox;
+    job->root = m_root;
+    job->req.data = job;             // worker/after 回调通过 req->data 取回任务
 
-    int moved = 0;
-    for(const auto& path : candidates) {
-        MediaFile file;
-        if(!ProbeSync(path.string(), file)) {
-            LINAS_DEBUG("归档：非媒体文件，留在收件箱 %s", path.string().c_str());
-            continue;
-        }
-        const int64_t stamp = file.taken > 0 ? file.taken : file.mtime;
-        const fs::path dir = fs::path(m_root) / DateSubdir(stamp);
-        const std::string name = UniqueName(dir.string(), path.filename().string());
-        const fs::path target = dir / name;
-        std::string error;
-        if(!MoveFile(path, target, error)) {
-            LINAS_WARN("归档失败 %s -> %s（%s）", path.string().c_str(),
-                       target.string().c_str(), error.c_str());
-            continue;
-        }
-        file.path = target.string();
-        file.name = name;
-        OnFile(file, 0);                         // 入库 + 缩略图/时长（自建相册）
-        moved++;
-        LINAS_INFO("相册归档: %s -> %s", path.filename().string().c_str(),
-                   target.string().c_str());
-    }
-
-    // 清理收件箱里的空目录（App 自建的日期目录等）
-    if(moved > 0) {
-        std::vector<fs::path> dirs;
-        for(const auto& entry : fs::recursive_directory_iterator(
-                inbox, fs::directory_options::skip_permission_denied, ec)) {
-            if(ec)
-                break;
-            std::error_code itemEc;
-            if(entry.is_directory(itemEc))
-                dirs.push_back(entry.path());
-        }
-        for(auto it = dirs.rbegin(); it != dirs.rend(); ++it) {
-            std::error_code rmEc;
-            fs::remove(*it, rmEc);               // 仅当为空才会成功
-        }
-        if(moved > 0)
-            PublishScan("organized", "", moved, 0, 0);
-    }
+    uv_queue_work(m_app->Loop(), &job->req,
+        [](uv_work_t* req) {
+            InboxJob* j = static_cast<InboxJob*>(req->data);
+            std::error_code ec;
+            // 收集候选（递归：手机 App 可能自己建了子目录；统一按拍摄时间归位）
+            std::vector<fs::path> candidates;
+            const int64_t now = static_cast<int64_t>(std::time(nullptr));
+            for(const auto& entry : fs::recursive_directory_iterator(
+                    j->inbox, fs::directory_options::skip_permission_denied, ec)) {
+                if(ec)
+                    break;
+                std::error_code itemEc;
+                if(!entry.is_regular_file(itemEc))
+                    continue;
+                const std::string name = entry.path().filename().string();
+                if(name.empty() || name[0] == '.')
+                    continue;                    // 跳过点文件（上传中的 .linas-part-*）
+                // 稳定性：刚写入的文件先等 3 秒（FTP/SMB 没有原子落盘）
+                const auto ft = fs::last_write_time(entry.path(), itemEc);
+                if(!itemEc) {
+                    const auto sys = std::chrono::system_clock::now()
+                                     + (ft - fs::file_time_type::clock::now());
+                    if(now - std::chrono::system_clock::to_time_t(sys) < 3)
+                        continue;
+                }
+                candidates.push_back(entry.path());
+            }
+            for(const auto& path : candidates) {
+                MediaFile file;
+                if(!ProbeSync(path.string(), file)) {
+                    LINAS_DEBUG("归档：非媒体文件，留在收件箱 %s", path.string().c_str());
+                    continue;
+                }
+                const int64_t stamp = file.taken > 0 ? file.taken : file.mtime;
+                const fs::path dir = fs::path(j->root) / DateSubdir(stamp);
+                const std::string name = UniqueName(dir.string(), path.filename().string());
+                const fs::path target = dir / name;
+                std::string error;
+                if(!MoveFile(path, target, error)) {
+                    LINAS_WARN("归档失败 %s -> %s（%s）", path.string().c_str(),
+                               target.string().c_str(), error.c_str());
+                    continue;
+                }
+                file.path = target.string();
+                file.name = name;
+                j->results.emplace_back(std::move(file), target.string());
+                j->moved++;
+            }
+        },
+        [](uv_work_t* req, int) {
+            InboxJob* j = static_cast<InboxJob*>(req->data);
+            CMediaLibrary* self = j->self;
+            auto results = std::move(j->results);
+            const int moved = j->moved;
+            const std::string inbox = j->inbox;
+            delete j;
+            self->m_inboxBusy = false;
+            // 回到事件循环：入库 + 缩略图/时长（自建相册）
+            for(const auto& item : results) {
+                self->OnFile(item.first, 0);
+                LINAS_INFO("相册归档: %s", item.second.c_str());
+            }
+            if(moved > 0) {
+                // 清理收件箱里的空目录（App 自建的日期目录等）
+                std::error_code ec;
+                std::vector<fs::path> dirs;
+                for(const auto& entry : fs::recursive_directory_iterator(
+                        inbox, fs::directory_options::skip_permission_denied, ec)) {
+                    if(ec)
+                        break;
+                    std::error_code itemEc;
+                    if(entry.is_directory(itemEc))
+                        dirs.push_back(entry.path());
+                }
+                for(auto it = dirs.rbegin(); it != dirs.rend(); ++it) {
+                    std::error_code rmEc;
+                    fs::remove(*it, rmEc);         // 仅当为空才会成功
+                }
+                PublishScan("organized", "", moved, 0, 0);
+            }
+        });
 }
 
 void CMediaLibrary::IndexFile(const std::string& path) {

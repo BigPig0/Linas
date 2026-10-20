@@ -1023,6 +1023,21 @@ cmake --build build/Linas      # 不加 -j
 - **缩略图原子写**：先写 `*.tmp` 再 `rename`，崩溃不会留下半截 PNG 被当成有效缩略图。
 - **索引补齐**：`media(path_hash)`（每次原图鉴权都要按 path_hash 查）此前无索引。
 
+### 收尾优化（F 批）
+
+- **在线转码限并发 + 断开即停**：`[Video] maxConcurrentTranscores`（默认 2）限制同时
+  转码数（超出 503）——此前任意登录用户可无限开流，每个流占满所有核（`thread_count=0`）；
+  连接断开时 `OnClose` 现在会**同时停掉定时器**（此前定时器继续访问已销毁的 response
+  对象 → use-after-free）。
+- **收件箱归档移出事件循环**：探测与移动是阻塞 IO（跨盘复制、文件头解析），现在放到
+  `uv_queue_work` 工作线程，事件循环只负责入库与缩略图（`m_inboxBusy` 防重入）。
+- **工作线程池可配**：`[Core] threadPoolSize`（默认 8）→ `UV_THREADPOOL_SIZE`
+  （libuv 默认只有 4 个线程，扫描/缩略图/海报/备份/转封装共用）。
+- **修 ColumnExists 的列位错配**：sqlite 的 `PRAGMA table_info` 把**列名放在第 2 列**
+  （第 1 列是 cid），而调用方按"第 1 列是列名"读取 → 越界访问（本次实测导致
+  linas-share 段错误）。方言层改为 `SELECT name FROM pragma_table_info(...) WHERE name=...`
+  （与 MySQL 的 information_schema 布局一致），所有加列判断统一走 `ColumnExists()`。
+
 ## 10. 已知问题
 
 - **uvnetplus FTP 命令表越界（已修复）**：`ftp_common.cpp` 中 `szFtpCmd`

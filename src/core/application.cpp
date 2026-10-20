@@ -101,6 +101,11 @@ std::string CApplication::ParseLogFilePath(const std::string& logConfigFile) {
 }
 
 bool CApplication::InitLoop() {
+    // libuv 的工作线程池默认只有 4 个线程，而扫描/缩略图/海报/备份/转封装共用它；
+    // 可用 [Core] threadPoolSize 调整（不覆盖外部已设的 UV_THREADPOOL_SIZE）。
+    const int poolSize = CConfig::GetInt("Core", "threadPoolSize", 8);
+    if(poolSize > 0)
+        setenv("UV_THREADPOOL_SIZE", std::to_string(poolSize).c_str(), 0);
     if(uv_loop_init(&m_loop) != 0) {
         LINAS_FATAL("初始化事件循环失败");
         return false;

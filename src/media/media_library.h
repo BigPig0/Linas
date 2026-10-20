@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <map>
 #include <memory>
 #include <set>
@@ -85,6 +86,7 @@ private:
     size_t                         m_scanIndex = 0;
     int64_t                        m_currentLibId = 0;
     std::map<int64_t, size_t>      m_rootCounts;      // 每个扫描根本次扫到的文件数
+    std::atomic<bool>              m_inboxBusy{false};// 收件箱归档任务进行中（避免重入）
     std::vector<int64_t>           m_protectedLibs;   // 本次未扫全的图库（清理时保留）
     void StartNextRoot();
     uint64_t                       m_queueOffset = 0;

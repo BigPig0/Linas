@@ -428,6 +428,12 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         const std::string start = QueryValue(query, "start");
         options.startSec = start.empty() ? 0.0 : std::strtod(start.c_str(), nullptr);
 
+        // 并发上限：转码是纯 CPU 软编（占满所有核），不限并发会被单个用户打满
+        const int maxTranscode = std::max(1, CConfig::GetInt("Video", "maxConcurrentTranscodes", 2));
+        if(m_transcodeActive.load() >= maxTranscode) {
+            SendError(response, 503, "too many concurrent transcodes");
+            return;
+        }
         std::string transcodeError;
         auto session = CTranscodeSession::Create(item.path, options, transcodeError);
         if(!session) {
@@ -436,8 +442,10 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
                                                             : transcodeError.c_str());
             return;
         }
-        LINAS_INFO("在线转码开始：%s（%dp, %dkbps）", item.path.c_str(), options.maxHeight,
-                   options.videoBitrateKbps);
+        m_transcodeActive.fetch_add(1);
+        LINAS_INFO("在线转码开始：%s（%dp, %dkbps，进行中 %d）", item.path.c_str(),
+                   options.maxHeight, options.videoBitrateKbps,
+                   m_transcodeActive.load());
         response.async = true;
         response.chunked = true;          // 必须同时置位：否则连接会在处理函数返回时结束
         response.WriteHead(200, "OK",
@@ -448,8 +456,17 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         auto timerId = std::make_shared<uint64_t>(0);
         auto finished = std::make_shared<bool>(false);
         session->Start();
-        // 连接断开时让转码线程尽快停下（否则会继续烧 CPU）
-        response.OnClose = [session](uvNetPlus::Http::CHttpResponse&) { session->Cancel(); };
+        // 连接断开时：让转码线程停下**并停掉定时器**
+        // （否则定时器会继续访问已被销毁的 response 对象 → use-after-free）
+        response.OnClose = [this, session, timerId, finished](uvNetPlus::Http::CHttpResponse&) {
+            session->Cancel();
+            *finished = true;
+            if(*timerId != 0) {
+                m_app->Scheduler().Cancel(*timerId);
+                *timerId = 0;
+            }
+            m_transcodeActive.fetch_sub(1);
+        };
         *timerId = m_app->Scheduler().Every(15, [this, session, timerId, finished, &response]() {
             if(*finished)
                 return;
@@ -468,6 +485,7 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
                     if(!chunk.error.empty())
                         LINAS_WARN("在线转码中断：%s", chunk.error.c_str());
                     response.End();
+                    m_transcodeActive.fetch_sub(1);
                     return;
                 }
                 if(chunk.data.empty())
