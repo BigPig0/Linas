@@ -658,6 +658,10 @@ void CVideoLibrary::ScrapeTick() {
     }
     client->SetTimeout(15000);
     client->SetFollowRedirects(true);
+    // https 请求必须校验证书（uvnetplus 对 https 默认不校验 → 中间人可窃取 API Key
+    // 并篡改刮削结果）。仅 https 才启用 TLS，避免影响 http:// 的自建镜像。
+    if(request.url.rfind("https://", 0) == 0)
+        client->UseTls(true);
 
     const CVideoScraper::Config config = m_scrapeConfig;
     const ScrapeQuery queryCopy = query;
@@ -717,6 +721,9 @@ void CVideoLibrary::ScrapeTick() {
                 onFail("创建 HTTP 客户端失败");
                 return;
             }
+            // 同上：https 校验证书
+            if(secondUrl.rfind("https://", 0) == 0)
+                detailClient->UseTls(true);
             detailClient->SetTimeout(15000);
             detailClient->Request(secondUrl, std::any{},
                                   [this, detailClient, config, data, id, onFail](
@@ -764,6 +771,9 @@ void CVideoLibrary::ScrapeFetchPoster(int64_t id, const ScrapeData& data) {
         ScrapeFinishItem(id, data, "");
         return;
     }
+    // 海报下载：https 校验证书
+    if(data.posterUrl.rfind("https://", 0) == 0)
+        client->UseTls(true);
     client->SetTimeout(20000);
     client->SetFollowRedirects(true);
     const ScrapeData dataCopy = data;

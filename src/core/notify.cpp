@@ -64,6 +64,7 @@ void CNotifier::Configure(CApplication& app) {
     m_mailFrom = CConfig::Get("Notify", "mailFrom", "");
     m_mailTo = CConfig::Get("Notify", "mailTo", "");
     m_smtpTls = CConfig::GetBool("Notify", "smtpTls", false);
+    m_smtpTlsVerify = CConfig::GetBool("Notify", "smtpTlsVerify", true);
 
     const bool mailReady = !m_smtpHost.empty() && m_smtpPort > 0 && !m_mailFrom.empty()
                            && !m_mailTo.empty();
@@ -196,12 +197,12 @@ namespace {
 /** SMTP 发送状态机（在事件循环线程内驱动，使用 uvnetplus 的 TCP 客户端） */
 class SmtpSession : public std::enable_shared_from_this<SmtpSession> {
 public:
-    SmtpSession(uvNetPlus::CNet* net, std::string host, int port, bool tls,
+    SmtpSession(uvNetPlus::CNet* net, std::string host, int port, bool tls, bool tlsVerify,
                 std::string user, std::string pass, std::string from, std::string to,
                 std::string data)
         : m_net(net), m_host(std::move(host)), m_port(port), m_tls(tls),
-          m_user(std::move(user)), m_pass(std::move(pass)), m_from(std::move(from)),
-          m_to(std::move(to)), m_data(std::move(data)) {}
+          m_tlsVerify(tlsVerify), m_user(std::move(user)), m_pass(std::move(pass)),
+          m_from(std::move(from)), m_to(std::move(to)), m_data(std::move(data)) {}
 
     void Start() {
         auto self = shared_from_this();
@@ -227,8 +228,11 @@ public:
             LINAS_WARN("通知(SMTP) 错误: %.*s", static_cast<int>(err.size()), err.data());
             self->Close();
         };
-        if(m_tls)
-            m_socket->UseTls(m_host, false);
+        if(m_tls) {
+            // 隐式 TLS：默认校验证书（此前关闭校验 → 中间人可截获 SMTP 会话与口令）
+            // 自签证书场景可用 [Notify] smtpTlsVerify=false 关闭
+            m_socket->UseTls(m_host, m_tlsVerify);
+        }
         m_socket->Connect(m_host, static_cast<uint32_t>(m_port));
     }
 
@@ -403,6 +407,7 @@ private:
     std::string                      m_host;
     int                              m_port = 0;
     bool                             m_tls = false;
+    bool                             m_tlsVerify = true;
     std::string                      m_user, m_pass, m_from, m_to, m_data;
     std::string                      m_buffer;
     State                            m_state = State::Greeting;
@@ -433,8 +438,8 @@ void CNotifier::SendMail(const Job& job) {
     data += job.body + "\r\n";
 
     auto session = std::make_shared<SmtpSession>(m_app->Net(), m_smtpHost, m_smtpPort,
-                                                 m_smtpTls, m_smtpUser, m_smtpPass,
-                                                 m_mailFrom, m_mailTo, data);
+                                                 m_smtpTls, m_smtpTlsVerify, m_smtpUser,
+                                                 m_smtpPass, m_mailFrom, m_mailTo, data);
     session->m_subject = subject;
     session->Start();
 }

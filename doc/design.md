@@ -500,6 +500,23 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - 媒体扫描跳过以 `.` 开头的目录；文件管理器列表隐藏回收站目录。
 - 前端「文件」页新增「回收站」视图：共享选择、还原、彻底删除、清空。
 
+### 传输与凭据传递（D 批）
+
+- **HTTPS 校验证书**：uvnetplus 的 HTTP 客户端对 `https://` **默认不校验证书**
+  （`Request()` 内部会 `UseTls(false)`），中间人可窃取 TMDB Key 并篡改刮削数据。
+  Linas 侧凡发起 https 请求（刮削搜索/详情/海报下载）显式 `UseTls(true)`；
+  仅 http（自建镜像/mock）不启用 TLS。SMTP 隐式 TLS 默认校验证书
+  （`[Notify] smtpTlsVerify=false` 可关，用于自签证书场景）。
+- **长期令牌不再进 URL**：媒体 URL（缩略图/封面/播放/转码/字幕/下载）改用
+  **短时媒体票据**：
+  * `POST /api/ticket` 签发（默认 30 分钟，票据绑定用户与角色）；
+  * 票据**仅允许 GET**（`HasAccess` 按方法拦截写操作），过期即清理；
+  * 前端登录后签发并每 5 分钟续期，WebSocket 握手同样用票据
+    （浏览器无法为 WebSocket 设置请求头）。
+  * 长期令牌只走 `Authorization` 头；`?token=` 仍兼容但不再由前端使用。
+- **uvnetplus 日志脱敏**：HTTP 客户端调试日志对 `api_key/token/secret/password`
+  等查询参数做脱敏（否则第三方 Key 直接落到日志文件）。
+
 ### 鉴权加固（C 批）
 
 - **口令哈希升级为 PBKDF2**：新口令按 `PBKDF2-HMAC-SHA1(10 万次)` 派生并以

@@ -20,6 +20,8 @@
 | GET | `/api/sessions` | 登录 | 在线会话列表（id 为令牌摘要前缀；普通用户仅自己，管理员全部） |
 | DELETE | `/api/sessions?id=` | 登录 | 踢下线（普通用户仅自己，管理员可踢任意） |
 | GET | `/api/api-tokens` | 登录 | API Token 列表（仅显示前缀） |
+| POST | `/api/ticket` | 登录 | 签发**媒体票据** `{ticket,expiresAt,ttl}`（短时、仅 GET；媒体 URL 用它，避免长期令牌进 URL） |
+| GET | 媒体类接口（`/api/media/file`、`/api/media/thumb`、`/api/videos/poster|stream|transcode` 等） | 票据 | 也可用 `?ticket=<票据>` 代替请求头令牌（仅 GET） |
 | POST | `/api/api-tokens` | 登录 | 创建 `{name,scope:full|read|ai,expiresSec}` |
 | DELETE | `/api/api-tokens?id=` | 登录 | 撤销 |
 | POST | `/api/2fa/status` | 登录 | 当前用户 2FA 是否启用 |

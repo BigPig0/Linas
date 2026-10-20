@@ -438,9 +438,13 @@ void CApiServer::OnWebSocket(uvNetPlus::WebSocket::CWebSocket& ws,
                              uvNetPlus::WebSocket::CWebSocketMsg& msg) {
     if(m_authRequired) {
         std::string token;
+        std::string ticket;
         size_t q = msg.path.find('?');
-        if(q != std::string::npos)
-            token = QueryValue(msg.path.substr(q + 1), "token");
+        if(q != std::string::npos) {
+            const std::string queryPart = msg.path.substr(q + 1);
+            token = QueryValue(queryPart, "token");
+            ticket = QueryValue(queryPart, "ticket");
+        }
         if(token.empty()) {
             for(const auto& kv : msg.headers) {
                 std::string key = kv.first;
@@ -453,7 +457,12 @@ void CApiServer::OnWebSocket(uvNetPlus::WebSocket::CWebSocket& ws,
 
         auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
         User user;
-        if(auth == nullptr || !auth->Validate(token, user)) {
+        bool ok = false;
+        if(auth != nullptr && !token.empty())
+            ok = auth->Validate(token, user);
+        if(!ok && !ticket.empty())
+            ok = AuthorizeTicket(ticket, user);
+        if(!ok) {
             LINAS_WARN("WebSocket 鉴权失败");
             ws.Close(1008, "unauthorized");
             return;
@@ -505,7 +514,29 @@ bool CApiServer::Authorize(uvNetPlus::Http::CHttpMsg& msg, const std::string& qu
 
     std::string token = ExtractToken(msg, query);
     m_currentToken = token;
-    return auth->Validate(token, out);
+    if(!token.empty() && auth->Validate(token, out))
+        return true;
+    // 媒体票据：短时凭据，仅允许 GET（用于缩略图/播放/下载等 URL 场景，
+    // 避免把长期令牌放进 URL —— URL 会进访问日志、Referer 与浏览器历史）
+    const std::string ticket = QueryValue(query, "ticket");
+    if(!ticket.empty() && msg.method == uvNetPlus::Http::METHOD::GET
+       && AuthorizeTicket(ticket, out))
+        return true;
+    return false;
+}
+
+bool CApiServer::AuthorizeTicket(const std::string& ticket, User& out) {
+    auto it = m_tickets.find(ticket);
+    if(it == m_tickets.end())
+        return false;
+    if(it->second.expiresAt <= static_cast<int64_t>(std::time(nullptr))) {
+        m_tickets.erase(it);                 // 过期即清理
+        return false;
+    }
+    out.name = it->second.user;
+    out.role = it->second.role;
+    out.scope = "ticket";                   // 票据：仅 GET（HasAccess 按方法拦截写操作）
+    return true;
 }
 
 bool CApiServer::HasAccess(const User& user, const std::string& path,
@@ -520,6 +551,9 @@ bool CApiServer::HasAccess(const User& user, const std::string& path,
     }
     // 只读 API Token：除登录/自助查询外一律只允许 GET
     if(user.scope == "read" && method != uvNetPlus::Http::METHOD::GET)
+        return false;
+    // 媒体票据：只允许 GET
+    if(user.scope == "ticket" && method != uvNetPlus::Http::METHOD::GET)
         return false;
 
     // 用户管理：仅管理员
@@ -978,6 +1012,39 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         HandleSessions(msg, query, response);
         return;
     }
+    if(path == "/api/ticket") {
+        // 签发短时票据：前端用于媒体 URL（缩略图/播放/下载），避免长期令牌进 URL
+        using uvNetPlus::Http::METHOD;
+        User user;
+        if(m_authRequired && !Authorize(msg, query, user)) {
+            SendError(response, 401, "unauthorized");
+            return;
+        }
+        if(msg.method != METHOD::POST) {
+            SendError(response, 405, "method not allowed");
+            return;
+        }
+        const int ttl = std::max(60, std::min(3600, QueryInt(query, "ttl", 1800)));
+        const int64_t expiresAt = static_cast<int64_t>(std::time(nullptr)) + ttl;
+        // 清理过期票据
+        const int64_t now = static_cast<int64_t>(std::time(nullptr));
+        for(auto it = m_tickets.begin(); it != m_tickets.end();) {
+            if(it->second.expiresAt <= now)
+                it = m_tickets.erase(it);
+            else
+                ++it;
+        }
+        const std::string ticket = CryptoRandomHex(16);
+        m_tickets[ticket] = MediaTicket{user.name, user.role, expiresAt};
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddStringToObject(root, "ticket", ticket.c_str());
+        cJSON_AddNumberToObject(root, "expiresAt", static_cast<double>(expiresAt));
+        cJSON_AddNumberToObject(root, "ttl", ttl);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
     if(path == "/api/api-tokens") {
         HandleApiTokens(msg, query, response);
         return;
