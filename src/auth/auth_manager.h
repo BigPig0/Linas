@@ -55,6 +55,18 @@ public:
     /** 口令强度校验（失败时给出原因） */
     bool CheckPasswordStrength(const std::string& password, std::string& error) const;
     bool RemoveUser(const std::string& name);
+    /** 重置口令（保留角色与 2FA 材料；成功后应吊销该用户的其它会话） */
+    bool SetPassword(const std::string& name, const std::string& password, std::string& error);
+    /** 吊销某用户的全部会话（keepToken 保留当前会话）；返回吊销数 */
+    int  RevokeUserSessions(const std::string& user, const std::string& keepToken = std::string());
+    /** 修改角色（admin/user）；改后吊销其会话，强制重新登录获取新权限 */
+    bool UpdateUserRole(const std::string& name, const std::string& role, std::string& error);
+    /**
+     * 共享协议（FTP/WebDAV/SFTP/SMB）认证：带失败限速，且**拒绝启用 2FA 的账号**
+     * （这些协议无法承载二次验证；此类账号请改用 API Token）。
+     */
+    bool AuthenticateShare(const std::string& name, const std::string& password, User& out,
+                            std::string& error, const std::string& clientIp = std::string());
     /** 是否已有任何用户（首次启动引导用） */
     bool HasUsers();
     bool Verify(const std::string& name, const std::string& password);
@@ -212,8 +224,14 @@ private:
     int                                       m_ipLockSec = 300;        // 首次锁定时长（秒）
     std::unordered_map<std::string, Session>  m_sessions;
 
-    /** 2FA 登录挑战：challenge -> (user, expireAt) */
-    std::unordered_map<std::string, std::pair<std::string, int64_t>> m_twoFactorChallenges;
+    /** 2FA 登录挑战：challenge -> (user, expireAt, 失败次数) */
+    struct TwoFactorChallenge {
+        std::string user;
+        int64_t     expireAt = 0;
+        int         attempts = 0;
+    };
+    std::unordered_map<std::string, TwoFactorChallenge> m_twoFactorChallenges;
+    int                                       m_twoFactorMaxAttempts = 5;   // 挑战失败次数上限
 };
 
 } // namespace linas

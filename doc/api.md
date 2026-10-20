@@ -14,9 +14,9 @@
 | POST | `/api/logout` | 登录 | 注销当前令牌 |
 | POST | `/api/refresh` | 登录 | 续期 → `{expiresIn,expireAt}` |
 | GET | `/api/profile` | 登录 | 当前用户 `{username,role,sessionTtl}` |
-| POST | `/api/password` | 登录 | 自助改密 `{oldPassword,newPassword}` |
+| POST | `/api/password` | 登录 | 自助改密 `{oldPassword,newPassword}`（改后吊销该用户其它会话） |
 | GET | `/api/bootstrap` | 公开 | 是否需要首次引导 `{needed,minPasswordLength,requireStrongPassword}` |
-| POST | `/api/bootstrap` | 公开（仅无用户时） | 创建首个管理员；已初始化返回 409 |
+| POST | `/api/bootstrap` | 公开（仅无用户时） | 创建首个管理员；已初始化返回 409；配置 `[Web] bootstrapToken` 时须带 `token` |
 | GET | `/api/sessions` | 登录 | 在线会话列表（id 为令牌摘要前缀；普通用户仅自己，管理员全部） |
 | DELETE | `/api/sessions?id=` | 登录 | 踢下线（普通用户仅自己，管理员可踢任意） |
 | GET | `/api/api-tokens` | 登录 | API Token 列表（仅显示前缀） |
@@ -50,8 +50,10 @@
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
 | GET | `/api/users` | 管理员 | 用户列表 |
-| POST | `/api/users` | 管理员 | 创建/重置 `{username,password,role}`（口令强度校验） |
-| DELETE | `/api/users?name=` | 管理员 | 删除用户 |
+| POST | `/api/users/password` | 管理员 | 重置口令 `{username,password}`（保留角色与 2FA 材料，并吊销其会话） |
+| POST | `/api/users/role` | 管理员 | 改角色 `{username,role}`（改后吊销其会话，强制重新登录） |
+| POST | `/api/users` | 管理员 | 创建 `{username,password,role}`（口令强度校验）；重置口令用 `/api/users/password` |
+| DELETE | `/api/users?name=` | 管理员 | 删除用户（同时吊销其会话与 API Token） |
 
 ## 存储
 
@@ -122,8 +124,8 @@
 | GET | `/api/media/albums?by=date|day|place|type|format|person|object|scene&limit=&minItems=` | 登录 | 相册分组（place 离线反查；person/object/scene 来自 AI 结果） |
 | GET | `/api/media/thumb?path=` | 登录 | 缩略图（限制在 thumbDir 内） |
 | GET | `/api/media/file?path=` | 登录 | 原文件（Range/206；限制在 scanDir 内） |
-| POST | `/api/media/favorite` | 登录 | 收藏/取消 `{path,favorite}` |
-| POST | `/api/media/tags` | 登录 | 设置标签 `{path,tags:[]}` |
+| POST | `/api/media/favorite` | 登录 | 收藏/取消 `{path,favorite}`（**按用户隔离**） |
+| POST | `/api/media/tags` | 登录 | 设置标签 `{path,tags:[]}`（**按用户隔离**） |
 | POST | `/api/media/dedup/scan` | **管理员** | 触发重复文件扫描（会作用于磁盘文件） |
 | GET | `/api/media/dedup` | **管理员** | 重复文件分组 |
 | POST | `/api/media/remux` | 登录 | 转封装为 mp4（`{path}`，后台执行；只重排容器不重新编码，输出不覆盖已有文件） |

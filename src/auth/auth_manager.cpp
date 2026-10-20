@@ -8,12 +8,14 @@
 #include <chrono>
 #include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <random>
 
 #include "application.h"
 #include "config.h"
 #include "log.h"
 #include "schema.h"
+#include "random.h"
 #include "sha1.h"
 
 /* NT 哈希（MD4(UTF-16LE(口令))）来自 uvnetplus：SMB/NTLM 认证与 ntHash 列使用 */
@@ -26,14 +28,9 @@ namespace linas {
 
 namespace {
 
+/** 密码学安全随机十六进制（统一走 core/random.h 的 CSPRNG） */
 std::string RandomHex(int bytes) {
-    static const char* kHex = "0123456789abcdef";
-    std::random_device rd;
-    std::string out;
-    out.reserve(static_cast<size_t>(bytes) * 2);
-    for(int i = 0; i < bytes * 2; ++i)
-        out.push_back(kHex[rd() & 0x0F]);
-    return out;
+    return CryptoRandomHex(bytes);
 }
 
 std::string MakeSalt() {
@@ -44,8 +41,62 @@ std::string MakeToken() {
     return RandomHex(24);
 }
 
+/** HMAC-SHA1（RFC 2104）；定义在文件后部，这里前置声明以便 PBKDF2 使用 */
+std::string HmacSha1(const std::string& key, const std::string& data);
+
+/** 字节串 → 小写 16 进制 */
+std::string ToHex(const std::string& bytes) {
+    static const char* kHex = "0123456789abcdef";
+    std::string out;
+    out.reserve(bytes.size() * 2);
+    for(unsigned char c : bytes) {
+        out.push_back(kHex[c >> 4]);
+        out.push_back(kHex[c & 0x0F]);
+    }
+    return out;
+}
+
+/** PBKDF2-HMAC-SHA1（RFC 2898）：口令派生密钥 */
+std::string Pbkdf2Sha1(const std::string& password, const std::string& salt, int iterations) {
+    if(iterations < 1)
+        iterations = 1;
+    std::string out;
+    uint32_t block = 1;
+    while(out.size() < 20) {
+        std::string counter(4, '\0');
+        counter[0] = static_cast<char>((block >> 24) & 0xFF);
+        counter[1] = static_cast<char>((block >> 16) & 0xFF);
+        counter[2] = static_cast<char>((block >> 8) & 0xFF);
+        counter[3] = static_cast<char>(block & 0xFF);
+        std::string u = HmacSha1(password, salt + counter);
+        std::string t = u;
+        for(int i = 1; i < iterations; ++i) {
+            u = HmacSha1(password, u);
+            for(size_t j = 0; j < t.size(); ++j)
+                t[j] = static_cast<char>(t[j] ^ u[j]);
+        }
+        out += t;
+        ++block;
+    }
+    return out;
+}
+
+constexpr int kPbkdf2Iterations = 100000;      // 口令派生迭代次数
+
+/** 新式口令哈希：pbkdf2-sha1$<迭代次数>$<hex> */
 std::string HashPassword(const std::string& salt, const std::string& password) {
-    std::string input = salt + password;
+    const std::string dk = Pbkdf2Sha1(password, salt, kPbkdf2Iterations);
+    return "pbkdf2-sha1$" + std::to_string(kPbkdf2Iterations) + "$" + ToHex(dk);
+}
+
+/** 旧式口令哈希（单轮 SHA1(salt+口令)）：仅用于存量数据识别与登录时透明升级 */
+bool IsLegacyPasswordHash(const std::string& hash) {
+    return hash.size() == 40 && hash.find('$') == std::string::npos
+           && hash.find_first_not_of("0123456789abcdef") == std::string::npos;
+}
+
+std::string LegacyHashPassword(const std::string& salt, const std::string& password) {
+    const std::string input = salt + password;
     return crypto::SHA1::ComputeHex(reinterpret_cast<const uint8_t*>(input.data()), input.size());
 }
 
@@ -56,18 +107,6 @@ std::string Escape(const std::string& value) {
         if(c == '\'')
             out.push_back('\'');
         out.push_back(c);
-    }
-    return out;
-}
-
-/** 字节串 → 小写 16 进制 */
-std::string ToHex(const std::string& bytes) {
-    static const char* kHex = "0123456789abcdef";
-    std::string out;
-    out.reserve(bytes.size() * 2);
-    for(unsigned char c : bytes) {
-        out.push_back(kHex[c >> 4]);
-        out.push_back(kHex[c & 0x0F]);
     }
     return out;
 }
@@ -333,6 +372,96 @@ bool CAuthManager::CreateUser(const std::string& name, const std::string& passwo
     return true;
 }
 
+bool CAuthManager::UpdateUserRole(const std::string& name, const std::string& role,
+                                  std::string& error) {
+    error.clear();
+    if(role != "admin" && role != "user") {
+        error = "角色必须是 admin 或 user";
+        return false;
+    }
+    User user;
+    if(!GetUser(name, user)) {
+        error = "用户不存在";
+        return false;
+    }
+    if(user.role == role)
+        return true;
+    if(!m_db.Execute("UPDATE users SET role='" + Escape(role) + "' WHERE name='"
+                     + Escape(name) + "';")) {
+        error = "写入数据库失败";
+        return false;
+    }
+    // 降权后旧会话仍带旧角色 → 吊销其会话，强制重新登录
+    RevokeUserSessions(name);
+    return true;
+}
+
+bool CAuthManager::AuthenticateShare(const std::string& name, const std::string& password,
+                                     User& out, std::string& error,
+                                     const std::string& clientIp) {
+    error.clear();
+    const std::string key = name + "|" + (clientIp.empty() ? "-" : clientIp);
+    if(!clientIp.empty()) {
+        const int ipLocked = IpLockRemaining(clientIp);
+        if(ipLocked > 0) {
+            error = "来源地址失败过于频繁，请 " + std::to_string(ipLocked) + " 秒后再试";
+            return false;
+        }
+    }
+    const int locked = LockRemaining(key);
+    if(locked > 0) {
+        error = "尝试过于频繁，请 " + std::to_string(locked) + " 秒后再试";
+        return false;
+    }
+    if(!Verify(name, password)) {
+        RecordFailure(key);
+        int ipLockedSec = 0;
+        RecordIpFailure(clientIp, ipLockedSec);
+        error = "用户名或口令错误";
+        return false;
+    }
+    if(!GetUser(name, out)) {
+        error = "用户不存在";
+        return false;
+    }
+    // 共享协议无法承载二次验证：启用 2FA 的账号必须改用 API Token
+    if(TwoFactorEnabled(name)) {
+        error = "该账号启用了两步验证，共享服务请改用 API Token 登录";
+        Audit(name, "login", "share", false, "共享协议拒绝 2FA 账号");
+        return false;
+    }
+    ClearFailures(key);
+    return true;
+}
+
+bool CAuthManager::SetPassword(const std::string& name, const std::string& password,
+                               std::string& error) {
+    error.clear();
+    User user;
+    if(!GetUser(name, user)) {
+        error = "用户不存在";
+        return false;
+    }
+    std::string strengthError;
+    if(!CheckPasswordStrength(password, strengthError)) {
+        error = strengthError;
+        return false;
+    }
+    const std::string salt = MakeSalt();
+    const std::string hash = HashPassword(salt, password);
+    const std::string ntHash = NtHashHex(password);
+    std::string sql = "UPDATE users SET salt='" + Escape(salt) + "',password='" + Escape(hash)
+                      + "'";
+    if(!ntHash.empty())
+        sql += ",ntHash='" + Escape(ntHash) + "'";
+    sql += " WHERE name='" + Escape(name) + "';";
+    if(!m_db.Execute(sql)) {
+        error = "写入数据库失败";
+        return false;
+    }
+    return true;
+}
+
 bool CAuthManager::HasUsers() {
     auto result = m_db.Query("SELECT COUNT(*) FROM users;");
     const long long count = (result != nullptr && result->Next()) ? result->GetInt64(1) : 0;
@@ -340,7 +469,34 @@ bool CAuthManager::HasUsers() {
 }
 
 bool CAuthManager::RemoveUser(const std::string& name) {
-    return m_db.Execute("DELETE FROM users WHERE name='" + Escape(name) + "';");
+    const bool ok = m_db.Execute("DELETE FROM users WHERE name='" + Escape(name) + "';");
+    if(!ok)
+        return false;
+    // 账号删除后，其会话与 API Token 必须立即失效（否则删号仍可访问）
+    RevokeUserSessions(name);
+    m_db.Execute("DELETE FROM api_tokens WHERE user_name='" + Escape(name) + "';");
+    return true;
+}
+
+int CAuthManager::RevokeUserSessions(const std::string& user,
+                                     const std::string& keepToken) {
+    int revoked = 0;
+    std::vector<std::string> tokens;
+    {
+        std::lock_guard<std::mutex> lock(m_sessionMutex);
+        for(auto it = m_sessions.begin(); it != m_sessions.end();) {
+            if(it->second.name == user && it->first != keepToken) {
+                tokens.push_back(it->first);
+                it = m_sessions.erase(it);
+                revoked++;
+            } else {
+                ++it;
+            }
+        }
+    }
+    for(const auto& token : tokens)
+        m_db.Execute("DELETE FROM sessions WHERE token='" + Escape(token) + "';");
+    return revoked;
 }
 
 bool CAuthManager::Verify(const std::string& name, const std::string& password) {
@@ -350,9 +506,28 @@ bool CAuthManager::Verify(const std::string& name, const std::string& password) 
         return false;
 
     std::string salt = result->GetString(1);
-    std::string expected = result->GetString(2);
-    if(HashPassword(salt, password) != expected)
-        return false;
+    const std::string expected = result->GetString(2);
+    if(IsLegacyPasswordHash(expected)) {
+        // 存量单轮 SHA1 口令：校验通过后透明升级为 PBKDF2
+        if(LegacyHashPassword(salt, password) != expected)
+            return false;
+        m_db.Execute("UPDATE users SET password='" + Escape(HashPassword(salt, password))
+                     + "' WHERE name='" + Escape(name) + "';");
+        LINAS_INFO("用户 %s 的口令哈希已升级为 PBKDF2", name.c_str());
+    } else {
+        // pbkdf2-sha1$<迭代次数>$<hex>
+        const size_t sep1 = expected.find('$');
+        const size_t sep2 = sep1 == std::string::npos ? std::string::npos
+                                                      : expected.find('$', sep1 + 1);
+        if(sep1 == std::string::npos || sep2 == std::string::npos
+           || expected.compare(0, sep1, "pbkdf2-sha1") != 0)
+            return false;                   // 未知格式：不放行
+        const int iterations = std::atoi(expected.substr(sep1 + 1, sep2 - sep1 - 1).c_str());
+        if(iterations < 1000 || iterations > 1000000)
+            return false;
+        if(ToHex(Pbkdf2Sha1(password, salt, iterations)) != expected.substr(sep2 + 1))
+            return false;
+    }
 
     // 存量用户回填 NT 哈希（有明文口令时；仅当列为空，避免每次登录都写库）
     const std::string ntHash = NtHashHex(password);
@@ -543,8 +718,8 @@ std::string CAuthManager::Login(const std::string& name, const std::string& pass
         const std::string challenge = MakeToken();
         {
             std::lock_guard<std::mutex> lock(m_sessionMutex);
-            m_twoFactorChallenges[challenge] = {name,
-                static_cast<int64_t>(std::time(nullptr)) + 300};   // 5 分钟有效
+            m_twoFactorChallenges[challenge] = TwoFactorChallenge{
+                name, static_cast<int64_t>(std::time(nullptr)) + 300, 0};   // 5 分钟有效
         }
         if(reason != nullptr)
             *reason = "2fa:" + challenge;
@@ -938,6 +1113,7 @@ bool CAuthManager::StartTwoFactorSetup(const std::string& user, std::string& sec
     static const char* kSeed = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
     std::random_device rd;
     std::mt19937 gen(rd() ^ static_cast<unsigned>(std::time(nullptr)));
+    (void)gen;
     std::uniform_int_distribution<int> dist(0, 31);
     std::string key(20, '\0');
     for(auto& c : key)
@@ -971,14 +1147,9 @@ bool CAuthManager::EnableTwoFactor(const std::string& user, const std::string& c
     // 生成 8 个一次性恢复码（存摘要）
     recoveryCodes.clear();
     std::string stored;
-    std::random_device rd;
-    std::mt19937 gen(rd() ^ static_cast<unsigned>(std::time(nullptr)));
-    std::uniform_int_distribution<int> dist(0, 15);
-    static const char* kHex = "0123456789abcdef";
     for(int i = 0; i < 8; ++i) {
-        std::string codeText;
-        for(int j = 0; j < 10; ++j)
-            codeText.push_back(kHex[dist(gen)]);
+        // 恢复码是可用的凭据 → 必须用 CSPRNG
+        const std::string codeText = CryptoRandomHex(5);
         recoveryCodes.push_back(codeText);
         if(!stored.empty())
             stored += ",";
@@ -1026,7 +1197,7 @@ std::string CAuthManager::LoginTwoFactor(const std::string& challenge, const std
         std::lock_guard<std::mutex> lock(m_sessionMutex);
         // 清理过期挑战
         for(auto it = m_twoFactorChallenges.begin(); it != m_twoFactorChallenges.end();) {
-            if(it->second.second < now)
+            if(it->second.expireAt < now)
                 it = m_twoFactorChallenges.erase(it);
             else
                 ++it;
@@ -1037,9 +1208,19 @@ std::string CAuthManager::LoginTwoFactor(const std::string& challenge, const std
                 *reason = "验证已过期，请重新登录";
             return "";
         }
-        user = it->second.first;
+        user = it->second.user;
     }
 
+    // 2FA 已被关闭/用户消失 → 挑战作废（不得免码通过）
+    if(!TwoFactorEnabled(user)) {
+        {
+            std::lock_guard<std::mutex> lock(m_sessionMutex);
+            m_twoFactorChallenges.erase(challenge);
+        }
+        if(reason != nullptr)
+            *reason = "验证已过期，请重新登录";
+        return "";
+    }
     bool ok = CheckTotp(user, code);
     if(!ok) {
         // 尝试恢复码（一次性）
@@ -1069,6 +1250,21 @@ std::string CAuthManager::LoginTwoFactor(const std::string& challenge, const std
         }
     }
     if(!ok) {
+        // 失败次数累计：达到上限即作废挑战（6 位码只有约 100 万组合，不可无限试）
+        {
+            std::lock_guard<std::mutex> lock(m_sessionMutex);
+            auto it = m_twoFactorChallenges.find(challenge);
+            if(it != m_twoFactorChallenges.end()) {
+                it->second.attempts++;
+                if(it->second.attempts >= m_twoFactorMaxAttempts) {
+                    m_twoFactorChallenges.erase(it);
+                    Audit(user, "login", "", false, "2FA 挑战作废（错误次数超限）");
+                    if(reason != nullptr)
+                        *reason = "验证码错误次数过多，请重新登录";
+                    return "";
+                }
+            }
+        }
         if(reason != nullptr)
             *reason = "验证码不正确";
         Audit(user, "login", "", false, "2FA 验证码错误");

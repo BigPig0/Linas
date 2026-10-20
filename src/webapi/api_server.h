@@ -293,6 +293,7 @@ private:
 
     /** 当前请求的审计上下文（请求在事件循环线程内串行处理） */
     std::string                                  m_currentUser;
+    std::string                                  m_currentToken;      // 当前请求的令牌（会话/Token）
     std::string                                  m_clientIp;
 
     CApplication*                                m_app = nullptr;
@@ -322,6 +323,8 @@ private:
     std::set<std::string>                        m_remuxActive;
     /** 已通过口令校验的链接会话：token -> (随机值, 过期时间) */
     std::map<std::string, std::pair<std::string, int64_t>> m_linkSessions;
+    /** 分享链接口令失败计数：token -> (失败次数, 窗口起始毫秒) */
+    std::map<std::string, std::pair<int, int64_t>> m_linkFailures;
 
     /** 进行中的上传（键 = 请求消息地址；完成时取回并改名落位） */
     struct UploadState;

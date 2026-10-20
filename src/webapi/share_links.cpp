@@ -5,6 +5,7 @@
 #include <random>
 
 #include "log.h"
+#include "random.h"
 #include "sha1.h"
 #include "schema.h"
 #include "sql.h"
@@ -16,17 +17,8 @@ namespace {
 constexpr const char* kHex = "0123456789abcdef";
 
 std::string RandomHex(size_t bytes) {
-    std::random_device rd;
-    std::mt19937_64 gen(rd() ^ static_cast<uint64_t>(std::time(nullptr)));
-    std::uniform_int_distribution<int> dist(0, 255);
-    std::string out;
-    out.reserve(bytes * 2);
-    for(size_t i = 0; i < bytes; ++i) {
-        const int value = dist(gen);
-        out.push_back(kHex[value >> 4]);
-        out.push_back(kHex[value & 0x0F]);
-    }
-    return out;
+    // 分享链接 token 是公开访问凭据 → 必须用 CSPRNG（此前 mt19937 播种，熵仅约 32 位）
+    return CryptoRandomHex(static_cast<int>(bytes));
 }
 
 std::string Sha1Hex(const std::string& input) {

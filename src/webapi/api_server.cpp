@@ -7,6 +7,7 @@
 #include <sstream>
 
 #include <algorithm>
+#include <chrono>
 
 #include "application.h"
 #include "auth_manager.h"
@@ -21,6 +22,7 @@
 #include "sha1.h"
 #include "log.h"
 #include "notify.h"
+#include "random.h"
 #include "media_library.h"
 #include "transcoder.h"
 #include "video_library.h"
@@ -44,13 +46,34 @@ std::string CanonicalPath(const std::string& path) {
 
 
 /** 来源地址：优先 X-Forwarded-For（反代场景），否则用对端地址（uvnetplus 透出） */
+/**
+ * 取来源地址。
+ * 默认**不信任** X-Forwarded-For：若直接采信，任何人都能伪造该头绕过按来源的
+ * 登录限速。只有在明确配置 `[Auth] trustForwardedFor=true`（确有反代）时才采信，
+ * 且只取最左侧的一个地址并校验其格式。
+ */
 std::string ClientIpOf(const uvNetPlus::Http::CHttpMsg& msg) {
+    if(!CConfig::GetBool("Auth", "trustForwardedFor", false))
+        return msg.remoteAddr;
     for(const auto& kv : msg.headers) {
         std::string key = kv.first;
         for(char& c : key)
             c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        if(key == "x-forwarded-for")
-            return kv.second;
+        if(key != "x-forwarded-for")
+            continue;
+        std::string value = kv.second;
+        const size_t comma = value.find(',');
+        if(comma != std::string::npos)
+            value = value.substr(0, comma);
+        // 只接受纯 IP 字面量（否则视为伪造）
+        bool ok = !value.empty();
+        for(char c : value) {
+            if(!std::isdigit(static_cast<unsigned char>(c)) && c != '.' && c != ':')
+                ok = false;
+        }
+        if(ok)
+            return value;
+        break;
     }
     return msg.remoteAddr;
 }
@@ -481,6 +504,7 @@ bool CApiServer::Authorize(uvNetPlus::Http::CHttpMsg& msg, const std::string& qu
     }
 
     std::string token = ExtractToken(msg, query);
+    m_currentToken = token;
     return auth->Validate(token, out);
 }
 
@@ -1012,13 +1036,16 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
                 return;
             }
             std::string error;
-            if(!auth->CreateUser(m_currentUser, newPassword, user.role, true, error)) {
+            if(!auth->SetPassword(m_currentUser, newPassword, error)) {
                 AuditAdmin("user.password", m_currentUser, false,
                            error.empty() ? "修改失败" : error);
                 SendError(response, 400, error.empty() ? "修改失败" : error.c_str());
                 return;
             }
-            AuditAdmin("user.password", m_currentUser, true, "自助修改");
+            // 改密后吊销该用户的其它会话（当前会话保留）
+            const int revoked = auth->RevokeUserSessions(m_currentUser, m_currentToken);
+            AuditAdmin("user.password", m_currentUser, true,
+                       "自助修改（吊销其它会话 " + std::to_string(revoked) + " 个）");
             SendOk(response, 200, "password changed");
             return;
         }
@@ -1051,17 +1078,23 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
                 cJSON_AddStringToObject(item, "kind", "netdisk");
                 cJSON_AddBoolToObject(item, "writable",
                                       CConfig::GetBool("Files", "writable", true));
-                cJSON_AddStringToObject(item, "path",
-                                        CConfig::Get("Files", "root", "./files").c_str());
+                if(user.role == "admin")
+                    cJSON_AddStringToObject(item, "path",
+                                            CConfig::Get("Files", "root", "./files").c_str());
                 cJSON_AddItemToArray(root, item);
             }
             for(const auto& share : ParseSharesFromConfig()) {
+                // 只列出该用户可见的共享（此前会把全部共享名与服务器路径暴露给所有用户）
+                if(!ShareAllows(user, share, ""))
+                    continue;
                 cJSON* item = cJSON_CreateObject();
                 cJSON_AddStringToObject(item, "key", share.name.c_str());
                 cJSON_AddStringToObject(item, "label", share.name.c_str());
                 cJSON_AddStringToObject(item, "kind", "share");
-                cJSON_AddBoolToObject(item, "writable", share.writable);
-                cJSON_AddStringToObject(item, "path", share.path.c_str());
+                cJSON_AddBoolToObject(item, "writable",
+                                      ShareAllowsWrite(user, share, ""));
+                if(user.role == "admin")
+                    cJSON_AddStringToObject(item, "path", share.path.c_str());
                 cJSON_AddItemToArray(root, item);
             }
             SendJson(response, root);
@@ -1347,12 +1380,16 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
             }
         }
         cJSON* root = cJSON_CreateObject();
-        cJSON_AddStringToObject(root, "scanDir", scanDir.c_str());
-        cJSON_AddStringToObject(root, "inboxDir", inboxDir.c_str());
+        // 服务器绝对路径只对管理员可见（普通用户只需知道收件箱共享名）
+        if(user.role == "admin") {
+            cJSON_AddStringToObject(root, "scanDir", scanDir.c_str());
+            cJSON_AddStringToObject(root, "inboxDir", inboxDir.c_str());
+        }
         cJSON_AddStringToObject(root, "inboxShare", inboxShare.c_str());
         cJSON_AddBoolToObject(root, "autoOrganize", !inboxDir.empty());
-        cJSON_AddStringToObject(root, "filesRoot",
-                                CConfig::Get("Files", "root", "./files").c_str());
+        if(user.role == "admin")
+            cJSON_AddStringToObject(root, "filesRoot",
+                                    CConfig::Get("Files", "root", "./files").c_str());
         SendJson(response, root);
         cJSON_Delete(root);
         return;
@@ -1437,6 +1474,7 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         filter.format = QueryValue(query, "format");
         // 图库过滤：默认 = 我可访问的全部；?lib=<id> = 只看该库（需有权限）
         filter.libs = m_currentLibs;
+        filter.user = m_currentUser;              // 收藏/标签按用户隔离
         const std::string onlyLib = QueryValue(query, "lib");
         if(!onlyLib.empty()) {
             const int64_t libId = std::strtoll(onlyLib.c_str(), nullptr, 10);
@@ -1509,12 +1547,12 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
 
         const long long total = m_store.CountMedia(filter);
         const auto records = m_store.QueryMedia(filter, limit, offset);
-        const auto favorites = m_store.FavoritePaths();
+        const auto favorites = m_store.FavoritePaths(m_currentUser);
         std::vector<std::string> paths;
         paths.reserve(records.size());
         for(const auto& record : records)
             paths.push_back(record.path);
-        const auto tags = m_store.TagsFor(paths);
+        const auto tags = m_store.TagsFor(paths, m_currentUser);
         const auto aiLabels = m_store.AiLabelsFor(paths);
 
         cJSON* root = cJSON_CreateArray();
@@ -2723,6 +2761,45 @@ void CApiServer::HandleUsers(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
         return;
     }
 
+    if(msg.method == METHOD::POST && (path == "/api/users/password"
+                                      || path == "/api/users/role")) {
+        // 管理员重置口令 / 改角色
+        const std::string target = JsonString(msg.content, "username");
+        if(target.empty()) {
+            SendError(response, 400, "缺少 username");
+            return;
+        }
+        if(path == "/api/users/password") {
+            const std::string password = JsonString(msg.content, "password");
+            if(password.empty()) {
+                SendError(response, 400, "缺少 password");
+                return;
+            }
+            std::string error;
+            if(!auth->SetPassword(target, password, error)) {
+                AuditAdmin("user.password.reset", target, false, error);
+                SendError(response, 400, error.empty() ? "重置失败" : error.c_str());
+                return;
+            }
+            // 改密后吊销该用户全部会话（含其 API Token 之外的会话）
+            const int revoked = auth->RevokeUserSessions(target);
+            AuditAdmin("user.password.reset", target, true,
+                       "吊销会话 " + std::to_string(revoked) + " 个");
+            SendOk(response, 200, "password reset");
+            return;
+        }
+        const std::string role = JsonString(msg.content, "role");
+        std::string error;
+        if(!auth->UpdateUserRole(target, role, error)) {
+            AuditAdmin("user.role", target, false, error);
+            SendError(response, 400, error.empty() ? "修改失败" : error.c_str());
+            return;
+        }
+        AuditAdmin("user.role", target, true, "角色 " + role + "（会话已吊销）");
+        SendOk(response, 200, "role updated");
+        return;
+    }
+
     if(msg.method == METHOD::POST) {
         std::string name = JsonString(msg.content, "username");
         std::string password = JsonString(msg.content, "password");
@@ -3403,6 +3480,17 @@ void CApiServer::HandleBootstrap(uvNetPlus::Http::CHttpMsg& msg,
         SendError(response, 409, "已初始化，引导已关闭");
         return;
     }
+    // 安装口令：配置 [Web] bootstrapToken 后，引导必须带上它
+    // （否则首次启动窗口内，任何能访问端口的人都能创建管理员）
+    const std::string bootstrapToken = CConfig::Get("Web", "bootstrapToken", "");
+    if(!bootstrapToken.empty()) {
+        const std::string given = JsonString(msg.content, "token");
+        if(given != bootstrapToken) {
+            AuditAdmin("system.bootstrap", "", false, "安装口令不正确");
+            SendError(response, 403, "forbidden");
+            return;
+        }
+    }
     const std::string username = JsonString(msg.content, "username");
     const std::string password = JsonString(msg.content, "password");
     // 用户名收敛：长度上限 + 禁控制字符（登录失败会把用户名写进审计）
@@ -3686,6 +3774,24 @@ void CApiServer::HandlePublicLink(uvNetPlus::Http::CHttpMsg& msg,
            && it->second.second > now)
             authed = true;
     }
+    // 口令失败限速（公开接口此前可无限次试口令）
+    auto linkFailState = [&](const std::string& tk) -> std::pair<int, int64_t>& {
+        return m_linkFailures[tk];
+    };
+    if(!authed) {
+        auto& st = linkFailState(token);
+        const int64_t nowMs = static_cast<int64_t>(std::chrono::duration_cast<
+            std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+            .count());
+        if(st.second != 0 && nowMs - st.second > 5 * 60 * 1000) {
+            st.first = 0;                 // 窗口过期
+            st.second = 0;
+        }
+        if(st.first >= 8) {
+            pageError("口令错误次数过多，请稍后再试");
+            return;
+        }
+    }
     if(!authed && msg.method == METHOD::POST) {
         const std::string key = "password=";
         const size_t pos = msg.content.find(key);
@@ -3698,18 +3804,29 @@ void CApiServer::HandlePublicLink(uvNetPlus::Http::CHttpMsg& msg,
                                                      : end - pos - key.size()));
         }
         if(m_links.CheckPassword(link, bodyPw)) {
-            const std::string value = std::to_string(now) + "-" + std::to_string(std::rand());
+            m_linkFailures.erase(token);
+            // 会话值用 CSPRNG（此前用 std::rand()，可预测）
+            const std::string value = std::to_string(now) + "-" + CryptoRandomHex(16);
             m_linkSessions[token] = {value, now + 12 * 3600};
             SendHtml(response, 200, RenderPublicPage(link, share, link.path, token, "", ""),
                      "Set-Cookie: linas_sl_" + token + "=" + value + "; Path=/s/" + token
                      + "; HttpOnly; SameSite=Lax\r\n");
             return;
         }
+        {
+            auto& st = linkFailState(token);
+            st.first++;
+            if(st.second == 0)
+                st.second = static_cast<int64_t>(std::chrono::duration_cast<
+                    std::chrono::milliseconds>(std::chrono::steady_clock::now()
+                        .time_since_epoch()).count());
+        }
         SendHtml(response, 200, RenderPublicPage(link, share, link.path, token, "", "口令错误"));
         return;
     }
     if(!authed && !pw.empty() && m_links.CheckPassword(link, pw)) {
-        const std::string value = std::to_string(now) + "-" + std::to_string(std::rand());
+        m_linkFailures.erase(token);
+        const std::string value = std::to_string(now) + "-" + CryptoRandomHex(16);
         m_linkSessions[token] = {value, now + 12 * 3600};
         authed = true;
     }
@@ -5340,7 +5457,7 @@ void CApiServer::HandleMediaMeta(uvNetPlus::Http::CHttpMsg& msg, const std::stri
     }
     if(path == "/api/media/tags" && msg.method == METHOD::GET) {
         cJSON* root = cJSON_CreateArray();
-        for(const auto& kv : m_store.AllTags()) {
+        for(const auto& kv : m_store.AllTags(m_currentUser)) {
             cJSON* item = cJSON_CreateObject();
             cJSON_AddStringToObject(item, "tag", kv.first.c_str());
             cJSON_AddNumberToObject(item, "count", static_cast<double>(kv.second));
@@ -5375,7 +5492,7 @@ void CApiServer::HandleMediaMeta(uvNetPlus::Http::CHttpMsg& msg, const std::stri
             SendError(response, 403, "forbidden");
             return;
         }
-        if(!m_store.SetFavorite(file, favorite)) {
+        if(!m_store.SetFavorite(file, favorite, m_currentUser)) {
             SendError(response, 500, "更新失败");
             return;
         }
@@ -5414,7 +5531,7 @@ void CApiServer::HandleMediaMeta(uvNetPlus::Http::CHttpMsg& msg, const std::stri
             SendError(response, 403, "forbidden");
             return;
         }
-        if(!m_store.SetTags(file, tags)) {
+        if(!m_store.SetTags(file, tags, m_currentUser)) {
             SendError(response, 500, "更新失败");
             return;
         }
@@ -5612,6 +5729,11 @@ void CApiServer::HandleApiTokens(uvNetPlus::Http::CHttpMsg& msg, const std::stri
         }
         if(scope != "read" && scope != "ai")
             scope = "full";
+        // ai 范围 Token 能读写全部 AI 结果与媒体路径：仅管理员可创建
+        if(scope == "ai" && user.role != "admin") {
+            SendError(response, 403, "forbidden");
+            return;
+        }
         const int64_t expiresAt = expiresSec > 0
                                       ? static_cast<int64_t>(std::time(nullptr)) + expiresSec
                                       : 0;
@@ -6142,6 +6264,11 @@ bool CApiServer::HandleUploadHeaders(uvNetPlus::Http::CHttpMsg& msg,
     User user;
     if(m_authRequired && !Authorize(msg, query, user)) {
         SendError(response, 401, "unauthorized");
+        return false;
+    }
+    // 只读 Token 不得写文件（在接收请求体之前拒绝，避免白写临时文件）
+    if(user.scope == "read" || user.scope == "ai") {
+        SendError(response, 403, "forbidden");
         return false;
     }
     const std::string shareName = UrlDecode(QueryValue(query, "share"));
