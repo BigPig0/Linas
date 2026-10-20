@@ -34,6 +34,18 @@ ctest --test-dir ../build/Linas --output-on-failure
 - 纯逻辑优先：需要启动进程的验证放到 `tests/e2e/smoke.py`。
 - 新增对外能力时**同时**补一条单测或一条 e2e 断言（提交信息里写明"实测/用例"）。
 
+## 前端一致性检查
+
+```bash
+python3 scripts/check_frontend.py
+```
+
+- **DOM id**：`app.js` 里 `$('x')` / `getElementById('x')` / `querySelector('#x')` 引用的 id，
+  必须存在于 `index.html` 或由 `app.js` 动态创建（`el.id = 'x'` / 模板里的 `id="x"`）。
+- **API 路径**：`api('/api/...')` 的字面量路径必须命中后端路由（规则同 `doc/api.md` 校验）。
+- 已做「注入错误 → 必须报错 → 还原 → 必须通过」的自检；接入 `scripts/ci.sh`。
+- 注意：这是**静态**检查，不能替代浏览器里的交互验证（本机无桌面会话时用它兜底）。
+
 ## 覆盖率（gcov，零外部依赖）
 
 ```bash
