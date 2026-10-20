@@ -619,7 +619,7 @@ async function renderVideos(panel) {
     '<button id="vRescan">重新扫描</button>' +
     '<button id="vScrape" title="从 TMDB / Bangumi 拉取片名、简介、评分与海报">刮削元数据</button>' +
     '<label class="albumsel">视图：<select id="vView">' +
-      ['movie:电影', 'series:剧集', 'continue:继续观看', 'recent:最近添加']
+      ['movie:电影', 'series:剧集', 'continue:继续观看', 'played:最近播放', 'recent:最近添加']
         .map(o => { const [v, t] = o.split(':'); return `<option value="${v}"${v === videoState.view ? ' selected' : ''}>${t}</option>`; }).join('') +
     '</select></label>' +
     '<input id="vSearch" placeholder="搜索片名/剧名" value="' + (videoState.q || '') + '">' +
@@ -689,6 +689,7 @@ async function renderVideos(panel) {
 
     let url;
     if (videoState.view === 'continue') url = '/api/videos/continue?limit=40';
+    else if (videoState.view === 'played') url = '/api/videos/played?limit=60';
     else if (videoState.view === 'recent') url = '/api/videos/recent?days=30&limit=40';
     else url = '/api/videos?kind=movie&limit=120&q=' + encodeURIComponent(videoState.q || '');
     const data = await (await api(url)).json();
@@ -771,7 +772,11 @@ async function openVideoPlayer(id) {
       '<option value="1080">1080p（转码）</option>' +
       '<option value="720">720p（转码）</option>' +
       '<option value="480">480p（转码，最省）</option>' +
-    '</select></label><span class="muted" id="vHintT"></span></div>' +
+    '</select></label>' +
+    '<label class="albumsel"><input id="vAutoNext" type="checkbox"' +
+      (state.autoNext === false ? '' : ' checked') + '> 连播</label>' +
+    '<button id="vNext" title="下一集">下一集</button>' +
+    '<span class="muted" id="vHintT"></span></div>' +
     `<video id="vPlayer" controls autoplay playsinline style="width:100%;max-height:70vh;background:#000"` +
     ` src="/api/videos/stream?id=${info.id}&token=${encodeURIComponent(state.token)}">${tracks}</video>` +
     '<div class="muted" id="vHint"></div>' +
@@ -820,7 +825,41 @@ async function openVideoPlayer(id) {
     const now = Date.now();
     if (now - last > 10000) { last = now; report(false); }
   };
-  player.onended = () => report(true);
+
+  // ---- 剧集联播 ----
+  const autoNext = overlay.querySelector('#vAutoNext');
+  if (autoNext) autoNext.onchange = () => { state.autoNext = autoNext.checked; };
+  const nextBtn = overlay.querySelector('#vNext');
+  if (nextBtn) {
+    if (!info.nextEpisodeId) {
+      nextBtn.disabled = true;
+      nextBtn.title = '已是最后一集（或不是剧集）';
+    } else {
+      nextBtn.onclick = () => { closeVideoPlayer(); setTimeout(() => openVideoPlayer(info.nextEpisodeId), 50); };
+    }
+  }
+  let countdownTimer = null;
+  const cancelCountdown = () => {
+    if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = null; }
+    if (hint) hint.textContent = '';
+  };
+  player.onended = () => {
+    report(true);
+    if (state.autoNext === false || !info.nextEpisodeId) return;
+    let left = 3;
+    if (hint) hint.textContent = `3 秒后播放下一集 ${info.nextEpisodeLabel || ''}（点视频可取消）`;
+    player.onclick = () => cancelCountdown();
+    countdownTimer = setInterval(() => {
+      left--;
+      if (left <= 0) {
+        cancelCountdown();
+        closeVideoPlayer();
+        setTimeout(() => openVideoPlayer(info.nextEpisodeId), 50);
+        return;
+      }
+      if (hint) hint.textContent = `${left} 秒后播放下一集 ${info.nextEpisodeLabel || ''}（点视频可取消）`;
+    }, 1000);
+  };
   const closeTimer = setInterval(() => {
     if (!document.getElementById('videoPlayer')) { clearInterval(closeTimer); report(false); }
   }, 5000);

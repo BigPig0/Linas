@@ -152,7 +152,8 @@
 | GET | `/api/videos/albums?by=album\|artist&limit=` | 登录 | 音乐专辑/歌手汇总（曲目数、封面） |
 | GET | `/api/videos/recent?days=&limit=` | 登录 | 最近入库 |
 | GET | `/api/videos/continue?limit=` | 登录 | 继续观看（有进度、未看完） |
-| GET | `/api/videos/item?id=` | 登录 | 详情 + 本人进度 + 字幕列表（`webPlayable` 标记） |
+| GET | `/api/videos/played?limit=` | 登录 | **最近播放**（按播放时间倒序，含已看完） |
+| GET | `/api/videos/item?id=` | 登录 | 详情 + 本人进度 + 字幕列表 + **下一集**（`nextEpisodeId`/`nextEpisodeLabel`） |
 | GET | `/api/videos/poster?id=` | 登录 | 封面（抽帧生成或本地 poster.jpg） |
 | GET | `/api/videos/stream?id=` | 登录 | 原文件播放（支持 Range/206） |
 | GET | `/api/videos/transcode?id=&maxHeight=&vBitrate=&aBitrate=&start=` | 登录 | **在线转码**为 H.264/AAC 的 fMP4（分块流式）；无编码器时 501 |

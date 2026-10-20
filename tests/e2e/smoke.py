@@ -612,6 +612,18 @@ def main():
                        "watched": True})
             cont = json.loads(http("GET", base + "/api/videos/continue", token=token)[1])
             check(not any(c["id"] == first["id"] for c in cont), "标记看完后移出「继续观看」")
+            # 最近播放：看完的也算
+            played = json.loads(http("GET", base + "/api/videos/played?limit=20", token=token)[1])
+            check(any(p_["id"] == first["id"] for p_ in played), "最近播放包含已看完的条目")
+            # 剧集联播：详情里给出下一集
+            if len(episodes) > 1:
+                detail1 = json.loads(http("GET", base + "/api/videos/item?id=%d"
+                                          % episodes[0]["id"], token=token)[1])
+                check(detail1.get("nextEpisodeId") == episodes[1]["id"],
+                      "详情返回下一集（剧集联播）")
+                last = json.loads(http("GET", base + "/api/videos/item?id=%d"
+                                       % episodes[-1]["id"], token=token)[1])
+                check("nextEpisodeId" not in last, "最后一集没有下一集")
 
         # ---- 音乐库（Artist/Album/NN - Title，播放与进度复用影视库）----
         code, body, _ = http("GET", base + "/api/videos/status", token=token)

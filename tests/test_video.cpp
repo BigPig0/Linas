@@ -5,7 +5,9 @@
  */
 #include "test_framework.h"
 
+#include <chrono>
 #include <filesystem>
+#include <thread>
 
 #include "video_parser.h"
 
@@ -301,5 +303,60 @@ TEST_CASE(VideoStore_RemoveMissing) {
     CVideoStore::Item item;
     CHECK(!store.GetByPath("/v/gone.mkv", item));
     CHECK(store.GetByPath("/v/keep.mkv", item));
+    store.Close();
+}
+
+/*==================== 最近播放 / 剧集联播 ====================*/
+
+TEST_CASE(VideoStore_ListPlayed_OrderAndIncludesWatched) {
+    CVideoStore store;
+    CHECK(OpenVideo(store));
+    int64_t a = 0, b = 0;
+    CHECK(store.Upsert(MakeEpisode("/v/s/1.mkv", "Show", 1, 1), a));
+    CHECK(store.Upsert(MakeEpisode("/v/s/2.mkv", "Show", 1, 2), b));
+    // 未播放：不在最近播放里
+    CHECK(store.ListPlayed("alice", 10).empty());
+
+    CHECK(store.SetProgress(a, "alice", 60000, 600000, false));
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+    CHECK(store.SetProgress(b, "alice", 600000, 600000, true));      // 看完也算"最近播放"
+    auto played = store.ListPlayed("alice", 10);
+    CHECK_EQ(played.size(), static_cast<size_t>(2));
+    CHECK_EQ(played[0].id, b);                                       // 最近播放的在前
+    CHECK_EQ(played[1].id, a);
+    // 别人看不到
+    CHECK(store.ListPlayed("bob", 10).empty());
+    // 继续观看只含未看完的
+    auto cont = store.ListContinue("alice", 10);
+    CHECK_EQ(cont.size(), static_cast<size_t>(1));
+    CHECK_EQ(cont[0].id, a);
+    store.Close();
+}
+
+TEST_CASE(VideoStore_NextEpisode) {
+    CVideoStore store;
+    CHECK(OpenVideo(store));
+    int64_t e1 = 0, e2 = 0, e3 = 0, other = 0, movie = 0;
+    CHECK(store.Upsert(MakeEpisode("/v/s/1.mkv", "Show", 1, 1), e1));
+    CHECK(store.Upsert(MakeEpisode("/v/s/2.mkv", "Show", 1, 2), e2));
+    CHECK(store.Upsert(MakeEpisode("/v/s/3.mkv", "Show", 2, 1), e3));
+    CHECK(store.Upsert(MakeEpisode("/v/o/1.mkv", "Other", 1, 1), other));
+    CHECK(store.Upsert(MakeMovie("/v/m/a.mkv", "Movie", 2020), movie));
+
+    int64_t next = 0;
+    // 同季内：第 1 集 → 第 2 集
+    CHECK(store.NextEpisode(e1, next));
+    CHECK_EQ(next, e2);
+    // 跨季：第 1 季第 2 集 → 第 2 季第 1 集（不会跳到别的剧）
+    CHECK(store.NextEpisode(e2, next));
+    CHECK_EQ(next, e3);
+    // 最后一集：没有下一集
+    CHECK(!store.NextEpisode(e3, next));
+    CHECK_EQ(next, static_cast<int64_t>(0));
+    // 别的剧只有一集 → 没有下一集（不能跨剧）
+    CHECK(!store.NextEpisode(other, next));
+    // 电影 → 没有下一集
+    CHECK(!store.NextEpisode(movie, next));
+    CHECK(!store.NextEpisode(99999, next));                          // 不存在的 id
     store.Close();
 }
