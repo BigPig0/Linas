@@ -21,6 +21,22 @@ namespace linas {
 
 namespace {
 
+/** 配置里的相对路径按「当前工作目录」转绝对路径（并确保目录存在）。
+ *  媒体库/缩略图目录必须绝对化：否则跨进程（linas-web / linas-share）或换 cwd 后
+ *  库里存的相对路径会失效。 */
+std::string AbsPath(const std::string& path) {
+    if(path.empty())
+        return path;
+    std::error_code ec;
+    fs::create_directories(path, ec);
+    const fs::path abs = fs::weakly_canonical(fs::path(path), ec);
+    return ec ? fs::absolute(fs::path(path)).lexically_normal().string() : abs.string();
+}
+
+} // namespace
+
+namespace {
+
 /** 发布媒体扫描进度事件（JSON）。 */
 void PublishScan(const char* state, const std::string& root,
                  size_t indexed, size_t skipped, size_t removed) {
@@ -48,6 +64,8 @@ bool CMediaLibrary::Init(CApplication& app) {
     m_interval = static_cast<unsigned>(CConfig::GetInt("Media", "scanInterval", 300));
     m_incremental = CConfig::GetBool("Media", "incremental", true);
     m_thumbDir = CConfig::Get("Media", "thumbDir", "./data/thumbs");
+    m_root = AbsPath(m_root);
+    m_thumbDir = AbsPath(m_thumbDir);
     m_thumbSize = CConfig::GetInt("Media", "thumbSize", 320);
 
     std::error_code ec;
@@ -109,11 +127,11 @@ bool CMediaLibrary::ReloadSettings(std::string& error) {
     const std::string thumbDir = CConfig::Get("Media", "thumbDir", "./data/thumbs");
 
     const bool rootChanged = (root != m_root);
-    m_root = root;
+    m_root = AbsPath(root);
     m_interval = interval;
     m_incremental = incremental;
     m_thumbSize = thumbSize;
-    m_thumbDir = thumbDir;
+    m_thumbDir = AbsPath(thumbDir);
 
     if(rootChanged)
         m_index = std::map<std::string, std::pair<int64_t, uint64_t>>();   // 换目录：不做增量比对

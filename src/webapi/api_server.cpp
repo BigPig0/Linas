@@ -31,6 +31,16 @@ namespace fs = std::filesystem;
 
 namespace {
 
+/** 规范化路径（弱规范：存在则解析符号链接，不存在则按 cwd 归一化） */
+std::string CanonicalPath(const std::string& path) {
+    if(path.empty())
+        return path;
+    std::error_code ec;
+    const fs::path canonical = fs::weakly_canonical(fs::path(path), ec);
+    return ec ? fs::absolute(fs::path(path)).lexically_normal().string() : canonical.string();
+}
+
+
 /** 来源地址：优先 X-Forwarded-For（反代场景），否则用对端地址（uvnetplus 透出） */
 std::string ClientIpOf(const uvNetPlus::Http::CHttpMsg& msg) {
     for(const auto& kv : msg.headers) {
@@ -5220,7 +5230,8 @@ void CApiServer::ServeMediaFile(const uvNetPlus::Http::CHttpMsg& msg, const std:
                                 uvNetPlus::Http::CHttpResponse& response) {
     const std::string file = UrlDecode(QueryValue(query, "path"));
     const std::string root = CConfig::Get("Media", "scanDir", "./media");
-    if(file.empty() || !IsUnderDir(root, file)) {
+    // 配置可能是相对路径（出厂默认 ./photos），统一规范化后比较，避免依赖进程 cwd
+    if(file.empty() || !IsUnderDir(CanonicalPath(root), CanonicalPath(file))) {
         SendError(response, 403, "forbidden");
         return;
     }
@@ -5377,7 +5388,7 @@ void CApiServer::ServeFileWithRange(const uvNetPlus::Http::CHttpMsg& msg,
 
 void CApiServer::ServeThumb(const std::string& query, uvNetPlus::Http::CHttpResponse& response) {
     std::string thumb = UrlDecode(QueryValue(query, "path"));
-    if(thumb.empty() || !IsUnderDir(m_thumbDir, thumb)) {
+    if(thumb.empty() || !IsUnderDir(CanonicalPath(m_thumbDir), CanonicalPath(thumb))) {
         SendError(response, 403, "forbidden");
         return;
     }
