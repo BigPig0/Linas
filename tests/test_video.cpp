@@ -360,3 +360,82 @@ TEST_CASE(VideoStore_NextEpisode) {
     CHECK(!store.NextEpisode(99999, next));                          // 不存在的 id
     store.Close();
 }
+
+/*==================== 数据安全：重扫不得破坏刮削/标签 ====================*/
+
+TEST_CASE(VideoStore_RescanKeepsScrapedMetadata) {
+    CVideoStore store;
+    CHECK(OpenVideo(store));
+    int64_t id = 0;
+    CHECK(store.Upsert(MakeMovie("/v/scrape.mkv", "标题A", 2019), id));
+    // 刮削写入简介/评分/类型/海报
+    CHECK(store.SetScraped(id, "tmdb", "标题B", "简介内容", "剧情,动作", 2020, 8.5,
+                            "/posters/scrape.jpg"));
+    // 重扫：扫描结果里的空字段不得覆盖刮削结果
+    CVideoStore::Item rescanned = MakeMovie("/v/scrape.mkv", "标题A", 2019);
+    rescanned.title = "标题A";                 // 文件名解析出的标题
+    CHECK(store.Upsert(rescanned, id));
+    CVideoStore::Item after;
+    CHECK(store.Get(id, after));
+    CHECK_EQ(after.plot, std::string("简介内容"));
+    CHECK_EQ(after.genres, std::string("剧情,动作"));
+    CHECK_EQ(after.poster, std::string("/posters/scrape.jpg"));
+    CHECK_EQ(after.title, std::string("标题B"));
+    CHECK_EQ(after.year, 2020);
+    store.Close();
+}
+
+TEST_CASE(VideoStore_RescanKeepsAudioTags) {
+    CVideoStore store;
+    CHECK(OpenVideo(store));
+    int64_t id = 0;
+    CVideoStore::Item item;
+    item.path = "/v/a.mp3";
+    item.root = "/videos/audios";
+    item.kind = "audio";
+    item.title = "歌名";
+    item.artist = "歌手";
+    item.album = "专辑";
+    item.trackNo = 3;
+    CHECK(store.Upsert(item, id));
+    // 再次 Upsert（扫描结果没有标签）不得清掉已有标签
+    CVideoStore::Item plain;
+    plain.path = "/v/a.mp3";
+    plain.root = "/videos/audios";
+    plain.kind = "audio";
+    plain.title = "歌名";
+    CHECK(store.Upsert(plain, id));
+    CVideoStore::Item after;
+    CHECK(store.Get(id, after));
+    CHECK_EQ(after.artist, std::string("歌手"));
+    CHECK_EQ(after.album, std::string("专辑"));
+    CHECK_EQ(after.trackNo, 3);
+    store.Close();
+}
+
+TEST_CASE(VideoStore_RemoveMissingKeepsProtectedRoots) {
+    CVideoStore store;
+    CHECK(OpenVideo(store));
+    int64_t a = 0, b = 0;
+    CHECK(store.Upsert(MakeMovie("/v/keep.mkv", "Keep", 2020), a));
+    CHECK(store.Upsert(MakeMovie("/v/gone.mkv", "Gone", 2020), b));
+    // "/videos/movie" 根未扫全 → 其条目必须保留
+    const int removed = store.RemoveMissing({}, {"/videos/movie"});
+    CHECK_EQ(removed, 0);
+    CVideoStore::Item kept;
+    CHECK(store.Get(a, kept));
+    CHECK_EQ(kept.title, std::string("Keep"));
+    // 不保护时才会被清理（两条同根）
+    CHECK_EQ(store.RemoveMissing({}, {}), 2);
+    store.Close();
+}
+
+TEST_CASE(VideoStore_ListLimitClampedTo500) {
+    CVideoStore store;
+    CHECK(OpenVideo(store));
+    long long total = 0;
+    // limit>500 应截断到 500（原先会静默变成 60）
+    auto items = store.List("", "", "name_asc", 5000, 0, total);
+    CHECK(items.size() <= static_cast<size_t>(500));
+    store.Close();
+}

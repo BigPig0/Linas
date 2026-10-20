@@ -55,7 +55,8 @@ public:
     ScrapeStatus GetScrapeStatus() const;
 
 private:
-    void OnScanFinished(std::vector<CVideoStore::Item> items, bool ok);
+    void OnScanFinished(std::vector<CVideoStore::Item> items, bool ok,
+                        const std::vector<std::string>& failedRoots = {});
     /** 缺封面的条目后台抽帧生成海报 */
     void QueuePosters();
     void GenerateOnePoster();

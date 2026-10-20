@@ -213,6 +213,7 @@ struct ScanJob {
     std::vector<std::string>      roots;
     std::vector<std::string>      audioRoots;
     std::vector<CVideoStore::Item> items;
+    std::vector<std::string>      failedRoots;   // 本次未能完整遍历的根（其条目须保留）
     std::atomic<int>              processed{0};
     int                           total = 0;
     bool                          ok = true;
@@ -309,8 +310,11 @@ bool CVideoLibrary::ScanNow() {
                 std::error_code ec;
                 for(const auto& entry : fs::recursive_directory_iterator(
                         root, fs::directory_options::skip_permission_denied, ec)) {
-                    if(ec)
+                    if(ec) {
+                        // 该根未遍历完整（掉线/无权限）：其条目必须保留，不能当"已删除"
+                        job->failedRoots.push_back(root);
                         break;
+                    }
                     std::error_code itemEc;
                     if(!entry.is_regular_file(itemEc))
                         continue;
@@ -346,8 +350,10 @@ bool CVideoLibrary::ScanNow() {
                 std::error_code ec;
                 for(const auto& entry : fs::recursive_directory_iterator(
                         root, fs::directory_options::skip_permission_denied, ec)) {
-                    if(ec)
+                    if(ec) {
+                        job->failedRoots.push_back(root);
                         break;
+                    }
                     std::error_code itemEc;
                     if(!entry.is_regular_file(itemEc))
                         continue;
@@ -437,21 +443,26 @@ bool CVideoLibrary::ScanNow() {
             }
             } catch(const std::exception& e) {
                 LINAS_WARN("影视库扫描异常：%s", e.what());
+                job->ok = false;
             } catch(...) {
                 LINAS_WARN("影视库扫描异常（未知）");
+                job->ok = false;
             }
         },
         [](uv_work_t* req, int) {
             ScanJob* job = static_cast<ScanJob*>(req->data);
             CVideoLibrary* self = job->self;
             auto items = std::move(job->items);
+            auto failedRoots = std::move(job->failedRoots);
+            const bool ok = job->ok;
             delete job;
-            self->OnScanFinished(std::move(items), true);
+            self->OnScanFinished(std::move(items), ok, failedRoots);
         });
     return true;
 }
 
-void CVideoLibrary::OnScanFinished(std::vector<CVideoStore::Item> items, bool ok) {
+void CVideoLibrary::OnScanFinished(std::vector<CVideoStore::Item> items, bool ok,
+                                   const std::vector<std::string>& failedRoots) {
     int added = 0;
     int failed = 0;
     std::vector<std::string> seen;
@@ -467,7 +478,16 @@ void CVideoLibrary::OnScanFinished(std::vector<CVideoStore::Item> items, bool ok
     // 音频：读标签与内嵌封面（在事件循环里做，量不大；失败不影响入库）
     if(!m_audioRoots.empty()) {
         long long audioTotal = 0;
-        auto audio = m_store.List("audio", "", "mtime_desc", 2000, 0, audioTotal);
+        std::vector<CVideoStore::Item> audio;
+        for(int offset = 0; offset < 20000; offset += 500) {
+            auto page = m_store.List("audio", "", "mtime_desc", 500, offset, audioTotal);
+            if(page.empty())
+                break;
+            audio.insert(audio.end(), std::make_move_iterator(page.begin()),
+                          std::make_move_iterator(page.end()));
+            if(static_cast<int>(audio.size()) >= audioTotal)
+                break;
+        }
         int enriched = 0;
         for(const auto& item : audio) {
             AudioTags tags = ReadAudioTags(item.path, m_posterDir, item.id);
@@ -494,7 +514,15 @@ void CVideoLibrary::OnScanFinished(std::vector<CVideoStore::Item> items, bool ok
         if(enriched > 0)
             LINAS_INFO("音乐库：%d 首补全了标签/封面", enriched);
     }
-    const int removed = m_store.RemoveMissing(seen);
+    // 扫描异常或存在未扫全的根 → 不清理（宁可残留过期条目，也不能把在盘上的数据删了）
+    int removed = 0;
+    if(ok && failedRoots.empty())
+        removed = m_store.RemoveMissing(seen);
+    else if(!ok || !failedRoots.empty()) {
+        removed = m_store.RemoveMissing(seen, failedRoots);
+        LINAS_WARN("影视库扫描未完整（%zu 个根未扫全/异常），相关条目已保留",
+                   failedRoots.size());
+    }
     m_scanning = false;
     m_progress = 100;
     LINAS_INFO("影视库扫描完成：%d 条入库（失败 %d），清理 %d 条已删除记录", added, failed,

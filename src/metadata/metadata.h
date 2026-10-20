@@ -78,7 +78,9 @@ public:
     std::map<std::string, std::pair<int64_t, uint64_t>> Index();
 
     /** 删除不在 present 集合中的记录（源文件已消失），返回删除条数。 */
-    size_t RemoveMissing(const std::set<std::string>& present);
+    /** 清理已不存在的条目；protectedLibs 中的图库本次未扫全，其条目一律保留 */
+    size_t RemoveMissing(const std::set<std::string>& present,
+                         const std::vector<int64_t>& protectedLibs = {});
 
     /*================ 相册化（L1）：过滤查询与分组 ================*/
 

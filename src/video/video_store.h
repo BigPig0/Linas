@@ -71,7 +71,9 @@ public:
                     const std::string& plot, const std::string& genres, int year,
                     double rating, const std::string& poster);
     /** 删除不在 seen 中的记录（全量扫描后清理已删除文件），返回删除条数 */
-    int  RemoveMissing(const std::vector<std::string>& seen);
+    /** 清理已不存在的条目；protectedRoots 中的根本次未扫全，其条目一律保留 */
+    int  RemoveMissing(const std::vector<std::string>& seen,
+                       const std::vector<std::string>& protectedRoots = {});
     bool Get(int64_t id, Item& out);
     bool GetByPath(const std::string& path, Item& out);
 

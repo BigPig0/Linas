@@ -537,6 +537,17 @@ def main():
             # 自建相册（lib 0）对所有登录用户仍然可见
             code, _, _ = http("GET", base + "/api/media?lib=0", token=dave)
             check(code == 200, "自建相册对所有登录用户可见")
+            # 图库路径掉线（未挂载）时，索引条目必须保留（不能当"文件已删除"）
+            offline = external + ".offline"
+            os.rename(external, offline)
+            http("POST", base + "/api/media/scan", token=token, data={})
+            time.sleep(2.0)
+            code, body, _ = http("GET", base + "/api/media?lib=%d&limit=50" % lib_id, token=token)
+            offline_kept = (code == 200
+                            and any(m["name"] == "external.jpg" for m in json.loads(body)))
+            check(offline_kept, "图库掉线后索引条目保留")
+            os.rename(offline, external)
+
             # 只删索引，不动文件
             code, body, _ = http("DELETE", base + "/api/media/libs?id=%d" % lib_id, token=token)
             check(code == 200 and os.path.exists(ext_path), "删除图库只删索引、保留磁盘文件")
@@ -691,6 +702,17 @@ def main():
                  data={"id": first_track["id"], "positionMs": 8000, "durationMs": 60000})
             cont = json.loads(http("GET", base + "/api/videos/continue", token=token)[1])
             check(any(c["id"] == first_track["id"] for c in cont), "音乐进度进入继续收听")
+
+        # ---- 备份：源与目标互相包含必须被拒（否则镜像清理会删源）----
+        code, _, _ = http("POST", base + "/api/backup/tasks", token=token,
+                          data={"name": "e2e_bk_nested", "source": media,
+                                "target": os.path.join(media, "sub"), "interval": 0,
+                                "enabled": True})
+        check(code == 400, "备份目标在源内被拒（HTTP %s）" % code)
+        code, _, _ = http("POST", base + "/api/backup/tasks", token=token,
+                          data={"name": "e2e_bk_nested2", "source": os.path.join(media, "sub"),
+                                "target": media, "interval": 0, "enabled": True})
+        check(code == 400, "备份源在目标内被拒（HTTP %s）" % code)
 
         # ---- 备份：浏览 / 下载 / 恢复 ----
         code, body, _ = http("POST", base + "/api/backup/tasks", token=token,

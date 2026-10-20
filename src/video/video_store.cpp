@@ -138,17 +138,38 @@ bool CVideoStore::Upsert(const Item& item, int64_t& idOut) {
         + Escape(item.provider) + "','" + Escape(item.artist) + "','" + Escape(item.album)
         + "'," + std::to_string(item.trackNo);
     if(id > 0) {
+        // 刮削过的条目（scraped_at>0）：刮削结果优先，扫描不得用空值覆盖
+        // （否则每次重扫都会把 TMDB/Bangumi 的简介/评分/海报清空）。
+        // 音频标签（artist/album/track_no）只在扫描值非空时写入，避免清掉已补全的标签。
+        const std::string keepIfScraped = "CASE WHEN scraped_at>0 THEN ";
+        const std::string newTitle = keepIfScraped + "title ELSE '" + Escape(item.title) + "' END";
+        const std::string newYear = keepIfScraped + "year ELSE "
+                                    + std::to_string(item.year) + " END";
+        const std::string newPlot = keepIfScraped + "plot ELSE '" + Escape(item.plot) + "' END";
+        const std::string newGenres = keepIfScraped + "genres ELSE '" + Escape(item.genres)
+                                      + "' END";
+        const std::string newRating = keepIfScraped + "rating ELSE "
+                                      + std::to_string(item.rating) + " END";
+        const std::string newPoster = keepIfScraped + "poster ELSE '" + Escape(item.poster)
+                                      + "' END";
+        const std::string newArtist = item.artist.empty()
+            ? "artist"
+            : "'" + Escape(item.artist) + "'";
+        const std::string newAlbum = item.album.empty() ? "album" : "'" + Escape(item.album) + "'";
+        const std::string newTrack = item.trackNo > 0
+            ? std::to_string(item.trackNo)
+            : "track_no";
         if(!m_db.Execute("UPDATE video_items SET path='" + Escape(item.path) + "',root='"
-                         + Escape(item.root) + "',kind='" + Escape(item.kind) + "',title='"
-                         + Escape(item.title) + "',year=" + std::to_string(item.year)
+                         + Escape(item.root) + "',kind='" + Escape(item.kind) + "',title="
+                         + newTitle + ",year=" + newYear
                          + ",series_name='" + Escape(item.seriesName) + "',series_key='"
                          + Escape(item.seriesKey) + "',season=" + std::to_string(item.season)
-                         + ",episode=" + std::to_string(item.episode) + ",plot='"
-                         + Escape(item.plot) + "',genres='" + Escape(item.genres)
-                         + "',rating=" + std::to_string(item.rating) + ",poster='"
-                         + Escape(item.poster) + "',duration_ms="
+                         + ",episode=" + std::to_string(item.episode) + ",plot=" + newPlot
+                         + ",genres=" + newGenres
+                         + ",rating=" + newRating + ",poster=" + newPoster + ",duration_ms="
                          + std::to_string(item.durationMs) + ",size="
                          + std::to_string(item.size) + ",mtime=" + std::to_string(item.mtime)
+                         + ",artist=" + newArtist + ",album=" + newAlbum + ",track_no=" + newTrack
                          + ",updated_at=" + std::to_string(now) + " WHERE id="
                          + std::to_string(id) + ";"))
             return false;
@@ -191,23 +212,30 @@ bool CVideoStore::SetScraped(int64_t id, const std::string& provider,
     return m_db.Execute(sql);
 }
 
-int CVideoStore::RemoveMissing(const std::vector<std::string>& seen) {
-    std::vector<std::string> known;
-    auto rows = m_db.Query("SELECT path FROM video_items;");
+int CVideoStore::RemoveMissing(const std::vector<std::string>& seen,
+                               const std::vector<std::string>& protectedRoots) {
+    // 扫描未完成的根（掉线/无权限）必须保护：其条目不得被当作"已删除"清理，
+    // 否则拔盘一次就会把该盘的电影/剧集/刮削数据全部清空。
+    std::vector<std::pair<std::string, std::string>> known;   // (path, root)
+    auto rows = m_db.Query("SELECT path,root FROM video_items;");
     if(rows != nullptr) {
         while(rows->Next())
-            known.push_back(rows->GetString(1));
+            known.emplace_back(rows->GetString(1), rows->GetString(2));
     }
     int removed = 0;
-    for(const auto& path : known) {
+    for(const auto& entry : known) {
+        const std::string& path = entry.first;
         if(std::find(seen.begin(), seen.end(), path) != seen.end())
             continue;
+        if(!protectedRoots.empty()
+           && std::find(protectedRoots.begin(), protectedRoots.end(), entry.second)
+                  != protectedRoots.end())
+            continue;                                   // 该根本次未扫全：保留
         if(m_db.Execute("DELETE FROM video_items WHERE path_hash='" + PathHash(path) + "';"))
             removed++;
-        // 进度一起清（item_id 可能被复用，避免脏数据）
-        auto r = m_db.Query("SELECT id FROM video_items WHERE path_hash='" + PathHash(path)
-                            + "';");
-        (void)r;
+        // 进度随条目一并失效（按 path_hash 关联，避免留下指向已删条目的进度）
+        m_db.Execute("DELETE FROM video_progress WHERE item_id NOT IN "
+                     "(SELECT id FROM video_items);");
     }
     return removed;
 }
@@ -281,8 +309,10 @@ std::vector<CVideoStore::Item> CVideoStore::List(const std::string& kind,
                                                  const std::string& artist) {
     total = 0;
     std::vector<Item> out;
-    if(limit <= 0 || limit > 500)
+    if(limit <= 0)
         limit = 60;
+    if(limit > 500)
+        limit = 500;              // 上限 500（原先 >500 会被静默改成 60，导致大批量任务漏处理）
     if(offset < 0)
         offset = 0;
     std::string where = "1=1";

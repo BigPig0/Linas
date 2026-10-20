@@ -127,6 +127,29 @@ bool SameContent(const fs::path& a, const fs::path& b) {
     return Sha1OfFile(a, ha) && Sha1OfFile(b, hb) && ha == hb;
 }
 
+namespace {
+
+/** 源与目标是否互相包含（源在目标内：mirror 清理会删掉源数据；目标在源内：会无限递归） */
+bool PathsNested(const std::string& a, const std::string& b) {
+    std::error_code ec;
+    const fs::path pa = fs::weakly_canonical(fs::path(a), ec);
+    const fs::path pb = fs::weakly_canonical(fs::path(b), ec);
+    const fs::path na = ec ? fs::path(a).lexically_normal() : pa;
+    const fs::path nb = ec ? fs::path(b).lexically_normal() : pb;
+    const std::string sa = na.string();
+    const std::string sb = nb.string();
+    const auto inside = [](const std::string& outer, const std::string& inner) {
+        if(inner.size() <= outer.size())
+            return false;
+        if(inner.compare(0, outer.size(), outer) != 0)
+            return false;
+        return inner[outer.size()] == '/' || (outer == "/" && inner[0] == '/');
+    };
+    return inside(sa, sb) || inside(sb, sa);
+}
+
+} // namespace
+
 bool CBackupManager::Init(CApplication& app) {
     m_app = &app;
     m_historyRetentionDays = CConfig::GetInt("Backup", "historyRetentionDays", 90);
@@ -514,6 +537,10 @@ bool CBackupManager::AddTask(const BackupTask& task, std::string& error) {
         error = "源与目标不能相同";
         return false;
     }
+    if(PathsNested(task.source, task.target)) {
+        error = "源与目标不能互相包含（否则镜像清理会删掉源数据 / 同步会无限递归）";
+        return false;
+    }
     // 先查重：避免用 REPLACE 语义把同名任务静默覆盖（历史缺陷）
     {
         auto dup = m_db.Query("SELECT name FROM backup_tasks WHERE name='" + Escape(task.name)
@@ -582,6 +609,10 @@ bool CBackupManager::UpdateTask(const BackupTask& task, std::string& error) {
     }
     if(fs::path(task.source).lexically_normal() == fs::path(task.target).lexically_normal()) {
         error = "源与目标不能相同";
+        return false;
+    }
+    if(PathsNested(task.source, task.target)) {
+        error = "源与目标不能互相包含（否则镜像清理会删掉源数据 / 同步会无限递归）";
         return false;
     }
     const bool ok = m_db.Execute(
