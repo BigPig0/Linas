@@ -36,6 +36,7 @@ struct MediaRecord {
     double      latitude = 0.0;
     double      longitude = 0.0;
     std::string thumb;       // 缩略图路径（空表示无）
+    int64_t     libId = 0;   // 0 = 自建相册（scanDir）；>0 = 管理员登记的外部图库
     int64_t     durationMs = 0;  // 时长（毫秒；视频/音频，0 = 未知）
 };
 
@@ -97,6 +98,7 @@ public:
         int64_t     personId = 0;           // >0 = 仅该人物
         std::string aiKind;                 // 非空 = 仅含该 AI 标注类型
         std::string aiLabel;                // 非空（需同时给 aiKind）= 仅该标签
+        std::vector<int64_t> libs;          // 非空 = 只在这些图库内（0 = 自建相册）
     };
 
     /** 按条件查询（分页）。 */
@@ -119,6 +121,31 @@ public:
 
     /** 全部媒体的 (path,size)（重复文件检测用；只返回 size>0 的行） */
     std::vector<std::pair<std::string, uint64_t>> ListPathSizes();
+
+    /*================ 外部图库（管理员登记路径 + 按用户授权）================*/
+
+    struct MediaLib {
+        int64_t     id = 0;
+        std::string name;
+        std::string path;
+        int64_t     createdAt = 0;
+        std::vector<std::string> users;   // 被授权用户（不含管理员）
+        long long   count = 0;            // 已索引条目数
+    };
+    std::vector<MediaLib> ListMediaLibs();
+    bool CreateMediaLib(const std::string& name, const std::string& path, int64_t& idOut,
+                        std::string& error);
+    /** 删除图库：只删索引记录与授权，**不动磁盘文件**；返回删除的条目数 */
+    int  RemoveMediaLib(int64_t id);
+    bool SetMediaLibUsers(int64_t id, const std::vector<std::string>& users);
+    /** 用户可访问的图库 id（含 0 = 自建相册；管理员拿到全部） */
+    std::vector<int64_t> LibsForUser(const std::string& user, bool isAdmin);
+    /** 某条媒体所属图库（-1 = 不存在） */
+    int64_t LibIdOfPath(const std::string& path);
+    /** 某缩略图所属图库（-1 = 不存在） */
+    int64_t LibIdOfThumb(const std::string& thumb);
+    /** 清理某图库下已不存在的条目（外部图库缩水时用），返回删除数 */
+    int  RemoveMissingInLib(int64_t libId, const std::set<std::string>& present);
 
     /*================ AI 识别结果（由外部 AI 通过 API 回写）================*/
 
@@ -229,7 +256,8 @@ public:
      *   by = "date"（按年月）/ "day"（按日）/ "place"（按 ~1km 经纬度网格）/ "type" / "format"
      * minItems：条目数下限（少于该值的组不返回）
      */
-    std::vector<Album> ListAlbums(const std::string& by, int limit, int minItems);
+    std::vector<Album> ListAlbums(const std::string& by, int limit, int minItems,
+                                  const std::vector<int64_t>& libs = {});
 
 private:
     bool InitSchema();

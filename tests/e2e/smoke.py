@@ -102,6 +102,10 @@ def main():
     os.makedirs(data_dir, exist_ok=True)
 
     fixtures_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fixtures")
+    # 外部图库：管理员登记的一个只读目录
+    external = os.path.join(work, "external-photos")
+    os.makedirs(external, exist_ok=True)
+
     # 影视库：临时目录 + 固定样张（电影 / 剧集 / 字幕）
     videos = os.path.join(work, "videos")
     audio_dir = os.path.join(work, "audio")
@@ -178,6 +182,10 @@ def main():
     fixture = os.path.join(fixtures_dir, "sample.mp4")
     if os.path.exists(fixture):
         shutil.copy(fixture, os.path.join(media, "remux_src.mp4"))
+    if os.path.exists(os.path.join(fixtures_dir, "exif_gps.jpg")):
+        shutil.copy(os.path.join(fixtures_dir, "exif_gps.jpg"),
+                    os.path.join(external, "external.jpg"))
+
     os.makedirs(os.path.join(media, "docs"), exist_ok=True)
     open(os.path.join(media, "docs", "readme.txt"), "w").write("hello\n")
 
@@ -453,6 +461,48 @@ def main():
                   "管理员看不到他人私人空间（目录隔离）")
             check(os.path.exists(os.path.join(work, "users", "dave2", "notes", "a.txt")),
                   "私人文件落在 <usersRoot>/<用户名>/ 下")
+
+        # ---- 外部图库（管理员登记 + 按用户授权）----
+        code, body, _ = http("POST", base + "/api/media/libs", token=token,
+                             data={"name": "外接图库", "path": external})
+        lib_id = json.loads(body).get("id", 0) if code == 201 else 0
+        check(code == 201 and lib_id > 0, "登记外部图库")
+        http("POST", base + "/api/media/scan", token=token, data={})
+        indexed = False
+        for _ in range(60):
+            time.sleep(0.3)
+            items = json.loads(http("GET", base + "/api/media?lib=%d&limit=50" % lib_id,
+                                    token=token)[1])
+            if isinstance(items, list) and any(m["name"] == "external.jpg" for m in items):
+                indexed = True
+                break
+        check(indexed, "外部图库文件被索引")
+        if indexed:
+            ext_path = os.path.join(external, "external.jpg")
+            # 管理员可见；未被授权的普通用户 403
+            check(http("GET", base + "/api/media/file?path=" + urllib.parse.quote(ext_path),
+                       token=token, raw=True)[0] == 200, "管理员可读外部图库原图")
+            code, _, _ = http("GET", base + "/api/media?lib=%d" % lib_id, token=dave)
+            check(code == 403, "未授权用户列该图库 -> 403")
+            check(http("GET", base + "/api/media/file?path=" + urllib.parse.quote(ext_path),
+                       token=dave, raw=True)[0] == 403, "未授权用户直读原图 -> 403")
+            # 授权后可见
+            code, _, _ = http("POST", base + "/api/media/libs/%d/users" % lib_id, token=token,
+                              data={"users": ["dave2"]})
+            check(code == 200, "授权用户访问外部图库")
+            code, body, _ = http("GET", base + "/api/media?lib=%d" % lib_id, token=dave)
+            check(code == 200 and any(m["name"] == "external.jpg"
+                                      for m in json.loads(body)), "授权后可见图库内容")
+            check(http("GET", base + "/api/media/file?path=" + urllib.parse.quote(ext_path),
+                       token=dave, raw=True)[0] == 200, "授权后可读原图")
+            # 自建相册（lib 0）对所有登录用户仍然可见
+            code, _, _ = http("GET", base + "/api/media?lib=0", token=dave)
+            check(code == 200, "自建相册对所有登录用户可见")
+            # 只删索引，不动文件
+            code, body, _ = http("DELETE", base + "/api/media/libs?id=%d" % lib_id, token=token)
+            check(code == 200 and os.path.exists(ext_path), "删除图库只删索引、保留磁盘文件")
+            check(http("GET", base + "/api/media?lib=%d" % lib_id, token=token)[0] == 403,
+                  "图库删除后不再可访问")
 
         # ---- 网盘参与去重（公共空间）+ 回收站保留期 ----
         dup = os.urandom(2048)

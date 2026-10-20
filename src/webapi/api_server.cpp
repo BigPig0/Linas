@@ -509,6 +509,8 @@ bool CApiServer::HasAccess(const User& user, const std::string& path,
     // 只读资源：任意登录用户
     if(path == "/api/disks" || path.rfind("/api/media", 0) == 0)
         return true;
+    if(path.rfind("/api/media/libs", 0) == 0)
+        return true;
     // 影视库：任意登录用户（进度按用户隔离）
     if(path.rfind("/api/videos", 0) == 0)
         return true;
@@ -730,6 +732,7 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
     }
     m_currentUser = user.name.empty() ? "guest" : user.name;
     m_clientIp = ClientIpOf(msg);
+    m_currentLibs = m_store.LibsForUser(m_currentUser, user.role == "admin");
 
     // ---- 存储运维：SMART 自检 / 磁盘休眠 / RAID 状态 ----
     if(path.rfind("/api/storage/smart/selftest", 0) == 0
@@ -876,6 +879,28 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         cJSON_AddNumberToObject(root, "size", static_cast<double>(state->written));
         SendJson(response, root, 201);
         cJSON_Delete(root);
+        return;
+    }
+
+    // ---- 媒体库：手动触发扫描（前端走 WebSocket；脚本/e2e 用这里）----
+    if(path == "/api/media/scan") {
+        if(msg.method != METHOD::POST) {
+            SendError(response, 405, "method not allowed");
+            return;
+        }
+        auto* media = dynamic_cast<CMediaLibrary*>(m_app->FindModule("media"));
+        if(media == nullptr) {
+            SendError(response, 503, "media module not available");
+            return;
+        }
+        media->ScanNow();
+        SendOk(response, 202, "started");
+        return;
+    }
+
+    // ---- 外部图库（列表/新建/删除/授权）----
+    if(path.rfind("/api/media/libs", 0) == 0) {
+        HandleMediaLibs(msg, path, query, response);
         return;
     }
 
@@ -1364,7 +1389,7 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         }
 
         cJSON* root = cJSON_CreateArray();
-        for(const auto& album : m_store.ListAlbums(by, limit, minItems)) {
+        for(const auto& album : m_store.ListAlbums(by, limit, minItems, m_currentLibs)) {
             cJSON* item = cJSON_CreateObject();
             cJSON_AddStringToObject(item, "key", album.key.c_str());
             std::string label = album.label;
@@ -1406,6 +1431,17 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         CMetadataStore::Query filter;
         filter.nameLike = QueryValue(query, "q");
         filter.format = QueryValue(query, "format");
+        // 图库过滤：默认 = 我可访问的全部；?lib=<id> = 只看该库（需有权限）
+        filter.libs = m_currentLibs;
+        const std::string onlyLib = QueryValue(query, "lib");
+        if(!onlyLib.empty()) {
+            const int64_t libId = std::strtoll(onlyLib.c_str(), nullptr, 10);
+            if(!CanAccessLib(libId)) {
+                SendError(response, 403, "forbidden");
+                return;
+            }
+            filter.libs.assign(1, libId);
+        }
         const std::string kind = QueryValue(query, "kind");
         if(kind == "image")      filter.kind = MediaKindToInt(MediaKind::Image);
         else if(kind == "video") filter.kind = MediaKindToInt(MediaKind::Video);
@@ -1756,7 +1792,7 @@ std::string CApiServer::NormalizePath(const std::string& rawPath) {
         "/api/videos/poster", "/api/videos/stream", "/api/videos/subtitle",
         "/api/videos/progress",
         "/api/ai/models", "/api/ai/media", "/api/ai/results", "/api/ai/stats",
-        "/api/media/people",
+        "/api/media/people", "/api/media/libs", "/api/media/scan",
         "/api/sessions", "/api/api-tokens", "/api/2fa/status", "/api/2fa/setup",
         "/api/2fa/enable", "/api/2fa/disable", "/api/login/2fa",
         "/api/storage/pools", "/api/storage/volumes", "/api/storage/volumes/quota",
@@ -3755,6 +3791,165 @@ int CApiServer::PruneTrashes(bool verbose) {
 }
 
 
+
+/*====================== 外部图库 ======================*/
+
+bool CApiServer::CanAccessLib(int64_t libId) {
+    if(libId < 0)
+        return false;
+    if(libId == 0)
+        return true;                                  // 自建相册：所有登录用户
+    return std::find(m_currentLibs.begin(), m_currentLibs.end(), libId) != m_currentLibs.end();
+}
+
+bool CApiServer::CheckMediaPathAccess(const std::string& fsPath, bool byThumb,
+                                      uvNetPlus::Http::CHttpResponse& response) {
+    if(fsPath.empty()) {
+        SendError(response, 400, "path required");
+        return false;
+    }
+    const int64_t libId = byThumb ? m_store.LibIdOfThumb(fsPath)
+                                  : m_store.LibIdOfPath(fsPath);
+    if(libId < 0) {
+        SendError(response, 403, "forbidden");     // 未索引/越界：统一 403，不泄露索引状态
+        return false;
+    }
+    if(!CanAccessLib(libId)) {
+        SendError(response, 403, "forbidden");
+        return false;
+    }
+    return true;
+}
+
+void CApiServer::HandleMediaLibs(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                                 const std::string& query,
+                                 uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    User user;
+    std::string authQuery = query;
+    if(m_authRequired && !Authorize(msg, authQuery, user)) {
+        SendError(response, 401, "unauthorized");
+        return;
+    }
+    const bool admin = (user.role == "admin");
+
+    // /api/media/libs/<id>/users
+    if(path.rfind("/api/media/libs/", 0) == 0) {
+        if(!admin) {
+            SendError(response, 403, "forbidden");
+            return;
+        }
+        if(msg.method != METHOD::POST) {
+            SendError(response, 405, "method not allowed");
+            return;
+        }
+        const std::string tail = path.substr(std::string("/api/media/libs/").size());
+        const size_t slash = tail.find('/');
+        const int64_t id = std::strtoll(UrlDecode(tail.substr(0, slash)).c_str(), nullptr, 10);
+        if(id <= 0 || slash == std::string::npos
+           || tail.substr(slash) != "/users") {
+            SendError(response, 400, "路径应为 /api/media/libs/<id>/users");
+            return;
+        }
+        std::vector<std::string> users;
+        cJSON* body = cJSON_Parse(msg.content.c_str());
+        if(body == nullptr) {
+            SendError(response, 400, "invalid json");
+            return;
+        }
+        cJSON* arr = cJSON_GetObjectItemCaseSensitive(body, "users");
+        if(cJSON_IsArray(arr)) {
+            const int count = cJSON_GetArraySize(arr);
+            for(int i = 0; i < count; ++i) {
+                cJSON* item = cJSON_GetArrayItem(arr, i);
+                if(cJSON_IsString(item) && std::string(item->valuestring) != "")
+                    users.push_back(item->valuestring);
+            }
+        }
+        cJSON_Delete(body);
+        if(!m_store.SetMediaLibUsers(id, users)) {
+            SendError(response, 500, "写入授权失败");
+            return;
+        }
+        AuditAdmin("media.lib.users", std::to_string(id), true,
+                   std::to_string(users.size()) + " 个用户");
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "ok", true);
+        cJSON_AddNumberToObject(root, "users", static_cast<double>(users.size()));
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/media/libs" && msg.method == METHOD::GET) {
+        cJSON* root = cJSON_CreateArray();
+        for(const auto& lib : m_store.ListMediaLibs()) {
+            if(!admin && !CanAccessLib(lib.id))
+                continue;
+            cJSON* node = cJSON_CreateObject();
+            cJSON_AddNumberToObject(node, "id", static_cast<double>(lib.id));
+            cJSON_AddStringToObject(node, "name", lib.name.c_str());
+            cJSON_AddNumberToObject(node, "count", static_cast<double>(lib.count));
+            if(admin) {
+                cJSON_AddStringToObject(node, "path", lib.path.c_str());
+                cJSON* users = cJSON_CreateArray();
+                for(const auto& name : lib.users)
+                    cJSON_AddItemToArray(users, cJSON_CreateString(name.c_str()));
+                cJSON_AddItemToObject(node, "users", users);
+            }
+            cJSON_AddItemToArray(root, node);
+        }
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/media/libs" && msg.method == METHOD::POST) {
+        if(!admin) {
+            SendError(response, 403, "forbidden");
+            return;
+        }
+        const std::string name = JsonString(msg.content, "name");
+        const std::string libPath = JsonString(msg.content, "path");
+        int64_t id = 0;
+        std::string error;
+        if(!m_store.CreateMediaLib(name, libPath, id, error)) {
+            SendError(response, 400, error.c_str());
+            return;
+        }
+        AuditAdmin("media.lib.create", name, true, libPath);
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "ok", true);
+        cJSON_AddNumberToObject(root, "id", static_cast<double>(id));
+        SendJson(response, root, 201);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/media/libs" && msg.method == METHOD::DEL) {
+        if(!admin) {
+            SendError(response, 403, "forbidden");
+            return;
+        }
+        const int64_t id = std::strtoll(UrlDecode(QueryValue(query, "id")).c_str(), nullptr, 10);
+        if(id <= 0) {
+            SendError(response, 400, "缺少 id");
+            return;
+        }
+        const int removed = m_store.RemoveMediaLib(id);
+        AuditAdmin("media.lib.remove", std::to_string(id), true,
+                   std::to_string(removed) + " 条索引（磁盘文件保留）");
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "ok", true);
+        cJSON_AddNumberToObject(root, "removed", removed);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    SendError(response, 405, "method not allowed");
+}
+
 /*====================== 影视库 ======================*/
 
 namespace {
@@ -5124,6 +5319,10 @@ void CApiServer::HandleMediaMeta(uvNetPlus::Http::CHttpMsg& msg, const std::stri
                 cJSON_Delete(body);
             }
         }
+        if(!CanAccessLib(m_store.LibIdOfPath(file))) {
+            SendError(response, 403, "forbidden");
+            return;
+        }
         if(!m_store.SetFavorite(file, favorite)) {
             SendError(response, 500, "更新失败");
             return;
@@ -5159,6 +5358,10 @@ void CApiServer::HandleMediaMeta(uvNetPlus::Http::CHttpMsg& msg, const std::stri
             }
         }
         cJSON_Delete(body);
+        if(!CanAccessLib(m_store.LibIdOfPath(file))) {
+            SendError(response, 403, "forbidden");
+            return;
+        }
         if(!m_store.SetTags(file, tags)) {
             SendError(response, 500, "更新失败");
             return;
@@ -5959,12 +6162,9 @@ bool CApiServer::HandleUploadHeaders(uvNetPlus::Http::CHttpMsg& msg,
 void CApiServer::ServeMediaFile(const uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
                                 uvNetPlus::Http::CHttpResponse& response) {
     const std::string file = UrlDecode(QueryValue(query, "path"));
-    const std::string root = CConfig::Get("Media", "scanDir", "./media");
-    // 配置可能是相对路径（出厂默认 ./photos），统一规范化后比较，避免依赖进程 cwd
-    if(file.empty() || !IsUnderDir(CanonicalPath(root), CanonicalPath(file))) {
-        SendError(response, 403, "forbidden");
+    // 图库授权：外面目录直接 403；索引内条目还要按图库授权判定
+    if(!CheckMediaPathAccess(file, false, response))
         return;
-    }
     std::error_code ec;
     if(!fs::is_regular_file(file, ec)) {
         SendError(response, 404, "not found");
@@ -6118,10 +6318,8 @@ void CApiServer::ServeFileWithRange(const uvNetPlus::Http::CHttpMsg& msg,
 
 void CApiServer::ServeThumb(const std::string& query, uvNetPlus::Http::CHttpResponse& response) {
     std::string thumb = UrlDecode(QueryValue(query, "path"));
-    if(thumb.empty() || !IsUnderDir(CanonicalPath(m_thumbDir), CanonicalPath(thumb))) {
-        SendError(response, 403, "forbidden");
+    if(!CheckMediaPathAccess(thumb, true, response))
         return;
-    }
 
     std::string body;
     if(!ReadFile(thumb, body)) {

@@ -59,7 +59,7 @@ public:
     CMetadataStore& Store() { return m_store; }
 
 private:
-    void OnFile(const MediaFile& file);
+    void OnFile(const MediaFile& file, int64_t libId = 0);
     void OnScanDone();
     std::string ThumbPath(const std::string& srcPath) const;
 
@@ -75,6 +75,16 @@ private:
     uint64_t                       m_scanTimer = 0;
     uint64_t                       m_queueTimer = 0;
     uint64_t                       m_organizeTimer = 0;
+
+    /* 多根扫描：自建相册(lib 0) + 管理员登记的外部图库 */
+    struct ScanRoot {
+        int64_t     libId = 0;
+        std::string path;
+    };
+    std::vector<ScanRoot>          m_scanQueue;
+    size_t                         m_scanIndex = 0;
+    int64_t                        m_currentLibId = 0;
+    void StartNextRoot();
     uint64_t                       m_queueOffset = 0;
     std::string                    m_root;
     unsigned                       m_interval = 300;
