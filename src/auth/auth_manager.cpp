@@ -273,19 +273,8 @@ bool CAuthManager::InitSchema() {
     CSchema::Set(m_db, "auth", 4);              // 结构版本（+ api_tokens/totp/session 元数据）
 
     // 存量库迁移：users 表缺 ntHash 列时补齐（老库升级，口令验证成功后回填）
-    bool hasNtHash = false;
-    if(auto cols = m_db.Query(sql.ColumnExistsSql("users", "ntHash"))) {
-        while(cols->Next()) {
-            const std::string col = sql.IsSqlite() ? cols->GetString(2) : cols->GetString(1);
-            if(col == "ntHash") {
-                hasNtHash = true;
-                break;
-            }
-        }
-    }
-    if(!hasNtHash)
-        if(!ColumnExists(m_db, "users", "ntHash"))
-            m_db.Execute("ALTER TABLE users ADD COLUMN ntHash VARCHAR(64);");
+    if(!ColumnExists(m_db, "users", "ntHash"))
+        m_db.Execute("ALTER TABLE users ADD COLUMN ntHash VARCHAR(64);");
 
     // 清理已过期会话
     m_db.Execute("DELETE FROM sessions WHERE expireAt < " +

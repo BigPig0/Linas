@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <ctime>
 #include <filesystem>
+#include <set>
 
 #include "log.h"
 #include "schema.h"
@@ -227,9 +228,11 @@ int CVideoStore::RemoveMissing(const std::vector<std::string>& seen,
             known.emplace_back(rows->GetString(1), rows->GetString(2));
     }
     int removed = 0;
+    // seen 可能很大（万级）→ 用集合查找，避免 O(N·M) 全表比对
+    const std::set<std::string> seenSet(seen.begin(), seen.end());
     for(const auto& entry : known) {
         const std::string& path = entry.first;
-        if(std::find(seen.begin(), seen.end(), path) != seen.end())
+        if(seenSet.find(path) != seenSet.end())
             continue;
         if(!protectedRoots.empty()
            && std::find(protectedRoots.begin(), protectedRoots.end(), entry.second)

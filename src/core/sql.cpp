@@ -19,7 +19,11 @@ const char* SqlDialect::AutoIncrementPk() const {
 std::string SqlDialect::ColumnExistsSql(const std::string& table,
                                         const std::string& column) const {
     if(IsSqlite())
-        return "PRAGMA table_info(" + table + ");";
+        // pragma_table_info 的列名在第 2 列（cid|name|type|...），用表函数把列名
+        // 放到第 1 列并直接过滤 —— 与 MySQL 的 information_schema 查询保持一致
+        // （否则调用方按"第 1 列是列名"判断会误判）。
+        return "SELECT name FROM pragma_table_info('" + table + "') WHERE name='"
+               + column + "';";
     // mysql/mariadb：当前库内该表的列名
     return "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE()"
            " AND TABLE_NAME='" + table + "' AND COLUMN_NAME='" + column + "';";

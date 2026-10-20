@@ -129,10 +129,15 @@ TEST_CASE(Core_SqlDialect_MysqlPrefix) {
 TEST_CASE(Core_SqlDialect_ColumnExists) {
     const SqlDialect sqlite(DbBackend::Sqlite);
     const SqlDialect mysql(DbBackend::MySql);
-    CHECK_CONTAINS(sqlite.ColumnExistsSql("media", "thumb"), "PRAGMA");
+    // sqlite：列名必须出现在**第 1 列**（与 mysql 的 information_schema 一致），
+    // 否则调用方按"第 1 列是列名"读取会越界
+    CHECK_CONTAINS(sqlite.ColumnExistsSql("media", "thumb"), "thumb");
+    CHECK(sqlite.ColumnExistsSql("media", "thumb").rfind("SELECT", 0) == 0);   // 以 SELECT 开头
+    CHECK_NOT_CONTAINS(sqlite.ColumnExistsSql("media", "thumb"), "PRAGMA table_info");
     CHECK_CONTAINS(sqlite.ColumnExistsSql("media", "thumb"), "media");
     CHECK(!mysql.ColumnExistsSql("media", "thumb").empty());
     CHECK_NOT_CONTAINS(mysql.ColumnExistsSql("media", "thumb"), "PRAGMA");
+    CHECK_CONTAINS(mysql.ColumnExistsSql("media", "thumb"), "thumb");
 }
 
 TEST_CASE(Core_SqlDialect_UnixTimeHelpers) {
