@@ -976,14 +976,23 @@ std::map<std::string, std::pair<int64_t, uint64_t>> CMetadataStore::Index() {
     return index;
 }
 
-size_t CMetadataStore::RemoveMissing(const std::set<std::string>& present) {
+size_t CMetadataStore::RemoveMissing(const std::set<std::string>& present,
+                                     const std::vector<int64_t>& protectedLibs) {
+    // 受保护的图库（本次未扫全：路径掉线/无权限）其条目不得被当作"已消失"清理，
+    // 否则拔盘一次就会把该图库的照片连同收藏/标签/AI 结果一起清空。
     std::vector<std::string> missing;
-    auto result = m_db.Query("SELECT path FROM media;");
+    auto result = m_db.Query("SELECT path,lib_id FROM media;");
     if(result != nullptr) {
         while(result->Next()) {
             std::string path = result->GetString(1);
-            if(present.find(path) == present.end())
-                missing.push_back(path);
+            if(present.find(path) != present.end())
+                continue;
+            const int64_t libId = result->GetInt64(2);
+            if(!protectedLibs.empty()
+               && std::find(protectedLibs.begin(), protectedLibs.end(), libId)
+                      != protectedLibs.end())
+                continue;
+            missing.push_back(path);
         }
     }
 

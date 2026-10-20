@@ -1,5 +1,6 @@
 #include "media_library.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -163,12 +164,19 @@ void CMediaLibrary::ScanNow() {
 
     // 扫描范围：自建相册 + 所有外部图库（顺序扫，最后统一清理已消失条目）
     m_scanQueue.clear();
+    m_rootCounts.clear();
+    m_protectedLibs.clear();
     if(!m_root.empty())
         m_scanQueue.push_back(ScanRoot{0, m_root});
     for(const auto& lib : m_store.ListMediaLibs()) {
         std::error_code ec;
-        if(lib.path.empty() || !fs::is_directory(lib.path, ec))
+        if(lib.path.empty() || !fs::is_directory(lib.path, ec)) {
+            // 路径不可达（掉线/未挂载）：本次不扫，但**必须保留**其已有条目
+            m_protectedLibs.push_back(lib.id);
+            LINAS_WARN("外部图库不可达，保留其索引条目: %s（%s）", lib.name.c_str(),
+                       lib.path.c_str());
             continue;
+        }
         m_scanQueue.push_back(ScanRoot{lib.id, lib.path});
     }
     m_scanIndex = 0;
@@ -447,6 +455,7 @@ void CMediaLibrary::OnFile(const MediaFile& file, int64_t libId) {
 
     MediaRecord record = ToRecord(file);
     record.libId = libId;
+    m_rootCounts[libId]++;
     // 需要工作线程处理的场景：图片/视频生成缩略图，视频/音频探测时长
     const bool needThumb = (file.kind == MediaKind::Image || file.kind == MediaKind::Video)
                            && !m_thumbDir.empty();
@@ -510,9 +519,21 @@ void CMediaLibrary::QueueThumb(MediaRecord record, bool needThumb, bool needDura
 }
 
 void CMediaLibrary::OnScanDone() {
+    // 某根本次一条都没扫到，但库里仍有它的条目 → 说明该根本次不可用（掉线/权限），
+    // 保留其条目（收藏/标签/AI 结果都在这些行上），不要当作"文件已删除"。
+    for(const auto& lib : m_store.ListMediaLibs()) {
+        const size_t count = m_rootCounts.count(lib.id) ? m_rootCounts[lib.id] : 0;
+        if(count == 0 && lib.count > 0
+           && std::find(m_protectedLibs.begin(), m_protectedLibs.end(), lib.id)
+                  == m_protectedLibs.end()) {
+            m_protectedLibs.push_back(lib.id);
+            LINAS_WARN("图库本次未扫到任何文件，保留其索引条目: %s（%s）", lib.name.c_str(),
+                       lib.path.c_str());
+        }
+    }
     size_t removed = 0;
     if(m_incremental && !m_seen.empty())
-        removed = m_store.RemoveMissing(m_seen);
+        removed = m_store.RemoveMissing(m_seen, m_protectedLibs);
 
     LINAS_INFO("媒体库索引完成：更新 %zu，跳过(未变) %zu，删除(已消失) %zu",
                m_indexed, m_skipped, removed);
