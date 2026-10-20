@@ -107,6 +107,20 @@ TEST_CASE(Video_Episode_DefaultSeasonWhenMissing) {
     CHECK_EQ(info.episode, 7);
 }
 
+TEST_CASE(Video_Movie_ResolutionNotMistakenForEpisode) {
+    // 1280x720 里的 "80x720" 不能被当成 第80季第720集
+    const VideoInfo info = ParseVideoPath(
+        "/videos/movie",
+        "/videos/movie/变态假面.Hentai Kamen.2013.Chi.1280x720.深夜剧バー.字幕组.mkv");
+    CHECK(!info.isEpisode);
+    CHECK_CONTAINS(info.title, std::string("变态假面"));
+    CHECK_EQ(info.year, 2013);
+    // 1920x1080 同样
+    const VideoInfo info2 = ParseVideoPath("/videos/movie", "/videos/movie/Foo.2020.1920x1080.mkv");
+    CHECK(!info2.isEpisode);
+    CHECK_EQ(info2.title, std::string("Foo"));
+}
+
 TEST_CASE(Video_SeriesKey_Normalized) {
     CHECK_EQ(SeriesKeyOf("生活大爆炸"), std::string("生活大爆炸"));
     CHECK_EQ(SeriesKeyOf("The  Big   Bang"), std::string("the big bang"));
