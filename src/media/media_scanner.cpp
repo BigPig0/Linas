@@ -94,8 +94,12 @@ void CMediaScanner::OnScanDir(uv_fs_t* req) {
                     continue;
                 state->dirs.push_back(path);
             }
-            else if(entry.type == UV_DIRENT_FILE || entry.type == UV_DIRENT_LINK)
+            else if(entry.type == UV_DIRENT_FILE || entry.type == UV_DIRENT_LINK) {
+                // 跳过点文件：.linas-trash / .linas-backup-index / 上传中的 .linas-part-*
+                if(entry.name[0] == '.')
+                    continue;
                 state->self->ProbeHeader(state, path);
+            }
         }
     } else {
         LINAS_WARN("扫描目录失败: %s (%s)", req->path ? req->path : "",
@@ -106,6 +110,19 @@ void CMediaScanner::OnScanDir(uv_fs_t* req) {
     delete req;
     state->pending--;
     state->self->ProcessNext(state);
+}
+
+bool CMediaScanner::ProbeOne(const std::string& path, FileCallback onFile,
+                             DoneCallback onDone) {
+    if(m_state != nullptr)
+        return false;                        // 整目录扫描进行中：调用方稍后重试
+    State* state = new State();
+    state->self = this;
+    state->onFile = std::move(onFile);
+    state->onDone = std::move(onDone);
+    m_state = state;
+    ProbeHeader(state, path);
+    return true;
 }
 
 void CMediaScanner::ProbeHeader(State* state, const std::string& path) {

@@ -515,6 +515,24 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   泵会访问已销毁对象——本次修复的一处悬垂）。
 - **转封装可观测性**：`GET /api/media/remux` 返回进行中的任务路径。
 
+### 手机相册自动上传（WebDAV）
+
+手机端用第三方自动上传 App（Android：FolderSync / Autosync；iOS：PhotoSync / Documents）
+走 **WebDAV**（或 SMB/SFTP）即可，Linas 侧为此补齐四点：
+
+1. **WebDAV 接受 API Token**：`Basic <用户>:<full 权限 Token>` 可替代主口令
+   （口令路径不变；Token 长度 64 且归属必须与用户名一致；`read`/`ai` 权限的 Token 不放行）。
+   手机上只存 Token，丢失可单独撤销。
+2. **自动创建父目录**：PUT 到 `2026/10/xx.jpg` 会自动 `create_directories`，
+   便于 App 用「按日期建目录」模板。
+3. **上传即索引**：PUT 先写点文件临时名 `.linas-part-*`（扫描器跳过点文件），
+   成功后 `rename` 落到目标并**追加到上传队列**（`[Media] uploadQueue`，默认
+   `./data/media-queue.txt`）；`linas-web` 每 2 秒消费队列，单文件探测后立即入库
+   （含 EXIF/GPS/缩略图），不再依赖 `scanInterval`（默认 300 秒）。
+   跨进程用队列而不是调用模块：`linas-share` 不加载 media 模块。
+4. **幂等 + 原子**：重复上传同内容 → 逐字节比对（SHA-1）后丢弃临时文件、返回 **204**；
+   内容不同 → 原子 rename 覆盖；中断 → 删除临时文件，绝不留下半截文件被扫描。
+
 ### AI 识别结果（外挂 AI，Linas 只存不算）
 
 定位：**Linas 不做机器视觉**。人物/物体/场景相册的数据来自外部 AI 程序（本机或远端），

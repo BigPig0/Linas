@@ -116,6 +116,8 @@ def main():
         ("ftpPort=2121", "ftpPort=%d" % ftp_port),
         ("webdavPort=8081", "webdavPort=%d" % dav_port),
         ("sftpPort=2022", "sftpPort=%d" % sftp_port),
+        ("uploadQueue=./data/media-queue.txt", "uploadQueue=%s/media-queue.txt" % work),
+        ("scanInterval=300", "scanInterval=3600"),
         ("smbPort=1445", "smbPort=0"),
         ("path=./share/public", "path=" + media),
         ("shares=public,private", "shares=public"),
@@ -540,6 +542,42 @@ def main():
                   "WebDAV 删除进回收站")
             check(dav_http("GET", "/public/../../etc/passwd")[0] in (400, 403, 404),
                   "WebDAV 越界路径被拒")
+
+        # ---- 手机自动上传路径：Token 认证 + 自动建目录 + 上传即索引 + 幂等 ----
+        if not args.skip_ftp:
+            code, body, _ = http("POST", base + "/api/api-tokens", token=token,
+                                 data={"name": "e2e-phone", "scope": "full",
+                                       "expiresSec": 3600})
+            phone_token = json.loads(body).get("token", "") if code == 201 else ""
+            check(bool(phone_token), "创建手机上传用 full Token")
+            sample = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
+                                  "fixtures", "exif_gps.jpg")
+            payload = open(sample, "rb").read() if os.path.exists(sample) else b""
+            nested = "phone/2026/10/IMG_9001.jpg"
+            cred = base64.b64encode(("admin:" + phone_token).encode()).decode()
+            code, _, _ = dav_http("PUT", "/public/" + nested, payload,
+                                  auth=False, headers={"Authorization": "Basic " + cred})
+            check(code == 201, "WebDAV 用 Token 上传并自动创建多级目录")
+            check(os.path.exists(os.path.join(media, nested)), "上传落盘到按日期目录")
+            indexed = None
+            for _ in range(40):                       # 队列 2s 轮询；不依赖 scanInterval
+                time.sleep(0.3)
+                items = json.loads(http("GET", base + "/api/media?limit=200", token=token)[1])
+                indexed = next((m for m in items
+                                if os.path.basename(m["path"]) == "IMG_9001.jpg"), None)
+                if indexed:
+                    break
+            check(indexed is not None, "上传后秒级进入媒体库（队列索引）")
+            if indexed:
+                check(indexed.get("taken"), "上传照片的 EXIF 已解析")
+            code, _, _ = dav_http("PUT", "/public/" + nested, payload, auth=False,
+                                  headers={"Authorization": "Basic " + cred})
+            check(code == 204, "重复上传同内容返回 204（幂等）")
+            items = json.loads(http("GET", base + "/api/media?limit=500", token=token)[1])
+            same = [m for m in items if os.path.basename(m["path"]) == "IMG_9001.jpg"]
+            check(len(same) == 1, "重复上传不产生副本")
+            leftovers = [f for _, _, fs in os.walk(media) for f in fs if ".linas-part" in f]
+            check(not leftovers, "没有残留的半成品临时文件")
 
         # ---- SFTP（paramiko；未安装则跳过）----
         if not args.skip_ftp:

@@ -29,6 +29,12 @@ public:
 
     /** 递归扫描 root；扫描期间重复调用将被忽略。 */
     void Scan(const std::string& root, FileCallback onFile, DoneCallback onDone);
+
+    /**
+     * 只探测一个文件（上传完成后立即入库用）。
+     * 扫描器正忙（整目录扫描进行中）时返回 false，调用方应稍后重试。
+     */
+    bool ProbeOne(const std::string& path, FileCallback onFile, DoneCallback onDone);
     bool Busy() const { return m_state != nullptr; }
 
 private:

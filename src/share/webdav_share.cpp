@@ -1,11 +1,15 @@
 #include "webdav_share.h"
 
+#include <atomic>
 #include <chrono>
+#include <cstring>
 #include <ctime>
 #include <fstream>
 #include <sstream>
 
+#include "config.h"
 #include "log.h"
+#include "sha1.h"
 #include "share_manager.h"
 #include "share_path.h"
 
@@ -37,6 +41,47 @@ std::string ContentTypeOf(const std::string& path) {
     if(ext == "gif") return "image/gif";
     if(ext == "pdf") return "application/pdf";
     return "application/octet-stream";
+}
+
+/** 上传完成后把绝对路径追加到媒体索引队列（linas-web 每 2s 消费） */
+void QueueForIndex(const std::string& fsPath) {
+    const std::string queue = CConfig::Get("Media", "uploadQueue", "./data/media-queue.txt");
+    std::error_code ec;
+    const fs::path path(queue);
+    if(path.has_parent_path())
+        fs::create_directories(path.parent_path(), ec);
+    std::ofstream out(queue, std::ios::binary | std::ios::app);
+    if(!out.is_open()) {
+        LINAS_WARN("上传队列不可写: %s", queue.c_str());
+        return;
+    }
+    out << fsPath << "\n";
+}
+
+/** 上传用的临时文件：点文件，扫描器会跳过（.linas-part-*） */
+fs::path PartPathOf(const fs::path& target) {
+    static std::atomic<uint64_t> counter{0};
+    std::error_code ec;
+    const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
+    return target.parent_path()
+           / (".linas-part-" + std::to_string(now) + "-"
+              + std::to_string(counter.fetch_add(1)) + "-" + target.filename().string());
+}
+
+/** 与目标内容相同则跳过写入（手机端重试上传的幂等处理） */
+bool SameAsExisting(const fs::path& target, const fs::path& temp) {
+    std::error_code ec;
+    if(!fs::is_regular_file(target, ec))
+        return false;
+    if(fs::file_size(target, ec) != fs::file_size(temp, ec) || ec)
+        return false;
+    crypto::SHA1 sha;
+    uint8_t a[20] = {0}, b[20] = {0};
+    if(sha.File(target.string().c_str(), a) == nullptr)
+        return false;
+    if(sha.File(temp.string().c_str(), b) == nullptr)
+        return false;
+    return std::memcmp(a, b, sizeof(a)) == 0;
 }
 
 /** 由共享与共享内相对路径得到文件系统路径。 */
@@ -176,11 +221,32 @@ bool CWebDavShare::Write(const std::string& path, std::string_view data) {
     if(fp.has_parent_path())
         fs::create_directories(fp.parent_path(), ec);
 
-    std::ofstream out(fp, std::ios::binary | std::ios::trunc);
-    if(!out)
+    const fs::path temp = PartPathOf(fp);
+    {
+        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+        if(!out)
+            return false;
+        out.write(data.data(), static_cast<std::streamsize>(data.size()));
+        if(!out.good()) {
+            out.close();
+            fs::remove(temp, ec);
+            return false;
+        }
+    }
+    if(SameAsExisting(fp, temp)) {
+        fs::remove(temp, ec);                // 内容相同：幂等，不重写
+        return true;
+    }
+    if(fp.has_parent_path())
+        fs::create_directories(fp.parent_path(), ec);
+    fs::rename(temp, fp, ec);
+    if(ec) {
+        LINAS_WARN("WebDAV: 落盘失败 %s（%s）", fp.string().c_str(), ec.message().c_str());
+        fs::remove(temp, ec);
         return false;
-    out.write(data.data(), static_cast<std::streamsize>(data.size()));
-    return out.good();
+    }
+    QueueForIndex(fp.string());
+    return true;
 }
 
 bool CWebDavShare::BeginPut(const std::string& path, uint64_t contentLength,
@@ -215,13 +281,15 @@ bool CWebDavShare::BeginPut(const std::string& path, uint64_t contentLength,
 
     if(fp.has_parent_path())
         fs::create_directories(fp.parent_path(), ec);
+    const fs::path temp = PartPathOf(fp);
     PutState state;
-    state.out = std::make_shared<std::ofstream>(fp, std::ios::binary | std::ios::trunc);
+    state.out = std::make_shared<std::ofstream>(temp, std::ios::binary | std::ios::trunc);
     if(!*state.out) {
         m_manager.EndTransfer();
         return false;                       // 打开失败：交给默认路径
     }
-    state.fsPath = fp.string();
+    state.fsPath = temp.string();            // 当前写临时文件
+    state.target = fp.string();
     m_puts[path] = std::move(state);
     return true;                            // 接管请求体
 }
@@ -248,9 +316,27 @@ void CWebDavShare::EndPut(const std::string& path, bool ok) {
         return;
     m_manager.EndTransfer();
     it->second.out->close();
+    std::error_code ec;
     if(!ok) {
-        std::error_code ec;
         fs::remove(it->second.fsPath, ec);
+        m_puts.erase(it);
+        return;
+    }
+    const fs::path temp(it->second.fsPath);
+    const fs::path target(it->second.target);
+    if(SameAsExisting(target, temp)) {
+        fs::remove(temp, ec);                // 内容相同：幂等
+        m_puts.erase(it);
+        return;
+    }
+    if(target.has_parent_path())
+        fs::create_directories(target.parent_path(), ec);
+    fs::rename(temp, target, ec);
+    if(ec) {
+        LINAS_WARN("WebDAV: 落盘失败 %s（%s）", target.string().c_str(), ec.message().c_str());
+        fs::remove(temp, ec);
+    } else {
+        QueueForIndex(target.string());
     }
     m_puts.erase(it);
 }
