@@ -52,6 +52,14 @@ else
     tail -12 /tmp/linas_apidoc.log
 fi
 
+step "前端一致性检查（DOM id / API 路径）"
+if python3 "$ROOT/scripts/check_frontend.py" > /tmp/linas_frontend.log 2>&1; then
+    ok "$(tail -1 /tmp/linas_frontend.log)"
+else
+    bad "前端与后端/HTML 不一致（见 /tmp/linas_frontend.log）"
+    cat /tmp/linas_frontend.log
+fi
+
 step "Linas 单元测试"
 if "$BUILD_ROOT/Linas/bin/linas_test_runner" > /tmp/linas_unit.log 2>&1; then
     ok "$(grep -a 'Results:' /tmp/linas_unit.log | tail -1 | sed 's/.*Results: //')"
