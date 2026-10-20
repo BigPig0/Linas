@@ -94,6 +94,9 @@ public:
         std::string orderBy = "time_desc";  // time_desc / time_asc / name / size_desc
         int         favorite = -1;          // -1 = 不限，1 = 仅收藏，0 = 仅未收藏
         std::string tag;                    // 非空 = 仅含该标签
+        int64_t     personId = 0;           // >0 = 仅该人物
+        std::string aiKind;                 // 非空 = 仅含该 AI 标注类型
+        std::string aiLabel;                // 非空（需同时给 aiKind）= 仅该标签
     };
 
     /** 按条件查询（分页）。 */
@@ -116,6 +119,99 @@ public:
 
     /** 全部媒体的 (path,size)（重复文件检测用；只返回 size>0 的行） */
     std::vector<std::pair<std::string, uint64_t>> ListPathSizes();
+
+    /*================ AI 识别结果（由外部 AI 通过 API 回写）================*/
+
+    /** 一条 AI 标注：kind=face/object/scene/text/nsfw/clip，box 为归一化 "x,y,w,h" */
+    struct AiItem {
+        std::string kind;
+        std::string label;      // 物体名/场景名/文本/人物键（face 时等于 AiPerson::key）
+        double      score = 0.0;
+        std::string box;        // 空 = 整图
+        std::string extra;      // 自由字段（模型附加信息/向量 id）
+    };
+
+    /** AI 侧聚类出的人物（face 标注的 label 即 key） */
+    struct AiPerson {
+        std::string key;
+        std::string name;       // 可选；仅首次写入，用户改名优先
+        std::string cover;      // 可选封面媒体路径
+    };
+
+    /**
+     * 幂等地写入某文件在某模型下的结果。
+     * @param model   "name@version"（如 faces@1.0），同一文件可多模型共存
+     * @param replace true = 先删除该文件该模型的旧结果（重算场景）
+     * @param size/mtime AI 分析时看到的文件版本；用于判定结果是否过期
+     * @return false 时 error 给原因（文件不存在 → "文件不存在"）
+     */
+    bool ReplaceAiResults(const std::string& path, const std::string& model, bool replace,
+                          const std::vector<AiItem>& items,
+                          const std::vector<AiPerson>& people,
+                          int64_t size, int64_t mtime, std::string& error);
+    /** 清空某文件某模型的结果 */
+    bool ClearAiResults(const std::string& path, const std::string& model);
+
+    struct AiPersonInfo {
+        int64_t     id = 0;
+        std::string key;
+        std::string name;
+        std::string cover;
+        long long   count = 0;      // 关联媒体数
+    };
+    std::vector<AiPersonInfo> ListPeople();
+    bool RenamePerson(int64_t id, const std::string& name);
+    /** 合并人物（把 from 的所有照片并入 into，然后删除 from） */
+    bool MergePeople(int64_t from, int64_t into);
+
+    /** AI 相册（kind = person / object / scene / ...） */
+    struct AiAlbum {
+        std::string key;        // person: 人物 id；其余: label
+        std::string label;      // 展示名
+        long long   count = 0;
+        std::string cover;      // 封面媒体路径
+        std::string coverThumb;
+    };
+    std::vector<AiAlbum> ListAiAlbums(const std::string& kind);
+
+    /** 批量取若干媒体的 AI 标签（path -> ["scene:beach", "object:cat", "face:张三"]） */
+    std::map<std::string, std::vector<std::string>> AiLabelsFor(
+        const std::vector<std::string>& paths);
+
+    /*---------- AI 同步（外部 AI 拉清单用）----------*/
+
+    struct AiModel {
+        std::string name;
+        std::string version;
+        std::string kind;
+        int64_t     createdAt = 0;
+    };
+    bool RegisterAiModel(const std::string& name, const std::string& version,
+                         const std::string& kind);
+    std::vector<AiModel> ListAiModels();
+
+    /** AI 工作项（媒体 + 是否已按当前文件版本分析过） */
+    struct AiWorkItem {
+        MediaRecord record;
+        bool        analyzed = false;
+    };
+    /**
+     * 列出待分析媒体：model 非空时排除「已用当前 size/mtime 分析过」的；
+     * since 过滤 mtime>=，after 用于 keyset 分页（按 path 升序）。
+     */
+    std::vector<AiWorkItem> ListAiWork(const std::string& model, int64_t since,
+                                       const std::string& after, int limit,
+                                       long long& total);
+
+    struct AiModelStat {
+        std::string model;
+        long long   analyzed = 0;   // 结果与当前文件版本一致
+        long long   stale = 0;      // 结果过期（文件已变）
+    };
+    std::vector<AiModelStat> AiStats();
+
+    /** 按路径取单条媒体（不存在返回 false） */
+    bool GetMedia(const std::string& path, MediaRecord& out);
 
     /** 相册分组结果。 */
     struct Album {

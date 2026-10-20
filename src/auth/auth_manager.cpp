@@ -693,7 +693,9 @@ bool CAuthManager::CreateApiToken(const std::string& user, const std::string& na
         error = "缺少用户或名称";
         return false;
     }
-    std::string normalized = (scope == "read") ? "read" : "full";
+    std::string normalized = "full";
+    if(scope == "read" || scope == "ai")
+        normalized = scope;                       // ai = 只读媒体 + 读写 AI 结果
     // 32 字节随机 → 64 位十六进制
     static const char* kHex = "0123456789abcdef";
     std::string raw;

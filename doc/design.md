@@ -515,6 +515,29 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   泵会访问已销毁对象——本次修复的一处悬垂）。
 - **转封装可观测性**：`GET /api/media/remux` 返回进行中的任务路径。
 
+### AI 识别结果（外挂 AI，Linas 只存不算）
+
+定位：**Linas 不做机器视觉**。人物/物体/场景相册的数据来自外部 AI 程序（本机或远端），
+由它通过 HTTP 拉清单、取图、回写结果；Linas 负责存储、去重、过期判定与展示。
+完整契约见 `doc/ai-api.md`，参考客户端 `scripts/ai-sync-example.py`。
+
+- **数据模型**（metadata schema v5，`media` 增加 `path_hash` 并回填）：
+  `ai_models`（name/version/kind）、`media_ai`（path_hash/model/kind/label/score/box/
+  extra/src_size/src_mtime，`UNIQUE(path_hash,model,kind,label,box)` 保证幂等）、
+  `people`（person_key/model/name/cover_path，`UNIQUE(model,person_key)`）、
+  `media_people`（person_id/path_hash/box）。
+- **过期判定**：结果里记录分析时的 `src_size/src_mtime`；与当前文件不一致即视为过期，
+  自动重新出现在待分析清单（无需额外标记列，`AI stats` 的 `stale` 由同一规则算出）。
+- **API**：`GET/POST /api/ai/models`、`GET /api/ai/media`（keyset + `since` + 跳过已完成）、
+  `POST /api/ai/results`（单条/批量 ≤500，校验版本，不一致返回 400 + 当前 size/mtime）、
+  `DELETE /api/ai/results`、`GET /api/ai/stats`。
+- **权限**：新增 Token scope `ai` —— 只允许 `GET /api/media*` 与 `/api/ai/*`，其余一律 403
+  （实测：`/api/users`、`/api/settings`、`/api/trash` 均被拒）。
+- **展示**：`/api/media/albums?by=person|object|scene`、`/api/media?person=<id>`、
+  `?ai=<kind>[:<label>]`；媒体条目带 `ai` 标签数组（face 已命名时显示名字）；
+  `/api/media/people` 列表与改名/合并接口（人工纠正聚类）。
+- **触发方式**：Pull（AI 侧主动拉，Linas 不需要出站网络）；不实现 Push 以避免额外依赖。
+
 ### 存储运维：SMART 自检 / 磁盘休眠 / RAID 状态
 
 - **SMART 自检**：`POST /api/storage/smart/selftest {device,type:short|long|conveyance}` 调用

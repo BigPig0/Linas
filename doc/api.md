@@ -20,7 +20,7 @@
 | GET | `/api/sessions` | 登录 | 在线会话列表（id 为令牌摘要前缀；普通用户仅自己，管理员全部） |
 | DELETE | `/api/sessions?id=` | 登录 | 踢下线（普通用户仅自己，管理员可踢任意） |
 | GET | `/api/api-tokens` | 登录 | API Token 列表（仅显示前缀） |
-| POST | `/api/api-tokens` | 登录 | 创建 `{name,scope,expiresSec}` |
+| POST | `/api/api-tokens` | 登录 | 创建 `{name,scope:full|read|ai,expiresSec}` |
 | DELETE | `/api/api-tokens?id=` | 登录 | 撤销 |
 | POST | `/api/2fa/status` | 登录 | 当前用户 2FA 是否启用 |
 | POST | `/api/2fa/setup` | 登录 | 生成 TOTP 密钥与 otpauth URL（未启用时） |
@@ -110,8 +110,8 @@
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| GET | `/api/media?limit=&offset=&q=&format=&kind=&from=&to=&geo=&album=&place=&fav=&tag=&order=` | 登录 | 媒体列表（`X-Total-Count` 返回总数） |
-| GET | `/api/media/albums?by=date|day|place|type|format&limit=&minItems=` | 登录 | 相册分组（place 会做离线反查） |
+| GET | `/api/media?limit=&offset=&q=&format=&kind=&from=&to=&geo=&album=&place=&fav=&tag=&person=&ai=&order=` | 登录 | 媒体列表（`X-Total-Count` 返回总数；`ai=<kind>[:<label>]`、`person=<id>`） |
+| GET | `/api/media/albums?by=date|day|place|type|format|person|object|scene&limit=&minItems=` | 登录 | 相册分组（place 离线反查；person/object/scene 来自 AI 结果） |
 | GET | `/api/media/thumb?path=` | 登录 | 缩略图（限制在 thumbDir 内） |
 | GET | `/api/media/file?path=` | 登录 | 原文件（Range/206；限制在 scanDir 内） |
 | POST | `/api/media/favorite` | 登录 | 收藏/取消 `{path,favorite}` |
@@ -120,9 +120,25 @@
 | GET | `/api/media/dedup` | 登录 | 重复文件分组 |
 | POST | `/api/media/remux` | 登录 | 转封装为 mp4（`{path}`，后台执行；只重排容器不重新编码，输出不覆盖已有文件） |
 | GET | `/api/media/remux` | 登录 | 进行中的转封装任务列表 |
+| GET | `/api/media/people` | 登录 | 人物列表（id/key/name/cover/coverThumb/count） |
+| POST | `/api/media/people/<id>` | 登录 | 改名 `{name}` 或合并 `{mergeInto}`（人工纠正聚类） |
 | POST | `/api/media/dedup/scan` | 登录 | 启动重复文件扫描（size 分组 → SHA-1；后台线程） |
 | GET | `/api/media/dedup` | 登录 | 扫描状态与分组结果 `{running,processed,total,groups[]}` |
 | POST | `/api/media/dedup/delete` | 登录 | 删除选定重复项 `{paths:[]}`（优先移入回收站） |
+
+## AI 识别结果（外部 AI 回写）
+
+> 完整契约（字段语义、幂等与过期判定、参考客户端）见 `doc/ai-api.md`。
+> 用 `scope=ai` 的 Token 调用：只能读 `/api/media*` 与读写 `/api/ai/*`。
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/api/ai/models` | ai | 已注册模型（name/version/kind/createdAt） |
+| POST | `/api/ai/models` | ai | 注册模型 `{name,version,kind}` |
+| GET | `/api/ai/media?model=&since=&after=&limit=` | ai | 待分析清单（`model` 非空时跳过已按当前版本分析过的；keyset 分页） |
+| POST | `/api/ai/results` | ai | 回写结果：单条或 `{results:[...]}`；校验 `size/mtime` 与当前文件一致 |
+| DELETE | `/api/ai/results?path=&model=` | ai | 清空某文件某模型（`model` 为空 = 全部模型） |
+| GET | `/api/ai/stats` | ai | `{media,models:[{model,analyzed,stale}]}` |
 
 ## 备份
 

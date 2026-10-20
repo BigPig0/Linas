@@ -1,8 +1,10 @@
 #include "metadata.h"
 
 #include "schema.h"
+#include "sha1.h"
 #include "sql.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <ctime>
 
@@ -40,6 +42,18 @@ static std::string Escape(const std::string& value) {
     }
     return out;
 }
+
+/** REAL 列取值为 double（CQueryResult 只提供字符串/整数读取） */
+double ToDouble(const std::string& text) {
+    return std::strtod(text.c_str(), nullptr);
+}
+
+/** 媒体路径的稳定摘要（用于 AI 结果关联，避免超长联合索引） */
+std::string PathHash(const std::string& path) {
+    return crypto::SHA1::ComputeHex(reinterpret_cast<const uint8_t*>(path.data()),
+                                    path.size());
+}
+
 
 bool CMetadataStore::Open(const DbConfig& config) {
     return m_db.Open(config) && InitSchema();
@@ -115,8 +129,74 @@ bool CMetadataStore::InitSchema() {
                                   "  PRIMARY KEY(path, tag)"
                                   ");");
             },
+            [this](CDatabase& db) {                       // v5：AI 识别结果
+                const SqlDialect sql = DialectOf(db);
+                if(!db.Execute("CREATE TABLE IF NOT EXISTS ai_models ("
+                               "  name       VARCHAR(64),"
+                               "  version    VARCHAR(64),"
+                               "  kind       VARCHAR(32),"
+                               "  created_at BIGINT,"
+                               "  PRIMARY KEY(name, version)"
+                               ");"))
+                    return false;
+                if(!db.Execute("CREATE TABLE IF NOT EXISTS media_ai ("
+                               "  id         " + std::string(sql.AutoIncrementPk()) + ","
+                               "  path_hash  CHAR(40) NOT NULL,"
+                               "  media_path VARCHAR(1024) NOT NULL,"
+                               "  model      VARCHAR(96) NOT NULL,"
+                               "  kind       VARCHAR(32) NOT NULL,"
+                               "  label      VARCHAR(128) NOT NULL,"
+                               "  score      REAL,"
+                               "  box        VARCHAR(64) NOT NULL,"
+                               "  extra      VARCHAR(512),"
+                               "  src_size   BIGINT,"
+                               "  src_mtime  BIGINT,"
+                               "  updated_at BIGINT,"
+                               "  UNIQUE(path_hash, model, kind, label, box)"
+                               ");"))
+                    return false;
+                if(!db.Execute("CREATE TABLE IF NOT EXISTS people ("
+                               "  id         " + std::string(sql.AutoIncrementPk()) + ","
+                               "  person_key VARCHAR(128) NOT NULL,"
+                               "  model      VARCHAR(96) NOT NULL,"
+                               "  name       VARCHAR(128),"
+                               "  cover_path VARCHAR(1024),"
+                               "  created_at BIGINT,"
+                               "  UNIQUE(model, person_key)"
+                               ");"))
+                    return false;
+                if(!db.Execute("CREATE TABLE IF NOT EXISTS media_people ("
+                               "  person_id  BIGINT NOT NULL,"
+                               "  path_hash  CHAR(40) NOT NULL,"
+                               "  media_path VARCHAR(1024) NOT NULL,"
+                               "  score      REAL,"
+                               "  box        VARCHAR(64) NOT NULL,"
+                               "  updated_at BIGINT,"
+                               "  UNIQUE(person_id, path_hash, box)"
+                               ");"))
+                    return false;
+                db.Execute("CREATE INDEX IF NOT EXISTS idx_media_ai_path ON media_ai(path_hash);");
+                db.Execute("CREATE INDEX IF NOT EXISTS idx_media_ai_kind ON media_ai(kind, label);");
+                db.Execute("CREATE INDEX IF NOT EXISTS idx_media_people_person "
+                           "ON media_people(person_id);");
+                if(!db.Execute("ALTER TABLE media ADD COLUMN path_hash CHAR(40);"))
+                    return true;                          // 列已存在：忽略（下面回填仍然要做）
+                // 回填已有行的 path_hash
+                auto rows = db.Query("SELECT path FROM media WHERE path_hash IS NULL;");
+                if(rows != nullptr) {
+                    std::vector<std::string> paths;
+                    while(rows->Next())
+                        paths.push_back(rows->GetString(1));
+                    for(const auto& path : paths) {
+                        if(!db.Execute("UPDATE media SET path_hash='" + PathHash(path)
+                                       + "' WHERE path='" + Escape(path) + "';"))
+                            return false;
+                    }
+                }
+                return true;
+            },
         };
-        // 老库（无版本记录）先打标到 v3，再跑 v4
+        // 老库（无版本记录）先打标到 v3，再依次跑 v4/v5
         if(CSchema::Current(m_db, "metadata") == 0)
             CSchema::Set(m_db, "metadata", 3);
         std::string migrationError;
@@ -131,7 +211,8 @@ bool CMetadataStore::InitSchema() {
 bool CMetadataStore::UpsertMedia(const MediaRecord& record) {
     std::string sql =
         SqlDialect(m_db.Backend()).ReplacePrefix("media",
-            "path,name,format,kind,size,mtime,taken,latitude,longitude,thumb,duration_ms")
+            "path,name,format,kind,size,mtime,taken,latitude,longitude,thumb,duration_ms,"
+            "path_hash")
         + " VALUES('"
         + Escape(record.path) + "','"
         + Escape(record.name) + "','"
@@ -143,7 +224,8 @@ bool CMetadataStore::UpsertMedia(const MediaRecord& record) {
         + std::to_string(record.latitude) + ","
         + std::to_string(record.longitude) + ",'"
         + Escape(record.thumb) + "',"
-        + std::to_string(record.durationMs) + ");";
+        + std::to_string(record.durationMs) + ",'"
+        + PathHash(record.path) + "');";
     return m_db.Execute(sql);
 }
 
@@ -211,6 +293,400 @@ int CMetadataStore::PruneMetricSamples(int64_t beforeTs) {
     if(!m_db.Execute("DELETE FROM metric_samples WHERE ts < " + std::to_string(beforeTs) + ";"))
         return 0;
     return static_cast<int>(count);
+}
+
+
+/*====================== AI 识别结果 ======================*/
+
+
+/*====================== AI 同步（模型 / 待分析清单 / 统计）======================*/
+
+bool CMetadataStore::RegisterAiModel(const std::string& name, const std::string& version,
+                                     const std::string& kind) {
+    if(name.empty() || version.empty())
+        return false;
+    return m_db.Execute(
+        SqlDialect(m_db.Backend()).ReplacePrefix("ai_models", "name,version,kind,created_at")
+        + " VALUES('" + Escape(name) + "','" + Escape(version) + "','" + Escape(kind) + "',"
+        + std::to_string(static_cast<int64_t>(std::time(nullptr))) + ");");
+}
+
+std::vector<CMetadataStore::AiModel> CMetadataStore::ListAiModels() {
+    std::vector<AiModel> out;
+    auto r = m_db.Query("SELECT name,version,kind,created_at FROM ai_models ORDER BY name,version;");
+    if(r == nullptr)
+        return out;
+    while(r->Next()) {
+        AiModel model;
+        model.name = r->GetString(1);
+        model.version = r->GetString(2);
+        model.kind = r->GetString(3);
+        model.createdAt = r->GetInt64(4);
+        out.push_back(std::move(model));
+    }
+    return out;
+}
+
+std::vector<CMetadataStore::AiWorkItem> CMetadataStore::ListAiWork(
+    const std::string& model, int64_t since, const std::string& after, int limit,
+    long long& total) {
+    total = 0;
+    std::vector<AiWorkItem> out;
+    if(limit <= 0 || limit > 500)
+        limit = 100;
+    const std::string analyzedSql =
+        "EXISTS (SELECT 1 FROM media_ai a WHERE a.path_hash=m.path_hash AND a.model='"
+        + Escape(model) + "' AND a.src_size=m.size AND a.src_mtime=m.mtime)";
+    std::string where = "1=1";
+    if(since > 0)
+        where += " AND m.mtime>=" + std::to_string(since);
+    if(!after.empty())
+        where += " AND m.path>'" + Escape(after) + "'";
+    if(!model.empty())
+        where += " AND NOT " + analyzedSql;
+
+    auto count = m_db.Query("SELECT COUNT(*) FROM media m WHERE " + where + ";");
+    if(count != nullptr && count->Next())
+        total = count->GetInt64(1);
+
+    auto r = m_db.Query(
+        "SELECT m.path,m.name,m.format,m.kind,m.size,m.mtime,m.taken,m.thumb,m.duration_ms "
+        "FROM media m WHERE " + where + " ORDER BY m.path ASC LIMIT " + std::to_string(limit) + ";");
+    if(r == nullptr)
+        return out;
+    while(r->Next()) {
+        AiWorkItem item;
+        item.record.path = r->GetString(1);
+        item.record.name = r->GetString(2);
+        item.record.format = r->GetString(3);
+        item.record.kind = MediaKindFromInt(r->GetInt(4));
+        item.record.size = static_cast<uint64_t>(r->GetInt64(5));
+        item.record.mtime = r->GetInt64(6);
+        item.record.taken = r->GetInt64(7);
+        item.record.thumb = r->GetString(8);
+        item.record.durationMs = r->GetInt64(9);
+        out.push_back(std::move(item));
+    }
+    return out;
+}
+
+std::vector<CMetadataStore::AiModelStat> CMetadataStore::AiStats() {
+    std::vector<AiModelStat> out;
+    // 按「媒体」计数（一个文件可能有多条标注）
+    auto r = m_db.Query(
+        "SELECT a.model,"
+        "  COUNT(DISTINCT CASE WHEN a.src_size=m.size AND a.src_mtime=m.mtime "
+        "                     THEN a.path_hash END),"
+        "  COUNT(DISTINCT CASE WHEN a.src_size<>m.size OR a.src_mtime<>m.mtime "
+        "                     THEN a.path_hash END) "
+        "FROM media_ai a JOIN media m ON m.path_hash=a.path_hash "
+        "GROUP BY a.model ORDER BY a.model;");
+    if(r == nullptr)
+        return out;
+    while(r->Next()) {
+        AiModelStat stat;
+        stat.model = r->GetString(1);
+        stat.analyzed = r->GetInt64(2);
+        stat.stale = r->GetInt64(3);
+        out.push_back(std::move(stat));
+    }
+    return out;
+}
+
+bool CMetadataStore::GetMedia(const std::string& path, MediaRecord& out) {
+    auto r = m_db.Query(
+        "SELECT path,name,format,kind,size,mtime,taken,latitude,longitude,thumb,duration_ms "
+        "FROM media WHERE path='" + Escape(path) + "';");
+    if(r == nullptr || !r->Next())
+        return false;
+    out.path = r->GetString(1);
+    out.name = r->GetString(2);
+    out.format = r->GetString(3);
+    out.kind = MediaKindFromInt(r->GetInt(4));
+    out.size = static_cast<uint64_t>(r->GetInt64(5));
+    out.mtime = r->GetInt64(6);
+    out.taken = r->GetInt64(7);
+    out.latitude = ToDouble(r->GetString(8));
+    out.longitude = ToDouble(r->GetString(9));
+    out.thumb = r->GetString(10);
+    out.durationMs = r->GetInt64(11);
+    return true;
+}
+
+namespace {
+
+/** 取人物 id；不存在则创建（名字可为空，供用户后续命名） */
+int64_t EnsurePerson(CDatabase& db, const std::string& model, const std::string& key,
+                     const std::string& name, const std::string& cover) {
+    auto r = db.Query("SELECT id,COALESCE(name,''),COALESCE(cover_path,'') FROM people "
+                      "WHERE model='" + Escape(model) + "' AND person_key='"
+                      + Escape(key) + "';");
+    if(r != nullptr && r->Next()) {
+        const int64_t id = r->GetInt64(1);
+        // 用户已改名则保留；封面只在为空时补
+        if(r->GetString(2).empty() && !name.empty())
+            db.Execute("UPDATE people SET name='" + Escape(name) + "' WHERE id="
+                       + std::to_string(id) + ";");
+        if(r->GetString(3).empty() && !cover.empty())
+            db.Execute("UPDATE people SET cover_path='" + Escape(cover) + "' WHERE id="
+                       + std::to_string(id) + ";");
+        return id;
+    }
+    db.Execute(
+        SqlDialect(db.Backend()).ReplacePrefix("people",
+            "person_key,model,name,cover_path,created_at")
+        + " VALUES('" + Escape(key) + "','" + Escape(model) + "','" + Escape(name) + "','"
+        + Escape(cover) + "'," + std::to_string(static_cast<int64_t>(std::time(nullptr)))
+        + ");");
+    auto created = db.Query("SELECT id FROM people WHERE model='" + Escape(model)
+                            + "' AND person_key='" + Escape(key) + "';");
+    return (created != nullptr && created->Next()) ? created->GetInt64(1) : 0;
+}
+
+/** 取媒体缩略图路径（不存在返回空） */
+std::string ThumbOf(CDatabase& db, const std::string& path) {
+    auto r = db.Query("SELECT thumb FROM media WHERE path='" + Escape(path) + "';");
+    if(r != nullptr && r->Next())
+        return r->GetString(1);
+    return std::string();
+}
+
+} // namespace
+
+bool CMetadataStore::ReplaceAiResults(const std::string& path, const std::string& model,
+                                      bool replace, const std::vector<AiItem>& items,
+                                      const std::vector<AiPerson>& people, int64_t size,
+                                      int64_t mtime, std::string& error) {
+    error.clear();
+    if(path.empty() || model.empty()) {
+        error = "path/model 不能为空";
+        return false;
+    }
+    MediaRecord media;
+    if(!GetMedia(path, media)) {
+        error = "文件不存在";
+        return false;
+    }
+    const std::string hash = PathHash(path);
+    const SqlDialect sql = DialectOf(m_db);
+    if(replace) {
+        m_db.Execute("DELETE FROM media_ai WHERE path_hash='" + hash + "' AND model='"
+                     + Escape(model) + "';");
+        m_db.Execute("DELETE FROM media_people WHERE path_hash='" + hash
+                     + "' AND person_id IN (SELECT id FROM people WHERE model='"
+                     + Escape(model) + "');");
+    }
+
+    std::map<std::string, int64_t> personIds;
+    for(const auto& person : people) {
+        if(person.key.empty())
+            continue;
+        personIds[person.key] = EnsurePerson(m_db, model, person.key, person.name,
+                                             person.cover.empty() ? path : person.cover);
+    }
+
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    for(const auto& item : items) {
+        if(item.kind.empty() || item.label.empty())
+            continue;
+        const std::string box = item.box;
+        if(!m_db.Execute(
+               sql.ReplacePrefix("media_ai",
+                   "path_hash,media_path,model,kind,label,score,box,extra,src_size,"
+                   "src_mtime,updated_at")
+               + " VALUES('" + hash + "','" + Escape(path) + "','" + Escape(model) + "','"
+               + Escape(item.kind) + "','" + Escape(item.label) + "',"
+               + std::to_string(item.score) + ",'" + Escape(box) + "','"
+               + Escape(item.extra) + "'," + std::to_string(size) + ","
+               + std::to_string(mtime) + "," + std::to_string(now) + ");")) {
+            error = "写入标注失败";
+            return false;
+        }
+        if(item.kind != "face")
+            continue;
+        auto found = personIds.find(item.label);
+        int64_t personId = (found != personIds.end()) ? found->second : 0;
+        if(personId == 0) {
+            personId = EnsurePerson(m_db, model, item.label, "", path);
+            personIds[item.label] = personId;
+        }
+        if(personId <= 0)
+            continue;
+        if(!m_db.Execute(
+               sql.ReplacePrefix("media_people", "person_id,path_hash,media_path,score,box,"
+                                                 "updated_at")
+               + " VALUES(" + std::to_string(personId) + ",'" + hash + "','" + Escape(path)
+               + "'," + std::to_string(item.score) + ",'" + Escape(box) + "',"
+               + std::to_string(now) + ");")) {
+            error = "写入人物关联失败";
+            return false;
+        }
+    }
+    return true;
+}
+
+bool CMetadataStore::ClearAiResults(const std::string& path, const std::string& model) {
+    if(path.empty())
+        return false;
+    const std::string hash = PathHash(path);
+    if(model.empty()) {
+        m_db.Execute("DELETE FROM media_people WHERE path_hash='" + hash + "';");
+        return m_db.Execute("DELETE FROM media_ai WHERE path_hash='" + hash + "';");
+    }
+    m_db.Execute("DELETE FROM media_people WHERE path_hash='" + hash
+                 + "' AND person_id IN (SELECT id FROM people WHERE model='" + Escape(model)
+                 + "');");
+    return m_db.Execute("DELETE FROM media_ai WHERE path_hash='" + hash + "' AND model='"
+                        + Escape(model) + "';");
+}
+
+std::vector<CMetadataStore::AiPersonInfo> CMetadataStore::ListPeople() {
+    std::vector<AiPersonInfo> out;
+    auto r = m_db.Query(
+        "SELECT p.id,p.person_key,COALESCE(p.name,''),COALESCE(p.cover_path,''),"
+        "       COUNT(DISTINCT mp.path_hash) "
+        "FROM people p LEFT JOIN media_people mp ON mp.person_id=p.id "
+        "GROUP BY p.id,p.person_key,p.name,p.cover_path "
+        "ORDER BY COUNT(DISTINCT mp.path_hash) DESC,p.id ASC;");
+    if(r == nullptr)
+        return out;
+    while(r->Next()) {
+        AiPersonInfo info;
+        info.id = r->GetInt64(1);
+        info.key = r->GetString(2);
+        info.name = r->GetString(3);
+        info.cover = r->GetString(4);
+        info.count = r->GetInt64(5);
+        if(info.cover.empty()) {
+            // 没有封面时取一张关联照片
+            auto c = m_db.Query("SELECT media_path FROM media_people WHERE person_id="
+                                + std::to_string(info.id) + " ORDER BY updated_at DESC LIMIT 1;");
+            if(c != nullptr && c->Next())
+                info.cover = c->GetString(1);
+        }
+        out.push_back(std::move(info));
+    }
+    return out;
+}
+
+bool CMetadataStore::RenamePerson(int64_t id, const std::string& name) {
+    if(id <= 0)
+        return false;
+    return m_db.Execute("UPDATE people SET name='" + Escape(name) + "' WHERE id="
+                        + std::to_string(id) + ";");
+}
+
+bool CMetadataStore::MergePeople(int64_t from, int64_t into) {
+    if(from <= 0 || into <= 0 || from == into)
+        return false;
+    // 把 from 的照片改挂到 into（同一张照片同一框只保留一条）
+    auto r = m_db.Query("SELECT path_hash,media_path,score,box FROM media_people "
+                        "WHERE person_id=" + std::to_string(from) + ";");
+    const SqlDialect sql = DialectOf(m_db);
+    if(r != nullptr) {
+        while(r->Next()) {
+            m_db.Execute(
+                sql.ReplacePrefix("media_people", "person_id,path_hash,media_path,score,box,"
+                                                  "updated_at")
+                + " VALUES(" + std::to_string(into) + ",'" + Escape(r->GetString(1)) + "','"
+                + Escape(r->GetString(2)) + "'," + r->GetString(3) + ",'"
+                + Escape(r->GetString(4)) + "',"
+                + std::to_string(static_cast<int64_t>(std::time(nullptr))) + ");");
+        }
+    }
+    m_db.Execute("DELETE FROM media_people WHERE person_id=" + std::to_string(from) + ";");
+    // 目标没有名字时继承来源的名字
+    auto src = m_db.Query("SELECT COALESCE(name,''),COALESCE(cover_path,'') FROM people WHERE id="
+                          + std::to_string(from) + ";");
+    if(src != nullptr && src->Next()) {
+        const std::string srcName = src->GetString(1);
+        const std::string srcCover = src->GetString(2);
+        if(!srcName.empty())
+            m_db.Execute("UPDATE people SET name='" + Escape(srcName) + "' WHERE id="
+                         + std::to_string(into) + " AND (name IS NULL OR name='');");
+        m_db.Execute("UPDATE people SET cover_path='" + Escape(srcCover) + "' WHERE id="
+                     + std::to_string(into) + " AND (cover_path IS NULL OR cover_path='');");
+    }
+    return m_db.Execute("DELETE FROM people WHERE id=" + std::to_string(from) + ";");
+}
+
+std::vector<CMetadataStore::AiAlbum> CMetadataStore::ListAiAlbums(const std::string& kind) {
+    std::vector<AiAlbum> out;
+    if(kind.empty())
+        return out;
+    const SqlDialect sql = DialectOf(m_db);
+    if(kind == "person") {
+        auto r = m_db.Query(
+            "SELECT p.id,COALESCE(NULLIF(p.name,''),p.person_key),COUNT(DISTINCT mp.path_hash) "
+            "FROM people p JOIN media_people mp ON mp.person_id=p.id "
+            "GROUP BY p.id,p.name,p.person_key ORDER BY COUNT(DISTINCT mp.path_hash) DESC;");
+        if(r == nullptr)
+            return out;
+        while(r->Next()) {
+            AiAlbum album;
+            album.key = std::to_string(r->GetInt64(1));
+            album.label = r->GetString(2);
+            album.count = r->GetInt64(3);
+            auto c = m_db.Query("SELECT media_path FROM media_people WHERE person_id="
+                                + album.key + " ORDER BY updated_at DESC LIMIT 1;");
+            if(c != nullptr && c->Next())
+                album.cover = c->GetString(1);
+            if(!album.cover.empty())
+                album.coverThumb = ThumbOf(m_db, album.cover);
+            out.push_back(std::move(album));
+        }
+        return out;
+    }
+    auto r = m_db.Query("SELECT label,COUNT(DISTINCT path_hash) FROM media_ai WHERE kind='"
+                        + Escape(kind) + "' GROUP BY label "
+                        "ORDER BY COUNT(DISTINCT path_hash) DESC,label ASC;");
+    if(r == nullptr)
+        return out;
+    while(r->Next()) {
+        AiAlbum album;
+        album.label = r->GetString(1);
+        album.key = album.label;
+        album.count = r->GetInt64(2);
+        auto c = m_db.Query("SELECT media_path FROM media_ai WHERE kind='" + Escape(kind)
+                            + "' AND label='" + Escape(album.label)
+                            + "' ORDER BY updated_at DESC LIMIT 1;");
+        if(c != nullptr && c->Next())
+            album.cover = c->GetString(1);
+        if(!album.cover.empty())
+            album.coverThumb = ThumbOf(m_db, album.cover);
+        out.push_back(std::move(album));
+    }
+    return out;
+}
+
+std::map<std::string, std::vector<std::string>>
+CMetadataStore::AiLabelsFor(const std::vector<std::string>& paths) {
+    std::map<std::string, std::vector<std::string>> out;
+    if(paths.empty())
+        return out;
+    std::string in;
+    for(const auto& path : paths) {
+        if(!in.empty())
+            in += ",";
+        in += "'" + Escape(path) + "'";
+    }
+    auto r = m_db.Query(
+        "SELECT a.media_path,a.kind,a.label,COALESCE(p.name,'') FROM media_ai a "
+        "LEFT JOIN people p ON (a.kind='face' AND p.model=a.model AND p.person_key=a.label) "
+        "WHERE a.media_path IN (" + in + ") ORDER BY a.kind,a.label;");
+    if(r == nullptr)
+        return out;
+    while(r->Next()) {
+        const std::string kind = r->GetString(2);
+        std::string label = r->GetString(3);
+        if(kind == "face" && !r->GetString(4).empty())
+            label = r->GetString(4);                 // 人物已命名则显示名字
+        auto& list = out[r->GetString(1)];
+        const std::string text = kind + ":" + label;
+        if(std::find(list.begin(), list.end(), text) == list.end())
+            list.push_back(text);
+    }
+    return out;
 }
 
 bool CMetadataStore::SetFavorite(const std::string& path, bool favorite) {
@@ -396,6 +872,16 @@ std::string BuildWhere(const CMetadataStore::Query& query) {
     if(!query.tag.empty())
         where += " AND path IN (SELECT path FROM media_tags WHERE tag='"
                  + Escape(query.tag) + "')";
+    if(query.personId > 0)
+        where += " AND path_hash IN (SELECT path_hash FROM media_people WHERE person_id="
+                 + std::to_string(query.personId) + ")";
+    if(!query.aiKind.empty()) {
+        where += " AND path_hash IN (SELECT path_hash FROM media_ai WHERE kind='"
+                 + Escape(query.aiKind) + "'";
+        if(!query.aiLabel.empty())
+            where += " AND label='" + Escape(query.aiLabel) + "'";
+        where += ")";
+    }
     if(query.hasBox)
         where += " AND latitude>=" + std::to_string(query.latMin)
                + " AND latitude<=" + std::to_string(query.latMax)

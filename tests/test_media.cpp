@@ -571,3 +571,254 @@ TEST_CASE(Media_Exif_RejectsNonExifData) {
     const std::string soi = std::string("\xFF\xD8\xFF\xD9", 4);
     CHECK(!CExifParser::Parse(soi.data(), static_cast<int>(soi.size()), info));
 }
+
+/*==================== AI 识别结果（外部 AI 回写的数据层）====================*/
+
+namespace {
+
+/** 建一条媒体并返回其记录（供 AI 用例复用） */
+MediaRecord SeedMedia(CMetadataStore& store, const std::string& path, uint64_t size = 100,
+                      int64_t mtime = 1000) {
+    MediaRecord record = MakeRecord(path, path.substr(path.find_last_of('/') + 1));
+    record.size = size;
+    record.mtime = mtime;
+    record.thumb = path + ".thumb.jpg";
+    store.UpsertMedia(record);
+    return record;
+}
+
+CMetadataStore::AiItem Item(const std::string& kind, const std::string& label,
+                            const std::string& box = std::string(), double score = 0.9) {
+    CMetadataStore::AiItem item;
+    item.kind = kind;
+    item.label = label;
+    item.box = box;
+    item.score = score;
+    return item;
+}
+
+} // namespace
+
+TEST_CASE(Ai_WriteIsIdempotent) {
+    CMetadataStore store;
+    CHECK(OpenStore(store));
+    const MediaRecord media = SeedMedia(store, "/m/ai1.jpg", 2048, 1700000000);
+    const std::vector<CMetadataStore::AiItem> items = {
+        Item("object", "cat"), Item("scene", "beach"),
+        Item("face", "p1", "0.1,0.1,0.2,0.2"),
+    };
+    std::string error;
+    CHECK(store.ReplaceAiResults(media.path, "faces@1.0", true, items, {}, media.size,
+                                 media.mtime, error));
+    CHECK(store.ReplaceAiResults(media.path, "faces@1.0", true, items, {}, media.size,
+                                 media.mtime, error));       // 重复提交
+    const auto labels = store.AiLabelsFor({media.path});
+    CHECK_EQ(labels.at(media.path).size(), static_cast<size_t>(3));
+    // 人物自动建立（face 的 label 即人物键）
+    const auto people = store.ListPeople();
+    CHECK_EQ(people.size(), static_cast<size_t>(1));
+    CHECK_EQ(people[0].key, std::string("p1"));
+    CHECK_EQ(people[0].count, static_cast<long long>(1));
+    store.Close();
+}
+
+TEST_CASE(Ai_ReplaceDropsOldAndKeepsOtherModels) {
+    CMetadataStore store;
+    CHECK(OpenStore(store));
+    const MediaRecord media = SeedMedia(store, "/m/ai2.jpg");
+    std::string error;
+    CHECK(store.ReplaceAiResults(media.path, "faces@1.0", true,
+                                 {Item("object", "cat")}, {}, media.size, media.mtime, error));
+    CHECK(store.ReplaceAiResults(media.path, "clip@2.0", true,
+                                 {Item("scene", "indoor")}, {}, media.size, media.mtime,
+                                 error));
+    CHECK(store.ReplaceAiResults(media.path, "faces@1.0", true,
+                                 {Item("object", "dog")}, {}, media.size, media.mtime, error));
+    const auto labels = store.AiLabelsFor({media.path});
+    CHECK(!labels.at(media.path).empty());
+    bool hasDog = false;
+    for(const auto& text : labels.at(media.path))
+        if(text == "object:dog")
+            hasDog = true;
+    CHECK(hasDog);
+    // 旧物体被替换掉
+    bool hasCat = false, hasIndoor = false;
+    for(const auto& text : labels.at(media.path)) {
+        if(text == "object:cat")
+            hasCat = true;
+        if(text == "scene:indoor")
+            hasIndoor = true;
+    }
+    CHECK(!hasCat);
+    CHECK(hasIndoor);                       // 另一个模型的结果不受影响
+    store.Close();
+}
+
+TEST_CASE(Ai_FiltersAndAlbums) {
+    CMetadataStore store;
+    CHECK(OpenStore(store));
+    const MediaRecord a = SeedMedia(store, "/m/a1.jpg");
+    const MediaRecord b = SeedMedia(store, "/m/a2.jpg");
+    const MediaRecord c = SeedMedia(store, "/m/a3.jpg");
+    std::string error;
+    CHECK(store.ReplaceAiResults(a.path, "faces@1.0", true,
+                                 {Item("object", "cat"), Item("face", "p1", "0.1,0.1,0.1,0.1")},
+                                 {CMetadataStore::AiPerson{"p1", "张三", ""}}, a.size, a.mtime,
+                                 error));
+    CHECK(store.ReplaceAiResults(b.path, "faces@1.0", true,
+                                 {Item("object", "cat"), Item("face", "p1", "0.2,0.2,0.1,0.1")},
+                                 {}, b.size, b.mtime, error));
+    CHECK(store.ReplaceAiResults(c.path, "faces@1.0", true, {Item("scene", "mountain")}, {},
+                                 c.size, c.mtime, error));
+
+    CMetadataStore::Query byObject;
+    byObject.aiKind = "object";
+    byObject.aiLabel = "cat";
+    CHECK_EQ(store.CountMedia(byObject), static_cast<long long>(2));
+    CMetadataStore::Query anyScene;
+    anyScene.aiKind = "scene";
+    CHECK_EQ(store.CountMedia(anyScene), static_cast<long long>(1));
+
+    const auto people = store.ListPeople();
+    CHECK_EQ(people.size(), static_cast<size_t>(1));
+    CHECK_EQ(people[0].name, std::string("张三"));
+    CHECK_EQ(people[0].count, static_cast<long long>(2));   // p1 出现在两张照片
+
+    CMetadataStore::Query byPerson;
+    byPerson.personId = people[0].id;
+    CHECK_EQ(store.CountMedia(byPerson), static_cast<long long>(2));
+
+    const auto personAlbums = store.ListAiAlbums("person");
+    CHECK_EQ(personAlbums.size(), static_cast<size_t>(1));
+    CHECK_EQ(personAlbums[0].label, std::string("张三"));
+    CHECK_EQ(personAlbums[0].count, static_cast<long long>(2));
+    CHECK(!personAlbums[0].cover.empty());
+    CHECK(!personAlbums[0].coverThumb.empty());
+
+    const auto objectAlbums = store.ListAiAlbums("object");
+    CHECK_EQ(objectAlbums.size(), static_cast<size_t>(1));
+    CHECK_EQ(objectAlbums[0].label, std::string("cat"));
+    CHECK_EQ(objectAlbums[0].count, static_cast<long long>(2));
+    CHECK_EQ(store.ListAiAlbums("scene").size(), static_cast<size_t>(1));
+    store.Close();
+}
+
+TEST_CASE(Ai_PeopleRenameAndMerge) {
+    CMetadataStore store;
+    CHECK(OpenStore(store));
+    const MediaRecord a = SeedMedia(store, "/m/m1.jpg");
+    const MediaRecord b = SeedMedia(store, "/m/m2.jpg");
+    std::string error;
+    CHECK(store.ReplaceAiResults(a.path, "faces@1.0", true,
+                                 {Item("face", "k1", "0.1,0.1,0.1,0.1")},
+                                 {CMetadataStore::AiPerson{"k1", "张三", ""}}, a.size, a.mtime,
+                                 error));
+    CHECK(store.ReplaceAiResults(b.path, "faces@1.0", true,
+                                 {Item("face", "k2", "0.3,0.3,0.1,0.1")},
+                                 {}, b.size, b.mtime, error));
+    auto people = store.ListPeople();
+    CHECK_EQ(people.size(), static_cast<size_t>(2));
+    const int64_t zhang = people[0].id;      // 有名字的排在前面
+    const int64_t unnamed = people[1].id;
+
+    CHECK(store.RenamePerson(unnamed, "李四"));
+    people = store.ListPeople();
+    bool renamed = false;
+    for(const auto& person : people)
+        if(person.id == unnamed && person.name == "李四")
+            renamed = true;
+    CHECK(renamed);
+
+    // 合并：李四 → 张三
+    CHECK(store.MergePeople(unnamed, zhang));
+    people = store.ListPeople();
+    CHECK_EQ(people.size(), static_cast<size_t>(1));
+    CHECK_EQ(people[0].id, zhang);
+    CHECK_EQ(people[0].count, static_cast<long long>(2));
+    // 合并非法参数
+    CHECK(!store.MergePeople(zhang, zhang));
+    CHECK(!store.MergePeople(0, zhang));
+    store.Close();
+}
+
+TEST_CASE(Ai_ListWorkSkipsAnalyzedAndReappearsOnChange) {
+    CMetadataStore store;
+    CHECK(OpenStore(store));
+    const MediaRecord a = SeedMedia(store, "/m/w1.jpg", 111, 1700000000);
+    SeedMedia(store, "/m/w2.jpg", 222, 1700000100);
+    long long total = 0;
+    auto work = store.ListAiWork("faces@1.0", 0, "", 100, total);
+    CHECK_EQ(work.size(), static_cast<size_t>(2));
+    CHECK_EQ(total, static_cast<long long>(2));
+
+    std::string error;
+    CHECK(store.ReplaceAiResults(a.path, "faces@1.0", true, {Item("object", "cat")}, {},
+                                 a.size, a.mtime, error));
+    work = store.ListAiWork("faces@1.0", 0, "", 100, total);
+    CHECK_EQ(work.size(), static_cast<size_t>(1));
+    CHECK_EQ(work[0].record.path, std::string("/m/w2.jpg"));
+    CHECK_EQ(total, static_cast<long long>(1));
+
+    // 文件被替换（size/mtime 变）→ 重新出现在待分析清单
+    MediaRecord changed = a;
+    changed.size = 999;
+    changed.mtime = 1800000000;
+    store.UpsertMedia(changed);
+    work = store.ListAiWork("faces@1.0", 0, "", 100, total);
+    CHECK_EQ(total, static_cast<long long>(2));
+
+    // 不传 model：全部返回（只是浏览）
+    work = store.ListAiWork("", 0, "", 100, total);
+    CHECK_EQ(total, static_cast<long long>(2));
+
+    // since 过滤 + keyset 分页
+    work = store.ListAiWork("", 1800000000, "", 100, total);
+    CHECK_EQ(total, static_cast<long long>(1));
+    work = store.ListAiWork("", 0, "/m/w1.jpg", 100, total);
+    CHECK_EQ(total, static_cast<long long>(1));
+    CHECK_EQ(work[0].record.path, std::string("/m/w2.jpg"));
+    store.Close();
+}
+
+TEST_CASE(Ai_StatsAndClear) {
+    CMetadataStore store;
+    CHECK(OpenStore(store));
+    const MediaRecord a = SeedMedia(store, "/m/s1.jpg", 10, 1700000000);
+    const MediaRecord b = SeedMedia(store, "/m/s2.jpg", 20, 1700000000);
+    std::string error;
+    CHECK(store.ReplaceAiResults(a.path, "faces@1.0", true, {Item("object", "cat")}, {},
+                                 a.size, a.mtime, error));
+    CHECK(store.ReplaceAiResults(b.path, "faces@1.0", true, {Item("object", "dog")}, {},
+                                 b.size, b.mtime, error));
+    auto stats = store.AiStats();
+    CHECK_EQ(stats.size(), static_cast<size_t>(1));
+    CHECK_EQ(stats[0].model, std::string("faces@1.0"));
+    CHECK_EQ(stats[0].analyzed, static_cast<long long>(2));
+    CHECK_EQ(stats[0].stale, static_cast<long long>(0));
+
+    // 一个文件被替换 → stale=1
+    MediaRecord changed = b;
+    changed.size = 21;
+    changed.mtime = 1700000999;
+    store.UpsertMedia(changed);
+    stats = store.AiStats();
+    CHECK_EQ(stats[0].analyzed, static_cast<long long>(1));
+    CHECK_EQ(stats[0].stale, static_cast<long long>(1));
+
+    // 清理后统计消失
+    CHECK(store.ClearAiResults(a.path, "faces@1.0"));
+    CHECK(store.ClearAiResults(b.path, ""));
+    CHECK(store.AiStats().empty());
+    CHECK(store.AiLabelsFor({a.path}).empty());
+    store.Close();
+}
+
+TEST_CASE(Ai_RejectsUnknownMedia) {
+    CMetadataStore store;
+    CHECK(OpenStore(store));
+    std::string error;
+    CHECK(!store.ReplaceAiResults("/m/nope.jpg", "faces@1.0", true,
+                                  {Item("object", "cat")}, {}, 1, 1, error));
+    CHECK_CONTAINS(error, "文件不存在");
+    store.Close();
+}

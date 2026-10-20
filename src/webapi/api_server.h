@@ -170,6 +170,14 @@ private:
                                  const std::string& relPath, const std::string& token,
                                  const std::string& pwQuery, const std::string& message);
 
+    /*================ 媒体：AI 识别结果（外部 AI 通过 API 回写）================*/
+    /** /api/ai/{models,media,results,stats} */
+    void HandleAi(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                  const std::string& query, uvNetPlus::Http::CHttpResponse& response);
+    /** /api/media/people（列表）/ /api/media/people/<id>（改名/合并） */
+    void HandlePeople(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                      const std::string& query, uvNetPlus::Http::CHttpResponse& response);
+
     /*================ 媒体：转封装 ================*/
 
     /** POST /api/media/remux {path} → 后台把音视频流转成 mp4（202） */
