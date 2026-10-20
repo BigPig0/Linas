@@ -168,3 +168,19 @@ table.files td:last-child { white-space: nowrap; }
 /* AI 标签与人物管理 */
 .gallery .ai { color: #7c3aed; }
 .people-cover { width: 48px; height: 48px; object-fit: cover; border-radius: 50%; }
+
+/* 影视库 */
+.vgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 12px; }
+.vcard { position: relative; margin: 0; cursor: pointer; }
+.vcard img, .vcard .noimg { width: 100%; aspect-ratio: 2/3; object-fit: cover; border-radius: 6px;
+  background: #222; }
+.vcard figcaption { font-size: 12px; margin-top: 4px; line-height: 1.35;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.vbadge { position: absolute; top: 6px; left: 6px; background: rgba(0,0,0,.72); color: #fff;
+  font-size: 11px; padding: 1px 6px; border-radius: 10px; }
+.vprogress { position: absolute; left: 0; right: 0; bottom: 34px; height: 3px; background: rgba(255,255,255,.25); }
+.vprogress i { display: block; height: 100%; background: #ef4444; }
+.vlist { display: flex; flex-direction: column; gap: 2px; }
+.vrow { display: grid; grid-template-columns: 90px 1fr auto auto; gap: 10px; align-items: center;
+  padding: 8px 10px; border-bottom: 1px solid #eee; cursor: pointer; }
+.vrow:hover { background: #f8fafc; }

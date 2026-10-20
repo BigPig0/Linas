@@ -11,6 +11,6 @@ target_link_libraries(linas_webapi PUBLIC
     linas_metadata
     linas_storage
     linas_auth
-    linas_media
+    linas_media linas_video
     linas_backup
     linas_share)

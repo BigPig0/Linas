@@ -127,6 +127,25 @@ sudo rm -rf /opt/linas
 > 想给私人空间更大配额/独立磁盘，把 `[Files] usersRoot` 指到别的盘即可；
 > 需要协议访问（SMB/FTP）时，在 `[Share]` 里单独加一个指向该目录的共享。
 
+## 六·六、影视库（Plex 式）
+
+```ini
+[Video]
+; 电影/剧集根目录（可多个，逗号分隔；只读即可）
+roots=/media/wll/videos/movie,/media/wll/videos/tv
+posterDir=./data/posters      ; 抽帧封面缓存
+scanInterval=3600             ; 秒；0 = 只在启动扫一次
+```
+
+- 扫描完成后在「影视」页看到海报墙；**首次会为缺封面的片子抽帧**（每部几百毫秒，
+  几百部需要几分钟，后台串行执行，不影响使用）。
+- 元数据优先读本地 `movie.nfo` / `tvshow.nfo` / `<影片>.nfo` 与 `poster.jpg` / `folder.jpg`。
+  没有 NFO 时用文件名/目录名解析（支持 `第N季`/`第N集`、`SxxExx`、`1x02`、`EP07`）。
+- 播放是**原文件直连**（支持 Range/拖动）。浏览器只能播它支持的编码：
+  H.264/VP9/AV1 一般可以，**4K HEVC/杜比视界这类大概率不能**（无硬件转码）。
+  需要时先用相册页的「转封装」换成 mp4，或用支持该编码的播放器/客户端打开同一文件。
+- 字幕：与视频同名的 `.srt`/`.vtt` 会自动出现在播放器字幕菜单里（`.srt` 服务端转 VTT）。
+
 ## 七、手机相册自动上传
 
 Linas 不提供手机 App，但可以**直接用第三方自动上传 App**（走 WebDAV），不必装 Nextcloud。

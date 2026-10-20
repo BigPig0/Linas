@@ -1,0 +1,401 @@
+#include "video_parser.h"
+
+#include <algorithm>
+#include <cctype>
+#include <filesystem>
+#include <regex>
+#include <vector>
+
+namespace fs = std::filesystem;
+
+namespace linas {
+
+namespace {
+
+std::string ToLower(const std::string& in) {
+    std::string out = in;
+    for(char& c : out)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return out;
+}
+
+std::string Trim(const std::string& in) {
+    // 注意：只能用 ASCII 字符集。find_first/last_not_of 是按**字节**比较的，
+    // 若把多字节 UTF-8 标点放进集合，会把汉字的最后一个字节当成"分隔符"切掉。
+    static const char* kWs = " \t\r\n._-:()[]";
+    const size_t b = in.find_first_not_of(kWs);
+    if(b == std::string::npos)
+        return std::string();
+    const size_t e = in.find_last_not_of(kWs);
+    return in.substr(b, e - b + 1);
+}
+
+bool HasCjk(const std::string& text) {
+    for(size_t i = 0; i + 2 < text.size(); ++i) {
+        const auto b0 = static_cast<unsigned char>(text[i]);
+        if(b0 >= 0xE4 && b0 <= 0xE9) {                 // 常见 CJK 起始字节
+            const auto b1 = static_cast<unsigned char>(text[i + 1]);
+            const auto b2 = static_cast<unsigned char>(text[i + 2]);
+            if(b1 >= 0x80 && b2 >= 0x80)
+                return true;
+        }
+    }
+    return false;
+}
+
+/** 发布组/规格标记：出现即视为"片名结束" */
+const char* const kReleaseTokens[] = {
+    "2160p", "1080p", "1080i", "720p", "576p", "480p", "uhd", "4k",
+    "bluray", "blu-ray", "bdrip", "brrip", "bd", "web-dl", "webdl", "webrip", "web",
+    "hdtv", "remux", "dvdrip", "hdrip", "hdcam", "camrip",
+    "x264", "x265", "h264", "h265", "h.264", "h.265", "hevc", "avc", "av1",
+    "10bit", "8bit", "60fps", "hdr", "dovi", "dolby", "vision", "imax",
+    "atmos", "truehd", "dts", "dts-hd", "ac3", "aac", "flac", "ddp", "dd5.1",
+    "国语", "粤语", "英语", "日语", "中字", "中英", "字幕", "双语", "双字",
+    "chs", "cht", "eng", "完整版", "导演剪辑", "加长版", "未删减",
+    "v2", "v3", "proper", "repack", "internal",
+};
+
+/** 中文发行说明片段：出现即说明片名已结束（如"特效中英字幕"/"国粤双语"） */
+bool IsDescriptionSegment(const std::string& word) {
+    static const char* const kHints[] = {"字幕", "特效", "中英", "双语", "国粤", "国语",
+                                         "粤语", "英语", "中字", "中文", "配音", "高清",
+                                         "蓝光", "完整版", "导演剪辑", "加长", "修复",
+                                         "重制", "合集", "无水印", "花絮", "导评"};
+    for(const char* hint : kHints) {
+        if(word.find(hint) != std::string::npos)
+            return true;
+    }
+    return false;
+}
+
+bool IsReleaseToken(const std::string& word) {
+    const std::string lower = ToLower(word);
+    if(lower.empty())
+        return false;
+    for(const char* token : kReleaseTokens) {
+        if(lower == token)
+            return true;
+    }
+    return false;
+}
+
+/** 在文本里找年份（1900-2030），返回位置与年份；找不到返回 npos。
+ *  手写扫描：std::regex 的 ECMAScript 方言不支持 lookbehind，且要排除
+ *  `1920x1080` 这类分辨率里的"像年份"数字。 */
+std::pair<size_t, int> FindYear(const std::string& text) {
+    for(size_t i = 0; i + 4 <= text.size(); ++i) {
+        if(!std::isdigit(static_cast<unsigned char>(text[i])))
+            continue;
+        // 必须是 4 位数字的起点
+        if(i > 0 && std::isdigit(static_cast<unsigned char>(text[i - 1])))
+            continue;
+        if(!(std::isdigit(static_cast<unsigned char>(text[i + 1]))
+             && std::isdigit(static_cast<unsigned char>(text[i + 2]))
+             && std::isdigit(static_cast<unsigned char>(text[i + 3]))))
+            continue;
+        if(i + 4 < text.size()) {
+            const char next = text[i + 4];
+            if(std::isdigit(static_cast<unsigned char>(next)))
+                continue;                       // 5 位以上数字
+            if(next == 'x' || next == 'X' || next == 'p' || next == 'P'
+               || next == 'i' || next == 'I')
+                continue;                       // 1920x1080 / 1080p / 576i
+        }
+        const int year = std::atoi(text.substr(i, 4).c_str());
+        if(year >= 1900 && year <= 2030)
+            return {i, year};
+    }
+    return {std::string::npos, 0};
+}
+
+/** 按 '.' / '_' / 空白切成段（保留连字符，片名里可能需要） */
+std::vector<std::string> SplitSegments(const std::string& text) {
+    std::vector<std::string> out;
+    std::string cur;
+    for(char c : text) {
+        if(c == '.' || c == '_' || c == ' ' || c == '\t') {
+            if(!cur.empty()) {
+                out.push_back(cur);
+                cur.clear();
+            }
+        } else {
+            cur.push_back(c);
+        }
+    }
+    if(!cur.empty())
+        out.push_back(cur);
+    return out;
+}
+
+/** 去掉尾部括号备注，如 "阿凡达 (2009)" / "阿凡达（2009）"（UTF-8 安全） */
+std::string StripTrailingParens(std::string text) {
+    for(int round = 0; round < 3; ++round) {
+        const std::string kCloseCn = "\xEF\xBC\x89";     // ）
+        const std::string kOpenCn = "\xEF\xBC\x88";      // （
+        size_t cut = std::string::npos;
+        if(!text.empty() && text.back() == ')') {
+            const size_t open = text.rfind('(');
+            if(open != std::string::npos)
+                cut = open;
+        } else if(text.size() >= 3 && text.compare(text.size() - 3, 3, kCloseCn) == 0) {
+            const size_t open = text.rfind(kOpenCn);
+            if(open != std::string::npos)
+                cut = open;
+        }
+        if(cut == std::string::npos)
+            break;
+        text = text.substr(0, cut);
+    }
+    return text;
+}
+
+} // namespace
+
+std::string CleanVideoTitle(const std::string& raw) {
+    std::string text = raw;
+    // 1) 形如 "[中文名].English.Name.2019..." 或 "【中文名】..."：优先取括号里的中文名
+    const size_t open = text.find_first_of("[【");
+    if(open == 0) {
+        const size_t close = text.find_first_of("]】", open + 1);
+        if(close != std::string::npos && close > open + 1) {
+            std::string inner = text.substr(open + 1, close - open - 1);
+            if(HasCjk(inner))
+                return Trim(StripTrailingParens(inner));
+        }
+    }
+    // 形如 "《片名》720p.BD中文字幕"：书名号里就是片名
+    {
+        const std::string kOpen = "\xE3\x80\x8A";      // 《
+        const std::string kClose = "\xE3\x80\x8B";     // 》
+        if(text.compare(0, kOpen.size(), kOpen) == 0) {
+            const size_t close = text.find(kClose);
+            if(close != std::string::npos && close > kOpen.size()) {
+                std::string inner = text.substr(kOpen.size(), close - kOpen.size());
+                if(HasCjk(inner))
+                    return Trim(inner);
+            }
+        }
+    }
+    // 去掉开头的 "Top176 " 这类榜单编号
+    {
+        static const std::regex kTop(R"(^top\s*\d+[\s._-]+)", std::regex::icase);
+        text = std::regex_replace(text, kTop, "");
+    }
+
+    // 非开头的方括号组（[HDR+杜比视界][IMAX满屏版] 之类）直接去掉。
+    // 手写 UTF-8 安全扫描：不能按字节用字符类匹配，否则会把多字节汉字切坏。
+    {
+        std::string stripped;
+        size_t i = 0;
+        int depth = 0;
+        while(i < text.size()) {
+            const auto c = static_cast<unsigned char>(text[i]);
+            if(c == '[') {
+                ++depth;
+                ++i;
+                continue;
+            }
+            if(c == ']') {
+                if(depth > 0)
+                    --depth;
+                ++i;
+                continue;
+            }
+            // 【 = E3 80 90, 】 = E3 80 91
+            if(c == 0xE3 && i + 2 < text.size()
+               && static_cast<unsigned char>(text[i + 1]) == 0x80
+               && static_cast<unsigned char>(text[i + 2]) == 0x90) {
+                ++depth;
+                i += 3;
+                continue;
+            }
+            if(c == 0xE3 && i + 2 < text.size()
+               && static_cast<unsigned char>(text[i + 1]) == 0x80
+               && static_cast<unsigned char>(text[i + 2]) == 0x91) {
+                if(depth > 0)
+                    --depth;
+                i += 3;
+                continue;
+            }
+            if(depth == 0)
+                stripped.push_back(text[i]);
+            ++i;
+        }
+        text = stripped;
+    }
+
+    // 2) 截断到年份之前（年份之后是 1080p/BluRay 之类）
+    const auto [yearPos, year] = FindYear(text);
+    (void)year;
+    if(yearPos != std::string::npos && yearPos > 0)
+        text = text.substr(0, yearPos);
+
+    // 3) 逐段扫描：遇到发布标记就停
+    const std::vector<std::string> segments = SplitSegments(text);
+    std::string kept;
+    for(const auto& seg : segments) {
+        if(IsReleaseToken(seg) || IsDescriptionSegment(seg))
+            break;                             // 说明性片段：片名到此结束（不并入）
+        if(!kept.empty())
+            kept += " ";
+        kept += seg;
+    }
+    text = kept.empty() ? text : kept;
+
+    // 4) 去掉残留的方括号与结尾括号备注
+    text = StripTrailingParens(text);
+    std::string cleaned;
+    for(char c : text) {
+        if(c == '[' || c == ']' || c == '【' || c == '】')
+            continue;
+        cleaned.push_back(c);
+    }
+    cleaned = Trim(cleaned);
+    // 中文片名里常见的 "：" 保留；把下划线/多余点换成空格
+    for(char& c : cleaned) {
+        if(c == '.')
+            c = ' ';
+    }
+    // 折叠空白
+    std::string out;
+    bool lastSpace = false;
+    for(char c : cleaned) {
+        const bool space = (c == ' ' || c == '\t');
+        if(space && lastSpace)
+            continue;
+        out.push_back(space ? ' ' : c);
+        lastSpace = space;
+    }
+    return Trim(out);
+}
+
+std::string SeriesKeyOf(const std::string& name) {
+    const std::string lower = ToLower(Trim(name));
+    std::string out;
+    bool lastSpace = false;
+    for(char c : lower) {
+        const bool space = (c == ' ' || c == '\t' || c == '.' || c == '_');
+        if(space) {
+            if(!out.empty() && !lastSpace)
+                out.push_back(' ');
+            lastSpace = true;
+            continue;
+        }
+        out.push_back(c);
+        lastSpace = false;
+    }
+    while(!out.empty() && out.back() == ' ')
+        out.pop_back();
+    return out;
+}
+
+bool IsVideoExtension(const std::string& ext) {
+    static const char* const kList[] = {".mkv", ".mp4", ".m4v", ".avi", ".mov",
+                                        ".ts",  ".m2ts", ".mts", ".wmv", ".flv",
+                                        ".webm", ".mpg", ".mpeg", ".rmvb", ".iso"};
+    const std::string lower = ToLower(ext);
+    for(const char* item : kList) {
+        if(lower == item)
+            return true;
+    }
+    return false;
+}
+
+VideoInfo ParseVideoPath(const std::string& root, const std::string& fsPath) {
+    VideoInfo info;
+    std::error_code ec;
+    fs::path rel = fs::relative(fs::path(fsPath), fs::path(root), ec);
+    if(ec || rel.empty())
+        rel = fs::path(fsPath).filename();
+    std::vector<std::string> parts;
+    for(const auto& part : rel)
+        parts.push_back(part.string());
+    if(parts.empty())
+        return info;
+
+    const std::string file = parts.back();
+    const std::string stem = fs::path(file).stem().string();
+    parts.pop_back();
+
+    // ---- 季 / 集：目录 "第N季"/"Season N"，文件名 "第N集"/"SxxExx"/"1x02"/"EP02" ----
+    int season = 0;
+    for(const auto& dir : parts) {
+        static const std::regex kSeasonCn(R"(第\s*(\d+)\s*季)");
+        static const std::regex kSeasonEn(R"(^(?:season|s)\s*(\d+)$)",
+                                          std::regex::icase);
+        std::smatch match;
+        if(std::regex_search(dir, match, kSeasonCn)) {
+            season = std::atoi(match.str(1).c_str());
+            break;
+        }
+        if(std::regex_search(dir, match, kSeasonEn)) {
+            season = std::atoi(match.str(1).c_str());
+            break;
+        }
+    }
+    int episode = 0;
+    {
+        static const std::regex kEpCn(R"(第\s*(\d+)\s*集)");
+        static const std::regex kEpSxxEyy(R"(s(\d{1,2})[\s._-]*e(\d{1,4}))",
+                                          std::regex::icase);
+        static const std::regex kEpNxM(R"((\d{1,2})x(\d{1,3}))", std::regex::icase);
+        static const std::regex kEpWord(R"(\b(?:ep|e|episode)\s*(\d{1,4})\b)",
+                                        std::regex::icase);
+        std::smatch match;
+        if(std::regex_search(stem, match, kEpCn)) {
+            episode = std::atoi(match.str(1).c_str());
+        } else if(std::regex_search(stem, match, kEpSxxEyy)) {
+            if(season == 0)
+                season = std::atoi(match.str(1).c_str());
+            episode = std::atoi(match.str(2).c_str());
+        } else if(std::regex_search(stem, match, kEpNxM)) {
+            if(season == 0)
+                season = std::atoi(match.str(1).c_str());
+            episode = std::atoi(match.str(2).c_str());
+        } else if(std::regex_search(stem, match, kEpWord)) {
+            episode = std::atoi(match.str(1).c_str());
+        }
+    }
+
+    if(episode > 0 || season > 0) {
+        info.isEpisode = true;
+        // 剧名：根下的第一层目录；若文件直接在根下则用文件名清洗
+        std::string seriesRaw;
+        if(!parts.empty())
+            seriesRaw = parts.front();
+        else
+            seriesRaw = stem;
+        info.seriesName = CleanVideoTitle(seriesRaw);
+        if(info.seriesName.empty())
+            info.seriesName = Trim(seriesRaw);
+        // 目录名常带 "EP"/"第N集"/"第N季"/"S01" 后缀：它们不属于剧名
+        {
+            static const std::regex kSuffix(
+                R"([\s._-]*(?:ep|e)\s*\d*$|第\s*\d+\s*[集季]\s*$|[\s._-]*s\d{1,2}\s*$)",
+                std::regex::icase);
+            info.seriesName = Trim(std::regex_replace(info.seriesName, kSuffix, ""));
+        }
+        info.seriesKey = SeriesKeyOf(info.seriesName);
+        info.season = season > 0 ? season : 1;
+        info.episode = episode;
+        return info;
+    }
+
+    // ---- 电影 ----
+    // 常见布局：<片名目录>/<文件>；否则用文件名
+    std::string titleRaw = parts.empty() ? stem : parts.front();
+    info.title = CleanVideoTitle(titleRaw);
+    if(info.title.empty())
+        info.title = Trim(titleRaw);
+    const auto [pos, year] = FindYear(titleRaw);
+    (void)pos;
+    info.year = year;
+    if(info.year == 0) {
+        const auto fileYear = FindYear(stem);
+        info.year = fileYear.second;
+    }
+    return info;
+}
+
+} // namespace linas

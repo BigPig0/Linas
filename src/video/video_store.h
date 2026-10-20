@@ -1,0 +1,92 @@
+#pragma once
+
+#include <cstdint>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "database.h"
+
+namespace linas {
+
+/**
+ * 影视库存储（电影 / 剧集 / 观看进度）。
+ *
+ * 与相册（media 表）完全分离：相册只认 scanDir，影视库只认 [Video] roots。
+ * 表结构随 schema 模块版本化（module = "video"）。
+ */
+class CVideoStore {
+public:
+    struct Item {
+        int64_t     id = 0;
+        std::string path;
+        std::string root;
+        std::string kind;          // movie | episode
+        std::string title;         // 电影名 / 剧集留空
+        int         year = 0;
+        std::string seriesName;
+        std::string seriesKey;
+        int         season = 0;
+        int         episode = 0;
+        std::string plot;
+        std::string genres;
+        double      rating = 0.0;
+        std::string poster;        // 本地海报或抽帧封面
+        int64_t     durationMs = 0;
+        int64_t     size = 0;
+        int64_t     mtime = 0;
+        int64_t     addedAt = 0;
+        int64_t     updatedAt = 0;
+    };
+
+    struct Progress {
+        int64_t positionMs = 0;
+        int64_t durationMs = 0;
+        bool    watched = false;
+        int64_t updatedAt = 0;
+    };
+
+    struct SeriesRow {
+        std::string seriesKey;
+        std::string seriesName;
+        int64_t     episodeCount = 0;
+        int         seasonCount = 0;
+        int64_t     latestAdded = 0;
+        std::string poster;
+    };
+
+    bool Open(const DbConfig& config);
+    void Close();
+
+    /** 按 path 幂等写入（保留首次 added_at）；返回记录 id */
+    bool Upsert(const Item& item, int64_t& idOut);
+    /** 删除不在 seen 中的记录（全量扫描后清理已删除文件），返回删除条数 */
+    int  RemoveMissing(const std::vector<std::string>& seen);
+    bool Get(int64_t id, Item& out);
+    bool GetByPath(const std::string& path, Item& out);
+
+    /** 列表（kind 空=全部；q 匹配标题/剧名）；sort: added_desc|title|year_desc|mtime_desc */
+    std::vector<Item> List(const std::string& kind, const std::string& q,
+                           const std::string& sort, int limit, int offset, long long& total);
+    /** 剧集汇总（每个 series_key 一条） */
+    std::vector<SeriesRow> ListSeries(const std::string& q, int limit);
+    /** 某剧的全部集（按季、集排序） */
+    std::vector<Item> ListEpisodes(const std::string& seriesKey);
+    /** 最近入库 */
+    std::vector<Item> ListRecent(int days, int limit);
+    /** 继续观看（有进度、未看完） */
+    std::vector<Item> ListContinue(const std::string& user, int limit);
+
+    bool SetProgress(int64_t itemId, const std::string& user, int64_t positionMs,
+                     int64_t durationMs, bool watched);
+    bool GetProgress(int64_t itemId, const std::string& user, Progress& out);
+    std::map<int64_t, Progress> ProgressFor(const std::string& user,
+                                            const std::vector<int64_t>& ids);
+
+    long long Count(const std::string& kind);
+
+private:
+    CDatabase m_db;
+};
+
+} // namespace linas

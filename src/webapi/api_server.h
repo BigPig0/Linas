@@ -176,6 +176,11 @@ private:
                                  const std::string& relPath, const std::string& token,
                                  const std::string& pwQuery, const std::string& message);
 
+    /*================ 影视库（电影/剧集/进度）================*/
+    /** /api/videos*（列表/剧集/详情/进度/封面/播放/字幕/重扫） */
+    void HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                      const std::string& query, uvNetPlus::Http::CHttpResponse& response);
+
     /*================ 媒体：AI 识别结果（外部 AI 通过 API 回写）================*/
     /** /api/ai/{models,media,results,stats} */
     void HandleAi(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,

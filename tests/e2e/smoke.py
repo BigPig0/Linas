@@ -31,6 +31,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 FAILED = []
@@ -100,6 +101,20 @@ def main():
     os.makedirs(media, exist_ok=True)
     os.makedirs(data_dir, exist_ok=True)
 
+    fixtures_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fixtures")
+    # 影视库：临时目录 + 固定样张（电影 / 剧集 / 字幕）
+    videos = os.path.join(work, "videos")
+    video_fixture = os.path.join(fixtures_dir, "sample.mp4")
+    os.makedirs(os.path.join(videos, "Movie (2019)"), exist_ok=True)
+    shutil.copy(video_fixture, os.path.join(videos, "Movie (2019)", "Movie.2019.1080p.mp4"))
+    tv_season = os.path.join(videos, "Show", "第1季")
+    os.makedirs(tv_season, exist_ok=True)
+    for ep in (1, 2):
+        shutil.copy(video_fixture, os.path.join(tv_season, "Show第1季第%d集.mp4" % ep))
+    with open(os.path.join(tv_season, "Show第1季第1集.srt"), "w", encoding="utf-8") as fh:
+        fh.write("1\n00:00:01,000 --> 00:00:02,000\n你好\n")
+
+
     web_port = free_port()
     ftp_port = free_port()
     dav_port = free_port()
@@ -123,6 +138,8 @@ def main():
         ("path=./share/public", "path=" + media),
         ("shares=public,private,inbox", "shares=public,inbox"),
         ("root=./files", "root=%s/files" % work),
+        ("roots=\n", "roots=%s\n" % videos),
+        ("posterDir=./data/posters", "posterDir=%s/posters" % work),
         ("usersRoot=./users", "usersRoot=%s/users" % work),
         ("inboxDir=./inbox", "inboxDir=%s/inbox" % work),
         ("path=./inbox", "path=%s/inbox" % work),
@@ -460,6 +477,67 @@ def main():
         code, body, _ = http("POST", base + "/api/trash/prune", token=token, data={})
         check(code == 200, "手动触发回收站保留期清理")
         check(not os.path.exists(old_dir), "过期回收站条目已删除")
+
+        # ---- 影视库（扫描 / 剧集 / 海报 / 进度 / 播放 / 字幕）----
+        code, body, _ = http("GET", base + "/api/videos/status", token=token)
+        status = json.loads(body) if code == 200 else {}
+        scanned = False
+        for _ in range(60):
+            time.sleep(0.3)
+            status = json.loads(http("GET", base + "/api/videos/status", token=token)[1])
+            if not status.get("scanning") and status.get("episodes", 0) >= 2:
+                scanned = True
+                break
+        check(scanned and status.get("movies", 0) >= 1, "影视库扫描（电影 + 剧集）")
+
+        items = json.loads(http("GET", base + "/api/videos?kind=movie&limit=20", token=token)[1])
+        movie = next((m for m in items.get("items", []) if m["title"] == "Movie"), None)
+        check(movie is not None and movie.get("year") == 2019, "电影识别（片名 + 年份）")
+        series = json.loads(http("GET", base + "/api/videos/series", token=token)[1])
+        show = next((s for s in series if s["name"] == "Show"), None)
+        check(show is not None and show.get("episodeCount") == 2, "剧集识别（第N季/第N集）")
+        episodes = []
+        if show:
+            detail = json.loads(http("GET", base + "/api/videos/series/"
+                                     + urllib.parse.quote(show["key"]), token=token)[1])
+            episodes = detail.get("episodes", [])
+            check([e.get("episodeLabel") for e in episodes][:2] == ["S01E01", "S01E02"],
+                  "集号归一化为 SxxExx")
+        if episodes:
+            first = episodes[0]
+            # 字幕：SRT 应被转成 WebVTT
+            item_detail = json.loads(http("GET", base + "/api/videos/item?id=%d" % first["id"],
+                                          token=token)[1])
+            sub = next((s for s in (item_detail.get("subtitles") or [])), None)
+            check(sub is not None and sub.get("webPlayable"), "字幕被识别")
+            if sub:
+                code, body, _ = http("GET", base + sub["url"], token=token)
+                check(code == 200 and body.startswith("WEBVTT"), "SRT→WebVTT 转换")
+            # 海报（抽帧生成，可能需要几秒）
+            poster_ok = False
+            for _ in range(40):
+                code, body, hdr = http("GET", base + "/api/videos/poster?id=%d" % first["id"],
+                                       token=token, raw=True)
+                if code == 200 and body[:8] == b"\x89PNG\r\n\x1a\n":
+                    poster_ok = True
+                    break
+                time.sleep(0.3)
+            check(poster_ok, "封面自动抽帧生成")
+            # 播放 Range
+            code, body, hdr = http("GET", base + "/api/videos/stream?id=%d" % first["id"],
+                                   token=token, raw=True,
+                                   headers={"Range": "bytes=0-1"})
+            check(code == 206 and body, "影视播放 Range -> 206")
+            # 进度 / 继续观看
+            http("POST", base + "/api/videos/progress", token=token,
+                 data={"id": first["id"], "positionMs": 600000, "durationMs": 6000000})
+            cont = json.loads(http("GET", base + "/api/videos/continue", token=token)[1])
+            check(any(c["id"] == first["id"] for c in cont), "写入进度后进入「继续观看」")
+            http("POST", base + "/api/videos/progress", token=token,
+                 data={"id": first["id"], "positionMs": 6000000, "durationMs": 6000000,
+                       "watched": True})
+            cont = json.loads(http("GET", base + "/api/videos/continue", token=token)[1])
+            check(not any(c["id"] == first["id"] for c in cont), "标记看完后移出「继续观看」")
 
         # ---- 备份：浏览 / 下载 / 恢复 ----
         code, body, _ = http("POST", base + "/api/backup/tasks", token=token,
