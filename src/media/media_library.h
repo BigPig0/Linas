@@ -41,6 +41,13 @@ public:
     /** 立即索引单个文件（WebDAV 上传完成后由上传队列触发；幂等） */
     void IndexFile(const std::string& path);
 
+    /** 相册自动归档：把收件箱（[Media] inboxDir）里的媒体按拍摄时间移动到 scanDir/YYYY/MM/ */
+    void OrganizeInbox();
+    /** 归档子目录（本地时间）：如 "2026/10" */
+    static std::string DateSubdir(int64_t ts);
+    /** 目标目录下的唯一文件名（已存在则 stem-2.ext、stem-3.ext…） */
+    static std::string UniqueName(const std::string& dir, const std::string& name);
+
     /**
      * 运行时重读 `[Media]` 设置（scanDir/scanInterval/incremental/thumbSize/thumbDir）：
      * 重新读取配置文件、更新参数、重建扫描定时器；scanDir 变化时立即触发一次扫描。
@@ -67,6 +74,7 @@ private:
     std::unique_ptr<CMediaScanner> m_scanner;
     uint64_t                       m_scanTimer = 0;
     uint64_t                       m_queueTimer = 0;
+    uint64_t                       m_organizeTimer = 0;
     uint64_t                       m_queueOffset = 0;
     std::string                    m_root;
     unsigned                       m_interval = 300;

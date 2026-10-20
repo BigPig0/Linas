@@ -23,6 +23,7 @@ import base64
 import ftplib
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -109,7 +110,7 @@ def main():
     conf = template
     replacements = [
         ("file=./data/linas.db", "backend=sqlite\nfile=%s/linas.db" % data_dir),
-        ("scanDir=./media", "scanDir=" + media),
+        ("scanDir=./photos", "scanDir=" + media),
         ("thumbDir=./data/thumbs", "thumbDir=%s/thumbs" % data_dir),
         ("host=0.0.0.0\nport=8080", "host=127.0.0.1\nport=%d" % web_port),
         ("staticDir=./www", "staticDir=" + os.path.abspath(args.www)),
@@ -120,7 +121,10 @@ def main():
         ("scanInterval=300", "scanInterval=3600"),
         ("smbPort=1445", "smbPort=0"),
         ("path=./share/public", "path=" + media),
-        ("shares=public,private", "shares=public"),
+        ("shares=public,private,inbox", "shares=public,inbox"),
+        ("root=./files", "root=%s/files" % work),
+        ("inboxDir=./inbox", "inboxDir=%s/inbox" % work),
+        ("path=./inbox", "path=%s/inbox" % work),
     ]
     for old, new in replacements:
         conf = conf.replace(old, new)
@@ -345,6 +349,50 @@ def main():
                           "按人物过滤返回照片")
                     check(any("face:测试人物" in (m.get("ai") or []) for m in person_media),
                           "照片带 face 标签（已用人物名）")
+
+        # ---- 两套存储：网盘（用户选位置）vs 相册（系统按时间归档）----
+        files_root = os.path.join(work, "files")
+        inbox_dir = os.path.join(work, "inbox")
+        code, body, _ = http("GET", base + "/api/files/roots", token=token)
+        roots = json.loads(body) if code == 200 else []
+        check(bool(roots) and roots[0].get("kind") == "netdisk", "根列表首项为网盘「我的文件」")
+        code, _, _ = http("POST", base + "/api/files/mkdir?share=&path=nd-e2e", token=token,
+                          data={})
+        check(code == 201, "网盘新建目录")
+        sample = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fixtures",
+                              "exif_gps.jpg")
+        photo_bytes = open(sample, "rb").read() if os.path.exists(sample) else b""
+        code, _, _ = http("PUT", base + "/api/files/upload?share=&path=nd-e2e/photo.jpg",
+                          data=photo_bytes, token=token,
+                          headers={"Content-Type": "application/octet-stream"})
+        check(code == 201, "网盘上传到用户选择的目录")
+        check(os.path.exists(os.path.join(files_root, "nd-e2e", "photo.jpg")), "网盘落盘位置正确")
+        scan_names = [m["name"] for m in
+                      json.loads(http("GET", base + "/api/media?limit=500", token=token)[1])]
+        check("photo.jpg" not in scan_names or not any(
+            m["path"].startswith(files_root)
+            for m in json.loads(http("GET", base + "/api/media?limit=500", token=token)[1])),
+            "网盘里的图片不进入相册")
+        code, _, _ = http("PUT", base + "/api/files/upload?share=inbox&path=IMG_E2E.jpg",
+                          data=photo_bytes, token=token,
+                          headers={"Content-Type": "application/octet-stream"})
+        check(code == 201, "上传到相册收件箱")
+        archived = None
+        for _ in range(50):                    # 归档定时器 5s + 稳定期 3s
+            time.sleep(0.4)
+            items = json.loads(http("GET", base + "/api/media?limit=500", token=token)[1])
+            archived = next((m for m in items if m["name"] == "IMG_E2E.jpg"), None)
+            if archived:
+                break
+        check(archived is not None, "收件箱文件已自动归档并进入相册")
+        if archived:
+            rel = os.path.relpath(archived["path"], media)
+            check(re.match(r"^\d{4}/\d{2}/IMG_E2E\.jpg$", rel) is not None,
+                  "归档路径为 <相册>/YYYY/MM（实际 %s）" % rel)
+            check(archived.get("taken"), "归档后 EXIF 拍摄时间已解析")
+        leftovers = [p for _, _, fs in os.walk(inbox_dir) for p in fs] if os.path.isdir(inbox_dir) else []
+        check(not leftovers, "收件箱已清空")
+        check(not os.path.exists(os.path.join(files_root, "IMG_E2E.jpg")), "相册内容不在网盘内")
 
         # ---- 备份：浏览 / 下载 / 恢复 ----
         code, body, _ = http("POST", base + "/api/backup/tasks", token=token,

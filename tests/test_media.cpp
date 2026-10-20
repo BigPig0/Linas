@@ -12,6 +12,7 @@
 
 #include "exif_parser.h"
 #include "file_signature.h"
+#include "media_library.h"
 #include "metadata.h"
 #include "remux.h"
 #include "schema.h"
@@ -821,4 +822,40 @@ TEST_CASE(Ai_RejectsUnknownMedia) {
                                   {Item("object", "cat")}, {}, 1, 1, error));
     CHECK_CONTAINS(error, "文件不存在");
     store.Close();
+}
+
+/*==================== 相册自动归档（YYYY/MM + 重名处理）====================*/
+
+TEST_CASE(Media_DateSubdir_FromTimestamp) {
+    // 用本地时间构造期望值，避免依赖时区
+    const int64_t ts = 1792459800;                 // 2026-10-20 09:30:00 本地
+    std::time_t t = static_cast<std::time_t>(ts);
+    std::tm tm{};
+    localtime_r(&t, &tm);
+    char expect[16] = {0};
+    std::snprintf(expect, sizeof(expect), "%04d/%02d", tm.tm_year + 1900, tm.tm_mon + 1);
+    CHECK_EQ(CMediaLibrary::DateSubdir(ts), std::string(expect));
+    // 0 / 负数用当前时间兜底（不崩溃、格式正确）
+    const std::string nowDir = CMediaLibrary::DateSubdir(0);
+    CHECK_EQ(nowDir.size(), static_cast<size_t>(7));
+    CHECK_EQ(nowDir[4], '/');
+}
+
+TEST_CASE(Media_UniqueName_AvoidsCollision) {
+    const std::string dir = "/tmp/linas_test_unique";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    // 目录为空 → 原名
+    CHECK_EQ(CMediaLibrary::UniqueName(dir, "a.jpg"), std::string("a.jpg"));
+    { std::ofstream out(dir + "/a.jpg"); out << "1"; }
+    CHECK_EQ(CMediaLibrary::UniqueName(dir, "a.jpg"), std::string("a-2.jpg"));
+    { std::ofstream out(dir + "/a-2.jpg"); out << "2"; }
+    CHECK_EQ(CMediaLibrary::UniqueName(dir, "a.jpg"), std::string("a-3.jpg"));
+    // 无扩展名 / 多点文件名
+    { std::ofstream out(dir + "/v1.2.mov"); out << "x"; }
+    CHECK_EQ(CMediaLibrary::UniqueName(dir, "v1.2.mov"), std::string("v1.2-2.mov"));
+    { std::ofstream out(dir + "/noext"); out << "x"; }
+    CHECK_EQ(CMediaLibrary::UniqueName(dir, "noext"), std::string("noext-2"));
+    fs::remove_all(dir, ec);
 }

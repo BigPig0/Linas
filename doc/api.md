@@ -90,7 +90,8 @@
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| GET | `/api/files?share=&path=` | 登录（按共享授权） | 列目录（目录在前；含 size/mtime） |
+| GET | `/api/files/roots` | 登录 | 可用位置：首项为网盘「我的文件」（`key=""`），其后为配置的共享 |
+| GET | `/api/files?share=&path=` | 登录（按共享授权） | 列目录。**`share=` 留空 = 网盘**（`[Files] root`）；否则按共享 ACL |
 | GET | `/api/files/download?share=&path=` | 同上 | 下载（Range/206、Content-Disposition） |
 | PUT | `/api/files/upload?share=&path=` | 同上（需可写） | 流式上传（请求头阶段接管；配额预检 507） |
 | POST | `/api/files/mkdir?share=&path=` | 同上 | 新建目录 |
@@ -111,6 +112,7 @@
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
 | GET | `/api/media?limit=&offset=&q=&format=&kind=&from=&to=&geo=&album=&place=&fav=&tag=&person=&ai=&order=` | 登录 | 媒体列表（`X-Total-Count` 返回总数；`ai=<kind>[:<label>]`、`person=<id>`） |
+| GET | `/api/media/config` | 登录 | 相册配置 `{scanDir,inboxDir,inboxShare,autoOrganize,filesRoot}` |
 | GET | `/api/media/albums?by=date|day|place|type|format|person|object|scene&limit=&minItems=` | 登录 | 相册分组（place 离线反查；person/object/scene 来自 AI 结果） |
 | GET | `/api/media/thumb?path=` | 登录 | 缩略图（限制在 thumbDir 内） |
 | GET | `/api/media/file?path=` | 登录 | 原文件（Range/206；限制在 scanDir 内） |
