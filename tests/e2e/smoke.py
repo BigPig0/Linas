@@ -101,6 +101,8 @@ def main():
 
     web_port = free_port()
     ftp_port = free_port()
+    dav_port = free_port()
+    sftp_port = free_port()
     conf_path = os.path.join(work, "linas.conf")
 
     template = open(args.conf, encoding="utf-8").read()
@@ -112,8 +114,8 @@ def main():
         ("host=0.0.0.0\nport=8080", "host=127.0.0.1\nport=%d" % web_port),
         ("staticDir=./www", "staticDir=" + os.path.abspath(args.www)),
         ("ftpPort=2121", "ftpPort=%d" % ftp_port),
-        ("webdavPort=8081", "webdavPort=0"),
-        ("sftpPort=2022", "sftpPort=0"),
+        ("webdavPort=8081", "webdavPort=%d" % dav_port),
+        ("sftpPort=2022", "sftpPort=%d" % sftp_port),
         ("smbPort=1445", "smbPort=0"),
         ("path=./share/public", "path=" + media),
         ("shares=public,private", "shares=public"),
@@ -159,6 +161,8 @@ def main():
         check(wait_port(web_port), "linas-web 监听 %d" % web_port)
         if not args.skip_ftp:
             check(wait_port(ftp_port), "linas-share FTP 监听 %d" % ftp_port)
+            check(wait_port(dav_port), "linas-share WebDAV 监听 %d" % dav_port)
+            check(wait_port(sftp_port), "linas-share SFTP 监听 %d" % sftp_port)
         if FAILED:
             return 1
 
@@ -446,6 +450,92 @@ def main():
                 ftp.quit()
             except Exception as exc:                      # noqa: BLE001
                 check(False, "FTP 用例异常: %s" % exc)
+
+        # ---- WebDAV（Basic 认证 + PROPFIND/PUT/GET/MKCOL/DELETE/Range）----
+        if not args.skip_ftp:
+            dav = "http://127.0.0.1:%d" % dav_port
+
+            def dav_http(method, path, body=None, auth=True, headers=None):
+                h = dict(headers or {})
+                if auth and "Authorization" not in h:
+                    cred = base64.b64encode(
+                        ("admin:" + current_password).encode()).decode()
+                    h["Authorization"] = "Basic " + cred
+                req = urllib.request.Request(dav + path, data=body, headers=h, method=method)
+                try:
+                    with urllib.request.urlopen(req, timeout=30) as resp:
+                        return resp.status, resp.read(), dict(resp.headers)
+                except urllib.error.HTTPError as exc:
+                    return exc.code, exc.read(), dict(exc.headers)
+
+            code, body, _ = dav_http("PROPFIND", "/public/", b"",
+                                     headers={"Depth": "1"})
+            check(code == 207 and b"docs" in body, "WebDAV PROPFIND 207 且列出子项")
+            check(dav_http("PROPFIND", "/public/", b"", auth=False)[0] == 401,
+                  "WebDAV 无凭据 -> 401")
+            bad = base64.b64encode(("admin:wrong").encode()).decode()
+            code, _, _ = dav_http("PROPFIND", "/public/", b"",
+                                  headers={"Depth": "0", "Authorization": "Basic " + bad})
+            check(code == 401, "WebDAV 错误口令 -> 401")
+
+            payload = b"webdav-body-" + b"y" * 1024
+            code, _, _ = dav_http("PUT", "/public/dav/put.txt", payload)
+            check(code in (200, 201, 204), "WebDAV PUT 上传")
+            check(os.path.exists(os.path.join(media, "dav", "put.txt")),
+                  "WebDAV 上传落盘")
+            code, body, _ = dav_http("GET", "/public/dav/put.txt")
+            check(code == 200 and body == payload, "WebDAV GET 内容一致")
+            code, body, hdr = dav_http("GET", "/public/dav/put.txt",
+                                       headers={"Range": "bytes=0-6"})
+            check(code == 206 and body == payload[:7], "WebDAV Range -> 206")
+            check(dav_http("MKCOL", "/public/dav/subdir", b"")[0] in (200, 201),
+                  "WebDAV MKCOL 建目录")
+            check(os.path.isdir(os.path.join(media, "dav", "subdir")), "MKCOL 落盘")
+            check(dav_http("DELETE", "/public/dav/put.txt")[0] in (200, 204),
+                  "WebDAV DELETE")
+            check(not os.path.exists(os.path.join(media, "dav", "put.txt")),
+                  "WebDAV 删除生效")
+            trash_entries = json.loads(http("GET", base + "/api/trash?share=public",
+                                            token=token)[1])["entries"]
+            check(any("put.txt" in e["path"] for e in trash_entries),
+                  "WebDAV 删除进回收站")
+            check(dav_http("GET", "/public/../../etc/passwd")[0] in (400, 403, 404),
+                  "WebDAV 越界路径被拒")
+
+        # ---- SFTP（paramiko；未安装则跳过）----
+        if not args.skip_ftp:
+            try:
+                import paramiko
+            except ImportError:
+                paramiko = None
+            if paramiko is None:
+                log("跳过 SFTP（缺少 paramiko）")
+            else:
+                try:
+                    transport = paramiko.Transport(("127.0.0.1", sftp_port))
+                    transport.connect(username="admin", password=current_password)
+                    sftp = paramiko.SFTPClient.from_transport(transport)
+                    check(True, "SFTP 登录（新口令）")
+                    # SFTP 根是各共享的公共父目录，共享以自身目录名挂载（如 /media）
+                    roots = sftp.listdir("/")
+                    check(any("media" in n for n in roots), "SFTP 根列出共享挂载点")
+                    mount = next(n for n in roots if "media" in n)
+                    check("docs" in sftp.listdir("/" + mount), "SFTP 列出共享内容")
+                    data = b"sftp-payload-" + b"z" * 512
+                    remote = "/%s/sftp_put.txt" % mount
+                    with sftp.open(remote, "wb") as fh:
+                        fh.write(data)
+                    check(os.path.exists(os.path.join(media, "sftp_put.txt")),
+                          "SFTP 上传落盘")
+                    with sftp.open(remote, "rb") as fh:
+                        check(fh.read() == data, "SFTP 下载内容一致")
+                    sftp.remove(remote)
+                    check(not os.path.exists(os.path.join(media, "sftp_put.txt")),
+                          "SFTP 删除生效")
+                    sftp.close()
+                    transport.close()
+                except Exception as exc:                 # noqa: BLE001
+                    check(False, "SFTP 用例异常: %s" % exc)
 
         # ---- 未授权 ----
         check(http("GET", base + "/api/files?share=public&path=")[0] == 401, "无凭据访问 -> 401")

@@ -138,6 +138,32 @@ bool CWebDavShare::Read(const std::string& path, std::string& out) {
     return true;
 }
 
+bool CWebDavShare::ReadRange(const std::string& path, uint64_t offset, uint64_t length,
+                             std::string& out) {
+    out.clear();
+    const ShareDef* share = nullptr;
+    std::string rest;
+    if(!m_manager.Resolve(m_user, path, share, rest, "webdav") || share == nullptr) {
+        m_lastError = "无权访问";
+        return false;
+    }
+    const fs::path fp = FsOf(*share, rest);
+    std::ifstream in(fp, std::ios::binary);
+    if(!in) {
+        m_lastError = "无法打开文件";
+        return false;
+    }
+    in.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
+    if(!in) {
+        m_lastError = "定位失败";
+        return false;
+    }
+    out.resize(static_cast<size_t>(length));
+    in.read(&out[0], static_cast<std::streamsize>(length));
+    out.resize(static_cast<size_t>(in.gcount()));
+    return true;
+}
+
 bool CWebDavShare::Write(const std::string& path, std::string_view data) {
     const ShareDef* share = nullptr;
     std::string rest;

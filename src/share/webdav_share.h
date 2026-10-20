@@ -32,6 +32,9 @@ public:
     bool Stat(const std::string& path, uvNetPlus::WebDav::CDavResource& out) override;
     bool List(const std::string& path, std::vector<uvNetPlus::WebDav::CDavResource>& out) override;
     bool Read(const std::string& path, std::string& out) override;
+    /** Range 请求：只读所需区间，避免大文件整读入内存 */
+    bool ReadRange(const std::string& path, uint64_t offset, uint64_t length,
+                   std::string& out) override;
     bool Write(const std::string& path, std::string_view data) override;
 
     /*---------- 流式 PUT（大文件；不经内存整体缓冲）----------*/
