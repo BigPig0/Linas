@@ -161,10 +161,38 @@ void CMediaLibrary::ScanNow() {
     m_index = m_incremental ? m_store.Index()
                             : std::map<std::string, std::pair<int64_t, uint64_t>>();
 
+    // 扫描范围：自建相册 + 所有外部图库（顺序扫，最后统一清理已消失条目）
+    m_scanQueue.clear();
+    if(!m_root.empty())
+        m_scanQueue.push_back(ScanRoot{0, m_root});
+    for(const auto& lib : m_store.ListMediaLibs()) {
+        std::error_code ec;
+        if(lib.path.empty() || !fs::is_directory(lib.path, ec))
+            continue;
+        m_scanQueue.push_back(ScanRoot{lib.id, lib.path});
+    }
+    m_scanIndex = 0;
     PublishScan("start", m_root, 0, 0, 0);
-    m_scanner->Scan(m_root,
-        [this](const MediaFile& file) { OnFile(file); },
-        [this]() { OnScanDone(); });
+    StartNextRoot();
+}
+
+void CMediaLibrary::StartNextRoot() {
+    if(m_scanner == nullptr)
+        return;
+    if(m_scanIndex >= m_scanQueue.size()) {
+        m_currentLibId = 0;
+        OnScanDone();
+        return;
+    }
+    const ScanRoot root = m_scanQueue[m_scanIndex];
+    m_currentLibId = root.libId;
+    const int64_t libId = root.libId;
+    m_scanner->Scan(root.path,
+        [this, libId](const MediaFile& file) { OnFile(file, libId); },
+        [this]() {
+            m_scanIndex++;
+            StartNextRoot();            // 扫描器在 Finish 里已清空状态，可安全串联
+        });
 }
 
 bool CMediaLibrary::Scanning() const {
@@ -320,7 +348,7 @@ void CMediaLibrary::OrganizeInbox() {
         }
         file.path = target.string();
         file.name = name;
-        OnFile(file);                            // 入库 + 缩略图/时长
+        OnFile(file, 0);                         // 入库 + 缩略图/时长（自建相册）
         moved++;
         LINAS_INFO("相册归档: %s -> %s", path.filename().string().c_str(),
                    target.string().c_str());
@@ -359,7 +387,7 @@ void CMediaLibrary::IndexFile(const std::string& path) {
     std::error_code ec;
     if(!fs::is_regular_file(abs, ec))
         return;
-    if(!m_scanner->ProbeOne(abs, [this](const MediaFile& file) { OnFile(file); }, []() {})) {
+    if(!m_scanner->ProbeOne(abs, [this](const MediaFile& file) { OnFile(file, 0); }, []() {})) {
         LINAS_WARN("上传索引：扫描器忙，稍后重试 %s", abs.c_str());
     }
 }
@@ -405,7 +433,7 @@ void CMediaLibrary::PumpUploadQueue() {
     }
 }
 
-void CMediaLibrary::OnFile(const MediaFile& file) {
+void CMediaLibrary::OnFile(const MediaFile& file, int64_t libId) {
     m_seen.insert(file.path);
 
     if(m_incremental) {
@@ -418,6 +446,7 @@ void CMediaLibrary::OnFile(const MediaFile& file) {
     }
 
     MediaRecord record = ToRecord(file);
+    record.libId = libId;
     // 需要工作线程处理的场景：图片/视频生成缩略图，视频/音频探测时长
     const bool needThumb = (file.kind == MediaKind::Image || file.kind == MediaKind::Video)
                            && !m_thumbDir.empty();

@@ -176,6 +176,16 @@ private:
                                  const std::string& relPath, const std::string& token,
                                  const std::string& pwQuery, const std::string& message);
 
+    /*================ 外部图库（管理员登记 + 按用户授权）================*/
+    /** /api/media/libs（列表/新建/删除）与 /api/media/libs/<id>/users（授权） */
+    void HandleMediaLibs(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                         const std::string& query, uvNetPlus::Http::CHttpResponse& response);
+    /** 当前请求的用户是否有权访问某图库（-1 表示媒体不存在） */
+    bool CanAccessLib(int64_t libId);
+    /** 校验某个媒体路径是否可访问（不存在返回 404，越权返回 403，成功返回 true） */
+    bool CheckMediaPathAccess(const std::string& fsPath, bool byThumb,
+                              uvNetPlus::Http::CHttpResponse& response);
+
     /*================ 影视库（电影/剧集/进度）================*/
     /** /api/videos*（列表/剧集/详情/进度/封面/播放/字幕/重扫） */
     void HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
@@ -302,6 +312,7 @@ private:
     std::atomic<int>                             m_dedupProcessed{0};
     int64_t                                      m_dedupScannedAt = 0;
     std::vector<DedupGroup>                      m_dedupGroups;
+    std::vector<int64_t>                         m_currentLibs;   // 当前用户可访问的图库
     std::string                                  m_dedupScope;      // 结果所属用户（切换用户重新扫描）
     std::vector<DedupRoot>                       m_dedupRoots;      // 本次扫描的根（删除时用）
     std::mutex                                   m_dedupMutex;

@@ -367,10 +367,21 @@ async function renderMedia(panel, promise) {
   try {
     state.mediaTags = (await (await api('/api/media/tags')).json()).map(t => t.tag);
   } catch (e) { state.mediaTags = state.mediaTags || []; }
+  try {
+    const libs = await (await api('/api/media/libs')).json();
+    state.mediaLibs = [{ id: 0, name: '我的相册' }].concat(
+      libs.filter(l => l.id !== 0).map(l => ({ id: l.id, name: l.name })));
+  } catch (e) { state.mediaLibs = state.mediaLibs || []; }
   let raid = { count: 0, arrays: [], note: '' };
   try { raid = await (await api('/api/storage/raid')).json(); } catch (e) { /* 忽略 */ }
   let html = '<div class="toolbar">' +
     '<button id="scanBtn">立即扫描</button>' +
+    (state.mediaLibs && state.mediaLibs.length > 1
+      ? '<label class="albumsel">图库：<select id="mediaLibSel"><option value="">全部</option>' +
+        state.mediaLibs.map(l => `<option value="${l.id}"${String(l.id) === String(state.mediaLib || '') ? ' selected' : ''}>` +
+          `${l.id === 0 ? '我的相册' : l.name}</option>`).join('') + '</select></label>'
+      : '') +
+    (isAdmin() ? '<button id="libsBtn">图库管理</button>' : '') +
     '<label class="albumsel">相册：<select id="albumBy">' +
     ['date:按月', 'day:按日', 'place:按地点', 'type:按类型', 'format:按格式',
      'person:按人物', 'object:按物体', 'scene:按场景']
@@ -393,7 +404,8 @@ async function renderMedia(panel, promise) {
     // 相册列表视图
     let albums = [];
     try {
-      albums = await (await api(`/api/media/albums?by=${by}`)).json();
+      albums = await (await api(`/api/media/albums?by=${by}` +
+        (state.mediaLib ? '&lib=' + state.mediaLib : ''))).json();
     } catch (e) {
       panel.innerHTML = html + '<p class="error">相册加载失败</p>';
       return;
@@ -427,6 +439,7 @@ async function renderMedia(panel, promise) {
   // 分页 + 滚动加载：大相册（几千张）也不会一次性渲染，避免卡顿
   const PAGE = 120;
   const q = new URLSearchParams({ limit: String(PAGE), offset: '0' });
+  if (state.mediaLib) q.set('lib', String(state.mediaLib));
   if (by === 'date' || by === 'day') q.set('album', album);
   else if (by === 'place') q.set('place', album);
   else if (by === 'type') q.set('kind', album === '1' ? 'image' : album === '2' ? 'video' : album === '3' ? 'audio' : '');
@@ -560,6 +573,13 @@ async function renderMedia(panel, promise) {
   if (peopleBtn) peopleBtn.onclick = () => openPeopleDialog();
   const dedup = panel.querySelector('#dedupBtn');
   if (dedup) dedup.onclick = () => openDedupDialog();
+  const libSel = panel.querySelector('#mediaLibSel');
+  if (libSel) libSel.onchange = () => {
+    state.mediaLib = libSel.value;
+    loadTab('media');
+  };
+  const libsBtn = panel.querySelector('#libsBtn');
+  if (libsBtn) libsBtn.onclick = () => openLibsDialog();
   const fav = panel.querySelector('#onlyFav');
   if (fav) fav.onchange = () => { state.mediaFav = fav.checked; loadTab('media'); };
   const tagSel = panel.querySelector('#tagFilter');
@@ -1162,6 +1182,89 @@ function fmtTrashTs(ts) {
   const s = String(ts);
   if (s.length !== 14) return s;
   return `${s.slice(0,4)}-${s.slice(4,6)}-${s.slice(6,8)} ${s.slice(8,10)}:${s.slice(10,12)}:${s.slice(12,14)}`;
+}
+
+/*==================== 外部图库管理（管理员） ====================*/
+
+async function openLibsDialog() {
+  let dlg = document.getElementById('libsDialog');
+  if (!dlg) {
+    dlg = document.createElement('div');
+    dlg.id = 'libsDialog';
+    dlg.className = 'modal';
+    dlg.innerHTML = '<div class="modal-box wide"><h3>外部图库</h3>' +
+      '<p class="muted">在这里登记服务器上已有的图片目录（只读索引，不会移动/删除文件）；' +
+      '默认仅管理员可见，可授权给指定用户。</p>' +
+      '<div class="row"><button id="libAdd">登记目录…</button> ' +
+      '<span class="muted">授权填写用户名（逗号分隔，留空 = 仅管理员）</span></div>' +
+      '<div id="libsList" class="link-list"></div>' +
+      '<div class="modal-actions"><button id="libsClose">关闭</button></div></div>';
+    document.body.appendChild(dlg);
+    dlg.onclick = (e) => { if (e.target === dlg) dlg.style.display = 'none'; };
+    dlg.querySelector('#libsClose').onclick = () => { dlg.style.display = 'none'; };
+    dlg.querySelector('#libAdd').onclick = async () => {
+      const name = prompt('图库名称（如「家庭照片」「动漫壁纸」）');
+      if (!name) return;
+      const path = prompt('服务器上的绝对路径（例如 /srv/photos/family）');
+      if (!path) return;
+      try {
+        const r = await api('/api/media/libs', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name, path }) });
+        if (!r.ok) {
+          const b = await r.json().catch(() => ({}));
+          throw new Error(b.error || ('HTTP ' + r.status));
+        }
+      } catch (e) { alert('登记失败：' + e); return; }
+      alert('已登记，正在扫描（完成后出现在图库下拉里）');
+      await api('/api/media/scan', { method: 'POST' });
+      loadLibsDialog();
+    };
+  }
+  dlg.style.display = 'flex';
+  loadLibsDialog();
+}
+
+async function loadLibsDialog() {
+  const box = document.getElementById('libsList');
+  if (!box) return;
+  box.innerHTML = '<p class="muted">加载中…</p>';
+  let libs = [];
+  try { libs = await (await api('/api/media/libs')).json(); }
+  catch (e) { box.innerHTML = '<p class="error">加载失败：' + e + '</p>'; return; }
+  libs = libs.filter(l => l.id !== 0);
+  if (!libs.length) {
+    box.innerHTML = '<p class="muted">还没有登记外部图库</p>';
+    return;
+  }
+  let html = '<table><thead><tr><th>名称</th><th>路径</th><th>条目</th><th>授权用户</th><th></th></tr></thead><tbody>';
+  for (const l of libs) {
+    html += `<tr><td>${l.name}</td><td class="muted">${l.path || ''}</td><td>${l.count || 0}</td>` +
+      `<td>${(l.users || []).join(', ') || '<span class="muted">仅管理员</span>'}</td>` +
+      `<td><button data-lib-users="${l.id}" data-users="${(l.users || []).join(',')}">授权</button> ` +
+      `<button data-lib-del="${l.id}">删除索引</button></td></tr>`;
+  }
+  box.innerHTML = html + '</tbody></table>';
+  box.querySelectorAll('[data-lib-users]').forEach(b => b.onclick = async () => {
+    const input = prompt('允许访问的用户（逗号分隔，留空 = 仅管理员）', b.dataset.users || '');
+    if (input === null) return;
+    const users = input.split(',').map(x => x.trim()).filter(Boolean);
+    try {
+      await api('/api/media/libs/' + b.dataset.libUsers + '/users', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ users }) });
+    } catch (e) { alert('授权失败：' + e); }
+    loadLibsDialog();
+  });
+  box.querySelectorAll('[data-lib-del]').forEach(b => b.onclick = async () => {
+    if (!confirm('删除该图库的索引与授权？磁盘文件不会被删除。')) return;
+    try {
+      const r = await (await api('/api/media/libs?id=' + b.dataset.libDel, { method: 'DELETE' })).json();
+      alert('已删除索引条目：' + (r.removed || 0));
+    } catch (e) { alert('删除失败：' + e); }
+    loadLibsDialog();
+    loadTab('media');
+  });
 }
 
 /*==================== 人物管理（AI 聚类的人工纠正） ====================*/

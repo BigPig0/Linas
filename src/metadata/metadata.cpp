@@ -6,9 +6,12 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <filesystem>
 #include <ctime>
 
 #include "log.h"
+
+namespace fs = std::filesystem;
 
 namespace linas {
 
@@ -195,8 +198,30 @@ bool CMetadataStore::InitSchema() {
                 }
                 return true;
             },
+            [this](CDatabase& db) {                       // v6：外部图库 + 缩略图索引
+                const SqlDialect sql6 = DialectOf(db);
+                db.Execute("ALTER TABLE media ADD COLUMN lib_id INTEGER DEFAULT 0;");
+                if(!db.Execute("UPDATE media SET lib_id=0 WHERE lib_id IS NULL;"))
+                    return false;
+                if(!db.Execute("CREATE TABLE IF NOT EXISTS media_libs ("
+                               "  id         " + std::string(sql6.AutoIncrementPk()) + ","
+                               "  name       VARCHAR(128) NOT NULL,"
+                               "  path       VARCHAR(1024) NOT NULL,"
+                               "  created_at BIGINT"
+                               ");"))
+                    return false;
+                if(!db.Execute("CREATE TABLE IF NOT EXISTS media_lib_users ("
+                               "  lib_id    BIGINT NOT NULL,"
+                               "  user_name VARCHAR(128) NOT NULL,"
+                               "  PRIMARY KEY(lib_id, user_name)"
+                               ");"))
+                    return false;
+                db.Execute("CREATE INDEX IF NOT EXISTS idx_media_lib ON media(lib_id);");
+                db.Execute("CREATE INDEX IF NOT EXISTS idx_media_thumb ON media(thumb);");
+                return true;
+            },
         };
-        // 老库（无版本记录）先打标到 v3，再依次跑 v4/v5
+        // 老库（无版本记录）先打标到 v3，再依次跑 v4/v5/v6
         if(CSchema::Current(m_db, "metadata") == 0)
             CSchema::Set(m_db, "metadata", 3);
         std::string migrationError;
@@ -212,7 +237,7 @@ bool CMetadataStore::UpsertMedia(const MediaRecord& record) {
     std::string sql =
         SqlDialect(m_db.Backend()).ReplacePrefix("media",
             "path,name,format,kind,size,mtime,taken,latitude,longitude,thumb,duration_ms,"
-            "path_hash")
+            "path_hash,lib_id")
         + " VALUES('"
         + Escape(record.path) + "','"
         + Escape(record.name) + "','"
@@ -225,7 +250,7 @@ bool CMetadataStore::UpsertMedia(const MediaRecord& record) {
         + std::to_string(record.longitude) + ",'"
         + Escape(record.thumb) + "',"
         + std::to_string(record.durationMs) + ",'"
-        + PathHash(record.path) + "');";
+        + PathHash(record.path) + "'," + std::to_string(record.libId) + ");";
     return m_db.Execute(sql);
 }
 
@@ -295,6 +320,147 @@ int CMetadataStore::PruneMetricSamples(int64_t beforeTs) {
     return static_cast<int>(count);
 }
 
+
+
+/*====================== 外部图库（管理员登记 + 按用户授权）======================*/
+
+std::vector<CMetadataStore::MediaLib> CMetadataStore::ListMediaLibs() {
+    std::vector<MediaLib> out;
+    auto r = m_db.Query("SELECT id,name,path,created_at FROM media_libs ORDER BY name;");
+    if(r == nullptr)
+        return out;
+    while(r->Next()) {
+        MediaLib lib;
+        lib.id = r->GetInt64(1);
+        lib.name = r->GetString(2);
+        lib.path = r->GetString(3);
+        lib.createdAt = r->GetInt64(4);
+        auto users = m_db.Query("SELECT user_name FROM media_lib_users WHERE lib_id="
+                                + std::to_string(lib.id) + " ORDER BY user_name;");
+        if(users != nullptr) {
+            while(users->Next())
+                lib.users.push_back(users->GetString(1));
+        }
+        auto count = m_db.Query("SELECT COUNT(*) FROM media WHERE lib_id="
+                                + std::to_string(lib.id) + ";");
+        if(count != nullptr && count->Next())
+            lib.count = count->GetInt64(1);
+        out.push_back(std::move(lib));
+    }
+    return out;
+}
+
+bool CMetadataStore::CreateMediaLib(const std::string& name, const std::string& path,
+                                    int64_t& idOut, std::string& error) {
+    error.clear();
+    if(name.empty() || path.empty()) {
+        error = "名称与路径不能为空";
+        return false;
+    }
+    std::error_code ec;
+    if(!fs::is_directory(path, ec)) {
+        error = "路径不存在或不是目录: " + path;
+        return false;
+    }
+    const std::string canonical = fs::weakly_canonical(fs::path(path), ec).string();
+    const std::string root = ec ? path : canonical;
+    if(!m_db.Execute(
+           SqlDialect(m_db.Backend()).ReplacePrefix("media_libs", "name,path,created_at")
+           + " VALUES('" + Escape(name) + "','" + Escape(root) + "',"
+           + std::to_string(static_cast<int64_t>(std::time(nullptr))) + ");")) {
+        error = "写入数据库失败";
+        return false;
+    }
+    auto created = m_db.Query("SELECT id FROM media_libs WHERE name='" + Escape(name)
+                              + "' AND path='" + Escape(root) + "';");
+    idOut = (created != nullptr && created->Next()) ? created->GetInt64(1) : 0;
+    return true;
+}
+
+int CMetadataStore::RemoveMediaLib(int64_t id) {
+    if(id <= 0)
+        return 0;
+    auto count = m_db.Query("SELECT COUNT(*) FROM media WHERE lib_id=" + std::to_string(id)
+                            + ";");
+    int64_t removed = 0;
+    if(count != nullptr && count->Next())
+        removed = count->GetInt64(1);
+    m_db.Execute("DELETE FROM media WHERE lib_id=" + std::to_string(id) + ";");
+    m_db.Execute("DELETE FROM media_lib_users WHERE lib_id=" + std::to_string(id) + ";");
+    m_db.Execute("DELETE FROM media_libs WHERE id=" + std::to_string(id) + ";");
+    return static_cast<int>(removed);
+}
+
+bool CMetadataStore::SetMediaLibUsers(int64_t id, const std::vector<std::string>& users) {
+    if(id <= 0)
+        return false;
+    m_db.Execute("DELETE FROM media_lib_users WHERE lib_id=" + std::to_string(id) + ";");
+    for(const auto& user : users) {
+        if(user.empty())
+            continue;
+        if(!m_db.Execute(
+               SqlDialect(m_db.Backend()).ReplacePrefix("media_lib_users", "lib_id,user_name")
+               + " VALUES(" + std::to_string(id) + ",'" + Escape(user) + "');"))
+            return false;
+    }
+    return true;
+}
+
+std::vector<int64_t> CMetadataStore::LibsForUser(const std::string& user, bool isAdmin) {
+    std::vector<int64_t> out;
+    out.push_back(0);                              // 自建相册：所有登录用户可见
+    if(isAdmin) {
+        auto r = m_db.Query("SELECT id FROM media_libs;");
+        if(r != nullptr) {
+            while(r->Next())
+                out.push_back(r->GetInt64(1));
+        }
+        return out;
+    }
+    if(user.empty())
+        return out;
+    auto r = m_db.Query("SELECT lib_id FROM media_lib_users WHERE user_name='" + Escape(user)
+                        + "' ORDER BY lib_id;");
+    if(r != nullptr) {
+        while(r->Next())
+            out.push_back(r->GetInt64(1));
+    }
+    return out;
+}
+
+int64_t CMetadataStore::LibIdOfPath(const std::string& path) {
+    auto r = m_db.Query("SELECT lib_id FROM media WHERE path_hash='" + PathHash(path) + "';");
+    if(r == nullptr || !r->Next())
+        return -1;
+    return r->GetInt64(1);
+}
+
+int64_t CMetadataStore::LibIdOfThumb(const std::string& thumb) {
+    if(thumb.empty())
+        return -1;
+    auto r = m_db.Query("SELECT lib_id FROM media WHERE thumb='" + Escape(thumb) + "';");
+    if(r == nullptr || !r->Next())
+        return -1;
+    return r->GetInt64(1);
+}
+
+int CMetadataStore::RemoveMissingInLib(int64_t libId, const std::set<std::string>& present) {
+    std::vector<std::string> missing;
+    auto r = m_db.Query("SELECT path FROM media WHERE lib_id=" + std::to_string(libId) + ";");
+    if(r != nullptr) {
+        while(r->Next()) {
+            const std::string path = r->GetString(1);
+            if(present.find(path) == present.end())
+                missing.push_back(path);
+        }
+    }
+    int removed = 0;
+    for(const auto& path : missing) {
+        if(RemoveMedia(path))
+            removed++;
+    }
+    return removed;
+}
 
 /*====================== AI 识别结果 ======================*/
 
@@ -872,6 +1038,15 @@ std::string BuildWhere(const CMetadataStore::Query& query) {
     if(!query.tag.empty())
         where += " AND path IN (SELECT path FROM media_tags WHERE tag='"
                  + Escape(query.tag) + "')";
+    if(!query.libs.empty()) {
+        std::string in;
+        for(int64_t libId : query.libs) {
+            if(!in.empty())
+                in += ",";
+            in += std::to_string(libId);
+        }
+        where += " AND lib_id IN (" + in + ")";
+    }
     if(query.personId > 0)
         where += " AND path_hash IN (SELECT path_hash FROM media_people WHERE person_id="
                  + std::to_string(query.personId) + ")";
@@ -995,8 +1170,8 @@ long long CMetadataStore::CountMedia(const Query& query) {
     return result->GetInt64(1);
 }
 
-std::vector<CMetadataStore::Album> CMetadataStore::ListAlbums(const std::string& by, int limit,
-                                                              int minItems) {
+std::vector<CMetadataStore::Album> CMetadataStore::ListAlbums(
+    const std::string& by, int limit, int minItems, const std::vector<int64_t>& libs) {
     std::vector<Album> albums;
     if(minItems < 1)
         minItems = 1;
@@ -1033,10 +1208,20 @@ std::vector<CMetadataStore::Album> CMetadataStore::ListAlbums(const std::string&
     }
 
     // 先取分组键/条目数/时间范围（封面另按分组条件查询，避免相关子查询里的列名遮蔽）
+    std::string libWhere;
+    if(!libs.empty()) {
+        std::string in;
+        for(int64_t libId : libs) {
+            if(!in.empty())
+                in += ",";
+            in += std::to_string(libId);
+        }
+        libWhere = " WHERE lib_id IN (" + in + ")";
+    }
     const std::string groupSql =
         "SELECT " + expr + " AS grp, COUNT(*) AS c, MIN(" + kTimeExpr + ") AS tmin,"
         " MAX(" + kTimeExpr + ") AS tmax"
-        " FROM media GROUP BY grp HAVING c >= " + std::to_string(minItems)
+        " FROM media" + libWhere + " GROUP BY grp HAVING c >= " + std::to_string(minItems)
         + " ORDER BY " + order + " LIMIT " + std::to_string(limit) + ";";
 
     auto result = m_db.Query(groupSql);
@@ -1070,6 +1255,7 @@ std::vector<CMetadataStore::Album> CMetadataStore::ListAlbums(const std::string&
         Query cover;
         if(!BuildAlbumQuery(album.key, by, cover))
             continue;                    // 未知分组方式
+        cover.libs = libs;
         auto rows = QueryMedia(cover, 1, 0);
         if(!rows.empty()) {
             album.cover = rows.front().path;
