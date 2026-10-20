@@ -18,6 +18,7 @@
 #include "video_parser.h"
 
 #include "uv.h"
+#include "uvnetplus.h"
 
 namespace fs = std::filesystem;
 
@@ -166,6 +167,7 @@ bool CVideoLibrary::Init(CApplication& app) {
         m_roots.push_back(abs);
     }
     m_posterDir = AbsPath(CConfig::Get("Video", "posterDir", "./data/posters"));
+    m_scrapeConfig = CVideoScraper::LoadConfig();
     m_interval = static_cast<unsigned>(CConfig::GetInt("Video", "scanInterval", 3600));
 
     if(!m_store.Open(CApplication::DatabaseConfig())) {
@@ -191,6 +193,10 @@ void CVideoLibrary::Stop() {
     if(m_scanTimer != 0) {
         m_app->Scheduler().Cancel(m_scanTimer);
         m_scanTimer = 0;
+    }
+    if(m_scrapeTimer != 0) {
+        m_app->Scheduler().Cancel(m_scrapeTimer);
+        m_scrapeTimer = 0;
     }
     m_store.Close();
 }
@@ -361,6 +367,285 @@ void CVideoLibrary::OnScanFinished(std::vector<CVideoStore::Item> items, bool ok
         cJSON_free(text);
         cJSON_Delete(payload);
     }
+}
+
+
+/*====================== 元数据刮削（在线，可选） ======================*/
+
+bool CVideoLibrary::StartScrape(bool missingOnly, int limit, std::string& error) {
+    error.clear();
+    m_scrapeConfig = CVideoScraper::LoadConfig();
+    if(!CVideoScraper::Enabled(m_scrapeConfig)) {
+        error = m_scrapeConfig.provider == "tmdb"
+                    ? "未配置 [Metadata] tmdbApiKey（或 provider 未启用）"
+                    : "未启用元数据刮削（[Metadata] provider=tmdb|bangumi）";
+        return false;
+    }
+    if(m_scrapeRunning.exchange(true)) {
+        error = "刮削已在进行中";
+        return false;
+    }
+    if(limit <= 0 || limit > 2000)
+        limit = 200;
+
+    long long total = 0;
+    auto rows = m_store.List("", "", "mtime_desc", limit, 0, total);
+    m_scrapeQueue.clear();
+    for(const auto& item : rows) {
+        if(item.kind == "audio")
+            continue;                        // 音频暂不刮削
+        if(missingOnly && item.scrapedAt > 0)
+            continue;
+        if(item.kind == "episode" && item.seriesName.empty())
+            continue;
+        if(item.kind == "movie" && item.title.empty())
+            continue;
+        m_scrapeQueue.push_back(item.id);
+    }
+    m_scrapeTotal = static_cast<int>(m_scrapeQueue.size());
+    m_scrapeDone = 0;
+    m_scrapeFailed = 0;
+    m_scrapeLastError.clear();
+    if(m_scrapeQueue.empty()) {
+        m_scrapeRunning = false;
+        error = missingOnly ? "没有待刮削的条目" : "媒体库为空";
+        return false;
+    }
+    LINAS_INFO("开始刮削：provider=%s，待处理 %d 条", m_scrapeConfig.provider.c_str(),
+               m_scrapeTotal);
+    m_scrapeTimer = m_app->Scheduler().Every(300, [this]() { ScrapeTick(); });
+    return true;
+}
+
+CVideoLibrary::ScrapeStatus CVideoLibrary::GetScrapeStatus() const {
+    ScrapeStatus status;
+    status.running = m_scrapeRunning.load();
+    status.provider = m_scrapeConfig.provider;
+    status.enabled = CVideoScraper::Enabled(m_scrapeConfig);
+    status.total = m_scrapeTotal;
+    status.done = m_scrapeDone;
+    status.failed = m_scrapeFailed;
+    status.lastError = m_scrapeLastError;
+    return status;
+}
+
+void CVideoLibrary::ScrapeStop(const std::string& error) {
+    if(!error.empty())
+        m_scrapeLastError = error;
+    m_scrapeRunning = false;
+    m_scrapeInFlight = false;
+    m_scrapeQueue.clear();
+    if(m_scrapeTimer != 0) {
+        m_app->Scheduler().Cancel(m_scrapeTimer);
+        m_scrapeTimer = 0;
+    }
+}
+
+void CVideoLibrary::ScrapeTick() {
+    if(m_scrapeInFlight)
+        return;                              // 上一请求还没回来
+    if(m_scrapeQueue.empty()) {
+        LINAS_INFO("刮削完成：成功 %d，失败 %d", m_scrapeDone, m_scrapeFailed);
+        ScrapeStop("");
+        return;
+    }
+    const int64_t id = m_scrapeQueue.front();
+    m_scrapeQueue.erase(m_scrapeQueue.begin());
+
+    CVideoStore::Item item;
+    if(!m_store.Get(id, item)) {
+        m_scrapeDone++;
+        return;
+    }
+    ScrapeQuery query;
+    if(item.kind == "episode") {
+        query.title = item.seriesName;
+        query.isSeries = true;
+        query.year = item.year;
+    } else {
+        query.title = item.title;
+        query.isSeries = false;
+        query.year = item.year;
+    }
+    CVideoScraper::Request request;
+    std::string error;
+    if(!CVideoScraper::BuildSearchRequest(m_scrapeConfig, query, request, error)) {
+        m_scrapeFailed++;
+        m_scrapeLastError = error;
+        if(m_scrapeQueue.empty())
+            ScrapeStop(error);
+        return;
+    }
+
+    m_scrapeInFlight = true;
+    auto client = m_app->Net()->CreateHttpClient(1, 1, 15, 2);
+    if(!client) {
+        m_scrapeInFlight = false;
+        m_scrapeFailed++;
+        m_scrapeLastError = "创建 HTTP 客户端失败";
+        return;
+    }
+    client->SetTimeout(15000);
+    client->SetFollowRedirects(true);
+
+    const CVideoScraper::Config config = m_scrapeConfig;
+    const ScrapeQuery queryCopy = query;
+    auto onFail = [this, client](const std::string& reason) {
+        m_scrapeInFlight = false;
+        m_scrapeFailed++;
+        m_scrapeLastError = reason;
+        LINAS_WARN("刮削失败：%s", reason.c_str());
+    };
+
+    client->Request(request.url, std::any{},
+                    [this, client, config, queryCopy, onFail, request, id](
+                        uvNetPlus::Http::CHttpRequest& req, const std::any&,
+                        std::string_view err) {
+        if(!err.empty()) {
+            onFail("请求失败: " + std::string(err));
+            return;
+        }
+        req.method = uvNetPlus::Http::METHOD::GET;
+        req.SetHeader("Accept", request.accept.empty() ? "application/json"
+                                                       : request.accept);
+        if(!request.userAgent.empty())
+            req.SetHeader("User-Agent", request.userAgent);
+        req.OnError = [onFail](uvNetPlus::Http::CHttpRequest&, uvNetPlus::ErrorCode,
+                               std::string_view errorText) {
+            onFail("请求错误: " + std::string(errorText));
+        };
+        req.OnResponse = [this, config, queryCopy, id, onFail](
+                             uvNetPlus::Http::CHttpRequest&,
+                             uvNetPlus::Http::CHttpMsg& res) mutable {
+            if(res.statusCode < 200 || res.statusCode >= 300) {
+                onFail("provider 返回 HTTP " + std::to_string(res.statusCode));
+                return;
+            }
+            ScrapeData data;
+            std::string secondUrl;
+            std::string parseError;
+            if(!CVideoScraper::ParseSearchResponse(config, queryCopy, res.content, data,
+                                                   secondUrl, parseError)) {
+                onFail(parseError);
+                return;
+            }
+            if(secondUrl.empty()) {
+                // 单次请求即可（bangumi）
+                this->m_scrapeInFlight = false;
+                if(data.ok) {
+                    this->ScrapeFetchPoster(id, data);
+                } else {
+                    this->m_scrapeFailed++;
+                }
+                return;
+            }
+            // TMDB：再取一次详情（补 genres/简介/海报）
+            auto detailClient = this->m_app->Net()->CreateHttpClient(1, 1, 15, 2);
+            if(!detailClient) {
+                this->m_scrapeInFlight = false;
+                onFail("创建 HTTP 客户端失败");
+                return;
+            }
+            detailClient->SetTimeout(15000);
+            detailClient->Request(secondUrl, std::any{},
+                                  [this, detailClient, config, data, id, onFail](
+                                      uvNetPlus::Http::CHttpRequest& detailReq, const std::any&,
+                                      std::string_view detailErr) {
+                if(!detailErr.empty()) {
+                    onFail("详情请求失败: " + std::string(detailErr));
+                    return;
+                }
+                detailReq.method = uvNetPlus::Http::METHOD::GET;
+                detailReq.SetHeader("Accept", "application/json");
+                ScrapeData merged = data;
+                detailReq.OnError = [onFail](uvNetPlus::Http::CHttpRequest&,
+                                             uvNetPlus::ErrorCode, std::string_view text) {
+                    onFail("详情请求错误: " + std::string(text));
+                };
+                detailReq.OnResponse = [this, config, merged, id](uvNetPlus::Http::CHttpRequest&,
+                                                                 uvNetPlus::Http::CHttpMsg& detailRes) mutable {
+                    this->m_scrapeInFlight = false;
+                    std::string detailError;
+                    CVideoScraper::ParseDetailResponse(config, detailRes.content, merged,
+                                                       detailError);
+                    if(!merged.ok) {
+                        this->m_scrapeFailed++;
+                        this->m_scrapeLastError = detailError;
+                        return;
+                    }
+                    this->ScrapeFetchPoster(id, merged);
+                };
+                detailReq.End();
+            });
+        };
+        req.End();
+    });
+}
+
+void CVideoLibrary::ScrapeFetchPoster(int64_t id, const ScrapeData& data) {
+    if(data.posterUrl.empty()) {
+        ScrapeFinishItem(id, data, "");
+        return;
+    }
+    m_scrapeInFlight = true;
+    auto client = m_app->Net()->CreateHttpClient(1, 1, 20, 2);
+    if(!client) {
+        ScrapeFinishItem(id, data, "");
+        return;
+    }
+    client->SetTimeout(20000);
+    client->SetFollowRedirects(true);
+    const ScrapeData dataCopy = data;
+    client->Request(data.posterUrl, std::any{},
+                    [this, client, dataCopy, id](uvNetPlus::Http::CHttpRequest& req,
+                                                 const std::any&, std::string_view err) {
+        if(!err.empty()) {
+            this->ScrapeFinishItem(id, dataCopy, "");
+            return;
+        }
+        req.method = uvNetPlus::Http::METHOD::GET;
+        req.OnError = [this, dataCopy, id](uvNetPlus::Http::CHttpRequest&,
+                                           uvNetPlus::ErrorCode, std::string_view) {
+            this->ScrapeFinishItem(id, dataCopy, "");
+        };
+        req.OnResponse = [this, dataCopy, id](uvNetPlus::Http::CHttpRequest&,
+                                              uvNetPlus::Http::CHttpMsg& res) {
+            std::string saved;
+            if(res.statusCode >= 200 && res.statusCode < 300 && res.content.size() > 512) {
+                const std::string ext = res.content.compare(0, 8, "\x89PNG\r\n\x1a\n") == 0
+                                            ? ".png" : ".jpg";
+                const std::string file = (fs::path(this->m_posterDir)
+                                          / ("s-" + std::to_string(id) + ext)).string();
+                std::ofstream out(file, std::ios::binary | std::ios::trunc);
+                if(out.is_open()) {
+                    out.write(res.content.data(),
+                              static_cast<std::streamsize>(res.content.size()));
+                    out.close();
+                    saved = file;
+                }
+            }
+            this->ScrapeFinishItem(id, dataCopy, saved);
+        };
+        req.End();
+    });
+}
+
+void CVideoLibrary::ScrapeFinishItem(int64_t id, const ScrapeData& data,
+                                     const std::string& posterFile) {
+    m_scrapeInFlight = false;
+    // 剧集不改 title（否则每集的标题都会被写成剧名）；剧名以目录/NFO 为准
+    CVideoStore::Item item;
+    const std::string title = (m_store.Get(id, item) && item.kind == "episode")
+                                  ? std::string() : data.title;
+    if(!m_store.SetScraped(id, data.provider, title, data.plot, data.genres, data.year,
+                           data.rating, posterFile)) {
+        m_scrapeFailed++;
+        m_scrapeLastError = "写入数据库失败";
+        return;
+    }
+    m_scrapeDone++;
+    LINAS_INFO("刮削成功：id=%lld provider=%s title=%s", static_cast<long long>(id),
+               data.provider.c_str(), data.title.c_str());
 }
 
 void CVideoLibrary::QueuePosters() {

@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "module.h"
+#include "scraper.h"
 #include "video_store.h"
 
 namespace linas {
@@ -38,11 +39,31 @@ public:
     /** 采样进度（0..100） */
     int Progress() const { return m_progress.load(); }
 
+    /*---------- 元数据刮削（在线，可选）----------*/
+    struct ScrapeStatus {
+        bool        running = false;
+        std::string provider;
+        int         total = 0;
+        int         done = 0;
+        int         failed = 0;
+        std::string lastError;
+        bool        enabled = false;
+    };
+    /** 启动一次刮削（missingOnly=true 只处理没刮过的）；返回 false 时 error 给原因 */
+    bool StartScrape(bool missingOnly, int limit, std::string& error);
+    ScrapeStatus GetScrapeStatus() const;
+
 private:
     void OnScanFinished(std::vector<CVideoStore::Item> items, bool ok);
     /** 缺封面的条目后台抽帧生成海报 */
     void QueuePosters();
     void GenerateOnePoster();
+
+    /*---------- 刮削内部 ----------*/
+    void ScrapeTick();
+    void ScrapeFetchPoster(int64_t id, const ScrapeData& data);
+    void ScrapeFinishItem(int64_t id, const ScrapeData& data, const std::string& posterFile);
+    void ScrapeStop(const std::string& error);
 
     CApplication*                  m_app = nullptr;
     CVideoStore                    m_store;
@@ -54,6 +75,16 @@ private:
     std::atomic<int>               m_progress{0};
     bool                           m_posterRunning = false;
     std::vector<int64_t>           m_posterQueue;
+
+    CVideoScraper::Config          m_scrapeConfig;
+    std::atomic<bool>              m_scrapeRunning{false};
+    bool                           m_scrapeInFlight = false;
+    uint64_t                       m_scrapeTimer = 0;
+    std::vector<int64_t>           m_scrapeQueue;
+    int                            m_scrapeTotal = 0;
+    int                            m_scrapeDone = 0;
+    int                            m_scrapeFailed = 0;
+    std::string                    m_scrapeLastError;
 };
 
 } // namespace linas

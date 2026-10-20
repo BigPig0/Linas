@@ -1749,6 +1749,7 @@ std::string CApiServer::NormalizePath(const std::string& rawPath) {
         "/api/backup/restore", "/api/files", "/api/files/download", "/api/files/upload",
         "/api/files/mkdir", "/api/files/rename", "/api/share-links", "/s",
         "/api/videos", "/api/videos/status", "/api/videos/rescan", "/api/videos/item",
+        "/api/videos/scrape", "/api/videos/scrape/status",
         "/api/videos/series", "/api/videos/recent", "/api/videos/continue",
         "/api/videos/poster", "/api/videos/stream", "/api/videos/subtitle",
         "/api/videos/progress",
@@ -3868,6 +3869,48 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         cJSON_AddNumberToObject(root, "roots", static_cast<double>(video->Roots().size()));
         SendJson(response, root);
         cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/videos/scrape/status") {
+        const auto status = video->GetScrapeStatus();
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "enabled", status.enabled);
+        cJSON_AddBoolToObject(root, "running", status.running);
+        cJSON_AddStringToObject(root, "provider", status.provider.c_str());
+        cJSON_AddNumberToObject(root, "total", status.total);
+        cJSON_AddNumberToObject(root, "done", status.done);
+        cJSON_AddNumberToObject(root, "failed", status.failed);
+        if(!status.lastError.empty())
+            cJSON_AddStringToObject(root, "lastError", status.lastError.c_str());
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/videos/scrape" && msg.method == METHOD::POST) {
+        bool missingOnly = true;
+        int limit = 200;
+        {
+            cJSON* body = cJSON_Parse(msg.content.c_str());
+            if(body != nullptr) {
+                cJSON* item = cJSON_GetObjectItemCaseSensitive(body, "missingOnly");
+                if(cJSON_IsBool(item))
+                    missingOnly = cJSON_IsTrue(item);
+                item = cJSON_GetObjectItemCaseSensitive(body, "limit");
+                if(cJSON_IsNumber(item))
+                    limit = static_cast<int>(item->valuedouble);
+                cJSON_Delete(body);
+            }
+        }
+        std::string error;
+        if(!video->StartScrape(missingOnly, limit, error)) {
+            SendError(response, 400, error.c_str());
+            return;
+        }
+        AuditAdmin("video.scrape", "start", true,
+                   missingOnly ? "仅缺元数据" : "全部重刮");
+        SendOk(response, 202, "started");
         return;
     }
 

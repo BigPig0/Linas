@@ -95,7 +95,13 @@ bool CVideoStore::Open(const DbConfig& config) {
            "  PRIMARY KEY(item_id, user)"
            ");"))
         return false;
-    CSchema::Set(m_db, "video", 1);
+    // v2：刮削字段 + 音频标签（老库用 ALTER 补齐；失败说明列已存在，忽略）
+    m_db.Execute("ALTER TABLE video_items ADD COLUMN scraped_at BIGINT;");
+    m_db.Execute("ALTER TABLE video_items ADD COLUMN provider VARCHAR(32);");
+    m_db.Execute("ALTER TABLE video_items ADD COLUMN artist VARCHAR(256);");
+    m_db.Execute("ALTER TABLE video_items ADD COLUMN album VARCHAR(256);");
+    m_db.Execute("ALTER TABLE video_items ADD COLUMN track_no INTEGER;");
+    CSchema::Set(m_db, "video", 2);
     return true;
 }
 
@@ -117,7 +123,8 @@ bool CVideoStore::Upsert(const Item& item, int64_t& idOut) {
     const SqlDialect sql = SqlDialect(m_db.Backend());
     const std::string columns =
         "path,path_hash,root,kind,title,year,series_name,series_key,season,episode,plot,"
-        "genres,rating,poster,duration_ms,size,mtime,added_at,updated_at";
+        "genres,rating,poster,duration_ms,size,mtime,added_at,updated_at,scraped_at,provider,"
+        "artist,album,track_no";
     const std::string values =
         "'" + Escape(item.path) + "','" + hash + "','" + Escape(item.root) + "','"
         + Escape(item.kind) + "','" + Escape(item.title) + "'," + std::to_string(item.year)
@@ -127,7 +134,9 @@ bool CVideoStore::Upsert(const Item& item, int64_t& idOut) {
         + std::to_string(item.rating) + ",'" + Escape(item.poster) + "',"
         + std::to_string(item.durationMs) + "," + std::to_string(item.size) + ","
         + std::to_string(item.mtime) + "," + std::to_string(addedAt) + ","
-        + std::to_string(now);
+        + std::to_string(now) + "," + std::to_string(item.scrapedAt) + ",'"
+        + Escape(item.provider) + "','" + Escape(item.artist) + "','" + Escape(item.album)
+        + "'," + std::to_string(item.trackNo);
     if(id > 0) {
         if(!m_db.Execute("UPDATE video_items SET path='" + Escape(item.path) + "',root='"
                          + Escape(item.root) + "',kind='" + Escape(item.kind) + "',title='"
@@ -155,6 +164,31 @@ bool CVideoStore::Upsert(const Item& item, int64_t& idOut) {
     }
     idOut = id;
     return true;
+}
+
+bool CVideoStore::SetScraped(int64_t id, const std::string& provider,
+                             const std::string& title, const std::string& plot,
+                             const std::string& genres, int year, double rating,
+                             const std::string& poster) {
+    if(id <= 0)
+        return false;
+    std::string sql = "UPDATE video_items SET scraped_at="
+                      + std::to_string(static_cast<int64_t>(std::time(nullptr)))
+                      + ",provider='" + Escape(provider) + "'";
+    if(!title.empty())
+        sql += ",title='" + Escape(title) + "'";
+    if(!plot.empty())
+        sql += ",plot='" + Escape(plot) + "'";
+    if(!genres.empty())
+        sql += ",genres='" + Escape(genres) + "'";
+    if(year > 0)
+        sql += ",year=" + std::to_string(year);
+    if(rating > 0)
+        sql += ",rating=" + std::to_string(rating);
+    if(!poster.empty())
+        sql += ",poster='" + Escape(poster) + "'";
+    sql += " WHERE id=" + std::to_string(id) + ";";
+    return m_db.Execute(sql);
 }
 
 int CVideoStore::RemoveMissing(const std::vector<std::string>& seen) {
@@ -200,17 +234,24 @@ void FillItem(CQueryResult& row, CVideoStore::Item& out) {
     out.mtime = row.GetInt64(17);
     out.addedAt = row.GetInt64(18);
     out.updatedAt = row.GetInt64(19);
+    out.scrapedAt = row.GetInt64(20);
+    out.provider = row.GetString(21);
+    out.artist = row.GetString(22);
+    out.album = row.GetString(23);
+    out.trackNo = row.GetInt(24);
 }
 
 const char* const kColumns =
     "id,path,root,kind,title,year,series_name,series_key,season,episode,plot,genres,rating,"
-    "poster,duration_ms,size,mtime,added_at,updated_at";
+    "poster,duration_ms,size,mtime,added_at,updated_at,scraped_at,provider,artist,album,"
+    "track_no";
 
 /** 同上，但带表别名 v.（JOIN 查询用；注意不能写 v.* —— 表里还有 path_hash，
  *  列顺序会和 FillItem 对不上，导致按错位读整型列（触发 stoi 异常）。 */
 const char* const kColumnsV =
     "v.id,v.path,v.root,v.kind,v.title,v.year,v.series_name,v.series_key,v.season,v.episode,"
-    "v.plot,v.genres,v.rating,v.poster,v.duration_ms,v.size,v.mtime,v.added_at,v.updated_at";
+    "v.plot,v.genres,v.rating,v.poster,v.duration_ms,v.size,v.mtime,v.added_at,v.updated_at,"
+    "v.scraped_at,v.provider,v.artist,v.album,v.track_no";
 
 } // namespace
 

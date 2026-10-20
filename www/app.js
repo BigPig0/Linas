@@ -596,6 +596,7 @@ async function renderVideos(panel) {
 
   let html = '<div class="toolbar">' +
     '<button id="vRescan">重新扫描</button>' +
+    '<button id="vScrape" title="从 TMDB / Bangumi 拉取片名、简介、评分与海报">刮削元数据</button>' +
     '<label class="albumsel">视图：<select id="vView">' +
       ['movie:电影', 'series:剧集', 'continue:继续观看', 'recent:最近添加']
         .map(o => { const [v, t] = o.split(':'); return `<option value="${v}"${v === videoState.view ? ' selected' : ''}>${t}</option>`; }).join('') +
@@ -604,6 +605,7 @@ async function renderVideos(panel) {
     (videoState.series ? '<button id="vBack">返回剧集列表</button>' : '') +
     '<span class="muted">' + (status.scanning
       ? `扫描中… ${status.progress}%` : `电影 ${status.movies} · 剧集 ${status.episodes} 集`) + '</span>' +
+    '<span class="muted" id="vScrapeStatus"></span>' +
     '</div>';
 
   if (!status.roots) {
@@ -615,6 +617,16 @@ async function renderVideos(panel) {
 
   panel.innerHTML = html + '<div id="vBody"><p class="muted">加载中…</p></div>';
   bindVideosToolbar(panel);
+  (async () => {
+    try {
+      const st = await (await api('/api/videos/scrape/status')).json();
+      const el = panel.querySelector('#vScrapeStatus');
+      if (!el) return;
+      if (st.running) el.textContent = `刮削中 ${st.done}/${st.total}（失败 ${st.failed}）`;
+      else if (st.done > 0) el.textContent = `上次刮削 ${st.done} 条${st.failed ? `，失败 ${st.failed}` : ''}`;
+      else if (!st.enabled) el.textContent = '刮削未启用';
+    } catch (e) { /* 忽略 */ }
+  })();
   const body = panel.querySelector('#vBody');
   if (!body) return;
 
@@ -679,6 +691,26 @@ function bindVideosToolbar(panel) {
       alert('已开始扫描（进度可稍后刷新查看）');
     } catch (e) { alert('触发失败：' + e); }
     setTimeout(() => renderVideos(panel), 1500);
+  };
+  const scrape = panel.querySelector('#vScrape');
+  if (scrape) scrape.onclick = async () => {
+    try {
+      const st = await (await api('/api/videos/scrape/status')).json();
+      if (!st.enabled) {
+        alert('未启用刮削：请在 conf 的 [Metadata] 里配置 provider（tmdb 需 tmdbApiKey；国内可用 bangumi）');
+        return;
+      }
+      if (!confirm(`从 ${st.provider} 刮削缺失的元数据/海报？`)) return;
+      const res = await api('/api/videos/scrape', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ missingOnly: true, limit: 500 }) });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error || ('HTTP ' + res.status));
+      }
+      alert('已开始刮削（每 300ms 一条，可稍后刷新查看进度）');
+      setTimeout(() => renderVideos(panel), 2000);
+    } catch (e) { alert('启动失败：' + e); }
   };
   const view = panel.querySelector('#vView');
   if (view) view.onchange = () => {

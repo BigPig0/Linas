@@ -139,6 +139,8 @@
 | GET | `/api/videos?kind=&q=&sort=&limit=&offset=` | 登录 | 列表 `{total,items[]}`（含本人进度）；`sort=title\|year_desc\|added_desc` |
 | GET | `/api/videos/status` | 登录 | `{scanning,progress,movies,episodes,roots}` |
 | POST | `/api/videos/rescan` | 登录 | 触发后台扫描（202；进行中 409） |
+| POST | `/api/videos/scrape` | 登录 | 在线刮削元数据 `{missingOnly?,limit?}`（provider 见 `[Metadata]`） |
+| GET | `/api/videos/scrape/status` | 登录 | `{enabled,provider,running,total,done,failed,lastError}` |
 | GET | `/api/videos/series?q=&limit=` | 登录 | 剧集汇总（季数/集数/封面色） |
 | GET | `/api/videos/series/<key>` | 登录 | 某剧全部集（按季/集排序，含本人进度） |
 | GET | `/api/videos/series/poster?key=` | 登录 | 剧集封面 |
