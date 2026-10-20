@@ -338,6 +338,24 @@ def main():
             check(os.path.basename(out) != os.path.basename(remux_src)
                   and os.path.exists(remux_src), "不覆盖源文件")
 
+        # ---- 媒体票据：URL 里只用短时票据，不用长期令牌 ----
+        code, body, _ = http("POST", base + "/api/ticket", token=token, data={})
+        ticket = json.loads(body).get("ticket", "") if code == 200 else ""
+        check(code == 200 and len(ticket) >= 16, "签发媒体票据")
+        if ticket:
+            thumb = urllib.parse.quote(os.path.join(media, "pic.jpg"))
+            check(http("GET", base + "/api/media/file?path=" + thumb + "&ticket="
+                       + urllib.parse.quote(ticket), raw=True)[0] == 200,
+                  "票据可访问媒体（GET）")
+            check(http("GET", base + "/api/media/file?path=" + thumb + "&ticket=deadbeef",
+                       raw=True)[0] == 401,
+                  "无效票据被拒")
+            # 票据不得用于写操作
+            check(http("POST", base + "/api/media/favorite?path=" + thumb,
+                       data={"favorite": True},
+                       headers={"Authorization": "Bearer " + ticket})[0] in (401, 403),
+                  "票据不得用于写操作")
+
         # ---- 审计：登录失败的用户名原样落库（前端负责转义，接口不得 500）----
         xss_name = "<img src=x onerror=alert(1)>"
         code, _, _ = http("POST", base + "/api/login", {"username": xss_name, "password": "x"})
@@ -1108,6 +1126,27 @@ def main():
                     sftp.remove(remote)
                     check(not os.path.exists(os.path.join(media, "sftp_put.txt")),
                           "SFTP 删除生效")
+                    # 符号链接不得指向共享之外（否则可经其它协议读根外文件）
+                    esc = "/%s/escape_link" % mount
+                    try:
+                        sftp.symlink("/etc/passwd", esc)
+                        link_made = True
+                    except Exception:
+                        link_made = False
+                    if link_made:
+                        leaked = False
+                        try:
+                            with sftp.open(esc, "rb") as fh:
+                                leaked = b"root:" in fh.read(4096)
+                        except Exception:
+                            leaked = False
+                        check(not leaked, "SFTP 软链不得读到共享外文件")
+                        try:
+                            sftp.remove(esc)
+                        except Exception:
+                            pass
+                    else:
+                        check(True, "SFTP 拒绝越界软链")
                     sftp.close()
                     transport.close()
                 except Exception as exc:                 # noqa: BLE001

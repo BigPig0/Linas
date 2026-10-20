@@ -67,6 +67,7 @@ private:
     std::string                  m_mailFrom;
     std::string                  m_mailTo;
     bool                         m_smtpTls = false;
+    bool                         m_smtpTlsVerify = true;   // SMTP 隐式 TLS 是否校验证书
 
     std::thread                  m_thread;
     std::mutex                   m_mutex;

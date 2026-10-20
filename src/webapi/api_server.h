@@ -81,6 +81,8 @@ private:
 
     /** 鉴权中间件：从请求中提取并校验令牌；成功时输出用户。 */
     bool Authorize(uvNetPlus::Http::CHttpMsg& msg, const std::string& query, User& out);
+    /** 校验媒体票据（短时凭据，仅用于 GET） */
+    bool AuthorizeTicket(const std::string& ticket, User& out);
 
     /** 授权：按角色判断是否有权访问该路径/方法。 */
     static bool HasAccess(const User& user, const std::string& path,
@@ -323,6 +325,13 @@ private:
     std::set<std::string>                        m_remuxActive;
     /** 已通过口令校验的链接会话：token -> (随机值, 过期时间) */
     std::map<std::string, std::pair<std::string, int64_t>> m_linkSessions;
+    /** 媒体票据：短时、仅 GET 的访问凭据（避免把长期令牌放进 URL） */
+    struct MediaTicket {
+        std::string user;
+        std::string role;
+        int64_t     expiresAt = 0;
+    };
+    std::map<std::string, MediaTicket> m_tickets;
     /** 分享链接口令失败计数：token -> (失败次数, 窗口起始毫秒) */
     std::map<std::string, std::pair<int, int64_t>> m_linkFailures;
 

@@ -5,6 +5,8 @@ const ROLE_KEY = 'linas_role';
 const state = {
   token: localStorage.getItem(TOKEN_KEY) || '',
   role: localStorage.getItem(ROLE_KEY) || '',
+  ticket: '',        // 媒体票据（短时；用于缩略图/播放/下载 URL，避免长期令牌进 URL）
+  ticketExp: 0,
   tab: 'disks',
   albumBy: 'date',   // 相册分组方式：date/day/place/type/format
   albumKey: ''       // 已选相册（空 = 显示相册列表）
@@ -16,7 +18,7 @@ let ws = null;
 function connectWS() {
   if (ws) return;
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  ws = new WebSocket(`${proto}://${location.host}/ws?token=${encodeURIComponent(state.token)}`);
+  ws = new WebSocket(`${proto}://${location.host}/ws?ticket=${encodeURIComponent(state.ticket || '')}`);
   ws.onopen = () => { $('wsStatus').textContent = 'WS 已连接'; };
   ws.onclose = () => { $('wsStatus').textContent = ''; ws = null; };
   ws.onerror = () => { $('wsStatus').textContent = 'WS 连接失败'; };
@@ -109,11 +111,26 @@ async function login(username, password) {
   localStorage.setItem(ROLE_KEY, state.role);
 }
 
+/* 签发/续期媒体票据：长期令牌只走 Authorization 头，URL 里只用短时票据 */
+async function refreshTicket() {
+  if (!state.token) return;
+  try {
+    const r = await api('/api/ticket', { method: 'POST' });
+    const d = await r.json();
+    state.ticket = d.ticket || '';
+    state.ticketExp = d.expiresAt || 0;
+  } catch (e) {
+    state.ticket = '';
+  }
+}
+
 function logout() {
   disconnectWS();
   api('/api/logout', { method: 'POST' }).catch(() => {});
+  if (state.ticketTimer) { clearInterval(state.ticketTimer); state.ticketTimer = 0; }
   state.token = '';
   state.role = '';
+  state.ticket = '';
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(ROLE_KEY);
   showLogin();
@@ -127,7 +144,7 @@ function showLogin() {
   $('status').textContent = '';
 }
 
-function showMain() {
+async function showMain() {
   $('loginView').hidden = true;
   $('mainView').hidden = false;
   $('logoutBtn').hidden = false;
@@ -135,6 +152,10 @@ function showMain() {
   if (!isAdmin() && state.tab === 'users') state.tab = 'disks';
   $('status').textContent = '已登录（' + (isAdmin() ? '管理员' : '普通用户') + '）';
   $('userBox').hidden = false;
+  // 先签发媒体票据（媒体 URL 只用票据；长期令牌仅走 Authorization 头）
+  await refreshTicket();
+  if (state.ticketTimer) clearInterval(state.ticketTimer);
+  state.ticketTimer = setInterval(refreshTicket, 5 * 60 * 1000);
   loadProfile();
   connectWS();
   loadTab(state.tab);
@@ -461,7 +482,7 @@ async function renderMedia(panel, promise) {
     html += '<div class="albums">';
     for (const a of albums) {
       const cover = a.coverThumb
-        ? `/api/media/thumb?path=${encodeURIComponent(a.coverThumb)}&token=${encodeURIComponent(state.token)}`
+        ? `/api/media/thumb?path=${encodeURIComponent(a.coverThumb)}&ticket=${encodeURIComponent(state.ticket || '')}`
         : '';
       html += '<figure class="album" data-album="' + a.key + '">' +
         (cover ? `<img src="${cover}" loading="lazy" alt="">` : '<div class="noimg">无预览</div>') +
@@ -493,7 +514,7 @@ async function renderMedia(panel, promise) {
   if (state.mediaTag) q.set('tag', state.mediaTag);
 
   const thumbOf = (f) => f.thumb
-    ? `/api/media/thumb?path=${encodeURIComponent(f.thumb)}&token=${encodeURIComponent(state.token)}`
+    ? `/api/media/thumb?path=${encodeURIComponent(f.thumb)}&ticket=${encodeURIComponent(state.ticket || '')}`
     : '';
   const itemHtml = (f, i) => `<figure class="item" data-media-idx="${i}">` +
     `<button class="star${f.favorite ? ' on' : ''}" data-fav="${i}" title="收藏">` +
@@ -636,7 +657,7 @@ const videoState = { view: 'movie', q: '', series: '' };
 
 function videoPosterUrl(item) {
   return item.hasPoster
-    ? `/api/videos/poster?id=${item.id}&token=${encodeURIComponent(state.token)}`
+    ? `/api/videos/poster?id=${item.id}&ticket=${encodeURIComponent(state.ticket || '')}`
     : '';
 }
 
@@ -717,7 +738,7 @@ async function renderVideos(panel) {
       let grid = '<div class="vgrid">';
       for (const r of rows) {
         const poster = r.hasPoster
-          ? `/api/videos/series/poster?key=${encodeURIComponent(r.key)}&token=${encodeURIComponent(state.token)}` : '';
+          ? `/api/videos/series/poster?key=${encodeURIComponent(r.key)}&ticket=${encodeURIComponent(state.ticket || '')}` : '';
         grid += `<figure class="vcard" data-series="${encodeURIComponent(r.key)}">` +
           (poster ? `<img src="${poster}" loading="lazy" alt="">` : '<div class="noimg">无封面</div>') +
           `<figcaption>${esc(r.name)}<br><small>${r.seasonCount} 季 · ${r.episodeCount} 集</small></figcaption></figure>`;
@@ -807,7 +828,7 @@ async function openVideoPlayer(id) {
   let tracks = '';
   (info.subtitles || []).forEach(s => {
     if (s.webPlayable)
-      tracks += `<track kind="subtitles" label="${esc(s.name)}" srclang="zh" src="${esc(s.url)}&token=${encodeURIComponent(state.token)}">`;
+      tracks += `<track kind="subtitles" label="${esc(s.name)}" srclang="zh" src="${esc(s.url)}&ticket=${encodeURIComponent(state.ticket || '')}">`;
   });
   overlay.innerHTML = '<div class="modal-box wide"><h3>' + title + '</h3>' +
     '<div class="row"><label class="albumsel">画质：<select id="vQuality">' +
@@ -821,7 +842,7 @@ async function openVideoPlayer(id) {
     '<button id="vNext" title="下一集">下一集</button>' +
     '<span class="muted" id="vHintT"></span></div>' +
     `<video id="vPlayer" controls autoplay playsinline style="width:100%;max-height:70vh;background:#000"` +
-    ` src="/api/videos/stream?id=${info.id}&token=${encodeURIComponent(state.token)}">${tracks}</video>` +
+    ` src="/api/videos/stream?id=${info.id}&ticket=${encodeURIComponent(state.ticket || '')}">${tracks}</video>` +
     '<div class="muted" id="vHint"></div>' +
     '<div class="modal-actions"><button id="vClose">关闭</button></div></div>';
   document.body.appendChild(overlay);
@@ -836,11 +857,11 @@ async function openVideoPlayer(id) {
     const maxHeight = Number(quality.value);
     const start = Math.floor(player.currentTime || 0);
     if (maxHeight === 0) {
-      player.src = `/api/videos/stream?id=${info.id}&token=${encodeURIComponent(state.token)}`;
+      player.src = `/api/videos/stream?id=${info.id}&ticket=${encodeURIComponent(state.ticket || '')}`;
       if (hintT) hintT.textContent = '';
     } else {
       player.src = `/api/videos/transcode?id=${info.id}&maxHeight=${maxHeight}` +
-        `&start=${start}&token=${encodeURIComponent(state.token)}`;
+        `&start=${start}&ticket=${encodeURIComponent(state.ticket || '')}`;
       if (hintT) hintT.textContent = '转码需要 CPU；本机慢时请选更低画质';
     }
     player.play().catch(() => {});
@@ -970,7 +991,7 @@ async function renderMusic(panel) {
   let grid = '<div class="vgrid">';
   for (const g of groups) {
     const poster = g.coverId
-      ? `/api/videos/poster?id=${g.coverId}&token=${encodeURIComponent(state.token)}` : '';
+      ? `/api/videos/poster?id=${g.coverId}&ticket=${encodeURIComponent(state.ticket || '')}` : '';
     grid += `<figure class="vcard" data-mkey="${encodeURIComponent(g.key)}">` +
       (poster ? `<img src="${poster}" loading="lazy" alt="">` : '<div class="noimg">♪</div>') +
       `<figcaption>${esc(g.name)}${musicState.by === 'album' && g.artist ? '<br><small>' + esc(g.artist) + '</small>' : ''}` +
@@ -1099,7 +1120,7 @@ async function renderFiles(panel) {
           : `${icon} ${esc(e.name)}`}</td>` +
         `<td>${e.isDir ? '-' : humanSize(e.size)}</td>` +
         `<td>${e.mtime ? fmtTime(e.mtime) : '-'}</td><td>` +
-        (!e.isDir ? `<a href="${esc(fileApiUrl('/api/files/download', state.filesShare, rel))}&token=${encodeURIComponent(state.token)}">下载</a> ` : '') +
+        (!e.isDir ? `<a href="${esc(fileApiUrl('/api/files/download', state.filesShare, rel))}&ticket=${encodeURIComponent(state.ticket || '')}">下载</a> ` : '') +
         (writable ? `<button data-rename="${esc(rel)}" data-name="${esc(e.name)}">重命名</button> ` +
                     `<button data-del="${esc(rel)}" data-name="${esc(e.name)}">删除</button>` : '') +
         '</td></tr>';
@@ -1384,7 +1405,7 @@ async function loadPeople() {
   let html = '<table><thead><tr><th>封面</th><th>名字</th><th>照片数</th><th>操作</th></tr></thead><tbody>';
   for (const p of people) {
     const cover = p.coverThumb
-      ? `/api/media/thumb?path=${encodeURIComponent(p.coverThumb)}&token=${encodeURIComponent(state.token)}`
+      ? `/api/media/thumb?path=${encodeURIComponent(p.coverThumb)}&ticket=${encodeURIComponent(state.ticket || '')}`
       : '';
     html += `<tr><td>${cover ? `<img class="people-cover" src="${cover}" alt="">` : '-'}</td>` +
       `<td>${p.name ? esc(p.name) : '<span class="muted">未命名</span>'}</td>` +
@@ -1510,7 +1531,7 @@ async function loadBackupBrowse() {
     const rel = backupBrowse.path ? backupBrowse.path + '/' + e.name : e.name;
     const dl = `/api/backup/download?task=${encodeURIComponent(backupBrowse.task)}` +
       (backupBrowse.version ? `&version=${encodeURIComponent(backupBrowse.version)}` : '') +
-      `&path=${encodeURIComponent(rel)}&token=${encodeURIComponent(state.token)}`;
+      `&path=${encodeURIComponent(rel)}&ticket=${encodeURIComponent(state.ticket || '')}`;
     html += `<tr><td>${e.isDir
         ? `<a href="#" data-bb-dir="${esc(rel)}">📁 ${esc(e.name)}</a>`
         : `📄 ${esc(e.name)}`}</td>` +
@@ -1740,7 +1761,7 @@ async function createShareLink() {
 /*================ 媒体灯箱：看原图 / 播放视频 / 听音频 ================*/
 
 function mediaFileUrl(path) {
-  return `/api/media/file?path=${encodeURIComponent(path)}&token=${encodeURIComponent(state.token)}`;
+  return `/api/media/file?path=${encodeURIComponent(path)}&ticket=${encodeURIComponent(state.ticket || '')}`;
 }
 
 function openLightbox(index) {
