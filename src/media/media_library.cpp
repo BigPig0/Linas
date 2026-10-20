@@ -1,6 +1,7 @@
 #include "media_library.h"
 
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iomanip>
 #include <sstream>
@@ -11,6 +12,8 @@
 #include "log.h"
 #include "module_registry.h"
 #include "thumbnail.h"
+
+namespace fs = std::filesystem;
 
 namespace linas {
 
@@ -63,6 +66,8 @@ bool CMediaLibrary::Init(CApplication& app) {
 
 void CMediaLibrary::Start() {
     ScanNow();
+    // 上传队列：每 2 秒看一眼（手机自动上传后秒级入相册，不必等整目录扫描）
+    m_queueTimer = m_app->Scheduler().Every(2000, [this]() { PumpUploadQueue(); });
     if(m_interval > 0) {
         m_scanTimer = m_app->Scheduler().Every(
             static_cast<uint64_t>(m_interval) * 1000,
@@ -74,6 +79,10 @@ void CMediaLibrary::Stop() {
     if(m_scanTimer != 0) {
         m_app->Scheduler().Cancel(m_scanTimer);
         m_scanTimer = 0;
+    }
+    if(m_queueTimer != 0) {
+        m_app->Scheduler().Cancel(m_queueTimer);
+        m_queueTimer = 0;
     }
     m_store.Close();
 }
@@ -140,6 +149,65 @@ std::string CMediaLibrary::ThumbPath(const std::string& srcPath) const {
     std::ostringstream name;
     name << m_thumbDir << "/" << std::hex << h << ".png";
     return name.str();
+}
+
+void CMediaLibrary::IndexFile(const std::string& path) {
+    if(m_scanner == nullptr || m_root.empty())
+        return;
+    std::error_code canonEc;
+    const std::string root = fs::weakly_canonical(fs::path(m_root), canonEc).string();
+    const std::string abs = fs::weakly_canonical(fs::path(path), canonEc).string();
+    if(canonEc || abs.size() <= root.size() || abs.compare(0, root.size(), root) != 0) {
+        LINAS_WARN("上传索引：路径不在媒体目录内，忽略 %s", path.c_str());
+        return;
+    }
+    std::error_code ec;
+    if(!fs::is_regular_file(abs, ec))
+        return;
+    if(!m_scanner->ProbeOne(abs, [this](const MediaFile& file) { OnFile(file); }, []() {})) {
+        LINAS_WARN("上传索引：扫描器忙，稍后重试 %s", abs.c_str());
+    }
+}
+
+void CMediaLibrary::PumpUploadQueue() {
+    const std::string queue = CConfig::Get("Media", "uploadQueue", "./data/media-queue.txt");
+    std::error_code ec;
+    const auto size = fs::file_size(queue, ec);
+    if(ec || size == 0)
+        return;
+    if(size < m_queueOffset)
+        m_queueOffset = 0;                   // 文件被外部清空/替换
+    if(size == m_queueOffset)
+        return;
+
+    std::ifstream in(queue, std::ios::binary);
+    if(!in)
+        return;
+    in.seekg(static_cast<std::streamoff>(m_queueOffset));
+
+    uint64_t consumed = m_queueOffset;
+    std::string line;
+    while(std::getline(in, line)) {
+        const uint64_t next = consumed + line.size() + 1;      // 含换行
+        if(next > size) {
+            // 最后一行还没写完（没有换行）：留着下次读
+            break;
+        }
+        consumed = next;
+        if(line.empty())
+            continue;
+        if(m_scanner != nullptr && m_scanner->Busy()) {
+            // 整目录扫描进行中：offset 不前进，下次重试本条
+            consumed -= (line.size() + 1);
+            break;
+        }
+        IndexFile(line);
+    }
+    if(consumed != m_queueOffset) {
+        m_queueOffset = consumed;
+        LINAS_DEBUG("上传队列已消费到偏移 %llu",
+                    static_cast<unsigned long long>(m_queueOffset));
+    }
 }
 
 void CMediaLibrary::OnFile(const MediaFile& file) {

@@ -38,6 +38,8 @@ public:
 
     /** 立即触发一次扫描（若已在扫描则忽略）。 */
     void ScanNow();
+    /** 立即索引单个文件（WebDAV 上传完成后由上传队列触发；幂等） */
+    void IndexFile(const std::string& path);
 
     /**
      * 运行时重读 `[Media]` 设置（scanDir/scanInterval/incremental/thumbSize/thumbDir）：
@@ -57,10 +59,15 @@ private:
     /** 在工作线程中生成缩略图/探测时长，完成后回到事件循环线程落库。 */
     void QueueThumb(MediaRecord record, bool needThumb = true, bool needDuration = false);
 
+    /** 消费上传队列（linas-share 追加、本进程索引），定时调用 */
+    void PumpUploadQueue();
+
     CApplication*                  m_app = nullptr;
     CMetadataStore                 m_store;
     std::unique_ptr<CMediaScanner> m_scanner;
     uint64_t                       m_scanTimer = 0;
+    uint64_t                       m_queueTimer = 0;
+    uint64_t                       m_queueOffset = 0;
     std::string                    m_root;
     unsigned                       m_interval = 300;
 

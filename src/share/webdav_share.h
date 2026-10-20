@@ -56,7 +56,8 @@ private:
     /** 进行中的流式 PUT：虚拟路径 -> 输出流与真实路径 */
     struct PutState {
         std::shared_ptr<std::ofstream> out;
-        std::string                    fsPath;
+        std::string                    fsPath;   // 正在写的临时文件（失败时清理）
+        std::string                    target;   // 最终目标路径
     };
     std::map<std::string, PutState> m_puts;
     std::string m_lastError;      // 最近一次失败原因（回收站/删除等）

@@ -553,6 +553,17 @@ bool CShareManager::Authenticate(const std::string& name, const std::string& pas
             audit(true, "密码登录成功");
             return true;
         }
+        // 手机自动上传：允许把 full 权限的 API Token 当作 Basic 口令，
+        // 避免在手机上长期保存主口令；用户名必须与 Token 归属一致。
+        if(password.size() == 64) {
+            User tokenUser;
+            if(m_auth->Validate(password, tokenUser) && tokenUser.scope == "full"
+               && tokenUser.name == name) {
+                out = tokenUser;
+                audit(true, "API Token 登录成功（" + service + "）");
+                return true;
+            }
+        }
         audit(false, "密码错误");
         return false;
     }
