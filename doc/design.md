@@ -536,6 +536,9 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   重名自动 `name-2.jpg`，跨盘退化为复制+删除，随后立即入库（含缩略图/时长）并清空空目录。
 - 手机端只需把 WebDAV 指向一个以 `inboxDir` 为根的共享（默认 conf 已提供 `[Share.inbox]`，
   仅开 `services=webdav`），App 里随便建不建子目录都行 —— 最终位置由系统决定。
+- **路径一律绝对化**：`[Media] scanDir`/`thumbDir` 在初始化时按工作目录转绝对路径（并建目录），
+  DB 里只存绝对路径；`/api/media/file` 与 `/api/media/thumb` 对配置根与实际路径都先规范化
+  再判包含 —— 否则相对配置（出厂默认 `./photos`）在跨进程/换 cwd 后会失效。
 - `/api/files/roots` 给前端返回「我的文件 + 各个共享」；`/api/media/config` 返回
   `{scanDir,inboxDir,inboxShare,autoOrganize,filesRoot}`，前端据此显示相册上传按钮。
 
