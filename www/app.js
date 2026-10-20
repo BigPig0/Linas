@@ -377,6 +377,8 @@ async function renderMedia(panel, promise) {
     '</select></label>' +
     (album ? `<button id="albumClear">返回相册（当前：${album}）</button>` : '') +
     '<button id="dedupBtn">重复文件</button>' +
+    '<button id="albumUploadBtn" title="上传到收件箱，系统会按拍摄时间归档到 YYYY/MM">上传到相册</button>' +
+    '<input id="albumUploadInput" type="file" accept="image/*,video/*" multiple hidden>' +
     (by === 'person' ? '<button id="peopleBtn">人物管理</button>' : '') +
     `<label class="albumsel"><input id="onlyFav" type="checkbox"${state.mediaFav ? ' checked' : ''}> 仅收藏</label>` +
     `<label class="albumsel">标签：<select id="tagFilter"><option value="">全部</option>` +
@@ -525,6 +527,33 @@ async function renderMedia(panel, promise) {
       more.querySelector('#galleryMoreBtn').onclick = loadMore;
     }
   }
+  const albumBtn = panel.querySelector('#albumUploadBtn');
+  const albumInput = panel.querySelector('#albumUploadInput');
+  if (albumBtn && albumInput) {
+    albumBtn.onclick = () => albumInput.click();
+    albumInput.onchange = async () => {
+      let info = { inboxShare: '' };
+      try { info = await (await api('/api/media/config')).json(); } catch (e) { /* 忽略 */ }
+      if (!info.inboxShare) {
+        alert('未配置相册收件箱（[Media] inboxDir 或对应共享），无法从网页上传');
+        return;
+      }
+      const files = Array.from(albumInput.files || []);
+      let ok = 0;
+      for (const f of files) {
+        const rel = f.name;
+        try {
+          const res = await api(fileApiUrl('/api/files/upload', info.inboxShare, rel), {
+            method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: f
+          });
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          ok++;
+        } catch (e) { alert('上传 ' + f.name + ' 失败：' + e); }
+      }
+      if (ok) alert(`已上传 ${ok} 个文件到收件箱，系统正在按拍摄时间归档（数秒后出现在相册）`);
+      setTimeout(() => loadTab('media'), 4000);
+    };
+  }
   const peopleBtn = panel.querySelector('#peopleBtn');
   if (peopleBtn) peopleBtn.onclick = () => openPeopleDialog();
   const dedup = panel.querySelector('#dedupBtn');
@@ -557,13 +586,14 @@ async function renderFiles(panel) {
   state.filesShare = state.filesShare || '';
   state.filesPath = state.filesPath || '';
 
+  // 根列表：第一项永远是网盘（key 为空），其后是配置里的共享
   let shares = [];
-  try { shares = await (await api('/api/shares')).json(); } catch (e) { shares = []; }
+  try { shares = await (await api('/api/files/roots')).json(); } catch (e) { shares = []; }
   if (!shares.length) {
-    panel.innerHTML = '<p>暂无共享（请先在「共享」页创建）</p>';
+    panel.innerHTML = '<p>暂无可用位置（请检查 [Files] root 配置）</p>';
     return;
   }
-  const names = shares.map(s => s.name);
+  const names = shares.map(s => s.key);
   if (!names.includes(state.filesShare))
     state.filesShare = names[0];
 
@@ -578,7 +608,8 @@ async function renderFiles(panel) {
   const writable = !!data.writable;
   const crumb = [];
   const parts = (state.filesPath || '').split('/').filter(Boolean);
-  crumb.push(`<a data-crumb="" href="#">${state.filesShare}</a>`);
+  const rootInfo = shares.find(s => s.key === state.filesShare) || { label: state.filesShare };
+  crumb.push(`<a data-crumb="" href="#">${rootInfo.label}</a>`);
   let acc = '';
   parts.forEach((p, i) => {
     acc = acc ? acc + '/' + p : p;
@@ -586,14 +617,15 @@ async function renderFiles(panel) {
   });
 
   let html = '<div class="toolbar files-bar">' +
-    '<label>共享：<select id="filesShare">' +
-    names.map(n => `<option value="${n}"${n === state.filesShare ? ' selected' : ''}>${n}</option>`).join('') +
+    '<label>位置：<select id="filesShare">' +
+    shares.map(r => `<option value="${r.key}"${r.key === state.filesShare ? ' selected' : ''}>` +
+      `${r.kind === 'netdisk' ? r.label + '（网盘）' : r.label}</option>`).join('') +
     '</select></label> ' +
     '<button id="filesUp">上一级</button> <button id="filesRefresh">刷新</button> ' +
     `<button id="filesTrash">${state.filesTrash ? '返回文件' : '回收站'}</button> ` +
     '<button id="filesLinks">分享链接</button> ' +
     (writable ? '<button id="filesMkdir">新建目录</button> ' +
-      '<label class="upload">上传<input id="filesUpload" type="file" multiple hidden></label>' : '') +
+      '<label class="upload" title="上传到当前目录">上传<input id="filesUpload" type="file" multiple hidden></label>' : '') +
     '<span class="muted">路径：' + crumb.join(' / ') + '</span></div>';
 
   if (data.error) {
@@ -707,8 +739,9 @@ async function renderTrash(panel, shares) {
     data = { entries: [], enabled: false, writable: false, error: String(e) };
   }
   let html = '<div class="toolbar files-bar">' +
-    '<label>共享：<select id="filesShare">' +
-    names.map(n => `<option value="${n}"${n === state.filesShare ? ' selected' : ''}>${n}</option>`).join('') +
+    '<label>位置：<select id="filesShare">' +
+    shares.map(r => `<option value="${r.key}"${r.key === state.filesShare ? ' selected' : ''}>` +
+      `${r.kind === 'netdisk' ? r.label + '（网盘）' : r.label}</option>`).join('') +
     '</select></label> ' +
     '<button id="filesTrash">返回文件</button> <button id="filesRefresh">刷新</button> ' +
     (data.writable && data.entries.length ? '<button id="trashEmpty">清空回收站</button> ' : '') +

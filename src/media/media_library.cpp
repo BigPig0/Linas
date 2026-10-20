@@ -7,6 +7,8 @@
 #include <sstream>
 
 #include "config.h"
+#include "exif_parser.h"
+#include "file_signature.h"
 #include "cJSON.h"
 #include "event_bus.h"
 #include "log.h"
@@ -68,6 +70,9 @@ void CMediaLibrary::Start() {
     ScanNow();
     // 上传队列：每 2 秒看一眼（手机自动上传后秒级入相册，不必等整目录扫描）
     m_queueTimer = m_app->Scheduler().Every(2000, [this]() { PumpUploadQueue(); });
+    // 相册自动归档：收件箱里的新照片按拍摄时间移入 <scanDir>/YYYY/MM/
+    if(!CConfig::Get("Media", "inboxDir", "./inbox").empty())
+        m_organizeTimer = m_app->Scheduler().Every(5000, [this]() { OrganizeInbox(); });
     if(m_interval > 0) {
         m_scanTimer = m_app->Scheduler().Every(
             static_cast<uint64_t>(m_interval) * 1000,
@@ -83,6 +88,10 @@ void CMediaLibrary::Stop() {
     if(m_queueTimer != 0) {
         m_app->Scheduler().Cancel(m_queueTimer);
         m_queueTimer = 0;
+    }
+    if(m_organizeTimer != 0) {
+        m_app->Scheduler().Cancel(m_organizeTimer);
+        m_organizeTimer = 0;
     }
     m_store.Close();
 }
@@ -151,6 +160,174 @@ std::string CMediaLibrary::ThumbPath(const std::string& srcPath) const {
     return name.str();
 }
 
+
+/*====================== 相册自动归档（收件箱 → YYYY/MM）======================*/
+
+std::string CMediaLibrary::DateSubdir(int64_t ts) {
+    const std::time_t t = static_cast<std::time_t>(ts > 0 ? ts : std::time(nullptr));
+    std::tm tm{};
+    localtime_r(&t, &tm);
+    char buf[16] = {0};
+    std::snprintf(buf, sizeof(buf), "%04d/%02d", tm.tm_year + 1900, tm.tm_mon + 1);
+    return buf;
+}
+
+std::string CMediaLibrary::UniqueName(const std::string& dir, const std::string& name) {
+    std::error_code ec;
+    const fs::path target = fs::path(dir) / name;
+    if(!fs::exists(target, ec))
+        return name;
+    const fs::path src(name);
+    const std::string stem = src.stem().string();
+    const std::string ext = src.extension().string();
+    for(int i = 2; i < 10000; ++i) {
+        const std::string candidate = stem + "-" + std::to_string(i) + ext;
+        if(!fs::exists(fs::path(dir) / candidate, ec))
+            return candidate;
+    }
+    return stem + "-" + std::to_string(static_cast<long long>(std::time(nullptr))) + ext;
+}
+
+namespace {
+
+/** 同步探测一个文件（格式 + EXIF + 大小/时间）；非媒体返回 false */
+bool ProbeSync(const std::string& path, MediaFile& out) {
+    std::ifstream in(path, std::ios::binary);
+    if(!in)
+        return false;
+    std::vector<char> buffer(static_cast<size_t>(CFileSignature::kProbeSize));
+    in.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+    const int nread = static_cast<int>(in.gcount());
+    if(nread <= 0)
+        return false;
+    MediaKind kind = MediaKind::Unknown;
+    const std::string format = CFileSignature::Detect(buffer.data(), nread, kind);
+    if(format.empty())
+        return false;
+
+    std::error_code ec;
+    out.path = path;
+    out.name = fs::path(path).filename().string();
+    out.format = format;
+    out.kind = kind;
+    out.size = static_cast<uint64_t>(fs::file_size(path, ec));
+    const auto ft = fs::last_write_time(path, ec);
+    if(!ec) {
+        const auto sys = std::chrono::system_clock::now()
+                         + (ft - fs::file_time_type::clock::now());
+        out.mtime = std::chrono::system_clock::to_time_t(sys);
+    }
+    if(format == "jpg" || format == "tif") {
+        CExifParser::Info info;
+        if(CExifParser::Parse(buffer.data(), nread, info)) {
+            out.taken = info.taken;
+            out.latitude = info.latitude;
+            out.longitude = info.longitude;
+        }
+    }
+    return true;
+}
+
+/** 移动文件（同盘 rename；跨盘退化为复制+删除） */
+bool MoveFile(const fs::path& from, const fs::path& to, std::string& error) {
+    std::error_code ec;
+    if(to.has_parent_path())
+        fs::create_directories(to.parent_path(), ec);
+    fs::rename(from, to, ec);
+    if(!ec)
+        return true;
+    std::error_code copyEc;
+    fs::copy_file(from, to, fs::copy_options::overwrite_existing, copyEc);
+    if(copyEc) {
+        error = copyEc.message();
+        return false;
+    }
+    std::error_code rmEc;
+    fs::remove(from, rmEc);
+    return true;
+}
+
+} // namespace
+
+void CMediaLibrary::OrganizeInbox() {
+    if(m_root.empty())
+        return;
+    const std::string inbox = CConfig::Get("Media", "inboxDir", "./inbox");
+    if(inbox.empty())
+        return;
+    std::error_code ec;
+    if(!fs::is_directory(inbox, ec))
+        return;
+
+    // 收集候选（递归：手机 App 可能自己建了子目录；统一按拍摄时间归位）
+    std::vector<fs::path> candidates;
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    for(const auto& entry : fs::recursive_directory_iterator(
+            inbox, fs::directory_options::skip_permission_denied, ec)) {
+        if(ec)
+            break;
+        std::error_code itemEc;
+        if(!entry.is_regular_file(itemEc))
+            continue;
+        const std::string name = entry.path().filename().string();
+        if(name.empty() || name[0] == '.')
+            continue;                            // 跳过点文件（上传中的 .linas-part-*）
+        // 稳定性：刚写入的文件先等 3 秒（FTP/SMB 没有原子落盘）
+        const auto ft = fs::last_write_time(entry.path(), itemEc);
+        if(!itemEc) {
+            const auto sys = std::chrono::system_clock::now()
+                             + (ft - fs::file_time_type::clock::now());
+            if(now - std::chrono::system_clock::to_time_t(sys) < 3)
+                continue;
+        }
+        candidates.push_back(entry.path());
+    }
+
+    int moved = 0;
+    for(const auto& path : candidates) {
+        MediaFile file;
+        if(!ProbeSync(path.string(), file)) {
+            LINAS_DEBUG("归档：非媒体文件，留在收件箱 %s", path.string().c_str());
+            continue;
+        }
+        const int64_t stamp = file.taken > 0 ? file.taken : file.mtime;
+        const fs::path dir = fs::path(m_root) / DateSubdir(stamp);
+        const std::string name = UniqueName(dir.string(), path.filename().string());
+        const fs::path target = dir / name;
+        std::string error;
+        if(!MoveFile(path, target, error)) {
+            LINAS_WARN("归档失败 %s -> %s（%s）", path.string().c_str(),
+                       target.string().c_str(), error.c_str());
+            continue;
+        }
+        file.path = target.string();
+        file.name = name;
+        OnFile(file);                            // 入库 + 缩略图/时长
+        moved++;
+        LINAS_INFO("相册归档: %s -> %s", path.filename().string().c_str(),
+                   target.string().c_str());
+    }
+
+    // 清理收件箱里的空目录（App 自建的日期目录等）
+    if(moved > 0) {
+        std::vector<fs::path> dirs;
+        for(const auto& entry : fs::recursive_directory_iterator(
+                inbox, fs::directory_options::skip_permission_denied, ec)) {
+            if(ec)
+                break;
+            std::error_code itemEc;
+            if(entry.is_directory(itemEc))
+                dirs.push_back(entry.path());
+        }
+        for(auto it = dirs.rbegin(); it != dirs.rend(); ++it) {
+            std::error_code rmEc;
+            fs::remove(*it, rmEc);               // 仅当为空才会成功
+        }
+        if(moved > 0)
+            PublishScan("organized", "", moved, 0, 0);
+    }
+}
+
 void CMediaLibrary::IndexFile(const std::string& path) {
     if(m_scanner == nullptr || m_root.empty())
         return;
@@ -158,7 +335,7 @@ void CMediaLibrary::IndexFile(const std::string& path) {
     const std::string root = fs::weakly_canonical(fs::path(m_root), canonEc).string();
     const std::string abs = fs::weakly_canonical(fs::path(path), canonEc).string();
     if(canonEc || abs.size() <= root.size() || abs.compare(0, root.size(), root) != 0) {
-        LINAS_WARN("上传索引：路径不在媒体目录内，忽略 %s", path.c_str());
+        LINAS_DEBUG("上传索引：路径不在相册目录内，忽略 %s", path.c_str());
         return;
     }
     std::error_code ec;

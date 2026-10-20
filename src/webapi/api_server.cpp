@@ -980,6 +980,32 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
             HandleFileDownload(msg, query, response);
             return;
         }
+        if(path == "/api/files/roots") {
+            cJSON* root = cJSON_CreateArray();
+            {
+                cJSON* item = cJSON_CreateObject();
+                cJSON_AddStringToObject(item, "key", "");
+                cJSON_AddStringToObject(item, "label", "我的文件");
+                cJSON_AddStringToObject(item, "kind", "netdisk");
+                cJSON_AddBoolToObject(item, "writable",
+                                      CConfig::GetBool("Files", "writable", true));
+                cJSON_AddStringToObject(item, "path",
+                                        CConfig::Get("Files", "root", "./files").c_str());
+                cJSON_AddItemToArray(root, item);
+            }
+            for(const auto& share : ParseSharesFromConfig()) {
+                cJSON* item = cJSON_CreateObject();
+                cJSON_AddStringToObject(item, "key", share.name.c_str());
+                cJSON_AddStringToObject(item, "label", share.name.c_str());
+                cJSON_AddStringToObject(item, "kind", "share");
+                cJSON_AddBoolToObject(item, "writable", share.writable);
+                cJSON_AddStringToObject(item, "path", share.path.c_str());
+                cJSON_AddItemToArray(root, item);
+            }
+            SendJson(response, root);
+            cJSON_Delete(root);
+            return;
+        }
         if(path == "/api/files/zip") {
             HandleFilesZip(msg, query, response);
             return;
@@ -1239,6 +1265,34 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
 
     if(path == "/api/logs") {
         HandleLogs(query, response);
+        return;
+    }
+
+    if(path == "/api/media/config") {
+        const std::string scanDir = CConfig::Get("Media", "scanDir", "./photos");
+        const std::string inboxDir = CConfig::Get("Media", "inboxDir", "./inbox");
+        std::string inboxShare;
+        if(!inboxDir.empty()) {
+            std::error_code ec;
+            const std::string inboxAbs = fs::weakly_canonical(fs::path(inboxDir), ec).string();
+            for(const auto& share : ParseSharesFromConfig()) {
+                const std::string shareAbs = fs::weakly_canonical(fs::path(share.path), ec)
+                                                 .string();
+                if(!ec && shareAbs == inboxAbs) {
+                    inboxShare = share.name;
+                    break;
+                }
+            }
+        }
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddStringToObject(root, "scanDir", scanDir.c_str());
+        cJSON_AddStringToObject(root, "inboxDir", inboxDir.c_str());
+        cJSON_AddStringToObject(root, "inboxShare", inboxShare.c_str());
+        cJSON_AddBoolToObject(root, "autoOrganize", !inboxDir.empty());
+        cJSON_AddStringToObject(root, "filesRoot",
+                                CConfig::Get("Files", "root", "./files").c_str());
+        SendJson(response, root);
+        cJSON_Delete(root);
         return;
     }
 
@@ -2886,13 +2940,24 @@ bool CApiServer::ResolveSharePath(const User& user, const std::string& shareName
                                   std::string& fsPath,
                                   uvNetPlus::Http::CHttpResponse& response) {
     CConfig::Reload();                          // 以磁盘配置为准（在线编辑后即时生效）
-    const auto shares = ParseSharesFromConfig();
     bool found = false;
-    for(const auto& item : shares) {
-        if(item.name == shareName) {
-            share = item;
-            found = true;
-            break;
+    if(shareName.empty() || shareName == "@files") {
+        // 网盘：与「共享」是两套东西 —— 单一根目录（[Files] root），任意登录用户可读写，
+        // 上传时由用户自己选择/新建子目录。
+        share.name = "@files";
+        share.path = CConfig::Get("Files", "root", "./files");
+        share.writable = CConfig::GetBool("Files", "writable", true);
+        std::error_code mkEc;
+        fs::create_directories(share.path, mkEc);
+        found = true;
+    }
+    if(!found) {
+        for(const auto& item : ParseSharesFromConfig()) {
+            if(item.name == shareName) {
+                share = item;
+                found = true;
+                break;
+            }
         }
     }
     if(!found || !ShareAllows(user, share, "webdav")) {

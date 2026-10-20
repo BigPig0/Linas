@@ -515,6 +515,30 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   泵会访问已销毁对象——本次修复的一处悬垂）。
 - **转封装可观测性**：`GET /api/media/remux` 返回进行中的任务路径。
 
+### 两套存储：网盘（文件）与相册（照片/视频）
+
+**刻意分开**，互不扫描、互不混杂：
+
+| | 网盘（文件页） | 相册（媒体页） |
+|---|---|---|
+| 根目录 | `[Files] root`（默认 `./files`） | `[Media] scanDir`（默认 `./photos`） |
+| 上传位置 | **用户自己选**（当前目录，可新建/多级） | **系统决定**：`<scanDir>/YYYY/MM/` |
+| 入口 | `/api/files/*`（`share=` 留空）、FTP/SFTP/SMB/WebDAV 共享 | 收件箱自动归档 + `/api/media/*` 浏览 |
+| 内容 | 任意文件（含图片/视频，但**不进相册**） | 仅图片/视频（含 EXIF/GPS/缩略图/AI 标注） |
+| 删除 | 进 `<根>/.linas-trash` | 不提供删除（走文件页或归档前处理） |
+
+- 网盘是一个**单一根**的伪共享：`ResolveSharePath` 对空共享名返回 `[Files] root` 的
+  `ShareDef`（任意登录用户可读写，`[Files] writable=false` 可改只读），因此现有
+  上传/下载/Range/建目录/改名/删除/打包 ZIP/回收站全部复用，无需第二套代码。
+- **相册自动归档**：`[Media] inboxDir`（默认 `./inbox`）是收件箱；
+  `linas-web` 每 5 秒扫描一次，对稳定 ≥3 秒的媒体文件按**拍摄时间**
+  （EXIF `DateTimeOriginal`，缺失用 mtime）移动到 `<scanDir>/YYYY/MM/`，
+  重名自动 `name-2.jpg`，跨盘退化为复制+删除，随后立即入库（含缩略图/时长）并清空空目录。
+- 手机端只需把 WebDAV 指向一个以 `inboxDir` 为根的共享（默认 conf 已提供 `[Share.inbox]`，
+  仅开 `services=webdav`），App 里随便建不建子目录都行 —— 最终位置由系统决定。
+- `/api/files/roots` 给前端返回「我的文件 + 各个共享」；`/api/media/config` 返回
+  `{scanDir,inboxDir,inboxShare,autoOrganize,filesRoot}`，前端据此显示相册上传按钮。
+
 ### 手机相册自动上传（WebDAV）
 
 手机端用第三方自动上传 App（Android：FolderSync / Autosync；iOS：PhotoSync / Documents）
