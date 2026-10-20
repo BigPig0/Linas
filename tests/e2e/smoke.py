@@ -135,8 +135,11 @@ def main():
     for name in ("dup_a.jpg", "dup_b.jpg"):
         with open(os.path.join(media, name), "wb") as f:
             f.write(dup_bytes)
-    fixture = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fixtures",
-                           "sample.mp4")
+    fixtures_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fixtures")
+    exif_fixture = os.path.join(fixtures_dir, "exif_gps.jpg")
+    if os.path.exists(exif_fixture):
+        shutil.copy(exif_fixture, os.path.join(media, "exif_gps.jpg"))
+    fixture = os.path.join(fixtures_dir, "sample.mp4")
     if os.path.exists(fixture):
         shutil.copy(fixture, os.path.join(media, "remux_src.mp4"))
     os.makedirs(os.path.join(media, "docs"), exist_ok=True)
@@ -201,6 +204,18 @@ def main():
         bad = [(p, http("GET", base + p, token=token)[0]) for p in endpoints
                if http("GET", base + p, token=token)[0] != 200]
         check(not bad, "21 个 API 端点全部 200" + ("" if not bad else " -> %s" % bad))
+
+        # ---- EXIF（拍摄时间 + GPS 被扫描进媒体库）----
+        media_list = json.loads(http("GET", base + "/api/media?limit=100", token=token)[1])
+        exif_item = next((m for m in media_list if m["name"] == "exif_gps.jpg"), None)
+        check(exif_item is not None, "EXIF 样本已入媒体库")
+        if exif_item:
+            check(exif_item.get("taken"), "EXIF 拍摄时间已解析（%s）" % exif_item.get("taken"))
+            lat_val = exif_item.get("latitude") or 0.0
+            lon_val = exif_item.get("longitude") or 0.0
+            check(abs(lat_val - 31.23) < 0.02 and abs(lon_val - 121.47) < 0.02,
+                  "EXIF GPS 已解析（%.2f, %.2f）" % (exif_item.get("latitude") or 0,
+                                                    exif_item.get("longitude") or 0))
 
         # ---- 媒体 Range ----
         code, _, hdr = http("GET", base + "/api/media/file?path=" + media + "/pic.jpg",

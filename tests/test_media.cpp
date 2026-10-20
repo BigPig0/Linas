@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "exif_parser.h"
 #include "file_signature.h"
 #include "metadata.h"
 #include "remux.h"
@@ -529,4 +530,44 @@ TEST_CASE(Storage_SelfTestHistory_Parses) {
 
 TEST_CASE(Storage_SelfTestHistory_Empty) {
     CHECK(CStorageManager::ParseSelfTestHistory("no entries here\n").empty());
+}
+
+/*==================== EXIF 解析（fixture: tests/fixtures/exif_gps.jpg）====================*/
+
+namespace {
+
+std::string FixturePath(const std::string& name) {
+    // 测试二进制在 build/Linas/bin/，源码树通过编译期宏定位（见 tests/CMakeLists.txt）
+    return std::string(LINAS_TEST_FIXTURES_DIR) + "/" + name;
+}
+
+std::string ReadBinary(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(in)),
+                       std::istreambuf_iterator<char>());
+}
+
+} // namespace
+
+TEST_CASE(Media_Exif_ParsesMakeModelDateTimeGps) {
+    const std::string data = ReadBinary(FixturePath("exif_gps.jpg"));
+    CHECK(!data.empty());
+    CExifParser::Info info;
+    CHECK(CExifParser::Parse(data.data(), static_cast<int>(data.size()), info));
+    CHECK_EQ(info.make, std::string("LinasCam"));
+    CHECK_EQ(info.model, std::string("Test X1"));
+    CHECK(info.taken > 0);                       // 2026-10-20 09:30:00 本地时间
+    // GPS：31°13'48" N / 121°28'12" E → 31.23 / 121.47
+    CHECK(info.latitude > 31.22 && info.latitude < 31.24);
+    CHECK(info.longitude > 121.46 && info.longitude < 121.48);
+}
+
+TEST_CASE(Media_Exif_RejectsNonExifData) {
+    CExifParser::Info info;
+    CHECK(!CExifParser::Parse(nullptr, 0, info));
+    const std::string junk = "definitely not a jpeg";
+    CHECK(!CExifParser::Parse(junk.data(), static_cast<int>(junk.size()), info));
+    // 有 SOI 但没有 EXIF
+    const std::string soi = std::string("\xFF\xD8\xFF\xD9", 4);
+    CHECK(!CExifParser::Parse(soi.data(), static_cast<int>(soi.size()), info));
 }

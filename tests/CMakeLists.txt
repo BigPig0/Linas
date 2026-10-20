@@ -8,6 +8,8 @@ add_executable(linas_test_runner
     test_backup.cpp)
 
 target_include_directories(linas_test_runner PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_definitions(linas_test_runner PRIVATE
+    LINAS_TEST_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 
 target_link_libraries(linas_test_runner PRIVATE
     linas_core
