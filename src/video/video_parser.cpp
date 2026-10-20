@@ -339,7 +339,9 @@ VideoInfo ParseVideoPath(const std::string& root, const std::string& fsPath) {
         static const std::regex kEpCn(R"(第\s*(\d+)\s*集)");
         static const std::regex kEpSxxEyy(R"(s(\d{1,2})[\s._-]*e(\d{1,4}))",
                                           std::regex::icase);
-        static const std::regex kEpNxM(R"((\d{1,2})x(\d{1,3}))", std::regex::icase);
+        // 必须两侧都不是数字：否则 1280x720 这类分辨率会被误判成 "80x720"（第80季第720集）
+        static const std::regex kEpNxM(R"((?:^|[^\d])(\d{1,2})x(\d{1,3})(?:[^\d]|$))",
+                                       std::regex::icase);
         static const std::regex kEpWord(R"(\b(?:ep|e|episode)\s*(\d{1,4})\b)",
                                         std::regex::icase);
         std::smatch match;
