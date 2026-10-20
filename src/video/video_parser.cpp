@@ -302,6 +302,59 @@ bool IsVideoExtension(const std::string& ext) {
     return false;
 }
 
+bool IsAudioExtension(const std::string& ext) {
+    static const char* const kList[] = {".mp3", ".flac", ".m4a", ".aac", ".ogg", ".oga",
+                                       ".opus", ".wav", ".ape", ".wma", ".aiff"};
+    const std::string lower = ToLower(ext);
+    for(const char* item : kList) {
+        if(lower == item)
+            return true;
+    }
+    return false;
+}
+
+AudioInfo ParseAudioPath(const std::string& root, const std::string& fsPath) {
+    AudioInfo info;
+    std::error_code ec;
+    fs::path rel = fs::relative(fs::path(fsPath), fs::path(root), ec);
+    if(ec || rel.empty())
+        rel = fs::path(fsPath).filename();
+    std::vector<std::string> parts;
+    for(const auto& part : rel)
+        parts.push_back(part.string());
+    if(parts.empty())
+        return info;
+    const std::string file = parts.back();
+    parts.pop_back();
+    // Artist/Album/NN - Title.ext
+    if(parts.size() >= 2) {
+        info.album = Trim(parts.back());
+        info.artist = Trim(parts[parts.size() - 2]);
+    } else if(parts.size() == 1) {
+        info.artist = Trim(parts.front());
+    }
+    std::string stem = fs::path(file).stem().string();
+    // 去掉前导曲目号：01 / 01. / 01- / 1_
+    {
+        static const std::regex kTrack(R"(^\s*(\d{1,3})\s*[-._)]?\s+(.+)$)");
+        std::smatch match;
+        if(std::regex_match(stem, match, kTrack)) {
+            info.trackNo = std::atoi(match.str(1).c_str());
+            stem = match.str(2);
+        }
+    }
+    // 去艺术家前缀（"Artist - Title"）
+    const size_t dash = stem.find(" - ");
+    if(dash != std::string::npos && info.artist.empty()) {
+        info.artist = Trim(stem.substr(0, dash));
+        stem = stem.substr(dash + 3);
+    } else if(dash != std::string::npos && !info.artist.empty()) {
+        stem = stem.substr(dash + 3);
+    }
+    info.title = Trim(stem);
+    return info;
+}
+
 VideoInfo ParseVideoPath(const std::string& root, const std::string& fsPath) {
     VideoInfo info;
     std::error_code ec;

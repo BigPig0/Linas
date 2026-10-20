@@ -38,6 +38,18 @@ VideoInfo ParseVideoPath(const std::string& root, const std::string& fsPath);
 /** 从一段名字里清洗出片名（去发布组/分辨率/编码/语言标记，处理括号中文名） */
 std::string CleanVideoTitle(const std::string& raw);
 
+/** 音频：从目录/文件名解析（Artist/Album/NN - Title.ext；也支持 "Artist - Title.ext"） */
+struct AudioInfo {
+    std::string artist;
+    std::string album;
+    std::string title;
+    int         trackNo = 0;
+};
+AudioInfo ParseAudioPath(const std::string& root, const std::string& fsPath);
+
+/** 是否是音乐库会收录的扩展名（小写，含点） */
+bool IsAudioExtension(const std::string& ext);
+
 /** 剧名归一化键（小写、去掉首尾空白、空白折叠为单个空格） */
 std::string SeriesKeyOf(const std::string& name);
 
