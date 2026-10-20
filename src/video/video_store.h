@@ -77,11 +77,22 @@ public:
 
     /** 列表（kind 空=全部；q 匹配标题/剧名）；sort: added_desc|title|year_desc|mtime_desc */
     std::vector<Item> List(const std::string& kind, const std::string& q,
-                           const std::string& sort, int limit, int offset, long long& total);
+                           const std::string& sort, int limit, int offset, long long& total,
+                           const std::string& album = std::string(),
+                           const std::string& artist = std::string());
     /** 剧集汇总（每个 series_key 一条） */
     std::vector<SeriesRow> ListSeries(const std::string& q, int limit);
     /** 某剧的全部集（按季、集排序） */
     std::vector<Item> ListEpisodes(const std::string& seriesKey);
+    /** 音乐专辑/歌手汇总（by = album | artist） */
+    struct AudioGroup {
+        std::string key;        // 专辑名 / 歌手名
+        std::string artist;
+        long long   trackCount = 0;
+        std::string poster;
+    };
+    std::vector<AudioGroup> ListAudioGroups(const std::string& by, int limit);
+
     /** 最近入库 */
     std::vector<Item> ListRecent(int days, int limit);
     /** 继续观看（有进度、未看完） */

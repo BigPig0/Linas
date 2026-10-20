@@ -20,6 +20,13 @@
 #include "uv.h"
 #include "uvnetplus.h"
 
+#ifdef LINAS_HAS_FFMPEG
+extern "C" {
+#include <libavformat/avformat.h>
+#include <libavutil/dict.h>
+}
+#endif
+
 namespace fs = std::filesystem;
 
 namespace linas {
@@ -141,11 +148,70 @@ std::string FindLocalPoster(const fs::path& video) {
     return std::string();
 }
 
+/** 音频标签（libavformat 元数据）+ 内嵌封面 */
+struct AudioTags {
+    std::string title;
+    std::string artist;
+    std::string album;
+    std::string albumArtist;
+    int         trackNo = 0;
+    int64_t     durationMs = 0;
+    std::string coverPath;      // 抽取出的封面文件（可能为空）
+};
+
+AudioTags ReadAudioTags(const std::string& path, const std::string& posterDir, int64_t idHint) {
+    AudioTags tags;
+#ifdef LINAS_HAS_FFMPEG
+    AVFormatContext* fmt = nullptr;
+    if(avformat_open_input(&fmt, path.c_str(), nullptr, nullptr) < 0)
+        return tags;
+    if(avformat_find_stream_info(fmt, nullptr) < 0) {
+        avformat_close_input(&fmt);
+        return tags;
+    }
+    if(fmt->duration > 0)
+        tags.durationMs = fmt->duration / (AV_TIME_BASE / 1000);
+    AVDictionaryEntry* entry = nullptr;
+    if((entry = av_dict_get(fmt->metadata, "title", nullptr, 0)) != nullptr)
+        tags.title = entry->value;
+    if((entry = av_dict_get(fmt->metadata, "artist", nullptr, 0)) != nullptr)
+        tags.artist = entry->value;
+    if((entry = av_dict_get(fmt->metadata, "album", nullptr, 0)) != nullptr)
+        tags.album = entry->value;
+    if((entry = av_dict_get(fmt->metadata, "album_artist", nullptr, 0)) != nullptr)
+        tags.albumArtist = entry->value;
+    if((entry = av_dict_get(fmt->metadata, "track", nullptr, 0)) != nullptr)
+        tags.trackNo = std::atoi(entry->value);
+    // 内嵌封面（attached_pic）
+    for(unsigned i = 0; i < fmt->nb_streams; ++i) {
+        AVStream* stream = fmt->streams[i];
+        if(!(stream->disposition & AV_DISPOSITION_ATTACHED_PIC))
+            continue;
+        const AVPacket& pic = stream->attached_pic;
+        if(pic.size <= 0)
+            continue;
+        const std::string ext = (pic.data[0] == 0xFF && pic.data[1] == 0xD8) ? ".jpg" : ".png";
+        const std::string file = (fs::path(posterDir)
+                                  / ("a-" + std::to_string(idHint) + ext)).string();
+        std::ofstream out(file, std::ios::binary | std::ios::trunc);
+        if(out.is_open()) {
+            out.write(reinterpret_cast<const char*>(pic.data), pic.size);
+            out.close();
+            tags.coverPath = file;
+        }
+        break;
+    }
+    avformat_close_input(&fmt);
+#endif
+    return tags;
+}
+
 /** 扫描任务（uv_queue_work）：只做文件遍历 + 解析（不碰数据库） */
 struct ScanJob {
     uv_work_t                     req{};
     CVideoLibrary*                self = nullptr;
     std::vector<std::string>      roots;
+    std::vector<std::string>      audioRoots;
     std::vector<CVideoStore::Item> items;
     std::atomic<int>              processed{0};
     int                           total = 0;
@@ -165,6 +231,15 @@ bool CVideoLibrary::Init(CApplication& app) {
             continue;
         }
         m_roots.push_back(abs);
+    }
+    for(const auto& root : SplitList(CConfig::Get("Audio", "roots", ""), ',')) {
+        const std::string abs = AbsPath(root);
+        std::error_code ec;
+        if(abs.empty() || !fs::is_directory(abs, ec)) {
+            LINAS_WARN("音乐库根目录不可用，跳过: %s", root.c_str());
+            continue;
+        }
+        m_audioRoots.push_back(abs);
     }
     m_posterDir = AbsPath(CConfig::Get("Video", "posterDir", "./data/posters"));
     m_scrapeConfig = CVideoScraper::LoadConfig();
@@ -223,12 +298,50 @@ bool CVideoLibrary::ScanNow() {
     job->self = this;
     job->req.data = job;
     job->roots = m_roots;
+    job->audioRoots = m_audioRoots;
 
     uv_queue_work(m_app->Loop(), &job->req,
         [](uv_work_t* req) {
             ScanJob* job = static_cast<ScanJob*>(req->data);
             try {
             std::vector<std::pair<std::string, fs::path>> files;   // (root, file)
+            for(const auto& root : job->audioRoots) {
+                std::error_code ec;
+                for(const auto& entry : fs::recursive_directory_iterator(
+                        root, fs::directory_options::skip_permission_denied, ec)) {
+                    if(ec)
+                        break;
+                    std::error_code itemEc;
+                    if(!entry.is_regular_file(itemEc))
+                        continue;
+                    const std::string name = entry.path().filename().string();
+                    if(name.empty() || name[0] == '.')
+                        continue;
+                    if(!IsAudioExtension(entry.path().extension().string()))
+                        continue;
+                    const AudioInfo info = ParseAudioPath(root, entry.path().string());
+                    CVideoStore::Item row;
+                    std::error_code canonEc;
+                    const std::string canonical =
+                        fs::weakly_canonical(entry.path(), canonEc).string();
+                    row.path = canonEc ? entry.path().string() : canonical;
+                    row.root = root;
+                    row.kind = "audio";
+                    row.title = info.title;
+                    row.artist = info.artist;
+                    row.album = info.album;
+                    row.trackNo = info.trackNo;
+                    row.size = static_cast<int64_t>(fs::file_size(entry.path(), itemEc));
+                    const auto ft = fs::last_write_time(entry.path(), itemEc);
+                    if(!itemEc) {
+                        const auto sys = std::chrono::system_clock::now()
+                                         + (ft - fs::file_time_type::clock::now());
+                        row.mtime = std::chrono::system_clock::to_time_t(sys);
+                    }
+                    job->items.push_back(std::move(row));
+                    job->processed++;
+                }
+            }
             for(const auto& root : job->roots) {
                 std::error_code ec;
                 for(const auto& entry : fs::recursive_directory_iterator(
@@ -350,6 +463,36 @@ void CVideoLibrary::OnScanFinished(std::vector<CVideoStore::Item> items, bool ok
         else
             failed++;
         seen.push_back(item.path);
+    }
+    // 音频：读标签与内嵌封面（在事件循环里做，量不大；失败不影响入库）
+    if(!m_audioRoots.empty()) {
+        long long audioTotal = 0;
+        auto audio = m_store.List("audio", "", "mtime_desc", 2000, 0, audioTotal);
+        int enriched = 0;
+        for(const auto& item : audio) {
+            AudioTags tags = ReadAudioTags(item.path, m_posterDir, item.id);
+            if(tags.title.empty() && tags.artist.empty() && tags.album.empty()
+               && tags.coverPath.empty() && tags.durationMs == 0)
+                continue;
+            CVideoStore::Item updated = item;
+            if(!tags.title.empty())
+                updated.title = tags.title;
+            if(!tags.artist.empty())
+                updated.artist = tags.artist;
+            if(!tags.album.empty())
+                updated.album = tags.album;
+            if(tags.trackNo > 0)
+                updated.trackNo = tags.trackNo;
+            if(tags.durationMs > 0)
+                updated.durationMs = tags.durationMs;
+            if(!tags.coverPath.empty())
+                updated.poster = tags.coverPath;
+            int64_t out = 0;
+            if(m_store.Upsert(updated, out))
+                enriched++;
+        }
+        if(enriched > 0)
+            LINAS_INFO("音乐库：%d 首补全了标签/封面", enriched);
     }
     const int removed = m_store.RemoveMissing(seen);
     m_scanning = false;

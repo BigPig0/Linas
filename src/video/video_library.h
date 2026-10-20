@@ -34,6 +34,7 @@ public:
     CVideoStore& Store() { return m_store; }
     const std::string& PosterDir() const { return m_posterDir; }
     const std::vector<std::string>& Roots() const { return m_roots; }
+    const std::vector<std::string>& AudioRoots() const { return m_audioRoots; }
     /** 路径是否属于影视库根（用于播放/字幕的越权校验） */
     bool IsUnderRoots(const std::string& path) const;
     /** 采样进度（0..100） */
@@ -68,6 +69,7 @@ private:
     CApplication*                  m_app = nullptr;
     CVideoStore                    m_store;
     std::vector<std::string>       m_roots;
+    std::vector<std::string>       m_audioRoots;
     std::string                    m_posterDir;
     unsigned                       m_interval = 3600;
     uint64_t                       m_scanTimer = 0;

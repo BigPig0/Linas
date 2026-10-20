@@ -276,7 +276,9 @@ bool CVideoStore::GetByPath(const std::string& path, Item& out) {
 std::vector<CVideoStore::Item> CVideoStore::List(const std::string& kind,
                                                  const std::string& q,
                                                  const std::string& sort, int limit,
-                                                 int offset, long long& total) {
+                                                 int offset, long long& total,
+                                                 const std::string& album,
+                                                 const std::string& artist) {
     total = 0;
     std::vector<Item> out;
     if(limit <= 0 || limit > 500)
@@ -289,8 +291,13 @@ std::vector<CVideoStore::Item> CVideoStore::List(const std::string& kind,
     if(!q.empty()) {
         const std::string like = Escape(LikeValue(q));
         where += " AND (title LIKE '%" + like + "%' ESCAPE '!' OR series_name LIKE '%"
-                 + like + "%' ESCAPE '!')";
+                 + like + "%' ESCAPE '!' OR artist LIKE '%" + like + "%' ESCAPE '!'"
+                 " OR album LIKE '%" + like + "%' ESCAPE '!')";
     }
+    if(!album.empty())
+        where += " AND album='" + Escape(album) + "'";
+    if(!artist.empty())
+        where += " AND artist='" + Escape(artist) + "'";
     auto count = m_db.Query("SELECT COUNT(*) FROM video_items WHERE " + where + ";");
     if(count != nullptr && count->Next())
         total = count->GetInt64(1);
@@ -362,6 +369,29 @@ std::vector<CVideoStore::Item> CVideoStore::ListEpisodes(const std::string& seri
         Item item;
         FillItem(*r, item);
         out.push_back(std::move(item));
+    }
+    return out;
+}
+
+std::vector<CVideoStore::AudioGroup> CVideoStore::ListAudioGroups(const std::string& by,
+                                                                 int limit) {
+    std::vector<AudioGroup> out;
+    if(limit <= 0 || limit > 500)
+        limit = 200;
+    const std::string column = (by == "artist") ? "artist" : "album";
+    auto r = m_db.Query("SELECT " + column + ",MIN(artist),COUNT(*),MAX(poster) "
+                        "FROM video_items WHERE kind='audio' AND " + column + "<>'' "
+                        "GROUP BY " + column + " ORDER BY " + column + " COLLATE NOCASE "
+                        "LIMIT " + std::to_string(limit) + ";");
+    if(r == nullptr)
+        return out;
+    while(r->Next()) {
+        AudioGroup group;
+        group.key = r->GetString(1);
+        group.artist = r->GetString(2);
+        group.trackCount = r->GetInt64(3);
+        group.poster = r->GetString(4);
+        out.push_back(std::move(group));
     }
     return out;
 }

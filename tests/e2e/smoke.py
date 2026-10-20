@@ -104,6 +104,7 @@ def main():
     fixtures_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fixtures")
     # 影视库：临时目录 + 固定样张（电影 / 剧集 / 字幕）
     videos = os.path.join(work, "videos")
+    audio_dir = os.path.join(work, "audio")
     video_fixture = os.path.join(fixtures_dir, "sample.mp4")
     os.makedirs(os.path.join(videos, "Movie (2019)"), exist_ok=True)
     shutil.copy(video_fixture, os.path.join(videos, "Movie (2019)", "Movie.2019.1080p.mp4"))
@@ -113,6 +114,14 @@ def main():
         shutil.copy(video_fixture, os.path.join(tv_season, "Show第1季第%d集.mp4" % ep))
     with open(os.path.join(tv_season, "Show第1季第1集.srt"), "w", encoding="utf-8") as fh:
         fh.write("1\n00:00:01,000 --> 00:00:02,000\n你好\n")
+
+    # 音乐库：Artist/Album/NN - Title.wav（用 /usr/share/sounds 里的 WAV 复制）
+    audio_album = os.path.join(audio_dir, "Test Artist", "Test Album")
+    os.makedirs(audio_album, exist_ok=True)
+    tone = "/usr/share/sounds/alsa/Front_Center.wav"
+    for idx, name in ((1, "01 - First Song.wav"), (2, "02 - Second Song.wav")):
+        if os.path.exists(tone):
+            shutil.copy(tone, os.path.join(audio_album, name))
 
 
     web_port = free_port()
@@ -138,6 +147,9 @@ def main():
         ("path=./share/public", "path=" + media),
         ("shares=public,private,inbox", "shares=public,inbox"),
         ("root=./files", "root=%s/files" % work),
+        ("[Audio]\n; 音乐库根目录（可多个，逗号分隔）。目录结构建议 Artist/Album/NN - Title.ext；\n"
+         "; 有标签（mp3/flac/m4a 的 title/artist/album）时以标签为准，内嵌封面自动抽取。\nroots=\n",
+         "[Audio]\nroots=%s\n" % audio_dir),
         ("roots=\n", "roots=%s\n" % videos),
         ("posterDir=./data/posters", "posterDir=%s/posters" % work),
         ("usersRoot=./users", "usersRoot=%s/users" % work),
@@ -550,6 +562,34 @@ def main():
                        "watched": True})
             cont = json.loads(http("GET", base + "/api/videos/continue", token=token)[1])
             check(not any(c["id"] == first["id"] for c in cont), "标记看完后移出「继续观看」")
+
+        # ---- 音乐库（Artist/Album/NN - Title，播放与进度复用影视库）----
+        code, body, _ = http("GET", base + "/api/videos/status", token=token)
+        for _ in range(80):
+            time.sleep(0.3)
+            status = json.loads(http("GET", base + "/api/videos/status", token=token)[1])
+            if not status.get("scanning"):
+                break
+        albums = json.loads(http("GET", base + "/api/videos/albums?by=album", token=token)[1])
+        album = next((a for a in albums if a["name"] == "Test Album"), None)
+        check(album is not None and album.get("trackCount") == 2,
+              "音乐库识别专辑（Artist/Album 目录结构）")
+        artists = json.loads(http("GET", base + "/api/videos/albums?by=artist", token=token)[1])
+        check(any(a["name"] == "Test Artist" for a in artists), "音乐库识别歌手")
+        tracks = json.loads(http("GET", base + "/api/videos?kind=audio&limit=20"
+                                 "&album=Test%20Album", token=token)[1]).get("items", [])
+        check(len(tracks) == 2, "按专辑列出曲目")
+        if tracks:
+            first_track = tracks[0]
+            check(first_track.get("title") == "First Song", "曲目名去掉前导序号")
+            check(first_track.get("trackNo") == 1, "曲目号解析")
+            code, body, hdr = http("GET", base + "/api/videos/stream?id=%d" % first_track["id"],
+                                   token=token, raw=True, headers={"Range": "bytes=0-3"})
+            check(code == 206 and body, "音频播放 Range -> 206")
+            http("POST", base + "/api/videos/progress", token=token,
+                 data={"id": first_track["id"], "positionMs": 8000, "durationMs": 60000})
+            cont = json.loads(http("GET", base + "/api/videos/continue", token=token)[1])
+            check(any(c["id"] == first_track["id"] for c in cont), "音乐进度进入继续收听")
 
         # ---- 备份：浏览 / 下载 / 恢复 ----
         code, body, _ = http("POST", base + "/api/backup/tasks", token=token,

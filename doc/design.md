@@ -539,6 +539,17 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - **前端**：「影视」页 = 海报墙（电影/剧集/继续观看/最近添加 + 搜索），剧集点进去是季/集列表，
   点开是内置播放器（HTML5 + Range），每 10 秒上报进度，关闭时再补报一次。
 
+**音乐库（复用影视库）**：`[Audio] roots=` 扫描音频（mp3/flac/m4a/aac/ogg/opus/wav/ape/wma），
+入库为 `kind='audio'`，与电影/剧集共享同一张表、同一套播放/进度/继续收听逻辑。
+
+- 命名解析（`ParseAudioPath`）：`Artist/Album/NN - Title.ext`；也支持 `Artist - Title.ext`；
+  前导曲目号去掉并写入 `track_no`。
+- 标签优先：用 libavformat 读 `title/artist/album/album_artist/track` 覆盖文件名推断，
+  并抽取 **内嵌封面**（`AV_DISPOSITION_ATTACHED_PIC`）到 `posterDir/a-<id>.jpg`；同时探测时长。
+- API：`GET /api/videos?kind=audio`（含 `album=`/`artist=` 过滤）、
+  `GET /api/videos/albums?by=album|artist`（曲目数 + 封面）。
+- 前端：「音乐」页 = 专辑/歌手网格 → 曲目列表 → 复用播放器（含进度、继续收听）。
+
 **在线转码（`src/video/transcoder.*`）**：
 
 - `GET /api/videos/transcode?id=&maxHeight=720&vBitrate=2000&aBitrate=128&start=秒`

@@ -1751,6 +1751,7 @@ std::string CApiServer::NormalizePath(const std::string& rawPath) {
         "/api/files/mkdir", "/api/files/rename", "/api/share-links", "/s",
         "/api/videos", "/api/videos/status", "/api/videos/rescan", "/api/videos/item",
         "/api/videos/scrape", "/api/videos/scrape/status", "/api/videos/transcode",
+        "/api/videos/albums",
         "/api/videos/series", "/api/videos/recent", "/api/videos/continue",
         "/api/videos/poster", "/api/videos/stream", "/api/videos/subtitle",
         "/api/videos/progress",
@@ -3783,6 +3784,14 @@ cJSON* VideoToJson(const CVideoStore::Item& item) {
         cJSON_AddStringToObject(node, "genres", item.genres.c_str());
     if(item.rating > 0)
         cJSON_AddNumberToObject(node, "rating", item.rating);
+    if(item.kind == "audio") {
+        if(!item.artist.empty())
+            cJSON_AddStringToObject(node, "artist", item.artist.c_str());
+        if(!item.album.empty())
+            cJSON_AddStringToObject(node, "album", item.album.c_str());
+        if(item.trackNo > 0)
+            cJSON_AddNumberToObject(node, "trackNo", item.trackNo);
+    }
     cJSON_AddBoolToObject(node, "hasPoster", !item.poster.empty());
     cJSON_AddNumberToObject(node, "durationMs", static_cast<double>(item.durationMs));
     cJSON_AddNumberToObject(node, "size", static_cast<double>(item.size));
@@ -3990,6 +3999,33 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             cJSON_AddItemToArray(arr, node);
         }
         cJSON_AddItemToObject(root, "episodes", arr);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/videos/albums") {
+        const std::string by = UrlDecode(QueryValue(query, "by"));
+        cJSON* root = cJSON_CreateArray();
+        for(const auto& group : store.ListAudioGroups(by == "artist" ? "artist" : "album",
+                                                      QueryInt(query, "limit", 200))) {
+            cJSON* node = cJSON_CreateObject();
+            cJSON_AddStringToObject(node, "key", group.key.c_str());
+            cJSON_AddStringToObject(node, "name", group.key.c_str());
+            cJSON_AddStringToObject(node, "artist", group.artist.c_str());
+            cJSON_AddNumberToObject(node, "trackCount",
+                                    static_cast<double>(group.trackCount));
+            cJSON_AddBoolToObject(node, "hasPoster", !group.poster.empty());
+            if(!group.poster.empty()) {
+                CVideoStore::Item first;
+                long long total = 0;
+                auto items = store.List("audio", "", "title", 1, 0, total, group.key,
+                                        by == "artist" ? group.key : std::string());
+                if(!items.empty())
+                    cJSON_AddNumberToObject(node, "coverId", static_cast<double>(items[0].id));
+            }
+            cJSON_AddItemToArray(root, node);
+        }
         SendJson(response, root);
         cJSON_Delete(root);
         return;
@@ -4233,7 +4269,9 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
     const std::string sort = UrlDecode(QueryValue(query, "sort"));
     long long total = 0;
     const auto items = store.List(kind, q, sort, QueryInt(query, "limit", 60),
-                                  QueryInt(query, "offset", 0), total);
+                                  QueryInt(query, "offset", 0), total,
+                                  UrlDecode(QueryValue(query, "album")),
+                                  UrlDecode(QueryValue(query, "artist")));
     std::vector<int64_t> ids;
     for(const auto& item : items)
         ids.push_back(item.id);
