@@ -296,6 +296,56 @@ def main():
                                                token=token)[1])["entries"]),
                   "重复文件进入回收站")
 
+        # ---- AI 识别结果：拉清单 → 回写 → 人物/物体相册 ----
+        code, body, _ = http("POST", base + "/api/api-tokens", token=token,
+                             data={"name": "e2e-ai", "scope": "ai", "expiresSec": 600})
+        ai_token = json.loads(body).get("token", "") if code == 201 else ""
+        check(bool(ai_token), "创建 ai scope Token")
+        if ai_token:
+            check(http("GET", base + "/api/users", token=ai_token)[0] == 403,
+                  "ai Token 不能访问用户管理（403）")
+            code, body, _ = http("GET", base + "/api/ai/media?model=e2e@1.0&limit=100",
+                                 token=ai_token)
+            ai_items = json.loads(body).get("items", []) if code == 200 else []
+            target = next((w for w in ai_items if w["name"] == "exif_gps.jpg"), None)
+            check(target is not None, "AI 拉到待分析清单")
+            if target:
+                result = {
+                    "model": "e2e@1.0", "path": target["path"],
+                    "size": target["size"], "mtime": target["mtime"], "replace": True,
+                    "items": [
+                        {"kind": "face", "label": "p_e2e", "score": 0.95,
+                         "box": "0.2,0.2,0.2,0.2"},
+                        {"kind": "object", "label": "flower", "score": 0.8},
+                        {"kind": "scene", "label": "garden", "score": 0.7},
+                    ],
+                    "people": [{"key": "p_e2e", "name": "测试人物"}],
+                }
+                code, body, _ = http("POST", base + "/api/ai/results", token=ai_token,
+                                     data={"results": [result]})
+                payload = json.loads(body)
+                check(code == 200 and payload.get("accepted") == 1, "回写 AI 结果")
+                bad = dict(result, size=result["size"] + 1)
+                code, _, _ = http("POST", base + "/api/ai/results", token=ai_token, data=bad)
+                check(code == 400, "版本不一致的结果被拒绝（400）")
+                albums = json.loads(http("GET", base + "/api/media/albums?by=person",
+                                         token=token)[1])
+                check(any(a["label"] == "测试人物" and a["count"] == 1 for a in albums),
+                      "人物相册出现（含计数）")
+                objects = json.loads(http("GET", base + "/api/media/albums?by=object",
+                                          token=token)[1])
+                check(any(a["label"] == "flower" for a in objects), "物体相册出现")
+                people = json.loads(http("GET", base + "/api/media/people", token=token)[1])
+                person = next((p for p in people if p["name"] == "测试人物"), None)
+                check(person is not None, "人物列表含该人物")
+                if person:
+                    person_media = json.loads(http("GET", base + "/api/media?person=%d"
+                                                   % person["id"], token=token)[1])
+                    check(any(m["name"] == "exif_gps.jpg" for m in person_media),
+                          "按人物过滤返回照片")
+                    check(any("face:测试人物" in (m.get("ai") or []) for m in person_media),
+                          "照片带 face 标签（已用人物名）")
+
         # ---- 备份：浏览 / 下载 / 恢复 ----
         code, body, _ = http("POST", base + "/api/backup/tasks", token=token,
                              data={"name": "e2e_bk", "source": media,
