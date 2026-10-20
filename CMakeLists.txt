@@ -49,6 +49,13 @@ include(LinasDeps)
 # ---- 选项目录 ----
 option(LINAS_BUILD_APPS "构建 Linas 可执行程序" ON)
 option(LINAS_BUILD_TESTS "构建 Linas 测试（单元 + 端到端冒烟）" ON)
+option(LINAS_COVERAGE "启用 gcov 覆盖率统计（Debug/-O0，仅用于 scripts/coverage.sh）" OFF)
+
+if(LINAS_COVERAGE)
+    message(STATUS "Linas: 覆盖率构建（-O0 -g --coverage）")
+    add_compile_options(-O0 -g --coverage -fno-inline)
+    add_link_options(--coverage)
+endif()
 
 add_subdirectory(src)
 if(LINAS_BUILD_APPS)
@@ -69,18 +76,18 @@ install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/conf/linas.conf
     DESTINATION ${CMAKE_INSTALL_SYSCONFDIR}/linas)
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/conf/uvlogplus.properties
     DESTINATION ${CMAKE_INSTALL_SYSCONFDIR}/linas)
-install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/conf/ssh_host_rsa_key
-              ${CMAKE_CURRENT_SOURCE_DIR}/conf/ssh_host_rsa_key.pub
-    DESTINATION ${CMAKE_INSTALL_SYSCONFDIR}/linas
-    OPTIONAL)
-install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/conf/authorized_keys.d
-    DESTINATION ${CMAKE_INSTALL_SYSCONFDIR}/linas/authorized_keys.d
-    OPTIONAL)
+# 注意：**不打包** SSH 主机私钥与用户的 authorized_keys ——
+#   * 主机密钥由程序首次启动时用 ssh-keygen 生成（见 CShareManager）；
+#   * authorized_keys 属于运行期数据，由管理员自行放入 conf/authorized_keys.d/。
+# 这里只保证目录存在（空目录），避免运行期因缺目录报错。
+install(DIRECTORY DESTINATION ${CMAKE_INSTALL_SYSCONFDIR}/linas/authorized_keys.d)
 install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/www/
     DESTINATION ${CMAKE_INSTALL_DATADIR}/linas/www)
 # 文档
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/doc/design.md
+              ${CMAKE_CURRENT_SOURCE_DIR}/doc/api.md
               ${CMAKE_CURRENT_SOURCE_DIR}/doc/testing.md
+              ${CMAKE_CURRENT_SOURCE_DIR}/doc/install.md
     DESTINATION ${CMAKE_INSTALL_DOCDIR})
 # systemd 单元（模板：安装脚本会替换前缀）
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/packaging/systemd/linas-web.service

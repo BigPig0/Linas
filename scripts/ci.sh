@@ -29,7 +29,7 @@ done
 step "构建 Linas（-j$JOBS）"
 cmake -S "$ROOT" -B "$BUILD_ROOT/Linas" \
       -DCMAKE_INSTALL_PREFIX="$INSTALL" -DCMAKE_BUILD_TYPE=Release \
-      -DLINAS_BUILD_TESTS=ON > /tmp/linas_ci_configure.log 2>&1 \
+      -DLINAS_BUILD_TESTS=ON -DLINAS_COVERAGE=OFF > /tmp/linas_ci_configure.log 2>&1 \
     && cmake --build "$BUILD_ROOT/Linas" -j "$JOBS" > /tmp/linas_ci_build.log 2>&1 \
     && ok "构建完成" \
     || { bad "构建失败（日志 /tmp/linas_ci_build.log）"; tail -30 /tmp/linas_ci_build.log; exit 1; }

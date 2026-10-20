@@ -24,3 +24,4 @@ conf/authorized_keys.d/
 .vscode/
 conf/*.restart
 conf/*.share-state
+dist/

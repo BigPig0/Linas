@@ -36,16 +36,26 @@ while [ $# -gt 0 ]; do
 done
 
 [ -n "$PREFIX" ] || PREFIX="$PREFIX_DEFAULT"
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-[ -n "$SRC" ] || SRC="$ROOT/packaging/stage"
+# 脚本所在目录：发行包里是解压根目录（与 prefix/ 同级），源码树里是 packaging/
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+if [ -z "$SRC" ]; then
+    if [ -d "$SCRIPT_DIR/prefix" ]; then
+        SRC="$SCRIPT_DIR/prefix"          # 发行包
+    elif [ -d "$SCRIPT_DIR/stage" ]; then
+        SRC="$SCRIPT_DIR/stage"           # 源码树 packaging/stage
+    else
+        SRC="$SCRIPT_DIR/../packaging/stage"
+    fi
+fi
 
 if [ ! -d "$SRC" ]; then
     cat >&2 <<EOF
 找不到安装内容: $SRC
 
 请先生成安装内容（二选一）：
-  1) cmake --install <build-dir> --prefix "$SRC"
-  2) cmake --install <build-dir> --prefix "\$HOME/install"，再用 --src 指定
+  1) 发行包：把本脚本与 prefix/ 放在同一目录（解压 tarball 即如此）
+  2) 源码树：cmake --install <build-dir> --prefix "$SRC"，或用 --src 指定
 EOF
     exit 1
 fi
@@ -81,7 +91,7 @@ if [ -d "$SRC/etc/linas" ]; then
     done
 fi
 
-mkdir -p "$PREFIX/data" "$PREFIX/log"
+mkdir -p "$PREFIX/data" "$PREFIX/log" "$PREFIX/conf/authorized_keys.d"
 
 if [ "$CREATE_USER" = "1" ] && [ "$(id -u)" = "0" ]; then
     if ! id linas >/dev/null 2>&1; then
@@ -101,6 +111,7 @@ if [ "$WITH_SYSTEMD" = "1" ]; then
     UNIT_DIR=/etc/systemd/system
     for unit in linas-web.service linas-share.service; do
         src_unit="$SRC/share/linas/systemd/$unit"
+        [ -f "$src_unit" ] || src_unit="$SCRIPT_DIR/systemd/$unit"
         [ -f "$src_unit" ] || src_unit="$ROOT/packaging/systemd/$unit"
         sed "s#/opt/linas#$PREFIX#g" "$src_unit" > "$UNIT_DIR/$unit"
         echo "  安装 unit: $UNIT_DIR/$unit"
@@ -114,3 +125,4 @@ echo "完成。启动："
 echo "  $PREFIX/bin/linas-web   --config $PREFIX/conf/linas.conf --log-config $PREFIX/conf/uvlogplus.properties"
 echo "  $PREFIX/bin/linas-share --config $PREFIX/conf/linas.conf --log-config $PREFIX/conf/uvlogplus.properties"
 echo "首次启动若 conf 中 adminPassword 为空，浏览器打开 http://<host>:8080/ 会引导设置管理员口令。"
+echo "SFTP 主机密钥（conf/ssh_host_rsa_key）在首次启动时自动生成（需要 ssh-keygen）。"
