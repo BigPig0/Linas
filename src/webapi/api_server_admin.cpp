@@ -1869,6 +1869,37 @@ void CApiServer::HandleMetrics(uvNetPlus::Http::CHttpResponse& response) {
             << "\",status=\"" << kv.first.substr(p2 + 1) << "\"} " << kv.second << "\n";
     }
 
+    // HTTP 请求耗时直方图（按方法/归一化路径）
+    {
+        static const int64_t kBuckets[] = {5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000};
+        const size_t bucketCount = sizeof(kBuckets) / sizeof(kBuckets[0]);
+        out << "# HELP linas_http_request_duration_seconds HTTP 请求处理耗时（秒）\n"
+               "# TYPE linas_http_request_duration_seconds histogram\n";
+        for(const auto& kv : m_reqDurations) {
+            if(kv.second.size() != bucketCount + 1)
+                continue;
+            const size_t sep = kv.first.find('|');
+            if(sep == std::string::npos)
+                continue;
+            const std::string method = kv.first.substr(0, sep);
+            const std::string path = kv.first.substr(sep + 1);
+            uint64_t cumulative = 0;
+            for(size_t i = 0; i < bucketCount; ++i) {
+                cumulative += kv.second[i];
+                out << "linas_http_request_duration_seconds_bucket{method=\"" << method
+                    << "\",path=\"" << path << "\",le=\"" << (kBuckets[i] / 1000.0)
+                    << "\"} " << cumulative << "\n";
+            }
+            out << "linas_http_request_duration_seconds_bucket{method=\"" << method
+                << "\",path=\"" << path << "\",le=\"+Inf\"} " << kv.second.back() << "\n";
+            out << "linas_http_request_duration_seconds_sum{method=\"" << method
+                << "\",path=\"" << path << "\"} "
+                << (kv.second.back() / 1000.0) << "\n";
+            out << "linas_http_request_duration_seconds_count{method=\"" << method
+                << "\",path=\"" << path << "\"} " << kv.second.back() << "\n";
+        }
+    }
+
     const std::string body = out.str();
     response.SetHeader("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
     response.End(body);

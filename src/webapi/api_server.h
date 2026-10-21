@@ -118,7 +118,9 @@ private:
      */
     void HandleMetrics(uvNetPlus::Http::CHttpResponse& response);
     /** 请求计数（在 Handle 末尾调用；path 已归一化） */
-    void CountRequest(const std::string& method, const std::string& path, int status);
+    /** 记录一次请求（计数 + 耗时直方图；durationMs 为处理耗时） */
+    void CountRequest(const std::string& method, const std::string& path, int status,
+                      int64_t durationMs = 0);
     /**
      * 需重启项的优雅重启（仅管理员）：POST /api/settings/restart
      * body: {"target":"share"|"web"|"all"}；share 立即重启 FTP/WebDAV/SFTP/SMB 监听，
@@ -360,7 +362,9 @@ private:
     std::map<const void*, std::shared_ptr<UploadState>> m_uploads;
     double                                       m_geoRadiusKm = 50;
     /** 请求计数：<方法>|<归一化路径>|<状态码> -> 次数 */
-    std::map<std::string, uint64_t>              m_reqCounts;
+    std::map<std::string, uint64_t>                m_reqCounts;
+    /** 请求耗时直方图：key = method|path → 各桶计数（单位 ms） */
+    std::map<std::string, std::vector<uint64_t>>   m_reqDurations;
     unsigned                                     m_metricInterval = 300;   // 趋势采样周期（秒；0=关）
     int                                          m_metricRetentionDays = 7; // 趋势保留天数
     uint64_t                                     m_metricTimer = 0;

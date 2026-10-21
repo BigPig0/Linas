@@ -86,11 +86,23 @@ void CApiServer::Broadcast(const std::string& topic, const std::string& payload)
     }
 }
 
-void CApiServer::CountRequest(const std::string& method, const std::string& path, int status) {
+void CApiServer::CountRequest(const std::string& method, const std::string& path, int status,
+                               int64_t durationMs) {
     if(path == "/metrics")
         return;                              // 抓取本身不计入
     const std::string key = method + "|" + path + "|" + std::to_string(status);
     m_reqCounts[key]++;
+    // 耗时直方图（桶：5/10/25/50/100/250/500/1000/2500/5000 ms）
+    static const int64_t kBuckets[] = {5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000};
+    const std::string durKey = method + "|" + path;
+    auto& buckets = m_reqDurations[durKey];
+    if(buckets.empty())
+        buckets.assign(sizeof(kBuckets) / sizeof(kBuckets[0]) + 1, 0);   // 末位为 +Inf/总和
+    size_t idx = 0;
+    while(idx < sizeof(kBuckets) / sizeof(kBuckets[0]) && durationMs > kBuckets[idx])
+        ++idx;
+    buckets[idx]++;
+    buckets.back() += static_cast<uint64_t>(durationMs);   // 末位累加总耗时
 }
 
 void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
@@ -1221,31 +1233,45 @@ bool CApiServer::HasAccess(const User& user, const std::string& path,
 }
 
 void CApiServer::HealthSummary(cJSON* root) {
-    // 状态判定：任一条件成立即 degraded —— 磁盘可用 <10%、SMART FAILED、启用的备份任务上次失败
+    // 状态判定：任一规则命中即 degraded。阈值与开关可配（[Notify]）：
+    //   diskFreePercent=10  磁盘可用低于该百分比
+    //   smartFail=true      SMART 判定为 FAILED
+    //   smartWarn=true      SMART 触发告警阈值（温度/重映射/待映射）
+    //   backupFail=true     已启用的备份任务上次失败
     bool degraded = false;
     std::vector<std::string> reasons;
+    const int diskFreePercent = CConfig::GetInt("Notify", "diskFreePercent", 10);
+    const bool smartFailRule = CConfig::GetBool("Notify", "smartFail", true);
+    const bool smartWarnRule = CConfig::GetBool("Notify", "smartWarn", true);
+    const bool backupFailRule = CConfig::GetBool("Notify", "backupFail", true);
 
     if(auto* storage = dynamic_cast<CStorageManager*>(m_app->FindModule("storage"))) {
         for(const auto& disk : storage->Disks()) {
-            if(disk.totalBytes > 0 && disk.freeBytes * 10 < disk.totalBytes) {
+            if(diskFreePercent > 0 && disk.totalBytes > 0
+               && disk.freeBytes * 100
+                      < static_cast<uint64_t>(disk.totalBytes)
+                            * static_cast<uint64_t>(diskFreePercent)) {
                 degraded = true;
-                reasons.push_back("磁盘空间不足: " + disk.mountPoint);
+                reasons.push_back("磁盘空间不足: " + disk.mountPoint + "（可用低于 "
+                                  + std::to_string(diskFreePercent) + "%）");
             }
             const SmartInfo smart = storage->CachedSmart(disk.name);
-            if(smart.available && smart.health == "FAILED") {
+            if(smartFailRule && smart.available && smart.health == "FAILED") {
                 degraded = true;
                 reasons.push_back("磁盘 SMART 失败: " + disk.name);
-            } else if(smart.available && smart.health == "WARN") {
+            } else if(smartWarnRule && smart.available && smart.health == "WARN") {
                 degraded = true;                       // 触发阈值（温度/重映射/待映射）
                 reasons.push_back("磁盘 SMART 告警: " + disk.name + "（" + smart.detail + "）");
             }
         }
     }
-    if(auto* backup = dynamic_cast<CBackupManager*>(m_app->FindModule("backup"))) {
-        for(const auto& t : backup->ListTasks()) {
-            if(t.enabled && !t.lastError.empty()) {
-                degraded = true;
-                reasons.push_back("备份任务失败: " + t.name);
+    if(backupFailRule) {
+        if(auto* backup = dynamic_cast<CBackupManager*>(m_app->FindModule("backup"))) {
+            for(const auto& t : backup->ListTasks()) {
+                if(t.enabled && !t.lastError.empty()) {
+                    degraded = true;
+                    reasons.push_back("备份任务失败: " + t.name);
+                }
             }
         }
     }
@@ -1475,7 +1501,13 @@ void CApiServer::StartWebServer() {
     m_server->OnRequest = [this](uvNetPlus::Http::CHttpServer&,
                                  uvNetPlus::Http::CHttpMsg& msg,
                                  uvNetPlus::Http::CHttpResponse& response) {
+        const int64_t startMs = static_cast<int64_t>(std::chrono::duration_cast<
+            std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+            .count());
         Handle(msg, response);
+        const int64_t costMs = static_cast<int64_t>(std::chrono::duration_cast<
+            std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+            .count()) - startMs;
         // 请求计数（Prometheus /metrics）：状态码由各处理器写入 response
         static const char* kMethods[] = {"OPTIONS", "HEAD", "GET", "POST", "PUT", "DELETE",
                                         "TRACE", "CONNECT", "PROPFIND", "PROPPATCH",
@@ -1483,7 +1515,8 @@ void CApiServer::StartWebServer() {
         const int mi = static_cast<int>(msg.method);
         const std::string method = (mi >= 0 && mi < static_cast<int>(sizeof(kMethods) / sizeof(kMethods[0])))
                                        ? kMethods[mi] : "OTHER";
-        CountRequest(method, NormalizePath(msg.path), response.statusCode ? response.statusCode : 200);
+        CountRequest(method, NormalizePath(msg.path),
+                     response.statusCode ? response.statusCode : 200, costMs);
     };
     // 文件上传：在请求头阶段接管请求体（流式写盘，不在内存里攒整个文件）
     m_server->OnRequestHeaders = [this](uvNetPlus::Http::CHttpServer&,

@@ -544,6 +544,23 @@ def main():
                        headers={"Authorization": "Bearer " + ticket})[0] in (401, 403),
                   "票据不得用于写操作")
 
+        # ---- Prometheus 指标：请求计数 + 耗时直方图 ----
+        code, body, _ = http("GET", base + "/metrics", token=token, raw=True)
+        metrics = body.decode(errors="replace") if isinstance(body, bytes) else str(body)
+        check(code == 200 and "linas_http_requests_total{" in metrics,
+              "/metrics 暴露请求计数")
+        check("linas_http_request_duration_seconds_bucket{" in metrics
+              and "linas_http_request_duration_seconds_count{" in metrics,
+              "/metrics 暴露请求耗时直方图")
+        check("linas_media_files" in metrics, "/metrics 含媒体条目数")
+
+        # ---- 健康状态：告警规则可配（阈值来自 [Notify]）----
+        code, body, _ = http("GET", base + "/api/health")
+        health = json.loads(body) if code == 200 else {}
+        check(code == 200 and health.get("status") in ("ok", "degraded"),
+              "健康状态可读（%s）" % health.get("status"))
+        check(isinstance(health.get("issues"), list), "健康状态含 issues 列表")
+
         # ---- 审计：登录失败的用户名原样落库（前端负责转义，接口不得 500）----
         xss_name = "<img src=x onerror=alert(1)>"
         code, _, _ = http("POST", base + "/api/login", {"username": xss_name, "password": "x"})

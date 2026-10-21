@@ -557,6 +557,22 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - **分享链接口令限速**：公开链接的口令错误 5 分钟内累计 8 次即拒绝；会话值改用 CSPRNG
   （此前用 `std::rand()`，可预测）。
 
+### 可观测性：请求耗时 + 可配置的告警规则
+
+- **请求耗时直方图**：`/metrics` 新增 `linas_http_request_duration_seconds`
+  （Prometheus histogram，桶 5ms…5s，标签 method/path 归一化路径），
+  在 HTTP 处理器入口/出口取时；异步响应（上传/转码）统计的是**处理耗时**而非完整传输耗时。
+- **告警规则可配**（`[Notify]`）：
+  | 键 | 默认 | 含义 |
+  |---|---|---|
+  | `diskFreePercent` | 10 | 磁盘可用低于该百分比即降级告警（0=不检查） |
+  | `smartFail` | true | SMART 判定 FAILED 即告警 |
+  | `smartWarn` | true | SMART 触发阈值（温度/重映射/待映射）即告警 |
+  | `backupFail` | true | 已启用的备份任务上次失败即告警 |
+  | `silenceSec` | 3600 | **静默期**：同一标题在窗口内只通知一次（0=不静默） |
+- 此前阈值（磁盘 10%、SMART、备份失败）写死在代码里，且同一原因会反复通知；现在阈值可调、
+  静默期可控（`CNotifier::Notify` 记录每个标题的上次发送时间）。
+
 ### 大库性能（10 万级媒体）
 
 - **相册列表的 N+1**：封面此前是「每个分组一次 QueryMedia」（分组条件 + 排序）→

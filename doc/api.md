@@ -40,7 +40,7 @@
 | GET | `/api/settings` | 管理员 | 可在线修改项 + 需重启项 + 生效端口 |
 | POST | `/api/settings` | 管理员 | 修改 media/storage/web/auth 设置并热应用 |
 | POST | `/api/settings/restart` | 管理员 | `{target:"share"|"web"|"all"}` 优雅重启 |
-| GET | `/metrics` | metricsToken 或管理员令牌 | Prometheus 文本指标 |
+| GET | `/metrics` | metricsToken 或管理员令牌 | Prometheus 文本指标（含 `linas_http_request_duration_seconds` 耗时直方图） |
 | GET | `/api/metrics/history?hours=&points=` | 管理员 | 容量/索引趋势（分桶平均） |
 | GET | `/api/metrics/history?scope=volume&name=&hours=` | 管理员 | 卷用量趋势（used/total 采样） |
 | GET | `/api/audit?limit=&offset=&user=` | 管理员 | 审计记录 |
