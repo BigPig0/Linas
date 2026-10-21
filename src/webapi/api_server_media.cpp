@@ -891,6 +891,107 @@ void CApiServer::HandleMediaMeta(uvNetPlus::Http::CHttpMsg& msg, const std::stri
         return;
     }
 
+    // 批量收藏/标签：减少多选时的请求风暴；逐项校验图库权限，失败项单独返回
+    if(path == "/api/media/batch") {
+        cJSON* body = cJSON_Parse(msg.content.c_str());
+        if(body == nullptr) {
+            SendError(response, 400, "invalid json");
+            return;
+        }
+        cJSON* actionItem = cJSON_GetObjectItemCaseSensitive(body, "action");
+        cJSON* pathsItem = cJSON_GetObjectItemCaseSensitive(body, "paths");
+        if(!cJSON_IsString(actionItem) || !cJSON_IsArray(pathsItem)) {
+            cJSON_Delete(body);
+            SendError(response, 400, "需要 action 与 paths");
+            return;
+        }
+        const std::string action = actionItem->valuestring;
+        std::vector<std::string> paths;
+        const int pathCount = cJSON_GetArraySize(pathsItem);
+        for(int i = 0; i < pathCount; ++i) {
+            cJSON* item = cJSON_GetArrayItem(pathsItem, i);
+            if(cJSON_IsString(item) && item->valuestring[0] != '\0')
+                paths.push_back(item->valuestring);
+        }
+        std::vector<std::string> tags;
+        if(action == "addTags") {
+            cJSON* tagsItem = cJSON_GetObjectItemCaseSensitive(body, "tags");
+            if(cJSON_IsArray(tagsItem)) {
+                const int tagCount = cJSON_GetArraySize(tagsItem);
+                for(int i = 0; i < tagCount; ++i) {
+                    cJSON* item = cJSON_GetArrayItem(tagsItem, i);
+                    if(cJSON_IsString(item) && item->valuestring[0] != '\0')
+                        tags.push_back(item->valuestring);
+                }
+            }
+            if(tags.size() > 32) {
+                cJSON_Delete(body);
+                SendError(response, 400, "tags 最多 32 个");
+                return;
+            }
+            if(tags.empty()) {
+                cJSON_Delete(body);
+                SendError(response, 400, "缺少 tags");
+                return;
+            }
+        }
+        cJSON_Delete(body);
+        if(action != "favorite" && action != "unfavorite" &&
+           action != "addTags" && action != "clearTags") {
+            SendError(response, 400, "未知批量操作");
+            return;
+        }
+        if(paths.empty() || paths.size() > 500) {
+            SendError(response, 400, "paths 数量需在 1-500 之间");
+            return;
+        }
+
+        // 追加标签需要先取现有标签（按用户隔离），一次批量查询避免逐项回表
+        std::map<std::string, std::vector<std::string>> existing;
+        if(action == "addTags")
+            existing = m_store.TagsFor(paths, m_currentUser);
+
+        int updated = 0;
+        cJSON* failed = cJSON_CreateArray();
+        for(const auto& file : paths) {
+            if(!CanAccessLib(m_store.LibIdOfPath(file))) {
+                cJSON_AddItemToArray(failed, cJSON_CreateString(file.c_str()));
+                continue;
+            }
+            bool ok = false;
+            if(action == "favorite" || action == "unfavorite") {
+                ok = m_store.SetFavorite(file, action == "favorite", m_currentUser);
+            } else if(action == "addTags") {
+                std::vector<std::string> merged = existing.count(file)
+                    ? existing[file] : std::vector<std::string>();
+                for(const auto& tag : tags) {
+                    if(std::find(merged.begin(), merged.end(), tag) == merged.end())
+                        merged.push_back(tag);
+                }
+                ok = m_store.SetTags(file, merged, m_currentUser);
+            } else {  // clearTags
+                ok = m_store.SetTags(file, {}, m_currentUser);
+            }
+            if(ok)
+                updated++;
+            else
+                cJSON_AddItemToArray(failed, cJSON_CreateString(file.c_str()));
+        }
+        const int failedCount = cJSON_GetArraySize(failed);
+        AuditAdmin("media.batch." + action,
+                   std::to_string(updated) + "/" + std::to_string(paths.size()) + " 项",
+                   updated > 0,
+                   failedCount ? std::to_string(failedCount) + " 项失败" : "");
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "ok", failedCount == 0);
+        cJSON_AddStringToObject(root, "action", action.c_str());
+        cJSON_AddNumberToObject(root, "updated", updated);
+        cJSON_AddItemToObject(root, "failed", failed);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
     SendError(response, 404, "not found");
 }
 

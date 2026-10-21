@@ -411,7 +411,8 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
     }
 
     // ---- 媒体收藏/标签（POST，登录用户）----
-    if(path.rfind("/api/media/favorite", 0) == 0 || path.rfind("/api/media/tags", 0) == 0) {
+    if(path.rfind("/api/media/favorite", 0) == 0 || path.rfind("/api/media/tags", 0) == 0 ||
+       path == "/api/media/batch") {
         HandleMediaMeta(msg, path, query, response);
         return;
     }
@@ -1372,7 +1373,7 @@ std::string CApiServer::NormalizePath(const std::string& rawPath) {
         "/api/health", "/api/login", "/api/logout", "/api/refresh", "/api/system",
         "/api/logs", "/api/audit", "/api/audit/export", "/api/audit/prune", "/api/disks",
         "/api/metrics/history", "/api/media", "/api/media/file", "/api/media/albums",
-        "/api/media/thumb", "/api/shares", "/api/shares/update", "/api/users",
+        "/api/media/thumb", "/api/media/batch", "/api/shares", "/api/shares/update", "/api/users",
         "/api/backup/tasks", "/api/backup/tasks/update", "/api/backup/run",
         "/api/backup/history", "/api/backup/browse", "/api/backup/download",
         "/api/backup/restore", "/api/backup/verify", "/api/backup/verify/history",

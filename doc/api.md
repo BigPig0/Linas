@@ -131,6 +131,7 @@
 | GET | `/api/media/file?path=` | 登录 | 原文件（Range/206；限制在 scanDir 内） |
 | POST | `/api/media/favorite` | 登录 | 收藏/取消 `{path,favorite}`（**按用户隔离**） |
 | POST | `/api/media/tags` | 登录 | 设置标签 `{path,tags:[]}`（**按用户隔离**） |
+| POST | `/api/media/batch` | 登录 | 批量 `{action:favorite|unfavorite|addTags|clearTags,paths:[],tags:[]}`（paths ≤500、tags ≤32；逐项校验权限，返回 `{updated,failed[]}`） |
 | POST | `/api/media/remux` | 登录 | 转封装为 mp4（`{path}`，后台执行；只重排容器不重新编码，输出不覆盖已有文件） |
 | GET | `/api/media/remux` | 登录 | 进行中的转封装任务列表 |
 | GET | `/api/media/people` | 登录 | 人物列表（id/key/name/cover/coverThumb/count） |

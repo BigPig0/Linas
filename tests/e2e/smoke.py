@@ -455,6 +455,45 @@ def main():
                   "EXIF GPS 已解析（%.2f, %.2f）" % (exif_item.get("latitude") or 0,
                                                     exif_item.get("longitude") or 0))
 
+        # ---- 媒体批量操作（多选：收藏/标签；逐项校验权限）----
+        batch_paths = [m["path"] for m in media_list if m.get("path")][:2]
+        check(len(batch_paths) == 2, "媒体列表可用于批量操作")
+        if len(batch_paths) == 2:
+            code, body, _ = http("POST", base + "/api/media/batch", token=token,
+                                 data={"action": "favorite", "paths": batch_paths})
+            r = json.loads(body)
+            check(code == 200 and r.get("updated") == 2 and not r.get("failed"),
+                  "批量收藏 2 项")
+            favs = json.loads(http("GET", base + "/api/media?fav=1&limit=100", token=token)[1])
+            fav_set = {f["path"] for f in favs}
+            check(all(p in fav_set for p in batch_paths), "批量收藏已生效")
+            code, body, _ = http("POST", base + "/api/media/batch", token=token,
+                                 data={"action": "addTags", "paths": batch_paths,
+                                       "tags": ["e2e", "batch"]})
+            check(code == 200 and json.loads(body).get("updated") == 2, "批量追加标签")
+            tagged = json.loads(http("GET", base + "/api/media?tag=e2e&limit=100",
+                                     token=token)[1])
+            tagged_set = {f["path"] for f in tagged}
+            check(all(p in tagged_set for p in batch_paths), "批量标签可筛选")
+            code, body, _ = http("POST", base + "/api/media/batch", token=token,
+                                 data={"action": "clearTags", "paths": batch_paths})
+            check(code == 200 and json.loads(body).get("updated") == 2, "批量清空标签")
+            code, body, _ = http("POST", base + "/api/media/batch", token=token,
+                                 data={"action": "unfavorite", "paths": batch_paths})
+            check(code == 200 and json.loads(body).get("updated") == 2, "批量取消收藏")
+        code, body, _ = http("POST", base + "/api/media/batch", token=token,
+                             data={"action": "favorite",
+                                   "paths": [os.path.join(media, "missing.jpg")]})
+        r = json.loads(body)
+        check(code == 200 and r.get("updated") == 0 and len(r.get("failed", [])) == 1,
+              "不存在的路径计入失败")
+        check(http("POST", base + "/api/media/batch", token=token,
+                   data={"action": "nope", "paths": batch_paths})[0] == 400,
+              "未知批量操作被拒")
+        check(http("POST", base + "/api/media/batch", token=token,
+                   data={"action": "favorite", "paths": []})[0] == 400,
+              "空路径列表被拒")
+
         # ---- 媒体 Range ----
         code, _, hdr = http("GET", base + "/api/media/file?path=" + media + "/pic.jpg",
                             token=token, raw=True, headers={"Range": "bytes=0-3"})
