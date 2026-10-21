@@ -7,6 +7,7 @@
 #include "application.h"
 #include "config.h"
 #include "log.h"
+#include "sql.h"
 
 #include "i_http.h"
 #include "i_tcp.h"
@@ -65,6 +66,7 @@ void CNotifier::Configure(CApplication& app) {
     m_mailTo = CConfig::Get("Notify", "mailTo", "");
     m_smtpTls = CConfig::GetBool("Notify", "smtpTls", false);
     m_silenceSec = CConfig::GetInt("Notify", "silenceSec", 3600);
+    InitHistoryDb();
     m_smtpTlsVerify = CConfig::GetBool("Notify", "smtpTlsVerify", true);
 
     const bool mailReady = !m_smtpHost.empty() && m_smtpPort > 0 && !m_mailFrom.empty()
@@ -89,6 +91,121 @@ void CNotifier::Shutdown() {
     m_thread.join();
 }
 
+/*====================== 通知历史（长期存储） ======================*/
+
+namespace {
+
+/** SQL 字符串转义（单引号加倍） */
+std::string SqlEscape(const std::string& value) {
+    std::string out;
+    out.reserve(value.size() + 8);
+    for(char c : value) {
+        if(c == '\'')
+            out.push_back('\'');
+        out.push_back(c);
+    }
+    return out;
+}
+
+} // namespace
+
+void CNotifier::InitHistoryDb() {
+    m_dbReady = false;
+    const DbConfig cfg = CApplication::DatabaseConfig();
+    if(!m_db.Open(cfg)) {
+        LINAS_WARN("通知历史库打开失败：不记录通知历史");
+        return;
+    }
+    if(!m_db.Execute(
+           "CREATE TABLE IF NOT EXISTS notify_log ("
+           "  id    " + std::string(SqlDialect(m_db.Backend()).AutoIncrementPk()) + ","
+           "  ts    BIGINT,"
+           "  level VARCHAR(16),"
+           "  title VARCHAR(255),"
+           "  body  VARCHAR(2048),"
+           "  ok    INTEGER,"
+           "  error VARCHAR(512)"
+           ");")) {
+        LINAS_WARN("通知历史表创建失败");
+        m_db.Close();
+        return;
+    }
+    m_db.Execute("CREATE INDEX IF NOT EXISTS idx_notify_log_ts ON notify_log(ts);");
+    m_dbReady = true;
+    m_historyRetentionDays = CConfig::GetInt("Notify", "historyRetentionDays", 30);
+}
+
+int64_t CNotifier::RecordQueued(const Job& job) {
+    if(!m_dbReady)
+        return 0;
+    if(!m_db.Execute(
+           SqlDialect(m_db.Backend()).ReplacePrefix("notify_log",
+                                                    "ts,level,title,body,ok,error")
+           + " VALUES(" + std::to_string(job.ts) + ",'" + SqlEscape(job.level) + "','"
+           + SqlEscape(job.title) + "','" + SqlEscape(job.body) + "',0,'');"))
+        return 0;
+    auto r = m_db.Query("SELECT MAX(id) FROM notify_log;");
+    if(r == nullptr || !r->Next())
+        return 0;
+    return r->GetInt64(1);
+}
+
+void CNotifier::RecordResult(int64_t id, bool ok, const std::string& error) {
+    if(!m_dbReady || id <= 0)
+        return;
+    m_db.Execute("UPDATE notify_log SET ok=" + std::to_string(ok ? 1 : 0) + ",error='"
+                 + SqlEscape(error) + "' WHERE id=" + std::to_string(id) + ";");
+}
+
+std::vector<CNotifier::HistoryEntry> CNotifier::History(int limit, int offset) {
+    std::vector<HistoryEntry> out;
+    // 顺带按保留期清理（每天最多清一次）
+    if(m_dbReady && m_historyRetentionDays > 0) {
+        static int64_t lastPrune = 0;
+        const int64_t now = static_cast<int64_t>(std::time(nullptr));
+        if(now - lastPrune > 86400) {
+            lastPrune = now;
+            PruneHistory(m_historyRetentionDays);
+        }
+    }
+    if(limit <= 0 || limit > 500)
+        limit = 100;
+    if(offset < 0)
+        offset = 0;
+    if(!m_dbReady)
+        return out;
+    auto r = m_db.Query("SELECT id,ts,level,title,body,ok,error FROM notify_log "
+                        "ORDER BY id DESC LIMIT " + std::to_string(limit) + " OFFSET "
+                        + std::to_string(offset) + ";");
+    if(r == nullptr)
+        return out;
+    while(r->Next()) {
+        HistoryEntry e;
+        e.id = r->GetInt64(1);
+        e.ts = r->GetInt64(2);
+        e.level = r->GetString(3);
+        e.title = r->GetString(4);
+        e.body = r->GetString(5);
+        e.ok = r->GetInt(6) != 0;
+        e.error = r->GetString(7);
+        out.push_back(std::move(e));
+    }
+    return out;
+}
+
+int CNotifier::PruneHistory(int days) {
+    if(days <= 0 || !m_dbReady)
+        return 0;
+    const int64_t cutoff = static_cast<int64_t>(std::time(nullptr))
+                         - static_cast<int64_t>(days) * 86400;
+    auto r = m_db.Query("SELECT COUNT(*) FROM notify_log WHERE ts<" + std::to_string(cutoff)
+                        + ";");
+    const int64_t count = (r != nullptr && r->Next()) ? r->GetInt64(1) : 0;
+    if(count > 0)
+        m_db.Execute("DELETE FROM notify_log WHERE ts<" + std::to_string(cutoff) + ";");
+    return static_cast<int>(count);
+}
+
 bool CNotifier::Notify(const std::string& title, const std::string& body,
                         const std::string& level) {
     if(!m_enabled)
@@ -110,6 +227,7 @@ bool CNotifier::Notify(const std::string& title, const std::string& body,
     job.body = body;
     job.level = level;
     job.ts = static_cast<int64_t>(std::time(nullptr));
+    job.historyId = RecordQueued(job);       // 通知历史（长期存储）
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if(m_queue.size() >= kMaxQueue)
@@ -178,8 +296,9 @@ void CNotifier::SendWebhook(const Job& job) {
         return;
     }
     const std::string title = job.title;
+    const int64_t historyId = job.historyId;
     client->Request(host, static_cast<uint32_t>(port), {},
-                    [client, body, path, title](uvNetPlus::Http::CHttpRequest& req,
+                    [client, body, path, title, historyId](uvNetPlus::Http::CHttpRequest& req,
                                                 const std::any&, std::string_view err) {
         if(!err.empty()) {
             LINAS_WARN("通知(webhook) 连接失败: %.*s", static_cast<int>(err.size()),
@@ -189,16 +308,22 @@ void CNotifier::SendWebhook(const Job& job) {
         req.method = uvNetPlus::Http::METHOD::POST;
         req.path = path;
         req.SetHeader("Content-Type", "application/json");
-        req.OnResponse = [title](uvNetPlus::Http::CHttpRequest&, uvNetPlus::Http::CHttpMsg& res) {
-            if(res.statusCode >= 200 && res.statusCode < 300)
+        req.OnResponse = [title, historyId](uvNetPlus::Http::CHttpRequest&,
+                                           uvNetPlus::Http::CHttpMsg& res) {
+            if(res.statusCode >= 200 && res.statusCode < 300) {
                 LINAS_INFO("通知(webhook) 已发送: %s", title.c_str());
-            else
+                CNotifier::Instance().RecordResult(historyId, true, "");
+            } else {
                 LINAS_WARN("通知(webhook) 返回 %d: %s", res.statusCode, title.c_str());
+                CNotifier::Instance().RecordResult(historyId, false,
+                                                   "HTTP " + std::to_string(res.statusCode));
+            }
         };
-        req.OnError = [title](uvNetPlus::Http::CHttpRequest&, uvNetPlus::ErrorCode,
-                              std::string_view err) {
+        req.OnError = [title, historyId](uvNetPlus::Http::CHttpRequest&,
+                                         uvNetPlus::ErrorCode, std::string_view err) {
             LINAS_WARN("通知(webhook) 发送失败 %s: %.*s", title.c_str(),
                        static_cast<int>(err.size()), err.data());
+            CNotifier::Instance().RecordResult(historyId, false, std::string(err));
         };
         req.End(body);
     });

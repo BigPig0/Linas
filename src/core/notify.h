@@ -6,7 +6,10 @@
 #include <mutex>
 #include <map>
 #include <string>
+#include <vector>
 #include <thread>
+
+#include "database.h"
 
 namespace linas {
 
@@ -44,6 +47,21 @@ public:
     bool Notify(const std::string& title, const std::string& body,
                 const std::string& level = "info");
 
+    /** 通知历史（长期存储：便于事后追查告警） */
+    struct HistoryEntry {
+        int64_t     id = 0;
+        int64_t     ts = 0;
+        std::string level;
+        std::string title;
+        std::string body;
+        bool        ok = false;
+        std::string error;
+    };
+    /** 通知历史（倒序；limit ≤ 500） */
+    std::vector<HistoryEntry> History(int limit, int offset);
+    /** 清理超过保留期的历史（[Notify] historyRetentionDays，默认 30 天；0=永久） */
+    int  PruneHistory(int days);
+
 private:
     CNotifier() = default;
     ~CNotifier();
@@ -55,12 +73,18 @@ private:
         std::string body;
         std::string level;
         int64_t     ts = 0;
+        int64_t     historyId = 0;   // notify_log 行号（0 = 未记录）
     };
 
     void WorkerLoop();
     void Dispatch(const Job& job);            // 在事件循环线程执行
     void SendWebhook(const Job& job);
     void SendMail(const Job& job);
+    /** 打开历史库（notify_log）；失败时降级为不记录 */
+    void InitHistoryDb();
+    /** 记录一次通知（入队时 ok=0，发送后回填结果） */
+    int64_t RecordQueued(const Job& job);
+    void RecordResult(int64_t id, bool ok, const std::string& error);
 
     CApplication*                m_app = nullptr;
     std::atomic<bool>            m_enabled{false};
@@ -72,6 +96,9 @@ private:
     std::string                  m_mailFrom;
     std::string                  m_mailTo;
     int                          m_silenceSec = 3600;   // 同一标题的静默期（秒）
+    CDatabase                    m_db;                  // 通知历史库
+    bool                         m_dbReady = false;
+    int                          m_historyRetentionDays = 30;
     std::map<std::string, int64_t> m_lastSent;          // 标题 -> 上次发送时间
     bool                         m_smtpTls = false;
     bool                         m_smtpTlsVerify = true;   // SMTP 隐式 TLS 是否校验证书
