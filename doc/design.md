@@ -118,10 +118,19 @@ Scan(root)
 
 **缩略图与时长**：对图片/视频用 ffmpeg（libavformat/libavcodec/libswscale）解码并
 缩放，编码为 PNG 存入 `thumbDir`，路径记录到 `media.thumb`；源文件不能解码时
-自动降级（无缩略图）。视频与音频在同一工作线程任务里用容器时长探测（
-`CThumbnailer::ProbeDurationMs`），落库到 `media.duration_ms` 并由 API 以
-`duration`（毫秒）返回、前端显示 `m:ss`/`h:mm:ss`。该任务通过 `uv_queue_work`
-在工作线程池执行（work 只做解码/探测，after 回事件循环线程落库），不阻塞事件循环。
+自动降级（无缩略图）。视频与音频还需要容器时长，落库到 `media.duration_ms` 并由 API
+以 `duration`（毫秒）返回、前端显示 `m:ss`/`h:mm:ss`。
+
+* 视频的时长与封面**共用一次容器打开**（`CThumbnailer::GenerateWithDuration`）：
+  原先先 `ProbeDurationMs` 再 `Generate`，同一个大文件要 `avformat_open_input` +
+  `av_stream_info` 两次（实测 1.7GB MKV 多约 13ms/个）；现在一次拿到时长和帧。
+* 视频封面取 **10% 处**而非首帧（片头多是黑屏/厂标）。注意 `av_seek_frame` 的时间戳
+  单位是**流时间基**（MKV 1/1000、MP4 常 1/90000），原先直接传「毫秒×1000」会跳到
+  文件尾导致 seek 失败并回退首帧 —— 现已按 `av_rescale_q` 换算并保留全局时间基兜底。
+  实测同一 MKV 的封面由 625 字节纯黑帧变为 71KB 真实画面，且 10%/50% 处取到不同帧
+  （单测 `Media_Thumbnail_SeekPicksDifferentFrame` 覆盖）。
+* 该任务通过 `uv_queue_work` 在工作线程池执行（work 只做解码/探测，after 回事件循环
+  线程落库），不阻塞事件循环；缩略图已存在时只补时长，不重复解码。
 
 **格式识别**：`CFileSignature::Detect` 按文件头识别——
 图片 `jpg/png/bmp/tif/gif/webp`，ISO BMFF 品牌 `heic/heix/hevc/hevx/mif1/msf1`

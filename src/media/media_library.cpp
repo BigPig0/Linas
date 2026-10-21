@@ -652,15 +652,31 @@ void CMediaLibrary::QueueThumb(MediaRecord record, bool needThumb, bool needDura
     uv_queue_work(m_app->Loop(), &job->req,
         [](uv_work_t* req) {
             ThumbJob* job = static_cast<ThumbJob*>(req->data);
-            if(job->needDuration)
-                job->record.durationMs = CThumbnailer::ProbeDurationMs(job->record.path);
-            if(!job->needThumb)
-                return;
             std::error_code ec;
-            if(std::filesystem::exists(job->target, ec))
+            const bool hasThumb = job->needThumb && std::filesystem::exists(job->target, ec);
+            if(hasThumb) {
                 job->ok = true;
-            else
-                job->ok = CThumbnailer::Generate(job->record.path, job->target, job->self->m_thumbSize);
+                if(job->needDuration)
+                    job->record.durationMs = CThumbnailer::ProbeDurationMs(job->record.path);
+                return;
+            }
+            if(!job->needThumb) {
+                if(job->needDuration)
+                    job->record.durationMs = CThumbnailer::ProbeDurationMs(job->record.path);
+                return;
+            }
+            // 时长与封面共用一次容器打开（视频大文件可省一次 find_stream_info）；
+            // 视频封面取 10% 处（片头多是黑屏/厂标）。
+            int64_t duration = 0;
+            job->ok = CThumbnailer::GenerateWithDuration(
+                job->record.path, job->target, job->self->m_thumbSize,
+                job->needDuration ? &duration : nullptr, 10, 0);
+            if(job->needDuration) {
+                if(duration > 0)
+                    job->record.durationMs = duration;
+                else
+                    job->record.durationMs = CThumbnailer::ProbeDurationMs(job->record.path);
+            }
         },
         [](uv_work_t* req, int) {
             ThumbJob* job = static_cast<ThumbJob*>(req->data);

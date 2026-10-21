@@ -15,6 +15,7 @@
 #include "media_library.h"
 #include "metadata.h"
 #include "remux.h"
+#include "thumbnail.h"
 #include "schema.h"
 #include "storage_manager.h"
 #include "geo_index.h"
@@ -903,6 +904,7 @@ TEST_CASE(Storage_SelfTestHistory_Empty) {
     CHECK(CStorageManager::ParseSelfTestHistory("no entries here\n").empty());
 }
 
+
 /*==================== EXIF 解析（fixture: tests/fixtures/exif_gps.jpg）====================*/
 
 namespace {
@@ -941,6 +943,93 @@ TEST_CASE(Media_Exif_RejectsNonExifData) {
     // 有 SOI 但没有 EXIF
     const std::string soi = std::string("\xFF\xD8\xFF\xD9", 4);
     CHECK(!CExifParser::Parse(soi.data(), static_cast<int>(soi.size()), info));
+}
+
+/*==================== 缩略图：时长 + 封面一次打开 ====================*/
+
+TEST_CASE(Media_Thumbnail_VideoDurationAndCoverTogether) {
+    const std::string out = "/tmp/linas_test_thumb_video.png";
+    std::error_code ec;
+    fs::remove(out, ec);
+    fs::remove(out + ".tmp", ec);
+
+    int64_t duration = 0;
+    const bool ok = CThumbnailer::GenerateWithDuration(FixturePath("sample.mp4"), out, 320,
+                                                       &duration, 10, 0);
+#if defined(LINAS_TEST_HAS_THUMBNAILS)
+    CHECK(ok);
+    CHECK(fs::exists(out));
+    CHECK(fs::file_size(out, ec) > 0);
+    // 样张约 1.97s：取的是 10% 处那一帧，时长由同一次容器解析给出
+    CHECK(duration > 1800 && duration < 2100);
+    // PNG 魔数
+    {
+        std::ifstream in(out, std::ios::binary);
+        char magic[4] = {0};
+        in.read(magic, 4);
+        CHECK_EQ(static_cast<unsigned char>(magic[0]), 0x89u);
+        CHECK_EQ(magic[1], 'P');
+    }
+#else
+    CHECK(!ok);              // 未启用 ffmpeg：降级路径不产生缩略图
+    CHECK_EQ(duration, 0LL);
+#endif
+    fs::remove(out, ec);
+}
+
+TEST_CASE(Media_Thumbnail_SeekPicksDifferentFrame) {
+    // 回归：av_seek_frame 的时间戳单位是流时间基，不是毫秒。
+    // 单位搞错时会跳到文件尾 → 回退首帧，于是「0% 处」和「90% 处」封面完全相同。
+    const std::string head = "/tmp/linas_test_thumb_head.png";
+    const std::string tail = "/tmp/linas_test_thumb_tail.png";
+    std::error_code ec;
+    fs::remove(head, ec);
+    fs::remove(tail, ec);
+    fs::remove(head + ".tmp", ec);
+    fs::remove(tail + ".tmp", ec);
+
+    const std::string src = FixturePath("sample.mp4");
+    const bool okHead = CThumbnailer::GenerateWithDuration(src, head, 160, nullptr, 0, 0);
+    const bool okTail = CThumbnailer::GenerateWithDuration(src, tail, 160, nullptr, 90, 0);
+#if defined(LINAS_TEST_HAS_THUMBNAILS)
+    CHECK(okHead);
+    CHECK(okTail);
+    CHECK(!ReadBinary(head).empty());
+    CHECK(ReadBinary(head) != ReadBinary(tail));    // 不同位置的帧内容必须不同
+#else
+    CHECK(!okHead);
+    CHECK(!okTail);
+#endif
+    fs::remove(head, ec);
+    fs::remove(tail, ec);
+}
+
+TEST_CASE(Media_Thumbnail_ImageHasNoDuration) {
+    const std::string out = "/tmp/linas_test_thumb_image.png";
+    std::error_code ec;
+    fs::remove(out, ec);
+    fs::remove(out + ".tmp", ec);
+
+    int64_t duration = -1;
+    const bool ok = CThumbnailer::GenerateWithDuration(FixturePath("exif_gps.jpg"), out, 160,
+                                                       &duration, 10, 0);
+#if defined(LINAS_TEST_HAS_THUMBNAILS)
+    CHECK(ok);
+    CHECK(fs::exists(out));
+    // 静态图片没有真实时长（个别解复用器会给出「一帧」的标称时长，远小于 1 秒；
+    // 调用方只对视频/音频使用该值）
+    CHECK(duration >= 0 && duration < 1000);
+#else
+    CHECK(!ok);
+#endif
+    fs::remove(out, ec);
+
+    // 不存在的文件：失败且时长归零（不能把上一次的值带出去）
+    int64_t missing = 123;
+    CHECK(!CThumbnailer::GenerateWithDuration("/tmp/linas_no_such_media.bin", out, 160,
+                                              &missing, 10, 0));
+    CHECK_EQ(missing, 0LL);
+    CHECK(!fs::exists(out));
 }
 
 /*==================== AI 识别结果（外部 AI 回写的数据层）====================*/
