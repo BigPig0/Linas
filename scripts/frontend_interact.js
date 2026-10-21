@@ -1016,6 +1016,20 @@ function caseShortcuts() {
   state.token = tok;
 }
 
+function caseSkeleton() {
+  console.log('骨架屏');
+  const media = context.loadingSkeleton('media');
+  ok(media.indexOf('skeleton-card') >= 0, '卡片页显示卡片骨架');
+  ok(media.indexOf('aria-label="加载中"') >= 0, '骨架屏带加载语义');
+  const files = context.loadingSkeleton('files');
+  ok(files.indexOf('skeleton-row') >= 0 && files.indexOf('skeleton-card') < 0,
+     '文件页显示表格骨架');
+  const admin = context.loadingSkeleton('backup');
+  ok(admin.indexOf('skeleton-stat') >= 0 && admin.indexOf('skeleton-row') >= 0,
+     '管理页显示统计+表格骨架');
+  ok(context.loadingSkeleton('unknown').indexOf('skeleton-wrap') >= 0, '未知页仍有通用骨架');
+}
+
 function caseMediaCaption() {
   console.log('媒体卡片标题');
   const html = context.mediaCaptionHtml({ name: '<x>.jpg', format: 'jpg', size: 1024,
@@ -1048,6 +1062,7 @@ function caseMediaCaption() {
   caseLightboxPreload();
   caseUrlState();
   caseShortcuts();
+  caseSkeleton();
   caseMediaCaption();
 
   console.log('汇总：' + passed + ' 通过，' + failed + ' 失败');

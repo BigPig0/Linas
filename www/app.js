@@ -721,6 +721,34 @@ function svgTrend(points, opts = {}) {
     `</svg>`;
 }
 
+/** 数据返回前的骨架占位：与目标页结构相近，避免空白/文字闪烁 */
+function loadingSkeleton(kind) {
+  const cards = kind === 'media' || kind === 'video' || kind === 'music' || kind === 'shares';
+  let body = '';
+  if (cards) {
+    body = '<div class="skeleton-grid">';
+    for (let i = 0; i < 8; i++)
+      body += '<div class="skeleton-card">' +
+        '<div class="skeleton skeleton-poster"></div>' +
+        '<div class="skeleton skeleton-line"></div>' +
+        '<div class="skeleton skeleton-line short"></div></div>';
+    body += '</div>';
+  } else if (kind === 'files') {
+    body = '<div class="skeleton-table">';
+    for (let i = 0; i < 6; i++) body += '<div class="skeleton skeleton-row"></div>';
+    body += '</div>';
+  } else {
+    body = '<div class="skeleton skeleton-title"></div>' +
+      '<div class="skeleton-stats">' +
+      '<div class="skeleton skeleton-stat"></div>'.repeat(3) + '</div>' +
+      '<div class="skeleton-table">';
+    for (let i = 0; i < 5; i++) body += '<div class="skeleton skeleton-row"></div>';
+    body += '</div>';
+  }
+  return '<div class="skeleton-wrap" role="status" aria-label="加载中" aria-busy="true">' +
+    body + '</div>';
+}
+
 async function loadTab(tab) {
   const prev = state.tab;
   if (prev && typeof window !== 'undefined' && typeof window.scrollY === 'number')
@@ -729,7 +757,7 @@ async function loadTab(tab) {
   document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
   syncHash();
   const panel = $('panel');
-  panel.innerHTML = '加载中…';
+  panel.innerHTML = loadingSkeleton(tab);
   try {
     let result;
     if (tab === 'disks') result = renderDisks(panel, (await api('/api/disks')).json());
@@ -1647,7 +1675,7 @@ async function renderVideos(panel) {
     return;
   }
 
-  panel.innerHTML = html + '<div id="vBody"><p class="muted">加载中…</p></div>';
+  panel.innerHTML = html + '<div id="vBody">' + loadingSkeleton('video') + '</div>';
   bindVideosToolbar(panel);
   (async () => {
     try {
@@ -1917,7 +1945,7 @@ async function renderMusic(panel) {
     const q = new URLSearchParams({ kind: 'audio', limit: '300' });
     if (musicState.by === 'artist') q.set('artist', musicState.key);
     else q.set('album', musicState.key);
-    panel.innerHTML = html + '<div id="mBody"><p class="muted">加载中…</p></div>';
+    panel.innerHTML = html + '<div id="mBody">' + loadingSkeleton('music') + '</div>';
     bindMusicToolbar(panel);
     const body = panel.querySelector('#mBody');
     let data = { items: [] };
@@ -1939,7 +1967,7 @@ async function renderMusic(panel) {
     return;
   }
 
-  panel.innerHTML = html + '<div id="mBody"><p class="muted">加载中…</p></div>';
+  panel.innerHTML = html + '<div id="mBody">' + loadingSkeleton('music') + '</div>';
   bindMusicToolbar(panel);
   const body = panel.querySelector('#mBody');
   let groups = [];
