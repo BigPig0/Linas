@@ -4,6 +4,7 @@
 #include "api_server.h"
 #include "module_registry.h"
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -42,6 +43,63 @@ struct RemuxJob {
     bool                 ok = false;
     std::string          error;
 };
+
+/**
+ * 去重预筛用的「快速哈希」：文件首尾各 256KB + 大小。
+ *
+ * 整文件 SHA1 要读完整个文件；同尺寸的大文件（视频/RAW）里绝大多数并不是重复项，
+ * 先用首尾一小段排除掉，只有快速哈希也相同的才需要整文件比对。
+ * 快速哈希相同**不保证**内容相同 —— 最终仍以整文件 SHA1 分组，结论不受影响。
+ */
+bool QuickHash(const std::string& path, uint64_t size, uint8_t out[20]) {
+    const size_t kChunk = 256 * 1024;
+    std::ifstream in(path, std::ios::binary);
+    if(!in)
+        return false;
+    crypto::SHA1 sha;
+    sha.Init();
+    std::vector<char> buf(kChunk);
+
+    const size_t head = size < kChunk ? static_cast<size_t>(size) : kChunk;
+    in.read(buf.data(), static_cast<std::streamsize>(head));
+    if(!in && !in.eof())
+        return false;
+    if(in.gcount() > 0)
+        sha.Update(reinterpret_cast<const uint8_t*>(buf.data()),
+                   static_cast<size_t>(in.gcount()));
+
+    if(size > kChunk * 2) {
+        in.clear();
+        in.seekg(-static_cast<std::streamoff>(kChunk), std::ios::end);
+        in.read(buf.data(), kChunk);
+        if(in.gcount() > 0)
+            sha.Update(reinterpret_cast<const uint8_t*>(buf.data()),
+                       static_cast<size_t>(in.gcount()));
+    }
+
+    uint8_t sizeBytes[8];
+    for(int i = 0; i < 8; ++i)
+        sizeBytes[i] = static_cast<uint8_t>((size >> (i * 8)) & 0xFF);
+    sha.Update(sizeBytes, sizeof(sizeBytes));
+    sha.Finalize();
+    const uint8_t* digest = sha.Result();
+    if(digest == nullptr)
+        return false;
+    std::memcpy(out, digest, 20);
+    return true;
+}
+
+/** 20 字节摘要 → 小写十六进制 */
+std::string HexDigest(const uint8_t* digest) {
+    static const char* kHex = "0123456789abcdef";
+    std::string hex;
+    hex.reserve(40);
+    for(int i = 0; i < 20; ++i) {
+        hex.push_back(kHex[digest[i] >> 4]);
+        hex.push_back(kHex[digest[i] & 0x0F]);
+    }
+    return hex;
+}
 
 } // namespace
 
@@ -496,17 +554,38 @@ bool CApiServer::StartDedupScan(const User& user) {
             }
             job->self->m_dedupTotal = static_cast<int>(candidates.size());
 
+            // 3) 快速哈希预筛：只有首尾相同（且大小相同）的文件才做整文件 SHA1
+            std::map<std::string, std::vector<std::string>> byQuick;
+            std::vector<std::string> needFull;
+            for(const auto& kv : bySize) {
+                if(kv.second.size() < 2)
+                    continue;                    // 尺寸唯一 → 不可能重复
+                for(const auto& path : kv.second) {
+                    uint8_t digest[20] = {0};
+                    if(QuickHash(path, kv.first, digest))
+                        byQuick[HexDigest(digest)].push_back(path);
+                    else
+                        needFull.push_back(path);   // 读不了首尾 → 直接走整文件
+                    job->processed++;
+                    job->self->m_dedupProcessed = job->processed.load();
+                }
+            }
+            std::vector<std::string> toHash;
+            for(auto& kv : byQuick) {
+                if(kv.second.size() > 1)
+                    toHash.insert(toHash.end(), kv.second.begin(), kv.second.end());
+            }
+            toHash.insert(toHash.end(), needFull.begin(), needFull.end());
+            job->self->m_dedupTotal =
+                static_cast<int>(job->processed.load() + toHash.size());
+
+            // 4) 整文件 SHA1：确定真正的重复组
             std::map<std::string, CApiServer::DedupGroup> byHash;
-            for(const auto& path : candidates) {
+            for(const auto& path : toHash) {
                 crypto::SHA1 sha;
                 uint8_t digest[20] = {0};
                 if(sha.File(path.c_str(), digest) != nullptr) {
-                    static const char* kHex = "0123456789abcdef";
-                    std::string hex;
-                    for(uint8_t b : digest) {
-                        hex.push_back(kHex[b >> 4]);
-                        hex.push_back(kHex[b & 0x0F]);
-                    }
+                    const std::string hex = HexDigest(digest);
                     CApiServer::DedupGroup& group = byHash[hex];
                     group.hash = hex;
                     std::error_code ec;
