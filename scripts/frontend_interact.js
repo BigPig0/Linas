@@ -684,6 +684,66 @@ async function caseBackupVerify() {
      '详情列出清单外文件');
 }
 
+async function caseUploadAndSwipe() {
+  console.log('上传进度 / 灯箱手势');
+  context.__state.token = 't';
+  const host = getEl('toastHost');
+  const sent = [];
+  context.XMLHttpRequest = function () {
+    const xhr = this;
+    this.upload = {};
+    this.open = (method, url) => { xhr.method = method; xhr.url = url; };
+    this.setRequestHeader = () => {};
+    this.abort = () => { xhr.aborted = true; if (xhr.onabort) xhr.onabort(); };
+    this.send = (file) => {
+      sent.push({ url: xhr.url, name: file.name, size: file.size });
+      if (xhr.upload.onprogress) {
+        xhr.upload.onprogress({ lengthComputable: true, loaded: file.size, total: file.size });
+      }
+      xhr.status = file.name === 'b.bin' ? 500 : 200;
+      xhr.responseText = '{"error":"磁盘已满"}';
+      if (xhr.onload) xhr.onload();
+    };
+  };
+  const result = await context.uploadFilesWithProgress(
+    [{ name: 'a.bin', size: 10 }, { name: 'b.bin', size: 20 }, { name: 'c.bin', size: 30 }],
+    f => '/upload/' + f.name);
+  eq(result.ok, 2, '单个失败不中断整批');
+  eq(result.failed, 1, '失败计数正确');
+  eq(sent.length, 3, '三个文件都尝试上传');
+  eq(sent[1].url, '/upload/b.bin', 'URL 按文件名生成');
+  const boxes = host.children.filter(c => c.className && c.className.indexOf('upload-toast') >= 0);
+  const box = boxes[boxes.length - 1];
+  ok(box && box.children.length === 2, '显示上传进度卡片');
+  eq(box.children[0].children[1].value, 60, '总进度按字节累计');
+  eq(box.children[1].textContent, '关闭', '完成后按钮变「关闭」');
+
+  let pending = null;
+  context.XMLHttpRequest = function () {
+    const xhr = this;
+    this.upload = {};
+    this.open = () => {};
+    this.setRequestHeader = () => {};
+    this.abort = () => { xhr.aborted = true; if (xhr.onabort) xhr.onabort(); };
+    this.send = () => { pending = xhr; };       // 永不完成，模拟大文件上传中
+  };
+  const pendingUpload = context.uploadFilesWithProgress(
+    [{ name: 'big.bin', size: 100 }], () => '/upload/big.bin');
+  const cancelBoxes = host.children.filter(c => c.className && c.className.indexOf('upload-toast') >= 0);
+  const cancelBox = cancelBoxes[cancelBoxes.length - 1];
+  ok(cancelBox && cancelBox.children.length === 2, '上传中显示取消按钮');
+  cancelBox.children[1].onclick();
+  const canceled = await pendingUpload;
+  ok(canceled.canceled === true, '取消后返回 canceled');
+  ok(pending && pending.aborted === true, '取消会 abort 当前 XHR');
+
+  eq(context.lightboxSwipeAction(-90, 10, 300), 'next', '左滑 → 下一张');
+  eq(context.lightboxSwipeAction(90, 10, 300), 'prev', '右滑 → 上一张');
+  eq(context.lightboxSwipeAction(5, 120, 300), 'close', '下滑 → 关闭');
+  eq(context.lightboxSwipeAction(30, 40, 300), null, '小幅移动不触发');
+  eq(context.lightboxSwipeAction(-90, 10, 1200), null, '慢速拖动不触发');
+}
+
 function caseMediaCaption() {  console.log('媒体卡片标题');
   const html = context.mediaCaptionHtml({ name: '<x>.jpg', format: 'jpg', size: 1024,
     tags: ['家人', '<b>'], ai: ['cat'] });
@@ -706,6 +766,7 @@ function caseMediaCaption() {  console.log('媒体卡片标题');
   await caseFavoriteInPlace();
   await caseNotifyAndConfirm();
   await caseBackupVerify();
+  await caseUploadAndSwipe();
   caseMediaCaption();
 
   console.log('汇总：' + passed + ' 通过，' + failed + ' 失败');

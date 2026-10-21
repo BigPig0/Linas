@@ -225,6 +225,113 @@ function debounce(fn, ms) {
   };
 }
 
+/*==================== 上传进度（XHR，可取消） ====================*/
+
+/** 上传进度条：toast() 只支持纯文本，这里单独构造带 <progress> 的卡片 */
+function uploadProgressToast(title) {
+  let host = document.getElementById('toastHost');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'toastHost';
+    host.className = 'toast-host';
+    document.body.appendChild(host);
+  }
+  const box = document.createElement('div');
+  box.className = 'toast progress upload-toast';
+  const msg = document.createElement('div');
+  msg.className = 'toast-msg';
+  const label = document.createElement('div');
+  label.className = 'upload-label';
+  label.textContent = title;
+  const bar = document.createElement('progress');
+  bar.className = 'upload-bar';
+  bar.max = 1;
+  bar.value = 0;
+  msg.appendChild(label);
+  msg.appendChild(bar);
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.className = 'toast-close upload-cancel';
+  cancel.textContent = '取消';
+  box.appendChild(msg);
+  box.appendChild(cancel);
+  host.appendChild(box);
+  return {
+    label, bar, cancel,
+    close() { if (box.parentNode) box.parentNode.removeChild(box); },
+  };
+}
+
+/**
+ * 顺序上传一批文件：XHR 提供上传进度，可随时取消。
+ * fetch 拿不到上传进度，所以这里单独走 XMLHttpRequest；
+ * 其余行为（Bearer 令牌、401 回登录页、错误体解析）与 api() 保持一致。
+ */
+async function uploadFilesWithProgress(files, urlOf) {
+  const totalBytes = files.reduce((sum, f) => sum + (f.size || 0), 0) || 1;
+  let doneBytes = 0, ok = 0, failed = 0, canceled = false;
+  let current = null;
+  const ui = uploadProgressToast(`准备上传 ${files.length} 个文件…`);
+  ui.cancel.onclick = () => {
+    canceled = true;
+    if (current) { try { current.abort(); } catch (e) { /* 已结束 */ } }
+  };
+  for (let i = 0; i < files.length && !canceled; ++i) {
+    const f = files[i];
+    ui.label.textContent = `上传 ${i + 1}/${files.length}：${f.name}`;
+    try {
+      await new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        current = xhr;
+        xhr.open('PUT', urlOf(f), true);
+        xhr.setRequestHeader('Authorization', 'Bearer ' + state.token);
+        xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+        xhr.upload.onprogress = (e) => {
+          if (!e.lengthComputable) return;
+          ui.bar.max = totalBytes;
+          ui.bar.value = doneBytes + e.loaded;
+          const pct = Math.round(e.loaded * 100 / (e.total || 1));
+          ui.label.textContent = `上传 ${i + 1}/${files.length}：${f.name}（${pct}%）`;
+        };
+        xhr.onload = () => {
+          if (xhr.status === 401) {
+            handleUnauthorized();
+            reject(new Error('登录已过期，请重新登录'));
+          } else if (xhr.status >= 200 && xhr.status < 300) {
+            resolve();
+          } else {
+            let msg = 'HTTP ' + xhr.status;
+            try {
+              const body = JSON.parse(xhr.responseText || '{}');
+              if (body && body.error) msg = body.error;
+            } catch (e) { /* 非 JSON 错误体，用状态码兜底 */ }
+            reject(new Error(msg));
+          }
+        };
+        xhr.onerror = () => reject(new Error('网络错误'));
+        xhr.onabort = () => reject(new Error('已取消'));
+        xhr.send(f);
+      });
+      ok++;
+    } catch (e) {
+      if (canceled) break;
+      failed++;
+      notify(`上传 ${f.name} 失败：` + e);
+    }
+    doneBytes += (f.size || 0);
+  }
+  current = null;
+  ui.bar.max = totalBytes;
+  ui.bar.value = canceled ? Math.min(doneBytes, totalBytes) : totalBytes;
+  ui.label.textContent = canceled
+    ? `已取消：成功 ${ok} 个，未完成 ${files.length - ok - failed} 个`
+    : `上传完成：成功 ${ok} 个${failed ? '，失败 ' + failed + ' 个' : ''}`;
+  ui.cancel.textContent = '关闭';
+  ui.cancel.onclick = () => ui.close();
+  if (!canceled && !failed) setTimeout(() => ui.close(), 2500);
+  return { ok, failed, canceled };
+}
+
 function api(path, options = {}) {
   const headers = Object.assign({ 'Authorization': 'Bearer ' + state.token },
                                 options.headers || {});
@@ -907,19 +1014,12 @@ function bindMediaActions(panel, by) {
       }
       const files = Array.from(albumInput.files || []);
       if (!files.length) return;
-      const pending = toast(`正在上传 ${files.length} 个文件…`, 'progress', 3600000);
-      let ok = 0;
-      for (const f of files) {
-        try {
-          const res = await api(fileApiUrl('/api/files/upload', info.inboxShare, f.name), {
-            method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: f
-          });
-          if (!res.ok) throw new Error('HTTP ' + res.status);
-          ok++;
-        } catch (e) { notify('上传 ' + f.name + ' 失败：' + e); }
+      const result = await uploadFilesWithProgress(files,
+        f => fileApiUrl('/api/files/upload', info.inboxShare, f.name));
+      if (result.ok) {
+        notify(`已上传 ${result.ok} 个文件到收件箱，系统正在按拍摄时间归档（数秒后出现在相册）`);
       }
-      if (pending && pending.parentNode) pending.parentNode.removeChild(pending);
-      if (ok) notify(`已上传 ${ok} 个文件到收件箱，系统正在按拍摄时间归档（数秒后出现在相册）`);
+      if (result.canceled) notify(`已取消上传：成功 ${result.ok} 个`);
       setTimeout(() => loadTab('media'), 4000);
     };
   }
@@ -1488,17 +1588,10 @@ function bindFiles(panel, writable) {
   const upload = panel.querySelector('#filesUpload');
   if (upload) upload.onchange = async () => {
     const files = Array.from(upload.files || []);
-    for (const f of files) {
-      const rel = joinRel(state.filesPath, f.name);
-      try {
-        const res = await api(fileApiUrl('/api/files/upload', state.filesShare, rel), {
-          method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: f
-        });
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-      } catch (e) {
-        notify(`上传 ${f.name} 失败：` + e);
-      }
-    }
+    if (!files.length) return;
+    const result = await uploadFilesWithProgress(files,
+      f => fileApiUrl('/api/files/upload', state.filesShare, joinRel(state.filesPath, f.name)));
+    if (result.canceled) notify(`已取消上传：成功 ${result.ok} 个`);
     loadTab('files');
   };
 
@@ -2082,6 +2175,15 @@ function mediaFileUrl(path) {
   return `/api/media/file?path=${encodeURIComponent(path)}&ticket=${encodeURIComponent(state.ticket || '')}`;
 }
 
+/** 灯箱手势判定：左滑下一个、右滑上一个、下滑关闭；慢速拖动不触发 */
+function lightboxSwipeAction(dx, dy, dtMs) {
+  if (dtMs > 800) return null;
+  if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.2)
+    return dx < 0 ? 'next' : 'prev';
+  if (dy > 90 && Math.abs(dx) < 60) return 'close';
+  return null;
+}
+
 function openLightbox(index) {
   const items = state.mediaItems || [];
   if (!items.length) return;
@@ -2107,6 +2209,27 @@ function openLightbox(index) {
     overlay.querySelector('.lb-close').onclick = closeLightbox;
     overlay.querySelector('.lb-prev').onclick = (e) => { e.stopPropagation(); openLightbox(state.lightboxIndex - 1); };
     overlay.querySelector('.lb-next').onclick = (e) => { e.stopPropagation(); openLightbox(state.lightboxIndex + 1); };
+    // 移动端手势：左滑下一个、右滑上一个、下滑关闭；视频/音频控件上的滑动不拦截
+    let touchStart = null;
+    overlay.addEventListener('touchstart', (e) => {
+      if (e.touches.length !== 1) { touchStart = null; return; }
+      const target = e.target;
+      if (target && target.closest && target.closest('video,audio')) { touchStart = null; return; }
+      touchStart = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now() };
+    }, { passive: true });
+    overlay.addEventListener('touchend', (e) => {
+      if (!touchStart || !e.changedTouches || e.changedTouches.length !== 1) {
+        touchStart = null;
+        return;
+      }
+      const dx = e.changedTouches[0].clientX - touchStart.x;
+      const dy = e.changedTouches[0].clientY - touchStart.y;
+      const action = lightboxSwipeAction(dx, dy, Date.now() - touchStart.t);
+      touchStart = null;
+      if (action === 'next') openLightbox(state.lightboxIndex + 1);
+      else if (action === 'prev') openLightbox(state.lightboxIndex - 1);
+      else if (action === 'close') closeLightbox();
+    }, { passive: true });
     document.addEventListener('keydown', (e) => {
       if (!document.getElementById('lightbox')) return;
       if (openModalCount > 0) return;   // 标签编辑/确认弹窗打开时不要穿透到灯箱
