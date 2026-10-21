@@ -1188,10 +1188,12 @@ def main():
         exported = json.loads(body).get("dir", "") if code == 200 else ""
         check(code == 200 and os.path.isdir(exported), "导出系统状态到目录")
         if exported:
-            check(os.path.exists(os.path.join(exported, "linas.db")),
-                  "导出包含数据库快照")
-            check(os.path.getsize(os.path.join(exported, "linas.db")) > 0,
-                  "数据库快照非空")
+            # 数据库快照：sqlite → linas.db（VACUUM INTO）；MySQL → linas.sql（mysqldump）
+            db_artifacts = [a for a in ("linas.db", "linas.sql")
+                            if os.path.exists(os.path.join(exported, a))]
+            check(bool(db_artifacts), "导出包含数据库快照")
+            check(any(os.path.getsize(os.path.join(exported, a)) > 0
+                      for a in db_artifacts), "数据库快照非空")
             check(os.path.exists(os.path.join(exported, "linas.conf")),
                   "导出包含配置文件")
             conf_text = open(os.path.join(exported, "linas.conf"), encoding="utf-8",
