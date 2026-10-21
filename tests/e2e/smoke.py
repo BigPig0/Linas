@@ -644,6 +644,20 @@ def main():
               "健康状态可读（%s）" % health.get("status"))
         check(isinstance(health.get("issues"), list), "健康状态含 issues 列表")
 
+        # ---- 安全响应头：HTML/JSON 都带；CSP 不允许内联脚本 ----
+        code, _, hdr = http("GET", base + "/")
+        hdr_l = {k.lower(): v for k, v in hdr.items()}
+        check(code == 200 and hdr_l.get("x-content-type-options") == "nosniff",
+              "首页带 X-Content-Type-Options: nosniff")
+        check(hdr_l.get("x-frame-options") == "DENY", "首页禁止 iframe 嵌入")
+        check(hdr_l.get("referrer-policy") == "no-referrer", "首页不发送 Referer")
+        csp = hdr_l.get("content-security-policy", "")
+        check("default-src 'self'" in csp and "script-src 'self'" in csp
+              and "frame-ancestors 'none'" in csp, "首页 CSP 限制脚本与框架")
+        code, _, hdr = http("GET", base + "/api/health")
+        check({k.lower(): v for k, v in hdr.items()}.get("x-frame-options") == "DENY",
+              "JSON 接口带安全响应头")
+
         # ---- 审计：登录失败的用户名原样落库（前端负责转义，接口不得 500）----
         xss_name = "<img src=x onerror=alert(1)>"
         code, _, _ = http("POST", base + "/api/login", {"username": xss_name, "password": "x"})

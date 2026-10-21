@@ -1555,6 +1555,7 @@ void CApiServer::StartWebServer() {
         const int64_t startMs = static_cast<int64_t>(std::chrono::duration_cast<
             std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
             .count());
+        SetSecurityHeaders(response);
         Handle(msg, response);
         const int64_t costMs = static_cast<int64_t>(std::chrono::duration_cast<
             std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
@@ -1641,7 +1642,7 @@ void CApiServer::StartWebServer() {
             response.statusCode = 301;
             const std::string head = "Location: " + target + "\r\n"
                                      "Content-Length: 0\r\n"
-                                     "Connection: close\r\n";
+                                     "Connection: close\r\n" + SecurityHeaders();
             response.WriteHead(301, "Moved Permanently", head);
             response.End();
         };

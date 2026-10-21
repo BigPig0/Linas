@@ -10,6 +10,7 @@
 #include <zlib.h>
 
 #include "application.h"
+#include "api_server_util.h"
 #include "i_http.h"
 #include "log.h"
 #include "scheduler.h"
@@ -84,7 +85,7 @@ CZipStream::CZipStream(CApplication& app, uvNetPlus::Http::CHttpResponse& respon
     m_res->WriteHead(200, "", "Content-Type: application/zip\r\n"
                               "Transfer-Encoding: chunked\r\n"
                               "Content-Disposition: attachment; filename=\"" + m_name
-                              + "\"\r\n");
+                              + "\"\r\n" + SecurityHeaders());
     std::weak_ptr<CZipStream> weak = weak_from_this();
     m_res->OnClose = [weak](uvNetPlus::Http::CHttpResponse&) {
         if(auto self = weak.lock()) {

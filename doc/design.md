@@ -1125,11 +1125,28 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - 骨架只在首屏/切页出现；搜索、排序、翻页等轻量刷新仍保留旧内容，避免闪烁。
 - 自动化：交互测试覆盖卡片/表格/管理页骨架与加载语义（当前 228 项）。
 
+### Web 安全响应头与 CSP
+
+- 所有 HTTP 应答统一带 `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、
+  `Referrer-Policy: no-referrer`、`Permissions-Policy`（禁用相机/麦克风/定位/支付）、
+  `Cross-Origin-Resource-Policy: same-origin` 与 CSP：
+  `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';
+  img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' ws: wss:;
+  object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`。
+- 主题首屏脚本移到 `www/theme-init.js`（同步加载，仍在样式表之前），管理页无内联
+  `<script>`/内联事件，因此脚本可只允许同源；动态 `style` 属性与分享页 `<style>`
+  仍需 `style-src 'unsafe-inline'`。
+- `SendJson/SendBinary/SendHtml` 与流式响应（文件 Range、转码、字幕、ZIP、301）
+  都显式追加安全头；`SetSecurityHeaders()` 在请求入口兜底（覆盖 `/metrics` 与 HTTP/2）。
+- 自动化：`scripts/check_csp.py` 静态检查内联脚本/事件与头定义；e2e 校验首页/JSON
+  的 nosniff/DENY/Referrer/CSP（当前 297 项）。
+
 ### Web 深色主题
 
-- **首屏无闪白**：`index.html` 在 `<link rel="stylesheet">` 之前用内联脚本读取
-  `localStorage.linas_theme`；没有记录时跟随 `prefers-color-scheme`，把 `data-theme`
-  写到 `<html>` 上。app.js 只负责同步按钮图标，避免脚本加载前先渲染一帧浅色。
+- **首屏无闪白**：`index.html` 在 `<link rel="stylesheet">` 之前同步加载
+  `/theme-init.js`，读取 `localStorage.linas_theme`；没有记录时跟随
+  `prefers-color-scheme`，把 `data-theme` 写到 `<html>` 上。app.js 只负责同步按钮图标，
+  避免脚本加载前先渲染一帧浅色（外部脚本也更符合 `script-src 'self'`）。
 - **变量化配色**：新增 `--bg-soft/--accent-action/--danger/--good/--warn/--ai/--shadow`
   等变量，卡片、输入框、表格、弹窗、toast、趋势卡片、状态色全部走变量；深色主题在
   `html[data-theme="dark"]` 覆盖，并用 `color-scheme: dark` 让滚动条与原生控件跟随。
@@ -1381,7 +1398,7 @@ cmake --build build/Linas      # 不加 -j
 ## 11. 后续路线图
 
 > 已完成项不再列在此处（见各章节与提交记录）。当前自动化回归：`bash scripts/ci.sh`
-> （uvnetplus 141 用例 + Linas 单测 155 + e2e 292 项 + 通知 8 项 + 前端冒烟 12 页
+> （uvnetplus 141 用例 + Linas 单测 155 + e2e 297 项 + 通知 8 项 + 前端冒烟 12 页
 > + 前端交互 228 项 + 接口文档覆盖检查 113/113）。
 
 - **工程化**：单元测试框架/155 用例、e2e 冒烟（含通知通道）、`scripts/ci.sh`、
@@ -1408,8 +1425,8 @@ cmake --build build/Linas      # 不加 -j
   浏览下载恢复/全局带宽/内容校验/完整校验（只读目标复核位翻转）/定时校验/通知 已实现。
   后续：备份差异清单的可选块级校验、备份任务的多目标（异地）支持。
 - **运维可见性**：/metrics、趋势图、健康检查、审计、通知、告警规则配置化（阈值/静默期）、
-  指标长期存储 已实现。后续：SQLite `PRAGMA optimize`/`ANALYZE` 定期维护与手动 `VACUUM`、
-  健康检查补充缩略图缺失与 DB `quick_check`、HTML 响应的 CSP/X-Frame-Options/Referrer-Policy。
+  指标长期存储、安全响应头/CSP 已实现。后续：SQLite `PRAGMA optimize`/`ANALYZE`
+  定期维护与手动 `VACUUM`、健康检查补充缩略图缺失与 DB `quick_check`。
 - **前端体验**：媒体搜索/排序、收藏与标签就地更新、toast 通知、异步确认/输入框、
   移动端响应式、上传进度/取消、灯箱手势与相邻预加载、多选批量操作、深色主题、
   时间轴跳转、拖拽上传、URL 状态与滚动位置记忆、全局快捷键、骨架屏 已落地。

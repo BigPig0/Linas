@@ -118,6 +118,37 @@ inline std::string ExtractToken(const uvNetPlus::Http::CHttpMsg& msg, const std:
     return QueryValue(query, "token");
 }
 
+/** 内容安全策略：脚本仅同源（管理页无内联脚本）；样式允许内联（动态 style/分享页 <style>）。 */
+inline const char* ContentSecurityPolicy() {
+    return "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+           "img-src 'self' data: blob:; media-src 'self' blob:; "
+           "connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; "
+           "form-action 'self'; frame-ancestors 'none'";
+}
+
+/** 原始头字符串（HTTP/1.1 的 WriteHead 路径显式追加）。 */
+inline const std::string& SecurityHeaders() {
+    static const std::string kHeaders =
+        "X-Content-Type-Options: nosniff\r\n"
+        "X-Frame-Options: DENY\r\n"
+        "Referrer-Policy: no-referrer\r\n"
+        "Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()\r\n"
+        "Cross-Origin-Resource-Policy: same-origin\r\n"
+        "Content-Security-Policy: " + std::string(ContentSecurityPolicy()) + "\r\n";
+    return kHeaders;
+}
+
+/** SetHeader 路径（/metrics、HTTP/2 等）在请求入口兜底。 */
+inline void SetSecurityHeaders(uvNetPlus::Http::CHttpResponse& response) {
+    response.SetHeader("X-Content-Type-Options", "nosniff");
+    response.SetHeader("X-Frame-Options", "DENY");
+    response.SetHeader("Referrer-Policy", "no-referrer");
+    response.SetHeader("Permissions-Policy",
+                       "camera=(), microphone=(), geolocation=(), payment=()");
+    response.SetHeader("Cross-Origin-Resource-Policy", "same-origin");
+    response.SetHeader("Content-Security-Policy", ContentSecurityPolicy());
+}
+
 inline void SendJson(uvNetPlus::Http::CHttpResponse& response, cJSON* root, int status = 200,
               const std::string& extraHeaders = "") {
     char* text = cJSON_PrintUnformatted(root);
@@ -126,7 +157,7 @@ inline void SendJson(uvNetPlus::Http::CHttpResponse& response, cJSON* root, int 
         cJSON_free(text);
 
     std::string head = "Content-Type: application/json\r\nContent-Length: "
-        + std::to_string(body.size()) + "\r\n" + extraHeaders;
+        + std::to_string(body.size()) + "\r\n" + extraHeaders + SecurityHeaders();
     response.statusCode = status;              // 供请求计数/日志观测（WriteHead 不改该字段）
     response.WriteHead(status, "", head);
     response.End(body);
@@ -151,7 +182,8 @@ inline void SendBinary(uvNetPlus::Http::CHttpResponse& response, int status,
                 const std::string& contentType, const std::string& body,
                 const std::string& extraHeaders = "") {
     std::string head = "Content-Type: " + contentType + "\r\n"
-        + "Content-Length: " + std::to_string(body.size()) + "\r\n" + extraHeaders;
+        + "Content-Length: " + std::to_string(body.size()) + "\r\n" + extraHeaders
+        + SecurityHeaders();
     response.statusCode = status;
     response.WriteHead(status, "", head);
     response.End(body);
