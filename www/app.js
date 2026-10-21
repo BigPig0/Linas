@@ -1254,6 +1254,86 @@ async function renderMedia(panel, promise, opts = {}) {
   }
 }
 
+/*==================== 拖拽上传（媒体收件箱 / 文件管理器当前目录） ====================*/
+
+/** 当前页签是否接受文件拖拽；只有媒体页与文件页有明确上传目标 */
+function dropUploadKind(tab) {
+  if (tab === 'media') return 'media';
+  if (tab === 'files') return 'files';
+  return '';
+}
+
+/** 拖到媒体页 = 上传到收件箱（与「上传到相册」按钮同一路径） */
+async function dropUploadMedia(files) {
+  let info = { inboxShare: '' };
+  try { info = await (await api('/api/media/config')).json(); } catch (e) { /* 忽略 */ }
+  if (!info.inboxShare) {
+    notify('未配置相册收件箱（[Media] inboxDir 或对应共享），无法上传');
+    return;
+  }
+  const result = await uploadFilesWithProgress(files,
+    f => fileApiUrl('/api/files/upload', info.inboxShare, f.name));
+  if (result.ok)
+    notify(`已上传 ${result.ok} 个文件到收件箱，系统正在按拍摄时间归档（数秒后出现在相册）`);
+  if (result.canceled) notify(`已取消上传：成功 ${result.ok} 个`);
+  setTimeout(() => { if (state.tab === 'media') loadTab('media'); }, 4000);
+}
+
+/** 拖到文件页 = 上传到当前共享/当前目录 */
+async function dropUploadFiles(files) {
+  if (!state.filesShare) {
+    notify('请先在文件页选择一个共享');
+    return;
+  }
+  const result = await uploadFilesWithProgress(files,
+    f => fileApiUrl('/api/files/upload', state.filesShare, joinRel(state.filesPath, f.name)));
+  if (result.canceled) notify(`已取消上传：成功 ${result.ok} 个`);
+  if (state.tab === 'files') loadTab('files');
+}
+
+/** 全局只绑定一次：#panel 在切页时复用，避免每次渲染重复注册处理器 */
+function initDropUpload() {
+  const panel = $('panel');
+  if (!panel || panel.__dropBound) return;
+  panel.__dropBound = true;
+  let depth = 0;
+  const hasFiles = (e) => {
+    const dt = e.dataTransfer;
+    if (!dt) return false;
+    if (!dt.types) return true;
+    return Array.from(dt.types).indexOf('Files') >= 0;
+  };
+  const clear = () => {
+    depth = 0;
+    if (panel.classList) panel.classList.remove('drop-active');
+  };
+  panel.addEventListener('dragenter', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    depth++;
+    if (dropUploadKind(state.tab) && panel.classList) panel.classList.add('drop-active');
+  });
+  panel.addEventListener('dragover', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();          // 阻止浏览器直接打开被拖入的文件
+    if (e.dataTransfer)
+      e.dataTransfer.dropEffect = dropUploadKind(state.tab) ? 'copy' : 'none';
+  });
+  panel.addEventListener('dragleave', () => {
+    depth = Math.max(0, depth - 1);
+    if (depth === 0) clear();
+  });
+  panel.addEventListener('drop', async (e) => {
+    e.preventDefault();
+    clear();
+    const kind = dropUploadKind(state.tab);
+    const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+    if (!kind || !files.length) return;
+    if (kind === 'media') await dropUploadMedia(files);
+    else await dropUploadFiles(files);
+  });
+}
+
 /** 媒体页工具栏上的操作按钮（相册列表视图与内容视图都要绑定） */
 function bindMediaActions(panel, by) {
   const albumBtn = panel.querySelector('#albumUploadBtn');
@@ -1275,7 +1355,7 @@ function bindMediaActions(panel, by) {
         notify(`已上传 ${result.ok} 个文件到收件箱，系统正在按拍摄时间归档（数秒后出现在相册）`);
       }
       if (result.canceled) notify(`已取消上传：成功 ${result.ok} 个`);
-      setTimeout(() => loadTab('media'), 4000);
+      setTimeout(() => { if (state.tab === 'media') loadTab('media'); }, 4000);
     };
   }
   const peopleBtn = panel.querySelector('#peopleBtn');
@@ -1847,7 +1927,7 @@ function bindFiles(panel, writable) {
     const result = await uploadFilesWithProgress(files,
       f => fileApiUrl('/api/files/upload', state.filesShare, joinRel(state.filesPath, f.name)));
     if (result.canceled) notify(`已取消上传：成功 ${result.ok} 个`);
-    loadTab('files');
+    if (state.tab === 'files') loadTab('files');
   };
 
   panel.querySelectorAll('[data-rename]').forEach(b => b.onclick = async () => {
@@ -3291,6 +3371,7 @@ $('loginForm').addEventListener('submit', async (e) => {
 $('logoutBtn').addEventListener('click', logout);
 $('themeBtn').addEventListener('click', toggleTheme);
 applyTheme(currentTheme(), false);   // 首屏主题已由 index.html 内联脚本设置，这里只同步图标
+initDropUpload();
 
 /*==================== 个人资料 / 修改密码 ====================*/
 
