@@ -452,7 +452,7 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
                            "Content-Type: video/mp4\r\n"
                            "Transfer-Encoding: chunked\r\n"
                            "Cache-Control: no-store\r\n"
-                           "Accept-Ranges: none\r\n");
+                           "Accept-Ranges: none\r\n" + SecurityHeaders());
         auto timerId = std::make_shared<uint64_t>(0);
         auto finished = std::make_shared<bool>(false);
         session->Start();
@@ -533,7 +533,8 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         response.WriteHead(200, "OK",
                            "Content-Type: text/vtt; charset=utf-8\r\n"
                            "Cache-Control: no-cache\r\n"
-                           "Content-Length: " + std::to_string(body.size()) + "\r\n");
+                           "Content-Length: " + std::to_string(body.size()) + "\r\n"
+                           + SecurityHeaders());
         response.Write(body);
         response.End();
         return;

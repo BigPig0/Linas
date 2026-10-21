@@ -60,6 +60,14 @@ else
     cat /tmp/linas_frontend.log
 fi
 
+step "CSP / 安全响应头检查"
+if python3 "$ROOT/scripts/check_csp.py" > /tmp/linas_csp.log 2>&1; then
+    ok "$(tail -1 /tmp/linas_csp.log)"
+else
+    bad "CSP/安全头不一致（见 /tmp/linas_csp.log）"
+    cat /tmp/linas_csp.log
+fi
+
 step "前端冒烟（各页面渲染）"
 if command -v node >/dev/null 2>&1; then
     if node "$ROOT/scripts/frontend_smoke.js" "$ROOT/www/app.js" > /tmp/linas_frontend_smoke.log 2>&1; then

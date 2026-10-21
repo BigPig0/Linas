@@ -100,7 +100,7 @@ void SendHtml(uvNetPlus::Http::CHttpResponse& response, int status, const std::s
               const std::string& extraHeaders = "") {
     std::string head = "Content-Type: text/html; charset=utf-8\r\n"
                        "Content-Length: " + std::to_string(html.size()) + "\r\n"
-                       + extraHeaders;
+                       + extraHeaders + SecurityHeaders();
     response.statusCode = status;
     response.WriteHead(status, "", head);
     response.End(html);
@@ -525,7 +525,8 @@ bool CApiServer::HandleUploadHeaders(uvNetPlus::Http::CHttpMsg& msg,
         std::string quotaError;
         if(!storage->CheckWriteAllowed(fsPath, msg.contentLen, quotaError)) {
             LINAS_WARN("文件上传被配额拒绝: %s（%s）", fsPath.c_str(), quotaError.c_str());
-            response.WriteHead(507, "Insufficient Storage", "Content-Length: 0\r\n");
+            response.WriteHead(507, "Insufficient Storage",
+                               std::string("Content-Length: 0\r\n") + SecurityHeaders());
             response.End();
             return false;
         }
@@ -612,7 +613,8 @@ void CApiServer::ServeFileWithRange(const uvNetPlus::Http::CHttpMsg& msg,
         }
         if(total == 0 || start >= total || start > end) {
             std::string head = "Content-Range: bytes */" + std::to_string(total)
-                               + "\r\nContent-Length: 0\r\nAccept-Ranges: bytes\r\n";
+                               + "\r\nContent-Length: 0\r\nAccept-Ranges: bytes\r\n"
+                               + SecurityHeaders();
             response.statusCode = 416;
             response.WriteHead(416, "Range Not Satisfiable", head);
             response.End();
@@ -626,7 +628,7 @@ void CApiServer::ServeFileWithRange(const uvNetPlus::Http::CHttpMsg& msg,
     head += "Content-Length: " + std::to_string(length) + "\r\n";
     head += "Accept-Ranges: bytes\r\n";
     head += "Cache-Control: private, max-age=60\r\n";
-    head += "X-Content-Type-Options: nosniff\r\n";
+    head += SecurityHeaders();
     if(!disposition.empty())
         head += "Content-Disposition: " + disposition + "\r\n";
     if(partial)
