@@ -341,6 +341,79 @@ TEST_CASE(Media_LargeTableAlbumCoversAndPrefixSearch) {
     store.Close();
 }
 
+
+TEST_CASE(Media_EffectiveTimeMaterialized) {
+    // taken_at = 拍摄时间，缺失时退回 mtime。物化后排序/范围过滤可走索引
+    // （此前是 CASE 表达式，10 万条下每次翻页全表扫描 + 排序）。
+    CMetadataStore store;
+    CHECK(OpenStore(store));
+
+    MediaRecord noTaken = MakeRecord("/m/a.jpg", "a.jpg");
+    noTaken.taken = 0;
+    noTaken.mtime = 5000;
+    CHECK(store.UpsertMedia(noTaken));
+
+    MediaRecord withTaken = MakeRecord("/m/b.jpg", "b.jpg");
+    withTaken.taken = 9000;
+    withTaken.mtime = 1000;
+    CHECK(store.UpsertMedia(withTaken));
+
+    // 有效时间排序：b(9000) 在前，a(5000) 在后
+    CMetadataStore::Query q;
+    auto rows = store.QueryMedia(q, 10, 0);
+    CHECK_EQ(rows.size(), static_cast<size_t>(2));
+    if(rows.size() == 2) {
+        CHECK_EQ(rows[0].path, std::string("/m/b.jpg"));
+        CHECK_EQ(rows[1].path, std::string("/m/a.jpg"));
+    }
+
+    // 范围过滤按有效时间（a 的有效时间是 mtime=5000）
+    CMetadataStore::Query range;
+    range.timeFrom = 4000;
+    range.timeTo = 6000;
+    auto inRange = store.QueryMedia(range, 10, 0);
+    CHECK_EQ(inRange.size(), static_cast<size_t>(1));
+    if(!inRange.empty())
+        CHECK_EQ(inRange[0].path, std::string("/m/a.jpg"));
+
+    // 覆盖写入：补上拍摄时间后 taken_at 必须跟着变
+    noTaken.taken = 7000;
+    CHECK(store.UpsertMedia(noTaken));
+    CMetadataStore::Query after;
+    after.timeFrom = 6500;
+    auto updated = store.QueryMedia(after, 10, 0);
+    CHECK_EQ(updated.size(), static_cast<size_t>(2));      // 7000 和 9000
+
+    store.Close();
+}
+
+TEST_CASE(Media_CountCacheInvalidatedOnWrite) {
+    // 翻页计数有 5 秒缓存；任何写入都必须让缓存失效（否则新上传的文件不计入总数）。
+    CMetadataStore store;
+    CHECK(OpenStore(store));
+    CHECK(store.UpsertMedia(MakeRecord("/m/1.jpg", "1.jpg")));
+
+    CMetadataStore::Query q;
+    CHECK_EQ(store.CountMedia(q), 1LL);
+    CHECK_EQ(store.CountMedia(q), 1LL);                    // 命中缓存
+
+    CHECK(store.UpsertMedia(MakeRecord("/m/2.jpg", "2.jpg")));
+    CHECK_EQ(store.CountMedia(q), 2LL);                    // 缓存已失效
+
+    CHECK(store.RemoveMedia("/m/1.jpg"));
+    CHECK_EQ(store.CountMedia(q), 1LL);
+
+    // 页内收藏：只返回给定路径里的收藏
+    CHECK(store.SetFavorite("/m/2.jpg", true, "alice"));
+    const auto favs = store.FavoritePathsOf({"/m/2.jpg", "/m/other.jpg"}, "alice");
+    CHECK_EQ(favs.size(), static_cast<size_t>(1));
+    CHECK(favs.count("/m/2.jpg") == 1);
+    // 别人的收藏不返回
+    CHECK(store.FavoritePathsOf({"/m/2.jpg"}, "bob").empty());
+
+    store.Close();
+}
+
 TEST_CASE(Media_FavoriteAddListRemove) {
     CMetadataStore store;
     CHECK(OpenStore(store));

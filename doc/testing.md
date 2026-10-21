@@ -4,7 +4,7 @@ Linas 的自动化回归分三层，一条命令可跑完：
 
 | 层 | 位置 | 覆盖 | 耗时 |
 |---|---|---|---|
-| 单元测试 | `tests/test_*.cpp`（`linas_test_runner`，139 例） | 纯逻辑：配置写回、SQL 方言、权限矩阵、回收站、分享链接、文件签名、地理索引、备份差异清单、指标分桶、口令强度 | < 2s |
+| 单元测试 | `tests/test_*.cpp`（`linas_test_runner`，141 例） | 纯逻辑：配置写回、SQL 方言、权限矩阵、回收站、分享链接、文件签名、地理索引、备份差异清单、指标分桶、口令强度 | < 2s |
 | 端到端冒烟 | `tests/e2e/smoke.py`（263 项） | 真实 `linas-share` + `linas-web` 进程：API、Range、文件管理器、回收站、分享链接、备份浏览/恢复、重复检测、转封装、**WebDAV（PROPFIND/PUT/GET/Range/MKCOL/DELETE/鉴权/越界）**、**SFTP（上传/下载/删除）**、FTP | ~25s |
 | 前端冒烟 | `scripts/frontend_smoke.js`（12 页） | 在 Node 里加载 `www/app.js` 并渲染各页面，抓未声明变量/渲染异常 | < 2s |
 | 备份高级分支 | e2e | 镜像（源删→目标删）、版本化轮转（keepCount）、SHA-1 校验计数、失败原因与执行历史 |

@@ -208,7 +208,8 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
     }
     m_currentUser = user.name.empty() ? "guest" : user.name;
     m_clientIp = ClientIpOf(msg);
-    m_currentLibs = m_store.LibsForUser(m_currentUser, user.role == "admin");
+    m_currentAdmin = (user.role == "admin");
+    m_currentLibs = m_store.LibsForUser(m_currentUser, m_currentAdmin);
 
     // ---- 存储运维：SMART 自检 / 磁盘休眠 / RAID 状态 ----
     if(path.rfind("/api/storage/smart/selftest", 0) == 0
@@ -950,7 +951,9 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         }
 
         cJSON* root = cJSON_CreateArray();
-        for(const auto& album : m_store.ListAlbums(by, limit, minItems, m_currentLibs)) {
+        const std::vector<int64_t> albumLibs = m_currentAdmin ? std::vector<int64_t>()
+                                                             : m_currentLibs;
+        for(const auto& album : m_store.ListAlbums(by, limit, minItems, albumLibs)) {
             cJSON* item = cJSON_CreateObject();
             cJSON_AddStringToObject(item, "key", album.key.c_str());
             std::string label = album.label;
@@ -993,7 +996,9 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         filter.nameLike = QueryValue(query, "q");
         filter.format = QueryValue(query, "format");
         // 图库过滤：默认 = 我可访问的全部；?lib=<id> = 只看该库（需有权限）
-        filter.libs = m_currentLibs;
+        // 管理员能看全部图库 → 不加 lib_id 过滤（否则 lib_id IN (...) 会让排序退化成
+        // 「扫索引 + 临时 B 树排序」，大库下每次翻页都要全量排序）。
+        filter.libs = m_currentAdmin ? std::vector<int64_t>() : m_currentLibs;
         filter.user = m_currentUser;              // 收藏/标签按用户隔离
         const std::string onlyLib = QueryValue(query, "lib");
         if(!onlyLib.empty()) {
@@ -1067,11 +1072,12 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
 
         const long long total = m_store.CountMedia(filter);
         const auto records = m_store.QueryMedia(filter, limit, offset);
-        const auto favorites = m_store.FavoritePaths(m_currentUser);
         std::vector<std::string> paths;
         paths.reserve(records.size());
         for(const auto& record : records)
             paths.push_back(record.path);
+        // 只查当前页的收藏/标签，不再每次加载该用户的全部收藏
+        const auto favorites = m_store.FavoritePathsOf(paths, m_currentUser);
         const auto tags = m_store.TagsFor(paths, m_currentUser);
         const auto aiLabels = m_store.AiLabelsFor(paths);
 
