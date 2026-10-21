@@ -750,6 +750,46 @@ function albumQuery(by, album, opts = {}) {
   return q;
 }
 
+/**
+ * 时间轴索引：把按日/按月的相册键聚合成「年 -> 月」两级。
+ * 键形如 2026-10 / 2026-10-18；非日期键忽略。月份顺序沿用相册顺序（新→旧）。
+ */
+function timelineYears(albums) {
+  const months = new Map();   // 'YYYY-MM' -> { year, count }
+  for (const a of (albums || [])) {
+    const m = String((a && a.key) || '').slice(0, 7);
+    if (!/^\d{4}-\d{2}$/.test(m)) continue;
+    const cur = months.get(m) || { year: m.slice(0, 4), count: 0 };
+    cur.count += Number(a.count) || 0;
+    months.set(m, cur);
+  }
+  const years = new Map();
+  for (const [m, v] of months) {
+    if (!years.has(v.year)) years.set(v.year, []);
+    years.get(v.year).push({ month: m, count: v.count });
+  }
+  return years;
+}
+
+/** 相册列表的时间轴跳转条（仅日期分组、至少 3 个月时显示） */
+function timelineBarHtml(albums, by) {
+  if (by !== 'date' && by !== 'day') return '';
+  const years = timelineYears(albums);
+  let monthCount = 0;
+  for (const list of years.values()) monthCount += list.length;
+  if (monthCount < 3) return '';
+  let opts = '<option value="">跳转到月份…</option>';
+  for (const [year, months] of years) {
+    opts += `<optgroup label="${esc(year)} 年">`;
+    for (const m of months)
+      opts += `<option value="${esc(m.month)}">${esc(m.month)}（${m.count} 项）</option>`;
+    opts += '</optgroup>';
+  }
+  return '<div class="timeline-bar"><span class="timeline-title">时间轴</span>' +
+    '<label class="albumsel">跳转：' +
+    `<select id="timelineJump" aria-label="按月份跳转">${opts}</select></label></div>`;
+}
+
 /** 媒体列表面板的轻量刷新：只重绘，不重复拉取标签/图库等静态数据 */
 function refreshMedia(opts) {
   const panel = $('panel');
@@ -1050,12 +1090,15 @@ async function renderMedia(panel, promise, opts = {}) {
       restoreMediaFocus(panel, opts);
       return;
     }
+    html += timelineBarHtml(albums, by);
     html += '<div class="albums">';
     for (const a of albums) {
       const cover = a.coverThumb
         ? `/api/media/thumb?path=${encodeURIComponent(a.coverThumb)}&ticket=${encodeURIComponent(state.ticket || '')}`
         : '';
-      html += '<figure class="album" data-album="' + esc(a.key) + '">' +
+      const month = (by === 'date' || by === 'day') ? String(a.key).slice(0, 7) : '';
+      html += '<figure class="album" data-album="' + esc(a.key) + '"' +
+        (month ? ' data-month="' + esc(month) + '"' : '') + '>' +
         (cover ? `<img src="${cover}" loading="lazy" alt="">` : '<div class="noimg">无预览</div>') +
         `<figcaption>${by === 'person' && /^p_|^\d+$/.test(a.label) ? '未命名' : esc(a.label)}` +
         `<br><small>${a.count} 项</small></figcaption>` +
@@ -1066,6 +1109,18 @@ async function renderMedia(panel, promise, opts = {}) {
       state.albumKey = f.dataset.album;
       refreshMedia();
     });
+    const jump = panel.querySelector('#timelineJump');
+    if (jump) jump.onchange = () => {
+      const month = jump.value;
+      if (!month) return;
+      jump.value = '';   // 一次性动作：同一月份可以再次选择并跳转
+      const target = panel.querySelector('.album[data-month="' + month + '"]');
+      if (!target) return;
+      if (target.scrollIntoView)
+        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      target.classList.add('jump-target');
+      setTimeout(() => target.classList.remove('jump-target'), 1600);
+    };
     bindMediaToolbar(panel, by);
     bindMediaActions(panel, by);
     restoreMediaFocus(panel, opts);

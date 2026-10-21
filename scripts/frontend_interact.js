@@ -832,6 +832,53 @@ function caseThemeToggle() {
   context.applyTheme('light', true);   // 复位，避免影响后续用例
 }
 
+async function caseTimelineIndex() {
+  console.log('时间轴索引');
+  const albums = [
+    { key: '2026-10', count: 5 },
+    { key: '2026-10-18', count: 2 },   // 按日相册与按月相册落在同一月
+    { key: '2026-10-02', count: 1 },
+    { key: '2026-09', count: 3 },
+    { key: '2025-12', count: 4 },
+    { key: 'bad-key', count: 9 },
+  ];
+  const years = context.timelineYears(albums);
+  eq(years.size, 2, '按年份归组');
+  eq(years.get('2026').length, 2, '2026 有两个月');
+  eq(years.get('2026')[0].month, '2026-10', '月份沿用相册顺序（新→旧）');
+  eq(years.get('2026')[0].count, 8, '同月多日聚合计数');
+  const html = context.timelineBarHtml(albums, 'day');
+  ok(html.indexOf('<optgroup label="2026 年">') >= 0, '按年分组渲染');
+  ok(html.indexOf('value="2026-10"') >= 0 && html.indexOf('2026-10（8 项）') >= 0,
+     '月份选项带计数');
+  eq(context.timelineBarHtml(albums, 'type'), '', '非日期分组不显示时间轴');
+  eq(context.timelineBarHtml([{ key: '2026-10', count: 1 },
+                              { key: '2026-09', count: 1 }], 'date'), '',
+     '月份过少不显示时间轴');
+
+  // 相册列表接线：时间轴条、月份计数与卡片锚点
+  resetNetwork();
+  route('GET', '/api/media/albums', () => makeResponse([
+    { key: '2026-10', label: '2026-10', count: 5 },
+    { key: '2026-09', label: '2026-09', count: 3 },
+    { key: '2026-08', label: '2026-08', count: 2 },
+    { key: '2025-12', label: '2025-12', count: 1 },
+  ]));
+  const state = context.__state;
+  state.albumBy = 'date';
+  state.albumKey = '';
+  state.mediaQ = '';
+  state.mediaLib = '';
+  state.mediaFav = false;
+  state.mediaTag = '';
+  state.ticket = '';
+  const panel = makeEl('timelinePanel');
+  await context.renderMedia(panel, Promise.resolve([]), { lite: true });
+  ok(panel.innerHTML.indexOf('id="timelineJump"') >= 0, '相册列表渲染时间轴');
+  ok(panel.innerHTML.indexOf('2026-10（5 项）') >= 0, '时间轴选项显示月份计数');
+  ok(panel.innerHTML.indexOf('data-month="2026-10"') >= 0, '相册卡片带月份锚点');
+}
+
 function caseMediaCaption() {
   console.log('媒体卡片标题');
   const html = context.mediaCaptionHtml({ name: '<x>.jpg', format: 'jpg', size: 1024,
@@ -858,6 +905,7 @@ function caseMediaCaption() {
   await caseUploadAndSwipe();
   await caseMediaMultiSelect();
   caseThemeToggle();
+  await caseTimelineIndex();
   caseMediaCaption();
 
   console.log('汇总：' + passed + ' 通过，' + failed + ' 失败');
