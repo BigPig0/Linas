@@ -133,18 +133,26 @@ public:
         int64_t     id = 0;
         std::string name;
         std::string path;
+        std::string kind = "external";   // external=管理员登记 | personal=用户私有
         int64_t     createdAt = 0;
         std::vector<std::string> users;   // 被授权用户（不含管理员）
         long long   count = 0;            // 已索引条目数
     };
     std::vector<MediaLib> ListMediaLibs();
     bool CreateMediaLib(const std::string& name, const std::string& path, int64_t& idOut,
-                        std::string& error);
+                        std::string& error, const std::string& kind = "external");
     /** 删除图库：只删索引记录与授权，**不动磁盘文件**；返回删除的条目数 */
     int  RemoveMediaLib(int64_t id);
     bool SetMediaLibUsers(int64_t id, const std::vector<std::string>& users);
     /** 用户可访问的图库 id（含 0 = 自建相册；管理员拿到全部） */
     std::vector<int64_t> LibsForUser(const std::string& user, bool isAdmin);
+    /** 全部用户名（清理已删账号的孤儿相册时用；users 表由 auth 模块维护） */
+    std::set<std::string> UserNames();
+    /** 某用户的角色（空 = 不存在）；users 表由 auth 模块维护 */
+    std::string UserRole(const std::string& name);
+    /** 取（或创建）某用户的私有相册；未启用用户相册时返回 0 */
+    int64_t PersonalLibFor(const std::string& user, const std::string& path,
+                           const std::string& name, std::string& error);
     /** 某条媒体所属图库（-1 = 不存在） */
     int64_t LibIdOfPath(const std::string& path);
     /** 某缩略图所属图库（-1 = 不存在） */

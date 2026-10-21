@@ -119,7 +119,7 @@
 | GET | `/api/media?limit=&offset=&q=&format=&kind=&from=&to=&geo=&album=&place=&fav=&tag=&person=&ai=&lib=&order=` | 登录 | 媒体列表（`X-Total-Count` 返回总数；`ai=<kind>[:<label>]`、`person=<id>`、`lib=<id>`；**仅返回有权限的图库**） |
 | GET | `/api/media/config` | 登录 | 相册配置 `{scanDir,inboxDir,inboxShare,autoOrganize,filesRoot}` |
 | POST | `/api/media/scan` | 登录 | 立即扫描（自建相册 + 所有外部图库） |
-| GET | `/api/media/libs` | 登录 | 图库列表（管理员含 path/users；普通用户只看已授权） |
+| GET | `/api/media/libs` | 登录 | 图库列表 `{id,name,kind,count}`（`kind`=external/personal；管理员含 path/users；普通用户只看已授权） |
 | POST | `/api/media/libs` | 管理员 | 登记外部图库 `{name,path}`（只读索引，不动文件） |
 | DELETE | `/api/media/libs?id=` | 管理员 | 删除图库索引与授权（**磁盘文件保留**） |
 | POST | `/api/media/libs/<id>/users` | 管理员 | 授权 `{users:["alice",...]}`（空 = 仅管理员） |

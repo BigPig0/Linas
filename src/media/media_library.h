@@ -39,8 +39,11 @@ public:
 
     /** 立即触发一次扫描（若已在扫描则忽略）。 */
     void ScanNow();
-    /** 立即索引单个文件（WebDAV 上传完成后由上传队列触发；幂等） */
-    void IndexFile(const std::string& path);
+    /**
+     * 立即索引单个文件（WebDAV 上传完成后由上传队列触发；幂等）。
+     * owner 非空 = 该文件属于该用户（归档到其私有相册）；空 = 共享相册。
+     */
+    void IndexFile(const std::string& path, const std::string& owner = std::string());
 
     /** 相册自动归档：把收件箱（[Media] inboxDir）里的媒体按拍摄时间移动到 scanDir/YYYY/MM/ */
     void OrganizeInbox();
@@ -69,6 +72,16 @@ private:
 
     /** 消费上传队列（linas-share 追加、本进程索引），定时调用 */
     void PumpUploadQueue();
+
+    /** 用户私有相册根（[Media] userRoot；留空 = 不启用，上传仍进共享相册） */
+    std::string UserRoot() const;
+    /** 取用户的私有相册 id（未启用/失败 → 0，即共享相册） */
+    int64_t LibIdForOwner(const std::string& owner);
+    /** 把收件箱里的文件按拍摄时间归档到指定相册根；成功返回归档后的路径 */
+    bool ArchiveInto(const std::string& srcPath, const std::string& albumRoot,
+                     std::string& outPath, std::string& error);
+    /** 清理用户已不存在的私有相册（账号被删后残留） */
+    void CleanupOrphanPersonalLibs();
 
     CApplication*                  m_app = nullptr;
     CMetadataStore                 m_store;
