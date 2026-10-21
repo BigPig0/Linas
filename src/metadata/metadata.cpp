@@ -229,6 +229,9 @@ bool CMetadataStore::InitSchema() {
                                ");"))
                     return false;
                 EnsureIndex(db, "idx_media_lib", "media", "lib_id");
+                // v8：图库种类（external=管理员登记 / personal=用户私有相册）
+                if(!ColumnExists(db, "media_libs", "kind"))
+                    db.Execute("ALTER TABLE media_libs ADD COLUMN kind VARCHAR(16) DEFAULT 'external';");
                 EnsureIndex(db, "idx_media_path_hash", "media", "path_hash");
                 EnsureIndex(db, "idx_media_thumb", "media", "thumb");
                 return true;
@@ -377,7 +380,7 @@ int CMetadataStore::PruneMetricSamples(int64_t beforeTs) {
 
 std::vector<CMetadataStore::MediaLib> CMetadataStore::ListMediaLibs() {
     std::vector<MediaLib> out;
-    auto r = m_db.Query("SELECT id,name,path,created_at FROM media_libs ORDER BY name;");
+    auto r = m_db.Query("SELECT id,name,path,kind,created_at FROM media_libs ORDER BY name;");
     if(r == nullptr)
         return out;
     while(r->Next()) {
@@ -385,7 +388,8 @@ std::vector<CMetadataStore::MediaLib> CMetadataStore::ListMediaLibs() {
         lib.id = r->GetInt64(1);
         lib.name = r->GetString(2);
         lib.path = r->GetString(3);
-        lib.createdAt = r->GetInt64(4);
+        lib.kind = r->GetString(4);
+        lib.createdAt = r->GetInt64(5);
         auto users = m_db.Query("SELECT user_name FROM media_lib_users WHERE lib_id="
                                 + std::to_string(lib.id) + " ORDER BY user_name;");
         if(users != nullptr) {
@@ -402,7 +406,8 @@ std::vector<CMetadataStore::MediaLib> CMetadataStore::ListMediaLibs() {
 }
 
 bool CMetadataStore::CreateMediaLib(const std::string& name, const std::string& path,
-                                    int64_t& idOut, std::string& error) {
+                                    int64_t& idOut, std::string& error,
+                                    const std::string& kind) {
     error.clear();
     if(name.empty() || path.empty()) {
         error = "名称与路径不能为空";
@@ -416,8 +421,8 @@ bool CMetadataStore::CreateMediaLib(const std::string& name, const std::string& 
     const std::string canonical = fs::weakly_canonical(fs::path(path), ec).string();
     const std::string root = ec ? path : canonical;
     if(!m_db.Execute(
-           SqlDialect(m_db.Backend()).ReplacePrefix("media_libs", "name,path,created_at")
-           + " VALUES('" + Escape(name) + "','" + Escape(root) + "',"
+           SqlDialect(m_db.Backend()).ReplacePrefix("media_libs", "name,path,kind,created_at")
+           + " VALUES('" + Escape(name) + "','" + Escape(root) + "','" + Escape(kind) + "',"
            + std::to_string(static_cast<int64_t>(std::time(nullptr))) + ");")) {
         error = "写入数据库失败";
         return false;
@@ -426,6 +431,44 @@ bool CMetadataStore::CreateMediaLib(const std::string& name, const std::string& 
                               + "' AND path='" + Escape(root) + "';");
     idOut = (created != nullptr && created->Next()) ? created->GetInt64(1) : 0;
     return true;
+}
+
+std::string CMetadataStore::UserRole(const std::string& name) {
+    if(name.empty())
+        return std::string();
+    auto r = m_db.Query("SELECT role FROM users WHERE name='" + Escape(name) + "';");
+    if(r == nullptr || !r->Next())
+        return std::string();
+    return r->GetString(1);
+}
+
+std::set<std::string> CMetadataStore::UserNames() {
+    std::set<std::string> out;
+    auto r = m_db.Query("SELECT name FROM users;");
+    if(r == nullptr)
+        return out;
+    while(r->Next())
+        out.insert(r->GetString(1));
+    return out;
+}
+
+int64_t CMetadataStore::PersonalLibFor(const std::string& user, const std::string& path,
+                                       const std::string& name, std::string& error) {
+    error.clear();
+    if(user.empty() || path.empty())
+        return 0;
+    auto found = m_db.Query("SELECT id FROM media_libs WHERE path='" + Escape(path)
+                            + "' AND kind='personal';");
+    if(found != nullptr && found->Next())
+        return found->GetInt64(1);
+    int64_t id = 0;
+    if(!CreateMediaLib(name, path, id, error, "personal"))
+        return 0;
+    // 私有相册只授权给本人
+    m_db.Execute("DELETE FROM media_lib_users WHERE lib_id=" + std::to_string(id) + ";");
+    m_db.Execute("INSERT INTO media_lib_users(lib_id,user_name) VALUES("
+                 + std::to_string(id) + ",'" + Escape(user) + "');");
+    return id;
 }
 
 int CMetadataStore::RemoveMediaLib(int64_t id) {

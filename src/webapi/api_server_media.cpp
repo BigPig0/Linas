@@ -243,6 +243,7 @@ void CApiServer::HandleMediaLibs(uvNetPlus::Http::CHttpMsg& msg, const std::stri
             cJSON* node = cJSON_CreateObject();
             cJSON_AddNumberToObject(node, "id", static_cast<double>(lib.id));
             cJSON_AddStringToObject(node, "name", lib.name.c_str());
+            cJSON_AddStringToObject(node, "kind", lib.kind.c_str());
             cJSON_AddNumberToObject(node, "count", static_cast<double>(lib.count));
             if(admin) {
                 cJSON_AddStringToObject(node, "path", lib.path.c_str());

@@ -80,6 +80,7 @@ bool CMediaLibrary::Init(CApplication& app) {
     }
 
     m_scanner = std::make_unique<CMediaScanner>(app.Loop());
+    CleanupOrphanPersonalLibs();
     LINAS_INFO("媒体库已就绪，扫描目录=%s 周期=%us 增量=%s 缩略图=%dpx",
                m_root.c_str(), m_interval, m_incremental ? "是" : "否", m_thumbSize);
     return true;
@@ -303,6 +304,65 @@ bool MoveFile(const fs::path& from, const fs::path& to, std::string& error) {
 
 } // namespace
 
+std::string CMediaLibrary::UserRoot() const {
+    return CConfig::Get("Media", "userRoot", "");
+}
+
+int64_t CMediaLibrary::LibIdForOwner(const std::string& owner) {
+    if(owner.empty())
+        return 0;
+    const std::string userRoot = UserRoot();
+    if(userRoot.empty())
+        return 0;                                   // 未启用用户相册：进共享相册
+    // 管理员的上传仍进共享相册（历史行为；管理员本就能看到全部内容）
+    if(m_store.UserRole(owner) == "admin")
+        return 0;
+    std::error_code ec;
+    const fs::path dir = fs::path(userRoot) / owner;
+    fs::create_directories(dir, ec);
+    const std::string path = fs::weakly_canonical(dir, ec).string();
+    if(ec || path.empty())
+        return 0;
+    std::string error;
+    const int64_t id = m_store.PersonalLibFor(owner, path, owner + "的相册", error);
+    if(id <= 0)
+        LINAS_WARN("创建用户相册失败: %s（%s）", owner.c_str(), error.c_str());
+    return id;
+}
+
+bool CMediaLibrary::ArchiveInto(const std::string& srcPath, const std::string& albumRoot,
+                                std::string& outPath, std::string& error) {
+    error.clear();
+    MediaFile file;
+    if(!ProbeSync(srcPath, file)) {
+        error = "非媒体文件";
+        return false;
+    }
+    const int64_t stamp = file.taken > 0 ? file.taken : file.mtime;
+    const fs::path dir = fs::path(albumRoot) / DateSubdir(stamp);
+    const std::string name = UniqueName(dir.string(), fs::path(srcPath).filename().string());
+    const fs::path target = dir / name;
+    if(!MoveFile(fs::path(srcPath), target, error))
+        return false;
+    outPath = target.string();
+    return true;
+}
+
+void CMediaLibrary::CleanupOrphanPersonalLibs() {
+    // 账号被删除后，其私有相册不再有人可见 → 清掉索引（磁盘文件保留，用户可自行处理）
+    const std::set<std::string> names = m_store.UserNames();
+    for(const auto& lib : m_store.ListMediaLibs()) {
+        if(lib.kind != "personal")
+            continue;
+        const fs::path dir(lib.path);
+        const std::string owner = dir.filename().string();
+        if(names.find(owner) != names.end())
+            continue;
+        LINAS_INFO("清理已删除用户的私有相册索引: %s（%s）", lib.name.c_str(), lib.path.c_str());
+        m_store.RemoveMediaLib(lib.id);
+    }
+}
+
 void CMediaLibrary::OrganizeInbox() {
     if(m_root.empty())
         return;
@@ -352,7 +412,9 @@ void CMediaLibrary::OrganizeInbox() {
                 if(!itemEc) {
                     const auto sys = std::chrono::system_clock::now()
                                      + (ft - fs::file_time_type::clock::now());
-                    if(now - std::chrono::system_clock::to_time_t(sys) < 3)
+                    // 等 10 秒再归档：给上传队列（带归属）留出处理窗口，
+                    // 否则周期归档可能抢先把用户上传的文件放进共享相册
+                    if(now - std::chrono::system_clock::to_time_t(sys) < 10)
                         continue;
                 }
                 candidates.push_back(entry.path());
@@ -413,21 +475,72 @@ void CMediaLibrary::OrganizeInbox() {
         });
 }
 
-void CMediaLibrary::IndexFile(const std::string& path) {
+void CMediaLibrary::IndexFile(const std::string& path, const std::string& owner) {
     if(m_scanner == nullptr || m_root.empty())
         return;
     std::error_code canonEc;
     const std::string root = fs::weakly_canonical(fs::path(m_root), canonEc).string();
     const std::string abs = fs::weakly_canonical(fs::path(path), canonEc).string();
-    if(canonEc || abs.size() <= root.size() || abs.compare(0, root.size(), root) != 0) {
-        LINAS_DEBUG("上传索引：路径不在相册目录内，忽略 %s", path.c_str());
+    if(canonEc) {
+        LINAS_DEBUG("上传索引：路径无法解析，忽略 %s", path.c_str());
         return;
     }
+    // 归属：私有相册（未启用用户相册时为 0 = 共享相册）
+    const int64_t libId = LibIdForOwner(owner);
+    std::string albumRoot = root;
+    if(libId > 0) {
+        for(const auto& lib : m_store.ListMediaLibs()) {
+            if(lib.id == libId) {
+                albumRoot = lib.path;
+                break;
+            }
+        }
+    }
+    // 收件箱里的文件：按拍摄时间归档到对应相册（归属决定去哪个相册）
+    const std::string inbox = CConfig::Get("Media", "inboxDir", "./inbox");
+    std::string inboxRoot;
+    if(!inbox.empty()) {
+        std::error_code ec;
+        inboxRoot = fs::weakly_canonical(fs::path(inbox), ec).string();
+        if(ec)
+            inboxRoot.clear();
+    }
+    std::string target = abs;
+    if(!inboxRoot.empty() && abs.size() > inboxRoot.size()
+       && abs.compare(0, inboxRoot.size(), inboxRoot) == 0
+       && abs[inboxRoot.size()] == '/') {
+        std::string archived;
+        std::string error;
+        if(!ArchiveInto(abs, albumRoot, archived, error)) {
+            if(error != "非媒体文件")
+                LINAS_WARN("上传归档失败 %s（%s）", abs.c_str(), error.c_str());
+            return;
+        }
+        target = archived;
+        LINAS_INFO("相册归档: %s -> %s（归属 %s）", fs::path(abs).filename().string().c_str(),
+                   target.c_str(), owner.empty() ? "共享" : owner.c_str());
+    } else if(abs.size() <= root.size() || abs.compare(0, root.size(), root) != 0) {
+        // 既不在收件箱也不在相册目录 → 忽略
+        bool inPersonal = false;
+        for(const auto& lib : m_store.ListMediaLibs()) {
+            if(lib.path.empty() || abs.size() <= lib.path.size())
+                continue;
+            if(abs.compare(0, lib.path.size(), lib.path) == 0 && abs[lib.path.size()] == '/') {
+                inPersonal = true;
+                break;
+            }
+        }
+        if(!inPersonal) {
+            LINAS_DEBUG("上传索引：路径不在相册目录内，忽略 %s", path.c_str());
+            return;
+        }
+    }
     std::error_code ec;
-    if(!fs::is_regular_file(abs, ec))
+    if(!fs::is_regular_file(target, ec))
         return;
-    if(!m_scanner->ProbeOne(abs, [this](const MediaFile& file) { OnFile(file, 0); }, []() {})) {
-        LINAS_WARN("上传索引：扫描器忙，稍后重试 %s", abs.c_str());
+    if(!m_scanner->ProbeOne(target, [this, libId](const MediaFile& file) { OnFile(file, libId); },
+                           []() {})) {
+        LINAS_WARN("上传索引：扫描器忙，稍后重试 %s", target.c_str());
     }
 }
 
@@ -458,12 +571,21 @@ void CMediaLibrary::PumpUploadQueue() {
         consumed = next;
         if(line.empty())
             continue;
+        // 队列行格式：<绝对路径> 或 <绝对路径>\t<归属用户名>
+        std::string owner;
+        {
+            const size_t tab = line.find('\t');
+            if(tab != std::string::npos) {
+                owner = line.substr(tab + 1);
+                line = line.substr(0, tab);
+            }
+        }
         if(m_scanner != nullptr && m_scanner->Busy()) {
             // 整目录扫描进行中：offset 不前进，下次重试本条
             consumed -= (line.size() + 1);
             break;
         }
-        IndexFile(line);
+        IndexFile(line, owner);
     }
     if(consumed != m_queueOffset) {
         m_queueOffset = consumed;

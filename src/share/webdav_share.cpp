@@ -43,8 +43,11 @@ std::string ContentTypeOf(const std::string& path) {
     return "application/octet-stream";
 }
 
-/** 上传完成后把绝对路径追加到媒体索引队列（linas-web 每 2s 消费） */
-void QueueForIndex(const std::string& fsPath) {
+/**
+ * 上传完成后把绝对路径追加到媒体索引队列（linas-web 每 2s 消费）。
+ * 带上归属用户名（"路径\t用户"）：linas-web 据此把文件归档到该用户的私有相册。
+ */
+void QueueForIndex(const std::string& fsPath, const std::string& owner = std::string()) {
     const std::string queue = CConfig::Get("Media", "uploadQueue", "./data/media-queue.txt");
     std::error_code ec;
     const fs::path path(queue);
@@ -55,7 +58,10 @@ void QueueForIndex(const std::string& fsPath) {
         LINAS_WARN("上传队列不可写: %s", queue.c_str());
         return;
     }
-    out << fsPath << "\n";
+    out << fsPath;
+    if(!owner.empty())
+        out << "\t" << owner;
+    out << "\n";
 }
 
 /** 上传用的临时文件：点文件，扫描器会跳过（.linas-part-*） */
@@ -245,7 +251,7 @@ bool CWebDavShare::Write(const std::string& path, std::string_view data) {
         fs::remove(temp, ec);
         return false;
     }
-    QueueForIndex(fp.string());
+    QueueForIndex(fp.string(), m_user.name);
     return true;
 }
 
@@ -336,7 +342,7 @@ void CWebDavShare::EndPut(const std::string& path, bool ok) {
         LINAS_WARN("WebDAV: 落盘失败 %s（%s）", target.string().c_str(), ec.message().c_str());
         fs::remove(temp, ec);
     } else {
-        QueueForIndex(target.string());
+        QueueForIndex(target.string(), m_user.name);
     }
     m_puts.erase(it);
 }

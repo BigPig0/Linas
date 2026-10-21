@@ -323,6 +323,7 @@ def main():
         ("posterDir=./data/posters", "posterDir=%s/posters" % work),
         ("usersRoot=./users", "usersRoot=%s/users" % work),
         ("inboxDir=./inbox", "inboxDir=%s/inbox" % work),
+        ("userRoot=", "userRoot=%s/user-albums" % work),
         ("path=./inbox", "path=%s/inbox" % work),
     ]
     for old, new in replacements:
@@ -1334,6 +1335,61 @@ def main():
                         return resp.status, resp.read(), dict(resp.headers)
                 except urllib.error.HTTPError as exc:
                     return exc.code, exc.read(), dict(exc.headers)
+
+            # ---- 用户私有相册：按上传者隔离 ----
+            def dav_http_as(user, password, method, path, body=None, headers=None):
+                h = dict(headers or {})
+                if "Authorization" not in h:
+                    cred = base64.b64encode(("%s:%s" % (user, password)).encode()).decode()
+                    h["Authorization"] = "Basic " + cred
+                req = urllib.request.Request(dav + path, data=body, headers=h, method=method)
+                try:
+                    with urllib.request.urlopen(req, timeout=30) as resp:
+                        return resp.status, resp.read(), dict(resp.headers)
+                except urllib.error.HTTPError as exc:
+                    return exc.code, exc.read(), dict(exc.headers)
+
+            http("POST", base + "/api/users", token=token,
+                 data={"username": "erin", "password": "Erin123456", "role": "user"})
+            code, body, _ = http("POST", base + "/api/login",
+                                 {"username": "erin", "password": "Erin123456"})
+            erin = json.loads(body).get("token", "") if code == 200 else ""
+            check(bool(erin), "第二个普通用户登录")
+            code, _, _ = dav_http_as("dave2", "Dave123456", "PUT", "/inbox/IMG_DAVE.jpg",
+                                     photo_bytes)
+            check(code in (200, 201, 204), "普通用户 WebDAV 上传到收件箱")
+            dave_lib = None
+            dave_item = None
+            for _ in range(80):
+                time.sleep(0.4)
+                if not dave:
+                    break
+                libs = json.loads(http("GET", base + "/api/media/libs", token=dave)[1])
+                personal = [l for l in libs if l.get("kind") == "personal"]
+                if not personal:
+                    continue
+                dave_lib = personal[0]
+                items = json.loads(http("GET", base + "/api/media?lib=%d&limit=50"
+                                        % dave_lib["id"], token=dave)[1])
+                dave_item = next((m for m in items if m["name"] == "IMG_DAVE.jpg"), None)
+                if dave_item:
+                    break
+            check(dave_lib is not None, "普通用户获得自己的私有相册")
+            check(dave_item is not None, "上传的照片进入本人私有相册")
+            if dave_item:
+                user_root = os.path.join(work, "user-albums")
+                rel = os.path.relpath(dave_item["path"], os.path.join(user_root, "dave2"))
+                check(re.match(r"^\d{4}/\d{2}/IMG_DAVE\.jpg$", rel) is not None,
+                      "私有相册路径为 <userRoot>/<用户名>/YYYY/MM（实际 %s）" % rel)
+            if erin and dave_lib is not None:
+                code, _, _ = http("GET", base + "/api/media?lib=%d" % dave_lib["id"], token=erin)
+                check(code == 403, "他人私有相册不可访问（403）")
+                erin_items = json.loads(http("GET", base + "/api/media?limit=200", token=erin)[1])
+                check(not any(m["name"] == "IMG_DAVE.jpg" for m in erin_items),
+                      "他人看不到我的照片")
+                dave_items = json.loads(http("GET", base + "/api/media?limit=200", token=dave)[1])
+                check(any(m["name"] == "IMG_DAVE.jpg" for m in dave_items),
+                      "本人能看到自己的照片")
 
             code, body, _ = dav_http("PROPFIND", "/public/", b"",
                                      headers={"Depth": "1"})

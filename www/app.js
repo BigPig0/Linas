@@ -443,7 +443,7 @@ async function renderMedia(panel, promise) {
     (state.mediaLibs && state.mediaLibs.length > 1
       ? '<label class="albumsel">图库：<select id="mediaLibSel"><option value="">全部</option>' +
         state.mediaLibs.map(l => `<option value="${l.id}"${String(l.id) === String(state.mediaLib || '') ? ' selected' : ''}>` +
-          `${l.id === 0 ? '我的相册' : esc(l.name)}</option>`).join('') + '</select></label>'
+          `${l.id === 0 ? '共享相册' : esc(l.name)}</option>`).join('') + '</select></label>'
       : '') +
     (isAdmin() ? '<button id="libsBtn">图库管理</button>' : '') +
     '<label class="albumsel">相册：<select id="albumBy">' +
