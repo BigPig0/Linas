@@ -665,6 +665,15 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   `GET /api/videos/albums?by=album|artist`（曲目数 + 封面）。
 - 前端：「音乐」页 = 专辑/歌手网格 → 曲目列表 → 复用播放器（含进度、继续收听）。
 
+**刮削与转码的真实链路验证（e2e）**：
+
+- e2e 内置一个本地 mock provider，**按真实 TMDB v3 的响应格式**返回
+  `search/movie`、`search/tv`、`movie/{id}`、`tv/{id}` 与海报图片 →
+  校验刮削写回的简介/题材/评分/海报与 API Key 传递（避免 mock 与真实结构不一致
+  造成的「假通过」）。
+- 转码用**真实 libx264** 编码：校验输出为 fragmented MP4（`ftyp`/`moov`/`moof`）、
+  尺寸按 `maxHeight` 等比缩放（300x80 → 150x40）且有实际数据量。
+
 **在线转码（`src/video/transcoder.*`）**：
 
 - `GET /api/videos/transcode?id=&maxHeight=720&vBitrate=2000&aBitrate=128&start=秒`
