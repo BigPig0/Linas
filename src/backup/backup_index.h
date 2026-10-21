@@ -11,13 +11,17 @@ namespace linas {
 /**
  * 备份差异清单的纯逻辑（便于单元测试，不依赖模块状态）。
  *
- * 清单文件为 TSV：`<mtime>\t<size>\t<相对路径>` 每行一条，
- * 写入采用「临时文件 + rename」原子替换。
+ * 清单文件为 TSV：`<mtime>\t<size>\t[<sha1>\t]<相对路径>` 每行一条
+ * （旧清单没有 sha1 列，读取时兼容），写入采用「临时文件 + rename」原子替换。
  */
 class CBackupIndex {
 public:
-    using Entry = std::pair<int64_t, uint64_t>;              // (mtime, size)
-    using Map = std::map<std::string, Entry>;                // 相对路径 -> (mtime,size)
+    struct Entry {
+        int64_t     mtime = 0;
+        uint64_t    size = 0;
+        std::string sha1;         // 内容 SHA-1（十六进制）；旧清单无此列 → 空
+    };
+    using Map = std::map<std::string, Entry>;                // 相对路径 -> 条目
 
     /** 清单文件路径：<target>/.linas-backup-index */
     static std::string IndexPath(const std::string& target);

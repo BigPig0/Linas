@@ -127,6 +127,55 @@ bool SameContent(const fs::path& a, const fs::path& b) {
     return Sha1OfFile(a, ha) && Sha1OfFile(b, hb) && ha == hb;
 }
 
+/**
+ * 流式复制并同时算**源文件**的 SHA-1。
+ *
+ * 原先 copy_file 之后校验要再把源和目标各读一遍（每个文件 3 次读盘）。
+ * 这里边复制边算摘要：校验只需回读目标，源文件只读一次。
+ */
+bool CopyAndHash(const fs::path& src, const fs::path& dst, std::string& hex,
+                 RateLimiter& limiter, CBandwidthLimiter* globalLimit) {
+    std::ifstream in(src, std::ios::binary);
+    if(!in.is_open())
+        return false;
+    std::ofstream out(dst, std::ios::binary | std::ios::trunc);
+    if(!out.is_open())
+        return false;
+
+    crypto::SHA1 sha;
+    sha.Init();
+    std::vector<char> buf(1 << 20);
+    while(in) {
+        in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+        const std::streamsize n = in.gcount();
+        if(n <= 0)
+            break;
+        out.write(buf.data(), n);
+        if(!out.good())
+            return false;
+        sha.Update(reinterpret_cast<const uint8_t*>(buf.data()), static_cast<size_t>(n));
+        // 分块记账：限速在复制过程中生效，而不是复制完才睡
+        limiter.Account(static_cast<uint64_t>(n));
+        if(globalLimit != nullptr)
+            globalLimit->Account(static_cast<uint64_t>(n));
+    }
+    out.flush();
+    if(!out.good())
+        return false;
+    sha.Finalize();
+    const uint8_t* digest = sha.Result();
+    if(digest == nullptr)
+        return false;
+    static const char* kHex = "0123456789abcdef";
+    hex.clear();
+    hex.reserve(40);
+    for(int i = 0; i < 20; ++i) {
+        hex.push_back(kHex[digest[i] >> 4]);
+        hex.push_back(kHex[digest[i] & 0x0F]);
+    }
+    return true;
+}
+
 namespace {
 
 /** 源与目标是否互相包含（源在目标内：mirror 清理会删掉源数据；目标在源内：会无限递归） */
@@ -1201,44 +1250,52 @@ bool CBackupManager::CopyTree(const BackupTask& task, uint64_t& copied, uint64_t
             if(ec)
                 break;
             const uint64_t size = entry.file_size(ec);
-            newIndex[relKey] = {mtime, size};
 
             const fs::path destination = fs::path(task.target) / relative;
             std::error_code dexEc;
             const bool destExists = fs::exists(destination, dexEc);
             const auto it = index.find(relKey);
-            if(destExists && it != index.end() && it->second.first == mtime
-               && it->second.second == size) {
-                skipped++;                // 未变化：跳过
+            if(destExists && it != index.end() && it->second.mtime == mtime
+               && it->second.size == size) {
+                skipped++;                // 未变化：跳过（保留清单里的摘要）
+                newIndex[relKey] = it->second;
                 continue;
             }
-            // compareContent：尺寸与清单一致、仅 mtime 变化时，按内容判断是否真的变了
-            if(compareContent && destExists && it != index.end() && it->second.second == size) {
-                if(SameContent(entry.path(), destination)) {
-                    skipped++;            // 内容未变：跳过（避免无谓重传）
+            // compareContent：尺寸与清单一致、仅 mtime 变化时，按内容判断是否真的变了。
+            // 清单里有 SHA-1 → 只读源文件比对（不必再读目标）；旧清单没有摘要 → 两边都读。
+            if(compareContent && destExists && it != index.end() && it->second.size == size) {
+                bool same = false;
+                if(!it->second.sha1.empty()) {
+                    std::string srcHex;
+                    same = Sha1OfFile(entry.path(), srcHex) && srcHex == it->second.sha1;
+                } else {
+                    same = SameContent(entry.path(), destination);
+                }
+                if(same) {
+                    skipped++;            // 内容未变：跳过（避免无谓重传），只更新 mtime
+                    newIndex[relKey] = {mtime, size, it->second.sha1};
                     continue;
                 }
             }
             std::error_code mkEc;
             fs::create_directories(destination.parent_path(), mkEc);
-            std::error_code copyEc;
-            fs::copy_file(entry.path(), destination, fs::copy_options::overwrite_existing, copyEc);
-            if(copyEc) {
-                error = "复制失败 " + entry.path().string() + ": " + copyEc.message();
+            std::string srcHex;
+            if(!CopyAndHash(entry.path(), destination, srcHex, limiter, globalLimit)) {
+                error = "复制失败 " + entry.path().string();
                 return false;
             }
             copied++;
             bytes += static_cast<int64_t>(size);
-            limiter.Account(size);
-            if(globalLimit != nullptr)
-                globalLimit->Account(size);
             if(task.verify) {
-                if(!SameContent(entry.path(), destination)) {
+                // 源摘要随复制算出，这里只需回读目标校验（不再读第二遍源文件）
+                std::string destHex;
+                if(!Sha1OfFile(destination, destHex) || destHex != srcHex) {
                     error = "校验失败（SHA-1 不一致）: " + relKey;
                     return false;
                 }
                 verified++;
             }
+            newIndex[relKey] = {mtime, size, srcHex};
         }
     }
 
