@@ -1435,6 +1435,7 @@ std::vector<CMetadataStore::Album> CMetadataStore::ListAlbums(
         return cached->second.second;
 
     std::string libWhere;
+    std::string libCond;       // 封面子查询用（列带 m2. 前缀）
     if(!libs.empty()) {
         std::string in;
         for(int64_t libId : libs) {
@@ -1443,6 +1444,7 @@ std::vector<CMetadataStore::Album> CMetadataStore::ListAlbums(
             in += std::to_string(libId);
         }
         libWhere = " WHERE lib_id IN (" + in + ")";
+        libCond = " AND m2.lib_id IN (" + in + ")";
     }
     const std::string order = (by == "place" || by == "format")
                                   ? "c DESC, grp ASC"
@@ -1462,7 +1464,8 @@ std::vector<CMetadataStore::Album> CMetadataStore::ListAlbums(
         const std::string coverSql =
             "SELECT g.grp,g.c,g.tmin,g.tmax,c.path,c.thumb FROM (" + groupSql + ") g"
             " LEFT JOIN media c ON c.path = (SELECT m2.path FROM media m2"
-            "   WHERE m2." + expr + "=g.grp ORDER BY m2." + kTimeExpr + " DESC LIMIT 1)";
+            "   WHERE m2." + expr + "=g.grp" + libCond + " ORDER BY m2." + kTimeExpr
+            + " DESC LIMIT 1)";
         auto rows = m_db.Query(coverSql);
         if(rows == nullptr)
             return albums;
