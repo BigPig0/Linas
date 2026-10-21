@@ -188,6 +188,8 @@
 | DELETE | `/api/backup/tasks?name=` | 管理员 | 删除 |
 | POST | `/api/backup/run` | 管理员 | 立即执行 `{name}` → 202 |
 | GET | `/api/backup/history?task=&limit=&offset=` | 管理员 | 执行历史 |
+| POST | `/api/backup/system/export` | 管理员 | 导出**系统状态**（数据库快照 + 配置 + 清单）到 `{target}`，返回导出目录 |
+| POST | `/api/backup/system/import` | 管理员 | 准备恢复系统状态 `{dir}`（写入标记，**下次启动**时应用） |
 | GET | `/api/backup/browse?task=&version=&path=` | 管理员 | 浏览备份内容（同步目标/版本目录；返回 versions/entries） |
 | GET | `/api/backup/download?task=&version=&path=` | 管理员 | 从备份下载文件（Range） |
 | POST | `/api/backup/restore` | 管理员 | 恢复 `{task,version,paths:[],target,overwrite?}`（后台执行；空路径=整个备份） |

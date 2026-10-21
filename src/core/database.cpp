@@ -124,6 +124,31 @@ void CDatabase::Close() {
     }
 }
 
+bool CDatabase::SnapshotTo(const std::string& path, std::string& error) {
+    error.clear();
+    if(m_backend != DbBackend::Sqlite) {
+        error = "仅 sqlite 后端支持文件级快照";
+        return false;
+    }
+    if(path.empty()) {
+        error = "缺少目标路径";
+        return false;
+    }
+    // 目标路径里的单引号需要转义（SQL 字符串字面量）
+    std::string escaped;
+    escaped.reserve(path.size() + 8);
+    for(char c : path) {
+        if(c == '\'')
+            escaped.push_back('\'');
+        escaped.push_back(c);
+    }
+    if(!Execute("VACUUM INTO '" + escaped + "';")) {
+        error = "VACUUM INTO 失败（目标已存在或数据库被占用）";
+        return false;
+    }
+    return true;
+}
+
 bool CDatabase::Execute(const std::string& sql) {
     if(m_conn == nullptr)
         return false;

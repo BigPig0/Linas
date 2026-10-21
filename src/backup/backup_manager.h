@@ -68,6 +68,22 @@ public:
     void Start() override;
     void Stop() override;
 
+    /*---------- 系统状态导出 / 恢复 ----------*/
+    /**
+     * 导出系统状态（数据库 + 配置文件 + 清单）到 target 目录，
+     * 生成 <target>/linas-system-<时间戳>/；返回导出目录路径。
+     */
+    bool ExportSystem(const std::string& target, std::string& outDir, std::string& error);
+    /**
+     * 准备恢复系统状态：校验导出目录，写入待恢复标记；
+     * 实际替换在**下次启动**时完成（避免在数据库打开时替换文件）。
+     */
+    bool PrepareImportSystem(const std::string& dir, std::string& error);
+    /** 是否存在待恢复的标记（启动时应用） */
+    static bool HasPendingImport();
+    /** 应用待恢复的标记（必须在打开数据库之前调用） */
+    static std::string ApplyPendingImport();
+
     /*---------- 执行历史（DB） ----------*/
     /** 一次执行的历史记录（成功与失败都记） */
     struct HistoryEntry {

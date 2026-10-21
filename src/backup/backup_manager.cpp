@@ -150,6 +150,178 @@ bool PathsNested(const std::string& a, const std::string& b) {
 
 } // namespace
 
+/*====================== 系统状态导出 / 恢复 ======================*/
+
+namespace {
+
+/** 待恢复标记文件（放在配置同目录） */
+std::string PendingMarkerPath() {
+    fs::path conf(CConfig::File());
+    fs::path dir = conf.has_parent_path() ? conf.parent_path() : fs::path(".");
+    return (dir / ".linas-restore-pending").string();
+}
+
+} // namespace
+
+bool CBackupManager::ExportSystem(const std::string& target, std::string& outDir,
+                                  std::string& error) {
+    error.clear();
+    if(target.empty()) {
+        error = "缺少导出目录";
+        return false;
+    }
+    std::error_code ec;
+    fs::create_directories(target, ec);
+    if(ec) {
+        error = "无法创建导出目录: " + ec.message();
+        return false;
+    }
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    std::time_t t = static_cast<std::time_t>(now);
+    std::tm tm{};
+    localtime_r(&t, &tm);
+    char stamp[32] = {0};
+    std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &tm);
+    const fs::path dir = fs::path(target) / (std::string("linas-system-") + stamp);
+    fs::create_directories(dir, ec);
+    if(ec) {
+        error = "无法创建导出目录: " + ec.message();
+        return false;
+    }
+
+    // 1) 数据库快照
+    const DbConfig cfg = CApplication::DatabaseConfig();
+    bool dbOk = false;
+    if(cfg.backend == DbBackend::Sqlite) {
+        // VACUUM INTO：一致性快照（不会带上 wal 里的半截数据）
+        if(m_db.IsOpen()) {
+            std::string snapError;
+            dbOk = m_db.SnapshotTo((dir / "linas.db").string(), snapError);
+            if(!dbOk)
+                LINAS_WARN("数据库快照失败：%s", snapError.c_str());
+        }
+    } else {
+        // MySQL：用 mysqldump 导出逻辑备份（若工具可用）
+        const std::string dump = "mysqldump";
+        if(m_db.IsOpen()) {
+            const fs::path out = dir / "linas.sql";
+            const std::string cmd = dump + " --host=" + cfg.host + " --port="
+                + std::to_string(cfg.port) + " --user=" + cfg.user + " --password="
+                + cfg.password + " --single-transaction --result-file=" + out.string()
+                + " " + cfg.dbname + " 2>/dev/null";
+            if(std::system(cmd.c_str()) == 0 && fs::exists(out, ec))
+                dbOk = true;
+        }
+    }
+
+    // 2) 配置文件
+    bool confOk = false;
+    {
+        const fs::path conf = CConfig::File();
+        std::ifstream in(conf, std::ios::binary);
+        if(in.is_open()) {
+            std::ofstream out(dir / "linas.conf", std::ios::binary | std::ios::trunc);
+            if(out.is_open()) {
+                out << in.rdbuf();
+                confOk = true;
+            }
+        }
+    }
+
+    // 3) 清单
+    {
+        std::ofstream out(dir / "manifest.json", std::ios::trunc);
+        if(out.is_open()) {
+            out << "{\n  \"app\": \"linas\",\n  \"version\": \"" << Version()
+                << "\",\n  \"createdAt\": " << now
+                << ",\n  \"dbBackend\": \"" << (cfg.backend == DbBackend::Sqlite
+                                                       ? "sqlite" : "mysql")
+                << "\",\n  \"hasDatabase\": " << (dbOk ? "true" : "false")
+                << ",\n  \"hasConfig\": " << (confOk ? "true" : "false") << "\n}\n";
+        }
+    }
+
+    if(!dbOk && !confOk) {
+        error = "导出失败：数据库与配置都不可读";
+        return false;
+    }
+    outDir = dir.string();
+    LINAS_INFO("系统状态已导出：%s（数据库 %s，配置 %s）", outDir.c_str(),
+               dbOk ? "有" : "无", confOk ? "有" : "无");
+    return true;
+}
+
+bool CBackupManager::PrepareImportSystem(const std::string& dir, std::string& error) {
+    error.clear();
+    if(dir.empty()) {
+        error = "缺少导出目录";
+        return false;
+    }
+    std::error_code ec;
+    const fs::path src(dir);
+    if(!fs::is_directory(src, ec)) {
+        error = "导出目录不存在: " + dir;
+        return false;
+    }
+    const bool hasDb = fs::exists(src / "linas.db", ec);
+    const bool hasSql = fs::exists(src / "linas.sql", ec);
+    const bool hasConf = fs::exists(src / "linas.conf", ec);
+    if(!hasDb && !hasSql && !hasConf) {
+        error = "导出目录里没有可恢复的内容（需要 linas.db / linas.sql / linas.conf）";
+        return false;
+    }
+    // 写入标记：下次启动时应用（此时数据库尚未打开，替换是安全的）
+    std::ofstream out(PendingMarkerPath(), std::ios::trunc);
+    if(!out.is_open()) {
+        error = "无法写入待恢复标记";
+        return false;
+    }
+    out << src.string() << "\n";
+    LINAS_WARN("系统状态恢复已就绪：将在下次启动时应用（来源 %s）", src.c_str());
+    return true;
+}
+
+bool CBackupManager::HasPendingImport() {
+    std::error_code ec;
+    return fs::exists(PendingMarkerPath(), ec);
+}
+
+std::string CBackupManager::ApplyPendingImport() {
+    const std::string marker = PendingMarkerPath();
+    std::error_code ec;
+    if(!fs::exists(marker, ec))
+        return std::string();
+    std::ifstream in(marker);
+    std::string src;
+    if(in.is_open())
+        std::getline(in, src);
+    if(src.empty()) {
+        fs::remove(marker, ec);
+        return std::string();
+    }
+    const fs::path from(src);
+    const DbConfig cfg = CApplication::DatabaseConfig();
+    std::string applied;
+    if(cfg.backend == DbBackend::Sqlite && fs::exists(from / "linas.db", ec)) {
+        // 替换数据库文件（当前处于启动阶段，数据库尚未打开）
+        const fs::path target(cfg.file);
+        fs::create_directories(target.parent_path(), ec);
+        fs::copy_file(from / "linas.db", target, fs::copy_options::overwrite_existing, ec);
+        if(!ec)
+            applied = "数据库";
+    }
+    if(fs::exists(from / "linas.conf", ec)) {
+        const fs::path target = CConfig::File();
+        fs::create_directories(target.parent_path(), ec);
+        fs::copy_file(from / "linas.conf", target, fs::copy_options::overwrite_existing, ec);
+        if(!ec)
+            applied += applied.empty() ? "配置" : " + 配置";
+    }
+    fs::remove(marker, ec);
+    LINAS_WARN("系统状态已恢复（%s），来源 %s", applied.c_str(), src.c_str());
+    return applied;
+}
+
 bool CBackupManager::Init(CApplication& app) {
     m_app = &app;
     m_historyRetentionDays = CConfig::GetInt("Backup", "historyRetentionDays", 90);
@@ -159,6 +331,9 @@ bool CBackupManager::Init(CApplication& app) {
     m_confSource = CConfig::Get("Backup", "source", "./media");
     m_confTarget = CConfig::Get("Backup", "target", "./backup");
     m_confInterval = static_cast<unsigned>(CConfig::GetInt("Backup", "interval", 3600));
+
+    // 待恢复的系统状态（必须在打开数据库之前应用）
+    ApplyPendingImport();
 
     if(!Open(CApplication::DatabaseConfig())) {
         LINAS_ERROR("备份任务数据库初始化失败");

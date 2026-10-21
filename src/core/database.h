@@ -80,6 +80,12 @@ public:
     /** 执行非查询语句。 */
     bool Execute(const std::string& sql);
 
+    /**
+     * 一致性快照（仅 sqlite）：VACUUM INTO 生成数据库副本，
+     * 不会带上 wal 里的半截数据（系统状态导出用）。
+     */
+    bool SnapshotTo(const std::string& path, std::string& error);
+
     /** 执行查询；失败返回 nullptr。 */
     std::unique_ptr<CQueryResult> Query(const std::string& sql);
 

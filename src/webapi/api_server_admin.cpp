@@ -139,6 +139,43 @@ void CApiServer::HandleBackup(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         return value;
     };
 
+    if(path == "/api/backup/system/export" && msg.method == METHOD::POST) {
+        // 系统状态导出（数据库 + 配置 + 清单）
+        const std::string target = jsonField("target");
+        std::string dir;
+        std::string error;
+        if(!backup->ExportSystem(target, dir, error)) {
+            AuditAdmin("system.export", target, false, error);
+            SendError(response, 400, error.c_str());
+            return;
+        }
+        AuditAdmin("system.export", target, true, dir);
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddStringToObject(root, "dir", dir.c_str());
+        cJSON_AddBoolToObject(root, "ok", true);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/backup/system/import" && msg.method == METHOD::POST) {
+        // 系统状态恢复：写入待恢复标记，下次启动时应用（此时数据库尚未打开）
+        const std::string dir = jsonField("dir");
+        std::string error;
+        if(!backup->PrepareImportSystem(dir, error)) {
+            AuditAdmin("system.import", dir, false, error);
+            SendError(response, 400, error.c_str());
+            return;
+        }
+        AuditAdmin("system.import", dir, true, "将在下次启动时应用");
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "ok", true);
+        cJSON_AddStringToObject(root, "message", "已就绪，将在下次启动 linas 时应用");
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
     if(path == "/api/backup/tasks" && msg.method == METHOD::GET) {
         cJSON* root = cJSON_CreateArray();
         for(const auto& t : backup->ListTasks()) {
