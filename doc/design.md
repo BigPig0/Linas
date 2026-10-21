@@ -557,6 +557,23 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - **分享链接口令限速**：公开链接的口令错误 5 分钟内累计 8 次即拒绝；会话值改用 CSPRNG
   （此前用 `std::rand()`，可预测）。
 
+### 大库性能（10 万级媒体）
+
+- **相册列表的 N+1**：封面此前是「每个分组一次 QueryMedia」（分组条件 + 排序）→
+  分组多时退化成上百次全表查询。现在改为**一次窗口函数查询**取回所有分组的封面：
+  `ROW_NUMBER() OVER (PARTITION BY <分组表达式> ORDER BY <时间> DESC)`，
+  外层取 `rn=1`（sqlite ≥3.25 / MySQL 8 均支持）；无分组的分组不再单独查询。
+- **搜索走索引**：原先 `name LIKE '%x%'` 必然全表扫描。现在：
+  * 媒体表增加小写副本列 `name_lc`（写入与查询两侧都用 `LOWER()`，大小写规则一致）
+    与索引 `idx_media_name_lc`；
+  * 查询不含通配符时改用**前缀范围比较**（sqlite：`>= LOWER(?) AND < LOWER(?)||char(1114111)`；
+    MySQL：`LIKE LOWER('x%')`）→ 可用索引（实测 2 万条：0.3ms vs 15ms，
+    `EXPLAIN QUERY PLAN` 显示 `SEARCH media USING INDEX idx_media_name_lc`）；
+  * 含 `%`/`_` 的输入仍按**字面量**处理（与既有语义一致，避免误当通配符）。
+- **随用户隔离的索引**：`media_favorites(user_name)`、`media_tags(user_name, tag)`
+  —— 收藏/标签过滤是 `IN (SELECT …)` 子查询，缺索引时每次列表都要扫全表。
+- 回归：单测用 3000 条媒体验证「相册封面正确、分组计数之和 = 总数、前缀搜索命中且走索引」。
+
 ### 系统状态备份 / 恢复（P1）
 
 - **动机**：备份模块只管**用户文件**；「系统炸了怎么恢复」没有一键流程

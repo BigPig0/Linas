@@ -65,6 +65,34 @@ std::string SqlDialect::CaseInsensitiveOrder(const std::string& expr) const {
     return "LOWER(" + expr + ")";
 }
 
+std::string SqlDialect::PrefixMatch(const std::string& column,
+                                    const std::string& value) const {
+    // 转义单引号（值来自用户输入）
+    std::string escaped;
+    escaped.reserve(value.size() + 4);
+    for(char c : value) {
+        if(c == '\'')
+            escaped.push_back('\'');
+        escaped.push_back(c);
+    }
+    // 值统一用 LOWER()（与列的写入方式一致；两侧同一函数 → 大小写规则不会打架）
+    const std::string lowered = "LOWER('" + escaped + "')";
+    if(IsSqlite()) {
+        // 上界 = 值 + 最大码点（memcmp 语义下的"下一个字符串"）
+        return column + ">=" + lowered + " AND " + column + "<" + lowered
+               + "||char(1114111)";
+    }
+    // MySQL：转义 LIKE 通配符后用前缀匹配（默认排序规则不区分大小写）
+    std::string like;
+    like.reserve(escaped.size() * 2 + 4);
+    for(char c : escaped) {
+        if(c == '%' || c == '_' || c == '\\')
+            like.push_back('\\');
+        like.push_back(c);
+    }
+    return column + " LIKE LOWER('" + like + "%')";
+}
+
 std::string SqlDialect::FormatLatLon(const std::string& latExpr,
                                      const std::string& lonExpr) const {
     if(IsSqlite())
