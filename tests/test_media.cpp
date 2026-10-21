@@ -480,6 +480,54 @@ TEST_CASE(Media_UpgradeFromV8_BackfillsDateColumns) {
     }
 }
 
+
+TEST_CASE(Media_AlbumCoverRespectsLibFilter) {
+    // 相册封面必须限定在可见图库里：管理员用 ?lib=N 看外部图库时，
+    // 封面不能取到别的库、更新的照片。
+    CMetadataStore store;
+    CHECK(OpenStore(store));
+
+    const int64_t newer = 1700000000;
+    const int64_t older = newer - 3 * 86400;
+
+    MediaRecord visible = MakeRecord("/m/lib/visible.jpg", "visible.jpg");
+    visible.taken = older;
+    visible.mtime = older;
+    visible.thumb = "/thumbs/visible.png";
+    visible.libId = 7;
+    CHECK(store.UpsertMedia(visible));
+
+    MediaRecord other = MakeRecord("/m/lib/other.jpg", "other.jpg");
+    other.taken = newer;                 // 更新 → 不限定图库时会是封面
+    other.mtime = newer;
+    other.thumb = "/thumbs/other.png";
+    other.libId = 7;
+    CHECK(store.UpsertMedia(other));
+
+    MediaRecord hidden = MakeRecord("/m/lib/hidden.jpg", "hidden.jpg");
+    hidden.taken = newer;
+    hidden.mtime = newer;
+    hidden.thumb = "/thumbs/hidden.png";
+    hidden.libId = 8;                   // 另一个库
+    CHECK(store.UpsertMedia(hidden));
+
+    const auto all = store.ListAlbums("date", 200, 1);
+    CHECK_EQ(all.size(), static_cast<size_t>(1));
+    CHECK_EQ(all.front().count, 3LL);
+    CHECK_EQ(all.front().coverThumb, std::string("/thumbs/hidden.png"));
+
+    const auto lib7 = store.ListAlbums("date", 200, 1, {7});
+    CHECK_EQ(lib7.size(), static_cast<size_t>(1));
+    CHECK_EQ(lib7.front().count, 2LL);
+    CHECK_EQ(lib7.front().coverThumb, std::string("/thumbs/other.png"));
+
+    const auto lib8 = store.ListAlbums("date", 200, 1, {8});
+    CHECK_EQ(lib8.size(), static_cast<size_t>(1));
+    CHECK_EQ(lib8.front().count, 1LL);
+    CHECK_EQ(lib8.front().coverThumb, std::string("/thumbs/hidden.png"));
+    store.Close();
+}
+
 TEST_CASE(Media_AlbumDateGroupingAndCache) {
     // 相册按日期分组：taken_month/taken_day 是写入时物化的本地日期列
     // （此前每次查询对每行做 strftime+时区换算，10 万条约 3 秒）。
