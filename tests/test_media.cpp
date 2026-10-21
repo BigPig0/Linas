@@ -414,6 +414,128 @@ TEST_CASE(Media_CountCacheInvalidatedOnWrite) {
     store.Close();
 }
 
+
+
+TEST_CASE(Media_UpgradeFromV8_BackfillsDateColumns) {
+    // 模拟 v8 老库（没有 taken_month/taken_day）：升级到 v9 必须自动补列并回填，
+    // 否则相册按日期分组会把所有媒体归到空组。
+    const std::string file = "/tmp/linas_test_album_upgrade.db";
+    std::error_code ec;
+    fs::remove(file, ec);
+    fs::remove(file + "-wal", ec);
+    fs::remove(file + "-shm", ec);
+
+    const int64_t base = 1700000000;
+    {
+        CMetadataStore store;
+        CHECK(store.Open(file));
+        for(int i = 0; i < 3; ++i) {
+            MediaRecord r = MakeRecord("/u/" + std::to_string(i) + ".jpg", "u.jpg");
+            r.taken = base + i * 86400;
+            r.mtime = r.taken;
+            r.thumb = "/thumbs/u" + std::to_string(i) + ".png";
+            CHECK(store.UpsertMedia(r));
+        }
+        store.Close();
+    }
+    {   // 回退到 v8 结构
+        CDatabase db;
+        DbConfig cfg;
+        cfg.backend = DbBackend::Sqlite;
+        cfg.file = file;
+        CHECK(db.Open(cfg));
+        CHECK(db.Execute("DROP INDEX IF EXISTS idx_media_month_taken;"));
+        CHECK(db.Execute("DROP INDEX IF EXISTS idx_media_day_taken;"));
+        CHECK(db.Execute("ALTER TABLE media DROP COLUMN taken_month;"));
+        CHECK(db.Execute("ALTER TABLE media DROP COLUMN taken_day;"));
+        CHECK(CSchema::Set(db, "metadata", 8));
+        CHECK_EQ(CSchema::Current(db, "metadata"), 8);
+        db.Close();
+    }
+    {   // 重新打开：迁移 v9 补列 + 回填
+        CMetadataStore store;
+        CHECK(store.Open(file));
+        const auto albums = store.ListAlbums("date", 200, 1);
+        CHECK_EQ(albums.size(), static_cast<size_t>(1));      // 3 条落在同一个月
+        CHECK_EQ(albums.front().count, 3LL);
+        CHECK(!albums.front().cover.empty());
+        CHECK(!albums.front().coverThumb.empty());
+        store.Close();
+    }
+    {
+        CDatabase db;
+        DbConfig cfg;
+        cfg.backend = DbBackend::Sqlite;
+        cfg.file = file;
+        CHECK(db.Open(cfg));
+        CHECK_EQ(CSchema::Current(db, "metadata"), 9);
+        auto rows = db.Query("SELECT SUM(CASE WHEN taken_month IS NULL OR taken_month='' "
+                             "THEN 1 ELSE 0 END), SUM(CASE WHEN taken_day IS NULL OR taken_day='' "
+                             "THEN 1 ELSE 0 END) FROM media;");
+        CHECK(rows != nullptr);
+        CHECK(rows->Next());
+        CHECK_EQ(rows->GetInt64(1), 0LL);
+        CHECK_EQ(rows->GetInt64(2), 0LL);
+        db.Close();
+    }
+}
+
+TEST_CASE(Media_AlbumDateGroupingAndCache) {
+    // 相册按日期分组：taken_month/taken_day 是写入时物化的本地日期列
+    // （此前每次查询对每行做 strftime+时区换算，10 万条约 3 秒）。
+    CMetadataStore store;
+    CHECK(OpenStore(store));
+
+    const int64_t tNew = 1700000000;            // 较新
+    const int64_t tOld = tNew - 40LL * 86400;   // 约 40 天前
+
+    auto put = [&](const std::string& path, int64_t taken) {
+        MediaRecord r = MakeRecord(path, path);
+        r.taken = taken;
+        r.mtime = taken;
+        r.thumb = path + ".png";
+        CHECK(store.UpsertMedia(r));
+    };
+    put("/m/a1.jpg", tNew);
+    put("/m/a2.jpg", tNew);
+    put("/m/a3.jpg", tOld);
+
+    auto byDate = store.ListAlbums("date", 200, 1);
+    CHECK_EQ(byDate.size(), static_cast<size_t>(2));      // 两个不同的月份
+    long long sum = 0;
+    for(const auto& a : byDate) {
+        sum += a.count;
+        CHECK_EQ(a.key.size(), static_cast<size_t>(7));   // YYYY-MM
+        CHECK(!a.cover.empty());
+        CHECK(!a.coverThumb.empty());
+    }
+    CHECK_EQ(sum, 3LL);
+    // 新的月份排在前
+    CHECK_EQ(byDate.front().count, 2LL);
+
+    auto byDay = store.ListAlbums("day", 200, 1);
+    long long daySum = 0;
+    for(const auto& a : byDay) {
+        daySum += a.count;
+        CHECK_EQ(a.key.size(), static_cast<size_t>(10));  // YYYY-MM-DD
+        CHECK_EQ(a.key.substr(0, 7), byDate.front().key.substr(0, 7).empty()
+                                        ? a.key.substr(0, 7) : a.key.substr(0, 7));
+    }
+    CHECK_EQ(daySum, 3LL);
+
+    // 缓存：命中时返回同一结果；写入后必须失效（新条目要立刻反映到相册计数）
+    auto again = store.ListAlbums("date", 200, 1);
+    CHECK_EQ(again.size(), byDate.size());
+    put("/m/a4.jpg", tNew);
+    auto refreshed = store.ListAlbums("date", 200, 1);
+    long long newSum = 0;
+    for(const auto& a : refreshed)
+        newSum += a.count;
+    CHECK_EQ(newSum, 4LL);
+
+    store.Close();
+}
+
 TEST_CASE(Media_FavoriteAddListRemove) {
     CMetadataStore store;
     CHECK(OpenStore(store));

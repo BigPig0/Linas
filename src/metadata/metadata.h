@@ -284,7 +284,9 @@ private:
     CDatabase m_db;
     /** 计数缓存（key=过滤条件，TTL 5s）：翻页时避免重复全表 COUNT */
     std::map<std::string, std::pair<int64_t, long long>> m_countCache;
-    void InvalidateCountCache() { m_countCache.clear(); }
+    /** 相册列表缓存（key=分组方式+参数+库，TTL 5 分钟）：首页高频视图 */
+    std::map<std::string, std::pair<int64_t, std::vector<Album>>> m_albumCache;
+    void InvalidateCountCache() { m_countCache.clear(); m_albumCache.clear(); }
 };
 
 /** 将 MediaKind 转为可存储的整数。 */
