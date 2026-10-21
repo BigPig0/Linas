@@ -879,6 +879,28 @@ async function caseTimelineIndex() {
   ok(panel.innerHTML.indexOf('data-month="2026-10"') >= 0, '相册卡片带月份锚点');
 }
 
+function caseLightboxPreload() {
+  console.log('灯箱相邻预加载');
+  const state = context.__state;
+  state.ticket = 'ticket-1';
+  const items = [
+    { path: '/m/a.jpg', kind: 'image' },
+    { path: '/m/b.jpg', kind: 'image' },
+    { path: '/m/c.jpg', kind: 'image' },
+    { path: '/m/v.mp4', kind: 'video' },
+    { path: '/m/d.jpg', kind: 'image' },
+  ];
+  const middle = context.lightboxNeighborUrls(items, 1);
+  eq(middle.length, 2, '中间项预取前后两张');
+  ok(middle[0].indexOf(encodeURIComponent('/m/a.jpg')) >= 0, '预取上一张');
+  ok(middle[1].indexOf(encodeURIComponent('/m/c.jpg')) >= 0, '预取下一张');
+  eq(context.lightboxNeighborUrls(items, 0).length, 1, '首项只预取下一张');
+  eq(context.lightboxNeighborUrls(items, 4).length, 0, '末项不预取，视频邻居跳过');
+  const aroundVideo = context.lightboxNeighborUrls(items, 3);
+  ok(aroundVideo.length === 2 && aroundVideo.every(u => u.indexOf('.mp4') < 0),
+     '视频本身不预取整文件');
+}
+
 function caseMediaCaption() {
   console.log('媒体卡片标题');
   const html = context.mediaCaptionHtml({ name: '<x>.jpg', format: 'jpg', size: 1024,
@@ -906,6 +928,7 @@ function caseMediaCaption() {
   await caseMediaMultiSelect();
   caseThemeToggle();
   await caseTimelineIndex();
+  caseLightboxPreload();
   caseMediaCaption();
 
   console.log('汇总：' + passed + ' 通过，' + failed + ' 失败');
