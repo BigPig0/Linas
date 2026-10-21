@@ -37,7 +37,7 @@
 | GET | `/api/health` | 公开 | `status=ok|degraded`、`issues[]`、模块/媒体计数 |
 | GET | `/api/system` | 管理员 | 运行状态 + 配置摘要 + `schema`（各模块结构版本） |
 | GET | `/api/logs?lines=` | 管理员 | 日志尾部（≤500 行，回看 ≤256KiB） |
-| GET | `/api/settings` | 管理员 | 可在线修改项 + 需重启项 + 生效端口 |
+| GET | `/api/settings` | 管理员 | 可在线修改项 + 需重启项 + 生效端口 |（含 `notify` 段：diskFreePercent/smartFail/smartWarn/backupFail/silenceSec/historyRetentionDays）
 | POST | `/api/settings` | 管理员 | 修改 media/storage/web/auth 设置并热应用 |
 | POST | `/api/settings/restart` | 管理员 | `{target:"share"|"web"|"all"}` 优雅重启 |
 | GET | `/metrics` | metricsToken 或管理员令牌 | Prometheus 文本指标（含 `linas_http_request_duration_seconds` 耗时直方图） |

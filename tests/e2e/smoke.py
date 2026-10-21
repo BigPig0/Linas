@@ -568,6 +568,30 @@ def main():
                                               "Content-Disposition", "") or ""),
               "指标导出带下载文件名")
 
+        # ---- 告警规则可在线配置（写回 [Notify]）----
+        code, body, _ = http("GET", base + "/api/settings", token=token)
+        settings = json.loads(body) if code == 200 else {}
+        notify = (settings.get("notify") or {})
+        check(code == 200 and "diskFreePercent" in notify, "设置接口含告警规则")
+        orig_pct = notify.get("diskFreePercent", 10)
+        code, body, _ = http("POST", base + "/api/settings", token=token,
+                             data={"diskFreePercent": 15, "smartWarn": 0, "silenceSec": 120,
+                                   "historyRetentionDays": 7})
+        applied = json.loads(body).get("applied", []) if code == 200 else []
+        check(code == 200 and "notify" in applied, "告警规则可保存并热应用")
+        code, body, _ = http("GET", base + "/api/settings", token=token)
+        notify2 = (json.loads(body).get("notify") or {})
+        check(notify2.get("diskFreePercent") == 15 and notify2.get("smartWarn") is False
+              and notify2.get("silenceSec") == 120
+              and notify2.get("historyRetentionDays") == 7, "告警规则已写回配置")
+        code, _, _ = http("POST", base + "/api/settings", token=token,
+                          data={"diskFreePercent": 200})
+        check(code == 400, "非法告警阈值被拒绝（%s）" % code)
+        # 还原，避免影响后续用例
+        http("POST", base + "/api/settings", token=token,
+             data={"diskFreePercent": orig_pct, "smartWarn": 1, "silenceSec": 3600,
+                   "historyRetentionDays": 30})
+
         # ---- 健康状态：告警规则可配（阈值来自 [Notify]）----
         code, body, _ = http("GET", base + "/api/health")
         health = json.loads(body) if code == 200 else {}

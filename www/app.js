@@ -2025,6 +2025,7 @@ async function renderSystem(panel) {
   try { settings = await (await api('/api/settings')).json(); } catch (e) { settings = null; }
   if (settings && settings.media) {
     const md2 = settings.media, st = settings.storage || {}, wb = settings.web || {};
+    const nt = settings.notify || {};
     html += '<h3>可在线修改的设置</h3>' +
       '<table><tbody>' +
       `<tr><td>媒体扫描目录</td><td><input id="setScanDir" value="${esc(md2.scanDir)}"></td></tr>` +
@@ -2033,6 +2034,14 @@ async function renderSystem(panel) {
       `<tr><td>容量采集周期（秒）</td><td><input id="setPoll" type="number" value="${st.pollInterval ?? 30}"></td></tr>` +
       `<tr><td>SMART 采样周期（秒，0=关）</td><td><input id="setSmart" type="number" value="${st.smartInterval ?? 0}"></td></tr>` +
       `<tr><td>会话有效期（秒）</td><td><input id="setTtl" type="number" value="${wb.sessionTtl ?? 86400}"></td></tr>` +
+      `<tr><td>磁盘告警阈值（%，0=不检查）</td><td><input id="setDiskFree" type="number" value="${nt.diskFreePercent ?? 10}"></td></tr>` +
+      `<tr><td>告警规则</td><td>` +
+      `<label><input id="setSmartFail" type="checkbox" ${nt.smartFail ? 'checked' : ''}> SMART 失败</label> ` +
+      `<label><input id="setSmartWarn" type="checkbox" ${nt.smartWarn ? 'checked' : ''}> SMART 告警</label> ` +
+      `<label><input id="setBackupFail" type="checkbox" ${nt.backupFail ? 'checked' : ''}> 备份失败</label></td></tr>` +
+      `<tr><td>通知静默期（秒，0=不静默）</td><td><input id="setSilence" type="number" value="${nt.silenceSec ?? 3600}"> ` +
+      `<span class="muted">同一标题在窗口内只通知一次</span></td></tr>` +
+      `<tr><td>通知历史保留（天，0=永久）</td><td><input id="setNotifyDays" type="number" value="${nt.historyRetentionDays ?? 30}"></td></tr>` +
       `<tr><td>审计保留期（天，0=永久）</td><td><input id="setAuditDays" type="number" value="${(settings.auth || {}).auditRetentionDays ?? 90}"></td></tr>` +
       `<tr><td>口令最小长度</td><td><input id="setPwLen" type="number" value="${(settings.auth || {}).minPasswordLength ?? 8}"> ` +
       `<label><input id="setPwStrong" type="checkbox" ${(settings.auth || {}).requireStrongPassword ? 'checked' : ''}> 要求至少两类字符</label></td></tr>` +
@@ -2054,11 +2063,36 @@ async function renderSystem(panel) {
         '<span class="muted">共享服务重启只影响 FTP/WebDAV/SFTP/SMB 监听；Web 重启会断开当前连接（页面需刷新）。</span></p>';
     }
   }
+  // 通知历史（长期存储）：事后追查「告警了什么、有没有送达」
+  let notifyHistory = [];
+  try {
+    notifyHistory = await (await api('/api/notify/history?limit=50')).json();
+  } catch (e) { notifyHistory = []; }
+  if (!Array.isArray(notifyHistory)) notifyHistory = [];
+  html += '<h3>通知历史（最近 50 条）</h3>' +
+    '<p><button id="reloadNotify">刷新</button> ' +
+    '<span class="muted">通知入队即记录，发送完成后回填结果；保留期见上方设置。</span></p>';
+  if (!notifyHistory.length) {
+    html += '<p class="muted">暂无通知记录（备份失败、健康降级等会记在这里）。</p>';
+  } else {
+    html += '<table><thead><tr><th>时间</th><th>级别</th><th>标题 / 内容</th>' +
+      '<th>结果</th><th>说明</th></tr></thead><tbody>';
+    for (const n of notifyHistory) {
+      html += `<tr><td>${esc(fmtTime(n.ts))}</td><td>${esc(n.level)}</td>` +
+        `<td>${esc(n.title)}` +
+        (n.body ? `<br><span class="muted">${esc(n.body)}</span>` : '') + '</td>' +
+        `<td>${n.ok ? '已送达' : '未送达'}</td><td>${esc(n.error || '')}</td></tr>`;
+    }
+    html += '</tbody></table>';
+  }
+
   html += '<h3>日志（尾部 200 行）</h3>' +
     `<pre class="logs">${(logs.lines || []).map(l => esc(l)).join('\n')}</pre>`;
   panel.innerHTML = html;
   const btn = panel.querySelector('#reloadLogs');
   if (btn) btn.onclick = () => renderSystem(panel);
+  const notifyBtn = panel.querySelector('#reloadNotify');
+  if (notifyBtn) notifyBtn.onclick = () => renderSystem(panel);
   const sysExport = panel.querySelector('#sysExport');
   if (sysExport) sysExport.onclick = async () => {
     const target = prompt('导出到哪个目录？（会生成 linas-system-<时间戳>/ 子目录）',
@@ -2112,6 +2146,12 @@ async function renderSystem(panel) {
       pollInterval: parseInt(panel.querySelector('#setPoll').value, 10),
       smartInterval: parseInt(panel.querySelector('#setSmart').value, 10),
       sessionTtl: parseInt(panel.querySelector('#setTtl').value, 10),
+      diskFreePercent: parseInt(panel.querySelector('#setDiskFree').value, 10),
+      smartFail: panel.querySelector('#setSmartFail').checked ? 1 : 0,
+      smartWarn: panel.querySelector('#setSmartWarn').checked ? 1 : 0,
+      backupFail: panel.querySelector('#setBackupFail').checked ? 1 : 0,
+      silenceSec: parseInt(panel.querySelector('#setSilence').value, 10),
+      historyRetentionDays: parseInt(panel.querySelector('#setNotifyDays').value, 10),
       auditRetentionDays: parseInt(panel.querySelector('#setAuditDays').value, 10),
       minPasswordLength: parseInt(panel.querySelector('#setPwLen').value, 10),
       requireStrongPassword: panel.querySelector('#setPwStrong').checked,
