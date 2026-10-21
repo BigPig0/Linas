@@ -15,7 +15,13 @@ const state = {
   mediaTotal: 0,     // 当前筛选条件下的总数（收藏/翻页时就地更新）
   mediaSelect: false,     // 多选模式（点击卡片=选择，不打开灯箱）
   mediaSelected: {},      // path -> true（只存当前视图已加载的条目）
-  mediaAnchor: null       // Shift 范围选择的锚点（已加载列表下标）
+  mediaAnchor: null,      // Shift 范围选择的锚点（已加载列表下标）
+  mediaLib: 0,            // 图库过滤：0/''=全部，'0'=共享相册，其它=外部图库 id
+  mediaFav: false,        // 仅收藏
+  mediaTag: '',           // 标签过滤
+  filesShare: '',         // 文件页当前共享
+  filesPath: '',          // 文件页当前相对路径
+  scrollPos: {}           // tab -> 切页前的 window.scrollY
 };
 const isAdmin = () => state.role === 'admin';
 
@@ -111,6 +117,91 @@ function esc(v) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+/*==================== URL 状态（#tab?...）与滚动位置记忆 ====================*/
+const HASH_TABS = ['disks', 'shares', 'storage', 'video', 'music', 'media',
+                   'files', 'backup', 'users', 'system', 'audit'];
+const ALBUM_BYS = ['date', 'day', 'place', 'type', 'format', 'person', 'object', 'scene'];
+const MEDIA_ORDERS = ['time_desc', 'time_asc', 'name', 'size_desc'];
+
+/** 当前状态 → 可分享的 hash；媒体/文件页带上筛选与路径 */
+function stateHash() {
+  let h = '#' + state.tab;
+  const q = new URLSearchParams();
+  if (state.tab === 'media') {
+    if (state.albumBy && state.albumBy !== 'date') q.set('by', state.albumBy);
+    if (state.albumKey) q.set('album', state.albumKey);
+    if (state.mediaQ) q.set('q', state.mediaQ);
+    if (state.mediaOrder && state.mediaOrder !== 'time_desc') q.set('order', state.mediaOrder);
+    if (state.mediaLib) q.set('lib', String(state.mediaLib));
+    if (state.mediaFav) q.set('fav', '1');
+    if (state.mediaTag) q.set('tag', state.mediaTag);
+  } else if (state.tab === 'files') {
+    if (state.filesShare) q.set('share', state.filesShare);
+    if (state.filesPath) q.set('path', state.filesPath);
+  }
+  const s = q.toString();
+  return s ? h + '?' + s : h;
+}
+
+/** 解析外部 hash；未知页签返回 null（不改变当前视图） */
+function parseHash(hash) {
+  const raw = String(hash || '').replace(/^#/, '');
+  if (!raw) return null;
+  const i = raw.indexOf('?');
+  const tab = i < 0 ? raw : raw.slice(0, i);
+  if (HASH_TABS.indexOf(tab) < 0) return null;
+  return { tab: tab, params: new URLSearchParams(i < 0 ? '' : raw.slice(i + 1)) };
+}
+
+/** 把 hash 写回 state；媒体/文件页缺省参数会重置为该页默认视图 */
+function applyHash(hash) {
+  const h = parseHash(hash);
+  if (!h) return false;
+  state.tab = h.tab;
+  const p = h.params;
+  if (h.tab === 'media') {
+    const by = p.get('by') || 'date';
+    state.albumBy = ALBUM_BYS.indexOf(by) >= 0 ? by : 'date';
+    state.albumKey = p.get('album') || '';
+    state.mediaQ = p.get('q') || '';
+    const order = p.get('order') || 'time_desc';
+    state.mediaOrder = MEDIA_ORDERS.indexOf(order) >= 0 ? order : 'time_desc';
+    state.mediaLib = p.has('lib') ? p.get('lib') : 0;
+    state.mediaFav = p.get('fav') === '1';
+    state.mediaTag = p.get('tag') || '';
+  } else if (h.tab === 'files') {
+    state.filesShare = p.get('share') || '';
+    state.filesPath = p.get('path') || '';
+  }
+  return true;
+}
+
+/** 地址栏同步：replaceState 不产生历史记录，也不会触发 hashchange */
+function syncHash() {
+  if (!state.token || typeof location === 'undefined') return;
+  const h = stateHash();
+  if (location.hash === h) return;
+  if (typeof history === 'undefined' || !history.replaceState) return;
+  try { history.replaceState(null, '', h); } catch (e) { /* 特殊协议下忽略 */ }
+}
+
+/** 滚动位置记忆（按页签） */
+function rememberScroll(tab, y) {
+  if (!tab) return;
+  const n = Number(y);
+  state.scrollPos[tab] = Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+}
+
+function savedScroll(tab) {
+  const n = Number(state.scrollPos[tab]);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function scrollPageTop() {
+  if (typeof window !== 'undefined' && typeof window.scrollTo === 'function')
+    window.scrollTo(0, 0);
 }
 
 /*==================== 通知与确认（非阻塞） ====================*/
@@ -447,6 +538,8 @@ function showLogin() {
 }
 
 async function showMain() {
+  // 登录页可能改过 hash：进入主界面时以当前地址为准
+  if (typeof location !== 'undefined' && location.hash) applyHash(location.hash);
   $('loginView').hidden = true;
   $('mainView').hidden = false;
   $('logoutBtn').hidden = false;
@@ -518,22 +611,32 @@ function svgTrend(points, opts = {}) {
 }
 
 async function loadTab(tab) {
+  const prev = state.tab;
+  if (prev && typeof window !== 'undefined' && typeof window.scrollY === 'number')
+    rememberScroll(prev, window.scrollY);   // 离开前记住当前页签的滚动位置
   state.tab = tab;
   document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+  syncHash();
   const panel = $('panel');
   panel.innerHTML = '加载中…';
   try {
-    if (tab === 'disks') return renderDisks(panel, (await api('/api/disks')).json());
-    if (tab === 'shares') return renderShares(panel);
-    if (tab === 'storage') return renderStorage(panel);
-    if (tab === 'video') return renderVideos(panel);
-    if (tab === 'music') return renderMusic(panel);
-    if (tab === 'media') return renderMedia(panel, Promise.resolve([]));
-    if (tab === 'files') return renderFiles(panel);
-    if (tab === 'backup') return renderBackup(panel);
-    if (tab === 'users') return renderUsers(panel, (await api('/api/users')).json());
-    if (tab === 'system') return renderSystem(panel);
-    if (tab === 'audit') return renderAudit(panel);
+    let result;
+    if (tab === 'disks') result = renderDisks(panel, (await api('/api/disks')).json());
+    else if (tab === 'shares') result = renderShares(panel);
+    else if (tab === 'storage') result = renderStorage(panel);
+    else if (tab === 'video') result = renderVideos(panel);
+    else if (tab === 'music') result = renderMusic(panel);
+    else if (tab === 'media') result = renderMedia(panel, Promise.resolve([]));
+    else if (tab === 'files') result = renderFiles(panel);
+    else if (tab === 'backup') result = renderBackup(panel);
+    else if (tab === 'users') result = renderUsers(panel, (await api('/api/users')).json());
+    else if (tab === 'system') result = renderSystem(panel);
+    else if (tab === 'audit') result = renderAudit(panel);
+    if (result && typeof result.then === 'function') await result;
+    syncHash();                             // 渲染过程可能补全默认共享/路径
+    if (tab !== prev && typeof window !== 'undefined' && typeof window.scrollTo === 'function')
+      window.scrollTo(0, savedScroll(tab)); // 切回旧页签时恢复位置，新页签从顶部开始
+    return result;
   } catch (e) {
     if (String(e).includes('401')) { logout(); return; }
     panel.innerHTML = '<p class="error">加载失败</p>';
@@ -1019,6 +1122,7 @@ async function renderMedia(panel, promise, opts = {}) {
   const album = state.albumKey || '';
   const keyword = (state.mediaQ || '').trim();
   clearMediaSelection();          // 视图/筛选变化后旧选择不再可见
+  syncHash();                     // 搜索/排序/图库/相册变化后立即反映到地址栏
 
   if (!opts.lite) {
     try {
@@ -1107,6 +1211,7 @@ async function renderMedia(panel, promise, opts = {}) {
     panel.innerHTML = html + '</div>';
     panel.querySelectorAll('.album').forEach(f => f.onclick = () => {
       state.albumKey = f.dataset.album;
+      scrollPageTop();              // 从相册网格进入内容视图时回到顶部
       refreshMedia();
     });
     const jump = panel.querySelector('#timelineJump');
@@ -1821,6 +1926,7 @@ async function renderFiles(panel) {
   const names = shares.map(s => s.key);
   if (!names.includes(state.filesShare))
     state.filesShare = names[0];
+  syncHash();                      // 补上默认共享/实际路径
 
   if (state.filesTrash) return renderTrash(panel, shares);
 
@@ -1885,20 +1991,27 @@ function bindFiles(panel, writable) {
   if (shareSel) shareSel.onchange = () => {
     state.filesShare = shareSel.value;
     state.filesPath = '';
+    scrollPageTop();
     loadTab('files');
   };
   panel.querySelectorAll('[data-crumb]').forEach(a => a.onclick = (e) => {
     e.preventDefault();
     state.filesPath = a.dataset.crumb;
+    scrollPageTop();
     loadTab('files');
   });
   panel.querySelectorAll('[data-dir]').forEach(a => a.onclick = (e) => {
     e.preventDefault();
     state.filesPath = a.dataset.dir;
+    scrollPageTop();
     loadTab('files');
   });
   const up = panel.querySelector('#filesUp');
-  if (up) up.onclick = () => { state.filesPath = parentRel(state.filesPath); loadTab('files'); };
+  if (up) up.onclick = () => {
+    state.filesPath = parentRel(state.filesPath);
+    scrollPageTop();
+    loadTab('files');
+  };
   const refresh = panel.querySelector('#filesRefresh');
   if (refresh) refresh.onclick = () => loadTab('files');
   const trash = panel.querySelector('#filesTrash');
@@ -2663,10 +2776,15 @@ function bindMediaToolbar(panel, by) {
   if (sel) sel.onchange = () => {
     state.albumBy = sel.value;
     state.albumKey = '';
+    scrollPageTop();
     refreshMedia({ focusId: 'albumBy' });
   };
   const clear = panel.querySelector('#albumClear');
-  if (clear) clear.onclick = () => { state.albumKey = ''; refreshMedia(); };
+  if (clear) clear.onclick = () => {
+    state.albumKey = '';
+    scrollPageTop();
+    refreshMedia();
+  };
   const clearSearch = panel.querySelector('#mediaSearchClear');
   if (clearSearch) clearSearch.onclick = () => {
     state.mediaQ = '';
@@ -3562,7 +3680,23 @@ async function renderSecurity(tab) {
   }
 }
 $('refreshBtn').addEventListener('click', () => loadTab(state.tab));
-document.querySelectorAll('.tab').forEach(b => b.addEventListener('click', () => loadTab(b.dataset.tab)));
+document.querySelectorAll('.tab').forEach(b => b.addEventListener('click', () => {
+  const tab = b.dataset.tab;
+  // 页签切换留一条历史记录（筛选变化仍用 replaceState，避免刷屏）
+  if (tab !== state.tab && typeof history !== 'undefined' && history.pushState) {
+    try { history.pushState({ tab }, '', '#' + tab); } catch (e) { /* 忽略 */ }
+  }
+  loadTab(tab);
+}));
+
+// 外部修改 hash（书签/手输地址/前进后退）时应用视图状态
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('hashchange', () => {
+    if (!state.token) return;
+    if (!applyHash(location.hash)) { syncHash(); return; }
+    loadTab(state.tab);
+  });
+}
 
 /** 检查是否需要首次引导（无任何用户时启用引导表单） */
 async function checkBootstrap() {
@@ -3580,4 +3714,6 @@ async function checkBootstrap() {
   }
 }
 
+// 登录前先应用 URL 里的页签/筛选，登录后直接打开书签目标
+if (typeof location !== 'undefined' && location.hash) applyHash(location.hash);
 if (state.token) showMain(); else { showLogin(); checkBootstrap(); }

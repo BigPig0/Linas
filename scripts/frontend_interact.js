@@ -921,6 +921,67 @@ function caseDropUpload() {
   eq(context.dropUploadKind('disks'), '', '其他页不接受拖拽');
 }
 
+function caseUrlState() {
+  console.log('URL 状态与滚动记忆');
+  const state = context.__state;
+  state.tab = 'media';
+  state.albumBy = 'date';
+  state.albumKey = '';
+  state.mediaQ = '';
+  state.mediaOrder = 'time_desc';
+  state.mediaLib = 0;
+  state.mediaFav = false;
+  state.mediaTag = '';
+  eq(context.stateHash(), '#media', '媒体默认视图不带参数');
+
+  state.albumBy = 'day';
+  state.albumKey = '2026-10-18';
+  state.mediaQ = 'beach & sun';
+  state.mediaOrder = 'name';
+  state.mediaLib = '2';
+  state.mediaFav = true;
+  state.mediaTag = '家人';
+  const h = context.stateHash();
+  ok(h.indexOf('#media?') === 0, '媒体页 hash 带查询串');
+  ok(h.indexOf('by=day') >= 0 && h.indexOf('album=2026-10-18') >= 0, '包含分组与相册');
+  ok(h.indexOf('q=beach+%26+sun') >= 0, '搜索词被编码');
+  ok(h.indexOf('order=name') >= 0 && h.indexOf('fav=1') >= 0 && h.indexOf('lib=2') >= 0 &&
+     h.indexOf('tag=') >= 0, '包含排序/收藏/图库/标签');
+
+  state.albumBy = 'date'; state.albumKey = ''; state.mediaQ = '';
+  ok(context.applyHash(h), '解析媒体 hash');
+  eq(state.albumBy, 'day', '恢复分组');
+  eq(state.albumKey, '2026-10-18', '恢复相册');
+  eq(state.mediaQ, 'beach & sun', '搜索词解码');
+  eq(state.mediaOrder, 'name', '恢复排序');
+  eq(state.mediaLib, '2', '恢复图库');
+  eq(state.mediaFav, true, '恢复仅收藏');
+  eq(state.mediaTag, '家人', '恢复标签');
+
+  state.tab = 'media';
+  ok(context.applyHash('#media?by=nope&order=nope'), '未知参数仍可解析');
+  eq(state.albumBy, 'date', '非法分组回退按月');
+  eq(state.mediaOrder, 'time_desc', '非法排序回退最新');
+
+  ok(context.applyHash('#files?share=media&path=photos%2F2026'), '解析文件 hash');
+  eq(state.tab, 'files', '切到文件页');
+  eq(state.filesShare, 'media', '恢复共享');
+  eq(state.filesPath, 'photos/2026', '恢复路径');
+  ok(context.stateHash().indexOf('path=photos%2F2026') >= 0, '文件 hash 往返');
+
+  state.tab = 'files';
+  ok(context.applyHash('#nope') === false, '未知页签被拒绝');
+  eq(state.tab, 'files', '未知页签不改当前页');
+
+  context.rememberScroll('media', 420.7);
+  eq(context.savedScroll('media'), 421, '滚动位置取整保存');
+  eq(context.savedScroll('files'), 0, '未记录的页签从顶部开始');
+  context.rememberScroll('media', -5);
+  eq(context.savedScroll('media'), 0, '负数归零');
+  context.rememberScroll('media', 120);
+  eq(context.savedScroll('media'), 120, '覆盖旧位置');
+}
+
 function caseMediaCaption() {
   console.log('媒体卡片标题');
   const html = context.mediaCaptionHtml({ name: '<x>.jpg', format: 'jpg', size: 1024,
@@ -951,6 +1012,7 @@ function caseMediaCaption() {
   caseThemeToggle();
   await caseTimelineIndex();
   caseLightboxPreload();
+  caseUrlState();
   caseMediaCaption();
 
   console.log('汇总：' + passed + ' 通过，' + failed + ' 失败');
