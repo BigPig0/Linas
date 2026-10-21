@@ -1074,6 +1074,83 @@ def main():
               and open(os.path.join(restore_dir, "docs", "readme.txt")).read() == "hello\n",
               "恢复内容一致")
 
+        # ---- 备份：镜像 / 版本化 / 校验和 / 失败重试 ----
+        def run_backup(name, timeout_s=40):
+            """触发一次备份并等待其结束，返回该任务的状态"""
+            http("POST", base + "/api/backup/run", token=token, data={"name": name})
+            deadline = time.time() + timeout_s
+            while time.time() < deadline:
+                time.sleep(0.2)
+                tasks = json.loads(http("GET", base + "/api/backup/tasks", token=token)[1])
+                task = next((t for t in tasks if t["name"] == name), {})
+                if task.get("lastRun") and not task.get("running"):
+                    return task
+            return {}
+
+        # 镜像模式：源里删掉的文件，目标也要跟着删
+        mirror_src = os.path.join(work, "mirror_src")
+        os.makedirs(mirror_src, exist_ok=True)
+        open(os.path.join(mirror_src, "keep.txt"), "w").write("keep\n")
+        open(os.path.join(mirror_src, "gone.txt"), "w").write("gone\n")
+        mirror_dst = os.path.join(work, "mirror_dst")
+        code, _, _ = http("POST", base + "/api/backup/tasks", token=token,
+                          data={"name": "e2e_bk_mirror", "source": mirror_src,
+                                "target": mirror_dst, "interval": 0, "mirror": True,
+                                "enabled": True})
+        check(code == 201, "创建镜像备份任务")
+        task = run_backup("e2e_bk_mirror")
+        check(os.path.exists(os.path.join(mirror_dst, "gone.txt")), "镜像首次复制成功")
+        os.remove(os.path.join(mirror_src, "gone.txt"))
+        task = run_backup("e2e_bk_mirror")
+        check(task.get("deleted", 0) >= 1, "镜像清理计数（%s）" % task.get("deleted"))
+        check(not os.path.exists(os.path.join(mirror_dst, "gone.txt")),
+              "镜像删除了源中已不存在的文件")
+        check(os.path.exists(os.path.join(mirror_dst, "keep.txt")), "镜像保留仍存在的文件")
+
+        # 版本化快照：keepCount 轮转
+        snap_src = os.path.join(work, "snap_src")
+        os.makedirs(snap_src, exist_ok=True)
+        open(os.path.join(snap_src, "a.txt"), "w").write("v1\n")
+        snap_dst = os.path.join(work, "snap_dst")
+        code, _, _ = http("POST", base + "/api/backup/tasks", token=token,
+                          data={"name": "e2e_bk_snap", "source": snap_src,
+                                "target": snap_dst, "interval": 0, "snapshot": True,
+                                "keepCount": 2, "enabled": True})
+        check(code == 201, "创建版本化备份任务")
+        for _ in range(3):
+            run_backup("e2e_bk_snap")
+        versions = [d for d in os.listdir(snap_dst) if os.path.isdir(os.path.join(snap_dst, d))]
+        check(len(versions) == 2, "版本化按 keepCount 轮转（剩 %d 个）" % len(versions))
+        code, body, _ = http("GET", base + "/api/backup/browse?task=e2e_bk_snap", token=token)
+        check(code == 200 and len(json.loads(body).get("versions", [])) == 2,
+              "备份浏览列出 2 个版本")
+
+        # SHA-1 校验
+        verify_src = os.path.join(work, "verify_src")
+        os.makedirs(verify_src, exist_ok=True)
+        open(os.path.join(verify_src, "v.txt"), "w").write("verify\n")
+        code, _, _ = http("POST", base + "/api/backup/tasks", token=token,
+                          data={"name": "e2e_bk_verify", "source": verify_src,
+                                "target": os.path.join(work, "verify_dst"), "interval": 0,
+                                "verify": True, "enabled": True})
+        check(code == 201, "创建带校验的备份任务")
+        task = run_backup("e2e_bk_verify")
+        check(task.get("verified", 0) >= 1, "备份做了 SHA-1 校验（%s 个）" % task.get("verified"))
+
+        # 失败任务：记录错误原因
+        bad_target = os.path.join(work, "not_a_dir")
+        open(bad_target, "w").write("x")          # 目标是普通文件 → 无法写入
+        code, _, _ = http("POST", base + "/api/backup/tasks", token=token,
+                          data={"name": "e2e_bk_fail", "source": verify_src,
+                                "target": bad_target, "interval": 0, "enabled": True})
+        check(code == 201, "创建注定失败的备份任务")
+        task = run_backup("e2e_bk_fail")
+        check(bool(task.get("error")), "失败任务记录错误原因（%s）" % task.get("error"))
+        hist = json.loads(http("GET", base + "/api/backup/history?task=e2e_bk_fail",
+                               token=token)[1])
+        check(any(h.get("task") == "e2e_bk_fail" and not h.get("ok") for h in hist),
+              "失败写入执行历史")
+
         # ---- ZIP 打包下载 ----
         code, body, hdr = http("GET", base + "/api/files/zip?share=public&path=", token=token,
                                raw=True)

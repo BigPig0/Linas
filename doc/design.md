@@ -182,6 +182,10 @@ HEIC/AVIF 只做识别（缩略图依赖 ffmpeg 的解码器，缺失时自动�
 **校验和**：`verify=true` 时每个复制完成的文件做 SHA-1（源 vs 目标）比对，不一致即判失败
 （错误含相对路径），成功计数为 `lastVerified`；小文件为主时开销可接受，大文件会显著变慢。
 
+**高级分支的 e2e 覆盖**：`mirror`（源删除 → 目标同步删除，且删除计数 >0）、
+`snapshot`（连跑 3 次后按 `keepCount` 只留 2 个版本，浏览接口同步列出 2 个）、
+`verify`（SHA-1 校验计数 >0）、失败任务（错误原因落到任务与执行历史）。
+
 **执行历史**：每次执行（成功/失败、含重试）写入 `backup_history`
 （task/started/finished/ok/copied/skipped/deleted/verified/bytes/error），
 按 `[Backup] historyRetentionDays`（默认 90 天，0=永久）在每次执行后清理；
