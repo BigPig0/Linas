@@ -1297,6 +1297,78 @@ def main():
             fh.write(b"hello\n")
         os.remove(os.path.join(work, "backup", "stray.txt"))
 
+        # ---- 多目标备份：一个任务写入两个目标（异地容灾）----
+        mt1 = os.path.join(work, "mt-a")
+        mt2 = os.path.join(work, "mt-b")
+        code, _, _ = http("POST", base + "/api/backup/tasks", token=token,
+                          data={"name": "e2e_bk_mt", "source": media,
+                                "target": mt1 + "," + mt2, "interval": 0,
+                                "mirror": True, "enabled": True})
+        check(code == 201, "创建多目标备份任务")
+        http("POST", base + "/api/backup/run", token=token, data={"name": "e2e_bk_mt"})
+        mt_done = False
+        for _ in range(60):
+            time.sleep(0.2)
+            tasks = json.loads(http("GET", base + "/api/backup/tasks", token=token)[1])
+            task = next((t for t in tasks if t["name"] == "e2e_bk_mt"), {})
+            if task.get("lastRun") and not task.get("running"):
+                mt_done = True
+                break
+        check(mt_done and os.path.exists(os.path.join(mt1, "docs", "readme.txt"))
+              and os.path.exists(os.path.join(mt2, "docs", "readme.txt")),
+              "多目标任务写入两个目标")
+        check(os.path.exists(os.path.join(mt1, ".linas-backup-index"))
+              and os.path.exists(os.path.join(mt2, ".linas-backup-index")),
+              "每个目标各自维护差异清单")
+        # 浏览第二个目标（targetIndex），越界序号拒绝
+        code, body, _ = http("GET", base + "/api/backup/browse?task=e2e_bk_mt&targetIndex=1",
+                             token=token)
+        data = json.loads(body)
+        check(code == 200 and data.get("targetIndex") == 1
+              and any(e["name"] == "docs" for e in data.get("entries", [])),
+              "可浏览第二个目标")
+        code, _, _ = http("GET", base + "/api/backup/browse?task=e2e_bk_mt&targetIndex=9",
+                          token=token)
+        check(code == 404, "浏览越界目标序号返回 404")
+        # 从第二个目标恢复
+        restore_mt = os.path.join(work, "mt-restored")
+        code, _, _ = http("POST", base + "/api/backup/restore", token=token,
+                          data={"task": "e2e_bk_mt", "paths": [""],
+                                "target": restore_mt, "targetIndex": 1})
+        check(code == 202, "从第二个目标提交恢复")
+        mt_restored = False
+        for _ in range(50):
+            time.sleep(0.2)
+            if os.path.exists(os.path.join(restore_mt, "docs", "readme.txt")):
+                mt_restored = True
+                break
+        check(mt_restored, "多目标恢复文件已落盘")
+        # 镜像清理对每个目标都生效
+        for base_dir in (mt1, mt2):
+            with open(os.path.join(base_dir, "stale.txt"), "w") as fh:
+                fh.write("stale\n")
+        http("POST", base + "/api/backup/run", token=token, data={"name": "e2e_bk_mt"})
+        mt_cleaned = False
+        for _ in range(60):
+            time.sleep(0.2)
+            if (not os.path.exists(os.path.join(mt1, "stale.txt"))
+                    and not os.path.exists(os.path.join(mt2, "stale.txt"))):
+                mt_cleaned = True
+                break
+        check(mt_cleaned, "镜像清理同时作用于两个目标")
+        # 多目标完整校验：第二个目标的一处位翻转 → mismatch，问题带目标序号
+        with open(os.path.join(mt2, "docs", "readme.txt"), "r+b") as fh:
+            fh.seek(0)
+            fh.write(b"HELLO\n")
+        code, _, _ = http("POST", base + "/api/backup/verify", token=token,
+                          data={"name": "e2e_bk_mt"})
+        check(code == 202, "启动多目标完整校验")
+        vr = wait_verify("e2e_bk_mt")
+        check(vr.get("mismatch", 0) == 1 and vr.get("ok", 0) >= 1,
+              "多目标校验覆盖两个目标并定位位翻转")
+        check(any(p.startswith("mismatch\t[目标 2]") for p in vr.get("problems", [])),
+              "校验问题列表标注目标序号")
+
         # ---- 备份：镜像 / 版本化 / 校验和 / 失败重试 ----
         def run_backup(name, timeout_s=40):
             """触发一次备份并等待其结束，返回该任务的状态"""

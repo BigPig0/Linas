@@ -21,8 +21,8 @@ class CApplication;
 struct BackupTask {
     int         id = 0;
     std::string name;                    // 唯一
-    std::string source;                  // 源目录
-    std::string target;                  // 目标目录
+    std::string source;                  // 源目录（多个用 , 或 ; 分隔）
+    std::string target;                  // 目标目录（多个用 , 或 ; 分隔，逐个写入）
     unsigned    interval = 3600;         // 周期（秒）；0 = 仅手动执行
     bool        mirror = false;          // 同步模式下：删除目标中源已不存在的文件
     bool        snapshot = false;        // 版本化模式：每次执行复制到 target/<时间戳>/
@@ -137,17 +137,18 @@ public:
         uint64_t    size = 0;
         int64_t     mtime = 0;
     };
-    /** 列出可浏览的版本（版本化任务为时间戳目录，同步任务返回空） */
-    std::vector<std::string> ListVersions(const std::string& task);
+    /** 列出可浏览的版本（版本化任务为时间戳目录，同步任务返回空；targetIndex 选目标） */
+    std::vector<std::string> ListVersions(const std::string& task, int targetIndex = 0);
     /**
      * 列出备份内容：version 为空且任务为版本化时返回空目录（只返回 versions），
-     * 否则列出 contentRoot 下 path 的一层子项。
+     * 否则列出 contentRoot 下 path 的一层子项。targetIndex 选多目标中的第 N 个。
      */
     bool Browse(const std::string& task, const std::string& version, const std::string& path,
-                std::vector<BrowseEntry>& out, std::string& contentRoot, std::string& error);
-    /** 备份内容根的绝对路径（浏览/下载/恢复共用；含版本子目录） */
+                std::vector<BrowseEntry>& out, std::string& contentRoot, std::string& error,
+                int targetIndex = 0);
+    /** 备份内容根的绝对路径（浏览/下载/恢复共用；含版本子目录；targetIndex 选目标） */
     bool ContentRoot(const std::string& task, const std::string& version, std::string& root,
-                     std::string& error);
+                     std::string& error, int targetIndex = 0);
 
     /** 历史记录（task 为空 = 全部；倒序） */
     std::vector<HistoryEntry> ListHistory(const std::string& task, int limit, int offset);
@@ -168,8 +169,8 @@ public:
 
     /*---------- 完整校验（只读目标） ----------*/
     /**
-     * 启动后台完整校验：读取 `<target>/.linas-backup-index` 的 SHA-1，
-     * 逐个回读目标文件比对。不访问源目录；版本化任务没有清单，返回 false。
+     * 启动后台完整校验：逐个目标读取 `<target>/.linas-backup-index` 的 SHA-1，
+     * 回读目标文件比对（多目标全部覆盖）。不访问源目录；版本化任务没有清单，返回 false。
      */
     bool StartVerify(const std::string& name, std::string& error);
     /** 当前进度（running=true）或本次会话/数据库里的最近结果 */
@@ -197,10 +198,21 @@ private:
                          uint64_t& skipped, std::string& error, uint64_t& verified,
                          int64_t& bytes, CBandwidthLimiter* globalLimit = nullptr,
                          bool compareContent = false);
-    /** 版本化模式：复制到 target/<时间戳>/ 并按 keep_count 轮转 */
+    /** 单目标增量复制（CopyTree 内部按目标循环调用） */
+    static bool CopyTreeTo(const BackupTask& task, const std::string& target,
+                           uint64_t& copied, uint64_t& deleted, uint64_t& skipped,
+                           std::string& error, uint64_t& verified, int64_t& bytes,
+                           CBandwidthLimiter* globalLimit, bool compareContent);
+    /** 版本化模式：复制到 target/<时间戳>/ 并按 keep_count 轮转（多目标共用版本名） */
     static bool SnapshotTree(const BackupTask& task, uint64_t& copied, uint64_t& deleted,
                              std::string& error, uint64_t& verified, int64_t& bytes,
                              CBandwidthLimiter* globalLimit = nullptr);
+    /** 单目标版本化复制 + 轮转（SnapshotTree 内部按目标循环调用） */
+    static bool SnapshotTreeTo(const BackupTask& task, const std::vector<std::string>& roots,
+                               const std::string& target, const std::string& versionName,
+                               uint64_t& copied, uint64_t& deleted, std::string& error,
+                               uint64_t& verified, int64_t& bytes,
+                               CBandwidthLimiter* globalLimit);
     /** 一次执行（含失败重试调度） */
     void StartRun(const BackupTask& task, int attempt);
 

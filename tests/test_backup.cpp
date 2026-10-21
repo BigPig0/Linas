@@ -467,3 +467,94 @@ TEST_CASE(Backup_Verify_RejectsUnsafeManifestPaths) {
     CHECK(HasProblem(result, std::string("unreadable\t../outside.txt")));
     fs::remove_all(dir, ec);
 }
+
+
+/*==================== 多目标（异地）备份 ====================*/
+
+TEST_CASE(Backup_MultiTarget_Validation) {
+    CBackupManager backup;
+    CHECK(OpenBackup(backup));
+    std::error_code ec;
+    const std::string src = "/tmp/linas_test_mt_src";
+    fs::remove_all(src, ec);
+    fs::remove_all("/tmp/linas_test_mt_t1", ec);
+    fs::remove_all("/tmp/linas_test_mt_t2", ec);
+    fs::create_directories(src, ec);
+    { std::ofstream out(src + "/a.txt"); out << "A"; }
+
+    std::string error;
+    // 同一目标重复
+    CHECK(!backup.AddTask(MakeTask("mt", src,
+                                   "/tmp/linas_test_mt_t1,/tmp/linas_test_mt_t1", false),
+                          error));
+    CHECK_CONTAINS(error, "重复");
+    // 目标互相包含（镜像清理会互删）
+    CHECK(!backup.AddTask(MakeTask("mt", src,
+                                   "/tmp/linas_test_mt_t1,/tmp/linas_test_mt_t1/sub", false),
+                          error));
+    CHECK_CONTAINS(error, "包含");
+    // 目标在源内（无限递归）
+    CHECK(!backup.AddTask(MakeTask("mt", src, src + "/backup", false), error));
+    CHECK_CONTAINS(error, "包含");
+    // 正常的多目标（, 与 ; 分隔都可以）
+    std::string addError;                              // 成功路径不写 error，单独用新串
+    CHECK(backup.AddTask(MakeTask("mt", src,
+                                  "/tmp/linas_test_mt_t1;/tmp/linas_test_mt_t2", false),
+                         addError));
+    CHECK(addError.empty());
+    CHECK_EQ(backup.ListTasks().size(), static_cast<size_t>(1));
+    backup.Close();
+    fs::remove_all(src, ec);
+    fs::remove_all("/tmp/linas_test_mt_t1", ec);
+    fs::remove_all("/tmp/linas_test_mt_t2", ec);
+}
+
+TEST_CASE(Backup_MultiTarget_ContentRootAndVersions) {
+    CBackupManager backup;
+    CHECK(OpenBackup(backup));
+    const std::string src = "/tmp/linas_test_mt2_src";
+    const std::string t1 = "/tmp/linas_test_mt2_a";
+    const std::string t2 = "/tmp/linas_test_mt2_b";
+    std::error_code ec;
+    fs::remove_all(src, ec);
+    fs::remove_all(t1, ec);
+    fs::remove_all(t2, ec);
+    fs::create_directories(src, ec);
+    fs::create_directories(t1, ec);
+    fs::create_directories(t2, ec);
+    { std::ofstream out(t1 + "/one.txt"); out << "1"; }
+    { std::ofstream out(t2 + "/two.txt"); out << "2"; }
+    MakeVersion(t2, "20261001-010101");
+
+    std::string error;
+    CHECK(backup.AddTask(MakeTask("mt", src, t1 + "," + t2, false), error));
+
+    std::string root;
+    CHECK(backup.ContentRoot("mt", "", root, error, 0));
+    CHECK_CONTAINS(root, "linas_test_mt2_a");
+    CHECK(backup.ContentRoot("mt", "", root, error, 1));
+    CHECK_CONTAINS(root, "linas_test_mt2_b");
+    // 越界序号
+    CHECK(!backup.ContentRoot("mt", "", root, error, 2));
+    CHECK_CONTAINS(error, "越界");
+    // 同步任务没有版本
+    CHECK(backup.ListVersions("mt", 1).empty());
+
+    // 版本化多目标：每个目标各自列版本
+    backup.Close();
+    CBackupManager snap;
+    CHECK(OpenBackup(snap));
+    CHECK(snap.AddTask(MakeTask("mts", src, t1 + ";" + t2, true), error));
+    auto v1 = snap.ListVersions("mts", 0);
+    auto v2 = snap.ListVersions("mts", 1);
+    CHECK(v1.empty());                                 // t1 没有版本目录
+    CHECK_EQ(v2.size(), static_cast<size_t>(1));
+    CHECK_EQ(v2[0], std::string("20261001-010101"));
+    CHECK(snap.ContentRoot("mts", "20261001-010101", root, error, 1));
+    CHECK_CONTAINS(root, "20261001-010101");
+    snap.Close();
+
+    fs::remove_all(src, ec);
+    fs::remove_all(t1, ec);
+    fs::remove_all(t2, ec);
+}
