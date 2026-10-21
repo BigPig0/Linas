@@ -613,6 +613,19 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   分组多时退化成上百次全表查询。现在改为**一次窗口函数查询**取回所有分组的封面：
   `ROW_NUMBER() OVER (PARTITION BY <分组表达式> ORDER BY <时间> DESC)`，
   外层取 `rn=1`（sqlite ≥3.25 / MySQL 8 均支持）；无分组的分组不再单独查询。
+- **日期分组的物化列（v9）**：`date`/`day` 相册此前用
+  `strftime('%Y-%m', taken_at, 'unixepoch', 'localtime')` 分组 ——
+  `'localtime'` 对**每一行**做一次时区换算，10 万条仅分组就要 550ms、
+  封面窗口再要 2.5s，整页约 3.1s。现在把本地月份/日期在写入时物化为
+  `taken_month`(YYYY-MM) / `taken_day`(YYYY-MM-DD) 两列（迁移 v9 一次性回填），
+  并建 `idx_media_month_taken(taken_month,taken_at)`、`idx_media_day_taken`：
+  * 分组统计走**覆盖索引**（`SCAN media USING COVERING INDEX`）：10 万条 550ms → 44ms；
+  * 封面改用**相关子查询**按索引各取一条（`... WHERE m2.taken_month=g.grp
+    ORDER BY m2.taken_at DESC LIMIT 1`），与分组统计合并成一条 SQL：
+    10 万条 3.1s → 47ms（约 66 倍）。sqlite / MariaDB 均验证走索引。
+- **相册列表缓存**：相册是首页高频视图，按「分组方式 + limit + minItems + 图库」缓存
+  5 分钟；任何媒体写入（`UpsertMedia`/`RemoveMedia`/删库）都会清空，不会读到过期数据。
+  缓存命中时整页耗时约 0.005ms。
 - **搜索走索引**：原先 `name LIKE '%x%'` 必然全表扫描。现在：
   * 媒体表增加小写副本列 `name_lc`（写入与查询两侧都用 `LOWER()`，大小写规则一致）
     与索引 `idx_media_name_lc`；

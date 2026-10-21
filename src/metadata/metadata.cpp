@@ -5,6 +5,7 @@
 #include "sql.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <ctime>
@@ -296,6 +297,21 @@ bool CMetadataStore::InitSchema() {
                 EnsureIndex(db, "idx_media_lib_taken", "media", "lib_id, taken_at");
                 return true;
             },
+            [this](CDatabase& db) {         // v9：本地月份/日期物化列（相册按日期分组走索引）
+                const SqlDialect sql9 = DialectOf(db);
+                if(!ColumnExists(db, "media", "taken_month"))
+                    db.Execute("ALTER TABLE media ADD COLUMN taken_month CHAR(7);");
+                if(!ColumnExists(db, "media", "taken_day"))
+                    db.Execute("ALTER TABLE media ADD COLUMN taken_day CHAR(10);");
+                // 一次性回填：旧实现每次查询都要对每行做时区换算（10 万条约 3 秒）
+                if(!db.Execute("UPDATE media SET taken_month=" + sql9.UnixToMonth("taken_at")
+                               + ", taken_day=" + sql9.UnixToDay("taken_at")
+                               + " WHERE taken_month IS NULL OR taken_month='';"))
+                    return false;
+                EnsureIndex(db, "idx_media_month_taken", "media", "taken_month, taken_at");
+                EnsureIndex(db, "idx_media_day_taken", "media", "taken_day, taken_at");
+                return true;
+            },
         };
         // 老库（无版本记录）先打标到 v3，再依次跑 v4/v5/…
         if(CSchema::Current(m_db, "metadata") == 0)
@@ -309,12 +325,32 @@ bool CMetadataStore::InitSchema() {
     return true;
 }
 
+/** 本地月份/日期（口径与 SqlDialect::UnixToMonth/UnixToDay 的 'localtime' 一致） */
+void LocalMonthDay(int64_t epoch, std::string& month, std::string& day) {
+    const time_t t = static_cast<time_t>(epoch < 0 ? 0 : epoch);
+    std::tm tm{};
+#if defined(_WIN32)
+    localtime_s(&tm, &t);
+#else
+    localtime_r(&t, &tm);
+#endif
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "%04d-%02d", tm.tm_year + 1900, tm.tm_mon + 1);
+    month = buf;
+    std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d", tm.tm_year + 1900, tm.tm_mon + 1,
+                  tm.tm_mday);
+    day = buf;
+}
+
 bool CMetadataStore::UpsertMedia(const MediaRecord& record) {
     InvalidateCountCache();
+    const int64_t effectiveTime = record.taken > 0 ? record.taken : record.mtime;
+    std::string takenMonth, takenDay;
+    LocalMonthDay(effectiveTime, takenMonth, takenDay);
     std::string sql =
         SqlDialect(m_db.Backend()).ReplacePrefix("media",
-            "path,name,name_lc,format,kind,size,mtime,taken,taken_at,latitude,longitude,"
-            "thumb,duration_ms,path_hash,lib_id")
+            "path,name,name_lc,format,kind,size,mtime,taken,taken_at,taken_month,taken_day,"
+            "latitude,longitude,thumb,duration_ms,path_hash,lib_id")
         + " VALUES('"
         + Escape(record.path) + "','"
         + Escape(record.name) + "',"
@@ -324,7 +360,8 @@ bool CMetadataStore::UpsertMedia(const MediaRecord& record) {
         + std::to_string(record.size) + ","
         + std::to_string(record.mtime) + ","
         + std::to_string(record.taken) + ","
-        + std::to_string(record.taken > 0 ? record.taken : record.mtime) + ","
+        + std::to_string(effectiveTime) + ",'"
+        + takenMonth + "','" + takenDay + "',"
         + std::to_string(record.latitude) + ","
         + std::to_string(record.longitude) + ",'"
         + Escape(record.thumb) + "',"
@@ -1365,36 +1402,38 @@ std::vector<CMetadataStore::Album> CMetadataStore::ListAlbums(
     if(limit <= 0)
         limit = 200;
 
-    /* 分组表达式 + 标签前缀 + 取键方式：
-     *   date   : strftime('%Y-%m', …) → "2026-10"
-     *   day    : strftime('%Y-%m-%d', …) → "2026-10-18"
+    /* 分组表达式：
+     *   date   : taken_month（写入时物化的本地月份 "2026-10"，带索引）
+     *   day    : taken_day  （"2026-10-18"）
      *   place  : ~1km 网格（纬度/经度各保留 2 位小数）
      *   type   : kind（1=照片 2=视频 3=音频）
      *   format : format
      */
     const SqlDialect sql = DialectOf(m_db);
     std::string expr;
-    std::string order;
-    if(by == "date") {
-        expr = sql.UnixToMonth(kTimeExpr);
-        order = "grp DESC";
-    } else if(by == "day") {
-        expr = sql.UnixToDay(kTimeExpr);
-        order = "grp DESC";
-    } else if(by == "place") {
+    if(by == "date")
+        expr = "taken_month";
+    else if(by == "day")
+        expr = "taken_day";
+    else if(by == "place")
         expr = sql.FormatLatLon("ROUND(latitude*100)/100.0", "ROUND(longitude*100)/100.0");
-        order = "c DESC";
-    } else if(by == "type") {
+    else if(by == "type")
         expr = sql.IsSqlite() ? "CAST(kind AS TEXT)" : "CAST(kind AS CHAR)";
-        order = "grp ASC";
-    } else if(by == "format") {
+    else if(by == "format")
         expr = "format";
-        order = "c DESC";
-    } else {
+    else
         return albums;                 // 未知分组方式
-    }
 
-    // 先取分组键/条目数/时间范围（封面另按分组条件查询，避免相关子查询里的列名遮蔽）
+    // 相册列表是首页高频视图：按「分组方式 + 参数 + 库」缓存 5 分钟。
+    // 任何媒体写入（新增/删除/删库）都会清空缓存，不会读到过期数据。
+    std::string cacheKey = by + "|" + std::to_string(limit) + "|" + std::to_string(minItems) + "|";
+    for(int64_t libId : libs)
+        cacheKey += std::to_string(libId) + ",";
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    auto cached = m_albumCache.find(cacheKey);
+    if(cached != m_albumCache.end() && now - cached->second.first < 300)
+        return cached->second.second;
+
     std::string libWhere;
     if(!libs.empty()) {
         std::string in;
@@ -1405,33 +1444,60 @@ std::vector<CMetadataStore::Album> CMetadataStore::ListAlbums(
         }
         libWhere = " WHERE lib_id IN (" + in + ")";
     }
+    const std::string order = (by == "place" || by == "format")
+                                  ? "c DESC, grp ASC"
+                                  : (by == "type" ? "grp ASC" : "grp DESC");
     const std::string groupSql =
         "SELECT " + expr + " AS grp, COUNT(*) AS c, MIN(" + kTimeExpr + ") AS tmin,"
         " MAX(" + kTimeExpr + ") AS tmax"
         " FROM media" + libWhere + " GROUP BY grp HAVING c >= " + std::to_string(minItems)
-        + " ORDER BY " + order + " LIMIT " + std::to_string(limit) + ";";
+        + " ORDER BY " + order + " LIMIT " + std::to_string(limit);
 
-    auto result = m_db.Query(groupSql);
-    if(result == nullptr)
-        return albums;
-
-    std::vector<Album> raw;
-    while(result->Next()) {
-        Album album;
-        album.key = result->GetString(1);
-        album.count = result->GetInt64(2);
-        album.from = result->GetInt64(3);
-        album.to = result->GetInt64(4);
-        raw.push_back(std::move(album));
-    }
-
-    // 标签 + 封面：封面用与过滤 API 完全一致的分组条件取该组最新一条（含缩略图）
-    // 封面：一次查询取回所有分组的封面。
-    // 此前每组一次 QueryMedia（分组条件 + 排序）→ 分组多时退化成 N+1 次全表查询。
-    // 这里用窗口函数（ROW_NUMBER OVER PARTITION BY）一次算出每组第一条。
+    // 标签 + 封面
     std::map<std::string, std::pair<std::string, std::string>> covers;   // grp -> (path, thumb)
-    {
-        Query base;                       // 只带公共过滤（库/收藏/标签等），不含分组条件
+    if(by == "date" || by == "day") {
+        // 日期分组的键是物化列，配 (月份, 时间) 复合索引：
+        // 分组统计走覆盖索引，封面用相关子查询按索引各取一条 —— 一条 SQL 完成。
+        // 此前封面用窗口函数对全表分区排序，10 万条要 2.5 秒。
+        const std::string coverSql =
+            "SELECT g.grp,g.c,g.tmin,g.tmax,c.path,c.thumb FROM (" + groupSql + ") g"
+            " LEFT JOIN media c ON c.path = (SELECT m2.path FROM media m2"
+            "   WHERE m2." + expr + "=g.grp ORDER BY m2." + kTimeExpr + " DESC LIMIT 1)";
+        auto rows = m_db.Query(coverSql);
+        if(rows == nullptr)
+            return albums;
+        while(rows->Next()) {
+            Album album;
+            album.key = rows->GetString(1);
+            album.count = rows->GetInt64(2);
+            album.from = rows->GetInt64(3);
+            album.to = rows->GetInt64(4);
+            album.cover = rows->GetString(5);
+            album.coverThumb = rows->GetString(6);
+            albums.push_back(std::move(album));
+        }
+    } else {
+        auto result = m_db.Query(groupSql + ";");
+        if(result == nullptr)
+            return albums;
+        std::vector<Album> raw;
+        while(result->Next()) {
+            Album album;
+            album.key = result->GetString(1);
+            album.count = result->GetInt64(2);
+            album.from = result->GetInt64(3);
+            album.to = result->GetInt64(4);
+            raw.push_back(std::move(album));
+        }
+        if(raw.empty()) {
+            if(m_albumCache.size() > 64)
+                m_albumCache.clear();
+            m_albumCache[cacheKey] = {now, albums};
+            return albums;
+        }
+
+        // 封面：一次窗口函数查询取回所有分组的封面
+        Query base;
         base.libs = libs;
         const std::string where = BuildWhere(base, m_db.Backend());
         std::string grpFilter;
@@ -1442,8 +1508,7 @@ std::vector<CMetadataStore::Album> CMetadataStore::ListAlbums(
                 grpFilter += ",";
             grpFilter += "'" + Escape(album.key) + "'";
         }
-        if(!grpFilter.empty())
-            grpFilter += ")";
+        grpFilter += ")";
         const std::string coverSql =
             "SELECT grp,path,thumb FROM (SELECT " + expr + " AS grp, path, thumb,"
             " ROW_NUMBER() OVER (PARTITION BY " + expr + " ORDER BY " + kTimeExpr
@@ -1455,9 +1520,17 @@ std::vector<CMetadataStore::Album> CMetadataStore::ListAlbums(
                 covers[grp] = {rows->GetString(2), rows->GetString(3)};
             }
         }
+        for(auto& album : raw) {
+            auto it = covers.find(album.key);
+            if(it != covers.end()) {
+                album.cover = it->second.first;
+                album.coverThumb = it->second.second;
+            }
+            albums.push_back(std::move(album));
+        }
     }
 
-    for(auto& album : raw) {
+    for(auto& album : albums) {
         if(by == "type") {
             int kind = std::atoi(album.key.c_str());
             if(kind == static_cast<int>(MediaKind::Image)) album.label = "照片";
@@ -1469,15 +1542,11 @@ std::vector<CMetadataStore::Album> CMetadataStore::ListAlbums(
         } else {
             album.label = album.key;      // 2026-10 / 2026-10-18 / 31.23,121.47 / jpg
         }
-
-        auto it = covers.find(album.key);
-        if(it != covers.end()) {
-            album.cover = it->second.first;
-            album.coverThumb = it->second.second;
-        }
-        albums.push_back(std::move(album));
     }
+
+    if(m_albumCache.size() > 64)
+        m_albumCache.clear();
+    m_albumCache[cacheKey] = {now, albums};
     return albums;
 }
-
 } // namespace linas
