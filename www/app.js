@@ -2430,6 +2430,24 @@ function mediaFileUrl(path) {
   return `/api/media/file?path=${encodeURIComponent(path)}&ticket=${encodeURIComponent(state.ticket || '')}`;
 }
 
+/** 灯箱相邻图片的预加载地址：只取前后各一张图片，视频不预取整文件 */
+function lightboxNeighborUrls(items, index) {
+  const urls = [];
+  for (const d of [-1, 1]) {
+    const n = items[index + d];
+    if (n && n.kind === 'image') urls.push(mediaFileUrl(n.path));
+  }
+  return urls;
+}
+
+/** 后台预热图片；Node 交互测试没有 Image，直接跳过 */
+function preloadImage(url) {
+  if (typeof Image === 'undefined') return;
+  const img = new Image();
+  img.decoding = 'async';
+  img.src = url;
+}
+
 /** 灯箱手势判定：左滑下一个、右滑上一个、下滑关闭；慢速拖动不触发 */
 function lightboxSwipeAction(dx, dy, dtMs) {
   if (dtMs > 800) return null;
@@ -2507,6 +2525,7 @@ function openLightbox(index) {
     stage.innerHTML = `<img src="${esc(src)}" alt="">`;
   }
   overlay.querySelector('.lb-caption').textContent = lightboxCaption(f, index, items.length);
+  for (const url of lightboxNeighborUrls(items, index)) preloadImage(url);
   const remuxBtn = overlay.querySelector('#lbRemux');
   if (remuxBtn) remuxBtn.onclick = async () => {
     const hint = overlay.querySelector('#lbRemuxHint');
