@@ -284,6 +284,25 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
 /* 灯箱手势：纵向留给页面/缩放，横向手势交给 JS 翻页 */
 #lightbox .lb-stage { touch-action: pan-y pinch-zoom; }
 
+/* 骨架屏：首屏/切页数据返回前的占位 */
+.skeleton-wrap { animation: skeleton-fade .15s ease; }
+.skeleton { background: linear-gradient(90deg, var(--bg-soft) 25%, var(--line) 37%, var(--bg-soft) 63%);
+  background-size: 400% 100%; border-radius: 6px; animation: skeleton-shimmer 1.4s ease infinite; }
+@keyframes skeleton-shimmer { 0% { background-position: 100% 0; } 100% { background-position: 0 0; } }
+@keyframes skeleton-fade { from { opacity: 0; } to { opacity: 1; } }
+.skeleton-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+.skeleton-poster { height: 120px; }
+.skeleton-line { height: 12px; margin-top: 8px; }
+.skeleton-line.short { width: 55%; }
+.skeleton-title { width: 140px; height: 20px; margin-bottom: 14px; }
+.skeleton-stats { display: flex; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
+.skeleton-stat { flex: 1 1 160px; height: 64px; }
+.skeleton-table { display: flex; flex-direction: column; gap: 6px; }
+.skeleton-row { height: 34px; }
+@media (prefers-reduced-motion: reduce) {
+  .skeleton, .skeleton-wrap { animation: none; }
+}
+
 /* 拖拽上传：内容面板虚线框 + 固定提示 */
 #panel { position: relative; }
 #panel.drop-active { outline: 3px dashed var(--accent); outline-offset: -6px; }
