@@ -496,6 +496,28 @@ void CApiServer::HandleUsers(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
         return;
     }
 
+    if(path == "/api/users/usage" && msg.method == METHOD::GET) {
+        const std::string target = UrlDecode(QueryValue(query, "username"));
+        if(target.empty()) {
+            SendError(response, 400, "缺少 username");
+            return;
+        }
+        const int64_t quota = auth->UserQuota(target);
+        const uint64_t used = auth->UserUsage(target);
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddStringToObject(root, "username", target.c_str());
+        cJSON_AddNumberToObject(root, "used", static_cast<double>(used));
+        cJSON_AddNumberToObject(root, "quota", static_cast<double>(quota));
+        cJSON_AddNumberToObject(root, "free",
+                                static_cast<double>(quota > 0
+                                                   && used < static_cast<uint64_t>(quota)
+                                                       ? static_cast<uint64_t>(quota) - used
+                                                       : 0));
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
     if(msg.method == METHOD::GET) {
         cJSON* root = cJSON_CreateArray();
         for(const auto& user : auth->ListUsers()) {
@@ -503,10 +525,30 @@ void CApiServer::HandleUsers(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
             cJSON_AddNumberToObject(item, "id", user.id);
             cJSON_AddStringToObject(item, "name", user.name.c_str());
             cJSON_AddStringToObject(item, "role", user.role.c_str());
+            cJSON_AddNumberToObject(item, "quota", static_cast<double>(auth->UserQuota(user.name)));
             cJSON_AddItemToArray(root, item);
         }
         SendJson(response, root);
         cJSON_Delete(root);
+        return;
+    }
+
+    if(msg.method == METHOD::POST && path == "/api/users/quota") {
+        const std::string target = JsonString(msg.content, "username");
+        const int64_t quota = static_cast<int64_t>(JsonUint(msg.content, "quota"));
+        if(target.empty()) {
+            SendError(response, 400, "缺少 username");
+            return;
+        }
+        std::string error;
+        if(!auth->SetUserQuota(target, quota, error)) {
+            AuditAdmin("user.quota", target, false, error);
+            SendError(response, 400, error.empty() ? "设置失败" : error.c_str());
+            return;
+        }
+        AuditAdmin("user.quota", target, true,
+                   std::to_string(quota) + " 字节" + (quota == 0 ? "（不限）" : ""));
+        SendOk(response, 200, "quota updated");
         return;
     }
 

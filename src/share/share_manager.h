@@ -133,6 +133,8 @@ public:
      */
     bool CanAccess(const User& user, const ShareDef& share, const std::string& service) const;
     bool CanWrite(const User& user, const ShareDef& share) const;
+    /** 用户级配额检查（写入口调用；bytes=0 表示大小未知的流式写入） */
+    bool CheckUserQuota(const User& user, uint64_t bytes, std::string& error) const;
     /** 写权限判定（L3：叠加服务白名单） */
     bool CanWrite(const User& user, const ShareDef& share, const std::string& service) const;
 

@@ -54,6 +54,8 @@
 | GET | `/api/users` | 管理员 | 用户列表 |
 | POST | `/api/users/password` | 管理员 | 重置口令 `{username,password}`（保留角色与 2FA 材料，并吊销其会话） |
 | POST | `/api/users/role` | 管理员 | 改角色 `{username,role}`（改后吊销其会话，强制重新登录） |
+| POST | `/api/users/quota` | 管理员 | 设置用户存储配额 `{username,quota}`（字节，0 = 不限；写入口据此拦截） |
+| GET | `/api/users/usage?username=` | 管理员 | 用户用量 `{used,quota,free}`（私人空间 + 私有相册） |
 | POST | `/api/users` | 管理员 | 创建 `{username,password,role}`（口令强度校验）；重置口令用 `/api/users/password` |
 | DELETE | `/api/users?name=` | 管理员 | 删除用户（同时吊销其会话与 API Token） |
 

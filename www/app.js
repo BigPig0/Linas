@@ -2259,10 +2259,42 @@ function bindBackupToolbar(panel, tasks) {
 
 async function renderUsers(panel, promise) {
   const users = await promise;
-  let html = '<table><thead><tr><th>ID</th><th>用户名</th><th>角色</th></tr></thead><tbody>';
-  for (const u of users)
-    html += `<tr><td>${u.id}</td><td>${esc(u.name)}</td><td>${esc(u.role)}</td></tr>`;
+  let html = '<table><thead><tr><th>ID</th><th>用户名</th><th>角色</th><th>存储配额</th>' +
+    '<th>操作</th></tr></thead><tbody>';
+  for (const u of users) {
+    const quota = Number(u.quota || 0);
+    const quotaText = quota > 0 ? humanSize(quota) : '不限';
+    html += `<tr><td>${u.id}</td><td>${esc(u.name)}</td><td>${esc(u.role)}</td>` +
+      `<td data-quota-of="${esc(u.name)}">${quotaText}</td>` +
+      `<td><button data-set-quota="${esc(u.name)}">设置配额</button></td></tr>`;
+  }
   panel.innerHTML = html + '</tbody></table>';
+  // 设置配额：先看当前用量，再让管理员输入（单位 GB，支持小数）
+  panel.querySelectorAll('[data-set-quota]').forEach(btn => {
+    btn.onclick = async () => {
+      const name = btn.dataset.setQuota;
+      let used = 0;
+      let quota = 0;
+      try {
+        const u = await (await api('/api/users/usage?username=' + encodeURIComponent(name))).json();
+        used = Number(u.used || 0);
+        quota = Number(u.quota || 0);
+      } catch (e) { /* 用量查询失败：仍允许设置 */ }
+      const cur = quota > 0 ? (quota / 1073741824).toFixed(2) : '0';
+      const input = prompt('设置 ' + name + ' 的存储配额（单位 GB，0 = 不限）\n当前已用：'
+        + humanSize(used) + '\n当前配额：' + (quota > 0 ? humanSize(quota) : '不限'), cur);
+      if (input === null) return;
+      const gb = Number(input);
+      if (!isFinite(gb) || gb < 0) { alert('请输入不小于 0 的数字（GB）'); return; }
+      const bytes = Math.round(gb * 1073741824);
+      try {
+        await api('/api/users/quota', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: name, quota: bytes }) });
+      } catch (e) { alert('设置失败：' + e); return; }
+      loadTab('users');
+    };
+  });
 }
 
 $('loginForm').addEventListener('submit', async (e) => {

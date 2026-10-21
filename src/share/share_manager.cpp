@@ -598,6 +598,14 @@ bool CShareManager::CanWrite(const User& user, const ShareDef& share) const {
     return ShareAllowsWrite(user, share);
 }
 
+bool CShareManager::CheckUserQuota(const User& user, uint64_t bytes,
+                                   std::string& error) const {
+    error.clear();
+    if(m_auth == nullptr)
+        return true;                        // auth 模块未加载：不做用户级限制
+    return m_auth->CheckUserQuota(user.name, bytes, error);
+}
+
 bool CShareManager::CanWrite(const User& user, const ShareDef& share,
                              const std::string& service) const {
     return ShareAllowsWrite(user, share, service);
@@ -851,6 +859,16 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
                     break;
                 }
                 quotaRemaining = m_storage->VolumeQuotaRemaining(file.string());
+            }
+            // 用户级配额：先看是否还有余量（FTP 不预先告知大小）
+            {
+                std::string userQuotaError;
+                if(!CheckUserQuota(session.user, 0, userQuotaError)) {
+                    LINAS_WARN("FTP: 拒绝写入 %s（%s）", file.string().c_str(),
+                               userQuotaError.c_str());
+                    response.Reject("552 " + userQuotaError);
+                    break;
+                }
             }
             auto mode = msg.cmd == Cmd::APPE ? (std::ios::binary | std::ios::app)
                                              : (std::ios::binary | std::ios::trunc);
@@ -1168,6 +1186,15 @@ bool CShareManager::SftpAllowed(const std::string& user, const std::string& vpat
                 return false;
             }
         }
+        {   // 用户级配额：无余量则拒绝写入
+            User u;
+            std::string quotaError;
+            if(LookupUser(user, u) && !CheckUserQuota(u, 0, quotaError)) {
+                LINAS_WARN("SFTP: 拒绝 %s 写入 %s（%s）", user.c_str(), vpath.c_str(),
+                           quotaError.c_str());
+                return false;
+            }
+        }
         return true;
     }
     if(share != nullptr)
@@ -1269,6 +1296,15 @@ void CShareManager::StartSftp() {
     // 硬配额：SFTP 每次 WRITE 前按字节校验（拒绝时 PERMISSION_DENIED）
     server->OnSftpWrite = [this](const std::string& user, const std::string& path,
                                  uint64_t offset, size_t length) {
+        if(length > 0) {
+            std::string quotaError;
+            User u;
+            if(LookupUser(user, u) && !CheckUserQuota(u, length, quotaError)) {
+                LINAS_WARN("SFTP: 拒绝 %s 写入 %s（+%zu@%llu，%s）", user.c_str(), path.c_str(),
+                           length, static_cast<unsigned long long>(offset), quotaError.c_str());
+                return false;
+            }
+        }
         if(m_storage == nullptr || length == 0)
             return true;
         std::string quotaError;
@@ -1392,6 +1428,16 @@ void CShareManager::StartSmb() {
                              const std::string& path, uint64_t offset, uint32_t length) {
         if(CShareTrash::IsTrashPath(path))     // 回收站只由回收站 API 管理
             return false;
+        if(length > 0) {
+            std::string userQuotaError;
+            User u;
+            if(LookupUser(user, u) && !CheckUserQuota(u, length, userQuotaError)) {
+                LINAS_WARN("SMB: 拒绝 %s 写入 %s/%s（+%u@%llu，%s）", user.c_str(),
+                           share.c_str(), path.c_str(), length,
+                           static_cast<unsigned long long>(offset), userQuotaError.c_str());
+                return false;
+            }
+        }
         if(m_storage == nullptr || length == 0)
             return true;
         std::string quotaError;

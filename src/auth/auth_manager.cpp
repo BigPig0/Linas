@@ -24,9 +24,30 @@
 #define LINAS_HAS_NTLM 1
 #endif
 
+namespace fs = std::filesystem;
+
 namespace linas {
 
 namespace {
+
+/** 递归统计目录占用（字节；跳过符号链接与不可读项） */
+uint64_t DirUsage(const fs::path& dir) {
+    std::error_code ec;
+    if(!fs::is_directory(dir, ec))
+        return 0;
+    uint64_t total = 0;
+    for(const auto& entry : fs::recursive_directory_iterator(
+            dir, fs::directory_options::skip_permission_denied, ec)) {
+        if(ec)
+            break;
+        std::error_code itemEc;
+        if(entry.is_symlink(itemEc))
+            continue;                       // 符号链接不计入占用（也不跟随）
+        if(entry.is_regular_file(itemEc))
+            total += fs::file_size(entry.path(), itemEc);
+    }
+    return total;
+}
 
 /** 密码学安全随机十六进制（统一走 core/random.h 的 CSPRNG） */
 std::string RandomHex(int bytes) {
@@ -231,6 +252,9 @@ bool CAuthManager::InitSchema() {
         "  lastSeenAt BIGINT"
         ");");
     EnsureIndex(m_db, "idx_sessions_expire", "sessions", "expireAt");
+    // 用户级配额（字节，0 = 不限）
+    if(!ColumnExists(m_db, "users", "quota"))
+        m_db.Execute("ALTER TABLE users ADD COLUMN quota BIGINT DEFAULT 0;");
     // 兼容旧库（列已存在时失败，忽略）
     if(!ColumnExists(m_db, "sessions", "ip"))
             m_db.Execute("ALTER TABLE sessions ADD COLUMN ip VARCHAR(64);");
@@ -427,6 +451,89 @@ bool CAuthManager::AuthenticateShare(const std::string& name, const std::string&
         return false;
     }
     ClearFailures(key);
+    return true;
+}
+
+bool CAuthManager::SetUserQuota(const std::string& name, int64_t quota, std::string& error) {
+    error.clear();
+    if(quota < 0) {
+        error = "配额不能为负数（0 = 不限）";
+        return false;
+    }
+    User user;
+    if(!GetUser(name, user)) {
+        error = "用户不存在";
+        return false;
+    }
+    if(!m_db.Execute("UPDATE users SET quota=" + std::to_string(quota) + " WHERE name='"
+                     + Escape(name) + "';")) {
+        error = "写入数据库失败";
+        return false;
+    }
+    m_usageCache.erase(name);
+    return true;
+}
+
+int64_t CAuthManager::UserQuota(const std::string& name) {
+    if(name.empty())
+        return 0;
+    auto r = m_db.Query("SELECT quota FROM users WHERE name='" + Escape(name) + "';");
+    if(r == nullptr || !r->Next())
+        return 0;
+    return r->GetInt64(1);
+}
+
+uint64_t CAuthManager::UserUsage(const std::string& name) {
+    if(name.empty())
+        return 0;
+    // 递归统计开销大 → 10 秒缓存
+    const int64_t nowMs = static_cast<int64_t>(std::chrono::duration_cast<
+        std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+        .count());
+    {
+        std::lock_guard<std::mutex> lock(m_failMutex);
+        auto it = m_usageCache.find(name);
+        if(it != m_usageCache.end() && nowMs - it->second.second < 10 * 1000)
+            return it->second.first;
+    }
+    uint64_t total = 0;
+    const std::string usersRoot = CConfig::Get("Files", "usersRoot", "./users");
+    if(!usersRoot.empty())
+        total += DirUsage(fs::path(usersRoot) / name);
+    const std::string userRoot = CConfig::Get("Media", "userRoot", "");
+    if(!userRoot.empty())
+        total += DirUsage(fs::path(userRoot) / name);
+    {
+        std::lock_guard<std::mutex> lock(m_failMutex);
+        m_usageCache[name] = {total, nowMs};
+    }
+    return total;
+}
+
+bool CAuthManager::CheckUserQuota(const std::string& user, uint64_t addBytes,
+                                  std::string& error) {
+    error.clear();
+    if(user.empty())
+        return true;
+    const int64_t quota = UserQuota(user);
+    if(quota <= 0)
+        return true;                        // 未设配额 / 不限
+    const uint64_t used = UserUsage(user);
+    const uint64_t limit = static_cast<uint64_t>(quota);
+    if(addBytes == 0) {
+        if(used >= limit) {
+            error = "用户存储配额已用尽（配额 " + std::to_string(limit) + " 字节）";
+            LINAS_WARN("用户配额拦截写入 %s：%s", user.c_str(), error.c_str());
+            return false;
+        }
+        return true;
+    }
+    if(used + addBytes > limit) {
+        error = "用户存储配额不足：配额 " + std::to_string(limit) + " 字节，已用 "
+                + std::to_string(used) + "，本次需要 " + std::to_string(addBytes);
+        LINAS_WARN("用户配额拦截写入 %s：%s", user.c_str(), error.c_str());
+        return false;
+    }
     return true;
 }
 
