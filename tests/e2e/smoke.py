@@ -658,6 +658,26 @@ def main():
         check({k.lower(): v for k, v in hdr.items()}.get("x-frame-options") == "DENY",
               "JSON 接口带安全响应头")
 
+        # ---- 数据库诊断/维护（管理员）----
+        code, body, _ = http("GET", base + "/api/system/db", token=token)
+        db = json.loads(body) if code == 200 else {}
+        check(code == 200 and db.get("backend") in ("sqlite", "mysql") and db.get("pageCount", 0) > 0,
+              "数据库诊断可读（文件/页统计）")
+        code, body, _ = http("POST", base + "/api/system/db/maintain",
+                             token=token, data={"action": "check"})
+        chk = json.loads(body) if code == 200 else {}
+        check(code == 200 and chk.get("quickCheck") == "ok", "数据库 quick_check 通过")
+        check(chk.get("missingThumbs", -1) >= 0 and chk.get("thumbsChecked", 0) >= 0,
+              "缩略图缺失统计可用")
+        code, _, _ = http("POST", base + "/api/system/db/maintain",
+                          token=token, data={"action": "optimize"})
+        check(code == 200, "数据库 PRAGMA optimize 可用")
+        code, _, _ = http("POST", base + "/api/system/db/maintain",
+                          token=token, data={"action": "vacuum"})
+        check(code == 200, "数据库 VACUUM 可用")
+        code, _, _ = http("GET", base + "/api/system/db")
+        check(code == 401, "数据库诊断未登录返回 401")
+
         # ---- 审计：登录失败的用户名原样落库（前端负责转义，接口不得 500）----
         xss_name = "<img src=x onerror=alert(1)>"
         code, _, _ = http("POST", base + "/api/login", {"username": xss_name, "password": "x"})

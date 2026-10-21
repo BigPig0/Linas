@@ -1581,6 +1581,152 @@ void CApiServer::HandleSystem(uvNetPlus::Http::CHttpResponse& response)
     cJSON_Delete(root);
 }
 
+void CApiServer::HandleSystemDb(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                                uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    (void)query;
+
+    // 公共字段：文件/页统计 + 缓存的完整性结果与缩略图统计
+    auto fill = [this](cJSON* root, const CMetadataStore::DbDiagnostics& d, bool quickChecked) {
+        cJSON_AddStringToObject(root, "backend", d.backend.c_str());
+        cJSON_AddBoolToObject(root, "sqlite", d.sqlite);
+        cJSON_AddStringToObject(root, "path", d.path.c_str());
+        cJSON_AddNumberToObject(root, "fileBytes", static_cast<double>(d.fileBytes));
+        cJSON_AddNumberToObject(root, "walBytes", static_cast<double>(d.walBytes));
+        cJSON_AddNumberToObject(root, "shmBytes", static_cast<double>(d.shmBytes));
+        cJSON_AddNumberToObject(root, "pageSize", static_cast<double>(d.pageSize));
+        cJSON_AddNumberToObject(root, "pageCount", static_cast<double>(d.pageCount));
+        cJSON_AddNumberToObject(root, "freelist", static_cast<double>(d.freelist));
+        cJSON_AddStringToObject(root, "journalMode", d.journalMode.c_str());
+        const std::string& quick = quickChecked ? d.quickCheck : m_dbHealth.quickCheck;
+        cJSON_AddStringToObject(root, "quickCheck", quick.c_str());
+        cJSON_AddNumberToObject(root, "quickCheckAt",
+            static_cast<double>(quickChecked ? d.checkedAt : m_dbHealth.checkedAt));
+        cJSON_AddNumberToObject(root, "missingThumbs",
+                                static_cast<double>(m_dbHealth.missingThumbs));
+        cJSON_AddNumberToObject(root, "thumbsChecked",
+                                static_cast<double>(m_dbHealth.thumbsChecked));
+        cJSON_AddNumberToObject(root, "thumbsCheckedAt",
+                                static_cast<double>(m_dbHealth.thumbsCheckedAt));
+    };
+    auto elapsedMs = [](std::chrono::steady_clock::time_point start) {
+        return static_cast<double>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - start).count());
+    };
+
+    if(msg.method == METHOD::GET) {
+        const auto d = m_store.Diagnostics(false);
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "ok", m_dbHealth.ok);
+        fill(root, d, false);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+    if(msg.method != METHOD::POST) {
+        SendError(response, 405, "method not allowed");
+        return;
+    }
+    if(!m_currentAdmin) {
+        SendError(response, 403, "forbidden");
+        return;
+    }
+
+    std::string action;
+    cJSON* body = cJSON_Parse(msg.content.c_str());
+    if(body != nullptr) {
+        cJSON* item = cJSON_GetObjectItemCaseSensitive(body, "action");
+        if(cJSON_IsString(item))
+            action = item->valuestring;
+        cJSON_Delete(body);
+    }
+    if(action != "check" && action != "optimize" && action != "vacuum") {
+        SendError(response, 400, "action 必须是 check/optimize/vacuum");
+        return;
+    }
+
+    const auto start = std::chrono::steady_clock::now();
+
+    if(action == "check") {
+        // 完整性检查 + 缩略图缺失统计，并写入健康缓存（/api/health 与通知复用）
+        const auto d = m_store.Diagnostics(true);
+        long long checked = 0;
+        const long long missing = m_store.CountMissingThumbs(checked);
+        m_dbHealth.ok = d.ok && missing >= 0;
+        m_dbHealth.quickCheck = d.quickCheck;
+        m_dbHealth.checkedAt = d.checkedAt;
+        if(missing >= 0) {
+            m_dbHealth.missingThumbs = missing;
+            m_dbHealth.thumbsChecked = checked;
+            m_dbHealth.thumbsCheckedAt = d.checkedAt;
+        }
+        std::string error;
+        if(!d.ok)
+            error = d.quickCheck;
+        else if(missing < 0)
+            error = "缩略图扫描失败";
+
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddStringToObject(root, "action", action.c_str());
+        cJSON_AddBoolToObject(root, "ok", m_dbHealth.ok);
+        if(!error.empty())
+            cJSON_AddStringToObject(root, "error", error.c_str());
+        fill(root, d, true);
+        cJSON_AddNumberToObject(root, "durationMs", elapsedMs(start));
+        AuditAdmin("db.check", "database", m_dbHealth.ok, error.empty() ? d.quickCheck : error);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    // optimize / vacuum：仅 sqlite 支持（mysql 返回 400 与原因）
+    std::string error;
+    const bool ok = action == "optimize" ? m_store.Optimize(error) : m_store.Vacuum(error);
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "action", action.c_str());
+    cJSON_AddBoolToObject(root, "ok", ok);
+    if(!error.empty())
+        cJSON_AddStringToObject(root, "error", error.c_str());
+    fill(root, m_store.Diagnostics(false), false);
+    cJSON_AddNumberToObject(root, "durationMs", elapsedMs(start));
+    AuditAdmin("db." + action, "database", ok, error);
+    SendJson(response, root, ok ? 200 : 400);
+    cJSON_Delete(root);
+}
+
+void CApiServer::RunDbMaintenance(bool deep) {
+    // 每日：optimize 统计 +（深检时）quick_check + 缩略图缺失统计；结果缓存给 /api/health
+    const auto probe = m_store.Diagnostics(false);
+    if(probe.sqlite) {
+        std::string error;
+        if(m_store.Optimize(error))
+            LINAS_INFO("数据库维护：PRAGMA optimize 完成");
+        else
+            LINAS_WARN("数据库维护：PRAGMA optimize 失败（%s）", error.c_str());
+    }
+    if(deep) {
+        const auto d = m_store.Diagnostics(true);
+        m_dbHealth.ok = d.ok;
+        m_dbHealth.quickCheck = d.quickCheck;
+        m_dbHealth.checkedAt = d.checkedAt;
+        if(!d.ok)
+            LINAS_WARN("数据库维护：quick_check 失败（%s）", d.quickCheck.c_str());
+    }
+
+    long long checked = 0;
+    const long long missing = m_store.CountMissingThumbs(checked);
+    if(missing >= 0) {
+        m_dbHealth.missingThumbs = missing;
+        m_dbHealth.thumbsChecked = checked;
+        m_dbHealth.thumbsCheckedAt = static_cast<int64_t>(std::time(nullptr));
+        if(missing > 0)
+            LINAS_WARN("数据库维护：缩略图缺失 %lld / %lld（可在系统页重新检查）",
+                       missing, checked);
+    } else {
+        LINAS_WARN("数据库维护：缩略图统计失败");
+    }
+}
+
 void CApiServer::HandleLogs(const std::string& query, uvNetPlus::Http::CHttpResponse& response)
 {
     int lines = QueryInt(query, "lines", 200);

@@ -34,8 +34,10 @@
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| GET | `/api/health` | 公开 | `status=ok|degraded`、`issues[]`、模块/媒体计数 |
+| GET | `/api/health` | 公开 | `status=ok|degraded`、`issues[]`、`warnings[]`、`db`（quick_check/缩略图缺失）、模块/媒体计数 |
 | GET | `/api/system` | 管理员 | 运行状态 + 配置摘要 + `schema`（各模块结构版本） |
+| GET | `/api/system/db` | 管理员 | 数据库诊断：文件/WAL 大小、页/空闲页、journal、缓存的 quick_check 与缩略图缺失 |
+| POST | `/api/system/db/maintain` | 管理员 | `{action:"check"\|"optimize"\|"vacuum"}`；check 跑 quick_check+缩略图扫描，optimize/vacuum 仅 SQLite |
 | GET | `/api/logs?lines=` | 管理员 | 日志尾部（≤500 行，回看 ≤256KiB） |
 | GET | `/api/settings` | 管理员 | 可在线修改项 + 需重启项 + 生效端口 |（含 `notify` 段：diskFreePercent/smartFail/smartWarn/backupFail/silenceSec/historyRetentionDays）
 | POST | `/api/settings` | 管理员 | 修改 media/storage/web/auth 设置并热应用 |
@@ -43,7 +45,8 @@
 | GET | `/metrics` | metricsToken 或管理员令牌 | Prometheus 文本指标（含 `linas_http_request_duration_seconds` 耗时直方图） |
 | GET | `/api/metrics/history?hours=&points=` | 管理员 | 容量/索引趋势（分桶平均） |
 | GET | `/api/metrics/export?from=&to=&limit=` | 管理员 | 指标样本导出（CSV：ts,media_files,media_bytes,disk_used,disk_total） |
-| GET | `/api/notify/history?limit=&offset=` | 管理员 | 通知历史（长期存储；含 level/title/body/ok/error） || GET | `/api/metrics/history?scope=volume&name=&hours=` | 管理员 | 卷用量趋势（used/total 采样） |
+| GET | `/api/notify/history?limit=&offset=` | 管理员 | 通知历史（长期存储；含 level/title/body/ok/error） |
+| GET | `/api/metrics/history?scope=volume&name=&hours=` | 管理员 | 卷用量趋势（used/total 采样） |
 | GET | `/api/audit?limit=&offset=&user=` | 管理员 | 审计记录 |
 | GET | `/api/audit/export?from=&limit=` | 管理员 | 导出 CSV（UTF-8 BOM） |
 | POST | `/api/audit/prune` | 管理员 | 按保留期立即清理 |

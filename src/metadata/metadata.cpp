@@ -1552,4 +1552,106 @@ std::vector<CMetadataStore::Album> CMetadataStore::ListAlbums(
     m_albumCache[cacheKey] = {now, albums};
     return albums;
 }
+/*==================== 数据库维护与诊断 ====================*/
+
+CMetadataStore::DbDiagnostics CMetadataStore::Diagnostics(bool quickCheck) {
+    DbDiagnostics out;
+    out.checkedAt = static_cast<int64_t>(std::time(nullptr));
+    out.sqlite = m_db.IsSqlite();
+    out.backend = out.sqlite ? "sqlite" : "mysql";
+    if(!out.sqlite) {
+        out.quickCheck = quickCheck ? "n/a" : "";
+        return out;
+    }
+
+    out.path = m_db.DatabaseName();
+    std::error_code ec;
+    out.fileBytes = static_cast<long long>(fs::file_size(out.path, ec));
+    if(ec)
+        out.fileBytes = 0;
+    ec.clear();
+    out.walBytes = static_cast<long long>(fs::file_size(out.path + "-wal", ec));
+    if(ec)
+        out.walBytes = 0;
+    ec.clear();
+    out.shmBytes = static_cast<long long>(fs::file_size(out.path + "-shm", ec));
+    if(ec)
+        out.shmBytes = 0;
+
+    auto number = [this](const char* sql) -> long long {
+        auto result = m_db.Query(sql);
+        return (result && result->Next()) ? result->GetInt64(1) : 0;
+    };
+    out.pageSize = number("PRAGMA page_size;");
+    out.pageCount = number("PRAGMA page_count;");
+    out.freelist = number("PRAGMA freelist_count;");
+    auto mode = m_db.Query("PRAGMA journal_mode;");
+    if(mode && mode->Next())
+        out.journalMode = mode->GetString(1);
+
+    if(quickCheck) {
+        auto result = m_db.Query("PRAGMA quick_check;");
+        if(!result) {
+            out.quickCheck = "quick_check 查询失败";
+            out.ok = false;
+        } else {
+            std::string all;
+            while(result->Next()) {
+                if(!all.empty())
+                    all += "; ";
+                all += result->GetString(1);
+            }
+            out.quickCheck = all.empty() ? "ok" : all;
+            out.ok = (out.quickCheck == "ok");
+        }
+    }
+    return out;
+}
+
+bool CMetadataStore::Optimize(std::string& error) {
+    error.clear();
+    if(!m_db.IsSqlite()) {
+        error = "仅 sqlite 支持 PRAGMA optimize";
+        return false;
+    }
+    if(!m_db.Execute("PRAGMA optimize;")) {
+        error = "PRAGMA optimize 执行失败";
+        return false;
+    }
+    m_db.Execute("PRAGMA wal_checkpoint(PASSIVE);");   // 尽力而为，不阻塞读
+    return true;
+}
+
+bool CMetadataStore::Vacuum(std::string& error) {
+    error.clear();
+    if(!m_db.IsSqlite()) {
+        error = "仅 sqlite 支持 VACUUM";
+        return false;
+    }
+    if(!m_db.Execute("VACUUM;")) {
+        error = "VACUUM 失败（数据库可能被其它进程占用）";
+        return false;
+    }
+    m_db.Execute("PRAGMA wal_checkpoint(TRUNCATE);");
+    m_db.Execute("PRAGMA optimize;");
+    return true;
+}
+
+long long CMetadataStore::CountMissingThumbs(long long& checked) {
+    checked = 0;
+    auto result = m_db.Query(
+        "SELECT thumb FROM media WHERE thumb IS NOT NULL AND thumb <> '';");
+    if(!result)
+        return -1;
+    long long missing = 0;
+    while(result->Next()) {
+        const std::string thumb = result->GetString(1);
+        ++checked;
+        std::error_code ec;
+        if(!fs::exists(thumb, ec))
+            ++missing;
+    }
+    return missing;
+}
+
 } // namespace linas

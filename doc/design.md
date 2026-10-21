@@ -1139,7 +1139,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - `SendJson/SendBinary/SendHtml` 与流式响应（文件 Range、转码、字幕、ZIP、301）
   都显式追加安全头；`SetSecurityHeaders()` 在请求入口兜底（覆盖 `/metrics` 与 HTTP/2）。
 - 自动化：`scripts/check_csp.py` 静态检查内联脚本/事件与头定义；e2e 校验首页/JSON
-  的 nosniff/DENY/Referrer/CSP（当前 297 项）。
+  的 nosniff/DENY/Referrer/CSP（当前 303 项）。
 
 ### Web 深色主题
 
@@ -1220,10 +1220,31 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   `linas_http_requests_total{method,path,status}`（路径归一化到已知端点，其余归并
   `/api/other`，避免基数爆炸；抓取本身不计入）。
 - `GET /api/health`（公开）：`status` = `ok` / `degraded`，`issues[]` 列出原因——
-  任一磁盘可用 <10%、SMART FAILED、启用的备份任务上次失败即视为 degraded；
-  另含 app/version/uptime/modules/media。前端「系统」页显示该状态与原因。
+  任一磁盘可用 <10%、SMART FAILED、启用的备份任务上次失败、数据库 quick_check 失败
+  即视为 degraded；`warnings[]` 放可修复项（目前仅缩略图缺失，不降级）；`db` 给
+  完整性/缩略图检查缓存。另含 app/version/uptime/modules/media。
+  前端「系统」页显示该状态、原因与警告。
 - 修复：未匹配的 `/api/*` 此前返回空 200，现统一 404（`response.statusCode` 也在
   写头时同步，便于指标/日志观测）。
+
+### 数据库维护与诊断（SQLite）
+
+- 每日维护（首次延迟 5 分钟、之后每 24 小时；`uv` 定时器在事件循环内执行）：
+  `PRAGMA optimize` + `PRAGMA quick_check` + 缩略图缺失统计；结果缓存到
+  `m_dbHealth`，`/api/health` 只读缓存，不在每次健康轮询里跑检查。
+- `GET /api/system/db`（管理员）：文件/WAL/SHM 大小、页/空闲页、journal 模式、
+  缓存的 quick_check 结果与缩略图缺失统计。
+- `POST /api/system/db/maintain`（管理员）`{action}`：
+  - `check`：`PRAGMA quick_check` + 缩略图存在性扫描，刷新健康缓存；
+  - `optimize`：`PRAGMA optimize`（附被动 WAL checkpoint）；
+  - `vacuum`：`VACUUM` 回收空闲页（会短暂独占数据库；失败返回 400 与原因）。
+  非 SQLite 后端仅 `check` 可用，`optimize`/`vacuum` 返回「仅 sqlite 支持」。
+- 健康判定：quick_check 失败 → `degraded`（复用既有的降级通知边沿）；
+  缩略图缺失只进 `warnings[]`，不降级。
+- 前端「系统」页「数据库维护」卡片显示概要 + 三个按钮：VACUUM 前异步确认，
+  执行期间按钮置灰；完成后重渲染并 toast 结果。
+- 覆盖：单测 `Media_DatabaseMaintenance`；e2e 校验诊断读取、check/optimize/vacuum、
+  未登录 401。
 
 ### 系统状态 / 日志 / 共享现状（管理视图）
 
@@ -1398,10 +1419,10 @@ cmake --build build/Linas      # 不加 -j
 ## 11. 后续路线图
 
 > 已完成项不再列在此处（见各章节与提交记录）。当前自动化回归：`bash scripts/ci.sh`
-> （uvnetplus 141 用例 + Linas 单测 155 + e2e 297 项 + 通知 8 项 + 前端冒烟 12 页
+> （uvnetplus 141 用例 + Linas 单测 156 + e2e 303 项 + 通知 8 项 + 前端冒烟 12 页
 > + 前端交互 228 项 + 接口文档覆盖检查 113/113）。
 
-- **工程化**：单元测试框架/155 用例、e2e 冒烟（含通知通道）、`scripts/ci.sh`、
+- **工程化**：单元测试框架/156 用例、e2e 冒烟（含通知通道）、`scripts/ci.sh`、
   前端冒烟（`scripts/frontend_smoke.js`：在 Node 里加载 app.js 并渲染各页面，
   抓住未声明变量这类只在浏览器暴露的缺陷）、
   pre-push 钩子、GitHub Actions 模板、systemd 与安装脚本、schema 版本、
@@ -1425,8 +1446,8 @@ cmake --build build/Linas      # 不加 -j
   浏览下载恢复/全局带宽/内容校验/完整校验（只读目标复核位翻转）/定时校验/通知 已实现。
   后续：备份差异清单的可选块级校验、备份任务的多目标（异地）支持。
 - **运维可见性**：/metrics、趋势图、健康检查、审计、通知、告警规则配置化（阈值/静默期）、
-  指标长期存储、安全响应头/CSP 已实现。后续：SQLite `PRAGMA optimize`/`ANALYZE`
-  定期维护与手动 `VACUUM`、健康检查补充缩略图缺失与 DB `quick_check`。
+  指标长期存储、安全响应头/CSP、数据库维护（每日 `PRAGMA optimize` + `quick_check` +
+  缩略图缺失统计、手动 `VACUUM`）已实现。
 - **前端体验**：媒体搜索/排序、收藏与标签就地更新、toast 通知、异步确认/输入框、
   移动端响应式、上传进度/取消、灯箱手势与相邻预加载、多选批量操作、深色主题、
   时间轴跳转、拖拽上传、URL 状态与滚动位置记忆、全局快捷键、骨架屏 已落地。
