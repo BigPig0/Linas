@@ -1181,6 +1181,36 @@ def main():
         check(any(h.get("task") == "e2e_bk_fail" and not h.get("ok") for h in hist),
               "失败写入执行历史")
 
+        # ---- 系统状态导出 / 恢复（数据库 + 配置）----
+        sys_dir = os.path.join(work, "sysbackup")
+        code, body, _ = http("POST", base + "/api/backup/system/export", token=token,
+                             data={"target": sys_dir})
+        exported = json.loads(body).get("dir", "") if code == 200 else ""
+        check(code == 200 and os.path.isdir(exported), "导出系统状态到目录")
+        if exported:
+            check(os.path.exists(os.path.join(exported, "linas.db")),
+                  "导出包含数据库快照")
+            check(os.path.getsize(os.path.join(exported, "linas.db")) > 0,
+                  "数据库快照非空")
+            check(os.path.exists(os.path.join(exported, "linas.conf")),
+                  "导出包含配置文件")
+            conf_text = open(os.path.join(exported, "linas.conf"), encoding="utf-8",
+                             errors="replace").read()
+            check("[Database]" in conf_text, "导出的配置含 [Database] 段")
+            check(os.path.exists(os.path.join(exported, "manifest.json")),
+                  "导出包含清单")
+            # 恢复：写入待恢复标记（下次启动应用）
+            code, body, _ = http("POST", base + "/api/backup/system/import", token=token,
+                                 data={"dir": exported})
+            check(code == 200, "准备恢复系统状态")
+            marker = os.path.join(os.path.dirname(conf_path), ".linas-restore-pending")
+            check(os.path.exists(marker), "已写入待恢复标记（下次启动生效）")
+            if os.path.exists(marker):
+                os.remove(marker)             # 清理，避免影响后续运行
+            code, _, _ = http("POST", base + "/api/backup/system/import", token=token,
+                              data={"dir": os.path.join(work, "not-exist")})
+            check(code == 400, "恢复不存在的目录被拒")
+
         # ---- ZIP 打包下载 ----
         code, body, hdr = http("GET", base + "/api/files/zip?share=public&path=", token=token,
                                raw=True)

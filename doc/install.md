@@ -320,3 +320,29 @@ userRoot=/media/photos-users
        -H "Authorization: Bearer <管理员令牌>" -H "Content-Type: application/json" \
        -d '{"username":"alice","quota":10737418240}'   # 10 GB
   ```
+
+
+## 十二、系统状态备份 / 恢复
+
+除了用户文件备份，还可以整体导出**系统状态**（数据库 + 配置文件）：
+
+```bash
+curl -X POST http://<nas>:8080/api/backup/system/export \
+     -H "Authorization: Bearer <管理员令牌>" -H "Content-Type: application/json" \
+     -d '{"target":"/mnt/backup/system"}'
+```
+
+会生成 `/mnt/backup/system/linas-system-<时间戳>/`，内含 `linas.db`（一致性快照）、
+`linas.conf` 与 `manifest.json` —— 直接打包带走即可。
+
+恢复：
+
+```bash
+curl -X POST http://<nas>:8080/api/backup/system/import \
+     -H "Authorization: Bearer <管理员令牌>" -H "Content-Type: application/json" \
+     -d '{"dir":"/mnt/backup/system/linas-system-20260101-120000"}'
+systemctl restart linas-web linas-share     # 恢复在下次启动时生效
+```
+
+> 恢复接口只写「待恢复」标记，**下次启动**才应用（此时数据库尚未打开，替换是安全的）。
+> 恢复会覆盖当前的数据库与配置，请先做一次导出留底。

@@ -557,6 +557,21 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - **分享链接口令限速**：公开链接的口令错误 5 分钟内累计 8 次即拒绝；会话值改用 CSPRNG
   （此前用 `std::rand()`，可预测）。
 
+### 系统状态备份 / 恢复（P1）
+
+- **动机**：备份模块只管**用户文件**；「系统炸了怎么恢复」没有一键流程
+  （数据库、配置、媒体索引都在库里）。
+- **导出**：`POST /api/backup/system/export {target}` → 生成
+  `<target>/linas-system-<时间戳>/`，内含
+  * `linas.db`：**一致性快照**（sqlite 用 `VACUUM INTO`，不会带上 wal 里的半截数据；
+    MySQL 用 `mysqldump --single-transaction` 导出逻辑备份），
+  * `linas.conf`：当前配置文件，
+  * `manifest.json`：版本/后端/内容清单。
+- **恢复**：`POST /api/backup/system/import {dir}` → **不在运行中替换数据库**
+  （数据库已打开时替换文件不安全），而是写入 `.linas-restore-pending` 标记，
+  **下次启动**时（数据库尚未打开）应用：替换数据库文件与配置文件。
+- 恢复前会校验导出目录确实含有可恢复内容（否则 400，不会写标记）。
+
 ### 用户级存储配额
 
 - **背景**：卷硬配额按文件系统统计，无法表达「每个用户最多用 N GB」；

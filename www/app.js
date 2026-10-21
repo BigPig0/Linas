@@ -1974,7 +1974,9 @@ async function renderSystem(panel) {
   try { health = await (await api('/api/health')).json(); } catch (e) { /* 忽略 */ }
   const badge = health.status === 'ok' ? '正常'
     : (health.status === 'degraded' ? `<span class="error">降级</span>` : health.status);
-  let html = '<div class="toolbar"><button id="reloadLogs">刷新日志</button></div>';
+  let html = '<div class="toolbar"><button id="reloadLogs">刷新日志</button> ' +
+    '<button id="sysExport">导出系统状态</button> ' +
+    '<button id="sysImport">恢复系统状态</button></div>';
   html += '<h3>运行状态</h3><table><tbody>' +
     `<tr><td>健康状态</td><td>${badge}` +
     ((health.issues && health.issues.length) ? `（${esc(health.issues.join('；'))}）` : '') + '</td></tr>' +
@@ -2044,6 +2046,31 @@ async function renderSystem(panel) {
   panel.innerHTML = html;
   const btn = panel.querySelector('#reloadLogs');
   if (btn) btn.onclick = () => renderSystem(panel);
+  const sysExport = panel.querySelector('#sysExport');
+  if (sysExport) sysExport.onclick = async () => {
+    const target = prompt('导出到哪个目录？（会生成 linas-system-<时间戳>/ 子目录）',
+      '/mnt/backup/system');
+    if (!target) return;
+    try {
+      const r = await api('/api/backup/system/export', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target }) });
+      const d = await r.json();
+      alert('已导出到：\n' + (d.dir || target));
+    } catch (e) { alert('导出失败：' + e); }
+  };
+  const sysImport = panel.querySelector('#sysImport');
+  if (sysImport) sysImport.onclick = async () => {
+    const dir = prompt('从哪个导出目录恢复？（将在下次启动 linas 时生效）');
+    if (!dir) return;
+    if (!confirm('恢复会覆盖当前的数据库与配置（下次启动生效），继续？')) return;
+    try {
+      await api('/api/backup/system/import', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dir }) });
+      alert('已就绪：重启 linas 后生效。');
+    } catch (e) { alert('恢复失败：' + e); }
+  };
   const restartShare = panel.querySelector('#restartShare');
   if (restartShare) restartShare.onclick = async () => {
     if (!confirm('重启共享服务监听（FTP/WebDAV/SFTP/SMB）？正在进行中的传输会中断。')) return;
