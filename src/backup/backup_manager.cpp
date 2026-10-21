@@ -9,6 +9,7 @@
 #include <cctype>
 #include <chrono>
 #include <ctime>
+#include <mutex>
 #include <thread>
 
 #include "sha1.h"
@@ -376,6 +377,12 @@ bool CBackupManager::Init(CApplication& app) {
     m_historyRetentionDays = CConfig::GetInt("Backup", "historyRetentionDays", 90);
     m_compareContent = CConfig::GetBool("Backup", "compareContent", false);
     m_globalLimit.Configure(CConfig::GetInt("Backup", "globalMaxBytesPerSec", 0));
+    m_verifyIntervalDays = CConfig::GetInt("Backup", "verifyIntervalDays", 0);
+    if(m_verifyIntervalDays < 0)
+        m_verifyIntervalDays = 0;
+    m_verifyMaxBps = CConfig::GetInt("Backup", "verifyMaxBytesPerSec", 0);
+    if(m_verifyMaxBps < 0)
+        m_verifyMaxBps = 0;
     m_confEnable = CConfig::GetBool("Backup", "enable", false);
     m_confSource = CConfig::Get("Backup", "source", "./media");
     m_confTarget = CConfig::Get("Backup", "target", "./backup");
@@ -465,7 +472,29 @@ bool CBackupManager::InitSchema() {
                  "  error    VARCHAR(1024)"
                  ");");
     EnsureIndex(m_db, "idx_backup_history", "backup_history", "task, started");
-    CSchema::Set(m_db, "backup", 2);            // 结构版本（backup_tasks/backup_history）
+    // 完整校验历史（只读目标 + 清单 SHA-1；problems 为最多 200 行 "kind\tpath"）
+    m_db.Execute(std::string("CREATE TABLE IF NOT EXISTS backup_verify (")
+                 + "  id       " + histSql.AutoIncrementPk() + ","
+                 "  task     VARCHAR(255),"
+                 "  started  BIGINT,"
+                 "  finished BIGINT,"
+                 "  duration_ms BIGINT,"
+                 "  total    BIGINT,"
+                 "  checked  BIGINT,"
+                 "  ok       BIGINT,"
+                 "  mismatch BIGINT,"
+                 "  missing  BIGINT,"
+                 "  size_mismatch BIGINT,"
+                 "  no_digest BIGINT,"
+                 "  unreadable BIGINT,"
+                 "  extra    BIGINT,"
+                 "  bytes    BIGINT,"
+                 "  problems MEDIUMTEXT,"
+                 "  problems_truncated BIGINT,"
+                 "  error    VARCHAR(1024)"
+                 ");");
+    EnsureIndex(m_db, "idx_backup_verify", "backup_verify", "task, started");
+    CSchema::Set(m_db, "backup", 3);            // 结构版本（tasks/history/verify）
     return true;
 }
 
@@ -490,12 +519,22 @@ void CBackupManager::MigrateFromConfig() {
 
 void CBackupManager::Start() {
     Reschedule();
+    // 定时完整校验：每 6 小时检查一次是否有到期任务（周期由配置决定；0 = 关闭）。
+    // 首次延迟 60s，避免进程刚启动就与扫描/备份抢磁盘。
+    if(m_verifyIntervalDays > 0) {
+        m_verifyTimer = m_app->Scheduler().Every(
+            6ULL * 3600 * 1000, [this]() { CheckScheduledVerify(); }, 60ULL * 1000);
+    }
 }
 
 void CBackupManager::Stop() {
     for(auto& kv : m_timers)
         m_app->Scheduler().Cancel(kv.second);
     m_timers.clear();
+    if(m_verifyTimer != 0) {
+        m_app->Scheduler().Cancel(m_verifyTimer);
+        m_verifyTimer = 0;
+    }
     m_db.Close();
 }
 
@@ -928,6 +967,10 @@ bool CBackupManager::RunTask(const std::string& name, std::string& error) {
         error = "任务正在运行";
         return false;
     }
+    if(IsVerifying(name)) {
+        error = "任务正在校验，请稍后再试";
+        return false;
+    }
     BackupTask task;
     bool found = false;
     for(const auto& t : ListTasks()) {
@@ -1336,6 +1379,538 @@ bool CBackupManager::CopyTree(const BackupTask& task, uint64_t& copied, uint64_t
 
     CBackupIndex::Save(indexFile, newIndex);
     return true;
+}
+
+/*====================== 完整校验（只读目标，比对清单 SHA-1） ======================*/
+
+namespace {
+
+/** 校验问题最多保留 200 条，避免损坏的大库把结果撑爆 */
+constexpr size_t kVerifyMaxProblems = 200;
+
+void AddVerifyProblem(VerifyResult& result, const char* kind,
+                      const std::string& relPath) {
+    if(result.problems.size() >= kVerifyMaxProblems) {
+        result.problemsTruncated++;
+        return;
+    }
+    // 问题行以 tab 分隔、以换行拼接，路径里的控制字符先清理掉
+    std::string clean = relPath;
+    for(char& c : clean) {
+        if(c == '\n' || c == '\r' || c == '\t')
+            c = ' ';
+    }
+    result.problems.push_back(std::string(kind) + "\t" + clean);
+}
+
+/** 分块回读目标文件并算 SHA-1（可限速，避免校验打满磁盘 IO） */
+bool Sha1OfFileLimited(const fs::path& path, std::string& hex, RateLimiter& limiter) {
+    std::ifstream in(path, std::ios::binary);
+    if(!in.is_open())
+        return false;
+    crypto::SHA1 sha;
+    sha.Init();
+    std::vector<char> buf(1 << 20);
+    while(in) {
+        in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+        const std::streamsize n = in.gcount();
+        if(n <= 0)
+            break;
+        sha.Update(reinterpret_cast<const uint8_t*>(buf.data()), static_cast<size_t>(n));
+        limiter.Account(static_cast<uint64_t>(n));
+    }
+    if(in.bad())
+        return false;
+    sha.Finalize();
+    const uint8_t* digest = sha.Result();
+    if(digest == nullptr)
+        return false;
+    static const char* kHex = "0123456789abcdef";
+    hex.clear();
+    hex.reserve(40);
+    for(int i = 0; i < 20; ++i) {
+        hex.push_back(kHex[digest[i] >> 4]);
+        hex.push_back(kHex[digest[i] & 0x0F]);
+    }
+    return true;
+}
+
+/** 发布校验事件（WebSocket 推送；只在事件循环线程调用） */
+void PublishVerify(const char* state, const VerifyResult& r,
+                   int64_t durationMs) {
+    cJSON* json = cJSON_CreateObject();
+    cJSON_AddStringToObject(json, "state", state);
+    cJSON_AddStringToObject(json, "task", r.task.c_str());
+    cJSON_AddBoolToObject(json, "running", r.running);
+    cJSON_AddNumberToObject(json, "total", static_cast<double>(r.total));
+    cJSON_AddNumberToObject(json, "checked", static_cast<double>(r.checked));
+    cJSON_AddNumberToObject(json, "ok", static_cast<double>(r.ok));
+    cJSON_AddNumberToObject(json, "mismatch", static_cast<double>(r.mismatch));
+    cJSON_AddNumberToObject(json, "missing", static_cast<double>(r.missing));
+    cJSON_AddNumberToObject(json, "sizeMismatch", static_cast<double>(r.sizeMismatch));
+    cJSON_AddNumberToObject(json, "noDigest", static_cast<double>(r.noDigest));
+    cJSON_AddNumberToObject(json, "unreadable", static_cast<double>(r.unreadable));
+    cJSON_AddNumberToObject(json, "extra", static_cast<double>(r.extra));
+    cJSON_AddNumberToObject(json, "bytes", static_cast<double>(r.bytes));
+    cJSON_AddNumberToObject(json, "durationMs", static_cast<double>(durationMs));
+    if(!r.error.empty())
+        cJSON_AddStringToObject(json, "error", r.error.c_str());
+    char* text = cJSON_PrintUnformatted(json);
+    CEventBus::Instance().Publish("backup.verify", text != nullptr ? text : "{}");
+    if(text != nullptr)
+        cJSON_free(text);
+    cJSON_Delete(json);
+}
+
+/** 校验作业：work 线程做哈希，async 把进度送回事件循环线程 */
+struct VerifyJob {
+    uv_work_t       req{};
+    uv_async_t      async{};
+    CBackupManager* self = nullptr;
+    std::string     name;
+    std::string     target;
+    VerifyResult result;
+    VerifyResult snapshot;   // 受 mutex 保护
+    std::mutex      mutex;
+    int64_t         startedMs = 0;
+};
+
+} // namespace
+
+bool CBackupManager::VerifyTarget(const std::string& target, VerifyResult& result,
+                                  int64_t maxBytesPerSec,
+                                  const std::function<void(const VerifyResult&)>& progress) {
+    // 只重置计数，保留调用方设置的 task/started
+    result.total = 0;
+    result.checked = 0;
+    result.ok = 0;
+    result.mismatch = 0;
+    result.missing = 0;
+    result.sizeMismatch = 0;
+    result.noDigest = 0;
+    result.unreadable = 0;
+    result.extra = 0;
+    result.bytes = 0;
+    result.problemsTruncated = 0;
+    result.okAll = false;
+    result.error.clear();
+    result.problems.clear();
+
+    if(target.empty()) {
+        result.error = "任务没有目标目录";
+        return false;
+    }
+    std::error_code ec;
+    if(!fs::is_directory(target, ec)) {
+        result.error = "目标目录不存在或不可访问: " + target;
+        return false;
+    }
+    CBackupIndex::Map index;
+    if(!CBackupIndex::Load(CBackupIndex::IndexPath(target), index)) {
+        result.error = "读取差异清单失败（权限或格式错误）";
+        return false;
+    }
+    if(index.empty()) {
+        result.error = "差异清单为空（先执行一次备份；版本化任务没有清单）";
+        return false;
+    }
+    result.total = index.size();
+    RateLimiter limiter(maxBytesPerSec);
+    int64_t lastPublish = NowMs();
+
+    for(const auto& kv : index) {
+        const std::string& rel = kv.first;
+        const CBackupIndex::Entry& ent = kv.second;
+        // 清单可能被篡改：拒绝绝对路径与 .. 组件，避免把校验变成任意文件探测
+        const fs::path relPath(rel);
+        bool unsafe = rel.empty() || relPath.is_absolute();
+        if(!unsafe) {
+            for(const auto& part : relPath) {
+                if(part == "..") {
+                    unsafe = true;
+                    break;
+                }
+            }
+        }
+        if(unsafe) {
+            result.unreadable++;
+            AddVerifyProblem(result, "unreadable", rel);
+            result.checked++;
+            continue;
+        }
+        const fs::path dest = fs::path(target) / rel;
+        std::error_code fec;
+        const bool exists = fs::exists(dest, fec);
+        if(fec) {
+            result.unreadable++;
+            AddVerifyProblem(result, "unreadable", rel);
+        } else if(!exists) {
+            result.missing++;
+            AddVerifyProblem(result, "missing", rel);
+        } else if(!fs::is_regular_file(dest, fec) || fec) {
+            result.unreadable++;
+            AddVerifyProblem(result, "unreadable", rel);
+        } else {
+            const uint64_t size = fs::file_size(dest, fec);
+            if(fec) {
+                result.unreadable++;
+                AddVerifyProblem(result, "unreadable", rel);
+            } else if(size != ent.size) {
+                result.sizeMismatch++;
+                AddVerifyProblem(result, "size", rel);
+            } else if(ent.sha1.empty()) {
+                result.noDigest++;         // 旧清单没有摘要：无法确认，只提示
+            } else {
+                std::string hex;
+                if(!Sha1OfFileLimited(dest, hex, limiter)) {
+                    result.unreadable++;
+                    AddVerifyProblem(result, "unreadable", rel);
+                } else {
+                    result.bytes += static_cast<int64_t>(size);
+                    if(hex == ent.sha1) {
+                        result.ok++;
+                    } else {
+                        result.mismatch++;
+                        AddVerifyProblem(result, "mismatch", rel);
+                    }
+                }
+            }
+        }
+        result.checked++;
+        const int64_t now = NowMs();
+        if(progress && (result.checked % 64 == 0 || now - lastPublish >= 500)) {
+            lastPublish = now;
+            progress(result);
+        }
+    }
+
+    // 目标侧多出的文件（备份后手工放入/上次镜像残留）：只报告，不算失败
+    ec.clear();
+    for(const auto& entry : fs::recursive_directory_iterator(
+            target, fs::directory_options::skip_permission_denied, ec)) {
+        if(ec)
+            break;
+        if(!entry.is_regular_file(ec))
+            continue;
+        const fs::path relative = fs::relative(entry.path(), target, ec);
+        if(ec)
+            break;
+        const std::string name = relative.filename().string();
+        if(name.rfind(".linas-backup-index", 0) == 0)
+            continue;                      // 清单文件本身是元数据，不算“多出”
+        if(index.find(relative.string()) == index.end()) {
+            result.extra++;
+            AddVerifyProblem(result, "extra", relative.string());
+        }
+    }
+    if(progress)
+        progress(result);
+    result.okAll = result.mismatch == 0 && result.missing == 0
+                   && result.sizeMismatch == 0 && result.unreadable == 0;
+    return true;
+}
+
+bool CBackupManager::StartVerify(const std::string& name, std::string& error) {
+    if(name.empty()) {
+        error = "缺少任务名";
+        return false;
+    }
+    if(IsVerifying(name)) {
+        error = "该任务正在校验";
+        return false;
+    }
+    BackupTask task;
+    bool found = false;
+    for(const auto& t : ListTasks()) {
+        if(t.name == name) {
+            task = t;
+            found = true;
+            break;
+        }
+    }
+    if(!found) {
+        error = "任务不存在";
+        return false;
+    }
+    if(task.snapshot) {
+        error = "版本化任务每次都是完整副本，没有差异清单，暂不支持完整校验";
+        return false;
+    }
+    if(std::find(m_running.begin(), m_running.end(), name) != m_running.end()) {
+        error = "任务正在执行备份，请稍后再试";
+        return false;
+    }
+    std::error_code ec;
+    if(!fs::exists(CBackupIndex::IndexPath(task.target), ec)) {
+        error = "目标目录还没有差异清单（先执行一次备份）";
+        return false;
+    }
+
+    VerifyJob* job = new VerifyJob();
+    job->self = this;
+    job->name = name;
+    job->target = task.target;
+    job->startedMs = NowMs();
+    job->result.task = name;
+    job->result.started = static_cast<int64_t>(std::time(nullptr));
+    job->result.running = true;
+    {
+        std::lock_guard<std::mutex> lock(job->mutex);
+        job->snapshot = job->result;
+    }
+    job->req.data = job;
+    job->async.data = job;
+    if(uv_async_init(m_app->Loop(), &job->async, [](uv_async_t* handle) {
+            auto* j = static_cast<VerifyJob*>(handle->data);
+            if(j->self->m_verifyRunning.find(j->name) == j->self->m_verifyRunning.end())
+                return;                    // 已结束：丢弃 close 前残留的进度回调
+            VerifyResult snap;
+            {
+                std::lock_guard<std::mutex> lock(j->mutex);
+                snap = j->snapshot;
+            }
+            snap.running = true;
+            j->self->m_verifyProgress[j->name] = snap;
+            PublishVerify("progress", snap, 0);
+        }) != 0) {
+        delete job;
+        error = "无法创建校验进度通道";
+        return false;
+    }
+    m_verifyRunning.insert(name);
+    m_verifyProgress[name] = job->result;
+    PublishVerify("start", job->result, 0);
+
+    uv_queue_work(m_app->Loop(), &job->req,
+        [](uv_work_t* req) {                       // 工作线程：只读目标 + 清单比对
+            auto* j = static_cast<VerifyJob*>(req->data);
+            const int64_t limit = j->self->m_verifyMaxBps;
+            auto progress = [j](const VerifyResult& snap) {
+                {
+                    std::lock_guard<std::mutex> lock(j->mutex);
+                    j->snapshot = snap;
+                }
+                uv_async_send(&j->async);
+            };
+            CBackupManager::VerifyTarget(j->target, j->result, limit, progress);
+        },
+        [](uv_work_t* req, int status) {           // 事件循环：入库 + 通知 + 事件
+            auto* j = static_cast<VerifyJob*>(req->data);
+            CBackupManager* self = j->self;
+            VerifyResult& r = j->result;
+            r.finished = static_cast<int64_t>(std::time(nullptr));
+            r.durationMs = NowMs() - j->startedMs;
+            r.running = false;
+            if(status != 0 && r.error.empty())
+                r.error = "校验线程异常退出";
+            if(!r.error.empty()) {
+                r.okAll = false;
+            } else {
+                r.okAll = r.mismatch == 0 && r.missing == 0
+                          && r.sizeMismatch == 0 && r.unreadable == 0;
+            }
+            self->m_verifyRunning.erase(j->name);
+            self->m_verifyProgress.erase(j->name);
+            self->m_verifyLast[j->name] = r;
+            self->PersistVerify(r);
+            self->PruneVerifyHistory(self->m_historyRetentionDays);
+            PublishVerify(r.okAll ? "done" : "error", r, r.durationMs);
+
+            if(r.okAll) {
+                LINAS_INFO("备份校验完成 %s：%llu 项一致，%llu 项无摘要，%llu 项多出，"
+                           "读取 %lld 字节，耗时 %lldms",
+                           j->name.c_str(),
+                           static_cast<unsigned long long>(r.ok),
+                           static_cast<unsigned long long>(r.noDigest),
+                           static_cast<unsigned long long>(r.extra),
+                           static_cast<long long>(r.bytes),
+                           static_cast<long long>(r.durationMs));
+            } else {
+                std::string detail = r.error;
+                if(detail.empty()) {
+                    detail = "共 " + std::to_string(r.total) + " 项：摘要不一致 "
+                             + std::to_string(r.mismatch) + "，缺失 "
+                             + std::to_string(r.missing) + "，尺寸异常 "
+                             + std::to_string(r.sizeMismatch) + "，无法读取 "
+                             + std::to_string(r.unreadable);
+                }
+                LINAS_WARN("备份校验失败 %s：%s", j->name.c_str(), detail.c_str());
+                CNotifier::Instance().Notify("备份校验失败: " + j->name, detail, "error");
+            }
+
+            // 释放顺序：先关 async（回调里 delete job），此时 work 已完成
+            uv_close(reinterpret_cast<uv_handle_t*>(&j->async), [](uv_handle_t* handle) {
+                delete static_cast<VerifyJob*>(handle->data);
+            });
+        });
+    return true;
+}
+
+bool CBackupManager::VerifyState(const std::string& name, VerifyResult& out) {
+    out = VerifyResult();
+    out.task = name;
+    auto pit = m_verifyProgress.find(name);
+    if(pit != m_verifyProgress.end()) {
+        out = pit->second;
+        out.running = true;
+        return true;
+    }
+    auto it = m_verifyLast.find(name);
+    if(it != m_verifyLast.end()) {
+        out = it->second;
+        out.running = false;
+        out.okAll = out.error.empty() && out.mismatch == 0 && out.missing == 0
+                    && out.sizeMismatch == 0 && out.unreadable == 0;
+        return true;
+    }
+    auto history = ListVerifyHistory(name, 1, 0);
+    if(!history.empty()) {
+        out = history.front();
+        out.running = false;
+        m_verifyLast[name] = out;
+        return true;
+    }
+    return false;
+}
+
+std::vector<VerifyResult> CBackupManager::ListVerifyHistory(
+        const std::string& task, int limit, int offset) {
+    std::vector<VerifyResult> out;
+    if(limit <= 0 || limit > 1000)
+        limit = 100;
+    if(offset < 0)
+        offset = 0;
+    std::string sql =
+        "SELECT task,started,finished,duration_ms,total,checked,ok,mismatch,missing,"
+        "size_mismatch,no_digest,unreadable,extra,bytes,problems_truncated,error,problems"
+        " FROM backup_verify";
+    if(!task.empty())
+        sql += " WHERE task='" + Escape(task) + "'";
+    sql += " ORDER BY finished DESC, id DESC LIMIT " + std::to_string(limit)
+         + " OFFSET " + std::to_string(offset) + ";";
+    auto r = m_db.Query(sql);
+    if(r == nullptr)
+        return out;
+    while(r->Next()) {
+        VerifyResult v;
+        v.task = r->GetString(1);
+        v.started = r->GetInt64(2);
+        v.finished = r->GetInt64(3);
+        v.durationMs = r->GetInt64(4);
+        v.total = static_cast<uint64_t>(r->GetInt64(5));
+        v.checked = static_cast<uint64_t>(r->GetInt64(6));
+        v.ok = static_cast<uint64_t>(r->GetInt64(7));
+        v.mismatch = static_cast<uint64_t>(r->GetInt64(8));
+        v.missing = static_cast<uint64_t>(r->GetInt64(9));
+        v.sizeMismatch = static_cast<uint64_t>(r->GetInt64(10));
+        v.noDigest = static_cast<uint64_t>(r->GetInt64(11));
+        v.unreadable = static_cast<uint64_t>(r->GetInt64(12));
+        v.extra = static_cast<uint64_t>(r->GetInt64(13));
+        v.bytes = r->GetInt64(14);
+        v.problemsTruncated = static_cast<uint64_t>(r->GetInt64(15));
+        v.error = r->GetString(16);
+        const std::string lines = r->GetString(17);
+        size_t start = 0;
+        while(start < lines.size()) {
+            const size_t end = lines.find('\n', start);
+            const std::string line = lines.substr(start, end == std::string::npos
+                                                    ? std::string::npos : end - start);
+            if(!line.empty())
+                v.problems.push_back(line);
+            if(end == std::string::npos)
+                break;
+            start = end + 1;
+        }
+        v.okAll = v.error.empty() && v.mismatch == 0 && v.missing == 0
+                  && v.sizeMismatch == 0 && v.unreadable == 0;
+        out.push_back(std::move(v));
+    }
+    return out;
+}
+
+bool CBackupManager::IsVerifying(const std::string& name) const {
+    return m_verifyRunning.find(name) != m_verifyRunning.end();
+}
+
+void CBackupManager::PersistVerify(const VerifyResult& r) {
+    std::string problems;
+    for(size_t i = 0; i < r.problems.size(); ++i) {
+        if(i != 0)
+            problems.push_back('\n');
+        problems += r.problems[i];
+    }
+    const SqlDialect sql = DialectOf(m_db);
+    const std::string statement = sql.ReplacePrefix("backup_verify",
+        "task,started,finished,duration_ms,total,checked,ok,mismatch,missing,"
+        "size_mismatch,no_digest,unreadable,extra,bytes,problems,problems_truncated,error")
+        + " VALUES('" + Escape(r.task) + "',"
+        + std::to_string(r.started) + ","
+        + std::to_string(r.finished) + ","
+        + std::to_string(r.durationMs) + ","
+        + std::to_string(r.total) + ","
+        + std::to_string(r.checked) + ","
+        + std::to_string(r.ok) + ","
+        + std::to_string(r.mismatch) + ","
+        + std::to_string(r.missing) + ","
+        + std::to_string(r.sizeMismatch) + ","
+        + std::to_string(r.noDigest) + ","
+        + std::to_string(r.unreadable) + ","
+        + std::to_string(r.extra) + ","
+        + std::to_string(r.bytes) + ",'"
+        + Escape(problems) + "',"
+        + std::to_string(r.problemsTruncated) + ",'"
+        + Escape(r.error) + "');";
+    if(!m_db.Execute(statement))
+        LINAS_WARN("写入备份校验历史失败（任务 %s）", r.task.c_str());
+}
+
+int CBackupManager::PruneVerifyHistory(int retentionDays) {
+    if(retentionDays <= 0)
+        return 0;
+    const int64_t cutoff = static_cast<int64_t>(std::time(nullptr))
+                           - static_cast<int64_t>(retentionDays) * 86400;
+    auto before = m_db.Query("SELECT COUNT(*) FROM backup_verify WHERE finished < "
+                             + std::to_string(cutoff) + ";");
+    int64_t count = 0;
+    if(before != nullptr && before->Next())
+        count = before->GetInt64(1);
+    if(count <= 0)
+        return 0;
+    if(!m_db.Execute("DELETE FROM backup_verify WHERE finished < "
+                     + std::to_string(cutoff) + ";"))
+        return 0;
+    return static_cast<int>(count);
+}
+
+void CBackupManager::CheckScheduledVerify() {
+    if(m_verifyIntervalDays <= 0)
+        return;
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    const int64_t period = static_cast<int64_t>(m_verifyIntervalDays) * 86400;
+    for(const auto& task : ListTasks()) {
+        if(!task.enabled || task.snapshot)
+            continue;
+        if(task.running || IsVerifying(task.name))
+            continue;
+        int64_t last = 0;
+        auto it = m_verifyLast.find(task.name);
+        if(it != m_verifyLast.end()) {
+            last = it->second.started;
+        } else {
+            auto history = ListVerifyHistory(task.name, 1, 0);
+            if(!history.empty())
+                last = history.front().started;
+        }
+        if(last > 0 && now - last < period)
+            continue;
+        std::string error;
+        if(StartVerify(task.name, error)) {
+            LINAS_INFO("定时备份校验已启动: %s（上次校验 %lld 秒前）", task.name.c_str(),
+                       static_cast<long long>(last > 0 ? now - last : -1));
+            break;                        // 一次只启动一个，避免同时读多块盘
+        }
+        LINAS_WARN("定时备份校验未能启动 %s: %s", task.name.c_str(), error.c_str());
+    }
 }
 
 LINAS_REGISTER_MODULE("backup", CBackupManager);

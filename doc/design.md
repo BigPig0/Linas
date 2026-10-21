@@ -199,12 +199,30 @@ SHA-1 并写入清单（格式 `mtime\tsize\tsha1\tpath`，旧清单无摘要列
   不再「先整文件复制完再睡」；
 * 清单里的摘要也是后续「长期未变文件位翻转检测」的基础（可只读目标复核，无需源）。
 
+**完整校验（源无关）**：`POST /api/backup/verify {name}` 读取目标目录的差异清单，
+逐个回读目标文件重算 SHA-1 并与清单摘要比对，**不访问源目录**，因此可离线/异地复核
+位翻转。结果分五类：一致 `ok`、摘要不一致 `mismatch`、缺失 `missing`、尺寸不一致
+`sizeMismatch`、无法读取 `unreadable`（以上任一非零即失败并通知）；目标中清单外的文件
+计入 `extra`、旧清单无摘要的条目计入 `noDigest`（只提示，不算失败）。问题条目最多保留
+200 条（`problemsTruncated` 记录其余），避免损坏的大库把结果撑爆；清单里的绝对路径或
+含 `..` 的条目按 `unreadable` 处理，避免被篡改的清单把校验变成任意文件探测。
+
+校验在 `uv_queue_work` 工作线程执行，进度经 `uv_async` 回到事件循环并发布
+`backup.verify` 事件（WebSocket）；结束后写入 `backup_verify` 表（按
+`historyRetentionDays` 清理），前端任务行显示最近结果徽标，历史表可查看每个问题文件。
+`GET /api/backup/verify?name=` 返回实时进度/最近结果；`GET /api/backup/verify/history`
+返回历史。`[Backup] verifyMaxBytesPerSec` 限制回读速度（0 = 不限）；
+`[Backup] verifyIntervalDays`（0 = 关闭，建议 30）启用定时校验：每 6 小时检查一次，
+对到期任务逐个启动（一次只跑一个），避免同时读多块盘。版本化任务每次都是完整副本，
+没有差异清单，暂不支持完整校验。
+
 实测（4×64MB，机械盘）：首次复制+校验 14.7s（复制时算摘要），仅 mtime 变化的
 `compareContent` 复跑 6.0s（只读源）；未变化复跑 34ms（全部 skipped）。
 
 **高级分支的 e2e 覆盖**：`mirror`（源删除 → 目标同步删除，且删除计数 >0）、
 `snapshot`（连跑 3 次后按 `keepCount` 只留 2 个版本，浏览接口同步列出 2 个）、
-`verify`（SHA-1 校验计数 >0）、失败任务（错误原因落到任务与执行历史）。
+`verify`（SHA-1 校验计数 >0）、完整校验（干净目标通过；同尺寸改写报 `mismatch`、
+清单外文件报 `extra`、历史入库；版本化任务被拒）、失败任务（错误原因落到任务与执行历史）。
 
 **执行历史**：每次执行（成功/失败、含重试）写入 `backup_history`
 （task/started/finished/ok/copied/skipped/deleted/verified/bytes/error），
@@ -1014,7 +1032,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - 顺带修复：相册列表视图此前只绑定「立即扫描」，上传/重复文件/图库管理等按钮点了没反应；
   现统一由 `bindMediaActions()` 在列表与内容两种视图绑定。
 - 自动化：`scripts/frontend_interact.js` 覆盖搜索参数、排序切换、空状态、收藏就地更新、
-  通知/确认框行为（当前 99 项）。
+  通知/确认框行为（当前 110 项）。
 
 ### WebDAV 大文件流式上传
 
@@ -1255,10 +1273,10 @@ cmake --build build/Linas      # 不加 -j
 ## 11. 后续路线图
 
 > 已完成项不再列在此处（见各章节与提交记录）。当前自动化回归：`bash scripts/ci.sh`
-> （uvnetplus 141 用例 + Linas 单测 148 + e2e 270 项 + 通知 8 项 + 前端冒烟 12 页
-> + 前端交互 99 项 + 接口文档覆盖检查 110/110）。
+> （uvnetplus 141 用例 + Linas 单测 155 + e2e 282 项 + 通知 8 项 + 前端冒烟 12 页
+> + 前端交互 110 项 + 接口文档覆盖检查 112/112）。
 
-- **工程化**：单元测试框架/137 用例、e2e 冒烟（含通知通道）、`scripts/ci.sh`、
+- **工程化**：单元测试框架/155 用例、e2e 冒烟（含通知通道）、`scripts/ci.sh`、
   前端冒烟（`scripts/frontend_smoke.js`：在 Node 里加载 app.js 并渲染各页面，
   抓住未声明变量这类只在浏览器暴露的缺陷）、
   pre-push 钩子、GitHub Actions 模板、systemd 与安装脚本、schema 版本、

@@ -49,6 +49,24 @@ function handleWs(msg) {
     else if (d.state === 'error') $('wsStatus').textContent = `备份 ${d.task} 失败：${d.error || ''}`;
     if (state.tab === 'backup' && d.state !== 'start') setTimeout(() => loadTab('backup'), 300);
   }
+  if (msg.topic === 'backup.verify') {
+    const d = msg.data || {};
+    if (d.state === 'start') $('wsStatus').textContent = `校验 ${d.task} 开始…`;
+    else if (d.state === 'progress') {
+      const bad = (d.mismatch || 0) + (d.missing || 0) +
+                  (d.sizeMismatch || 0) + (d.unreadable || 0);
+      $('wsStatus').textContent = `校验 ${d.task}：${d.checked}/${d.total}` +
+        (bad ? `（异常 ${bad}）` : '');
+    }
+    else if (d.state === 'done') {
+      $('wsStatus').textContent = `校验完成：${d.task}，${d.ok} 项一致`;
+      if (state.tab === 'backup') setTimeout(() => loadTab('backup'), 400);
+    } else if (d.state === 'error') {
+      $('wsStatus').textContent = `校验失败：${d.task}`;
+      notify(`备份校验失败：${d.task}${d.error ? '（' + d.error + '）' : ''}`);
+      if (state.tab === 'backup') setTimeout(() => loadTab('backup'), 400);
+    }
+  }
 }
 
 const $ = (id) => document.getElementById(id);
@@ -2539,12 +2557,83 @@ function bindAudit(panel) {
   if (btn) btn.onclick = () => renderAudit(panel);
 }
 
+/** 完整校验里真正算失败的条目数（多出/无摘要只提示） */
+function verifyBadCount(v) {
+  return (Number(v.mismatch) || 0) + (Number(v.missing) || 0) +
+         (Number(v.sizeMismatch) || 0) + (Number(v.unreadable) || 0);
+}
+
+function verifyDuration(ms) {
+  const seconds = Math.round((Number(ms) || 0) / 1000);
+  if (seconds < 60) return seconds + 's';
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return minutes + 'm ' + (seconds % 60) + 's';
+  return Math.floor(minutes / 60) + 'h ' + (minutes % 60) + 'm';
+}
+
+/** 校验详情：问题条目按 kind\tpath 存储 */
+function openVerifyDetail(v) {
+  const labels = { mismatch: '摘要不一致', missing: '文件缺失', size: '尺寸不一致',
+                   unreadable: '无法读取', extra: '目标多出' };
+  let dlg = document.getElementById('verifyDetailDialog');
+  if (!dlg) {
+    dlg = document.createElement('div');
+    dlg.id = 'verifyDetailDialog';
+    dlg.className = 'modal';
+    dlg.innerHTML = '<div class="modal-box wide">' +
+      '<h3 id="vdTitle">完整校验</h3>' +
+      '<p class="muted" id="vdWhen"></p>' +
+      '<div id="vdSummary"></div>' +
+      '<div id="vdProblems" class="link-list verify-problems"></div>' +
+      '<div class="modal-actions"><button id="vdClose">关闭</button></div></div>';
+    document.body.appendChild(dlg);
+    dlg.onclick = (e) => { if (e.target === dlg) dlg.style.display = 'none'; };
+    dlg.querySelector('#vdClose').onclick = () => { dlg.style.display = 'none'; };
+  }
+  dlg.style.display = 'flex';
+  dlg.querySelector('#vdTitle').textContent = '完整校验：' + v.task;
+  const verdict = v.error ? '失败' : (v.okAll ? '通过' : '发现异常');
+  dlg.querySelector('#vdWhen').textContent =
+    `${fmtTime(v.finished)} 完成 · ${verdict} · 耗时 ${verifyDuration(v.durationMs)}`;
+  dlg.querySelector('#vdSummary').innerHTML =
+    `<p>已核对 <b>${v.checked}</b>/${v.total} 项，一致 <b>${v.ok}</b> 项；` +
+    `摘要不一致 <b>${v.mismatch}</b>，缺失 <b>${v.missing}</b>，` +
+    `尺寸异常 <b>${v.sizeMismatch}</b>，无法读取 <b>${v.unreadable}</b>；` +
+    `目标多出 ${v.extra}，无摘要 ${v.noDigest}；读取 ${humanSize(v.bytes || 0)}。</p>` +
+    (v.error ? `<p class="error">${esc(v.error)}</p>` : '');
+  const problems = v.problems || [];
+  let list = '';
+  if (!problems.length) {
+    list = '<p class="muted">没有记录到问题条目</p>';
+  } else {
+    list = '<table><thead><tr><th>类型</th><th>文件</th></tr></thead><tbody>';
+    for (const p of problems) {
+      const tab = p.indexOf('\t');
+      const kind = tab >= 0 ? p.slice(0, tab) : p;
+      const path = tab >= 0 ? p.slice(tab + 1) : '';
+      const cls = kind === 'extra' ? 'muted' : 'error';
+      list += `<tr><td class="${cls}">${esc(labels[kind] || kind)}</td><td>${esc(path)}</td></tr>`;
+    }
+    list += '</tbody></table>';
+  }
+  if (v.problemsTruncated) {
+    list += `<p class="muted">另有 ${v.problemsTruncated} 条未列出（最多保留 200 条）</p>`;
+  }
+  dlg.querySelector('#vdProblems').innerHTML = list;
+}
+
 async function renderBackup(panel) {
   const admin = isAdmin();
   let tasks = [];
   try { tasks = await (await api('/api/backup/tasks')).json(); } catch (e) { tasks = []; }
   let history = [];
   try { history = await (await api('/api/backup/history?limit=20')).json(); } catch (e) { history = []; }
+  let verifies = [];
+  try { verifies = await (await api('/api/backup/verify/history?limit=20')).json(); } catch (e) { verifies = []; }
+  const lastVerify = {};
+  for (const v of verifies) {
+    if (!lastVerify[v.task]) lastVerify[v.task] = v;   // 新→旧，取每个任务最近一次
+  }
   let raid = { count: 0, arrays: [], note: '' };
   try { raid = await (await api('/api/storage/raid')).json(); } catch (e) { /* 忽略 */ }
   let html = '<div class="toolbar">' +
@@ -2554,7 +2643,7 @@ async function renderBackup(panel) {
 
   if (!tasks.length) {
     panel.innerHTML = html + '<p>暂无备份任务</p>';
-    bindBackupToolbar(panel, tasks);
+    bindBackupToolbar(panel, tasks, verifies);
     return;
   }
   html += '<table><thead><tr><th>名称</th><th>源 → 目标</th><th>周期</th><th>模式</th><th>启用</th>' +
@@ -2567,6 +2656,17 @@ async function renderBackup(panel) {
                      `${t.verified ? ' / 校验 ' + t.verified : ''}` +
                      `${t.bytes ? ' / ' + humanSize(t.bytes) : ''}（${(t.lastDurationMs / 1000).toFixed(1)}s）`
                    : '未执行'));
+    const v = lastVerify[t.name];
+    let verifyBadge = '';
+    if (t.verifying) {
+      verifyBadge = '<br><span class="muted">校验中…</span>';
+    } else if (v) {
+      verifyBadge = '<br>' + (v.okAll
+        ? `<span class="good">✓ 校验通过</span> <span class="muted">${fmtTime(v.finished)}</span>`
+        : (v.error
+            ? `<span class="error">✗ 校验失败</span> <span class="muted" title="${esc(v.error)}">${fmtTime(v.finished)}</span>`
+            : `<span class="error">✗ 校验异常 ${verifyBadCount(v)} 处</span> <span class="muted">${fmtTime(v.finished)}</span>`));
+    }
     html += `<tr><td>${esc(t.name)}</td>` +
       `<td>${esc(t.source)} → ${esc(t.target)}</td>` +
       `<td>${t.interval ? t.interval + 's' : '仅手动'}</td>` +
@@ -2576,9 +2676,12 @@ async function renderBackup(panel) {
       `<td>${t.lastRun ? fmtTime(t.lastRun) : '-'}${t.retryCount ? `（重试 ${t.retryCount} 次` +
           (t.maxBytesPerSec ? `，限速 ${(t.maxBytesPerSec / 1048576).toFixed(0)}MB/s` : '') + '）' : 
           (t.maxBytesPerSec ? `（限速 ${(t.maxBytesPerSec / 1048576).toFixed(0)}MB/s）` : '')}</td>` +
-      `<td>${result}</td><td>` +
+      `<td>${result}${verifyBadge}</td><td>` +
       (admin ? `<button data-browse-task="${esc(t.name)}" data-snapshot="${t.snapshot ? 1 : 0}">浏览/恢复</button> ` +
                `<button data-run-task="${esc(t.name)}">执行</button> ` +
+               (t.snapshot ? '' :
+                 `<button data-verify-task="${esc(t.name)}"${t.verifying ? ' disabled' : ''}>` +
+                 `${t.verifying ? '校验中…' : '校验'}</button> `) +
                `<button data-edit-task="${esc(t.name)}">编辑</button> ` +
                `<button data-del-task="${esc(t.name)}">删除</button>` : '') +
       '</td></tr>';
@@ -2601,11 +2704,31 @@ async function renderBackup(panel) {
     }
     html += '</tbody></table>';
   }
+  html += '<h3>完整校验（只读目标）</h3>' +
+    '<p class="muted">读取目标目录与备份清单里的 SHA-1 逐个比对，不访问源目录；' +
+    '摘要不一致、文件缺失或读取失败会通知管理员。版本化任务没有差异清单，暂不支持。</p>';
+  if (!verifies.length) {
+    html += '<p class="muted">暂无校验记录</p>';
+  } else {
+    html += '<table><thead><tr><th>任务</th><th>完成时间</th><th>结果</th><th>已核对</th>' +
+      '<th>一致</th><th>异常</th><th>多出</th><th>无摘要</th><th>耗时</th><th></th></tr></thead><tbody>';
+    for (const v of verifies) {
+      const bad = verifyBadCount(v);
+      const verdict = v.error ? '<span class="error">失败</span>'
+        : (v.okAll ? '<span class="good">通过</span>' : `<span class="error">异常 ${bad}</span>`);
+      html += `<tr><td>${esc(v.task)}</td><td>${fmtTime(v.finished)}</td><td>${verdict}</td>` +
+        `<td>${v.checked}/${v.total}</td><td>${v.ok}</td><td>${bad}</td><td>${v.extra}</td>` +
+        `<td>${v.noDigest}</td><td>${verifyDuration(v.durationMs)}</td>` +
+        `<td><button data-verify-detail="${esc(v.task)}" data-verify-finished="${v.finished}">详情</button></td></tr>`;
+    }
+    html += '</tbody></table>';
+  }
   panel.innerHTML = html;
-  bindBackupToolbar(panel, tasks);
+  bindBackupToolbar(panel, tasks, verifies);
 }
 
-function bindBackupToolbar(panel, tasks) {
+function bindBackupToolbar(panel, tasks, verifies) {
+  verifies = verifies || [];
   const newBtn = panel.querySelector('#newBackup');
   if (newBtn) newBtn.onclick = async () => {
     const name = await modalPrompt('任务名（唯一）'); if (!name) return;
@@ -2639,6 +2762,26 @@ function bindBackupToolbar(panel, tasks) {
       body: JSON.stringify({ name: b.dataset.runTask })
     });
     setTimeout(() => loadTab('backup'), 600);
+  });
+  panel.querySelectorAll('[data-verify-task]').forEach(b => b.onclick = async () => {
+    const name = b.dataset.verifyTask;
+    if (!(await modalConfirm(`对「${name}」做完整校验？\n只读目标文件并与备份清单比对 SHA-1，不读取源目录；大库可能耗时较长。`,
+        { okText: '开始校验' }))) return;
+    try {
+      await api('/api/backup/verify', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name })
+      });
+      notify('已开始后台校验：' + name);
+      setTimeout(() => loadTab('backup'), 600);
+    } catch (e) {
+      notify('校验启动失败：' + e);
+    }
+  });
+  panel.querySelectorAll('[data-verify-detail]').forEach(b => b.onclick = () => {
+    const row = verifies.find(v => v.task === b.dataset.verifyDetail &&
+                                   String(v.finished) === b.dataset.verifyFinished);
+    if (row) openVerifyDetail(row);
   });
   panel.querySelectorAll('[data-edit-task]').forEach(b => b.onclick = async () => {
     const t = tasks.find(x => x.name === b.dataset.editTask);

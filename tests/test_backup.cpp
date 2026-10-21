@@ -291,3 +291,179 @@ TEST_CASE(Backup_Bandwidth_SharedAcrossCallers) {
         std::chrono::steady_clock::now() - start).count();
     CHECK(ms >= 300);
 }
+
+
+/*==================== 完整校验（只读目标 + 清单 SHA-1） ====================*/
+
+namespace {
+
+const char* kShaHello = "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d";
+const char* kShaWorld = "7c211433f02071597741e6ff5a8ea34789abbf43";
+
+bool HasProblem(const VerifyResult& result, const std::string& needle) {
+    for(const auto& item : result.problems) {
+        if(item.find(needle) != std::string::npos)
+            return true;
+    }
+    return false;
+}
+
+} // namespace
+
+TEST_CASE(Backup_Verify_TargetAllGood) {
+    const std::string dir = "/tmp/linas_test_verify_ok";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir + "/sub", ec);
+    WriteText(dir + "/a.txt", "hello");
+    WriteText(dir + "/sub/b.txt", "world");
+
+    CBackupIndex::Map index;
+    index["a.txt"] = {1000, 5, kShaHello};
+    index["sub/b.txt"] = {2000, 5, kShaWorld};
+    CHECK(CBackupIndex::Save(CBackupIndex::IndexPath(dir), index));
+
+    VerifyResult result;
+    result.task = "sync";
+    CHECK(CBackupManager::VerifyTarget(dir, result));
+    CHECK_EQ(result.total, static_cast<uint64_t>(2));
+    CHECK_EQ(result.checked, static_cast<uint64_t>(2));
+    CHECK_EQ(result.ok, static_cast<uint64_t>(2));
+    CHECK_EQ(result.mismatch, static_cast<uint64_t>(0));
+    CHECK_EQ(result.missing, static_cast<uint64_t>(0));
+    CHECK_EQ(result.sizeMismatch, static_cast<uint64_t>(0));
+    CHECK_EQ(result.noDigest, static_cast<uint64_t>(0));
+    CHECK_EQ(result.unreadable, static_cast<uint64_t>(0));
+    CHECK_EQ(result.extra, static_cast<uint64_t>(0));
+    CHECK_EQ(result.bytes, static_cast<int64_t>(10));
+    CHECK(result.okAll);
+    CHECK(result.problems.empty());
+    fs::remove_all(dir, ec);
+}
+
+TEST_CASE(Backup_Verify_DetectsMismatchMissingSizeExtraNoDigest) {
+    const std::string dir = "/tmp/linas_test_verify_bad";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    WriteText(dir + "/good.txt", "hello");
+    WriteText(dir + "/bad.txt", "world");      // 清单里记的是 hello 的摘要
+    WriteText(dir + "/size.txt", "hello");     // 清单尺寸 3
+    WriteText(dir + "/old.txt", "A");          // 旧清单无摘要
+    WriteText(dir + "/extra.txt", "B");        // 清单里没有
+
+    CBackupIndex::Map index;
+    index["good.txt"] = {1, 5, kShaHello};
+    index["bad.txt"] = {1, 5, kShaHello};
+    index["size.txt"] = {1, 3, kShaHello};
+    index["old.txt"] = {1, 1, ""};
+    index["gone.txt"] = {1, 4, kShaHello};
+    CHECK(CBackupIndex::Save(CBackupIndex::IndexPath(dir), index));
+
+    VerifyResult result;
+    CHECK(CBackupManager::VerifyTarget(dir, result));
+    CHECK_EQ(result.total, static_cast<uint64_t>(5));
+    CHECK_EQ(result.checked, static_cast<uint64_t>(5));
+    CHECK_EQ(result.ok, static_cast<uint64_t>(1));           // good.txt
+    CHECK_EQ(result.mismatch, static_cast<uint64_t>(1));     // bad.txt
+    CHECK_EQ(result.sizeMismatch, static_cast<uint64_t>(1)); // size.txt
+    CHECK_EQ(result.noDigest, static_cast<uint64_t>(1));     // old.txt
+    CHECK_EQ(result.missing, static_cast<uint64_t>(1));      // gone.txt
+    CHECK_EQ(result.extra, static_cast<uint64_t>(1));        // extra.txt
+    CHECK(!result.okAll);
+    CHECK(HasProblem(result, std::string("mismatch\tbad.txt")));
+    CHECK(HasProblem(result, std::string("size\tsize.txt")));
+    CHECK(HasProblem(result, std::string("missing\tgone.txt")));
+    CHECK(HasProblem(result, std::string("extra\textra.txt")));
+    // 清单文件本身不算“多出”
+    CHECK(!HasProblem(result, ".linas-backup-index"));
+    fs::remove_all(dir, ec);
+}
+
+TEST_CASE(Backup_Verify_NoManifestFails) {
+    const std::string dir = "/tmp/linas_test_verify_empty";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    VerifyResult result;
+    CHECK(!CBackupManager::VerifyTarget(dir, result));
+    CHECK(!result.error.empty());
+    CHECK(!result.okAll);
+    fs::remove_all(dir, ec);
+}
+
+TEST_CASE(Backup_Verify_EmptyManifestFails) {
+    const std::string dir = "/tmp/linas_test_verify_emptymanifest";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    CBackupIndex::Map empty;
+    CHECK(CBackupIndex::Save(CBackupIndex::IndexPath(dir), empty));
+    VerifyResult result;
+    CHECK(!CBackupManager::VerifyTarget(dir, result));
+    CHECK(result.error.find("空") != std::string::npos);
+    fs::remove_all(dir, ec);
+}
+
+TEST_CASE(Backup_Verify_ProblemsCapped) {
+    const std::string dir = "/tmp/linas_test_verify_cap";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    CBackupIndex::Map index;
+    for(int i = 0; i < 250; ++i)
+        index["f" + std::to_string(i) + ".bin"] = {1, 1, kShaHello};
+    CHECK(CBackupIndex::Save(CBackupIndex::IndexPath(dir), index));
+
+    VerifyResult result;
+    CHECK(CBackupManager::VerifyTarget(dir, result));
+    CHECK_EQ(result.missing, static_cast<uint64_t>(250));
+    CHECK_EQ(result.problems.size(), static_cast<size_t>(200));
+    CHECK_EQ(result.problemsTruncated, static_cast<uint64_t>(50));
+    fs::remove_all(dir, ec);
+}
+
+TEST_CASE(Backup_Verify_ProgressCallback) {
+    const std::string dir = "/tmp/linas_test_verify_progress";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    CBackupIndex::Map index;
+    for(int i = 0; i < 70; ++i)
+        index["p" + std::to_string(i) + ".bin"] = {1, 1, kShaHello};
+    CHECK(CBackupIndex::Save(CBackupIndex::IndexPath(dir), index));
+
+    int calls = 0;
+    uint64_t lastChecked = 0;
+    VerifyResult result;
+    CHECK(CBackupManager::VerifyTarget(dir, result, 0,
+        [&](const VerifyResult& snap) {
+            ++calls;
+            lastChecked = snap.checked;
+        }));
+    CHECK(calls >= 1);
+    CHECK_EQ(lastChecked, static_cast<uint64_t>(70));
+    fs::remove_all(dir, ec);
+}
+
+TEST_CASE(Backup_Verify_RejectsUnsafeManifestPaths) {
+    const std::string dir = "/tmp/linas_test_verify_unsafe";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    WriteText(dir + "/a.txt", "hello");
+    CBackupIndex::Map index;
+    index["a.txt"] = {1, 5, kShaHello};
+    index["../outside.txt"] = {1, 5, kShaHello};      // 越界
+    index["/etc/hostname"] = {1, 5, kShaHello};       // 绝对路径
+    CHECK(CBackupIndex::Save(CBackupIndex::IndexPath(dir), index));
+
+    VerifyResult result;
+    CHECK(CBackupManager::VerifyTarget(dir, result));
+    CHECK_EQ(result.total, static_cast<uint64_t>(3));
+    CHECK_EQ(result.ok, static_cast<uint64_t>(1));
+    CHECK_EQ(result.unreadable, static_cast<uint64_t>(2));
+    CHECK(!result.okAll);
+    CHECK(HasProblem(result, std::string("unreadable\t../outside.txt")));
+    fs::remove_all(dir, ec);
+}

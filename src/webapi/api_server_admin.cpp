@@ -195,6 +195,7 @@ void CApiServer::HandleBackup(uvNetPlus::Http::CHttpMsg& msg, const std::string&
                 cJSON_AddNumberToObject(item, "retries", t.lastRetries);
             cJSON_AddBoolToObject(item, "enabled", t.enabled);
             cJSON_AddBoolToObject(item, "running", t.running);
+            cJSON_AddBoolToObject(item, "verifying", backup->IsVerifying(t.name));
             cJSON_AddNumberToObject(item, "lastRun", static_cast<double>(t.lastRun));
             cJSON_AddNumberToObject(item, "lastDurationMs",
                                     static_cast<double>(t.lastDurationMs));
@@ -307,6 +308,95 @@ void CApiServer::HandleBackup(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         }
         else
             SendError(response, 400, error.c_str());
+        return;
+    }
+
+    // ---- 完整校验：只读目标文件，与差异清单里的 SHA-1 比对 ----
+    if(path == "/api/backup/verify" && msg.method == METHOD::POST) {
+        const std::string name = jsonField("name");
+        std::string error;
+        if(backup->StartVerify(name, error)) {
+            AuditAdmin("backup.verify", name, true, "只读目标比对清单 SHA-1");
+            SendOk(response, 202, "started");
+        }
+        else
+            SendError(response, 400, error.c_str());
+        return;
+    }
+
+    if(path == "/api/backup/verify" && msg.method == METHOD::GET) {
+        const std::string name = UrlDecode(QueryValue(query, "name"));
+        if(name.empty()) {
+            SendError(response, 400, "缺少任务名");
+            return;
+        }
+        VerifyResult v;
+        const bool found = backup->VerifyState(name, v);
+        cJSON* item = cJSON_CreateObject();
+        cJSON_AddStringToObject(item, "task", name.c_str());
+        cJSON_AddBoolToObject(item, "found", found);
+        if(found) {
+            cJSON_AddBoolToObject(item, "running", v.running);
+            cJSON_AddBoolToObject(item, "okAll", v.okAll);
+            cJSON_AddNumberToObject(item, "started", static_cast<double>(v.started));
+            cJSON_AddNumberToObject(item, "finished", static_cast<double>(v.finished));
+            cJSON_AddNumberToObject(item, "durationMs", static_cast<double>(v.durationMs));
+            cJSON_AddNumberToObject(item, "total", static_cast<double>(v.total));
+            cJSON_AddNumberToObject(item, "checked", static_cast<double>(v.checked));
+            cJSON_AddNumberToObject(item, "ok", static_cast<double>(v.ok));
+            cJSON_AddNumberToObject(item, "mismatch", static_cast<double>(v.mismatch));
+            cJSON_AddNumberToObject(item, "missing", static_cast<double>(v.missing));
+            cJSON_AddNumberToObject(item, "sizeMismatch", static_cast<double>(v.sizeMismatch));
+            cJSON_AddNumberToObject(item, "noDigest", static_cast<double>(v.noDigest));
+            cJSON_AddNumberToObject(item, "unreadable", static_cast<double>(v.unreadable));
+            cJSON_AddNumberToObject(item, "extra", static_cast<double>(v.extra));
+            cJSON_AddNumberToObject(item, "bytes", static_cast<double>(v.bytes));
+            cJSON_AddNumberToObject(item, "problemsTruncated",
+                                    static_cast<double>(v.problemsTruncated));
+            cJSON_AddStringToObject(item, "error", v.error.c_str());
+            cJSON* problems = cJSON_CreateArray();
+            for(const auto& p : v.problems)
+                cJSON_AddItemToArray(problems, cJSON_CreateString(p.c_str()));
+            cJSON_AddItemToObject(item, "problems", problems);
+        }
+        SendJson(response, item);
+        cJSON_Delete(item);
+        return;
+    }
+
+    if(path == "/api/backup/verify/history" && msg.method == METHOD::GET) {
+        const std::string task = UrlDecode(QueryValue(query, "task"));
+        const int limit = QueryInt(query, "limit", 100);
+        const int offset = QueryInt(query, "offset", 0);
+        cJSON* root = cJSON_CreateArray();
+        for(const auto& v : backup->ListVerifyHistory(task, limit, offset)) {
+            cJSON* item = cJSON_CreateObject();
+            cJSON_AddStringToObject(item, "task", v.task.c_str());
+            cJSON_AddBoolToObject(item, "okAll", v.okAll);
+            cJSON_AddNumberToObject(item, "started", static_cast<double>(v.started));
+            cJSON_AddNumberToObject(item, "finished", static_cast<double>(v.finished));
+            cJSON_AddNumberToObject(item, "durationMs", static_cast<double>(v.durationMs));
+            cJSON_AddNumberToObject(item, "total", static_cast<double>(v.total));
+            cJSON_AddNumberToObject(item, "checked", static_cast<double>(v.checked));
+            cJSON_AddNumberToObject(item, "ok", static_cast<double>(v.ok));
+            cJSON_AddNumberToObject(item, "mismatch", static_cast<double>(v.mismatch));
+            cJSON_AddNumberToObject(item, "missing", static_cast<double>(v.missing));
+            cJSON_AddNumberToObject(item, "sizeMismatch", static_cast<double>(v.sizeMismatch));
+            cJSON_AddNumberToObject(item, "noDigest", static_cast<double>(v.noDigest));
+            cJSON_AddNumberToObject(item, "unreadable", static_cast<double>(v.unreadable));
+            cJSON_AddNumberToObject(item, "extra", static_cast<double>(v.extra));
+            cJSON_AddNumberToObject(item, "bytes", static_cast<double>(v.bytes));
+            cJSON_AddNumberToObject(item, "problemsTruncated",
+                                    static_cast<double>(v.problemsTruncated));
+            cJSON_AddStringToObject(item, "error", v.error.c_str());
+            cJSON* problems = cJSON_CreateArray();
+            for(const auto& p : v.problems)
+                cJSON_AddItemToArray(problems, cJSON_CreateString(p.c_str()));
+            cJSON_AddItemToObject(item, "problems", problems);
+            cJSON_AddItemToArray(root, item);
+        }
+        SendJson(response, root);
+        cJSON_Delete(root);
         return;
     }
 
