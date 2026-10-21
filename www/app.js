@@ -3074,6 +3074,8 @@ async function renderSystem(panel) {
   const md = cfg.media || {};
   let health = { status: '-', issues: [] };
   try { health = await (await api('/api/health')).json(); } catch (e) { /* 忽略 */ }
+  let db = null;
+  try { db = await (await api('/api/system/db')).json(); } catch (e) { /* 忽略 */ }
   const badge = health.status === 'ok' ? '正常'
     : (health.status === 'degraded' ? `<span class="error">降级</span>` : health.status);
   let html = '<div class="toolbar"><button id="reloadLogs">刷新日志</button> ' +
@@ -3081,7 +3083,8 @@ async function renderSystem(panel) {
     '<button id="sysImport">恢复系统状态</button></div>';
   html += '<h3>运行状态</h3><table><tbody>' +
     `<tr><td>健康状态</td><td>${badge}` +
-    ((health.issues && health.issues.length) ? `（${esc(health.issues.join('；'))}）` : '') + '</td></tr>' +
+    ((health.issues && health.issues.length) ? `（${esc(health.issues.join('；'))}）` : '') +
+    ((health.warnings && health.warnings.length) ? `（警告：${esc(health.warnings.join('；'))}）` : '') + '</td></tr>' +
     `<tr><td>程序</td><td>${esc(sys.app)} v${esc(sys.version)}</td></tr>` +
     `<tr><td>运行时长</td><td>${Math.floor(sys.uptime / 60)} 分 ${sys.uptime % 60} 秒</td></tr>` +
     `<tr><td>监听</td><td>${esc(sys.host)}:${sys.port}（鉴权：${sys.authRequired ? '开' : '关'}）</td></tr>` +
@@ -3095,6 +3098,32 @@ async function renderSystem(panel) {
       `（加密 ${sh.smbEncrypt ? '要求' : '可选'}，oplock ${sh.smbOplocks ? '开' : '关'}）</td></tr>` +
     `<tr><td>局域网发现</td><td>${sh.discover ? `开（WSD ${sh.wsdPort} / NBNS ${sh.nbnsPort}）` : '关'}</td></tr>` +
     '</tbody></table>';
+  // 数据库维护：概要来自缓存；「检查完整性」同时刷新 quick_check 与缩略图统计
+  if (db) {
+    const qc = db.quickCheck || 'pending';
+    const qcText = qc === 'ok' ? '通过' : qc === 'pending' ? '等待首次检查'
+      : qc === 'n/a' ? '不适用（MySQL）' : `<span class="error">${esc(qc)}</span>`;
+    const thumbText = (db.missingThumbs === undefined || db.missingThumbs < 0) ? '未检查'
+      : `${db.missingThumbs} 个缺失 / 共 ${db.thumbsChecked || 0} 个`;
+    html += '<h3>数据库维护</h3><table><tbody>' +
+      `<tr><td>后端</td><td>${esc(db.backend || '-')}` +
+        (db.path ? ` · <code>${esc(db.path)}</code>` : '') + '</td></tr>' +
+      `<tr><td>文件大小</td><td>${humanSize(db.fileBytes || 0)}` +
+        (db.walBytes ? `（WAL ${humanSize(db.walBytes)}）` : '') +
+        (db.shmBytes ? `（SHM ${humanSize(db.shmBytes)}）` : '') + '</td></tr>' +
+      `<tr><td>页 / 空闲页</td><td>${db.pageCount || 0} / ${db.freelist || 0}` +
+        (db.pageSize ? `（每页 ${db.pageSize} B）` : '') + '</td></tr>' +
+      `<tr><td>journal</td><td>${esc(db.journalMode || '-')}</td></tr>` +
+      `<tr><td>完整性检查</td><td>${qcText}` +
+        (db.quickCheckAt ? `（${fmtTime(db.quickCheckAt)}）` : '') + '</td></tr>' +
+      `<tr><td>缩略图</td><td>${thumbText}` +
+        (db.thumbsCheckedAt ? `（${fmtTime(db.thumbsCheckedAt)}）` : '') + '</td></tr>' +
+      '<tr><td>维护</td><td><button id="dbCheck">检查完整性</button> ' +
+      '<button id="dbOptimize">优化统计</button> ' +
+      '<button id="dbVacuum">VACUUM 压缩</button> ' +
+      '<span class="muted">VACUUM 会短暂独占数据库，建议低峰执行（仅 SQLite）。</span></td></tr>' +
+      '</tbody></table>';
+  }
   // 容量/索引趋势（服务端按周期采样并落库）
   let trend = null;
   try { trend = await (await api('/api/metrics/history?hours=24&points=72')).json(); } catch (e) { trend = null; }
@@ -3182,6 +3211,34 @@ async function renderSystem(panel) {
   if (btn) btn.onclick = () => renderSystem(panel);
   const notifyBtn = panel.querySelector('#reloadNotify');
   if (notifyBtn) notifyBtn.onclick = () => renderSystem(panel);
+  // 数据库维护按钮：check/optimize/vacuum，完成后重渲染刷新概要
+  const dbAction = async (action) => {
+    if (action === 'vacuum' && !(await modalConfirm(
+        'VACUUM 会重建数据库文件，期间接口可能短暂不可用。继续？', { danger: true, okText: '开始' }))) return;
+    const ids = ['dbCheck', 'dbOptimize', 'dbVacuum'];
+    const btns = ids.map(id => panel.querySelector('#' + id)).filter(Boolean);
+    const labels = btns.map(b => b.textContent);
+    btns.forEach(b => { b.disabled = true; b.textContent = '维护中…'; });
+    try {
+      const out = await (await api('/api/system/db/maintain', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action }) })).json();
+      if (action === 'check') {
+        notify(out.quickCheck === 'ok' && (out.missingThumbs || 0) <= 0
+          ? '完整性检查通过'
+          : `检查完成：${out.quickCheck}${(out.missingThumbs || 0) > 0 ? `，缩略图缺失 ${out.missingThumbs}` : ''}`);
+      } else {
+        notify(action === 'vacuum' ? 'VACUUM 完成' : '数据库优化完成');
+      }
+    } catch (e) {
+      notify('数据库维护失败：' + e);
+    }
+    btns.forEach((b, i) => { b.disabled = false; b.textContent = labels[i]; });
+    renderSystem(panel);
+  };
+  [['dbCheck', 'check'], ['dbOptimize', 'optimize'], ['dbVacuum', 'vacuum']].forEach(([id, action]) => {
+    const b = panel.querySelector('#' + id);
+    if (b) b.onclick = () => dbAction(action);
+  });
   const sysExport = panel.querySelector('#sysExport');
   if (sysExport) sysExport.onclick = async () => {
     const target = await modalPrompt('导出到哪个目录？（会生成 linas-system-<时间戳>/ 子目录）',

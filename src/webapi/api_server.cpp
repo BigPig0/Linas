@@ -604,6 +604,12 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         return;
     }
 
+    // ---- 数据库诊断/维护（GET/POST，仅管理员）----
+    if(path == "/api/system/db" || path == "/api/system/db/maintain") {
+        HandleSystemDb(msg, query, response);
+        return;
+    }
+
     // ---- 审计导出/清理（GET/POST，仅管理员；须在 405 守卫之前）----
     if(path == "/api/audit/export" && msg.method == METHOD::GET) {
         HandleAuditExport(query, response);
@@ -1326,11 +1332,35 @@ void CApiServer::HealthSummary(cJSON* root) {
         }
     }
 
+    if(m_dbHealth.checkedAt > 0 && !m_dbHealth.ok) {
+        degraded = true;
+        reasons.push_back("数据库完整性检查失败: " + m_dbHealth.quickCheck);
+    }
+
     cJSON_AddStringToObject(root, "status", degraded ? "degraded" : "ok");
     cJSON* issues = cJSON_CreateArray();
     for(const auto& r : reasons)
         cJSON_AddItemToArray(issues, cJSON_CreateString(r.c_str()));
     cJSON_AddItemToObject(root, "issues", issues);
+
+    // 警告：可修复但不改变 ok/degraded 的问题（目前只有缩略图缺失）
+    cJSON* warnings = cJSON_CreateArray();
+    if(m_dbHealth.missingThumbs > 0)
+        cJSON_AddItemToArray(warnings, cJSON_CreateString(
+            ("缩略图缺失 " + std::to_string(m_dbHealth.missingThumbs) + " 个").c_str()));
+    cJSON_AddItemToObject(root, "warnings", warnings);
+
+    cJSON* db = cJSON_CreateObject();
+    cJSON_AddBoolToObject(db, "ok", m_dbHealth.ok);
+    cJSON_AddStringToObject(db, "quickCheck", m_dbHealth.quickCheck.c_str());
+    cJSON_AddNumberToObject(db, "checkedAt", static_cast<double>(m_dbHealth.checkedAt));
+    cJSON_AddNumberToObject(db, "missingThumbs",
+                            static_cast<double>(m_dbHealth.missingThumbs));
+    cJSON_AddNumberToObject(db, "thumbsChecked",
+                            static_cast<double>(m_dbHealth.thumbsChecked));
+    cJSON_AddNumberToObject(db, "thumbsCheckedAt",
+                            static_cast<double>(m_dbHealth.thumbsCheckedAt));
+    cJSON_AddItemToObject(root, "db", db);
 }
 
 bool CApiServer::Init(CApplication& app) {
@@ -1371,6 +1401,7 @@ std::string CApiServer::NormalizePath(const std::string& rawPath) {
     // 已知端点保持原样；其余归并到前缀，避免指标基数爆炸
     static const char* kKnown[] = {
         "/api/health", "/api/login", "/api/logout", "/api/refresh", "/api/system",
+        "/api/system/db", "/api/system/db/maintain",
         "/api/logs", "/api/audit", "/api/audit/export", "/api/audit/prune", "/api/disks",
         "/api/metrics/history", "/api/media", "/api/media/file", "/api/media/albums",
         "/api/media/thumb", "/api/media/batch", "/api/shares", "/api/shares/update", "/api/users",
@@ -1545,6 +1576,11 @@ void CApiServer::Start() {
             static_cast<uint64_t>(m_metricInterval) * 1000, [this]() { SampleMetrics(); });
         LINAS_INFO("趋势采样已启动：每 %u 秒，保留 %d 天", m_metricInterval, m_metricRetentionDays);
     }
+
+    // 数据库每日维护（首次延迟 5 分钟）：PRAGMA optimize + quick_check + 缩略图缺失统计
+    m_dbMaintTimer = m_app->Scheduler().Every(24ULL * 3600 * 1000,
+        [this]() { RunDbMaintenance(true); }, 5ULL * 60 * 1000);
+    LINAS_INFO("数据库维护已调度：每 24 小时（首次 5 分钟后）");
 }
 
 void CApiServer::StartWebServer() {

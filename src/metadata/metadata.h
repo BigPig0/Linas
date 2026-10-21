@@ -130,6 +130,35 @@ public:
     /** 某用户出现过的标签及计数（用于前端标签云/筛选） */
     std::map<std::string, long long> AllTags(const std::string& user);
 
+    /*================ 数据库维护与诊断 ================*/
+
+    /** 数据库文件/页统计与完整性检查结果（mysql 后端仅返回 backend，不跑 PRAGMA）。 */
+    struct DbDiagnostics {
+        std::string backend;          // sqlite / mysql
+        std::string path;             // sqlite 文件路径
+        bool        sqlite = false;
+        long long   fileBytes = 0;
+        long long   walBytes = 0;
+        long long   shmBytes = 0;
+        long long   pageSize = 0;
+        long long   pageCount = 0;
+        long long   freelist = 0;
+        std::string journalMode;
+        std::string quickCheck;       // "ok" 或错误摘要（quickCheck=false 时为空）
+        bool        ok = true;        // quickCheck 通过（未检查时 true）
+        int64_t     checkedAt = 0;    // 本次统计/检查时间（unix 秒）
+    };
+    /** quickCheck=true 时执行 PRAGMA quick_check（可能较慢；调用方负责缓存/限频）。 */
+    DbDiagnostics Diagnostics(bool quickCheck);
+
+    /** PRAGMA optimize（sqlite）：更新查询规划器统计；失败时 error 给原因。 */
+    bool Optimize(std::string& error);
+    /** VACUUM（sqlite）：重建数据库文件回收空闲页；会独占数据库，建议低峰执行。 */
+    bool Vacuum(std::string& error);
+
+    /** 扫描 media 表里的缩略图路径，统计不存在的数量；checked 返回检查总数。 */
+    long long CountMissingThumbs(long long& checked);
+
     /** 全部媒体的 (path,size)（重复文件检测用；只返回 size>0 的行） */
     std::vector<std::pair<std::string, uint64_t>> ListPathSizes();
 

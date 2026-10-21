@@ -96,6 +96,12 @@ private:
     /** 系统状态：版本/运行时长/模块/配置摘要/服务端口（仅管理员）。 */
     void HandleSystem(uvNetPlus::Http::CHttpResponse& response);
 
+    /** 数据库诊断/维护：GET 概要；POST {action:check|optimize|vacuum}（仅管理员）。 */
+    void HandleSystemDb(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                        uvNetPlus::Http::CHttpResponse& response);
+    /** 每日维护：PRAGMA optimize + quick_check + 缩略图缺失统计（事件循环内执行）。 */
+    void RunDbMaintenance(bool deep);
+
     /** 日志尾部（仅管理员；lines ≤ 500，防目录穿越）。 */
     void HandleLogs(const std::string& query, uvNetPlus::Http::CHttpResponse& response);
 
@@ -313,6 +319,17 @@ private:
     CApplication*                                m_app = nullptr;
     std::shared_ptr<uvNetPlus::Http::CHttpServer> m_server;
     CMetadataStore                               m_store;
+    /** 数据库健康缓存（每日维护/手动检查更新；health 只读缓存） */
+    struct DbHealth {
+        bool        ok = true;
+        std::string quickCheck = "pending";
+        int64_t     checkedAt = 0;
+        long long   missingThumbs = -1;   // -1 = 未检查
+        long long   thumbsChecked = 0;
+        int64_t     thumbsCheckedAt = 0;
+    };
+    DbHealth                                     m_dbHealth;
+    uint64_t                                     m_dbMaintTimer = 0;
     std::string                                  m_host = "0.0.0.0";
     int                                          m_port = 8080;
     bool                                         m_authRequired = true;

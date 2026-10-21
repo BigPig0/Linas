@@ -1318,3 +1318,45 @@ TEST_CASE(Media_UniqueName_AvoidsCollision) {
     CHECK_EQ(CMediaLibrary::UniqueName(dir, "noext"), std::string("noext-2"));
     fs::remove_all(dir, ec);
 }
+
+/*==================== 数据库维护与诊断 ====================*/
+
+TEST_CASE(Media_DatabaseMaintenance) {
+    const std::string thumb = "/tmp/linas_test_maintenance_thumb.jpg";
+    std::error_code ec;
+    fs::remove(thumb, ec);
+    {
+        CMetadataStore store;
+        CHECK(OpenStore(store));
+
+        MediaRecord rec = MakeRecord("/tmp/linas_test_maintenance.jpg", "maintenance.jpg");
+        rec.thumb = thumb;
+        CHECK(store.UpsertMedia(rec));
+
+        long long checked = 0;
+        CHECK(store.CountMissingThumbs(checked) == 1);   // 缩略图不存在
+        CHECK(checked == 1);
+
+        { std::ofstream out(thumb); out << "thumb"; }
+        checked = 0;
+        CHECK(store.CountMissingThumbs(checked) == 0);
+        CHECK(checked == 1);
+
+        const auto d = store.Diagnostics(true);
+        CHECK(d.sqlite);
+        CHECK(d.quickCheck == "ok");
+        CHECK(d.pageCount > 0);
+        CHECK(d.fileBytes > 0);
+        CHECK(d.journalMode == "wal");
+
+        std::string error;
+        CHECK(store.Optimize(error));
+        CHECK(error.empty());
+        CHECK(store.Vacuum(error));
+        CHECK(error.empty());
+    }
+    fs::remove(thumb, ec);
+    fs::remove("/tmp/linas_test_media.db", ec);
+    fs::remove("/tmp/linas_test_media.db-wal", ec);
+    fs::remove("/tmp/linas_test_media.db-shm", ec);
+}
