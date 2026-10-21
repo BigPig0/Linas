@@ -85,6 +85,164 @@ def http(method, url, data=None, token=None, headers=None, raw=False, timeout=30
         return e.code, (payload if raw else payload.decode(errors="replace")), dict(e.headers)
 
 
+# ---------------- 本地 mock provider（按真实 TMDB 响应格式）----------------
+
+
+class MockTmdbProvider:
+    """按真实 TMDB v3 响应格式提供搜索/详情/海报，用于校验刮削的解析与流程。
+
+    真实字段名（results[].title/overview/vote_average/poster_path、
+    genres[].name 等）原样返回，避免 mock 与真实结构不一致导致「假通过」。
+    """
+
+    def __init__(self, poster_bytes):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import threading
+
+        self.hits = []
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def _send(self, body, ctype):
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                self.server.hits.append(self.path)
+                path = self.path.split("?")[0]
+                if path.startswith("/3/search/movie"):
+                    body = json.dumps({
+                        "page": 1,
+                        "total_results": 1,
+                        "total_pages": 1,
+                        "results": [{
+                            "id": 424242,
+                            "title": "Mock 电影",
+                            "original_title": "Mock Movie",
+                            "release_date": "2019-05-01",
+                            "overview": "",
+                            "vote_average": 7.5,
+                            "genre_ids": [18, 28],
+                            "poster_path": "/mockposter.jpg",
+                        }],
+                    }, ensure_ascii=False).encode("utf-8")
+                    self._send(body, "application/json")
+                elif path.startswith("/3/search/tv"):
+                    body = json.dumps({
+                        "page": 1,
+                        "total_results": 1,
+                        "results": [{
+                            "id": 434343,
+                            "name": "Mock 剧集",
+                            "original_name": "Mock Show",
+                            "first_air_date": "2020-03-01",
+                            "overview": "",
+                            "vote_average": 7.9,
+                            "genre_ids": [18],
+                            "poster_path": "/mockposter.jpg",
+                        }],
+                    }, ensure_ascii=False).encode("utf-8")
+                    self._send(body, "application/json")
+                elif path.startswith("/3/tv/"):
+                    body = json.dumps({
+                        "id": 434343,
+                        "name": "Mock 剧集",
+                        "first_air_date": "2020-03-01",
+                        "overview": "这是 mock 返回的剧集简介",
+                        "vote_average": 7.9,
+                        "genres": [{"id": 18, "name": "剧情"}],
+                        "poster_path": "/mockposter.jpg",
+                    }, ensure_ascii=False).encode("utf-8")
+                    self._send(body, "application/json")
+                elif path.startswith("/3/movie/"):
+                    body = json.dumps({
+                        "id": 424242,
+                        "title": "Mock 电影",
+                        "original_title": "Mock Movie",
+                        "release_date": "2019-05-01",
+                        "overview": "这是 mock 返回的简介",
+                        "vote_average": 8.2,
+                        "genres": [{"id": 18, "name": "剧情"},
+                                   {"id": 28, "name": "动作"}],
+                        "poster_path": "/mockposter.jpg",
+                    }, ensure_ascii=False).encode("utf-8")
+                    self._send(body, "application/json")
+                elif "/w500" in path:
+                    self._send(self.server.poster, "image/jpeg")
+                else:
+                    self.send_response(404)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd.daemon_threads = True
+        self.httpd.hits = self.hits
+        self.httpd.poster = poster_bytes
+        self.port = self.httpd.server_address[1]
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        try:
+            self.httpd.shutdown()
+            self.httpd.server_close()
+        except Exception:
+            pass
+
+
+def mp4_top_boxes(data):
+    """解析 MP4 顶层 box：返回 [(类型, 起始, 长度)]"""
+    import struct
+    out = []
+    off = 0
+    while off + 8 <= len(data):
+        size = struct.unpack(">I", data[off:off + 4])[0]
+        typ = data[off + 4:off + 8].decode("latin1")
+        if size == 0:
+            size = len(data) - off
+        if size < 8:
+            break
+        out.append((typ, off, size))
+        off += size
+    return out
+
+
+def mp4_track_size(data):
+    """从 tkhd 取轨道宽高（16.16 定点）"""
+    import struct
+    for typ, off, size in mp4_top_boxes(data):
+        if typ != "moov":
+            continue
+        pos = off + 8
+        while pos + 8 <= off + size:
+            bsize = struct.unpack(">I", data[pos:pos + 4])[0]
+            btyp = data[pos + 4:pos + 8].decode("latin1")
+            if bsize < 8:
+                break
+            if btyp == "trak":
+                tpos = pos + 8
+                while tpos + 8 <= pos + bsize:
+                    tsize = struct.unpack(">I", data[tpos:tpos + 4])[0]
+                    ttyp = data[tpos + 4:tpos + 8].decode("latin1")
+                    if tsize < 8:
+                        break
+                    if ttyp == "tkhd":
+                        w = struct.unpack(">I", data[tpos + 8 + 76:tpos + 8 + 80])[0] >> 16
+                        h = struct.unpack(">I", data[tpos + 8 + 80:tpos + 8 + 84])[0] >> 16
+                        if w and h:
+                            return w, h
+                    tpos += tsize
+            pos += bsize
+    return 0, 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--web", required=True, help="linas-web 可执行文件")
@@ -176,6 +334,21 @@ def main():
         conf = conf.replace("dbname=linas", "dbname=%s" % args.db_name, 1)
         conf = conf.replace("user=linas", "user=%s" % args.db_user, 1)
         conf = conf.replace("password=\n", "password=%s\n" % args.db_password, 1)
+    # ---- 元数据刮削：本地 mock provider（真实 TMDB 响应格式）----
+    mock = None
+    poster_bytes = b""
+    poster_fixture = os.path.join(fixtures_dir, "exif_gps.jpg")
+    if os.path.exists(poster_fixture):
+        poster_bytes = open(poster_fixture, "rb").read()
+    if poster_bytes:
+        mock = MockTmdbProvider(poster_bytes)
+        conf = conf.replace("provider=off", "provider=tmdb", 1)
+        conf = conf.replace("tmdbApiBase=https://api.themoviedb.org/3",
+                            "tmdbApiBase=http://127.0.0.1:%d/3" % mock.port, 1)
+        conf = conf.replace("tmdbImageBase=https://image.tmdb.org/t/p",
+                            "tmdbImageBase=http://127.0.0.1:%d/t/p" % mock.port, 1)
+        conf = conf.replace("tmdbApiKey=", "tmdbApiKey=test-key", 1)
+
     # 测试共享必须可写（模板里 public 默认只读）
     conf = conf.replace("[Share.public]\npath=%s\nwritable=false" % media,
                         "[Share.public]\npath=%s\nwritable=true" % media)
@@ -755,6 +928,51 @@ def main():
                 check(b"ftyp" in body[:32], "转码输出是 fMP4（ftyp 头）")
                 check(len(body) > 5000, "转码输出有实际数据（%d 字节）" % len(body))
 
+        # ---- 在线刮削（本地 mock provider，真实 TMDB 响应格式）----
+        if movie is not None and mock is not None:
+            code, body, _ = http("POST", base + "/api/videos/scrape", token=token,
+                                 data={"missingOnly": False, "limit": 5})
+            check(code == 202, "提交刮削任务")
+            scraped = None
+            for _ in range(80):
+                time.sleep(0.3)
+                detail = json.loads(http("GET", base + "/api/videos/item?id=%d" % movie["id"],
+                                         token=token)[1])
+                if detail.get("plot"):
+                    scraped = detail
+                    break
+            if scraped is None:
+                st = json.loads(http("GET", base + "/api/videos/scrape/status", token=token)[1])
+                log("刮削调试: status=%s mock命中=%s" % (st, mock.hits[:6]))
+            check(scraped is not None, "刮削写回简介")
+            if scraped:
+                check(scraped.get("plot") == "这是 mock 返回的简介",
+                      "刮削简介内容正确（%s）" % scraped.get("plot"))
+                check("剧情" in (scraped.get("genres") or ""),
+                      "刮削题材正确（%s）" % scraped.get("genres"))
+                check(abs(float(scraped.get("rating") or 0) - 8.2) < 0.01,
+                      "刮削评分正确（%s）" % scraped.get("rating"))
+                check(scraped.get("hasPoster"), "刮削海报已下载")
+            check(any("api_key=test-key" in h for h in mock.hits),
+                  "刮削请求带上了 API Key")
+
+        # ---- 在线转码（真实 libx264 编码 + fMP4 结构校验）----
+        if movie is not None:
+            code, tdata, _ = http("GET",
+                                   base + "/api/videos/transcode?id=%d&maxHeight=40" % movie["id"],
+                                   token=token, raw=True, timeout=120)
+            check(code == 200 and len(tdata) > 2000,
+                  "转码返回 fMP4 数据（%d 字节）" % len(tdata))
+            if code == 200 and len(tdata) > 2000:
+                boxes = [t for t, _, _ in mp4_top_boxes(tdata)]
+                check("ftyp" in boxes, "fMP4 含 ftyp")
+                check("moov" in boxes, "fMP4 含 moov（初始化段）")
+                check("moof" in boxes, "fMP4 含 moof（分片）")
+                w, h = mp4_track_size(tdata)
+                check(w == 150 and h == 40,
+                      "转码按 maxHeight 缩放（%dx%d，源 300x80）" % (w, h))
+
+
             # 进度 / 继续观看
             http("POST", base + "/api/videos/progress", token=token,
                  data={"id": first["id"], "positionMs": 600000, "durationMs": 6000000})
@@ -1256,7 +1474,10 @@ def main():
 
         return 0 if not FAILED else 1
     finally:
+        if mock is not None:
+            mock.stop()
         for p in procs:
+
             try:
                 p.terminate()
                 p.wait(timeout=10)
