@@ -38,6 +38,8 @@ public:
     bool Enabled() const { return m_enabled; }
     /** 停止后台线程（应用退出时调用） */
     void Shutdown();
+    /** 热加载规则参数（静默期/历史保留期；阈值由调用方直接读 CConfig） */
+    void ReloadRules();
 
     /**
      * 异步通知（level: info / warn / error）。

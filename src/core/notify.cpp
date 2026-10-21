@@ -83,6 +83,11 @@ void CNotifier::Configure(CApplication& app) {
                mailReady ? (m_smtpHost + ":" + std::to_string(m_smtpPort)).c_str() : "-");
 }
 
+void CNotifier::ReloadRules() {
+    m_silenceSec = CConfig::GetInt("Notify", "silenceSec", 3600);
+    m_historyRetentionDays = CConfig::GetInt("Notify", "historyRetentionDays", 30);
+}
+
 void CNotifier::Shutdown() {
     if(!m_thread.joinable())
         return;

@@ -416,6 +416,41 @@ async function caseInfiniteScroll() {
   eq(panel.querySelector('#galleryMore').textContent, '（已全部加载）', '加载到底的提示');
 }
 
+async function caseSettingsSave() {
+  console.log('系统设置保存（告警规则）');
+  resetNetwork();
+  let saved = null;
+  route('POST', '/api/settings', (u, opts) => {
+    saved = JSON.parse(opts.body);
+    return makeResponse({ ok: true, applied: ['notify'] });
+  });
+  const panel = makeEl('sysPanel');
+  await context.renderSystem(panel);
+  await tick();
+
+  ok(panel.innerHTML.indexOf('setDiskFree') >= 0, '设置页出现磁盘告警阈值');
+  ok(panel.innerHTML.indexOf('setSilence') >= 0, '设置页出现通知静默期');
+  ok(panel.innerHTML.indexOf('通知历史') >= 0, '设置页出现通知历史区块');
+
+  panel.querySelector('#setDiskFree').value = '15';
+  panel.querySelector('#setSmartWarn').checked = false;
+  panel.querySelector('#setSilence').value = '600';
+  panel.querySelector('#setNotifyDays').value = '7';
+  const save = panel.querySelector('#saveSettings');
+  ok(typeof save.onclick === 'function', '保存按钮已绑定');
+  if (typeof save.onclick === 'function') {
+    await save.onclick();
+    await tick();
+  }
+  ok(saved !== null, '保存时发出 /api/settings 请求');
+  if (saved) {
+    eq(saved.diskFreePercent, 15, '提交磁盘阈值');
+    eq(saved.smartWarn, 0, '提交 SMART 告警开关（false→0）');
+    eq(saved.silenceSec, 600, '提交静默期');
+    eq(saved.historyRetentionDays, 7, '提交历史保留天数');
+  }
+}
+
 async function caseAlbumClickState() {
   console.log('相册切换状态');
   resetNetwork();
@@ -442,6 +477,7 @@ async function caseAlbumClickState() {
   await caseLoginSuccess();
   await caseUnauthorized();
   await caseInfiniteScroll();
+  await caseSettingsSave();
   await caseAlbumClickState();
 
   console.log('汇总：' + passed + ' 通过，' + failed + ' 失败');

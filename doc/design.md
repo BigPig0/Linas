@@ -559,6 +559,13 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 
 ### 通知与指标的长期存储
 
+- **界面可配**：系统页新增「磁盘告警阈值 / 告警规则（SMART 失败、SMART 告警、备份失败）/
+  通知静默期 / 通知历史保留期」，走 `GET/POST /api/settings` 的 `notify` 段，
+  保存即写回 `[Notify]` 并热应用（`CNotifier::ReloadRules`），无需重启。
+  阈值在健康检查时读取，所以改完下一次 `/api/health` 就按新规则判定。
+- **通知历史可视化**：系统页展示最近 50 条通知（时间/级别/标题与内容/是否送达/错误说明），
+  可刷新；数据来自 `notify_log`，保留期由上面的设置控制。
+
 - **通知历史**：`notify_log` 表（ts/level/title/body/ok/error）——通知入队时写一行，
   发送完成后回填结果（webhook 的 HTTP 状态/错误）。此前告警只发出去就没了，
   事后无法追查「到底告警了什么、为什么」。

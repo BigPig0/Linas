@@ -974,6 +974,21 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
         cJSON_AddNumberToObject(web, "sessionTtl", CConfig::GetInt("Web", "sessionTtl", 86400));
         cJSON_AddItemToObject(root, "web", web);
 
+        cJSON* notifyObj = cJSON_CreateObject();
+        cJSON_AddNumberToObject(notifyObj, "diskFreePercent",
+                                CConfig::GetInt("Notify", "diskFreePercent", 10));
+        cJSON_AddBoolToObject(notifyObj, "smartFail",
+                              CConfig::GetBool("Notify", "smartFail", true));
+        cJSON_AddBoolToObject(notifyObj, "smartWarn",
+                              CConfig::GetBool("Notify", "smartWarn", true));
+        cJSON_AddBoolToObject(notifyObj, "backupFail",
+                              CConfig::GetBool("Notify", "backupFail", true));
+        cJSON_AddNumberToObject(notifyObj, "silenceSec",
+                                CConfig::GetInt("Notify", "silenceSec", 3600));
+        cJSON_AddNumberToObject(notifyObj, "historyRetentionDays",
+                                CConfig::GetInt("Notify", "historyRetentionDays", 30));
+        cJSON_AddItemToObject(root, "notify", notifyObj);
+
         cJSON* authObj = cJSON_CreateObject();
         cJSON_AddNumberToObject(authObj, "auditRetentionDays",
                                 CConfig::GetInt("Auth", "auditRetentionDays", 90));
@@ -1108,6 +1123,45 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
         values.push_back(webValues);
     }
 
+    CConfigWriter::SectionValues notifyValues{"Notify", {}};
+    if(hasField("diskFreePercent")) {
+        const int pct = jsonNumber("diskFreePercent", 10);
+        if(pct < 0 || pct > 100) {
+            SendError(response, 400, "磁盘告警阈值需为 0-100（0=不检查）");
+            return;
+        }
+        notifyValues.second.push_back({"diskFreePercent", std::to_string(pct)});
+    }
+    if(hasField("smartFail"))
+        notifyValues.second.push_back({"smartFail",
+                                       jsonNumber("smartFail", 1) != 0 ? "true" : "false"});
+    if(hasField("smartWarn"))
+        notifyValues.second.push_back({"smartWarn",
+                                       jsonNumber("smartWarn", 1) != 0 ? "true" : "false"});
+    if(hasField("backupFail"))
+        notifyValues.second.push_back({"backupFail",
+                                       jsonNumber("backupFail", 1) != 0 ? "true" : "false"});
+    if(hasField("silenceSec")) {
+        const int sec = jsonNumber("silenceSec", 3600);
+        if(sec < 0 || sec > 7 * 86400) {
+            SendError(response, 400, "通知静默期需为 0-604800 秒（0=不静默）");
+            return;
+        }
+        notifyValues.second.push_back({"silenceSec", std::to_string(sec)});
+    }
+    if(hasField("historyRetentionDays")) {
+        const int days = jsonNumber("historyRetentionDays", 30);
+        if(days < 0 || days > 3650) {
+            SendError(response, 400, "通知历史保留期需为 0-3650 天（0=永久）");
+            return;
+        }
+        notifyValues.second.push_back({"historyRetentionDays", std::to_string(days)});
+    }
+    if(!notifyValues.second.empty()) {
+        changed.push_back("notify");
+        values.push_back(notifyValues);
+    }
+
     CConfigWriter::SectionValues authValues{"Auth", {}};
     if(hasField("auditRetentionDays")) {
         const int days = jsonNumber("auditRetentionDays", 90);
@@ -1150,6 +1204,10 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
     if(auto* storage = dynamic_cast<CStorageManager*>(m_app->FindModule("storage")))
         storage->ReloadSettings(error);
     m_sessionTtl = CConfig::GetInt("Web", "sessionTtl", m_sessionTtl);
+    if(!notifyValues.second.empty()) {
+        CConfig::Reload();
+        CNotifier::Instance().ReloadRules();
+    }
     if(!authValues.second.empty()) {
         if(auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"))) {
             CConfig::Reload();
