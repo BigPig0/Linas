@@ -19,6 +19,34 @@ const state = {
 };
 const isAdmin = () => state.role === 'admin';
 
+/*==================== 主题（深色/浅色） ====================*/
+const THEME_KEY = 'linas_theme';
+
+function currentTheme() {
+  return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+}
+
+/** 应用主题；persist=true 时才写 localStorage（首屏恢复不重复写） */
+function applyTheme(theme, persist) {
+  const dark = theme === 'dark';
+  document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+  const btn = document.getElementById('themeBtn');
+  if (btn) {
+    btn.textContent = dark ? '☀' : '🌙';
+    btn.title = dark ? '切换到浅色模式' : '切换到深色模式';
+  }
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', dark ? '#14161a' : '#f4f5f7');
+  if (persist) {
+    try { localStorage.setItem(THEME_KEY, dark ? 'dark' : 'light'); }
+    catch (e) { /* 隐私模式禁用存储时忽略 */ }
+  }
+}
+
+function toggleTheme() {
+  applyTheme(currentTheme() === 'dark' ? 'light' : 'dark', true);
+}
+
 let ws = null;
 
 function connectWS() {
@@ -475,8 +503,8 @@ function svgTrend(points, opts = {}) {
   const grid = [0, 0.5, 1].map(f => {
     const y = padY + f * (h - padY - 12);
     const v = hi - f * (hi - lo);
-    return `<line x1="${padX}" y1="${y.toFixed(1)}" x2="${w - 12}" y2="${y.toFixed(1)}" stroke="#e5e7eb" stroke-width="1"/>` +
-           `<text x="${padX - 6}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="10" fill="#888">${fmt(v)}</text>`;
+    return `<line class="chart-grid" x1="${padX}" y1="${y.toFixed(1)}" x2="${w - 12}" y2="${y.toFixed(1)}" stroke-width="1"/>` +
+           `<text class="chart-label" x="${padX - 6}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="10">${fmt(v)}</text>`;
   }).join('');
   const last = points[points.length - 1].value;
   return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" style="width:100%;height:${h}px">` +
@@ -484,8 +512,8 @@ function svgTrend(points, opts = {}) {
     `<path d="${area}" fill="${color}" opacity="0.12"/>` +
     `<path d="${line}" fill="none" stroke="${color}" stroke-width="2"/>` +
     `<circle cx="${X(t1).toFixed(1)}" cy="${Y(last).toFixed(1)}" r="3" fill="${color}"/>` +
-    `<text x="${padX}" y="${h - 4}" font-size="10" fill="#888">${fmtTime(t0)}</text>` +
-    `<text x="${w - 12}" y="${h - 4}" text-anchor="end" font-size="10" fill="#888">${fmtTime(t1)}</text>` +
+    `<text class="chart-label" x="${padX}" y="${h - 4}" font-size="10">${fmtTime(t0)}</text>` +
+    `<text class="chart-label" x="${w - 12}" y="${h - 4}" text-anchor="end" font-size="10">${fmtTime(t1)}</text>` +
     `</svg>`;
 }
 
@@ -3187,6 +3215,8 @@ $('loginForm').addEventListener('submit', async (e) => {
 });
 
 $('logoutBtn').addEventListener('click', logout);
+$('themeBtn').addEventListener('click', toggleTheme);
+applyTheme(currentTheme(), false);   // 首屏主题已由 index.html 内联脚本设置，这里只同步图标
 
 /*==================== 个人资料 / 修改密码 ====================*/
 

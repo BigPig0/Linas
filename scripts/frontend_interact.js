@@ -64,8 +64,9 @@ function makeEl(id) {
     },
     appendChild(child) { this.children.push(child); return child; },
     removeChild() {},
-    setAttribute() {},
-    getAttribute() { return ''; },
+    __attrs: {},
+    setAttribute(k, v) { this.__attrs[k] = String(v); },
+    getAttribute(k) { return this.__attrs[k] === undefined ? '' : this.__attrs[k]; },
     addEventListener(type, fn) { this.__handlers[type] = fn; },
     removeEventListener() {},
     // 同一节点上的同一选择器返回稳定引用：交互测试要读回渲染函数写入的文案
@@ -806,7 +807,33 @@ async function caseMediaMultiSelect() {
   eq(state.mediaSelect, false, '退出多选模式');
 }
 
-function caseMediaCaption() {  console.log('媒体卡片标题');
+function caseThemeToggle() {
+  console.log('主题切换');
+  localStorageStub.removeItem('linas_theme');
+  const root = documentStub.documentElement;
+  const btn = getEl('themeBtn');
+  const meta = documentStub.querySelector('meta[name="theme-color"]');
+
+  context.applyTheme('dark', true);
+  eq(root.getAttribute('data-theme'), 'dark', '应用深色主题');
+  eq(localStorageStub.getItem('linas_theme'), 'dark', '深色选择写入 localStorage');
+  eq(btn.textContent, '☀', '深色下按钮显示太阳');
+  ok(btn.title.indexOf('浅色') >= 0, '深色下提示切换到浅色');
+  eq(meta.getAttribute('content'), '#14161a', '同步移动端 theme-color');
+
+  context.applyTheme('light', false);
+  eq(root.getAttribute('data-theme'), 'light', '应用浅色主题');
+  eq(localStorageStub.getItem('linas_theme'), 'dark', 'persist=false 不改存储');
+  eq(btn.textContent, '🌙', '浅色下按钮显示月亮');
+
+  context.toggleTheme();
+  eq(root.getAttribute('data-theme'), 'dark', 'toggleTheme 切到深色');
+  eq(localStorageStub.getItem('linas_theme'), 'dark', '切换后持久化');
+  context.applyTheme('light', true);   // 复位，避免影响后续用例
+}
+
+function caseMediaCaption() {
+  console.log('媒体卡片标题');
   const html = context.mediaCaptionHtml({ name: '<x>.jpg', format: 'jpg', size: 1024,
     tags: ['家人', '<b>'], ai: ['cat'] });
   ok(html.indexOf('&lt;x&gt;.jpg') >= 0, '文件名被转义');
@@ -830,6 +857,7 @@ function caseMediaCaption() {  console.log('媒体卡片标题');
   await caseBackupVerify();
   await caseUploadAndSwipe();
   await caseMediaMultiSelect();
+  caseThemeToggle();
   caseMediaCaption();
 
   console.log('汇总：' + passed + ' 通过，' + failed + ' 失败');

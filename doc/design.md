@@ -1032,7 +1032,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - 顺带修复：相册列表视图此前只绑定「立即扫描」，上传/重复文件/图库管理等按钮点了没反应；
   现统一由 `bindMediaActions()` 在列表与内容两种视图绑定。
 - 自动化：`scripts/frontend_interact.js` 覆盖搜索参数、排序切换、空状态、收藏就地更新、
-  通知/确认框行为（当前 140 项）。
+  通知/确认框行为（当前 150 项）。
 
 ### Web 移动端与上传体验
 
@@ -1047,7 +1047,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - **灯箱手势**：移动端左滑下一张、右滑上一张、下滑关闭；滑动距离/方向/时长
   （>800ms 不触发）由纯函数 `lightboxSwipeAction()` 判定，便于单测；视频/音频控件上的
   触摸不拦截，`touch-action: pan-y pinch-zoom` 保留纵向滚动与双指缩放。
-- 自动化：`scripts/frontend_interact.js` 覆盖上传进度/失败/取消与手势判定（当前 140 项）。
+- 自动化：`scripts/frontend_interact.js` 覆盖上传进度/失败/取消与手势判定（当前 150 项）。
 
 ### Web 媒体多选与批量操作
 
@@ -1062,8 +1062,25 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   批量操作后重新查询，避免卡片仍显示但已不满足筛选条件；取消收藏导致卡片移除时
   同步从选择集合删除。
 - 自动化：`scripts/frontend_interact.js` 覆盖多选切换、Shift 范围、批量请求体、
-  成功/部分失败就地更新（140 项）；e2e 覆盖批量收藏/追加标签/清空/取消、不存在路径
+  成功/部分失败就地更新（150 项）；e2e 覆盖批量收藏/追加标签/清空/取消、不存在路径
   与非法参数。
+
+### Web 深色主题
+
+- **首屏无闪白**：`index.html` 在 `<link rel="stylesheet">` 之前用内联脚本读取
+  `localStorage.linas_theme`；没有记录时跟随 `prefers-color-scheme`，把 `data-theme`
+  写到 `<html>` 上。app.js 只负责同步按钮图标，避免脚本加载前先渲染一帧浅色。
+- **变量化配色**：新增 `--bg-soft/--accent-action/--danger/--good/--warn/--ai/--shadow`
+  等变量，卡片、输入框、表格、弹窗、toast、趋势卡片、状态色全部走变量；深色主题在
+  `html[data-theme="dark"]` 覆盖，并用 `color-scheme: dark` 让滚动条与原生控件跟随。
+  按钮底色单独用 `--accent-action`（保证白字对比度），文字/描边用更亮的 `--accent`。
+- **局部适配**：缩略图星标在深色下改半透明黑底；SVG 趋势图网格/刻度改用
+  `.chart-grid`/`.chart-label` 类；灯箱、日志区保持原有深色，不随主题反转。
+  顺带补充 `:focus-visible` 键盘焦点描边。
+- **切换与持久化**：头部新增 🌙/☀ 按钮，点击切换并写入 `localStorage`，同时更新
+  `<meta name="theme-color">`（移动端地址栏）；`persist=false` 用于首屏恢复，不重复写。
+- 自动化：`scripts/frontend_interact.js` 覆盖应用/切换/持久化与 `persist=false`
+  （当前 150 项）。
 
 ### WebDAV 大文件流式上传
 
@@ -1305,7 +1322,7 @@ cmake --build build/Linas      # 不加 -j
 
 > 已完成项不再列在此处（见各章节与提交记录）。当前自动化回归：`bash scripts/ci.sh`
 > （uvnetplus 141 用例 + Linas 单测 155 + e2e 292 项 + 通知 8 项 + 前端冒烟 12 页
-> + 前端交互 140 项 + 接口文档覆盖检查 113/113）。
+> + 前端交互 150 项 + 接口文档覆盖检查 113/113）。
 
 - **工程化**：单元测试框架/155 用例、e2e 冒烟（含通知通道）、`scripts/ci.sh`、
   前端冒烟（`scripts/frontend_smoke.js`：在 Node 里加载 app.js 并渲染各页面，
@@ -1316,9 +1333,9 @@ cmake --build build/Linas      # 不加 -j
   （`scripts/package.sh`）、前端静态一致性检查均已落地。
   后续：SMB e2e（需 `impacket`）、覆盖率门槛硬门禁、CI 中周期性跑覆盖率。
 - **媒体**：扫描/识别/EXIF/时长/缩略图（含 HEIC·AVIF）/8 种相册（月/日/地点/类型/格式/人物/物体/场景）/地点反查/原文件 Range/
-  灯箱/标签收藏/重复检测/转封装/文件名搜索与排序 均已实现。
-  后续：人脸/场景识别（需模型依赖，暂缓）、转封装的可选压缩、标签批量操作、
-  时间轴快速定位（年/月跳转）、多选批量操作。
+  灯箱/标签收藏/重复检测/转封装/文件名搜索与排序/多选批量操作 均已实现。
+  后续：人脸/场景识别（需模型依赖，暂缓）、转封装的可选压缩、
+  时间轴快速定位（年/月跳转）。
 - **存储**：池/卷/软硬配额/SMART 明细与阈值/自检/休眠/RAID 状态/卷用量趋势 已实现。
   后续：RAID 组装与停止（需 root 真机）、文件系统创建/格式化、磁盘 LED/定位。
 - **共享**：FTP/FTPS/WebDAV/HTTPS-DAV/SFTP/SMB2（租约/压缩框架/IPC$/发现；WebDAV 已支持
@@ -1335,8 +1352,8 @@ cmake --build build/Linas      # 不加 -j
   指标长期存储 已实现。后续：SQLite `PRAGMA optimize`/`ANALYZE` 定期维护与手动 `VACUUM`、
   健康检查补充缩略图缺失与 DB `quick_check`、HTML 响应的 CSP/X-Frame-Options/Referrer-Policy。
 - **前端体验**：媒体搜索/排序、收藏与标签就地更新、toast 通知、异步确认/输入框、
-  移动端响应式、上传进度/取消、灯箱手势、多选批量操作 已落地。
-  后续：时间轴跳转、相邻预加载、拖拽上传、滚动位置记忆与 URL 状态、暗色模式、
+  移动端响应式、上传进度/取消、灯箱手势、多选批量操作、深色主题 已落地。
+  后续：时间轴跳转、相邻预加载、拖拽上传、滚动位置记忆与 URL 状态、
   骨架屏与全局快捷键。
 - **SMB 真机验收**（条件具备时）：见 `uvnetplus/doc/todo.md`
   （压缩四算法、DFS 含 CREATE+STATUS_REPARSE、持久句柄、MultiChannel、发现显示名、
