@@ -204,6 +204,117 @@ function scrollPageTop() {
     window.scrollTo(0, 0);
 }
 
+/*==================== 全局快捷键 ====================*/
+const SHORTCUT_TABS = HASH_TABS.slice(0, 9);   // Alt+1..9 对应前 9 个页签
+const SEARCH_IDS = { media: 'mediaSearch', video: 'vSearch', music: 'mSearch' };
+
+/** 纯函数：按键 → 动作（便于交互测试）；typing 表示焦点在输入框/下拉中 */
+function shortcutAction(e, typing) {
+  if (!e) return '';
+  if (e.altKey && !e.ctrlKey && !e.metaKey) {
+    const k = String(e.key || '');
+    let slot = (k >= '1' && k <= '9') ? k : '';
+    // macOS 的 Alt+数字会生成特殊字符（如 ¡），用物理键位兜底
+    if (!slot && /^Digit[1-9]$/.test(String(e.code || '')))
+      slot = String(e.code).slice(5);
+    if (slot) return 'tab:' + SHORTCUT_TABS[Number(slot) - 1];
+    if (k.toLowerCase() === 't') return 'theme';
+    return '';
+  }
+  if (typing) return '';
+  if (e.key === '?') return 'help';
+  if (e.key === '/') return 'search';
+  return '';
+}
+
+function isTypingTarget(el) {
+  if (!el) return false;
+  const tag = (el.tagName || '').toLowerCase();
+  return tag === 'input' || tag === 'textarea' || tag === 'select' || !!el.isContentEditable;
+}
+
+function searchInputId(tab) {
+  return SEARCH_IDS[tab] || '';
+}
+
+/** 弹窗/灯箱遮罩打开时，除主题切换外不响应全局快捷键 */
+function anyModalOpen() {
+  if (openModalCount > 0) return true;
+  if (document.getElementById('lightbox')) return true;
+  const list = document.querySelectorAll ? document.querySelectorAll('.modal') : [];
+  for (const m of list) {
+    if (m && m.parentNode && m.style && m.style.display !== 'none') return true;
+  }
+  return false;
+}
+
+function goTab(tab) {
+  if (tab === 'users' && !isAdmin()) { notify('用户页仅管理员可访问'); return; }
+  if (tab === state.tab) return;
+  // 页签切换留一条历史记录；筛选变化仍用 replaceState（由 syncHash 处理）
+  if (typeof history !== 'undefined' && history.pushState) {
+    try { history.pushState({ tab: tab }, '', '#' + tab); } catch (e) { /* 忽略 */ }
+  }
+  loadTab(tab);
+}
+
+function openShortcutHelp() {
+  if (openModalCount > 0 || document.getElementById('shortcutDialog')) return;
+  const dlg = document.createElement('div');
+  dlg.id = 'shortcutDialog';
+  dlg.className = 'modal';
+  dlg.innerHTML =
+    '<div class="modal-box shortcut-box">' +
+    '<h3>键盘快捷键</h3>' +
+    '<table class="shortcuts"><tbody>' +
+    '<tr><td><kbd>Alt</kbd> + <kbd>1</kbd>…<kbd>9</kbd></td><td>切换页签（磁盘 … 用户）</td></tr>' +
+    '<tr><td><kbd>/</kbd></td><td>聚焦相册 / 影视 / 音乐搜索框</td></tr>' +
+    '<tr><td><kbd>?</kbd></td><td>打开本帮助</td></tr>' +
+    '<tr><td><kbd>Alt</kbd> + <kbd>T</kbd></td><td>深色 / 浅色主题</td></tr>' +
+    '<tr><td><kbd>Esc</kbd></td><td>关闭弹窗 / 灯箱</td></tr>' +
+    '</tbody></table>' +
+    '<div class="modal-actions"><button id="shortcutClose" type="button" class="primary">知道了</button></div>' +
+    '</div>';
+  document.body.appendChild(dlg);
+  dlg.style.display = 'flex';
+  const close = () => {
+    document.removeEventListener('keydown', onKey);
+    openModalCount = Math.max(0, openModalCount - 1);
+    dlg.style.display = 'none';
+    if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
+  };
+  const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } };
+  dlg.querySelector('#shortcutClose').onclick = close;
+  dlg.onclick = (e) => { if (e.target === dlg) close(); };
+  document.addEventListener('keydown', onKey);
+  openModalCount++;
+  const btn = dlg.querySelector('#shortcutClose');
+  if (btn && btn.focus) btn.focus();
+}
+
+function handleShortcut(e) {
+  if (!state.token) return;
+  const action = shortcutAction(e, isTypingTarget(e.target));
+  if (!action) return;
+  if (action !== 'theme' && anyModalOpen()) return;
+  if (action.indexOf('tab:') === 0) {
+    e.preventDefault();
+    goTab(action.slice(4));
+  } else if (action === 'theme') {
+    e.preventDefault();
+    toggleTheme();
+  } else if (action === 'help') {
+    e.preventDefault();
+    openShortcutHelp();
+  } else if (action === 'search') {
+    const id = searchInputId(state.tab);
+    if (!id) { notify('当前页没有搜索框'); return; }
+    e.preventDefault();
+    const el = document.getElementById(id);
+    if (el && el.focus) el.focus();
+  }
+}
+
 /*==================== 通知与确认（非阻塞） ====================*/
 
 /* 当前打开的模态框数量：灯箱/播放器的键盘处理要避开弹窗（否则 Esc 会同时关掉两层） */
@@ -3490,6 +3601,7 @@ $('logoutBtn').addEventListener('click', logout);
 $('themeBtn').addEventListener('click', toggleTheme);
 applyTheme(currentTheme(), false);   // 首屏主题已由 index.html 内联脚本设置，这里只同步图标
 initDropUpload();
+document.addEventListener('keydown', handleShortcut);
 
 /*==================== 个人资料 / 修改密码 ====================*/
 
@@ -3680,14 +3792,7 @@ async function renderSecurity(tab) {
   }
 }
 $('refreshBtn').addEventListener('click', () => loadTab(state.tab));
-document.querySelectorAll('.tab').forEach(b => b.addEventListener('click', () => {
-  const tab = b.dataset.tab;
-  // 页签切换留一条历史记录（筛选变化仍用 replaceState，避免刷屏）
-  if (tab !== state.tab && typeof history !== 'undefined' && history.pushState) {
-    try { history.pushState({ tab }, '', '#' + tab); } catch (e) { /* 忽略 */ }
-  }
-  loadTab(tab);
-}));
+document.querySelectorAll('.tab').forEach(b => b.addEventListener('click', () => goTab(b.dataset.tab)));
 
 // 外部修改 hash（书签/手输地址/前进后退）时应用视图状态
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {

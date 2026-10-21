@@ -265,6 +265,16 @@ table.files td:last-child { white-space: nowrap; }
   white-space: pre-line; }
 .modal .modal-actions .danger { background: #dc2626; color: #fff; border-color: #dc2626; }
 
+/* 快捷键帮助 */
+.shortcut-box { min-width: 380px; }
+.shortcut-box table { width: 100%; border-collapse: collapse; }
+.shortcut-box td { padding: 6px 4px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.shortcut-box tr:last-child td { border-bottom: 0; }
+.shortcut-box td:first-child { width: 44%; white-space: nowrap; }
+kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px solid var(--line);
+  border-bottom-width: 2px; border-radius: 4px; background: var(--bg-soft);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; text-align: center; }
+
 /* 上传进度（XHR）：toast 内嵌原生 <progress> */
 .upload-toast { min-width: 260px; align-items: center; }
 .upload-label { word-break: break-all; }
@@ -343,6 +353,7 @@ html[data-theme="dark"] input:-webkit-autofill:focus {
 
   .modal .modal-box { min-width: 0; width: 94vw; max-width: 94vw; padding: 16px; }
   .modal-box.wide { min-width: 0; width: 94vw; max-width: 94vw; }
+  .shortcut-box td:first-child { white-space: normal; }
   .confirm-box { min-width: 0; }
   .modal .modal-actions { flex-wrap: wrap; }
   .modal .modal-actions button { flex: 1 1 auto; }
