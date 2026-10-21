@@ -424,6 +424,28 @@ async function renderStorage(panel) {
   });
 }
 
+/**
+ * 相册内容视图的查询参数（纯函数：不进 DOM，便于单测）。
+ * by = date/day/place/type/format/person/object/scene/label，
+ * album = 该分组下的键（2026-10 / 31.23,121.47 / 1 …）。
+ */
+function albumQuery(by, album, opts = {}) {
+  const q = new URLSearchParams({ limit: String(opts.limit || 120),
+                                 offset: String(opts.offset || 0) });
+  if (opts.lib) q.set('lib', String(opts.lib));
+  if (by === 'date' || by === 'day') q.set('album', album);
+  else if (by === 'place') q.set('place', album);
+  else if (by === 'type')
+    q.set('kind', album === '1' ? 'image' : album === '2' ? 'video'
+                   : album === '3' ? 'audio' : '');
+  else if (by === 'format') q.set('format', album);
+  else if (by === 'person') q.set('person', album);
+  else if (by === 'object' || by === 'scene' || by === 'label') q.set('ai', by + ':' + album);
+  if (opts.fav) q.set('fav', '1');
+  if (opts.tag) q.set('tag', opts.tag);
+  return q;
+}
+
 async function renderMedia(panel, promise) {
   const files = await promise;
   const by = state.albumBy || 'date';
@@ -501,17 +523,8 @@ async function renderMedia(panel, promise) {
 
   // 相册内容视图（按同一组键过滤）
   // 分页 + 滚动加载：大相册（几千张）也不会一次性渲染，避免卡顿
-  const PAGE = 120;
-  const q = new URLSearchParams({ limit: String(PAGE), offset: '0' });
-  if (state.mediaLib) q.set('lib', String(state.mediaLib));
-  if (by === 'date' || by === 'day') q.set('album', album);
-  else if (by === 'place') q.set('place', album);
-  else if (by === 'type') q.set('kind', album === '1' ? 'image' : album === '2' ? 'video' : album === '3' ? 'audio' : '');
-  else if (by === 'format') q.set('format', album);
-  else if (by === 'person') q.set('person', album);
-  else if (by === 'object' || by === 'scene' || by === 'label') q.set('ai', by + ':' + album);
-  if (state.mediaFav) q.set('fav', '1');
-  if (state.mediaTag) q.set('tag', state.mediaTag);
+  const q = albumQuery(by, album, { lib: state.mediaLib, fav: state.mediaFav,
+                                    tag: state.mediaTag });
 
   const thumbOf = (f) => f.thumb
     ? `/api/media/thumb?path=${encodeURIComponent(f.thumb)}&ticket=${encodeURIComponent(state.ticket || '')}`
