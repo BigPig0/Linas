@@ -1133,7 +1133,7 @@ def main():
         code, body, _ = http("POST", base + "/api/backup/tasks", token=token,
                              data={"name": "e2e_bk", "source": media,
                                    "target": os.path.join(work, "backup"),
-                                   "interval": 0, "enabled": True})
+                                   "interval": 0, "verify": True, "enabled": True})
         check(code == 201, "创建备份任务")
         http("POST", base + "/api/backup/run", token=token, data={"name": "e2e_bk"})
         backed_up = False
@@ -1145,6 +1145,13 @@ def main():
                 backed_up = task.get("copied", 0) > 0
                 break
         check(backed_up, "备份执行完成（有复制）")
+        check(task.get("verified", 0) == task.get("copied", 0) and task.get("verified", 0) > 0,
+              "复制时同步算摘要并回读目标校验（verify）")
+        # 清单里应记录内容摘要（40 位十六进制），供后续 compareContent/增量校验使用
+        index_path = os.path.join(work, "backup", ".linas-backup-index")
+        index_text = open(index_path, encoding="utf-8").read() if os.path.exists(index_path) else ""
+        check(any(len(f.split("\t")[2]) == 40 for f in index_text.splitlines() if len(f.split("\t")) >= 4),
+              "备份清单记录文件摘要")
         code, body, _ = http("GET", base + "/api/backup/browse?task=e2e_bk", token=token)
         entries = json.loads(body).get("entries", [])
         check(code == 200 and any(e["name"] == "docs" for e in entries), "浏览备份根目录")

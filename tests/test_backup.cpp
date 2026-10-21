@@ -38,17 +38,32 @@ TEST_CASE(Backup_IndexPathUnderTarget) {
 
 TEST_CASE(Backup_IndexSaveAndLoadRoundTrip) {
     CBackupIndex::Map index;
-    index["a.txt"] = {1000, 5};
-    index["dir/b.bin"] = {2000, 123456};
+    index["a.txt"] = {1000, 5, ""};
+    index["dir/b.bin"] = {2000, 123456, "0123456789abcdef0123456789abcdef01234567"};
     CHECK(CBackupIndex::Save(kIndexPath, index));
 
     CBackupIndex::Map loaded;
     CHECK(CBackupIndex::Load(kIndexPath, loaded));
     CHECK_EQ(loaded.size(), static_cast<size_t>(2));
-    CHECK_EQ(loaded["a.txt"].first, static_cast<int64_t>(1000));
-    CHECK_EQ(loaded["a.txt"].second, static_cast<uint64_t>(5));
-    CHECK_EQ(loaded["dir/b.bin"].second, static_cast<uint64_t>(123456));
+    CHECK_EQ(loaded["a.txt"].mtime, static_cast<int64_t>(1000));
+    CHECK_EQ(loaded["a.txt"].size, static_cast<uint64_t>(5));
+    CHECK_EQ(loaded["a.txt"].sha1, std::string(""));   // 无摘要 → 不写该列
+    CHECK_EQ(loaded["dir/b.bin"].size, static_cast<uint64_t>(123456));
+    CHECK_EQ(loaded["dir/b.bin"].sha1,
+             std::string("0123456789abcdef0123456789abcdef01234567"));
     CHECK(!fs::exists(kIndexPath + ".tmp"));           // 原子写：无残留
+    fs::remove(kIndexPath);
+}
+
+TEST_CASE(Backup_IndexLoadsLegacyFormatWithoutSha1) {
+    // 旧清单只有 mtime\tsize\tpath：升级后必须照旧能读（否则会全量重传）
+    WriteText(kIndexPath, "1700000000\t42\tphotos/old.jpg\n");
+    CBackupIndex::Map loaded;
+    CHECK(CBackupIndex::Load(kIndexPath, loaded));
+    CHECK_EQ(loaded.size(), static_cast<size_t>(1));
+    CHECK_EQ(loaded["photos/old.jpg"].mtime, static_cast<int64_t>(1700000000));
+    CHECK_EQ(loaded["photos/old.jpg"].size, static_cast<uint64_t>(42));
+    CHECK(loaded["photos/old.jpg"].sha1.empty());
     fs::remove(kIndexPath);
 }
 
