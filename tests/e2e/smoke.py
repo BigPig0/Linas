@@ -363,6 +363,12 @@ def main():
     for name in ("dup_a.jpg", "dup_b.jpg"):
         with open(os.path.join(media, name), "wb") as f:
             f.write(dup_bytes)
+    # 同尺寸、首尾相同、中间不同：快速哈希预筛会放行，但整文件 SHA1 必须区分开
+    head = b"\x00" * (256 * 1024)
+    tail = b"\x00" * (256 * 1024)
+    for name, mid in (("mid_a.jpg", b"\x11"), ("mid_b.jpg", b"\x22")):
+        with open(os.path.join(media, name), "wb") as f:
+            f.write(bytes.fromhex("ffd8ffe000104a4649460001") + head + mid * 4096 + tail)
     fixtures_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fixtures")
     exif_fixture = os.path.join(fixtures_dir, "exif_gps.jpg")
     if os.path.exists(exif_fixture):
@@ -619,6 +625,9 @@ def main():
         dup_group = next((g for g in groups
                           if {"dup_a.jpg", "dup_b.jpg"} <= {p.split("/")[-1] for p in g["files"]}),
                          None)
+        check(not any({"mid_a.jpg", "mid_b.jpg"} <= {p.split("/")[-1] for p in g["files"]}
+                      for g in groups),
+              "同尺寸首尾相同但中间不同 → 不判为重复")
         check(dup_group is not None, "重复检测识别同一内容（dup_a/dup_b）")
         if dup_group:
             victim = next(p for p in dup_group["files"] if p.endswith("dup_b.jpg"))
