@@ -12,7 +12,10 @@ const state = {
   albumKey: '',      // 已选相册（空 = 显示相册列表）
   mediaQ: '',        // 媒体搜索词（空 = 不搜索）
   mediaOrder: 'time_desc', // 媒体排序：time_desc/time_asc/name/size_desc
-  mediaTotal: 0      // 当前筛选条件下的总数（收藏/翻页时就地更新）
+  mediaTotal: 0,     // 当前筛选条件下的总数（收藏/翻页时就地更新）
+  mediaSelect: false,     // 多选模式（点击卡片=选择，不打开灯箱）
+  mediaSelected: {},      // path -> true（只存当前视图已加载的条目）
+  mediaAnchor: null       // Shift 范围选择的锚点（已加载列表下标）
 };
 const isAdmin = () => state.role === 'admin';
 
@@ -754,7 +757,10 @@ async function toggleMediaFavorite(panel, btn) {
 function removeMediaItem(panel, idx) {
   const items = state.mediaItems || [];
   if (idx < 0 || idx >= items.length) return;
+  const removedPath = items[idx].path;
   items.splice(idx, 1);
+  if (state.mediaSelected) delete state.mediaSelected[removedPath];
+  state.mediaAnchor = null;
   state.mediaTotal = Math.max(0, (state.mediaTotal || 0) - 1);
   const grid = panel.querySelector('#galleryGrid');
   if (grid) {
@@ -773,6 +779,7 @@ function removeMediaItem(panel, idx) {
   }
   const stat = panel.querySelector('#galleryStat');
   if (stat) stat.textContent = `共 ${state.mediaTotal || 0} 项（已显示 ${items.length}）`;
+  if (state.mediaSelect) updateMediaSelectionUi(panel);
 }
 
 /** 卡片标题：列表渲染与标签就地更新共用 */
@@ -781,6 +788,150 @@ function mediaCaptionHtml(f) {
     `${f.duration ? ' · ' + humanDuration(f.duration) : ''}</small>` +
     ((f.tags && f.tags.length) ? `<br><span class="tags">${esc(f.tags.join(' / '))}</span>` : '') +
     ((f.ai && f.ai.length) ? `<br><span class="ai">${esc(f.ai.join(' · '))}</span>` : '');
+}
+
+/*================ 媒体多选：收藏 / 标签（批量接口） ================*/
+
+function clearMediaSelection() {
+  state.mediaSelected = {};
+  state.mediaAnchor = null;
+}
+
+function updateMediaSelectionUi(panel) {
+  const items = state.mediaItems || [];
+  const selected = state.mediaSelected || {};
+  const count = Object.keys(selected).length;
+  const bar = panel.querySelector('#selectBar');
+  if (bar) {
+    bar.hidden = !state.mediaSelect;
+    const countEl = bar.querySelector('#selCount');
+    if (countEl) countEl.textContent = `已选 ${count} 项`;
+    const all = bar.querySelector('#selAllBtn');
+    if (all) all.textContent = (items.length > 0 && count >= items.length)
+      ? '取消全选' : '全选已加载';
+  }
+  const grid = panel.querySelector('#galleryGrid');
+  if (grid) grid.classList.toggle('selecting', state.mediaSelect);
+  panel.querySelectorAll('[data-media-idx]').forEach(el => {
+    const f = items[Number(el.dataset.mediaIdx)];
+    el.classList.toggle('selected', !!(f && selected[f.path]));
+  });
+  const btn = panel.querySelector('#multiSelectBtn');
+  if (btn) btn.textContent = state.mediaSelect ? '退出多选' : '多选';
+}
+
+function toggleMediaSelectMode(panel) {
+  state.mediaSelect = !state.mediaSelect;
+  clearMediaSelection();
+  updateMediaSelectionUi(panel);
+}
+
+/** 点击卡片：多选模式下切换选中；Shift 点击按范围选择/取消 */
+function toggleMediaSelection(index, shiftKey, panel) {
+  const items = state.mediaItems || [];
+  if (!items[index]) return;
+  const anchor = state.mediaAnchor;
+  if (shiftKey && anchor !== null && anchor !== undefined && items[anchor]) {
+    const from = Math.min(anchor, index);
+    const to = Math.max(anchor, index);
+    const select = !state.mediaSelected[items[index].path];
+    for (let i = from; i <= to; ++i) {
+      if (select) state.mediaSelected[items[i].path] = true;
+      else delete state.mediaSelected[items[i].path];
+    }
+  } else {
+    const path = items[index].path;
+    if (state.mediaSelected[path]) delete state.mediaSelected[path];
+    else state.mediaSelected[path] = true;
+    state.mediaAnchor = index;
+  }
+  updateMediaSelectionUi(panel);
+}
+
+/** 批量操作：批量接口逐项校验权限，失败项单独返回 */
+async function runMediaBatch(panel, action, tags) {
+  const paths = Object.keys(state.mediaSelected || {});
+  if (!paths.length) {
+    notify('先选择媒体');
+    return;
+  }
+  const label = { favorite: '收藏', unfavorite: '取消收藏',
+                  addTags: '加标签', clearTags: '清空标签' }[action] || action;
+  let result;
+  try {
+    result = await (await api('/api/media/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, paths, tags: tags || [] })
+    })).json();
+  } catch (e) {
+    notify(label + '失败：' + e);
+    return;
+  }
+  const failedSet = new Set(result.failed || []);
+  const successSet = new Set(paths.filter(p => !failedSet.has(p)));
+  for (const f of (state.mediaItems || [])) {
+    if (!successSet.has(f.path)) continue;
+    if (action === 'favorite') f.favorite = true;
+    else if (action === 'unfavorite') f.favorite = false;
+    else if (action === 'addTags')
+      f.tags = Array.from(new Set((f.tags || []).concat(tags || [])));
+    else if (action === 'clearTags') f.tags = [];
+  }
+  panel.querySelectorAll('[data-media-idx]').forEach(el => {
+    const f = (state.mediaItems || [])[Number(el.dataset.mediaIdx)];
+    if (!f || !successSet.has(f.path)) return;
+    const star = el.querySelector('.star');
+    if (star) {
+      star.classList.toggle('on', !!f.favorite);
+      star.textContent = f.favorite ? '★' : '☆';
+    }
+    const cap = el.querySelector('figcaption');
+    if (cap) cap.innerHTML = mediaCaptionHtml(f);
+  });
+  const failed = (result.failed || []).length;
+  notify(`${label}：成功 ${result.updated} 项` + (failed ? `，${failed} 项失败` : ''));
+  // 收藏/标签过滤视图里，批量结果可能不再满足筛选条件 → 重新查询
+  if (state.mediaFav || state.mediaTag) refreshMedia();
+}
+
+function bindSelectBar(panel) {
+  const bar = panel.querySelector('#selectBar');
+  if (!bar) return;
+  const on = (id, fn) => {
+    const el = bar.querySelector(id);
+    if (el) el.onclick = fn;
+  };
+  on('#selAllBtn', () => {
+    const items = state.mediaItems || [];
+    const count = Object.keys(state.mediaSelected || {}).length;
+    if (count >= items.length) clearMediaSelection();
+    else {
+      state.mediaSelected = {};
+      for (const f of items) state.mediaSelected[f.path] = true;
+      state.mediaAnchor = null;
+    }
+    updateMediaSelectionUi(panel);
+  });
+  on('#selNoneBtn', () => { clearMediaSelection(); updateMediaSelectionUi(panel); });
+  on('#selFavBtn', () => runMediaBatch(panel, 'favorite'));
+  on('#selUnfavBtn', () => runMediaBatch(panel, 'unfavorite'));
+  on('#selClearTagBtn', () => runMediaBatch(panel, 'clearTags'));
+  on('#selTagBtn', async () => {
+    if (!Object.keys(state.mediaSelected || {}).length) {
+      notify('先选择媒体');
+      return;
+    }
+    const input = await modalPrompt('追加标签（用逗号分隔）', '', { title: '批量加标签' });
+    if (input === null) return;
+    const tags = input.split(',').map(t => t.trim()).filter(Boolean);
+    if (!tags.length) {
+      notify('没有输入标签');
+      return;
+    }
+    runMediaBatch(panel, 'addTags', tags);
+  });
+  updateMediaSelectionUi(panel);
 }
 
 /** 刷新后把焦点还给原来的控件（搜索框/下拉），避免输入被打断 */
@@ -799,6 +950,7 @@ async function renderMedia(panel, promise, opts = {}) {
   const by = state.albumBy || 'date';
   const album = state.albumKey || '';
   const keyword = (state.mediaQ || '').trim();
+  clearMediaSelection();          // 视图/筛选变化后旧选择不再可见
 
   if (!opts.lite) {
     try {
@@ -836,6 +988,7 @@ async function renderMedia(panel, promise, opts = {}) {
     (keyword
       ? '<button id="mediaSearchClear">清除搜索</button>'
       : (album ? `<button id="albumClear">返回相册（当前：${esc(album)}）</button>` : '')) +
+    ((album || keyword) ? `<button id="multiSelectBtn">${state.mediaSelect ? '退出多选' : '多选'}</button>` : '') +
     '<button id="dedupBtn">重复文件</button>' +
     '<button id="albumUploadBtn" title="上传到收件箱，系统会按拍摄时间归档到 YYYY/MM">上传到相册</button>' +
     '<input id="albumUploadInput" type="file" accept="image/*,video/*" multiple hidden>' +
@@ -849,6 +1002,7 @@ async function renderMedia(panel, promise, opts = {}) {
 
   if (!album && !keyword) {
     // 相册列表视图
+    state.mediaSelect = false;   // 多选只作用于相册内容/搜索结果
     let albums = [];
     try {
       albums = await (await api(`/api/media/albums?by=${by}` +
@@ -909,7 +1063,13 @@ async function renderMedia(panel, promise, opts = {}) {
   const bindItems = (root) => {
     root.querySelectorAll('[data-media-idx]:not([data-bound])').forEach(el => {
       el.dataset.bound = '1';
-      el.onclick = () => openLightbox(Number(el.dataset.mediaIdx));
+      el.onclick = (e) => {
+        if (state.mediaSelect) {
+          toggleMediaSelection(Number(el.dataset.mediaIdx), e.shiftKey, panel);
+          return;
+        }
+        openLightbox(Number(el.dataset.mediaIdx));
+      };
     });
     root.querySelectorAll('[data-fav]:not([data-fav-bound])').forEach(btn => {
       btn.dataset.favBound = '1';
@@ -950,6 +1110,16 @@ async function renderMedia(panel, promise, opts = {}) {
     return;
   }
 
+  html += '<div id="selectBar" class="select-bar"' + (state.mediaSelect ? '' : ' hidden') + '>' +
+    '<b id="selCount">已选 0 项</b>' +
+    '<button id="selAllBtn">全选已加载</button>' +
+    '<button id="selNoneBtn">清空</button>' +
+    '<button id="selFavBtn">收藏</button>' +
+    '<button id="selUnfavBtn">取消收藏</button>' +
+    '<button id="selTagBtn">加标签…</button>' +
+    '<button id="selClearTagBtn">清空标签</button>' +
+    '<span class="muted">Shift 点击选择范围</span>' +
+    '</div>';
   html += '<div class="gallery" id="galleryGrid">' + items.map(itemHtml).join('') + '</div>';
   html += '<div id="galleryMore" class="muted" style="padding:10px 0">' +
     (items.length < total ? '向下滚动加载更多…' : '') + '</div>';
@@ -957,6 +1127,7 @@ async function renderMedia(panel, promise, opts = {}) {
   bindMediaToolbar(panel, by);
   bindMediaActions(panel, by);
   bindItems(panel);
+  bindSelectBar(panel);
   restoreMediaFocus(panel, opts);
 
   let loading = false;
@@ -977,6 +1148,7 @@ async function renderMedia(panel, promise, opts = {}) {
       while (holder.firstChild) grid.appendChild(holder.firstChild);
       state.mediaItems.push.apply(state.mediaItems, list);
       bindItems(panel);
+      updateMediaSelectionUi(panel);
       const stat = panel.querySelector('#galleryStat');
       if (stat) stat.textContent = `共 ${state.mediaTotal} 项（已显示 ${state.mediaItems.length}）`;
       more.textContent = state.mediaItems.length >= state.mediaTotal
@@ -2323,6 +2495,8 @@ function bindMediaToolbar(panel, by) {
     state.mediaOrder = order.value;
     refreshMedia({ focusId: 'mediaOrder' });
   };
+  const multi = panel.querySelector('#multiSelectBtn');
+  if (multi) multi.onclick = () => toggleMediaSelectMode(panel);
   const search = panel.querySelector('#mediaSearch');
   if (search) {
     const apply = () => {

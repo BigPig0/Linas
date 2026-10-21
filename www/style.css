@@ -224,6 +224,22 @@ table.files td:last-child { white-space: nowrap; }
 /* 灯箱手势：纵向留给页面/缩放，横向手势交给 JS 翻页 */
 #lightbox .lb-stage { touch-action: pan-y pinch-zoom; }
 
+/* 媒体多选：吸顶操作条 + 卡片勾选标记 */
+.select-bar { position: sticky; top: 0; z-index: 20; display: flex; flex-wrap: wrap;
+  align-items: center; gap: 8px; padding: 8px 10px; margin: 8px 0 10px;
+  background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+  box-shadow: 0 2px 10px rgba(0,0,0,.06); }
+.select-bar[hidden] { display: none; }
+.select-bar b { font-size: 13px; }
+.select-bar button { padding: 5px 9px; font-size: 13px; }
+.gallery.selecting .item { user-select: none; }
+.gallery.selecting .item::after { content: ''; position: absolute; top: 6px; left: 6px;
+  width: 22px; height: 22px; border: 2px solid #fff; border-radius: 50%;
+  background: rgba(0,0,0,.35); box-shadow: 0 1px 4px rgba(0,0,0,.45); }
+.gallery.selecting .item.selected { outline: 3px solid var(--accent); outline-offset: -3px; }
+.gallery.selecting .item.selected::after { content: '✓'; color: #fff; background: var(--accent);
+  text-align: center; line-height: 20px; font-size: 13px; font-weight: 700; }
+
 /* ---------- 移动端（≤720px）：导航横滑、表格横滚、弹窗收窄 ---------- */
 @media (max-width: 720px) {
   header { flex-wrap: wrap; gap: 8px; padding: 10px 12px; }

@@ -744,6 +744,68 @@ async function caseUploadAndSwipe() {
   eq(context.lightboxSwipeAction(-90, 10, 1200), null, '慢速拖动不触发');
 }
 
+async function caseMediaMultiSelect() {
+  console.log('媒体多选批量操作');
+  resetNetwork();
+  const panel = makeEl('mediaMultiPanel');
+  const state = context.__state;
+  state.mediaItems = [
+    { path: '/m/a.jpg', name: 'a.jpg', favorite: false, tags: ['old'], format: 'jpg', size: 10 },
+    { path: '/m/b.jpg', name: 'b.jpg', favorite: false, tags: [], format: 'jpg', size: 20 },
+    { path: '/m/c.jpg', name: 'c.jpg', favorite: false, tags: [], format: 'jpg', size: 30 },
+  ];
+  state.mediaTotal = 3;
+  state.mediaSelect = false;
+  state.mediaSelected = {};
+  state.mediaAnchor = null;
+  state.mediaFav = false;
+  state.mediaTag = '';
+
+  context.toggleMediaSelectMode(panel);
+  eq(state.mediaSelect, true, '进入多选模式');
+  eq(Object.keys(state.mediaSelected).length, 0, '进入时清空选择');
+
+  context.toggleMediaSelection(0, false, panel);
+  eq(Object.keys(state.mediaSelected).length, 1, '点击选中一项');
+  context.toggleMediaSelection(2, true, panel);
+  eq(Object.keys(state.mediaSelected).length, 3, 'Shift 点击选中范围');
+  context.toggleMediaSelection(1, false, panel);
+  eq(Object.keys(state.mediaSelected).length, 2, '再次点击取消选中');
+  context.toggleMediaSelection(0, true, panel);
+  eq(Object.keys(state.mediaSelected).length, 1, 'Shift 点击取消范围');
+  ok(!!state.mediaSelected['/m/c.jpg'], '范围外的项不受影响');
+
+  const bodies = [];
+  route('POST', '/api/media/batch', (url, opts) => {
+    bodies.push(JSON.parse(opts.body));
+    return makeResponse({ ok: true, updated: 3, failed: [] });
+  });
+  state.mediaSelected = { '/m/a.jpg': true, '/m/b.jpg': true, '/m/c.jpg': true };
+  await context.runMediaBatch(panel, 'addTags', ['x', 'y']);
+  eq(bodies.length, 1, '批量操作只发一次请求');
+  eq(bodies[0].action, 'addTags', '请求携带 action');
+  ok(bodies[0].paths.length === 3 && bodies[0].tags.join(',') === 'x,y',
+     '请求携带路径与标签');
+  eq(state.mediaItems[0].tags.join(','), 'old,x,y', '就地合并已有标签');
+
+  await context.runMediaBatch(panel, 'favorite');
+  ok(state.mediaItems.every(f => f.favorite === true), '批量收藏就地更新');
+
+  // 部分失败：成功项照常更新，失败项保持原状
+  route('POST', '/api/media/batch', () => makeResponse({
+    ok: false, updated: 1, failed: ['/m/b.jpg', '/m/c.jpg'] }));
+  state.mediaItems.forEach(f => { f.favorite = false; });
+  await context.runMediaBatch(panel, 'favorite');
+  ok(state.mediaItems[0].favorite === true &&
+     state.mediaItems[1].favorite === false &&
+     state.mediaItems[2].favorite === false, '部分失败只更新成功项');
+
+  context.clearMediaSelection();
+  eq(Object.keys(state.mediaSelected).length, 0, '清空选择');
+  context.toggleMediaSelectMode(panel);
+  eq(state.mediaSelect, false, '退出多选模式');
+}
+
 function caseMediaCaption() {  console.log('媒体卡片标题');
   const html = context.mediaCaptionHtml({ name: '<x>.jpg', format: 'jpg', size: 1024,
     tags: ['家人', '<b>'], ai: ['cat'] });
@@ -767,6 +829,7 @@ function caseMediaCaption() {  console.log('媒体卡片标题');
   await caseNotifyAndConfirm();
   await caseBackupVerify();
   await caseUploadAndSwipe();
+  await caseMediaMultiSelect();
   caseMediaCaption();
 
   console.log('汇总：' + passed + ' 通过，' + failed + ' 失败');
