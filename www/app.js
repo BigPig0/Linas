@@ -9,7 +9,10 @@ const state = {
   ticketExp: 0,
   tab: 'disks',
   albumBy: 'date',   // 相册分组方式：date/day/place/type/format
-  albumKey: ''       // 已选相册（空 = 显示相册列表）
+  albumKey: '',      // 已选相册（空 = 显示相册列表）
+  mediaQ: '',        // 媒体搜索词（空 = 不搜索）
+  mediaOrder: 'time_desc', // 媒体排序：time_desc/time_asc/name/size_desc
+  mediaTotal: 0      // 当前筛选条件下的总数（收藏/翻页时就地更新）
 };
 const isAdmin = () => state.role === 'admin';
 
@@ -59,6 +62,149 @@ function esc(v) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+/*==================== 通知与确认（非阻塞） ====================*/
+
+/* 当前打开的模态框数量：灯箱/播放器的键盘处理要避开弹窗（否则 Esc 会同时关掉两层） */
+let openModalCount = 0;
+
+/**
+ * 右下角通知：替代原生 alert()（会阻塞页面且样式不可控）。
+ * 失败类文案自动用红色并延长展示时间；点击 × 立即关闭。
+ */
+function toast(message, type, timeoutMs) {
+  const text = String(message === null || message === undefined ? '' : message);
+  const kind = type || (/失败|错误|无法|不允许|未配置|不足|无效|过期|异常|不可用/.test(text)
+    ? 'error' : 'ok');
+  let host = document.getElementById('toastHost');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'toastHost';
+    host.className = 'toast-host';
+    document.body.appendChild(host);
+  }
+  const box = document.createElement('div');
+  box.className = 'toast ' + kind;
+  box.setAttribute('role', kind === 'error' ? 'alert' : 'status');
+  const msg = document.createElement('div');
+  msg.className = 'toast-msg';
+  msg.textContent = text;
+  const close = document.createElement('button');
+  close.className = 'toast-close';
+  close.type = 'button';
+  close.textContent = '×';
+  close.setAttribute('aria-label', '关闭通知');
+  close.onclick = () => { if (box.parentNode) box.parentNode.removeChild(box); };
+  box.appendChild(msg);
+  box.appendChild(close);
+  host.appendChild(box);
+  const ttl = timeoutMs || (kind === 'error'
+    ? Math.min(12000, 5000 + text.length * 40)
+    : Math.min(6000, 2500 + text.length * 25));
+  setTimeout(() => { if (box.parentNode) box.parentNode.removeChild(box); }, ttl);
+  return box;
+}
+
+/** 所有原先的 alert() 调用点统一走这里 */
+function notify(message, type) { return toast(message, type); }
+
+/**
+ * 异步确认框：替代原生 confirm()（同步阻塞、样式不可控）。
+ * 返回 Promise<boolean>；Enter = 确定，Esc/点遮罩 = 取消。
+ */
+function modalConfirm(message, opts) {
+  const o = opts || {};
+  return new Promise((resolve) => {
+    const dlg = document.createElement('div');
+    dlg.id = 'confirmDialog';
+    dlg.className = 'modal';
+    dlg.innerHTML =
+      '<div class="modal-box confirm-box">' +
+      '<h3>' + esc(o.title || '请确认') + '</h3>' +
+      '<p class="confirm-msg">' + esc(message) + '</p>' +
+      '<div class="modal-actions">' +
+      '<button id="cfCancel" type="button">' + esc(o.cancelText || '取消') + '</button>' +
+      '<button id="cfOk" type="button" class="' + (o.danger ? 'danger' : 'primary') + '">' +
+      esc(o.okText || '确定') + '</button>' +
+      '</div></div>';
+    document.body.appendChild(dlg);
+    dlg.style.display = 'flex';
+    let done = false;
+    const finish = (value) => {
+      if (done) return;
+      done = true;
+      document.removeEventListener('keydown', onKey);
+      openModalCount = Math.max(0, openModalCount - 1);
+      dlg.style.display = 'none';
+      if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
+      resolve(value);
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') finish(false);
+      else if (e.key === 'Enter') finish(true);
+    };
+    dlg.querySelector('#cfOk').onclick = () => finish(true);
+    dlg.querySelector('#cfCancel').onclick = () => finish(false);
+    dlg.onclick = (e) => { if (e.target === dlg) finish(false); };
+    document.addEventListener('keydown', onKey);
+    openModalCount++;
+    const ok = dlg.querySelector('#cfOk');
+    if (ok && ok.focus) ok.focus();
+  });
+}
+
+/** 异步输入框：替代原生 prompt()，返回 Promise<string|null> */
+function modalPrompt(message, defaultValue, opts) {
+  const o = opts || {};
+  return new Promise((resolve) => {
+    const dlg = document.createElement('div');
+    dlg.id = 'promptDialog';
+    dlg.className = 'modal';
+    dlg.innerHTML =
+      '<div class="modal-box confirm-box">' +
+      '<h3>' + esc(o.title || '请输入') + '</h3>' +
+      '<p class="confirm-msg">' + esc(message) + '</p>' +
+      '<input id="pmInput" type="' + (o.password ? 'password' : 'text') + '">' +
+      '<div class="modal-actions">' +
+      '<button id="pmCancel" type="button">取消</button>' +
+      '<button id="pmOk" type="button" class="primary">确定</button>' +
+      '</div></div>';
+    document.body.appendChild(dlg);
+    dlg.style.display = 'flex';
+    const input = dlg.querySelector('#pmInput');
+    input.value = defaultValue === undefined || defaultValue === null ? '' : String(defaultValue);
+    let done = false;
+    const finish = (value) => {
+      if (done) return;
+      done = true;
+      document.removeEventListener('keydown', onKey);
+      openModalCount = Math.max(0, openModalCount - 1);
+      dlg.style.display = 'none';
+      if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
+      resolve(value);
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') finish(null);
+      else if (e.key === 'Enter') finish(input.value);
+    };
+    dlg.querySelector('#pmOk').onclick = () => finish(input.value);
+    dlg.querySelector('#pmCancel').onclick = () => finish(null);
+    dlg.onclick = (e) => { if (e.target === dlg) finish(null); };
+    document.addEventListener('keydown', onKey);
+    openModalCount++;
+    if (input.focus) input.focus();
+    if (input.select) input.select();
+  });
+}
+
+/** 简单防抖（搜索输入用） */
+function debounce(fn, ms) {
+  let timer = 0;
+  return function (...args) {
+    clearTimeout(timer);
+    timer = setTimeout(() => fn.apply(this, args), ms);
+  };
 }
 
 function api(path, options = {}) {
@@ -226,7 +372,7 @@ async function loadTab(tab) {
     if (tab === 'storage') return renderStorage(panel);
     if (tab === 'video') return renderVideos(panel);
     if (tab === 'music') return renderMusic(panel);
-    if (tab === 'media') return renderMedia(panel, (await api('/api/media?limit=60')).json());
+    if (tab === 'media') return renderMedia(panel, Promise.resolve([]));
     if (tab === 'files') return renderFiles(panel);
     if (tab === 'backup') return renderBackup(panel);
     if (tab === 'users') return renderUsers(panel, (await api('/api/users')).json());
@@ -258,28 +404,28 @@ async function renderDisks(panel, promise) {
   panel.innerHTML = html + '</tbody></table>';
 
   panel.querySelectorAll('[data-selftest]').forEach(b => b.onclick = async () => {
-    const type = confirm('长自检（Extended）？取消 = 短自检（Short）') ? 'long' : 'short';
+    const type = (await modalConfirm('长自检（Extended）？', { okText: '长自检', cancelText: '短自检' })) ? 'long' : 'short';
     try {
       await api('/api/storage/smart/selftest', { method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ device: b.dataset.selftest, type }) });
-      alert('已触发 ' + (type === 'long' ? '长' : '短') + '自检（后台执行，可能数分钟）');
-    } catch (e) { alert('触发失败：' + e); }
+      notify('已触发 ' + (type === 'long' ? '长' : '短') + '自检（后台执行，可能数分钟）');
+    } catch (e) { notify('触发失败：' + e); }
     showSelfTest(b.dataset.selftest);
   });
   panel.querySelectorAll('[data-sleep]').forEach(b => b.onclick = async () => {
-    if (!confirm('让该磁盘立即休眠？')) return;
+    if (!(await modalConfirm('让该磁盘立即休眠？', { okText: '休眠' }))) return;
     try {
       await api('/api/storage/disk/sleep', { method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ device: b.dataset.sleep }) });
-      alert('已发送休眠指令');
-    } catch (e) { alert('操作失败：' + e); }
+      notify('已发送休眠指令');
+    } catch (e) { notify('操作失败：' + e); }
   });
   panel.querySelectorAll('[data-smart]').forEach(b => b.onclick = async () => {
     const res = await api('/api/storage/smart?device=' + encodeURIComponent(b.dataset.smart));
     const info = await res.json();
-    alert(info.available
+    notify(info.available
       ? `${info.device}\n健康: ${info.health}\n${info.detail}`
       : `${info.device}\n不可用: ${info.detail}`);
   });
@@ -289,10 +435,10 @@ async function showSelfTest(device) {
   try {
     const r = await (await api('/api/storage/smart/selftest?device=' + encodeURIComponent(device))).json();
     const rows = r.history || [];
-    alert(`${device} 自检历史（${rows.length} 条）\n\n` +
+    notify(`${device} 自检历史（${rows.length} 条）\n\n` +
       rows.map(h => `#${h.index} ${h.type}\n  ${h.status}  剩余 ${h.remaining}%  寿命 ${h.lifeHours ?? '-'}h`)
           .join('\n') + (r.error ? ('\n\n' + r.error) : ''));
-  } catch (e) { alert('读取失败：' + e); }
+  } catch (e) { notify('读取失败：' + e); }
 }
 
 async function renderStorage(panel) {
@@ -361,8 +507,8 @@ async function renderStorage(panel) {
 
   const newPoolBtn = panel.querySelector('#newPool');
   if (newPoolBtn) newPoolBtn.onclick = async () => {
-    const name = prompt('池名称'); if (!name) return;
-    const path = prompt('池路径', './data/pool/' + name); if (!path) return;
+    const name = await modalPrompt('池名称'); if (!name) return;
+    const path = await modalPrompt('池路径', './data/pool/' + name); if (!path) return;
     await api('/api/storage/pools', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name, path })
@@ -371,8 +517,8 @@ async function renderStorage(panel) {
   };
   const newVolumeBtn = panel.querySelector('#newVolume');
   if (newVolumeBtn) newVolumeBtn.onclick = async () => {
-    const pool = prompt('所属池'); if (!pool) return;
-    const name = prompt('卷名称'); if (!name) return;
+    const pool = await modalPrompt('所属池'); if (!pool) return;
+    const name = await modalPrompt('卷名称'); if (!name) return;
     await api('/api/storage/volumes', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ pool, name })
@@ -380,25 +526,25 @@ async function renderStorage(panel) {
     loadTab('storage');
   };
   panel.querySelectorAll('[data-del-pool]').forEach(b => b.onclick = async () => {
-    if (confirm('删除存储池 ' + b.dataset.delPool + ' ?')) {
+    if (await modalConfirm('删除存储池 ' + b.dataset.delPool + '？', { danger: true, okText: '删除' })) {
       await api('/api/storage/pools?name=' + encodeURIComponent(b.dataset.delPool), { method: 'DELETE' });
       loadTab('storage');
     }
   });
   panel.querySelectorAll('[data-trend]').forEach(b => b.onclick = () => openVolumeTrend(b.dataset.trend));
   panel.querySelectorAll('[data-quota]').forEach(b => b.onclick = async () => {
-    const input = prompt('配额（GB，0=不限）', '0');
+    const input = await modalPrompt('配额（GB，0=不限）', '0');
     if (input === null) return;
     await api('/api/storage/volumes/quota', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: b.dataset.quota, quota: (parseInt(input, 10) || 0) * 1048576,
-                             enforce: confirm('启用硬配额（超出后拒绝写入）？取消 = 仅记录配额') })
+                             enforce: await modalConfirm('启用硬配额（超出后拒绝写入）？', { okText: '启用', cancelText: '仅记录' }) })
     });
     loadTab('storage');
   });
   panel.querySelectorAll('[data-rename-vol]').forEach(b => b.onclick = async () => {
     const oldName = b.dataset.renameVol;
-    const newName = prompt('新卷名', oldName);
+    const newName = await modalPrompt('新卷名', oldName);
     if (!newName || newName === oldName) return;
     await api('/api/storage/volumes/rename', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -408,7 +554,7 @@ async function renderStorage(panel) {
   });
   panel.querySelectorAll('[data-move-vol]').forEach(b => b.onclick = async () => {
     const name = b.dataset.moveVol;
-    const pool = prompt('目标存储池名', '');
+    const pool = await modalPrompt('目标存储池名', '');
     if (!pool) return;
     await api('/api/storage/volumes/move', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -417,7 +563,7 @@ async function renderStorage(panel) {
     loadTab('storage');
   });
   panel.querySelectorAll('[data-del-vol]').forEach(b => b.onclick = async () => {
-    if (confirm('删除存储卷 ' + b.dataset.delVol + ' ?')) {
+    if (await modalConfirm('删除存储卷 ' + b.dataset.delVol + '？', { danger: true, okText: '删除' })) {
       await api('/api/storage/volumes?name=' + encodeURIComponent(b.dataset.delVol), { method: 'DELETE' });
       loadTab('storage');
     }
@@ -443,24 +589,109 @@ function albumQuery(by, album, opts = {}) {
   else if (by === 'object' || by === 'scene' || by === 'label') q.set('ai', by + ':' + album);
   if (opts.fav) q.set('fav', '1');
   if (opts.tag) q.set('tag', opts.tag);
+  if (opts.q) q.set('q', opts.q);
+  if (opts.order) q.set('order', opts.order);
   return q;
 }
 
-async function renderMedia(panel, promise) {
-  const files = await promise;
+/** 媒体列表面板的轻量刷新：只重绘，不重复拉取标签/图库等静态数据 */
+function refreshMedia(opts) {
+  const panel = $('panel');
+  if (!panel) return Promise.resolve();
+  return renderMedia(panel, Promise.resolve([]), Object.assign({ lite: true }, opts || {}));
+}
+
+/** 收藏切换：就地更新星标，不再整页重绘（避免滚回顶部） */
+async function toggleMediaFavorite(panel, btn) {
+  const idx = Number(btn && btn.dataset ? btn.dataset.fav : -1);
+  const f = (state.mediaItems || [])[idx];
+  if (!f || btn.disabled) return;
+  const next = !f.favorite;
+  btn.disabled = true;
+  try {
+    await api('/api/media/favorite', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: f.path, favorite: next }) });
+    f.favorite = next;
+    if (btn.classList && btn.classList.toggle) btn.classList.toggle('on', next);
+    btn.textContent = next ? '★' : '☆';
+    btn.title = next ? '取消收藏' : '收藏';
+    // 「仅收藏」视图里取消收藏 → 立即从当前列表移除
+    if (!next && state.mediaFav) removeMediaItem(panel, idx);
+  } catch (err) {
+    notify('收藏失败：' + err);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/** 从当前已加载列表移除一项（仅收藏视图取消收藏时用），并重排 DOM 索引 */
+function removeMediaItem(panel, idx) {
+  const items = state.mediaItems || [];
+  if (idx < 0 || idx >= items.length) return;
+  items.splice(idx, 1);
+  state.mediaTotal = Math.max(0, (state.mediaTotal || 0) - 1);
+  const grid = panel.querySelector('#galleryGrid');
+  if (grid) {
+    const card = grid.querySelector('[data-media-idx="' + idx + '"]');
+    if (card) {
+      if (card.remove) card.remove();
+      else if (card.parentNode) card.parentNode.removeChild(card);
+    }
+    let i = 0;
+    grid.querySelectorAll('[data-media-idx]').forEach(el => {
+      el.dataset.mediaIdx = String(i);
+      const star = el.querySelector('[data-fav]');
+      if (star) star.dataset.fav = String(i);
+      i++;
+    });
+  }
+  const stat = panel.querySelector('#galleryStat');
+  if (stat) stat.textContent = `共 ${state.mediaTotal || 0} 项（已显示 ${items.length}）`;
+}
+
+/** 卡片标题：列表渲染与标签就地更新共用 */
+function mediaCaptionHtml(f) {
+  return `${esc(f.name)}<br><small>${esc(f.format)} · ${humanSize(f.size)}` +
+    `${f.duration ? ' · ' + humanDuration(f.duration) : ''}</small>` +
+    ((f.tags && f.tags.length) ? `<br><span class="tags">${esc(f.tags.join(' / '))}</span>` : '') +
+    ((f.ai && f.ai.length) ? `<br><span class="ai">${esc(f.ai.join(' · '))}</span>` : '');
+}
+
+/** 刷新后把焦点还给原来的控件（搜索框/下拉），避免输入被打断 */
+function restoreMediaFocus(panel, opts) {
+  if (!opts || !opts.focusId) return;
+  const el = panel.querySelector('#' + opts.focusId);
+  if (!el || !el.focus) return;
+  el.focus();
+  if (typeof el.setSelectionRange === 'function' && typeof el.value === 'string') {
+    try { el.setSelectionRange(el.value.length, el.value.length); } catch (e) { /* 非文本输入 */ }
+  }
+}
+
+async function renderMedia(panel, promise, opts = {}) {
+  await promise;
   const by = state.albumBy || 'date';
   const album = state.albumKey || '';
-  try {
-    state.mediaTags = (await (await api('/api/media/tags')).json()).map(t => t.tag);
-  } catch (e) { state.mediaTags = state.mediaTags || []; }
-  try {
-    const libs = await (await api('/api/media/libs')).json();
-    state.mediaLibs = [{ id: 0, name: '我的相册' }].concat(
-      libs.filter(l => l.id !== 0).map(l => ({ id: l.id, name: l.name })));
-  } catch (e) { state.mediaLibs = state.mediaLibs || []; }
-  let raid = { count: 0, arrays: [], note: '' };
-  try { raid = await (await api('/api/storage/raid')).json(); } catch (e) { /* 忽略 */ }
+  const keyword = (state.mediaQ || '').trim();
+
+  if (!opts.lite) {
+    try {
+      state.mediaTags = (await (await api('/api/media/tags')).json()).map(t => t.tag);
+    } catch (e) { state.mediaTags = state.mediaTags || []; }
+    try {
+      const libs = await (await api('/api/media/libs')).json();
+      state.mediaLibs = [{ id: 0, name: '我的相册' }].concat(
+        libs.filter(l => l.id !== 0).map(l => ({ id: l.id, name: l.name })));
+    } catch (e) { state.mediaLibs = state.mediaLibs || []; }
+  }
+
+  const orders = [['time_desc', '最新优先'], ['time_asc', '最早优先'],
+                  ['name', '名称'], ['size_desc', '大小']];
   let html = '<div class="toolbar">' +
+    '<label class="albumsel searchbox">🔍 <input id="mediaSearch" type="search" ' +
+      'placeholder="搜索文件名前缀…" value="' + esc(keyword) + '" aria-label="搜索媒体">' +
+    '</label>' +
     '<button id="scanBtn">立即扫描</button>' +
     (state.mediaLibs && state.mediaLibs.length > 1
       ? '<label class="albumsel">图库：<select id="mediaLibSel"><option value="">全部</option>' +
@@ -474,7 +705,12 @@ async function renderMedia(panel, promise) {
       .map(o => { const [v, t] = o.split(':'); return `<option value="${v}"${v === by ? ' selected' : ''}>${t}</option>`; })
       .join('') +
     '</select></label>' +
-    (album ? `<button id="albumClear">返回相册（当前：${esc(album)}）</button>` : '') +
+    '<label class="albumsel">排序：<select id="mediaOrder">' +
+    orders.map(o => `<option value="${o[0]}"${o[0] === (state.mediaOrder || 'time_desc') ? ' selected' : ''}>${o[1]}</option>`).join('') +
+    '</select></label>' +
+    (keyword
+      ? '<button id="mediaSearchClear">清除搜索</button>'
+      : (album ? `<button id="albumClear">返回相册（当前：${esc(album)}）</button>` : '')) +
     '<button id="dedupBtn">重复文件</button>' +
     '<button id="albumUploadBtn" title="上传到收件箱，系统会按拍摄时间归档到 YYYY/MM">上传到相册</button>' +
     '<input id="albumUploadInput" type="file" accept="image/*,video/*" multiple hidden>' +
@@ -486,19 +722,25 @@ async function renderMedia(panel, promise) {
     '</select></label>' +
     '</div>';
 
-  if (!album) {
+  if (!album && !keyword) {
     // 相册列表视图
     let albums = [];
     try {
       albums = await (await api(`/api/media/albums?by=${by}` +
         (state.mediaLib ? '&lib=' + state.mediaLib : ''))).json();
     } catch (e) {
-      panel.innerHTML = html + '<p class="error">相册加载失败</p>';
+      panel.innerHTML = html + '<p class="error">相册加载失败：' + e + '</p>';
+      bindMediaToolbar(panel, by);
+      bindMediaActions(panel, by);
+      restoreMediaFocus(panel, opts);
       return;
     }
     if (!albums.length) {
-      panel.innerHTML = html + '<p>暂无相册（先扫描媒体目录）</p>';
+      panel.innerHTML = html + '<p class="muted empty">暂无相册。点击上方「立即扫描」导入拍摄目录，' +
+        '或在「文件」页上传到收件箱。</p>';
       bindMediaToolbar(panel, by);
+      bindMediaActions(panel, by);
+      restoreMediaFocus(panel, opts);
       return;
     }
     html += '<div class="albums">';
@@ -506,7 +748,7 @@ async function renderMedia(panel, promise) {
       const cover = a.coverThumb
         ? `/api/media/thumb?path=${encodeURIComponent(a.coverThumb)}&ticket=${encodeURIComponent(state.ticket || '')}`
         : '';
-      html += '<figure class="album" data-album="' + a.key + '">' +
+      html += '<figure class="album" data-album="' + esc(a.key) + '">' +
         (cover ? `<img src="${cover}" loading="lazy" alt="">` : '<div class="noimg">无预览</div>') +
         `<figcaption>${by === 'person' && /^p_|^\d+$/.test(a.label) ? '未命名' : esc(a.label)}` +
         `<br><small>${a.count} 项</small></figcaption>` +
@@ -515,29 +757,29 @@ async function renderMedia(panel, promise) {
     panel.innerHTML = html + '</div>';
     panel.querySelectorAll('.album').forEach(f => f.onclick = () => {
       state.albumKey = f.dataset.album;
-      loadTab('media');
+      refreshMedia();
     });
     bindMediaToolbar(panel, by);
+    bindMediaActions(panel, by);
+    restoreMediaFocus(panel, opts);
     return;
   }
 
-  // 相册内容视图（按同一组键过滤）
+  // 相册内容 / 搜索结果视图
   // 分页 + 滚动加载：大相册（几千张）也不会一次性渲染，避免卡顿
-  const q = albumQuery(by, album, { lib: state.mediaLib, fav: state.mediaFav,
-                                    tag: state.mediaTag });
+  const q = albumQuery(by, keyword ? '' : album, {
+    lib: state.mediaLib, fav: state.mediaFav, tag: state.mediaTag,
+    q: keyword, order: state.mediaOrder || 'time_desc'
+  });
 
   const thumbOf = (f) => f.thumb
     ? `/api/media/thumb?path=${encodeURIComponent(f.thumb)}&ticket=${encodeURIComponent(state.ticket || '')}`
     : '';
   const itemHtml = (f, i) => `<figure class="item" data-media-idx="${i}">` +
-    `<button class="star${f.favorite ? ' on' : ''}" data-fav="${i}" title="收藏">` +
-    `${f.favorite ? '★' : '☆'}</button>` +
+    `<button class="star${f.favorite ? ' on' : ''}" data-fav="${i}" title="` +
+    `${f.favorite ? '取消收藏' : '收藏'}">${f.favorite ? '★' : '☆'}</button>` +
     (thumbOf(f) ? `<img src="${thumbOf(f)}" loading="lazy" alt="">` : '<div class="noimg">无预览</div>') +
-    `<figcaption>${esc(f.name)}<br><small>${esc(f.format)} · ${humanSize(f.size)}` +
-    `${f.duration ? ' · ' + humanDuration(f.duration) : ''}</small>` +
-    ((f.tags && f.tags.length) ? `<br><span class="tags">${esc(f.tags.join(' / '))}</span>` : '') +
-    ((f.ai && f.ai.length) ? `<br><span class="ai">${esc(f.ai.join(' · '))}</span>` : '') +
-    `</figcaption></figure>`;
+    `<figcaption>${mediaCaptionHtml(f)}</figcaption></figure>`;
 
   const bindItems = (root) => {
     root.querySelectorAll('[data-media-idx]:not([data-bound])').forEach(el => {
@@ -546,17 +788,7 @@ async function renderMedia(panel, promise) {
     });
     root.querySelectorAll('[data-fav]:not([data-fav-bound])').forEach(btn => {
       btn.dataset.favBound = '1';
-      btn.onclick = async (e) => {
-        e.stopPropagation();
-        const f = state.mediaItems[Number(btn.dataset.fav)];
-        if (!f) return;
-        try {
-          await api('/api/media/favorite', { method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ path: f.path, favorite: !f.favorite }) });
-        } catch (err) { alert('收藏失败：' + err); }
-        loadTab('media');
-      };
+      btn.onclick = (e) => { e.stopPropagation(); toggleMediaFavorite(panel, btn); };
     });
   };
 
@@ -566,28 +798,49 @@ async function renderMedia(panel, promise) {
   } catch (e) {
     panel.innerHTML = html + '<p class="error">媒体加载失败：' + e + '</p>';
     bindMediaToolbar(panel, by);
+    bindMediaActions(panel, by);
+    restoreMediaFocus(panel, opts);
     return;
   }
   const items = await first.json();
   const total = parseInt(first.headers.get('X-Total-Count') || '0', 10) || items.length;
   state.mediaItems = items.slice();       // 灯箱用：当前已加载列表
+  state.mediaTotal = total;
 
+  if (keyword || album) {
+    html += '<div id="galleryScope" class="muted">' +
+      (keyword ? '搜索「' + esc(keyword) + '」的结果（按文件名前缀匹配）'
+               : '相册：' + esc(album)) + '</div>';
+  }
   html += `<div class="muted" id="galleryStat">共 ${total} 项（已显示 ${items.length}）</div>`;
+
+  if (!items.length) {
+    html += '<p class="muted empty">' + (keyword
+      ? '没有匹配「' + esc(keyword) + '」的文件。搜索按文件名前缀匹配（不区分大小写）。'
+      : (state.mediaFav ? '还没有收藏任何媒体。' : '这里还没有媒体文件。')) + '</p>';
+    panel.innerHTML = html;
+    bindMediaToolbar(panel, by);
+    bindMediaActions(panel, by);
+    restoreMediaFocus(panel, opts);
+    return;
+  }
+
   html += '<div class="gallery" id="galleryGrid">' + items.map(itemHtml).join('') + '</div>';
   html += '<div id="galleryMore" class="muted" style="padding:10px 0">' +
     (items.length < total ? '向下滚动加载更多…' : '') + '</div>';
   panel.innerHTML = html;
   bindMediaToolbar(panel, by);
+  bindMediaActions(panel, by);
   bindItems(panel);
+  restoreMediaFocus(panel, opts);
 
-  let offset = items.length;
   let loading = false;
   const more = panel.querySelector('#galleryMore');
   const loadMore = async () => {
-    if (loading || !more || offset >= total) return;
+    if (loading || !more || state.mediaItems.length >= state.mediaTotal) return;
     loading = true;
     more.textContent = '加载中…';
-    q.set('offset', String(offset));
+    q.set('offset', String(state.mediaItems.length));
     try {
       const page = await api('/api/media?' + q.toString());
       const list = await page.json();
@@ -599,10 +852,10 @@ async function renderMedia(panel, promise) {
       while (holder.firstChild) grid.appendChild(holder.firstChild);
       state.mediaItems.push.apply(state.mediaItems, list);
       bindItems(panel);
-      offset = state.mediaItems.length;
       const stat = panel.querySelector('#galleryStat');
-      if (stat) stat.textContent = `共 ${total} 项（已显示 ${offset}）`;
-      more.textContent = offset >= total ? '（已全部加载）' : '向下滚动加载更多…';
+      if (stat) stat.textContent = `共 ${state.mediaTotal} 项（已显示 ${state.mediaItems.length}）`;
+      more.textContent = state.mediaItems.length >= state.mediaTotal
+        ? '（已全部加载）' : '向下滚动加载更多…';
     } catch (e) {
       more.textContent = '加载失败：' + e;
     }
@@ -619,6 +872,10 @@ async function renderMedia(panel, promise) {
       more.querySelector('#galleryMoreBtn').onclick = loadMore;
     }
   }
+}
+
+/** 媒体页工具栏上的操作按钮（相册列表视图与内容视图都要绑定） */
+function bindMediaActions(panel, by) {
   const albumBtn = panel.querySelector('#albumUploadBtn');
   const albumInput = panel.querySelector('#albumUploadInput');
   if (albumBtn && albumInput) {
@@ -627,22 +884,24 @@ async function renderMedia(panel, promise) {
       let info = { inboxShare: '' };
       try { info = await (await api('/api/media/config')).json(); } catch (e) { /* 忽略 */ }
       if (!info.inboxShare) {
-        alert('未配置相册收件箱（[Media] inboxDir 或对应共享），无法从网页上传');
+        notify('未配置相册收件箱（[Media] inboxDir 或对应共享），无法从网页上传');
         return;
       }
       const files = Array.from(albumInput.files || []);
+      if (!files.length) return;
+      const pending = toast(`正在上传 ${files.length} 个文件…`, 'progress', 3600000);
       let ok = 0;
       for (const f of files) {
-        const rel = f.name;
         try {
-          const res = await api(fileApiUrl('/api/files/upload', info.inboxShare, rel), {
+          const res = await api(fileApiUrl('/api/files/upload', info.inboxShare, f.name), {
             method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: f
           });
           if (!res.ok) throw new Error('HTTP ' + res.status);
           ok++;
-        } catch (e) { alert('上传 ' + f.name + ' 失败：' + e); }
+        } catch (e) { notify('上传 ' + f.name + ' 失败：' + e); }
       }
-      if (ok) alert(`已上传 ${ok} 个文件到收件箱，系统正在按拍摄时间归档（数秒后出现在相册）`);
+      if (pending && pending.parentNode) pending.parentNode.removeChild(pending);
+      if (ok) notify(`已上传 ${ok} 个文件到收件箱，系统正在按拍摄时间归档（数秒后出现在相册）`);
       setTimeout(() => loadTab('media'), 4000);
     };
   }
@@ -653,14 +912,20 @@ async function renderMedia(panel, promise) {
   const libSel = panel.querySelector('#mediaLibSel');
   if (libSel) libSel.onchange = () => {
     state.mediaLib = libSel.value;
-    loadTab('media');
+    refreshMedia({ focusId: 'mediaLibSel' });
   };
   const libsBtn = panel.querySelector('#libsBtn');
   if (libsBtn) libsBtn.onclick = () => openLibsDialog();
   const fav = panel.querySelector('#onlyFav');
-  if (fav) fav.onchange = () => { state.mediaFav = fav.checked; loadTab('media'); };
+  if (fav) fav.onchange = () => {
+    state.mediaFav = fav.checked;
+    refreshMedia({ focusId: 'onlyFav' });
+  };
   const tagSel = panel.querySelector('#tagFilter');
-  if (tagSel) tagSel.onchange = () => { state.mediaTag = tagSel.value; loadTab('media'); };
+  if (tagSel) tagSel.onchange = () => {
+    state.mediaTag = tagSel.value;
+    refreshMedia({ focusId: 'tagFilter' });
+  };
 }
 
 
@@ -787,8 +1052,8 @@ function bindVideosToolbar(panel) {
   if (scan) scan.onclick = async () => {
     try {
       await api('/api/videos/rescan', { method: 'POST' });
-      alert('已开始扫描（进度可稍后刷新查看）');
-    } catch (e) { alert('触发失败：' + e); }
+      notify('已开始扫描（进度可稍后刷新查看）');
+    } catch (e) { notify('触发失败：' + e); }
     setTimeout(() => renderVideos(panel), 1500);
   };
   const scrape = panel.querySelector('#vScrape');
@@ -796,10 +1061,10 @@ function bindVideosToolbar(panel) {
     try {
       const st = await (await api('/api/videos/scrape/status')).json();
       if (!st.enabled) {
-        alert('未启用刮削：请在 conf 的 [Metadata] 里配置 provider（tmdb 需 tmdbApiKey；国内可用 bangumi）');
+        notify('未启用刮削：请在 conf 的 [Metadata] 里配置 provider（tmdb 需 tmdbApiKey；国内可用 bangumi）');
         return;
       }
-      if (!confirm(`从 ${st.provider} 刮削缺失的元数据/海报？`)) return;
+      if (!(await modalConfirm(`从 ${st.provider} 刮削缺失的元数据/海报？`, { okText: '开始刮削' }))) return;
       const res = await api('/api/videos/scrape', { method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ missingOnly: true, limit: 500 }) });
@@ -807,9 +1072,9 @@ function bindVideosToolbar(panel) {
         const body = await res.json().catch(() => ({}));
         throw new Error(body.error || ('HTTP ' + res.status));
       }
-      alert('已开始刮削（每 300ms 一条，可稍后刷新查看进度）');
+      notify('已开始刮削（每 300ms 一条，可稍后刷新查看进度）');
       setTimeout(() => renderVideos(panel), 2000);
-    } catch (e) { alert('启动失败：' + e); }
+    } catch (e) { notify('启动失败：' + e); }
   };
   const view = panel.querySelector('#vView');
   if (view) view.onchange = () => {
@@ -818,10 +1083,24 @@ function bindVideosToolbar(panel) {
     renderVideos(panel);
   };
   const search = panel.querySelector('#vSearch');
-  if (search) search.onchange = () => {
-    videoState.q = search.value.trim();
-    renderVideos(panel);
-  };
+  if (search) {
+    const apply = async () => {
+      const v = String(search.value || '').trim();
+      if (v === (videoState.q || '')) return;
+      videoState.q = v;
+      await renderVideos(panel);
+      // 重绘后把焦点/光标还给搜索框，避免输入被中断
+      const el = panel.querySelector('#vSearch');
+      if (el && el.focus) {
+        el.focus();
+        if (typeof el.setSelectionRange === 'function' && typeof el.value === 'string') {
+          try { el.setSelectionRange(el.value.length, el.value.length); } catch (e) { /* 忽略 */ }
+        }
+      }
+    };
+    search.oninput = debounce(apply, 300);
+    search.onkeydown = (e) => { if (e.key === 'Enter') apply(); };
+  }
   const back = panel.querySelector('#vBack');
   if (back) back.onclick = () => { videoState.series = ''; renderVideos(panel); };
 }
@@ -830,7 +1109,7 @@ function bindVideosToolbar(panel) {
 async function openVideoPlayer(id) {
   let info;
   try { info = await (await api('/api/videos/item?id=' + id)).json(); }
-  catch (e) { alert('读取失败：' + e); return; }
+  catch (e) { notify('读取失败：' + e); return; }
   let overlay = document.getElementById('videoPlayer');
   if (overlay) overlay.remove();
   overlay = document.createElement('div');
@@ -1020,35 +1299,39 @@ async function renderMusic(panel) {
 function bindMusicToolbar(panel) {
   const rescan = panel.querySelector('#mRescan');
   if (rescan) rescan.onclick = async () => {
-    try { await api('/api/videos/rescan', { method: 'POST' }); alert('已开始扫描'); }
-    catch (e) { alert('触发失败：' + e); }
+    try { await api('/api/videos/rescan', { method: 'POST' }); notify('已开始扫描'); }
+    catch (e) { notify('触发失败：' + e); }
     setTimeout(() => renderMusic(panel), 2000);
   };
   const by = panel.querySelector('#mBy');
   if (by) by.onchange = () => { musicState.by = by.value; musicState.key = ''; renderMusic(panel); };
   const search = panel.querySelector('#mSearch');
-  if (search) search.onchange = () => {
-    musicState.q = search.value.trim();
-    if (musicState.q) {
-      api('/api/videos?kind=audio&limit=300&q=' + encodeURIComponent(musicState.q))
-        .then(r => r.json()).then(data => {
-          const body = panel.querySelector('#mBody');
-          const items = data.items || [];
-          if (!body) return;
-          body.innerHTML = items.length
-            ? '<div class="vlist">' + items.map(t =>
-                `<div class="vrow" data-vid="${t.id}"><span>${t.trackNo || ''}</span>` +
-                `<span>${esc(t.title)}<br><small class="muted">${esc(t.artist || '')}</small></span>` +
-                `<span class="muted">${t.durationMs ? humanDuration(t.durationMs) : ''}</span><span></span></div>`
-              ).join('') + '</div>'
-            : '<p class="muted">没有匹配</p>';
-          body.querySelectorAll('[data-vid]').forEach(el =>
-            el.onclick = () => openVideoPlayer(Number(el.dataset.vid)));
-        });
-    } else {
-      renderMusic(panel);
-    }
-  };
+  if (search) {
+    const apply = () => {
+      musicState.q = String(search.value || '').trim();
+      if (musicState.q) {
+        api('/api/videos?kind=audio&limit=300&q=' + encodeURIComponent(musicState.q))
+          .then(r => r.json()).then(data => {
+            const body = panel.querySelector('#mBody');
+            const items = data.items || [];
+            if (!body) return;
+            body.innerHTML = items.length
+              ? '<div class="vlist">' + items.map(t =>
+                  `<div class="vrow" data-vid="${t.id}"><span>${t.trackNo || ''}</span>` +
+                  `<span>${esc(t.title)}<br><small class="muted">${esc(t.artist || '')}</small></span>` +
+                  `<span class="muted">${t.durationMs ? humanDuration(t.durationMs) : ''}</span><span></span></div>`
+                ).join('') + '</div>'
+              : '<p class="muted">没有匹配</p>';
+            body.querySelectorAll('[data-vid]').forEach(el =>
+              el.onclick = () => openVideoPlayer(Number(el.dataset.vid)));
+          });
+      } else {
+        renderMusic(panel);
+      }
+    };
+    search.oninput = debounce(apply, 300);
+    search.onkeydown = (e) => { if (e.key === 'Enter') apply(); };
+  }
   const back = panel.querySelector('#mBack');
   if (back) back.onclick = () => { musicState.key = ''; renderMusic(panel); };
 }
@@ -1175,12 +1458,12 @@ function bindFiles(panel, writable) {
 
   const mkdir = panel.querySelector('#filesMkdir');
   if (mkdir) mkdir.onclick = async () => {
-    const name = prompt('新目录名称');
+    const name = await modalPrompt('新目录名称');
     if (!name) return;
     try {
       await api(fileApiUrl('/api/files/mkdir', state.filesShare, joinRel(state.filesPath, name)),
                 { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-    } catch (e) { alert('创建失败：' + e); }
+    } catch (e) { notify('创建失败：' + e); }
     loadTab('files');
   };
 
@@ -1195,28 +1478,28 @@ function bindFiles(panel, writable) {
         });
         if (!res.ok) throw new Error('HTTP ' + res.status);
       } catch (e) {
-        alert(`上传 ${f.name} 失败：` + e);
+        notify(`上传 ${f.name} 失败：` + e);
       }
     }
     loadTab('files');
   };
 
   panel.querySelectorAll('[data-rename]').forEach(b => b.onclick = async () => {
-    const nn = prompt('新名称', b.dataset.name);
+    const nn = await modalPrompt('新名称', b.dataset.name);
     if (!nn || nn === b.dataset.name) return;
     try {
       await api(fileApiUrl('/api/files/rename', state.filesShare, b.dataset.rename), {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ newName: nn })
       });
-    } catch (e) { alert('重命名失败：' + e); }
+    } catch (e) { notify('重命名失败：' + e); }
     loadTab('files');
   });
   panel.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
-    if (!confirm(`删除「${b.dataset.name}」？目录会连同内容一起删除。`)) return;
+    if (!(await modalConfirm(`删除「${b.dataset.name}」？目录会连同内容一起删除。`, { danger: true, okText: '删除' }))) return;
     try {
       await api(fileApiUrl('/api/files', state.filesShare, b.dataset.del), { method: 'DELETE' });
-    } catch (e) { alert('删除失败：' + e); }
+    } catch (e) { notify('删除失败：' + e); }
     loadTab('files');
   });
 }
@@ -1268,11 +1551,11 @@ async function renderTrash(panel, shares) {
   if (refresh) refresh.onclick = () => loadTab('files');
   const empty = panel.querySelector('#trashEmpty');
   if (empty) empty.onclick = async () => {
-    if (!confirm('清空回收站？其中的文件将被永久删除。')) return;
+    if (!(await modalConfirm('清空回收站？其中的文件将被永久删除。', { danger: true, okText: '清空' }))) return;
     try {
       await api(`/api/trash/purge?share=${encodeURIComponent(state.filesShare)}`,
                 { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-    } catch (e) { alert('清空失败：' + e); }
+    } catch (e) { notify('清空失败：' + e); }
     loadTab('files');
   };
   panel.querySelectorAll('[data-tr-restore]').forEach(b => b.onclick = async () => {
@@ -1280,16 +1563,16 @@ async function renderTrash(panel, shares) {
       await api(`/api/trash/restore?share=${encodeURIComponent(state.filesShare)}`,
                 { method: 'POST', headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({ id: b.dataset.trRestore }) });
-    } catch (e) { alert('还原失败：' + e); }
+    } catch (e) { notify('还原失败：' + e); }
     loadTab('files');
   });
   panel.querySelectorAll('[data-tr-purge]').forEach(b => b.onclick = async () => {
-    if (!confirm('彻底删除该条目？不可恢复。')) return;
+    if (!(await modalConfirm('彻底删除该条目？不可恢复。', { danger: true, okText: '彻底删除' }))) return;
     try {
       await api(`/api/trash/purge?share=${encodeURIComponent(state.filesShare)}`,
                 { method: 'POST', headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({ id: b.dataset.trPurge }) });
-    } catch (e) { alert('删除失败：' + e); }
+    } catch (e) { notify('删除失败：' + e); }
     loadTab('files');
   });
 }
@@ -1320,9 +1603,9 @@ async function openLibsDialog() {
     dlg.onclick = (e) => { if (e.target === dlg) dlg.style.display = 'none'; };
     dlg.querySelector('#libsClose').onclick = () => { dlg.style.display = 'none'; };
     dlg.querySelector('#libAdd').onclick = async () => {
-      const name = prompt('图库名称（如「家庭照片」「动漫壁纸」）');
+      const name = await modalPrompt('图库名称（如「家庭照片」「动漫壁纸」）');
       if (!name) return;
-      const path = prompt('服务器上的绝对路径（例如 /srv/photos/family）');
+      const path = await modalPrompt('服务器上的绝对路径（例如 /srv/photos/family）');
       if (!path) return;
       try {
         const r = await api('/api/media/libs', { method: 'POST',
@@ -1332,8 +1615,8 @@ async function openLibsDialog() {
           const b = await r.json().catch(() => ({}));
           throw new Error(b.error || ('HTTP ' + r.status));
         }
-      } catch (e) { alert('登记失败：' + e); return; }
-      alert('已登记，正在扫描（完成后出现在图库下拉里）');
+      } catch (e) { notify('登记失败：' + e); return; }
+      notify('已登记，正在扫描（完成后出现在图库下拉里）');
       await api('/api/media/scan', { method: 'POST' });
       loadLibsDialog();
     };
@@ -1363,22 +1646,22 @@ async function loadLibsDialog() {
   }
   box.innerHTML = html + '</tbody></table>';
   box.querySelectorAll('[data-lib-users]').forEach(b => b.onclick = async () => {
-    const input = prompt('允许访问的用户（逗号分隔，留空 = 仅管理员）', b.dataset.users || '');
+    const input = await modalPrompt('允许访问的用户（逗号分隔，留空 = 仅管理员）', b.dataset.users || '');
     if (input === null) return;
     const users = input.split(',').map(x => x.trim()).filter(Boolean);
     try {
       await api('/api/media/libs/' + b.dataset.libUsers + '/users', { method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ users }) });
-    } catch (e) { alert('授权失败：' + e); }
+    } catch (e) { notify('授权失败：' + e); }
     loadLibsDialog();
   });
   box.querySelectorAll('[data-lib-del]').forEach(b => b.onclick = async () => {
-    if (!confirm('删除该图库的索引与授权？磁盘文件不会被删除。')) return;
+    if (!(await modalConfirm('删除该图库的索引与授权？磁盘文件不会被删除。', { danger: true, okText: '删除' }))) return;
     try {
       const r = await (await api('/api/media/libs?id=' + b.dataset.libDel, { method: 'DELETE' })).json();
-      alert('已删除索引条目：' + (r.removed || 0));
-    } catch (e) { alert('删除失败：' + e); }
+      notify('已删除索引条目：' + (r.removed || 0));
+    } catch (e) { notify('删除失败：' + e); }
     loadLibsDialog();
     loadTab('media');
   });
@@ -1429,28 +1712,28 @@ async function loadPeople() {
   box.innerHTML = html + '</tbody></table>';
 
   box.querySelectorAll('[data-rename]').forEach(b => b.onclick = async () => {
-    const name = prompt('人物名字', '');
+    const name = await modalPrompt('人物名字', '');
     if (name === null) return;
     try {
       await api('/api/media/people/' + b.dataset.rename, { method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name }) });
-    } catch (e) { alert('改名失败：' + e); }
+    } catch (e) { notify('改名失败：' + e); }
     loadPeople();
     loadTab('media');
   });
   box.querySelectorAll('[data-merge]').forEach(b => b.onclick = async () => {
     const others = people.filter(p => String(p.id) !== b.dataset.merge)
       .map(p => `${p.id}:${p.name || '未命名'}(${p.count})`).join('，');
-    const input = prompt('合并到哪个人物？（输入 id）\n' + others, '');
+    const input = await modalPrompt('合并到哪个人物？（输入 id）\n' + others, '');
     if (!input) return;
     const target = parseInt(input, 10);
-    if (!target || String(target) === b.dataset.merge) { alert('无效的目标 id'); return; }
+    if (!target || String(target) === b.dataset.merge) { notify('无效的目标 id'); return; }
     try {
       await api('/api/media/people/' + b.dataset.merge, { method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ mergeInto: target }) });
-    } catch (e) { alert('合并失败：' + e); }
+    } catch (e) { notify('合并失败：' + e); }
     loadPeople();
     loadTab('media');
   });
@@ -1562,19 +1845,19 @@ async function loadBackupBrowse() {
 
 async function restoreCurrentBackupPath() {
   if (!backupBrowse.version && (document.getElementById('bbVersion'))) {
-    alert('请先选择一个版本');
+    notify('请先选择一个版本');
     return;
   }
-  const target = prompt('恢复到哪个目录？（可新建）', '/tmp/restore');
+  const target = await modalPrompt('恢复到哪个目录？（可新建）', '/tmp/restore');
   if (!target) return;
-  const overwrite = confirm('覆盖同名文件？取消 = 跳过已存在的文件');
+  const overwrite = await modalConfirm('覆盖同名文件？', { okText: '覆盖', cancelText: '跳过' });
   try {
     const r = await (await api('/api/backup/restore', { method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ task: backupBrowse.task, version: backupBrowse.version,
                              paths: [backupBrowse.path], target, overwrite }) })).json();
-    alert('已提交后台恢复' + (r.started ? '' : '（未启动）'));
-  } catch (e) { alert('提交失败：' + e); }
+    notify('已提交后台恢复' + (r.started ? '' : '（未启动）'));
+  } catch (e) { notify('提交失败：' + e); }
 }
 
 /*==================== 卷用量趋势 ====================*/
@@ -1639,7 +1922,7 @@ async function openDedupDialog() {
     dlg.querySelector('#dedupScan').onclick = async () => {
       try { await api('/api/media/dedup/scan', { method: 'POST',
         headers: { 'Content-Type': 'application/json' }, body: '{}' }); }
-      catch (e) { alert('启动扫描失败：' + e); }
+      catch (e) { notify('启动扫描失败：' + e); }
       pollDedup();
     };
     dlg.querySelector('#dedupRefresh').onclick = () => loadDedup();
@@ -1690,13 +1973,13 @@ async function loadDedup() {
 async function deleteSelectedDuplicates() {
   const boxes = Array.from(document.querySelectorAll('[data-dedup]'));
   const paths = boxes.filter(b => b.checked).map(b => decodeURIComponent(b.dataset.dedup));
-  if (!paths.length) { alert('请先勾选要删除的重复文件'); return; }
-  if (!confirm(`删除 ${paths.length} 个文件？（默认移入回收站，可从回收站还原）`)) return;
+  if (!paths.length) { notify('请先勾选要删除的重复文件'); return; }
+  if (!(await modalConfirm(`删除 ${paths.length} 个文件？（默认移入回收站，可从回收站还原）`, { danger: true, okText: '删除' }))) return;
   try {
     const r = await (await api('/api/media/dedup/delete', { method: 'POST',
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paths }) })).json();
-    alert('已删除 ' + (r.removed || 0) + ' 个文件' + (r.warning ? ('\n' + r.warning) : ''));
-  } catch (e) { alert('删除失败：' + e); }
+    notify('已删除 ' + (r.removed || 0) + ' 个文件' + (r.warning ? ('\n' + r.warning) : ''));
+  } catch (e) { notify('删除失败：' + e); }
   loadDedup();
   loadTab('media');
 }
@@ -1745,29 +2028,33 @@ async function loadShareLinks() {
       `<td><button data-del-link="${l.id}">撤销</button></td></tr>`;
   }
   box.innerHTML = html + '</tbody></table>';
-  box.querySelectorAll('[data-copy]').forEach(b => b.onclick = () => {
+  box.querySelectorAll('[data-copy]').forEach(b => b.onclick = async () => {
     const text = decodeURIComponent(b.dataset.copy);
-    navigator.clipboard ? navigator.clipboard.writeText(text).then(() => alert('已复制：' + text))
-                        : prompt('复制链接', text);
+    if (navigator.clipboard) {
+      await navigator.clipboard.writeText(text);
+      notify('已复制：' + text);
+    } else {
+      await modalPrompt('复制链接', text);
+    }
   });
   box.querySelectorAll('[data-del-link]').forEach(b => b.onclick = async () => {
-    if (!confirm('撤销该分享链接？')) return;
+    if (!(await modalConfirm('撤销该分享链接？', { danger: true, okText: '撤销' }))) return;
     try { await api('/api/share-links?id=' + b.dataset.delLink, { method: 'DELETE' }); }
-    catch (e) { alert('撤销失败：' + e); }
+    catch (e) { notify('撤销失败：' + e); }
     loadShareLinks();
   });
 }
 
 async function createShareLink() {
-  const pwd = prompt('访问口令（留空 = 无口令）', '') || '';
-  const hours = parseInt(prompt('有效期（小时，0 = 永久）', '0'), 10) || 0;
+  const pwd = (await modalPrompt('访问口令（留空 = 无口令）', '', { password: true })) || '';
+  const hours = parseInt(await modalPrompt('有效期（小时，0 = 永久）', '0'), 10) || 0;
   const payload = { share: state.filesShare, path: state.filesPath, password: pwd,
                     expiresSec: hours * 3600 };
   try {
     const r = await (await api('/api/share-links', { method: 'POST',
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })).json();
-    alert('已创建：' + location.origin + r.url);
-  } catch (e) { alert('创建失败：' + e); }
+    notify('已创建：' + location.origin + r.url);
+  } catch (e) { notify('创建失败：' + e); }
   loadShareLinks();
 }
 
@@ -1804,6 +2091,7 @@ function openLightbox(index) {
     overlay.querySelector('.lb-next').onclick = (e) => { e.stopPropagation(); openLightbox(state.lightboxIndex + 1); };
     document.addEventListener('keydown', (e) => {
       if (!document.getElementById('lightbox')) return;
+      if (openModalCount > 0) return;   // 标签编辑/确认弹窗打开时不要穿透到灯箱
       if (e.key === 'Escape') closeLightbox();
       else if (e.key === 'ArrowLeft') openLightbox(state.lightboxIndex - 1);
       else if (e.key === 'ArrowRight') openLightbox(state.lightboxIndex + 1);
@@ -1822,11 +2110,7 @@ function openLightbox(index) {
   } else {
     stage.innerHTML = `<img src="${esc(src)}" alt="">`;
   }
-  overlay.querySelector('.lb-caption').textContent =
-    `${f.name} · ${f.format} · ${humanSize(f.size)}` +
-    (f.duration ? ` · ${humanDuration(f.duration)}` : '') +
-    ((f.tags && f.tags.length) ? ` · 标签：${f.tags.join(' / ')}` : '') +
-    `（${index + 1}/${items.length}）`;
+  overlay.querySelector('.lb-caption').textContent = lightboxCaption(f, index, items.length);
   const remuxBtn = overlay.querySelector('#lbRemux');
   if (remuxBtn) remuxBtn.onclick = async () => {
     const hint = overlay.querySelector('#lbRemuxHint');
@@ -1843,18 +2127,33 @@ function openLightbox(index) {
   const tagBtn = overlay.querySelector('.lb-tag');
   if (tagBtn) tagBtn.onclick = async (e) => {
     e.stopPropagation();
-    const input = prompt('标签（用逗号分隔，留空 = 清除）',
-                         (f.tags || []).join(','));
+    const input = await modalPrompt('标签（用逗号分隔，留空 = 清除）',
+                                     (f.tags || []).join(','), { title: '编辑标签' });
     if (input === null) return;
     const tags = input.split(',').map(t => t.trim()).filter(Boolean);
     try {
       await api('/api/media/tags', { method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ path: f.path, tags }) });
-    } catch (err) { alert('保存标签失败：' + err); }
+    } catch (err) { notify('保存标签失败：' + err); return; }
     f.tags = tags;
-    loadTab('media');
+    // 就地更新灯箱与网格卡片：不重绘整页，不打断浏览
+    overlay.querySelector('.lb-caption').textContent = lightboxCaption(f, index, items.length);
+    const idx = (state.mediaItems || []).indexOf(f);
+    const card = idx >= 0 ? document.querySelector('[data-media-idx="' + idx + '"]') : null;
+    if (card) {
+      const cap = card.querySelector('figcaption');
+      if (cap) cap.innerHTML = mediaCaptionHtml(f);
+    }
   };
+}
+
+/** 灯箱底部说明（标签改动后就地重绘） */
+function lightboxCaption(f, index, total) {
+  return `${f.name} · ${f.format} · ${humanSize(f.size)}` +
+    (f.duration ? ` · ${humanDuration(f.duration)}` : '') +
+    ((f.tags && f.tags.length) ? ` · 标签：${f.tags.join(' / ')}` : '') +
+    `（${index + 1}/${total}）`;
 }
 
 function closeLightbox() {
@@ -1869,13 +2168,49 @@ function bindMediaToolbar(panel, by) {
   if (sel) sel.onchange = () => {
     state.albumBy = sel.value;
     state.albumKey = '';
-    loadTab('media');
+    refreshMedia({ focusId: 'albumBy' });
   };
   const clear = panel.querySelector('#albumClear');
-  if (clear) clear.onclick = () => { state.albumKey = ''; loadTab('media'); };
+  if (clear) clear.onclick = () => { state.albumKey = ''; refreshMedia(); };
+  const clearSearch = panel.querySelector('#mediaSearchClear');
+  if (clearSearch) clearSearch.onclick = () => {
+    state.mediaQ = '';
+    refreshMedia({ focusId: 'mediaSearch' });
+  };
+  const order = panel.querySelector('#mediaOrder');
+  if (order) order.onchange = () => {
+    state.mediaOrder = order.value;
+    refreshMedia({ focusId: 'mediaOrder' });
+  };
+  const search = panel.querySelector('#mediaSearch');
+  if (search) {
+    const apply = () => {
+      const v = String(search.value || '').trim();
+      if (v === (state.mediaQ || '')) return;
+      state.mediaQ = v;
+      if (v) state.albumKey = '';
+      refreshMedia({ focusId: 'mediaSearch' });
+    };
+    search.oninput = debounce(apply, 300);
+    search.onkeydown = (e) => {
+      if (e.key === 'Enter') apply();
+      else if (e.key === 'Escape') { search.value = ''; apply(); }
+    };
+  }
   const btn = panel.querySelector('#scanBtn');
-  if (btn) btn.onclick = () => {
-    if (ws && ws.readyState === WebSocket.OPEN) ws.send('{"action":"scan"}');
+  if (btn) btn.onclick = async () => {
+    // WS 未连接时（例如代理限制）回落到 HTTP 接口，避免按钮点了没反应
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send('{"action":"scan"}');
+      notify('已开始扫描');
+      return;
+    }
+    try {
+      await api('/api/media/scan', { method: 'POST' });
+      notify('已开始扫描（进度稍后刷新查看）');
+    } catch (e) {
+      notify('触发扫描失败：' + e);
+    }
   };
 }
 
@@ -1926,47 +2261,47 @@ async function renderShares(panel) {
 }
 
 /** 通过一组 prompt 收集共享字段（简化表单，避免引入前端框架） */
-function askShare(def) {
-  const name = def ? def.name : prompt('共享名（字母/数字/_- .，1-32 字符）');
+async function askShare(def) {
+  const name = def ? def.name : await modalPrompt('共享名（字母/数字/_- .，1-32 字符）');
   if (!name) return null;
-  const path = prompt('共享路径（目录）', def ? def.path : './share/' + name);
+  const path = await modalPrompt('共享路径（目录）', def ? def.path : './share/' + name);
   if (!path) return null;
-  const writable = confirm('允许写入（确定 = 读写，取消 = 只读）');
-  const roles = prompt('允许的角色（逗号分隔，空 = 任意已登录）', def ? (def.roles || []).join(',') : '');
-  const users = prompt('允许的用户名（逗号分隔，空 = 不限；管理员始终可访问）',
+  const writable = await modalConfirm('允许写入？', { okText: '读写', cancelText: '只读' });
+  const roles = await modalPrompt('允许的角色（逗号分隔，空 = 任意已登录）', def ? (def.roles || []).join(',') : '');
+  const users = await modalPrompt('允许的用户名（逗号分隔，空 = 不限；管理员始终可访问）',
                        def ? (def.users || []).join(',') : '');
-  const services = prompt('暴露给哪些服务（逗号分隔：ftp,webdav,smb,sftp；空 = 全部）',
+  const services = await modalPrompt('暴露给哪些服务（逗号分隔：ftp,webdav,smb,sftp；空 = 全部）',
                           def ? (def.services || []).join(',') : '');
-  const smbEncrypt = confirm('该共享要求 SMB 3.x 加密？');
-  const createDir = confirm('若目录不存在，自动创建？');
+  const smbEncrypt = await modalConfirm('该共享要求 SMB 3.x 加密？', { okText: '要求加密', cancelText: '不要求' });
+  const createDir = await modalConfirm('若目录不存在，自动创建？', { okText: '自动创建' });
   return { name, path, writable, roles, users, services, smbEncrypt, createDir };
 }
 
 function bindShares(panel, shares) {
   const newBtn = panel.querySelector('#newShare');
   if (newBtn) newBtn.onclick = async () => {
-    const def = askShare(null);
+    const def = await askShare(null);
     if (!def) return;
     try {
       await api('/api/shares', { method: 'POST', headers: { 'Content-Type': 'application/json' },
                                  body: JSON.stringify(def) });
-    } catch (e) { alert('创建失败：' + e); }
+    } catch (e) { notify('创建失败：' + e); }
     loadTab('shares');
   };
   panel.querySelectorAll('[data-edit-share]').forEach(b => b.onclick = async () => {
-    const def = askShare(shares.find(x => x.name === b.dataset.editShare));
+    const def = await askShare(shares.find(x => x.name === b.dataset.editShare));
     if (!def) return;
     try {
       await api('/api/shares/update', { method: 'POST', headers: { 'Content-Type': 'application/json' },
                                         body: JSON.stringify(def) });
-    } catch (e) { alert('保存失败：' + e); }
+    } catch (e) { notify('保存失败：' + e); }
     loadTab('shares');
   });
   panel.querySelectorAll('[data-del-share]').forEach(b => b.onclick = async () => {
-    if (!confirm('删除共享定义 ' + b.dataset.delShare + ' ？（不会删除目录内容）')) return;
+    if (!(await modalConfirm('删除共享定义 ' + b.dataset.delShare + '？（不会删除目录内容）', { danger: true, okText: '删除' }))) return;
     try {
       await api('/api/shares?name=' + encodeURIComponent(b.dataset.delShare), { method: 'DELETE' });
-    } catch (e) { alert('删除失败：' + e); }
+    } catch (e) { notify('删除失败：' + e); }
     loadTab('shares');
   });
 }
@@ -2095,7 +2430,7 @@ async function renderSystem(panel) {
   if (notifyBtn) notifyBtn.onclick = () => renderSystem(panel);
   const sysExport = panel.querySelector('#sysExport');
   if (sysExport) sysExport.onclick = async () => {
-    const target = prompt('导出到哪个目录？（会生成 linas-system-<时间戳>/ 子目录）',
+    const target = await modalPrompt('导出到哪个目录？（会生成 linas-system-<时间戳>/ 子目录）',
       '/mnt/backup/system');
     if (!target) return;
     try {
@@ -2103,34 +2438,34 @@ async function renderSystem(panel) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ target }) });
       const d = await r.json();
-      alert('已导出到：\n' + (d.dir || target));
-    } catch (e) { alert('导出失败：' + e); }
+      notify('已导出到：\n' + (d.dir || target));
+    } catch (e) { notify('导出失败：' + e); }
   };
   const sysImport = panel.querySelector('#sysImport');
   if (sysImport) sysImport.onclick = async () => {
-    const dir = prompt('从哪个导出目录恢复？（将在下次启动 linas 时生效）');
+    const dir = await modalPrompt('从哪个导出目录恢复？（将在下次启动 linas 时生效）');
     if (!dir) return;
-    if (!confirm('恢复会覆盖当前的数据库与配置（下次启动生效），继续？')) return;
+    if (!(await modalConfirm('恢复会覆盖当前的数据库与配置（下次启动生效），继续？', { danger: true, okText: '恢复' }))) return;
     try {
       await api('/api/backup/system/import', { method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ dir }) });
-      alert('已就绪：重启 linas 后生效。');
-    } catch (e) { alert('恢复失败：' + e); }
+      notify('已就绪：重启 linas 后生效。');
+    } catch (e) { notify('恢复失败：' + e); }
   };
   const restartShare = panel.querySelector('#restartShare');
   if (restartShare) restartShare.onclick = async () => {
-    if (!confirm('重启共享服务监听（FTP/WebDAV/SFTP/SMB）？正在进行中的传输会中断。')) return;
+    if (!(await modalConfirm('重启共享服务监听（FTP/WebDAV/SFTP/SMB）？正在进行中的传输会中断。', { danger: true, okText: '重启' }))) return;
     try {
       const r = await (await api('/api/settings/restart', { method: 'POST',
         headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: 'share' }) })).json();
-      alert(r.detail || '已重启');
-    } catch (e) { alert('重启失败：' + e); }
+      notify(r.detail || '已重启');
+    } catch (e) { notify('重启失败：' + e); }
     loadTab('system');
   };
   const restartWeb = panel.querySelector('#restartWeb');
   if (restartWeb) restartWeb.onclick = async () => {
-    if (!confirm('重启 Web 监听？当前页面会断开，需要手动刷新。')) return;
+    if (!(await modalConfirm('重启 Web 监听？当前页面会断开，需要手动刷新。', { danger: true, okText: '重启' }))) return;
     try {
       await api('/api/settings/restart', { method: 'POST',
         headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: 'web' }) });
@@ -2159,8 +2494,8 @@ async function renderSystem(panel) {
     try {
       const r = await (await api('/api/settings', { method: 'POST',
         headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })).json();
-      alert('已应用：' + (r.applied || []).join(', '));
-    } catch (e) { alert('保存失败：' + e); }
+      notify('已应用：' + (r.applied || []).join(', '));
+    } catch (e) { notify('保存失败：' + e); }
     loadTab('system');
   };
 }
@@ -2198,7 +2533,7 @@ function bindAudit(panel) {
         a.download = 'linas-audit.csv';
         a.click();
         URL.revokeObjectURL(a.href);
-      }).catch(e => alert('导出失败：' + e));
+      }).catch(e => notify('导出失败：' + e));
   };
   const btn = panel.querySelector('#reloadAudit');
   if (btn) btn.onclick = () => renderAudit(panel);
@@ -2273,20 +2608,20 @@ async function renderBackup(panel) {
 function bindBackupToolbar(panel, tasks) {
   const newBtn = panel.querySelector('#newBackup');
   if (newBtn) newBtn.onclick = async () => {
-    const name = prompt('任务名（唯一）'); if (!name) return;
-    const source = prompt('源目录', './media'); if (!source) return;
-    const target = prompt('目标目录', './backup/' + name); if (!target) return;
-    const interval = prompt('周期（秒，0=仅手动）', '3600');
-    const retryCount = parseInt(prompt('失败自动重试次数（0=不重试）', '0'), 10) || 0;
-    const retryDelaySec = retryCount ? (parseInt(prompt('重试间隔（秒）', '60'), 10) || 60) : 60;
-    const maxMB = parseInt(prompt('写入限速（MB/s，0=不限）', '0'), 10) || 0;
-    const verify = confirm('复制后做 SHA-1 校验（较慢，但可确认数据一致）？');
-    const snapshot = confirm('版本化模式（每次复制到 target/<时间戳>/）？取消则为同步/镜像模式');
+    const name = await modalPrompt('任务名（唯一）'); if (!name) return;
+    const source = await modalPrompt('源目录', './media'); if (!source) return;
+    const target = await modalPrompt('目标目录', './backup/' + name); if (!target) return;
+    const interval = await modalPrompt('周期（秒，0=仅手动）', '3600');
+    const retryCount = parseInt(await modalPrompt('失败自动重试次数（0=不重试）', '0'), 10) || 0;
+    const retryDelaySec = retryCount ? (parseInt(await modalPrompt('重试间隔（秒）', '60'), 10) || 60) : 60;
+    const maxMB = parseInt(await modalPrompt('写入限速（MB/s，0=不限）', '0'), 10) || 0;
+    const verify = await modalConfirm('复制后做 SHA-1 校验（较慢，但可确认数据一致）？', { okText: '校验', cancelText: '不校验' });
+    const snapshot = await modalConfirm('版本化模式（每次复制到 target/<时间戳>/）？', { okText: '版本化', cancelText: '同步/镜像' });
     let mirror = false, keepCount = 0;
     if (snapshot) {
-      keepCount = parseInt(prompt('保留份数（0=不限）', '7'), 10) || 0;
+      keepCount = parseInt(await modalPrompt('保留份数（0=不限）', '7'), 10) || 0;
     } else {
-      mirror = confirm('镜像模式（删除目标中源已不存在的文件）？取消则为普通同步');
+      mirror = await modalConfirm('镜像模式（删除目标中源已不存在的文件）？', { okText: '镜像', cancelText: '普通同步' });
     }
     await api('/api/backup/tasks', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -2308,19 +2643,19 @@ function bindBackupToolbar(panel, tasks) {
   panel.querySelectorAll('[data-edit-task]').forEach(b => b.onclick = async () => {
     const t = tasks.find(x => x.name === b.dataset.editTask);
     if (!t) return;
-    const source = prompt('源目录', t.source); if (!source) return;
-    const target = prompt('目标目录', t.target); if (!target) return;
-    const interval = prompt('周期（秒，0=仅手动）', String(t.interval));
-    const retryCount = parseInt(prompt('失败自动重试次数（0=不重试）', String(t.retryCount || 0)), 10) || 0;
-    const retryDelaySec = retryCount ? (parseInt(prompt('重试间隔（秒）', String(t.retryDelaySec || 60)), 10) || 60) : (t.retryDelaySec || 60);
-    const maxMB = parseInt(prompt('写入限速（MB/s，0=不限）', String(Math.round((t.maxBytesPerSec || 0) / 1048576))), 10) || 0;
-    const verify = confirm('复制后做 SHA-1 校验？');
-    const snapshot = confirm('版本化模式？取消 = 同步/镜像模式');
+    const source = await modalPrompt('源目录', t.source); if (!source) return;
+    const target = await modalPrompt('目标目录', t.target); if (!target) return;
+    const interval = await modalPrompt('周期（秒，0=仅手动）', String(t.interval));
+    const retryCount = parseInt(await modalPrompt('失败自动重试次数（0=不重试）', String(t.retryCount || 0)), 10) || 0;
+    const retryDelaySec = retryCount ? (parseInt(await modalPrompt('重试间隔（秒）', String(t.retryDelaySec || 60)), 10) || 60) : (t.retryDelaySec || 60);
+    const maxMB = parseInt(await modalPrompt('写入限速（MB/s，0=不限）', String(Math.round((t.maxBytesPerSec || 0) / 1048576))), 10) || 0;
+    const verify = await modalConfirm('复制后做 SHA-1 校验？', { okText: '校验', cancelText: '不校验' });
+    const snapshot = await modalConfirm('版本化模式？', { okText: '版本化', cancelText: '同步/镜像' });
     let mirror = false, keepCount = 0;
     if (snapshot) {
-      keepCount = parseInt(prompt('保留份数（0=不限）', String(t.keepCount || 7)), 10) || 0;
+      keepCount = parseInt(await modalPrompt('保留份数（0=不限）', String(t.keepCount || 7)), 10) || 0;
     } else {
-      mirror = confirm('镜像模式（删除目标中源已不存在的文件）？');
+      mirror = await modalConfirm('镜像模式（删除目标中源已不存在的文件）？', { okText: '镜像', cancelText: '普通同步' });
     }
     await api('/api/backup/tasks/update', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -2331,7 +2666,7 @@ function bindBackupToolbar(panel, tasks) {
     loadTab('backup');
   });
   panel.querySelectorAll('[data-del-task]').forEach(b => b.onclick = async () => {
-    if (!confirm('删除任务 ' + b.dataset.delTask + ' ？（不删除已备份数据）')) return;
+    if (!(await modalConfirm('删除任务 ' + b.dataset.delTask + '？（不删除已备份数据）', { danger: true, okText: '删除' }))) return;
     await api('/api/backup/tasks?name=' + encodeURIComponent(b.dataset.delTask), { method: 'DELETE' });
     loadTab('backup');
   });
@@ -2361,17 +2696,17 @@ async function renderUsers(panel, promise) {
         quota = Number(u.quota || 0);
       } catch (e) { /* 用量查询失败：仍允许设置 */ }
       const cur = quota > 0 ? (quota / 1073741824).toFixed(2) : '0';
-      const input = prompt('设置 ' + name + ' 的存储配额（单位 GB，0 = 不限）\n当前已用：'
+      const input = await modalPrompt('设置 ' + name + ' 的存储配额（单位 GB，0 = 不限）\n当前已用：'
         + humanSize(used) + '\n当前配额：' + (quota > 0 ? humanSize(quota) : '不限'), cur);
       if (input === null) return;
       const gb = Number(input);
-      if (!isFinite(gb) || gb < 0) { alert('请输入不小于 0 的数字（GB）'); return; }
+      if (!isFinite(gb) || gb < 0) { notify('请输入不小于 0 的数字（GB）'); return; }
       const bytes = Math.round(gb * 1073741824);
       try {
         await api('/api/users/quota', { method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ username: name, quota: bytes }) });
-      } catch (e) { alert('设置失败：' + e); return; }
+      } catch (e) { notify('设置失败：' + e); return; }
       loadTab('users');
     };
   });
@@ -2467,7 +2802,7 @@ function openPasswordDialog() {
         return;
       }
       dlg.style.display = 'none';
-      alert('密码已修改');
+      notify('密码已修改');
     } catch (e) {
       hint.textContent = '修改失败：' + e;
     }
@@ -2519,9 +2854,9 @@ async function renderSecurity(tab) {
       }
       body.innerHTML = html + '</tbody></table>';
       body.querySelectorAll('[data-kick]').forEach(b => b.onclick = async () => {
-        if (!confirm('终止该登录会话？')) return;
+        if (!(await modalConfirm('终止该登录会话？', { danger: true, okText: '终止' }))) return;
         try { await api('/api/sessions?id=' + b.dataset.kick, { method: 'DELETE' }); }
-        catch (e) { alert('失败：' + e); }
+        catch (e) { notify('失败：' + e); }
         renderSecurity('sessions');
       });
     } else if (tab === 'tokens') {
@@ -2538,23 +2873,23 @@ async function renderSecurity(tab) {
       body.innerHTML = html + '</tbody></table>';
       const create = body.querySelector('#tokNew');
       if (create) create.onclick = async () => {
-        const name = prompt('Token 名称', 'my-token');
+        const name = await modalPrompt('Token 名称', 'my-token');
         if (!name) return;
-        const readOnly = confirm('只读 Token（仅允许 GET）？取消 = 完整权限');
-        const days = parseInt(prompt('有效期（天，0 = 永久）', '30'), 10) || 0;
+        const readOnly = await modalConfirm('只读 Token（仅允许 GET）？', { okText: '只读', cancelText: '完整权限' });
+        const days = parseInt(await modalPrompt('有效期（天，0 = 永久）', '30'), 10) || 0;
         try {
           const r = await (await api('/api/api-tokens', { method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ name, scope: readOnly ? 'read' : 'full',
                                    expiresSec: days * 86400 }) })).json();
-          prompt('请立即保存该 Token（只显示一次）：', r.token);
-        } catch (e) { alert('创建失败：' + e); }
+          await modalPrompt('请立即保存该 Token（只显示一次）：', r.token, { title: 'Token' });
+        } catch (e) { notify('创建失败：' + e); }
         renderSecurity('tokens');
       };
       body.querySelectorAll('[data-tokdel]').forEach(b => b.onclick = async () => {
-        if (!confirm('撤销该 Token？使用它的客户端会立即失效。')) return;
+        if (!(await modalConfirm('撤销该 Token？使用它的客户端会立即失效。', { danger: true, okText: '撤销' }))) return;
         try { await api('/api/api-tokens?id=' + b.dataset.tokdel, { method: 'DELETE' }); }
-        catch (e) { alert('失败：' + e); }
+        catch (e) { notify('失败：' + e); }
         renderSecurity('tokens');
       });
     } else {
@@ -2576,8 +2911,8 @@ async function renderSecurity(tab) {
               const e = await (await api('/api/2fa/enable', { method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ code: box.querySelector('#tfCode').value }) })).json();
-              alert('已启用。恢复码（请离线保存，仅显示一次）：\n\n' + (e.recoveryCodes || []).join('\n'));
-            } catch (err) { alert('启用失败：' + err); }
+              notify('已启用。恢复码（请离线保存，仅显示一次）：\n\n' + (e.recoveryCodes || []).join('\n'));
+            } catch (err) { notify('启用失败：' + err); }
             renderSecurity('2fa');
           };
         };
@@ -2592,7 +2927,7 @@ async function renderSecurity(tab) {
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ password: body.querySelector('#tfPwd').value,
                                      code: body.querySelector('#tfCode2').value }) });
-          } catch (e) { alert('关闭失败：' + e); }
+          } catch (e) { notify('关闭失败：' + e); }
           renderSecurity('2fa');
         };
       }

@@ -10,6 +10,9 @@
  *   4) 登录成功 → 写令牌/角色、切到主界面
  *   5) 会话过期（接口 401）→ 清令牌、回登录页
  *   6) 相册无限滚动：第二页带 offset 请求、列表累加、状态文案收尾
+ *   7) 媒体搜索/排序：输入即搜（防抖）、查询参数、空状态
+ *   8) 收藏就地更新：不整页重绘、仅收藏视图取消后移除
+ *   9) 通知与确认框：alert → toast、confirm → 异步模态框
  *
  * 用法：node scripts/frontend_interact.js [www/app.js]
  * 退出码 0 = 全部通过；1 = 有失败项。
@@ -291,6 +294,10 @@ async function caseAlbumQuery() {
   eq(filtered.get('offset'), '120', '翻页 → offset');
   eq(filtered.get('limit'), '120', '默认每页 120');
 
+  const searched = q('date', '', { q: 'IMG_', order: 'size_desc' });
+  eq(searched.get('q'), 'IMG_', '搜索 → q');
+  eq(searched.get('order'), 'size_desc', '排序 → order');
+
   // 特字符必须被 URL 编码，不能破坏查询串
   const weird = q('format', 'a&b=c#d');
   eq(weird.get('format'), 'a&b=c#d', '含 & = # 的值可原样取回');
@@ -463,10 +470,179 @@ async function caseAlbumClickState() {
   await context.renderMedia(panel, Promise.resolve([]));
   ok(panel.innerHTML.indexOf('data-album="2026-09"') >= 0, '相册列表渲染分组键');
   ok(panel.innerHTML.indexOf('3 项') >= 0, '相册列表显示条目数');
+  // 相册列表视图也要绑定工具栏操作（历史上只有内容视图绑定，按钮点了没反应）
+  ok(typeof panel.querySelector('#albumUploadBtn').onclick === 'function',
+     '相册列表视图绑定「上传到相册」');
+  ok(typeof panel.querySelector('#dedupBtn').onclick === 'function',
+     '相册列表视图绑定「重复文件」');
   // 点击相册 → 进入内容视图（这里的 .album 节点由 querySelectorAll 桩返回，直接验证状态函数）
   context.__state.albumKey = '2026-09';
   eq(context.albumQuery('date', context.__state.albumKey).get('album'), '2026-09',
      '选中相册后查询参数指向该分组');
+}
+
+async function caseMediaSearch() {
+  console.log('媒体搜索与排序');
+  resetNetwork();
+  const st = context.__state;
+  st.token = 'tok';
+  st.mediaQ = '';
+  st.mediaOrder = 'time_desc';
+  st.albumBy = 'date';
+  st.albumKey = '';
+  st.mediaTags = [];
+  st.mediaLibs = [{ id: 0, name: '我的相册' }];
+  st.mediaLib = '';
+  st.mediaFav = false;
+  st.mediaTag = '';
+
+  const item = { path: '/m/beach.jpg', name: 'beach.jpg', format: 'jpg',
+                 size: 2048, thumb: '/t/beach.png', favorite: false };
+  route('GET', '/api/media', (u) => {
+    const qs = new URL(u, 'http://x').searchParams;
+    const list = qs.get('q') ? [item] : [];
+    return makeResponse(list, { headers: { 'X-Total-Count': String(list.length) } });
+  });
+
+  const panel = makeEl('panel');
+  elements.set('panel', panel);   // refreshMedia() 通过 $('panel') 取同一个节点
+  await context.renderMedia(panel, Promise.resolve([]));
+  await tick();
+  await tick();
+
+  ok(panel.innerHTML.indexOf('id="mediaSearch"') >= 0, '工具栏含搜索框');
+  ok(panel.innerHTML.indexOf('id="mediaOrder"') >= 0, '工具栏含排序下拉');
+
+  const search = panel.querySelector('#mediaSearch');
+  ok(typeof search.oninput === 'function', '搜索框绑定输入事件（不是回车才搜）');
+  search.value = 'beach';
+  search.oninput();
+  await tick();
+  await tick();
+  await tick();
+
+  const req = callsFor('GET', '/api/media').slice(-1)[0];
+  ok(!!req, '输入后自动发起搜索请求');
+  if (req) {
+    const qs = new URL(req.url, 'http://x').searchParams;
+    eq(qs.get('q'), 'beach', '搜索请求带 q');
+    eq(qs.get('order'), 'time_desc', '默认按最新排序');
+    eq(qs.get('offset'), '0', '搜索从第一页开始');
+  }
+  ok(panel.innerHTML.indexOf('beach.jpg') >= 0, '搜索结果渲染命中项');
+  ok(panel.innerHTML.indexOf('id="galleryScope"') >= 0, '显示搜索范围说明');
+  ok(panel.innerHTML.indexOf('id="mediaSearchClear"') >= 0, '搜索时出现清除按钮');
+
+  const order = panel.querySelector('#mediaOrder');
+  ok(typeof order.onchange === 'function', '排序下拉已绑定');
+  order.value = 'size_desc';
+  order.onchange();
+  await tick();
+  await tick();
+  const req2 = callsFor('GET', '/api/media').slice(-1)[0];
+  eq(new URL(req2.url, 'http://x').searchParams.get('order'), 'size_desc',
+     '切换排序后带 order=size_desc');
+
+  // 无结果：给出可行动的空状态，而不是空白
+  resetNetwork();
+  route('GET', '/api/media', () => makeResponse([], { headers: { 'X-Total-Count': '0' } }));
+  st.mediaQ = 'nothing-here';
+  st.albumKey = '';
+  const panel2 = makeEl('emptyPanel');
+  await context.renderMedia(panel2, Promise.resolve([]), { lite: true });
+  ok(panel2.innerHTML.indexOf('没有匹配') >= 0, '搜索无结果时显示空状态');
+  ok(panel2.innerHTML.indexOf('按文件名前缀匹配') >= 0, '空状态说明搜索语义');
+}
+
+async function caseFavoriteInPlace() {
+  console.log('收藏就地更新');
+  resetNetwork();
+  const st = context.__state;
+  st.mediaFav = false;
+  st.mediaTotal = 1;
+  st.mediaItems = [{ path: '/m/a.jpg', name: 'a.jpg', favorite: false }];
+  let posted = null;
+  route('POST', '/api/media/favorite', (u, opts) => {
+    posted = JSON.parse(opts.body);
+    return makeResponse({ ok: true });
+  });
+  const panel = makeEl('favPanel');
+  const btn = makeEl('star');
+  btn.dataset.fav = '0';
+
+  await context.toggleMediaFavorite(panel, btn);
+  eq(posted && posted.favorite, true, '提交收藏状态');
+  eq(st.mediaItems[0].favorite, true, '内存状态更新为已收藏');
+  eq(btn.textContent, '★', '星标就地变实心');
+  eq(callsFor('GET', '/api/media').length, 0, '不重新拉取列表（不会跳回顶部）');
+
+  await context.toggleMediaFavorite(panel, btn);
+  eq(st.mediaItems[0].favorite, false, '再次点击取消收藏');
+  eq(btn.textContent, '☆', '星标恢复空心');
+
+  // 「仅收藏」视图里取消收藏 → 立即从当前列表移除，总数同步
+  st.mediaFav = true;
+  st.mediaTotal = 1;
+  st.mediaItems = [{ path: '/m/b.jpg', name: 'b.jpg', favorite: true }];
+  const btn2 = makeEl('star2');
+  btn2.dataset.fav = '0';
+  await context.toggleMediaFavorite(panel, btn2);
+  eq(st.mediaItems.length, 0, '仅收藏视图取消后从列表移除');
+  eq(st.mediaTotal, 0, '总数同步减一');
+}
+
+async function caseNotifyAndConfirm() {
+  console.log('通知与确认框');
+  resetNetwork();
+  const host = getEl('toastHost');   // 与 app 内 getElementById 返回同一个桩节点
+  const before = host.children.length;
+  context.notify('收藏失败：网络错误');
+  ok(host.children.length === before + 1, '失败通知入队');
+  const box = host.children[host.children.length - 1];
+  if (box) {
+    ok(box.className.indexOf('error') >= 0, '失败文案用错误样式');
+    eq(box.children[0].textContent, '收藏失败：网络错误', '通知保留完整文案');
+  }
+  context.notify('已复制到剪贴板');
+  const box2 = host.children[host.children.length - 1];
+  ok(box2.className.indexOf('error') < 0, '普通文案不用错误样式');
+
+  const p = context.modalConfirm('删除该项？', { danger: true, okText: '删除' });
+  const dlg = documentStub.body.children[documentStub.body.children.length - 1];
+  eq(dlg.id, 'confirmDialog', '创建确认框');
+  ok(dlg.innerHTML.indexOf('danger') >= 0, '危险操作使用红色按钮');
+  ok(dlg.innerHTML.indexOf('删除该项？') >= 0, '确认框显示提示文案');
+  dlg.querySelector('#cfOk').onclick();
+  eq(await p, true, '点确定返回 true');
+
+  const p2 = context.modalConfirm('继续？');
+  const dlg2 = documentStub.body.children[documentStub.body.children.length - 1];
+  dlg2.querySelector('#cfCancel').onclick();
+  eq(await p2, false, '点取消返回 false');
+
+  const p3 = context.modalPrompt('新名称', 'old-name', { password: true });
+  const dlg3 = documentStub.body.children[documentStub.body.children.length - 1];
+  eq(dlg3.id, 'promptDialog', '创建输入框');
+  const input = dlg3.querySelector('#pmInput');
+  eq(input.value, 'old-name', '输入框预填默认值');
+  ok(dlg3.innerHTML.indexOf('type="password"') >= 0, '口令输入被遮挡');
+  input.value = 'new-name';
+  dlg3.querySelector('#pmOk').onclick();
+  eq(await p3, 'new-name', '确定返回输入值');
+
+  const p4 = context.modalPrompt('随便填');
+  const dlg4 = documentStub.body.children[documentStub.body.children.length - 1];
+  dlg4.querySelector('#pmCancel').onclick();
+  eq(await p4, null, '取消返回 null');
+}
+
+function caseMediaCaption() {
+  console.log('媒体卡片标题');
+  const html = context.mediaCaptionHtml({ name: '<x>.jpg', format: 'jpg', size: 1024,
+    tags: ['家人', '<b>'], ai: ['cat'] });
+  ok(html.indexOf('&lt;x&gt;.jpg') >= 0, '文件名被转义');
+  ok(html.indexOf('家人 / &lt;b&gt;') >= 0, '标签被转义并拼接');
+  ok(html.indexOf('cat') >= 0, 'AI 标注显示');
 }
 
 (async () => {
@@ -479,6 +655,10 @@ async function caseAlbumClickState() {
   await caseInfiniteScroll();
   await caseSettingsSave();
   await caseAlbumClickState();
+  await caseMediaSearch();
+  await caseFavoriteInPlace();
+  await caseNotifyAndConfirm();
+  caseMediaCaption();
 
   console.log('汇总：' + passed + ' 通过，' + failed + ' 失败');
   if (failed > 0)

@@ -184,3 +184,31 @@ table.files td:last-child { white-space: nowrap; }
 .vrow { display: grid; grid-template-columns: 90px 1fr auto auto; gap: 10px; align-items: center;
   padding: 8px 10px; border-bottom: 1px solid #eee; cursor: pointer; }
 .vrow:hover { background: #f8fafc; }
+
+/* 媒体搜索框与空状态 */
+.searchbox { display: inline-flex; align-items: center; gap: 4px; }
+.searchbox input { padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px;
+  min-width: 190px; background: var(--card); color: var(--text); }
+.empty { padding: 18px 4px; }
+
+/* 右下角通知：替代原生 alert()，不阻塞页面 */
+.toast-host { position: fixed; right: 18px; bottom: 18px; z-index: 300; display: flex;
+  flex-direction: column; gap: 8px; max-width: min(420px, 92vw); }
+.toast { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px;
+  background: var(--card); color: var(--text); border: 1px solid var(--line);
+  border-left: 4px solid #22c55e; border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0,0,0,.16); font-size: 13px; line-height: 1.45;
+  animation: toast-in .16s ease-out; }
+.toast.error { border-left-color: #dc2626; }
+.toast.progress { border-left-color: var(--accent); }
+.toast-msg { flex: 1; white-space: pre-line; word-break: break-word;
+  max-height: 40vh; overflow: auto; }
+.toast-close { background: none; color: var(--muted); border: 0; padding: 0 2px;
+  font-size: 16px; line-height: 1; cursor: pointer; }
+@keyframes toast-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+/* 确认 / 输入弹窗 */
+.confirm-box { min-width: 320px; }
+.confirm-msg { margin: 0 0 14px; color: #444; font-size: 14px; line-height: 1.5;
+  white-space: pre-line; }
+.modal .modal-actions .danger { background: #dc2626; color: #fff; border-color: #dc2626; }
