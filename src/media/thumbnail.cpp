@@ -75,8 +75,17 @@ namespace linas {
 
 namespace {
 
-/** 取出一帧（视频取首帧，图片取该帧）。 */
-bool DecodeFirstFrame(const std::string& path, AVFrame* frame, int64_t atMs = 0) {
+/**
+ * 取出一帧（视频取指定位置，图片取该帧），并顺带输出容器时长。
+ *
+ * 打开/解析容器只做一次：扫描视频时「探测时长 + 生成缩略图」共用，
+ * 避免对大文件重复 avformat_open_input + find_stream_info。
+ */
+bool DecodeFirstFrame(const std::string& path, AVFrame* frame, int64_t atMs = 0,
+                      int64_t* durationMs = nullptr, int coverPercent = 0,
+                      int64_t fallbackMs = 0) {
+    if(durationMs != nullptr)
+        *durationMs = 0;
     AVFormatContext* fmt = nullptr;
     if(avformat_open_input(&fmt, path.c_str(), nullptr, nullptr) < 0)
         return false;
@@ -87,6 +96,12 @@ bool DecodeFirstFrame(const std::string& path, AVFrame* frame, int64_t atMs = 0)
     do {
         if(avformat_find_stream_info(fmt, nullptr) < 0)
             break;
+
+        int64_t duration = 0;
+        if(fmt->duration > 0)
+            duration = fmt->duration / (AV_TIME_BASE / 1000);
+        if(durationMs != nullptr)
+            *durationMs = duration;
 
         const AVCodec* codec = nullptr;
         int streamIndex = av_find_best_stream(fmt, AVMEDIA_TYPE_VIDEO, -1, -1, &codec, 0);
@@ -106,10 +121,24 @@ bool DecodeFirstFrame(const std::string& path, AVFrame* frame, int64_t atMs = 0)
         if(packet == nullptr)
             break;
 
-        // 取指定位置的一帧（片头多是黑屏/厂标，封面取 10% 处效果更好）
-        if(atMs > 0) {
-            if(av_seek_frame(fmt, streamIndex, atMs * 1000, AVSEEK_FLAG_BACKWARD) < 0)
-                av_seek_frame(fmt, -1, atMs * 1000, AVSEEK_FLAG_BACKWARD);
+        // 取指定位置的一帧：显式 atMs 优先；否则按时长百分比
+        // （片头多是黑屏/厂标，封面取 10% 处效果更好）；未知时长用 fallbackMs
+        int64_t seekMs = atMs;
+        if(seekMs <= 0) {
+            if(coverPercent > 0 && duration > 0)
+                seekMs = duration * coverPercent / 100;
+            else if(duration <= 0)
+                seekMs = fallbackMs;
+        }
+        if(seekMs > 0) {
+            // av_seek_frame 的时间戳单位是「流时间基」（MKV 多为 1/1000，
+            // MP4 常是 1/90000），不是毫秒 —— 原先直接传 seekMs*1000 会跳到文件尾，
+            // 导致「取 10% 处封面」一直失败并回退到首帧。
+            const int64_t ts = av_rescale_q(seekMs, AVRational{1, 1000}, stream->time_base);
+            if(av_seek_frame(fmt, streamIndex, ts, AVSEEK_FLAG_BACKWARD) < 0) {
+                // 兜底：按全局时间基（微秒）再试一次
+                avformat_seek_file(fmt, -1, INT64_MIN, seekMs * 1000, INT64_MAX, 0);
+            }
             avcodec_flush_buffers(dec);
         }
 
@@ -184,8 +213,12 @@ bool EncodePng(const AVFrame* rgb, int width, int height, const std::string& dst
 
 } // namespace
 
-bool CThumbnailer::Generate(const std::string& srcPath, const std::string& dstPath, int maxSize,
-                           int64_t atMs) {
+namespace {
+
+/** 解码一帧 → 等比缩放 → 编码 PNG（失败时回退 ImageMagick） */
+bool RenderThumbnail(const std::string& srcPath, const std::string& dstPath, int maxSize,
+                     int64_t atMs, int64_t* durationMs, int coverPercent,
+                     int64_t fallbackMs) {
     if(maxSize <= 0)
         maxSize = 320;
 
@@ -194,7 +227,8 @@ bool CThumbnailer::Generate(const std::string& srcPath, const std::string& dstPa
         return false;
 
     bool ok = false;
-    if(DecodeFirstFrame(srcPath, frame, atMs) && frame->width > 0 && frame->height > 0) {
+    if(DecodeFirstFrame(srcPath, frame, atMs, durationMs, coverPercent, fallbackMs)
+       && frame->width > 0 && frame->height > 0) {
         int srcW = frame->width;
         int srcH = frame->height;
         double scale = static_cast<double>(maxSize) / (srcW > srcH ? srcW : srcH);
@@ -231,6 +265,24 @@ bool CThumbnailer::Generate(const std::string& srcPath, const std::string& dstPa
     return GenerateWithConvert(srcPath, dstPath, maxSize);
 }
 
+} // namespace
+
+bool CThumbnailer::Generate(const std::string& srcPath, const std::string& dstPath, int maxSize,
+                           int64_t atMs) {
+    return RenderThumbnail(srcPath, dstPath, maxSize, atMs, nullptr, 0, 0);
+}
+
+bool CThumbnailer::GenerateWithDuration(const std::string& srcPath, const std::string& dstPath,
+                                        int maxSize, int64_t* durationMs, int coverPercent,
+                                        int64_t fallbackMs) {
+    if(RenderThumbnail(srcPath, dstPath, maxSize, 0, durationMs, coverPercent, fallbackMs))
+        return true;
+    if(coverPercent <= 0)
+        return false;
+    // 少数文件按百分比 seek 失败（无索引/损坏）→ 退回首帧，保持旧行为
+    return RenderThumbnail(srcPath, dstPath, maxSize, 0, durationMs, 0, 0);
+}
+
 int64_t CThumbnailer::ProbeDurationMs(const std::string& srcPath)
 {
     AVFormatContext* fmt = nullptr;
@@ -256,6 +308,16 @@ bool CThumbnailer::Generate(const std::string& srcPath, const std::string& dstPa
     if(maxSize <= 0)
         maxSize = 320;
     return GenerateWithConvert(srcPath, dstPath, maxSize);
+}
+
+bool CThumbnailer::GenerateWithDuration(const std::string& srcPath, const std::string& dstPath,
+                                        int maxSize, int64_t* durationMs, int coverPercent,
+                                        int64_t fallbackMs) {
+    (void)coverPercent;
+    (void)fallbackMs;
+    if(durationMs != nullptr)
+        *durationMs = 0;
+    return Generate(srcPath, dstPath, maxSize);
 }
 
 int64_t CThumbnailer::ProbeDurationMs(const std::string&)

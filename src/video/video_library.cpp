@@ -890,13 +890,14 @@ void CVideoLibrary::GenerateOnePoster() {
             // 第三方解码器遇到损坏文件可能抛异常：绝不能让它终止整个进程
             try {
                 std::error_code ec;
-                job->durationMs = CThumbnailer::ProbeDurationMs(job->path);
-                if(!fs::exists(job->dst, ec)) {
-                    // 取 10% 处的一帧当封面（片头多为黑屏/厂标）；未知时长则取第 5 秒
-                    const int64_t atMs = job->durationMs > 0 ? job->durationMs / 10 : 5000;
-                    job->ok = CThumbnailer::Generate(job->path, job->dst, 480, atMs);
-                } else {
+                if(fs::exists(job->dst, ec)) {
                     job->ok = true;
+                    job->durationMs = CThumbnailer::ProbeDurationMs(job->path);
+                } else {
+                    // 一次打开同时取时长与封面：10% 处（片头多为黑屏/厂标）；
+                    // 未知时长则取第 5 秒。
+                    job->ok = CThumbnailer::GenerateWithDuration(job->path, job->dst, 480,
+                                                                 &job->durationMs, 10, 5000);
                 }
             } catch(const std::exception& e) {
                 LINAS_WARN("封面生成失败 %s：%s", job->path.c_str(), e.what());

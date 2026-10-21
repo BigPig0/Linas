@@ -11,6 +11,10 @@ add_executable(linas_test_runner
 target_include_directories(linas_test_runner PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(linas_test_runner PRIVATE
     LINAS_TEST_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+# 缩略图用例依赖 ffmpeg（未启用时跳过视频解码断言，只验证降级路径）
+if(LINAS_HAS_FFMPEG AND LINAS_WITH_THUMBNAILS)
+    target_compile_definitions(linas_test_runner PRIVATE LINAS_TEST_HAS_THUMBNAILS)
+endif()
 
 target_link_libraries(linas_test_runner PRIVATE
     linas_core
