@@ -1032,7 +1032,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - 顺带修复：相册列表视图此前只绑定「立即扫描」，上传/重复文件/图库管理等按钮点了没反应；
   现统一由 `bindMediaActions()` 在列表与内容两种视图绑定。
 - 自动化：`scripts/frontend_interact.js` 覆盖搜索参数、排序切换、空状态、收藏就地更新、
-  通知/确认框行为（当前 167 项）。
+  通知/确认框行为（当前 175 项）。
 
 ### Web 移动端与上传体验
 
@@ -1047,7 +1047,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - **灯箱手势**：移动端左滑下一张、右滑上一张、下滑关闭；滑动距离/方向/时长
   （>800ms 不触发）由纯函数 `lightboxSwipeAction()` 判定，便于单测；视频/音频控件上的
   触摸不拦截，`touch-action: pan-y pinch-zoom` 保留纵向滚动与双指缩放。
-- 自动化：`scripts/frontend_interact.js` 覆盖上传进度/失败/取消与手势判定（当前 167 项）。
+- 自动化：`scripts/frontend_interact.js` 覆盖上传进度/失败/取消与手势判定（当前 175 项）。
 
 ### Web 媒体多选与批量操作
 
@@ -1062,7 +1062,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   批量操作后重新查询，避免卡片仍显示但已不满足筛选条件；取消收藏导致卡片移除时
   同步从选择集合删除。
 - 自动化：`scripts/frontend_interact.js` 覆盖多选切换、Shift 范围、批量请求体、
-  成功/部分失败就地更新（167 项）；e2e 覆盖批量收藏/追加标签/清空/取消、不存在路径
+  成功/部分失败就地更新（175 项）；e2e 覆盖批量收藏/追加标签/清空/取消、不存在路径
   与非法参数。
 
 ### Web 媒体时间轴跳转
@@ -1074,14 +1074,23 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   条目数；不足 3 个月时不显示，避免小相册库出现无用控件。选择月份后平滑滚动到该月
   第一张相册卡片，并用 `scroll-margin-top` 避开吸顶条、短暂高亮目标卡片。
 - 自动化：`scripts/frontend_interact.js` 覆盖跨年月聚合、按日计数累加、排序、
-  非日期分组与月份过少隐藏（当前 167 项）。
+  非日期分组与月份过少隐藏（当前 175 项）。
 
 ### Web 灯箱相邻预加载
 
 - `lightboxNeighborUrls()` 只返回前后各一张 `kind=image` 的原图地址，切换灯箱后用
   `new Image()` 异步预取（`decoding=async`）；视频不预取整文件，避免在 NAS 上提前
   拉取大文件，首尾项与相邻视频自动跳过。Node 交互测试无 `Image` 时直接跳过预取。
-- 自动化：交互测试覆盖中间/首项/末项与视频邻居（当前 167 项）。
+- 自动化：交互测试覆盖中间/首项/末项与视频邻居（当前 175 项）。
+
+### Web 拖拽上传
+
+- 媒体页/文件页把文件拖到内容面板即上传：媒体页进入 `[Media] inboxDir` 收件箱，
+  文件页进入当前共享的当前目录；复用 `uploadFilesWithProgress()`，进度、取消、401
+  与错误提示与其他入口一致，不新增上传通道。
+- 拖入时面板显示虚线框与固定提示；`dragover` 阻止浏览器直接打开文件，其他页签
+  不接受文件。4 秒后刷新相册/文件列表前会检查页签，用户已切走时不再强制跳回。
+- 自动化：交互测试覆盖事件绑定、drop 默认行为与页签路由（当前 175 项）。
 
 ### Web 深色主题
 
@@ -1098,7 +1107,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - **切换与持久化**：头部新增 🌙/☀ 按钮，点击切换并写入 `localStorage`，同时更新
   `<meta name="theme-color">`（移动端地址栏）；`persist=false` 用于首屏恢复，不重复写。
 - 自动化：`scripts/frontend_interact.js` 覆盖应用/切换/持久化与 `persist=false`
-  （当前 167 项）。
+  （当前 175 项）。
 
 ### WebDAV 大文件流式上传
 
@@ -1340,7 +1349,7 @@ cmake --build build/Linas      # 不加 -j
 
 > 已完成项不再列在此处（见各章节与提交记录）。当前自动化回归：`bash scripts/ci.sh`
 > （uvnetplus 141 用例 + Linas 单测 155 + e2e 292 项 + 通知 8 项 + 前端冒烟 12 页
-> + 前端交互 167 项 + 接口文档覆盖检查 113/113）。
+> + 前端交互 175 项 + 接口文档覆盖检查 113/113）。
 
 - **工程化**：单元测试框架/155 用例、e2e 冒烟（含通知通道）、`scripts/ci.sh`、
   前端冒烟（`scripts/frontend_smoke.js`：在 Node 里加载 app.js 并渲染各页面，
@@ -1370,8 +1379,8 @@ cmake --build build/Linas      # 不加 -j
   健康检查补充缩略图缺失与 DB `quick_check`、HTML 响应的 CSP/X-Frame-Options/Referrer-Policy。
 - **前端体验**：媒体搜索/排序、收藏与标签就地更新、toast 通知、异步确认/输入框、
   移动端响应式、上传进度/取消、灯箱手势与相邻预加载、多选批量操作、深色主题、
-  时间轴跳转 已落地。
-  后续：拖拽上传、滚动位置记忆与 URL 状态、骨架屏与全局快捷键。
+  时间轴跳转、拖拽上传 已落地。
+  后续：滚动位置记忆与 URL 状态、骨架屏与全局快捷键。
 - **SMB 真机验收**（条件具备时）：见 `uvnetplus/doc/todo.md`
   （压缩四算法、DFS 含 CREATE+STATUS_REPARSE、持久句柄、MultiChannel、发现显示名、
   租约、3.1.1 GMAC/256 位、srvsvc/lsarpc 降级行为）。

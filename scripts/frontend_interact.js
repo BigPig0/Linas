@@ -901,6 +901,26 @@ function caseLightboxPreload() {
      '视频本身不预取整文件');
 }
 
+function caseDropUpload() {
+  console.log('拖拽上传');
+  const panel = getEl('panel');
+  ok(typeof panel.__handlers['dragenter'] === 'function', '绑定 dragenter');
+  ok(typeof panel.__handlers['dragover'] === 'function', '绑定 dragover');
+  ok(typeof panel.__handlers['dragleave'] === 'function', '绑定 dragleave');
+  ok(typeof panel.__handlers['drop'] === 'function', '绑定 drop');
+  const state = context.__state;
+  state.tab = 'disks';
+  let prevented = false;
+  panel.__handlers['drop']({
+    preventDefault() { prevented = true; },
+    dataTransfer: { files: [] },
+  });
+  ok(prevented, 'drop 阻止浏览器打开文件');
+  eq(context.dropUploadKind('media'), 'media', '媒体页接受拖拽');
+  eq(context.dropUploadKind('files'), 'files', '文件页接受拖拽');
+  eq(context.dropUploadKind('disks'), '', '其他页不接受拖拽');
+}
+
 function caseMediaCaption() {
   console.log('媒体卡片标题');
   const html = context.mediaCaptionHtml({ name: '<x>.jpg', format: 'jpg', size: 1024,
@@ -912,6 +932,8 @@ function caseMediaCaption() {
 
 (async () => {
   console.log('== 前端交互测试 ==');
+  // 放在最前：无限滚动用例会替换面板桩，而拖拽处理器是启动时绑定在真实面板上的
+  caseDropUpload();
   await caseAlbumQuery();
   caseEscape();
   await caseLoginFailure();
