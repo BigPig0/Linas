@@ -982,6 +982,40 @@ function caseUrlState() {
   eq(context.savedScroll('media'), 120, '覆盖旧位置');
 }
 
+function caseShortcuts() {
+  console.log('全局快捷键');
+  const s = context.shortcutAction;
+  eq(s({ key: '1', altKey: true }, false), 'tab:disks', 'Alt+1 → 磁盘');
+  eq(s({ key: '6', altKey: true }, false), 'tab:media', 'Alt+6 → 相册');
+  eq(s({ key: '9', altKey: true }, false), 'tab:users', 'Alt+9 → 用户');
+  eq(s({ key: 't', altKey: true }, true), 'theme', 'Alt+T → 主题（输入框内也生效）');
+  eq(s({ key: '?', altKey: false }, false), 'help', '? → 帮助');
+  eq(s({ key: '?', altKey: false }, true), '', '输入框内不触发帮助');
+  eq(s({ key: '/', altKey: false }, false), 'search', '/ → 搜索');
+  eq(s({ key: '/', altKey: false }, true), '', '输入框内不触发搜索');
+  eq(s({ key: '1', altKey: false }, false), '', '不带 Alt 的数字不切页');
+  eq(s({ key: 'x', altKey: true }, false), '', '未定义的 Alt 组合忽略');
+  eq(s({ key: '1', altKey: true, ctrlKey: true }, false), '', 'Alt+Ctrl 组合忽略');
+  eq(s({ key: '1', altKey: true, metaKey: true }, false), '', 'Alt+Meta 组合忽略');
+  eq(s({ key: '¡', code: 'Digit2', altKey: true }, false), 'tab:shares',
+     'macOS Alt 特殊字符按物理键位兜底');
+  eq(context.searchInputId('media'), 'mediaSearch', '相册搜索框');
+  eq(context.searchInputId('video'), 'vSearch', '影视搜索框');
+  eq(context.searchInputId('music'), 'mSearch', '音乐搜索框');
+  eq(context.searchInputId('files'), '', '文件页无搜索框');
+  ok(context.isTypingTarget({ tagName: 'INPUT' }), '输入框识别');
+  eq(context.isTypingTarget({ tagName: 'BUTTON' }), false, '按钮不当作输入');
+  ok(context.isTypingTarget({ tagName: 'DIV', isContentEditable: true }), '可编辑区域识别');
+
+  const state = context.__state;
+  const tok = state.token;
+  state.token = '';
+  let prevented = false;
+  context.handleShortcut({ key: '?', preventDefault() { prevented = true; }, target: null });
+  ok(!prevented, '未登录不响应快捷键');
+  state.token = tok;
+}
+
 function caseMediaCaption() {
   console.log('媒体卡片标题');
   const html = context.mediaCaptionHtml({ name: '<x>.jpg', format: 'jpg', size: 1024,
@@ -1013,6 +1047,7 @@ function caseMediaCaption() {
   await caseTimelineIndex();
   caseLightboxPreload();
   caseUrlState();
+  caseShortcuts();
   caseMediaCaption();
 
   console.log('汇总：' + passed + ' 通过，' + failed + ' 失败');
