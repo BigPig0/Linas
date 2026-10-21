@@ -248,3 +248,39 @@ password=你的口令
 
   该模式跑的是与 sqlite 完全相同的 203 项用例（建表、索引、扫描、相册分组、
   收藏标签、备份、分享链接、票据、存储、审计等）。
+
+
+## 九、管理面 HTTPS（推荐开启）
+
+管理面承载**管理员口令与长期令牌**，默认走明文 HTTP。对外出网或有其它设备能嗅探
+局域网时，建议开启 TLS：
+
+```bash
+# 1) 生成自签名证书（含 SAN，浏览器不会报「名称不匹配」）
+bash scripts/gen-cert.sh ./conf nas.local 3650
+#    如已有正式证书，把 linas.crt / linas.key 换成自己的即可
+```
+
+```ini
+# 2) conf/linas.conf 的 [Web] 段
+[Web]
+tls=true
+tlsCert=./conf/linas.crt
+tlsKey=./conf/linas.key
+; 可选：额外的纯 HTTP 端口，把 http 请求 301 跳到 HTTPS（需与 port 不同）
+tlsRedirectPort=8080
+```
+
+```bash
+# 3) 重启 Web 监听（管理面「系统 → 重启 Web 监听」，或重启进程）
+```
+
+要点：
+
+- 证书/私钥路径由配置给出；私钥建议权限 600（脚本已自动 chmod）。
+- 浏览器首次访问自签证书会提示不受信任——把证书导入系统信任库即可消除。
+- 开启后管理面所有请求（含 WebSocket）都走 TLS/WSS；前端无需改动。
+- 分享链接的口令 Cookie 会自动带上 `Secure` 标记。
+- `GET /api/system` 与 `GET /api/settings` 会返回 `scheme`/`tls`，便于确认是否生效。
+- 共享服务侧的 TLS（FTPS / HTTPS-WebDAV）是**另一套**配置，在 `[Share]` 段
+  （`tls`/`tlsCert`/`tlsKey`），两者互不影响。

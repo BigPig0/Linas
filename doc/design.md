@@ -1023,6 +1023,20 @@ cmake --build build/Linas      # 不加 -j
 - **缩略图原子写**：先写 `*.tmp` 再 `rename`，崩溃不会留下半截 PNG 被当成有效缩略图。
 - **索引补齐**：`media(path_hash)`（每次原图鉴权都要按 path_hash 查）此前无索引。
 
+### 管理面 HTTPS（P0）
+
+- **问题**：管理面此前只有明文 HTTP（`[Web]` 段里虽有 `tls`/`tlsCert`/`tlsKey` 键，
+  但 webapi 从未读取它们）——管理员口令与长期令牌在网络上明文传输。
+- **实现**：`[Web] tls=true` + `tlsCert`/`tlsKey`（可选 `tlsCa`）→ 监听即启用 TLS
+  （uvnetplus 的 HTTP 服务端 `UseTls/SetCrtFile/SetKeyFile`）；缺证书时**退回 HTTP 并
+  记错误日志**（不静默失败也不拒绝启动）。另提供 `tlsRedirectPort`：额外的纯 HTTP 端口，
+  把 `http://` 请求 **301** 跳到 `https://`（Host 头取客户端主机名，端口用配置端口）。
+- **配套**：分享链接的口令 Cookie 在 TLS 下自动加 `Secure`；`/api/system` 与
+  `/api/settings` 增加 `scheme`/`tls`/`tlsRedirectPort`，便于确认是否生效；
+  `scripts/gen-cert.sh` 生成自签证书（含 SAN，浏览器不报名称不匹配）。
+- **验证**：e2e 起第二个实例（自签证书）→ `https://` 请求 200、`http://` 跳转端口 301
+  且 Location 指向 https。
+
 ### 收尾优化（F 批）
 
 - **在线转码限并发 + 断开即停**：`[Video] maxConcurrentTranscores`（默认 2）限制同时
