@@ -345,6 +345,34 @@ bool CMetadataStore::AddMetricSample(const MetricSample& sample) {
     return m_db.Execute(sql);
 }
 
+std::vector<CMetadataStore::MetricSample>
+CMetadataStore::RawMetricSamples(int64_t fromTs, int64_t toTs, int limit) {
+    std::vector<MetricSample> out;
+    if(limit <= 0 || limit > 100000)
+        limit = 10000;
+    std::string sql = "SELECT ts,media_files,media_bytes,disk_used,disk_total FROM metric_samples";
+    std::string where;
+    if(fromTs > 0)
+        where += " WHERE ts>=" + std::to_string(fromTs);
+    if(toTs > 0)
+        where += (where.empty() ? " WHERE" : " AND") + std::string(" ts<=")
+                 + std::to_string(toTs);
+    sql += where + " ORDER BY ts ASC LIMIT " + std::to_string(limit) + ";";
+    auto r = m_db.Query(sql);
+    if(r == nullptr)
+        return out;
+    while(r->Next()) {
+        MetricSample s;
+        s.ts = r->GetInt64(1);
+        s.mediaFiles = r->GetInt64(2);
+        s.mediaBytes = r->GetInt64(3);
+        s.diskUsed = r->GetInt64(4);
+        s.diskTotal = r->GetInt64(5);
+        out.push_back(s);
+    }
+    return out;
+}
+
 std::vector<CMetadataStore::MetricSample> CMetadataStore::ListMetricSamples(int64_t fromTs,
                                                                            int limit) {
     std::vector<MetricSample> out;

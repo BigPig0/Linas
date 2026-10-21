@@ -67,6 +67,9 @@ public:
         long long diskUsed = 0;        // 所有磁盘已用字节
         long long diskTotal = 0;       // 所有磁盘总字节
     };
+    /** 原始指标样本（导出用；fromTs=0 表示不限，limit ≤ 100000） */
+    std::vector<MetricSample> RawMetricSamples(int64_t fromTs, int64_t toTs, int limit);
+
     bool AddMetricSample(const MetricSample& sample);
     /** 取 ts >= fromTs 的采样（升序；最多 limit 条） */
     std::vector<MetricSample> ListMetricSamples(int64_t fromTs, int limit = 100000);

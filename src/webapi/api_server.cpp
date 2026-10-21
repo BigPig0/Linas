@@ -829,6 +829,45 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         return;
     }
 
+    if(path == "/api/notify/history" && msg.method == METHOD::GET) {
+        // 通知历史（长期存储；默认保留 30 天）
+        const int limit = std::max(1, std::min(500, QueryInt(query, "limit", 100)));
+        const int offset = std::max(0, QueryInt(query, "offset", 0));
+        cJSON* root = cJSON_CreateArray();
+        for(const auto& e : CNotifier::Instance().History(limit, offset)) {
+            cJSON* item = cJSON_CreateObject();
+            cJSON_AddNumberToObject(item, "id", static_cast<double>(e.id));
+            cJSON_AddNumberToObject(item, "ts", static_cast<double>(e.ts));
+            cJSON_AddStringToObject(item, "level", e.level.c_str());
+            cJSON_AddStringToObject(item, "title", e.title.c_str());
+            cJSON_AddStringToObject(item, "body", e.body.c_str());
+            cJSON_AddBoolToObject(item, "ok", e.ok);
+            cJSON_AddStringToObject(item, "error", e.error.c_str());
+            cJSON_AddItemToArray(root, item);
+        }
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/metrics/export" && msg.method == METHOD::GET) {
+        // 指标样本导出（CSV）：ts,media_files,media_bytes,disk_used,disk_total
+        const int64_t fromTs = static_cast<int64_t>(QueryInt(query, "from", 0));
+        const int64_t toTs = static_cast<int64_t>(QueryInt(query, "to", 0));
+        const int limit = std::max(1, std::min(100000, QueryInt(query, "limit", 10000)));
+        std::string csv = "ts,media_files,media_bytes,disk_used,disk_total\n";
+        for(const auto& s : m_store.RawMetricSamples(fromTs, toTs, limit)) {
+            csv += std::to_string(s.ts) + "," + std::to_string(s.mediaFiles) + ","
+                 + std::to_string(s.mediaBytes) + "," + std::to_string(s.diskUsed) + ","
+                 + std::to_string(s.diskTotal) + "\n";
+        }
+        response.SetHeader("Content-Type", "text/csv; charset=utf-8");
+        response.SetHeader("Content-Disposition",
+                           "attachment; filename=linas-metrics.csv");
+        response.End(csv);
+        return;
+    }
+
     if(path == "/api/metrics/history") {
         HandleMetricHistory(query, response);
         return;
@@ -1192,6 +1231,10 @@ bool CApiServer::HasAccess(const User& user, const std::string& path,
 
     // 用户管理：仅管理员
     if(path.rfind("/api/users", 0) == 0)
+        return admin;
+
+    // 通知历史 / 指标导出：仅管理员
+    if(path == "/api/notify/history" || path == "/api/metrics/export")
         return admin;
 
     // 存储：查询任意登录用户；增删仅管理员

@@ -557,6 +557,18 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - **分享链接口令限速**：公开链接的口令错误 5 分钟内累计 8 次即拒绝；会话值改用 CSPRNG
   （此前用 `std::rand()`，可预测）。
 
+### 通知与指标的长期存储
+
+- **通知历史**：`notify_log` 表（ts/level/title/body/ok/error）——通知入队时写一行，
+  发送完成后回填结果（webhook 的 HTTP 状态/错误）。此前告警只发出去就没了，
+  事后无法追查「到底告警了什么、为什么」。
+  * 查询：`GET /api/notify/history?limit=&offset=`（管理员，最多 500/页）。
+  * 保留期：`[Notify] historyRetentionDays`（默认 30 天，0=永久），查询时顺带清理。
+- **指标样本导出**：`metric_samples` 一直在存（`[Web] metricRetentionDays`，默认 7 天），
+  但只能看聚合后的趋势图。现在可以导出**原始样本** CSV：
+  `GET /api/metrics/export?from=&to=&limit=`（管理员，最多 10 万行），
+  便于接入外部时序库或自己做容量分析。
+
 ### 可观测性：请求耗时 + 可配置的告警规则
 
 - **请求耗时直方图**：`/metrics` 新增 `linas_http_request_duration_seconds`

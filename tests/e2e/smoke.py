@@ -554,6 +554,20 @@ def main():
               "/metrics 暴露请求耗时直方图")
         check("linas_media_files" in metrics, "/metrics 含媒体条目数")
 
+        # ---- 通知历史 / 指标导出（长期存储）----
+        code, body, _ = http("GET", base + "/api/notify/history?limit=10", token=token)
+        check(code == 200 and isinstance(json.loads(body), list),
+              "通知历史可查（%s）" % code)
+        code, body, _ = http("GET", base + "/api/metrics/export?limit=100", token=token,
+                             raw=True)
+        csv = body.decode(errors="replace") if isinstance(body, bytes) else str(body)
+        check(code == 200 and csv.startswith("ts,media_files"),
+              "指标样本可导出 CSV（%s）" % code)
+        check("linas-metrics.csv" in (http("GET", base + "/api/metrics/export?limit=5",
+                                          token=token, raw=True)[2].get(
+                                              "Content-Disposition", "") or ""),
+              "指标导出带下载文件名")
+
         # ---- 健康状态：告警规则可配（阈值来自 [Notify]）----
         code, body, _ = http("GET", base + "/api/health")
         health = json.loads(body) if code == 200 else {}
