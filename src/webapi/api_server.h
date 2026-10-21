@@ -328,6 +328,7 @@ private:
     int64_t                                      m_dedupScannedAt = 0;
     std::vector<DedupGroup>                      m_dedupGroups;
     std::vector<int64_t>                         m_currentLibs;   // 当前用户可访问的图库
+    bool                                         m_currentAdmin = false;
     std::atomic<int>                             m_transcodeActive{0};  // 进行中的在线转码数
     std::string                                  m_dedupScope;      // 结果所属用户（切换用户重新扫描）
     std::vector<DedupRoot>                       m_dedupRoots;      // 本次扫描的根（删除时用）

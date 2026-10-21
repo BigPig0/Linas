@@ -118,6 +118,9 @@ public:
     bool SetFavorite(const std::string& path, bool favorite, const std::string& user);
     /** 某用户的全部收藏路径（通常远小于媒体总数） */
     std::set<std::string> FavoritePaths(const std::string& user);
+    /** 仅取给定路径中的收藏（列表页用，避免每次加载全部收藏） */
+    std::set<std::string> FavoritePathsOf(const std::vector<std::string>& paths,
+                                         const std::string& user);
     /** 批量取若干媒体的标签（path -> tags）；无标签的 path 不出现；按用户隔离 */
     std::map<std::string, std::vector<std::string>> TagsFor(const std::vector<std::string>& paths,
                                                             const std::string& user);
@@ -279,6 +282,9 @@ private:
     bool InitSchema();
 
     CDatabase m_db;
+    /** 计数缓存（key=过滤条件，TTL 5s）：翻页时避免重复全表 COUNT */
+    std::map<std::string, std::pair<int64_t, long long>> m_countCache;
+    void InvalidateCountCache() { m_countCache.clear(); }
 };
 
 /** 将 MediaKind 转为可存储的整数。 */

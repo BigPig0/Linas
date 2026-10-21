@@ -587,6 +587,21 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 
 ### 大库性能（10 万级媒体）
 
+- **有效时间物化（最大头）**：时间线/相册排序、按月按日过滤用的一直是
+  `CASE WHEN taken>0 THEN taken ELSE mtime END` 表达式 —— 无法走索引，
+  10 万条下每次翻页都要**全表扫描 + 临时 B 树排序**。
+  现在把它物化为 `media.taken_at` 列（写入时算好，迁移 v8 一次性回填），
+  并建 `idx_media_taken_at`、`idx_media_lib_taken`（单库视图）。
+  实测 10 万条（sqlite）：首页 131ms → 0.2ms，深翻页（OFFSET 50000）380ms → 6ms，
+  查询计划从 `SCAN media + USE TEMP B-TREE` 变为 `SCAN media USING INDEX idx_media_taken_at`。
+- **管理员不加图库过滤**：管理员可见全部图库，此前仍拼 `lib_id IN (0,1,2,…)`，
+  优化器会选 lib_id 索引再排序。现在管理员直接省掉该过滤，排序走 taken_at 索引。
+- **翻页计数缓存**：`X-Total-Count` 每次请求都跑一遍 `COUNT(*)`；无限滚动时
+  同一组过滤条件会反复计数。现在按「过滤条件」缓存 5 秒，任何写入（新增/删除/删库）
+  都会清空缓存，不会读到过期值。
+- **列表页只查本页的收藏**：此前每次列表都 `SELECT path FROM media_favorites WHERE user_name=…`
+  取出该用户**全部**收藏；改为 `path IN (本页若干条)`。
+
 - **相册列表的 N+1**：封面此前是「每个分组一次 QueryMedia」（分组条件 + 排序）→
   分组多时退化成上百次全表查询。现在改为**一次窗口函数查询**取回所有分组的封面：
   `ROW_NUMBER() OVER (PARTITION BY <分组表达式> ORDER BY <时间> DESC)`，

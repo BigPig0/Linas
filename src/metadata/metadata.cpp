@@ -283,8 +283,21 @@ bool CMetadataStore::InitSchema() {
                 }
                 return true;
             },
+            [this](CDatabase& db) {           // v8：有效时间物化列（排序/范围过滤可走索引）
+                if(!ColumnExists(db, "media", "taken_at")) {
+                    if(!db.Execute("ALTER TABLE media ADD COLUMN taken_at BIGINT DEFAULT 0;"))
+                        return false;
+                    if(!db.Execute("UPDATE media SET taken_at=CASE WHEN taken>0 THEN taken "
+                                   "ELSE mtime END;"))
+                        return false;
+                }
+                EnsureIndex(db, "idx_media_taken_at", "media", "taken_at");
+                // 单库视图（?lib=N）同时按库过滤 + 按时间排序
+                EnsureIndex(db, "idx_media_lib_taken", "media", "lib_id, taken_at");
+                return true;
+            },
         };
-        // 老库（无版本记录）先打标到 v3，再依次跑 v4/v5/v6
+        // 老库（无版本记录）先打标到 v3，再依次跑 v4/v5/…
         if(CSchema::Current(m_db, "metadata") == 0)
             CSchema::Set(m_db, "metadata", 3);
         std::string migrationError;
@@ -297,10 +310,11 @@ bool CMetadataStore::InitSchema() {
 }
 
 bool CMetadataStore::UpsertMedia(const MediaRecord& record) {
+    InvalidateCountCache();
     std::string sql =
         SqlDialect(m_db.Backend()).ReplacePrefix("media",
-            "path,name,name_lc,format,kind,size,mtime,taken,latitude,longitude,thumb,duration_ms,"
-            "path_hash,lib_id")
+            "path,name,name_lc,format,kind,size,mtime,taken,taken_at,latitude,longitude,"
+            "thumb,duration_ms,path_hash,lib_id")
         + " VALUES('"
         + Escape(record.path) + "','"
         + Escape(record.name) + "',"
@@ -310,6 +324,7 @@ bool CMetadataStore::UpsertMedia(const MediaRecord& record) {
         + std::to_string(record.size) + ","
         + std::to_string(record.mtime) + ","
         + std::to_string(record.taken) + ","
+        + std::to_string(record.taken > 0 ? record.taken : record.mtime) + ","
         + std::to_string(record.latitude) + ","
         + std::to_string(record.longitude) + ",'"
         + Escape(record.thumb) + "',"
@@ -319,14 +334,23 @@ bool CMetadataStore::UpsertMedia(const MediaRecord& record) {
 }
 
 bool CMetadataStore::RemoveMedia(const std::string& path) {
+    InvalidateCountCache();
     return m_db.Execute("DELETE FROM media WHERE path='" + Escape(path) + "';");
 }
 
 long long CMetadataStore::CountMedia() {
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    auto it = m_countCache.find("*");
+    if(it != m_countCache.end() && now - it->second.first < 5)
+        return it->second.second;
     auto result = m_db.Query("SELECT COUNT(*) FROM media;");
     if(result == nullptr || !result->Next())
         return 0;
-    return result->GetInt64(1);
+    const long long count = result->GetInt64(1);
+    if(m_countCache.size() > 128)
+        m_countCache.clear();
+    m_countCache["*"] = {now, count};
+    return count;
 }
 
 long long CMetadataStore::TotalMediaBytes() {
@@ -510,6 +534,7 @@ int64_t CMetadataStore::PersonalLibFor(const std::string& user, const std::strin
 }
 
 int CMetadataStore::RemoveMediaLib(int64_t id) {
+    InvalidateCountCache();
     if(id <= 0)
         return 0;
     auto count = m_db.Query("SELECT COUNT(*) FROM media WHERE lib_id=" + std::to_string(id)
@@ -1011,6 +1036,26 @@ std::set<std::string> CMetadataStore::FavoritePaths(const std::string& user) {
     return out;
 }
 
+std::set<std::string> CMetadataStore::FavoritePathsOf(const std::vector<std::string>& paths,
+                                                      const std::string& user) {
+    std::set<std::string> out;
+    if(paths.empty())
+        return out;
+    std::string in;
+    for(const auto& path : paths) {
+        if(!in.empty())
+            in += ",";
+        in += "'" + Escape(path) + "'";
+    }
+    auto r = m_db.Query("SELECT path FROM media_favorites WHERE user_name IN ('"
+                        + Escape(user) + "','') AND path IN (" + in + ");");
+    if(r == nullptr)
+        return out;
+    while(r->Next())
+        out.insert(r->GetString(1));
+    return out;
+}
+
 std::map<std::string, std::vector<std::string>>
 CMetadataStore::TagsFor(const std::vector<std::string>& paths, const std::string& user) {
     std::map<std::string, std::vector<std::string>> out;
@@ -1150,7 +1195,9 @@ size_t CMetadataStore::RemoveMissing(const std::set<std::string>& present,
 namespace {
 
 /** 有效时间：优先拍摄时间，缺失时退回文件 mtime。 */
-constexpr const char* kTimeExpr = "CASE WHEN taken>0 THEN taken ELSE mtime END";
+/* 有效时间（拍摄时间，缺失时退回 mtime）已物化为 taken_at 列：
+ * 原先每次排序/范围过滤都要算 CASE 表达式，无法走索引 → 大库下每次翻页全表扫描 + 排序。 */
+constexpr const char* kTimeExpr = "taken_at";
 
 /** 把非 ASCII 转义为 %XX（sqlite LIKE 的大小写不敏感仅对 ASCII 生效）。 */
 /** LIKE 值转义：用 '!' 作转义符（避免 MySQL 字符串内的反斜杠转义问题）。 */
@@ -1277,11 +1324,37 @@ std::vector<MediaRecord> CMetadataStore::QueryMedia(const Query& query, int limi
     return records;
 }
 
+/** 过滤条件 → 计数缓存键（不含分页/排序：计数与它们无关）。 */
+std::string QueryKey(const CMetadataStore::Query& q) {
+    std::string key = q.nameLike + "|" + q.format + "|" + std::to_string(q.kind) + "|"
+                      + std::to_string(q.timeFrom) + "|" + std::to_string(q.timeTo) + "|"
+                      + std::to_string(q.hasGeo) + "|" + std::to_string(q.hasBox) + "|"
+                      + std::to_string(q.latMin) + "," + std::to_string(q.latMax) + ","
+                      + std::to_string(q.lonMin) + "," + std::to_string(q.lonMax) + "|"
+                      + std::to_string(q.favorite) + "|" + q.tag + "|" + q.user + "|"
+                      + std::to_string(q.personId) + "|" + q.aiKind + ":" + q.aiLabel + "|";
+    for(int64_t lib : q.libs)
+        key += std::to_string(lib) + ",";
+    return key;
+}
+
 long long CMetadataStore::CountMedia(const Query& query) {
-    auto result = m_db.Query("SELECT COUNT(*) FROM media WHERE " + BuildWhere(query, m_db.Backend()) + ";");
+    // 无限滚动时会用同一组过滤条件反复计数 → 缓存 5 秒；
+    // 任何写入都会清空缓存，所以不会读到过期值。
+    const std::string key = QueryKey(query);
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    auto it = m_countCache.find(key);
+    if(it != m_countCache.end() && now - it->second.first < 5)
+        return it->second.second;
+    auto result = m_db.Query("SELECT COUNT(*) FROM media WHERE "
+                             + BuildWhere(query, m_db.Backend()) + ";");
     if(result == nullptr || !result->Next())
         return 0;
-    return result->GetInt64(1);
+    const long long count = result->GetInt64(1);
+    if(m_countCache.size() > 128)
+        m_countCache.clear();
+    m_countCache[key] = {now, count};
+    return count;
 }
 
 std::vector<CMetadataStore::Album> CMetadataStore::ListAlbums(
