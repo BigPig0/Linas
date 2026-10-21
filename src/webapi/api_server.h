@@ -128,6 +128,8 @@ private:
                        uvNetPlus::Http::CHttpResponse& response);
     /** 创建并监听 HTTP 服务（Start 与重启共用） */
     void StartWebServer();
+    /** 当前对外协议（http / https） */
+    std::string Scheme() const { return m_tls ? "https" : "http"; }
     /** 关闭后重建 HTTP 监听（延迟执行，避免打断当前应答） */
     void RestartWebServer();
 
@@ -296,6 +298,13 @@ private:
 
     /** 当前请求的审计上下文（请求在事件循环线程内串行处理） */
     std::string                                  m_currentUser;
+    /*---------- HTTPS（[Web] tls=true）----------*/
+    bool                                         m_tls = false;
+    std::string                                  m_tlsCert;
+    std::string                                  m_tlsKey;
+    std::string                                  m_tlsCa;
+    int                                          m_tlsRedirectPort = 0;
+    std::shared_ptr<uvNetPlus::Http::CHttpServer> m_redirectServer;
     std::string                                  m_currentToken;      // 当前请求的令牌（会话/Token）
     std::string                                  m_clientIp;
 

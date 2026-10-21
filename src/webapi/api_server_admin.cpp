@@ -914,6 +914,9 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
         cJSON_AddItemToObject(restart, "share", share);
         cJSON* webR = cJSON_CreateObject();
         cJSON_AddNumberToObject(webR, "port", m_port);
+        cJSON_AddBoolToObject(webR, "tls", m_tls);
+        cJSON_AddStringToObject(webR, "scheme", Scheme().c_str());
+        cJSON_AddNumberToObject(webR, "tlsRedirectPort", m_tlsRedirectPort);
         cJSON_AddItemToObject(restart, "web", webR);
         cJSON* live = cJSON_CreateObject();
         bool haveLive = false;
@@ -1267,6 +1270,8 @@ void CApiServer::HandleSystem(uvNetPlus::Http::CHttpResponse& response)
     cJSON_AddNumberToObject(root, "uptime", static_cast<double>(uptime));
     cJSON_AddStringToObject(root, "host", m_host.c_str());
     cJSON_AddNumberToObject(root, "port", m_port);
+    cJSON_AddStringToObject(root, "scheme", Scheme().c_str());   // http / https
+    cJSON_AddBoolToObject(root, "tls", m_tls);
     cJSON_AddBoolToObject(root, "authRequired", m_authRequired);
 
     // 本进程已加载的模块（决定本进程实际提供哪些服务）

@@ -1166,6 +1166,89 @@ def main():
                 except Exception as exc:                 # noqa: BLE001
                     check(False, "SFTP 用例异常: %s" % exc)
 
+        # ---- HTTPS（管理面 TLS + 纯 HTTP 跳转端口）----
+        if shutil.which("openssl"):
+            # 端口去重：free_port 关闭后端口可能被重复分配
+            used_ports = {web_port, ftp_port, dav_port, sftp_port}
+
+            def alloc_port():
+                while True:
+                    p = free_port()
+                    if p not in used_ports:
+                        used_ports.add(p)
+                        return p
+
+            tls_port = alloc_port()
+            redirect_port = alloc_port()
+            cert_dir = os.path.join(work, "tls")
+            os.makedirs(cert_dir, exist_ok=True)
+            crt = os.path.join(cert_dir, "linas.crt")
+            key = os.path.join(cert_dir, "linas.key")
+            gen = subprocess.run(
+                ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                 "-keyout", key, "-out", crt, "-days", "2", "-subj", "/CN=127.0.0.1",
+                 "-addext", "subjectAltName=IP:127.0.0.1"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if gen.returncode == 0:
+                tls_conf = conf.replace("host=127.0.0.1\nport=%d" % web_port,
+                                        "host=127.0.0.1\nport=%d" % tls_port, 1)
+                tls_conf = tls_conf.replace("[Web]", "[Web]\n"
+                                            "tls=true\n"
+                                            "tlsCert=%s\n"
+                                            "tlsKey=%s\n"
+                                            "tlsRedirectPort=%d\n" % (crt, key, redirect_port), 1)
+                tls_conf_path = os.path.join(work, "linas-tls.conf")
+                open(tls_conf_path, "w", encoding="utf-8").write(tls_conf)
+                tls_log = open(os.path.join(work, "web-tls.log"), "w")
+                tls_proc = subprocess.Popen(
+                    [args.web, "--config", tls_conf_path, "--log-config",
+                     os.path.join(os.path.abspath(args.conf).rsplit("/", 1)[0],
+                                  "uvlogplus.properties")],
+                    stdout=tls_log, stderr=subprocess.STDOUT, env=env)
+                try:
+                    up = wait_port(tls_port)
+                    check(up, "linas-web HTTPS 监听 %d" % tls_port)
+                    if up:
+                        import ssl as ssl_mod
+                        ctx = ssl_mod._create_unverified_context()
+                        try:
+                            with urllib.request.urlopen(
+                                    "https://127.0.0.1:%d/api/health" % tls_port,
+                                    timeout=20, context=ctx) as resp:
+                                body = resp.read()
+                                check(resp.status == 200 and b"status" in body,
+                                      "HTTPS 请求可用（自签证书，校验关闭仅用于测试）")
+                        except Exception as exc:              # noqa: BLE001
+                            check(False, "HTTPS 请求异常: %s" % exc)
+                        # 纯 HTTP 端口应 301 跳到 HTTPS（不跟随重定向：跳过去是自签证书）
+                        class _NoRedirect(urllib.request.HTTPRedirectHandler):
+                            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                                return None
+
+                        opener = urllib.request.build_opener(_NoRedirect)
+                        try:
+                            with opener.open("http://127.0.0.1:%d/api/health" % redirect_port,
+                                             timeout=20) as resp:
+                                check(resp.status in (301, 302),
+                                      "HTTP 跳转端口返回重定向（%s）" % resp.status)
+                        except urllib.error.HTTPError as exc:
+                            loc = exc.headers.get("Location", "")
+                            check(exc.code == 301 and loc.startswith("https://"),
+                                  "HTTP 跳转端口 301 → HTTPS（Location=%s）" % loc)
+                        except Exception as exc:              # noqa: BLE001
+                            check(False, "跳转端口异常: %s" % exc)
+                finally:
+                    tls_proc.terminate()
+                    try:
+                        tls_proc.wait(timeout=10)
+                    except Exception:
+                        tls_proc.kill()
+                    tls_log.close()
+            else:
+                check(True, "跳过 HTTPS 用例（openssl 生成证书失败）")
+        else:
+            check(True, "跳过 HTTPS 用例（缺少 openssl）")
+
         # ---- 未授权 ----
         check(http("GET", base + "/api/files?share=public&path=")[0] == 401, "无凭据访问 -> 401")
         check(http("GET", base + "/api/media/file?path=/etc/passwd", token=token)[0] == 403,

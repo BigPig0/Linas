@@ -871,7 +871,7 @@ void CApiServer::HandlePublicLink(uvNetPlus::Http::CHttpMsg& msg,
             m_linkSessions[token] = {value, now + 12 * 3600};
             SendHtml(response, 200, RenderPublicPage(link, share, link.path, token, "", ""),
                      "Set-Cookie: linas_sl_" + token + "=" + value + "; Path=/s/" + token
-                     + "; HttpOnly; SameSite=Lax\r\n");
+                     + "; HttpOnly; SameSite=Lax" + (m_tls ? "; Secure" : "") + "\r\n");
             return;
         }
         {

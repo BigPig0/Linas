@@ -1399,6 +1399,10 @@ void CApiServer::RestartWebServer() {
         m_server->Close();
         m_server.reset();
     }
+    if(m_redirectServer) {
+        m_redirectServer->Close();
+        m_redirectServer.reset();
+    }
     StartWebServer();
 
     // 旧监听可能尚未完全释放（同端口快速重建）：延迟校验 Listening()，
@@ -1504,10 +1508,65 @@ void CApiServer::StartWebServer() {
             LINAS_ERROR("HTTP 监听失败: %.*s", static_cast<int>(err.size()), err.data());
     };
 
+    // ---- HTTPS：管理面走 TLS（口令与令牌不再明文传输）----
+    m_tls = CConfig::GetBool("Web", "tls", false);
+    if(m_tls) {
+        m_tlsCert = CConfig::Get("Web", "tlsCert", "");
+        m_tlsKey = CConfig::Get("Web", "tlsKey", "");
+        m_tlsCa = CConfig::Get("Web", "tlsCa", "");
+        if(m_tlsCert.empty() || m_tlsKey.empty()) {
+            LINAS_ERROR("[Web] tls=true 但缺少 tlsCert/tlsKey → 本次按 HTTP 启动");
+            m_tls = false;
+        } else {
+#ifdef USE_TLS
+            m_server->UseTls();
+            m_server->SetCrtFile(m_tlsCert);
+            m_server->SetKeyFile(m_tlsKey);
+            if(!m_tlsCa.empty())
+                m_server->SetCAFile(m_tlsCa);
+            LINAS_INFO("Web TLS 已启用：证书 %s", m_tlsCert.c_str());
+#else
+            LINAS_ERROR("当前构建未启用 TLS（USE_TLS 未定义）→ 按 HTTP 启动");
+            m_tls = false;
+#endif
+        }
+    }
+
     if(m_server->Listen(m_host, static_cast<uint32_t>(m_port)))
-        LINAS_INFO("HTTP API 监听 %s:%d (鉴权: %s)", m_host.c_str(), m_port,
+        LINAS_INFO("%s API 监听 %s:%d (鉴权: %s)", Scheme().c_str(), m_host.c_str(), m_port,
                    m_authRequired ? "开" : "关");
 
+    // ---- 可选的纯 HTTP 跳转端口：把 http 请求 301 到 HTTPS ----
+    m_tlsRedirectPort = CConfig::GetInt("Web", "tlsRedirectPort", 0);
+    if(m_tls && m_tlsRedirectPort > 0 && m_tlsRedirectPort != m_port) {
+        m_redirectServer = m_app->Net()->CreateHttpServer();
+        m_redirectServer->OnRequest = [this](uvNetPlus::Http::CHttpServer&,
+                                             uvNetPlus::Http::CHttpMsg& msg,
+                                             uvNetPlus::Http::CHttpResponse& response) {
+            // 目标主机：优先用请求的 Host（去掉端口），否则用配置的主机
+            std::string host = m_host;
+            const std::string reqHost = GetHeader(msg, "Host");
+            if(!reqHost.empty()) {
+                const size_t colon = reqHost.find(':');
+                host = colon == std::string::npos ? reqHost : reqHost.substr(0, colon);
+            }
+            std::string target = "https://" + host + ":" + std::to_string(m_port) + msg.path;
+            const size_t qpos = msg.path.find('?');
+            if(qpos != std::string::npos)
+                target += msg.path.substr(qpos);
+            response.statusCode = 301;
+            const std::string head = "Location: " + target + "\r\n"
+                                     "Content-Length: 0\r\n"
+                                     "Connection: close\r\n";
+            response.WriteHead(301, "Moved Permanently", head);
+            response.End();
+        };
+        if(m_redirectServer->Listen(m_host, static_cast<uint32_t>(m_tlsRedirectPort)))
+            LINAS_INFO("HTTP 跳转端口已启动：%s:%d → https://…:%d", m_host.c_str(),
+                       m_tlsRedirectPort, m_port);
+        else
+            LINAS_ERROR("HTTP 跳转端口监听失败：%s:%d", m_host.c_str(), m_tlsRedirectPort);
+    }
 }
 
 void CApiServer::Stop() {
@@ -1520,6 +1579,10 @@ void CApiServer::Stop() {
     if(m_server) {
         m_server->Close();
         m_server.reset();
+    }
+    if(m_redirectServer) {
+        m_redirectServer->Close();
+        m_redirectServer.reset();
     }
     m_store.Close();
     m_links.Close();
