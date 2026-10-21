@@ -72,6 +72,18 @@ else
     bad "缺少 node（前端冒烟无法运行）"
 fi
 
+step "前端交互测试（登录 / 滚动 / 查询参数）"
+if command -v node >/dev/null 2>&1; then
+    if node "$ROOT/scripts/frontend_interact.js" "$ROOT/www/app.js" > /tmp/linas_frontend_interact.log 2>&1; then
+        ok "$(tail -1 /tmp/linas_frontend_interact.log)"
+    else
+        bad "前端交互测试失败（见 /tmp/linas_frontend_interact.log）"
+        grep -a '\[FAIL\]' /tmp/linas_frontend_interact.log | head -10
+    fi
+else
+    bad "缺少 node（前端交互测试无法运行）"
+fi
+
 step "Linas 单元测试"
 if "$BUILD_ROOT/Linas/bin/linas_test_runner" > /tmp/linas_unit.log 2>&1; then
     ok "$(grep -a 'Results:' /tmp/linas_unit.log | tail -1 | sed 's/.*Results: //')"
