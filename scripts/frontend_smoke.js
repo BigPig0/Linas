@@ -97,6 +97,7 @@ const RESPONSES = {
   '/api/audit': [],
   '/api/backup/tasks': [],
   '/api/backup/history': [],
+  '/api/backup/verify/history': [],
   '/api/users': [],
   '/api/sessions': [],
   '/api/api-tokens': [],

@@ -1,8 +1,10 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 
 #include "bandwidth.h"
@@ -40,6 +42,35 @@ struct BackupTask {
     uint64_t    lastDeleted = 0;         // 上次删除数（同步=文件；版本化=清理的版本目录）
     std::string lastError;               // 非空 = 上次失败原因
     bool        running = false;         // 运行时态（不入库）
+};
+
+/**
+ * 备份「完整校验」结果：只读目标文件并与差异清单里的 SHA-1 比对，
+ * 不读取源目录（因此可离线/异地复核位翻转）。
+ *
+ * 有问题的条目记录在 problems（`<kind>\t<相对路径>`，最多 200 条），
+ * 其余计入 problemsTruncated。
+ */
+struct VerifyResult {
+    std::string task;
+    bool        running = false;
+    int64_t     started = 0;         // unix 秒
+    int64_t     finished = 0;
+    int64_t     durationMs = 0;
+    uint64_t    total = 0;           // 清单条目总数
+    uint64_t    checked = 0;         // 已处理条目
+    uint64_t    ok = 0;              // SHA-1 一致
+    uint64_t    mismatch = 0;        // SHA-1 不一致（位翻转/内容变化）
+    uint64_t    missing = 0;         // 清单有、目标缺失
+    uint64_t    sizeMismatch = 0;    // 尺寸与清单不一致
+    uint64_t    noDigest = 0;        // 旧清单无摘要，无法校验
+    uint64_t    unreadable = 0;      // 打不开/读失败
+    uint64_t    extra = 0;           // 目标有、清单无
+    int64_t     bytes = 0;           // 实际读取字节数
+    uint64_t    problemsTruncated = 0;
+    bool        okAll = false;
+    std::string error;
+    std::vector<std::string> problems;
 };
 
 /**
@@ -135,6 +166,27 @@ public:
     bool TaskState(const std::string& name, bool& running, int64_t& lastRun,
                    uint64_t& copied, uint64_t& deleted, std::string& lastError) const;
 
+    /*---------- 完整校验（只读目标） ----------*/
+    /**
+     * 启动后台完整校验：读取 `<target>/.linas-backup-index` 的 SHA-1，
+     * 逐个回读目标文件比对。不访问源目录；版本化任务没有清单，返回 false。
+     */
+    bool StartVerify(const std::string& name, std::string& error);
+    /** 当前进度（running=true）或本次会话/数据库里的最近结果 */
+    bool VerifyState(const std::string& name, VerifyResult& out);
+    /** 校验历史（新→旧） */
+    std::vector<VerifyResult> ListVerifyHistory(const std::string& task, int limit, int offset);
+    bool IsVerifying(const std::string& name) const;
+
+    /**
+     * 纯函数：校验一个目标目录（单测可直接调用）。调用方负责设置
+     * result.task/started；本函数只重置计数与错误字段。
+     * @param progress 每处理约 500ms/64 个条目回调一次（含工作线程）
+     */
+    static bool VerifyTarget(const std::string& target, VerifyResult& result,
+                             int64_t maxBytesPerSec = 0,
+                             const std::function<void(const VerifyResult&)>& progress = {});
+
 private:
     bool InitSchema();
     void MigrateFromConfig();
@@ -161,6 +213,19 @@ private:
     int                             m_historyRetentionDays = 90;   // [Backup] historyRetentionDays
     CBandwidthLimiter               m_globalLimit;                 // [Backup] globalMaxBytesPerSec
     bool                            m_compareContent = false;      // [Backup] compareContent
+
+    /* 完整校验：运行时态在事件循环线程读写；进度快照由工作线程更新 */
+    std::set<std::string>                   m_verifyRunning;
+    std::map<std::string, VerifyResult>     m_verifyProgress;
+    std::map<std::string, VerifyResult>     m_verifyLast;
+    int                                     m_verifyIntervalDays = 0; // [Backup] verifyIntervalDays
+    int64_t                                 m_verifyMaxBps = 0;       // [Backup] verifyMaxBytesPerSec
+    uint64_t                                m_verifyTimer = 0;
+
+    void PersistVerify(const VerifyResult& result);
+    int  PruneVerifyHistory(int retentionDays);
+    void CheckScheduledVerify();
+
     bool          m_confEnable = false;
     std::string   m_confSource;
     std::string   m_confTarget;

@@ -74,6 +74,7 @@ figcaption { padding: 8px; font-size: 12px; word-break: break-all; }
 figcaption small { color: var(--muted); }
 
 .error { color: #d33; }
+.good { color: #15803d; }
 .muted { color: var(--muted); font-size: 13px; }
 .toolbar { margin-bottom: 12px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 
@@ -146,6 +147,7 @@ table.files td:last-child { white-space: nowrap; }
 .modal-box .row { margin: 10px 0; display: flex; gap: 8px; }
 .link-list { max-height: 46vh; overflow: auto; margin-top: 8px; }
 .link-list table { width: 100%; }
+.verify-problems td { font-size: 13px; word-break: break-all; }
 
 /* 媒体收藏与标签 */
 .gallery .item { position: relative; }

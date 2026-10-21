@@ -636,8 +636,55 @@ async function caseNotifyAndConfirm() {
   eq(await p4, null, '取消返回 null');
 }
 
-function caseMediaCaption() {
-  console.log('媒体卡片标题');
+async function caseBackupVerify() {
+  console.log('备份完整校验');
+  resetNetwork();
+  route('GET', '/api/backup/tasks', () => makeResponse([{
+    name: 'sync', source: '/src', target: '/dst', interval: 0, enabled: true,
+    snapshot: false, running: false, verifying: false, lastRun: 0,
+    copied: 0, skipped: 0, deleted: 0, verified: 0, bytes: 0, lastDurationMs: 0,
+  }]));
+  route('GET', '/api/backup/history', () => makeResponse([]));
+  route('GET', '/api/backup/verify/history', () => makeResponse([{
+    task: 'sync', finished: 1700000000, okAll: false, checked: 10, total: 10,
+    ok: 7, mismatch: 2, missing: 1, sizeMismatch: 0, unreadable: 0, extra: 1,
+    noDigest: 0, bytes: 1048576, durationMs: 65000,
+    problems: ['mismatch\ta.jpg', 'missing\tdir/b.jpg'], problemsTruncated: 0, error: '',
+  }]));
+  route('GET', '/api/storage/raid', () => makeResponse({ count: 0, arrays: [], note: '' }));
+  context.__state.role = 'admin';
+  context.__state.token = 't';
+  const panel = makeEl('backupPanel');
+  await context.renderBackup(panel);
+  ok(panel.innerHTML.indexOf('data-verify-task="sync"') >= 0, '任务行有「校验」按钮');
+  ok(panel.innerHTML.indexOf('校验异常 3 处') >= 0, '任务行显示最近校验异常数');
+  ok(panel.innerHTML.indexOf('data-verify-detail="sync"') >= 0, '校验历史行有详情按钮');
+  ok(panel.innerHTML.indexOf('<th>异常</th>') >= 0, '校验历史表有异常列');
+
+  eq(context.verifyBadCount({ mismatch: 1, missing: 2, sizeMismatch: 3, unreadable: 4 }), 10,
+     '失败项汇总（多出/无摘要不计）');
+  eq(context.verifyDuration(65000), '1m 5s', '耗时格式化（分钟）');
+  eq(context.verifyDuration(500), '1s', '耗时格式化（秒）');
+
+  const dlg = getEl('verifyDetailDialog');
+  context.openVerifyDetail({
+    task: 'sync', finished: 1700000000, durationMs: 65000, okAll: false,
+    checked: 10, total: 10, ok: 7, mismatch: 2, missing: 1, sizeMismatch: 0,
+    unreadable: 0, extra: 1, noDigest: 0, bytes: 1048576, error: '',
+    problems: ['mismatch\ta.jpg', 'missing\tdir/b.jpg', 'extra\tstray.bin'],
+    problemsTruncated: 0,
+  });
+  const summary = dlg.querySelector('#vdSummary').innerHTML;
+  ok(summary.indexOf('摘要不一致 <b>2</b>') >= 0, '详情显示摘要不一致数');
+  ok(summary.indexOf('缺失 <b>1</b>') >= 0, '详情显示缺失数');
+  const problems = dlg.querySelector('#vdProblems').innerHTML;
+  ok(problems.indexOf('摘要不一致') >= 0 && problems.indexOf('a.jpg') >= 0,
+     '详情列出位翻转文件');
+  ok(problems.indexOf('目标多出') >= 0 && problems.indexOf('stray.bin') >= 0,
+     '详情列出清单外文件');
+}
+
+function caseMediaCaption() {  console.log('媒体卡片标题');
   const html = context.mediaCaptionHtml({ name: '<x>.jpg', format: 'jpg', size: 1024,
     tags: ['家人', '<b>'], ai: ['cat'] });
   ok(html.indexOf('&lt;x&gt;.jpg') >= 0, '文件名被转义');
@@ -658,6 +705,7 @@ function caseMediaCaption() {
   await caseMediaSearch();
   await caseFavoriteInPlace();
   await caseNotifyAndConfirm();
+  await caseBackupVerify();
   caseMediaCaption();
 
   console.log('汇总：' + passed + ' 通过，' + failed + ' 失败');

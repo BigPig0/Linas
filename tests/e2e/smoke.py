@@ -1175,6 +1175,55 @@ def main():
               and open(os.path.join(restore_dir, "docs", "readme.txt")).read() == "hello\n",
               "恢复内容一致")
 
+        # ---- 完整校验：只读目标，比对清单 SHA-1（不访问源目录）----
+        def wait_verify(name, timeout_s=60):
+            """等待一次完整校验结束，返回最终状态"""
+            deadline = time.time() + timeout_s
+            while time.time() < deadline:
+                time.sleep(0.2)
+                _, body, _ = http("GET", base + "/api/backup/verify?name=" + name, token=token)
+                vr = json.loads(body)
+                if vr.get("found") and not vr.get("running"):
+                    return vr
+            return {}
+
+        code, _, _ = http("POST", base + "/api/backup/verify", token=token,
+                          data={"name": "e2e_bk"})
+        check(code == 202, "启动完整校验")
+        vr = wait_verify("e2e_bk")
+        check(vr.get("okAll") is True, "完整校验通过（%s）" % vr.get("error", ""))
+        check(vr.get("checked", 0) == vr.get("total", 0) and vr.get("ok", 0) > 0,
+              "完整校验逐项核对清单")
+        check(vr.get("bytes", 0) > 0, "完整校验读取了目标字节")
+        check(vr.get("extra", 0) == 0, "干净备份没有清单外文件")
+
+        # 同尺寸改写目标文件 → 位翻转；再放一个清单外文件 → extra（只提示，不算失败）
+        readme = os.path.join(work, "backup", "docs", "readme.txt")
+        with open(readme, "r+b") as fh:
+            fh.seek(0)
+            fh.write(b"HELLO\n")
+        with open(os.path.join(work, "backup", "stray.txt"), "w") as fh:
+            fh.write("stray\n")
+        code, _, _ = http("POST", base + "/api/backup/verify", token=token,
+                          data={"name": "e2e_bk"})
+        check(code == 202, "再次启动完整校验")
+        vr = wait_verify("e2e_bk")
+        check(vr.get("mismatch", 0) == 1, "完整校验发现位翻转（mismatch=%s）" % vr.get("mismatch"))
+        check(vr.get("extra", 0) >= 1, "完整校验报告清单外文件（extra=%s）" % vr.get("extra"))
+        check(vr.get("okAll") is False, "摘要不一致时 okAll=false")
+        check(any(p.startswith("mismatch\tdocs/readme.txt") for p in vr.get("problems", [])),
+              "校验问题列表定位到具体文件")
+        code, body, _ = http("GET", base + "/api/backup/verify/history?task=e2e_bk&limit=5",
+                             token=token)
+        hist = json.loads(body)
+        check(code == 200 and len(hist) >= 2 and any(h.get("okAll") is False for h in hist),
+              "完整校验历史入库")
+        # 还原目标，避免影响后续用例
+        with open(readme, "r+b") as fh:
+            fh.seek(0)
+            fh.write(b"hello\n")
+        os.remove(os.path.join(work, "backup", "stray.txt"))
+
         # ---- 备份：镜像 / 版本化 / 校验和 / 失败重试 ----
         def run_backup(name, timeout_s=40):
             """触发一次备份并等待其结束，返回该任务的状态"""
@@ -1225,6 +1274,11 @@ def main():
         code, body, _ = http("GET", base + "/api/backup/browse?task=e2e_bk_snap", token=token)
         check(code == 200 and len(json.loads(body).get("versions", [])) == 2,
               "备份浏览列出 2 个版本")
+        # 版本化任务每次都是完整副本，没有差异清单 → 拒绝完整校验
+        code, body, _ = http("POST", base + "/api/backup/verify", token=token,
+                             data={"name": "e2e_bk_snap"})
+        check(code == 400 and "版本化" in json.loads(body).get("error", ""),
+              "版本化任务不支持完整校验")
 
         # SHA-1 校验
         verify_src = os.path.join(work, "verify_src")

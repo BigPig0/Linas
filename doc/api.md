@@ -194,6 +194,9 @@
 | GET | `/api/backup/browse?task=&version=&path=` | 管理员 | 浏览备份内容（同步目标/版本目录；返回 versions/entries） |
 | GET | `/api/backup/download?task=&version=&path=` | 管理员 | 从备份下载文件（Range） |
 | POST | `/api/backup/restore` | 管理员 | 恢复 `{task,version,paths:[],target,overwrite?}`（后台执行；空路径=整个备份） |
+| POST | `/api/backup/verify` | 管理员 | 启动完整校验 `{name}` → 202；只读目标、按清单 SHA-1 比对，不访问源；版本化任务不支持 |
+| GET | `/api/backup/verify?name=` | 管理员 | 当前进度/最近结果（含 `problems`、各计数、`running/okAll`） |
+| GET | `/api/backup/verify/history?task=&limit=&offset=` | 管理员 | 完整校验历史（新→旧，含问题清单） |
 
 ## 错误约定
 
