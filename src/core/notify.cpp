@@ -64,6 +64,7 @@ void CNotifier::Configure(CApplication& app) {
     m_mailFrom = CConfig::Get("Notify", "mailFrom", "");
     m_mailTo = CConfig::Get("Notify", "mailTo", "");
     m_smtpTls = CConfig::GetBool("Notify", "smtpTls", false);
+    m_silenceSec = CConfig::GetInt("Notify", "silenceSec", 3600);
     m_smtpTlsVerify = CConfig::GetBool("Notify", "smtpTlsVerify", true);
 
     const bool mailReady = !m_smtpHost.empty() && m_smtpPort > 0 && !m_mailFrom.empty()
@@ -88,10 +89,22 @@ void CNotifier::Shutdown() {
     m_thread.join();
 }
 
-void CNotifier::Notify(const std::string& title, const std::string& body,
-                       const std::string& level) {
+bool CNotifier::Notify(const std::string& title, const std::string& body,
+                        const std::string& level) {
     if(!m_enabled)
-        return;
+        return false;
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        // 静默期：同一标题在窗口内不重复告警（避免同一原因反复刷屏）
+        auto it = m_lastSent.find(title);
+        if(m_silenceSec > 0 && it != m_lastSent.end() && now - it->second < m_silenceSec) {
+            LINAS_DEBUG("通知静默中（%s，%lld 秒前已发）", title.c_str(),
+                        static_cast<long long>(now - it->second));
+            return false;
+        }
+        m_lastSent[title] = now;
+    }
     Job job;
     job.title = title;
     job.body = body;
@@ -104,6 +117,7 @@ void CNotifier::Notify(const std::string& title, const std::string& body,
         m_queue.push_back(std::move(job));
     }
     m_cv.notify_one();
+    return true;
 }
 
 void CNotifier::WorkerLoop() {

@@ -4,6 +4,7 @@
 #include <condition_variable>
 #include <deque>
 #include <mutex>
+#include <map>
 #include <string>
 #include <thread>
 
@@ -35,8 +36,12 @@ public:
     /** 停止后台线程（应用退出时调用） */
     void Shutdown();
 
-    /** 异步通知（level: info / warn / error） */
-    void Notify(const std::string& title, const std::string& body,
+    /**
+     * 异步通知（level: info / warn / error）。
+     * 同一标题在静默期（[Notify] silenceSec，默认 3600 秒）内只发一次，
+     * 避免同一原因反复刷屏；返回是否真正入队。
+     */
+    bool Notify(const std::string& title, const std::string& body,
                 const std::string& level = "info");
 
 private:
@@ -66,6 +71,8 @@ private:
     std::string                  m_smtpPass;
     std::string                  m_mailFrom;
     std::string                  m_mailTo;
+    int                          m_silenceSec = 3600;   // 同一标题的静默期（秒）
+    std::map<std::string, int64_t> m_lastSent;          // 标题 -> 上次发送时间
     bool                         m_smtpTls = false;
     bool                         m_smtpTlsVerify = true;   // SMTP 隐式 TLS 是否校验证书
 
