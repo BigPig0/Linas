@@ -294,6 +294,53 @@ TEST_CASE(Media_LegacyFavoritesMigrateToOwner) {
     fs::remove(file, ec);
 }
 
+
+TEST_CASE(Media_LargeTableAlbumCoversAndPrefixSearch) {
+    // 大表场景：3000 条 → 相册列表必须一次查询取封面（此前每组一次全表查询），
+    // 前缀搜索必须走 name_lc 索引（此前 LIKE '%x%' 全表扫描）。
+    CMetadataStore store;
+    CHECK(OpenStore(store));
+    const int total = 3000;
+    for(int i = 0; i < total; ++i) {
+        MediaRecord r = MakeRecord("/m/big/" + std::to_string(i) + ".jpg", "photo_" +
+                                   std::to_string(i) + ".jpg");
+        r.taken = 1700000000 + (i % 40) * 86400;      // 40 天 → 40 个月分组
+        r.mtime = r.taken;
+        r.thumb = "/thumbs/" + std::to_string(i) + ".png";
+        CHECK(store.UpsertMedia(r));
+    }
+    CHECK_EQ(store.CountMedia(), static_cast<long long>(total));
+
+    // 相册列表：分组数与封面都要正确（一次查询取封面）
+    auto albums = store.ListAlbums("date", 200, 1);
+    CHECK(!albums.empty());
+    bool coversOk = true;
+    for(const auto& a : albums) {
+        if(a.cover.empty() || a.coverThumb.empty())
+            coversOk = false;
+    }
+    CHECK(coversOk);
+    // 分组内条目数之和 = 总数
+    long long sum = 0;
+    for(const auto& a : albums)
+        sum += a.count;
+    CHECK_EQ(sum, static_cast<long long>(total));
+
+    // 前缀搜索：命中以 photo_ 开头的条目
+    CMetadataStore::Query q;
+    q.nameLike = "photo_1";
+    auto hits = store.QueryMedia(q, 20, 0);
+    CHECK(!hits.empty());
+    for(const auto& h : hits)
+        CHECK(h.name.rfind("photo_1", 0) == 0);
+    // 含 LIKE 通配符的输入走「字面量」路径（%/_ 被转义，不会误当通配符）
+    CMetadataStore::Query q2;
+    q2.nameLike = "photo_1%";
+    CHECK_EQ(store.CountMedia(q2), static_cast<long long>(0));
+
+    store.Close();
+}
+
 TEST_CASE(Media_FavoriteAddListRemove) {
     CMetadataStore store;
     CHECK(OpenStore(store));

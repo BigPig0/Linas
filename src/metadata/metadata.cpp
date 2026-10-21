@@ -229,6 +229,15 @@ bool CMetadataStore::InitSchema() {
                                ");"))
                     return false;
                 EnsureIndex(db, "idx_media_lib", "media", "lib_id");
+                // v8：搜索用的小写副本列（前缀匹配可走索引）
+                if(!ColumnExists(db, "media", "name_lc")) {
+                    db.Execute("ALTER TABLE media ADD COLUMN name_lc VARCHAR(512);");
+                    db.Execute("UPDATE media SET name_lc=LOWER(name) WHERE name_lc IS NULL "
+                               "OR name_lc='';");
+                }
+                EnsureIndex(db, "idx_media_name_lc", "media", "name_lc");
+                EnsureIndex(db, "idx_media_fav_user", "media_favorites", "user_name");
+                EnsureIndex(db, "idx_media_tag_user", "media_tags", "user_name, tag");
                 // v8：图库种类（external=管理员登记 / personal=用户私有相册）
                 if(!ColumnExists(db, "media_libs", "kind"))
                     db.Execute("ALTER TABLE media_libs ADD COLUMN kind VARCHAR(16) DEFAULT 'external';");
@@ -290,11 +299,12 @@ bool CMetadataStore::InitSchema() {
 bool CMetadataStore::UpsertMedia(const MediaRecord& record) {
     std::string sql =
         SqlDialect(m_db.Backend()).ReplacePrefix("media",
-            "path,name,format,kind,size,mtime,taken,latitude,longitude,thumb,duration_ms,"
+            "path,name,name_lc,format,kind,size,mtime,taken,latitude,longitude,thumb,duration_ms,"
             "path_hash,lib_id")
         + " VALUES('"
         + Escape(record.path) + "','"
-        + Escape(record.name) + "','"
+        + Escape(record.name) + "',"
+        + "LOWER('" + Escape(record.name) + "'),'"
         + Escape(record.format) + "',"
         + std::to_string(MediaKindToInt(record.kind)) + ","
         + std::to_string(record.size) + ","
@@ -1127,10 +1137,17 @@ std::string EscapeLikeValue(const std::string& value) {
 }
 
 /** 拼 WHERE 子句（不含 "WHERE"）。 */
-std::string BuildWhere(const CMetadataStore::Query& query) {
+std::string BuildWhere(const CMetadataStore::Query& query, DbBackend backend) {
     std::string where = "1=1";
-    if(!query.nameLike.empty())
-        where += " AND name LIKE '%" + Escape(EscapeLikeValue(query.nameLike)) + "%' ESCAPE '!'";
+    if(!query.nameLike.empty()) {
+        // 无通配符 → 前缀匹配（走 name_lc 索引）；含通配符 → 退化为包含匹配（全表扫描）
+        if(query.nameLike.find_first_of("%_!") == std::string::npos) {
+            where += " AND " + SqlDialect(backend).PrefixMatch("name_lc", query.nameLike);
+        } else {
+            where += " AND name LIKE '%" + Escape(EscapeLikeValue(query.nameLike))
+                   + "%' ESCAPE '!'";
+        }
+    }
     if(!query.format.empty())
         where += " AND format='" + Escape(query.format) + "'";
     if(query.kind >= 0)
@@ -1196,51 +1213,6 @@ std::string BuildOrder(const std::string& orderBy) {
  *   type = kind 值 / format = 扩展名
  * 返回 false 表示分组方式/键无法解析。
  */
-bool BuildAlbumQuery(const std::string& key, const std::string& by, CMetadataStore::Query& out) {
-    out = CMetadataStore::Query();
-    if(by == "date" && key.size() == 7) {
-        std::tm tm{};
-        tm.tm_year = std::atoi(key.substr(0, 4).c_str()) - 1900;
-        tm.tm_mon = std::atoi(key.substr(5, 2).c_str()) - 1;
-        tm.tm_mday = 1;
-        tm.tm_isdst = -1;
-        out.timeFrom = static_cast<int64_t>(std::mktime(&tm));
-        tm.tm_mon += 1;
-        out.timeTo = static_cast<int64_t>(std::mktime(&tm)) - 1;
-        return out.timeFrom > 0;
-    }
-    if(by == "day" && key.size() == 10) {
-        std::tm tm{};
-        tm.tm_year = std::atoi(key.substr(0, 4).c_str()) - 1900;
-        tm.tm_mon = std::atoi(key.substr(5, 2).c_str()) - 1;
-        tm.tm_mday = std::atoi(key.substr(8, 2).c_str());
-        tm.tm_isdst = -1;
-        out.timeFrom = static_cast<int64_t>(std::mktime(&tm));
-        out.timeTo = out.timeFrom + 24 * 3600 - 1;
-        return out.timeFrom > 0;
-    }
-    if(by == "place") {
-        const size_t comma = key.find(',');
-        if(comma == std::string::npos)
-            return false;
-        const double lat = std::atof(key.substr(0, comma).c_str());
-        const double lon = std::atof(key.substr(comma + 1).c_str());
-        out.hasBox = true;
-        out.latMin = lat - 0.005; out.latMax = lat + 0.005;
-        out.lonMin = lon - 0.005; out.lonMax = lon + 0.005;
-        return true;
-    }
-    if(by == "type") {
-        out.kind = std::atoi(key.c_str());
-        return out.kind >= 0;
-    }
-    if(by == "format") {
-        out.format = key;
-        return true;
-    }
-    return false;
-}
-
 MediaRecord ReadRecord(const CQueryResult& result) {
     MediaRecord record;
     record.path = result.GetString(1);
@@ -1265,7 +1237,7 @@ std::vector<MediaRecord> CMetadataStore::QueryMedia(const Query& query, int limi
     std::vector<MediaRecord> records;
     std::string sql = "SELECT path,name,format,kind,size,mtime,taken,latitude,longitude,thumb,"
                       "duration_ms"
-                      " FROM media WHERE " + BuildWhere(query)
+                      " FROM media WHERE " + BuildWhere(query, m_db.Backend())
                       + " ORDER BY " + BuildOrder(query.orderBy)
                       + " LIMIT " + std::to_string(limit)
                       + " OFFSET " + std::to_string(offset < 0 ? 0 : offset) + ";";
@@ -1278,7 +1250,7 @@ std::vector<MediaRecord> CMetadataStore::QueryMedia(const Query& query, int limi
 }
 
 long long CMetadataStore::CountMedia(const Query& query) {
-    auto result = m_db.Query("SELECT COUNT(*) FROM media WHERE " + BuildWhere(query) + ";");
+    auto result = m_db.Query("SELECT COUNT(*) FROM media WHERE " + BuildWhere(query, m_db.Backend()) + ";");
     if(result == nullptr || !result->Next())
         return 0;
     return result->GetInt64(1);
@@ -1353,6 +1325,37 @@ std::vector<CMetadataStore::Album> CMetadataStore::ListAlbums(
     }
 
     // 标签 + 封面：封面用与过滤 API 完全一致的分组条件取该组最新一条（含缩略图）
+    // 封面：一次查询取回所有分组的封面。
+    // 此前每组一次 QueryMedia（分组条件 + 排序）→ 分组多时退化成 N+1 次全表查询。
+    // 这里用窗口函数（ROW_NUMBER OVER PARTITION BY）一次算出每组第一条。
+    std::map<std::string, std::pair<std::string, std::string>> covers;   // grp -> (path, thumb)
+    {
+        Query base;                       // 只带公共过滤（库/收藏/标签等），不含分组条件
+        base.libs = libs;
+        const std::string where = BuildWhere(base, m_db.Backend());
+        std::string grpFilter;
+        for(const auto& album : raw) {
+            if(grpFilter.empty())
+                grpFilter = " AND " + expr + " IN (";
+            else
+                grpFilter += ",";
+            grpFilter += "'" + Escape(album.key) + "'";
+        }
+        if(!grpFilter.empty())
+            grpFilter += ")";
+        const std::string coverSql =
+            "SELECT grp,path,thumb FROM (SELECT " + expr + " AS grp, path, thumb,"
+            " ROW_NUMBER() OVER (PARTITION BY " + expr + " ORDER BY " + kTimeExpr
+            + " DESC) AS rn FROM media WHERE " + where + grpFilter + ") t WHERE rn=1;";
+        auto rows = m_db.Query(coverSql);
+        if(rows != nullptr) {
+            while(rows->Next()) {
+                const std::string grp = rows->GetString(1);
+                covers[grp] = {rows->GetString(2), rows->GetString(3)};
+            }
+        }
+    }
+
     for(auto& album : raw) {
         if(by == "type") {
             int kind = std::atoi(album.key.c_str());
@@ -1366,14 +1369,10 @@ std::vector<CMetadataStore::Album> CMetadataStore::ListAlbums(
             album.label = album.key;      // 2026-10 / 2026-10-18 / 31.23,121.47 / jpg
         }
 
-        Query cover;
-        if(!BuildAlbumQuery(album.key, by, cover))
-            continue;                    // 未知分组方式
-        cover.libs = libs;
-        auto rows = QueryMedia(cover, 1, 0);
-        if(!rows.empty()) {
-            album.cover = rows.front().path;
-            album.coverThumb = rows.front().thumb;
+        auto it = covers.find(album.key);
+        if(it != covers.end()) {
+            album.cover = it->second.first;
+            album.coverThumb = it->second.second;
         }
         albums.push_back(std::move(album));
     }

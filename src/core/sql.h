@@ -41,6 +41,12 @@ struct SqlDialect {
                                 const std::string& columns) const;
     /** 大小写不敏感的排序表达式 */
     std::string CaseInsensitiveOrder(const std::string& expr) const;
+    /**
+     * 前缀匹配（可走索引）：column 存的是**小写**副本。
+     * sqlite 用范围比较（BINARY 排序，LIKE 的优化在默认 case_sensitive_like=OFF 时不可用）；
+     * MySQL 用前缀 LIKE（默认排序规则不区分大小写，可走索引）。
+     */
+    std::string PrefixMatch(const std::string& column, const std::string& value) const;
 
 private:
     DbBackend m_backend;
