@@ -499,6 +499,17 @@ bool CApiServer::HandleUploadHeaders(uvNetPlus::Http::CHttpMsg& msg,
         return false;
     }
 
+    // 用户级配额（按 Content-Length 预检；超限 → 507，不接收请求体）
+    {
+        auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
+        if(auth != nullptr) {
+            std::string quotaError;
+            if(!auth->CheckUserQuota(user.name, msg.contentLen, quotaError)) {
+                SendError(response, 507, quotaError.c_str());
+                return false;
+            }
+        }
+    }
     ShareDef share;
     std::string fsPath;
     if(!ResolveSharePath(user, shareName, relPath, true, share, fsPath, response))

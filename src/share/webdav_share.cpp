@@ -271,6 +271,16 @@ bool CWebDavShare::BeginPut(const std::string& path, uint64_t contentLength,
         return false;                       // 目标是目录：交给默认路径报错
 
     {
+        // 用户级配额：按 Content-Length 预检
+        std::string userQuotaError;
+        if(!m_manager.CheckUserQuota(m_user, contentLength, userQuotaError)) {
+            LINAS_WARN("WebDAV: 拒绝 %s 写入 %s（%s）", m_user.name.c_str(), path.c_str(),
+                       userQuotaError.c_str());
+            error = userQuotaError;
+            return false;
+        }
+    }
+    {
         std::string limitError;
         if(!m_manager.BeginTransfer(limitError)) {
             error = limitError;             // 非空 → 507 之前先由调用方回 507（并发上限）

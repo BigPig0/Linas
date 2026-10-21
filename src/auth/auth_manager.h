@@ -61,6 +61,17 @@ public:
     int  RevokeUserSessions(const std::string& user, const std::string& keepToken = std::string());
     /** 修改角色（admin/user）；改后吊销其会话，强制重新登录获取新权限 */
     bool UpdateUserRole(const std::string& name, const std::string& role, std::string& error);
+    /** 设置用户配额（字节，0 = 不限） */
+    bool SetUserQuota(const std::string& name, int64_t quota, std::string& error);
+    /** 用户配额（字节，0 = 不限；用户不存在返回 -1） */
+    int64_t UserQuota(const std::string& name);
+    /** 用户已用空间（字节：私人空间 + 私有相册；10 秒缓存） */
+    uint64_t UserUsage(const std::string& name);
+    /**
+     * 用户级配额检查（写入口调用）。
+     * addBytes=0 表示「流式写入、大小未知」：仅判断是否还有余量。
+     */
+    bool CheckUserQuota(const std::string& user, uint64_t addBytes, std::string& error);
     /**
      * 共享协议（FTP/WebDAV/SFTP/SMB）认证：带失败限速，且**拒绝启用 2FA 的账号**
      * （这些协议无法承载二次验证；此类账号请改用 API Token）。
@@ -218,6 +229,8 @@ private:
     std::mutex                                m_sessionMutex;
     std::mutex                                m_failMutex;
     std::unordered_map<std::string, FailState>   m_failures;
+    /** 用户用量缓存：用户名 -> (用量字节, 统计时刻毫秒) */
+    std::unordered_map<std::string, std::pair<uint64_t, int64_t>> m_usageCache;
     std::unordered_map<std::string, IpFailState> m_ipFailures;
     int                                       m_ipFailLimit = 30;       // 窗口内失败次数上限（0=关）
     int                                       m_ipFailWindowSec = 300;  // 统计窗口（秒）

@@ -15,7 +15,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SRC = ROOT / "src" / "webapi" / "api_server.cpp"
+# webapi 已按域拆成多个编译单元 → 扫描全部源文件
+SRCS = sorted((ROOT / "src" / "webapi").glob("api_server*.cpp"))
 DOC = ROOT / "doc" / "api.md"
 
 
@@ -39,7 +40,7 @@ def main() -> int:
     if not DOC.exists():
         print("缺少文档: %s" % DOC, file=sys.stderr)
         return 1
-    src = SRC.read_text(encoding="utf-8")
+    src = "\n".join(p.read_text(encoding="utf-8") for p in SRCS)
     doc = DOC.read_text(encoding="utf-8")
 
     # 忽略注释里的示例（源码中是真实分支，无需过滤）

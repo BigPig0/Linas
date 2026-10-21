@@ -17,7 +17,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "www" / "app.js"
 HTML = ROOT / "www" / "index.html"
-SERVER = ROOT / "src" / "webapi" / "api_server.cpp"
+# webapi 已按域拆成多个编译单元 → 扫描全部源文件
+SERVERS = sorted((ROOT / "src" / "webapi").glob("api_server*.cpp"))
 
 # 允许的例外：运行时由第三方/浏览器提供，或本来就是可选节点
 IGNORED_IDS = set()
@@ -62,14 +63,17 @@ def frontend_paths(js: str):
 
 
 def main() -> int:
-    for path in (APP, HTML, SERVER):
+    for path in (APP, HTML):
         if not path.exists():
             print("缺少文件: %s" % path, file=sys.stderr)
             return 1
+    if not SERVERS:
+        print("缺少 webapi 源文件", file=sys.stderr)
+        return 1
 
     js = APP.read_text(encoding="utf-8")
     html = HTML.read_text(encoding="utf-8")
-    server = SERVER.read_text(encoding="utf-8")
+    server = "\n".join(p.read_text(encoding="utf-8") for p in SERVERS)
 
     defined = collect_ids(html) | collect_ids(js)
     used = referenced_ids(js) - IGNORED_IDS

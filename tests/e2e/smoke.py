@@ -778,6 +778,35 @@ def main():
                 check(not os.path.exists(os.path.join(media, "ro.txt")),
                       "只读 Token 未落地文件")
 
+        # ---- 用户级配额：超限的写入被拒 ----
+        if dave:
+            code, _, _ = http("POST", base + "/api/users/quota", token=token,
+                              data={"username": "dave2", "quota": 1024})
+            check(code == 200, "设置用户存储配额")
+            code, body, _ = http("GET", base + "/api/users/usage?username=dave2",
+                                 token=token)
+            usage = json.loads(body) if code == 200 else {}
+            check(code == 200 and usage.get("quota") == 1024,
+                  "查询用户用量（%s）" % usage)
+            big = b"x" * 8192
+            code, body, _ = http("PUT", base + "/api/files/upload?share=@private&path=big.bin",
+                                 data=big, token=dave,
+                                 headers={"Content-Type": "application/octet-stream"})
+            check(code == 507, "超配额上传被拒（HTTP %s）" % code)
+            check(not os.path.exists(os.path.join(work, "users", "dave2", "big.bin")),
+                  "超配额文件未落盘")
+            code, _, _ = http("PUT", base + "/api/files/upload?share=@private&path=small.bin",
+                              data=b"y" * 100, token=dave,
+                              headers={"Content-Type": "application/octet-stream"})
+            check(code == 201, "配额内上传成功")
+            code, _, _ = http("POST", base + "/api/users/quota", token=token,
+                              data={"username": "dave2", "quota": 0})
+            check(code == 200, "清除用户配额")
+            code, _, _ = http("PUT", base + "/api/files/upload?share=@private&path=big2.bin",
+                              data=big, token=dave,
+                              headers={"Content-Type": "application/octet-stream"})
+            check(code == 201, "清除配额后上传恢复")
+
         # ---- 外部图库（管理员登记 + 按用户授权）----
         code, body, _ = http("POST", base + "/api/media/libs", token=token,
                              data={"name": "外接图库", "path": external})
