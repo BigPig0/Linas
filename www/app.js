@@ -2439,9 +2439,9 @@ async function loadPeople() {
 
 /*==================== 备份浏览与恢复 ====================*/
 
-const backupBrowse = { task: '', version: '', path: '' };
+const backupBrowse = { task: '', version: '', path: '', targetIndex: 0, targetCount: 1 };
 
-async function openBackupBrowser(task) {
+async function openBackupBrowser(task, targetCount) {
   let dlg = document.getElementById('backupBrowseDialog');
   if (!dlg) {
     dlg = document.createElement('div');
@@ -2450,6 +2450,7 @@ async function openBackupBrowser(task) {
     dlg.innerHTML = '<div class="modal-box wide">' +
       '<h3 id="bbTitle">备份内容</h3>' +
       '<div class="row" id="bbVersions"></div>' +
+      '<div class="row" id="bbTargets"></div>' +
       '<div class="muted" id="bbCrumb"></div>' +
       '<div id="bbList" class="link-list"></div>' +
       '<div class="row"><button id="bbRestore">恢复到目录…</button>' +
@@ -2463,6 +2464,8 @@ async function openBackupBrowser(task) {
   backupBrowse.task = task;
   backupBrowse.version = '';
   backupBrowse.path = '';
+  backupBrowse.targetIndex = 0;
+  backupBrowse.targetCount = targetCount || 1;
   dlg.style.display = 'flex';
   dlg.querySelector('#bbTitle').textContent = '备份内容：' + task;
   await loadBackupBrowse();
@@ -2476,9 +2479,29 @@ async function loadBackupBrowse() {
   list.innerHTML = '<p class="muted">加载中…</p>';
   const q = new URLSearchParams({ task: backupBrowse.task, path: backupBrowse.path });
   if (backupBrowse.version) q.set('version', backupBrowse.version);
+  if (backupBrowse.targetIndex) q.set('targetIndex', backupBrowse.targetIndex);
   let data = {};
   try { data = await (await api('/api/backup/browse?' + q.toString())).json(); }
   catch (e) { list.innerHTML = '<p class="error">读取失败：' + e + '</p>'; return; }
+
+  // 多目标：可选择浏览哪一个目标（版本化任务每个目标同一版本名）
+  const targetsBox = document.getElementById('bbTargets');
+  if (targetsBox) {
+    if (backupBrowse.targetCount > 1) {
+      targetsBox.innerHTML = '<label>目标：<select id="bbTarget">' +
+        Array.from({ length: backupBrowse.targetCount }, (_, i) =>
+          `<option value="${i}"${i === backupBrowse.targetIndex ? ' selected' : ''}>目标 ${i + 1}</option>`).join('') +
+        '</select></label>';
+      targetsBox.querySelector('#bbTarget').onchange = (e) => {
+        backupBrowse.targetIndex = Number(e.target.value);
+        backupBrowse.version = '';
+        backupBrowse.path = '';
+        loadBackupBrowse();
+      };
+    } else {
+      targetsBox.innerHTML = '';
+    }
+  }
 
   const versions = data.versions || [];
   versionsBox.innerHTML = versions.length
@@ -2525,6 +2548,7 @@ async function loadBackupBrowse() {
     const rel = backupBrowse.path ? backupBrowse.path + '/' + e.name : e.name;
     const dl = `/api/backup/download?task=${encodeURIComponent(backupBrowse.task)}` +
       (backupBrowse.version ? `&version=${encodeURIComponent(backupBrowse.version)}` : '') +
+      (backupBrowse.targetIndex ? `&targetIndex=${backupBrowse.targetIndex}` : '') +
       `&path=${encodeURIComponent(rel)}&ticket=${encodeURIComponent(state.ticket || '')}`;
     html += `<tr><td>${e.isDir
         ? `<a href="#" data-bb-dir="${esc(rel)}">📁 ${esc(e.name)}</a>`
@@ -2553,7 +2577,8 @@ async function restoreCurrentBackupPath() {
     const r = await (await api('/api/backup/restore', { method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ task: backupBrowse.task, version: backupBrowse.version,
-                             paths: [backupBrowse.path], target, overwrite }) })).json();
+                             paths: [backupBrowse.path], target, overwrite,
+                             targetIndex: backupBrowse.targetIndex }) })).json();
     notify('已提交后台恢复' + (r.started ? '' : '（未启动）'));
   } catch (e) { notify('提交失败：' + e); }
 }
@@ -3431,8 +3456,8 @@ async function renderBackup(panel) {
   try { raid = await (await api('/api/storage/raid')).json(); } catch (e) { /* 忽略 */ }
   let html = '<div class="toolbar">' +
     (admin ? '<button id="newBackup">新建任务</button> ' : '') +
-    '<span class="muted">备份/同步：把源目录覆盖同步到目标目录；镜像模式会删除目标中源已不存在的文件。' +
-    '任务在后台线程执行，不阻塞服务。</span></div>';
+    '<span class="muted">备份/同步：把源目录覆盖同步到目标目录（目标可多个，便于异地容灾）；' +
+    '镜像模式会删除目标中源已不存在的文件。任务在后台线程执行，不阻塞服务。</span></div>';
 
   if (!tasks.length) {
     panel.innerHTML = html + '<p>暂无备份任务</p>';
@@ -3442,6 +3467,8 @@ async function renderBackup(panel) {
   html += '<table><thead><tr><th>名称</th><th>源 → 目标</th><th>周期</th><th>模式</th><th>启用</th>' +
     '<th>上次执行</th><th>结果</th><th></th></tr></thead><tbody>';
   for (const t of tasks) {
+    const targetCount = String(t.target || '').split(/[,;]/)
+      .map(x => x.trim()).filter(Boolean).length;
     const result = t.running ? '运行中…'
       : (t.error ? `<span class="error">失败：${esc(t.error)}</span>`
                  : (t.lastRun ? `复制 ${t.copied}${t.skipped ? ' / 跳过 ' + t.skipped : ''}` +
@@ -3461,7 +3488,9 @@ async function renderBackup(panel) {
             : `<span class="error">✗ 校验异常 ${verifyBadCount(v)} 处</span> <span class="muted">${fmtTime(v.finished)}</span>`));
     }
     html += `<tr><td>${esc(t.name)}</td>` +
-      `<td>${esc(t.source)} → ${esc(t.target)}</td>` +
+      `<td>${esc(t.source)} → ${esc(t.target)}` +
+        (targetCount > 1 ? `<br><span class="muted">共 ${targetCount} 个目标（逐个写入）</span>` : '') +
+        '</td>' +
       `<td>${t.interval ? t.interval + 's' : '仅手动'}</td>` +
       `<td>${t.snapshot ? ('版本化' + (t.keepCount ? `（保留 ${t.keepCount} 份）` : '（不限份数）'))
                         : (t.mirror ? '镜像' : '同步')}</td>` +
@@ -3470,7 +3499,8 @@ async function renderBackup(panel) {
           (t.maxBytesPerSec ? `，限速 ${(t.maxBytesPerSec / 1048576).toFixed(0)}MB/s` : '') + '）' : 
           (t.maxBytesPerSec ? `（限速 ${(t.maxBytesPerSec / 1048576).toFixed(0)}MB/s）` : '')}</td>` +
       `<td>${result}${verifyBadge}</td><td>` +
-      (admin ? `<button data-browse-task="${esc(t.name)}" data-snapshot="${t.snapshot ? 1 : 0}">浏览/恢复</button> ` +
+      (admin ? `<button data-browse-task="${esc(t.name)}" data-snapshot="${t.snapshot ? 1 : 0}" ` +
+                 `data-target-count="${targetCount}">浏览/恢复</button> ` +
                `<button data-run-task="${esc(t.name)}">执行</button> ` +
                (t.snapshot ? '' :
                  `<button data-verify-task="${esc(t.name)}"${t.verifying ? ' disabled' : ''}>` +
@@ -3525,8 +3555,8 @@ function bindBackupToolbar(panel, tasks, verifies) {
   const newBtn = panel.querySelector('#newBackup');
   if (newBtn) newBtn.onclick = async () => {
     const name = await modalPrompt('任务名（唯一）'); if (!name) return;
-    const source = await modalPrompt('源目录', './media'); if (!source) return;
-    const target = await modalPrompt('目标目录', './backup/' + name); if (!target) return;
+    const source = await modalPrompt('源目录（多个用 , 或 ; 分隔）', './media'); if (!source) return;
+    const target = await modalPrompt('目标目录（多个用 , 或 ; 分隔，逐个写入）', './backup/' + name); if (!target) return;
     const interval = await modalPrompt('周期（秒，0=仅手动）', '3600');
     const retryCount = parseInt(await modalPrompt('失败自动重试次数（0=不重试）', '0'), 10) || 0;
     const retryDelaySec = retryCount ? (parseInt(await modalPrompt('重试间隔（秒）', '60'), 10) || 60) : 60;
@@ -3548,7 +3578,7 @@ function bindBackupToolbar(panel, tasks, verifies) {
     loadTab('backup');
   };
   panel.querySelectorAll('[data-browse-task]').forEach(b => b.onclick = () =>
-    openBackupBrowser(b.dataset.browseTask));
+    openBackupBrowser(b.dataset.browseTask, Number(b.dataset.targetCount) || 1));
   panel.querySelectorAll('[data-run-task]').forEach(b => b.onclick = async () => {
     await api('/api/backup/run', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -3579,8 +3609,8 @@ function bindBackupToolbar(panel, tasks, verifies) {
   panel.querySelectorAll('[data-edit-task]').forEach(b => b.onclick = async () => {
     const t = tasks.find(x => x.name === b.dataset.editTask);
     if (!t) return;
-    const source = await modalPrompt('源目录', t.source); if (!source) return;
-    const target = await modalPrompt('目标目录', t.target); if (!target) return;
+    const source = await modalPrompt('源目录（多个用 , 或 ; 分隔）', t.source); if (!source) return;
+    const target = await modalPrompt('目标目录（多个用 , 或 ; 分隔，逐个写入）', t.target); if (!target) return;
     const interval = await modalPrompt('周期（秒，0=仅手动）', String(t.interval));
     const retryCount = parseInt(await modalPrompt('失败自动重试次数（0=不重试）', String(t.retryCount || 0)), 10) || 0;
     const retryDelaySec = retryCount ? (parseInt(await modalPrompt('重试间隔（秒）', String(t.retryDelaySec || 60)), 10) || 60) : (t.retryDelaySec || 60);

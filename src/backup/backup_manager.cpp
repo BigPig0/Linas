@@ -198,6 +198,51 @@ bool PathsNested(const std::string& a, const std::string& b) {
     return inside(sa, sb) || inside(sb, sa);
 }
 
+/**
+ * 校验任务的源/目标目录组合（支持多源、多目标）：
+ * - 源与目标不能相同，也不能互相包含（双向都危险）；
+ * - 多个目标之间不能重复/互相包含（否则镜像清理会删掉另一个目标的备份数据）。
+ */
+bool ValidateBackupRoots(const std::string& source, const std::string& target,
+                         std::string& error) {
+    const auto sources = CBackupIndex::SourceRoots(source);
+    const auto targets = CBackupIndex::SourceRoots(target);
+    if(sources.empty()) {
+        error = "源目录不能为空";
+        return false;
+    }
+    if(targets.empty()) {
+        error = "目标目录不能为空";
+        return false;
+    }
+    for(const auto& s : sources) {
+        const fs::path sp = fs::path(s).lexically_normal();
+        for(const auto& t : targets) {
+            if(sp == fs::path(t).lexically_normal()) {
+                error = "源与目标不能相同: " + t;
+                return false;
+            }
+            if(PathsNested(s, t)) {
+                error = "源与目标不能互相包含（否则镜像清理会删掉源数据 / 同步会无限递归）: "
+                        + s + " ↔ " + t;
+                return false;
+            }
+        }
+    }
+    for(size_t i = 0; i < targets.size(); ++i) {
+        for(size_t j = i + 1; j < targets.size(); ++j) {
+            if(fs::path(targets[i]).lexically_normal()
+                   == fs::path(targets[j]).lexically_normal()
+               || PathsNested(targets[i], targets[j])) {
+                error = "多个目标目录不能重复或互相包含: " + targets[i] + " ↔ "
+                        + targets[j];
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 /*====================== 系统状态导出 / 恢复 ======================*/
@@ -582,7 +627,8 @@ std::vector<BackupTask> CBackupManager::ListTasks() {
     return tasks;
 }
 
-std::vector<std::string> CBackupManager::ListVersions(const std::string& taskName) {
+std::vector<std::string> CBackupManager::ListVersions(const std::string& taskName,
+                                                      int targetIndex) {
     std::vector<std::string> out;
     BackupTask task;
     bool found = false;
@@ -595,9 +641,13 @@ std::vector<std::string> CBackupManager::ListVersions(const std::string& taskNam
     }
     if(!found || !task.snapshot)
         return out;
+    const auto targets = CBackupIndex::SourceRoots(task.target);
+    if(targetIndex < 0 || targetIndex >= static_cast<int>(targets.size()))
+        return out;
+    const std::string& target = targets[static_cast<size_t>(targetIndex)];
     std::error_code ec;
     for(const auto& entry : fs::directory_iterator(
-            task.target, fs::directory_options::skip_permission_denied, ec)) {
+            target, fs::directory_options::skip_permission_denied, ec)) {
         if(ec)
             break;
         if(!entry.is_directory(ec))
@@ -615,7 +665,7 @@ std::vector<std::string> CBackupManager::ListVersions(const std::string& taskNam
 }
 
 bool CBackupManager::ContentRoot(const std::string& taskName, const std::string& version,
-                                 std::string& root, std::string& error) {
+                                 std::string& root, std::string& error, int targetIndex) {
     error.clear();
     BackupTask task;
     bool found = false;
@@ -630,8 +680,18 @@ bool CBackupManager::ContentRoot(const std::string& taskName, const std::string&
         error = "任务不存在";
         return false;
     }
+    const auto targets = CBackupIndex::SourceRoots(task.target);
+    if(targets.empty()) {
+        error = "任务没有目标目录";
+        return false;
+    }
+    if(targetIndex < 0 || targetIndex >= static_cast<int>(targets.size())) {
+        error = "目标序号越界";
+        return false;
+    }
     std::error_code ec;
-    const fs::path target = fs::weakly_canonical(fs::path(task.target), ec);
+    const fs::path target = fs::weakly_canonical(
+        fs::path(targets[static_cast<size_t>(targetIndex)]), ec);
     if(ec || !fs::is_directory(target, ec)) {
         error = "备份目标不存在";
         return false;
@@ -659,9 +719,9 @@ bool CBackupManager::ContentRoot(const std::string& taskName, const std::string&
 
 bool CBackupManager::Browse(const std::string& taskName, const std::string& version,
                             const std::string& path, std::vector<BrowseEntry>& out,
-                            std::string& contentRoot, std::string& error) {
+                            std::string& contentRoot, std::string& error, int targetIndex) {
     out.clear();
-    if(!ContentRoot(taskName, version, contentRoot, error))
+    if(!ContentRoot(taskName, version, contentRoot, error, targetIndex))
         return false;
     std::error_code ec;
     const fs::path root = fs::weakly_canonical(fs::path(contentRoot), ec);
@@ -805,14 +865,8 @@ bool CBackupManager::AddTask(const BackupTask& task, std::string& error) {
         error = "限速需为 0（不限）或合理字节/秒";
         return false;
     }
-    if(fs::path(task.source).lexically_normal() == fs::path(task.target).lexically_normal()) {
-        error = "源与目标不能相同";
+    if(!ValidateBackupRoots(task.source, task.target, error))
         return false;
-    }
-    if(PathsNested(task.source, task.target)) {
-        error = "源与目标不能互相包含（否则镜像清理会删掉源数据 / 同步会无限递归）";
-        return false;
-    }
     // 先查重：避免用 REPLACE 语义把同名任务静默覆盖（历史缺陷）
     {
         auto dup = m_db.Query("SELECT name FROM backup_tasks WHERE name='" + Escape(task.name)
@@ -879,14 +933,8 @@ bool CBackupManager::UpdateTask(const BackupTask& task, std::string& error) {
         error = "限速需为 0（不限）或合理字节/秒";
         return false;
     }
-    if(fs::path(task.source).lexically_normal() == fs::path(task.target).lexically_normal()) {
-        error = "源与目标不能相同";
+    if(!ValidateBackupRoots(task.source, task.target, error))
         return false;
-    }
-    if(PathsNested(task.source, task.target)) {
-        error = "源与目标不能互相包含（否则镜像清理会删掉源数据 / 同步会无限递归）";
-        return false;
-    }
     const bool ok = m_db.Execute(
         "UPDATE backup_tasks SET source='" + Escape(task.source) + "', target='"
         + Escape(task.target) + "', interval_s=" + std::to_string(task.interval)
@@ -1123,7 +1171,6 @@ bool CBackupManager::SnapshotTree(const BackupTask& task, uint64_t& copied, uint
     verified = 0;
     bytes = 0;
     error.clear();
-    RateLimiter limiter(task.maxBytesPerSec);
 
     std::error_code ec;
     const auto roots = CBackupIndex::SourceRoots(task.source);
@@ -1138,13 +1185,22 @@ bool CBackupManager::SnapshotTree(const BackupTask& task, uint64_t& copied, uint
             return false;
         }
     }
-    fs::create_directories(task.target, ec);
-    if(ec) {
-        error = "创建目标目录失败: " + ec.message();
+    // 多目标：同一版本名写进所有目标（便于按同一版本浏览/恢复）
+    const auto targets = CBackupIndex::SourceRoots(task.target);
+    if(targets.empty()) {
+        error = "未配置目标目录";
         return false;
     }
+    for(const auto& target : targets) {
+        fs::create_directories(target, ec);
+        if(ec) {
+            error = "创建目标目录失败: " + ec.message();
+            return false;
+        }
+    }
 
-    // 版本目录名：YYYYmmdd-HHMMSS（同一秒内重复执行会冲突 → 加序号后缀）
+    // 版本目录名：YYYYmmdd-HHMMSS（同一秒内重复执行会冲突 → 加序号后缀；
+    // 多目标需在所有目标里都空闲，保证版本名一致）
     char stamp[32] = {0};
     {
         std::time_t now = std::time(nullptr);
@@ -1152,9 +1208,65 @@ bool CBackupManager::SnapshotTree(const BackupTask& task, uint64_t& copied, uint
         localtime_r(&now, &tm);
         std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &tm);
     }
-    fs::path version = fs::path(task.target) / stamp;
-    for(int i = 1; fs::exists(version, ec) && i < 100; ++i)
-        version = fs::path(task.target) / (std::string(stamp) + "-" + std::to_string(i));
+    std::string versionName;
+    for(int i = 0; i < 100; ++i) {
+        const std::string candidate = i == 0
+            ? std::string(stamp)
+            : std::string(stamp) + "-" + std::to_string(i);
+        bool free = true;
+        for(const auto& target : targets) {
+            std::error_code e2;
+            if(fs::exists(fs::path(target) / candidate, e2)) {
+                free = false;
+                break;
+            }
+        }
+        if(free) {
+            versionName = candidate;
+            break;
+        }
+    }
+    if(versionName.empty()) {
+        error = "无法分配版本目录名（同一秒内重复执行过多）";
+        return false;
+    }
+
+    for(const auto& target : targets) {
+        uint64_t c = 0, d = 0, v = 0;
+        int64_t b = 0;
+        std::string e;
+        if(!SnapshotTreeTo(task, roots, target, versionName, c, d, e, v, b, globalLimit)) {
+            error = targets.size() > 1 ? ("目标 " + target + ": " + e) : e;
+            return false;
+        }
+        copied += c;
+        deleted += d;
+        verified += v;
+        bytes += b;
+    }
+    return true;
+}
+
+bool CBackupManager::SnapshotTreeTo(const BackupTask& task,
+                                    const std::vector<std::string>& roots,
+                                    const std::string& target, const std::string& versionName,
+                                    uint64_t& copied, uint64_t& deleted, std::string& error,
+                                    uint64_t& verified, int64_t& bytes,
+                                    CBandwidthLimiter* globalLimit) {
+    copied = 0;
+    deleted = 0;
+    verified = 0;
+    bytes = 0;
+    error.clear();
+    RateLimiter limiter(task.maxBytesPerSec);
+
+    std::error_code ec;
+    const fs::path version = fs::path(target) / versionName;
+    fs::create_directories(version, ec);
+    if(ec) {
+        error = "创建版本目录失败: " + ec.message();
+        return false;
+    }
 
     std::set<std::string> seen;
     for(const auto& rootStr : roots) {
@@ -1203,7 +1315,7 @@ bool CBackupManager::SnapshotTree(const BackupTask& task, uint64_t& copied, uint
     if(task.keepCount > 0) {
         std::vector<fs::path> versions;
         for(const auto& entry : fs::directory_iterator(
-                task.target, fs::directory_options::skip_permission_denied, ec)) {
+                target, fs::directory_options::skip_permission_denied, ec)) {
             if(ec)
                 break;
             if(!entry.is_directory(ec))
@@ -1242,6 +1354,39 @@ bool CBackupManager::CopyTree(const BackupTask& task, uint64_t& copied, uint64_t
     verified = 0;
     bytes = 0;
     error.clear();
+    // 多目标：逐个目标执行同一套增量复制；计数为各目标操作数之和
+    const auto targets = CBackupIndex::SourceRoots(task.target);
+    if(targets.empty()) {
+        error = "未配置目标目录";
+        return false;
+    }
+    for(const auto& target : targets) {
+        uint64_t c = 0, d = 0, s = 0, v = 0;
+        int64_t b = 0;
+        std::string e;
+        if(!CopyTreeTo(task, target, c, d, s, e, v, b, globalLimit, compareContent)) {
+            error = targets.size() > 1 ? ("目标 " + target + ": " + e) : e;
+            return false;
+        }
+        copied += c;
+        deleted += d;
+        skipped += s;
+        verified += v;
+        bytes += b;
+    }
+    return true;
+}
+
+bool CBackupManager::CopyTreeTo(const BackupTask& task, const std::string& target,
+                                uint64_t& copied, uint64_t& deleted, uint64_t& skipped,
+                                std::string& error, uint64_t& verified, int64_t& bytes,
+                                CBandwidthLimiter* globalLimit, bool compareContent) {
+    copied = 0;
+    deleted = 0;
+    skipped = 0;
+    verified = 0;
+    bytes = 0;
+    error.clear();
     RateLimiter limiter(task.maxBytesPerSec);
 
     std::error_code ec;
@@ -1257,14 +1402,14 @@ bool CBackupManager::CopyTree(const BackupTask& task, uint64_t& copied, uint64_t
             return false;
         }
     }
-    fs::create_directories(task.target, ec);
+    fs::create_directories(target, ec);
     if(ec) {
         error = "创建目标目录失败: " + ec.message();
         return false;
     }
 
     // 差异清单：上次已复制的 (mtime,size)，避免重复拷贝大文件
-    const std::string indexFile = CBackupIndex::IndexPath(task.target);
+    const std::string indexFile = CBackupIndex::IndexPath(target);
     CBackupIndex::Map index;
     CBackupIndex::Load(indexFile, index);
     CBackupIndex::Map newIndex;
@@ -1294,7 +1439,7 @@ bool CBackupManager::CopyTree(const BackupTask& task, uint64_t& copied, uint64_t
                 break;
             const uint64_t size = entry.file_size(ec);
 
-            const fs::path destination = fs::path(task.target) / relative;
+            const fs::path destination = fs::path(target) / relative;
             std::error_code dexEc;
             const bool destExists = fs::exists(destination, dexEc);
             const auto it = index.find(relKey);
@@ -1346,10 +1491,10 @@ bool CBackupManager::CopyTree(const BackupTask& task, uint64_t& copied, uint64_t
     if(task.mirror) {
         std::vector<fs::path> stale;
         for(const auto& entry : fs::recursive_directory_iterator(
-                task.target, fs::directory_options::skip_permission_denied, ec)) {
+                target, fs::directory_options::skip_permission_denied, ec)) {
             if(ec)
                 break;
-            const fs::path relative = fs::relative(entry.path(), task.target, ec);
+            const fs::path relative = fs::relative(entry.path(), target, ec);
             if(ec)
                 break;
             // 差异清单文件属于目标侧元数据，不参与镜像比对（否则每次都会被清理再重建）
@@ -1401,6 +1546,43 @@ void AddVerifyProblem(VerifyResult& result, const char* kind,
             c = ' ';
     }
     result.problems.push_back(std::string(kind) + "\t" + clean);
+}
+
+/** 合并一个目标的校验结果（多目标时 problems 带上目标序号前缀） */
+void MergeVerifyResult(VerifyResult& total, const VerifyResult& part,
+                       size_t index, size_t count) {
+    total.total += part.total;
+    total.checked += part.checked;
+    total.ok += part.ok;
+    total.mismatch += part.mismatch;
+    total.missing += part.missing;
+    total.sizeMismatch += part.sizeMismatch;
+    total.noDigest += part.noDigest;
+    total.unreadable += part.unreadable;
+    total.extra += part.extra;
+    total.bytes += part.bytes;
+    total.problemsTruncated += part.problemsTruncated;
+    for(const auto& p : part.problems) {
+        if(total.problems.size() >= kVerifyMaxProblems) {
+            total.problemsTruncated++;
+            continue;
+        }
+        if(count <= 1) {
+            total.problems.push_back(p);
+            continue;
+        }
+        const size_t tab = p.find('\t');
+        std::string labeled = tab == std::string::npos
+            ? ("[目标 " + std::to_string(index + 1) + "] " + p)
+            : (p.substr(0, tab) + "\t[目标 " + std::to_string(index + 1) + "] "
+               + p.substr(tab + 1));
+        total.problems.push_back(std::move(labeled));
+    }
+    if(total.error.empty() && !part.error.empty()) {
+        total.error = count > 1
+            ? ("目标 " + std::to_string(index + 1) + ": " + part.error)
+            : part.error;
+    }
 }
 
 /** 分块回读目标文件并算 SHA-1（可限速，避免校验打满磁盘 IO） */
@@ -1468,7 +1650,7 @@ struct VerifyJob {
     uv_async_t      async{};
     CBackupManager* self = nullptr;
     std::string     name;
-    std::string     target;
+    std::vector<std::string> targets;
     VerifyResult result;
     VerifyResult snapshot;   // 受 mutex 保护
     std::mutex      mutex;
@@ -1640,16 +1822,25 @@ bool CBackupManager::StartVerify(const std::string& name, std::string& error) {
         error = "任务正在执行备份，请稍后再试";
         return false;
     }
-    std::error_code ec;
-    if(!fs::exists(CBackupIndex::IndexPath(task.target), ec)) {
-        error = "目标目录还没有差异清单（先执行一次备份）";
+    const auto targets = CBackupIndex::SourceRoots(task.target);
+    if(targets.empty()) {
+        error = "任务没有目标目录";
         return false;
+    }
+    std::error_code ec;
+    for(const auto& t : targets) {
+        if(!fs::exists(CBackupIndex::IndexPath(t), ec)) {
+            error = targets.size() > 1
+                ? ("目标 " + t + " 还没有差异清单（先执行一次备份）")
+                : std::string("目标目录还没有差异清单（先执行一次备份）");
+            return false;
+        }
     }
 
     VerifyJob* job = new VerifyJob();
     job->self = this;
     job->name = name;
-    job->target = task.target;
+    job->targets = targets;
     job->startedMs = NowMs();
     job->result.task = name;
     job->result.started = static_cast<int64_t>(std::time(nullptr));
@@ -1685,14 +1876,34 @@ bool CBackupManager::StartVerify(const std::string& name, std::string& error) {
         [](uv_work_t* req) {                       // 工作线程：只读目标 + 清单比对
             auto* j = static_cast<VerifyJob*>(req->data);
             const int64_t limit = j->self->m_verifyMaxBps;
-            auto progress = [j](const VerifyResult& snap) {
+            const size_t count = j->targets.size();
+            VerifyResult agg;
+            agg.task = j->name;
+            agg.started = j->result.started;
+            auto progress = [j, &agg, count](const VerifyResult& snap, size_t ti) {
+                VerifyResult merged = agg;         // 已完成目标 + 当前目标进度
+                MergeVerifyResult(merged, snap, ti, count);
+                merged.running = true;
                 {
                     std::lock_guard<std::mutex> lock(j->mutex);
-                    j->snapshot = snap;
+                    j->snapshot = merged;
                 }
                 uv_async_send(&j->async);
             };
-            CBackupManager::VerifyTarget(j->target, j->result, limit, progress);
+            for(size_t ti = 0; ti < count; ++ti) {
+                VerifyResult part;
+                part.task = j->name;
+                CBackupManager::VerifyTarget(j->targets[ti], part, limit,
+                    [&progress, ti](const VerifyResult& snap) { progress(snap, ti); });
+                MergeVerifyResult(agg, part, ti, count);
+            }
+            agg.running = true;
+            j->result = agg;
+            {
+                std::lock_guard<std::mutex> lock(j->mutex);
+                j->snapshot = agg;
+            }
+            uv_async_send(&j->async);
         },
         [](uv_work_t* req, int status) {           // 事件循环：入库 + 通知 + 事件
             auto* j = static_cast<VerifyJob*>(req->data);

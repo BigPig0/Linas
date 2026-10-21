@@ -413,21 +413,23 @@ void CApiServer::HandleBackupBrowse(const std::string& query,
     const std::string task = UrlDecode(QueryValue(query, "task"));
     const std::string version = UrlDecode(QueryValue(query, "version"));
     const std::string path = UrlDecode(QueryValue(query, "path"));
+    const int targetIndex = QueryInt(query, "targetIndex", 0);   // 多目标：浏览第 N 个目标
 
     cJSON* root = cJSON_CreateObject();
     cJSON_AddStringToObject(root, "task", task.c_str());
     cJSON_AddStringToObject(root, "version", version.c_str());
     cJSON_AddStringToObject(root, "path", path.c_str());
+    cJSON_AddNumberToObject(root, "targetIndex", targetIndex);
 
     cJSON* versions = cJSON_CreateArray();
-    for(const auto& v : backup->ListVersions(task))
+    for(const auto& v : backup->ListVersions(task, targetIndex))
         cJSON_AddItemToArray(versions, cJSON_CreateString(v.c_str()));
     cJSON_AddItemToObject(root, "versions", versions);
 
     std::vector<CBackupManager::BrowseEntry> entries;
     std::string contentRoot;
     std::string error;
-    if(version.empty() && !backup->ListVersions(task).empty()) {
+    if(version.empty() && !backup->ListVersions(task, targetIndex).empty()) {
         // 版本化任务：先让前端挑一个版本（200，不当作错误）
         cJSON_AddBoolToObject(root, "needsVersion", true);
         cJSON_AddItemToObject(root, "entries", cJSON_CreateArray());
@@ -435,7 +437,7 @@ void CApiServer::HandleBackupBrowse(const std::string& query,
         cJSON_Delete(root);
         return;
     }
-    if(!backup->Browse(task, version, path, entries, contentRoot, error)) {
+    if(!backup->Browse(task, version, path, entries, contentRoot, error, targetIndex)) {
         cJSON_AddStringToObject(root, "error", error.c_str());
         SendJson(response, root, error == "路径越界" ? 403 : 404);
         cJSON_Delete(root);
@@ -466,9 +468,10 @@ void CApiServer::HandleBackupDownload(const uvNetPlus::Http::CHttpMsg& msg,
     const std::string task = UrlDecode(QueryValue(query, "task"));
     const std::string version = UrlDecode(QueryValue(query, "version"));
     const std::string path = UrlDecode(QueryValue(query, "path"));
+    const int targetIndex = QueryInt(query, "targetIndex", 0);   // 多目标：下载第 N 个目标
     std::string contentRoot;
     std::string error;
-    if(!backup->ContentRoot(task, version, contentRoot, error)) {
+    if(!backup->ContentRoot(task, version, contentRoot, error, targetIndex)) {
         SendError(response, 404, error.c_str());
         return;
     }
@@ -508,6 +511,7 @@ void CApiServer::HandleBackupRestore(uvNetPlus::Http::CHttpMsg& msg, const std::
     std::string task, version, target, error;
     std::vector<std::string> paths;
     bool overwrite = false;
+    int targetIndex = 0;                       // 多目标：从第 N 个目标恢复
     {
         cJSON* body = cJSON_Parse(msg.content.c_str());
         if(body == nullptr) {
@@ -521,6 +525,9 @@ void CApiServer::HandleBackupRestore(uvNetPlus::Http::CHttpMsg& msg, const std::
         task = text("task");
         version = text("version");
         target = text("target");
+        cJSON* tix = cJSON_GetObjectItemCaseSensitive(body, "targetIndex");
+        if(cJSON_IsNumber(tix))
+            targetIndex = static_cast<int>(tix->valuedouble);
         cJSON* ov = cJSON_GetObjectItemCaseSensitive(body, "overwrite");
         overwrite = cJSON_IsTrue(ov) || (cJSON_IsNumber(ov) && ov->valuedouble != 0);
         cJSON* arr = cJSON_GetObjectItemCaseSensitive(body, "paths");
@@ -542,7 +549,7 @@ void CApiServer::HandleBackupRestore(uvNetPlus::Http::CHttpMsg& msg, const std::
         paths.push_back("");                      // 空路径 = 整个备份
 
     std::string contentRoot;
-    if(!backup->ContentRoot(task, version, contentRoot, error)) {
+    if(!backup->ContentRoot(task, version, contentRoot, error, targetIndex)) {
         SendError(response, 404, error.c_str());
         return;
     }
