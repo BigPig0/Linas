@@ -44,11 +44,37 @@ struct BackupTask {
     bool        running = false;         // 运行时态（不入库）
 };
 
+/** 运行中备份任务的实时进度（运行时态，不入库） */
+struct BackupProgress {
+    bool        running = false;
+    bool        cancelling = false;
+    int64_t     started = 0;         // unix 秒
+    uint64_t    files = 0;           // 已处理文件数（复制 + 跳过）
+    int64_t     bytes = 0;           // 已复制字节
+    std::string current;             // 当前文件（相对路径）
+};
+
+/** 取消产生的失败文案（用于区分「用户取消」与真实失败，不触发告警/重试） */
+inline bool IsBackupCancelled(const std::string& error) {
+    return error.rfind("已取消", 0) == 0;
+}
+
+/** 复制过程回调（内部实现用；工作线程调用） */
+struct BackupHooks {
+    std::function<bool()>                   cancelled;
+    std::function<void(const std::string&)> file;
+    std::function<void()>                   fileDone;
+    std::function<void(int64_t)>            addBytes;
+};
+
+/** 运行中任务的原子进度/取消标志（定义在 backup_manager.cpp） */
+struct RunFlags;
+
 /**
  * 备份「完整校验」结果：只读目标文件并与差异清单里的 SHA-1 比对，
  * 不读取源目录（因此可离线/异地复核位翻转）。
  *
- * 有问题的条目记录在 problems（`<kind>\t<相对路径>`，最多 200 条），
+ * 有问题的条目记在 problems（`<kind>\t<相对路径>`，最多 200 条），
  * 其余计入 problemsTruncated。
  */
 struct VerifyResult {
@@ -162,6 +188,13 @@ public:
     bool RemoveTask(const std::string& name, std::string& error);
     /** 立即执行（已启用/未启用都可手动执行；正在运行则返回 false） */
     bool RunTask(const std::string& name, std::string& error);
+    /**
+     * 请求取消正在执行的任务（协作式）：复制循环在文件/块边界退出，
+     * 半成品文件被删除（已存在的目标文件保持不变），历史记为失败「已取消」。
+     */
+    bool CancelTask(const std::string& name, std::string& error);
+    /** 运行中任务的实时进度（未运行返回 false） */
+    bool RunState(const std::string& name, BackupProgress& out) const;
     bool AnyRunning() const;
     /** 该任务的运行状态（未找到返回 false） */
     bool TaskState(const std::string& name, bool& running, int64_t& lastRun,
@@ -197,22 +230,25 @@ private:
     static bool CopyTree(const BackupTask& task, uint64_t& copied, uint64_t& deleted,
                          uint64_t& skipped, std::string& error, uint64_t& verified,
                          int64_t& bytes, CBandwidthLimiter* globalLimit = nullptr,
-                         bool compareContent = false);
+                         bool compareContent = false, const BackupHooks* hooks = nullptr);
     /** 单目标增量复制（CopyTree 内部按目标循环调用） */
     static bool CopyTreeTo(const BackupTask& task, const std::string& target,
                            uint64_t& copied, uint64_t& deleted, uint64_t& skipped,
                            std::string& error, uint64_t& verified, int64_t& bytes,
-                           CBandwidthLimiter* globalLimit, bool compareContent);
+                           CBandwidthLimiter* globalLimit, bool compareContent,
+                           const BackupHooks* hooks = nullptr);
     /** 版本化模式：复制到 target/<时间戳>/ 并按 keep_count 轮转（多目标共用版本名） */
     static bool SnapshotTree(const BackupTask& task, uint64_t& copied, uint64_t& deleted,
                              std::string& error, uint64_t& verified, int64_t& bytes,
-                             CBandwidthLimiter* globalLimit = nullptr);
+                             CBandwidthLimiter* globalLimit = nullptr,
+                             const BackupHooks* hooks = nullptr);
     /** 单目标版本化复制 + 轮转（SnapshotTree 内部按目标循环调用） */
     static bool SnapshotTreeTo(const BackupTask& task, const std::vector<std::string>& roots,
                                const std::string& target, const std::string& versionName,
                                uint64_t& copied, uint64_t& deleted, std::string& error,
                                uint64_t& verified, int64_t& bytes,
-                               CBandwidthLimiter* globalLimit);
+                               CBandwidthLimiter* globalLimit,
+                               const BackupHooks* hooks = nullptr);
     /** 一次执行（含失败重试调度） */
     void StartRun(const BackupTask& task, int attempt);
 
@@ -220,6 +256,7 @@ private:
     CDatabase     m_db;
     std::map<std::string, uint64_t> m_timers;      // task name -> timer id
     std::vector<std::string>        m_running;     // 正在运行的任务名
+    std::map<std::string, std::shared_ptr<RunFlags>> m_runStates;  // 事件循环线程
     std::map<std::string, int>      m_retryTimers; // 任务名 -> 重试定时器 id
     std::map<std::string, int>      m_retriesDone; // 任务名 -> 已重试次数（供状态展示）
     int                             m_historyRetentionDays = 90;   // [Backup] historyRetentionDays

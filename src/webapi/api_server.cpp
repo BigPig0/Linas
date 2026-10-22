@@ -1329,7 +1329,7 @@ void CApiServer::HealthSummary(cJSON* root) {
     if(backupFailRule) {
         if(auto* backup = dynamic_cast<CBackupManager*>(m_app->FindModule("backup"))) {
             for(const auto& t : backup->ListTasks()) {
-                if(t.enabled && !t.lastError.empty()) {
+                if(t.enabled && !t.lastError.empty() && !IsBackupCancelled(t.lastError)) {
                     degraded = true;
                     reasons.push_back("备份任务失败: " + t.name);
                 }
@@ -1412,6 +1412,7 @@ std::string CApiServer::NormalizePath(const std::string& rawPath) {
         "/api/metrics/history", "/api/media", "/api/media/file", "/api/media/albums",
         "/api/media/thumb", "/api/media/batch", "/api/shares", "/api/shares/update", "/api/users",
         "/api/backup/tasks", "/api/backup/tasks/update", "/api/backup/run",
+        "/api/backup/cancel",
         "/api/backup/history", "/api/backup/browse", "/api/backup/download",
         "/api/backup/restore", "/api/backup/verify", "/api/backup/verify/history",
         "/api/files", "/api/files/download", "/api/files/upload",

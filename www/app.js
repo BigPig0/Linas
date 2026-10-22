@@ -83,8 +83,10 @@ function handleWs(msg) {
     if (d.state === 'start') $('wsStatus').textContent = `备份 ${d.task} 执行中…`;
     else if (d.state === 'done') $('wsStatus').textContent =
       `备份 ${d.task} 完成：复制 ${d.copied}${d.deleted ? '，删除 ' + d.deleted : ''}`;
+    else if (d.state === 'cancelled') $('wsStatus').textContent = `备份 ${d.task} 已取消`;
     else if (d.state === 'error') $('wsStatus').textContent = `备份 ${d.task} 失败：${d.error || ''}`;
-    if (state.tab === 'backup' && d.state !== 'start') setTimeout(() => loadTab('backup'), 300);
+    // start 也要刷新：定时任务启动后页面需显示实时进度与“取消”按钮
+    if (state.tab === 'backup') setTimeout(() => loadTab('backup'), 300);
   }
   if (msg.topic === 'backup.verify') {
     const d = msg.data || {};
@@ -3388,6 +3390,7 @@ async function renderSystem(panel) {
 }
 
 let auditChartDays = 14;                   // 审计图表统计范围（天，7/14/30/90）
+let backupPollTimer = null;                // 备份运行进度轮询
 
 async function renderAudit(panel) {
   let rows = [];
@@ -3524,6 +3527,7 @@ function openVerifyDetail(v) {
 
 async function renderBackup(panel) {
   const admin = isAdmin();
+  if (backupPollTimer) { clearTimeout(backupPollTimer); backupPollTimer = null; }
   let tasks = [];
   try { tasks = await (await api('/api/backup/tasks')).json(); } catch (e) { tasks = []; }
   let history = [];
@@ -3551,8 +3555,11 @@ async function renderBackup(panel) {
   for (const t of tasks) {
     const targetCount = String(t.target || '').split(/[,;]/)
       .map(x => x.trim()).filter(Boolean).length;
-    const result = t.running ? '运行中…'
-      : (t.error ? `<span class="error">失败：${esc(t.error)}</span>`
+    const wasCancelled = t.error && String(t.error).startsWith('已取消');
+    const result = t.running
+      ? `<span data-run-info="${esc(t.name)}">${backupRunText(t)}</span>`
+      : (t.error ? (wasCancelled ? '<span class="muted">已取消</span>'
+                                : `<span class="error">失败：${esc(t.error)}</span>`)
                  : (t.lastRun ? `复制 ${t.copied}${t.skipped ? ' / 跳过 ' + t.skipped : ''}` +
                      `${t.deleted ? ' / 清理 ' + t.deleted : ''}` +
                      `${t.verified ? ' / 校验 ' + t.verified : ''}` +
@@ -3581,9 +3588,13 @@ async function renderBackup(panel) {
           (t.maxBytesPerSec ? `，限速 ${(t.maxBytesPerSec / 1048576).toFixed(0)}MB/s` : '') + '）' : 
           (t.maxBytesPerSec ? `（限速 ${(t.maxBytesPerSec / 1048576).toFixed(0)}MB/s）` : '')}</td>` +
       `<td>${result}${verifyBadge}</td><td>` +
-      (admin ? `<button data-browse-task="${esc(t.name)}" data-snapshot="${t.snapshot ? 1 : 0}" ` +
+      (admin ? (t.running
+                 ? `<button data-cancel-task="${esc(t.name)}"${t.cancelling ? ' disabled' : ''}>` +
+                   `${t.cancelling ? '取消中…' : '取消'}</button> `
+                 : '') +
+               `<button data-browse-task="${esc(t.name)}" data-snapshot="${t.snapshot ? 1 : 0}" ` +
                  `data-target-count="${targetCount}">浏览/恢复</button> ` +
-               `<button data-run-task="${esc(t.name)}">执行</button> ` +
+               `<button data-run-task="${esc(t.name)}"${t.running ? ' disabled' : ''}>执行</button> ` +
                (t.snapshot ? '' :
                  `<button data-verify-task="${esc(t.name)}"${t.verifying ? ' disabled' : ''}>` +
                  `${t.verifying ? '校验中…' : '校验'}</button> `) +
@@ -3600,12 +3611,16 @@ async function renderBackup(panel) {
       '<th>跳过</th><th>清理</th><th>校验</th><th>字节</th><th>耗时</th><th>错误</th></tr></thead><tbody>';
     for (const h of history) {
       const dur = h.finished && h.started ? (h.finished - h.started) : 0;
+      const hCancelled = String(h.error || '').startsWith('已取消');
+      const verdict = h.ok ? '成功'
+        : (hCancelled ? '<span class="muted">已取消</span>' : '<span class="error">失败</span>');
       html += `<tr><td>${esc(h.task)}</td><td>${fmtTime(h.finished)}</td>` +
-        `<td>${h.ok ? '成功' : '<span class="error">失败</span>'}</td>` +
+        `<td>${verdict}</td>` +
         `<td>${h.copied}</td><td>${h.skipped}</td><td>${h.deleted}</td>` +
         `<td>${h.verified}</td><td>${humanSize(h.bytes || 0)}</td>` +
         `<td>${dur ? dur + 's' : '-'}</td>` +
-        `<td>${h.error ? `<span class="error">${esc(h.error)}</span>` : ''}</td></tr>`;
+        `<td>${h.error ? (hCancelled ? '<span class="muted">已取消</span>'
+                                     : `<span class="error">${esc(h.error)}</span>`) : ''}</td></tr>`;
     }
     html += '</tbody></table>';
   }
@@ -3630,6 +3645,54 @@ async function renderBackup(panel) {
   }
   panel.innerHTML = html;
   bindBackupToolbar(panel, tasks, verifies);
+  if (tasks.some(t => t.running))
+    backupPollTimer = setTimeout(() => refreshBackupProgress(panel), 2000);
+}
+
+/** 运行中任务的进度文案（文件数 / 字节 / 当前文件） */
+function backupRunText(t) {
+  const parts = [];
+  if (t.runFiles !== undefined && t.runFiles !== null) parts.push(`${t.runFiles} 个文件`);
+  if (t.runBytes) parts.push(humanSize(t.runBytes));
+  let text = '运行中…' + (parts.length ? ' ' + parts.join(' / ') : '');
+  if (t.runCurrent) {
+    const cur = String(t.runCurrent);
+    const short = cur.length > 48 ? '…' + cur.slice(-47) : cur;
+    text += ` <span class="muted" title="${esc(cur)}">${esc(short)}</span>`;
+  }
+  if (t.cancelling) text += ' <span class="muted">（正在取消…）</span>';
+  return text;
+}
+
+/** 轮询运行中任务：只更新结果单元格与取消按钮，避免整页重绘 */
+async function refreshBackupProgress(panel) {
+  backupPollTimer = null;
+  if (!panel || !panel.querySelector('[data-run-info]')) return;   // 已离开备份页
+  let tasks = [];
+  try {
+    tasks = await (await api('/api/backup/tasks')).json();
+  } catch (e) {
+    backupPollTimer = setTimeout(() => refreshBackupProgress(panel), 5000);
+    return;
+  }
+  let any = false;
+  panel.querySelectorAll('[data-run-info]').forEach(info => {
+    const t = tasks.find(x => x.name === info.dataset.runInfo);
+    if (!t || !t.running) return;
+    any = true;
+    info.innerHTML = backupRunText(t);
+  });
+  panel.querySelectorAll('[data-cancel-task]').forEach(btn => {
+    const t = tasks.find(x => x.name === btn.dataset.cancelTask);
+    if (!t || !t.running) return;
+    btn.disabled = !!t.cancelling;
+    btn.textContent = t.cancelling ? '取消中…' : '取消';
+  });
+  if (any) {
+    backupPollTimer = setTimeout(() => refreshBackupProgress(panel), 2000);
+  } else if (state.tab === 'backup') {
+    loadTab('backup');            // 已结束（漏掉 WS 事件时兜底刷新一次）
+  }
 }
 
 function bindBackupToolbar(panel, tasks, verifies) {
@@ -3667,6 +3730,24 @@ function bindBackupToolbar(panel, tasks, verifies) {
       body: JSON.stringify({ name: b.dataset.runTask })
     });
     setTimeout(() => loadTab('backup'), 600);
+  });
+  panel.querySelectorAll('[data-cancel-task]').forEach(b => b.onclick = async () => {
+    const name = b.dataset.cancelTask;
+    if (!(await modalConfirm(`取消备份任务「${name}」？\n已复制完的文件保留；未完成的文件会删除，不会破坏已有备份。`,
+        { danger: true, okText: '取消任务', cancelText: '继续备份' }))) return;
+    try {
+      await api('/api/backup/cancel', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name })
+      });
+      b.disabled = true;
+      b.textContent = '取消中…';
+      notify('已请求取消：' + name);
+      if (backupPollTimer) clearTimeout(backupPollTimer);
+      backupPollTimer = setTimeout(() => refreshBackupProgress(panel), 1000);
+    } catch (e) {
+      notify('取消失败：' + e);
+    }
   });
   panel.querySelectorAll('[data-verify-task]').forEach(b => b.onclick = async () => {
     const name = b.dataset.verifyTask;

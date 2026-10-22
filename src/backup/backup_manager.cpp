@@ -6,9 +6,11 @@
 #include "module_registry.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <ctime>
+#include <functional>
 #include <mutex>
 #include <thread>
 
@@ -29,7 +31,24 @@ namespace fs = std::filesystem;
 
 namespace linas {
 
+/** 运行中任务的原子状态：工作线程更新，事件循环线程读快照 */
+struct RunFlags {
+    std::atomic<bool>     cancelled{false};
+    std::atomic<uint64_t> files{0};
+    std::atomic<int64_t>  bytes{0};
+    std::atomic<int64_t>  started{0};
+    mutable std::mutex    mutex;
+    std::string           current;
+};
+
 namespace {
+
+constexpr const char* kBackupCancelled = "已取消（用户请求）";
+
+/** 内部临时文件/暂存目录名（复制中的半成品），不属于备份内容 */
+inline bool IsBackupTempName(const std::string& name) {
+    return name.find(".linas-tmp") != std::string::npos;
+}
 
 /** 发布一条备份事件（供 WebSocket 推送） */
 void PublishTask(const char* state, const BackupTask& task, int64_t durationMs)
@@ -63,6 +82,7 @@ struct BackupJob {
     int64_t        bytes = 0;
     std::string    error;
     int64_t        startedMs = 0;
+    std::shared_ptr<RunFlags> state;
 };
 
 /** 简单的 SQL 字符串转义（防注入/语法错误） */
@@ -89,14 +109,23 @@ int64_t NowMs()
 class RateLimiter {
 public:
     explicit RateLimiter(int64_t bytesPerSec) : m_limit(bytesPerSec), m_startMs(NowMs()) {}
-    void Account(uint64_t bytes) {
+    /** 返回 false 表示等待期间被取消（cancelled 为空时恒为 true） */
+    bool Account(uint64_t bytes, const std::function<bool()>* cancelled = nullptr) {
         if(m_limit <= 0)
-            return;
+            return cancelled == nullptr || !(*cancelled)();
         m_bytes += bytes;
         const int64_t expectedMs = static_cast<int64_t>(m_bytes * 1000 / static_cast<uint64_t>(m_limit));
         const int64_t elapsedMs = NowMs() - m_startMs;
-        if(expectedMs > elapsedMs)
-            std::this_thread::sleep_for(std::chrono::milliseconds(expectedMs - elapsedMs));
+        int64_t waitMs = expectedMs - elapsedMs;
+        // 分片睡眠：限速等待时也能及时响应取消
+        while(waitMs > 0) {
+            if(cancelled != nullptr && (*cancelled)())
+                return false;
+            const int64_t slice = std::min<int64_t>(waitMs, 100);
+            std::this_thread::sleep_for(std::chrono::milliseconds(slice));
+            waitMs -= slice;
+        }
+        return cancelled == nullptr || !(*cancelled)();
     }
 private:
     int64_t m_limit = 0;
@@ -133,16 +162,29 @@ bool SameContent(const fs::path& a, const fs::path& b) {
  *
  * 原先 copy_file 之后校验要再把源和目标各读一遍（每个文件 3 次读盘）。
  * 这里边复制边算摘要：校验只需回读目标，源文件只读一次。
+ *
+ * 先写同目录 `<名字>.linas-tmp`，成功后再 rename 成目标：复制失败/取消不会
+ * 破坏已存在的目标文件；同时按块回调进度与取消检查。
  */
 bool CopyAndHash(const fs::path& src, const fs::path& dst, std::string& hex,
-                 RateLimiter& limiter, CBandwidthLimiter* globalLimit) {
+                 RateLimiter& limiter, CBandwidthLimiter* globalLimit,
+                 const BackupHooks* hooks = nullptr) {
     std::ifstream in(src, std::ios::binary);
     if(!in.is_open())
         return false;
-    std::ofstream out(dst, std::ios::binary | std::ios::trunc);
+    const fs::path tmp = dst.parent_path() / (dst.filename().string() + ".linas-tmp");
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
     if(!out.is_open())
         return false;
+    auto abort = [&out, &tmp]() {
+        out.close();
+        std::error_code rmEc;
+        fs::remove(tmp, rmEc);
+        return false;
+    };
 
+    const std::function<bool()>* cancelled =
+        (hooks != nullptr && hooks->cancelled) ? &hooks->cancelled : nullptr;
     crypto::SHA1 sha;
     sha.Init();
     std::vector<char> buf(1 << 20);
@@ -151,18 +193,53 @@ bool CopyAndHash(const fs::path& src, const fs::path& dst, std::string& hex,
         const std::streamsize n = in.gcount();
         if(n <= 0)
             break;
+        if(cancelled != nullptr && (*cancelled)())
+            return abort();
         out.write(buf.data(), n);
         if(!out.good())
-            return false;
+            return abort();
         sha.Update(reinterpret_cast<const uint8_t*>(buf.data()), static_cast<size_t>(n));
+        if(hooks != nullptr && hooks->addBytes)
+            hooks->addBytes(n);
         // 分块记账：限速在复制过程中生效，而不是复制完才睡
-        limiter.Account(static_cast<uint64_t>(n));
-        if(globalLimit != nullptr)
-            globalLimit->Account(static_cast<uint64_t>(n));
+        if(!limiter.Account(static_cast<uint64_t>(n), cancelled))
+            return abort();
+        if(globalLimit != nullptr
+           && !globalLimit->Account(static_cast<uint64_t>(n), cancelled))
+            return abort();
     }
+    if(in.bad())                       // 源读取错误：不能把截断内容当成完整备份
+        return abort();
     out.flush();
     if(!out.good())
+        return abort();
+    out.close();
+    if(!out.good())
+        return abort();
+
+    // 保留权限与修改时间（失败忽略，不影响内容正确性）
+    std::error_code metaEc;
+    fs::permissions(tmp, fs::status(src, metaEc).permissions(),
+                    fs::perm_options::replace, metaEc);
+    std::error_code timeEc;
+    const fs::file_time_type srcTime = fs::last_write_time(src, timeEc);
+    if(!timeEc)
+        fs::last_write_time(tmp, srcTime, timeEc);
+
+    // 原子替换：POSIX 上 rename 直接覆盖；不支持覆盖的平台退化为先删后改名
+    std::error_code renEc;
+    fs::rename(tmp, dst, renEc);
+    if(renEc) {
+        std::error_code rmEc;
+        fs::remove(dst, rmEc);
+        renEc.clear();
+        fs::rename(tmp, dst, renEc);
+    }
+    if(renEc) {
+        std::error_code rmEc;
+        fs::remove(tmp, rmEc);
         return false;
+    }
     sha.Finalize();
     const uint8_t* digest = sha.Result();
     if(digest == nullptr)
@@ -763,6 +840,8 @@ bool CBackupManager::Browse(const std::string& taskName, const std::string& vers
         item.name = entry.path().filename().string();
         if(item.name.rfind(".linas-backup-index", 0) == 0)
             continue;                                  // 内部清单不属于备份内容
+        if(IsBackupTempName(item.name))
+            continue;                                  // 复制中的半成品/暂存目录
         item.isDir = entry.is_directory(itemEc);
         if(!item.isDir && !entry.is_regular_file(itemEc))
             continue;
@@ -991,6 +1070,42 @@ bool CBackupManager::AnyRunning() const {
     return !m_running.empty();
 }
 
+bool CBackupManager::CancelTask(const std::string& name, std::string& error) {
+    if(name.empty()) {
+        error = "缺少任务名";
+        return false;
+    }
+    if(std::find(m_running.begin(), m_running.end(), name) == m_running.end()) {
+        error = "任务未在运行";
+        return false;
+    }
+    auto it = m_runStates.find(name);
+    if(it == m_runStates.end() || !it->second) {
+        error = "任务未在运行";
+        return false;
+    }
+    it->second->cancelled.store(true);
+    return true;
+}
+
+bool CBackupManager::RunState(const std::string& name, BackupProgress& out) const {
+    out = BackupProgress();
+    auto it = m_runStates.find(name);
+    if(it == m_runStates.end() || !it->second)
+        return false;
+    const RunFlags& state = *it->second;
+    out.running = std::find(m_running.begin(), m_running.end(), name) != m_running.end();
+    out.cancelling = state.cancelled.load();
+    out.started = state.started.load();
+    out.files = state.files.load();
+    out.bytes = state.bytes.load();
+    {
+        std::lock_guard<std::mutex> lock(state.mutex);
+        out.current = state.current;
+    }
+    return true;
+}
+
 /*====================== 调度与执行 ======================*/
 
 void CBackupManager::Reschedule() {
@@ -1047,6 +1162,9 @@ void CBackupManager::StartRun(const BackupTask& task, int attempt) {
     job->attempt = attempt;
     job->startedMs = NowMs();
     job->req.data = job;
+    job->state = std::make_shared<RunFlags>();
+    job->state->started.store(static_cast<int64_t>(std::time(nullptr)));
+    m_runStates[task.name] = job->state;
     m_running.push_back(task.name);
 
     const std::string name = task.name;
@@ -1055,9 +1173,20 @@ void CBackupManager::StartRun(const BackupTask& task, int attempt) {
     uv_queue_work(m_app->Loop(), &job->req,
         [](uv_work_t* req) {                       // 工作线程：目录复制/镜像删除
             BackupJob* job = static_cast<BackupJob*>(req->data);
+            BackupHooks hooks;
+            auto state = job->state;
+            if(state) {
+                hooks.cancelled = [state]() { return state->cancelled.load(); };
+                hooks.file = [state](const std::string& rel) {
+                    std::lock_guard<std::mutex> lock(state->mutex);
+                    state->current = rel;
+                };
+                hooks.fileDone = [state]() { state->files.fetch_add(1); };
+                hooks.addBytes = [state](int64_t n) { state->bytes.fetch_add(n); };
+            }
             CopyTree(job->task, job->copied, job->deleted, job->skipped, job->error,
                      job->verified, job->bytes, &job->self->m_globalLimit,
-                     job->self->m_compareContent);
+                     job->self->m_compareContent, &hooks);
         },
         [](uv_work_t* req, int) {                  // 事件循环线程：写库 + 事件
             BackupJob* job = static_cast<BackupJob*>(req->data);
@@ -1086,6 +1215,8 @@ void CBackupManager::StartRun(const BackupTask& task, int attempt) {
             auto it = std::find(self->m_running.begin(), self->m_running.end(), t.name);
             if(it != self->m_running.end())
                 self->m_running.erase(it);
+            self->m_runStates.erase(t.name);
+            const bool cancelled = IsBackupCancelled(t.lastError);
 
             if(t.lastError.empty()) {
                 LINAS_INFO("备份任务 %s 完成: 复制 %llu，跳过 %llu，清理 %llu，耗时 %lldms"
@@ -1095,11 +1226,20 @@ void CBackupManager::StartRun(const BackupTask& task, int attempt) {
                            static_cast<unsigned long long>(t.lastDeleted),
                            static_cast<long long>(t.lastDurationMs), job->attempt);
                 self->m_retriesDone.erase(t.name);
+            } else if(cancelled) {
+                LINAS_INFO("备份任务 %s 已取消: 复制 %llu，跳过 %llu，耗时 %lldms",
+                           t.name.c_str(),
+                           static_cast<unsigned long long>(t.lastCopied),
+                           static_cast<unsigned long long>(t.lastSkipped),
+                           static_cast<long long>(t.lastDurationMs));
+                // 取消不是故障：不重试、不触发失败告警/通知
+                self->m_retriesDone.erase(t.name);
             } else {
                 LINAS_WARN("备份任务 %s 失败（第 %d 次尝试）: %s", t.name.c_str(),
                            job->attempt + 1, t.lastError.c_str());
             }
-            PublishTask(t.lastError.empty() ? "done" : "error", t, t.lastDurationMs);
+            PublishTask(t.lastError.empty() ? "done" : (cancelled ? "cancelled" : "error"),
+                        t, t.lastDurationMs);
 
             // 执行历史（成功与失败都记），并按 [Backup] historyRetentionDays 清理
             self->m_db.Execute(
@@ -1116,7 +1256,7 @@ void CBackupManager::StartRun(const BackupTask& task, int attempt) {
                 self->PruneHistory(retention);
 
             // 失败重试：按 retryCount/retryDelaySec 调度一次性重试（成功或次数用尽即停止）
-            if(!t.lastError.empty() && job->attempt < t.retryCount) {
+            if(!t.lastError.empty() && !cancelled && job->attempt < t.retryCount) {
                 const std::string taskName = t.name;
                 const int nextAttempt = job->attempt + 1;
                 self->m_retriesDone[taskName] = nextAttempt;
@@ -1153,7 +1293,7 @@ void CBackupManager::StartRun(const BackupTask& task, int attempt) {
                                    nextAttempt + 1, fresh.retryDelaySec);
                         self->StartRun(fresh, nextAttempt);
                     }));
-            } else if(!t.lastError.empty()) {
+            } else if(!t.lastError.empty() && !cancelled) {
                 self->m_retriesDone.erase(t.name);
                 // 重试用尽后仍失败 → 通知（若已配置）
                 CNotifier::Instance().Notify("备份失败: " + t.name, t.lastError, "error");
@@ -1165,7 +1305,7 @@ void CBackupManager::StartRun(const BackupTask& task, int attempt) {
 /** 版本化模式：复制到 target/<时间戳>/，并按 keep_count 轮转旧版本 */
 bool CBackupManager::SnapshotTree(const BackupTask& task, uint64_t& copied, uint64_t& deleted,
                                   std::string& error, uint64_t& verified, int64_t& bytes,
-                                  CBandwidthLimiter* globalLimit) {
+                                  CBandwidthLimiter* globalLimit, const BackupHooks* hooks) {
     copied = 0;
     deleted = 0;
     verified = 0;
@@ -1216,7 +1356,9 @@ bool CBackupManager::SnapshotTree(const BackupTask& task, uint64_t& copied, uint
         bool free = true;
         for(const auto& target : targets) {
             std::error_code e2;
-            if(fs::exists(fs::path(target) / candidate, e2)) {
+            // 正式版本目录与暂存目录都要空闲，避免复用崩溃残留
+            if(fs::exists(fs::path(target) / candidate, e2)
+               || fs::exists(fs::path(target) / (".linas-tmp-" + candidate), e2)) {
                 free = false;
                 break;
             }
@@ -1232,11 +1374,19 @@ bool CBackupManager::SnapshotTree(const BackupTask& task, uint64_t& copied, uint
     }
 
     for(const auto& target : targets) {
+        if(hooks != nullptr && hooks->cancelled && hooks->cancelled()) {
+            error = kBackupCancelled;
+            return false;
+        }
         uint64_t c = 0, d = 0, v = 0;
         int64_t b = 0;
         std::string e;
-        if(!SnapshotTreeTo(task, roots, target, versionName, c, d, e, v, b, globalLimit)) {
-            error = targets.size() > 1 ? ("目标 " + target + ": " + e) : e;
+        if(!SnapshotTreeTo(task, roots, target, versionName, c, d, e, v, b, globalLimit, hooks)) {
+            if((hooks != nullptr && hooks->cancelled && hooks->cancelled())
+               || IsBackupCancelled(e))
+                error = kBackupCancelled;
+            else
+                error = targets.size() > 1 ? ("目标 " + target + ": " + e) : e;
             return false;
         }
         copied += c;
@@ -1252,7 +1402,8 @@ bool CBackupManager::SnapshotTreeTo(const BackupTask& task,
                                     const std::string& target, const std::string& versionName,
                                     uint64_t& copied, uint64_t& deleted, std::string& error,
                                     uint64_t& verified, int64_t& bytes,
-                                    CBandwidthLimiter* globalLimit) {
+                                    CBandwidthLimiter* globalLimit,
+                                    const BackupHooks* hooks) {
     copied = 0;
     deleted = 0;
     verified = 0;
@@ -1261,12 +1412,27 @@ bool CBackupManager::SnapshotTreeTo(const BackupTask& task,
     RateLimiter limiter(task.maxBytesPerSec);
 
     std::error_code ec;
+    // 先写暂存目录，全部成功后再改名为正式版本：
+    // 取消/失败不会留下“看起来有效”的半份版本备份。
     const fs::path version = fs::path(target) / versionName;
-    fs::create_directories(version, ec);
+    const fs::path staging = fs::path(target) / (".linas-tmp-" + versionName);
+    std::error_code rmEc;
+    fs::remove_all(staging, rmEc);
+    if(rmEc) {
+        error = "清理暂存目录失败: " + rmEc.message();
+        return false;
+    }
+    fs::create_directories(staging, ec);
     if(ec) {
         error = "创建版本目录失败: " + ec.message();
         return false;
     }
+    auto fail = [&staging](std::string& err, const std::string& message) {
+        err = message;
+        std::error_code cleanupEc;
+        fs::remove_all(staging, cleanupEc);
+        return false;
+    };
 
     std::set<std::string> seen;
     for(const auto& rootStr : roots) {
@@ -1281,35 +1447,44 @@ bool CBackupManager::SnapshotTreeTo(const BackupTask& task,
             if(ec)
                 break;
             const std::string key = relative.string();
+            if(hooks != nullptr && hooks->cancelled && hooks->cancelled())
+                return fail(error, kBackupCancelled);
+            if(hooks != nullptr && hooks->file)
+                hooks->file(key);
             if(!seen.insert(key).second) {
                 LINAS_WARN("备份：相对路径重复，跳过 %s（来自 %s）", key.c_str(),
                            rootStr.c_str());
                 continue;
             }
-            const fs::path destination = version / relative;
+            const uint64_t size = entry.file_size(ec);
+            const fs::path destination = staging / relative;
             std::error_code mkEc;
             fs::create_directories(destination.parent_path(), mkEc);
-            std::error_code copyEc;
-            fs::copy_file(entry.path(), destination, fs::copy_options::overwrite_existing, copyEc);
-            if(copyEc) {
-                error = "复制失败 " + entry.path().string() + ": " + copyEc.message();
-                return false;
+            std::string srcHex;
+            if(!CopyAndHash(entry.path(), destination, srcHex, limiter, globalLimit, hooks)) {
+                if(hooks != nullptr && hooks->cancelled && hooks->cancelled())
+                    return fail(error, kBackupCancelled);
+                return fail(error, "复制失败 " + entry.path().string());
             }
-            const uint64_t size = entry.file_size(ec);
             copied++;
             bytes += static_cast<int64_t>(size);
-            limiter.Account(size);
-            if(globalLimit != nullptr)
-                globalLimit->Account(size);
+            if(hooks != nullptr && hooks->fileDone)
+                hooks->fileDone();
             if(task.verify) {
-                if(!SameContent(entry.path(), destination)) {
-                    error = "校验失败（SHA-1 不一致）: " + key;
-                    return false;
-                }
+                // 源摘要随复制算出：只需回读目标比对
+                std::string dstHex;
+                if(!Sha1OfFile(destination, dstHex) || dstHex != srcHex)
+                    return fail(error, "校验失败（SHA-1 不一致）: " + key);
                 verified++;
             }
         }
     }
+
+    if(hooks != nullptr && hooks->cancelled && hooks->cancelled())
+        return fail(error, kBackupCancelled);
+    fs::rename(staging, version, ec);
+    if(ec)
+        return fail(error, "提交版本目录失败: " + ec.message());
 
     // 轮转：按版本目录名倒序，保留最近 keep_count 份（0 = 不限）
     if(task.keepCount > 0) {
@@ -1331,9 +1506,9 @@ bool CBackupManager::SnapshotTreeTo(const BackupTask& task,
                       return a.filename().string() > b.filename().string();
                   });
         for(size_t i = static_cast<size_t>(task.keepCount); i < versions.size(); ++i) {
-            std::error_code rmEc;
-            fs::remove_all(versions[i], rmEc);
-            if(!rmEc)
+            std::error_code removeEc;
+            fs::remove_all(versions[i], removeEc);
+            if(!removeEc)
                 deleted++;
         }
     }
@@ -1343,10 +1518,10 @@ bool CBackupManager::SnapshotTreeTo(const BackupTask& task,
 bool CBackupManager::CopyTree(const BackupTask& task, uint64_t& copied, uint64_t& deleted,
                              uint64_t& skipped, std::string& error, uint64_t& verified,
                              int64_t& bytes, CBandwidthLimiter* globalLimit,
-                             bool compareContent) {
+                             bool compareContent, const BackupHooks* hooks) {
     if(task.snapshot) {
         skipped = 0;                      // 版本化模式每次都完整复制
-        return SnapshotTree(task, copied, deleted, error, verified, bytes, globalLimit);
+        return SnapshotTree(task, copied, deleted, error, verified, bytes, globalLimit, hooks);
     }
     copied = 0;
     deleted = 0;
@@ -1361,11 +1536,20 @@ bool CBackupManager::CopyTree(const BackupTask& task, uint64_t& copied, uint64_t
         return false;
     }
     for(const auto& target : targets) {
+        if(hooks != nullptr && hooks->cancelled && hooks->cancelled()) {
+            error = kBackupCancelled;
+            return false;
+        }
         uint64_t c = 0, d = 0, s = 0, v = 0;
         int64_t b = 0;
         std::string e;
-        if(!CopyTreeTo(task, target, c, d, s, e, v, b, globalLimit, compareContent)) {
-            error = targets.size() > 1 ? ("目标 " + target + ": " + e) : e;
+        if(!CopyTreeTo(task, target, c, d, s, e, v, b, globalLimit, compareContent, hooks)) {
+            // 取消是全局语义：不带「目标 N」前缀，便于上层识别
+            if((hooks != nullptr && hooks->cancelled && hooks->cancelled())
+               || IsBackupCancelled(e))
+                error = kBackupCancelled;
+            else
+                error = targets.size() > 1 ? ("目标 " + target + ": " + e) : e;
             return false;
         }
         copied += c;
@@ -1380,7 +1564,8 @@ bool CBackupManager::CopyTree(const BackupTask& task, uint64_t& copied, uint64_t
 bool CBackupManager::CopyTreeTo(const BackupTask& task, const std::string& target,
                                 uint64_t& copied, uint64_t& deleted, uint64_t& skipped,
                                 std::string& error, uint64_t& verified, int64_t& bytes,
-                                CBandwidthLimiter* globalLimit, bool compareContent) {
+                                CBandwidthLimiter* globalLimit, bool compareContent,
+                                const BackupHooks* hooks) {
     copied = 0;
     deleted = 0;
     skipped = 0;
@@ -1414,6 +1599,17 @@ bool CBackupManager::CopyTreeTo(const BackupTask& task, const std::string& targe
     CBackupIndex::Load(indexFile, index);
     CBackupIndex::Map newIndex;
 
+    // 取消时保存已完成部分的清单（与旧清单合并）：下次执行不必重拷已完成文件。
+    // 未访问的文件保留旧条目；已成功复制/跳过的文件用本次结果覆盖。
+    auto saveProgress = [&index, &newIndex, &indexFile]() {
+        if(newIndex.empty())
+            return;
+        CBackupIndex::Map merged = index;
+        for(const auto& kv : newIndex)
+            merged[kv.first] = kv.second;
+        CBackupIndex::Save(indexFile, merged);
+    };
+
     // 复制/覆盖：多个源目录合并到目标根（相对路径重复时保留第一个）
     std::set<std::string> seen;
     for(const auto& rootStr : roots) {
@@ -1428,6 +1624,13 @@ bool CBackupManager::CopyTreeTo(const BackupTask& task, const std::string& targe
             if(ec)
                 break;
             const std::string relKey = relative.string();
+            if(hooks != nullptr && hooks->cancelled && hooks->cancelled()) {
+                saveProgress();
+                error = kBackupCancelled;
+                return false;
+            }
+            if(hooks != nullptr && hooks->file)
+                hooks->file(relKey);
             if(!seen.insert(relKey).second) {
                 LINAS_WARN("备份：相对路径重复，跳过 %s（来自 %s）", relKey.c_str(),
                            rootStr.c_str());
@@ -1446,6 +1649,8 @@ bool CBackupManager::CopyTreeTo(const BackupTask& task, const std::string& targe
             if(destExists && it != index.end() && it->second.mtime == mtime
                && it->second.size == size) {
                 skipped++;                // 未变化：跳过（保留清单里的摘要）
+                if(hooks != nullptr && hooks->fileDone)
+                    hooks->fileDone();
                 newIndex[relKey] = it->second;
                 continue;
             }
@@ -1461,6 +1666,8 @@ bool CBackupManager::CopyTreeTo(const BackupTask& task, const std::string& targe
                 }
                 if(same) {
                     skipped++;            // 内容未变：跳过（避免无谓重传），只更新 mtime
+                    if(hooks != nullptr && hooks->fileDone)
+                        hooks->fileDone();
                     newIndex[relKey] = {mtime, size, it->second.sha1};
                     continue;
                 }
@@ -1468,12 +1675,19 @@ bool CBackupManager::CopyTreeTo(const BackupTask& task, const std::string& targe
             std::error_code mkEc;
             fs::create_directories(destination.parent_path(), mkEc);
             std::string srcHex;
-            if(!CopyAndHash(entry.path(), destination, srcHex, limiter, globalLimit)) {
-                error = "复制失败 " + entry.path().string();
+            if(!CopyAndHash(entry.path(), destination, srcHex, limiter, globalLimit, hooks)) {
+                if(hooks != nullptr && hooks->cancelled && hooks->cancelled()) {
+                    saveProgress();
+                    error = kBackupCancelled;
+                } else {
+                    error = "复制失败 " + entry.path().string();
+                }
                 return false;
             }
             copied++;
             bytes += static_cast<int64_t>(size);
+            if(hooks != nullptr && hooks->fileDone)
+                hooks->fileDone();
             if(task.verify) {
                 // 源摘要随复制算出，这里只需回读目标校验（不再读第二遍源文件）
                 std::string destHex;
@@ -1497,8 +1711,16 @@ bool CBackupManager::CopyTreeTo(const BackupTask& task, const std::string& targe
             const fs::path relative = fs::relative(entry.path(), target, ec);
             if(ec)
                 break;
+            if(hooks != nullptr && hooks->cancelled && hooks->cancelled()) {
+                saveProgress();
+                error = kBackupCancelled;
+                return false;
+            }
+            const std::string baseName = relative.filename().string();
+            if(IsBackupTempName(baseName))
+                continue;                  // 崩溃残留的复制半成品，不属于备份内容
             // 差异清单文件属于目标侧元数据，不参与镜像比对（否则每次都会被清理再重建）
-            if(relative.filename().string().rfind(".linas-backup-index", 0) == 0)
+            if(baseName.rfind(".linas-backup-index", 0) == 0)
                 continue;
             bool present = false;
             for(const auto& rootStr : roots) {
@@ -1780,6 +2002,8 @@ bool CBackupManager::VerifyTarget(const std::string& target, VerifyResult& resul
         const std::string name = relative.filename().string();
         if(name.rfind(".linas-backup-index", 0) == 0)
             continue;                      // 清单文件本身是元数据，不算“多出”
+        if(IsBackupTempName(name))
+            continue;                      // 复制中的半成品/暂存目录，不算“多出”
         if(index.find(relative.string()) == index.end()) {
             result.extra++;
             AddVerifyProblem(result, "extra", relative.string());

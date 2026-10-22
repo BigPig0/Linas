@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <mutex>
 
 namespace linas {
@@ -17,8 +18,11 @@ public:
     /** 设置速率（字节/秒；0 = 不限） */
     void Configure(int64_t bytesPerSec);
 
-    /** 记账 bytes 字节；超出速率时睡眠到窗口允许为止 */
-    void Account(uint64_t bytes);
+    /**
+     * 记账 bytes 字节；超出速率时睡眠到窗口允许为止。
+     * cancelled 非空时按 100ms 分片检查，返回 false 表示等待期间被取消。
+     */
+    bool Account(uint64_t bytes, const std::function<bool()>* cancelled = nullptr);
 
     int64_t Limit() const { return m_limit; }
 

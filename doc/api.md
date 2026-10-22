@@ -188,11 +188,12 @@
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| GET | `/api/backup/tasks` | 管理员 | 任务列表（含上次结果/重试/限速/校验数） |
+| GET | `/api/backup/tasks` | 管理员 | 任务列表（含上次结果/重试/限速/校验数；运行中附带实时进度 `runFiles`/`runBytes`/`runCurrent`/`cancelling`） |
 | POST | `/api/backup/tasks` | 管理员 | 新建 `{name,source,target,interval,mirror,snapshot,keepCount,retryCount,retryDelaySec,maxBytesPerSec,verify,enabled}`；`source`/`target` 支持 `,`/`;` 分隔多个（多目标逐个写入，校验/清理逐目标执行） |
 | POST | `/api/backup/tasks/update` | 管理员 | 修改 |
 | DELETE | `/api/backup/tasks?name=` | 管理员 | 删除 |
 | POST | `/api/backup/run` | 管理员 | 立即执行 `{name}` → 202 |
+| POST | `/api/backup/cancel` | 管理员 | 请求取消运行中的任务 `{name}` → 202；未运行 409。取消记为失败「已取消」，不重试/不告警；半成品临时文件会删除 |
 | GET | `/api/backup/history?task=&limit=&offset=` | 管理员 | 执行历史 |
 | POST | `/api/backup/system/export` | 管理员 | 导出**系统状态**（数据库快照 + 配置 + 清单）到 `{target}`，返回导出目录 |
 | POST | `/api/backup/system/import` | 管理员 | 准备恢复系统状态 `{dir}`（写入标记，**下次启动**时应用） |
