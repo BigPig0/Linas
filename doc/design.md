@@ -412,7 +412,8 @@ after 阶段回事件循环写库并发布 `backup.task` 事件（start/done/err
   `CSSHServer::OnSftpAccess(user, vpath, write)` → 共享前缀匹配 → `CanAccess`/
   `CanWrite`，不可访问的共享在 READDIR 中被过滤（客户端看不到），中间目录
   （通往可见共享的路径）放行以便导航；`sftpRoot` 之外的共享启动时告警且不暴露。
-  新增 `OnSftpPathRoot(user, vpath)`：realpath 越界检查以**所属共享根**为界（而非仅
+  回收站与 `.linas-part-*` 暂存文件同样在 `SftpAllowed` 中拒绝，READDIR 不列出、
+  不可进入/读取。新增 `OnSftpPathRoot(user, vpath)`：realpath 越界检查以**所属共享根**为界（而非仅
   `sftpRoot`），共享内软链不能指向其它共享/配置文件；READDIR 不列出共享外软链。
 - **SMB2**：`[Share] smbPort`（代码默认 445，样例配置 1445；0=关闭）、`smbName`
   （服务端名，留空=主机名）、`smbSigningRequired`（要求报文签名）、
@@ -1199,7 +1200,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - `SendJson/SendBinary/SendHtml` 与流式响应（文件 Range、转码、字幕、ZIP、301）
   都显式追加安全头；`SetSecurityHeaders()` 在请求入口兜底（覆盖 `/metrics` 与 HTTP/2）。
 - 自动化：`scripts/check_csp.py` 静态检查内联脚本/事件与头定义；e2e 校验首页/JSON
-  的 nosniff/DENY/Referrer/CSP（当前 380 项）。
+  的 nosniff/DENY/Referrer/CSP（当前 396 项）。
 
 ### Web 深色主题
 
@@ -1479,7 +1480,7 @@ cmake --build build/Linas      # 不加 -j
 ## 11. 后续路线图
 
 > 已完成项不再列在此处（见各章节与提交记录）。当前自动化回归：`bash scripts/ci.sh`
-> （uvnetplus 143 用例 + Linas 单测 159 + e2e 380 项 + 通知 8 项 + 前端冒烟 12 页
+> （uvnetplus 143 用例 + Linas 单测 159 + e2e 396 项 + 通知 8 项 + 前端冒烟 12 页
 > + 前端交互 228 项 + 接口文档覆盖检查 117/117）。
 
 - **工程化**：单元测试框架/159 用例、e2e 冒烟（含通知通道）、`scripts/ci.sh`、
@@ -1487,10 +1488,10 @@ cmake --build build/Linas      # 不加 -j
   抓住未声明变量这类只在浏览器暴露的缺陷）、
   pre-push 钩子、GitHub Actions 模板、systemd 与安装脚本、schema 版本、
   首次启动引导、`doc/api.md` 与覆盖校验 均已落地。
-  覆盖率统计与硬门禁（`scripts/coverage.sh`：合计 ≥55%、单文件 ≥20%，当前 70.5%，
+  覆盖率统计与硬门禁（`scripts/coverage.sh`：合计 ≥55%、单文件 ≥20%，当前 71.3%，
   无 <30% 文件；`--no-gate` 仅报告）、发行包（`scripts/package.sh`）、前端静态一致性
   检查均已落地；GitHub Actions 每周一 03:00 UTC 定时跑覆盖率并归档 HTML 报告。
-  后续：SMB e2e（需 `impacket`）。
+  后续：SMB e2e 已接入（`impacket`；未安装时跳过；覆盖回收站与软链边界）。
 - **媒体**：扫描/识别/EXIF/时长/缩略图（含 HEIC·AVIF）/8 种相册（月/日/地点/类型/格式/人物/物体/场景）/地点反查/原文件 Range/
   灯箱/标签收藏/重复检测/转封装（含可选压缩）/文件名搜索与排序/多选批量操作/时间轴跳转 均已实现。
   后续：人脸/场景识别（需模型依赖，暂缓）。

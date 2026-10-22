@@ -1266,12 +1266,12 @@ bool CShareManager::SftpAllowed(const std::string& user, const std::string& vpat
     User u;
     if(!LookupUser(user, u))
         return false;
+    if(IsTrashVPath(vpath) || IsInternalVPath(vpath))
+        return false;                    // 回收站/暂存文件只由内部 API 管理
 
     const ShareDef* share = ShareOfVPath(vpath);
     if(write) {
         if(share == nullptr || !CanWrite(u, *share, "sftp"))
-            return false;
-        if(IsTrashVPath(vpath))          // 回收站只由回收站 API 管理
             return false;
         if(m_storage != nullptr) {                 // 硬配额：无余量则拒绝写入
             std::string quotaError;
