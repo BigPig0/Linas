@@ -3,10 +3,12 @@
 #include "trash.h"
 #include "module_registry.h"
 
+#include <atomic>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <unistd.h>
 
 #include "application.h"
 #include "base64.h"
@@ -888,36 +890,111 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
                     break;
                 }
             }
+            // STOR 写同目录 .linas-part-* 临时文件，完成后 rename 原子替换；失败/配额
+            // 超限只清理临时文件，不破坏已有目标（APPE 语义是追加，保留直接写）。
+            const bool atomic = (msg.cmd == Cmd::STOR);
+            const std::string target = file.string();
+            fs::path writePath = file;
+            fs::perms targetPerms = fs::perms::unknown;
+            bool hadOriginal = false;
+            uint64_t originalSize = 0;
+            std::error_code sec;
+            if(atomic) {
+                if(fs::is_directory(file, sec)) {
+                    response.Reject("无法写入文件");
+                    break;
+                }
+                if(fs::is_regular_file(file, sec))
+                    targetPerms = fs::status(file, sec).permissions();
+                static std::atomic<uint64_t> seq{0};
+                writePath = file.parent_path()
+                    / (".linas-part-ftp-" + std::to_string(::getpid()) + "-"
+                       + std::to_string(++seq));
+            } else {
+                hadOriginal = fs::is_regular_file(file, sec);
+                if(hadOriginal) {
+                    originalSize = fs::file_size(file, sec);
+                    if(sec) {
+                        hadOriginal = false;
+                        originalSize = 0;
+                    }
+                }
+            }
             auto mode = msg.cmd == Cmd::APPE ? (std::ios::binary | std::ios::app)
                                              : (std::ios::binary | std::ios::trunc);
-            auto out = std::make_shared<std::ofstream>(file, mode);
+            auto out = std::make_shared<std::ofstream>(writePath, mode);
             if(!*out) {
+                if(atomic) {
+                    std::error_code ec;
+                    fs::remove(writePath, ec);
+                }
                 response.Reject("无法写入文件");
                 break;
             }
             auto written = std::make_shared<uint64_t>(0);
             auto exceeded = std::make_shared<bool>(false);
-            const std::string target = file.string();
-            response.OnReceiveData = [this, out, written, exceeded, quotaRemaining, target](
+            auto failed = std::make_shared<bool>(false);
+            const std::string temp = writePath.string();
+            response.OnReceiveData = [this, out, written, exceeded, failed, quotaRemaining,
+                                      temp, target, atomic, hadOriginal, originalSize](
                                          const char* data, uint32_t len) {
-                if(*exceeded)
+                if(*exceeded || *failed)
                     return;
-                if(*written + len > quotaRemaining) {       // 硬配额超限：中断并清理
+                if(*written + len > quotaRemaining) {       // 硬配额超限：只回滚本次写入
                     *exceeded = true;
                     out->close();
                     std::error_code ec;
-                    fs::remove(target, ec);
+                    if(atomic)
+                        fs::remove(temp, ec);
+                    else if(hadOriginal)
+                        fs::resize_file(target, originalSize, ec);
+                    else
+                        fs::remove(target, ec);
                     LINAS_WARN("FTP: 硬配额超限，已中断写入 %s（已写 %llu 字节，配额余量 %llu）",
                                target.c_str(), static_cast<unsigned long long>(*written),
                                static_cast<unsigned long long>(quotaRemaining));
                     return;
                 }
                 out->write(data, len);
+                if(!*out) {                                 // 磁盘满/写失败：回滚
+                    *failed = true;
+                    out->close();
+                    std::error_code ec;
+                    if(atomic)
+                        fs::remove(temp, ec);
+                    else if(hadOriginal)
+                        fs::resize_file(target, originalSize, ec);
+                    else
+                        fs::remove(target, ec);
+                    return;
+                }
                 *written += len;
             };
-            response.OnReceiveComplete = [this, out, exceeded]() {
-                if(!*exceeded)
+            response.OnReceiveComplete = [this, out, exceeded, failed, atomic, temp, target,
+                                          targetPerms, hadOriginal, originalSize]() {
+                if(!*exceeded && !*failed) {
                     out->close();
+                    if(!*out) {                             // 关闭失败：回滚
+                        std::error_code ec;
+                        if(atomic)
+                            fs::remove(temp, ec);
+                        else if(hadOriginal)
+                            fs::resize_file(target, originalSize, ec);
+                        else
+                            fs::remove(target, ec);
+                    } else if(atomic) {
+                        std::error_code ec;
+                        if(targetPerms != fs::perms::unknown)
+                            fs::permissions(temp, targetPerms, ec);
+                        ec.clear();
+                        fs::rename(temp, target, ec);
+                        if(ec) {
+                            LINAS_ERROR("FTP: 原子替换失败 %s -> %s: %s",
+                                        temp.c_str(), target.c_str(), ec.message().c_str());
+                            fs::remove(temp, ec);
+                        }
+                    }
+                }
                 EndTransfer();
             };
             response.Accept();

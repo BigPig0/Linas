@@ -318,8 +318,9 @@ after 阶段回事件循环写库并发布 `backup.task` 事件（start/done/err
   `addBytes=0` 时只判断「是否还有余量」（大小未知的流式写入）。
 - 各服务接入：
   - **WebDAV PUT**：按 `Content-Length` 预检，超限返回 **507 Insufficient Storage**；
-  - **FTP STOR/APPE**：开始前查余量（无余量回 552），流式写入时累计字节，超限即中断、
-    关闭并**删除已写的不完整文件**（客户端看到传输中断）；
+  - **FTP STOR/APPE**：开始前查余量（无余量回 552），流式写入时累计字节，超限即中断；
+    STOR 写同目录 `.linas-part-ftp-*`，正常完成才 `rename` 原子替换，失败/超限只清理
+    临时文件并保留原文件；APPE 超限/写失败回退到原大小（客户端看到传输中断）。
   - **SFTP**：uvnetplus 新增 `OnSftpWrite(user, path, offset, len)`——每次 WRITE 前按字节
     校验（超限回 PERMISSION_DENIED）；`OnSftpAccess(write)` 仍做路径/权限判定；
   - **SMB**：uvnetplus 新增 `OnWrite(user, share, path, offset, len)`——每次 WRITE 前按字节
@@ -483,6 +484,7 @@ after 阶段回事件循环写库并发布 `backup.task` 事件（start/done/err
 - **FTP / SMB 软链边界**：FTP 在 `Resolve` 之后统一做 `weakly_canonical` 边界校验，
   `CWD`/`LIST`/`NLST`/`SIZE`/`RETR`/`STOR`/`APPE`/`DELE`/`RNFR`/`RNTO` 都不能经共享内
   软链进出共享；`LIST`/`NLST` 不列出越界软链，`STOR`/`APPE` 拒绝符号链接目标。
+  `STOR` 另做同目录临时文件 + 完成后 `rename` 原子替换，失败/配额超限不会破坏已有目标。
   SMB 在 `SmbResolvePath` 中拒绝共享内任意一段符号链接（共享根由管理员配置，允许本身
   是软链），避免 `open`/`read`/`write` 跟随链接到共享外。FTP 应用层拒绝 STOR/APPE 时
   会关闭数据连接并清空待处理数据命令，防止异步 `OnClose` 补发 226 造成控制流响应错位。
@@ -1197,7 +1199,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - `SendJson/SendBinary/SendHtml` 与流式响应（文件 Range、转码、字幕、ZIP、301）
   都显式追加安全头；`SetSecurityHeaders()` 在请求入口兜底（覆盖 `/metrics` 与 HTTP/2）。
 - 自动化：`scripts/check_csp.py` 静态检查内联脚本/事件与头定义；e2e 校验首页/JSON
-  的 nosniff/DENY/Referrer/CSP（当前 377 项）。
+  的 nosniff/DENY/Referrer/CSP（当前 380 项）。
 
 ### Web 深色主题
 
@@ -1477,7 +1479,7 @@ cmake --build build/Linas      # 不加 -j
 ## 11. 后续路线图
 
 > 已完成项不再列在此处（见各章节与提交记录）。当前自动化回归：`bash scripts/ci.sh`
-> （uvnetplus 143 用例 + Linas 单测 159 + e2e 377 项 + 通知 8 项 + 前端冒烟 12 页
+> （uvnetplus 143 用例 + Linas 单测 159 + e2e 380 项 + 通知 8 项 + 前端冒烟 12 页
 > + 前端交互 228 项 + 接口文档覆盖检查 117/117）。
 
 - **工程化**：单元测试框架/159 用例、e2e 冒烟（含通知通道）、`scripts/ci.sh`、
@@ -1485,7 +1487,7 @@ cmake --build build/Linas      # 不加 -j
   抓住未声明变量这类只在浏览器暴露的缺陷）、
   pre-push 钩子、GitHub Actions 模板、systemd 与安装脚本、schema 版本、
   首次启动引导、`doc/api.md` 与覆盖校验 均已落地。
-  覆盖率统计与硬门禁（`scripts/coverage.sh`：合计 ≥55%、单文件 ≥20%，当前 70.4%，
+  覆盖率统计与硬门禁（`scripts/coverage.sh`：合计 ≥55%、单文件 ≥20%，当前 70.5%，
   无 <30% 文件；`--no-gate` 仅报告）、发行包（`scripts/package.sh`）、前端静态一致性
   检查均已落地；GitHub Actions 每周一 03:00 UTC 定时跑覆盖率并归档 HTML 报告。
   后续：SMB e2e（需 `impacket`）。
