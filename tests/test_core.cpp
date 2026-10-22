@@ -195,7 +195,47 @@ TEST_CASE(Core_AuditRetention_DefaultAndSet) {
     CHECK_EQ(auth.PruneAudit(0), 0);                  // 永久保留时不清库
 }
 
-/*==================== 指标分桶 ====================*/
+TEST_CASE(Core_AuditSummary_DailyBuckets) {
+    CAuthManager auth;
+    const std::string file = "/tmp/linas_test_audit_sum.db";
+    std::error_code ec;
+    fs::remove(file, ec);
+    fs::remove(file + "-wal", ec);
+    fs::remove(file + "-shm", ec);
+    DbConfig cfg;
+    cfg.backend = DbBackend::Sqlite;
+    cfg.file = file;
+    CHECK(auth.Open(cfg));
+    auth.Audit("alice", "login", "", true);
+    auth.Audit("alice", "login", "", false, "bad password");
+    auth.Audit("bob", "share.create", "share", true);
+    auth.Audit("", "login", "", false, "unknown user");
+
+    CAuthManager::AuditSummary sum;
+    CHECK(auth.SummarizeAudit(7, sum));
+    CHECK_EQ(sum.days, 7);
+    CHECK_EQ(sum.daily.size(), static_cast<size_t>(7));
+    CHECK_EQ(sum.total, static_cast<long long>(4));
+    CHECK_EQ(sum.ok, static_cast<long long>(2));
+    CHECK_EQ(sum.fail, static_cast<long long>(2));
+    CHECK_EQ(sum.daily.back().total, static_cast<long long>(4));   // 全部落在今天
+    CHECK_EQ(sum.daily.back().fail, static_cast<long long>(2));
+    CHECK_EQ(sum.daily.front().total, static_cast<long long>(0));  // 空白日补零
+    CHECK_EQ(sum.actions.at(0).name, std::string("login"));
+    CHECK_EQ(sum.actions.at(0).count, static_cast<long long>(3));
+    CHECK_EQ(sum.users.at(0).name, std::string("alice"));
+    CHECK_EQ(sum.users.at(0).count, static_cast<long long>(2));
+    CHECK_EQ(sum.users.size(), static_cast<size_t>(3));            // 匿名失败也占一桶
+
+    // 范围参数截断：0 → 1 天，过大 → 90 天
+    CHECK(auth.SummarizeAudit(0, sum));
+    CHECK_EQ(sum.days, 1);
+    CHECK(auth.SummarizeAudit(365, sum));
+    CHECK_EQ(sum.days, 90);
+
+    auth.Stop();
+    fs::remove(file, ec);
+}
 
 namespace {
 

@@ -837,6 +837,11 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         return;
     }
 
+    if(path == "/api/audit/stats") {
+        HandleAuditStats(query, response);
+        return;
+    }
+
     if(path == "/api/notify/history" && msg.method == METHOD::GET) {
         // 通知历史（长期存储；默认保留 30 天）
         const int limit = std::max(1, std::min(500, QueryInt(query, "limit", 100)));
@@ -1402,7 +1407,8 @@ std::string CApiServer::NormalizePath(const std::string& rawPath) {
     static const char* kKnown[] = {
         "/api/health", "/api/login", "/api/logout", "/api/refresh", "/api/system",
         "/api/system/db", "/api/system/db/maintain",
-        "/api/logs", "/api/audit", "/api/audit/export", "/api/audit/prune", "/api/disks",
+        "/api/logs", "/api/audit", "/api/audit/export", "/api/audit/prune",
+        "/api/audit/stats", "/api/disks",
         "/api/metrics/history", "/api/media", "/api/media/file", "/api/media/albums",
         "/api/media/thumb", "/api/media/batch", "/api/shares", "/api/shares/update", "/api/users",
         "/api/backup/tasks", "/api/backup/tasks/update", "/api/backup/run",

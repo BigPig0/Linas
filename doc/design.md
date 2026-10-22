@@ -503,7 +503,11 @@ uvnetplus 新增 `CTcpSocket::GetRemote`）。
 `share.create|share.update|share.remove`、`backup.create|backup.update|backup.remove|
 backup.run`、`pool.create|pool.remove`、`volume.create|volume.remove|volume.rename|
 volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`user=` 按
-**操作者**过滤，倒序返回，limit ≤ 500）。前端「审计」页签展示最近 200 条。
+**操作者**过滤，倒序返回，limit ≤ 500）。前端「审计」页签展示最近 200 条，顶部是
+操作趋势图：`GET /api/audit/stats?days=`（仅管理员，默认 14，截断到 1-90）按**本地日期**
+分桶返回 `daily[{date,total,ok,fail}]`（空白日补零）、区间合计与高频动作/用户
+（前 8；匿名失败也占一个空用户名桶），前端按成功/失败叠加柱状图展示，并列出高频
+动作与用户；统计只读，不产生新的审计记录。
 
 **角色授权**：`admin` 可访问全部；`user` 仅可只读访问 `/api/disks`、
 `/api/media*` 与 `/api/storage/*` 的 GET；用户管理、存储增删、`/api/system`、
@@ -1150,7 +1154,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - `SendJson/SendBinary/SendHtml` 与流式响应（文件 Range、转码、字幕、ZIP、301）
   都显式追加安全头；`SetSecurityHeaders()` 在请求入口兜底（覆盖 `/metrics` 与 HTTP/2）。
 - 自动化：`scripts/check_csp.py` 静态检查内联脚本/事件与头定义；e2e 校验首页/JSON
-  的 nosniff/DENY/Referrer/CSP（当前 314 项）。
+  的 nosniff/DENY/Referrer/CSP（当前 320 项）。
 
 ### Web 深色主题
 
@@ -1430,10 +1434,10 @@ cmake --build build/Linas      # 不加 -j
 ## 11. 后续路线图
 
 > 已完成项不再列在此处（见各章节与提交记录）。当前自动化回归：`bash scripts/ci.sh`
-> （uvnetplus 141 用例 + Linas 单测 158 + e2e 314 项 + 通知 8 项 + 前端冒烟 12 页
-> + 前端交互 228 项 + 接口文档覆盖检查 115/115）。
+> （uvnetplus 141 用例 + Linas 单测 159 + e2e 320 项 + 通知 8 项 + 前端冒烟 12 页
+> + 前端交互 228 项 + 接口文档覆盖检查 116/116）。
 
-- **工程化**：单元测试框架/158 用例、e2e 冒烟（含通知通道）、`scripts/ci.sh`、
+- **工程化**：单元测试框架/159 用例、e2e 冒烟（含通知通道）、`scripts/ci.sh`、
   前端冒烟（`scripts/frontend_smoke.js`：在 Node 里加载 app.js 并渲染各页面，
   抓住未声明变量这类只在浏览器暴露的缺陷）、
   pre-push 钩子、GitHub Actions 模板、systemd 与安装脚本、schema 版本、
@@ -1451,8 +1455,8 @@ cmake --build build/Linas      # 不加 -j
   三维授权 + 在线编辑 + 回收站 + 分享链接 + 并发上限 + 下载限速 + ZIP 打包 已实现。
   后续：FTP/SFTP/SMB 的按字节限速（需 uvnetplus 读写暂停钩子）、NFS（明确不做）。
 - **认证**：角色/令牌/限速（账号+IP）/口令强度/审计与导出/自助改密/会话管理/
-  API Token（只读范围）/2FA（TOTP+恢复码）/用户级配额 已实现。后续：LDAP/AD（需目录服务环境）、
-  审计图表。
+  API Token（只读范围）/2FA（TOTP+恢复码）/用户级配额/审计图表（按天趋势 + 高频
+  动作/用户）已实现。后续：LDAP/AD（需目录服务环境）。
 - **备份**：多任务/周期/镜像/版本化轮转/增量清单/SHA-1 校验/重试/限速/历史/
   浏览下载恢复/全局带宽/内容校验/完整校验（只读目标复核位翻转）/定时校验/通知/
   多目标（异地容灾，逐目标写入与校验）已实现。后续：备份差异清单的可选块级校验。

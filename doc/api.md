@@ -48,6 +48,7 @@
 | GET | `/api/notify/history?limit=&offset=` | 管理员 | 通知历史（长期存储；含 level/title/body/ok/error） |
 | GET | `/api/metrics/history?scope=volume&name=&hours=` | 管理员 | 卷用量趋势（used/total 采样） |
 | GET | `/api/audit?limit=&offset=&user=` | 管理员 | 审计记录 |
+| GET | `/api/audit/stats?days=14` | 管理员 | 审计统计（按本地日期分桶 + 高频动作/用户，图表用；days 截断到 1-90） |
 | GET | `/api/audit/export?from=&limit=` | 管理员 | 导出 CSV（UTF-8 BOM） |
 | POST | `/api/audit/prune` | 管理员 | 按保留期立即清理 |
 

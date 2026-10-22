@@ -721,6 +721,49 @@ function svgTrend(points, opts = {}) {
     `</svg>`;
 }
 
+/** 按日柱状图：成功（蓝）与失败（红）叠加，空白日画一条底线 */
+function svgBars(points, opts = {}) {
+  if (!points || !points.length)
+    return '<p class="muted">暂无数据</p>';
+  const w = opts.width || 560, h = opts.height || 140, padX = 30, padY = 16;
+  const n = points.length;
+  const maxV = Math.max(1, ...points.map(p => (p.ok || 0) + (p.fail || 0)));
+  const step = (w - padX - 12) / n;
+  const bw = Math.max(2, step * 0.62);
+  const base = h - padY;
+  const barH = (v) => (v / maxV) * (h - padY - 12);
+  let bars = '';
+  points.forEach((p, i) => {
+    const ok = p.ok || 0, fail = p.fail || 0, total = ok + fail;
+    const x = (padX + i * step + (step - bw) / 2).toFixed(1);
+    if (!total) {
+      bars += `<rect x="${x}" y="${base - 1}" width="${bw.toFixed(1)}" height="1" fill="var(--line, #d1d5db)"/>`;
+      return;
+    }
+    const okH = barH(ok), failH = barH(fail);
+    if (failH > 0) {
+      bars += `<rect x="${x}" y="${(base - okH - failH).toFixed(1)}" width="${bw.toFixed(1)}" ` +
+        `height="${failH.toFixed(1)}" fill="#ef4444"><title>${esc(p.label)}：失败 ${fail}</title></rect>`;
+    }
+    if (okH > 0) {
+      bars += `<rect x="${x}" y="${(base - okH).toFixed(1)}" width="${bw.toFixed(1)}" ` +
+        `height="${okH.toFixed(1)}" fill="#3b82f6"><title>${esc(p.label)}：成功 ${ok}</title></rect>`;
+    }
+  });
+  const labelEvery = Math.ceil(n / 7);
+  let labels = '';
+  points.forEach((p, i) => {
+    if (i % labelEvery !== 0 && i !== n - 1) return;
+    const x = padX + i * step + step / 2;
+    labels += `<text class="chart-label" x="${x.toFixed(1)}" y="${h - 4}" text-anchor="middle" font-size="10">${esc(p.label)}</text>`;
+  });
+  return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" style="width:100%;height:${h}px">` +
+    `<line class="chart-grid" x1="${padX}" y1="${padY}" x2="${w - 12}" y2="${padY}" stroke-width="1"/>` +
+    `<text class="chart-label" x="${padX - 6}" y="${padY + 4}" text-anchor="end" font-size="10">${maxV}</text>` +
+    `<line class="chart-grid" x1="${padX}" y1="${base}" x2="${w - 12}" y2="${base}" stroke-width="1"/>` +
+    bars + labels + '</svg>';
+}
+
 /** 数据返回前的骨架占位：与目标页结构相近，避免空白/文字闪烁 */
 function loadingSkeleton(kind) {
   const cards = kind === 'media' || kind === 'video' || kind === 'music' || kind === 'shares';
@@ -3336,12 +3379,38 @@ async function renderSystem(panel) {
   };
 }
 
+let auditChartDays = 14;                   // 审计图表统计范围（天，7/14/30/90）
+
 async function renderAudit(panel) {
   let rows = [];
   try { rows = await (await api('/api/audit?limit=200')).json(); } catch (e) { rows = []; }
+  let stats = null;
+  try {
+    stats = await (await api('/api/audit/stats?days=' + auditChartDays)).json();
+  } catch (e) { stats = null; }
   let html = '<div class="toolbar"><button id="reloadAudit">刷新</button> ' +
     '<button id="exportAudit">导出 CSV</button> ' +
+    '<label class="muted">统计范围：<select id="auditDays">' +
+      [7, 14, 30, 90].map(d =>
+        `<option value="${d}"${d === auditChartDays ? ' selected' : ''}>${d} 天</option>`).join('') +
+    '</select></label> ' +
     '<span class="muted">最近 200 条：登录（成功/失败/锁定）与管理操作（共享/备份/存储/用户）。</span></div>';
+  if (stats && Array.isArray(stats.daily) && stats.daily.length) {
+    const points = stats.daily.map(d => ({
+      label: String(d.date || '').slice(5),
+      total: d.total || 0, ok: d.ok || 0, fail: d.fail || 0,
+    }));
+    const topText = (items) => (items || []).slice(0, 5)
+      .map(x => `${esc(String(x.name || '-'))} ${x.count}`).join('、');
+    const actions = topText(stats.actions);
+    const users = topText(stats.users);
+    html += '<h3>操作趋势（最近 ' + (stats.days || auditChartDays) + ' 天）</h3>' +
+      '<div class="chart">' + svgBars(points, { height: 140 }) + '</div>' +
+      '<p class="muted">共 ' + (stats.total || 0) + ' 次（成功 ' + (stats.ok || 0) +
+      ' / 失败 ' + (stats.fail || 0) + '）' +
+      (actions ? '；高频动作：' + actions : '') +
+      (users ? '；高频用户：' + users : '') + '</p>';
+  }
   if (!rows.length) {
     panel.innerHTML = html + '<p>暂无审计记录</p>';
     bindAudit(panel);
@@ -3360,6 +3429,11 @@ async function renderAudit(panel) {
 }
 
 function bindAudit(panel) {
+  const days = panel.querySelector('#auditDays');
+  if (days) days.onchange = () => {
+    auditChartDays = Number(days.value) || 14;
+    renderAudit(panel);
+  };
   const exp = panel.querySelector('#exportAudit');
   if (exp) exp.onclick = () => {
     api('/api/audit/export?limit=100000')

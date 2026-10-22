@@ -40,6 +40,9 @@ public:
     bool Init(CApplication& app) override;
     void Stop() override;
 
+    /** 打开数据库并建表（Init 与单测共用） */
+    bool Open(const DbConfig& cfg);
+
     /**
      * 创建/重置用户口令。口令需满足强度策略（[Auth] minPasswordLength 默认 8、
      * 可选 requireStrongPassword 需含至少两类字符）。
@@ -178,6 +181,26 @@ public:
     std::vector<AuditEntry> ListAudit(int limit, int offset, const std::string& userFilter);
     /** 导出用：按时间下界（unix 秒，0 = 不限）取记录，最多 limit 条（上限 100000） */
     std::vector<AuditEntry> ListAuditRange(int64_t fromTs, int limit);
+
+    /** 审计统计（图表用）：按天分桶 + 高频动作/用户 */
+    struct AuditSummary {
+        struct Day {
+            std::string date;              // YYYY-MM-DD（本地时区）
+            long long   total = 0, ok = 0, fail = 0;
+        };
+        struct Count {
+            std::string name;
+            long long   count = 0;
+        };
+        int         days = 14;
+        int64_t     from = 0;              // 统计起点（unix 秒，当地零点）
+        long long   total = 0, ok = 0, fail = 0;
+        std::vector<Day>   daily;          // 升序、按天连续（空白日补零）
+        std::vector<Count> actions;        // 高频动作（前 8）
+        std::vector<Count> users;          // 高频用户（前 8）
+    };
+    /** 汇总最近 days 天（1-90，超出截断）的审计记录；数据库未打开返回 false */
+    bool SummarizeAudit(int days, AuditSummary& out);
     /**
      * 清理早于保留期的审计记录（[Auth] auditRetentionDays，默认 90；0/负数 = 不清理）。
      * 返回删除条数。保留期可通过 SetAuditRetentionDays 运行时调整（随后立即清理一次）。
