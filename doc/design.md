@@ -411,6 +411,8 @@ after 阶段回事件循环写库并发布 `backup.task` 事件（start/done/err
   `CSSHServer::OnSftpAccess(user, vpath, write)` → 共享前缀匹配 → `CanAccess`/
   `CanWrite`，不可访问的共享在 READDIR 中被过滤（客户端看不到），中间目录
   （通往可见共享的路径）放行以便导航；`sftpRoot` 之外的共享启动时告警且不暴露。
+  新增 `OnSftpPathRoot(user, vpath)`：realpath 越界检查以**所属共享根**为界（而非仅
+  `sftpRoot`），共享内软链不能指向其它共享/配置文件；READDIR 不列出共享外软链。
 - **SMB2**：`[Share] smbPort`（代码默认 445，样例配置 1445；0=关闭）、`smbName`
   （服务端名，留空=主机名）、`smbSigningRequired`（要求报文签名）、
   `smbEncrypt`（要求 SMB 3.x 会话加密；匿名会话被拒，故不宜与 `requireAuth=false`
@@ -1195,7 +1197,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - `SendJson/SendBinary/SendHtml` 与流式响应（文件 Range、转码、字幕、ZIP、301）
   都显式追加安全头；`SetSecurityHeaders()` 在请求入口兜底（覆盖 `/metrics` 与 HTTP/2）。
 - 自动化：`scripts/check_csp.py` 静态检查内联脚本/事件与头定义；e2e 校验首页/JSON
-  的 nosniff/DENY/Referrer/CSP（当前 374 项）。
+  的 nosniff/DENY/Referrer/CSP（当前 377 项）。
 
 ### Web 深色主题
 
@@ -1475,7 +1477,7 @@ cmake --build build/Linas      # 不加 -j
 ## 11. 后续路线图
 
 > 已完成项不再列在此处（见各章节与提交记录）。当前自动化回归：`bash scripts/ci.sh`
-> （uvnetplus 143 用例 + Linas 单测 159 + e2e 374 项 + 通知 8 项 + 前端冒烟 12 页
+> （uvnetplus 143 用例 + Linas 单测 159 + e2e 377 项 + 通知 8 项 + 前端冒烟 12 页
 > + 前端交互 228 项 + 接口文档覆盖检查 117/117）。
 
 - **工程化**：单元测试框架/159 用例、e2e 冒烟（含通知通道）、`scripts/ci.sh`、

@@ -1312,6 +1312,16 @@ void CShareManager::StartSftp() {
     server->OnSftpAccess = [this](const std::string& user, const std::string& path, bool write) {
         return SftpAllowed(user, path, write);
     };
+    // 共享根：SFTP 的 realpath 检查必须落在所属共享内，而不是仅落在 sftpRoot 内，
+    // 否则共享内软链可指向 sftpRoot 下的其它共享/配置文件（跨共享越界）。
+    server->OnSftpPathRoot = [this](const std::string&, const std::string& vpath) {
+        const ShareDef* share = ShareOfVPath(vpath);
+        if(share == nullptr)
+            return std::string();
+        std::error_code ec;
+        const fs::path root = fs::weakly_canonical(fs::path(share->path), ec);
+        return ec ? std::string() : root.string();
+    };
     // 硬配额：SFTP 每次 WRITE 前按字节校验（拒绝时 PERMISSION_DENIED）
     server->OnSftpWrite = [this](const std::string& user, const std::string& path,
                                  uint64_t offset, size_t length) {
