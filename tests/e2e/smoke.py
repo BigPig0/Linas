@@ -271,6 +271,12 @@ def main():
     external = os.path.join(work, "external-photos")
     os.makedirs(external, exist_ok=True)
 
+    # 只开放给 FTP 的共享：验证 WebDAV 不能按路径猜测绕过服务白名单
+    restricted = os.path.join(work, "restricted")
+    os.makedirs(restricted, exist_ok=True)
+    with open(os.path.join(restricted, "secret.txt"), "w", encoding="utf-8") as fh:
+        fh.write("restricted\n")
+
     # 影视库：临时目录 + 固定样张（电影 / 剧集 / 字幕）
     videos = os.path.join(work, "videos")
     audio_dir = os.path.join(work, "audio")
@@ -314,7 +320,7 @@ def main():
         ("scanInterval=300", "scanInterval=3600"),
         ("smbPort=1445", "smbPort=0"),
         ("path=./share/public", "path=" + media),
-        ("shares=public,private,inbox", "shares=public,inbox"),
+        ("shares=public,private,inbox", "shares=public,inbox,restricted"),
         ("root=./files", "root=%s/files" % work),
         ("[Audio]\n; 音乐库根目录（可多个，逗号分隔）。目录结构建议 Artist/Album/NN - Title.ext；\n"
          "; 有标签（mp3/flac/m4a 的 title/artist/album）时以标签为准，内嵌封面自动抽取。\nroots=\n",
@@ -353,6 +359,8 @@ def main():
     # 测试共享必须可写（模板里 public 默认只读）
     conf = conf.replace("[Share.public]\npath=%s\nwritable=false" % media,
                         "[Share.public]\npath=%s\nwritable=true" % media)
+    # services=ftp：WebDAV 端即使知道路径也必须拒绝
+    conf += "\n[Share.restricted]\npath=%s\nwritable=true\nservices=ftp\n" % restricted
     open(conf_path, "w", encoding="utf-8").write(conf)
 
     # 一份 4KB 的 JPEG 头 + 填充，用于媒体/文件测试
@@ -1759,6 +1767,8 @@ def main():
                 ftp.delete("public/ftp_del.txt")
                 check(not os.path.exists(os.path.join(media, "ftp_del.txt")),
                       "FTP 删除进回收站")
+                check(ftp.size("restricted/secret.txt") == len("restricted\n"),
+                      "FTP 可访问仅 FTP 的共享")
                 relogin = json.loads(http("POST", base + "/api/login",
                                           {"username": "admin",
                                            "password": current_password})[1])["token"]
@@ -1874,6 +1884,25 @@ def main():
                   "WebDAV 删除进回收站")
             check(dav_http("GET", "/public/../../etc/passwd")[0] in (400, 403, 404),
                   "WebDAV 越界路径被拒")
+
+            # L3 服务白名单：restricted 只开 FTP，WebDAV 即使知道路径也必须拒绝
+            code, _, _ = dav_http("PROPFIND", "/restricted/", b"",
+                                  headers={"Depth": "1"})
+            check(code == 404, "WebDAV 不暴露未开放共享（PROPFIND %d）" % code)
+            code, body, _ = dav_http("GET", "/restricted/secret.txt")
+            check(code == 404 and b"restricted" not in body,
+                  "WebDAV 读不到未开放共享的文件")
+            code, _, _ = dav_http("PUT", "/restricted/hack.txt", b"x")
+            check(code >= 400, "WebDAV 不能写入未开放共享（%d）" % code)
+            check(not os.path.exists(os.path.join(restricted, "hack.txt")),
+                  "未开放共享未被写入")
+            check(dav_http("MKCOL", "/restricted/newdir", b"")[0] in (403, 404, 409),
+                  "WebDAV 不能在建未开放共享下建目录")
+            check(not os.path.isdir(os.path.join(restricted, "newdir")),
+                  "未开放共享未创建目录")
+            code, body, _ = dav_http("PROPFIND", "/", b"", headers={"Depth": "1"})
+            check(code == 207 and b"restricted" not in body,
+                  "WebDAV 根列表不含未开放共享")
 
         # ---- 手机自动上传路径：Token 认证 + 自动建目录 + 上传即索引 + 幂等 ----
         if not args.skip_ftp:

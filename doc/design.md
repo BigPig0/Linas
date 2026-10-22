@@ -388,13 +388,17 @@ after 阶段回事件循环写库并发布 `backup.task` 事件（start/done/err
   统一由 `CShareManager::CanAccess(user, share, service)` 判定：
   服务白名单对**所有**用户（含管理员）生效；用户名白名单与角色白名单对非管理员
   生效（管理员始终可访问，与既有角色语义一致）。四处入口都带服务名：
-  FTP（`Resolve`/`SharesFor`/`CanWrite` → "ftp"）、WebDAV（入口预授权与根列举 →
-  "webdav"）、SMB（`OnShareEnum`/`OnShareConnect` → "smb"）、SFTP（启动时挂载表
-  按 `ServiceAllowed(...,"sftp")` 过滤 + `SftpAllowed` → "sftp"）。
+  FTP（`Resolve`/`SharesFor`/`CanWrite` → "ftp"）、WebDAV（`Stat`/`List`/`Read`/
+  `Write`/`BeginPut`/`MkCol`/`Remove`/`Copy`/`Move` 统一使用
+  `Resolve(..., "webdav")` 与 `CanWrite(..., "webdav")`；此前仅入口预授权、
+  `ReadRange` 与 COPY/MOVE 目的端带服务名，知道共享名的客户端可绕过）、SMB
+  （`OnShareEnum`/`OnShareConnect` → "smb"）、SFTP（启动时挂载表按
+  `ServiceAllowed(...,"sftp")` 过滤 + `SftpAllowed` → "sftp"）。
   实测（真实进程，4 个共享：`smbshare` 仅 smb、`bobshare` 仅 bob）：
   FTP/WebDAV/SFTP 根列表均不含 `smbshare`（直连被拒/404/[Errno 13]），SMB srvsvc
   枚举与 TREE_CONNECT 正常；`bobshare` 对 admin/bob 可见可用、对 alice 在四个
-  服务上均不可见（SMB 0xc00000cc）。
+  服务上均不可见（SMB 0xc00000cc）。另以 `restricted`（services=ftp）回归：
+  WebDAV 的 PROPFIND/GET/PUT/MKCOL 直连均被拒（404/409）且根列表不含，FTP 正常读取。
 - **多共享 + 权限**：共享以 `[Share.<name>]` 段定义，含 `path`、`writable`、
   `roles`（允许访问的角色，空=任意已登录）。管理员可访问全部共享；写入还需
   该共享 `writable=true`。FTP 根目录列出可访问的共享；WebDAV 以 `/<share>/…`
@@ -1173,7 +1177,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - `SendJson/SendBinary/SendHtml` 与流式响应（文件 Range、转码、字幕、ZIP、301）
   都显式追加安全头；`SetSecurityHeaders()` 在请求入口兜底（覆盖 `/metrics` 与 HTTP/2）。
 - 自动化：`scripts/check_csp.py` 静态检查内联脚本/事件与头定义；e2e 校验首页/JSON
-  的 nosniff/DENY/Referrer/CSP（当前 335 项）。
+  的 nosniff/DENY/Referrer/CSP（当前 343 项）。
 
 ### Web 深色主题
 
@@ -1453,7 +1457,7 @@ cmake --build build/Linas      # 不加 -j
 ## 11. 后续路线图
 
 > 已完成项不再列在此处（见各章节与提交记录）。当前自动化回归：`bash scripts/ci.sh`
-> （uvnetplus 141 用例 + Linas 单测 159 + e2e 335 项 + 通知 8 项 + 前端冒烟 12 页
+> （uvnetplus 141 用例 + Linas 单测 159 + e2e 343 项 + 通知 8 项 + 前端冒烟 12 页
 > + 前端交互 228 项 + 接口文档覆盖检查 117/117）。
 
 - **工程化**：单元测试框架/159 用例、e2e 冒烟（含通知通道）、`scripts/ci.sh`、
