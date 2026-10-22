@@ -87,15 +87,7 @@ bool IsSameOrChild(const fs::path& parent, const fs::path& child) {
 
 /** 共享根内判断：解析符号链接后仍须在 root 内；无法解析一律拒绝 */
 bool WithinRoot(const fs::path& root, const fs::path& path) {
-    std::error_code ec;
-    fs::path r = fs::weakly_canonical(root, ec);
-    if(ec || r.empty())
-        return false;
-    ec.clear();
-    fs::path p = fs::weakly_canonical(path, ec);
-    if(ec)
-        return false;                       // 悬空/异常链接不做猜测
-    return IsSameOrChild(r.lexically_normal(), p.lexically_normal());
+    return IsPathWithinRoot(root.string(), path);
 }
 
 /**
@@ -103,10 +95,7 @@ bool WithinRoot(const fs::path& root, const fs::path& path) {
  * 路径必须在共享根内。防止经 SFTP 等渠道创建的越界软链被 WebDAV 写穿。
  */
 bool SafeWriteTarget(const fs::path& root, const fs::path& target) {
-    std::error_code ec;
-    if(fs::is_symlink(target, ec))
-        return false;
-    return WithinRoot(root, target.parent_path());
+    return IsSafeWritePath(root.string(), target);
 }
 
 /** 复制/移动暂存用的同目录点文件（媒体扫描器会跳过） */

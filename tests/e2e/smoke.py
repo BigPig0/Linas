@@ -21,6 +21,7 @@
 import argparse
 import base64
 import ftplib
+import io
 import json
 import os
 import re
@@ -1775,6 +1776,53 @@ def main():
                 entries = json.loads(http("GET", base + "/api/trash?share=public",
                                           token=relogin)[1])["entries"]
                 check(any(e["path"] == "ftp_del.txt" for e in entries), "FTP 删除出现在回收站")
+                check(all(".linas-trash" not in n for n in ftp.nlst("public")),
+                      "FTP 列表不暴露回收站")
+                trash_cwd = False
+                try:
+                    ftp.cwd("public/.linas-trash")
+                    trash_cwd = True
+                except ftplib.error_perm:
+                    pass
+                check(not trash_cwd, "FTP 不能进入回收站")
+
+                # 共享内软链不得把 FTP 读写带出共享（与 WebDAV 同一套边界规则）
+                outside = os.path.join(work, "outside_ftp.txt")
+                with open(outside, "w", encoding="utf-8") as fh:
+                    fh.write("ftp-outside\n")
+                link = os.path.join(media, "ftp_escape_link")
+                os.symlink(outside, link)
+                leaked = False
+                try:
+                    buf = io.BytesIO()
+                    ftp.retrbinary("RETR public/ftp_escape_link", buf.write)
+                    leaked = b"ftp-outside" in buf.getvalue()
+                except ftplib.error_perm:
+                    pass
+                check(not leaked, "FTP 不跟随越界软链读取")
+                check(all("ftp_escape_link" not in n for n in ftp.nlst("public")),
+                      "FTP 列表不暴露越界软链")
+                wrote = False
+                try:
+                    ftp.storbinary("STOR public/ftp_escape_link", io.BytesIO(b"pwned"))
+                    wrote = True
+                except ftplib.error_perm:
+                    pass
+                with open(outside, encoding="utf-8") as fh:
+                    check(not wrote and fh.read() == "ftp-outside\n",
+                          "FTP 不能经越界软链写入")
+                dlink = os.path.join(media, "ftp_escape_dir")
+                os.symlink(external, dlink)
+                cwd_ok = False
+                try:
+                    ftp.cwd("public/ftp_escape_dir")
+                    cwd_ok = True
+                except ftplib.error_perm:
+                    pass
+                check(not cwd_ok, "FTP 不能进入越界软链目录")
+                os.unlink(link)
+                os.unlink(dlink)
+
                 ftp.quit()
             except Exception as exc:                      # noqa: BLE001
                 check(False, "FTP 用例异常: %s" % exc)
