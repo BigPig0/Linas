@@ -1442,9 +1442,10 @@ cmake --build build/Linas      # 不加 -j
   抓住未声明变量这类只在浏览器暴露的缺陷）、
   pre-push 钩子、GitHub Actions 模板、systemd 与安装脚本、schema 版本、
   首次启动引导、`doc/api.md` 与覆盖校验 均已落地。
-  覆盖率统计（`scripts/coverage.sh`，当前 61.8%，无 <30% 文件）、发行包
-  （`scripts/package.sh`）、前端静态一致性检查均已落地。
-  后续：SMB e2e（需 `impacket`）、覆盖率门槛硬门禁、CI 中周期性跑覆盖率。
+  覆盖率统计与硬门禁（`scripts/coverage.sh`：合计 ≥55%、单文件 ≥20%，当前 69.5%，
+  无 <30% 文件；`--no-gate` 仅报告）、发行包（`scripts/package.sh`）、前端静态一致性
+  检查均已落地；GitHub Actions 每周一 03:00 UTC 定时跑覆盖率并归档 HTML 报告。
+  后续：SMB e2e（需 `impacket`）。
 - **媒体**：扫描/识别/EXIF/时长/缩略图（含 HEIC·AVIF）/8 种相册（月/日/地点/类型/格式/人物/物体/场景）/地点反查/原文件 Range/
   灯箱/标签收藏/重复检测/转封装/文件名搜索与排序/多选批量操作/时间轴跳转 均已实现。
   后续：人脸/场景识别（需模型依赖，暂缓）、转封装的可选压缩。

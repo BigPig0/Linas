@@ -9,6 +9,9 @@ on:
   push:
     branches: [master, main]
   pull_request:
+  schedule:
+    - cron: '0 3 * * 1'        # 每周一 03:00 UTC：周期性覆盖率门禁
+  workflow_dispatch:            # 可在 Actions 页手动触发（含覆盖率）
 
 jobs:
   build-and-test:
@@ -38,3 +41,45 @@ jobs:
 
       - name: 构建与测试
         run: SKIP_UVNETPLUS=1 bash scripts/ci.sh
+
+  coverage:
+    # 周期性覆盖率硬门禁（每周一次，也可手动触发）：
+    # 合计行覆盖率 < MIN_TOTAL 或任一文件 < MIN_FILE 时任务失败。
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    env:
+      MIN_TOTAL: "55"
+      MIN_FILE: "20"
+      # 构建到工作区内，便于上传报告（默认是仓库的兄弟目录）
+      BUILD_ROOT: ${{ github.workspace }}/build
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装系统依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake python3 libuv1-dev \
+            zlib1g-dev libssl-dev
+
+      - name: 缓存依赖前缀
+        uses: actions/cache@v4
+        with:
+          path: ~/install
+          key: linas-deps-${{ runner.os }}-${{ hashFiles('**/cmake/*.cmake') }}
+
+      - name: 准备依赖前缀
+        run: |
+          echo "INSTALL=$HOME/install"
+          ls "$HOME/install/include" 2>/dev/null | head || true
+
+      - name: 覆盖率门槛（合计 ≥55%，单文件 ≥20%）
+        run: bash scripts/coverage.sh --html
+
+      - name: 上传覆盖率报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linas-coverage
+          path: build/Linas/coverage/report.html
+          if-no-files-found: ignore

@@ -70,14 +70,21 @@ python3 scripts/check_csp.py
 ## 覆盖率（gcov，零外部依赖）
 
 ```bash
-bash scripts/coverage.sh            # 构建（Debug+--coverage）→ 跑单测+e2e → 文本报告
+bash scripts/coverage.sh            # 构建（Debug+--coverage）→ 跑单测+e2e → 报告 + 门槛
 bash scripts/coverage.sh --html     # 另生成 build/Linas/coverage/report.html
+bash scripts/coverage.sh --no-gate  # 只报告，不执行门槛检查
 SKIP_E2E=1 bash scripts/coverage.sh # 只跑单测（更快）
+MIN_TOTAL=60 MIN_FILE=30 bash scripts/coverage.sh   # 自定义门槛
 ```
 
 - 脚本会自动选用与 `g++` **同版本**的 `gcov-N`（版本不匹配时 gcov 会拒绝读取 `.gcno`）。
 - 报告按源文件列出「行覆盖」，按覆盖率升序、最差在前，末尾给合计与分档分布。
-- 当前基线：**7149/11409 = 62.7%**（35 个实现文件；106 单测 + 112 项 e2e 之后），已无 <30% 的文件。覆盖率低的主要是
+- **门槛（硬门禁）**：合计行覆盖率 < `MIN_TOTAL`（默认 55%）或任一文件 < `MIN_FILE`
+  （默认 20%）时以非 0 退出；`--no-gate` 仅报告。GitHub Actions 的 `coverage` job
+  每周一 03:00 UTC 定时跑 `coverage.sh --html`（也可手动触发），不达标即任务失败，
+  并归档 HTML 报告。
+- 当前基线：**11960/17218 = 69.5%**（44 个实现文件；159 单测 + 320 项 e2e 之后），
+  已无 <30% 的文件。覆盖率低的主要是
   `api_server.cpp` 的边角分支、`exif_parser`（薄封装）与 `backup/storage` 的
   运维分支；纯逻辑模块（`sql`/`bandwidth`/`share_access`/`metrics_bucket`/`event_bus`）为 100%。
   加入 WebDAV/SFTP 的 e2e 后，`share/webdav_share.cpp` 从 0% 提升到 55.4%。

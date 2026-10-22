@@ -6,11 +6,14 @@
 #   4) --html 时额外生成 build/Linas/coverage/report.html（自包含，无需 lcov/genhtml）。
 #
 # 用法：
-#   bash scripts/coverage.sh                 # 构建 + 测试 + 文本报告
+#   bash scripts/coverage.sh                 # 构建 + 测试 + 文本报告（默认执行门槛检查）
 #   bash scripts/coverage.sh --html          # 同时输出 HTML
 #   bash scripts/coverage.sh --no-test       # 只重新统计（复用已有 .gcda）
+#   bash scripts/coverage.sh --no-gate       # 只报告，不执行门槛检查
+#   MIN_TOTAL=55 MIN_FILE=20 bash scripts/coverage.sh   # 自定义门槛（默认 55% / 20%）
 #   SKIP_E2E=1 bash scripts/coverage.sh      # 只跑单测（更快）
 #
+# 门槛：合计行覆盖率 < MIN_TOTAL 或任一文件 < MIN_FILE 时以非 0 退出（硬门禁）。
 # 注意：覆盖率构建是 Debug + -O0，**不要**用它做性能/安装产物。
 set -u -o pipefail
 
@@ -20,15 +23,21 @@ BUILD_ROOT="${BUILD_ROOT:-$ROOT/../build}"
 BUILD="$BUILD_ROOT/Linas"
 HTML=0
 DO_TEST=1
+NO_GATE=0
 
 for arg in "$@"; do
     case "$arg" in
         --html) HTML=1 ;;
         --no-test) DO_TEST=0 ;;
-        -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
+        --no-gate) NO_GATE=1 ;;
+        -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
         *) echo "未知参数: $arg" >&2; exit 2 ;;
     esac
 done
+
+if [ "$NO_GATE" = "1" ]; then
+    export NO_GATE=1
+fi
 
 step() { printf '\n\033[1m== %s ==\033[0m\n' "$*"; }
 
@@ -142,6 +151,25 @@ for pct, _, _, _ in rows:
             counts[label] += 1
             break
 print("  分布: " + "，".join("%s %d 个" % (label, counts[label]) for _, label in buckets))
+
+# ---- 门槛（硬门禁）：合计与最差文件 ----
+if os.environ.get("NO_GATE", "0") != "1":
+    min_total = float(os.environ.get("MIN_TOTAL", "55") or 0)
+    min_file = float(os.environ.get("MIN_FILE", "20") or 0)
+    worst_pct, _, _, worst_name = rows[0]
+    failures = []
+    if total_pct < min_total:
+        failures.append("合计 %.1f%% < 门槛 %.1f%%" % (total_pct, min_total))
+    if min_file > 0 and worst_pct < min_file:
+        failures.append("最低文件 %s %.1f%% < 门槛 %.1f%%"
+                        % (worst_name, worst_pct, min_file))
+    if failures:
+        print("  \033[31m覆盖率门槛未通过：%s\033[0m" % "；".join(failures))
+        sys.exit(1)
+    print("  \033[32m覆盖率门槛通过\033[0m（合计 ≥ %.1f%%，单文件 ≥ %.1f%%）"
+          % (min_total, min_file))
+else:
+    print("  覆盖率门槛已跳过（--no-gate）")
 
 if want_html:
     out_dir = os.path.join(build, "coverage")
