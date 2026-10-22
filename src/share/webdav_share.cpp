@@ -74,6 +74,130 @@ fs::path PartPathOf(const fs::path& target) {
               + std::to_string(counter.fetch_add(1)) + "-" + target.filename().string());
 }
 
+/** p 是否等于 parent 或位于其下（按路径分量比较，避免 /a 匹配 /ab） */
+bool IsSameOrChild(const fs::path& parent, const fs::path& child) {
+    auto ip = parent.begin();
+    auto ic = child.begin();
+    for(; ip != parent.end(); ++ip, ++ic) {
+        if(ic == child.end() || *ip != *ic)
+            return false;
+    }
+    return true;
+}
+
+/** 共享根内判断：解析符号链接后仍须在 root 内；无法解析一律拒绝 */
+bool WithinRoot(const fs::path& root, const fs::path& path) {
+    std::error_code ec;
+    fs::path r = fs::weakly_canonical(root, ec);
+    if(ec || r.empty())
+        return false;
+    ec.clear();
+    fs::path p = fs::weakly_canonical(path, ec);
+    if(ec)
+        return false;                       // 悬空/异常链接不做猜测
+    return IsSameOrChild(r.lexically_normal(), p.lexically_normal());
+}
+
+/**
+ * 写入目标安全检查：目标本身不能是符号链接（含悬空链接），父目录的真实
+ * 路径必须在共享根内。防止经 SFTP 等渠道创建的越界软链被 WebDAV 写穿。
+ */
+bool SafeWriteTarget(const fs::path& root, const fs::path& target) {
+    std::error_code ec;
+    if(fs::is_symlink(target, ec))
+        return false;
+    return WithinRoot(root, target.parent_path());
+}
+
+/** 复制/移动暂存用的同目录点文件（媒体扫描器会跳过） */
+fs::path SiblingTempPath(const fs::path& target, const char* prefix) {
+    static std::atomic<uint64_t> counter{0};
+    const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
+    std::string name = target.filename().string();
+    if(name.size() > 60)
+        name.resize(60);
+    return target.parent_path() / (std::string(prefix) + std::to_string(now) + "-"
+           + std::to_string(counter.fetch_add(1)) + "-" + name);
+}
+
+/** 递归统计文件字节数（配额预检；不可读项按 0 计） */
+uint64_t TreeBytes(const fs::path& path) {
+    std::error_code ec;
+    if(!fs::exists(path, ec))
+        return 0;
+    if(fs::is_regular_file(path, ec))
+        return static_cast<uint64_t>(fs::file_size(path, ec));
+    uint64_t total = 0;
+    for(fs::recursive_directory_iterator it(path, fs::directory_options::skip_permission_denied,
+                                           ec), end;
+        it != end; it.increment(ec)) {
+        if(ec)
+            break;
+        std::error_code fec;
+        if(it->is_regular_file(fec)) {
+            const auto size = it->file_size(fec);
+            if(!fec)
+                total += static_cast<uint64_t>(size);
+        }
+    }
+    return total;
+}
+
+/**
+ * 服务端复制：先写到同目录暂存名，全部成功后再原子替换目标；目标已存在且
+ * 允许覆盖时，先把旧目标挪到另一个暂存名，复制成功后再删，失败则恢复。
+ * 这样过大的目录复制失败也不会留下半份内容或丢失原有文件。
+ */
+bool CopyTreeAtomic(const fs::path& from, const fs::path& to, bool overwrite) {
+    std::error_code ec;
+    if(!fs::exists(from, ec))
+        return false;
+    const bool toExists = fs::exists(to, ec);
+    if(toExists && !overwrite)
+        return false;
+    if(!to.has_parent_path() || !fs::is_directory(to.parent_path(), ec))
+        return false;                       // WebDAV：父集合不存在 → 409
+
+    const fs::path staging = SiblingTempPath(to, ".linas-part-copy-");
+    fs::remove_all(staging, ec);
+    ec.clear();
+    fs::copy(from, staging,
+             fs::copy_options::recursive | fs::copy_options::copy_symlinks, ec);
+    if(ec) {
+        std::error_code rmEc;
+        fs::remove_all(staging, rmEc);
+        return false;
+    }
+
+    fs::path old;
+    if(toExists) {
+        old = SiblingTempPath(to, ".linas-part-old-");
+        fs::remove_all(old, ec);
+        ec.clear();
+        fs::rename(to, old, ec);
+        if(ec) {
+            std::error_code rmEc;
+            fs::remove_all(staging, rmEc);
+            return false;
+        }
+    }
+    fs::rename(staging, to, ec);
+    if(ec) {
+        if(!old.empty()) {                   // 尽量恢复原目标
+            std::error_code backEc;
+            fs::rename(old, to, backEc);
+        }
+        std::error_code rmEc;
+        fs::remove_all(staging, rmEc);
+        return false;
+    }
+    if(!old.empty()) {
+        std::error_code rmEc;
+        fs::remove_all(old, rmEc);
+    }
+    return true;
+}
+
 /** 与目标内容相同则跳过写入（手机端重试上传的幂等处理） */
 bool SameAsExisting(const fs::path& target, const fs::path& temp) {
     std::error_code ec;
@@ -118,8 +242,8 @@ void CWebDavShare::Fill(const fs::path& fp, const std::string& vpath,
 bool CWebDavShare::Stat(const std::string& path, uvNetPlus::WebDav::CDavResource& out) {
     const ShareDef* share = nullptr;
     std::string rest;
-    if(!m_manager.Resolve(m_user, path, share, rest, "webdav"))
-        return false;
+    if(IsTrashVPath(path) || !m_manager.Resolve(m_user, path, share, rest, "webdav"))
+        return false;                       // 回收站只由回收站 API 管理
 
     if(share == nullptr) { // 共享列表根
         out.exists = true;
@@ -132,6 +256,8 @@ bool CWebDavShare::Stat(const std::string& path, uvNetPlus::WebDav::CDavResource
 
     fs::path fp = FsOf(*share, rest);
     std::error_code ec;
+    if(!WithinRoot(share->path, fp))
+        return false;
     if(!fs::exists(fp, ec))
         return false;
     Fill(fp, NormalizeVPath("/", path), out);
@@ -141,8 +267,8 @@ bool CWebDavShare::Stat(const std::string& path, uvNetPlus::WebDav::CDavResource
 bool CWebDavShare::List(const std::string& path, std::vector<uvNetPlus::WebDav::CDavResource>& out) {
     const ShareDef* share = nullptr;
     std::string rest;
-    if(!m_manager.Resolve(m_user, path, share, rest, "webdav"))
-        return false;
+    if(IsTrashVPath(path) || !m_manager.Resolve(m_user, path, share, rest, "webdav"))
+        return false;                       // 回收站只由回收站 API 管理
 
     if(share == nullptr) {
         for(const ShareDef* s : m_manager.SharesFor(m_user, "webdav")) {
@@ -161,10 +287,19 @@ bool CWebDavShare::List(const std::string& path, std::vector<uvNetPlus::WebDav::
     std::string base = NormalizeVPath("/", path);
     fs::path dir = FsOf(*share, rest);
     std::error_code ec;
-    if(!fs::is_directory(dir, ec))
+    if(!fs::is_directory(dir, ec) || !WithinRoot(share->path, dir))
         return false;
 
+    const std::string trashName = CShareTrash::TrashDirName();
     for(const auto& entry : fs::directory_iterator(dir, ec)) {
+        const std::string leaf = entry.path().filename().string();
+        if(!trashName.empty() && leaf == trashName)
+            continue;                       // 不暴露回收站
+        if(leaf.rfind(".linas-part-", 0) == 0)
+            continue;                       // 上传/复制暂存文件不列出
+        std::error_code lec;
+        if(entry.is_symlink(lec) && !WithinRoot(share->path, entry.path()))
+            continue;                       // 不列出指向共享外的符号链接
         std::string childVpath = (base == "/") ? ("/" + entry.path().filename().string())
                                                : (base + "/" + entry.path().filename().string());
         uvNetPlus::WebDav::CDavResource resource;
@@ -177,10 +312,14 @@ bool CWebDavShare::List(const std::string& path, std::vector<uvNetPlus::WebDav::
 bool CWebDavShare::Read(const std::string& path, std::string& out) {
     const ShareDef* share = nullptr;
     std::string rest;
-    if(!m_manager.Resolve(m_user, path, share, rest, "webdav") || share == nullptr)
+    if(IsTrashVPath(path)
+       || !m_manager.Resolve(m_user, path, share, rest, "webdav") || share == nullptr)
         return false;
 
-    std::ifstream in(FsOf(*share, rest), std::ios::binary);
+    const fs::path fp = FsOf(*share, rest);
+    if(!WithinRoot(share->path, fp))
+        return false;
+    std::ifstream in(fp, std::ios::binary);
     if(!in)
         return false;
     std::ostringstream buffer;
@@ -194,11 +333,16 @@ bool CWebDavShare::ReadRange(const std::string& path, uint64_t offset, uint64_t 
     out.clear();
     const ShareDef* share = nullptr;
     std::string rest;
-    if(!m_manager.Resolve(m_user, path, share, rest, "webdav") || share == nullptr) {
+    if(IsTrashVPath(path)
+       || !m_manager.Resolve(m_user, path, share, rest, "webdav") || share == nullptr) {
         m_lastError = "无权访问";
         return false;
     }
     const fs::path fp = FsOf(*share, rest);
+    if(!WithinRoot(share->path, fp)) {
+        m_lastError = "无权访问";
+        return false;
+    }
     std::ifstream in(fp, std::ios::binary);
     if(!in) {
         m_lastError = "无法打开文件";
@@ -223,6 +367,8 @@ bool CWebDavShare::Write(const std::string& path, std::string_view data) {
         return false;
 
     fs::path fp = FsOf(*share, rest);
+    if(!SafeWriteTarget(share->path, fp))
+        return false;
     std::error_code ec;
     if(fp.has_parent_path())
         fs::create_directories(fp.parent_path(), ec);
@@ -266,6 +412,8 @@ bool CWebDavShare::BeginPut(const std::string& path, uint64_t contentLength,
         return false;
 
     const fs::path fp = FsOf(*share, rest);
+    if(!SafeWriteTarget(share->path, fp))
+        return false;
     std::error_code ec;
     if(fs::is_directory(fp, ec))
         return false;                       // 目标是目录：交给默认路径报错
@@ -365,7 +513,10 @@ bool CWebDavShare::MkCol(const std::string& path) {
         return false;
 
     std::error_code ec;
-    return fs::create_directory(FsOf(*share, rest), ec) && !ec;
+    const fs::path fp = FsOf(*share, rest);
+    if(!SafeWriteTarget(share->path, fp))
+        return false;
+    return fs::create_directory(fp, ec) && !ec;
 }
 
 bool CWebDavShare::Remove(const std::string& path) {
@@ -374,6 +525,9 @@ bool CWebDavShare::Remove(const std::string& path) {
     if(!m_manager.Resolve(m_user, path, share, rest, "webdav") || share == nullptr
        || rest.empty() || !m_manager.CanWrite(m_user, *share, "webdav") || IsTrashVPath(path))
         return false; // 不允许删除共享根
+
+    if(!WithinRoot(share->path, FsOf(*share, rest).parent_path()))
+        return false;                       // 父目录经符号链接指向共享外
 
     if(m_manager.TrashOrDelete(*share, rest, m_lastError))
         return true;
@@ -384,25 +538,44 @@ bool CWebDavShare::Copy(const std::string& src, const std::string& dst, bool ove
     const ShareDef* srcShare = nullptr;
     const ShareDef* dstShare = nullptr;
     std::string srcRest, dstRest;
-    // 目的端按 webdav 服务白名单判定（否则可把数据搬进未授权 webdav 的共享）
+    // 源/目的都按 webdav 服务白名单判定；回收站只由回收站 API 管理
     if(!m_manager.Resolve(m_user, src, srcShare, srcRest, "webdav") || srcShare == nullptr
        || !m_manager.Resolve(m_user, dst, dstShare, dstRest, "webdav") || dstShare == nullptr
-       || !m_manager.CanWrite(m_user, *dstShare, "webdav") || IsTrashVPath(dst))
+       || !m_manager.CanWrite(m_user, *dstShare, "webdav")
+       || IsTrashVPath(src) || IsTrashVPath(dst))
         return false;
 
-    fs::path from = FsOf(*srcShare, srcRest);
-    fs::path to = FsOf(*dstShare, dstRest);
+    const fs::path from = FsOf(*srcShare, srcRest);
+    const fs::path to = FsOf(*dstShare, dstRest);
     std::error_code ec;
-    if(!fs::exists(from, ec))
+    if(!fs::exists(from, ec) || !WithinRoot(srcShare->path, from))
         return false;
-    if(fs::exists(to, ec) && !overwrite)
+    if(!SafeWriteTarget(dstShare->path, to))
         return false;
 
-    fs::copy_options options = fs::copy_options::recursive;
-    if(overwrite)
-        options |= fs::copy_options::overwrite_existing;
-    fs::copy(from, to, options, ec);
-    return !ec;
+    // 规范化后检查源/目标不能相同或互相包含（避免复制进自身/覆盖祖先）
+    std::error_code cec;
+    const fs::path fromC = fs::weakly_canonical(from, cec);
+    if(cec)
+        return false;
+    const fs::path toC = fs::weakly_canonical(to, cec);
+    if(cec)
+        return false;
+    if(IsSameOrChild(fromC, toC) || IsSameOrChild(toC, fromC))
+        return false;
+
+    // 配额：复制会增加目标卷与用户占用
+    const uint64_t bytes = TreeBytes(from);
+    if(bytes > 0) {
+        std::string quotaError;
+        if(!m_manager.CheckQuota(to.string(), bytes, quotaError)
+           || !m_manager.CheckUserQuota(m_user, bytes, quotaError)) {
+            LINAS_WARN("WebDAV: 拒绝复制 %s -> %s（%s）", src.c_str(), dst.c_str(),
+                       quotaError.c_str());
+            return false;
+        }
+    }
+    return CopyTreeAtomic(from, to, overwrite);
 }
 
 bool CWebDavShare::Move(const std::string& src, const std::string& dst, bool overwrite) {
@@ -411,29 +584,93 @@ bool CWebDavShare::Move(const std::string& src, const std::string& dst, bool ove
     std::string srcRest, dstRest;
     if(!m_manager.Resolve(m_user, src, srcShare, srcRest, "webdav") || srcShare == nullptr
        || !m_manager.Resolve(m_user, dst, dstShare, dstRest, "webdav") || dstShare == nullptr
-       || !m_manager.CanWrite(m_user, *dstShare, "webdav") || IsTrashVPath(dst))
-        return false;
+       || !m_manager.CanWrite(m_user, *dstShare, "webdav")
+       || srcRest.empty() || IsTrashVPath(src) || IsTrashVPath(dst))
+        return false;                       // 不允许移动共享根/回收站
 
-    fs::path from = FsOf(*srcShare, srcRest);
-    fs::path to = FsOf(*dstShare, dstRest);
+    const fs::path from = FsOf(*srcShare, srcRest);
+    const fs::path to = FsOf(*dstShare, dstRest);
     std::error_code ec;
-    if(!fs::exists(from, ec))
+    if(!fs::exists(from, ec) || !WithinRoot(srcShare->path, from))
         return false;
-    if(fs::exists(to, ec)) {
-        if(!overwrite)
-            return false;
-        fs::remove_all(to, ec);
-    }
-    if(to.has_parent_path())
-        fs::create_directories(to.parent_path(), ec);
+    if(!SafeWriteTarget(dstShare->path, to))
+        return false;
+    if(!to.has_parent_path() || !fs::is_directory(to.parent_path(), ec))
+        return false;                       // 父集合不存在 → 409
 
-    fs::rename(from, to, ec);
-    if(ec) {
+    std::error_code cec;
+    const fs::path fromC = fs::weakly_canonical(from, cec);
+    if(cec)
+        return false;
+    const fs::path toC = fs::weakly_canonical(to, cec);
+    if(cec)
+        return false;
+    if(IsSameOrChild(fromC, toC) || IsSameOrChild(toC, fromC))
+        return false;
+
+    const bool toExists = fs::exists(to, ec);
+    if(toExists && !overwrite)
+        return false;
+
+    // 覆盖：先把旧目标挪到暂存名，失败时恢复；同卷 rename 原子完成
+    fs::path old;
+    if(toExists) {
+        old = SiblingTempPath(to, ".linas-part-old-");
+        fs::remove_all(old, ec);
         ec.clear();
-        fs::copy(from, to, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+        fs::rename(to, old, ec);
         if(ec)
             return false;
-        fs::remove_all(from, ec);
+    }
+
+    ec.clear();
+    fs::rename(from, to, ec);
+    if(ec) {
+        const bool crossDevice = (ec == std::errc::cross_device_link);
+        ec.clear();
+        if(!crossDevice) {
+            if(!old.empty()) {
+                std::error_code backEc;
+                fs::rename(old, to, backEc);
+            }
+            return false;
+        }
+        // 跨卷：复制 + 删除源；先确认目标卷有足够空间（用户配额净增为 0）
+        const uint64_t bytes = TreeBytes(from);
+        if(bytes > 0) {
+            std::string quotaError;
+            if(!m_manager.CheckQuota(to.string(), bytes, quotaError)) {
+                LINAS_WARN("WebDAV: 拒绝跨卷移动 %s -> %s（%s）", src.c_str(), dst.c_str(),
+                           quotaError.c_str());
+                if(!old.empty()) {
+                    std::error_code backEc;
+                    fs::rename(old, to, backEc);
+                }
+                return false;
+            }
+        }
+        if(!CopyTreeAtomic(from, to, false)) {
+            if(!old.empty()) {
+                std::error_code backEc;
+                fs::rename(old, to, backEc);
+            }
+            return false;
+        }
+        std::error_code rmEc;
+        fs::remove_all(from, rmEc);
+        if(rmEc) {
+            LINAS_WARN("WebDAV: 移动后删除源失败 %s（%s）", from.string().c_str(),
+                       rmEc.message().c_str());
+            if(!old.empty()) {
+                std::error_code re;
+                fs::remove_all(old, re);
+            }
+            return false;
+        }
+    }
+    if(!old.empty()) {
+        std::error_code rmEc;
+        fs::remove_all(old, rmEc);
     }
     return true;
 }

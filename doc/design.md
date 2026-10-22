@@ -92,7 +92,7 @@ Run(): 各模块 Init → 各模块 Start → uv_run() → 各模块 Stop → �
 | media | `linas_media` | 目录扫描、文件签名识别（图片 jpg/png/bmp/tif/gif/webp/heic/avif；视频 avi/mp4/mov/mpeg/flv/webm/mkv/3gp；音频 mp3/flac/wav/ogg/aac/m4a）、EXIF（拍摄时间/GPS）、音视频时长、增量索引、缩略图（ffmpeg） | 可用 |
 | storage | `linas_storage` | 磁盘/挂载点发现与容量统计 + 存储池/卷管理（建/删/改名/换池、软配额，持久化于 sqlite）+ SMART 健康后台采样与缓存 | 可用 |
 | auth | `linas_auth` | 用户表、`SHA1(salt+password)` 口令 + NT 哈希（SMB 用）、管理员初始化、内存会话（登录/校验/注销） | 可用 |
-| share | `linas_share` | FTP + WebDAV + SFTP + SMB2 服务端（浏览/下载/上传/改名/增删/复制/移动，路径限定在共享根内） | 可用 |
+| share | `linas_share` | FTP + WebDAV + SFTP + SMB2 服务端（浏览/下载/上传/改名/增删/复制/移动，复制/移动原子替换，路径与软链限定在共享根内） | 可用 |
 | webapi | `linas_webapi` | REST API + 令牌鉴权/角色授权 + 静态前端托管 + WebSocket 进度推送 | 可用 |
 | backup | `linas_backup` | 多任务备份/同步（任务持久化于 DB、周期调度、后台线程执行、镜像模式、执行结果回写 + 事件推送） | 可用 |
 | video | `linas_video` | 影视/音乐库：目录解析（电影/剧集/歌手-专辑）、NFO 与本地海报、刮削（TMDB/Bangumi）、按需在线转码（fMP4）、播放进度与连播 | 可用 |
@@ -470,6 +470,14 @@ after 阶段回事件循环写库并发布 `backup.task` 事件（start/done/err
 - **WebDAV 鉴权**：请求进入前由 `AuthHandler` 做 Basic 认证并在写入类方法
   （PUT/DELETE/MKCOL/COPY/MOVE/PROPPATCH/LOCK）上预判权限，越权返回 403，
   不可见路径返回 404，未认证返回 401。
+- **WebDAV 复制/移动与符号链接边界**：COPY/MOVE 的源/目的共享均按 `services`
+  白名单解析，目的端须可写；父集合不存在返回 409，源/目标相同或互相包含拒绝，
+  回收站路径一律拒绝且不在列表中暴露。复制先写同目录 `.linas-part-copy-*` 暂存，
+  全部成功后再原子替换（旧目标先挪到 `.linas-part-old-*`，失败恢复），因此覆盖是
+  「替换」而不是 `fs::copy` 默认的「合并/复制到目录内」。目录复制用
+  `copy_symlinks` 保留链接，不跟随链接读共享外内容；`Stat`/`Read`/`List`/写入路径
+  统一做 `weakly_canonical` 边界检查，越界/悬空软链不列出、不可读、不可写、不可删，
+  防止经 SFTP 创建的软链跨协议读到共享外文件。复制前按目标卷与用户配额预检。
 - **拒绝访问的语义**：FTP、WebDAV、SFTP 与 SMB 都以共享为单位做访问与写入控制
   （SMB 只读共享的写入/删除/建目录在服务端返回 ACCESS_DENIED）。
 - **TLS**：`[Share] tls=true` + 证书/私钥时，WebDAV 走 **HTTPS-WebDAV**（完整可用），
@@ -1177,7 +1185,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - `SendJson/SendBinary/SendHtml` 与流式响应（文件 Range、转码、字幕、ZIP、301）
   都显式追加安全头；`SetSecurityHeaders()` 在请求入口兜底（覆盖 `/metrics` 与 HTTP/2）。
 - 自动化：`scripts/check_csp.py` 静态检查内联脚本/事件与头定义；e2e 校验首页/JSON
-  的 nosniff/DENY/Referrer/CSP（当前 343 项）。
+  的 nosniff/DENY/Referrer/CSP（当前 368 项）。
 
 ### Web 深色主题
 
@@ -1457,7 +1465,7 @@ cmake --build build/Linas      # 不加 -j
 ## 11. 后续路线图
 
 > 已完成项不再列在此处（见各章节与提交记录）。当前自动化回归：`bash scripts/ci.sh`
-> （uvnetplus 141 用例 + Linas 单测 159 + e2e 343 项 + 通知 8 项 + 前端冒烟 12 页
+> （uvnetplus 141 用例 + Linas 单测 159 + e2e 368 项 + 通知 8 项 + 前端冒烟 12 页
 > + 前端交互 228 项 + 接口文档覆盖检查 117/117）。
 
 - **工程化**：单元测试框架/159 用例、e2e 冒烟（含通知通道）、`scripts/ci.sh`、
@@ -1465,7 +1473,7 @@ cmake --build build/Linas      # 不加 -j
   抓住未声明变量这类只在浏览器暴露的缺陷）、
   pre-push 钩子、GitHub Actions 模板、systemd 与安装脚本、schema 版本、
   首次启动引导、`doc/api.md` 与覆盖校验 均已落地。
-  覆盖率统计与硬门禁（`scripts/coverage.sh`：合计 ≥55%、单文件 ≥20%，当前 69.9%，
+  覆盖率统计与硬门禁（`scripts/coverage.sh`：合计 ≥55%、单文件 ≥20%，当前 70.0%，
   无 <30% 文件；`--no-gate` 仅报告）、发行包（`scripts/package.sh`）、前端静态一致性
   检查均已落地；GitHub Actions 每周一 03:00 UTC 定时跑覆盖率并归档 HTML 报告。
   后续：SMB e2e（需 `impacket`）。
