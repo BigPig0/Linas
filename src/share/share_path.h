@@ -69,4 +69,44 @@ inline std::filesystem::path ToFsPath(const std::string& root, const std::string
     return std::filesystem::path(root) / normalized.substr(1);
 }
 
+/**
+ * a 是否等于 b 或位于其下（按路径分量比较，避免 /a 匹配 /ab）。
+ */
+inline bool IsSameOrChildPath(const std::filesystem::path& parent,
+                              const std::filesystem::path& child) {
+    auto ip = parent.begin();
+    auto ic = child.begin();
+    for(; ip != parent.end(); ++ip, ++ic) {
+        if(ic == child.end() || *ip != *ic)
+            return false;
+    }
+    return true;
+}
+
+/**
+ * 解析符号链接后 path 是否仍在 root 内。
+ *
+ * 多协议（FTP/WebDAV）统一用它阻断共享内软链把读写带到共享外；无法解析
+ * （悬空/权限等）一律拒绝，避免因解析失败而放行。
+ */
+inline bool IsPathWithinRoot(const std::string& root, const std::filesystem::path& path) {
+    std::error_code ec;
+    std::filesystem::path r = std::filesystem::weakly_canonical(std::filesystem::path(root), ec);
+    if(ec || r.empty())
+        return false;
+    ec.clear();
+    std::filesystem::path p = std::filesystem::weakly_canonical(path, ec);
+    if(ec)
+        return false;
+    return IsSameOrChildPath(r.lexically_normal(), p.lexically_normal());
+}
+
+/** 写路径安全检查：父目录真实路径在根内，目标本身不是符号链接（含悬空链接）。 */
+inline bool IsSafeWritePath(const std::string& root, const std::filesystem::path& path) {
+    std::error_code ec;
+    if(std::filesystem::is_symlink(path, ec))
+        return false;
+    return IsPathWithinRoot(root, path.parent_path());
+}
+
 } // namespace linas

@@ -705,11 +705,14 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
 
     // 解析当前路径 -> 文件系统路径
     auto fsPathOf = [&](const std::string& vpath, const ShareDef*& share, std::string& rest) -> fs::path {
-        if(!Resolve(session.user, vpath, share, rest, "ftp"))
+        if(IsTrashVPath(vpath) || !Resolve(session.user, vpath, share, rest, "ftp"))
             return {};
         if(share == nullptr)
             return {};
-        return ToFsPath(share->path, rest.empty() ? "/" : ("/" + rest));
+        const fs::path p = ToFsPath(share->path, rest.empty() ? "/" : ("/" + rest));
+        if(!IsPathWithinRoot(share->path, p))     // 软链不得把访问带出共享
+            return {};
+        return p;
     };
 
     switch(msg.cmd) {
@@ -742,6 +745,10 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
             std::string target = msg.cmd == Cmd::CDUP
                 ? NormalizeVPath(session.cwd, "..")
                 : NormalizeVPath(session.cwd, msg.cmdParam);
+            if(IsTrashVPath(target)) {
+                response.Reject("目录不存在");   // 回收站只由回收站 API 管理
+                break;
+            }
 
             const ShareDef* share = nullptr;
             std::string rest;
@@ -755,7 +762,8 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
                 break;
             }
             std::error_code ec;
-            if(fs::is_directory(ToFsPath(share->path, rest.empty() ? "/" : ("/" + rest)), ec)) {
+            const fs::path dir = ToFsPath(share->path, rest.empty() ? "/" : ("/" + rest));
+            if(fs::is_directory(dir, ec) && IsPathWithinRoot(share->path, dir)) {
                 session.cwd = target;
                 response.Accept(target);
             } else {
@@ -783,12 +791,22 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
             } else {
                 fs::path dir = ToFsPath(share->path, rest.empty() ? "/" : ("/" + rest));
                 std::error_code ec;
-                if(!fs::is_directory(dir, ec)) {
+                if(IsTrashVPath(target) || !fs::is_directory(dir, ec)
+                   || !IsPathWithinRoot(share->path, dir)) {
                     response.Reject("目录不存在");
                     break;
                 }
-                for(const auto& entry : fs::directory_iterator(dir, ec))
+                const std::string trashName = CShareTrash::TrashDirName();
+                for(const auto& entry : fs::directory_iterator(dir, ec)) {
+                    const std::string leaf = entry.path().filename().string();
+                    if((!trashName.empty() && leaf == trashName)
+                       || leaf.rfind(".linas-part-", 0) == 0)
+                        continue;                    // 不列出回收站/上传暂存
+                    std::error_code lec;
+                    if(entry.is_symlink(lec) && !IsPathWithinRoot(share->path, entry.path()))
+                        continue;                    // 不列出越界软链
                     listing += FileLine(entry);
+                }
             }
             response.WriteData(listing);
             response.EndData();
@@ -838,7 +856,7 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
             const std::string vpath = NormalizeVPath(session.cwd, msg.cmdParam);
             fs::path file = fsPathOf(vpath, share, rest);
             if(file.empty() || share == nullptr || !CanWrite(session.user, *share, "ftp")
-               || IsTrashVPath(vpath)) {
+               || IsTrashVPath(vpath) || !IsSafeWritePath(share->path, file)) {
                 response.Reject("无写入权限");
                 break;
             }
@@ -976,6 +994,7 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
             // 源与目标都必须在可写共享内，且都不是回收站目录
             if(!from.empty() && !to.empty() && fromShare != nullptr && toShare != nullptr
                && CanWrite(session.user, *fromShare, "ftp")
+               && IsSafeWritePath(toShare->path, to)
                && CanWrite(session.user, *toShare, "ftp")
                && !IsTrashVPath(session.renameFrom) && !IsTrashVPath(toVpath)) {
                 fs::rename(from, to, ec);
