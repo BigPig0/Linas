@@ -304,6 +304,7 @@ def main():
     ftp_port = free_port()
     dav_port = free_port()
     sftp_port = free_port()
+    smb_port = free_port()
     conf_path = os.path.join(work, "linas.conf")
 
     template = open(args.conf, encoding="utf-8").read()
@@ -319,7 +320,7 @@ def main():
         ("sftpPort=2022", "sftpPort=%d" % sftp_port),
         ("uploadQueue=./data/media-queue.txt", "uploadQueue=%s/media-queue.txt" % work),
         ("scanInterval=300", "scanInterval=3600"),
-        ("smbPort=1445", "smbPort=0"),
+        ("smbPort=1445", "smbPort=%d" % smb_port),
         ("path=./share/public", "path=" + media),
         ("shares=public,private,inbox", "shares=public,inbox,restricted"),
         ("root=./files", "root=%s/files" % work),
@@ -413,6 +414,7 @@ def main():
             check(wait_port(ftp_port), "linas-share FTP 监听 %d" % ftp_port)
             check(wait_port(dav_port), "linas-share WebDAV 监听 %d" % dav_port)
             check(wait_port(sftp_port), "linas-share SFTP 监听 %d" % sftp_port)
+            check(wait_port(smb_port), "linas-share SMB 监听 %d" % smb_port)
         if FAILED:
             return 1
 
@@ -2109,7 +2111,30 @@ def main():
                     roots = sftp.listdir("/")
                     check(any("media" in n for n in roots), "SFTP 根列出共享挂载点")
                     mount = next(n for n in roots if "media" in n)
-                    check("docs" in sftp.listdir("/" + mount), "SFTP 列出共享内容")
+                    mount_names = sftp.listdir("/" + mount)
+                    check("docs" in mount_names, "SFTP 列出共享内容")
+                    check(".linas-trash" not in mount_names, "SFTP 列表不暴露回收站")
+                    part = os.path.join(media, ".linas-part-sftp-hidden")
+                    with open(part, "wb") as fh:
+                        fh.write(b"sftp-part-secret")
+                    mount_names = sftp.listdir("/" + mount)
+                    check(".linas-part-sftp-hidden" not in mount_names,
+                          "SFTP 列表不暴露临时文件")
+                    trash_read = False
+                    try:
+                        sftp.listdir("/%s/.linas-trash" % mount)
+                        trash_read = True
+                    except Exception:
+                        pass
+                    check(not trash_read, "SFTP 不能进入回收站")
+                    part_read = False
+                    try:
+                        with sftp.open("/%s/.linas-part-sftp-hidden" % mount, "rb") as fh:
+                            part_read = bool(fh.read(64))
+                    except Exception:
+                        pass
+                    check(not part_read, "SFTP 不能读取临时文件")
+                    os.unlink(part)
                     data = b"sftp-payload-" + b"z" * 512
                     remote = "/%s/sftp_put.txt" % mount
                     with sftp.open(remote, "wb") as fh:
@@ -2182,10 +2207,111 @@ def main():
                 except Exception as exc:                 # noqa: BLE001
                     check(False, "SFTP 用例异常: %s" % exc)
 
+        # ---- SMB（impacket；未安装则跳过）----
+        try:
+            from impacket.smbconnection import SMBConnection
+        except ImportError:
+            SMBConnection = None
+        if SMBConnection is None:
+            log("跳过 SMB（缺少 impacket）")
+        else:
+            conn = None
+            try:
+                conn = SMBConnection("127.0.0.1", "127.0.0.1",
+                                     sess_port=smb_port, timeout=10)
+                conn.login("admin", current_password)
+                check(True, "SMB 登录")
+
+                # 回收站：列表不可见、不可读写（本地预置探针文件）
+                trash_dir = os.path.join(media, ".linas-trash")
+                os.makedirs(trash_dir, exist_ok=True)
+                probe = os.path.join(trash_dir, "smb_probe.txt")
+                with open(probe, "w", encoding="utf-8") as fh:
+                    fh.write("smb-trash-probe\n")
+                names = [e.get_longname() for e in conn.listPath("public", "*")]
+                check(".linas-trash" not in names, "SMB 列表不暴露回收站")
+                trash_read = False
+                try:
+                    buf = io.BytesIO()
+                    conn.getFile("public", ".linas-trash/smb_probe.txt", buf.write)
+                    trash_read = True
+                except Exception:
+                    pass
+                check(not trash_read, "SMB 不能读取回收站")
+                trash_write = False
+                try:
+                    conn.putFile("public", ".linas-trash/smb_evil.txt",
+                                 io.BytesIO(b"evil").read)
+                    trash_write = True
+                except Exception:
+                    pass
+                check(not trash_write
+                      and not os.path.exists(os.path.join(trash_dir, "smb_evil.txt")),
+                      "SMB 不能写入回收站")
+                os.unlink(probe)
+
+                # 正常上传 / 下载 / 删除（删除进回收站）
+                conn.putFile("public", "smb_ok.txt", io.BytesIO(b"smb-ok").read)
+                check(os.path.exists(os.path.join(media, "smb_ok.txt")), "SMB 上传落盘")
+                buf = io.BytesIO()
+                conn.getFile("public", "smb_ok.txt", buf.write)
+                check(buf.getvalue() == b"smb-ok", "SMB 下载内容一致")
+                conn.deleteFile("public", "smb_ok.txt")
+                check(not os.path.exists(os.path.join(media, "smb_ok.txt")),
+                      "SMB 删除进回收站")
+
+                # 本地预置越界软链：列表不显示，读/写/进目录都拒绝
+                outside_smb = os.path.join(work, "outside_smb.txt")
+                with open(outside_smb, "w", encoding="utf-8") as fh:
+                    fh.write("smb-outside\n")
+                link = os.path.join(media, "smb_escape_link")
+                dlink = os.path.join(media, "smb_escape_dir")
+                os.symlink(outside_smb, link)
+                os.symlink(external, dlink)
+                names = [e.get_longname() for e in conn.listPath("public", "*")]
+                check("smb_escape_link" not in names and "smb_escape_dir" not in names,
+                      "SMB 列表不暴露越界软链")
+                leaked = False
+                try:
+                    buf = io.BytesIO()
+                    conn.getFile("public", "smb_escape_link", buf.write)
+                    leaked = b"smb-outside" in buf.getvalue()
+                except Exception:
+                    pass
+                check(not leaked, "SMB 不跟随越界软链读取")
+                wrote = False
+                try:
+                    conn.putFile("public", "smb_escape_link",
+                                 io.BytesIO(b"pwned").read)
+                    wrote = True
+                except Exception:
+                    pass
+                with open(outside_smb, encoding="utf-8") as fh:
+                    check(not wrote and fh.read() == "smb-outside\n",
+                          "SMB 不能经越界软链写入")
+                dir_ok = False
+                try:
+                    conn.listPath("public", "smb_escape_dir/*")
+                    dir_ok = True
+                except Exception:
+                    pass
+                check(not dir_ok, "SMB 不能进入越界软链目录")
+                os.unlink(link)
+                os.unlink(dlink)
+                os.unlink(outside_smb)
+            except Exception as exc:                     # noqa: BLE001
+                check(False, "SMB 用例异常: %s" % exc)
+            finally:
+                try:
+                    if conn is not None:
+                        conn.logoff()
+                except Exception:
+                    pass
+
         # ---- HTTPS（管理面 TLS + 纯 HTTP 跳转端口）----
         if shutil.which("openssl"):
             # 端口去重：free_port 关闭后端口可能被重复分配
-            used_ports = {web_port, ftp_port, dav_port, sftp_port}
+            used_ports = {web_port, ftp_port, dav_port, sftp_port, smb_port}
 
             def alloc_port():
                 while True:

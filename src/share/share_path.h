@@ -63,6 +63,21 @@ inline bool IsTrashVPath(const std::string& vpath) {
     return false;
 }
 
+/**
+ * 虚拟路径是否包含内部临时文件分量（`.linas-part-*`）。
+ * 上传/复制的暂存文件只供协议内部使用，列表与直接访问都应隐藏。
+ */
+inline bool IsInternalVPath(const std::string& vpath) {
+    const std::string normalized = NormalizeVPath("/", vpath);
+    std::stringstream ss(normalized);
+    std::string seg;
+    while(std::getline(ss, seg, '/')) {
+        if(seg.rfind(".linas-part-", 0) == 0)
+            return true;
+    }
+    return false;
+}
+
 /** 由共享根目录与虚拟路径得到实际文件系统路径（已确保不越出根）。 */
 inline std::filesystem::path ToFsPath(const std::string& root, const std::string& vpath) {
     std::string normalized = NormalizeVPath("/", vpath);
