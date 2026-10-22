@@ -1,6 +1,9 @@
 #include "transcoder.h"
 
 #include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <thread>
 #include <vector>
 
@@ -20,6 +23,8 @@ extern "C" {
 }
 
 #endif
+
+namespace fs = std::filesystem;
 
 namespace linas {
 
@@ -272,6 +277,55 @@ std::shared_ptr<CTranscodeSession> CTranscodeSession::Create(const std::string& 
     session->m_options = options;
     return session;
 #endif
+}
+
+bool CTranscodeSession::RunToFile(const std::string& source, const std::string& output,
+                                  const Options& options, std::string& error) {
+    error.clear();
+    auto session = Create(source, options, error);
+    if(!session)
+        return false;
+    session->Start();
+
+    const fs::path outPath(output);
+    std::ofstream out(outPath, std::ios::binary | std::ios::trunc);
+    if(!out.is_open()) {
+        session->Cancel();
+        error = "无法写入目标文件";
+        return false;
+    }
+
+    bool ok = true;
+    for(;;) {
+        Chunk chunk = session->Take(1 << 20);
+        if(!chunk.data.empty()) {
+            out.write(chunk.data.data(), static_cast<std::streamsize>(chunk.data.size()));
+            if(!out.good()) {
+                session->Cancel();
+                error = "写入目标文件失败（磁盘满？）";
+                ok = false;
+                break;
+            }
+        }
+        if(chunk.finished) {
+            if(!chunk.error.empty()) {
+                error = chunk.error;
+                ok = false;
+            }
+            break;
+        }
+        // Take() 不阻塞：短暂休眠等待编码线程产出下一段
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    out.close();
+    if(!ok || !out.good()) {
+        if(error.empty())
+            error = "写入目标文件失败";
+        std::error_code ec;
+        fs::remove(outPath, ec);                  // 不留下半成品
+        return false;
+    }
+    return true;
 }
 
 #ifdef LINAS_HAS_FFMPEG

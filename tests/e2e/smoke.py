@@ -570,6 +570,44 @@ def main():
             check(done, "转封装输出已生成")
             check(os.path.basename(out) != os.path.basename(remux_src)
                   and os.path.exists(remux_src), "不覆盖源文件")
+            # 等复制任务结束（同一源文件同时只允许一个任务）
+            for _ in range(50):
+                time.sleep(0.1)
+                active = json.loads(
+                    http("GET", base + "/api/media/remux", token=token)[1]).get("active", [])
+                if remux_src not in active:
+                    break
+
+            # ---- 可选压缩：复用在线转码管线（libx264 + AAC → fMP4 文件）----
+            code, body, _ = http("POST", base + "/api/media/remux", token=token,
+                                 data={"path": remux_src, "compress": True,
+                                       "maxHeight": 0, "videoBitrateKbps": 400,
+                                       "audioBitrateKbps": 64})
+            check(code == 202 and json.loads(body).get("compress") is True,
+                  "提交压缩任务")
+            comp = json.loads(body).get("output", "")
+            comp_done = False
+            for _ in range(150):
+                time.sleep(0.2)
+                if comp and os.path.exists(comp) and os.path.getsize(comp) > 0:
+                    active = json.loads(
+                        http("GET", base + "/api/media/remux", token=token)[1]).get("active", [])
+                    if remux_src not in active:
+                        comp_done = True
+                        break
+            check(comp_done and ".compressed" in os.path.basename(comp),
+                  "压缩输出已生成（后台任务完成）")
+            head = b""
+            try:
+                with open(comp, "rb") as fh:
+                    head = fh.read(12)
+            except OSError:
+                pass
+            check(len(head) >= 8 and head[4:8] == b"ftyp", "压缩输出是 mp4 容器")
+            check(os.path.exists(remux_src), "压缩不覆盖源文件")
+            code, _, _ = http("POST", base + "/api/media/remux", token=token,
+                              data={"path": remux_src, "compress": True, "maxHeight": 9999})
+            check(code == 400, "压缩参数越界被拒")
 
         # ---- 媒体票据：URL 里只用短时票据，不用长期令牌 ----
         code, body, _ = http("POST", base + "/api/ticket", token=token, data={})

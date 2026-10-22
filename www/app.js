@@ -2917,6 +2917,7 @@ function openLightbox(index) {
   if (f.kind === 'video') {
     stage.innerHTML = `<div class="lb-video"><video src="${esc(src)}" controls autoplay playsinline></video>` +
       `<div class="lb-remux"><button id="lbRemux">生成兼容 mp4（转封装，不重新编码）</button>` +
+      `<button id="lbCompress">压缩为 H.264 720p（较慢）</button>` +
       `<span class="muted" id="lbRemuxHint"></span></div></div>`;
   } else if (f.kind === 'audio') {
     stage.innerHTML = `<div class="lb-audio"><div class="lb-audio-name">${esc(f.name)}</div>` +
@@ -2926,19 +2927,26 @@ function openLightbox(index) {
   }
   overlay.querySelector('.lb-caption').textContent = lightboxCaption(f, index, items.length);
   for (const url of lightboxNeighborUrls(items, index)) preloadImage(url);
-  const remuxBtn = overlay.querySelector('#lbRemux');
-  if (remuxBtn) remuxBtn.onclick = async () => {
+  const submitRemux = async (compress) => {
     const hint = overlay.querySelector('#lbRemuxHint');
-    if (hint) hint.textContent = '已提交后台处理…';
+    if (hint) hint.textContent = compress ? '已提交压缩任务…' : '已提交后台处理…';
     try {
+      const body = { path: f.path };
+      if (compress) body.compress = true;         // 服务端默认 720p / 2Mbps / 128kbps
       const r = await (await api('/api/media/remux', { method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: f.path }) })).json();
-      if (hint) hint.textContent = '后台处理中，完成后将出现在媒体库：' + (r.output || '');
+        body: JSON.stringify(body) })).json();
+      if (hint) hint.textContent = (compress
+        ? '压缩中（较慢），完成后将出现在媒体库：'
+        : '后台处理中，完成后将出现在媒体库：') + (r.output || '');
     } catch (e) {
       if (hint) hint.textContent = '提交失败：' + e;
     }
   };
+  const remuxBtn = overlay.querySelector('#lbRemux');
+  if (remuxBtn) remuxBtn.onclick = () => submitRemux(false);
+  const compressBtn = overlay.querySelector('#lbCompress');
+  if (compressBtn) compressBtn.onclick = () => submitRemux(true);
   const tagBtn = overlay.querySelector('.lb-tag');
   if (tagBtn) tagBtn.onclick = async (e) => {
     e.stopPropagation();
