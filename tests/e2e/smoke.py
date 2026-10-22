@@ -1882,6 +1882,12 @@ def main():
                                             token=token)[1])["entries"]
             check(any("put.txt" in e["path"] for e in trash_entries),
                   "WebDAV 删除进回收站")
+            code, body, _ = dav_http("PROPFIND", "/public/", b"", headers={"Depth": "1"})
+            check(code == 207 and b".linas-trash" not in body,
+                  "WebDAV 不列出回收站目录")
+            check(dav_http("PROPFIND", "/public/.linas-trash/", b"",
+                           headers={"Depth": "1"})[0] == 404,
+                  "WebDAV 不能浏览回收站")
             check(dav_http("GET", "/public/../../etc/passwd")[0] in (400, 403, 404),
                   "WebDAV 越界路径被拒")
 
@@ -1903,6 +1909,90 @@ def main():
             code, body, _ = dav_http("PROPFIND", "/", b"", headers={"Depth": "1"})
             check(code == 207 and b"restricted" not in body,
                   "WebDAV 根列表不含未开放共享")
+
+            # ---- WebDAV COPY / MOVE：替换语义、原子性与越界软链 ----
+            src_payload = b"copy-payload"
+            check(dav_http("PUT", "/public/dav/copy_src.txt", src_payload)[0] in (200, 201, 204),
+                  "COPY 准备源文件")
+            code, _, _ = dav_http("COPY", "/public/dav/copy_src.txt",
+                                  headers={"Destination": dav + "/public/dav/copy_dst.txt"})
+            check(code == 201, "WebDAV COPY 文件 -> 201")
+            check(dav_http("GET", "/public/dav/copy_dst.txt")[1] == src_payload,
+                  "COPY 文件内容一致")
+            check(dav_http("GET", "/public/dav/copy_src.txt")[0] == 200, "COPY 保留源文件")
+
+            check(dav_http("MKCOL", "/public/dav/copy_dir", b"")[0] == 201,
+                  "COPY 准备目录")
+            dav_http("PUT", "/public/dav/copy_dir/a.txt", b"a")
+            dav_http("PUT", "/public/dav/copy_dir/sub/b.txt", b"b")
+            code, _, _ = dav_http("COPY", "/public/dav/copy_dir",
+                                  headers={"Destination": dav + "/public/dav/copy_dir2"})
+            check(code == 201, "WebDAV COPY 目录 -> 201")
+            check(dav_http("GET", "/public/dav/copy_dir2/sub/b.txt")[1] == b"b",
+                  "COPY 目录递归内容一致")
+            code, _, _ = dav_http("COPY", "/public/dav/copy_dir",
+                                  headers={"Destination": dav + "/public/dav/copy_dir2",
+                                           "Overwrite": "F"})
+            check(code == 412, "COPY Overwrite:F 且目标存在 -> 412")
+            dav_http("PUT", "/public/dav/copy_dir2/extra.txt", b"extra")
+            code, _, _ = dav_http("COPY", "/public/dav/copy_dir",
+                                  headers={"Destination": dav + "/public/dav/copy_dir2",
+                                           "Overwrite": "T"})
+            check(code == 204, "COPY Overwrite:T -> 204")
+            check(dav_http("GET", "/public/dav/copy_dir2/extra.txt")[0] == 404,
+                  "COPY 覆盖为替换而非合并（旧目标多余文件被清除）")
+            check(dav_http("GET", "/public/dav/copy_dir2/a.txt")[0] == 200,
+                  "COPY 覆盖后新内容可用")
+
+            code, _, _ = dav_http("MOVE", "/public/dav/copy_dst.txt",
+                                  headers={"Destination": dav + "/public/dav/copy_moved.txt"})
+            check(code == 201, "WebDAV MOVE 文件 -> 201")
+            check(dav_http("GET", "/public/dav/copy_dst.txt")[0] == 404, "MOVE 后源不存在")
+            check(dav_http("GET", "/public/dav/copy_moved.txt")[1] == src_payload,
+                  "MOVE 后目标内容一致")
+
+            dav_http("PUT", "/public/dav/move_old.txt", b"old")
+            code, _, _ = dav_http("MOVE", "/public/dav/copy_moved.txt",
+                                  headers={"Destination": dav + "/public/dav/move_old.txt",
+                                           "Overwrite": "T"})
+            check(code == 204, "MOVE Overwrite:T -> 204")
+            check(dav_http("GET", "/public/dav/move_old.txt")[1] == src_payload,
+                  "MOVE 覆盖后内容为新文件")
+
+            code, _, _ = dav_http("COPY", "/public/dav/copy_src.txt",
+                                  headers={"Destination": dav + "/public/dav/no_parent/x.txt"})
+            check(code == 409, "COPY 目标父目录不存在 -> 409")
+
+            # 本地创建越界软链（模拟经 SFTP 等渠道留下的链接）
+            outside = os.path.join(work, "outside_secret.txt")
+            with open(outside, "w", encoding="utf-8") as fh:
+                fh.write("outside-secret\n")
+            link = os.path.join(media, "dav", "escape_link")
+            try:
+                os.symlink(outside, link)
+                linked = True
+            except OSError:
+                linked = False
+            if linked:
+                code, body, _ = dav_http("GET", "/public/dav/escape_link")
+                check(code == 404 and b"outside-secret" not in body,
+                      "WebDAV 不跟随越界符号链接")
+                code, body, _ = dav_http("PROPFIND", "/public/dav/", b"",
+                                         headers={"Depth": "1"})
+                check(code == 207 and b"escape_link" not in body,
+                      "WebDAV 列表不暴露越界符号链接")
+                code, _, _ = dav_http("PUT", "/public/dav/escape_link", b"pwned")
+                check(code >= 400, "WebDAV 不能经越界软链写入（%d）" % code)
+                with open(outside, encoding="utf-8") as fh:
+                    check(fh.read() == "outside-secret\n", "共享外文件未被改写")
+                code, _, _ = dav_http("COPY", "/public/dav/escape_link",
+                                      headers={"Destination": dav + "/public/dav/escape_copy.txt"})
+                check(code == 409, "COPY 拒绝复制越界软链")
+                check(dav_http("GET", "/public/dav/escape_copy.txt")[0] == 404,
+                      "越界软链没有被复制进共享")
+                os.unlink(link)
+            else:
+                check(True, "无法创建软链（跳过）")
 
         # ---- 手机自动上传路径：Token 认证 + 自动建目录 + 上传即索引 + 幂等 ----
         if not args.skip_ftp:
