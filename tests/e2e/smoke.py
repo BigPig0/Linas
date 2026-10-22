@@ -1764,6 +1764,19 @@ def main():
                 ftp.connect("127.0.0.1", ftp_port, timeout=10)
                 ftp.login("admin", current_password)
                 check(True, "FTP 登录（新口令）")
+                # STOR 临时文件 + 原子替换：覆盖不产生半成品，也不残留 .linas-part-*
+                first = b"ftp-atomic-v1"
+                ftp.storbinary("STOR public/ftp_atomic.txt", io.BytesIO(first))
+                with open(os.path.join(media, "ftp_atomic.txt"), "rb") as fh:
+                    check(fh.read() == first, "FTP 上传落盘")
+                second = b"ftp-atomic-v2-longer"
+                ftp.storbinary("STOR public/ftp_atomic.txt", io.BytesIO(second))
+                with open(os.path.join(media, "ftp_atomic.txt"), "rb") as fh:
+                    check(fh.read() == second, "FTP 覆盖写入完整")
+                leftovers = [n for n in os.listdir(media)
+                             if n.startswith(".linas-part-ftp-")]
+                check(not leftovers, "FTP 上传无临时文件残留")
+                ftp.delete("public/ftp_atomic.txt")
                 open(os.path.join(media, "ftp_del.txt"), "w").write("x")
                 ftp.delete("public/ftp_del.txt")
                 check(not os.path.exists(os.path.join(media, "ftp_del.txt")),
