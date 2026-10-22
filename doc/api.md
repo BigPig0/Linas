@@ -136,7 +136,7 @@
 | POST | `/api/media/favorite` | 登录 | 收藏/取消 `{path,favorite}`（**按用户隔离**） |
 | POST | `/api/media/tags` | 登录 | 设置标签 `{path,tags:[]}`（**按用户隔离**） |
 | POST | `/api/media/batch` | 登录 | 批量 `{action:favorite|unfavorite|addTags|clearTags,paths:[],tags:[]}`（paths ≤500、tags ≤32；逐项校验权限，返回 `{updated,failed[]}`） |
-| POST | `/api/media/remux` | 登录 | 转封装为 mp4（`{path}`，后台执行；只重排容器不重新编码，输出不覆盖已有文件） |
+| POST | `/api/media/remux` | 登录 | 转封装为 mp4（`{path}`，后台执行；默认只重排容器不重新编码；`compress=true` 用 libx264+AAC 重编码，可选 `maxHeight`(默认 720，0=原高)/`videoBitrateKbps`(2000)/`audioBitrateKbps`(128)，输出 `<主名>.compressed.mp4`；不覆盖已有文件） |
 | GET | `/api/media/remux` | 登录 | 进行中的转封装任务列表 |
 | GET | `/api/media/people` | 登录 | 人物列表（id/key/name/cover/coverThumb/count） |
 | POST | `/api/media/people/<id>` | 登录 | 改名 `{name}` 或合并 `{mergeInto}`（人工纠正聚类） |

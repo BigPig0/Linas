@@ -767,7 +767,13 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   积压与块大小约束；排除回收站与内部清单文件。前端在文件页可直接下载目录。
   实现要点：`CZipStream` 以 `shared_from_this` 持有自身直到流结束（否则处理器返回后
   泵会访问已销毁对象——本次修复的一处悬垂）。
-- **转封装可观测性**：`GET /api/media/remux` 返回进行中的任务路径。
+- **转封装与可选压缩**：`POST /api/media/remux {path}` 默认只重排容器（`-c copy` 语义，
+  把 mkv/avi/mov 里的 H.264/AAC 流转成 mp4，速度接近磁盘拷贝）；`compress=true` 时复用
+  在线转码管线（libx264 + AAC，纯 CPU）重编码为 H.264/AAC 的 fragmented MP4，可选
+  `maxHeight`（默认 720，0 = 保持原高）、`videoBitrateKbps`（默认 2000）、
+  `audioBitrateKbps`（默认 128），适合源编码浏览器不支持或体积过大的文件。
+  输出为同目录 `<主名>.compressed.mp4`（冲突追加序号），绝不覆盖源文件；完成后自动
+  增量扫描收录，失败删除半成品。`GET /api/media/remux` 返回进行中的任务路径。
 
 ### 影视库（Plex 式：电影 / 剧集 / 进度）
 
@@ -1154,7 +1160,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - `SendJson/SendBinary/SendHtml` 与流式响应（文件 Range、转码、字幕、ZIP、301）
   都显式追加安全头；`SetSecurityHeaders()` 在请求入口兜底（覆盖 `/metrics` 与 HTTP/2）。
 - 自动化：`scripts/check_csp.py` 静态检查内联脚本/事件与头定义；e2e 校验首页/JSON
-  的 nosniff/DENY/Referrer/CSP（当前 320 项）。
+  的 nosniff/DENY/Referrer/CSP（当前 325 项）。
 
 ### Web 深色主题
 
@@ -1434,7 +1440,7 @@ cmake --build build/Linas      # 不加 -j
 ## 11. 后续路线图
 
 > 已完成项不再列在此处（见各章节与提交记录）。当前自动化回归：`bash scripts/ci.sh`
-> （uvnetplus 141 用例 + Linas 单测 159 + e2e 320 项 + 通知 8 项 + 前端冒烟 12 页
+> （uvnetplus 141 用例 + Linas 单测 159 + e2e 325 项 + 通知 8 项 + 前端冒烟 12 页
 > + 前端交互 228 项 + 接口文档覆盖检查 116/116）。
 
 - **工程化**：单元测试框架/159 用例、e2e 冒烟（含通知通道）、`scripts/ci.sh`、
@@ -1442,13 +1448,13 @@ cmake --build build/Linas      # 不加 -j
   抓住未声明变量这类只在浏览器暴露的缺陷）、
   pre-push 钩子、GitHub Actions 模板、systemd 与安装脚本、schema 版本、
   首次启动引导、`doc/api.md` 与覆盖校验 均已落地。
-  覆盖率统计与硬门禁（`scripts/coverage.sh`：合计 ≥55%、单文件 ≥20%，当前 69.5%，
+  覆盖率统计与硬门禁（`scripts/coverage.sh`：合计 ≥55%、单文件 ≥20%，当前 69.6%，
   无 <30% 文件；`--no-gate` 仅报告）、发行包（`scripts/package.sh`）、前端静态一致性
   检查均已落地；GitHub Actions 每周一 03:00 UTC 定时跑覆盖率并归档 HTML 报告。
   后续：SMB e2e（需 `impacket`）。
 - **媒体**：扫描/识别/EXIF/时长/缩略图（含 HEIC·AVIF）/8 种相册（月/日/地点/类型/格式/人物/物体/场景）/地点反查/原文件 Range/
-  灯箱/标签收藏/重复检测/转封装/文件名搜索与排序/多选批量操作/时间轴跳转 均已实现。
-  后续：人脸/场景识别（需模型依赖，暂缓）、转封装的可选压缩。
+  灯箱/标签收藏/重复检测/转封装（含可选压缩）/文件名搜索与排序/多选批量操作/时间轴跳转 均已实现。
+  后续：人脸/场景识别（需模型依赖，暂缓）。
 - **存储**：池/卷/软硬配额/SMART 明细与阈值/自检/休眠/RAID 状态/卷用量趋势 已实现。
   后续：RAID 组装与停止（需 root 真机）、文件系统创建/格式化、磁盘 LED/定位。
 - **共享**：FTP/FTPS/WebDAV/HTTPS-DAV/SFTP/SMB2（租约/压缩框架/IPC$/发现；WebDAV 已支持

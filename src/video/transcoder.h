@@ -37,6 +37,14 @@ public:
                                                      const Options& options,
                                                      std::string& error);
 
+    /**
+     * 把转码结果直接写成 mp4 文件（阻塞；在后台/工作线程调用）。
+     * 输出为 fragmented MP4（frag_keyframe + empty_moov），现代浏览器可直接播放；
+     * 失败时删除半成品。成功只表示转码完成，源文件不会被修改。
+     */
+    static bool RunToFile(const std::string& source, const std::string& output,
+                          const Options& options, std::string& error);
+
     ~CTranscodeSession();
 
     /** 启动转码线程（只调一次） */

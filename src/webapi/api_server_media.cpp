@@ -39,10 +39,26 @@ struct RemuxJob {
     CApiServer*          self = nullptr;
     std::string          path;
     std::string          output;
+    bool                 compress = false;     // false = 只重排容器；true = H.264+AAC 重编码
+    int                  maxHeight = 720;      // 0 = 保持原高度
+    int                  videoKbps = 2000;
+    int                  audioKbps = 128;
     CVideoRemux::Result  result;
     bool                 ok = false;
     std::string          error;
 };
+
+/** 压缩输出名：<主名>.compressed.mp4；已存在则追加 -2、-3…（绝不覆盖） */
+std::string SuggestCompressedOutput(const std::string& src) {
+    const fs::path path(src);
+    const std::string stem = path.stem().string();
+    const std::string dir = path.parent_path().string();
+    std::error_code ec;
+    std::string name = stem + ".compressed.mp4";
+    for(int i = 2; fs::exists(fs::path(dir) / name, ec) && i < 1000; ++i)
+        name = stem + ".compressed-" + std::to_string(i) + ".mp4";
+    return (fs::path(dir) / name).string();
+}
 
 /**
  * 去重预筛用的「快速哈希」：文件首尾各 256KB + 大小。
@@ -391,6 +407,46 @@ void CApiServer::HandleRemux(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
     }
 
     const std::string file = JsonString(msg.content, "path");
+    bool compress = false;
+    int maxHeight = 720;
+    int videoKbps = 2000;
+    int audioKbps = 128;
+    {
+        cJSON* body = cJSON_Parse(msg.content.c_str());
+        if(body == nullptr) {
+            SendError(response, 400, "invalid json");
+            return;
+        }
+        cJSON* flag = cJSON_GetObjectItemCaseSensitive(body, "compress");
+        compress = cJSON_IsTrue(flag) || (cJSON_IsNumber(flag) && flag->valuedouble != 0);
+        auto intField = [body](const char* key, int fallback, bool& valid) {
+            cJSON* node = cJSON_GetObjectItemCaseSensitive(body, key);
+            if(node == nullptr)
+                return fallback;
+            if(!cJSON_IsNumber(node)) {
+                valid = false;
+                return fallback;
+            }
+            return static_cast<int>(node->valuedouble);
+        };
+        bool valid = true;
+        maxHeight = intField("maxHeight", 720, valid);
+        videoKbps = intField("videoBitrateKbps", 2000, valid);
+        audioKbps = intField("audioBitrateKbps", 128, valid);
+        cJSON_Delete(body);
+        if(!valid) {
+            SendError(response, 400, "压缩参数必须是数字");
+            return;
+        }
+    }
+    if(compress && ((maxHeight != 0 && (maxHeight < 144 || maxHeight > 2160))
+                    || videoKbps < 200 || videoKbps > 20000
+                    || audioKbps < 32 || audioKbps > 512)) {
+        SendError(response, 400,
+                  "压缩参数超出范围（maxHeight 0/144-2160，视频 200-20000 kbps，"
+                  "音频 32-512 kbps）");
+        return;
+    }
     const std::string mediaRoot = CConfig::Get("Media", "scanDir", "./media");
     if(file.empty() || !IsUnderDir(mediaRoot, file)) {
         SendError(response, 400, "path 必须位于媒体目录内");
@@ -404,7 +460,7 @@ void CApiServer::HandleRemux(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
     {
         std::lock_guard<std::mutex> lock(m_remuxMutex);
         if(m_remuxActive.count(file) != 0) {
-            SendError(response, 409, "该文件正在转封装");
+            SendError(response, 409, "该文件正在处理（转封装/压缩）");
             return;
         }
         m_remuxActive.insert(file);
@@ -414,12 +470,26 @@ void CApiServer::HandleRemux(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
     job->self = this;
     job->req.data = job;
     job->path = file;
-    job->output = CVideoRemux::SuggestOutput(file);
+    job->compress = compress;
+    job->maxHeight = maxHeight;
+    job->videoKbps = videoKbps;
+    job->audioKbps = audioKbps;
+    job->output = compress ? SuggestCompressedOutput(file)
+                           : CVideoRemux::SuggestOutput(file);
 
     uv_queue_work(m_app->Loop(), &job->req,
         [](uv_work_t* req) {
             RemuxJob* job = static_cast<RemuxJob*>(req->data);
-            job->ok = CVideoRemux::Run(job->path, job->output, &job->result, job->error);
+            if(job->compress) {
+                CTranscodeSession::Options options;
+                options.maxHeight = job->maxHeight;
+                options.videoBitrateKbps = job->videoKbps;
+                options.audioBitrateKbps = job->audioKbps;
+                job->ok = CTranscodeSession::RunToFile(job->path, job->output, options,
+                                                       job->error);
+            } else {
+                job->ok = CVideoRemux::Run(job->path, job->output, &job->result, job->error);
+            }
         },
         [](uv_work_t* req, int) {
             RemuxJob* job = static_cast<RemuxJob*>(req->data);
@@ -439,20 +509,26 @@ void CApiServer::HandleRemux(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
             cJSON_free(text);
             cJSON_Delete(payload);
             if(job->ok) {
-                LINAS_INFO("转封装完成: %s -> %s（视频 %d / 音频 %d 流）", job->path.c_str(),
-                           job->output.c_str(), job->result.videoStreams,
-                           job->result.audioStreams);
+                if(job->compress)
+                    LINAS_INFO("转码压缩完成: %s -> %s", job->path.c_str(),
+                               job->output.c_str());
+                else
+                    LINAS_INFO("转封装完成: %s -> %s（视频 %d / 音频 %d 流）",
+                               job->path.c_str(), job->output.c_str(),
+                               job->result.videoStreams, job->result.audioStreams);
                 if(auto* media = dynamic_cast<CMediaLibrary*>(self->m_app->FindModule("media")))
                     media->ScanNow();                  // 增量扫描收录新文件
             } else {
-                LINAS_WARN("转封装失败: %s（%s）", job->path.c_str(), job->error.c_str());
+                LINAS_WARN("%s失败: %s（%s）", job->compress ? "转码压缩" : "转封装",
+                           job->path.c_str(), job->error.c_str());
             }
             delete job;
         });
 
-    AuditAdmin("media.remux", file, true, "启动转封装");
+    AuditAdmin("media.remux", file, true, compress ? "启动压缩转码" : "启动转封装");
     cJSON* root = cJSON_CreateObject();
     cJSON_AddBoolToObject(root, "started", true);
+    cJSON_AddBoolToObject(root, "compress", compress);
     cJSON_AddStringToObject(root, "output", job->output.c_str());
     SendJson(response, root, 202);
     cJSON_Delete(root);
