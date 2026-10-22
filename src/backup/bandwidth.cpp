@@ -22,12 +22,12 @@ void CBandwidthLimiter::Configure(int64_t bytesPerSec) {
     m_windowBytes = 0;
 }
 
-void CBandwidthLimiter::Account(uint64_t bytes) {
+bool CBandwidthLimiter::Account(uint64_t bytes, const std::function<bool()>* cancelled) {
     int64_t sleepMs = 0;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if(m_limit <= 0)
-            return;
+            return cancelled == nullptr || !(*cancelled)();
         const int64_t now = NowMs();
         if(now - m_windowStartMs >= kWindowMs) {
             m_windowStartMs = now;
@@ -44,8 +44,15 @@ void CBandwidthLimiter::Account(uint64_t bytes) {
             m_windowStartMs = now - (elapsedMs + sleepMs - allowedMs);
         }
     }
-    if(sleepMs > 0)
-        std::this_thread::sleep_for(std::chrono::milliseconds(sleepMs));
+    // 分片睡眠：长时间限速等待时也能及时响应取消
+    while(sleepMs > 0) {
+        if(cancelled != nullptr && (*cancelled)())
+            return false;
+        const int64_t slice = std::min<int64_t>(sleepMs, 100);
+        std::this_thread::sleep_for(std::chrono::milliseconds(slice));
+        sleepMs -= slice;
+    }
+    return cancelled == nullptr || !(*cancelled)();
 }
 
 } // namespace linas

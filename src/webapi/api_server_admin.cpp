@@ -196,6 +196,17 @@ void CApiServer::HandleBackup(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             cJSON_AddBoolToObject(item, "enabled", t.enabled);
             cJSON_AddBoolToObject(item, "running", t.running);
             cJSON_AddBoolToObject(item, "verifying", backup->IsVerifying(t.name));
+            if(t.running) {
+                BackupProgress progress;
+                if(backup->RunState(t.name, progress)) {
+                    cJSON_AddNumberToObject(item, "runFiles",
+                                            static_cast<double>(progress.files));
+                    cJSON_AddNumberToObject(item, "runBytes",
+                                            static_cast<double>(progress.bytes));
+                    cJSON_AddStringToObject(item, "runCurrent", progress.current.c_str());
+                    cJSON_AddBoolToObject(item, "cancelling", progress.cancelling);
+                }
+            }
             cJSON_AddNumberToObject(item, "lastRun", static_cast<double>(t.lastRun));
             cJSON_AddNumberToObject(item, "lastDurationMs",
                                     static_cast<double>(t.lastDurationMs));
@@ -308,6 +319,18 @@ void CApiServer::HandleBackup(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         }
         else
             SendError(response, 400, error.c_str());
+        return;
+    }
+
+    if(path == "/api/backup/cancel" && msg.method == METHOD::POST) {
+        const std::string name = jsonField("name");
+        std::string error;
+        if(backup->CancelTask(name, error)) {
+            AuditAdmin("backup.cancel", name, true, "请求取消运行中的任务");
+            SendOk(response, 202, "cancelling");
+        }
+        else
+            SendError(response, 409, error.c_str());
         return;
     }
 

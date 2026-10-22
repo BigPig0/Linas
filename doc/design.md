@@ -167,13 +167,18 @@ HEIC/AVIF 只做识别（缩略图依赖 ffmpeg 的解码器，缺失时自动�
 任务定义持久化于 `backup_tasks` 表（名称唯一、源/目标、周期秒、镜像模式、启用、
 上次执行时间/耗时/复制/删除/错误），由 `GET/POST/DELETE /api/backup/*` 管理：
 
-- `GET  /api/backup/tasks`：列表（含运行时态 running 与上次结果）
+- `GET  /api/backup/tasks`：列表（含运行时态 running 与上次结果；运行中附带实时进度
+  `runFiles`/`runBytes`/`runCurrent`/`cancelling`）
 - `POST /api/backup/tasks`：新建（`{name,source,target,interval,mirror,enabled}`）；
   校验任务名（1–64 字符、不含路径分隔符）、源/目标非空且不相同、**同名拒绝**（不使用
   REPLACE 语义，避免静默覆盖既有任务）
 - `POST /api/backup/tasks/update`：修改（任务必须已存在）
 - `DELETE /api/backup/tasks?name=`：删除（运行中拒绝；不删除已备份数据）
 - `POST /api/backup/run`：立即执行（运行中拒绝；启用与否都可手动执行）
+- `POST /api/backup/cancel`：请求取消运行中的任务（协作式，202；未运行 409）。
+  复制循环在文件/块边界检查取消标志，限速睡眠也按 100ms 分片检查，通常 1s 内退出；
+  取消时把已完成文件合并进增量清单（下次不重拷），记为失败「已取消」，
+  **不重试、不触发失败告警**，前端以灰色「已取消」展示。
 
 **模式**：
 - `sync`（默认）：**增量**覆盖同步到 `target/`——目标目录下维护差异清单
@@ -258,8 +263,16 @@ SHA-1 并写入清单（格式 `mtime\tsize\tsha1\tpath`，旧清单无摘要列
 避免备份打满磁盘带宽。任务列表展示重试次数/限速与上次结果。
 
 **执行**：work 阶段在 `uv_queue_work` 工作线程做目录复制/镜像删除/版本轮转（含节流），
-after 阶段回事件循环写库并发布 `backup.task` 事件（webapi 转发给 WebSocket，
-前端在备份页自动刷新）。周期任务由 `CScheduler::Every` 驱动，任务增删改后重建定时器。
+after 阶段回事件循环写库并发布 `backup.task` 事件（start/done/error/cancelled，webapi
+转发给 WebSocket，前端在备份页自动刷新）。周期任务由 `CScheduler::Every` 驱动，
+任务增删改后重建定时器。运行中通过原子计数器上报进度（文件数/字节/当前文件），
+前端每 2s 轮询 `/api/backup/tasks` 只更新进度单元格（不整页重绘），并提供「取消」按钮。
+
+**原子写入**：每个文件先写同目录 `<名字>.linas-tmp`，成功后再 `rename` 覆盖目标，
+并保留源文件权限/mtime；复制失败、读取错误或取消时删除临时文件，**不会破坏已存在的
+完好备份**。版本化模式同样先写 `target/.linas-tmp-<版本>/`，全部成功后再改名为正式
+版本目录，失败/取消不会留下“看起来有效”的半份版本。`.linas-tmp*` 属于内部文件，
+在浏览、校验“多出文件”统计与镜像比对中均被排除。
 
 **兼容旧配置**：数据库为空且 `[Backup] enable=true` 时，用
 `[Backup] source/target/interval` 自动创建一个名为 `default` 的任务（其余情况不再读配置）。
@@ -1160,7 +1173,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - `SendJson/SendBinary/SendHtml` 与流式响应（文件 Range、转码、字幕、ZIP、301）
   都显式追加安全头；`SetSecurityHeaders()` 在请求入口兜底（覆盖 `/metrics` 与 HTTP/2）。
 - 自动化：`scripts/check_csp.py` 静态检查内联脚本/事件与头定义；e2e 校验首页/JSON
-  的 nosniff/DENY/Referrer/CSP（当前 325 项）。
+  的 nosniff/DENY/Referrer/CSP（当前 335 项）。
 
 ### Web 深色主题
 
@@ -1440,15 +1453,15 @@ cmake --build build/Linas      # 不加 -j
 ## 11. 后续路线图
 
 > 已完成项不再列在此处（见各章节与提交记录）。当前自动化回归：`bash scripts/ci.sh`
-> （uvnetplus 141 用例 + Linas 单测 159 + e2e 325 项 + 通知 8 项 + 前端冒烟 12 页
-> + 前端交互 228 项 + 接口文档覆盖检查 116/116）。
+> （uvnetplus 141 用例 + Linas 单测 159 + e2e 335 项 + 通知 8 项 + 前端冒烟 12 页
+> + 前端交互 228 项 + 接口文档覆盖检查 117/117）。
 
 - **工程化**：单元测试框架/159 用例、e2e 冒烟（含通知通道）、`scripts/ci.sh`、
   前端冒烟（`scripts/frontend_smoke.js`：在 Node 里加载 app.js 并渲染各页面，
   抓住未声明变量这类只在浏览器暴露的缺陷）、
   pre-push 钩子、GitHub Actions 模板、systemd 与安装脚本、schema 版本、
   首次启动引导、`doc/api.md` 与覆盖校验 均已落地。
-  覆盖率统计与硬门禁（`scripts/coverage.sh`：合计 ≥55%、单文件 ≥20%，当前 69.6%，
+  覆盖率统计与硬门禁（`scripts/coverage.sh`：合计 ≥55%、单文件 ≥20%，当前 69.9%，
   无 <30% 文件；`--no-gate` 仅报告）、发行包（`scripts/package.sh`）、前端静态一致性
   检查均已落地；GitHub Actions 每周一 03:00 UTC 定时跑覆盖率并归档 HTML 报告。
   后续：SMB e2e（需 `impacket`）。
@@ -1466,7 +1479,8 @@ cmake --build build/Linas      # 不加 -j
   动作/用户）已实现。后续：LDAP/AD（需目录服务环境）。
 - **备份**：多任务/周期/镜像/版本化轮转/增量清单/SHA-1 校验/重试/限速/历史/
   浏览下载恢复/全局带宽/内容校验/完整校验（只读目标复核位翻转）/定时校验/通知/
-  多目标（异地容灾，逐目标写入与校验）已实现。后续：备份差异清单的可选块级校验。
+  多目标（异地容灾，逐目标写入与校验）/协作式取消与实时进度/原子写入（临时文件+rename，
+  版本化暂存目录）已实现。后续：备份差异清单的可选块级校验。
 - **运维可见性**：/metrics、趋势图、健康检查、审计、通知、告警规则配置化（阈值/静默期）、
   指标长期存储、安全响应头/CSP、数据库维护（每日 `PRAGMA optimize` + `quick_check` +
   缩略图缺失统计、手动 `VACUUM`）已实现。

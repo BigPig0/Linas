@@ -1507,6 +1507,69 @@ def main():
         check(any(h.get("task") == "e2e_bk_fail" and not h.get("ok") for h in hist),
               "失败写入执行历史")
 
+        # ---- 备份取消：实时进度 + 协作式取消（半成品不落盘）----
+        cancel_src = os.path.join(work, "cancel_src")
+        os.makedirs(cancel_src, exist_ok=True)
+        chunk = b"x" * (256 * 1024)
+        for i in range(16):
+            with open(os.path.join(cancel_src, "f%02d.bin" % i), "wb") as f:
+                f.write(chunk)
+        cancel_dst = os.path.join(work, "cancel_dst")
+        code, _, _ = http("POST", base + "/api/backup/tasks", token=token,
+                          data={"name": "e2e_bk_cancel", "source": cancel_src,
+                                "target": cancel_dst, "interval": 0,
+                                "maxBytesPerSec": 1024 * 1024, "enabled": True})
+        check(code == 201, "创建慢速备份任务")
+        code, _, _ = http("POST", base + "/api/backup/run", token=token,
+                          data={"name": "e2e_bk_cancel"})
+        check(code == 202, "启动慢速备份任务")
+        saw_progress = False
+        for _ in range(30):
+            time.sleep(0.1)
+            tasks = json.loads(http("GET", base + "/api/backup/tasks", token=token)[1])
+            task = next((t for t in tasks if t["name"] == "e2e_bk_cancel"), {})
+            if task.get("running") and task.get("runFiles", 0) >= 2:
+                saw_progress = True
+                break
+        check(saw_progress, "备份运行中返回实时进度")
+        code, _, _ = http("POST", base + "/api/backup/cancel", token=token,
+                          data={"name": "e2e_bk_cancel"})
+        check(code == 202, "请求取消备份任务")
+        stopped = False
+        for _ in range(50):
+            time.sleep(0.1)
+            tasks = json.loads(http("GET", base + "/api/backup/tasks", token=token)[1])
+            task = next((t for t in tasks if t["name"] == "e2e_bk_cancel"), {})
+            if not task.get("running"):
+                stopped = True
+                break
+        check(stopped, "取消后任务停止运行")
+        hist = json.loads(http("GET", base + "/api/backup/history?task=e2e_bk_cancel",
+                               token=token)[1])
+        check(any(not h.get("ok") and "已取消" in (h.get("error") or "") for h in hist),
+              "取消写入历史（已取消）")
+        leftovers, partial = [], []
+        for root, _, files in os.walk(cancel_dst):
+            for name in files:
+                path = os.path.join(root, name)
+                if ".linas-tmp" in name:
+                    leftovers.append(path)
+                elif name.startswith(".linas-backup-index"):
+                    continue
+                elif os.path.getsize(path) != len(chunk):
+                    partial.append(path)
+        check(not leftovers, "取消后没有残留临时文件")
+        check(not partial, "取消后半成品不落盘")
+        index_path = os.path.join(cancel_dst, ".linas-backup-index")
+        saved = 0
+        if os.path.exists(index_path):
+            with open(index_path, encoding="utf-8") as f:
+                saved = len([ln for ln in f if "\t" in ln])
+        check(saved >= 2, "取消后保留已完成文件的增量清单（%d 条）" % saved)
+        code, _, _ = http("POST", base + "/api/backup/cancel", token=token,
+                          data={"name": "e2e_bk_cancel"})
+        check(code == 409, "未运行的任务取消返回 409")
+
         # ---- 系统状态导出 / 恢复（数据库 + 配置）----
         sys_dir = os.path.join(work, "sysbackup")
         code, body, _ = http("POST", base + "/api/backup/system/export", token=token,
