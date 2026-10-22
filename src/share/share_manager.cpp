@@ -1546,6 +1546,9 @@ void CShareManager::StartSmb() {
         out.readOnly = !def->writable;
         out.caseInsensitive = true;
         out.encryptData = def->smbEncrypt;   // 共享级加密（3.x：TREE_CONNECT ShareFlags）
+        const std::string trashName = CShareTrash::TrashDirName();
+        if(!trashName.empty())
+            out.hiddenNames.push_back(trashName);   // 回收站：SMB 上不可见/不可读写
         LINAS_INFO("SMB: %s 挂载共享 %s → %s%s", u.name.c_str(), def->name.c_str(),
                    def->path.c_str(), def->writable ? "" : "（只读）");
         return true;

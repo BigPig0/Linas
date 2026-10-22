@@ -83,7 +83,7 @@ MIN_TOTAL=60 MIN_FILE=30 bash scripts/coverage.sh   # 自定义门槛
   （默认 20%）时以非 0 退出；`--no-gate` 仅报告。GitHub Actions 的 `coverage` job
   每周一 03:00 UTC 定时跑 `coverage.sh --html`（也可手动触发），不达标即任务失败，
   并归档 HTML 报告。
-- 当前基线：**12443/17680 = 70.4%**（44 个实现文件；159 单测 + 374 项 e2e 之后），
+- 当前基线：**12443/17683 = 70.4%**（44 个实现文件；159 单测 + 374 项 e2e 之后），
   已无 <30% 的文件。覆盖率低的主要是
   `api_server.cpp` 的边角分支、`exif_parser`（薄封装）与 `backup/storage` 的
   运维分支；纯逻辑模块（`sql`/`bandwidth`/`share_access`/`metrics_bucket`/`event_bus`）为 100%。
