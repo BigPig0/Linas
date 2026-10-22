@@ -2129,6 +2129,41 @@ def main():
                             pass
                     else:
                         check(True, "SFTP 拒绝越界软链")
+                    # 已存在的越界软链（模拟经本地/其它渠道留下）：读/写/列目录都必须拒绝
+                    sftp_link = os.path.join(media, "sftp_escape_link")
+                    sftp_dir_link = os.path.join(media, "sftp_escape_dir")
+                    try:
+                        os.symlink(outside, sftp_link)
+                        os.symlink(external, sftp_dir_link)
+                    except OSError:
+                        pass
+                    else:
+                        leaked = False
+                        try:
+                            with sftp.open("/%s/sftp_escape_link" % mount, "rb") as fh:
+                                leaked = b"outside-secret" in fh.read(4096)
+                        except Exception:
+                            leaked = False
+                        check(not leaked, "SFTP 不跟随已存在的越界软链读取")
+                        wrote = False
+                        try:
+                            with sftp.open("/%s/sftp_escape_link" % mount, "wb") as fh:
+                                fh.write(b"pwned")
+                            wrote = True
+                        except Exception:
+                            wrote = False
+                        with open(outside, encoding="utf-8") as fh:
+                            check(not wrote and fh.read() == "outside-secret\n",
+                                  "SFTP 不能经已存在的越界软链写入")
+                        listed = False
+                        try:
+                            sftp.listdir("/%s/sftp_escape_dir" % mount)
+                            listed = True
+                        except Exception:
+                            listed = False
+                        check(not listed, "SFTP 不能进入已存在的越界软链目录")
+                        os.unlink(sftp_link)
+                        os.unlink(sftp_dir_link)
                     sftp.close()
                     transport.close()
                 except Exception as exc:                 # noqa: BLE001
