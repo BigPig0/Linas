@@ -685,6 +685,24 @@ def main():
         code, body, _ = http("GET", base + "/api/audit?limit=50", token=token)
         check(code == 200 and xss_name in body, "审计记录保留原始用户名（前端需转义）")
 
+        # ---- 审计统计（图表）：按天分桶 + Top 动作/用户 ----
+        code, body, _ = http("GET", base + "/api/audit/stats?days=7", token=token)
+        stats = json.loads(body) if code == 200 else {}
+        daily = stats.get("daily") or []
+        check(code == 200 and stats.get("days") == 7 and len(daily) == 7,
+              "审计统计返回 7 天连续分桶")
+        check(stats.get("total", 0) > 0 and daily and daily[-1].get("total", 0) > 0,
+              "审计统计含今天记录")
+        check(any(a.get("name") == "login" for a in stats.get("actions", [])),
+              "审计统计含登录动作排行")
+        check(any(u.get("count", 0) > 0 for u in stats.get("users", [])),
+              "审计统计含用户排行")
+        code, body, _ = http("GET", base + "/api/audit/stats?days=0", token=token)
+        check(code == 200 and json.loads(body).get("days") == 1,
+              "审计统计范围下限截断为 1 天")
+        code, _, _ = http("GET", base + "/api/audit/stats")
+        check(code == 401, "审计统计未登录返回 401")
+
         # ---- 重复文件检测 ----
         code, _, _ = http("POST", base + "/api/media/dedup/scan", token=token, data={})
         check(code in (202, 409), "启动重复检测")

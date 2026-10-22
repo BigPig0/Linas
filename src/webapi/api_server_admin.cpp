@@ -1428,6 +1428,50 @@ void CApiServer::HandleAudit(const std::string& query, uvNetPlus::Http::CHttpRes
     cJSON_Delete(root);
 }
 
+void CApiServer::HandleAuditStats(const std::string& query,
+                                  uvNetPlus::Http::CHttpResponse& response) {
+    auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
+    if(auth == nullptr) {
+        SendError(response, 503, "auth module not available");
+        return;
+    }
+    CAuthManager::AuditSummary sum;
+    if(!auth->SummarizeAudit(QueryInt(query, "days", 14), sum)) {
+        SendError(response, 500, "audit stats unavailable");
+        return;
+    }
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddNumberToObject(root, "days", sum.days);
+    cJSON_AddNumberToObject(root, "from", static_cast<double>(sum.from));
+    cJSON_AddNumberToObject(root, "total", static_cast<double>(sum.total));
+    cJSON_AddNumberToObject(root, "ok", static_cast<double>(sum.ok));
+    cJSON_AddNumberToObject(root, "fail", static_cast<double>(sum.fail));
+    cJSON* daily = cJSON_CreateArray();
+    for(const auto& day : sum.daily) {
+        cJSON* item = cJSON_CreateObject();
+        cJSON_AddStringToObject(item, "date", day.date.c_str());
+        cJSON_AddNumberToObject(item, "total", static_cast<double>(day.total));
+        cJSON_AddNumberToObject(item, "ok", static_cast<double>(day.ok));
+        cJSON_AddNumberToObject(item, "fail", static_cast<double>(day.fail));
+        cJSON_AddItemToArray(daily, item);
+    }
+    cJSON_AddItemToObject(root, "daily", daily);
+    auto countList = [](const std::vector<CAuthManager::AuditSummary::Count>& items) {
+        cJSON* arr = cJSON_CreateArray();
+        for(const auto& one : items) {
+            cJSON* node = cJSON_CreateObject();
+            cJSON_AddStringToObject(node, "name", one.name.c_str());
+            cJSON_AddNumberToObject(node, "count", static_cast<double>(one.count));
+            cJSON_AddItemToArray(arr, node);
+        }
+        return arr;
+    };
+    cJSON_AddItemToObject(root, "actions", countList(sum.actions));
+    cJSON_AddItemToObject(root, "users", countList(sum.users));
+    SendJson(response, root);
+    cJSON_Delete(root);
+}
+
 void CApiServer::HandleAuditExport(const std::string& query,
                                    uvNetPlus::Http::CHttpResponse& response) {
     auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));

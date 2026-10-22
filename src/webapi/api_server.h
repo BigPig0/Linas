@@ -281,6 +281,9 @@ private:
     /** 审计日志（仅管理员）：GET /api/audit?limit=&offset=&user= */
     void HandleAudit(const std::string& query, uvNetPlus::Http::CHttpResponse& response);
 
+    /** 审计统计（图表用，仅管理员）：GET /api/audit/stats?days=14 */
+    void HandleAuditStats(const std::string& query, uvNetPlus::Http::CHttpResponse& response);
+
     /** 记录一条管理操作审计（用户/动作/对象/结果/详情；来源 IP 由请求头或空） */
     void AuditAdmin(const std::string& action, const std::string& target, bool ok,
                     const std::string& detail = "");

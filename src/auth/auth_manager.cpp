@@ -9,6 +9,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <random>
 
 #include "application.h"
@@ -171,6 +172,12 @@ std::string NtHashHex(const std::string& password) {
 
 } // namespace
 
+bool CAuthManager::Open(const DbConfig& cfg) {
+    if(!m_db.Open(cfg) || !InitSchema())
+        return false;
+    return true;
+}
+
 bool CAuthManager::Init(CApplication& app) {
     (void)app;
 
@@ -180,7 +187,7 @@ bool CAuthManager::Init(CApplication& app) {
     if(dbConfig.backend == DbBackend::Sqlite)
         std::filesystem::create_directories(std::filesystem::path(dbConfig.file).parent_path(), ec);
 
-    if(!m_db.Open(dbConfig) || !InitSchema()) {
+    if(!Open(dbConfig)) {
         LINAS_ERROR("用户数据库初始化失败: %s", dbConfig.Describe().c_str());
         return false;
     }
@@ -1438,6 +1445,85 @@ int CAuthManager::PruneAudit(int retentionDays) {
     if(!m_db.Execute("DELETE FROM audit_log WHERE ts < " + std::to_string(cutoff) + ";"))
         return 0;
     return static_cast<int>(count);
+}
+
+bool CAuthManager::SummarizeAudit(int days, AuditSummary& out) {
+    out = AuditSummary();
+    if(!m_db.IsOpen())
+        return false;
+    if(days < 1)
+        days = 1;
+    if(days > 90)
+        days = 90;                          // 图表上限，避免一次扫过长的历史
+    out.days = days;
+
+    // 起点取「当地零点往前 days-1 天」，保证首日也是完整一天
+    std::time_t nowT = std::time(nullptr);
+    std::tm tm{};
+    localtime_r(&nowT, &tm);
+    tm.tm_hour = 0;
+    tm.tm_min = 0;
+    tm.tm_sec = 0;
+    const int64_t today = static_cast<int64_t>(std::mktime(&tm));
+    const int64_t from = today - static_cast<int64_t>(days - 1) * 86400;
+    out.from = from;
+
+    // 日期标签（升序；与分桶表达式同为本地时区，空白日补零）
+    std::vector<std::string> dates;
+    dates.reserve(static_cast<size_t>(days));
+    for(int i = days - 1; i >= 0; --i) {
+        const std::time_t t = static_cast<std::time_t>(
+            today - static_cast<int64_t>(i) * 86400);
+        std::tm day{};
+        localtime_r(&t, &day);
+        char buf[16] = {0};
+        std::strftime(buf, sizeof(buf), "%Y-%m-%d", &day);
+        dates.push_back(buf);
+    }
+
+    const SqlDialect sql(m_db.Backend());
+    std::map<std::string, std::pair<long long, long long>> byDate;   // 日期 → (总数, 成功数)
+    auto rows = m_db.Query("SELECT " + sql.UnixToDay("ts") + " AS d, COUNT(*), "
+                           "SUM(CASE WHEN ok=1 THEN 1 ELSE 0 END) FROM audit_log "
+                           "WHERE ts >= " + std::to_string(from) + " GROUP BY d;");
+    if(rows != nullptr) {
+        while(rows->Next()) {
+            byDate[rows->GetString(1)] = {rows->GetInt64(2), rows->GetInt64(3)};
+        }
+    }
+    for(const auto& date : dates) {
+        AuditSummary::Day day;
+        day.date = date;
+        const auto it = byDate.find(date);
+        if(it != byDate.end()) {
+            day.total = it->second.first;
+            day.ok = it->second.second;
+            day.fail = day.total - day.ok;
+        }
+        out.daily.push_back(day);
+        out.total += day.total;
+        out.ok += day.ok;
+        out.fail += day.fail;
+    }
+
+    // 高频动作 / 用户（前 8）
+    auto top = [this, from](const char* column, std::vector<AuditSummary::Count>& sink) {
+        sink.clear();
+        auto result = m_db.Query(std::string("SELECT ") + column + ", COUNT(*) AS c "
+                                 "FROM audit_log WHERE ts >= " + std::to_string(from)
+                                 + " GROUP BY " + column + " ORDER BY c DESC LIMIT 8;");
+        if(result == nullptr)
+            return;
+        while(result->Next()) {
+            AuditSummary::Count count;
+            count.name = result->GetString(1);
+            count.count = result->GetInt64(2);
+            sink.push_back(count);
+        }
+    };
+    top("action", out.actions);
+    top("user", out.users);
+    return true;
 }
 
 bool CAuthManager::Validate(const std::string& token, User& out) {
