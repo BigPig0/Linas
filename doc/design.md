@@ -774,6 +774,10 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 
 - **回收站只由回收站 API 管理**：`.linas-trash` 目录在文件管理器（Web/FTP/WebDAV/SFTP/SMB）
   中**不可见、不可写、不可删**——写入类请求一律 403/拒绝；删除类请求直接拒绝。
+- **SMB 保留名/软链收口**：`SmbShareInfo::hiddenNames` 由 Linas 填入 `trashDir`；SMB 服务端
+  在 CREATE/RENAME 与目录枚举中按共享大小写策略拒绝/隐藏这些名字。共享内任意一段符号
+  链接由 `SmbResolvePath` 直接拒绝（共享根由管理员配置，允许本身是软链），`open`/`read`/
+  `write` 不会跟随链接到共享外。
 - **还原防路径穿越**：还原目标 = 批次 `meta` 里的原路径，**必须**落在共享根内
   （canonical 校验）；批次 id 必须形如 `YYYYMMDD-HHMMSS[-N]`（拒绝 `..` 与任意目录名）；
   批次目录必须真实位于回收站根下。伪造批次无法把文件写到共享之外。
@@ -1471,7 +1475,7 @@ cmake --build build/Linas      # 不加 -j
 ## 11. 后续路线图
 
 > 已完成项不再列在此处（见各章节与提交记录）。当前自动化回归：`bash scripts/ci.sh`
-> （uvnetplus 142 用例 + Linas 单测 159 + e2e 374 项 + 通知 8 项 + 前端冒烟 12 页
+> （uvnetplus 143 用例 + Linas 单测 159 + e2e 374 项 + 通知 8 项 + 前端冒烟 12 页
 > + 前端交互 228 项 + 接口文档覆盖检查 117/117）。
 
 - **工程化**：单元测试框架/159 用例、e2e 冒烟（含通知通道）、`scripts/ci.sh`、
