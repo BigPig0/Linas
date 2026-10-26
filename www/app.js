@@ -3477,7 +3477,7 @@ function verifyDuration(ms) {
 /** 校验详情：问题条目按 kind\tpath 存储 */
 function openVerifyDetail(v) {
   const labels = { mismatch: '摘要不一致', missing: '文件缺失', size: '尺寸不一致',
-                   unreadable: '无法读取', extra: '目标多出' };
+                   unreadable: '无法读取', extra: '目标多出', block: '坏块' };
   let dlg = document.getElementById('verifyDetailDialog');
   if (!dlg) {
     dlg = document.createElement('div');
@@ -3502,7 +3502,10 @@ function openVerifyDetail(v) {
     `<p>已核对 <b>${v.checked}</b>/${v.total} 项，一致 <b>${v.ok}</b> 项；` +
     `摘要不一致 <b>${v.mismatch}</b>，缺失 <b>${v.missing}</b>，` +
     `尺寸异常 <b>${v.sizeMismatch}</b>，无法读取 <b>${v.unreadable}</b>；` +
-    `目标多出 ${v.extra}，无摘要 ${v.noDigest}；读取 ${humanSize(v.bytes || 0)}。</p>` +
+    `目标多出 ${v.extra}，无摘要 ${v.noDigest}；` +
+    `坏块 <b>${v.badBlocks || 0}</b>（比对 ${v.blockChecked || 0} 块` +
+    `${v.blockSize ? '，块大小 ' + humanSize(v.blockSize) : ''}），` +
+    `缺块清单 ${v.blockNoDigest || 0}；读取 ${humanSize(v.bytes || 0)}。</p>` +
     (v.error ? `<p class="error">${esc(v.error)}</p>` : '');
   const problems = v.problems || [];
   let list = '';
@@ -3514,8 +3517,13 @@ function openVerifyDetail(v) {
       const tab = p.indexOf('\t');
       const kind = tab >= 0 ? p.slice(0, tab) : p;
       const path = tab >= 0 ? p.slice(tab + 1) : '';
+      const fields = path.split('\t');
+      const shownPath = fields[0] || '';
+      const blockInfo = (kind === 'block' && fields.length >= 3)
+        ? `（偏移 ${fields[1]}，${fields[2]} 字节）` : '';
       const cls = kind === 'extra' ? 'muted' : 'error';
-      list += `<tr><td class="${cls}">${esc(labels[kind] || kind)}</td><td>${esc(path)}</td></tr>`;
+      list += `<tr><td class="${cls}">${esc(labels[kind] || kind)}</td>` +
+        `<td>${esc(shownPath + blockInfo)}</td></tr>`;
     }
     list += '</tbody></table>';
   }
@@ -3625,20 +3633,23 @@ async function renderBackup(panel) {
     html += '</tbody></table>';
   }
   html += '<h3>完整校验（只读目标）</h3>' +
-    '<p class="muted">读取目标目录与备份清单里的 SHA-1 逐个比对，不访问源目录；' +
-    '摘要不一致、文件缺失或读取失败会通知管理员。版本化任务没有差异清单，暂不支持。</p>';
+    '<p class="muted">读取目标目录与备份清单里的 SHA-1 逐个比对，并在有块级清单时' +
+    '定位坏块；不访问源目录。摘要不一致、文件缺失或读取失败会通知管理员。' +
+    '版本化任务没有差异清单，暂不支持。</p>';
   if (!verifies.length) {
     html += '<p class="muted">暂无校验记录</p>';
   } else {
     html += '<table><thead><tr><th>任务</th><th>完成时间</th><th>结果</th><th>已核对</th>' +
-      '<th>一致</th><th>异常</th><th>多出</th><th>无摘要</th><th>耗时</th><th></th></tr></thead><tbody>';
+      '<th>一致</th><th>异常</th><th>坏块</th><th>多出</th><th>无摘要</th>' +
+      '<th>耗时</th><th></th></tr></thead><tbody>';
     for (const v of verifies) {
       const bad = verifyBadCount(v);
       const verdict = v.error ? '<span class="error">失败</span>'
         : (v.okAll ? '<span class="good">通过</span>' : `<span class="error">异常 ${bad}</span>`);
       html += `<tr><td>${esc(v.task)}</td><td>${fmtTime(v.finished)}</td><td>${verdict}</td>` +
-        `<td>${v.checked}/${v.total}</td><td>${v.ok}</td><td>${bad}</td><td>${v.extra}</td>` +
-        `<td>${v.noDigest}</td><td>${verifyDuration(v.durationMs)}</td>` +
+        `<td>${v.checked}/${v.total}</td><td>${v.ok}</td><td>${bad}</td>` +
+        `<td>${v.badBlocks || 0}</td><td>${v.extra}</td><td>${v.noDigest}</td>` +
+        `<td>${verifyDuration(v.durationMs)}</td>` +
         `<td><button data-verify-detail="${esc(v.task)}" data-verify-finished="${v.finished}">详情</button></td></tr>`;
     }
     html += '</tbody></table>';

@@ -50,6 +50,11 @@ inline bool IsBackupTempName(const std::string& name) {
     return name.find(".linas-tmp") != std::string::npos;
 }
 
+/** 目标侧的备份元数据（差异清单/块级清单），不属于用户备份内容 */
+inline bool IsBackupMetaName(const std::string& name) {
+    return name.rfind(".linas-backup-", 0) == 0;
+}
+
 /** 发布一条备份事件（供 WebSocket 推送） */
 void PublishTask(const char* state, const BackupTask& task, int64_t durationMs)
 {
@@ -104,6 +109,22 @@ int64_t NowMs()
     return static_cast<int64_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+/** Finalize 后的 SHA-1 转 40 位小写十六进制 */
+std::string Sha1Hex(crypto::SHA1& sha) {
+    sha.Finalize();
+    const uint8_t* digest = sha.Result();
+    if(digest == nullptr)
+        return std::string();
+    static const char* kHex = "0123456789abcdef";
+    std::string hex;
+    hex.reserve(40);
+    for(int i = 0; i < 20; ++i) {
+        hex.push_back(kHex[digest[i] >> 4]);
+        hex.push_back(kHex[digest[i] & 0x0F]);
+    }
+    return hex;
 }
 /** 写入节流：按 maxBytesPerSec 控制复制节奏（0 = 不限） */
 class RateLimiter {
@@ -168,7 +189,8 @@ bool SameContent(const fs::path& a, const fs::path& b) {
  */
 bool CopyAndHash(const fs::path& src, const fs::path& dst, std::string& hex,
                  RateLimiter& limiter, CBandwidthLimiter* globalLimit,
-                 const BackupHooks* hooks = nullptr) {
+                 const BackupHooks* hooks = nullptr,
+                 std::vector<std::string>* blockHashes = nullptr) {
     std::ifstream in(src, std::ios::binary);
     if(!in.is_open())
         return false;
@@ -187,6 +209,12 @@ bool CopyAndHash(const fs::path& src, const fs::path& dst, std::string& hex,
         (hooks != nullptr && hooks->cancelled) ? &hooks->cancelled : nullptr;
     crypto::SHA1 sha;
     sha.Init();
+    crypto::SHA1 blockSha;
+    uint64_t blockBytes = 0;
+    if(blockHashes != nullptr) {
+        blockHashes->clear();
+        blockSha.Init();
+    }
     std::vector<char> buf(1 << 20);
     while(in) {
         in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
@@ -199,6 +227,23 @@ bool CopyAndHash(const fs::path& src, const fs::path& dst, std::string& hex,
         if(!out.good())
             return abort();
         sha.Update(reinterpret_cast<const uint8_t*>(buf.data()), static_cast<size_t>(n));
+        if(blockHashes != nullptr) {
+            size_t offset = 0;
+            const size_t total = static_cast<size_t>(n);
+            while(offset < total) {
+                const size_t room = static_cast<size_t>(CBackupBlockIndex::kBlockSize)
+                                    - static_cast<size_t>(blockBytes);
+                const size_t take = std::min(total - offset, room);
+                blockSha.Update(reinterpret_cast<const uint8_t*>(buf.data() + offset), take);
+                blockBytes += take;
+                offset += take;
+                if(blockBytes == CBackupBlockIndex::kBlockSize) {
+                    blockHashes->push_back(Sha1Hex(blockSha));
+                    blockSha.Init();
+                    blockBytes = 0;
+                }
+            }
+        }
         if(hooks != nullptr && hooks->addBytes)
             hooks->addBytes(n);
         // 分块记账：限速在复制过程中生效，而不是复制完才睡
@@ -240,18 +285,10 @@ bool CopyAndHash(const fs::path& src, const fs::path& dst, std::string& hex,
         fs::remove(tmp, rmEc);
         return false;
     }
-    sha.Finalize();
-    const uint8_t* digest = sha.Result();
-    if(digest == nullptr)
-        return false;
-    static const char* kHex = "0123456789abcdef";
-    hex.clear();
-    hex.reserve(40);
-    for(int i = 0; i < 20; ++i) {
-        hex.push_back(kHex[digest[i] >> 4]);
-        hex.push_back(kHex[digest[i] & 0x0F]);
-    }
-    return true;
+    if(blockHashes != nullptr && blockBytes > 0)
+        blockHashes->push_back(Sha1Hex(blockSha));
+    hex = Sha1Hex(sha);
+    return !hex.empty();
 }
 
 namespace {
@@ -610,13 +647,25 @@ bool CBackupManager::InitSchema() {
                  "  no_digest BIGINT,"
                  "  unreadable BIGINT,"
                  "  extra    BIGINT,"
+                 "  bad_blocks BIGINT,"
+                 "  block_checked BIGINT,"
+                 "  block_no_digest BIGINT,"
+                 "  block_size BIGINT,"
                  "  bytes    BIGINT,"
                  "  problems MEDIUMTEXT,"
                  "  problems_truncated BIGINT,"
                  "  error    VARCHAR(1024)"
                  ");");
+    if(!ColumnExists(m_db, "backup_verify", "bad_blocks"))
+        m_db.Execute("ALTER TABLE backup_verify ADD COLUMN bad_blocks BIGINT;");
+    if(!ColumnExists(m_db, "backup_verify", "block_checked"))
+        m_db.Execute("ALTER TABLE backup_verify ADD COLUMN block_checked BIGINT;");
+    if(!ColumnExists(m_db, "backup_verify", "block_no_digest"))
+        m_db.Execute("ALTER TABLE backup_verify ADD COLUMN block_no_digest BIGINT;");
+    if(!ColumnExists(m_db, "backup_verify", "block_size"))
+        m_db.Execute("ALTER TABLE backup_verify ADD COLUMN block_size BIGINT;");
     EnsureIndex(m_db, "idx_backup_verify", "backup_verify", "task, started");
-    CSchema::Set(m_db, "backup", 3);            // 结构版本（tasks/history/verify）
+    CSchema::Set(m_db, "backup", 4);            // 结构版本（tasks/history/verify）
     return true;
 }
 
@@ -838,7 +887,7 @@ bool CBackupManager::Browse(const std::string& taskName, const std::string& vers
         std::error_code itemEc;
         BrowseEntry item;
         item.name = entry.path().filename().string();
-        if(item.name.rfind(".linas-backup-index", 0) == 0)
+        if(IsBackupMetaName(item.name))
             continue;                                  // 内部清单不属于备份内容
         if(IsBackupTempName(item.name))
             continue;                                  // 复制中的半成品/暂存目录
@@ -1599,15 +1648,33 @@ bool CBackupManager::CopyTreeTo(const BackupTask& task, const std::string& targe
     CBackupIndex::Load(indexFile, index);
     CBackupIndex::Map newIndex;
 
+    const std::string blockFile = CBackupBlockIndex::IndexPath(target);
+    uint32_t blockSize = CBackupBlockIndex::kBlockSize;
+    CBackupBlockIndex::Map blockIndex;
+    // 只复用与当前实现一致的块大小；格式/块大小变化时重新生成，避免摘要错位。
+    if(!CBackupBlockIndex::Load(blockFile, blockSize, blockIndex)
+       || blockSize != CBackupBlockIndex::kBlockSize) {
+        blockIndex.clear();
+        blockSize = CBackupBlockIndex::kBlockSize;
+    }
+    CBackupBlockIndex::Map newBlockIndex;
+
     // 取消时保存已完成部分的清单（与旧清单合并）：下次执行不必重拷已完成文件。
     // 未访问的文件保留旧条目；已成功复制/跳过的文件用本次结果覆盖。
-    auto saveProgress = [&index, &newIndex, &indexFile]() {
-        if(newIndex.empty())
-            return;
-        CBackupIndex::Map merged = index;
-        for(const auto& kv : newIndex)
-            merged[kv.first] = kv.second;
-        CBackupIndex::Save(indexFile, merged);
+    auto saveProgress = [&index, &newIndex, &indexFile, &blockIndex, &newBlockIndex,
+                         &blockFile, blockSize]() {
+        if(!newIndex.empty()) {
+            CBackupIndex::Map merged = index;
+            for(const auto& kv : newIndex)
+                merged[kv.first] = kv.second;
+            CBackupIndex::Save(indexFile, merged);
+        }
+        if(!newBlockIndex.empty()) {
+            CBackupBlockIndex::Map merged = blockIndex;
+            for(const auto& kv : newBlockIndex)
+                merged[kv.first] = kv.second;
+            CBackupBlockIndex::Save(blockFile, blockSize, merged);
+        }
     };
 
     // 复制/覆盖：多个源目录合并到目标根（相对路径重复时保留第一个）
@@ -1652,6 +1719,9 @@ bool CBackupManager::CopyTreeTo(const BackupTask& task, const std::string& targe
                 if(hooks != nullptr && hooks->fileDone)
                     hooks->fileDone();
                 newIndex[relKey] = it->second;
+                const auto blockIt = blockIndex.find(relKey);
+                if(blockIt != blockIndex.end())
+                    newBlockIndex[relKey] = blockIt->second;
                 continue;
             }
             // compareContent：尺寸与清单一致、仅 mtime 变化时，按内容判断是否真的变了。
@@ -1669,13 +1739,18 @@ bool CBackupManager::CopyTreeTo(const BackupTask& task, const std::string& targe
                     if(hooks != nullptr && hooks->fileDone)
                         hooks->fileDone();
                     newIndex[relKey] = {mtime, size, it->second.sha1};
+                    const auto blockIt = blockIndex.find(relKey);
+                    if(blockIt != blockIndex.end())
+                        newBlockIndex[relKey] = blockIt->second;
                     continue;
                 }
             }
             std::error_code mkEc;
             fs::create_directories(destination.parent_path(), mkEc);
             std::string srcHex;
-            if(!CopyAndHash(entry.path(), destination, srcHex, limiter, globalLimit, hooks)) {
+            std::vector<std::string> blockHashes;
+            if(!CopyAndHash(entry.path(), destination, srcHex, limiter, globalLimit, hooks,
+                            &blockHashes)) {
                 if(hooks != nullptr && hooks->cancelled && hooks->cancelled()) {
                     saveProgress();
                     error = kBackupCancelled;
@@ -1698,6 +1773,7 @@ bool CBackupManager::CopyTreeTo(const BackupTask& task, const std::string& targe
                 verified++;
             }
             newIndex[relKey] = {mtime, size, srcHex};
+            newBlockIndex[relKey] = std::move(blockHashes);
         }
     }
 
@@ -1720,7 +1796,7 @@ bool CBackupManager::CopyTreeTo(const BackupTask& task, const std::string& targe
             if(IsBackupTempName(baseName))
                 continue;                  // 崩溃残留的复制半成品，不属于备份内容
             // 差异清单文件属于目标侧元数据，不参与镜像比对（否则每次都会被清理再重建）
-            if(baseName.rfind(".linas-backup-index", 0) == 0)
+            if(IsBackupMetaName(baseName))
                 continue;
             bool present = false;
             for(const auto& rootStr : roots) {
@@ -1745,6 +1821,9 @@ bool CBackupManager::CopyTreeTo(const BackupTask& task, const std::string& targe
     }
 
     CBackupIndex::Save(indexFile, newIndex);
+    // 块级清单是完整校验的增强元数据；写入失败不破坏已完成的备份内容。
+    if(!CBackupBlockIndex::Save(blockFile, blockSize, newBlockIndex))
+        LINAS_WARN("写入块级校验清单失败: %s", blockFile.c_str());
     return true;
 }
 
@@ -1756,7 +1835,7 @@ namespace {
 constexpr size_t kVerifyMaxProblems = 200;
 
 void AddVerifyProblem(VerifyResult& result, const char* kind,
-                      const std::string& relPath) {
+                      const std::string& relPath, const std::string& detail = {}) {
     if(result.problems.size() >= kVerifyMaxProblems) {
         result.problemsTruncated++;
         return;
@@ -1767,7 +1846,10 @@ void AddVerifyProblem(VerifyResult& result, const char* kind,
         if(c == '\n' || c == '\r' || c == '\t')
             c = ' ';
     }
-    result.problems.push_back(std::string(kind) + "\t" + clean);
+    std::string line = std::string(kind) + "\t" + clean;
+    if(!detail.empty())
+        line += "\t" + detail;
+    result.problems.push_back(std::move(line));
 }
 
 /** 合并一个目标的校验结果（多目标时 problems 带上目标序号前缀） */
@@ -1782,6 +1864,11 @@ void MergeVerifyResult(VerifyResult& total, const VerifyResult& part,
     total.noDigest += part.noDigest;
     total.unreadable += part.unreadable;
     total.extra += part.extra;
+    total.badBlocks += part.badBlocks;
+    total.blockChecked += part.blockChecked;
+    total.blockNoDigest += part.blockNoDigest;
+    if(part.blockSize != 0)
+        total.blockSize = part.blockSize;
     total.bytes += part.bytes;
     total.problemsTruncated += part.problemsTruncated;
     for(const auto& p : part.problems) {
@@ -1807,13 +1894,27 @@ void MergeVerifyResult(VerifyResult& total, const VerifyResult& part,
     }
 }
 
-/** 分块回读目标文件并算 SHA-1（可限速，避免校验打满磁盘 IO） */
-bool Sha1OfFileLimited(const fs::path& path, std::string& hex, RateLimiter& limiter) {
+/**
+ * 分块回读目标文件并算 SHA-1（可限速，避免校验打满磁盘 IO）。
+ * expectedBlocks 非空时同时计算固定大小块摘要，并把不一致的块序号写入 badBlocks。
+ */
+bool Sha1OfFileLimited(const fs::path& path, std::string& hex, RateLimiter& limiter,
+                       const std::vector<std::string>* expectedBlocks = nullptr,
+                       uint32_t blockSize = 0, uint64_t* blocksChecked = nullptr,
+                       std::vector<uint64_t>* badBlocks = nullptr) {
     std::ifstream in(path, std::ios::binary);
     if(!in.is_open())
         return false;
     crypto::SHA1 sha;
     sha.Init();
+    crypto::SHA1 blockSha;
+    uint64_t blockBytes = 0;
+    uint64_t blockIndex = 0;
+    if(expectedBlocks != nullptr) {
+        if(blockSize == 0)
+            return false;
+        blockSha.Init();
+    }
     std::vector<char> buf(1 << 20);
     while(in) {
         in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
@@ -1821,22 +1922,47 @@ bool Sha1OfFileLimited(const fs::path& path, std::string& hex, RateLimiter& limi
         if(n <= 0)
             break;
         sha.Update(reinterpret_cast<const uint8_t*>(buf.data()), static_cast<size_t>(n));
+        if(expectedBlocks != nullptr) {
+            size_t offset = 0;
+            const size_t total = static_cast<size_t>(n);
+            while(offset < total) {
+                const size_t room = static_cast<size_t>(blockSize)
+                                    - static_cast<size_t>(blockBytes);
+                const size_t take = std::min(total - offset, room);
+                blockSha.Update(reinterpret_cast<const uint8_t*>(buf.data() + offset), take);
+                blockBytes += take;
+                offset += take;
+                if(blockBytes == blockSize) {
+                    const std::string actual = Sha1Hex(blockSha);
+                    if(blockIndex >= expectedBlocks->size()
+                       || actual != (*expectedBlocks)[blockIndex]) {
+                        if(badBlocks != nullptr)
+                            badBlocks->push_back(blockIndex);
+                    }
+                    if(blocksChecked != nullptr)
+                        ++(*blocksChecked);
+                    ++blockIndex;
+                    blockSha.Init();
+                    blockBytes = 0;
+                }
+            }
+        }
         limiter.Account(static_cast<uint64_t>(n));
     }
     if(in.bad())
         return false;
-    sha.Finalize();
-    const uint8_t* digest = sha.Result();
-    if(digest == nullptr)
-        return false;
-    static const char* kHex = "0123456789abcdef";
-    hex.clear();
-    hex.reserve(40);
-    for(int i = 0; i < 20; ++i) {
-        hex.push_back(kHex[digest[i] >> 4]);
-        hex.push_back(kHex[digest[i] & 0x0F]);
+    if(expectedBlocks != nullptr && blockBytes > 0) {
+        const std::string actual = Sha1Hex(blockSha);
+        if(blockIndex >= expectedBlocks->size()
+           || actual != (*expectedBlocks)[blockIndex]) {
+            if(badBlocks != nullptr)
+                badBlocks->push_back(blockIndex);
+        }
+        if(blocksChecked != nullptr)
+            ++(*blocksChecked);
     }
-    return true;
+    hex = Sha1Hex(sha);
+    return !hex.empty();
 }
 
 /** 发布校验事件（WebSocket 推送；只在事件循环线程调用） */
@@ -1855,6 +1981,10 @@ void PublishVerify(const char* state, const VerifyResult& r,
     cJSON_AddNumberToObject(json, "noDigest", static_cast<double>(r.noDigest));
     cJSON_AddNumberToObject(json, "unreadable", static_cast<double>(r.unreadable));
     cJSON_AddNumberToObject(json, "extra", static_cast<double>(r.extra));
+    cJSON_AddNumberToObject(json, "badBlocks", static_cast<double>(r.badBlocks));
+    cJSON_AddNumberToObject(json, "blockChecked", static_cast<double>(r.blockChecked));
+    cJSON_AddNumberToObject(json, "blockNoDigest", static_cast<double>(r.blockNoDigest));
+    cJSON_AddNumberToObject(json, "blockSize", static_cast<double>(r.blockSize));
     cJSON_AddNumberToObject(json, "bytes", static_cast<double>(r.bytes));
     cJSON_AddNumberToObject(json, "durationMs", static_cast<double>(durationMs));
     if(!r.error.empty())
@@ -1894,6 +2024,10 @@ bool CBackupManager::VerifyTarget(const std::string& target, VerifyResult& resul
     result.noDigest = 0;
     result.unreadable = 0;
     result.extra = 0;
+    result.badBlocks = 0;
+    result.blockChecked = 0;
+    result.blockNoDigest = 0;
+    result.blockSize = 0;
     result.bytes = 0;
     result.problemsTruncated = 0;
     result.okAll = false;
@@ -1918,6 +2052,12 @@ bool CBackupManager::VerifyTarget(const std::string& target, VerifyResult& resul
         result.error = "差异清单为空（先执行一次备份；版本化任务没有清单）";
         return false;
     }
+    CBackupBlockIndex::Map blocks;
+    uint32_t blockSize = CBackupBlockIndex::kBlockSize;
+    const bool hasBlocks = CBackupBlockIndex::Load(
+        CBackupBlockIndex::IndexPath(target), blockSize, blocks);
+    if(hasBlocks)
+        result.blockSize = blockSize;
     result.total = index.size();
     RateLimiter limiter(maxBytesPerSec);
     int64_t lastPublish = NowMs();
@@ -1965,17 +2105,44 @@ bool CBackupManager::VerifyTarget(const std::string& target, VerifyResult& resul
             } else if(ent.sha1.empty()) {
                 result.noDigest++;         // 旧清单没有摘要：无法确认，只提示
             } else {
+                const auto blockIt = blocks.find(rel);
+                const uint64_t expectedBlocks = blockSize == 0 ? 0
+                    : (size + blockSize - 1) / static_cast<uint64_t>(blockSize);
+                const bool blockInfo = hasBlocks && blockIt != blocks.end()
+                    && blockIt->second.size() == expectedBlocks;
                 std::string hex;
-                if(!Sha1OfFileLimited(dest, hex, limiter)) {
+                std::vector<uint64_t> bad;
+                uint64_t blocksChecked = 0;
+                if(!Sha1OfFileLimited(dest, hex, limiter,
+                                      blockInfo ? &blockIt->second : nullptr,
+                                      blockSize, &blocksChecked, &bad)) {
                     result.unreadable++;
                     AddVerifyProblem(result, "unreadable", rel);
                 } else {
                     result.bytes += static_cast<int64_t>(size);
+                    auto addBadBlocks = [&]() {
+                        result.blockChecked += blocksChecked;
+                        for(uint64_t block : bad) {
+                            result.badBlocks++;
+                            const uint64_t offset = block * blockSize;
+                            const uint64_t length = std::min<uint64_t>(
+                                blockSize, size > offset ? size - offset : 0);
+                            AddVerifyProblem(result, "block", rel,
+                                             std::to_string(offset) + "\t"
+                                             + std::to_string(length));
+                        }
+                    };
                     if(hex == ent.sha1) {
                         result.ok++;
+                        if(blockInfo)
+                            addBadBlocks();
                     } else {
                         result.mismatch++;
                         AddVerifyProblem(result, "mismatch", rel);
+                        if(blockInfo)
+                            addBadBlocks();
+                        else
+                            result.blockNoDigest++;
                     }
                 }
             }
@@ -2000,7 +2167,7 @@ bool CBackupManager::VerifyTarget(const std::string& target, VerifyResult& resul
         if(ec)
             break;
         const std::string name = relative.filename().string();
-        if(name.rfind(".linas-backup-index", 0) == 0)
+        if(IsBackupMetaName(name))
             continue;                      // 清单文件本身是元数据，不算“多出”
         if(IsBackupTempName(name))
             continue;                      // 复制中的半成品/暂存目录，不算“多出”
@@ -2012,7 +2179,8 @@ bool CBackupManager::VerifyTarget(const std::string& target, VerifyResult& resul
     if(progress)
         progress(result);
     result.okAll = result.mismatch == 0 && result.missing == 0
-                   && result.sizeMismatch == 0 && result.unreadable == 0;
+                   && result.sizeMismatch == 0 && result.unreadable == 0
+                   && result.badBlocks == 0;
     return true;
 }
 
@@ -2142,7 +2310,8 @@ bool CBackupManager::StartVerify(const std::string& name, std::string& error) {
                 r.okAll = false;
             } else {
                 r.okAll = r.mismatch == 0 && r.missing == 0
-                          && r.sizeMismatch == 0 && r.unreadable == 0;
+                          && r.sizeMismatch == 0 && r.unreadable == 0
+                          && r.badBlocks == 0;
             }
             self->m_verifyRunning.erase(j->name);
             self->m_verifyProgress.erase(j->name);
@@ -2195,7 +2364,8 @@ bool CBackupManager::VerifyState(const std::string& name, VerifyResult& out) {
         out = it->second;
         out.running = false;
         out.okAll = out.error.empty() && out.mismatch == 0 && out.missing == 0
-                    && out.sizeMismatch == 0 && out.unreadable == 0;
+                    && out.sizeMismatch == 0 && out.unreadable == 0
+                    && out.badBlocks == 0;
         return true;
     }
     auto history = ListVerifyHistory(name, 1, 0);
@@ -2217,7 +2387,8 @@ std::vector<VerifyResult> CBackupManager::ListVerifyHistory(
         offset = 0;
     std::string sql =
         "SELECT task,started,finished,duration_ms,total,checked,ok,mismatch,missing,"
-        "size_mismatch,no_digest,unreadable,extra,bytes,problems_truncated,error,problems"
+        "size_mismatch,no_digest,unreadable,extra,bad_blocks,block_checked,"
+        "block_no_digest,block_size,bytes,problems_truncated,error,problems"
         " FROM backup_verify";
     if(!task.empty())
         sql += " WHERE task='" + Escape(task) + "'";
@@ -2241,10 +2412,14 @@ std::vector<VerifyResult> CBackupManager::ListVerifyHistory(
         v.noDigest = static_cast<uint64_t>(r->GetInt64(11));
         v.unreadable = static_cast<uint64_t>(r->GetInt64(12));
         v.extra = static_cast<uint64_t>(r->GetInt64(13));
-        v.bytes = r->GetInt64(14);
-        v.problemsTruncated = static_cast<uint64_t>(r->GetInt64(15));
-        v.error = r->GetString(16);
-        const std::string lines = r->GetString(17);
+        v.badBlocks = static_cast<uint64_t>(r->GetInt64(14));
+        v.blockChecked = static_cast<uint64_t>(r->GetInt64(15));
+        v.blockNoDigest = static_cast<uint64_t>(r->GetInt64(16));
+        v.blockSize = static_cast<uint32_t>(r->GetInt64(17));
+        v.bytes = r->GetInt64(18);
+        v.problemsTruncated = static_cast<uint64_t>(r->GetInt64(19));
+        v.error = r->GetString(20);
+        const std::string lines = r->GetString(21);
         size_t start = 0;
         while(start < lines.size()) {
             const size_t end = lines.find('\n', start);
@@ -2257,7 +2432,8 @@ std::vector<VerifyResult> CBackupManager::ListVerifyHistory(
             start = end + 1;
         }
         v.okAll = v.error.empty() && v.mismatch == 0 && v.missing == 0
-                  && v.sizeMismatch == 0 && v.unreadable == 0;
+                  && v.sizeMismatch == 0 && v.unreadable == 0
+                  && v.badBlocks == 0;
         out.push_back(std::move(v));
     }
     return out;
@@ -2277,7 +2453,8 @@ void CBackupManager::PersistVerify(const VerifyResult& r) {
     const SqlDialect sql = DialectOf(m_db);
     const std::string statement = sql.ReplacePrefix("backup_verify",
         "task,started,finished,duration_ms,total,checked,ok,mismatch,missing,"
-        "size_mismatch,no_digest,unreadable,extra,bytes,problems,problems_truncated,error")
+        "size_mismatch,no_digest,unreadable,extra,bad_blocks,block_checked,"
+        "block_no_digest,block_size,bytes,problems,problems_truncated,error")
         + " VALUES('" + Escape(r.task) + "',"
         + std::to_string(r.started) + ","
         + std::to_string(r.finished) + ","
@@ -2291,6 +2468,10 @@ void CBackupManager::PersistVerify(const VerifyResult& r) {
         + std::to_string(r.noDigest) + ","
         + std::to_string(r.unreadable) + ","
         + std::to_string(r.extra) + ","
+        + std::to_string(r.badBlocks) + ","
+        + std::to_string(r.blockChecked) + ","
+        + std::to_string(r.blockNoDigest) + ","
+        + std::to_string(r.blockSize) + ","
         + std::to_string(r.bytes) + ",'"
         + Escape(problems) + "',"
         + std::to_string(r.problemsTruncated) + ",'"

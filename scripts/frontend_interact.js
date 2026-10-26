@@ -672,7 +672,9 @@ async function caseBackupVerify() {
     task: 'sync', finished: 1700000000, durationMs: 65000, okAll: false,
     checked: 10, total: 10, ok: 7, mismatch: 2, missing: 1, sizeMismatch: 0,
     unreadable: 0, extra: 1, noDigest: 0, bytes: 1048576, error: '',
-    problems: ['mismatch\ta.jpg', 'missing\tdir/b.jpg', 'extra\tstray.bin'],
+    badBlocks: 1, blockChecked: 10, blockNoDigest: 0, blockSize: 4194304,
+    problems: ['mismatch\ta.jpg', 'missing\tdir/b.jpg', 'extra\tstray.bin',
+               'block\tbad.bin\t4194304\t1024'],
     problemsTruncated: 0,
   });
   const summary = dlg.querySelector('#vdSummary').innerHTML;
@@ -683,6 +685,9 @@ async function caseBackupVerify() {
      '详情列出位翻转文件');
   ok(problems.indexOf('目标多出') >= 0 && problems.indexOf('stray.bin') >= 0,
      '详情列出清单外文件');
+  ok(summary.indexOf('坏块 <b>1</b>') >= 0 && problems.indexOf('坏块') >= 0
+     && problems.indexOf('偏移 4194304') >= 0,
+     '详情显示坏块数与偏移');
 }
 
 async function caseUploadAndSwipe() {

@@ -3,9 +3,9 @@
 > 版本：0.1.0 ｜ 状态：功能可用（网盘 / 相册 / 影视 / 音乐 / 共享 / 备份 / 运维）
 > 本文描述 Linas（Lithium NAS）重新设计后的系统结构、分层、模块划分与
 > 约定，并记录各子系统的实现细节（与代码同步维护）。
-> 当前自动化回归：`bash scripts/ci.sh`（uvnetplus 147 + Linas 单测 162 +
-> e2e 417 + 通知 8 + 前端冒烟 12 页 + 前端交互 228 项 + 接口文档 117/117；
-> 覆盖率 12735/17905 = 71.1%）。
+> 当前自动化回归：`bash scripts/ci.sh`（uvnetplus 147 + Linas 单测 167 +
+> e2e 422 + 通知 8 + 前端冒烟 12 页 + 前端交互 229 项 + 接口文档 117/117；
+> 覆盖率 12954/18160 = 71.3%）。
 
 ## 1. 背景与目标
 
@@ -222,6 +222,16 @@ SHA-1 并写入清单（格式 `mtime\tsize\tsha1\tpath`，旧清单无摘要列
 200 条（`problemsTruncated` 记录其余），避免损坏的大库把结果撑爆；清单里的绝对路径或
 含 `..` 的条目按 `unreadable` 处理，避免被篡改的清单把校验变成任意文件探测。
 
+**块级定位（A 方案，只比对不修复）**：每次同步/镜像备份在复制流中同时生成目标侧
+`.linas-backup-blocks`（TSV，固定 4MiB 块，记录每个文件的块 SHA-1；与差异清单分开，
+旧备份没有该文件时自动退化为整文件校验）。完整校验回读目标时同时核对整文件与每块摘要，
+命中不一致的块以 `block\t路径\t偏移\t长度` 写入问题列表，并累计
+`badBlocks/blockChecked/blockNoDigest/blockSize`；这些计数随校验历史入库，前端可查看
+坏块偏移。**不读取其他目标做按块修复**，也不改动目标文件。块级清单属于内部元数据，
+在浏览、镜像清理、`extra` 统计和恢复时均被排除；写清单失败只告警，不影响已完成的备份内容。
+块级清单让每个文件多算一遍 SHA-1（CPU 换定位精度），旧备份中已存在但本次跳过的文件会
+沿用旧块摘要。
+
 校验在 `uv_queue_work` 工作线程执行，进度经 `uv_async` 回到事件循环并发布
 `backup.verify` 事件（WebSocket）；结束后写入 `backup_verify` 表（按
 `historyRetentionDays` 清理），前端任务行显示最近结果徽标，历史表可查看每个问题文件。
@@ -236,8 +246,8 @@ SHA-1 并写入清单（格式 `mtime\tsize\tsha1\tpath`，旧清单无摘要列
 
 **高级分支的 e2e 覆盖**：`mirror`（源删除 → 目标同步删除，且删除计数 >0）、
 `snapshot`（连跑 3 次后按 `keepCount` 只留 2 个版本，浏览接口同步列出 2 个）、
-`verify`（SHA-1 校验计数 >0）、完整校验（干净目标通过；同尺寸改写报 `mismatch`、
-清单外文件报 `extra`、历史入库；版本化任务被拒）、失败任务（错误原因落到任务与执行历史）、
+`verify`（SHA-1 校验计数 >0）、完整校验（干净目标通过；同尺寸改写报 `mismatch` 且
+`badBlocks` 定位坏块偏移、清单外文件报 `extra`、历史入库；版本化任务被拒）、失败任务（错误原因落到任务与执行历史）、
 多目标（双目标各自写入并维护清单；`targetIndex` 浏览/恢复；越界拒绝；镜像清理同时作用于
 两个目标；完整校验定位到第二个目标的位翻转并标注「目标 2」）。
 
@@ -1096,7 +1106,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - 顺带修复：相册列表视图此前只绑定「立即扫描」，上传/重复文件/图库管理等按钮点了没反应；
   现统一由 `bindMediaActions()` 在列表与内容两种视图绑定。
 - 自动化：`scripts/frontend_interact.js` 覆盖搜索参数、排序切换、空状态、收藏就地更新、
-  通知/确认框行为（当前 228 项）。
+  通知/确认框行为（当前 229 项）。
 
 ### Web 移动端与上传体验
 
@@ -1111,7 +1121,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - **灯箱手势**：移动端左滑下一张、右滑上一张、下滑关闭；滑动距离/方向/时长
   （>800ms 不触发）由纯函数 `lightboxSwipeAction()` 判定，便于单测；视频/音频控件上的
   触摸不拦截，`touch-action: pan-y pinch-zoom` 保留纵向滚动与双指缩放。
-- 自动化：`scripts/frontend_interact.js` 覆盖上传进度/失败/取消与手势判定（当前 228 项）。
+- 自动化：`scripts/frontend_interact.js` 覆盖上传进度/失败/取消与手势判定（当前 229 项）。
 
 ### Web 媒体多选与批量操作
 
@@ -1126,7 +1136,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   批量操作后重新查询，避免卡片仍显示但已不满足筛选条件；取消收藏导致卡片移除时
   同步从选择集合删除。
 - 自动化：`scripts/frontend_interact.js` 覆盖多选切换、Shift 范围、批量请求体、
-  成功/部分失败就地更新（228 项）；e2e 覆盖批量收藏/追加标签/清空/取消、不存在路径
+  成功/部分失败就地更新（229 项）；e2e 覆盖批量收藏/追加标签/清空/取消、不存在路径
   与非法参数。
 
 ### Web 媒体时间轴跳转
@@ -1138,14 +1148,14 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   条目数；不足 3 个月时不显示，避免小相册库出现无用控件。选择月份后平滑滚动到该月
   第一张相册卡片，并用 `scroll-margin-top` 避开吸顶条、短暂高亮目标卡片。
 - 自动化：`scripts/frontend_interact.js` 覆盖跨年月聚合、按日计数累加、排序、
-  非日期分组与月份过少隐藏（当前 228 项）。
+  非日期分组与月份过少隐藏（当前 229 项）。
 
 ### Web 灯箱相邻预加载
 
 - `lightboxNeighborUrls()` 只返回前后各一张 `kind=image` 的原图地址，切换灯箱后用
   `new Image()` 异步预取（`decoding=async`）；视频不预取整文件，避免在 NAS 上提前
   拉取大文件，首尾项与相邻视频自动跳过。Node 交互测试无 `Image` 时直接跳过预取。
-- 自动化：交互测试覆盖中间/首项/末项与视频邻居（当前 228 项）。
+- 自动化：交互测试覆盖中间/首项/末项与视频邻居（当前 229 项）。
 
 ### Web 拖拽上传
 
@@ -1154,7 +1164,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   与错误提示与其他入口一致，不新增上传通道。
 - 拖入时面板显示虚线框与固定提示；`dragover` 阻止浏览器直接打开文件，其他页签
   不接受文件。4 秒后刷新相册/文件列表前会检查页签，用户已切走时不再强制跳回。
-- 自动化：交互测试覆盖事件绑定、drop 默认行为与页签路由（当前 228 项）。
+- 自动化：交互测试覆盖事件绑定、drop 默认行为与页签路由（当前 229 项）。
 
 ### Web URL 状态与滚动位置记忆
 
@@ -1167,7 +1177,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   默认视图；登录后 `showMain()` 会重新应用当前 hash，登录页改地址也能生效。
 - **滚动记忆**：`loadTab()` 在离开前把 `window.scrollY` 存进 `state.scrollPos[tab]`，
   渲染完成后仅在页签切换时恢复；相册进入内容、文件页进入目录/上级/切换共享时回到顶部。
-- 自动化：交互测试覆盖 hash 往返/编码/非法值回退与滚动位置取整/归零（当前 228 项）。
+- 自动化：交互测试覆盖 hash 往返/编码/非法值回退与滚动位置取整/归零（当前 229 项）。
 
 ### Web 全局快捷键
 
@@ -1178,7 +1188,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   避免在遮挡层后面切页或聚焦。页签快捷键与点击共用 `goTab()`，同样走 `pushState`。
 - 帮助弹窗复用 `.modal` 样式（`<kbd>` 键帽），`Esc`/「知道了」/点遮罩关闭，并计入
   `openModalCount`，灯箱的 Esc 不会穿透。
-- 自动化：交互测试覆盖按键映射、输入态忽略、搜索框映射与未登录保护（当前 228 项）。
+- 自动化：交互测试覆盖按键映射、输入态忽略、搜索框映射与未登录保护（当前 229 项）。
 
 ### Web 骨架屏
 
@@ -1187,7 +1197,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - `role="status"` + `aria-label="加载中"` 提供读屏语义；shimmer 在
   `prefers-reduced-motion: reduce` 下关闭。颜色走 `--bg-soft/--line`，深色主题自动适配。
 - 骨架只在首屏/切页出现；搜索、排序、翻页等轻量刷新仍保留旧内容，避免闪烁。
-- 自动化：交互测试覆盖卡片/表格/管理页骨架与加载语义（当前 228 项）。
+- 自动化：交互测试覆盖卡片/表格/管理页骨架与加载语义（当前 229 项）。
 
 ### Web 安全响应头与 CSP
 
@@ -1203,7 +1213,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - `SendJson/SendBinary/SendHtml` 与流式响应（文件 Range、转码、字幕、ZIP、301）
   都显式追加安全头；`SetSecurityHeaders()` 在请求入口兜底（覆盖 `/metrics` 与 HTTP/2）。
 - 自动化：`scripts/check_csp.py` 静态检查内联脚本/事件与头定义；e2e 校验首页/JSON
-  的 nosniff/DENY/Referrer/CSP（当前 417 项）。
+  的 nosniff/DENY/Referrer/CSP（当前 422 项）。
 
 ### Web 深色主题
 
@@ -1221,7 +1231,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - **切换与持久化**：头部新增 🌙/☀ 按钮，点击切换并写入 `localStorage`，同时更新
   `<meta name="theme-color">`（移动端地址栏）；`persist=false` 用于首屏恢复，不重复写。
 - 自动化：`scripts/frontend_interact.js` 覆盖应用/切换/持久化与 `persist=false`
-  （当前 228 项）。
+  （当前 229 项）。
 
 ### WebDAV 大文件流式上传
 
@@ -1423,7 +1433,7 @@ cmake --build build/Linas      # 不加 -j
   + `api_server_files.cpp`（文件管理器/回收站/分享链接/公开页）
   + `api_server_admin.cpp`（用户/会话/Token/2FA/设置/审计/系统/存储/备份），
   共用助手抽到 `api_server_util.h`（全部 inline）。
-  拆分是纯结构改动：函数集合与行为不变，由 417 项 e2e 与前端冒烟守住。
+  拆分是纯结构改动：函数集合与行为不变，由 422 项 e2e 与前端冒烟守住。
 - **前端冒烟（`scripts/frontend_smoke.js`）**：在 Node 里用最小 DOM/网络桩加载
   `www/app.js` 并逐页渲染（磁盘/存储/相册/影视/音乐/文件/回收站/共享/系统/审计/
   备份/用户），任何未声明变量或渲染期异常都会让 CI 失败。
@@ -1482,9 +1492,9 @@ cmake --build build/Linas      # 不加 -j
 
 ## 11. 路线图与待办（2026-10-26）
 
-> 当前自动化回归：`bash scripts/ci.sh`（uvnetplus 147 用例 + Linas 单测 162 +
-> e2e 417 项 + 通知 8 项 + 前端冒烟 12 页 + 前端交互 228 项 + 接口文档 117/117；
-> 覆盖率 12735/17905 = 71.1%）。
+> 当前自动化回归：`bash scripts/ci.sh`（uvnetplus 147 用例 + Linas 单测 167 +
+> e2e 422 项 + 通知 8 项 + 前端冒烟 12 页 + 前端交互 229 项 + 接口文档 117/117；
+> 覆盖率 12954/18160 = 71.3%）。
 
 ### 11.1 已完成（摘要）
 
@@ -1504,12 +1514,12 @@ cmake --build build/Linas      # 不加 -j
   认证、代理超时与 `auto` 直连回退（显式代理不回退）；已接入 TMDB/Bangumi 搜索、
   详情与海报下载，e2e 用 mock HTTP 代理校验绝对 URI/认证头。SOCKS5 与 `NO_PROXY`
   仍在待办。
-- **工程化**：单元测试框架/162 用例、e2e 冒烟（含通知通道）、`scripts/ci.sh`、
+- **工程化**：单元测试框架/167 用例、e2e 冒烟（含通知通道）、`scripts/ci.sh`、
   前端冒烟（`scripts/frontend_smoke.js`：在 Node 里加载 app.js 并渲染各页面，
   抓住未声明变量这类只在浏览器暴露的缺陷）、
   pre-push 钩子、GitHub Actions 模板、systemd 与安装脚本、schema 版本、
   首次启动引导、`doc/api.md` 与覆盖校验、SMB e2e（impacket）均已落地。
-  覆盖率统计与硬门禁（`scripts/coverage.sh`：合计 ≥55%、单文件 ≥20%，当前 71.1%，
+  覆盖率统计与硬门禁（`scripts/coverage.sh`：合计 ≥55%、单文件 ≥20%，当前 71.3%，
   无 <30% 文件；`--no-gate` 仅报告）、发行包（`scripts/package.sh`）、前端静态一致性
   检查均已落地；GitHub Actions 每周一 03:00 UTC 定时跑覆盖率并归档 HTML 报告。
 - **媒体**：扫描/识别/EXIF/时长/缩略图（含 HEIC·AVIF）/8 种相册（月/日/地点/类型/格式/人物/物体/场景）/地点反查/原文件 Range/
@@ -1523,7 +1533,7 @@ cmake --build build/Linas      # 不加 -j
   API Token（只读范围）/2FA（TOTP+恢复码）/用户级配额/审计图表（按天趋势 + 高频
   动作/用户）已实现。
 - **备份**：多任务/周期/镜像/版本化轮转/增量清单/SHA-1 校验/重试/限速/历史/
-  浏览下载恢复/全局带宽/内容校验/完整校验（只读目标复核位翻转）/定时校验/通知/
+  浏览下载恢复/全局带宽/内容校验/完整校验（只读目标复核位翻转）/块级坏块定位/定时校验/通知/
   多目标（异地容灾，逐目标写入与校验）/协作式取消与实时进度/原子写入（临时文件+rename，
   版本化暂存目录）已实现。
 - **运维可见性**：/metrics、趋势图、健康检查、审计、通知、告警规则配置化（阈值/静默期）、
@@ -1538,16 +1548,14 @@ cmake --build build/Linas      # 不加 -j
 1. **外部元数据出站代理后续增强**：v1 已落地（见 11.1），待补 SOCKS5、
    代理自身 `https://`、`NO_PROXY`；真实 TMDB/Bangumi 网络验证仍受域名可达性、
    证书链与部署代理环境影响。
-2. **备份差异清单的块级校验（已确认 A 方案）**：只按块比对并报告坏块，
-   不做跨目标按块修复；待实现。
-3. **FTP/SFTP/SMB 按字节限速**：需 uvnetplus 读写暂停钩子（当前只有下载限速）。
-4. **LDAP/AD**：需目录服务环境。
-5. **真实浏览器视觉/响应式验收**：当前环境无桌面浏览器。
-6. **SMB 真机验收**：impacket 协议级 e2e 已覆盖；Windows/macOS 原生挂载、DFS、
+2. **FTP/SFTP/SMB 按字节限速**：需 uvnetplus 读写暂停钩子（当前只有下载限速）。
+3. **LDAP/AD**：需目录服务环境。
+4. **真实浏览器视觉/响应式验收**：当前环境无桌面浏览器。
+5. **SMB 真机验收**：impacket 协议级 e2e 已覆盖；Windows/macOS 原生挂载、DFS、
    持久句柄、MultiChannel、压缩算法、3.1.1 GMAC/256 位、srvsvc/lsarpc 降级等
    仍待真机/权威参照，见 `uvnetplus/doc/todo.md` 与 `uvnetplus/doc/smb_design.md` §9。
-7. **存储硬件项**：RAID 组装/停止、文件系统创建/格式化、磁盘 LED/定位（需 root 真机）。
-8. **AI 人脸/场景识别**：需模型依赖，暂缓；当前由外部 AI 服务经 `/api/ai/*` 回写。
+6. **存储硬件项**：RAID 组装/停止、文件系统创建/格式化、磁盘 LED/定位（需 root 真机）。
+7. **AI 人脸/场景识别**：需模型依赖，暂缓；当前由外部 AI 服务经 `/api/ai/*` 回写。
 9. **在线元数据真实网络验证**：代理 v1 已落地，可用真实 TMDB/Bangumi 验证
    （域名可达性、证书链与代理环境仍取决于部署网络）。
 

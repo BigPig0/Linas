@@ -77,8 +77,8 @@ int CopyTreeForRestore(const fs::path& src, const fs::path& dst, bool overwrite,
             break;
         if(!entry.is_regular_file(ec))
             continue;
-        if(entry.path().filename().string().rfind(".linas-backup-index", 0) == 0)
-            continue;                                  // 跳过内部清单
+        if(entry.path().filename().string().rfind(".linas-backup-", 0) == 0)
+            continue;                                  // 跳过内部清单/块级清单
         const fs::path relative = fs::relative(entry.path(), src, ec);
         const fs::path out = dst / relative;
         if(!overwrite && fs::exists(out, ec)) {
@@ -373,6 +373,10 @@ void CApiServer::HandleBackup(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             cJSON_AddNumberToObject(item, "noDigest", static_cast<double>(v.noDigest));
             cJSON_AddNumberToObject(item, "unreadable", static_cast<double>(v.unreadable));
             cJSON_AddNumberToObject(item, "extra", static_cast<double>(v.extra));
+            cJSON_AddNumberToObject(item, "badBlocks", static_cast<double>(v.badBlocks));
+            cJSON_AddNumberToObject(item, "blockChecked", static_cast<double>(v.blockChecked));
+            cJSON_AddNumberToObject(item, "blockNoDigest", static_cast<double>(v.blockNoDigest));
+            cJSON_AddNumberToObject(item, "blockSize", static_cast<double>(v.blockSize));
             cJSON_AddNumberToObject(item, "bytes", static_cast<double>(v.bytes));
             cJSON_AddNumberToObject(item, "problemsTruncated",
                                     static_cast<double>(v.problemsTruncated));
@@ -408,6 +412,10 @@ void CApiServer::HandleBackup(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             cJSON_AddNumberToObject(item, "noDigest", static_cast<double>(v.noDigest));
             cJSON_AddNumberToObject(item, "unreadable", static_cast<double>(v.unreadable));
             cJSON_AddNumberToObject(item, "extra", static_cast<double>(v.extra));
+            cJSON_AddNumberToObject(item, "badBlocks", static_cast<double>(v.badBlocks));
+            cJSON_AddNumberToObject(item, "blockChecked", static_cast<double>(v.blockChecked));
+            cJSON_AddNumberToObject(item, "blockNoDigest", static_cast<double>(v.blockNoDigest));
+            cJSON_AddNumberToObject(item, "blockSize", static_cast<double>(v.blockSize));
             cJSON_AddNumberToObject(item, "bytes", static_cast<double>(v.bytes));
             cJSON_AddNumberToObject(item, "problemsTruncated",
                                     static_cast<double>(v.problemsTruncated));

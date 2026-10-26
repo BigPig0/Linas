@@ -43,4 +43,29 @@ public:
     static bool NeedCopy(bool destExists, const Entry* previous, int64_t mtime, uint64_t size);
 };
 
+/**
+ * 块级校验清单（与完整校验配合的旁路元数据）。
+ *
+ * 文件位于 `<target>/.linas-backup-blocks`，记录每个备份文件的固定大小块
+ * SHA-1，使完整校验可以在不访问源目录的情况下定位坏块。清单独立于
+ * `.linas-backup-index`，旧版本备份没有该文件时自动退化为整文件校验。
+ *
+ * 格式（TSV，首行是头）：
+ *   #linas-backup-blocks<TAB>1<TAB><blockSize>
+ *   <blockCount><TAB><block0Sha1><TAB>...<TAB><相对路径>
+ */
+class CBackupBlockIndex {
+public:
+    static constexpr uint32_t kBlockSize = 4U * 1024U * 1024U;
+    using Hashes = std::vector<std::string>;
+    using Map = std::map<std::string, Hashes>;                // 相对路径 -> 块摘要
+
+    /** 清单文件路径：<target>/.linas-backup-blocks */
+    static std::string IndexPath(const std::string& target);
+    /** 读取清单；文件不存在或格式不支持时返回 false（调用方退化为整文件校验） */
+    static bool Load(const std::string& path, uint32_t& blockSize, Map& out);
+    /** 原子写入清单 */
+    static bool Save(const std::string& path, uint32_t blockSize, const Map& index);
+};
+
 } // namespace linas
