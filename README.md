@@ -13,15 +13,20 @@ Linas/
 ├── CMakeLists.txt          顶层构建：查找依赖、构建各模块与程序
 ├── cmake/LinasDeps.cmake   依赖查找
 ├── conf/                   运行配置（linas.conf / uvlogplus.properties）
-├── doc/design.md           系统设计文档
+├── doc/                    设计/安装/测试/API 文档
+│   ├── design.md           系统设计与路线图
+│   ├── install.md          部署与配置
+│   ├── testing.md          测试与覆盖率基线
+│   └── api.md              完整 Web API（117/117 覆盖校验）
 ├── www/                    静态管理前端（浏览器访问 http://host:8080/）
 ├── src/                    功能模块（编译为静态库 linas_*）
 │   ├── core/               核心框架：应用/模块/日志/配置/调度/数据库
 │   ├── metadata/           媒体元数据存储（sqlite）
 │   ├── media/              媒体库：扫描、签名识别、EXIF、索引
+│   ├── video/              影视/音乐库：扫描、刮削、按需转码、播放进度
 │   ├── storage/            存储：磁盘发现与存储池/卷管理
 │   ├── auth/               用户与认证
-│   ├── share/              文件共享（FTP + WebDAV + SFTP，多共享 + 按角色权限）
+│   ├── share/              文件共享（FTP/FTPS + WebDAV + SFTP + SMB2）
 │   ├── webapi/             Web API（REST）
 │   └── backup/             备份/同步
 └── apps/                   独立可执行程序
@@ -30,6 +35,16 @@ Linas/
     ├── linas-share         文件共享服务
     └── linas-web           Web 管理服务
 ```
+
+## 当前状态与回归（2026-10-26）
+
+- 网盘、相册、影视、音乐、共享、备份、运维模块均可用；共享协议含
+  FTP/FTPS、WebDAV/HTTPS-DAV、SFTP 与 SMB2。
+- 自动化回归：uvnetplus 143 + Linas 单测 159 + e2e 396 项 + 通知 8 项 +
+  前端冒烟 12 页 + 前端交互 228 项 + 接口文档 117/117；覆盖率
+  `12660/17747 = 71.3%`。
+- 已完成项与待办见 `doc/design.md` §11；测试与覆盖率见 `doc/testing.md`；
+  完整接口见 `doc/api.md`；部署与配置见 `doc/install.md`。
 
 ## 技术选型与约定（务必遵守）
 
@@ -52,7 +67,7 @@ Linas **只包含自身的代码**，所有依赖都从 CMake 安装前缀查找
 - 自研基础库：`util`、`utilc`、`crypto`、`uvlogplus`、`uvnetplus`、`ludb`
 - 第三方库：`libuv`、`pugixml`、`cJSON`、`sqlite3`、`lua`、`mbedtls`、`hiredis`、
   `rabbitmq-c`、`osip`
-- 可选：`ffmpeg`（`avformat`/`avcodec`/`swscale`/`avutil`/`x264`）—— 缺失时自动禁用媒体缩略图
+- 可选：`ffmpeg`（`avformat`/`avcodec`/`swscale`/`avutil`/`x264`）—— 缺失时自动禁用媒体缩略图与在线转码
 
 ## 编译
 
@@ -68,7 +83,7 @@ cmake --build $ROOT/build/Linas
 
 | 选项 | 默认 | 说明 |
 |---|---|---|
-| `-DLINAS_WITH_THUMBNAILS=OFF` | ON | 关闭媒体缩略图，不再链接 ffmpeg（可执行文件 ~27MB → ~5.4MB） |
+| `-DLINAS_WITH_THUMBNAILS=OFF` | ON | `linas-media` 关闭媒体缩略图、不再链接 ffmpeg（~27MB → ~5.4MB；`linas-web` 的影视转码仍依赖 ffmpeg） |
 | `-DLINAS_STRIP=OFF` | ON | 保留发布版符号表（默认剥离，链接后 ~130MB → ~27MB） |
 
 > 体积主要来自静态链接的 ffmpeg；关闭缩略图或剥离符号表可显著减小。
@@ -88,7 +103,7 @@ cmake --build $ROOT/build/Linas
 ../build/Linas/bin/linas-web --config ./conf/linas.conf
 ```
 
-Web API：
+Web API（下表仅列常用接口，完整列表见 `doc/api.md`）：
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -114,7 +129,8 @@ Web API：
 | DELETE | `/api/users?name=` | 删除用户（管理员） |
 
 浏览器打开 `http://host:8080/` 即为内置的静态管理前端（`www/`，由
-`[Web] staticDir` 指定）：登录后可查看磁盘、媒体（含缩略图）、用户。
+`[Web] staticDir` 指定）：登录后可管理相册、影视、音乐、文件/回收站、共享、
+存储、备份、用户、审计与系统设置。
 
 除公开接口外，需携带令牌：`Authorization: Bearer <token>`（也支持
 `X-Auth-Token` 或查询串 `?token=`）。鉴权由 `[Web] authRequired` 控制。
@@ -124,8 +140,9 @@ Web API：
 
 文件共享（`linas-share`）支持多个共享目录，按角色控制访问与写入：
 每个共享在 `conf/linas.conf` 中以 `[Share.<name>]` 定义（`path` / `writable` /
-`roles`），用户来自 auth 模块，管理员可访问全部共享。FTP、WebDAV 与 SFTP 均需
-认证（WebDAV 用 Basic，FTP 用 USER/PASS，SFTP 用 SSH 口令或公钥）。
+`roles`），用户来自 auth 模块，管理员可访问全部共享。FTP、WebDAV、SFTP 与 SMB2
+默认均需认证（WebDAV 用 Basic，FTP 用 USER/PASS，SFTP 用 SSH 口令或公钥，
+SMB 用 NTLM 口令；SMB 可显式 `requireAuth=false` 允许匿名）。
 
 SFTP（`[Share] sftpPort`，默认 2022）把同一套共享通过 SSH 暴露：共享按
 `/<相对路径>` 出现在根目录，`roles` / `writable` 决定可见性与写入，不可访问的
@@ -143,6 +160,11 @@ sftp -P 2022 admin@127.0.0.1                     # 交互式（口令 = auth 模
 sftp -P 2022 -i ~/.ssh/id_ecdsa admin@127.0.0.1  # 公钥认证
 printf 'ls /\nget /private/a.txt\n' | sftp -b - -P 2022 admin@127.0.0.1
 ```
+
+SMB2（`[Share] smbPort`，默认 1445；445 属特权端口，需 root 或
+`CAP_NET_BIND_SERVICE`）暴露同一套共享：Windows 用 `\\主机\共享名`，macOS 用
+`smb://主机:1445/共享名`。`roles` / `writable` 同样生效；回收站不会出现在
+列举中，共享内软链不会把读写带到共享之外（`.linas-part-*` 的 SMB 隐藏见路线图）。
 
 启用 TLS（`[Share] tls=true` + `tlsCert`/`tlsKey`）后：
 - **WebDAV → HTTPS-WebDAV**：整个 HTTP 连接走 TLS（推荐，已完整可用）。

@@ -12,7 +12,7 @@ Linas 的自动化回归分三层，一条命令可跑完：
 | 刮削/转码对拍 | e2e 内置 mock provider + 真实 libx264 | mock 按**真实 TMDB 响应格式**返回搜索/详情/海报，校验写回的简介/题材/评分/海报；转码校验 fMP4 盒结构与按 maxHeight 缩放 | ~10s |
 | MySQL 后端 e2e | `tests/e2e/smoke.py --db-backend mysql` | 同一套 396 项用例跑在 MySQL/MariaDB 后端上 | ~25s |
 | 通知通道 | `tests/e2e/notify.py` | 内置假 Webhook/假 SMTP：备份失败与健康降级通知的 JSON 与邮件头/正文 | ~20s |
-| 依赖回归 | `uvnetplus/test_runner` | 网络库 141 个用例（uvnetplus 自带） | ~4 分钟 |
+| 依赖回归 | `uvnetplus/test_runner` | 网络库 143 个用例（uvnetplus 自带） | ~4 分钟 |
 
 ## 常用命令
 
