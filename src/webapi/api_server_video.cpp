@@ -157,6 +157,141 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         return;
     }
 
+    if(path == "/api/videos/roots") {
+        if(user.role != "admin") {
+            SendError(response, 403, "仅管理员可管理库路径");
+            return;
+        }
+        auto addRoots = [](cJSON* obj, const char* key,
+                           const std::vector<std::string>& roots) {
+            cJSON* arr = cJSON_CreateArray();
+            for(const auto& root : roots)
+                cJSON_AddItemToArray(arr, cJSON_CreateString(root.c_str()));
+            cJSON_AddItemToObject(obj, key, arr);
+        };
+        if(msg.method == METHOD::GET) {
+            cJSON* root = cJSON_CreateObject();
+            addRoots(root, "video", video->Roots());
+            addRoots(root, "audio", video->AudioRoots());
+            cJSON_AddBoolToObject(root, "scanning", video->Scanning());
+            SendJson(response, root);
+            cJSON_Delete(root);
+            return;
+        }
+        if(msg.method != METHOD::POST) {
+            SendError(response, 405, "method not allowed");
+            return;
+        }
+        if(video->Scanning()) {
+            SendError(response, 409, "扫描进行中，请稍后再修改库路径");
+            return;
+        }
+        cJSON* body = cJSON_Parse(msg.content.c_str());
+        if(body == nullptr || !cJSON_IsObject(body)) {
+            cJSON_Delete(body);
+            SendError(response, 400, "请求体必须是 JSON 对象");
+            return;
+        }
+        std::vector<std::string> videoRoots = video->Roots();
+        std::vector<std::string> audioRoots = video->AudioRoots();
+        std::string error;
+        auto readRoots = [&body, &error](const char* key,
+                                         std::vector<std::string>& out) -> bool {
+            cJSON* item = cJSON_GetObjectItemCaseSensitive(body, key);
+            if(item == nullptr)
+                return true;                       // 未提供则保留原有列表
+            if(!cJSON_IsArray(item)) {
+                error = std::string(key) + " 必须是路径数组";
+                return false;
+            }
+            out.clear();
+            cJSON* entry = nullptr;
+            cJSON_ArrayForEach(entry, item) {
+                if(!cJSON_IsString(entry)) {
+                    error = std::string(key) + " 只能包含字符串路径";
+                    return false;
+                }
+                std::string raw = entry->valuestring ? entry->valuestring : "";
+                const size_t begin = raw.find_first_not_of(" \t\r\n");
+                const size_t end = raw.find_last_not_of(" \t\r\n");
+                raw = begin == std::string::npos ? std::string()
+                                                 : raw.substr(begin, end - begin + 1);
+                if(raw.empty()) {
+                    error = "库路径不能为空";
+                    return false;
+                }
+                if(raw.find(',') != std::string::npos) {
+                    error = "库路径不能包含逗号: " + raw;
+                    return false;
+                }
+                if(out.size() >= 64) {
+                    error = "每组最多 64 个库路径";
+                    return false;
+                }
+                std::error_code ec;
+                if(!fs::is_directory(raw, ec)) {
+                    error = "路径不存在或不是目录: " + raw;
+                    return false;
+                }
+                fs::path canonical = fs::weakly_canonical(fs::path(raw), ec);
+                if(ec)
+                    canonical = fs::absolute(fs::path(raw)).lexically_normal();
+                const std::string normalized = canonical.string();
+                if(normalized == "/") {
+                    error = "不允许把文件系统根目录作为库路径";
+                    return false;
+                }
+                if(std::find(out.begin(), out.end(), normalized) != out.end()) {
+                    error = "库路径重复: " + normalized;
+                    return false;
+                }
+                out.push_back(normalized);
+            }
+            return true;
+        };
+        if(!readRoots("video", videoRoots) || !readRoots("audio", audioRoots)) {
+            cJSON_Delete(body);
+            SendError(response, 400, error.c_str());
+            return;
+        }
+        cJSON_Delete(body);
+
+        const std::vector<std::string> oldVideo = video->Roots();
+        const std::vector<std::string> oldAudio = video->AudioRoots();
+        if(!video->UpdateRoots(videoRoots, audioRoots, error)) {
+            SendError(response, 409, error.c_str());
+            return;
+        }
+        auto join = [](const std::vector<std::string>& roots) {
+            std::string out;
+            for(const auto& root : roots) {
+                if(!out.empty())
+                    out += ',';
+                out += root;
+            }
+            return out;
+        };
+        std::vector<CConfigWriter::SectionValues> values;
+        values.push_back({"Video", {{"roots", join(videoRoots)}}});
+        values.push_back({"Audio", {{"roots", join(audioRoots)}}});
+        if(!CConfigWriter::SetValues(CConfig::File(), values, error)) {
+            video->UpdateRoots(oldVideo, oldAudio, error);   // 回滚运行时列表
+            SendError(response, 500, error.c_str());
+            return;
+        }
+        CConfig::Reload();
+        AuditAdmin("video.roots", "update", true,
+                   "影视 " + std::to_string(videoRoots.size()) + " 个，音乐 "
+                   + std::to_string(audioRoots.size()) + " 个");
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "ok", true);
+        addRoots(root, "video", videoRoots);
+        addRoots(root, "audio", audioRoots);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
     if(path == "/api/videos/scrape/status") {
         const auto status = video->GetScrapeStatus();
         cJSON* root = cJSON_CreateObject();

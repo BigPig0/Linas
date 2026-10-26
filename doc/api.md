@@ -153,6 +153,8 @@
 |---|---|---|---|
 | GET | `/api/videos?kind=&q=&sort=&limit=&offset=&album=&artist=` | 登录 | 列表 `{total,items[]}`（含本人进度）；`kind=audio` 即音乐库 |
 | GET | `/api/videos/status` | 登录 | `{scanning,progress,movies,episodes,roots}` |
+| GET | `/api/videos/roots` | 管理员 | 影视/音乐库路径 `{video:[],audio:[],scanning}` |
+| POST | `/api/videos/roots` | 管理员 | 修改库路径 `{video?:[],audio?:[]}`（目录须存在，最多各 64 个；页面保存后会触发重新扫描） |
 | POST | `/api/videos/rescan` | 登录 | 触发后台扫描（202；进行中 409） |
 | POST | `/api/videos/scrape` | 登录 | 在线刮削元数据 `{missingOnly?,limit?}`（provider 见 `[Metadata]`） |
 | GET | `/api/videos/scrape/status` | 登录 | `{enabled,provider,running,total,done,failed,lastError}` |

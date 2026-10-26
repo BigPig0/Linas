@@ -294,6 +294,37 @@ void CVideoLibrary::Stop() {
     m_store.Close();
 }
 
+bool CVideoLibrary::UpdateRoots(const std::vector<std::string>& videoRoots,
+                                const std::vector<std::string>& audioRoots,
+                                std::string& error) {
+    if(m_scanning.load()) {
+        error = "扫描进行中，请稍后再修改库路径";
+        return false;
+    }
+    auto validate = [&error](const std::vector<std::string>& roots,
+                             const char* label) -> bool {
+        for(const auto& root : roots) {
+            if(root.empty() || root.find(',') != std::string::npos) {
+                error = std::string(label) + "路径不能为空或包含逗号: " + root;
+                return false;
+            }
+            std::error_code ec;
+            if(!fs::is_directory(root, ec)) {
+                error = std::string(label) + "路径不存在或不是目录: " + root;
+                return false;
+            }
+        }
+        return true;
+    };
+    if(!validate(videoRoots, "影视库") || !validate(audioRoots, "音乐库"))
+        return false;
+    m_roots = videoRoots;
+    m_audioRoots = audioRoots;
+    LINAS_INFO("影视/音乐库路径已更新：影视 %zu 个，音乐 %zu 个",
+               m_roots.size(), m_audioRoots.size());
+    return true;
+}
+
 bool CVideoLibrary::IsUnderRoots(const std::string& path) const {
     std::error_code ec;
     const std::string target = fs::weakly_canonical(fs::path(path), ec).string();
