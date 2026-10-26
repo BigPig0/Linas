@@ -3,7 +3,9 @@
 #include "trash.h"
 #include "module_registry.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -62,6 +64,23 @@ std::string FirstSegment(const std::string& vpath, std::string& rest) {
     return body.substr(0, slash);
 }
 
+/** 解析 FTP REST 偏移量；只接受纯十进制数字，拒绝溢出/负数/空串。 */
+bool ParseRestOffset(const std::string& text, uint64_t& offset) {
+    if(text.empty())
+        return false;
+    for(char c : text) {
+        if(c < '0' || c > '9')
+            return false;
+    }
+    errno = 0;
+    char* end = nullptr;
+    const unsigned long long value = std::strtoull(text.c_str(), &end, 10);
+    if(errno != 0 || end == text.c_str() || *end != '\0')
+        return false;
+    offset = static_cast<uint64_t>(value);
+    return true;
+}
+
 std::string DirLine(const std::string& name) {
     return "drwxr-xr-x 1 owner group 0 Jan 1 00:00 " + name + "\r\n";
 }
@@ -97,6 +116,7 @@ struct FtpSession {
     std::string pendingUser;
     std::string cwd = "/";
     std::string renameFrom;
+    uint64_t    restOffset = 0;    // REST 标记：只作用于下一次 RETR/STOR/APPE
 };
 
 // ============================ 生命周期 ============================
@@ -644,6 +664,8 @@ bool CShareManager::Resolve(const User& user, const std::string& vpath,
                             const ShareDef*& share, std::string& rest,
                             const std::string& service) const {
     std::string normalized = NormalizeVPath("/", vpath);
+    if(IsInternalVPath(normalized))
+        return false;                    // .linas-part-* 暂存文件不对任何协议开放
     if(normalized == "/") {
         share = nullptr;
         rest.clear();
@@ -705,6 +727,11 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
         response.userData = std::make_shared<FtpSession>();
     FtpSession& session = *std::any_cast<std::shared_ptr<FtpSession>>(response.userData);
 
+    // REST 标记只作用于紧接着的传输命令；先取出再清空，允许 PASV/TYPE 夹在中间。
+    const uint64_t restOffset = session.restOffset;
+    if(msg.cmd == Cmd::RETR || msg.cmd == Cmd::STOR || msg.cmd == Cmd::APPE)
+        session.restOffset = 0;
+
     // 解析当前路径 -> 文件系统路径
     auto fsPathOf = [&](const std::string& vpath, const ShareDef*& share, std::string& rest) -> fs::path {
         if(IsTrashVPath(vpath) || !Resolve(session.user, vpath, share, rest, "ftp"))
@@ -735,6 +762,18 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
             } else {
                 response.Reject("认证失败");
             }
+            break;
+        }
+
+        case Cmd::REST: {
+            uint64_t offset = 0;
+            if(!ParseRestOffset(msg.cmdParam, offset)) {
+                session.restOffset = 0;
+                response.Reject("无效的偏移量");
+                break;
+            }
+            session.restOffset = offset;
+            response.Accept(std::to_string(offset));
             break;
         }
 
@@ -831,9 +870,24 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
             const ShareDef* share = nullptr;
             std::string rest;
             fs::path file = fsPathOf(NormalizeVPath(session.cwd, msg.cmdParam), share, rest);
-            std::ifstream in(file, std::ios::binary);
-            if(file.empty() || !in) {
+            std::error_code ec;
+            if(file.empty() || !fs::is_regular_file(file, ec) || ec) {
                 response.Reject("无法打开文件");
+                break;
+            }
+            const uint64_t size = fs::file_size(file, ec);
+            if(ec || restOffset > size) {
+                response.Reject("偏移超过文件大小");
+                break;
+            }
+            std::ifstream in(file, std::ios::binary);
+            if(!in) {
+                response.Reject("无法打开文件");
+                break;
+            }
+            in.seekg(static_cast<std::streamoff>(restOffset), std::ios::beg);
+            if(!in) {
+                response.Reject("偏移超过文件大小");
                 break;
             }
             {
@@ -875,6 +929,7 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
                 std::string quotaError;
                 if(!m_storage->CheckWriteAllowed(file.string(), 0, quotaError)) {
                     LINAS_WARN("FTP: 拒绝写入 %s（%s）", file.string().c_str(), quotaError.c_str());
+                    EndTransfer();
                     response.Reject("552 配额不足");
                     break;
                 }
@@ -886,13 +941,17 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
                 if(!CheckUserQuota(session.user, 0, userQuotaError)) {
                     LINAS_WARN("FTP: 拒绝写入 %s（%s）", file.string().c_str(),
                                userQuotaError.c_str());
+                    EndTransfer();
                     response.Reject("552 " + userQuotaError);
                     break;
                 }
             }
             // STOR 写同目录 .linas-part-* 临时文件，完成后 rename 原子替换；失败/配额
             // 超限只清理临时文件，不破坏已有目标（APPE 语义是追加，保留直接写）。
+            // REST + STOR：先把目标前缀复制到临时文件，再从偏移处写入剩余数据，
+            // 这样续传不会把前缀截断，也不会在中途破坏已有文件。
             const bool atomic = (msg.cmd == Cmd::STOR);
+            const bool resume = atomic && restOffset > 0;
             const std::string target = file.string();
             fs::path writePath = file;
             fs::perms targetPerms = fs::perms::unknown;
@@ -901,8 +960,22 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
             std::error_code sec;
             if(atomic) {
                 if(fs::is_directory(file, sec)) {
+                    EndTransfer();
                     response.Reject("无法写入文件");
                     break;
+                }
+                if(resume) {
+                    if(!fs::is_regular_file(file, sec)) {
+                        EndTransfer();
+                        response.Reject("偏移超过文件大小");
+                        break;
+                    }
+                    originalSize = fs::file_size(file, sec);
+                    if(sec || restOffset > originalSize) {
+                        EndTransfer();
+                        response.Reject("偏移超过文件大小");
+                        break;
+                    }
                 }
                 if(fs::is_regular_file(file, sec))
                     targetPerms = fs::status(file, sec).permissions();
@@ -910,6 +983,37 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
                 writePath = file.parent_path()
                     / (".linas-part-ftp-" + std::to_string(::getpid()) + "-"
                        + std::to_string(++seq));
+
+                if(resume) {
+                    std::ifstream prefixIn(file, std::ios::binary);
+                    std::ofstream prefixOut(writePath, std::ios::binary | std::ios::trunc);
+                    bool copied = prefixIn.good() && prefixOut.good();
+                    uint64_t left = restOffset;
+                    char buf[64 * 1024];
+                    while(copied && left > 0) {
+                        const size_t chunk = static_cast<size_t>(
+                            std::min<uint64_t>(left, sizeof(buf)));
+                        prefixIn.read(buf, static_cast<std::streamsize>(chunk));
+                        if(prefixIn.gcount() != static_cast<std::streamsize>(chunk)) {
+                            copied = false;
+                            break;
+                        }
+                        prefixOut.write(buf, static_cast<std::streamsize>(chunk));
+                        if(!prefixOut.good()) {
+                            copied = false;
+                            break;
+                        }
+                        left -= chunk;
+                    }
+                    prefixOut.close();
+                    if(!copied || !prefixOut.good()) {
+                        std::error_code ec;
+                        fs::remove(writePath, ec);
+                        EndTransfer();
+                        response.Reject("无法写入文件");
+                        break;
+                    }
+                }
             } else {
                 hadOriginal = fs::is_regular_file(file, sec);
                 if(hadOriginal) {
@@ -920,14 +1024,16 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
                     }
                 }
             }
-            auto mode = msg.cmd == Cmd::APPE ? (std::ios::binary | std::ios::app)
-                                             : (std::ios::binary | std::ios::trunc);
+            auto mode = (msg.cmd == Cmd::APPE || resume)
+                            ? (std::ios::binary | std::ios::app)
+                            : (std::ios::binary | std::ios::trunc);
             auto out = std::make_shared<std::ofstream>(writePath, mode);
             if(!*out) {
                 if(atomic) {
                     std::error_code ec;
                     fs::remove(writePath, ec);
                 }
+                EndTransfer();
                 response.Reject("无法写入文件");
                 break;
             }
@@ -1636,6 +1742,7 @@ void CShareManager::StartSmb() {
         const std::string trashName = CShareTrash::TrashDirName();
         if(!trashName.empty())
             out.hiddenNames.push_back(trashName);   // 回收站：SMB 上不可见/不可读写
+        out.hiddenPrefixes.push_back(".linas-part-"); // 上传/复制暂存文件
         LINAS_INFO("SMB: %s 挂载共享 %s → %s%s", u.name.c_str(), def->name.c_str(),
                    def->path.c_str(), def->writable ? "" : "（只读）");
         return true;

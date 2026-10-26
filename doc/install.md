@@ -172,9 +172,9 @@ tmdbLanguage=zh-CN
 ```
 
 - TMDB 需要自己的 API Key；海报下载与搜索/详情走同一组 Base，换镜像时两个 Base 都要改。
-- 出站代理支持已列入路线图（`doc/design.md` §11）：计划默认使用本机代理
-  `http://127.0.0.1:7890`，并支持显式 `[Metadata] proxy=`；当前版本尚未实现，
-  配置代理前请先用镜像/反代。
+- 出站代理支持已列入路线图（`doc/design.md` §11）：v1 计划默认使用本机代理
+  `http://127.0.0.1:7890`，支持显式 `[Metadata] proxy=` 与 `http://`/`https://`
+  （HTTPS 走 CONNECT），SOCKS5 延后；当前版本尚未实现，配置代理前请先用镜像/反代。
 
 ## 六·七、音乐库
 
@@ -271,7 +271,7 @@ password=你的口令
       --db-name linas --db-user linas --db-password 你的口令
   ```
 
-  该模式跑的是与 sqlite 完全相同的 396 项用例（建表、索引、扫描、相册分组、
+  该模式跑的是与 sqlite 完全相同的 415 项用例（建表、索引、扫描、相册分组、
   收藏标签、备份、分享链接、票据、存储、审计等）。
 
 
