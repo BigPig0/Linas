@@ -151,6 +151,31 @@ scanInterval=3600             ; 秒；0 = 只在启动扫一次
   转码是纯 CPU 的 libx264+AAC，**本机弱就会卡/变慢，换高性能机器即可实时**；
   构建未带 ffmpeg/x264 时接口返回 501（页面会提示本机不支持）。
 
+### 在线刮削（可选）
+
+在线刮削默认关闭，只在用户点「刮削元数据」或调用 `POST /api/videos/scrape` 时联网，
+**不会自动抓取**；本地 NFO、`poster.jpg`/`folder.jpg` 与抽帧封面优先。
+
+```ini
+[Metadata]
+; tmdb | bangumi | off
+provider=tmdb
+tmdbApiKey=你的 API Key
+; 国内访问不稳时可换成镜像/自建反代
+tmdbApiBase=https://api.themoviedb.org/3
+tmdbImageBase=https://image.tmdb.org/t/p
+tmdbLanguage=zh-CN
+; Bangumi 一般无需 Key，适合动画/日剧/电影
+; provider=bangumi
+; bangumiApiBase=https://api.bgm.tv
+; bangumiUserAgent=linas/0.1 (nas; metadata scraper)
+```
+
+- TMDB 需要自己的 API Key；海报下载与搜索/详情走同一组 Base，换镜像时两个 Base 都要改。
+- 出站代理支持已列入路线图（`doc/design.md` §11）：计划默认使用本机代理
+  `http://127.0.0.1:7890`，并支持显式 `[Metadata] proxy=`；当前版本尚未实现，
+  配置代理前请先用镜像/反代。
+
 ## 六·七、音乐库
 
 ```ini
@@ -246,7 +271,7 @@ password=你的口令
       --db-name linas --db-user linas --db-password 你的口令
   ```
 
-  该模式跑的是与 sqlite 完全相同的 203 项用例（建表、索引、扫描、相册分组、
+  该模式跑的是与 sqlite 完全相同的 396 项用例（建表、索引、扫描、相册分组、
   收藏标签、备份、分享链接、票据、存储、审计等）。
 
 
