@@ -1224,6 +1224,27 @@ def main():
                 break
         check(scanned and status.get("movies", 0) >= 1, "影视库扫描（电影 + 剧集）")
 
+        # ---- 影视/音乐库多路径管理：列出 / 添加 / 恢复 ----
+        roots0 = json.loads(http("GET", base + "/api/videos/roots", token=token)[1])
+        check(videos in roots0.get("video", []) and audio_dir in roots0.get("audio", []),
+              "库路径列出影视与音乐根目录")
+        extra_video = os.path.join(work, "extra-videos")
+        os.makedirs(extra_video, exist_ok=True)
+        code, body, _ = http("POST", base + "/api/videos/roots", token=token,
+                             data={"video": roots0.get("video", []) + [extra_video],
+                                   "audio": roots0.get("audio", [])})
+        check(code == 200, "添加影视库路径（HTTP %s）" % code)
+        roots1 = json.loads(http("GET", base + "/api/videos/roots", token=token)[1])
+        check(extra_video in roots1.get("video", []), "新增影视库路径已生效")
+        code, _, _ = http("POST", base + "/api/videos/roots", token=token,
+                          data={"video": roots0.get("video", []),
+                                "audio": roots0.get("audio", [])})
+        check(code == 200, "删除影视库路径（恢复原列表）")
+        code, _, _ = http("POST", base + "/api/videos/roots", token=token,
+                          data={"video": [os.path.join(work, "not-a-dir")],
+                                "audio": roots0.get("audio", [])})
+        check(code == 400, "拒绝不存在的库路径")
+
         items = json.loads(http("GET", base + "/api/videos?kind=movie&limit=20", token=token)[1])
         movie = next((m for m in items.get("items", []) if m["title"] == "Movie"), None)
         check(movie is not None and movie.get("year") == 2019, "电影识别（片名 + 年份）")

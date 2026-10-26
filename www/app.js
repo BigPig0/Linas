@@ -1701,6 +1701,7 @@ async function renderVideos(panel) {
 
   let html = '<div class="toolbar">' +
     '<button id="vRescan">重新扫描</button>' +
+    (isAdmin() ? '<button id="vRoots">库路径</button>' : '') +
     '<button id="vScrape" title="从 TMDB / Bangumi 拉取片名、简介、评分与海报">刮削元数据</button>' +
     '<label class="albumsel">视图：<select id="vView">' +
       ['movie:电影', 'series:剧集', 'continue:继续观看', 'played:最近播放', 'recent:最近添加']
@@ -1714,8 +1715,9 @@ async function renderVideos(panel) {
     '</div>';
 
   if (!status.roots) {
-    panel.innerHTML = html + '<p>影视库还没有配置根目录。请在 conf 里设置 ' +
-      '<code>[Video] roots=/path/to/movies,/path/to/tv</code> 后重启或点「重新扫描」。</p>';
+    panel.innerHTML = html + '<p>影视库还没有配置根目录。' +
+      (isAdmin() ? '请点击上方「库路径」添加一个或多个目录。'
+                 : '请联系管理员在「库路径」中配置。') + '</p>';
     bindVideosToolbar(panel);
     return;
   }
@@ -1789,7 +1791,107 @@ async function renderVideos(panel) {
   }
 }
 
+/**
+ * 影视/音乐库路径管理：列表内删除 + 多行输入添加，保存后重新扫描。
+ * 仅管理员显示入口；路径的最终校验在后端（目录必须存在、不能是 /）。
+ */
+async function openRootsDialog(kind) {
+  const isVideo = kind === 'video';
+  let data = { video: [], audio: [] };
+  try { data = await (await api('/api/videos/roots')).json(); }
+  catch (e) { notify('读取库路径失败：' + e); return; }
+  let paths = (isVideo ? data.video : data.audio).slice();
+  const other = (isVideo ? data.audio : data.video).slice();
+  const dlg = document.createElement('div');
+  dlg.id = 'rootsDialog';
+  dlg.className = 'modal';
+  dlg.innerHTML = '<div class="modal-box wide roots-form">' +
+    `<h3>${isVideo ? '影视库路径' : '音乐库路径'}</h3>` +
+    '<p class="muted">可以添加多个目录；每行一个绝对路径，例如 /mnt/media/movies。' +
+    '删除后点击保存生效。</p>' +
+    '<div id="rootsList" class="roots-list"></div>' +
+    '<label>添加路径（每行一个）' +
+      '<textarea id="rootsInput" rows="2" placeholder="/mnt/media/movies"></textarea>' +
+    '</label>' +
+    '<p id="rootsError" class="error roots-error"></p>' +
+    '<div class="modal-actions"><button id="rootsCancel" type="button">取消</button>' +
+      '<button id="rootsAdd" type="button">添加</button>' +
+      '<button id="rootsSave" type="button" class="primary">保存并重新扫描</button>' +
+    '</div></div>';
+  document.body.appendChild(dlg);
+  dlg.style.display = 'flex';
+  const errorEl = dlg.querySelector('#rootsError');
+  const listEl = dlg.querySelector('#rootsList');
+  const inputEl = dlg.querySelector('#rootsInput');
+  const render = () => {
+    if (!paths.length) {
+      listEl.innerHTML = '<p class="muted">暂无路径</p>';
+      return;
+    }
+    listEl.innerHTML = paths.map((p, i) =>
+      `<div class="roots-row"><code>${esc(p)}</code>` +
+      `<button type="button" data-rm-root="${i}">删除</button></div>`).join('');
+    listEl.querySelectorAll('[data-rm-root]').forEach(b => {
+      b.onclick = () => {
+        paths.splice(Number(b.dataset.rmRoot), 1);
+        if (errorEl) errorEl.textContent = '';
+        render();
+      };
+    });
+  };
+  const add = () => {
+    const lines = String(inputEl && inputEl.value || '').split(/\r?\n/);
+    let added = 0;
+    for (const line of lines) {
+      const p = line.trim();
+      if (!p) continue;
+      if (paths.includes(p)) {
+        if (errorEl) errorEl.textContent = '路径已在列表中：' + p;
+        continue;
+      }
+      paths.push(p);
+      added++;
+    }
+    if (inputEl) inputEl.value = '';
+    if (added && errorEl) errorEl.textContent = '';
+    render();
+  };
+  const close = () => {
+    dlg.style.display = 'none';
+    if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
+  };
+  dlg.querySelector('#rootsAdd').onclick = add;
+  dlg.querySelector('#rootsCancel').onclick = close;
+  dlg.onclick = (e) => { if (e.target === dlg) close(); };
+  const save = async () => {
+    if (errorEl) errorEl.textContent = '';
+    try {
+      const body = isVideo ? { video: paths, audio: other }
+                           : { video: other, audio: paths };
+      const res = await api('/api/videos/roots', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || ('HTTP ' + res.status));
+      }
+      close();
+      notify('库路径已保存，正在重新扫描…');
+      try { await api('/api/videos/rescan', { method: 'POST' }); } catch (e) { /* 可能已在扫描 */ }
+      setTimeout(() => loadTab(isVideo ? 'video' : 'music'), 1500);
+    } catch (e) {
+      if (errorEl) errorEl.textContent = '保存失败：' + e;
+    }
+  };
+  dlg.querySelector('#rootsSave').onclick = save;
+  render();
+  if (inputEl && inputEl.focus) inputEl.focus();
+}
+
 function bindVideosToolbar(panel) {
+  const roots = panel.querySelector('#vRoots');
+  if (roots) roots.onclick = () => openRootsDialog('video');
   const scan = panel.querySelector('#vRescan');
   if (scan) scan.onclick = async () => {
     try {
@@ -1976,6 +2078,7 @@ const musicState = { by: 'album', key: '', q: '' };
 async function renderMusic(panel) {
   let html = '<div class="toolbar">' +
     '<button id="mRescan" title="重新扫描影视/音乐库">重新扫描</button>' +
+    (isAdmin() ? '<button id="mRoots">库路径</button>' : '') +
     '<label class="albumsel">分组：<select id="mBy">' +
       ['album:按专辑', 'artist:按歌手'].map(o => {
         const [v, t] = o.split(':');
@@ -2019,7 +2122,9 @@ async function renderMusic(panel) {
   try { groups = await (await api('/api/videos/albums?by=' + musicState.by)).json(); }
   catch (e) { body.innerHTML = '<p class="error">加载失败：' + e + '</p>'; return; }
   if (!groups.length) {
-    body.innerHTML = '<p class="muted">音乐库为空。请在 conf 里设置 <code>[Audio] roots=/path/to/music</code> 后点「重新扫描」。</p>';
+    body.innerHTML = '<p class="muted">音乐库为空。' +
+      (isAdmin() ? '请点击上方「库路径」添加一个或多个音乐目录。'
+                 : '请联系管理员在「库路径」中配置。') + '</p>';
     return;
   }
   let grid = '<div class="vgrid">';
@@ -2039,6 +2144,8 @@ async function renderMusic(panel) {
 }
 
 function bindMusicToolbar(panel) {
+  const roots = panel.querySelector('#mRoots');
+  if (roots) roots.onclick = () => openRootsDialog('audio');
   const rescan = panel.querySelector('#mRescan');
   if (rescan) rescan.onclick = async () => {
     try { await api('/api/videos/rescan', { method: 'POST' }); notify('已开始扫描'); }

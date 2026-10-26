@@ -1417,7 +1417,7 @@ std::string CApiServer::NormalizePath(const std::string& rawPath) {
         "/api/backup/restore", "/api/backup/verify", "/api/backup/verify/history",
         "/api/files", "/api/files/download", "/api/files/upload",
         "/api/files/mkdir", "/api/files/rename", "/api/share-links", "/s",
-        "/api/videos", "/api/videos/status", "/api/videos/rescan", "/api/videos/item",
+        "/api/videos", "/api/videos/status", "/api/videos/roots", "/api/videos/rescan", "/api/videos/item",
         "/api/videos/scrape", "/api/videos/scrape/status", "/api/videos/transcode",
         "/api/videos/albums", "/api/videos/played",
         "/api/videos/series", "/api/videos/recent", "/api/videos/continue",

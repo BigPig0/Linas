@@ -30,6 +30,13 @@ public:
     /** 触发一次后台扫描（正在扫描时返回 false） */
     bool ScanNow();
     bool Scanning() const { return m_scanning.load(); }
+    /**
+     * 替换影视/音乐根目录列表（不写配置；调用方负责持久化）。
+     * 扫描进行中返回 false，避免扫描线程持有旧列表时被替换。
+     */
+    bool UpdateRoots(const std::vector<std::string>& videoRoots,
+                     const std::vector<std::string>& audioRoots,
+                     std::string& error);
 
     CVideoStore& Store() { return m_store; }
     const std::string& PosterDir() const { return m_posterDir; }

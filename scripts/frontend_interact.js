@@ -126,6 +126,7 @@ const DEFAULT_BODIES = {
   '/api/media/people': [],
   '/api/media': [],
   '/api/videos': [],
+  '/api/videos/roots': { video: ['/srv/videos'], audio: ['/srv/music'] },
   '/api/videos/albums': [],
   '/api/videos/series': [],
   '/api/videos/status': { scanning: false, progress: 0, movies: 0, episodes: 0 },
@@ -736,6 +737,28 @@ async function caseShareForm() {
   eq(await cancelP, null, '取消共享表单返回 null');
 }
 
+async function caseRootsDialog() {
+  console.log('影视/音乐库路径');
+  const p = context.openRootsDialog('video');
+  await tick();
+  const body = context.document.body;
+  const dlg = body.children[body.children.length - 1];
+  ok(dlg && dlg.innerHTML.indexOf('id="rootsList"') >= 0
+     && dlg.innerHTML.indexOf('id="rootsInput"') >= 0
+     && dlg.innerHTML.indexOf('id="rootsAdd"') >= 0
+     && dlg.innerHTML.indexOf('id="rootsSave"') >= 0,
+     '库路径弹窗包含列表、添加输入与保存按钮');
+  const input = dlg.querySelector('#rootsInput');
+  input.value = '/srv/videos2\n/srv/videos3';
+  dlg.querySelector('#rootsAdd').onclick();
+  const list = dlg.querySelector('#rootsList').innerHTML;
+  ok(list.indexOf('/srv/videos') >= 0 && list.indexOf('/srv/videos2') >= 0
+     && list.indexOf('/srv/videos3') >= 0,
+     '库路径支持一次添加多个目录');
+  dlg.querySelector('#rootsCancel').onclick();
+  await p;
+}
+
 async function caseUploadAndSwipe() {
   console.log('上传进度 / 灯箱手势');
   context.__state.token = 't';
@@ -1106,6 +1129,7 @@ function caseMediaCaption() {
   await caseFavoriteInPlace();
   await caseNotifyAndConfirm();
   await caseBackupVerify();
+  await caseRootsDialog();
   await caseShareForm();
   await caseUploadAndSwipe();
   await caseMediaMultiSelect();
