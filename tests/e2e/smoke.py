@@ -198,6 +198,90 @@ class MockTmdbProvider:
             pass
 
 
+class MockHttpProxy:
+    """最小 HTTP 正向代理：验证绝对 URI、Basic 认证与转发（不处理 CONNECT）。"""
+
+    def __init__(self):
+        from http.client import HTTPConnection
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import threading
+
+        self.hits = []
+        self.auth = []
+        self._HTTPConnection = HTTPConnection
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if not self.path.startswith("http://"):
+                    self.send_response(400)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.server.hits.append(self.path)
+                self.server.auth.append(self.headers.get("Proxy-Authorization", ""))
+                parsed = urllib.parse.urlsplit(self.path)
+                target_path = parsed.path or "/"
+                if parsed.query:
+                    target_path += "?" + parsed.query
+                headers = {}
+                for key, value in self.headers.items():
+                    if key.lower() in ("proxy-authorization", "proxy-connection",
+                                       "connection", "host", "content-length"):
+                        continue
+                    headers[key] = value
+                headers["Host"] = parsed.netloc
+                try:
+                    conn = self.server.HTTPConnection(parsed.hostname, parsed.port or 80, timeout=10)
+                    conn.request("GET", target_path, headers=headers)
+                    resp = conn.getresponse()
+                    body = resp.read()
+                    self.send_response(resp.status, resp.reason)
+                    for key, value in resp.getheaders():
+                        if key.lower() in ("content-length", "connection",
+                                           "transfer-encoding"):
+                            continue
+                        self.send_header(key, value)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(body)
+                    conn.close()
+                except Exception as exc:  # noqa: BLE001
+                    self.send_response(502)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    self.server.errors.append(str(exc))
+                self.close_connection = True
+
+            def do_CONNECT(self):
+                self.send_response(501)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                self.close_connection = True
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd.daemon_threads = True
+        self.httpd.hits = self.hits
+        self.httpd.auth = self.auth
+        self.httpd.errors = []
+        self.httpd.HTTPConnection = HTTPConnection
+        self.port = self.httpd.server_address[1]
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        try:
+            self.httpd.shutdown()
+            self.httpd.server_close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def mp4_top_boxes(data):
     """解析 MP4 顶层 box：返回 [(类型, 起始, 长度)]"""
     import struct
@@ -345,13 +429,17 @@ def main():
         conf = conf.replace("password=\n", "password=%s\n" % args.db_password, 1)
     # ---- 元数据刮削：本地 mock provider（真实 TMDB 响应格式）----
     mock = None
+    proxy = None
     poster_bytes = b""
     poster_fixture = os.path.join(fixtures_dir, "exif_gps.jpg")
     if os.path.exists(poster_fixture):
         poster_bytes = open(poster_fixture, "rb").read()
     if poster_bytes:
         mock = MockTmdbProvider(poster_bytes)
+        proxy = MockHttpProxy()
         conf = conf.replace("provider=off", "provider=tmdb", 1)
+        conf = conf.replace("proxy=auto",
+                            "proxy=http://user:pass@127.0.0.1:%d" % proxy.port, 1)
         conf = conf.replace("tmdbApiBase=https://api.themoviedb.org/3",
                             "tmdbApiBase=http://127.0.0.1:%d/3" % mock.port, 1)
         conf = conf.replace("tmdbImageBase=https://image.tmdb.org/t/p",
@@ -1189,6 +1277,12 @@ def main():
                 check(scraped.get("hasPoster"), "刮削海报已下载")
             check(any("api_key=test-key" in h for h in mock.hits),
                   "刮削请求带上了 API Key")
+            if proxy is not None:
+                check(any(h.startswith("http://127.0.0.1:%d/3/" % mock.port)
+                          for h in proxy.hits), "刮削请求经 HTTP 代理（绝对 URI）")
+                expected_auth = "Basic " + base64.b64encode(b"user:pass").decode()
+                check(any(a == expected_auth for a in proxy.auth),
+                      "代理请求带 Basic 认证")
 
         # ---- 在线转码（真实 libx264 编码 + fMP4 结构校验）----
         if movie is not None:
@@ -2533,6 +2627,8 @@ def main():
 
         return 0 if not FAILED else 1
     finally:
+        if proxy is not None:
+            proxy.stop()
         if mock is not None:
             mock.stop()
         for p in procs:

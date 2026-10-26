@@ -172,9 +172,23 @@ tmdbLanguage=zh-CN
 ```
 
 - TMDB 需要自己的 API Key；海报下载与搜索/详情走同一组 Base，换镜像时两个 Base 都要改。
-- 出站代理支持已列入路线图（`doc/design.md` §11）：v1 计划默认使用本机代理
-  `http://127.0.0.1:7890`，支持显式 `[Metadata] proxy=` 与 `http://`/`https://`
-  （HTTPS 走 CONNECT），SOCKS5 延后；当前版本尚未实现，配置代理前请先用镜像/反代。
+- 出站代理（v1）只作用于 TMDB/Bangumi 搜索、详情与海报下载，不影响入站共享服务：
+
+```ini
+[Metadata]
+; auto（默认）= 尝试本机 http://127.0.0.1:7890，TCP 连接失败时回退直连并告警
+; direct     = 强制直连
+; env        = 读取 HTTPS_PROXY / HTTP_PROXY / ALL_PROXY
+; http://... = 显式代理；支持 user:pass@host:port；显式代理失败不会回退
+proxy=auto
+; proxy=http://127.0.0.1:7890
+; proxy=env
+; proxy=direct
+```
+
+- v1 代理自身只支持 `http://`（HTTPS 目标由 `CONNECT` 建隧道），SOCKS5 延后；
+  `auto` 的回退只发生在代理 TCP 连接失败/超时，`CONNECT` 被代理拒绝（如 407）
+  不会静默绕过。`NO_PROXY` 暂未实现。
 
 ## 六·七、音乐库
 
@@ -271,7 +285,7 @@ password=你的口令
       --db-name linas --db-user linas --db-password 你的口令
   ```
 
-  该模式跑的是与 sqlite 完全相同的 415 项用例（建表、索引、扫描、相册分组、
+  该模式跑的是与 sqlite 完全相同的 417 项用例（建表、索引、扫描、相册分组、
   收藏标签、备份、分享链接、票据、存储、审计等）。
 
 

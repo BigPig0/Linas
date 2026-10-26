@@ -40,9 +40,9 @@ Linas/
 
 - 网盘、相册、影视、音乐、共享、备份、运维模块均可用；共享协议含
   FTP/FTPS、WebDAV/HTTPS-DAV、SFTP 与 SMB2。
-- 自动化回归：uvnetplus 143 + Linas 单测 159 + e2e 415 项 + 通知 8 项 +
+- 自动化回归：uvnetplus 147 + Linas 单测 162 + e2e 417 项 + 通知 8 项 +
   前端冒烟 12 页 + 前端交互 228 项 + 接口文档 117/117；覆盖率
-  `12724/17827 = 71.4%`。
+  `12735/17905 = 71.1%`。
 - 已完成项与待办见 `doc/design.md` §11；测试与覆盖率见 `doc/testing.md`；
   完整接口见 `doc/api.md`；部署与配置见 `doc/install.md`。
 

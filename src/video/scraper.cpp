@@ -1,5 +1,6 @@
 #include "scraper.h"
 
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
 
@@ -70,6 +71,7 @@ CVideoScraper::Config CVideoScraper::LoadConfig() {
                                          "https://api.bgm.tv");
     config.bangumiUserAgent = CConfig::Get("Metadata", "bangumiUserAgent",
                                            "linas/0.1 (nas; metadata scraper)");
+    config.proxy = CConfig::Get("Metadata", "proxy", "auto");
     for(char& c : config.provider)
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return config;
@@ -80,6 +82,67 @@ bool CVideoScraper::Enabled(const Config& config) {
         return !config.tmdbApiKey.empty() && !config.tmdbApiBase.empty();
     if(config.provider == "bangumi")
         return !config.bangumiApiBase.empty();
+    return false;
+}
+
+bool CVideoScraper::ResolveProxy(const Config& config, std::string& url, bool& fallback,
+                                 std::string& error) {
+    error.clear();
+    url.clear();
+    fallback = false;
+
+    auto trim = [](std::string text) {
+        size_t begin = 0;
+        while(begin < text.size() && std::isspace(static_cast<unsigned char>(text[begin])))
+            ++begin;
+        size_t end = text.size();
+        while(end > begin && std::isspace(static_cast<unsigned char>(text[end - 1])))
+            --end;
+        return text.substr(begin, end - begin);
+    };
+    auto lower = [](std::string text) {
+        for(char& c : text)
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return text;
+    };
+
+    std::string mode = trim(config.proxy);
+    std::string modeLower = lower(mode);
+    if(mode.empty() || modeLower == "auto") {
+        url = "http://127.0.0.1:7890";
+        fallback = true;
+        return true;
+    }
+    if(modeLower == "direct" || modeLower == "off" || modeLower == "none")
+        return true;
+
+    if(modeLower == "env") {
+        // 只读取进程环境；NO_PROXY 暂不实现，出站代理 v1 统一走同一个代理。
+        static const char* kNames[] = {"HTTPS_PROXY", "https_proxy", "HTTP_PROXY",
+                                       "http_proxy", "ALL_PROXY", "all_proxy"};
+        for(const char* name : kNames) {
+            const char* value = std::getenv(name);
+            if(value != nullptr && *value != '\0') {
+                mode = trim(value);
+                break;
+            }
+        }
+        if(mode.empty() || lower(mode) == "env") {
+            error = "[Metadata] proxy=env 但未设置 HTTPS_PROXY/HTTP_PROXY/ALL_PROXY";
+            return false;
+        }
+        modeLower = lower(mode);
+    }
+
+    if(modeLower.rfind("http://", 0) == 0) {
+        url = mode;
+        return true;
+    }
+    if(modeLower.rfind("https://", 0) == 0 || modeLower.rfind("socks", 0) == 0) {
+        error = "代理 v1 仅支持 http://[user:pass@]host:port";
+        return false;
+    }
+    error = "[Metadata] proxy 配置无效（auto|direct|env|http://[user:pass@]host:port）";
     return false;
 }
 

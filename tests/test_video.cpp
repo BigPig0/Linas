@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <thread>
 
+#include "scraper.h"
 #include "video_parser.h"
 
 using namespace linas;
@@ -438,4 +439,45 @@ TEST_CASE(VideoStore_ListLimitClampedTo500) {
     auto items = store.List("", "", "name_asc", 5000, 0, total);
     CHECK(items.size() <= static_cast<size_t>(500));
     store.Close();
+}
+
+TEST_CASE(Metadata_Proxy_AutoDefaultsToLocalAndAllowsFallback) {
+    CVideoScraper::Config config;
+    config.proxy = "auto";
+    std::string url;
+    bool fallback = false;
+    std::string error;
+    CHECK(CVideoScraper::ResolveProxy(config, url, fallback, error));
+    CHECK_EQ(url, std::string("http://127.0.0.1:7890"));
+    CHECK(fallback);
+    CHECK(error.empty());
+}
+
+TEST_CASE(Metadata_Proxy_DirectAndExplicit) {
+    CVideoScraper::Config config;
+    std::string url;
+    bool fallback = true;
+    std::string error;
+
+    config.proxy = "direct";
+    CHECK(CVideoScraper::ResolveProxy(config, url, fallback, error));
+    CHECK(url.empty());
+    CHECK(!fallback);
+
+    config.proxy = "http://user:pass@127.0.0.1:7891";
+    CHECK(CVideoScraper::ResolveProxy(config, url, fallback, error));
+    CHECK_EQ(url, config.proxy);
+    CHECK(!fallback);
+    CHECK(error.empty());
+}
+
+TEST_CASE(Metadata_Proxy_RejectsUnsupportedSchemes) {
+    CVideoScraper::Config config;
+    config.proxy = "socks5://127.0.0.1:1080";
+    std::string url;
+    bool fallback = false;
+    std::string error;
+    CHECK(!CVideoScraper::ResolveProxy(config, url, fallback, error));
+    CHECK(!error.empty());
+    CHECK(url.empty());
 }

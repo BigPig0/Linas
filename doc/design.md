@@ -3,9 +3,9 @@
 > 版本：0.1.0 ｜ 状态：功能可用（网盘 / 相册 / 影视 / 音乐 / 共享 / 备份 / 运维）
 > 本文描述 Linas（Lithium NAS）重新设计后的系统结构、分层、模块划分与
 > 约定，并记录各子系统的实现细节（与代码同步维护）。
-> 当前自动化回归：`bash scripts/ci.sh`（uvnetplus 143 + Linas 单测 159 +
-> e2e 415 + 通知 8 + 前端冒烟 12 页 + 前端交互 228 项 + 接口文档 117/117；
-> 覆盖率 12724/17827 = 71.4%）。
+> 当前自动化回归：`bash scripts/ci.sh`（uvnetplus 147 + Linas 单测 162 +
+> e2e 417 + 通知 8 + 前端冒烟 12 页 + 前端交互 228 项 + 接口文档 117/117；
+> 覆盖率 12735/17905 = 71.1%）。
 
 ## 1. 背景与目标
 
@@ -1203,7 +1203,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - `SendJson/SendBinary/SendHtml` 与流式响应（文件 Range、转码、字幕、ZIP、301）
   都显式追加安全头；`SetSecurityHeaders()` 在请求入口兜底（覆盖 `/metrics` 与 HTTP/2）。
 - 自动化：`scripts/check_csp.py` 静态检查内联脚本/事件与头定义；e2e 校验首页/JSON
-  的 nosniff/DENY/Referrer/CSP（当前 415 项）。
+  的 nosniff/DENY/Referrer/CSP（当前 417 项）。
 
 ### Web 深色主题
 
@@ -1423,7 +1423,7 @@ cmake --build build/Linas      # 不加 -j
   + `api_server_files.cpp`（文件管理器/回收站/分享链接/公开页）
   + `api_server_admin.cpp`（用户/会话/Token/2FA/设置/审计/系统/存储/备份），
   共用助手抽到 `api_server_util.h`（全部 inline）。
-  拆分是纯结构改动：函数集合与行为不变，由 415 项 e2e 与前端冒烟守住。
+  拆分是纯结构改动：函数集合与行为不变，由 417 项 e2e 与前端冒烟守住。
 - **前端冒烟（`scripts/frontend_smoke.js`）**：在 Node 里用最小 DOM/网络桩加载
   `www/app.js` 并逐页渲染（磁盘/存储/相册/影视/音乐/文件/回收站/共享/系统/审计/
   备份/用户），任何未声明变量或渲染期异常都会让 CI 失败。
@@ -1482,9 +1482,9 @@ cmake --build build/Linas      # 不加 -j
 
 ## 11. 路线图与待办（2026-10-26）
 
-> 当前自动化回归：`bash scripts/ci.sh`（uvnetplus 143 用例 + Linas 单测 159 +
-> e2e 415 项 + 通知 8 项 + 前端冒烟 12 页 + 前端交互 228 项 + 接口文档 117/117；
-> 覆盖率 12724/17827 = 71.4%）。
+> 当前自动化回归：`bash scripts/ci.sh`（uvnetplus 147 用例 + Linas 单测 162 +
+> e2e 417 项 + 通知 8 项 + 前端冒烟 12 页 + 前端交互 228 项 + 接口文档 117/117；
+> 覆盖率 12735/17905 = 71.1%）。
 
 ### 11.1 已完成（摘要）
 
@@ -1499,12 +1499,17 @@ cmake --build build/Linas      # 不加 -j
   - SMB 用 `SmbShareInfo::hiddenNames` 隐藏回收站、`hiddenPrefixes` 隐藏
     `.linas-part-*` 暂存文件，`SmbResolvePath` 拒绝共享内任意软链；
   - e2e 已覆盖四协议（SMB/SFTP 依赖 impacket/paramiko，缺失时自动跳过）。
-- **工程化**：单元测试框架/159 用例、e2e 冒烟（含通知通道）、`scripts/ci.sh`、
+- **外部元数据出站代理 v1**：`[Metadata] proxy=auto|direct|env|http://...`，
+  默认本机 `127.0.0.1:7890`；uvnetplus 支持 HTTP 绝对 URI、HTTPS CONNECT、Basic
+  认证、代理超时与 `auto` 直连回退（显式代理不回退）；已接入 TMDB/Bangumi 搜索、
+  详情与海报下载，e2e 用 mock HTTP 代理校验绝对 URI/认证头。SOCKS5 与 `NO_PROXY`
+  仍在待办。
+- **工程化**：单元测试框架/162 用例、e2e 冒烟（含通知通道）、`scripts/ci.sh`、
   前端冒烟（`scripts/frontend_smoke.js`：在 Node 里加载 app.js 并渲染各页面，
   抓住未声明变量这类只在浏览器暴露的缺陷）、
   pre-push 钩子、GitHub Actions 模板、systemd 与安装脚本、schema 版本、
   首次启动引导、`doc/api.md` 与覆盖校验、SMB e2e（impacket）均已落地。
-  覆盖率统计与硬门禁（`scripts/coverage.sh`：合计 ≥55%、单文件 ≥20%，当前 71.4%，
+  覆盖率统计与硬门禁（`scripts/coverage.sh`：合计 ≥55%、单文件 ≥20%，当前 71.1%，
   无 <30% 文件；`--no-gate` 仅报告）、发行包（`scripts/package.sh`）、前端静态一致性
   检查均已落地；GitHub Actions 每周一 03:00 UTC 定时跑覆盖率并归档 HTML 报告。
 - **媒体**：扫描/识别/EXIF/时长/缩略图（含 HEIC·AVIF）/8 种相册（月/日/地点/类型/格式/人物/物体/场景）/地点反查/原文件 Range/
@@ -1530,17 +1535,9 @@ cmake --build build/Linas      # 不加 -j
 
 ### 11.2 待办（按优先级）
 
-1. **外部元数据出站代理（新增）**
-   - 背景：TMDB/Bangumi/海报下载等出站 HTTP 目前只能改 `*ApiBase` 为镜像/反代，
-     无法配置代理；本机代理（如 Clash `127.0.0.1:7890`）是最常见的部署方式。
-   - 目标：`[Metadata] proxy=` 可配置；默认 `auto` = 本机 `http://127.0.0.1:7890`；
-     v1 先支持 `http://` / `https://`（HTTPS 走 CONNECT）、`user:pass@host:port`、
-     `env`（读 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`）与 `direct`（强制直连）；
-     SOCKS5 在 v1 之后补。
-   - 行为：`auto` 连接失败时回退直连并记录告警；显式代理地址失败**不回退**
-     （避免静默绕过）；只作用于 TMDB/Bangumi/海报等出站抓取，不影响入站共享服务。
-   - 验收：mock 代理记录请求并校验 HTTPS CONNECT；代理不可达时 `auto` 回退、
-     显式代理报错；日志不输出 API Key；单测 + e2e（离线 mock）。
+1. **外部元数据出站代理后续增强**：v1 已落地（见 11.1），待补 SOCKS5、
+   代理自身 `https://`、`NO_PROXY`；真实 TMDB/Bangumi 网络验证仍受域名可达性、
+   证书链与部署代理环境影响。
 2. **备份差异清单的块级校验（已确认 A 方案）**：只按块比对并报告坏块，
    不做跨目标按块修复；待实现。
 3. **FTP/SFTP/SMB 按字节限速**：需 uvnetplus 读写暂停钩子（当前只有下载限速）。
@@ -1551,8 +1548,8 @@ cmake --build build/Linas      # 不加 -j
    仍待真机/权威参照，见 `uvnetplus/doc/todo.md` 与 `uvnetplus/doc/smb_design.md` §9。
 7. **存储硬件项**：RAID 组装/停止、文件系统创建/格式化、磁盘 LED/定位（需 root 真机）。
 8. **AI 人脸/场景识别**：需模型依赖，暂缓；当前由外部 AI 服务经 `/api/ai/*` 回写。
-9. **在线元数据真实网络验证**：当前只有本地 mock provider；代理任务完成后可用真实
-   TMDB/Bangumi 验证（域名可达性仍取决于网络环境）。
+9. **在线元数据真实网络验证**：代理 v1 已落地，可用真实 TMDB/Bangumi 验证
+   （域名可达性、证书链与代理环境仍取决于部署网络）。
 
 ### 11.3 明确不做
 
