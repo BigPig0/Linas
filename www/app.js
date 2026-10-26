@@ -3064,7 +3064,10 @@ async function renderShares(panel) {
   const admin = isAdmin();
   const shares = await (await api('/api/shares')).json();
   if (!shares.length) {
-    panel.innerHTML = '<p>暂无共享（[Share] shares= 为空）</p>';
+    panel.innerHTML = '<div class="toolbar">' +
+      (admin ? '<button id="newShare">新建共享</button> ' : '') +
+      '<span class="muted">暂无共享；点击「新建共享」创建第一个。</span></div>';
+    bindShares(panel, shares);
     return;
   }
   const mark = (v) => v ? '✓' : '—';
@@ -3092,21 +3095,156 @@ async function renderShares(panel) {
   bindShares(panel, shares);
 }
 
-/** 通过一组 prompt 收集共享字段（简化表单，避免引入前端框架） */
-async function askShare(def) {
-  const name = def ? def.name : await modalPrompt('共享名（字母/数字/_- .，1-32 字符）');
-  if (!name) return null;
-  const path = await modalPrompt('共享路径（目录）', def ? def.path : './share/' + name);
-  if (!path) return null;
-  const writable = await modalConfirm('允许写入？', { okText: '读写', cancelText: '只读' });
-  const roles = await modalPrompt('允许的角色（逗号分隔，空 = 任意已登录）', def ? (def.roles || []).join(',') : '');
-  const users = await modalPrompt('允许的用户名（逗号分隔，空 = 不限；管理员始终可访问）',
-                       def ? (def.users || []).join(',') : '');
-  const services = await modalPrompt('暴露给哪些服务（逗号分隔：ftp,webdav,smb,sftp；空 = 全部）',
-                          def ? (def.services || []).join(',') : '');
-  const smbEncrypt = await modalConfirm('该共享要求 SMB 3.x 加密？', { okText: '要求加密', cancelText: '不要求' });
-  const createDir = await modalConfirm('若目录不存在，自动创建？', { okText: '自动创建' });
-  return { name, path, writable, roles, users, services, smbEncrypt, createDir };
+/**
+ * 共享编辑表单的 HTML。所有字段放在同一个对话框里，避免连续 prompt
+ * 让用户误以为只有「共享名」一个参数。
+ */
+function shareFormHtml(def) {
+  const d = def || {};
+  const isEdit = !!def;
+  const services = new Set((d.services && d.services.length)
+    ? d.services : ['ftp', 'webdav', 'smb', 'sftp']);
+  const serviceBox = (key, label) =>
+    `<label class="share-check"><input class="sfService" type="checkbox" value="${key}"` +
+    `${services.has(key) ? ' checked' : ''}> ${label}</label>`;
+  return '<div class="modal-box wide share-form">' +
+    `<h3>${isEdit ? '编辑共享' : '新建共享'}</h3>` +
+    '<label>共享名' +
+      `<input id="sfName" maxlength="32" value="${esc(d.name || '')}"` +
+      `${isEdit ? ' disabled' : ' placeholder="字母/数字/_- .$，1-32 字符"'}>` +
+    '</label>' +
+    '<label>共享路径（目录）' +
+      `<input id="sfPath" value="${esc(d.path || './share/')}"` +
+      ' placeholder="./share/name 或 /srv/media">' +
+    '</label>' +
+    '<label>权限' +
+      '<select id="sfWritable">' +
+        `<option value="1"${d.writable === false ? '' : ' selected'}>读写</option>` +
+        `<option value="0"${d.writable === false ? ' selected' : ''}>只读</option>` +
+      '</select>' +
+    '</label>' +
+    '<label>允许角色（逗号分隔，空 = 任意已登录）' +
+      `<input id="sfRoles" value="${esc((d.roles || []).join(','))}"` +
+      ' placeholder="admin,user">' +
+    '</label>' +
+    '<label>允许用户（逗号分隔，空 = 不限；管理员始终可访问）' +
+      `<input id="sfUsers" value="${esc((d.users || []).join(','))}"` +
+      ' placeholder="alice,bob">' +
+    '</label>' +
+    '<div class="share-services"><span>暴露给哪些服务（至少选择一个；四项全选 = 全部）</span>' +
+      serviceBox('ftp', 'FTP') + serviceBox('webdav', 'WebDAV') +
+      serviceBox('smb', 'SMB') + serviceBox('sftp', 'SFTP') +
+    '</div>' +
+    '<label class="share-check"><input id="sfSmbEncrypt" type="checkbox"' +
+      `${d.smbEncrypt ? ' checked' : ''}> 该共享要求 SMB 3.x 加密</label>` +
+    '<label class="share-check"><input id="sfCreateDir" type="checkbox"' +
+      `${isEdit ? '' : ' checked'}> 目录不存在时自动创建</label>` +
+    '<p id="sfError" class="error share-form-error"></p>' +
+    '<div class="modal-actions">' +
+      '<button id="sfCancel" type="button">取消</button>' +
+      '<button id="sfSave" type="button" class="primary">保存</button>' +
+    '</div></div>';
+}
+
+/** 共享新建/编辑表单：返回提交给 /api/shares 的对象，取消返回 null */
+function askShare(def) {
+  return new Promise((resolve) => {
+    const isEdit = !!def;
+    const dlg = document.createElement('div');
+    dlg.id = 'shareFormDialog';
+    dlg.className = 'modal';
+    dlg.innerHTML = shareFormHtml(def);
+    document.body.appendChild(dlg);
+    dlg.style.display = 'flex';
+    let done = false;
+    const finish = (value) => {
+      if (done) return;
+      done = true;
+      document.removeEventListener('keydown', onKey);
+      openModalCount = Math.max(0, openModalCount - 1);
+      dlg.style.display = 'none';
+      if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
+      resolve(value);
+    };
+    const readList = (id) => {
+      const el = dlg.querySelector('#' + id);
+      const text = el && el.value ? el.value : '';
+      return text.split(/[,，;；]+/).map(x => x.trim()).filter(Boolean);
+    };
+    const selectedServices = () => {
+      const boxes = dlg.querySelectorAll('.sfService');
+      const out = [];
+      for (const box of boxes) {
+        if (box.checked)
+          out.push(box.value);
+      }
+      return out;
+    };
+    const submit = () => {
+      const nameEl = dlg.querySelector('#sfName');
+      const pathEl = dlg.querySelector('#sfPath');
+      const name = nameEl && nameEl.value ? nameEl.value.trim() : '';
+      const path = pathEl && pathEl.value ? pathEl.value.trim() : '';
+      const errorEl = dlg.querySelector('#sfError');
+      if (!name || !/^[A-Za-z0-9_.$-]{1,32}$/.test(name)) {
+        if (errorEl) errorEl.textContent = '共享名需 1-32 个字符，只允许字母/数字/下划线/中划线/点/$';
+        return;
+      }
+      if (name === 'IPC$') {
+        if (errorEl) errorEl.textContent = 'IPC$ 为系统保留名';
+        return;
+      }
+      if (!path) {
+        if (errorEl) errorEl.textContent = '共享路径不能为空';
+        return;
+      }
+      const services = selectedServices();
+      if (!services.length) {
+        if (errorEl) errorEl.textContent = '至少选择一个暴露服务';
+        return;
+      }
+      const writableEl = dlg.querySelector('#sfWritable');
+      const smbEl = dlg.querySelector('#sfSmbEncrypt');
+      const createEl = dlg.querySelector('#sfCreateDir');
+      finish({
+        name: name,
+        path: path,
+        writable: !writableEl || writableEl.value !== '0',
+        roles: readList('sfRoles'),
+        users: readList('sfUsers'),
+        // 四项全选等价于“全部服务”，写空列表保持配置简洁
+        services: services.length === 4 ? [] : services,
+        smbEncrypt: !!(smbEl && smbEl.checked),
+        createDir: !!(createEl && createEl.checked),
+      });
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') finish(null);
+      else if (e.key === 'Enter' && e.target && e.target.tagName !== 'BUTTON') {
+        e.preventDefault();
+        submit();
+      }
+    };
+    dlg.querySelector('#sfSave').onclick = submit;
+    dlg.querySelector('#sfCancel').onclick = () => finish(null);
+    dlg.onclick = (e) => { if (e.target === dlg) finish(null); };
+    document.addEventListener('keydown', onKey);
+    openModalCount++;
+    const nameEl = dlg.querySelector('#sfName');
+    const pathEl = dlg.querySelector('#sfPath');
+    if (!isEdit && nameEl && pathEl) {
+      // 新共享：用户输入名称时，若路径仍是默认值则同步为 ./share/<名称>
+      pathEl.addEventListener('input', () => { pathEl.dataset.autoPath = '0'; });
+      nameEl.addEventListener('input', () => {
+        if (pathEl.dataset.autoPath !== '0')
+          pathEl.value = './share/' + nameEl.value.trim();
+      });
+      pathEl.dataset.autoPath = '1';
+    }
+    const focusEl = isEdit ? pathEl : nameEl;
+    if (focusEl && focusEl.focus) focusEl.focus();
+    if (focusEl && focusEl.select) focusEl.select();
+  });
 }
 
 function bindShares(panel, shares) {
