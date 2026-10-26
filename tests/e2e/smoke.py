@@ -1778,6 +1778,70 @@ def main():
                 leftovers = [n for n in os.listdir(media)
                              if n.startswith(".linas-part-ftp-")]
                 check(not leftovers, "FTP 上传无临时文件残留")
+
+                # 暂存前缀：列表不可见，读/写/删除都拒绝（本地预置探针）
+                part_probe = os.path.join(media, ".linas-part-ftp-hidden")
+                with open(part_probe, "w", encoding="utf-8") as fh:
+                    fh.write("ftp-part-probe\n")
+                check(all(".linas-part-ftp-hidden" not in n
+                          for n in ftp.nlst("public")),
+                      "FTP 列表不暴露 .linas-part-* 暂存文件")
+                part_read = False
+                try:
+                    buf = io.BytesIO()
+                    ftp.retrbinary("RETR public/.linas-part-ftp-hidden", buf.write)
+                    part_read = True
+                except ftplib.error_perm:
+                    pass
+                check(not part_read, "FTP 不能读取 .linas-part-* 暂存文件")
+                part_write = False
+                try:
+                    ftp.storbinary("STOR public/.linas-part-ftp-hidden",
+                                   io.BytesIO(b"evil"))
+                    part_write = True
+                except ftplib.error_perm:
+                    pass
+                with open(part_probe, encoding="utf-8") as fh:
+                    check(not part_write and fh.read() == "ftp-part-probe\n",
+                          "FTP 不能覆盖 .linas-part-* 暂存文件")
+                part_delete = False
+                try:
+                    ftp.delete("public/.linas-part-ftp-hidden")
+                    part_delete = True
+                except ftplib.error_perm:
+                    pass
+                check(not part_delete and os.path.exists(part_probe),
+                      "FTP 不能删除 .linas-part-* 暂存文件")
+                os.unlink(part_probe)
+
+                # REST 断点续传：下载/上传从偏移处继续，失败不破坏原文件
+                resume_path = os.path.join(media, "ftp_resume.txt")
+                resume_data = b"0123456789abcdef"
+                with open(resume_path, "wb") as fh:
+                    fh.write(resume_data)
+                buf = io.BytesIO()
+                ftp.retrbinary("RETR public/ftp_resume.txt", buf.write, rest=10)
+                check(buf.getvalue() == resume_data[10:],
+                      "FTP REST 断点下载从偏移处开始")
+                ftp.storbinary("STOR public/ftp_resume.txt",
+                               io.BytesIO(resume_data[10:]), rest=10)
+                with open(resume_path, "rb") as fh:
+                    check(fh.read() == resume_data, "FTP REST 断点上传保留前缀")
+                before = open(resume_path, "rb").read()
+                bad_offset = False
+                try:
+                    ftp.storbinary("STOR public/ftp_resume.txt",
+                                   io.BytesIO(b"x"), rest=len(resume_data) + 10)
+                except ftplib.error_perm:
+                    bad_offset = True
+                with open(resume_path, "rb") as fh:
+                    check(bad_offset and fh.read() == before,
+                          "FTP REST 偏移超界被拒且不破坏原文件")
+                check(not any(n.startswith(".linas-part-ftp-")
+                              for n in os.listdir(media)),
+                      "FTP REST 失败无临时文件残留")
+                os.unlink(resume_path)
+
                 ftp.delete("public/ftp_atomic.txt")
                 open(os.path.join(media, "ftp_del.txt"), "w").write("x")
                 ftp.delete("public/ftp_del.txt")
@@ -1953,6 +2017,29 @@ def main():
                   "WebDAV 不能浏览回收站")
             check(dav_http("GET", "/public/../../etc/passwd")[0] in (400, 403, 404),
                   "WebDAV 越界路径被拒")
+
+            # 暂存前缀：列表不可见，读/写/删除都拒绝（本地预置探针）
+            part_probe = os.path.join(media, ".linas-part-dav-hidden")
+            with open(part_probe, "w", encoding="utf-8") as fh:
+                fh.write("dav-part-probe\n")
+            code, body, _ = dav_http("PROPFIND", "/public/", b"",
+                                     headers={"Depth": "1"})
+            check(code == 207 and b".linas-part-dav-hidden" not in body,
+                  "WebDAV 不列出 .linas-part-* 暂存文件")
+            check(dav_http("PROPFIND", "/public/.linas-part-dav-hidden", b"",
+                           headers={"Depth": "0"})[0] == 404,
+                  "WebDAV 不能 STAT .linas-part-* 暂存文件")
+            check(dav_http("GET", "/public/.linas-part-dav-hidden")[0] == 404,
+                  "WebDAV 不能读取 .linas-part-* 暂存文件")
+            code, _, _ = dav_http("PUT", "/public/.linas-part-dav-hidden", b"evil")
+            check(code in (403, 404), "WebDAV 不能覆盖 .linas-part-* 暂存文件")
+            with open(part_probe, encoding="utf-8") as fh:
+                check(fh.read() == "dav-part-probe\n",
+                      "WebDAV 暂存文件内容未被覆盖")
+            code, _, _ = dav_http("DELETE", "/public/.linas-part-dav-hidden")
+            check(code in (403, 404) and os.path.exists(part_probe),
+                  "WebDAV 不能删除 .linas-part-* 暂存文件")
+            os.unlink(part_probe)
 
             # L3 服务白名单：restricted 只开 FTP，WebDAV 即使知道路径也必须拒绝
             code, _, _ = dav_http("PROPFIND", "/restricted/", b"",
@@ -2249,6 +2336,54 @@ def main():
                       and not os.path.exists(os.path.join(trash_dir, "smb_evil.txt")),
                       "SMB 不能写入回收站")
                 os.unlink(probe)
+
+                # 暂存前缀：列表不可见，读/写/删除/改名都拒绝（本地预置探针）
+                part_probe = os.path.join(media, ".linas-part-smb-hidden")
+                with open(part_probe, "w", encoding="utf-8") as fh:
+                    fh.write("smb-part-probe\n")
+                names = [e.get_longname() for e in conn.listPath("public", "*")]
+                check(".linas-part-smb-hidden" not in names,
+                      "SMB 列表不暴露 .linas-part-* 暂存文件")
+                part_read = False
+                try:
+                    buf = io.BytesIO()
+                    conn.getFile("public", ".linas-part-smb-hidden", buf.write)
+                    part_read = True
+                except Exception:
+                    pass
+                check(not part_read, "SMB 不能读取 .linas-part-* 暂存文件")
+                part_write = False
+                try:
+                    conn.putFile("public", ".linas-part-smb-hidden",
+                                 io.BytesIO(b"evil").read)
+                    part_write = True
+                except Exception:
+                    pass
+                with open(part_probe, encoding="utf-8") as fh:
+                    check(not part_write and fh.read() == "smb-part-probe\n",
+                          "SMB 不能覆盖 .linas-part-* 暂存文件")
+                part_delete = False
+                try:
+                    conn.deleteFile("public", ".linas-part-smb-hidden")
+                    part_delete = True
+                except Exception:
+                    pass
+                check(not part_delete and os.path.exists(part_probe),
+                      "SMB 不能删除 .linas-part-* 暂存文件")
+                conn.putFile("public", "smb_part_rename_src.txt",
+                             io.BytesIO(b"rename").read)
+                part_rename = False
+                try:
+                    conn.rename("public", "smb_part_rename_src.txt",
+                                ".linas-part-renamed")
+                    part_rename = True
+                except Exception:
+                    pass
+                check(not part_rename
+                      and os.path.exists(os.path.join(media, "smb_part_rename_src.txt")),
+                      "SMB 不能改名为 .linas-part-*")
+                conn.deleteFile("public", "smb_part_rename_src.txt")
+                os.unlink(part_probe)
 
                 # 正常上传 / 下载 / 删除（删除进回收站）
                 conn.putFile("public", "smb_ok.txt", io.BytesIO(b"smb-ok").read)

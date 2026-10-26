@@ -4,8 +4,8 @@
 > 本文描述 Linas（Lithium NAS）重新设计后的系统结构、分层、模块划分与
 > 约定，并记录各子系统的实现细节（与代码同步维护）。
 > 当前自动化回归：`bash scripts/ci.sh`（uvnetplus 143 + Linas 单测 159 +
-> e2e 396 + 通知 8 + 前端冒烟 12 页 + 前端交互 228 项 + 接口文档 117/117；
-> 覆盖率 12660/17747 = 71.3%）。
+> e2e 415 + 通知 8 + 前端冒烟 12 页 + 前端交互 228 项 + 接口文档 117/117；
+> 覆盖率 12724/17827 = 71.4%）。
 
 ## 1. 背景与目标
 
@@ -780,10 +780,11 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 
 - **回收站只由回收站 API 管理**：`.linas-trash` 目录在文件管理器（Web/FTP/WebDAV/SFTP/SMB）
   中**不可见、不可写、不可删**——写入类请求一律 403/拒绝；删除类请求直接拒绝。
-- **SMB 保留名/软链收口**：`SmbShareInfo::hiddenNames` 由 Linas 填入 `trashDir`；SMB 服务端
-  在 CREATE/RENAME 与目录枚举中按共享大小写策略拒绝/隐藏这些名字。共享内任意一段符号
-  链接由 `SmbResolvePath` 直接拒绝（共享根由管理员配置，允许本身是软链），`open`/`read`/
-  `write` 不会跟随链接到共享外。
+- **SMB 保留名/前缀与软链收口**：`SmbShareInfo::hiddenNames` 由 Linas 填入 `trashDir`，
+  `hiddenPrefixes` 填入 `.linas-part-`；SMB 服务端在 CREATE/RENAME 与目录枚举中按共享
+  大小写策略拒绝/隐藏这些名字与暂存前缀。共享内任意一段符号链接由 `SmbResolvePath`
+  直接拒绝（共享根由管理员配置，允许本身是软链），`open`/`read`/`write` 不会跟随链接
+  到共享外。
 - **还原防路径穿越**：还原目标 = 批次 `meta` 里的原路径，**必须**落在共享根内
   （canonical 校验）；批次 id 必须形如 `YYYYMMDD-HHMMSS[-N]`（拒绝 `..` 与任意目录名）；
   批次目录必须真实位于回收站根下。伪造批次无法把文件写到共享之外。
@@ -1202,7 +1203,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - `SendJson/SendBinary/SendHtml` 与流式响应（文件 Range、转码、字幕、ZIP、301）
   都显式追加安全头；`SetSecurityHeaders()` 在请求入口兜底（覆盖 `/metrics` 与 HTTP/2）。
 - 自动化：`scripts/check_csp.py` 静态检查内联脚本/事件与头定义；e2e 校验首页/JSON
-  的 nosniff/DENY/Referrer/CSP（当前 396 项）。
+  的 nosniff/DENY/Referrer/CSP（当前 415 项）。
 
 ### Web 深色主题
 
@@ -1422,7 +1423,7 @@ cmake --build build/Linas      # 不加 -j
   + `api_server_files.cpp`（文件管理器/回收站/分享链接/公开页）
   + `api_server_admin.cpp`（用户/会话/Token/2FA/设置/审计/系统/存储/备份），
   共用助手抽到 `api_server_util.h`（全部 inline）。
-  拆分是纯结构改动：函数集合与行为不变，由 396 项 e2e 与前端冒烟守住。
+  拆分是纯结构改动：函数集合与行为不变，由 415 项 e2e 与前端冒烟守住。
 - **前端冒烟（`scripts/frontend_smoke.js`）**：在 Node 里用最小 DOM/网络桩加载
   `www/app.js` 并逐页渲染（磁盘/存储/相册/影视/音乐/文件/回收站/共享/系统/审计/
   备份/用户），任何未声明变量或渲染期异常都会让 CI 失败。
@@ -1482,24 +1483,28 @@ cmake --build build/Linas      # 不加 -j
 ## 11. 路线图与待办（2026-10-26）
 
 > 当前自动化回归：`bash scripts/ci.sh`（uvnetplus 143 用例 + Linas 单测 159 +
-> e2e 396 项 + 通知 8 项 + 前端冒烟 12 页 + 前端交互 228 项 + 接口文档 117/117；
-> 覆盖率 12660/17747 = 71.3%）。
+> e2e 415 项 + 通知 8 项 + 前端冒烟 12 页 + 前端交互 228 项 + 接口文档 117/117；
+> 覆盖率 12724/17827 = 71.4%）。
 
 ### 11.1 已完成（摘要）
 
 - **共享协议安全边界**：WebDAV / FTP / SFTP / SMB 统一以共享根为界：
-  - WebDAV/FTP 拒绝越界软链，列表隐藏回收站与 `.linas-part-*`；FTP `STOR` 写临时文件后
-    原子替换，失败/配额超限不破坏已有目标；
+  - WebDAV/FTP 拒绝越界软链，列表隐藏回收站与 `.linas-part-*`；`CShareManager::Resolve`
+    统一拒绝 `IsInternalVPath`，因此知道完整路径也无法 GET/RETR/PUT/DELETE 暂存文件；
+    FTP `STOR` 写临时文件后原子替换，失败/配额超限不破坏已有目标；
+  - FTP 支持 `REST` 断点续传：`RETR` 从偏移读取，`STOR` 先把目标前缀复制到临时文件
+    再从偏移写入并原子替换；偏移超界返回 550，失败不留下临时文件；
   - SFTP 用 `OnSftpPathRoot` 把 realpath 校验从 `sftpRoot` 收到所属共享根，跨共享软链
     不可读写/列举；回收站与暂存文件由 `SftpAllowed` 拒绝；
-  - SMB 用 `SmbShareInfo::hiddenNames` 隐藏回收站，`SmbResolvePath` 拒绝共享内任意软链；
+  - SMB 用 `SmbShareInfo::hiddenNames` 隐藏回收站、`hiddenPrefixes` 隐藏
+    `.linas-part-*` 暂存文件，`SmbResolvePath` 拒绝共享内任意软链；
   - e2e 已覆盖四协议（SMB/SFTP 依赖 impacket/paramiko，缺失时自动跳过）。
 - **工程化**：单元测试框架/159 用例、e2e 冒烟（含通知通道）、`scripts/ci.sh`、
   前端冒烟（`scripts/frontend_smoke.js`：在 Node 里加载 app.js 并渲染各页面，
   抓住未声明变量这类只在浏览器暴露的缺陷）、
   pre-push 钩子、GitHub Actions 模板、systemd 与安装脚本、schema 版本、
   首次启动引导、`doc/api.md` 与覆盖校验、SMB e2e（impacket）均已落地。
-  覆盖率统计与硬门禁（`scripts/coverage.sh`：合计 ≥55%、单文件 ≥20%，当前 71.3%，
+  覆盖率统计与硬门禁（`scripts/coverage.sh`：合计 ≥55%、单文件 ≥20%，当前 71.4%，
   无 <30% 文件；`--no-gate` 仅报告）、发行包（`scripts/package.sh`）、前端静态一致性
   检查均已落地；GitHub Actions 每周一 03:00 UTC 定时跑覆盖率并归档 HTML 报告。
 - **媒体**：扫描/识别/EXIF/时长/缩略图（含 HEIC·AVIF）/8 种相册（月/日/地点/类型/格式/人物/物体/场景）/地点反查/原文件 Range/
@@ -1507,7 +1512,8 @@ cmake --build build/Linas      # 不加 -j
 - **存储**：池/卷/软硬配额/SMART 明细与阈值/自检/休眠/RAID 状态/卷用量趋势 已实现。
 - **共享**：FTP/FTPS/WebDAV/HTTPS-DAV/SFTP/SMB2（租约/压缩框架/IPC$/发现；WebDAV 已支持
   `Range`（206/416、只读所需区间，大文件不再整读入内存））+
-  三维授权 + 在线编辑 + 回收站 + 分享链接 + 并发上限 + 下载限速 + ZIP 打包 已实现。
+  三维授权 + 在线编辑 + 回收站 + 分享链接 + 并发上限 + 下载限速 + ZIP 打包 +
+  FTP `REST` 断点续传 已实现。
 - **认证**：角色/令牌/限速（账号+IP）/口令强度/审计与导出/自助改密/会话管理/
   API Token（只读范围）/2FA（TOTP+恢复码）/用户级配额/审计图表（按天趋势 + 高频
   动作/用户）已实现。
@@ -1528,30 +1534,25 @@ cmake --build build/Linas      # 不加 -j
    - 背景：TMDB/Bangumi/海报下载等出站 HTTP 目前只能改 `*ApiBase` 为镜像/反代，
      无法配置代理；本机代理（如 Clash `127.0.0.1:7890`）是最常见的部署方式。
    - 目标：`[Metadata] proxy=` 可配置；默认 `auto` = 本机 `http://127.0.0.1:7890`；
-     支持 `http://` / `https://` / `socks5://`、`user:pass@host:port`、`env`
-     （读 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`）与 `direct`（强制直连）。
+     v1 先支持 `http://` / `https://`（HTTPS 走 CONNECT）、`user:pass@host:port`、
+     `env`（读 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`）与 `direct`（强制直连）；
+     SOCKS5 在 v1 之后补。
    - 行为：`auto` 连接失败时回退直连并记录告警；显式代理地址失败**不回退**
      （避免静默绕过）；只作用于 TMDB/Bangumi/海报等出站抓取，不影响入站共享服务。
    - 验收：mock 代理记录请求并校验 HTTPS CONNECT；代理不可达时 `auto` 回退、
      显式代理报错；日志不输出 API Key；单测 + e2e（离线 mock）。
-2. **备份差异清单的块级校验（需求待确认）**：确认是“只按块比对”还是
-   “跨目标按块修复”后实现；确认前不做猜测性实现。
-3. **FTP REST/断点续传**：当前 `REST` 未接入（回 500），客户端续传不可用；
-   需把偏移透传到 `STOR`/`APPE`，原子 STOR 需先复制前缀。优先级中。
-4. **共享暂存文件的直接访问收口**：FTP/WebDAV/SMB 目前只在目录列举中隐藏
-   `.linas-part-*`；若知道完整路径，FTP `RETR`/WebDAV `GET`/`PUT` 仍可命中
-   （SFTP 已由 `SftpAllowed` 拒绝）。需在解析/写入入口统一加 `IsInternalVPath`，
-   SMB 侧同时隐藏 `.linas-part-*` 前缀。
-5. **FTP/SFTP/SMB 按字节限速**：需 uvnetplus 读写暂停钩子（当前只有下载限速）。
-6. **LDAP/AD**：需目录服务环境。
-7. **真实浏览器视觉/响应式验收**：当前环境无桌面浏览器。
-8. **SMB 真机验收**：impacket 协议级 e2e 已覆盖；Windows/macOS 原生挂载、DFS、
+2. **备份差异清单的块级校验（已确认 A 方案）**：只按块比对并报告坏块，
+   不做跨目标按块修复；待实现。
+3. **FTP/SFTP/SMB 按字节限速**：需 uvnetplus 读写暂停钩子（当前只有下载限速）。
+4. **LDAP/AD**：需目录服务环境。
+5. **真实浏览器视觉/响应式验收**：当前环境无桌面浏览器。
+6. **SMB 真机验收**：impacket 协议级 e2e 已覆盖；Windows/macOS 原生挂载、DFS、
    持久句柄、MultiChannel、压缩算法、3.1.1 GMAC/256 位、srvsvc/lsarpc 降级等
    仍待真机/权威参照，见 `uvnetplus/doc/todo.md` 与 `uvnetplus/doc/smb_design.md` §9。
-9. **存储硬件项**：RAID 组装/停止、文件系统创建/格式化、磁盘 LED/定位（需 root 真机）。
-10. **AI 人脸/场景识别**：需模型依赖，暂缓；当前由外部 AI 服务经 `/api/ai/*` 回写。
-11. **在线元数据真实网络验证**：当前只有本地 mock provider；代理任务完成后可用真实
-    TMDB/Bangumi 验证（域名可达性仍取决于网络环境）。
+7. **存储硬件项**：RAID 组装/停止、文件系统创建/格式化、磁盘 LED/定位（需 root 真机）。
+8. **AI 人脸/场景识别**：需模型依赖，暂缓；当前由外部 AI 服务经 `/api/ai/*` 回写。
+9. **在线元数据真实网络验证**：当前只有本地 mock provider；代理任务完成后可用真实
+   TMDB/Bangumi 验证（域名可达性仍取决于网络环境）。
 
 ### 11.3 明确不做
 
