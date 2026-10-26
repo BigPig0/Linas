@@ -29,3 +29,6 @@ dist/
 /photos/
 /inbox/
 /data/media-queue.txt
+
+# 本机部署覆盖配置
+conf/*.local.conf

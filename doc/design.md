@@ -4,7 +4,7 @@
 > 本文描述 Linas（Lithium NAS）重新设计后的系统结构、分层、模块划分与
 > 约定，并记录各子系统的实现细节（与代码同步维护）。
 > 当前自动化回归：`bash scripts/ci.sh`（uvnetplus 147 + Linas 单测 167 +
-> e2e 422 + 通知 8 + 前端冒烟 12 页 + 前端交互 229 项 + 接口文档 117/117；
+> e2e 422 + 通知 8 + 前端冒烟 12 页 + 前端交互 235 项 + 接口文档 117/117；
 > 覆盖率 12954/18160 = 71.3%）。
 
 ## 1. 背景与目标
@@ -1106,7 +1106,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - 顺带修复：相册列表视图此前只绑定「立即扫描」，上传/重复文件/图库管理等按钮点了没反应；
   现统一由 `bindMediaActions()` 在列表与内容两种视图绑定。
 - 自动化：`scripts/frontend_interact.js` 覆盖搜索参数、排序切换、空状态、收藏就地更新、
-  通知/确认框行为（当前 229 项）。
+  通知/确认框行为（当前 235 项）。
 
 ### Web 移动端与上传体验
 
@@ -1121,7 +1121,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - **灯箱手势**：移动端左滑下一张、右滑上一张、下滑关闭；滑动距离/方向/时长
   （>800ms 不触发）由纯函数 `lightboxSwipeAction()` 判定，便于单测；视频/音频控件上的
   触摸不拦截，`touch-action: pan-y pinch-zoom` 保留纵向滚动与双指缩放。
-- 自动化：`scripts/frontend_interact.js` 覆盖上传进度/失败/取消与手势判定（当前 229 项）。
+- 自动化：`scripts/frontend_interact.js` 覆盖上传进度/失败/取消与手势判定（当前 235 项）。
 
 ### Web 媒体多选与批量操作
 
@@ -1136,7 +1136,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   批量操作后重新查询，避免卡片仍显示但已不满足筛选条件；取消收藏导致卡片移除时
   同步从选择集合删除。
 - 自动化：`scripts/frontend_interact.js` 覆盖多选切换、Shift 范围、批量请求体、
-  成功/部分失败就地更新（229 项）；e2e 覆盖批量收藏/追加标签/清空/取消、不存在路径
+  成功/部分失败就地更新（235 项）；e2e 覆盖批量收藏/追加标签/清空/取消、不存在路径
   与非法参数。
 
 ### Web 媒体时间轴跳转
@@ -1148,14 +1148,14 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   条目数；不足 3 个月时不显示，避免小相册库出现无用控件。选择月份后平滑滚动到该月
   第一张相册卡片，并用 `scroll-margin-top` 避开吸顶条、短暂高亮目标卡片。
 - 自动化：`scripts/frontend_interact.js` 覆盖跨年月聚合、按日计数累加、排序、
-  非日期分组与月份过少隐藏（当前 229 项）。
+  非日期分组与月份过少隐藏（当前 235 项）。
 
 ### Web 灯箱相邻预加载
 
 - `lightboxNeighborUrls()` 只返回前后各一张 `kind=image` 的原图地址，切换灯箱后用
   `new Image()` 异步预取（`decoding=async`）；视频不预取整文件，避免在 NAS 上提前
   拉取大文件，首尾项与相邻视频自动跳过。Node 交互测试无 `Image` 时直接跳过预取。
-- 自动化：交互测试覆盖中间/首项/末项与视频邻居（当前 229 项）。
+- 自动化：交互测试覆盖中间/首项/末项与视频邻居（当前 235 项）。
 
 ### Web 拖拽上传
 
@@ -1164,7 +1164,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   与错误提示与其他入口一致，不新增上传通道。
 - 拖入时面板显示虚线框与固定提示；`dragover` 阻止浏览器直接打开文件，其他页签
   不接受文件。4 秒后刷新相册/文件列表前会检查页签，用户已切走时不再强制跳回。
-- 自动化：交互测试覆盖事件绑定、drop 默认行为与页签路由（当前 229 项）。
+- 自动化：交互测试覆盖事件绑定、drop 默认行为与页签路由（当前 235 项）。
 
 ### Web URL 状态与滚动位置记忆
 
@@ -1177,7 +1177,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   默认视图；登录后 `showMain()` 会重新应用当前 hash，登录页改地址也能生效。
 - **滚动记忆**：`loadTab()` 在离开前把 `window.scrollY` 存进 `state.scrollPos[tab]`，
   渲染完成后仅在页签切换时恢复；相册进入内容、文件页进入目录/上级/切换共享时回到顶部。
-- 自动化：交互测试覆盖 hash 往返/编码/非法值回退与滚动位置取整/归零（当前 229 项）。
+- 自动化：交互测试覆盖 hash 往返/编码/非法值回退与滚动位置取整/归零（当前 235 项）。
 
 ### Web 全局快捷键
 
@@ -1188,7 +1188,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   避免在遮挡层后面切页或聚焦。页签快捷键与点击共用 `goTab()`，同样走 `pushState`。
 - 帮助弹窗复用 `.modal` 样式（`<kbd>` 键帽），`Esc`/「知道了」/点遮罩关闭，并计入
   `openModalCount`，灯箱的 Esc 不会穿透。
-- 自动化：交互测试覆盖按键映射、输入态忽略、搜索框映射与未登录保护（当前 229 项）。
+- 自动化：交互测试覆盖按键映射、输入态忽略、搜索框映射与未登录保护（当前 235 项）。
 
 ### Web 骨架屏
 
@@ -1197,7 +1197,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - `role="status"` + `aria-label="加载中"` 提供读屏语义；shimmer 在
   `prefers-reduced-motion: reduce` 下关闭。颜色走 `--bg-soft/--line`，深色主题自动适配。
 - 骨架只在首屏/切页出现；搜索、排序、翻页等轻量刷新仍保留旧内容，避免闪烁。
-- 自动化：交互测试覆盖卡片/表格/管理页骨架与加载语义（当前 229 项）。
+- 自动化：交互测试覆盖卡片/表格/管理页骨架与加载语义（当前 235 项）。
 
 ### Web 安全响应头与 CSP
 
@@ -1231,7 +1231,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - **切换与持久化**：头部新增 🌙/☀ 按钮，点击切换并写入 `localStorage`，同时更新
   `<meta name="theme-color">`（移动端地址栏）；`persist=false` 用于首屏恢复，不重复写。
 - 自动化：`scripts/frontend_interact.js` 覆盖应用/切换/持久化与 `persist=false`
-  （当前 229 项）。
+  （当前 235 项）。
 
 ### WebDAV 大文件流式上传
 
@@ -1493,7 +1493,7 @@ cmake --build build/Linas      # 不加 -j
 ## 11. 路线图与待办（2026-10-26）
 
 > 当前自动化回归：`bash scripts/ci.sh`（uvnetplus 147 用例 + Linas 单测 167 +
-> e2e 422 项 + 通知 8 项 + 前端冒烟 12 页 + 前端交互 229 项 + 接口文档 117/117；
+> e2e 422 项 + 通知 8 项 + 前端冒烟 12 页 + 前端交互 235 项 + 接口文档 117/117；
 > 覆盖率 12954/18160 = 71.3%）。
 
 ### 11.1 已完成（摘要）

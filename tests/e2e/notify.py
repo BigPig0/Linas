@@ -14,6 +14,7 @@ import argparse
 import http.server
 import json
 import os
+import re
 import shutil
 import socket
 import socketserver
@@ -25,6 +26,19 @@ import time
 import urllib.error
 import urllib.request
 
+
+def patch_web_listen(conf, port):
+    """把 [Web] 的 host/port 改为测试用回环地址，不依赖模板里的当前端口。"""
+    start = conf.find("[Web]")
+    if start < 0:
+        raise RuntimeError("配置缺少 [Web] 段")
+    end = conf.find("\n[", start + 1)
+    if end < 0:
+        end = len(conf)
+    block = conf[start:end]
+    block = re.sub(r"(?m)^host=.*$", "host=127.0.0.1", block)
+    block = re.sub(r"(?m)^port=\d+.*$", "port=%d" % port, block, count=1)
+    return conf[:start] + block + conf[end:]
 
 def free_port():
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -155,7 +169,6 @@ def main():
         ("file=./data/linas.db", "backend=sqlite\nfile=%s/linas.db" % work),
         ("scanDir=./media", "scanDir=%s/media" % work),
         ("thumbDir=./data/thumbs", "thumbDir=%s/thumbs" % work),
-        ("host=0.0.0.0\nport=8080", "host=127.0.0.1\nport=%d" % web_port),
         ("ftpPort=2121", "ftpPort=0"), ("webdavPort=8081", "webdavPort=0"),
         ("sftpPort=2022", "sftpPort=0"), ("smbPort=1445", "smbPort=0"),
         ("webhook=", "webhook=http://127.0.0.1:%d/hook" % hook_port),
@@ -168,6 +181,7 @@ def main():
     ]
     for old, new in replacements:
         conf = conf.replace(old, new)
+    conf = patch_web_listen(conf, web_port)
     if args.www:
         conf = conf.replace("staticDir=./www", "staticDir=" + os.path.abspath(args.www))
     os.makedirs(os.path.join(work, "media"), exist_ok=True)

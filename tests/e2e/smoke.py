@@ -50,6 +50,30 @@ def check(cond, what):
         FAILED.append(what)
 
 
+def patch_web_setting(conf, key, value):
+    """替换 [Web] 段的某个键；不存在则插到段首。"""
+    start = conf.find("[Web]")
+    if start < 0:
+        raise RuntimeError("配置缺少 [Web] 段")
+    end = conf.find("\n[", start + 1)
+    if end < 0:
+        end = len(conf)
+    block = conf[start:end]
+    pattern = re.compile(r"(?m)^" + re.escape(key) + r"=.*$")
+    line = "%s=%s" % (key, value)
+    if pattern.search(block):
+        block = pattern.sub(line, block, count=1)
+    else:
+        insert = block.find("\n")
+        block = block[:insert + 1] + line + "\n" + block[insert + 1:]
+    return conf[:start] + block + conf[end:]
+
+
+def patch_web_listen(conf, port):
+    """把 [Web] 的 host/port 改为测试用回环地址，不依赖模板里的当前端口。"""
+    conf = patch_web_setting(conf, "host", "127.0.0.1")
+    return patch_web_setting(conf, "port", str(port))
+
 def free_port():
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
@@ -397,7 +421,6 @@ def main():
         ("file=./data/linas.db", "backend=sqlite\nfile=%s/linas.db" % data_dir),
         ("scanDir=./photos", "scanDir=" + media),
         ("thumbDir=./data/thumbs", "thumbDir=%s/thumbs" % data_dir),
-        ("host=0.0.0.0\nport=8080", "host=127.0.0.1\nport=%d" % web_port),
         ("staticDir=./www", "staticDir=" + os.path.abspath(args.www)),
         ("ftpPort=2121", "ftpPort=%d" % ftp_port),
         ("webdavPort=8081", "webdavPort=%d" % dav_port),
@@ -420,6 +443,7 @@ def main():
     ]
     for old, new in replacements:
         conf = conf.replace(old, new)
+    conf = patch_web_listen(conf, web_port)
     # 数据库后端：sqlite（默认）或 mysql/mariadb
     if args.db_backend == "mysql":
         conf = conf.replace("backend=sqlite", "backend=mysql", 1)
@@ -2573,13 +2597,11 @@ def main():
                  "-addext", "subjectAltName=IP:127.0.0.1"],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if gen.returncode == 0:
-                tls_conf = conf.replace("host=127.0.0.1\nport=%d" % web_port,
-                                        "host=127.0.0.1\nport=%d" % tls_port, 1)
-                tls_conf = tls_conf.replace("[Web]", "[Web]\n"
-                                            "tls=true\n"
-                                            "tlsCert=%s\n"
-                                            "tlsKey=%s\n"
-                                            "tlsRedirectPort=%d\n" % (crt, key, redirect_port), 1)
+                tls_conf = patch_web_listen(conf, tls_port)
+                tls_conf = patch_web_setting(tls_conf, "tls", "true")
+                tls_conf = patch_web_setting(tls_conf, "tlsCert", crt)
+                tls_conf = patch_web_setting(tls_conf, "tlsKey", key)
+                tls_conf = patch_web_setting(tls_conf, "tlsRedirectPort", str(redirect_port))
                 tls_conf_path = os.path.join(work, "linas-tls.conf")
                 open(tls_conf_path, "w", encoding="utf-8").write(tls_conf)
                 tls_log = open(os.path.join(work, "web-tls.log"), "w")

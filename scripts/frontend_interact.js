@@ -690,6 +690,52 @@ async function caseBackupVerify() {
      '详情显示坏块数与偏移');
 }
 
+async function caseShareForm() {
+  console.log('共享表单');
+  const html = context.shareFormHtml({
+    name: 'media', path: '/srv/media', writable: false,
+    roles: ['admin'], users: ['alice'], services: ['webdav', 'sftp'],
+    smbEncrypt: true,
+  });
+  ok(html.indexOf('id="sfName"') >= 0 && html.indexOf('id="sfPath"') >= 0
+     && html.indexOf('id="sfWritable"') >= 0 && html.indexOf('id="sfRoles"') >= 0
+     && html.indexOf('id="sfUsers"') >= 0 && html.indexOf('FTP') >= 0
+     && html.indexOf('SFTP') >= 0, '共享编辑表单包含路径/权限/角色/用户/服务字段');
+  ok(html.indexOf('value="media"') >= 0 && html.indexOf('value="/srv/media"') >= 0
+     && html.indexOf('value="admin"') >= 0 && html.indexOf('checked') >= 0,
+     '共享编辑表单回填现有配置');
+
+  const p = context.askShare({ name: 'media', path: '/srv/media', services: [] });
+  const body = context.document.body;
+  const dlg = body.children[body.children.length - 1];
+  ok(dlg && dlg.innerHTML.indexOf('id="sfPath"') >= 0, '共享弹窗一次展示完整表单');
+  // 最小 DOM 桩不解析 innerHTML；手动填值并模拟服务复选框，验证提交载荷
+  dlg.querySelector('#sfName').value = ' media ';
+  dlg.querySelector('#sfPath').value = ' /srv/media ';
+  dlg.querySelector('#sfWritable').value = '0';
+  dlg.querySelector('#sfRoles').value = 'admin, user';
+  dlg.querySelector('#sfUsers').value = 'alice，bob';
+  dlg.querySelector('#sfSmbEncrypt').checked = true;
+  dlg.querySelector('#sfCreateDir').checked = true;
+  dlg.querySelectorAll = (sel) => sel === '.sfService'
+    ? [{ checked: true, value: 'webdav' }, { checked: true, value: 'sftp' },
+       { checked: false, value: 'ftp' }, { checked: false, value: 'smb' }]
+    : [];
+  dlg.querySelector('#sfSave').onclick();
+  const payload = await p;
+  ok(payload && payload.name === 'media' && payload.path === '/srv/media'
+     && payload.writable === false && payload.roles.join(',') === 'admin,user'
+     && payload.users.join(',') === 'alice,bob' && payload.services.join(',') === 'webdav,sftp',
+     '共享表单提交路径/权限/角色/用户/服务');
+  ok(payload && payload.smbEncrypt === true && payload.createDir === true,
+     '共享表单提交 SMB 加密与自动创建目录');
+
+  const cancelP = context.askShare({ name: 'media', path: '/srv/media', services: [] });
+  const cancelDlg = body.children[body.children.length - 1];
+  cancelDlg.querySelector('#sfCancel').onclick();
+  eq(await cancelP, null, '取消共享表单返回 null');
+}
+
 async function caseUploadAndSwipe() {
   console.log('上传进度 / 灯箱手势');
   context.__state.token = 't';
@@ -1060,6 +1106,7 @@ function caseMediaCaption() {
   await caseFavoriteInPlace();
   await caseNotifyAndConfirm();
   await caseBackupVerify();
+  await caseShareForm();
   await caseUploadAndSwipe();
   await caseMediaMultiSelect();
   caseThemeToggle();
