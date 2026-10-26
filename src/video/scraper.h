@@ -42,11 +42,20 @@ public:
         std::string tmdbLanguage;    // zh-CN
         std::string bangumiApiBase;  // 例如 https://api.bgm.tv
         std::string bangumiUserAgent;
+        std::string proxy;           // auto（默认本机 7890）| direct | env | http://...
     };
 
     /** 从 CConfig 读取（[Metadata] 段） */
     static Config LoadConfig();
     static bool Enabled(const Config& config);
+
+    /**
+     * 解析出站代理配置。
+     * @param url 为空表示直连；auto 默认 http://127.0.0.1:7890
+     * @param fallback 仅 auto 为 true：代理 TCP 连接失败时允许直连重试
+     */
+    static bool ResolveProxy(const Config& config, std::string& url, bool& fallback,
+                             std::string& error);
 
     /**
      * 生成搜索请求：返回完整 URL 与请求头（provider 相关）。

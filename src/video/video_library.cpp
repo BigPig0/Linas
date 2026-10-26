@@ -49,6 +49,23 @@ std::string LowerName(const std::string& in) {
     return out;
 }
 
+/** 把 [Metadata] proxy 解析结果应用到单个出站 HTTP 客户端。 */
+bool ApplyMetadataProxy(uvNetPlus::Http::CHttpClient& client,
+                        const CVideoScraper::Config& config, std::string& error) {
+    std::string url;
+    bool fallback = false;
+    if(!CVideoScraper::ResolveProxy(config, url, fallback, error))
+        return false;
+    if(url.empty())
+        return true;
+    if(!client.SetProxy(url)) {
+        error = "设置元数据出站代理失败";
+        return false;
+    }
+    client.SetProxyFallback(fallback);
+    return true;
+}
+
 std::vector<std::string> SplitList(const std::string& text, char sep) {
     std::vector<std::string> out;
     std::string cur;
@@ -662,6 +679,17 @@ void CVideoLibrary::ScrapeTick() {
     // 并篡改刮削结果）。仅 https 才启用 TLS，避免影响 http:// 的自建镜像。
     if(request.url.rfind("https://", 0) == 0)
         client->UseTls(true);
+    {
+        std::string proxyError;
+        if(!ApplyMetadataProxy(*client, m_scrapeConfig, proxyError)) {
+            m_scrapeInFlight = false;
+            m_scrapeFailed++;
+            m_scrapeLastError = proxyError;
+            if(m_scrapeQueue.empty())
+                ScrapeStop(proxyError);
+            return;
+        }
+    }
 
     const CVideoScraper::Config config = m_scrapeConfig;
     const ScrapeQuery queryCopy = query;
@@ -725,6 +753,14 @@ void CVideoLibrary::ScrapeTick() {
             if(secondUrl.rfind("https://", 0) == 0)
                 detailClient->UseTls(true);
             detailClient->SetTimeout(15000);
+            {
+                std::string proxyError;
+                if(!ApplyMetadataProxy(*detailClient, config, proxyError)) {
+                    this->m_scrapeInFlight = false;
+                    onFail(proxyError);
+                    return;
+                }
+            }
             detailClient->Request(secondUrl, std::any{},
                                   [this, detailClient, config, data, id, onFail](
                                       uvNetPlus::Http::CHttpRequest& detailReq, const std::any&,
@@ -776,6 +812,14 @@ void CVideoLibrary::ScrapeFetchPoster(int64_t id, const ScrapeData& data) {
         client->UseTls(true);
     client->SetTimeout(20000);
     client->SetFollowRedirects(true);
+    {
+        std::string proxyError;
+        if(!ApplyMetadataProxy(*client, m_scrapeConfig, proxyError)) {
+            LINAS_WARN("海报下载代理配置失败：%s", proxyError.c_str());
+            ScrapeFinishItem(id, data, "");
+            return;
+        }
+    }
     const ScrapeData dataCopy = data;
     client->Request(data.posterUrl, std::any{},
                     [this, client, dataCopy, id](uvNetPlus::Http::CHttpRequest& req,
