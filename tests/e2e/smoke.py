@@ -1386,10 +1386,14 @@ def main():
         index_text = open(index_path, encoding="utf-8").read() if os.path.exists(index_path) else ""
         check(any(len(f.split("\t")[2]) == 40 for f in index_text.splitlines() if len(f.split("\t")) >= 4),
               "备份清单记录文件摘要")
+        block_path = os.path.join(work, "backup", ".linas-backup-blocks")
+        block_text = open(block_path, encoding="utf-8").read() if os.path.exists(block_path) else ""
+        check(block_text.startswith("#linas-backup-blocks\t1\t") and "docs/readme.txt" in block_text,
+              "备份生成块级校验清单")
         code, body, _ = http("GET", base + "/api/backup/browse?task=e2e_bk", token=token)
         entries = json.loads(body).get("entries", [])
         check(code == 200 and any(e["name"] == "docs" for e in entries), "浏览备份根目录")
-        check(not any(e["name"].startswith(".linas-backup-index") for e in entries),
+        check(not any(e["name"].startswith(".linas-backup-") for e in entries),
               "浏览结果不含内部清单")
         code, body, _ = http("GET", base + "/api/backup/download?task=e2e_bk&path=docs/readme.txt",
                              token=token, raw=True)
@@ -1430,6 +1434,8 @@ def main():
               "完整校验逐项核对清单")
         check(vr.get("bytes", 0) > 0, "完整校验读取了目标字节")
         check(vr.get("extra", 0) == 0, "干净备份没有清单外文件")
+        check(vr.get("badBlocks", 0) == 0 and vr.get("blockChecked", 0) > 0
+              and vr.get("blockSize", 0) > 0, "干净备份完成块级校验")
 
         # 同尺寸改写目标文件 → 位翻转；再放一个清单外文件 → extra（只提示，不算失败）
         readme = os.path.join(work, "backup", "docs", "readme.txt")
@@ -1447,6 +1453,9 @@ def main():
         check(vr.get("okAll") is False, "摘要不一致时 okAll=false")
         check(any(p.startswith("mismatch\tdocs/readme.txt") for p in vr.get("problems", [])),
               "校验问题列表定位到具体文件")
+        check(vr.get("badBlocks", 0) >= 1, "块级校验定位坏块（badBlocks=%s）" % vr.get("badBlocks"))
+        check(any(p.startswith("block\tdocs/readme.txt\t0\t") for p in vr.get("problems", [])),
+              "坏块问题包含偏移与长度")
         code, body, _ = http("GET", base + "/api/backup/verify/history?task=e2e_bk&limit=5",
                              token=token)
         hist = json.loads(body)
@@ -1529,6 +1538,9 @@ def main():
               "多目标校验覆盖两个目标并定位位翻转")
         check(any(p.startswith("mismatch\t[目标 2]") for p in vr.get("problems", [])),
               "校验问题列表标注目标序号")
+        check(vr.get("badBlocks", 0) >= 1
+              and any(p.startswith("block\t[目标 2]") for p in vr.get("problems", [])),
+              "多目标校验定位第二个目标的坏块")
 
         # ---- 备份：镜像 / 版本化 / 校验和 / 失败重试 ----
         def run_backup(name, timeout_s=40):
@@ -1659,7 +1671,7 @@ def main():
                 path = os.path.join(root, name)
                 if ".linas-tmp" in name:
                     leftovers.append(path)
-                elif name.startswith(".linas-backup-index"):
+                elif name.startswith(".linas-backup-"):
                     continue
                 elif os.path.getsize(path) != len(chunk):
                     partial.append(path)

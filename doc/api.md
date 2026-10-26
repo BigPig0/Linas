@@ -200,9 +200,9 @@
 | GET | `/api/backup/browse?task=&version=&path=&targetIndex=` | 管理员 | 浏览备份内容（同步目标/版本目录；`targetIndex` 选多目标中的第 N 个，默认 0；返回 versions/entries） |
 | GET | `/api/backup/download?task=&version=&path=&targetIndex=` | 管理员 | 从备份下载文件（Range；`targetIndex` 同上） |
 | POST | `/api/backup/restore` | 管理员 | 恢复 `{task,version,paths:[],target,overwrite?,targetIndex?}`（后台执行；空路径=整个备份；`targetIndex` 选来源目标） |
-| POST | `/api/backup/verify` | 管理员 | 启动完整校验 `{name}` → 202；逐个目标只读、按清单 SHA-1 比对（多目标结果合并，问题标注「目标 N」），不访问源；版本化任务不支持 |
-| GET | `/api/backup/verify?name=` | 管理员 | 当前进度/最近结果（含 `problems`、各计数、`running/okAll`） |
-| GET | `/api/backup/verify/history?task=&limit=&offset=` | 管理员 | 完整校验历史（新→旧，含问题清单） |
+| POST | `/api/backup/verify` | 管理员 | 启动完整校验 `{name}` → 202；逐个目标只读、按清单 SHA-1 比对，并在有 `.linas-backup-blocks` 时按 4MiB 块定位坏块（多目标结果合并，问题标注「目标 N」），不访问源；版本化任务不支持 |
+| GET | `/api/backup/verify?name=` | 管理员 | 当前进度/最近结果（含 `problems`、`badBlocks/blockChecked/blockNoDigest/blockSize`、各计数、`running/okAll`）；`problems` 的 `block` 行格式为 `block\t路径\t偏移\t长度` |
+| GET | `/api/backup/verify/history?task=&limit=&offset=` | 管理员 | 完整校验历史（新→旧，含块级计数与问题清单） |
 
 ## 错误约定
 

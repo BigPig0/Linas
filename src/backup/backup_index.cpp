@@ -75,6 +75,124 @@ bool CBackupIndex::Save(const std::string& path, const Map& index) {
     return true;
 }
 
+namespace {
+
+bool IsSha1Hex(const std::string& text) {
+    if(text.size() != 40)
+        return false;
+    return std::all_of(text.begin(), text.end(), [](unsigned char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+    });
+}
+
+} // namespace
+
+std::string CBackupBlockIndex::IndexPath(const std::string& target) {
+    return (fs::path(target) / ".linas-backup-blocks").string();
+}
+
+bool CBackupBlockIndex::Load(const std::string& path, uint32_t& blockSize, Map& out) {
+    out.clear();
+    std::ifstream in(path);
+    if(!in.is_open())
+        return false;
+    std::string line;
+    if(!std::getline(in, line))
+        return false;
+    const size_t h1 = line.find('\t');
+    const size_t h2 = h1 == std::string::npos ? std::string::npos : line.find('\t', h1 + 1);
+    if(h1 == std::string::npos || h2 == std::string::npos
+       || line.substr(0, h1) != "#linas-backup-blocks"
+       || line.substr(h1 + 1, h2 - h1 - 1) != "1")
+        return false;
+    unsigned long parsed = 0;
+    try {
+        size_t used = 0;
+        parsed = std::stoul(line.substr(h2 + 1), &used);
+        if(used != line.size() - h2 - 1)
+            return false;
+    } catch(...) {
+        return false;
+    }
+    if(parsed == 0 || parsed > (1UL << 30))
+        return false;
+    blockSize = static_cast<uint32_t>(parsed);
+
+    // 防御损坏/恶意清单导致超大内存分配；4MiB 一块时 1000 万块约 40PB。
+    constexpr uint64_t kMaxBlocksPerFile = 10ULL * 1000ULL * 1000ULL;
+    while(std::getline(in, line)) {
+        if(line.empty())
+            continue;
+        const size_t tab = line.find('\t');
+        if(tab == std::string::npos)
+            continue;
+        uint64_t count = 0;
+        try {
+            size_t used = 0;
+            count = std::stoull(line.substr(0, tab), &used);
+            // 每块至少占 40 字节摘要 + 1 个 tab；限制上限避免损坏清单触发大分配
+            if(used != tab || count > kMaxBlocksPerFile
+               || count > line.size() / 41 + 1)
+                continue;
+        } catch(...) {
+            continue;
+        }
+        size_t pos = tab + 1;
+        Hashes hashes;
+        hashes.reserve(static_cast<size_t>(count));
+        bool valid = true;
+        for(uint64_t i = 0; i < count; ++i) {
+            const size_t next = line.find('\t', pos);
+            if(next == std::string::npos) {
+                valid = false;
+                break;
+            }
+            const std::string digest = line.substr(pos, next - pos);
+            if(!IsSha1Hex(digest)) {
+                valid = false;
+                break;
+            }
+            hashes.push_back(digest);
+            pos = next + 1;
+        }
+        if(!valid)
+            continue;
+        const std::string rel = line.substr(pos);
+        if(rel.empty())
+            continue;
+        out[rel] = std::move(hashes);
+    }
+    return true;
+}
+
+bool CBackupBlockIndex::Save(const std::string& path, uint32_t blockSize, const Map& index) {
+    if(blockSize == 0)
+        return false;
+    const std::string tmp = path + ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::trunc);
+        if(!out.is_open())
+            return false;
+        out << "#linas-backup-blocks\t1\t" << blockSize << "\n";
+        for(const auto& kv : index) {
+            out << kv.second.size();
+            for(const auto& digest : kv.second)
+                out << "\t" << digest;
+            out << "\t" << kv.first << "\n";
+        }
+        out.flush();
+        if(!out.good())
+            return false;
+    }
+    std::error_code ec;
+    fs::rename(tmp, path, ec);
+    if(ec) {
+        fs::remove(tmp, ec);
+        return false;
+    }
+    return true;
+}
+
 std::vector<std::string> CBackupIndex::SourceRoots(const std::string& source) {
     std::vector<std::string> out;
     std::string cur;

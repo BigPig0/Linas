@@ -72,7 +72,8 @@ struct RunFlags;
 
 /**
  * 备份「完整校验」结果：只读目标文件并与差异清单里的 SHA-1 比对，
- * 不读取源目录（因此可离线/异地复核位翻转）。
+ * 不读取源目录（因此可离线/异地复核位翻转）。若目标带有块级清单，
+ * 同时按固定大小块比对，问题行额外记录坏块偏移（`block\t路径\t偏移\t长度`）。
  *
  * 有问题的条目记在 problems（`<kind>\t<相对路径>`，最多 200 条），
  * 其余计入 problemsTruncated。
@@ -92,6 +93,10 @@ struct VerifyResult {
     uint64_t    noDigest = 0;        // 旧清单无摘要，无法校验
     uint64_t    unreadable = 0;      // 打不开/读失败
     uint64_t    extra = 0;           // 目标有、清单无
+    uint64_t    badBlocks = 0;       // 块摘要不一致的块数（可定位坏块）
+    uint64_t    blockChecked = 0;    // 实际比对的块数
+    uint64_t    blockNoDigest = 0;   // 文件摘要不一致但缺块清单，无法定位坏块
+    uint32_t    blockSize = 0;       // 块大小（0 = 无块级清单）
     int64_t     bytes = 0;           // 实际读取字节数
     uint64_t    problemsTruncated = 0;
     bool        okAll = false;
@@ -203,7 +208,8 @@ public:
     /*---------- 完整校验（只读目标） ----------*/
     /**
      * 启动后台完整校验：逐个目标读取 `<target>/.linas-backup-index` 的 SHA-1，
-     * 回读目标文件比对（多目标全部覆盖）。不访问源目录；版本化任务没有清单，返回 false。
+     * 回读目标文件比对；若有 `.linas-backup-blocks` 再按块定位坏块。
+     * 多目标全部覆盖，不访问源目录；版本化任务没有清单，返回 false。
      */
     bool StartVerify(const std::string& name, std::string& error);
     /** 当前进度（running=true）或本次会话/数据库里的最近结果 */
@@ -214,7 +220,8 @@ public:
 
     /**
      * 纯函数：校验一个目标目录（单测可直接调用）。调用方负责设置
-     * result.task/started；本函数只重置计数与错误字段。
+     * result.task/started；本函数只重置计数与错误字段。整文件 SHA-1 与
+     * 块级清单同时核对；块级清单缺失时退化为整文件校验。
      * @param progress 每处理约 500ms/64 个条目回调一次（含工作线程）
      */
     static bool VerifyTarget(const std::string& target, VerifyResult& result,

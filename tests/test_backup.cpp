@@ -558,3 +558,121 @@ TEST_CASE(Backup_MultiTarget_ContentRootAndVersions) {
     fs::remove_all(t1, ec);
     fs::remove_all(t2, ec);
 }
+
+/*==================== 块级校验清单与坏块定位 ====================*/
+
+TEST_CASE(Backup_BlockIndexRoundTrip) {
+    const std::string path = "/tmp/linas_test_block_index.tsv";
+    const std::string h1 = "0123456789abcdef0123456789abcdef01234567";
+    const std::string h2 = "89abcdef0123456789abcdef0123456789abcdef";
+    CBackupBlockIndex::Map index;
+    index["dir/a.bin"] = {h1, h2};
+    index["empty.bin"] = {};
+    CHECK(CBackupBlockIndex::Save(path, 1024, index));
+
+    uint32_t blockSize = 0;
+    CBackupBlockIndex::Map loaded;
+    CHECK(CBackupBlockIndex::Load(path, blockSize, loaded));
+    CHECK_EQ(blockSize, static_cast<uint32_t>(1024));
+    CHECK_EQ(loaded.size(), static_cast<size_t>(2));
+    CHECK_EQ(loaded["dir/a.bin"].size(), static_cast<size_t>(2));
+    CHECK_EQ(loaded["dir/a.bin"][0], h1);
+    CHECK_EQ(loaded["dir/a.bin"][1], h2);
+    CHECK(loaded["empty.bin"].empty());
+    CHECK(!fs::exists(path + ".tmp"));
+    fs::remove(path);
+}
+
+TEST_CASE(Backup_Verify_DetectsBadBlock) {
+    const std::string dir = "/tmp/linas_test_verify_blocks";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    WriteText(dir + "/bad.txt", "world");
+    CBackupIndex::Map index;
+    index["bad.txt"] = {1, 5, kShaHello};
+    CHECK(CBackupIndex::Save(CBackupIndex::IndexPath(dir), index));
+    CBackupBlockIndex::Map blocks;
+    blocks["bad.txt"] = {kShaHello};
+    CHECK(CBackupBlockIndex::Save(CBackupBlockIndex::IndexPath(dir),
+                                  CBackupBlockIndex::kBlockSize, blocks));
+
+    VerifyResult result;
+    CHECK(CBackupManager::VerifyTarget(dir, result));
+    CHECK_EQ(result.mismatch, static_cast<uint64_t>(1));
+    CHECK_EQ(result.badBlocks, static_cast<uint64_t>(1));
+    CHECK_EQ(result.blockChecked, static_cast<uint64_t>(1));
+    CHECK_EQ(result.blockNoDigest, static_cast<uint64_t>(0));
+    CHECK_EQ(result.blockSize, CBackupBlockIndex::kBlockSize);
+    CHECK(!result.okAll);
+    CHECK(HasProblem(result, std::string("block\tbad.txt\t0\t5")));
+    fs::remove_all(dir, ec);
+}
+
+TEST_CASE(Backup_Verify_CleanBlockManifestCountsBlocks) {
+    const std::string dir = "/tmp/linas_test_verify_blocks_ok";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    WriteText(dir + "/good.txt", "hello");
+    CBackupIndex::Map index;
+    index["good.txt"] = {1, 5, kShaHello};
+    CHECK(CBackupIndex::Save(CBackupIndex::IndexPath(dir), index));
+    CBackupBlockIndex::Map blocks;
+    blocks["good.txt"] = {kShaHello};
+    CHECK(CBackupBlockIndex::Save(CBackupBlockIndex::IndexPath(dir),
+                                  CBackupBlockIndex::kBlockSize, blocks));
+
+    VerifyResult result;
+    CHECK(CBackupManager::VerifyTarget(dir, result));
+    CHECK_EQ(result.ok, static_cast<uint64_t>(1));
+    CHECK_EQ(result.badBlocks, static_cast<uint64_t>(0));
+    CHECK_EQ(result.blockChecked, static_cast<uint64_t>(1));
+    CHECK(result.okAll);
+    fs::remove_all(dir, ec);
+}
+
+TEST_CASE(Backup_Verify_MismatchWithoutBlockManifest) {
+    const std::string dir = "/tmp/linas_test_verify_noblocks";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    WriteText(dir + "/bad.txt", "world");
+    CBackupIndex::Map index;
+    index["bad.txt"] = {1, 5, kShaHello};
+    CHECK(CBackupIndex::Save(CBackupIndex::IndexPath(dir), index));
+
+    VerifyResult result;
+    CHECK(CBackupManager::VerifyTarget(dir, result));
+    CHECK_EQ(result.mismatch, static_cast<uint64_t>(1));
+    CHECK_EQ(result.badBlocks, static_cast<uint64_t>(0));
+    CHECK_EQ(result.blockNoDigest, static_cast<uint64_t>(1));
+    CHECK_EQ(result.blockSize, static_cast<uint32_t>(0));
+    CHECK(!result.okAll);
+    fs::remove_all(dir, ec);
+}
+
+TEST_CASE(Backup_Verify_BadBlockOffsetsAcrossChunks) {
+    const std::string dir = "/tmp/linas_test_verify_block_offsets";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const std::string data(CBackupBlockIndex::kBlockSize + 1, '\0');
+    WriteText(dir + "/multi.bin", data);
+    CBackupIndex::Map index;
+    index["multi.bin"] = {1, data.size(), std::string(40, '0')};
+    CHECK(CBackupIndex::Save(CBackupIndex::IndexPath(dir), index));
+    CBackupBlockIndex::Map blocks;
+    blocks["multi.bin"] = {std::string(40, '0'), std::string(40, '0')};
+    CHECK(CBackupBlockIndex::Save(CBackupBlockIndex::IndexPath(dir),
+                                  CBackupBlockIndex::kBlockSize, blocks));
+
+    VerifyResult result;
+    CHECK(CBackupManager::VerifyTarget(dir, result));
+    CHECK_EQ(result.mismatch, static_cast<uint64_t>(1));
+    CHECK_EQ(result.badBlocks, static_cast<uint64_t>(2));
+    CHECK_EQ(result.blockChecked, static_cast<uint64_t>(2));
+    CHECK(HasProblem(result, "block\tmulti.bin\t0\t4194304"));
+    CHECK(HasProblem(result, "block\tmulti.bin\t4194304\t1"));
+    fs::remove_all(dir, ec);
+}
