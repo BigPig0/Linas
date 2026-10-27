@@ -408,7 +408,9 @@ sudo packaging/nginx/enable-linas.sh
 ```
 
 脚本安装 `/etc/nginx/snippets/linas.conf`，并在 `sites-available/default`（80 端口）
-和 `sites-available/myconfig`（8000 端口）的 server 段中加入 include。之后访问：
+和 `sites-available/myconfig`（8000 端口）的 server 段中加入 include。
+`/linas` 的跳转使用相对 `Location: /linas/`（`absolute_redirect off`），因此路由器把
+外部端口转发到本机 8000 时，不会把内部端口 8000 写回浏览器。之后访问：
 
 ```text
 http://<主机>/linas/
