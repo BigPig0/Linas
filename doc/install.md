@@ -421,3 +421,26 @@ WebSocket Upgrade 与大文件流式请求。若后续修改了前端资源路�
 `packaging/nginx/linas.conf`。
 
 也可以只把上述 snippet 的 `location` 块手工粘贴到某个 `server { ... }` 中，效果相同。
+
+### 静态服务主页与 Mihomo 子路径
+
+`packaging/nginx/enable-portal.sh` 会安装一个纯静态服务入口页到
+`/var/www/html/index.html`，并由 nginx 直接提供（不经过后端）：
+
+```bash
+sudo packaging/nginx/enable-portal.sh
+```
+
+主页包含以下相对链接：
+
+- `/linas/`：Linas 管理
+- `/mihomo/ui/`：Mihomo / MetaCubeXD 控制台
+- `/transmission/`：Transmission
+- `/openlist/`：OpenList
+- `/portainer/`：Portainer
+- `/nextcloud/`：Linas WebDAV 入口
+
+原来 `myconfig` 中 `location /` 指向 `127.0.0.1:9090`（Mihomo）的规则会改为静态主页；
+Mihomo 统一迁移到 `/mihomo/`，控制台为 `/mihomo/ui/`，API 例如 `/mihomo/version`。
+脚本会在 80 端口的 `default` 站点补齐原 8000 站点的服务路径，因此两个入口看到的是同一套主页。
+它同样会备份配置、执行 `nginx -t`，失败时回滚。
