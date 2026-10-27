@@ -50,11 +50,11 @@ def check(cond, what):
         FAILED.append(what)
 
 
-def patch_web_setting(conf, key, value):
-    """替换 [Web] 段的某个键；不存在则插到段首。"""
-    start = conf.find("[Web]")
+def patch_section_setting(conf, section, key, value):
+    """替换指定 section 的某个键；不存在则插到段首。"""
+    start = conf.find("[" + section + "]")
     if start < 0:
-        raise RuntimeError("配置缺少 [Web] 段")
+        raise RuntimeError("配置缺少 [" + section + "] 段")
     end = conf.find("\n[", start + 1)
     if end < 0:
         end = len(conf)
@@ -67,6 +67,10 @@ def patch_web_setting(conf, key, value):
         insert = block.find("\n")
         block = block[:insert + 1] + line + "\n" + block[insert + 1:]
     return conf[:start] + block + conf[end:]
+
+
+def patch_web_setting(conf, key, value):
+    return patch_section_setting(conf, "Web", key, value)
 
 
 def patch_web_listen(conf, port):
@@ -423,7 +427,6 @@ def main():
         ("thumbDir=./data/thumbs", "thumbDir=%s/thumbs" % data_dir),
         ("staticDir=./www", "staticDir=" + os.path.abspath(args.www)),
         ("ftpPort=2121", "ftpPort=%d" % ftp_port),
-        ("webdavPort=8081", "webdavPort=%d" % dav_port),
         ("sftpPort=2022", "sftpPort=%d" % sftp_port),
         ("uploadQueue=./data/media-queue.txt", "uploadQueue=%s/media-queue.txt" % work),
         ("scanInterval=300", "scanInterval=3600"),
@@ -444,6 +447,7 @@ def main():
     for old, new in replacements:
         conf = conf.replace(old, new)
     conf = patch_web_listen(conf, web_port)
+    conf = patch_section_setting(conf, "Share", "webdavPort", str(dav_port))
     # 数据库后端：sqlite（默认）或 mysql/mariadb
     if args.db_backend == "mysql":
         conf = conf.replace("backend=sqlite", "backend=mysql", 1)
@@ -565,6 +569,32 @@ def main():
         bad = [(p, http("GET", base + p, token=token)[0]) for p in endpoints
                if http("GET", base + p, token=token)[0] != 200]
         check(not bad, "21 个 API 端点全部 200" + ("" if not bad else " -> %s" % bad))
+
+        # ---- 嵌入式 WebDAV：与 Web 同端口 /dav ----
+        basic = "Basic " + base64.b64encode(
+            ("admin:" + current_password).encode()).decode()
+        code, body, _ = http("PROPFIND", base + "/dav/",
+                             headers={"Authorization": basic, "Depth": "0"})
+        check(code == 207 and "/dav/" in body,
+              "WebDAV PROPFIND /dav（同端口，href 带前缀）")
+        code, body, _ = http("PROPFIND", base + "/webdav/",
+                             headers={"Authorization": basic, "Depth": "0"})
+        check(code == 207, "WebDAV /webdav 别名可用")
+        check(http("PROPFIND", base + "/dav/", headers={"Depth": "0"})[0] == 401,
+              "WebDAV 无凭据 -> 401")
+        code, _, _ = http("PUT", base + "/dav/inbox/e2e-dav.txt", data=b"dav-e2e",
+                          headers={"Authorization": basic, "Content-Type": "text/plain"},
+                          raw=True)
+        check(code in (201, 204), "WebDAV PUT 同端口写入")
+        code, body, _ = http("GET", base + "/dav/inbox/e2e-dav.txt",
+                             headers={"Authorization": basic}, raw=True)
+        check(code == 200 and body == b"dav-e2e", "WebDAV GET 同端口读取")
+        code, _, _ = http("DELETE", base + "/dav/inbox/e2e-dav.txt",
+                          headers={"Authorization": basic})
+        check(code == 204, "WebDAV DELETE 同端口清理")
+        # 删除默认进共享回收站；清空回收站，避免影响后续收件箱归档测试
+        check(http("POST", base + "/api/trash/purge?share=inbox",
+                   token=token, data={})[0] == 200, "清理 WebDAV 测试回收站")
 
         # ---- EXIF（拍摄时间 + GPS 被扫描进媒体库）----
         media_list = json.loads(http("GET", base + "/api/media?limit=100", token=token)[1])

@@ -234,6 +234,10 @@ void WriteShareState(const std::string& configFile, const std::map<std::string, 
 } // namespace
 
 void CShareManager::Start() {
+    if(m_embedded) {
+        LINAS_INFO("共享模块嵌入式模式：不监听 FTP/WebDAV/SFTP/SMB（WebDAV 由 linas-web 提供）");
+        return;
+    }
     StartFtp();
     StartWebDav();
     StartSftp();
@@ -277,6 +281,15 @@ void WriteShareState(const std::string& configFile, const std::map<std::string, 
 
 bool CShareManager::RestartServices(std::string& error) {
     error.clear();
+    if(m_embedded) {
+        if(!CConfig::Reload()) {
+            error = "重新读取配置文件失败";
+            return false;
+        }
+        LoadServiceConfig();
+        LoadShares();
+        return true;
+    }
     // 1) 关闭现有监听（配置轮询定时器不动）
     if(m_server) {
         m_server->Close();
@@ -562,6 +575,11 @@ void CShareManager::Stop() {
 }
 
 // ============================ 认证/授权 ============================
+
+bool CShareManager::AuthenticateBasic(const uvNetPlus::Http::CHttpMsg& msg, User& user,
+                                      const std::string& service) const {
+    return BasicAuth(msg, user, service);
+}
 
 bool CShareManager::Authenticate(const std::string& name, const std::string& password, User& out,
                                  const std::string& service, const std::string& clientIp) const {

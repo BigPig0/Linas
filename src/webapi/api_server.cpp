@@ -117,6 +117,12 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         path = path.substr(0, qpos);
     }
 
+    // ---- 嵌入式 WebDAV（Basic 认证，路径前缀 /dav 或 /webdav）----
+    if(IsDavPath(path)) {
+        HandleDav(msg, response);
+        return;
+    }
+
     // ---- 公开接口 ----
     if(path == "/api/health") {
         auto uptime = std::chrono::duration_cast<std::chrono::seconds>(
@@ -1370,6 +1376,15 @@ void CApiServer::HealthSummary(cJSON* root) {
 
 bool CApiServer::Init(CApplication& app) {
     m_app = &app;
+    // 嵌入式 WebDAV：复用共享模块的配置/认证，但不启动 linas-share 的监听。
+    m_share = dynamic_cast<CShareManager*>(app.FindModule("share"));
+    if(m_share != nullptr) {
+        m_share->SetEmbedded(true);
+        m_davShare = std::make_unique<CWebDavShare>(*m_share);
+        LINAS_INFO("WebDAV 已挂载到 Web 端口：/dav（嵌入式，不启动独立监听）");
+    } else {
+        LINAS_WARN("未加载 share 模块，/dav WebDAV 不可用");
+    }
     m_host = CConfig::Get("Web", "host", "0.0.0.0");
     m_port = CConfig::GetInt("Web", "port", 8080);
     m_authRequired = CConfig::GetBool("Web", "authRequired", true);
@@ -1398,6 +1413,101 @@ bool CApiServer::Init(CApplication& app) {
     return true;
 }
 
+bool CApiServer::IsDavPath(const std::string& path) const {
+    std::string p = path.substr(0, path.find_first_of("?#"));
+    return p == "/dav" || p.rfind("/dav/", 0) == 0
+        || p == "/webdav" || p.rfind("/webdav/", 0) == 0;
+}
+
+std::string CApiServer::DavPrefix(const std::string& path) const {
+    std::string p = path.substr(0, path.find_first_of("?#"));
+    return (p == "/webdav" || p.rfind("/webdav/", 0) == 0) ? "/webdav" : "/dav";
+}
+
+std::string CApiServer::DavRelativePath(const std::string& path) const {
+    std::string p = path.substr(0, path.find_first_of("?#"));
+    const std::string prefix = DavPrefix(p);
+    if(p == prefix)
+        p = "/";
+    else if(p.size() > prefix.size() && p.compare(0, prefix.size(), prefix) == 0
+            && p[prefix.size()] == '/')
+        p = p.substr(prefix.size());
+    else
+        p = "/";
+    return UrlDecode(p);
+}
+
+bool CApiServer::DavAuthorize(const uvNetPlus::Http::CHttpMsg& msg,
+                              uvNetPlus::Http::CHttpResponse& response) {
+    if(m_share == nullptr || m_davShare == nullptr) {
+        SendError(response, 503, "WebDAV 未启用（share 模块未加载）");
+        return false;
+    }
+    User user;
+    if(!m_share->RequireAuth()) {
+        user.name = "guest";
+        user.role = "admin";
+    } else if(!m_share->AuthenticateBasic(msg, user, "webdav")) {
+        response.WriteHead(401, "Unauthorized",
+            "WWW-Authenticate: Basic realm=\"Linas\"\r\nContent-Length: 0\r\n"
+            + SecurityHeaders());
+        response.End();
+        return false;
+    }
+
+    const std::string vpath = DavRelativePath(msg.path);
+    const ShareDef* share = nullptr;
+    std::string rest;
+    if(!m_share->Resolve(user, vpath, share, rest, "webdav")) {
+        response.WriteHead(404, "Not Found",
+                           "Content-Length: 0\r\n" + SecurityHeaders());
+        response.End();
+        return false;
+    }
+    const bool write = (msg.method == uvNetPlus::Http::METHOD::PUT
+                        || msg.method == uvNetPlus::Http::METHOD::DEL
+                        || msg.method == uvNetPlus::Http::METHOD::MKCOL
+                        || msg.method == uvNetPlus::Http::METHOD::COPY
+                        || msg.method == uvNetPlus::Http::METHOD::MOVE
+                        || msg.method == uvNetPlus::Http::METHOD::PROPPATCH
+                        || msg.method == uvNetPlus::Http::METHOD::LOCK
+                        || msg.method == uvNetPlus::Http::METHOD::UNLOCK);
+    if(write && (share == nullptr || !m_share->CanWrite(user, *share, "webdav"))) {
+        response.WriteHead(403, "Forbidden",
+                           "Content-Length: 0\r\n" + SecurityHeaders());
+        response.End();
+        return false;
+    }
+    m_davShare->SetUser(user);
+    return true;
+}
+
+void CApiServer::HandleDav(uvNetPlus::Http::CHttpMsg& msg,
+                           uvNetPlus::Http::CHttpResponse& response) {
+    if(m_share == nullptr || m_davShare == nullptr) {
+        SendError(response, 503, "WebDAV 未启用（share 模块未加载）");
+        return;
+    }
+    const std::string prefix = DavPrefix(msg.path);
+    uvNetPlus::WebDav::CDavServer::Handle(msg, response, *m_davShare,
+        [this](const uvNetPlus::Http::CHttpMsg& m, uvNetPlus::Http::CHttpResponse& r) {
+            return DavAuthorize(m, r);
+        }, prefix);
+}
+
+bool CApiServer::HandleDavPutHeaders(uvNetPlus::Http::CHttpMsg& msg,
+                                     uvNetPlus::Http::CHttpResponse& response) {
+    if(m_share == nullptr || m_davShare == nullptr) {
+        SendError(response, 503, "WebDAV 未启用（share 模块未加载）");
+        return false;
+    }
+    const std::string prefix = DavPrefix(msg.path);
+    return uvNetPlus::WebDav::CDavServer::HandlePutHeaders(msg, response, *m_davShare,
+        [this](const uvNetPlus::Http::CHttpMsg& m, uvNetPlus::Http::CHttpResponse& r) {
+            return DavAuthorize(m, r);
+        }, prefix);
+}
+
 std::string CApiServer::NormalizePath(const std::string& rawPath) {
     std::string path = rawPath;
     const size_t q = path.find_first_of("?#");
@@ -1417,6 +1527,7 @@ std::string CApiServer::NormalizePath(const std::string& rawPath) {
         "/api/backup/restore", "/api/backup/verify", "/api/backup/verify/history",
         "/api/files", "/api/files/download", "/api/files/upload",
         "/api/files/mkdir", "/api/files/rename", "/api/share-links", "/s",
+        "/dav", "/webdav",
         "/api/videos", "/api/videos/status", "/api/videos/roots", "/api/videos/rescan", "/api/videos/item",
         "/api/videos/scrape", "/api/videos/scrape/status", "/api/videos/transcode",
         "/api/videos/albums", "/api/videos/played",
@@ -1617,6 +1728,8 @@ void CApiServer::StartWebServer() {
     m_server->OnRequestHeaders = [this](uvNetPlus::Http::CHttpServer&,
                                         uvNetPlus::Http::CHttpMsg& msg,
                                         uvNetPlus::Http::CHttpResponse& response) -> bool {
+        if(IsDavPath(msg.path))
+            return HandleDavPutHeaders(msg, response);
         return HandleUploadHeaders(msg, response);
     };
 
@@ -1712,6 +1825,7 @@ void CApiServer::Stop() {
         m_redirectServer->Close();
         m_redirectServer.reset();
     }
+    m_davShare.reset();
     m_store.Close();
     m_links.Close();
 }

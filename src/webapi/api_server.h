@@ -18,6 +18,7 @@
 #include "share_links.h"
 #include "zip_stream.h"
 #include "share_manager.h"
+#include "webdav_share.h"
 #include "i_http.h"
 #include "i_ws.h"
 #include "metadata.h"
@@ -73,6 +74,17 @@ public:
 private:
     void Handle(uvNetPlus::Http::CHttpMsg& msg,
                 uvNetPlus::Http::CHttpResponse& response);
+
+    /*================ 嵌入式 WebDAV（linas-web 同端口 /dav）================*/
+    bool IsDavPath(const std::string& path) const;
+    std::string DavPrefix(const std::string& path) const;
+    std::string DavRelativePath(const std::string& path) const;
+    bool DavAuthorize(const uvNetPlus::Http::CHttpMsg& msg,
+                      uvNetPlus::Http::CHttpResponse& response);
+    void HandleDav(uvNetPlus::Http::CHttpMsg& msg,
+                   uvNetPlus::Http::CHttpResponse& response);
+    bool HandleDavPutHeaders(uvNetPlus::Http::CHttpMsg& msg,
+                             uvNetPlus::Http::CHttpResponse& response);
     void HandleLogin(uvNetPlus::Http::CHttpMsg& msg,
                      uvNetPlus::Http::CHttpResponse& response);
     void HandleLogout(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
@@ -397,6 +409,8 @@ private:
     std::string                                  m_thumbDir = "./data/thumbs";
     std::chrono::steady_clock::time_point        m_started;
     std::vector<uvNetPlus::WebSocket::CWebSocket*> m_wsClients;
+    CShareManager*                  m_share = nullptr;
+    std::unique_ptr<CWebDavShare>   m_davShare;
 };
 
 } // namespace linas
