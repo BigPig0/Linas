@@ -1093,6 +1093,15 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
         cJSON_AddStringToObject(media, "thumbDir", CConfig::Get("Media", "thumbDir", "./data/thumbs").c_str());
         cJSON_AddItemToObject(root, "media", media);
 
+        cJSON* metadata = cJSON_CreateObject();
+        cJSON_AddStringToObject(metadata, "provider", CConfig::Get("Metadata", "provider", "off").c_str());
+        cJSON_AddStringToObject(metadata, "tmdbApiKey", CConfig::Get("Metadata", "tmdbApiKey", "").c_str());
+        cJSON_AddStringToObject(metadata, "tmdbLanguage",
+                                CConfig::Get("Metadata", "tmdbLanguage", "zh-CN").c_str());
+        cJSON_AddBoolToObject(metadata, "autoScrape",
+                              CConfig::GetBool("Metadata", "autoScrape", true));
+        cJSON_AddItemToObject(root, "metadata", metadata);
+
         cJSON* storage = cJSON_CreateObject();
         cJSON_AddNumberToObject(storage, "pollInterval", CConfig::GetInt("Storage", "pollInterval", 30));
         cJSON_AddNumberToObject(storage, "smartInterval", CConfig::GetInt("Storage", "smartInterval", 0));
@@ -1222,6 +1231,21 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
         values.push_back(mediaValues);
         if(media == nullptr)
             changed.push_back("media（本进程未加载，已写配置，其它进程重启后生效）");
+    }
+
+    CConfigWriter::SectionValues metadataValues{"Metadata", {}};
+    if(hasField("provider"))
+        metadataValues.second.push_back({"provider", jsonText("provider")});
+    if(hasField("tmdbApiKey"))
+        metadataValues.second.push_back({"tmdbApiKey", jsonText("tmdbApiKey")});
+    if(hasField("tmdbLanguage"))
+        metadataValues.second.push_back({"tmdbLanguage", jsonText("tmdbLanguage")});
+    if(hasField("autoScrape"))
+        metadataValues.second.push_back({"autoScrape",
+                                         jsonNumber("autoScrape", 1) != 0 ? "true" : "false"});
+    if(!metadataValues.second.empty()) {
+        changed.push_back("metadata");
+        values.push_back(metadataValues);
     }
 
     if(hasField("pollInterval") || hasField("smartInterval")) {
@@ -2447,6 +2471,168 @@ int CApiServer::PruneTrashes(bool verbose) {
         total += removed;
     }
     return total;
+}
+
+
+namespace {
+std::vector<std::string> JsonStringList(const std::string& content, const char* key) {
+    std::vector<std::string> out;
+    cJSON* body = cJSON_Parse(content.c_str());
+    if(body == nullptr)
+        return out;
+    cJSON* item = cJSON_GetObjectItemCaseSensitive(body, key);
+    if(cJSON_IsArray(item)) {
+        cJSON* e = nullptr;
+        cJSON_ArrayForEach(e, item) {
+            if(cJSON_IsString(e) && e->valuestring && e->valuestring[0])
+                out.push_back(e->valuestring);
+        }
+    } else if(cJSON_IsString(item) && item->valuestring) {
+        std::string text = item->valuestring;
+        size_t start = 0;
+        while(start <= text.size()) {
+            const size_t end = text.find(',', start);
+            std::string part = text.substr(start, end == std::string::npos
+                                                   ? std::string::npos : end - start);
+            const size_t b = part.find_first_not_of(" \t\r\n");
+            const size_t e = part.find_last_not_of(" \t\r\n");
+            if(b != std::string::npos)
+                out.push_back(part.substr(b, e - b + 1));
+            if(end == std::string::npos)
+                break;
+            start = end + 1;
+        }
+    }
+    cJSON_Delete(body);
+    return out;
+}
+
+cJSON* AclToJson(const Acl& acl) {
+    cJSON* node = cJSON_CreateObject();
+    cJSON* g = cJSON_CreateArray();
+    for(const auto& v : acl.groups)
+        cJSON_AddItemToArray(g, cJSON_CreateString(v.c_str()));
+    cJSON_AddItemToObject(node, "groups", g);
+    cJSON* u = cJSON_CreateArray();
+    for(const auto& v : acl.users)
+        cJSON_AddItemToArray(u, cJSON_CreateString(v.c_str()));
+    cJSON_AddItemToObject(node, "users", u);
+    return node;
+}
+} // namespace
+
+void CApiServer::HandleGroups(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                              const std::string& query,
+                              uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    (void)path;
+    auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
+    if(auth == nullptr) {
+        SendError(response, 503, "auth module not available");
+        return;
+    }
+    if(msg.method == METHOD::GET) {
+        cJSON* root = cJSON_CreateArray();
+        for(const auto& g : auth->ListGroups()) {
+            cJSON* item = cJSON_CreateObject();
+            cJSON_AddStringToObject(item, "name", g.name.c_str());
+            cJSON_AddStringToObject(item, "description", g.description.c_str());
+            cJSON_AddBoolToObject(item, "isDefault", g.isDefault);
+            cJSON_AddNumberToObject(item, "users", g.users);
+            cJSON_AddItemToArray(root, item);
+        }
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+    if(msg.method == METHOD::POST) {
+        const std::string name = JsonString(msg.content, "name");
+        const std::string description = JsonString(msg.content, "description");
+        std::string error;
+        if(!auth->CreateGroup(name, description, error)) {
+            SendError(response, 400, error.c_str());
+            return;
+        }
+        AuditAdmin("group.create", name, true, description);
+        SendOk(response, 201, "created");
+        return;
+    }
+    if(msg.method == METHOD::DEL) {
+        const std::string name = UrlDecode(QueryValue(query, "name"));
+        std::string error;
+        if(!auth->RemoveGroup(name, error)) {
+            SendError(response, 400, error.c_str());
+            return;
+        }
+        AuditAdmin("group.remove", name, true);
+        SendOk(response, 200, "removed");
+        return;
+    }
+    SendError(response, 405, "method not allowed");
+}
+
+void CApiServer::HandlePermissions(uvNetPlus::Http::CHttpMsg& msg,
+                                   const std::string& path, const std::string& query,
+                                   uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    (void)query;
+    auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
+    if(auth == nullptr) {
+        SendError(response, 503, "auth module not available");
+        return;
+    }
+    if(msg.method == METHOD::GET) {
+        static const struct { const char* key; const char* label; } features[] = {
+            {"video", "影视库"}, {"music", "音乐库"}, {"media", "相册"},
+            {"files", "文件"}, {"shares", "共享"}, {"backup", "备份"},
+        };
+        cJSON* root = cJSON_CreateObject();
+        cJSON* arr = cJSON_CreateArray();
+        for(const auto& f : features) {
+            cJSON* item = cJSON_CreateObject();
+            cJSON_AddStringToObject(item, "key", f.key);
+            cJSON_AddStringToObject(item, "label", f.label);
+            cJSON_AddItemToObject(item, "acl", AclToJson(auth->GetFeatureAcl(f.key)));
+            cJSON_AddItemToArray(arr, item);
+        }
+        cJSON_AddItemToObject(root, "features", arr);
+        cJSON* resources = cJSON_CreateObject();
+        for(const char* feature : {"video", "music"}) {
+            cJSON* items = cJSON_CreateObject();
+            for(const auto& kv : auth->ListResourceAcls(feature))
+                cJSON_AddItemToObject(items, kv.first.c_str(), AclToJson(kv.second));
+            cJSON_AddItemToObject(resources, feature, items);
+        }
+        cJSON_AddItemToObject(root, "resources", resources);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+    if(msg.method != METHOD::POST) {
+        SendError(response, 405, "method not allowed");
+        return;
+    }
+    const std::string feature = JsonString(msg.content, "feature");
+    const std::string resource = JsonString(msg.content, "resource");
+    Acl acl;
+    acl.groups = JsonStringList(msg.content, "groups");
+    acl.users = JsonStringList(msg.content, "users");
+    std::string error;
+    if(path == "/api/permissions/resource") {
+        if(!auth->SetResourceAcl(feature, resource, acl, error)) {
+            SendError(response, 400, error.c_str());
+            return;
+        }
+        AuditAdmin("permissions.resource", feature + ":" + resource, true);
+        SendOk(response, 200, "updated");
+        return;
+    }
+    if(!auth->SetFeatureAcl(feature, acl, error)) {
+        SendError(response, 400, error.c_str());
+        return;
+    }
+    AuditAdmin("permissions.feature", feature, true);
+    SendOk(response, 200, "updated");
 }
 
 } // namespace linas

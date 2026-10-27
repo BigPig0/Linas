@@ -4,8 +4,8 @@
 > 本文描述 Linas（Lithium NAS）重新设计后的系统结构、分层、模块划分与
 > 约定，并记录各子系统的实现细节（与代码同步维护）。
 > 当前自动化回归：`bash scripts/ci.sh`（uvnetplus 147 + Linas 单测 167 +
-> e2e 435 + 通知 8 + 前端冒烟 12 页 + 前端交互 237 项 + 接口文档 117/117；
-> 覆盖率 13161/18394 = 71.6%）。
+> e2e 448 + 通知 8 + 前端冒烟 12 页 + 前端交互 237 项 + 接口文档 117/117；
+> 覆盖率 13431/18873 = 71.2%）。
 
 ## 1. 背景与目标
 
@@ -538,6 +538,13 @@ after 阶段回事件循环写库并发布 `backup.task` 事件（start/done/err
 `POST /api/audit/prune` 立即按保留期清理；导出与清理本身也写入审计
 （`audit.export` / `audit.prune`）。前端「审计」页提供「导出 CSV」。
 
+**用户组与权限**：`users.role` 即组名；`groups` 表默认播种 `admin/user/child/guest`，
+支持自定义组增删（admin/user 系统组不可删，组内有用户不可删）。`feature_acl` 保存
+功能白名单（video/music/media/files/shares/backup），`resource_acl` 保存
+`video`/`music` 路径白名单；未配置即放行，admin 始终放行。管理页「用户组」可改用户组、
+新建用户/组；影视/音乐路径弹窗可单独设置组/用户访问权限。后端对列表、剧集、播放、
+封面、字幕、转码和进度统一按根目录过滤。
+
 **服务端登录审计**：FTP/SFTP（口令认证）与 WebDAV（Basic）记录 `login` 审计
 （`target` 为服务名）；WebDAV 记录来源 IP（HTTP 层对端地址），FTP/SFTP/SMB 目前
 无来源地址（uvnetplus 的 FTP/SSH 会话未透出对端，见后续项）。SMB（NTLM）在
@@ -942,10 +949,10 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   前端据此提示"这台机器不支持转码"。
 
 **明确不做（与 Plex 的差别）**：
-1. **不自动联网刮削**（刮削一律由用户在界面上手动触发，且**不预刮削**）；
-   本机若无可达外网则用 NFO/本地图片/抽帧替代（在线刮削本身已实现：
-   TMDB / Bangumi 双 provider，base URL 可换成镜像或反代，见 `[Metadata]` 配置与
-   `doc/install.md`「在线刮削」）；
+1. **可选自动联网刮削**：`[Metadata] autoScrape=true` 且 provider/Key 可用时，
+   扫描到新片目后后台补缺失元数据；也可在设置页关闭，改为纯手动。TMDB Key、provider、
+   语言均可在前端设置页写入 `linas.conf`；本机无可达外网时仍用 NFO/本地图片/抽帧替代
+   （TMDB / Bangumi 双 provider，base URL 可换镜像/反代，见 `doc/install.md`「在线刮削」）；
 2. **不做"后台预转码"**：不批量生成转码副本（占空间、与本机性能无关）；
    只做**按需在线转码**（点播时才转，见上）——4K HEVC/DoVi 在浏览器里通过转码可看，
    本机慢、换强机就能实时；能直连播放的编码仍优先直连（不浪费 CPU）；
@@ -1222,7 +1229,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - `SendJson/SendBinary/SendHtml` 与流式响应（文件 Range、转码、字幕、ZIP、301）
   都显式追加安全头；`SetSecurityHeaders()` 在请求入口兜底（覆盖 `/metrics` 与 HTTP/2）。
 - 自动化：`scripts/check_csp.py` 静态检查内联脚本/事件与头定义；e2e 校验首页/JSON
-  的 nosniff/DENY/Referrer/CSP（当前 435 项）。
+  的 nosniff/DENY/Referrer/CSP（当前 448 项）。
 
 ### Web 深色主题
 
@@ -1442,7 +1449,7 @@ cmake --build build/Linas      # 不加 -j
   + `api_server_files.cpp`（文件管理器/回收站/分享链接/公开页）
   + `api_server_admin.cpp`（用户/会话/Token/2FA/设置/审计/系统/存储/备份），
   共用助手抽到 `api_server_util.h`（全部 inline）。
-  拆分是纯结构改动：函数集合与行为不变，由 435 项 e2e 与前端冒烟守住。
+  拆分是纯结构改动：函数集合与行为不变，由 448 项 e2e 与前端冒烟守住。
 - **前端冒烟（`scripts/frontend_smoke.js`）**：在 Node 里用最小 DOM/网络桩加载
   `www/app.js` 并逐页渲染（磁盘/存储/相册/影视/音乐/文件/回收站/共享/系统/审计/
   备份/用户），任何未声明变量或渲染期异常都会让 CI 失败。
@@ -1502,8 +1509,8 @@ cmake --build build/Linas      # 不加 -j
 ## 11. 路线图与待办（2026-10-26）
 
 > 当前自动化回归：`bash scripts/ci.sh`（uvnetplus 147 用例 + Linas 单测 167 +
-> e2e 435 项 + 通知 8 项 + 前端冒烟 12 页 + 前端交互 237 项 + 接口文档 117/117；
-> 覆盖率 13161/18394 = 71.6%）。
+> e2e 448 项 + 通知 8 项 + 前端冒烟 12 页 + 前端交互 237 项 + 接口文档 117/117；
+> 覆盖率 13431/18873 = 71.2%）。
 
 ### 11.1 已完成（摘要）
 
@@ -1528,7 +1535,7 @@ cmake --build build/Linas      # 不加 -j
   抓住未声明变量这类只在浏览器暴露的缺陷）、
   pre-push 钩子、GitHub Actions 模板、systemd 与安装脚本、schema 版本、
   首次启动引导、`doc/api.md` 与覆盖校验、SMB e2e（impacket）均已落地。
-  覆盖率统计与硬门禁（`scripts/coverage.sh`：合计 ≥55%、单文件 ≥20%，当前 71.6%，
+  覆盖率统计与硬门禁（`scripts/coverage.sh`：合计 ≥55%、单文件 ≥20%，当前 71.2%，
   无 <30% 文件；`--no-gate` 仅报告）、发行包（`scripts/package.sh`）、前端静态一致性
   检查均已落地；GitHub Actions 每周一 03:00 UTC 定时跑覆盖率并归档 HTML 报告。
 - **媒体**：扫描/识别/EXIF/时长/缩略图（含 HEIC·AVIF）/8 种相册（月/日/地点/类型/格式/人物/物体/场景）/地点反查/原文件 Range/
@@ -1571,4 +1578,4 @@ cmake --build build/Linas      # 不加 -j
 ### 11.3 明确不做
 
 - NFS；DLNA/客户端 App/合集/预告片/多版本（Plex 生态项）；后台预转码（只做按需转码）；
-  自动联网刮削（只手动触发）。
+  自动刮削默认仅补新片目，仍不预刮削整库（可配置 `autoScrape` 开关）。

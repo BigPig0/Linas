@@ -1802,6 +1802,7 @@ async function openRootsDialog(kind) {
   catch (e) { notify('读取库路径失败：' + e); return; }
   let paths = (isVideo ? data.video : data.audio).slice();
   const other = (isVideo ? data.audio : data.video).slice();
+  let aclMap = (isVideo ? data.videoAcl : data.audioAcl) || {};
   const dlg = document.createElement('div');
   dlg.id = 'rootsDialog';
   dlg.className = 'modal';
@@ -1828,14 +1829,34 @@ async function openRootsDialog(kind) {
       listEl.innerHTML = '<p class="muted">暂无路径</p>';
       return;
     }
-    listEl.innerHTML = paths.map((p, i) =>
-      `<div class="roots-row"><code>${esc(p)}</code>` +
-      `<button type="button" data-rm-root="${i}">删除</button></div>`).join('');
+    listEl.innerHTML = paths.map((p, i) => {
+      const a = aclMap[p] || {};
+      const scope = ((a.groups || []).join(',') || '全部组') + ' / '
+                  + ((a.users || []).join(',') || '全部用户');
+      return `<div class="roots-row"><code>${esc(p)}</code>` +
+        `<span class="muted">${esc(scope)}</span>` +
+        `<button type="button" data-acl-root="${i}">权限</button>` +
+        `<button type="button" data-rm-root="${i}">删除</button></div>`;
+    }).join('');
     listEl.querySelectorAll('[data-rm-root]').forEach(b => {
       b.onclick = () => {
         paths.splice(Number(b.dataset.rmRoot), 1);
         if (errorEl) errorEl.textContent = '';
         render();
+      };
+    });
+    listEl.querySelectorAll('[data-acl-root]').forEach(b => {
+      b.onclick = async () => {
+        const path = paths[Number(b.dataset.aclRoot)];
+        const acl = await editAcl((isVideo ? '影视库' : '音乐库') + '路径权限：' + path,
+                                  aclMap[path] || {});
+        if (!acl) return;
+        try {
+          await saveResourceAcl(isVideo ? 'video' : 'music', path, acl);
+          aclMap[path] = acl;
+          notify('路径权限已保存');
+          render();
+        } catch (e) { notify('保存权限失败：' + e); }
       };
     });
   };
@@ -3467,11 +3488,21 @@ async function renderSystem(panel) {
   if (settings && settings.media) {
     const md2 = settings.media, st = settings.storage || {}, wb = settings.web || {};
     const nt = settings.notify || {};
+    const meta = settings.metadata || {};
     html += '<h3>可在线修改的设置</h3>' +
       '<table><tbody>' +
       `<tr><td>媒体扫描目录</td><td><input id="setScanDir" value="${esc(md2.scanDir)}"></td></tr>` +
       `<tr><td>扫描周期（秒）</td><td><input id="setScanInterval" type="number" value="${md2.scanInterval}"></td></tr>` +
       `<tr><td>缩略图长边（px）</td><td><input id="setThumbSize" type="number" value="${md2.thumbSize}"></td></tr>` +
+      `<tr><td>元数据提供方</td><td><select id="setMetaProvider">` +
+        ['off:关闭', 'tmdb:TMDB', 'bangumi:Bangumi'].map(o => {
+          const [v, t] = o.split(':');
+          return `<option value="${v}"${(meta.provider || 'off') === v ? ' selected' : ''}>${t}</option>`;
+        }).join('') + '</select></td></tr>' +
+      `<tr><td>TMDB API Key</td><td><input id="setTmdbKey" type="password" value="${esc(meta.tmdbApiKey || '')}" autocomplete="off"> ` +
+        `<span class="muted">保存在服务端 linas.conf；仅管理员可见</span></td></tr>` +
+      `<tr><td>刮削语言</td><td><input id="setTmdbLang" value="${esc(meta.tmdbLanguage || 'zh-CN')}"></td></tr>` +
+      `<tr><td>自动刮削</td><td><label><input id="setAutoScrape" type="checkbox" ${meta.autoScrape ? 'checked' : ''}> 扫描到新片目后自动补齐缺失元数据</label></td></tr>` +
       `<tr><td>容量采集周期（秒）</td><td><input id="setPoll" type="number" value="${st.pollInterval ?? 30}"></td></tr>` +
       `<tr><td>SMART 采样周期（秒，0=关）</td><td><input id="setSmart" type="number" value="${st.smartInterval ?? 0}"></td></tr>` +
       `<tr><td>会话有效期（秒）</td><td><input id="setTtl" type="number" value="${wb.sessionTtl ?? 86400}"></td></tr>` +
@@ -3612,6 +3643,10 @@ async function renderSystem(panel) {
       scanDir: panel.querySelector('#setScanDir').value,
       scanInterval: parseInt(panel.querySelector('#setScanInterval').value, 10),
       thumbSize: parseInt(panel.querySelector('#setThumbSize').value, 10),
+      provider: panel.querySelector('#setMetaProvider').value,
+      tmdbApiKey: panel.querySelector('#setTmdbKey').value,
+      tmdbLanguage: panel.querySelector('#setTmdbLang').value,
+      autoScrape: panel.querySelector('#setAutoScrape').checked ? 1 : 0,
       pollInterval: parseInt(panel.querySelector('#setPoll').value, 10),
       smartInterval: parseInt(panel.querySelector('#setSmart').value, 10),
       sessionTtl: parseInt(panel.querySelector('#setTtl').value, 10),
@@ -4057,18 +4092,158 @@ function bindBackupToolbar(panel, tasks, verifies) {
   });
 }
 
+/** 逗号分隔的组/用户输入（空 = 不限制）。 */
+function splitAclList(text) {
+  return String(text || '').split(/[,，;；]+/).map(x => x.trim()).filter(Boolean);
+}
+
+async function editAcl(title, acl) {
+  const a = acl || {};
+  const groupText = await modalPrompt(title + '\n允许的组（逗号分隔，空 = 不限）',
+    (a.groups || []).join(','));
+  if (groupText === null) return null;
+  const userText = await modalPrompt(title + '\n允许的用户（逗号分隔，空 = 不限）',
+    (a.users || []).join(','));
+  if (userText === null) return null;
+  return { groups: splitAclList(groupText), users: splitAclList(userText) };
+}
+
+async function saveResourceAcl(feature, resource, acl) {
+  await api('/api/permissions/resource', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ feature: feature, resource: resource,
+                           groups: acl.groups, users: acl.users }),
+  });
+}
+
+async function openFeaturePermissions() {
+  let data = { features: [] };
+  try { data = await (await api('/api/permissions')).json(); }
+  catch (e) { notify('读取权限失败：' + e); return; }
+  const dlg = document.createElement('div');
+  dlg.className = 'modal';
+  dlg.innerHTML = '<div class="modal-box wide share-form"><h3>功能权限</h3>' +
+    '<p class="muted">未配置（组和用户都为空）= 所有登录用户可用；管理员始终可用。' +
+    '组名来自「用户组」，用户名为登录名。</p><div class="roots-list">' +
+    (data.features || []).map(f => {
+      const a = f.acl || {};
+      return `<div class="roots-row" data-feature-row="${esc(f.key)}">` +
+        `<code>${esc(f.label)}（${esc(f.key)}）</code>` +
+        `<span class="muted">${esc((a.groups || []).join(',') || '全部')} / ` +
+        `${esc((a.users || []).join(',') || '全部')}</span>` +
+        `<button type="button" data-feature-acl="${esc(f.key)}">配置</button></div>`;
+    }).join('') + '</div><div class="modal-actions">' +
+    '<button id="fpClose" type="button">关闭</button></div></div>';
+  document.body.appendChild(dlg);
+  dlg.style.display = 'flex';
+  const close = () => { dlg.style.display = 'none'; if (dlg.parentNode) dlg.parentNode.removeChild(dlg); };
+  dlg.querySelector('#fpClose').onclick = close;
+  dlg.onclick = (e) => { if (e.target === dlg) close(); };
+  dlg.querySelectorAll('[data-feature-acl]').forEach(btn => {
+    btn.onclick = async () => {
+      const key = btn.dataset.featureAcl;
+      const f = (data.features || []).find(x => x.key === key) || { label: key, acl: {} };
+      const acl = await editAcl('功能权限：' + f.label, f.acl);
+      if (!acl) return;
+      try {
+        await api('/api/permissions', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ feature: key, groups: acl.groups, users: acl.users }) });
+        notify('已保存 ' + f.label + ' 权限');
+        close(); openFeaturePermissions();
+      } catch (e) { notify('保存失败：' + e); }
+    };
+  });
+}
+
 async function renderUsers(panel, promise) {
   const users = await promise;
-  let html = '<table><thead><tr><th>ID</th><th>用户名</th><th>角色</th><th>存储配额</th>' +
-    '<th>操作</th></tr></thead><tbody>';
+  let groups = [];
+  try { groups = await (await api('/api/groups')).json(); } catch (e) { groups = []; }
+  let html = '<div class="toolbar"><button id="newUser">新建用户</button> ' +
+    '<button id="newGroup">新建组</button> ' +
+    '<button id="featurePerms">功能权限</button></div>';
+  html += '<h3>用户组</h3><table><thead><tr><th>组名</th><th>说明</th><th>用户数</th>' +
+    '<th>默认</th><th></th></tr></thead><tbody>';
+  for (const g of groups) {
+    html += `<tr><td>${esc(g.name)}</td><td>${esc(g.description || '')}</td>` +
+      `<td>${g.users || 0}</td><td>${g.isDefault ? '是' : '否'}</td>` +
+      `<td>${(g.name === 'admin' || g.name === 'user') ? '<span class="muted">系统组</span>' :
+        `<button data-del-group="${esc(g.name)}">删除</button>`}</td></tr>`;
+  }
+  html += '</tbody></table>';
+  html += '<h3>用户</h3><table><thead><tr><th>ID</th><th>用户名</th><th>组</th>' +
+    '<th>存储配额</th><th>操作</th></tr></thead><tbody>';
   for (const u of users) {
     const quota = Number(u.quota || 0);
     const quotaText = quota > 0 ? humanSize(quota) : '不限';
     html += `<tr><td>${u.id}</td><td>${esc(u.name)}</td><td>${esc(u.role)}</td>` +
       `<td data-quota-of="${esc(u.name)}">${quotaText}</td>` +
-      `<td><button data-set-quota="${esc(u.name)}">设置配额</button></td></tr>`;
+      `<td><button data-set-group="${esc(u.name)}">改组</button> ` +
+      `<button data-set-quota="${esc(u.name)}">设置配额</button> ` +
+      `${u.name === 'admin' ? '' : `<button data-del-user="${esc(u.name)}">删除</button>`}</td></tr>`;
   }
   panel.innerHTML = html + '</tbody></table>';
+  const groupNames = groups.map(g => g.name);
+
+  panel.querySelector('#newGroup').onclick = async () => {
+    const name = await modalPrompt('新组名称（字母/数字/下划线/中划线）');
+    if (!name) return;
+    const desc = await modalPrompt('组说明', '');
+    if (desc === null) return;
+    try { await api('/api/groups', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: name.trim(), description: desc }) }); }
+    catch (e) { notify('创建组失败：' + e); return; }
+    loadTab('users');
+  };
+  panel.querySelectorAll('[data-del-group]').forEach(btn => {
+    btn.onclick = async () => {
+      const name = btn.dataset.delGroup;
+      if (!(await modalConfirm('删除组 ' + name + '？（组内不能有用户）', { danger: true }))) return;
+      try { await api('/api/groups?name=' + encodeURIComponent(name), { method: 'DELETE' }); }
+      catch (e) { notify('删除组失败：' + e); return; }
+      loadTab('users');
+    };
+  });
+  panel.querySelector('#newUser').onclick = async () => {
+    const name = await modalPrompt('用户名');
+    if (!name) return;
+    const pwd = await modalPrompt('初始口令', '', { password: true });
+    if (!pwd) return;
+    const group = await modalPrompt('所属组（' + groupNames.join(' / ') + '）', 'user');
+    if (!group) return;
+    try { await api('/api/users', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: name.trim(), password: pwd, role: group.trim() }) }); }
+    catch (e) { notify('创建用户失败：' + e); return; }
+    loadTab('users');
+  };
+  panel.querySelectorAll('[data-set-group]').forEach(btn => {
+    btn.onclick = async () => {
+      const name = btn.dataset.setGroup;
+      const old = (users.find(u => u.name === name) || {}).role || 'user';
+      const group = await modalPrompt('选择组：' + groupNames.join(' / '), old);
+      if (!group || group === old) return;
+      if (!groupNames.includes(group.trim())) { notify('组不存在'); return; }
+      try { await api('/api/users/role', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: name, role: group.trim() }) }); }
+      catch (e) { notify('改组失败：' + e); return; }
+      loadTab('users');
+    };
+  });
+  panel.querySelectorAll('[data-del-user]').forEach(btn => {
+    btn.onclick = async () => {
+      const name = btn.dataset.delUser;
+      if (!(await modalConfirm('删除用户 ' + name + '？', { danger: true }))) return;
+      try { await api('/api/users?name=' + encodeURIComponent(name), { method: 'DELETE' }); }
+      catch (e) { notify('删除失败：' + e); return; }
+      loadTab('users');
+    };
+  });
+  panel.querySelector('#featurePerms').onclick = () => openFeaturePermissions();
+
   // 设置配额：先看当前用量，再让管理员输入（单位 GB，支持小数）
   panel.querySelectorAll('[data-set-quota]').forEach(btn => {
     btn.onclick = async () => {

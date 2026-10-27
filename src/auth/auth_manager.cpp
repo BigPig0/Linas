@@ -248,6 +248,27 @@ bool CAuthManager::InitSchema() {
         "  ntHash   VARCHAR(64)"      // MD4(UTF-16LE(口令)) hex：SMB/NTLM 认证
         ");");
     ok = ok && m_db.Execute(
+        "CREATE TABLE IF NOT EXISTS groups ("
+        "  name        VARCHAR(128) PRIMARY KEY,"
+        "  description VARCHAR(255),"
+        "  is_default  INTEGER DEFAULT 0"
+        ");");
+    ok = ok && m_db.Execute(
+        "CREATE TABLE IF NOT EXISTS feature_acl ("
+        "  feature     VARCHAR(64),"
+        "  subject_type VARCHAR(8),"
+        "  subject     VARCHAR(128),"
+        "  PRIMARY KEY(feature, subject_type, subject)"
+        ");");
+    ok = ok && m_db.Execute(
+        "CREATE TABLE IF NOT EXISTS resource_acl ("
+        "  feature     VARCHAR(64),"
+        "  resource    VARCHAR(1024),"
+        "  subject_type VARCHAR(8),"
+        "  subject     VARCHAR(128),"
+        "  PRIMARY KEY(feature, resource, subject_type, subject)"
+        ");");
+    ok = ok && m_db.Execute(
         "CREATE TABLE IF NOT EXISTS sessions ("
         "  token    VARCHAR(255) PRIMARY KEY,"
         "  userId   INTEGER,"
@@ -301,7 +322,33 @@ bool CAuthManager::InitSchema() {
         "  detail VARCHAR(1024)"
         ");");
     EnsureIndex(m_db, "idx_audit_ts", "audit_log", "ts");
-    CSchema::Set(m_db, "auth", 4);              // 结构版本（+ api_tokens/totp/session 元数据）
+    // 默认组：仅在 groups 为空时建立；“组”与 users.role 同名。
+    {
+        auto gc = m_db.Query("SELECT COUNT(*) FROM groups;");
+        const bool empty = gc != nullptr && gc->Next() && gc->GetInt64(1) == 0;
+        if(empty) {
+            const struct { const char* name; const char* desc; } defaults[] = {
+                {"admin", "管理员：全部管理权限"},
+                {"user", "普通用户"},
+                {"child", "儿童用户"},
+                {"guest", "访客"},
+            };
+            for(const auto& g : defaults)
+                m_db.Execute("INSERT INTO groups(name,description,is_default) VALUES('"
+                             + Escape(g.name) + "','" + Escape(g.desc) + "',1);");
+        }
+        // 兼容旧库中已经存在的自定义 role：把它们补成组，避免用户无法被选择。
+        auto roles = m_db.Query("SELECT DISTINCT role FROM users WHERE role<>'';");
+        if(roles != nullptr) {
+            while(roles->Next()) {
+                const std::string role = roles->GetString(1);
+                if(!GroupExists(role))
+                    m_db.Execute("INSERT INTO groups(name,description,is_default) VALUES('"
+                                 + Escape(role) + "','自定义组（旧角色迁移）',0);");
+            }
+        }
+    }
+    CSchema::Set(m_db, "auth", 5);              // 结构版本（+ groups/ACL）
 
     // 存量库迁移：users 表缺 ntHash 列时补齐（老库升级，口令验证成功后回填）
     if(!ColumnExists(m_db, "users", "ntHash"))
@@ -373,6 +420,11 @@ bool CAuthManager::CreateUser(const std::string& name, const std::string& passwo
         error = "用户名只允许字母/数字/下划线/中划线/点（1-64 字符）";
         return false;
     }
+    const std::string group = role.empty() ? "user" : role;
+    if(!GroupExists(group)) {
+        error = "组不存在: " + group;
+        return false;
+    }
     std::string strengthError;
     if(!CheckPasswordStrength(password, strengthError)) {
         if(enforcePolicy) {
@@ -390,7 +442,7 @@ bool CAuthManager::CreateUser(const std::string& name, const std::string& passwo
     const std::string ntHash = NtHashHex(password);
     std::string sql = SqlDialect(m_db.Backend()).ReplacePrefix("users",
         "name,salt,password,role,ntHash") + " VALUES('"
-        + Escape(name) + "','" + salt + "','" + hash + "','" + Escape(role) + "','"
+        + Escape(name) + "','" + salt + "','" + hash + "','" + Escape(group) + "','"
         + ntHash + "');";
     if(!m_db.Execute(sql)) {
         error = "写入数据库失败";
@@ -402,8 +454,8 @@ bool CAuthManager::CreateUser(const std::string& name, const std::string& passwo
 bool CAuthManager::UpdateUserRole(const std::string& name, const std::string& role,
                                   std::string& error) {
     error.clear();
-    if(role != "admin" && role != "user") {
-        error = "角色必须是 admin 或 user";
+    if(!GroupExists(role)) {
+        error = "组不存在: " + role;
         return false;
     }
     User user;
@@ -1646,6 +1698,234 @@ std::vector<User> CAuthManager::ListUsers() {
         users.push_back(std::move(user));
     }
     return users;
+}
+
+
+std::vector<GroupInfo> CAuthManager::ListGroups() const {
+    std::vector<GroupInfo> out;
+    auto r = m_db.Query(
+        "SELECT g.name,g.description,g.is_default,"
+        "(SELECT COUNT(*) FROM users u WHERE u.role=g.name) "
+        "FROM groups g ORDER BY g.is_default DESC,g.name;");
+    if(r == nullptr)
+        return out;
+    while(r->Next()) {
+        GroupInfo g;
+        g.name = r->GetString(1);
+        g.description = r->GetString(2);
+        g.isDefault = r->GetInt(3) != 0;
+        g.users = r->GetInt(4);
+        out.push_back(std::move(g));
+    }
+    return out;
+}
+
+bool CAuthManager::GroupExists(const std::string& name) const {
+    if(name.empty())
+        return false;
+    auto r = m_db.Query("SELECT COUNT(*) FROM groups WHERE name='" + Escape(name) + "';");
+    return r != nullptr && r->Next() && r->GetInt64(1) > 0;
+}
+
+bool CAuthManager::CreateGroup(const std::string& name, const std::string& description,
+                               std::string& error) {
+    error.clear();
+    if(name.empty() || name.size() > 64) {
+        error = "组名需 1-64 个字符";
+        return false;
+    }
+    for(char c : name) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                        || (c >= '0' && c <= '9') || c == '_' || c == '-';
+        if(!ok) {
+            error = "组名只允许字母/数字/下划线/中划线";
+            return false;
+        }
+    }
+    if(GroupExists(name)) {
+        error = "组已存在";
+        return false;
+    }
+    if(!m_db.Execute("INSERT INTO groups(name,description,is_default) VALUES('"
+                     + Escape(name) + "','" + Escape(description) + "',0);")) {
+        error = "写入数据库失败";
+        return false;
+    }
+    return true;
+}
+
+bool CAuthManager::RemoveGroup(const std::string& name, std::string& error) {
+    error.clear();
+    if(name == "admin" || name == "user") {
+        error = "admin/user 为系统默认组，不能删除";
+        return false;
+    }
+    if(!GroupExists(name)) {
+        error = "组不存在";
+        return false;
+    }
+    auto r = m_db.Query("SELECT COUNT(*) FROM users WHERE role='" + Escape(name) + "';");
+    if(r != nullptr && r->Next() && r->GetInt64(1) > 0) {
+        error = "组内仍有用户，请先调整用户所属组";
+        return false;
+    }
+    if(!m_db.Execute("DELETE FROM groups WHERE name='" + Escape(name) + "';")) {
+        error = "删除失败";
+        return false;
+    }
+    m_db.Execute("DELETE FROM feature_acl WHERE subject_type='group' AND subject='"
+                 + Escape(name) + "';");
+    m_db.Execute("DELETE FROM resource_acl WHERE subject_type='group' AND subject='"
+                 + Escape(name) + "';");
+    return true;
+}
+
+namespace {
+
+Acl LoadAcl(CDatabase& db, const std::string& sql) {
+    Acl acl;
+    auto r = db.Query(sql);
+    if(r == nullptr)
+        return acl;
+    while(r->Next()) {
+        const std::string type = r->GetString(1);
+        if(type == "group")
+            acl.groups.push_back(r->GetString(2));
+        else if(type == "user")
+            acl.users.push_back(r->GetString(2));
+    }
+    return acl;
+}
+
+std::string MatchSubjectSql(const std::string& user, const std::string& group) {
+    return "((subject_type='group' AND subject='" + Escape(group)
+         + "') OR (subject_type='user' AND subject='" + Escape(user) + "'))";
+}
+
+} // namespace
+
+Acl CAuthManager::GetFeatureAcl(const std::string& feature) const {
+    return LoadAcl(const_cast<CDatabase&>(m_db),
+                   "SELECT subject_type,subject FROM feature_acl WHERE feature='"
+                   + Escape(feature) + "';");
+}
+
+Acl CAuthManager::GetResourceAcl(const std::string& feature,
+                                 const std::string& resource) const {
+    return LoadAcl(const_cast<CDatabase&>(m_db),
+                   "SELECT subject_type,subject FROM resource_acl WHERE feature='"
+                   + Escape(feature) + "' AND resource='" + Escape(resource) + "';");
+}
+
+std::map<std::string, Acl> CAuthManager::ListResourceAcls(const std::string& feature) const {
+    std::map<std::string, Acl> out;
+    auto r = m_db.Query("SELECT resource,subject_type,subject FROM resource_acl "
+                        "WHERE feature='" + Escape(feature) + "';");
+    if(r == nullptr)
+        return out;
+    while(r->Next()) {
+        const std::string resource = r->GetString(1);
+        const std::string type = r->GetString(2);
+        if(type == "group")
+            out[resource].groups.push_back(r->GetString(3));
+        else if(type == "user")
+            out[resource].users.push_back(r->GetString(3));
+    }
+    return out;
+}
+
+bool CAuthManager::FeatureAllowed(const std::string& feature, const std::string& user,
+                                  const std::string& group) const {
+    if(group == "admin")
+        return true;
+    auto c = m_db.Query("SELECT COUNT(*) FROM feature_acl WHERE feature='"
+                        + Escape(feature) + "';");
+    if(c == nullptr || !c->Next() || c->GetInt64(1) == 0)
+        return true;                        // 未配置 = 不限制（管理员默认全开）
+    auto r = m_db.Query("SELECT COUNT(*) FROM feature_acl WHERE feature='"
+                        + Escape(feature) + "' AND " + MatchSubjectSql(user, group) + ";");
+    return r != nullptr && r->Next() && r->GetInt64(1) > 0;
+}
+
+bool CAuthManager::ResourceAllowed(const std::string& feature, const std::string& resource,
+                                   const std::string& user, const std::string& group) const {
+    if(group == "admin")
+        return true;
+    auto c = m_db.Query("SELECT COUNT(*) FROM resource_acl WHERE feature='"
+                        + Escape(feature) + "' AND resource='" + Escape(resource) + "';");
+    if(c == nullptr || !c->Next() || c->GetInt64(1) == 0)
+        return FeatureAllowed(feature, user, group);
+    auto r = m_db.Query("SELECT COUNT(*) FROM resource_acl WHERE feature='"
+                        + Escape(feature) + "' AND resource='" + Escape(resource)
+                        + "' AND " + MatchSubjectSql(user, group) + ";");
+    return r != nullptr && r->Next() && r->GetInt64(1) > 0;
+}
+
+bool CAuthManager::SetFeatureAcl(const std::string& feature, const Acl& acl,
+                                 std::string& error) {
+    error.clear();
+    if(feature.empty()) {
+        error = "feature 不能为空";
+        return false;
+    }
+    if(!m_db.Execute("DELETE FROM feature_acl WHERE feature='" + Escape(feature) + "';")) {
+        error = "清理旧权限失败";
+        return false;
+    }
+    for(const auto& g : acl.groups) {
+        if(!GroupExists(g)) {
+            error = "组不存在: " + g;
+            return false;
+        }
+        if(!m_db.Execute("INSERT INTO feature_acl(feature,subject_type,subject) VALUES('"
+                         + Escape(feature) + "','group','" + Escape(g) + "');")) {
+            error = "写入组权限失败";
+            return false;
+        }
+    }
+    for(const auto& u : acl.users) {
+        if(!m_db.Execute("INSERT INTO feature_acl(feature,subject_type,subject) VALUES('"
+                         + Escape(feature) + "','user','" + Escape(u) + "');")) {
+            error = "写入用户权限失败";
+            return false;
+        }
+    }
+    return true;
+}
+
+bool CAuthManager::SetResourceAcl(const std::string& feature, const std::string& resource,
+                                  const Acl& acl, std::string& error) {
+    error.clear();
+    if(feature.empty() || resource.empty()) {
+        error = "feature/resource 不能为空";
+        return false;
+    }
+    if(!m_db.Execute("DELETE FROM resource_acl WHERE feature='" + Escape(feature)
+                     + "' AND resource='" + Escape(resource) + "';")) {
+        error = "清理旧权限失败";
+        return false;
+    }
+    for(const auto& g : acl.groups) {
+        if(!GroupExists(g)) {
+            error = "组不存在: " + g;
+            return false;
+        }
+        if(!m_db.Execute("INSERT INTO resource_acl(feature,resource,subject_type,subject) "
+                         "VALUES('" + Escape(feature) + "','" + Escape(resource)
+                         + "','group','" + Escape(g) + "');")) {
+            error = "写入组权限失败";
+            return false;
+        }
+    }
+    for(const auto& u : acl.users) {
+        if(!m_db.Execute("INSERT INTO resource_acl(feature,resource,subject_type,subject) "
+                         "VALUES('" + Escape(feature) + "','" + Escape(resource)
+                         + "','user','" + Escape(u) + "');")) {
+            error = "写入用户权限失败";
+            return false;
+        }
+    }
+    return true;
 }
 
 LINAS_REGISTER_MODULE("auth", CAuthManager);

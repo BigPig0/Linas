@@ -81,11 +81,14 @@ public:
     std::vector<Item> List(const std::string& kind, const std::string& q,
                            const std::string& sort, int limit, int offset, long long& total,
                            const std::string& album = std::string(),
-                           const std::string& artist = std::string());
+                           const std::string& artist = std::string(),
+                           const std::vector<std::string>* roots = nullptr);
     /** 剧集汇总（每个 series_key 一条） */
-    std::vector<SeriesRow> ListSeries(const std::string& q, int limit);
+    std::vector<SeriesRow> ListSeries(const std::string& q, int limit,
+                                      const std::vector<std::string>* roots = nullptr);
     /** 某剧的全部集（按季、集排序） */
-    std::vector<Item> ListEpisodes(const std::string& seriesKey);
+    std::vector<Item> ListEpisodes(const std::string& seriesKey,
+                                   const std::vector<std::string>* roots = nullptr);
     /** 音乐专辑/歌手汇总（by = album | artist） */
     struct AudioGroup {
         std::string key;        // 专辑名 / 歌手名
@@ -93,16 +96,21 @@ public:
         long long   trackCount = 0;
         std::string poster;
     };
-    std::vector<AudioGroup> ListAudioGroups(const std::string& by, int limit);
+    std::vector<AudioGroup> ListAudioGroups(const std::string& by, int limit,
+                                            const std::vector<std::string>* roots = nullptr);
 
     /** 最近入库 */
-    std::vector<Item> ListRecent(int days, int limit);
+    std::vector<Item> ListRecent(int days, int limit,
+                                     const std::vector<std::string>* roots = nullptr);
     /** 继续观看（有进度、未看完） */
-    std::vector<Item> ListContinue(const std::string& user, int limit);
+    std::vector<Item> ListContinue(const std::string& user, int limit,
+                                       const std::vector<std::string>* roots = nullptr);
     /** 最近播放（按播放时间倒序；含已看完的） */
-    std::vector<Item> ListPlayed(const std::string& user, int limit);
+    std::vector<Item> ListPlayed(const std::string& user, int limit,
+                                     const std::vector<std::string>* roots = nullptr);
     /** 同剧的下一集（按季/集排序）；没有则 nextId=0 */
-    bool NextEpisode(int64_t id, int64_t& nextId);
+    bool NextEpisode(int64_t id, int64_t& nextId,
+                      const std::vector<std::string>* roots = nullptr);
 
     bool SetProgress(int64_t itemId, const std::string& user, int64_t positionMs,
                      int64_t durationMs, bool watched);

@@ -105,6 +105,32 @@ void CApiServer::CountRequest(const std::string& method, const std::string& path
     buckets.back() += static_cast<uint64_t>(durationMs);   // 末位累加总耗时
 }
 
+namespace {
+/** 把 API 路径映射到功能 ACL；混合内容（影视/音乐列表）返回空由处理器逐项判定。 */
+std::string FeatureForRequest(const std::string& path, const std::string& query) {
+    if(path.rfind("/api/media", 0) == 0)
+        return "media";
+    if(path.rfind("/api/files", 0) == 0 || path.rfind("/api/trash", 0) == 0)
+        return "files";
+    if(path.rfind("/api/shares", 0) == 0)
+        return "shares";
+    if(path.rfind("/api/backup", 0) == 0)
+        return "backup";
+    if(path == "/api/videos/albums")
+        return "music";
+    if(path == "/api/videos") {
+        const std::string kind = QueryValue(query, "kind");
+        if(kind == "audio")
+            return "music";
+        if(!kind.empty())
+            return "video";
+    }
+    if(path.rfind("/api/videos/series", 0) == 0)
+        return "video";
+    return std::string();
+}
+} // namespace
+
 void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
                         uvNetPlus::Http::CHttpResponse& response) {
     using uvNetPlus::Http::METHOD;
@@ -213,9 +239,19 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         }
     }
     m_currentUser = user.name.empty() ? "guest" : user.name;
+    m_currentRole = user.role;
     m_clientIp = ClientIpOf(msg);
     m_currentAdmin = (user.role == "admin");
     m_currentLibs = m_store.LibsForUser(m_currentUser, m_currentAdmin);
+    if(!m_currentAdmin) {
+        auto* authMod = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
+        const std::string feature = FeatureForRequest(path, query);
+        if(authMod != nullptr && !feature.empty()
+           && !authMod->FeatureAllowed(feature, m_currentUser, m_currentRole)) {
+            SendError(response, 403, "无权访问该功能");
+            return;
+        }
+    }
 
     // ---- 存储运维：SMART 自检 / 磁盘休眠 / RAID 状态 ----
     if(path.rfind("/api/storage/smart/selftest", 0) == 0
@@ -327,6 +363,16 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
     // ---- 用户管理（仅管理员）----
     if(path.rfind("/api/users", 0) == 0) {
         HandleUsers(msg, path, query, response);
+        return;
+    }
+
+    // ---- 组 / 功能与资源权限（仅管理员）----
+    if(path.rfind("/api/groups", 0) == 0) {
+        HandleGroups(msg, path, query, response);
+        return;
+    }
+    if(path.rfind("/api/permissions", 0) == 0) {
+        HandlePermissions(msg, path, query, response);
         return;
     }
 
@@ -1253,8 +1299,9 @@ bool CApiServer::HasAccess(const User& user, const std::string& path,
     if(user.scope == "ticket" && method != uvNetPlus::Http::METHOD::GET)
         return false;
 
-    // 用户管理：仅管理员
-    if(path.rfind("/api/users", 0) == 0)
+    // 用户/组/权限管理：仅管理员
+    if(path.rfind("/api/users", 0) == 0 || path.rfind("/api/groups", 0) == 0
+       || path.rfind("/api/permissions", 0) == 0)
         return admin;
 
     // 通知历史 / 指标导出：仅管理员

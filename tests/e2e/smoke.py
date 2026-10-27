@@ -446,6 +446,8 @@ def main():
     ]
     for old, new in replacements:
         conf = conf.replace(old, new)
+    # 自动刮削由专门用例显式开启；基线扫描不自动改标题/封面
+    conf = conf.replace("autoScrape=true", "autoScrape=false", 1)
     conf = patch_web_listen(conf, web_port)
     conf = patch_section_setting(conf, "Share", "webdavPort", str(dav_port))
     # 数据库后端：sqlite（默认）或 mysql/mariadb
@@ -598,6 +600,68 @@ def main():
         # 删除默认进共享回收站；清空回收站，避免影响后续收件箱归档测试
         check(http("POST", base + "/api/trash/purge?share=inbox",
                    token=token, data={})[0] == 200, "清理 WebDAV 测试回收站")
+
+        # ---- 用户组 / 功能权限 / 影视路径 ACL ----
+        code, body, _ = http("GET", base + "/api/groups", token=token)
+        group_names = [g["name"] for g in json.loads(body)] if code == 200 else []
+        check(all(g in group_names for g in ("admin", "user", "child", "guest")),
+              "默认用户组 admin/user/child/guest")
+        code, body, _ = http("POST", base + "/api/groups", token=token,
+                             data={"name": "e2e_group", "description": "e2e"})
+        check(code == 201, "新增用户组")
+        code, _, _ = http("GET", base + "/api/groups", token=token)
+        check(code == 200, "用户组列表")
+
+        code, _, _ = http("POST", base + "/api/users", token=token,
+                          data={"username": "e2e_child", "password": "Child12345",
+                                "role": "child"})
+        check(code == 201, "创建儿童用户")
+        code, body, _ = http("POST", base + "/api/login",
+                             {"username": "e2e_child", "password": "Child12345"})
+        child_token = json.loads(body).get("token", "") if code == 200 else ""
+        check(bool(child_token), "儿童用户登录")
+
+        # 功能 ACL：只允许 admin 组访问影视；儿童用户应 403
+        code, _, _ = http("POST", base + "/api/permissions", token=token,
+                          data={"feature": "video", "groups": ["admin"], "users": []})
+        check(code == 200, "配置影视功能权限")
+        code, _, _ = http("GET", base + "/api/videos?kind=movie&limit=5", token=child_token)
+        check(code == 403, "儿童用户被影视功能权限拒绝")
+        code, _, _ = http("POST", base + "/api/permissions", token=token,
+                          data={"feature": "video", "groups": [], "users": []})
+        check(code == 200, "清除影视功能权限")
+
+        # 路径 ACL：儿童用户看不到受限影视根，但接口本身可访问
+        code, _, _ = http("POST", base + "/api/permissions/resource", token=token,
+                          data={"feature": "video", "resource": videos,
+                                "groups": ["admin"], "users": []})
+        check(code == 200, "配置影视路径权限")
+        code, body, _ = http("GET", base + "/api/videos?kind=movie&limit=5", token=child_token)
+        child_items = json.loads(body).get("items", []) if code == 200 else []
+        check(code == 200 and not child_items, "儿童用户看不到受限影视路径")
+        http("POST", base + "/api/permissions/resource", token=token,
+             data={"feature": "video", "resource": videos, "groups": [], "users": []})
+
+        # TMDB Key 可通过设置接口在线配置
+        code, body, _ = http("GET", base + "/api/settings", token=token)
+        settings_md = json.loads(body).get("metadata", {}) if code == 200 else {}
+        check("tmdbApiKey" in settings_md and "autoScrape" in settings_md,
+              "设置接口暴露 TMDB/自动刮削配置")
+        code, _, _ = http("POST", base + "/api/settings", token=token,
+                          data={"provider": "tmdb", "tmdbApiKey": "e2e-tmdb-key",
+                                "tmdbLanguage": "zh-CN", "autoScrape": 1})
+        check(code == 200, "在线保存 TMDB Key")
+        code, body, _ = http("GET", base + "/api/settings", token=token)
+        check(json.loads(body).get("metadata", {}).get("tmdbApiKey") == "e2e-tmdb-key",
+              "TMDB Key 已生效")
+        # 恢复测试模板的 TMDB mock 配置（后续刮削用例需要 provider/key）
+        http("POST", base + "/api/settings", token=token,
+             data={"provider": "tmdb", "tmdbApiKey": "test-key",
+                   "tmdbLanguage": "zh-CN", "autoScrape": 0})
+
+        # 清理测试用户/组
+        http("DELETE", base + "/api/users?name=e2e_child", token=token)
+        http("DELETE", base + "/api/groups?name=e2e_group", token=token)
 
         # ---- EXIF（拍摄时间 + GPS 被扫描进媒体库）----
         media_list = json.loads(http("GET", base + "/api/media?limit=100", token=token)[1])

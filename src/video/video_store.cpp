@@ -110,6 +110,23 @@ bool CVideoStore::Open(const DbConfig& config) {
     return true;
 }
 
+namespace {
+/** 根目录过滤：nullptr = 不限制；空数组 = 全部拒绝。 */
+std::string RootFilter(const char* column, const std::vector<std::string>* roots) {
+    if(roots == nullptr)
+        return std::string();
+    if(roots->empty())
+        return " AND 1=0";
+    std::string in;
+    for(const auto& root : *roots) {
+        if(!in.empty())
+            in += ",";
+        in += "'" + Escape(root) + "'";
+    }
+    return std::string(" AND ") + column + " IN (" + in + ")";
+}
+} // namespace
+
 void CVideoStore::Close() {
     m_db.Close();
 }
@@ -313,7 +330,8 @@ std::vector<CVideoStore::Item> CVideoStore::List(const std::string& kind,
                                                  const std::string& sort, int limit,
                                                  int offset, long long& total,
                                                  const std::string& album,
-                                                 const std::string& artist) {
+                                                 const std::string& artist,
+                                                 const std::vector<std::string>* roots) {
     total = 0;
     std::vector<Item> out;
     if(limit <= 0)
@@ -335,6 +353,7 @@ std::vector<CVideoStore::Item> CVideoStore::List(const std::string& kind,
         where += " AND album='" + Escape(album) + "'";
     if(!artist.empty())
         where += " AND artist='" + Escape(artist) + "'";
+    where += RootFilter("root", roots);
     auto count = m_db.Query("SELECT COUNT(*) FROM video_items WHERE " + where + ";");
     if(count != nullptr && count->Next())
         total = count->GetInt64(1);
@@ -361,7 +380,8 @@ std::vector<CVideoStore::Item> CVideoStore::List(const std::string& kind,
 }
 
 std::vector<CVideoStore::SeriesRow> CVideoStore::ListSeries(const std::string& q,
-                                                            int limit) {
+                                                            int limit,
+                                                            const std::vector<std::string>* roots) {
     std::vector<SeriesRow> out;
     if(limit <= 0 || limit > 500)
         limit = 200;
@@ -371,6 +391,7 @@ std::vector<CVideoStore::SeriesRow> CVideoStore::ListSeries(const std::string& q
         where += " AND (series_name LIKE '%" + like + "%' ESCAPE '!' OR series_key LIKE '%"
                  + like + "%' ESCAPE '!')";
     }
+    where += RootFilter("root", roots);
     auto r = m_db.Query(
         "SELECT series_key,MIN(series_name),COUNT(*),COUNT(DISTINCT season),"
         "       MAX(added_at) FROM video_items WHERE " + where
@@ -387,8 +408,9 @@ std::vector<CVideoStore::SeriesRow> CVideoStore::ListSeries(const std::string& q
         row.latestAdded = r->GetInt64(5);
         // 海报：取该剧任意一张非空封面
         auto p = m_db.Query("SELECT poster FROM video_items WHERE series_key='"
-                            + Escape(row.seriesKey) + "' AND poster<>'' AND kind='episode' "
-                            "ORDER BY season,episode LIMIT 1;");
+                            + Escape(row.seriesKey) + "' AND poster<>'' AND kind='episode'"
+                            + RootFilter("root", roots)
+                            + " ORDER BY season,episode LIMIT 1;");
         if(p != nullptr && p->Next())
             row.poster = p->GetString(1);
         out.push_back(std::move(row));
@@ -396,11 +418,13 @@ std::vector<CVideoStore::SeriesRow> CVideoStore::ListSeries(const std::string& q
     return out;
 }
 
-std::vector<CVideoStore::Item> CVideoStore::ListEpisodes(const std::string& seriesKey) {
+std::vector<CVideoStore::Item> CVideoStore::ListEpisodes(const std::string& seriesKey,
+                                                         const std::vector<std::string>* roots) {
     std::vector<Item> out;
     auto r = m_db.Query(std::string("SELECT ") + kColumns
                         + " FROM video_items WHERE series_key='" + Escape(seriesKey)
-                        + "' AND kind='episode' ORDER BY season,episode,path;");
+                        + "' AND kind='episode'" + RootFilter("root", roots)
+                        + " ORDER BY season,episode,path;");
     if(r == nullptr)
         return out;
     while(r->Next()) {
@@ -412,14 +436,15 @@ std::vector<CVideoStore::Item> CVideoStore::ListEpisodes(const std::string& seri
 }
 
 std::vector<CVideoStore::AudioGroup> CVideoStore::ListAudioGroups(const std::string& by,
-                                                                 int limit) {
+                                                                 int limit,
+                                                                 const std::vector<std::string>* roots) {
     std::vector<AudioGroup> out;
     if(limit <= 0 || limit > 500)
         limit = 200;
     const std::string column = (by == "artist") ? "artist" : "album";
     auto r = m_db.Query("SELECT " + column + ",MIN(artist),COUNT(*),MAX(poster) "
                         "FROM video_items WHERE kind='audio' AND " + column + "<>'' "
-                        "GROUP BY " + column + " ORDER BY "
+                        + RootFilter("root", roots) + " GROUP BY " + column + " ORDER BY "
                         + SqlDialect(m_db.Backend()).CaseInsensitiveOrder(column) + " "
                         "LIMIT " + std::to_string(limit) + ";");
     if(r == nullptr)
@@ -435,7 +460,8 @@ std::vector<CVideoStore::AudioGroup> CVideoStore::ListAudioGroups(const std::str
     return out;
 }
 
-std::vector<CVideoStore::Item> CVideoStore::ListRecent(int days, int limit) {
+std::vector<CVideoStore::Item> CVideoStore::ListRecent(int days, int limit,
+                                                       const std::vector<std::string>* roots) {
     std::vector<Item> out;
     if(limit <= 0 || limit > 200)
         limit = 24;
@@ -443,6 +469,7 @@ std::vector<CVideoStore::Item> CVideoStore::ListRecent(int days, int limit) {
                          - static_cast<int64_t>(days > 0 ? days : 30) * 86400;
     auto r = m_db.Query(std::string("SELECT ") + kColumns
                         + " FROM video_items WHERE added_at>=" + std::to_string(from)
+                        + RootFilter("root", roots)
                         + " ORDER BY added_at DESC,id DESC LIMIT " + std::to_string(limit)
                         + ";");
     if(r == nullptr)
@@ -456,7 +483,8 @@ std::vector<CVideoStore::Item> CVideoStore::ListRecent(int days, int limit) {
 }
 
 std::vector<CVideoStore::Item> CVideoStore::ListContinue(const std::string& user,
-                                                         int limit) {
+                                                         int limit,
+                                                         const std::vector<std::string>* roots) {
     std::vector<Item> out;
     if(user.empty())
         return out;
@@ -469,8 +497,9 @@ std::vector<CVideoStore::Item> CVideoStore::ListContinue(const std::string& user
         + " FROM video_items v JOIN video_progress p ON p.item_id=v.id WHERE p.user='"
         + Escape(user)
         + "' AND p.watched=0 AND p.position_ms>5000 AND "
-          "(p.duration_ms=0 OR p.position_ms < p.duration_ms*95/100) "
-          "ORDER BY p.updated_at DESC LIMIT " + std::to_string(limit) + ";");
+          "(p.duration_ms=0 OR p.position_ms < p.duration_ms*95/100)"
+          + RootFilter("v.root", roots)
+          + " ORDER BY p.updated_at DESC LIMIT " + std::to_string(limit) + ";");
     if(r == nullptr)
         return out;
     while(r->Next()) {
@@ -481,7 +510,8 @@ std::vector<CVideoStore::Item> CVideoStore::ListContinue(const std::string& user
     return out;
 }
 
-std::vector<CVideoStore::Item> CVideoStore::ListPlayed(const std::string& user, int limit) {
+std::vector<CVideoStore::Item> CVideoStore::ListPlayed(const std::string& user, int limit,
+                                                       const std::vector<std::string>* roots) {
     std::vector<Item> out;
     if(user.empty())
         return out;
@@ -490,7 +520,8 @@ std::vector<CVideoStore::Item> CVideoStore::ListPlayed(const std::string& user, 
     auto r = m_db.Query(
         std::string("SELECT ") + kColumnsV
         + " FROM video_items v JOIN video_progress p ON p.item_id=v.id WHERE p.user='"
-        + Escape(user) + "' ORDER BY p.updated_at DESC LIMIT " + std::to_string(limit) + ";");
+        + Escape(user) + "'" + RootFilter("v.root", roots)
+        + " ORDER BY p.updated_at DESC LIMIT " + std::to_string(limit) + ";");
     if(r == nullptr)
         return out;
     while(r->Next()) {
@@ -501,7 +532,8 @@ std::vector<CVideoStore::Item> CVideoStore::ListPlayed(const std::string& user, 
     return out;
 }
 
-bool CVideoStore::NextEpisode(int64_t id, int64_t& nextId) {
+bool CVideoStore::NextEpisode(int64_t id, int64_t& nextId,
+                              const std::vector<std::string>* roots) {
     nextId = 0;
     Item current;
     if(!Get(id, current) || current.kind != "episode" || current.seriesKey.empty())
@@ -510,7 +542,8 @@ bool CVideoStore::NextEpisode(int64_t id, int64_t& nextId) {
     auto r = m_db.Query(
         std::string("SELECT ") + kColumns
         + " FROM video_items WHERE series_key='" + Escape(current.seriesKey)
-        + "' AND kind='episode' AND (season > " + std::to_string(current.season)
+        + "' AND kind='episode'" + RootFilter("root", roots)
+        + " AND (season > " + std::to_string(current.season)
         + " OR (season = " + std::to_string(current.season) + " AND episode > "
         + std::to_string(current.episode) + ")) ORDER BY season,episode,path LIMIT 1;");
     if(r == nullptr || !r->Next())
