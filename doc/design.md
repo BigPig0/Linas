@@ -4,7 +4,7 @@
 > 本文描述 Linas（Lithium NAS）重新设计后的系统结构、分层、模块划分与
 > 约定，并记录各子系统的实现细节（与代码同步维护）。
 > 当前自动化回归：`bash scripts/ci.sh`（uvnetplus 147 + Linas 单测 167 +
-> e2e 434 + 通知 8 + 前端冒烟 12 页 + 前端交互 237 项 + 接口文档 117/117；
+> e2e 435 + 通知 8 + 前端冒烟 12 页 + 前端交互 237 项 + 接口文档 117/117；
 > 覆盖率 13161/18394 = 71.6%）。
 
 ## 1. 背景与目标
@@ -1222,7 +1222,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - `SendJson/SendBinary/SendHtml` 与流式响应（文件 Range、转码、字幕、ZIP、301）
   都显式追加安全头；`SetSecurityHeaders()` 在请求入口兜底（覆盖 `/metrics` 与 HTTP/2）。
 - 自动化：`scripts/check_csp.py` 静态检查内联脚本/事件与头定义；e2e 校验首页/JSON
-  的 nosniff/DENY/Referrer/CSP（当前 434 项）。
+  的 nosniff/DENY/Referrer/CSP（当前 435 项）。
 
 ### Web 深色主题
 
@@ -1442,7 +1442,7 @@ cmake --build build/Linas      # 不加 -j
   + `api_server_files.cpp`（文件管理器/回收站/分享链接/公开页）
   + `api_server_admin.cpp`（用户/会话/Token/2FA/设置/审计/系统/存储/备份），
   共用助手抽到 `api_server_util.h`（全部 inline）。
-  拆分是纯结构改动：函数集合与行为不变，由 434 项 e2e 与前端冒烟守住。
+  拆分是纯结构改动：函数集合与行为不变，由 435 项 e2e 与前端冒烟守住。
 - **前端冒烟（`scripts/frontend_smoke.js`）**：在 Node 里用最小 DOM/网络桩加载
   `www/app.js` 并逐页渲染（磁盘/存储/相册/影视/音乐/文件/回收站/共享/系统/审计/
   备份/用户），任何未声明变量或渲染期异常都会让 CI 失败。
@@ -1502,7 +1502,7 @@ cmake --build build/Linas      # 不加 -j
 ## 11. 路线图与待办（2026-10-26）
 
 > 当前自动化回归：`bash scripts/ci.sh`（uvnetplus 147 用例 + Linas 单测 167 +
-> e2e 434 项 + 通知 8 项 + 前端冒烟 12 页 + 前端交互 237 项 + 接口文档 117/117；
+> e2e 435 项 + 通知 8 项 + 前端冒烟 12 页 + 前端交互 237 项 + 接口文档 117/117；
 > 覆盖率 13161/18394 = 71.6%）。
 
 ### 11.1 已完成（摘要）
