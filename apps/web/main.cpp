@@ -12,6 +12,8 @@ int main(int argc, char** argv) {
     if(!app.Init(args.config, args.logConfig))
         return 1;
 
-    app.AddModulesFromConfig("storage,auth,media,video,backup,webapi");
+    // share 以嵌入式模式加载：只提供共享配置与认证，不监听 FTP/SFTP/SMB；
+    // WebDAV 由 webapi 挂到同一个 HTTP 端口（/dav）。
+    app.AddModulesFromConfig("storage,auth,media,video,backup,share,webapi");
     return app.Run();
 }

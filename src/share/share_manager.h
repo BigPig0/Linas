@@ -69,6 +69,13 @@ public:
     void LoadServiceConfig();
     void Stop() override;
 
+    /**
+     * 嵌入式模式：只加载共享配置/认证，不监听 FTP/WebDAV/SFTP/SMB。
+     * linas-web 用它把 WebDAV 挂到自身 HTTP 端口（/dav）。
+     */
+    void SetEmbedded(bool embedded) { m_embedded = embedded; }
+    bool Embedded() const { return m_embedded; }
+
     // ---- 供 WebDAV 处理器使用的查询/授权接口 ----
     /*---------- 需重启项：优雅重启监听 ----------*/
     /**
@@ -156,6 +163,10 @@ public:
     bool Authenticate(const std::string& name, const std::string& password, User& out,
                       const std::string& service = std::string(),
                       const std::string& clientIp = std::string()) const;
+    /** 解析 HTTP Basic 头并校验（供嵌入式 WebDAV 使用）。 */
+    bool AuthenticateBasic(const uvNetPlus::Http::CHttpMsg& msg, User& user,
+                           const std::string& service) const;
+    bool RequireAuth() const { return m_requireAuth; }
 
 private:
     void LoadShares();
@@ -265,6 +276,7 @@ private:
     int         m_davPort = 8081;
     bool        m_enable = true;
     bool        m_requireAuth = true;
+    bool        m_embedded = false;   // true = 只提供能力，不监听任何共享端口
 
     bool        m_tls = false;          // 是否启用 TLS（FTPS / HTTPS-WebDAV）
     std::string m_tlsCert;

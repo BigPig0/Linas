@@ -4,8 +4,8 @@
 > 本文描述 Linas（Lithium NAS）重新设计后的系统结构、分层、模块划分与
 > 约定，并记录各子系统的实现细节（与代码同步维护）。
 > 当前自动化回归：`bash scripts/ci.sh`（uvnetplus 147 + Linas 单测 167 +
-> e2e 427 + 通知 8 + 前端冒烟 12 页 + 前端交互 237 项 + 接口文档 117/117；
-> 覆盖率 13045/18295 = 71.3%）。
+> e2e 434 + 通知 8 + 前端冒烟 12 页 + 前端交互 237 项 + 接口文档 117/117；
+> 覆盖率 13161/18394 = 71.6%）。
 
 ## 1. 背景与目标
 
@@ -93,7 +93,7 @@ Run(): 各模块 Init → 各模块 Start → uv_run() → 各模块 Stop → �
 | media | `linas_media` | 目录扫描、文件签名识别（图片 jpg/png/bmp/tif/gif/webp/heic/avif；视频 avi/mp4/mov/mpeg/flv/webm/mkv/3gp；音频 mp3/flac/wav/ogg/aac/m4a）、EXIF（拍摄时间/GPS）、音视频时长、增量索引、缩略图（ffmpeg） | 可用 |
 | storage | `linas_storage` | 磁盘/挂载点发现与容量统计 + 存储池/卷管理（建/删/改名/换池、软配额，持久化于 sqlite）+ SMART 健康后台采样与缓存 | 可用 |
 | auth | `linas_auth` | 用户表、`SHA1(salt+password)` 口令 + NT 哈希（SMB 用）、管理员初始化、内存会话（登录/校验/注销） | 可用 |
-| share | `linas_share` | FTP + WebDAV + SFTP + SMB2 服务端（浏览/下载/上传/改名/增删/复制/移动，复制/移动原子替换，路径与软链限定在共享根内） | 可用 |
+| share | `linas_share` | FTP + WebDAV + SFTP + SMB2 服务端（浏览/下载/上传/改名/增删/复制/移动，复制/移动原子替换，路径与软链限定在共享根内）；WebDAV 同时可由 `linas-web` 以嵌入式模式挂载到同一 HTTP 端口 `/dav/` | 可用 |
 | webapi | `linas_webapi` | REST API + 令牌鉴权/角色授权 + 静态前端托管 + WebSocket 进度推送 | 可用 |
 | backup | `linas_backup` | 多任务备份/同步（任务持久化于 DB、周期调度、后台线程执行、镜像模式、执行结果回写 + 事件推送） | 可用 |
 | video | `linas_video` | 影视/音乐库：目录解析（电影/剧集/歌手-专辑）、NFO 与本地海报、刮削（TMDB/Bangumi）、按需在线转码（fMP4）、播放进度与连播 | 可用 |
@@ -372,6 +372,12 @@ after 阶段回事件循环写库并发布 `backup.task` 事件（start/done/err
 
 ### 共享服务（share）
 
+- **WebDAV 同端口（嵌入式）**：`linas-web` 加载 `share` 模块时设置 `embedded=true`，
+  只读取共享配置与认证，不启动 FTP/WebDAV/SFTP/SMB 监听；`webapi` 把 `CWebDavShare`
+  挂到自身 HTTP 服务端，入口为 `/dav/`（兼容别名 `/webdav/`）。`CDavServer` 新增
+  前缀参数：请求 `/dav/foo` 传给 handler 的路径为 `/foo`，207/LOCK 应答的 `href`
+  自动带 `/dav`；Basic 认证复用共享模块。旧的 `[Share] webdavPort` 可设 0 关闭
+  `linas-share` 的独立监听。
 - **协议层在 uvnetplus**：FTP 使用 `uvNetPlus::Ftp`；WebDAV 使用新增的
   `uvNetPlus::WebDav`（`webdav/webdav.h`），其中实现了 DAV 方法解析
   （PROPFIND/PROPPATCH/MKCOL/COPY/MOVE/LOCK/UNLOCK）、请求头处理、
@@ -1216,7 +1222,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - `SendJson/SendBinary/SendHtml` 与流式响应（文件 Range、转码、字幕、ZIP、301）
   都显式追加安全头；`SetSecurityHeaders()` 在请求入口兜底（覆盖 `/metrics` 与 HTTP/2）。
 - 自动化：`scripts/check_csp.py` 静态检查内联脚本/事件与头定义；e2e 校验首页/JSON
-  的 nosniff/DENY/Referrer/CSP（当前 427 项）。
+  的 nosniff/DENY/Referrer/CSP（当前 434 项）。
 
 ### Web 深色主题
 
@@ -1436,7 +1442,7 @@ cmake --build build/Linas      # 不加 -j
   + `api_server_files.cpp`（文件管理器/回收站/分享链接/公开页）
   + `api_server_admin.cpp`（用户/会话/Token/2FA/设置/审计/系统/存储/备份），
   共用助手抽到 `api_server_util.h`（全部 inline）。
-  拆分是纯结构改动：函数集合与行为不变，由 427 项 e2e 与前端冒烟守住。
+  拆分是纯结构改动：函数集合与行为不变，由 434 项 e2e 与前端冒烟守住。
 - **前端冒烟（`scripts/frontend_smoke.js`）**：在 Node 里用最小 DOM/网络桩加载
   `www/app.js` 并逐页渲染（磁盘/存储/相册/影视/音乐/文件/回收站/共享/系统/审计/
   备份/用户），任何未声明变量或渲染期异常都会让 CI 失败。
@@ -1496,8 +1502,8 @@ cmake --build build/Linas      # 不加 -j
 ## 11. 路线图与待办（2026-10-26）
 
 > 当前自动化回归：`bash scripts/ci.sh`（uvnetplus 147 用例 + Linas 单测 167 +
-> e2e 427 项 + 通知 8 项 + 前端冒烟 12 页 + 前端交互 237 项 + 接口文档 117/117；
-> 覆盖率 13045/18295 = 71.3%）。
+> e2e 434 项 + 通知 8 项 + 前端冒烟 12 页 + 前端交互 237 项 + 接口文档 117/117；
+> 覆盖率 13161/18394 = 71.6%）。
 
 ### 11.1 已完成（摘要）
 
@@ -1522,7 +1528,7 @@ cmake --build build/Linas      # 不加 -j
   抓住未声明变量这类只在浏览器暴露的缺陷）、
   pre-push 钩子、GitHub Actions 模板、systemd 与安装脚本、schema 版本、
   首次启动引导、`doc/api.md` 与覆盖校验、SMB e2e（impacket）均已落地。
-  覆盖率统计与硬门禁（`scripts/coverage.sh`：合计 ≥55%、单文件 ≥20%，当前 71.3%，
+  覆盖率统计与硬门禁（`scripts/coverage.sh`：合计 ≥55%、单文件 ≥20%，当前 71.6%，
   无 <30% 文件；`--no-gate` 仅报告）、发行包（`scripts/package.sh`）、前端静态一致性
   检查均已落地；GitHub Actions 每周一 03:00 UTC 定时跑覆盖率并归档 HTML 报告。
 - **媒体**：扫描/识别/EXIF/时长/缩略图（含 HEIC·AVIF）/8 种相册（月/日/地点/类型/格式/人物/物体/场景）/地点反查/原文件 Range/

@@ -67,6 +67,17 @@ pattern = re.compile(r"(?ms)^[ \t]*location / \{.*?^[ \t]*\}[ \t]*\n")
 text, count = pattern.subn(static, text, count=1)
 if count != 1:
     raise SystemExit("无法定位 myconfig 的 location / 块")
+# 旧 /nextcloud/（原指向 linas-share WebDAV 8081）统一跳到同端口 /webdav/
+legacy = re.compile(r"(?ms)^[ \t]*location \^~ /nextcloud/ \{.*?^[ \t]*\}[ \t]*\n")
+legacy_block = ("        location ^~ /nextcloud/ {\n"
+                "                absolute_redirect off;\n"
+                "                return 302 /webdav/;\n"
+                "        }\n")
+text, legacy_count = legacy.subn(legacy_block, text, count=1)
+if legacy_count == 1:
+    print("旧 /nextcloud/ 已改为跳转 /webdav/")
+else:
+    print("未找到旧 /nextcloud/ 块，跳过")
 myconfig.write_text(text, encoding="utf-8")
 add_include(str(myconfig), "/etc/nginx/snippets/linas-portal.conf")
 

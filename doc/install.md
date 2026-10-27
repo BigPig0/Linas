@@ -78,10 +78,14 @@ cd /opt/linas
 
 ## 四、端口
 
+> WebDAV 已内嵌到 `linas-web`，不再需要单独的 `linas-share` 8081 监听：
+> 直连 `http://<Web主机>:<Web端口>/dav/`（或 `/webdav/`）。`[Share] webdavPort=0`
+> 表示旧独立 WebDAV 监听关闭；需要兼容旧部署时才设为非 0。
+
 | 服务 | 默认端口 | 配置项 |
 |---|---|---|
 | Web 管理 / HTTP API | 8080 | `[Web] port` |
-| WebDAV | 8081 | `[Share] webdavPort` |
+| WebDAV | 与 Web 同端口 `/dav/`（`/webdav/` 别名） | 内嵌在 `linas-web`；`[Share] webdavPort=0` 关闭旧独立监听 |
 | FTP | 2121 | `[Share] ftpPort` |
 | SFTP | 2022 | `[Share] sftpPort` |
 | SMB | 1445 | `[Share] smbPort` |
@@ -227,7 +231,7 @@ Linas 不提供手机 App，但可以**直接用第三方自动上传 App**（�
 
    | 字段 | 值 |
    |---|---|
-   | 服务器 / URL | `http://<主机>:8081/inbox`（`webdavPort` 默认 8081） |
+   | 服务器 / URL | `http://<主机>:8090/dav/inbox`（经 nginx 时用 `/webdav/inbox`） |
    | 用户名 | `admin`（必须与 Token 归属一致） |
    | 密码 | 上一步的 **Token**（不是登录口令） |
    | 远程目录 | `/inbox`（**收件箱**；建不建子目录都行，最终位置由系统决定） |
@@ -287,7 +291,7 @@ password=你的口令
       --db-name linas --db-user linas --db-password 你的口令
   ```
 
-  该模式跑的是与 sqlite 完全相同的 427 项用例（建表、索引、扫描、相册分组、
+  该模式跑的是与 sqlite 完全相同的 434 项用例（建表、索引、扫描、相册分组、
   收藏标签、备份、分享链接、票据、存储、审计等）。
 
 
@@ -440,7 +444,7 @@ sudo packaging/nginx/enable-portal.sh
 - `/transmission/`：Transmission
 - `/openlist/`：OpenList
 - `/portainer/`：Portainer
-- `/nextcloud/`：Linas WebDAV 入口
+- `/webdav/`：Linas WebDAV 入口（`/nextcloud/` 兼容跳转到它）
 
 原来 `myconfig` 中 `location /` 指向 `127.0.0.1:9090`（Mihomo）的规则会改为静态主页；
 Mihomo 统一迁移到 `/mihomo/`，控制台为 `/mihomo/ui/`，API 例如 `/mihomo/version`。

@@ -39,10 +39,10 @@ Linas/
 ## 当前状态与回归（2026-10-26）
 
 - 网盘、相册、影视、音乐、共享、备份、运维模块均可用；共享协议含
-  FTP/FTPS、WebDAV/HTTPS-DAV、SFTP 与 SMB2。
-- 自动化回归：uvnetplus 147 + Linas 单测 167 + e2e 427 项 + 通知 8 项 +
+  FTP/FTPS、WebDAV/HTTPS-DAV、SFTP 与 SMB2；WebDAV 内嵌在 `linas-web` 的同一端口 `/dav/`（`/webdav/` 为别名）。
+- 自动化回归：uvnetplus 147 + Linas 单测 167 + e2e 434 项 + 通知 8 项 +
   前端冒烟 12 页 + 前端交互 237 项 + 接口文档 117/117；覆盖率
-  `13045/18295 = 71.3%`。
+  `13161/18394 = 71.6%`。
 - 已完成项与待办见 `doc/design.md` §11；测试与覆盖率见 `doc/testing.md`；
   完整接口见 `doc/api.md`；部署与配置见 `doc/install.md`。
 
@@ -178,7 +178,7 @@ openssl req -x509 -newkey rsa:2048 -keyout conf/server.key -out conf/server.crt 
 # FTPS
 curl --ssl-reqd -k --user admin:admin ftp://127.0.0.1:2121/
 # HTTPS-WebDAV
-curl -k --user admin:admin -X PROPFIND -H 'Depth: 1' https://127.0.0.1:8081/
+curl -k --user admin:admin -X PROPFIND -H 'Depth: 1' https://127.0.0.1:8090/dav/
 ```
 
 另有 WebSocket 进度推送：`ws://host:8080/ws?token=<token>`，实时推送后台
