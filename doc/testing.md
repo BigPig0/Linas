@@ -5,12 +5,12 @@ Linas 的自动化回归分三层，一条命令可跑完：
 | 层 | 位置 | 覆盖 | 耗时 |
 |---|---|---|---|
 | 单元测试 | `tests/test_*.cpp`（`linas_test_runner`，167 例） | 纯逻辑：配置写回、SQL 方言、权限矩阵、回收站、分享链接、文件签名、地理索引、备份差异清单/块级清单与完整校验、坏块定位、多目标备份校验、审计统计分桶、口令强度、元数据代理模式解析、相册日期分组与 v8→v9 升级回填、缩略图 seek/时长、数据库维护（quick_check/optimize/vacuum/缺失缩略图） | < 2s |
-| 端到端冒烟 | `tests/e2e/smoke.py`（435 项） | 真实 `linas-share` + `linas-web` 进程：API、Range、文件管理器、回收站、分享链接、备份浏览/恢复/完整校验/坏块定位、WebDAV 同端口 `/dav`（PROPFIND/PUT/GET/DELETE/无凭据）、重复检测、转封装与可选压缩、**WebDAV（PROPFIND/PUT/GET/Range/MKCOL/DELETE/COPY/MOVE/鉴权/越界/服务白名单/软链边界/暂存文件拦截）**、**SFTP（上传/下载/删除/软链边界/回收站与临时文件隐藏）**、**FTP（登录/上传/覆盖/删除/软链边界/REST 断点续传/暂存文件拦截）**、**SMB（登录/上传/下载/删除/回收站/软链边界/暂存前缀）**、数据库诊断/维护、多目标备份（浏览/恢复/镜像清理/校验标注/取消与实时进度/原子写入）、审计统计（分桶/排行/越权）、**元数据刮削经 mock HTTP 代理（绝对 URI/Basic 认证）** | ~25s |
+| 端到端冒烟 | `tests/e2e/smoke.py`（448 项） | 真实 `linas-share` + `linas-web` 进程：API、Range、文件管理器、回收站、分享链接、备份浏览/恢复/完整校验/坏块定位、用户组/功能权限/影视路径 ACL、用户组默认值与权限控制、WebDAV 同端口 `/dav`（PROPFIND/PUT/GET/DELETE/无凭据）、重复检测、转封装与可选压缩、**WebDAV（PROPFIND/PUT/GET/Range/MKCOL/DELETE/COPY/MOVE/鉴权/越界/服务白名单/软链边界/暂存文件拦截）**、**SFTP（上传/下载/删除/软链边界/回收站与临时文件隐藏）**、**FTP（登录/上传/覆盖/删除/软链边界/REST 断点续传/暂存文件拦截）**、**SMB（登录/上传/下载/删除/回收站/软链边界/暂存前缀）**、数据库诊断/维护、多目标备份（浏览/恢复/镜像清理/校验标注/取消与实时进度/原子写入）、审计统计（分桶/排行/越权）、**元数据刮削经 mock HTTP 代理（绝对 URI/Basic 认证）** | ~25s |
 | 前端冒烟 | `scripts/frontend_smoke.js`（12 页） | 在 Node 里加载 `www/app.js` 并渲染各页面，抓未声明变量/渲染异常 | < 2s |
-| 前端交互 | `scripts/frontend_interact.js`（237 项） | Node + 最小 DOM 桩驱动真实交互：登录成功/失败、401 回登录页、相册查询参数（按月/日/地点/类型/格式/人物/AI 标注）、无限滚动第二页、媒体搜索/排序、空状态、收藏就地更新、toast/异步确认框、备份校验徽标/详情、共享编辑完整表单/字段回填、影视/音乐库多路径增删、上传进度/失败/取消、灯箱手势、多选/Shift 范围/批量更新、主题切换/持久化、时间轴聚合、灯箱预加载、拖拽上传、URL 状态/滚动记忆、全局快捷键、骨架屏、HTML 转义 | < 2s |
+| 前端交互 | `scripts/frontend_interact.js`（237 项） | Node + 最小 DOM 桩驱动真实交互：登录成功/失败、401 回登录页、相册查询参数（按月/日/地点/类型/格式/人物/AI 标注）、无限滚动第二页、媒体搜索/排序、空状态、收藏就地更新、toast/异步确认框、备份校验徽标/详情、共享编辑完整表单/字段回填、用户组/功能 ACL、影视/音乐库多路径增删与路径权限、TMDB Key 设置、上传进度/失败/取消、灯箱手势、多选/Shift 范围/批量更新、主题切换/持久化、时间轴聚合、灯箱预加载、拖拽上传、URL 状态/滚动记忆、全局快捷键、骨架屏、HTML 转义 | < 2s |
 | 备份高级分支 | e2e | 镜像（源删→目标删）、版本化轮转（keepCount）、SHA-1 校验计数、失败原因与执行历史 |
 | 刮削/转码对拍 | e2e 内置 mock provider + 真实 libx264 | mock 按**真实 TMDB 响应格式**返回搜索/详情/海报，刮削请求经 mock HTTP 代理并校验绝对 URI/Basic 认证，校验写回的简介/题材/评分/海报；转码校验 fMP4 盒结构与按 maxHeight 缩放 | ~10s |
-| MySQL 后端 e2e | `tests/e2e/smoke.py --db-backend mysql` | 同一套 435 项用例跑在 MySQL/MariaDB 后端上 | ~25s |
+| MySQL 后端 e2e | `tests/e2e/smoke.py --db-backend mysql` | 同一套 448 项用例跑在 MySQL/MariaDB 后端上 | ~25s |
 | 通知通道 | `tests/e2e/notify.py` | 内置假 Webhook/假 SMTP：备份失败与健康降级通知的 JSON 与邮件头/正文 | ~20s |
 | 依赖回归 | `uvnetplus/test_runner` | 网络库 147 个用例（uvnetplus 自带） | ~4 分钟 |
 
@@ -83,7 +83,7 @@ MIN_TOTAL=60 MIN_FILE=30 bash scripts/coverage.sh   # 自定义门槛
   （默认 20%）时以非 0 退出；`--no-gate` 仅报告。GitHub Actions 的 `coverage` job
   每周一 03:00 UTC 定时跑 `coverage.sh --html`（也可手动触发），不达标即任务失败，
   并归档 HTML 报告。
-- 当前基线：**13161/18394 = 71.6%**（44 个实现文件；167 单测 + 435 项 e2e 之后），
+- 当前基线：**13431/18873 = 71.2%**（44 个实现文件；167 单测 + 448 项 e2e 之后），
   已无 <30% 的文件。覆盖率低的主要是
   `api_server.cpp` 的边角分支、`exif_parser`（薄封装）与 `backup/storage` 的
   运维分支；纯逻辑模块（`sql`/`bandwidth`/`share_access`/`metrics_bucket`/`event_bus`）为 100%。

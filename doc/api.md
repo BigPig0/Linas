@@ -45,8 +45,8 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | GET | `/api/system/db` | 管理员 | 数据库诊断：文件/WAL 大小、页/空闲页、journal、缓存的 quick_check 与缩略图缺失 |
 | POST | `/api/system/db/maintain` | 管理员 | `{action:"check"\|"optimize"\|"vacuum"}`；check 跑 quick_check+缩略图扫描，optimize/vacuum 仅 SQLite |
 | GET | `/api/logs?lines=` | 管理员 | 日志尾部（≤500 行，回看 ≤256KiB） |
-| GET | `/api/settings` | 管理员 | 可在线修改项 + 需重启项 + 生效端口 |（含 `notify` 段：diskFreePercent/smartFail/smartWarn/backupFail/silenceSec/historyRetentionDays）
-| POST | `/api/settings` | 管理员 | 修改 media/storage/web/auth 设置并热应用 |
+| GET | `/api/settings` | 管理员 | 可在线修改项 + 需重启项 + 生效端口（含 `metadata`：provider/tmdbApiKey/tmdbLanguage/autoScrape；`notify` 段）
+| POST | `/api/settings` | 管理员 | 修改 media/storage/web/auth/metadata 设置并热应用；metadata 支持 provider/tmdbApiKey/tmdbLanguage/autoScrape |
 | POST | `/api/settings/restart` | 管理员 | `{target:"share"|"web"|"all"}` 优雅重启 |
 | GET | `/metrics` | metricsToken 或管理员令牌 | Prometheus 文本指标（含 `linas_http_request_duration_seconds` 耗时直方图） |
 | GET | `/api/metrics/history?hours=&points=` | 管理员 | 容量/索引趋势（分桶平均） |
@@ -69,6 +69,12 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | GET | `/api/users/usage?username=` | 管理员 | 用户用量 `{used,quota,free}`（私人空间 + 私有相册） |
 | POST | `/api/users` | 管理员 | 创建 `{username,password,role}`（口令强度校验）；重置口令用 `/api/users/password` |
 | DELETE | `/api/users?name=` | 管理员 | 删除用户（同时吊销其会话与 API Token） |
+| GET | `/api/groups` | 管理员 | 用户组列表（默认 admin/user/child/guest 及自定义组） |
+| POST | `/api/groups` | 管理员 | 新建组 `{name,description}` |
+| DELETE | `/api/groups?name=` | 管理员 | 删除组（admin/user 不可删；组内不能有用户） |
+| GET | `/api/permissions` | 管理员 | 功能 ACL 与影视/音乐路径 ACL |
+| POST | `/api/permissions` | 管理员 | 设置功能 ACL `{feature,groups,users}`；空列表 = 不限制 |
+| POST | `/api/permissions/resource` | 管理员 | 设置路径 ACL `{feature:"video"|"music",resource,groups,users}` |
 
 ## 存储
 
@@ -159,7 +165,7 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 |---|---|---|---|
 | GET | `/api/videos?kind=&q=&sort=&limit=&offset=&album=&artist=` | 登录 | 列表 `{total,items[]}`（含本人进度）；`kind=audio` 即音乐库 |
 | GET | `/api/videos/status` | 登录 | `{scanning,progress,movies,episodes,roots}` |
-| GET | `/api/videos/roots` | 管理员 | 影视/音乐库路径 `{video:[],audio:[],scanning}` |
+| GET | `/api/videos/roots` | 管理员 | 影视/音乐库路径 `{video:[],audio:[],videoAcl,audioAcl,scanning}` |
 | POST | `/api/videos/roots` | 管理员 | 修改库路径 `{video?:[],audio?:[]}`（目录须存在，最多各 64 个；页面保存后会触发重新扫描） |
 | POST | `/api/videos/rescan` | 登录 | 触发后台扫描（202；进行中 409） |
 | POST | `/api/videos/scrape` | 登录 | 在线刮削元数据 `{missingOnly?,limit?}`（provider 见 `[Metadata]`） |

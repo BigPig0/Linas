@@ -119,6 +119,11 @@ private:
 
     /** 共享现状（配置 + 逐服务可见性；不依赖本进程是否加载 share 模块）。 */
     void HandleShares(uvNetPlus::Http::CHttpResponse& response);
+    /** 组管理与功能/资源 ACL（管理员）。 */
+    void HandleGroups(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                      const std::string& query, uvNetPlus::Http::CHttpResponse& response);
+    void HandlePermissions(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                           const std::string& query, uvNetPlus::Http::CHttpResponse& response);
 
     /**
      * 运行时设置：GET 返回可在线修改项与当前值（含需重启项说明）；
@@ -321,6 +326,7 @@ private:
 
     /** 当前请求的审计上下文（请求在事件循环线程内串行处理） */
     std::string                                  m_currentUser;
+    std::string                                  m_currentRole;
     /*---------- HTTPS（[Web] tls=true）----------*/
     bool                                         m_tls = false;
     std::string                                  m_tlsCert;

@@ -576,6 +576,14 @@ void CVideoLibrary::OnScanFinished(std::vector<CVideoStore::Item> items, bool ok
     LINAS_INFO("影视库扫描完成：%d 条入库（失败 %d），清理 %d 条已删除记录", added, failed,
                removed);
     QueuePosters();
+    // 新入库的片目自动补元数据；TMDB/Bangumi 未启用时 StartScrape 会直接拒绝，
+    // 这里先判断一次，避免每次扫描都写一条“没有待刮削”的噪声。
+    if(added > 0 && CConfig::GetBool("Metadata", "autoScrape", true)
+       && CVideoScraper::Enabled(CVideoScraper::LoadConfig())) {
+        std::string scrapeError;
+        if(!StartScrape(true, 200, scrapeError) && !scrapeError.empty())
+            LINAS_DEBUG("自动刮削未启动：%s", scrapeError.c_str());
+    }
     {
         cJSON* payload = cJSON_CreateObject();
         cJSON_AddStringToObject(payload, "state", ok ? "done" : "error");

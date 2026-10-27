@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <mutex>
 #include <string>
+#include <map>
 #include <unordered_map>
 #include <vector>
 
@@ -19,6 +20,20 @@ struct User {
     std::string name;
     std::string role;    // admin / user
     std::string scope;   // 空 = 会话令牌（全权）；"read" = 只读 API Token
+};
+
+struct GroupInfo {
+    std::string name;
+    std::string description;
+    bool        isDefault = false;
+    int         users = 0;
+};
+
+/** 功能/资源权限：groups/users 为空表示未配置（默认放行）。 */
+struct Acl {
+    std::vector<std::string> groups;
+    std::vector<std::string> users;
+    bool Empty() const { return groups.empty() && users.empty(); }
 };
 
 /**
@@ -86,6 +101,27 @@ public:
     bool Verify(const std::string& name, const std::string& password);
     bool GetUser(const std::string& name, User& out);
     std::vector<User> ListUsers();
+
+    /*---------- 组（角色）与功能权限 ----------*/
+    std::vector<GroupInfo> ListGroups() const;
+    bool GroupExists(const std::string& name) const;
+    bool CreateGroup(const std::string& name, const std::string& description, std::string& error);
+    bool RemoveGroup(const std::string& name, std::string& error);
+
+    /**
+     * 功能 ACL：feature 没有配置任何条目时视为“未限制”；有配置时只有列出的
+     * 用户/组可访问（admin 始终放行）。资源 ACL 无配置时回退到功能 ACL。
+     */
+    bool FeatureAllowed(const std::string& feature, const std::string& user,
+                        const std::string& group) const;
+    bool ResourceAllowed(const std::string& feature, const std::string& resource,
+                         const std::string& user, const std::string& group) const;
+    Acl  GetFeatureAcl(const std::string& feature) const;
+    Acl  GetResourceAcl(const std::string& feature, const std::string& resource) const;
+    std::map<std::string, Acl> ListResourceAcls(const std::string& feature) const;
+    bool SetFeatureAcl(const std::string& feature, const Acl& acl, std::string& error);
+    bool SetResourceAcl(const std::string& feature, const std::string& resource,
+                        const Acl& acl, std::string& error);
 
     /**
      * 取用户的 NT 哈希（16 字节；SMB/NTLM 认证用）。
@@ -248,7 +284,7 @@ private:
     int                                       m_auditRetentionDays = 90;
     uint64_t                                  m_auditPruneTimer = 0;
     bool                                      m_requireStrongPassword = false;
-    CDatabase                                 m_db;
+    mutable CDatabase                         m_db;
     std::mutex                                m_sessionMutex;
     std::mutex                                m_failMutex;
     std::unordered_map<std::string, FailState>   m_failures;
