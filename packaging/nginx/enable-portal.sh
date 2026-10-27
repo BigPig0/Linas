@@ -67,15 +67,23 @@ pattern = re.compile(r"(?ms)^[ \t]*location / \{.*?^[ \t]*\}[ \t]*\n")
 text, count = pattern.subn(static, text, count=1)
 if count != 1:
     raise SystemExit("无法定位 myconfig 的 location / 块")
-# 旧 /nextcloud/（原指向 linas-share WebDAV 8081）统一跳到同端口 /webdav/
+# /nextcloud/ 恢复为 Docker Nextcloud 代理（容器映射 8081）
 legacy = re.compile(r"(?ms)^[ \t]*location \^~ /nextcloud/ \{.*?^[ \t]*\}[ \t]*\n")
 legacy_block = ("        location ^~ /nextcloud/ {\n"
-                "                absolute_redirect off;\n"
-                "                return 302 /webdav/;\n"
+                "                proxy_set_header Host $http_host;\n"
+                "                proxy_set_header X-Real-IP $remote_addr;\n"
+                "                proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n"
+                "                proxy_set_header X-Forwarded-Proto $scheme;\n"
+                "                proxy_http_version 1.1;\n"
+                "                client_max_body_size 0;\n"
+                "                proxy_request_buffering off;\n"
+                "                proxy_read_timeout 3600s;\n"
+                "                proxy_send_timeout 3600s;\n"
+                "                proxy_pass http://127.0.0.1:8081/;\n"
                 "        }\n")
 text, legacy_count = legacy.subn(legacy_block, text, count=1)
 if legacy_count == 1:
-    print("旧 /nextcloud/ 已改为跳转 /webdav/")
+    print("/nextcloud/ 已恢复为 Docker Nextcloud 代理")
 else:
     print("未找到旧 /nextcloud/ 块，跳过")
 myconfig.write_text(text, encoding="utf-8")

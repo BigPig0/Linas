@@ -444,9 +444,13 @@ sudo packaging/nginx/enable-portal.sh
 - `/transmission/`：Transmission
 - `/openlist/`：OpenList
 - `/portainer/`：Portainer
-- `/webdav/`：Linas WebDAV 入口（`/nextcloud/` 兼容跳转到它）
+- `/webdav/`：Linas 同端口 WebDAV
+- `/nextcloud/`：Docker 部署的 Nextcloud（容器映射 `127.0.0.1:8081`）
 
 原来 `myconfig` 中 `location /` 指向 `127.0.0.1:9090`（Mihomo）的规则会改为静态主页；
 Mihomo 统一迁移到 `/mihomo/`，控制台为 `/mihomo/ui/`，API 例如 `/mihomo/version`。
 脚本会在 80 端口的 `default` 站点补齐原 8000 站点的服务路径，因此两个入口看到的是同一套主页。
+Nextcloud 代理使用容器映射的 `127.0.0.1:8081`，并设置 `Host $http_host` 保留外部映射端口。
+Nextcloud 容器内已配置 `overwritewebroot=/nextcloud`（可用 `occ config:system:set` 设置），
+因此登录跳转和静态资源会带 `/nextcloud/` 前缀；外部端口变化不会导致跳到内部 8081。
 它同样会备份配置、执行 `nginx -t`，失败时回滚。
