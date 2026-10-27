@@ -577,6 +577,9 @@ def main():
                              headers={"Authorization": basic, "Depth": "0"})
         check(code == 207 and "/dav/" in body,
               "WebDAV PROPFIND /dav（同端口，href 带前缀）")
+        code, body, _ = http("GET", base + "/dav/", headers={"Authorization": basic})
+        check(code == 200 and "Index of" in body,
+              "WebDAV 集合 GET 返回目录页（浏览器登录后不再 404）")
         code, body, _ = http("PROPFIND", base + "/webdav/",
                              headers={"Authorization": basic, "Depth": "0"})
         check(code == 207, "WebDAV /webdav 别名可用")
