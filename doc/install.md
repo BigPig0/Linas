@@ -387,3 +387,37 @@ systemctl restart linas-web linas-share     # 恢复在下次启动时生效
 
 > 恢复接口只写「待恢复」标记，**下次启动**才应用（此时数据库尚未打开，替换是安全的）。
 > 恢复会覆盖当前的数据库与配置，请先做一次导出留底。
+
+## 十三、Nginx 子路径反向代理（/linas）
+
+如果 Linas 不直接暴露 8090，而是挂在现有 nginx 的 `/linas/` 下：
+
+```nginx
+location = /linas { return 301 /linas/; }
+location ^~ /linas/ {
+    proxy_pass http://127.0.0.1:8090/;   # 末尾 / 必须保留
+    ...
+}
+```
+
+仓库已提供可直接使用的 snippet 和安装脚本：
+
+```bash
+# 以 root 执行；会备份 default 与 myconfig，检查 nginx 配置失败会自动回滚
+sudo packaging/nginx/enable-linas.sh
+```
+
+脚本安装 `/etc/nginx/snippets/linas.conf`，并在 `sites-available/default`（80 端口）
+和 `sites-available/myconfig`（8000 端口）的 server 段中加入 include。之后访问：
+
+```text
+http://<主机>/linas/
+http://<主机>:8000/linas/
+```
+
+前端使用绝对 `/api/`、`/ws`、`/app.js` 路径，snippet 用 `sub_filter` 把它们改写到
+`/linas/` 下（同时处理 API JSON 中的地址、视频/字幕、公开分享 `/s/` 链接），并转发
+WebSocket Upgrade 与大文件流式请求。若后续修改了前端资源路径，请同步维护
+`packaging/nginx/linas.conf`。
+
+也可以只把上述 snippet 的 `location` 块手工粘贴到某个 `server { ... }` 中，效果相同。
