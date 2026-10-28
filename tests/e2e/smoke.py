@@ -1325,6 +1325,18 @@ def main():
         roots0 = json.loads(http("GET", base + "/api/videos/roots", token=token)[1])
         check(videos in roots0.get("video", []) and audio_dir in roots0.get("audio", []),
               "库路径列出影视与音乐根目录")
+        code, body, _ = http("GET", base + "/api/videos/paths?kind=video", token=token)
+        video_paths = json.loads(body) if code == 200 else []
+        check(any(p.get("path") == videos and p.get("count", 0) >= 1 for p in video_paths),
+              "影视按路径分类统计")
+        code, body, _ = http("GET", base + "/api/videos/paths?kind=audio", token=token)
+        audio_paths = json.loads(body) if code == 200 else []
+        check(any(p.get("path") == audio_dir for p in audio_paths),
+              "音乐按路径分类统计")
+        code, body, _ = http("GET", base + "/api/videos?kind=movie&limit=20&root=" +
+                             urllib.parse.quote(videos), token=token)
+        check(code == 200 and json.loads(body).get("items"),
+              "按路径过滤影视列表")
         extra_video = os.path.join(work, "extra-videos")
         os.makedirs(extra_video, exist_ok=True)
         code, body, _ = http("POST", base + "/api/videos/roots", token=token,

@@ -4,8 +4,8 @@
 > 本文描述 Linas（Lithium NAS）重新设计后的系统结构、分层、模块划分与
 > 约定，并记录各子系统的实现细节（与代码同步维护）。
 > 当前自动化回归：`bash scripts/ci.sh`（uvnetplus 147 + Linas 单测 167 +
-> e2e 448 + 通知 8 + 前端冒烟 12 页 + 前端交互 237 项 + 接口文档 117/117；
-> 覆盖率 13431/18873 = 71.2%）。
+> e2e 451 + 通知 8 + 前端冒烟 12 页 + 前端交互 237 项 + 接口文档 117/117；
+> 覆盖率 13478/18948 = 71.1%）。
 
 ## 1. 背景与目标
 
@@ -843,8 +843,10 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 ### 影视库（Plex 式：电影 / 剧集 / 进度）
 
 第三套独立数据：只扫 `[Video] roots`（可多个，逗号分隔，只读即可），与相册、网盘互不相干。
-管理面「影视」/「音乐」页提供「库路径」对话框，可列出、添加多个目录或删除；保存后写回
-`[Video] roots`/`[Audio] roots` 并触发重新扫描（仅管理员）。
+管理面「影视」/「音乐」页提供「库路径」对话框，可列出、添加多个目录、删除并设置每个路径的
+组/用户权限；保存后写回 `[Video] roots`/`[Audio] roots` 并触发重新扫描（仅管理员）。
+影视视图下拉和音乐分组下拉都新增「按路径」：先显示当前用户可见的路径卡片与条目数，
+点路径后按该根目录过滤影片/剧集或专辑；路径权限由功能 ACL + resource ACL 共同决定。
 
 - **识别**（`src/video/video_parser.*`，纯逻辑、可单测）：不联网刮削，从目录/文件名解析。
   - 电影：`白蛇：缘起.BD.1080p.mkv`、`[阿丽塔：战斗天使].Alita.Battle.Angel.2019.…`、
@@ -923,7 +925,8 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   并抽取 **内嵌封面**（`AV_DISPOSITION_ATTACHED_PIC`）到 `posterDir/a-<id>.jpg`；同时探测时长。
 - API：`GET /api/videos?kind=audio`（含 `album=`/`artist=` 过滤）、
   `GET /api/videos/albums?by=album|artist`（曲目数 + 封面）。
-- 前端：「音乐」页 = 专辑/歌手网格 → 曲目列表 → 复用播放器（含进度、继续收听）。
+- 前端：「音乐」页 = 专辑/歌手/路径网格 → 曲目列表 → 复用播放器（含进度、继续收听）；
+  「按路径」先按根目录统计，点入后按该路径过滤专辑/曲目。
 
 **刮削与转码的真实链路验证（e2e）**：
 
@@ -1229,7 +1232,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - `SendJson/SendBinary/SendHtml` 与流式响应（文件 Range、转码、字幕、ZIP、301）
   都显式追加安全头；`SetSecurityHeaders()` 在请求入口兜底（覆盖 `/metrics` 与 HTTP/2）。
 - 自动化：`scripts/check_csp.py` 静态检查内联脚本/事件与头定义；e2e 校验首页/JSON
-  的 nosniff/DENY/Referrer/CSP（当前 448 项）。
+  的 nosniff/DENY/Referrer/CSP（当前 451 项）。
 
 ### Web 深色主题
 
@@ -1449,7 +1452,7 @@ cmake --build build/Linas      # 不加 -j
   + `api_server_files.cpp`（文件管理器/回收站/分享链接/公开页）
   + `api_server_admin.cpp`（用户/会话/Token/2FA/设置/审计/系统/存储/备份），
   共用助手抽到 `api_server_util.h`（全部 inline）。
-  拆分是纯结构改动：函数集合与行为不变，由 448 项 e2e 与前端冒烟守住。
+  拆分是纯结构改动：函数集合与行为不变，由 451 项 e2e 与前端冒烟守住。
 - **前端冒烟（`scripts/frontend_smoke.js`）**：在 Node 里用最小 DOM/网络桩加载
   `www/app.js` 并逐页渲染（磁盘/存储/相册/影视/音乐/文件/回收站/共享/系统/审计/
   备份/用户），任何未声明变量或渲染期异常都会让 CI 失败。
@@ -1509,8 +1512,8 @@ cmake --build build/Linas      # 不加 -j
 ## 11. 路线图与待办（2026-10-26）
 
 > 当前自动化回归：`bash scripts/ci.sh`（uvnetplus 147 用例 + Linas 单测 167 +
-> e2e 448 项 + 通知 8 项 + 前端冒烟 12 页 + 前端交互 237 项 + 接口文档 117/117；
-> 覆盖率 13431/18873 = 71.2%）。
+> e2e 451 项 + 通知 8 项 + 前端冒烟 12 页 + 前端交互 237 项 + 接口文档 117/117；
+> 覆盖率 13478/18948 = 71.1%）。
 
 ### 11.1 已完成（摘要）
 
@@ -1535,7 +1538,7 @@ cmake --build build/Linas      # 不加 -j
   抓住未声明变量这类只在浏览器暴露的缺陷）、
   pre-push 钩子、GitHub Actions 模板、systemd 与安装脚本、schema 版本、
   首次启动引导、`doc/api.md` 与覆盖校验、SMB e2e（impacket）均已落地。
-  覆盖率统计与硬门禁（`scripts/coverage.sh`：合计 ≥55%、单文件 ≥20%，当前 71.2%，
+  覆盖率统计与硬门禁（`scripts/coverage.sh`：合计 ≥55%、单文件 ≥20%，当前 71.1%，
   无 <30% 文件；`--no-gate` 仅报告）、发行包（`scripts/package.sh`）、前端静态一致性
   检查均已落地；GitHub Actions 每周一 03:00 UTC 定时跑覆盖率并归档 HTML 报告。
 - **媒体**：扫描/识别/EXIF/时长/缩略图（含 HEIC·AVIF）/8 种相册（月/日/地点/类型/格式/人物/物体/场景）/地点反查/原文件 Range/

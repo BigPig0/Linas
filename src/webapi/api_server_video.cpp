@@ -201,6 +201,52 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         return;
     }
 
+    const std::string requestedRoot = UrlDecode(QueryValue(query, "root"));
+    auto selectRoots = [&requestedRoot](const std::vector<std::string>& base,
+                                        std::vector<std::string>& out) {
+        if(requestedRoot.empty()) {
+            out = base;
+            return true;
+        }
+        if(std::find(base.begin(), base.end(), requestedRoot) == base.end())
+            return false;
+        out = {requestedRoot};
+        return true;
+    };
+    auto forbiddenRoot = [&response]() {
+        SendError(response, 403, "无权访问该库路径");
+    };
+
+    // 按路径分类：返回当前用户可见的根目录与条目数
+    if(path == "/api/videos/paths") {
+        const std::string kind = UrlDecode(QueryValue(query, "kind"));
+        if(kind == "audio" ? !musicFeature : !videoFeature) {
+            SendError(response, 403, kind == "audio" ? "无权访问音乐库" : "无权访问影视库");
+            return;
+        }
+        const auto& roots = (kind == "audio") ? musicRoots : videoRoots;
+        cJSON* root = cJSON_CreateArray();
+        for(const auto& p : roots) {
+            cJSON* item = cJSON_CreateObject();
+            cJSON_AddStringToObject(item, "path", p.c_str());
+            if(kind == "audio") {
+                cJSON_AddNumberToObject(item, "count", store.CountByRoot(p, "audio"));
+                cJSON_AddStringToObject(item, "kind", "audio");
+            } else {
+                const long long movies = store.CountByRoot(p, "movie");
+                const long long episodes = store.CountByRoot(p, "episode");
+                cJSON_AddNumberToObject(item, "count", movies + episodes);
+                cJSON_AddNumberToObject(item, "movies", movies);
+                cJSON_AddNumberToObject(item, "episodes", episodes);
+                cJSON_AddStringToObject(item, "kind", "video");
+            }
+            cJSON_AddItemToArray(root, item);
+        }
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
     if(path == "/api/videos/roots") {
         if(user.role != "admin") {
             SendError(response, 403, "仅管理员可管理库路径");
@@ -401,9 +447,15 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
     }
 
     if(path == "/api/videos/series") {
+        std::vector<std::string> seriesRoots;
+        if(!selectRoots(videoRoots, seriesRoots)) {
+            forbiddenRoot();
+            return;
+        }
         cJSON* root = cJSON_CreateArray();
         for(const auto& row : store.ListSeries(UrlDecode(QueryValue(query, "q")),
-                                                QueryInt(query, "limit", 200))) {
+                                                QueryInt(query, "limit", 200),
+                                                &seriesRoots)) {
             cJSON* node = cJSON_CreateObject();
             cJSON_AddStringToObject(node, "key", row.seriesKey.c_str());
             cJSON_AddStringToObject(node, "name", row.seriesName.c_str());
@@ -447,8 +499,13 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             SendError(response, 403, "无权访问影视库");
             return;
         }
+        std::vector<std::string> seriesRoots;
+        if(!selectRoots(videoRoots, seriesRoots)) {
+            forbiddenRoot();
+            return;
+        }
         const std::string key = UrlDecode(path.substr(std::string("/api/videos/series/").size()));
-        const auto episodes = store.ListEpisodes(key, &videoRoots);
+        const auto episodes = store.ListEpisodes(key, &seriesRoots);
         if(episodes.empty()) {
             SendError(response, 404, "series not found");
             return;
@@ -480,10 +537,15 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             return;
         }
         const std::string by = UrlDecode(QueryValue(query, "by"));
+        std::vector<std::string> albumRoots;
+        if(!selectRoots(musicRoots, albumRoots)) {
+            forbiddenRoot();
+            return;
+        }
         cJSON* root = cJSON_CreateArray();
         for(const auto& group : store.ListAudioGroups(by == "artist" ? "artist" : "album",
                                                       QueryInt(query, "limit", 200),
-                                                      &musicRoots)) {
+                                                      &albumRoots)) {
             cJSON* node = cJSON_CreateObject();
             cJSON_AddStringToObject(node, "key", group.key.c_str());
             cJSON_AddStringToObject(node, "name", group.key.c_str());
@@ -496,7 +558,7 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
                 long long total = 0;
                 auto items = store.List("audio", "", "title", 1, 0, total, group.key,
                                         by == "artist" ? group.key : std::string(),
-                                        &musicRoots);
+                                        &albumRoots);
                 if(!items.empty())
                     cJSON_AddNumberToObject(node, "coverId", static_cast<double>(items[0].id));
             }
@@ -512,8 +574,13 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             SendError(response, 403, "无权访问媒体库");
             return;
         }
+        std::vector<std::string> recentRoots;
+        if(!selectRoots(allRoots, recentRoots)) {
+            forbiddenRoot();
+            return;
+        }
         const auto items = store.ListRecent(QueryInt(query, "days", 30),
-                                            QueryInt(query, "limit", 24), &allRoots);
+                                            QueryInt(query, "limit", 24), &recentRoots);
         cJSON* root = cJSON_CreateArray();
         for(const auto& item : items)
             cJSON_AddItemToArray(root, VideoToJson(item));
@@ -527,8 +594,13 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             SendError(response, 403, "无权访问媒体库");
             return;
         }
+        std::vector<std::string> playedRoots;
+        if(!selectRoots(allRoots, playedRoots)) {
+            forbiddenRoot();
+            return;
+        }
         cJSON* root = cJSON_CreateArray();
-        for(const auto& item : store.ListPlayed(me, QueryInt(query, "limit", 40), &allRoots)) {
+        for(const auto& item : store.ListPlayed(me, QueryInt(query, "limit", 40), &playedRoots)) {
             cJSON* node = VideoToJson(item);
             CVideoStore::Progress progress;
             if(store.GetProgress(item.id, me, progress))
@@ -545,8 +617,13 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             SendError(response, 403, "无权访问媒体库");
             return;
         }
+        std::vector<std::string> continueRoots;
+        if(!selectRoots(allRoots, continueRoots)) {
+            forbiddenRoot();
+            return;
+        }
         cJSON* root = cJSON_CreateArray();
-        for(const auto& item : store.ListContinue(me, QueryInt(query, "limit", 20), &allRoots)) {
+        for(const auto& item : store.ListContinue(me, QueryInt(query, "limit", 20), &continueRoots)) {
             cJSON* node = VideoToJson(item);
             CVideoStore::Progress progress;
             if(store.GetProgress(item.id, me, progress))
@@ -819,6 +896,10 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             return;
         }
         listRoots = allRoots;
+    }
+    if(!selectRoots(listRoots, listRoots)) {
+        forbiddenRoot();
+        return;
     }
     long long total = 0;
     const auto items = store.List(kind, q, sort, QueryInt(query, "limit", 60),

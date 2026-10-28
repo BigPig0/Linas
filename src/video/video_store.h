@@ -119,6 +119,8 @@ public:
                                             const std::vector<int64_t>& ids);
 
     long long Count(const std::string& kind);
+    /** 某根目录下指定 kind 的条目数（kind 为空 = 全部）。 */
+    long long CountByRoot(const std::string& root, const std::string& kind);
 
 private:
     CDatabase m_db;
