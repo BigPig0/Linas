@@ -1089,6 +1089,7 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         if(fav == "1")      filter.favorite = 1;
         else if(fav == "0") filter.favorite = 0;
         filter.tag = UrlDecode(QueryValue(query, "tag"));
+        filter.dir = UrlDecode(QueryValue(query, "dir"));
         // 人物相册：?person=<id>；AI 标注：?ai=<kind>[:<label>]（label 可省略）
         filter.personId = QueryInt(query, "person", 0);
         const std::string ai = UrlDecode(QueryValue(query, "ai"));

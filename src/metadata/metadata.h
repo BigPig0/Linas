@@ -100,6 +100,7 @@ public:
         std::string orderBy = "time_desc";  // time_desc / time_asc / name / size_desc
         int         favorite = -1;          // -1 = 不限，1 = 仅收藏，0 = 仅未收藏
         std::string tag;                    // 非空 = 仅含该标签
+        std::string dir;                    // 非空 = 仅该目录（按路径分组用）
         std::string user;                   // 收藏/标签的归属用户（按用户隔离）
         int64_t     personId = 0;           // >0 = 仅该人物
         std::string aiKind;                 // 非空 = 仅含该 AI 标注类型

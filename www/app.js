@@ -21,6 +21,7 @@ const state = {
   mediaTag: '',           // 标签过滤
   filesShare: '',         // 文件页当前共享
   filesPath: '',          // 文件页当前相对路径
+  filesPathView: false,   // 文件页按路径卡片视图
   scrollPos: {}           // tab -> 切页前的 window.scrollY
 };
 const isAdmin = () => state.role === 'admin';
@@ -124,7 +125,7 @@ function esc(v) {
 /*==================== URL 状态（#tab?...）与滚动位置记忆 ====================*/
 const HASH_TABS = ['disks', 'shares', 'storage', 'video', 'music', 'media',
                    'files', 'backup', 'users', 'system', 'audit'];
-const ALBUM_BYS = ['date', 'day', 'place', 'type', 'format', 'person', 'object', 'scene'];
+const ALBUM_BYS = ['date', 'day', 'place', 'type', 'format', 'path', 'person', 'object', 'scene'];
 const MEDIA_ORDERS = ['time_desc', 'time_asc', 'name', 'size_desc'];
 
 /** 当前状态 → 可分享的 hash；媒体/文件页带上筛选与路径 */
@@ -1028,6 +1029,7 @@ function albumQuery(by, album, opts = {}) {
     q.set('kind', album === '1' ? 'image' : album === '2' ? 'video'
                    : album === '3' ? 'audio' : '');
   else if (by === 'format') q.set('format', album);
+  else if (by === 'path') q.set('dir', album);
   else if (by === 'person') q.set('person', album);
   else if (by === 'object' || by === 'scene' || by === 'label') q.set('ai', by + ':' + album);
   if (opts.fav) q.set('fav', '1');
@@ -1333,7 +1335,7 @@ async function renderMedia(panel, promise, opts = {}) {
       : '') +
     (isAdmin() ? '<button id="libsBtn">图库管理</button>' : '') +
     '<label class="albumsel">相册：<select id="albumBy">' +
-    ['date:按月', 'day:按日', 'place:按地点', 'type:按类型', 'format:按格式',
+    ['date:按月', 'day:按日', 'place:按地点', 'type:按类型', 'format:按格式', 'path:按路径',
      'person:按人物', 'object:按物体', 'scene:按场景']
       .map(o => { const [v, t] = o.split(':'); return `<option value="${v}"${v === by ? ' selected' : ''}>${t}</option>`; })
       .join('') +
@@ -2333,10 +2335,38 @@ async function renderFiles(panel) {
     '</select></label> ' +
     '<button id="filesUp">上一级</button> <button id="filesRefresh">刷新</button> ' +
     `<button id="filesTrash">${state.filesTrash ? '返回文件' : '回收站'}</button> ` +
+    `<button id="filesPathView">${state.filesPathView ? '列表视图' : '路径视图'}</button> ` +
     '<button id="filesLinks">分享链接</button> ' +
     (writable ? '<button id="filesMkdir">新建目录</button> ' +
       '<label class="upload" title="上传到当前目录">上传<input id="filesUpload" type="file" multiple hidden></label>' : '') +
     '<span class="muted">路径：' + crumb.join(' / ') + '</span></div>';
+
+  if (state.filesPathView) {
+    let cards = '<div class="vgrid">';
+    if (!state.filesPath) {
+      for (const r of shares) {
+        cards += `<figure class="vcard" data-share-root="${esc(r.key)}">` +
+          '<div class="noimg">📁</div><figcaption>' + esc(r.label) +
+          `<br><small>${r.kind === 'private' ? '私人空间' : (r.kind === 'netdisk' ? '网盘' : '共享')}</small>` +
+          '</figcaption></figure>';
+      }
+    } else if (data.error) {
+      cards += `<p class="error">${esc(data.error)}</p>`;
+    } else if (!data.entries.length) {
+      cards += '<p class="muted">空目录</p>';
+    } else {
+      for (const e of data.entries) {
+        const rel = joinRel(state.filesPath, e.name);
+        cards += `<figure class="vcard"${e.isDir ? ` data-dir="${esc(rel)}"` : ''}>` +
+          `<div class="noimg">${e.isDir ? '📁' : '📄'}</div><figcaption>${esc(e.name)}` +
+          `<br><small>${e.isDir ? '目录' : humanSize(e.size)}</small></figcaption></figure>`;
+      }
+    }
+    cards += '</div>';
+    panel.innerHTML = html + cards;
+    bindFiles(panel, writable);
+    return;
+  }
 
   if (data.error) {
     html += `<p class="error">${esc(data.error)}</p>`;
@@ -2371,6 +2401,13 @@ function bindFiles(panel, writable) {
     scrollPageTop();
     loadTab('files');
   };
+  panel.querySelectorAll('[data-share-root]').forEach(f => f.onclick = () => {
+    state.filesShare = f.dataset.shareRoot;
+    state.filesPath = '';
+    state.filesPathView = false;   // 进入选中的根目录，先显示列表
+    scrollPageTop();
+    loadTab('files');
+  });
   panel.querySelectorAll('[data-crumb]').forEach(a => a.onclick = (e) => {
     e.preventDefault();
     state.filesPath = a.dataset.crumb;
@@ -2394,6 +2431,11 @@ function bindFiles(panel, writable) {
   const trash = panel.querySelector('#filesTrash');
   if (trash) trash.onclick = () => {
     state.filesTrash = !state.filesTrash;
+    loadTab('files');
+  };
+  const pathView = panel.querySelector('#filesPathView');
+  if (pathView) pathView.onclick = () => {
+    state.filesPathView = !state.filesPathView;
     loadTab('files');
   };
   const links = panel.querySelector('#filesLinks');
