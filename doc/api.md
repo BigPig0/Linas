@@ -163,8 +163,9 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| GET | `/api/videos?kind=&q=&sort=&limit=&offset=&album=&artist=` | 登录 | 列表 `{total,items[]}`（含本人进度）；`kind=audio` 即音乐库 |
+| GET | `/api/videos?kind=&q=&sort=&limit=&offset=&album=&artist=&root=` | 登录 | 列表 `{total,items[]}`（含本人进度）；`kind=audio` 即音乐库；`root` 按路径过滤 |
 | GET | `/api/videos/status` | 登录 | `{scanning,progress,movies,episodes,roots}` |
+| GET | `/api/videos/paths?kind=video|audio` | 登录 | 当前用户可见的路径及条目数（按路径分类视图） |
 | GET | `/api/videos/roots` | 管理员 | 影视/音乐库路径 `{video:[],audio:[],videoAcl,audioAcl,scanning}` |
 | POST | `/api/videos/roots` | 管理员 | 修改库路径 `{video?:[],audio?:[]}`（目录须存在，最多各 64 个；页面保存后会触发重新扫描） |
 | POST | `/api/videos/rescan` | 登录 | 触发后台扫描（202；进行中 409） |
@@ -173,7 +174,7 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | GET | `/api/videos/series?q=&limit=` | 登录 | 剧集汇总（季数/集数/封面色） |
 | GET | `/api/videos/series/<key>` | 登录 | 某剧全部集（按季/集排序，含本人进度） |
 | GET | `/api/videos/series/poster?key=` | 登录 | 剧集封面 |
-| GET | `/api/videos/albums?by=album\|artist&limit=` | 登录 | 音乐专辑/歌手汇总（曲目数、封面） |
+| GET | `/api/videos/albums?by=album\|artist&limit=&root=` | 登录 | 音乐专辑/歌手汇总（曲目数、封面；可按路径过滤） |
 | GET | `/api/videos/recent?days=&limit=` | 登录 | 最近入库 |
 | GET | `/api/videos/continue?limit=` | 登录 | 继续观看（有进度、未看完） |
 | GET | `/api/videos/played?limit=` | 登录 | **最近播放**（按播放时间倒序，含已看完） |

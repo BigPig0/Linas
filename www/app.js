@@ -1673,7 +1673,7 @@ function bindMediaActions(panel, by) {
 
 /*==================== 影视库（Plex 式） ====================*/
 
-const videoState = { view: 'movie', q: '', series: '' };
+const videoState = { view: 'movie', q: '', series: '', rootPath: '' };
 
 function videoPosterUrl(item) {
   return item.hasPoster
@@ -1704,11 +1704,12 @@ async function renderVideos(panel) {
     (isAdmin() ? '<button id="vRoots">库路径</button>' : '') +
     '<button id="vScrape" title="从 TMDB / Bangumi 拉取片名、简介、评分与海报">刮削元数据</button>' +
     '<label class="albumsel">视图：<select id="vView">' +
-      ['movie:电影', 'series:剧集', 'continue:继续观看', 'played:最近播放', 'recent:最近添加']
+      ['movie:电影', 'series:剧集', 'path:按路径', 'continue:继续观看', 'played:最近播放', 'recent:最近添加']
         .map(o => { const [v, t] = o.split(':'); return `<option value="${v}"${v === videoState.view ? ' selected' : ''}>${t}</option>`; }).join('') +
     '</select></label>' +
     '<input id="vSearch" placeholder="搜索片名/剧名" value="' + (videoState.q || '') + '">' +
     (videoState.series ? '<button id="vBack">返回剧集列表</button>' : '') +
+    (videoState.rootPath ? '<button id="vRootBack">清除路径筛选</button>' : '') +
     '<span class="muted">' + (status.scanning
       ? `扫描中… ${status.progress}%` : `电影 ${status.movies} · 剧集 ${status.episodes} 集`) + '</span>' +
     '<span class="muted" id="vScrapeStatus"></span>' +
@@ -1739,7 +1740,8 @@ async function renderVideos(panel) {
 
   try {
     if (videoState.series) {
-      const data = await (await api('/api/videos/series/' + encodeURIComponent(videoState.series))).json();
+      const data = await (await api('/api/videos/series/' + encodeURIComponent(videoState.series) +
+        (videoState.rootPath ? '?root=' + encodeURIComponent(videoState.rootPath) : ''))).json();
       let list = '<h3>' + esc(data.name) + '</h3><div class="vlist">';
       for (const ep of (data.episodes || [])) {
         const pct = ep.durationMs > 0 && ep.positionMs > 0
@@ -1754,8 +1756,35 @@ async function renderVideos(panel) {
       return;
     }
 
+    if (videoState.view === 'path') {
+      if (!videoState.rootPath) {
+        const paths = await (await api('/api/videos/paths?kind=video')).json();
+        if (!paths.length) { body.innerHTML = '<p class="muted">暂无可见路径</p>'; return; }
+        body.innerHTML = '<div class="vgrid">' + paths.map(p => {
+          const name = String(p.path || '').split('/').filter(Boolean).pop() || p.path;
+          return `<figure class="vcard" data-path="${encodeURIComponent(p.path)}">` +
+            '<div class="noimg">📁</div><figcaption>' + esc(name) +
+            `<br><small>${esc(p.path)}</small><br><small>${p.movies || 0} 部电影 · ${p.episodes || 0} 集</small>` +
+            '</figcaption></figure>';
+        }).join('') + '</div>';
+        body.querySelectorAll('[data-path]').forEach(f => f.onclick = () => {
+          videoState.rootPath = decodeURIComponent(f.dataset.path);
+          renderVideos(panel);
+        });
+        return;
+      }
+      const data = await (await api('/api/videos?limit=200&root=' +
+        encodeURIComponent(videoState.rootPath))).json();
+      const items = data.items || [];
+      if (!items.length) { body.innerHTML = '<p class="muted">该路径暂无内容</p>'; return; }
+      body.innerHTML = '<div class="vgrid">' + items.map(videoCard).join('') + '</div>';
+      body.querySelectorAll('[data-vid]').forEach(f => f.onclick = () => openVideoPlayer(Number(f.dataset.vid)));
+      return;
+    }
+
     if (videoState.view === 'series') {
-      const rows = await (await api('/api/videos/series?q=' + encodeURIComponent(videoState.q || ''))).json();
+      const rows = await (await api('/api/videos/series?q=' + encodeURIComponent(videoState.q || '') +
+        (videoState.rootPath ? '&root=' + encodeURIComponent(videoState.rootPath) : ''))).json();
       if (!rows.length) { body.innerHTML = '<p class="muted">还没有剧集（或扫描未完成）</p>'; return; }
       let grid = '<div class="vgrid">';
       for (const r of rows) {
@@ -1778,6 +1807,8 @@ async function renderVideos(panel) {
     else if (videoState.view === 'played') url = '/api/videos/played?limit=60';
     else if (videoState.view === 'recent') url = '/api/videos/recent?days=30&limit=40';
     else url = '/api/videos?kind=movie&limit=120&q=' + encodeURIComponent(videoState.q || '');
+    if (videoState.rootPath)
+      url += '&root=' + encodeURIComponent(videoState.rootPath);
     const data = await (await api(url)).json();
     const items = Array.isArray(data) ? data : (data.items || []);
     if (!items.length) {
@@ -1945,8 +1976,11 @@ function bindVideosToolbar(panel) {
   if (view) view.onchange = () => {
     videoState.view = view.value;
     videoState.series = '';
+    videoState.rootPath = '';
     renderVideos(panel);
   };
+  const rootBack = panel.querySelector('#vRootBack');
+  if (rootBack) rootBack.onclick = () => { videoState.rootPath = ''; renderVideos(panel); };
   const search = panel.querySelector('#vSearch');
   if (search) {
     const apply = async () => {
@@ -2094,26 +2128,51 @@ function closeVideoPlayer() {
 
 /*==================== 音乐库 ====================*/
 
-const musicState = { by: 'album', key: '', q: '' };
+const musicState = { by: 'album', key: '', q: '', path: '' };
 
 async function renderMusic(panel) {
   let html = '<div class="toolbar">' +
     '<button id="mRescan" title="重新扫描影视/音乐库">重新扫描</button>' +
     (isAdmin() ? '<button id="mRoots">库路径</button>' : '') +
     '<label class="albumsel">分组：<select id="mBy">' +
-      ['album:按专辑', 'artist:按歌手'].map(o => {
+      ['album:按专辑', 'artist:按歌手', 'path:按路径'].map(o => {
         const [v, t] = o.split(':');
         return `<option value="${v}"${v === musicState.by ? ' selected' : ''}>${t}</option>`;
       }).join('') +
     '</select></label>' +
     '<input id="mSearch" placeholder="搜索歌名/歌手/专辑" value="' + (musicState.q || '') + '">' +
-    (musicState.key ? '<button id="mBack">返回列表</button>' : '') +
+    (musicState.key || musicState.path ? '<button id="mBack">返回' + (musicState.key ? '列表' : '路径') + '</button>' : '') +
     '</div>';
+
+  if (musicState.by === 'path' && !musicState.path) {
+    panel.innerHTML = html + '<div id="mBody">' + loadingSkeleton('music') + '</div>';
+    bindMusicToolbar(panel);
+    const body = panel.querySelector('#mBody');
+    let paths = [];
+    try { paths = await (await api('/api/videos/paths?kind=audio')).json(); }
+    catch (e) { body.innerHTML = '<p class="error">加载失败：' + e + '</p>'; return; }
+    if (!paths.length) { body.innerHTML = '<p class="muted">暂无可见音乐路径</p>'; return; }
+    body.innerHTML = '<div class="vgrid">' + paths.map(p => {
+      const name = String(p.path || '').split('/').filter(Boolean).pop() || p.path;
+      return `<figure class="vcard" data-mpath="${encodeURIComponent(p.path)}">` +
+        '<div class="noimg">🎵</div><figcaption>' + esc(name) +
+        `<br><small>${esc(p.path)}</small><br><small>${p.count || 0} 首</small>` +
+        '</figcaption></figure>';
+    }).join('') + '</div>';
+    body.querySelectorAll('[data-mpath]').forEach(f => f.onclick = () => {
+      musicState.path = decodeURIComponent(f.dataset.mpath);
+      musicState.by = 'album';
+      musicState.key = '';
+      renderMusic(panel);
+    });
+    return;
+  }
 
   if (musicState.key) {
     const q = new URLSearchParams({ kind: 'audio', limit: '300' });
     if (musicState.by === 'artist') q.set('artist', musicState.key);
     else q.set('album', musicState.key);
+    if (musicState.path) q.set('root', musicState.path);
     panel.innerHTML = html + '<div id="mBody">' + loadingSkeleton('music') + '</div>';
     bindMusicToolbar(panel);
     const body = panel.querySelector('#mBody');
@@ -2140,7 +2199,8 @@ async function renderMusic(panel) {
   bindMusicToolbar(panel);
   const body = panel.querySelector('#mBody');
   let groups = [];
-  try { groups = await (await api('/api/videos/albums?by=' + musicState.by)).json(); }
+  try { groups = await (await api('/api/videos/albums?by=' + musicState.by +
+      (musicState.path ? '&root=' + encodeURIComponent(musicState.path) : ''))).json(); }
   catch (e) { body.innerHTML = '<p class="error">加载失败：' + e + '</p>'; return; }
   if (!groups.length) {
     body.innerHTML = '<p class="muted">音乐库为空。' +
@@ -2174,13 +2234,14 @@ function bindMusicToolbar(panel) {
     setTimeout(() => renderMusic(panel), 2000);
   };
   const by = panel.querySelector('#mBy');
-  if (by) by.onchange = () => { musicState.by = by.value; musicState.key = ''; renderMusic(panel); };
+  if (by) by.onchange = () => { musicState.by = by.value; musicState.key = ''; musicState.path = ''; renderMusic(panel); };
   const search = panel.querySelector('#mSearch');
   if (search) {
     const apply = () => {
       musicState.q = String(search.value || '').trim();
       if (musicState.q) {
-        api('/api/videos?kind=audio&limit=300&q=' + encodeURIComponent(musicState.q))
+        api('/api/videos?kind=audio&limit=300&q=' + encodeURIComponent(musicState.q) +
+              (musicState.path ? '&root=' + encodeURIComponent(musicState.path) : ''))
           .then(r => r.json()).then(data => {
             const body = panel.querySelector('#mBody');
             const items = data.items || [];
@@ -2203,7 +2264,11 @@ function bindMusicToolbar(panel) {
     search.onkeydown = (e) => { if (e.key === 'Enter') apply(); };
   }
   const back = panel.querySelector('#mBack');
-  if (back) back.onclick = () => { musicState.key = ''; renderMusic(panel); };
+  if (back) back.onclick = () => {
+    if (musicState.key) musicState.key = '';
+    else { musicState.path = ''; musicState.by = 'path'; }
+    renderMusic(panel);
+  };
 }
 
 /*==================== 文件管理器（按共享） ====================*/

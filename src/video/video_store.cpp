@@ -609,6 +609,14 @@ std::map<int64_t, CVideoStore::Progress> CVideoStore::ProgressFor(
     return out;
 }
 
+long long CVideoStore::CountByRoot(const std::string& root, const std::string& kind) {
+    std::string where = "root='" + Escape(root) + "'";
+    if(!kind.empty())
+        where += " AND kind='" + Escape(kind) + "'";
+    auto r = m_db.Query("SELECT COUNT(*) FROM video_items WHERE " + where + ";");
+    return (r != nullptr && r->Next()) ? r->GetInt64(1) : 0;
+}
+
 long long CVideoStore::Count(const std::string& kind) {
     std::string where = "1=1";
     if(!kind.empty())
