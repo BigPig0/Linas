@@ -2357,7 +2357,7 @@ async function renderFiles(panel) {
     } else {
       for (const e of data.entries) {
         const rel = joinRel(state.filesPath, e.name);
-        cards += `<figure class="vcard"${e.isDir ? ` data-dir="${esc(rel)}"` : ''}>` +
+        cards += `<figure class="vcard"${e.isDir ? ` data-dir="${esc(rel)}"` : ` data-file="${esc(rel)}"`}>` +
           `<div class="noimg">${e.isDir ? '📁' : '📄'}</div><figcaption>${esc(e.name)}` +
           `<br><small>${e.isDir ? '目录' : humanSize(e.size)}</small></figcaption></figure>`;
       }
@@ -2401,6 +2401,10 @@ function bindFiles(panel, writable) {
     scrollPageTop();
     loadTab('files');
   };
+  panel.querySelectorAll('[data-file]').forEach(f => f.onclick = () => {
+    location.href = fileApiUrl('/api/files/download', state.filesShare, f.dataset.file) +
+      '&ticket=' + encodeURIComponent(state.ticket || '');
+  });
   panel.querySelectorAll('[data-share-root]').forEach(f => f.onclick = () => {
     state.filesShare = f.dataset.shareRoot;
     state.filesPath = '';
