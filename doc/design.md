@@ -4,8 +4,8 @@
 > 本文描述 Linas（Lithium NAS）重新设计后的系统结构、分层、模块划分与
 > 约定，并记录各子系统的实现细节（与代码同步维护）。
 > 当前自动化回归：`bash scripts/ci.sh`（uvnetplus 147 + Linas 单测 167 +
-> e2e 451 + 通知 8 + 前端冒烟 12 页 + 前端交互 237 项 + 接口文档 117/117；
-> 覆盖率 13478/18948 = 71.1%）。
+> e2e 453 + 通知 8 + 前端冒烟 12 页 + 前端交互 237 项 + 接口文档 117/117；
+> 覆盖率 13528/18953 = 71.4%）。
 
 ## 1. 背景与目标
 
@@ -912,6 +912,8 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   * 收藏/标签同样校验图库权限。
 - 用户可见范围：自建相册（lib 0）对所有登录用户；外部图库默认**仅管理员**，
   `POST /api/media/libs/<id>/users` 授权后普通用户才能看到/读取。
+- 前端：相册页「相册」下拉新增「按路径」，按媒体文件的真实目录分组，点入后用 `dir` 过滤；
+  文件页新增「路径视图」，以卡片列出所有可见根目录和当前目录下的子目录/文件，可切回列表视图。
 - 前端：相册页「图库」下拉（全部 / 我的相册 / 已授权库）；管理员「图库管理」弹窗支持
   登记目录、查看条目数、逐个授权、删除索引（并明确提示磁盘文件不受影响）。
 
@@ -1232,7 +1234,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - `SendJson/SendBinary/SendHtml` 与流式响应（文件 Range、转码、字幕、ZIP、301）
   都显式追加安全头；`SetSecurityHeaders()` 在请求入口兜底（覆盖 `/metrics` 与 HTTP/2）。
 - 自动化：`scripts/check_csp.py` 静态检查内联脚本/事件与头定义；e2e 校验首页/JSON
-  的 nosniff/DENY/Referrer/CSP（当前 451 项）。
+  的 nosniff/DENY/Referrer/CSP（当前 453 项）。
 
 ### Web 深色主题
 
@@ -1452,7 +1454,7 @@ cmake --build build/Linas      # 不加 -j
   + `api_server_files.cpp`（文件管理器/回收站/分享链接/公开页）
   + `api_server_admin.cpp`（用户/会话/Token/2FA/设置/审计/系统/存储/备份），
   共用助手抽到 `api_server_util.h`（全部 inline）。
-  拆分是纯结构改动：函数集合与行为不变，由 451 项 e2e 与前端冒烟守住。
+  拆分是纯结构改动：函数集合与行为不变，由 453 项 e2e 与前端冒烟守住。
 - **前端冒烟（`scripts/frontend_smoke.js`）**：在 Node 里用最小 DOM/网络桩加载
   `www/app.js` 并逐页渲染（磁盘/存储/相册/影视/音乐/文件/回收站/共享/系统/审计/
   备份/用户），任何未声明变量或渲染期异常都会让 CI 失败。
@@ -1512,8 +1514,8 @@ cmake --build build/Linas      # 不加 -j
 ## 11. 路线图与待办（2026-10-26）
 
 > 当前自动化回归：`bash scripts/ci.sh`（uvnetplus 147 用例 + Linas 单测 167 +
-> e2e 451 项 + 通知 8 项 + 前端冒烟 12 页 + 前端交互 237 项 + 接口文档 117/117；
-> 覆盖率 13478/18948 = 71.1%）。
+> e2e 453 项 + 通知 8 项 + 前端冒烟 12 页 + 前端交互 237 项 + 接口文档 117/117；
+> 覆盖率 13528/18953 = 71.4%）。
 
 ### 11.1 已完成（摘要）
 
@@ -1538,7 +1540,7 @@ cmake --build build/Linas      # 不加 -j
   抓住未声明变量这类只在浏览器暴露的缺陷）、
   pre-push 钩子、GitHub Actions 模板、systemd 与安装脚本、schema 版本、
   首次启动引导、`doc/api.md` 与覆盖校验、SMB e2e（impacket）均已落地。
-  覆盖率统计与硬门禁（`scripts/coverage.sh`：合计 ≥55%、单文件 ≥20%，当前 71.1%，
+  覆盖率统计与硬门禁（`scripts/coverage.sh`：合计 ≥55%、单文件 ≥20%，当前 71.4%，
   无 <30% 文件；`--no-gate` 仅报告）、发行包（`scripts/package.sh`）、前端静态一致性
   检查均已落地；GitHub Actions 每周一 03:00 UTC 定时跑覆盖率并归档 HTML 报告。
 - **媒体**：扫描/识别/EXIF/时长/缩略图（含 HEIC·AVIF）/8 种相册（月/日/地点/类型/格式/人物/物体/场景）/地点反查/原文件 Range/

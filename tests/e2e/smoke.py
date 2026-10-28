@@ -675,6 +675,15 @@ def main():
                   "EXIF GPS 已解析（%.2f, %.2f）" % (exif_item.get("latitude") or 0,
                                                     exif_item.get("longitude") or 0))
 
+        # ---- 相册按路径分组 ----
+        code, body, _ = http("GET", base + "/api/media/albums?by=path", token=token)
+        path_albums = json.loads(body) if code == 200 else []
+        media_root = os.path.abspath(media)
+        check(any(a.get("key") == media_root for a in path_albums),
+              "相册按路径分类")
+        code, body, _ = http("GET", base + "/api/media?dir=" +
+                             urllib.parse.quote(media_root) + "&limit=20", token=token)
+        check(code == 200 and isinstance(json.loads(body), list), "相册按路径过滤")
         # ---- 媒体批量操作（多选：收藏/标签；逐项校验权限）----
         batch_paths = [m["path"] for m in media_list if m.get("path")][:2]
         check(len(batch_paths) == 2, "媒体列表可用于批量操作")

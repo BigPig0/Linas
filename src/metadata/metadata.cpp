@@ -1281,6 +1281,8 @@ std::string BuildWhere(const CMetadataStore::Query& query, DbBackend backend) {
     if(!query.tag.empty())
         where += " AND path IN (SELECT path FROM media_tags WHERE tag='"
                  + Escape(query.tag) + "' AND user_name IN ('" + Escape(query.user) + "',''))";
+    if(!query.dir.empty())
+        where += " AND SUBSTR(path,1,LENGTH(path)-LENGTH(name)-1)='" + Escape(query.dir) + "'";
     if(!query.libs.empty()) {
         std::string in;
         for(int64_t libId : query.libs) {
@@ -1369,7 +1371,7 @@ std::string QueryKey(const CMetadataStore::Query& q) {
                       + std::to_string(q.latMin) + "," + std::to_string(q.latMax) + ","
                       + std::to_string(q.lonMin) + "," + std::to_string(q.lonMax) + "|"
                       + std::to_string(q.favorite) + "|" + q.tag + "|" + q.user + "|"
-                      + std::to_string(q.personId) + "|" + q.aiKind + ":" + q.aiLabel + "|";
+                      + q.dir + "|" + std::to_string(q.personId) + "|" + q.aiKind + ":" + q.aiLabel + "|";
     for(int64_t lib : q.libs)
         key += std::to_string(lib) + ",";
     return key;
@@ -1421,6 +1423,8 @@ std::vector<CMetadataStore::Album> CMetadataStore::ListAlbums(
         expr = sql.IsSqlite() ? "CAST(kind AS TEXT)" : "CAST(kind AS CHAR)";
     else if(by == "format")
         expr = "format";
+    else if(by == "path")
+        expr = "SUBSTR(path,1,LENGTH(path)-LENGTH(name)-1)";
     else
         return albums;                 // 未知分组方式
 
@@ -1448,7 +1452,7 @@ std::vector<CMetadataStore::Album> CMetadataStore::ListAlbums(
     }
     const std::string order = (by == "place" || by == "format")
                                   ? "c DESC, grp ASC"
-                                  : (by == "type" ? "grp ASC" : "grp DESC");
+                                  : ((by == "type" || by == "path") ? "grp ASC" : "grp DESC");
     const std::string groupSql =
         "SELECT " + expr + " AS grp, COUNT(*) AS c, MIN(" + kTimeExpr + ") AS tmin,"
         " MAX(" + kTimeExpr + ") AS tmax"
