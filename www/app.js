@@ -1776,9 +1776,8 @@ async function renderVideos(panel) {
   try { status = await (await api('/api/videos/status')).json(); } catch (e) { /* 忽略 */ }
 
   let html = '<div class="toolbar">' +
-    settingsButton('video') +
+    (isAdmin() ? '<button data-roots="video" title="库路径与刮削设置">⚙ 设置</button>' : '') +
     '<button id="vRescan">重新扫描</button>' +
-    (isAdmin() ? '<button id="vRoots">库路径</button>' : '') +
     '<button id="vScrape" title="从 TMDB / Bangumi 拉取片名、简介、评分与海报">刮削元数据</button>' +
     '<label class="albumsel">视图：<select id="vView">' +
       ['movie:电影', 'series:剧集', 'path:按路径', 'continue:继续观看', 'played:最近播放', 'recent:最近添加']
@@ -1794,8 +1793,8 @@ async function renderVideos(panel) {
 
   if (!status.roots) {
     panel.innerHTML = html + '<p>影视库还没有配置根目录。' +
-      (isAdmin() ? '请点击上方「库路径」添加一个或多个目录。'
-                 : '请联系管理员在「库路径」中配置。') + '</p>';
+      (isAdmin() ? '请点击上方「设置」添加一个或多个目录。'
+                 : '请联系管理员在「设置」中配置。') + '</p>';
     bindVideosToolbar(panel);
     return;
   }
@@ -1908,22 +1907,39 @@ async function openRootsDialog(kind) {
   let data = { video: [], audio: [] };
   try { data = await (await api('/api/videos/roots')).json(); }
   catch (e) { notify('读取库路径失败：' + e); return; }
+  let settings = {};
+  if (isVideo) {
+    try { settings = await (await api('/api/settings')).json(); }
+    catch (e) { settings = {}; }
+  }
   let paths = (isVideo ? data.video : data.audio).slice();
   const other = (isVideo ? data.audio : data.video).slice();
   let aclMap = (isVideo ? data.videoAcl : data.audioAcl) || {};
+  // 影视页唯一的「设置」按钮打开此弹窗：库路径 + 元数据刮削在同一处
+  let metaHtml = '';
+  if (isVideo) {
+    let rows = '';
+    for (const field of SETTINGS_SPECS.video.fields)
+      rows += `<tr><td>${esc(field.label)}</td><td>${settingsFieldHtml(field, settings)}</td></tr>`;
+    metaHtml = '<h3 class="roots-meta-title">元数据刮削</h3>' +
+      '<table><tbody>' + rows + '</tbody></table>' +
+      '<p class="muted">保存后立即热应用；扫描到新片目时按此配置刮削。</p>' +
+      '<button id="rootsMetaSave" type="button">保存刮削设置</button>';
+  }
   const dlg = document.createElement('div');
   dlg.id = 'rootsDialog';
   dlg.className = 'modal';
   dlg.innerHTML = '<div class="modal-box wide roots-form">' +
-    `<h3>${isVideo ? '影视库路径' : '音乐库路径'}</h3>` +
-    '<p class="muted">可以添加多个目录；每行一个绝对路径，例如 /mnt/media/movies。' +
+    `<h3>${isVideo ? '影视设置' : '音乐库设置'}</h3>` +
+    '<p class="muted">库路径可以添加多个目录；每行一个绝对路径，例如 /mnt/media/movies。' +
     '删除后点击保存生效。</p>' +
     '<div id="rootsList" class="roots-list"></div>' +
     '<label>添加路径（每行一个）' +
       '<textarea id="rootsInput" rows="2" placeholder="/mnt/media/movies"></textarea>' +
     '</label>' +
+    metaHtml +
     '<p id="rootsError" class="error roots-error"></p>' +
-    '<div class="modal-actions"><button id="rootsCancel" type="button">取消</button>' +
+    '<div class="modal-actions"><button id="rootsCancel" type="button">关闭</button>' +
       '<button id="rootsAdd" type="button">添加</button>' +
       '<button id="rootsSave" type="button" class="primary">保存并重新扫描</button>' +
     '</div></div>';
@@ -2014,13 +2030,32 @@ async function openRootsDialog(kind) {
     }
   };
   dlg.querySelector('#rootsSave').onclick = save;
+  const metaSave = dlg.querySelector('#rootsMetaSave');
+  if (metaSave) metaSave.onclick = async () => {
+    if (errorEl) errorEl.textContent = '';
+    const payload = {};
+    for (const field of SETTINGS_SPECS.video.fields) {
+      const el = dlg.querySelector('[id="settings_' + field.key + '"]');
+      if (!el) continue;
+      if (field.type === 'checkbox') payload[field.key] = el.checked ? 1 : 0;
+      else if (field.type === 'number') payload[field.key] = parseInt(el.value, 10) || 0;
+      else payload[field.key] = el.value;
+    }
+    try {
+      const r = await (await api('/api/settings', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })).json();
+      notify('刮削设置已应用：' + ((r.applied || []).join(', ') || 'ok'));
+    } catch (e) {
+      if (errorEl) errorEl.textContent = '刮削设置保存失败：' + e;
+      else notify('刮削设置保存失败：' + e);
+    }
+  };
   render();
   if (inputEl && inputEl.focus) inputEl.focus();
 }
 
 function bindVideosToolbar(panel) {
-  const roots = panel.querySelector('#vRoots');
-  if (roots) roots.onclick = () => openRootsDialog('video');
+  panel.querySelectorAll('[data-roots]').forEach(b => b.onclick = () => openRootsDialog(b.dataset.roots));
   const scan = panel.querySelector('#vRescan');
   if (scan) scan.onclick = async () => {
     try {
@@ -2209,8 +2244,8 @@ const musicState = { by: 'album', key: '', q: '', path: '' };
 
 async function renderMusic(panel) {
   let html = '<div class="toolbar">' +
+    (isAdmin() ? '<button data-roots="audio" title="音乐库路径">⚙ 设置</button>' : '') +
     '<button id="mRescan" title="重新扫描影视/音乐库">重新扫描</button>' +
-    (isAdmin() ? '<button id="mRoots">库路径</button>' : '') +
     '<label class="albumsel">分组：<select id="mBy">' +
       ['album:按专辑', 'artist:按歌手', 'path:按路径'].map(o => {
         const [v, t] = o.split(':');
@@ -2302,8 +2337,7 @@ async function renderMusic(panel) {
 }
 
 function bindMusicToolbar(panel) {
-  const roots = panel.querySelector('#mRoots');
-  if (roots) roots.onclick = () => openRootsDialog('audio');
+  panel.querySelectorAll('[data-roots]').forEach(b => b.onclick = () => openRootsDialog(b.dataset.roots));
   const rescan = panel.querySelector('#mRescan');
   if (rescan) rescan.onclick = async () => {
     try { await api('/api/videos/rescan', { method: 'POST' }); notify('已开始扫描'); }
@@ -4499,20 +4533,71 @@ function bindBackupToolbar(panel, tasks, verifies) {
   });
 }
 
-/** 逗号分隔的组/用户输入（空 = 不限制）。 */
-function splitAclList(text) {
-  return String(text || '').split(/[,，;；]+/).map(x => x.trim()).filter(Boolean);
-}
-
+/**
+ * 统一的 ACL 勾选编辑：用户组 + 用户 checkbox（功能权限 / 影视音乐路径共用）。
+ * 都不勾 = 不限（所有登录用户可用）；管理员始终可用。
+ */
 async function editAcl(title, acl) {
   const a = acl || {};
-  const groupText = await modalPrompt(title + '\n允许的组（逗号分隔，空 = 不限）',
-    (a.groups || []).join(','));
-  if (groupText === null) return null;
-  const userText = await modalPrompt(title + '\n允许的用户（逗号分隔，空 = 不限）',
-    (a.users || []).join(','));
-  if (userText === null) return null;
-  return { groups: splitAclList(groupText), users: splitAclList(userText) };
+  let groups = [];
+  let users = [];
+  try { groups = await (await api('/api/groups')).json(); } catch (e) { groups = []; }
+  try { users = await (await api('/api/users')).json(); } catch (e) { users = []; }
+  const selGroups = new Set(a.groups || []);
+  const selUsers = new Set(a.users || []);
+  const checks = (values, cls, selected) => {
+    if (!values.length) return '';
+    return '<div class="share-users">' + values.map(v =>
+      `<label class="share-check"><input class="${cls}" type="checkbox" value="${esc(v)}"` +
+      `${selected.has(v) ? ' checked' : ''}> ${esc(v)}</label>`).join('') + '</div>';
+  };
+  const groupHtml = groups.length
+    ? checks(groups.map(g => g.name), 'aclGroup', selGroups)
+    : '<label>允许的组（逗号分隔，空 = 不限）' +
+      `<input id="aclGroups" value="${esc((a.groups || []).join(','))}" placeholder="user,guest"></label>`;
+  const userHtml = users.length
+    ? checks(users.map(u => u.name), 'aclUser', selUsers)
+    : '<label>允许的用户（逗号分隔，空 = 不限）' +
+      `<input id="aclUsers" value="${esc((a.users || []).join(','))}" placeholder="alice,bob"></label>`;
+  return new Promise((resolve) => {
+    const dlg = document.createElement('div');
+    dlg.id = 'aclDialog';
+    dlg.className = 'modal';
+    dlg.innerHTML = '<div class="modal-box wide share-form"><h3>' + esc(title) + '</h3>' +
+      '<p class="muted">勾选允许访问的用户组或用户；都不勾 = 不限（所有登录用户可用），' +
+      '管理员始终可用。</p>' +
+      '<p class="muted">用户组</p>' + groupHtml +
+      '<p class="muted">用户</p>' + userHtml +
+      '<div class="modal-actions"><button id="aclCancel" type="button">取消</button>' +
+      '<button id="aclSave" type="button" class="primary">保存</button></div></div>';
+    document.body.appendChild(dlg);
+    dlg.style.display = 'flex';
+    let done = false;
+    const finish = (value) => {
+      if (done) return;
+      done = true;
+      openModalCount = Math.max(0, openModalCount - 1);
+      dlg.style.display = 'none';
+      if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
+      resolve(value);
+    };
+    const split = (id) => {
+      const el = dlg.querySelector('#' + id);
+      const text = el && el.value ? el.value : '';
+      return text.split(/[,，;；]+/).map(x => x.trim()).filter(Boolean);
+    };
+    dlg.querySelector('#aclSave').onclick = () => {
+      const gb = Array.from(dlg.querySelectorAll('.aclGroup'));
+      const ub = Array.from(dlg.querySelectorAll('.aclUser'));
+      finish({
+        groups: gb.length ? gb.filter(b => b.checked).map(b => b.value) : split('aclGroups'),
+        users: ub.length ? ub.filter(b => b.checked).map(b => b.value) : split('aclUsers'),
+      });
+    };
+    dlg.querySelector('#aclCancel').onclick = () => finish(null);
+    dlg.onclick = (e) => { if (e.target === dlg) finish(null); };
+    openModalCount++;
+  });
 }
 
 async function saveResourceAcl(feature, resource, acl) {

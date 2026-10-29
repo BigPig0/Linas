@@ -135,6 +135,7 @@ const DEFAULT_BODIES = {
   '/api/trash': { entries: [], enabled: true, writable: true },
   '/api/shares': [],
   '/api/users': [],
+  '/api/groups': [],
   '/api/sessions': [],
   '/api/system': { app: 'linas-web', version: '0.1.0', uptime: 1, modules: [] },
   '/api/settings': { media: {}, storage: {}, web: {}, auth: {} },
@@ -795,6 +796,9 @@ async function caseRootsDialog() {
      && dlg.innerHTML.indexOf('id="rootsAdd"') >= 0
      && dlg.innerHTML.indexOf('id="rootsSave"') >= 0,
      '库路径弹窗包含列表、添加输入与保存按钮');
+  ok(dlg.innerHTML.indexOf('id="rootsMetaSave"') >= 0
+     && dlg.innerHTML.indexOf('元数据刮削') >= 0,
+     '影视设置弹窗同时包含元数据刮削设置');
   const input = dlg.querySelector('#rootsInput');
   input.value = '/srv/videos2\n/srv/videos3';
   dlg.querySelector('#rootsAdd').onclick();
@@ -804,6 +808,43 @@ async function caseRootsDialog() {
      '库路径支持一次添加多个目录');
   dlg.querySelector('#rootsCancel').onclick();
   await p;
+
+  const p2 = context.openRootsDialog('audio');
+  await tick();
+  const dlg2 = body.children[body.children.length - 1];
+  ok(dlg2 && dlg2.innerHTML.indexOf('id="rootsMetaSave"') < 0,
+     '音乐设置弹窗不显示刮削设置');
+  dlg2.querySelector('#rootsCancel').onclick();
+  await p2;
+}
+
+async function caseEditAcl() {
+  console.log('权限勾选编辑');
+  route('GET', '/api/groups', () => makeResponse([{ name: 'admin' }, { name: 'user' }]));
+  route('GET', '/api/users', () => makeResponse([{ name: 'alice' }, { name: 'bob' }]));
+  const p = context.editAcl('影视库路径权限：/srv/videos',
+                           { groups: ['user'], users: ['alice'] });
+  await tick();
+  const body = context.document.body;
+  const dlg = body.children[body.children.length - 1];
+  ok(dlg && dlg.innerHTML.indexOf('class="aclGroup"') >= 0
+     && dlg.innerHTML.indexOf('class="aclUser"') >= 0,
+     '权限编辑使用用户组/用户 checkbox');
+  ok(dlg.innerHTML.indexOf('id="aclGroups"') < 0 && dlg.innerHTML.indexOf('id="aclUsers"') < 0,
+     '权限编辑不再使用文本输入框');
+  ok(dlg.innerHTML.indexOf('value="user" checked') >= 0
+     && dlg.innerHTML.indexOf('value="alice" checked') >= 0,
+     '权限编辑回填已勾选组/用户');
+  dlg.querySelectorAll = (sel) => {
+    if (sel === '.aclGroup') return [{ checked: true, value: 'user' }];
+    if (sel === '.aclUser') return [{ checked: true, value: 'alice' },
+                                    { checked: true, value: 'bob' }];
+    return [];
+  };
+  dlg.querySelector('#aclSave').onclick();
+  const acl = await p;
+  ok(acl && acl.groups.join(',') === 'user' && acl.users.join(',') === 'alice,bob',
+     '权限勾选结果提交为 groups/users');
 }
 
 async function caseUploadAndSwipe() {
@@ -1177,6 +1218,7 @@ function caseMediaCaption() {
   await caseNotifyAndConfirm();
   await caseBackupVerify();
   await caseRootsDialog();
+  await caseEditAcl();
   await caseShareForm();
   await caseUploadAndSwipe();
   await caseMediaMultiSelect();
