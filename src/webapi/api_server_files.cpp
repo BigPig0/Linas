@@ -136,8 +136,7 @@ bool CApiServer::ResolveSharePath(const User& user, const std::string& shareName
     CConfig::Reload();                          // 以磁盘配置为准（在线编辑后即时生效）
     bool found = false;
     if(shareName == "@private") {
-        // 私人空间：<usersRoot>/<用户名>，只有本人能访问（其他人连根都看不到）
-        const std::string usersRoot = CConfig::Get("Files", "usersRoot", "./users");
+        // 私人空间：<网盘根>/.users/<用户名>（根路径下自动生成），只有本人能访问
         bool safe = !user.name.empty() && user.name != "." && user.name != "..";
         for(char c : user.name) {
             const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
@@ -147,12 +146,12 @@ bool CApiServer::ResolveSharePath(const User& user, const std::string& shareName
                 break;
             }
         }
-        if(usersRoot.empty() || !safe) {
-            SendError(response, 403, "私人空间不可用（用户名为空/含非法字符，或未配置 [Files] usersRoot）");
+        if(!safe) {
+            SendError(response, 403, "私人空间不可用（用户名含非法字符）");
             return false;
         }
         share.name = "@private";
-        share.path = (fs::path(usersRoot) / user.name).string();
+        share.path = (fs::path(FilesRoot()) / ".users" / user.name).string();
         share.protocol = "webdav";
         share.readUsers.push_back(user.name);
         if(CConfig::GetBool("Files", "writable", true))
@@ -162,10 +161,9 @@ bool CApiServer::ResolveSharePath(const User& user, const std::string& shareName
         found = true;
     }
     if(!found && (shareName.empty() || shareName == "@files")) {
-        // 网盘：与「共享」是两套东西 —— 单一根目录（[Files] root），任意登录用户可读写，
-        // 上传时由用户自己选择/新建子目录。
+        // 网盘公共空间：单一根目录（[Files] root）；私人空间在 <root>/.users 下
         share.name = "@files";
-        share.path = CConfig::Get("Files", "root", "./files");
+        share.path = FilesRoot();
         share.protocol = "webdav";
         share.readUsers.push_back(user.name);
         if(CConfig::GetBool("Files", "writable", true))
@@ -173,6 +171,18 @@ bool CApiServer::ResolveSharePath(const User& user, const std::string& shareName
         std::error_code mkEc;
         fs::create_directories(share.path, mkEc);
         found = true;
+    }
+    if(!found && shareName.rfind("@lib:", 0) == 0) {
+        // 本地库：管理员在文件页设置中登记的本地目录（只读浏览）
+        const int index = std::atoi(shareName.c_str() + 5);
+        const std::vector<std::string> libs = FilesLibraries();
+        if(index >= 0 && index < static_cast<int>(libs.size())) {
+            share.name = shareName;
+            share.path = libs[static_cast<size_t>(index)];
+            share.protocol = "webdav";
+            share.readUsers.push_back(user.name);   // 所有登录用户只读
+            found = true;
+        }
     }
     if(!found) {
         for(const auto& item : ParseSharesFromConfig()) {
@@ -201,6 +211,14 @@ bool CApiServer::ResolveSharePath(const User& user, const std::string& shareName
     std::string rel = relPath;
     while(!rel.empty() && rel.front() == '/')
         rel.erase(rel.begin());
+    // 公共空间不得进入私人空间目录（<root>/.users 只经 @private 访问）
+    if(share.name == "@files") {
+        const std::string first = rel.substr(0, rel.find('/'));
+        if(first == ".users") {
+            SendError(response, 403, "forbidden");
+            return false;
+        }
+    }
     std::error_code ec;
     const fs::path root = fs::weakly_canonical(fs::path(share.path), ec);
     if(ec) {
@@ -270,10 +288,13 @@ void CApiServer::HandleFiles(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
             const bool isDir = entry.is_directory(itemEc);
             if(!isDir && !entry.is_regular_file(itemEc))
                 continue;                              // 跳过符号链接/设备等
-            if(entry.path().filename().string() == CShareTrash::TrashDirName())
+            const std::string entryName = entry.path().filename().string();
+            if(entryName == CShareTrash::TrashDirName())
                 continue;                              // 隐藏回收站目录
+            if(share.name == "@files" && entryName == ".users")
+                continue;                              // 私人空间入口不出现在公共空间
             cJSON* item = cJSON_CreateObject();
-            const std::string name = entry.path().filename().string();
+            const std::string name = entryName;
             cJSON_AddStringToObject(item, "name", name.c_str());
             cJSON_AddBoolToObject(item, "isDir", isDir);
             if(!isDir)

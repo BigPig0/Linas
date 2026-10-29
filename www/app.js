@@ -865,7 +865,7 @@ async function renderDashboard(panel) {
     moduleRow('shares', '共享',
       `FTP ${byProto('ftp')} · SMB ${byProto('smb')} · SFTP ${byProto('sftp')} · WebDAV ${byProto('webdav')} 个共享`) +
     moduleRow('files', '文件（网盘）',
-      `公共目录 ${esc(cfg.files?.root ?? '')}；用户空间 ${esc(cfg.files?.usersRoot ?? '')}`) +
+      `公共目录 ${esc(cfg.files?.root ?? '')}；用户空间 ${esc(cfg.files?.root ?? '')}/.users/&lt;用户名&gt;`) +
     moduleRow('media', '相册',
       `本地图库 ${esc(md.scanDir)}；已索引 ${rt.media ?? '-'} 项`) +
     moduleRow('video', '影视', `${(cfg.metadata?.provider === 'off') ? '本地库（刮削关闭）' : '元数据 ' + esc(cfg.metadata?.provider)}`) +
@@ -1407,7 +1407,6 @@ async function renderMedia(panel, promise, opts = {}) {
         state.mediaLibs.map(l => `<option value="${l.id}"${String(l.id) === String(state.mediaLib || '') ? ' selected' : ''}>` +
           `${l.id === 0 ? '共享相册' : esc(l.name)}</option>`).join('') + '</select></label>'
       : '') +
-    (isAdmin() ? '<button id="libsBtn">图库管理</button>' : '') +
     '<label class="albumsel">相册：<select id="albumBy">' +
     ['date:按月', 'day:按日', 'place:按地点', 'type:按类型', 'format:按格式', 'path:按路径',
      'person:按人物', 'object:按物体', 'scene:按场景']
@@ -1732,8 +1731,6 @@ function bindMediaActions(panel, by) {
     state.mediaLib = libSel.value;
     refreshMedia({ focusId: 'mediaLibSel' });
   };
-  const libsBtn = panel.querySelector('#libsBtn');
-  if (libsBtn) libsBtn.onclick = () => openLibsDialog();
   const fav = panel.querySelector('#onlyFav');
   if (fav) fav.onchange = () => {
     state.mediaFav = fav.checked;
@@ -2441,7 +2438,7 @@ async function renderFiles(panel) {
       ? '<span class="muted" title="只有你自己能访问">🔒 仅自己可见</span>' : '') +
     '<label>位置：<select id="filesShare">' +
     shares.map(r => `<option value="${r.key}"${r.key === state.filesShare ? ' selected' : ''}>` +
-      `${r.kind === 'netdisk' ? esc(r.label) + '（网盘）' : esc(r.label)}</option>`).join('') +
+      `${r.kind === 'netdisk' ? esc(r.label) + '（网盘）' : (r.kind === 'library' ? esc(r.label) + '（本地库）' : esc(r.label))}</option>`).join('') +
     '</select></label> ' +
     '<button id="filesUp">上一级</button> <button id="filesRefresh">刷新</button> ' +
     `<button id="filesTrash">${state.filesTrash ? '返回文件' : '回收站'}</button> ` +
@@ -2457,7 +2454,7 @@ async function renderFiles(panel) {
       for (const r of shares) {
         cards += `<figure class="vcard" data-share-root="${esc(r.key)}">` +
           '<div class="noimg">📁</div><figcaption>' + esc(r.label) +
-          `<br><small>${r.kind === 'private' ? '私人空间' : (r.kind === 'netdisk' ? '网盘' : '共享')}</small>` +
+          `<br><small>${r.kind === 'private' ? '私人空间' : (r.kind === 'netdisk' ? '网盘' : (r.kind === 'library' ? '本地库（只读）' : '共享'))}</small>` +
           '</figcaption></figure>';
       }
     } else if (data.error) {
@@ -2610,7 +2607,7 @@ async function renderTrash(panel, shares) {
       ? '<span class="muted" title="只有你自己能访问">🔒 仅自己可见</span>' : '') +
     '<label>位置：<select id="filesShare">' +
     shares.map(r => `<option value="${r.key}"${r.key === state.filesShare ? ' selected' : ''}>` +
-      `${r.kind === 'netdisk' ? esc(r.label) + '（网盘）' : esc(r.label)}</option>`).join('') +
+      `${r.kind === 'netdisk' ? esc(r.label) + '（网盘）' : (r.kind === 'library' ? esc(r.label) + '（本地库）' : esc(r.label))}</option>`).join('') +
     '</select></label> ' +
     '<button id="filesTrash">返回文件</button> <button id="filesRefresh">刷新</button> ' +
     (data.writable && data.entries.length ? '<button id="trashEmpty">清空回收站</button> ' : '') +
@@ -2676,44 +2673,235 @@ function fmtTrashTs(ts) {
   return `${s.slice(0,4)}-${s.slice(4,6)}-${s.slice(6,8)} ${s.slice(8,10)}:${s.slice(10,12)}:${s.slice(12,14)}`;
 }
 
-/*==================== 外部图库管理（管理员） ====================*/
+/*==================== 相册/文件设置（本地库 + 网盘空间） ====================*/
 
-async function openLibsDialog() {
-  let dlg = document.getElementById('libsDialog');
-  if (!dlg) {
-    dlg = document.createElement('div');
-    dlg.id = 'libsDialog';
-    dlg.className = 'modal';
-    dlg.innerHTML = '<div class="modal-box wide"><h3>本地图库（外部目录）</h3>' +
-      '<p class="muted">在这里登记服务器上已有的图片目录（只读索引，不会移动/删除文件）；' +
-      '按用户/组显式授权可见与可管理（上传/删除/修改），未授权 = 仅管理员可见。</p>' +
-      '<div class="row"><button id="libAdd">登记目录…</button></div>' +
-      '<div id="libsList" class="link-list"></div>' +
-      '<div class="modal-actions"><button id="libsClose">关闭</button></div></div>';
-    document.body.appendChild(dlg);
-    dlg.onclick = (e) => { if (e.target === dlg) dlg.style.display = 'none'; };
-    dlg.querySelector('#libsClose').onclick = () => { dlg.style.display = 'none'; };
-    dlg.querySelector('#libAdd').onclick = async () => {
-      const name = await modalPrompt('图库名称（如「家庭照片」「动漫壁纸」）');
-      if (!name) return;
-      const path = await modalPrompt('服务器上的绝对路径（例如 /srv/photos/family）');
-      if (!path) return;
-      try {
-        const r = await api('/api/media/libs', { method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name, path }) });
-        if (!r.ok) {
-          const b = await r.json().catch(() => ({}));
-          throw new Error(b.error || ('HTTP ' + r.status));
-        }
-      } catch (e) { notify('登记失败：' + e); return; }
-      notify('已登记，正在扫描（完成后出现在图库下拉里）');
-      await api('/api/media/scan', { method: 'POST' });
-      loadLibsDialog();
-    };
+/** 登记一个外部图库（相册本地库） */
+async function registerMediaLib() {
+  const name = await modalPrompt('图库名称（如「家庭照片」「动漫壁纸」）');
+  if (!name) return false;
+  const path = await modalPrompt('服务器上的绝对路径（例如 /srv/photos/family）');
+  if (!path) return false;
+  try {
+    const r = await api('/api/media/libs', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, path }) });
+    if (!r.ok) {
+      const b = await r.json().catch(() => ({}));
+      throw new Error(b.error || ('HTTP ' + r.status));
+    }
+  } catch (e) { notify('登记失败：' + e); return false; }
+  notify('已登记，正在扫描（完成后出现在图库下拉里）');
+  try { await api('/api/media/scan', { method: 'POST' }); } catch (e) { /* 可能已在扫描 */ }
+  return true;
+}
+
+/** 把外部图库列表渲染进指定容器（相册设置弹窗内使用） */
+async function renderMediaLibsInto(box, refresh) {
+  if (!box) return;
+  box.innerHTML = '<p class="muted">加载中…</p>';
+  let libs = [];
+  try { libs = await (await api('/api/media/libs')).json(); }
+  catch (e) { box.innerHTML = '<p class="error">加载失败：' + e + '</p>'; return; }
+  libs = libs.filter(l => l.id !== 0);
+  if (!libs.length) {
+    box.innerHTML = '<p class="muted">还没有登记外部图库。点「登记目录」添加本机目录。</p>';
+    return;
   }
+  let html = '<table><thead><tr><th>名称</th><th>路径</th><th>条目</th><th>可读</th><th>可写</th><th></th></tr></thead><tbody>';
+  for (const l of libs) {
+    const read = [...(l.readUsers || []), ...(l.readGroups || []),
+                  ...(l.writeUsers || []), ...(l.writeGroups || [])];
+    const write = [...(l.writeUsers || []), ...(l.writeGroups || [])];
+    html += `<tr><td>${esc(l.name)}</td><td class="muted">${esc(l.path || '')}</td><td>${l.count || 0}</td>` +
+      `<td>${read.length ? esc(read.join(', ')) : '<span class="muted">仅管理员</span>'}</td>` +
+      `<td>${write.length ? esc(write.join(', ')) : '<span class="muted">只读</span>'}</td>` +
+      `<td><button data-mlib-acl="${l.id}" type="button">授权</button> ` +
+      `<button data-mlib-del="${l.id}" type="button">删除索引</button></td></tr>`;
+  }
+  box.innerHTML = html + '</tbody></table>';
+  box.querySelectorAll('[data-mlib-acl]').forEach(b => b.onclick = () => {
+    const lib = libs.find(l => String(l.id) === b.dataset.mlibAcl);
+    if (lib) editLibAcl(lib);
+  });
+  box.querySelectorAll('[data-mlib-del]').forEach(b => b.onclick = async () => {
+    if (!(await modalConfirm('删除该图库的索引与授权？磁盘文件不会被删除。', { danger: true, okText: '删除' }))) return;
+    try {
+      const r = await (await api('/api/media/libs?id=' + b.dataset.mlibDel, { method: 'DELETE' })).json();
+      notify('已删除索引条目：' + (r.removed || 0));
+    } catch (e) { notify('删除失败：' + e); }
+    await renderMediaLibsInto(box, refresh);
+    if (refresh) refresh();
+  });
+}
+
+/** 相册设置：本地库（共享相册扫描）+ 外部图库 + 私有相册说明 */
+async function openMediaSettingsDialog() {
+  if (!isAdmin()) return;
+  let settings = {};
+  try { settings = await (await api('/api/settings')).json(); }
+  catch (e) { notify('读取设置失败：' + e); return; }
+  const md = settings.media || {};
+  const dlg = document.createElement('div');
+  dlg.id = 'mediaSettingsDialog';
+  dlg.className = 'modal';
+  dlg.innerHTML = '<div class="modal-box wide settings-dialog"><h3>相册设置</h3>' +
+    '<h3 class="roots-meta-title">本地库（共享相册）</h3>' +
+    '<table><tbody>' +
+      `<tr><td>相册根目录</td><td><input id="msScanDir" value="${esc(md.scanDir || './photos')}"></td></tr>` +
+      `<tr><td>扫描周期（秒）</td><td><input id="msInterval" type="number" value="${esc(md.scanInterval ?? 300)}"></td></tr>` +
+      `<tr><td>缩略图长边（px）</td><td><input id="msThumb" type="number" value="${esc(md.thumbSize ?? 320)}"></td></tr>` +
+      `<tr><td>增量扫描</td><td><label class="share-check"><input id="msIncremental" type="checkbox"` +
+        `${md.incremental === false ? '' : ' checked'}> 仅处理变化的文件</label></td></tr>` +
+    '</tbody></table>' +
+    '<p class="muted">每个用户的私有相册自动保存在 <code>&lt;相册根&gt;/.users/&lt;用户名&gt;</code>，' +
+    '仅本人可见，不会混入共享相册。</p>' +
+    '<h3 class="roots-meta-title">外部图库（本地目录）</h3>' +
+    '<div class="row"><button id="msLibAdd" type="button">登记目录…</button> ' +
+      '<span class="muted">只读索引；可授权给用户/组，授权仅管理员可见</span></div>' +
+    '<div id="msLibsList" class="link-list"></div>' +
+    '<p id="msError" class="error"></p>' +
+    '<div class="modal-actions"><button id="msCancel" type="button">关闭</button>' +
+    '<button id="msSave" type="button" class="primary">保存并扫描</button></div></div>';
+  document.body.appendChild(dlg);
   dlg.style.display = 'flex';
-  loadLibsDialog();
+  const box = dlg.querySelector('#msLibsList');
+  const errorEl = dlg.querySelector('#msError');
+  const close = () => {
+    dlg.style.display = 'none';
+    if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
+  };
+  dlg.querySelector('#msCancel').onclick = close;
+  dlg.onclick = (e) => { if (e.target === dlg) close(); };
+  dlg.querySelector('#msLibAdd').onclick = async () => {
+    if (await registerMediaLib())
+      await renderMediaLibsInto(box);
+  };
+  dlg.querySelector('#msSave').onclick = async () => {
+    if (errorEl) errorEl.textContent = '';
+    const payload = {
+      scanDir: dlg.querySelector('#msScanDir').value.trim(),
+      scanInterval: parseInt(dlg.querySelector('#msInterval').value, 10) || 0,
+      thumbSize: parseInt(dlg.querySelector('#msThumb').value, 10) || 0,
+      incremental: dlg.querySelector('#msIncremental').checked ? 1 : 0,
+    };
+    if (!payload.scanDir) {
+      if (errorEl) errorEl.textContent = '相册根目录不能为空';
+      return;
+    }
+    try {
+      await api('/api/settings', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    } catch (e) {
+      if (errorEl) errorEl.textContent = '保存失败：' + e;
+      else notify('保存失败：' + e);
+      return;
+    }
+    close();
+    notify('相册设置已保存，正在重新扫描…');
+    try { await api('/api/media/scan', { method: 'POST' }); } catch (e) { /* 可能已在扫描 */ }
+    loadTab('media');
+  };
+  await renderMediaLibsInto(box);
+}
+
+/** 文件设置：网盘根路径 + 本地库（只读） */
+async function openFilesSettingsDialog() {
+  if (!isAdmin()) return;
+  let settings = {};
+  try { settings = await (await api('/api/settings')).json(); }
+  catch (e) { notify('读取设置失败：' + e); return; }
+  const files = settings.files || {};
+  let libs = String(files.libraries || '').split(/[,;]/).map(s => s.trim()).filter(Boolean);
+  const dlg = document.createElement('div');
+  dlg.id = 'filesSettingsDialog';
+  dlg.className = 'modal';
+  dlg.innerHTML = '<div class="modal-box wide settings-dialog"><h3>文件设置</h3>' +
+    '<h3 class="roots-meta-title">网盘空间</h3>' +
+    '<table><tbody>' +
+      `<tr><td>网盘根目录</td><td><input id="fsRoot" value="${esc(files.root || './files')}"></td></tr>` +
+      `<tr><td>可写</td><td><label class="share-check"><input id="fsWritable" type="checkbox"` +
+        `${files.writable === false ? '' : ' checked'}> 允许上传/改名/删除</label></td></tr>` +
+    '</tbody></table>' +
+    '<p class="muted">每个用户的私人空间自动为 <code>&lt;网盘根&gt;/.users/&lt;用户名&gt;</code>，' +
+    '仅本人可见；公共空间看不到该目录。</p>' +
+    '<h3 class="roots-meta-title">本地库（只读）</h3>' +
+    '<p class="muted">和影视/音乐库一样：登记本机已有目录，只读浏览，不复制、不移动文件。</p>' +
+    '<div id="fsLibsList" class="roots-list"></div>' +
+    '<label>添加本地库路径（每行一个绝对路径）' +
+      '<textarea id="fsLibInput" rows="2" placeholder="/mnt/disk1/files"></textarea>' +
+    '</label>' +
+    '<button id="fsLibAdd" type="button">添加</button>' +
+    '<p id="fsError" class="error"></p>' +
+    '<div class="modal-actions"><button id="fsCancel" type="button">关闭</button>' +
+    '<button id="fsSave" type="button" class="primary">保存</button></div></div>';
+  document.body.appendChild(dlg);
+  dlg.style.display = 'flex';
+  const errorEl = dlg.querySelector('#fsError');
+  const listEl = dlg.querySelector('#fsLibsList');
+  const inputEl = dlg.querySelector('#fsLibInput');
+  const render = () => {
+    if (!libs.length) {
+      listEl.innerHTML = '<p class="muted">还没有登记本地库</p>';
+      return;
+    }
+    listEl.innerHTML = libs.map((p, i) =>
+      `<div class="roots-row"><code>${esc(p)}</code>` +
+      `<span class="muted">只读</span>` +
+      `<button type="button" data-fs-rm="${i}">删除</button></div>`).join('');
+    listEl.querySelectorAll('[data-fs-rm]').forEach(b => {
+      b.onclick = () => {
+        libs.splice(Number(b.dataset.fsRm), 1);
+        if (errorEl) errorEl.textContent = '';
+        render();
+      };
+    });
+  };
+  const close = () => {
+    dlg.style.display = 'none';
+    if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
+  };
+  dlg.querySelector('#fsCancel').onclick = close;
+  dlg.onclick = (e) => { if (e.target === dlg) close(); };
+  dlg.querySelector('#fsLibAdd').onclick = () => {
+    const lines = String(inputEl.value || '').split(/\r?\n/);
+    for (const line of lines) {
+      const p = line.trim();
+      if (!p) continue;
+      if (libs.includes(p)) {
+        if (errorEl) errorEl.textContent = '已在列表中：' + p;
+        continue;
+      }
+      libs.push(p);
+    }
+    inputEl.value = '';
+    if (errorEl) errorEl.textContent = '';
+    render();
+  };
+  dlg.querySelector('#fsSave').onclick = async () => {
+    if (errorEl) errorEl.textContent = '';
+    const root = dlg.querySelector('#fsRoot').value.trim();
+    if (!root) {
+      if (errorEl) errorEl.textContent = '网盘根目录不能为空';
+      return;
+    }
+    const payload = {
+      root: root,
+      writable: dlg.querySelector('#fsWritable').checked ? 1 : 0,
+      libraries: libs.join(','),
+    };
+    try {
+      await api('/api/settings', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    } catch (e) {
+      if (errorEl) errorEl.textContent = '保存失败：' + e;
+      else notify('保存失败：' + e);
+      return;
+    }
+    close();
+    notify('文件设置已保存');
+    loadTab('files');
+  };
+  render();
 }
 
 /** 图库授权编辑：用户/组 × 可见/可管理（复用共享表单的成对 checkbox 结构） */
@@ -2778,48 +2966,11 @@ async function editLibAcl(lib) {
                                readGroups: g.read, writeGroups: g.write }) });
     } catch (e) { notify('授权失败：' + e); return; }
     finish();
-    loadLibsDialog();
+    const box = document.getElementById('msLibsList');
+    if (box) await renderMediaLibsInto(box);
   };
 }
 
-async function loadLibsDialog() {
-  const box = document.getElementById('libsList');
-  if (!box) return;
-  box.innerHTML = '<p class="muted">加载中…</p>';
-  let libs = [];
-  try { libs = await (await api('/api/media/libs')).json(); }
-  catch (e) { box.innerHTML = '<p class="error">加载失败：' + e + '</p>'; return; }
-  libs = libs.filter(l => l.id !== 0);
-  if (!libs.length) {
-    box.innerHTML = '<p class="muted">还没有登记外部图库</p>';
-    return;
-  }
-  let html = '<table><thead><tr><th>名称</th><th>路径</th><th>条目</th><th>可读</th><th>可写</th><th></th></tr></thead><tbody>';
-  for (const l of libs) {
-    const read = [...(l.readUsers || []), ...(l.readGroups || []),
-                  ...(l.writeUsers || []), ...(l.writeGroups || [])];
-    const write = [...(l.writeUsers || []), ...(l.writeGroups || [])];
-    html += `<tr><td>${esc(l.name)}</td><td class="muted">${esc(l.path || '')}</td><td>${l.count || 0}</td>` +
-      `<td>${read.length ? esc(read.join(', ')) : '<span class="muted">仅管理员</span>'}</td>` +
-      `<td>${write.length ? esc(write.join(', ')) : '<span class="muted">只读</span>'}</td>` +
-      `<td><button data-lib-acl="${l.id}">授权</button> ` +
-      `<button data-lib-del="${l.id}">删除索引</button></td></tr>`;
-  }
-  box.innerHTML = html + '</tbody></table>';
-  box.querySelectorAll('[data-lib-acl]').forEach(b => b.onclick = () => {
-    const lib = libs.find(l => String(l.id) === b.dataset.libAcl);
-    if (lib) editLibAcl(lib);
-  });
-  box.querySelectorAll('[data-lib-del]').forEach(b => b.onclick = async () => {
-    if (!(await modalConfirm('删除该图库的索引与授权？磁盘文件不会被删除。', { danger: true, okText: '删除' }))) return;
-    try {
-      const r = await (await api('/api/media/libs?id=' + b.dataset.libDel, { method: 'DELETE' })).json();
-      notify('已删除索引条目：' + (r.removed || 0));
-    } catch (e) { notify('删除失败：' + e); }
-    loadLibsDialog();
-    loadTab('media');
-  });
-}
 
 /*==================== 人物管理（AI 聚类的人工纠正） ====================*/
 
@@ -3764,24 +3915,6 @@ const SETTINGS_SPECS = {
       { key: 'autoScrape', section: 'metadata', label: '扫描到新片目后自动刮削', type: 'checkbox', def: true },
     ],
   },
-  media: {
-    title: '相册设置',
-    fields: [
-      { key: 'scanDir', section: 'media', label: '本地图库扫描目录', type: 'text', def: './photos' },
-      { key: 'usersRoot', section: 'files', label: '网盘用户空间根目录（每用户一个子目录）', type: 'text', def: './users' },
-      { key: 'scanInterval', section: 'media', label: '扫描周期（秒）', type: 'number', def: 300 },
-      { key: 'thumbSize', section: 'media', label: '缩略图长边（px）', type: 'number', def: 320 },
-      { key: 'incremental', section: 'media', label: '增量扫描', type: 'checkbox', def: true },
-    ],
-  },
-  files: {
-    title: '文件网盘设置',
-    fields: [
-      { key: 'root', section: 'files', label: '网盘根目录（公共空间）', type: 'text', def: './files' },
-      { key: 'usersRoot', section: 'files', label: '用户空间根目录（每用户一个子目录）', type: 'text', def: './users' },
-      { key: 'writable', section: 'files', label: '网盘可写（关闭后所有用户只读）', type: 'checkbox', def: true },
-    ],
-  },
   backup: {
     title: '备份设置',
     fields: [
@@ -3864,6 +3997,9 @@ function settingsModalHtml(kind, settings) {
 
 async function openSettingsDialog(kind) {
   if (!isAdmin()) return;
+  // 相册 / 文件使用专门设置弹窗（本地库 + 网盘空间）
+  if (kind === 'media') { await openMediaSettingsDialog(); return; }
+  if (kind === 'files') { await openFilesSettingsDialog(); return; }
   let settings = {};
   try { settings = await (await api('/api/settings')).json(); }
   catch (e) { notify('读取设置失败：' + e); return; }

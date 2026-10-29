@@ -305,7 +305,11 @@ bool MoveFile(const fs::path& from, const fs::path& to, std::string& error) {
 } // namespace
 
 std::string CMediaLibrary::UserRoot() const {
-    return CConfig::Get("Media", "userRoot", "");
+    // 私有相册根：<相册根>/.users（点目录被扫描器跳过，不会混进共享相册）
+    const std::string root = CConfig::Get("Media", "scanDir", m_root.empty() ? "./photos" : m_root);
+    if(root.empty())
+        return std::string();
+    return (fs::path(root) / ".users").string();
 }
 
 int64_t CMediaLibrary::LibIdForOwner(const std::string& owner) {

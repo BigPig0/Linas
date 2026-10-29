@@ -73,7 +73,7 @@ private:
     /** 消费上传队列（linas-share 追加、本进程索引），定时调用 */
     void PumpUploadQueue();
 
-    /** 用户私有相册根（[Media] userRoot；留空 = 不启用，上传仍进共享相册） */
+    /** 用户私有相册根（<相册根>/.users；点目录不会被共享相册扫描） */
     std::string UserRoot() const;
     /** 取用户的私有相册 id（未启用/失败 → 0，即共享相册） */
     int64_t LibIdForOwner(const std::string& owner);

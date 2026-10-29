@@ -596,8 +596,8 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         }
         if(path == "/api/files/roots") {
             cJSON* root = cJSON_CreateArray();
-            const std::string usersRoot = CConfig::Get("Files", "usersRoot", "./users");
-            if(!usersRoot.empty() && !user.name.empty()) {
+            if(!user.name.empty()) {
+                // 私人空间：<网盘根>/.users/<用户名>，根路径下自动生成
                 cJSON* item = cJSON_CreateObject();
                 cJSON_AddStringToObject(item, "key", "@private");
                 cJSON_AddStringToObject(item, "label", "私人空间");
@@ -614,8 +614,23 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
                 cJSON_AddBoolToObject(item, "writable",
                                       CConfig::GetBool("Files", "writable", true));
                 if(user.role == "admin")
-                    cJSON_AddStringToObject(item, "path",
-                                            CConfig::Get("Files", "root", "./files").c_str());
+                    cJSON_AddStringToObject(item, "path", FilesRoot().c_str());
+                cJSON_AddItemToArray(root, item);
+            }
+            // 本地库：管理员登记的本地目录（只读浏览，和影视/音乐库一样）
+            const std::vector<std::string> libs = FilesLibraries();
+            for(size_t i = 0; i < libs.size(); ++i) {
+                cJSON* item = cJSON_CreateObject();
+                const std::string key = "@lib:" + std::to_string(i);
+                std::string label = fs::path(libs[i]).filename().string();
+                if(label.empty())
+                    label = "本地库 " + std::to_string(i + 1);
+                cJSON_AddStringToObject(item, "key", key.c_str());
+                cJSON_AddStringToObject(item, "label", label.c_str());
+                cJSON_AddStringToObject(item, "kind", "library");
+                cJSON_AddBoolToObject(item, "writable", false);
+                if(user.role == "admin")
+                    cJSON_AddStringToObject(item, "path", libs[i].c_str());
                 cJSON_AddItemToArray(root, item);
             }
             for(const auto& share : ParseSharesFromConfig()) {

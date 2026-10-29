@@ -773,8 +773,8 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - **实现**：
   * `users` 表增加 `quota`（字节，0 = 不限）；`POST /api/users/quota` 设置、
     `GET /api/users/usage?username=` 查询（`used/quota/free`）。
-  * **统计口径**：用量 = 用户的**私人空间**（`[Files] usersRoot/<用户名>`）+
-    **私有相册**（`[Media] userRoot/<用户名>`）的递归占用（跳过符号链接）；
+  * **统计口径**：用量 = 用户的**私人空间**（`<网盘根>/.users/<用户名>`）+
+    **私有相册**（`<相册根>/.users/<用户名>`）的递归占用（跳过符号链接）；
     递归统计开销大 → 10 秒缓存。
   * **写入口拦截**（与卷硬配额并存）：网盘上传（按 Content-Length 预检 → 507）、
     WebDAV PUT（按 Content-Length）、FTP STOR（大小未知 → 先判余量，流式按累计字节）、
@@ -814,7 +814,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - **判定**：`CMetadataStore::CanAccessLib/CanWriteLib(libId, user, role, admin)` ——
   管理员恒可见；空白名单 = 仅管理员；写含可见。`/api/media/libs/<id>/acl` 替代旧的
   `/users` 端点；`/api/media?lib=<id>` 对已删除/未授权的图库一律 403。
-- **前端**：图库管理弹窗按用户/组勾选「可见/读写」，与共享表单同一套交互。
+- **前端**：相册设置弹窗内的图库列表按用户/组勾选「可见/读写」，与共享表单同一套交互。
 
 ### 首页（Dashboard）与页签收敛
 
@@ -822,8 +822,25 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   （含跳转按钮）、管理员的磁盘摘要表（含磁盘设置齿轮）。
 - 「磁盘」「存储」不再是独立页签：展示性内容并入首页，完整管理界面（SMART/自检/休眠、
   存储池/卷/RAID）内嵌到系统页（`renderSystem` 复用 `renderDisks`/`renderStorage`）。
-- URL hash 页签集合同步更新（`#dashboard` 等）；`Files` 设置弹窗承载网盘根配置
-  （`[Files] root/usersRoot/writable`），相册设置弹窗同时可改用户空间根。
+- URL hash 页签集合同步更新（`#dashboard` 等）；文件/相册使用专门的设置弹窗
+  （见下节「文件库与相册库」）。
+
+### 文件库与相册库（根路径 + 本地库 + 设置整合）
+
+- **每个功能一个根路径**：`[Files] root` 为网盘根、`[Media] scanDir` 为相册根；
+  **每个用户的私人空间在根路径下自动生成**：
+  * 文件私人空间：`<网盘根>/.users/<用户名>`（公共空间列表隐藏 `.users`，
+    且禁止经 `@files` 访问；只通过 `@private` 进入）
+  * 相册私有空间：`<相册根>/.users/<用户名>`（扫描器跳过点目录，不会混入共享相册）
+  * 旧的 `[Files] usersRoot` / `[Media] userRoot` 已删除（重复配置，容易与根路径不一致）
+- **文件本地库**：`[Files] libraries=` 逗号分隔的本地目录，管理员在文件页设置中
+  添加/删除；只读浏览（下载/预览可用，上传/改名/删除返回 403），在文件页位置列表
+  以「本地库」出现（key = `@lib:<序号>`）。
+- **相册本地库**：相册设置中直接登记外部图库（原「图库管理」按钮并入设置），
+  仍为只读索引 + 用户/组读与可管理授权。
+- **设置整合**：相册页、文件页各只保留一个「⚙ 设置」按钮——
+  相册：本地库（扫描根/周期/缩略图/增量）+ 外部图库 + 私有空间说明；
+  文件：网盘根/可写 + 本地库列表。影视/音乐设置同为单一按钮（库路径 + 刮削）。
 
 ### 数据安全：扫描不得误删、刮削不得被覆盖
 
@@ -944,8 +961,8 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - **动机**：此前「自建相册」对所有登录用户共享同一批照片（只有外部图库按授权隔离），
   与网盘的私人空间隔离不一致 —— A 用户上传的照片 B 用户也能看见。
 - **实现**：
-  * `[Media] userRoot`（留空 = 不启用，保持旧行为）：启用后**普通用户**的上传归档到
-    `<userRoot>/<用户名>/YYYY/MM/`，并按需创建一条 `media_libs(kind='personal')` 记录
+  * 私有相册根固定为 `<相册根>/.users`：**普通用户**的上传归档到
+    `<相册根>/.users/<用户名>/YYYY/MM/`，并按需创建一条 `media_libs(kind='personal')` 记录
     + 一条 `media_lib_users` 授权（仅本人）→ 复用既有的图库 ACL 机制。
   * 上传归属随**上传队列**传递：队列行格式 `<绝对路径>\t<用户名>`（旧格式无归属 = 共享相册）；
     WebDAV 上传时写入当前用户（FTP/SMB 未接队列，走周期扫描 → 共享相册）。
@@ -976,7 +993,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   `POST /api/media/libs/<id>/users` 授权后普通用户才能看到/读取。
 - 前端：相册页「相册」下拉新增「按路径」，按媒体文件的真实目录分组，点入后用 `dir` 过滤；
   文件页新增「路径视图」，以卡片列出所有可见根目录和当前目录下的子目录/文件，可切回列表视图。
-- 前端：相册页「图库」下拉（全部 / 我的相册 / 已授权库）；管理员「图库管理」弹窗支持
+- 前端：相册页「图库」下拉（全部 / 我的相册 / 已授权库）；管理员在相册设置弹窗中支持
   登记目录、查看条目数、逐个授权、删除索引（并明确提示磁盘文件不受影响）。
 
 **音乐库（复用影视库）**：`[Audio] roots=` 扫描音频（mp3/flac/m4a/aac/ogg/opus/wav/ape/wma）；
@@ -1040,7 +1057,8 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - 网盘是一个**单一根**的伪共享：`ResolveSharePath` 对空共享名返回 `[Files] root` 的
   `ShareDef`（任意登录用户可读写，`[Files] writable=false` 可改只读），因此现有
   上传/下载/Range/建目录/改名/删除/打包 ZIP/回收站全部复用，无需第二套代码。
-- **私人空间隔离**：`ResolveSharePath` 对 `share=@private` 只返回 `<usersRoot>/<当前用户名>`，
+- **私人空间隔离**：`ResolveSharePath` 对 `share=@private` 只返回
+  `<网盘根>/.users/<当前用户名>`，
   目录不存在时按需创建；用户名在建号时即校验为 `[A-Za-z0-9._-]`（避免路径穿越/跨平台问题），
   因此**无法**通过参数读到别人的目录；回收站也各自独立（`<私人目录>/.linas-trash`）。
 - **相册自动归档**：`[Media] inboxDir`（默认 `./inbox`）是收件箱；

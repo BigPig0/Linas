@@ -307,8 +307,31 @@ inline bool ReadFile(const std::string& path, std::string& out) {
     return true;
 }
 
-/** 判断 path 是否位于 dir 目录之内（防止目录穿越）。 */
-inline bool IsUnderDir(const std::string& dir, const std::string& path) {
+/** 文件页本地库（[Files] libraries=逗号分隔的绝对路径；只读浏览）。 */
+inline std::vector<std::string> FilesLibraries() {
+    std::vector<std::string> out;
+    std::string list = CConfig::Get("Files", "libraries", "");
+    std::string cur;
+    for(char c : list) {
+        if(c == ',' || c == ';' || c == '\n') {
+            if(!cur.empty())
+                out.push_back(cur);
+            cur.clear();
+        } else if(c != ' ' && c != '\t' && c != '\r') {
+            cur.push_back(c);
+        }
+    }
+    if(!cur.empty())
+        out.push_back(cur);
+    return out;
+}
+
+/** 文件网盘根目录（公共空间）；私人空间自动为 <root>/.users/<用户名>。 */
+inline std::string FilesRoot() {
+    return CConfig::Get("Files", "root", "./files");
+}
+
+/** 判断 path 是否位于 dir 目录之内（防止目录穿越）。 */inline bool IsUnderDir(const std::string& dir, const std::string& path) {
     std::error_code ec;
     fs::path base = fs::weakly_canonical(fs::path(dir), ec);
     fs::path target = fs::weakly_canonical(fs::path(path), ec);
