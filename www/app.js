@@ -915,11 +915,12 @@ async function renderStorage(panel) {
   html += '</tbody></table>';
 
   html += '<h3>存储卷 ' + (admin ? '<button id="newVolume">新建卷</button>' : '') + '</h3>';
-  html += '<table><thead><tr><th>名称</th><th>池</th><th>已用</th><th>配额</th><th>可用</th><th></th></tr></thead><tbody>';
+  html += '<p class="muted">卷是池下的目录，不会自动出现在文件页；请在「共享」中把路径指向卷目录，或在影视/音乐/相册中添加该路径。</p>';
+  html += '<table><thead><tr><th>名称</th><th>池</th><th>路径</th><th>已用</th><th>配额</th><th>可用</th><th></th></tr></thead><tbody>';
   for (const v of volumes) {
     const quota = v.quota ? (humanSize(v.quota) + (v.enforce ? '（硬）' : '')) : '不限';
-    html += `<tr><td>${esc(v.name)}</td><td>${esc(v.pool)}</td><td>${humanSize(v.used)}</td>` +
-            `<td>${quota}</td><td>${humanSize(v.free)}</td><td>` +
+    html += `<tr><td>${esc(v.name)}</td><td>${esc(v.pool)}</td><td class="muted">${esc(v.path)}</td>` +
+            `<td>${humanSize(v.used)}</td><td>${quota}</td><td>${humanSize(v.free)}</td><td>` +
             `<button data-trend="${esc(v.name)}">趋势</button> ` +
             (admin ? `<button data-quota="${esc(v.name)}">配额</button> ` +
                      `<button data-rename-vol="${esc(v.name)}">改名</button> ` +
