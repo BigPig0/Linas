@@ -7,7 +7,7 @@ const state = {
   role: localStorage.getItem(ROLE_KEY) || '',
   ticket: '',        // 媒体票据（短时；用于缩略图/播放/下载 URL，避免长期令牌进 URL）
   ticketExp: 0,
-  tab: 'disks',
+  tab: 'dashboard',
   albumBy: 'date',   // 相册分组方式：date/day/place/type/format
   albumKey: '',      // 已选相册（空 = 显示相册列表）
   mediaQ: '',        // 媒体搜索词（空 = 不搜索）
@@ -123,7 +123,7 @@ function esc(v) {
 }
 
 /*==================== URL 状态（#tab?...）与滚动位置记忆 ====================*/
-const HASH_TABS = ['disks', 'shares', 'storage', 'video', 'music', 'media',
+const HASH_TABS = ['dashboard', 'shares', 'video', 'music', 'media',
                    'files', 'backup', 'users', 'system', 'audit'];
 const ALBUM_BYS = ['date', 'day', 'place', 'type', 'format', 'path', 'person', 'object', 'scene'];
 const MEDIA_ORDERS = ['time_desc', 'time_asc', 'name', 'size_desc'];
@@ -658,7 +658,7 @@ async function showMain() {
   $('mainView').hidden = false;
   $('logoutBtn').hidden = false;
   document.querySelector('[data-tab="users"]').hidden = !isAdmin();
-  if (!isAdmin() && state.tab === 'users') state.tab = 'disks';
+  if (!isAdmin() && state.tab === 'users') state.tab = 'dashboard';
   $('status').textContent = '已登录（' + (isAdmin() ? '管理员' : '普通用户') + '）';
   $('userBox').hidden = false;
   // 先签发媒体票据（媒体 URL 只用票据；长期令牌仅走 Authorization 头）
@@ -806,9 +806,8 @@ async function loadTab(tab) {
   panel.innerHTML = loadingSkeleton(tab);
   try {
     let result;
-    if (tab === 'disks') result = renderDisks(panel, (await api('/api/disks')).json());
+    if (tab === 'dashboard') result = renderDashboard(panel);
     else if (tab === 'shares') result = renderShares(panel);
-    else if (tab === 'storage') result = renderStorage(panel);
     else if (tab === 'video') result = renderVideos(panel);
     else if (tab === 'music') result = renderMusic(panel);
     else if (tab === 'media') result = renderMedia(panel, Promise.resolve([]));
@@ -827,6 +826,76 @@ async function loadTab(tab) {
     if (String(e).includes('401')) { logout(); return; }
     panel.innerHTML = '<p class="error">加载失败</p>';
   }
+}
+
+/** 首页：模块概览 + 系统信息摘要（原磁盘/存储页的展示内容并入这里与系统页） */
+async function renderDashboard(panel) {
+  const admin = isAdmin();
+  const sys = await (await api('/api/system')).json();
+  const rt = sys.runtime || {};
+  const cfg = sys.config || {};
+  const sh = cfg.share || {};
+  const md = cfg.media || {};
+  let health = { status: '-', issues: [] };
+  try { health = await (await api('/api/health')).json(); } catch (e) { /* 忽略 */ }
+  let shares = [];
+  try { shares = await (await api('/api/shares')).json(); } catch (e) { shares = []; }
+  const byProto = (p) => shares.filter(s => s.protocol === p).length;
+  const badge = health.status === 'ok' ? '<span class="ok">正常</span>'
+    : (health.status === 'degraded' ? '<span class="error">降级</span>' : esc(health.status));
+
+  let html = '<div class="toolbar">' +
+    (admin ? settingsButton('disks') : '') +
+    '<span class="muted">欢迎回来，' + esc(sys.user || '') + '</span></div>';
+
+  html += '<h3>系统概况</h3><table><tbody>' +
+    `<tr><td>健康状态</td><td>${badge}` +
+    ((health.issues && health.issues.length) ? `（${esc(health.issues.join('；'))}）` : '') + '</td></tr>' +
+    `<tr><td>程序</td><td>${esc(sys.app)} v${esc(sys.version)}，运行 ` +
+    `${Math.floor(sys.uptime / 60)} 分 ${sys.uptime % 60} 秒</td></tr>` +
+    `<tr><td>监听</td><td>${esc(sys.host)}:${sys.port}</td></tr>` +
+    `<tr><td>数据库</td><td>${esc(cfg.database)}</td></tr>` +
+    `<tr><td>共享端口</td><td>FTP ${sh.ftpPort} · WebDAV ${sh.webdavPort} · SFTP ${sh.sftpPort} · SMB ${sh.smbPort}</td></tr>` +
+    '</tbody></table>';
+
+  const moduleRow = (tab, name, summary) =>
+    `<tr><td>${esc(name)}</td><td>${summary}</td>` +
+    `<td><button data-jump="${tab}">打开</button></td></tr>`;
+  html += '<h3>功能模块</h3><table><thead><tr><th>模块</th><th>概览</th><th></th></tr></thead><tbody>' +
+    moduleRow('shares', '共享',
+      `FTP ${byProto('ftp')} · SMB ${byProto('smb')} · SFTP ${byProto('sftp')} · WebDAV ${byProto('webdav')} 个共享`) +
+    moduleRow('files', '文件（网盘）',
+      `公共目录 ${esc(cfg.files?.root ?? '')}；用户空间 ${esc(cfg.files?.usersRoot ?? '')}`) +
+    moduleRow('media', '相册',
+      `本地图库 ${esc(md.scanDir)}；已索引 ${rt.media ?? '-'} 项`) +
+    moduleRow('video', '影视', `${(cfg.metadata?.provider === 'off') ? '本地库（刮削关闭）' : '元数据 ' + esc(cfg.metadata?.provider)}`) +
+    moduleRow('music', '音乐', '本机音乐库') +
+    moduleRow('backup', '备份', '备份任务与恢复') +
+    (admin ? moduleRow('users', '用户', `已索引磁盘 ${(rt.disks || []).length} 块，池 ${rt.pools ?? '-'} 个 / 卷 ${rt.volumes ?? '-'} 个`) : '') +
+    (admin ? moduleRow('system', '系统', '日志、数据库维护、磁盘与存储管理') : '') +
+    '</tbody></table>';
+
+  if (admin) {
+    let disks = [];
+    try { disks = await (await api('/api/disks')).json(); } catch (e) { disks = []; }
+    if (!diskHealth.size) await loadDiskHealth();
+    html += '<h3>磁盘</h3><table><thead><tr><th>设备</th><th>挂载点</th><th>总量</th>' +
+      '<th>可用</th><th>健康</th><th></th></tr></thead><tbody>';
+    for (const d of disks) {
+      const pct = d.total ? Math.round((d.free / d.total) * 100) : 0;
+      const h = diskHealthOf(d.name);
+      const cls = h === 'FAILED' ? ' class="error"' : '';
+      html += `<tr><td>${esc(d.name)}</td><td>${esc(d.mountPoint)}</td>` +
+        `<td>${humanSize(d.total)}</td><td>${humanSize(d.free)} (${pct}%)</td>` +
+        `<td${cls}>${esc(h)}</td><td><button data-jump="system">管理</button></td></tr>`;
+    }
+    html += '</tbody></table>';
+    if (!disks.length)
+      html += '<p class="muted">未读取到磁盘信息。</p>';
+  }
+
+  panel.innerHTML = html;
+  panel.querySelectorAll('[data-jump]').forEach(b => b.onclick = () => loadTab(b.dataset.jump));
 }
 
 async function renderDisks(panel, promise) {
@@ -961,7 +1030,7 @@ async function renderStorage(panel) {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name, path })
     });
-    loadTab('storage');
+    loadTab(state.tab || 'system');
   };
   const newVolumeBtn = panel.querySelector('#newVolume');
   if (newVolumeBtn) newVolumeBtn.onclick = async () => {
@@ -971,12 +1040,12 @@ async function renderStorage(panel) {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ pool, name })
     });
-    loadTab('storage');
+    loadTab(state.tab || 'system');
   };
   panel.querySelectorAll('[data-del-pool]').forEach(b => b.onclick = async () => {
     if (await modalConfirm('删除存储池 ' + b.dataset.delPool + '？', { danger: true, okText: '删除' })) {
       await api('/api/storage/pools?name=' + encodeURIComponent(b.dataset.delPool), { method: 'DELETE' });
-      loadTab('storage');
+      loadTab(state.tab || 'system');
     }
   });
   panel.querySelectorAll('[data-trend]').forEach(b => b.onclick = () => openVolumeTrend(b.dataset.trend));
@@ -988,7 +1057,7 @@ async function renderStorage(panel) {
       body: JSON.stringify({ name: b.dataset.quota, quota: (parseInt(input, 10) || 0) * 1048576,
                              enforce: await modalConfirm('启用硬配额（超出后拒绝写入）？', { okText: '启用', cancelText: '仅记录' }) })
     });
-    loadTab('storage');
+    loadTab(state.tab || 'system');
   });
   panel.querySelectorAll('[data-rename-vol]').forEach(b => b.onclick = async () => {
     const oldName = b.dataset.renameVol;
@@ -998,7 +1067,7 @@ async function renderStorage(panel) {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: oldName, newName })
     });
-    loadTab('storage');
+    loadTab(state.tab || 'system');
   });
   panel.querySelectorAll('[data-move-vol]').forEach(b => b.onclick = async () => {
     const name = b.dataset.moveVol;
@@ -1008,12 +1077,12 @@ async function renderStorage(panel) {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name, pool })
     });
-    loadTab('storage');
+    loadTab(state.tab || 'system');
   });
   panel.querySelectorAll('[data-del-vol]').forEach(b => b.onclick = async () => {
     if (await modalConfirm('删除存储卷 ' + b.dataset.delVol + '？', { danger: true, okText: '删除' })) {
       await api('/api/storage/volumes?name=' + encodeURIComponent(b.dataset.delVol), { method: 'DELETE' });
-      loadTab('storage');
+      loadTab(state.tab || 'system');
     }
   });
 }
@@ -2333,6 +2402,7 @@ async function renderFiles(panel) {
   });
 
   let html = '<div class="toolbar files-bar">' +
+    settingsButton('files') +
     (rootInfo.kind === 'private'
       ? '<span class="muted" title="只有你自己能访问">🔒 仅自己可见</span>' : '') +
     '<label>位置：<select id="filesShare">' +
@@ -2580,11 +2650,10 @@ async function openLibsDialog() {
     dlg = document.createElement('div');
     dlg.id = 'libsDialog';
     dlg.className = 'modal';
-    dlg.innerHTML = '<div class="modal-box wide"><h3>外部图库</h3>' +
+    dlg.innerHTML = '<div class="modal-box wide"><h3>本地图库（外部目录）</h3>' +
       '<p class="muted">在这里登记服务器上已有的图片目录（只读索引，不会移动/删除文件）；' +
-      '默认仅管理员可见，可授权给指定用户。</p>' +
-      '<div class="row"><button id="libAdd">登记目录…</button> ' +
-      '<span class="muted">授权填写用户名（逗号分隔，留空 = 仅管理员）</span></div>' +
+      '按用户/组显式授权可见与可管理（上传/删除/修改），未授权 = 仅管理员可见。</p>' +
+      '<div class="row"><button id="libAdd">登记目录…</button></div>' +
       '<div id="libsList" class="link-list"></div>' +
       '<div class="modal-actions"><button id="libsClose">关闭</button></div></div>';
     document.body.appendChild(dlg);
@@ -2613,6 +2682,72 @@ async function openLibsDialog() {
   loadLibsDialog();
 }
 
+/** 图库授权编辑：用户/组 × 可见/可管理（复用共享表单的成对 checkbox 结构） */
+async function editLibAcl(lib) {
+  let users = [];
+  let groups = [];
+  try { users = await (await api('/api/users')).json(); } catch (e) { users = []; }
+  try { groups = await (await api('/api/groups')).json(); } catch (e) { groups = []; }
+  const readUsers = new Set(lib.readUsers || []);
+  const writeUsers = new Set(lib.writeUsers || []);
+  const readGroups = new Set(lib.readGroups || []);
+  const writeGroups = new Set(lib.writeGroups || []);
+  const section = (title, values, cls, reads, writes) => {
+    if (!values.length) return '';
+    return `<p class="muted">${esc(title)}</p><div class="share-users">` +
+      values.map(v => `<label class="share-check">` +
+        `<input class="lib${cls}" type="checkbox" value="${esc(v)}"${reads.has(v) ? ' checked' : ''}> ${esc(v)} ` +
+        `<input class="lib${cls}W" type="checkbox" value="${esc(v)}" title="可管理（同时可见）"` +
+        `${writes.has(v) ? ' checked' : ''}> <small>读写</small></label>`).join('') + '</div>';
+  };
+  const dlg = document.createElement('div');
+  dlg.id = 'libAclDialog';
+  dlg.className = 'modal';
+  dlg.innerHTML = '<div class="modal-box wide share-form"><h3>授权图库：' + esc(lib.name) + '</h3>' +
+    '<p class="muted">不勾选 = 没有访问权限；「读写」= 可上传/删除/修改（同时可见）。</p>' +
+    section('用户', users.map(u => u.name), 'User', readUsers, writeUsers) +
+    section('用户组', groups.map(g => g.name), 'Group', readGroups, writeGroups) +
+    '<p id="libAclError" class="error"></p>' +
+    '<div class="modal-actions"><button id="libAclCancel" type="button">取消</button>' +
+    '<button id="libAclSave" type="button" class="primary">保存</button></div></div>';
+  document.body.appendChild(dlg);
+  dlg.style.display = 'flex';
+  const finish = () => {
+    dlg.style.display = 'none';
+    if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
+  };
+  dlg.querySelector('#libAclCancel').onclick = finish;
+  dlg.onclick = (e) => { if (e.target === dlg) finish(); };
+  dlg.querySelectorAll('input[class$="W"]').forEach(box => {
+    box.addEventListener('change', () => {
+      if (!box.checked) return;
+      const cls = box.className.replace(/W$/, '');
+      const peer = Array.from(dlg.querySelectorAll('.' + cls)).find(b => b.value === box.value);
+      if (peer) peer.checked = true;
+    });
+  });
+  dlg.querySelector('#libAclSave').onclick = async () => {
+    const pick = (cls) => ({
+      read: Array.from(dlg.querySelectorAll('.' + cls)).filter(b => b.checked).map(b => b.value),
+      write: Array.from(dlg.querySelectorAll('.' + cls + 'W')).filter(b => b.checked).map(b => b.value),
+    });
+    const u = pick('libUser');
+    const g = pick('libGroup');
+    if (!u.read.length && !u.write.length && !g.read.length && !g.write.length) {
+      dlg.querySelector('#libAclError').textContent = '至少给一个用户或组授权，否则无人能访问该图库';
+      return;
+    }
+    try {
+      await api('/api/media/libs/' + lib.id + '/acl', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ readUsers: u.read, writeUsers: u.write,
+                               readGroups: g.read, writeGroups: g.write }) });
+    } catch (e) { notify('授权失败：' + e); return; }
+    finish();
+    loadLibsDialog();
+  };
+}
+
 async function loadLibsDialog() {
   const box = document.getElementById('libsList');
   if (!box) return;
@@ -2625,24 +2760,21 @@ async function loadLibsDialog() {
     box.innerHTML = '<p class="muted">还没有登记外部图库</p>';
     return;
   }
-  let html = '<table><thead><tr><th>名称</th><th>路径</th><th>条目</th><th>授权用户</th><th></th></tr></thead><tbody>';
+  let html = '<table><thead><tr><th>名称</th><th>路径</th><th>条目</th><th>可读</th><th>可写</th><th></th></tr></thead><tbody>';
   for (const l of libs) {
+    const read = [...(l.readUsers || []), ...(l.readGroups || []),
+                  ...(l.writeUsers || []), ...(l.writeGroups || [])];
+    const write = [...(l.writeUsers || []), ...(l.writeGroups || [])];
     html += `<tr><td>${esc(l.name)}</td><td class="muted">${esc(l.path || '')}</td><td>${l.count || 0}</td>` +
-      `<td>${(l.users || []).length ? esc(l.users.join(', ')) : '<span class="muted">仅管理员</span>'}</td>` +
-      `<td><button data-lib-users="${l.id}" data-users="${esc((l.users || []).join(','))}">授权</button> ` +
+      `<td>${read.length ? esc(read.join(', ')) : '<span class="muted">仅管理员</span>'}</td>` +
+      `<td>${write.length ? esc(write.join(', ')) : '<span class="muted">只读</span>'}</td>` +
+      `<td><button data-lib-acl="${l.id}">授权</button> ` +
       `<button data-lib-del="${l.id}">删除索引</button></td></tr>`;
   }
   box.innerHTML = html + '</tbody></table>';
-  box.querySelectorAll('[data-lib-users]').forEach(b => b.onclick = async () => {
-    const input = await modalPrompt('允许访问的用户（逗号分隔，留空 = 仅管理员）', b.dataset.users || '');
-    if (input === null) return;
-    const users = input.split(',').map(x => x.trim()).filter(Boolean);
-    try {
-      await api('/api/media/libs/' + b.dataset.libUsers + '/users', { method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ users }) });
-    } catch (e) { notify('授权失败：' + e); }
-    loadLibsDialog();
+  box.querySelectorAll('[data-lib-acl]').forEach(b => b.onclick = () => {
+    const lib = libs.find(l => String(l.id) === b.dataset.libAcl);
+    if (lib) editLibAcl(lib);
   });
   box.querySelectorAll('[data-lib-del]').forEach(b => b.onclick = async () => {
     if (!(await modalConfirm('删除该图库的索引与授权？磁盘文件不会被删除。', { danger: true, okText: '删除' }))) return;
@@ -3309,31 +3441,36 @@ async function renderShares(panel) {
   const admin = isAdmin();
   const shares = await (await api('/api/shares')).json();
   let users = [];
+  let groups = [];
   if (admin) {
     try { users = await (await api('/api/users')).json(); } catch (e) { users = []; }
+    try { groups = await (await api('/api/groups')).json(); } catch (e) { groups = []; }
   }
-  const types = [['ftp', 'FTP'], ['smb', 'SMB'], ['sftp', 'SFTP']];
+  const types = [['ftp', 'FTP'], ['smb', 'SMB'], ['sftp', 'SFTP'], ['webdav', 'WebDAV']];
   let html = '<div class="toolbar">' +
     (admin ? '<button data-settings="shares">⚙ 共享设置</button> ' : '') +
-    '<span class="muted">按协议分类管理共享目录；WebDAV 不在此页配置。</span></div>';
+    '<span class="muted">每个共享只启用一种协议；未出现在授权列表中的用户/组没有任何访问权限。</span></div>';
   for (const [type, label] of types) {
-    const list = shares.filter(s => s.visible && s.visible[type]);
-    html += `<h3>${label} 共享 ` +
+    const list = shares.filter(s => s.protocol === type);
+    const tip = type === 'webdav'
+      ? '（内嵌在 Web 服务：http://主机:8090/dav/）' : '';
+    html += `<h3>${label} 共享 <small class="muted">${tip}</small> ` +
       (admin ? `<button data-new-share="${type}">新建 ${label} 共享</button>` : '') + '</h3>';
     if (!list.length) {
       html += `<p class="muted">暂无 ${label} 共享。</p>`;
       continue;
     }
-    html += '<table><thead><tr><th>名称</th><th>路径</th><th>权限</th><th>角色</th>' +
-      '<th>用户</th><th>协议</th><th>目录</th><th></th></tr></thead><tbody>';
+    html += '<table><thead><tr><th>名称</th><th>路径</th><th>可读</th><th>可写</th>' +
+      '<th>加密</th><th>目录</th><th></th></tr></thead><tbody>';
     for (const s of list) {
-      const proto = (s.services && s.services.length) ? s.services.join(',') : '全部';
+      const read = [...(s.readUsers || []), ...(s.readGroups || []),
+                    ...(s.writeUsers || []), ...(s.writeGroups || [])];
+      const write = [...(s.writeUsers || []), ...(s.writeGroups || [])];
       html += `<tr><td>${esc(s.name)}</td>` +
         `<td>${esc(s.path)}${s.pathExists ? '' : ' <span class="error">（目录不存在）</span>'}</td>` +
-        `<td>${s.writable ? '读写' : '只读'}</td>` +
-        `<td>${(s.roles && s.roles.length) ? esc(s.roles.join(',')) : '任意已登录'}</td>` +
-        `<td>${(s.users && s.users.length) ? esc(s.users.join(',')) : '不限'}</td>` +
-        `<td>${esc(proto)}${s.smbEncrypt ? '<br><small>要求 SMB 加密</small>' : ''}</td>` +
+        `<td>${read.length ? esc(read.join(', ')) : '<span class="error">未授权（无人可访问）</span>'}</td>` +
+        `<td>${write.length ? esc(write.join(', ')) : '<span class="muted">只读</span>'}</td>` +
+        `<td>${type === 'smb' ? (s.smbEncrypt ? '要求加密' : '可选') : '—'}</td>` +
         `<td>${s.pathExists ? '正常' : '<span class="error">缺失</span>'}</td>` +
         `<td>` + (admin ? `<button data-edit-share="${esc(s.name)}" data-share-type="${type}">编辑</button> ` +
                           `<button data-del-share="${esc(s.name)}">删除</button>` : '') + '</td></tr>';
@@ -3341,35 +3478,52 @@ async function renderShares(panel) {
     html += '</tbody></table>';
   }
   panel.innerHTML = html;
-  bindShares(panel, shares, users);
+  bindShares(panel, shares, users, groups);
 }
 
-const SHARE_TYPE_LABELS = { ftp: 'FTP', smb: 'SMB', sftp: 'SFTP' };
+const SHARE_TYPE_LABELS = { ftp: 'FTP', smb: 'SMB', sftp: 'SFTP', webdav: 'WebDAV' };
 
 /**
- * 共享编辑表单的 HTML。所有字段放在同一个对话框里，避免连续 prompt
- * 让用户误以为只有「共享名」一个参数。
- * type 决定新建/编辑的协议；users 是管理员可见的用户列表（用于勾选授权用户）。
+ * 共享编辑表单的 HTML。协议由所在分区决定（每个共享只启用一种协议）；
+ * 授权是显式白名单：用户/组 × 读/写，什么都不勾 = 无人可访问。
  */
-function shareFormHtml(def, type, users) {
+function shareFormHtml(def, type, users, groups) {
   const d = def || {};
   const isEdit = !!def;
-  const t = type || ((d.services && d.services[0]) || 'ftp');
-  const label = SHARE_TYPE_LABELS[t] || t.toUpperCase();
-  const selected = new Set(d.users || []);
-  let userHtml = '';
-  if (users && users.length) {
-    userHtml = '<div class="share-users"><span>允许用户（勾选；不勾选 = 所有已登录用户）</span>' +
-      users.map(u => `<label class="share-check"><input class="sfUser" type="checkbox" value="${esc(u.name)}"` +
-        `${selected.has(u.name) ? ' checked' : ''}> ${esc(u.name)}</label>`).join('') + '</div>';
-  } else {
-    userHtml = '<label>允许用户（逗号分隔，空 = 不限）' +
-      `<input id="sfUsers" value="${esc((d.users || []).join(','))}" placeholder="alice,bob">` +
-    '</label>';
-  }
+  const t = type || d.protocol || 'ftp';
+  const label = SHARE_TYPE_LABELS[t] || String(t).toUpperCase();
+  const readUsers = new Set(d.readUsers || []);
+  const writeUsers = new Set(d.writeUsers || []);
+  const readGroups = new Set(d.readGroups || []);
+  const writeGroups = new Set(d.writeGroups || []);
+  const checks = (cls, values, reads, writes) => {
+    if (!values.length) return '';
+    return '<div class="share-users">' +
+      values.map(v => {
+        const canRead = reads.has(v);
+        const canWrite = writes.has(v);
+        return `<label class="share-check"><input class="${cls}" type="checkbox" value="${esc(v)}"` +
+          `${canRead ? ' checked' : ''}> ${esc(v)} ` +
+          `<input class="${cls}W" type="checkbox" value="${esc(v)}" title="可写（同时可读）"` +
+          `${canWrite ? ' checked' : ''}> <small>读写</small></label>`;
+      }).join('') + '</div>';
+  };
+  const userChecks = users && users.length
+    ? checks('sfUser', users.map(u => u.name), readUsers, writeUsers)
+    : '<label>可读用户 / 可写用户（逗号分隔）' +
+      `<input id="sfReadUsers" value="${esc((d.readUsers || []).join(','))}" placeholder="alice,bob">` +
+      `<input id="sfWriteUsers" value="${esc((d.writeUsers || []).join(','))}" placeholder="留空 = 只读">` +
+      '</label>';
+  const groupChecks = groups && groups.length
+    ? checks('sfGroup', groups.map(g => g.name), readGroups, writeGroups)
+    : '<label>可读组 / 可写组（逗号分隔）' +
+      `<input id="sfReadGroups" value="${esc((d.readGroups || []).join(','))}" placeholder="user">` +
+      `<input id="sfWriteGroups" value="${esc((d.writeGroups || []).join(','))}" placeholder="留空 = 只读">` +
+      '</label>';
   return '<div class="modal-box wide share-form">' +
     `<h3>${isEdit ? '编辑' : '新建'} ${esc(label)} 共享</h3>` +
-    '<p class="muted">协议：' + esc(label) + '；共享路径是服务器上的真实目录。</p>' +
+    '<p class="muted">协议：' + esc(label) +
+    '；共享路径是服务器上的真实目录；勾选「读写」= 可上传/删除/改名（同时可读）。</p>' +
     '<label>共享名' +
       `<input id="sfName" maxlength="32" value="${esc(d.name || '')}"` +
       `${isEdit ? ' disabled' : ' placeholder="字母/数字/_- .$，1-32 字符"'}>` +
@@ -3378,17 +3532,8 @@ function shareFormHtml(def, type, users) {
       `<input id="sfPath" value="${esc(d.path || './share/')}"` +
       ' placeholder="./share/name 或 /srv/media">' +
     '</label>' +
-    '<label>权限' +
-      '<select id="sfWritable">' +
-        `<option value="1"${d.writable === false ? '' : ' selected'}>读写</option>` +
-        `<option value="0"${d.writable === false ? ' selected' : ''}>只读</option>` +
-      '</select>' +
-    '</label>' +
-    '<label>允许角色（逗号分隔，空 = 任意已登录）' +
-      `<input id="sfRoles" value="${esc((d.roles || []).join(','))}"` +
-      ' placeholder="admin,user">' +
-    '</label>' +
-    userHtml +
+    '<p class="muted">用户授权（不勾选 = 没有访问权限）</p>' + userChecks +
+    '<p class="muted">用户组授权（不勾选 = 没有访问权限）</p>' + groupChecks +
     (t === 'smb'
       ? '<label class="share-check"><input id="sfSmbEncrypt" type="checkbox"' +
         `${d.smbEncrypt ? ' checked' : ''}> 该共享要求 SMB 3.x 加密</label>`
@@ -3402,15 +3547,42 @@ function shareFormHtml(def, type, users) {
     '</div></div>';
 }
 
+/** 收集一组成对的读/写 checkbox：写勾选时自动补读 */
+function shareAclOf(dlg, userCls, userFallbackRead, userFallbackWrite,
+                    groupCls, groupFallbackRead, groupFallbackWrite) {
+  const pick = (cls) => {
+    const boxes = Array.from(dlg.querySelectorAll('.' + cls));
+    if (!boxes.length) return null;
+    return {
+      read: boxes.filter(b => b.checked).map(b => b.value),
+      write: Array.from(dlg.querySelectorAll('.' + cls + 'W')).filter(b => b.checked)
+                   .map(b => b.value),
+    };
+  };
+  const users = pick(userCls);
+  const groups = pick(groupCls);
+  const split = (id) => {
+    const el = dlg.querySelector('#' + id);
+    const text = el && el.value ? el.value : '';
+    return text.split(/[,，;；]+/).map(x => x.trim()).filter(Boolean);
+  };
+  return {
+    readUsers: users ? users.read : split(userFallbackRead),
+    writeUsers: users ? users.write : split(userFallbackWrite),
+    readGroups: groups ? groups.read : split(groupFallbackRead),
+    writeGroups: groups ? groups.write : split(groupFallbackWrite),
+  };
+}
+
 /** 共享新建/编辑表单：返回提交给 /api/shares 的对象，取消返回 null */
-function askShare(def, type, users) {
+function askShare(def, type, users, groups) {
   return new Promise((resolve) => {
     const isEdit = !!def;
-    const t = type || ((def && def.services && def.services[0]) || 'ftp');
+    const t = type || (def && def.protocol) || 'ftp';
     const dlg = document.createElement('div');
     dlg.id = 'shareFormDialog';
     dlg.className = 'modal';
-    dlg.innerHTML = shareFormHtml(def, t, users);
+    dlg.innerHTML = shareFormHtml(def, t, users, groups);
     document.body.appendChild(dlg);
     dlg.style.display = 'flex';
     let done = false;
@@ -3423,17 +3595,8 @@ function askShare(def, type, users) {
       if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
       resolve(value);
     };
-    const readList = (id) => {
-      const el = dlg.querySelector('#' + id);
-      const text = el && el.value ? el.value : '';
-      return text.split(/[,，;；]+/).map(x => x.trim()).filter(Boolean);
-    };
-    const selectedUsers = () => {
-      const boxes = Array.from(dlg.querySelectorAll('.sfUser'));
-      if (!boxes.length)
-        return readList('sfUsers');
-      return boxes.filter(b => b.checked).map(b => b.value);
-    };
+    const acl = () => shareAclOf(dlg, 'sfUser', 'sfReadUsers', 'sfWriteUsers',
+                                 'sfGroup', 'sfReadGroups', 'sfWriteGroups');
     const submit = () => {
       const nameEl = dlg.querySelector('#sfName');
       const pathEl = dlg.querySelector('#sfPath');
@@ -3452,21 +3615,23 @@ function askShare(def, type, users) {
         if (errorEl) errorEl.textContent = '共享路径不能为空';
         return;
       }
-      const writableEl = dlg.querySelector('#sfWritable');
+      const value = acl();
+      if (!value.readUsers.length && !value.writeUsers.length
+          && !value.readGroups.length && !value.writeGroups.length) {
+        if (errorEl) errorEl.textContent = '至少给一个用户或组授权，否则无人能访问该共享';
+        return;
+      }
       const smbEl = dlg.querySelector('#sfSmbEncrypt');
       const createEl = dlg.querySelector('#sfCreateDir');
-      const oldServices = (def && def.services) || [];
-      // 编辑历史多协议共享时保留原协议组合；新建/单协议共享固定为当前分区类型。
-      const services = (isEdit && (oldServices.length === 0 || oldServices.length > 1))
-        ? oldServices : [t];
       finish({
         name: name,
         path: path,
-        writable: !writableEl || writableEl.value !== '0',
-        roles: readList('sfRoles'),
-        users: selectedUsers(),
-        services: services,
-        smbEncrypt: t === 'smb' ? !!(smbEl && smbEl.checked) : !!(def && def.smbEncrypt),
+        protocol: t,
+        readUsers: value.readUsers,
+        writeUsers: value.writeUsers,
+        readGroups: value.readGroups,
+        writeGroups: value.writeGroups,
+        smbEncrypt: t === 'smb' ? !!(smbEl && smbEl.checked) : false,
         createDir: !!(createEl && createEl.checked),
       });
     };
@@ -3482,6 +3647,16 @@ function askShare(def, type, users) {
     dlg.onclick = (e) => { if (e.target === dlg) finish(null); };
     document.addEventListener('keydown', onKey);
     openModalCount++;
+    // 勾「读写」时自动补「可读」（写隐含读）
+    dlg.querySelectorAll('input[class$="W"]').forEach(box => {
+      box.addEventListener('change', () => {
+        if (!box.checked) return;
+        const cls = box.className.replace(/W$/, '');
+        const readBox = Array.from(dlg.querySelectorAll('.' + cls))
+          .find(b => b.value === box.value);
+        if (readBox) readBox.checked = true;
+      });
+    });
     const nameEl = dlg.querySelector('#sfName');
     const pathEl = dlg.querySelector('#sfPath');
     if (!isEdit && nameEl && pathEl) {
@@ -3499,9 +3674,9 @@ function askShare(def, type, users) {
   });
 }
 
-function bindShares(panel, shares, users) {
+function bindShares(panel, shares, users, groups) {
   panel.querySelectorAll('[data-new-share]').forEach(b => b.onclick = async () => {
-    const def = await askShare(null, b.dataset.newShare, users);
+    const def = await askShare(null, b.dataset.newShare, users, groups);
     if (!def) return;
     try {
       await api('/api/shares', { method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -3511,7 +3686,7 @@ function bindShares(panel, shares, users) {
   });
   panel.querySelectorAll('[data-edit-share]').forEach(b => b.onclick = async () => {
     const def = await askShare(shares.find(x => x.name === b.dataset.editShare),
-                               b.dataset.shareType, users);
+                               b.dataset.shareType, users, groups);
     if (!def) return;
     try {
       await api('/api/shares/update', { method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -3558,10 +3733,19 @@ const SETTINGS_SPECS = {
   media: {
     title: '相册设置',
     fields: [
-      { key: 'scanDir', section: 'media', label: '扫描目录', type: 'text', def: './photos' },
+      { key: 'scanDir', section: 'media', label: '本地图库扫描目录', type: 'text', def: './photos' },
+      { key: 'usersRoot', section: 'files', label: '网盘用户空间根目录（每用户一个子目录）', type: 'text', def: './users' },
       { key: 'scanInterval', section: 'media', label: '扫描周期（秒）', type: 'number', def: 300 },
       { key: 'thumbSize', section: 'media', label: '缩略图长边（px）', type: 'number', def: 320 },
       { key: 'incremental', section: 'media', label: '增量扫描', type: 'checkbox', def: true },
+    ],
+  },
+  files: {
+    title: '文件网盘设置',
+    fields: [
+      { key: 'root', section: 'files', label: '网盘根目录（公共空间）', type: 'text', def: './files' },
+      { key: 'usersRoot', section: 'files', label: '用户空间根目录（每用户一个子目录）', type: 'text', def: './users' },
+      { key: 'writable', section: 'files', label: '网盘可写（关闭后所有用户只读）', type: 'checkbox', def: true },
     ],
   },
   backup: {
@@ -3825,7 +4009,12 @@ async function renderSystem(panel) {
 
   html += '<h3>日志（尾部 200 行）</h3>' +
     `<pre class="logs">${(logs.lines || []).map(l => esc(l)).join('\n')}</pre>`;
+  // 磁盘与存储管理（原独立页签并入系统页）
+  html += '<h3>磁盘管理</h3><div id="sysDisks"></div>' +
+    '<h3>存储管理</h3><div id="sysStorage"></div>';
   panel.innerHTML = html;
+  renderDisks(panel.querySelector('#sysDisks'), (await api('/api/disks')).json()).catch(() => {});
+  renderStorage(panel.querySelector('#sysStorage')).catch(() => {});
   const btn = panel.querySelector('#reloadLogs');
   if (btn) btn.onclick = () => renderSystem(panel);
   const notifyBtn = panel.querySelector('#reloadNotify');
@@ -4392,14 +4581,18 @@ async function renderUsers(panel, promise) {
   }
   html += '</tbody></table>';
   html += '<h3>用户</h3><table><thead><tr><th>ID</th><th>用户名</th><th>组</th>' +
-    '<th>存储配额</th><th>操作</th></tr></thead><tbody>';
+    '<th>存储配额</th><th>上传限速</th><th>下载限速</th><th>操作</th></tr></thead><tbody>';
   for (const u of users) {
     const quota = Number(u.quota || 0);
     const quotaText = quota > 0 ? humanSize(quota) : '不限';
+    const speedText = (v) => Number(v || 0) > 0 ? Number(v) + ' KB/s' : '不限';
     html += `<tr><td>${u.id}</td><td>${esc(u.name)}</td><td>${esc(u.role)}</td>` +
       `<td data-quota-of="${esc(u.name)}">${quotaText}</td>` +
+      `<td>${speedText(u.uploadKbps)}</td>` +
+      `<td>${speedText(u.downloadKbps)}</td>` +
       `<td><button data-set-group="${esc(u.name)}">改组</button> ` +
       `<button data-set-quota="${esc(u.name)}">设置配额</button> ` +
+      `<button data-set-limits="${esc(u.name)}">限速</button> ` +
       `${u.name === 'admin' ? '' : `<button data-del-user="${esc(u.name)}">删除</button>`}</td></tr>`;
   }
   panel.innerHTML = html + '</tbody></table>';
@@ -4486,6 +4679,34 @@ async function renderUsers(panel, promise) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ username: name, quota: bytes }) });
       } catch (e) { notify('设置失败：' + e); return; }
+      loadTab('users');
+    };
+  });
+
+  // 设置限速：上传/下载各一个数字（KB/s，0 = 不限）
+  panel.querySelectorAll('[data-set-limits]').forEach(btn => {
+    btn.onclick = async () => {
+      const name = btn.dataset.setLimits;
+      const cur = users.find(u => u.name === name) || {};
+      const up = await modalPrompt(
+        name + ' 的上传限速（KB/s，0 = 不限）',
+        String(Number(cur.uploadKbps || 0)));
+      if (up === null) return;
+      const down = await modalPrompt(
+        name + ' 的下载限速（KB/s，0 = 不限）',
+        String(Number(cur.downloadKbps || 0)));
+      if (down === null) return;
+      const uploadKbps = parseInt(up, 10);
+      const downloadKbps = parseInt(down, 10);
+      if (!isFinite(uploadKbps) || uploadKbps < 0 || !isFinite(downloadKbps) || downloadKbps < 0) {
+        notify('请输入不小于 0 的整数（KB/s）');
+        return;
+      }
+      try {
+        await api('/api/users/limits', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: name, uploadKbps, downloadKbps }) });
+      } catch (e) { notify('设置限速失败：' + e); return; }
       loadTab('users');
     };
   });

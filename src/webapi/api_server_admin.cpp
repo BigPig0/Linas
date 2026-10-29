@@ -691,6 +691,8 @@ void CApiServer::HandleUsers(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
             cJSON_AddStringToObject(item, "name", user.name.c_str());
             cJSON_AddStringToObject(item, "role", user.role.c_str());
             cJSON_AddNumberToObject(item, "quota", static_cast<double>(auth->UserQuota(user.name)));
+            cJSON_AddNumberToObject(item, "uploadKbps", auth->UserUploadKbps(user.name));
+            cJSON_AddNumberToObject(item, "downloadKbps", auth->UserDownloadKbps(user.name));
             cJSON_AddItemToArray(root, item);
         }
         SendJson(response, root);
@@ -714,6 +716,27 @@ void CApiServer::HandleUsers(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
         AuditAdmin("user.quota", target, true,
                    std::to_string(quota) + " 字节" + (quota == 0 ? "（不限）" : ""));
         SendOk(response, 200, "quota updated");
+        return;
+    }
+
+    if(msg.method == METHOD::POST && path == "/api/users/limits") {
+        const std::string target = JsonString(msg.content, "username");
+        const int uploadKbps = static_cast<int>(JsonUint(msg.content, "uploadKbps"));
+        const int downloadKbps = static_cast<int>(JsonUint(msg.content, "downloadKbps"));
+        if(target.empty()) {
+            SendError(response, 400, "缺少 username");
+            return;
+        }
+        std::string error;
+        if(!auth->SetUserLimits(target, uploadKbps, downloadKbps, error)) {
+            AuditAdmin("user.limits", target, false, error);
+            SendError(response, 400, error.empty() ? "设置失败" : error.c_str());
+            return;
+        }
+        AuditAdmin("user.limits", target, true,
+                   "上传 " + std::to_string(uploadKbps) + " KB/s，下载 "
+                   + std::to_string(downloadKbps) + " KB/s");
+        SendOk(response, 200, "limits updated");
         return;
     }
 
@@ -1109,6 +1132,15 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
         cJSON_AddNumberToObject(storage, "smartInterval", CConfig::GetInt("Storage", "smartInterval", 0));
         cJSON_AddItemToObject(root, "storage", storage);
 
+        // 网盘（Files）：公共根 + 用户空间根 + 可写开关
+        cJSON* files = cJSON_CreateObject();
+        cJSON_AddStringToObject(files, "root",
+                                CConfig::Get("Files", "root", "./files").c_str());
+        cJSON_AddStringToObject(files, "usersRoot",
+                                CConfig::Get("Files", "usersRoot", "./users").c_str());
+        cJSON_AddBoolToObject(files, "writable", CConfig::GetBool("Files", "writable", true));
+        cJSON_AddItemToObject(root, "files", files);
+
         cJSON* web = cJSON_CreateObject();
         cJSON_AddNumberToObject(web, "sessionTtl", CConfig::GetInt("Web", "sessionTtl", 86400));
         cJSON_AddItemToObject(root, "web", web);
@@ -1250,6 +1282,51 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
     if(!metadataValues.second.empty()) {
         changed.push_back("metadata");
         values.push_back(metadataValues);
+    }
+
+    // 网盘（Files）：公共根 + 用户空间根 + 可写开关
+    CConfigWriter::SectionValues filesValues{"Files", {}};
+    if(hasField("root") || hasField("usersRoot") || hasField("writable")) {
+        CConfig::Reload();
+        if(hasField("root")) {
+            const std::string root = jsonText("root");
+            if(root.empty() || root == "/") {
+                SendError(response, 400, "网盘根目录不能为空且不能是文件系统根");
+                return;
+            }
+            std::error_code mkEc;
+            fs::create_directories(root, mkEc);
+            std::error_code ec;
+            if(!fs::is_directory(root, ec)) {
+                SendError(response, 400, ("网盘根目录不存在且无法创建: " + root).c_str());
+                return;
+            }
+            filesValues.second.push_back({"root", root});
+        }
+        if(hasField("usersRoot")) {
+            const std::string usersRoot = jsonText("usersRoot");
+            if(usersRoot == "/") {
+                SendError(response, 400, "用户空间根目录不能是文件系统根");
+                return;
+            }
+            if(!usersRoot.empty()) {
+                std::error_code mkEc;
+                fs::create_directories(usersRoot, mkEc);
+                std::error_code ec;
+                if(!fs::is_directory(usersRoot, ec)) {
+                    SendError(response, 400, ("用户空间根目录不存在且无法创建: " + usersRoot).c_str());
+                    return;
+                }
+            }
+            filesValues.second.push_back({"usersRoot", usersRoot});
+        }
+        if(hasField("writable"))
+            filesValues.second.push_back({"writable",
+                                          jsonNumber("writable", 1) != 0 ? "true" : "false"});
+        if(!filesValues.second.empty()) {
+            changed.push_back("files");
+            values.push_back(filesValues);
+        }
     }
 
     if(hasField("pollInterval") || hasField("smartInterval")) {
@@ -1894,83 +1971,38 @@ void CApiServer::HandleLogs(const std::string& query, uvNetPlus::Http::CHttpResp
 
 void CApiServer::HandleShares(uvNetPlus::Http::CHttpResponse& response)
 {
-    // 以**磁盘上的当前配置**为准（写回共享/设置后本进程快照可能滞后）
+    // 以磁盘上的当前配置为准（写回共享/设置后本进程快照可能滞后）
     CConfig::Reload();
-    // 本进程可能未加载 share 模块；同时给出逐服务可见性派生
-    std::vector<std::string> names;
-    {
-        const std::string list = CConfig::Get("Share", "shares", "");
-        std::string cur;
-        for(char c : list) {
-            if(c == ',') {
-                if(!cur.empty()) names.push_back(cur);
-                cur.clear();
-            } else if(!std::isspace(static_cast<unsigned char>(c))) {
-                cur.push_back(c);
-            }
-        }
-        if(!cur.empty())
-            names.push_back(cur);
-    }
-
-    auto splitList = [](const std::string& text) {
-        std::vector<std::string> out;
-        std::string cur;
-        for(char c : text) {
-            if(c == ',') {
-                if(!cur.empty()) out.push_back(cur);
-                cur.clear();
-            } else if(!std::isspace(static_cast<unsigned char>(c))) {
-                cur.push_back(c);
-            }
-        }
-        if(!cur.empty())
-            out.push_back(cur);
-        return out;
-    };
+    User user;
+    user.name = m_currentUser;
+    user.role = m_currentRole;
+    const bool admin = m_currentRole == "admin";
 
     cJSON* root = cJSON_CreateArray();
-    for(const auto& name : names) {
-        const std::string section = "Share." + name;
-        const std::string path = CConfig::Get(section, "path", "");
-        if(path.empty())
+    for(const auto& share : ParseSharesFromConfig()) {
+        const bool canRead = ShareAllows(user, share);
+        if(!admin && !canRead)
             continue;
-        const bool writable = CConfig::GetBool(section, "writable", true);
-        const auto roles = splitList(CConfig::Get(section, "roles", ""));
-        const auto users = splitList(CConfig::Get(section, "users", ""));
-        const auto services = splitList(CConfig::Get(section, "services", ""));
-        auto exposed = [&services](const std::string& svc) {
-            if(services.empty())
-                return true;
-            for(const auto& s : services)
-                if(s == svc)
-                    return true;
-            return false;
-        };
 
         cJSON* item = cJSON_CreateObject();
-        cJSON_AddStringToObject(item, "name", name.c_str());
-        cJSON_AddStringToObject(item, "path", path.c_str());
-        cJSON_AddBoolToObject(item, "writable", writable);
-        cJSON_AddBoolToObject(item, "smbEncrypt",
-                              CConfig::GetBool(section, "smbEncrypt", false));
+        cJSON_AddStringToObject(item, "name", share.name.c_str());
+        cJSON_AddStringToObject(item, "path", share.path.c_str());
+        cJSON_AddStringToObject(item, "protocol", share.protocol.c_str());
+        cJSON_AddBoolToObject(item, "canRead", canRead);
+        cJSON_AddBoolToObject(item, "canWrite", ShareAllowsWrite(user, share));
+        cJSON_AddBoolToObject(item, "smbEncrypt", share.smbEncrypt);
         std::error_code ec;
-        cJSON_AddBoolToObject(item, "pathExists", fs::exists(path, ec));
-        cJSON* r = cJSON_CreateArray();
-        for(const auto& v : roles) cJSON_AddItemToArray(r, cJSON_CreateString(v.c_str()));
-        cJSON_AddItemToObject(item, "roles", r);
-        cJSON* u = cJSON_CreateArray();
-        for(const auto& v : users) cJSON_AddItemToArray(u, cJSON_CreateString(v.c_str()));
-        cJSON_AddItemToObject(item, "users", u);
-        cJSON* s = cJSON_CreateArray();
-        for(const auto& v : services) cJSON_AddItemToArray(s, cJSON_CreateString(v.c_str()));
-        cJSON_AddItemToObject(item, "services", s);
-        cJSON* vis = cJSON_CreateObject();   // 逐服务可见性（L3）
-        cJSON_AddBoolToObject(vis, "ftp", exposed("ftp"));
-        cJSON_AddBoolToObject(vis, "webdav", exposed("webdav"));
-        cJSON_AddBoolToObject(vis, "smb", exposed("smb"));
-        cJSON_AddBoolToObject(vis, "sftp", exposed("sftp"));
-        cJSON_AddItemToObject(item, "visible", vis);
+        cJSON_AddBoolToObject(item, "pathExists", fs::exists(share.path, ec));
+        auto addList = [item](const char* key, const std::vector<std::string>& values) {
+            cJSON* arr = cJSON_CreateArray();
+            for(const auto& value : values)
+                cJSON_AddItemToArray(arr, cJSON_CreateString(value.c_str()));
+            cJSON_AddItemToObject(item, key, arr);
+        };
+        addList("readUsers", share.readUsers);
+        addList("writeUsers", share.writeUsers);
+        addList("readGroups", share.readGroups);
+        addList("writeGroups", share.writeGroups);
         cJSON_AddItemToArray(root, item);
     }
     SendJson(response, root);
@@ -2452,7 +2484,7 @@ int CApiServer::PruneTrashes(bool verbose) {
         ShareDef share;
         share.name = name;
         share.path = path;
-        share.writable = true;
+        share.protocol = "webdav";
         roots.push_back(std::move(share));
     };
     add(CConfig::Get("Media", "scanDir", "./photos"), "@album");
@@ -2479,37 +2511,6 @@ int CApiServer::PruneTrashes(bool verbose) {
 
 
 namespace {
-std::vector<std::string> JsonStringList(const std::string& content, const char* key) {
-    std::vector<std::string> out;
-    cJSON* body = cJSON_Parse(content.c_str());
-    if(body == nullptr)
-        return out;
-    cJSON* item = cJSON_GetObjectItemCaseSensitive(body, key);
-    if(cJSON_IsArray(item)) {
-        cJSON* e = nullptr;
-        cJSON_ArrayForEach(e, item) {
-            if(cJSON_IsString(e) && e->valuestring && e->valuestring[0])
-                out.push_back(e->valuestring);
-        }
-    } else if(cJSON_IsString(item) && item->valuestring) {
-        std::string text = item->valuestring;
-        size_t start = 0;
-        while(start <= text.size()) {
-            const size_t end = text.find(',', start);
-            std::string part = text.substr(start, end == std::string::npos
-                                                   ? std::string::npos : end - start);
-            const size_t b = part.find_first_not_of(" \t\r\n");
-            const size_t e = part.find_last_not_of(" \t\r\n");
-            if(b != std::string::npos)
-                out.push_back(part.substr(b, e - b + 1));
-            if(end == std::string::npos)
-                break;
-            start = end + 1;
-        }
-    }
-    cJSON_Delete(body);
-    return out;
-}
 
 cJSON* AclToJson(const Acl& acl) {
     cJSON* node = cJSON_CreateObject();

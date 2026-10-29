@@ -224,10 +224,14 @@ bool ParseAiResult(cJSON* obj, AiResultInput& out, std::string& error) {
 
 bool CApiServer::CanAccessLib(int64_t libId) {
     if(libId < 0)
-        return false;
+        return false;                                 // 未索引/不存在
     if(libId == 0)
         return true;                                  // 自建相册：所有登录用户
-    return std::find(m_currentLibs.begin(), m_currentLibs.end(), libId) != m_currentLibs.end();
+    // m_currentLibs 在鉴权时加载（管理员 = 全部现存图库）：
+    // 已删除的图库 id 不在其中，即使是管理员也视为不可访问。
+    if(std::find(m_currentLibs.begin(), m_currentLibs.end(), libId) == m_currentLibs.end())
+        return false;
+    return m_store.CanAccessLib(libId, m_currentUser, m_currentRole, m_currentAdmin);
 }
 
 bool CApiServer::CheckMediaPathAccess(const std::string& fsPath, bool byThumb,
@@ -261,7 +265,7 @@ void CApiServer::HandleMediaLibs(uvNetPlus::Http::CHttpMsg& msg, const std::stri
     }
     const bool admin = (user.role == "admin");
 
-    // /api/media/libs/<id>/users
+    // /api/media/libs/<id>/acl：设置用户/组 × 读/写授权（显式白名单，默认仅管理员）
     if(path.rfind("/api/media/libs/", 0) == 0) {
         if(!admin) {
             SendError(response, 403, "forbidden");
@@ -275,35 +279,21 @@ void CApiServer::HandleMediaLibs(uvNetPlus::Http::CHttpMsg& msg, const std::stri
         const size_t slash = tail.find('/');
         const int64_t id = std::strtoll(UrlDecode(tail.substr(0, slash)).c_str(), nullptr, 10);
         if(id <= 0 || slash == std::string::npos
-           || tail.substr(slash) != "/users") {
-            SendError(response, 400, "路径应为 /api/media/libs/<id>/users");
+           || tail.substr(slash) != "/acl") {
+            SendError(response, 400, "路径应为 /api/media/libs/<id>/acl");
             return;
         }
-        std::vector<std::string> users;
-        cJSON* body = cJSON_Parse(msg.content.c_str());
-        if(body == nullptr) {
-            SendError(response, 400, "invalid json");
-            return;
-        }
-        cJSON* arr = cJSON_GetObjectItemCaseSensitive(body, "users");
-        if(cJSON_IsArray(arr)) {
-            const int count = cJSON_GetArraySize(arr);
-            for(int i = 0; i < count; ++i) {
-                cJSON* item = cJSON_GetArrayItem(arr, i);
-                if(cJSON_IsString(item) && std::string(item->valuestring) != "")
-                    users.push_back(item->valuestring);
-            }
-        }
-        cJSON_Delete(body);
-        if(!m_store.SetMediaLibUsers(id, users)) {
+        if(!m_store.SetMediaLibAcl(id,
+                                   JsonStringList(msg.content, "readUsers"),
+                                   JsonStringList(msg.content, "writeUsers"),
+                                   JsonStringList(msg.content, "readGroups"),
+                                   JsonStringList(msg.content, "writeGroups"))) {
             SendError(response, 500, "写入授权失败");
             return;
         }
-        AuditAdmin("media.lib.users", std::to_string(id), true,
-                   std::to_string(users.size()) + " 个用户");
+        AuditAdmin("media.lib.acl", std::to_string(id), true, "授权已更新");
         cJSON* root = cJSON_CreateObject();
         cJSON_AddBoolToObject(root, "ok", true);
-        cJSON_AddNumberToObject(root, "users", static_cast<double>(users.size()));
         SendJson(response, root);
         cJSON_Delete(root);
         return;
@@ -321,10 +311,16 @@ void CApiServer::HandleMediaLibs(uvNetPlus::Http::CHttpMsg& msg, const std::stri
             cJSON_AddNumberToObject(node, "count", static_cast<double>(lib.count));
             if(admin) {
                 cJSON_AddStringToObject(node, "path", lib.path.c_str());
-                cJSON* users = cJSON_CreateArray();
-                for(const auto& name : lib.users)
-                    cJSON_AddItemToArray(users, cJSON_CreateString(name.c_str()));
-                cJSON_AddItemToObject(node, "users", users);
+                auto addList = [&node](const char* key, const std::vector<std::string>& v) {
+                    cJSON* arr = cJSON_CreateArray();
+                    for(const auto& name : v)
+                        cJSON_AddItemToArray(arr, cJSON_CreateString(name.c_str()));
+                    cJSON_AddItemToObject(node, key, arr);
+                };
+                addList("readUsers", lib.users);
+                addList("writeUsers", lib.writeUsers);
+                addList("readGroups", lib.groups);
+                addList("writeGroups", lib.writeGroups);
             }
             cJSON_AddItemToArray(root, node);
         }
@@ -538,7 +534,7 @@ void CApiServer::HandleRemux(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
 std::vector<CApiServer::DedupRoot> CApiServer::DedupRootsFor(const User& user) {
     CConfig::Reload();
     std::vector<DedupRoot> roots;
-    auto add = [&roots](const std::string& path, const std::string& name, bool writable) {
+    auto add = [&roots](const std::string& path, const std::string& name, bool /*writable*/) {
         if(path.empty())
             return;
         std::error_code ec;
@@ -556,7 +552,7 @@ std::vector<CApiServer::DedupRoot> CApiServer::DedupRootsFor(const User& user) {
         root.path = abs;
         root.share.name = name;
         root.share.path = path;
-        root.share.writable = writable;
+        root.share.protocol = "webdav";
         roots.push_back(std::move(root));
     };
 
@@ -570,9 +566,9 @@ std::vector<CApiServer::DedupRoot> CApiServer::DedupRootsFor(const User& user) {
         add((fs::path(usersRoot) / user.name).string(), "@private", true);
     // 用户可读的共享
     for(const auto& share : ParseSharesFromConfig()) {
-        if(!ShareAllows(user, share, ""))
+        if(!ShareAllows(user, share, "webdav"))
             continue;
-        add(share.path, share.name, share.writable);
+        add(share.path, share.name, ShareAllowsWrite(user, share, "webdav"));
     }
     return roots;
 }

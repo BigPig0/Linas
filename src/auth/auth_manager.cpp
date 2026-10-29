@@ -283,6 +283,11 @@ bool CAuthManager::InitSchema() {
     // 用户级配额（字节，0 = 不限）
     if(!ColumnExists(m_db, "users", "quota"))
         m_db.Execute("ALTER TABLE users ADD COLUMN quota BIGINT DEFAULT 0;");
+    // 每用户传输限速（KB/s，0 = 不限）
+    if(!ColumnExists(m_db, "users", "uploadKbps"))
+        m_db.Execute("ALTER TABLE users ADD COLUMN uploadKbps INTEGER DEFAULT 0;");
+    if(!ColumnExists(m_db, "users", "downloadKbps"))
+        m_db.Execute("ALTER TABLE users ADD COLUMN downloadKbps INTEGER DEFAULT 0;");
     // 兼容旧库（列已存在时失败，忽略）
     if(!ColumnExists(m_db, "sessions", "ip"))
             m_db.Execute("ALTER TABLE sessions ADD COLUMN ip VARCHAR(64);");
@@ -542,6 +547,45 @@ int64_t CAuthManager::UserQuota(const std::string& name) {
     return r->GetInt64(1);
 }
 
+bool CAuthManager::SetUserLimits(const std::string& name, int uploadKbps, int downloadKbps,
+                                 std::string& error) {
+    error.clear();
+    if(uploadKbps < 0 || downloadKbps < 0) {
+        error = "限速不能为负数（0 = 不限）";
+        return false;
+    }
+    User user;
+    if(!GetUser(name, user)) {
+        error = "用户不存在";
+        return false;
+    }
+    if(!m_db.Execute("UPDATE users SET uploadKbps=" + std::to_string(uploadKbps)
+                     + ", downloadKbps=" + std::to_string(downloadKbps)
+                     + " WHERE name='" + Escape(name) + "';")) {
+        error = "写入数据库失败";
+        return false;
+    }
+    return true;
+}
+
+int CAuthManager::UserUploadKbps(const std::string& name) {
+    if(name.empty())
+        return 0;
+    auto r = m_db.Query("SELECT uploadKbps FROM users WHERE name='" + Escape(name) + "';");
+    if(r == nullptr || !r->Next())
+        return 0;
+    return r->GetInt(1);
+}
+
+int CAuthManager::UserDownloadKbps(const std::string& name) {
+    if(name.empty())
+        return 0;
+    auto r = m_db.Query("SELECT downloadKbps FROM users WHERE name='" + Escape(name) + "';");
+    if(r == nullptr || !r->Next())
+        return 0;
+    return r->GetInt(1);
+}
+
 uint64_t CAuthManager::UserUsage(const std::string& name) {
     if(name.empty())
         return 0;
@@ -710,12 +754,15 @@ bool CAuthManager::GetNtHash(const std::string& name, std::string& hash) {
 
 bool CAuthManager::GetUser(const std::string& name, User& out) {
     auto result = m_db.Query(
-        "SELECT id,name,role FROM users WHERE name='" + Escape(name) + "';");
+        "SELECT id,name,role,uploadKbps,downloadKbps FROM users WHERE name='"
+        + Escape(name) + "';");
     if(result == nullptr || !result->Next())
         return false;
     out.id = result->GetInt(1);
     out.name = result->GetString(2);
     out.role = result->GetString(3);
+    out.uploadKbps = result->GetInt(4);
+    out.downloadKbps = result->GetInt(5);
     return true;
 }
 

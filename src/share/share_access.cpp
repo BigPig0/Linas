@@ -1,47 +1,47 @@
 #include "share_access.h"
 
+#include <algorithm>
+
 #include "auth_manager.h"
 #include "share.h"
 
 namespace linas {
 
+namespace {
+
+bool Listed(const std::vector<std::string>& list, const std::string& value) {
+    return std::find(list.begin(), list.end(), value) != list.end();
+}
+
+bool ReadAllowed(const User& user, const ShareDef& share) {
+    return Listed(share.readUsers, user.name) || Listed(share.writeUsers, user.name)
+           || Listed(share.readGroups, user.role) || Listed(share.writeGroups, user.role);
+}
+
+bool WriteAllowed(const User& user, const ShareDef& share) {
+    return Listed(share.writeUsers, user.name) || Listed(share.writeGroups, user.role);
+}
+
+} // namespace
+
 bool ShareServiceAllowed(const ShareDef& share, const std::string& service) {
-    if(service.empty() || share.services.empty())
-        return true;                       // 空 = 对所有服务可见
-    for(const auto& svc : share.services) {
-        if(svc == service)
-            return true;
-    }
-    return false;
+    if(service.empty())
+        return true;
+    if(share.protocol.empty())
+        return false;
+    return share.protocol == service;
 }
 
 bool ShareAllows(const User& user, const ShareDef& share, const std::string& service) {
     if(!ShareServiceAllowed(share, service))
         return false;
-    if(user.role == "admin")
-        return true;                       // 管理员始终可访问
-    if(!share.users.empty()) {             // 用户名白名单：非空时作为追加限制
-        bool listed = false;
-        for(const auto& name : share.users) {
-            if(name == user.name) {
-                listed = true;
-                break;
-            }
-        }
-        if(!listed)
-            return false;
-    }
-    if(share.roles.empty())
-        return true;
-    for(const auto& role : share.roles) {
-        if(role == user.role)
-            return true;
-    }
-    return false;
+    return ReadAllowed(user, share);
 }
 
 bool ShareAllowsWrite(const User& user, const ShareDef& share, const std::string& service) {
-    return share.writable && ShareAllows(user, share, service);
+    if(!ShareServiceAllowed(share, service))
+        return false;
+    return WriteAllowed(user, share);
 }
 
 } // namespace linas

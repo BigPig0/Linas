@@ -672,7 +672,8 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 
 ### 通知与指标的长期存储
 
-- **界面可配**：磁盘页设置弹窗配置磁盘告警阈值与 SMART 告警，备份页配置备份失败告警；
+- **界面可配**：首页（dashboard）提供磁盘摘要与磁盘设置齿轮，系统页内嵌完整
+  磁盘与存储管理（原独立页签已移除），备份页配置备份失败告警；
   通知静默期/历史保留期在系统页设置弹窗配置。统一走 `GET/POST /api/settings` 的
   `notify` 段，保存即写回 `[Notify]` 并热应用（`CNotifier::ReloadRules`），无需重启。
   阈值在健康检查时读取，所以改完下一次 `/api/health` 就按新规则判定。
@@ -781,6 +782,35 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   * 管理员在「用户」页可设置配额（单位 GB，0 = 不限），并看到当前用量。
 - **与卷硬配额的分工**：卷配额管「卷不能被写爆」，用户配额管「某个人不能占满卷」。
 
+### 每用户传输限速
+
+- **数据模型**：`users` 表增加 `uploadKbps`/`downloadKbps`（KB/s，0 = 不限）；
+  `POST /api/users/limits` 设置，`GET /api/users` 返回，用户页「限速」按钮编辑。
+- **强制点**：HTTP 文件下载已强制 —— `CApiServer::EffectiveDownloadLimit(username)`
+  取用户级 `downloadKbps×1024` 与全局 `[Web] downloadMaxBytesPerSec` 中更严者，
+  复用 `ServeFileWithRange` 的泵间隔限速（不在事件循环里 sleep）。
+- **待扩展**：上传方向与 FTP/SFTP/SMB 的逐字节限速需要 uvnetplus 提供
+  读/写暂停钩子（当前 `bodySink` 为同步回调，无法让出事件循环），
+  设置已持久化，钩子就位后即可接管。
+
+### 图库 ACL v2：用户/组 × 读/写
+
+- **schema**：`media_lib_users` 增加 `can_write` 列，新增 `media_lib_groups`
+  表（同结构）；存量个人相册 owner 行迁移为 `can_write=1`。
+- **判定**：`CMetadataStore::CanAccessLib/CanWriteLib(libId, user, role, admin)` ——
+  管理员恒可见；空白名单 = 仅管理员；写含可见。`/api/media/libs/<id>/acl` 替代旧的
+  `/users` 端点；`/api/media?lib=<id>` 对已删除/未授权的图库一律 403。
+- **前端**：图库管理弹窗按用户/组勾选「可见/读写」，与共享表单同一套交互。
+
+### 首页（Dashboard）与页签收敛
+
+- 登录后默认进入首页：系统概况（健康/版本/监听/数据库/共享端口）、功能模块概览
+  （含跳转按钮）、管理员的磁盘摘要表（含磁盘设置齿轮）。
+- 「磁盘」「存储」不再是独立页签：展示性内容并入首页，完整管理界面（SMART/自检/休眠、
+  存储池/卷/RAID）内嵌到系统页（`renderSystem` 复用 `renderDisks`/`renderStorage`）。
+- URL hash 页签集合同步更新（`#dashboard` 等）；`Files` 设置弹窗承载网盘根配置
+  （`[Files] root/usersRoot/writable`），相册设置弹窗同时可改用户空间根。
+
 ### 数据安全：扫描不得误删、刮削不得被覆盖
 
 - **扫描未完成 = 不清理**：影视库与相册在扫描时若某个根**未能完整遍历**（掉线、未挂载、
@@ -819,13 +849,23 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   刮削结果、错误信息）进入 `innerHTML` 前统一走 `esc()`；审计里的原始用户名由
   后端收敛（去控制字符 + 限长）。
 
-### 共享页分类（FTP / SMB / SFTP）
+### 共享 v2：协议专属共享 + 显式读写 ACL
 
-- 共享管理页按协议拆成 FTP、SMB、SFTP 三个分区；每个分区有独立的“新建”入口，
-  新建时填写服务器目录、选择读写权限并勾选有权限的用户（不勾选 = 所有已登录用户）。
-- 新建共享固定为当前协议（`services=ftp|smb|sftp`）；历史多协议共享仍保留原组合。
-- WebDAV 配置不在共享页；网盘页当前使用 `/api/files/*` HTTP REST 上传/下载，
-  WebDAV 仍由 `/dav/` 兼容入口提供，后续再按网盘默认协议单独改造。
+- **协议专属**：每个 `[Share.<name>]` 只启用一种协议（`protocol=ftp|smb|sftp|webdav`），
+  旧的 `services=` 多协议组合与 `[Share] root` 单共享回退已删除；同一目录允许以
+  不同协议分别共享（同协议内仍拒绝重复目录）。
+- **显式授权、默认拒绝**：授权字段为 `readUsers`/`writeUsers`/`readGroups`/`writeGroups`
+  （组名对应用户 role）。`ShareAllows`/`ShareAllowsWrite` 按白名单判定，
+  **空白名单 = 无人可访问（管理员也不例外）**；write 隐含 read，管理员仅保留
+  `/api/shares` 的管理可见性（`canRead`/`canWrite` 为派生值，不是旁路）。
+- **配置写回**：`WriteSharesToConfig` 重写全部 `[Share.*]` 段（旧字段残留一并清除），
+  删除共享允许删到 0 个；`ParseSharesFromConfig` 跳过无 `protocol` 的旧式段。
+- **网盘与共享分离**：`/api/files/*` 仍以 `@files`/`@private` 伪共享承载网盘，
+  伪共享按当前用户动态构造读写授权（`[Files] writable=false` → 只读）；
+  `DedupRootsFor` 只把 **webdav 协议**共享纳入去重范围。
+- **WebDAV 分区回到共享页**：共享页按 FTP/SMB/SFTP/WebDAV 四个分区管理，
+  WebDAV 共享通过内嵌在 linas-web 的 `/dav/`、`/webdav/` 入口提供；
+  授权表单按用户/组勾选「可见/读写」，SMB 分区额外提供「要求加密」。
 
 ### 共享/下载：并发上限、限速、ZIP 打包
 

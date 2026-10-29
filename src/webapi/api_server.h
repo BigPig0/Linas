@@ -169,6 +169,12 @@ private:
                             const std::string& disposition = std::string(),
                             uint64_t bytesPerSec = 0);
 
+    /**
+     * 生效的 HTTP 下载限速（字节/秒）：用户级 downloadKbps 与全局
+     * [Web] downloadMaxBytesPerSec 中更严者；两者都为 0 = 不限。
+     */
+    uint64_t EffectiveDownloadLimit(const std::string& username) const;
+
     /*================ 文件管理器（按共享 + 权限）================*/
     /** GET /api/files?share=&path= 列目录；DELETE /api/files?share=&path= 删除 */
     void HandleFiles(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,

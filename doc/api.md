@@ -66,6 +66,7 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | POST | `/api/users/password` | 管理员 | 重置口令 `{username,password}`（保留角色与 2FA 材料，并吊销其会话） |
 | POST | `/api/users/role` | 管理员 | 改角色 `{username,role}`（改后吊销其会话，强制重新登录） |
 | POST | `/api/users/quota` | 管理员 | 设置用户存储配额 `{username,quota}`（字节，0 = 不限；写入口据此拦截） |
+| POST | `/api/users/limits` | 管理员 | 设置用户传输限速 `{username,uploadKbps,downloadKbps}`（KB/s，0 = 不限；HTTP 下载已强制） |
 | GET | `/api/users/usage?username=` | 管理员 | 用户用量 `{used,quota,free}`（私人空间 + 私有相册） |
 | POST | `/api/users` | 管理员 | 创建 `{username,password,role}`（口令强度校验）；重置口令用 `/api/users/password` |
 | DELETE | `/api/users?name=` | 管理员 | 删除用户（同时吊销其会话与 API Token） |
@@ -104,10 +105,10 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| GET | `/api/shares` | 登录 | 共享现状 + 逐服务可见性 + 生效端口 |
-| POST | `/api/shares` | 管理员 | 新建共享（写回 conf + 热重载） |
-| POST | `/api/shares/update` | 管理员 | 修改共享 |
-| DELETE | `/api/shares?name=` | 管理员 | 删除共享 |
+| GET | `/api/shares` | 登录 | 共享列表（`protocol`/`readUsers`/`writeUsers`/`readGroups`/`writeGroups`/`smbEncrypt`；管理员看全部，普通用户只看已授权；管理员另有 `canRead/canWrite` 派生） |
+| POST | `/api/shares` | 管理员 | 新建协议专属共享 `{name,path,protocol,readUsers,writeUsers,readGroups,writeGroups,smbEncrypt,createDir}`（每个共享只启用一种协议 ftp/smb/sftp/webdav；空白名单 = 无人可访问；写回 conf + 热重载） |
+| POST | `/api/shares/update` | 管理员 | 修改共享（字段同上；同一目录可用不同协议分别共享） |
+| DELETE | `/api/shares?name=` | 管理员 | 删除共享定义（目录保留；允许删到 0 个） |
 
 共享页按 FTP / SMB / SFTP 三类展示和新建；每类单独填写地址、勾选用户。WebDAV 配置暂不在共享页（后端兼容入口保留），网盘页面当前使用 `/api/files/*` HTTP REST 传文件。
 
@@ -140,10 +141,10 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | GET | `/api/media?limit=&offset=&q=&format=&kind=&from=&to=&geo=&album=&place=&fav=&tag=&person=&ai=&lib=&order=&dir=` | 登录 | 媒体列表（`X-Total-Count` 返回总数；`ai=<kind>[:<label>]`、`person=<id>`、`lib=<id>`、`dir=<目录>`；**仅返回有权限的图库**） |
 | GET | `/api/media/config` | 登录 | 相册配置 `{scanDir,inboxDir,inboxShare,autoOrganize,filesRoot}` |
 | POST | `/api/media/scan` | 登录 | 立即扫描（自建相册 + 所有外部图库） |
-| GET | `/api/media/libs` | 登录 | 图库列表 `{id,name,kind,count}`（`kind`=external/personal；管理员含 path/users；普通用户只看已授权） |
+| GET | `/api/media/libs` | 登录 | 图库列表 `{id,name,kind,count}`（`kind`=external/personal；管理员含 path 与 read/write 用户组授权；普通用户只看已授权） |
 | POST | `/api/media/libs` | 管理员 | 登记外部图库 `{name,path}`（只读索引，不动文件） |
 | DELETE | `/api/media/libs?id=` | 管理员 | 删除图库索引与授权（**磁盘文件保留**） |
-| POST | `/api/media/libs/<id>/users` | 管理员 | 授权 `{users:["alice",...]}`（空 = 仅管理员） |
+| POST | `/api/media/libs/<id>/acl` | 管理员 | 授权 `{readUsers,writeUsers,readGroups,writeGroups}`（写含可见；空 = 仅管理员） |
 | GET | `/api/media/albums?by=date|day|place|type|format|person|object|scene&limit=&minItems=` | 登录 | 相册分组（place 离线反查；person/object/scene 来自 AI 结果） |
 | GET | `/api/media/thumb?path=` | 登录 | 缩略图（限制在 thumbDir 内） |
 | GET | `/api/media/file?path=` | 登录 | 原文件（Range/206；限制在 scanDir 内） |

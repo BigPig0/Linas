@@ -30,6 +30,10 @@ std::vector<std::string> SplitList(const std::string& text) {
     return out;
 }
 
+bool IsValidProtocol(const std::string& protocol) {
+    return protocol == "ftp" || protocol == "smb" || protocol == "sftp" || protocol == "webdav";
+}
+
 bool SameName(const std::string& a, const std::string& b) {
     if(a.size() != b.size())
         return false;
@@ -51,15 +55,17 @@ std::vector<ShareDef> ParseSharesFromConfig() {
         share.path = CConfig::Get("Share." + name, "path", "");
         if(share.path.empty())
             continue;
-        share.writable = CConfig::GetBool("Share." + name, "writable", true);
-        share.roles = SplitList(CConfig::Get("Share." + name, "roles", ""));
-        share.users = SplitList(CConfig::Get("Share." + name, "users", ""));
-        for(auto& svc : SplitList(CConfig::Get("Share." + name, "services", ""))) {
-            for(char& c : svc)
-                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            share.services.push_back(svc);
-        }
-        share.smbEncrypt = CConfig::GetBool("Share." + name, "smbEncrypt", false);
+        share.protocol = CConfig::Get("Share." + name, "protocol", "");
+        for(char& c : share.protocol)
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if(!IsValidProtocol(share.protocol))
+            continue;                       // 旧式多协议段不再加载
+        share.readUsers = SplitList(CConfig::Get("Share." + name, "readUsers", ""));
+        share.writeUsers = SplitList(CConfig::Get("Share." + name, "writeUsers", ""));
+        share.readGroups = SplitList(CConfig::Get("Share." + name, "readGroups", ""));
+        share.writeGroups = SplitList(CConfig::Get("Share." + name, "writeGroups", ""));
+        share.smbEncrypt = share.protocol == "smb"
+                           && CConfig::GetBool("Share." + name, "smbEncrypt", false);
         shares.push_back(std::move(share));
     }
     return shares;
@@ -85,6 +91,14 @@ bool ValidateShareChange(const std::vector<ShareDef>& current, const ShareDef& c
         error = "IPC$ 为系统保留名";
         return false;
     }
+    if(!IsValidProtocol(candidate.protocol)) {
+        error = "共享协议必须是 ftp/smb/sftp/webdav 之一";
+        return false;
+    }
+    if(candidate.smbEncrypt && candidate.protocol != "smb") {
+        error = "只有 SMB 共享可以要求加密";
+        return false;
+    }
     if(candidate.path.empty()) {
         error = "共享路径不能为空";
         return false;
@@ -105,6 +119,8 @@ bool ValidateShareChange(const std::vector<ShareDef>& current, const ShareDef& c
             exists = true;
             continue;                       // 与自身比较：跳过目录重复检查
         }
+        if(other.protocol != candidate.protocol)
+            continue;                       // 同一目录可用不同协议分别共享
         std::error_code aEc, bEc;
         const fs::path a = fs::weakly_canonical(fs::path(other.path), aEc);
         const fs::path b = fs::weakly_canonical(path, bEc);

@@ -132,11 +132,11 @@ public:
     std::vector<const ShareDef*> SharesFor(const User& user, const std::string& service) const;
     const ShareDef* FindShare(const std::string& name) const;
     bool CanAccess(const User& user, const ShareDef& share) const;
-    /** L3：该共享是否开放给指定服务（`services=` 空 = 全部开放） */
+    /** 该共享是否属于指定协议（每个共享只启用一种协议） */
     bool ServiceAllowed(const ShareDef& share, const std::string& service) const;
     /**
-     * 访问判定（L3）：角色（roles）+ 用户名白名单（users）+ 服务白名单（services）。
-     * 空白名单 = 不限制；管理员始终可访问（与既有角色语义一致）。
+     * 访问判定：协议匹配 + 用户/组读白名单（write 隐含 read）。
+     * 空白名单 = 无任何访问；管理员也必须显式授权。
      */
     bool CanAccess(const User& user, const ShareDef& share, const std::string& service) const;
     bool CanWrite(const User& user, const ShareDef& share) const;

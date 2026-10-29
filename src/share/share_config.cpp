@@ -59,6 +59,7 @@ bool WriteSharesToConfig(const std::string& file, const std::vector<ShareDef>& s
         }
         std::string line;
         bool inShareRoot = false;
+        bool inDroppedShare = false;
         bool shareRootSeen = false;
         bool sharesLineWritten = false;
         std::vector<std::string> names;
@@ -69,8 +70,10 @@ bool WriteSharesToConfig(const std::string& file, const std::vector<ShareDef>& s
         while(std::getline(in, line)) {
             const std::string section = SectionName(line);
             if(!section.empty()) {
-                if(section.rfind("Share.", 0) == 0)
-                    continue;                        // 共享段整体重写
+                // 共享子段（[Share.<name>]）整体重写：段头与段体全部丢弃
+                inDroppedShare = (section.rfind("Share.", 0) == 0);
+                if(inDroppedShare)
+                    continue;
                 inShareRoot = (section == "Share");
                 if(inShareRoot) {
                     shareRootSeen = true;
@@ -82,6 +85,8 @@ bool WriteSharesToConfig(const std::string& file, const std::vector<ShareDef>& s
                 out.push_back(line);
                 continue;
             }
+            if(inDroppedShare)
+                continue;                            // 丢弃共享子段体
             if(inShareRoot) {
                 const std::string trimmed = Trim(line);
                 if(trimmed.rfind("shares", 0) == 0 && trimmed.find('=') != std::string::npos)
@@ -100,11 +105,13 @@ bool WriteSharesToConfig(const std::string& file, const std::vector<ShareDef>& s
         out.push_back("");
         out.push_back("[Share." + s.name + "]");
         out.push_back("path=" + s.path);
-        out.push_back(std::string("writable=") + (s.writable ? "true" : "false"));
-        out.push_back("roles=" + JoinList(s.roles));
-        out.push_back("users=" + JoinList(s.users));
-        out.push_back("services=" + JoinList(s.services));
-        out.push_back(std::string("smbEncrypt=") + (s.smbEncrypt ? "true" : "false"));
+        out.push_back("protocol=" + s.protocol);
+        out.push_back("readUsers=" + JoinList(s.readUsers));
+        out.push_back("writeUsers=" + JoinList(s.writeUsers));
+        out.push_back("readGroups=" + JoinList(s.readGroups));
+        out.push_back("writeGroups=" + JoinList(s.writeGroups));
+        if(s.protocol == "smb")
+            out.push_back(std::string("smbEncrypt=") + (s.smbEncrypt ? "true" : "false"));
     }
 
     std::string content;
