@@ -818,6 +818,7 @@ async function loadTab(tab) {
     else if (tab === 'system') result = renderSystem(panel);
     else if (tab === 'audit') result = renderAudit(panel);
     if (result && typeof result.then === 'function') await result;
+    bindSettingsButtons(panel);
     syncHash();                             // 渲染过程可能补全默认共享/路径
     if (tab !== prev && typeof window !== 'undefined' && typeof window.scrollTo === 'function')
       window.scrollTo(0, savedScroll(tab)); // 切回旧页签时恢复位置，新页签从顶部开始
@@ -831,7 +832,8 @@ async function loadTab(tab) {
 async function renderDisks(panel, promise) {
   const disks = await promise;
   await loadDiskHealth();
-  let html = '<table><thead><tr><th>设备</th><th>挂载点</th><th>类型</th><th>总量</th><th>可用</th><th>健康</th><th>可移动</th><th></th></tr></thead><tbody>';
+  let html = '<div class="toolbar">' + settingsButton('disks') + '</div>' +
+    '<table><thead><tr><th>设备</th><th>挂载点</th><th>类型</th><th>总量</th><th>可用</th><th>健康</th><th>可移动</th><th></th></tr></thead><tbody>';
   for (const d of disks) {
     const pct = d.total ? Math.round((d.free / d.total) * 100) : 0;
     const health = diskHealthOf(d.name);
@@ -905,7 +907,8 @@ async function renderStorage(panel) {
 
   const admin = isAdmin();
 
-  let html = '<h3>存储池 ' + (admin ? '<button id="newPool">新建池</button>' : '') + '</h3>';
+  let html = '<div class="toolbar">' + settingsButton('storage') + '</div>' +
+    '<h3>存储池 ' + (admin ? '<button id="newPool">新建池</button>' : '') + '</h3>';
   html += '<table><thead><tr><th>名称</th><th>路径</th><th>总量</th><th>可用</th><th></th></tr></thead><tbody>';
   for (const p of pools) {
     html += `<tr><td>${esc(p.name)}</td><td>${esc(p.path)}</td><td>${humanSize(p.total)}</td>` +
@@ -1325,6 +1328,7 @@ async function renderMedia(panel, promise, opts = {}) {
   const orders = [['time_desc', '最新优先'], ['time_asc', '最早优先'],
                   ['name', '名称'], ['size_desc', '大小']];
   let html = '<div class="toolbar">' +
+    settingsButton('media') +
     '<label class="albumsel searchbox">🔍 <input id="mediaSearch" type="search" ' +
       'placeholder="搜索文件名前缀…" value="' + esc(keyword) + '" aria-label="搜索媒体">' +
     '</label>' +
@@ -1703,6 +1707,7 @@ async function renderVideos(panel) {
   try { status = await (await api('/api/videos/status')).json(); } catch (e) { /* 忽略 */ }
 
   let html = '<div class="toolbar">' +
+    settingsButton('video') +
     '<button id="vRescan">重新扫描</button>' +
     (isAdmin() ? '<button id="vRoots">库路径</button>' : '') +
     '<button id="vScrape" title="从 TMDB / Bangumi 拉取片名、简介、评分与海报">刮削元数据</button>' +
@@ -3303,57 +3308,73 @@ function bindScan(panel) {
 async function renderShares(panel) {
   const admin = isAdmin();
   const shares = await (await api('/api/shares')).json();
-  if (!shares.length) {
-    panel.innerHTML = '<div class="toolbar">' +
-      (admin ? '<button id="newShare">新建共享</button> ' : '') +
-      '<span class="muted">暂无共享；点击「新建共享」创建第一个。</span></div>';
-    bindShares(panel, shares);
-    return;
+  let users = [];
+  if (admin) {
+    try { users = await (await api('/api/users')).json(); } catch (e) { users = []; }
   }
-  const mark = (v) => v ? '✓' : '—';
-  let raid = { count: 0, arrays: [], note: '' };
-  try { raid = await (await api('/api/storage/raid')).json(); } catch (e) { /* 忽略 */ }
+  const types = [['ftp', 'FTP'], ['smb', 'SMB'], ['sftp', 'SFTP']];
   let html = '<div class="toolbar">' +
-    (isAdmin() ? '<button id="newShare">新建共享</button> ' : '') +
-    '<span class="muted">共享定义保存在 linas.conf；保存后各服务进程会自动热重载（≤5 秒）。' +
-    '「可见」列是该共享对四个服务的暴露情况（services= 白名单）。</span></div>' +
-    '<table><thead><tr><th>名称</th><th>路径</th><th>权限</th><th>角色</th><th>用户</th>' +
-    '<th>可见（FTP/DAV/SMB/SFTP）</th><th>SMB 加密</th><th></th></tr></thead><tbody>';
-  for (const s of shares) {
-    const vis = s.visible || {};
-    html += `<tr><td>${esc(s.name)}</td>` +
-      `<td>${esc(s.path)}${s.pathExists ? '' : ' <span class="error">（目录不存在）</span>'}</td>` +
-      `<td>${s.writable ? '读写' : '只读'}</td>` +
-      `<td>${(s.roles && s.roles.length) ? esc(s.roles.join(',')) : '任意已登录'}</td>` +
-      `<td>${(s.users && s.users.length) ? esc(s.users.join(',')) : '不限'}</td>` +
-      `<td>${mark(vis.ftp)}/${mark(vis.webdav)}/${mark(vis.smb)}/${mark(vis.sftp)}</td>` +
-      `<td>${s.smbEncrypt ? '要求' : '可选'}</td>` +
-      `<td>` + (admin ? `<button data-edit-share="${esc(s.name)}">编辑</button> ` +
-                        `<button data-del-share="${esc(s.name)}">删除</button>` : '') + '</td></tr>';
+    (admin ? '<button data-settings="shares">⚙ 共享设置</button> ' : '') +
+    '<span class="muted">按协议分类管理共享目录；WebDAV 不在此页配置。</span></div>';
+  for (const [type, label] of types) {
+    const list = shares.filter(s => s.visible && s.visible[type]);
+    html += `<h3>${label} 共享 ` +
+      (admin ? `<button data-new-share="${type}">新建 ${label} 共享</button>` : '') + '</h3>';
+    if (!list.length) {
+      html += `<p class="muted">暂无 ${label} 共享。</p>`;
+      continue;
+    }
+    html += '<table><thead><tr><th>名称</th><th>路径</th><th>权限</th><th>角色</th>' +
+      '<th>用户</th><th>协议</th><th>目录</th><th></th></tr></thead><tbody>';
+    for (const s of list) {
+      const proto = (s.services && s.services.length) ? s.services.join(',') : '全部';
+      html += `<tr><td>${esc(s.name)}</td>` +
+        `<td>${esc(s.path)}${s.pathExists ? '' : ' <span class="error">（目录不存在）</span>'}</td>` +
+        `<td>${s.writable ? '读写' : '只读'}</td>` +
+        `<td>${(s.roles && s.roles.length) ? esc(s.roles.join(',')) : '任意已登录'}</td>` +
+        `<td>${(s.users && s.users.length) ? esc(s.users.join(',')) : '不限'}</td>` +
+        `<td>${esc(proto)}${s.smbEncrypt ? '<br><small>要求 SMB 加密</small>' : ''}</td>` +
+        `<td>${s.pathExists ? '正常' : '<span class="error">缺失</span>'}</td>` +
+        `<td>` + (admin ? `<button data-edit-share="${esc(s.name)}" data-share-type="${type}">编辑</button> ` +
+                          `<button data-del-share="${esc(s.name)}">删除</button>` : '') + '</td></tr>';
+    }
+    html += '</tbody></table>';
   }
-  panel.innerHTML = html + '</tbody></table>';
-  bindShares(panel, shares);
+  panel.innerHTML = html;
+  bindShares(panel, shares, users);
 }
+
+const SHARE_TYPE_LABELS = { ftp: 'FTP', smb: 'SMB', sftp: 'SFTP' };
 
 /**
  * 共享编辑表单的 HTML。所有字段放在同一个对话框里，避免连续 prompt
  * 让用户误以为只有「共享名」一个参数。
+ * type 决定新建/编辑的协议；users 是管理员可见的用户列表（用于勾选授权用户）。
  */
-function shareFormHtml(def) {
+function shareFormHtml(def, type, users) {
   const d = def || {};
   const isEdit = !!def;
-  const services = new Set((d.services && d.services.length)
-    ? d.services : ['ftp', 'webdav', 'smb', 'sftp']);
-  const serviceBox = (key, label) =>
-    `<label class="share-check"><input class="sfService" type="checkbox" value="${key}"` +
-    `${services.has(key) ? ' checked' : ''}> ${label}</label>`;
+  const t = type || ((d.services && d.services[0]) || 'ftp');
+  const label = SHARE_TYPE_LABELS[t] || t.toUpperCase();
+  const selected = new Set(d.users || []);
+  let userHtml = '';
+  if (users && users.length) {
+    userHtml = '<div class="share-users"><span>允许用户（勾选；不勾选 = 所有已登录用户）</span>' +
+      users.map(u => `<label class="share-check"><input class="sfUser" type="checkbox" value="${esc(u.name)}"` +
+        `${selected.has(u.name) ? ' checked' : ''}> ${esc(u.name)}</label>`).join('') + '</div>';
+  } else {
+    userHtml = '<label>允许用户（逗号分隔，空 = 不限）' +
+      `<input id="sfUsers" value="${esc((d.users || []).join(','))}" placeholder="alice,bob">` +
+    '</label>';
+  }
   return '<div class="modal-box wide share-form">' +
-    `<h3>${isEdit ? '编辑共享' : '新建共享'}</h3>` +
+    `<h3>${isEdit ? '编辑' : '新建'} ${esc(label)} 共享</h3>` +
+    '<p class="muted">协议：' + esc(label) + '；共享路径是服务器上的真实目录。</p>' +
     '<label>共享名' +
       `<input id="sfName" maxlength="32" value="${esc(d.name || '')}"` +
       `${isEdit ? ' disabled' : ' placeholder="字母/数字/_- .$，1-32 字符"'}>` +
     '</label>' +
-    '<label>共享路径（目录）' +
+    '<label>地址（服务器目录）' +
       `<input id="sfPath" value="${esc(d.path || './share/')}"` +
       ' placeholder="./share/name 或 /srv/media">' +
     '</label>' +
@@ -3367,16 +3388,11 @@ function shareFormHtml(def) {
       `<input id="sfRoles" value="${esc((d.roles || []).join(','))}"` +
       ' placeholder="admin,user">' +
     '</label>' +
-    '<label>允许用户（逗号分隔，空 = 不限；管理员始终可访问）' +
-      `<input id="sfUsers" value="${esc((d.users || []).join(','))}"` +
-      ' placeholder="alice,bob">' +
-    '</label>' +
-    '<div class="share-services"><span>暴露给哪些服务（至少选择一个；四项全选 = 全部）</span>' +
-      serviceBox('ftp', 'FTP') + serviceBox('webdav', 'WebDAV') +
-      serviceBox('smb', 'SMB') + serviceBox('sftp', 'SFTP') +
-    '</div>' +
-    '<label class="share-check"><input id="sfSmbEncrypt" type="checkbox"' +
-      `${d.smbEncrypt ? ' checked' : ''}> 该共享要求 SMB 3.x 加密</label>` +
+    userHtml +
+    (t === 'smb'
+      ? '<label class="share-check"><input id="sfSmbEncrypt" type="checkbox"' +
+        `${d.smbEncrypt ? ' checked' : ''}> 该共享要求 SMB 3.x 加密</label>`
+      : '') +
     '<label class="share-check"><input id="sfCreateDir" type="checkbox"' +
       `${isEdit ? '' : ' checked'}> 目录不存在时自动创建</label>` +
     '<p id="sfError" class="error share-form-error"></p>' +
@@ -3387,13 +3403,14 @@ function shareFormHtml(def) {
 }
 
 /** 共享新建/编辑表单：返回提交给 /api/shares 的对象，取消返回 null */
-function askShare(def) {
+function askShare(def, type, users) {
   return new Promise((resolve) => {
     const isEdit = !!def;
+    const t = type || ((def && def.services && def.services[0]) || 'ftp');
     const dlg = document.createElement('div');
     dlg.id = 'shareFormDialog';
     dlg.className = 'modal';
-    dlg.innerHTML = shareFormHtml(def);
+    dlg.innerHTML = shareFormHtml(def, t, users);
     document.body.appendChild(dlg);
     dlg.style.display = 'flex';
     let done = false;
@@ -3411,14 +3428,11 @@ function askShare(def) {
       const text = el && el.value ? el.value : '';
       return text.split(/[,，;；]+/).map(x => x.trim()).filter(Boolean);
     };
-    const selectedServices = () => {
-      const boxes = dlg.querySelectorAll('.sfService');
-      const out = [];
-      for (const box of boxes) {
-        if (box.checked)
-          out.push(box.value);
-      }
-      return out;
+    const selectedUsers = () => {
+      const boxes = Array.from(dlg.querySelectorAll('.sfUser'));
+      if (!boxes.length)
+        return readList('sfUsers');
+      return boxes.filter(b => b.checked).map(b => b.value);
     };
     const submit = () => {
       const nameEl = dlg.querySelector('#sfName');
@@ -3438,23 +3452,21 @@ function askShare(def) {
         if (errorEl) errorEl.textContent = '共享路径不能为空';
         return;
       }
-      const services = selectedServices();
-      if (!services.length) {
-        if (errorEl) errorEl.textContent = '至少选择一个暴露服务';
-        return;
-      }
       const writableEl = dlg.querySelector('#sfWritable');
       const smbEl = dlg.querySelector('#sfSmbEncrypt');
       const createEl = dlg.querySelector('#sfCreateDir');
+      const oldServices = (def && def.services) || [];
+      // 编辑历史多协议共享时保留原协议组合；新建/单协议共享固定为当前分区类型。
+      const services = (isEdit && (oldServices.length === 0 || oldServices.length > 1))
+        ? oldServices : [t];
       finish({
         name: name,
         path: path,
         writable: !writableEl || writableEl.value !== '0',
         roles: readList('sfRoles'),
-        users: readList('sfUsers'),
-        // 四项全选等价于“全部服务”，写空列表保持配置简洁
-        services: services.length === 4 ? [] : services,
-        smbEncrypt: !!(smbEl && smbEl.checked),
+        users: selectedUsers(),
+        services: services,
+        smbEncrypt: t === 'smb' ? !!(smbEl && smbEl.checked) : !!(def && def.smbEncrypt),
         createDir: !!(createEl && createEl.checked),
       });
     };
@@ -3487,19 +3499,19 @@ function askShare(def) {
   });
 }
 
-function bindShares(panel, shares) {
-  const newBtn = panel.querySelector('#newShare');
-  if (newBtn) newBtn.onclick = async () => {
-    const def = await askShare(null);
+function bindShares(panel, shares, users) {
+  panel.querySelectorAll('[data-new-share]').forEach(b => b.onclick = async () => {
+    const def = await askShare(null, b.dataset.newShare, users);
     if (!def) return;
     try {
       await api('/api/shares', { method: 'POST', headers: { 'Content-Type': 'application/json' },
                                  body: JSON.stringify(def) });
     } catch (e) { notify('创建失败：' + e); }
     loadTab('shares');
-  };
+  });
   panel.querySelectorAll('[data-edit-share]').forEach(b => b.onclick = async () => {
-    const def = await askShare(shares.find(x => x.name === b.dataset.editShare));
+    const def = await askShare(shares.find(x => x.name === b.dataset.editShare),
+                               b.dataset.shareType, users);
     if (!def) return;
     try {
       await api('/api/shares/update', { method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -3514,6 +3526,198 @@ function bindShares(panel, shares) {
     } catch (e) { notify('删除失败：' + e); }
     loadTab('shares');
   });
+}
+
+const SETTINGS_SPECS = {
+  disks: {
+    title: '磁盘设置',
+    fields: [
+      { key: 'smartInterval', section: 'storage', label: 'SMART 采样周期（秒，0=关闭）', type: 'number', def: 0 },
+      { key: 'diskFreePercent', section: 'notify', label: '磁盘可用空间告警阈值（%，0=不检查）', type: 'number', def: 10 },
+      { key: 'smartFail', section: 'notify', label: 'SMART FAILED 时告警', type: 'checkbox', def: true },
+      { key: 'smartWarn', section: 'notify', label: 'SMART 温度/重映射阈值告警', type: 'checkbox', def: true },
+    ],
+  },
+  storage: {
+    title: '存储设置',
+    fields: [
+      { key: 'pollInterval', section: 'storage', label: '容量采集周期（秒）', type: 'number', def: 30 },
+    ],
+  },
+  video: {
+    title: '影视设置',
+    fields: [
+      { key: 'provider', section: 'metadata', label: '元数据提供方', type: 'select', def: 'off',
+        options: [['off', '关闭'], ['tmdb', 'TMDB'], ['bangumi', 'Bangumi']] },
+      { key: 'tmdbAccessToken', section: 'metadata', label: 'TMDB 访问令牌（Bearer Token）', type: 'password', def: '' },
+      { key: 'tmdbApiKey', section: 'metadata', label: 'TMDB API Key（与令牌二选一）', type: 'password', def: '' },
+      { key: 'tmdbLanguage', section: 'metadata', label: '刮削语言', type: 'text', def: 'zh-CN' },
+      { key: 'autoScrape', section: 'metadata', label: '扫描到新片目后自动刮削', type: 'checkbox', def: true },
+    ],
+  },
+  media: {
+    title: '相册设置',
+    fields: [
+      { key: 'scanDir', section: 'media', label: '扫描目录', type: 'text', def: './photos' },
+      { key: 'scanInterval', section: 'media', label: '扫描周期（秒）', type: 'number', def: 300 },
+      { key: 'thumbSize', section: 'media', label: '缩略图长边（px）', type: 'number', def: 320 },
+      { key: 'incremental', section: 'media', label: '增量扫描', type: 'checkbox', def: true },
+    ],
+  },
+  backup: {
+    title: '备份设置',
+    fields: [
+      { key: 'backupFail', section: 'notify', label: '备份失败时告警', type: 'checkbox', def: true },
+    ],
+  },
+  users: {
+    title: '用户与安全设置',
+    fields: [
+      { key: 'sessionTtl', section: 'web', label: '登录会话有效期（秒）', type: 'number', def: 86400 },
+      { key: 'minPasswordLength', section: 'auth', label: '口令最小长度', type: 'number', def: 8 },
+      { key: 'requireStrongPassword', section: 'auth', label: '要求口令至少两类字符', type: 'checkbox', def: false },
+      { key: 'auditRetentionDays', section: 'auth', label: '审计记录保留（天，0=永久）', type: 'number', def: 90 },
+    ],
+  },
+  system: {
+    title: '通知设置',
+    fields: [
+      { key: 'silenceSec', section: 'notify', label: '同一通知静默期（秒，0=不静默）', type: 'number', def: 3600 },
+      { key: 'historyRetentionDays', section: 'notify', label: '通知历史保留（天，0=永久）', type: 'number', def: 30 },
+    ],
+  },
+};
+
+function settingsButton(kind) {
+  return isAdmin() ? `<button data-settings="${kind}">⚙ 设置</button> ` : '';
+}
+
+function bindSettingsButtons(panel) {
+  panel.querySelectorAll('[data-settings]').forEach(b => {
+    b.onclick = () => openSettingsDialog(b.dataset.settings);
+  });
+}
+
+function settingsFieldValue(settings, field) {
+  const section = settings && settings[field.section] ? settings[field.section] : {};
+  return section[field.key] === undefined ? field.def : section[field.key];
+}
+
+function settingsFieldHtml(field, settings) {
+  const id = 'settings_' + field.key;
+  const value = settingsFieldValue(settings, field);
+  if (field.type === 'checkbox') {
+    return `<label class="share-check"><input id="${id}" type="checkbox"${value ? ' checked' : ''}> ` +
+      esc(field.label) + '</label>';
+  }
+  if (field.type === 'select') {
+    const opts = (field.options || []).map(([v, text]) =>
+      `<option value="${esc(v)}"${String(value) === v ? ' selected' : ''}>${esc(text)}</option>`).join('');
+    return `<select id="${id}">${opts}</select>`;
+  }
+  return `<input id="${id}" type="${field.type || 'text'}" value="${esc(value === null || value === undefined ? '' : String(value))}"` +
+    (field.type === 'password' ? ' autocomplete="off"' : '') + '>';
+}
+
+function settingsModalHtml(kind, settings) {
+  if (kind === 'shares')
+    return '<div class="modal-box wide settings-dialog"><h3>共享设置</h3>' +
+      '<p class="muted">FTP / SMB / SFTP 的监听端口与加密选项在配置文件中设置；修改端口后需重启共享服务。</p>' +
+      '<table><tbody><tr><td>FTP 端口</td><td>' + esc((settings.restartRequired?.share?.ftpPort) ?? '-') + '</td></tr>' +
+      '<tr><td>SMB 端口</td><td>' + esc((settings.restartRequired?.share?.smbPort) ?? '-') + '</td></tr>' +
+      '<tr><td>SFTP 端口</td><td>' + esc((settings.restartRequired?.share?.sftpPort) ?? '-') + '</td></tr>' +
+      '<tr><td>WebDAV</td><td>不在此页配置；由网盘/共享模块独立提供</td></tr>' +
+      '</tbody></table>' +
+      '<div class="modal-actions"><button id="settingsRestartShare" type="button">重启共享服务</button>' +
+      '<button id="settingsRestartWeb" type="button">重启 Web 监听</button>' +
+      '<button id="settingsCancel" type="button">关闭</button></div></div>';
+  const spec = SETTINGS_SPECS[kind];
+  if (!spec)
+    return '';
+  let rows = '';
+  for (const field of spec.fields)
+    rows += `<tr><td>${esc(field.label)}</td><td>${settingsFieldHtml(field, settings)}</td></tr>`;
+  return '<div class="modal-box wide settings-dialog"><h3>' + esc(spec.title) + '</h3>' +
+    '<table><tbody>' + rows + '</tbody></table>' +
+    '<p id="settingsError" class="error"></p>' +
+    '<div class="modal-actions"><button id="settingsCancel" type="button">取消</button>' +
+    '<button id="settingsSave" type="button" class="primary">保存并热应用</button></div></div>';
+}
+
+async function openSettingsDialog(kind) {
+  if (!isAdmin()) return;
+  let settings = {};
+  try { settings = await (await api('/api/settings')).json(); }
+  catch (e) { notify('读取设置失败：' + e); return; }
+  const dlg = document.createElement('div');
+  dlg.id = 'settingsDialog';
+  dlg.className = 'modal';
+  dlg.innerHTML = settingsModalHtml(kind, settings);
+  document.body.appendChild(dlg);
+  dlg.style.display = 'flex';
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    document.removeEventListener('keydown', onKey);
+    openModalCount = Math.max(0, openModalCount - 1);
+    dlg.style.display = 'none';
+    if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
+  };
+  const onKey = (e) => { if (e.key === 'Escape') finish(); };
+  dlg.onclick = (e) => { if (e.target === dlg) finish(); };
+  document.addEventListener('keydown', onKey);
+  openModalCount++;
+  const cancel = dlg.querySelector('#settingsCancel');
+  if (cancel) cancel.onclick = finish;
+
+  const restartShare = dlg.querySelector('#settingsRestartShare');
+  if (restartShare) restartShare.onclick = async () => {
+    if (!(await modalConfirm('重启共享服务监听（FTP/SMB/SFTP）？正在进行中的传输会中断。',
+                             { danger: true, okText: '重启' }))) return;
+    try {
+      const r = await (await api('/api/settings/restart', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: 'share' }) })).json();
+      notify(r.detail || '已重启共享服务');
+    } catch (e) { notify('重启失败：' + e); }
+    finish();
+    loadTab('shares');
+  };
+  const restartWeb = dlg.querySelector('#settingsRestartWeb');
+  if (restartWeb) restartWeb.onclick = async () => {
+    if (!(await modalConfirm('重启 Web 监听？当前页面会断开，需要手动刷新。',
+                             { danger: true, okText: '重启' }))) return;
+    try {
+      await api('/api/settings/restart', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: 'web' }) });
+    } catch (e) { /* 连接会断开，忽略 */ }
+    setTimeout(() => location.reload(), 1500);
+  };
+
+  const save = dlg.querySelector('#settingsSave');
+  if (!save) return;
+  save.onclick = async () => {
+    const spec = SETTINGS_SPECS[kind];
+    const payload = {};
+    for (const field of spec.fields) {
+      const el = dlg.querySelector('[id="settings_' + field.key + '"]');
+      if (!el) continue;
+      if (field.type === 'checkbox') payload[field.key] = el.checked ? 1 : 0;
+      else if (field.type === 'number') payload[field.key] = parseInt(el.value, 10) || 0;
+      else payload[field.key] = el.value;
+    }
+    try {
+      const r = await (await api('/api/settings', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })).json();
+      notify('已应用：' + (r.applied || []).join(', '));
+      finish();
+      loadTab(state.tab || 'system');
+    } catch (e) {
+      const err = dlg.querySelector('#settingsError');
+      if (err) err.textContent = '保存失败：' + e;
+      else notify('保存失败：' + e);
+    }
+  };
 }
 
 async function renderSystem(panel) {
@@ -3534,7 +3738,8 @@ async function renderSystem(panel) {
   try { db = await (await api('/api/system/db')).json(); } catch (e) { /* 忽略 */ }
   const badge = health.status === 'ok' ? '正常'
     : (health.status === 'degraded' ? `<span class="error">降级</span>` : health.status);
-  let html = '<div class="toolbar"><button id="reloadLogs">刷新日志</button> ' +
+  let html = '<div class="toolbar">' + settingsButton('system') +
+    '<button id="reloadLogs">刷新日志</button> ' +
     '<button id="sysExport">导出系统状态</button> ' +
     '<button id="sysImport">恢复系统状态</button></div>';
   html += '<h3>运行状态</h3><table><tbody>' +
@@ -3595,58 +3800,6 @@ async function renderSystem(panel) {
              { color: '#f59e0b', fmt: (v) => v.toFixed(0) + '%' }) + '</div>' +
     '</div>';
 
-  let settings = null;
-  try { settings = await (await api('/api/settings')).json(); } catch (e) { settings = null; }
-  if (settings && settings.media) {
-    const md2 = settings.media, st = settings.storage || {}, wb = settings.web || {};
-    const nt = settings.notify || {};
-    const meta = settings.metadata || {};
-    html += '<h3>可在线修改的设置</h3>' +
-      '<table><tbody>' +
-      `<tr><td>媒体扫描目录</td><td><input id="setScanDir" value="${esc(md2.scanDir)}"></td></tr>` +
-      `<tr><td>扫描周期（秒）</td><td><input id="setScanInterval" type="number" value="${md2.scanInterval}"></td></tr>` +
-      `<tr><td>缩略图长边（px）</td><td><input id="setThumbSize" type="number" value="${md2.thumbSize}"></td></tr>` +
-      `<tr><td>元数据提供方</td><td><select id="setMetaProvider">` +
-        ['off:关闭', 'tmdb:TMDB', 'bangumi:Bangumi'].map(o => {
-          const [v, t] = o.split(':');
-          return `<option value="${v}"${(meta.provider || 'off') === v ? ' selected' : ''}>${t}</option>`;
-        }).join('') + '</select></td></tr>' +
-      `<tr><td>TMDB API Key</td><td><input id="setTmdbKey" type="password" value="${esc(meta.tmdbApiKey || '')}" autocomplete="off"> ` +
-        `<span class="muted">保存在服务端 linas.conf；仅管理员可见</span></td></tr>` +
-      `<tr><td>刮削语言</td><td><input id="setTmdbLang" value="${esc(meta.tmdbLanguage || 'zh-CN')}"></td></tr>` +
-      `<tr><td>自动刮削</td><td><label><input id="setAutoScrape" type="checkbox" ${meta.autoScrape ? 'checked' : ''}> 扫描到新片目后自动补齐缺失元数据</label></td></tr>` +
-      `<tr><td>容量采集周期（秒）</td><td><input id="setPoll" type="number" value="${st.pollInterval ?? 30}"></td></tr>` +
-      `<tr><td>SMART 采样周期（秒，0=关）</td><td><input id="setSmart" type="number" value="${st.smartInterval ?? 0}"></td></tr>` +
-      `<tr><td>会话有效期（秒）</td><td><input id="setTtl" type="number" value="${wb.sessionTtl ?? 86400}"></td></tr>` +
-      `<tr><td>磁盘告警阈值（%，0=不检查）</td><td><input id="setDiskFree" type="number" value="${nt.diskFreePercent ?? 10}"></td></tr>` +
-      `<tr><td>告警规则</td><td>` +
-      `<label><input id="setSmartFail" type="checkbox" ${nt.smartFail ? 'checked' : ''}> SMART 失败</label> ` +
-      `<label><input id="setSmartWarn" type="checkbox" ${nt.smartWarn ? 'checked' : ''}> SMART 告警</label> ` +
-      `<label><input id="setBackupFail" type="checkbox" ${nt.backupFail ? 'checked' : ''}> 备份失败</label></td></tr>` +
-      `<tr><td>通知静默期（秒，0=不静默）</td><td><input id="setSilence" type="number" value="${nt.silenceSec ?? 3600}"> ` +
-      `<span class="muted">同一标题在窗口内只通知一次</span></td></tr>` +
-      `<tr><td>通知历史保留（天，0=永久）</td><td><input id="setNotifyDays" type="number" value="${nt.historyRetentionDays ?? 30}"></td></tr>` +
-      `<tr><td>审计保留期（天，0=永久）</td><td><input id="setAuditDays" type="number" value="${(settings.auth || {}).auditRetentionDays ?? 90}"></td></tr>` +
-      `<tr><td>口令最小长度</td><td><input id="setPwLen" type="number" value="${(settings.auth || {}).minPasswordLength ?? 8}"> ` +
-      `<label><input id="setPwStrong" type="checkbox" ${(settings.auth || {}).requireStrongPassword ? 'checked' : ''}> 要求至少两类字符</label></td></tr>` +
-      `<tr><td></td><td><button id="saveSettings">保存并热应用</button> ` +
-      '<span class="muted">写回 linas.conf 并立即生效（端口等需重启项见下方）</span></td></tr>' +
-      '</tbody></table>';
-    const rr = settings.restartRequired || {};
-    if (rr.share || rr.web) {
-      const live = rr.shareLive || {};
-      html += '<p class="muted">需重启生效：' +
-        `共享服务端口 FTP ${rr.share?.ftpPort} / WebDAV ${rr.share?.webdavPort} / ` +
-        `SFTP ${rr.share?.sftpPort} / SMB ${rr.share?.smbPort}；Web 端口 ${rr.web?.port}` +
-        (Object.keys(live).length
-          ? `（当前生效：FTP ${live.ftp || '关'} / WebDAV ${live.webdav || '关'} / ` +
-            `SFTP ${live.sftp || '关'} / SMB ${live.smb || '关'}）`
-          : '') + '</p>' +
-        '<p><button id="restartShare">重启共享服务</button> ' +
-        '<button id="restartWeb">重启 Web 监听</button> ' +
-        '<span class="muted">共享服务重启只影响 FTP/WebDAV/SFTP/SMB 监听；Web 重启会断开当前连接（页面需刷新）。</span></p>';
-    }
-  }
   // 通知历史（长期存储）：事后追查「告警了什么、有没有送达」
   let notifyHistory = [];
   try {
@@ -3655,7 +3808,7 @@ async function renderSystem(panel) {
   if (!Array.isArray(notifyHistory)) notifyHistory = [];
   html += '<h3>通知历史（最近 50 条）</h3>' +
     '<p><button id="reloadNotify">刷新</button> ' +
-    '<span class="muted">通知入队即记录，发送完成后回填结果；保留期见上方设置。</span></p>';
+    '<span class="muted">通知入队即记录，发送完成后回填结果；保留期可在右上角 ⚙ 设置中调整。</span></p>';
   if (!notifyHistory.length) {
     html += '<p class="muted">暂无通知记录（备份失败、健康降级等会记在这里）。</p>';
   } else {
@@ -3730,55 +3883,7 @@ async function renderSystem(panel) {
       notify('已就绪：重启 linas 后生效。');
     } catch (e) { notify('恢复失败：' + e); }
   };
-  const restartShare = panel.querySelector('#restartShare');
-  if (restartShare) restartShare.onclick = async () => {
-    if (!(await modalConfirm('重启共享服务监听（FTP/WebDAV/SFTP/SMB）？正在进行中的传输会中断。', { danger: true, okText: '重启' }))) return;
-    try {
-      const r = await (await api('/api/settings/restart', { method: 'POST',
-        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: 'share' }) })).json();
-      notify(r.detail || '已重启');
-    } catch (e) { notify('重启失败：' + e); }
-    loadTab('system');
-  };
-  const restartWeb = panel.querySelector('#restartWeb');
-  if (restartWeb) restartWeb.onclick = async () => {
-    if (!(await modalConfirm('重启 Web 监听？当前页面会断开，需要手动刷新。', { danger: true, okText: '重启' }))) return;
-    try {
-      await api('/api/settings/restart', { method: 'POST',
-        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: 'web' }) });
-    } catch (e) { /* 连接会断开，忽略 */ }
-    setTimeout(() => location.reload(), 1500);
-  };
-  const save = panel.querySelector('#saveSettings');
-  if (save) save.onclick = async () => {
-    const payload = {
-      scanDir: panel.querySelector('#setScanDir').value,
-      scanInterval: parseInt(panel.querySelector('#setScanInterval').value, 10),
-      thumbSize: parseInt(panel.querySelector('#setThumbSize').value, 10),
-      provider: panel.querySelector('#setMetaProvider').value,
-      tmdbApiKey: panel.querySelector('#setTmdbKey').value,
-      tmdbLanguage: panel.querySelector('#setTmdbLang').value,
-      autoScrape: panel.querySelector('#setAutoScrape').checked ? 1 : 0,
-      pollInterval: parseInt(panel.querySelector('#setPoll').value, 10),
-      smartInterval: parseInt(panel.querySelector('#setSmart').value, 10),
-      sessionTtl: parseInt(panel.querySelector('#setTtl').value, 10),
-      diskFreePercent: parseInt(panel.querySelector('#setDiskFree').value, 10),
-      smartFail: panel.querySelector('#setSmartFail').checked ? 1 : 0,
-      smartWarn: panel.querySelector('#setSmartWarn').checked ? 1 : 0,
-      backupFail: panel.querySelector('#setBackupFail').checked ? 1 : 0,
-      silenceSec: parseInt(panel.querySelector('#setSilence').value, 10),
-      historyRetentionDays: parseInt(panel.querySelector('#setNotifyDays').value, 10),
-      auditRetentionDays: parseInt(panel.querySelector('#setAuditDays').value, 10),
-      minPasswordLength: parseInt(panel.querySelector('#setPwLen').value, 10),
-      requireStrongPassword: panel.querySelector('#setPwStrong').checked,
-    };
-    try {
-      const r = await (await api('/api/settings', { method: 'POST',
-        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })).json();
-      notify('已应用：' + (r.applied || []).join(', '));
-    } catch (e) { notify('保存失败：' + e); }
-    loadTab('system');
-  };
+
 }
 
 let auditChartDays = 14;                   // 审计图表统计范围（天，7/14/30/90）
@@ -3941,6 +4046,7 @@ async function renderBackup(panel) {
   let raid = { count: 0, arrays: [], note: '' };
   try { raid = await (await api('/api/storage/raid')).json(); } catch (e) { /* 忽略 */ }
   let html = '<div class="toolbar">' +
+    settingsButton('backup') +
     (admin ? '<button id="newBackup">新建任务</button> ' : '') +
     '<span class="muted">备份/同步：把源目录覆盖同步到目标目录（目标可多个，便于异地容灾）；' +
     '镜像模式会删除目标中源已不存在的文件。任务在后台线程执行，不阻塞服务。</span></div>';
@@ -4272,7 +4378,8 @@ async function renderUsers(panel, promise) {
   const users = await promise;
   let groups = [];
   try { groups = await (await api('/api/groups')).json(); } catch (e) { groups = []; }
-  let html = '<div class="toolbar"><button id="newUser">新建用户</button> ' +
+  let html = '<div class="toolbar">' + settingsButton('users') +
+    '<button id="newUser">新建用户</button> ' +
     '<button id="newGroup">新建组</button> ' +
     '<button id="featurePerms">功能权限</button></div>';
   html += '<h3>用户组</h3><table><thead><tr><th>组名</th><th>说明</th><th>用户数</th>' +

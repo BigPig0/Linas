@@ -1096,6 +1096,8 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
         cJSON* metadata = cJSON_CreateObject();
         cJSON_AddStringToObject(metadata, "provider", CConfig::Get("Metadata", "provider", "off").c_str());
         cJSON_AddStringToObject(metadata, "tmdbApiKey", CConfig::Get("Metadata", "tmdbApiKey", "").c_str());
+        cJSON_AddStringToObject(metadata, "tmdbAccessToken",
+                                CConfig::Get("Metadata", "tmdbAccessToken", "").c_str());
         cJSON_AddStringToObject(metadata, "tmdbLanguage",
                                 CConfig::Get("Metadata", "tmdbLanguage", "zh-CN").c_str());
         cJSON_AddBoolToObject(metadata, "autoScrape",
@@ -1238,6 +1240,8 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
         metadataValues.second.push_back({"provider", jsonText("provider")});
     if(hasField("tmdbApiKey"))
         metadataValues.second.push_back({"tmdbApiKey", jsonText("tmdbApiKey")});
+    if(hasField("tmdbAccessToken"))
+        metadataValues.second.push_back({"tmdbAccessToken", jsonText("tmdbAccessToken")});
     if(hasField("tmdbLanguage"))
         metadataValues.second.push_back({"tmdbLanguage", jsonText("tmdbLanguage")});
     if(hasField("autoScrape"))

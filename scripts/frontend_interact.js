@@ -426,26 +426,36 @@ async function caseInfiniteScroll() {
 }
 
 async function caseSettingsSave() {
-  console.log('系统设置保存（告警规则）');
+  console.log('磁盘设置保存（告警规则）');
   resetNetwork();
   let saved = null;
+  route('GET', '/api/settings', () => makeResponse({
+    storage: { smartInterval: 300 },
+    notify: { diskFreePercent: 10, smartFail: true, smartWarn: true, silenceSec: 3600 },
+    restartRequired: {},
+  }));
   route('POST', '/api/settings', (u, opts) => {
     saved = JSON.parse(opts.body);
-    return makeResponse({ ok: true, applied: ['notify'] });
+    return makeResponse({ ok: true, applied: ['storage', 'notify'] });
   });
-  const panel = makeEl('sysPanel');
-  await context.renderSystem(panel);
-  await tick();
-
-  ok(panel.innerHTML.indexOf('setDiskFree') >= 0, '设置页出现磁盘告警阈值');
-  ok(panel.innerHTML.indexOf('setSilence') >= 0, '设置页出现通知静默期');
-  ok(panel.innerHTML.indexOf('通知历史') >= 0, '设置页出现通知历史区块');
-
-  panel.querySelector('#setDiskFree').value = '15';
-  panel.querySelector('#setSmartWarn').checked = false;
-  panel.querySelector('#setSilence').value = '600';
-  panel.querySelector('#setNotifyDays').value = '7';
-  const save = panel.querySelector('#saveSettings');
+  context.__state.tab = 'disks';
+  context.__state.role = 'admin';
+  ok(context.settingsButton('disks').indexOf('data-settings') >= 0,
+     '管理员页面显示设置按钮');
+  context.__state.role = 'user';
+  ok(context.settingsButton('disks') === '', '普通用户不显示设置按钮');
+  context.__state.role = 'admin';
+  await context.openSettingsDialog('disks');
+  const body = context.document.body;
+  const dlg = body.children[body.children.length - 1];
+  ok(dlg && dlg.innerHTML.indexOf('settings_diskFreePercent') >= 0,
+     '磁盘设置弹窗包含告警阈值');
+  ok(dlg && dlg.innerHTML.indexOf('settings_smartInterval') >= 0,
+     '磁盘设置弹窗包含 SMART 采样周期');
+  dlg.querySelector('[id="settings_diskFreePercent"]').value = '15';
+  dlg.querySelector('[id="settings_smartInterval"]').value = '600';
+  dlg.querySelector('[id="settings_smartWarn"]').checked = false;
+  const save = dlg.querySelector('#settingsSave');
   ok(typeof save.onclick === 'function', '保存按钮已绑定');
   if (typeof save.onclick === 'function') {
     await save.onclick();
@@ -454,9 +464,8 @@ async function caseSettingsSave() {
   ok(saved !== null, '保存时发出 /api/settings 请求');
   if (saved) {
     eq(saved.diskFreePercent, 15, '提交磁盘阈值');
+    eq(saved.smartInterval, 600, '提交 SMART 采样周期');
     eq(saved.smartWarn, 0, '提交 SMART 告警开关（false→0）');
-    eq(saved.silenceSec, 600, '提交静默期');
-    eq(saved.historyRetentionDays, 7, '提交历史保留天数');
   }
 }
 
@@ -693,48 +702,58 @@ async function caseBackupVerify() {
 
 async function caseShareForm() {
   console.log('共享表单');
+  const users = [{ name: 'alice' }, { name: 'bob' }];
   const html = context.shareFormHtml({
     name: 'media', path: '/srv/media', writable: false,
-    roles: ['admin'], users: ['alice'], services: ['webdav', 'sftp'],
-    smbEncrypt: true,
-  });
+    roles: ['admin'], users: ['alice'], services: ['ftp'],
+  }, 'ftp', users);
   ok(html.indexOf('id="sfName"') >= 0 && html.indexOf('id="sfPath"') >= 0
      && html.indexOf('id="sfWritable"') >= 0 && html.indexOf('id="sfRoles"') >= 0
-     && html.indexOf('id="sfUsers"') >= 0 && html.indexOf('FTP') >= 0
-     && html.indexOf('SFTP') >= 0, '共享编辑表单包含路径/权限/角色/用户/服务字段');
+     && html.indexOf('class="sfUser"') >= 0 && html.indexOf('FTP') >= 0,
+     '共享表单包含地址/权限/角色/用户勾选和协议类型');
   ok(html.indexOf('value="media"') >= 0 && html.indexOf('value="/srv/media"') >= 0
-     && html.indexOf('value="admin"') >= 0 && html.indexOf('checked') >= 0,
-     '共享编辑表单回填现有配置');
+     && html.indexOf('value="alice"') >= 0 && html.indexOf('checked') >= 0,
+     '共享表单回填现有配置和用户勾选');
+  ok(html.indexOf('sfService') < 0 && html.indexOf('WebDAV') < 0,
+     '共享表单不再提供 WebDAV/服务多选框');
 
-  const p = context.askShare({ name: 'media', path: '/srv/media', services: [] });
+  const smbHtml = context.shareFormHtml({ name: 'media', path: '/srv/media',
+    services: ['smb'], smbEncrypt: true }, 'smb', users);
+  ok(smbHtml.indexOf('SMB') >= 0 && smbHtml.indexOf('id="sfSmbEncrypt"') >= 0,
+     'SMB 表单包含加密选项');
+
+  const p = context.askShare({ name: 'media', path: '/srv/media', services: [] }, 'ftp');
   const body = context.document.body;
   const dlg = body.children[body.children.length - 1];
   ok(dlg && dlg.innerHTML.indexOf('id="sfPath"') >= 0, '共享弹窗一次展示完整表单');
-  // 最小 DOM 桩不解析 innerHTML；手动填值并模拟服务复选框，验证提交载荷
+  // 没有用户列表时退化为逗号输入框；最小 DOM 桩手动填值验证提交载荷
   dlg.querySelector('#sfName').value = ' media ';
   dlg.querySelector('#sfPath').value = ' /srv/media ';
   dlg.querySelector('#sfWritable').value = '0';
   dlg.querySelector('#sfRoles').value = 'admin, user';
   dlg.querySelector('#sfUsers').value = 'alice，bob';
-  dlg.querySelector('#sfSmbEncrypt').checked = true;
   dlg.querySelector('#sfCreateDir').checked = true;
-  dlg.querySelectorAll = (sel) => sel === '.sfService'
-    ? [{ checked: true, value: 'webdav' }, { checked: true, value: 'sftp' },
-       { checked: false, value: 'ftp' }, { checked: false, value: 'smb' }]
-    : [];
   dlg.querySelector('#sfSave').onclick();
   const payload = await p;
   ok(payload && payload.name === 'media' && payload.path === '/srv/media'
      && payload.writable === false && payload.roles.join(',') === 'admin,user'
-     && payload.users.join(',') === 'alice,bob' && payload.services.join(',') === 'webdav,sftp',
-     '共享表单提交路径/权限/角色/用户/服务');
-  ok(payload && payload.smbEncrypt === true && payload.createDir === true,
-     '共享表单提交 SMB 加密与自动创建目录');
+     && payload.users.join(',') === 'alice,bob' && payload.services.join(',') === '',
+     '共享表单提交地址/权限/角色/用户，并保留历史多协议组合');
+  ok(payload && payload.smbEncrypt === false, 'FTP 表单不携带 SMB 加密标记');
 
-  const cancelP = context.askShare({ name: 'media', path: '/srv/media', services: [] });
-  const cancelDlg = body.children[body.children.length - 1];
-  cancelDlg.querySelector('#sfCancel').onclick();
-  eq(await cancelP, null, '取消共享表单返回 null');
+  const p2 = context.askShare(null, 'smb', users);
+  const dlg2 = body.children[body.children.length - 1];
+  dlg2.querySelector('#sfName').value = 'media';
+  dlg2.querySelector('#sfPath').value = '/srv/media';
+  dlg2.querySelector('#sfSmbEncrypt').checked = true;
+  dlg2.querySelectorAll = (sel) => sel === '.sfUser'
+    ? [{ checked: true, value: 'alice' }, { checked: false, value: 'bob' }]
+    : [];
+  dlg2.querySelector('#sfSave').onclick();
+  const payload2 = await p2;
+  ok(payload2 && payload2.services.join(',') === 'smb' && payload2.smbEncrypt === true
+     && payload2.users.join(',') === 'alice',
+     'SMB 新建只启用 SMB，并提交勾选用户');
 }
 
 async function caseRootsDialog() {

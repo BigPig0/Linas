@@ -45,8 +45,8 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | GET | `/api/system/db` | 管理员 | 数据库诊断：文件/WAL 大小、页/空闲页、journal、缓存的 quick_check 与缩略图缺失 |
 | POST | `/api/system/db/maintain` | 管理员 | `{action:"check"\|"optimize"\|"vacuum"}`；check 跑 quick_check+缩略图扫描，optimize/vacuum 仅 SQLite |
 | GET | `/api/logs?lines=` | 管理员 | 日志尾部（≤500 行，回看 ≤256KiB） |
-| GET | `/api/settings` | 管理员 | 可在线修改项 + 需重启项 + 生效端口（含 `metadata`：provider/tmdbApiKey/tmdbLanguage/autoScrape；`notify` 段）
-| POST | `/api/settings` | 管理员 | 修改 media/storage/web/auth/metadata 设置并热应用；metadata 支持 provider/tmdbApiKey/tmdbLanguage/autoScrape |
+| GET | `/api/settings` | 管理员 | 可在线修改项 + 需重启项 + 生效端口（含 `metadata`：provider/tmdbAccessToken/tmdbApiKey/tmdbLanguage/autoScrape；`notify` 段）
+| POST | `/api/settings` | 管理员 | 修改 media/storage/web/auth/metadata 设置并热应用；metadata 支持 provider/tmdbAccessToken/tmdbApiKey/tmdbLanguage/autoScrape（令牌优先） |
 | POST | `/api/settings/restart` | 管理员 | `{target:"share"|"web"|"all"}` 优雅重启 |
 | GET | `/metrics` | metricsToken 或管理员令牌 | Prometheus 文本指标（含 `linas_http_request_duration_seconds` 耗时直方图） |
 | GET | `/api/metrics/history?hours=&points=` | 管理员 | 容量/索引趋势（分桶平均） |
@@ -108,6 +108,8 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | POST | `/api/shares` | 管理员 | 新建共享（写回 conf + 热重载） |
 | POST | `/api/shares/update` | 管理员 | 修改共享 |
 | DELETE | `/api/shares?name=` | 管理员 | 删除共享 |
+
+共享页按 FTP / SMB / SFTP 三类展示和新建；每类单独填写地址、勾选用户。WebDAV 配置暂不在共享页（后端兼容入口保留），网盘页面当前使用 `/api/files/*` HTTP REST 传文件。
 
 ## 文件管理器 / 回收站 / 分享链接
 

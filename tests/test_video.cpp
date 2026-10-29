@@ -441,6 +441,39 @@ TEST_CASE(VideoStore_ListLimitClampedTo500) {
     store.Close();
 }
 
+TEST_CASE(Metadata_TmdbTokenPreferredOverApiKey) {
+    CVideoScraper::Config config;
+    config.provider = "tmdb";
+    config.tmdbApiBase = "https://api.themoviedb.org/3";
+    config.tmdbAccessToken = "token-123";
+    config.tmdbApiKey = "key-456";
+    config.tmdbLanguage = "zh-CN";
+    ScrapeQuery query;
+    query.title = "Dune";
+    query.year = 2021;
+    CVideoScraper::Request request;
+    std::string error;
+    CHECK(CVideoScraper::BuildSearchRequest(config, query, request, error));
+    CHECK(error.empty());
+    CHECK(request.url.find("api_key=") == std::string::npos);
+    CHECK(request.authorization == "Bearer token-123");
+}
+
+TEST_CASE(Metadata_TmdbApiKeyFallback) {
+    CVideoScraper::Config config;
+    config.provider = "tmdb";
+    config.tmdbApiBase = "https://api.themoviedb.org/3";
+    config.tmdbApiKey = "key-456";
+    config.tmdbLanguage = "zh-CN";
+    ScrapeQuery query;
+    query.title = "Dune";
+    CVideoScraper::Request request;
+    std::string error;
+    CHECK(CVideoScraper::BuildSearchRequest(config, query, request, error));
+    CHECK(request.authorization.empty());
+    CHECK(request.url.find("api_key=key-456") != std::string::npos);
+}
+
 TEST_CASE(Metadata_Proxy_AutoDefaultsToLocalAndAllowsFallback) {
     CVideoScraper::Config config;
     config.proxy = "auto";

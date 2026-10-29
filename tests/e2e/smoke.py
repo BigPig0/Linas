@@ -645,8 +645,9 @@ def main():
         # TMDB Key 可通过设置接口在线配置
         code, body, _ = http("GET", base + "/api/settings", token=token)
         settings_md = json.loads(body).get("metadata", {}) if code == 200 else {}
-        check("tmdbApiKey" in settings_md and "autoScrape" in settings_md,
-              "设置接口暴露 TMDB/自动刮削配置")
+        check("tmdbApiKey" in settings_md and "tmdbAccessToken" in settings_md
+              and "autoScrape" in settings_md,
+              "设置接口暴露 TMDB 令牌/Key/自动刮削配置")
         code, _, _ = http("POST", base + "/api/settings", token=token,
                           data={"provider": "tmdb", "tmdbApiKey": "e2e-tmdb-key",
                                 "tmdbLanguage": "zh-CN", "autoScrape": 1})
@@ -654,6 +655,14 @@ def main():
         code, body, _ = http("GET", base + "/api/settings", token=token)
         check(json.loads(body).get("metadata", {}).get("tmdbApiKey") == "e2e-tmdb-key",
               "TMDB Key 已生效")
+        code, _, _ = http("POST", base + "/api/settings", token=token,
+                          data={"tmdbAccessToken": "e2e-tmdb-token"})
+        check(code == 200, "在线保存 TMDB 访问令牌")
+        code, body, _ = http("GET", base + "/api/settings", token=token)
+        check(json.loads(body).get("metadata", {}).get("tmdbAccessToken") == "e2e-tmdb-token",
+              "TMDB 访问令牌已生效")
+        http("POST", base + "/api/settings", token=token,
+             data={"tmdbAccessToken": ""})
         # 恢复测试模板的 TMDB mock 配置（后续刮削用例需要 provider/key）
         http("POST", base + "/api/settings", token=token,
              data={"provider": "tmdb", "tmdbApiKey": "test-key",

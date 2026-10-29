@@ -157,7 +157,7 @@ scanInterval=3600             ; 秒；0 = 只在启动扫一次
 
 ### 在线刮削（可选）
 
-在线刮削默认关闭，需在设置页填写 TMDB Key（或配置 Bangumi）并选择 provider；
+在线刮削默认关闭，需在「影视」页 ⚙ 设置中填写 TMDB 访问令牌或 API Key（二选一，令牌优先），选择 provider；
 `[Metadata] autoScrape=true` 时扫描到新片目后自动补缺失元数据，也可关闭后只在
 用户点「刮削元数据」或调用 `POST /api/videos/scrape` 时联网。本地 NFO、
 `poster.jpg`/`folder.jpg` 与抽帧封面优先。
@@ -166,6 +166,8 @@ scanInterval=3600             ; 秒；0 = 只在启动扫一次
 [Metadata]
 ; tmdb | bangumi | off
 provider=tmdb
+; v4 访问令牌与 v3 API Key 二选一；两者都填时令牌优先
+tmdbAccessToken=
 tmdbApiKey=你的 API Key
 ; 国内访问不稳时可换成镜像/自建反代
 tmdbApiBase=https://api.themoviedb.org/3
@@ -177,7 +179,7 @@ tmdbLanguage=zh-CN
 ; bangumiUserAgent=linas/0.1 (nas; metadata scraper)
 ```
 
-- TMDB 需要自己的 API Key，建议直接在「系统 → 可在线修改的设置」填写并保存；海报下载与搜索/详情走同一组 Base，换镜像时两个 Base 都要改。
+- TMDB 需要自己的 API Key 或访问令牌，建议直接在「影视 → ⚙ 设置」填写并保存；海报下载与搜索/详情走同一组 Base，换镜像时两个 Base 都要改。
 - 「用户」页可管理 admin/user/child/guest 及自定义组；「功能权限」控制相册/文件/共享/影视/音乐/备份；影视/音乐「库路径」每一行可单独设置组/用户访问权限。
 - 出站代理（v1）只作用于 TMDB/Bangumi 搜索、详情与海报下载，不影响入站共享服务：
 

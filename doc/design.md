@@ -3,9 +3,9 @@
 > 版本：0.1.0 ｜ 状态：功能可用（网盘 / 相册 / 影视 / 音乐 / 共享 / 备份 / 运维）
 > 本文描述 Linas（Lithium NAS）重新设计后的系统结构、分层、模块划分与
 > 约定，并记录各子系统的实现细节（与代码同步维护）。
-> 当前自动化回归：`bash scripts/ci.sh`（uvnetplus 147 + Linas 单测 167 +
-> e2e 453 + 通知 8 + 前端冒烟 12 页 + 前端交互 237 项 + 接口文档 122/122；
-> 覆盖率 13528/18953 = 71.4%）。
+> 当前自动化回归：`bash scripts/ci.sh`（uvnetplus 147 + Linas 单测 169 +
+> e2e 455 + 通知 8 + 前端冒烟 12 页 + 前端交互 239 项 + 接口文档 122/122；
+> 覆盖率 13618/18967 = 71.8%）。
 
 ## 1. 背景与目标
 
@@ -672,9 +672,9 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 
 ### 通知与指标的长期存储
 
-- **界面可配**：系统页新增「磁盘告警阈值 / 告警规则（SMART 失败、SMART 告警、备份失败）/
-  通知静默期 / 通知历史保留期」，走 `GET/POST /api/settings` 的 `notify` 段，
-  保存即写回 `[Notify]` 并热应用（`CNotifier::ReloadRules`），无需重启。
+- **界面可配**：磁盘页设置弹窗配置磁盘告警阈值与 SMART 告警，备份页配置备份失败告警；
+  通知静默期/历史保留期在系统页设置弹窗配置。统一走 `GET/POST /api/settings` 的
+  `notify` 段，保存即写回 `[Notify]` 并热应用（`CNotifier::ReloadRules`），无需重启。
   阈值在健康检查时读取，所以改完下一次 `/api/health` 就按新规则判定。
 - **通知历史可视化**：系统页展示最近 50 条通知（时间/级别/标题与内容/是否送达/错误说明），
   可刷新；数据来自 `notify_log`，保留期由上面的设置控制。
@@ -819,6 +819,14 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   刮削结果、错误信息）进入 `innerHTML` 前统一走 `esc()`；审计里的原始用户名由
   后端收敛（去控制字符 + 限长）。
 
+### 共享页分类（FTP / SMB / SFTP）
+
+- 共享管理页按协议拆成 FTP、SMB、SFTP 三个分区；每个分区有独立的“新建”入口，
+  新建时填写服务器目录、选择读写权限并勾选有权限的用户（不勾选 = 所有已登录用户）。
+- 新建共享固定为当前协议（`services=ftp|smb|sftp`）；历史多协议共享仍保留原组合。
+- WebDAV 配置不在共享页；网盘页当前使用 `/api/files/*` HTTP REST 上传/下载，
+  WebDAV 仍由 `/dav/` 兼容入口提供，后续再按网盘默认协议单独改造。
+
 ### 共享/下载：并发上限、限速、ZIP 打包
 
 - **并发传输上限**：`[Share] maxConcurrentTransfers`（0 = 不限）——FTP 上传/下载与
@@ -955,8 +963,8 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 
 **明确不做（与 Plex 的差别）**：
 1. **可选自动联网刮削**：`[Metadata] autoScrape=true` 且 provider/Key 可用时，
-   扫描到新片目后后台补缺失元数据；也可在设置页关闭，改为纯手动。TMDB Key、provider、
-   语言均可在前端设置页写入 `linas.conf`；本机无可达外网时仍用 NFO/本地图片/抽帧替代
+   扫描到新片目后后台补缺失元数据；也可在设置页关闭，改为纯手动。TMDB 访问令牌/Key、provider、
+   语言均可在影视页 ⚙ 设置中写入 `linas.conf`；本机无可达外网时仍用 NFO/本地图片/抽帧替代
    （TMDB / Bangumi 双 provider，base URL 可换镜像/反代，见 `doc/install.md`「在线刮削」）；
 2. **不做"后台预转码"**：不批量生成转码副本（占空间、与本机性能无关）；
    只做**按需在线转码**（点播时才转，见上）——4K HEVC/DoVi 在浏览器里通过转码可看，
@@ -1127,7 +1135,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - 顺带修复：相册列表视图此前只绑定「立即扫描」，上传/重复文件/图库管理等按钮点了没反应；
   现统一由 `bindMediaActions()` 在列表与内容两种视图绑定。
 - 自动化：`scripts/frontend_interact.js` 覆盖搜索参数、排序切换、空状态、收藏就地更新、
-  通知/确认框行为（当前 237 项）。
+  通知/确认框行为（当前 239 项）。
 
 ### Web 移动端与上传体验
 
@@ -1142,7 +1150,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - **灯箱手势**：移动端左滑下一张、右滑上一张、下滑关闭；滑动距离/方向/时长
   （>800ms 不触发）由纯函数 `lightboxSwipeAction()` 判定，便于单测；视频/音频控件上的
   触摸不拦截，`touch-action: pan-y pinch-zoom` 保留纵向滚动与双指缩放。
-- 自动化：`scripts/frontend_interact.js` 覆盖上传进度/失败/取消与手势判定（当前 237 项）。
+- 自动化：`scripts/frontend_interact.js` 覆盖上传进度/失败/取消与手势判定（当前 239 项）。
 
 ### Web 媒体多选与批量操作
 
@@ -1157,7 +1165,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   批量操作后重新查询，避免卡片仍显示但已不满足筛选条件；取消收藏导致卡片移除时
   同步从选择集合删除。
 - 自动化：`scripts/frontend_interact.js` 覆盖多选切换、Shift 范围、批量请求体、
-  成功/部分失败就地更新（237 项）；e2e 覆盖批量收藏/追加标签/清空/取消、不存在路径
+  成功/部分失败就地更新（239 项）；e2e 覆盖批量收藏/追加标签/清空/取消、不存在路径
   与非法参数。
 
 ### Web 媒体时间轴跳转
@@ -1169,14 +1177,14 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   条目数；不足 3 个月时不显示，避免小相册库出现无用控件。选择月份后平滑滚动到该月
   第一张相册卡片，并用 `scroll-margin-top` 避开吸顶条、短暂高亮目标卡片。
 - 自动化：`scripts/frontend_interact.js` 覆盖跨年月聚合、按日计数累加、排序、
-  非日期分组与月份过少隐藏（当前 237 项）。
+  非日期分组与月份过少隐藏（当前 239 项）。
 
 ### Web 灯箱相邻预加载
 
 - `lightboxNeighborUrls()` 只返回前后各一张 `kind=image` 的原图地址，切换灯箱后用
   `new Image()` 异步预取（`decoding=async`）；视频不预取整文件，避免在 NAS 上提前
   拉取大文件，首尾项与相邻视频自动跳过。Node 交互测试无 `Image` 时直接跳过预取。
-- 自动化：交互测试覆盖中间/首项/末项与视频邻居（当前 237 项）。
+- 自动化：交互测试覆盖中间/首项/末项与视频邻居（当前 239 项）。
 
 ### Web 拖拽上传
 
@@ -1185,7 +1193,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   与错误提示与其他入口一致，不新增上传通道。
 - 拖入时面板显示虚线框与固定提示；`dragover` 阻止浏览器直接打开文件，其他页签
   不接受文件。4 秒后刷新相册/文件列表前会检查页签，用户已切走时不再强制跳回。
-- 自动化：交互测试覆盖事件绑定、drop 默认行为与页签路由（当前 237 项）。
+- 自动化：交互测试覆盖事件绑定、drop 默认行为与页签路由（当前 239 项）。
 
 ### Web URL 状态与滚动位置记忆
 
@@ -1198,7 +1206,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   默认视图；登录后 `showMain()` 会重新应用当前 hash，登录页改地址也能生效。
 - **滚动记忆**：`loadTab()` 在离开前把 `window.scrollY` 存进 `state.scrollPos[tab]`，
   渲染完成后仅在页签切换时恢复；相册进入内容、文件页进入目录/上级/切换共享时回到顶部。
-- 自动化：交互测试覆盖 hash 往返/编码/非法值回退与滚动位置取整/归零（当前 237 项）。
+- 自动化：交互测试覆盖 hash 往返/编码/非法值回退与滚动位置取整/归零（当前 239 项）。
 
 ### Web 全局快捷键
 
@@ -1209,7 +1217,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   避免在遮挡层后面切页或聚焦。页签快捷键与点击共用 `goTab()`，同样走 `pushState`。
 - 帮助弹窗复用 `.modal` 样式（`<kbd>` 键帽），`Esc`/「知道了」/点遮罩关闭，并计入
   `openModalCount`，灯箱的 Esc 不会穿透。
-- 自动化：交互测试覆盖按键映射、输入态忽略、搜索框映射与未登录保护（当前 237 项）。
+- 自动化：交互测试覆盖按键映射、输入态忽略、搜索框映射与未登录保护（当前 239 项）。
 
 ### Web 骨架屏
 
@@ -1218,7 +1226,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - `role="status"` + `aria-label="加载中"` 提供读屏语义；shimmer 在
   `prefers-reduced-motion: reduce` 下关闭。颜色走 `--bg-soft/--line`，深色主题自动适配。
 - 骨架只在首屏/切页出现；搜索、排序、翻页等轻量刷新仍保留旧内容，避免闪烁。
-- 自动化：交互测试覆盖卡片/表格/管理页骨架与加载语义（当前 237 项）。
+- 自动化：交互测试覆盖卡片/表格/管理页骨架与加载语义（当前 239 项）。
 
 ### Web 安全响应头与 CSP
 
@@ -1234,7 +1242,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - `SendJson/SendBinary/SendHtml` 与流式响应（文件 Range、转码、字幕、ZIP、301）
   都显式追加安全头；`SetSecurityHeaders()` 在请求入口兜底（覆盖 `/metrics` 与 HTTP/2）。
 - 自动化：`scripts/check_csp.py` 静态检查内联脚本/事件与头定义；e2e 校验首页/JSON
-  的 nosniff/DENY/Referrer/CSP（当前 453 项）。
+  的 nosniff/DENY/Referrer/CSP（当前 455 项）。
 
 ### Web 深色主题
 
@@ -1252,7 +1260,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - **切换与持久化**：头部新增 🌙/☀ 按钮，点击切换并写入 `localStorage`，同时更新
   `<meta name="theme-color">`（移动端地址栏）；`persist=false` 用于首屏恢复，不重复写。
 - 自动化：`scripts/frontend_interact.js` 覆盖应用/切换/持久化与 `persist=false`
-  （当前 237 项）。
+  （当前 239 项）。
 
 ### WebDAV 大文件流式上传
 
@@ -1296,12 +1304,14 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 | `media.scanDir` / `scanInterval` / `incremental` / `thumbSize` | 媒体模块重读设置并重建扫描定时器；`scanDir` 变化时立即重扫（相册根 = `scanDir`；**外部图库**是登记在案的额外根，见「外部图库」小节） |
 | `storage.pollInterval` / `smartInterval` | 存储模块重建容量采集与 SMART 采样定时器 |
 | `web.sessionTtl` | 立即用于新签发的令牌 |
+| `metadata.provider` / `tmdbAccessToken` / `tmdbApiKey` / `tmdbLanguage` / `autoScrape` | 影视设置页的「⚙ 设置」弹窗；令牌与 Key 二选一，令牌优先 |
 | `auth.auditRetentionDays` / `minPasswordLength` / `requireStrongPassword` | 立即生效（保留期调整后立即清理一次；口令策略对后续创建/重置生效） |
 
 校验：`scanDir` 必须存在且为目录；周期 0-86400 秒；缩略图 0-4096 px；
 会话 60 秒-30 天；未提供任何可改字段返回 400。每次修改写入审计
-（`settings.update`，含被改字段）并记录日志。前端「系统」页提供该表单
-（保存即热应用，并显示需重启项）。
+（`settings.update`，含被改字段）并记录日志。前端各功能页的「⚙ 设置」按钮
+（仅管理员可见）分别打开磁盘/存储/共享/影视/相册/备份/用户/系统设置弹窗；
+保存即热应用，并显示需重启项。
 
 ### 指标与健康（Prometheus + 健康检查）
 
@@ -1454,7 +1464,7 @@ cmake --build build/Linas      # 不加 -j
   + `api_server_files.cpp`（文件管理器/回收站/分享链接/公开页）
   + `api_server_admin.cpp`（用户/会话/Token/2FA/设置/审计/系统/存储/备份），
   共用助手抽到 `api_server_util.h`（全部 inline）。
-  拆分是纯结构改动：函数集合与行为不变，由 453 项 e2e 与前端冒烟守住。
+  拆分是纯结构改动：函数集合与行为不变，由 455 项 e2e 与前端冒烟守住。
 - **前端冒烟（`scripts/frontend_smoke.js`）**：在 Node 里用最小 DOM/网络桩加载
   `www/app.js` 并逐页渲染（磁盘/存储/相册/影视/音乐/文件/回收站/共享/系统/审计/
   备份/用户），任何未声明变量或渲染期异常都会让 CI 失败。
@@ -1513,9 +1523,9 @@ cmake --build build/Linas      # 不加 -j
 
 ## 11. 路线图与待办（2026-10-26）
 
-> 当前自动化回归：`bash scripts/ci.sh`（uvnetplus 147 用例 + Linas 单测 167 +
-> e2e 453 项 + 通知 8 项 + 前端冒烟 12 页 + 前端交互 237 项 + 接口文档 122/122；
-> 覆盖率 13528/18953 = 71.4%）。
+> 当前自动化回归：`bash scripts/ci.sh`（uvnetplus 147 用例 + Linas 单测 169 +
+> e2e 455 项 + 通知 8 项 + 前端冒烟 12 页 + 前端交互 239 项 + 接口文档 122/122；
+> 覆盖率 13618/18967 = 71.8%）。
 
 ### 11.1 已完成（摘要）
 
@@ -1540,7 +1550,7 @@ cmake --build build/Linas      # 不加 -j
   抓住未声明变量这类只在浏览器暴露的缺陷）、
   pre-push 钩子、GitHub Actions 模板、systemd 与安装脚本、schema 版本、
   首次启动引导、`doc/api.md` 与覆盖校验、SMB e2e（impacket）均已落地。
-  覆盖率统计与硬门禁（`scripts/coverage.sh`：合计 ≥55%、单文件 ≥20%，当前 71.4%，
+  覆盖率统计与硬门禁（`scripts/coverage.sh`：合计 ≥55%、单文件 ≥20%，当前 71.8%，
   无 <30% 文件；`--no-gate` 仅报告）、发行包（`scripts/package.sh`）、前端静态一致性
   检查均已落地；GitHub Actions 每周一 03:00 UTC 定时跑覆盖率并归档 HTML 报告。
 - **媒体**：扫描/识别/EXIF/时长/缩略图（含 HEIC·AVIF）/8 种相册（月/日/地点/类型/格式/人物/物体/场景）/地点反查/原文件 Range/

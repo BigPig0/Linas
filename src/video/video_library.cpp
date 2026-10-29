@@ -604,7 +604,7 @@ bool CVideoLibrary::StartScrape(bool missingOnly, int limit, std::string& error)
     m_scrapeConfig = CVideoScraper::LoadConfig();
     if(!CVideoScraper::Enabled(m_scrapeConfig)) {
         error = m_scrapeConfig.provider == "tmdb"
-                    ? "未配置 [Metadata] tmdbApiKey（或 provider 未启用）"
+                    ? "未配置 [Metadata] tmdbAccessToken 或 tmdbApiKey（或 provider 未启用）"
                     : "未启用元数据刮削（[Metadata] provider=tmdb|bangumi）";
         return false;
     }
@@ -752,6 +752,8 @@ void CVideoLibrary::ScrapeTick() {
                                                        : request.accept);
         if(!request.userAgent.empty())
             req.SetHeader("User-Agent", request.userAgent);
+        if(!request.authorization.empty())
+            req.SetHeader("Authorization", request.authorization);
         req.OnError = [onFail](uvNetPlus::Http::CHttpRequest&, uvNetPlus::ErrorCode,
                                std::string_view errorText) {
             onFail("请求错误: " + std::string(errorText));
@@ -810,6 +812,8 @@ void CVideoLibrary::ScrapeTick() {
                 }
                 detailReq.method = uvNetPlus::Http::METHOD::GET;
                 detailReq.SetHeader("Accept", "application/json");
+                if(!config.tmdbAccessToken.empty())
+                    detailReq.SetHeader("Authorization", "Bearer " + config.tmdbAccessToken);
                 ScrapeData merged = data;
                 detailReq.OnError = [onFail](uvNetPlus::Http::CHttpRequest&,
                                              uvNetPlus::ErrorCode, std::string_view text) {
