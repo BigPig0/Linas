@@ -1153,6 +1153,12 @@ void CApiServer::HandleAi(uvNetPlus::Http::CHttpMsg& msg, const std::string& pat
                 SendError(response, 400, "缺少 path");
                 return;
             }
+            // 清理 AI 结果同样是修改库元数据：需要写授权（自建相册登录即可）
+            if(!m_store.CanWriteLib(m_store.LibIdOfPath(file),
+                                    m_currentUser, m_currentRole, m_currentAdmin)) {
+                SendError(response, 403, "forbidden");
+                return;
+            }
             if(!m_store.ClearAiResults(file, model)) {
                 SendError(response, 500, "清理失败");
                 return;
@@ -1201,6 +1207,14 @@ void CApiServer::HandleAi(uvNetPlus::Http::CHttpMsg& msg, const std::string& pat
             if(!m_store.GetMedia(input.path, media)) {
                 cJSON_AddBoolToObject(item, "ok", false);
                 cJSON_AddStringToObject(item, "error", "文件不存在");
+                cJSON_AddItemToArray(results, item);
+                rejected++;
+                continue;
+            }
+            // 修改库元数据需要该图库的写授权（管理员/写白名单）
+            if(!m_store.CanWriteLib(media.libId, m_currentUser, m_currentRole, m_currentAdmin)) {
+                cJSON_AddBoolToObject(item, "ok", false);
+                cJSON_AddStringToObject(item, "error", "无该图库的写权限");
                 cJSON_AddItemToArray(results, item);
                 rejected++;
                 continue;
