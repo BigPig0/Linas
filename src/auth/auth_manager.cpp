@@ -565,6 +565,7 @@ bool CAuthManager::SetUserLimits(const std::string& name, int uploadKbps, int do
         error = "写入数据库失败";
         return false;
     }
+    m_limitsCache.erase(name);
     return true;
 }
 
@@ -584,6 +585,26 @@ int CAuthManager::UserDownloadKbps(const std::string& name) {
     if(r == nullptr || !r->Next())
         return 0;
     return r->GetInt(1);
+}
+
+void CAuthManager::UserLimits(const std::string& name, int& uploadKbps, int& downloadKbps) {
+    uploadKbps = 0;
+    downloadKbps = 0;
+    if(name.empty())
+        return;
+    const int64_t nowMs = static_cast<int64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+    if(auto it = m_limitsCache.find(name); it != m_limitsCache.end()
+       && std::get<2>(it->second) > nowMs) {
+        uploadKbps = std::get<0>(it->second);
+        downloadKbps = std::get<1>(it->second);
+        return;
+    }
+    uploadKbps = UserUploadKbps(name);
+    downloadKbps = UserDownloadKbps(name);
+    // 改限速时顺手清缓存，避免最多 10 秒的旧值窗口
+    m_limitsCache[name] = {uploadKbps, downloadKbps, nowMs + 10 * 1000};
 }
 
 uint64_t CAuthManager::UserUsage(const std::string& name) {

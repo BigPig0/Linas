@@ -1525,6 +1525,12 @@ bool CApiServer::DavAuthorize(const uvNetPlus::Http::CHttpMsg& msg,
         response.End();
         return false;
     }
+    // 每用户传输限速：上传由 uvnetplus 请求体阶段强制，下载由应答队列强制
+    if(msg.method == uvNetPlus::Http::METHOD::PUT)
+        const_cast<uvNetPlus::Http::CHttpMsg&>(msg).uploadBytesPerSec
+            = EffectiveUploadLimit(user.name);
+    if(msg.method == uvNetPlus::Http::METHOD::GET)
+        response.SetSendRate(EffectiveDownloadLimit(user.name));
     m_davShare->SetUser(user);
     return true;
 }

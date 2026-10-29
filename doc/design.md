@@ -782,16 +782,30 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   * 管理员在「用户」页可设置配额（单位 GB，0 = 不限），并看到当前用量。
 - **与卷硬配额的分工**：卷配额管「卷不能被写爆」，用户配额管「某个人不能占满卷」。
 
-### 每用户传输限速
+### 每用户传输限速（全协议）
 
 - **数据模型**：`users` 表增加 `uploadKbps`/`downloadKbps`（KB/s，0 = 不限）；
   `POST /api/users/limits` 设置，`GET /api/users` 返回，用户页「限速」按钮编辑。
-- **强制点**：HTTP 文件下载已强制 —— `CApiServer::EffectiveDownloadLimit(username)`
-  取用户级 `downloadKbps×1024` 与全局 `[Web] downloadMaxBytesPerSec` 中更严者，
-  复用 `ServeFileWithRange` 的泵间隔限速（不在事件循环里 sleep）。
-- **待扩展**：上传方向与 FTP/SFTP/SMB 的逐字节限速需要 uvnetplus 提供
-  读/写暂停钩子（当前 `bodySink` 为同步回调，无法让出事件循环），
-  设置已持久化，钩子就位后即可接管。
+  `CAuthManager::UserLimits` 带 10 秒缓存（共享协议每条读写命令都会查询），
+  改速即时失效。
+- **uvnetplus 侧设施**（`throttle.h` 令牌桶 + `CTcpSocket::PauseRead/ResumeRead`）：
+  * **FTP**：`CFtpServer::OnRateLimit(user)` 会话级生效 —— 下载入队按预算定时写出
+    （`EndData` 延迟到队列排空），上传按块消费、超速暂停数据连接读取并定时恢复。
+  * **SFTP**：`CSSHServer::OnSftpRateLimit` 通道级生效 —— 下载延迟发送 FXP_DATA；
+    上传延迟回收接收窗口（WINDOW_ADJUST 欠账按速率放行），SSH 流控自然背压。
+  * **SMB**：`CSmbServer::OnRateLimit` 命令级生效 —— READ/WRITE 应答延迟重放
+    （100ms 节拍定时器），客户端凭据（credits）耗尽后停流。
+  * **HTTP 上传**：`CHttpMsg::uploadBytesPerSec`（请求头阶段设置），bodySink 交付
+    按令牌桶暂停读取；**HTTP/WebDAV 下载**：`CHttpResponse::SetSendRate`，
+    应答数据入队按预算写出，`End` 延迟到排空（WebDAV GET 复用）。
+- **Linas 接线**：
+  * FTP/SFTP/SMB 在 `CShareManager` 启动时挂 `OnRateLimit*` 回调（KB/s → 字节/秒）。
+  * WebDAV（内嵌与 linas-share 同端口）在鉴权钩子设 `uploadBytesPerSec` /
+    `SetSendRate`；文件页上传在 `HandleUploadHeaders` 设置。
+  * 全局兜底：`[Web] downloadMaxBytesPerSec`（原有）与 `[Web] uploadMaxBytesPerSec`
+    （新增），与用户级取更严者。
+- **精度说明**：令牌桶容量为 1 秒突发；SFTP 上传经由窗口背压、SMB 经由凭据延迟，
+  实际速率受客户端并发与缓存影响在小范围内浮动，非逐字节精确整形。
 
 ### 图库 ACL v2：用户/组 × 读/写
 

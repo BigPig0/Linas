@@ -5,6 +5,7 @@
 #include <string>
 #include <map>
 #include <unordered_map>
+#include <tuple>
 #include <vector>
 
 #include "database.h"
@@ -98,6 +99,8 @@ public:
     /** 用户上传/下载限速（KB/s，0 = 不限；用户不存在返回 0） */
     int UserUploadKbps(const std::string& name);
     int UserDownloadKbps(const std::string& name);
+    /** 一次取回上/下行限速（10 秒缓存；共享协议每条读写命令都会查询） */
+    void UserLimits(const std::string& name, int& uploadKbps, int& downloadKbps);
     /**
      * 共享协议（FTP/WebDAV/SFTP/SMB）认证：带失败限速，且**拒绝启用 2FA 的账号**
      * （这些协议无法承载二次验证；此类账号请改用 API Token）。
@@ -298,6 +301,8 @@ private:
     std::unordered_map<std::string, FailState>   m_failures;
     /** 用户用量缓存：用户名 -> (用量字节, 统计时刻毫秒) */
     std::unordered_map<std::string, std::pair<uint64_t, int64_t>> m_usageCache;
+    /* 限速查询缓存：user -> (upKbps, downKbps, 过期时刻 ms) */
+    std::unordered_map<std::string, std::tuple<int, int, int64_t>> m_limitsCache;
     std::unordered_map<std::string, IpFailState> m_ipFailures;
     int                                       m_ipFailLimit = 30;       // 窗口内失败次数上限（0=关）
     int                                       m_ipFailWindowSec = 300;  // 统计窗口（秒）

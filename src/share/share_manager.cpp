@@ -703,6 +703,20 @@ void CShareManager::StartFtp() {
                                  uvNetPlus::Ftp::CFtpResponse& response) {
         HandleFtp(server, msg, response);
     };
+    // 每用户传输限速（uvnetplus 会话级：下载排队写出，上传暂停数据连接读取）
+    m_server->OnRateLimit = [this](const std::string& user)
+                                -> uvNetPlus::Ftp::CFtpServer::RateLimit {
+        uvNetPlus::Ftp::CFtpServer::RateLimit lim;
+        if(m_auth == nullptr)
+            return lim;
+        int upKbps = 0, downKbps = 0;
+        m_auth->UserLimits(user, upKbps, downKbps);
+        if(upKbps > 0)
+            lim.uploadBytesPerSec = static_cast<uint64_t>(upKbps) * 1024;
+        if(downKbps > 0)
+            lim.downloadBytesPerSec = static_cast<uint64_t>(downKbps) * 1024;
+        return lim;
+    };
     m_server->OnListen = [](uvNetPlus::Ftp::CFtpServer&, std::string_view err) {
         if(err.empty())
             LINAS_INFO("FTP 服务已启动");
@@ -1503,6 +1517,20 @@ void CShareManager::StartSftp() {
     server->OnSftpAccess = [this](const std::string& user, const std::string& path, bool write) {
         return SftpAllowed(user, path, write);
     };
+    // 每用户传输限速：下载延迟 DATA 应答，上传延迟窗口回收（SSH 流控背压）
+    server->OnSftpRateLimit = [this](const std::string& user)
+                                  -> uvNetPlus::Ssh::CSSHServer::SshRateLimit {
+        uvNetPlus::Ssh::CSSHServer::SshRateLimit lim;
+        if(m_auth == nullptr)
+            return lim;
+        int upKbps = 0, downKbps = 0;
+        m_auth->UserLimits(user, upKbps, downKbps);
+        if(upKbps > 0)
+            lim.uploadBytesPerSec = static_cast<uint64_t>(upKbps) * 1024;
+        if(downKbps > 0)
+            lim.downloadBytesPerSec = static_cast<uint64_t>(downKbps) * 1024;
+        return lim;
+    };
     // 共享根：SFTP 的 realpath 检查必须落在所属共享内，而不是仅落在 sftpRoot 内，
     // 否则共享内软链可指向 sftpRoot 下的其它共享/配置文件（跨共享越界）。
     server->OnSftpPathRoot = [this](const std::string&, const std::string& vpath) {
@@ -1707,6 +1735,21 @@ void CShareManager::StartSmb() {
     };
     // 免认证模式：接受匿名（guest）会话
     server->OnAnonymous = [this]() { return !m_requireAuth; };
+
+    // 每用户传输限速：延迟 READ/WRITE 应答（客户端凭据耗尽后停流）
+    server->OnRateLimit = [this](const std::string& user)
+                              -> uvNetPlus::Smb::CSmbServer::SmbRateLimit {
+        uvNetPlus::Smb::CSmbServer::SmbRateLimit lim;
+        if(m_auth == nullptr)
+            return lim;
+        int upKbps = 0, downKbps = 0;
+        m_auth->UserLimits(user, upKbps, downKbps);
+        if(upKbps > 0)
+            lim.uploadBytesPerSec = static_cast<uint64_t>(upKbps) * 1024;
+        if(downKbps > 0)
+            lim.downloadBytesPerSec = static_cast<uint64_t>(downKbps) * 1024;
+        return lim;
+    };
 
     // srvsvc 枚举：按角色给出可见共享（与 FTP 根目录/WebDAV 同一套可见性规则）
     server->OnShareEnum = [this](const std::string& user,
@@ -1915,6 +1958,23 @@ void CShareManager::StartWebDav() {
                     res.End();
                     return false;
                 }
+            }
+
+            // 每用户传输限速：上传走 uvnetplus 请求体限速，下载走应答队列限速
+            if(msg.method == METHOD::PUT) {
+                int upKbps = 0, downKbps = 0;
+                if(m_auth != nullptr)
+                    m_auth->UserLimits(user.name, upKbps, downKbps);
+                if(upKbps > 0)
+                    const_cast<uvNetPlus::Http::CHttpMsg&>(msg).uploadBytesPerSec
+                        = static_cast<uint64_t>(upKbps) * 1024;
+            }
+            if(msg.method == METHOD::GET) {
+                int upKbps = 0, downKbps = 0;
+                if(m_auth != nullptr)
+                    m_auth->UserLimits(user.name, upKbps, downKbps);
+                if(downKbps > 0)
+                    res.SetSendRate(static_cast<uint64_t>(downKbps) * 1024);
             }
 
             m_davShare->SetUser(user);

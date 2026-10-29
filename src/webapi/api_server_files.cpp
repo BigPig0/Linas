@@ -463,6 +463,23 @@ uint64_t CApiServer::EffectiveDownloadLimit(const std::string& username) const {
     return std::min(global, userLimit);
 }
 
+uint64_t CApiServer::EffectiveUploadLimit(const std::string& username) const {
+    const uint64_t global = static_cast<uint64_t>(
+        std::max(0, CConfig::GetInt("Web", "uploadMaxBytesPerSec", 0)));
+    uint64_t userLimit = 0;
+    if(auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"))) {
+        int upKbps = 0, downKbps = 0;
+        auth->UserLimits(username, upKbps, downKbps);
+        if(upKbps > 0)
+            userLimit = static_cast<uint64_t>(upKbps) * 1024;
+    }
+    if(userLimit == 0)
+        return global;
+    if(global == 0)
+        return userLimit;
+    return std::min(global, userLimit);
+}
+
 void CApiServer::HandleFileDownload(const uvNetPlus::Http::CHttpMsg& msg,
                                     const std::string& query,
                                     uvNetPlus::Http::CHttpResponse& response) {
@@ -532,6 +549,8 @@ bool CApiServer::HandleUploadHeaders(uvNetPlus::Http::CHttpMsg& msg,
             }
         }
     }
+    // 上传限速：交给 uvnetplus 在请求体阶段强制（暂停读取 + 定时恢复）
+    msg.uploadBytesPerSec = EffectiveUploadLimit(user.name);
     ShareDef share;
     std::string fsPath;
     if(!ResolveSharePath(user, shareName, relPath, true, share, fsPath, response))

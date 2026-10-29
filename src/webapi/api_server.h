@@ -175,6 +175,13 @@ private:
      */
     uint64_t EffectiveDownloadLimit(const std::string& username) const;
 
+    /**
+     * 生效的 HTTP 上传限速（字节/秒）：用户级 uploadKbps 与全局
+     * [Web] uploadMaxBytesPerSec 中更严者；两者都为 0 = 不限。
+     * 结果写入 msg.uploadBytesPerSec 由 uvnetplus 在请求体阶段强制。
+     */
+    uint64_t EffectiveUploadLimit(const std::string& username) const;
+
     /*================ 文件管理器（按共享 + 权限）================*/
     /** GET /api/files?share=&path= 列目录；DELETE /api/files?share=&path= 删除 */
     void HandleFiles(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
