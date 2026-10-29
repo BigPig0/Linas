@@ -116,8 +116,8 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| GET | `/api/files/roots` | 登录 | 可用位置：「私人空间」（`key="@private"`，按账户隔离）、「公共空间」（`key=""`）、其后为配置的共享 |
-| GET | `/api/files?share=&path=` | 登录（按共享授权） | 列目录。`share=` 留空 = 公共空间（`[Files] root`）；`share=@private` = 自己的私人空间（`<usersRoot>/<用户名>`）；否则按共享 ACL |
+| GET | `/api/files/roots` | 登录 | 可用位置：「私人空间」（`key="@private"`，`<网盘根>/.users/<用户名>`）、「公共空间」（`key=""`）、本地库（`key="@lib:<序号>"`，只读）、其后为配置的共享 |
+| GET | `/api/files?share=&path=` | 登录（按共享授权） | 列目录。`share=` 留空 = 公共空间（`[Files] root`）；`share=@private` = 自己的私人空间（`<网盘根>/.users/<用户名>`）；`share=@lib:<序号>` = 本地库（只读）；否则按共享 ACL |
 | GET | `/api/files/download?share=&path=` | 同上 | 下载（Range/206、Content-Disposition） |
 | PUT | `/api/files/upload?share=&path=` | 同上（需可写） | 流式上传（请求头阶段接管；配额预检 507） |
 | POST | `/api/files/mkdir?share=&path=` | 同上 | 新建目录 |

@@ -818,6 +818,39 @@ async function caseRootsDialog() {
   await p2;
 }
 
+async function caseFilesSettings() {
+  console.log('文件设置');
+  const p = context.openFilesSettingsDialog();
+  await tick();
+  const body = context.document.body;
+  const dlg = body.children[body.children.length - 1];
+  ok(dlg && dlg.innerHTML.indexOf('id="fsRoot"') >= 0
+     && dlg.innerHTML.indexOf('id="fsWritable"') >= 0
+     && dlg.innerHTML.indexOf('id="fsLibInput"') >= 0
+     && dlg.innerHTML.indexOf('id="fsLibAdd"') >= 0
+     && dlg.innerHTML.indexOf('id="fsSave"') >= 0,
+     '文件设置包含网盘根、可写开关与本地库添加');
+  ok(dlg.innerHTML.indexOf('.users') >= 0, '文件设置说明用户空间自动生成规则');
+  dlg.querySelector('#fsCancel').onclick();
+  await p;
+}
+
+async function caseMediaSettings() {
+  console.log('相册设置');
+  const p = context.openMediaSettingsDialog();
+  await tick();
+  const body = context.document.body;
+  const dlg = body.children[body.children.length - 1];
+  ok(dlg && dlg.innerHTML.indexOf('id="msScanDir"') >= 0
+     && dlg.innerHTML.indexOf('id="msLibAdd"') >= 0
+     && dlg.innerHTML.indexOf('id="msSave"') >= 0
+     && dlg.innerHTML.indexOf('外部图库') >= 0,
+     '相册设置包含本地库、外部图库与保存按钮');
+  ok(dlg.innerHTML.indexOf('id="msLibsList"') >= 0, '相册设置内嵌外部图库列表');
+  dlg.querySelector('#msCancel').onclick();
+  await p;
+}
+
 async function caseEditAcl() {
   console.log('权限勾选编辑');
   route('GET', '/api/groups', () => makeResponse([{ name: 'admin' }, { name: 'user' }]));
@@ -1218,6 +1251,8 @@ function caseMediaCaption() {
   await caseNotifyAndConfirm();
   await caseBackupVerify();
   await caseRootsDialog();
+  await caseFilesSettings();
+  await caseMediaSettings();
   await caseEditAcl();
   await caseShareForm();
   await caseUploadAndSwipe();

@@ -621,12 +621,13 @@ uint64_t CAuthManager::UserUsage(const std::string& name) {
             return it->second.first;
     }
     uint64_t total = 0;
-    const std::string usersRoot = CConfig::Get("Files", "usersRoot", "./users");
-    if(!usersRoot.empty())
-        total += DirUsage(fs::path(usersRoot) / name);
-    const std::string userRoot = CConfig::Get("Media", "userRoot", "");
-    if(!userRoot.empty())
-        total += DirUsage(fs::path(userRoot) / name);
+    // 私人空间：<网盘根>/.users/<用户名>；私有相册：<相册根>/.users/<用户名>
+    const std::string filesRoot = CConfig::Get("Files", "root", "./files");
+    if(!filesRoot.empty())
+        total += DirUsage(fs::path(filesRoot) / ".users" / name);
+    const std::string mediaRoot = CConfig::Get("Media", "scanDir", "./photos");
+    if(!mediaRoot.empty())
+        total += DirUsage(fs::path(mediaRoot) / ".users" / name);
     {
         std::lock_guard<std::mutex> lock(m_failMutex);
         m_usageCache[name] = {total, nowMs};

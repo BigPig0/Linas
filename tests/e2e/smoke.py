@@ -438,9 +438,7 @@ def main():
          "[Audio]\nroots=%s\n" % audio_dir),
         ("roots=\n", "roots=%s\n" % videos),
         ("posterDir=./data/posters", "posterDir=%s/posters" % work),
-        ("usersRoot=./users", "usersRoot=%s/users" % work),
         ("inboxDir=./inbox", "inboxDir=%s/inbox" % work),
-        ("userRoot=", "userRoot=%s/user-albums" % work),
         ("path=./inbox", "path=%s/inbox" % work),
         # 模板 public（WebDAV）指向媒体目录，并放开 admin 读写供测试
         ("[Share.public]\npath=./share/public\nprotocol=webdav\nreadGroups=user",
@@ -477,6 +475,9 @@ def main():
         conf = conf.replace("tmdbImageBase=https://image.tmdb.org/t/p",
                             "tmdbImageBase=http://127.0.0.1:%d/t/p" % mock.port, 1)
         conf = conf.replace("tmdbApiKey=", "tmdbApiKey=test-key", 1)
+
+    # 本地库（只读）：管理员登记的真实目录
+    conf = conf.replace("libraries=\n", "libraries=%s\n" % external, 1)
 
     # 测试共享：每个协议一个独立共享（同一目录允许以不同协议分别共享）；
     # restricted 只开 FTP —— WebDAV 端即使知道路径也必须拒绝。
@@ -1135,8 +1136,29 @@ def main():
                                             token=token)[1]).get("entries", [])
             check(not any(e["name"] == "a.txt" for e in admin_entries),
                   "管理员看不到他人私人空间（目录隔离）")
-            check(os.path.exists(os.path.join(work, "users", "dave2", "notes", "a.txt")),
-                  "私人文件落在 <usersRoot>/<用户名>/ 下")
+            check(os.path.exists(os.path.join(work, "files", ".users", "dave2", "notes", "a.txt")),
+                  "私人文件落在 <网盘根>/.users/<用户名>/ 下")
+            # 公共空间不得直接进入 .users（只经 @private 访问）
+            check(http("GET", base + "/api/files?share=@files&path=.users", token=dave)[0] == 403,
+                  "公共空间不能浏览 .users")
+            public_entries = json.loads(http("GET", base + "/api/files?share=@files",
+                                             token=dave)[1]).get("entries", [])
+            check(not any(e["name"] == ".users" for e in public_entries),
+                  "公共空间列表不显示 .users")
+            # 本地库（只读）：登记后出现在位置列表，可浏览但不允许写入
+            lib_roots = [r for r in roots if r.get("kind") == "library"]
+            check(any(r.get("label") == "external-photos" for r in lib_roots),
+                  "本地库出现在文件页位置列表")
+            if lib_roots:
+                lib_key = urllib.parse.quote(lib_roots[0]["key"])
+                code, body, _ = http("GET", base + "/api/files?share=" + lib_key, token=dave)
+                check(code == 200 and any(e["name"] == "external.jpg"
+                                          for e in json.loads(body).get("entries", [])),
+                      "本地库可浏览")
+                code, _, _ = http("PUT", base + "/api/files/upload?share=" + lib_key
+                                  + "&path=x.txt", data=b"x", token=dave,
+                                  headers={"Content-Type": "application/octet-stream"})
+                check(code == 403, "本地库只读（上传被拒）")
             # 去重会删除磁盘文件：仅管理员可操作
             check(http("POST", base + "/api/media/dedup/scan", token=dave, data={})[0] == 403,
                   "普通用户启动去重扫描 -> 403")
@@ -1231,7 +1253,7 @@ def main():
                                  data=big, token=dave,
                                  headers={"Content-Type": "application/octet-stream"})
             check(code == 507, "超配额上传被拒（HTTP %s）" % code)
-            check(not os.path.exists(os.path.join(work, "users", "dave2", "big.bin")),
+            check(not os.path.exists(os.path.join(work, "files", ".users", "dave2", "big.bin")),
                   "超配额文件未落盘")
             code, _, _ = http("PUT", base + "/api/files/upload?share=@private&path=small.bin",
                               data=b"y" * 100, token=dave,
@@ -2250,10 +2272,10 @@ def main():
             check(dave_lib is not None, "普通用户获得自己的私有相册")
             check(dave_item is not None, "上传的照片进入本人私有相册")
             if dave_item:
-                user_root = os.path.join(work, "user-albums")
+                user_root = os.path.join(media, ".users")
                 rel = os.path.relpath(dave_item["path"], os.path.join(user_root, "dave2"))
                 check(re.match(r"^\d{4}/\d{2}/IMG_DAVE\.jpg$", rel) is not None,
-                      "私有相册路径为 <userRoot>/<用户名>/YYYY/MM（实际 %s）" % rel)
+                      "私有相册路径为 <相册根>/.users/<用户名>/YYYY/MM（实际 %s）" % rel)
             if erin and dave_lib is not None:
                 code, _, _ = http("GET", base + "/api/media?lib=%d" % dave_lib["id"], token=erin)
                 check(code == 403, "他人私有相册不可访问（403）")

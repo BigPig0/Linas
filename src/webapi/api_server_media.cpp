@@ -560,10 +560,13 @@ std::vector<CApiServer::DedupRoot> CApiServer::DedupRootsFor(const User& user) {
     add(CConfig::Get("Media", "scanDir", "./photos"), "@album", true);
     // 公共空间
     add(CConfig::Get("Files", "root", "./files"), "@public", true);
-    // 私人空间（只有自己）
-    const std::string usersRoot = CConfig::Get("Files", "usersRoot", "./users");
-    if(!usersRoot.empty() && !user.name.empty())
-        add((fs::path(usersRoot) / user.name).string(), "@private", true);
+    // 私人空间（<网盘根>/.users/<用户名>）
+    if(!user.name.empty())
+        add((fs::path(CConfig::Get("Files", "root", "./files")) / ".users" / user.name).string(),
+            "@private", true);
+    // 本地库（只读）
+    for(const auto& lib : FilesLibraries())
+        add(lib, "@lib", false);
     // 用户可读的共享
     for(const auto& share : ParseSharesFromConfig()) {
         if(!ShareAllows(user, share, "webdav"))
