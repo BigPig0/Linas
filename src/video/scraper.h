@@ -12,7 +12,7 @@ namespace linas {
  * - **provider 可切换**：`[Metadata] provider=tmdb|bangumi|off`；
  * - **base URL 可替换**：TMDB/Bangumi 的 API 与图片地址都可指向镜像/自建反代，
  *   便于在"站点被墙"的环境里用国内镜像；
- * - **不内置任何私钥**：TMDB 需要用户自己填 `tmdbApiKey`；
+ * - **不内置任何私钥**：TMDB 需要用户自己填 `tmdbAccessToken` 或 `tmdbApiKey`；
  * - 解析层是纯函数（`ParseTmdbSearch` 等），可用本地 mock 服务端做端到端验证。
  */
 struct ScrapeQuery {
@@ -38,7 +38,8 @@ public:
         std::string provider;        // tmdb | bangumi | off
         std::string tmdbApiBase;     // 例如 https://api.themoviedb.org/3
         std::string tmdbImageBase;   // 例如 https://image.tmdb.org/t/p
-        std::string tmdbApiKey;
+        std::string tmdbApiKey;       // v3 API Key（api_key 查询参数）
+        std::string tmdbAccessToken;  // v4 Bearer Token（与 tmdbApiKey 二选一，优先）
         std::string tmdbLanguage;    // zh-CN
         std::string bangumiApiBase;  // 例如 https://api.bgm.tv
         std::string bangumiUserAgent;
@@ -65,6 +66,7 @@ public:
         std::string url;
         std::string accept;
         std::string userAgent;
+        std::string authorization;    // 非空时写入 Authorization 头（Bearer Token）
     };
     static bool BuildSearchRequest(const Config& config, const ScrapeQuery& query,
                                    Request& out, std::string& error);

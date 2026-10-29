@@ -66,6 +66,7 @@ CVideoScraper::Config CVideoScraper::LoadConfig() {
     config.tmdbImageBase = CConfig::Get("Metadata", "tmdbImageBase",
                                         "https://image.tmdb.org/t/p");
     config.tmdbApiKey = CConfig::Get("Metadata", "tmdbApiKey", "");
+    config.tmdbAccessToken = CConfig::Get("Metadata", "tmdbAccessToken", "");
     config.tmdbLanguage = CConfig::Get("Metadata", "tmdbLanguage", "zh-CN");
     config.bangumiApiBase = CConfig::Get("Metadata", "bangumiApiBase",
                                          "https://api.bgm.tv");
@@ -79,7 +80,8 @@ CVideoScraper::Config CVideoScraper::LoadConfig() {
 
 bool CVideoScraper::Enabled(const Config& config) {
     if(config.provider == "tmdb")
-        return !config.tmdbApiKey.empty() && !config.tmdbApiBase.empty();
+        return (!config.tmdbAccessToken.empty() || !config.tmdbApiKey.empty())
+               && !config.tmdbApiBase.empty();
     if(config.provider == "bangumi")
         return !config.bangumiApiBase.empty();
     return false;
@@ -151,18 +153,22 @@ bool CVideoScraper::BuildSearchRequest(const Config& config, const ScrapeQuery& 
     error.clear();
     const std::string base = TrimSlash(config.tmdbApiBase);
     if(config.provider == "tmdb") {
-        if(config.tmdbApiKey.empty()) {
-            error = "TMDB 需要配置 [Metadata] tmdbApiKey";
+        if(config.tmdbAccessToken.empty() && config.tmdbApiKey.empty()) {
+            error = "TMDB 需要配置 [Metadata] tmdbAccessToken 或 tmdbApiKey（二选一）";
             return false;
         }
         out.url = TrimSlash(config.tmdbApiBase) + (query.isSeries ? "/search/tv" : "/search/movie")
-                  + "?api_key=" + UrlEncode(config.tmdbApiKey)
-                  + "&language=" + UrlEncode(config.tmdbLanguage)
+                  + "?language=" + UrlEncode(config.tmdbLanguage)
                   + "&query=" + UrlEncode(query.title);
+        // v4 Bearer Token 优先；没有令牌时才使用 v3 API Key。
+        if(config.tmdbAccessToken.empty())
+            out.url += "&api_key=" + UrlEncode(config.tmdbApiKey);
         if(!query.isSeries && query.year > 0)
             out.url += "&year=" + std::to_string(query.year);
         if(query.isSeries && query.year > 0)
             out.url += "&first_air_date_year=" + std::to_string(query.year);
+        if(!config.tmdbAccessToken.empty())
+            out.authorization = "Bearer " + config.tmdbAccessToken;
         out.accept = "application/json";
         return true;
     }
@@ -216,8 +222,9 @@ bool CVideoScraper::ParseSearchResponse(const Config& config, const ScrapeQuery&
         out.posterUrl = PosterUrl(config, JsonString(first, "poster_path"));
         out.ok = true;
         secondRequestUrl = TrimSlash(config.tmdbApiBase) + (query.isSeries ? "/tv/" : "/movie/")
-                           + std::to_string(id) + "?api_key=" + UrlEncode(config.tmdbApiKey)
-                           + "&language=" + UrlEncode(config.tmdbLanguage);
+                           + std::to_string(id) + "?language=" + UrlEncode(config.tmdbLanguage);
+        if(config.tmdbAccessToken.empty())
+            secondRequestUrl += "&api_key=" + UrlEncode(config.tmdbApiKey);
         cJSON_Delete(root);
         return true;
     }

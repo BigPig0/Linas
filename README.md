@@ -39,10 +39,10 @@ Linas/
 ## 当前状态与回归（2026-10-26）
 
 - 网盘、相册、影视、音乐、共享、备份、运维模块均可用；共享协议含
-  FTP/FTPS、WebDAV/HTTPS-DAV、SFTP 与 SMB2；WebDAV 内嵌在 `linas-web` 的同一端口 `/dav/`（`/webdav/` 为别名）。
-- 自动化回归：uvnetplus 147 + Linas 单测 167 + e2e 453 项 + 通知 8 项 +
-  前端冒烟 12 页 + 前端交互 237 项 + 接口文档 122/122；覆盖率
-  `13528/18953 = 71.4%`。
+  FTP/FTPS、WebDAV/HTTPS-DAV、SFTP 与 SMB2；共享页按 FTP/SMB/SFTP 分类管理。WebDAV 内嵌在 `linas-web` 的同一端口 `/dav/`（`/webdav/` 为别名）。
+- 自动化回归：uvnetplus 147 + Linas 单测 169 + e2e 455 项 + 通知 8 项 +
+  前端冒烟 12 页 + 前端交互 239 项 + 接口文档 122/122；覆盖率
+  `13618/18967 = 71.8%`。
 - 已完成项与待办见 `doc/design.md` §11；测试与覆盖率见 `doc/testing.md`；
   完整接口见 `doc/api.md`；部署与配置见 `doc/install.md`。
 
