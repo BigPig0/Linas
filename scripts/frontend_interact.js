@@ -703,57 +703,85 @@ async function caseBackupVerify() {
 async function caseShareForm() {
   console.log('共享表单');
   const users = [{ name: 'alice' }, { name: 'bob' }];
+  const groups = [{ name: 'vip' }];
   const html = context.shareFormHtml({
-    name: 'media', path: '/srv/media', writable: false,
-    roles: ['admin'], users: ['alice'], services: ['ftp'],
-  }, 'ftp', users);
+    name: 'media', path: '/srv/media', protocol: 'ftp',
+    readUsers: ['alice'], writeUsers: ['bob'],
+  }, 'ftp', users, groups);
   ok(html.indexOf('id="sfName"') >= 0 && html.indexOf('id="sfPath"') >= 0
-     && html.indexOf('id="sfWritable"') >= 0 && html.indexOf('id="sfRoles"') >= 0
-     && html.indexOf('class="sfUser"') >= 0 && html.indexOf('FTP') >= 0,
-     '共享表单包含地址/权限/角色/用户勾选和协议类型');
+     && html.indexOf('class="sfUser"') >= 0 && html.indexOf('class="sfUserW"') >= 0
+     && html.indexOf('class="sfGroup"') >= 0 && html.indexOf('FTP') >= 0,
+     '共享表单包含地址/用户/组读写勾选和协议类型');
   ok(html.indexOf('value="media"') >= 0 && html.indexOf('value="/srv/media"') >= 0
      && html.indexOf('value="alice"') >= 0 && html.indexOf('checked') >= 0,
      '共享表单回填现有配置和用户勾选');
-  ok(html.indexOf('sfService') < 0 && html.indexOf('WebDAV') < 0,
-     '共享表单不再提供 WebDAV/服务多选框');
+  ok(html.indexOf('id="sfWritable"') < 0 && html.indexOf('id="sfRoles"') < 0,
+     '共享表单不再提供全局可写开关与角色输入');
 
   const smbHtml = context.shareFormHtml({ name: 'media', path: '/srv/media',
-    services: ['smb'], smbEncrypt: true }, 'smb', users);
+    protocol: 'smb', smbEncrypt: true }, 'smb', users, groups);
   ok(smbHtml.indexOf('SMB') >= 0 && smbHtml.indexOf('id="sfSmbEncrypt"') >= 0,
      'SMB 表单包含加密选项');
 
-  const p = context.askShare({ name: 'media', path: '/srv/media', services: [] }, 'ftp');
+  const p = context.askShare({ name: 'media', path: '/srv/media', protocol: 'ftp' }, 'ftp');
   const body = context.document.body;
   const dlg = body.children[body.children.length - 1];
   ok(dlg && dlg.innerHTML.indexOf('id="sfPath"') >= 0, '共享弹窗一次展示完整表单');
-  // 没有用户列表时退化为逗号输入框；最小 DOM 桩手动填值验证提交载荷
+  // 没有用户/组列表时退化为逗号输入框；最小 DOM 桩手动填值验证提交载荷
   dlg.querySelector('#sfName').value = ' media ';
   dlg.querySelector('#sfPath').value = ' /srv/media ';
-  dlg.querySelector('#sfWritable').value = '0';
-  dlg.querySelector('#sfRoles').value = 'admin, user';
-  dlg.querySelector('#sfUsers').value = 'alice，bob';
+  dlg.querySelector('#sfReadUsers').value = 'alice，bob';
+  dlg.querySelector('#sfWriteUsers').value = 'bob';
+  dlg.querySelector('#sfReadGroups').value = '';
+  dlg.querySelector('#sfWriteGroups').value = '';
   dlg.querySelector('#sfCreateDir').checked = true;
   dlg.querySelector('#sfSave').onclick();
   const payload = await p;
   ok(payload && payload.name === 'media' && payload.path === '/srv/media'
-     && payload.writable === false && payload.roles.join(',') === 'admin,user'
-     && payload.users.join(',') === 'alice,bob' && payload.services.join(',') === '',
-     '共享表单提交地址/权限/角色/用户，并保留历史多协议组合');
+     && payload.protocol === 'ftp'
+     && payload.readUsers.join(',') === 'alice,bob'
+     && payload.writeUsers.join(',') === 'bob'
+     && payload.readGroups.length === 0 && payload.writeGroups.length === 0,
+     '共享表单提交地址/协议/读写用户组授权');
   ok(payload && payload.smbEncrypt === false, 'FTP 表单不携带 SMB 加密标记');
 
-  const p2 = context.askShare(null, 'smb', users);
+  const p2 = context.askShare(null, 'smb', users, groups);
   const dlg2 = body.children[body.children.length - 1];
   dlg2.querySelector('#sfName').value = 'media';
   dlg2.querySelector('#sfPath').value = '/srv/media';
   dlg2.querySelector('#sfSmbEncrypt').checked = true;
-  dlg2.querySelectorAll = (sel) => sel === '.sfUser'
-    ? [{ checked: true, value: 'alice' }, { checked: false, value: 'bob' }]
-    : [];
+  dlg2.querySelectorAll = (sel) => {
+    if (sel === '.sfUser')
+      return [{ checked: true, value: 'alice' }, { checked: false, value: 'bob' }];
+    if (sel === '.sfUserW')
+      return [{ checked: false, value: 'alice' }, { checked: true, value: 'bob' }];
+    if (sel === '.sfGroup')
+      return [{ checked: true, value: 'vip' }];
+    return [];
+  };
   dlg2.querySelector('#sfSave').onclick();
   const payload2 = await p2;
-  ok(payload2 && payload2.services.join(',') === 'smb' && payload2.smbEncrypt === true
-     && payload2.users.join(',') === 'alice',
-     'SMB 新建只启用 SMB，并提交勾选用户');
+  ok(payload2 && payload2.protocol === 'smb' && payload2.smbEncrypt === true
+     && payload2.readUsers.join(',') === 'alice'
+     && payload2.writeUsers.join(',') === 'bob'
+     && payload2.readGroups.join(',') === 'vip'
+     && payload2.writeGroups.length === 0,
+     'SMB 新建只启用 SMB，并提交用户/组读写勾选');
+
+  // 空授权直接拒绝提交（默认拒绝语义）
+  const p3 = context.askShare(null, 'webdav', users, groups);
+  const dlg3 = body.children[body.children.length - 1];
+  dlg3.querySelector('#sfName').value = 'empty';
+  dlg3.querySelector('#sfPath').value = '/srv/empty';
+  dlg3.querySelectorAll = () => [];
+  dlg3.querySelector('#sfSave').onclick();
+  let resolved3 = false;
+  p3.then(() => { resolved3 = true; });
+  await tick();
+  ok(!resolved3 && dlg3.querySelector('#sfError').textContent.indexOf('授权') >= 0,
+     '空授权共享被表单拒绝并提示');
+  dlg3.querySelector('#sfCancel').onclick();
+  await p3;
 }
 
 async function caseRootsDialog() {
@@ -1078,9 +1106,9 @@ function caseUrlState() {
 function caseShortcuts() {
   console.log('全局快捷键');
   const s = context.shortcutAction;
-  eq(s({ key: '1', altKey: true }, false), 'tab:disks', 'Alt+1 → 磁盘');
-  eq(s({ key: '6', altKey: true }, false), 'tab:media', 'Alt+6 → 相册');
-  eq(s({ key: '9', altKey: true }, false), 'tab:users', 'Alt+9 → 用户');
+  eq(s({ key: '1', altKey: true }, false), 'tab:dashboard', 'Alt+1 → 首页');
+  eq(s({ key: '6', altKey: true }, false), 'tab:files', 'Alt+6 → 文件');
+  eq(s({ key: '9', altKey: true }, false), 'tab:system', 'Alt+9 → 系统');
   eq(s({ key: 't', altKey: true }, true), 'theme', 'Alt+T → 主题（输入框内也生效）');
   eq(s({ key: '?', altKey: false }, false), 'help', '? → 帮助');
   eq(s({ key: '?', altKey: false }, true), '', '输入框内不触发帮助');

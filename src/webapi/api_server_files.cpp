@@ -153,7 +153,10 @@ bool CApiServer::ResolveSharePath(const User& user, const std::string& shareName
         }
         share.name = "@private";
         share.path = (fs::path(usersRoot) / user.name).string();
-        share.writable = CConfig::GetBool("Files", "writable", true);
+        share.protocol = "webdav";
+        share.readUsers.push_back(user.name);
+        if(CConfig::GetBool("Files", "writable", true))
+            share.writeUsers.push_back(user.name);
         std::error_code mkEc;
         fs::create_directories(share.path, mkEc);
         found = true;
@@ -163,7 +166,10 @@ bool CApiServer::ResolveSharePath(const User& user, const std::string& shareName
         // 上传时由用户自己选择/新建子目录。
         share.name = "@files";
         share.path = CConfig::Get("Files", "root", "./files");
-        share.writable = CConfig::GetBool("Files", "writable", true);
+        share.protocol = "webdav";
+        share.readUsers.push_back(user.name);
+        if(CConfig::GetBool("Files", "writable", true))
+            share.writeUsers.push_back(user.name);
         std::error_code mkEc;
         fs::create_directories(share.path, mkEc);
         found = true;
@@ -441,6 +447,22 @@ void CApiServer::HandleFilesZip(const uvNetPlus::Http::CHttpMsg& msg, const std:
     zip->Start();
 }
 
+uint64_t CApiServer::EffectiveDownloadLimit(const std::string& username) const {
+    const uint64_t global = static_cast<uint64_t>(
+        std::max(0, CConfig::GetInt("Web", "downloadMaxBytesPerSec", 0)));
+    uint64_t userLimit = 0;
+    if(auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"))) {
+        const int kbps = auth->UserDownloadKbps(username);
+        if(kbps > 0)
+            userLimit = static_cast<uint64_t>(kbps) * 1024;
+    }
+    if(userLimit == 0)
+        return global;
+    if(global == 0)
+        return userLimit;
+    return std::min(global, userLimit);
+}
+
 void CApiServer::HandleFileDownload(const uvNetPlus::Http::CHttpMsg& msg,
                                     const std::string& query,
                                     uvNetPlus::Http::CHttpResponse& response) {
@@ -465,7 +487,7 @@ void CApiServer::HandleFileDownload(const uvNetPlus::Http::CHttpMsg& msg,
     ServeFileWithRange(msg, response, fsPath, MimeType(fsPath),
                        "attachment; filename=\"" + name + "\"; filename*=UTF-8''"
                        + UrlEncode(name),
-                       static_cast<uint64_t>(CConfig::GetInt("Web", "downloadMaxBytesPerSec", 0)));
+                       EffectiveDownloadLimit(user.name));
 }
 
 bool CApiServer::HandleUploadHeaders(uvNetPlus::Http::CHttpMsg& msg,

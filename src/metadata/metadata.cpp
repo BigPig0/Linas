@@ -226,7 +226,15 @@ bool CMetadataStore::InitSchema() {
                 if(!db.Execute("CREATE TABLE IF NOT EXISTS media_lib_users ("
                                "  lib_id    BIGINT NOT NULL,"
                                "  user_name VARCHAR(128) NOT NULL,"
+                               "  can_write INTEGER DEFAULT 0,"
                                "  PRIMARY KEY(lib_id, user_name)"
+                               ");"))
+                    return false;
+                if(!db.Execute("CREATE TABLE IF NOT EXISTS media_lib_groups ("
+                               "  lib_id    BIGINT NOT NULL,"
+                               "  group_name VARCHAR(128) NOT NULL,"
+                               "  can_write INTEGER DEFAULT 0,"
+                               "  PRIMARY KEY(lib_id, group_name)"
                                ");"))
                     return false;
                 EnsureIndex(db, "idx_media_lib", "media", "lib_id");
@@ -242,6 +250,12 @@ bool CMetadataStore::InitSchema() {
                 // v8：图库种类（external=管理员登记 / personal=用户私有相册）
                 if(!ColumnExists(db, "media_libs", "kind"))
                     db.Execute("ALTER TABLE media_libs ADD COLUMN kind VARCHAR(16) DEFAULT 'external';");
+                // v9：图库授权升级（用户/组 × 读/写）
+                if(!ColumnExists(db, "media_lib_users", "can_write"))
+                    db.Execute("ALTER TABLE media_lib_users ADD COLUMN can_write INTEGER DEFAULT 0;");
+                // 存量个人相册：owner 直接给管理权限
+                db.Execute("UPDATE media_lib_users SET can_write=1 WHERE can_write=0 AND lib_id IN"
+                           " (SELECT id FROM media_libs WHERE kind='personal');");
                 EnsureIndex(db, "idx_media_path_hash", "media", "path_hash");
                 EnsureIndex(db, "idx_media_thumb", "media", "thumb");
                 return true;
@@ -489,11 +503,25 @@ std::vector<CMetadataStore::MediaLib> CMetadataStore::ListMediaLibs() {
         lib.path = r->GetString(3);
         lib.kind = r->GetString(4);
         lib.createdAt = r->GetInt64(5);
-        auto users = m_db.Query("SELECT user_name FROM media_lib_users WHERE lib_id="
+        auto users = m_db.Query("SELECT user_name,can_write FROM media_lib_users WHERE lib_id="
                                 + std::to_string(lib.id) + " ORDER BY user_name;");
         if(users != nullptr) {
-            while(users->Next())
-                lib.users.push_back(users->GetString(1));
+            while(users->Next()) {
+                if(users->GetInt(2))
+                    lib.writeUsers.push_back(users->GetString(1));
+                else
+                    lib.users.push_back(users->GetString(1));
+            }
+        }
+        auto groups = m_db.Query("SELECT group_name,can_write FROM media_lib_groups WHERE lib_id="
+                                 + std::to_string(lib.id) + " ORDER BY group_name;");
+        if(groups != nullptr) {
+            while(groups->Next()) {
+                if(groups->GetInt(2))
+                    lib.writeGroups.push_back(groups->GetString(1));
+                else
+                    lib.groups.push_back(groups->GetString(1));
+            }
         }
         auto count = m_db.Query("SELECT COUNT(*) FROM media WHERE lib_id="
                                 + std::to_string(lib.id) + ";");
@@ -563,10 +591,10 @@ int64_t CMetadataStore::PersonalLibFor(const std::string& user, const std::strin
     int64_t id = 0;
     if(!CreateMediaLib(name, path, id, error, "personal"))
         return 0;
-    // 私有相册只授权给本人
+    // 私有相册只授权给本人（读 + 写）
     m_db.Execute("DELETE FROM media_lib_users WHERE lib_id=" + std::to_string(id) + ";");
-    m_db.Execute("INSERT INTO media_lib_users(lib_id,user_name) VALUES("
-                 + std::to_string(id) + ",'" + Escape(user) + "');");
+    m_db.Execute("INSERT INTO media_lib_users(lib_id,user_name,can_write) VALUES("
+                 + std::to_string(id) + ",'" + Escape(user) + "',1);");
     return id;
 }
 
@@ -581,23 +609,84 @@ int CMetadataStore::RemoveMediaLib(int64_t id) {
         removed = count->GetInt64(1);
     m_db.Execute("DELETE FROM media WHERE lib_id=" + std::to_string(id) + ";");
     m_db.Execute("DELETE FROM media_lib_users WHERE lib_id=" + std::to_string(id) + ";");
+    m_db.Execute("DELETE FROM media_lib_groups WHERE lib_id=" + std::to_string(id) + ";");
     m_db.Execute("DELETE FROM media_libs WHERE id=" + std::to_string(id) + ";");
     return static_cast<int>(removed);
 }
 
-bool CMetadataStore::SetMediaLibUsers(int64_t id, const std::vector<std::string>& users) {
+bool CMetadataStore::SetMediaLibAcl(int64_t id,
+                                    const std::vector<std::string>& readUsers,
+                                    const std::vector<std::string>& writeUsers,
+                                    const std::vector<std::string>& readGroups,
+                                    const std::vector<std::string>& writeGroups) {
     if(id <= 0)
         return false;
+    auto writeOf = [&writeUsers](const std::string& user) {
+        return std::find(writeUsers.begin(), writeUsers.end(), user) != writeUsers.end();
+    };
+    auto writeGroupOf = [&writeGroups](const std::string& group) {
+        return std::find(writeGroups.begin(), writeGroups.end(), group) != writeGroups.end();
+    };
+    // 汇总：读 + 写（写含读），写入前先清空旧授权
+    std::vector<std::string> allUsers = readUsers;
+    for(const auto& user : writeUsers)
+        if(std::find(allUsers.begin(), allUsers.end(), user) == allUsers.end())
+            allUsers.push_back(user);
+    std::vector<std::string> allGroups = readGroups;
+    for(const auto& group : writeGroups)
+        if(std::find(allGroups.begin(), allGroups.end(), group) == allGroups.end())
+            allGroups.push_back(group);
+
     m_db.Execute("DELETE FROM media_lib_users WHERE lib_id=" + std::to_string(id) + ";");
-    for(const auto& user : users) {
+    for(const auto& user : allUsers) {
         if(user.empty())
             continue;
-        if(!m_db.Execute(
-               SqlDialect(m_db.Backend()).ReplacePrefix("media_lib_users", "lib_id,user_name")
-               + " VALUES(" + std::to_string(id) + ",'" + Escape(user) + "');"))
+        if(!m_db.Execute(SqlDialect(m_db.Backend()).ReplacePrefix(
+                             "media_lib_users", "lib_id,user_name,can_write")
+                         + " VALUES(" + std::to_string(id) + ",'" + Escape(user) + "',"
+                         + (writeOf(user) ? "1" : "0") + ");"))
+            return false;
+    }
+    m_db.Execute("DELETE FROM media_lib_groups WHERE lib_id=" + std::to_string(id) + ";");
+    for(const auto& group : allGroups) {
+        if(group.empty())
+            continue;
+        if(!m_db.Execute(SqlDialect(m_db.Backend()).ReplacePrefix(
+                             "media_lib_groups", "lib_id,group_name,can_write")
+                         + " VALUES(" + std::to_string(id) + ",'" + Escape(group) + "',"
+                         + (writeGroupOf(group) ? "1" : "0") + ");"))
             return false;
     }
     return true;
+}
+
+bool CMetadataStore::CanAccessLib(int64_t libId, const std::string& user,
+                                  const std::string& role, bool isAdmin) {
+    if(libId <= 0)
+        return true;                                  // 自建相册：登录即可
+    if(isAdmin || user.empty())
+        return isAdmin;
+    // personal 库的 owner 行 / external 库的授权行都在同一张授权表里
+    auto r = m_db.Query(
+        "SELECT 1 FROM media_lib_users WHERE lib_id=" + std::to_string(libId)
+        + " AND user_name='" + Escape(user) + "'"
+        + " UNION ALL SELECT 1 FROM media_lib_groups WHERE lib_id=" + std::to_string(libId)
+        + " AND group_name='" + Escape(role) + "';");
+    return r != nullptr && r->Next();
+}
+
+bool CMetadataStore::CanWriteLib(int64_t libId, const std::string& user,
+                                 const std::string& role, bool isAdmin) {
+    if(libId <= 0)
+        return true;                                  // 自建相册：登录即可写
+    if(isAdmin || user.empty())
+        return isAdmin;
+    auto r = m_db.Query(
+        "SELECT 1 FROM media_lib_users WHERE lib_id=" + std::to_string(libId)
+        + " AND user_name='" + Escape(user) + "' AND can_write=1"
+        + " UNION ALL SELECT 1 FROM media_lib_groups WHERE lib_id=" + std::to_string(libId)
+        + " AND group_name='" + Escape(role) + "' AND can_write=1;");
+    return r != nullptr && r->Next();
 }
 
 std::vector<int64_t> CMetadataStore::LibsForUser(const std::string& user, bool isAdmin) {

@@ -45,17 +45,20 @@ std::string ReadFile(const std::string& path) {
     return ss.str();
 }
 
-ShareDef MakeShare(const std::string& name, const std::string& path, bool writable = true,
-                   std::vector<std::string> roles = {},
-                   std::vector<std::string> users = {},
-                   std::vector<std::string> services = {}) {
+ShareDef MakeShare(const std::string& name, const std::string& path,
+                   const std::string& protocol = "webdav",
+                   std::vector<std::string> readUsers = {},
+                   std::vector<std::string> writeUsers = {},
+                   std::vector<std::string> readGroups = {},
+                   std::vector<std::string> writeGroups = {}) {
     ShareDef share;
     share.name = name;
     share.path = path;
-    share.writable = writable;
-    share.roles = std::move(roles);
-    share.users = std::move(users);
-    share.services = std::move(services);
+    share.protocol = protocol;
+    share.readUsers = std::move(readUsers);
+    share.writeUsers = std::move(writeUsers);
+    share.readGroups = std::move(readGroups);
+    share.writeGroups = std::move(writeGroups);
     return share;
 }
 
@@ -70,52 +73,58 @@ User MakeUser(const std::string& name, const std::string& role) {
 
 /*==================== 共享权限矩阵 ====================*/
 
-TEST_CASE(Share_Access_AdminExemptFromRolesAndUsers) {
-    // 管理员不受 roles/users 限制，但**服务白名单仍然生效**（services 决定服务是否暴露）
-    const ShareDef share = MakeShare("s", "/tmp", false, {"vip"}, {"alice"}, {"smb"});
-    const User admin = MakeUser("bob", "admin");
-    CHECK(ShareAllows(admin, share, "smb"));
-    CHECK(!ShareAllows(admin, share, "ftp"));         // 未在 services 中 → 不暴露
-    CHECK(ShareAllows(admin, share, ""));             // 不指定服务 = 不校验白名单
+TEST_CASE(Share_Access_DefaultDeny) {
+    // 空 ACL = 任何人都没有访问权（管理员也不例外）
+    const ShareDef share = MakeShare("s", "/tmp", "smb");
+    CHECK(!ShareAllows(MakeUser("bob", "admin"), share, "smb"));
+    CHECK(!ShareAllows(MakeUser("alice", "user"), share, "smb"));
+    CHECK(!ShareAllowsWrite(MakeUser("bob", "admin"), share, "smb"));
 }
 
-TEST_CASE(Share_Access_ServiceWhitelist) {
-    const ShareDef share = MakeShare("s", "/tmp", true, {}, {}, {"ftp", "webdav"});
-    const User user = MakeUser("u", "user");
+TEST_CASE(Share_Access_ProtocolMatch) {
+    const ShareDef share = MakeShare("s", "/tmp", "ftp", {"alice"});
+    const User user = MakeUser("alice", "user");
     CHECK(ShareAllows(user, share, "ftp"));
-    CHECK(ShareAllows(user, share, "webdav"));
     CHECK(!ShareAllows(user, share, "smb"));
+    CHECK(!ShareAllows(user, share, "webdav"));
     CHECK(!ShareAllows(user, share, "sftp"));
-    CHECK(ShareAllows(user, share, ""));              // 空服务名 = 不校验白名单
+    CHECK(ShareAllows(user, share, ""));              // 空服务名 = 不校验协议
 }
 
 TEST_CASE(Share_Access_UserWhitelist) {
-    const ShareDef share = MakeShare("s", "/tmp", true, {}, {"alice"});
+    const ShareDef share = MakeShare("s", "/tmp", "webdav", {"alice"});
     CHECK(ShareAllows(MakeUser("alice", "user"), share));
     CHECK(!ShareAllows(MakeUser("bob", "user"), share));
 }
 
-TEST_CASE(Share_Access_RoleWhitelist) {
-    const ShareDef share = MakeShare("s", "/tmp", true, {"vip"});
+TEST_CASE(Share_Access_GroupWhitelist) {
+    const ShareDef share = MakeShare("s", "/tmp", "webdav", {}, {}, {"vip"});
     CHECK(ShareAllows(MakeUser("u", "vip"), share));
     CHECK(!ShareAllows(MakeUser("u", "user"), share));
 }
 
-TEST_CASE(Share_Access_UserAndRoleAreIntersection) {
-    // 用户名白名单与角色白名单同时存在时需同时满足
-    const ShareDef share = MakeShare("s", "/tmp", true, {"vip"}, {"alice"});
-    CHECK(ShareAllows(MakeUser("alice", "vip"), share));
-    CHECK(!ShareAllows(MakeUser("alice", "user"), share));
-    CHECK(!ShareAllows(MakeUser("bob", "vip"), share));
+TEST_CASE(Share_Access_ReadAndWriteAreIndependent) {
+    // 读用户只能读；写用户同时获得读权限；没有写授权则只读
+    const ShareDef share = MakeShare("s", "/tmp", "smb",
+                                     {"reader"}, {"writer"}, {"guests"}, {"vip"});
+    CHECK(ShareAllows(MakeUser("reader", "user"), share, "smb"));
+    CHECK(!ShareAllowsWrite(MakeUser("reader", "user"), share, "smb"));
+    CHECK(ShareAllows(MakeUser("writer", "user"), share, "smb"));
+    CHECK(ShareAllowsWrite(MakeUser("writer", "user"), share, "smb"));
+    CHECK(ShareAllows(MakeUser("g", "guests"), share, "smb"));
+    CHECK(!ShareAllowsWrite(MakeUser("g", "guests"), share, "smb"));
+    CHECK(ShareAllows(MakeUser("v", "vip"), share, "smb"));
+    CHECK(ShareAllowsWrite(MakeUser("v", "vip"), share, "smb"));
+    CHECK(!ShareAllows(MakeUser("x", "user"), share, "smb"));
 }
 
-TEST_CASE(Share_Access_WriteRequiresWritable) {
-    const ShareDef ro = MakeShare("s", "/tmp", false);
-    const ShareDef rw = MakeShare("s", "/tmp", true);
+TEST_CASE(Share_Access_WriteRequiresExplicitGrant) {
+    const ShareDef ro = MakeShare("s", "/tmp", "webdav", {"u"});
+    const ShareDef rw = MakeShare("s", "/tmp", "webdav", {}, {"u"});
     const User user = MakeUser("u", "user");
     CHECK(!ShareAllowsWrite(user, ro));
     CHECK(ShareAllowsWrite(user, rw));
-    CHECK(!ShareAllowsWrite(MakeUser("x", "user"), MakeShare("s", "/tmp", false, {"vip"})));
+    CHECK(!ShareAllowsWrite(MakeUser("x", "admin"), rw));
 }
 
 /*==================== 回收站 ====================*/
@@ -355,8 +364,9 @@ TEST_CASE(ShareConfig_WriteAndRewrite) {
               "[Share.old]\npath=/tmp/old\nwritable=false\n\n"
               "[Media]\nscanDir=./media\n");
 
-    ShareDef a = MakeShare("alpha", "/tmp/alpha", true, {"admin"}, {"alice"}, {"smb", "ftp"});
-    ShareDef b = MakeShare("beta", "/tmp/beta", false);
+    ShareDef a = MakeShare("alpha", "/tmp/alpha", "smb",
+                           {"alice"}, {"bob"}, {"vip"}, {"admin"});
+    ShareDef b = MakeShare("beta", "/tmp/beta", "ftp", {"carol"});
     std::string error;
     CHECK(WriteSharesToConfig(cfg, {a, b}, error));
     std::string content = ReadFile(cfg);
@@ -364,10 +374,16 @@ TEST_CASE(ShareConfig_WriteAndRewrite) {
     CHECK_NOT_CONTAINS(content, "[Share.old]");        // 旧共享段被移除
     CHECK_CONTAINS(content, "[Share.alpha]");
     CHECK_CONTAINS(content, "path=/tmp/alpha");
-    CHECK_CONTAINS(content, "writable=true");
-    CHECK_CONTAINS(content, "roles=admin");
-    CHECK_CONTAINS(content, "users=alice");
-    CHECK_CONTAINS(content, "services=smb,ftp");
+    CHECK_CONTAINS(content, "protocol=smb");
+    CHECK_CONTAINS(content, "readUsers=alice");
+    CHECK_CONTAINS(content, "writeUsers=bob");
+    CHECK_CONTAINS(content, "readGroups=vip");
+    CHECK_CONTAINS(content, "writeGroups=admin");
+    CHECK_CONTAINS(content, "smbEncrypt=false");
+    CHECK_NOT_CONTAINS(content, "writable=");
+    CHECK_NOT_CONTAINS(content, "roles=");
+    CHECK_NOT_CONTAINS(content, "users=alice");        // 旧 users= 键不再写回
+    CHECK_NOT_CONTAINS(content, "services=");
     CHECK_CONTAINS(content, "[Media]");                // 其它段保留
     CHECK_CONTAINS(content, "[Database]");
 
@@ -455,7 +471,7 @@ ShareDef CandidateShare(const std::string& name, const std::string& path) {
     ShareDef share;
     share.name = name;
     share.path = path;
-    share.writable = true;
+    share.protocol = "webdav";
     return share;
 }
 
@@ -518,7 +534,7 @@ TEST_CASE(Share_Validate_DuplicateNameAndDirectory) {
     CHECK_CONTAINS(error, "已存在");
     // 大小写不敏感
     CHECK(!ValidateShareChange(current, CandidateShare("EXISTING", dirB), true, error));
-    // 不同名但同一目录 → 拒绝
+    // 不同名但同一目录（同协议）→ 拒绝
     CHECK(!ValidateShareChange(current, CandidateShare("another", dirA), true, error));
     CHECK_CONTAINS(error, "同一目录");
     // 不同名不同目录 → 通过
@@ -532,6 +548,41 @@ TEST_CASE(Share_Validate_DuplicateNameAndDirectory) {
 
     fs::remove_all(dirA);
     fs::remove_all(dirB);
+}
+
+TEST_CASE(Share_Validate_ProtocolAndEncryptRules) {
+    const std::string dir = MakeDirForValidation("proto");
+    std::string error;
+
+    // 协议必填且仅限四种
+    ShareDef share = CandidateShare("media", dir);
+    share.protocol.clear();
+    CHECK(!ValidateShareChange({}, share, true, error));
+    CHECK_CONTAINS(error, "协议");
+    share.protocol = "webdavv";
+    CHECK(!ValidateShareChange({}, share, true, error));
+    for(const char* proto : {"ftp", "smb", "sftp", "webdav"}) {
+        share.protocol = proto;
+        CHECK(ValidateShareChange({}, share, true, error));
+    }
+
+    // smbEncrypt 仅对 SMB 共享有效
+    share.protocol = "webdav";
+    share.smbEncrypt = true;
+    CHECK(!ValidateShareChange({}, share, true, error));
+    CHECK_CONTAINS(error, "加密");
+    share.protocol = "smb";
+    CHECK(ValidateShareChange({}, share, true, error));
+
+    // 同一目录可用不同协议分别共享；同协议内不允许
+    const std::vector<ShareDef> current = {CandidateShare("web", dir)};   // webdav
+    ShareDef ftp = CandidateShare("files", dir);
+    ftp.protocol = "ftp";
+    CHECK(ValidateShareChange(current, ftp, true, error));
+    CHECK(!ValidateShareChange(current, CandidateShare("same", dir), true, error));
+    CHECK_CONTAINS(error, "同一目录");
+
+    fs::remove_all(dir);
 }
 
 /*==================== 共享配置解析（ParseSharesFromConfig）====================*/
@@ -565,37 +616,48 @@ TEST_CASE(Share_Parse_FullFields) {
         "shares=media, backup$\n"
         "[Share.media]\n"
         "path=/srv/media\n"
-        "writable=true\n"
-        "roles=admin,vip\n"
-        "users=alice, bob\n"
-        "services=ftp, webdav\n"
+        "protocol=SMB\n"                     // 解析时统一小写化
+        "readUsers=alice, bob\n"
+        "writeUsers=carol\n"
+        "readGroups=admin,vip\n"
+        "writeGroups=staff\n"
+        "smbEncrypt=true\n"
         "[Share.backup$]\n"
         "path=/srv/backup\n"
-        "writable=false\n");
+        "protocol=ftp\n"
+        "readUsers=dave\n"
+        "smbEncrypt=true\n");                // 非 SMB 共享：解析后忽略该开关
     CHECK(config.ok());
     const auto shares = ParseSharesFromConfig();
     CHECK_EQ(shares.size(), static_cast<size_t>(2));
     CHECK_EQ(shares[0].name, std::string("media"));
     CHECK_EQ(shares[0].path, std::string("/srv/media"));
-    CHECK(shares[0].writable);
-    CHECK_EQ(shares[0].roles.size(), static_cast<size_t>(2));
-    CHECK_EQ(shares[0].roles[1], std::string("vip"));
-    CHECK_EQ(shares[0].users.size(), static_cast<size_t>(2));
-    CHECK_EQ(shares[0].users[1], std::string("bob"));    // 已去空白
-    CHECK_EQ(shares[0].services.size(), static_cast<size_t>(2));
-    CHECK_EQ(shares[0].services[0], std::string("ftp")); // 已小写化
+    CHECK_EQ(shares[0].protocol, std::string("smb"));   // 已小写化
+    CHECK_EQ(shares[0].readUsers.size(), static_cast<size_t>(2));
+    CHECK_EQ(shares[0].readUsers[1], std::string("bob"));    // 已去空白
+    CHECK_EQ(shares[0].writeUsers.size(), static_cast<size_t>(1));
+    CHECK_EQ(shares[0].readGroups.size(), static_cast<size_t>(2));
+    CHECK_EQ(shares[0].writeGroups.size(), static_cast<size_t>(1));
+    CHECK(shares[0].smbEncrypt);
     CHECK_EQ(shares[1].name, std::string("backup$"));
-    CHECK(!shares[1].writable);
+    CHECK_EQ(shares[1].protocol, std::string("ftp"));
+    CHECK(!shares[1].smbEncrypt);          // 仅 SMB 共享生效
 }
 
-TEST_CASE(Share_Parse_SkipsEntryWithoutPath) {
+TEST_CASE(Share_Parse_SkipsEntryWithoutPathOrProtocol) {
     ScopedConfig config(
         "[Share]\n"
-        "shares=good,bad\n"
+        "shares=good,nopath,oldstyle\n"
         "[Share.good]\n"
         "path=/srv/good\n"
-        "[Share.bad]\n"
-        "writable=true\n");
+        "protocol=webdav\n"
+        "readUsers=alice\n"
+        "[Share.nopath]\n"
+        "protocol=smb\n"
+        "[Share.oldstyle]\n"
+        "path=/srv/old\n"
+        "writable=true\n"
+        "users=alice\n");                   // 旧式多协议段：不再加载
     CHECK(config.ok());
     const auto shares = ParseSharesFromConfig();
     CHECK_EQ(shares.size(), static_cast<size_t>(1));
@@ -613,13 +675,17 @@ TEST_CASE(Share_Parse_EmptyListAndDefaults) {
             "[Share]\n"
             "shares=solo\n"
             "[Share.solo]\n"
-            "path=/srv/solo\n");             // 未写 writable → 默认 true
+            "path=/srv/solo\n"
+            "protocol=webdav\n"
+            "readUsers=alice\n");           // 空白名单项 = 未授权
         CHECK(defaults.ok());
         const auto shares = ParseSharesFromConfig();
         CHECK_EQ(shares.size(), static_cast<size_t>(1));
-        CHECK(shares[0].writable);
-        CHECK(shares[0].roles.empty());
-        CHECK(shares[0].services.empty());
+        CHECK_EQ(shares[0].protocol, std::string("webdav"));
+        CHECK(shares[0].writeUsers.empty());
+        CHECK(shares[0].readGroups.empty());
+        CHECK(shares[0].writeGroups.empty());
+        CHECK(!shares[0].smbEncrypt);
     }
 }
 

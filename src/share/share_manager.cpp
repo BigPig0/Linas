@@ -123,16 +123,6 @@ struct FtpSession {
 
 void CShareManager::LoadShares() {
     m_shares = ParseSharesFromConfig();
-
-    if(m_shares.empty()) {
-        // 兼容旧配置：单个共享根
-        ShareDef share;
-        share.name = "root";
-        share.path = CConfig::Get("Share", "root", "./share");
-        share.writable = CConfig::GetBool("Share", "writable", true);
-        share.roles = SplitList(CConfig::Get("Share", "roles", ""));
-        m_shares.push_back(std::move(share));
-    }
 }
 
 void CShareManager::LoadServiceConfig() {
@@ -422,7 +412,7 @@ bool CShareManager::AddShare(const ShareDef& share, bool createDir, std::string&
         return false;
     }
     LINAS_INFO("已新增共享: %s → %s（%s）", share.name.c_str(), share.path.c_str(),
-               share.writable ? "读写" : "只读");
+               share.protocol.c_str());
     return true;
 }
 
@@ -462,7 +452,7 @@ bool CShareManager::UpdateShare(const ShareDef& share, bool createDir, std::stri
         return false;
     }
     LINAS_INFO("已更新共享: %s → %s（%s）", share.name.c_str(), share.path.c_str(),
-               share.writable ? "读写" : "只读");
+               share.protocol.c_str());
     return true;
 }
 
@@ -1319,7 +1309,7 @@ bool CShareManager::BuildSftpExposed() {
             continue;
         }
         if(!ServiceAllowed(m_shares[i], "sftp")) {
-            LINAS_INFO("SFTP: 共享 %s 未开放给 sftp（services 白名单），不暴露",
+            LINAS_INFO("SFTP: 共享 %s 不是 sftp 协议共享，不暴露",
                        m_shares[i].name.c_str());
             continue;
         }
@@ -1555,8 +1545,8 @@ void CShareManager::StartSftp() {
     if(server->Listen("0.0.0.0", static_cast<uint32_t>(m_sftpPort))) {
         LINAS_INFO("SFTP 监听端口: %d（根: %s）", m_sftpPort, m_sftpRootAbs.c_str());
         for(const auto& m : m_sftpMounts)
-            LINAS_INFO("SFTP 共享映射: %s → %s%s", m.vpath.c_str(), m.share->name.c_str(),
-                       m.share->writable ? "" : "（只读）");
+            LINAS_INFO("SFTP 共享映射: %s → %s（权限按用户显式授权）",
+                       m.vpath.c_str(), m.share->name.c_str());
     }
     m_sshServer = server;
 }
@@ -1727,10 +1717,11 @@ void CShareManager::StartSmb() {
         for(const ShareDef* def : SharesFor(u, "smb")) {
             if(def == nullptr)
                 continue;
+            const bool writable = CanWrite(u, *def, "smb");
             uvNetPlus::Smb::SmbShareEntry e;
             e.name = def->name;
-            e.comment = def->writable ? "读写共享" : "只读共享";
-            e.readOnly = !def->writable;
+            e.comment = writable ? "读写共享" : "只读共享";
+            e.readOnly = !writable;
             out.push_back(std::move(e));
         }
     };
@@ -1753,8 +1744,9 @@ void CShareManager::StartSmb() {
                        def->name.c_str());
             return false;
         }
+        const bool writable = CanWrite(u, *def, "smb");
         out.root = def->path;
-        out.readOnly = !def->writable;
+        out.readOnly = !writable;
         out.caseInsensitive = true;
         out.encryptData = def->smbEncrypt;   // 共享级加密（3.x：TREE_CONNECT ShareFlags）
         const std::string trashName = CShareTrash::TrashDirName();
@@ -1762,7 +1754,7 @@ void CShareManager::StartSmb() {
             out.hiddenNames.push_back(trashName);   // 回收站：SMB 上不可见/不可读写
         out.hiddenPrefixes.push_back(".linas-part-"); // 上传/复制暂存文件
         LINAS_INFO("SMB: %s 挂载共享 %s → %s%s", u.name.c_str(), def->name.c_str(),
-                   def->path.c_str(), def->writable ? "" : "（只读）");
+                   def->path.c_str(), writable ? "" : "（只读）");
         return true;
     };
 
@@ -1783,9 +1775,12 @@ void CShareManager::StartSmb() {
                    m_smbOplocks ? "授予" : "关闭",
                    m_smbLeases ? "授予" : "关闭");
         LINAS_INFO("SMB 压缩协商: %s", m_smbCompress ? "启用（仅 NONE）" : "关闭");
-        for(const auto& share : m_shares)
-            LINAS_INFO("SMB 共享映射: \\\\<主机>\\%s → %s%s", share.name.c_str(),
-                       share.path.c_str(), share.writable ? "" : "（只读）");
+        for(const auto& share : m_shares) {
+            if(share.protocol != "smb")
+                continue;
+            LINAS_INFO("SMB 共享映射: \\\\<主机>\\%s → %s（权限按用户显式授权）",
+                       share.name.c_str(), share.path.c_str());
+        }
     }
     m_smbServer = server;
 }

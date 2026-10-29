@@ -20,6 +20,8 @@ struct User {
     std::string name;
     std::string role;    // admin / user
     std::string scope;   // 空 = 会话令牌（全权）；"read" = 只读 API Token
+    int         uploadKbps = 0;    // 每用户上传限速（KB/s，0 = 不限）
+    int         downloadKbps = 0;  // 每用户下载限速（KB/s，0 = 不限）
 };
 
 struct GroupInfo {
@@ -90,6 +92,12 @@ public:
      * addBytes=0 表示「流式写入、大小未知」：仅判断是否还有余量。
      */
     bool CheckUserQuota(const std::string& user, uint64_t addBytes, std::string& error);
+    /** 每用户传输限速（KB/s，0 = 不限；负数视为非法） */
+    bool SetUserLimits(const std::string& name, int uploadKbps, int downloadKbps,
+                       std::string& error);
+    /** 用户上传/下载限速（KB/s，0 = 不限；用户不存在返回 0） */
+    int UserUploadKbps(const std::string& name);
+    int UserDownloadKbps(const std::string& name);
     /**
      * 共享协议（FTP/WebDAV/SFTP/SMB）认证：带失败限速，且**拒绝启用 2FA 的账号**
      * （这些协议无法承载二次验证；此类账号请改用 API Token）。

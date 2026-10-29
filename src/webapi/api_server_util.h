@@ -247,6 +247,39 @@ inline std::string JsonString(const std::string& content, const char* key) {
     return value;
 }
 
+/** JSON 字符串数组（也接受 "a,b,c" 逗号分隔写法） */
+inline std::vector<std::string> JsonStringList(const std::string& content, const char* key) {
+    std::vector<std::string> out;
+    cJSON* body = cJSON_Parse(content.c_str());
+    if(body == nullptr)
+        return out;
+    cJSON* item = cJSON_GetObjectItemCaseSensitive(body, key);
+    if(cJSON_IsArray(item)) {
+        cJSON* e = nullptr;
+        cJSON_ArrayForEach(e, item) {
+            if(cJSON_IsString(e) && e->valuestring && e->valuestring[0])
+                out.push_back(e->valuestring);
+        }
+    } else if(cJSON_IsString(item) && item->valuestring) {
+        std::string text = item->valuestring;
+        size_t start = 0;
+        while(start <= text.size()) {
+            const size_t end = text.find(',', start);
+            std::string part = text.substr(start, end == std::string::npos
+                                                   ? std::string::npos : end - start);
+            const size_t b = part.find_first_not_of(" \t\r\n");
+            const size_t e = part.find_last_not_of(" \t\r\n");
+            if(b != std::string::npos)
+                out.push_back(part.substr(b, e - b + 1));
+            if(end == std::string::npos)
+                break;
+            start = end + 1;
+        }
+    }
+    cJSON_Delete(body);
+    return out;
+}
+
 inline std::string MimeType(const std::string& path) {
     size_t dot = path.find_last_of('.');
     std::string ext = dot == std::string::npos ? "" : path.substr(dot + 1);

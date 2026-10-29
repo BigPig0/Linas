@@ -431,8 +431,7 @@ def main():
         ("uploadQueue=./data/media-queue.txt", "uploadQueue=%s/media-queue.txt" % work),
         ("scanInterval=300", "scanInterval=3600"),
         ("smbPort=1445", "smbPort=%d" % smb_port),
-        ("path=./share/public", "path=" + media),
-        ("shares=public,private,inbox", "shares=public,inbox,restricted"),
+        ("shares=public,inbox", "shares=public,inbox,ftppub,smbpub,sftppub,restricted"),
         ("root=./files", "root=%s/files" % work),
         ("[Audio]\n; 音乐库根目录（可多个，逗号分隔）。目录结构建议 Artist/Album/NN - Title.ext；\n"
          "; 有标签（mp3/flac/m4a 的 title/artist/album）时以标签为准，内嵌封面自动抽取。\nroots=\n",
@@ -443,6 +442,9 @@ def main():
         ("inboxDir=./inbox", "inboxDir=%s/inbox" % work),
         ("userRoot=", "userRoot=%s/user-albums" % work),
         ("path=./inbox", "path=%s/inbox" % work),
+        # 模板 public（WebDAV）指向媒体目录，并放开 admin 读写供测试
+        ("[Share.public]\npath=./share/public\nprotocol=webdav\nreadGroups=user",
+         "[Share.public]\npath=%s\nprotocol=webdav\nreadGroups=admin,user\nwriteGroups=admin,user" % media),
     ]
     for old, new in replacements:
         conf = conf.replace(old, new)
@@ -476,11 +478,16 @@ def main():
                             "tmdbImageBase=http://127.0.0.1:%d/t/p" % mock.port, 1)
         conf = conf.replace("tmdbApiKey=", "tmdbApiKey=test-key", 1)
 
-    # 测试共享必须可写（模板里 public 默认只读）
-    conf = conf.replace("[Share.public]\npath=%s\nwritable=false" % media,
-                        "[Share.public]\npath=%s\nwritable=true" % media)
-    # services=ftp：WebDAV 端即使知道路径也必须拒绝
-    conf += "\n[Share.restricted]\npath=%s\nwritable=true\nservices=ftp\n" % restricted
+    # 测试共享：每个协议一个独立共享（同一目录允许以不同协议分别共享）；
+    # restricted 只开 FTP —— WebDAV 端即使知道路径也必须拒绝。
+    conf += ("\n[Share.ftppub]\npath=%s\nprotocol=ftp\nreadGroups=admin\nwriteGroups=admin\n"
+             % media)
+    conf += ("\n[Share.smbpub]\npath=%s\nprotocol=smb\nreadGroups=admin\nwriteGroups=admin\n"
+             "smbEncrypt=false\n" % media)
+    conf += ("\n[Share.sftppub]\npath=%s\nprotocol=sftp\nreadGroups=admin\nwriteGroups=admin\n"
+             % media)
+    conf += ("\n[Share.restricted]\npath=%s\nprotocol=ftp\nreadGroups=admin\nwriteGroups=admin\n"
+             % restricted)
     open(conf_path, "w", encoding="utf-8").write(conf)
 
     # 一份 4KB 的 JPEG 头 + 填充，用于媒体/文件测试
@@ -1262,9 +1269,10 @@ def main():
             check(code == 403, "未授权用户列该图库 -> 403")
             check(http("GET", base + "/api/media/file?path=" + urllib.parse.quote(ext_path),
                        token=dave, raw=True)[0] == 403, "未授权用户直读原图 -> 403")
-            # 授权后可见
-            code, _, _ = http("POST", base + "/api/media/libs/%d/users" % lib_id, token=token,
-                              data={"users": ["dave2"]})
+            # 授权后可见（新 ACL 端点：用户/组 × 读/写）
+            code, _, _ = http("POST", base + "/api/media/libs/%d/acl" % lib_id, token=token,
+                              data={"readUsers": ["dave2"], "writeUsers": [],
+                                    "readGroups": [], "writeGroups": []})
             check(code == 200, "授权用户访问外部图库")
             code, body, _ = http("GET", base + "/api/media?lib=%d" % lib_id, token=dave)
             check(code == 200 and any(m["name"] == "external.jpg"
@@ -2046,11 +2054,11 @@ def main():
                 check(True, "FTP 登录（新口令）")
                 # STOR 临时文件 + 原子替换：覆盖不产生半成品，也不残留 .linas-part-*
                 first = b"ftp-atomic-v1"
-                ftp.storbinary("STOR public/ftp_atomic.txt", io.BytesIO(first))
+                ftp.storbinary("STOR ftppub/ftp_atomic.txt", io.BytesIO(first))
                 with open(os.path.join(media, "ftp_atomic.txt"), "rb") as fh:
                     check(fh.read() == first, "FTP 上传落盘")
                 second = b"ftp-atomic-v2-longer"
-                ftp.storbinary("STOR public/ftp_atomic.txt", io.BytesIO(second))
+                ftp.storbinary("STOR ftppub/ftp_atomic.txt", io.BytesIO(second))
                 with open(os.path.join(media, "ftp_atomic.txt"), "rb") as fh:
                     check(fh.read() == second, "FTP 覆盖写入完整")
                 leftovers = [n for n in os.listdir(media)
@@ -2062,19 +2070,19 @@ def main():
                 with open(part_probe, "w", encoding="utf-8") as fh:
                     fh.write("ftp-part-probe\n")
                 check(all(".linas-part-ftp-hidden" not in n
-                          for n in ftp.nlst("public")),
+                          for n in ftp.nlst("ftppub")),
                       "FTP 列表不暴露 .linas-part-* 暂存文件")
                 part_read = False
                 try:
                     buf = io.BytesIO()
-                    ftp.retrbinary("RETR public/.linas-part-ftp-hidden", buf.write)
+                    ftp.retrbinary("RETR ftppub/.linas-part-ftp-hidden", buf.write)
                     part_read = True
                 except ftplib.error_perm:
                     pass
                 check(not part_read, "FTP 不能读取 .linas-part-* 暂存文件")
                 part_write = False
                 try:
-                    ftp.storbinary("STOR public/.linas-part-ftp-hidden",
+                    ftp.storbinary("STOR ftppub/.linas-part-ftp-hidden",
                                    io.BytesIO(b"evil"))
                     part_write = True
                 except ftplib.error_perm:
@@ -2084,7 +2092,7 @@ def main():
                           "FTP 不能覆盖 .linas-part-* 暂存文件")
                 part_delete = False
                 try:
-                    ftp.delete("public/.linas-part-ftp-hidden")
+                    ftp.delete("ftppub/.linas-part-ftp-hidden")
                     part_delete = True
                 except ftplib.error_perm:
                     pass
@@ -2098,17 +2106,17 @@ def main():
                 with open(resume_path, "wb") as fh:
                     fh.write(resume_data)
                 buf = io.BytesIO()
-                ftp.retrbinary("RETR public/ftp_resume.txt", buf.write, rest=10)
+                ftp.retrbinary("RETR ftppub/ftp_resume.txt", buf.write, rest=10)
                 check(buf.getvalue() == resume_data[10:],
                       "FTP REST 断点下载从偏移处开始")
-                ftp.storbinary("STOR public/ftp_resume.txt",
+                ftp.storbinary("STOR ftppub/ftp_resume.txt",
                                io.BytesIO(resume_data[10:]), rest=10)
                 with open(resume_path, "rb") as fh:
                     check(fh.read() == resume_data, "FTP REST 断点上传保留前缀")
                 before = open(resume_path, "rb").read()
                 bad_offset = False
                 try:
-                    ftp.storbinary("STOR public/ftp_resume.txt",
+                    ftp.storbinary("STOR ftppub/ftp_resume.txt",
                                    io.BytesIO(b"x"), rest=len(resume_data) + 10)
                 except ftplib.error_perm:
                     bad_offset = True
@@ -2120,9 +2128,9 @@ def main():
                       "FTP REST 失败无临时文件残留")
                 os.unlink(resume_path)
 
-                ftp.delete("public/ftp_atomic.txt")
+                ftp.delete("ftppub/ftp_atomic.txt")
                 open(os.path.join(media, "ftp_del.txt"), "w").write("x")
-                ftp.delete("public/ftp_del.txt")
+                ftp.delete("ftppub/ftp_del.txt")
                 check(not os.path.exists(os.path.join(media, "ftp_del.txt")),
                       "FTP 删除进回收站")
                 check(ftp.size("restricted/secret.txt") == len("restricted\n"),
@@ -2133,11 +2141,11 @@ def main():
                 entries = json.loads(http("GET", base + "/api/trash?share=public",
                                           token=relogin)[1])["entries"]
                 check(any(e["path"] == "ftp_del.txt" for e in entries), "FTP 删除出现在回收站")
-                check(all(".linas-trash" not in n for n in ftp.nlst("public")),
+                check(all(".linas-trash" not in n for n in ftp.nlst("ftppub")),
                       "FTP 列表不暴露回收站")
                 trash_cwd = False
                 try:
-                    ftp.cwd("public/.linas-trash")
+                    ftp.cwd("ftppub/.linas-trash")
                     trash_cwd = True
                 except ftplib.error_perm:
                     pass
@@ -2152,16 +2160,16 @@ def main():
                 leaked = False
                 try:
                     buf = io.BytesIO()
-                    ftp.retrbinary("RETR public/ftp_escape_link", buf.write)
+                    ftp.retrbinary("RETR ftppub/ftp_escape_link", buf.write)
                     leaked = b"ftp-outside" in buf.getvalue()
                 except ftplib.error_perm:
                     pass
                 check(not leaked, "FTP 不跟随越界软链读取")
-                check(all("ftp_escape_link" not in n for n in ftp.nlst("public")),
+                check(all("ftp_escape_link" not in n for n in ftp.nlst("ftppub")),
                       "FTP 列表不暴露越界软链")
                 wrote = False
                 try:
-                    ftp.storbinary("STOR public/ftp_escape_link", io.BytesIO(b"pwned"))
+                    ftp.storbinary("STOR ftppub/ftp_escape_link", io.BytesIO(b"pwned"))
                     wrote = True
                 except ftplib.error_perm:
                     pass
@@ -2172,7 +2180,7 @@ def main():
                 os.symlink(external, dlink)
                 cwd_ok = False
                 try:
-                    ftp.cwd("public/ftp_escape_dir")
+                    ftp.cwd("ftppub/ftp_escape_dir")
                     cwd_ok = True
                 except ftplib.error_perm:
                     pass
@@ -2593,19 +2601,19 @@ def main():
                 probe = os.path.join(trash_dir, "smb_probe.txt")
                 with open(probe, "w", encoding="utf-8") as fh:
                     fh.write("smb-trash-probe\n")
-                names = [e.get_longname() for e in conn.listPath("public", "*")]
+                names = [e.get_longname() for e in conn.listPath("smbpub", "*")]
                 check(".linas-trash" not in names, "SMB 列表不暴露回收站")
                 trash_read = False
                 try:
                     buf = io.BytesIO()
-                    conn.getFile("public", ".linas-trash/smb_probe.txt", buf.write)
+                    conn.getFile("smbpub", ".linas-trash/smb_probe.txt", buf.write)
                     trash_read = True
                 except Exception:
                     pass
                 check(not trash_read, "SMB 不能读取回收站")
                 trash_write = False
                 try:
-                    conn.putFile("public", ".linas-trash/smb_evil.txt",
+                    conn.putFile("smbpub", ".linas-trash/smb_evil.txt",
                                  io.BytesIO(b"evil").read)
                     trash_write = True
                 except Exception:
@@ -2619,20 +2627,20 @@ def main():
                 part_probe = os.path.join(media, ".linas-part-smb-hidden")
                 with open(part_probe, "w", encoding="utf-8") as fh:
                     fh.write("smb-part-probe\n")
-                names = [e.get_longname() for e in conn.listPath("public", "*")]
+                names = [e.get_longname() for e in conn.listPath("smbpub", "*")]
                 check(".linas-part-smb-hidden" not in names,
                       "SMB 列表不暴露 .linas-part-* 暂存文件")
                 part_read = False
                 try:
                     buf = io.BytesIO()
-                    conn.getFile("public", ".linas-part-smb-hidden", buf.write)
+                    conn.getFile("smbpub", ".linas-part-smb-hidden", buf.write)
                     part_read = True
                 except Exception:
                     pass
                 check(not part_read, "SMB 不能读取 .linas-part-* 暂存文件")
                 part_write = False
                 try:
-                    conn.putFile("public", ".linas-part-smb-hidden",
+                    conn.putFile("smbpub", ".linas-part-smb-hidden",
                                  io.BytesIO(b"evil").read)
                     part_write = True
                 except Exception:
@@ -2642,17 +2650,17 @@ def main():
                           "SMB 不能覆盖 .linas-part-* 暂存文件")
                 part_delete = False
                 try:
-                    conn.deleteFile("public", ".linas-part-smb-hidden")
+                    conn.deleteFile("smbpub", ".linas-part-smb-hidden")
                     part_delete = True
                 except Exception:
                     pass
                 check(not part_delete and os.path.exists(part_probe),
                       "SMB 不能删除 .linas-part-* 暂存文件")
-                conn.putFile("public", "smb_part_rename_src.txt",
+                conn.putFile("smbpub", "smb_part_rename_src.txt",
                              io.BytesIO(b"rename").read)
                 part_rename = False
                 try:
-                    conn.rename("public", "smb_part_rename_src.txt",
+                    conn.rename("smbpub", "smb_part_rename_src.txt",
                                 ".linas-part-renamed")
                     part_rename = True
                 except Exception:
@@ -2660,16 +2668,16 @@ def main():
                 check(not part_rename
                       and os.path.exists(os.path.join(media, "smb_part_rename_src.txt")),
                       "SMB 不能改名为 .linas-part-*")
-                conn.deleteFile("public", "smb_part_rename_src.txt")
+                conn.deleteFile("smbpub", "smb_part_rename_src.txt")
                 os.unlink(part_probe)
 
                 # 正常上传 / 下载 / 删除（删除进回收站）
-                conn.putFile("public", "smb_ok.txt", io.BytesIO(b"smb-ok").read)
+                conn.putFile("smbpub", "smb_ok.txt", io.BytesIO(b"smb-ok").read)
                 check(os.path.exists(os.path.join(media, "smb_ok.txt")), "SMB 上传落盘")
                 buf = io.BytesIO()
-                conn.getFile("public", "smb_ok.txt", buf.write)
+                conn.getFile("smbpub", "smb_ok.txt", buf.write)
                 check(buf.getvalue() == b"smb-ok", "SMB 下载内容一致")
-                conn.deleteFile("public", "smb_ok.txt")
+                conn.deleteFile("smbpub", "smb_ok.txt")
                 check(not os.path.exists(os.path.join(media, "smb_ok.txt")),
                       "SMB 删除进回收站")
 
@@ -2681,20 +2689,20 @@ def main():
                 dlink = os.path.join(media, "smb_escape_dir")
                 os.symlink(outside_smb, link)
                 os.symlink(external, dlink)
-                names = [e.get_longname() for e in conn.listPath("public", "*")]
+                names = [e.get_longname() for e in conn.listPath("smbpub", "*")]
                 check("smb_escape_link" not in names and "smb_escape_dir" not in names,
                       "SMB 列表不暴露越界软链")
                 leaked = False
                 try:
                     buf = io.BytesIO()
-                    conn.getFile("public", "smb_escape_link", buf.write)
+                    conn.getFile("smbpub", "smb_escape_link", buf.write)
                     leaked = b"smb-outside" in buf.getvalue()
                 except Exception:
                     pass
                 check(not leaked, "SMB 不跟随越界软链读取")
                 wrote = False
                 try:
-                    conn.putFile("public", "smb_escape_link",
+                    conn.putFile("smbpub", "smb_escape_link",
                                  io.BytesIO(b"pwned").read)
                     wrote = True
                 except Exception:
@@ -2704,7 +2712,7 @@ def main():
                           "SMB 不能经越界软链写入")
                 dir_ok = False
                 try:
-                    conn.listPath("public", "smb_escape_dir/*")
+                    conn.listPath("smbpub", "smb_escape_dir/*")
                     dir_ok = True
                 except Exception:
                     pass

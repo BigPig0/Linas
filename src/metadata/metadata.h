@@ -171,7 +171,10 @@ public:
         std::string path;
         std::string kind = "external";   // external=管理员登记 | personal=用户私有
         int64_t     createdAt = 0;
-        std::vector<std::string> users;   // 被授权用户（不含管理员）
+        std::vector<std::string> users;        // 可见用户（读权限）
+        std::vector<std::string> writeUsers;   // 可管理用户（上传/删除/修改，含可见）
+        std::vector<std::string> groups;       // 可见用户组
+        std::vector<std::string> writeGroups;  // 可管理用户组（含可见）
         long long   count = 0;            // 已索引条目数
     };
     std::vector<MediaLib> ListMediaLibs();
@@ -179,7 +182,21 @@ public:
                         std::string& error, const std::string& kind = "external");
     /** 删除图库：只删索引记录与授权，**不动磁盘文件**；返回删除的条目数 */
     int  RemoveMediaLib(int64_t id);
-    bool SetMediaLibUsers(int64_t id, const std::vector<std::string>& users);
+    /**
+     * 设置图库授权：可见用户/组 + 可管理用户/组（写含可见）。
+     * 替代旧的仅用户白名单模型；空白名单 = 只有管理员可见。
+     */
+    bool SetMediaLibAcl(int64_t id,
+                        const std::vector<std::string>& readUsers,
+                        const std::vector<std::string>& writeUsers,
+                        const std::vector<std::string>& readGroups,
+                        const std::vector<std::string>& writeGroups);
+    /** 用户是否可见该图库（管理员恒可见；personal 库 owner 恒可见） */
+    bool CanAccessLib(int64_t libId, const std::string& user, const std::string& role,
+                      bool isAdmin);
+    /** 用户是否可管理该图库（上传/删除/修改；管理员恒可） */
+    bool CanWriteLib(int64_t libId, const std::string& user, const std::string& role,
+                     bool isAdmin);
     /** 用户可访问的图库 id（含 0 = 自建相册；管理员拿到全部） */
     std::vector<int64_t> LibsForUser(const std::string& user, bool isAdmin);
     /** 全部用户名（清理已删账号的孤儿相册时用；users 表由 auth 模块维护） */

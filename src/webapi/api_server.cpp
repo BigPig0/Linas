@@ -753,10 +753,13 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         ShareDef def;
         def.name = jsonString("name");
         def.path = jsonString("path");
-        def.writable = jsonBoolField("writable", true);
-        def.roles = jsonListField("roles");
-        def.users = jsonListField("users");
-        def.services = jsonListField("services");
+        def.protocol = jsonString("protocol");
+        for(char& c : def.protocol)
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        def.readUsers = jsonListField("readUsers");
+        def.writeUsers = jsonListField("writeUsers");
+        def.readGroups = jsonListField("readGroups");
+        def.writeGroups = jsonListField("writeGroups");
         def.smbEncrypt = jsonBoolField("smbEncrypt", false);
         const bool createDir = jsonBoolField("createDir", false);
         std::string error;
@@ -829,10 +832,6 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
             }
             if(!found) {
                 SendError(response, 404, "共享不存在");
-                return;
-            }
-            if(next.empty()) {
-                SendError(response, 400, "至少保留一个共享");
                 return;
             }
             if(!applyChange(next, error)) {
