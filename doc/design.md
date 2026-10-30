@@ -816,6 +816,34 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   `/users` 端点；`/api/media?lib=<id>` 对已删除/未授权的图库一律 403。
 - **前端**：相册设置弹窗内的图库列表按用户/组勾选「可见/读写」，与共享表单同一套交互。
 
+### 远程存储挂载（OpenList 式）
+
+- **分层**（参考 OpenList 的 drivers → mount → VFS）：
+  * `IMountDriver`：一个存储根内的 List/Stat/ReadRange/Write/Mkdir/Remove/Rename，
+    全部异步回调；路径为驱动内路径（`NormalizeDriverPath` 拒绝 `..` 越界）。
+  * 驱动（对齐 OpenList 的「集成各家网盘」）：
+    - `local`：本地目录（目录穿越二次校验）。
+    - `webdav`：PROPFIND Depth 0/1 + GET Range + PUT + MKCOL + DELETE + MOVE（Basic）。
+    - `ftp`：FTP/FTPS（PASV，每次操作独立连接）。
+    - `aliyun`：阿里云盘 OpenAPI（OAuth refresh_token → access_token；路径逐级解析
+      file_id 并缓存；list/get/getDownloadUrl(Range)/create+part+complete/
+      recycle/update/move；支持自定义 apiBase 便于镜像/测试）。
+    - 规划中：OneDrive/Google Drive（需 uvnetplus 增加 PATCH 方法）、百度/夸克/115
+      等 Cookie/OAuth 驱动；S3 对象存储；SFTP/SMB 客户端驱动。
+  * `CMountManager`：`storage_mounts` 表（name/mount_path/driver/config/read_only/
+    enabled/sort），按需创建驱动实例并缓存；`Resolve(mountId,path)` /
+    `ResolveVirtual(vpath)`（最长前缀匹配，供后续 WebDAV 暴露复用）。
+- **API/UI**：`/api/mounts*`（管理仅管理员，浏览/传输任意登录用户）；
+  新增「存储」页签：挂载选择、目录导航、下载（Range/ticket）、上传、新建目录、
+  重命名、删除、同挂载内复制；管理员设置弹窗按驱动动态生成配置表单
+  （local root / webdav url+账号+子目录 / ftp host+port+账号+FTPS）。
+- **限制（首期）**：单文件上传 ≤512MB、复制 ≤1GB；跨挂载移动/目录复制暂未实现；
+  云盘驱动首期仅阿里云盘（其余按驱动接口独立扩展）。
+- **私有目录保护**：`<根>/.users` 私有空间在 FTP/WebDAV/SFTP/SMB 等共享协议中
+  统一隐藏并拒绝访问（只经网盘/相册 API 暴露）。
+- **安全**：挂载 config 只对管理员返回；只读挂载在 API 层直接拒绝写操作；
+  驱动内路径统一规范化并做根目录前缀校验。
+
 ### 首页（Dashboard）与页签收敛
 
 - 登录后默认进入首页：系统概况（健康/版本/监听/数据库/共享端口）、功能模块概览

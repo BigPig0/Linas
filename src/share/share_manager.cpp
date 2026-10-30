@@ -674,6 +674,8 @@ bool CShareManager::Resolve(const User& user, const std::string& vpath,
     std::string normalized = NormalizeVPath("/", vpath);
     if(IsInternalVPath(normalized))
         return false;                    // .linas-part-* 暂存文件不对任何协议开放
+    if(IsPrivateDirVPath(normalized))
+        return false;                    // .users 私有空间不对共享协议开放
     if(normalized == "/") {
         share = nullptr;
         rest.clear();
@@ -1394,8 +1396,8 @@ bool CShareManager::SftpAllowed(const std::string& user, const std::string& vpat
     User u;
     if(!LookupUser(user, u))
         return false;
-    if(IsTrashVPath(vpath) || IsInternalVPath(vpath))
-        return false;                    // 回收站/暂存文件只由内部 API 管理
+    if(IsTrashVPath(vpath) || IsInternalVPath(vpath) || IsPrivateDirVPath(vpath))
+        return false;                    // 回收站/暂存文件/私有空间只由内部 API 管理
 
     const ShareDef* share = ShareOfVPath(vpath);
     if(write) {
@@ -1795,6 +1797,7 @@ void CShareManager::StartSmb() {
         const std::string trashName = CShareTrash::TrashDirName();
         if(!trashName.empty())
             out.hiddenNames.push_back(trashName);   // 回收站：SMB 上不可见/不可读写
+        out.hiddenNames.push_back(".users");    // 私有空间：SMB 上不可见
         out.hiddenPrefixes.push_back(".linas-part-"); // 上传/复制暂存文件
         LINAS_INFO("SMB: %s 挂载共享 %s → %s%s", u.name.c_str(), def->name.c_str(),
                    def->path.c_str(), writable ? "" : "（只读）");

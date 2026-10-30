@@ -6,7 +6,8 @@ add_executable(linas_test_runner
     test_share.cpp
     test_media.cpp
     test_backup.cpp
-    test_video.cpp)
+    test_video.cpp
+    test_mount.cpp)
 
 target_include_directories(linas_test_runner PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(linas_test_runner PRIVATE
@@ -25,6 +26,7 @@ target_link_libraries(linas_test_runner PRIVATE
     linas_video
     linas_backup
     linas_share
+    linas_mount
     linas_webapi)
 
 add_test(NAME linas_unit COMMAND linas_test_runner)

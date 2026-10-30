@@ -105,6 +105,13 @@ private:
     void HandleStorage(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
                        const std::string& query, uvNetPlus::Http::CHttpResponse& response);
 
+    /** 远程存储挂载（OpenList 式）：管理 + 浏览/上传/下载/改名/删除/复制。 */
+    void HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                      const std::string& query, uvNetPlus::Http::CHttpResponse& response);
+    /** 挂载上传：请求头阶段接管请求体（临时文件），完成后由 HandleMounts 落位。 */
+    bool HandleMountUploadHeaders(uvNetPlus::Http::CHttpMsg& msg,
+                                  uvNetPlus::Http::CHttpResponse& response);
+
     /** 系统状态：版本/运行时长/模块/配置摘要/服务端口（仅管理员）。 */
     void HandleSystem(uvNetPlus::Http::CHttpResponse& response);
 
@@ -412,6 +419,17 @@ private:
         bool        failed = false;
     };
     std::map<const void*, std::shared_ptr<UploadState>> m_uploads;
+
+    /** 挂载上传状态（请求体先落临时文件，完成后交给驱动写入） */
+    struct MountUploadState {
+        int         mountId = 0;
+        std::string path;
+        std::string tmpPath;
+        uint64_t    written = 0;
+        bool        failed = false;
+        std::shared_ptr<std::ofstream> out;
+    };
+    std::map<const void*, std::shared_ptr<MountUploadState>> m_mountUploads;
     double                                       m_geoRadiusKm = 50;
     /** 请求计数：<方法>|<归一化路径>|<状态码> -> 次数 */
     std::map<std::string, uint64_t>                m_reqCounts;

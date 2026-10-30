@@ -77,6 +77,24 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | POST | `/api/permissions` | 管理员 | 设置功能 ACL `{feature,groups,users}`；空列表 = 不限制 |
 | POST | `/api/permissions/resource` | 管理员 | 设置路径 ACL `{feature:"video"|"music",resource,groups,users}` |
 
+## 存储挂载（OpenList 式）
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/api/mounts` | 登录 | 挂载列表（管理员含 config；非管理员不含敏感配置） |
+| POST | `/api/mounts` | 管理员 | 新增挂载 `{name,mountPath,driver,config,readOnly,enabled,sort}`；driver=local/webdav/ftp |
+| POST | `/api/mounts/update` | 管理员 | 修改挂载（字段同上 + id） |
+| DELETE | `/api/mounts?id=` | 管理员 | 删除挂载（不动远端文件） |
+| POST | `/api/mounts/test` | 管理员 | 连接测试 `{id}` → `{ok,detail}` |
+| GET | `/api/mounts/list?mount=&path=` | 登录 | 列目录：`{mount,name,readOnly,entries:[{name,isDir,size,mtime}]}` |
+| GET | `/api/mounts/stat?mount=&path=` | 登录 | 单条目属性 |
+| GET | `/api/mounts/download?mount=&path=` | 登录（支持 ticket） | 下载（Range/206） |
+| PUT | `/api/mounts/upload?mount=&path=` | 登录（需读写挂载） | 流式上传（≤512MB） |
+| POST | `/api/mounts/mkdir` | 登录（需读写） | `{mount,path}` |
+| POST | `/api/mounts/rename` | 登录（需读写） | `{mount,path,newName}` |
+| POST | `/api/mounts/delete` | 登录（需读写） | `{mount,path}` |
+| POST | `/api/mounts/copy` | 登录（需读写） | `{mount,from,to}`（同挂载内，≤1GB） |
+
 ## 存储
 
 | 方法 | 路径 | 权限 | 说明 |

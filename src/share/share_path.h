@@ -78,6 +78,21 @@ inline bool IsInternalVPath(const std::string& vpath) {
     return false;
 }
 
+/**
+ * 私有空间目录（<根>/.users）不得经共享协议（FTP/WebDAV/SFTP/SMB）访问：
+ * 私人文件/私有相册只通过网盘/相册 API（@private、图库授权）暴露。
+ */
+inline bool IsPrivateDirVPath(const std::string& vpath) {
+    const std::string normalized = NormalizeVPath("/", vpath);
+    std::stringstream ss(normalized);
+    std::string seg;
+    while(std::getline(ss, seg, '/')) {
+        if(seg == ".users")
+            return true;
+    }
+    return false;
+}
+
 /** 由共享根目录与虚拟路径得到实际文件系统路径（已确保不越出根）。 */
 inline std::filesystem::path ToFsPath(const std::string& root, const std::string& vpath) {
     std::string normalized = NormalizeVPath("/", vpath);

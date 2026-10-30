@@ -14,6 +14,6 @@ int main(int argc, char** argv) {
 
     // share 以嵌入式模式加载：只提供共享配置与认证，不监听 FTP/SFTP/SMB；
     // WebDAV 由 webapi 挂到同一个 HTTP 端口（/dav）。
-    app.AddModulesFromConfig("storage,auth,media,video,backup,share,webapi");
+    app.AddModulesFromConfig("storage,auth,media,video,backup,share,mount,webapi");
     return app.Run();
 }
