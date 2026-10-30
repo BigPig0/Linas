@@ -360,6 +360,12 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         return;
     }
 
+    // ---- 远程存储挂载（OpenList 式；浏览/文件操作 + 管理员管理）----
+    if(path.rfind("/api/mounts", 0) == 0) {
+        HandleMounts(msg, path, query, response);
+        return;
+    }
+
     // ---- 用户管理（仅管理员）----
     if(path.rfind("/api/users", 0) == 0) {
         HandleUsers(msg, path, query, response);
@@ -1327,6 +1333,14 @@ bool CApiServer::HasAccess(const User& user, const std::string& path,
     if(path.rfind("/api/storage/", 0) == 0)
         return method == uvNetPlus::Http::METHOD::GET || admin;
 
+    // 远程存储挂载：管理接口仅管理员；浏览/文件操作任意登录用户
+    if(path.rfind("/api/mounts", 0) == 0) {
+        if(path == "/api/mounts" || path == "/api/mounts/update"
+           || path == "/api/mounts/test")
+            return admin || method == uvNetPlus::Http::METHOD::GET;
+        return true;
+    }
+
     // 去重扫描/删除会作用于磁盘文件：仅管理员
     if(path.rfind("/api/media/dedup", 0) == 0)
         return admin;
@@ -1798,6 +1812,11 @@ void CApiServer::StartWebServer() {
                                         uvNetPlus::Http::CHttpResponse& response) -> bool {
         if(IsDavPath(msg.path))
             return HandleDavPutHeaders(msg, response);
+        {
+            std::string p = msg.path.substr(0, msg.path.find('?'));
+            if(p == "/api/mounts/upload")
+                return HandleMountUploadHeaders(msg, response);
+        }
         return HandleUploadHeaders(msg, response);
     };
 

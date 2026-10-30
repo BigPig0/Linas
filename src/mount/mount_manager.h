@@ -1,0 +1,70 @@
+#pragma once
+
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "database.h"
+#include "i_driver.h"
+#include "module.h"
+
+namespace linas {
+
+class CApplication;
+
+/**
+ * 存储挂载模块（参考 OpenList 的 storage/VFS 分层）：
+ *   driver（local/webdav/ftp…）→ mount（挂载到虚拟路径）→ 统一文件操作。
+ *
+ * 配置（linas.conf）：
+ *   [Core] modules 需包含 mount（linas-web 默认包含）
+ * 数据表：storage_mounts（name/mount_path/driver/config/read_only/enabled/sort）
+ */
+class CMountManager : public IModule {
+public:
+    const char* Name() const override { return "mount"; }
+
+    bool Init(CApplication& app) override;
+    bool Open(const DbConfig& config);
+    void Close();
+
+    std::vector<MountInfo> ListMounts();
+    bool AddMount(const MountInfo& mount, std::string& error);
+    bool UpdateMount(const MountInfo& mount, std::string& error);
+    bool RemoveMount(int id, std::string& error);
+    bool GetMount(int id, MountInfo& out);
+
+    /** 校验驱动配置（创建实例，不访问网络） */
+    bool ValidateDriver(const std::string& driver, const std::string& config,
+                        std::string& error);
+    /** 用某个挂载发起一次真实连接测试（列根目录） */
+    void TestMount(int id, std::function<void(bool, const std::string&)> cb);
+
+    /** 取挂载的驱动实例（按需创建；失败返回 nullptr 并写 error） */
+    std::shared_ptr<IMountDriver> DriverFor(const MountInfo& mount, std::string& error);
+    /** 挂载 id + 驱动内路径 → 校验并用驱动执行（路径归一化/越界在驱动内再次校验） */
+    bool Resolve(int mountId, const std::string& path, MountInfo& mount,
+                 std::string& driverPath, std::string& error);
+
+    /**
+     * 虚拟路径解析：/mountPath/... → 挂载 + 驱动路径
+     * （WebDAV 暴露等场景使用；当前 API 直接按 mount id 访问）
+     */
+    bool ResolveVirtual(const std::string& virtualPath, MountInfo& mount,
+                        std::string& driverPath, std::string& error);
+
+    /** 同一挂载内复制文件（分块读 + 写，限制单文件 1GB） */
+    void CopyFile(int mountId, const std::string& from, const std::string& to,
+                  std::function<void(bool, const std::string&)> cb);
+
+private:
+    bool InitSchema();
+    std::shared_ptr<IMountDriver> CreateDriver(const MountInfo& mount, std::string& error);
+
+    CApplication* m_app = nullptr;
+    CDatabase     m_db;
+    std::map<int, std::shared_ptr<IMountDriver>> m_drivers;
+};
+
+} // namespace linas

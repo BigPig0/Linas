@@ -30,6 +30,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -310,6 +311,198 @@ class MockHttpProxy:
             pass
 
 
+class MockAliyunDrive:
+    """最小阿里云盘 OpenAPI 模拟：token/list/get/download/create+part+complete/
+    recycle/update/move。用于 e2e 验证云盘驱动（无需真实账号）。"""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.nodes = {
+            "root": {"name": "/", "type": "folder", "parent": "", "data": b""},
+            "f-docs": {"name": "docs", "type": "folder", "parent": "root", "data": b""},
+            "f-readme": {"name": "readme.txt", "type": "file", "parent": "f-docs",
+                         "data": b"hello\n"},
+            "f-pic": {"name": "pic.jpg", "type": "file", "parent": "root",
+                      "data": bytes.fromhex("ffd8ffe000104a4649460001") + b"x" * 64},
+        }
+        self.next_id = 1
+
+    def _new_id(self, prefix="f"):
+        with self.lock:
+            self.next_id += 1
+            return "%s-%d" % (prefix, self.next_id)
+
+    def node_json(self, node_id, node):
+        return {"file_id": node_id, "name": node["name"], "type": node["type"],
+                "size": len(node["data"]),
+                "updated_at": "2026-01-02T03:04:05.000Z"}
+
+    def start(self):
+        import json
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            server_version = "MockAliyun/1.0"
+
+            def log_message(self, *args):
+                pass
+
+            def _send(self, body=b"", status=200, ctype="application/json", extra=None):
+                if isinstance(body, (dict, list)):
+                    body = json.dumps(body).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                for k, v in (extra or {}).items():
+                    self.send_header(k, v)
+                self.end_headers()
+                try:
+                    self.wfile.write(body)
+                except Exception:
+                    pass
+
+            def _json_body(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(n) if n else b"{}"
+                try:
+                    return json.loads(raw.decode("utf-8") or "{}")
+                except Exception:
+                    return {}
+
+            def do_GET(self):
+                path = self.path.split("?")[0]
+                if path == "/adrive/v1.0/user/getDriveInfo":
+                    return self._send({"resource_drive_id": "d1"})
+                if path.startswith("/dl/"):
+                    nid = path.rsplit("/", 1)[-1]
+                    with outer.lock:
+                        node = outer.nodes.get(nid)
+                        data = node["data"] if node else None
+                    if data is None:
+                        return self._send({"error": "not found"}, 404)
+                    rng = self.headers.get("Range")
+                    if rng and rng.startswith("bytes="):
+                        spec = rng[6:]
+                        a, _, b = spec.partition("-")
+                        start = int(a or 0)
+                        end = int(b) if b else len(data) - 1
+                        end = min(end, len(data) - 1)
+                        chunk = data[start:end + 1]
+                        return self._send(chunk, 206, "application/octet-stream",
+                                          {"Content-Range":
+                                           "bytes %d-%d/%d" % (start, end, len(data))})
+                    return self._send(data, 200, "application/octet-stream")
+                return self._send({"error": "not found"}, 404)
+
+            def do_POST(self):
+                path = self.path.split("?")[0]
+                body = self._json_body()
+                if path == "/oauth/access_token":
+                    return self._send({"access_token": "mock-access",
+                                       "refresh_token": "mock-refresh",
+                                       "expires_in": 7200})
+                auth = self.headers.get("Authorization") or ""
+                if not auth.startswith("Bearer "):
+                    return self._send({"code": "AccessTokenInvalid"}, 401)
+                if path == "/adrive/v1.0/openFile/list":
+                    parent = body.get("parent_file_id", "root")
+                    with outer.lock:
+                        items = [outer.node_json(i, n) for i, n in outer.nodes.items()
+                                 if n["parent"] == parent]
+                    return self._send({"items": items, "next_marker": ""})
+                if path == "/adrive/v1.0/openFile/get":
+                    with outer.lock:
+                        n = outer.nodes.get(body.get("file_id"))
+                    if not n:
+                        return self._send({"code": "NotFound"}, 404)
+                    return self._send(outer.node_json(body["file_id"], n))
+                if path == "/adrive/v1.0/openFile/getDownloadUrl":
+                    nid = body.get("file_id")
+                    return self._send({"url": outer.base + "/dl/" + nid})
+                if path == "/adrive/v1.0/openFile/create":
+                    nid = outer._new_id()          # 先取 id（_new_id 自己加锁）
+                    with outer.lock:
+                        name = body.get("name")
+                        parent = body.get("parent_file_id", "root")
+                        # overwrite 同名文件
+                        for i, n in list(outer.nodes.items()):
+                            if n["name"] == name and n["parent"] == parent:
+                                if body.get("check_name_mode") == "overwrite":
+                                    outer.nodes.pop(i, None)
+                                else:
+                                    return self._send({"code": "AlreadyExists"}, 409)
+                        if body.get("type") == "folder":
+                            outer.nodes[nid] = {"name": name, "type": "folder",
+                                                "parent": parent, "data": b""}
+                            return self._send({"file_id": nid, "type": "folder"})
+                        outer.nodes[nid] = {"name": name, "type": "file",
+                                            "parent": parent, "data": b"",
+                                            "uploading": True}
+                    return self._send({
+                        "file_id": nid, "upload_id": "up-" + nid,
+                        "part_info_list": [{
+                            "part_number": 1,
+                            "upload_url": outer.base + "/upload/" + nid + "/1",
+                        }],
+                    })
+                if path == "/adrive/v1.0/openFile/complete":
+                    with outer.lock:
+                        n = outer.nodes.get(body.get("file_id"))
+                        if n:
+                            n["uploading"] = False
+                    return self._send({"file_id": body.get("file_id")})
+                if path == "/adrive/v1.0/openFile/recycle":
+                    with outer.lock:
+                        outer.nodes.pop(body.get("file_id"), None)
+                    return self._send({})
+                if path == "/adrive/v1.0/openFile/update":
+                    with outer.lock:
+                        n = outer.nodes.get(body.get("file_id"))
+                        if n and body.get("name"):
+                            n["name"] = body["name"]
+                    return self._send({})
+                if path == "/adrive/v1.0/openFile/move":
+                    with outer.lock:
+                        n = outer.nodes.get(body.get("file_id"))
+                        if n:
+                            n["parent"] = body.get("to_parent_file_id", n["parent"])
+                            if body.get("new_name"):
+                                n["name"] = body["new_name"]
+                    return self._send({})
+                return self._send({"error": "not found"}, 404)
+
+            def do_PUT(self):
+                path = self.path.split("?")[0]
+                n = int(self.headers.get("Content-Length") or 0)
+                data = self.rfile.read(n) if n else b""
+                if path.startswith("/upload/"):
+                    parts = path.strip("/").split("/")
+                    nid = parts[1]
+                    with outer.lock:
+                        node = outer.nodes.get(nid)
+                        if node:
+                            node["data"] += data
+                    return self._send({}, 200)
+                return self._send({"error": "not found"}, 404)
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd.daemon_threads = True
+        self.port = self.httpd.server_address[1]
+        self.base = "http://127.0.0.1:%d" % self.port
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+        return self
+
+    def stop(self):
+        try:
+            self.httpd.shutdown()
+            self.httpd.server_close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def mp4_top_boxes(data):
     """解析 MP4 顶层 box：返回 [(类型, 起始, 长度)]"""
     import struct
@@ -383,6 +576,12 @@ def main():
     # 外部图库：管理员登记的一个只读目录
     external = os.path.join(work, "external-photos")
     os.makedirs(external, exist_ok=True)
+
+    # 存储挂载：本地目录（OpenList 式挂载）
+    mount_dir = os.path.join(work, "mountlocal")
+    os.makedirs(mount_dir, exist_ok=True)
+    with open(os.path.join(mount_dir, "hello.txt"), "w", encoding="utf-8") as fh:
+        fh.write("mount-hello\n")
 
     # 只开放给 FTP 的共享：验证 WebDAV 不能按路径猜测绕过服务白名单
     restricted = os.path.join(work, "restricted")
@@ -2750,6 +2949,146 @@ def main():
                         conn.logoff()
                 except Exception:
                     pass
+
+        # ---- 存储挂载（OpenList 式：本地 + WebDAV；FTP 可选）----
+        mount_ids = []
+
+        def create_mount(name, mount_path, driver, cfg, readonly=1):
+            code, _, _ = http("POST", base + "/api/mounts", token=token,
+                              data={"name": name, "mountPath": mount_path,
+                                    "driver": driver, "config": json.dumps(cfg),
+                                    "readOnly": readonly, "enabled": 1})
+            mounts_now = json.loads(http("GET", base + "/api/mounts", token=token)[1])
+            found = next((m for m in mounts_now if m["mountPath"] == mount_path), None)
+            if found:
+                mount_ids.append(found["id"])
+            return code == 201, found
+
+        ok_local, local_mount = create_mount("本地测试", "/localtest", "local",
+                                             {"root": mount_dir}, readonly=0)
+        check(ok_local and local_mount is not None, "新增本地挂载")
+        if local_mount:
+            mid = local_mount["id"]
+            code, body, _ = http("GET", base + "/api/mounts/list?mount=%d&path=/" % mid,
+                                 token=token)
+            names = [e["name"] for e in json.loads(body).get("entries", [])]
+            check(code == 200 and "hello.txt" in names, "浏览本地挂载")
+            check(http("GET", base + "/api/mounts/download?mount=%d&path=/hello.txt" % mid,
+                       token=token, raw=True)[1] == b"mount-hello\n", "下载本地挂载文件")
+            code, _, _ = http("PUT", base + "/api/mounts/upload?mount=%d&path=up.txt" % mid,
+                              data=b"up", token=token,
+                              headers={"Content-Type": "application/octet-stream"})
+            check(code == 201 and os.path.exists(os.path.join(mount_dir, "up.txt")),
+                  "上传到本地挂载")
+            check(http("POST", base + "/api/mounts/mkdir", token=token,
+                       data={"mount": mid, "path": "/newdir"})[0] == 201,
+                  "本地挂载建目录")
+            check(http("POST", base + "/api/mounts/rename", token=token,
+                       data={"mount": mid, "path": "/up.txt", "newName": "renamed.txt"})[0] == 200,
+                  "本地挂载重命名")
+            check(http("POST", base + "/api/mounts/copy", token=token,
+                       data={"mount": mid, "from": "/renamed.txt", "to": "/copy.txt"})[0] == 201,
+                  "本地挂载复制")
+            check(http("POST", base + "/api/mounts/delete", token=token,
+                       data={"mount": mid, "path": "/copy.txt"})[0] == 200,
+                  "本地挂载删除")
+            check(http("GET", base + "/api/mounts/list?mount=%d&path=/../" % mid,
+                       token=token)[0] in (400, 404), "挂载路径越界被拒")
+
+        ok_ro, ro_mount = create_mount("只读", "/readonly", "local",
+                                       {"root": mount_dir}, readonly=1)
+        check(ok_ro and ro_mount is not None, "新增只读挂载")
+        if ro_mount:
+            check(http("PUT", base + "/api/mounts/upload?mount=%d&path=no.txt"
+                       % ro_mount["id"], data=b"x", token=token,
+                       headers={"Content-Type": "application/octet-stream"})[0] == 403,
+                  "只读挂载拒绝上传")
+            check(http("POST", base + "/api/mounts/mkdir", token=token,
+                       data={"mount": ro_mount["id"], "path": "/no"})[0] == 403,
+                  "只读挂载拒绝建目录")
+
+        ok_dav, dav_mount = create_mount(
+            "WebDAV", "/davm", "webdav",
+            {"url": base + "/dav/public", "username": "admin",
+             "password": current_password}, readonly=1)
+        check(ok_dav and dav_mount is not None, "新增 WebDAV 挂载")
+        if dav_mount:
+            did = dav_mount["id"]
+            code, body, _ = http("GET", base + "/api/mounts/list?mount=%d&path=/" % did,
+                                 token=token)
+            lm_names = [e["name"] for e in json.loads(body).get("entries", [])]
+            check(code == 200 and any(n.endswith(".jpg") for n in lm_names),
+                  "浏览 WebDAV 挂载（实际 %s）" % (lm_names[:3],))
+            code, body, _ = http("GET", base + "/api/mounts/download?mount=%d&path=/docs/readme.txt"
+                                 % did, token=token, raw=True)
+            check(code == 200 and body == b"hello\n", "从 WebDAV 挂载下载")
+
+        if not args.skip_ftp:
+            ok_ftp, ftp_mount = create_mount(
+                "FTP", "/ftpm", "ftp",
+                {"host": "127.0.0.1", "port": ftp_port, "username": "admin",
+                 "password": current_password, "root": "/ftppub"}, readonly=1)
+            check(ok_ftp and ftp_mount is not None, "新增 FTP 挂载")
+            if ftp_mount:
+                fid = ftp_mount["id"]
+                code, body, _ = http("GET", base + "/api/mounts/list?mount=%d&path=/" % fid,
+                                     token=token)
+                fm_names = [e["name"] for e in json.loads(body).get("entries", [])]
+                check(code == 200 and "pic.jpg" in fm_names,
+                      "浏览 FTP 挂载（实际 %s）" % (fm_names[:3],))
+                code, body, _ = http("GET",
+                                     base + "/api/mounts/download?mount=%d&path=/docs/readme.txt"
+                                     % fid, token=token, raw=True)
+                check(code == 200 and body == b"hello\n", "从 FTP 挂载下载")
+
+        # 阿里云盘驱动（OpenAPI 模拟，验证云盘集成主链路）
+        aliyun_mock = MockAliyunDrive().start()
+        try:
+            ok_ali, ali_mount = create_mount(
+                "阿里云盘", "/ali", "aliyun",
+                {"refreshToken": "mock-refresh", "clientId": "cid",
+                 "clientSecret": "csecret", "apiBase": aliyun_mock.base},
+                readonly=0)
+            check(ok_ali and ali_mount is not None, "新增阿里云盘挂载")
+            if ali_mount:
+                aid = ali_mount["id"]
+                code, body, _ = http("GET", base + "/api/mounts/list?mount=%d&path=/" % aid,
+                                     token=token)
+                names = [e["name"] for e in json.loads(body).get("entries", [])]
+                check(code == 200 and "docs" in names and "pic.jpg" in names,
+                      "浏览阿里云盘根目录（%s）" % (names[:4],))
+                code, body, _ = http("GET", base + "/api/mounts/list?mount=%d&path=/docs" % aid,
+                                     token=token)
+                names = [e["name"] for e in json.loads(body).get("entries", [])]
+                check(code == 200 and "readme.txt" in names, "浏览阿里云盘子目录")
+                check(http("GET", base + "/api/mounts/download?mount=%d&path=/docs/readme.txt"
+                           % aid, token=token, raw=True)[1] == b"hello\n",
+                      "下载阿里云盘文件")
+                code, _, _ = http("PUT", base + "/api/mounts/upload?mount=%d&path=/up.txt"
+                                  % aid, data=b"ali-upload", token=token,
+                                  headers={"Content-Type": "application/octet-stream"})
+                check(code == 201, "上传到阿里云盘")
+                check(http("GET", base + "/api/mounts/download?mount=%d&path=/up.txt"
+                           % aid, token=token, raw=True)[1] == b"ali-upload",
+                      "阿里云盘上传后可下载")
+                check(http("POST", base + "/api/mounts/mkdir", token=token,
+                           data={"mount": aid, "path": "/newdir"})[0] == 201,
+                      "阿里云盘建目录")
+                check(http("POST", base + "/api/mounts/rename", token=token,
+                           data={"mount": aid, "path": "/up.txt",
+                                 "newName": "renamed.txt"})[0] == 200,
+                      "阿里云盘重命名")
+                check(http("POST", base + "/api/mounts/delete", token=token,
+                           data={"mount": aid, "path": "/renamed.txt"})[0] == 200,
+                      "阿里云盘删除")
+        finally:
+            aliyun_mock.stop()
+
+        # 清理挂载
+        for mid in mount_ids:
+            http("DELETE", base + "/api/mounts?id=%d" % mid, token=token)
+        check(len(json.loads(http("GET", base + "/api/mounts", token=token)[1])) == 0,
+              "挂载已全部清理")
 
         # ---- HTTPS（管理面 TLS + 纯 HTTP 跳转端口）----
         if shutil.which("openssl"):

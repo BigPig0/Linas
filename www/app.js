@@ -21,6 +21,8 @@ const state = {
   mediaTag: '',           // 标签过滤
   filesShare: '',         // 文件页当前共享
   filesPath: '',          // 文件页当前相对路径
+  mountId: 0,             // 存储页当前挂载
+  mountPath: '',          // 存储页当前驱动内路径
   filesPathView: false,   // 文件页按路径卡片视图
   scrollPos: {}           // tab -> 切页前的 window.scrollY
 };
@@ -124,7 +126,7 @@ function esc(v) {
 
 /*==================== URL 状态（#tab?...）与滚动位置记忆 ====================*/
 const HASH_TABS = ['dashboard', 'shares', 'video', 'music', 'media',
-                   'files', 'backup', 'users', 'system', 'audit'];
+                   'files', 'backup', 'users', 'system', 'audit', 'mounts'];
 const ALBUM_BYS = ['date', 'day', 'place', 'type', 'format', 'path', 'person', 'object', 'scene'];
 const MEDIA_ORDERS = ['time_desc', 'time_asc', 'name', 'size_desc'];
 
@@ -816,6 +818,7 @@ async function loadTab(tab) {
     else if (tab === 'users') result = renderUsers(panel, (await api('/api/users')).json());
     else if (tab === 'system') result = renderSystem(panel);
     else if (tab === 'audit') result = renderAudit(panel);
+    else if (tab === 'mounts') result = renderMounts(panel);
     if (result && typeof result.then === 'function') await result;
     bindSettingsButtons(panel);
     syncHash();                             // 渲染过程可能补全默认共享/路径
@@ -2972,6 +2975,363 @@ async function editLibAcl(lib) {
 }
 
 
+/*==================== 存储挂载（OpenList 式） ====================*/
+
+const MOUNT_DRIVERS = {
+  local: { label: '本地目录', fields: [
+    { key: 'root', label: '根目录（服务器绝对路径）', def: '/mnt/data' },
+  ] },
+  webdav: { label: 'WebDAV', fields: [
+    { key: 'url', label: '地址（http/https，含路径）', def: 'http://127.0.0.1:8090/dav/public' },
+    { key: 'username', label: '用户名', def: '' },
+    { key: 'password', label: '密码', type: 'password', def: '' },
+    { key: 'root', label: '子目录（可选）', def: '' },
+  ] },
+  aliyun: { label: '阿里云盘', fields: [
+    { key: 'refreshToken', label: '刷新令牌（refresh_token）', def: '' },
+    { key: 'clientId', label: '应用 client_id', def: '' },
+    { key: 'clientSecret', label: '应用 client_secret', type: 'password', def: '' },
+    { key: 'accessToken', label: '访问令牌（可选，直接给 access_token）', type: 'password', def: '' },
+    { key: 'driveId', label: '资源库 drive_id（可选）', def: '' },
+    { key: 'rootFileId', label: '根目录 file_id（默认 root）', def: 'root' },
+  ] },
+  ftp: { label: 'FTP / FTPS', fields: [
+    { key: 'host', label: '主机', def: '' },
+    { key: 'port', label: '端口', def: '21' },
+    { key: 'username', label: '用户名', def: '' },
+    { key: 'password', label: '密码', type: 'password', def: '' },
+    { key: 'root', label: '根目录（可选）', def: '' },
+    { key: 'tls', label: '使用 FTPS（TLS）', type: 'checkbox', def: false },
+  ] },
+};
+
+function mountConfigOf(mount) {
+  try { return JSON.parse((mount && mount.config) || '{}') || {}; } catch (e) { return {}; }
+}
+
+function mountConfigFields(driver, values) {
+  const spec = MOUNT_DRIVERS[driver] || MOUNT_DRIVERS.local;
+  return spec.fields.map(f => {
+    const v = values && values[f.key] !== undefined ? values[f.key] : f.def;
+    if (f.type === 'checkbox') {
+      return `<tr><td>${esc(f.label)}</td><td><label class="share-check">` +
+        `<input class="mf" data-key="${esc(f.key)}" data-type="checkbox" type="checkbox"` +
+        `${v ? ' checked' : ''}> 启用</label></td></tr>`;
+    }
+    return `<tr><td>${esc(f.label)}</td><td><input class="mf" data-key="${esc(f.key)}" ` +
+      `type="${f.type === 'password' ? 'password' : 'text'}" value="${esc(v === null || v === undefined ? '' : String(v))}"` +
+      `${f.type === 'password' ? ' autocomplete="off"' : ''}></td></tr>`;
+  }).join('');
+}
+
+/** 存储页：挂载浏览 + 文件操作 */
+async function renderMounts(panel) {
+  const admin = isAdmin();
+  let mounts = [];
+  try { mounts = await (await api('/api/mounts')).json(); }
+  catch (e) { panel.innerHTML = '<p class="error">加载失败：' + e + '</p>'; return; }
+  const usable = mounts.filter(m => m.enabled);
+  if (!usable.length) {
+    panel.innerHTML = '<div class="toolbar">' + settingsButton('mounts') + '</div>' +
+      '<p>还没有可用的存储挂载。' +
+      (admin ? '请点击「⚙ 设置」添加本地目录、WebDAV 或 FTP 存储。'
+             : '请联系管理员添加。') + '</p>';
+    bindMountSettings(panel);
+    return;
+  }
+  if (!usable.some(m => m.id === state.mountId))
+    state.mountId = usable[0].id;
+  const mount = usable.find(m => m.id === state.mountId);
+  if (!mount.readOnly && !state.mountPath)
+    state.mountPath = '';
+
+  let data = { entries: [], error: '' };
+  try {
+    data = await (await api(mountApiUrl('/api/mounts/list', state.mountId, state.mountPath))).json();
+  } catch (e) {
+    data = { entries: [], error: String(e) };
+  }
+  const parts = String(state.mountPath || '').split('/').filter(Boolean);
+  const crumb = [`<a data-mcrumb="" href="#">${esc(mount.name)}</a>`];
+  let acc = '';
+  parts.forEach(p => {
+    acc = acc ? acc + '/' + p : p;
+    crumb.push(`<a data-mcrumb="${esc(acc)}" href="#">${esc(p)}</a>`);
+  });
+
+  let html = '<div class="toolbar files-bar">' +
+    settingsButton('mounts') +
+    '<label>存储：<select id="mountSel">' +
+      usable.map(m => `<option value="${m.id}"${m.id === state.mountId ? ' selected' : ''}>` +
+        `${esc(m.name)}（${esc((MOUNT_DRIVERS[m.driver] || {}).label || m.driver)}${m.readOnly ? '，只读' : ''}）` +
+        '</option>').join('') +
+    '</select></label> ' +
+    '<button id="mountUp">上一级</button> <button id="mountRefresh">刷新</button> ' +
+    (mount.readOnly ? '<span class="muted">只读挂载</span>' : '') +
+    (!mount.readOnly ? '<button id="mountMkdir">新建目录</button> ' +
+      '<label class="upload">上传<input id="mountUpload" type="file" multiple hidden></label>' : '') +
+    '<span class="muted">路径：' + crumb.join(' / ') + '</span></div>';
+
+  if (data.error)
+    html += `<p class="error">${esc(data.error)}</p>`;
+  else if (!data.entries.length)
+    html += '<p class="muted">空目录</p>';
+  else {
+    html += '<table class="files"><thead><tr><th>名称</th><th>大小</th><th>修改时间</th><th>操作</th></tr></thead><tbody>';
+    for (const e of data.entries) {
+      const rel = joinRel(state.mountPath, e.name);
+      const icon = e.isDir ? '📁' : '📄';
+      html += `<tr><td>${e.isDir
+          ? `<a href="#" data-mdir="${esc(rel)}">${icon} ${esc(e.name)}</a>`
+          : `<a href="${mountDownloadUrl(state.mountId, rel)}">${icon} ${esc(e.name)}</a>`}</td>` +
+        `<td>${e.isDir ? '—' : humanSize(e.size)}</td>` +
+        `<td>${e.mtime ? fmtTime(e.mtime) : '—'}</td>` +
+        `<td>` +
+        (!mount.readOnly && !e.isDir
+          ? `<button data-mcopy="${esc(rel)}">复制</button> ` : '') +
+        (!mount.readOnly ? `<button data-mrename="${esc(rel)}">重命名</button> ` +
+                           `<button data-mdel="${esc(rel)}">删除</button>` : '') +
+        '</td></tr>';
+    }
+    html += '</tbody></table>';
+  }
+  panel.innerHTML = html;
+  bindMountSettings(panel);
+  bindMounts(panel, mount);
+}
+
+function mountApiUrl(path, id, rel) {
+  const q = new URLSearchParams({ mount: String(id || ''), path: rel || '' });
+  return path + '?' + q.toString();
+}
+
+function mountDownloadUrl(id, rel) {
+  return mountApiUrl('/api/mounts/download', id, rel) +
+    '&ticket=' + encodeURIComponent(state.ticket || '');
+}
+
+function bindMounts(panel, mount) {
+  const sel = panel.querySelector('#mountSel');
+  if (sel) sel.onchange = () => {
+    state.mountId = Number(sel.value) || 0;
+    state.mountPath = '';
+    renderMounts(panel);
+  };
+  panel.querySelectorAll('[data-mcrumb]').forEach(a => a.onclick = (e) => {
+    e.preventDefault();
+    state.mountPath = a.dataset.mcrumb || '';
+    renderMounts(panel);
+  });
+  panel.querySelectorAll('[data-mdir]').forEach(a => a.onclick = (e) => {
+    e.preventDefault();
+    state.mountPath = a.dataset.mdir || '';
+    renderMounts(panel);
+  });
+  const up = panel.querySelector('#mountUp');
+  if (up) up.onclick = () => {
+    const parts = String(state.mountPath || '').split('/').filter(Boolean);
+    parts.pop();
+    state.mountPath = parts.join('/');
+    renderMounts(panel);
+  };
+  const refresh = panel.querySelector('#mountRefresh');
+  if (refresh) refresh.onclick = () => renderMounts(panel);
+  const mkdir = panel.querySelector('#mountMkdir');
+  if (mkdir) mkdir.onclick = async () => {
+    const name = await modalPrompt('新建目录名称');
+    if (!name) return;
+    try {
+      await api('/api/mounts/mkdir', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mount: mount.id, path: joinRel(state.mountPath, name.trim()) }) });
+    } catch (e) { notify('创建失败：' + e); return; }
+    renderMounts(panel);
+  };
+  const upload = panel.querySelector('#mountUpload');
+  if (upload) upload.onchange = async () => {
+    const files = Array.from(upload.files || []);
+    if (!files.length) return;
+    const result = await uploadFilesWithProgress(files,
+      f => mountApiUrl('/api/mounts/upload', mount.id, joinRel(state.mountPath, f.name)));
+    if (result.canceled) notify(`已取消上传：成功 ${result.ok} 个`);
+    if (state.tab === 'mounts') renderMounts(panel);
+  };
+  panel.querySelectorAll('[data-mrename]').forEach(b => b.onclick = async () => {
+    const rel = b.dataset.mrename;
+    const oldName = rel.split('/').pop();
+    const nn = await modalPrompt('新名称', oldName);
+    if (!nn || nn === oldName) return;
+    try {
+      await api('/api/mounts/rename', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mount: mount.id, path: rel, newName: nn.trim() }) });
+    } catch (e) { notify('重命名失败：' + e); return; }
+    renderMounts(panel);
+  });
+  panel.querySelectorAll('[data-mdel]').forEach(b => b.onclick = async () => {
+    if (!(await modalConfirm('删除 ' + b.dataset.mdel + '？此操作不可恢复。',
+                             { danger: true, okText: '删除' }))) return;
+    try {
+      await api('/api/mounts/delete', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mount: mount.id, path: b.dataset.mdel }) });
+    } catch (e) { notify('删除失败：' + e); return; }
+    renderMounts(panel);
+  });
+  panel.querySelectorAll('[data-mcopy]').forEach(b => b.onclick = async () => {
+    const src = b.dataset.mcopy;
+    const dst = await modalPrompt('复制到（同挂载内的目标路径）', src + '.copy');
+    if (!dst || dst === src) return;
+    try {
+      await api('/api/mounts/copy', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mount: mount.id, from: src, to: dst }) });
+      notify('已复制');
+    } catch (e) { notify('复制失败：' + e); return; }
+    renderMounts(panel);
+  });
+}
+
+/** 存储挂载管理（管理员设置弹窗） */
+async function openMountSettingsDialog() {
+  if (!isAdmin()) return;
+  let mounts = [];
+  try { mounts = await (await api('/api/mounts')).json(); }
+  catch (e) { notify('读取挂载失败：' + e); return; }
+  let editing = null;      // null = 新增
+  const dlg = document.createElement('div');
+  dlg.id = 'mountSettingsDialog';
+  dlg.className = 'modal';
+  dlg.innerHTML = '<div class="modal-box wide settings-dialog"><h3>存储挂载设置</h3>' +
+    '<p class="muted">参考 OpenList：把本地目录、WebDAV 或 FTP 挂到统一位置，' +
+    '像本地文件一样浏览/下载/上传。每个挂载可设为只读。</p>' +
+    '<div id="msMountList" class="link-list"></div>' +
+    '<p class="muted">新增 / 编辑挂载</p>' +
+    '<table><tbody>' +
+      '<tr><td>名称</td><td><input id="mmName" placeholder="如：家庭 NAS"></td></tr>' +
+      '<tr><td>挂载路径</td><td><input id="mmPath" placeholder="/nas"></td></tr>' +
+      '<tr><td>驱动</td><td><select id="mmDriver">' +
+        Object.entries(MOUNT_DRIVERS).map(([k, v]) =>
+          `<option value="${k}">${esc(v.label)}</option>`).join('') +
+      '</select></td></tr>' +
+    '</tbody></table>' +
+    '<table><tbody id="mmConfig"></tbody></table>' +
+    '<label class="share-check"><input id="mmReadonly" type="checkbox"> 只读挂载</label> ' +
+    '<label class="share-check"><input id="mmEnabled" type="checkbox" checked> 启用</label>' +
+    '<p id="mmError" class="error"></p>' +
+    '<div class="modal-actions"><button id="mmReset" type="button">清空表单</button>' +
+      '<button id="mmSave" type="button" class="primary">保存挂载</button>' +
+      '<button id="msClose" type="button">关闭</button></div></div>';
+  document.body.appendChild(dlg);
+  dlg.style.display = 'flex';
+  const errEl = dlg.querySelector('#mmError');
+  const listEl = dlg.querySelector('#msMountList');
+  const driverSel = dlg.querySelector('#mmDriver');
+  const configBox = dlg.querySelector('#mmConfig');
+  const fillConfig = (values) => {
+    configBox.innerHTML = mountConfigFields(driverSel.value, values);
+  };
+  const fillForm = (m) => {
+    editing = m || null;
+    dlg.querySelector('#mmName').value = m ? m.name : '';
+    dlg.querySelector('#mmPath').value = m ? m.mountPath : '/';
+    driverSel.value = m ? m.driver : 'local';
+    dlg.querySelector('#mmReadonly').checked = !!(m && m.readOnly);
+    dlg.querySelector('#mmEnabled').checked = m ? m.enabled : true;
+    fillConfig(m ? mountConfigOf(m) : {});
+    if (errEl) errEl.textContent = '';
+  };
+  const renderList = () => {
+    if (!mounts.length) {
+      listEl.innerHTML = '<p class="muted">还没有挂载</p>';
+      return;
+    }
+    listEl.innerHTML = '<table><thead><tr><th>名称</th><th>挂载路径</th><th>驱动</th>' +
+      '<th>状态</th><th></th></tr></thead><tbody>' +
+      mounts.map(m => `<tr><td>${esc(m.name)}</td><td><code>${esc(m.mountPath)}</code></td>` +
+        `<td>${esc((MOUNT_DRIVERS[m.driver] || {}).label || m.driver)}</td>` +
+        `<td>${m.enabled ? (m.readOnly ? '只读' : '读写') : '<span class="muted">停用</span>'}</td>` +
+        `<td><button data-mtest="${m.id}">测试</button> ` +
+        `<button data-medit="${m.id}">编辑</button> ` +
+        `<button data-mdelmount="${m.id}">删除</button></td></tr>`).join('') +
+      '</tbody></table>';
+    listEl.querySelectorAll('[data-mtest]').forEach(b => b.onclick = async () => {
+      b.disabled = true;
+      b.textContent = '测试中…';
+      try {
+        const r = await (await api('/api/mounts/test', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: Number(b.dataset.mtest) }) })).json();
+        notify((r.ok ? '连接成功：' : '连接失败：') + (r.detail || ''));
+      } catch (e) { notify('测试失败：' + e); }
+      b.disabled = false;
+      b.textContent = '测试';
+    });
+    listEl.querySelectorAll('[data-medit]').forEach(b => b.onclick = () => {
+      const m = mounts.find(x => String(x.id) === b.dataset.medit);
+      if (m) fillForm(m);
+    });
+    listEl.querySelectorAll('[data-mdelmount]').forEach(b => b.onclick = async () => {
+      if (!(await modalConfirm('删除该挂载？（不会删除远端文件）', { danger: true, okText: '删除' }))) return;
+      try {
+        await api('/api/mounts?id=' + b.dataset.mdelmount, { method: 'DELETE' });
+      } catch (e) { notify('删除失败：' + e); return; }
+      mounts = mounts.filter(x => String(x.id) !== b.dataset.mdelmount);
+      renderList();
+    });
+  };
+  driverSel.onchange = () => fillConfig({});
+  dlg.querySelector('#mmReset').onclick = () => fillForm(null);
+  dlg.querySelector('#msClose').onclick = () => {
+    dlg.style.display = 'none';
+    if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
+    if (state.tab === 'mounts') loadTab('mounts');
+  };
+  dlg.onclick = (e) => { if (e.target === dlg) dlg.querySelector('#msClose').onclick(); };
+  dlg.querySelector('#mmSave').onclick = async () => {
+    if (errEl) errEl.textContent = '';
+    const name = dlg.querySelector('#mmName').value.trim();
+    const mountPath = dlg.querySelector('#mmPath').value.trim();
+    if (!name || !mountPath) {
+      if (errEl) errEl.textContent = '名称与挂载路径不能为空';
+      return;
+    }
+    const config = {};
+    dlg.querySelectorAll('.mf').forEach(el => {
+      config[el.dataset.key] = el.dataset.type === 'checkbox' ? el.checked : el.value;
+    });
+    const payload = {
+      id: editing ? editing.id : 0,
+      name: name,
+      mountPath: mountPath,
+      driver: driverSel.value,
+      config: JSON.stringify(config),
+      readOnly: dlg.querySelector('#mmReadonly').checked ? 1 : 0,
+      enabled: dlg.querySelector('#mmEnabled').checked ? 1 : 0,
+      sort: editing ? editing.sort : 0,
+    };
+    try {
+      await api(editing ? '/api/mounts/update' : '/api/mounts', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    } catch (e) {
+      if (errEl) errEl.textContent = '保存失败：' + e;
+      else notify('保存失败：' + e);
+      return;
+    }
+    notify('挂载已保存');
+    try { mounts = await (await api('/api/mounts')).json(); } catch (e) { /* 忽略 */ }
+    renderList();
+    fillForm(null);
+  };
+  fillForm(null);
+  renderList();
+}
+
+function bindMountSettings(panel) {
+  const b = panel.querySelector('[data-settings="mounts"]');
+  if (b) b.onclick = () => openMountSettingsDialog();
+}
+
 /*==================== 人物管理（AI 聚类的人工纠正） ====================*/
 
 async function openPeopleDialog() {
@@ -4000,6 +4360,7 @@ async function openSettingsDialog(kind) {
   // 相册 / 文件使用专门设置弹窗（本地库 + 网盘空间）
   if (kind === 'media') { await openMediaSettingsDialog(); return; }
   if (kind === 'files') { await openFilesSettingsDialog(); return; }
+  if (kind === 'mounts') { await openMountSettingsDialog(); return; }
   let settings = {};
   try { settings = await (await api('/api/settings')).json(); }
   catch (e) { notify('读取设置失败：' + e); return; }

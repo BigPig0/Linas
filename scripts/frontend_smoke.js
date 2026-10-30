@@ -191,6 +191,7 @@ const PAGES = [
   ['renderAudit', async () => context.renderAudit(makeEl('panel'))],
   ['renderBackup', async () => context.renderBackup(makeEl('panel'))],
   ['renderUsers', async () => context.renderUsers(makeEl('panel'), Promise.resolve([]))],
+  ['renderMounts', async () => context.renderMounts(makeEl('panel'))],
 ];
 
 (async () => {
