@@ -3035,6 +3035,15 @@ const MOUNT_DRIVERS = {
     { key: 'domain', label: '域（可选）', def: '' },
     { key: 'root', label: '共享内子目录（可选）', def: '' },
   ] },
+  s3: { label: 'S3 对象存储', fields: [
+    { key: 'endpoint', label: 'Endpoint（http/https）', def: 'http://127.0.0.1:9000' },
+    { key: 'region', label: 'Region', def: 'us-east-1' },
+    { key: 'bucket', label: 'Bucket', def: '' },
+    { key: 'accessKey', label: 'Access Key', def: '' },
+    { key: 'secretKey', label: 'Secret Key', type: 'password', def: '' },
+    { key: 'root', label: '前缀（可选）', def: '' },
+    { key: 'pathStyle', label: '使用 Path-Style（MinIO 建议开启）', type: 'checkbox', def: true },
+  ] },
   ftp: { label: 'FTP / FTPS', fields: [
     { key: 'host', label: '主机', def: '' },
     { key: 'port', label: '端口', def: '21' },
@@ -3128,7 +3137,8 @@ async function renderMounts(panel) {
         `<td>${e.mtime ? fmtTime(e.mtime) : '—'}</td>` +
         `<td>` +
         (!mount.readOnly && !e.isDir
-          ? `<button data-mcopy="${esc(rel)}">复制</button> ` : '') +
+          ? `<button data-mcopy="${esc(rel)}">复制</button> ` +
+            `<button data-mmove="${esc(rel)}">移动</button> ` : '') +
         (!mount.readOnly ? `<button data-mrename="${esc(rel)}">重命名</button> ` +
                            `<button data-mdel="${esc(rel)}">删除</button>` : '') +
         '</td></tr>';
@@ -3218,18 +3228,29 @@ function bindMounts(panel, mount) {
     } catch (e) { notify('删除失败：' + e); return; }
     renderMounts(panel);
   });
-  panel.querySelectorAll('[data-mcopy]').forEach(b => b.onclick = async () => {
-    const src = b.dataset.mcopy;
-    const dst = await modalPrompt('复制到（同挂载内的目标路径）', src + '.copy');
-    if (!dst || dst === src) return;
+  const transfer = async (src, move) => {
+    const input = await modalPrompt(
+      (move ? '移动到' : '复制到') +
+      '（目标路径；跨挂载写「挂载ID:路径」，如 2:/backup/a.txt）', src + (move ? '' : '.copy'));
+    if (!input || input === src) return;
+    let toMount = mount.id;
+    let dst = input;
+    const m = /^([0-9]+):(.*)$/.exec(input);
+    if (m) {
+      toMount = Number(m[1]) || mount.id;
+      dst = m[2].startsWith('/') ? m[2] : '/' + m[2];
+    }
     try {
       await api('/api/mounts/copy', { method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mount: mount.id, from: src, to: dst }) });
-      notify('已复制');
-    } catch (e) { notify('复制失败：' + e); return; }
+        body: JSON.stringify({ mount: mount.id, fromMount: mount.id, toMount,
+                               from: src, to: dst, move: move ? 1 : 0 }) });
+      notify(move ? '已移动' : '已复制');
+    } catch (e) { notify((move ? '移动' : '复制') + '失败：' + e); return; }
     renderMounts(panel);
-  });
+  };
+  panel.querySelectorAll('[data-mcopy]').forEach(b => b.onclick = () => transfer(b.dataset.mcopy, false));
+  panel.querySelectorAll('[data-mmove]').forEach(b => b.onclick = () => transfer(b.dataset.mmove, true));
 }
 
 /** 存储挂载管理（管理员设置弹窗） */

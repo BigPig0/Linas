@@ -10,6 +10,7 @@
 #include "google_driver.h"
 #include "onedrive_driver.h"
 #include "sftp_driver.h"
+#include "s3_driver.h"
 #include "smb_driver.h"
 #include "cJSON.h"
 
@@ -74,6 +75,8 @@ std::shared_ptr<IMountDriver> CreateMountDriver(const std::string& driver,
         return CSftpMountDriver::Create(config, net, error);
     if(driver == "smb")
         return CSmbMountDriver::Create(config, net, error);
+    if(driver == "s3")
+        return CS3MountDriver::Create(config, net, error);
     error = "不支持的驱动: " + driver;
     return nullptr;
 }

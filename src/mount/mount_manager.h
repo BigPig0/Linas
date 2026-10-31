@@ -57,6 +57,10 @@ public:
     /** 同一挂载内复制文件（分块读 + 写，限制单文件 1GB） */
     void CopyFile(int mountId, const std::string& from, const std::string& to,
                   std::function<void(bool, const std::string&)> cb);
+    /** 跨挂载复制/移动文件（≤1GB；move=true 时目标写成功后删除源） */
+    void Transfer(int srcMountId, const std::string& from,
+                  int dstMountId, const std::string& to, bool move,
+                  std::function<void(bool, const std::string&)> cb);
 
 private:
     bool InitSchema();

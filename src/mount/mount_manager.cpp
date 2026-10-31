@@ -33,7 +33,7 @@ std::string Escape(const std::string& value) {
 bool IsSupportedDriver(const std::string& driver) {
     return driver == "local" || driver == "webdav" || driver == "ftp"
            || driver == "aliyun" || driver == "onedrive" || driver == "google"
-           || driver == "baidu" || driver == "sftp" || driver == "smb";
+           || driver == "baidu" || driver == "sftp" || driver == "smb" || driver == "s3";
 }
 
 } // namespace
@@ -138,7 +138,7 @@ std::shared_ptr<IMountDriver> CMountManager::CreateDriver(const MountInfo& mount
         return CFtpMountDriver::Create(mount.config,
                                        m_app ? m_app->Net() : nullptr, error);
     if(mount.driver == "aliyun" || mount.driver == "onedrive" || mount.driver == "google"
-       || mount.driver == "baidu" || mount.driver == "sftp" || mount.driver == "smb")
+       || mount.driver == "baidu" || mount.driver == "sftp" || mount.driver == "smb" || mount.driver == "s3")
         return CreateMountDriver(mount.driver, mount.config, m_app ? m_app->Net() : nullptr,
                                  error);
     error = "不支持的驱动: " + mount.driver;
@@ -148,7 +148,7 @@ std::shared_ptr<IMountDriver> CMountManager::CreateDriver(const MountInfo& mount
 bool CMountManager::ValidateDriver(const std::string& driver, const std::string& config,
                                    std::string& error) {
     if(!IsSupportedDriver(driver)) {
-        error = "不支持的驱动: " + driver + "（可用：local/webdav/ftp/aliyun/onedrive/google/baidu/sftp/smb）";
+        error = "不支持的驱动: " + driver + "（可用：local/webdav/ftp/aliyun/onedrive/google/baidu/sftp/smb/s3）";
         return false;
     }
     MountInfo m;
@@ -314,6 +314,66 @@ void CMountManager::TestMount(int id, std::function<void(bool, const std::string
     driver->List("/", [cb](bool ok, const std::vector<MountEntry>&,
                             const std::string& err) {
         cb(ok, ok ? "连接成功" : err);
+    });
+}
+
+void CMountManager::Transfer(int srcMountId, const std::string& from,
+                             int dstMountId, const std::string& to, bool move,
+                             std::function<void(bool, const std::string&)> cb) {
+    MountInfo srcMount, dstMount;
+    std::string srcPath, dstPath, error;
+    if(!Resolve(srcMountId, from, srcMount, srcPath, error)
+       || !Resolve(dstMountId, to, dstMount, dstPath, error)) {
+        cb(false, error);
+        return;
+    }
+    if(dstMount.readOnly) {
+        cb(false, "目标挂载为只读");
+        return;
+    }
+    auto src = DriverFor(srcMount, error);
+    auto dst = DriverFor(dstMount, error);
+    if(src == nullptr || dst == nullptr) {
+        cb(false, error);
+        return;
+    }
+    src->Stat(srcPath, [src, dst, srcPath, dstPath, move, dstMountId, cb, this](
+                            bool ok, const MountEntry& st, const std::string& err) {
+        if(!ok) {
+            cb(false, err);
+            return;
+        }
+        if(st.isDir) {
+            cb(false, "暂不支持目录复制/移动");
+            return;
+        }
+        if(st.size > 1024ull * 1024 * 1024) {
+            cb(false, "文件超过 1GB，暂不支持");
+            return;
+        }
+        src->ReadRange(srcPath, 0, st.size,
+            [this, src, dst, srcPath, dstPath, move, dstMountId, cb](
+                bool readOk, const std::string& data, const std::string& readErr) {
+            if(!readOk) {
+                cb(false, readErr);
+                return;
+            }
+            dst->Write(dstPath, data,
+                [this, src, srcPath, move, dstMountId, cb](
+                    bool writeOk, const std::string& writeErr) {
+                if(!writeOk) {
+                    cb(false, writeErr);
+                    return;
+                }
+                if(!move) {
+                    cb(true, "");
+                    return;
+                }
+                src->Remove(srcPath, [cb](bool removeOk, const std::string& removeErr) {
+                    cb(removeOk, removeOk ? "" : ("目标已写入，但删除源失败：" + removeErr));
+                });
+            });
+        });
     });
 }
 
