@@ -2,6 +2,7 @@ add_library(linas_mount STATIC
     aliyun_driver.cpp
     cloud_http.cpp
     ftp_driver.cpp
+    google_driver.cpp
     local_driver.cpp
     onedrive_driver.cpp
     mount_manager.cpp

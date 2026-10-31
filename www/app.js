@@ -3004,6 +3004,14 @@ const MOUNT_DRIVERS = {
     { key: 'driveId', label: '驱动器 id（可选，默认个人盘）', def: '' },
     { key: 'root', label: '子目录（可选，如 /Linas）', def: '' },
   ] },
+  google: { label: 'Google Drive', fields: [
+    { key: 'refreshToken', label: '刷新令牌（refresh_token）', def: '' },
+    { key: 'clientId', label: '应用 client_id', def: '' },
+    { key: 'clientSecret', label: '应用 client_secret', type: 'password', def: '' },
+    { key: 'accessToken', label: '访问令牌（可选）', type: 'password', def: '' },
+    { key: 'rootFolderId', label: '根目录 id（默认 root）', def: 'root' },
+    { key: 'driveId', label: '共享盘 id（可选）', def: '' },
+  ] },
   ftp: { label: 'FTP / FTPS', fields: [
     { key: 'host', label: '主机', def: '' },
     { key: 'port', label: '端口', def: '21' },

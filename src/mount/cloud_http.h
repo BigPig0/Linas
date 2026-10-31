@@ -21,9 +21,13 @@ public:
 
     explicit CCloudHttp(std::shared_ptr<uvNetPlus::Http::CHttpClient> client);
 
+    /** 响应头回调（分片上传需要 Location 等头部；只回调一次） */
+    using HeaderCb = std::function<void(const std::string& name, const std::string& value)>;
+
     void Request(const std::string& method, const std::string& url,
                  const std::string& body,
-                 const std::map<std::string, std::string>& headers, Cb cb);
+                 const std::map<std::string, std::string>& headers, Cb cb,
+                 HeaderCb headerCb = {});
 
 private:
     std::shared_ptr<uvNetPlus::Http::CHttpClient> m_client;

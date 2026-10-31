@@ -229,6 +229,7 @@ roots=/media/wll/videos/audios
 | FTP / FTPS | 主机/端口/账号/密码 + 可选根目录 |
 | 阿里云盘 | refresh_token + 应用 client_id/client_secret（或直接 access_token）；可选 drive_id / rootFileId |
 | OneDrive | refresh_token + 应用 client_id/client_secret（或 access_token）；tenant（默认 common）/ driveId / 子目录 |
+| Google Drive | refresh_token + 应用 client_id/client_secret（或 access_token）；rootFolderId（默认 root）/ 共享盘 driveId |
 
 - 操作：浏览、下载（Range）、上传、新建目录、重命名、删除、同挂载内复制（≤1GB）。
 - 每个挂载可设为**只读**；管理接口仅管理员，浏览/传输任意登录用户。
@@ -236,7 +237,7 @@ roots=/media/wll/videos/audios
 - OneDrive 使用 Microsoft Graph（`/me/drive`，可指定 `driveId`）；`apiBase`/`oauthBase`
   可指向代理或测试服务。
 - 首期限制：上传 ≤512MB、复制 ≤1GB；跨挂载移动/目录复制暂未实现；
-  其它网盘（Google Drive/百度/夸克/115 等）后续按驱动接口扩展。
+  其它网盘（百度/夸克/115 等）后续按驱动接口扩展。
 
 ## 六·八、外部图库（管理员登记 + 按用户授权）
 
