@@ -1214,6 +1214,152 @@ class MockBaiduPan:
             pass
 
 
+class Mock123Pan:
+    """最小 123pan web API 模拟：登录 / file/list/new / download_info / dl /
+    upload_request(mkdir) / rename / mod_pid / trash。忽略 auth-key 签名。"""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.nodes = {
+            "0": {"name": "/", "type": 1, "parent": "", "data": b"", "etag": "",
+                  "s3": ""},
+            "1": {"name": "docs", "type": 1, "parent": "0", "data": b"", "etag": "",
+                  "s3": ""},
+            "2": {"name": "readme.txt", "type": 0, "parent": "1", "data": b"hello\n",
+                  "etag": "e2", "s3": "s2"},
+            "3": {"name": "pic.jpg", "type": 0, "parent": "0",
+                  "data": bytes.fromhex("ffd8ffe000104a4649460001") + b"x" * 64,
+                  "etag": "e3", "s3": "s3"},
+        }
+        self.next_id = 100
+
+    def _new_id(self):
+        self.next_id += 1
+        return str(self.next_id)
+
+    def _item(self, nid):
+        n = self.nodes[nid]
+        return {"fileId": nid, "fileName": n["name"], "type": n["type"],
+                "size": len(n["data"]), "updateAt": 1767323045000,
+                "etag": n["etag"], "s3KeyFlag": n["s3"]}
+
+    def start(self):
+        import json
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def _send(self, body=b"", status=200, ctype="application/json"):
+                if isinstance(body, (dict, list)):
+                    body = json.dumps(body).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                try:
+                    self.wfile.write(body)
+                except Exception:
+                    pass
+
+            def do_GET(self):
+                parsed = urllib.parse.urlparse(self.path)
+                qs = urllib.parse.parse_qs(parsed.query)
+                if parsed.path.startswith("/dl/"):
+                    nid = parsed.path.rsplit("/", 1)[-1]
+                    with outer.lock:
+                        node = outer.nodes.get(nid)
+                    if node is None:
+                        return self._send({"code": 1, "message": "not found"}, 404)
+                    data = node["data"]
+                    rng = self.headers.get("Range")
+                    if rng and rng.startswith("bytes="):
+                        a, _, b = rng[6:].partition("-")
+                        start = int(a or 0)
+                        end = int(b) if b else len(data) - 1
+                        end = min(end, len(data) - 1)
+                        return self._send(data[start:end + 1], 206,
+                                          "application/octet-stream")
+                    return self._send(data, 200, "application/octet-stream")
+                if parsed.path.endswith("/file/list/new"):
+                    parent = (qs.get("parentFileId") or ["0"])[0]
+                    with outer.lock:
+                        items = [outer._item(i) for i, n in outer.nodes.items()
+                                 if n["parent"] == parent]
+                    return self._send({"code": 0,
+                                       "data": {"InfoList": items, "Next": "-1",
+                                                "Total": len(items)}})
+                return self._send({"code": 1, "message": "not found"}, 404)
+
+            def do_POST(self):
+                parsed = urllib.parse.urlparse(self.path)
+                n = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(n) if n else b"{}"
+                try:
+                    body = json.loads(raw.decode("utf-8") or "{}")
+                except Exception:
+                    body = {}
+                if parsed.path.endswith("/user/sign_in"):
+                    return self._send({"code": 0, "data": {"token": "mock-123"}})
+                if parsed.path.endswith("/file/download_info"):
+                    nid = body.get("fileId")
+                    return self._send({"code": 0,
+                                       "data": {"DownloadUrl":
+                                                outer.base + "/dl/" + str(nid)}})
+                if parsed.path.endswith("/file/upload_request"):
+                    if body.get("type") == 1:
+                        with outer.lock:
+                            nid = outer._new_id()
+                            outer.nodes[nid] = {"name": body.get("fileName", ""),
+                                                "type": 1,
+                                                "parent": body.get("parentFileId", "0"),
+                                                "data": b"", "etag": "", "s3": ""}
+                        return self._send({"code": 0, "data": {"fileId": nid}})
+                    return self._send({"code": 1,
+                                       "message": "upload not supported"}, 400)
+                if parsed.path.endswith("/file/rename"):
+                    nid = body.get("fileId")
+                    with outer.lock:
+                        if nid in outer.nodes and body.get("fileName"):
+                            outer.nodes[nid]["name"] = body["fileName"]
+                    return self._send({"code": 0, "data": {}})
+                if parsed.path.endswith("/file/mod_pid"):
+                    with outer.lock:
+                        for f in body.get("fileIdList") or []:
+                            nid = f.get("FileId")
+                            if nid in outer.nodes:
+                                outer.nodes[nid]["parent"] = body.get("parentFileId", "0")
+                    return self._send({"code": 0, "data": {}})
+                if parsed.path.endswith("/file/trash"):
+                    with outer.lock:
+                        for f in body.get("fileTrashInfoList") or []:
+                            nid = f.get("fileId")
+                            for i in list(outer.nodes):
+                                if i == nid or outer.nodes[i]["parent"] == nid:
+                                    outer.nodes.pop(i, None)
+                    return self._send({"code": 0, "data": {}})
+                return self._send({"code": 1, "message": "not found"}, 404)
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd.daemon_threads = True
+        self.port = self.httpd.server_address[1]
+        self.base = "http://127.0.0.1:%d" % self.port
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+        return self
+
+    def stop(self):
+        try:
+            self.httpd.shutdown()
+            self.httpd.server_close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 class MockFileServer:
     """极简 HTTP 文件服务：/file.bin 返回固定内容（离线下载测试用）。"""
 
@@ -4194,6 +4340,46 @@ def main():
                       "百度网盘删除")
         finally:
             baidu_mock.stop()
+
+        # 123pan 驱动（web API 模拟；上传暂不支持）
+        pan123_mock = Mock123Pan().start()
+        try:
+            ok_pan, pan_mount = create_mount(
+                "123pan", "/pan123", "123pan",
+                {"username": "user", "password": "pass",
+                 "apiBase": pan123_mock.base + "/b/api",
+                 "loginBase": pan123_mock.base + "/api"}, readonly=0)
+            check(ok_pan and pan_mount is not None, "新增 123pan 挂载")
+            if pan_mount:
+                pid = pan_mount["id"]
+                code, body, _ = http("GET", base + "/api/mounts/list?mount=%d&path=/" % pid,
+                                     token=token)
+                names = [e["name"] for e in json.loads(body).get("entries", [])]
+                check(code == 200 and "docs" in names and "pic.jpg" in names,
+                      "浏览 123pan 根目录（%s）" % (names[:4],))
+                code, body, _ = http("GET", base + "/api/mounts/list?mount=%d&path=/docs"
+                                     % pid, token=token)
+                names = [e["name"] for e in json.loads(body).get("entries", [])]
+                check(code == 200 and "readme.txt" in names, "浏览 123pan 子目录")
+                check(http("GET", base + "/api/mounts/download?mount=%d&path=/docs/readme.txt"
+                           % pid, token=token, raw=True)[1] == b"hello\n",
+                      "下载 123pan 文件")
+                check(http("PUT", base + "/api/mounts/upload?mount=%d&path=/up.txt"
+                           % pid, data=b"x", token=token,
+                           headers={"Content-Type": "application/octet-stream"})[0]
+                      not in (200, 201), "123pan 上传明确拒绝（暂未支持）")
+                check(http("POST", base + "/api/mounts/mkdir", token=token,
+                           data={"mount": pid, "path": "/newdir"})[0] == 201,
+                      "123pan 建目录")
+                check(http("POST", base + "/api/mounts/rename", token=token,
+                           data={"mount": pid, "path": "/pic.jpg",
+                                 "newName": "pic2.jpg"})[0] == 200,
+                      "123pan 重命名")
+                check(http("POST", base + "/api/mounts/delete", token=token,
+                           data={"mount": pid, "path": "/pic2.jpg"})[0] == 200,
+                      "123pan 删除")
+        finally:
+            pan123_mock.stop()
 
         # SFTP 挂载（对本项目自带的 SFTP 服务端做真实联调）
         ok_sf, sf_mount = create_mount(

@@ -842,7 +842,10 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
       下载/上传走内部流式回调）。
     - `s3`：S3 兼容对象存储（AWS SigV4；ListObjectsV2/GET Range/PUT/DELETE；
       目录用 `prefix/` 标记，重命名走读+写+删；pathStyle 默认开启，适配 MinIO）。
-    - 规划中：夸克/115/123pan 等 Cookie/私有 API 驱动。
+    - `123pan`：按 OpenList 的 web API 逻辑（账号登录 + 每请求 CRC32 auth-key
+      签名）；列表/下载(Range)/建目录/改名/移动/删除；**上传暂未支持**（需 S3
+      预签名上传，Write 返回明确错误）。
+    - 规划中：夸克/115 等 Cookie/私有 API 驱动。
   * `CMountManager`：`storage_mounts` 表（name/mount_path/driver/config/read_only/
     enabled/sort），按需创建驱动实例并缓存；`Resolve(mountId,path)` /
     `ResolveVirtual(vpath)`（最长前缀匹配，供后续 WebDAV 暴露复用）。
