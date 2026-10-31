@@ -2995,6 +2995,15 @@ const MOUNT_DRIVERS = {
     { key: 'driveId', label: '资源库 drive_id（可选）', def: '' },
     { key: 'rootFileId', label: '根目录 file_id（默认 root）', def: 'root' },
   ] },
+  onedrive: { label: 'OneDrive', fields: [
+    { key: 'refreshToken', label: '刷新令牌（refresh_token）', def: '' },
+    { key: 'clientId', label: '应用 client_id', def: '' },
+    { key: 'clientSecret', label: '应用 client_secret', type: 'password', def: '' },
+    { key: 'accessToken', label: '访问令牌（可选）', type: 'password', def: '' },
+    { key: 'tenant', label: '租户（默认 common）', def: 'common' },
+    { key: 'driveId', label: '驱动器 id（可选，默认个人盘）', def: '' },
+    { key: 'root', label: '子目录（可选，如 /Linas）', def: '' },
+  ] },
   ftp: { label: 'FTP / FTPS', fields: [
     { key: 'host', label: '主机', def: '' },
     { key: 'port', label: '端口', def: '21' },

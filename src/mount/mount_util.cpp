@@ -6,6 +6,7 @@
 #include <fstream>
 
 #include "aliyun_driver.h"
+#include "onedrive_driver.h"
 #include "cJSON.h"
 
 namespace fs = std::filesystem;
@@ -59,6 +60,8 @@ std::shared_ptr<IMountDriver> CreateMountDriver(const std::string& driver,
     error.clear();
     if(driver == "aliyun")
         return CAliyunDrive::Create(config, net, error);
+    if(driver == "onedrive")
+        return COneDriveDriver::Create(config, net, error);
     error = "不支持的驱动: " + driver;
     return nullptr;
 }

@@ -3,6 +3,7 @@ add_library(linas_mount STATIC
     cloud_http.cpp
     ftp_driver.cpp
     local_driver.cpp
+    onedrive_driver.cpp
     mount_manager.cpp
     mount_util.cpp
     webdav_driver.cpp)

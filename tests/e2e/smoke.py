@@ -503,6 +503,215 @@ class MockAliyunDrive:
             pass
 
 
+class MockOneDrive:
+    """最小 OneDrive Graph 模拟（v1.0/me/drive）：列表/下载(Range)/上传/
+    createUploadSession/建目录/删除/PATCH 改名或移动。"""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.nodes = {
+            "/": {"folder": True, "data": b""},
+            "/docs": {"folder": True, "data": b""},
+            "/docs/readme.txt": {"folder": False, "data": b"hello\n"},
+            "/pic.jpg": {"folder": False,
+                         "data": bytes.fromhex("ffd8ffe000104a4649460001") + b"x" * 64},
+        }
+
+    def _children(self, folder):
+        prefix = "/" if folder == "/" else folder + "/"
+        out = []
+        for path, node in self.nodes.items():
+            if path == folder or not path.startswith(prefix):
+                continue
+            rest = path[len(prefix):]
+            if "/" in rest:
+                continue
+            out.append({"id": path, "name": rest,
+                        "size": 0 if node["folder"] else len(node["data"]),
+                        "lastModifiedDateTime": "2026-01-02T03:04:05Z",
+                        "folder": {} if node["folder"] else None,
+                        "file": None if node["folder"] else {}})
+        return out
+
+    def _item(self, path):
+        node = self.nodes.get(path)
+        if node is None:
+            return None
+        name = path.rsplit("/", 1)[-1] or "/"
+        item = {"id": path, "name": name,
+                "size": 0 if node["folder"] else len(node["data"]),
+                "lastModifiedDateTime": "2026-01-02T03:04:05Z",
+                "folder": {} if node["folder"] else None,
+                "file": None if node["folder"] else {}}
+        if not node["folder"]:
+            item["@microsoft.graph.downloadUrl"] = self.base + "/dl" + path
+        return item
+
+    def start(self):
+        import json
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            server_version = "MockOneDrive/1.0"
+
+            def log_message(self, *args):
+                pass
+
+            def _send(self, body=b"", status=200, ctype="application/json", extra=None):
+                if isinstance(body, (dict, list)):
+                    body = json.dumps(body).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                for k, v in (extra or {}).items():
+                    self.send_header(k, v)
+                self.end_headers()
+                try:
+                    self.wfile.write(body)
+                except Exception:
+                    pass
+
+            def _item_path(self):
+                path = self.path.split("?")[0]
+                prefix = "/v1.0/me/drive/root:"
+                if not path.startswith(prefix):
+                    return None
+                rest = path[len(prefix):]
+                if rest.endswith(":/content"):
+                    rest = rest[:-len(":/content")]
+                elif rest.endswith(":/children"):
+                    rest = rest[:-len(":/children")]
+                elif rest.endswith(":/createUploadSession"):
+                    rest = rest[:-len(":/createUploadSession")]
+                elif rest.endswith(":"):
+                    rest = rest[:-1]
+                rest = urllib.parse.unquote(rest)
+                return rest if rest else "/"
+
+            def do_POST(self):
+                path = self.path.split("?")[0]
+                n = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(n) if n else b""
+                if path.endswith("/oauth/token"):
+                    return self._send({"access_token": "mock-od",
+                                       "refresh_token": "mock-od-refresh",
+                                       "expires_in": 3600})
+                if not (self.headers.get("Authorization") or "").startswith("Bearer "):
+                    return self._send({"error": "unauthorized"}, 401)
+                try:
+                    body = json.loads(raw.decode("utf-8") or "{}")
+                except Exception:
+                    body = {}
+                if path == "/v1.0/me/drive/root/children" \
+                   or path.endswith(":/children"):
+                    parent = "/" if path == "/v1.0/me/drive/root/children" \
+                             else self._item_path()
+                    name = body.get("name") or ""
+                    target = (parent.rstrip("/") + "/" + name) if parent != "/" \
+                             else "/" + name
+                    with outer.lock:
+                        outer.nodes[target] = {"folder": "folder" in body, "data": b""}
+                    return self._send(outer._item(target), 201)
+                if path.endswith(":/createUploadSession"):
+                    return self._send({"uploadUrl": outer.base + "/upload"})
+                return self._send({}, 200)
+
+            def do_GET(self):
+                path = self.path.split("?")[0]
+                if path.startswith("/dl/"):
+                    npath = "/" + urllib.parse.unquote(path[len("/dl/"):]).lstrip("/")
+                    with outer.lock:
+                        node = outer.nodes.get(npath)
+                    if node is None:
+                        return self._send({"error": "not found"}, 404)
+                    data = node["data"]
+                    rng = self.headers.get("Range")
+                    if rng and rng.startswith("bytes="):
+                        a, _, b = rng[6:].partition("-")
+                        start = int(a or 0)
+                        end = int(b) if b else len(data) - 1
+                        end = min(end, len(data) - 1)
+                        return self._send(data[start:end + 1], 206,
+                                          "application/octet-stream",
+                                          {"Content-Range": "bytes %d-%d/%d"
+                                           % (start, end, len(data))})
+                    return self._send(data, 200, "application/octet-stream")
+                if not (self.headers.get("Authorization") or "").startswith("Bearer "):
+                    return self._send({"error": "unauthorized"}, 401)
+                if path == "/v1.0/me/drive/root/children":
+                    return self._send({"value": outer._children("/")})
+                if path.endswith(":/children"):
+                    parent = self._item_path()
+                    return self._send({"value": outer._children(parent)})
+                item = None
+                ipath = self._item_path()
+                if ipath is not None:
+                    with outer.lock:
+                        item = outer._item(ipath)
+                if item is None:
+                    return self._send({"error": "not found"}, 404)
+                return self._send(item)
+
+            def do_PUT(self):
+                path = self.path.split("?")[0]
+                n = int(self.headers.get("Content-Length") or 0)
+                data = self.rfile.read(n) if n else b""
+                if path.startswith("/upload"):
+                    npath = urllib.parse.unquote(self.headers.get("X-Mock-Path") or "")
+                    return self._send({}, 200)
+                ipath = self._item_path()
+                if ipath is None:
+                    return self._send({"error": "not found"}, 404)
+                with outer.lock:
+                    outer.nodes[ipath] = {"folder": False, "data": data}
+                return self._send(outer._item(ipath), 201)
+
+            def do_DELETE(self):
+                ipath = self._item_path()
+                with outer.lock:
+                    for p in list(outer.nodes):
+                        if p == ipath or p.startswith(ipath + "/"):
+                            outer.nodes.pop(p, None)
+                return self._send({}, 204)
+
+            def do_PATCH(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(n) if n else b"{}"
+                try:
+                    body = json.loads(raw.decode("utf-8") or "{}")
+                except Exception:
+                    body = {}
+                ipath = self._item_path()
+                with outer.lock:
+                    node = outer.nodes.pop(ipath, None)
+                    if node is None:
+                        return self._send({"error": "not found"}, 404)
+                    parent = body.get("parentReference", {}).get("id") or \
+                             (ipath.rsplit("/", 1)[0] or "/")
+                    name = body.get("name") or ipath.rsplit("/", 1)[-1]
+                    target = (parent.rstrip("/") + "/" + name) if parent != "/" \
+                             else "/" + name
+                    outer.nodes[target] = node
+                return self._send(outer._item(target), 200)
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd.daemon_threads = True
+        self.port = self.httpd.server_address[1]
+        self.base = "http://127.0.0.1:%d" % self.port
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+        return self
+
+    def stop(self):
+        try:
+            self.httpd.shutdown()
+            self.httpd.server_close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def mp4_top_boxes(data):
     """解析 MP4 顶层 box：返回 [(类型, 起始, 长度)]"""
     import struct
@@ -3083,6 +3292,50 @@ def main():
                       "阿里云盘删除")
         finally:
             aliyun_mock.stop()
+
+        # OneDrive 驱动（Graph 模拟）
+        onedrive_mock = MockOneDrive().start()
+        try:
+            ok_od, od_mount = create_mount(
+                "OneDrive", "/od", "onedrive",
+                {"refreshToken": "mock-od-refresh", "clientId": "cid",
+                 "clientSecret": "csecret",
+                 "apiBase": onedrive_mock.base + "/v1.0",
+                 "oauthBase": onedrive_mock.base + "/oauth"}, readonly=0)
+            check(ok_od and od_mount is not None, "新增 OneDrive 挂载")
+            if od_mount:
+                oid = od_mount["id"]
+                code, body, _ = http("GET", base + "/api/mounts/list?mount=%d&path=/" % oid,
+                                     token=token)
+                names = [e["name"] for e in json.loads(body).get("entries", [])]
+                check(code == 200 and "docs" in names and "pic.jpg" in names,
+                      "浏览 OneDrive 根目录（%s）" % (names[:4],))
+                code, body, _ = http("GET", base + "/api/mounts/list?mount=%d&path=/docs"
+                                     % oid, token=token)
+                names = [e["name"] for e in json.loads(body).get("entries", [])]
+                check(code == 200 and "readme.txt" in names, "浏览 OneDrive 子目录")
+                check(http("GET", base + "/api/mounts/download?mount=%d&path=/docs/readme.txt"
+                           % oid, token=token, raw=True)[1] == b"hello\n",
+                      "下载 OneDrive 文件")
+                code, _, _ = http("PUT", base + "/api/mounts/upload?mount=%d&path=/up.txt"
+                                  % oid, data=b"od-upload", token=token,
+                                  headers={"Content-Type": "application/octet-stream"})
+                check(code == 201, "上传到 OneDrive")
+                check(http("GET", base + "/api/mounts/download?mount=%d&path=/up.txt"
+                           % oid, token=token, raw=True)[1] == b"od-upload",
+                      "OneDrive 上传后可下载")
+                check(http("POST", base + "/api/mounts/mkdir", token=token,
+                           data={"mount": oid, "path": "/newdir"})[0] == 201,
+                      "OneDrive 建目录")
+                check(http("POST", base + "/api/mounts/rename", token=token,
+                           data={"mount": oid, "path": "/up.txt",
+                                 "newName": "renamed.txt"})[0] == 200,
+                      "OneDrive 重命名")
+                check(http("POST", base + "/api/mounts/delete", token=token,
+                           data={"mount": oid, "path": "/renamed.txt"})[0] == 200,
+                      "OneDrive 删除")
+        finally:
+            onedrive_mock.stop()
 
         # 清理挂载
         for mid in mount_ids:
