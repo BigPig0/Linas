@@ -850,7 +850,10 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   新增「存储」页签：挂载选择、目录导航、下载（Range/ticket）、上传、新建目录、
   重命名、删除、同挂载内复制；管理员设置弹窗按驱动动态生成配置表单
   （local root / webdav url+账号+子目录 / ftp host+port+账号+FTPS）。
-- **限制（首期）**：单文件上传 ≤512MB、复制 ≤1GB；跨挂载移动/目录复制暂未实现；
+- **分享链接**：挂载文件可创建免登录链接（`/s/m/<token>`），支持密码、过期时间、
+  最大下载次数；创建者或管理员可删除；下载走与登录接口相同的 Range 分块泵。
+- **跨挂载复制/移动**：读源→写目标→（移动时）删源，≤1GB；UI 支持「挂载ID:路径」。
+- **限制（首期）**：单文件上传 ≤512MB、复制/移动 ≤1GB；目录复制暂未实现；
   云盘驱动支持阿里云盘、OneDrive、Google Drive、百度网盘；另支持 WebDAV/FTP/SFTP/SMB 与 S3 对象存储挂载。
 - **私有目录保护**：`<根>/.users` 私有空间在 FTP/WebDAV/SFTP/SMB 等共享协议中
   统一隐藏并拒绝访问（只经网盘/相册 API 暴露）。

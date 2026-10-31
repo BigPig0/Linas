@@ -13,6 +13,19 @@ namespace linas {
 
 class CApplication;
 
+/** 挂载分享链接（免登录下载）。 */
+struct MountLink {
+    std::string token;
+    int         mountId = 0;
+    std::string path;          // 驱动内路径
+    std::string password;      // 空 = 无密码
+    int64_t     expireAt = 0;  // unix 秒；0 = 永久
+    int         maxDownloads = 0;   // 0 = 不限
+    int         downloads = 0;
+    std::string createdBy;
+    int64_t     createdAt = 0;
+};
+
 /**
  * 存储挂载模块（参考 OpenList 的 storage/VFS 分层）：
  *   driver（local/webdav/ftp…）→ mount（挂载到虚拟路径）→ 统一文件操作。
@@ -61,6 +74,15 @@ public:
     void Transfer(int srcMountId, const std::string& from,
                   int dstMountId, const std::string& to, bool move,
                   std::function<void(bool, const std::string&)> cb);
+
+    /*---------- 分享链接 ----------*/
+    bool CreateLink(MountLink& link, std::string& error);
+    bool ListLinks(const std::string& user, bool admin, std::vector<MountLink>& out);
+    bool RemoveLink(const std::string& token, const std::string& user, bool admin,
+                    std::string& error);
+    /** 解析链接（校验密码/过期/次数），成功时 downloads++ */
+    bool ResolveLink(const std::string& token, const std::string& password,
+                     MountLink& out, std::string& error);
 
 private:
     bool InitSchema();

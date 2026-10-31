@@ -9,6 +9,7 @@
 #include "local_driver.h"
 #include "log.h"
 #include "module_registry.h"
+#include "random.h"
 #include "schema.h"
 #include "sql.h"
 #include "webdav_driver.h"
@@ -62,7 +63,7 @@ void CMountManager::Close() {
 
 bool CMountManager::InitSchema() {
     const SqlDialect sql = DialectOf(m_db);
-    return m_db.Execute(
+    bool ok = m_db.Execute(
         "CREATE TABLE IF NOT EXISTS storage_mounts ("
         "  id         " + std::string(sql.AutoIncrementPk()) + ","
         "  name       VARCHAR(128),"
@@ -73,6 +74,19 @@ bool CMountManager::InitSchema() {
         "  enabled    INTEGER DEFAULT 1,"
         "  sort       INTEGER DEFAULT 0"
         ");");
+    ok = ok && m_db.Execute(
+        "CREATE TABLE IF NOT EXISTS mount_links ("
+        "  token         VARCHAR(64) PRIMARY KEY,"
+        "  mount_id      INTEGER,"
+        "  path          VARCHAR(2048),"
+        "  password      VARCHAR(128),"
+        "  expire_at     BIGINT,"
+        "  max_downloads INTEGER,"
+        "  downloads     INTEGER DEFAULT 0,"
+        "  created_by    VARCHAR(128),"
+        "  created_at    BIGINT"
+        ");");
+    return ok;
 }
 
 std::vector<MountInfo> CMountManager::ListMounts() {
@@ -375,6 +389,114 @@ void CMountManager::Transfer(int srcMountId, const std::string& from,
             });
         });
     });
+}
+
+bool CMountManager::CreateLink(MountLink& link, std::string& error) {
+    error.clear();
+    MountInfo mount;
+    std::string driverPath;
+    if(!Resolve(link.mountId, link.path, mount, driverPath, error))
+        return false;
+    link.path = driverPath;
+    if(link.token.empty())
+        link.token = CryptoRandomHex(16);
+    link.createdAt = static_cast<int64_t>(std::time(nullptr));
+    if(!m_db.Execute(
+           "INSERT INTO mount_links(token,mount_id,path,password,expire_at,"
+           "max_downloads,downloads,created_by,created_at) VALUES('"
+           + Escape(link.token) + "'," + std::to_string(link.mountId) + ",'"
+           + Escape(link.path) + "','" + Escape(link.password) + "',"
+           + std::to_string(link.expireAt) + "," + std::to_string(link.maxDownloads)
+           + ",0,'" + Escape(link.createdBy) + "'," + std::to_string(link.createdAt)
+           + ");")) {
+        error = "写入数据库失败";
+        return false;
+    }
+    return true;
+}
+
+bool CMountManager::ListLinks(const std::string& user, bool admin,
+                              std::vector<MountLink>& out) {
+    out.clear();
+    std::string sql = "SELECT token,mount_id,path,password,expire_at,max_downloads,"
+                      "downloads,created_by,created_at FROM mount_links";
+    if(!admin)
+        sql += " WHERE created_by='" + Escape(user) + "'";
+    sql += " ORDER BY created_at DESC;";
+    auto r = m_db.Query(sql);
+    if(r == nullptr)
+        return false;
+    while(r->Next()) {
+        MountLink link;
+        link.token = r->GetString(1);
+        link.mountId = r->GetInt(2);
+        link.path = r->GetString(3);
+        link.password = r->GetString(4);
+        link.expireAt = r->GetInt64(5);
+        link.maxDownloads = r->GetInt(6);
+        link.downloads = r->GetInt(7);
+        link.createdBy = r->GetString(8);
+        link.createdAt = r->GetInt64(9);
+        out.push_back(std::move(link));
+    }
+    return true;
+}
+
+bool CMountManager::RemoveLink(const std::string& token, const std::string& user,
+                               bool admin, std::string& error) {
+    error.clear();
+    if(token.empty()) {
+        error = "缺少 token";
+        return false;
+    }
+    if(!admin) {
+        auto r = m_db.Query("SELECT created_by FROM mount_links WHERE token='"
+                            + Escape(token) + "';");
+        if(r == nullptr || !r->Next() || r->GetString(1) != user) {
+            error = "链接不存在或无权删除";
+            return false;
+        }
+    }
+    m_db.Execute("DELETE FROM mount_links WHERE token='" + Escape(token) + "';");
+    return true;
+}
+
+bool CMountManager::ResolveLink(const std::string& token, const std::string& password,
+                                MountLink& out, std::string& error) {
+    error.clear();
+    auto r = m_db.Query("SELECT token,mount_id,path,password,expire_at,max_downloads,"
+                        "downloads,created_by,created_at FROM mount_links WHERE token='"
+                        + Escape(token) + "';");
+    if(r == nullptr || !r->Next()) {
+        error = "链接不存在";
+        return false;
+    }
+    out.token = r->GetString(1);
+    out.mountId = r->GetInt(2);
+    out.path = r->GetString(3);
+    out.password = r->GetString(4);
+    out.expireAt = r->GetInt64(5);
+    out.maxDownloads = r->GetInt(6);
+    out.downloads = r->GetInt(7);
+    out.createdBy = r->GetString(8);
+    out.createdAt = r->GetInt64(9);
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    if(out.expireAt > 0 && now > out.expireAt) {
+        error = "链接已过期";
+        return false;
+    }
+    if(out.maxDownloads > 0 && out.downloads >= out.maxDownloads) {
+        error = "链接下载次数已用完";
+        return false;
+    }
+    if(!out.password.empty() && out.password != password) {
+        error = "密码错误";
+        return false;
+    }
+    m_db.Execute("UPDATE mount_links SET downloads=downloads+1 WHERE token='"
+                 + Escape(token) + "';");
+    out.downloads++;
+    return true;
 }
 
 void CMountManager::CopyFile(int mountId, const std::string& from, const std::string& to,

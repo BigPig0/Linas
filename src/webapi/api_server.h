@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "auth_manager.h"
+#include "i_driver.h"
 #include "backup_manager.h"
 #include "geo_index.h"
 #include "share_links.h"
@@ -111,6 +112,13 @@ private:
     /** 挂载上传：请求头阶段接管请求体（临时文件），完成后由 HandleMounts 落位。 */
     bool HandleMountUploadHeaders(uvNetPlus::Http::CHttpMsg& msg,
                                   uvNetPlus::Http::CHttpResponse& response);
+    /** 挂载文件下载（Range/分块泵），HandleMounts 与公开链接共用。 */
+    void ServeMountFile(const MountInfo& mount, const std::string& driverPath,
+                        const uvNetPlus::Http::CHttpMsg& msg,
+                        uvNetPlus::Http::CHttpResponse& response);
+    /** 公开挂载分享链接：/s/m/<token>?password=&... */
+    void HandleMountPublicLink(const uvNetPlus::Http::CHttpMsg& msg,
+                               uvNetPlus::Http::CHttpResponse& response);
 
     /** 系统状态：版本/运行时长/模块/配置摘要/服务端口（仅管理员）。 */
     void HandleSystem(uvNetPlus::Http::CHttpResponse& response);

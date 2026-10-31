@@ -318,124 +318,10 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             SendError(response, 404, error.c_str());
             return;
         }
-        auto driver = manager->DriverFor(mount, error);
-        if(driver == nullptr) {
-            SendError(response, 502, error.c_str());
-            return;
-        }
-        const std::string rangeHeader = GetHeader(msg, "Range");
-        const std::string name = fs::path(rel).filename().string();
-        response.async = true;
-        auto pump = std::make_shared<DownloadPump>();
-        pump->manager = manager;
-        pump->driver = driver;
-        pump->path = driverPath;
-        pump->response = &response;
-        driver->Stat(driverPath, [pump, rangeHeader, name, responsePtr = &response](
-                                     bool ok, const MountEntry& st, const std::string& err) {
-            if(!ok) {
-                SendError(*responsePtr, 404, err.c_str());
-                return;
-            }
-            if(st.isDir) {
-                SendError(*responsePtr, 400, "is a directory");
-                return;
-            }
-            uint64_t start = 0;
-            uint64_t end = st.size > 0 ? st.size - 1 : 0;
-            bool partial = false;
-            if(!rangeHeader.empty() && rangeHeader.rfind("bytes=", 0) == 0
-               && rangeHeader.find(',') == std::string::npos) {
-                const std::string spec = rangeHeader.substr(6);
-                const size_t dash = spec.find('-');
-                if(dash != std::string::npos) {
-                    const std::string first = spec.substr(0, dash);
-                    const std::string last = spec.substr(dash + 1);
-                    if(first.empty()) {
-                        const uint64_t suffix = std::strtoull(last.c_str(), nullptr, 10);
-                        if(suffix > 0) {
-                            start = suffix >= st.size ? 0 : st.size - suffix;
-                            partial = true;
-                        }
-                    } else {
-                        start = std::strtoull(first.c_str(), nullptr, 10);
-                        if(!last.empty()) {
-                            end = std::strtoull(last.c_str(), nullptr, 10);
-                            if(end >= st.size && st.size > 0)
-                                end = st.size - 1;
-                        }
-                        partial = true;
-                    }
-                    if(st.size == 0 || start >= st.size || start > end) {
-                        std::string head = "Content-Range: bytes */" + std::to_string(st.size)
-                                           + "\r\nContent-Length: 0\r\n"
-                                           + SecurityHeaders();
-                        responsePtr->statusCode = 416;
-                        responsePtr->WriteHead(416, "Range Not Satisfiable", head);
-                        responsePtr->End();
-                        return;
-                    }
-                }
-            }
-            pump->offset = start;
-            pump->end = end;
-            const uint64_t length = st.size == 0 ? 0 : (end - start + 1);
-            std::string head;
-            head += "Content-Type: application/octet-stream\r\n";
-            head += "Content-Length: " + std::to_string(length) + "\r\n";
-            head += "Accept-Ranges: bytes\r\n";
-            head += "Content-Disposition: attachment; filename=\"" + name + "\"\r\n";
-            head += SecurityHeaders();
-            if(partial)
-                head += "Content-Range: bytes " + std::to_string(start) + "-"
-                        + std::to_string(end) + "/" + std::to_string(st.size) + "\r\n";
-            const int status = partial ? 206 : 200;
-            responsePtr->statusCode = status;
-            responsePtr->WriteHead(status, partial ? "Partial Content" : "", head);
-            if(length == 0) {
-                responsePtr->End();
-                return;
-            }
-            responsePtr->OnClose = [pump](uvNetPlus::Http::CHttpResponse&) {
-                pump->cancelled = true;
-            };
-            struct PumpState {
-                std::shared_ptr<DownloadPump> pump;
-            };
-            auto state = std::make_shared<PumpState>();
-            state->pump = pump;
-            auto step = std::make_shared<std::function<void()>>();
-            *step = [pump, state, step]() {
-                if(pump->cancelled || pump->offset > pump->end) {
-                    if(!pump->cancelled)
-                        pump->response->End();
-                    return;
-                }
-                const uint64_t chunk = std::min<uint64_t>(pump->end - pump->offset + 1,
-                                                          1024 * 1024);
-                pump->driver->ReadRange(pump->path, pump->offset, chunk,
-                    [pump, step](bool ok, const std::string& data, const std::string& err) {
-                    if(pump->cancelled)
-                        return;
-                    if(!ok) {
-                        LINAS_WARN("挂载下载失败: %s（%s）", pump->path.c_str(), err.c_str());
-                        pump->response->End();
-                        return;
-                    }
-                    if(!data.empty())
-                        pump->response->Write(data);
-                    pump->offset += data.size();
-                    if(data.empty()) {          // 远端提前结束
-                        pump->response->End();
-                        return;
-                    }
-                    (*step)();
-                });
-            };
-            (*step)();
-        });
+        ServeMountFile(mount, driverPath, msg, response);
         return;
     }
+
     if(path == "/api/mounts/mkdir" && msg.method == METHOD::POST) {
         const int id = static_cast<int>(JsonUint(msg.content, "mount"));
         const std::string rel = JsonString(msg.content, "path");
@@ -547,6 +433,62 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         return;
     }
 
+    if(path == "/api/mounts/links" && msg.method == METHOD::POST) {
+        MountLink link;
+        link.mountId = static_cast<int>(JsonUint(msg.content, "mount"));
+        link.path = JsonString(msg.content, "path");
+        link.password = JsonString(msg.content, "password");
+        const int expireSec = static_cast<int>(JsonUint(msg.content, "expireSec"));
+        link.expireAt = expireSec > 0
+                            ? static_cast<int64_t>(std::time(nullptr)) + expireSec : 0;
+        link.maxDownloads = static_cast<int>(JsonUint(msg.content, "maxDownloads"));
+        link.createdBy = m_currentUser;
+        std::string error;
+        if(!manager->CreateLink(link, error)) {
+            SendError(response, 400, error.c_str());
+            return;
+        }
+        AuditAdmin("mount.share", link.path, true, link.token);
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddStringToObject(root, "token", link.token.c_str());
+        const std::string url = "/s/m/" + link.token;
+        cJSON_AddStringToObject(root, "url", url.c_str());
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+    if(path == "/api/mounts/links" && msg.method == METHOD::GET) {
+        std::vector<MountLink> links;
+        manager->ListLinks(m_currentUser, m_currentRole == "admin", links);
+        cJSON* root = cJSON_CreateArray();
+        for(const auto& link : links) {
+            cJSON* item = cJSON_CreateObject();
+            cJSON_AddStringToObject(item, "token", link.token.c_str());
+            cJSON_AddNumberToObject(item, "mount", link.mountId);
+            cJSON_AddStringToObject(item, "path", link.path.c_str());
+            cJSON_AddNumberToObject(item, "expireAt", static_cast<double>(link.expireAt));
+            cJSON_AddNumberToObject(item, "maxDownloads", link.maxDownloads);
+            cJSON_AddNumberToObject(item, "downloads", link.downloads);
+            cJSON_AddStringToObject(item, "createdBy", link.createdBy.c_str());
+            const std::string url = "/s/m/" + link.token;
+            cJSON_AddStringToObject(item, "url", url.c_str());
+            cJSON_AddItemToArray(root, item);
+        }
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+    if(path == "/api/mounts/links" && msg.method == METHOD::DEL) {
+        const std::string token = UrlDecode(QueryValue(query, "token"));
+        std::string error;
+        if(!manager->RemoveLink(token, m_currentUser, m_currentRole == "admin", error)) {
+            SendError(response, 403, error.c_str());
+            return;
+        }
+        SendOk(response, 200, "removed");
+        return;
+    }
+
     // 上传完成：请求体已写入临时文件
     if(path == "/api/mounts/upload" && msg.bodyStreamed) {
         auto it = m_mountUploads.find(&msg);
@@ -605,6 +547,164 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
     }
 
     SendError(response, 404, "not found");
+}
+
+
+void CApiServer::ServeMountFile(const MountInfo& mount, const std::string& driverPath,
+                                const uvNetPlus::Http::CHttpMsg& msg,
+                                uvNetPlus::Http::CHttpResponse& response) {
+    auto* manager = dynamic_cast<CMountManager*>(m_app->FindModule("mount"));
+    if(manager == nullptr) {
+        SendError(response, 503, "mount module not available");
+        return;
+    }
+    std::string error;
+    auto driver = manager->DriverFor(mount, error);
+    if(driver == nullptr) {
+        SendError(response, 502, error.c_str());
+        return;
+    }
+    const std::string rangeHeader = GetHeader(msg, "Range");
+    const std::string name = fs::path(driverPath).filename().string();
+    response.async = true;
+    auto pump = std::make_shared<DownloadPump>();
+    pump->manager = manager;
+    pump->driver = driver;
+    pump->path = driverPath;
+    pump->response = &response;
+    driver->Stat(driverPath, [pump, rangeHeader, name, responsePtr = &response](
+                                 bool ok, const MountEntry& st, const std::string& err) {
+        if(!ok) {
+            SendError(*responsePtr, 404, err.c_str());
+            return;
+        }
+        if(st.isDir) {
+            SendError(*responsePtr, 400, "is a directory");
+            return;
+        }
+        uint64_t start = 0;
+        uint64_t end = st.size > 0 ? st.size - 1 : 0;
+        bool partial = false;
+        if(!rangeHeader.empty() && rangeHeader.rfind("bytes=", 0) == 0
+           && rangeHeader.find(',') == std::string::npos) {
+            const std::string spec = rangeHeader.substr(6);
+            const size_t dash = spec.find('-');
+            if(dash != std::string::npos) {
+                const std::string first = spec.substr(0, dash);
+                const std::string last = spec.substr(dash + 1);
+                if(first.empty()) {
+                    const uint64_t suffix = std::strtoull(last.c_str(), nullptr, 10);
+                    if(suffix > 0) {
+                        start = suffix >= st.size ? 0 : st.size - suffix;
+                        partial = true;
+                    }
+                } else {
+                    start = std::strtoull(first.c_str(), nullptr, 10);
+                    if(!last.empty()) {
+                        end = std::strtoull(last.c_str(), nullptr, 10);
+                        if(end >= st.size && st.size > 0)
+                            end = st.size - 1;
+                    }
+                    partial = true;
+                }
+                if(st.size == 0 || start >= st.size || start > end) {
+                    std::string head = "Content-Range: bytes */" + std::to_string(st.size)
+                                       + "\r\nContent-Length: 0\r\n"
+                                       + SecurityHeaders();
+                    responsePtr->statusCode = 416;
+                    responsePtr->WriteHead(416, "Range Not Satisfiable", head);
+                    responsePtr->End();
+                    return;
+                }
+            }
+        }
+        pump->offset = start;
+        pump->end = end;
+        const uint64_t length = st.size == 0 ? 0 : (end - start + 1);
+        std::string head;
+        head += "Content-Type: application/octet-stream\r\n";
+        head += "Content-Length: " + std::to_string(length) + "\r\n";
+        head += "Accept-Ranges: bytes\r\n";
+        head += "Content-Disposition: attachment; filename=\"" + name + "\"\r\n";
+        head += SecurityHeaders();
+        if(partial)
+            head += "Content-Range: bytes " + std::to_string(start) + "-"
+                    + std::to_string(end) + "/" + std::to_string(st.size) + "\r\n";
+        const int status = partial ? 206 : 200;
+        responsePtr->statusCode = status;
+        responsePtr->WriteHead(status, partial ? "Partial Content" : "", head);
+        if(length == 0) {
+            responsePtr->End();
+            return;
+        }
+        responsePtr->OnClose = [pump](uvNetPlus::Http::CHttpResponse&) {
+            pump->cancelled = true;
+        };
+        auto step = std::make_shared<std::function<void()>>();
+        *step = [pump, step]() {
+            if(pump->cancelled || pump->offset > pump->end) {
+                if(!pump->cancelled)
+                    pump->response->End();
+                return;
+            }
+            const uint64_t chunk = std::min<uint64_t>(pump->end - pump->offset + 1,
+                                                      1024 * 1024);
+            pump->driver->ReadRange(pump->path, pump->offset, chunk,
+                [pump, step](bool ok, const std::string& data, const std::string& err) {
+                if(pump->cancelled)
+                    return;
+                if(!ok) {
+                    LINAS_WARN("挂载下载失败: %s（%s）", pump->path.c_str(), err.c_str());
+                    pump->response->End();
+                    return;
+                }
+                if(!data.empty())
+                    pump->response->Write(data);
+                pump->offset += data.size();
+                if(data.empty()) {
+                    pump->response->End();
+                    return;
+                }
+                (*step)();
+            });
+        };
+        (*step)();
+    });
+}
+
+void CApiServer::HandleMountPublicLink(const uvNetPlus::Http::CHttpMsg& msg,
+                                       uvNetPlus::Http::CHttpResponse& response) {
+    std::string raw = msg.path;
+    std::string query;
+    const size_t q = raw.find('?');
+    if(q != std::string::npos) {
+        query = raw.substr(q + 1);
+        raw = raw.substr(0, q);
+    }
+    const std::string prefix = "/s/m/";
+    if(raw.rfind(prefix, 0) != 0) {
+        SendError(response, 404, "not found");
+        return;
+    }
+    const std::string token = UrlDecode(raw.substr(prefix.size()));
+    const std::string password = UrlDecode(QueryValue(query, "password"));
+    auto* manager = dynamic_cast<CMountManager*>(m_app->FindModule("mount"));
+    if(manager == nullptr) {
+        SendError(response, 503, "mount module not available");
+        return;
+    }
+    MountLink link;
+    std::string error;
+    if(!manager->ResolveLink(token, password, link, error)) {
+        SendError(response, 403, error.c_str());
+        return;
+    }
+    MountInfo mount;
+    if(!manager->GetMount(link.mountId, mount)) {
+        SendError(response, 404, "挂载不存在");
+        return;
+    }
+    ServeMountFile(mount, link.path, msg, response);
 }
 
 } // namespace linas
