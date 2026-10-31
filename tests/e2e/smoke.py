@@ -712,6 +712,266 @@ class MockOneDrive:
             pass
 
 
+class MockGoogleDrive:
+    """最小 Google Drive v3 模拟：OAuth/查询/下载(Range)/multipart 上传/
+    建目录/删除/PATCH 改名与移动。"""
+
+    FOLDER = "application/vnd.google-apps.folder"
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.nodes = {
+            "root": {"name": "root", "mime": self.FOLDER, "parent": "", "data": b""},
+            "g-docs": {"name": "docs", "mime": self.FOLDER, "parent": "root",
+                       "data": b""},
+            "g-readme": {"name": "readme.txt", "mime": "text/plain",
+                         "parent": "g-docs", "data": b"hello\n"},
+            "g-pic": {"name": "pic.jpg", "mime": "image/jpeg", "parent": "root",
+                      "data": bytes.fromhex("ffd8ffe000104a4649460001") + b"x" * 64},
+        }
+        self.next_id = 100
+
+    def _new_id(self):
+        with self.lock:
+            self.next_id += 1
+            return "g-%d" % self.next_id
+
+    def _item(self, nid):
+        n = self.nodes.get(nid)
+        if n is None:
+            return None
+        item = {"id": nid, "name": n["name"], "mimeType": n["mime"],
+                "modifiedTime": "2026-01-02T03:04:05Z"}
+        if n["mime"] != self.FOLDER:
+            item["size"] = str(len(n["data"]))
+        return item
+
+    def start(self):
+        import json
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            server_version = "MockGoogle/1.0"
+
+            def log_message(self, *args):
+                pass
+
+            def _send(self, body=b"", status=200, ctype="application/json", extra=None):
+                if isinstance(body, (dict, list)):
+                    body = json.dumps(body).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                for k, v in (extra or {}).items():
+                    self.send_header(k, v)
+                self.end_headers()
+                try:
+                    self.wfile.write(body)
+                except Exception:
+                    pass
+
+            def _json_body(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(n) if n else b"{}"
+                try:
+                    return json.loads(raw.decode("utf-8") or "{}")
+                except Exception:
+                    return {}
+
+            def do_GET(self):
+                parsed = urllib.parse.urlparse(self.path)
+                path = parsed.path
+                qs = urllib.parse.parse_qs(parsed.query)
+                if path.startswith("/dl/"):
+                    nid = path.rsplit("/", 1)[-1]
+                    with outer.lock:
+                        node = outer.nodes.get(nid)
+                    if node is None:
+                        return self._send({"error": "not found"}, 404)
+                    data = node["data"]
+                    rng = self.headers.get("Range")
+                    if rng and rng.startswith("bytes="):
+                        a, _, b = rng[6:].partition("-")
+                        start = int(a or 0)
+                        end = int(b) if b else len(data) - 1
+                        end = min(end, len(data) - 1)
+                        return self._send(data[start:end + 1], 206,
+                                          "application/octet-stream",
+                                          {"Content-Range": "bytes %d-%d/%d"
+                                           % (start, end, len(data))})
+                    return self._send(data, 200, "application/octet-stream")
+                if not (self.headers.get("Authorization") or "").startswith("Bearer "):
+                    return self._send({"error": "unauthorized"}, 401)
+                if path == "/drive/v3/files":
+                    q = (qs.get("q") or [""])[0]
+                    import re as _re
+                    name_m = _re.search(r"name='([^']*)'", q)
+                    parent_m = _re.search(r"'([^']+)' in parents", q)
+                    parent = parent_m.group(1) if parent_m else None
+                    name = name_m.group(1) if name_m else None
+                    with outer.lock:
+                        ids = []
+                        for nid, n in outer.nodes.items():
+                            if nid == "root":
+                                continue
+                            if parent and n["parent"] != parent:
+                                continue
+                            if name is not None and n["name"] != name:
+                                continue
+                            ids.append(nid)
+                        files = [outer._item(i) for i in ids]
+                    return self._send({"files": files})
+                if path.startswith("/drive/v3/files/"):
+                    nid = path.rsplit("/", 1)[-1]
+                    with outer.lock:
+                        node = outer.nodes.get(nid)
+                    if node is None:
+                        return self._send({"error": "not found"}, 404)
+                    if (qs.get("alt") or [""])[0] == "media":
+                        data = node["data"]
+                        rng = self.headers.get("Range")
+                        if rng and rng.startswith("bytes="):
+                            a, _, b = rng[6:].partition("-")
+                            start = int(a or 0)
+                            end = int(b) if b else len(data) - 1
+                            end = min(end, len(data) - 1)
+                            return self._send(data[start:end + 1], 206,
+                                              "application/octet-stream",
+                                              {"Content-Range": "bytes %d-%d/%d"
+                                               % (start, end, len(data))})
+                        return self._send(data, 200, "application/octet-stream")
+                    if "parents" in (qs.get("fields") or [""])[0]:
+                        return self._send({"parents": [node["parent"]]})
+                    return self._send(outer._item(nid))
+                return self._send({"error": "not found"}, 404)
+
+            def do_POST(self):
+                parsed = urllib.parse.urlparse(self.path)
+                path = parsed.path
+                if path == "/oauth/token":
+                    n = int(self.headers.get("Content-Length") or 0)
+                    if n:
+                        self.rfile.read(n)
+                    return self._send({"access_token": "mock-g",
+                                       "expires_in": 3600})
+                if path.startswith("/upload/drive/v3/files"):
+                    qs = urllib.parse.parse_qs(parsed.query)
+                    if (qs.get("uploadType") or [""])[0] == "resumable":
+                        body = self._json_body()
+                        nid = outer._new_id()
+                        with outer.lock:
+                            outer.nodes[nid] = {"name": body.get("name", "file"),
+                                                "mime": "application/octet-stream",
+                                                "parent": (body.get("parents") or ["root"])[0],
+                                                "data": b"", "session": True}
+                        return self._send({}, 200,
+                                          extra={"Location": outer.base +
+                                                 "/upload/session/" + nid,
+                                                 "X-Upload-Id": nid})
+                    # multipart
+                    n = int(self.headers.get("Content-Length") or 0)
+                    raw = self.rfile.read(n) if n else b""
+                    ctype = self.headers.get("Content-Type") or ""
+                    boundary = ctype.split("boundary=")[-1].encode()
+                    parts = raw.split(b"--" + boundary)
+                    meta = {}
+                    data = b""
+                    for part in parts:
+                        if b"Content-Type: application/json" in part:
+                            body = part.split(b"\r\n\r\n", 1)[-1].strip()
+                            try:
+                                meta = json.loads(body.decode("utf-8"))
+                            except Exception:
+                                meta = {}
+                        elif b"Content-Type: application/octet-stream" in part:
+                            data = part.split(b"\r\n\r\n", 1)[-1]
+                            if data.endswith(b"\r\n"):
+                                data = data[:-2]
+                    nid = outer._new_id()
+                    with outer.lock:
+                        outer.nodes[nid] = {"name": meta.get("name", "file"),
+                                            "mime": "application/octet-stream",
+                                            "parent": (meta.get("parents") or ["root"])[0],
+                                            "data": data}
+                    return self._send(outer._item(nid), 200)
+                if path == "/drive/v3/files":
+                    body = self._json_body()
+                    nid = outer._new_id()
+                    with outer.lock:
+                        outer.nodes[nid] = {"name": body.get("name", "dir"),
+                                            "mime": body.get("mimeType", outer.FOLDER),
+                                            "parent": (body.get("parents") or ["root"])[0],
+                                            "data": b""}
+                    return self._send(outer._item(nid), 200)
+                return self._send({"error": "not found"}, 404)
+
+            def do_PUT(self):
+                parsed = urllib.parse.urlparse(self.path)
+                path = parsed.path
+                n = int(self.headers.get("Content-Length") or 0)
+                data = self.rfile.read(n) if n else b""
+                if path.startswith("/upload/session/"):
+                    nid = path.rsplit("/", 1)[-1]
+                    with outer.lock:
+                        node = outer.nodes.get(nid)
+                        if node is not None:
+                            node["data"] += data
+                            item = outer._item(nid)
+                            rng = self.headers.get("Content-Range") or ""
+                            if rng and rng.split("/")[-1].isdigit():
+                                total = int(rng.split("/")[-1])
+                                if len(node["data"]) >= total:
+                                    node.pop("session", None)
+                                    return self._send(item, 200)
+                    return self._send({}, 308)
+                return self._send({"error": "not found"}, 404)
+
+            def do_DELETE(self):
+                path = urllib.parse.urlparse(self.path).path
+                if path.startswith("/drive/v3/files/"):
+                    nid = path.rsplit("/", 1)[-1]
+                    with outer.lock:
+                        for i in list(outer.nodes):
+                            if i == nid or outer.nodes[i]["parent"] == nid:
+                                outer.nodes.pop(i, None)
+                    return self._send({}, 204)
+                return self._send({"error": "not found"}, 404)
+
+            def do_PATCH(self):
+                parsed = urllib.parse.urlparse(self.path)
+                path = parsed.path
+                qs = urllib.parse.parse_qs(parsed.query)
+                nid = path.rsplit("/", 1)[-1]
+                body = self._json_body()
+                with outer.lock:
+                    node = outer.nodes.get(nid)
+                    if node is None:
+                        return self._send({"error": "not found"}, 404)
+                    if body.get("name"):
+                        node["name"] = body["name"]
+                    add = (qs.get("addParents") or [""])[0]
+                    if add:
+                        node["parent"] = add
+                return self._send(outer._item(nid), 200)
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd.daemon_threads = True
+        self.port = self.httpd.server_address[1]
+        self.base = "http://127.0.0.1:%d" % self.port
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+        return self
+
+    def stop(self):
+        try:
+            self.httpd.shutdown()
+            self.httpd.server_close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def mp4_top_boxes(data):
     """解析 MP4 顶层 box：返回 [(类型, 起始, 长度)]"""
     import struct
@@ -3336,6 +3596,51 @@ def main():
                       "OneDrive 删除")
         finally:
             onedrive_mock.stop()
+
+        # Google Drive 驱动（Drive v3 模拟）
+        google_mock = MockGoogleDrive().start()
+        try:
+            ok_gd, gd_mount = create_mount(
+                "GoogleDrive", "/gd", "google",
+                {"refreshToken": "mock-g-refresh", "clientId": "cid",
+                 "clientSecret": "csecret",
+                 "apiBase": google_mock.base + "/drive/v3",
+                 "uploadBase": google_mock.base + "/upload/drive/v3",
+                 "oauthBase": google_mock.base + "/oauth/token"}, readonly=0)
+            check(ok_gd and gd_mount is not None, "新增 Google Drive 挂载")
+            if gd_mount:
+                gid = gd_mount["id"]
+                code, body, _ = http("GET", base + "/api/mounts/list?mount=%d&path=/" % gid,
+                                     token=token)
+                names = [e["name"] for e in json.loads(body).get("entries", [])]
+                check(code == 200 and "docs" in names and "pic.jpg" in names,
+                      "浏览 Google Drive 根目录（%s）" % (names[:4],))
+                code, body, _ = http("GET", base + "/api/mounts/list?mount=%d&path=/docs"
+                                     % gid, token=token)
+                names = [e["name"] for e in json.loads(body).get("entries", [])]
+                check(code == 200 and "readme.txt" in names, "浏览 Google Drive 子目录")
+                check(http("GET", base + "/api/mounts/download?mount=%d&path=/docs/readme.txt"
+                           % gid, token=token, raw=True)[1] == b"hello\n",
+                      "下载 Google Drive 文件")
+                code, _, _ = http("PUT", base + "/api/mounts/upload?mount=%d&path=/up.txt"
+                                  % gid, data=b"gd-upload", token=token,
+                                  headers={"Content-Type": "application/octet-stream"})
+                check(code == 201, "上传到 Google Drive")
+                check(http("GET", base + "/api/mounts/download?mount=%d&path=/up.txt"
+                           % gid, token=token, raw=True)[1] == b"gd-upload",
+                      "Google Drive 上传后可下载")
+                check(http("POST", base + "/api/mounts/mkdir", token=token,
+                           data={"mount": gid, "path": "/newdir"})[0] == 201,
+                      "Google Drive 建目录")
+                check(http("POST", base + "/api/mounts/rename", token=token,
+                           data={"mount": gid, "path": "/up.txt",
+                                 "newName": "renamed.txt"})[0] == 200,
+                      "Google Drive 重命名")
+                check(http("POST", base + "/api/mounts/delete", token=token,
+                           data={"mount": gid, "path": "/renamed.txt"})[0] == 200,
+                      "Google Drive 删除")
+        finally:
+            google_mock.stop()
 
         # 清理挂载
         for mid in mount_ids:

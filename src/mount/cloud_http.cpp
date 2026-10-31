@@ -33,13 +33,15 @@ CCloudHttp::CCloudHttp(std::shared_ptr<uvNetPlus::Http::CHttpClient> client)
 
 void CCloudHttp::Request(const std::string& method, const std::string& url,
                          const std::string& body,
-                         const std::map<std::string, std::string>& headers, Cb cb) {
+                         const std::map<std::string, std::string>& headers, Cb cb,
+                         HeaderCb headerCb) {
     if(!m_client) {
         cb(false, 0, "", "HTTP 客户端不可用");
         return;
     }
     struct State {
         bool done = false;
+        bool headersSent = false;
     };
     auto st = std::make_shared<State>();
     auto finish = [cb, st](bool ok, int status, const std::string& data,
@@ -49,9 +51,9 @@ void CCloudHttp::Request(const std::string& method, const std::string& url,
         st->done = true;
         cb(ok, status, data, err);
     };
-    const bool hasBody = (method == "POST" || method == "PUT");
+    const bool hasBody = (method == "POST" || method == "PUT" || method == "PATCH");
     m_client->Request(url, std::any{},
-        [method, body, headers, hasBody, finish](
+        [method, body, headers, hasBody, finish, headerCb, st](
             uvNetPlus::Http::CHttpRequest& req, const std::any&, std::string_view err) {
             if(!err.empty()) {
                 finish(false, 0, "", std::string(err));
@@ -61,8 +63,13 @@ void CCloudHttp::Request(const std::string& method, const std::string& url,
             req.method = MethodOf(method);
             for(const auto& kv : headers)
                 req.SetHeader(kv.first, kv.second);
-            req.OnResponse = [finish](uvNetPlus::Http::CHttpRequest&,
-                                      uvNetPlus::Http::CHttpMsg& res) {
+            req.OnResponse = [finish, headerCb, st](uvNetPlus::Http::CHttpRequest&,
+                                                     uvNetPlus::Http::CHttpMsg& res) {
+                if(headerCb && !st->headersSent) {
+                    st->headersSent = true;
+                    for(const auto& kv : res.headers)
+                        headerCb(kv.first, kv.second);
+                }
                 if(!res.complete)
                     return;
                 const bool ok = res.statusCode >= 200 && res.statusCode < 300;
