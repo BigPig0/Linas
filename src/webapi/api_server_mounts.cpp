@@ -489,6 +489,60 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         return;
     }
 
+    if(path == "/api/mounts/tasks" && msg.method == METHOD::POST) {
+        std::string error;
+        if(!manager->AddTask(JsonString(msg.content, "url"),
+                             static_cast<int>(JsonUint(msg.content, "mount")),
+                             JsonString(msg.content, "path"), m_currentUser, error)) {
+            SendError(response, 400, error.c_str());
+            return;
+        }
+        AuditAdmin("mount.task.add", JsonString(msg.content, "url"), true, "");
+        SendOk(response, 201, "queued");
+        return;
+    }
+    if(path == "/api/mounts/tasks" && msg.method == METHOD::GET) {
+        std::vector<MountTask> tasks;
+        manager->ListTasks(m_currentUser, m_currentRole == "admin", tasks);
+        cJSON* root = cJSON_CreateArray();
+        for(const auto& t : tasks) {
+            cJSON* item = cJSON_CreateObject();
+            cJSON_AddNumberToObject(item, "id", t.id);
+            cJSON_AddStringToObject(item, "url", t.url.c_str());
+            cJSON_AddNumberToObject(item, "mount", t.mountId);
+            cJSON_AddStringToObject(item, "path", t.path.c_str());
+            cJSON_AddStringToObject(item, "status", t.status.c_str());
+            cJSON_AddNumberToObject(item, "downloaded", static_cast<double>(t.downloaded));
+            cJSON_AddNumberToObject(item, "total", static_cast<double>(t.total));
+            cJSON_AddStringToObject(item, "error", t.error.c_str());
+            cJSON_AddStringToObject(item, "createdBy", t.createdBy.c_str());
+            cJSON_AddItemToArray(root, item);
+        }
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+    if(path == "/api/mounts/tasks/cancel" && msg.method == METHOD::POST) {
+        std::string error;
+        if(!manager->CancelTask(static_cast<int>(JsonUint(msg.content, "id")),
+                                m_currentUser, m_currentRole == "admin", error)) {
+            SendError(response, 400, error.c_str());
+            return;
+        }
+        SendOk(response, 200, "cancelled");
+        return;
+    }
+    if(path == "/api/mounts/tasks" && msg.method == METHOD::DEL) {
+        std::string error;
+        if(!manager->RemoveTask(std::atoi(QueryValue(query, "id").c_str()),
+                                m_currentUser, m_currentRole == "admin", error)) {
+            SendError(response, 400, error.c_str());
+            return;
+        }
+        SendOk(response, 200, "removed");
+        return;
+    }
+
     // 上传完成：请求体已写入临时文件
     if(path == "/api/mounts/upload" && msg.bodyStreamed) {
         auto it = m_mountUploads.find(&msg);

@@ -13,6 +13,21 @@ namespace linas {
 
 class CApplication;
 
+/** 离线下载任务（HTTP/HTTPS → 挂载）。 */
+struct MountTask {
+    int         id = 0;
+    std::string url;
+    int         mountId = 0;
+    std::string path;          // 驱动内目标路径
+    std::string status;        // queued/running/done/failed/cancelled
+    uint64_t    downloaded = 0;
+    uint64_t    total = 0;
+    std::string error;
+    std::string createdBy;
+    int64_t     createdAt = 0;
+    int64_t     updatedAt = 0;
+};
+
 /** 挂载分享链接（免登录下载）。 */
 struct MountLink {
     std::string token;
@@ -84,13 +99,25 @@ public:
     bool ResolveLink(const std::string& token, const std::string& password,
                      MountLink& out, std::string& error);
 
+    /*---------- 离线下载任务 ----------*/
+    bool AddTask(const std::string& url, int mountId, const std::string& path,
+                 const std::string& user, std::string& error);
+    bool ListTasks(const std::string& user, bool admin, std::vector<MountTask>& out);
+    bool CancelTask(int id, const std::string& user, bool admin, std::string& error);
+    bool RemoveTask(int id, const std::string& user, bool admin, std::string& error);
+
 private:
     bool InitSchema();
     std::shared_ptr<IMountDriver> CreateDriver(const MountInfo& mount, std::string& error);
+    void MaybeRunTask();
+    void UpdateTaskStatus(int id, const std::string& status, uint64_t downloaded,
+                          const std::string& error);
 
     CApplication* m_app = nullptr;
     CDatabase     m_db;
     std::map<int, std::shared_ptr<IMountDriver>> m_drivers;
+    bool        m_taskRunning = false;
+    uint64_t    m_taskTimer = 0;
 };
 
 } // namespace linas

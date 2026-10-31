@@ -235,7 +235,8 @@ roots=/media/wll/videos/audios
 | SMB | 主机/端口/共享名/账号/域 + 可选共享内子目录 |
 | S3 对象存储 | Endpoint/Region/Bucket/AccessKey/SecretKey + 可选前缀；pathStyle 默认开启（MinIO） |
 
-- 操作：浏览、下载（Range）、上传、新建目录、重命名、删除、同挂载内复制（≤1GB）。
+- 操作：浏览、下载（Range）、上传、新建目录、重命名、删除、同挂载内复制（≤1GB）、
+  跨挂载复制/移动、离线下载（HTTP/HTTPS，≤512MB）与免登录分享链接。
 - 每个挂载可设为**只读**；管理接口仅管理员，浏览/传输任意登录用户。
 - 阿里云盘使用官方 OpenAPI；`apiBase` 可改为镜像地址（默认 `https://openapi.alipan.com`）。
 - OneDrive 使用 Microsoft Graph（`/me/drive`，可指定 `driveId`）；`apiBase`/`oauthBase`

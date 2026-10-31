@@ -853,6 +853,9 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - **分享链接**：挂载文件可创建免登录链接（`/s/m/<token>`），支持密码、过期时间、
   最大下载次数；创建者或管理员可删除；下载走与登录接口相同的 Range 分块泵。
 - **跨挂载复制/移动**：读源→写目标→（移动时）删源，≤1GB；UI 支持「挂载ID:路径」。
+- **离线下载任务**：`mount_tasks`（queued/running/done/failed/cancelled）；模块每 2 秒
+  取一条 queued，HTTP(S) GET（跟随重定向）→ 驱动 Write（≤512MB）；运行中不支持取消/删除；
+  UI 提供「离线下载」与「任务」列表（取消/删除/刷新）。
 - **限制（首期）**：单文件上传 ≤512MB、复制/移动 ≤1GB；目录复制暂未实现；
   云盘驱动支持阿里云盘、OneDrive、Google Drive、百度网盘；另支持 WebDAV/FTP/SFTP/SMB 与 S3 对象存储挂载。
 - **私有目录保护**：`<根>/.users` 私有空间在 FTP/WebDAV/SFTP/SMB 等共享协议中

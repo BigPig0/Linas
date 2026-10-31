@@ -1214,6 +1214,48 @@ class MockBaiduPan:
             pass
 
 
+class MockFileServer:
+    """极简 HTTP 文件服务：/file.bin 返回固定内容（离线下载测试用）。"""
+
+    def __init__(self, data=b"offline-data-12345"):
+        self.data = data
+
+    def start(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(len(outer.data)))
+                self.end_headers()
+                try:
+                    self.wfile.write(outer.data)
+                except Exception:
+                    pass
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd.daemon_threads = True
+        self.port = self.httpd.server_address[1]
+        self.base = "http://127.0.0.1:%d" % self.port
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+        return self
+
+    def stop(self):
+        try:
+            self.httpd.shutdown()
+            self.httpd.server_close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 class MockS3:
     """最小 S3 兼容服务（path-style，bucket=test）：ListObjectsV2 / GET / PUT /
     HEAD / DELETE，忽略签名校验。"""
@@ -3899,6 +3941,36 @@ def main():
                            token=token)[0] == 200, "删除分享链接")
                 check(http("GET", url + "?password=pw")[0] == 403,
                       "删除后链接失效")
+
+        # 离线下载任务（HTTP → 本地挂载）
+        if local_mount:
+            file_srv = MockFileServer().start()
+            try:
+                code, body, _ = http("POST", base + "/api/mounts/tasks", token=token,
+                                     data={"url": file_srv.base + "/file.bin",
+                                           "mount": local_mount["id"],
+                                           "path": "/offline.bin"})
+                check(code == 201, "创建离线下载任务")
+                task = None
+                for _ in range(30):
+                    time.sleep(0.5)
+                    tasks = json.loads(http("GET", base + "/api/mounts/tasks",
+                                            token=token)[1])
+                    task = next((t for t in tasks
+                                 if t["path"].endswith("/offline.bin")), None)
+                    if task and task["status"] in ("done", "failed"):
+                        break
+                check(task is not None and task["status"] == "done",
+                      "离线下载任务完成（%s）" % (task["status"] if task else "none"))
+                check(http("GET", base + "/api/mounts/download?mount=%d&path=/offline.bin"
+                           % local_mount["id"], token=token, raw=True)[1]
+                      == b"offline-data-12345", "离线下载文件内容正确")
+                if task:
+                    check(http("DELETE", base + "/api/mounts/tasks?id=%d"
+                               % task["id"], token=token)[0] == 200,
+                          "删除离线任务")
+            finally:
+                file_srv.stop()
 
         ok_ro, ro_mount = create_mount("只读", "/readonly", "local",
                                        {"root": mount_dir}, readonly=1)
