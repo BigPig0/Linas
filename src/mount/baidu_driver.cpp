@@ -557,20 +557,168 @@ void CBaiduPanDriver::ReadRange(const std::string& path, uint64_t offset,
     });
 }
 
-void CBaiduPanDriver::Write(const std::string&, const std::string&, OpCb cb) {
-    cb(false, "百度网盘首期只读：上传/管理接口联调中");
+void CBaiduPanDriver::Write(const std::string& path, const std::string& data, OpCb cb) {
+    if(data.empty()) {
+        cb(false, "百度网盘不允许上传空文件");
+        return;
+    }
+    const std::string full = FullPath(path);
+    if(full.empty() || full == "/") {
+        cb(false, "路径非法");
+        return;
+    }
+    std::vector<std::string> blocks;
+    for(size_t off = 0; off < data.size(); off += kSliceSize)
+        blocks.push_back(Md5Hex(data.substr(off, kSliceSize)));
+    std::string blockList = "[";
+    for(size_t i = 0; i < blocks.size(); ++i) {
+        if(i)
+            blockList += ",";
+        blockList += "\"" + blocks[i] + "\"";
+    }
+    blockList += "]";
+    const std::string contentMd5 = Md5Hex(data);
+    const std::string sliceMd5 = Md5Hex(
+        data.substr(0, std::min<size_t>(data.size(), 256 * 1024)));
+    auto self = shared_from_this();
+    std::map<std::string, std::string> preParams;
+    preParams["method"] = "precreate";
+    std::map<std::string, std::string> preForm;
+    preForm["path"] = full;
+    preForm["size"] = std::to_string(data.size());
+    preForm["isdir"] = "0";
+    preForm["autoinit"] = "1";
+    preForm["rtype"] = "3";
+    preForm["block_list"] = blockList;
+    preForm["content-md5"] = contentMd5;
+    preForm["slice-md5"] = sliceMd5;
+    PostForm("/rest/2.0/xpan/file", preParams, FormEncode(preForm),
+        [self, cb, data, blocks, blockList, full](bool ok, int status,
+                                                  const std::string& resp,
+                                                  const std::string& err) {
+        if(!ok) {
+            cb(false, err.empty() ? ("precreate HTTP " + std::to_string(status)) : err);
+            return;
+        }
+        if(JsonInt(resp, "return_type", 0) == 2) {
+            cb(true, "");                       // 秒传
+            return;
+        }
+        const std::string uploadId = JsonStr(resp, "uploadid");
+        if(uploadId.empty()) {
+            cb(false, "precreate 响应缺少 uploadid");
+            return;
+        }
+        auto index = std::make_shared<size_t>(0);
+        auto step = std::make_shared<std::function<void()>>();
+        *step = [self, cb, data, blocks, blockList, full, uploadId, index, step]() {
+            if(*index >= blocks.size()) {
+                std::map<std::string, std::string> params;
+                params["method"] = "create";
+                std::map<std::string, std::string> form;
+                form["path"] = full;
+                form["size"] = std::to_string(data.size());
+                form["isdir"] = "0";
+                form["rtype"] = "3";
+                form["uploadid"] = uploadId;
+                form["block_list"] = blockList;
+                self->PostForm("/rest/2.0/xpan/file", params, self->FormEncode(form),
+                    [cb](bool good, int st, const std::string&, const std::string& e) {
+                    cb(good, good ? "" : (e.empty() ? ("create HTTP "
+                                                       + std::to_string(st)) : e));
+                });
+                return;
+            }
+            const size_t off = *index * kSliceSize;
+            const std::string part = data.substr(off,
+                std::min(kSliceSize, data.size() - off));
+            std::map<std::string, std::string> params;
+            params["method"] = "upload";
+            params["type"] = "tmpfile";
+            params["path"] = full;
+            params["uploadid"] = uploadId;
+            params["partseq"] = std::to_string(*index);
+            self->PostMultipart(self->m_uploadBase + "/rest/2.0/pcs/superfile2",
+                params, "blob", part,
+                [cb, index, step](bool good, int st, const std::string&,
+                                  const std::string& e) {
+                if(!good) {
+                    cb(false, e.empty() ? ("upload part HTTP " + std::to_string(st)) : e);
+                    return;
+                }
+                (*index)++;
+                (*step)();
+            });
+        };
+        (*step)();
+    });
 }
 
-void CBaiduPanDriver::Mkdir(const std::string&, OpCb cb) {
-    cb(false, "百度网盘首期只读：上传/管理接口联调中");
+void CBaiduPanDriver::Mkdir(const std::string& path, OpCb cb) {
+    const std::string full = FullPath(path);
+    if(full.empty() || full == "/") {
+        cb(false, "路径非法");
+        return;
+    }
+    std::map<std::string, std::string> params;
+    params["method"] = "create";
+    std::map<std::string, std::string> form;
+    form["path"] = full;
+    form["size"] = "0";
+    form["isdir"] = "1";
+    form["rtype"] = "3";
+    PostForm("/rest/2.0/xpan/file", params, FormEncode(form),
+        [cb](bool ok, int status, const std::string&, const std::string& err) {
+        cb(ok, ok ? "" : (err.empty() ? ("mkdir HTTP " + std::to_string(status)) : err));
+    });
 }
 
-void CBaiduPanDriver::Remove(const std::string&, OpCb cb) {
-    cb(false, "百度网盘首期只读：上传/管理接口联调中");
+void CBaiduPanDriver::Remove(const std::string& path, OpCb cb) {
+    const std::string full = FullPath(path);
+    if(full.empty() || full == "/") {
+        cb(false, "路径非法");
+        return;
+    }
+    std::map<std::string, std::string> params;
+    params["method"] = "filemanager";
+    params["opera"] = "delete";
+    std::map<std::string, std::string> form;
+    form["async"] = "0";
+    form["filelist"] = "[\"" + JsonEscape(full) + "\"]";
+    form["ondup"] = "fail";
+    PostForm("/rest/2.0/xpan/file", params, FormEncode(form),
+        [cb](bool ok, int status, const std::string&, const std::string& err) {
+        cb(ok, ok ? "" : (err.empty() ? ("delete HTTP " + std::to_string(status)) : err));
+    });
 }
 
-void CBaiduPanDriver::Rename(const std::string&, const std::string&, OpCb cb) {
-    cb(false, "百度网盘首期只读：上传/管理接口联调中");
+void CBaiduPanDriver::Rename(const std::string& from, const std::string& to, OpCb cb) {
+    const std::string src = FullPath(from);
+    const std::string dst = FullPath(to);
+    if(src.empty() || dst.empty() || src == "/" || dst == "/") {
+        cb(false, "路径非法");
+        return;
+    }
+    const bool sameDir = ParentPath(from) == ParentPath(to);
+    std::map<std::string, std::string> params;
+    params["method"] = "filemanager";
+    std::map<std::string, std::string> form;
+    form["async"] = "0";
+    form["ondup"] = "fail";
+    if(sameDir) {
+        params["opera"] = "rename";
+        form["filelist"] = "[{\"path\":\"" + JsonEscape(src) + "\",\"newname\":\""
+                           + JsonEscape(BaseName(dst)) + "\"}]";
+    } else {
+        params["opera"] = "move";
+        form["filelist"] = "[{\"path\":\"" + JsonEscape(src) + "\",\"dest\":\""
+                           + JsonEscape(ParentPath(to)) + "\",\"newname\":\""
+                           + JsonEscape(BaseName(dst)) + "\"}]";
+    }
+    PostForm("/rest/2.0/xpan/file", params, FormEncode(form),
+        [cb](bool ok, int status, const std::string&, const std::string& err) {
+        cb(ok, ok ? "" : (err.empty() ? ("rename HTTP " + std::to_string(status)) : err));
+    });
 }
 
 } // namespace linas
