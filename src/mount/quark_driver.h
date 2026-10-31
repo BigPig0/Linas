@@ -5,6 +5,8 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace uvNetPlus { class CNet; }
 namespace linas { class CCloudHttp; }
@@ -62,6 +64,27 @@ private:
     void ClearCache() { m_cache.clear(); }
     static Item ParseItem(const std::string& json);
     static std::string JsonEscape(const std::string& text);
+
+    /** 夸克 OSS 分片上传状态 */
+    struct UpState {
+        std::string data;
+        std::string contentType;
+        std::string taskId;
+        std::string uploadId;
+        std::string objKey;
+        std::string uploadUrl;
+        std::string bucket;
+        std::string authInfo;
+        std::string callbackUrl;
+        std::string callbackBody;
+        size_t      partSize = 5 * 1024 * 1024;
+        size_t      offset = 0;
+        int         partNumber = 1;
+        std::vector<std::pair<int, std::string>> parts;  // partNumber -> etag
+    };
+    void UploadStep(std::shared_ptr<UpState> st, OpCb cb);
+    void CommitUpload(std::shared_ptr<UpState> st, OpCb cb);
+    void FinishUpload(std::shared_ptr<UpState> st, OpCb cb);
 
     std::shared_ptr<CCloudHttp> m_http;
     std::string m_apiBase;

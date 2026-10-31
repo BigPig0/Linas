@@ -1,19 +1,105 @@
 #include "quark_driver.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
+#include <strings.h>
 #include <vector>
 
+#include "base64.h"
 #include "cJSON.h"
 #include "cloud_http.h"
 #include "i_http.h"
 #include "log.h"
+#include "md5.h"
 #include "uvnetplus.h"
 
 namespace linas {
 
 namespace {
+
+const char kOssUserAgent[] =
+    "aliyun-sdk-js/6.6.1 Chrome 98.0.4758.80 on Windows 10 64-bit";
+
+std::string HttpDateNow() {
+    char buf[64];
+    const std::time_t now = std::time(nullptr);
+    std::tm tm{};
+    gmtime_r(&now, &tm);
+    std::strftime(buf, sizeof(buf), "%a, %d %b %Y %H:%M:%S GMT", &tm);
+    return buf;
+}
+
+std::string GuessMime(const std::string& name) {
+    const size_t dot = name.rfind('.');
+    std::string ext = dot == std::string::npos ? std::string() : name.substr(dot + 1);
+    std::transform(ext.begin(), ext.end(), ext.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if(ext == "jpg" || ext == "jpeg") return "image/jpeg";
+    if(ext == "png") return "image/png";
+    if(ext == "gif") return "image/gif";
+    if(ext == "webp") return "image/webp";
+    if(ext == "mp4" || ext == "m4v") return "video/mp4";
+    if(ext == "mkv") return "video/x-matroska";
+    if(ext == "mp3") return "audio/mpeg";
+    if(ext == "flac") return "audio/flac";
+    if(ext == "txt" || ext == "log") return "text/plain";
+    if(ext == "json") return "application/json";
+    if(ext == "pdf") return "application/pdf";
+    if(ext == "zip") return "application/zip";
+    return "application/octet-stream";
+}
+
+std::string XmlEscape(const std::string& text) {
+    std::string out;
+    out.reserve(text.size() + 8);
+    for(char c : text) {
+        switch(c) {
+        case '&': out += "&amp;"; break;
+        case '<': out += "&lt;"; break;
+        case '>': out += "&gt;"; break;
+        case '"': out += "&quot;"; break;
+        case '\'': out += "&apos;"; break;
+        default: out.push_back(c);
+        }
+    }
+    return out;
+}
+
+std::string Md5Base64(const std::string& data) {
+    crypto::MD5 md5;
+    md5.Compute(data.data(), static_cast<int>(data.size()));
+    const std::string hex = md5.HexDigest();
+    if(hex.size() != 32)
+        return std::string();
+    uint8_t raw[16];
+    for(int i = 0; i < 16; ++i)
+        raw[i] = static_cast<uint8_t>(std::stoi(hex.substr(i * 2, 2), nullptr, 16));
+    return crypto::Base64::Encode(raw, sizeof(raw));
+}
+
+/** upload_url(如 https://oss-cn-x.aliyuncs.com) + bucket + objKey → 虚拟主机风格 URL；
+ *  endpoint 是 IP/端口（测试桩）时退化为 path-style，避免 bucket.IP 无法解析。 */
+std::string OssUrl(const std::string& uploadUrl, const std::string& bucket,
+                   const std::string& objKey) {
+    const size_t scheme = uploadUrl.find("://");
+    std::string protocol = scheme == std::string::npos ? std::string("https")
+                                                       : uploadUrl.substr(0, scheme);
+    std::string rest = scheme == std::string::npos ? uploadUrl
+                                                   : uploadUrl.substr(scheme + 3);
+    while(!rest.empty() && rest.front() == '/')
+        rest.erase(rest.begin());
+    while(!rest.empty() && rest.back() == '/')
+        rest.pop_back();
+    const std::string hostPart = rest.substr(0, rest.find('/'));
+    const bool ipLike = !hostPart.empty()
+        && (hostPart.find(':') != std::string::npos || std::isdigit(hostPart[0]));
+    if(ipLike)
+        return protocol + "://" + rest + "/" + bucket + "/" + objKey;
+    return protocol + "://" + bucket + "." + rest + "/" + objKey;
+}
 
 std::string DirOf(const std::string& path) {
     const std::string norm = NormalizeDriverPath(path);
@@ -398,8 +484,228 @@ void CQuarkDriver::ReadRange(const std::string& path, uint64_t offset,
     });
 }
 
-void CQuarkDriver::Write(const std::string&, const std::string&, OpCb cb) {
-    cb(false, "夸克网盘上传暂未支持（需 OSS 上传授权流程）");
+void CQuarkDriver::Write(const std::string& path, const std::string& data, OpCb cb) {
+    if(data.size() > 512ull * 1024 * 1024) {
+        cb(false, "文件超过 512MB");
+        return;
+    }
+    const std::string norm = NormalizeDriverPath(path);
+    if(norm.empty() || norm == "/") {
+        cb(false, "路径非法");
+        return;
+    }
+    const std::string name = BaseOf(norm);
+    Resolve(DirOf(norm), [this, cb, name, data](bool ok, const Item& parent,
+                                                const std::string& err) {
+        if(!ok) {
+            cb(false, err);
+            return;
+        }
+        const int64_t now = static_cast<int64_t>(std::time(nullptr)) * 1000;
+        const std::string body =
+            "{\"ccp_hash_update\":true,\"dir_name\":\"\",\"file_name\":\""
+            + JsonEscape(name) + "\",\"format_type\":\"" + GuessMime(name)
+            + "\",\"l_created_at\":" + std::to_string(now)
+            + ",\"l_updated_at\":" + std::to_string(now)
+            + ",\"pdir_fid\":\"" + JsonEscape(parent.fid)
+            + "\",\"size\":" + std::to_string(data.size()) + "}";
+        Api("POST", "/file/upload/pre", {}, body,
+            [this, cb, data, name](bool good, int status, const std::string& resp,
+                                   const std::string& e) {
+            if(!good) {
+                cb(false, e.empty() ? ("upload/pre HTTP " + std::to_string(status)) : e);
+                return;
+            }
+            auto st = std::make_shared<UpState>();
+            st->data = data;
+            st->contentType = GuessMime(name);
+            const std::string dataJson = DataText(resp);
+            st->taskId = JsonStr(dataJson, "task_id");
+            st->uploadId = JsonStr(dataJson, "upload_id");
+            st->objKey = JsonStr(dataJson, "obj_key");
+            st->uploadUrl = JsonStr(dataJson, "upload_url");
+            st->bucket = JsonStr(dataJson, "bucket");
+            st->authInfo = JsonStr(dataJson, "auth_info");
+            // metadata.part_size 与 data.callback 需要单独取
+            cJSON* root = cJSON_Parse(resp.c_str());
+            cJSON* meta = root
+                ? cJSON_GetObjectItemCaseSensitive(root, "metadata") : nullptr;
+            if(cJSON_IsObject(meta)) {
+                char* t = cJSON_PrintUnformatted(meta);
+                if(t) {
+                    const long long part = JsonInt(t, "part_size", 0);
+                    if(part > 0)
+                        st->partSize = static_cast<size_t>(part);
+                    cJSON_free(t);
+                }
+            }
+            cJSON* preData = root
+                ? cJSON_GetObjectItemCaseSensitive(root, "data") : nullptr;
+            cJSON* callback = preData
+                ? cJSON_GetObjectItemCaseSensitive(preData, "callback") : nullptr;
+            if(cJSON_IsObject(callback)) {
+                char* t = cJSON_PrintUnformatted(callback);
+                if(t) {
+                    st->callbackUrl = JsonStr(t, "callbackUrl");
+                    st->callbackBody = JsonStr(t, "callbackBody");
+                    cJSON_free(t);
+                }
+            }
+            const bool finish = JsonBool(dataJson, "finish", false);
+            if(root)
+                cJSON_Delete(root);
+            if(finish) {
+                ClearCache();
+                cb(true, "");
+                return;
+            }
+            if(st->objKey.empty() || st->taskId.empty()) {
+                cb(false, "upload/pre 缺少 obj_key 或 task_id");
+                return;
+            }
+            if(st->partSize < 1024u * 1024u)
+                st->partSize = 5u * 1024u * 1024u;
+            if(st->data.empty()) {
+                FinishUpload(st, cb);
+                return;
+            }
+            if(st->bucket.empty() || st->uploadUrl.empty()) {
+                cb(false, "upload/pre 缺少 bucket 或 upload_url");
+                return;
+            }
+            UploadStep(st, cb);
+        });
+    });
+}
+
+void CQuarkDriver::UploadStep(std::shared_ptr<UpState> st, OpCb cb) {
+    if(st->offset >= st->data.size()) {
+        CommitUpload(st, cb);
+        return;
+    }
+    const size_t take = std::min(st->partSize, st->data.size() - st->offset);
+    const std::string part = st->data.substr(st->offset, take);
+    const std::string timeStr = HttpDateNow();
+    const int partNumber = st->partNumber;
+    const std::string authMeta =
+        "PUT\n\n" + st->contentType + "\n" + timeStr + "\n"
+        + "x-oss-date:" + timeStr + "\n"
+        + "x-oss-user-agent:" + std::string(kOssUserAgent) + "\n"
+        + "/" + st->bucket + "/" + st->objKey
+        + "?partNumber=" + std::to_string(partNumber)
+        + "&uploadId=" + st->uploadId;
+    const std::string body = "{\"auth_info\":\"" + JsonEscape(st->authInfo)
+        + "\",\"auth_meta\":\"" + JsonEscape(authMeta)
+        + "\",\"task_id\":\"" + JsonEscape(st->taskId) + "\"}";
+    Api("POST", "/file/upload/auth", {}, body,
+        [this, st, cb, part, take, partNumber, timeStr](bool ok, int status,
+                                                  const std::string& resp,
+                                                  const std::string& err) {
+        if(!ok) {
+            cb(false, err.empty() ? ("upload/auth HTTP " + std::to_string(status)) : err);
+            return;
+        }
+        const std::string authKey = JsonStr(DataText(resp), "auth_key");
+        if(authKey.empty()) {
+            cb(false, "上传授权缺少 auth_key");
+            return;
+        }
+        auto etag = std::make_shared<std::string>();
+        const std::string url = OssUrl(st->uploadUrl, st->bucket, st->objKey)
+            + "?partNumber=" + std::to_string(partNumber)
+            + "&uploadId=" + st->uploadId;
+        this->m_http->Request("PUT", url, part,
+            {{"Authorization", authKey},
+             {"Content-Type", st->contentType},
+             {"Referer", "https://pan.quark.cn/"},
+             {"x-oss-date", timeStr},
+             {"x-oss-user-agent", kOssUserAgent}},
+            [this, st, cb, take, partNumber, etag](bool good, int stStatus,
+                                                   const std::string&,
+                                                   const std::string& e) {
+            if(!good) {
+                cb(false, e.empty() ? ("part HTTP " + std::to_string(stStatus)) : e);
+                return;
+            }
+            st->parts.emplace_back(partNumber, *etag);
+            st->offset += take;
+            st->partNumber++;
+            UploadStep(st, cb);
+        },
+            [etag](const std::string& name, const std::string& value) {
+            if(strcasecmp(name.c_str(), "etag") == 0)
+                *etag = value;
+        });
+    });
+}
+
+void CQuarkDriver::CommitUpload(std::shared_ptr<UpState> st, OpCb cb) {
+    std::string xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                      "<CompleteMultipartUpload>\n";
+    for(const auto& part : st->parts) {
+        xml += "<Part>\n<PartNumber>" + std::to_string(part.first)
+            + "</PartNumber>\n<ETag>" + part.second
+            + "</ETag>\n</Part>\n";
+    }
+    xml += "</CompleteMultipartUpload>";
+    const std::string contentMd5 = Md5Base64(xml);
+    const std::string callbackJson = "{\"callbackUrl\":\""
+        + JsonEscape(st->callbackUrl) + "\",\"callbackBody\":\""
+        + JsonEscape(st->callbackBody) + "\"}";
+    const std::string callbackB64 = crypto::Base64::Encode(callbackJson);
+    const std::string timeStr = HttpDateNow();
+    const std::string authMeta =
+        "POST\n" + contentMd5 + "\napplication/xml\n" + timeStr + "\n"
+        + "x-oss-callback:" + callbackB64 + "\n"
+        + "x-oss-date:" + timeStr + "\n"
+        + "x-oss-user-agent:" + std::string(kOssUserAgent) + "\n"
+        + "/" + st->bucket + "/" + st->objKey
+        + "?uploadId=" + st->uploadId;
+    const std::string body = "{\"auth_info\":\"" + JsonEscape(st->authInfo)
+        + "\",\"auth_meta\":\"" + JsonEscape(authMeta)
+        + "\",\"task_id\":\"" + JsonEscape(st->taskId) + "\"}";
+    Api("POST", "/file/upload/auth", {}, body,
+        [this, st, cb, xml, contentMd5, callbackB64, timeStr](
+                bool ok, int status, const std::string& resp, const std::string& err) {
+        if(!ok) {
+            cb(false, err.empty() ? ("commit auth HTTP " + std::to_string(status)) : err);
+            return;
+        }
+        const std::string authKey = JsonStr(DataText(resp), "auth_key");
+        if(authKey.empty()) {
+            cb(false, "提交授权缺少 auth_key");
+            return;
+        }
+        const std::string url = OssUrl(st->uploadUrl, st->bucket, st->objKey)
+            + "?uploadId=" + st->uploadId;
+        this->m_http->Request("POST", url, xml,
+            {{"Authorization", authKey},
+             {"Content-MD5", contentMd5},
+             {"Content-Type", "application/xml"},
+             {"Referer", "https://pan.quark.cn/"},
+             {"x-oss-callback", callbackB64},
+             {"x-oss-date", timeStr},
+             {"x-oss-user-agent", kOssUserAgent}},
+            [this, st, cb](bool good, int stStatus, const std::string&,
+                           const std::string& e) {
+            if(!good) {
+                cb(false, e.empty() ? ("complete HTTP " + std::to_string(stStatus)) : e);
+                return;
+            }
+            FinishUpload(st, cb);
+        });
+    });
+}
+
+void CQuarkDriver::FinishUpload(std::shared_ptr<UpState> st, OpCb cb) {
+    const std::string body = "{\"obj_key\":\"" + JsonEscape(st->objKey)
+        + "\",\"task_id\":\"" + JsonEscape(st->taskId) + "\"}";
+    Api("POST", "/file/upload/finish", {}, body,
+        [this, cb](bool ok, int status, const std::string&, const std::string& e) {
+        if(ok)
+            ClearCache();
+        cb(ok, ok ? "" : (e.empty() ? ("upload/finish HTTP " + std::to_string(status)) : e));
+    });
 }
 
 void CQuarkDriver::Mkdir(const std::string& path, OpCb cb) {

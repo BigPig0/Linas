@@ -1395,7 +1395,9 @@ class Mock123Pan:
 
 class MockQuark:
     """最小夸克网盘模拟：file/sort / file/download / file(mkdir) /
-    file/rename / file/move / file/delete。忽略 Cookie 校验。"""
+    file/rename / file/move / file/delete；上传走 upload/pre +
+    upload/auth + OSS 分片 PUT + multipart commit + upload/finish。
+    忽略 Cookie 与 OSS 签名校验。"""
 
     def __init__(self):
         self.lock = threading.Lock()
@@ -1407,6 +1409,7 @@ class MockQuark:
                   "data": bytes.fromhex("ffd8ffe000104a4649460001") + b"x" * 64},
         }
         self.next_id = 100
+        self.uploads = {}  # upload_id -> {fid, obj, parts:{n: bytes}}
 
     def _new_id(self):
         self.next_id += 1
@@ -1428,12 +1431,15 @@ class MockQuark:
             def log_message(self, *args):
                 pass
 
-            def _send(self, body=b"", status=200, ctype="application/json"):
+            def _send(self, body=b"", status=200, ctype="application/json",
+                      extra=None):
                 if isinstance(body, (dict, list)):
                     body = json.dumps(body).encode("utf-8")
                 self.send_response(status)
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(body)))
+                for k, v in (extra or {}).items():
+                    self.send_header(k, v)
                 self.end_headers()
                 try:
                     self.wfile.write(body)
@@ -1477,10 +1483,64 @@ class MockQuark:
                                                 "metadata": {"_total": len(items)}}})
                 return self._send({"status": 404, "message": "not found"}, 404)
 
+            def do_PUT(self):
+                parsed = urllib.parse.urlparse(self.path)
+                qs = urllib.parse.parse_qs(parsed.query)
+                n = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(n) if n else b""
+                if not parsed.path.startswith("/oss/"):
+                    return self._send({"status": 404, "message": "not found"}, 404)
+                uid = (qs.get("uploadId") or [""])[0]
+                part = (qs.get("partNumber") or ["0"])[0]
+                with outer.lock:
+                    up = outer.uploads.get(uid)
+                    if up is not None:
+                        up["parts"][int(part)] = raw
+                if up is None:
+                    return self._send({"status": 404, "message": "no upload"}, 404)
+                return self._send(b"", 200, "application/xml",
+                                  {"ETag": '"etag-%s"' % part})
+
             def do_POST(self):
                 parsed = urllib.parse.urlparse(self.path)
+                qs = urllib.parse.parse_qs(parsed.query)
                 body = self._body()
                 path = parsed.path
+                if path.startswith("/oss/"):
+                    uid = (qs.get("uploadId") or [""])[0]
+                    up = outer.uploads.get(uid)
+                    if up is None:
+                        return self._send({"status": 404, "message": "no upload"}, 404)
+                    with outer.lock:
+                        data = b"".join(up["parts"][k]
+                                        for k in sorted(up["parts"]))
+                        outer.nodes[up["fid"]]["data"] = data
+                    return self._send(b"<CompleteMultipartUploadResult/>", 200,
+                                      "application/xml")
+                if path.endswith("/file/upload/pre"):
+                    fid = outer._new_id()
+                    obj = "mock/%s.bin" % fid
+                    uid = "up-" + fid
+                    with outer.lock:
+                        outer.nodes[fid] = {"name": body.get("file_name", ""),
+                                            "dir": False,
+                                            "parent": body.get("pdir_fid", "0"),
+                                            "data": b""}
+                        outer.uploads[uid] = {"fid": fid, "obj": obj, "parts": {}}
+                    return self._send({"status": 200, "code": 0, "data": {
+                        "task_id": "task-" + fid, "finish": False,
+                        "upload_id": uid, "obj_key": obj,
+                        "upload_url": outer.base + "/oss",
+                        "fid": fid, "bucket": "bucket",
+                        "auth_info": "mock-auth-info",
+                        "callback": {"callbackUrl": "https://pan.quark.cn/cb",
+                                     "callbackBody": "{}"}},
+                        "metadata": {"part_size": 1048576}})
+                if path.endswith("/file/upload/auth"):
+                    return self._send({"status": 200, "code": 0,
+                                       "data": {"auth_key": "mock-auth-key"}})
+                if path.endswith("/file/upload/finish"):
+                    return self._send({"status": 200, "code": 0, "data": {}})
                 if path.endswith("/file/download"):
                     fids = body.get("fids") or []
                     return self._send({"status": 200, "data": [
@@ -4578,10 +4638,25 @@ def main():
                 check(http("GET", base + "/api/mounts/download?mount=%d&path=/docs/readme.txt"
                            % qid, token=token, raw=True)[1] == b"hello\n",
                       "下载夸克网盘文件")
+                up_body = b"hello quark upload"
                 check(http("PUT", base + "/api/mounts/upload?mount=%d&path=/up.txt"
-                           % qid, data=b"x", token=token,
+                           % qid, data=up_body, token=token,
                            headers={"Content-Type": "application/octet-stream"})[0]
-                      not in (200, 201), "夸克网盘上传明确拒绝（暂未支持）")
+                      == 201, "夸克网盘上传成功（upload/pre + auth + 分片 PUT）")
+                check(http("GET", base + "/api/mounts/download?mount=%d&path=/up.txt"
+                           % qid, token=token, raw=True)[1] == up_body,
+                      "夸克网盘上传内容回读一致")
+                big_body = bytes((i * 37) % 251 for i in range(2 * 1024 * 1024 + 12345))
+                check(http("PUT", base + "/api/mounts/upload?mount=%d&path=/big.bin"
+                           % qid, data=big_body, token=token,
+                           headers={"Content-Type": "application/octet-stream"})[0]
+                      == 201, "夸克网盘分片上传（>1MB 多分片 + commit）")
+                code, body, _ = http("GET", base + "/api/mounts/list?mount=%d&path=/"
+                                     % qid, token=token)
+                big = [e for e in json.loads(body).get("entries", [])
+                       if e["name"] == "big.bin"]
+                check(code == 200 and big and big[0]["size"] == len(big_body),
+                      "夸克网盘分片上传大小正确（%s）" % (big[0]["size"] if big else None))
                 check(http("POST", base + "/api/mounts/mkdir", token=token,
                            data={"mount": qid, "path": "/newdir"})[0] == 201,
                       "夸克网盘建目录")
