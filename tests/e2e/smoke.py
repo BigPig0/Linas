@@ -972,6 +972,249 @@ class MockGoogleDrive:
             pass
 
 
+class MockBaiduPan:
+    """最小百度网盘 xpan 模拟：列表 / filemetas+dlink / precreate+superfile2+
+    create 分片上传 / filemanager（delete/rename/move）。"""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.nodes = {
+            "/": {"fs_id": 0, "isdir": 1, "data": b"", "mtime": 1767323045},
+            "/docs": {"fs_id": 1, "isdir": 1, "data": b"", "mtime": 1767323045},
+            "/docs/readme.txt": {"fs_id": 2, "isdir": 0, "data": b"hello\n",
+                                 "mtime": 1767323045},
+            "/pic.jpg": {"fs_id": 3, "isdir": 0,
+                         "data": bytes.fromhex("ffd8ffe000104a4649460001") + b"x" * 64,
+                         "mtime": 1767323045},
+        }
+        self.uploads = {}
+        self.next_id = 100
+        self.next_upload = 1
+
+    def _new_id(self):
+        with self.lock:
+            self.next_id += 1
+            return self.next_id
+
+    def _children(self, path):
+        prefix = "/" if path == "/" else path.rstrip("/") + "/"
+        out = []
+        for p, n in self.nodes.items():
+            if p == path or not p.startswith(prefix):
+                continue
+            rest = p[len(prefix):]
+            if "/" in rest:
+                continue
+            item = {"fs_id": n["fs_id"], "server_filename": rest,
+                    "isdir": n["isdir"], "size": len(n["data"]),
+                    "server_mtime": n["mtime"], "path": p}
+            out.append(item)
+        return out
+
+    def _by_id(self, fs_id):
+        for p, n in self.nodes.items():
+            if n["fs_id"] == fs_id:
+                return p, n
+        return None, None
+
+    def start(self):
+        import json
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            server_version = "MockBaidu/1.0"
+
+            def log_message(self, *args):
+                pass
+
+            def _send(self, body=b"", status=200, ctype="application/json"):
+                if isinstance(body, (dict, list)):
+                    body = json.dumps(body).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                try:
+                    self.wfile.write(body)
+                except Exception:
+                    pass
+
+            def _form(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(n) if n else b""
+                text = raw.decode("utf-8", "replace")
+                out = {}
+                for part in text.split("&"):
+                    if not part:
+                        continue
+                    k, _, v = part.partition("=")
+                    out[urllib.parse.unquote_plus(k)] = urllib.parse.unquote_plus(v)
+                return out
+
+            def do_GET(self):
+                parsed = urllib.parse.urlparse(self.path)
+                path = parsed.path
+                qs = urllib.parse.parse_qs(parsed.query)
+                if path == "/oauth/2.0/token":
+                    return self._send({"access_token": "mock-bd",
+                                       "refresh_token": "mock-bd-refresh",
+                                       "expires_in": 2592000})
+                if path.startswith("/dl/"):
+                    try:
+                        fs_id = int(path.rsplit("/", 1)[-1])
+                    except ValueError:
+                        return self._send({"error": "bad"}, 400)
+                    _, node = outer._by_id(fs_id)
+                    if node is None:
+                        return self._send({"error": "not found"}, 404)
+                    data = node["data"]
+                    rng = self.headers.get("Range")
+                    if rng and rng.startswith("bytes="):
+                        a, _, b = rng[6:].partition("-")
+                        start = int(a or 0)
+                        end = int(b) if b else len(data) - 1
+                        end = min(end, len(data) - 1)
+                        return self._send(data[start:end + 1], 206,
+                                          "application/octet-stream")
+                    return self._send(data, 200, "application/octet-stream")
+                if path == "/rest/2.0/xpan/file":
+                    method = (qs.get("method") or [""])[0]
+                    if method == "list":
+                        d = (qs.get("dir") or ["/"])[0]
+                        start = int((qs.get("start") or ["0"])[0])
+                        limit = int((qs.get("limit") or ["1000"])[0])
+                        items = outer._children(d)
+                        return self._send({"errno": 0,
+                                           "list": items[start:start + limit]})
+                    return self._send({"errno": -1, "errmsg": "unsupported"}, 400)
+                if path == "/rest/2.0/xpan/multimedia":
+                    method = (qs.get("method") or [""])[0]
+                    if method == "filemetas":
+                        ids = (qs.get("fsids") or ["[]"])[0]
+                        try:
+                            arr = json.loads(ids)
+                        except Exception:
+                            arr = []
+                        items = []
+                        for fs_id in arr:
+                            p, node = outer._by_id(int(fs_id))
+                            if node is None:
+                                continue
+                            item = {"fs_id": int(fs_id), "size": len(node["data"]),
+                                    "server_mtime": node["mtime"]}
+                            if (qs.get("dlink") or ["0"])[0] == "1":
+                                item["dlink"] = outer.base + "/dl/" + str(fs_id)
+                            items.append(item)
+                        return self._send({"errno": 0, "list": items})
+                return self._send({"errno": -1, "errmsg": "not found"}, 404)
+
+            def do_POST(self):
+                parsed = urllib.parse.urlparse(self.path)
+                path = parsed.path
+                qs = urllib.parse.parse_qs(parsed.query)
+                print("MOCKBD POST", path, parsed.query, flush=True)
+                if path == "/rest/2.0/xpan/file":
+                    form = self._form()
+                    method = (qs.get("method") or [""])[0]
+                    if method == "precreate":
+                        with outer.lock:
+                            uid = "up-%d" % outer.next_upload
+                            outer.next_upload += 1
+                            outer.uploads[uid] = {"path": form.get("path", ""),
+                                                  "parts": {}}
+                        return self._send({"errno": 0, "uploadid": uid,
+                                           "return_type": 1})
+                    if method == "create":
+                        if form.get("isdir") == "1":
+                            p = form.get("path", "/")
+                            with outer.lock:
+                                outer.nodes[p] = {"fs_id": outer._new_id(),
+                                                  "isdir": 1, "data": b"",
+                                                  "mtime": 1767323045}
+                            return self._send({"errno": 0,
+                                               "fs_id": outer.nodes[p]["fs_id"]})
+                        uid = form.get("uploadid", "")
+                        with outer.lock:
+                            up = outer.uploads.pop(uid, None)
+                            p = form.get("path") or (up["path"] if up else "")
+                            parts = up["parts"] if up else {}
+                            data = b"".join(parts[i] for i in sorted(parts))
+                            outer.nodes[p] = {"fs_id": outer._new_id(),
+                                              "isdir": 0, "data": data,
+                                              "mtime": 1767323045}
+                        return self._send({"errno": 0,
+                                           "fs_id": outer.nodes[p]["fs_id"]})
+                    if method == "filemanager":
+                        opera = (qs.get("opera") or [""])[0]
+                        try:
+                            files = json.loads(form.get("filelist", "[]"))
+                        except Exception:
+                            files = []
+                        with outer.lock:
+                            if opera == "delete":
+                                for f in files:
+                                    target = f if isinstance(f, str) else f.get("path")
+                                    for p in list(outer.nodes):
+                                        if p == target or p.startswith(target + "/"):
+                                            outer.nodes.pop(p, None)
+                            elif opera == "rename":
+                                for f in files:
+                                    p = f.get("path")
+                                    node = outer.nodes.pop(p, None)
+                                    if node is not None:
+                                        parent = p.rsplit("/", 1)[0] or "/"
+                                        newp = (parent.rstrip("/") + "/" +
+                                                f.get("newname", "")) if parent != "/" \
+                                               else "/" + f.get("newname", "")
+                                        outer.nodes[newp] = node
+                            elif opera == "move":
+                                for f in files:
+                                    p = f.get("path")
+                                    node = outer.nodes.pop(p, None)
+                                    if node is not None:
+                                        dest = f.get("dest", "/")
+                                        newp = (dest.rstrip("/") + "/" +
+                                                f.get("newname", "")) if dest != "/" \
+                                               else "/" + f.get("newname", "")
+                                        outer.nodes[newp] = node
+                        return self._send({"errno": 0})
+                    return self._send({"errno": -1}, 400)
+                if path == "/rest/2.0/pcs/superfile2":
+                    uid = (qs.get("uploadid") or [""])[0]
+                    partseq = int((qs.get("partseq") or ["0"])[0])
+                    n = int(self.headers.get("Content-Length") or 0)
+                    raw = self.rfile.read(n) if n else b""
+                    marker = b"\r\n\r\n"
+                    idx = raw.find(marker)
+                    data = raw[idx + 4:] if idx >= 0 else b""
+                    end = data.rfind(b"\r\n--")
+                    if end >= 0:
+                        data = data[:end]
+                    with outer.lock:
+                        up = outer.uploads.get(uid)
+                        if up is not None:
+                            up["parts"][partseq] = data
+                    return self._send({"md5": "mock"})
+                return self._send({"errno": -1}, 404)
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd.daemon_threads = True
+        self.port = self.httpd.server_address[1]
+        self.base = "http://127.0.0.1:%d" % self.port
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+        return self
+
+    def stop(self):
+        try:
+            self.httpd.shutdown()
+            self.httpd.server_close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def mp4_top_boxes(data):
     """解析 MP4 顶层 box：返回 [(类型, 起始, 长度)]"""
     import struct
@@ -3641,6 +3884,38 @@ def main():
                       "Google Drive 删除")
         finally:
             google_mock.stop()
+
+        # 百度网盘驱动（xpan 模拟）
+        baidu_mock = MockBaiduPan().start()
+        try:
+            ok_bd, bd_mount = create_mount(
+                "百度网盘", "/bd", "baidu",
+                {"refreshToken": "mock-bd-refresh", "clientId": "cid",
+                 "clientSecret": "csecret",
+                 "apiBase": baidu_mock.base,
+                 "uploadBase": baidu_mock.base,
+                 "oauthBase": baidu_mock.base + "/oauth/2.0/token"}, readonly=1)
+            check(ok_bd and bd_mount is not None, "新增百度网盘挂载")
+            if bd_mount:
+                bid = bd_mount["id"]
+                code, body, _ = http("GET", base + "/api/mounts/list?mount=%d&path=/" % bid,
+                                     token=token)
+                names = [e["name"] for e in json.loads(body).get("entries", [])]
+                check(code == 200 and "docs" in names and "pic.jpg" in names,
+                      "浏览百度网盘根目录（%s）" % (names[:4],))
+                code, body, _ = http("GET", base + "/api/mounts/list?mount=%d&path=/docs"
+                                     % bid, token=token)
+                names = [e["name"] for e in json.loads(body).get("entries", [])]
+                check(code == 200 and "readme.txt" in names, "浏览百度网盘子目录")
+                check(http("GET", base + "/api/mounts/download?mount=%d&path=/docs/readme.txt"
+                           % bid, token=token, raw=True)[1] == b"hello\n",
+                      "下载百度网盘文件")
+                check(http("PUT", base + "/api/mounts/upload?mount=%d&path=/up.txt"
+                           % bid, data=b"bd-upload", token=token,
+                           headers={"Content-Type": "application/octet-stream"})[0] == 403,
+                      "百度网盘首期只读（拒绝上传）")
+        finally:
+            baidu_mock.stop()
 
         # 清理挂载
         for mid in mount_ids:

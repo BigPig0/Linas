@@ -29,8 +29,14 @@ public:
                  const std::map<std::string, std::string>& headers, Cb cb,
                  HeaderCb headerCb = {});
 
+    /** 是否自动跟随重定向（百度下载需要手动处理 302 Location） */
+    void SetFollowRedirects(bool follow, int maxRedirects = 5);
+    /** 是否复用连接（部分服务端/测试桩会立即关闭连接） */
+    void SetKeepAlive(bool keepAlive) { m_keepAlive = keepAlive; }
+
 private:
     std::shared_ptr<uvNetPlus::Http::CHttpClient> m_client;
+    bool m_keepAlive = true;
 };
 
 /** 解析 JSON 字符串字段（缺省返回 def） */

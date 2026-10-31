@@ -6,6 +6,7 @@
 #include <fstream>
 
 #include "aliyun_driver.h"
+#include "baidu_driver.h"
 #include "google_driver.h"
 #include "onedrive_driver.h"
 #include "cJSON.h"
@@ -65,6 +66,8 @@ std::shared_ptr<IMountDriver> CreateMountDriver(const std::string& driver,
         return COneDriveDriver::Create(config, net, error);
     if(driver == "google")
         return CGoogleDriveDriver::Create(config, net, error);
+    if(driver == "baidu")
+        return CBaiduPanDriver::Create(config, net, error);
     error = "不支持的驱动: " + driver;
     return nullptr;
 }

@@ -3012,6 +3012,13 @@ const MOUNT_DRIVERS = {
     { key: 'rootFolderId', label: '根目录 id（默认 root）', def: 'root' },
     { key: 'driveId', label: '共享盘 id（可选）', def: '' },
   ] },
+  baidu: { label: '百度网盘（首期只读）', fields: [
+    { key: 'refreshToken', label: '刷新令牌（refresh_token）', def: '' },
+    { key: 'clientId', label: '应用 client_id', def: '' },
+    { key: 'clientSecret', label: '应用 client_secret', type: 'password', def: '' },
+    { key: 'accessToken', label: '访问令牌（可选）', type: 'password', def: '' },
+    { key: 'rootDir', label: '根目录（默认 /）', def: '/' },
+  ] },
   ftp: { label: 'FTP / FTPS', fields: [
     { key: 'host', label: '主机', def: '' },
     { key: 'port', label: '端口', def: '21' },
@@ -3253,7 +3260,11 @@ async function openMountSettingsDialog() {
     dlg.querySelector('#mmName').value = m ? m.name : '';
     dlg.querySelector('#mmPath').value = m ? m.mountPath : '/';
     driverSel.value = m ? m.driver : 'local';
-    dlg.querySelector('#mmReadonly').checked = !!(m && m.readOnly);
+    const ro = dlg.querySelector('#mmReadonly');
+    ro.checked = !!(m && m.readOnly);
+    ro.disabled = driverSel.value === 'baidu';
+    if (driverSel.value === 'baidu')
+      ro.checked = true;
     dlg.querySelector('#mmEnabled').checked = m ? m.enabled : true;
     fillConfig(m ? mountConfigOf(m) : {});
     if (errEl) errEl.textContent = '';
@@ -3297,7 +3308,13 @@ async function openMountSettingsDialog() {
       renderList();
     });
   };
-  driverSel.onchange = () => fillConfig({});
+  driverSel.onchange = () => {
+    const ro = dlg.querySelector('#mmReadonly');
+    ro.disabled = driverSel.value === 'baidu';
+    if (driverSel.value === 'baidu')
+      ro.checked = true;
+    fillConfig({});
+  };
   dlg.querySelector('#mmReset').onclick = () => fillForm(null);
   dlg.querySelector('#msClose').onclick = () => {
     dlg.style.display = 'none';
