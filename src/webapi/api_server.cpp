@@ -213,6 +213,12 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         return;
     }
 
+    // ---- 公开挂载分享链接：/s/m/<token> ----
+    if(path.rfind("/s/m/", 0) == 0) {
+        HandleMountPublicLink(msg, response);
+        return;
+    }
+
     // ---- 公开分享链接（无需登录）：/s/<token>[/download] ----
     if(path.rfind("/s/", 0) == 0) {
         HandlePublicLink(msg, response);

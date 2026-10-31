@@ -3873,6 +3873,33 @@ def main():
                   and not os.path.exists(os.path.join(mount_dir, "renamed.txt")),
                   "跨挂载移动删除源")
 
+        # 挂载分享链接（免登录下载）
+        if local_mount:
+            code, body, _ = http("POST", base + "/api/mounts/links", token=token,
+                                 data={"mount": local_mount["id"], "path": "/hello.txt",
+                                       "password": "pw", "expireSec": 3600,
+                                       "maxDownloads": 2})
+            link = json.loads(body) if code == 200 else {}
+            check(code == 200 and link.get("url", "").startswith("/s/m/"),
+                  "创建挂载分享链接")
+            if link:
+                url = base + link["url"]
+                check(http("GET", url + "?password=bad")[0] == 403,
+                      "分享链接密码错误被拒")
+                check(http("GET", url + "?password=pw", raw=True)[1]
+                      == b"mount-hello\n", "分享链接免登录下载")
+                check(http("GET", url + "?password=pw")[0] == 200,
+                      "分享链接第二次下载")
+                check(http("GET", url + "?password=pw")[0] == 403,
+                      "分享链接超过次数被拒")
+                code, body, _ = http("GET", base + "/api/mounts/links", token=token)
+                tokens = [x["token"] for x in json.loads(body)]
+                check(code == 200 and link["token"] in tokens, "分享链接列表")
+                check(http("DELETE", base + "/api/mounts/links?token=" + link["token"],
+                           token=token)[0] == 200, "删除分享链接")
+                check(http("GET", url + "?password=pw")[0] == 403,
+                      "删除后链接失效")
+
         ok_ro, ro_mount = create_mount("只读", "/readonly", "local",
                                        {"root": mount_dir}, readonly=1)
         check(ok_ro and ro_mount is not None, "新增只读挂载")

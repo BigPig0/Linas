@@ -3116,6 +3116,7 @@ async function renderMounts(panel) {
         '</option>').join('') +
     '</select></label> ' +
     '<button id="mountUp">上一级</button> <button id="mountRefresh">刷新</button> ' +
+    '<button id="mountLinks">分享链接</button> ' +
     (mount.readOnly ? '<span class="muted">只读挂载</span>' : '') +
     (!mount.readOnly ? '<button id="mountMkdir">新建目录</button> ' +
       '<label class="upload">上传<input id="mountUpload" type="file" multiple hidden></label>' : '') +
@@ -3136,6 +3137,7 @@ async function renderMounts(panel) {
         `<td>${e.isDir ? '—' : humanSize(e.size)}</td>` +
         `<td>${e.mtime ? fmtTime(e.mtime) : '—'}</td>` +
         `<td>` +
+        (!e.isDir ? `<button data-mshare="${esc(rel)}">分享</button> ` : '') +
         (!mount.readOnly && !e.isDir
           ? `<button data-mcopy="${esc(rel)}">复制</button> ` +
             `<button data-mmove="${esc(rel)}">移动</button> ` : '') +
@@ -3251,6 +3253,55 @@ function bindMounts(panel, mount) {
   };
   panel.querySelectorAll('[data-mcopy]').forEach(b => b.onclick = () => transfer(b.dataset.mcopy, false));
   panel.querySelectorAll('[data-mmove]').forEach(b => b.onclick = () => transfer(b.dataset.mmove, true));
+  panel.querySelectorAll('[data-mshare]').forEach(b => b.onclick = async () => {
+    const rel = b.dataset.mshare;
+    const pwd = await modalPrompt('访问密码（留空 = 无密码）', '');
+    if (pwd === null) return;
+    const hours = parseInt(await modalPrompt('有效期（小时，0 = 永久）', '24'), 10);
+    if (!isFinite(hours) || hours < 0) { notify('有效期需为不小于 0 的数字'); return; }
+    const max = parseInt(await modalPrompt('最大下载次数（0 = 不限）', '0'), 10);
+    if (!isFinite(max) || max < 0) { notify('次数需为不小于 0 的数字'); return; }
+    try {
+      const r = await (await api('/api/mounts/links', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mount: mount.id, path: rel, password: pwd,
+                               expireSec: hours * 3600, maxDownloads: max }) })).json();
+      const url = location.origin + r.url;
+      notify('分享链接：' + url);
+      try { await navigator.clipboard.writeText(url); notify('已复制到剪贴板'); } catch (e) { /* 忽略 */ }
+    } catch (e) { notify('创建分享失败：' + e); }
+  });
+  const linksBtn = panel.querySelector('#mountLinks');
+  if (linksBtn) linksBtn.onclick = async () => {
+    let links = [];
+    try { links = await (await api('/api/mounts/links')).json(); }
+    catch (e) { notify('读取分享链接失败：' + e); return; }
+    const dlg = document.createElement('div');
+    dlg.className = 'modal';
+    dlg.innerHTML = '<div class="modal-box wide"><h3>挂载分享链接</h3>' +
+      '<p class="muted">免登录下载；密码/过期/次数在创建时设置。</p>' +
+      (links.length
+        ? '<table><thead><tr><th>路径</th><th>链接</th><th>下载</th><th>过期</th><th></th></tr></thead><tbody>' +
+          links.map(l => `<tr><td>${esc(l.path)}</td>` +
+            `<td><code>${esc(location.origin + l.url)}</code></td>` +
+            `<td>${l.downloads}${l.maxDownloads ? '/' + l.maxDownloads : ''}</td>` +
+            `<td>${l.expireAt ? fmtTime(l.expireAt) : '永久'}</td>` +
+            `<td><button data-link-del="${esc(l.token)}">删除</button></td></tr>`).join('') +
+          '</tbody></table>'
+        : '<p class="muted">暂无分享链接</p>') +
+      '<div class="modal-actions"><button id="mlClose">关闭</button></div></div>';
+    document.body.appendChild(dlg);
+    dlg.style.display = 'flex';
+    const close = () => { dlg.style.display = 'none'; if (dlg.parentNode) dlg.parentNode.removeChild(dlg); };
+    dlg.querySelector('#mlClose').onclick = close;
+    dlg.onclick = (e) => { if (e.target === dlg) close(); };
+    dlg.querySelectorAll('[data-link-del]').forEach(btn => btn.onclick = async () => {
+      try { await api('/api/mounts/links?token=' + encodeURIComponent(btn.dataset.linkDel), { method: 'DELETE' }); }
+      catch (e) { notify('删除失败：' + e); return; }
+      close();
+      linksBtn.onclick();
+    });
+  };
 }
 
 /** 存储挂载管理（管理员设置弹窗） */
