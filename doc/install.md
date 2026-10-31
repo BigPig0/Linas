@@ -230,10 +230,9 @@ roots=/path/to/videos/audios
 | 阿里云盘 | refresh_token + 应用 client_id/client_secret（或直接 access_token）；可选 drive_id / rootFileId |
 | OneDrive | refresh_token + 应用 client_id/client_secret（或 access_token）；tenant（默认 common）/ driveId / 子目录 |
 | Google Drive | refresh_token + 应用 client_id/client_secret（或 access_token）；rootFolderId（默认 root）/ 共享盘 driveId |
-| 百度网盘（首期只读） | refresh_token + 应用 client_id/client_secret（或 access_token）；rootDir（默认 /） |
+| 百度网盘 | refresh_token + 应用 client_id/client_secret（或 access_token）；rootDir（默认 /） |
 
-- 操作：浏览、下载（Range）、上传、新建目录、重命名、删除、同挂载内复制（≤1GB）；
-  百度网盘首期仅浏览/下载（只读）。
+- 操作：浏览、下载（Range）、上传、新建目录、重命名、删除、同挂载内复制（≤1GB）。
 - 每个挂载可设为**只读**；管理接口仅管理员，浏览/传输任意登录用户。
 - 阿里云盘使用官方 OpenAPI；`apiBase` 可改为镜像地址（默认 `https://openapi.alipan.com`）。
 - OneDrive 使用 Microsoft Graph（`/me/drive`，可指定 `driveId`）；`apiBase`/`oauthBase`

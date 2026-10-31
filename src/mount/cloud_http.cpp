@@ -6,6 +6,7 @@
 
 #include "cJSON.h"
 #include "i_http.h"
+#include "log.h"
 #include "uvnetplus.h"
 
 namespace linas {
@@ -58,7 +59,7 @@ void CCloudHttp::Request(const std::string& method, const std::string& url,
     };
     const bool hasBody = (method == "POST" || method == "PUT" || method == "PATCH");
     m_client->Request(url, std::any{},
-        [method, body, headers, hasBody, finish, headerCb, st, keepAlive = m_keepAlive](
+        [method, body, headers, hasBody, finish, headerCb, st, url, keepAlive = m_keepAlive](
             uvNetPlus::Http::CHttpRequest& req, const std::any&, std::string_view err) {
             if(!err.empty()) {
                 finish(false, 0, "", std::string(err));
@@ -68,8 +69,8 @@ void CCloudHttp::Request(const std::string& method, const std::string& url,
             req.method = MethodOf(method);
             for(const auto& kv : headers)
                 req.SetHeader(kv.first, kv.second);
-            req.OnResponse = [finish, headerCb, st](uvNetPlus::Http::CHttpRequest&,
-                                                     uvNetPlus::Http::CHttpMsg& res) {
+            req.OnResponse = [finish, headerCb, st, url, method](
+                uvNetPlus::Http::CHttpRequest&, uvNetPlus::Http::CHttpMsg& res) {
                 if(headerCb && !st->headersSent) {
                     st->headersSent = true;
                     for(const auto& kv : res.headers)
@@ -80,7 +81,7 @@ void CCloudHttp::Request(const std::string& method, const std::string& url,
                 const bool ok = res.statusCode >= 200 && res.statusCode < 300;
                 finish(ok, res.statusCode, res.content, "");
             };
-            req.OnError = [finish](uvNetPlus::Http::CHttpRequest&,
+            req.OnError = [finish, url, method](uvNetPlus::Http::CHttpRequest&,
                                    uvNetPlus::ErrorCode, std::string_view e) {
                 finish(false, 0, "", std::string(e));
             };

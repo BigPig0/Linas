@@ -992,9 +992,9 @@ class MockBaiduPan:
         self.next_upload = 1
 
     def _new_id(self):
-        with self.lock:
-            self.next_id += 1
-            return self.next_id
+        # 调用方通常已持有 self.lock；这里不再加锁，避免重入死锁
+        self.next_id += 1
+        return self.next_id
 
     def _children(self, path):
         prefix = "/" if path == "/" else path.rstrip("/") + "/"
@@ -1114,7 +1114,6 @@ class MockBaiduPan:
                 parsed = urllib.parse.urlparse(self.path)
                 path = parsed.path
                 qs = urllib.parse.parse_qs(parsed.query)
-                print("MOCKBD POST", path, parsed.query, flush=True)
                 if path == "/rest/2.0/xpan/file":
                     form = self._form()
                     method = (qs.get("method") or [""])[0]
@@ -3894,7 +3893,7 @@ def main():
                  "clientSecret": "csecret",
                  "apiBase": baidu_mock.base,
                  "uploadBase": baidu_mock.base,
-                 "oauthBase": baidu_mock.base + "/oauth/2.0/token"}, readonly=1)
+                 "oauthBase": baidu_mock.base + "/oauth/2.0/token"}, readonly=0)
             check(ok_bd and bd_mount is not None, "新增百度网盘挂载")
             if bd_mount:
                 bid = bd_mount["id"]
@@ -3910,10 +3909,23 @@ def main():
                 check(http("GET", base + "/api/mounts/download?mount=%d&path=/docs/readme.txt"
                            % bid, token=token, raw=True)[1] == b"hello\n",
                       "下载百度网盘文件")
-                check(http("PUT", base + "/api/mounts/upload?mount=%d&path=/up.txt"
-                           % bid, data=b"bd-upload", token=token,
-                           headers={"Content-Type": "application/octet-stream"})[0] == 403,
-                      "百度网盘首期只读（拒绝上传）")
+                code, _, _ = http("PUT", base + "/api/mounts/upload?mount=%d&path=/up.txt"
+                                  % bid, data=b"bd-upload", token=token,
+                                  headers={"Content-Type": "application/octet-stream"})
+                check(code == 201, "上传到百度网盘")
+                check(http("GET", base + "/api/mounts/download?mount=%d&path=/up.txt"
+                           % bid, token=token, raw=True)[1] == b"bd-upload",
+                      "百度网盘上传后可下载")
+                check(http("POST", base + "/api/mounts/mkdir", token=token,
+                           data={"mount": bid, "path": "/newdir"})[0] == 201,
+                      "百度网盘建目录")
+                check(http("POST", base + "/api/mounts/rename", token=token,
+                           data={"mount": bid, "path": "/up.txt",
+                                 "newName": "renamed.txt"})[0] == 200,
+                      "百度网盘重命名")
+                check(http("POST", base + "/api/mounts/delete", token=token,
+                           data={"mount": bid, "path": "/renamed.txt"})[0] == 200,
+                      "百度网盘删除")
         finally:
             baidu_mock.stop()
 

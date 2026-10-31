@@ -835,7 +835,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
       files.list 分页/Range 下载/多段上传（≤5MB）+ 可续传分片/建目录/删除/
       PATCH 改名与 addParents/removeParents 移动；支持共享盘 driveId）。
     - `baidu`：百度网盘 xpan（OAuth refresh_token；列表/元数据/filemetas dlink
-      Range 下载；**首期只读**，上传/管理接口联调中）。
+      Range 下载；4MB 分片 MD5 预上传 + create；建目录/改名/移动/删除）。
     - 规划中：夸克/115/123pan 等 Cookie/私有 API 驱动；S3 对象存储；
       SFTP/SMB 客户端驱动。
   * `CMountManager`：`storage_mounts` 表（name/mount_path/driver/config/read_only/
@@ -846,7 +846,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   重命名、删除、同挂载内复制；管理员设置弹窗按驱动动态生成配置表单
   （local root / webdav url+账号+子目录 / ftp host+port+账号+FTPS）。
 - **限制（首期）**：单文件上传 ≤512MB、复制 ≤1GB；跨挂载移动/目录复制暂未实现；
-  云盘驱动目前支持阿里云盘、OneDrive、Google Drive、百度网盘（百度首期只读）。
+  云盘驱动目前支持阿里云盘、OneDrive、Google Drive、百度网盘。
 - **私有目录保护**：`<根>/.users` 私有空间在 FTP/WebDAV/SFTP/SMB 等共享协议中
   统一隐藏并拒绝访问（只经网盘/相册 API 暴露）。
 - **安全**：挂载 config 只对管理员返回；只读挂载在 API 层直接拒绝写操作；
