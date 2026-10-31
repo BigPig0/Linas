@@ -31,6 +31,11 @@ CCloudHttp::CCloudHttp(std::shared_ptr<uvNetPlus::Http::CHttpClient> client)
         m_client->SetFollowRedirects(true, 5);
 }
 
+void CCloudHttp::SetFollowRedirects(bool follow, int maxRedirects) {
+    if(m_client)
+        m_client->SetFollowRedirects(follow, maxRedirects);
+}
+
 void CCloudHttp::Request(const std::string& method, const std::string& url,
                          const std::string& body,
                          const std::map<std::string, std::string>& headers, Cb cb,
@@ -53,13 +58,13 @@ void CCloudHttp::Request(const std::string& method, const std::string& url,
     };
     const bool hasBody = (method == "POST" || method == "PUT" || method == "PATCH");
     m_client->Request(url, std::any{},
-        [method, body, headers, hasBody, finish, headerCb, st](
+        [method, body, headers, hasBody, finish, headerCb, st, keepAlive = m_keepAlive](
             uvNetPlus::Http::CHttpRequest& req, const std::any&, std::string_view err) {
             if(!err.empty()) {
                 finish(false, 0, "", std::string(err));
                 return;
             }
-            req.keepAlive = true;
+            req.keepAlive = keepAlive;
             req.method = MethodOf(method);
             for(const auto& kv : headers)
                 req.SetHeader(kv.first, kv.second);

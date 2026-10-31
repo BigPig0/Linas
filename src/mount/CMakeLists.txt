@@ -1,5 +1,6 @@
 add_library(linas_mount STATIC
     aliyun_driver.cpp
+    baidu_driver.cpp
     cloud_http.cpp
     ftp_driver.cpp
     google_driver.cpp
