@@ -33,7 +33,7 @@ std::string Escape(const std::string& value) {
 bool IsSupportedDriver(const std::string& driver) {
     return driver == "local" || driver == "webdav" || driver == "ftp"
            || driver == "aliyun" || driver == "onedrive" || driver == "google"
-           || driver == "baidu";
+           || driver == "baidu" || driver == "sftp" || driver == "smb";
 }
 
 } // namespace
@@ -138,7 +138,7 @@ std::shared_ptr<IMountDriver> CMountManager::CreateDriver(const MountInfo& mount
         return CFtpMountDriver::Create(mount.config,
                                        m_app ? m_app->Net() : nullptr, error);
     if(mount.driver == "aliyun" || mount.driver == "onedrive" || mount.driver == "google"
-       || mount.driver == "baidu")
+       || mount.driver == "baidu" || mount.driver == "sftp" || mount.driver == "smb")
         return CreateMountDriver(mount.driver, mount.config, m_app ? m_app->Net() : nullptr,
                                  error);
     error = "不支持的驱动: " + mount.driver;
@@ -148,7 +148,7 @@ std::shared_ptr<IMountDriver> CMountManager::CreateDriver(const MountInfo& mount
 bool CMountManager::ValidateDriver(const std::string& driver, const std::string& config,
                                    std::string& error) {
     if(!IsSupportedDriver(driver)) {
-        error = "不支持的驱动: " + driver + "（可用：local/webdav/ftp/aliyun/onedrive/google/baidu）";
+        error = "不支持的驱动: " + driver + "（可用：local/webdav/ftp/aliyun/onedrive/google/baidu/sftp/smb）";
         return false;
     }
     MountInfo m;

@@ -836,8 +836,11 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
       PATCH 改名与 addParents/removeParents 移动；支持共享盘 driveId）。
     - `baidu`：百度网盘 xpan（OAuth refresh_token；列表/元数据/filemetas dlink
       Range 下载；4MB 分片 MD5 预上传 + create；建目录/改名/移动/删除）。
-    - 规划中：夸克/115/123pan 等 Cookie/私有 API 驱动；S3 对象存储；
-      SFTP/SMB 客户端驱动。
+    - `sftp`：uvnetplus SFTP 客户端（host/port/账号/密码/根目录；串行任务队列；
+      下载经临时文件按 Range 读取，上传经临时文件）。
+    - `smb`：uvnetplus SMB2 客户端（host/port/share/账号/域/根目录；串行任务队列；
+      下载/上传走内部流式回调）。
+    - 规划中：夸克/115/123pan 等 Cookie/私有 API 驱动；S3 对象存储。
   * `CMountManager`：`storage_mounts` 表（name/mount_path/driver/config/read_only/
     enabled/sort），按需创建驱动实例并缓存；`Resolve(mountId,path)` /
     `ResolveVirtual(vpath)`（最长前缀匹配，供后续 WebDAV 暴露复用）。
@@ -846,7 +849,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   重命名、删除、同挂载内复制；管理员设置弹窗按驱动动态生成配置表单
   （local root / webdav url+账号+子目录 / ftp host+port+账号+FTPS）。
 - **限制（首期）**：单文件上传 ≤512MB、复制 ≤1GB；跨挂载移动/目录复制暂未实现；
-  云盘驱动目前支持阿里云盘、OneDrive、Google Drive、百度网盘。
+  云盘驱动支持阿里云盘、OneDrive、Google Drive、百度网盘；另支持 SFTP/SMB 客户端挂载。
 - **私有目录保护**：`<根>/.users` 私有空间在 FTP/WebDAV/SFTP/SMB 等共享协议中
   统一隐藏并拒绝访问（只经网盘/相册 API 暴露）。
 - **安全**：挂载 config 只对管理员返回；只读挂载在 API 层直接拒绝写操作；

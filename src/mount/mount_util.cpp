@@ -9,6 +9,8 @@
 #include "baidu_driver.h"
 #include "google_driver.h"
 #include "onedrive_driver.h"
+#include "sftp_driver.h"
+#include "smb_driver.h"
 #include "cJSON.h"
 
 namespace fs = std::filesystem;
@@ -68,6 +70,10 @@ std::shared_ptr<IMountDriver> CreateMountDriver(const std::string& driver,
         return CGoogleDriveDriver::Create(config, net, error);
     if(driver == "baidu")
         return CBaiduPanDriver::Create(config, net, error);
+    if(driver == "sftp")
+        return CSftpMountDriver::Create(config, net, error);
+    if(driver == "smb")
+        return CSmbMountDriver::Create(config, net, error);
     error = "不支持的驱动: " + driver;
     return nullptr;
 }

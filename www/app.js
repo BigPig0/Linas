@@ -3019,6 +3019,22 @@ const MOUNT_DRIVERS = {
     { key: 'accessToken', label: '访问令牌（可选）', type: 'password', def: '' },
     { key: 'rootDir', label: '根目录（默认 /）', def: '/' },
   ] },
+  sftp: { label: 'SFTP', fields: [
+    { key: 'host', label: '主机', def: '' },
+    { key: 'port', label: '端口（默认 22）', def: '22' },
+    { key: 'username', label: '用户名', def: '' },
+    { key: 'password', label: '密码', type: 'password', def: '' },
+    { key: 'root', label: '根目录（可选）', def: '' },
+  ] },
+  smb: { label: 'SMB', fields: [
+    { key: 'host', label: '主机', def: '' },
+    { key: 'port', label: '端口（默认 445）', def: '445' },
+    { key: 'share', label: '共享名', def: '' },
+    { key: 'username', label: '用户名', def: '' },
+    { key: 'password', label: '密码', type: 'password', def: '' },
+    { key: 'domain', label: '域（可选）', def: '' },
+    { key: 'root', label: '共享内子目录（可选）', def: '' },
+  ] },
   ftp: { label: 'FTP / FTPS', fields: [
     { key: 'host', label: '主机', def: '' },
     { key: 'port', label: '端口', def: '21' },
