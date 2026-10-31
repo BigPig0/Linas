@@ -530,13 +530,17 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
     }
     if(path == "/api/mounts/copy" && msg.method == METHOD::POST) {
         const int id = static_cast<int>(JsonUint(msg.content, "mount"));
+        const int fromMount = static_cast<int>(JsonUint(msg.content, "fromMount"));
+        const int toMount = static_cast<int>(JsonUint(msg.content, "toMount"));
         const std::string from = JsonString(msg.content, "from");
         const std::string to = JsonString(msg.content, "to");
+        const bool move = JsonUint(msg.content, "move") != 0;
         response.async = true;
-        manager->CopyFile(id, from, to,
-            [responsePtr = &response](bool ok, const std::string& err) {
+        manager->Transfer(fromMount > 0 ? fromMount : id, from,
+                          toMount > 0 ? toMount : id, to, move,
+            [responsePtr = &response, move](bool ok, const std::string& err) {
             if(ok)
-                SendOk(*responsePtr, 201, "copied");
+                SendOk(*responsePtr, 201, move ? "moved" : "copied");
             else
                 SendError(*responsePtr, 400, err.c_str());
         });

@@ -5,6 +5,8 @@ add_library(linas_mount STATIC
     ftp_driver.cpp
     google_driver.cpp
     local_driver.cpp
+    s3_driver.cpp
+    sha256.cpp
     onedrive_driver.cpp
     sftp_driver.cpp
     smb_driver.cpp

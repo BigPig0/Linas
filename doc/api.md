@@ -82,7 +82,7 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
 | GET | `/api/mounts` | 登录 | 挂载列表（管理员含 config；非管理员不含敏感配置） |
-| POST | `/api/mounts` | 管理员 | 新增挂载 `{name,mountPath,driver,config,readOnly,enabled,sort}`；driver=local/webdav/ftp/aliyun/onedrive/google/baidu/sftp/smb |
+| POST | `/api/mounts` | 管理员 | 新增挂载 `{name,mountPath,driver,config,readOnly,enabled,sort}`；driver=local/webdav/ftp/aliyun/onedrive/google/baidu/sftp/smb/s3 |
 | POST | `/api/mounts/update` | 管理员 | 修改挂载（字段同上 + id） |
 | DELETE | `/api/mounts?id=` | 管理员 | 删除挂载（不动远端文件） |
 | POST | `/api/mounts/test` | 管理员 | 连接测试 `{id}` → `{ok,detail}` |

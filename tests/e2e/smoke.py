@@ -1214,6 +1214,152 @@ class MockBaiduPan:
             pass
 
 
+class MockS3:
+    """最小 S3 兼容服务（path-style，bucket=test）：ListObjectsV2 / GET / PUT /
+    HEAD / DELETE，忽略签名校验。"""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.objects = {
+            "docs/readme.txt": b"hello\n",
+            "pic.jpg": bytes.fromhex("ffd8ffe000104a4649460001") + b"x" * 64,
+        }
+
+    def start(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import email.utils
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            server_version = "MockS3/1.0"
+
+            def log_message(self, *args):
+                pass
+
+            def _send(self, body=b"", status=200, ctype="application/xml", extra=None):
+                if isinstance(body, str):
+                    body = body.encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                for k, v in (extra or {}).items():
+                    self.send_header(k, v)
+                self.end_headers()
+                try:
+                    self.wfile.write(body)
+                except Exception:
+                    pass
+
+            def _key(self):
+                path = urllib.parse.urlparse(self.path).path
+                prefix = "/test/"
+                if not path.startswith(prefix):
+                    if path == "/test":
+                        return ""
+                    return None
+                return urllib.parse.unquote(path[len(prefix):])
+
+            def do_GET(self):
+                parsed = urllib.parse.urlparse(self.path)
+                qs = urllib.parse.parse_qs(parsed.query)
+                if qs.get("list-type") == ["2"]:
+                    prefix = (qs.get("prefix") or [""])[0]
+                    delim = (qs.get("delimiter") or [""])[0]
+                    contents = []
+                    prefixes = set()
+                    with outer.lock:
+                        for k, data in outer.objects.items():
+                            if not k.startswith(prefix):
+                                continue
+                            rest = k[len(prefix):]
+                            if not rest:
+                                if k.endswith("/"):
+                                    continue
+                                contents.append((k, data))
+                                continue
+                            if delim and delim in rest:
+                                prefixes.add(prefix + rest.split(delim)[0] + delim)
+                            else:
+                                contents.append((k, data))
+                    xml = ['<?xml version="1.0" encoding="UTF-8"?>',
+                           '<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">',
+                           '<Name>test</Name><IsTruncated>false</IsTruncated>']
+                    for p in sorted(prefixes):
+                        xml.append("<CommonPrefixes><Prefix>%s</Prefix></CommonPrefixes>"
+                                   % html_escape(p))
+                    for k, data in sorted(contents):
+                        xml.append("<Contents><Key>%s</Key><Size>%d</Size>"
+                                   "<LastModified>2026-01-02T03:04:05.000Z</LastModified>"
+                                   "</Contents>" % (html_escape(k), len(data)))
+                    xml.append("</ListBucketResult>")
+                    return self._send("".join(xml))
+                key = self._key()
+                if key is None:
+                    return self._send("<Error>not found</Error>", 404)
+                with outer.lock:
+                    data = outer.objects.get(key)
+                if data is None:
+                    return self._send("<Error>NoSuchKey</Error>", 404)
+                rng = self.headers.get("Range")
+                if rng and rng.startswith("bytes="):
+                    a, _, b = rng[6:].partition("-")
+                    start = int(a or 0)
+                    end = int(b) if b else len(data) - 1
+                    end = min(end, len(data) - 1)
+                    return self._send(data[start:end + 1], 206,
+                                      "application/octet-stream",
+                                      {"Content-Range": "bytes %d-%d/%d"
+                                       % (start, end, len(data))})
+                return self._send(data, 200, "application/octet-stream")
+
+            def do_HEAD(self):
+                key = self._key()
+                with outer.lock:
+                    data = outer.objects.get(key) if key is not None else None
+                if data is None:
+                    return self._send(b"", 404)
+                return self._send(b"", 200, "application/octet-stream",
+                                  {"Content-Length": str(len(data)),
+                                   "Last-Modified": "Fri, 02 Jan 2026 03:04:05 GMT"})
+
+            def do_PUT(self):
+                key = self._key()
+                n = int(self.headers.get("Content-Length") or 0)
+                data = self.rfile.read(n) if n else b""
+                if key is None:
+                    return self._send("<Error>bad</Error>", 400)
+                with outer.lock:
+                    outer.objects[key] = data
+                return self._send(b"", 200)
+
+            def do_DELETE(self):
+                key = self._key()
+                with outer.lock:
+                    outer.objects.pop(key, None)
+                return self._send(b"", 204)
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd.daemon_threads = True
+        self.port = self.httpd.server_address[1]
+        self.base = "http://127.0.0.1:%d" % self.port
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+        return self
+
+    def stop(self):
+        try:
+            self.httpd.shutdown()
+            self.httpd.server_close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def html_escape(text):
+    return (text.replace("&", "&amp;").replace("<", "&lt;")
+                .replace(">", "&gt;"))
+
+
 def mp4_top_boxes(data):
     """解析 MP4 顶层 box：返回 [(类型, 起始, 长度)]"""
     import struct
@@ -3706,6 +3852,27 @@ def main():
             check(http("GET", base + "/api/mounts/list?mount=%d&path=/../" % mid,
                        token=token)[0] in (400, 404), "挂载路径越界被拒")
 
+        # 跨挂载复制/移动（本地 → 第二本地挂载）
+        mount_dir2 = os.path.join(work, "mountlocal2")
+        os.makedirs(mount_dir2, exist_ok=True)
+        ok_m2, m2 = create_mount("本地测试2", "/localtest2", "local",
+                                 {"root": mount_dir2}, readonly=0)
+        check(ok_m2 and m2 is not None, "新增第二个本地挂载")
+        if local_mount and m2:
+            check(http("POST", base + "/api/mounts/copy", token=token,
+                       data={"fromMount": local_mount["id"], "from": "/hello.txt",
+                             "toMount": m2["id"], "to": "/copied.txt"})[0] == 201,
+                  "跨挂载复制")
+            check(os.path.exists(os.path.join(mount_dir2, "copied.txt")),
+                  "跨挂载复制落盘")
+            check(http("POST", base + "/api/mounts/copy", token=token,
+                       data={"fromMount": local_mount["id"], "from": "/renamed.txt",
+                             "toMount": m2["id"], "to": "/moved.txt", "move": 1})[0] == 201,
+                  "跨挂载移动")
+            check(os.path.exists(os.path.join(mount_dir2, "moved.txt"))
+                  and not os.path.exists(os.path.join(mount_dir, "renamed.txt")),
+                  "跨挂载移动删除源")
+
         ok_ro, ro_mount = create_mount("只读", "/readonly", "local",
                                        {"root": mount_dir}, readonly=1)
         check(ok_ro and ro_mount is not None, "新增只读挂载")
@@ -3996,6 +4163,49 @@ def main():
             check(http("POST", base + "/api/mounts/delete", token=token,
                        data={"mount": sid, "path": "/smb_renamed.txt"})[0] == 200,
                   "SMB 删除")
+
+        # S3 对象存储驱动（MockS3）
+        s3_mock = MockS3().start()
+        try:
+            ok_s3, s3_mount = create_mount(
+                "S3", "/s3", "s3",
+                {"endpoint": s3_mock.base, "region": "us-east-1",
+                 "bucket": "test", "accessKey": "ak", "secretKey": "sk",
+                 "pathStyle": True}, readonly=0)
+            check(ok_s3 and s3_mount is not None, "新增 S3 挂载")
+            if s3_mount:
+                sid = s3_mount["id"]
+                code, body, _ = http("GET", base + "/api/mounts/list?mount=%d&path=/" % sid,
+                                     token=token)
+                names = [e["name"] for e in json.loads(body).get("entries", [])]
+                check(code == 200 and "docs" in names and "pic.jpg" in names,
+                      "浏览 S3 根目录（%s）" % (names[:4],))
+                code, body, _ = http("GET", base + "/api/mounts/list?mount=%d&path=/docs"
+                                     % sid, token=token)
+                names = [e["name"] for e in json.loads(body).get("entries", [])]
+                check(code == 200 and "readme.txt" in names, "浏览 S3 子目录")
+                check(http("GET", base + "/api/mounts/download?mount=%d&path=/docs/readme.txt"
+                           % sid, token=token, raw=True)[1] == b"hello\n",
+                      "下载 S3 文件")
+                code, _, _ = http("PUT", base + "/api/mounts/upload?mount=%d&path=/up.txt"
+                                  % sid, data=b"s3-upload", token=token,
+                                  headers={"Content-Type": "application/octet-stream"})
+                check(code == 201, "上传到 S3")
+                check(http("GET", base + "/api/mounts/download?mount=%d&path=/up.txt"
+                           % sid, token=token, raw=True)[1] == b"s3-upload",
+                      "S3 上传后可下载")
+                check(http("POST", base + "/api/mounts/mkdir", token=token,
+                           data={"mount": sid, "path": "/newdir"})[0] == 201,
+                      "S3 建目录")
+                check(http("POST", base + "/api/mounts/rename", token=token,
+                           data={"mount": sid, "path": "/up.txt",
+                                 "newName": "renamed.txt"})[0] == 200,
+                      "S3 重命名")
+                check(http("POST", base + "/api/mounts/delete", token=token,
+                           data={"mount": sid, "path": "/renamed.txt"})[0] == 200,
+                      "S3 删除")
+        finally:
+            s3_mock.stop()
 
         # 清理挂载
         for mid in mount_ids:
