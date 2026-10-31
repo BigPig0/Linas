@@ -1393,6 +1393,144 @@ class Mock123Pan:
             pass
 
 
+class MockQuark:
+    """最小夸克网盘模拟：file/sort / file/download / file(mkdir) /
+    file/rename / file/move / file/delete。忽略 Cookie 校验。"""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.nodes = {
+            "0": {"name": "/", "dir": True, "parent": "", "data": b""},
+            "1": {"name": "docs", "dir": True, "parent": "0", "data": b""},
+            "2": {"name": "readme.txt", "dir": False, "parent": "1", "data": b"hello\n"},
+            "3": {"name": "pic.jpg", "dir": False, "parent": "0",
+                  "data": bytes.fromhex("ffd8ffe000104a4649460001") + b"x" * 64},
+        }
+        self.next_id = 100
+
+    def _new_id(self):
+        self.next_id += 1
+        return str(self.next_id)
+
+    def _item(self, fid):
+        n = self.nodes[fid]
+        return {"fid": fid, "file_name": n["name"], "dir": n["dir"],
+                "size": len(n["data"]), "updated_at": 1767323045000}
+
+    def start(self):
+        import json
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def _send(self, body=b"", status=200, ctype="application/json"):
+                if isinstance(body, (dict, list)):
+                    body = json.dumps(body).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                try:
+                    self.wfile.write(body)
+                except Exception:
+                    pass
+
+            def _body(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(n) if n else b"{}"
+                try:
+                    return json.loads(raw.decode("utf-8") or "{}")
+                except Exception:
+                    return {}
+
+            def do_GET(self):
+                parsed = urllib.parse.urlparse(self.path)
+                qs = urllib.parse.parse_qs(parsed.query)
+                if parsed.path.startswith("/dl/"):
+                    fid = parsed.path.rsplit("/", 1)[-1]
+                    with outer.lock:
+                        node = outer.nodes.get(fid)
+                    if node is None:
+                        return self._send({"status": 404, "message": "not found"}, 404)
+                    data = node["data"]
+                    rng = self.headers.get("Range")
+                    if rng and rng.startswith("bytes="):
+                        a, _, b = rng[6:].partition("-")
+                        start = int(a or 0)
+                        end = int(b) if b else len(data) - 1
+                        end = min(end, len(data) - 1)
+                        return self._send(data[start:end + 1], 206,
+                                          "application/octet-stream")
+                    return self._send(data, 200, "application/octet-stream")
+                if parsed.path.endswith("/file/sort"):
+                    parent = (qs.get("pdir_fid") or ["0"])[0]
+                    with outer.lock:
+                        items = [outer._item(i) for i, n in outer.nodes.items()
+                                 if n["parent"] == parent]
+                    return self._send({"status": 200, "code": 0,
+                                       "data": {"list": items,
+                                                "metadata": {"_total": len(items)}}})
+                return self._send({"status": 404, "message": "not found"}, 404)
+
+            def do_POST(self):
+                parsed = urllib.parse.urlparse(self.path)
+                body = self._body()
+                path = parsed.path
+                if path.endswith("/file/download"):
+                    fids = body.get("fids") or []
+                    return self._send({"status": 200, "data": [
+                        {"fid": f, "download_url": outer.base + "/dl/" + str(f)}
+                        for f in fids]})
+                if path.endswith("/file/rename"):
+                    fid = body.get("fid")
+                    with outer.lock:
+                        if fid in outer.nodes and body.get("file_name"):
+                            outer.nodes[fid]["name"] = body["file_name"]
+                    return self._send({"status": 200, "data": {}})
+                if path.endswith("/file/move"):
+                    with outer.lock:
+                        for fid in body.get("file_ids") or []:
+                            if fid in outer.nodes:
+                                outer.nodes[fid]["parent"] = body.get("to_pdir_fid", "0")
+                    return self._send({"status": 200, "data": {}})
+                if path.endswith("/file/delete"):
+                    with outer.lock:
+                        for fid in body.get("fids") or []:
+                            for i in list(outer.nodes):
+                                if i == fid or outer.nodes[i]["parent"] == fid:
+                                    outer.nodes.pop(i, None)
+                    return self._send({"status": 200, "data": {}})
+                if path.endswith("/file"):
+                    with outer.lock:
+                        fid = outer._new_id()
+                        outer.nodes[fid] = {"name": body.get("file_name", ""),
+                                            "dir": True,
+                                            "parent": body.get("pdir_fid", "0"),
+                                            "data": b""}
+                    return self._send({"status": 200, "data": {"fid": fid}})
+                return self._send({"status": 404, "message": "not found"}, 404)
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd.daemon_threads = True
+        self.port = self.httpd.server_address[1]
+        self.base = "http://127.0.0.1:%d" % self.port
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+        return self
+
+    def stop(self):
+        try:
+            self.httpd.shutdown()
+            self.httpd.server_close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 class MockFileServer:
     """极简 HTTP 文件服务：/file.bin 返回固定内容（离线下载测试用）。"""
 
@@ -4417,6 +4555,45 @@ def main():
                       "123pan 删除")
         finally:
             pan123_mock.stop()
+
+        # 夸克网盘驱动（Cookie 认证；上传暂不支持）
+        quark_mock = MockQuark().start()
+        try:
+            ok_quark, quark_mount = create_mount(
+                "夸克", "/quark", "quark",
+                {"cookie": "__pus=mock; __puus=mock",
+                 "apiBase": quark_mock.base + "/1/clouddrive"}, readonly=0)
+            check(ok_quark and quark_mount is not None, "新增夸克网盘挂载")
+            if quark_mount:
+                qid = quark_mount["id"]
+                code, body, _ = http("GET", base + "/api/mounts/list?mount=%d&path=/"
+                                     % qid, token=token)
+                names = [e["name"] for e in json.loads(body).get("entries", [])]
+                check(code == 200 and "docs" in names and "pic.jpg" in names,
+                      "浏览夸克网盘根目录（%s）" % (names[:4],))
+                code, body, _ = http("GET", base + "/api/mounts/list?mount=%d&path=/docs"
+                                     % qid, token=token)
+                names = [e["name"] for e in json.loads(body).get("entries", [])]
+                check(code == 200 and "readme.txt" in names, "浏览夸克网盘子目录")
+                check(http("GET", base + "/api/mounts/download?mount=%d&path=/docs/readme.txt"
+                           % qid, token=token, raw=True)[1] == b"hello\n",
+                      "下载夸克网盘文件")
+                check(http("PUT", base + "/api/mounts/upload?mount=%d&path=/up.txt"
+                           % qid, data=b"x", token=token,
+                           headers={"Content-Type": "application/octet-stream"})[0]
+                      not in (200, 201), "夸克网盘上传明确拒绝（暂未支持）")
+                check(http("POST", base + "/api/mounts/mkdir", token=token,
+                           data={"mount": qid, "path": "/newdir"})[0] == 201,
+                      "夸克网盘建目录")
+                check(http("POST", base + "/api/mounts/rename", token=token,
+                           data={"mount": qid, "path": "/pic.jpg",
+                                 "newName": "pic2.jpg"})[0] == 200,
+                      "夸克网盘重命名")
+                check(http("POST", base + "/api/mounts/delete", token=token,
+                           data={"mount": qid, "path": "/pic2.jpg"})[0] == 200,
+                      "夸克网盘删除")
+        finally:
+            quark_mock.stop()
 
         # SFTP 挂载（对本项目自带的 SFTP 服务端做真实联调）
         ok_sf, sf_mount = create_mount(
