@@ -3044,7 +3044,7 @@ const MOUNT_DRIVERS = {
     { key: 'root', label: '前缀（可选）', def: '' },
     { key: 'pathStyle', label: '使用 Path-Style（MinIO 建议开启）', type: 'checkbox', def: true },
   ] },
-  '123pan': { label: '123pan（上传暂未支持）', fields: [
+  '123pan': { label: '123pan', fields: [
     { key: 'username', label: '账号（手机号/邮箱）', def: '' },
     { key: 'password', label: '密码', type: 'password', def: '' },
     { key: 'token', label: '访问令牌（可选，二选一）', type: 'password', def: '' },

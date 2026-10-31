@@ -9,6 +9,8 @@
 #include "cJSON.h"
 #include "cloud_http.h"
 #include "crc.h"
+#include "md5.h"
+#include "sha256.h"
 #include "i_http.h"
 #include "log.h"
 #include "uvnetplus.h"
@@ -493,8 +495,164 @@ void CPan123Driver::ReadRange(const std::string& path, uint64_t offset,
     });
 }
 
-void CPan123Driver::Write(const std::string&, const std::string&, OpCb cb) {
-    cb(false, "123pan 上传暂未支持（需 S3 预签名上传）");
+void CPan123Driver::S3Put(const std::string& endpoint, const std::string& bucket,
+                          const std::string& key, const std::string& accessKey,
+                          const std::string& secretKey, const std::string& sessionToken,
+                          const std::string& data, OpCb cb) {
+    const size_t scheme = endpoint.find("://");
+    if(scheme == std::string::npos) {
+        cb(false, "S3 endpoint 非法");
+        return;
+    }
+    const std::string protocol = endpoint.substr(0, scheme);
+    const std::string rest = endpoint.substr(scheme + 3);
+    const size_t slash = rest.find('/');
+    const std::string host = slash == std::string::npos ? rest : rest.substr(0, slash);
+    std::string basePath = slash == std::string::npos ? std::string() : rest.substr(slash);
+    while(!basePath.empty() && basePath.back() == '/')
+        basePath.pop_back();
+    auto encodeSeg = [](const std::string& text) {
+        static const char* kHex = "0123456789ABCDEF";
+        std::string out;
+        for(unsigned char c : text) {
+            if(std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~')
+                out.push_back(static_cast<char>(c));
+            else {
+                out.push_back('%');
+                out.push_back(kHex[c >> 4]);
+                out.push_back(kHex[c & 0x0F]);
+            }
+        }
+        return out;
+    };
+    std::string encodedKey;
+    for(char c : key)
+        encodedKey += (c == '/' ? std::string("/") : encodeSeg(std::string(1, c)));
+    const std::string canonicalUri = basePath + "/" + bucket + "/" + encodedKey;
+    const std::string url = protocol + "://" + host + canonicalUri;
+    const std::string payloadHash = Sha256Hex(data);
+    std::time_t now = std::time(nullptr);
+    std::tm tm{};
+    gmtime_r(&now, &tm);
+    char amzBuf[32], dateBuf[16];
+    std::strftime(amzBuf, sizeof(amzBuf), "%Y%m%dT%H%M%SZ", &tm);
+    std::strftime(dateBuf, sizeof(dateBuf), "%Y%m%d", &tm);
+    const std::string amzDate = amzBuf;
+    const std::string dateStamp = dateBuf;
+    std::string canonicalHeaders = "host:" + host + "\n"
+        + "x-amz-content-sha256:" + payloadHash + "\n"
+        + "x-amz-date:" + amzDate + "\n";
+    std::string signedHeaders = "host;x-amz-content-sha256;x-amz-date";
+    if(!sessionToken.empty()) {
+        canonicalHeaders += "x-amz-security-token:" + sessionToken + "\n";
+        signedHeaders += ";x-amz-security-token";
+    }
+    const std::string canonicalRequest = "PUT\n" + canonicalUri + "\n\n"
+        + canonicalHeaders + "\n" + signedHeaders + "\n" + payloadHash;
+    const std::string scope = dateStamp + "/123pan/s3/aws4_request";
+    const std::string stringToSign = "AWS4-HMAC-SHA256\n" + amzDate + "\n" + scope
+        + "\n" + Sha256Hex(canonicalRequest);
+    const std::string kDate = HmacSha256Raw("AWS4" + secretKey, dateStamp);
+    const std::string kRegion = HmacSha256Raw(kDate, "123pan");
+    const std::string kService = HmacSha256Raw(kRegion, "s3");
+    const std::string kSigning = HmacSha256Raw(kService, "aws4_request");
+    const std::string signature = HmacSha256Hex(kSigning, stringToSign);
+    std::map<std::string, std::string> headers = {
+        {"Authorization", "AWS4-HMAC-SHA256 Credential=" + accessKey + "/" + scope
+                          + ", SignedHeaders=" + signedHeaders
+                          + ", Signature=" + signature},
+        {"x-amz-content-sha256", payloadHash},
+        {"x-amz-date", amzDate},
+        {"Content-Type", "application/octet-stream"}};
+    if(!sessionToken.empty())
+        headers["x-amz-security-token"] = sessionToken;
+    m_http->Request("PUT", url, data, headers,
+        [cb](bool ok, int status, const std::string&, const std::string& err) {
+        cb(ok, ok ? "" : (err.empty() ? ("S3 upload HTTP " + std::to_string(status)) : err));
+    });
+}
+
+void CPan123Driver::Write(const std::string& path, const std::string& data, OpCb cb) {
+    if(data.size() > 512ull * 1024 * 1024) {
+        cb(false, "文件超过 512MB");
+        return;
+    }
+    const std::string norm = NormalizeDriverPath(path);
+    if(norm.empty() || norm == "/") {
+        cb(false, "路径非法");
+        return;
+    }
+    const std::string name = BaseOf(norm);
+    crypto::MD5 md5;
+    md5.Compute(data.data(), static_cast<int>(data.size()));
+    const std::string etag = md5.HexDigest();
+    Resolve(DirOf(norm), [this, cb, name, data, etag](bool ok, const Item& parent,
+                                                      const std::string& err) {
+        if(!ok) {
+            cb(false, err);
+            return;
+        }
+        const std::string body = "{\"driveId\":0,\"duplicate\":2,\"etag\":\""
+            + etag + "\",\"fileName\":\"" + JsonEscape(name)
+            + "\",\"parentFileId\":\"" + JsonEscape(parent.fileId)
+            + "\",\"size\":" + std::to_string(data.size()) + ",\"type\":0}";
+        Api("POST", "/file/upload_request", {}, body,
+            [this, cb, data](bool good, int status, const std::string& resp,
+                             const std::string& e) {
+            if(!good) {
+                cb(false, e.empty() ? ("upload_request HTTP " + std::to_string(status)) : e);
+                return;
+            }
+            cJSON* root = cJSON_Parse(resp.c_str());
+            cJSON* d = root ? cJSON_GetObjectItemCaseSensitive(root, "data") : nullptr;
+            std::string dataJson = "{}";
+            if(cJSON_IsObject(d)) {
+                char* t = cJSON_PrintUnformatted(d);
+                if(t) {
+                    dataJson = t;
+                    cJSON_free(t);
+                }
+            }
+            if(root)
+                cJSON_Delete(root);
+            const bool reuse = JsonStr(dataJson, "Reuse", "false") == "true"
+                               || JsonInt(dataJson, "Reuse", 0) == 1;
+            const std::string fileId = JsonStr(dataJson, "FileId");
+            const std::string key = JsonStr(dataJson, "Key");
+            if(reuse || key.empty()) {
+                ClearCache();
+                cb(true, "");
+                return;
+            }
+            const std::string endpoint = JsonStr(dataJson, "EndPoint");
+            const std::string bucket = JsonStr(dataJson, "Bucket");
+            const std::string accessKey = JsonStr(dataJson, "AccessKeyId");
+            const std::string secretKey = JsonStr(dataJson, "SecretAccessKey");
+            const std::string session = JsonStr(dataJson, "SessionToken");
+            if(endpoint.empty() || bucket.empty() || accessKey.empty()
+               || secretKey.empty()) {
+                cb(false, "123pan 未返回可用的 S3 上传凭证");
+                return;
+            }
+            this->S3Put(endpoint, bucket, key, accessKey, secretKey, session, data,
+                [this, cb, fileId](bool putOk, const std::string& putErr) {
+                if(!putOk) {
+                    cb(false, putErr);
+                    return;
+                }
+                const std::string doneBody = "{\"fileId\":\"" + JsonEscape(fileId)
+                                             + "\"}";
+                this->Api("POST", "/file/upload_complete", {}, doneBody,
+                    [this, cb](bool doneOk, int st, const std::string&,
+                               const std::string& de) {
+                    if(doneOk)
+                        ClearCache();
+                    cb(doneOk, doneOk ? "" : (de.empty() ? ("upload_complete HTTP "
+                                                            + std::to_string(st)) : de));
+                });
+            });
+        });
+    });
 }
 
 void CPan123Driver::Mkdir(const std::string& path, OpCb cb) {
