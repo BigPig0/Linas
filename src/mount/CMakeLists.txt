@@ -6,6 +6,8 @@ add_library(linas_mount STATIC
     google_driver.cpp
     local_driver.cpp
     onedrive_driver.cpp
+    sftp_driver.cpp
+    smb_driver.cpp
     mount_manager.cpp
     mount_util.cpp
     webdav_driver.cpp)

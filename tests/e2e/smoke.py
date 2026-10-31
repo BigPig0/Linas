@@ -3929,6 +3929,74 @@ def main():
         finally:
             baidu_mock.stop()
 
+        # SFTP 挂载（对本项目自带的 SFTP 服务端做真实联调）
+        ok_sf, sf_mount = create_mount(
+            "SFTP", "/sftpm", "sftp",
+            {"host": "127.0.0.1", "port": sftp_port, "username": "admin",
+             "password": current_password, "root": "/media"}, readonly=0)
+        check(ok_sf and sf_mount is not None, "新增 SFTP 挂载")
+        if sf_mount:
+            sid = sf_mount["id"]
+            code, body, _ = http("GET", base + "/api/mounts/list?mount=%d&path=/" % sid,
+                                 token=token)
+            names = [e["name"] for e in json.loads(body).get("entries", [])]
+            check(code == 200 and "docs" in names and "pic.jpg" in names,
+                  "浏览 SFTP 挂载（%s）" % (names[:4],))
+            check(http("GET", base + "/api/mounts/download?mount=%d&path=/docs/readme.txt"
+                       % sid, token=token, raw=True)[1] == b"hello\n",
+                  "从 SFTP 挂载下载")
+            code, _, _ = http("PUT", base + "/api/mounts/upload?mount=%d&path=/sftp_up.txt"
+                              % sid, data=b"sftp-upload", token=token,
+                              headers={"Content-Type": "application/octet-stream"})
+            check(code == 201, "上传到 SFTP 挂载")
+            check(http("GET", base + "/api/mounts/download?mount=%d&path=/sftp_up.txt"
+                       % sid, token=token, raw=True)[1] == b"sftp-upload",
+                  "SFTP 上传后可下载")
+            check(http("POST", base + "/api/mounts/mkdir", token=token,
+                       data={"mount": sid, "path": "/sftpdir"})[0] == 201,
+                  "SFTP 建目录")
+            check(http("POST", base + "/api/mounts/rename", token=token,
+                       data={"mount": sid, "path": "/sftp_up.txt",
+                             "newName": "sftp_renamed.txt"})[0] == 200,
+                  "SFTP 重命名")
+            check(http("POST", base + "/api/mounts/delete", token=token,
+                       data={"mount": sid, "path": "/sftp_renamed.txt"})[0] == 200,
+                  "SFTP 删除")
+
+        # SMB 挂载（对本项目自带的 SMB 服务端做真实联调）
+        ok_smb, smb_mount = create_mount(
+            "SMB", "/smbm", "smb",
+            {"host": "127.0.0.1", "port": smb_port, "share": "smbpub",
+             "username": "admin", "password": current_password}, readonly=0)
+        check(ok_smb and smb_mount is not None, "新增 SMB 挂载")
+        if smb_mount:
+            sid = smb_mount["id"]
+            code, body, _ = http("GET", base + "/api/mounts/list?mount=%d&path=/" % sid,
+                                 token=token)
+            names = [e["name"] for e in json.loads(body).get("entries", [])]
+            check(code == 200 and "docs" in names and "pic.jpg" in names,
+                  "浏览 SMB 挂载（%s）" % (names[:4],))
+            check(http("GET", base + "/api/mounts/download?mount=%d&path=/docs/readme.txt"
+                       % sid, token=token, raw=True)[1] == b"hello\n",
+                  "从 SMB 挂载下载")
+            code, _, _ = http("PUT", base + "/api/mounts/upload?mount=%d&path=/smb_up.txt"
+                              % sid, data=b"smb-upload", token=token,
+                              headers={"Content-Type": "application/octet-stream"})
+            check(code == 201, "上传到 SMB 挂载")
+            check(http("GET", base + "/api/mounts/download?mount=%d&path=/smb_up.txt"
+                       % sid, token=token, raw=True)[1] == b"smb-upload",
+                  "SMB 上传后可下载")
+            check(http("POST", base + "/api/mounts/mkdir", token=token,
+                       data={"mount": sid, "path": "/smbdir"})[0] == 201,
+                  "SMB 建目录")
+            check(http("POST", base + "/api/mounts/rename", token=token,
+                       data={"mount": sid, "path": "/smb_up.txt",
+                             "newName": "smb_renamed.txt"})[0] == 200,
+                  "SMB 重命名")
+            check(http("POST", base + "/api/mounts/delete", token=token,
+                       data={"mount": sid, "path": "/smb_renamed.txt"})[0] == 200,
+                  "SMB 删除")
+
         # 清理挂载
         for mid in mount_ids:
             http("DELETE", base + "/api/mounts?id=%d" % mid, token=token)
