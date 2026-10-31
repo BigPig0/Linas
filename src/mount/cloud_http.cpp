@@ -19,6 +19,7 @@ uvNetPlus::Http::METHOD MethodOf(const std::string& method) {
     if(method == "DELETE") return METHOD::DEL;
     if(method == "HEAD") return METHOD::HEAD;
     if(method == "PROPFIND") return METHOD::PROPFIND;
+    if(method == "PATCH") return METHOD::PATCH;
     return METHOD::GET;
 }
 
