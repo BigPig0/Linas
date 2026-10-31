@@ -235,6 +235,7 @@ roots=/media/wll/videos/audios
 | SMB | 主机/端口/共享名/账号/域 + 可选共享内子目录 |
 | S3 对象存储 | Endpoint/Region/Bucket/AccessKey/SecretKey + 可选前缀；pathStyle 默认开启（MinIO） |
 | 123pan | 账号/密码（或 token）+ 可选 rootParentId；列表/下载/上传(≤512MB)/建目录/改名/移动/删除 |
+| 夸克网盘 | Cookie（__pus/__puus 等）+ 可选 rootParentId；列表/下载/建目录/改名/移动/删除（上传暂未支持） |
 
 - 操作：浏览、下载（Range）、上传、新建目录、重命名、删除、同挂载内复制（≤1GB）、
   跨挂载复制/移动、离线下载（HTTP/HTTPS，≤512MB）与免登录分享链接。

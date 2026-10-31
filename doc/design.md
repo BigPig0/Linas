@@ -846,7 +846,9 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
       签名）；列表/下载(Range)/建目录/改名/移动/删除；上传走
       `upload_request` → 返回的 S3 凭证做 SigV4 单次 PUT（≤512MB）→
       `upload_complete`，`Reuse=true` 时直接完成。
-    - 规划中：夸克/115 等 Cookie/私有 API 驱动。
+    - `quark`：夸克网盘（Cookie 认证）；列表/下载(Range)/建目录/改名/移动/
+      删除；上传暂未支持（需 OSS 上传授权流程）。
+    - 规划中：115 等 Cookie/私有 API 驱动。
   * `CMountManager`：`storage_mounts` 表（name/mount_path/driver/config/read_only/
     enabled/sort），按需创建驱动实例并缓存；`Resolve(mountId,path)` /
     `ResolveVirtual(vpath)`（最长前缀匹配，供后续 WebDAV 暴露复用）。

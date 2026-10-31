@@ -3050,6 +3050,10 @@ const MOUNT_DRIVERS = {
     { key: 'token', label: '访问令牌（可选，二选一）', type: 'password', def: '' },
     { key: 'rootParentId', label: '根目录 fileId（默认 0）', def: '0' },
   ] },
+  quark: { label: '夸克网盘', fields: [
+    { key: 'cookie', label: 'Cookie（__pus / __puus 等，浏览器登录后复制）', type: 'password', def: '' },
+    { key: 'rootParentId', label: '根目录 fid（默认 0）', def: '0' },
+  ] },
   ftp: { label: 'FTP / FTPS', fields: [
     { key: 'host', label: '主机', def: '' },
     { key: 'port', label: '端口', def: '21' },

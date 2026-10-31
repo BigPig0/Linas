@@ -1,0 +1,73 @@
+#pragma once
+
+#include "i_driver.h"
+
+#include <map>
+#include <memory>
+#include <string>
+
+namespace uvNetPlus { class CNet; }
+namespace linas { class CCloudHttp; }
+
+namespace linas {
+
+/**
+ * 夸克网盘驱动（按公开的 web/PC 接口实现）：
+ *   Cookie 认证（__pus / __puus 等）→ 列表/下载（Range）/建目录/改名/移动/删除。
+ * 上传需要 OSS 上传授权流程，首期不支持（Write 返回明确错误）。
+ *
+ * 配置：
+ *   cookie        必填，浏览器登录后的完整 Cookie
+ *   rootParentId  根目录 fid（默认 "0"）
+ *   apiBase       默认 https://drive-pc.quark.cn/1/clouddrive
+ */
+class CQuarkDriver : public IMountDriver,
+                     public std::enable_shared_from_this<CQuarkDriver> {
+public:
+    static std::shared_ptr<CQuarkDriver> Create(const std::string& config,
+                                                uvNetPlus::CNet* net,
+                                                std::string& error);
+
+    void List(const std::string& path, ListCb cb) override;
+    void Stat(const std::string& path, StatCb cb) override;
+    void ReadRange(const std::string& path, uint64_t offset, uint64_t length,
+                   DataCb cb) override;
+    void Write(const std::string& path, const std::string& data, OpCb cb) override;
+    void Mkdir(const std::string& path, OpCb cb) override;
+    void Remove(const std::string& path, OpCb cb) override;
+    void Rename(const std::string& from, const std::string& to, OpCb cb) override;
+
+private:
+    CQuarkDriver() = default;
+
+    struct Item {
+        std::string fid;
+        std::string name;
+        bool        isDir = false;
+        uint64_t    size = 0;
+        int64_t     mtime = 0;
+    };
+    using Cb = std::function<void(bool ok, int status, const std::string& body,
+                                  const std::string& error)>;
+    using ItemCb = std::function<void(bool ok, const Item& item,
+                                      const std::string& error)>;
+
+    void Api(const std::string& method, const std::string& path,
+             const std::map<std::string, std::string>& query,
+             const std::string& body, Cb cb);
+    void Resolve(const std::string& path, ItemCb cb);
+    void ListChildren(const std::string& parentId,
+                      std::function<void(bool, const std::vector<Item>&,
+                                         const std::string&)> cb);
+    void ClearCache() { m_cache.clear(); }
+    static Item ParseItem(const std::string& json);
+    static std::string JsonEscape(const std::string& text);
+
+    std::shared_ptr<CCloudHttp> m_http;
+    std::string m_apiBase;
+    std::string m_cookie;
+    std::string m_rootId = "0";
+    std::map<std::string, Item> m_cache;   // path -> item
+};
+
+} // namespace linas
