@@ -3117,6 +3117,8 @@ async function renderMounts(panel) {
     '</select></label> ' +
     '<button id="mountUp">上一级</button> <button id="mountRefresh">刷新</button> ' +
     '<button id="mountLinks">分享链接</button> ' +
+    '<button id="mountOffline">离线下载</button> ' +
+    '<button id="mountTasks">任务</button> ' +
     (mount.readOnly ? '<span class="muted">只读挂载</span>' : '') +
     (!mount.readOnly ? '<button id="mountMkdir">新建目录</button> ' +
       '<label class="upload">上传<input id="mountUpload" type="file" multiple hidden></label>' : '') +
@@ -3271,6 +3273,66 @@ function bindMounts(panel, mount) {
       try { await navigator.clipboard.writeText(url); notify('已复制到剪贴板'); } catch (e) { /* 忽略 */ }
     } catch (e) { notify('创建分享失败：' + e); }
   });
+  const offlineBtn = panel.querySelector('#mountOffline');
+  if (offlineBtn) offlineBtn.onclick = async () => {
+    const url = await modalPrompt('下载地址（http/https）', 'https://');
+    if (!url) return;
+    let name = 'download.bin';
+    try { name = decodeURIComponent(new URL(url).pathname.split('/').pop()) || name; }
+    catch (e) { /* 忽略 */ }
+    const target = await modalPrompt('保存到（当前挂载路径）',
+                                     joinRel(state.mountPath, name));
+    if (!target) return;
+    try {
+      await api('/api/mounts/tasks', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url, mount: mount.id, path: target }) });
+      notify('已加入离线下载队列');
+    } catch (e) { notify('创建任务失败：' + e); return; }
+    const tasksBtn = panel.querySelector('#mountTasks');
+    if (tasksBtn) tasksBtn.onclick();
+  };
+  const tasksBtn = panel.querySelector('#mountTasks');
+  if (tasksBtn) tasksBtn.onclick = async () => {
+    const dlg = document.createElement('div');
+    dlg.className = 'modal';
+    const render = async () => {
+      let tasks = [];
+      try { tasks = await (await api('/api/mounts/tasks')).json(); }
+      catch (e) { tasks = []; }
+      dlg.innerHTML = '<div class="modal-box wide"><h3>离线下载任务</h3>' +
+        (tasks.length
+          ? '<table><thead><tr><th>URL</th><th>目标</th><th>状态</th><th>错误</th><th></th></tr></thead><tbody>' +
+            tasks.map(t => `<tr><td class="muted">${esc(t.url)}</td><td>${esc(t.path)}</td>` +
+              `<td>${esc(t.status)}${t.downloaded ? ' ' + humanSize(t.downloaded) : ''}</td>` +
+              `<td class="error">${esc(t.error || '')}</td>` +
+              `<td>${t.status === 'done' || t.status === 'failed' || t.status === 'cancelled'
+                ? `<button data-task-del="${t.id}">删除</button>`
+                : `<button data-task-cancel="${t.id}">取消</button>`}</td></tr>`).join('') +
+            '</tbody></table>'
+          : '<p class="muted">暂无任务</p>') +
+        '<div class="modal-actions"><button id="tasksRefresh">刷新</button>' +
+        '<button id="tasksClose">关闭</button></div></div>';
+      dlg.querySelector('#tasksClose').onclick = () => { dlg.style.display = 'none'; if (dlg.parentNode) dlg.parentNode.removeChild(dlg); };
+      dlg.querySelector('#tasksRefresh').onclick = () => render();
+      dlg.querySelectorAll('[data-task-del]').forEach(b => b.onclick = async () => {
+        try { await api('/api/mounts/tasks?id=' + b.dataset.taskDel, { method: 'DELETE' }); }
+        catch (e) { notify('删除失败：' + e); }
+        render();
+      });
+      dlg.querySelectorAll('[data-task-cancel]').forEach(b => b.onclick = async () => {
+        try { await api('/api/mounts/tasks/cancel', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: Number(b.dataset.taskCancel) }) }); }
+        catch (e) { notify('取消失败：' + e); }
+        render();
+      });
+    };
+    document.body.appendChild(dlg);
+    dlg.style.display = 'flex';
+    dlg.onclick = (e) => { if (e.target === dlg) dlg.querySelector('#tasksClose').click(); };
+    await render();
+  };
   const linksBtn = panel.querySelector('#mountLinks');
   if (linksBtn) linksBtn.onclick = async () => {
     let links = [];

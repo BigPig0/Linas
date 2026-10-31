@@ -8,6 +8,7 @@
 #include "ftp_driver.h"
 #include "local_driver.h"
 #include "log.h"
+#include "cloud_http.h"
 #include "module_registry.h"
 #include "random.h"
 #include "schema.h"
@@ -46,6 +47,7 @@ bool CMountManager::Init(CApplication& app) {
         return false;
     }
     LINAS_INFO("存储挂载模块就绪：%zu 个挂载", ListMounts().size());
+    m_taskTimer = app.Scheduler().Every(2000, [this]() { MaybeRunTask(); });
     return true;
 }
 
@@ -85,6 +87,20 @@ bool CMountManager::InitSchema() {
         "  downloads     INTEGER DEFAULT 0,"
         "  created_by    VARCHAR(128),"
         "  created_at    BIGINT"
+        ");");
+    ok = ok && m_db.Execute(
+        "CREATE TABLE IF NOT EXISTS mount_tasks ("
+        "  id         " + std::string(sql.AutoIncrementPk()) + ","
+        "  url        VARCHAR(2048),"
+        "  mount_id   INTEGER,"
+        "  path       VARCHAR(2048),"
+        "  status     VARCHAR(16),"
+        "  downloaded BIGINT DEFAULT 0,"
+        "  total      BIGINT DEFAULT 0,"
+        "  error      VARCHAR(1024),"
+        "  created_by VARCHAR(128),"
+        "  created_at BIGINT,"
+        "  updated_at BIGINT"
         ");");
     return ok;
 }
@@ -497,6 +513,170 @@ bool CMountManager::ResolveLink(const std::string& token, const std::string& pas
                  + Escape(token) + "';");
     out.downloads++;
     return true;
+}
+
+void CMountManager::UpdateTaskStatus(int id, const std::string& status,
+                                     uint64_t downloaded, const std::string& error) {
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    m_db.Execute("UPDATE mount_tasks SET status='" + Escape(status) + "',downloaded="
+                 + std::to_string(downloaded) + ",error='" + Escape(error)
+                 + "',updated_at=" + std::to_string(now) + " WHERE id="
+                 + std::to_string(id) + ";");
+}
+
+bool CMountManager::AddTask(const std::string& url, int mountId, const std::string& path,
+                            const std::string& user, std::string& error) {
+    error.clear();
+    if(url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) {
+        error = "只支持 http/https 下载地址";
+        return false;
+    }
+    MountInfo mount;
+    std::string driverPath;
+    if(!Resolve(mountId, path, mount, driverPath, error))
+        return false;
+    if(mount.readOnly) {
+        error = "挂载为只读";
+        return false;
+    }
+    if(driverPath.empty() || driverPath.back() == '/') {
+        error = "目标必须是文件路径";
+        return false;
+    }
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    if(!m_db.Execute(
+           "INSERT INTO mount_tasks(url,mount_id,path,status,downloaded,total,error,"
+           "created_by,created_at,updated_at) VALUES('" + Escape(url) + "',"
+           + std::to_string(mountId) + ",'" + Escape(driverPath) + "','queued',0,0,'','"
+           + Escape(user) + "'," + std::to_string(now) + "," + std::to_string(now) + ");")) {
+        error = "写入数据库失败";
+        return false;
+    }
+    return true;
+}
+
+bool CMountManager::ListTasks(const std::string& user, bool admin,
+                              std::vector<MountTask>& out) {
+    out.clear();
+    std::string sql = "SELECT id,url,mount_id,path,status,downloaded,total,error,"
+                      "created_by,created_at,updated_at FROM mount_tasks";
+    if(!admin)
+        sql += " WHERE created_by='" + Escape(user) + "'";
+    sql += " ORDER BY id DESC LIMIT 200;";
+    auto r = m_db.Query(sql);
+    if(r == nullptr)
+        return false;
+    while(r->Next()) {
+        MountTask t;
+        t.id = r->GetInt(1);
+        t.url = r->GetString(2);
+        t.mountId = r->GetInt(3);
+        t.path = r->GetString(4);
+        t.status = r->GetString(5);
+        t.downloaded = static_cast<uint64_t>(r->GetInt64(6));
+        t.total = static_cast<uint64_t>(r->GetInt64(7));
+        t.error = r->GetString(8);
+        t.createdBy = r->GetString(9);
+        t.createdAt = r->GetInt64(10);
+        t.updatedAt = r->GetInt64(11);
+        out.push_back(std::move(t));
+    }
+    return true;
+}
+
+bool CMountManager::CancelTask(int id, const std::string& user, bool admin,
+                               std::string& error) {
+    error.clear();
+    auto r = m_db.Query("SELECT status,created_by FROM mount_tasks WHERE id="
+                        + std::to_string(id) + ";");
+    if(r == nullptr || !r->Next()) {
+        error = "任务不存在";
+        return false;
+    }
+    if(!admin && r->GetString(2) != user) {
+        error = "无权操作";
+        return false;
+    }
+    if(r->GetString(1) == "running") {
+        error = "任务正在运行，暂不支持取消";
+        return false;
+    }
+    UpdateTaskStatus(id, "cancelled", 0, "已取消");
+    return true;
+}
+
+bool CMountManager::RemoveTask(int id, const std::string& user, bool admin,
+                               std::string& error) {
+    error.clear();
+    auto r = m_db.Query("SELECT status,created_by FROM mount_tasks WHERE id="
+                        + std::to_string(id) + ";");
+    if(r == nullptr || !r->Next()) {
+        error = "任务不存在";
+        return false;
+    }
+    if(!admin && r->GetString(2) != user) {
+        error = "无权操作";
+        return false;
+    }
+    if(r->GetString(1) == "running") {
+        error = "任务正在运行，暂不能删除";
+        return false;
+    }
+    m_db.Execute("DELETE FROM mount_tasks WHERE id=" + std::to_string(id) + ";");
+    return true;
+}
+
+void CMountManager::MaybeRunTask() {
+    if(m_taskRunning || m_app == nullptr)
+        return;
+    auto r = m_db.Query("SELECT id,url,mount_id,path,created_by FROM mount_tasks"
+                        " WHERE status='queued' ORDER BY id LIMIT 1;");
+    if(r == nullptr || !r->Next())
+        return;
+    const int id = r->GetInt(1);
+    const std::string url = r->GetString(2);
+    const int mountId = r->GetInt(3);
+    const std::string path = r->GetString(4);
+    m_taskRunning = true;
+    UpdateTaskStatus(id, "running", 0, "");
+    MountInfo mount;
+    std::string error;
+    std::shared_ptr<IMountDriver> driver;
+    if(!GetMount(mountId, mount)) {
+        UpdateTaskStatus(id, "failed", 0, "挂载不存在");
+        m_taskRunning = false;
+        return;
+    }
+    driver = DriverFor(mount, error);
+    if(driver == nullptr) {
+        UpdateTaskStatus(id, "failed", 0, error);
+        m_taskRunning = false;
+        return;
+    }
+    auto http = std::make_shared<CCloudHttp>(m_app->Net()->CreateHttpClient());
+    http->Request("GET", url, "", {},
+        [this, http, id, driver, path, mount](bool ok, int status,
+                                              const std::string& body,
+                                              const std::string& err) {
+        m_taskRunning = false;
+        if(!ok) {
+            UpdateTaskStatus(id, "failed", 0,
+                             err.empty() ? ("HTTP " + std::to_string(status)) : err);
+            return;
+        }
+        if(body.size() > 512ull * 1024 * 1024) {
+            UpdateTaskStatus(id, "failed", body.size(), "文件超过 512MB");
+            return;
+        }
+        if(mount.readOnly) {
+            UpdateTaskStatus(id, "failed", body.size(), "挂载为只读");
+            return;
+        }
+        driver->Write(path, body, [this, id, body](bool writeOk, const std::string& we) {
+            UpdateTaskStatus(id, writeOk ? "done" : "failed", body.size(),
+                             writeOk ? "" : we);
+        });
+    });
 }
 
 void CMountManager::CopyFile(int mountId, const std::string& from, const std::string& to,
