@@ -21,6 +21,7 @@
 import argparse
 import base64
 import ftplib
+import hashlib
 import io
 import json
 import os
@@ -1216,7 +1217,8 @@ class MockBaiduPan:
 
 class Mock123Pan:
     """最小 123pan web API 模拟：登录 / file/list/new / download_info / dl /
-    upload_request(mkdir) / rename / mod_pid / trash。忽略 auth-key 签名。"""
+    upload_request(mkdir/上传) / S3 PUT / upload_complete / rename / mod_pid /
+    trash。忽略 auth-key 签名与 S3 签名校验。"""
 
     def __init__(self):
         self.lock = threading.Lock()
@@ -1232,6 +1234,7 @@ class Mock123Pan:
                   "etag": "e3", "s3": "s3"},
         }
         self.next_id = 100
+        self.s3keys = {}   # S3 object key -> fileId
 
     def _new_id(self):
         self.next_id += 1
@@ -1295,6 +1298,22 @@ class Mock123Pan:
                                                 "Total": len(items)}})
                 return self._send({"code": 1, "message": "not found"}, 404)
 
+            def do_PUT(self):
+                parsed = urllib.parse.urlparse(self.path)
+                n = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(n) if n else b""
+                # path-style: /s3/<bucket>/<key...>
+                parts = parsed.path.split("/", 3)
+                key = parts[3] if len(parts) > 3 else ""
+                with outer.lock:
+                    nid = outer.s3keys.get(key)
+                    if nid is not None:
+                        outer.nodes[nid]["data"] = raw
+                        outer.nodes[nid]["etag"] = hashlib.md5(raw).hexdigest()
+                if nid is None:
+                    return self._send({"code": 1, "message": "no key"}, 404)
+                return self._send(b"", 200, "application/xml")
+
             def do_POST(self):
                 parsed = urllib.parse.urlparse(self.path)
                 n = int(self.headers.get("Content-Length") or 0)
@@ -1319,8 +1338,22 @@ class Mock123Pan:
                                                 "parent": body.get("parentFileId", "0"),
                                                 "data": b"", "etag": "", "s3": ""}
                         return self._send({"code": 0, "data": {"fileId": nid}})
-                    return self._send({"code": 1,
-                                       "message": "upload not supported"}, 400)
+                    with outer.lock:
+                        nid = outer._new_id()
+                        key = "uploads/%s.bin" % nid
+                        outer.nodes[nid] = {"name": body.get("fileName", ""),
+                                            "type": 0,
+                                            "parent": body.get("parentFileId", "0"),
+                                            "data": b"", "etag": body.get("etag", ""),
+                                            "s3": key}
+                        outer.s3keys[key] = nid
+                    return self._send({"code": 0, "data": {
+                        "Reuse": False, "FileId": nid, "Key": key,
+                        "AccessKeyId": "mock-ak", "SecretAccessKey": "mock-sk",
+                        "SessionToken": "mock-token",
+                        "EndPoint": outer.base + "/s3", "Bucket": "bucket"}})
+                if parsed.path.endswith("/file/upload_complete"):
+                    return self._send({"code": 0, "data": {}})
                 if parsed.path.endswith("/file/rename"):
                     nid = body.get("fileId")
                     with outer.lock:
@@ -4364,10 +4397,14 @@ def main():
                 check(http("GET", base + "/api/mounts/download?mount=%d&path=/docs/readme.txt"
                            % pid, token=token, raw=True)[1] == b"hello\n",
                       "下载 123pan 文件")
+                up_body = b"hello 123pan upload"
                 check(http("PUT", base + "/api/mounts/upload?mount=%d&path=/up.txt"
-                           % pid, data=b"x", token=token,
+                           % pid, data=up_body, token=token,
                            headers={"Content-Type": "application/octet-stream"})[0]
-                      not in (200, 201), "123pan 上传明确拒绝（暂未支持）")
+                      == 201, "123pan 上传成功（upload_request + S3 PUT）")
+                check(http("GET", base + "/api/mounts/download?mount=%d&path=/up.txt"
+                           % pid, token=token, raw=True)[1] == up_body,
+                      "123pan 上传内容回读一致")
                 check(http("POST", base + "/api/mounts/mkdir", token=token,
                            data={"mount": pid, "path": "/newdir"})[0] == 201,
                       "123pan 建目录")

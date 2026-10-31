@@ -70,6 +70,11 @@ private:
     void ClearCache() { m_cache.clear(); }
     static Item ParseItem(const std::string& json);
     static std::string JsonEscape(const std::string& text);
+    /** 123pan 返回的 S3 预签名上传（单 PUT，≤512MB） */
+    void S3Put(const std::string& endpoint, const std::string& bucket,
+               const std::string& key, const std::string& accessKey,
+               const std::string& secretKey, const std::string& sessionToken,
+               const std::string& data, OpCb cb);
 
     std::shared_ptr<CCloudHttp> m_http;
     std::string m_apiBase;
