@@ -36,7 +36,7 @@ bool IsSupportedDriver(const std::string& driver) {
     return driver == "local" || driver == "webdav" || driver == "ftp"
            || driver == "aliyun" || driver == "onedrive" || driver == "google"
            || driver == "baidu" || driver == "sftp" || driver == "smb" || driver == "s3"
-           || driver == "123pan" || driver == "quark";
+           || driver == "123pan" || driver == "quark" || driver == "115";
 }
 
 } // namespace
@@ -170,7 +170,8 @@ std::shared_ptr<IMountDriver> CMountManager::CreateDriver(const MountInfo& mount
                                        m_app ? m_app->Net() : nullptr, error);
     if(mount.driver == "aliyun" || mount.driver == "onedrive" || mount.driver == "google"
        || mount.driver == "baidu" || mount.driver == "sftp" || mount.driver == "smb" || mount.driver == "s3"
-       || mount.driver == "123pan" || mount.driver == "quark")
+       || mount.driver == "123pan" || mount.driver == "quark"
+       || mount.driver == "115")
         return CreateMountDriver(mount.driver, mount.config, m_app ? m_app->Net() : nullptr,
                                  error);
     error = "不支持的驱动: " + mount.driver;
@@ -180,7 +181,7 @@ std::shared_ptr<IMountDriver> CMountManager::CreateDriver(const MountInfo& mount
 bool CMountManager::ValidateDriver(const std::string& driver, const std::string& config,
                                    std::string& error) {
     if(!IsSupportedDriver(driver)) {
-        error = "不支持的驱动: " + driver + "（可用：local/webdav/ftp/aliyun/onedrive/google/baidu/sftp/smb/s3/123pan/quark）";
+        error = "不支持的驱动: " + driver + "（可用：local/webdav/ftp/aliyun/onedrive/google/baidu/sftp/smb/s3/123pan/quark/115）";
         return false;
     }
     MountInfo m;

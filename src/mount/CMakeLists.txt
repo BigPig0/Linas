@@ -10,6 +10,7 @@ add_library(linas_mount STATIC
     onedrive_driver.cpp
     pan123_driver.cpp
     quark_driver.cpp
+    pan115_driver.cpp
     sftp_driver.cpp
     smb_driver.cpp
     mount_manager.cpp

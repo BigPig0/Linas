@@ -3054,6 +3054,11 @@ const MOUNT_DRIVERS = {
     { key: 'cookie', label: 'Cookie（__pus / __puus 等，浏览器登录后复制）', type: 'password', def: '' },
     { key: 'rootParentId', label: '根目录 fid（默认 0）', def: '0' },
   ] },
+  '115': { label: '115 网盘（开放平台）', fields: [
+    { key: 'accessToken', label: 'access_token', type: 'password', def: '' },
+    { key: 'refreshToken', label: 'refresh_token（可选，自动续期）', type: 'password', def: '' },
+    { key: 'rootParentId', label: '根目录 cid（默认 0）', def: '0' },
+  ] },
   ftp: { label: 'FTP / FTPS', fields: [
     { key: 'host', label: '主机', def: '' },
     { key: 'port', label: '端口', def: '21' },
