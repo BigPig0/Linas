@@ -873,15 +873,15 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
     Google Drive/百度均实现了 `WriteFile`：凭证流程完成后用
     `CCloudHttp::RequestFile`（或 `RequestMultipartFile`）按 offset/length 从
     临时文件分块读取发送，不整文件驻留内存；SFTP 直接上传落盘临时文件、SMB
-    用文件流式 source 回调。单文件 ≤4GB（uvnetplus 的 Content-Length 为 32 位）；
-    仅 FTP 仍回落到内存（≤512MB），超限明确返回 413。
+    用文件流式 source 回调、FTP 用 uvnetplus `CFtpConnect::UploadFile`
+    分块 STOR。单文件 ≤4GB（uvnetplus 的 Content-Length 为 32 位），超限明确返回 413。
   - **uvnetplus 修正（流式请求被自动 End）**：URL 便捷接口
     `CHttpClient::Request(url, ...)` 此前在请求回调返回后无条件 `End()`，
     会把刚开始 `Write` 的流式请求立刻标记完成，导致首块之后 `OnDrain`
     不再回调（大文件上传停在 256KB；云盘在凭证响应回调里嵌套发起 PUT 时
     更容易命中）。现在回调内已开始发送（`CHttpRequest::Started()`）时不再
     自动 End，嵌套/非嵌套的流式上传都正常，无需再把上传任务化。
-- **限制**：单文件上传 ≤4GB（FTP 仍为 512MB）、复制/移动 ≤1GB；目录复制暂未实现；
+- **限制**：单文件上传 ≤4GB、复制/移动 ≤1GB；目录复制暂未实现；
   云盘驱动支持阿里云盘、OneDrive、Google Drive、百度网盘；另支持 WebDAV/FTP/SFTP/SMB 与 S3 对象存储挂载。
 - **私有目录保护**：`<根>/.users` 私有空间在 FTP/WebDAV/SFTP/SMB 等共享协议中
   统一隐藏并拒绝访问（只经网盘/相册 API 暴露）。
