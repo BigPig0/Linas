@@ -98,17 +98,32 @@ void CCloudHttp::RequestFile(const std::string& method, const std::string& url,
                              const std::map<std::string, std::string>& headers,
                              Cb cb, HeaderCb headerCb, uint64_t offset,
                              uint64_t length) {
+    if(offset > size) {
+        cb(false, 0, "", "区间越界");
+        return;
+    }
+    const uint64_t sendSize = length == 0 ? size - offset : length;
+    if(sendSize > size - offset) {
+        cb(false, 0, "", "区间长度非法");
+        return;
+    }
+    RequestMultipartFile(method, url, std::string(), std::string(), filePath,
+                         offset, sendSize, headers, cb, headerCb);
+}
+
+void CCloudHttp::RequestMultipartFile(
+    const std::string& method, const std::string& url, const std::string& prefix,
+    const std::string& suffix, const std::string& filePath, uint64_t offset,
+    uint64_t length, const std::map<std::string, std::string>& headers, Cb cb,
+    HeaderCb headerCb) {
     if(!m_client) {
         cb(false, 0, "", "HTTP 客户端不可用");
         return;
     }
-    if(offset > size || size > 0xFFFFFFFFull) {
-        cb(false, 0, "", "文件超过 4GB 或区间越界");
-        return;
-    }
-    const uint64_t sendSize = length == 0 ? size - offset : length;
-    if(sendSize > size - offset || sendSize > 0xFFFFFFFFull) {
-        cb(false, 0, "", "区间长度非法");
+    const uint64_t total = static_cast<uint64_t>(prefix.size())
+                           + length + static_cast<uint64_t>(suffix.size());
+    if(total > 0xFFFFFFFFull) {
+        cb(false, 0, "", "请求体超过 4GB");
         return;
     }
     auto file = std::make_shared<std::ifstream>(filePath, std::ios::binary);
@@ -130,30 +145,58 @@ void CCloudHttp::RequestFile(const std::string& method, const std::string& url,
         st->done = true;
         cb(ok, status, data, err);
     };
+    auto phase = std::make_shared<int>(0);   // 0=prefix 1=file 2=suffix 3=end
     auto sent = std::make_shared<uint64_t>(0);
     const size_t chunkSize = 256 * 1024;
     auto step = std::make_shared<std::function<void(uvNetPlus::Http::CHttpRequest&)>>();
-    *step = [file, sent, sendSize, chunkSize, step, finish](
+    *step = [file, prefix, suffix, phase, sent, length, chunkSize, step, finish](
                 uvNetPlus::Http::CHttpRequest& req) {
-        if(*sent >= sendSize) {
+        for(;;) {
+            if(*phase == 0) {
+                *phase = 1;
+                if(!prefix.empty()) {
+                    req.Write(prefix, [step](uvNetPlus::Http::CHttpRequest& r) {
+                        (*step)(r);
+                    });
+                    return;
+                }
+            }
+            if(*phase == 1) {
+                if(*sent >= length) {
+                    *phase = 2;
+                    continue;
+                }
+                const size_t take = static_cast<size_t>(
+                    std::min<uint64_t>(chunkSize, length - *sent));
+                std::string buf(take, '\0');
+                file->read(&buf[0], static_cast<std::streamsize>(take));
+                const size_t got = static_cast<size_t>(file->gcount());
+                if(got == 0) {
+                    finish(false, 0, "", "读取临时文件失败");
+                    return;
+                }
+                buf.resize(got);
+                *sent += got;
+                req.Write(buf, [step](uvNetPlus::Http::CHttpRequest& r) {
+                    (*step)(r);
+                });
+                return;
+            }
+            if(*phase == 2) {
+                *phase = 3;
+                if(!suffix.empty()) {
+                    req.Write(suffix, [step](uvNetPlus::Http::CHttpRequest& r) {
+                        (*step)(r);
+                    });
+                    return;
+                }
+            }
             req.End();
             return;
         }
-        const size_t take = static_cast<size_t>(
-            std::min<uint64_t>(chunkSize, sendSize - *sent));
-        std::string buf(take, '\0');
-        file->read(&buf[0], static_cast<std::streamsize>(take));
-        const size_t got = static_cast<size_t>(file->gcount());
-        if(got == 0) {
-            finish(false, 0, "", "读取临时文件失败");
-            return;
-        }
-        buf.resize(got);
-        *sent += got;
-        req.Write(buf, [step](uvNetPlus::Http::CHttpRequest& r) { (*step)(r); });
     };
     m_client->Request(url, std::any{},
-        [step, headers, finish, headerCb, st, method, sendSize,
+        [step, headers, finish, headerCb, st, method, total,
          keepAlive = m_keepAlive](
             uvNetPlus::Http::CHttpRequest& req, const std::any&, std::string_view err) {
             if(!err.empty()) {
@@ -164,7 +207,7 @@ void CCloudHttp::RequestFile(const std::string& method, const std::string& url,
             req.method = MethodOf(method);
             for(const auto& kv : headers)
                 req.SetHeader(kv.first, kv.second);
-            req.SetContentLen(static_cast<uint32_t>(sendSize));
+            req.SetContentLen(static_cast<uint32_t>(total));
             req.OnResponse = [finish, headerCb, st](
                                  uvNetPlus::Http::CHttpRequest&,
                                  uvNetPlus::Http::CHttpMsg& res) {

@@ -40,6 +40,17 @@ public:
                      HeaderCb headerCb = {}, uint64_t offset = 0,
                      uint64_t length = 0);
 
+    /**
+     * 流式 multipart：按 prefix → 文件区间 → suffix 的顺序发出，
+     * Content-Length 自动计算。用于百度分片上传这类「表单头 + 文件 + 结尾」的请求。
+     */
+    void RequestMultipartFile(const std::string& method, const std::string& url,
+                              const std::string& prefix, const std::string& suffix,
+                              const std::string& filePath, uint64_t offset,
+                              uint64_t length,
+                              const std::map<std::string, std::string>& headers,
+                              Cb cb, HeaderCb headerCb = {});
+
     /** 是否自动跟随重定向（百度下载需要手动处理 302 Location） */
     void SetFollowRedirects(bool follow, int maxRedirects = 5);
     /** 是否复用连接（部分服务端/测试桩会立即关闭连接） */

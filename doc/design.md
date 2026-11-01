@@ -869,9 +869,10 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   取一条 queued，HTTP(S) GET（跟随重定向）→ 驱动 Write（≤512MB）；运行中不支持取消/删除；
   UI 提供「离线下载」与「任务」列表（取消/删除/刷新）。
   - 流式上传：服务端把请求体写入临时文件后交给 `IMountDriver::WriteFile`。
-    本地驱动直接 `fs::copy_file`；WebDAV 用 `CCloudHttp::RequestFile` 分块 PUT；
-    S3 / 123pan / 115 / 夸克在各自凭证流程完成后同样分块 PUT（夸克按 `partSize`
-    用 offset/length 直接读临时文件分片）。单文件 ≤4GB（uvnetplus 的
+    本地驱动直接 `fs::copy_file`；WebDAV/S3/123pan/115/夸克/阿里云盘/OneDrive/
+    Google Drive/百度均实现了 `WriteFile`：凭证流程完成后用
+    `CCloudHttp::RequestFile`（或 `RequestMultipartFile`）按 offset/length 从
+    临时文件分块读取发送，不整文件驻留内存。单文件 ≤4GB（uvnetplus 的
     Content-Length 为 32 位）；未实现 `WriteFile` 的驱动回落到内存，≤512MB，
     超限明确返回 413。
   - **uvnetplus 修正（流式请求被自动 End）**：URL 便捷接口
@@ -880,7 +881,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
     不再回调（大文件上传停在 256KB；云盘在凭证响应回调里嵌套发起 PUT 时
     更容易命中）。现在回调内已开始发送（`CHttpRequest::Started()`）时不再
     自动 End，嵌套/非嵌套的流式上传都正常，无需再把上传任务化。
-- **限制**：无流式写入的驱动单文件上传 ≤512MB、复制/移动 ≤1GB；目录复制暂未实现；
+- **限制**：单文件上传 ≤4GB（内存回落驱动 ≤512MB）、复制/移动 ≤1GB；目录复制暂未实现；
   云盘驱动支持阿里云盘、OneDrive、Google Drive、百度网盘；另支持 WebDAV/FTP/SFTP/SMB 与 S3 对象存储挂载。
 - **私有目录保护**：`<根>/.users` 私有空间在 FTP/WebDAV/SFTP/SMB 等共享协议中
   统一隐藏并拒绝访问（只经网盘/相册 API 暴露）。

@@ -387,11 +387,43 @@ void COneDriveDriver::Write(const std::string& path, const std::string& data, Op
         cb(false, "路径非法");
         return;
     }
-    if(data.size() <= 4ull * 1024 * 1024) {
-        Api("PUT", RootUrl(norm) + "/content", data,
-            "application/octet-stream", true,
-            [cb](bool ok, int status, const std::string&, const std::string& err) {
+    Upload(norm, data.size(), "", data, cb);
+}
+
+void COneDriveDriver::WriteFile(const std::string& path, const std::string& filePath,
+                                uint64_t size, OpCb cb) {
+    const std::string norm = NormalizeDriverPath(path);
+    if(norm.empty() || norm == "/") {
+        cb(false, "路径非法");
+        return;
+    }
+    Upload(norm, size, filePath, std::string(), cb);
+}
+
+void COneDriveDriver::Upload(const std::string& norm, uint64_t size,
+                             const std::string& filePath, const std::string& data,
+                             OpCb cb) {
+    auto simple = [this, norm, size, filePath, data, cb]() {
+        std::map<std::string, std::string> headers = {
+            {"Content-Type", "application/octet-stream"},
+            {"Authorization", "Bearer " + m_accessToken}};
+        auto done = [cb](bool ok, int status, const std::string&,
+                         const std::string& err) {
             cb(ok, ok ? "" : (err.empty() ? ("upload HTTP " + std::to_string(status)) : err));
+        };
+        if(filePath.empty())
+            m_http->Request("PUT", RootUrl(norm) + "/content", data, headers, done);
+        else
+            m_http->RequestFile("PUT", RootUrl(norm) + "/content", filePath, size,
+                                headers, done);
+    };
+    if(size <= 4ull * 1024 * 1024) {
+        EnsureAuth([simple, cb](bool ok, const std::string& err) {
+            if(!ok) {
+                cb(false, err);
+                return;
+            }
+            simple();
         });
         return;
     }
@@ -400,8 +432,8 @@ void COneDriveDriver::Write(const std::string& path, const std::string& data, Op
         "{\"item\":{\"@microsoft.graph.conflictBehavior\":\"replace\"}}";
     Api("POST", RootUrl(norm) + "/createUploadSession", sessionBody,
         "application/json", true,
-        [this, cb, data](bool ok, int status, const std::string& resp,
-                         const std::string& err) {
+        [this, cb, size, filePath, data](bool ok, int status, const std::string& resp,
+                                         const std::string& err) {
         if(!ok) {
             cb(false, err.empty() ? ("createUploadSession HTTP "
                                      + std::to_string(status)) : err);
@@ -412,32 +444,41 @@ void COneDriveDriver::Write(const std::string& path, const std::string& data, Op
             cb(false, "上传会话缺少 uploadUrl");
             return;
         }
-        const size_t chunk = 10 * 320 * 1024;
-        auto offset = std::make_shared<size_t>(0);
+        const uint64_t chunk = 10ull * 320 * 1024;
+        auto offset = std::make_shared<uint64_t>(0);
         auto step = std::make_shared<std::function<void()>>();
-        *step = [this, cb, data, uploadUrl, offset, step, chunk]() {
-            if(*offset >= data.size()) {
+        *step = [this, cb, size, filePath, data, uploadUrl, offset, step, chunk]() {
+            if(*offset >= size) {
                 cb(true, "");
                 return;
             }
-            const size_t take = std::min(chunk, data.size() - *offset);
-            const std::string part = data.substr(*offset, take);
+            const size_t take = static_cast<size_t>(
+                std::min<uint64_t>(chunk, size - *offset));
             const std::string range = "bytes " + std::to_string(*offset) + "-"
                                       + std::to_string(*offset + take - 1) + "/"
-                                      + std::to_string(data.size());
-            m_http->Request("PUT", uploadUrl, part,
-                            {{"Content-Range", range},
-                             {"Content-Type", "application/octet-stream"}},
-                            [cb, offset, take, step](bool good, int status,
-                                                     const std::string&,
-                                                     const std::string& de) {
+                                      + std::to_string(size);
+            auto done = [cb, offset, take, step](bool good, int status,
+                                                 const std::string&,
+                                                 const std::string& de) {
                 if(!good && status != 202) {
                     cb(false, de.empty() ? ("chunk HTTP " + std::to_string(status)) : de);
                     return;
                 }
                 *offset += take;
                 (*step)();
-            });
+            };
+            if(filePath.empty()) {
+                const std::string part = data.substr(static_cast<size_t>(*offset), take);
+                m_http->Request("PUT", uploadUrl, part,
+                                {{"Content-Range", range},
+                                 {"Content-Type", "application/octet-stream"}},
+                                done);
+            } else {
+                m_http->RequestFile("PUT", uploadUrl, filePath, size,
+                                    {{"Content-Range", range},
+                                     {"Content-Type", "application/octet-stream"}},
+                                    done, {}, *offset, take);
+            }
         };
         (*step)();
     });
