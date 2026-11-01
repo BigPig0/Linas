@@ -4050,6 +4050,12 @@ def main():
 
             # ---- WebDAV COPY / MOVE：替换语义、原子性与越界软链 ----
             src_payload = b"copy-payload"
+            dav_big = bytes((i * 97) % 251 for i in range(6 * 1024 * 1024 + 11))
+            check(dav_http("PUT", "/public/dav/big.bin", dav_big)[0] in (200, 201, 204),
+                  "WebDAV 流式上传 6MB")
+            check(dav_http("GET", "/public/dav/big.bin")[1] == dav_big,
+                  "WebDAV 流式上传回读一致")
+
             check(dav_http("PUT", "/public/dav/copy_src.txt", src_payload)[0] in (200, 201, 204),
                   "COPY 准备源文件")
             code, _, _ = dav_http("COPY", "/public/dav/copy_src.txt",

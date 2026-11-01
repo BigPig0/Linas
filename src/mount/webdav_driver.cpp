@@ -1,5 +1,7 @@
 #include "webdav_driver.h"
 
+#include "cloud_http.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cstring>
@@ -436,6 +438,29 @@ void CWebDavMountDriver::Write(const std::string& path, const std::string& data,
     Request("PUT", path, data, true,
             {{"Content-Type", "application/octet-stream"}},
             [cb](bool ok, int status, const std::string&, const std::string& err) {
+        if(!ok)
+            cb(false, err.empty() ? ("HTTP " + std::to_string(status)) : err);
+        else
+            cb(true, "");
+    });
+}
+
+void CWebDavMountDriver::WriteFile(const std::string& path,
+                                   const std::string& filePath, uint64_t size,
+                                   OpCb cb) {
+    const std::string url = FullUrl(path);
+    if(url.empty()) {
+        cb(false, "路径非法");
+        return;
+    }
+    std::map<std::string, std::string> headers = {
+        {"Content-Type", "application/octet-stream"}};
+    if(!m_username.empty())
+        headers["Authorization"] = "Basic "
+            + crypto::Base64::Encode(m_username + ":" + m_password);
+    CCloudHttp http(m_client);
+    http.RequestFile("PUT", url, filePath, size, headers,
+        [cb](bool ok, int status, const std::string&, const std::string& err) {
         if(!ok)
             cb(false, err.empty() ? ("HTTP " + std::to_string(status)) : err);
         else
