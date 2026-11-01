@@ -112,6 +112,7 @@ private:
     void MaybeRunTask();
     void UpdateTaskStatus(int id, const std::string& status, uint64_t downloaded,
                           const std::string& error);
+    void UpdateTaskProgress(int id, uint64_t downloaded);
 
     CApplication* m_app = nullptr;
     CDatabase     m_db;
