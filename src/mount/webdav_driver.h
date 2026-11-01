@@ -29,6 +29,9 @@ public:
     void ReadRange(const std::string& path, uint64_t offset, uint64_t length,
                    DataCb cb) override;
     void Write(const std::string& path, const std::string& data, OpCb cb) override;
+    void WriteFile(const std::string& path, const std::string& filePath,
+                   uint64_t size, OpCb cb) override;
+    bool SupportsFileWrite() const override { return true; }
     void Mkdir(const std::string& path, OpCb cb) override;
     void Remove(const std::string& path, OpCb cb) override;
     void Rename(const std::string& from, const std::string& to, OpCb cb) override;
