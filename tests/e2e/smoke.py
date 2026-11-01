@@ -1817,10 +1817,14 @@ class Mock115:
 
 
 class MockFileServer:
-    """极简 HTTP 文件服务：/file.bin 返回固定内容（离线下载测试用）。"""
+    """极简 HTTP 文件服务：/file.bin 返回固定内容（离线下载测试用），
+    /big.bin 返回 6MB 数据（流式离线下载测试用）。"""
+
+    BIG_PAYLOAD = bytes((i * 97) % 251 for i in range(6 * 1024 * 1024 + 37))
 
     def __init__(self, data=b"offline-data-12345"):
         self.data = data
+        self.big = MockFileServer.BIG_PAYLOAD
 
     def start(self):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1833,12 +1837,13 @@ class MockFileServer:
                 pass
 
             def do_GET(self):
+                payload = outer.big if self.path.startswith("/big.bin") else outer.data
                 self.send_response(200)
                 self.send_header("Content-Type", "application/octet-stream")
-                self.send_header("Content-Length", str(len(outer.data)))
+                self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
                 try:
-                    self.wfile.write(outer.data)
+                    self.wfile.write(payload)
                 except Exception:
                     pass
 
@@ -4585,6 +4590,36 @@ def main():
                     check(http("DELETE", base + "/api/mounts/tasks?id=%d"
                                % task["id"], token=token)[0] == 200,
                           "删除离线任务")
+
+                # 6MB 流式离线下载（响应体不整包驻留内存）
+                code, _, _ = http("POST", base + "/api/mounts/tasks", token=token,
+                                  data={"url": file_srv.base + "/big.bin",
+                                        "mount": local_mount["id"],
+                                        "path": "/offline_big.bin"})
+                check(code == 201, "创建大文件离线下载任务")
+                big_task = None
+                for _ in range(60):
+                    time.sleep(0.5)
+                    tasks = json.loads(http("GET", base + "/api/mounts/tasks",
+                                            token=token)[1])
+                    big_task = next((t for t in tasks
+                                     if t["path"].endswith("/offline_big.bin")), None)
+                    if big_task and big_task["status"] in ("done", "failed"):
+                        break
+                check(big_task is not None and big_task["status"] == "done",
+                      "大文件离线下载完成（%s）"
+                      % (big_task["status"] if big_task else "none"))
+                check(big_task is not None
+                      and big_task["downloaded"] == len(file_srv.big),
+                      "离线下载进度记录完整（%s）"
+                      % (big_task["downloaded"] if big_task else "none"))
+                check(http("GET", base + "/api/mounts/download?mount=%d&path=/offline_big.bin"
+                           % local_mount["id"], token=token, raw=True)[1] == file_srv.big,
+                      "大文件离线下载内容正确")
+                if big_task:
+                    check(http("DELETE", base + "/api/mounts/tasks?id=%d"
+                               % big_task["id"], token=token)[0] == 200,
+                          "删除大文件离线任务")
             finally:
                 file_srv.stop()
 

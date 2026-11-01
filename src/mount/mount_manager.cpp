@@ -527,6 +527,13 @@ void CMountManager::UpdateTaskStatus(int id, const std::string& status,
                  + std::to_string(id) + ";");
 }
 
+void CMountManager::UpdateTaskProgress(int id, uint64_t downloaded) {
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    m_db.Execute("UPDATE mount_tasks SET downloaded=" + std::to_string(downloaded)
+                 + ",updated_at=" + std::to_string(now) + " WHERE id="
+                 + std::to_string(id) + ";");
+}
+
 bool CMountManager::AddTask(const std::string& url, int mountId, const std::string& path,
                             const std::string& user, std::string& error) {
     error.clear();
@@ -656,27 +663,59 @@ void CMountManager::MaybeRunTask() {
         m_taskRunning = false;
         return;
     }
-    auto http = std::make_shared<CCloudHttp>(m_app->Net()->CreateHttpClient());
-    http->Request("GET", url, "", {},
-        [this, http, id, driver, path, mount](bool ok, int status,
-                                              const std::string& body,
-                                              const std::string& err) {
+    if(mount.readOnly) {
+        UpdateTaskStatus(id, "failed", 0, "挂载为只读");
         m_taskRunning = false;
+        return;
+    }
+    // 流式下载到临时文件（不整文件驻留内存），完成后交给驱动的 WriteFile
+    std::error_code tmpEc;
+    const std::string tmp = (fs::temp_directory_path(tmpEc)
+                             / ("linas-offline-" + CryptoRandomHex(12))).string();
+    if(tmpEc) {
+        UpdateTaskStatus(id, "failed", 0, "无法创建下载临时文件");
+        m_taskRunning = false;
+        return;
+    }
+    auto http = std::make_shared<CCloudHttp>(m_app->Net()->CreateHttpClient());
+    auto lastUpdate = std::make_shared<int64_t>(0);
+    auto lastBytes = std::make_shared<uint64_t>(0);
+    http->DownloadToFile(url, tmp,
+        [this, id, lastUpdate, lastBytes](uint64_t downloaded) {
+            const int64_t now = static_cast<int64_t>(std::time(nullptr));
+            // 节流：每 4MB 或每秒最多写一次进度
+            if(downloaded - *lastBytes < 4ull * 1024 * 1024
+               && now - *lastUpdate < 1)
+                return;
+            *lastUpdate = now;
+            *lastBytes = downloaded;
+            UpdateTaskProgress(id, downloaded);
+        },
+        [this, http, id, driver, path, tmp](bool ok, int status,
+                                            const std::string&,
+                                            const std::string& err) {
+        m_taskRunning = false;
+        auto removeTmp = [tmp]() {
+            std::error_code ec;
+            fs::remove(tmp, ec);
+        };
         if(!ok) {
+            removeTmp();
             UpdateTaskStatus(id, "failed", 0,
                              err.empty() ? ("HTTP " + std::to_string(status)) : err);
             return;
         }
-        if(body.size() > 512ull * 1024 * 1024) {
-            UpdateTaskStatus(id, "failed", body.size(), "文件超过 512MB");
+        std::error_code sizeEc;
+        const uint64_t size = fs::file_size(tmp, sizeEc);
+        if(sizeEc) {
+            removeTmp();
+            UpdateTaskStatus(id, "failed", 0, "读取下载临时文件失败");
             return;
         }
-        if(mount.readOnly) {
-            UpdateTaskStatus(id, "failed", body.size(), "挂载为只读");
-            return;
-        }
-        driver->Write(path, body, [this, id, body](bool writeOk, const std::string& we) {
-            UpdateTaskStatus(id, writeOk ? "done" : "failed", body.size(),
+        driver->WriteFile(path, tmp, size,
+            [this, id, size, removeTmp](bool writeOk, const std::string& we) {
+            removeTmp();
+            UpdateTaskStatus(id, writeOk ? "done" : "failed", size,
                              writeOk ? "" : we);
         });
     });

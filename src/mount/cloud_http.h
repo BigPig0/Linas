@@ -40,6 +40,16 @@ public:
                      HeaderCb headerCb = {}, uint64_t offset = 0,
                      uint64_t length = 0);
 
+    /** 下载进度（已接收字节数） */
+    using ProgressCb = std::function<void(uint64_t downloaded)>;
+
+    /**
+     * 流式下载到本地文件：响应体不整包缓冲，边收边写（最多 4GB-1）。
+     * 失败时不会自动删除已写入的部分文件，由调用方清理。
+     */
+    void DownloadToFile(const std::string& url, const std::string& filePath,
+                        ProgressCb progress, Cb cb);
+
     /**
      * 流式 multipart：按 prefix → 文件区间 → suffix 的顺序发出，
      * Content-Length 自动计算。用于百度分片上传这类「表单头 + 文件 + 结尾」的请求。

@@ -239,7 +239,7 @@ roots=/media/wll/videos/audios
 | 115 网盘 | 开放平台 access_token（+ 可选 refresh_token 自动续期）+ 可选 rootParentId；列表/下载/上传(秒传/OSS)/建目录/改名/移动/删除 |
 
 - 操作：浏览、下载（Range）、上传、新建目录、重命名、删除、同挂载内复制（≤1GB）、
-  跨挂载复制/移动、离线下载（HTTP/HTTPS，≤512MB）与免登录分享链接。
+  跨挂载复制/移动、离线下载（HTTP/HTTPS，≤4GB）与免登录分享链接。
 - 每个挂载可设为**只读**；管理接口仅管理员，浏览/传输任意登录用户。
 - 阿里云盘使用官方 OpenAPI；`apiBase` 可改为镜像地址（默认 `https://openapi.alipan.com`）。
 - OneDrive 使用 Microsoft Graph（`/me/drive`，可指定 `driveId`）；`apiBase`/`oauthBase`
