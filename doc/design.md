@@ -844,7 +844,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
       目录用 `prefix/` 标记，重命名走读+写+删；pathStyle 默认开启，适配 MinIO）。
     - `123pan`：按 OpenList 的 web API 逻辑（账号登录 + 每请求 CRC32 auth-key
       签名）；列表/下载(Range)/建目录/改名/移动/删除；上传走
-      `upload_request` → 返回的 S3 凭证做 SigV4 单次 PUT（≤512MB）→
+      `upload_request` → 返回的 S3 凭证做 SigV4 单次 PUT（≤4GB，流式）→
       `upload_complete`，`Reuse=true` 时直接完成。
     - `quark`：夸克网盘（Cookie 认证）；列表/下载(Range)/建目录/改名/移动/
       删除；上传走 `upload/pre` → `upload/auth`（OSS v1 签名）→ OSS 分片
@@ -868,17 +868,19 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - **离线下载任务**：`mount_tasks`（queued/running/done/failed/cancelled）；模块每 2 秒
   取一条 queued，HTTP(S) GET（跟随重定向）→ 驱动 Write（≤512MB）；运行中不支持取消/删除；
   UI 提供「离线下载」与「任务」列表（取消/删除/刷新）。
-  - 流式上传：服务端把请求体写入临时文件后交给 `IMountDriver::WriteFile`；
-    本地驱动直接 `fs::copy_file`（≤4GB，受 uvnetplus Content-Length 32 位限制）；
-    WebDAV 驱动用 `CCloudHttp::RequestFile` 分块流式 PUT（≤4GB）；
-    其余驱动默认回落到内存（仍受 512MB 限制），超限明确返回 413。
-  - **已知限制**：云盘（S3/123pan/115/夸克）的流式 PUT 需要在 API 响应回调里
-    嵌套发起（先取上传凭证再 PUT）。实测这种嵌套场景下 uvnetplus 的
-    `OnDrain` 在首块后不再回调，换独立 `CHttpClient`、用 `CNet::Post` 延后
-    首块都无法规避。后续计划改为“上传任务化”：先取凭证并落任务，再由
-    独立事件/后台任务发起 PUT（复用 `mount_tasks` 队列模式），或先写本地
-    临时文件再后台搬运。
-- **限制**：非流式驱动单文件上传 ≤512MB、复制/移动 ≤1GB；目录复制暂未实现；
+  - 流式上传：服务端把请求体写入临时文件后交给 `IMountDriver::WriteFile`。
+    本地驱动直接 `fs::copy_file`；WebDAV 用 `CCloudHttp::RequestFile` 分块 PUT；
+    S3 / 123pan / 115 / 夸克在各自凭证流程完成后同样分块 PUT（夸克按 `partSize`
+    用 offset/length 直接读临时文件分片）。单文件 ≤4GB（uvnetplus 的
+    Content-Length 为 32 位）；未实现 `WriteFile` 的驱动回落到内存，≤512MB，
+    超限明确返回 413。
+  - **uvnetplus 修正（流式请求被自动 End）**：URL 便捷接口
+    `CHttpClient::Request(url, ...)` 此前在请求回调返回后无条件 `End()`，
+    会把刚开始 `Write` 的流式请求立刻标记完成，导致首块之后 `OnDrain`
+    不再回调（大文件上传停在 256KB；云盘在凭证响应回调里嵌套发起 PUT 时
+    更容易命中）。现在回调内已开始发送（`CHttpRequest::Started()`）时不再
+    自动 End，嵌套/非嵌套的流式上传都正常，无需再把上传任务化。
+- **限制**：无流式写入的驱动单文件上传 ≤512MB、复制/移动 ≤1GB；目录复制暂未实现；
   云盘驱动支持阿里云盘、OneDrive、Google Drive、百度网盘；另支持 WebDAV/FTP/SFTP/SMB 与 S3 对象存储挂载。
 - **私有目录保护**：`<根>/.users` 私有空间在 FTP/WebDAV/SFTP/SMB 等共享协议中
   统一隐藏并拒绝访问（只经网盘/相册 API 暴露）。

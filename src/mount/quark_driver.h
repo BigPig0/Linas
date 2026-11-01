@@ -35,6 +35,9 @@ public:
     void ReadRange(const std::string& path, uint64_t offset, uint64_t length,
                    DataCb cb) override;
     void Write(const std::string& path, const std::string& data, OpCb cb) override;
+    void WriteFile(const std::string& path, const std::string& filePath,
+                   uint64_t size, OpCb cb) override;
+    bool SupportsFileWrite() const override { return true; }
     void Mkdir(const std::string& path, OpCb cb) override;
     void Remove(const std::string& path, OpCb cb) override;
     void Rename(const std::string& from, const std::string& to, OpCb cb) override;
@@ -68,6 +71,8 @@ private:
     /** 夸克 OSS 分片上传状态 */
     struct UpState {
         std::string data;
+        std::string filePath;      // 非空 = 从临时文件分片读取
+        uint64_t    fileSize = 0;
         std::string contentType;
         std::string taskId;
         std::string uploadId;
@@ -82,6 +87,9 @@ private:
         int         partNumber = 1;
         std::vector<std::pair<int, std::string>> parts;  // partNumber -> etag
     };
+    /** 上传主流程（内存数据或临时文件） */
+    void Upload(const std::string& norm, uint64_t size, const std::string& filePath,
+                const std::string& data, OpCb cb);
     void UploadStep(std::shared_ptr<UpState> st, OpCb cb);
     void CommitUpload(std::shared_ptr<UpState> st, OpCb cb);
     void FinishUpload(std::shared_ptr<UpState> st, OpCb cb);

@@ -244,8 +244,8 @@ roots=/media/wll/videos/audios
 - 阿里云盘使用官方 OpenAPI；`apiBase` 可改为镜像地址（默认 `https://openapi.alipan.com`）。
 - OneDrive 使用 Microsoft Graph（`/me/drive`，可指定 `driveId`）；`apiBase`/`oauthBase`
   可指向代理或测试服务。
-- 限制：本地挂载（直拷）与 WebDAV（分块 PUT）支持 ≤4GB 流式上传；其他驱动仍为 ≤512MB（内存回落）；复制 ≤1GB；
-  夸克/115 等后续按驱动接口扩展（Cookie/私有 API）。
+- 限制：本地（直拷）、WebDAV、S3、123pan、115、夸克支持 ≤4GB 流式上传（分块 PUT）；
+  其余云盘驱动仍为 ≤512MB（内存回落）；复制 ≤1GB。
 
 ## 六·八、外部图库（管理员登记 + 按用户授权）
 

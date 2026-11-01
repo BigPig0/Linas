@@ -3,6 +3,7 @@
  */
 #include "test_framework.h"
 
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -10,6 +11,7 @@
 #include "i_driver.h"
 #include "local_driver.h"
 #include "sha256.h"
+#include "sha1.h"
 
 namespace fs = std::filesystem;
 using namespace linas;
@@ -70,6 +72,36 @@ TEST_CASE(Mount_LocalDriver_WriteFile) {
                           std::istreambuf_iterator<char>());
     CHECK_EQ(got.size(), payload.size());
     CHECK(got == payload);
+    fs::remove_all(root);
+}
+
+TEST_CASE(Mount_FileHashAndRange) {
+    const std::string root = MakeMountDir("hashfile");
+    const std::string tmp = root + "/.tmp-src";
+    std::string payload;
+    for(int i = 0; i < 700000; ++i)                 // 跨多个 256KB 块
+        payload.push_back(static_cast<char>((i * 131) % 251));
+    WriteText(tmp, payload);
+
+    std::string sha256, error;
+    CHECK(Sha256FileHex(tmp, sha256, error));
+    CHECK_EQ(sha256, Sha256Hex(payload));
+
+    std::string sha1, md5;
+    CHECK(Sha1FileHexUpper(tmp, sha1, error));
+    CHECK_EQ(sha1.size(), static_cast<size_t>(40));
+    std::string expect = crypto::SHA1::ComputeHex(
+        reinterpret_cast<const uint8_t*>(payload.data()), payload.size());
+    for(char& c : expect)
+        c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    CHECK_EQ(sha1, expect);
+    CHECK(Md5FileHex(tmp, md5, error));
+    CHECK_EQ(md5.size(), static_cast<size_t>(32));
+
+    std::string range;
+    CHECK(ReadFileRange(tmp, 1000, 2048, range, error));
+    CHECK_EQ(range, payload.substr(1000, 2048));
+
     fs::remove_all(root);
 }
 

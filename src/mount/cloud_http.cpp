@@ -96,13 +96,19 @@ void CCloudHttp::Request(const std::string& method, const std::string& url,
 void CCloudHttp::RequestFile(const std::string& method, const std::string& url,
                              const std::string& filePath, uint64_t size,
                              const std::map<std::string, std::string>& headers,
-                             Cb cb, HeaderCb headerCb) {
+                             Cb cb, HeaderCb headerCb, uint64_t offset,
+                             uint64_t length) {
     if(!m_client) {
         cb(false, 0, "", "HTTP 客户端不可用");
         return;
     }
-    if(size > 0xFFFFFFFFull) {
-        cb(false, 0, "", "文件超过 4GB");
+    if(offset > size || size > 0xFFFFFFFFull) {
+        cb(false, 0, "", "文件超过 4GB 或区间越界");
+        return;
+    }
+    const uint64_t sendSize = length == 0 ? size - offset : length;
+    if(sendSize > size - offset || sendSize > 0xFFFFFFFFull) {
+        cb(false, 0, "", "区间长度非法");
         return;
     }
     auto file = std::make_shared<std::ifstream>(filePath, std::ios::binary);
@@ -110,6 +116,8 @@ void CCloudHttp::RequestFile(const std::string& method, const std::string& url,
         cb(false, 0, "", "无法打开临时文件");
         return;
     }
+    if(offset > 0)
+        file->seekg(static_cast<std::streamoff>(offset));
     struct State {
         bool done = false;
         bool headersSent = false;
@@ -122,17 +130,17 @@ void CCloudHttp::RequestFile(const std::string& method, const std::string& url,
         st->done = true;
         cb(ok, status, data, err);
     };
-    auto offset = std::make_shared<uint64_t>(0);
+    auto sent = std::make_shared<uint64_t>(0);
     const size_t chunkSize = 256 * 1024;
     auto step = std::make_shared<std::function<void(uvNetPlus::Http::CHttpRequest&)>>();
-    *step = [file, offset, size, chunkSize, step, finish](
+    *step = [file, sent, sendSize, chunkSize, step, finish](
                 uvNetPlus::Http::CHttpRequest& req) {
-        if(*offset >= size) {
+        if(*sent >= sendSize) {
             req.End();
             return;
         }
         const size_t take = static_cast<size_t>(
-            std::min<uint64_t>(chunkSize, size - *offset));
+            std::min<uint64_t>(chunkSize, sendSize - *sent));
         std::string buf(take, '\0');
         file->read(&buf[0], static_cast<std::streamsize>(take));
         const size_t got = static_cast<size_t>(file->gcount());
@@ -141,11 +149,11 @@ void CCloudHttp::RequestFile(const std::string& method, const std::string& url,
             return;
         }
         buf.resize(got);
-        *offset += got;
+        *sent += got;
         req.Write(buf, [step](uvNetPlus::Http::CHttpRequest& r) { (*step)(r); });
     };
     m_client->Request(url, std::any{},
-        [step, headers, finish, headerCb, st, method, size, net = m_net,
+        [step, headers, finish, headerCb, st, method, sendSize,
          keepAlive = m_keepAlive](
             uvNetPlus::Http::CHttpRequest& req, const std::any&, std::string_view err) {
             if(!err.empty()) {
@@ -156,7 +164,7 @@ void CCloudHttp::RequestFile(const std::string& method, const std::string& url,
             req.method = MethodOf(method);
             for(const auto& kv : headers)
                 req.SetHeader(kv.first, kv.second);
-            req.SetContentLen(static_cast<uint32_t>(size));
+            req.SetContentLen(static_cast<uint32_t>(sendSize));
             req.OnResponse = [finish, headerCb, st](
                                  uvNetPlus::Http::CHttpRequest&,
                                  uvNetPlus::Http::CHttpMsg& res) {
@@ -174,15 +182,9 @@ void CCloudHttp::RequestFile(const std::string& method, const std::string& url,
                                    uvNetPlus::ErrorCode, std::string_view e) {
                 finish(false, 0, "", std::string(e));
             };
-            if(net != nullptr) {
-                auto* reqPtr = &req;
-                net->Post([step, reqPtr]() {
-                    if(reqPtr != nullptr)
-                        (*step)(*reqPtr);
-                });
-            } else {
-                (*step)(req);
-            }
+            // 首块同步发出：uvnetplus 的 URL 便捷接口只在回调未开始发送时才自动
+            // End；这里 Write 后即视为已开始，后续由 OnDrain 逐块续发。
+            (*step)(req);
         });
 }
 

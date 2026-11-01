@@ -449,6 +449,32 @@ void CS3MountDriver::Write(const std::string& path, const std::string& data, OpC
     });
 }
 
+void CS3MountDriver::WriteFile(const std::string& path, const std::string& filePath,
+                               uint64_t size, OpCb cb) {
+    const std::string key = KeyOf(path);
+    if(key.empty()) {
+        cb(false, "路径非法");
+        return;
+    }
+    std::string payloadHash, hashError;
+    if(!Sha256FileHex(filePath, payloadHash, hashError)) {
+        cb(false, hashError);
+        return;
+    }
+    const std::string canonicalUri = m_basePath + (m_pathStyle ? "/" + m_bucket : "")
+        + "/" + EncodeKey(key);
+    Headers headers = {{"Content-Type", "application/octet-stream"}};
+    headers["host"] = m_host;
+    headers["x-amz-content-sha256"] = payloadHash;
+    headers["x-amz-date"] = AmzDate();
+    headers["Authorization"] = Sign("PUT", canonicalUri, "", headers, payloadHash);
+    headers.erase("host");
+    m_http->RequestFile("PUT", ObjectUrl(key), filePath, size, headers,
+        [cb](bool ok, int status, const std::string&, const std::string& err) {
+        cb(ok, ok ? "" : (err.empty() ? ("upload HTTP " + std::to_string(status)) : err));
+    });
+}
+
 void CS3MountDriver::Mkdir(const std::string& path, OpCb cb) {
     const std::string key = KeyOf(path, true);
     if(key.empty()) {

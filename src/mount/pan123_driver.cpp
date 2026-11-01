@@ -495,14 +495,21 @@ void CPan123Driver::ReadRange(const std::string& path, uint64_t offset,
     });
 }
 
-void CPan123Driver::S3Put(const std::string& endpoint, const std::string& bucket,
-                          const std::string& key, const std::string& accessKey,
-                          const std::string& secretKey, const std::string& sessionToken,
-                          const std::string& data, OpCb cb) {
+bool CPan123Driver::PrepareS3Put(const std::string& endpoint,
+                                 const std::string& bucket, const std::string& key,
+                                 const std::string& accessKey,
+                                 const std::string& secretKey,
+                                 const std::string& sessionToken,
+                                 const std::string& payloadHash, std::string& url,
+                                 std::map<std::string, std::string>& headers,
+                                 std::string& error) {
+    error.clear();
+    url.clear();
+    headers.clear();
     const size_t scheme = endpoint.find("://");
     if(scheme == std::string::npos) {
-        cb(false, "S3 endpoint 非法");
-        return;
+        error = "S3 endpoint 非法";
+        return false;
     }
     const std::string protocol = endpoint.substr(0, scheme);
     const std::string rest = endpoint.substr(scheme + 3);
@@ -529,8 +536,7 @@ void CPan123Driver::S3Put(const std::string& endpoint, const std::string& bucket
     for(char c : key)
         encodedKey += (c == '/' ? std::string("/") : encodeSeg(std::string(1, c)));
     const std::string canonicalUri = basePath + "/" + bucket + "/" + encodedKey;
-    const std::string url = protocol + "://" + host + canonicalUri;
-    const std::string payloadHash = Sha256Hex(data);
+    url = protocol + "://" + host + canonicalUri;
     std::time_t now = std::time(nullptr);
     std::tm tm{};
     gmtime_r(&now, &tm);
@@ -557,7 +563,7 @@ void CPan123Driver::S3Put(const std::string& endpoint, const std::string& bucket
     const std::string kService = HmacSha256Raw(kRegion, "s3");
     const std::string kSigning = HmacSha256Raw(kService, "aws4_request");
     const std::string signature = HmacSha256Hex(kSigning, stringToSign);
-    std::map<std::string, std::string> headers = {
+    headers = {
         {"Authorization", "AWS4-HMAC-SHA256 Credential=" + accessKey + "/" + scope
                           + ", SignedHeaders=" + signedHeaders
                           + ", Signature=" + signature},
@@ -566,7 +572,40 @@ void CPan123Driver::S3Put(const std::string& endpoint, const std::string& bucket
         {"Content-Type", "application/octet-stream"}};
     if(!sessionToken.empty())
         headers["x-amz-security-token"] = sessionToken;
+    return true;
+}
+
+void CPan123Driver::S3Put(const std::string& endpoint, const std::string& bucket,
+                          const std::string& key, const std::string& accessKey,
+                          const std::string& secretKey, const std::string& sessionToken,
+                          const std::string& data, OpCb cb) {
+    std::string url, error;
+    std::map<std::string, std::string> headers;
+    if(!PrepareS3Put(endpoint, bucket, key, accessKey, secretKey, sessionToken,
+                     Sha256Hex(data), url, headers, error)) {
+        cb(false, error);
+        return;
+    }
     m_http->Request("PUT", url, data, headers,
+        [cb](bool ok, int status, const std::string&, const std::string& err) {
+        cb(ok, ok ? "" : (err.empty() ? ("S3 upload HTTP " + std::to_string(status)) : err));
+    });
+}
+
+void CPan123Driver::S3PutFile(const std::string& endpoint, const std::string& bucket,
+                              const std::string& key, const std::string& accessKey,
+                              const std::string& secretKey,
+                              const std::string& sessionToken,
+                              const std::string& filePath, uint64_t size,
+                              const std::string& payloadHash, OpCb cb) {
+    std::string url, error;
+    std::map<std::string, std::string> headers;
+    if(!PrepareS3Put(endpoint, bucket, key, accessKey, secretKey, sessionToken,
+                     payloadHash, url, headers, error)) {
+        cb(false, error);
+        return;
+    }
+    m_http->RequestFile("PUT", url, filePath, size, headers,
         [cb](bool ok, int status, const std::string&, const std::string& err) {
         cb(ok, ok ? "" : (err.empty() ? ("S3 upload HTTP " + std::to_string(status)) : err));
     });
@@ -582,12 +621,34 @@ void CPan123Driver::Write(const std::string& path, const std::string& data, OpCb
         cb(false, "路径非法");
         return;
     }
-    const std::string name = BaseOf(norm);
     crypto::MD5 md5;
     md5.Compute(data.data(), static_cast<int>(data.size()));
-    const std::string etag = md5.HexDigest();
-    Resolve(DirOf(norm), [this, cb, name, data, etag](bool ok, const Item& parent,
-                                                      const std::string& err) {
+    Upload(norm, data.size(), md5.HexDigest(), "", Sha256Hex(data), data, cb);
+}
+
+void CPan123Driver::WriteFile(const std::string& path, const std::string& filePath,
+                              uint64_t size, OpCb cb) {
+    const std::string norm = NormalizeDriverPath(path);
+    if(norm.empty() || norm == "/") {
+        cb(false, "路径非法");
+        return;
+    }
+    std::string etag, payloadHash, error;
+    if(!Md5FileHex(filePath, etag, error) || !Sha256FileHex(filePath, payloadHash, error)) {
+        cb(false, error);
+        return;
+    }
+    Upload(norm, size, etag, filePath, payloadHash, std::string(), cb);
+}
+
+void CPan123Driver::Upload(const std::string& norm, uint64_t size,
+                           const std::string& etag, const std::string& filePath,
+                           const std::string& payloadHash, const std::string& data,
+                           OpCb cb) {
+    const std::string name = BaseOf(norm);
+    Resolve(DirOf(norm),
+            [this, cb, name, size, etag, filePath, payloadHash, data](
+                bool ok, const Item& parent, const std::string& err) {
         if(!ok) {
             cb(false, err);
             return;
@@ -595,10 +656,11 @@ void CPan123Driver::Write(const std::string& path, const std::string& data, OpCb
         const std::string body = "{\"driveId\":0,\"duplicate\":2,\"etag\":\""
             + etag + "\",\"fileName\":\"" + JsonEscape(name)
             + "\",\"parentFileId\":\"" + JsonEscape(parent.fileId)
-            + "\",\"size\":" + std::to_string(data.size()) + ",\"type\":0}";
+            + "\",\"size\":" + std::to_string(size) + ",\"type\":0}";
         Api("POST", "/file/upload_request", {}, body,
-            [this, cb, data](bool good, int status, const std::string& resp,
-                             const std::string& e) {
+            [this, cb, size, filePath, payloadHash, data](bool good, int status,
+                                                          const std::string& resp,
+                                                          const std::string& e) {
             if(!good) {
                 cb(false, e.empty() ? ("upload_request HTTP " + std::to_string(status)) : e);
                 return;
@@ -634,8 +696,7 @@ void CPan123Driver::Write(const std::string& path, const std::string& data, OpCb
                 cb(false, "123pan 未返回可用的 S3 上传凭证");
                 return;
             }
-            this->S3Put(endpoint, bucket, key, accessKey, secretKey, session, data,
-                [this, cb, fileId](bool putOk, const std::string& putErr) {
+            auto afterPut = [this, cb, fileId](bool putOk, const std::string& putErr) {
                 if(!putOk) {
                     cb(false, putErr);
                     return;
@@ -650,7 +711,13 @@ void CPan123Driver::Write(const std::string& path, const std::string& data, OpCb
                     cb(doneOk, doneOk ? "" : (de.empty() ? ("upload_complete HTTP "
                                                             + std::to_string(st)) : de));
                 });
-            });
+            };
+            if(filePath.empty())
+                this->S3Put(endpoint, bucket, key, accessKey, secretKey, session,
+                            data, afterPut);
+            else
+                this->S3PutFile(endpoint, bucket, key, accessKey, secretKey, session,
+                                filePath, size, payloadHash, afterPut);
         });
     });
 }

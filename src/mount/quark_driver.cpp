@@ -494,9 +494,26 @@ void CQuarkDriver::Write(const std::string& path, const std::string& data, OpCb 
         cb(false, "路径非法");
         return;
     }
+    Upload(norm, data.size(), "", data, cb);
+}
+
+void CQuarkDriver::WriteFile(const std::string& path, const std::string& filePath,
+                             uint64_t size, OpCb cb) {
+    const std::string norm = NormalizeDriverPath(path);
+    if(norm.empty() || norm == "/") {
+        cb(false, "路径非法");
+        return;
+    }
+    Upload(norm, size, filePath, std::string(), cb);
+}
+
+void CQuarkDriver::Upload(const std::string& norm, uint64_t size,
+                          const std::string& filePath, const std::string& data,
+                          OpCb cb) {
     const std::string name = BaseOf(norm);
-    Resolve(DirOf(norm), [this, cb, name, data](bool ok, const Item& parent,
-                                                const std::string& err) {
+    Resolve(DirOf(norm),
+            [this, cb, name, size, filePath, data](bool ok, const Item& parent,
+                                                   const std::string& err) {
         if(!ok) {
             cb(false, err);
             return;
@@ -508,16 +525,19 @@ void CQuarkDriver::Write(const std::string& path, const std::string& data, OpCb 
             + "\",\"l_created_at\":" + std::to_string(now)
             + ",\"l_updated_at\":" + std::to_string(now)
             + ",\"pdir_fid\":\"" + JsonEscape(parent.fid)
-            + "\",\"size\":" + std::to_string(data.size()) + "}";
+            + "\",\"size\":" + std::to_string(size) + "}";
         Api("POST", "/file/upload/pre", {}, body,
-            [this, cb, data, name](bool good, int status, const std::string& resp,
-                                   const std::string& e) {
+            [this, cb, name, size, filePath, data](bool good, int status,
+                                                   const std::string& resp,
+                                                   const std::string& e) {
             if(!good) {
                 cb(false, e.empty() ? ("upload/pre HTTP " + std::to_string(status)) : e);
                 return;
             }
             auto st = std::make_shared<UpState>();
             st->data = data;
+            st->filePath = filePath;
+            st->fileSize = size;
             st->contentType = GuessMime(name);
             const std::string dataJson = DataText(resp);
             st->taskId = JsonStr(dataJson, "task_id");
@@ -565,7 +585,8 @@ void CQuarkDriver::Write(const std::string& path, const std::string& data, OpCb 
             }
             if(st->partSize < 1024u * 1024u)
                 st->partSize = 5u * 1024u * 1024u;
-            if(st->data.empty()) {
+            const uint64_t total = st->filePath.empty() ? st->data.size() : st->fileSize;
+            if(total == 0) {
                 FinishUpload(st, cb);
                 return;
             }
@@ -579,12 +600,16 @@ void CQuarkDriver::Write(const std::string& path, const std::string& data, OpCb 
 }
 
 void CQuarkDriver::UploadStep(std::shared_ptr<UpState> st, OpCb cb) {
-    if(st->offset >= st->data.size()) {
+    const uint64_t total = st->filePath.empty() ? st->data.size() : st->fileSize;
+    if(st->offset >= total) {
         CommitUpload(st, cb);
         return;
     }
-    const size_t take = std::min(st->partSize, st->data.size() - st->offset);
-    const std::string part = st->data.substr(st->offset, take);
+    const size_t take = static_cast<size_t>(
+        std::min<uint64_t>(st->partSize, total - st->offset));
+    const uint64_t partOffset = st->offset;
+    const std::string part = st->filePath.empty()
+        ? st->data.substr(static_cast<size_t>(st->offset), take) : std::string();
     const std::string timeStr = HttpDateNow();
     const int partNumber = st->partNumber;
     const std::string authMeta =
@@ -598,9 +623,8 @@ void CQuarkDriver::UploadStep(std::shared_ptr<UpState> st, OpCb cb) {
         + "\",\"auth_meta\":\"" + JsonEscape(authMeta)
         + "\",\"task_id\":\"" + JsonEscape(st->taskId) + "\"}";
     Api("POST", "/file/upload/auth", {}, body,
-        [this, st, cb, part, take, partNumber, timeStr](bool ok, int status,
-                                                  const std::string& resp,
-                                                  const std::string& err) {
+        [this, st, cb, part, take, partOffset, partNumber, timeStr](
+                bool ok, int status, const std::string& resp, const std::string& err) {
         if(!ok) {
             cb(false, err.empty() ? ("upload/auth HTTP " + std::to_string(status)) : err);
             return;
@@ -614,28 +638,33 @@ void CQuarkDriver::UploadStep(std::shared_ptr<UpState> st, OpCb cb) {
         const std::string url = OssUrl(st->uploadUrl, st->bucket, st->objKey)
             + "?partNumber=" + std::to_string(partNumber)
             + "&uploadId=" + st->uploadId;
-        this->m_http->Request("PUT", url, part,
-            {{"Authorization", authKey},
-             {"Content-Type", st->contentType},
-             {"Referer", "https://pan.quark.cn/"},
-             {"x-oss-date", timeStr},
-             {"x-oss-user-agent", kOssUserAgent}},
-            [this, st, cb, take, partNumber, etag](bool good, int stStatus,
-                                                   const std::string&,
-                                                   const std::string& e) {
+        std::map<std::string, std::string> headers = {
+            {"Authorization", authKey},
+            {"Content-Type", st->contentType},
+            {"Referer", "https://pan.quark.cn/"},
+            {"x-oss-date", timeStr},
+            {"x-oss-user-agent", kOssUserAgent}};
+        auto afterPart = [this, st, cb, take, etag](bool good, int stStatus,
+                                                    const std::string&,
+                                                    const std::string& e) {
             if(!good) {
                 cb(false, e.empty() ? ("part HTTP " + std::to_string(stStatus)) : e);
                 return;
             }
-            st->parts.emplace_back(partNumber, *etag);
+            st->parts.emplace_back(st->partNumber, *etag);
             st->offset += take;
             st->partNumber++;
             UploadStep(st, cb);
-        },
-            [etag](const std::string& name, const std::string& value) {
+        };
+        auto headerCb = [etag](const std::string& name, const std::string& value) {
             if(strcasecmp(name.c_str(), "etag") == 0)
                 *etag = value;
-        });
+        };
+        if(st->filePath.empty())
+            this->m_http->Request("PUT", url, part, headers, afterPart, headerCb);
+        else
+            this->m_http->RequestFile("PUT", url, st->filePath, st->fileSize, headers,
+                                      afterPart, headerCb, partOffset, take);
     });
 }
 

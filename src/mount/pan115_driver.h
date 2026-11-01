@@ -40,6 +40,9 @@ public:
     void ReadRange(const std::string& path, uint64_t offset, uint64_t length,
                    DataCb cb) override;
     void Write(const std::string& path, const std::string& data, OpCb cb) override;
+    void WriteFile(const std::string& path, const std::string& filePath,
+                   uint64_t size, OpCb cb) override;
+    bool SupportsFileWrite() const override { return true; }
     void Mkdir(const std::string& path, OpCb cb) override;
     void Remove(const std::string& path, OpCb cb) override;
     void Rename(const std::string& from, const std::string& to, OpCb cb) override;
@@ -80,10 +83,25 @@ private:
     static Item ParseItem(const std::string& json);
     static std::string JsonEscape(const std::string& text);
 
+    /** 上传主流程（内存数据或临时文件） */
+    void Upload(const std::string& norm, uint64_t size, const std::string& sha1,
+                const std::string& pre, const std::string& filePath,
+                const std::string& data, OpCb cb);
+    /** 计算 OSS PutObject 的 URL 与签名头 */
+    bool BuildOssPut(const Token& token, const std::string& bucket,
+                     const std::string& object, const std::string& callback,
+                     const std::string& callbackVar, std::string& url,
+                     std::map<std::string, std::string>& headers,
+                     std::string& error);
     /** OSS v1 签名 PutObject（115 STS） */
     void OssPut(const Token& token, const std::string& bucket,
                 const std::string& object, const std::string& callback,
                 const std::string& callbackVar, const std::string& data, OpCb cb);
+    /** 同上，请求体来自临时文件（流式） */
+    void OssPutFile(const Token& token, const std::string& bucket,
+                    const std::string& object, const std::string& callback,
+                    const std::string& callbackVar, const std::string& filePath,
+                    uint64_t size, OpCb cb);
 
     std::shared_ptr<CCloudHttp> m_http;
     std::string m_apiBase;

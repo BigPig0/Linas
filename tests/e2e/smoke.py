@@ -4596,6 +4596,23 @@ def main():
                                  % did, token=token, raw=True)
             check(code == 200 and body == b"hello\n", "从 WebDAV 挂载下载")
 
+        # WebDAV 挂载（读写）：验证驱动 WriteFile 分块 PUT
+        ok_davw, davw_mount = create_mount(
+            "WebDAV 读写", "/davmw", "webdav",
+            {"url": base + "/dav/public", "username": "admin",
+             "password": current_password}, readonly=0)
+        check(ok_davw and davw_mount is not None, "新增读写 WebDAV 挂载")
+        if davw_mount:
+            dwid = davw_mount["id"]
+            dav_big = bytes((i * 89) % 251 for i in range(6 * 1024 * 1024 + 13))
+            check(http("PUT", base + "/api/mounts/upload?mount=%d&path=/dav_big.bin"
+                       % dwid, data=dav_big, token=token,
+                       headers={"Content-Type": "application/octet-stream"})[0] == 201,
+                  "WebDAV 挂载流式上传 6MB")
+            check(http("GET", base + "/api/mounts/download?mount=%d&path=/dav_big.bin"
+                       % dwid, token=token, raw=True)[1] == dav_big,
+                  "WebDAV 挂载流式上传回读一致")
+
         if not args.skip_ftp:
             ok_ftp, ftp_mount = create_mount(
                 "FTP", "/ftpm", "ftp",
@@ -4822,6 +4839,14 @@ def main():
                 check(http("GET", base + "/api/mounts/download?mount=%d&path=/up.txt"
                            % pid, token=token, raw=True)[1] == up_body,
                       "123pan 上传内容回读一致")
+                pan_big = bytes((i * 61) % 251 for i in range(6 * 1024 * 1024 + 5))
+                check(http("PUT", base + "/api/mounts/upload?mount=%d&path=/pan_big.bin"
+                           % pid, data=pan_big, token=token,
+                           headers={"Content-Type": "application/octet-stream"})[0] == 201,
+                      "123pan 流式上传 6MB（upload_request + S3 分段 PUT）")
+                check(http("GET", base + "/api/mounts/download?mount=%d&path=/pan_big.bin"
+                           % pid, token=token, raw=True)[1] == pan_big,
+                      "123pan 流式上传回读一致")
                 check(http("POST", base + "/api/mounts/mkdir", token=token,
                            data={"mount": pid, "path": "/newdir"})[0] == 201,
                       "123pan 建目录")
@@ -4865,7 +4890,7 @@ def main():
                 check(http("GET", base + "/api/mounts/download?mount=%d&path=/up.txt"
                            % qid, token=token, raw=True)[1] == up_body,
                       "夸克网盘上传内容回读一致")
-                big_body = bytes((i * 37) % 251 for i in range(2 * 1024 * 1024 + 12345))
+                big_body = bytes((i * 37) % 251 for i in range(6 * 1024 * 1024 + 12345))
                 check(http("PUT", base + "/api/mounts/upload?mount=%d&path=/big.bin"
                            % qid, data=big_body, token=token,
                            headers={"Content-Type": "application/octet-stream"})[0]
@@ -4920,6 +4945,14 @@ def main():
                 check(http("GET", base + "/api/mounts/download?mount=%d&path=/up.txt"
                            % uid, token=token, raw=True)[1] == up_body,
                       "115 上传内容回读一致")
+                p115_big = bytes((i * 71) % 251 for i in range(6 * 1024 * 1024 + 3))
+                check(http("PUT", base + "/api/mounts/upload?mount=%d&path=/p115_big.bin"
+                           % uid, data=p115_big, token=token,
+                           headers={"Content-Type": "application/octet-stream"})[0] == 201,
+                      "115 流式上传 6MB（流式 SHA1 + OSS PutObject）")
+                check(http("GET", base + "/api/mounts/download?mount=%d&path=/p115_big.bin"
+                           % uid, token=token, raw=True)[1] == p115_big,
+                      "115 流式上传回读一致")
                 check(http("PUT", base + "/api/mounts/upload?mount=%d&path=/again.txt"
                            % uid, data=up_body, token=token,
                            headers={"Content-Type": "application/octet-stream"})[0]
@@ -5035,6 +5068,14 @@ def main():
                 check(http("GET", base + "/api/mounts/download?mount=%d&path=/up.txt"
                            % sid, token=token, raw=True)[1] == b"s3-upload",
                       "S3 上传后可下载")
+                s3_big = bytes((i * 53) % 251 for i in range(6 * 1024 * 1024 + 7))
+                check(http("PUT", base + "/api/mounts/upload?mount=%d&path=/s3_big.bin"
+                           % sid, data=s3_big, token=token,
+                           headers={"Content-Type": "application/octet-stream"})[0] == 201,
+                      "S3 流式上传 6MB（分段 PUT + SigV4）")
+                check(http("GET", base + "/api/mounts/download?mount=%d&path=/s3_big.bin"
+                           % sid, token=token, raw=True)[1] == s3_big,
+                      "S3 流式上传回读一致")
                 check(http("POST", base + "/api/mounts/mkdir", token=token,
                            data={"mount": sid, "path": "/newdir"})[0] == 201,
                       "S3 建目录")

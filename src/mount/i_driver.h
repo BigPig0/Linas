@@ -79,6 +79,16 @@ std::string DriverConfigValue(const std::map<std::string, std::string>& cfg,
 /** 规范化驱动内路径：以 "/" 开头、去掉 "." 分量、拒绝 ".." 越界。 */
 std::string NormalizeDriverPath(const std::string& path);
 
+/** 读取文件区间（大文件分片/二次校验用）。 */
+bool ReadFileRange(const std::string& filePath, uint64_t offset, uint64_t length,
+                   std::string& out, std::string& error);
+/** 临时文件 SHA-256 小写十六进制（流式，不整文件驻留内存）。 */
+bool Sha256FileHex(const std::string& filePath, std::string& out, std::string& error);
+/** 临时文件 SHA-1 大写十六进制。 */
+bool Sha1FileHexUpper(const std::string& filePath, std::string& out, std::string& error);
+/** 临时文件 MD5 小写十六进制。 */
+bool Md5FileHex(const std::string& filePath, std::string& out, std::string& error);
+
 /** 工厂：按 driver 名创建实例；失败时 error 非空。 */
 std::shared_ptr<IMountDriver> CreateMountDriver(const std::string& driver,
                                                 const std::string& config,
