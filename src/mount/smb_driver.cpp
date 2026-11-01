@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <fstream>
 #include <vector>
 
 #include "i_smb.h"
@@ -262,6 +263,38 @@ void CSmbMountDriver::Write(const std::string& path, const std::string& data, Op
                 std::min<uint64_t>(maxLen, buffered->size() - offset));
             std::memcpy(buf, buffered->data() + offset, take);
             return take;
+        };
+        self->m_client->Upload(self->m_share, remote, source,
+            [self, cb](uvNetPlus::Smb::CSmbClient&, bool ok, uint64_t,
+                       std::string_view err) {
+            cb(ok, ok ? "" : (err.empty() ? "上传失败" : std::string(err)));
+            self->Finish();
+        });
+    }, [cb](const std::string& error) { cb(false, error); });
+}
+
+void CSmbMountDriver::WriteFile(const std::string& path, const std::string& filePath,
+                               uint64_t size, OpCb cb) {
+    (void)size;
+    const std::string remote = Remote(path);
+    if(remote.empty()) {
+        cb(false, "路径非法");
+        return;
+    }
+    auto file = std::make_shared<std::ifstream>(filePath, std::ios::binary);
+    if(!*file) {
+        cb(false, "无法打开临时文件");
+        return;
+    }
+    auto self = shared_from_this();
+    Submit([self, remote, file, cb]() {
+        auto source = [file](uint64_t offset, char* buf, size_t maxLen) -> size_t {
+            file->clear();
+            file->seekg(static_cast<std::streamoff>(offset));
+            if(!*file)
+                return 0;
+            file->read(buf, static_cast<std::streamsize>(maxLen));
+            return static_cast<size_t>(file->gcount());
         };
         self->m_client->Upload(self->m_share, remote, source,
             [self, cb](uvNetPlus::Smb::CSmbClient&, bool ok, uint64_t,

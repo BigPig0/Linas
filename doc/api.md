@@ -89,7 +89,7 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | GET | `/api/mounts/list?mount=&path=` | 登录 | 列目录：`{mount,name,readOnly,entries:[{name,isDir,size,mtime}]}` |
 | GET | `/api/mounts/stat?mount=&path=` | 登录 | 单条目属性 |
 | GET | `/api/mounts/download?mount=&path=` | 登录（支持 ticket） | 下载（Range/206） |
-| PUT | `/api/mounts/upload?mount=&path=` | 登录（需读写挂载） | 上传（内置驱动 ≤4GB 流式；未实现流式的驱动 ≤512MB） |
+| PUT | `/api/mounts/upload?mount=&path=` | 登录（需读写挂载） | 上传（除 FTP 外驱动 ≤4GB 流式；FTP ≤512MB） |
 | POST | `/api/mounts/mkdir` | 登录（需读写） | `{mount,path}` |
 | POST | `/api/mounts/rename` | 登录（需读写） | `{mount,path,newName}` |
 | POST | `/api/mounts/delete` | 登录（需读写） | `{mount,path}` |
