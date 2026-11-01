@@ -560,24 +560,56 @@ void CPan115Driver::Write(const std::string& path, const std::string& data, OpCb
         cb(false, "路径非法");
         return;
     }
-    const std::string name = BaseOf(norm);
     const std::string sha1 = Sha1HexUpper(data);
     const std::string pre = Sha1HexUpper(data.substr(0, 128 * 1024));
-    Resolve(DirOf(norm), [this, cb, data, name, sha1, pre](bool ok, const Item& parent,
-                                                           const std::string& err) {
+    Upload(norm, data.size(), sha1, pre, "", data, cb);
+}
+
+void CPan115Driver::WriteFile(const std::string& path, const std::string& filePath,
+                              uint64_t size, OpCb cb) {
+    const std::string norm = NormalizeDriverPath(path);
+    if(norm.empty() || norm == "/") {
+        cb(false, "路径非法");
+        return;
+    }
+    std::string sha1, error;
+    if(!Sha1FileHexUpper(filePath, sha1, error)) {
+        cb(false, error);
+        return;
+    }
+    std::string head;
+    if(!ReadFileRange(filePath, 0, std::min<uint64_t>(size, 128 * 1024), head, error)) {
+        cb(false, error);
+        return;
+    }
+    Upload(norm, size, sha1, Sha1HexUpper(head), filePath, std::string(), cb);
+}
+
+void CPan115Driver::Upload(const std::string& norm, uint64_t size,
+                           const std::string& sha1, const std::string& pre,
+                           const std::string& filePath, const std::string& data,
+                           OpCb cb) {
+    const std::string name = BaseOf(norm);
+    Resolve(DirOf(norm),
+            [this, cb, size, name, sha1, pre, filePath, data](
+                bool ok, const Item& parent, const std::string& err) {
         if(!ok) {
             cb(false, err);
             return;
         }
         struct Ctx {
             std::map<std::string, std::string> form;
+            std::string filePath;
             std::string data;
+            uint64_t size = 0;
             std::function<void(const std::string&, const std::string&)> step;
         };
         auto ctx = std::make_shared<Ctx>();
         ctx->data = data;
+        ctx->filePath = filePath;
+        ctx->size = size;
         ctx->form = {
-            {"file_name", name}, {"file_size", std::to_string(data.size())},
+            {"file_name", name}, {"file_size", std::to_string(size)},
             {"target", "U_1_" + parent.fid}, {"fileid", sha1},
             {"preid", pre}, {"pick_code", ""}, {"topupload", ""},
             {"sign_key", ""}, {"sign_val", ""}};
@@ -610,13 +642,28 @@ void CPan115Driver::Write(const std::string& path, const std::string& data, OpCb
                     const std::string signKey = JsonStr(dataJson, "sign_key");
                     const size_t dash = signCheck.find('-');
                     if(!signKey.empty() && dash != std::string::npos) {
-                        const size_t start = static_cast<size_t>(
-                            std::strtoull(signCheck.substr(0, dash).c_str(), nullptr, 10));
-                        const size_t end = static_cast<size_t>(
-                            std::strtoull(signCheck.substr(dash + 1).c_str(), nullptr, 10));
-                        if(start < self->data.size() && end >= start) {
-                            const std::string range = self->data.substr(
-                                start, std::min(end + 1, self->data.size()) - start);
+                        const uint64_t start = std::strtoull(
+                            signCheck.substr(0, dash).c_str(), nullptr, 10);
+                        const uint64_t end = std::strtoull(
+                            signCheck.substr(dash + 1).c_str(), nullptr, 10);
+                        std::string range;
+                        if(self->filePath.empty()) {
+                            if(start < self->data.size() && end >= start) {
+                                range = self->data.substr(
+                                    static_cast<size_t>(start),
+                                    static_cast<size_t>(
+                                        std::min(end + 1, self->data.size()) - start));
+                            }
+                        } else {
+                            std::string rerr;
+                            if(!ReadFileRange(self->filePath, start,
+                                              end >= start ? end + 1 - start : 0,
+                                              range, rerr)) {
+                                cb(false, rerr);
+                                return;
+                            }
+                        }
+                        if(!range.empty()) {
                             self->step(signKey, Sha1HexUpper(range));
                             return;
                         }
@@ -668,13 +715,17 @@ void CPan115Driver::Write(const std::string& path, const std::string& data, OpCb
                         cb(false, "get_token 返回的 OSS 凭证不完整");
                         return;
                     }
-                    this->OssPut(token, bucket, object, callback, callbackVar,
-                                 self->data,
-                        [this, cb](bool putOk, const std::string& putErr) {
+                    auto afterPut = [this, cb](bool putOk, const std::string& putErr) {
                         if(putOk)
                             this->ClearCache();
                         cb(putOk, putErr);
-                    });
+                    };
+                    if(self->filePath.empty())
+                        this->OssPut(token, bucket, object, callback, callbackVar,
+                                     self->data, afterPut);
+                    else
+                        this->OssPutFile(token, bucket, object, callback, callbackVar,
+                                         self->filePath, self->size, afterPut);
                 });
             });
         };
@@ -682,10 +733,14 @@ void CPan115Driver::Write(const std::string& path, const std::string& data, OpCb
     });
 }
 
-void CPan115Driver::OssPut(const Token& token, const std::string& bucket,
-                           const std::string& object, const std::string& callback,
-                           const std::string& callbackVar, const std::string& data,
-                           OpCb cb) {
+bool CPan115Driver::BuildOssPut(const Token& token, const std::string& bucket,
+                                const std::string& object, const std::string& callback,
+                                const std::string& callbackVar, std::string& url,
+                                std::map<std::string, std::string>& headers,
+                                std::string& error) {
+    error.clear();
+    url.clear();
+    headers.clear();
     std::string protocol;
     const std::string endpoint = StripScheme(token.endpoint, protocol);
     std::string base = endpoint;
@@ -694,7 +749,6 @@ void CPan115Driver::OssPut(const Token& token, const std::string& bucket,
     const std::string hostPart = base.substr(0, base.find('/'));
     const bool ipLike = !hostPart.empty()
         && (hostPart.find(':') != std::string::npos || std::isdigit(hostPart[0]));
-    std::string url;
     if(ipLike)
         url = protocol + "://" + base + "/" + bucket + "/" + EncodeObjectPath(object);
     else
@@ -706,7 +760,7 @@ void CPan115Driver::OssPut(const Token& token, const std::string& bucket,
         ? std::string() : crypto::Base64::Encode(callback);
     const std::string callbackVarB64 = callbackVar.empty()
         ? std::string() : crypto::Base64::Encode(callbackVar);
-    std::map<std::string, std::string> headers = {
+    headers = {
         {"Date", date},
         {"Content-Type", contentType},
         {"x-oss-security-token", token.securityToken}};
@@ -729,7 +783,19 @@ void CPan115Driver::OssPut(const Token& token, const std::string& bucket,
     const std::string signature = crypto::Base64::Encode(
         HmacSha1Raw(token.accessKeySecret, stringToSign));
     headers["Authorization"] = "OSS " + token.accessKeyId + ":" + signature;
+    return true;
+}
 
+void CPan115Driver::OssPut(const Token& token, const std::string& bucket,
+                           const std::string& object, const std::string& callback,
+                           const std::string& callbackVar, const std::string& data,
+                           OpCb cb) {
+    std::string url, error;
+    std::map<std::string, std::string> headers;
+    if(!BuildOssPut(token, bucket, object, callback, callbackVar, url, headers, error)) {
+        cb(false, error);
+        return;
+    }
     m_http->Request("PUT", url, data, headers,
         [cb](bool ok, int status, const std::string& resp, const std::string& err) {
         if(!ok) {
@@ -737,6 +803,30 @@ void CPan115Driver::OssPut(const Token& token, const std::string& bucket,
             return;
         }
         // callback 结果：{"state":true,"data":{"file_id":...}}
+        if(JsonBool(resp, "state", true)) {
+            cb(true, "");
+            return;
+        }
+        cb(false, MessageOf(resp));
+    });
+}
+
+void CPan115Driver::OssPutFile(const Token& token, const std::string& bucket,
+                               const std::string& object, const std::string& callback,
+                               const std::string& callbackVar,
+                               const std::string& filePath, uint64_t size, OpCb cb) {
+    std::string url, error;
+    std::map<std::string, std::string> headers;
+    if(!BuildOssPut(token, bucket, object, callback, callbackVar, url, headers, error)) {
+        cb(false, error);
+        return;
+    }
+    m_http->RequestFile("PUT", url, filePath, size, headers,
+        [cb](bool ok, int status, const std::string& resp, const std::string& err) {
+        if(!ok) {
+            cb(false, err.empty() ? ("OSS PUT HTTP " + std::to_string(status)) : err);
+            return;
+        }
         if(JsonBool(resp, "state", true)) {
             cb(true, "");
             return;

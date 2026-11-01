@@ -4,6 +4,7 @@
 #include <cctype>
 #include <filesystem>
 #include <fstream>
+#include <vector>
 
 #include "aliyun_driver.h"
 #include "baidu_driver.h"
@@ -16,10 +17,119 @@
 #include "s3_driver.h"
 #include "smb_driver.h"
 #include "cJSON.h"
+#include "crypto/md5.h"
+#include "crypto/sha1.h"
+#include "sha256.h"
 
 namespace fs = std::filesystem;
 
 namespace linas {
+
+namespace {
+
+constexpr size_t kHashChunk = 256 * 1024;
+
+/** 分块读取文件并交给 sink；失败时返回 false 并写 error。 */
+template <typename Sink>
+bool StreamFile(const std::string& filePath, Sink&& sink, std::string& error) {
+    std::ifstream in(filePath, std::ios::binary);
+    if(!in) {
+        error = "无法打开临时文件";
+        return false;
+    }
+    std::vector<char> buf(kHashChunk);
+    while(in) {
+        in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+        const size_t got = static_cast<size_t>(in.gcount());
+        if(got == 0)
+            break;
+        sink(buf.data(), got);
+    }
+    if(in.bad()) {
+        error = "读取临时文件失败";
+        return false;
+    }
+    return true;
+}
+
+} // namespace
+
+bool ReadFileRange(const std::string& filePath, uint64_t offset, uint64_t length,
+                   std::string& out, std::string& error) {
+    error.clear();
+    out.clear();
+    std::ifstream in(filePath, std::ios::binary);
+    if(!in) {
+        error = "无法打开临时文件";
+        return false;
+    }
+    if(offset > 0)
+        in.seekg(static_cast<std::streamoff>(offset));
+    if(!in) {
+        error = "定位临时文件失败";
+        return false;
+    }
+    out.resize(static_cast<size_t>(length));
+    in.read(&out[0], static_cast<std::streamsize>(length));
+    out.resize(static_cast<size_t>(in.gcount()));
+    if(in.bad()) {
+        error = "读取临时文件失败";
+        return false;
+    }
+    return true;
+}
+
+bool Sha256FileHex(const std::string& filePath, std::string& out,
+                   std::string& error) {
+    error.clear();
+    Sha256Ctx ctx;
+    const bool ok = StreamFile(filePath,
+        [&ctx](const char* data, size_t len) { ctx.Update(data, len); }, error);
+    if(!ok)
+        return false;
+    out = ctx.FinalHex();
+    return true;
+}
+
+bool Sha1FileHexUpper(const std::string& filePath, std::string& out,
+                      std::string& error) {
+    error.clear();
+    crypto::SHA1 sha;
+    sha.Init();
+    const bool ok = StreamFile(filePath,
+        [&sha](const char* data, size_t len) {
+            sha.Update(reinterpret_cast<const uint8_t*>(data), len);
+        }, error);
+    if(!ok)
+        return false;
+    sha.Finalize();
+    uint8_t digest[20] = {0};
+    sha.Result(digest);
+    static const char* kHex = "0123456789ABCDEF";
+    out.clear();
+    out.reserve(40);
+    for(uint8_t byte : digest) {
+        out.push_back(kHex[byte >> 4]);
+        out.push_back(kHex[byte & 0x0F]);
+    }
+    return true;
+}
+
+bool Md5FileHex(const std::string& filePath, std::string& out, std::string& error) {
+    error.clear();
+    crypto::MD5 md5;
+    md5.Init();
+    const bool ok = StreamFile(filePath,
+        [&md5](const char* data, size_t len) {
+            md5.Update(reinterpret_cast<const uint8_t*>(data),
+                       static_cast<int>(len));
+        }, error);
+    if(!ok)
+        return false;
+    md5.Finalize();
+    out = md5.HexDigest();
+    return true;
+}
 
 void IMountDriver::WriteFile(const std::string& path, const std::string& filePath,
                              uint64_t size, OpCb cb) {

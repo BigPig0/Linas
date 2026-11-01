@@ -29,23 +29,24 @@ public:
                  const std::map<std::string, std::string>& headers, Cb cb,
                  HeaderCb headerCb = {});
 
-    /** 以文件内容作为请求体（分块读取，不整文件驻留内存；size 最大 4GB-1） */
+    /**
+     * 以文件内容作为请求体（分块读取，不整文件驻留内存；总长最大 4GB-1）。
+     * offset/length 可只发送文件的某个区间（length=0 表示到文件末尾），
+     * 供分片上传按片读取。
+     */
     void RequestFile(const std::string& method, const std::string& url,
                      const std::string& filePath, uint64_t size,
                      const std::map<std::string, std::string>& headers, Cb cb,
-                     HeaderCb headerCb = {});
+                     HeaderCb headerCb = {}, uint64_t offset = 0,
+                     uint64_t length = 0);
 
     /** 是否自动跟随重定向（百度下载需要手动处理 302 Location） */
     void SetFollowRedirects(bool follow, int maxRedirects = 5);
     /** 是否复用连接（部分服务端/测试桩会立即关闭连接） */
     void SetKeepAlive(bool keepAlive) { m_keepAlive = keepAlive; }
-    /** 绑定网络环境：设置后 RequestFile 会把首块发送推迟到下一事件循环 tick，
-     *  避免在别的响应回调里嵌套发起流式请求时 drain 不触发。 */
-    void SetNet(uvNetPlus::CNet* net) { m_net = net; }
 
 private:
     std::shared_ptr<uvNetPlus::Http::CHttpClient> m_client;
-    uvNetPlus::CNet* m_net = nullptr;
     bool m_keepAlive = true;
 };
 
