@@ -4651,6 +4651,30 @@ def main():
                                      % fid, token=token, raw=True)
                 check(code == 200 and body == b"hello\n", "从 FTP 挂载下载")
 
+        if not args.skip_ftp:
+            ok_ftpw, ftpw_mount = create_mount(
+                "FTP 读写", "/ftpmw", "ftp",
+                {"host": "127.0.0.1", "port": ftp_port, "username": "admin",
+                 "password": current_password, "root": "/ftppub"}, readonly=0)
+            check(ok_ftpw and ftpw_mount is not None, "新增读写 FTP 挂载")
+            if ftpw_mount:
+                fwid = ftpw_mount["id"]
+                code, _, _ = http("PUT", base + "/api/mounts/upload?mount=%d&path=/ftp_up.txt"
+                                  % fwid, data=b"ftp-upload", token=token,
+                                  headers={"Content-Type": "application/octet-stream"})
+                check(code == 201, "上传到 FTP 挂载")
+                check(http("GET", base + "/api/mounts/download?mount=%d&path=/ftp_up.txt"
+                           % fwid, token=token, raw=True)[1] == b"ftp-upload",
+                      "FTP 上传后可下载")
+                ftp_big = bytes((i * 83) % 251 for i in range(6 * 1024 * 1024 + 31))
+                check(http("PUT", base + "/api/mounts/upload?mount=%d&path=/ftp_big.bin"
+                           % fwid, data=ftp_big, token=token,
+                           headers={"Content-Type": "application/octet-stream"})[0] == 201,
+                      "FTP 流式上传 6MB（分块 STOR）")
+                check(http("GET", base + "/api/mounts/download?mount=%d&path=/ftp_big.bin"
+                           % fwid, token=token, raw=True)[1] == ftp_big,
+                      "FTP 流式上传回读一致")
+
         # 阿里云盘驱动（OpenAPI 模拟，验证云盘集成主链路）
         aliyun_mock = MockAliyunDrive().start()
         try:

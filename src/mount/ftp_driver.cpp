@@ -196,6 +196,22 @@ void CFtpMountDriver::Write(const std::string& path, const std::string& data, Op
     }, [cb](bool, const std::string& err) { cb(false, err); });
 }
 
+void CFtpMountDriver::WriteFile(const std::string& path, const std::string& filePath,
+                                uint64_t size, OpCb cb) {
+    (void)size;
+    const std::string remote = RemotePath(path);
+    if(remote.empty()) {
+        cb(false, "路径非法");
+        return;
+    }
+    WithConn([remote, filePath, cb](uvNetPlus::Ftp::CFtpConnect& conn) {
+        conn.UploadFile(remote, filePath, [cb](uvNetPlus::Ftp::CFtpConnect& c) {
+            c.Close();
+            cb(true, "");
+        });
+    }, [cb](bool, const std::string& err) { cb(false, err); });
+}
+
 void CFtpMountDriver::Mkdir(const std::string& path, OpCb cb) {
     const std::string remote = RemotePath(path);
     if(remote.empty()) {
