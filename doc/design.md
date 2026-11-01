@@ -872,6 +872,12 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
     本地驱动直接 `fs::copy_file`（≤4GB，受 uvnetplus Content-Length 32 位限制）；
     WebDAV 驱动用 `CCloudHttp::RequestFile` 分块流式 PUT（≤4GB）；
     其余驱动默认回落到内存（仍受 512MB 限制），超限明确返回 413。
+  - **已知限制**：云盘（S3/123pan/115/夸克）的流式 PUT 需要在 API 响应回调里
+    嵌套发起（先取上传凭证再 PUT）。实测这种嵌套场景下 uvnetplus 的
+    `OnDrain` 在首块后不再回调，换独立 `CHttpClient`、用 `CNet::Post` 延后
+    首块都无法规避。后续计划改为“上传任务化”：先取凭证并落任务，再由
+    独立事件/后台任务发起 PUT（复用 `mount_tasks` 队列模式），或先写本地
+    临时文件再后台搬运。
 - **限制**：非流式驱动单文件上传 ≤512MB、复制/移动 ≤1GB；目录复制暂未实现；
   云盘驱动支持阿里云盘、OneDrive、Google Drive、百度网盘；另支持 WebDAV/FTP/SFTP/SMB 与 S3 对象存储挂载。
 - **私有目录保护**：`<根>/.users` 私有空间在 FTP/WebDAV/SFTP/SMB 等共享协议中
