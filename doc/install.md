@@ -236,6 +236,7 @@ roots=/path/to/videos/audios
 | S3 对象存储 | Endpoint/Region/Bucket/AccessKey/SecretKey + 可选前缀；pathStyle 默认开启（MinIO） |
 | 123pan | 账号/密码（或 token）+ 可选 rootParentId；列表/下载/上传(≤512MB)/建目录/改名/移动/删除 |
 | 夸克网盘 | Cookie（__pus/__puus 等）+ 可选 rootParentId；列表/下载/上传/建目录/改名/移动/删除 |
+| 115 网盘 | 开放平台 access_token（+ 可选 refresh_token 自动续期）+ 可选 rootParentId；列表/下载/上传(秒传/OSS)/建目录/改名/移动/删除 |
 
 - 操作：浏览、下载（Range）、上传、新建目录、重命名、删除、同挂载内复制（≤1GB）、
   跨挂载复制/移动、离线下载（HTTP/HTTPS，≤512MB）与免登录分享链接。

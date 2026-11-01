@@ -11,6 +11,7 @@
 #include "onedrive_driver.h"
 #include "pan123_driver.h"
 #include "quark_driver.h"
+#include "pan115_driver.h"
 #include "sftp_driver.h"
 #include "s3_driver.h"
 #include "smb_driver.h"
@@ -83,6 +84,8 @@ std::shared_ptr<IMountDriver> CreateMountDriver(const std::string& driver,
         return CPan123Driver::Create(config, net, error);
     if(driver == "quark")
         return CQuarkDriver::Create(config, net, error);
+    if(driver == "115")
+        return CPan115Driver::Create(config, net, error);
     error = "不支持的驱动: " + driver;
     return nullptr;
 }

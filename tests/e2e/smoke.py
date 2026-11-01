@@ -1591,6 +1591,211 @@ class MockQuark:
             pass
 
 
+class Mock115:
+    """最小 115 开放平台模拟：ufile/files、ufile/downurl、folder/add、
+    ufile/update、ufile/move、ufile/delete、upload/init、upload/get_token、
+    OSS PutObject(callback)。忽略 Bearer 与 OSS 签名校验。"""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.nodes = {
+            "0": {"name": "/", "dir": True, "parent": "", "data": b"", "pc": ""},
+            "1": {"name": "docs", "dir": True, "parent": "0", "data": b"", "pc": ""},
+            "2": {"name": "readme.txt", "dir": False, "parent": "1",
+                  "data": b"hello\n", "pc": "pc2"},
+            "3": {"name": "pic.jpg", "dir": False, "parent": "0",
+                  "data": bytes.fromhex("ffd8ffe000104a4649460001") + b"x" * 64,
+                  "pc": "pc3"},
+        }
+        self.next_id = 100
+        self.objects = {}   # object key -> fid
+        self.sha1s = {}     # sha1 -> fid (秒传)
+
+    def _new_id(self):
+        self.next_id += 1
+        return str(self.next_id)
+
+    def _item(self, fid):
+        n = self.nodes[fid]
+        return {"fid": fid, "pid": n["parent"], "fc": "0" if n["dir"] else "1",
+                "fn": n["name"], "pc": n["pc"], "fs": len(n["data"]),
+                "upt": 1767323045,
+                "sha1": hashlib.sha1(n["data"]).hexdigest().upper()}
+
+    def start(self):
+        import json
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def _send(self, body=b"", status=200, ctype="application/json"):
+                if isinstance(body, (dict, list)):
+                    body = json.dumps(body).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                try:
+                    self.wfile.write(body)
+                except Exception:
+                    pass
+
+            def _form(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(n).decode("utf-8") if n else ""
+                return {k: v[0] for k, v in urllib.parse.parse_qs(raw).items()}
+
+            def do_GET(self):
+                parsed = urllib.parse.urlparse(self.path)
+                qs = urllib.parse.parse_qs(parsed.query)
+                if parsed.path.startswith("/dl/"):
+                    fid = parsed.path.rsplit("/", 1)[-1]
+                    with outer.lock:
+                        node = outer.nodes.get(fid)
+                    if node is None:
+                        return self._send({"state": False}, 404)
+                    data = node["data"]
+                    rng = self.headers.get("Range")
+                    if rng and rng.startswith("bytes="):
+                        a, _, b = rng[6:].partition("-")
+                        start = int(a or 0)
+                        end = int(b) if b else len(data) - 1
+                        end = min(end, len(data) - 1)
+                        return self._send(data[start:end + 1], 206,
+                                          "application/octet-stream")
+                    return self._send(data, 200, "application/octet-stream")
+                if parsed.path.endswith("/open/ufile/files"):
+                    parent = (qs.get("cid") or ["0"])[0]
+                    with outer.lock:
+                        items = [outer._item(i) for i, n in outer.nodes.items()
+                                 if n["parent"] == parent]
+                    return self._send({"state": True, "code": 0, "data": items,
+                                       "count": len(items)})
+                if parsed.path.endswith("/open/upload/get_token"):
+                    return self._send({"state": True, "code": 0, "data": {
+                        "endpoint": outer.base + "/oss",
+                        "AccessKeyId": "mock-ak",
+                        "AccessKeySecret": "mock-sk",
+                        "SecurityToken": "mock-st",
+                        "expiration": "2030-01-01T00:00:00Z"}})
+                return self._send({"state": False, "code": 404}, 404)
+
+            def do_PUT(self):
+                parsed = urllib.parse.urlparse(self.path)
+                n = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(n) if n else b""
+                parts = parsed.path.split("/", 3)
+                key = parts[3] if len(parts) > 3 else ""   # /bucket/<object>
+                with outer.lock:
+                    fid = outer.objects.get(key)
+                    if fid is not None:
+                        outer.nodes[fid]["data"] = raw
+                        outer.sha1s[hashlib.sha1(raw).hexdigest().upper()] = fid
+                if fid is None:
+                    return self._send({"state": False}, 404)
+                return self._send({"state": True,
+                                   "data": {"file_id": fid}}, 200)
+
+            def do_POST(self):
+                parsed = urllib.parse.urlparse(self.path)
+                path = parsed.path
+                form = self._form()
+                if path.endswith("/open/refreshToken"):
+                    return self._send({"state": True, "code": 0,
+                                       "data": {"access_token": "mock-token-2",
+                                                "refresh_token": "mock-refresh",
+                                                "expires_in": 3600}})
+                if path.endswith("/open/ufile/downurl"):
+                    pc = form.get("pick_code", "")
+                    with outer.lock:
+                        fid = next((i for i, n in outer.nodes.items()
+                                    if n["pc"] == pc), None)
+                    if fid is None:
+                        return self._send({"state": False, "code": 404}, 404)
+                    return self._send({"state": True, "code": 0, "data": {
+                        fid: {"file_name": outer.nodes[fid]["name"],
+                              "file_size": len(outer.nodes[fid]["data"]),
+                              "pick_code": pc,
+                              "url": {"url": outer.base + "/dl/" + fid}}}})
+                if path.endswith("/open/folder/add"):
+                    with outer.lock:
+                        fid = outer._new_id()
+                        outer.nodes[fid] = {"name": form.get("file_name", ""),
+                                            "dir": True,
+                                            "parent": form.get("pid", "0"),
+                                            "data": b"", "pc": "pc" + fid}
+                    return self._send({"state": True, "code": 0,
+                                       "data": {"file_id": fid,
+                                                "file_name": form.get("file_name", "")}})
+                if path.endswith("/open/ufile/update"):
+                    fid = form.get("file_id")
+                    with outer.lock:
+                        if fid in outer.nodes and form.get("file_name"):
+                            outer.nodes[fid]["name"] = form["file_name"]
+                    return self._send({"state": True, "code": 0, "data": {}})
+                if path.endswith("/open/ufile/move"):
+                    with outer.lock:
+                        for fid in (form.get("file_ids") or "").split(","):
+                            if fid in outer.nodes:
+                                outer.nodes[fid]["parent"] = form.get("to_cid", "0")
+                    return self._send({"state": True, "code": 0, "data": {}})
+                if path.endswith("/open/ufile/delete"):
+                    with outer.lock:
+                        for fid in (form.get("file_ids") or "").split(","):
+                            for i in list(outer.nodes):
+                                if i == fid or outer.nodes[i]["parent"] == fid:
+                                    outer.nodes.pop(i, None)
+                    return self._send({"state": True, "code": 0, "data": []})
+                if path.endswith("/open/upload/init"):
+                    sha1 = form.get("fileid", "")
+                    with outer.lock:
+                        old = outer.sha1s.get(sha1)
+                    if old is not None:
+                        return self._send({"state": True, "code": 0,
+                                           "data": {"status": 2, "file_id": old}})
+                    with outer.lock:
+                        fid = outer._new_id()
+                        outer.nodes[fid] = {"name": form.get("file_name", ""),
+                                            "dir": False,
+                                            "parent": (form.get("target", "U_1_0")
+                                                       .replace("U_1_", "")),
+                                            "data": b"", "pc": "pc" + fid}
+                        obj = "obj/%s.bin" % fid
+                        outer.objects[obj] = fid
+                    return self._send({"state": True, "code": 0, "data": {
+                        "status": 1, "file_id": fid,
+                        "bucket": "bucket", "object": obj,
+                        "callback": {"callback": "{}", "callback_var": "{}"}}})
+                if path.endswith("/open/upload/get_token"):
+                    return self._send({"state": True, "code": 0, "data": {
+                        "endpoint": outer.base + "/oss",
+                        "AccessKeyId": "mock-ak",
+                        "AccessKeySecret": "mock-sk",
+                        "SecurityToken": "mock-st",
+                        "expiration": "2030-01-01T00:00:00Z"}})
+                return self._send({"state": False, "code": 404}, 404)
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd.daemon_threads = True
+        self.port = self.httpd.server_address[1]
+        self.base = "http://127.0.0.1:%d" % self.port
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+        return self
+
+    def stop(self):
+        try:
+            self.httpd.shutdown()
+            self.httpd.server_close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 class MockFileServer:
     """极简 HTTP 文件服务：/file.bin 返回固定内容（离线下载测试用）。"""
 
@@ -4669,6 +4874,54 @@ def main():
                       "夸克网盘删除")
         finally:
             quark_mock.stop()
+
+        # 115 开放平台驱动（Bearer token；上传走 OSS STS）
+        pan115_mock = Mock115().start()
+        try:
+            ok_115, m115 = create_mount(
+                "115", "/pan115", "115",
+                {"accessToken": "mock-token", "refreshToken": "mock-refresh",
+                 "apiBase": pan115_mock.base,
+                 "passportBase": pan115_mock.base}, readonly=0)
+            check(ok_115 and m115 is not None, "新增 115 网盘挂载")
+            if m115:
+                uid = m115["id"]
+                code, body, _ = http("GET", base + "/api/mounts/list?mount=%d&path=/"
+                                     % uid, token=token)
+                names = [e["name"] for e in json.loads(body).get("entries", [])]
+                check(code == 200 and "docs" in names and "pic.jpg" in names,
+                      "浏览 115 根目录（%s）" % (names[:4],))
+                code, body, _ = http("GET", base + "/api/mounts/list?mount=%d&path=/docs"
+                                     % uid, token=token)
+                names = [e["name"] for e in json.loads(body).get("entries", [])]
+                check(code == 200 and "readme.txt" in names, "浏览 115 子目录")
+                check(http("GET", base + "/api/mounts/download?mount=%d&path=/docs/readme.txt"
+                           % uid, token=token, raw=True)[1] == b"hello\n",
+                      "下载 115 文件")
+                up_body = b"hello 115 upload"
+                check(http("PUT", base + "/api/mounts/upload?mount=%d&path=/up.txt"
+                           % uid, data=up_body, token=token,
+                           headers={"Content-Type": "application/octet-stream"})[0]
+                      == 201, "115 上传成功（init + OSS PutObject）")
+                check(http("GET", base + "/api/mounts/download?mount=%d&path=/up.txt"
+                           % uid, token=token, raw=True)[1] == up_body,
+                      "115 上传内容回读一致")
+                check(http("PUT", base + "/api/mounts/upload?mount=%d&path=/again.txt"
+                           % uid, data=up_body, token=token,
+                           headers={"Content-Type": "application/octet-stream"})[0]
+                      == 201, "115 秒传（status=2）")
+                check(http("POST", base + "/api/mounts/mkdir", token=token,
+                           data={"mount": uid, "path": "/newdir"})[0] == 201,
+                      "115 建目录")
+                check(http("POST", base + "/api/mounts/rename", token=token,
+                           data={"mount": uid, "path": "/pic.jpg",
+                                 "newName": "pic2.jpg"})[0] == 200,
+                      "115 重命名")
+                check(http("POST", base + "/api/mounts/delete", token=token,
+                           data={"mount": uid, "path": "/pic2.jpg"})[0] == 200,
+                      "115 删除")
+        finally:
+            pan115_mock.stop()
 
         # SFTP 挂载（对本项目自带的 SFTP 服务端做真实联调）
         ok_sf, sf_mount = create_mount(

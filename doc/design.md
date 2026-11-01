@@ -850,7 +850,11 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
       删除；上传走 `upload/pre` → `upload/auth`（OSS v1 签名）→ OSS 分片
       PUT → multipart commit（带 callback）→ `upload/finish`，`finish=true`
       时直接秒传完成。
-    - 规划中：115 等 Cookie/私有 API 驱动。
+    - `115`：115 网盘**官方开放平台**接口（Bearer access_token/refresh_token，
+      非 Cookie 网页版）；列表/下载(Range)/建目录/改名/移动/删除；上传走
+      SHA1 秒传(fileid/preid) → `/open/upload/init`（含 sign_check 二次校验）
+      → `/open/upload/get_token` 取 OSS STS → OSS v1 签名 PutObject
+      （x-oss-security-token + base64 callback）→ 回调 file_id。
   * `CMountManager`：`storage_mounts` 表（name/mount_path/driver/config/read_only/
     enabled/sort），按需创建驱动实例并缓存；`Resolve(mountId,path)` /
     `ResolveVirtual(vpath)`（最长前缀匹配，供后续 WebDAV 暴露复用）。
