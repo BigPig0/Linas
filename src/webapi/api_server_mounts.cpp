@@ -100,8 +100,15 @@ bool CApiServer::HandleMountUploadHeaders(uvNetPlus::Http::CHttpMsg& msg,
         SendError(response, 403, "read-only mount");
         return false;
     }
-    if(msg.contentLen > 512ull * 1024 * 1024) {
-        SendError(response, 413, "文件超过 512MB，暂不支持");
+    std::string driverError;
+    auto uploadDriver = manager->DriverFor(mount, driverError);
+    if(msg.contentLen > 4ull * 1024 * 1024 * 1024 - 1) {
+        SendError(response, 413, "文件超过 4GB，暂不支持");
+        return false;
+    }
+    if(msg.contentLen > 512ull * 1024 * 1024
+       && (uploadDriver == nullptr || !uploadDriver->SupportsFileWrite())) {
+        SendError(response, 413, "该存储暂不支持超过 512MB 的流式上传");
         return false;
     }
     // 上传限速（与网盘一致）
@@ -570,28 +577,18 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             SendError(response, 502, error.c_str());
             return;
         }
-        std::ifstream in(state->tmpPath, std::ios::binary);
-        std::string data;
-        if(in) {
-            in.seekg(0, std::ios::end);
-            const auto size = in.tellg();
-            if(size > 0) {
-                data.resize(static_cast<size_t>(size));
-                in.seekg(0, std::ios::beg);
-                in.read(&data[0], size);
-                data.resize(static_cast<size_t>(in.gcount()));
-            }
-        }
-        in.close();
-        std::error_code rmEc;
-        fs::remove(state->tmpPath, rmEc);
-        if(state->failed || data.size() != state->written) {
+        if(state->failed) {
+            std::error_code rmEc;
+            fs::remove(state->tmpPath, rmEc);
             SendError(response, 500, "upload failed");
             return;
         }
         response.async = true;
-        driver->Write(state->path, data,
-            [responsePtr = &response](bool ok, const std::string& err) {
+        const std::string tmpPath = state->tmpPath;
+        driver->WriteFile(state->path, tmpPath, state->written,
+            [responsePtr = &response, tmpPath](bool ok, const std::string& err) {
+            std::error_code rmEc;
+            fs::remove(tmpPath, rmEc);
             if(ok)
                 SendOk(*responsePtr, 201, "uploaded");
             else

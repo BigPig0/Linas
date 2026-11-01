@@ -868,7 +868,10 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - **离线下载任务**：`mount_tasks`（queued/running/done/failed/cancelled）；模块每 2 秒
   取一条 queued，HTTP(S) GET（跟随重定向）→ 驱动 Write（≤512MB）；运行中不支持取消/删除；
   UI 提供「离线下载」与「任务」列表（取消/删除/刷新）。
-- **限制（首期）**：单文件上传 ≤512MB、复制/移动 ≤1GB；目录复制暂未实现；
+  - 流式上传：服务端把请求体写入临时文件后交给 `IMountDriver::WriteFile`；
+    本地驱动直接 `fs::copy_file`（≤4GB，受 uvnetplus Content-Length 32 位限制）；
+    其余驱动默认回落到内存（仍受 512MB 限制），并在超限时明确返回 413。
+- **限制**：非流式驱动单文件上传 ≤512MB、复制/移动 ≤1GB；目录复制暂未实现；
   云盘驱动支持阿里云盘、OneDrive、Google Drive、百度网盘；另支持 WebDAV/FTP/SFTP/SMB 与 S3 对象存储挂载。
 - **私有目录保护**：`<根>/.users` 私有空间在 FTP/WebDAV/SFTP/SMB 等共享协议中
   统一隐藏并拒绝访问（只经网盘/相册 API 暴露）。

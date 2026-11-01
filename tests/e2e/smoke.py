@@ -4461,6 +4461,14 @@ def main():
                               headers={"Content-Type": "application/octet-stream"})
             check(code == 201 and os.path.exists(os.path.join(mount_dir, "up.txt")),
                   "上传到本地挂载")
+            big_stream = bytes((i * 131) % 251 for i in range(6 * 1024 * 1024 + 7))
+            check(http("PUT", base + "/api/mounts/upload?mount=%d&path=/big.bin" % mid,
+                       data=big_stream, token=token,
+                       headers={"Content-Type": "application/octet-stream"})[0] == 201,
+                  "本地流式上传 6MB（临时文件直拷）")
+            check(http("GET", base + "/api/mounts/download?mount=%d&path=/big.bin" % mid,
+                       token=token, raw=True)[1] == big_stream,
+                  "本地流式上传回读一致")
             check(http("POST", base + "/api/mounts/mkdir", token=token,
                        data={"mount": mid, "path": "/newdir"})[0] == 201,
                   "本地挂载建目录")
