@@ -38,6 +38,9 @@ public:
     void ReadRange(const std::string& path, uint64_t offset, uint64_t length,
                    DataCb cb) override;
     void Write(const std::string& path, const std::string& data, OpCb cb) override;
+    void WriteFile(const std::string& path, const std::string& filePath,
+                   uint64_t size, OpCb cb) override;
+    bool SupportsFileWrite() const override { return true; }
     void Mkdir(const std::string& path, OpCb cb) override;
     void Remove(const std::string& path, OpCb cb) override;
     void Rename(const std::string& from, const std::string& to, OpCb cb) override;
@@ -54,6 +57,9 @@ private:
     void Api(const std::string& method, const std::string& url, const std::string& body,
              const std::string& contentType, bool withAuth, Cb cb,
              CCloudHttp::HeaderCb headerCb = {});
+    /** 上传主流程（≤5MB multipart，大文件/临时文件走可续传分片） */
+    void Upload(const std::string& norm, uint64_t size, const std::string& filePath,
+                const std::string& data, OpCb cb);
     std::string FilesUrl() const;
     std::string Query(const std::string& q) const;
     void ResolveId(const std::string& path, IdCb cb);

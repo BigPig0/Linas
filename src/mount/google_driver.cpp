@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <ctime>
+#include <strings.h>
 #include <vector>
 
 #include "cJSON.h"
@@ -426,17 +427,34 @@ void CGoogleDriveDriver::Write(const std::string& path, const std::string& data,
         cb(false, "路径非法");
         return;
     }
+    Upload(norm, data.size(), "", data, cb);
+}
+
+void CGoogleDriveDriver::WriteFile(const std::string& path, const std::string& filePath,
+                                   uint64_t size, OpCb cb) {
+    const std::string norm = NormalizeDriverPath(path);
+    if(norm.empty() || norm == "/") {
+        cb(false, "路径非法");
+        return;
+    }
+    Upload(norm, size, filePath, std::string(), cb);
+}
+
+void CGoogleDriveDriver::Upload(const std::string& norm, uint64_t size,
+                                const std::string& filePath, const std::string& data,
+                                OpCb cb) {
     const std::string name = BasenameOf(norm);
     ResolveId(DirnameOf(norm),
-        [this, cb, name, data](bool ok, const std::string& parentId,
-                               const std::string& err) {
+        [this, cb, name, size, filePath, data](bool ok, const std::string& parentId,
+                                               const std::string& err) {
         if(!ok) {
             cb(false, err);
             return;
         }
         const std::string meta = "{\"name\":\"" + JsonEscape(name)
                                  + "\",\"parents\":[\"" + JsonEscape(parentId) + "\"]}";
-        if(data.size() <= 5ull * 1024 * 1024) {
+        // 空文件不建可续传会话（无请求体无法收尾），直接走 multipart
+        if(size == 0 || (filePath.empty() && size <= 5ull * 1024 * 1024)) {
             const std::string boundary = "linas-gdrive-boundary";
             std::string body;
             body += "--" + boundary + "\r\n";
@@ -458,7 +476,7 @@ void CGoogleDriveDriver::Write(const std::string& path, const std::string& data,
             });
             return;
         }
-        // 大文件：可续传上传（先取 upload session 的 Location 头）
+        // 大文件/临时文件：可续传上传（先取 upload session 的 Location 头）
         auto gotLocation = std::make_shared<bool>(false);
         Api("POST", m_uploadBase + "/files?uploadType=resumable&fields=id,name,size"
                                    "&supportsAllDrives=true",
@@ -471,40 +489,49 @@ void CGoogleDriveDriver::Write(const std::string& path, const std::string& data,
             }
             if(!*gotLocation)
                 cb(false, "缺少上传会话地址");
-        }, [this, cb, data, gotLocation](const std::string& name, const std::string& value) {
-            (void)name;
-            if(value.empty())
+        }, [this, cb, size, filePath, data, gotLocation](const std::string& name,
+                                                         const std::string& value) {
+            // 只取 Location 头（其余响应头不能当上传地址）
+            if(strcasecmp(name.c_str(), "Location") != 0 || value.empty())
                 return;
             *gotLocation = true;
             const std::string uploadUrl = value;
-            const size_t chunk = 10 * 1024 * 1024;
-            auto offset = std::make_shared<size_t>(0);
+            const uint64_t chunk = 10ull * 1024 * 1024;
+            auto offset = std::make_shared<uint64_t>(0);
             auto step = std::make_shared<std::function<void()>>();
-            *step = [this, cb, data, uploadUrl, offset, step, chunk]() {
-                if(*offset >= data.size()) {
+            *step = [this, cb, size, filePath, data, uploadUrl, offset, step, chunk]() {
+                if(*offset >= size) {
                     ClearPathCache();
                     cb(true, "");
                     return;
                 }
-                const size_t take = std::min(chunk, data.size() - *offset);
-                const std::string part = data.substr(*offset, take);
+                const size_t take = static_cast<size_t>(
+                    std::min<uint64_t>(chunk, size - *offset));
                 const std::string range = "bytes " + std::to_string(*offset) + "-"
                                           + std::to_string(*offset + take - 1) + "/"
-                                          + std::to_string(data.size());
-                m_http->Request("PUT", uploadUrl, part,
-                                {{"Content-Range", range},
-                                 {"Content-Type", "application/octet-stream"},
-                                 {"Authorization", "Bearer " + m_accessToken}},
-                                [cb, offset, take, step](bool ok, int st,
-                                                         const std::string&,
-                                                         const std::string& de) {
+                                          + std::to_string(size);
+                auto done = [cb, offset, take, step](bool ok, int st,
+                                                     const std::string&,
+                                                     const std::string& de) {
                     if(!ok && st != 308 && st != 200 && st != 201) {
                         cb(false, de.empty() ? ("chunk HTTP " + std::to_string(st)) : de);
                         return;
                     }
                     *offset += take;
                     (*step)();
-                });
+                };
+                std::map<std::string, std::string> headers = {
+                    {"Content-Range", range},
+                    {"Content-Type", "application/octet-stream"},
+                    {"Authorization", "Bearer " + m_accessToken}};
+                if(filePath.empty()) {
+                    const std::string part = data.substr(
+                        static_cast<size_t>(*offset), take);
+                    m_http->Request("PUT", uploadUrl, part, headers, done);
+                } else {
+                    m_http->RequestFile("PUT", uploadUrl, filePath, size, headers,
+                                        done, {}, *offset, take);
+                }
             };
             (*step)();
         });

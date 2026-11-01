@@ -272,6 +272,36 @@ void CBaiduPanDriver::PostMultipart(const std::string& url,
     });
 }
 
+void CBaiduPanDriver::PostMultipartFile(const std::string& url,
+                                        const std::map<std::string, std::string>& params,
+                                        const std::string& fileName,
+                                        const std::string& filePath, uint64_t offset,
+                                        uint64_t length, Cb cb) {
+    auto self = shared_from_this();
+    auto doPost = [self, url, params, fileName, filePath, offset, length, cb]() {
+        auto p = params;
+        p["access_token"] = self->m_accessToken;
+        const std::string boundary = "----linasbaidu7d91";
+        std::string prefix = "--" + boundary + "\r\n";
+        prefix += "Content-Disposition: form-data; name=\"file\"; filename=\""
+                  + FormValue(fileName) + "\"\r\n";
+        prefix += "Content-Type: application/octet-stream\r\n\r\n";
+        const std::string suffix = "\r\n--" + boundary + "--\r\n";
+        const std::string fullUrl = url + QueryJoin("", p);
+        self->m_http->RequestMultipartFile(
+            "POST", fullUrl, prefix, suffix, filePath, offset, length,
+            {{"Content-Type", "multipart/form-data; boundary=" + boundary},
+             {"User-Agent", kUserAgent}}, cb);
+    };
+    EnsureAuth([doPost, cb](bool ok, const std::string& err) mutable {
+        if(!ok) {
+            cb(false, 0, "", err);
+            return;
+        }
+        doPost();
+    });
+}
+
 MountEntry CBaiduPanDriver::ParseItem(const std::string& json) {
     MountEntry e;
     e.name = JsonStr(json, "server_filename");
@@ -580,12 +610,58 @@ void CBaiduPanDriver::Write(const std::string& path, const std::string& data, Op
     const std::string contentMd5 = Md5Hex(data);
     const std::string sliceMd5 = Md5Hex(
         data.substr(0, std::min<size_t>(data.size(), 256 * 1024)));
+    Upload(full, data.size(), "", data, blockList, contentMd5, sliceMd5, cb);
+}
+
+void CBaiduPanDriver::WriteFile(const std::string& path, const std::string& filePath,
+                                uint64_t size, OpCb cb) {
+    if(size == 0) {
+        cb(false, "百度网盘不允许上传空文件");
+        return;
+    }
+    const std::string full = FullPath(path);
+    if(full.empty() || full == "/") {
+        cb(false, "路径非法");
+        return;
+    }
+    std::string error;
+    std::string blockList = "[";
+    for(uint64_t off = 0; off < size; off += kSliceSize) {
+        std::string part;
+        const uint64_t take = std::min<uint64_t>(kSliceSize, size - off);
+        if(!ReadFileRange(filePath, off, take, part, error)) {
+            cb(false, error);
+            return;
+        }
+        if(off > 0)
+            blockList += ",";
+        blockList += "\"" + Md5Hex(part) + "\"";
+    }
+    blockList += "]";
+    std::string contentMd5;
+    if(!Md5FileHex(filePath, contentMd5, error)) {
+        cb(false, error);
+        return;
+    }
+    std::string head;
+    if(!ReadFileRange(filePath, 0, std::min<uint64_t>(size, 256 * 1024), head, error)) {
+        cb(false, error);
+        return;
+    }
+    Upload(full, size, filePath, std::string(), blockList, contentMd5,
+           Md5Hex(head), cb);
+}
+
+void CBaiduPanDriver::Upload(const std::string& full, uint64_t size,
+                             const std::string& filePath, const std::string& data,
+                             const std::string& blockList, const std::string& contentMd5,
+                             const std::string& sliceMd5, OpCb cb) {
     auto self = shared_from_this();
     std::map<std::string, std::string> preParams;
     preParams["method"] = "precreate";
     std::map<std::string, std::string> preForm;
     preForm["path"] = full;
-    preForm["size"] = std::to_string(data.size());
+    preForm["size"] = std::to_string(size);
     preForm["isdir"] = "0";
     preForm["autoinit"] = "1";
     preForm["rtype"] = "3";
@@ -593,9 +669,9 @@ void CBaiduPanDriver::Write(const std::string& path, const std::string& data, Op
     preForm["content-md5"] = contentMd5;
     preForm["slice-md5"] = sliceMd5;
     PostForm("/rest/2.0/xpan/file", preParams, FormEncode(preForm),
-        [self, cb, data, blocks, blockList, full](bool ok, int status,
-                                                  const std::string& resp,
-                                                  const std::string& err) {
+        [self, cb, size, filePath, data, blockList, full](bool ok, int status,
+                                                          const std::string& resp,
+                                                          const std::string& err) {
         if(!ok) {
             cb(false, err.empty() ? ("precreate HTTP " + std::to_string(status)) : err);
             return;
@@ -611,13 +687,15 @@ void CBaiduPanDriver::Write(const std::string& path, const std::string& data, Op
         }
         auto index = std::make_shared<size_t>(0);
         auto step = std::make_shared<std::function<void()>>();
-        *step = [self, cb, data, blocks, blockList, full, uploadId, index, step]() {
-            if(*index >= blocks.size()) {
+        *step = [self, cb, size, filePath, data, blockList, full, uploadId, index, step]() {
+            const size_t total = static_cast<size_t>(
+                (size + kSliceSize - 1) / kSliceSize);
+            if(*index >= total) {
                 std::map<std::string, std::string> params;
                 params["method"] = "create";
                 std::map<std::string, std::string> form;
                 form["path"] = full;
-                form["size"] = std::to_string(data.size());
+                form["size"] = std::to_string(size);
                 form["isdir"] = "0";
                 form["rtype"] = "3";
                 form["uploadid"] = uploadId;
@@ -629,26 +707,34 @@ void CBaiduPanDriver::Write(const std::string& path, const std::string& data, Op
                 });
                 return;
             }
-            const size_t off = *index * kSliceSize;
-            const std::string part = data.substr(off,
-                std::min(kSliceSize, data.size() - off));
+            const uint64_t off = static_cast<uint64_t>(*index) * kSliceSize;
+            const uint64_t take = std::min<uint64_t>(kSliceSize, size - off);
             std::map<std::string, std::string> params;
             params["method"] = "upload";
             params["type"] = "tmpfile";
             params["path"] = full;
             params["uploadid"] = uploadId;
             params["partseq"] = std::to_string(*index);
-            self->PostMultipart(self->m_uploadBase + "/rest/2.0/pcs/superfile2",
-                params, "blob", part,
-                [cb, index, step](bool good, int st, const std::string&,
-                                  const std::string& e) {
+            auto afterPart = [cb, index, step](bool good, int st,
+                                               const std::string&,
+                                               const std::string& e) {
                 if(!good) {
                     cb(false, e.empty() ? ("upload part HTTP " + std::to_string(st)) : e);
                     return;
                 }
                 (*index)++;
                 (*step)();
-            });
+            };
+            if(filePath.empty()) {
+                const std::string part = data.substr(
+                    static_cast<size_t>(off), static_cast<size_t>(take));
+                self->PostMultipart(self->m_uploadBase + "/rest/2.0/pcs/superfile2",
+                    params, "blob", part, afterPart);
+            } else {
+                self->PostMultipartFile(
+                    self->m_uploadBase + "/rest/2.0/pcs/superfile2", params, "blob",
+                    filePath, off, take, afterPart);
+            }
         };
         (*step)();
     });

@@ -35,6 +35,9 @@ public:
     void ReadRange(const std::string& path, uint64_t offset, uint64_t length,
                    DataCb cb) override;
     void Write(const std::string& path, const std::string& data, OpCb cb) override;
+    void WriteFile(const std::string& path, const std::string& filePath,
+                   uint64_t size, OpCb cb) override;
+    bool SupportsFileWrite() const override { return true; }
     void Mkdir(const std::string& path, OpCb cb) override;
     void Remove(const std::string& path, OpCb cb) override;
     void Rename(const std::string& from, const std::string& to, OpCb cb) override;
@@ -56,6 +59,15 @@ private:
     void PostMultipart(const std::string& url,
                        const std::map<std::string, std::string>& params,
                        const std::string& fileName, const std::string& part, Cb cb);
+    /** 同上，但请求体来自临时文件的区间（流式 multipart） */
+    void PostMultipartFile(const std::string& url,
+                           const std::map<std::string, std::string>& params,
+                           const std::string& fileName, const std::string& filePath,
+                           uint64_t offset, uint64_t length, Cb cb);
+    /** 上传主流程（内存数据或临时文件，4MB 分片） */
+    void Upload(const std::string& full, uint64_t size, const std::string& filePath,
+                const std::string& data, const std::string& blockList,
+                const std::string& contentMd5, const std::string& sliceMd5, OpCb cb);
     std::string FullPath(const std::string& path) const;
     std::string ParentPath(const std::string& path) const;
     std::string BaseName(const std::string& path) const;

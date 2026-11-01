@@ -441,12 +441,14 @@ class MockAliyunDrive:
                         outer.nodes[nid] = {"name": name, "type": "file",
                                             "parent": parent, "data": b"",
                                             "uploading": True}
+                    size = int(body.get("size") or 0)
+                    nparts = max(1, (size + 4 * 1024 * 1024 - 1) // (4 * 1024 * 1024))
                     return self._send({
                         "file_id": nid, "upload_id": "up-" + nid,
                         "part_info_list": [{
-                            "part_number": 1,
-                            "upload_url": outer.base + "/upload/" + nid + "/1",
-                        }],
+                            "part_number": i + 1,
+                            "upload_url": "%s/upload/%s/%d" % (outer.base, nid, i + 1),
+                        } for i in range(nparts)],
                     })
                 if path == "/adrive/v1.0/openFile/complete":
                     with outer.lock:
@@ -517,6 +519,8 @@ class MockOneDrive:
             "/pic.jpg": {"folder": False,
                          "data": bytes.fromhex("ffd8ffe000104a4649460001") + b"x" * 64},
         }
+        self.next_upload = 1
+        self.uploads = {}   # session id -> target path
 
     def _children(self, folder):
         prefix = "/" if folder == "/" else folder + "/"
@@ -616,7 +620,12 @@ class MockOneDrive:
                         outer.nodes[target] = {"folder": "folder" in body, "data": b""}
                     return self._send(outer._item(target), 201)
                 if path.endswith(":/createUploadSession"):
-                    return self._send({"uploadUrl": outer.base + "/upload"})
+                    target = self._item_path()
+                    with outer.lock:
+                        sid = "s%d" % outer.next_upload
+                        outer.next_upload += 1
+                        outer.uploads[sid] = target
+                    return self._send({"uploadUrl": outer.base + "/upload/" + sid})
                 return self._send({}, 200)
 
             def do_GET(self):
@@ -659,9 +668,20 @@ class MockOneDrive:
                 path = self.path.split("?")[0]
                 n = int(self.headers.get("Content-Length") or 0)
                 data = self.rfile.read(n) if n else b""
-                if path.startswith("/upload"):
-                    npath = urllib.parse.unquote(self.headers.get("X-Mock-Path") or "")
-                    return self._send({}, 200)
+                if path.startswith("/upload/"):
+                    sid = path.rsplit("/", 1)[-1]
+                    rng = self.headers.get("Content-Range") or ""
+                    with outer.lock:
+                        target = outer.uploads.get(sid)
+                        if target is None:
+                            return self._send({"error": "not found"}, 404)
+                        node = outer.nodes.get(target) or {"folder": False, "data": b""}
+                        node["data"] += data
+                        outer.nodes[target] = node
+                        total = rng.split("/")[-1] if "/" in rng else ""
+                        if total.isdigit() and len(node["data"]) >= int(total):
+                            outer.uploads.pop(sid, None)
+                    return self._send(outer._item(target), 200)
                 ipath = self._item_path()
                 if ipath is None:
                     return self._send({"error": "not found"}, 404)
@@ -4661,6 +4681,14 @@ def main():
                 check(http("GET", base + "/api/mounts/download?mount=%d&path=/up.txt"
                            % aid, token=token, raw=True)[1] == b"ali-upload",
                       "阿里云盘上传后可下载")
+                ali_big = bytes((i * 43) % 251 for i in range(6 * 1024 * 1024 + 9))
+                check(http("PUT", base + "/api/mounts/upload?mount=%d&path=/ali_big.bin"
+                           % aid, data=ali_big, token=token,
+                           headers={"Content-Type": "application/octet-stream"})[0] == 201,
+                      "阿里云盘流式上传 6MB（4MB 分片）")
+                check(http("GET", base + "/api/mounts/download?mount=%d&path=/ali_big.bin"
+                           % aid, token=token, raw=True)[1] == ali_big,
+                      "阿里云盘流式上传回读一致")
                 check(http("POST", base + "/api/mounts/mkdir", token=token,
                            data={"mount": aid, "path": "/newdir"})[0] == 201,
                       "阿里云盘建目录")
@@ -4705,6 +4733,14 @@ def main():
                 check(http("GET", base + "/api/mounts/download?mount=%d&path=/up.txt"
                            % oid, token=token, raw=True)[1] == b"od-upload",
                       "OneDrive 上传后可下载")
+                od_big = bytes((i * 47) % 251 for i in range(6 * 1024 * 1024 + 11))
+                check(http("PUT", base + "/api/mounts/upload?mount=%d&path=/od_big.bin"
+                           % oid, data=od_big, token=token,
+                           headers={"Content-Type": "application/octet-stream"})[0] == 201,
+                      "OneDrive 流式上传 6MB（上传会话分片）")
+                check(http("GET", base + "/api/mounts/download?mount=%d&path=/od_big.bin"
+                           % oid, token=token, raw=True)[1] == od_big,
+                      "OneDrive 流式上传回读一致")
                 check(http("POST", base + "/api/mounts/mkdir", token=token,
                            data={"mount": oid, "path": "/newdir"})[0] == 201,
                       "OneDrive 建目录")
@@ -4750,6 +4786,14 @@ def main():
                 check(http("GET", base + "/api/mounts/download?mount=%d&path=/up.txt"
                            % gid, token=token, raw=True)[1] == b"gd-upload",
                       "Google Drive 上传后可下载")
+                gd_big = bytes((i * 59) % 251 for i in range(6 * 1024 * 1024 + 17))
+                check(http("PUT", base + "/api/mounts/upload?mount=%d&path=/gd_big.bin"
+                           % gid, data=gd_big, token=token,
+                           headers={"Content-Type": "application/octet-stream"})[0] == 201,
+                      "Google Drive 流式上传 6MB（可续传分片）")
+                check(http("GET", base + "/api/mounts/download?mount=%d&path=/gd_big.bin"
+                           % gid, token=token, raw=True)[1] == gd_big,
+                      "Google Drive 流式上传回读一致")
                 check(http("POST", base + "/api/mounts/mkdir", token=token,
                            data={"mount": gid, "path": "/newdir"})[0] == 201,
                       "Google Drive 建目录")
@@ -4795,6 +4839,14 @@ def main():
                 check(http("GET", base + "/api/mounts/download?mount=%d&path=/up.txt"
                            % bid, token=token, raw=True)[1] == b"bd-upload",
                       "百度网盘上传后可下载")
+                bd_big = bytes((i * 67) % 251 for i in range(6 * 1024 * 1024 + 19))
+                check(http("PUT", base + "/api/mounts/upload?mount=%d&path=/bd_big.bin"
+                           % bid, data=bd_big, token=token,
+                           headers={"Content-Type": "application/octet-stream"})[0] == 201,
+                      "百度网盘流式上传 6MB（流式 MD5 + superfile2 分片）")
+                check(http("GET", base + "/api/mounts/download?mount=%d&path=/bd_big.bin"
+                           % bid, token=token, raw=True)[1] == bd_big,
+                      "百度网盘流式上传回读一致")
                 check(http("POST", base + "/api/mounts/mkdir", token=token,
                            data={"mount": bid, "path": "/newdir"})[0] == 201,
                       "百度网盘建目录")

@@ -460,9 +460,26 @@ void CAliyunDrive::Write(const std::string& path, const std::string& data, OpCb 
         cb(false, "路径非法");
         return;
     }
+    Upload(norm, data.size(), "", data, cb);
+}
+
+void CAliyunDrive::WriteFile(const std::string& path, const std::string& filePath,
+                             uint64_t size, OpCb cb) {
+    const std::string norm = NormalizeDriverPath(path);
+    if(norm.empty() || norm == "/") {
+        cb(false, "路径非法");
+        return;
+    }
+    Upload(norm, size, filePath, std::string(), cb);
+}
+
+void CAliyunDrive::Upload(const std::string& norm, uint64_t size,
+                          const std::string& filePath, const std::string& data,
+                          OpCb cb) {
     const std::string name = BasenameOf(norm);
-    ResolveId(DirnameOf(norm), [this, cb, name, data](bool ok, const std::string& parentId,
-                                                      const std::string& err) {
+    ResolveId(DirnameOf(norm),
+              [this, cb, name, size, filePath, data](bool ok, const std::string& parentId,
+                                                     const std::string& err) {
         if(!ok) {
             cb(false, err);
             return;
@@ -470,11 +487,11 @@ void CAliyunDrive::Write(const std::string& path, const std::string& data, OpCb 
         const std::string body = "{\"drive_id\":\"" + JsonEscape(m_driveId)
                                  + "\",\"parent_file_id\":\"" + JsonEscape(parentId)
                                  + "\",\"name\":\"" + JsonEscape(name)
-                                 + "\",\"type\":\"file\",\"size\":" + std::to_string(data.size())
+                                 + "\",\"type\":\"file\",\"size\":" + std::to_string(size)
                                  + ",\"check_name_mode\":\"overwrite\"}";
         Api("POST", "/adrive/v1.0/openFile/create", body,
-            [this, cb, data](bool good, int status, const std::string& resp,
-                             const std::string& e) {
+            [this, cb, size, filePath, data](bool good, int status, const std::string& resp,
+                                             const std::string& e) {
             if(!good) {
                 cb(false, e.empty() ? ("create HTTP " + std::to_string(status)) : e);
                 return;
@@ -514,11 +531,12 @@ void CAliyunDrive::Write(const std::string& path, const std::string& data, OpCb 
                 return;
             }
             const size_t partSize = 4ull * 1024 * 1024;
-            auto offset = std::make_shared<size_t>(0);
+            auto offset = std::make_shared<uint64_t>(0);
             auto partNo = std::make_shared<int>(1);
             auto step = std::make_shared<std::function<void()>>();
-            *step = [this, cb, data, urls, fileId, uploadId, offset, partNo, step, partSize]() {
-                if(*offset >= data.size()) {
+            *step = [this, cb, size, filePath, data, urls, fileId, uploadId, offset,
+                     partNo, step, partSize]() {
+                if(*offset >= size) {
                     const std::string doneBody = "{\"drive_id\":\"" + JsonEscape(m_driveId)
                         + "\",\"file_id\":\"" + JsonEscape(fileId) + "\",\"upload_id\":\""
                         + JsonEscape(uploadId) + "\"}";
@@ -529,26 +547,32 @@ void CAliyunDrive::Write(const std::string& path, const std::string& data, OpCb 
                     });
                     return;
                 }
-                const size_t take = std::min(partSize, data.size() - *offset);
+                const size_t take = static_cast<size_t>(
+                    std::min<uint64_t>(partSize, size - *offset));
                 auto it = urls->find(*partNo);
                 if(it == urls->end()) {
                     cb(false, "create 响应缺少 part " + std::to_string(*partNo));
                     return;
                 }
-                const std::string part = data.substr(*offset, take);
-                ApiUrl("PUT", it->second, part, false,
-                    [cb, offset, partNo, take, step](bool ok, int status,
-                                                     const std::string&,
-                                                     const std::string& err) {
-                    if(!ok) {
-                        cb(false, err.empty() ? ("上传分片 HTTP " + std::to_string(status))
-                                              : err);
+                auto afterPart = [cb, offset, partNo, take, step](bool okPart, int stPart,
+                                                                  const std::string&,
+                                                                  const std::string& errPart) {
+                    if(!okPart) {
+                        cb(false, errPart.empty() ? ("上传分片 HTTP "
+                                                     + std::to_string(stPart)) : errPart);
                         return;
                     }
                     *offset += take;
                     (*partNo)++;
                     (*step)();
-                });
+                };
+                if(filePath.empty()) {
+                    const std::string part = data.substr(*offset, take);
+                    ApiUrl("PUT", it->second, part, false, afterPart);
+                } else {
+                    m_http->RequestFile("PUT", it->second, filePath, size, {},
+                                        afterPart, {}, *offset, take);
+                }
             };
             (*step)();
         });
