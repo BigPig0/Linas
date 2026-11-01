@@ -156,6 +156,31 @@ void CLocalMountDriver::Write(const std::string& path, const std::string& data, 
     cb(true, "");
 }
 
+void CLocalMountDriver::WriteFile(const std::string& path,
+                                  const std::string& filePath, uint64_t size,
+                                  OpCb cb) {
+    const std::string target = FsPath(path);
+    if(target.empty()) {
+        cb(false, "路径非法");
+        return;
+    }
+    std::error_code ec;
+    if(fs::is_directory(target, ec)) {
+        cb(false, "目标是目录");
+        return;
+    }
+    if(fs::path(target).has_parent_path())
+        fs::create_directories(fs::path(target).parent_path(), ec);
+    ec.clear();
+    fs::copy_file(filePath, target, fs::copy_options::overwrite_existing, ec);
+    if(ec) {
+        cb(false, "复制临时文件失败: " + ec.message());
+        return;
+    }
+    (void)size;
+    cb(true, "");
+}
+
 void CLocalMountDriver::Mkdir(const std::string& path, OpCb cb) {
     const std::string target = FsPath(path);
     if(target.empty()) {

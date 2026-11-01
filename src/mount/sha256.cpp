@@ -1,5 +1,6 @@
 #include "sha256.h"
 
+#include <algorithm>
 #include <cstring>
 #include <vector>
 
@@ -80,6 +81,71 @@ std::string Sha256Hex(const std::string& data) {
     const std::string raw = Sha256Raw(data);
     std::string out;
     out.reserve(raw.size() * 2);
+    for(unsigned char c : raw) {
+        out.push_back(kHex[c >> 4]);
+        out.push_back(kHex[c & 0x0F]);
+    }
+    return out;
+}
+
+Sha256Ctx::Sha256Ctx() {
+    const uint32_t init[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                              0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+    std::memcpy(h_, init, sizeof(h_));
+}
+
+void Sha256Ctx::Update(const void* data, size_t len) {
+    const uint8_t* p = static_cast<const uint8_t*>(data);
+    total_ += len;
+    if(bufLen_ > 0) {
+        const size_t take = std::min(len, 64 - bufLen_);
+        std::memcpy(buf_ + bufLen_, p, take);
+        bufLen_ += take;
+        p += take;
+        len -= take;
+        if(bufLen_ == 64) {
+            Transform(h_, buf_);
+            bufLen_ = 0;
+        }
+    }
+    while(len >= 64) {
+        Transform(h_, p);
+        p += 64;
+        len -= 64;
+    }
+    if(len > 0) {
+        std::memcpy(buf_, p, len);
+        bufLen_ = len;
+    }
+}
+
+std::string Sha256Ctx::FinalRaw() {
+    const uint64_t bitLen = total_ * 8;
+    uint8_t pad[72];
+    size_t padLen = 0;
+    pad[padLen++] = 0x80;
+    while((bufLen_ + padLen) % 64 != 56)
+        pad[padLen++] = 0;
+    uint8_t lenBuf[8];
+    for(int i = 0; i < 8; ++i)
+        lenBuf[i] = static_cast<uint8_t>((bitLen >> ((7 - i) * 8)) & 0xFF);
+    Update(pad, padLen);
+    Update(lenBuf, sizeof(lenBuf));
+    std::string out(32, '\0');
+    for(int i = 0; i < 8; ++i) {
+        out[i * 4] = static_cast<char>((h_[i] >> 24) & 0xFF);
+        out[i * 4 + 1] = static_cast<char>((h_[i] >> 16) & 0xFF);
+        out[i * 4 + 2] = static_cast<char>((h_[i] >> 8) & 0xFF);
+        out[i * 4 + 3] = static_cast<char>(h_[i] & 0xFF);
+    }
+    return out;
+}
+
+std::string Sha256Ctx::FinalHex() {
+    static const char* kHex = "0123456789abcdef";
+    const std::string raw = FinalRaw();
+    std::string out;
+    out.reserve(64);
     for(unsigned char c : raw) {
         out.push_back(kHex[c >> 4]);
         out.push_back(kHex[c & 0x0F]);

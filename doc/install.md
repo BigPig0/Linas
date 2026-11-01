@@ -234,7 +234,7 @@ roots=/path/to/videos/audios
 | SFTP | 主机/端口/账号/密码 + 可选根目录 |
 | SMB | 主机/端口/共享名/账号/域 + 可选共享内子目录 |
 | S3 对象存储 | Endpoint/Region/Bucket/AccessKey/SecretKey + 可选前缀；pathStyle 默认开启（MinIO） |
-| 123pan | 账号/密码（或 token）+ 可选 rootParentId；列表/下载/上传(≤512MB)/建目录/改名/移动/删除 |
+| 123pan | 账号/密码（或 token）+ 可选 rootParentId；列表/下载/上传/建目录/改名/移动/删除 |
 | 夸克网盘 | Cookie（__pus/__puus 等）+ 可选 rootParentId；列表/下载/上传/建目录/改名/移动/删除 |
 | 115 网盘 | 开放平台 access_token（+ 可选 refresh_token 自动续期）+ 可选 rootParentId；列表/下载/上传(秒传/OSS)/建目录/改名/移动/删除 |
 
@@ -244,7 +244,7 @@ roots=/path/to/videos/audios
 - 阿里云盘使用官方 OpenAPI；`apiBase` 可改为镜像地址（默认 `https://openapi.alipan.com`）。
 - OneDrive 使用 Microsoft Graph（`/me/drive`，可指定 `driveId`）；`apiBase`/`oauthBase`
   可指向代理或测试服务。
-- 首期限制：上传 ≤512MB、复制 ≤1GB；跨挂载移动/目录复制暂未实现；
+- 限制：本地挂载支持 ≤4GB 流式上传（临时文件直拷）；其他驱动仍为 ≤512MB（内存回落）；复制 ≤1GB；
   夸克/115 等后续按驱动接口扩展（Cookie/私有 API）。
 
 ## 六·八、外部图库（管理员登记 + 按用户授权）

@@ -21,6 +21,26 @@ namespace fs = std::filesystem;
 
 namespace linas {
 
+void IMountDriver::WriteFile(const std::string& path, const std::string& filePath,
+                             uint64_t size, OpCb cb) {
+    std::ifstream in(filePath, std::ios::binary);
+    if(!in) {
+        cb(false, "无法打开临时文件");
+        return;
+    }
+    std::string data;
+    if(size > 0) {
+        data.resize(static_cast<size_t>(size));
+        in.read(&data[0], static_cast<std::streamsize>(size));
+        data.resize(static_cast<size_t>(in.gcount()));
+    }
+    if(in.bad()) {
+        cb(false, "读取临时文件失败");
+        return;
+    }
+    Write(path, data, cb);
+}
+
 bool ParseDriverConfig(const std::string& json, std::map<std::string, std::string>& out,
                        std::string& error) {
     out.clear();

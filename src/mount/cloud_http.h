@@ -29,6 +29,12 @@ public:
                  const std::map<std::string, std::string>& headers, Cb cb,
                  HeaderCb headerCb = {});
 
+    /** 以文件内容作为请求体（分块读取，不整文件驻留内存；size 最大 4GB-1） */
+    void RequestFile(const std::string& method, const std::string& url,
+                     const std::string& filePath, uint64_t size,
+                     const std::map<std::string, std::string>& headers, Cb cb,
+                     HeaderCb headerCb = {});
+
     /** 是否自动跟随重定向（百度下载需要手动处理 302 Location） */
     void SetFollowRedirects(bool follow, int maxRedirects = 5);
     /** 是否复用连接（部分服务端/测试桩会立即关闭连接） */

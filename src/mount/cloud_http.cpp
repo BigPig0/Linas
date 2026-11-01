@@ -3,6 +3,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <ctime>
+#include <fstream>
 
 #include "cJSON.h"
 #include "i_http.h"
@@ -89,6 +90,90 @@ void CCloudHttp::Request(const std::string& method, const std::string& url,
                 req.End(body);
             else
                 req.End();
+        });
+}
+
+void CCloudHttp::RequestFile(const std::string& method, const std::string& url,
+                             const std::string& filePath, uint64_t size,
+                             const std::map<std::string, std::string>& headers,
+                             Cb cb, HeaderCb headerCb) {
+    if(!m_client) {
+        cb(false, 0, "", "HTTP 客户端不可用");
+        return;
+    }
+    if(size > 0xFFFFFFFFull) {
+        cb(false, 0, "", "文件超过 4GB");
+        return;
+    }
+    auto file = std::make_shared<std::ifstream>(filePath, std::ios::binary);
+    if(!*file) {
+        cb(false, 0, "", "无法打开临时文件");
+        return;
+    }
+    struct State {
+        bool done = false;
+        bool headersSent = false;
+    };
+    auto st = std::make_shared<State>();
+    auto finish = [cb, st](bool ok, int status, const std::string& data,
+                           const std::string& err) {
+        if(st->done)
+            return;
+        st->done = true;
+        cb(ok, status, data, err);
+    };
+    auto offset = std::make_shared<uint64_t>(0);
+    const size_t chunkSize = 256 * 1024;
+    auto step = std::make_shared<std::function<void(uvNetPlus::Http::CHttpRequest&)>>();
+    *step = [file, offset, size, chunkSize, step, finish](
+                uvNetPlus::Http::CHttpRequest& req) {
+        if(*offset >= size) {
+            req.End();
+            return;
+        }
+        const size_t take = static_cast<size_t>(
+            std::min<uint64_t>(chunkSize, size - *offset));
+        std::string buf(take, '\0');
+        file->read(&buf[0], static_cast<std::streamsize>(take));
+        const size_t got = static_cast<size_t>(file->gcount());
+        if(got == 0) {
+            finish(false, 0, "", "读取临时文件失败");
+            return;
+        }
+        buf.resize(got);
+        *offset += got;
+        req.Write(buf, [step](uvNetPlus::Http::CHttpRequest& r) { (*step)(r); });
+    };
+    m_client->Request(url, std::any{},
+        [step, headers, finish, headerCb, st, method, size, keepAlive = m_keepAlive](
+            uvNetPlus::Http::CHttpRequest& req, const std::any&, std::string_view err) {
+            if(!err.empty()) {
+                finish(false, 0, "", std::string(err));
+                return;
+            }
+            req.keepAlive = keepAlive;
+            req.method = MethodOf(method);
+            for(const auto& kv : headers)
+                req.SetHeader(kv.first, kv.second);
+            req.SetContentLen(static_cast<uint32_t>(size));
+            req.OnResponse = [finish, headerCb, st](
+                                 uvNetPlus::Http::CHttpRequest&,
+                                 uvNetPlus::Http::CHttpMsg& res) {
+                if(headerCb && !st->headersSent) {
+                    st->headersSent = true;
+                    for(const auto& kv : res.headers)
+                        headerCb(kv.first, kv.second);
+                }
+                if(!res.complete)
+                    return;
+                const bool ok = res.statusCode >= 200 && res.statusCode < 300;
+                finish(ok, res.statusCode, res.content, "");
+            };
+            req.OnError = [finish](uvNetPlus::Http::CHttpRequest&,
+                                   uvNetPlus::ErrorCode, std::string_view e) {
+                finish(false, 0, "", std::string(e));
+            };
+            (*step)(req);
         });
 }
 

@@ -57,6 +57,14 @@ public:
                            DataCb cb) = 0;
     /** 覆盖/新建文件 */
     virtual void Write(const std::string& path, const std::string& data, OpCb cb) = 0;
+    /**
+     * 以临时文件写入（大文件上传）：默认读入内存后调用 Write；
+     * 支持的驱动可覆盖为流式上传，避免整文件驻留内存。
+     */
+    virtual void WriteFile(const std::string& path, const std::string& filePath,
+                           uint64_t size, OpCb cb);
+    /** 是否实现了真正的文件流式写入（false 时上传仍受 512MB 限制） */
+    virtual bool SupportsFileWrite() const { return false; }
     virtual void Mkdir(const std::string& path, OpCb cb) = 0;
     virtual void Remove(const std::string& path, OpCb cb) = 0;
     virtual void Rename(const std::string& from, const std::string& to, OpCb cb) = 0;

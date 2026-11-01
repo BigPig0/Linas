@@ -9,6 +9,7 @@
 
 #include "i_driver.h"
 #include "local_driver.h"
+#include "sha256.h"
 
 namespace fs = std::filesystem;
 using namespace linas;
@@ -38,6 +39,38 @@ TEST_CASE(Mount_PathNormalize) {
     CHECK(NormalizeDriverPath("/../etc").empty());          // 越界拒绝
     CHECK(NormalizeDriverPath("../../x").empty());
     CHECK_EQ(NormalizeDriverPath("C:\\a\\b"), std::string("/C:/a/b"));
+}
+
+TEST_CASE(Mount_Sha256Streaming) {
+    const std::string data = std::string("abc") + std::string(1000, 'x')
+                             + std::string(300, '\0');
+    linas::Sha256Ctx ctx;
+    ctx.Update(data.data(), 3);
+    ctx.Update(data.data() + 3, 1000);
+    ctx.Update(data.data() + 1003, data.size() - 1003);
+    CHECK_EQ(ctx.FinalHex(), linas::Sha256Hex(data));
+    linas::Sha256Ctx empty;
+    CHECK_EQ(empty.FinalHex(), linas::Sha256Hex(std::string()));
+}
+
+TEST_CASE(Mount_LocalDriver_WriteFile) {
+    const std::string root = MakeMountDir("writefile");
+    const std::string tmp = root + "/.tmp-src";
+    const std::string payload = std::string(300000, 'z');   // 触发多块写入
+    WriteText(tmp, payload);
+
+    CLocalMountDriver driver(root);
+    CHECK(driver.SupportsFileWrite());
+    bool ok = false;
+    driver.WriteFile("/copied.bin", tmp, payload.size(),
+        [&](bool good, const std::string&) { ok = good; });
+    CHECK(ok);
+    std::ifstream in(root + "/copied.bin", std::ios::binary);
+    const std::string got((std::istreambuf_iterator<char>(in)),
+                          std::istreambuf_iterator<char>());
+    CHECK_EQ(got.size(), payload.size());
+    CHECK(got == payload);
+    fs::remove_all(root);
 }
 
 TEST_CASE(Mount_DriverConfigParse) {
