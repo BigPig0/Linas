@@ -5,7 +5,7 @@
 #include <memory>
 #include <string>
 
-namespace uvNetPlus { namespace Http { class CHttpClient; } }
+namespace uvNetPlus { class CNet; namespace Http { class CHttpClient; } }
 
 namespace linas {
 
@@ -39,9 +39,13 @@ public:
     void SetFollowRedirects(bool follow, int maxRedirects = 5);
     /** 是否复用连接（部分服务端/测试桩会立即关闭连接） */
     void SetKeepAlive(bool keepAlive) { m_keepAlive = keepAlive; }
+    /** 绑定网络环境：设置后 RequestFile 会把首块发送推迟到下一事件循环 tick，
+     *  避免在别的响应回调里嵌套发起流式请求时 drain 不触发。 */
+    void SetNet(uvNetPlus::CNet* net) { m_net = net; }
 
 private:
     std::shared_ptr<uvNetPlus::Http::CHttpClient> m_client;
+    uvNetPlus::CNet* m_net = nullptr;
     bool m_keepAlive = true;
 };
 
