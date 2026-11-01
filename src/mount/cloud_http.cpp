@@ -145,7 +145,8 @@ void CCloudHttp::RequestFile(const std::string& method, const std::string& url,
         req.Write(buf, [step](uvNetPlus::Http::CHttpRequest& r) { (*step)(r); });
     };
     m_client->Request(url, std::any{},
-        [step, headers, finish, headerCb, st, method, size, keepAlive = m_keepAlive](
+        [step, headers, finish, headerCb, st, method, size, net = m_net,
+         keepAlive = m_keepAlive](
             uvNetPlus::Http::CHttpRequest& req, const std::any&, std::string_view err) {
             if(!err.empty()) {
                 finish(false, 0, "", std::string(err));
@@ -173,7 +174,15 @@ void CCloudHttp::RequestFile(const std::string& method, const std::string& url,
                                    uvNetPlus::ErrorCode, std::string_view e) {
                 finish(false, 0, "", std::string(e));
             };
-            (*step)(req);
+            if(net != nullptr) {
+                auto* reqPtr = &req;
+                net->Post([step, reqPtr]() {
+                    if(reqPtr != nullptr)
+                        (*step)(*reqPtr);
+                });
+            } else {
+                (*step)(req);
+            }
         });
 }
 
