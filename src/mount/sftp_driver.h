@@ -20,8 +20,8 @@ namespace linas {
 /**
  * SFTP 驱动（基于 uvnetplus SFTP 客户端）：
  * 配置：host / port（默认 22）/ username / password / root（可选子目录）。
- * 注意：当前实现将整文件下载到本地临时文件后按 Range 读取（首期）；
- * 上传同样经临时文件中转（≤512MB）。
+ * 注意：当前实现将整文件下载到本地临时文件后按 Range 读取；
+ * 上传直接使用服务端落盘的临时文件（≤4GB 流式）。
  */
 class CSftpMountDriver : public IMountDriver,
                          public std::enable_shared_from_this<CSftpMountDriver> {
@@ -36,6 +36,9 @@ public:
     void ReadRange(const std::string& path, uint64_t offset, uint64_t length,
                    DataCb cb) override;
     void Write(const std::string& path, const std::string& data, OpCb cb) override;
+    void WriteFile(const std::string& path, const std::string& filePath,
+                   uint64_t size, OpCb cb) override;
+    bool SupportsFileWrite() const override { return true; }
     void Mkdir(const std::string& path, OpCb cb) override;
     void Remove(const std::string& path, OpCb cb) override;
     void Rename(const std::string& from, const std::string& to, OpCb cb) override;

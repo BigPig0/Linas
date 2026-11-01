@@ -18,7 +18,7 @@ namespace linas {
  * SMB 驱动（基于 uvnetplus SMB2 客户端）：
  * 配置：host / port（默认 445）/ share / username / password / domain /
  *       root（共享内子目录）/ encrypt（要求加密，可选）。
- * 注意：首期下载整文件到内存后按 Range 切片；上传经内存缓冲（≤512MB）。
+ * 注意：下载整文件到内存后按 Range 切片；上传支持临时文件流式（≤4GB）。
  */
 class CSmbMountDriver : public IMountDriver,
                         public std::enable_shared_from_this<CSmbMountDriver> {
@@ -33,6 +33,9 @@ public:
     void ReadRange(const std::string& path, uint64_t offset, uint64_t length,
                    DataCb cb) override;
     void Write(const std::string& path, const std::string& data, OpCb cb) override;
+    void WriteFile(const std::string& path, const std::string& filePath,
+                   uint64_t size, OpCb cb) override;
+    bool SupportsFileWrite() const override { return true; }
     void Mkdir(const std::string& path, OpCb cb) override;
     void Remove(const std::string& path, OpCb cb) override;
     void Rename(const std::string& from, const std::string& to, OpCb cb) override;

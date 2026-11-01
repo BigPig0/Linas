@@ -5045,6 +5045,14 @@ def main():
             check(http("GET", base + "/api/mounts/download?mount=%d&path=/sftp_up.txt"
                        % sid, token=token, raw=True)[1] == b"sftp-upload",
                   "SFTP 上传后可下载")
+            sftp_big = bytes((i * 73) % 251 for i in range(6 * 1024 * 1024 + 23))
+            check(http("PUT", base + "/api/mounts/upload?mount=%d&path=/sftp_big.bin"
+                       % sid, data=sftp_big, token=token,
+                       headers={"Content-Type": "application/octet-stream"})[0] == 201,
+                  "SFTP 流式上传 6MB（临时文件直传）")
+            check(http("GET", base + "/api/mounts/download?mount=%d&path=/sftp_big.bin"
+                       % sid, token=token, raw=True)[1] == sftp_big,
+                  "SFTP 流式上传回读一致")
             check(http("POST", base + "/api/mounts/mkdir", token=token,
                        data={"mount": sid, "path": "/sftpdir"})[0] == 201,
                   "SFTP 建目录")
@@ -5079,6 +5087,14 @@ def main():
             check(http("GET", base + "/api/mounts/download?mount=%d&path=/smb_up.txt"
                        % sid, token=token, raw=True)[1] == b"smb-upload",
                   "SMB 上传后可下载")
+            smb_big = bytes((i * 79) % 251 for i in range(6 * 1024 * 1024 + 29))
+            check(http("PUT", base + "/api/mounts/upload?mount=%d&path=/smb_big.bin"
+                       % sid, data=smb_big, token=token,
+                       headers={"Content-Type": "application/octet-stream"})[0] == 201,
+                  "SMB 流式上传 6MB（文件 source 回调）")
+            check(http("GET", base + "/api/mounts/download?mount=%d&path=/smb_big.bin"
+                       % sid, token=token, raw=True)[1] == smb_big,
+                  "SMB 流式上传回读一致")
             check(http("POST", base + "/api/mounts/mkdir", token=token,
                        data={"mount": sid, "path": "/smbdir"})[0] == 201,
                   "SMB 建目录")
