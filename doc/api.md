@@ -90,10 +90,14 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | GET | `/api/mounts/stat?mount=&path=` | 登录 | 单条目属性 |
 | GET | `/api/mounts/download?mount=&path=` | 登录（支持 ticket） | 下载（Range/206） |
 | PUT | `/api/mounts/upload?mount=&path=` | 登录（需读写挂载） | 上传（内置驱动 ≤4GB 流式） |
+| GET | `/api/mounts/download?mount=&path=&inline=` | 登录（需可读挂载） | 下载/预览（`inline=1` 返回正确 MIME + inline） |
+| GET | `/api/mounts/zip?mount=&path=` | 登录（需可读挂载） | 目录流式 ZIP（≤4GB / 65534 项） |
 | POST | `/api/mounts/mkdir` | 登录（需读写） | `{mount,path}` |
 | POST | `/api/mounts/rename` | 登录（需读写） | `{mount,path,newName}` |
 | POST | `/api/mounts/delete` | 登录（需读写） | `{mount,path}` |
 | POST | `/api/mounts/copy` | 登录（需读写） | `{mount,from,to,fromMount?,toMount?,move?}`（同/跨挂载，文件/目录，单文件≤4GB） |
+| GET | `/api/mounts/acl?mount=` | 管理员 | 挂载授权列表 `[{type,name,write}]` |
+| POST | `/api/mounts/acl` | 管理员 | `{mount,acls:[{type,name,write}]}`（空数组 = 恢复所有登录用户可访问） |
 | POST | `/api/mounts/links` | 登录 | 创建免登录分享 `{mount,path,password,expireSec,maxDownloads}` → `{token,url}` |
 | GET | `/api/mounts/links` | 登录 | 分享链接列表（管理员看全部，普通用户看自己创建的） |
 | DELETE | `/api/mounts/links?token=` | 登录 | 删除分享链接（创建者或管理员） |
