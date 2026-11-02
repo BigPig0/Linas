@@ -44,6 +44,7 @@ public:
         std::string bangumiApiBase;  // 例如 https://api.bgm.tv
         std::string bangumiUserAgent;
         std::string proxy;           // auto（默认本机 7890）| direct | env | http://...
+        std::string tlsCaFile;       // 出站 HTTPS 校验用的 CA 文件（默认系统 CA）
     };
 
     /** 从 CConfig 读取（[Metadata] 段） */

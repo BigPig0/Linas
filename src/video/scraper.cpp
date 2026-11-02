@@ -1,5 +1,6 @@
 #include "scraper.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
@@ -50,6 +51,74 @@ std::string UrlEncode(const std::string& text) {
     return out;
 }
 
+/** 标题归一化：去掉空白/ASCII 标点，保留中文与字母数字，统一小写。 */
+std::string NormalizeTitle(const std::string& text) {
+    // 常见 UTF-8 标点序列（中点/引号/破折号/中文标点）直接丢弃
+    static const char* kPunct[] = {
+        "\xC2\xB7", "\xE2\x80\x98", "\xE2\x80\x99", "\xE2\x80\x9C",
+        "\xE2\x80\x9D", "\xE2\x80\x93", "\xE2\x80\x94", "\xE2\x80\xA6",
+        "\xE3\x80\x81", "\xE3\x80\x82", "\xEF\xBC\x9A", "\xEF\xBC\x9B",
+        "\xEF\xBC\x8C", "\xEF\xBC\x9F", "\xEF\xBC\x81"};
+    std::string out;
+    out.reserve(text.size());
+    for(size_t i = 0; i < text.size(); ++i) {
+        bool skip = false;
+        for(const char* p : kPunct) {
+            const size_t len = std::strlen(p);
+            if(i + len <= text.size() && text.compare(i, len, p) == 0) {
+                skip = true;
+                i += len - 1;
+                break;
+            }
+        }
+        if(skip)
+            continue;
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        if(c >= 0x80) {
+            out.push_back(static_cast<char>(c));
+        } else if(std::isalnum(c)) {
+            out.push_back(static_cast<char>(std::tolower(c)));
+        }
+    }
+    return out;
+}
+
+/**
+ * 候选匹配打分（阈值 75）：
+ *   标题完全一致 100 / 互相包含 60；
+ *   年份完全一致 +30、相差 1 年 +15；
+ *   相差 >2 年：完全一致仅 -10（避免解析年份错误时误杀），互相包含 -30；
+ *   单边缺年份 -5。
+ */
+int ScoreCandidate(const std::string& queryTitle, int queryYear,
+                   const std::string& candTitle, int candYear) {
+    const std::string q = NormalizeTitle(queryTitle);
+    const std::string c = NormalizeTitle(candTitle);
+    if(q.empty() || c.empty())
+        return -1;
+    int score = 0;
+    if(q == c) {
+        score = 100;
+    } else if(q.size() >= 3 && c.size() >= 3
+              && (c.find(q) != std::string::npos || q.find(c) != std::string::npos)) {
+        score = 60;
+    } else {
+        return -1;
+    }
+    if(queryYear > 0 && candYear > 0) {
+        const int diff = std::abs(queryYear - candYear);
+        if(diff == 0)
+            score += 30;
+        else if(diff <= 1)
+            score += 15;
+        else if(diff > 2)
+            score -= (q == c ? 10 : 30);
+    } else if(queryYear > 0 || candYear > 0) {
+        score -= 5;
+    }
+    return score;
+}
+
 std::string TrimSlash(std::string text) {
     while(!text.empty() && text.back() == '/')
         text.pop_back();
@@ -73,6 +142,8 @@ CVideoScraper::Config CVideoScraper::LoadConfig() {
     config.bangumiUserAgent = CConfig::Get("Metadata", "bangumiUserAgent",
                                            "linas/0.1 (nas; metadata scraper)");
     config.proxy = CConfig::Get("Metadata", "proxy", "auto");
+    config.tlsCaFile = CConfig::Get("Metadata", "tlsCaFile",
+                                    "/etc/ssl/certs/ca-certificates.crt");
     for(char& c : config.provider)
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return config;
@@ -163,9 +234,13 @@ bool CVideoScraper::BuildSearchRequest(const Config& config, const ScrapeQuery& 
         // v4 Bearer Token 优先；没有令牌时才使用 v3 API Key。
         if(config.tmdbAccessToken.empty())
             out.url += "&api_key=" + UrlEncode(config.tmdbApiKey);
-        if(!query.isSeries && query.year > 0)
+        // 中文标题解析出的年份经常不准（如动画/剧集），带 year 会把正确结果过滤掉；
+        // 仅对纯 ASCII 标题（通常是英文发行名）使用年份过滤。
+        const bool asciiTitle = std::all_of(query.title.begin(), query.title.end(),
+            [](unsigned char c) { return c < 0x80; });
+        if(asciiTitle && !query.isSeries && query.year > 0)
             out.url += "&year=" + std::to_string(query.year);
-        if(query.isSeries && query.year > 0)
+        if(asciiTitle && query.isSeries && query.year > 0)
             out.url += "&first_air_date_year=" + std::to_string(query.year);
         if(!config.tmdbAccessToken.empty())
             out.authorization = "Bearer " + config.tmdbAccessToken;
@@ -200,7 +275,32 @@ bool CVideoScraper::ParseSearchResponse(const Config& config, const ScrapeQuery&
 
     if(config.provider == "tmdb") {
         cJSON* results = cJSON_GetObjectItemCaseSensitive(root, "results");
-        cJSON* first = cJSON_IsArray(results) ? cJSON_GetArrayItem(results, 0) : nullptr;
+        cJSON* first = nullptr;
+        if(cJSON_IsArray(results)) {
+            const int count = cJSON_GetArraySize(results);
+            int bestIndex = -1;
+            int bestScore = -1;
+            double bestVotes = -1;
+            for(int i = 0; i < count; ++i) {
+                cJSON* item = cJSON_GetArrayItem(results, i);
+                const std::string title = JsonString(
+                    item, query.isSeries ? "name" : "title");
+                const int year = YearOf(JsonString(
+                    item, query.isSeries ? "first_air_date" : "release_date"));
+                const int score = ScoreCandidate(query.title, query.year, title, year);
+                if(score < 0)
+                    continue;
+                const double votes = JsonNumber(item, "vote_count");
+                if(score > bestScore || (score == bestScore && votes > bestVotes)) {
+                    bestIndex = i;
+                    bestScore = score;
+                    bestVotes = votes;
+                }
+            }
+            // 阈值 75：避免把模糊搜索结果/年份相差过大的同名翻拍当成正确条目
+            if(bestIndex >= 0 && bestScore >= 75)
+                first = cJSON_GetArrayItem(results, bestIndex);
+        }
         if(first == nullptr) {
             cJSON_Delete(root);
             error = "未找到匹配条目";

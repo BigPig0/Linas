@@ -474,6 +474,83 @@ TEST_CASE(Metadata_TmdbApiKeyFallback) {
     CHECK(request.url.find("api_key=key-456") != std::string::npos);
 }
 
+TEST_CASE(Metadata_TmdbYearOnlyForAsciiTitle) {
+    CVideoScraper::Config config;
+    config.provider = "tmdb";
+    config.tmdbApiBase = "https://api.themoviedb.org/3";
+    config.tmdbAccessToken = "token";
+    ScrapeQuery query;
+    query.title = "小糊涂神";
+    query.year = 1986;
+    CVideoScraper::Request request;
+    std::string error;
+    CHECK(CVideoScraper::BuildSearchRequest(config, query, request, error));
+    CHECK(request.url.find("year=") == std::string::npos);
+
+    query.title = "WALL-E";
+    query.year = 2008;
+    CHECK(CVideoScraper::BuildSearchRequest(config, query, request, error));
+    CHECK(request.url.find("year=2008") != std::string::npos);
+}
+
+TEST_CASE(Metadata_TmdbSearchPicksBestMatch) {
+    CVideoScraper::Config config;
+    config.provider = "tmdb";
+    config.tmdbApiBase = "https://api.themoviedb.org/3";
+    config.tmdbAccessToken = "token";
+    config.tmdbLanguage = "zh-CN";
+    ScrapeQuery query;
+    query.title = "小糊涂神";
+    ScrapeData data;
+    std::string secondUrl;
+    std::string error;
+    const std::string body = R"({"results":[
+        {"id":111,"title":"糊涂妙贼小神偷","release_date":"1986-01-01","vote_count":5,
+         "overview":"","poster_path":"/wrong.jpg"},
+        {"id":222,"title":"小糊涂神","release_date":"1995-01-01","vote_count":50,
+         "overview":"正确的简介","poster_path":"/right.jpg"}
+    ]})";
+    CHECK(CVideoScraper::ParseSearchResponse(config, query, body, data, secondUrl, error));
+    CHECK_EQ(data.title, std::string("小糊涂神"));
+    CHECK(secondUrl.find("/movie/222") != std::string::npos);
+}
+
+TEST_CASE(Metadata_TmdbSearchRejectsWeakMatch) {
+    CVideoScraper::Config config;
+    config.provider = "tmdb";
+    config.tmdbApiBase = "https://api.themoviedb.org/3";
+    config.tmdbAccessToken = "token";
+    ScrapeQuery query;
+    query.title = "小糊涂神";
+    ScrapeData data;
+    std::string secondUrl;
+    std::string error;
+    const std::string body = R"({"results":[
+        {"id":111,"title":"糊涂妙贼小神偷","release_date":"1986-01-01","vote_count":5}
+    ]})";
+    CHECK(!CVideoScraper::ParseSearchResponse(config, query, body, data, secondUrl, error));
+    CHECK_EQ(error, std::string("未找到匹配条目"));
+}
+
+TEST_CASE(Metadata_TmdbSearchPrefersMatchingYear) {
+    CVideoScraper::Config config;
+    config.provider = "tmdb";
+    config.tmdbApiBase = "https://api.themoviedb.org/3";
+    config.tmdbAccessToken = "token";
+    ScrapeQuery query;
+    query.title = "Dune";
+    query.year = 2021;
+    ScrapeData data;
+    std::string secondUrl;
+    std::string error;
+    const std::string body = R"({"results":[
+        {"id":11,"title":"Dune","release_date":"1984-12-14","vote_count":100},
+        {"id":22,"title":"Dune","release_date":"2021-10-22","vote_count":80}
+    ]})";
+    CHECK(CVideoScraper::ParseSearchResponse(config, query, body, data, secondUrl, error));
+    CHECK(secondUrl.find("/movie/22") != std::string::npos);
+}
+
 TEST_CASE(Metadata_Proxy_AutoDefaultsToLocalAndAllowsFallback) {
     CVideoScraper::Config config;
     config.proxy = "auto";
