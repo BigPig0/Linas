@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -89,6 +90,7 @@ private:
     CVideoScraper::Config          m_scrapeConfig;
     std::atomic<bool>              m_scrapeRunning{false};
     bool                           m_scrapeInFlight = false;
+    int64_t                        m_scrapeInFlightSince = 0;
     uint64_t                       m_scrapeTimer = 0;
     std::vector<int64_t>           m_scrapeQueue;
     int                            m_scrapeTotal = 0;

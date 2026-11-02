@@ -707,8 +707,17 @@ void CVideoLibrary::ScrapeStop(const std::string& error) {
 }
 
 void CVideoLibrary::ScrapeTick() {
-    if(m_scrapeInFlight)
-        return;                              // 上一请求还没回来
+    if(m_scrapeInFlight) {
+        // 看门狗：客户端超时/回调丢失时不能永久卡住整个队列
+        const int64_t now = static_cast<int64_t>(std::time(nullptr));
+        if(m_scrapeInFlightSince > 0 && now - m_scrapeInFlightSince < 60)
+            return;                          // 上一请求还没回来
+        m_scrapeInFlight = false;
+        m_scrapeInFlightSince = 0;
+        m_scrapeFailed++;
+        m_scrapeLastError = "请求超时（看门狗）";
+        LINAS_WARN("刮削请求超过 60 秒未返回，跳过当前条目");
+    }
     if(m_scrapeQueue.empty()) {
         LINAS_INFO("刮削完成：成功 %d，失败 %d", m_scrapeDone, m_scrapeFailed);
         ScrapeStop("");
@@ -743,6 +752,7 @@ void CVideoLibrary::ScrapeTick() {
     }
 
     m_scrapeInFlight = true;
+    m_scrapeInFlightSince = static_cast<int64_t>(std::time(nullptr));
     auto client = m_app->Net()->CreateHttpClient(1, 1, 15, 2);
     if(!client) {
         m_scrapeInFlight = false;
@@ -887,6 +897,7 @@ void CVideoLibrary::ScrapeFetchPoster(int64_t id, const ScrapeData& data) {
         return;
     }
     m_scrapeInFlight = true;
+    m_scrapeInFlightSince = static_cast<int64_t>(std::time(nullptr));
     auto client = m_app->Net()->CreateHttpClient(1, 1, 20, 2);
     if(!client) {
         ScrapeFinishItem(id, data, "");

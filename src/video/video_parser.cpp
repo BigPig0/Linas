@@ -128,6 +128,51 @@ std::vector<std::string> SplitSegments(const std::string& text) {
     return out;
 }
 
+/** 纯数字括号编号：[08] / 【08】 / (08) / （08）；排除年份与常见分辨率。 */
+int FindBracketEpisode(const std::string& text) {
+    static const std::regex kNumBracket(
+        R"((?:\[|【|（|\()\s*(\d{1,3})\s*(?:\]|】|）|\)))");
+    std::smatch match;
+    std::string rest = text;
+    while(std::regex_search(rest, match, kNumBracket)) {
+        const int n = std::atoi(match.str(1).c_str());
+        const bool resolution = (n == 480 || n == 576 || n == 720
+                                 || n == 1080 || n == 2160);
+        const bool year = (n >= 1900 && n <= 2030);
+        if(n > 0 && !resolution && !year)
+            return n;
+        rest = match.suffix().str();
+    }
+    return 0;
+}
+
+/**
+ * 目录名回显编号：`霹雳...Ⅱ/【PL38】霹雳...Ⅱ02.rmvb`。
+ * 要求文件名里出现父目录名，其后是 1-3 位数字（排除年份/分辨率）。
+ */
+int FindParentEchoEpisode(const std::string& stem, const std::string& parent) {
+    if(parent.empty())
+        return 0;
+    const size_t pos = stem.rfind(parent);
+    if(pos == std::string::npos)
+        return 0;
+    const std::string rest = stem.substr(pos + parent.size());
+    size_t i = 0;
+    while(i < rest.size() && (rest[i] == ' ' || rest[i] == '.' || rest[i] == '_'
+                              || rest[i] == '-' || rest[i] == '[' || rest[i] == ']'))
+        ++i;
+    size_t j = i;
+    while(j < rest.size() && std::isdigit(static_cast<unsigned char>(rest[j])))
+        ++j;
+    const size_t len = j - i;
+    if(len < 1 || len > 3)
+        return 0;                         // 4 位通常是年份/分辨率
+    const int n = std::atoi(rest.substr(i, len).c_str());
+    if(n <= 0 || (n >= 1900 && n <= 2030))
+        return 0;
+    return n;
+}
+
 /** 去掉尾部括号备注，如 "阿凡达 (2009)" / "阿凡达（2009）"（UTF-8 安全） */
 std::string StripTrailingParens(std::string text) {
     for(int round = 0; round < 3; ++round) {
@@ -355,6 +400,122 @@ AudioInfo ParseAudioPath(const std::string& root, const std::string& fsPath) {
     return info;
 }
 
+/** 去掉所有括号组：[..]、【..】、(..)、（..）（UTF-8 安全）。 */
+std::string StripBracketGroups(const std::string& text) {
+    const std::string kCnOpen = "【", kCnClose = "】";
+    const std::string kFullOpen = "（", kFullClose = "）";
+    std::string out;
+    size_t i = 0;
+    while(i < text.size()) {
+        std::string close;
+        size_t openLen = 1;
+        if(text[i] == '[') {
+            close = "]";
+        } else if(text[i] == '(') {
+            close = ")";
+        } else if(i + 3 <= text.size() && text.compare(i, 3, kCnOpen) == 0) {
+            close = kCnClose;
+            openLen = 3;
+        } else if(i + 3 <= text.size() && text.compare(i, 3, kFullOpen) == 0) {
+            close = kFullClose;
+            openLen = 3;
+        }
+        if(!close.empty()) {
+            const size_t end = text.find(close, i + openLen);
+            if(end == std::string::npos) {
+                i += openLen;
+                continue;
+            }
+            i = end + close.size();
+            continue;
+        }
+        out.push_back(text[i]);
+        ++i;
+    }
+    return out;
+}
+
+/** 去掉“20周年纪念版/全集/完整版”等宣传后缀与季集后缀。 */
+std::string StripSeriesSuffix(std::string text) {
+    static const std::regex kMarketing(
+        R"((?:[0-9]+周年纪念(?:版)?|周年纪念版|纪念版|全集|完整版|修复版|重制版|高清版|国语版|粤语版|双语版|收藏版)\s*$)",
+        std::regex::icase);
+    static const std::regex kSeasonEp(
+        R"([\s._-]*(?:ep|e)\s*\d*$|第\s*\d+\s*(?:集|季|话|話|回|期)\s*$|[\s._-]*s\d{1,2}\s*$)",
+        std::regex::icase);
+    // 紧贴文字的发布标记：迪迦奥特曼1080P → 迪迦奥特曼
+    static const std::regex kAttachedRelease(
+        R"((?:2160p|1080p|1080i|720p|576p|480p|4k|h265|h264|hevc|avc|x265|x264|web-?dl|bluray|bdrip|remux)\s*$)",
+        std::regex::icase);
+    text = Trim(text);
+    for(int i = 0; i < 4; ++i) {
+        const std::string next = Trim(std::regex_replace(
+            Trim(std::regex_replace(
+                Trim(std::regex_replace(text, kSeasonEp, "")),
+                kAttachedRelease, "")),
+            kMarketing, ""));
+        if(next == text)
+            break;
+        text = next;
+    }
+    return text;
+}
+
+/** 剧名清洗：去括号组/平台前缀/发布标记/宣传后缀。 */
+std::string CleanSeriesName(const std::string& raw) {
+    std::string text = StripBracketGroups(raw);
+    if(text.empty())
+        return std::string();          // 全是括号组：交给调用方回退目录名
+    text = CleanVideoTitle(text);
+    if(text.empty())
+        return std::string();
+    static const std::regex kPlatform(
+        R"(^(?:bbc纪录片|bbc|cctv|央视)[\s._-]*)", std::regex::icase);
+    text = std::regex_replace(text, kPlatform, "");
+    text = StripSeriesSuffix(text);
+    return text;
+}
+
+/**
+ * 剧名来源：优先取文件名里“集号之前”的部分（通常是最干净的剧名），
+ * 否则回退到目录名。处理：
+ *   [WEBHD.co]海尔兄弟20周年纪念版第064集… → 海尔兄弟
+ *   Tom.and.Jerry.EP01…              → Tom and Jerry
+ *   地球脉动…SE01.01                  → 地球脉动（目录里的 BBC 前缀被丢弃）
+ *   第15集-梦幻疾走.mkv（前缀为空）      → 目录名清洗后：迪迦奥特曼
+ */
+std::string DeriveSeriesName(const std::string& stem,
+                             const std::vector<std::string>& parts) {
+    static const std::regex kMarkers[] = {
+        std::regex(R"(第\s*\d+\s*(?:集|话|話|回|期))"),
+        std::regex(R"(\b(?:ep|e)\s*\d{1,4}\b)", std::regex::icase),
+        std::regex(R"(\bse\s*0*\d{1,2}[\s._-]+0*\d{1,3}\b)", std::regex::icase),
+        std::regex(R"(\bs\d{1,2}[\s._-]*e\d{1,4}\b)", std::regex::icase),
+        std::regex(R"((?:^|[^\d])\d{1,2}x\d{1,3}(?:[^\d]|$))", std::regex::icase),
+        std::regex(R"((?:\[|【|（|\()\s*\d{1,3}\s*(?:\]|】|）|\)))"),
+    };
+    size_t cut = std::string::npos;
+    for(const auto& re : kMarkers) {
+        std::smatch m;
+        if(std::regex_search(stem, m, re)) {
+            const size_t pos = static_cast<size_t>(m.position(0));
+            if(pos < cut)
+                cut = pos;
+        }
+    }
+    if(cut != std::string::npos && cut > 0) {
+        const std::string prefix = CleanSeriesName(stem.substr(0, cut));
+        if(prefix.size() >= 2)
+            return prefix;
+    }
+    if(!parts.empty()) {
+        const std::string folder = CleanSeriesName(parts.front());
+        if(!folder.empty())
+            return folder;
+    }
+    return CleanSeriesName(stem);
+}
+
 VideoInfo ParseVideoPath(const std::string& root, const std::string& fsPath) {
     VideoInfo info;
     std::error_code ec;
@@ -375,7 +536,7 @@ VideoInfo ParseVideoPath(const std::string& root, const std::string& fsPath) {
     int season = 0;
     for(const auto& dir : parts) {
         static const std::regex kSeasonCn(R"(第\s*(\d+)\s*季)");
-        static const std::regex kSeasonEn(R"(^(?:season|s)\s*(\d+)$)",
+        static const std::regex kSeasonEn(R"(^(?:season|se|s)\s*0*(\d{1,2})$)",
                                           std::regex::icase);
         std::smatch match;
         if(std::regex_search(dir, match, kSeasonCn)) {
@@ -389,7 +550,7 @@ VideoInfo ParseVideoPath(const std::string& root, const std::string& fsPath) {
     }
     int episode = 0;
     {
-        static const std::regex kEpCn(R"(第\s*(\d+)\s*集)");
+        static const std::regex kEpCn(R"(第\s*(\d+)\s*(?:集|话|話|回|期))");
         static const std::regex kEpSxxEyy(R"(s(\d{1,2})[\s._-]*e(\d{1,4}))",
                                           std::regex::icase);
         // 必须两侧都不是数字：否则 1280x720 这类分辨率会被误判成 "80x720"（第80季第720集）
@@ -397,10 +558,17 @@ VideoInfo ParseVideoPath(const std::string& root, const std::string& fsPath) {
                                        std::regex::icase);
         static const std::regex kEpWord(R"(\b(?:ep|e|episode)\s*(\d{1,4})\b)",
                                         std::regex::icase);
+        // SE01.02 / SE01-02（季+集同时给出）
+        static const std::regex kEpSeasonEp(R"(\bse\s*0*(\d{1,2})[\s._-]+0*(\d{1,3})\b)",
+                                            std::regex::icase);
         std::smatch match;
         if(std::regex_search(stem, match, kEpCn)) {
             episode = std::atoi(match.str(1).c_str());
         } else if(std::regex_search(stem, match, kEpSxxEyy)) {
+            if(season == 0)
+                season = std::atoi(match.str(1).c_str());
+            episode = std::atoi(match.str(2).c_str());
+        } else if(std::regex_search(stem, match, kEpSeasonEp)) {
             if(season == 0)
                 season = std::atoi(match.str(1).c_str());
             episode = std::atoi(match.str(2).c_str());
@@ -411,26 +579,16 @@ VideoInfo ParseVideoPath(const std::string& root, const std::string& fsPath) {
         } else if(std::regex_search(stem, match, kEpWord)) {
             episode = std::atoi(match.str(1).c_str());
         }
+        // 纯数字括号编号（[08] / 【11】）与父目录回显（剧名+N）
+        if(episode == 0)
+            episode = FindBracketEpisode(stem);
+        if(episode == 0 && !parts.empty())
+            episode = FindParentEchoEpisode(stem, parts.back());
     }
 
     if(episode > 0 || season > 0) {
         info.isEpisode = true;
-        // 剧名：根下的第一层目录；若文件直接在根下则用文件名清洗
-        std::string seriesRaw;
-        if(!parts.empty())
-            seriesRaw = parts.front();
-        else
-            seriesRaw = stem;
-        info.seriesName = CleanVideoTitle(seriesRaw);
-        if(info.seriesName.empty())
-            info.seriesName = Trim(seriesRaw);
-        // 目录名常带 "EP"/"第N集"/"第N季"/"S01" 后缀：它们不属于剧名
-        {
-            static const std::regex kSuffix(
-                R"([\s._-]*(?:ep|e)\s*\d*$|第\s*\d+\s*[集季]\s*$|[\s._-]*s\d{1,2}\s*$)",
-                std::regex::icase);
-            info.seriesName = Trim(std::regex_replace(info.seriesName, kSuffix, ""));
-        }
+        info.seriesName = DeriveSeriesName(stem, parts);
         info.seriesKey = SeriesKeyOf(info.seriesName);
         info.season = season > 0 ? season : 1;
         info.episode = episode;

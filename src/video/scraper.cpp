@@ -85,10 +85,10 @@ std::string NormalizeTitle(const std::string& text) {
 
 /**
  * 候选匹配打分（阈值 75）：
- *   标题完全一致 100 / 互相包含 60；
- *   年份完全一致 +30、相差 1 年 +15；
- *   相差 >2 年：完全一致仅 -10（避免解析年份错误时误杀），互相包含 -30；
- *   单边缺年份 -5。
+ *   完全一致 100；目录名包含候选剧名 85（处理 "海尔兄弟20周年纪念版…" 这类
+ *   带宣传后缀的目录名）；候选名更长（包含查询）60。
+ *   年份：完全一致 +30、相差 1 年 +15；相差 >2 年按匹配强度扣分；
+ *   单边缺年份仅对弱匹配扣分。
  */
 int ScoreCandidate(const std::string& queryTitle, int queryYear,
                    const std::string& candTitle, int candYear) {
@@ -99,9 +99,10 @@ int ScoreCandidate(const std::string& queryTitle, int queryYear,
     int score = 0;
     if(q == c) {
         score = 100;
-    } else if(q.size() >= 3 && c.size() >= 3
-              && (c.find(q) != std::string::npos || q.find(c) != std::string::npos)) {
-        score = 60;
+    } else if(q.size() >= 3 && c.size() >= 3 && q.find(c) != std::string::npos) {
+        score = 85;                       // 查询里包含完整候选名（目录带后缀）
+    } else if(q.size() >= 3 && c.size() >= 3 && c.find(q) != std::string::npos) {
+        score = 60;                       // 候选名更长
     } else {
         return -1;
     }
@@ -112,8 +113,8 @@ int ScoreCandidate(const std::string& queryTitle, int queryYear,
         else if(diff <= 1)
             score += 15;
         else if(diff > 2)
-            score -= (q == c ? 10 : 30);
-    } else if(queryYear > 0 || candYear > 0) {
+            score -= (score >= 100 ? 10 : (score >= 85 ? 20 : 30));
+    } else if((queryYear > 0 || candYear > 0) && score < 85) {
         score -= 5;
     }
     return score;
@@ -285,9 +286,15 @@ bool CVideoScraper::ParseSearchResponse(const Config& config, const ScrapeQuery&
                 cJSON* item = cJSON_GetArrayItem(results, i);
                 const std::string title = JsonString(
                     item, query.isSeries ? "name" : "title");
+                const std::string original = JsonString(
+                    item, query.isSeries ? "original_name" : "original_title");
                 const int year = YearOf(JsonString(
                     item, query.isSeries ? "first_air_date" : "release_date"));
-                const int score = ScoreCandidate(query.title, query.year, title, year);
+                int score = ScoreCandidate(query.title, query.year, title, year);
+                // 中文界面下 name/title 是本地化译名；英文查询要靠原始名匹配
+                if(!original.empty())
+                    score = std::max(score, ScoreCandidate(query.title, query.year,
+                                                           original, year));
                 if(score < 0)
                     continue;
                 const double votes = JsonNumber(item, "vote_count");

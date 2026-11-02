@@ -68,6 +68,96 @@ TEST_CASE(Video_Movie_ParentFolderYear) {
     CHECK_EQ(info.year, 2009);
 }
 
+TEST_CASE(Video_Episode_SeriesNameFromFile) {
+    // 目录带宣传后缀，文件名里集号之前才是干净剧名
+    VideoInfo info = ParseVideoPath(
+        "/videos/cartorn",
+        "/videos/cartorn/海尔兄弟20周年纪念版（全集） Haier.Brothers.20th.1080P/"
+        "[WEBHD.co]海尔兄弟20周年纪念版第064集 Haier.Brothers.20th.EP064.mp4");
+    CHECK(info.isEpisode);
+    CHECK_EQ(info.seriesName, std::string("海尔兄弟"));
+    CHECK_EQ(info.episode, 64);
+
+    info = ParseVideoPath(
+        "/videos/cartorn",
+        "/videos/cartorn/Tom.and.Jerry.The.Golden.Collection.Volume.One.1940-1948/"
+        "Tom.and.Jerry.EP01.Puss.Gets.the.Boot.1940.mkv");
+    CHECK(info.isEpisode);
+    CHECK_EQ(info.seriesName, std::string("Tom and Jerry"));
+    CHECK_EQ(info.episode, 1);
+
+    info = ParseVideoPath(
+        "/videos/cartorn",
+        "/videos/cartorn/迪迦奥特曼（国日双语）（52集全+剧场版+OV）1080P/"
+        "第15集-梦幻疾走1080P.mkv");
+    CHECK(info.isEpisode);
+    CHECK_EQ(info.seriesName, std::string("迪迦奥特曼"));
+    CHECK_EQ(info.episode, 15);
+
+    info = ParseVideoPath(
+        "/videos/film",
+        "/videos/film/BBC纪录片-蓝色星球.SE1-2.H265.1080P/SE01/"
+        "蓝色星球.SE01.01蓝色星球.mkv");
+    CHECK(info.isEpisode);
+    CHECK_EQ(info.seriesName, std::string("蓝色星球"));
+    CHECK_EQ(info.season, 1);
+    CHECK_EQ(info.episode, 1);
+}
+
+TEST_CASE(Video_Episode_BracketNumber) {
+    const VideoInfo info = ParseVideoPath(
+        "/videos/cartorn",
+        "/videos/cartorn/小糊涂神/[央视][小糊涂神][08][sub_cn].rmvb");
+    CHECK(info.isEpisode);
+    CHECK_EQ(info.seriesName, std::string("小糊涂神"));
+    CHECK_EQ(info.episode, 8);
+    CHECK_EQ(info.season, 1);
+}
+
+TEST_CASE(Video_Episode_FullWidthBracket) {
+    const VideoInfo info = ParseVideoPath(
+        "/videos/cartorn",
+        "/videos/cartorn/捷德奥特曼【中日双字幕】【BDrip】【1080P】【HEVC Main10P FLAC】【MKV】/"
+        "【晨曦制作&滴彩制作组】【捷德奥特曼】【11】【捷德的身份】"
+        "【中日双字幕】【BDrip】【1080P】【HEVC Main10P FLAC】【MKV】.mkv");
+    CHECK(info.isEpisode);
+    CHECK_EQ(info.seriesName, std::string("捷德奥特曼"));
+    CHECK_EQ(info.episode, 11);
+}
+
+TEST_CASE(Video_Episode_ParentEcho) {
+    const VideoInfo info = ParseVideoPath(
+        "/videos/cartorn",
+        "/videos/cartorn/霹雳兵燹之刀戟戡魔录Ⅱ/【PL38】霹雳兵燹之刀戟戡魔录Ⅱ05.rmvb");
+    CHECK(info.isEpisode);
+    CHECK_EQ(info.seriesName, std::string("霹雳兵燹之刀戟戡魔录Ⅱ"));
+    CHECK_EQ(info.episode, 5);
+}
+
+TEST_CASE(Video_Episode_SeasonFolderSE) {
+    const VideoInfo info = ParseVideoPath(
+        "/videos/film",
+        "/videos/film/BBC地球脉动.H265.4K.1-2季.非凡科技影视小组/SE01/"
+        "地球脉动.H265.1080P.国语音频.SE01.02.mkv");
+    CHECK(info.isEpisode);
+    CHECK_EQ(info.season, 1);
+    CHECK_EQ(info.episode, 2);
+    CHECK_EQ(info.seriesName, std::string("地球脉动"));
+}
+
+TEST_CASE(Video_Movie_YearBracketNotEpisode) {
+    const VideoInfo info = ParseVideoPath(
+        "/videos/movie", "/videos/movie/Movie.[2020].1080p.BluRay.mkv");
+    CHECK(!info.isEpisode);
+}
+
+TEST_CASE(Video_Movie_SequelNumberNotEpisode) {
+    const VideoInfo info = ParseVideoPath(
+        "/videos/movie", "/videos/movie/流浪地球2/流浪地球2.2023.2160p.mkv");
+    CHECK(!info.isEpisode);
+    CHECK_EQ(info.title, std::string("流浪地球2"));
+}
+
 TEST_CASE(Video_Episode_ChineseSeasonEpisode) {
     const VideoInfo info = ParseVideoPath(
         "/videos/tv", "/videos/tv/生活大爆炸/第1季/生活大爆炸第1季第10集.mkv");
@@ -513,6 +603,44 @@ TEST_CASE(Metadata_TmdbSearchPicksBestMatch) {
     CHECK(CVideoScraper::ParseSearchResponse(config, query, body, data, secondUrl, error));
     CHECK_EQ(data.title, std::string("小糊涂神"));
     CHECK(secondUrl.find("/movie/222") != std::string::npos);
+}
+
+TEST_CASE(Metadata_TmdbSearchSuffixedFolderName) {
+    CVideoScraper::Config config;
+    config.provider = "tmdb";
+    config.tmdbApiBase = "https://api.themoviedb.org/3";
+    config.tmdbAccessToken = "token";
+    ScrapeQuery query;
+    query.title = "海尔兄弟20周年纪念版（全集） Haier Brothers 20th";
+    query.isSeries = true;
+    ScrapeData data;
+    std::string secondUrl;
+    std::string error;
+    const std::string body = R"({"results":[
+        {"id":999,"name":"海尔兄弟","first_air_date":"1995-01-01","vote_count":100}
+    ]})";
+    CHECK(CVideoScraper::ParseSearchResponse(config, query, body, data, secondUrl, error));
+    CHECK_EQ(data.title, std::string("海尔兄弟"));
+    CHECK(secondUrl.find("/tv/999") != std::string::npos);
+}
+
+TEST_CASE(Metadata_TmdbSearchMatchesOriginalName) {
+    CVideoScraper::Config config;
+    config.provider = "tmdb";
+    config.tmdbApiBase = "https://api.themoviedb.org/3";
+    config.tmdbAccessToken = "token";
+    ScrapeQuery query;
+    query.title = "Blue Planet II";
+    query.isSeries = true;
+    ScrapeData data;
+    std::string secondUrl;
+    std::string error;
+    const std::string body = R"({"results":[
+        {"id":777,"name":"蓝色星球II","original_name":"Blue Planet II",
+         "first_air_date":"2017-10-29","vote_count":200}
+    ]})";
+    CHECK(CVideoScraper::ParseSearchResponse(config, query, body, data, secondUrl, error));
+    CHECK(secondUrl.find("/tv/777") != std::string::npos);
 }
 
 TEST_CASE(Metadata_TmdbSearchRejectsWeakMatch) {
