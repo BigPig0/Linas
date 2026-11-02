@@ -1738,19 +1738,21 @@ cmake --build build/Linas      # 不加 -j
 
 ### 11.2 待办（按优先级）
 
-1. **外部元数据出站代理后续增强**：v1 已落地（见 11.1），待补 SOCKS5、
+1. **元数据 HTTPS 证书**：uvnetplus 的 TLS 客户端默认只带测试 CA，刮削客户端需显式
+   加载系统 CA（`[Metadata] tlsCaFile`，默认 `/etc/ssl/certs/ca-certificates.crt`，
+   并自动尝试 `/etc/ssl/cert.pem` 等常见路径），否则 TMDB/Bangumi 会报
+   `X509 - Certificate verification failed`。
+2. **外部元数据出站代理后续增强**：v1 已落地（见 11.1），待补 SOCKS5、
    代理自身 `https://`、`NO_PROXY`；真实 TMDB/Bangumi 网络验证仍受域名可达性、
    证书链与部署代理环境影响。
-2. **FTP/SFTP/SMB 按字节限速**：需 uvnetplus 读写暂停钩子（当前只有下载限速）。
-3. **LDAP/AD**：需目录服务环境。
-4. **真实浏览器视觉/响应式验收**：当前环境无桌面浏览器。
-5. **SMB 真机验收**：impacket 协议级 e2e 已覆盖；Windows/macOS 原生挂载、DFS、
+3. **FTP/SFTP/SMB 按字节限速**：需 uvnetplus 读写暂停钩子（当前只有下载限速）。
+4. **LDAP/AD**：需目录服务环境。
+5. **真实浏览器视觉/响应式验收**：当前环境无桌面浏览器。
+6. **SMB 真机验收**：impacket 协议级 e2e 已覆盖；Windows/macOS 原生挂载、DFS、
    持久句柄、MultiChannel、压缩算法、3.1.1 GMAC/256 位、srvsvc/lsarpc 降级等
    仍待真机/权威参照，见 `uvnetplus/doc/todo.md` 与 `uvnetplus/doc/smb_design.md` §9。
-6. **存储硬件项**：RAID 组装/停止、文件系统创建/格式化、磁盘 LED/定位（需 root 真机）。
-7. **AI 人脸/场景识别**：需模型依赖，暂缓；当前由外部 AI 服务经 `/api/ai/*` 回写。
-9. **在线元数据真实网络验证**：代理 v1 已落地，可用真实 TMDB/Bangumi 验证
-   （域名可达性、证书链与代理环境仍取决于部署网络）。
+7. **存储硬件项**：RAID 组装/停止、文件系统创建/格式化、磁盘 LED/定位（需 root 真机）。
+8. **AI 人脸/场景识别**：需模型依赖，暂缓；当前由外部 AI 服务经 `/api/ai/*` 回写。
 
 ### 11.3 明确不做
 

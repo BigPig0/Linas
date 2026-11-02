@@ -66,6 +66,33 @@ bool ApplyMetadataProxy(uvNetPlus::Http::CHttpClient& client,
     return true;
 }
 
+/** 出站 HTTPS 校验证书：uvnetplus 默认只带测试 CA，需要显式加载系统 CA。 */
+void ApplyTlsCa(uvNetPlus::Http::CHttpClient& client,
+                const CVideoScraper::Config& config) {
+    std::string ca = config.tlsCaFile;
+    auto exists = [](const std::string& path) {
+        std::error_code ec;
+        return !path.empty() && fs::exists(path, ec);
+    };
+    if(!exists(ca)) {
+        static const char* kCandidates[] = {
+            "/etc/ssl/certs/ca-certificates.crt",
+            "/etc/ssl/cert.pem",
+            "/etc/pki/tls/certs/ca-bundle.crt"};
+        ca.clear();
+        for(const char* path : kCandidates) {
+            if(exists(path)) {
+                ca = path;
+                break;
+            }
+        }
+    }
+    if(ca.empty())
+        return;
+    const char* paths[2] = {ca.c_str(), nullptr};
+    client.SetTlsCaFile(paths);
+}
+
 std::vector<std::string> SplitList(const std::string& text, char sep) {
     std::vector<std::string> out;
     std::string cur;
@@ -615,19 +642,30 @@ bool CVideoLibrary::StartScrape(bool missingOnly, int limit, std::string& error)
     if(limit <= 0 || limit > 2000)
         limit = 200;
 
+    // 分页遍历（CVideoStore::List 单次上限 500）：否则大库永远只处理前 500 条
     long long total = 0;
-    auto rows = m_store.List("", "", "mtime_desc", limit, 0, total);
     m_scrapeQueue.clear();
-    for(const auto& item : rows) {
-        if(item.kind == "audio")
-            continue;                        // 音频暂不刮削
-        if(missingOnly && item.scrapedAt > 0)
-            continue;
-        if(item.kind == "episode" && item.seriesName.empty())
-            continue;
-        if(item.kind == "movie" && item.title.empty())
-            continue;
-        m_scrapeQueue.push_back(item.id);
+    int offset = 0;
+    while(m_scrapeQueue.size() < static_cast<size_t>(limit) && offset < 200000) {
+        const auto rows = m_store.List("", "", "mtime_desc", 500, offset, total);
+        if(rows.empty())
+            break;
+        for(const auto& item : rows) {
+            if(m_scrapeQueue.size() >= static_cast<size_t>(limit))
+                break;
+            if(item.kind == "audio")
+                continue;                    // 音频暂不刮削
+            if(missingOnly && item.scrapedAt > 0)
+                continue;
+            if(item.kind == "episode" && item.seriesName.empty())
+                continue;
+            if(item.kind == "movie" && item.title.empty())
+                continue;
+            m_scrapeQueue.push_back(item.id);
+        }
+        offset += static_cast<int>(rows.size());
+        if(offset >= total)
+            break;
     }
     m_scrapeTotal = static_cast<int>(m_scrapeQueue.size());
     m_scrapeDone = 0;
@@ -716,8 +754,10 @@ void CVideoLibrary::ScrapeTick() {
     client->SetFollowRedirects(true);
     // https 请求必须校验证书（uvnetplus 对 https 默认不校验 → 中间人可窃取 API Key
     // 并篡改刮削结果）。仅 https 才启用 TLS，避免影响 http:// 的自建镜像。
-    if(request.url.rfind("https://", 0) == 0)
+    if(request.url.rfind("https://", 0) == 0) {
         client->UseTls(true);
+        ApplyTlsCa(*client, m_scrapeConfig);
+    }
     {
         std::string proxyError;
         if(!ApplyMetadataProxy(*client, m_scrapeConfig, proxyError)) {
@@ -791,8 +831,10 @@ void CVideoLibrary::ScrapeTick() {
                 return;
             }
             // 同上：https 校验证书
-            if(secondUrl.rfind("https://", 0) == 0)
+            if(secondUrl.rfind("https://", 0) == 0) {
                 detailClient->UseTls(true);
+                ApplyTlsCa(*detailClient, config);
+            }
             detailClient->SetTimeout(15000);
             {
                 std::string proxyError;
@@ -851,8 +893,10 @@ void CVideoLibrary::ScrapeFetchPoster(int64_t id, const ScrapeData& data) {
         return;
     }
     // 海报下载：https 校验证书
-    if(data.posterUrl.rfind("https://", 0) == 0)
+    if(data.posterUrl.rfind("https://", 0) == 0) {
         client->UseTls(true);
+        ApplyTlsCa(*client, m_scrapeConfig);
+    }
     client->SetTimeout(20000);
     client->SetFollowRedirects(true);
     {
