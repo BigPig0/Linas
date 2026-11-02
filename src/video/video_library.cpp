@@ -682,6 +682,41 @@ bool CVideoLibrary::StartScrape(bool missingOnly, int limit, std::string& error)
     return true;
 }
 
+bool CVideoLibrary::ScrapeItem(int64_t id, std::string& error) {
+    error.clear();
+    m_scrapeConfig = CVideoScraper::LoadConfig();
+    if(!CVideoScraper::Enabled(m_scrapeConfig)) {
+        error = m_scrapeConfig.provider == "tmdb"
+                    ? "未配置 [Metadata] tmdbAccessToken 或 tmdbApiKey"
+                    : "未启用元数据刮削（[Metadata] provider=tmdb|bangumi）";
+        return false;
+    }
+    CVideoStore::Item item;
+    if(!m_store.Get(id, item)) {
+        error = "条目不存在";
+        return false;
+    }
+    if(item.kind == "audio" || (item.kind == "episode" && item.seriesName.empty())
+       || (item.kind == "movie" && item.title.empty())) {
+        error = "条目缺少可刮削的标题";
+        return false;
+    }
+    if(m_scrapeRunning.exchange(true)) {
+        error = "刮削已在进行中";
+        return false;
+    }
+    m_scrapeQueue.clear();
+    m_scrapeQueue.push_back(id);
+    m_scrapeTotal = 1;
+    m_scrapeDone = 0;
+    m_scrapeFailed = 0;
+    m_scrapeLastError.clear();
+    m_scrapeInFlight = false;
+    m_scrapeInFlightSince = 0;
+    m_scrapeTimer = m_app->Scheduler().Every(300, [this]() { ScrapeTick(); });
+    return true;
+}
+
 CVideoLibrary::ScrapeStatus CVideoLibrary::GetScrapeStatus() const {
     ScrapeStatus status;
     status.running = m_scrapeRunning.load();

@@ -3120,6 +3120,23 @@ def main():
             episodes = detail.get("episodes", [])
             check([e.get("episodeLabel") for e in episodes][:2] == ["S01E01", "S01E02"],
                   "集号归一化为 SxxExx")
+            check(detail.get("nextEpisodeId") == episodes[0].get("id"),
+                  "剧集详情返回下一集")
+        facets = json.loads(http("GET", base + "/api/videos/facets?kind=movie",
+                                 token=token)[1])
+        check(isinstance(facets.get("genres"), list)
+              and 2019 in (facets.get("years") or []),
+              "影视筛选分面（类型/年份）")
+        if episodes:
+            wid = episodes[0]["id"]
+            check(http("POST", base + "/api/videos/watchlist", token=token,
+                       data={"id": wid, "add": 1})[0] == 200, "加入片单")
+            wl = json.loads(http("GET", base + "/api/videos/watchlist",
+                                 token=token)[1])
+            check(any(x.get("id") == wid for x in wl), "片单列表包含条目")
+            check(http("POST", base + "/api/videos/watchlist", token=token,
+                       data={"id": wid, "add": 0})[0] == 200, "移出片单")
+
         if episodes:
             first = episodes[0]
             # 字幕：SRT 应被转成 WebVTT

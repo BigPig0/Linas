@@ -60,6 +60,8 @@ public:
     };
     /** 启动一次刮削（missingOnly=true 只处理没刮过的）；返回 false 时 error 给原因 */
     bool StartScrape(bool missingOnly, int limit, std::string& error);
+    /** 只刮削单个条目（详情页「刷新元数据」） */
+    bool ScrapeItem(int64_t id, std::string& error);
     ScrapeStatus GetScrapeStatus() const;
 
 private:
