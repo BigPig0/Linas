@@ -104,6 +104,55 @@ TEST_CASE(Video_Episode_SeriesNameFromFile) {
     CHECK_EQ(info.episode, 1);
 }
 
+TEST_CASE(Video_Movie_RootBracketTitle) {
+    const VideoInfo info = ParseVideoPath(
+        "/videos/cartorn",
+        "/videos/cartorn/【晨曦制作&滴彩制作组】【捷德奥特曼】【剧场版-心意相通吧!!】"
+        "【2in1】【BDrip】【1080P】【HEVC Main10P FLACx3 MKV】.mkv");
+    CHECK(!info.isEpisode);
+    CHECK_EQ(info.title, std::string("捷德奥特曼 - 剧场版-心意相通吧!!"));
+}
+
+TEST_CASE(Video_Movie_BookTitleWithLanguageTag) {
+    const VideoInfo info = ParseVideoPath(
+        "/videos", "/videos/《赌侠II之上海滩赌圣 [国语]》720p.HDTV中文字幕.mp4");
+    CHECK(!info.isEpisode);
+    CHECK_EQ(info.title, std::string("赌侠II之上海滩赌圣"));
+}
+
+TEST_CASE(Video_Movie_FolderWithYearParen) {
+    const VideoInfo info = ParseVideoPath(
+        "/videos", "/videos/Movie (2019)/Movie.2019.1080p.mp4");
+    CHECK(!info.isEpisode);
+    CHECK_EQ(info.title, std::string("Movie"));
+    CHECK_EQ(info.year, 2019);
+}
+
+TEST_CASE(Video_Movie_VariantTitles) {
+    VideoInfo info = ParseVideoPath(
+        "/videos/cartorn",
+        "/videos/cartorn/捷德奥特曼【中日双字幕】【BDrip】【1080P】/"
+        "【晨曦制作&滴彩制作组】【捷德奥特曼】【奥特胶囊导航01】"
+        "【中日双字幕】【BDrip】【1080P】.mkv");
+    CHECK(!info.isEpisode);
+    CHECK_EQ(info.title, std::string("捷德奥特曼 - 奥特胶囊导航01"));
+
+    info = ParseVideoPath(
+        "/videos/cartorn",
+        "/videos/cartorn/迪迦奥特曼（国日双语）（52集全+剧场版+OV）1080P/"
+        "【蓝色狂想制作】迪迦奥特曼OV：远古复苏的巨人1080P.mkv");
+    CHECK(!info.isEpisode);
+    CHECK_EQ(info.title, std::string("迪迦奥特曼 - OV：远古复苏的巨人"));
+
+    // 正常的方括号中文片名不受影响
+    info = ParseVideoPath(
+        "/videos/movie",
+        "/videos/movie/[阿丽塔：战斗天使].Alita.Battle.Angel.2019.UHD/"
+        "Alita.Battle.Angel.2019.mkv");
+    CHECK(!info.isEpisode);
+    CHECK_EQ(info.title, std::string("阿丽塔：战斗天使"));
+}
+
 TEST_CASE(Video_Episode_BracketNumber) {
     const VideoInfo info = ParseVideoPath(
         "/videos/cartorn",

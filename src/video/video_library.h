@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include <string>
 #include <vector>
 
@@ -41,6 +42,8 @@ public:
 
     CVideoStore& Store() { return m_store; }
     const std::string& PosterDir() const { return m_posterDir; }
+    /** 按需生成单集缩略图（e-<id>.png；异步串行，不阻塞请求） */
+    void QueueEpisodeThumb(int64_t id);
     const std::vector<std::string>& Roots() const { return m_roots; }
     const std::vector<std::string>& AudioRoots() const { return m_audioRoots; }
     /** 路径是否属于影视库根（用于播放/字幕的越权校验） */
@@ -70,6 +73,7 @@ private:
     /** 缺封面的条目后台抽帧生成海报 */
     void QueuePosters();
     void GenerateOnePoster();
+    void GenerateOneThumb();
 
     /*---------- 刮削内部 ----------*/
     void ScrapeTick();
@@ -88,6 +92,8 @@ private:
     std::atomic<int>               m_progress{0};
     bool                           m_posterRunning = false;
     std::vector<int64_t>           m_posterQueue;
+    bool                           m_thumbRunning = false;
+    std::deque<int64_t>            m_thumbQueue;
 
     CVideoScraper::Config          m_scrapeConfig;
     std::atomic<bool>              m_scrapeRunning{false};

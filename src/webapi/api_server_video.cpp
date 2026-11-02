@@ -467,9 +467,10 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             return;
         }
         cJSON* root = cJSON_CreateArray();
-        for(const auto& row : store.ListSeries(UrlDecode(QueryValue(query, "q")),
-                                                QueryInt(query, "limit", 200),
-                                                &seriesRoots)) {
+        for(const auto& row : store.ListSeries(
+                UrlDecode(QueryValue(query, "q")), QueryInt(query, "limit", 200),
+                &seriesRoots, UrlDecode(QueryValue(query, "genre")),
+                QueryInt(query, "year", 0), UrlDecode(QueryValue(query, "sort")))) {
             cJSON* node = cJSON_CreateObject();
             cJSON_AddStringToObject(node, "key", row.seriesKey.c_str());
             cJSON_AddStringToObject(node, "name", row.seriesName.c_str());
@@ -478,6 +479,8 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             cJSON_AddNumberToObject(node, "seasonCount", row.seasonCount);
             cJSON_AddNumberToObject(node, "latestAdded",
                                     static_cast<double>(row.latestAdded));
+            if(row.rating > 0)
+                cJSON_AddNumberToObject(node, "rating", row.rating);
             cJSON_AddBoolToObject(node, "hasPoster", !row.poster.empty());
             cJSON_AddStringToObject(
                 node, "posterUrl",
@@ -548,6 +551,7 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         cJSON* root = cJSON_CreateObject();
         cJSON_AddStringToObject(root, "key", key.c_str());
         cJSON_AddStringToObject(root, "name", episodes.front().seriesName.c_str());
+        cJSON_AddBoolToObject(root, "watchlisted", store.IsSeriesWatchlisted(me, key));
         if(!plot.empty())
             cJSON_AddStringToObject(root, "plot", plot.c_str());
         if(!genres.empty())
@@ -945,6 +949,26 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             forbiddenRoot();
             return;
         }
+        const std::string wlKind = UrlDecode(QueryValue(query, "kind"));
+        if(msg.method == METHOD::GET && wlKind == "series") {
+            cJSON* root = cJSON_CreateArray();
+            for(const auto& row : store.ListSeriesWatchlist(
+                    me, QueryInt(query, "limit", 200), &wlRoots)) {
+                cJSON* node = cJSON_CreateObject();
+                cJSON_AddStringToObject(node, "key", row.seriesKey.c_str());
+                cJSON_AddStringToObject(node, "name", row.seriesName.c_str());
+                cJSON_AddNumberToObject(node, "episodeCount",
+                                        static_cast<double>(row.episodeCount));
+                cJSON_AddNumberToObject(node, "seasonCount", row.seasonCount);
+                if(row.rating > 0)
+                    cJSON_AddNumberToObject(node, "rating", row.rating);
+                cJSON_AddBoolToObject(node, "hasPoster", !row.poster.empty());
+                cJSON_AddItemToArray(root, node);
+            }
+            SendJson(response, root);
+            cJSON_Delete(root);
+            return;
+        }
         if(msg.method == METHOD::GET) {
             const auto items = store.ListWatchlist(me, QueryInt(query, "limit", 200), &wlRoots);
             std::vector<int64_t> ids;
@@ -964,8 +988,17 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             return;
         }
         if(msg.method == METHOD::POST) {
-            const int64_t id = static_cast<int64_t>(JsonUint(msg.content, "id"));
+            const std::string seriesKey = JsonString(msg.content, "seriesKey");
             const bool add = JsonUint(msg.content, "add") != 0;
+            if(!seriesKey.empty()) {
+                if(!store.SetSeriesWatchlist(me, seriesKey, add)) {
+                    SendError(response, 500, "保存剧集片单失败");
+                    return;
+                }
+                SendOk(response, 200, add ? "added" : "removed");
+                return;
+            }
+            const int64_t id = static_cast<int64_t>(JsonUint(msg.content, "id"));
             CVideoStore::Item item;
             if(id <= 0 || !store.Get(id, item) || !ItemAllowed(auth, user, item)) {
                 SendError(response, 404, "not found");
@@ -1042,6 +1075,35 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         std::string body;
         if(!ReadFile(item.poster, body)) {
             SendError(response, 404, "poster unreadable");
+            return;
+        }
+        std::string ext = fs::path(item.poster).extension().string();
+        for(char& c : ext)
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        SendBinary(response, 200, ext == ".png" ? "image/png" : "image/jpeg", body);
+        return;
+    }
+
+    if(path == "/api/videos/episode-thumb") {
+        const int64_t id = std::strtoll(UrlDecode(QueryValue(query, "id")).c_str(),
+                                        nullptr, 10);
+        CVideoStore::Item item;
+        if(!store.Get(id, item) || !ItemAllowed(auth, user, item)
+           || item.kind != "episode") {
+            SendError(response, 404, "thumb not found");
+            return;
+        }
+        const std::string cached = (fs::path(video->PosterDir())
+                                    / ("e-" + std::to_string(id) + ".png")).string();
+        std::string body;
+        if(ReadFile(cached, body)) {
+            SendBinary(response, 200, "image/png", body);
+            return;
+        }
+        // 首次访问：先返回剧集海报，同时异步抽帧；下次（带缓存破坏参数）即可看到单集画面
+        video->QueueEpisodeThumb(id);
+        if(item.poster.empty() || !ReadFile(item.poster, body)) {
+            SendError(response, 404, "thumb not ready");
             return;
         }
         std::string ext = fs::path(item.poster).extension().string();

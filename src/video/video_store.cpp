@@ -108,6 +108,14 @@ bool CVideoStore::Open(const DbConfig& config) {
     if(!ColumnExists(m_db, "video_items", "track_no"))
             m_db.Execute("ALTER TABLE video_items ADD COLUMN track_no INTEGER;");
     if(!m_db.Execute(
+           "CREATE TABLE IF NOT EXISTS video_series_watchlist ("
+           "  user        VARCHAR(64) NOT NULL,"
+           "  series_key  VARCHAR(256) NOT NULL,"
+           "  added_at    BIGINT,"
+           "  PRIMARY KEY(user, series_key)"
+           ");"))
+        return false;
+    if(!m_db.Execute(
            "CREATE TABLE IF NOT EXISTS video_watchlist ("
            "  user        VARCHAR(64) NOT NULL,"
            "  item_id     BIGINT NOT NULL,"
@@ -404,9 +412,9 @@ std::vector<CVideoStore::Item> CVideoStore::List(const std::string& kind,
     return out;
 }
 
-std::vector<CVideoStore::SeriesRow> CVideoStore::ListSeries(const std::string& q,
-                                                            int limit,
-                                                            const std::vector<std::string>* roots) {
+std::vector<CVideoStore::SeriesRow> CVideoStore::ListSeries(
+    const std::string& q, int limit, const std::vector<std::string>* roots,
+    const std::string& genre, int year, const std::string& sort) {
     std::vector<SeriesRow> out;
     if(limit <= 0 || limit > 500)
         limit = 200;
@@ -416,11 +424,24 @@ std::vector<CVideoStore::SeriesRow> CVideoStore::ListSeries(const std::string& q
         where += " AND (series_name LIKE '%" + like + "%' ESCAPE '!' OR series_key LIKE '%"
                  + like + "%' ESCAPE '!')";
     }
+    if(!genre.empty()) {
+        const std::string like = Escape(LikeValue(genre));
+        where += " AND genres LIKE '%" + like + "%' ESCAPE '!'";
+    }
+    if(year > 0)
+        where += " AND year=" + std::to_string(year);
     where += RootFilter("root", roots);
+    std::string order = "MAX(added_at) DESC,MIN(series_name) ASC";
+    if(sort == "name_asc")
+        order = "MIN(series_name) ASC";
+    else if(sort == "rating_desc")
+        order = "MAX(rating) DESC,MAX(added_at) DESC";
+    else if(sort == "episodes_desc")
+        order = "COUNT(*) DESC,MAX(added_at) DESC";
     auto r = m_db.Query(
         "SELECT series_key,MIN(series_name),COUNT(*),COUNT(DISTINCT season),"
-        "       MAX(added_at) FROM video_items WHERE " + where
-        + " GROUP BY series_key ORDER BY MAX(added_at) DESC,MIN(series_name) ASC LIMIT "
+        "       MAX(added_at),MAX(rating) FROM video_items WHERE " + where
+        + " GROUP BY series_key ORDER BY " + order + " LIMIT "
         + std::to_string(limit) + ";");
     if(r == nullptr)
         return out;
@@ -431,6 +452,7 @@ std::vector<CVideoStore::SeriesRow> CVideoStore::ListSeries(const std::string& q
         row.episodeCount = r->GetInt64(3);
         row.seasonCount = r->GetInt(4);
         row.latestAdded = r->GetInt64(5);
+        row.rating = std::strtod(r->GetString(6).c_str(), nullptr);
         // 海报：取该剧任意一张非空封面
         auto p = m_db.Query("SELECT poster FROM video_items WHERE series_key='"
                             + Escape(row.seriesKey) + "' AND poster<>'' AND kind='episode'"
@@ -579,6 +601,48 @@ bool CVideoStore::NextEpisode(int64_t id, int64_t& nextId,
     return true;
 }
 
+int CVideoStore::DedupeEpisodes() {
+    auto groups = m_db.Query(
+        "SELECT series_key,season,episode,MIN(id),COUNT(*) FROM video_items"
+        " WHERE kind='episode' AND series_key<>''"
+        " GROUP BY series_key,season,episode HAVING COUNT(*)>1;");
+    if(groups == nullptr)
+        return 0;
+    struct Group { std::string key; int season; int episode; int64_t keep; };
+    std::vector<Group> list;
+    while(groups->Next()) {
+        Group g;
+        g.key = groups->GetString(1);
+        g.season = groups->GetInt(2);
+        g.episode = groups->GetInt(3);
+        g.keep = groups->GetInt64(4);
+        list.push_back(std::move(g));
+    }
+    int removed = 0;
+    for(const auto& g : list) {
+        auto rows = m_db.Query(
+            "SELECT id FROM video_items WHERE kind='episode' AND series_key='"
+            + Escape(g.key) + "' AND season=" + std::to_string(g.season)
+            + " AND episode=" + std::to_string(g.episode)
+            + " AND id<>" + std::to_string(g.keep) + ";");
+        if(rows == nullptr)
+            continue;
+        std::vector<int64_t> drop;
+        while(rows->Next())
+            drop.push_back(rows->GetInt64(1));
+        for(int64_t id : drop) {
+            const std::string idText = std::to_string(id);
+            m_db.Execute("DELETE FROM video_progress WHERE item_id=" + idText + ";");
+            m_db.Execute("DELETE FROM video_watchlist WHERE item_id=" + idText + ";");
+            if(m_db.Execute("DELETE FROM video_items WHERE id=" + idText + ";"))
+                removed++;
+        }
+    }
+    if(removed > 0)
+        LINAS_INFO("影视库：清理 %d 条重复剧集（同剧同季同集保留最早一条）", removed);
+    return removed;
+}
+
 void CVideoStore::Facets(const std::string& kind,
                          const std::vector<std::string>* roots,
                          std::vector<std::string>& genres,
@@ -657,6 +721,61 @@ std::vector<CVideoStore::Item> CVideoStore::ListWatchlist(
         Item item;
         FillItem(*r, item);
         out.push_back(std::move(item));
+    }
+    return out;
+}
+
+bool CVideoStore::SetSeriesWatchlist(const std::string& user,
+                                     const std::string& seriesKey, bool add) {
+    if(user.empty() || seriesKey.empty())
+        return false;
+    m_db.Execute("DELETE FROM video_series_watchlist WHERE user='" + Escape(user)
+                 + "' AND series_key='" + Escape(seriesKey) + "';");
+    if(!add)
+        return true;
+    return m_db.Execute("INSERT INTO video_series_watchlist(user,series_key,added_at)"
+                        " VALUES('" + Escape(user) + "','" + Escape(seriesKey) + "',"
+                        + std::to_string(static_cast<int64_t>(std::time(nullptr))) + ");");
+}
+
+bool CVideoStore::IsSeriesWatchlisted(const std::string& user,
+                                      const std::string& seriesKey) {
+    auto r = m_db.Query("SELECT 1 FROM video_series_watchlist WHERE user='"
+                        + Escape(user) + "' AND series_key='" + Escape(seriesKey) + "';");
+    return r != nullptr && r->Next();
+}
+
+std::vector<CVideoStore::SeriesRow> CVideoStore::ListSeriesWatchlist(
+    const std::string& user, int limit, const std::vector<std::string>* roots) {
+    std::vector<SeriesRow> out;
+    if(limit <= 0 || limit > 500)
+        limit = 200;
+    std::string where = "kind='episode' AND series_key<>'' AND series_key IN"
+                        " (SELECT series_key FROM video_series_watchlist WHERE user='"
+                        + Escape(user) + "')";
+    where += RootFilter("root", roots);
+    auto r = m_db.Query(
+        "SELECT series_key,MIN(series_name),COUNT(*),COUNT(DISTINCT season),"
+        "       MAX(added_at),MAX(rating) FROM video_items WHERE " + where
+        + " GROUP BY series_key ORDER BY MAX(added_at) DESC LIMIT "
+        + std::to_string(limit) + ";");
+    if(r == nullptr)
+        return out;
+    while(r->Next()) {
+        SeriesRow row;
+        row.seriesKey = r->GetString(1);
+        row.seriesName = r->GetString(2);
+        row.episodeCount = r->GetInt64(3);
+        row.seasonCount = r->GetInt(4);
+        row.latestAdded = r->GetInt64(5);
+        row.rating = std::strtod(r->GetString(6).c_str(), nullptr);
+        auto p = m_db.Query("SELECT poster FROM video_items WHERE series_key='"
+                            + Escape(row.seriesKey) + "' AND poster<>'' AND kind='episode'"
+                            + RootFilter("root", roots)
+                            + " ORDER BY season,episode LIMIT 1;");
+        if(p != nullptr && p->Next())
+            row.poster = p->GetString(1);
+        out.push_back(std::move(row));
     }
     return out;
 }

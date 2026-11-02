@@ -42,6 +42,19 @@ std::string AbsPath(const std::string& path) {
     return ec ? fs::absolute(fs::path(path)).lexically_normal().string() : abs.string();
 }
 
+/** 样片/预告/花絮/广告：扫描时跳过（避免同片名重复与垃圾条目）。 */
+bool IsExtraOrAdName(const std::string& lower) {
+    static const char* const kMarkers[] = {
+        "sample", "trailer", "预告", "花絮", "featurette", "特典",
+        "ncop", "nced", "www.", "http://", "https://", "更多无水印",
+        "高清影视之家", "请访问", "公众号", "扫码", "广告"};
+    for(const char* marker : kMarkers) {
+        if(lower.find(marker) != std::string::npos)
+            return true;
+    }
+    return false;
+}
+
 std::string LowerName(const std::string& in) {
     std::string out = in;
     for(char& c : out)
@@ -437,9 +450,9 @@ bool CVideoLibrary::ScanNow() {
                         continue;
                     if(!IsVideoExtension(entry.path().extension().string()))
                         continue;
-                    // 跳过样片/花絮目录（Plex 同样忽略）
+                    // 跳过样片/预告/花絮/广告文件（Plex 同样忽略）
                     const std::string lower = LowerName(name);
-                    if(lower.find("sample") != std::string::npos)
+                    if(IsExtraOrAdName(lower))
                         continue;
                     bool inSampleDir = false;
                     for(const auto& part : entry.path()) {
@@ -591,8 +604,11 @@ void CVideoLibrary::OnScanFinished(std::vector<CVideoStore::Item> items, bool ok
     }
     // 扫描异常或存在未扫全的根 → 不清理（宁可残留过期条目，也不能把在盘上的数据删了）
     int removed = 0;
-    if(ok && failedRoots.empty())
+    int deduped = 0;
+    if(ok && failedRoots.empty()) {
         removed = m_store.RemoveMissing(seen);
+        deduped = m_store.DedupeEpisodes();
+    }
     else if(!ok || !failedRoots.empty()) {
         removed = m_store.RemoveMissing(seen, failedRoots);
         LINAS_WARN("影视库扫描未完整（%zu 个根未扫全/异常），相关条目已保留",
@@ -600,8 +616,8 @@ void CVideoLibrary::OnScanFinished(std::vector<CVideoStore::Item> items, bool ok
     }
     m_scanning = false;
     m_progress = 100;
-    LINAS_INFO("影视库扫描完成：%d 条入库（失败 %d），清理 %d 条已删除记录", added, failed,
-               removed);
+    LINAS_INFO("影视库扫描完成：%d 条入库（失败 %d），清理 %d 条已删除记录，%d 条重复集",
+               added, failed, removed, deduped);
     QueuePosters();
     // 新入库的片目自动补元数据；TMDB/Bangumi 未启用时 StartScrape 会直接拒绝，
     // 这里先判断一次，避免每次扫描都写一条“没有待刮削”的噪声。
@@ -1004,6 +1020,81 @@ void CVideoLibrary::ScrapeFinishItem(int64_t id, const ScrapeData& data,
     m_scrapeDone++;
     LINAS_INFO("刮削成功：id=%lld provider=%s title=%s", static_cast<long long>(id),
                data.provider.c_str(), data.title.c_str());
+}
+
+void CVideoLibrary::QueueEpisodeThumb(int64_t id) {
+    if(id <= 0)
+        return;
+    for(int64_t queued : m_thumbQueue) {
+        if(queued == id)
+            return;
+    }
+    m_thumbQueue.push_back(id);
+    if(!m_thumbRunning)
+        GenerateOneThumb();
+}
+
+namespace {
+
+/** 单集缩略图任务（ffmpeg 抽帧到 e-<id>.png，不覆盖刮削海报） */
+struct ThumbJob {
+    uv_work_t     req{};
+    CVideoLibrary* self = nullptr;
+    int64_t       id = 0;
+    std::string   path;
+    std::string   dst;
+    bool          ok = false;
+};
+
+} // namespace
+
+void CVideoLibrary::GenerateOneThumb() {
+    if(m_thumbQueue.empty()) {
+        m_thumbRunning = false;
+        return;
+    }
+    m_thumbRunning = true;
+    const int64_t id = m_thumbQueue.front();
+    m_thumbQueue.pop_front();
+    CVideoStore::Item item;
+    if(!m_store.Get(id, item) || item.kind != "episode") {
+        GenerateOneThumb();
+        return;
+    }
+    char name[64] = {0};
+    std::snprintf(name, sizeof(name), "e-%lld.png", static_cast<long long>(id));
+    const std::string dst = (fs::path(m_posterDir) / name).string();
+    std::error_code ec;
+    if(fs::exists(dst, ec)) {
+        GenerateOneThumb();
+        return;
+    }
+    auto job = new ThumbJob();
+    job->self = this;
+    job->req.data = job;
+    job->id = id;
+    job->path = item.path;
+    job->dst = dst;
+    uv_queue_work(m_app->Loop(), &job->req,
+        [](uv_work_t* req) {
+            ThumbJob* job = static_cast<ThumbJob*>(req->data);
+            try {
+                job->ok = CThumbnailer::GenerateWithDuration(job->path, job->dst, 480,
+                                                             nullptr, 10, 5000);
+            } catch(const std::exception& e) {
+                LINAS_WARN("单集缩略图生成失败 %s：%s", job->path.c_str(), e.what());
+                job->ok = false;
+            } catch(...) {
+                LINAS_WARN("单集缩略图生成失败 %s：未知异常", job->path.c_str());
+                job->ok = false;
+            }
+        },
+        [](uv_work_t* req, int) {
+            ThumbJob* job = static_cast<ThumbJob*>(req->data);
+            CVideoLibrary* self = job->self;
+            delete job;
+            self->GenerateOneThumb();
+        });
 }
 
 void CVideoLibrary::QueuePosters() {

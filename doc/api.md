@@ -205,8 +205,8 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | POST | `/api/videos/scrape` | 登录 | 在线刮削元数据 `{missingOnly?,limit?}`（provider 见 `[Metadata]`） |
 | POST | `/api/videos/scrape/item` | 登录 | 只刮削单个条目 `{id}`（详情页「刷新元数据」） |
 | GET | `/api/videos/scrape/status` | 登录 | `{enabled,provider,running,total,done,failed,lastError}` |
-| GET | `/api/videos/series?q=&limit=` | 登录 | 剧集汇总（季数/集数/封面色） |
-| GET | `/api/videos/series/<key>` | 登录 | 某剧全部集（按季/集排序，含本人进度）+ 剧级 `plot/genres/rating/year/nextEpisodeId` |
+| GET | `/api/videos/series?q=&limit=&genre=&year=&sort=` | 登录 | 剧集汇总（季数/集数/封面色/评分）；`sort=latest\|name_asc\|rating_desc\|episodes_desc` |
+| GET | `/api/videos/series/<key>` | 登录 | 某剧全部集（按季/集排序，含本人进度）+ 剧级 `plot/genres/rating/year/nextEpisodeId/watchlisted` |
 | GET | `/api/videos/series/poster?key=` | 登录 | 剧集封面 |
 | GET | `/api/videos/albums?by=album\|artist&limit=&root=` | 登录 | 音乐专辑/歌手汇总（曲目数、封面；可按路径过滤） |
 | GET | `/api/videos/recent?days=&limit=` | 登录 | 最近入库 |
@@ -215,8 +215,9 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | GET | `/api/videos/item?id=` | 登录 | 详情 + 本人进度 + 字幕列表 + **下一集**（`nextEpisodeId`/`nextEpisodeLabel`）+ `watchlisted` |
 | GET | `/api/videos/facets?kind=` | 登录 | 筛选分面 `{genres:[],years:[]}` |
 | GET | `/api/videos/discover?id=` | 登录 | TMDB 详情页扩展 `{cast:[],trailer?,similar:[]}`（按需查询） |
-| GET | `/api/videos/watchlist?limit=` | 登录 | 我的片单（含本人进度） |
-| POST | `/api/videos/watchlist` | 登录 | `{id,add}` 加入/移出片单 |
+| GET | `/api/videos/watchlist?limit=&kind=` | 登录 | 我的片单（含本人进度）；`kind=series` 返回剧集片单 |
+| POST | `/api/videos/watchlist` | 登录 | `{id,add}` 加入/移出条目；`{seriesKey,add}` 加入/移出剧集 |
+| GET | `/api/videos/episode-thumb?id=` | 登录 | 单集缩略图（首次返回剧集海报并异步抽帧，之后返回 `e-<id>.png`） |
 | GET | `/api/videos/poster?id=` | 登录 | 封面（抽帧生成或本地 poster.jpg） |
 | GET | `/api/videos/stream?id=` | 登录 | 原文件播放（支持 Range/206） |
 | GET | `/api/videos/transcode?id=&maxHeight=&vBitrate=&aBitrate=&start=` | 登录 | **在线转码**为 H.264/AAC 的 fMP4（分块流式）；无编码器时 501 |

@@ -216,9 +216,24 @@ std::string CleanVideoTitle(const std::string& raw) {
         if(text.compare(0, kOpen.size(), kOpen) == 0) {
             const size_t close = text.find(kClose);
             if(close != std::string::npos && close > kOpen.size()) {
-                std::string inner = text.substr(kOpen.size(), close - kOpen.size());
-                if(HasCjk(inner))
-                    return Trim(inner);
+                const std::string inner = text.substr(kOpen.size(), close - kOpen.size());
+                // 去掉书名号内的语言/版本标签：[国语]、【粤语】等
+                std::string cleaned;
+                size_t i = 0;
+                while(i < inner.size()) {
+                    if(inner[i] == '[') {
+                        const size_t e = inner.find(']', i + 1);
+                        if(e != std::string::npos) { i = e + 1; continue; }
+                    }
+                    if(inner.compare(i, 3, "【") == 0) {
+                        const size_t e = inner.find("】", i + 3);
+                        if(e != std::string::npos) { i = e + 3; continue; }
+                    }
+                    cleaned.push_back(inner[i]);
+                    ++i;
+                }
+                if(HasCjk(cleaned))
+                    return Trim(StripTrailingParens(cleaned));
             }
         }
     }
@@ -440,8 +455,9 @@ std::string StripSeriesSuffix(std::string text) {
     static const std::regex kMarketing(
         R"((?:[0-9]+周年纪念(?:版)?|周年纪念版|纪念版|全集|完整版|修复版|重制版|高清版|国语版|粤语版|双语版|收藏版)\s*$)",
         std::regex::icase);
+    // 注意：EP/E 标记前必须有分隔符或位于开头，否则 "Movie"/"The Office" 的结尾 e 会被误删
     static const std::regex kSeasonEp(
-        R"([\s._-]*(?:ep|e)\s*\d*$|第\s*\d+\s*(?:集|季|话|話|回|期)\s*$|[\s._-]*s\d{1,2}\s*$)",
+        R"((?:第\s*\d+\s*(?:集|季|话|話|回|期)|(?:^|[\s._-]+)(?:ep|e)\s*\d*|[\s._-]+s\d{1,2})\s*$)",
         std::regex::icase);
     // 紧贴文字的发布标记：迪迦奥特曼1080P → 迪迦奥特曼
     static const std::regex kAttachedRelease(
@@ -514,6 +530,150 @@ std::string DeriveSeriesName(const std::string& stem,
             return folder;
     }
     return CleanSeriesName(stem);
+}
+
+/**
+ * 同一目录里的特别篇/OVA/剧场版：文件名通常包含「剧名 + 副标题」。
+ * 例：`【组】【捷德奥特曼】【奥特胶囊导航01】…` → `捷德奥特曼 - 奥特胶囊导航01`
+ *     `【组】迪迦奥特曼OV：远古复苏的巨人1080P` → `迪迦奥特曼 - OV：远古复苏的巨人`
+ * 文件名里找不到剧名（如英文发行名）时保持原目录标题。
+ */
+std::string MovieVariantTitle(const std::string& folderRaw, const std::string& stem) {
+    std::string base = CleanVideoTitle(folderRaw);
+    base = StripSeriesSuffix(StripBracketGroups(base));
+    if(base.size() < 2)
+        return CleanVideoTitle(folderRaw);
+    const size_t found = stem.find(base);
+    if(found == std::string::npos)
+        return base;
+    size_t pos = found + base.size();
+    for(;;) {
+        if(pos >= stem.size())
+            break;
+        const char c = stem[pos];
+        if(c == ' ' || c == '.' || c == '_' || c == '-' || c == ']' || c == ')') {
+            ++pos;
+            continue;
+        }
+        // 多字节右括号按字符串比较（char 常量会截断，导致漏跳）
+        if(stem.compare(pos, 3, "】") == 0 || stem.compare(pos, 3, "）") == 0) {
+            pos += 3;
+            continue;
+        }
+        break;
+    }
+    std::string variant;
+    if(pos < stem.size()) {
+        std::string close;
+        size_t openLen = 1;
+        if(stem.compare(pos, 3, "【") == 0) {
+            close = "】";
+            openLen = 3;
+        } else if(stem.compare(pos, 3, "（") == 0) {
+            close = "）";
+            openLen = 3;
+        } else if(stem[pos] == '[') {
+            close = "]";
+        } else if(stem[pos] == '(') {
+            close = ")";
+        }
+        if(!close.empty()) {
+            const size_t end = stem.find(close, pos + openLen);
+            if(end != std::string::npos)
+                variant = stem.substr(pos + openLen, end - pos - openLen);
+        }
+        if(variant.empty()) {
+            size_t end = stem.size();
+            for(size_t k = pos; k < stem.size(); ++k) {
+                if(stem[k] == '[' || stem[k] == '(') {
+                    end = k;
+                    break;
+                }
+                if(stem.compare(k, 3, "【") == 0 || stem.compare(k, 3, "（") == 0) {
+                    end = k;
+                    break;
+                }
+            }
+            variant = stem.substr(pos, end - pos);
+        }
+    }
+    variant = Trim(StripSeriesSuffix(StripBracketGroups(CleanVideoTitle(variant))));
+    bool digitsOnly = !variant.empty();
+    for(char c : variant) {
+        if(!std::isdigit(static_cast<unsigned char>(c))) {
+            digitsOnly = false;
+            break;
+        }
+    }
+    if(variant.size() < 2 || digitsOnly || variant == base)
+        return base;
+    return base + " - " + variant;
+}
+
+/**
+ * 根目录下的多括号文件名：取有意义的 CJK 括号组拼接。
+ * `【组】【捷德奥特曼】【剧场版-心意相通吧!!】【2in1】【BDrip】【1080P】`
+ *   → `捷德奥特曼 - 剧场版-心意相通吧!!`
+ */
+std::string RootBracketTitle(const std::string& stem) {
+    auto lowerOf = [](const std::string& text) {
+        std::string out = text;
+        for(char& c : out)
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return out;
+    };
+    std::vector<std::string> parts;
+    size_t i = 0;
+    while(i < stem.size()) {
+        std::string close;
+        size_t openLen = 1;
+        if(stem[i] == '[') {
+            close = "]";
+        } else if(stem[i] == '(') {
+            close = ")";
+        } else if(stem.compare(i, 3, "【") == 0) {
+            close = "】";
+            openLen = 3;
+        } else if(stem.compare(i, 3, "（") == 0) {
+            close = "）";
+            openLen = 3;
+        } else {
+            ++i;
+            continue;
+        }
+        const size_t end = stem.find(close, i + openLen);
+        if(end == std::string::npos) {
+            i += openLen;
+            continue;
+        }
+        const std::string inner = stem.substr(i + openLen, end - i - openLen);
+        const std::string lower = lowerOf(inner);
+        const bool junk = lower.find("www") != std::string::npos
+            || lower.find("http") != std::string::npos
+            || inner.find("制作") != std::string::npos
+            || inner.find("字幕") != std::string::npos
+            || inner.find("发布") != std::string::npos
+            || lower.find("bdrip") != std::string::npos
+            || lower.find("web") != std::string::npos
+            || lower.find("1080p") != std::string::npos
+            || lower.find("2160p") != std::string::npos
+            || lower.find("hevc") != std::string::npos
+            || lower.find("flac") != std::string::npos
+            || lower.find("mkv") != std::string::npos
+            || lower.find("2in1") != std::string::npos;
+        if(!junk && HasCjk(inner)) {
+            const std::string text = Trim(inner);
+            if(!text.empty())
+                parts.push_back(text);
+        }
+        i = end + close.size();
+    }
+    if(parts.empty())
+        return std::string();
+    std::string out = parts[0];
+    for(size_t k = 1; k < parts.size(); ++k)
+        out += " - " + parts[k];
+    return out;
 }
 
 VideoInfo ParseVideoPath(const std::string& root, const std::string& fsPath) {
@@ -596,9 +756,24 @@ VideoInfo ParseVideoPath(const std::string& root, const std::string& fsPath) {
     }
 
     // ---- 电影 ----
-    // 常见布局：<片名目录>/<文件>；否则用文件名
+    // 常见布局：<片名目录>/<文件>；同目录的特别篇用文件名副标题区分
     std::string titleRaw = parts.empty() ? stem : parts.front();
-    info.title = CleanVideoTitle(titleRaw);
+    if(parts.empty()) {
+        // 只有以括号开头的多括号发行名才用 RootBracketTitle；
+        // 书名号/普通片名的清洗交给 CleanVideoTitle（避免把 [国语] 当片名）
+        const bool bracketStart = !stem.empty()
+            && (stem[0] == '[' || stem[0] == '('
+                || stem.compare(0, 3, "【") == 0 || stem.compare(0, 3, "（") == 0);
+        info.title = bracketStart ? RootBracketTitle(stem) : std::string();
+        if(info.title.empty())
+            info.title = CleanVideoTitle(stem);
+    } else {
+        info.title = MovieVariantTitle(titleRaw, stem);
+    }
+    if(info.title.empty())
+        info.title = CleanVideoTitle(titleRaw);
+    if(info.title.empty())
+        info.title = CleanVideoTitle(titleRaw);
     if(info.title.empty())
         info.title = Trim(titleRaw);
     const auto [pos, year] = FindYear(titleRaw);

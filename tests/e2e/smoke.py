@@ -3136,6 +3136,17 @@ def main():
             check(any(x.get("id") == wid for x in wl), "片单列表包含条目")
             check(http("POST", base + "/api/videos/watchlist", token=token,
                        data={"id": wid, "add": 0})[0] == 200, "移出片单")
+            if show:
+                skey = show["key"]
+                check(http("POST", base + "/api/videos/watchlist", token=token,
+                           data={"seriesKey": skey, "add": 1})[0] == 200,
+                      "加入剧集片单")
+                sw = json.loads(http("GET", base + "/api/videos/watchlist?kind=series",
+                                     token=token)[1])
+                check(any(x.get("key") == skey for x in sw), "剧集片单包含该剧")
+                check(http("POST", base + "/api/videos/watchlist", token=token,
+                           data={"seriesKey": skey, "add": 0})[0] == 200,
+                      "移出剧集片单")
 
         if episodes:
             first = episodes[0]
