@@ -59,6 +59,7 @@ public:
         int         seasonCount = 0;
         int64_t     latestAdded = 0;
         std::string poster;
+        double      rating = 0.0;
     };
 
     bool Open(const DbConfig& config);
@@ -84,9 +85,11 @@ public:
                            const std::string& artist = std::string(),
                            const std::vector<std::string>* roots = nullptr,
                            const std::string& genre = std::string(), int year = 0);
-    /** 剧集汇总（每个 series_key 一条） */
+    /** 剧集汇总（每个 series_key 一条）；sort: latest|name_asc|rating_desc|episodes_desc */
     std::vector<SeriesRow> ListSeries(const std::string& q, int limit,
-                                      const std::vector<std::string>* roots = nullptr);
+                                      const std::vector<std::string>* roots = nullptr,
+                                      const std::string& genre = std::string(),
+                                      int year = 0, const std::string& sort = std::string());
     /** 某剧的全部集（按季、集排序） */
     std::vector<Item> ListEpisodes(const std::string& seriesKey,
                                    const std::vector<std::string>* roots = nullptr);
@@ -117,11 +120,18 @@ public:
     void Facets(const std::string& kind, const std::vector<std::string>* roots,
                 std::vector<std::string>& genres, std::vector<int>& years);
 
+    /** 删除同一剧集同一季/集的重复条目（保留最早入库的一条），返回删除数 */
+    int DedupeEpisodes();
+
     /*---------- 片单 ----------*/
     bool SetWatchlist(const std::string& user, int64_t itemId, bool add);
     bool IsWatchlisted(const std::string& user, int64_t itemId);
     std::vector<Item> ListWatchlist(const std::string& user, int limit,
                                     const std::vector<std::string>* roots = nullptr);
+    bool SetSeriesWatchlist(const std::string& user, const std::string& seriesKey, bool add);
+    bool IsSeriesWatchlisted(const std::string& user, const std::string& seriesKey);
+    std::vector<SeriesRow> ListSeriesWatchlist(const std::string& user, int limit,
+                                               const std::vector<std::string>* roots = nullptr);
 
     bool SetProgress(int64_t itemId, const std::string& user, int64_t positionMs,
                      int64_t durationMs, bool watched);

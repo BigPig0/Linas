@@ -1785,6 +1785,11 @@ function videoPosterUrl(item) {
     : '';
 }
 
+function videoEpisodeThumbUrl(id) {
+  return `/api/videos/episode-thumb?id=${id}` +
+    `&ticket=${encodeURIComponent(state.ticket || '')}&r=${Date.now()}`;
+}
+
 function videoSeriesPosterUrl(key) {
   return `/api/videos/series/poster?key=${encodeURIComponent(key)}` +
     `&ticket=${encodeURIComponent(state.ticket || '')}`;
@@ -2053,6 +2058,7 @@ async function openSeriesDetail(key) {
           `<p class="vdetail-plot">${esc(data.plot || '暂无简介')}</p>` +
           '<div class="vdetail-actions">' +
             `<button id="vsNext" type="button" class="primary">▶ 播放 ${esc(next.episodeLabel || '')}</button>` +
+            `<button id="vsWatch" type="button">${data.watchlisted ? '移出片单' : '+ 剧集片单'}</button>` +
             '<button id="vsRefresh" type="button">刷新元数据</button>' +
             '<button id="vsClose" type="button">关闭</button>' +
           '</div>' +
@@ -2071,6 +2077,17 @@ async function openSeriesDetail(key) {
   dlg.querySelector('#vsClose').onclick = close;
   dlg.onclick = (e) => { if(e.target === dlg) close(); };
   dlg.querySelector('#vsNext').onclick = () => { close(); openVideoPlayer(next.id); };
+  let seriesWatch = !!data.watchlisted;
+  dlg.querySelector('#vsWatch').onclick = async () => {
+    try {
+      await api('/api/videos/watchlist', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ seriesKey: key, add: seriesWatch ? 0 : 1 }) });
+      seriesWatch = !seriesWatch;
+      dlg.querySelector('#vsWatch').textContent = seriesWatch ? '移出片单' : '+ 剧集片单';
+      notify(seriesWatch ? '已加入剧集片单' : '已移出剧集片单');
+    } catch (e) { notify('片单操作失败：' + e); }
+  };
   dlg.querySelector('#vsRefresh').onclick = async () => {
     try {
       await api('/api/videos/scrape/item', { method: 'POST',
@@ -2084,7 +2101,7 @@ async function openSeriesDetail(key) {
     const box = dlg.querySelector('#vsEpisodes');
     box.innerHTML = list.map(ep => {
       const pct = videoPct(ep);
-      const thumb = ep.hasPoster ? videoPosterUrl(ep) : '';
+      const thumb = videoEpisodeThumbUrl(ep.id);
       return `<div class="ep-row" data-ep="${ep.id}">` +
         (thumb ? `<img class="ep-thumb" src="${thumb}" loading="lazy" alt="">`
                : '<div class="ep-thumb noimg">无图</div>') +
@@ -2194,7 +2211,7 @@ async function videoFacets(kind) {
 }
 
 function videoFilterBar(facets, kind) {
-  const showFacets = kind !== 'series';
+  const showFacets = true;      // 电影与剧集都支持类型/年份（剧集按集过滤）
   return '<div class="toolbar files-bar vfilter">' +
     '<label>排序：<select id="vSort">' +
       [['mtime_desc', '最近更新'], ['added_desc', '最近添加'], ['rating_desc', '评分'],
@@ -2261,14 +2278,16 @@ async function loadMovieGrid(body, append) {
 
 async function loadSeriesGrid(body) {
   let rows = [];
-  try {
-    rows = await (await api('/api/videos/series?q=' + encodeURIComponent(videoState.q || '') +
-      (videoState.rootPath ? '&root=' + encodeURIComponent(videoState.rootPath) : ''))).json();
-  } catch (e) { body.querySelector('#vGrid').innerHTML = '<p class="error">加载失败：' + e + '</p>'; return; }
-  if(videoState.sort === 'name_asc')
-    rows.sort((a, b) => String(a.name).localeCompare(String(b.name), 'zh-CN'));
-  else if(videoState.sort === 'rating_desc')
-    rows.sort((a, b) => (b.rating || 0) - (a.rating || 0));
+  const sortMap = { mtime_desc: 'latest', added_desc: 'latest', rating_desc: 'rating_desc',
+                    name_asc: 'name_asc' };
+  const sortParam = sortMap[videoState.sort] || '';
+  let url = '/api/videos/series?q=' + encodeURIComponent(videoState.q || '') +
+    '&sort=' + encodeURIComponent(sortParam);
+  if(videoState.genre) url += '&genre=' + encodeURIComponent(videoState.genre);
+  if(videoState.year) url += '&year=' + String(videoState.year);
+  if(videoState.rootPath) url += '&root=' + encodeURIComponent(videoState.rootPath);
+  try { rows = await (await api(url)).json(); }
+  catch (e) { body.querySelector('#vGrid').innerHTML = '<p class="error">加载失败：' + e + '</p>'; return; }
   const grid = body.querySelector('#vGrid');
   grid.innerHTML = rows.length
     ? '<div class="vgrid">' + rows.map(seriesCard).join('') + '</div>'
@@ -2285,6 +2304,7 @@ async function renderHome(body) {
     { title: '最近添加', view: 'recent', url: '/api/videos/recent?days=30&limit=20', play: false },
     { title: '最近播放', view: 'played', url: '/api/videos/played?limit=20', play: true },
     { title: '我的片单', view: 'watchlist', url: '/api/videos/watchlist?limit=20', play: false },
+    { title: '剧集片单', view: '', url: '/api/videos/watchlist?kind=series&limit=20', series: true },
     { title: '电影', view: 'movie', url: '/api/videos?kind=movie&sort=mtime_desc&limit=18', play: false },
     { title: '剧集', view: 'series', url: '/api/videos/series?limit=18', play: false, series: true }
   ];
