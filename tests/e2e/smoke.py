@@ -4512,6 +4512,47 @@ def main():
             check(http("POST", base + "/api/mounts/delete", token=token,
                        data={"mount": mid, "path": "/copy.txt"})[0] == 200,
                   "本地挂载删除")
+            # 大文件复制走临时文件 + WriteFile（内存不随文件大小增长）
+            check(http("POST", base + "/api/mounts/copy", token=token,
+                       data={"mount": mid, "from": "/big.bin",
+                             "to": "/big_copy.bin"})[0] == 201,
+                  "本地挂载复制 6MB")
+            check(http("GET", base + "/api/mounts/download?mount=%d&path=/big_copy.bin"
+                       % mid, token=token, raw=True)[1] == big_stream,
+                  "本地挂载复制 6MB 内容一致")
+            # 目录复制/移动（含子目录）
+            check(http("POST", base + "/api/mounts/mkdir", token=token,
+                       data={"mount": mid, "path": "/newdir/sub"})[0] == 201,
+                  "目录复制准备子目录")
+            check(http("PUT", base + "/api/mounts/upload?mount=%d&path=/newdir/a.txt" % mid,
+                       data=b"dir-a", token=token,
+                       headers={"Content-Type": "application/octet-stream"})[0] == 201,
+                  "目录复制准备文件 a")
+            check(http("PUT", base + "/api/mounts/upload?mount=%d&path=/newdir/sub/b.txt"
+                       % mid, data=b"dir-b", token=token,
+                       headers={"Content-Type": "application/octet-stream"})[0] == 201,
+                  "目录复制准备文件 b")
+            check(http("POST", base + "/api/mounts/copy", token=token,
+                       data={"mount": mid, "from": "/newdir",
+                             "to": "/newdir_copy"})[0] == 201,
+                  "目录复制")
+            check(http("GET", base + "/api/mounts/download?mount=%d&path=/newdir_copy/a.txt"
+                       % mid, token=token, raw=True)[1] == b"dir-a",
+                  "目录复制文件 a 内容一致")
+            check(http("GET", base + "/api/mounts/download?mount=%d&path=/newdir_copy/sub/b.txt"
+                       % mid, token=token, raw=True)[1] == b"dir-b",
+                  "目录复制子目录文件 b 内容一致")
+            check(http("POST", base + "/api/mounts/copy", token=token,
+                       data={"mount": mid, "from": "/newdir",
+                             "to": "/newdir/inside"})[0] == 400,
+                  "禁止复制到自身子目录")
+            check(http("POST", base + "/api/mounts/copy", token=token,
+                       data={"mount": mid, "from": "/newdir_copy",
+                             "to": "/newdir_moved", "move": 1})[0] == 201,
+                  "目录移动")
+            check(http("GET", base + "/api/mounts/list?mount=%d&path=/" % mid,
+                       token=token)[1].find("newdir_copy") == -1,
+                  "目录移动后源已删除")
             check(http("GET", base + "/api/mounts/list?mount=%d&path=/../" % mid,
                        token=token)[0] in (400, 404), "挂载路径越界被拒")
 
@@ -4610,9 +4651,11 @@ def main():
                       "大文件离线下载完成（%s）"
                       % (big_task["status"] if big_task else "none"))
                 check(big_task is not None
-                      and big_task["downloaded"] == len(file_srv.big),
-                      "离线下载进度记录完整（%s）"
-                      % (big_task["downloaded"] if big_task else "none"))
+                      and big_task["downloaded"] == len(file_srv.big)
+                      and big_task["total"] == len(file_srv.big),
+                      "离线下载进度记录完整（%s/%s）"
+                      % (big_task["downloaded"] if big_task else "none",
+                         big_task["total"] if big_task else "none"))
                 check(http("GET", base + "/api/mounts/download?mount=%d&path=/offline_big.bin"
                            % local_mount["id"], token=token, raw=True)[1] == file_srv.big,
                       "大文件离线下载内容正确")
@@ -4709,6 +4752,13 @@ def main():
                 check(http("GET", base + "/api/mounts/download?mount=%d&path=/ftp_big.bin"
                            % fwid, token=token, raw=True)[1] == ftp_big,
                       "FTP 流式上传回读一致")
+                check(http("POST", base + "/api/mounts/copy", token=token,
+                           data={"mount": fwid, "from": "/ftp_big.bin",
+                                 "to": "/ftp_copy.bin"})[0] == 201,
+                      "FTP 挂载复制 6MB（流式下载到临时文件）")
+                check(http("GET", base + "/api/mounts/download?mount=%d&path=/ftp_copy.bin"
+                           % fwid, token=token, raw=True)[1] == ftp_big,
+                      "FTP 挂载复制内容一致")
 
         # 阿里云盘驱动（OpenAPI 模拟，验证云盘集成主链路）
         aliyun_mock = MockAliyunDrive().start()
@@ -5112,6 +5162,13 @@ def main():
             check(http("GET", base + "/api/mounts/download?mount=%d&path=/sftp_big.bin"
                        % sid, token=token, raw=True)[1] == sftp_big,
                   "SFTP 流式上传回读一致")
+            check(http("POST", base + "/api/mounts/copy", token=token,
+                       data={"mount": sid, "from": "/sftp_big.bin",
+                             "to": "/sftp_copy.bin"})[0] == 201,
+                  "SFTP 挂载复制 6MB")
+            check(http("GET", base + "/api/mounts/download?mount=%d&path=/sftp_copy.bin"
+                       % sid, token=token, raw=True)[1] == sftp_big,
+                  "SFTP 挂载复制内容一致")
             check(http("POST", base + "/api/mounts/mkdir", token=token,
                        data={"mount": sid, "path": "/sftpdir"})[0] == 201,
                   "SFTP 建目录")
@@ -5154,6 +5211,13 @@ def main():
             check(http("GET", base + "/api/mounts/download?mount=%d&path=/smb_big.bin"
                        % sid, token=token, raw=True)[1] == smb_big,
                   "SMB 流式上传回读一致")
+            check(http("POST", base + "/api/mounts/copy", token=token,
+                       data={"mount": sid, "from": "/smb_big.bin",
+                             "to": "/smb_copy.bin"})[0] == 201,
+                  "SMB 挂载复制 6MB")
+            check(http("GET", base + "/api/mounts/download?mount=%d&path=/smb_copy.bin"
+                       % sid, token=token, raw=True)[1] == smb_big,
+                  "SMB 挂载复制内容一致")
             check(http("POST", base + "/api/mounts/mkdir", token=token,
                        data={"mount": sid, "path": "/smbdir"})[0] == 201,
                   "SMB 建目录")
@@ -5203,6 +5267,13 @@ def main():
                 check(http("GET", base + "/api/mounts/download?mount=%d&path=/s3_big.bin"
                            % sid, token=token, raw=True)[1] == s3_big,
                       "S3 流式上传回读一致")
+                check(http("POST", base + "/api/mounts/copy", token=token,
+                           data={"mount": sid, "from": "/s3_big.bin",
+                                 "to": "/s3_copy.bin"})[0] == 201,
+                      "S3 挂载复制 6MB（分块读 + 流式写）")
+                check(http("GET", base + "/api/mounts/download?mount=%d&path=/s3_copy.bin"
+                           % sid, token=token, raw=True)[1] == s3_big,
+                      "S3 挂载复制内容一致")
                 check(http("POST", base + "/api/mounts/mkdir", token=token,
                            data={"mount": sid, "path": "/newdir"})[0] == 201,
                       "S3 建目录")

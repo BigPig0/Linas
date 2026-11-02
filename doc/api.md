@@ -93,7 +93,7 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | POST | `/api/mounts/mkdir` | 登录（需读写） | `{mount,path}` |
 | POST | `/api/mounts/rename` | 登录（需读写） | `{mount,path,newName}` |
 | POST | `/api/mounts/delete` | 登录（需读写） | `{mount,path}` |
-| POST | `/api/mounts/copy` | 登录（需读写） | `{mount,from,to,fromMount?,toMount?,move?}`（同/跨挂载，≤1GB） |
+| POST | `/api/mounts/copy` | 登录（需读写） | `{mount,from,to,fromMount?,toMount?,move?}`（同/跨挂载，文件/目录，单文件≤4GB） |
 | POST | `/api/mounts/links` | 登录 | 创建免登录分享 `{mount,path,password,expireSec,maxDownloads}` → `{token,url}` |
 | GET | `/api/mounts/links` | 登录 | 分享链接列表（管理员看全部，普通用户看自己创建的） |
 | DELETE | `/api/mounts/links?token=` | 登录 | 删除分享链接（创建者或管理员） |

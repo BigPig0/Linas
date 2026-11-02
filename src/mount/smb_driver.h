@@ -35,6 +35,8 @@ public:
     void Write(const std::string& path, const std::string& data, OpCb cb) override;
     void WriteFile(const std::string& path, const std::string& filePath,
                    uint64_t size, OpCb cb) override;
+    bool ReadToFile(const std::string& path, const std::string& filePath,
+                    ProgressCb progress, OpCb cb) override;
     bool SupportsFileWrite() const override { return true; }
     void Mkdir(const std::string& path, OpCb cb) override;
     void Remove(const std::string& path, OpCb cb) override;

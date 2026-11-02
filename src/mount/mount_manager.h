@@ -112,7 +112,27 @@ private:
     void MaybeRunTask();
     void UpdateTaskStatus(int id, const std::string& status, uint64_t downloaded,
                           const std::string& error);
-    void UpdateTaskProgress(int id, uint64_t downloaded);
+    void UpdateTaskProgress(int id, uint64_t downloaded, uint64_t total);
+    /** 清理 24 小时前遗留的传输临时文件（进程崩溃残留） */
+    void SweepTempFiles();
+
+    /*---------- 复制/移动（文件与目录，流式经临时文件） ----------*/
+    using OpDone = std::function<void(bool, const std::string&)>;
+    void CopyEntry(const std::shared_ptr<IMountDriver>& src,
+                   const std::shared_ptr<IMountDriver>& dst,
+                   const std::string& srcPath, const std::string& dstPath, int depth,
+                   OpDone cb);
+    void CopyFileEntry(const std::shared_ptr<IMountDriver>& src,
+                       const std::shared_ptr<IMountDriver>& dst,
+                       const std::string& srcPath, const std::string& dstPath,
+                       uint64_t size, OpDone cb);
+    void ReadToTemp(const std::shared_ptr<IMountDriver>& src,
+                    const std::string& srcPath, uint64_t size, const std::string& tmp,
+                    OpDone cb);
+    void EnsureDir(const std::shared_ptr<IMountDriver>& dst, const std::string& path,
+                   OpDone cb);
+    void RemoveTree(const std::shared_ptr<IMountDriver>& src, const std::string& path,
+                    int depth, OpDone cb);
 
     CApplication* m_app = nullptr;
     CDatabase     m_db;

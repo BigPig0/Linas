@@ -55,6 +55,20 @@ public:
     /** 读取 [offset, offset+length) 区间（length 上限由调用方控制） */
     virtual void ReadRange(const std::string& path, uint64_t offset, uint64_t length,
                            DataCb cb) = 0;
+    using ProgressCb = std::function<void(uint64_t done, uint64_t total)>;
+    /**
+     * 可选：把整个文件流式下载到本地文件（大文件复制用）。
+     * 返回 true 表示已接管（异步完成后调用 cb）；返回 false 表示未实现，
+     * 调用方应回落到 Stat + 分块 ReadRange。
+     */
+    virtual bool ReadToFile(const std::string& path, const std::string& filePath,
+                            ProgressCb progress, OpCb cb) {
+        (void)path;
+        (void)filePath;
+        (void)progress;
+        (void)cb;
+        return false;
+    }
     /** 覆盖/新建文件 */
     virtual void Write(const std::string& path, const std::string& data, OpCb cb) = 0;
     /**
