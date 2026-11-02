@@ -1023,6 +1023,13 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
     → 片名 + 年份（剔除分辨率/编码/语言/发布组标记，`Top176` 这类榜单前缀）。
   - 剧集：`生活大爆炸/第1季/生活大爆炸第1季第10集.mkv`、`Show/Season 01/S01E02.mkv`、
     `Show/第2季/第03集.mkv`、`Show/EP07.mkv` → 剧名（去 `EP` 后缀）+ 季 + 集，统一显示 `SxxExx`。
+  - **中文/合集目录**：支持 `[08]`、`【11】`、`第64集/话/回/期`、`SE01.02`、`SE01` 季目录；
+    `霹雳...Ⅱ05.rmvb` 这类「目录名+集号」用父目录回显识别。
+  - **剧名清洗**：优先取文件名里集号之前的部分（`[WEBHD]海尔兄弟20周年纪念版第064集`
+    → `海尔兄弟`，`Tom.and.Jerry.EP01` → `Tom and Jerry`），否则用目录名并去掉括号组
+    （`迪迦奥特曼（国日双语）（52集全）1080P` → `迪迦奥特曼`）、平台前缀（BBC/CCTV）、
+    宣传后缀（20周年纪念版/全集/完整版）与词尾发布标记。
+  - **电影不误判**：`[2020]` 年份、`1080P/2160P` 分辨率、`流浪地球2` 这类续集数字仍按电影。
   - 跳过 `sample`/`Samples` 目录与文件名（与 Plex 一致）。
 - **元数据**：本地 `movie.nfo` / `tvshow.nfo` / `<影片>.nfo`（Kodi XML：title/plot/year/genre/
   rating/poster）；封面优先本地 `poster.jpg|folder.jpg|<name>-poster.jpg`，缺失时用 ffmpeg
@@ -1702,6 +1709,10 @@ cmake --build build/Linas      # 不加 -j
   - SMB 用 `SmbShareInfo::hiddenNames` 隐藏回收站、`hiddenPrefixes` 隐藏
     `.linas-part-*` 暂存文件，`SmbResolvePath` 拒绝共享内任意软链；
   - e2e 已覆盖四协议（SMB/SFTP 依赖 impacket/paramiko，缺失时自动跳过）。
+- **刮削可靠性**：TMDB 搜索结果按「标题（含 original_title/name）+ 年份」打分择优
+  （阈值 75，目录名包含候选名 85），不再盲取第一条；中文标题不强制带 year；
+  单次 List 上限 500 → 队列分页遍历；请求 60 秒看门狗防止回调丢失永久卡住队列；
+  刮削客户端加载系统 CA 并处理 TLS 1.3 NewSessionTicket。
 - **外部元数据出站代理 v1**：`[Metadata] proxy=auto|direct|env|http://...`，
   默认本机 `127.0.0.1:7890`；uvnetplus 支持 HTTP 绝对 URI、HTTPS CONNECT、Basic
   认证、代理超时与 `auto` 直连回退（显式代理不回退）；已接入 TMDB/Bangumi 搜索、
