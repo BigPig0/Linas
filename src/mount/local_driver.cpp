@@ -181,6 +181,29 @@ void CLocalMountDriver::WriteFile(const std::string& path,
     cb(true, "");
 }
 
+bool CLocalMountDriver::ReadToFile(const std::string& path,
+                                   const std::string& filePath, ProgressCb progress,
+                                   OpCb cb) {
+    const std::string src = FsPath(path);
+    if(src.empty()) {
+        cb(false, "路径非法");
+        return true;
+    }
+    std::error_code ec;
+    fs::copy_file(src, filePath, fs::copy_options::overwrite_existing, ec);
+    if(ec) {
+        cb(false, "复制到临时文件失败");
+        return true;
+    }
+    if(progress) {
+        std::error_code sizeEc;
+        const uint64_t size = fs::file_size(filePath, sizeEc);
+        progress(sizeEc ? 0 : size, sizeEc ? 0 : size);
+    }
+    cb(true, "");
+    return true;
+}
+
 void CLocalMountDriver::Mkdir(const std::string& path, OpCb cb) {
     const std::string target = FsPath(path);
     if(target.empty()) {

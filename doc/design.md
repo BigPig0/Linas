@@ -864,7 +864,10 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   （local root / webdav url+账号+子目录 / ftp host+port+账号+FTPS）。
 - **分享链接**：挂载文件可创建免登录链接（`/s/m/<token>`），支持密码、过期时间、
   最大下载次数；创建者或管理员可删除；下载走与登录接口相同的 Range 分块泵。
-- **跨挂载复制/移动**：读源→写目标→（移动时）删源，≤1GB；UI 支持「挂载ID:路径」。
+- **复制/移动**：文件与目录都支持（同挂载/跨挂载）。单个文件走
+  「源驱动 `ReadToFile` 流式落临时文件 → 目标驱动 `WriteFile`」，内存不随文件大小
+  增长（≤4GB）；目录递归建目录/复制/删除，层级上限 64，遇错停止并返回具体路径；
+  移动在目标写成功后删除源（目录自底向上）。禁止复制到自身子目录；UI 支持「挂载ID:路径」。
 - **离线下载任务**：`mount_tasks`（queued/running/done/failed/cancelled）；模块每 2 秒
   取一条 queued，HTTP(S) GET（跟随重定向，响应体经 uvnetplus `bodySink` 流式落临时文件，
   不整包驻留内存）→ 驱动 `WriteFile`（≤4GB），进度每 4MB/1 秒回写 `downloaded`；
@@ -882,7 +885,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
     不再回调（大文件上传停在 256KB；云盘在凭证响应回调里嵌套发起 PUT 时
     更容易命中）。现在回调内已开始发送（`CHttpRequest::Started()`）时不再
     自动 End，嵌套/非嵌套的流式上传都正常，无需再把上传任务化。
-- **限制**：单文件上传 ≤4GB、复制/移动 ≤1GB；目录复制暂未实现；
+- **限制**：单文件上传/复制/移动 ≤4GB；
   云盘驱动支持阿里云盘、OneDrive、Google Drive、百度网盘；另支持 WebDAV/FTP/SFTP/SMB 与 S3 对象存储挂载。
 - **私有目录保护**：`<根>/.users` 私有空间在 FTP/WebDAV/SFTP/SMB 等共享协议中
   统一隐藏并拒绝访问（只经网盘/相册 API 暴露）。

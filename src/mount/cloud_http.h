@@ -40,14 +40,16 @@ public:
                      HeaderCb headerCb = {}, uint64_t offset = 0,
                      uint64_t length = 0);
 
-    /** 下载进度（已接收字节数） */
-    using ProgressCb = std::function<void(uint64_t downloaded)>;
+    /** 下载进度（已接收 / 总大小；总大小未知时为 0） */
+    using ProgressCb = std::function<void(uint64_t downloaded, uint64_t total)>;
 
     /**
      * 流式下载到本地文件：响应体不整包缓冲，边收边写（最多 4GB-1）。
-     * 失败时不会自动删除已写入的部分文件，由调用方清理。
+     * headers 可带 Range / 认证等；失败时不会自动删除已写入的部分文件，
+     * 由调用方清理。
      */
     void DownloadToFile(const std::string& url, const std::string& filePath,
+                        const std::map<std::string, std::string>& headers,
                         ProgressCb progress, Cb cb);
 
     /**

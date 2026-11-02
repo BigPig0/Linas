@@ -238,15 +238,15 @@ roots=/path/to/videos/audios
 | 夸克网盘 | Cookie（__pus/__puus 等）+ 可选 rootParentId；列表/下载/上传/建目录/改名/移动/删除 |
 | 115 网盘 | 开放平台 access_token（+ 可选 refresh_token 自动续期）+ 可选 rootParentId；列表/下载/上传(秒传/OSS)/建目录/改名/移动/删除 |
 
-- 操作：浏览、下载（Range）、上传、新建目录、重命名、删除、同挂载内复制（≤1GB）、
-  跨挂载复制/移动、离线下载（HTTP/HTTPS，≤4GB）与免登录分享链接。
+- 操作：浏览、下载（Range）、上传、新建目录、重命名、删除、同/跨挂载复制与移动
+  （文件/目录）、离线下载（HTTP/HTTPS，≤4GB）与免登录分享链接。
 - 每个挂载可设为**只读**；管理接口仅管理员，浏览/传输任意登录用户。
 - 阿里云盘使用官方 OpenAPI；`apiBase` 可改为镜像地址（默认 `https://openapi.alipan.com`）。
 - OneDrive 使用 Microsoft Graph（`/me/drive`，可指定 `driveId`）；`apiBase`/`oauthBase`
   可指向代理或测试服务。
 - 限制：全部内置驱动（本地/WebDAV/FTP/SFTP/SMB/S3/123pan/115/夸克/
   阿里云盘/OneDrive/Google Drive/百度）均支持 ≤4GB 流式上传（分块 PUT/multipart/STOR）；
-  复制 ≤1GB。
+  单文件复制/移动 ≤4GB（目录按单文件计）。
 
 ## 六·八、外部图库（管理员登记 + 按用户授权）
 

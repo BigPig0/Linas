@@ -105,6 +105,28 @@ TEST_CASE(Mount_FileHashAndRange) {
     fs::remove_all(root);
 }
 
+TEST_CASE(Mount_LocalDriver_ReadToFile) {
+    const std::string root = MakeMountDir("readtofile");
+    const std::string payload = std::string(400000, 'r');
+    WriteText(root + "/src.bin", payload);
+
+    CLocalMountDriver driver(root);
+    bool ok = false;
+    uint64_t done = 0, total = 0;
+    const std::string dst = root + "/dst.bin";
+    CHECK(driver.ReadToFile("/src.bin", dst,
+        [&](uint64_t d, uint64_t t) { done = d; total = t; },
+        [&](bool good, const std::string&) { ok = good; }));
+    CHECK(ok);
+    CHECK_EQ(done, static_cast<uint64_t>(payload.size()));
+    CHECK_EQ(total, static_cast<uint64_t>(payload.size()));
+    std::ifstream in(dst, std::ios::binary);
+    const std::string got((std::istreambuf_iterator<char>(in)),
+                          std::istreambuf_iterator<char>());
+    CHECK(got == payload);
+    fs::remove_all(root);
+}
+
 TEST_CASE(Mount_DriverConfigParse) {
     std::map<std::string, std::string> cfg;
     std::string error;

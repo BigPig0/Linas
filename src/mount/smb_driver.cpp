@@ -305,6 +305,47 @@ void CSmbMountDriver::WriteFile(const std::string& path, const std::string& file
     }, [cb](const std::string& error) { cb(false, error); });
 }
 
+bool CSmbMountDriver::ReadToFile(const std::string& path,
+                                 const std::string& filePath, ProgressCb progress,
+                                 OpCb cb) {
+    const std::string remote = Remote(path);
+    if(remote.empty()) {
+        cb(false, "路径非法");
+        return true;
+    }
+    auto out = std::make_shared<std::ofstream>(filePath,
+                                               std::ios::binary | std::ios::trunc);
+    if(!*out) {
+        cb(false, "无法创建本地文件");
+        return true;
+    }
+    auto self = shared_from_this();
+    Submit([self, remote, out, progress, cb]() {
+        auto written = std::make_shared<uint64_t>(0);
+        self->m_client->Download(self->m_share, remote,
+            [out, written, progress](uint64_t, const char* buf, size_t len) {
+            out->write(buf, static_cast<std::streamsize>(len));
+            *written += len;
+            if(progress)
+                progress(*written, 0);
+        },
+            [self, out, written, progress, cb](uvNetPlus::Smb::CSmbClient&, bool ok,
+                                               uint64_t total, std::string_view err) {
+            out->close();
+            if(!ok) {
+                cb(false, err.empty() ? "下载失败" : std::string(err));
+                self->Finish();
+                return;
+            }
+            if(progress)
+                progress(total ? total : *written, total ? total : *written);
+            cb(true, "");
+            self->Finish();
+        });
+    }, [cb](const std::string& error) { cb(false, error); });
+    return true;
+}
+
 void CSmbMountDriver::Mkdir(const std::string& path, OpCb cb) {
     const std::string remote = Remote(path);
     if(remote.empty()) {

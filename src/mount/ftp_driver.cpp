@@ -1,6 +1,7 @@
 #include "ftp_driver.h"
 
 #include <algorithm>
+#include <filesystem>
 #include <map>
 
 #include "i_ftp.h"
@@ -210,6 +211,29 @@ void CFtpMountDriver::WriteFile(const std::string& path, const std::string& file
             cb(true, "");
         });
     }, [cb](bool, const std::string& err) { cb(false, err); });
+}
+
+bool CFtpMountDriver::ReadToFile(const std::string& path,
+                                 const std::string& filePath, ProgressCb progress,
+                                 OpCb cb) {
+    const std::string remote = RemotePath(path);
+    if(remote.empty()) {
+        cb(false, "路径非法");
+        return true;
+    }
+    WithConn([remote, filePath, progress, cb](uvNetPlus::Ftp::CFtpConnect& conn) {
+        conn.DownloadFile(remote, filePath,
+            [filePath, progress, cb](uvNetPlus::Ftp::CFtpConnect& c) {
+            c.Close();
+            if(progress) {
+                std::error_code ec;
+                const uint64_t size = std::filesystem::file_size(filePath, ec);
+                progress(ec ? 0 : size, ec ? 0 : size);
+            }
+            cb(true, "");
+        });
+    }, [cb](bool, const std::string& err) { cb(false, err); });
+    return true;
 }
 
 void CFtpMountDriver::Mkdir(const std::string& path, OpCb cb) {

@@ -1,7 +1,9 @@
 #include "mount_manager.h"
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
+#include <fstream>
 
 #include "application.h"
 #include "config.h"
@@ -47,6 +49,7 @@ bool CMountManager::Init(CApplication& app) {
         LINAS_ERROR("存储挂载初始化失败");
         return false;
     }
+    SweepTempFiles();
     LINAS_INFO("存储挂载模块就绪：%zu 个挂载", ListMounts().size());
     m_taskTimer = app.Scheduler().Every(2000, [this]() { MaybeRunTask(); });
     return true;
@@ -350,66 +353,6 @@ void CMountManager::TestMount(int id, std::function<void(bool, const std::string
     });
 }
 
-void CMountManager::Transfer(int srcMountId, const std::string& from,
-                             int dstMountId, const std::string& to, bool move,
-                             std::function<void(bool, const std::string&)> cb) {
-    MountInfo srcMount, dstMount;
-    std::string srcPath, dstPath, error;
-    if(!Resolve(srcMountId, from, srcMount, srcPath, error)
-       || !Resolve(dstMountId, to, dstMount, dstPath, error)) {
-        cb(false, error);
-        return;
-    }
-    if(dstMount.readOnly) {
-        cb(false, "目标挂载为只读");
-        return;
-    }
-    auto src = DriverFor(srcMount, error);
-    auto dst = DriverFor(dstMount, error);
-    if(src == nullptr || dst == nullptr) {
-        cb(false, error);
-        return;
-    }
-    src->Stat(srcPath, [src, dst, srcPath, dstPath, move, dstMountId, cb, this](
-                            bool ok, const MountEntry& st, const std::string& err) {
-        if(!ok) {
-            cb(false, err);
-            return;
-        }
-        if(st.isDir) {
-            cb(false, "暂不支持目录复制/移动");
-            return;
-        }
-        if(st.size > 1024ull * 1024 * 1024) {
-            cb(false, "文件超过 1GB，暂不支持");
-            return;
-        }
-        src->ReadRange(srcPath, 0, st.size,
-            [this, src, dst, srcPath, dstPath, move, dstMountId, cb](
-                bool readOk, const std::string& data, const std::string& readErr) {
-            if(!readOk) {
-                cb(false, readErr);
-                return;
-            }
-            dst->Write(dstPath, data,
-                [this, src, srcPath, move, dstMountId, cb](
-                    bool writeOk, const std::string& writeErr) {
-                if(!writeOk) {
-                    cb(false, writeErr);
-                    return;
-                }
-                if(!move) {
-                    cb(true, "");
-                    return;
-                }
-                src->Remove(srcPath, [cb](bool removeOk, const std::string& removeErr) {
-                    cb(removeOk, removeOk ? "" : ("目标已写入，但删除源失败：" + removeErr));
-                });
-            });
-        });
-    });
-}
-
 bool CMountManager::CreateLink(MountLink& link, std::string& error) {
     error.clear();
     MountInfo mount;
@@ -527,11 +470,51 @@ void CMountManager::UpdateTaskStatus(int id, const std::string& status,
                  + std::to_string(id) + ";");
 }
 
-void CMountManager::UpdateTaskProgress(int id, uint64_t downloaded) {
+void CMountManager::SweepTempFiles() {
+    std::error_code dirEc;
+    const fs::path dir = fs::temp_directory_path(dirEc);
+    if(dirEc)
+        return;
+    static const char* kPrefixes[] = {
+        "linas-offline-", "linas-copy-", "linas-mount-",
+        "linas-sftp-", "linas-sftp-up-"};
+    std::error_code iterEc;
+    size_t removed = 0;
+    for(fs::directory_iterator it(dir, iterEc), end; !iterEc && it != end;
+        it.increment(iterEc)) {
+        const std::string name = it->path().filename().string();
+        bool matched = false;
+        for(const char* prefix : kPrefixes) {
+            if(name.rfind(prefix, 0) == 0) {
+                matched = true;
+                break;
+            }
+        }
+        if(!matched)
+            continue;
+        std::error_code timeEc;
+        const auto mtime = fs::last_write_time(it->path(), timeEc);
+        if(timeEc)
+            continue;
+        if(fs::file_time_type::clock::now() - mtime < std::chrono::hours(24))
+            continue;
+        std::error_code rmEc;
+        fs::remove(it->path(), rmEc);
+        if(!rmEc)
+            ++removed;
+    }
+    if(removed > 0)
+        LINAS_INFO("清理传输临时文件：%zu 个", removed);
+}
+
+void CMountManager::UpdateTaskProgress(int id, uint64_t downloaded, uint64_t total) {
     const int64_t now = static_cast<int64_t>(std::time(nullptr));
-    m_db.Execute("UPDATE mount_tasks SET downloaded=" + std::to_string(downloaded)
-                 + ",updated_at=" + std::to_string(now) + " WHERE id="
-                 + std::to_string(id) + ";");
+    std::string sql = "UPDATE mount_tasks SET downloaded=" + std::to_string(downloaded);
+    if(total > 0)
+        sql += ",total=" + std::to_string(total);
+    sql += ",updated_at=" + std::to_string(now) + " WHERE id="
+           + std::to_string(id) + ";";
+    m_db.Execute(sql);
 }
 
 bool CMountManager::AddTask(const std::string& url, int mountId, const std::string& path,
@@ -680,8 +663,8 @@ void CMountManager::MaybeRunTask() {
     auto http = std::make_shared<CCloudHttp>(m_app->Net()->CreateHttpClient());
     auto lastUpdate = std::make_shared<int64_t>(0);
     auto lastBytes = std::make_shared<uint64_t>(0);
-    http->DownloadToFile(url, tmp,
-        [this, id, lastUpdate, lastBytes](uint64_t downloaded) {
+    http->DownloadToFile(url, tmp, {},
+        [this, id, lastUpdate, lastBytes](uint64_t downloaded, uint64_t total) {
             const int64_t now = static_cast<int64_t>(std::time(nullptr));
             // 节流：每 4MB 或每秒最多写一次进度
             if(downloaded - *lastBytes < 4ull * 1024 * 1024
@@ -689,7 +672,7 @@ void CMountManager::MaybeRunTask() {
                 return;
             *lastUpdate = now;
             *lastBytes = downloaded;
-            UpdateTaskProgress(id, downloaded);
+            UpdateTaskProgress(id, downloaded, total);
         },
         [this, http, id, driver, path, tmp](bool ok, int status,
                                             const std::string&,
@@ -712,6 +695,7 @@ void CMountManager::MaybeRunTask() {
             UpdateTaskStatus(id, "failed", 0, "读取下载临时文件失败");
             return;
         }
+        UpdateTaskProgress(id, size, size);
         driver->WriteFile(path, tmp, size,
             [this, id, size, removeTmp](bool writeOk, const std::string& we) {
             removeTmp();
@@ -721,48 +705,292 @@ void CMountManager::MaybeRunTask() {
     });
 }
 
+namespace {
+
+std::string JoinDriverPath(const std::string& base, const std::string& name) {
+    if(base.empty() || base == "/")
+        return "/" + name;
+    return base + "/" + name;
+}
+
+} // namespace
+
 void CMountManager::CopyFile(int mountId, const std::string& from, const std::string& to,
                              std::function<void(bool, const std::string&)> cb) {
-    MountInfo mount;
+    Transfer(mountId, from, mountId, to, false, std::move(cb));
+}
+
+void CMountManager::Transfer(int srcMountId, const std::string& from,
+                             int dstMountId, const std::string& to, bool move,
+                             std::function<void(bool, const std::string&)> cb) {
+    MountInfo srcMount, dstMount;
     std::string srcPath, dstPath, error;
-    if(!Resolve(mountId, from, mount, srcPath, error)
-       || !Resolve(mountId, to, mount, dstPath, error)) {
+    if(!Resolve(srcMountId, from, srcMount, srcPath, error)
+       || !Resolve(dstMountId, to, dstMount, dstPath, error)) {
         cb(false, error);
         return;
     }
-    if(mount.readOnly) {
-        cb(false, "挂载为只读");
+    if(srcMount.readOnly && move) {
+        cb(false, "源挂载为只读，无法移动");
         return;
     }
-    auto driver = DriverFor(mount, error);
-    if(driver == nullptr) {
+    if(dstMount.readOnly) {
+        cb(false, "目标挂载为只读");
+        return;
+    }
+    if(srcMountId == dstMountId) {
+        if(srcPath == dstPath) {
+            cb(false, "源和目标相同");
+            return;
+        }
+        const std::string selfPrefix = srcPath == "/" ? "/" : srcPath + "/";
+        if(dstPath.rfind(selfPrefix, 0) == 0) {
+            cb(false, "不能复制/移动到自身子目录");
+            return;
+        }
+    }
+    auto src = DriverFor(srcMount, error);
+    auto dst = DriverFor(dstMount, error);
+    if(src == nullptr || dst == nullptr) {
         cb(false, error);
         return;
     }
-    driver->Stat(srcPath, [driver, srcPath, dstPath, cb](
-                              bool ok, const MountEntry& st, const std::string& err) {
+    src->Stat(srcPath, [this, src, dst, srcPath, dstPath, move, cb](
+                            bool ok, const MountEntry& st, const std::string& err) {
         if(!ok) {
             cb(false, err);
             return;
         }
-        if(st.isDir) {
-            cb(false, "暂不支持目录复制");
-            return;
-        }
-        if(st.size > 1024ull * 1024 * 1024) {
-            cb(false, "文件超过 1GB，暂不支持复制");
-            return;
-        }
-        driver->ReadRange(srcPath, 0, st.size,
-            [driver, dstPath, cb](bool readOk, const std::string& data,
-                                  const std::string& readErr) {
-            if(!readOk) {
-                cb(false, readErr);
+        const bool isDir = st.isDir;
+        CopyEntry(src, dst, srcPath, dstPath, 0,
+            [this, src, srcPath, move, isDir, cb](bool copied, const std::string& cerr) {
+            if(!copied) {
+                cb(false, cerr);
                 return;
             }
-            driver->Write(dstPath, data, [cb](bool writeOk, const std::string& writeErr) {
-                cb(writeOk, writeOk ? std::string() : writeErr);
+            if(!move) {
+                cb(true, "");
+                return;
+            }
+            if(isDir) {
+                RemoveTree(src, srcPath, 0,
+                    [cb](bool removed, const std::string& rerr) {
+                    cb(removed, removed ? "" : ("目标已完成，但删除源目录失败："
+                                                + rerr));
+                });
+            } else {
+                src->Remove(srcPath, [cb](bool removed, const std::string& rerr) {
+                    cb(removed, removed ? "" : ("目标已完成，但删除源文件失败："
+                                                + rerr));
+                });
+            }
+        });
+    });
+}
+
+void CMountManager::CopyEntry(const std::shared_ptr<IMountDriver>& src,
+                              const std::shared_ptr<IMountDriver>& dst,
+                              const std::string& srcPath, const std::string& dstPath,
+                              int depth, OpDone cb) {
+    if(depth > 64) {
+        cb(false, "目录层级过深");
+        return;
+    }
+    src->Stat(srcPath, [this, src, dst, srcPath, dstPath, depth, cb](
+                            bool ok, const MountEntry& st, const std::string& err) {
+        if(!ok) {
+            cb(false, err);
+            return;
+        }
+        if(!st.isDir) {
+            CopyFileEntry(src, dst, srcPath, dstPath, st.size, cb);
+            return;
+        }
+        EnsureDir(dst, dstPath, [this, src, dst, srcPath, dstPath, depth, cb](
+                                    bool made, const std::string& derr) {
+            if(!made) {
+                cb(false, derr);
+                return;
+            }
+            src->List(srcPath, [this, src, dst, srcPath, dstPath, depth, cb](
+                                    bool listed, const std::vector<MountEntry>& entries,
+                                    const std::string& lerr) {
+                if(!listed) {
+                    cb(false, lerr);
+                    return;
+                }
+                auto list = std::make_shared<std::vector<MountEntry>>(entries);
+                auto index = std::make_shared<size_t>(0);
+                auto step = std::make_shared<std::function<void()>>();
+                *step = [this, src, dst, srcPath, dstPath, depth, cb, list, index, step]() {
+                    if(*index >= list->size()) {
+                        cb(true, "");
+                        return;
+                    }
+                    const std::string name = (*list)[(*index)++].name;
+                    CopyEntry(src, dst, JoinDriverPath(srcPath, name),
+                              JoinDriverPath(dstPath, name), depth + 1,
+                        [cb, step](bool okChild, const std::string& errChild) {
+                        if(!okChild) {
+                            cb(false, errChild);
+                            return;
+                        }
+                        (*step)();
+                    });
+                };
+                (*step)();
             });
+        });
+    });
+}
+
+void CMountManager::CopyFileEntry(const std::shared_ptr<IMountDriver>& src,
+                                  const std::shared_ptr<IMountDriver>& dst,
+                                  const std::string& srcPath, const std::string& dstPath,
+                                  uint64_t size, OpDone cb) {
+    if(size > 4ull * 1024 * 1024 * 1024 - 1) {
+        cb(false, "文件超过 4GB，暂不支持");
+        return;
+    }
+    std::error_code tmpEc;
+    const std::string tmp = (fs::temp_directory_path(tmpEc)
+                             / ("linas-copy-" + CryptoRandomHex(12))).string();
+    if(tmpEc) {
+        cb(false, "无法创建复制临时文件");
+        return;
+    }
+    auto removeTmp = [tmp]() {
+        std::error_code ec;
+        fs::remove(tmp, ec);
+    };
+    ReadToTemp(src, srcPath, size, tmp,
+        [dst, dstPath, srcPath, tmp, removeTmp, cb](bool readOk,
+                                                    const std::string& readErr) {
+        if(!readOk) {
+            removeTmp();
+            cb(false, readErr.empty() ? srcPath : (srcPath + ": " + readErr));
+            return;
+        }
+        std::error_code sizeEc;
+        const uint64_t actual = fs::file_size(tmp, sizeEc);
+        if(sizeEc) {
+            removeTmp();
+            cb(false, "读取复制临时文件失败");
+            return;
+        }
+        dst->WriteFile(dstPath, tmp, actual,
+            [dstPath, tmp, removeTmp, cb](bool writeOk, const std::string& writeErr) {
+            removeTmp();
+            cb(writeOk, writeOk ? ""
+                                : (writeErr.empty() ? dstPath
+                                                    : (dstPath + ": " + writeErr)));
+        });
+    });
+}
+
+void CMountManager::ReadToTemp(const std::shared_ptr<IMountDriver>& src,
+                               const std::string& srcPath, uint64_t size,
+                               const std::string& tmp, OpDone cb) {
+    if(src->ReadToFile(srcPath, tmp, nullptr, cb))
+        return;
+    // 驱动未实现流式读取：按 4MB 分块 ReadRange 写入临时文件
+    auto out = std::make_shared<std::ofstream>(tmp, std::ios::binary | std::ios::trunc);
+    if(!*out) {
+        cb(false, "无法创建复制临时文件");
+        return;
+    }
+    auto offset = std::make_shared<uint64_t>(0);
+    auto step = std::make_shared<std::function<void()>>();
+    *step = [src, srcPath, size, out, offset, step, cb]() {
+        if(*offset >= size) {
+            out->close();
+            cb(true, "");
+            return;
+        }
+        const uint64_t take = std::min<uint64_t>(4ull * 1024 * 1024, size - *offset);
+        src->ReadRange(srcPath, *offset, take,
+            [out, offset, step, cb](bool ok, const std::string& data,
+                                    const std::string& err) {
+            if(!ok) {
+                out->close();
+                cb(false, err);
+                return;
+            }
+            if(data.empty()) {
+                out->close();
+                cb(false, "读取源文件失败");
+                return;
+            }
+            out->write(data.data(), static_cast<std::streamsize>(data.size()));
+            if(!out->good()) {
+                out->close();
+                cb(false, "写入复制临时文件失败");
+                return;
+            }
+            *offset += data.size();
+            (*step)();
+        });
+    };
+    (*step)();
+}
+
+void CMountManager::EnsureDir(const std::shared_ptr<IMountDriver>& dst,
+                              const std::string& path, OpDone cb) {
+    dst->Stat(path, [dst, path, cb](bool ok, const MountEntry& st, const std::string&) {
+        if(ok && st.isDir) {
+            cb(true, "");
+            return;
+        }
+        if(ok && !st.isDir) {
+            cb(false, "目标已存在同名文件");
+            return;
+        }
+        dst->Mkdir(path, cb);
+    });
+}
+
+void CMountManager::RemoveTree(const std::shared_ptr<IMountDriver>& src,
+                               const std::string& path, int depth, OpDone cb) {
+    if(depth > 64) {
+        cb(false, "目录层级过深");
+        return;
+    }
+    src->Stat(path, [this, src, path, depth, cb](
+                            bool ok, const MountEntry& st, const std::string& err) {
+        if(!ok) {
+            cb(false, err);
+            return;
+        }
+        if(!st.isDir) {
+            src->Remove(path, cb);
+            return;
+        }
+        src->List(path, [this, src, path, depth, cb](
+                                bool listed, const std::vector<MountEntry>& entries,
+                                const std::string& lerr) {
+            if(!listed) {
+                cb(false, lerr);
+                return;
+            }
+            auto list = std::make_shared<std::vector<MountEntry>>(entries);
+            auto index = std::make_shared<size_t>(0);
+            auto step = std::make_shared<std::function<void()>>();
+            *step = [this, src, path, depth, cb, list, index, step]() {
+                if(*index >= list->size()) {
+                    src->Remove(path, cb);
+                    return;
+                }
+                const std::string name = (*list)[(*index)++].name;
+                RemoveTree(src, JoinDriverPath(path, name), depth + 1,
+                    [cb, step](bool okChild, const std::string& errChild) {
+                    if(!okChild) {
+                        cb(false, errChild);
+                        return;
+                    }
+                    (*step)();
+                });
+            };
+            (*step)();
         });
     });
 }

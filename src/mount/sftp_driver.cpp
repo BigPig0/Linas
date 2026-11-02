@@ -308,6 +308,35 @@ void CSftpMountDriver::WriteFile(const std::string& path, const std::string& fil
     }, [cb](const std::string& error) { cb(false, error); });
 }
 
+bool CSftpMountDriver::ReadToFile(const std::string& path,
+                                  const std::string& filePath, ProgressCb progress,
+                                  OpCb cb) {
+    const std::string remote = Remote(path);
+    if(remote.empty() || remote == "/") {
+        cb(false, "路径非法");
+        return true;
+    }
+    auto self = shared_from_this();
+    Submit([self, remote, filePath, progress, cb]() {
+        self->m_sftp->Download(remote, filePath,
+            [self, filePath, progress, cb](uint32_t status, std::string_view msg) {
+            if(status != 0) {
+                cb(false, msg.empty() ? "下载失败" : std::string(msg));
+                self->Finish();
+                return;
+            }
+            if(progress) {
+                std::error_code ec;
+                const uint64_t size = fs::file_size(filePath, ec);
+                progress(ec ? 0 : size, ec ? 0 : size);
+            }
+            cb(true, "");
+            self->Finish();
+        });
+    }, [cb](const std::string& error) { cb(false, error); });
+    return true;
+}
+
 void CSftpMountDriver::Mkdir(const std::string& path, OpCb cb) {
     const std::string remote = Remote(path);
     if(remote.empty() || remote == "/") {

@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <fstream>
+#include <strings.h>
 
 #include "cJSON.h"
 #include "i_http.h"
@@ -232,6 +233,7 @@ void CCloudHttp::RequestMultipartFile(
 }
 
 void CCloudHttp::DownloadToFile(const std::string& url, const std::string& filePath,
+                                const std::map<std::string, std::string>& headers,
                                 ProgressCb progress, Cb cb) {
     if(!m_client) {
         cb(false, 0, "", "HTTP 客户端不可用");
@@ -239,6 +241,7 @@ void CCloudHttp::DownloadToFile(const std::string& url, const std::string& fileP
     }
     struct State {
         bool done = false;
+        uint64_t total = 0;
     };
     auto st = std::make_shared<State>();
     auto finish = [cb, st](bool ok, int status, const std::string& data,
@@ -255,7 +258,7 @@ void CCloudHttp::DownloadToFile(const std::string& url, const std::string& fileP
     }
     auto written = std::make_shared<uint64_t>(0);
     m_client->Request(url, std::any{},
-        [out, written, progress, finish](
+        [out, written, progress, finish, st, headers](
             uvNetPlus::Http::CHttpRequest& req, const std::any&, std::string_view err) {
             if(!err.empty()) {
                 out->close();
@@ -263,8 +266,23 @@ void CCloudHttp::DownloadToFile(const std::string& url, const std::string& fileP
                 return;
             }
             req.method = uvNetPlus::Http::METHOD::GET;
-            req.OnResponse = [out, finish](uvNetPlus::Http::CHttpRequest&,
+            for(const auto& kv : headers)
+                req.SetHeader(kv.first, kv.second);
+            req.OnHeaders = [st, progress](uvNetPlus::Http::CHttpRequest&,
                                            uvNetPlus::Http::CHttpMsg& res) {
+                // Content-Length 用于进度总大小（头名大小写不敏感）
+                for(const auto& kv : res.headers) {
+                    if(strcasecmp(kv.first.c_str(), "Content-Length") == 0) {
+                        st->total = static_cast<uint64_t>(
+                            std::strtoull(kv.second.c_str(), nullptr, 10));
+                        break;
+                    }
+                }
+                if(progress)
+                    progress(0, st->total);
+            };
+            req.OnResponse = [out, finish, st](uvNetPlus::Http::CHttpRequest&,
+                                               uvNetPlus::Http::CHttpMsg& res) {
                 if(!res.complete)
                     return;
                 out->close();
@@ -278,7 +296,7 @@ void CCloudHttp::DownloadToFile(const std::string& url, const std::string& fileP
                 out->close();
                 finish(false, 0, "", std::string(e));
             };
-            req.bodySink = [out, written, progress](const char* data, size_t len) {
+            req.bodySink = [out, written, progress, st](const char* data, size_t len) {
                 if(*written + len > 0xFFFFFFFFull)
                     return false;                 // 超过 4GB，停止接收
                 out->write(data, static_cast<std::streamsize>(len));
@@ -286,7 +304,7 @@ void CCloudHttp::DownloadToFile(const std::string& url, const std::string& fileP
                     return false;
                 *written += len;
                 if(progress)
-                    progress(*written);
+                    progress(*written, st->total);
                 return true;
             };
             req.End();
