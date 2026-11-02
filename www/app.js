@@ -23,6 +23,10 @@ const state = {
   filesPath: '',          // 文件页当前相对路径
   mountId: 0,             // 存储页当前挂载
   mountPath: '',          // 存储页当前驱动内路径
+  mountReadOnly: false,   // 当前挂载是否只读（拖拽上传用）
+  mountQuery: '',         // 存储页搜索词
+  mountSort: 'name_asc',  // 存储页排序
+  mountSelected: {},      // 存储页多选（rel 路径 -> true）
   filesPathView: false,   // 文件页按路径卡片视图
   scrollPos: {}           // tab -> 切页前的 window.scrollY
 };
@@ -1627,6 +1631,7 @@ async function renderMedia(panel, promise, opts = {}) {
 function dropUploadKind(tab) {
   if (tab === 'media') return 'media';
   if (tab === 'files') return 'files';
+  if (tab === 'mounts') return 'mounts';
   return '';
 }
 
@@ -1656,6 +1661,23 @@ async function dropUploadFiles(files) {
     f => fileApiUrl('/api/files/upload', state.filesShare, joinRel(state.filesPath, f.name)));
   if (result.canceled) notify(`已取消上传：成功 ${result.ok} 个`);
   if (state.tab === 'files') loadTab('files');
+}
+
+/** 拖到存储页 = 上传到当前挂载/当前目录 */
+async function dropUploadMounts(files) {
+  if (!state.mountId) {
+    notify('请先选择一个存储挂载');
+    return;
+  }
+  if (state.mountReadOnly) {
+    notify('当前挂载为只读，无法上传');
+    return;
+  }
+  const result = await uploadFilesWithProgress(files,
+    f => mountApiUrl('/api/mounts/upload', state.mountId,
+                     joinRel(state.mountPath, f.name)));
+  if (result.canceled) notify(`已取消上传：成功 ${result.ok} 个`);
+  if (state.tab === 'mounts') loadTab('mounts');
 }
 
 /** 全局只绑定一次：#panel 在切页时复用，避免每次渲染重复注册处理器 */
@@ -1697,6 +1719,7 @@ function initDropUpload() {
     const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
     if (!kind || !files.length) return;
     if (kind === 'media') await dropUploadMedia(files);
+    else if (kind === 'mounts') await dropUploadMounts(files);
     else await dropUploadFiles(files);
   });
 }
@@ -3089,6 +3112,170 @@ function mountConfigFields(driver, values) {
 }
 
 /** 存储页：挂载浏览 + 文件操作 */
+function mountPreviewKind(name) {
+  const dot = String(name || '').lastIndexOf('.');
+  const ext = dot < 0 ? '' : name.slice(dot + 1).toLowerCase();
+  if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg', 'avif'].includes(ext))
+    return 'image';
+  if (['mp4', 'webm', 'mkv', 'mov', 'm4v', 'ogv'].includes(ext))
+    return 'video';
+  if (['mp3', 'flac', 'wav', 'm4a', 'aac', 'ogg', 'opus'].includes(ext))
+    return 'audio';
+  return '';
+}
+
+function mountBasename(rel) {
+  const s = String(rel || '').replace(/\/+$/, '');
+  const i = s.lastIndexOf('/');
+  return i < 0 ? s : s.slice(i + 1);
+}
+
+/** 文件在线预览（图片/视频/音频；不支持的类型提示下载） */
+function openMountPreview(mountId, rel) {
+  const kind = mountPreviewKind(rel);
+  const name = mountBasename(rel);
+  const inlineUrl = mountApiUrl('/api/mounts/download', mountId, rel) +
+    '&ticket=' + encodeURIComponent(state.ticket || '') + '&inline=1';
+  const dlUrl = mountDownloadUrl(mountId, rel);
+  const body = kind === 'image'
+    ? `<img class="preview-media" src="${inlineUrl}" alt="${esc(name)}">`
+    : kind === 'video'
+      ? `<video class="preview-media" controls playsinline src="${inlineUrl}"></video>`
+      : kind === 'audio'
+        ? `<audio controls src="${inlineUrl}" style="width:100%"></audio>`
+        : '<p class="muted">该类型暂不支持在线预览，请下载后查看。</p>';
+  const dlg = document.createElement('div');
+  dlg.className = 'modal';
+  dlg.innerHTML = `<div class="modal-box wide mount-preview"><h3>${esc(name)}</h3>` +
+    body +
+    `<div class="modal-actions"><a class="btn" href="${dlUrl}" download>下载</a>` +
+    '<button id="mpClose" type="button">关闭</button></div></div>';
+  document.body.appendChild(dlg);
+  dlg.style.display = 'flex';
+  const close = () => {
+    const media = dlg.querySelector('video,audio');
+    if (media) { try { media.pause(); } catch (e) { /* 忽略 */ } }
+    dlg.style.display = 'none';
+    if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
+  };
+  dlg.querySelector('#mpClose').onclick = close;
+  dlg.onclick = (e) => { if (e.target === dlg) close(); };
+}
+
+/** 选定目标挂载 + 目录（复制/移动/批量用） */
+function pickMountTarget(opts) {
+  const options = opts || {};
+  return new Promise(async (resolve) => {
+    let mounts = [];
+    try { mounts = await (await api('/api/mounts')).json(); }
+    catch (e) { notify('读取挂载失败：' + e); resolve(null); return; }
+    mounts = mounts.filter(m => m.enabled);
+    if (!mounts.length) { notify('没有可用的挂载'); resolve(null); return; }
+    let targetMount = mounts.find(m => m.id === (options.mountId || state.mountId)) || mounts[0];
+    let curPath = '';
+    const dlg = document.createElement('div');
+    dlg.className = 'modal';
+    dlg.innerHTML = '<div class="modal-box wide mount-picker"><h3>' +
+      esc(options.title || '选择目标目录') + '</h3>' +
+      '<div class="picker-row"><label>目标存储</label><select id="pkMount">' +
+        mounts.map(m => `<option value="${m.id}"${m.id === targetMount.id ? ' selected' : ''}` +
+          `${m.readOnly ? ' disabled' : ''}>${esc(m.name)}${m.readOnly ? '（只读）' : ''}</option>`).join('') +
+      '</select></div>' +
+      '<div class="picker-crumb" id="pkCrumb"></div>' +
+      '<div class="picker-list" id="pkList"></div>' +
+      (options.nameLabel
+        ? '<div class="picker-row"><label>' + esc(options.nameLabel) + '</label>' +
+          '<input id="pkName" value="' + esc(options.name || '') + '" placeholder="名称"></div>'
+        : '') +
+      '<p id="pkError" class="error"></p>' +
+      '<div class="modal-actions"><button id="pkNewDir" type="button">新建目录</button>' +
+      '<button id="pkCancel" type="button">取消</button>' +
+      '<button id="pkOk" type="button" class="primary">确定</button></div></div>';
+    document.body.appendChild(dlg);
+    dlg.style.display = 'flex';
+    const listEl = dlg.querySelector('#pkList');
+    const crumbEl = dlg.querySelector('#pkCrumb');
+    const errEl = dlg.querySelector('#pkError');
+    const close = (val) => {
+      dlg.style.display = 'none';
+      if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
+      resolve(val);
+    };
+    const load = async (path) => {
+      curPath = path || '';
+      errEl.textContent = '';
+      crumbEl.innerHTML = '';
+      const parts = String(curPath).split('/').filter(Boolean);
+      let acc = '';
+      const rootA = document.createElement('a');
+      rootA.href = '#';
+      rootA.textContent = targetMount.name;
+      rootA.onclick = (e) => { e.preventDefault(); load(''); };
+      crumbEl.appendChild(rootA);
+      parts.forEach(part => {
+        acc = acc ? acc + '/' + part : part;
+        const sep = document.createTextNode(' / ');
+        crumbEl.appendChild(sep);
+        const a = document.createElement('a');
+        a.href = '#';
+        a.textContent = part;
+        a.onclick = (e) => { e.preventDefault(); load(acc); };
+        crumbEl.appendChild(a);
+      });
+      listEl.innerHTML = '<p class="muted">加载中…</p>';
+      let data = { entries: [] };
+      try {
+        data = await (await api(mountApiUrl('/api/mounts/list', targetMount.id, curPath))).json();
+      } catch (e) {
+        errEl.textContent = '读取目录失败：' + e;
+        listEl.innerHTML = '';
+        return;
+      }
+      if (data.error) {
+        errEl.textContent = data.error;
+        listEl.innerHTML = '';
+        return;
+      }
+      const dirs = (data.entries || []).filter(e => e.isDir);
+      if (!dirs.length) {
+        listEl.innerHTML = '<p class="muted">空目录</p>';
+        return;
+      }
+      listEl.innerHTML = dirs.map(e =>
+        `<button type="button" class="picker-dir" data-pkdir="${esc(joinRel(curPath, e.name))}">📁 ${esc(e.name)}</button>`
+      ).join('');
+      listEl.querySelectorAll('[data-pkdir]').forEach(b => b.onclick = () => load(b.dataset.pkdir));
+    };
+    dlg.querySelector('#pkMount').onchange = (e) => {
+      const id = Number(e.target.value);
+      const m = mounts.find(x => x.id === id);
+      if (!m) return;
+      targetMount = m;
+      curPath = '';
+      load('');
+    };
+    dlg.querySelector('#pkNewDir').onclick = async () => {
+      const name = await modalPrompt('新目录名称', '');
+      if (!name) return;
+      try {
+        await api('/api/mounts/mkdir', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mount: targetMount.id,
+                                 path: joinRel(curPath, name.trim()) }) });
+      } catch (e) { errEl.textContent = '创建目录失败：' + e; return; }
+      load(curPath);
+    };
+    dlg.querySelector('#pkCancel').onclick = () => close(null);
+    dlg.onclick = (e) => { if (e.target === dlg) close(null); };
+    dlg.querySelector('#pkOk').onclick = () => {
+      const nameEl = dlg.querySelector('#pkName');
+      close({ mountId: targetMount.id, path: curPath,
+              name: nameEl ? nameEl.value.trim() : '' });
+    };
+    await load('');
+  });
+}
+
 async function renderMounts(panel) {
   const admin = isAdmin();
   let mounts = [];
@@ -3103,9 +3290,13 @@ async function renderMounts(panel) {
     bindMountSettings(panel);
     return;
   }
-  if (!usable.some(m => m.id === state.mountId))
+  if (!usable.some(m => m.id === state.mountId)) {
     state.mountId = usable[0].id;
+    state.mountPath = '';
+    state.mountSelected = {};
+  }
   const mount = usable.find(m => m.id === state.mountId);
+  state.mountReadOnly = !!mount.readOnly;
   if (!mount.readOnly && !state.mountPath)
     state.mountPath = '';
 
@@ -3123,6 +3314,28 @@ async function renderMounts(panel) {
     crumb.push(`<a data-mcrumb="${esc(acc)}" href="#">${esc(p)}</a>`);
   });
 
+  let entries = (data.entries || []).slice();
+  const q = String(state.mountQuery || '').trim().toLowerCase();
+  if (q)
+    entries = entries.filter(e => e.name.toLowerCase().includes(q));
+  const sortSpec = String(state.mountSort || 'name_asc').split('_');
+  const sortKey = sortSpec[0] || 'name';
+  const sortMul = sortSpec[1] === 'desc' ? -1 : 1;
+  entries.sort((a, b) => {
+    if (!!a.isDir !== !!b.isDir)
+      return a.isDir ? -1 : 1;
+    let r = 0;
+    if (sortKey === 'size')
+      r = (a.size || 0) - (b.size || 0);
+    else if (sortKey === 'time')
+      r = (a.mtime || 0) - (b.mtime || 0);
+    else
+      r = a.name.localeCompare(b.name, 'zh-CN');
+    return r * sortMul;
+  });
+  const selected = state.mountSelected || {};
+  const selectedCount = Object.keys(selected).length;
+
   let html = '<div class="toolbar files-bar">' +
     settingsButton('mounts') +
     '<label>存储：<select id="mountSel">' +
@@ -3137,32 +3350,58 @@ async function renderMounts(panel) {
     (mount.readOnly ? '<span class="muted">只读挂载</span>' : '') +
     (!mount.readOnly ? '<button id="mountMkdir">新建目录</button> ' +
       '<label class="upload">上传<input id="mountUpload" type="file" multiple hidden></label>' : '') +
-    '<span class="muted">路径：' + crumb.join(' / ') + '</span></div>';
+    '<span class="muted">路径：' + crumb.join(' / ') + '</span></div>' +
+    '<div class="toolbar files-bar mount-filter">' +
+      '<input id="mountSearch" placeholder="搜索当前目录…" value="' + esc(state.mountQuery || '') + '">' +
+      '<label>排序：<select id="mountSort">' +
+        [['name_asc', '名称 ↑'], ['name_desc', '名称 ↓'],
+         ['size_desc', '大小 ↓'], ['size_asc', '大小 ↑'],
+         ['time_desc', '时间 ↓'], ['time_asc', '时间 ↑']]
+          .map(([v, label]) => `<option value="${v}"${state.mountSort === v ? ' selected' : ''}>${label}</option>`).join('') +
+      '</select></label>' +
+    '</div>' +
+    '<div class="toolbar files-bar mount-batch" id="mountBatch"' + (selectedCount ? '' : ' hidden') + '>' +
+      '<span id="mountBatchInfo">已选 ' + selectedCount + ' 项</span> ' +
+      '<button id="mountBatchCopy">复制</button> ' +
+      '<button id="mountBatchMove">移动</button> ' +
+      '<button id="mountBatchDelete" class="danger">删除</button> ' +
+      '<button id="mountBatchClear">清空选择</button>' +
+    '</div>';
 
   if (data.error)
     html += `<p class="error">${esc(data.error)}</p>`;
-  else if (!data.entries.length)
-    html += '<p class="muted">空目录</p>';
+  else if (!entries.length)
+    html += '<p class="muted">' + (q ? '没有匹配项' : '空目录') + '</p>';
   else {
-    html += '<table class="files"><thead><tr><th>名称</th><th>大小</th><th>修改时间</th><th>操作</th></tr></thead><tbody>';
-    for (const e of data.entries) {
+    html += '<div class="files-scroll"><table class="files mount-files">' +
+      '<thead><tr><th class="sel"><input type="checkbox" id="mountSelAll"></th>' +
+      '<th>名称</th><th>大小</th><th>修改时间</th><th>操作</th></tr></thead><tbody>';
+    for (const e of entries) {
       const rel = joinRel(state.mountPath, e.name);
       const icon = e.isDir ? '📁' : '📄';
-      html += `<tr><td>${e.isDir
+      const kind = e.isDir ? '' : mountPreviewKind(e.name);
+      html += `<tr data-mrow="${esc(rel)}">` +
+        `<td class="sel" data-label="选择"><input type="checkbox" data-msel="${esc(rel)}"` +
+          `${selected[rel] ? ' checked' : ''}></td>` +
+        `<td data-label="名称">${e.isDir
           ? `<a href="#" data-mdir="${esc(rel)}">${icon} ${esc(e.name)}</a>`
-          : `<a href="${mountDownloadUrl(state.mountId, rel)}">${icon} ${esc(e.name)}</a>`}</td>` +
-        `<td>${e.isDir ? '—' : humanSize(e.size)}</td>` +
-        `<td>${e.mtime ? fmtTime(e.mtime) : '—'}</td>` +
-        `<td>` +
+          : (kind
+              ? `<a href="#" data-mpreview="${esc(rel)}">${icon} ${esc(e.name)}</a>`
+              : `<a href="${mountDownloadUrl(state.mountId, rel)}">${icon} ${esc(e.name)}</a>`)}</td>` +
+        `<td data-label="大小">${e.isDir ? '—' : humanSize(e.size)}</td>` +
+        `<td data-label="修改">${e.mtime ? fmtTime(e.mtime) : '—'}</td>` +
+        `<td class="acts" data-label="操作">` +
+        (!e.isDir ? `<button data-mpreview="${esc(rel)}">预览</button> ` : '') +
+        (!e.isDir ? `<a class="btn" href="${mountDownloadUrl(state.mountId, rel)}" download>下载</a> ` : '') +
         (!e.isDir ? `<button data-mshare="${esc(rel)}">分享</button> ` : '') +
-        (!mount.readOnly && !e.isDir
+        (!mount.readOnly
           ? `<button data-mcopy="${esc(rel)}">复制</button> ` +
             `<button data-mmove="${esc(rel)}">移动</button> ` : '') +
         (!mount.readOnly ? `<button data-mrename="${esc(rel)}">重命名</button> ` +
-                           `<button data-mdel="${esc(rel)}">删除</button>` : '') +
+                           `<button data-mdel="${esc(rel)}" class="danger">删除</button>` : '') +
         '</td></tr>';
     }
-    html += '</tbody></table>';
+    html += '</tbody></table></div>';
   }
   panel.innerHTML = html;
   bindMountSettings(panel);
@@ -3247,29 +3486,128 @@ function bindMounts(panel, mount) {
     } catch (e) { notify('删除失败：' + e); return; }
     renderMounts(panel);
   });
-  const transfer = async (src, move) => {
-    const input = await modalPrompt(
-      (move ? '移动到' : '复制到') +
-      '（目标路径；跨挂载写「挂载ID:路径」，如 2:/backup/a.txt）', src + (move ? '' : '.copy'));
-    if (!input || input === src) return;
-    let toMount = mount.id;
-    let dst = input;
-    const m = /^([0-9]+):(.*)$/.exec(input);
-    if (m) {
-      toMount = Number(m[1]) || mount.id;
-      dst = m[2].startsWith('/') ? m[2] : '/' + m[2];
-    }
-    try {
-      await api('/api/mounts/copy', { method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mount: mount.id, fromMount: mount.id, toMount,
-                               from: src, to: dst, move: move ? 1 : 0 }) });
-      notify(move ? '已移动' : '已复制');
-    } catch (e) { notify((move ? '移动' : '复制') + '失败：' + e); return; }
+  // ---- 搜索（即时过滤当前行，不重拉目录）----
+  const search = panel.querySelector('#mountSearch');
+  if (search) search.oninput = () => {
+    state.mountQuery = search.value;
+    const q = search.value.trim().toLowerCase();
+    panel.querySelectorAll('[data-mrow]').forEach(tr => {
+      const show = !q || mountBasename(tr.dataset.mrow).toLowerCase().includes(q);
+      tr.style.display = show ? '' : 'none';
+    });
+  };
+  const sortSel = panel.querySelector('#mountSort');
+  if (sortSel) sortSel.onchange = () => {
+    state.mountSort = sortSel.value;
     renderMounts(panel);
   };
-  panel.querySelectorAll('[data-mcopy]').forEach(b => b.onclick = () => transfer(b.dataset.mcopy, false));
-  panel.querySelectorAll('[data-mmove]').forEach(b => b.onclick = () => transfer(b.dataset.mmove, true));
+
+  // ---- 多选 + 批量 ----
+  const batchBar = panel.querySelector('#mountBatch');
+  const batchInfo = panel.querySelector('#mountBatchInfo');
+  const refreshBatch = () => {
+    const n = Object.keys(state.mountSelected).length;
+    if (batchBar) batchBar.hidden = n === 0;
+    if (batchInfo) batchInfo.textContent = `已选 ${n} 项`;
+  };
+  panel.querySelectorAll('[data-msel]').forEach(cb => cb.onchange = () => {
+    if (cb.checked) state.mountSelected[cb.dataset.msel] = true;
+    else delete state.mountSelected[cb.dataset.msel];
+    refreshBatch();
+  });
+  const selAll = panel.querySelector('#mountSelAll');
+  if (selAll) selAll.onchange = () => {
+    panel.querySelectorAll('[data-mrow]').forEach(tr => {
+      if (tr.style.display === 'none') return;
+      const cb = tr.querySelector('[data-msel]');
+      if (!cb) return;
+      cb.checked = selAll.checked;
+      if (selAll.checked) state.mountSelected[cb.dataset.msel] = true;
+      else delete state.mountSelected[cb.dataset.msel];
+    });
+    refreshBatch();
+  };
+
+  const transferPaths = async (paths, move) => {
+    paths = (paths || []).filter(Boolean);
+    if (!paths.length) return;
+    const single = paths.length === 1;
+    const target = await pickMountTarget({
+      title: (move ? '移动' : '复制') + (single ? '到' : ` ${paths.length} 项到`),
+      mountId: mount.id,
+      nameLabel: single ? '目标名称' : '',
+      name: single ? mountBasename(paths[0]) : '',
+    });
+    if (!target) return;
+    let ok = 0;
+    const failed = [];
+    for (const src of paths) {
+      const name = (single && target.name) ? target.name : mountBasename(src);
+      const dst = joinRel(target.path, name);
+      if (target.mountId === mount.id && dst === src) {
+        failed.push(src + '：源和目标相同');
+        continue;
+      }
+      try {
+        await api('/api/mounts/copy', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mount: mount.id, fromMount: mount.id,
+                                 toMount: target.mountId, from: src, to: dst,
+                                 move: move ? 1 : 0 }) });
+        ok++;
+      } catch (e) {
+        failed.push(src + '：' + e);
+      }
+    }
+    state.mountSelected = {};
+    notify(`${move ? '移动' : '复制'}完成：成功 ${ok} 项` +
+           (failed.length ? `，失败 ${failed.length} 项（${failed[0]}）` : ''));
+    renderMounts(panel);
+  };
+
+  const batchDelete = async () => {
+    const paths = Object.keys(state.mountSelected);
+    if (!paths.length) return;
+    if (!(await modalConfirm(`删除选中的 ${paths.length} 项？目录会递归删除，此操作不可恢复。`,
+                             { danger: true, okText: '删除' }))) return;
+    let ok = 0;
+    const failed = [];
+    for (const rel of paths) {
+      try {
+        await api('/api/mounts/delete', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mount: mount.id, path: rel }) });
+        ok++;
+      } catch (e) { failed.push(rel + '：' + e); }
+    }
+    state.mountSelected = {};
+    notify(`删除完成：成功 ${ok} 项` +
+           (failed.length ? `，失败 ${failed.length} 项（${failed[0]}）` : ''));
+    renderMounts(panel);
+  };
+
+  panel.querySelectorAll('[data-mcopy]').forEach(b =>
+    b.onclick = () => transferPaths([b.dataset.mcopy], false));
+  panel.querySelectorAll('[data-mmove]').forEach(b =>
+    b.onclick = () => transferPaths([b.dataset.mmove], true));
+  const batchCopy = panel.querySelector('#mountBatchCopy');
+  if (batchCopy) batchCopy.onclick = () => transferPaths(Object.keys(state.mountSelected), false);
+  const batchMove = panel.querySelector('#mountBatchMove');
+  if (batchMove) batchMove.onclick = () => transferPaths(Object.keys(state.mountSelected), true);
+  const batchDel = panel.querySelector('#mountBatchDelete');
+  if (batchDel) batchDel.onclick = batchDelete;
+  const batchClear = panel.querySelector('#mountBatchClear');
+  if (batchClear) batchClear.onclick = () => {
+    state.mountSelected = {};
+    panel.querySelectorAll('[data-msel]').forEach(cb => { cb.checked = false; });
+    const all = panel.querySelector('#mountSelAll');
+    if (all) all.checked = false;
+    refreshBatch();
+  };
+
+  // ---- 预览 ----
+  panel.querySelectorAll('[data-mpreview]').forEach(b =>
+    b.onclick = (e) => { e.preventDefault(); openMountPreview(mount.id, b.dataset.mpreview); });
   panel.querySelectorAll('[data-mshare]').forEach(b => b.onclick = async () => {
     const rel = b.dataset.mshare;
     const pwd = await modalPrompt('访问密码（留空 = 无密码）', '');
@@ -3311,42 +3649,71 @@ function bindMounts(panel, mount) {
   if (tasksBtn) tasksBtn.onclick = async () => {
     const dlg = document.createElement('div');
     dlg.className = 'modal';
+    dlg.innerHTML = '<div class="modal-box wide"><h3>离线下载任务</h3>' +
+      '<div id="mkTaskBody"><p class="muted">加载中…</p></div>' +
+      '<div class="modal-actions"><button id="tasksRefresh" type="button">刷新</button>' +
+      '<button id="tasksClose" type="button">关闭</button></div></div>';
+    document.body.appendChild(dlg);
+    dlg.style.display = 'flex';
+    const body = dlg.querySelector('#mkTaskBody');
+    let timer = null;
+    let busy = false;
+    const stop = () => { if (timer) { clearInterval(timer); timer = null; } };
+    const close = () => {
+      stop();
+      dlg.style.display = 'none';
+      if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
+    };
     const render = async () => {
+      if (busy) return;
+      busy = true;
       let tasks = [];
       try { tasks = await (await api('/api/mounts/tasks')).json(); }
       catch (e) { tasks = []; }
-      dlg.innerHTML = '<div class="modal-box wide"><h3>离线下载任务</h3>' +
-        (tasks.length
-          ? '<table><thead><tr><th>URL</th><th>目标</th><th>状态</th><th>错误</th><th></th></tr></thead><tbody>' +
-            tasks.map(t => `<tr><td class="muted">${esc(t.url)}</td><td>${esc(t.path)}</td>` +
-              `<td>${esc(t.status)}${t.downloaded ? ' ' + humanSize(t.downloaded) : ''}</td>` +
+      body.innerHTML = tasks.length
+        ? '<table class="task-table"><thead><tr><th>目标</th><th>状态</th>' +
+          '<th>进度</th><th>错误</th><th></th></tr></thead><tbody>' +
+          tasks.map(t => {
+            const total = Number(t.total || 0);
+            const done = Number(t.downloaded || 0);
+            const pct = total > 0 ? Math.min(100, Math.round(done * 100 / total)) : 0;
+            const running = t.status === 'running' || t.status === 'queued';
+            return `<tr><td title="${esc(t.url)}">${esc(t.path)}</td>` +
+              `<td>${esc(t.status)}</td>` +
+              '<td class="task-progress">' +
+                (running
+                  ? `<progress max="${total || 1}" value="${done}"></progress>` +
+                    `<small>${humanSize(done)}` +
+                    (total ? ' / ' + humanSize(total) + '（' + pct + '%）' : '') +
+                    '</small>'
+                  : (done ? humanSize(done) : '—')) +
+              '</td>' +
               `<td class="error">${esc(t.error || '')}</td>` +
-              `<td>${t.status === 'done' || t.status === 'failed' || t.status === 'cancelled'
-                ? `<button data-task-del="${t.id}">删除</button>`
-                : `<button data-task-cancel="${t.id}">取消</button>`}</td></tr>`).join('') +
-            '</tbody></table>'
-          : '<p class="muted">暂无任务</p>') +
-        '<div class="modal-actions"><button id="tasksRefresh">刷新</button>' +
-        '<button id="tasksClose">关闭</button></div></div>';
-      dlg.querySelector('#tasksClose').onclick = () => { dlg.style.display = 'none'; if (dlg.parentNode) dlg.parentNode.removeChild(dlg); };
-      dlg.querySelector('#tasksRefresh').onclick = () => render();
-      dlg.querySelectorAll('[data-task-del]').forEach(b => b.onclick = async () => {
+              '<td>' + (running
+                ? `<button data-task-cancel="${t.id}">取消</button>`
+                : `<button data-task-del="${t.id}">删除</button>`) + '</td></tr>';
+          }).join('') + '</tbody></table>'
+        : '<p class="muted">暂无任务</p>';
+      body.querySelectorAll('[data-task-del]').forEach(b => b.onclick = async () => {
         try { await api('/api/mounts/tasks?id=' + b.dataset.taskDel, { method: 'DELETE' }); }
         catch (e) { notify('删除失败：' + e); }
         render();
       });
-      dlg.querySelectorAll('[data-task-cancel]').forEach(b => b.onclick = async () => {
-        try { await api('/api/mounts/tasks/cancel', { method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: Number(b.dataset.taskCancel) }) }); }
-        catch (e) { notify('取消失败：' + e); }
+      body.querySelectorAll('[data-task-cancel]').forEach(b => b.onclick = async () => {
+        try {
+          await api('/api/mounts/tasks/cancel', { method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: Number(b.dataset.taskCancel) }) });
+        } catch (e) { notify('取消失败：' + e); }
         render();
       });
+      busy = false;
     };
-    document.body.appendChild(dlg);
-    dlg.style.display = 'flex';
-    dlg.onclick = (e) => { if (e.target === dlg) dlg.querySelector('#tasksClose').click(); };
+    dlg.querySelector('#tasksClose').onclick = close;
+    dlg.querySelector('#tasksRefresh').onclick = () => render();
+    dlg.onclick = (e) => { if (e.target === dlg) close(); };
     await render();
+    timer = setInterval(render, 1500);
   };
   const linksBtn = panel.querySelector('#mountLinks');
   if (linksBtn) linksBtn.onclick = async () => {

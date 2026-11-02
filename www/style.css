@@ -411,3 +411,51 @@ html[data-theme="dark"] input:-webkit-autofill:focus {
     max-width: 100vw; max-height: 78vh; }
   #lightbox .lb-caption { word-break: break-all; padding: 0 10px; }
 }
+
+/* ---------- 存储页：搜索 / 排序 / 多选 / 目标选择 / 预览 ---------- */
+.mount-filter input#mountSearch { min-width: 220px; }
+.mount-batch { padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--bg-soft); }
+.mount-batch .danger, .mount-files .danger {
+  background: var(--danger); color: #fff; border-color: var(--danger); }
+.files-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+table.mount-files th.sel, table.mount-files td.sel { width: 32px; text-align: center; }
+table.mount-files td.sel input { width: auto; margin: 0; }
+table.mount-files td.acts { white-space: nowrap; }
+table.mount-files a.btn { display: inline-block; padding: 3px 8px; border: 1px solid var(--line);
+  border-radius: 4px; text-decoration: none; color: var(--text); font-size: 13px; }
+table.mount-files a.btn:hover { border-color: var(--accent); }
+
+.mount-picker .picker-row { display: flex; gap: 8px; align-items: center; margin: 8px 0; }
+.mount-picker .picker-row label { margin: 0; flex: 0 0 auto; }
+.mount-picker .picker-row select, .mount-picker .picker-row input { flex: 1; min-width: 0; }
+.mount-picker .picker-crumb { font-size: 13px; margin: 6px 0; word-break: break-all; }
+.mount-picker .picker-list { max-height: 40vh; overflow-y: auto; border: 1px solid var(--line);
+  border-radius: 6px; padding: 4px; }
+.mount-picker .picker-dir { display: block; width: 100%; text-align: left; background: transparent;
+  border: 0; padding: 6px 8px; border-radius: 4px; cursor: pointer; }
+.mount-picker .picker-dir:hover { background: var(--bg-soft); }
+
+.task-table td.task-progress { min-width: 190px; }
+.task-table progress { width: 120px; height: 8px; vertical-align: middle; margin-right: 6px; }
+.task-table small { color: var(--muted); }
+
+.mount-preview .preview-media { max-width: 100%; max-height: 70vh; display: block;
+  margin: 8px auto; background: #000; }
+
+@media (max-width: 720px) {
+  /* 挂载文件列表：卡片式，避免宽表横向挤压 */
+  table.mount-files { display: block; overflow: visible; }
+  table.mount-files thead { display: none; }
+  table.mount-files tbody { display: block; }
+  table.mount-files tr { display: block; border: 1px solid var(--line); border-radius: 8px;
+    margin: 0 0 8px; padding: 8px; }
+  table.mount-files td { display: flex; justify-content: space-between; gap: 10px;
+    border: 0; padding: 3px 4px; white-space: normal; }
+  table.mount-files td[data-label]::before { content: attr(data-label); color: var(--muted);
+    flex: 0 0 auto; }
+  table.mount-files td.sel { justify-content: flex-start; }
+  table.mount-files td.acts { flex-wrap: wrap; justify-content: flex-start; }
+  table.mount-files td:first-child { max-width: none; }
+  .mount-filter input#mountSearch { min-width: 0; flex: 1 1 100%; }
+}
