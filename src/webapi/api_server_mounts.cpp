@@ -2,6 +2,7 @@
 #include "api_server_util.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -14,6 +15,8 @@
 #include "cJSON.h"
 #include "log.h"
 #include "random.h"
+#include "scheduler.h"
+#include <zlib.h>
 
 namespace fs = std::filesystem;
 
@@ -44,6 +47,38 @@ cJSON* EntryToJson(const MountEntry& e) {
     return item;
 }
 
+std::string HtmlText(const std::string& in) {
+    std::string out;
+    out.reserve(in.size() + 8);
+    for(char c : in) {
+        switch(c) {
+        case '&': out += "&amp;"; break;
+        case '<': out += "&lt;"; break;
+        case '>': out += "&gt;"; break;
+        case '"': out += "&quot;"; break;
+        case '\'': out += "&#39;"; break;
+        default: out.push_back(c);
+        }
+    }
+    return out;
+}
+
+std::string SizeText(uint64_t bytes) {
+    static const char* kUnits[] = {"B", "KB", "MB", "GB", "TB"};
+    double value = static_cast<double>(bytes);
+    int unit = 0;
+    while(value >= 1024.0 && unit < 4) {
+        value /= 1024.0;
+        ++unit;
+    }
+    char buf[64];
+    if(unit == 0)
+        std::snprintf(buf, sizeof(buf), "%.0f %s", value, kUnits[unit]);
+    else
+        std::snprintf(buf, sizeof(buf), "%.1f %s", value, kUnits[unit]);
+    return buf;
+}
+
 struct DownloadPump {
     CMountManager*                        manager = nullptr;
     std::shared_ptr<IMountDriver>         driver;
@@ -52,6 +87,285 @@ struct DownloadPump {
     uint64_t                              offset = 0;
     uint64_t                              end = 0;
     bool                                  cancelled = false;
+};
+
+/** 挂载目录流式 ZIP（STORE + data descriptor，不落盘、不整包进内存）。 */
+class CMountZipStream : public std::enable_shared_from_this<CMountZipStream> {
+public:
+    CMountZipStream(CApplication& app, uvNetPlus::Http::CHttpResponse& response,
+                    std::shared_ptr<IMountDriver> driver, std::string root,
+                    std::string archiveName)
+        : m_app(&app), m_res(&response), m_driver(std::move(driver)),
+          m_root(std::move(root)), m_name(std::move(archiveName)) {}
+
+    ~CMountZipStream() { StopTimer(); }
+
+    void Start() {
+        auto self = shared_from_this();
+        Collect(m_root, "", 0, [self](bool ok, const std::string& err) {
+            if(!ok) {
+                SendError(*self->m_res, 502, err.c_str());
+                return;
+            }
+            self->Begin();
+        });
+    }
+
+private:
+    struct Entry {
+        std::string path;
+        std::string name;
+        std::string header;
+        uint64_t    size = 0;
+        uint64_t    sent = 0;
+        uint64_t    offset = 0;
+        uint32_t    crc = 0;
+        bool        isDir = false;
+        bool        headerWritten = false;
+    };
+
+    static void Put16(std::string& out, uint16_t v) {
+        out.push_back(static_cast<char>(v & 0xFF));
+        out.push_back(static_cast<char>((v >> 8) & 0xFF));
+    }
+    static void Put32(std::string& out, uint32_t v) {
+        for(int i = 0; i < 4; ++i)
+            out.push_back(static_cast<char>((v >> (8 * i)) & 0xFF));
+    }
+    static std::string LocalHeader(const std::string& name) {
+        std::string head;
+        Put32(head, 0x04034b50);
+        Put16(head, 20);
+        Put16(head, 0x0808);            // data descriptor + UTF-8 文件名
+        Put16(head, 0);                 // store
+        Put16(head, 0);                 // time
+        Put16(head, 0);                 // date
+        Put32(head, 0);
+        Put32(head, 0);
+        Put32(head, 0);
+        Put16(head, static_cast<uint16_t>(name.size()));
+        Put16(head, 0);
+        head += name;
+        return head;
+    }
+    static std::string Descriptor(uint32_t crc, uint64_t size) {
+        std::string out;
+        Put32(out, 0x08074b50);
+        Put32(out, crc);
+        Put32(out, static_cast<uint32_t>(size));
+        Put32(out, static_cast<uint32_t>(size));
+        return out;
+    }
+
+    void Collect(const std::string& path, const std::string& prefix, int depth,
+                 std::function<void(bool, const std::string&)> done) {
+        if(m_aborted || depth > 64) {
+            done(false, "目录层级过深");
+            return;
+        }
+        auto self = shared_from_this();
+        m_driver->Stat(path, [self, path, prefix, depth, done](
+                                 bool ok, const MountEntry& st, const std::string& err) {
+            if(!ok) {
+                done(false, err);
+                return;
+            }
+            if(!st.isDir) {
+                Entry e;
+                e.path = path;
+                e.name = prefix.empty()
+                    ? path.substr(path.find_last_of('/') + 1) : prefix;
+                e.size = st.size;
+                e.header = LocalHeader(e.name);
+                self->m_entries.push_back(std::move(e));
+                done(true, "");
+                return;
+            }
+            if(!prefix.empty()) {
+                Entry e;
+                e.path = path;
+                e.name = prefix;
+                e.size = 0;
+                e.isDir = true;
+                e.header = LocalHeader(e.name);
+                self->m_entries.push_back(std::move(e));
+            }
+            self->m_driver->List(path, [self, path, prefix, depth, done](
+                                          bool listed,
+                                          const std::vector<MountEntry>& entries,
+                                          const std::string& lerr) {
+                if(!listed) {
+                    done(false, lerr);
+                    return;
+                }
+                auto list = std::make_shared<std::vector<MountEntry>>(entries);
+                std::sort(list->begin(), list->end(),
+                          [](const MountEntry& a, const MountEntry& b) {
+                    if(a.isDir != b.isDir)
+                        return a.isDir;
+                    return a.name < b.name;
+                });
+                auto index = std::make_shared<size_t>(0);
+                auto step = std::make_shared<std::function<void()>>();
+                *step = [self, path, prefix, depth, list, index, step, done]() {
+                    if(*index >= list->size()) {
+                        done(true, "");
+                        return;
+                    }
+                    const MountEntry e = (*list)[(*index)++];
+                    const std::string child = path == "/" ? "/" + e.name : path + "/" + e.name;
+                    const std::string childPrefix = prefix.empty()
+                        ? e.name : prefix + e.name;
+                    self->Collect(child, e.isDir ? childPrefix + "/" : childPrefix,
+                                  e.isDir ? depth + 1 : depth,
+                        [done, step](bool okChild, const std::string& errChild) {
+                        if(!okChild) {
+                            done(false, errChild);
+                            return;
+                        }
+                        (*step)();
+                    });
+                };
+                (*step)();
+            });
+        });
+    }
+
+    void Begin() {
+        uint64_t offset = 0;
+        for(auto& e : m_entries) {
+            e.offset = offset;
+            offset += e.header.size() + e.size + Descriptor(0, 0).size();
+        }
+        if(m_entries.size() > 65534 || offset > 0xFFFFFFFFull) {
+            SendError(*m_res, 413, "目录过大，暂不支持打包下载（4GB / 65534 项以内）");
+            return;
+        }
+        m_centralOffset = offset;
+        m_res->async = true;
+        m_res->chunked = true;
+        m_res->statusCode = 200;
+        m_res->WriteHead(200, "", "Content-Type: application/zip\r\n"
+                                  "Transfer-Encoding: chunked\r\n"
+                                  "Content-Disposition: attachment; filename=\""
+                                  + m_name + "\"\r\n" + SecurityHeaders());
+        std::weak_ptr<CMountZipStream> weak = weak_from_this();
+        m_res->OnClose = [weak](uvNetPlus::Http::CHttpResponse&) {
+            if(auto self = weak.lock()) {
+                self->m_aborted = true;
+                self->StopTimer();
+            }
+        };
+        auto self = shared_from_this();
+        m_timer = m_app->Scheduler().Every(1, [self]() { self->Tick(); });
+        Tick();
+    }
+
+    void Tick() {
+        if(m_aborted || m_res == nullptr) {
+            StopTimer();
+            return;
+        }
+        auto& res = *m_res;
+        for(;;) {
+            if(res.PendingBytes() >= 2 * 1024 * 1024)
+                return;                    // 背压
+            if(m_index >= m_entries.size()) {
+                std::string central;
+                for(const auto& e : m_entries) {
+                    Put32(central, 0x02014b50);
+                    Put16(central, 20);
+                    Put16(central, 20);
+                    Put16(central, 0x0808);
+                    Put16(central, 0);
+                    Put16(central, 0);
+                    Put16(central, 0);
+                    Put32(central, e.crc);
+                    Put32(central, static_cast<uint32_t>(e.size));
+                    Put32(central, static_cast<uint32_t>(e.size));
+                    Put16(central, static_cast<uint16_t>(e.name.size()));
+                    Put16(central, 0);
+                    Put16(central, 0);
+                    Put16(central, 0);
+                    Put16(central, 0);
+                    Put32(central, e.isDir ? 0x10 : 0);
+                    Put32(central, static_cast<uint32_t>(e.offset));
+                    central += e.name;
+                }
+                std::string tail;
+                Put32(tail, 0x06054b50);
+                Put16(tail, 0);
+                Put16(tail, 0);
+                Put16(tail, static_cast<uint16_t>(m_entries.size()));
+                Put16(tail, static_cast<uint16_t>(m_entries.size()));
+                Put32(tail, static_cast<uint32_t>(central.size()));
+                Put32(tail, static_cast<uint32_t>(m_centralOffset));
+                Put16(tail, 0);
+                res.Write(central);
+                res.Write(tail);
+                res.End();
+                StopTimer();
+                return;
+            }
+            Entry& e = m_entries[m_index];
+            if(!e.headerWritten) {
+                res.Write(e.header);
+                e.headerWritten = true;
+                e.sent = 0;
+            }
+            if(e.sent < e.size) {
+                if(m_reading)
+                    return;
+                m_reading = true;
+                const uint64_t take = std::min<uint64_t>(256 * 1024, e.size - e.sent);
+                const size_t index = m_index;
+                auto self = shared_from_this();
+                m_driver->ReadRange(e.path, e.sent, take,
+                    [self, index](bool ok, const std::string& data,
+                                  const std::string& err) {
+                    self->m_reading = false;
+                    if(!ok) {
+                        self->m_aborted = true;
+                        self->m_res->End();
+                        self->StopTimer();
+                        return;
+                    }
+                    auto& ent = self->m_entries[index];
+                    if(data.empty()) {
+                        ent.sent = ent.size;
+                        return;
+                    }
+                    self->m_res->Write(data);
+                    ent.crc = static_cast<uint32_t>(
+                        crc32(ent.crc, reinterpret_cast<const Bytef*>(data.data()),
+                              static_cast<uInt>(data.size())));
+                    ent.sent += data.size();
+                });
+                return;                    // 等回调完成后由定时器继续
+            }
+            res.Write(Descriptor(e.crc, e.size));
+            m_index++;
+        }
+    }
+
+    void StopTimer() {
+        if(m_timer != 0 && m_app != nullptr) {
+            m_app->Scheduler().Cancel(m_timer);
+            m_timer = 0;
+        }
+    }
+
+    CApplication*                    m_app = nullptr;
+    uvNetPlus::Http::CHttpResponse*  m_res = nullptr;
+    std::shared_ptr<IMountDriver>    m_driver;
+    std::string                      m_root;
+    std::string                      m_name;
+    std::vector<Entry>               m_entries;
+    size_t                           m_index = 0;
+    uint64_t                         m_centralOffset = 0;
+    uint64_t                         m_timer = 0;
+    bool                             m_reading = false;
+    bool                             m_aborted = false;
 };
 
 } // namespace
@@ -98,6 +412,10 @@ bool CApiServer::HandleMountUploadHeaders(uvNetPlus::Http::CHttpMsg& msg,
     }
     if(mount.readOnly) {
         SendError(response, 403, "read-only mount");
+        return false;
+    }
+    if(!manager->CanAccess(mountId, user.name, user.role, user.role == "admin", true)) {
+        SendError(response, 403, "forbidden");
         return false;
     }
     std::string driverError;
@@ -164,12 +482,20 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         return;
     }
     const bool admin = (user.role == "admin");
+    const bool writable = user.scope != "read" && user.scope != "ai";
+    auto allowed = [&](int mountId, bool write) {
+        return (write ? writable : true)
+               && manager->CanAccess(mountId, user.name, user.role, admin, write);
+    };
 
     /*==================== 管理（仅管理员） ====================*/
     if(path == "/api/mounts" && msg.method == METHOD::GET) {
         cJSON* root = cJSON_CreateArray();
-        for(const auto& mount : manager->ListMounts())
+        for(const auto& mount : manager->ListMounts()) {
+            if(!admin && !manager->CanAccess(mount.id, user.name, user.role, admin, false))
+                continue;
             cJSON_AddItemToArray(root, MountToJson(mount, admin));
+        }
         SendJson(response, root);
         cJSON_Delete(root);
         return;
@@ -254,6 +580,63 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         return;
     }
 
+    if(path == "/api/mounts/acl" && msg.method == METHOD::GET) {
+        if(!admin) {
+            SendError(response, 403, "forbidden");
+            return;
+        }
+        const int id = std::atoi(QueryValue(query, "mount").c_str());
+        std::vector<MountAcl> acls;
+        manager->ListAcls(id, acls);
+        cJSON* root = cJSON_CreateArray();
+        for(const auto& a : acls) {
+            cJSON* item = cJSON_CreateObject();
+            cJSON_AddStringToObject(item, "type", a.type.c_str());
+            cJSON_AddStringToObject(item, "name", a.name.c_str());
+            cJSON_AddBoolToObject(item, "write", a.canWrite);
+            cJSON_AddItemToArray(root, item);
+        }
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+    if(path == "/api/mounts/acl" && msg.method == METHOD::POST) {
+        if(!admin) {
+            SendError(response, 403, "forbidden");
+            return;
+        }
+        const int id = static_cast<int>(JsonUint(msg.content, "mount"));
+        std::vector<MountAcl> acls;
+        cJSON* root = cJSON_Parse(msg.content.c_str());
+        cJSON* arr = root ? cJSON_GetObjectItemCaseSensitive(root, "acls") : nullptr;
+        if(cJSON_IsArray(arr)) {
+            cJSON* it = nullptr;
+            cJSON_ArrayForEach(it, arr) {
+                MountAcl a;
+                cJSON* type = cJSON_GetObjectItemCaseSensitive(it, "type");
+                cJSON* name = cJSON_GetObjectItemCaseSensitive(it, "name");
+                cJSON* write = cJSON_GetObjectItemCaseSensitive(it, "write");
+                if(cJSON_IsString(type))
+                    a.type = type->valuestring;
+                if(cJSON_IsString(name))
+                    a.name = name->valuestring;
+                a.canWrite = cJSON_IsTrue(write)
+                             || (cJSON_IsNumber(write) && write->valuedouble != 0);
+                acls.push_back(std::move(a));
+            }
+        }
+        if(root)
+            cJSON_Delete(root);
+        std::string error;
+        if(!manager->SetAcls(id, acls, error)) {
+            SendError(response, 400, error.c_str());
+            return;
+        }
+        AuditAdmin("mount.acl", std::to_string(id), true);
+        SendOk(response, 200, "saved");
+        return;
+    }
+
     /*==================== 浏览 / 文件操作（任意登录用户） ====================*/
     if(path == "/api/mounts/list" && msg.method == METHOD::GET) {
         const int id = std::atoi(QueryValue(query, "mount").c_str());
@@ -262,6 +645,10 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         std::string driverPath, error;
         if(!manager->Resolve(id, rel.empty() ? "/" : rel, mount, driverPath, error)) {
             SendError(response, 404, error.c_str());
+            return;
+        }
+        if(!allowed(mount.id, false)) {
+            SendError(response, 403, "forbidden");
             return;
         }
         auto driver = manager->DriverFor(mount, error);
@@ -298,6 +685,10 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             SendError(response, 404, error.c_str());
             return;
         }
+        if(!allowed(mount.id, false)) {
+            SendError(response, 403, "forbidden");
+            return;
+        }
         auto driver = manager->DriverFor(mount, error);
         if(driver == nullptr) {
             SendError(response, 502, error.c_str());
@@ -325,10 +716,48 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             SendError(response, 404, error.c_str());
             return;
         }
+        if(!allowed(mount.id, false)) {
+            SendError(response, 403, "forbidden");
+            return;
+        }
         ServeMountFile(mount, driverPath, msg, response);
         return;
     }
 
+    if(path == "/api/mounts/zip" && msg.method == METHOD::GET) {
+        const int id = std::atoi(QueryValue(query, "mount").c_str());
+        const std::string rel = UrlDecode(QueryValue(query, "path"));
+        MountInfo mount;
+        std::string driverPath, error;
+        if(!manager->Resolve(id, rel.empty() ? "/" : rel, mount, driverPath, error)) {
+            SendError(response, 404, error.c_str());
+            return;
+        }
+        if(!allowed(mount.id, false)) {
+            SendError(response, 403, "forbidden");
+            return;
+        }
+        auto driver = manager->DriverFor(mount, error);
+        if(driver == nullptr) {
+            SendError(response, 502, error.c_str());
+            return;
+        }
+        std::string archive = mount.name;
+        if(driverPath != "/" && !driverPath.empty()) {
+            const size_t slash = driverPath.find_last_of('/');
+            archive = slash == std::string::npos ? driverPath : driverPath.substr(slash + 1);
+        }
+        archive += ".zip";
+        for(char& c : archive) {
+            if(c == '"' || c == '\\')
+                c = '_';
+        }
+        response.async = true;
+        auto zip = std::make_shared<CMountZipStream>(*m_app, response, driver,
+                                                     driverPath, archive);
+        zip->Start();
+        return;
+    }
     if(path == "/api/mounts/mkdir" && msg.method == METHOD::POST) {
         const int id = static_cast<int>(JsonUint(msg.content, "mount"));
         const std::string rel = JsonString(msg.content, "path");
@@ -340,6 +769,10 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         }
         if(mount.readOnly) {
             SendError(response, 403, "read-only mount");
+            return;
+        }
+        if(!allowed(mount.id, true)) {
+            SendError(response, 403, "forbidden");
             return;
         }
         auto driver = manager->DriverFor(mount, error);
@@ -375,6 +808,10 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             SendError(response, 403, "read-only mount");
             return;
         }
+        if(!allowed(mount.id, true)) {
+            SendError(response, 403, "forbidden");
+            return;
+        }
         const size_t slash = driverPath.rfind('/');
         const std::string target = (slash == std::string::npos || slash == 0
                                         ? std::string("/") : driverPath.substr(0, slash + 1))
@@ -407,6 +844,10 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             SendError(response, 403, "read-only mount");
             return;
         }
+        if(!allowed(mount.id, true)) {
+            SendError(response, 403, "forbidden");
+            return;
+        }
         auto driver = manager->DriverFor(mount, error);
         if(driver == nullptr) {
             SendError(response, 502, error.c_str());
@@ -428,9 +869,14 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         const std::string from = JsonString(msg.content, "from");
         const std::string to = JsonString(msg.content, "to");
         const bool move = JsonUint(msg.content, "move") != 0;
+        const int srcId = fromMount > 0 ? fromMount : id;
+        const int dstId = toMount > 0 ? toMount : id;
+        if(!allowed(srcId, false) || !allowed(dstId, true)) {
+            SendError(response, 403, "forbidden");
+            return;
+        }
         response.async = true;
-        manager->Transfer(fromMount > 0 ? fromMount : id, from,
-                          toMount > 0 ? toMount : id, to, move,
+        manager->Transfer(srcId, from, dstId, to, move,
             [responsePtr = &response, move](bool ok, const std::string& err) {
             if(ok)
                 SendOk(*responsePtr, 201, move ? "moved" : "copied");
@@ -441,6 +887,10 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
     }
 
     if(path == "/api/mounts/links" && msg.method == METHOD::POST) {
+        if(!allowed(static_cast<int>(JsonUint(msg.content, "mount")), false)) {
+            SendError(response, 403, "forbidden");
+            return;
+        }
         MountLink link;
         link.mountId = static_cast<int>(JsonUint(msg.content, "mount"));
         link.path = JsonString(msg.content, "path");
@@ -497,6 +947,10 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
     }
 
     if(path == "/api/mounts/tasks" && msg.method == METHOD::POST) {
+        if(!allowed(static_cast<int>(JsonUint(msg.content, "mount")), true)) {
+            SendError(response, 403, "forbidden");
+            return;
+        }
         std::string error;
         if(!manager->AddTask(JsonString(msg.content, "url"),
                              static_cast<int>(JsonUint(msg.content, "mount")),
@@ -604,6 +1058,9 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
 void CApiServer::ServeMountFile(const MountInfo& mount, const std::string& driverPath,
                                 const uvNetPlus::Http::CHttpMsg& msg,
                                 uvNetPlus::Http::CHttpResponse& response) {
+    const size_t qpos = msg.path.find('?');
+    const std::string query = qpos == std::string::npos ? "" : msg.path.substr(qpos + 1);
+    const bool inlineView = QueryValue(query, "inline") == "1";
     auto* manager = dynamic_cast<CMountManager*>(m_app->FindModule("mount"));
     if(manager == nullptr) {
         SendError(response, 503, "mount module not available");
@@ -623,7 +1080,8 @@ void CApiServer::ServeMountFile(const MountInfo& mount, const std::string& drive
     pump->driver = driver;
     pump->path = driverPath;
     pump->response = &response;
-    driver->Stat(driverPath, [pump, rangeHeader, name, responsePtr = &response](
+    driver->Stat(driverPath, [pump, rangeHeader, name, inlineView,
+                              responsePtr = &response](
                                  bool ok, const MountEntry& st, const std::string& err) {
         if(!ok) {
             SendError(*responsePtr, 404, err.c_str());
@@ -673,10 +1131,12 @@ void CApiServer::ServeMountFile(const MountInfo& mount, const std::string& drive
         pump->end = end;
         const uint64_t length = st.size == 0 ? 0 : (end - start + 1);
         std::string head;
-        head += "Content-Type: application/octet-stream\r\n";
+        head += "Content-Type: " + MimeType(name) + "\r\n";
         head += "Content-Length: " + std::to_string(length) + "\r\n";
         head += "Accept-Ranges: bytes\r\n";
-        head += "Content-Disposition: attachment; filename=\"" + name + "\"\r\n";
+        head += std::string("Content-Disposition: ")
+                + (inlineView ? "inline" : "attachment")
+                + "; filename=\"" + name + "\"\r\n";
         head += SecurityHeaders();
         if(partial)
             head += "Content-Range: bytes " + std::to_string(start) + "-"
@@ -746,7 +1206,7 @@ void CApiServer::HandleMountPublicLink(const uvNetPlus::Http::CHttpMsg& msg,
     }
     MountLink link;
     std::string error;
-    if(!manager->ResolveLink(token, password, link, error)) {
+    if(!manager->ResolveLink(token, password, link, error, false)) {
         SendError(response, 403, error.c_str());
         return;
     }
@@ -755,7 +1215,111 @@ void CApiServer::HandleMountPublicLink(const uvNetPlus::Http::CHttpMsg& msg,
         SendError(response, 404, "挂载不存在");
         return;
     }
-    ServeMountFile(mount, link.path, msg, response);
+    // 目录分享：?path= 指向链接根之下的路径（目录列出、文件下载）
+    std::string target = link.path;
+    const std::string sub = UrlDecode(QueryValue(query, "path"));
+    if(!sub.empty()) {
+        target = NormalizeDriverPath(sub);
+        if(target.empty()) {
+            SendError(response, 400, "路径非法");
+            return;
+        }
+    }
+    auto within = [link](const std::string& path) {
+        if(path == link.path)
+            return true;
+        if(link.path == "/")
+            return path.rfind("/", 0) == 0;
+        return path.rfind(link.path + "/", 0) == 0;
+    };
+    if(!within(target)) {
+        SendError(response, 403, "路径越界");
+        return;
+    }
+    std::string driverError;
+    auto driver = manager->DriverFor(mount, driverError);
+    if(driver == nullptr) {
+        SendError(response, 502, driverError.c_str());
+        return;
+    }
+    response.async = true;
+    driver->Stat(target, [this, &response, manager, mount, driver, link, token,
+                          password, target, within, msg](bool ok, const MountEntry& st,
+                                                         const std::string& err) {
+        if(!ok) {
+            SendError(response, 404, err.c_str());
+            return;
+        }
+        if(!st.isDir) {
+            // 文件：按下载计数后走通用 Range 下载
+            MountLink counted;
+            std::string e2;
+            if(!manager->ResolveLink(token, password, counted, e2, true)) {
+                SendError(response, 403, e2.c_str());
+                return;
+            }
+            ServeMountFile(mount, target, msg, response);
+            return;
+        }
+        driver->List(target, [&response, mount, link, token, password, target, within](
+                                 bool listed, const std::vector<MountEntry>& entries,
+                                 const std::string& lerr) {
+            if(!listed) {
+                SendError(response, 502, lerr.c_str());
+                return;
+            }
+            auto sorted = entries;
+            std::sort(sorted.begin(), sorted.end(), [](const MountEntry& a,
+                                                       const MountEntry& b) {
+                if(a.isDir != b.isDir)
+                    return a.isDir;
+                return a.name < b.name;
+            });
+            const std::string rootName = link.path == "/"
+                ? mount.name : fs::path(link.path).filename().string();
+            std::string title = mount.name;
+            if(target != link.path)
+                title += " / " + target.substr(link.path == "/" ? 0 : link.path.size());
+            std::string html = "<!doctype html><html><head><meta charset=\"utf-8\">"
+                "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+                "<title>" + HtmlText(title) + "</title><style>"
+                "body{font-family:system-ui,sans-serif;margin:24px;color:#222}"
+                "table{border-collapse:collapse;width:100%;max-width:900px}"
+                "td,th{padding:8px 10px;border-bottom:1px solid #ddd;text-align:left}"
+                "th{color:#666;font-weight:600}a{color:#2f6fed;text-decoration:none}"
+                ".muted{color:#888;font-size:13px}"
+                "</style></head><body><h2>" + HtmlText(title) + "</h2>";
+            if(target != link.path) {
+                std::string parent = target;
+                const size_t slash = parent.rfind('/');
+                parent = (slash == std::string::npos || slash == 0)
+                    ? "/" : parent.substr(0, slash);
+                if(!within(parent))
+                    parent = link.path;
+                std::string href = "/s/m/" + UrlEncode(token) + "?path="
+                    + UrlEncode(parent);
+                if(!password.empty())
+                    href += "&password=" + UrlEncode(password);
+                html += "<p><a href=\"" + HtmlText(href) + "\">↑ 上一级</a></p>";
+            }
+            html += "<table><thead><tr><th>名称</th><th>大小</th></tr></thead><tbody>";
+            for(const auto& e : sorted) {
+                const std::string child = target == "/" ? "/" + e.name : target + "/" + e.name;
+                std::string href = "/s/m/" + UrlEncode(token) + "?path=" + UrlEncode(child);
+                if(!password.empty())
+                    href += "&password=" + UrlEncode(password);
+                html += "<tr><td>" + std::string(e.isDir ? "📁 " : "📄 ")
+                    + "<a href=\"" + HtmlText(href) + "\">" + HtmlText(e.name) + "</a></td>"
+                    "<td class=\"muted\">" + (e.isDir ? "—" : SizeText(e.size)) + "</td></tr>";
+            }
+            html += "</tbody></table><p class=\"muted\">由 Linas 共享</p></body></html>";
+            std::string head = "Content-Type: text/html; charset=utf-8\r\n";
+            head += "Content-Length: " + std::to_string(html.size()) + "\r\n";
+            head += SecurityHeaders();
+            response.WriteHead(200, "OK", head);
+            response.End(html);
+        });
+    });
 }
 
 } // namespace linas

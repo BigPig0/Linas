@@ -459,3 +459,23 @@ table.mount-files a.btn:hover { border-color: var(--accent); }
   table.mount-files td:first-child { max-width: none; }
   .mount-filter input#mountSearch { min-width: 0; flex: 1 1 100%; }
 }
+
+/* 存储页：网格视图 */
+.mount-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 10px; }
+.mount-card { position: relative; border: 1px solid var(--line); border-radius: 8px;
+  padding: 10px; background: var(--card); }
+.mount-card .mc-check { position: absolute; top: 6px; left: 6px; margin: 0; }
+.mount-card .mc-check input { width: auto; margin: 0; }
+.mount-card .mc-open { cursor: pointer; text-align: center; padding: 6px 0 2px; }
+.mount-card .mc-icon { font-size: 34px; line-height: 1.2; }
+.mount-card .mc-name { font-size: 13px; word-break: break-all; margin-top: 4px; }
+.mount-card .mc-meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.mount-card .mc-acts { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.mount-card .mc-acts button, .mount-card .mc-acts a.btn {
+  padding: 2px 6px; font-size: 12px; }
+.mount-card:has(.mc-check input:checked) { border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(47,111,237,.2); }
+.mount-share #shResult { word-break: break-all; }
+.driver-help summary { cursor: pointer; font-size: 13px; color: var(--accent); }
+.driver-help .muted { margin-top: 4px; line-height: 1.6; }

@@ -93,6 +93,13 @@ bool CMountManager::InitSchema() {
         "  created_at    BIGINT"
         ");");
     ok = ok && m_db.Execute(
+        "CREATE TABLE IF NOT EXISTS mount_acls ("
+        "  mount_id       INTEGER,"
+        "  principal_type VARCHAR(16),"
+        "  principal      VARCHAR(128),"
+        "  can_write      INTEGER DEFAULT 0"
+        ");");
+    ok = ok && m_db.Execute(
         "CREATE TABLE IF NOT EXISTS mount_tasks ("
         "  id         " + std::string(sql.AutoIncrementPk()) + ","
         "  url        VARCHAR(2048),"
@@ -128,6 +135,80 @@ std::vector<MountInfo> CMountManager::ListMounts() {
         out.push_back(std::move(m));
     }
     return out;
+}
+
+bool CMountManager::ListAcls(int mountId, std::vector<MountAcl>& out) {
+    out.clear();
+    auto r = m_db.Query("SELECT principal_type,principal,can_write FROM mount_acls"
+                        " WHERE mount_id=" + std::to_string(mountId)
+                        + " ORDER BY principal_type,principal;");
+    if(r == nullptr)
+        return false;
+    while(r->Next()) {
+        MountAcl a;
+        a.type = r->GetString(1);
+        a.name = r->GetString(2);
+        a.canWrite = r->GetInt(3) != 0;
+        out.push_back(std::move(a));
+    }
+    return true;
+}
+
+bool CMountManager::SetAcls(int mountId, const std::vector<MountAcl>& acls,
+                            std::string& error) {
+    error.clear();
+    MountInfo mount;
+    if(!GetMount(mountId, mount)) {
+        error = "挂载不存在";
+        return false;
+    }
+    for(const auto& a : acls) {
+        if(a.type != "user" && a.type != "group") {
+            error = "授权类型必须是 user/group";
+            return false;
+        }
+        if(a.name.empty()) {
+            error = "授权对象不能为空";
+            return false;
+        }
+    }
+    m_db.Execute("DELETE FROM mount_acls WHERE mount_id="
+                 + std::to_string(mountId) + ";");
+    for(const auto& a : acls) {
+        m_db.Execute("INSERT INTO mount_acls(mount_id,principal_type,principal,can_write)"
+                     " VALUES(" + std::to_string(mountId) + ",'" + Escape(a.type)
+                     + "','" + Escape(a.name) + "',"
+                     + (a.canWrite ? "1" : "0") + ");");
+    }
+    return true;
+}
+
+bool CMountManager::CanAccess(int mountId, const std::string& user,
+                              const std::string& role, bool admin, bool write) {
+    if(admin)
+        return true;
+    auto m = m_db.Query("SELECT read_only FROM storage_mounts WHERE id="
+                        + std::to_string(mountId) + ";");
+    if(m == nullptr || !m->Next())
+        return false;
+    if(write && m->GetInt(1) != 0)
+        return false;
+    auto count = m_db.Query("SELECT COUNT(*) FROM mount_acls WHERE mount_id="
+                            + std::to_string(mountId) + ";");
+    const int rows = (count != nullptr && count->Next()) ? count->GetInt(1) : 0;
+    if(rows == 0)
+        return true;                      // 未配置 = 所有登录用户可访问
+    if(user.empty())
+        return false;
+    std::string sql = "SELECT 1 FROM mount_acls WHERE mount_id="
+        + std::to_string(mountId)
+        + " AND ((principal_type='user' AND principal='" + Escape(user) + "')"
+        + " OR (principal_type='group' AND principal='" + Escape(role) + "'))";
+    if(write)
+        sql += " AND can_write=1";
+    sql += " LIMIT 1;";
+    auto hit = m_db.Query(sql);
+    return hit != nullptr && hit->Next();
 }
 
 bool CMountManager::GetMount(int id, MountInfo& out) {
@@ -424,7 +505,7 @@ bool CMountManager::RemoveLink(const std::string& token, const std::string& user
 }
 
 bool CMountManager::ResolveLink(const std::string& token, const std::string& password,
-                                MountLink& out, std::string& error) {
+                                MountLink& out, std::string& error, bool countDownload) {
     error.clear();
     auto r = m_db.Query("SELECT token,mount_id,path,password,expire_at,max_downloads,"
                         "downloads,created_by,created_at FROM mount_links WHERE token='"
@@ -455,9 +536,11 @@ bool CMountManager::ResolveLink(const std::string& token, const std::string& pas
         error = "密码错误";
         return false;
     }
-    m_db.Execute("UPDATE mount_links SET downloads=downloads+1 WHERE token='"
-                 + Escape(token) + "';");
-    out.downloads++;
+    if(countDownload) {
+        m_db.Execute("UPDATE mount_links SET downloads=downloads+1 WHERE token='"
+                     + Escape(token) + "';");
+        out.downloads++;
+    }
     return true;
 }
 

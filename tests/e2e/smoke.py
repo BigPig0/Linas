@@ -4666,6 +4666,129 @@ def main():
             finally:
                 file_srv.stop()
 
+        # 在线预览（inline）与目录分享
+        if local_mount:
+            lmid = local_mount["id"]
+            code, _, hdrs = http(
+                "GET", base + "/api/mounts/download?mount=%d&path=/hello.txt&inline=1"
+                % lmid, token=token, raw=True)
+            check(code == 200 and
+                  hdrs.get("Content-Disposition", "").startswith("inline"),
+                  "inline 预览使用 inline 处置（%s / %s）"
+                  % (code, hdrs.get("Content-Disposition")))
+            check(code == 200 and hdrs.get("Content-Type", "").startswith("text/plain"),
+                  "inline 预览返回正确 MIME（%s）" % hdrs.get("Content-Type"))
+            code, _, hdrs = http(
+                "GET", base + "/api/mounts/download?mount=%d&path=/hello.txt" % lmid,
+                token=token, raw=True)
+            check(code == 200 and
+                  hdrs.get("Content-Disposition", "").startswith("attachment"),
+                  "普通下载仍使用 attachment")
+
+            code, body, _ = http("POST", base + "/api/mounts/links", token=token,
+                                 data={"mount": lmid, "path": "/newdir",
+                                       "password": "", "expireSec": 3600,
+                                       "maxDownloads": 0})
+            dlink = json.loads(body) if code == 200 else {}
+            dtok = dlink.get("token", "")
+            check(code == 200 and dtok, "创建目录分享链接（%s）" % code)
+            if dtok:
+                code, body, _ = http("GET", base + "/s/m/" + dtok)
+                check(code == 200 and "a.txt" in body and "sub" in body,
+                      "目录分享列表页")
+                child = urllib.parse.quote("/newdir/a.txt")
+                code, body, _ = http("GET", base + "/s/m/" + dtok + "?path=" + child)
+                check(code == 200 and body == "dir-a", "目录分享下载子文件")
+                outside = urllib.parse.quote("/big.bin")
+                check(http("GET", base + "/s/m/" + dtok + "?path=" + outside)[0] == 403,
+                      "目录分享拒绝越界路径")
+                links = json.loads(http("GET", base + "/api/mounts/links",
+                                        token=token)[1])
+                dl = next((l for l in links if l["token"] == dtok), None)
+                check(dl is not None and dl["downloads"] == 1,
+                      "目录浏览不计下载次数、文件下载计 1 次（%s）"
+                      % (dl["downloads"] if dl else None))
+                check(http("DELETE", base + "/api/mounts/links?token=" + dtok,
+                           token=token)[0] == 200, "删除目录分享链接")
+
+            code, body, _ = http("POST", base + "/api/mounts/links", token=token,
+                                 data={"mount": lmid, "path": "/newdir",
+                                       "password": "pw", "expireSec": 3600,
+                                       "maxDownloads": 0})
+            ptok = (json.loads(body) if code == 200 else {}).get("token", "")
+            check(code == 200 and ptok, "创建带密码目录分享")
+            if ptok:
+                check(http("GET", base + "/s/m/" + ptok)[0] == 403,
+                      "目录分享密码校验")
+                check(http("GET", base + "/s/m/" + ptok + "?password=pw")[0] == 200,
+                      "目录分享密码正确可访问")
+                http("DELETE", base + "/api/mounts/links?token=" + ptok, token=token)
+
+            # 目录打包下载（流式 ZIP）
+            code, body, hdrs = http(
+                "GET", base + "/api/mounts/zip?mount=%d&path=/newdir" % lmid,
+                token=token, raw=True)
+            check(code == 200 and body[:2] == b"PK" and
+                  "zip" in hdrs.get("Content-Type", ""), "目录打包下载")
+            if code == 200 and body[:2] == b"PK":
+                import zipfile
+                try:
+                    zf = zipfile.ZipFile(io.BytesIO(body))
+                    names = zf.namelist()
+                    check("a.txt" in names and "sub/b.txt" in names,
+                          "打包内容完整（%s）" % names)
+                    check(zf.read("sub/b.txt") == b"dir-b", "打包文件内容一致")
+                except Exception as exc:                 # noqa: BLE001
+                    check(False, "打包文件可解析：%s" % exc)
+
+            # 挂载 ACL：无配置默认可见；配置后按用户/写权限收敛
+            http("POST", base + "/api/users", token=token,
+                 data={"username": "mnt_a", "password": "Mnt123456", "role": "user"})
+            http("POST", base + "/api/users", token=token,
+                 data={"username": "mnt_b", "password": "Mnt123456", "role": "user"})
+            code, body, _ = http("POST", base + "/api/login",
+                                 {"username": "mnt_a", "password": "Mnt123456"})
+            mta = json.loads(body).get("token", "") if code == 200 else ""
+            code, body, _ = http("POST", base + "/api/login",
+                                 {"username": "mnt_b", "password": "Mnt123456"})
+            mtb = json.loads(body).get("token", "") if code == 200 else ""
+            check(bool(mta) and bool(mtb), "创建挂载 ACL 测试用户")
+            if mta and mtb:
+                vis = json.loads(http("GET", base + "/api/mounts", token=mta)[1])
+                check(any(m["id"] == lmid for m in vis), "无 ACL 时普通用户可见挂载")
+                check(http("POST", base + "/api/mounts/acl", token=token,
+                           data={"mount": lmid,
+                                 "acls": [{"type": "user", "name": "mnt_a",
+                                           "write": False}]})[0] == 200,
+                      "保存挂载 ACL（只读）")
+                vis_a = json.loads(http("GET", base + "/api/mounts", token=mta)[1])
+                vis_b = json.loads(http("GET", base + "/api/mounts", token=mtb)[1])
+                check(any(m["id"] == lmid for m in vis_a), "被授权用户仍可见挂载")
+                check(not any(m["id"] == lmid for m in vis_b), "未授权用户不可见挂载")
+                check(http("GET", base + "/api/mounts/list?mount=%d&path=/" % lmid,
+                           token=mta)[0] == 200, "被授权用户可浏览")
+                check(http("POST", base + "/api/mounts/mkdir", token=mta,
+                           data={"mount": lmid, "path": "/acl_no"})[0] == 403,
+                      "只读授权不可建目录")
+                check(http("GET", base + "/api/mounts/download?mount=%d&path=/hello.txt"
+                           % lmid, token=mta, raw=True)[0] == 200,
+                      "被授权用户可下载")
+                check(http("POST", base + "/api/mounts/acl", token=token,
+                           data={"mount": lmid,
+                                 "acls": [{"type": "user", "name": "mnt_a",
+                                           "write": True}]})[0] == 200,
+                      "保存挂载 ACL（读写）")
+                check(http("POST", base + "/api/mounts/mkdir", token=mta,
+                           data={"mount": lmid, "path": "/acl_yes"})[0] == 201,
+                      "读写授权可建目录")
+                check(http("POST", base + "/api/mounts/acl", token=token,
+                           data={"mount": lmid, "acls": []})[0] == 200,
+                      "清空挂载 ACL")
+                vis_b2 = json.loads(http("GET", base + "/api/mounts", token=mtb)[1])
+                check(any(m["id"] == lmid for m in vis_b2), "清空 ACL 后恢复默认可见")
+            http("DELETE", base + "/api/users?name=mnt_a", token=token)
+            http("DELETE", base + "/api/users?name=mnt_b", token=token)
+
         ok_ro, ro_mount = create_mount("只读", "/readonly", "local",
                                        {"root": mount_dir}, readonly=1)
         check(ok_ro and ro_mount is not None, "新增只读挂载")

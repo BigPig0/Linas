@@ -28,6 +28,13 @@ struct MountTask {
     int64_t     updatedAt = 0;
 };
 
+/** 挂载授权（用户/组 × 读/写；无记录 = 所有登录用户可访问）。 */
+struct MountAcl {
+    std::string type;          // user / group
+    std::string name;
+    bool        canWrite = false;
+};
+
 /** 挂载分享链接（免登录下载）。 */
 struct MountLink {
     std::string token;
@@ -90,14 +97,21 @@ public:
                   int dstMountId, const std::string& to, bool move,
                   std::function<void(bool, const std::string&)> cb);
 
+    /*---------- 授权 ----------*/
+    bool ListAcls(int mountId, std::vector<MountAcl>& out);
+    bool SetAcls(int mountId, const std::vector<MountAcl>& acls, std::string& error);
+    /** 无 ACL 行时所有登录用户可读；admin 恒通过；write 还受只读挂载限制 */
+    bool CanAccess(int mountId, const std::string& user, const std::string& role,
+                   bool admin, bool write);
+
     /*---------- 分享链接 ----------*/
     bool CreateLink(MountLink& link, std::string& error);
     bool ListLinks(const std::string& user, bool admin, std::vector<MountLink>& out);
     bool RemoveLink(const std::string& token, const std::string& user, bool admin,
                     std::string& error);
-    /** 解析链接（校验密码/过期/次数），成功时 downloads++ */
+    /** 解析链接（校验密码/过期/次数）；countDownload=true 时 downloads++ */
     bool ResolveLink(const std::string& token, const std::string& password,
-                     MountLink& out, std::string& error);
+                     MountLink& out, std::string& error, bool countDownload = true);
 
     /*---------- 离线下载任务 ----------*/
     bool AddTask(const std::string& url, int mountId, const std::string& path,
