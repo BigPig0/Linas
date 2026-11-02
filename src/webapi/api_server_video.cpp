@@ -26,6 +26,8 @@
 #include "media_library.h"
 #include "transcoder.h"
 #include "video_library.h"
+#include "i_http.h"
+#include "uvnetplus.h"
 #include "remux.h"
 #include "storage_manager.h"
 
@@ -436,6 +438,18 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         return;
     }
 
+    if(path == "/api/videos/scrape/item" && msg.method == METHOD::POST) {
+        const int64_t id = static_cast<int64_t>(JsonUint(msg.content, "id"));
+        std::string error;
+        if(!video->ScrapeItem(id, error)) {
+            SendError(response, 400, error.c_str());
+            return;
+        }
+        AuditAdmin("video.scrape.item", std::to_string(id), true);
+        SendOk(response, 202, "started");
+        return;
+    }
+
     if(path == "/api/videos/rescan" && msg.method == METHOD::POST) {
         if(!video->ScanNow()) {
             SendError(response, 409, "扫描已在进行中");
@@ -514,9 +528,36 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         for(const auto& item : episodes)
             ids.push_back(item.id);
         const auto progress = store.ProgressFor(me, ids);
+        std::string plot, genres;
+        double rating = 0.0;
+        int year = 0;
+        int64_t nextId = 0;
+        for(const auto& ep : episodes) {
+            if(plot.empty() && !ep.plot.empty())
+                plot = ep.plot;
+            if(genres.empty() && !ep.genres.empty())
+                genres = ep.genres;
+            if(rating == 0.0 && ep.rating > 0)
+                rating = ep.rating;
+            if(year == 0 && ep.year > 0)
+                year = ep.year;
+            auto it = progress.find(ep.id);
+            if(nextId == 0 && (it == progress.end() || !it->second.watched))
+                nextId = ep.id;
+        }
         cJSON* root = cJSON_CreateObject();
         cJSON_AddStringToObject(root, "key", key.c_str());
         cJSON_AddStringToObject(root, "name", episodes.front().seriesName.c_str());
+        if(!plot.empty())
+            cJSON_AddStringToObject(root, "plot", plot.c_str());
+        if(!genres.empty())
+            cJSON_AddStringToObject(root, "genres", genres.c_str());
+        if(rating > 0)
+            cJSON_AddNumberToObject(root, "rating", rating);
+        if(year > 0)
+            cJSON_AddNumberToObject(root, "year", year);
+        if(nextId > 0)
+            cJSON_AddNumberToObject(root, "nextEpisodeId", static_cast<double>(nextId));
         cJSON* arr = cJSON_CreateArray();
         for(const auto& item : episodes) {
             cJSON* node = VideoToJson(item);
@@ -635,6 +676,312 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         return;
     }
 
+    if(path == "/api/videos/discover" && msg.method == METHOD::GET) {
+        // 详情页：TMDB 演职员 / 预告片 / 相似推荐（按需查询，不落库）
+        const int64_t id = std::strtoll(UrlDecode(QueryValue(query, "id")).c_str(),
+                                        nullptr, 10);
+        CVideoStore::Item item;
+        if(id <= 0 || !store.Get(id, item) || !ItemAllowed(auth, user, item)) {
+            SendError(response, 404, "not found");
+            return;
+        }
+        auto config = CVideoScraper::LoadConfig();
+        if(!CVideoScraper::Enabled(config)) {
+            SendError(response, 400, "未启用元数据刮削");
+            return;
+        }
+        ScrapeQuery queryData;
+        queryData.title = item.kind == "episode" ? item.seriesName : item.title;
+        queryData.isSeries = item.kind == "episode";
+        queryData.year = item.year;
+        CVideoScraper::Request search;
+        std::string buildError;
+        if(!CVideoScraper::BuildSearchRequest(config, queryData, search, buildError)) {
+            SendError(response, 400, buildError.c_str());
+            return;
+        }
+        auto* resp = &response;
+        auto makeClient = [this, config]() {
+            auto client = m_app->Net()->CreateHttpClient(1, 1, 20, 2);
+            if(!client)
+                return client;
+            client->SetTimeout(20000);
+            client->SetFollowRedirects(true);
+            client->UseTls(true);
+            std::string ca = config.tlsCaFile.empty()
+                ? std::string("/etc/ssl/certs/ca-certificates.crt") : config.tlsCaFile;
+            std::error_code ec;
+            if(!fs::exists(ca, ec))
+                ca = "/etc/ssl/certs/ca-certificates.crt";
+            const char* paths[2] = {ca.c_str(), nullptr};
+            client->SetTlsCaFile(paths);
+            std::string proxy;
+            bool fallback = false;
+            std::string proxyError;
+            if(CVideoScraper::ResolveProxy(config, proxy, fallback, proxyError)
+               && !proxy.empty()) {
+                client->SetProxy(proxy);
+                client->SetProxyFallback(fallback);
+            }
+            return client;
+        };
+        auto jstr = [](cJSON* obj, const char* key) -> std::string {
+            cJSON* v = obj ? cJSON_GetObjectItemCaseSensitive(obj, key) : nullptr;
+            return cJSON_IsString(v) && v->valuestring ? v->valuestring : std::string();
+        };
+        auto jnum = [](cJSON* obj, const char* key) -> double {
+            cJSON* v = obj ? cJSON_GetObjectItemCaseSensitive(obj, key) : nullptr;
+            return cJSON_IsNumber(v) ? v->valuedouble : 0.0;
+        };
+        response.async = true;
+        auto client = makeClient();
+        if(!client) {
+            SendError(response, 500, "创建 HTTP 客户端失败");
+            return;
+        }
+        client->Request(search.url, std::any{},
+            [this, client, resp, config, queryData, search, makeClient, jstr, jnum](
+                uvNetPlus::Http::CHttpRequest& req, const std::any&,
+                std::string_view err) {
+            if(!err.empty()) {
+                SendError(*resp, 502, err.empty() ? "请求失败" : std::string(err).c_str());
+                return;
+            }
+            req.method = uvNetPlus::Http::METHOD::GET;
+            req.SetHeader("Accept", "application/json");
+            if(!search.authorization.empty())
+                req.SetHeader("Authorization", search.authorization);
+            req.OnError = [resp](uvNetPlus::Http::CHttpRequest&, uvNetPlus::ErrorCode,
+                                 std::string_view e) {
+                SendError(*resp, 502, std::string(e).c_str());
+            };
+            req.OnResponse = [this, client, resp, config, queryData, makeClient, jstr, jnum](
+                                  uvNetPlus::Http::CHttpRequest&,
+                                  uvNetPlus::Http::CHttpMsg& res) {
+                if(!res.complete)
+                    return;
+                if(res.statusCode < 200 || res.statusCode >= 300) {
+                    SendError(*resp, 502,
+                              ("TMDB 搜索 HTTP " + std::to_string(res.statusCode)).c_str());
+                    return;
+                }
+                ScrapeData data;
+                std::string detailUrl;
+                std::string parseError;
+                if(!CVideoScraper::ParseSearchResponse(config, queryData, res.content,
+                                                       data, detailUrl, parseError)) {
+                    SendError(*resp, 404, parseError.c_str());
+                    return;
+                }
+                if(detailUrl.empty()) {
+                    SendError(*resp, 404, "没有可用的详情地址");
+                    return;
+                }
+                // secondUrl 已带 language（及 api_key），只追加需要的子资源
+                detailUrl += (detailUrl.find('?') == std::string::npos ? "?" : "&");
+                detailUrl += "append_to_response=credits,videos,similar";
+                auto detail = makeClient();
+                if(!detail) {
+                    SendError(*resp, 500, "创建 HTTP 客户端失败");
+                    return;
+                }
+                detail->Request(detailUrl, std::any{},
+                    [resp, config, detail, jstr, jnum](uvNetPlus::Http::CHttpRequest& dr,
+                                                       const std::any&, std::string_view derr) {
+                    if(!derr.empty()) {
+                        SendError(*resp, 502, std::string(derr).c_str());
+                        return;
+                    }
+                    dr.method = uvNetPlus::Http::METHOD::GET;
+                    dr.SetHeader("Accept", "application/json");
+                    if(!config.tmdbAccessToken.empty())
+                        dr.SetHeader("Authorization", "Bearer " + config.tmdbAccessToken);
+                    dr.OnError = [resp](uvNetPlus::Http::CHttpRequest&,
+                                        uvNetPlus::ErrorCode, std::string_view e) {
+                        SendError(*resp, 502, std::string(e).c_str());
+                    };
+                    dr.OnResponse = [resp, config, jstr, jnum](
+                                        uvNetPlus::Http::CHttpRequest&,
+                                        uvNetPlus::Http::CHttpMsg& res) {
+                        if(!res.complete)
+                            return;
+                        if(res.statusCode < 200 || res.statusCode >= 300) {
+                            SendError(*resp, 502,
+                                      ("TMDB 详情 HTTP "
+                                       + std::to_string(res.statusCode)).c_str());
+                            return;
+                        }
+                        cJSON* root = cJSON_Parse(res.content.c_str());
+                        if(root == nullptr) {
+                            SendError(*resp, 502, "TMDB 响应不是合法 JSON");
+                            return;
+                        }
+                        cJSON* out = cJSON_CreateObject();
+                        cJSON* castOut = cJSON_CreateArray();
+                        cJSON* credits = cJSON_GetObjectItemCaseSensitive(root, "credits");
+                        cJSON* cast = credits
+                            ? cJSON_GetObjectItemCaseSensitive(credits, "cast") : nullptr;
+                        if(cJSON_IsArray(cast)) {
+                            const int count = cJSON_GetArraySize(cast);
+                            for(int i = 0; i < count && i < 12; ++i) {
+                                cJSON* c = cJSON_GetArrayItem(cast, i);
+                                const std::string name = jstr(c, "name");
+                                if(name.empty())
+                                    continue;
+                                cJSON* node = cJSON_CreateObject();
+                                cJSON_AddStringToObject(node, "name", name.c_str());
+                                const std::string role = jstr(c, "character");
+                                if(!role.empty())
+                                    cJSON_AddStringToObject(node, "role", role.c_str());
+                                cJSON_AddItemToArray(castOut, node);
+                            }
+                        }
+                        cJSON_AddItemToObject(out, "cast", castOut);
+                        cJSON* videos = cJSON_GetObjectItemCaseSensitive(root, "videos");
+                        cJSON* vlist = videos
+                            ? cJSON_GetObjectItemCaseSensitive(videos, "results") : nullptr;
+                        if(cJSON_IsArray(vlist)) {
+                            const int count = cJSON_GetArraySize(vlist);
+                            cJSON* chosen = nullptr;
+                            for(int i = 0; i < count; ++i) {
+                                cJSON* v = cJSON_GetArrayItem(vlist, i);
+                                if(jstr(v, "site") != "YouTube")
+                                    continue;
+                                const std::string type = jstr(v, "type");
+                                if(type == "Trailer") { chosen = v; break; }
+                                if(chosen == nullptr) chosen = v;
+                            }
+                            if(chosen != nullptr) {
+                                cJSON* t = cJSON_CreateObject();
+                                cJSON_AddStringToObject(t, "name", jstr(chosen, "name").c_str());
+                                cJSON_AddStringToObject(
+                                    t, "url",
+                                    ("https://www.youtube.com/watch?v="
+                                     + jstr(chosen, "key")).c_str());
+                                cJSON_AddItemToObject(out, "trailer", t);
+                            }
+                        }
+                        cJSON* similar = cJSON_GetObjectItemCaseSensitive(root, "similar");
+                        cJSON* slist = similar
+                            ? cJSON_GetObjectItemCaseSensitive(similar, "results") : nullptr;
+                        cJSON* simOut = cJSON_CreateArray();
+                        if(cJSON_IsArray(slist)) {
+                            const int count = cJSON_GetArraySize(slist);
+                            const std::string base = config.tmdbImageBase;
+                            for(int i = 0; i < count && i < 12; ++i) {
+                                cJSON* s = cJSON_GetArrayItem(slist, i);
+                                std::string title = jstr(s, "title");
+                                if(title.empty())
+                                    title = jstr(s, "name");
+                                if(title.empty())
+                                    continue;
+                                cJSON* node = cJSON_CreateObject();
+                                cJSON_AddNumberToObject(node, "id", jnum(s, "id"));
+                                cJSON_AddStringToObject(node, "title", title.c_str());
+                                const std::string date = jstr(s, "release_date").empty()
+                                    ? jstr(s, "first_air_date") : jstr(s, "release_date");
+                                if(date.size() >= 4)
+                                    cJSON_AddNumberToObject(node, "year",
+                                                            std::atoi(date.substr(0, 4).c_str()));
+                                if(jnum(s, "vote_average") > 0)
+                                    cJSON_AddNumberToObject(node, "rating",
+                                                            jnum(s, "vote_average"));
+                                const std::string poster = jstr(s, "poster_path");
+                                if(!poster.empty())
+                                    cJSON_AddStringToObject(
+                                        node, "poster",
+                                        (base + "/w342" + poster).c_str());
+                                cJSON_AddItemToArray(simOut, node);
+                            }
+                        }
+                        cJSON_AddItemToObject(out, "similar", simOut);
+                        SendJson(*resp, out);
+                        cJSON_Delete(out);
+                        cJSON_Delete(root);
+                    };
+                    dr.End();
+                });
+            };
+            req.End();
+        });
+        return;
+    }
+
+    if(path == "/api/videos/facets") {
+        if(!videoFeature && !musicFeature) {
+            SendError(response, 403, "无权访问媒体库");
+            return;
+        }
+        const std::string facetKind = UrlDecode(QueryValue(query, "kind"));
+        std::vector<std::string> facetRoots;
+        if(!selectRoots(facetKind == "audio" ? musicRoots : videoRoots, facetRoots)) {
+            forbiddenRoot();
+            return;
+        }
+        std::vector<std::string> genres;
+        std::vector<int> years;
+        store.Facets(facetKind, &facetRoots, genres, years);
+        cJSON* root = cJSON_CreateObject();
+        cJSON* g = cJSON_CreateArray();
+        for(const auto& genre : genres)
+            cJSON_AddItemToArray(g, cJSON_CreateString(genre.c_str()));
+        cJSON_AddItemToObject(root, "genres", g);
+        cJSON* y = cJSON_CreateArray();
+        for(int year : years)
+            cJSON_AddItemToArray(y, cJSON_CreateNumber(year));
+        cJSON_AddItemToObject(root, "years", y);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/videos/watchlist") {
+        if(!videoFeature && !musicFeature) {
+            SendError(response, 403, "无权访问媒体库");
+            return;
+        }
+        std::vector<std::string> wlRoots;
+        if(!selectRoots(allRoots, wlRoots)) {
+            forbiddenRoot();
+            return;
+        }
+        if(msg.method == METHOD::GET) {
+            const auto items = store.ListWatchlist(me, QueryInt(query, "limit", 200), &wlRoots);
+            std::vector<int64_t> ids;
+            for(const auto& item : items)
+                ids.push_back(item.id);
+            const auto progress = store.ProgressFor(me, ids);
+            cJSON* root = cJSON_CreateArray();
+            for(const auto& item : items) {
+                cJSON* node = VideoToJson(item);
+                auto it = progress.find(item.id);
+                if(it != progress.end())
+                    AttachProgress(node, it->second);
+                cJSON_AddItemToArray(root, node);
+            }
+            SendJson(response, root);
+            cJSON_Delete(root);
+            return;
+        }
+        if(msg.method == METHOD::POST) {
+            const int64_t id = static_cast<int64_t>(JsonUint(msg.content, "id"));
+            const bool add = JsonUint(msg.content, "add") != 0;
+            CVideoStore::Item item;
+            if(id <= 0 || !store.Get(id, item) || !ItemAllowed(auth, user, item)) {
+                SendError(response, 404, "not found");
+                return;
+            }
+            if(!store.SetWatchlist(me, id, add)) {
+                SendError(response, 500, "保存片单失败");
+                return;
+            }
+            SendOk(response, 200, add ? "added" : "removed");
+            return;
+        }
+        SendError(response, 405, "method not allowed");
+        return;
+    }
+
     if(path == "/api/videos/item") {
         const int64_t id = std::strtoll(UrlDecode(QueryValue(query, "id")).c_str(), nullptr, 10);
         CVideoStore::Item item;
@@ -646,6 +993,7 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         CVideoStore::Progress progress;
         if(store.GetProgress(id, me, progress))
             AttachProgress(root, progress);
+        cJSON_AddBoolToObject(root, "watchlisted", store.IsWatchlisted(me, id));
         int64_t nextId = 0;
         if(store.NextEpisode(id, nextId, &videoRoots) && nextId > 0) {
             CVideoStore::Item next;
@@ -905,7 +1253,9 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
     const auto items = store.List(kind, q, sort, QueryInt(query, "limit", 60),
                                   QueryInt(query, "offset", 0), total,
                                   UrlDecode(QueryValue(query, "album")),
-                                  UrlDecode(QueryValue(query, "artist")), &listRoots);
+                                  UrlDecode(QueryValue(query, "artist")), &listRoots,
+                                  UrlDecode(QueryValue(query, "genre")),
+                                  QueryInt(query, "year", 0));
     std::vector<int64_t> ids;
     for(const auto& item : items)
         ids.push_back(item.id);

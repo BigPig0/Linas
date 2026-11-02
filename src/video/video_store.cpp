@@ -1,6 +1,7 @@
 #include "video_store.h"
 
 #include <algorithm>
+#include <functional>
 #include <ctime>
 #include <filesystem>
 #include <set>
@@ -106,7 +107,15 @@ bool CVideoStore::Open(const DbConfig& config) {
             m_db.Execute("ALTER TABLE video_items ADD COLUMN album VARCHAR(256);");
     if(!ColumnExists(m_db, "video_items", "track_no"))
             m_db.Execute("ALTER TABLE video_items ADD COLUMN track_no INTEGER;");
-    CSchema::Set(m_db, "video", 2);
+    if(!m_db.Execute(
+           "CREATE TABLE IF NOT EXISTS video_watchlist ("
+           "  user        VARCHAR(64) NOT NULL,"
+           "  item_id     BIGINT NOT NULL,"
+           "  added_at    BIGINT,"
+           "  PRIMARY KEY(user, item_id)"
+           ");"))
+        return false;
+    CSchema::Set(m_db, "video", 3);
     return true;
 }
 
@@ -331,7 +340,8 @@ std::vector<CVideoStore::Item> CVideoStore::List(const std::string& kind,
                                                  int offset, long long& total,
                                                  const std::string& album,
                                                  const std::string& artist,
-                                                 const std::vector<std::string>* roots) {
+                                                 const std::vector<std::string>* roots,
+                                                 const std::string& genre, int year) {
     total = 0;
     std::vector<Item> out;
     if(limit <= 0)
@@ -347,12 +357,20 @@ std::vector<CVideoStore::Item> CVideoStore::List(const std::string& kind,
         const std::string like = Escape(LikeValue(q));
         where += " AND (title LIKE '%" + like + "%' ESCAPE '!' OR series_name LIKE '%"
                  + like + "%' ESCAPE '!' OR artist LIKE '%" + like + "%' ESCAPE '!'"
-                 " OR album LIKE '%" + like + "%' ESCAPE '!')";
+                 " OR album LIKE '%" + like + "%' ESCAPE '!'"
+                 " OR plot LIKE '%" + like + "%' ESCAPE '!'"
+                 " OR genres LIKE '%" + like + "%' ESCAPE '!')";
     }
     if(!album.empty())
         where += " AND album='" + Escape(album) + "'";
     if(!artist.empty())
         where += " AND artist='" + Escape(artist) + "'";
+    if(!genre.empty()) {
+        const std::string like = Escape(LikeValue(genre));
+        where += " AND genres LIKE '%" + like + "%' ESCAPE '!'";
+    }
+    if(year > 0)
+        where += " AND year=" + std::to_string(year);
     where += RootFilter("root", roots);
     auto count = m_db.Query("SELECT COUNT(*) FROM video_items WHERE " + where + ";");
     if(count != nullptr && count->Next())
@@ -366,6 +384,13 @@ std::vector<CVideoStore::Item> CVideoStore::List(const std::string& kind,
         order = "year DESC,mtime DESC";
     else if(sort == "added_desc")
         order = "added_at DESC,id DESC";
+    else if(sort == "year_asc")
+        order = "year ASC,mtime DESC";
+    else if(sort == "rating_desc")
+        order = "rating DESC,mtime DESC";
+    else if(sort == "name_asc" || sort == "name")
+        order = SqlDialect(m_db.Backend())
+                    .CaseInsensitiveOrder("COALESCE(NULLIF(title,''),series_name)") + " ASC";
     auto r = m_db.Query(std::string("SELECT ") + kColumns + " FROM video_items WHERE " + where
                         + " ORDER BY " + order + " LIMIT " + std::to_string(limit)
                         + " OFFSET " + std::to_string(offset) + ";");
@@ -552,6 +577,88 @@ bool CVideoStore::NextEpisode(int64_t id, int64_t& nextId,
     FillItem(*r, next);
     nextId = next.id;
     return true;
+}
+
+void CVideoStore::Facets(const std::string& kind,
+                         const std::vector<std::string>* roots,
+                         std::vector<std::string>& genres,
+                         std::vector<int>& years) {
+    genres.clear();
+    years.clear();
+    std::string where = "1=1";
+    if(!kind.empty())
+        where += " AND kind='" + Escape(kind) + "'";
+    where += RootFilter("root", roots);
+    auto r = m_db.Query("SELECT genres,year FROM video_items WHERE " + where + ";");
+    if(r == nullptr)
+        return;
+    std::vector<std::string> genreList;
+    std::vector<int> yearList;
+    while(r->Next()) {
+        const std::string text = r->GetString(1);
+        const int year = r->GetInt(2);
+        if(year > 0
+           && std::find(yearList.begin(), yearList.end(), year) == yearList.end())
+            yearList.push_back(year);
+        // genres 形如 "动作 / 科幻 / 冒险"
+        std::string cur;
+        for(size_t i = 0; i <= text.size(); ++i) {
+            if(i == text.size() || text[i] == '/') {
+                const size_t b = cur.find_first_not_of(" \t");
+                const size_t e = cur.find_last_not_of(" \t");
+                if(b != std::string::npos) {
+                    const std::string g = cur.substr(b, e - b + 1);
+                    if(std::find(genreList.begin(), genreList.end(), g) == genreList.end())
+                        genreList.push_back(g);
+                }
+                cur.clear();
+            } else {
+                cur.push_back(text[i]);
+            }
+        }
+    }
+    std::sort(yearList.begin(), yearList.end(), std::greater<int>());
+    std::sort(genreList.begin(), genreList.end());
+    genres = std::move(genreList);
+    years = std::move(yearList);
+}
+
+bool CVideoStore::SetWatchlist(const std::string& user, int64_t itemId, bool add) {
+    if(user.empty() || itemId <= 0)
+        return false;
+    m_db.Execute("DELETE FROM video_watchlist WHERE user='" + Escape(user)
+                 + "' AND item_id=" + std::to_string(itemId) + ";");
+    if(!add)
+        return true;
+    return m_db.Execute("INSERT INTO video_watchlist(user,item_id,added_at) VALUES('"
+                        + Escape(user) + "'," + std::to_string(itemId) + ","
+                        + std::to_string(static_cast<int64_t>(std::time(nullptr))) + ");");
+}
+
+bool CVideoStore::IsWatchlisted(const std::string& user, int64_t itemId) {
+    auto r = m_db.Query("SELECT 1 FROM video_watchlist WHERE user='" + Escape(user)
+                        + "' AND item_id=" + std::to_string(itemId) + ";");
+    return r != nullptr && r->Next();
+}
+
+std::vector<CVideoStore::Item> CVideoStore::ListWatchlist(
+    const std::string& user, int limit, const std::vector<std::string>* roots) {
+    std::vector<Item> out;
+    if(limit <= 0 || limit > 500)
+        limit = 200;
+    std::string where = "w.user='" + Escape(user) + "'" + RootFilter("v.root", roots);
+    auto r = m_db.Query(std::string("SELECT ") + kColumnsV
+                        + " FROM video_items v JOIN video_watchlist w ON w.item_id=v.id"
+                        + " WHERE " + where + " ORDER BY w.added_at DESC LIMIT "
+                        + std::to_string(limit) + ";");
+    if(r == nullptr)
+        return out;
+    while(r->Next()) {
+        Item item;
+        FillItem(*r, item);
+        out.push_back(std::move(item));
+    }
+    return out;
 }
 
 bool CVideoStore::SetProgress(int64_t itemId, const std::string& user, int64_t positionMs,

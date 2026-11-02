@@ -77,12 +77,13 @@ public:
     bool Get(int64_t id, Item& out);
     bool GetByPath(const std::string& path, Item& out);
 
-    /** 列表（kind 空=全部；q 匹配标题/剧名）；sort: added_desc|title|year_desc|mtime_desc */
+    /** 列表（kind 空=全部；q 匹配标题/剧名）；sort: added_desc|title|year_desc|year_asc|rating_desc|mtime_desc */
     std::vector<Item> List(const std::string& kind, const std::string& q,
                            const std::string& sort, int limit, int offset, long long& total,
                            const std::string& album = std::string(),
                            const std::string& artist = std::string(),
-                           const std::vector<std::string>* roots = nullptr);
+                           const std::vector<std::string>* roots = nullptr,
+                           const std::string& genre = std::string(), int year = 0);
     /** 剧集汇总（每个 series_key 一条） */
     std::vector<SeriesRow> ListSeries(const std::string& q, int limit,
                                       const std::vector<std::string>* roots = nullptr);
@@ -111,6 +112,16 @@ public:
     /** 同剧的下一集（按季/集排序）；没有则 nextId=0 */
     bool NextEpisode(int64_t id, int64_t& nextId,
                       const std::vector<std::string>* roots = nullptr);
+
+    /** 筛选面板用：类型/年份去重列表（kind 空=全部） */
+    void Facets(const std::string& kind, const std::vector<std::string>* roots,
+                std::vector<std::string>& genres, std::vector<int>& years);
+
+    /*---------- 片单 ----------*/
+    bool SetWatchlist(const std::string& user, int64_t itemId, bool add);
+    bool IsWatchlisted(const std::string& user, int64_t itemId);
+    std::vector<Item> ListWatchlist(const std::string& user, int limit,
+                                    const std::vector<std::string>* roots = nullptr);
 
     bool SetProgress(int64_t itemId, const std::string& user, int64_t positionMs,
                      int64_t durationMs, bool watched);

@@ -479,3 +479,122 @@ table.mount-files a.btn:hover { border-color: var(--accent); }
 .mount-share #shResult { word-break: break-all; }
 .driver-help summary { cursor: pointer; font-size: 13px; color: var(--accent); }
 .driver-help .muted { margin-top: 4px; line-height: 1.6; }
+
+/* ---------- 影视页 P0：首页行 / 卡片交互 / 详情 ---------- */
+.vsection { margin: 0 0 18px; }
+.vsection-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.vsection-head h3 { margin: 6px 0 8px; font-size: 16px; }
+.linkbtn { background: none; border: 0; color: var(--accent); cursor: pointer; font-size: 13px; padding: 0; }
+.vrow-scroll { display: flex; gap: 12px; overflow-x: auto; padding: 2px 2px 8px;
+  scroll-snap-type: x proximity; -webkit-overflow-scrolling: touch; }
+.vrow-scroll .vcard { flex: 0 0 132px; scroll-snap-align: start; }
+.vrow-scroll::-webkit-scrollbar { height: 6px; }
+.vrow-scroll::-webkit-scrollbar-thumb { background: var(--line); border-radius: 3px; }
+
+.vcard-poster { position: relative; }
+.vcard-poster img, .vcard-poster .noimg { display: block; width: 100%; aspect-ratio: 2/3;
+  object-fit: cover; border-radius: 6px; background: #222; }
+.vcard .vcard-poster img { transition: transform .18s ease; }
+.vcard:hover .vcard-poster img { transform: scale(1.03); }
+.vrating { position: absolute; top: 6px; right: 6px; background: rgba(0,0,0,.72);
+  color: #f5c518; font-size: 11px; padding: 1px 6px; border-radius: 10px; }
+.vmenu-btn { position: absolute; right: 4px; bottom: 6px; width: 26px; height: 26px;
+  padding: 0; border-radius: 50%; background: rgba(0,0,0,.6); color: #fff; border: 0;
+  font-size: 16px; line-height: 1; opacity: 0; transition: opacity .15s; }
+.vcard:hover .vmenu-btn, .vmenu-btn:focus-visible { opacity: 1; }
+.vcard-hover { position: absolute; inset: 0; border-radius: 6px; padding: 10px;
+  background: linear-gradient(180deg, rgba(0,0,0,.15), rgba(0,0,0,.86));
+  color: #fff; opacity: 0; transition: opacity .18s; display: flex; flex-direction: column;
+  justify-content: flex-end; gap: 6px; pointer-events: none; }
+.vcard:hover .vcard-hover { opacity: 1; pointer-events: auto; }
+.vcard-hover strong { font-size: 13px; }
+.vcard-hover p { margin: 0; font-size: 11px; color: rgba(255,255,255,.82);
+  display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.vhover-play { align-self: flex-start; background: rgba(255,255,255,.16); color: #fff;
+  padding: 3px 9px; border-radius: 12px; font-size: 12px; cursor: pointer; }
+.vhover-play:hover { background: var(--accent-action); }
+.vcard figcaption .vname { font-weight: 500; }
+.vcard-similar { flex: 0 0 110px; cursor: pointer; }
+
+.vmenu-pop { position: fixed; z-index: 260; min-width: 150px; background: var(--card);
+  border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px var(--shadow);
+  padding: 4px; display: flex; flex-direction: column; }
+.vmenu-pop button { background: none; border: 0; text-align: left; padding: 7px 10px;
+  border-radius: 5px; color: var(--text); cursor: pointer; font-size: 13px; }
+.vmenu-pop button:hover { background: var(--bg-soft); }
+
+.vfilter { gap: 8px; }
+.vfilter select { max-width: 160px; }
+
+.vdetail { max-height: 92vh; overflow-y: auto; padding: 0; }
+.vdetail-hero { position: relative; background-size: cover; background-position: center;
+  border-radius: 8px 8px 0 0; overflow: hidden; }
+.vdetail-shade { position: absolute; inset: 0;
+  background: linear-gradient(180deg, rgba(0,0,0,.35), rgba(0,0,0,.85)); }
+.vdetail-main { position: relative; display: flex; gap: 18px; padding: 22px; color: #fff; }
+.vdetail-poster { width: 150px; flex: 0 0 150px; aspect-ratio: 2/3; object-fit: cover;
+  border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.5); background: #222; }
+.vdetail-info { min-width: 0; flex: 1; }
+.vdetail-info h2 { margin: 0 0 6px; color: #fff; }
+.vdetail-meta { color: #f5c518; font-size: 13px; margin-bottom: 8px; }
+.vdetail-plot { color: rgba(255,255,255,.88); font-size: 13px; line-height: 1.6;
+  max-height: 9.6em; overflow-y: auto; margin: 0 0 12px; }
+.vdetail-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.vdetail-actions button { padding: 6px 12px; border-radius: 6px; border: 1px solid rgba(255,255,255,.35);
+  background: rgba(255,255,255,.12); color: #fff; cursor: pointer; }
+.vdetail-actions button.primary { background: var(--accent-action); border-color: var(--accent-action); }
+.vdetail-body { padding: 16px 22px 22px; }
+.vdetail-extra { padding: 0 22px 20px; }
+.vdiscover-cast { font-size: 13px; line-height: 1.7; }
+.vdiscover-title { margin: 14px 0 8px; font-size: 15px; }
+.season-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.season-tabs button { padding: 4px 10px; border-radius: 14px; border: 1px solid var(--line);
+  background: var(--card); color: var(--text); cursor: pointer; font-size: 13px; }
+.season-tabs button.active { background: var(--accent-action); border-color: var(--accent-action);
+  color: #fff; }
+.ep-list { display: flex; flex-direction: column; gap: 6px; }
+.ep-row { display: flex; align-items: center; gap: 12px; padding: 6px 8px; border-radius: 8px;
+  cursor: pointer; border: 1px solid transparent; }
+.ep-row:hover { background: var(--bg-soft); border-color: var(--line); }
+.ep-thumb { width: 84px; height: 48px; object-fit: cover; border-radius: 4px; flex: 0 0 84px;
+  background: #222; }
+.ep-main { flex: 1; min-width: 0; }
+.ep-title { font-size: 14px; }
+.ep-meta { font-size: 12px; margin-top: 2px; }
+.ep-play { width: 30px; height: 30px; border-radius: 50%; border: 0; background: var(--accent-action);
+  color: #fff; cursor: pointer; flex: 0 0 30px; }
+.vbadge.inline { position: static; display: inline-block; }
+
+@media (max-width: 720px) {
+  .vrow-scroll .vcard { flex-basis: 104px; }
+  .vdetail-main { flex-direction: column; gap: 12px; padding: 16px; }
+  .vdetail-poster { width: 110px; flex-basis: 110px; }
+  .vdetail-info h2 { font-size: 18px; }
+  .vdetail-plot { max-height: 6em; }
+  .ep-thumb { width: 64px; height: 40px; flex-basis: 64px; }
+  .vmenu-btn { opacity: 1; }
+}
+
+/* ---------- 播放器增强 ---------- */
+.vplayer-box { max-width: 1100px; }
+.vplayer-head { display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+.vplayer-head h3 { margin: 0; }
+.vplayer-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.vplayer-stage { position: relative; background: #000; border-radius: 6px; overflow: hidden; }
+.vplayer-stage video { display: block; width: 100%; max-height: 70vh; }
+.vnext-card { position: absolute; right: 18px; bottom: 18px; background: rgba(20,22,26,.92);
+  color: #fff; border-radius: 8px; padding: 12px 14px; min-width: 220px;
+  box-shadow: 0 8px 24px rgba(0,0,0,.5); display: flex; flex-direction: column; gap: 8px; }
+.vnext-card strong { font-size: 14px; }
+.vnext-actions { display: flex; gap: 8px; }
+.vnext-actions button { padding: 5px 10px; border-radius: 5px; border: 1px solid rgba(255,255,255,.35);
+  background: rgba(255,255,255,.12); color: #fff; cursor: pointer; }
+.vnext-actions button.primary { background: var(--accent-action); border-color: var(--accent-action); }
+.vplayer-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin-top: 8px; }
+.vplayer-bar button { padding: 4px 9px; border-radius: 6px; border: 1px solid var(--line);
+  background: var(--card); color: var(--text); cursor: pointer; }
+.vplayer-bar label { display: inline-flex; align-items: center; gap: 4px; font-size: 13px;
+  color: var(--muted); }
+.vplayer-bar select { padding: 3px 6px; }
