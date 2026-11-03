@@ -1963,6 +1963,80 @@ async function openVideoMenu(anchor, id) {
 }
 
 /** 详情弹窗（电影）：海报/背景 + 简介/评分/类型 + 播放/片单/刷新 + 演职员/推荐 */
+/** 手动匹配：输入片名/剧名 → 搜索 TMDB → 选择候选并应用 */
+function openVideoMatch(panel, opts) {
+  if(!panel)
+    return;
+  panel.hidden = false;
+  panel.innerHTML =
+    '<div class="vmatch-head">手动搜索 TMDB（用正确的片名/剧名匹配）</div>' +
+    '<div class="vmatch-row">' +
+      `<input class="vmatch-q" type="text" value="${esc(opts.query || '')}" placeholder="片名 / 剧名">` +
+      `<input class="vmatch-y" type="number" value="${opts.year || ''}" placeholder="年份（可选）">` +
+      '<button class="vmatch-go" type="button">搜索</button>' +
+      '<button class="vmatch-cancel" type="button">收起</button>' +
+    '</div>' +
+    '<div class="vmatch-msg muted"></div>' +
+    '<div class="vmatch-list"></div>';
+  const qEl = panel.querySelector('.vmatch-q');
+  const yEl = panel.querySelector('.vmatch-y');
+  const msg = panel.querySelector('.vmatch-msg');
+  const list = panel.querySelector('.vmatch-list');
+  panel.querySelector('.vmatch-cancel').onclick = () => { panel.hidden = true; };
+  qEl.focus();
+  const doSearch = async () => {
+    const q = qEl.value.trim();
+    if(!q) { msg.textContent = '请先输入名称'; return; }
+    msg.textContent = '搜索中…';
+    list.innerHTML = '';
+    let rows = [];
+    try {
+      const url = `/api/videos/scrape/search?id=${opts.itemId}` +
+        `&q=${encodeURIComponent(q)}&year=${encodeURIComponent(yEl.value || '')}`;
+      rows = await (await api(url)).json();
+    } catch (e) { msg.textContent = '搜索失败：' + e; return; }
+    if(!Array.isArray(rows) || !rows.length) {
+      msg.textContent = '没有找到候选，换个名称试试';
+      return;
+    }
+    msg.textContent = `找到 ${rows.length} 个候选，选择正确的条目：`;
+    list.innerHTML = rows.map((r, i) =>
+      '<div class="vmatch-item">' +
+        '<div class="vmatch-item-main">' +
+          `<b>${esc(r.title || '')}</b>` +
+          `${r.year ? ' <span class="muted">(' + r.year + ')</span>' : ''}` +
+          (r.originalTitle && r.originalTitle !== r.title
+            ? `<div class="muted">${esc(r.originalTitle)}</div>` : '') +
+          (r.overview
+            ? `<div class="vmatch-plot muted">${esc(String(r.overview).slice(0, 160))}</div>` : '') +
+        '</div>' +
+        `<button type="button" data-pick="${i}">使用</button>` +
+      '</div>').join('');
+    list.querySelectorAll('[data-pick]').forEach(btn => {
+      btn.onclick = async () => {
+        const r = rows[Number(btn.dataset.pick)];
+        btn.disabled = true;
+        btn.textContent = '应用中…';
+        try {
+          const res = await (await api('/api/videos/scrape/apply', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: opts.itemId, tmdbId: r.id })
+          })).json();
+          notify(`已应用「${r.title}」${res.updated > 1 ? '（' + res.updated + ' 集）' : ''}`);
+          if(opts.onApplied) opts.onApplied();
+        } catch (e) {
+          btn.disabled = false;
+          btn.textContent = '使用';
+          msg.textContent = '应用失败：' + e;
+        }
+      };
+    });
+  };
+  panel.querySelector('.vmatch-go').onclick = doSearch;
+  qEl.addEventListener('keydown', (e) => { if(e.key === 'Enter') doSearch(); });
+}
+
 async function openVideoDetail(id) {
   let info;
   try { info = await (await api('/api/videos/item?id=' + id)).json(); }
@@ -1992,12 +2066,14 @@ async function openVideoDetail(id) {
           '<div class="vdetail-actions">' +
             `<button id="vdPlay" type="button" class="primary">▶ ${esc(playLabel)}</button>` +
             `<button id="vdWatch" type="button">${info.watchlisted ? '移出片单' : '+ 片单'}</button>` +
+            '<button id="vdMatchBtn" type="button">手动匹配</button>' +
             '<button id="vdRefresh" type="button">刷新元数据</button>' +
             '<button id="vdClose" type="button">关闭</button>' +
           '</div>' +
         '</div>' +
       '</div>' +
     '</div>' +
+    '<div class="vmatch" id="vdMatch" hidden></div>' +
     '<div class="vdetail-extra" id="vdExtra"></div>' +
   '</div>';
   document.body.appendChild(dlg);
@@ -2016,6 +2092,12 @@ async function openVideoDetail(id) {
       notify(info.watchlisted ? '已加入片单' : '已移出片单');
     } catch (e) { notify('片单操作失败：' + e); }
   };
+  dlg.querySelector('#vdMatchBtn').onclick = () => openVideoMatch(dlg.querySelector('#vdMatch'), {
+    itemId: info.id,
+    query: title,
+    year: info.year || '',
+    onApplied: () => { close(); setTimeout(() => openVideoDetail(info.id), 400); }
+  });
   dlg.querySelector('#vdRefresh').onclick = async () => {
     try {
       await api('/api/videos/scrape/item', { method: 'POST',
@@ -2059,12 +2141,14 @@ async function openSeriesDetail(key) {
           '<div class="vdetail-actions">' +
             `<button id="vsNext" type="button" class="primary">▶ 播放 ${esc(next.episodeLabel || '')}</button>` +
             `<button id="vsWatch" type="button">${data.watchlisted ? '移出片单' : '+ 剧集片单'}</button>` +
+            '<button id="vsMatchBtn" type="button">手动匹配</button>' +
             '<button id="vsRefresh" type="button">刷新元数据</button>' +
             '<button id="vsClose" type="button">关闭</button>' +
           '</div>' +
         '</div>' +
       '</div>' +
     '</div>' +
+    '<div class="vmatch" id="vsMatch" hidden></div>' +
     `<div class="vdetail-body"><div class="season-tabs" id="vsSeasons">` +
       seasons.map(s => `<button type="button" data-season="${s}"` +
         `${s === currentSeason ? ' class="active"' : ''}>第 ${s} 季</button>`).join('') +
@@ -2088,6 +2172,12 @@ async function openSeriesDetail(key) {
       notify(seriesWatch ? '已加入剧集片单' : '已移出剧集片单');
     } catch (e) { notify('片单操作失败：' + e); }
   };
+  dlg.querySelector('#vsMatchBtn').onclick = () => openVideoMatch(dlg.querySelector('#vsMatch'), {
+    itemId: next.id,
+    query: data.name || key,
+    year: data.year || '',
+    onApplied: () => { close(); setTimeout(() => openSeriesDetail(key), 400); }
+  });
   dlg.querySelector('#vsRefresh').onclick = async () => {
     try {
       await api('/api/videos/scrape/item', { method: 'POST',

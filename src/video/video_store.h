@@ -128,6 +128,8 @@ public:
     bool IsWatchlisted(const std::string& user, int64_t itemId);
     std::vector<Item> ListWatchlist(const std::string& user, int limit,
                                     const std::vector<std::string>* roots = nullptr);
+    /** 某剧全部集 id（按季/集排序，用于手动匹配整剧） */
+    std::vector<int64_t> EpisodeIds(const std::string& seriesKey);
     bool SetSeriesWatchlist(const std::string& user, const std::string& seriesKey, bool add);
     bool IsSeriesWatchlisted(const std::string& user, const std::string& seriesKey);
     std::vector<SeriesRow> ListSeriesWatchlist(const std::string& user, int limit,

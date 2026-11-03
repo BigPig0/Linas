@@ -204,6 +204,9 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | POST | `/api/videos/rescan` | 登录 | 触发后台扫描（202；进行中 409） |
 | POST | `/api/videos/scrape` | 登录 | 在线刮削元数据 `{missingOnly?,limit?}`（provider 见 `[Metadata]`） |
 | POST | `/api/videos/scrape/item` | 登录 | 只刮削单个条目 `{id}`（详情页「刷新元数据」） |
+| GET | `/api/videos/scrape/search?id=&q=&year=` | 登录 | 手动匹配：按输入名称搜索候选（电影/剧集自动判断） |
+| POST | `/api/videos/scrape/apply` | 登录 | `{id,tmdbId}` 应用选中的候选（剧集=整剧所有集） |
+
 | GET | `/api/videos/scrape/status` | 登录 | `{enabled,provider,running,total,done,failed,lastError}` |
 | GET | `/api/videos/series?q=&limit=&genre=&year=&sort=` | 登录 | 剧集汇总（季数/集数/封面色/评分）；`sort=latest\|name_asc\|rating_desc\|episodes_desc` |
 | GET | `/api/videos/series/<key>` | 登录 | 某剧全部集（按季/集排序，含本人进度）+ 剧级 `plot/genres/rating/year/nextEpisodeId/watchlisted` |
