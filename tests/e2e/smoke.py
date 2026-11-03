@@ -3219,6 +3219,36 @@ def main():
                 check(any(a == expected_auth for a in proxy.auth),
                       "代理请求带 Basic 认证")
 
+        # ---- 手动匹配：搜索候选 + 应用选中条目 ----
+        if movie is not None and mock is not None:
+            code, body, _ = http("GET", base + "/api/videos/scrape/search?id=%d&q=Mock"
+                                 % movie["id"], token=token)
+            cands = json.loads(body) if code == 200 else []
+            check(code == 200 and any(c.get("id") == 424242 for c in cands),
+                  "手动搜索电影候选")
+            code, body, _ = http("POST", base + "/api/videos/scrape/apply", token=token,
+                                 data={"id": movie["id"], "tmdbId": 424242})
+            check(code == 200 and json.loads(body).get("updated") == 1,
+                  "手动应用电影元数据")
+            detail = json.loads(http("GET", base + "/api/videos/item?id=%d" % movie["id"],
+                                     token=token)[1])
+            check(detail.get("title") == "Mock 电影", "手动应用后片名更新")
+            check(detail.get("plot") == "这是 mock 返回的简介", "手动应用后简介更新")
+        if show is not None and episodes and mock is not None:
+            ep_id = episodes[0]["id"]
+            code, body, _ = http("GET", base + "/api/videos/scrape/search?id=%d&q=Mock"
+                                 % ep_id, token=token)
+            cands = json.loads(body) if code == 200 else []
+            check(code == 200 and any(c.get("id") == 434343 for c in cands),
+                  "剧集手动搜索候选")
+            code, body, _ = http("POST", base + "/api/videos/scrape/apply", token=token,
+                                 data={"id": ep_id, "tmdbId": 434343})
+            check(code == 200 and json.loads(body).get("updated", 0) >= len(episodes),
+                  "手动应用剧集元数据（整剧）")
+            detail = json.loads(http("GET", base + "/api/videos/series/"
+                                     + show["key"], token=token)[1])
+            check(detail.get("plot") == "这是 mock 返回的剧集简介", "整剧简介更新")
+
         # ---- 在线转码（真实 libx264 编码 + fMP4 结构校验）----
         if movie is not None:
             code, tdata, _ = http("GET",

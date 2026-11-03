@@ -725,6 +725,19 @@ std::vector<CVideoStore::Item> CVideoStore::ListWatchlist(
     return out;
 }
 
+std::vector<int64_t> CVideoStore::EpisodeIds(const std::string& seriesKey) {
+    std::vector<int64_t> out;
+    if(seriesKey.empty())
+        return out;
+    auto r = m_db.Query("SELECT id FROM video_items WHERE kind='episode' AND series_key='"
+                        + Escape(seriesKey) + "' ORDER BY season,episode,id;");
+    if(r == nullptr)
+        return out;
+    while(r->Next())
+        out.push_back(r->GetInt64(1));
+    return out;
+}
+
 bool CVideoStore::SetSeriesWatchlist(const std::string& user,
                                      const std::string& seriesKey, bool add) {
     if(user.empty() || seriesKey.empty())

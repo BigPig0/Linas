@@ -21,6 +21,17 @@ struct ScrapeQuery {
     bool        isSeries = false;
 };
 
+/** 手动匹配时展示的候选项（TMDB 搜索结果） */
+struct ScrapeCandidate {
+    int         id = 0;
+    std::string title;
+    std::string originalTitle;
+    std::string overview;
+    std::string posterUrl;
+    int         year = 0;
+    double      rating = 0.0;
+};
+
 struct ScrapeData {
     bool        ok = false;
     std::string provider;   // tmdb / bangumi
@@ -76,6 +87,17 @@ public:
     static bool ParseSearchResponse(const Config& config, const ScrapeQuery& query,
                                     const std::string& body, ScrapeData& out,
                                     std::string& secondRequestUrl, std::string& error);
+
+    /** 手动匹配：解析全部搜索结果（TMDB），按接口原始顺序返回 */
+    static bool ParseSearchCandidates(const Config& config, bool isSeries,
+                                      const std::string& body,
+                                      std::vector<ScrapeCandidate>& out,
+                                      std::string& error);
+
+    /** 按 TMDB id 生成详情请求（手动匹配选中所用） */
+    static bool BuildDetailRequest(const Config& config, int tmdbId, bool isSeries,
+                                   std::string& url, std::string& authorization,
+                                   std::string& error);
 
     /** 解析详情响应（TMDB /movie|tv/{id}） */
     static bool ParseDetailResponse(const Config& config, const std::string& body,

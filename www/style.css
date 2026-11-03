@@ -545,6 +545,27 @@ table.mount-files a.btn:hover { border-color: var(--accent); }
 .vdetail-actions button.primary { background: var(--accent-action); border-color: var(--accent-action); }
 .vdetail-body { padding: 16px 22px 22px; }
 .vdetail-extra { padding: 0 22px 20px; }
+.vmatch { margin: 14px 22px 0; padding: 12px 14px; border: 1px solid var(--line);
+  border-radius: 10px; background: var(--bg-soft); }
+.vmatch[hidden] { display: none; }
+.vmatch-head { font-weight: 600; margin-bottom: 8px; }
+.vmatch-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.vmatch-row input { padding: 6px 9px; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--card); color: var(--text); }
+.vmatch-q { flex: 1 1 220px; }
+.vmatch-y { width: 110px; }
+.vmatch-row button, .vmatch-item button { padding: 6px 12px; border-radius: 6px;
+  border: 1px solid var(--line); background: var(--card); color: var(--text); cursor: pointer; }
+.vmatch-item button { border-color: var(--accent); color: var(--accent); }
+.vmatch-item button:disabled { opacity: .6; cursor: default; }
+.vmatch-msg { margin: 8px 0 4px; font-size: 13px; }
+.vmatch-list { display: flex; flex-direction: column; gap: 6px; max-height: 280px;
+  overflow: auto; }
+.vmatch-item { display: flex; gap: 10px; align-items: flex-start; justify-content: space-between;
+  padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--card); }
+.vmatch-item-main { flex: 1; min-width: 0; font-size: 13px; line-height: 1.5; }
+.vmatch-plot { margin-top: 2px; }
 .vdiscover-cast { font-size: 13px; line-height: 1.7; }
 .vdiscover-title { margin: 14px 0 8px; font-size: 15px; }
 .season-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }

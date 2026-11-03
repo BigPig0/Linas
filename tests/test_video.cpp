@@ -6,6 +6,7 @@
 #include "test_framework.h"
 
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <thread>
 
@@ -652,6 +653,59 @@ TEST_CASE(Metadata_TmdbSearchPicksBestMatch) {
     CHECK(CVideoScraper::ParseSearchResponse(config, query, body, data, secondUrl, error));
     CHECK_EQ(data.title, std::string("小糊涂神"));
     CHECK(secondUrl.find("/movie/222") != std::string::npos);
+}
+
+TEST_CASE(Metadata_TmdbManualCandidatesAndDetailRequest) {
+    CVideoScraper::Config config;
+    config.provider = "tmdb";
+    config.tmdbApiBase = "https://api.themoviedb.org/3";
+    config.tmdbImageBase = "https://image.tmdb.org/t/p";
+    config.tmdbAccessToken = "token";
+    config.tmdbLanguage = "zh-CN";
+
+    const std::string movieBody = R"({"results":[
+        {"id":424242,"title":"Mock 电影","original_title":"Mock Movie",
+         "release_date":"2019-05-01","overview":"简介","vote_average":8.2,
+         "poster_path":"/p.jpg"},
+        {"id":0,"title":"无效"}
+    ]})";
+    std::vector<ScrapeCandidate> list;
+    std::string error;
+    CHECK(CVideoScraper::ParseSearchCandidates(config, false, movieBody, list, error));
+    CHECK_EQ(list.size(), std::size_t(1));
+    CHECK_EQ(list[0].id, 424242);
+    CHECK_EQ(list[0].title, std::string("Mock 电影"));
+    CHECK_EQ(list[0].originalTitle, std::string("Mock Movie"));
+    CHECK_EQ(list[0].year, 2019);
+    CHECK(std::abs(list[0].rating - 8.2) < 0.001);
+    CHECK(list[0].posterUrl.find("/w500/p.jpg") != std::string::npos);
+
+    const std::string tvBody = R"({"results":[
+        {"id":434343,"name":"Mock 剧集","original_name":"Mock Show",
+         "first_air_date":"2020-03-01","vote_average":7.9}
+    ]})";
+    list.clear();
+    CHECK(CVideoScraper::ParseSearchCandidates(config, true, tvBody, list, error));
+    CHECK_EQ(list.size(), std::size_t(1));
+    CHECK_EQ(list[0].id, 434343);
+    CHECK_EQ(list[0].year, 2020);
+
+    std::string url;
+    std::string authorization;
+    CHECK(CVideoScraper::BuildDetailRequest(config, 222, false, url, authorization, error));
+    CHECK(url.find("/movie/222") != std::string::npos);
+    CHECK(authorization == "Bearer token");
+    CHECK(CVideoScraper::BuildDetailRequest(config, 333, true, url, authorization, error));
+    CHECK(url.find("/tv/333") != std::string::npos);
+
+    config.tmdbAccessToken.clear();
+    config.tmdbApiKey = "key-456";
+    CHECK(CVideoScraper::BuildDetailRequest(config, 222, false, url, authorization, error));
+    CHECK(authorization.empty());
+    CHECK(url.find("api_key=key-456") != std::string::npos);
+
+    CHECK(!CVideoScraper::BuildDetailRequest(config, 0, false, url, authorization, error));
+    CHECK(!error.empty());
 }
 
 TEST_CASE(Metadata_TmdbSearchSuffixedFolderName) {

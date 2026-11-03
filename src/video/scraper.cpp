@@ -380,6 +380,75 @@ bool CVideoScraper::ParseSearchResponse(const Config& config, const ScrapeQuery&
     return false;
 }
 
+bool CVideoScraper::ParseSearchCandidates(const Config& config, bool isSeries,
+                                          const std::string& body,
+                                          std::vector<ScrapeCandidate>& out,
+                                          std::string& error) {
+    error.clear();
+    out.clear();
+    if(config.provider != "tmdb") {
+        error = "手动匹配目前仅支持 TMDB";
+        return false;
+    }
+    cJSON* root = cJSON_Parse(body.c_str());
+    if(root == nullptr) {
+        error = "响应不是合法 JSON";
+        return false;
+    }
+    cJSON* results = cJSON_GetObjectItemCaseSensitive(root, "results");
+    if(!cJSON_IsArray(results)) {
+        cJSON_Delete(root);
+        error = "搜索结果格式不正确";
+        return false;
+    }
+    const int count = cJSON_GetArraySize(results);
+    for(int i = 0; i < count && static_cast<int>(out.size()) < 20; ++i) {
+        cJSON* item = cJSON_GetArrayItem(results, i);
+        ScrapeCandidate c;
+        c.id = static_cast<int>(JsonNumber(item, "id"));
+        c.title = JsonString(item, isSeries ? "name" : "title");
+        c.originalTitle = JsonString(item, isSeries ? "original_name" : "original_title");
+        c.overview = JsonString(item, "overview");
+        c.rating = JsonNumber(item, "vote_average");
+        c.year = YearOf(JsonString(item, isSeries ? "first_air_date" : "release_date"));
+        c.posterUrl = PosterUrl(config, JsonString(item, "poster_path"));
+        if(c.id <= 0 || (c.title.empty() && c.originalTitle.empty()))
+            continue;
+        if(c.title.empty())
+            c.title = c.originalTitle;
+        out.push_back(std::move(c));
+    }
+    cJSON_Delete(root);
+    if(out.empty()) {
+        error = "未找到候选条目";
+        return false;
+    }
+    return true;
+}
+
+bool CVideoScraper::BuildDetailRequest(const Config& config, int tmdbId, bool isSeries,
+                                       std::string& url, std::string& authorization,
+                                       std::string& error) {
+    error.clear();
+    url.clear();
+    authorization.clear();
+    if(config.provider != "tmdb") {
+        error = "手动匹配目前仅支持 TMDB";
+        return false;
+    }
+    if(tmdbId <= 0) {
+        error = "无效的 TMDB id";
+        return false;
+    }
+    url = TrimSlash(config.tmdbApiBase) + (isSeries ? "/tv/" : "/movie/")
+          + std::to_string(tmdbId) + "?language=" + UrlEncode(config.tmdbLanguage);
+    if(config.tmdbAccessToken.empty())
+        url += "&api_key=" + UrlEncode(config.tmdbApiKey);
+    else
+        authorization = "Bearer " + config.tmdbAccessToken;
+    return true;
+}
+
 bool CVideoScraper::ParseDetailResponse(const Config& config, const std::string& body,
                                         ScrapeData& out, std::string& error) {
     error.clear();
@@ -401,7 +470,9 @@ bool CVideoScraper::ParseDetailResponse(const Config& config, const std::string&
     const std::string overview = JsonString(root, "overview");
     if(!overview.empty())
         out.plot = overview;
-    const std::string date = JsonString(root, "release_date");
+    std::string date = JsonString(root, "release_date");
+    if(date.empty())
+        date = JsonString(root, "first_air_date");
     if(!date.empty()) {
         const int year = YearOf(date);
         if(year > 0)

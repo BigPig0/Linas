@@ -162,6 +162,36 @@ bool ItemAllowed(CAuthManager* auth, const User& user, const CVideoStore::Item& 
     return auth->FeatureAllowed(feature, user.name, user.role)
         && auth->ResourceAllowed(feature, item.root, user.name, user.role);
 }
+
+/** 元数据请求专用 HTTP 客户端（TLS 校验 + 代理），与 /api/videos/discover 一致 */
+std::shared_ptr<uvNetPlus::Http::CHttpClient> MakeMetadataClient(
+        CApplication* app, const CVideoScraper::Config& config,
+        const std::string& url) {
+    auto client = app->Net()->CreateHttpClient(1, 1, 20, 2);
+    if(!client)
+        return client;
+    client->SetTimeout(20000);
+    client->SetFollowRedirects(true);
+    // 只有 https 才启用 TLS；http:// 的自建镜像/本地 mock 不能用 CONNECT 代理
+    if(url.rfind("https://", 0) == 0) {
+        client->UseTls(true);
+        std::string ca = config.tlsCaFile.empty()
+            ? std::string("/etc/ssl/certs/ca-certificates.crt") : config.tlsCaFile;
+        std::error_code ec;
+        if(!fs::exists(ca, ec))
+            ca = "/etc/ssl/certs/ca-certificates.crt";
+        const char* paths[2] = {ca.c_str(), nullptr};
+        client->SetTlsCaFile(paths);
+    }
+    std::string proxy;
+    bool fallback = false;
+    std::string proxyError;
+    if(CVideoScraper::ResolveProxy(config, proxy, fallback, proxyError) && !proxy.empty()) {
+        client->SetProxy(proxy);
+        client->SetProxyFallback(fallback);
+    }
+    return client;
+}
 } // namespace
 
 void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
@@ -447,6 +477,261 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         }
         AuditAdmin("video.scrape.item", std::to_string(id), true);
         SendOk(response, 202, "started");
+        return;
+    }
+
+    // 手动匹配：按用户输入的名字搜索候选（只返回列表，不写库）
+    if(path == "/api/videos/scrape/search" && msg.method == METHOD::GET) {
+        const int64_t id = std::strtoll(UrlDecode(QueryValue(query, "id")).c_str(),
+                                        nullptr, 10);
+        CVideoStore::Item item;
+        if(id <= 0 || !store.Get(id, item) || !ItemAllowed(auth, user, item)) {
+            SendError(response, 404, "not found");
+            return;
+        }
+        auto config = CVideoScraper::LoadConfig();
+        if(!CVideoScraper::Enabled(config)) {
+            SendError(response, 400, "未启用元数据刮削");
+            return;
+        }
+        ScrapeQuery q;
+        q.title = UrlDecode(QueryValue(query, "q"));
+        if(q.title.empty())
+            q.title = item.kind == "episode" ? item.seriesName : item.title;
+        q.year = QueryInt(query, "year", item.year);
+        q.isSeries = item.kind == "episode";
+        CVideoScraper::Request request;
+        std::string buildError;
+        if(!CVideoScraper::BuildSearchRequest(config, q, request, buildError)) {
+            SendError(response, 400, buildError.c_str());
+            return;
+        }
+        auto client = MakeMetadataClient(m_app, config, request.url);
+        if(!client) {
+            SendError(response, 500, "创建 HTTP 客户端失败");
+            return;
+        }
+        response.async = true;
+        auto* resp = &response;
+        client->Request(request.url, std::any{},
+            [client, resp, config, q, request](
+                uvNetPlus::Http::CHttpRequest& req, const std::any&,
+                std::string_view err) {
+                if(!err.empty()) {
+                    SendError(*resp, 502, std::string(err).c_str());
+                    return;
+                }
+                req.method = uvNetPlus::Http::METHOD::GET;
+                req.SetHeader("Accept", request.accept.empty() ? "application/json"
+                                                               : request.accept);
+                if(!request.userAgent.empty())
+                    req.SetHeader("User-Agent", request.userAgent);
+                if(!request.authorization.empty())
+                    req.SetHeader("Authorization", request.authorization);
+                req.OnError = [resp](uvNetPlus::Http::CHttpRequest&,
+                                     uvNetPlus::ErrorCode,
+                                     std::string_view e) {
+                    SendError(*resp, 502, std::string(e).c_str());
+                };
+                req.OnResponse = [resp, config, q](uvNetPlus::Http::CHttpRequest&,
+                                                   uvNetPlus::Http::CHttpMsg& res) {
+                    if(res.statusCode < 200 || res.statusCode >= 300) {
+                        const std::string httpError =
+                            "provider 返回 HTTP " + std::to_string(res.statusCode);
+                        SendError(*resp, 502, httpError.c_str());
+                        return;
+                    }
+                    std::vector<ScrapeCandidate> list;
+                    std::string parseError;
+                    if(!CVideoScraper::ParseSearchCandidates(
+                           config, q.isSeries, res.content, list, parseError)) {
+                        SendError(*resp, 404, parseError.c_str());
+                        return;
+                    }
+                    cJSON* arr = cJSON_CreateArray();
+                    for(const auto& c : list) {
+                        cJSON* node = cJSON_CreateObject();
+                        cJSON_AddNumberToObject(node, "id", c.id);
+                        cJSON_AddStringToObject(node, "title", c.title.c_str());
+                        if(!c.originalTitle.empty())
+                            cJSON_AddStringToObject(node, "originalTitle",
+                                                    c.originalTitle.c_str());
+                        if(c.year > 0)
+                            cJSON_AddNumberToObject(node, "year", c.year);
+                        if(!c.overview.empty())
+                            cJSON_AddStringToObject(node, "overview", c.overview.c_str());
+                        if(c.rating > 0)
+                            cJSON_AddNumberToObject(node, "rating", c.rating);
+                        if(!c.posterUrl.empty())
+                            cJSON_AddStringToObject(node, "posterUrl",
+                                                    c.posterUrl.c_str());
+                        cJSON_AddItemToArray(arr, node);
+                    }
+                    SendJson(*resp, arr);
+                    cJSON_Delete(arr);
+                };
+                req.End();
+            });
+        return;
+    }
+
+    // 手动匹配：应用选中的 TMDB 条目（电影=单条；剧集=整剧所有集）
+    if(path == "/api/videos/scrape/apply" && msg.method == METHOD::POST) {
+        const int64_t id = static_cast<int64_t>(JsonUint(msg.content, "id"));
+        const int tmdbId = static_cast<int>(JsonUint(msg.content, "tmdbId"));
+        CVideoStore::Item item;
+        if(id <= 0 || !store.Get(id, item) || !ItemAllowed(auth, user, item)) {
+            SendError(response, 404, "not found");
+            return;
+        }
+        auto config = CVideoScraper::LoadConfig();
+        if(!CVideoScraper::Enabled(config)) {
+            SendError(response, 400, "未启用元数据刮削");
+            return;
+        }
+        const bool isSeries = item.kind == "episode";
+        std::string detailUrl;
+        std::string authorization;
+        std::string buildError;
+        if(!CVideoScraper::BuildDetailRequest(config, tmdbId, isSeries, detailUrl,
+                                              authorization, buildError)) {
+            SendError(response, 400, buildError.c_str());
+            return;
+        }
+        auto client = MakeMetadataClient(m_app, config, detailUrl);
+        if(!client) {
+            SendError(response, 500, "创建 HTTP 客户端失败");
+            return;
+        }
+        response.async = true;
+        auto* resp = &response;
+        auto* authPtr = auth;
+        const User userCopy = user;
+        client->Request(detailUrl, std::any{},
+            [this, client, resp, config, authorization, isSeries, item, id, authPtr,
+             userCopy](uvNetPlus::Http::CHttpRequest& req, const std::any&,
+                       std::string_view err) {
+                if(!err.empty()) {
+                    SendError(*resp, 502, std::string(err).c_str());
+                    return;
+                }
+                req.method = uvNetPlus::Http::METHOD::GET;
+                req.SetHeader("Accept", "application/json");
+                if(!authorization.empty())
+                    req.SetHeader("Authorization", authorization);
+                req.OnError = [resp](uvNetPlus::Http::CHttpRequest&,
+                                     uvNetPlus::ErrorCode,
+                                     std::string_view e) {
+                    SendError(*resp, 502, std::string(e).c_str());
+                };
+                req.OnResponse = [this, client, resp, config, isSeries, item, id, authPtr,
+                                  userCopy](uvNetPlus::Http::CHttpRequest&,
+                                            uvNetPlus::Http::CHttpMsg& res) {
+                    if(res.statusCode < 200 || res.statusCode >= 300) {
+                        const std::string httpError =
+                            "provider 返回 HTTP " + std::to_string(res.statusCode);
+                        SendError(*resp, 502, httpError.c_str());
+                        return;
+                    }
+                    ScrapeData data;
+                    data.provider = config.provider;
+                    data.ok = true;                 // 详情接口本身就是选中条目，解析成功即可用
+                    std::string parseError;
+                    if(!CVideoScraper::ParseDetailResponse(config, res.content, data,
+                                                           parseError)
+                       || !data.ok) {
+                        SendError(*resp, 502,
+                                  parseError.empty() ? "详情解析失败" : parseError.c_str());
+                        return;
+                    }
+                    auto* video = dynamic_cast<CVideoLibrary*>(
+                        this->m_app->FindModule("video"));
+                    if(video == nullptr) {
+                        SendError(*resp, 503, "video module not available");
+                        return;
+                    }
+                    std::vector<int64_t> ids;
+                    if(isSeries)
+                        ids = video->Store().EpisodeIds(item.seriesKey);
+                    else
+                        ids.push_back(id);
+                    if(ids.empty()) {
+                        SendError(*resp, 404, "没有可更新的条目");
+                        return;
+                    }
+                    auto applyAll = [video, resp, data, isSeries, ids, authPtr, userCopy](
+                                        const std::string& posterFile) {
+                        int updated = 0;
+                        for(int64_t target : ids) {
+                            CVideoStore::Item targetItem;
+                            if(!video->Store().Get(target, targetItem)
+                               || !ItemAllowed(authPtr, userCopy, targetItem))
+                                continue;
+                            const std::string title = isSeries ? std::string() : data.title;
+                            if(video->Store().SetScraped(target, data.provider, title,
+                                                         data.plot, data.genres, data.year,
+                                                         data.rating, posterFile))
+                                updated++;
+                        }
+                        cJSON* obj = cJSON_CreateObject();
+                        cJSON_AddBoolToObject(obj, "ok", updated > 0);
+                        cJSON_AddNumberToObject(obj, "updated", updated);
+                        SendJson(*resp, obj);
+                        cJSON_Delete(obj);
+                    };
+                    if(data.posterUrl.empty()) {
+                        applyAll("");
+                        return;
+                    }
+                    auto posterClient = MakeMetadataClient(this->m_app, config, data.posterUrl);
+                    if(!posterClient) {
+                        applyAll("");
+                        return;
+                    }
+                    const int64_t anchor = ids.front();
+                    posterClient->Request(data.posterUrl, std::any{},
+                        [posterClient, data, anchor, applyAll, video](
+                            uvNetPlus::Http::CHttpRequest& pReq, const std::any&,
+                            std::string_view pErr) {
+                            if(!pErr.empty()) {
+                                applyAll("");
+                                return;
+                            }
+                            pReq.method = uvNetPlus::Http::METHOD::GET;
+                            pReq.OnError = [applyAll](uvNetPlus::Http::CHttpRequest&,
+                                                      uvNetPlus::ErrorCode,
+                                                      std::string_view) {
+                                applyAll("");
+                            };
+                            pReq.OnResponse = [applyAll, anchor, data, video](
+                                                  uvNetPlus::Http::CHttpRequest&,
+                                                  uvNetPlus::Http::CHttpMsg& pRes) mutable {
+                                std::string saved;
+                                if(pRes.statusCode >= 200 && pRes.statusCode < 300
+                                   && pRes.content.size() > 512) {
+                                    const std::string ext =
+                                        pRes.content.compare(0, 8, "\x89PNG\r\n\x1a\n") == 0
+                                            ? ".png" : ".jpg";
+                                    const std::string file =
+                                        (fs::path(video->PosterDir())
+                                         / ("s-" + std::to_string(anchor) + ext)).string();
+                                    std::ofstream out(file,
+                                                      std::ios::binary | std::ios::trunc);
+                                    if(out.is_open()) {
+                                        out.write(pRes.content.data(),
+                                                  static_cast<std::streamsize>(
+                                                      pRes.content.size()));
+                                        out.close();
+                                        saved = file;
+                                    }
+                                }
+                                applyAll(saved);
+                            };
+                            pReq.End();
+                        });
+                };
+                req.End();
+            });
         return;
     }
 
