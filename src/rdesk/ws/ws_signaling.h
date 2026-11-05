@@ -1,0 +1,76 @@
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <unordered_map>
+
+#include "application.h"
+#include "rendezvous.pb.h"
+#include "rendezvous/peer_registry.h"
+#include "rendezvous/proto_wire.h"
+
+namespace uvNetPlus {
+class CTcpServer;
+class CTcpSocket;
+namespace WebSocket { class CWebSocketImpl; }
+}
+
+namespace linas::rdesk {
+
+/**
+ * WS 信令服务器（21118 = port+2；官方 hbbs WebSocket 信令入口移植）。
+ *
+ * 协议：HTTP Upgrade 握手后，每个 WS 二进制帧 = 一个 RendezvousMessage
+ * protobuf（与 TCP 的 LengthCodec 分帧不同，WS 无长度前缀）。
+ * 面向网页客户端：RegisterPk / RegisterPeer 心跳 / PunchHoleRequest 转发 /
+ * RequestRelay 转发（回 RelayResponse）/ TestNat。
+ *
+ * 打洞说明：网页客户端无法建立 UDP 打洞（浏览器无 UDP），打洞请求仅按协议
+ * 转发给被控端、不暂存应答回投通道；客户端超时后自动回落到中继流程。
+ */
+class CWsSignaling {
+public:
+    struct Deps {
+        PeerRegistry* peers = nullptr;
+        std::string   key;           // 服务器公钥串（licence_key 校验）
+        std::string   relayServer;   // 对外中继地址（如 domain:21117）
+        std::string   localIp;       // 内网口 IP（被控端在内网时给它的中继地址）
+        /** 向被控端注册地址发送 UDP 信令帧（帧已编码） */
+        std::function<void(const std::string& ip, uint16_t port, const std::string& frame)> sendUdpFrame;
+    };
+
+    explicit CWsSignaling(Deps deps) : m_deps(std::move(deps)) {}
+
+    bool Start(linas::CApplication& app, uint16_t port);
+    void Stop();
+
+private:
+    struct WsConn {
+        bool        upgraded = false;
+        std::string upgradeBuf;
+        std::string remoteIp;
+        uint32_t    remotePort = 0;
+        std::shared_ptr<uvNetPlus::WebSocket::CWebSocketImpl> ws;
+    };
+
+    void OnConn(uvNetPlus::CTcpServer&, std::string_view, uvNetPlus::CTcpSocket& conn);
+    void HandleUpgrade(WsConn& ctx, uvNetPlus::CTcpSocket& conn);
+    void HandleWsMsg(WsConn& ctx, std::string_view payload);
+    void SendToWs(WsConn& ctx, const hbb_RendezvousMessage& msg);
+    void SendFailure(WsConn& ctx, hbb_PunchHoleResponse_Failure failure);
+
+    void HandleRegisterPk(WsConn& ctx, const hbb_RegisterPk& rk);
+    void HandleRegisterPeer(WsConn& ctx, const hbb_RegisterPeer& rp);
+    void HandlePunchHoleRequest(WsConn& ctx, const hbb_PunchHoleRequest& ph);
+    void HandleRequestRelay(WsConn& ctx, const hbb_RequestRelay& rf);
+    void HandleTestNat(WsConn& ctx);
+
+    Deps m_deps;
+    linas::CApplication* m_app = nullptr;
+    std::shared_ptr<uvNetPlus::CTcpServer> m_server;
+    std::unordered_map<uvNetPlus::CTcpSocket*, WsConn> m_conns;
+};
+
+} // namespace linas::rdesk

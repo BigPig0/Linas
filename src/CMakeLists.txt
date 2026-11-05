@@ -1,4 +1,5 @@
 add_subdirectory(core)
+add_subdirectory(rdesk)
 add_subdirectory(metadata)
 add_subdirectory(media)
 add_subdirectory(video)

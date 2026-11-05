@@ -1,0 +1,263 @@
+#include "rdesk_server.h"
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <cstring>
+#include <filesystem>
+
+#include "config.h"
+#include "log.h"
+#include "schema.h"
+
+namespace linas::rdesk {
+
+namespace {
+
+using CConfig = linas::CConfig;
+
+std::string AbsPath(const std::string& path) {
+    namespace fs = std::filesystem;
+    if (path.empty()) return path;
+    if (path[0] == '/') return path;
+    return fs::absolute(path).string();
+}
+
+/** 端口占用自检：试探性 bind 后立即关闭（系统调用层面的探测，非业务功能）。 */
+bool PortTcpFree(uint16_t port, std::string& err) {
+    int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+        err = std::string("socket(): ") + std::strerror(errno);
+        return false;
+    }
+    int on = 1;
+    ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_port = htons(port);
+    bool ok = ::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0;
+    if (!ok) err = std::string("bind(): ") + std::strerror(errno);
+    ::close(fd);
+    return ok;
+}
+
+bool PortUdpFree(uint16_t port, std::string& err) {
+    int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) {
+        err = std::string("socket(): ") + std::strerror(errno);
+        return false;
+    }
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_port = htons(port);
+    bool ok = ::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0;
+    if (!ok) err = std::string("bind(): ") + std::strerror(errno);
+    ::close(fd);
+    return ok;
+}
+
+/** rdesk_peer 表（列与 rustdesk 官方 db_v2.sqlite3 一致，便于数据导入）。 */
+bool CreatePeerTable(CDatabase& db) {
+    return db.Execute(
+        "CREATE TABLE IF NOT EXISTS rdesk_peer ("
+        "guid blob primary key not null,"
+        "id varchar(100) not null,"
+        "uuid blob not null,"
+        "pk blob not null,"
+        "created_at datetime not null default(current_timestamp),"
+        "user blob,"
+        "status tinyint,"
+        "note varchar(300),"
+        "info text not null) without rowid;");
+}
+
+} // namespace
+
+bool CRdeskServer::Init(CApplication& app) {
+    m_app = &app;
+
+    // ---- 配置 ----
+    m_port = static_cast<uint16_t>(
+        CConfig::GetInt("RDesk", "port", 21116));
+    m_relayPort = static_cast<uint16_t>(
+        CConfig::GetInt("RDesk", "relayPort", 21117));
+    m_keyFile = AbsPath(CConfig::Get("RDesk", "keyFile", "./data/rdesk/id_ed25519"));
+    m_relayServer = CConfig::Get("RDesk", "relayServer", "");
+    if (m_relayServer.empty()) {
+        m_relayServer = "127.0.0.1:" + std::to_string(m_relayPort);
+    }
+    LINAS_INFO("[rdesk] port=%u relayPort=%u keyFile=%s relayServer=%s",
+               m_port, m_relayPort, m_keyFile.c_str(), m_relayServer.c_str());
+
+    // ---- 端口占用自检（防误绑被其他进程占用的端口） ----
+    std::string err;
+    if (!PortTcpFree(m_port, err) || !PortUdpFree(m_port, err)) {
+        LINAS_ERROR("[rdesk] 信令端口 %u 被占用: %s", m_port, err.c_str());
+        return false;
+    }
+    if (!PortTcpFree(m_relayPort, err)) {
+        LINAS_ERROR("[rdesk] 中继端口 %u 被占用: %s", m_relayPort, err.c_str());
+        return false;
+    }
+    const uint16_t wsPort = static_cast<uint16_t>(m_port + 2);          // 21118
+    const uint16_t wsRelayPort = static_cast<uint16_t>(m_relayPort + 2); // 21119
+    if (!PortTcpFree(wsPort, err)) {
+        LINAS_ERROR("[rdesk] WS 信令端口 %u 被占用: %s", wsPort, err.c_str());
+        return false;
+    }
+    if (!PortTcpFree(wsRelayPort, err)) {
+        LINAS_ERROR("[rdesk] WS 中继端口 %u 被占用: %s", wsRelayPort, err.c_str());
+        return false;
+    }
+
+    // ---- 密钥 ----
+    if (!CKeyStore::Load(m_keyFile, m_key, err)) {
+        LINAS_ERROR("[rdesk] 密钥加载失败: %s", err.c_str());
+        return false;
+    }
+    LINAS_INFO("[rdesk] 服务器公钥(Key): %s", m_key.pubKeyBase64.c_str());
+
+    // ---- 数据库 + schema 迁移 ----
+    const DbConfig dbConfig = CApplication::DatabaseConfig();
+    namespace fs = std::filesystem;
+    if (dbConfig.backend == DbBackend::Sqlite) {
+        std::error_code ec;
+        fs::create_directories(fs::path(dbConfig.file).parent_path(), ec);
+    }
+    if (!m_db.Open(dbConfig)) {
+        LINAS_ERROR("[rdesk] 数据库打开失败: %s", dbConfig.Describe().c_str());
+        return false;
+    }
+    if (!CSchema::EnsureTable(m_db)) {
+        LINAS_ERROR("[rdesk] schema 版本表创建失败");
+        return false;
+    }
+    if (!CSchema::Migrate(m_db, "rdesk",
+                          {[](CDatabase& d) { return CreatePeerTable(d); }}, err)) {
+        LINAS_ERROR("[rdesk] schema 迁移失败: %s", err.c_str());
+        return false;
+    }
+    LINAS_INFO("[rdesk] 数据库就绪: %s", dbConfig.Describe().c_str());
+
+    // ---- 注册表 + 信令处理器 ----
+    m_peers = std::make_unique<PeerRegistry>(m_db);
+    m_sig = std::make_unique<CRendezvousUdp>(*m_peers);
+    m_sig->SetKey(m_key.pubKeyBase64);
+    return true;
+}
+
+void CRdeskServer::Start() {
+    // ---- P1: UDP 信令监听（RegisterPeer / RegisterPk） ----
+    m_udp = m_app->Net()->CreateUdpServer();
+    if (!m_udp) {
+        LINAS_ERROR("[rdesk] 创建 UDP 信令服务失败");
+        m_app->Stop();
+        return;
+    }
+    m_udp->OnRecv = [this](uvNetPlus::CUdpServer&, std::string_view data,
+                           std::string_view addr, uint16_t port) {
+        m_sig->HandlePacket(
+            reinterpret_cast<const uint8_t*>(data.data()), data.size(),
+            std::string(addr), port,
+            [this, udp = m_udp.get()](const uint8_t* d, size_t n, const std::string& ip,
+                                      uint16_t p) {
+                udp->Send(std::string_view(reinterpret_cast<const char*>(d), n), ip, p);
+            });
+    };
+    if (!m_udp->Listen("0.0.0.0", m_port)) {
+        LINAS_ERROR("[rdesk] UDP %u 监听失败", m_port);
+        m_app->Stop();
+        return;
+    }
+    LINAS_INFO("[rdesk] UDP 信令监听中: 0.0.0.0:%u", m_port);
+
+    // ---- P2: TCP 信令监听（打洞协调 21116 / NAT测试+在线查询 21115） ----
+    CTcpSignaling::Deps deps;
+    deps.peers = m_peers.get();
+    deps.key = m_key.pubKeyBase64;
+    deps.relayServer = m_relayServer;
+    deps.localIp = CConfig::Get("RDesk", "localIp", "");
+    deps.sendUdpFrame = [udp = m_udp.get()](const std::string& ip, uint16_t port,
+                                            const std::string& frame) {
+        udp->Send(frame, ip, port);
+    };
+    deps.signIdPk = [seed = m_key.seed](const std::string& idPkBytes,
+                                        std::vector<uint8_t>& sig, std::string& err) {
+        return CKeyStore::SignWithSeed(seed, idPkBytes, sig, err);
+    };
+    m_tcpSig = std::make_unique<CTcpSignaling>(std::move(deps));
+    if (!m_tcpSig->Start(*m_app, m_port, static_cast<uint16_t>(m_port - 1))) {
+        LINAS_ERROR("[rdesk] TCP 信令启动失败");
+        m_app->Stop();
+        return;
+    }
+    LINAS_INFO("[rdesk] TCP 信令监听中: %u(打洞协调) / %u(NAT测试+在线查询)", m_port,
+               static_cast<unsigned>(m_port - 1));
+
+    // ---- P3/P5: 中继（21117 TCP + 21119 WS）与 WS 信令（21118） ----
+    m_relayHub = std::make_unique<CRelayHub>();
+    m_sweepTask = m_app->Scheduler().Every(5000, [this] {
+        if (m_relayHub) m_relayHub->Sweep();
+    });
+
+    CRelayTcp::Deps relayDeps;
+    relayDeps.hub = m_relayHub.get();
+    relayDeps.key = m_key.pubKeyBase64;
+    m_relaySrv = std::make_unique<CRelayTcp>(std::move(relayDeps));
+    if (!m_relaySrv->Start(*m_app, m_relayPort)) {
+        LINAS_ERROR("[rdesk] TCP 中继启动失败");
+        m_app->Stop();
+        return;
+    }
+
+    const uint16_t wsPort = static_cast<uint16_t>(m_port + 2);
+    const uint16_t wsRelayPort = static_cast<uint16_t>(m_relayPort + 2);
+    CWsSignaling::Deps wsDeps;
+    wsDeps.peers = m_peers.get();
+    wsDeps.key = m_key.pubKeyBase64;
+    wsDeps.relayServer = m_relayServer;
+    wsDeps.localIp = CConfig::Get("RDesk", "localIp", "");
+    wsDeps.sendUdpFrame = [udp = m_udp.get()](const std::string& ip, uint16_t port,
+                                              const std::string& frame) {
+        udp->Send(frame, ip, port);
+    };
+    m_wsSig = std::make_unique<CWsSignaling>(std::move(wsDeps));
+    if (!m_wsSig->Start(*m_app, wsPort)) {
+        LINAS_ERROR("[rdesk] WS 信令启动失败");
+        m_app->Stop();
+        return;
+    }
+    CWsRelay::Deps wsRelayDeps;
+    wsRelayDeps.hub = m_relayHub.get();
+    m_wsRelay = std::make_unique<CWsRelay>(wsRelayDeps);
+    if (!m_wsRelay->Start(*m_app, wsRelayPort)) {
+        LINAS_ERROR("[rdesk] WS 中继启动失败");
+        m_app->Stop();
+        return;
+    }
+}
+
+void CRdeskServer::Stop() {
+    if (m_tcpSig) m_tcpSig->Stop();
+    if (m_wsRelay) m_wsRelay->Stop();
+    if (m_wsSig) m_wsSig->Stop();
+    if (m_relaySrv) m_relaySrv->Stop();
+    if (m_sweepTask && m_app) {
+        m_app->Scheduler().Cancel(m_sweepTask);
+        m_sweepTask = 0;
+    }
+    m_wsRelay.reset();
+    m_wsSig.reset();
+    m_relaySrv.reset();
+    m_relayHub.reset();
+    m_db.Close();
+}
+
+LINAS_REGISTER_MODULE("rdesk", CRdeskServer)
+
+} // namespace linas::rdesk

@@ -1,0 +1,113 @@
+# nanopb 字段约束（RustDesk rendezvous 协议）
+# 原则：按协议语义给足上界，全部固定缓冲（FT_STATIC），无 malloc。
+# 匹配规则：nanopb 按字段全名（含包名 hbb.）从头匹配。
+# 依据见 doc/rustdesk_server_cpp_port.md §4（MAX_PEER_ID_LEN=253 等）。
+
+hbb.IdPk.id                            max_size:254
+hbb.IdPk.pk                            max_size:32
+hbb.IdPk.dtls_fingerprint              max_size:128
+
+hbb.RegisterPeer.id                    max_size:254
+
+hbb.PunchHoleRequest.id                max_size:254
+hbb.PunchHoleRequest.licence_key       max_size:256
+hbb.PunchHoleRequest.token             max_size:256
+hbb.PunchHoleRequest.version           max_size:32
+hbb.PunchHoleRequest.switch_code       max_size:64
+hbb.PunchHoleRequest.socket_addr_v6    max_size:18
+hbb.PunchHoleRequest.webrtc_sdp_offer  max_size:2048
+
+hbb.PunchHole.relay_server             max_size:256
+hbb.PunchHole.socket_addr              max_size:18
+hbb.PunchHole.socket_addr_v6           max_size:18
+hbb.PunchHole.webrtc_sdp_offer         max_size:2048
+
+hbb.PunchHoleSent.id                   max_size:254
+hbb.PunchHoleSent.relay_server         max_size:256
+hbb.PunchHoleSent.version              max_size:32
+hbb.PunchHoleSent.socket_addr          max_size:18
+hbb.PunchHoleSent.socket_addr_v6       max_size:18
+hbb.PunchHoleSent.webrtc_sdp_answer    max_size:2048
+
+hbb.RegisterPk.id                      max_size:254
+hbb.RegisterPk.uuid                    max_size:64
+hbb.RegisterPk.pk                      max_size:64
+hbb.RegisterPk.old_id                  max_size:254
+
+hbb.PunchHoleResponse.socket_addr      max_size:18
+hbb.PunchHoleResponse.pk               max_size:96
+hbb.PunchHoleResponse.relay_server     max_size:256
+hbb.PunchHoleResponse.other_failure    max_size:64
+hbb.PunchHoleResponse.socket_addr_v6   max_size:18
+hbb.PunchHoleResponse.webrtc_sdp_answer max_size:2048
+
+hbb.RequestRelay.id                    max_size:254
+hbb.RequestRelay.uuid                  max_size:64
+hbb.RequestRelay.socket_addr           max_size:18
+hbb.RequestRelay.relay_server          max_size:256
+hbb.RequestRelay.licence_key           max_size:256
+hbb.RequestRelay.token                 max_size:256
+hbb.RequestRelay.switch_code           max_size:64
+
+hbb.RelayResponse.socket_addr          max_size:18
+hbb.RelayResponse.uuid                 max_size:64
+hbb.RelayResponse.id                   max_size:254
+hbb.RelayResponse.relay_server         max_size:256
+hbb.RelayResponse.pk                   max_size:96
+hbb.RelayResponse.refuse_reason        max_size:64
+hbb.RelayResponse.version              max_size:32
+hbb.RelayResponse.socket_addr_v6       max_size:18
+hbb.RelayResponse.webrtc_sdp_answer    max_size:2048
+
+hbb.SoftwareUpdate.url                 max_size:256
+
+hbb.FetchLocalAddr.socket_addr         max_size:18
+hbb.FetchLocalAddr.relay_server        max_size:256
+hbb.FetchLocalAddr.socket_addr_v6      max_size:18
+
+hbb.LocalAddr.socket_addr              max_size:18
+hbb.LocalAddr.local_addr               max_size:256
+hbb.LocalAddr.relay_server             max_size:256
+hbb.LocalAddr.id                       max_size:254
+hbb.LocalAddr.version                  max_size:32
+hbb.LocalAddr.socket_addr_v6           max_size:18
+
+hbb.PeerDiscovery.cmd                  max_size:16
+hbb.PeerDiscovery.mac                  max_size:32
+hbb.PeerDiscovery.id                   max_size:64
+hbb.PeerDiscovery.username             max_size:64
+hbb.PeerDiscovery.hostname             max_size:64
+hbb.PeerDiscovery.platform             max_size:32
+hbb.PeerDiscovery.misc                 max_size:256
+
+hbb.OnlineRequest.id                   max_size:254
+hbb.OnlineRequest.peers                max_count:64
+hbb.OnlineRequest.peers                max_size:254
+
+hbb.OnlineResponse.states              max_size:256
+
+hbb.KeyExchange.keys                   max_count:4
+hbb.KeyExchange.keys                   max_size:96
+hbb.KeyExchange.signed_params          max_size:128
+
+hbb.HealthCheck.token                  max_size:128
+
+hbb.HeaderEntry.name                   max_size:128
+hbb.HeaderEntry.value                  max_size:1024
+
+hbb.HttpProxyRequest.method            max_size:16
+hbb.HttpProxyRequest.path              max_size:512
+hbb.HttpProxyRequest.body              max_size:1024
+hbb.HttpProxyRequest.headers           max_count:32
+
+hbb.HttpProxyResponse.headers          max_count:32
+hbb.HttpProxyResponse.body             max_size:4096
+hbb.HttpProxyResponse.error            max_size:256
+
+hbb.IceCandidate.id                    max_size:64
+hbb.IceCandidate.socket_addr           max_size:18
+hbb.IceCandidate.session_key           max_size:128
+hbb.IceCandidate.candidate             max_size:512
+
+hbb.ConfigUpdate.rendezvous_servers    max_count:8
+hbb.ConfigUpdate.rendezvous_servers    max_size:128

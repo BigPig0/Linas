@@ -57,13 +57,18 @@ if(LINAS_COVERAGE)
     add_link_options(--coverage)
 endif()
 
+if(LINAS_BUILD_TESTS)
+    # enable_testing 必须在 add_subdirectory(src) 之前，否则 src 内各库注册的
+    # add_test（如 rdesk 的 golden/ws 测试）不会进入 ctest 清单。
+    enable_testing()
+endif()
+
 add_subdirectory(src)
 if(LINAS_BUILD_APPS)
     add_subdirectory(apps)
 endif()
 
 if(LINAS_BUILD_TESTS)
-    enable_testing()
     add_subdirectory(tests)
 endif()
 

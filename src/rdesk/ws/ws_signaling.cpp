@@ -1,0 +1,345 @@
+#include "ws_signaling.h"
+
+#include <cctype>
+#include <cstring>
+#include <ctime>
+
+#include <pb_decode.h>
+#include <pb_encode.h>
+
+#include <uvnetplus/websocket/websocket.h>
+
+#include "log.h"
+#include "rendezvous/addr_mangle.h"
+#include "rendezvous/encode.h"
+#include "rendezvous/ip_util.h"
+#include "ws_util.h"
+
+namespace linas::rdesk {
+
+namespace {
+
+constexpr size_t      kMaxPeerIdLen  = 253;
+constexpr std::time_t kRegTimeout     = 30;   // 在线判定窗口（秒）
+constexpr std::time_t kRegPkWindow    = 6;    // RegisterPk 频控窗口（秒）
+constexpr uint32_t    kRegPkWindowMax = 60;   // 窗口内次数上限（放宽版：官方 30 次/60s）
+
+std::string VecToStr(const std::vector<uint8_t>& v) {
+    return std::string(v.begin(), v.end());
+}
+
+} // namespace
+
+bool CWsSignaling::Start(linas::CApplication& app, uint16_t port) {
+    m_app = &app;
+    m_server = app.Net()->CreateTcpServer(
+        [this](uvNetPlus::CTcpServer& srv, std::string_view addr, uvNetPlus::CTcpSocket& conn) {
+            OnConn(srv, addr, conn);
+        });
+    if (!m_server) {
+        LINAS_ERROR("[rdesk/ws] 创建 WS 信令服务失败");
+        return false;
+    }
+    if (!m_server->Listen("0.0.0.0", port)) {
+        LINAS_ERROR("[rdesk/ws] WS %u 监听失败", port);
+        m_server.reset();
+        return false;
+    }
+    LINAS_INFO("[rdesk] WS 信令监听中: %u（网页客户端）", port);
+    return true;
+}
+
+void CWsSignaling::Stop() {
+    if (m_server) {
+        m_server->Close();
+        m_server.reset();
+    }
+    m_conns.clear();
+}
+
+void CWsSignaling::OnConn(uvNetPlus::CTcpServer&, std::string_view,
+                          uvNetPlus::CTcpSocket& conn) {
+    WsConn& ctx = m_conns[&conn];
+    conn.GetRemote(ctx.remoteIp, ctx.remotePort);
+    LINAS_DEBUG("[rdesk/ws] 连接接入: %s:%u", ctx.remoteIp.c_str(), ctx.remotePort);
+
+    conn.OnRecv = [this, &conn, &ctx](uvNetPlus::CTcpSocket&, std::string_view data) {
+        if (!ctx.upgraded) {
+            ctx.upgradeBuf.append(data);
+            std::string leftover;
+            const int rc = WsServerHandshake(ctx.upgradeBuf, conn, leftover);
+            if (rc == 0) return;                       // 头部未收全
+            if (rc < 0) { conn.Close(); return; }      // 非升级请求
+            HandleUpgrade(ctx, conn);
+            // 同一段 TCP 数据里握手后紧跟的帧必须交给帧层
+            if (!leftover.empty() && ctx.ws) ctx.ws->OnTcpRecv(&conn, leftover);
+            return;
+        }
+        if (ctx.ws) ctx.ws->OnTcpRecv(&conn, data);
+    };
+    conn.OnClose = [this, &conn](uvNetPlus::CTcpSocket&) {
+        LINAS_DEBUG("[rdesk/ws] 连接断开");
+        m_conns.erase(&conn);
+    };
+}
+
+void CWsSignaling::HandleUpgrade(WsConn& ctx, uvNetPlus::CTcpSocket& conn) {
+    ctx.upgraded = true;
+    LINAS_INFO("[rdesk/ws] WS 握手完成: %s:%u", ctx.remoteIp.c_str(), ctx.remotePort);
+
+    auto ws = std::make_shared<uvNetPlus::WebSocket::CWebSocketImpl>(&conn);
+    ws->m_bIsServer = true;
+    ws->OnMessage = [this, &ctx](uvNetPlus::WebSocket::CWebSocket&,
+                                 std::string_view data,
+                                 uvNetPlus::WebSocket::WS_OPCODE opcode) {
+        if (opcode == uvNetPlus::WebSocket::WS_OPCODE::BINARY)
+            HandleWsMsg(ctx, data);
+    };
+    ws->OnClose = [](uvNetPlus::WebSocket::CWebSocket&) {
+        LINAS_DEBUG("[rdesk/ws] WS 通道关闭");
+    };
+    ctx.ws = ws;
+}
+
+void CWsSignaling::HandleWsMsg(WsConn& ctx, std::string_view payload) {
+    hbb_RendezvousMessage msg = hbb_RendezvousMessage_init_default;
+    if (!DecodeRendezvous(payload.data(), payload.size(), msg)) {
+        LINAS_DEBUG("[rdesk/ws] WS 帧 protobuf 解析失败（%zu 字节）← %s:%u",
+                    payload.size(), ctx.remoteIp.c_str(), ctx.remotePort);
+        return;
+    }
+
+    switch (msg.which_payload) {
+    case hbb_RendezvousMessage_register_pk_tag:
+        HandleRegisterPk(ctx, msg.payload.register_pk);
+        break;
+    case hbb_RendezvousMessage_register_peer_tag:
+        HandleRegisterPeer(ctx, msg.payload.register_peer);
+        break;
+    case hbb_RendezvousMessage_punch_hole_request_tag:
+        HandlePunchHoleRequest(ctx, msg.payload.punch_hole_request);
+        break;
+    case hbb_RendezvousMessage_request_relay_tag:
+        HandleRequestRelay(ctx, msg.payload.request_relay);
+        break;
+    case hbb_RendezvousMessage_test_nat_request_tag:
+        HandleTestNat(ctx);
+        break;
+    default:
+        break;
+    }
+}
+
+void CWsSignaling::SendToWs(WsConn& ctx, const hbb_RendezvousMessage& msg) {
+    if (!ctx.ws) return;
+    ctx.ws->SendBinary(EncodeMsg(msg));
+}
+
+void CWsSignaling::SendFailure(WsConn& ctx, hbb_PunchHoleResponse_Failure failure) {
+    hbb_RendezvousMessage msg = hbb_RendezvousMessage_init_default;
+    msg.which_payload = hbb_RendezvousMessage_punch_hole_response_tag;
+    msg.payload.punch_hole_response.failure = failure;
+    SendToWs(ctx, msg);
+}
+
+// ---- 注册校验链：与 TCP 信令 HandleRegisterPkTcp 逐行对齐 ----
+
+void CWsSignaling::HandleRegisterPk(WsConn& ctx, const hbb_RegisterPk& rk) {
+    using Result = hbb_RegisterPkResponse_Result;
+    const std::string id = rk.id;
+    LINAS_DEBUG("[rdesk/ws] register_pk: id=%s uuid_len=%u pk_len=%u from %s:%u", id.c_str(),
+                static_cast<unsigned>(rk.uuid.size), static_cast<unsigned>(rk.pk.size),
+                ctx.remoteIp.c_str(), ctx.remotePort);
+    const std::vector<uint8_t> uuid(rk.uuid.bytes, rk.uuid.bytes + rk.uuid.size);
+    const std::vector<uint8_t> pk(rk.pk.bytes, rk.pk.bytes + rk.pk.size);
+
+    auto replyResult = [&](Result result) {
+        LINAS_DEBUG("[rdesk/ws] register_pk 应答: result=%d → %s:%u",
+                    static_cast<int>(result), ctx.remoteIp.c_str(), ctx.remotePort);
+        SendToWs(ctx, [&] {
+            hbb_RendezvousMessage m = hbb_RendezvousMessage_init_default;
+            m.which_payload = hbb_RendezvousMessage_register_pk_response_tag;
+            m.payload.register_pk_response.result = result;
+            return m;
+        }());
+    };
+
+    if (id.size() < 6 || id.size() > kMaxPeerIdLen) {
+        replyResult(hbb_RegisterPkResponse_Result_UUID_MISMATCH);
+        return;
+    }
+    if (!m_deps.peers->CheckIpBlock(ctx.remoteIp, id)) {
+        replyResult(hbb_RegisterPkResponse_Result_TOO_FREQUENT);
+        return;
+    }
+
+    Peer& peer = m_deps.peers->GetOrCreate(id);
+    if (!peer.uuid.empty()) {
+        if (peer.uuid == uuid) {
+            if (peer.infoIp != ctx.remoteIp && peer.pk != pk) {
+                LINAS_WARN("[rdesk/ws] Peer %s ip/pk 不匹配: %s vs %s", id.c_str(),
+                           ctx.remoteIp.c_str(), peer.infoIp.c_str());
+                replyResult(hbb_RegisterPkResponse_Result_UUID_MISMATCH);
+                return;
+            }
+        } else {
+            LINAS_WARN("[rdesk/ws] Peer %s uuid 不匹配", id.c_str());
+            replyResult(hbb_RegisterPkResponse_Result_UUID_MISMATCH);
+            return;
+        }
+    }
+
+    const std::time_t now = std::time(nullptr);
+    if (now - peer.regPkTime > kRegPkWindow) {
+        peer.regPkCount = 0;
+    } else if (peer.regPkCount > kRegPkWindowMax) {
+        replyResult(hbb_RegisterPkResponse_Result_TOO_FREQUENT);
+        return;
+    }
+    peer.regPkCount += 1;
+    peer.regPkTime = now;
+
+    const bool changed = (peer.uuid != uuid) || (peer.pk != pk) || (peer.infoIp != ctx.remoteIp);
+    if (changed) {
+        // WS 通道不更新 UDP 打洞地址（网页客户端无 UDP，会话走中继）
+        if (!m_deps.peers->UpdatePk(id, peer, ctx.remoteIp,
+                                    static_cast<uint16_t>(ctx.remotePort), uuid, pk, false)) {
+            replyResult(hbb_RegisterPkResponse_Result_SERVER_ERROR);
+            return;
+        }
+    }
+    replyResult(hbb_RegisterPkResponse_Result_OK);
+}
+
+void CWsSignaling::HandleRegisterPeer(WsConn& ctx, const hbb_RegisterPeer& rp) {
+    const std::string id = rp.id;
+    if (id.empty() || id.size() > kMaxPeerIdLen) return;
+
+    Peer& peer = m_deps.peers->GetOrCreate(id);
+    peer.lastRegTime = std::time(nullptr);
+    LINAS_DEBUG("[rdesk/ws] register_peer 心跳: id=%s", id.c_str());
+    const bool requestPk = peer.pk.empty();
+
+    SendToWs(ctx, [&] {
+        hbb_RendezvousMessage m = hbb_RendezvousMessage_init_default;
+        m.which_payload = hbb_RendezvousMessage_register_peer_response_tag;
+        m.payload.register_peer_response.request_pk = requestPk;
+        return m;
+    }());
+}
+
+void CWsSignaling::HandlePunchHoleRequest(WsConn& ctx, const hbb_PunchHoleRequest& ph) {
+    const std::string id = ph.id;
+
+    // ---- licence_key 校验（= 服务器公钥串） ----
+    if (!m_deps.key.empty() && ph.licence_key != m_deps.key) {
+        LINAS_WARN("[rdesk/ws] 打洞请求认证失败（来自 %s:%u，目标 %s）——Key 不符",
+                   ctx.remoteIp.c_str(), ctx.remotePort, id.c_str());
+        SendFailure(ctx, hbb_PunchHoleResponse_Failure_LICENSE_MISMATCH);
+        return;
+    }
+
+    // ---- 被控端在线检查 ----
+    Peer* peer = m_deps.peers->Get(id);
+    if (!peer) {
+        LINAS_INFO("[rdesk/ws] 打洞目标不存在: %s", id.c_str());
+        SendFailure(ctx, hbb_PunchHoleResponse_Failure_ID_NOT_EXIST);
+        return;
+    }
+    const std::time_t now = std::time(nullptr);
+    if (now - peer->lastRegTime >= kRegTimeout) {
+        LINAS_INFO("[rdesk/ws] 打洞目标离线: %s", id.c_str());
+        SendFailure(ctx, hbb_PunchHoleResponse_Failure_OFFLINE);
+        return;
+    }
+
+    const bool peerIsLan = IsLanIp(peer->addrIp);
+    const bool isLan = IsLanIp(ctx.remoteIp);
+    std::string relay = m_deps.relayServer;
+    if (peerIsLan && !m_deps.localIp.empty()) relay = m_deps.localIp;
+
+    hbb_PunchHoleRequest phCopy = ph;
+    if (peerIsLan != isLan) phCopy.nat_type = hbb_NatType_SYMMETRIC;
+
+    const std::string mangled = [&] {
+        const std::vector<uint8_t> v = AddrMangleEncode(ctx.remoteIp,
+                                                        static_cast<uint16_t>(ctx.remotePort));
+        return std::string(v.begin(), v.end());
+    }();
+
+    LINAS_INFO("[rdesk/ws] 打洞(仅转发,网页端无UDP): %s:%u → 目标 %s",
+               ctx.remoteIp.c_str(), ctx.remotePort, id.c_str());
+    hbb_RendezvousMessage out = hbb_RendezvousMessage_init_default;
+    out.which_payload = hbb_RendezvousMessage_punch_hole_tag;
+    auto& p = out.payload.punch_hole;
+    p.socket_addr.size = static_cast<pb_size_t>(mangled.size());
+    std::memcpy(p.socket_addr.bytes, mangled.data(), mangled.size());
+    p.nat_type = phCopy.nat_type;
+    std::snprintf(p.relay_server, sizeof(p.relay_server), "%s", relay.c_str());
+    m_deps.sendUdpFrame(peer->addrIp, peer->addrPort, FrameEncode(EncodeMsg(out)));
+    // 不回投 punch_hole_response（网页端等不到打洞结果会自动回落到 request_relay）
+}
+
+void CWsSignaling::HandleRequestRelay(WsConn& ctx, const hbb_RequestRelay& rf) {
+    const std::string id = rf.id;
+
+    if (!m_deps.key.empty() && rf.licence_key != m_deps.key) {
+        LINAS_WARN("[rdesk/ws] 中继请求认证失败（来自 %s:%u，目标 %s）",
+                   ctx.remoteIp.c_str(), ctx.remotePort, id.c_str());
+        return;
+    }
+
+    Peer* peer = m_deps.peers->GetInMemory(id);
+    if (!peer) {
+        LINAS_WARN("[rdesk/ws] 中继请求目标不在线(内存): %s", id.c_str());
+        SendFailure(ctx, hbb_PunchHoleResponse_Failure_ID_NOT_EXIST);
+        return;
+    }
+
+    // 转发给被控端（中继地址按被控端网络视角给）
+    const bool peerIsLan = IsLanIp(peer->addrIp);
+    std::string relayForPeer = m_deps.relayServer;
+    if (peerIsLan && !m_deps.localIp.empty()) relayForPeer = m_deps.localIp;
+
+    hbb_RendezvousMessage out = hbb_RendezvousMessage_init_default;
+    out.which_payload = hbb_RendezvousMessage_request_relay_tag;
+    out.payload.request_relay = rf;
+    std::snprintf(out.payload.request_relay.relay_server,
+                  sizeof(out.payload.request_relay.relay_server), "%s", relayForPeer.c_str());
+    const std::string mangled = [&] {
+        const std::vector<uint8_t> v = AddrMangleEncode(ctx.remoteIp,
+                                                        static_cast<uint16_t>(ctx.remotePort));
+        return std::string(v.begin(), v.end());
+    }();
+    out.payload.request_relay.socket_addr.size = static_cast<pb_size_t>(mangled.size());
+    std::memcpy(out.payload.request_relay.socket_addr.bytes, mangled.data(), mangled.size());
+    m_deps.sendUdpFrame(peer->addrIp, peer->addrPort, FrameEncode(EncodeMsg(out)));
+    LINAS_INFO("[rdesk/ws] 中继请求已转发: %s → %s（relay=%s）",
+               ctx.remoteIp.c_str(), id.c_str(), relayForPeer.c_str());
+
+    // 回 RelayResponse 给网页客户端（uuid 配对凭证 + 中继地址按请求方视角给）
+    const bool reqIsLan = IsLanIp(ctx.remoteIp);
+    std::string relayForReq = m_deps.relayServer;
+    if (reqIsLan && !m_deps.localIp.empty()) relayForReq = m_deps.localIp;
+
+    SendToWs(ctx, [&] {
+        hbb_RendezvousMessage m = hbb_RendezvousMessage_init_default;
+        m.which_payload = hbb_RendezvousMessage_relay_response_tag;
+        std::snprintf(m.payload.relay_response.uuid, sizeof(m.payload.relay_response.uuid),
+                      "%s", rf.uuid);
+        std::snprintf(m.payload.relay_response.relay_server,
+                      sizeof(m.payload.relay_response.relay_server), "%s", relayForReq.c_str());
+        return m;
+    }());
+}
+
+void CWsSignaling::HandleTestNat(WsConn& ctx) {
+    SendToWs(ctx, [&] {
+        hbb_RendezvousMessage m = hbb_RendezvousMessage_init_default;
+        m.which_payload = hbb_RendezvousMessage_test_nat_response_tag;
+        m.payload.test_nat_response.port = static_cast<int32_t>(ctx.remotePort);
+        return m;
+    }());
+}
+
+} // namespace linas::rdesk

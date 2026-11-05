@@ -1,0 +1,557 @@
+#include "tcp_signaling.h"
+
+#include <cstring>
+#include <algorithm>
+#include <ctime>
+
+#include <pb_decode.h>
+#include <pb_encode.h>
+
+#include "log.h"
+#include "rendezvous.pb.h"
+#include "rendezvous/addr_mangle.h"
+#include "rendezvous/encode.h"
+#include "rendezvous/ip_util.h"
+
+namespace linas::rdesk {
+
+namespace {
+
+constexpr std::time_t kRegTimeout = 30;      // REG_TIMEOUT：≥30s 未心跳判离线
+constexpr size_t kMaxPeerIdLen = 253;
+constexpr std::time_t kRegPkWindow = 6;      // RegisterPk 频控窗口（秒）
+constexpr uint32_t kRegPkWindowMax = 2;      // 窗口内允许次数
+
+using Result = hbb_RegisterPkResponse_Result;
+
+std::string AddrKey(const std::string& ip, uint16_t port) {
+    return ip + ":" + std::to_string(port);
+}
+
+std::string VecToStr(const std::vector<uint8_t>& v) {
+    return std::string(v.begin(), v.end());
+}
+
+std::string EncodeIdPk(const std::string& id, const std::vector<uint8_t>& pk) {
+    hbb_IdPk m = hbb_IdPk_init_default;
+    std::snprintf(m.id, sizeof(m.id), "%s", id.c_str());
+    m.pk.size = static_cast<pb_size_t>(pk.size());
+    std::memcpy(m.pk.bytes, pk.data(), pk.size());
+    uint8_t buf[512];
+    pb_ostream_t out = pb_ostream_from_buffer(buf, sizeof(buf));
+    if (!pb_encode(&out, hbb_IdPk_fields, &m)) return {};
+    return std::string(reinterpret_cast<const char*>(buf), out.bytes_written);
+}
+
+/** 打洞响应/中继确认里的 pk：客户端 version 非空时 = ed25519(IdPk) 签名（64B）。 */
+void FillSignedPk(hbb_RendezvousMessage& msg, const std::string& clientVersion,
+                  const std::string& peerId, const CTcpSignaling::Deps& deps) {
+    if (clientVersion.empty()) return;
+    Peer* p = deps.peers->Get(peerId);
+    if (!p) return;
+    const std::string idPk = EncodeIdPk(peerId, p->pk);
+    std::vector<uint8_t> sig;
+    std::string err;
+    if (!deps.signIdPk(idPk, sig, err)) {
+        LINAS_WARN("[rdesk] IdPk 签名失败: %s", err.c_str());
+        return;
+    }
+    msg.payload.punch_hole_response.pk.size = static_cast<pb_size_t>(sig.size());
+    std::memcpy(msg.payload.punch_hole_response.pk.bytes, sig.data(), sig.size());
+}
+
+} // namespace
+
+bool CTcpSignaling::Start(linas::CApplication& app, uint16_t signalingPort, uint16_t natPort) {
+    m_app = &app;
+
+    m_sigServer = app.Net()->CreateTcpServer(
+        [this](uvNetPlus::CTcpServer& srv, std::string_view addr, uvNetPlus::CTcpSocket& conn) {
+            OnConn(srv, addr, conn, false);
+        });
+    m_natServer = app.Net()->CreateTcpServer(
+        [this](uvNetPlus::CTcpServer& srv, std::string_view addr, uvNetPlus::CTcpSocket& conn) {
+            OnConn(srv, addr, conn, true);
+        });
+    if (!m_sigServer || !m_natServer) {
+        LINAS_ERROR("[rdesk] 创建 TCP 信令服务失败");
+        return false;
+    }
+    if (!m_sigServer->Listen("0.0.0.0", signalingPort)) {
+        LINAS_ERROR("[rdesk] TCP %u 监听失败", signalingPort);
+        return false;
+    }
+    if (!m_natServer->Listen("0.0.0.0", natPort)) {
+        LINAS_ERROR("[rdesk] TCP %u(NAT) 监听失败", natPort);
+        return false;
+    }
+    LINAS_INFO("[rdesk] TCP 信令监听中: %u(主) / %u(NAT测试+在线查询)", signalingPort, natPort);
+    return true;
+}
+
+void CTcpSignaling::Stop() {
+    if (m_sigServer) m_sigServer->Close();
+    if (m_natServer) m_natServer->Close();
+    m_conns.clear();
+    m_punchSinks.clear();
+}
+
+void CTcpSignaling::OnConn(uvNetPlus::CTcpServer&, std::string_view addr,
+                           uvNetPlus::CTcpSocket& conn, bool natListener) {
+    auto res = m_conns.emplace(&conn, ConnCtx{});
+    ConnCtx& ctx = res.first->second;
+    ctx.natListener = natListener;
+    {
+        std::string rip;
+        uint32_t rport = 0;
+        conn.GetRemote(rip, rport);
+        ctx.remoteIp = rip;
+        ctx.remotePort = rport;
+    }
+    LINAS_DEBUG("[rdesk] TCP 连接接入: %s:%u (%s)", ctx.remoteIp.c_str(), ctx.remotePort,
+                natListener ? "NAT" : "SIG");
+
+    conn.OnRecv = [this, &conn, &ctx](uvNetPlus::CTcpSocket&, std::string_view data) {
+        {
+            std::string hex;
+            static const char* hx = "0123456789abcdef";
+            const size_t n = std::min<size_t>(data.size(), 16);
+            for (size_t i = 0; i < n; ++i) {
+                hex += hx[(static_cast<uint8_t>(data[i]) >> 4) & 0xF];
+                hex += hx[static_cast<uint8_t>(data[i]) & 0xF];
+                hex += ' ';
+            }
+            LINAS_DEBUG("[rdesk] TCP 原始数据 %zu 字节 [%s] from %s:%u", data.size(),
+                        hex.c_str(), ctx.remoteIp.c_str(), ctx.remotePort);
+        }
+        auto it = m_conns.find(&conn);
+        if (it == m_conns.end()) return;
+        it->second.parser.Append(data.data(), data.size());
+        std::string payload;
+        while (it->second.parser.Next(payload)) HandleFrame(it->second, conn, payload);
+    };
+    conn.OnClose = [this, &conn](uvNetPlus::CTcpSocket&) { OnClosed(conn); };
+}
+
+void CTcpSignaling::OnClosed(uvNetPlus::CTcpSocket& conn) {
+    auto it = m_conns.find(&conn);
+    const bool nat = it != m_conns.end() && it->second.natListener;
+    m_conns.erase(&conn);
+    // 清理该连接的打洞应答暂存
+    for (auto pit = m_punchSinks.begin(); pit != m_punchSinks.end();) {
+        if (pit->second == &conn) pit = m_punchSinks.erase(pit);
+        else ++pit;
+    }
+    LINAS_DEBUG("[rdesk] TCP 连接关闭 (%s)", nat ? "NAT" : "?");
+}
+
+void CTcpSignaling::HandleFrame(ConnCtx& ctx, uvNetPlus::CTcpSocket& conn,
+                                const std::string& payload) {
+    hbb_RendezvousMessage msg = hbb_RendezvousMessage_init_default;
+    pb_istream_t in = pb_istream_from_buffer(
+        reinterpret_cast<const uint8_t*>(payload.data()), payload.size());
+    if (!pb_decode(&in, hbb_RendezvousMessage_fields, &msg)) {
+        LINAS_DEBUG("[rdesk] TCP 帧解析失败（%zu 字节）——忽略: %s:%u", payload.size(),
+                    ctx.remoteIp.c_str(), ctx.remotePort);
+        return;
+    }
+    LINAS_DEBUG("[rdesk] TCP 帧: which_payload=%u len=%zu from %s:%u", msg.which_payload,
+                payload.size(), ctx.remoteIp.c_str(), ctx.remotePort);
+
+    if (ctx.natListener) {
+        // 21115：仅 NAT 测试与在线查询
+        switch (msg.which_payload) {
+        case hbb_RendezvousMessage_test_nat_request_tag: HandleTestNat(ctx, conn); break;
+        case hbb_RendezvousMessage_online_request_tag:   HandleOnlineRequest(ctx, conn, msg); break;
+        default: break;
+        }
+        return;
+    }
+
+    switch (msg.which_payload) {
+    case hbb_RendezvousMessage_punch_hole_request_tag:
+        HandlePunchHoleRequest(ctx, conn, msg);
+        break;
+    case hbb_RendezvousMessage_request_relay_tag:
+        HandleRequestRelay(ctx, conn, msg);
+        break;
+    case hbb_RendezvousMessage_punch_hole_sent_tag:
+        HandlePunchHoleSent(ctx, conn, msg.payload.punch_hole_sent);
+        break;
+    case hbb_RendezvousMessage_local_addr_tag:
+        HandleLocalAddr(ctx, conn, msg.payload.local_addr);
+        break;
+    case hbb_RendezvousMessage_relay_response_tag:
+        HandleRelayResponse(ctx, conn, msg.payload.relay_response);
+        break;
+    case hbb_RendezvousMessage_test_nat_request_tag:
+        HandleTestNat(ctx, conn);
+        break;
+    case hbb_RendezvousMessage_register_pk_tag:
+        // 扩展：TCP 上完整处理注册（服务"禁用UDP"客户端；官方 Rust 版此处回 NOT_SUPPORT）
+        HandleRegisterPkTcp(ctx, conn, msg.payload.register_pk);
+        break;
+    case hbb_RendezvousMessage_register_peer_tag:
+        // 扩展：TCP 心跳（同上）
+        HandleRegisterPeerTcp(ctx, conn, msg.payload.register_peer);
+        break;
+    default:
+        break;
+    }
+}
+
+void CTcpSignaling::SendToConn(uvNetPlus::CTcpSocket* conn, const hbb_RendezvousMessage& msg) {
+    if (!conn) return;
+    const std::string frame = FrameEncode(EncodeMsg(msg));
+    // 空消息（proto3 全默认值）编码为单字节空帧，同样送达——客户端据此获知响应到达
+    // 注意：TCP Send(string_view) 不拷贝、异步 flush——必须用拷贝重载
+    conn->Send(frame.data(), static_cast<uint32_t>(frame.size()));
+}
+
+void CTcpSignaling::SendFailure(uvNetPlus::CTcpSocket& conn,
+                                hbb_PunchHoleResponse_Failure failure) {
+    hbb_RendezvousMessage msg = hbb_RendezvousMessage_init_default;
+    msg.which_payload = hbb_RendezvousMessage_punch_hole_response_tag;
+    msg.payload.punch_hole_response.failure = failure;
+    SendToConn(&conn, msg);
+}
+
+void CTcpSignaling::HandleRegisterPkTcp(ConnCtx& ctx, uvNetPlus::CTcpSocket& conn,
+                                        const hbb_RegisterPk& rk) {
+    using Result = hbb_RegisterPkResponse_Result;
+    const std::string id = rk.id;
+    LINAS_DEBUG("[rdesk] TCP register_pk: id=%s uuid_len=%zu pk_len=%zu from %s:%u", id.c_str(),
+                rk.uuid.size, rk.pk.size, ctx.remoteIp.c_str(), ctx.remotePort);
+    const std::vector<uint8_t> uuid(rk.uuid.bytes, rk.uuid.bytes + rk.uuid.size);
+    const std::vector<uint8_t> pk(rk.pk.bytes, rk.pk.bytes + rk.pk.size);
+
+    auto replyResult = [&](Result result) {
+        LINAS_DEBUG("[rdesk] TCP register_pk 应答: result=%d → %s:%u",
+                    static_cast<int>(result), ctx.remoteIp.c_str(), ctx.remotePort);
+        SendToConn(&conn, [&] {
+            hbb_RendezvousMessage m = hbb_RendezvousMessage_init_default;
+            m.which_payload = hbb_RendezvousMessage_register_pk_response_tag;
+            m.payload.register_pk_response.result = result;
+            return m;
+        }());
+    };
+
+    if (id.size() < 6 || id.size() > kMaxPeerIdLen) {
+        replyResult(hbb_RegisterPkResponse_Result_UUID_MISMATCH);
+        return;
+    }
+    if (!m_deps.peers->CheckIpBlock(ctx.remoteIp, id)) {
+        replyResult(hbb_RegisterPkResponse_Result_TOO_FREQUENT);
+        return;
+    }
+
+    Peer& peer = m_deps.peers->GetOrCreate(id);
+    if (!peer.uuid.empty()) {
+        if (peer.uuid == uuid) {
+            if (peer.infoIp != ctx.remoteIp && peer.pk != pk) {
+                LINAS_WARN("[rdesk] Peer %s ip/pk 不匹配(TCP): %s vs %s", id.c_str(),
+                           ctx.remoteIp.c_str(), peer.infoIp.c_str());
+                replyResult(hbb_RegisterPkResponse_Result_UUID_MISMATCH);
+                return;
+            }
+        } else {
+            LINAS_WARN("[rdesk] Peer %s uuid 不匹配(TCP)", id.c_str());
+            replyResult(hbb_RegisterPkResponse_Result_UUID_MISMATCH);
+            return;
+        }
+    }
+
+    const std::time_t now = std::time(nullptr);
+    if (now - peer.regPkTime > kRegPkWindow) {
+        peer.regPkCount = 0;
+    } else if (peer.regPkCount > kRegPkWindowMax) {
+        replyResult(hbb_RegisterPkResponse_Result_TOO_FREQUENT);
+        return;
+    }
+    peer.regPkCount += 1;
+    peer.regPkTime = now;
+
+    const bool changed = (peer.uuid != uuid) || (peer.pk != pk) || (peer.infoIp != ctx.remoteIp);
+    if (changed) {
+        // TCP 注册不更新 UDP 打洞地址（该客户端 UDP 不可用，会话走中继）
+        if (!m_deps.peers->UpdatePk(id, peer, ctx.remoteIp, ctx.remotePort, uuid, pk, false)) {
+            replyResult(hbb_RegisterPkResponse_Result_SERVER_ERROR);
+            return;
+        }
+    }
+    replyResult(hbb_RegisterPkResponse_Result_OK);
+}
+
+void CTcpSignaling::HandleRegisterPeerTcp(ConnCtx& ctx, uvNetPlus::CTcpSocket& conn,
+                                          const hbb_RegisterPeer& rp) {
+    const std::string id = rp.id;
+    if (id.empty() || id.size() > kMaxPeerIdLen) return;
+
+    Peer& peer = m_deps.peers->GetOrCreate(id);
+    peer.lastRegTime = std::time(nullptr);
+    // TCP 注册：pk 应已通过 register_pk 建立；未建立则要求客户端补发
+    const bool requestPk = peer.pk.empty();
+
+    SendToConn(&conn, [&] {
+        hbb_RendezvousMessage m = hbb_RendezvousMessage_init_default;
+        m.which_payload = hbb_RendezvousMessage_register_peer_response_tag;
+        m.payload.register_peer_response.request_pk = requestPk;
+        return m;
+    }());
+}
+
+void CTcpSignaling::HandlePunchHoleRequest(ConnCtx& ctx, uvNetPlus::CTcpSocket& conn,
+                                           const hbb_RendezvousMessage& msg) {
+    hbb_PunchHoleRequest ph = msg.payload.punch_hole_request;
+    const std::string id = ph.id;
+
+    // ---- licence_key 校验（= 服务器公钥串） ----
+    if (!m_deps.key.empty() && ph.licence_key != m_deps.key) {
+        LINAS_WARN("[rdesk] 打洞请求认证失败（来自 %s:%u，目标 %s）——Key 不符",
+                   ctx.remoteIp.c_str(), ctx.remotePort, id.c_str());
+        SendFailure(conn, hbb_PunchHoleResponse_Failure_LICENSE_MISMATCH);
+        return;
+    }
+
+    // ---- 被控端在线检查（REG_TIMEOUT=30s） ----
+    Peer* peer = m_deps.peers->Get(id);
+    if (!peer) {
+        LINAS_INFO("[rdesk] 打洞目标不存在: %s", id.c_str());
+        SendFailure(conn, hbb_PunchHoleResponse_Failure_ID_NOT_EXIST);
+        return;
+    }
+    const std::time_t now = std::time(nullptr);
+    if (now - peer->lastRegTime >= kRegTimeout) {
+        LINAS_INFO("[rdesk] 打洞目标离线: %s", id.c_str());
+        SendFailure(conn, hbb_PunchHoleResponse_Failure_OFFLINE);
+        return;
+    }
+
+    const bool peerIsLan = IsLanIp(peer->addrIp);
+    const bool isLan = IsLanIp(ctx.remoteIp);
+    std::string relay = m_deps.relayServer;
+    if (peerIsLan && !m_deps.localIp.empty()) relay = m_deps.localIp;
+
+    // 跨内网：置 SYMMETRIC 促使客户端走中继（官方逻辑）
+    if (peerIsLan != isLan) ph.nat_type = hbb_NatType_SYMMETRIC;
+
+    const bool sameIntranet = (peerIsLan && isLan) || (peer->addrIp == ctx.remoteIp);
+
+    // ---- 暂存 A 的连接（打洞应答经此回投） ----
+    const std::string sinkKey = AddrKey(ctx.remoteIp, ctx.remotePort);
+    m_punchSinks[sinkKey] = &conn;
+    ctx.punchSinkKey = sinkKey;
+
+    const std::string mangled = [&] {
+        const std::vector<uint8_t> v = AddrMangleEncode(ctx.remoteIp, ctx.remotePort);
+        return std::string(v.begin(), v.end());
+    }();
+
+    if (sameIntranet) {
+        // 同内网：打洞会被路由器丢弃，改为互相交换本地地址
+        LINAS_DEBUG("[rdesk] 同内网会话: %s → %s（本地地址发现）", ctx.remoteIp.c_str(),
+                    id.c_str());
+        hbb_RendezvousMessage out = hbb_RendezvousMessage_init_default;
+        out.which_payload = hbb_RendezvousMessage_fetch_local_addr_tag;
+        auto& fl = out.payload.fetch_local_addr;
+        fl.socket_addr.size = static_cast<pb_size_t>(mangled.size());
+        std::memcpy(fl.socket_addr.bytes, mangled.data(), mangled.size());
+        std::snprintf(fl.relay_server, sizeof(fl.relay_server), "%s", relay.c_str());
+        m_deps.sendUdpFrame(peer->addrIp, peer->addrPort, FrameEncode(EncodeMsg(out)));
+        return;
+    }
+
+    LINAS_INFO("[rdesk] 打洞: %s:%u → 目标 %s（%s）", ctx.remoteIp.c_str(), ctx.remotePort,
+               id.c_str(), peer->addrIp.c_str());
+    hbb_RendezvousMessage out = hbb_RendezvousMessage_init_default;
+    out.which_payload = hbb_RendezvousMessage_punch_hole_tag;
+    auto& p = out.payload.punch_hole;
+    p.socket_addr.size = static_cast<pb_size_t>(mangled.size());
+    std::memcpy(p.socket_addr.bytes, mangled.data(), mangled.size());
+    p.nat_type = ph.nat_type;
+    std::snprintf(p.relay_server, sizeof(p.relay_server), "%s", relay.c_str());
+    m_deps.sendUdpFrame(peer->addrIp, peer->addrPort, FrameEncode(EncodeMsg(out)));
+}
+
+void CTcpSignaling::HandleRequestRelay(ConnCtx& ctx, uvNetPlus::CTcpSocket& conn,
+                                       const hbb_RendezvousMessage& msg) {
+    hbb_RequestRelay rf = msg.payload.request_relay;
+    const std::string id = rf.id;
+
+    if (!m_deps.key.empty() && rf.licence_key != m_deps.key) {
+        LINAS_WARN("[rdesk] 中继请求认证失败（来自 %s:%u，目标 %s）", ctx.remoteIp.c_str(),
+                   ctx.remotePort, id.c_str());
+        return;
+    }
+
+    // 官方语义：仅转发给内存中的被控端
+    Peer* peer = m_deps.peers->GetInMemory(id);
+    if (!peer) {
+        LINAS_WARN("[rdesk] 中继请求目标不在线(内存): %s", id.c_str());
+        return;
+    }
+
+    hbb_RendezvousMessage out = hbb_RendezvousMessage_init_default;
+    out.which_payload = hbb_RendezvousMessage_request_relay_tag;
+    out.payload.request_relay = rf;
+    const std::string mangled = [&] {
+        const std::vector<uint8_t> v = AddrMangleEncode(ctx.remoteIp, ctx.remotePort);
+        return std::string(v.begin(), v.end());
+    }();
+    out.payload.request_relay.socket_addr.size = static_cast<pb_size_t>(mangled.size());
+    std::memcpy(out.payload.request_relay.socket_addr.bytes, mangled.data(), mangled.size());
+
+    const std::string frame = FrameEncode(EncodeMsg(out));
+    m_deps.sendUdpFrame(peer->addrIp, peer->addrPort, frame);
+    LINAS_INFO("[rdesk] 中继请求已转发: %s → %s", ctx.remoteIp.c_str(), id.c_str());
+
+    // 官方语义：回 RelayResponse 给主控端（uuid 配对凭证；中继地址按请求方视角给）
+    const bool reqIsLan = IsLanIp(ctx.remoteIp);
+    std::string relayForReq = m_deps.relayServer;
+    if (reqIsLan && !m_deps.localIp.empty()) relayForReq = m_deps.localIp;
+    SendToConn(&conn, [&] {
+        hbb_RendezvousMessage m = hbb_RendezvousMessage_init_default;
+        m.which_payload = hbb_RendezvousMessage_relay_response_tag;
+        std::snprintf(m.payload.relay_response.uuid, sizeof(m.payload.relay_response.uuid),
+                      "%s", rf.uuid);
+        std::snprintf(m.payload.relay_response.relay_server,
+                      sizeof(m.payload.relay_response.relay_server), "%s", relayForReq.c_str());
+        return m;
+    }());
+}
+
+void CTcpSignaling::HandlePunchHoleSent(ConnCtx& ctx, uvNetPlus::CTcpSocket& conn,
+                                        const hbb_PunchHoleSent& phs) {
+    std::string addrA;
+    uint16_t portA = 0;
+    if (!AddrMangleDecode(phs.socket_addr.bytes, phs.socket_addr.size, addrA, portA)) return;
+
+    hbb_RendezvousMessage out = hbb_RendezvousMessage_init_default;
+    out.which_payload = hbb_RendezvousMessage_punch_hole_response_tag;
+    auto& r = out.payload.punch_hole_response;
+    const std::string mangledSelf = [&] {
+        const std::vector<uint8_t> v = AddrMangleEncode(ctx.remoteIp, ctx.remotePort);
+        return std::string(v.begin(), v.end());
+    }();
+    r.socket_addr.size = static_cast<pb_size_t>(mangledSelf.size());
+    std::memcpy(r.socket_addr.bytes, mangledSelf.data(), mangledSelf.size());
+    FillSignedPk(out, phs.version, phs.id, m_deps);
+    std::snprintf(r.relay_server, sizeof(r.relay_server), "%s", phs.relay_server);
+    if (phs.nat_type != hbb_NatType_UNKNOWN_NAT) {
+        r.which_payload = hbb_PunchHoleResponse_nat_type_tag;
+        r.payload.nat_type = phs.nat_type;
+    }
+
+    const std::string sinkKey = AddrKey(addrA, portA);
+    auto it = m_punchSinks.find(sinkKey);
+    if (it != m_punchSinks.end()) {
+        SendToConn(it->second, out);
+        m_punchSinks.erase(it);
+        LINAS_INFO("[rdesk] 打洞应答已回投: %s → %s", phs.id, sinkKey.c_str());
+    } else {
+        LINAS_WARN("[rdesk] 打洞应答无暂存连接: %s", sinkKey.c_str());
+    }
+}
+
+void CTcpSignaling::HandleLocalAddr(ConnCtx& ctx, uvNetPlus::CTcpSocket& conn,
+                                    const hbb_LocalAddr& la) {
+    std::string addrA;
+    uint16_t portA = 0;
+    if (!AddrMangleDecode(la.socket_addr.bytes, la.socket_addr.size, addrA, portA)) return;
+
+    hbb_RendezvousMessage out = hbb_RendezvousMessage_init_default;
+    out.which_payload = hbb_RendezvousMessage_punch_hole_response_tag;
+    auto& r = out.payload.punch_hole_response;
+    r.socket_addr.size = static_cast<pb_size_t>(la.local_addr.size);
+    std::memcpy(r.socket_addr.bytes, la.local_addr.bytes, la.local_addr.size);
+    r.which_payload = hbb_PunchHoleResponse_is_local_tag;
+    r.payload.is_local = true;
+    FillSignedPk(out, la.version, la.id, m_deps);
+    std::snprintf(r.relay_server, sizeof(r.relay_server), "%s", la.relay_server);
+
+    const std::string sinkKey = AddrKey(addrA, portA);
+    auto it = m_punchSinks.find(sinkKey);
+    if (it != m_punchSinks.end()) {
+        SendToConn(it->second, out);
+        m_punchSinks.erase(it);
+    }
+}
+
+void CTcpSignaling::HandleRelayResponse(ConnCtx& ctx, uvNetPlus::CTcpSocket& conn,
+                                        const hbb_RelayResponse& rr) {
+    std::string addrA;
+    uint16_t portA = 0;
+    if (!AddrMangleDecode(rr.socket_addr.bytes, rr.socket_addr.size, addrA, portA)) return;
+
+    hbb_RendezvousMessage out = hbb_RendezvousMessage_init_default;
+    out.which_payload = hbb_RendezvousMessage_relay_response_tag;
+    out.payload.relay_response = rr;
+    out.payload.relay_response.socket_addr.size = 0;
+
+    // oneof: 被控端置 id → 服务器替换为签名的 pk
+    if (out.payload.relay_response.which_payload ==
+            hbb_RelayResponse_id_tag &&
+        std::strlen(out.payload.relay_response.payload.id) > 0) {
+        const std::string peerId = out.payload.relay_response.payload.id;
+        FillSignedPk(out, rr.version, peerId, m_deps);
+    }
+    // 中继地址修正：B 在内网收到的是 local_ip，A 在外网需要公网地址
+    if (out.payload.relay_response.relay_server[0] != '\0' &&
+        std::strcmp(out.payload.relay_response.relay_server, m_deps.localIp.c_str()) == 0) {
+        std::snprintf(out.payload.relay_response.relay_server,
+                      sizeof(out.payload.relay_response.relay_server), "%s",
+                      m_deps.relayServer.c_str());
+    }
+
+    const std::string sinkKey = AddrKey(addrA, portA);
+    auto it = m_punchSinks.find(sinkKey);
+    if (it != m_punchSinks.end()) {
+        SendToConn(it->second, out);
+        m_punchSinks.erase(it);
+    }
+}
+
+void CTcpSignaling::HandleTestNat(ConnCtx& ctx, uvNetPlus::CTcpSocket& conn) {
+    hbb_RendezvousMessage out = hbb_RendezvousMessage_init_default;
+    out.which_payload = hbb_RendezvousMessage_test_nat_response_tag;
+    out.payload.test_nat_response.port = static_cast<int32_t>(ctx.remotePort);
+    SendToConn(&conn, out);
+}
+
+void CTcpSignaling::HandleOnlineRequest(ConnCtx& ctx, uvNetPlus::CTcpSocket& conn,
+                                        const hbb_RendezvousMessage& msg) {
+    const hbb_OnlineRequest& req = msg.payload.online_request;
+    hbb_RendezvousMessage out = hbb_RendezvousMessage_init_default;
+    out.which_payload = hbb_RendezvousMessage_online_response_tag;
+    auto& resp = out.payload.online_response;
+
+    const std::time_t now = std::time(nullptr);
+    resp.states.size = static_cast<pb_size_t>((req.peers_count + 7) / 8);
+    for (pb_size_t i = 0; i < req.peers_count; ++i) {
+        const Peer* p = m_deps.peers->GetInMemory(req.peers[i]);
+        if (!p) continue;
+        if (now - p->lastRegTime < kRegTimeout) {
+            const size_t idx = i / 8;
+            const int bit = 7 - static_cast<int>(i % 8);
+            if (idx < resp.states.size) resp.states.bytes[idx] |= static_cast<uint8_t>(0x01 << bit);
+        }
+    }
+    SendToConn(&conn, out);
+}
+
+std::vector<uint8_t> CTcpSignaling::SignedPk(const std::string& clientVersion,
+                                             const std::string& peerId) {
+    if (clientVersion.empty()) return {};
+    Peer* p = m_deps.peers->Get(peerId);
+    if (!p) return {};
+    const std::string idPk = EncodeIdPk(peerId, p->pk);
+    std::vector<uint8_t> sig;
+    std::string err;
+    if (!m_deps.signIdPk(idPk, sig, err)) {
+        LINAS_WARN("[rdesk] IdPk 签名失败: %s", err.c_str());
+        return {};
+    }
+    return sig;
+}
+
+} // namespace linas::rdesk
