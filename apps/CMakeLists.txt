@@ -21,6 +21,7 @@ linas_add_app(linas-media   media/main.cpp   linas_media)
 linas_add_app(linas-storage storage/main.cpp linas_storage)
 linas_add_app(linas-share   share/main.cpp   linas_share linas_auth)
 linas_add_app(linas-web     web/main.cpp     linas_webapi linas_video linas_media linas_storage linas_auth)
+linas_add_app(linas-rdesk   rdesk/main.cpp   linas_rdesk)
 
-install(TARGETS linas-media linas-storage linas-share linas-web
+install(TARGETS linas-media linas-storage linas-share linas-web linas-rdesk
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
