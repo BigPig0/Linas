@@ -97,4 +97,5 @@ install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/doc/design.md
 # systemd 单元（模板：安装脚本会替换前缀）
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/packaging/systemd/linas-web.service
               ${CMAKE_CURRENT_SOURCE_DIR}/packaging/systemd/linas-share.service
+              ${CMAKE_CURRENT_SOURCE_DIR}/packaging/systemd/linas-rdesk.service
     DESTINATION ${CMAKE_INSTALL_DATADIR}/linas/systemd)

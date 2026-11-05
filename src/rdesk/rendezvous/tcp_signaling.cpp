@@ -261,6 +261,9 @@ void CTcpSignaling::HandleRegisterPkTcp(ConnCtx& ctx, uvNetPlus::CTcpSocket& con
         }
     }
 
+    // 心跳落库（同 UDP）：register_pk 周期上报同样代表在线
+    m_deps.peers->TouchOnline(id, peer);
+
     const std::time_t now = std::time(nullptr);
     if (now - peer.regPkTime > kRegPkWindow) {
         peer.regPkCount = 0;
@@ -289,6 +292,7 @@ void CTcpSignaling::HandleRegisterPeerTcp(ConnCtx& ctx, uvNetPlus::CTcpSocket& c
 
     Peer& peer = m_deps.peers->GetOrCreate(id);
     peer.lastRegTime = std::time(nullptr);
+    m_deps.peers->TouchOnline(id, peer);
     // TCP 注册：pk 应已通过 register_pk 建立；未建立则要求客户端补发
     const bool requestPk = peer.pk.empty();
 

@@ -122,22 +122,33 @@ bool PeerRegistry::UpdatePk(const std::string& id, Peer& peer, const std::string
     peer.infoIp = ip;
 
     const std::string info = InfoJson(ip);
+    const std::string now = std::to_string(static_cast<long long>(std::time(nullptr)));
 
     bool ok;
     if (peer.guid.empty()) {
         const std::string g = GenerateGuid();
         peer.guid.assign(g.begin(), g.end());
-        ok = m_db.Execute("INSERT INTO rdesk_peer (guid, id, uuid, pk, info) VALUES (" +
+        ok = m_db.Execute("INSERT INTO rdesk_peer (guid, id, uuid, pk, info, last_seen) VALUES (" +
                           SqlBlobHex(peer.guid) + ", " + SqlStr(id) + ", " +
                           SqlBlobHex(peer.uuid) + ", " + SqlBlobHex(peer.pk) + ", " +
-                          SqlStr(info) + ")");
+                          SqlStr(info) + ", " + now + ")");
     } else {
         ok = m_db.Execute("UPDATE rdesk_peer SET pk = " + SqlBlobHex(peer.pk) +
-                          ", info = " + SqlStr(info) + " WHERE guid = " +
-                          SqlBlobHex(peer.guid) + " AND id = " + SqlStr(id));
+                          ", info = " + SqlStr(info) + ", last_seen = " + now +
+                          " WHERE guid = " + SqlBlobHex(peer.guid) + " AND id = " + SqlStr(id));
     }
     if (!ok) LINAS_ERROR("[rdesk] peer 持久化失败: id=%s", id.c_str());
+    else peer.lastDbTouch = std::time(nullptr);
     return ok;
+}
+
+void PeerRegistry::TouchOnline(const std::string& id, Peer& peer) {
+    const std::time_t now = std::time(nullptr);
+    if (peer.lastDbTouch != 0 && now - peer.lastDbTouch < 30) return;
+    peer.lastDbTouch = now;
+    m_db.Execute("UPDATE rdesk_peer SET last_seen = " +
+                 std::to_string(static_cast<long long>(now)) +
+                 " WHERE id = " + SqlStr(id));
 }
 
 bool PeerRegistry::CheckIpBlock(const std::string& ip, const std::string& id) {

@@ -1,0 +1,375 @@
+// 远程桌面（RustDesk）客户端 API + 管理页数据接口。
+//
+// 背景：RustDesk 桌面客户端在「API 服务器」配置后，会调用固定的 /api/login、
+// /api/currentUser、/api/ab 等端点（路径由客户端硬编码，无法加前缀）。linas-web
+// 自身的 /api/login 已被管理页占用，因此这里用独立监听（[RDesk] apiPort，
+// 默认 21114）提供客户端 API；鉴权直接复用 CAuthManager（同一套用户/会话表）。
+//
+// 地址簿采用客户端的 legacy 模式：/api/ab/personal 返回 null（未实现新式
+// 多地址簿 guid 体系），客户端回落到 GET/POST /api/ab 整本同步——数据按用户
+// 原样存 rdesk_ab，服务端不解析内容，协议上完全兼容官方客户端。
+
+#include "api_server.h"
+
+#include <cctype>
+#include <ctime>
+#include <fstream>
+
+#include "api_server_util.h"
+#include "application.h"
+#include "config.h"
+#include "database.h"
+#include "i_http.h"
+#include "log.h"
+
+namespace linas {
+
+namespace {
+
+constexpr const char* kRdeskCors =
+    "Access-Control-Allow-Origin: *\r\n"
+    "Access-Control-Allow-Headers: Authorization, Content-Type\r\n"
+    "Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS\r\n";
+
+void SendRdeskJson(uvNetPlus::Http::CHttpResponse& response, cJSON* root, int status = 200) {
+    SendJson(response, root, status, kRdeskCors);
+}
+
+void SendRdeskError(uvNetPlus::Http::CHttpResponse& response, int status, const char* message) {
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "error", message);
+    SendRdeskJson(response, root, status);
+    cJSON_Delete(root);
+}
+
+/** SQL 字符串字面量（单引号转义；仅用于用户名/固定列）。 */
+std::string SqlStr(const std::string& value) {
+    std::string out = "'";
+    for(char c : value) {
+        if(c == '\'')
+            out += "''";
+        else
+            out += c;
+    }
+    out += "'";
+    return out;
+}
+
+/** RustDesk 客户端期望的 UserPayload（flutter/lib/common/hbbs/hbbs.dart）。 */
+cJSON* UserPayloadJson(const User& user) {
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "name", user.name.c_str());
+    cJSON_AddStringToObject(root, "display_name", user.name.c_str());
+    cJSON_AddStringToObject(root, "avatar", "");
+    cJSON_AddStringToObject(root, "email", "");
+    cJSON_AddStringToObject(root, "note", "");
+    cJSON_AddNumberToObject(root, "status", 1);
+    cJSON_AddBoolToObject(root, "is_admin", user.role == "admin");
+    return root;
+}
+
+/** 读服务器公钥（客户端 Key）：keyFile + ".pub" 的内容。 */
+std::string ReadServerKey(const std::string& keyFile) {
+    if(keyFile.empty())
+        return "";
+    std::ifstream in(keyFile + ".pub");
+    if(!in)
+        return "";
+    std::string key;
+    std::getline(in, key);
+    while(!key.empty() && std::isspace(static_cast<unsigned char>(key.back())))
+        key.pop_back();
+    return key;
+}
+
+} // namespace
+
+bool CApiServer::EnsureRdeskAbTable() {
+    if(!m_rdeskDb.IsOpen()) {
+        if(!m_rdeskDb.Open(CApplication::DatabaseConfig())) {
+            LINAS_WARN("[rdesk-api] 数据库不可用，地址簿同步禁用");
+            return false;
+        }
+    }
+    return m_rdeskDb.Execute(
+        "CREATE TABLE IF NOT EXISTS rdesk_ab ("
+        "username varchar(255) primary key not null,"
+        "data text not null,"
+        "updated_at integer not null default 0)");
+}
+
+void CApiServer::StartRdeskApi() {
+    const int port = CConfig::GetInt("RDesk", "apiPort", 21114);
+    if(port <= 0) {
+        LINAS_INFO("[rdesk-api] 已禁用（[RDesk] apiPort<=0）");
+        return;
+    }
+    if(!EnsureRdeskAbTable())
+        LINAS_WARN("[rdesk-api] 地址簿表初始化失败（登录/在线心跳仍可用）");
+
+    m_rdeskServer = m_app->Net()->CreateHttpServer();
+    if(!m_rdeskServer) {
+        LINAS_ERROR("[rdesk-api] 创建 HTTP 服务失败");
+        return;
+    }
+    m_rdeskServer->OnRequest = [this](uvNetPlus::Http::CHttpServer&,
+                                      uvNetPlus::Http::CHttpMsg& msg,
+                                      uvNetPlus::Http::CHttpResponse& response) {
+        const size_t qpos = msg.path.find('?');
+        const std::string query =
+            qpos == std::string::npos ? std::string() : msg.path.substr(qpos + 1);
+        HandleRdeskApi(msg, query, response);
+    };
+    m_rdeskServer->SetKeepAlive(180);
+    if(m_rdeskServer->Listen("0.0.0.0", static_cast<uint32_t>(port)))
+        LINAS_INFO("[rdesk-api] RustDesk 客户端 API 监听 0.0.0.0:%d（登录/地址簿）", port);
+    else {
+        LINAS_ERROR("[rdesk-api] 监听失败: %d（端口被占用？）", port);
+        m_rdeskServer.reset();
+    }
+}
+
+bool CApiServer::RdeskAuthorize(const uvNetPlus::Http::CHttpMsg& msg,
+                                const std::string& query, User& out) {
+    auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
+    if(auth == nullptr)
+        return false;
+    const std::string token = ExtractToken(msg, query);
+    if(token.empty())
+        return false;
+    return auth->Validate(token, out);
+}
+
+void CApiServer::HandleRdeskApi(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                                uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+
+    const std::string path = msg.path.substr(0, msg.path.find('?'));
+    auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
+
+    // CORS 预检（网页版客户端可能跨源访问）
+    if(msg.method == METHOD::OPTIONS) {
+        response.statusCode = 204;
+        response.WriteHead(204, "No Content",
+                           std::string("Content-Length: 0\r\n") + kRdeskCors +
+                               "Connection: keep-alive\r\n");
+        response.End();
+        return;
+    }
+
+    // ---- 登录：{username,password,id,uuid,deviceInfo,...} → {access_token,type,user} ----
+    if(path == "/api/login" && msg.method == METHOD::POST) {
+        if(auth == nullptr) {
+            SendRdeskError(response, 503, "auth module not available");
+            return;
+        }
+        const std::string username = JsonString(msg.content, "username");
+        const std::string password = JsonString(msg.content, "password");
+        if(username.empty() || password.empty()) {
+            SendRdeskError(response, 400, "用户名或口令不能为空");
+            return;
+        }
+        std::string reason;
+        const std::string token =
+            auth->Login(username, password, m_sessionTtl, &reason, ClientIpOf(msg));
+        if(token.empty()) {
+            std::string message = reason.empty() ? "用户名或密码错误" : reason;
+            if(message.rfind("2fa:", 0) == 0)   // CAuthManager 返回 2fa:<challenge>
+                message = "该账号已启用二次验证，RustDesk 客户端登录暂不支持（请使用未启用 2FA 的账号）";
+            SendRdeskError(response, 401, message.c_str());
+            return;
+        }
+        User user;
+        auth->Validate(token, user);
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddStringToObject(root, "access_token", token.c_str());
+        cJSON_AddStringToObject(root, "type", "access_token");
+        cJSON_AddItemToObject(root, "user", UserPayloadJson(user));
+        SendRdeskJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/login-options" && msg.method == METHOD::GET) {
+        cJSON* root = cJSON_CreateArray();   // 仅账号密码登录，无第三方 OIDC
+        SendRdeskJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/logout" && msg.method == METHOD::POST) {
+        const std::string token = ExtractToken(msg, query);
+        if(auth != nullptr && !token.empty())
+            auth->Logout(token);
+        cJSON* root = cJSON_CreateNull();
+        SendRdeskJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    // ---- 当前用户：客户端刷新会话/检测 401 ----
+    if(path == "/api/currentUser" && msg.method == METHOD::POST) {
+        User user;
+        if(!RdeskAuthorize(msg, query, user)) {
+            SendRdeskError(response, 401, "unauthorized");
+            return;
+        }
+        cJSON* root = UserPayloadJson(user);
+        SendRdeskJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    // ---- 在线心跳：客户端登录后周期上报 {id,uuid,ver}（刷新管理页 last_seen） ----
+    if(path == "/api/heartbeat") {
+        const std::string id = JsonString(msg.content, "id");
+        const std::string uuid = JsonString(msg.content, "uuid");
+        if(!id.empty() && !uuid.empty() && m_rdeskDb.IsOpen()) {
+            const long long now = static_cast<long long>(std::time(nullptr));
+            m_rdeskDb.Execute("UPDATE rdesk_peer SET last_seen = " + std::to_string(now) +
+                              " WHERE id = " + SqlStr(id) + " AND last_seen < " +
+                              std::to_string(now - 25));
+        }
+        cJSON* root = cJSON_CreateObject();
+        SendRdeskJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    // ---- 地址簿（legacy 模式：整本 JSON 原样存取） ----
+    if(path == "/api/ab") {
+        User user;
+        if(!RdeskAuthorize(msg, query, user)) {
+            SendRdeskError(response, 401, "unauthorized");
+            return;
+        }
+        if(msg.method == METHOD::GET) {
+            cJSON* root = nullptr;
+            if(m_rdeskDb.IsOpen()) {
+                auto result = m_rdeskDb.Query("SELECT data FROM rdesk_ab WHERE username = " +
+                                              SqlStr(user.name));
+                if(result != nullptr && result->Next()) {
+                    root = cJSON_CreateObject();
+                    cJSON_AddStringToObject(root, "data", result->GetString(1).c_str());
+                    cJSON_AddNumberToObject(root, "licensed_devices", 999999);
+                }
+            }
+            if(root == nullptr)
+                root = cJSON_CreateNull();   // 空地址簿：客户端按 "null" 处理
+            SendRdeskJson(response, root);
+            cJSON_Delete(root);
+            return;
+        }
+        if(msg.method == METHOD::POST) {
+            const std::string data = JsonString(msg.content, "data");
+            if(data.empty()) {
+                SendRdeskError(response, 400, "data required");
+                return;
+            }
+            if(!m_rdeskDb.IsOpen() || !EnsureRdeskAbTable()) {
+                SendRdeskError(response, 503, "database unavailable");
+                return;
+            }
+            const long long now = static_cast<long long>(std::time(nullptr));
+            // sqlite/mysql 通用写法：先删后插（地址簿仅本进程写）
+            m_rdeskDb.Execute("DELETE FROM rdesk_ab WHERE username = " + SqlStr(user.name));
+            if(!m_rdeskDb.Execute("INSERT INTO rdesk_ab (username, data, updated_at) VALUES (" +
+                                  SqlStr(user.name) + ", " + SqlStr(data) + ", " +
+                                  std::to_string(now) + ")")) {
+                SendRdeskError(response, 500, "write failed");
+                return;
+            }
+            cJSON* root = cJSON_CreateNull();
+            SendRdeskJson(response, root);
+            cJSON_Delete(root);
+            return;
+        }
+        SendRdeskError(response, 405, "method not allowed");
+        return;
+    }
+
+    // ---- 群组/用户/设备列表：Linas 不做多用户共享设备，返回空集（客户端不报错） ----
+    if(path == "/api/users" || path == "/api/peers" ||
+       path == "/api/device-group/accessible") {
+        User user;
+        if(!RdeskAuthorize(msg, query, user)) {
+            SendRdeskError(response, 401, "unauthorized");
+            return;
+        }
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddNumberToObject(root, "total", 0);
+        cJSON_AddItemToObject(root, "data", cJSON_CreateArray());
+        SendRdeskJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/version") {
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddStringToObject(root, "version", "linas");
+        SendRdeskJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+    if(path == "/api" || path == "/api/") {
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddStringToObject(root, "name", "Linas RustDesk API");
+        SendRdeskJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    SendRdeskError(response, 404, "not found");
+}
+
+void CApiServer::HandleRdeskPeers(uvNetPlus::Http::CHttpResponse& response) {
+    cJSON* root = cJSON_CreateObject();
+
+    cJSON* peers = cJSON_CreateArray();
+    if(m_rdeskDb.IsOpen()) {
+        auto result = m_rdeskDb.Query(
+            "SELECT id, info, last_seen FROM rdesk_peer ORDER BY id");
+        if(result != nullptr) {
+            const long long now = static_cast<long long>(std::time(nullptr));
+            while(result->Next()) {
+                const std::string id = result->GetString(1);
+                const std::string info = result->GetString(2);
+                const long long lastSeen = result->GetInt64(3);
+
+                std::string ip;
+                cJSON* infoJson = cJSON_Parse(info.c_str());
+                if(infoJson != nullptr) {
+                    cJSON* ipItem = cJSON_GetObjectItemCaseSensitive(infoJson, "ip");
+                    if(cJSON_IsString(ipItem) && ipItem->valuestring != nullptr)
+                        ip = ipItem->valuestring;
+                    cJSON_Delete(infoJson);
+                }
+
+                cJSON* node = cJSON_CreateObject();
+                cJSON_AddStringToObject(node, "id", id.c_str());
+                cJSON_AddStringToObject(node, "ip", ip.c_str());
+                cJSON_AddNumberToObject(node, "lastSeen", static_cast<double>(lastSeen));
+                // 90s 窗口：客户端心跳可能是 register_peer（~12s），也可能因 key 未确认
+                // 而发 register_pk（~60s），取足够宽的窗口避免误报离线。
+                cJSON_AddBoolToObject(node, "online", lastSeen > 0 && now - lastSeen <= 90);
+                cJSON_AddItemToArray(peers, node);
+            }
+        }
+    }
+    cJSON_AddItemToObject(root, "peers", peers);
+
+    // 客户端配置提示（管理页展示，便于对照填写）
+    cJSON_AddNumberToObject(root, "apiPort", CConfig::GetInt("RDesk", "apiPort", 21114));
+    cJSON_AddNumberToObject(root, "port", CConfig::GetInt("RDesk", "port", 21116));
+    cJSON_AddNumberToObject(root, "relayPort", CConfig::GetInt("RDesk", "relayPort", 21117));
+    cJSON_AddStringToObject(root, "relayServer",
+                            CConfig::Get("RDesk", "relayServer", "").c_str());
+    cJSON_AddStringToObject(root, "localIp", CConfig::Get("RDesk", "localIp", "").c_str());
+    const std::string key = ReadServerKey(CConfig::Get("RDesk", "keyFile", ""));
+    cJSON_AddStringToObject(root, "key", key.c_str());
+
+    SendJson(response, root);
+    cJSON_Delete(root);
+}
+
+} // namespace linas
