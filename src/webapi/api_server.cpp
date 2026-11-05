@@ -259,6 +259,12 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         }
     }
 
+    // ---- 远程桌面（RustDesk）设备列表 + 客户端配置提示 ----
+    if(path == "/api/rdesk/peers") {
+        HandleRdeskPeers(response);
+        return;
+    }
+
     // ---- 存储运维：SMART 自检 / 磁盘休眠 / RAID 状态 ----
     if(path.rfind("/api/storage/smart/selftest", 0) == 0
        || path.rfind("/api/storage/disk/", 0) == 0
@@ -1770,6 +1776,7 @@ void CApiServer::Start() {
     m_started = std::chrono::steady_clock::now();
 
     StartWebServer();
+    StartRdeskApi();
 
     // 订阅事件总线，把进度事件转发给 WebSocket 客户端
     CEventBus::Instance().Subscribe([this](const std::string& topic, const std::string& payload) {
@@ -1914,11 +1921,16 @@ void CApiServer::Stop() {
         m_server->Close();
         m_server.reset();
     }
+    if(m_rdeskServer) {
+        m_rdeskServer->Close();
+        m_rdeskServer.reset();
+    }
     if(m_redirectServer) {
         m_redirectServer->Close();
         m_redirectServer.reset();
     }
     m_davShare.reset();
+    m_rdeskDb.Close();
     m_store.Close();
     m_links.Close();
 }

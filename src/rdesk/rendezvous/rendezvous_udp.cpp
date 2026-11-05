@@ -98,6 +98,7 @@ void CRendezvousUdp::HandleRegisterPeer(const std::string& id, const std::string
     bool requestPk = true;
     if (Peer* old = m_peers.GetInMemory(id)) {
         requestPk = UpdateAddr(*old, ip, port);
+        m_peers.TouchOnline(id, *old);
     }
     // 内存缺失 → request_pk=true（官方 update_addr 的 else 分支）；
     // 客户端随后补发 RegisterPk，届时经 get_or 从 DB 加载既有 uuid/pk。
@@ -123,7 +124,6 @@ void CRendezvousUdp::HandleRegisterPk(const std::string& id, const std::vector<u
     }
 
     Peer& peer = m_peers.GetOrCreate(id);
-
     // uuid/pk 一致性校验（官方逻辑）
     if (!peer.uuid.empty()) {
         if (peer.uuid == uuid) {
@@ -143,6 +143,10 @@ void CRendezvousUdp::HandleRegisterPk(const std::string& id, const std::vector<u
             return;
         }
     }
+
+    // 心跳落库：客户端在 key 未确认时心跳发的是 register_pk（不是 register_peer），
+    // 无论 uuid/pk 是否变化都说明它在线——管理页的 last_seen 依赖这里。
+    m_peers.TouchOnline(id, peer);
 
     // 频控：6s 窗口内 >2 次 → TOO_FREQUENT
     const std::time_t now = std::time(nullptr);
@@ -164,7 +168,9 @@ void CRendezvousUdp::HandleRegisterPk(const std::string& id, const std::vector<u
             return;
         }
     }
-    SendReply(reply, EncodeRegisterPkResult(hbb_RegisterPkResponse_Result_OK, 5), ip, port);
+    // 与官方一致：keep_alive 用 0（客户端沿用自身默认值；填小值会让 TCP/WS 连接
+    // 因 keep_alive*1.5 超时被客户端主动重连）。OK 应答本身仍有 3 字节，非空。
+    SendReply(reply, EncodeRegisterPkResult(hbb_RegisterPkResponse_Result_OK), ip, port);
 }
 
 } // namespace linas::rdesk

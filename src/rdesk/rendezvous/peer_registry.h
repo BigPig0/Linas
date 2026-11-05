@@ -22,6 +22,7 @@ struct Peer {
     std::string infoIp;               // info JSON 里的 ip（与官方字段对齐）
     uint32_t    regPkCount = 0;       // RegisterPk 频控计数
     std::time_t regPkTime = 0;
+    std::time_t lastDbTouch = 0;      // 最近一次心跳写库时间（30s 节流）
 };
 
 /**
@@ -51,6 +52,12 @@ public:
 
     /** RegisterPk IP 频控（官方 check_ip_blocker 语义）。返回 false = 已被限制。 */
     bool CheckIpBlock(const std::string& ip, const std::string& id);
+
+    /**
+     * 心跳落库：把 last_seen（unix 秒）写回 rdesk_peer，供 linas-web 管理页
+     * 判断在线状态。每 peer 30s 节流（心跳 12s 一次，避免频繁写 sqlite）。
+     */
+    void TouchOnline(const std::string& id, Peer& peer);
 
     /** RegisterPk 注册结果 */
     enum class RegPkResult { Ok, UuidMismatch, TooFrequent, ServerError };

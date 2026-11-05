@@ -249,6 +249,21 @@ private:
     void HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
                       const std::string& query, uvNetPlus::Http::CHttpResponse& response);
 
+    /*================ 远程桌面（RustDesk 客户端 API + 管理页）================*/
+    /**
+     * 独立监听 RustDesk 客户端 API（[RDesk] apiPort，默认 21114）。
+     * 与 linas-web 自身的 /api/login 冲突，故必须单独端口；鉴权复用 CAuthManager。
+     */
+    void StartRdeskApi();
+    void HandleRdeskApi(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                        uvNetPlus::Http::CHttpResponse& response);
+    /** 管理页：GET /api/rdesk/peers（设备列表 + 在线状态 + 客户端配置提示） */
+    void HandleRdeskPeers(uvNetPlus::Http::CHttpResponse& response);
+    /** Bearer 令牌校验（RustDesk 客户端 API 用） */
+    bool RdeskAuthorize(const uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                        User& out);
+    bool EnsureRdeskAbTable();
+
     /*================ 媒体：AI 识别结果（外部 AI 通过 API 回写）================*/
     /** /api/ai/{models,media,results,stats} */
     void HandleAi(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
@@ -367,6 +382,9 @@ private:
 
     CApplication*                                m_app = nullptr;
     std::shared_ptr<uvNetPlus::Http::CHttpServer> m_server;
+    /** RustDesk 客户端 API（独立端口，默认 21114；登录/地址簿） */
+    std::shared_ptr<uvNetPlus::Http::CHttpServer> m_rdeskServer;
+    CDatabase                                    m_rdeskDb;   // rdesk_peer / rdesk_ab（共享 sqlite）
     CMetadataStore                               m_store;
     /** 数据库健康缓存（每日维护/手动检查更新；health 只读缓存） */
     struct DbHealth {

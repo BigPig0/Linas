@@ -131,7 +131,7 @@ function esc(v) {
 
 /*==================== URL 状态（#tab?...）与滚动位置记忆 ====================*/
 const HASH_TABS = ['dashboard', 'shares', 'video', 'music', 'media',
-                   'files', 'backup', 'users', 'system', 'audit', 'mounts'];
+                   'files', 'backup', 'users', 'system', 'audit', 'mounts', 'rdesk'];
 const ALBUM_BYS = ['date', 'day', 'place', 'type', 'format', 'path', 'person', 'object', 'scene'];
 const MEDIA_ORDERS = ['time_desc', 'time_asc', 'name', 'size_desc'];
 
@@ -665,7 +665,8 @@ async function showMain() {
   $('mainView').hidden = false;
   $('logoutBtn').hidden = false;
   document.querySelector('[data-tab="users"]').hidden = !isAdmin();
-  if (!isAdmin() && state.tab === 'users') state.tab = 'dashboard';
+  document.querySelector('[data-tab="rdesk"]').hidden = !isAdmin();
+  if (!isAdmin() && (state.tab === 'users' || state.tab === 'rdesk')) state.tab = 'dashboard';
   $('status').textContent = '已登录（' + (isAdmin() ? '管理员' : '普通用户') + '）';
   $('userBox').hidden = false;
   // 先签发媒体票据（媒体 URL 只用票据；长期令牌仅走 Authorization 头）
@@ -820,6 +821,7 @@ async function loadTab(tab) {
     else if (tab === 'media') result = renderMedia(panel, Promise.resolve([]));
     else if (tab === 'files') result = renderFiles(panel);
     else if (tab === 'backup') result = renderBackup(panel);
+    else if (tab === 'rdesk') result = renderRdesk(panel);
     else if (tab === 'users') result = renderUsers(panel, (await api('/api/users')).json());
     else if (tab === 'system') result = renderSystem(panel);
     else if (tab === 'audit') result = renderAudit(panel);
@@ -6700,6 +6702,51 @@ async function openFeaturePermissions() {
       } catch (e) { notify('保存失败：' + e); }
     };
   });
+}
+
+/* 远程桌面：RustDesk 设备列表 + 客户端配置提示（信令/中继由 linas-rdesk 提供） */
+async function renderRdesk(panel) {
+  const data = await (await api('/api/rdesk/peers')).json();
+  const peers = data.peers || [];
+  const port = data.port || 21116;
+  const apiPort = data.apiPort || 21114;
+  const relayPort = data.relayPort || 21117;
+  const host = (typeof location !== 'undefined' && location.hostname) ? location.hostname : '';
+  const rows = peers.length
+    ? peers.map(p => {
+        const last = p.lastSeen
+          ? new Date(p.lastSeen * 1000).toLocaleString()
+          : '从未';
+        const state = p.online
+          ? '<span style="color:#22c55e">● 在线</span>'
+          : '<span class="muted">○ 离线</span>';
+        return '<tr><td><code>' + esc(p.id) + '</code></td><td>' + state +
+          '</td><td>' + esc(p.ip || '-') + '</td><td>' + esc(last) + '</td></tr>';
+      }).join('')
+    : '<tr><td colspan="4" class="muted">暂无设备注册（客户端填好 ID 服务器并启动后自动出现）</td></tr>';
+  const relay = (data.relayServer || '').trim();
+  const localIp = (data.localIp || '').trim();
+  panel.innerHTML =
+    '<h2>远程桌面</h2>' +
+    '<p class="muted">基于 RustDesk 协议（官方客户端直接可用）。设备列表来自信令注册表；' +
+    '90 秒内收到过心跳即显示在线。</p>' +
+    '<h3>已注册设备</h3>' +
+    '<table><thead><tr><th>设备 ID</th><th>状态</th><th>来源 IP</th><th>最近心跳</th>' +
+    '</tr></thead><tbody>' + rows + '</tbody></table>' +
+    '<h3>客户端配置</h3>' +
+    '<table><tbody>' +
+    '<tr><th>ID 服务器</th><td><code>' + esc(host ? host + ':' + port : '服务器地址:' + port) +
+    '</code></td></tr>' +
+    '<tr><th>中继服务器</th><td><code>' + esc(relay || '-') + '</code>' +
+    (localIp ? '（局域网设备填 <code>' + esc(localIp) + ':' + relayPort + '</code>）' : '') +
+    '</td></tr>' +
+    '<tr><th>API 服务器</th><td><code>http://' + esc(host || '服务器地址') + ':' + apiPort +
+    '</code>（可选：账号登录/地址簿同步）</td></tr>' +
+    '<tr><th>Key</th><td><code style="word-break:break-all">' + esc(data.key || '-') +
+    '</code></td></tr>' +
+    '</tbody></table>' +
+    '<p class="muted">外网使用 API 服务器时需在路由器放行 ' + apiPort +
+    ' 端口（或经 nginx 反代）；仅用 ID + Key 远控不需要 API 服务器。</p>';
 }
 
 async function renderUsers(panel, promise) {

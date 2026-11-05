@@ -76,6 +76,12 @@ bool CreatePeerTable(CDatabase& db) {
         "info text not null) without rowid;");
 }
 
+/** v2: 心跳在线时间（linas-web 管理页判断在线；30s 节流写入）。 */
+bool AddPeerLastSeen(CDatabase& db) {
+    return db.Execute(
+        "ALTER TABLE rdesk_peer ADD COLUMN last_seen integer not null default 0;");
+}
+
 } // namespace
 
 bool CRdeskServer::Init(CApplication& app) {
@@ -138,7 +144,8 @@ bool CRdeskServer::Init(CApplication& app) {
         return false;
     }
     if (!CSchema::Migrate(m_db, "rdesk",
-                          {[](CDatabase& d) { return CreatePeerTable(d); }}, err)) {
+                          {[](CDatabase& d) { return CreatePeerTable(d); },
+                           [](CDatabase& d) { return AddPeerLastSeen(d); }}, err)) {
         LINAS_ERROR("[rdesk] schema 迁移失败: %s", err.c_str());
         return false;
     }

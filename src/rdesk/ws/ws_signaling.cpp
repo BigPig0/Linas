@@ -189,6 +189,9 @@ void CWsSignaling::HandleRegisterPk(WsConn& ctx, const hbb_RegisterPk& rk) {
         }
     }
 
+    // 心跳落库（同 UDP）：register_pk 周期上报同样代表在线
+    m_deps.peers->TouchOnline(id, peer);
+
     const std::time_t now = std::time(nullptr);
     if (now - peer.regPkTime > kRegPkWindow) {
         peer.regPkCount = 0;
@@ -217,6 +220,7 @@ void CWsSignaling::HandleRegisterPeer(WsConn& ctx, const hbb_RegisterPeer& rp) {
 
     Peer& peer = m_deps.peers->GetOrCreate(id);
     peer.lastRegTime = std::time(nullptr);
+    m_deps.peers->TouchOnline(id, peer);
     LINAS_DEBUG("[rdesk/ws] register_peer 心跳: id=%s", id.c_str());
     const bool requestPk = peer.pk.empty();
 
