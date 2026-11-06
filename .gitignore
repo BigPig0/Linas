@@ -36,3 +36,6 @@ conf/*.local.conf
 # Python 缓存
 __pycache__/
 *.pyc
+
+# 下载的 RustDesk Web 客户端静态文件（packaging/rdesk-web/mirror.py 生成）
+www/rdesk-web/
