@@ -30,8 +30,6 @@ FILES = [
     'libs/stream/ponyfill.min.js?v=6b59433b',
     'libs/stream/StreamSaver.min.js?v=2d2e87e9',
     'libs/stream/mitm.html?v=b077b300',
-    'libs/firebase-app.js?v=78279d7f',
-    'libs/firebase-analytics.js?v=d311c148',
     'favicon.svg',
     'manifest.json',
     'version.json',

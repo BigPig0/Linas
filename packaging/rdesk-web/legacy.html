@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' wss://nas.example.com:27080 wss://192.0.2.10:27080; font-src 'self' data:; frame-src 'self'; child-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self';">
 <title>RustDesk Web Control</title>
 <style>
 html,body{margin:0;height:100%;background:#0d1117;color:#e6edf3;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;overflow:hidden}
@@ -38,24 +39,28 @@ html,body{margin:0;height:100%;background:#0d1117;color:#e6edf3;font-family:syst
   <div id="canvas"><canvas id="player"></canvas></div>
   <div id="password"><input id="password" type="password" placeholder="目标密码"><button onclick="window.confirm()">确定</button></div>
 </div>
+<!-- 全部本地脚本，不加载 Firebase/Google/CDN。 -->
+<script>
+window.firebase = window.firebase || {
+  initializeApp: function () {},
+  analytics: function () {
+    return {
+      logEvent: function () {},
+      setUserId: function () {},
+      setCurrentScreen: function () {},
+      setAnalyticsCollectionEnabled: function () {}
+    };
+  },
+  app: function () { return { options: {} }; }
+};
+</script>
 <script src="libs/stream/ponyfill.min.js?v=6b59433b"></script>
 <script src="libs/stream/StreamSaver.min.js?v=2d2e87e9"></script>
-<script src="libs/firebase-app.js?v=78279d7f"></script>
-<script src="libs/firebase-analytics.js?v=d311c148"></script>
 <script>
-try {
-  const firebaseConfig = {
-    apiKey: "AIzaSyCgehIZk1aFP0E7wZtYRRqrfvNiNAF39-A",
-    authDomain: "rustdesk.firebaseapp.com",
-    databaseURL: "https://rustdesk.firebaseio.com",
-    projectId: "rustdesk",
-    storageBucket: "rustdesk.appspot.com",
-    messagingSenderId: "768133699366",
-    appId: "1:768133699366:web:d50faf0792cb208d7993e7",
-    measurementId: "G-9PEH85N6ZQ",
-  };
-  firebase.initializeApp(firebaseConfig);
-} catch (e) { console.warn(e); }
+if (window.isSecureContext && window.streamSaver) {
+  // 使用本仓库内的 mitm，避免默认跳到 jimmywarting.github.io
+  streamSaver.mitm = "libs/stream/mitm.html?v=b077b300";
+}
 </script>
 <script type="module" src="js/dist/index.js?v=8cf86a5e"></script>
 <script src="control-legacy.js"></script>
