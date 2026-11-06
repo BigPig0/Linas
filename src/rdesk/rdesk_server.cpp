@@ -189,6 +189,8 @@ void CRdeskServer::Start() {
     deps.key = m_key.pubKeyBase64;
     deps.relayServer = m_relayServer;
     deps.localIp = CConfig::Get("RDesk", "localIp", "");
+    deps.apiHost = CConfig::Get("RDesk", "apiHost", "127.0.0.1");
+    deps.apiPort = static_cast<uint16_t>(CConfig::GetInt("RDesk", "apiPort", 21114));
     deps.sendUdpFrame = [udp = m_udp.get()](const std::string& ip, uint16_t port,
                                             const std::string& frame) {
         udp->Send(frame, ip, port);

@@ -288,22 +288,22 @@ typedef struct _hbb_HeaderEntry {
     char value[1024];
 } hbb_HeaderEntry;
 
-typedef PB_BYTES_ARRAY_T(1024) hbb_HttpProxyRequest_body_t;
+typedef PB_BYTES_ARRAY_T(16384) hbb_HttpProxyRequest_body_t;
 typedef struct _hbb_HttpProxyRequest {
     char method[16];
-    char path[512];
+    char path[2048];
     pb_size_t headers_count;
-    hbb_HeaderEntry headers[32];
+    hbb_HeaderEntry headers[16];
     hbb_HttpProxyRequest_body_t body;
 } hbb_HttpProxyRequest;
 
-typedef PB_BYTES_ARRAY_T(4096) hbb_HttpProxyResponse_body_t;
+typedef PB_BYTES_ARRAY_T(32768) hbb_HttpProxyResponse_body_t;
 typedef struct _hbb_HttpProxyResponse {
     int32_t status;
     pb_size_t headers_count;
-    hbb_HeaderEntry headers[32];
+    hbb_HeaderEntry headers[16];
     hbb_HttpProxyResponse_body_t body;
-    char error[256];
+    char error[512];
 } hbb_HttpProxyResponse;
 
 typedef PB_BYTES_ARRAY_T(18) hbb_IceCandidate_socket_addr_t;
@@ -434,8 +434,8 @@ extern "C" {
 #define hbb_KeyExchange_init_default             {0, {{0, {0}}, {0, {0}}, {0, {0}}, {0, {0}}}, 0, {0, {0}}}
 #define hbb_HealthCheck_init_default             {""}
 #define hbb_HeaderEntry_init_default             {"", ""}
-#define hbb_HttpProxyRequest_init_default        {"", "", 0, {hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default}, {0, {0}}}
-#define hbb_HttpProxyResponse_init_default       {0, 0, {hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default}, {0, {0}}, ""}
+#define hbb_HttpProxyRequest_init_default        {"", "", 0, {hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default}, {0, {0}}}
+#define hbb_HttpProxyResponse_init_default       {0, 0, {hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default, hbb_HeaderEntry_init_default}, {0, {0}}, ""}
 #define hbb_IceCandidate_init_default            {"", {0, {0}}, "", ""}
 #define hbb_RendezvousMessage_init_default       {0, {hbb_RegisterPeer_init_default}}
 #define hbb_IdPk_init_zero                       {"", {0, {0}}, "", 0}
@@ -463,8 +463,8 @@ extern "C" {
 #define hbb_KeyExchange_init_zero                {0, {{0, {0}}, {0, {0}}, {0, {0}}, {0, {0}}}, 0, {0, {0}}}
 #define hbb_HealthCheck_init_zero                {""}
 #define hbb_HeaderEntry_init_zero                {"", ""}
-#define hbb_HttpProxyRequest_init_zero           {"", "", 0, {hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero}, {0, {0}}}
-#define hbb_HttpProxyResponse_init_zero          {0, 0, {hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero}, {0, {0}}, ""}
+#define hbb_HttpProxyRequest_init_zero           {"", "", 0, {hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero}, {0, {0}}}
+#define hbb_HttpProxyResponse_init_zero          {0, 0, {hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero, hbb_HeaderEntry_init_zero}, {0, {0}}, ""}
 #define hbb_IceCandidate_init_zero               {"", {0, {0}}, "", ""}
 #define hbb_RendezvousMessage_init_zero          {0, {hbb_RegisterPeer_init_zero}}
 
@@ -990,8 +990,8 @@ extern const pb_msgdesc_t hbb_RendezvousMessage_msg;
 #define hbb_ControlPermissions_size              11
 #define hbb_HeaderEntry_size                     1156
 #define hbb_HealthCheck_size                     130
-#define hbb_HttpProxyRequest_size                38646
-#define hbb_HttpProxyResponse_size               41456
+#define hbb_HttpProxyRequest_size                36999
+#define hbb_HttpProxyResponse_size               51841
 #define hbb_IceCandidate_size                    729
 #define hbb_IdPk_size                            426
 #define hbb_KeyExchange_size                     529

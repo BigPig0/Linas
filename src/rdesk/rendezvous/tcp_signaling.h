@@ -16,6 +16,7 @@
 namespace uvNetPlus {
 class CTcpServer;
 class CTcpSocket;
+namespace Http { class CHttpMsg; }
 }
 
 namespace linas::rdesk {
@@ -39,6 +40,8 @@ public:
         std::string   key;           // 服务器公钥串（licence_key 校验）
         std::string   relayServer;   // 对外中继地址（如 domain:21117）
         std::string   localIp;       // 内网口 IP（被控端在内网时给它的中继地址）
+        std::string   apiHost = "127.0.0.1"; // HttpProxyRequest 转发的 API 主机
+        uint16_t      apiPort = 21114;       // linas-web 客户端 API 端口
         /** 向被控端注册地址发送 UDP 信令帧（打洞下发，帧已编码） */
         std::function<void(const std::string& ip, uint16_t port, const std::string& frame)> sendUdpFrame;
         /** IdPk ed25519 签名（version 非空时打洞响应/中继确认携带） */
@@ -111,6 +114,12 @@ private:
                              uint16_t srcPort);
     void HandleRelayResponse(ConnCtx& ctx, uvNetPlus::CTcpSocket& conn,
                              const hbb_RelayResponse& rr);
+    /** 客户端 API 的 TCP 代理：转发到本机 linas-web apiPort。 */
+    void HandleHttpProxyRequest(ConnCtx& ctx, uvNetPlus::CTcpSocket& conn,
+                                const hbb_HttpProxyRequest& req);
+    void SendHttpProxyError(uvNetPlus::CTcpSocket* conn, const std::string& error);
+    void SendHttpProxyResponse(uvNetPlus::CTcpSocket* conn,
+                               const uvNetPlus::Http::CHttpMsg& res);
     void HandleTestNat(ConnCtx& ctx, uvNetPlus::CTcpSocket& conn);
     void HandleOnlineRequest(ConnCtx& ctx, uvNetPlus::CTcpSocket& conn,
                              const hbb_RendezvousMessage& msg);

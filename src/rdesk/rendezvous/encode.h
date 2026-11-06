@@ -19,7 +19,7 @@ inline hbb_RendezvousMessage NewRendezvousMsg() {
 
 /** 编码 RendezvousMessage（缓冲按最大协商消息给足；nanopb 固定缓冲，无 malloc）。 */
 inline std::string EncodeMsg(const hbb_RendezvousMessage& msg) {
-    uint8_t buf[16384];
+    uint8_t buf[131072];
     pb_ostream_t out = pb_ostream_from_buffer(buf, sizeof(buf));
     if (!pb_encode(&out, hbb_RendezvousMessage_fields, &msg)) return {};
     return std::string(reinterpret_cast<const char*>(buf), out.bytes_written);

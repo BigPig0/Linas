@@ -2,11 +2,16 @@
 
 #include <cstring>
 #include <algorithm>
+#include <any>
+#include <cctype>
 #include <ctime>
+#include <utility>
+#include <vector>
 
 #include <pb_decode.h>
 #include <pb_encode.h>
 #include <sodium.h>
+#include <uvnetplus/i_http.h>
 
 #include "log.h"
 #include "rendezvous.pb.h"
@@ -44,6 +49,17 @@ std::array<uint8_t, 24> SeqNonce(uint64_t seq) {
         nonce[i] = static_cast<uint8_t>((seq >> (8 * i)) & 0xFF);
     }
     return nonce;
+}
+
+uvNetPlus::Http::METHOD ParseHttpMethod(const std::string& method) {
+    using uvNetPlus::Http::METHOD;
+    if (method == "POST") return METHOD::POST;
+    if (method == "PUT") return METHOD::PUT;
+    if (method == "DELETE") return METHOD::DEL;
+    if (method == "PATCH") return METHOD::PATCH;
+    if (method == "HEAD") return METHOD::HEAD;
+    if (method == "OPTIONS") return METHOD::OPTIONS;
+    return METHOD::GET;
 }
 
 std::string VecToStr(const std::vector<uint8_t>& v) {
@@ -322,6 +338,9 @@ void CTcpSignaling::HandleFrame(ConnCtx& ctx, uvNetPlus::CTcpSocket& conn,
         // 扩展：TCP 心跳（同上）
         HandleRegisterPeerTcp(ctx, conn, msg.payload.register_peer);
         break;
+    case hbb_RendezvousMessage_http_proxy_request_tag:
+        HandleHttpProxyRequest(ctx, conn, msg.payload.http_proxy_request);
+        break;
     default:
         break;
     }
@@ -329,9 +348,10 @@ void CTcpSignaling::HandleFrame(ConnCtx& ctx, uvNetPlus::CTcpSocket& conn,
 
 void CTcpSignaling::SendToConn(uvNetPlus::CTcpSocket* conn, const hbb_RendezvousMessage& msg) {
     if (!conn) return;
-    std::string payload = EncodeMsg(msg);
     auto it = m_conns.find(conn);
-    if (it != m_conns.end() && it->second.secure) {
+    if (it == m_conns.end()) return;   // 已关闭/未知连接，避免异步回调踩悬空指针
+    std::string payload = EncodeMsg(msg);
+    if (it->second.secure) {
         payload = EncryptPayload(it->second, payload);
         if (payload.empty()) {
             LINAS_WARN("[rdesk] TCP 加密失败，关闭连接 %s:%u", it->second.remoteIp.c_str(),
@@ -799,6 +819,135 @@ void CTcpSignaling::HandleRelayResponse(ConnCtx& ctx, uvNetPlus::CTcpSocket& con
     if (it != m_punchSinks.end()) {
         SendToConn(it->second, out);
         m_punchSinks.erase(it);
+    }
+}
+
+void CTcpSignaling::SendHttpProxyError(uvNetPlus::CTcpSocket* conn,
+                                       const std::string& error) {
+    if (!conn || m_conns.find(conn) == m_conns.end()) return;
+    hbb_RendezvousMessage out = NewMsg();
+    out.which_payload = hbb_RendezvousMessage_http_proxy_response_tag;
+    auto& r = out.payload.http_proxy_response;
+    r.status = 502;
+    std::snprintf(r.error, sizeof(r.error), "%s", error.c_str());
+    SendToConn(conn, out);
+}
+
+void CTcpSignaling::SendHttpProxyResponse(uvNetPlus::CTcpSocket* conn,
+                                          const uvNetPlus::Http::CHttpMsg& res) {
+    if (!conn || m_conns.find(conn) == m_conns.end()) return;
+    hbb_RendezvousMessage out = NewMsg();
+    out.which_payload = hbb_RendezvousMessage_http_proxy_response_tag;
+    auto& r = out.payload.http_proxy_response;
+    r.status = res.statusCode;
+
+    if (res.content.size() > sizeof(r.body.bytes)) {
+        r.status = 502;
+        std::snprintf(r.error, sizeof(r.error), "API response body too large (%zu bytes)",
+                      res.content.size());
+        SendToConn(conn, out);
+        return;
+    }
+    r.body.size = static_cast<pb_size_t>(res.content.size());
+    if (!res.content.empty()) {
+        std::memcpy(r.body.bytes, res.content.data(), res.content.size());
+    }
+
+    constexpr pb_size_t kMaxHeaders = 32;
+    for (const auto& kv : res.headers) {
+        if (r.headers_count >= kMaxHeaders) break;
+        const std::string& name = kv.first;
+        const std::string& value = kv.second;
+        std::string lower;
+        lower.reserve(name.size());
+        for (char ch : name) {
+            lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+        }
+        // 逐跳头不转发；body 已单独放在 bytes 字段中
+        if (lower == "transfer-encoding" || lower == "connection" ||
+            lower == "content-length") {
+            continue;
+        }
+        auto& h = r.headers[r.headers_count];
+        std::snprintf(h.name, sizeof(h.name), "%s", name.c_str());
+        std::snprintf(h.value, sizeof(h.value), "%s", value.c_str());
+        ++r.headers_count;
+    }
+    SendToConn(conn, out);
+}
+
+void CTcpSignaling::HandleHttpProxyRequest(ConnCtx& ctx, uvNetPlus::CTcpSocket& conn,
+                                           const hbb_HttpProxyRequest& req) {
+    const std::string method(req.method);
+    const std::string path(req.path);
+    LINAS_INFO("[rdesk] HttpProxyRequest %s %s (%u headers, %u body) ← %s:%u",
+               method.c_str(), path.c_str(), static_cast<unsigned>(req.headers_count),
+               static_cast<unsigned>(req.body.size), ctx.remoteIp.c_str(), ctx.remotePort);
+
+    if (path.empty() || path[0] != '/') {
+        SendHttpProxyError(&conn, "invalid proxy path");
+        return;
+    }
+    if (!m_app) {
+        SendHttpProxyError(&conn, "api proxy unavailable");
+        return;
+    }
+    auto client = m_app->Net()->CreateHttpClient(1, 1, 20, 1);
+    if (!client) {
+        SendHttpProxyError(&conn, "create HTTP client failed");
+        return;
+    }
+    client->SetTimeout(20000);
+    client->SetFollowRedirects(false);
+
+    std::vector<std::pair<std::string, std::string>> headers;
+    headers.reserve(req.headers_count);
+    for (pb_size_t i = 0; i < req.headers_count; ++i) {
+        headers.emplace_back(req.headers[i].name, req.headers[i].value);
+    }
+    const std::string body(reinterpret_cast<const char*>(req.body.bytes), req.body.size);
+    const std::string url = "http://" + m_deps.apiHost + ":" +
+                            std::to_string(m_deps.apiPort) + path;
+    uvNetPlus::CTcpSocket* c = &conn;
+
+    const bool started = client->Request(
+        url, std::any{},
+        [this, client, c, method, headers, body](uvNetPlus::Http::CHttpRequest& hreq,
+                                                 const std::any&, std::string_view err) {
+            if (!err.empty()) {
+                SendHttpProxyError(c, std::string(err));
+                return;
+            }
+            hreq.method = ParseHttpMethod(method);
+            for (const auto& [name, value] : headers) {
+                std::string lower;
+                lower.reserve(name.size());
+                for (char ch : name) {
+                    lower.push_back(
+                        static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+                }
+                if (name.empty() || lower == "host" || lower == "content-length" ||
+                    lower == "connection" || lower == "accept-encoding") {
+                    continue;
+                }
+                hreq.SetHeader(name, value);
+            }
+            hreq.OnError = [this, c](uvNetPlus::Http::CHttpRequest&, uvNetPlus::ErrorCode,
+                                     std::string_view e) {
+                SendHttpProxyError(c, std::string(e));
+            };
+            hreq.OnResponse = [this, c](uvNetPlus::Http::CHttpRequest&,
+                                        uvNetPlus::Http::CHttpMsg& res) {
+                SendHttpProxyResponse(c, res);
+            };
+            if (body.empty() || method == "GET" || method == "HEAD") {
+                hreq.End();
+            } else {
+                hreq.End(body);
+            }
+        });
+    if (!started) {
+        SendHttpProxyError(&conn, "failed to start API request");
     }
 }
 
