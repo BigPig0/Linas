@@ -6738,8 +6738,8 @@ async function renderRdesk(panel) {
     '<h3>已注册设备</h3>' +
     '<table><thead><tr><th>设备 ID</th><th>状态</th><th>来源 IP</th><th>最近心跳</th><th>操作</th>' +
     '</tr></thead><tbody>' + rows + '</tbody></table>' +
-    '<p class="muted">点击“远程控制”会在新标签页打开独立的网页控制界面（/rdesk-web/），' +
-    '可同时打开多个不同设备的标签页；首次需接受服务器的自签证书。</p>' +
+    '<p class="muted">点击“远程控制”会在新标签页打开 Linas 自托管的网页控制界面（/rdesk-web/），' +
+    '可同时打开多个不同设备的标签页；页面/信令/中继/API 全部在本机闭环，不访问外部网站。</p>' +
     '<h3>客户端配置</h3>' +
     '<table><tbody>' +
     '<tr><th>ID 服务器</th><td><code>' + esc(host ? host + ':' + port : '服务器地址:' + port) +
