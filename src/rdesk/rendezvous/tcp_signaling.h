@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -22,8 +23,9 @@ namespace linas::rdesk {
 /**
  * TCP 信令服务器（rustdesk rendezvous_server.rs handle_tcp/listener2 移植）。
  *
- * 21116：PunchHoleRequest（打洞协调）、PunchHoleSent/LocalAddr/RelayResponse 转发、
- *        TestNatRequest、RegisterPk→NOT_SUPPORT。
+ * 21116：secure_tcp 握手、PunchHoleRequest（打洞协调）、PunchHoleSent/LocalAddr/RelayResponse
+ *        转发、RegisterPk/RegisterPeer（禁用 UDP 的长连接）、TestNatRequest。
+ *        已注册长连接每 20s 发空帧心跳，匹配客户端 60s keepalive / 90s 超时。
  * 21115：NAT 类型测试 + Online 批量在线查询。
  *
  * 打洞应答投递：主控端 A 的 TCP 连接在 PunchHoleRequest 时暂存（punch sink），
@@ -49,6 +51,13 @@ public:
     bool Start(linas::CApplication& app, uint16_t signalingPort, uint16_t natPort);
     void Stop();
 
+    /** 被控端通过 UDP 发来的 PunchHoleSent：回投给主控端的 TCP sink。 */
+    void HandlePunchHoleSentFromUdp(const hbb_PunchHoleSent& phs, const std::string& srcIp,
+                                    uint16_t srcPort);
+    /** 同内网时被控端通过 UDP 发来的 LocalAddr。 */
+    void HandleLocalAddrFromUdp(const hbb_LocalAddr& la, const std::string& srcIp,
+                                uint16_t srcPort);
+
 private:
     struct ConnCtx {
         FrameParser parser;
@@ -56,6 +65,15 @@ private:
         uint32_t    remotePort = 0;
         bool        natListener = false;   // true = 21115（仅 NAT 测试/在线查询）
         std::string punchSinkKey;          // 该连接作为主控端暂存的打洞应答 key（空=无）
+        std::string registeredId;          // 该连接作为被控端注册的长连接 ID（空=无）
+
+        // RustDesk secure_tcp 握手（v0：双向同一 secretbox key，nonce=递增计数）
+        bool        secure = false;
+        bool        handshakeSent = false;
+        std::array<uint8_t, 32> ephSk{};   // 本端 X25519 临时私钥（握手完成后清零）
+        std::array<uint8_t, 32> secretKey{}; // 协商出的 XSalsa20-Poly1305 key
+        uint64_t    sendSeq = 0;
+        uint64_t    recvSeq = 0;
     };
 
     void OnConn(uvNetPlus::CTcpServer& srv, std::string_view addr,
@@ -66,6 +84,13 @@ private:
     void SendToConn(uvNetPlus::CTcpSocket* conn, const hbb_RendezvousMessage& msg);
     void SendFailure(uvNetPlus::CTcpSocket& conn, hbb_PunchHoleResponse_Failure failure);
     std::vector<uint8_t> SignedPk(const std::string& clientVersion, const std::string& peerId);
+
+    /** secure_tcp：服务端先发 KeyExchange，客户端回 sealed secretbox key。 */
+    void HandleKeyExchange(ConnCtx& ctx, uvNetPlus::CTcpSocket& conn,
+                           const hbb_KeyExchange& kx);
+    /** 返回 false 表示解密失败（调用方应关闭连接）。 */
+    bool DecryptPayload(ConnCtx& ctx, std::string& payload);
+    std::string EncryptPayload(ConnCtx& ctx, const std::string& payload);
 
     /** 扩展：TCP 上的注册与心跳（服务"禁用UDP"的客户端；官方 Rust 版回 NOT_SUPPORT） */
     void HandleRegisterPkTcp(ConnCtx& ctx, uvNetPlus::CTcpSocket& conn,
@@ -80,6 +105,10 @@ private:
     void HandlePunchHoleSent(ConnCtx& ctx, uvNetPlus::CTcpSocket& conn,
                              const hbb_PunchHoleSent& phs);
     void HandleLocalAddr(ConnCtx& ctx, uvNetPlus::CTcpSocket& conn, const hbb_LocalAddr& la);
+    void HandlePunchHoleSentImpl(const hbb_PunchHoleSent& phs, const std::string& srcIp,
+                                 uint16_t srcPort);
+    void HandleLocalAddrImpl(const hbb_LocalAddr& la, const std::string& srcIp,
+                             uint16_t srcPort);
     void HandleRelayResponse(ConnCtx& ctx, uvNetPlus::CTcpSocket& conn,
                              const hbb_RelayResponse& rr);
     void HandleTestNat(ConnCtx& ctx, uvNetPlus::CTcpSocket& conn);
@@ -92,6 +121,8 @@ private:
     std::shared_ptr<uvNetPlus::CTcpServer> m_natServer;   // 21115
     std::unordered_map<uvNetPlus::CTcpSocket*, ConnCtx> m_conns;
     std::unordered_map<std::string, uvNetPlus::CTcpSocket*> m_punchSinks;  // "ip:port" → 主控端连接
+    std::unordered_map<std::string, uvNetPlus::CTcpSocket*> m_peerConns;   // 被控端 ID → 长连接（禁用 UDP）
+    uint64_t m_keepAliveTask = 0;   // 长连接空帧心跳（客户端 60s keepalive，90s 超时）
 };
 
 } // namespace linas::rdesk

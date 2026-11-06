@@ -4,6 +4,7 @@
 #include <functional>
 #include <string>
 
+#include "rendezvous.pb.h"
 #include "rendezvous/peer_registry.h"
 
 namespace linas::rdesk {
@@ -11,9 +12,9 @@ namespace linas::rdesk {
 /**
  * UDP 信令处理器（rustdesk-server rendezvous_server.rs handle_udp 的移植）。
  *
- * 一期支持的 UDP 消息：RegisterPeer（心跳/上线）、RegisterPk（注册+保活）。
- * 按官方语义，以下消息在 UDP 上被有意忽略（防反射放大，仅 TCP/WS 支持）：
- *   PunchHoleRequest / PunchHoleSent / LocalAddr。
+ * 支持的 UDP 消息：RegisterPeer（心跳/上线）、RegisterPk（注册+保活）、
+ * PunchHoleSent / LocalAddr（被控端打洞完成后的回包；通过回调交给 TCP 信令回投）。
+ * PunchHoleRequest 在 UDP 上仍忽略（主控端走 TCP/WS，防反射放大）。
  */
 class CRendezvousUdp {
 public:
@@ -24,6 +25,13 @@ public:
 
     /** 服务器公钥串（= 客户端配置的 Key；licence_key 校验用）。 */
     void SetKey(const std::string& key) { m_key = key; }
+
+    /** 被控端 PunchHoleSent/LocalAddr 通过 UDP 到达时回调（由 TCP 信令回投给主控端）。 */
+    using PunchHoleSentFn =
+        std::function<void(const hbb_PunchHoleSent&, const std::string&, uint16_t)>;
+    using LocalAddrFn = std::function<void(const hbb_LocalAddr&, const std::string&, uint16_t)>;
+    void SetPunchHoleSentHandler(PunchHoleSentFn fn) { m_onPunchHoleSent = std::move(fn); }
+    void SetLocalAddrHandler(LocalAddrFn fn) { m_onLocalAddr = std::move(fn); }
 
     /** 处理一条 UDP 数据报。reply 为空视为丢弃（仅测试用）。 */
     void HandlePacket(const uint8_t* data, size_t len, const std::string& ip, uint16_t port,
@@ -40,6 +48,8 @@ private:
 
     PeerRegistry& m_peers;
     std::string   m_key;
+    PunchHoleSentFn m_onPunchHoleSent;
+    LocalAddrFn     m_onLocalAddr;
 };
 
 } // namespace linas::rdesk

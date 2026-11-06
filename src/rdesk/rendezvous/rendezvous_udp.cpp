@@ -53,8 +53,15 @@ void CRendezvousUdp::HandlePacket(const uint8_t* data, size_t len, const std::st
              msg.payload.register_pk.pk.bytes + msg.payload.register_pk.pk.size},
             ip, port, reply);
         break;
-    // PunchHoleRequest / PunchHoleSent / LocalAddr 在 UDP 上被有意忽略
-    // （官方注释：防 UDP 反射放大；仅 TCP/WS 支持）——静默丢弃。
+    case hbb_RendezvousMessage_punch_hole_sent_tag:
+        // 普通 UDP 打洞流程：被控端收到 PunchHole 后经 UDP 回 PunchHoleSent，
+        // 需要由 TCP 信令把 PunchHoleResponse 回投给主控端。
+        if (m_onPunchHoleSent) m_onPunchHoleSent(msg.payload.punch_hole_sent, ip, port);
+        break;
+    case hbb_RendezvousMessage_local_addr_tag:
+        if (m_onLocalAddr) m_onLocalAddr(msg.payload.local_addr, ip, port);
+        break;
+    // PunchHoleRequest 在 UDP 上仍忽略（主控端走 TCP/WS，防反射放大）。
     default:
         break;
     }

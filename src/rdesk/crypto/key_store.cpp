@@ -2,6 +2,7 @@
 
 #include <mbedtls/base64.h>
 #include <psa/crypto.h>
+#include <sodium.h>
 
 #include <cstdio>
 #include <cstring>
@@ -181,38 +182,32 @@ bool CKeyStore::Load(const std::string& keyFile, RdeskKeyPair& out, std::string&
 
 bool CKeyStore::SignWithSeed(const std::vector<uint8_t>& seed, const std::string& idPkBytes,
                              std::vector<uint8_t>& sigOut, std::string& error) {
-    if (!EnsurePsaInit()) {
-        error = "PSA crypto 初始化失败";
-        return false;
-    }
     if (seed.size() != kSeedLen) {
         error = "签名密钥未加载";
         return false;
     }
-
-    psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
-    psa_set_key_type(&attr, PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_TWISTED_EDWARDS));
-    psa_set_key_bits(&attr, 255);
-    psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_SIGN_MESSAGE);
-    psa_set_key_algorithm(&attr, PSA_ALG_PURE_EDDSA);
-
-    mbedtls_svc_key_id_t keyId = MBEDTLS_SVC_KEY_ID_INIT;
-    if (psa_import_key(&attr, seed.data(), seed.size(), &keyId) != PSA_SUCCESS) {
-        error = "PSA 导入 Ed25519 私钥失败";
+    if (sodium_init() < 0) {
+        error = "libsodium 初始化失败";
         return false;
     }
 
-    sigOut.resize(64);
-    size_t sigLen = 0;
-    const psa_status_t st = psa_sign_message(keyId, PSA_ALG_PURE_EDDSA,
-        reinterpret_cast<const uint8_t*>(idPkBytes.data()), idPkBytes.size(),
-        sigOut.data(), sigOut.size(), &sigLen);
-    psa_destroy_key(keyId);
-    if (st != PSA_SUCCESS) {
-        error = "psa_sign_message 失败: " + std::to_string(static_cast<int>(st));
+    // 直接用 32B seed 派生 Ed25519 密钥并签名：与官方客户端 sodiumoxide
+    // 的 sign::sign 逐字节一致，不依赖不同 mbedtls 构建的 PSA 导入能力。
+    unsigned char pk[crypto_sign_PUBLICKEYBYTES];
+    unsigned char sk[crypto_sign_SECRETKEYBYTES];
+    crypto_sign_seed_keypair(pk, sk, seed.data());
+
+    sigOut.assign(crypto_sign_BYTES, 0);
+    unsigned long long sigLen = 0;
+    const int rc = crypto_sign_detached(
+        reinterpret_cast<unsigned char*>(sigOut.data()), &sigLen,
+        reinterpret_cast<const unsigned char*>(idPkBytes.data()), idPkBytes.size(), sk);
+    sodium_memzero(sk, sizeof(sk));
+    if (rc != 0 || sigLen != crypto_sign_BYTES) {
+        error = "libsodium Ed25519 签名失败";
         return false;
     }
-    sigOut.resize(sigLen);
+    sigOut.resize(static_cast<size_t>(sigLen));
     return true;
 }
 

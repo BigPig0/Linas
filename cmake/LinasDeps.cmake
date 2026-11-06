@@ -54,6 +54,8 @@ linas_require_path(LINAS_SQLITE3_INC       sqlite3.h     "")
 linas_require_path(LINAS_PUGIXML_INC       pugixml.hpp   "")
 linas_require_path(LINAS_ZLIB_INC          zlib.h        "")
 linas_require_path(LINAS_MBEDTLS_INC       mbedtls/ssl.h "")
+# RustDesk secure_tcp 需要 X25519 + XSalsa20-Poly1305（libsodium）
+linas_require_path(LINAS_SODIUM_INC        sodium.h      "")
 
 # ---- 库文件 ----
 linas_require_lib(LINAS_UV_LIB          "uv;libuv")
@@ -81,6 +83,7 @@ linas_require_lib(LINAS_ZLIB_LIB        "z;zlib")
 linas_require_lib(LINAS_MBEDTLS_LIB     "mbedtls")
 linas_require_lib(LINAS_MBEDX509_LIB    "mbedx509")
 linas_require_lib(LINAS_MBEDCRYPTO_LIB  "mbedcrypto")
+linas_require_lib(LINAS_SODIUM_LIB      "sodium")
 
 # uvnetplus 在构建时开启了 redis/amqp/sip，其静态库会引用这些协议库
 linas_require_lib(LINAS_HIREDIS_LIB     "hiredis")

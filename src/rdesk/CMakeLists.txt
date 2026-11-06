@@ -32,11 +32,12 @@ add_library(linas_rdesk STATIC
 target_include_directories(linas_rdesk
     PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}
             ${CMAKE_CURRENT_SOURCE_DIR}/proto/gen
-            ${NANOPB_INCLUDE_DIR})
+            ${NANOPB_INCLUDE_DIR}
+    PRIVATE ${LINAS_SODIUM_INC})
 
 target_link_libraries(linas_rdesk
     PUBLIC  linas_core
-    PRIVATE ${NANOPB_LIB})
+    PRIVATE ${NANOPB_LIB} ${LINAS_SODIUM_LIB})
 
 # ---- golden test（84 字节真实抓包往返） ----
 if(LINAS_BUILD_TESTS)

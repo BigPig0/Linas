@@ -198,6 +198,15 @@ void CRdeskServer::Start() {
         return CKeyStore::SignWithSeed(seed, idPkBytes, sig, err);
     };
     m_tcpSig = std::make_unique<CTcpSignaling>(std::move(deps));
+    // UDP 打洞完成包（PunchHoleSent/LocalAddr）交给 TCP 信令回投给主控端。
+    m_sig->SetPunchHoleSentHandler(
+        [this](const hbb_PunchHoleSent& phs, const std::string& ip, uint16_t port) {
+            if (m_tcpSig) m_tcpSig->HandlePunchHoleSentFromUdp(phs, ip, port);
+        });
+    m_sig->SetLocalAddrHandler(
+        [this](const hbb_LocalAddr& la, const std::string& ip, uint16_t port) {
+            if (m_tcpSig) m_tcpSig->HandleLocalAddrFromUdp(la, ip, port);
+        });
     if (!m_tcpSig->Start(*m_app, m_port, static_cast<uint16_t>(m_port - 1))) {
         LINAS_ERROR("[rdesk] TCP 信令启动失败");
         m_app->Stop();
