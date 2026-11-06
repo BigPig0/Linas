@@ -6768,7 +6768,7 @@ async function renderRdesk(panel) {
         key: rdeskKey,
         api: 'https://' + host,
       });
-      const url = 'https://' + host + '/rdesk-web/legacy.html?' + q.toString();
+      const url = 'https://' + host + '/rdesk-web/index.html?' + q.toString();
       const w = window.open(url, '_blank');
       if (!w) notify('浏览器拦截了弹窗，请允许弹窗后重试');
     };
