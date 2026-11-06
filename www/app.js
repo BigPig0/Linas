@@ -6720,10 +6720,14 @@ async function renderRdesk(panel) {
         const state = p.online
           ? '<span style="color:#22c55e">● 在线</span>'
           : '<span class="muted">○ 离线</span>';
+        const connect = p.online
+          ? '<button data-connect="' + esc(p.id) + '">远程控制</button>'
+          : '<span class="muted">离线</span>';
         return '<tr><td><code>' + esc(p.id) + '</code></td><td>' + state +
-          '</td><td>' + esc(p.ip || '-') + '</td><td>' + esc(last) + '</td></tr>';
+          '</td><td>' + esc(p.ip || '-') + '</td><td>' + esc(last) + '</td><td>' +
+          connect + '</td></tr>';
       }).join('')
-    : '<tr><td colspan="4" class="muted">暂无设备注册（客户端填好 ID 服务器并启动后自动出现）</td></tr>';
+    : '<tr><td colspan="5" class="muted">暂无设备注册（客户端填好 ID 服务器并启动后自动出现）</td></tr>';
   const relay = (data.relayServer || '').trim();
   const localIp = (data.localIp || '').trim();
   panel.innerHTML =
@@ -6731,8 +6735,10 @@ async function renderRdesk(panel) {
     '<p class="muted">基于 RustDesk 协议（官方客户端直接可用）。设备列表来自信令注册表；' +
     '90 秒内收到过心跳即显示在线。</p>' +
     '<h3>已注册设备</h3>' +
-    '<table><thead><tr><th>设备 ID</th><th>状态</th><th>来源 IP</th><th>最近心跳</th>' +
+    '<table><thead><tr><th>设备 ID</th><th>状态</th><th>来源 IP</th><th>最近心跳</th><th>操作</th>' +
     '</tr></thead><tbody>' + rows + '</tbody></table>' +
+    '<p class="muted">点击“远程控制”会唤起本机已安装的 RustDesk 客户端（rustdesk://connect/设备ID）；' +
+    '如果浏览器没有弹出客户端，请确认本机已安装 RustDesk，或复制设备 ID 到客户端手动连接。</p>' +
     '<h3>客户端配置</h3>' +
     '<table><tbody>' +
     '<tr><th>ID 服务器</th><td><code>' + esc(host ? host + ':' + port : '服务器地址:' + port) +
@@ -6747,6 +6753,24 @@ async function renderRdesk(panel) {
     '</tbody></table>' +
     '<p class="muted">外网使用 API 服务器时需在路由器放行 ' + apiPort +
     ' 端口（或经 nginx 反代）；仅用 ID + Key 远控不需要 API 服务器。</p>';
+
+  panel.querySelectorAll('[data-connect]').forEach(btn => {
+    btn.onclick = () => {
+      const id = btn.dataset.connect;
+      if (!id) return;
+      // RustDesk 原生客户端注册的 URL scheme；等价于 rustdesk --connect <id>
+      const url = 'rustdesk://connect/' + encodeURIComponent(id);
+      try {
+        window.location.href = url;
+      } catch (e) {
+        notify('无法唤起 RustDesk 客户端：' + e);
+        return;
+      }
+      setTimeout(() => {
+        notify('如果未打开 RustDesk，请确认本机已安装客户端；设备 ID：' + id);
+      }, 1500);
+    };
+  });
 }
 
 async function renderUsers(panel, promise) {
