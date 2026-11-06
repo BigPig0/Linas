@@ -52,6 +52,7 @@ private:
         std::string upgradeBuf;
         std::string remoteIp;
         uint32_t    remotePort = 0;
+        std::string webRelayUrl;   // 浏览器同源中继：wss://<页面host>/ws/relay
         std::shared_ptr<uvNetPlus::WebSocket::CWebSocketImpl> ws;
     };
 

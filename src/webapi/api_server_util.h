@@ -306,9 +306,14 @@ inline std::string MimeType(const std::string& path) {
     for(char& c : ext)
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     if(ext == "html" || ext == "htm") return "text/html; charset=utf-8";
-    if(ext == "js") return "application/javascript; charset=utf-8";
+    if(ext == "js" || ext == "mjs") return "application/javascript; charset=utf-8";
     if(ext == "css") return "text/css; charset=utf-8";
-    if(ext == "json") return "application/json";
+    if(ext == "json" || ext == "map") return "application/json";
+    if(ext == "wasm") return "application/wasm";
+    if(ext == "otf") return "font/otf";
+    if(ext == "ttf") return "font/ttf";
+    if(ext == "woff") return "font/woff";
+    if(ext == "woff2") return "font/woff2";
     if(ext == "png") return "image/png";
     if(ext == "jpg" || ext == "jpeg") return "image/jpeg";
     if(ext == "gif") return "image/gif";
