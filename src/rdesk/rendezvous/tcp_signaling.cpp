@@ -783,12 +783,15 @@ void CTcpSignaling::HandleRelayResponse(ConnCtx& ctx, uvNetPlus::CTcpSocket& con
         const std::string peerId = out.payload.relay_response.payload.id;
         FillSignedPk(out, rr.version, peerId, m_deps);
     }
-    // 中继地址修正：B 在内网收到的是 local_ip，A 在外网需要公网地址
-    if (out.payload.relay_response.relay_server[0] != '\0' &&
-        std::strcmp(out.payload.relay_response.relay_server, m_deps.localIp.c_str()) == 0) {
+    // 中继地址按主控端 A 的网络视角给：A 在内网给 local_ip，A 在外网给公网地址。
+    // 这样反向控制（家里内网 → 办公机外网）时，家里客户端不会拿到公网地址导致 NAT 回环。
+    {
+        const bool ctrlIsLan = IsLanIp(addrA);
+        const std::string relayForA =
+            (ctrlIsLan && !m_deps.localIp.empty()) ? m_deps.localIp : m_deps.relayServer;
         std::snprintf(out.payload.relay_response.relay_server,
                       sizeof(out.payload.relay_response.relay_server), "%s",
-                      m_deps.relayServer.c_str());
+                      relayForA.c_str());
     }
 
     const std::string sinkKey = AddrKey(addrA, portA);
