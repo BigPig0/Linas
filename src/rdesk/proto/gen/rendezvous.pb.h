@@ -152,7 +152,7 @@ typedef struct _hbb_RegisterPkResponse {
 } hbb_RegisterPkResponse;
 
 typedef PB_BYTES_ARRAY_T(18) hbb_PunchHoleResponse_socket_addr_t;
-typedef PB_BYTES_ARRAY_T(96) hbb_PunchHoleResponse_pk_t;
+typedef PB_BYTES_ARRAY_T(512) hbb_PunchHoleResponse_pk_t;
 typedef PB_BYTES_ARRAY_T(18) hbb_PunchHoleResponse_socket_addr_v6_t;
 typedef struct _hbb_PunchHoleResponse {
     hbb_PunchHoleResponse_socket_addr_t socket_addr;
@@ -202,7 +202,7 @@ typedef struct _hbb_RequestRelay {
 } hbb_RequestRelay;
 
 typedef PB_BYTES_ARRAY_T(18) hbb_RelayResponse_socket_addr_t;
-typedef PB_BYTES_ARRAY_T(96) hbb_RelayResponse_pk_t;
+typedef PB_BYTES_ARRAY_T(512) hbb_RelayResponse_pk_t;
 typedef PB_BYTES_ARRAY_T(18) hbb_RelayResponse_socket_addr_v6_t;
 typedef struct _hbb_RelayResponse {
     hbb_RelayResponse_socket_addr_t socket_addr;
@@ -1000,13 +1000,13 @@ extern const pb_msgdesc_t hbb_RendezvousMessage_msg;
 #define hbb_OnlineResponse_size                  259
 #define hbb_PeerDiscovery_size                   536
 #define hbb_PunchHoleRequest_size                2968
-#define hbb_PunchHoleResponse_size               2539
+#define hbb_PunchHoleResponse_size               2956
 #define hbb_PunchHoleSent_size                   2650
 #define hbb_RegisterPeerResponse_size            2
 #define hbb_RegisterPeer_size                    267
 #define hbb_RegisterPkResponse_size              13
 #define hbb_RegisterPk_size                      646
-#define hbb_RelayResponse_size                   2789
+#define hbb_RelayResponse_size                   3048
 #define hbb_SoftwareUpdate_size                  258
 #define hbb_TestNatRequest_size                  11
 #define hbb_TestNatResponse_size                 1065
