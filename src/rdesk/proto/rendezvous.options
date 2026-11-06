@@ -96,13 +96,13 @@ hbb.HeaderEntry.name                   max_size:128
 hbb.HeaderEntry.value                  max_size:1024
 
 hbb.HttpProxyRequest.method            max_size:16
-hbb.HttpProxyRequest.path              max_size:512
-hbb.HttpProxyRequest.body              max_size:1024
-hbb.HttpProxyRequest.headers           max_count:32
+hbb.HttpProxyRequest.path              max_size:2048
+hbb.HttpProxyRequest.body              max_size:16384
+hbb.HttpProxyRequest.headers           max_count:16
 
-hbb.HttpProxyResponse.headers          max_count:32
-hbb.HttpProxyResponse.body             max_size:4096
-hbb.HttpProxyResponse.error            max_size:256
+hbb.HttpProxyResponse.headers          max_count:16
+hbb.HttpProxyResponse.body             max_size:32768
+hbb.HttpProxyResponse.error            max_size:512
 
 hbb.IceCandidate.id                    max_size:64
 hbb.IceCandidate.socket_addr           max_size:18
