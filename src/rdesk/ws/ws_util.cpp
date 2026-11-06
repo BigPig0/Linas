@@ -67,7 +67,8 @@ int WsServerHandshake(std::string& buf, uvNetPlus::CTcpSocket& conn, std::string
     conn.Send(resp.data(), static_cast<uint32_t>(resp.size()));
 
     leftover = buf.substr(headerEnd + 4);
-    buf.clear();
+    // 保留 buf 供 HandleUpgrade 解析 X-Real-IP/X-Forwarded-For；升级后不再走
+    // 明文 HTTP 分支，不会重复处理。
     return 1;
 }
 

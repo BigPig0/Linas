@@ -28,6 +28,37 @@ std::string VecToStr(const std::vector<uint8_t>& v) {
     return std::string(v.begin(), v.end());
 }
 
+/** 从 nginx 反代的 HTTP Upgrade 请求头取客户端真实 IP。 */
+std::string HeaderValue(const std::string& raw, const std::string& name) {
+    const std::string lowerName = [&] {
+        std::string s;
+        s.reserve(name.size());
+        for (char ch : name) s.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+        return s;
+    }();
+    size_t pos = 0;
+    while (pos < raw.size()) {
+        size_t eol = raw.find("\r\n", pos);
+        if (eol == std::string::npos) eol = raw.find('\n', pos);
+        if (eol == std::string::npos) eol = raw.size();
+        std::string line = raw.substr(pos, eol - pos);
+        const size_t colon = line.find(':');
+        if (colon != std::string::npos) {
+            std::string k = line.substr(0, colon);
+            for (char& ch : k) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            if (k == lowerName) {
+                size_t b = colon + 1;
+                while (b < line.size() && (line[b] == ' ' || line[b] == '\t')) ++b;
+                size_t e = line.size();
+                while (e > b && (line[e - 1] == ' ' || line[e - 1] == '\t' || line[e - 1] == '\r')) --e;
+                return line.substr(b, e - b);
+            }
+        }
+        pos = eol + (eol < raw.size() && raw[eol] == '\r' ? 2 : 1);
+    }
+    return {};
+}
+
 /** nanopb *_init_default 只初始化 union 首个成员；整结构清零避免未赋值字段带出栈垃圾。 */
 hbb_RendezvousMessage NewMsg() {
     hbb_RendezvousMessage m;
@@ -91,6 +122,19 @@ void CWsSignaling::OnConn(uvNetPlus::CTcpServer&, std::string_view,
 }
 
 void CWsSignaling::HandleUpgrade(WsConn& ctx, uvNetPlus::CTcpSocket& conn) {
+    // 经 nginx 反代时 TCP 对端是 127.0.0.1，用 X-Real-IP/X-Forwarded-For 还原客户端 IP。
+    std::string realIp = HeaderValue(ctx.upgradeBuf, "X-Real-IP");
+    if (realIp.empty()) {
+        std::string xff = HeaderValue(ctx.upgradeBuf, "X-Forwarded-For");
+        const size_t comma = xff.find(',');
+        if (comma != std::string::npos) xff.resize(comma);
+        realIp = xff;
+    }
+    if (!realIp.empty()) {
+        LINAS_DEBUG("[rdesk/ws] 反代客户端 IP: %s:%u -> %s", ctx.remoteIp.c_str(),
+                    ctx.remotePort, realIp.c_str());
+        ctx.remoteIp = realIp;
+    }
     ctx.upgraded = true;
     LINAS_INFO("[rdesk/ws] WS 握手完成: %s:%u", ctx.remoteIp.c_str(), ctx.remotePort);
 
@@ -286,6 +330,7 @@ void CWsSignaling::HandlePunchHoleRequest(WsConn& ctx, const hbb_PunchHoleReques
     p.socket_addr.size = static_cast<pb_size_t>(mangled.size());
     std::memcpy(p.socket_addr.bytes, mangled.data(), mangled.size());
     p.nat_type = phCopy.nat_type;
+    p.force_relay = true;   // 浏览器无 UDP，只能走中继
     std::snprintf(p.relay_server, sizeof(p.relay_server), "%s", relay.c_str());
     m_deps.sendUdpFrame(peer->addrIp, peer->addrPort, EncodeMsg(out));
     // 不回投 punch_hole_response（网页端等不到打洞结果会自动回落到 request_relay）
@@ -328,10 +373,9 @@ void CWsSignaling::HandleRequestRelay(WsConn& ctx, const hbb_RequestRelay& rf) {
     LINAS_INFO("[rdesk/ws] 中继请求已转发: %s → %s（relay=%s）",
                ctx.remoteIp.c_str(), id.c_str(), relayForPeer.c_str());
 
-    // 回 RelayResponse 给网页客户端（uuid 配对凭证 + 中继地址按请求方视角给）
-    const bool reqIsLan = IsLanIp(ctx.remoteIp);
-    std::string relayForReq = m_deps.relayServer;
-    if (reqIsLan && !m_deps.localIp.empty()) relayForReq = m_deps.localIp;
+    // 回 RelayResponse 给网页客户端（uuid 配对凭证）。网页客户端经 nginx/WSS 接入，
+    // 不能可靠判断其是否在内网，统一给公网中继地址，避免浏览器拿到 192.168.x.x。
+    const std::string relayForReq = m_deps.relayServer;
 
     SendToWs(ctx, [&] {
         hbb_RendezvousMessage m = NewMsg();
