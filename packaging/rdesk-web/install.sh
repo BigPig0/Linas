@@ -12,8 +12,8 @@ SRC="${1:-/home/wll/install/share/linas/rdesk-web}"
 DST="/home/wll/code/Linas/www/rdesk-web"
 CONF="/etc/nginx/sites-available/rustdesk-wss.conf"
 
-if [[ ! -f "$SRC/legacy.html" || ! -f "$SRC/js/dist/index.js" ]]; then
-    echo "缺少 $SRC/legacy.html 或 js/dist/index.js，请先运行 mirror.py" >&2
+if [[ ! -f "$SRC/index.html" || ! -f "$SRC/js/dist/index.js" ]]; then
+    echo "缺少 $SRC/index.html 或 js/dist/index.js，请先运行 mirror.py" >&2
     exit 1
 fi
 
@@ -56,4 +56,4 @@ fi
 nginx -t
 systemctl reload nginx
 echo "已安装：$DST"
-echo "网页控制入口：https://<域名>:<现有Web端口>/rdesk-web/legacy.html?id=<设备ID>"
+echo "网页控制入口：https://<域名>:<现有Web端口>/rdesk-web/index.html?id=<设备ID>"

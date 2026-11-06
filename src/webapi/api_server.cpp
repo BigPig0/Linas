@@ -1769,7 +1769,8 @@ void CApiServer::ServeStatic(const std::string& path, uvNetPlus::Http::CHttpResp
         SendError(response, 500, "read error");
         return;
     }
-    SendBinary(response, 200, MimeType(fp.string()), body);
+    const bool webClient = rel.rfind("/rdesk-web/", 0) == 0;
+    SendBinary(response, 200, MimeType(fp.string()), body, "", webClient);
 }
 
 void CApiServer::Start() {
@@ -1804,7 +1805,7 @@ void CApiServer::StartWebServer() {
         const int64_t startMs = static_cast<int64_t>(std::chrono::duration_cast<
             std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
             .count());
-        SetSecurityHeaders(response);
+        SetSecurityHeaders(response, msg.path.rfind("/rdesk-web/", 0) == 0);
         Handle(msg, response);
         const int64_t costMs = static_cast<int64_t>(std::chrono::duration_cast<
             std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())

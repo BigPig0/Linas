@@ -118,8 +118,21 @@ inline std::string ExtractToken(const uvNetPlus::Http::CHttpMsg& msg, const std:
     return QueryValue(query, "token");
 }
 
-/** 内容安全策略：脚本仅同源（管理页无内联脚本）；样式允许内联（动态 style/分享页 <style>）。 */
-inline const char* ContentSecurityPolicy() {
+/**
+ * 内容安全策略。
+ * 管理页：脚本仅同源（无内联脚本）；样式允许内联（动态 style/分享页 <style>）。
+ * /rdesk-web/：RustDesk Web 客户端（Flutter + CanvasKit + FFmpeg）需要内联启动脚本、
+ * WASM 编译（unsafe-eval/wasm-unsafe-eval）、Worker 与 blob，单独放宽；仍然只允许同源资源。
+ */
+inline const char* ContentSecurityPolicy(bool webClient = false) {
+    if(webClient)
+        return "default-src 'self'; "
+               "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob:; "
+               "worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; "
+               "img-src 'self' data: blob:; media-src 'self' blob:; "
+               "connect-src 'self' ws: wss:; font-src 'self' data:; "
+               "frame-src 'self'; child-src 'self' blob:; object-src 'none'; "
+               "base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
     return "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
            "img-src 'self' data: blob:; media-src 'self' blob:; "
            "connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; "
@@ -127,7 +140,7 @@ inline const char* ContentSecurityPolicy() {
 }
 
 /** 原始头字符串（HTTP/1.1 的 WriteHead 路径显式追加）。 */
-inline const std::string& SecurityHeaders() {
+inline const std::string& SecurityHeaders(bool webClient = false) {
     static const std::string kHeaders =
         "X-Content-Type-Options: nosniff\r\n"
         "X-Frame-Options: DENY\r\n"
@@ -135,18 +148,25 @@ inline const std::string& SecurityHeaders() {
         "Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()\r\n"
         "Cross-Origin-Resource-Policy: same-origin\r\n"
         "Content-Security-Policy: " + std::string(ContentSecurityPolicy()) + "\r\n";
-    return kHeaders;
+    static const std::string kWebHeaders =
+        "X-Content-Type-Options: nosniff\r\n"
+        "X-Frame-Options: DENY\r\n"
+        "Referrer-Policy: no-referrer\r\n"
+        "Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()\r\n"
+        "Cross-Origin-Resource-Policy: same-origin\r\n"
+        "Content-Security-Policy: " + std::string(ContentSecurityPolicy(true)) + "\r\n";
+    return webClient ? kWebHeaders : kHeaders;
 }
 
 /** SetHeader 路径（/metrics、HTTP/2 等）在请求入口兜底。 */
-inline void SetSecurityHeaders(uvNetPlus::Http::CHttpResponse& response) {
+inline void SetSecurityHeaders(uvNetPlus::Http::CHttpResponse& response, bool webClient = false) {
     response.SetHeader("X-Content-Type-Options", "nosniff");
     response.SetHeader("X-Frame-Options", "DENY");
     response.SetHeader("Referrer-Policy", "no-referrer");
     response.SetHeader("Permissions-Policy",
                        "camera=(), microphone=(), geolocation=(), payment=()");
     response.SetHeader("Cross-Origin-Resource-Policy", "same-origin");
-    response.SetHeader("Content-Security-Policy", ContentSecurityPolicy());
+    response.SetHeader("Content-Security-Policy", ContentSecurityPolicy(webClient));
 }
 
 inline void SendJson(uvNetPlus::Http::CHttpResponse& response, cJSON* root, int status = 200,
@@ -180,10 +200,10 @@ inline void SendOk(uvNetPlus::Http::CHttpResponse& response, int status, const c
 
 inline void SendBinary(uvNetPlus::Http::CHttpResponse& response, int status,
                 const std::string& contentType, const std::string& body,
-                const std::string& extraHeaders = "") {
+                const std::string& extraHeaders = "", bool webClient = false) {
     std::string head = "Content-Type: " + contentType + "\r\n"
         + "Content-Length: " + std::to_string(body.size()) + "\r\n" + extraHeaders
-        + SecurityHeaders();
+        + SecurityHeaders(webClient);
     response.statusCode = status;
     response.WriteHead(status, "", head);
     response.End(body);
