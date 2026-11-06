@@ -6708,6 +6708,7 @@ async function openFeaturePermissions() {
 async function renderRdesk(panel) {
   const data = await (await api('/api/rdesk/peers')).json();
   const peers = data.peers || [];
+  const rdeskKey = (data.key || '').trim();
   const port = data.port || 21116;
   const apiPort = data.apiPort || 21114;
   const relayPort = data.relayPort || 21117;
@@ -6737,8 +6738,8 @@ async function renderRdesk(panel) {
     '<h3>已注册设备</h3>' +
     '<table><thead><tr><th>设备 ID</th><th>状态</th><th>来源 IP</th><th>最近心跳</th><th>操作</th>' +
     '</tr></thead><tbody>' + rows + '</tbody></table>' +
-    '<p class="muted">点击“远程控制”会唤起本机已安装的 RustDesk 客户端（rustdesk://connect/设备ID）；' +
-    '如果浏览器没有弹出客户端，请确认本机已安装 RustDesk，或复制设备 ID 到客户端手动连接。</p>' +
+    '<p class="muted">点击“远程控制”会在新标签页打开独立的网页控制界面（/rdesk-web/），' +
+    '可同时打开多个不同设备的标签页；首次需接受服务器的自签证书。</p>' +
     '<h3>客户端配置</h3>' +
     '<table><tbody>' +
     '<tr><th>ID 服务器</th><td><code>' + esc(host ? host + ':' + port : '服务器地址:' + port) +
@@ -6758,17 +6759,18 @@ async function renderRdesk(panel) {
     btn.onclick = () => {
       const id = btn.dataset.connect;
       if (!id) return;
-      // RustDesk 原生客户端注册的 URL scheme；等价于 rustdesk --connect <id>
-      const url = 'rustdesk://connect/' + encodeURIComponent(id);
-      try {
-        window.location.href = url;
-      } catch (e) {
-        notify('无法唤起 RustDesk 客户端：' + e);
-        return;
-      }
-      setTimeout(() => {
-        notify('如果未打开 RustDesk，请确认本机已安装客户端；设备 ID：' + id);
-      }, 1500);
+      // 同源 HTTPS 网页控制：/rdesk-web/legacy.html 加载 RustDesk Web 客户端引擎，
+      // 与 /ws、/api 同源（27080 TLS -> 8443），避免跨源证书问题。
+      const host = location.host;
+      const q = new URLSearchParams({
+        id: id,
+        server: 'wss://' + host,
+        key: rdeskKey,
+        api: 'https://' + host,
+      });
+      const url = 'https://' + host + '/rdesk-web/legacy.html?' + q.toString();
+      const w = window.open(url, '_blank');
+      if (!w) notify('浏览器拦截了弹窗，请允许弹窗后重试');
     };
   });
 }
