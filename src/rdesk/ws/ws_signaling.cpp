@@ -135,6 +135,22 @@ void CWsSignaling::HandleUpgrade(WsConn& ctx, uvNetPlus::CTcpSocket& conn) {
                     ctx.remotePort, realIp.c_str());
         ctx.remoteIp = realIp;
     }
+    // 浏览器经 nginx 的 https://host:port 访问；Origin 里带对外端口。
+    // 中继必须同源 WSS（/ws/relay），不能把 native 的 host:21117 交给浏览器，
+    // 否则网页引擎会自行换算成 wss://host:21119，绕过 nginx。
+    std::string origin = HeaderValue(ctx.upgradeBuf, "Origin");
+    if (!origin.empty()) {
+        std::string base = origin;
+        if (base.rfind("https://", 0) == 0)
+            base = "wss://" + base.substr(8);
+        else if (base.rfind("http://", 0) == 0)
+            base = "ws://" + base.substr(7);
+        while (!base.empty() && base.back() == '/') base.pop_back();
+        if (base.rfind("ws://", 0) == 0 || base.rfind("wss://", 0) == 0)
+            ctx.webRelayUrl = base + "/ws/relay";
+    }
+    if (!ctx.webRelayUrl.empty())
+        LINAS_INFO("[rdesk/ws] 网页同源中继: %s", ctx.webRelayUrl.c_str());
     ctx.upgraded = true;
     LINAS_INFO("[rdesk/ws] WS 握手完成: %s:%u", ctx.remoteIp.c_str(), ctx.remotePort);
 
@@ -374,8 +390,8 @@ void CWsSignaling::HandleRequestRelay(WsConn& ctx, const hbb_RequestRelay& rf) {
                ctx.remoteIp.c_str(), id.c_str(), relayForPeer.c_str());
 
     // 回 RelayResponse 给网页客户端（uuid 配对凭证）。网页客户端经 nginx/WSS 接入，
-    // 不能可靠判断其是否在内网，统一给公网中继地址，避免浏览器拿到 192.168.x.x。
-    const std::string relayForReq = m_deps.relayServer;
+    // 必须走同源 /ws/relay；给 native 的 host:21117 会让浏览器改用 host:21119。
+    const std::string relayForReq = ctx.webRelayUrl.empty() ? m_deps.relayServer : ctx.webRelayUrl;
 
     SendToWs(ctx, [&] {
         hbb_RendezvousMessage m = NewMsg();
