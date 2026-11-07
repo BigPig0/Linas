@@ -250,6 +250,11 @@ void CRdeskServer::Start() {
         const hbb_RendezvousMessage& msg) {
         if (tcp) tcp->SendToPeer(id, ip, port, msg);
     };
+    // relay_response.pk 需要服务端签名（网页引擎用服务器公钥校验 IdPk）。
+    wsDeps.signIdPk = [seed = m_key.seed](const std::string& idPkBytes,
+                                          std::vector<uint8_t>& sig, std::string& err) {
+        return CKeyStore::SignWithSeed(seed, idPkBytes, sig, err);
+    };
     m_wsSig = std::make_unique<CWsSignaling>(std::move(wsDeps));
     if (!m_wsSig->Start(*m_app, wsPort)) {
         LINAS_ERROR("[rdesk] WS 信令启动失败");

@@ -45,6 +45,9 @@ public:
          */
         std::function<void(const std::string& id, const std::string& ip, uint16_t port,
                            const hbb_RendezvousMessage&)> sendPeerFrame;
+        /** 服务端 ed25519 签名（对 IdPk 串做 detached 签名，64B），同 CTcpSignaling::Deps。 */
+        std::function<bool(const std::string& idPkBytes, std::vector<uint8_t>& sig, std::string& err)>
+            signIdPk;
     };
 
     explicit CWsSignaling(Deps deps) : m_deps(std::move(deps)) {}
@@ -73,6 +76,9 @@ private:
     void HandlePunchHoleRequest(WsConn& ctx, const hbb_PunchHoleRequest& ph);
     void HandleRequestRelay(WsConn& ctx, const hbb_RequestRelay& rf);
     void HandleTestNat(WsConn& ctx);
+
+    std::string BuildSignedIdPk(const std::string& id) const;
+    void FillRelayResponsePk(hbb_RendezvousMessage& m, const std::string& id) const;
 
     Deps m_deps;
     linas::CApplication* m_app = nullptr;
