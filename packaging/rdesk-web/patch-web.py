@@ -23,7 +23,7 @@ import shutil
 import sys
 from pathlib import Path
 
-BUILD = "20261107f"
+BUILD = "20261107g"
 
 BD5_OLD = (
     "bd5(a){var s,r,q,p,o,n,m,l,k,j,i,h,g,f,e,d=null,c=$.bRD\n"
@@ -68,6 +68,41 @@ H6_OLD = (
     ".json()}catch{return null}}"
 )
 H6_NEW = "async function h6(){return null}"
+# 密码框不再预填：
+# 1) setSessionInfo 不再接收 Flutter 注入的 preset/shared password；
+# 2) handleHash 不再从 shared / option(password) / 地址簿来源取密码；
+# 3) handle_login_from_ui 的 option(password) 回退同样移除。
+# （浏览器内保留的旧密码值不再被使用，也无需清除。）
+PRESET_OLD = (
+    "e.is_shared_password?this._sharedPassword=e.password:"
+    "this._presetPassword=e.password"
+)
+PRESET_NEW = "0;void e&&void 0"
+HASH_SHARED_OLD = (
+    "let o=this._sharedPassword;this._sharedPassword=void 0,"
+    "o&&(i=Yu([o,e.salt]),this._passwordSource={type:\"SharedAb\",value:o})"
+)
+HASH_SHARED_NEW = "let o=this._sharedPassword;this._sharedPassword=void 0;i=void 0"
+HASH_OPT_OLD = (
+    "const o=this.getOption(\"password\");"
+    "typeof o==\"string\"&&o.length>0&&(i=e0(o),this._passwordSource={type:\"Undefined\"})"
+)
+HASH_OPT_NEW = "const o=this.getOption(\"password\");i=void 0;void 0"
+HASH_AB_OLD = (
+    "let o=Su(\"access_token\"),D=await nr();"
+    "if(o&&o===D.access_token){let l=D.ab_entries.find(B=>lD(B));if(l){"
+    "let B=l.peers.find(A=>A.id==this._id);if(B){let A=e0(B.hash);"
+    "A.length>0&&(i=A,this._passwordSource={type:\"PersonalAb\",value:A})}}}"
+)
+HASH_AB_NEW = "let o=Su(\"access_token\"),D=await nr();if(o&&o===D.access_token){}i=void 0"
+LOGIN_OPT_OLD = (
+    "let D=this._password;if(!D||D.length===0){const l=this.getOption(\"password\");"
+    "typeof l==\"string\"&&l.length>0&&(D=e0(l),this._passwordSource={type:\"Undefined\"})}t=D"
+)
+LOGIN_OPT_NEW = (
+    "let D=this._password;if(!D||D.length===0){"
+    "const l=this.getOption(\"password\");void l;}t=D"
+)
 # index.html 的 CSP meta：connect-src 需要放行 data:/blob:（zstd 内联 WASM）。
 CSP_OLD = "connect-src 'self' wss://nas.example.com:27080 wss://192.0.2.10:27080;"
 CSP_NEW = (
@@ -194,6 +229,11 @@ def patch_root(root: Path) -> bool:
         ok &= replace_once(index_js, H6_OLD, H6_NEW, H6_NEW)
         ok &= replace_once(index_js, SEC_OLD, SEC_NEW, "await this.handleHash(t.hash)")
         ok &= patch_insecure(index_js)
+        ok &= replace_once(index_js, PRESET_OLD, PRESET_NEW, PRESET_NEW)
+        ok &= replace_once(index_js, HASH_SHARED_OLD, HASH_SHARED_NEW, HASH_SHARED_NEW)
+        ok &= replace_once(index_js, HASH_OPT_OLD, HASH_OPT_NEW, HASH_OPT_NEW)
+        ok &= replace_once(index_js, HASH_AB_OLD, HASH_AB_NEW, HASH_AB_NEW)
+        ok &= replace_once(index_js, LOGIN_OPT_OLD, LOGIN_OPT_NEW, LOGIN_OPT_NEW)
     else:
         print("  [FAIL] 缺少 js/dist/index.js", file=sys.stderr)
         ok = False
