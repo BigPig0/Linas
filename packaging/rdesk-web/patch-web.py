@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""对 RustDesk 官方 Web 客户端做 Linas 自托管所需的**最小补丁**。
+
+只改两处运行时逻辑，不重写 UI：
+1. main.dart.js
+   - 主界面构建时（bd5）读取当前 URL 的 ?id=<设备ID>，等价于官方的
+     #/<设备ID> 路由，直接打开该设备的远控页，跳过官方首页。
+   - Web 端的 MainService.aoz() 原本抛 mainUriPrefixSync；改为返回
+     rustdesk://，让官方 URL scheme 事件（on_url_scheme_received）可用。
+2. js/dist/index.js
+   - Yr() 的许可证检查只适用于 rustdesk.com/localhost；自托管域名会被
+     拦截（/api/lic/wc 也不存在）。改为 false，自托管不弹许可证警告。
+
+脚本可重复执行；补丁后自动重建 .gz（服务端对 /rdesk-web/ 直出预压缩文件）。
+用法：
+    python3 Linas/packaging/rdesk-web/patch-web.py <web-root> [<web-root> ...]
+"""
+from __future__ import annotations
+
+import gzip
+import re
+import shutil
+import sys
+from pathlib import Path
+
+BUILD = "20261107a"
+
+BD5_OLD = (
+    "bd5(a){var s,r,q,p,o,n,m,l,k,j,i,h,g,f,e,d=null,c=$.bRD\n"
+    "if(c.length===0)return"
+)
+BD5_NEW = (
+    "bd5(a){var s,r,q,p,o,n,m,l,k,j,i,h,g,f,e,d=null,c=$.bRD;"
+    "try{if(!window.__rdeskAuto){var _u=new URLSearchParams(window.location.search),"
+    "_id=_u.get('id');if(_id){window.__rdeskAuto=1;c='#/'+_id;$.bRD=c;}}}"
+    "catch(_e){}\nif(c.length===0)return"
+)
+Aoz_OLD = 'aoz(){throw A.m(A.bC("mainUriPrefixSync"))}'
+Aoz_NEW = 'aoz(){return"rustdesk://"}'
+Yr_OLD = (
+    'function Yr(){return ho.indexOf(new TextDecoder().decode(Y0("cnVzdGRlc2suY29t")))<0'
+    '&&ho.indexOf(new TextDecoder().decode(Y0("bG9jYWxob3N0")))!=0}'
+)
+Yr_NEW = "function Yr(){return!1}"
+
+
+def replace_once(path: Path, old: str, new: str, marker: str) -> bool:
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if marker in text:
+        print(f"  [skip] {path.name}: 已打过补丁")
+        return True
+    if text.count(old) != 1:
+        print(f"  [FAIL] {path.name}: 找不到唯一匹配（count={text.count(old)}）", file=sys.stderr)
+        return False
+    path.write_text(text.replace(old, new, 1), encoding="utf-8")
+    print(f"  [ok]   {path.name}: 已打补丁")
+    return True
+
+
+def patch_versions(path: Path) -> None:
+    """改 index.html 的查询版本号，强制浏览器丢弃旧的 main/index.js。"""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    old = text
+    text = re.sub(r"main\.dart\.js\?v=[0-9a-f]+", f"main.dart.js?v={BUILD}", text)
+    text = re.sub(r"js/dist/index\.js\?v=[0-9a-f]+", f"js/dist/index.js?v={BUILD}", text)
+    if text != old:
+        path.write_text(text, encoding="utf-8")
+        print(f"  [ok]   {path.name}: 资源版本 -> {BUILD}")
+
+
+def regzip(path: Path) -> None:
+    if not path.is_file():
+        return
+    with path.open("rb") as src, gzip.open(str(path) + ".gz", "wb", compresslevel=9) as dst:
+        shutil.copyfileobj(src, dst)
+    print(f"  [gz]   {path.name}.gz")
+
+
+def patch_root(root: Path) -> bool:
+    print(f"== {root}")
+    if not root.is_dir():
+        print(f"  [FAIL] 目录不存在", file=sys.stderr)
+        return False
+
+    ok = True
+    main = root / "main.dart.js"
+    index_js = root / "js/dist/index.js"
+    if main.is_file():
+        ok &= replace_once(main, BD5_OLD, BD5_NEW, "window.__rdeskAuto")
+        ok &= replace_once(main, Aoz_OLD, Aoz_NEW, Aoz_NEW)
+    else:
+        print("  [warn] 没有 main.dart.js（legacy/engine-only 安装，跳过 Flutter 补丁）")
+
+    if index_js.is_file():
+        ok &= replace_once(index_js, Yr_OLD, Yr_NEW, Yr_NEW)
+    else:
+        print("  [FAIL] 缺少 js/dist/index.js", file=sys.stderr)
+        ok = False
+
+    html = root / "index.html"
+    if html.is_file():
+        patch_versions(html)
+
+    for p in (main, index_js, html, root / "control.js"):
+        regzip(p)
+    return ok
+
+
+def main() -> int:
+    roots = [Path(p).resolve() for p in sys.argv[1:]]
+    if not roots:
+        print(__doc__, file=sys.stderr)
+        return 2
+    ok = True
+    for root in roots:
+        ok &= patch_root(root)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

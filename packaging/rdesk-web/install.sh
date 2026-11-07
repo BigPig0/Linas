@@ -11,6 +11,7 @@ fi
 SRC="${1:-/opt/linas/install/share/linas/rdesk-web}"
 DST="/opt/linas/src/Linas/www/rdesk-web"
 CONF="/etc/nginx/sites-available/rustdesk-wss.conf"
+HERE="$(cd "$(dirname "$0")" && pwd)"
 
 if [[ ! -f "$SRC/index.html" || ! -f "$SRC/js/dist/index.js" ]]; then
     echo "缺少 $SRC/index.html 或 js/dist/index.js，请先运行 mirror.py" >&2
@@ -19,6 +20,10 @@ fi
 
 rm -rf "$DST"
 cp -a "$SRC/." "$DST/"
+# control-flutter.js 是版本管理的引导脚本；安装时覆盖官方/镜像里的 control.js。
+cp -a "$HERE/control-flutter.js" "$DST/control.js"
+# 官方 Web 客户端每次更新后重新打补丁（幂等）；补丁脚本同时重建 .gz。
+python3 "$HERE/patch-web.py" "$DST"
 chown -R wll:wll "$DST" 2>/dev/null || true
 
 if [[ -f "$CONF" ]] && ! grep -q 'location \^~ /rdesk-web/' "$CONF"; then
