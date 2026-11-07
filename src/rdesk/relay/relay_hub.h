@@ -58,7 +58,7 @@ public:
     void Sweep();
 
 private:
-    struct Pending { Endpoint ep; std::time_t ts = 0; };
+    struct Pending { Endpoint ep; std::time_t ts = 0; std::string backlog; };
     struct Session { Endpoint req, peer; };
 
     std::unordered_map<std::string, Pending> m_pending[2];  // [Requester][Peer]

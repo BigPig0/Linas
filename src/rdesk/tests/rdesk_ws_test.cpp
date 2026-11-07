@@ -130,6 +130,36 @@ int main() {
         CHECK(!b.closed);
     }
 
+    // ---- 5. RelayHub：配对前到的字节积压，配对后补投给对端 ----
+    {
+        CRelayHub hub;
+        TestEp peer, req;
+        CHECK(!hub.Attach("u5", CRelayHub::Side::Peer, peer.Make("B-side")));   // 先挂起
+        hub.Route("u5", CRelayHub::Side::Peer, "early-handshake");              // 未配对：积压
+        const auto r1 = hub.Attach("u5", CRelayHub::Side::Requester, req.Make("A-side"));
+        CHECK(r1.paired);
+        CHECK(req.received.size() == 1 && req.received[0] == "early-handshake"); // 补投给新端点
+        CHECK(peer.received.empty());
+
+        hub.Route("u5", CRelayHub::Side::Requester, "late");
+        CHECK(peer.received.size() == 1 && peer.received[0] == "late");          // 配对后正常转发
+    }
+
+    // ---- 6. RelayHub：同请求侧（网页+原生被控端都发 id 空）自动配对且积压补投 ----
+    {
+        CRelayHub hub;
+        TestEp first, second;
+        CHECK(!hub.Attach("u6", CRelayHub::Side::Requester, first.Make("first")));
+        hub.Route("u6", CRelayHub::Side::Requester, "first-bytes");
+        const auto r2 = hub.Attach("u6", CRelayHub::Side::Requester, second.Make("second"));
+        CHECK(r2.paired);
+        CHECK(r2.side == CRelayHub::Side::Peer);
+        CHECK(second.received.size() == 1 && second.received[0] == "first-bytes");
+
+        hub.Route("u6", CRelayHub::Side::Peer, "from-new");
+        CHECK(first.received.size() == 1 && first.received[0] == "from-new");
+    }
+
     if (failures == 0) {
         std::printf("rdesk_ws_test: ALL PASSED\n");
         return 0;
