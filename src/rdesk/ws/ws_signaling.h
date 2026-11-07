@@ -39,6 +39,12 @@ public:
         std::string   localIp;       // 内网口 IP（被控端在内网时给它的中继地址）
         /** 向被控端注册地址发送 UDP 信令帧（帧已编码） */
         std::function<void(const std::string& ip, uint16_t port, const std::string& frame)> sendUdpFrame;
+        /**
+         * 向指定被控端下发信令。由 rdesk_server 接到 CTcpSignaling::SendToPeer，
+         * 使 disable-udp 的被控端也能收到网页主控端的 PunchHole/RequestRelay。
+         */
+        std::function<void(const std::string& id, const std::string& ip, uint16_t port,
+                           const hbb_RendezvousMessage&)> sendPeerFrame;
     };
 
     explicit CWsSignaling(Deps deps) : m_deps(std::move(deps)) {}

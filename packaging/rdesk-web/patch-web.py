@@ -23,7 +23,7 @@ import shutil
 import sys
 from pathlib import Path
 
-BUILD = "20261107b"
+BUILD = "20261107c"
 
 BD5_OLD = (
     "bd5(a){var s,r,q,p,o,n,m,l,k,j,i,h,g,f,e,d=null,c=$.bRD\n"
@@ -94,6 +94,8 @@ def patch_versions(path: Path) -> None:
     old = text
     text = re.sub(r"main\.dart\.js\?v=[0-9a-f]+", f"main.dart.js?v={BUILD}", text)
     text = re.sub(r"js/dist/index\.js\?v=[0-9a-f]+", f"js/dist/index.js?v={BUILD}", text)
+    text = re.sub(r"control\.js\?v=[0-9a-f]+", f"control.js?v={BUILD}", text)
+    text = text.replace('src="control.js"', f'src="control.js?v={BUILD}"')
     if text != old:
         path.write_text(text, encoding="utf-8")
         print(f"  [ok]   {path.name}: 资源版本 -> {BUILD}")

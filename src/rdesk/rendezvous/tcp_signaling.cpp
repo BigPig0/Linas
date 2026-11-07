@@ -366,6 +366,17 @@ void CTcpSignaling::SendToConn(uvNetPlus::CTcpSocket* conn, const hbb_Rendezvous
     conn->Send(frame.data(), static_cast<uint32_t>(frame.size()));
 }
 
+void CTcpSignaling::SendToPeer(const std::string& id, const std::string& ip, uint16_t port,
+                               const hbb_RendezvousMessage& msg) {
+    auto tc = m_peerConns.find(id);
+    if (tc != m_peerConns.end() && tc->second) {
+        LINAS_DEBUG("[rdesk] 经 TCP 长连接下发信令(WS) → %s", id.c_str());
+        SendToConn(tc->second, msg);
+        return;
+    }
+    m_deps.sendUdpFrame(ip, port, EncodeMsg(msg));
+}
+
 void CTcpSignaling::HandleKeyExchange(ConnCtx& ctx, uvNetPlus::CTcpSocket& conn,
                                       const hbb_KeyExchange& kx) {
     if (ctx.secure) {
