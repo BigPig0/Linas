@@ -7,6 +7,7 @@
 
 #include "application.h"
 #include "relay/relay_hub.h"
+#include "rendezvous/proto_wire.h"
 
 namespace uvNetPlus {
 class CTcpServer;
@@ -43,6 +44,7 @@ private:
         std::string uuid;                       // 配对后非空
         CRelayHub::Side side = CRelayHub::Side::Requester;
         bool        paired = false;
+        FrameParser outFrames;                 // 出站剥 LengthCodec 头的解析器
         std::shared_ptr<uvNetPlus::WebSocket::CWebSocketImpl> ws;
     };
 
