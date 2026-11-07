@@ -348,7 +348,11 @@ void CWsSignaling::HandlePunchHoleRequest(WsConn& ctx, const hbb_PunchHoleReques
     p.nat_type = phCopy.nat_type;
     p.force_relay = true;   // 浏览器无 UDP，只能走中继
     std::snprintf(p.relay_server, sizeof(p.relay_server), "%s", relay.c_str());
-    m_deps.sendUdpFrame(peer->addrIp, peer->addrPort, EncodeMsg(out));
+    if (m_deps.sendPeerFrame) {
+        m_deps.sendPeerFrame(id, peer->addrIp, peer->addrPort, out);
+    } else {
+        m_deps.sendUdpFrame(peer->addrIp, peer->addrPort, EncodeMsg(out));
+    }
     // 不回投 punch_hole_response（网页端等不到打洞结果会自动回落到 request_relay）
 }
 
@@ -385,7 +389,11 @@ void CWsSignaling::HandleRequestRelay(WsConn& ctx, const hbb_RequestRelay& rf) {
     }();
     out.payload.request_relay.socket_addr.size = static_cast<pb_size_t>(mangled.size());
     std::memcpy(out.payload.request_relay.socket_addr.bytes, mangled.data(), mangled.size());
-    m_deps.sendUdpFrame(peer->addrIp, peer->addrPort, EncodeMsg(out));
+    if (m_deps.sendPeerFrame) {
+        m_deps.sendPeerFrame(id, peer->addrIp, peer->addrPort, out);
+    } else {
+        m_deps.sendUdpFrame(peer->addrIp, peer->addrPort, EncodeMsg(out));
+    }
     LINAS_INFO("[rdesk/ws] 中继请求已转发: %s → %s（relay=%s）",
                ctx.remoteIp.c_str(), id.c_str(), relayForPeer.c_str());
 

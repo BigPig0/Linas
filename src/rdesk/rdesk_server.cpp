@@ -244,6 +244,12 @@ void CRdeskServer::Start() {
                                               const std::string& frame) {
         udp->Send(frame, ip, port);
     };
+    // 网页主控端的信令也必须能下发到 disable-udp（TCP 长连接注册）的被控端。
+    wsDeps.sendPeerFrame = [tcp = m_tcpSig.get()](
+        const std::string& id, const std::string& ip, uint16_t port,
+        const hbb_RendezvousMessage& msg) {
+        if (tcp) tcp->SendToPeer(id, ip, port, msg);
+    };
     m_wsSig = std::make_unique<CWsSignaling>(std::move(wsDeps));
     if (!m_wsSig->Start(*m_app, wsPort)) {
         LINAS_ERROR("[rdesk] WS 信令启动失败");

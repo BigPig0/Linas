@@ -61,6 +61,13 @@ public:
     void HandleLocalAddrFromUdp(const hbb_LocalAddr& la, const std::string& srcIp,
                                 uint16_t srcPort);
 
+    /**
+     * 向指定被控端下发信令：若该 ID 有禁用 UDP 的 TCP 长连接，优先走 TCP；
+     * 否则回落到 UDP 注册地址。供 WS 信令（网页主控端）复用。
+     */
+    void SendToPeer(const std::string& id, const std::string& ip, uint16_t port,
+                    const hbb_RendezvousMessage& msg);
+
 private:
     struct ConnCtx {
         FrameParser parser;
