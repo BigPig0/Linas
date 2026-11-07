@@ -148,12 +148,19 @@ bool CTcpSignaling::Start(linas::CApplication& app, uint16_t signalingPort, uint
 
     // 客户端 start_tcp 默认 keepalive=60s、90s 无消息即断线。对已注册的 TCP 长连接
     // 每 20s 发一个空帧；客户端收到空帧会原样回一个空帧（不参与加密计数）。
+    // 同时刷新被控端在线状态（内存 lastRegTime + 库 last_seen）：
+    // disable-udp 的客户端没有 UDP 心跳，在线判定完全依赖本长连接。
     if (m_app) {
         m_keepAliveTask = m_app->Scheduler().Every(20000, [this] {
             const std::string hb = FrameEncode(std::string());
+            const std::time_t now = std::time(nullptr);
             for (auto& [conn, ctx] : m_conns) {
                 if (ctx.natListener || ctx.registeredId.empty()) continue;
                 conn->Send(hb.data(), static_cast<uint32_t>(hb.size()));
+                if (Peer* p = m_deps.peers->GetInMemory(ctx.registeredId)) {
+                    p->lastRegTime = now;
+                    m_deps.peers->TouchOnline(ctx.registeredId, *p);
+                }
             }
         });
     }
