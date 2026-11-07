@@ -3,10 +3,10 @@
 
 只改两处运行时逻辑，不重写 UI：
 1. main.dart.js
-   - 主界面构建时（bd5）读取当前 URL 的 ?id=<设备ID>，等价于官方的
-     #/<设备ID> 路由，直接打开该设备的远控页，跳过官方首页。
+   - 主界面构建时（bd5）读取当前 URL 的 ?id=<设备ID>，直接用主界面自己
+     的 BuildContext 调官方 A.pW(...) 打开该设备的远控页，跳过官方首页。
    - Web 端的 MainService.aoz() 原本抛 mainUriPrefixSync；改为返回
-     rustdesk://，让官方 URL scheme 事件（on_url_scheme_received）可用。
+     rustdesk://，让兜底的 on_url_scheme_received 事件可用。
 2. js/dist/index.js
    - Yr() 的许可证检查只适用于 rustdesk.com/localhost；自托管域名会被
      拦截（/api/lic/wc 也不存在）。改为 false，自托管不弹许可证警告。
@@ -23,18 +23,35 @@ import shutil
 import sys
 from pathlib import Path
 
-BUILD = "20261107a"
+BUILD = "20261107b"
 
 BD5_OLD = (
     "bd5(a){var s,r,q,p,o,n,m,l,k,j,i,h,g,f,e,d=null,c=$.bRD\n"
     "if(c.length===0)return"
 )
-BD5_NEW = (
+# 曾经用过的两版自动连接补丁，保留识别以便升级时替换。
+BD5_HASH = (
     "bd5(a){var s,r,q,p,o,n,m,l,k,j,i,h,g,f,e,d=null,c=$.bRD;"
     "try{if(!window.__rdeskAuto){var _u=new URLSearchParams(window.location.search),"
     "_id=_u.get('id');if(_id){window.__rdeskAuto=1;c='#/'+_id;$.bRD=c;}}}"
     "catch(_e){}\nif(c.length===0)return"
 )
+BD5_CPO = (
+    "bd5(a){var s,r,q,p,o,n,m,l,k,j,i,h,g,f,e,d=null,c=$.bRD;"
+    "try{if(!window.__rdeskAuto){var _u=new URLSearchParams(window.location.search),"
+    "_id=_u.get('id');if(_id){window.__rdeskAuto=1;setTimeout(function(){"
+    "A.cpO(null,null,'rustdesk://'+_id)},0);return}}}"
+    "catch(_e){}\nif(c.length===0)return"
+)
+BD5_NEW = (
+    "bd5(a){var s,r,q,p,o,n,m,l,k,j,i,h,g,f,e,d=null,c=$.bRD;"
+    "try{if(!window.__rdeskAuto){var _u=new URLSearchParams(window.location.search),"
+    "_id=_u.get('id');if(_id){window.__rdeskAuto=1;try{"
+    "A.pW(a,_id,null,!1,!1,!1,null,!1,!1,!1,null)"
+    "}catch(_e){window.__rdeskAuto=0;console.warn('[rdesk-web] auto connect failed',_e)}"
+    "return}}}catch(_e){}\nif(c.length===0)return"
+)
+BD5_MARKER = "A.pW(a,_id,null,!1,!1,!1,null"
 Aoz_OLD = 'aoz(){throw A.m(A.bC("mainUriPrefixSync"))}'
 Aoz_NEW = 'aoz(){return"rustdesk://"}'
 Yr_OLD = (
@@ -55,6 +72,20 @@ def replace_once(path: Path, old: str, new: str, marker: str) -> bool:
     path.write_text(text.replace(old, new, 1), encoding="utf-8")
     print(f"  [ok]   {path.name}: 已打补丁")
     return True
+
+
+def patch_bd5(path: Path) -> bool:
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if BD5_MARKER in text:
+        print(f"  [skip] {path.name}: bd5 已打补丁")
+        return True
+    for old, label in ((BD5_CPO, "cpO 旧补丁"), (BD5_HASH, "hash 旧补丁"), (BD5_OLD, "官方原版")):
+        if text.count(old) == 1:
+            path.write_text(text.replace(old, BD5_NEW, 1), encoding="utf-8")
+            print(f"  [ok]   {path.name}: bd5 自动连接（{label} -> pW）")
+            return True
+    print(f"  [FAIL] {path.name}: 找不到可替换的 bd5 片段", file=sys.stderr)
+    return False
 
 
 def patch_versions(path: Path) -> None:
@@ -86,7 +117,7 @@ def patch_root(root: Path) -> bool:
     main = root / "main.dart.js"
     index_js = root / "js/dist/index.js"
     if main.is_file():
-        ok &= replace_once(main, BD5_OLD, BD5_NEW, "window.__rdeskAuto")
+        ok &= patch_bd5(main)
         ok &= replace_once(main, Aoz_OLD, Aoz_NEW, Aoz_NEW)
     else:
         print("  [warn] 没有 main.dart.js（legacy/engine-only 安装，跳过 Flutter 补丁）")

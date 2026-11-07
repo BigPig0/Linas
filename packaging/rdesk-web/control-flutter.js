@@ -3,11 +3,24 @@
     var q = new URLSearchParams(window.location.search);
     var host = window.location.host;
     var id = q.get('id') || '';
-    var server = q.get('server') || ('wss://' + host);
     var key = q.get('key') || '';
     var api = q.get('api') || ('https://' + host);
     var P = 'wc-custom-';
     function set(k, v) { try { if (v) localStorage.setItem(P + k, v); } catch (e) {} }
+    // 引擎的 Ye() 对以 ws://、wss:// 开头的地址会原样返回，不会补 /ws/id。
+    // 管理页通常只传 wss://host，这里必须补成同源信令路径，否则会连到根路径。
+    function wsUrl(v, suffix) {
+      v = (v || '').trim();
+      if (!v) v = 'wss://' + host;
+      if (/^wss?:\/\//i.test(v)) {
+        v = v.replace(/\/+$/, '');
+        if (!/\/ws\/(id|relay)$/i.test(v)) v += suffix;
+        return v;
+      }
+      if (v.indexOf('/') === -1) return 'wss://' + v + suffix;
+      return v;
+    }
+    var server = wsUrl(q.get('server'), '/ws/id');
     set('custom-rendezvous-server', server);
     set('key', key);
     set('id', id);
