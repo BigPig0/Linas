@@ -83,9 +83,9 @@ Peer* PeerRegistry::Get(const std::string& id) {
     Peer p;
     p.lastRegTime = ExpiredTime();
     p.regPkTime = p.lastRegTime;
-    std::string guidStr = res->GetString(1);
-    std::string uuidStr = res->GetString(2);
-    std::string pkStr = res->GetString(3);
+    std::string guidStr = res->GetBlob(1);
+    std::string uuidStr = res->GetBlob(2);
+    std::string pkStr = res->GetBlob(3);
     p.guid.assign(guidStr.begin(), guidStr.end());
     p.uuid.assign(uuidStr.begin(), uuidStr.end());
     p.pk.assign(pkStr.begin(), pkStr.end());

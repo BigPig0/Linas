@@ -31,6 +31,10 @@ std::string CQueryResult::GetString(unsigned column) const {
     return ludb_rest_get_char(static_cast<ludb_rest_t*>(m_rest), column);
 }
 
+std::string CQueryResult::GetBlob(unsigned column) const {
+    return ludb_rest_get_blob(static_cast<ludb_rest_t*>(m_rest), column);
+}
+
 int CQueryResult::GetInt(unsigned column) const {
     return ludb_rest_get_int(static_cast<ludb_rest_t*>(m_rest), column);
 }
