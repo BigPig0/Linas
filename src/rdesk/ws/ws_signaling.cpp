@@ -10,6 +10,7 @@
 #include <uvnetplus/websocket/websocket.h>
 
 #include "log.h"
+#include "random.h"
 #include "rendezvous/addr_mangle.h"
 #include "rendezvous/encode.h"
 #include "rendezvous/ip_util.h"
@@ -23,6 +24,27 @@ constexpr size_t      kMaxPeerIdLen  = 253;
 constexpr std::time_t kRegTimeout     = 30;   // 在线判定窗口（秒）
 constexpr std::time_t kRegPkWindow    = 6;    // RegisterPk 频控窗口（秒）
 constexpr uint32_t    kRegPkWindowMax = 60;   // 窗口内次数上限（放宽版：官方 30 次/60s）
+
+/** relay_response.version 必须非空，网页引擎空版本会拒绝（"Remote version is low"）。 */
+constexpr const char* kWebRelayVersion = "1.5.1";
+
+/** RFC 4122 v4 随机 uuid（CSPRNG）；网页 force_relay 由服务端生成并与被控端对齐。 */
+std::string MakeUuid() {
+    const std::string raw = linas::CryptoRandomBytes(16);
+    if (raw.size() != 16) return {};
+    static const char* kHex = "0123456789abcdef";
+    std::string s;
+    s.reserve(36);
+    for (int i = 0; i < 16; ++i) {
+        if (i == 4 || i == 6 || i == 8 || i == 10) s.push_back('-');
+        unsigned char c = static_cast<unsigned char>(raw[i]);
+        if (i == 6)  c = static_cast<unsigned char>((c & 0x0F) | 0x40);   // version 4
+        if (i == 8)  c = static_cast<unsigned char>((c & 0x3F) | 0x80);   // variant
+        s.push_back(kHex[(c >> 4) & 0xF]);
+        s.push_back(kHex[c & 0xF]);
+    }
+    return s;
+}
 
 std::string VecToStr(const std::vector<uint8_t>& v) {
     return std::string(v.begin(), v.end());
@@ -324,13 +346,11 @@ void CWsSignaling::HandlePunchHoleRequest(WsConn& ctx, const hbb_PunchHoleReques
         return;
     }
 
-    const bool peerIsLan = IsLanIp(peer->addrIp);
-    const bool isLan = IsLanIp(ctx.remoteIp);
-    std::string relay = m_deps.relayServer;
-    if (peerIsLan && !m_deps.localIp.empty()) relay = m_deps.localIp;
-
-    hbb_PunchHoleRequest phCopy = ph;
-    if (peerIsLan != isLan) phCopy.nat_type = hbb_NatType_SYMMETRIC;
+    const std::string relay = [&] {
+        if (IsLanIp(peer->addrIp) && !m_deps.localIp.empty())
+            return m_deps.localIp;    // 被控端在内网 → 给内网口 IP 的中继地址
+        return m_deps.relayServer;
+    }();
 
     const std::string mangled = [&] {
         const std::vector<uint8_t> v = AddrMangleEncode(ctx.remoteIp,
@@ -338,22 +358,45 @@ void CWsSignaling::HandlePunchHoleRequest(WsConn& ctx, const hbb_PunchHoleReques
         return std::string(v.begin(), v.end());
     }();
 
-    LINAS_INFO("[rdesk/ws] 打洞(仅转发,网页端无UDP): %s:%u → 目标 %s",
-               ctx.remoteIp.c_str(), ctx.remotePort, id.c_str());
+    // 浏览器无法 UDP 打洞：引擎在 punch 后只认 relay_response，不会回落 request_relay。
+    // 服务端生成 uuid → 以 request_relay 转发给被控端（uuid 两端一致）→ 立即回
+    // RelayResponse{uuid, 同源 wss 中继, 被控端 pk, version}。
+    const std::string uuid = MakeUuid();
+
     hbb_RendezvousMessage out = NewMsg();
-    out.which_payload = hbb_RendezvousMessage_punch_hole_tag;
-    auto& p = out.payload.punch_hole;
-    p.socket_addr.size = static_cast<pb_size_t>(mangled.size());
-    std::memcpy(p.socket_addr.bytes, mangled.data(), mangled.size());
-    p.nat_type = phCopy.nat_type;
-    p.force_relay = true;   // 浏览器无 UDP，只能走中继
-    std::snprintf(p.relay_server, sizeof(p.relay_server), "%s", relay.c_str());
+    out.which_payload = hbb_RendezvousMessage_request_relay_tag;
+    auto& rrf = out.payload.request_relay;
+    std::snprintf(rrf.id, sizeof(rrf.id), "%s", id.c_str());
+    std::snprintf(rrf.uuid, sizeof(rrf.uuid), "%s", uuid.c_str());
+    std::snprintf(rrf.licence_key, sizeof(rrf.licence_key), "%s", ph.licence_key);
+    std::snprintf(rrf.relay_server, sizeof(rrf.relay_server), "%s", relay.c_str());
+    rrf.socket_addr.size = static_cast<pb_size_t>(mangled.size());
+    std::memcpy(rrf.socket_addr.bytes, mangled.data(), mangled.size());
+
+    LINAS_INFO("[rdesk/ws] 网页端中继连接: %s:%u → 目标 %s uuid=%s relay=%s",
+               ctx.remoteIp.c_str(), ctx.remotePort, id.c_str(), uuid.c_str(), relay.c_str());
     if (m_deps.sendPeerFrame) {
         m_deps.sendPeerFrame(id, peer->addrIp, peer->addrPort, out);
     } else {
         m_deps.sendUdpFrame(peer->addrIp, peer->addrPort, EncodeMsg(out));
     }
-    // 不回投 punch_hole_response（网页端等不到打洞结果会自动回落到 request_relay）
+
+    // 引擎要求同源 /ws/relay（Ye() 不改写完整 wss URL）、非空 version、被控端 pk。
+    const std::string relayForReq = ctx.webRelayUrl.empty() ? m_deps.relayServer : ctx.webRelayUrl;
+    SendToWs(ctx, [&] {
+        hbb_RendezvousMessage m = NewMsg();
+        m.which_payload = hbb_RendezvousMessage_relay_response_tag;
+        auto& rr = m.payload.relay_response;
+        std::snprintf(rr.uuid, sizeof(rr.uuid), "%s", uuid.c_str());
+        std::snprintf(rr.relay_server, sizeof(rr.relay_server), "%s", relayForReq.c_str());
+        std::snprintf(rr.version, sizeof(rr.version), "%s", kWebRelayVersion);
+        rr.which_payload = hbb_RelayResponse_pk_tag;
+        rr.payload.pk.size = static_cast<pb_size_t>(
+            peer->pk.size() > sizeof(rr.payload.pk.bytes)
+                ? sizeof(rr.payload.pk.bytes) : peer->pk.size());
+        std::memcpy(rr.payload.pk.bytes, peer->pk.data(), rr.payload.pk.size);
+        return m;
+    }());
 }
 
 void CWsSignaling::HandleRequestRelay(WsConn& ctx, const hbb_RequestRelay& rf) {
@@ -404,10 +447,15 @@ void CWsSignaling::HandleRequestRelay(WsConn& ctx, const hbb_RequestRelay& rf) {
     SendToWs(ctx, [&] {
         hbb_RendezvousMessage m = NewMsg();
         m.which_payload = hbb_RendezvousMessage_relay_response_tag;
-        std::snprintf(m.payload.relay_response.uuid, sizeof(m.payload.relay_response.uuid),
-                      "%s", rf.uuid);
-        std::snprintf(m.payload.relay_response.relay_server,
-                      sizeof(m.payload.relay_response.relay_server), "%s", relayForReq.c_str());
+        auto& rr = m.payload.relay_response;
+        std::snprintf(rr.uuid, sizeof(rr.uuid), "%s", rf.uuid);
+        std::snprintf(rr.relay_server, sizeof(rr.relay_server), "%s", relayForReq.c_str());
+        std::snprintf(rr.version, sizeof(rr.version), "%s", kWebRelayVersion);
+        rr.which_payload = hbb_RelayResponse_pk_tag;
+        rr.payload.pk.size = static_cast<pb_size_t>(
+            peer->pk.size() > sizeof(rr.payload.pk.bytes)
+                ? sizeof(rr.payload.pk.bytes) : peer->pk.size());
+        std::memcpy(rr.payload.pk.bytes, peer->pk.data(), rr.payload.pk.size);
         return m;
     }());
 }
