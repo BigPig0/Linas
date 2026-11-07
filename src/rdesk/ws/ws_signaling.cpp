@@ -88,7 +88,51 @@ hbb_RendezvousMessage NewMsg() {
     return m;
 }
 
+/** relay_response.pk 首段：protobuf(IdPk{id,pk})，与 native TCP 信令 EncodeIdPk 相同。 */
+std::string EncodeIdPk(const std::string& id, const std::vector<uint8_t>& pk) {
+    hbb_IdPk m = hbb_IdPk_init_default;
+    std::snprintf(m.id, sizeof(m.id), "%s", id.c_str());
+    m.pk.size = static_cast<pb_size_t>(pk.size());
+    std::memcpy(m.pk.bytes, pk.data(), pk.size());
+    uint8_t buf[512];
+    pb_ostream_t out = pb_ostream_from_buffer(buf, sizeof(buf));
+    if (!pb_encode(&out, hbb_IdPk_fields, &m)) return {};
+    return std::string(reinterpret_cast<const char*>(buf), out.bytes_written);
+}
+
 } // namespace
+
+/** relay_response.pk = 服务端签名：64B detached 签名 ‖ IdPk 串（官方 sign::sign 语义，
+ *  网页引擎 crypto_sign_open(服务器公钥) 校验后取 IdPk.pk 作为会话公钥）。
+ *  签名失败或 peer 无 pk 时返回空——引擎会走"无 key"不加密回退并提示。 */
+std::string CWsSignaling::BuildSignedIdPk(const std::string& id) const {
+    const Peer* peer = m_deps.peers ? m_deps.peers->GetInMemory(id) : nullptr;
+    const std::vector<uint8_t>& pk = peer ? peer->pk : std::vector<uint8_t>{};
+    if (pk.empty() || !m_deps.signIdPk) return {};
+    const std::string idPk = EncodeIdPk(id, pk);
+    std::vector<uint8_t> sig;
+    std::string err;
+    constexpr size_t kSignLen = 64;   // libsodium crypto_sign_BYTES
+    if (!m_deps.signIdPk(idPk, sig, err) || sig.size() != kSignLen) {
+        LINAS_WARN("[rdesk/ws] IdPk 签名失败: %s", err.c_str());
+        return {};
+    }
+    return std::string(sig.begin(), sig.end()) + idPk;
+}
+
+/** 填 RelayResponse.pk（签名失败则保持空，引擎回退非加密连接）。 */
+void CWsSignaling::FillRelayResponsePk(hbb_RendezvousMessage& m, const std::string& id) const {
+    const std::string signedPk = BuildSignedIdPk(id);
+    if (signedPk.empty()) return;
+    auto& pk = m.payload.relay_response.payload.pk;
+    if (signedPk.size() > sizeof(pk.bytes)) {
+        LINAS_WARN("[rdesk/ws] signed IdPk 超出 RelayResponse.pk 上限: %zu", signedPk.size());
+        return;
+    }
+    m.payload.relay_response.which_payload = hbb_RelayResponse_pk_tag;
+    pk.size = static_cast<pb_size_t>(signedPk.size());
+    std::memcpy(pk.bytes, signedPk.data(), signedPk.size());
+}
 
 bool CWsSignaling::Start(linas::CApplication& app, uint16_t port) {
     m_app = &app;
@@ -390,11 +434,7 @@ void CWsSignaling::HandlePunchHoleRequest(WsConn& ctx, const hbb_PunchHoleReques
         std::snprintf(rr.uuid, sizeof(rr.uuid), "%s", uuid.c_str());
         std::snprintf(rr.relay_server, sizeof(rr.relay_server), "%s", relayForReq.c_str());
         std::snprintf(rr.version, sizeof(rr.version), "%s", kWebRelayVersion);
-        rr.which_payload = hbb_RelayResponse_pk_tag;
-        rr.payload.pk.size = static_cast<pb_size_t>(
-            peer->pk.size() > sizeof(rr.payload.pk.bytes)
-                ? sizeof(rr.payload.pk.bytes) : peer->pk.size());
-        std::memcpy(rr.payload.pk.bytes, peer->pk.data(), rr.payload.pk.size);
+        FillRelayResponsePk(m, id);
         return m;
     }());
 }
@@ -451,11 +491,7 @@ void CWsSignaling::HandleRequestRelay(WsConn& ctx, const hbb_RequestRelay& rf) {
         std::snprintf(rr.uuid, sizeof(rr.uuid), "%s", rf.uuid);
         std::snprintf(rr.relay_server, sizeof(rr.relay_server), "%s", relayForReq.c_str());
         std::snprintf(rr.version, sizeof(rr.version), "%s", kWebRelayVersion);
-        rr.which_payload = hbb_RelayResponse_pk_tag;
-        rr.payload.pk.size = static_cast<pb_size_t>(
-            peer->pk.size() > sizeof(rr.payload.pk.bytes)
-                ? sizeof(rr.payload.pk.bytes) : peer->pk.size());
-        std::memcpy(rr.payload.pk.bytes, peer->pk.data(), rr.payload.pk.size);
+        FillRelayResponsePk(m, id);
         return m;
     }());
 }
