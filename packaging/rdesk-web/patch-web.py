@@ -23,7 +23,7 @@ import shutil
 import sys
 from pathlib import Path
 
-BUILD = "20261107c"
+BUILD = "20261107d"
 
 BD5_OLD = (
     "bd5(a){var s,r,q,p,o,n,m,l,k,j,i,h,g,f,e,d=null,c=$.bRD\n"
@@ -59,6 +59,21 @@ Yr_OLD = (
     '&&ho.indexOf(new TextDecoder().decode(Y0("bG9jYWxob3N0")))!=0}'
 )
 Yr_NEW = "function Yr(){return!1}"
+# 版本检查会把设备信息 POST 到 api.rustdesk.com；自托管必须断开外呼，
+# 返回 null 让应用走"未知最新版本"路径即可。
+H6_OLD = (
+    "async function h6(){try{const[u,e]=await v6(p6);"
+    "return await(await fetch(e,{method:\"POST\","
+    "headers:{\"Content-Type\":\"application/json\"},body:JSON.stringify(u)}))"
+    ".json()}catch{return null}}"
+)
+H6_NEW = "async function h6(){return null}"
+# index.html 的 CSP meta：connect-src 需要放行 data:/blob:（zstd 内联 WASM）。
+CSP_OLD = "connect-src 'self' wss://31486rn260.qicp.vip:27080 wss://192.168.2.150:27080;"
+CSP_NEW = (
+    "connect-src 'self' wss://31486rn260.qicp.vip:27080 "
+    "wss://192.168.2.150:27080 data: blob:;"
+)
 
 
 def replace_once(path: Path, old: str, new: str, marker: str) -> bool:
@@ -126,6 +141,7 @@ def patch_root(root: Path) -> bool:
 
     if index_js.is_file():
         ok &= replace_once(index_js, Yr_OLD, Yr_NEW, Yr_NEW)
+        ok &= replace_once(index_js, H6_OLD, H6_NEW, H6_NEW)
     else:
         print("  [FAIL] 缺少 js/dist/index.js", file=sys.stderr)
         ok = False
@@ -133,6 +149,10 @@ def patch_root(root: Path) -> bool:
     html = root / "index.html"
     if html.is_file():
         patch_versions(html)
+        if CSP_OLD in html.read_text(encoding="utf-8", errors="replace"):
+            path_text = html.read_text(encoding="utf-8", errors="replace")
+            html.write_text(path_text.replace(CSP_OLD, CSP_NEW, 1), encoding="utf-8")
+            print(f"  [ok]   {html.name}: connect-src 放行 data:/blob:")
 
     for p in (main, index_js, html, root / "control.js"):
         regzip(p)
