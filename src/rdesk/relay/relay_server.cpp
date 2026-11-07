@@ -126,7 +126,7 @@ bool CRelayTcp::TryHandshake(ConnCtx& ctx, uvNetPlus::CTcpSocket& conn) {
 
     ctx.uuid = rf.uuid;
     ctx.side = (rf.id[0] == '\0') ? CRelayHub::Side::Requester : CRelayHub::Side::Peer;
-    ctx.paired = true;
+    ctx.paired = false;
 
     CRelayHub::Endpoint ep;
     uvNetPlus::CTcpSocket* c = &conn;
@@ -136,11 +136,16 @@ bool CRelayTcp::TryHandshake(ConnCtx& ctx, uvNetPlus::CTcpSocket& conn) {
     };
     ep.close = [c]() { c->Close(); };
     ep.desc = ctx.remoteIp + ":" + std::to_string(ctx.remotePort);
-    const bool ok = m_deps.hub->Attach(ctx.uuid, ctx.side, std::move(ep));
+    const auto ar = m_deps.hub->Attach(ctx.uuid, ctx.side, std::move(ep));
+    if (!ar.accepted) {
+        return false;
+    }
+    ctx.side = ar.side;
+    ctx.paired = true;
     LINAS_INFO("[rdesk/relay] RequestRelay: uuid=%s side=%s from %s:%u（%s）",
                ctx.uuid.c_str(),
                ctx.side == CRelayHub::Side::Requester ? "主控端" : "被控端",
-               ctx.remoteIp.c_str(), ctx.remotePort, ok ? "已配对" : "挂起等待对端");
+               ctx.remoteIp.c_str(), ctx.remotePort, ar.paired ? "已配对" : "挂起等待对端");
 
     // 首帧之后同一段 TCP 数据里的字节 = 会话数据，立即转发
     if (!ctx.buf.empty()) {

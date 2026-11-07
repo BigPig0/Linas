@@ -8,19 +8,20 @@ namespace {
 constexpr std::time_t kPendingTimeout = 30;   // 挂起端点超时（秒）
 }
 
-bool CRelayHub::Attach(const std::string& uuid, Side side, Endpoint ep) {
+CRelayHub::AttachResult CRelayHub::Attach(const std::string& uuid, Side side, Endpoint ep) {
     Sweep();
-    auto& mine = m_pending[static_cast<int>(side)];
 
-    // 同侧重复接入：顶掉旧端点
-    if (auto it = mine.find(uuid); it != mine.end()) {
-        LINAS_WARN("[rdesk/relay] 同侧重复接入 %s（%s 顶掉 %s）", uuid.c_str(),
-                   ep.desc.c_str(), it->second.ep.desc.c_str());
-        if (it->second.ep.close) it->second.ep.close();
-        mine.erase(it);
+    if (!m_sessions.empty() && m_sessions.find(uuid) != m_sessions.end()) {
+        LINAS_WARN("[rdesk/relay] 会话已存在，拒绝重复接入: %s side=%d（%s）",
+                   uuid.c_str(), static_cast<int>(side), ep.desc.c_str());
+        if (ep.close) ep.close();
+        return {false, false, side};
     }
 
+    auto& mine = m_pending[static_cast<int>(side)];
     auto& other = m_pending[1 - static_cast<int>(side)];
+
+    // 对侧已挂起：正常配对。
     if (auto it = other.find(uuid); it != other.end()) {
         Endpoint otherEp = std::move(it->second.ep);
         other.erase(it);
@@ -36,13 +37,35 @@ bool CRelayHub::Attach(const std::string& uuid, Side side, Endpoint ep) {
         m_sessions.emplace(uuid, std::move(s));
         LINAS_INFO("[rdesk/relay] 会话配对: %s（%s ↔ %s）", uuid.c_str(),
                    m_sessions[uuid].req.desc.c_str(), m_sessions[uuid].peer.desc.c_str());
-        return true;
+        return {true, true, side};
+    }
+
+    // 同侧已挂起：网页端和部分原生被控端都会发送 id 空的 RequestRelay，
+    // 被同侧分类。把新端点自动放到对侧并配对，避免把先到的一端顶掉。
+    if (auto it = mine.find(uuid); it != mine.end()) {
+        Endpoint firstEp = std::move(it->second.ep);
+        mine.erase(it);
+
+        const Side actual = (side == Side::Requester) ? Side::Peer : Side::Requester;
+        Session s;
+        if (side == Side::Requester) {
+            s.req = std::move(firstEp);
+            s.peer = std::move(ep);
+        } else {
+            s.peer = std::move(firstEp);
+            s.req = std::move(ep);
+        }
+        m_sessions.emplace(uuid, std::move(s));
+        LINAS_WARN("[rdesk/relay] 同侧接入自动配对: %s（%s ↔ %s，新端点 side=%d）",
+                   uuid.c_str(), m_sessions[uuid].req.desc.c_str(),
+                   m_sessions[uuid].peer.desc.c_str(), static_cast<int>(actual));
+        return {true, true, actual};
     }
 
     mine.emplace(uuid, Pending{std::move(ep), std::time(nullptr)});
     LINAS_DEBUG("[rdesk/relay] 端点挂起等待对端: %s side=%d（%s）", uuid.c_str(),
                 static_cast<int>(side), mine[uuid].ep.desc.c_str());
-    return false;
+    return {true, false, side};
 }
 
 void CRelayHub::Route(const std::string& uuid, Side side, std::string_view data) {
