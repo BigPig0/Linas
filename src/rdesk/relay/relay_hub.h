@@ -31,11 +31,22 @@ public:
         std::string                           desc;   // 日志标识 "ip:port"
     };
 
+    struct AttachResult {
+        bool accepted = false;   // false = 会话已存在，端点被拒绝并关闭
+        bool paired = false;     // true = 本次接入已配对
+        Side side = Side::Requester;  // Hub 实际分配给该端点的侧别
+
+        // 兼容旧测试写法：CHECK(hub.Attach(...)) 只关心是否已配对。
+        operator bool() const { return paired; }
+    };
+
     /**
-     * 端点接入。对端已挂起 → 立即配对并返回 true（此后数据经 Route 转发）；
-     * 否则挂起等待对端，返回 false。同侧重复接入顶掉旧端点（旧连接被关闭）。
+     * 端点接入。对端已挂起 → 立即配对；同侧已挂起（例如网页端和某些原生
+     * 客户端都发送 id 空的 RequestRelay）→ 自动把新端点放到对侧并配对。
+     * 返回 Hub 实际分配的侧别，调用方必须用它更新 ctx.side（Route/Detach）。
+     * 活动会话存在时拒绝第三个端点，避免顶掉正在远控的连接。
      */
-    bool Attach(const std::string& uuid, Side side, Endpoint ep);
+    AttachResult Attach(const std::string& uuid, Side side, Endpoint ep);
 
     /** 已配对端点的数据到达：转发给对端。未配对时忽略。 */
     void Route(const std::string& uuid, Side side, std::string_view data);

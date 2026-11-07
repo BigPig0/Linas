@@ -101,19 +101,24 @@ void CWsRelay::HandleWsMsg(WsConn& ctx, std::string_view payload) {
         const hbb_RequestRelay& rf = msg.payload.request_relay;
         ctx.uuid = rf.uuid;
         ctx.side = (rf.id[0] == '\0') ? CRelayHub::Side::Requester : CRelayHub::Side::Peer;
-        ctx.paired = true;
+        ctx.paired = false;
 
         CRelayHub::Endpoint ep;
         std::shared_ptr<uvNetPlus::WebSocket::CWebSocketImpl> ws = ctx.ws;
         ep.send = [ws](std::string_view data) { ws->SendBinary(data); };
         ep.close = [ws]() { ws->Close(); };
         ep.desc = ctx.remoteIp + ":" + std::to_string(ctx.remotePort);
-        const bool ok = m_deps.hub->Attach(ctx.uuid, ctx.side, std::move(ep));
+        const auto ar = m_deps.hub->Attach(ctx.uuid, ctx.side, std::move(ep));
+        if (!ar.accepted) {
+            return;
+        }
+        ctx.side = ar.side;
+        ctx.paired = true;
         LINAS_INFO("[rdesk/wsrelay] RequestRelay: uuid=%s side=%s from %s:%u（%s）",
                    ctx.uuid.c_str(),
                    ctx.side == CRelayHub::Side::Requester ? "主控端" : "被控端",
                    ctx.remoteIp.c_str(), ctx.remotePort,
-                   ok ? "已配对" : "挂起等待对端");
+                   ar.paired ? "已配对" : "挂起等待对端");
         return;
     }
 

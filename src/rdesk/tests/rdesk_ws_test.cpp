@@ -92,13 +92,30 @@ int main() {
         CHECK(peer.received.size() == 1);
     }
 
-    // ---- 3. RelayHub：同侧顶替 ----
+    // ---- 3. RelayHub：同侧自动配对（网页端/部分原生被控端都可能是 id 空） ----
     {
         CRelayHub hub;
         TestEp first, second;
-        CHECK(!hub.Attach("u3", CRelayHub::Side::Requester, first.Make("old")));
-        CHECK(!hub.Attach("u3", CRelayHub::Side::Requester, second.Make("new")));
-        CHECK(first.closed);   // 旧端点被关闭
+        const auto r1 = hub.Attach("u3", CRelayHub::Side::Requester, first.Make("first"));
+        CHECK(!r1.paired);
+        const auto r2 = hub.Attach("u3", CRelayHub::Side::Requester, second.Make("second"));
+        CHECK(r2.paired);
+        CHECK(r2.side == CRelayHub::Side::Peer);   // 新端点被自动放到对侧
+        CHECK(!first.closed);
+        CHECK(!second.closed);
+
+        hub.Route("u3", CRelayHub::Side::Requester, "one");  // first → second
+        hub.Route("u3", r2.side, "two");                     // second → first
+        CHECK(first.received.size() == 1 && first.received[0] == "two");
+        CHECK(second.received.size() == 1 && second.received[0] == "one");
+
+        // 活动会话存在时，第三方接入被拒绝并关闭，不能顶掉正在远控的会话
+        TestEp third;
+        const auto r3 = hub.Attach("u3", CRelayHub::Side::Requester, third.Make("third"));
+        CHECK(!r3.accepted);
+        CHECK(!r3.paired);
+        CHECK(third.closed);
+        CHECK(!first.closed);
         CHECK(!second.closed);
     }
 
