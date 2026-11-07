@@ -6759,16 +6759,9 @@ async function renderRdesk(panel) {
     btn.onclick = () => {
       const id = btn.dataset.connect;
       if (!id) return;
-      // 同源 HTTPS 网页控制：/rdesk-web/legacy.html 加载 RustDesk Web 客户端引擎，
-      // 与 /ws、/api 同源（27080 TLS -> 8443），避免跨源证书问题。
-      const host = location.host;
-      const q = new URLSearchParams({
-        id: id,
-        server: 'wss://' + host,
-        key: rdeskKey,
-        api: 'https://' + host,
-      });
-      const url = 'https://' + host + '/rdesk-web/index.html?' + q.toString();
+      // 只传 id：信令/中继/Key/API 全部由 control.js 预写进引擎本地配置，地址栏不外显。
+      const url = 'https://' + location.host + '/rdesk-web/index.html?id=' +
+        encodeURIComponent(id);
       const w = window.open(url, '_blank');
       if (!w) notify('浏览器拦截了弹窗，请允许弹窗后重试');
     };
