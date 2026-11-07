@@ -16,5 +16,30 @@
     set('relay-server', 'wss://' + host + '/ws/relay');
     // 不再调用旧版 window.connect（当前 index.js 是 Flutter 引擎，
     // 旧 setPeerId/YUVCanvas API 已不存在）；由 Flutter 页面自己的 UI 发起连接。
+    // Flutter 初始化完成后移除页面自带的 loading 层，避免它盖在应用界面之上。
+    (function () {
+      function hideLoading() {
+        var bg = document.getElementById('div-background');
+        if (bg) bg.remove();
+      }
+      function wrap(fn) {
+        return function () {
+          hideLoading();
+          return fn.apply(this, arguments);
+        };
+      }
+      if (typeof window.onInitFinished === 'function') {
+        window.onInitFinished = wrap(window.onInitFinished);
+      } else {
+        var stored;
+        Object.defineProperty(window, 'onInitFinished', {
+          configurable: true,
+          get: function () { return stored; },
+          set: function (fn) {
+            stored = typeof fn === 'function' ? wrap(fn) : fn;
+          }
+        });
+      }
+    })();
   } catch (e) { console.error(e); }
 })();

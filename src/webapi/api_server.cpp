@@ -227,7 +227,7 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
 
     // ---- 静态前端资源（公开；页面本身再调用受保护的 API）----
     if(path.compare(0, 4, "/api") != 0) {
-        ServeStatic(path, response);
+        ServeStatic(path, msg, response);
         return;
     }
 
@@ -1749,7 +1749,9 @@ void CApiServer::RestartWebServer() {
     });
 }
 
-void CApiServer::ServeStatic(const std::string& path, uvNetPlus::Http::CHttpResponse& response) {
+void CApiServer::ServeStatic(const std::string& path,
+                             const uvNetPlus::Http::CHttpMsg& msg,
+                             uvNetPlus::Http::CHttpResponse& response) {
     std::string rel = path;
     if(rel.empty() || rel == "/")
         rel = "/index.html";
@@ -1764,13 +1766,37 @@ void CApiServer::ServeStatic(const std::string& path, uvNetPlus::Http::CHttpResp
         return;
     }
 
+    const bool webClient = rel.rfind("/rdesk-web/", 0) == 0;
+    std::string extra;
+    std::string file = fp.string();
+
+    // /rdesk-web/ 的大文件（CanvasKit/FFmpeg wasm、main.dart.js、vendor.js）
+    // 预压缩为 .gz 直出；远程入口带宽有限，未压缩时首屏会非常慢。
+    if(webClient) {
+        std::string accept = GetHeader(msg, "Accept-Encoding");
+        for(char& c : accept)
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if(accept.find("gzip") != std::string::npos) {
+            std::error_code gzEc;
+            const std::string gz = file + ".gz";
+            if(fs::exists(gz, gzEc)) {
+                file = gz;
+                extra += "Content-Encoding: gzip\r\nVary: Accept-Encoding\r\n";
+            }
+        }
+        const std::string name = fp.filename().string();
+        if(name == "index.html" || name == "control.js")
+            extra += "Cache-Control: no-cache\r\n";
+        else
+            extra += "Cache-Control: public, max-age=3600\r\n";
+    }
+
     std::string body;
-    if(!ReadFile(fp.string(), body)) {
+    if(!ReadFile(file, body)) {
         SendError(response, 500, "read error");
         return;
     }
-    const bool webClient = rel.rfind("/rdesk-web/", 0) == 0;
-    SendBinary(response, 200, MimeType(fp.string()), body, "", webClient);
+    SendBinary(response, 200, MimeType(fp.string()), body, extra, webClient);
 }
 
 void CApiServer::Start() {

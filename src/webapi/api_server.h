@@ -357,7 +357,9 @@ private:
                      const std::string& query, uvNetPlus::Http::CHttpResponse& response);
 
     /** 提供静态前端资源（非 /api 路径）。 */
-    void ServeStatic(const std::string& path, uvNetPlus::Http::CHttpResponse& response);
+    void ServeStatic(const std::string& path,
+                     const uvNetPlus::Http::CHttpMsg& msg,
+                     uvNetPlus::Http::CHttpResponse& response);
     /** 提供媒体缩略图字节流。 */
     void ServeThumb(const std::string& query, uvNetPlus::Http::CHttpResponse& response);
 
