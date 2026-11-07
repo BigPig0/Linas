@@ -23,7 +23,7 @@ import shutil
 import sys
 from pathlib import Path
 
-BUILD = "20261107d"
+BUILD = "20261107e"
 
 BD5_OLD = (
     "bd5(a){var s,r,q,p,o,n,m,l,k,j,i,h,g,f,e,d=null,c=$.bRD\n"
@@ -73,6 +73,36 @@ CSP_OLD = "connect-src 'self' wss://31486rn260.qicp.vip:27080 wss://192.168.2.15
 CSP_NEW = (
     "connect-src 'self' wss://31486rn260.qicp.vip:27080 "
     "wss://192.168.2.150:27080 data: blob:;"
+)
+# secure() 在等 signed_id；老协议桌面端次根消息是 hash(salt/challenge) 经典登录
+# 流（网页本身已实现 handleHash）。首帧为 hash 时跳过加密直接进入该流程，
+# 不可用时仍保留官方的"拒绝"分支。
+SEC_OLD = (
+    "let o=t==null?void 0:t.signed_id;if(!o){if(a)throw"
+    '"WebRTC handshake received an unexpected message type";'
+    'console.error("Handshake failed: invalid message type");'
+    "const q=su.fromPartial({});(y=this._ws)==null||y.sendMessage({public_key:q});return}"
+)
+SEC_NEW = (
+    "let o=t==null?void 0:t.signed_id;"
+    "if(!o){if(a)throw\"WebRTC handshake received an unexpected message type\";"
+    "if(t&&t.hash){console.log(new Date+\": Classic hash login (peer without signed_id)\");"
+    "await this.handleHash(t.hash);return!1}"
+    "console.error(\"Handshake failed: invalid message type\");"
+    "const q=su.fromPartial({});(y=this._ws)==null||y.sendMessage({public_key:q});return}"
+)
+# 自托管只连自家桌面端，非加密 session 也直接放行（避免重复确认弹框）。
+INSEC_OLD = (
+    "async confirmInsecureConnection(){return this.msgbox("
+    '"insecure-connection-nocancel-hasclose","Insecure Connection",n6),'
+    "new Promise(e=>{this._continueInsecureConnection=e})}"
+)
+INSEC_NEW = (
+    "async confirmInsecureConnection(){"
+    "if(window.__rdeskAuto)return;"
+    "return this.msgbox(\"insecure-connection-nocancel-hasclose\","
+    "\"Insecure Connection\",n6),"
+    "new Promise(e=>{this._continueInsecureConnection=e})}"
 )
 
 
@@ -142,6 +172,8 @@ def patch_root(root: Path) -> bool:
     if index_js.is_file():
         ok &= replace_once(index_js, Yr_OLD, Yr_NEW, Yr_NEW)
         ok &= replace_once(index_js, H6_OLD, H6_NEW, H6_NEW)
+        ok &= replace_once(index_js, SEC_OLD, SEC_NEW, "await this.handleHash(t.hash)")
+        ok &= replace_once(index_js, INSEC_OLD, INSEC_NEW, "__rdeskAuto)return")
     else:
         print("  [FAIL] 缺少 js/dist/index.js", file=sys.stderr)
         ok = False
