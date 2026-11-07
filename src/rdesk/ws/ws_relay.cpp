@@ -105,7 +105,13 @@ void CWsRelay::HandleWsMsg(WsConn& ctx, std::string_view payload) {
 
         CRelayHub::Endpoint ep;
         std::shared_ptr<uvNetPlus::WebSocket::CWebSocketImpl> ws = ctx.ws;
-        ep.send = [ws](std::string_view data) { ws->SendBinary(data); };
+        ep.send = [ws, fp = &ctx.outFrames](std::string_view data) {
+            fp->Append(data.data(), data.size());
+            std::string payload;
+            while (fp->Next(payload)) {
+                ws->SendBinary(payload);
+            }
+        };
         ep.close = [ws]() { ws->Close(); };
         ep.desc = ctx.remoteIp + ":" + std::to_string(ctx.remotePort);
         const auto ar = m_deps.hub->Attach(ctx.uuid, ctx.side, std::move(ep));
@@ -122,8 +128,10 @@ void CWsRelay::HandleWsMsg(WsConn& ctx, std::string_view payload) {
         return;
     }
 
-    // 会话字节：透明转发
-    m_deps.hub->Route(ctx.uuid, ctx.side, payload);
+    // 会话字节：网页引擎一帧一条裸 protobuf；桌面端按 LengthCodec 分帧，
+    // 补上长度头再转发。
+    m_deps.hub->Route(ctx.uuid, ctx.side,
+                      FrameEncode(std::string(payload.begin(), payload.end())));
 }
 
 void CWsRelay::DetachConn(WsConn& ctx) {
