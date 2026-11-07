@@ -17,7 +17,10 @@ public:
     /** 前进到下一行；无更多行返回 false。 */
     bool Next();
 
+    /** 文本列（按后端 TEXT 语义读取）。 */
     std::string GetString(unsigned column) const;
+    /** 二进制列：完整字节（含 0x00），不经 C 字符串截断。 */
+    std::string GetBlob(unsigned column) const;
     int         GetInt(unsigned column) const;
     long long   GetInt64(unsigned column) const;
 
