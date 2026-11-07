@@ -23,7 +23,7 @@ import shutil
 import sys
 from pathlib import Path
 
-BUILD = "20261107e"
+BUILD = "20261107f"
 
 BD5_OLD = (
     "bd5(a){var s,r,q,p,o,n,m,l,k,j,i,h,g,f,e,d=null,c=$.bRD\n"
@@ -99,7 +99,8 @@ INSEC_OLD = (
 )
 INSEC_NEW = (
     "async confirmInsecureConnection(){"
-    "if(window.__rdeskAuto)return;"
+    "if(window.__rdeskAuto){console.log(new Date+\": auto-confirm insecure classic session\");"
+    "return true}"
     "return this.msgbox(\"insecure-connection-nocancel-hasclose\","
     "\"Insecure Connection\",n6),"
     "new Promise(e=>{this._continueInsecureConnection=e})}"
@@ -146,6 +147,25 @@ def patch_versions(path: Path) -> None:
         print(f"  [ok]   {path.name}: 资源版本 -> {BUILD}")
 
 
+def patch_insecure(path: Path) -> bool:
+    """confirmInsecureConnection：__rdeskAuto 时显式返回 true（真"已确认"）。
+    兼容两代：官方原版 / 早一版（裸 return 的旧补丁）。"""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if "if(window.__rdeskAuto){console.log" in text:
+        print(f"  [skip] {path.name}: confirmInsecure 已打好补丁")
+        return True
+    if "if(window.__rdeskAuto)return;" in text:
+        text = text.replace(
+            "if(window.__rdeskAuto)return;",
+            'if(window.__rdeskAuto){console.log(new Date+": auto-confirm insecure classic session");return true}',
+            1,
+        )
+        path.write_text(text, encoding="utf-8")
+        print(f"  [ok]   {path.name}: confirmInsecure 旧补丁 -> return true")
+        return True
+    return replace_once(path, INSEC_OLD, INSEC_NEW, "if(window.__rdeskAuto){console.log")
+
+
 def regzip(path: Path) -> None:
     if not path.is_file():
         return
@@ -173,7 +193,7 @@ def patch_root(root: Path) -> bool:
         ok &= replace_once(index_js, Yr_OLD, Yr_NEW, Yr_NEW)
         ok &= replace_once(index_js, H6_OLD, H6_NEW, H6_NEW)
         ok &= replace_once(index_js, SEC_OLD, SEC_NEW, "await this.handleHash(t.hash)")
-        ok &= replace_once(index_js, INSEC_OLD, INSEC_NEW, "__rdeskAuto)return")
+        ok &= patch_insecure(index_js)
     else:
         print("  [FAIL] 缺少 js/dist/index.js", file=sys.stderr)
         ok = False
