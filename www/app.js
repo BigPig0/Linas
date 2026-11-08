@@ -6728,11 +6728,14 @@ async function renderRdesk(panel) {
         const connect = p.online && !p.busy
           ? '<button data-connect="' + esc(p.id) + '">远程控制</button>'
           : '<span class="muted">' + (p.busy ? '远控进行中' : '离线') + '</span>';
+        const ownerCell = '<td><input data-owner-id="' + esc(p.id) +
+          '" value="' + esc(p.owner || '') + '" placeholder="未绑定" ' +
+          'style="width:110px" title="绑定 Linas 用户名（绑定后该用户登录即可见可控）"></td>';
         return '<tr><td><code>' + esc(p.id) + '</code></td><td>' + state +
           '</td><td>' + esc(p.ip || '-') + '</td><td>' + esc(last) + '</td><td>' +
-          connect + '</td></tr>';
+          ownerCell + connect + '</td></tr>';
       }).join('')
-    : '<tr><td colspan="5" class="muted">暂无设备注册（客户端填好 ID 服务器并启动后自动出现）</td></tr>';
+    : '<tr><td colspan="6" class="muted">暂无设备注册（客户端填好 ID 服务器并启动后自动出现）</td></tr>';
   const sessionRows = sessions.length
     ? sessions.map(s => {
         const st = s.started ? new Date(s.started * 1000).toLocaleString() : '-';
@@ -6747,7 +6750,7 @@ async function renderRdesk(panel) {
     '<p class="muted">基于 RustDesk 协议（官方客户端直接可用）。设备列表来自信令注册表；' +
     '90 秒内收到过心跳即显示在线。</p>' +
     '<h3>已注册设备</h3>' +
-    '<table><thead><tr><th>设备 ID</th><th>状态</th><th>来源 IP</th><th>最近心跳</th><th>操作</th>' +
+    '<table><thead><tr><th>设备 ID</th><th>状态</th><th>来源 IP</th><th>最近心跳</th><th>归属</th><th>操作</th>' +
     '</tr></thead><tbody>' + rows + '</tbody></table>' +
     '<h3>进行中的远控会话</h3>' +
     '<table><thead><tr><th>被控设备</th><th>主控端</th><th>开始时间</th></tr></thead><tbody>' +
@@ -6769,6 +6772,21 @@ async function renderRdesk(panel) {
     '<p class="muted">外网使用 API 服务器时需在路由器放行 ' + apiPort +
     ' 端口（或经 nginx 反代）；仅用 ID + Key 远控不需要 API 服务器。</p>';
 
+  panel.querySelectorAll('[data-owner-id]').forEach(inp => {
+    inp.onchange = async () => {
+      const id = inp.dataset.ownerId;
+      const owner = inp.value.trim();
+      try {
+        await api('/api/rdesk/owner', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: id, owner: owner }),
+        });
+      } catch (e) {
+        alert('绑定失败：' + e.message);
+      }
+    };
+  });
   panel.querySelectorAll('[data-connect]').forEach(btn => {
     btn.onclick = () => {
       const id = btn.dataset.connect;

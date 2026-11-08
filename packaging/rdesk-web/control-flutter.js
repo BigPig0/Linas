@@ -35,6 +35,46 @@
     set('relay-server', 'wss://' + host + '/ws/relay');
     // 不再调用旧版 window.connect（当前 index.js 是 Flutter 引擎，
     // 旧 setPeerId/YUVCanvas API 已不存在）；由 Flutter 页面自己的 UI 发起连接。
+    // ---- 登录即控：拉取本用户（Linas 账号）的免密凭据并挂到引擎钩子上 ----
+    // 凭据来源：webapi /api/rdesk/credentials（同一 localStorage 的 linas_token）。
+    // 引擎侧补丁（patch-web.py）：
+    //   1) handleHash 有存 hash → 直接免密登录，不再弹密码框；
+    //   2) 用户手动输对密码登录成功 → 回传保存，下次免密；
+    //   3) 密码错误 → 清掉本地缓存，防死循环。
+    var linasToken = '';
+    try { linasToken = localStorage.getItem('linas_token') || ''; } catch (e) {}
+    window.__rdeskCreds = {};
+    window.__rdeskSaveHash = null;
+    if (linasToken) {
+      var pendingCred = null;
+      window.__rdeskSaveHash = function (pid, hashB64, fresh) {
+        if (!pid) {
+          // 登录成功信号：把刚输入的密码 hash 回传服务端（兼容模式无 token 时跳过）
+          if (pendingCred && linasToken) {
+            try {
+              fetch('/api/rdesk/credentials', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'Authorization': 'Bearer ' + linasToken
+                },
+                body: JSON.stringify({ peerId: pendingCred.id, hash: pendingCred.hash })
+              }).catch(function () {});
+            } catch (e) {}
+          }
+          pendingCred = null;
+          return;
+        }
+        pendingCred = fresh ? { id: pid, hash: hashB64 } : null;
+      };
+      try {
+        fetch('/api/rdesk/credentials', {
+          headers: { 'Authorization': 'Bearer ' + linasToken }
+        }).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
+          if (j && j.credentials) window.__rdeskCreds = j.credentials;
+        }).catch(function () {});
+      } catch (e) {}
+    }
     // Flutter 初始化完成后移除页面自带的 loading 层，避免它盖在应用界面之上。
     (function () {
       function hideLoading() {

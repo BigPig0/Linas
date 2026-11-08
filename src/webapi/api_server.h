@@ -263,6 +263,11 @@ private:
     bool RdeskAuthorize(const uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
                         User& out);
     bool EnsureRdeskAbTable();
+    bool EnsureRdeskCredTable();
+    void HandleRdeskCredentials(uvNetPlus::Http::CHttpMsg& msg,
+                                uvNetPlus::Http::CHttpResponse& response);
+    void HandleRdeskOwner(uvNetPlus::Http::CHttpMsg& msg,
+                          uvNetPlus::Http::CHttpResponse& response);
 
     /*================ 媒体：AI 识别结果（外部 AI 通过 API 回写）================*/
     /** /api/ai/{models,media,results,stats} */

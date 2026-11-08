@@ -264,6 +264,16 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         HandleRdeskPeers(response);
         return;
     }
+    // 免密凭据（登录用户私有：网页端自动保存/取用设备密码 hash）
+    if(path == "/api/rdesk/credentials") {
+        HandleRdeskCredentials(msg, response);
+        return;
+    }
+    // 设备归属绑定（仅管理员）
+    if(path == "/api/rdesk/owner" && msg.method == METHOD::POST) {
+        HandleRdeskOwner(msg, response);
+        return;
+    }
 
     // ---- 存储运维：SMART 自检 / 磁盘休眠 / RAID 状态 ----
     if(path.rfind("/api/storage/smart/selftest", 0) == 0
