@@ -177,8 +177,8 @@ void CWsSignaling::AttachHttp(uvNetPlus::WebSocket::CWebSocket& ws,
     }
     if (ctx.remoteIp.empty())
         ctx.remoteIp = "direct";
-    // 浏览器同源中继：与 HandleUpgrade 相同，Origin http(s):// → ws(s)://host/ws/relay。
-    // 子路径部署也适用（请求头 Host 已含对外域名/端口）。
+    // 浏览器同源中继：与 HandleUpgrade 相同，Origin http(s):// → ws(s)://host + 前缀 + /ws/relay。
+    // 子路径部署（nginx /linas/ → 8090）会带 X-Forwarded-Prefix，据此还原完整路径。
     const auto origin = msg.headers.equal_range("Origin");
     if (origin.first != origin.second) {
         std::string base = origin.first->second;
@@ -187,8 +187,17 @@ void CWsSignaling::AttachHttp(uvNetPlus::WebSocket::CWebSocket& ws,
         else if (base.rfind("http://", 0) == 0)
             base = "ws://" + base.substr(7);
         while (!base.empty() && base.back() == '/') base.pop_back();
-        if (base.rfind("ws://", 0) == 0 || base.rfind("wss://", 0) == 0)
-            ctx.webRelayUrl = base + "/ws/relay";
+        if (base.rfind("ws://", 0) == 0 || base.rfind("wss://", 0) == 0) {
+            std::string prefix;
+            const auto fwp = msg.headers.equal_range("X-Forwarded-Prefix");
+            if (fwp.first != fwp.second) {
+                prefix = fwp.first->second;
+                while (!prefix.empty() && prefix.front() == '/') prefix.erase(prefix.begin());
+                while (!prefix.empty() && prefix.back() == '/') prefix.pop_back();
+                if (!prefix.empty()) prefix = "/" + prefix;
+            }
+            ctx.webRelayUrl = base + prefix + "/ws/relay";
+        }
     }
     ctx.upgraded = true;
     LINAS_INFO("[rdesk/ws] HTTP 挂载接入: %s:%u", ctx.remoteIp.c_str(), ctx.remotePort);

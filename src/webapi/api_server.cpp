@@ -1882,6 +1882,7 @@ void CApiServer::StartWebServer() {
         std::string path = msg.path;
         const size_t qpos = path.find('?');
         if (qpos != std::string::npos) path.resize(qpos);
+        LINAS_DEBUG("WS upgrade 分派: path=%s", path.c_str());
         if (path == "/ws/id" || path == "/ws/relay") {
             if(auto* rdesk = dynamic_cast<rdesk::CRdeskServer*>(m_app->FindModule("rdesk"))) {
                 if (path == "/ws/id") {
