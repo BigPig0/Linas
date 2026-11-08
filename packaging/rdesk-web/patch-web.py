@@ -303,9 +303,11 @@ def ensure_layout(root: Path) -> Path:
     shell.write_text(shell_html.replace("__BUILD__", BUILD), encoding="utf-8")
     shutil.copy2(here / "console.js", root / "console.js")
     shutil.copy2(here / "control-flutter.js", root / "control.js")  # 引擎引导脚本
-    # 官方引擎页引用的 firebase（无外外呼叫占位实现），缺失时引擎启动报错
+    # 官方引擎页引用的 firebase（无外呼占位实现），缺失时引擎启动报错
     for src, dst in (("firebase-app.stub.js", "firebase-app.js"),
-                     ("firebase-analytics.stub.js", "firebase-analytics.js")):
+                     ("firebase-analytics.stub.js", "firebase-analytics.js"),
+                     ("firebase-app.stub.js", "libs/firebase-app.js"),
+                     ("firebase-analytics.stub.js", "libs/firebase-analytics.js")):
         if (here / src).is_file():
             shutil.copy2(here / src, root / dst)
     print(f"  [ok]   index.html: Linas 控制台壳页")
