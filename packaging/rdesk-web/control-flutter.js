@@ -61,8 +61,8 @@
           // 登录成功信号：把刚输入的密码 hash 回传服务端（兼容模式无 token 时跳过）
           if (pendingCred && linasToken) {
             try {
-              fetch('/api/rdesk/credentials', {
-                method: 'POST',
+          fetch(prefix + '/api/rdesk/credentials', {
+            method: 'POST',
                 headers: {
                   'Content-Type': 'application/json',
                   'Authorization': 'Bearer ' + linasToken
@@ -77,7 +77,7 @@
         pendingCred = fresh ? { id: pid, hash: hashB64 } : null;
       };
       try {
-        fetch('/api/rdesk/credentials', {
+        fetch(prefix + '/api/rdesk/credentials', {
           headers: { 'Authorization': 'Bearer ' + linasToken }
         }).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
           if (j && j.credentials) window.__rdeskCreds = j.credentials;
