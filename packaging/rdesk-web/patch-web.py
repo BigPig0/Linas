@@ -23,7 +23,7 @@ import shutil
 import sys
 from pathlib import Path
 
-BUILD = "20261108j"
+BUILD = "20261108k"
 
 BD5_OLD = (
     "bd5(a){var s,r,q,p,o,n,m,l,k,j,i,h,g,f,e,d=null,c=$.bRD\n"
@@ -367,12 +367,15 @@ def patch_engine_page(engine: Path) -> None:
     text = text.replace("local-assets = Y\napp-name = Linas` (or", "local-assets = Y` (or", 1)
     text = text.replace("<title>RustDesk</title>", "<title>远程桌面</title>")
     text = text.replace('content="RustDesk"', 'content="远程桌面"')
+    # CSP meta：放行 data: 的 WebCodecs 探测样本（无此会永远掉进 wasm ffmpeg 软解）
+    if "media-src 'self' blob:''" not in text and "media-src 'self' blob: data:" not in text:
+        text = text.replace("media-src 'self' blob:;", "media-src 'self' blob: data:;", 1)
     # 官方白标机制：custom-config 增加 app-name → 引擎所有 app-name 判断进入自定义模式
     if "app-name = Linas" not in text:
         text = text.replace("local-assets = Y", "local-assets = Y\napp-name = Linas", 1)
     if text != old:
         engine.write_text(text, encoding="utf-8")
-        print("  [ok]   remote.html: 标题/app-name 白标")
+        print("  [ok]   remote.html: 标题/app-name/CSP 白标")
     if CSP_OLD in text:
         engine.write_text(text.replace(CSP_OLD, CSP_NEW, 1), encoding="utf-8")
         print("  [ok]   remote.html: connect-src 放行 data:/blob:")

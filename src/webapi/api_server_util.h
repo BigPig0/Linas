@@ -129,12 +129,12 @@ inline const char* ContentSecurityPolicy(bool webClient = false) {
         return "default-src 'self'; "
                "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob:; "
                "worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; "
-               "img-src 'self' data: blob:; media-src 'self' blob:; "
+               "img-src 'self' data: blob:; media-src 'self' blob: data:; "
                "connect-src 'self' ws: wss: data: blob:; font-src 'self' data:; "
                "frame-src 'self'; child-src 'self' blob:; object-src 'none'; "
                "base-uri 'self'; form-action 'self'; frame-ancestors 'self'";
     return "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-           "img-src 'self' data: blob:; media-src 'self' blob:; "
+           "img-src 'self' data: blob:; media-src 'self' blob: data:; "
            "connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; "
            "form-action 'self'; frame-ancestors 'none'";
 }
