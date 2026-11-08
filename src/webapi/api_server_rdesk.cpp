@@ -22,6 +22,7 @@
 #include "database.h"
 #include "i_http.h"
 #include "log.h"
+#include "rdesk_server.h"
 
 namespace linas {
 
@@ -85,14 +86,26 @@ std::string ReadServerKey(const std::string& keyFile) {
 
 } // namespace
 
+/**
+ * rdesk 数据连接：rdesk 模块同进程（linas-web 内嵌形态）时直接复用其连接，
+ * 避免两个 sqlite 连接写同一文件；独立运行 webapi 时回落到自己的 m_rdeskDb。
+ */
+CDatabase* CApiServer::RdeskDb() {
+    if(auto* rdesk = dynamic_cast<rdesk::CRdeskServer*>(m_app->FindModule("rdesk")))
+        return rdesk->Db().IsOpen() ? &rdesk->Db() : nullptr;
+    if(!m_rdeskDb.IsOpen()
+       && !m_rdeskDb.Open(CApplication::DatabaseConfig()))
+        return nullptr;
+    return &m_rdeskDb;
+}
+
 bool CApiServer::EnsureRdeskAbTable() {
-    if(!m_rdeskDb.IsOpen()) {
-        if(!m_rdeskDb.Open(CApplication::DatabaseConfig())) {
-            LINAS_WARN("[rdesk-api] 数据库不可用，地址簿同步禁用");
-            return false;
-        }
+    CDatabase* db = RdeskDb();
+    if(db == nullptr) {
+        LINAS_WARN("[rdesk-api] 数据库不可用，地址簿同步禁用");
+        return false;
     }
-    return m_rdeskDb.Execute(
+    return db->Execute(
         "CREATE TABLE IF NOT EXISTS rdesk_ab ("
         "username varchar(255) primary key not null,"
         "data text not null,"
@@ -225,11 +238,12 @@ void CApiServer::HandleRdeskApi(uvNetPlus::Http::CHttpMsg& msg, const std::strin
     if(path == "/api/heartbeat") {
         const std::string id = JsonString(msg.content, "id");
         const std::string uuid = JsonString(msg.content, "uuid");
-        if(!id.empty() && !uuid.empty() && m_rdeskDb.IsOpen()) {
+        CDatabase* db = RdeskDb();
+        if(!id.empty() && !uuid.empty() && db != nullptr) {
             const long long now = static_cast<long long>(std::time(nullptr));
-            m_rdeskDb.Execute("UPDATE rdesk_peer SET last_seen = " + std::to_string(now) +
-                              " WHERE id = " + SqlStr(id) + " AND last_seen < " +
-                              std::to_string(now - 25));
+            db->Execute("UPDATE rdesk_peer SET last_seen = " + std::to_string(now) +
+                        " WHERE id = " + SqlStr(id) + " AND last_seen < " +
+                        std::to_string(now - 25));
         }
         cJSON* root = cJSON_CreateObject();
         SendRdeskJson(response, root);
@@ -246,9 +260,10 @@ void CApiServer::HandleRdeskApi(uvNetPlus::Http::CHttpMsg& msg, const std::strin
         }
         if(msg.method == METHOD::GET) {
             cJSON* root = nullptr;
-            if(m_rdeskDb.IsOpen()) {
-                auto result = m_rdeskDb.Query("SELECT data FROM rdesk_ab WHERE username = " +
-                                              SqlStr(user.name));
+            CDatabase* db = RdeskDb();
+            if(db != nullptr) {
+                auto result = db->Query("SELECT data FROM rdesk_ab WHERE username = " +
+                                        SqlStr(user.name));
                 if(result != nullptr && result->Next()) {
                     root = cJSON_CreateObject();
                     cJSON_AddStringToObject(root, "data", result->GetString(1).c_str());
@@ -267,16 +282,17 @@ void CApiServer::HandleRdeskApi(uvNetPlus::Http::CHttpMsg& msg, const std::strin
                 SendRdeskError(response, 400, "data required");
                 return;
             }
-            if(!m_rdeskDb.IsOpen() || !EnsureRdeskAbTable()) {
+            CDatabase* db = RdeskDb();
+            if(db == nullptr || !EnsureRdeskAbTable()) {
                 SendRdeskError(response, 503, "database unavailable");
                 return;
             }
             const long long now = static_cast<long long>(std::time(nullptr));
             // sqlite/mysql 通用写法：先删后插（地址簿仅本进程写）
-            m_rdeskDb.Execute("DELETE FROM rdesk_ab WHERE username = " + SqlStr(user.name));
-            if(!m_rdeskDb.Execute("INSERT INTO rdesk_ab (username, data, updated_at) VALUES (" +
-                                  SqlStr(user.name) + ", " + SqlStr(data) + ", " +
-                                  std::to_string(now) + ")")) {
+            db->Execute("DELETE FROM rdesk_ab WHERE username = " + SqlStr(user.name));
+            if(!db->Execute("INSERT INTO rdesk_ab (username, data, updated_at) VALUES (" +
+                            SqlStr(user.name) + ", " + SqlStr(data) + ", " +
+                            std::to_string(now) + ")")) {
                 SendRdeskError(response, 500, "write failed");
                 return;
             }
@@ -326,11 +342,12 @@ void CApiServer::HandleRdeskApi(uvNetPlus::Http::CHttpMsg& msg, const std::strin
 void CApiServer::HandleRdeskPeers(uvNetPlus::Http::CHttpResponse& response) {
     cJSON* root = cJSON_CreateObject();
 
-    // 活动中继会话（linas-rdesk 周期落库的快照，5s 粒度）
+    // 活动中继会话（rdesk 模块周期落库的快照，5s 粒度）
+    CDatabase* rdeskDb = RdeskDb();
     std::set<std::string> busyIds;  // 正被远控的设备 ID
     cJSON* sessions = cJSON_CreateArray();
-    if(m_rdeskDb.IsOpen()) {
-        auto result = m_rdeskDb.Query(
+    if(rdeskDb != nullptr) {
+        auto result = rdeskDb->Query(
             "SELECT peer_id, requester, started FROM rdesk_session ORDER BY started");
         if(result != nullptr) {
             while(result->Next()) {
@@ -347,8 +364,8 @@ void CApiServer::HandleRdeskPeers(uvNetPlus::Http::CHttpResponse& response) {
     cJSON_AddItemToObject(root, "sessions", sessions);
 
     cJSON* peers = cJSON_CreateArray();
-    if(m_rdeskDb.IsOpen()) {
-        auto result = m_rdeskDb.Query(
+    if(rdeskDb != nullptr) {
+        auto result = rdeskDb->Query(
             "SELECT id, info, last_seen FROM rdesk_peer ORDER BY id");
         if(result != nullptr) {
             const long long now = static_cast<long long>(std::time(nullptr));

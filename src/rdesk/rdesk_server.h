@@ -44,6 +44,8 @@ public:
 
     uint16_t Port() const { return m_port; }
     const RdeskKeyPair& KeyPair() const { return m_key; }
+    /** 共享数据库连接（webapi 同进程内嵌时复用，避免双连接写同一 sqlite）。 */
+    linas::CDatabase& Db() { return m_db; }
 
 private:
     bool CheckPortsFree() const;

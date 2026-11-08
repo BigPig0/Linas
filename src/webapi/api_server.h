@@ -387,6 +387,8 @@ private:
     /** RustDesk 客户端 API（独立端口，默认 21114；登录/地址簿） */
     std::shared_ptr<uvNetPlus::Http::CHttpServer> m_rdeskServer;
     CDatabase                                    m_rdeskDb;   // rdesk_peer / rdesk_ab（共享 sqlite）
+    /** rdesk 数据连接：rdesk 模块同进程时复用其连接（单连接），否则回落 m_rdeskDb。 */
+    CDatabase* RdeskDb();
     CMetadataStore                               m_store;
     /** 数据库健康缓存（每日维护/手动检查更新；health 只读缓存） */
     struct DbHealth {

@@ -20,4 +20,5 @@ target_link_libraries(linas_webapi PUBLIC
     linas_media linas_video
     linas_backup
     linas_share
-    linas_mount)
+    linas_mount
+    linas_rdesk)
