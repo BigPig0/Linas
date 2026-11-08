@@ -26,14 +26,16 @@
     // 管理页通常只传 wss://host，这里必须补成同源信令路径，否则会连到根路径。
     function wsUrl(v, suffix) {
       v = (v || '').trim();
-      if (!v) v = wsProto + '://' + host + prefix;
+      // 无 server 参数：兜底 = 同源 + 部署前缀 + 尾段（/linas/ws/id）
+      if (!v) return wsProto + '://' + host + prefix + suffix;
       if (/^wss?:\/\//i.test(v)) {
         v = v.replace(/\/+$/, '');
-        if (!/\/ws\/(id|relay)$/i.test(v)) v += prefix + suffix;
-        return v;
+        if (/\/ws\/(id|relay)$/i.test(v)) return v;
+        // 带路径的 ws(s) 地址假定已含前缀，只补路径；纯 host（旧行为）才补前缀
+        return v + suffix;
       }
-      if (v.indexOf('/') === -1) return wsProto + '://' + v + prefix + suffix;
-      return v;
+      // 纯 host:port 形式（旧式 server 参数）
+      return wsProto + '://' + v + prefix + suffix;
     }
     var server = wsUrl(q.get('server'), '/ws/id');
     set('custom-rendezvous-server', server);
