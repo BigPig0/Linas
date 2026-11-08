@@ -57,6 +57,17 @@
         console.log('[rdesk-web] server key set (from console)');
       }
     })();
+    // ---- 无嫌疑网页 ffmpeg 软解 H265@1080p 内存暴胀(OOM)：默认把解码端限制为
+    // VP8（RustDesk 引擎握手时把 supported_decoding 告诉被控端，被控端配合编码）。
+    // ?codec=auto / h264 / h265 / vp8 / vp9 可覆盖。
+    var codecPref = '';
+    try { codecPref = sessionStorage.getItem('rdeskCodec') || ''; } catch (e) {}
+    if (!codecPref) {
+      var qc = new URLSearchParams(window.location.search).get('codec') || '';
+      codecPref = (['auto', 'vp8', 'vp9', 'h264', 'h265'].indexOf(qc) >= 0) ? qc : 'vp8';
+    }
+    set('override:codec-preference', codecPref);
+    console.log('[rdesk-web] codec-preference:', codecPref);
     if (!key && linasToken) {
       try {
         fetch(prefix + '/api/rdesk/peers', {
