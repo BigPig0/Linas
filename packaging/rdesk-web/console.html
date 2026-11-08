@@ -3,8 +3,9 @@
 <head>
   <meta charset="utf-8" />
   <!-- 控制台壳页：设备列表 + 会话标签；远控画面由同源引擎页 remote.html 内嵌提供。
-       CSP 与服务端响应头一致（shell 无需 wasm/worker，iframe 同源引擎页）。 -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'" />
+       CSP 与服务端响应头一致（shell 无需 wasm/worker，iframe 同源引擎页）。
+       frame-ancestors 不能通过 meta 生效（由响应头承担），script 事件全部 JS 绑定。 -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>远程桌面</title>
   <link rel="icon" type="image/svg+xml" href="favicon.svg?v=8fcccd9a" />
@@ -75,7 +76,7 @@
 </head>
 <body>
   <header>
-    <button id="back" hidden onclick="showDevices()">← 设备列表</button>
+    <button id="back" hidden>← 设备列表</button>
     <h1>远程桌面</h1>
     <span class="spacer"></span>
     <a href="/" target="_blank">返回管理页</a>
