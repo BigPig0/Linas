@@ -46,6 +46,18 @@
     set('relay-server', wsProto + '://' + host + prefix + '/ws/relay');
     // 不再调用旧版 window.connect（当前 index.js 是 Flutter 引擎，
     // 旧 setPeerId/YUVCanvas API 已不存在）；由 Flutter 页面自己的 UI 发起连接。
+    // ---- 服务器 Key 自动补齐：URL 不带 key 参数时从同源 API 拉公钥，
+    // 避免浏览器里残留的旧 key 造成「打洞请求认证失败（Key 不符）」。
+    if (!key && linasToken) {
+      try {
+        fetch(prefix + '/api/rdesk/peers', {
+          headers: { 'Authorization': 'Bearer ' + linasToken }
+        }).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
+          var k = j && j.key ? String(j.key).trim() : '';
+          if (k) { set('key', k); console.log('[rdesk-web] server key auto-set'); }
+        }).catch(function () {});
+      } catch (e) {}
+    }
     // ---- 登录即控：拉取本用户（Linas 账号）的免密凭据并挂到引擎钩子上 ----
     // 凭据来源：webapi /api/rdesk/credentials（同一 localStorage 的 linas_token）。
     // 引擎侧补丁（patch-web.py）：

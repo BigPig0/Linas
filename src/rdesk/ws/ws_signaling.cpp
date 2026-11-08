@@ -320,10 +320,13 @@ void CWsSignaling::HandleWsMsg(WsConn& ctx, std::string_view payload) {
 }
 
 void CWsSignaling::SendToWs(WsConn& ctx, const hbb_RendezvousMessage& msg) {
+    const auto& enc = EncodeMsg(msg);
     if (ctx.ws) {
-        ctx.ws->SendBinary(EncodeMsg(msg));
+        ctx.ws->SendBinary(enc);
+        LINAS_DEBUG("[rdesk/ws] 发送应答 %zu 字节（TCP形态）", enc.size());
     } else if (ctx.httpWs) {
-        ctx.httpWs->SendBinary(EncodeMsg(msg));
+        ctx.httpWs->SendBinary(enc);
+        LINAS_DEBUG("[rdesk/ws] 发送应答 %zu 字节（HTTP挂载）", enc.size());
     }
 }
 
