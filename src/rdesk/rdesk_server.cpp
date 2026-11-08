@@ -95,6 +95,12 @@ bool CreateSessionTable(CDatabase& db) {
         "started integer not null default 0)");
 }
 
+/** v4: 设备归属（Linas 用户名；空 = 未绑定，仅管理员可见可控）。 */
+bool AddPeerOwner(CDatabase& db) {
+    return db.Execute(
+        "ALTER TABLE rdesk_peer ADD COLUMN owner varchar(255) not null default '';");
+}
+
 } // namespace
 
 bool CRdeskServer::Init(CApplication& app) {
@@ -160,7 +166,8 @@ bool CRdeskServer::Init(CApplication& app) {
     if (!CSchema::Migrate(m_db, "rdesk",
                           {[](CDatabase& d) { return CreatePeerTable(d); },
                            [](CDatabase& d) { return AddPeerLastSeen(d); },
-                           [](CDatabase& d) { return CreateSessionTable(d); }}, err)) {
+                           [](CDatabase& d) { return CreateSessionTable(d); },
+                           [](CDatabase& d) { return AddPeerOwner(d); }}, err)) {
         LINAS_ERROR("[rdesk] schema 迁移失败: %s", err.c_str());
         return false;
     }

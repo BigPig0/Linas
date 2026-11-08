@@ -99,6 +99,100 @@ CDatabase* CApiServer::RdeskDb() {
     return &m_rdeskDb;
 }
 
+/** 免密凭据表（登录用户私有：设备密码 hash，网页端「登录即控」用）。 */
+bool CApiServer::EnsureRdeskCredTable() {
+    CDatabase* db = RdeskDb();
+    if(db == nullptr)
+        return false;
+    return db->Execute(
+        "CREATE TABLE IF NOT EXISTS rdesk_cred ("
+        "username varchar(255) not null,"
+        "peer_id varchar(100) not null,"
+        "hash varchar(128) not null,"
+        "updated_at integer not null default 0,"
+        "primary key (username, peer_id))");
+}
+
+/**
+ * GET  → {"credentials": {peerId: hashB64, ...}}（调用者本人）
+ * POST {peerId, hash} → 保存/覆盖本人对该设备的免密 hash
+ */
+void CApiServer::HandleRdeskCredentials(uvNetPlus::Http::CHttpMsg& msg,
+                                        uvNetPlus::Http::CHttpResponse& response) {
+    CDatabase* db = RdeskDb();
+    if(db == nullptr || !EnsureRdeskCredTable()) {
+        SendRdeskError(response, 503, "database unavailable");
+        return;
+    }
+    if(msg.method == uvNetPlus::Http::METHOD::GET) {
+        auto result = db->Query("SELECT peer_id, hash FROM rdesk_cred WHERE username = "
+                                + SqlStr(m_currentUser) + " ORDER BY peer_id");
+        cJSON* creds = cJSON_CreateObject();
+        if(result != nullptr) {
+            while(result->Next())
+                cJSON_AddStringToObject(creds, result->GetString(1).c_str(),
+                                        result->GetString(2).c_str());
+        }
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddItemToObject(root, "credentials", creds);
+        SendRdeskJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+    if(msg.method == uvNetPlus::Http::METHOD::POST) {
+        const std::string peerId = JsonString(msg.content, "peerId");
+        const std::string hash = JsonString(msg.content, "hash");
+        if(peerId.empty() || hash.empty() || hash.size() > 128) {
+            SendRdeskError(response, 400, "peerId/hash required");
+            return;
+        }
+        const long long now = static_cast<long long>(std::time(nullptr));
+        db->Execute("DELETE FROM rdesk_cred WHERE username = " + SqlStr(m_currentUser)
+                    + " AND peer_id = " + SqlStr(peerId));
+        if(!db->Execute("INSERT INTO rdesk_cred (username, peer_id, hash, updated_at) VALUES ("
+                        + SqlStr(m_currentUser) + ", " + SqlStr(peerId) + ", "
+                        + SqlStr(hash) + ", " + std::to_string(now) + ")")) {
+            SendRdeskError(response, 500, "write failed");
+            return;
+        }
+        cJSON* root = cJSON_CreateNull();
+        SendRdeskJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+    SendRdeskError(response, 405, "method not allowed");
+}
+
+/** POST {id, owner}：绑定/解除设备归属（仅管理员；owner 空 = 解除绑定）。 */
+void CApiServer::HandleRdeskOwner(uvNetPlus::Http::CHttpMsg& msg,
+                                  uvNetPlus::Http::CHttpResponse& response) {
+    if(!m_currentAdmin) {
+        SendError(response, 403, "仅管理员可绑定设备归属");
+        return;
+    }
+    CDatabase* db = RdeskDb();
+    if(db == nullptr) {
+        SendRdeskError(response, 503, "database unavailable");
+        return;
+    }
+    const std::string id = JsonString(msg.content, "id");
+    std::string owner = JsonString(msg.content, "owner");
+    if(id.empty()) {
+        SendRdeskError(response, 400, "id required");
+        return;
+    }
+    if(owner.size() > 255) owner.resize(255);
+    if(!db->Execute("UPDATE rdesk_peer SET owner = " + SqlStr(owner)
+                    + " WHERE id = " + SqlStr(id))) {
+        SendRdeskError(response, 500, "write failed");
+        return;
+    }
+    AuditAdmin("rdesk.owner", id, true, owner.empty() ? "解除归属" : "归属 → " + owner);
+    cJSON* root = cJSON_CreateNull();
+    SendJson(response, root);
+    cJSON_Delete(root);
+}
+
 bool CApiServer::EnsureRdeskAbTable() {
     CDatabase* db = RdeskDb();
     if(db == nullptr) {
@@ -120,6 +214,8 @@ void CApiServer::StartRdeskApi() {
     }
     if(!EnsureRdeskAbTable())
         LINAS_WARN("[rdesk-api] 地址簿表初始化失败（登录/在线心跳仍可用）");
+    if(!EnsureRdeskCredTable())
+        LINAS_WARN("[rdesk-api] 免密凭据表初始化失败（网页端登录即控不可用）");
 
     m_rdeskServer = m_app->Net()->CreateHttpServer();
     if(!m_rdeskServer) {
@@ -366,13 +462,14 @@ void CApiServer::HandleRdeskPeers(uvNetPlus::Http::CHttpResponse& response) {
     cJSON* peers = cJSON_CreateArray();
     if(rdeskDb != nullptr) {
         auto result = rdeskDb->Query(
-            "SELECT id, info, last_seen FROM rdesk_peer ORDER BY id");
+            "SELECT id, info, last_seen, owner FROM rdesk_peer ORDER BY id");
         if(result != nullptr) {
             const long long now = static_cast<long long>(std::time(nullptr));
             while(result->Next()) {
                 const std::string id = result->GetString(1);
                 const std::string info = result->GetString(2);
                 const long long lastSeen = result->GetInt64(3);
+                const std::string owner = result->GetString(4);
 
                 std::string ip;
                 cJSON* infoJson = cJSON_Parse(info.c_str());
@@ -391,6 +488,7 @@ void CApiServer::HandleRdeskPeers(uvNetPlus::Http::CHttpResponse& response) {
                 // 而发 register_pk（~60s），取足够宽的窗口避免误报离线。
                 cJSON_AddBoolToObject(node, "online", lastSeen > 0 && now - lastSeen <= 90);
                 cJSON_AddBoolToObject(node, "busy", busyIds.count(id) != 0);
+                cJSON_AddStringToObject(node, "owner", owner.c_str());
                 cJSON_AddItemToArray(peers, node);
             }
         }

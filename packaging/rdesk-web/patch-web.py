@@ -23,7 +23,7 @@ import shutil
 import sys
 from pathlib import Path
 
-BUILD = "20261107h"
+BUILD = "20261108a"
 
 BD5_OLD = (
     "bd5(a){var s,r,q,p,o,n,m,l,k,j,i,h,g,f,e,d=null,c=$.bRD\n"
@@ -201,6 +201,67 @@ def patch_insecure(path: Path) -> bool:
     return replace_once(path, INSEC_OLD, INSEC_NEW, "if(window.__rdeskAuto){console.log")
 
 
+# 「登录即控」：control.js 挂 window.__rdeskCreds（本用户免密 hash 表）与
+# window.__rdeskSaveHash（登录成功回传钩子），引擎侧四处接线（各自幂等）：
+#   1) handleHash 优先用已存 hash → 不弹密码框；
+#   2) 手输密码登录 → 捕获 salt-hash 交给钩子（成功后由 control.js 回传服务端）；
+#   3) 密码错误（fs=要求密码 / _s=重输）→ 删本地缓存，防错误 hash 死循环；
+#   4) 登录成功路径（peer_info 到达）→ 触发回传。
+AUTO_INJECT_OLD = "async handleHash(e){this._hash=e;let i=this._password;"
+AUTO_INJECT_NEW = (
+    "async handleHash(e){this._hash=e;let i=this._password;"
+    'if((!i||i.length===0)&&window.__rdeskCreds&&window.__rdeskCreds[this._id]){'
+    "try{i=e0(window.__rdeskCreds[this._id])}catch(_e){i=void 0}"
+    'if(i&&i.length>0)this._passwordSource={type:"Undefined"};}'
+)
+AUTO_CAPTURE_OLD = "this._remember=a;this._password=t;let o="
+AUTO_CAPTURE_NEW = (
+    "this._remember=a;this._password=t;"
+    "try{window.__rdeskSaveHash&&window.__rdeskSaveHash(this._id,"
+    't==null?void 0:q6(t),typeof n=="string"&&n.length>0)}catch(_e){}let o='
+)
+AUTO_ERR_PWD_OLD = (
+    'if(n==fs)return this._password=void 0,this.msgbox("input-password",'
+    '"Password Required","",""),!0;'
+)
+AUTO_ERR_PWD_NEW = (
+    "if(n==fs)return this._password=void 0,"
+    "window.__rdeskCreds&&delete window.__rdeskCreds[this._id],"
+    'this.msgbox("input-password","Password Required","",""),!0;'
+)
+AUTO_ERR_REP_OLD = (
+    'if(n==_s)return this._password=void 0,this.msgbox("re-input-password",n,'
+    '"Do you want to enter again?"),!0;'
+)
+AUTO_ERR_REP_NEW = (
+    "if(n==_s)return this._password=void 0,"
+    "window.__rdeskCreds&&delete window.__rdeskCreds[this._id],"
+    'this.msgbox("re-input-password",n,"Do you want to enter again?"),!0;'
+)
+AUTO_SUCCESS_OLD = (
+    "else e.peer_info&&(this._firstFrame=!1,this.handlePeerInfo(e.peer_info));return!0"
+)
+AUTO_SUCCESS_NEW = (
+    "else e.peer_info&&(this._firstFrame=!1,this.handlePeerInfo(e.peer_info));"
+    "try{window.__rdeskSaveHash&&window.__rdeskSaveHash(null)}catch(_e){}return!0"
+)
+
+
+def patch_autologin(path: Path) -> bool:
+    ok = True
+    ok &= replace_once(path, AUTO_INJECT_OLD, AUTO_INJECT_NEW,
+                       'window.__rdeskCreds&&window.__rdeskCreds[this._id]')
+    ok &= replace_once(path, AUTO_CAPTURE_OLD, AUTO_CAPTURE_NEW,
+                       "window.__rdeskSaveHash&&window.__rdeskSaveHash(this._id")
+    ok &= replace_once(path, AUTO_ERR_PWD_OLD, AUTO_ERR_PWD_NEW,
+                       'delete window.__rdeskCreds[this._id],this.msgbox("input-password')
+    ok &= replace_once(path, AUTO_ERR_REP_OLD, AUTO_ERR_REP_NEW,
+                       "delete window.__rdeskCreds[this._id],this.msgbox(\"re-input")
+    ok &= replace_once(path, AUTO_SUCCESS_OLD, AUTO_SUCCESS_NEW,
+                       "window.__rdeskSaveHash&&window.__rdeskSaveHash(null)")
+    return ok
+
+
 def regzip(path: Path) -> None:
     if not path.is_file():
         return
@@ -234,6 +295,7 @@ def patch_root(root: Path) -> bool:
         ok &= replace_once(index_js, HASH_OPT_OLD, HASH_OPT_NEW, HASH_OPT_NEW)
         ok &= replace_once(index_js, HASH_AB_OLD, HASH_AB_NEW, HASH_AB_NEW)
         ok &= replace_once(index_js, LOGIN_OPT_OLD, LOGIN_OPT_NEW, LOGIN_OPT_NEW)
+        ok &= patch_autologin(index_js)
     else:
         print("  [FAIL] 缺少 js/dist/index.js", file=sys.stderr)
         ok = False
