@@ -75,10 +75,29 @@
     if (document.body.classList.contains('in-session')) return;
     api('/api/rdesk/peers').then(function (data) {
       showError('');
+      // 服务器公钥同步给引擎 iframe：console 与 remote 同源同 tab，sessionStorage 共享，
+      // control.js 在引擎启动前同步读取（见 control.js），杜绝异步竞态。
+      try {
+        if (data.key) sessionStorage.setItem('rdeskKey', data.key);
+      } catch (e) {}
       renderDevices(data);
     }).catch(function (e) {
       showError('设备列表获取失败：' + e.message);
     });
+  }
+
+  /** 等 key 元信息就位（首次加载 /api 响应），最长 ~1.5s 后放行。 */
+  function requestKeyReady() {
+    if (typeof window.__rdeskKeyReady === 'undefined') {
+      window.__rdeskKeyReady = api('/api/rdesk/peers').then(function (d) {
+        try { if (d.key) sessionStorage.setItem('rdeskKey', d.key); } catch (e) {}
+        return d.key || '';
+      }).catch(function () { return ''; });
+    }
+    return Promise.race([
+      window.__rdeskKeyReady,
+      new Promise(function (res) { setTimeout(res, 1500); })
+    ]);
   }
 
   /* ---- 会话标签 ---- */
@@ -91,6 +110,13 @@
   }
 
   function openSession(id) {
+    if (!id) return;
+    if (tabs[id]) { activate(id); return; }
+    // 引擎连接前必须让 sessionStorage['rdeskKey'] 就位（引擎注册时校验服务器公钥）
+    requestKeyReady().then(function () { realOpenSession(id); });
+  }
+
+  function realOpenSession(id) {
     if (!id) return;
     if (tabs[id]) { activate(id); return; }
     var li = document.createElement('span');
