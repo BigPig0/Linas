@@ -14,6 +14,7 @@
 #include <cctype>
 #include <ctime>
 #include <fstream>
+#include <set>
 
 #include "api_server_util.h"
 #include "application.h"
@@ -325,6 +326,26 @@ void CApiServer::HandleRdeskApi(uvNetPlus::Http::CHttpMsg& msg, const std::strin
 void CApiServer::HandleRdeskPeers(uvNetPlus::Http::CHttpResponse& response) {
     cJSON* root = cJSON_CreateObject();
 
+    // 活动中继会话（linas-rdesk 周期落库的快照，5s 粒度）
+    std::set<std::string> busyIds;  // 正被远控的设备 ID
+    cJSON* sessions = cJSON_CreateArray();
+    if(m_rdeskDb.IsOpen()) {
+        auto result = m_rdeskDb.Query(
+            "SELECT peer_id, requester, started FROM rdesk_session ORDER BY started");
+        if(result != nullptr) {
+            while(result->Next()) {
+                cJSON* node = cJSON_CreateObject();
+                cJSON_AddStringToObject(node, "peerId", result->GetString(1).c_str());
+                cJSON_AddStringToObject(node, "requester", result->GetString(2).c_str());
+                cJSON_AddNumberToObject(node, "started",
+                                        static_cast<double>(result->GetInt64(3)));
+                busyIds.insert(result->GetString(1));
+                cJSON_AddItemToArray(sessions, node);
+            }
+        }
+    }
+    cJSON_AddItemToObject(root, "sessions", sessions);
+
     cJSON* peers = cJSON_CreateArray();
     if(m_rdeskDb.IsOpen()) {
         auto result = m_rdeskDb.Query(
@@ -352,6 +373,7 @@ void CApiServer::HandleRdeskPeers(uvNetPlus::Http::CHttpResponse& response) {
                 // 90s 窗口：客户端心跳可能是 register_peer（~12s），也可能因 key 未确认
                 // 而发 register_pk（~60s），取足够宽的窗口避免误报离线。
                 cJSON_AddBoolToObject(node, "online", lastSeen > 0 && now - lastSeen <= 90);
+                cJSON_AddBoolToObject(node, "busy", busyIds.count(id) != 0);
                 cJSON_AddItemToArray(peers, node);
             }
         }

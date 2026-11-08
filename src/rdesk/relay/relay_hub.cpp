@@ -35,6 +35,8 @@ CRelayHub::AttachResult CRelayHub::Attach(const std::string& uuid, Side side, En
             s.peer = std::move(ep);
             s.req = std::move(otherEp);
         }
+        s.started = std::time(nullptr);
+        s.peerId = s.peer.id.empty() ? s.req.id : s.peer.id;
         m_sessions.emplace(uuid, std::move(s));
         LINAS_INFO("[rdesk/relay] 会话配对: %s（%s ↔ %s）", uuid.c_str(),
                    m_sessions[uuid].req.desc.c_str(), m_sessions[uuid].peer.desc.c_str());
@@ -62,6 +64,8 @@ CRelayHub::AttachResult CRelayHub::Attach(const std::string& uuid, Side side, En
             s.peer = std::move(firstEp);
             s.req = std::move(ep);
         }
+        s.started = std::time(nullptr);
+        s.peerId = s.peer.id.empty() ? s.req.id : s.peer.id;
         m_sessions.emplace(uuid, std::move(s));
         LINAS_WARN("[rdesk/relay] 同侧接入自动配对: %s（%s ↔ %s，新端点 side=%d）",
                    uuid.c_str(), m_sessions[uuid].req.desc.c_str(),

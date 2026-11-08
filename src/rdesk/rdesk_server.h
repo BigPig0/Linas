@@ -1,5 +1,6 @@
 #pragma once
 
+#include <map>
 #include <memory>
 #include <string>
 
@@ -46,6 +47,9 @@ public:
 
 private:
     bool CheckPortsFree() const;
+    void SyncSessions();
+    void WriteAudit(const std::string& action, const std::string& target,
+                    const std::string& detail);
 
     CApplication* m_app = nullptr;
     CDatabase     m_db;
@@ -62,6 +66,8 @@ private:
     std::unique_ptr<CWsSignaling>      m_wsSig;      // 21118 WS 信令（P5）
     std::unique_ptr<CWsRelay>          m_wsRelay;    // 21119 WS 中继（P5）
     uint64_t                           m_sweepTask = 0;  // hub 周期清理任务 id
+    uint64_t                           m_sessionSyncTask = 0;  // 会话状态落库任务 id
+    std::map<std::string, std::string> m_knownSessions;  // uuid → 被控端 ID（审计差分用）
     std::shared_ptr<uvNetPlus::CUdpServer>    m_udp;
     std::shared_ptr<uvNetPlus::CTcpServer>    m_sigServer;   // 21116
     std::shared_ptr<uvNetPlus::CTcpServer>    m_natServer;   // 21115
