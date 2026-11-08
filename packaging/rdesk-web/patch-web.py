@@ -23,7 +23,7 @@ import shutil
 import sys
 from pathlib import Path
 
-BUILD = "20261108b"
+BUILD = "20261108c"
 
 BD5_OLD = (
     "bd5(a){var s,r,q,p,o,n,m,l,k,j,i,h,g,f,e,d=null,c=$.bRD\n"

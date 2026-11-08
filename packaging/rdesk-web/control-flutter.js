@@ -4,6 +4,13 @@
     var host = window.location.host;
     // 协议自适应：https 页面走 wss，http（局域网明文口）走 ws，避免混合内容被拦。
     var wsProto = window.location.protocol === 'https:' ? 'wss' : 'ws';
+    // 子路径部署自适应：页面形如 <prefix>/rdesk-web/remote.html 时，
+    // 信令/中继挂在同一前缀下（<prefix>/ws/id / /ws/relay）。
+    var prefix = (function () {
+      var p = window.location.pathname.replace(/\/+$/, '');
+      var i = p.indexOf('/rdesk-web');
+      return i > 0 ? p.slice(0, i) : '';
+    })();
     var id = q.get('id') || '';
     var key = q.get('key') || '';
     var api = q.get('api') || window.location.origin;
@@ -19,13 +26,13 @@
     // 管理页通常只传 wss://host，这里必须补成同源信令路径，否则会连到根路径。
     function wsUrl(v, suffix) {
       v = (v || '').trim();
-      if (!v) v = wsProto + '://' + host;
+      if (!v) v = wsProto + '://' + host + prefix;
       if (/^wss?:\/\//i.test(v)) {
         v = v.replace(/\/+$/, '');
-        if (!/\/ws\/(id|relay)$/i.test(v)) v += suffix;
+        if (!/\/ws\/(id|relay)$/i.test(v)) v += prefix + suffix;
         return v;
       }
-      if (v.indexOf('/') === -1) return wsProto + '://' + v + suffix;
+      if (v.indexOf('/') === -1) return wsProto + '://' + v + prefix + suffix;
       return v;
     }
     var server = wsUrl(q.get('server'), '/ws/id');
@@ -33,8 +40,8 @@
     set('key', key);
     set('id', id);
     set('api-server', api);
-    // 网页端中继必须走同源 WSS（/ws/relay），不能填 native 的 host:21117。
-    set('relay-server', wsProto + '://' + host + '/ws/relay');
+    // 网页端中继必须走同源（子路径部署时带前缀），不能填 native 的 host:21117。
+    set('relay-server', wsProto + '://' + host + prefix + '/ws/relay');
     // 不再调用旧版 window.connect（当前 index.js 是 Flutter 引擎，
     // 旧 setPeerId/YUVCanvas API 已不存在）；由 Flutter 页面自己的 UI 发起连接。
     // ---- 登录即控：拉取本用户（Linas 账号）的免密凭据并挂到引擎钩子上 ----

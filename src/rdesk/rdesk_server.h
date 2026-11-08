@@ -47,6 +47,9 @@ public:
     const RdeskKeyPair& KeyPair() const { return m_key; }
     /** 共享数据库连接（webapi 同进程内嵌时复用，避免双连接写同一 sqlite）。 */
     linas::CDatabase& Db() { return m_db; }
+    /** WS 接入点：主 HTTP 端口挂载 /ws/id、/ws/relay 用（独立端口之外的第二形态）。 */
+    CWsSignaling* WsSig() { return m_wsSig.get(); }
+    CWsRelay*     WsRelay() { return m_wsRelay.get(); }
 
 private:
     bool CheckPortsFree() const;
