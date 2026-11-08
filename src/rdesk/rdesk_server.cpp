@@ -12,6 +12,7 @@
 
 #include "config.h"
 #include "log.h"
+#include "notify.h"
 #include "schema.h"
 #include "sql.h"
 
@@ -106,6 +107,7 @@ bool CRdeskServer::Init(CApplication& app) {
         CConfig::GetInt("RDesk", "relayPort", 21117));
     m_keyFile = AbsPath(CConfig::Get("RDesk", "keyFile", "./data/rdesk/id_ed25519"));
     m_relayServer = CConfig::Get("RDesk", "relayServer", "");
+    m_notifySession = CConfig::GetInt("RDesk", "notifySession", 1) != 0;
     if (m_relayServer.empty()) {
         m_relayServer = "127.0.0.1:" + std::to_string(m_relayPort);
     }
@@ -190,6 +192,16 @@ std::string SqlEscape(const std::string& v) {
     return out;
 }
 
+void CRdeskServer::NotifySession(bool open, const std::string& peerId,
+                                 const std::string& requester) {
+    if(!m_notifySession) return;
+    CNotifier::Instance().Notify(
+        "远程桌面",
+        open ? "设备 " + peerId + " 开始被远控（主控端 " + requester + "）"
+             : "设备 " + peerId + " 的远控会话已结束",
+        "info");
+}
+
 void CRdeskServer::WriteAudit(const std::string& action, const std::string& target,
                               const std::string& detail) {
     if (!m_db.IsOpen()) return;
@@ -224,11 +236,13 @@ void CRdeskServer::SyncSessions() {
         LINAS_INFO("[rdesk] 会话开始: %s ← 主控端 %s", info.first.c_str(),
                    info.second.c_str());
         WriteAudit("rdesk.session", info.first, "远控会话开始（主控端 " + info.second + "）");
+        NotifySession(true, info.first, info.second);
     }
     for (const auto& [uuid, peerId] : m_knownSessions) {
         if (cur.count(uuid)) continue;
         LINAS_INFO("[rdesk] 会话结束: %s", peerId.c_str());
         WriteAudit("rdesk.session", peerId, "远控会话结束");
+        NotifySession(false, peerId, {});
     }
     m_knownSessions.clear();
     for (const auto& [uuid, info] : cur)

@@ -33,6 +33,7 @@ namespace linas::rdesk {
  *   [RDesk] relayPort   = 21117            （中继；WS=+2）
  *   [RDesk] keyFile     = ./data/rdesk/id_ed25519
  *   [RDesk] relayServer = <对外中继地址，空 = 同机:中继端口>
+ *   [RDesk] notifySession = 1           （远控会话开始/结束发 [Notify] 通知）
  */
 class CRdeskServer : public IModule {
 public:
@@ -52,6 +53,7 @@ private:
     void SyncSessions();
     void WriteAudit(const std::string& action, const std::string& target,
                     const std::string& detail);
+    void NotifySession(bool open, const std::string& peerId, const std::string& requester);
 
     CApplication* m_app = nullptr;
     CDatabase     m_db;
@@ -70,6 +72,7 @@ private:
     uint64_t                           m_sweepTask = 0;  // hub 周期清理任务 id
     uint64_t                           m_sessionSyncTask = 0;  // 会话状态落库任务 id
     std::map<std::string, std::string> m_knownSessions;  // uuid → 被控端 ID（审计差分用）
+    bool                               m_notifySession = true;  // 会话通知（[RDesk] notifySession）
     std::shared_ptr<uvNetPlus::CUdpServer>    m_udp;
     std::shared_ptr<uvNetPlus::CTcpServer>    m_sigServer;   // 21116
     std::shared_ptr<uvNetPlus::CTcpServer>    m_natServer;   // 21115
