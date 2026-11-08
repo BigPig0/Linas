@@ -170,12 +170,12 @@ def patch_bd5(path: Path) -> bool:
 
 
 def patch_versions(path: Path) -> None:
-    """改 index.html 的查询版本号，强制浏览器丢弃旧的 main/index.js。"""
+    """改引擎页的查询版本号，强制浏览器丢弃旧的 main/index.js。"""
     text = path.read_text(encoding="utf-8", errors="replace")
     old = text
-    text = re.sub(r"main\.dart\.js\?v=[0-9a-f]+", f"main.dart.js?v={BUILD}", text)
-    text = re.sub(r"js/dist/index\.js\?v=[0-9a-f]+", f"js/dist/index.js?v={BUILD}", text)
-    text = re.sub(r"control\.js\?v=[0-9a-f]+", f"control.js?v={BUILD}", text)
+    text = re.sub(r"main\.dart\.js\?v=[0-9a-z]+", f"main.dart.js?v={BUILD}", text)
+    text = re.sub(r"js/dist/index\.js\?v=[0-9a-z]+", f"js/dist/index.js?v={BUILD}", text)
+    text = re.sub(r"control\.js\?v=[0-9a-z]+", f"control.js?v={BUILD}", text)
     text = text.replace('src="control.js"', f'src="control.js?v={BUILD}"')
     if text != old:
         path.write_text(text, encoding="utf-8")
@@ -270,6 +270,107 @@ def regzip(path: Path) -> None:
     print(f"  [gz]   {path.name}.gz")
 
 
+def replace_all(path: Path, pattern: str, new: str, label: str, regex: bool = False) -> bool:
+    """全量替换（UI 文本/外链去品牌用）；无匹配视为已处理，幂等。"""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if regex:
+        text2, n = re.subn(pattern, new, text)
+    else:
+        n = text.count(pattern)
+        text2 = text.replace(pattern, new) if n else text
+    if n == 0:
+        print(f"  [skip] {path.name}: {label}（无匹配）")
+        return True
+    path.write_text(text2, encoding="utf-8")
+    print(f"  [ok]   {path.name}: {label} ×{n}")
+    return True
+
+
+CONSOLE_MARKER = "linas-console"
+
+def ensure_layout(root: Path) -> Path:
+    """入口 = 自研控制台壳页（index.html）；官方引擎页改名 remote.html 供 iframe 内嵌。"""
+    shell = root / "index.html"
+    engine = root / "remote.html"
+    here = Path(__file__).resolve().parent
+    if not engine.is_file():
+        text = shell.read_text(encoding="utf-8", errors="replace") if shell.is_file() else ""
+        if CONSOLE_MARKER not in text:
+            shell.rename(engine)
+            print("  [ok]   index.html -> remote.html（引擎页改名）")
+    # 壳页与脚本每次安装覆盖，与仓库版本一致
+    shell_html = (here / "console.html").read_text(encoding="utf-8")
+    shell.write_text(shell_html.replace("__BUILD__", BUILD), encoding="utf-8")
+    shutil.copy2(here / "console.js", root / "console.js")
+    print(f"  [ok]   index.html: Linas 控制台壳页")
+    return engine
+
+
+# ---- 去品牌化（白标）----
+# app-name 走官方 custom-config 白标机制（引擎自动进入 custom client 模式）；
+# 其余是纯 UI 文本与外链（运行时闭环：外链一律换成 #，不许跳出外部网站）。
+DART_BRAND = [
+    ('"About RustDesk"', '"关于 Linas 远程桌面"', False),
+    ("[RustDeskTerminal]", "[LinasTerminal]", False),
+    (r'"https://rustdesk\.com[^"]*"', '"#"', True),
+    (r'"https://github\.com/rustdesk[^"]*"', '"#"', True),
+]
+JS_BRAND = [
+    (r'"https://rustdesk\.com[^"]*"', '"#"', True),
+    (r'"https://admin\.rustdesk\.com[^"]*"', '"#"', True),
+    (r'"https://github\.com/rustdesk[^"]*"', '"#"', True),
+    ('"rustdesk docs home"', '"帮助文档"', False),
+]
+
+def debrand(root: Path, main: Path, index_js: Path) -> None:
+    manifest = root / "manifest.json"
+    if manifest.is_file():
+        try:
+            m = manifest.read_text(encoding="utf-8", errors="replace")
+            m2 = m.replace('"name": "rustdesk"', '"name": "Linas 远程桌面"') \
+                   .replace('"short_name": "rustdesk"', '"short_name": "远程桌面"')
+            if m2 != m:
+                manifest.write_text(m2, encoding="utf-8")
+                print("  [ok]   manifest.json: 名称改 Linas")
+        except Exception as e:
+            print(f"  [warn] manifest.json: {e}", file=sys.stderr)
+    # 图标（自绘 monitor 图形；生成的文件在本脚本目录）
+    here = Path(__file__).resolve().parent
+    for src, dst in (("favicon.svg", "favicon.svg"),
+                     ("icon-192.png", "icons/Icon-192.png"),
+                     ("icon-512.png", "icons/Icon-512.png")):
+        p = here / src
+        if p.is_file() and (root / dst).parent.is_dir():
+            shutil.copy2(p, root / dst)
+    print("  [ok]   favicon/icons: Linas 图标")
+    if main.is_file():
+        for old, new, is_re in DART_BRAND:
+            replace_all(main, old, new, f"main.dart.js 去品牌 {old[:24]!r}", is_re)
+    if index_js.is_file():
+        for old, new, is_re in JS_BRAND:
+            replace_all(index_js, old, new, f"index.js 去品牌 {old[:24]!r}", is_re)
+
+
+def patch_engine_page(engine: Path) -> None:
+    """remote.html：标题/白标 app-name/CSP/版本号。"""
+    text = engine.read_text(encoding="utf-8", errors="replace")
+    old = text
+    # 清理旧版本误注入注释的 app-name（幂等修复）
+    text = text.replace("local-assets = Y\napp-name = Linas` (or", "local-assets = Y` (or", 1)
+    text = text.replace("<title>RustDesk</title>", "<title>远程桌面</title>")
+    text = text.replace('content="RustDesk"', 'content="远程桌面"')
+    # 官方白标机制：custom-config 增加 app-name → 引擎所有 app-name 判断进入自定义模式
+    if "app-name = Linas" not in text:
+        text = text.replace("local-assets = Y", "local-assets = Y\napp-name = Linas", 1)
+    if text != old:
+        engine.write_text(text, encoding="utf-8")
+        print("  [ok]   remote.html: 标题/app-name 白标")
+    if CSP_OLD in text:
+        engine.write_text(text.replace(CSP_OLD, CSP_NEW, 1), encoding="utf-8")
+        print("  [ok]   remote.html: connect-src 放行 data:/blob:")
+    patch_versions(engine)
+
+
 def patch_root(root: Path) -> bool:
     print(f"== {root}")
     if not root.is_dir():
@@ -277,6 +378,7 @@ def patch_root(root: Path) -> bool:
         return False
 
     ok = True
+    engine = ensure_layout(root)
     main = root / "main.dart.js"
     index_js = root / "js/dist/index.js"
     if main.is_file():
@@ -300,15 +402,12 @@ def patch_root(root: Path) -> bool:
         print("  [FAIL] 缺少 js/dist/index.js", file=sys.stderr)
         ok = False
 
-    html = root / "index.html"
-    if html.is_file():
-        patch_versions(html)
-        if CSP_OLD in html.read_text(encoding="utf-8", errors="replace"):
-            path_text = html.read_text(encoding="utf-8", errors="replace")
-            html.write_text(path_text.replace(CSP_OLD, CSP_NEW, 1), encoding="utf-8")
-            print(f"  [ok]   {html.name}: connect-src 放行 data:/blob:")
+    debrand(root, main, index_js)
+    if engine.is_file():
+        patch_engine_page(engine)
 
-    for p in (main, index_js, html, root / "control.js"):
+    for p in (main, index_js, engine, root / "index.html", root / "control.js",
+              root / "console.js"):
         regzip(p)
     return ok
 
