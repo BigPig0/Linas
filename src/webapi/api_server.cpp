@@ -14,6 +14,7 @@
 #include "config.h"
 #include "config_writer.h"
 #include "schema.h"
+#include "rdesk_server.h"
 #include "share_access.h"
 #include "trash.h"
 #include "share_config.h"
@@ -1876,6 +1877,21 @@ void CApiServer::StartWebServer() {
     m_server->OnWebSocket = [this](uvNetPlus::Http::CHttpServer&,
                                    uvNetPlus::WebSocket::CWebSocket& ws,
                                    uvNetPlus::WebSocket::CWebSocketMsg& msg) {
+        // RustDesk 网页信令/中继挂进主 HTTP 端口：任何只转发 location / 的
+        // nginx/直连形态都天然可用，不再依赖独立的 21118/21119 端口配置。
+        std::string path = msg.path;
+        const size_t qpos = path.find('?');
+        if (qpos != std::string::npos) path.resize(qpos);
+        if (path == "/ws/id" || path == "/ws/relay") {
+            if(auto* rdesk = dynamic_cast<rdesk::CRdeskServer*>(m_app->FindModule("rdesk"))) {
+                if (path == "/ws/id") {
+                    if (auto* sig = rdesk->WsSig()) sig->AttachHttp(ws, msg);
+                } else if (auto* relay = rdesk->WsRelay()) {
+                    relay->AttachHttp(ws, msg);
+                }
+            }
+            return;
+        }
         OnWebSocket(ws, msg);
     };
 

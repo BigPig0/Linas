@@ -104,15 +104,29 @@ void CWsRelay::HandleWsMsg(WsConn& ctx, std::string_view payload) {
         ctx.paired = false;
 
         CRelayHub::Endpoint ep;
-        std::shared_ptr<uvNetPlus::WebSocket::CWebSocketImpl> ws = ctx.ws;
-        ep.send = [ws, fp = &ctx.outFrames](std::string_view data) {
-            fp->Append(data.data(), data.size());
-            std::string payload;
-            while (fp->Next(payload)) {
-                ws->SendBinary(payload);
-            }
-        };
-        ep.close = [ws]() { ws->Close(); };
+        if (ctx.ws) {
+            std::shared_ptr<uvNetPlus::WebSocket::CWebSocketImpl> ws = ctx.ws;
+            ep.send = [ws, fp = &ctx.outFrames](std::string_view data) {
+                fp->Append(data.data(), data.size());
+                std::string payload;
+                while (fp->Next(payload)) {
+                    ws->SendBinary(payload);
+                }
+            };
+            ep.close = [ws]() { ws->Close(); };
+        } else if (ctx.httpWs) {
+            uvNetPlus::WebSocket::CWebSocket* w = ctx.httpWs;
+            ep.send = [w, fp = &ctx.outFrames](std::string_view data) {
+                fp->Append(data.data(), data.size());
+                std::string payload;
+                while (fp->Next(payload)) {
+                    w->SendBinary(payload);
+                }
+            };
+            ep.close = [w]() { w->Close(); };
+        } else {
+            return;
+        }
         ep.desc = ctx.remoteIp + ":" + std::to_string(ctx.remotePort);
         if (ctx.side == CRelayHub::Side::Peer)
             ep.id = rf.id;   // 被控端 ID（管理页会话展示）
@@ -141,6 +155,41 @@ void CWsRelay::DetachConn(WsConn& ctx) {
         m_deps.hub->Detach(ctx.uuid, ctx.side);
         ctx.paired = false;
     }
+}
+
+void CWsRelay::AttachHttp(uvNetPlus::WebSocket::CWebSocket& ws,
+                          const uvNetPlus::WebSocket::CWebSocketMsg& msg) {
+    WsConn& ctx = m_httpConns[&ws];
+    // 反代还原客户端 IP（与本组件 TCP 形态的 HandleUpgrade 一致；直连时落到请求头）
+    for (const auto& key : {"X-Real-IP", "X-Forwarded-For"}) {
+        const auto range = msg.headers.equal_range(key);
+        if (range.first != range.second) {
+            std::string ip = range.first->second;
+            const size_t comma = ip.find(',');
+            if (comma != std::string::npos) ip.resize(comma);
+            if (!ip.empty()) { ctx.remoteIp = ip; break; }
+        }
+    }
+    if (ctx.remoteIp.empty())
+        ctx.remoteIp = "direct";
+
+    ws.OnMessage = [this, &ctx](uvNetPlus::WebSocket::CWebSocket&,
+                                std::string_view data,
+                                uvNetPlus::WebSocket::WS_OPCODE opcode) {
+        if (opcode == uvNetPlus::WebSocket::WS_OPCODE::BINARY)
+            HandleWsMsg(ctx, data);
+    };
+    ws.OnClose = [this, &ws](uvNetPlus::WebSocket::CWebSocket&) {
+        LINAS_DEBUG("[rdesk/wsrelay] HTTP 挂载通道关闭");
+        auto it = m_httpConns.find(&ws);
+        if (it != m_httpConns.end()) {
+            DetachConn(it->second);
+            m_httpConns.erase(it);
+        }
+    };
+    ctx.httpWs = &ws;
+    ctx.upgraded = true;
+    LINAS_INFO("[rdesk/wsrelay] HTTP 挂载接入: %s:%u", ctx.remoteIp.c_str(), ctx.remotePort);
 }
 
 } // namespace linas::rdesk

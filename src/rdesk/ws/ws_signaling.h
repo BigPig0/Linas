@@ -14,6 +14,7 @@
 namespace uvNetPlus {
 class CTcpServer;
 class CTcpSocket;
+namespace WebSocket { struct CWebSocketMsg; class CWebSocket; }
 namespace WebSocket { class CWebSocketImpl; }
 }
 
@@ -55,6 +56,10 @@ public:
     bool Start(linas::CApplication& app, uint16_t port);
     void Stop();
 
+    /** 外部 HTTP 服务器（主端口 /ws/id）升级完成后的 WebSocket 接入。 */
+    void AttachHttp(uvNetPlus::WebSocket::CWebSocket& ws,
+                    const uvNetPlus::WebSocket::CWebSocketMsg& msg);
+
 private:
     struct WsConn {
         bool        upgraded = false;
@@ -63,6 +68,7 @@ private:
         uint32_t    remotePort = 0;
         std::string webRelayUrl;   // 浏览器同源中继：wss://<页面host>/ws/relay
         std::shared_ptr<uvNetPlus::WebSocket::CWebSocketImpl> ws;
+        uvNetPlus::WebSocket::CWebSocket* httpWs = nullptr;  // HTTP 挂载形态
     };
 
     void OnConn(uvNetPlus::CTcpServer&, std::string_view, uvNetPlus::CTcpSocket& conn);
@@ -84,6 +90,7 @@ private:
     linas::CApplication* m_app = nullptr;
     std::shared_ptr<uvNetPlus::CTcpServer> m_server;
     std::unordered_map<uvNetPlus::CTcpSocket*, WsConn> m_conns;
+    std::unordered_map<uvNetPlus::WebSocket::CWebSocket*, WsConn> m_httpConns;
 };
 
 } // namespace linas::rdesk

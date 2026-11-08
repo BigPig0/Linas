@@ -12,7 +12,7 @@
 namespace uvNetPlus {
 class CTcpServer;
 class CTcpSocket;
-namespace WebSocket { class CWebSocketImpl; }
+namespace WebSocket { class CWebSocketImpl; struct CWebSocketMsg; class CWebSocket; }
 }
 
 namespace linas::rdesk {
@@ -23,6 +23,9 @@ namespace linas::rdesk {
  * 网页客户端的中继接入端：与 TCP 中继（21117，P3）共用 CRelayHub 配对。
  * 握手后首条 WS 二进制帧 = RequestRelay protobuf（id 空 = 主控端，非空 = 被控端），
  * 按 uuid 配对；配对成功后每个二进制帧即会话字节，由 Hub 透明转发。
+ *
+ * AttachHttp：把 /ws/relay 挂到外部 HTTP 服务器（同端口子路径部署形态），
+ * 升级/ping-pong 由 uvnetplus HTTP 层完成，本类只负责会话逻辑。
  */
 class CWsRelay {
 public:
@@ -35,6 +38,10 @@ public:
     bool Start(linas::CApplication& app, uint16_t port);
     void Stop();
 
+    /** 外部 HTTP 服务器（主端口 /ws/relay）升级完成后的 WebSocket 接入。 */
+    void AttachHttp(uvNetPlus::WebSocket::CWebSocket& ws,
+                    const uvNetPlus::WebSocket::CWebSocketMsg& msg);
+
 private:
     struct WsConn {
         bool        upgraded = false;
@@ -46,6 +53,7 @@ private:
         bool        paired = false;
         FrameParser outFrames;                 // 出站剥 LengthCodec 头的解析器
         std::shared_ptr<uvNetPlus::WebSocket::CWebSocketImpl> ws;
+        uvNetPlus::WebSocket::CWebSocket* httpWs = nullptr;  // HTTP 挂载形态
     };
 
     void OnConn(uvNetPlus::CTcpServer&, std::string_view, uvNetPlus::CTcpSocket& conn);
@@ -57,6 +65,7 @@ private:
     linas::CApplication* m_app = nullptr;
     std::shared_ptr<uvNetPlus::CTcpServer> m_server;
     std::unordered_map<uvNetPlus::CTcpSocket*, WsConn> m_conns;
+    std::unordered_map<uvNetPlus::WebSocket::CWebSocket*, WsConn> m_httpConns;
 };
 
 } // namespace linas::rdesk

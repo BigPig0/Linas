@@ -159,6 +159,53 @@ void CWsSignaling::Stop() {
         m_server.reset();
     }
     m_conns.clear();
+    m_httpConns.clear();
+}
+
+void CWsSignaling::AttachHttp(uvNetPlus::WebSocket::CWebSocket& ws,
+                              const uvNetPlus::WebSocket::CWebSocketMsg& msg) {
+    WsConn& ctx = m_httpConns[&ws];
+    // 反代还原客户端 IP（与 TCP 形态的 HandleUpgrade 一致；直连时落到请求头）
+    for (const auto* key : {"X-Real-IP", "X-Forwarded-For"}) {
+        const auto range = msg.headers.equal_range(key);
+        if (range.first != range.second) {
+            std::string ip = range.first->second;
+            const size_t comma = ip.find(',');
+            if (comma != std::string::npos) ip.resize(comma);
+            if (!ip.empty()) { ctx.remoteIp = ip; break; }
+        }
+    }
+    if (ctx.remoteIp.empty())
+        ctx.remoteIp = "direct";
+    // 浏览器同源中继：与 HandleUpgrade 相同，Origin http(s):// → ws(s)://host/ws/relay。
+    // 子路径部署也适用（请求头 Host 已含对外域名/端口）。
+    const auto origin = msg.headers.equal_range("Origin");
+    if (origin.first != origin.second) {
+        std::string base = origin.first->second;
+        if (base.rfind("https://", 0) == 0)
+            base = "wss://" + base.substr(8);
+        else if (base.rfind("http://", 0) == 0)
+            base = "ws://" + base.substr(7);
+        while (!base.empty() && base.back() == '/') base.pop_back();
+        if (base.rfind("ws://", 0) == 0 || base.rfind("wss://", 0) == 0)
+            ctx.webRelayUrl = base + "/ws/relay";
+    }
+    ctx.upgraded = true;
+    LINAS_INFO("[rdesk/ws] HTTP 挂载接入: %s:%u", ctx.remoteIp.c_str(), ctx.remotePort);
+    if (!ctx.webRelayUrl.empty())
+        LINAS_INFO("[rdesk/ws] 网页同源中继: %s", ctx.webRelayUrl.c_str());
+
+    ws.OnMessage = [this, &ctx](uvNetPlus::WebSocket::CWebSocket&,
+                                std::string_view data,
+                                uvNetPlus::WebSocket::WS_OPCODE opcode) {
+        if (opcode == uvNetPlus::WebSocket::WS_OPCODE::BINARY)
+            HandleWsMsg(ctx, data);
+    };
+    ws.OnClose = [this, &ws](uvNetPlus::WebSocket::CWebSocket&) {
+        LINAS_DEBUG("[rdesk/ws] HTTP 挂载通道关闭");
+        m_httpConns.erase(&ws);
+    };
+    ctx.httpWs = &ws;
 }
 
 void CWsSignaling::OnConn(uvNetPlus::CTcpServer&, std::string_view,
@@ -264,8 +311,11 @@ void CWsSignaling::HandleWsMsg(WsConn& ctx, std::string_view payload) {
 }
 
 void CWsSignaling::SendToWs(WsConn& ctx, const hbb_RendezvousMessage& msg) {
-    if (!ctx.ws) return;
-    ctx.ws->SendBinary(EncodeMsg(msg));
+    if (ctx.ws) {
+        ctx.ws->SendBinary(EncodeMsg(msg));
+    } else if (ctx.httpWs) {
+        ctx.httpWs->SendBinary(EncodeMsg(msg));
+    }
 }
 
 void CWsSignaling::SendFailure(WsConn& ctx, hbb_PunchHoleResponse_Failure failure) {
