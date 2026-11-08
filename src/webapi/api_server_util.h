@@ -132,7 +132,7 @@ inline const char* ContentSecurityPolicy(bool webClient = false) {
                "img-src 'self' data: blob:; media-src 'self' blob:; "
                "connect-src 'self' ws: wss: data: blob:; font-src 'self' data:; "
                "frame-src 'self'; child-src 'self' blob:; object-src 'none'; "
-               "base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
+               "base-uri 'self'; form-action 'self'; frame-ancestors 'self'";
     return "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
            "img-src 'self' data: blob:; media-src 'self' blob:; "
            "connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; "
@@ -150,7 +150,7 @@ inline const std::string& SecurityHeaders(bool webClient = false) {
         "Content-Security-Policy: " + std::string(ContentSecurityPolicy()) + "\r\n";
     static const std::string kWebHeaders =
         "X-Content-Type-Options: nosniff\r\n"
-        "X-Frame-Options: DENY\r\n"
+        "X-Frame-Options: SAMEORIGIN\r\n"
         "Referrer-Policy: no-referrer\r\n"
         "Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()\r\n"
         "Cross-Origin-Resource-Policy: same-origin\r\n"
@@ -161,7 +161,8 @@ inline const std::string& SecurityHeaders(bool webClient = false) {
 /** SetHeader 路径（/metrics、HTTP/2 等）在请求入口兜底。 */
 inline void SetSecurityHeaders(uvNetPlus::Http::CHttpResponse& response, bool webClient = false) {
     response.SetHeader("X-Content-Type-Options", "nosniff");
-    response.SetHeader("X-Frame-Options", "DENY");
+    // /rdesk-web/ 的控制台页要内嵌同源引擎页（iframe），放行同源框架。
+    response.SetHeader("X-Frame-Options", webClient ? "SAMEORIGIN" : "DENY");
     response.SetHeader("Referrer-Policy", "no-referrer");
     response.SetHeader("Permissions-Policy",
                        "camera=(), microphone=(), geolocation=(), payment=()");
