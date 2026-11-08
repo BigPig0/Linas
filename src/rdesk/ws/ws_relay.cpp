@@ -114,6 +114,8 @@ void CWsRelay::HandleWsMsg(WsConn& ctx, std::string_view payload) {
         };
         ep.close = [ws]() { ws->Close(); };
         ep.desc = ctx.remoteIp + ":" + std::to_string(ctx.remotePort);
+        if (ctx.side == CRelayHub::Side::Peer)
+            ep.id = rf.id;   // 被控端 ID（管理页会话展示）
         const auto ar = m_deps.hub->Attach(ctx.uuid, ctx.side, std::move(ep));
         if (!ar.accepted) {
             return;

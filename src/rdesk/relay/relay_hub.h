@@ -29,6 +29,7 @@ public:
         std::function<void(std::string_view)> send;   // 发送原始字节
         std::function<void()>                 close;  // 关闭该连接
         std::string                           desc;   // 日志标识 "ip:port"
+        std::string                           id;     // 被控端 ID（Peer 侧填写，管理页展示用）
     };
 
     struct AttachResult {
@@ -59,10 +60,18 @@ public:
 
 private:
     struct Pending { Endpoint ep; std::time_t ts = 0; std::string backlog; };
-    struct Session { Endpoint req, peer; };
+    struct Session {
+        Endpoint req, peer;
+        std::string peerId;              // 被控端 ID（对端 id 非空者）
+        std::time_t started = 0;         // 配对完成时间
+    };
 
     std::unordered_map<std::string, Pending> m_pending[2];  // [Requester][Peer]
     std::unordered_map<std::string, Session> m_sessions;
+
+public:
+    /** 活动会话只读快照（供状态同步/管理页展示；仅事件循环线程访问）。 */
+    const std::unordered_map<std::string, Session>& Sessions() const { return m_sessions; }
 };
 
 } // namespace linas::rdesk

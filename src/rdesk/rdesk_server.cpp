@@ -6,12 +6,14 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <cctype>
 #include <cstring>
 #include <filesystem>
 
 #include "config.h"
 #include "log.h"
 #include "schema.h"
+#include "sql.h"
 
 namespace linas::rdesk {
 
@@ -82,6 +84,16 @@ bool AddPeerLastSeen(CDatabase& db) {
         "ALTER TABLE rdesk_peer ADD COLUMN last_seen integer not null default 0;");
 }
 
+/** v3: 活动中继会话快照（linas-web 管理页展示「会话中」；rdesk 模块周期全量重写）。 */
+bool CreateSessionTable(CDatabase& db) {
+    return db.Execute(
+        "CREATE TABLE IF NOT EXISTS rdesk_session ("
+        "uuid varchar(64) primary key not null,"
+        "peer_id varchar(100) not null,"
+        "requester varchar(64) not null default '',"
+        "started integer not null default 0)");
+}
+
 } // namespace
 
 bool CRdeskServer::Init(CApplication& app) {
@@ -145,7 +157,8 @@ bool CRdeskServer::Init(CApplication& app) {
     }
     if (!CSchema::Migrate(m_db, "rdesk",
                           {[](CDatabase& d) { return CreatePeerTable(d); },
-                           [](CDatabase& d) { return AddPeerLastSeen(d); }}, err)) {
+                           [](CDatabase& d) { return AddPeerLastSeen(d); },
+                           [](CDatabase& d) { return CreateSessionTable(d); }}, err)) {
         LINAS_ERROR("[rdesk] schema 迁移失败: %s", err.c_str());
         return false;
     }
@@ -156,6 +169,80 @@ bool CRdeskServer::Init(CApplication& app) {
     m_sig = std::make_unique<CRendezvousUdp>(*m_peers);
     m_sig->SetKey(m_key.pubKeyBase64);
     return true;
+}
+
+/** 审计字段清洗（与 CAuthManager::AuditField 一致：去空白 + 截断）。 */
+std::string AuditField(const std::string& v, size_t maxLen) {
+    std::string out = v;
+    while (!out.empty() && std::isspace(static_cast<unsigned char>(out.front()))) out.erase(out.begin());
+    while (!out.empty() && std::isspace(static_cast<unsigned char>(out.back()))) out.pop_back();
+    if (out.size() > maxLen) out.resize(maxLen);
+    return out;
+}
+
+std::string SqlEscape(const std::string& v) {
+    std::string out;
+    out.reserve(v.size() + 8);
+    for (char c : v) {
+        if (c == '\'') out += "''";
+        else out += c;
+    }
+    return out;
+}
+
+void CRdeskServer::WriteAudit(const std::string& action, const std::string& target,
+                              const std::string& detail) {
+    if (!m_db.IsOpen()) return;
+    // 与 CAuthManager::Audit 相同的 audit_log 表结构；linas-rdesk 独立进程
+    // 没有 auth 模块，直接落库（sqlite 多连接共享同一文件）。
+    const std::string aAction = AuditField(action, 64);
+    const std::string aTarget = AuditField(target, 256);
+    const std::string aDetail = AuditField(detail, 512);
+    const std::string sql =
+        SqlDialect(m_db.Backend()).ReplacePrefix("audit_log", "ts,user,ip,action,target,ok,detail")
+        + " VALUES(" + std::to_string(static_cast<int64_t>(std::time(nullptr)))
+        + ",'rdesk','','" + SqlEscape(aAction) + "','" + SqlEscape(aTarget)
+        + "',1,'" + SqlEscape(aDetail) + "');";
+    m_db.Execute(sql);
+}
+
+/**
+ * 会话状态落库（每 5s）：
+ * 1) 全量重写 rdesk_session —— linas-web 管理页读取展示「会话中」；
+ * 2) 差分写审计：新会话 → rdesk.session(open)，结束 → rdesk.session(close)。
+ * 模块启动时 hub 必为空，无需基线处理。
+ */
+void CRdeskServer::SyncSessions() {
+    if (!m_relayHub || !m_db.IsOpen()) return;
+
+    std::map<std::string, std::pair<std::string, std::string>> cur;  // uuid → (peerId, requester)
+    for (const auto& [uuid, s] : m_relayHub->Sessions())
+        cur.emplace(uuid, std::make_pair(s.peerId, s.req.desc));
+
+    for (const auto& [uuid, info] : cur) {
+        if (m_knownSessions.count(uuid)) continue;
+        LINAS_INFO("[rdesk] 会话开始: %s ← 主控端 %s", info.first.c_str(),
+                   info.second.c_str());
+        WriteAudit("rdesk.session", info.first, "远控会话开始（主控端 " + info.second + "）");
+    }
+    for (const auto& [uuid, peerId] : m_knownSessions) {
+        if (cur.count(uuid)) continue;
+        LINAS_INFO("[rdesk] 会话结束: %s", peerId.c_str());
+        WriteAudit("rdesk.session", peerId, "远控会话结束");
+    }
+    m_knownSessions.clear();
+    for (const auto& [uuid, info] : cur)
+        m_knownSessions.emplace(uuid, info.first);
+
+    m_db.Execute("DELETE FROM rdesk_session;");
+    for (const auto& [uuid, info] : cur) {
+        const std::time_t started =
+            m_relayHub->Sessions().count(uuid) ? m_relayHub->Sessions().at(uuid).started : 0;
+        m_db.Execute("INSERT OR REPLACE INTO rdesk_session (uuid, peer_id, requester, started)"
+                     " VALUES('" + SqlEscape(uuid) + "','" + SqlEscape(info.first) + "','"
+                     + SqlEscape(AuditField(info.second, 64)) + "',"
+                     + std::to_string(static_cast<int64_t>(started)) + ");");
+    }
 }
 
 void CRdeskServer::Start() {
@@ -223,6 +310,9 @@ void CRdeskServer::Start() {
         if (m_relayHub) m_relayHub->Sweep();
     });
 
+    // 会话状态落库（管理页「会话中」+ 审计事件）
+    m_sessionSyncTask = m_app->Scheduler().Every(5000, [this] { SyncSessions(); });
+
     CRelayTcp::Deps relayDeps;
     relayDeps.hub = m_relayHub.get();
     relayDeps.key = m_key.pubKeyBase64;
@@ -279,6 +369,10 @@ void CRdeskServer::Stop() {
     if (m_sweepTask && m_app) {
         m_app->Scheduler().Cancel(m_sweepTask);
         m_sweepTask = 0;
+    }
+    if (m_sessionSyncTask && m_app) {
+        m_app->Scheduler().Cancel(m_sessionSyncTask);
+        m_sessionSyncTask = 0;
     }
     m_wsRelay.reset();
     m_wsSig.reset();

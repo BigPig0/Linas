@@ -6713,22 +6713,33 @@ async function renderRdesk(panel) {
   const apiPort = data.apiPort || 21114;
   const relayPort = data.relayPort || 21117;
   const host = (typeof location !== 'undefined' && location.hostname) ? location.hostname : '';
+  const sessions = data.sessions || [];
   const rows = peers.length
     ? peers.map(p => {
         const last = p.lastSeen
           ? new Date(p.lastSeen * 1000).toLocaleString()
           : '从未';
-        const state = p.online
-          ? '<span style="color:#22c55e">● 在线</span>'
-          : '<span class="muted">○ 离线</span>';
-        const connect = p.online
+        const state = p.busy
+          ? '<span style="color:#f59e0b">◉ 会话中</span>'
+          : p.online
+            ? '<span style="color:#22c55e">● 在线</span>'
+            : '<span class="muted">○ 离线</span>';
+        // 会话中只读（避免并发顶掉正在远控的连接），空会话才给控制按钮。
+        const connect = p.online && !p.busy
           ? '<button data-connect="' + esc(p.id) + '">远程控制</button>'
-          : '<span class="muted">离线</span>';
+          : '<span class="muted">' + (p.busy ? '远控进行中' : '离线') + '</span>';
         return '<tr><td><code>' + esc(p.id) + '</code></td><td>' + state +
           '</td><td>' + esc(p.ip || '-') + '</td><td>' + esc(last) + '</td><td>' +
           connect + '</td></tr>';
       }).join('')
     : '<tr><td colspan="5" class="muted">暂无设备注册（客户端填好 ID 服务器并启动后自动出现）</td></tr>';
+  const sessionRows = sessions.length
+    ? sessions.map(s => {
+        const st = s.started ? new Date(s.started * 1000).toLocaleString() : '-';
+        return '<tr><td><code>' + esc(s.peerId) + '</code></td><td>' +
+          esc(s.requester || '-') + '</td><td>' + esc(st) + '</td></tr>';
+      }).join('')
+    : '<tr><td colspan="3" class="muted">当前没有进行中的远控会话</td></tr>';
   const relay = (data.relayServer || '').trim();
   const localIp = (data.localIp || '').trim();
   panel.innerHTML =
@@ -6738,6 +6749,9 @@ async function renderRdesk(panel) {
     '<h3>已注册设备</h3>' +
     '<table><thead><tr><th>设备 ID</th><th>状态</th><th>来源 IP</th><th>最近心跳</th><th>操作</th>' +
     '</tr></thead><tbody>' + rows + '</tbody></table>' +
+    '<h3>进行中的远控会话</h3>' +
+    '<table><thead><tr><th>被控设备</th><th>主控端</th><th>开始时间</th></tr></thead><tbody>' +
+    sessionRows + '</tbody></table>' +
     '<p class="muted">点击“远程控制”会在新标签页打开 Linas 自托管的网页控制界面（/rdesk-web/），' +
     '可同时打开多个不同设备的标签页；页面/信令/中继/API 全部在本机闭环，不访问外部网站。</p>' +
     '<h3>客户端配置</h3>' +
