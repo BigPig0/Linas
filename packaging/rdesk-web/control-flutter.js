@@ -46,8 +46,17 @@
     set('relay-server', wsProto + '://' + host + prefix + '/ws/relay');
     // 不再调用旧版 window.connect（当前 index.js 是 Flutter 引擎，
     // 旧 setPeerId/YUVCanvas API 已不存在）；由 Flutter 页面自己的 UI 发起连接。
-    // ---- 服务器 Key 自动对齐：URL 不带 key 参数时，始终以同源 API 下的
-    // 服务器公钥为准（覆盖浏览器残留值），杜绝「打洞请求认证失败（Key 不符）」。
+    // ---- 服务器 Key 对齐：优先读 console 壳页同步传来的 sessionStorage
+    // （恒以服务器公钥为准，覆盖浏览器残留值），否则异步取——
+    // 杜绝「打洞请求认证失败（Key 不符）」。
+    (function () {
+      var srvKey = '';
+      try { srvKey = sessionStorage.getItem('rdeskKey') || ''; } catch (e) {}
+      if (srvKey) {
+        set('key', srvKey);
+        console.log('[rdesk-web] server key set (from console)');
+      }
+    })();
     if (!key && linasToken) {
       try {
         fetch(prefix + '/api/rdesk/peers', {
