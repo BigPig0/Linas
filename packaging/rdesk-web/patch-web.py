@@ -23,7 +23,7 @@ import shutil
 import sys
 from pathlib import Path
 
-BUILD = "20261108a"
+BUILD = "20261108b"
 
 BD5_OLD = (
     "bd5(a){var s,r,q,p,o,n,m,l,k,j,i,h,g,f,e,d=null,c=$.bRD\n"
@@ -302,6 +302,7 @@ def ensure_layout(root: Path) -> Path:
     shell_html = (here / "console.html").read_text(encoding="utf-8")
     shell.write_text(shell_html.replace("__BUILD__", BUILD), encoding="utf-8")
     shutil.copy2(here / "console.js", root / "console.js")
+    shutil.copy2(here / "control-flutter.js", root / "control.js")  # 引擎引导脚本
     print(f"  [ok]   index.html: Linas 控制台壳页")
     return engine
 

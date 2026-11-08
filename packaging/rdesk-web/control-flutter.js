@@ -2,9 +2,11 @@
   try {
     var q = new URLSearchParams(window.location.search);
     var host = window.location.host;
+    // 协议自适应：https 页面走 wss，http（局域网明文口）走 ws，避免混合内容被拦。
+    var wsProto = window.location.protocol === 'https:' ? 'wss' : 'ws';
     var id = q.get('id') || '';
     var key = q.get('key') || '';
-    var api = q.get('api') || ('https://' + host);
+    var api = q.get('api') || window.location.origin;
     // 引擎的 localStorage 前缀是 `wc-`：custom-rendezvous-server 的实际键是
     // `wc-custom-rendezvous-server`。这里写正确键，并保留旧脚本的
     // `wc-custom-*`（双重前缀）一份，兼容早期版本/手工配置。
@@ -17,13 +19,13 @@
     // 管理页通常只传 wss://host，这里必须补成同源信令路径，否则会连到根路径。
     function wsUrl(v, suffix) {
       v = (v || '').trim();
-      if (!v) v = 'wss://' + host;
+      if (!v) v = wsProto + '://' + host;
       if (/^wss?:\/\//i.test(v)) {
         v = v.replace(/\/+$/, '');
         if (!/\/ws\/(id|relay)$/i.test(v)) v += suffix;
         return v;
       }
-      if (v.indexOf('/') === -1) return 'wss://' + v + suffix;
+      if (v.indexOf('/') === -1) return wsProto + '://' + v + suffix;
       return v;
     }
     var server = wsUrl(q.get('server'), '/ws/id');
@@ -32,7 +34,7 @@
     set('id', id);
     set('api-server', api);
     // 网页端中继必须走同源 WSS（/ws/relay），不能填 native 的 host:21117。
-    set('relay-server', 'wss://' + host + '/ws/relay');
+    set('relay-server', wsProto + '://' + host + '/ws/relay');
     // 不再调用旧版 window.connect（当前 index.js 是 Flutter 引擎，
     // 旧 setPeerId/YUVCanvas API 已不存在）；由 Flutter 页面自己的 UI 发起连接。
     // ---- 登录即控：拉取本用户（Linas 账号）的免密凭据并挂到引擎钩子上 ----

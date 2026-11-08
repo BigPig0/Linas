@@ -6732,8 +6732,8 @@ async function renderRdesk(panel) {
           '" value="' + esc(p.owner || '') + '" placeholder="未绑定" ' +
           'style="width:110px" title="绑定 Linas 用户名（绑定后该用户登录即可见可控）"></td>';
         return '<tr><td><code>' + esc(p.id) + '</code></td><td>' + state +
-          '</td><td>' + esc(p.ip || '-') + '</td><td>' + esc(last) + '</td><td>' +
-          ownerCell + connect + '</td></tr>';
+          '</td><td>' + esc(p.ip || '-') + '</td><td>' + esc(last) + '</td>' +
+          ownerCell + '<td>' + connect + '</td></tr>';
       }).join('')
     : '<tr><td colspan="6" class="muted">暂无设备注册（客户端填好 ID 服务器并启动后自动出现）</td></tr>';
   const sessionRows = sessions.length
@@ -6791,9 +6791,9 @@ async function renderRdesk(panel) {
     btn.onclick = () => {
       const id = btn.dataset.connect;
       if (!id) return;
+      // 相对地址：跟随当前源（http/https、任意端口），保证新标签与登录态同源。
       // 只传 id：信令/中继/Key/API 全部由 control.js 预写进引擎本地配置，地址栏不外显。
-      const url = 'https://' + location.host + '/rdesk-web/index.html?id=' +
-        encodeURIComponent(id);
+      const url = '/rdesk-web/index.html?id=' + encodeURIComponent(id);
       const w = window.open(url, '_blank');
       if (!w) notify('浏览器拦截了弹窗，请允许弹窗后重试');
     };
