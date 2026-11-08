@@ -86,6 +86,32 @@ install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/conf/uvlogplus.properties
 #   * authorized_keys 属于运行期数据，由管理员自行放入 conf/authorized_keys.d/。
 # 这里只保证目录存在（空目录），避免运行期因缺目录报错。
 install(DIRECTORY DESTINATION ${CMAKE_INSTALL_SYSCONFDIR}/linas/authorized_keys.d)
+
+# rdesk-web 网页客户端：install 阶段先对源码树 www/rdesk-web 执行补丁脚本
+# （幂等，含 .gz 重建），再随 www/ 一起安装 —— 免去手工跑 patch-web.py。
+# 源码树缺引擎文件（如干净克隆）时仅提示跳过，不阻塞安装。
+find_program(LINAS_PYTHON3 python3)
+if(LINAS_PYTHON3)
+    install(CODE "
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/www/rdesk-web/js/dist/index.js)
+    execute_process(
+        COMMAND ${LINAS_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/packaging/rdesk-web/patch-web.py
+                ${CMAKE_CURRENT_SOURCE_DIR}/www/rdesk-web
+        RESULT_VARIABLE _rdesk_patch_ret
+        OUTPUT_VARIABLE _rdesk_patch_out ERROR_VARIABLE _rdesk_patch_out
+        OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if(NOT _rdesk_patch_ret EQUAL 0)
+        message(WARNING \"rdesk-web 补丁失败（ret=\${_rdesk_patch_ret}），继续安装未打补丁版本:\\n\${_rdesk_patch_out}\")
+    else()
+        message(STATUS \"rdesk-web 补丁完成\")
+    endif()
+else()
+    message(STATUS \"www/rdesk-web 引擎文件不存在，跳过 rdesk-web 补丁\")
+endif()")
+else()
+    message(WARNING "未找到 python3，rdesk-web 网页补丁需手工执行 packaging/rdesk-web/patch-web.py")
+endif()
+
 install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/www/
     DESTINATION ${CMAKE_INSTALL_DATADIR}/linas/www)
 # 文档
