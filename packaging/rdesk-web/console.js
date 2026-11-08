@@ -11,12 +11,19 @@
 
   var tabs = {};          // id → {li, iframe}
   var activeId = null;
+  // 部署前缀自适应（/linas/rdesk-web/… → /linas）；API 一律用前缀拼接的绝对路径，
+  // 不依赖 nginx sub_filter 文本改写（改写会破坏引擎的 wasm 数据）。
+  var apiPrefix = (function () {
+    var p = window.location.pathname.replace(/\/+$/, '');
+    var i = p.indexOf('/rdesk-web');
+    return i > 0 ? p.slice(0, i) : '';
+  })();
 
   function api(path, options) {
     options = options || {};
     options.headers = Object.assign(
       { 'Authorization': 'Bearer ' + token }, options.headers || {});
-    return fetch(path, options).then(function (res) {
+    return fetch(apiPrefix + path, options).then(function (res) {
       if (res.status === 401) throw new Error('未登录或登录已过期，请回到管理页重新登录');
       if (!res.ok) throw new Error('HTTP ' + res.status);
       return res.json();
