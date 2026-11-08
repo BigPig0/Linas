@@ -6787,13 +6787,22 @@ async function renderRdesk(panel) {
       }
     };
   });
+  // 部署前缀自适应：管理页可能挂在子路径（如 nginx /linas/）或根路径（直连 8090）。
+  // 取当前路径的首个路径段作前缀；根路径部署返回空串。
+  const rdeskBase = (() => {
+    const p = location.pathname || '/';
+    if (p.startsWith('/linas')) return '/linas';
+    if (p === '/' || p === '') return '';
+    const m = p.match(/^\/[^/.]+\//);
+    return m ? m[0].replace(/\/+$/, '') : '';
+  })();
   panel.querySelectorAll('[data-connect]').forEach(btn => {
     btn.onclick = () => {
       const id = btn.dataset.connect;
       if (!id) return;
-      // 相对地址：跟随当前源（http/https、任意端口），保证新标签与登录态同源。
+      // 跟随当前源与前缀（相对地址），保证新标签与登录态同源。
       // 只传 id：信令/中继/Key/API 全部由 control.js 预写进引擎本地配置，地址栏不外显。
-      const url = '/rdesk-web/index.html?id=' + encodeURIComponent(id);
+      const url = rdeskBase + '/rdesk-web/index.html?id=' + encodeURIComponent(id);
       const w = window.open(url, '_blank');
       if (!w) notify('浏览器拦截了弹窗，请允许弹窗后重试');
     };
