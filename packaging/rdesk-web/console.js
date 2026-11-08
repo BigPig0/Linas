@@ -133,6 +133,7 @@
   }
 
   /* ---- 启动 ---- */
+  document.getElementById('back').onclick = showDevices;
   if (!token) {
     document.getElementById('rows').innerHTML =
       '<tr><td colspan="5"><a href="/" target="_blank">请先登录 Linas 管理页</a>，' +
