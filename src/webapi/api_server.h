@@ -268,6 +268,8 @@ private:
                                 uvNetPlus::Http::CHttpResponse& response);
     void HandleRdeskOwner(uvNetPlus::Http::CHttpMsg& msg,
                           uvNetPlus::Http::CHttpResponse& response);
+    void HandleRdeskAlias(uvNetPlus::Http::CHttpMsg& msg,
+                          uvNetPlus::Http::CHttpResponse& response);
 
     /*================ 媒体：AI 识别结果（外部 AI 通过 API 回写）================*/
     /** /api/ai/{models,media,results,stats} */

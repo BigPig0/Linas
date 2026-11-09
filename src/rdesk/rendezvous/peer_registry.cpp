@@ -151,6 +151,11 @@ void PeerRegistry::TouchOnline(const std::string& id, Peer& peer) {
                  " WHERE id = " + SqlStr(id));
 }
 
+bool PeerRegistry::SetAlias(const std::string& id, const std::string& alias) {
+    return m_db.Execute("UPDATE rdesk_peer SET alias = " + SqlStr(alias) +
+                        " WHERE id = " + SqlStr(id));
+}
+
 bool PeerRegistry::CheckIpBlock(const std::string& ip, const std::string& id) {
     const std::time_t now = std::time(nullptr);
     auto& e = m_block[ip];

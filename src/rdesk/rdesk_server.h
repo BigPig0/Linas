@@ -50,6 +50,8 @@ public:
     /** WS 接入点：主 HTTP 端口挂载 /ws/id、/ws/relay 用（独立端口之外的第二形态）。 */
     CWsSignaling* WsSig() { return m_wsSig.get(); }
     CWsRelay*     WsRelay() { return m_wsRelay.get(); }
+    /** 设备注册表（webapi 别名编辑等复用）。 */
+    PeerRegistry* Peers() { return m_peers.get(); }
 
 private:
     bool CheckPortsFree() const;
