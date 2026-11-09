@@ -150,6 +150,8 @@ function stateHash() {
   } else if (state.tab === 'files') {
     if (state.filesShare) q.set('share', state.filesShare);
     if (state.filesPath) q.set('path', state.filesPath);
+  } else if (state.tab === 'rdesk') {
+    if (state.rdeskFocusId) q.set('id', state.rdeskFocusId);
   }
   const s = q.toString();
   return s ? h + '?' + s : h;
@@ -184,6 +186,9 @@ function applyHash(hash) {
   } else if (h.tab === 'files') {
     state.filesShare = p.get('share') || '';
     state.filesPath = p.get('path') || '';
+  } else if (h.tab === 'rdesk') {
+    // 远程桌面深链：#rdesk?id=<设备ID> → 打开该页签并定位/高亮该设备
+    state.rdeskFocusId = p.get('id') || '';
   }
   return true;
 }
@@ -6787,6 +6792,20 @@ async function renderRdesk(panel) {
       }
     };
   });
+  // 深链定位：#rdesk?id=<设备ID> 打开时，滚动并高亮目标设备行
+  if (state.rdeskFocusId) {
+    let target = null;
+    panel.querySelectorAll('tbody tr').forEach(tr => {
+      const code = tr.querySelector('td code');
+      if (code && code.textContent === state.rdeskFocusId) target = tr;
+    });
+    if (target) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      target.style.background = 'rgba(37,99,235,0.10)';
+      setTimeout(() => { target.style.background = ''; }, 3000);
+    }
+  }
+
   // 部署前缀自适应：管理页可能挂在子路径（如 nginx /linas/）或根路径（直连 8090）。
   // 取当前路径的首个路径段作前缀；根路径部署返回空串。
   const rdeskBase = (() => {
