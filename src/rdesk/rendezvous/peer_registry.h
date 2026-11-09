@@ -59,6 +59,9 @@ public:
      */
     void TouchOnline(const std::string& id, Peer& peer);
 
+    /** 设置/清空设备别名（管理页「地址簿」等价能力；写库持久化）。 */
+    bool SetAlias(const std::string& id, const std::string& alias);
+
     /** RegisterPk 注册结果 */
     enum class RegPkResult { Ok, UuidMismatch, TooFrequent, ServerError };
 

@@ -101,6 +101,12 @@ bool AddPeerOwner(CDatabase& db) {
         "ALTER TABLE rdesk_peer ADD COLUMN owner varchar(255) not null default '';");
 }
 
+/** v5: 设备别名（管理页显示/搜索；P1 的「地址簿」等价落地）。 */
+bool AddPeerAlias(CDatabase& db) {
+    return db.Execute(
+        "ALTER TABLE rdesk_peer ADD COLUMN alias varchar(300) not null default '';");
+}
+
 } // namespace
 
 bool CRdeskServer::Init(CApplication& app) {
@@ -167,7 +173,8 @@ bool CRdeskServer::Init(CApplication& app) {
                           {[](CDatabase& d) { return CreatePeerTable(d); },
                            [](CDatabase& d) { return AddPeerLastSeen(d); },
                            [](CDatabase& d) { return CreateSessionTable(d); },
-                           [](CDatabase& d) { return AddPeerOwner(d); }}, err)) {
+                           [](CDatabase& d) { return AddPeerOwner(d); },
+                           [](CDatabase& d) { return AddPeerAlias(d); }}, err)) {
         LINAS_ERROR("[rdesk] schema 迁移失败: %s", err.c_str());
         return false;
     }

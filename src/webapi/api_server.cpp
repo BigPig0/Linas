@@ -275,6 +275,11 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         HandleRdeskOwner(msg, response);
         return;
     }
+    // 设备别名编辑（地址簿等价能力：owner 本人或管理员）
+    if(path == "/api/rdesk/alias" && msg.method == METHOD::POST) {
+        HandleRdeskAlias(msg, response);
+        return;
+    }
 
     // ---- 存储运维：SMART 自检 / 磁盘休眠 / RAID 状态 ----
     if(path.rfind("/api/storage/smart/selftest", 0) == 0

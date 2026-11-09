@@ -163,6 +163,49 @@ void CApiServer::HandleRdeskCredentials(uvNetPlus::Http::CHttpMsg& msg,
     SendRdeskError(response, 405, "method not allowed");
 }
 
+/**
+ * POST {id, alias}：设置/清空设备别名（「地址簿」等价能力）。
+ * 权限：管理员任意；owner 本人可改自己的；其他拒绝。
+ */
+void CApiServer::HandleRdeskAlias(uvNetPlus::Http::CHttpMsg& msg,
+                                  uvNetPlus::Http::CHttpResponse& response) {
+    CDatabase* db = RdeskDb();
+    if(db == nullptr) {
+        SendRdeskError(response, 503, "database unavailable");
+        return;
+    }
+    const std::string id = JsonString(msg.content, "id");
+    std::string alias = JsonString(msg.content, "alias");
+    if(id.empty() || alias.size() > 300) {
+        SendRdeskError(response, 400, "id/alias required");
+        return;
+    }
+    if(!m_currentAdmin) {
+        auto result = db->Query("SELECT owner FROM rdesk_peer WHERE id = " + SqlStr(id));
+        std::string owner;
+        if(result != nullptr && result->Next())
+            owner = result->GetString(1);
+        if(owner.empty() || owner != m_currentUser) {
+            SendError(response, 403, "仅设备 owner 或管理员可改别名");
+            return;
+        }
+    }
+    if(auto* rdesk = dynamic_cast<rdesk::CRdeskServer*>(m_app->FindModule("rdesk"))) {
+        if(rdesk->Peers() != nullptr && !rdesk->Peers()->SetAlias(id, alias)) {
+            SendRdeskError(response, 500, "write failed");
+            return;
+        }
+    } else if(!db->Execute("UPDATE rdesk_peer SET alias = " + SqlStr(alias) +
+                           " WHERE id = " + SqlStr(id))) {
+        SendRdeskError(response, 500, "write failed");
+        return;
+    }
+    AuditAdmin("rdesk.alias", id, true, alias.empty() ? "清空别名" : "别名 → " + alias);
+    cJSON* root = cJSON_CreateNull();
+    SendJson(response, root);
+    cJSON_Delete(root);
+}
+
 /** POST {id, owner}：绑定/解除设备归属（仅管理员；owner 空 = 解除绑定）。 */
 void CApiServer::HandleRdeskOwner(uvNetPlus::Http::CHttpMsg& msg,
                                   uvNetPlus::Http::CHttpResponse& response) {
@@ -462,7 +505,7 @@ void CApiServer::HandleRdeskPeers(uvNetPlus::Http::CHttpResponse& response) {
     cJSON* peers = cJSON_CreateArray();
     if(rdeskDb != nullptr) {
         auto result = rdeskDb->Query(
-            "SELECT id, info, last_seen, owner FROM rdesk_peer ORDER BY id");
+            "SELECT id, info, last_seen, owner, alias FROM rdesk_peer ORDER BY id");
         if(result != nullptr) {
             const long long now = static_cast<long long>(std::time(nullptr));
             while(result->Next()) {
@@ -470,6 +513,7 @@ void CApiServer::HandleRdeskPeers(uvNetPlus::Http::CHttpResponse& response) {
                 const std::string info = result->GetString(2);
                 const long long lastSeen = result->GetInt64(3);
                 const std::string owner = result->GetString(4);
+                const std::string alias = result->GetString(5);
 
                 std::string ip;
                 cJSON* infoJson = cJSON_Parse(info.c_str());
@@ -489,6 +533,7 @@ void CApiServer::HandleRdeskPeers(uvNetPlus::Http::CHttpResponse& response) {
                 cJSON_AddBoolToObject(node, "online", lastSeen > 0 && now - lastSeen <= 90);
                 cJSON_AddBoolToObject(node, "busy", busyIds.count(id) != 0);
                 cJSON_AddStringToObject(node, "owner", owner.c_str());
+                cJSON_AddStringToObject(node, "alias", alias.c_str());
                 cJSON_AddItemToArray(peers, node);
             }
         }
