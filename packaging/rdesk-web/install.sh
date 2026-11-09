@@ -19,7 +19,12 @@ if [[ ! -f "$SRC/index.html" || ! -f "$SRC/js/dist/index.js" ]]; then
 fi
 
 rm -rf "$DST"
-cp -a "$SRC/." "$DST/"
+mkdir -p "$DST"
+# 拷贝镜像内容；排除 legacy（镜像下载的 Canvas 客户端页，已不再使用）与 firebase 根副本
+find "$SRC" -type f \
+    ! -name 'legacy.html' ! -name 'control-legacy.js' \
+    ! -name 'firebase-app.js' ! -name 'firebase-analytics.js' -print0 |
+    tar --null -T - -cf - | tar -C "$DST" -xf -
 # control-flutter.js 是版本管理的引导脚本；安装时覆盖官方/镜像里的 control.js。
 cp -a "$HERE/control-flutter.js" "$DST/control.js"
 # 官方 Web 客户端每次更新后重新打补丁（幂等）；补丁脚本同时重建 .gz。

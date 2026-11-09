@@ -1766,9 +1766,6 @@ void CApiServer::ServeStatic(const std::string& path,
     std::string rel = path;
     if(rel.empty() || rel == "/")
         rel = "/index.html";
-    // 浏览器默认请求 /favicon.ico；映射到 rdesk-web 的图标，避免管理页 404 噪音
-    if(rel == "/favicon.ico")
-        rel = "/rdesk-web/icons/Icon-192.png";
 
     fs::path fp = fs::path(m_staticDir) / rel.substr(1);
     std::error_code ec;
