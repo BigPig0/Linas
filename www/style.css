@@ -709,3 +709,13 @@ table.mount-files a.btn:hover { border-color: var(--accent); }
 }
 .rdcard-more:hover { background: #e4e6eb; }
 
+/* 卡片 ⋮ 浮动菜单（与 rdesk-web 卡片菜单同项） */
+.rdmenu-item {
+  padding: 7px 14px;
+  font-size: 14px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.rdmenu-item:hover { background: #f2f4f7; }
+.rdmenu-sep { height: 1px; background: #e8eaee; margin: 4px 0; }
+

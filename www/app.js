@@ -6882,7 +6882,9 @@ async function renderRdesk(panel) {
     //  - terminal  : 自动发起远程终端
     // 会话结束后引擎自动 window.close()，回到管理页卡片列表（不再显示 RustDesk 主页）。
     let url = rdeskBase + '/rdesk-web/remote.html?id=' + encodeURIComponent(id);
-    if (mode === 'file' || mode === 'terminal') url += '&mode=' + mode;
+    if (['file', 'terminal', 'camera', 'terminal-admin'].indexOf(mode) >= 0) {
+      url += '&mode=' + mode;
+    }
     const w = window.open(url, '_blank');
     if (!w) notify('浏览器拦截了弹窗，请允许弹窗后重试');
   };
@@ -7097,10 +7099,21 @@ async function renderRdesk(panel) {
       fm.setAttribute('data-menupanel', id);
       fm.style.cssText = 'position:fixed;z-index:200;background:#fff;color:#1f2937;' +
         'border:1px solid #e3e8ef;border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.14);' +
-        'min-width:150px;padding:6px 0;text-align:left';
+        'min-width:170px;padding:6px 0;text-align:left';
+      // 与 rdesk-web 卡片 ⋮ 菜单一致：
+      //   连接 / 传输文件 / 查看摄像头 / 终端 /（Windows）终端（以管理员）/ 重命名
+      const peer = peers.find(p => p.id === id) || {};
+      const isWin = (peer.platform || 'Windows') === 'Windows';
+      const mi = (act, label) =>
+        '<div class="rdmenu-item" data-menuit="' + act + '" data-mid="' + esc(id) + '">' + label + '</div>';
       fm.innerHTML =
-        '<div data-menuit="rename" data-mid="' + esc(id) + '" style="padding:7px 14px;cursor:pointer">重命名</div>' +
-        '<div data-menuit="copyid" data-mid="' + esc(id) + '" style="padding:7px 14px;cursor:pointer">复制 ID</div>';
+        mi('connect', '连接') +
+        mi('file', '传输文件') +
+        mi('camera', '查看摄像头') +
+        mi('terminal', '终端') +
+        (isWin ? mi('terminal-admin', '终端（以管理员）') : '') +
+        '<div class="rdmenu-sep"></div>' +
+        mi('rename', '重命名');
       const r = menuBtn.getBoundingClientRect();
       fm.style.left = Math.max(8, Math.min(r.left, window.innerWidth - 170)) + 'px';
       fm.style.top = Math.min(r.bottom + 4, window.innerHeight - 90) + 'px';
@@ -7117,6 +7130,10 @@ async function renderRdesk(panel) {
       const it = menuit.dataset.menuit, id = menuit.dataset.mid;
       wrapAll();
       if (it === 'connect') return openRD(id, 'connect');
+      if (it === 'file') return openRD(id, 'file');
+      if (it === 'camera') return openRD(id, 'camera');
+      if (it === 'terminal') return openRD(id, 'terminal');
+      if (it === 'terminal-admin') return openRD(id, 'terminal-admin');
       if (it === 'copyid') {
         try { await navigator.clipboard.writeText(id); notify('已复制 ID ' + id); }
         catch (e) { await modalPrompt('设备 ID', id); }
