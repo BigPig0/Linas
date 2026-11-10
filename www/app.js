@@ -675,8 +675,8 @@ async function showMain() {
   $('mainView').hidden = false;
   $('logoutBtn').hidden = false;
   document.querySelector('[data-tab="users"]').hidden = !isAdmin();
-  document.querySelector('[data-tab="rdesk"]').hidden = !isAdmin();
-  if (!isAdmin() && (state.tab === 'users' || state.tab === 'rdesk')) state.tab = 'dashboard';
+  document.querySelector('[data-tab="rdesk"]').hidden = false;
+  if (!isAdmin() && state.tab === 'users') state.tab = 'dashboard';
   $('status').textContent = '已登录（' + (isAdmin() ? '管理员' : '普通用户') + '）';
   $('userBox').hidden = false;
   // 先签发媒体票据（媒体 URL 只用票据；长期令牌仅走 Authorization 头）
@@ -5924,6 +5924,65 @@ function settingsModalHtml(kind, settings) {
     '<button id="settingsSave" type="button" class="primary">保存并热应用</button></div></div>';
 }
 
+async function openRdeskServiceDialog(data) {
+  let cfg = {};
+  try { cfg = await (await api('/api/rdesk/config')).json(); } catch (e) { cfg = {}; }
+  if (!data || !data.key) {
+    try { const pd = await (await api('/api/rdesk/peers')).json(); data = { key: pd.key || '' }; }
+    catch (e) { data = { key: (cfg.key || '') }; }
+  }
+  const dlg = document.createElement('div');
+  dlg.id = 'rdeskCfgDialog';
+  dlg.className = 'modal';
+  dlg.style.display = 'flex';
+  dlg.innerHTML =
+    '<div class="modal-box" style="min-width:340px">' +
+    '<h3>远程桌面服务设置</h3>' +
+    '<div style="display:flex;flex-direction:column;gap:10px">' +
+    '<label>信令端口 <input id="rdeskCfgPort" type="number" value="' + (cfg.port || 21116) + '" style="width:120px;padding:5px 8px;border:1px solid #d8dee9;border-radius:6px"></label>' +
+    '<label>中继端口 <input id="rdeskCfgRelayPort" type="number" value="' + (cfg.relayPort || 21117) + '" style="width:120px;padding:5px 8px;border:1px solid #d8dee9;border-radius:6px"></label>' +
+    '<label>API 端口 <input id="rdeskCfgApiPort" type="number" value="' + (cfg.apiPort || 21114) + '" style="width:120px;padding:5px 8px;border:1px solid #d8dee9;border-radius:6px"><span class="muted">（0 = 禁用）</span></label>' +
+    '<div><b>Key</b> <code style="word-break:break-all" id="rdeskCfgKey">' + esc(data.key || cfg.key || '-') + '</code> ' +
+    '<button id="rdeskCfgCopyKey" style="padding:3px 10px;border:1px solid #d8dee9;background:#fff;border-radius:6px;cursor:pointer">复制</button> ' +
+    '<button id="rdeskCfgRegenKey" style="padding:3px 10px;border:1px solid #ef4444;color:#ef4444;background:#fff;border-radius:6px;cursor:pointer">重新生成（重置所有客户端）</button></div>' +
+    '<p class="muted">端口/Key 的修改需重启服务生效；保存时系统会自动短暂重启 linas-web，约 2~3 秒后页面自动刷新。</p>' +
+    '</div>' +
+    '<div style="margin-top:14px;text-align:right">' +
+    '<button id="rdeskCfgSave" style="padding:6px 14px;background:#2563eb;color:#fff;border:none;border-radius:6px;cursor:pointer">保存并重启服务</button> ' +
+    '<button id="rdeskCfgClose" style="padding:6px 14px;border:1px solid #d8dee9;background:#fff;border-radius:6px;cursor:pointer">关闭</button>' +
+    '</div></div></div>';
+  document.body.appendChild(dlg);
+  document.getElementById('rdeskCfgClose').onclick = () => dlg.remove();
+  document.getElementById('rdeskCfgCopyKey').onclick = () => {
+    try { navigator.clipboard.writeText(cfg.key || ''); notify('Key 已复制'); } catch (e) {}
+  };
+  document.getElementById('rdeskCfgRegenKey').onclick = async () => {
+    if (!(await modalConfirm('重新生成 Key 后，所有已配置的 RustDesk 客户端都要重新填 Key，确认继续？'))) return;
+    try {
+      const r = await (await api('/api/rdesk/regen-key', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ restart: 1 }) })).json();
+      document.getElementById('rdeskCfgKey').textContent = r.key || '';
+      notify('新 Key 已生成，约 2 秒后服务自动重启');
+      setTimeout(() => location.reload(), 2500);
+    } catch (e) { alert('重生成失败：' + e.message); }
+  };
+  document.getElementById('rdeskCfgSave').onclick = async () => {
+    try {
+      await api('/api/rdesk/config', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          port: Number(document.getElementById('rdeskCfgPort').value),
+          relayPort: Number(document.getElementById('rdeskCfgRelayPort').value),
+          apiPort: Number(document.getElementById('rdeskCfgApiPort').value),
+          restart: 1 }) });
+      notify('已保存，约 2 秒后服务自动重启');
+      setTimeout(() => location.reload(), 2500);
+    } catch (e) { alert('保存失败：' + e.message); }
+    dlg.remove();
+  };
+}
+
 async function openSettingsDialog(kind) {
   if (!isAdmin()) return;
   // 相册 / 文件使用专门设置弹窗（本地库 + 网盘空间）
@@ -6784,9 +6843,7 @@ async function renderRdesk(panel) {
         '<option value="recency">最近活动</option><option value="alias">按别名</option>' +
         '<option value="id">按设备 ID</option><option value="owner">按归属</option>' +
       '</select>' +
-      (isAdmin()
-        ? '<label style="display:flex;gap:4px;align-items:center;cursor:pointer"><input type="checkbox" id="rdeskMine"> 只看我的</label>'
-        : '') +
+
       '<button id="rdeskDirectToggle" style="margin-left:auto;padding:6px 12px;border:1px solid #2563eb;color:#2563eb;background:none;border-radius:6px;cursor:pointer">＋ 输入 ID 直连</button>' +
 
     '</div>' +
@@ -6805,8 +6862,7 @@ async function renderRdesk(panel) {
   // —— 偏好控件初值 ——
   panel.querySelector('#rdeskSearch').value = prefs.search || '';
   panel.querySelector('#rdeskSort').value = prefs.sort;
-  const mineBox = panel.querySelector('#rdeskMine');
-  if (mineBox) mineBox.checked = !!prefs.mine;
+
   const setViewBtns = () => {
     panel.querySelectorAll('[data-rdeck-view]').forEach(b => {
       b.style.background = b.dataset.rdeckView === prefs.view ? '#2563eb' : 'none';
@@ -6858,7 +6914,6 @@ async function renderRdesk(panel) {
         '<div data-menupanel="' + esc(p.id) + '" style="display:none;position:absolute;right:0;top:24px;z-index:40;background:#fff;color:#1f2937;border:1px solid #e3e8ef;border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.12);min-width:190px;padding:6px 0;text-align:left">' +
           '<div data-menuit="rename" data-mid="' + esc(p.id) + '" style="padding:7px 14px;cursor:pointer">重命名</div>' +
           '<div data-menuit="copyid" data-mid="' + esc(p.id) + '" style="padding:7px 14px;cursor:pointer">复制 ID</div>' +
-          (isAdmin() ? '<div data-menuit="owner" data-mid="' + esc(p.id) + '" style="padding:7px 14px;cursor:pointer">绑定归属…</div>' : '') +
         '</div></span>';
       }
       return html;
@@ -6894,9 +6949,7 @@ async function renderRdesk(panel) {
           : p.online
             ? '<button data-rdeck-open="connect" data-mid="' + esc(p.id) + '">远程控制</button>'
             : '<button data-rdesk-open="connect" data-mid="' + esc(p.id) + '" disabled style="opacity:.5;cursor:not-allowed">远程控制（离线）</button>';
-        const ownerCell = '<td><input data-owner-id="' + esc(p.id) +
-          '" value="' + esc(p.owner || '') + '" placeholder="未绑定" ' +
-          'style="width:110px" title="绑定 Linas 用户名（绑定后该用户登录即可见可控）"></td>';
+        // 归属 UI 移除：owner 由服务端在客户端登录时自动写入（谁登录，谁归属）
         const name = p.alias
           ? '<b>' + esc(p.alias) + '</b> <span class="muted">(<code>' + esc(p.id) + '</code>)</span>'
           : '<code>' + esc(p.id) + '</code>';
@@ -6909,12 +6962,10 @@ async function renderRdesk(panel) {
         return '<tr><td style="white-space:nowrap">' + icon(p) + ' ' + name +
           '</td><td>' + badge(p) + '</td><td>' + esc(p.hostname || '-') + '</td><td>' +
           esc(p.ip || '-') + '</td><td>' + esc(last) + '</td>' +
-          ownerCell + '<td style="white-space:nowrap">' + acts + '</td><td>' +
-          (isAdmin() ? '<button data-menuit="owner" data-mid="' + esc(p.id) + '" title="绑定归属" style="padding:3px 9px;border:1px solid #d8dee9;background:#fff;border-radius:6px;cursor:pointer">归属</button>' : '') +
-          '</td></tr>';
+          '<td style="white-space:nowrap">' + acts + '</td></tr>';
       }).join('');
       wrap.innerHTML = '<table><thead><tr><th>设备</th><th>状态</th><th>主机名</th><th>来源 IP</th>' +
-        '<th>最近心跳</th><th>归属</th><th>操作</th><th>归属(管理员)</th></tr></thead><tbody>' + rows + '</tbody></table>';
+        '<th>最近心跳</th><th>操作</th></tr></thead><tbody>' + rows + '</tbody></table>';
     }
 
     // 深链定位：#rdesk?id=<设备ID> 打开时，滚动并高亮目标设备行
@@ -6943,64 +6994,6 @@ async function renderRdesk(panel) {
   panel.querySelector('#rdeskSessionRows').innerHTML = sessionRows;
 
 /* —— rdesk 服务设置弹窗（端口 / Key） —— */
-async function openRdeskServiceDialog(data) {
-  let cfg = {};
-  try { cfg = await (await api('/api/rdesk/config')).json(); } catch (e) { cfg = {}; }
-  if (!data || !data.key) {
-    try { const pd = await (await api('/api/rdesk/peers')).json(); data = { key: pd.key || '' }; }
-    catch (e) { data = { key: (cfg.key || '') }; }
-  }
-  const dlg = document.createElement('div');
-  dlg.id = 'rdeskCfgDialog';
-  dlg.className = 'modal';
-  dlg.style.display = 'flex';
-  dlg.innerHTML =
-    '<div class="modal-box" style="min-width:340px">' +
-    '<h3>远程桌面服务设置</h3>' +
-    '<div style="display:flex;flex-direction:column;gap:10px">' +
-    '<label>信令端口 <input id="rdeskCfgPort" type="number" value="' + (cfg.port || 21116) + '" style="width:120px;padding:5px 8px;border:1px solid #d8dee9;border-radius:6px"></label>' +
-    '<label>中继端口 <input id="rdeskCfgRelayPort" type="number" value="' + (cfg.relayPort || 21117) + '" style="width:120px;padding:5px 8px;border:1px solid #d8dee9;border-radius:6px"></label>' +
-    '<label>API 端口 <input id="rdeskCfgApiPort" type="number" value="' + (cfg.apiPort || 21114) + '" style="width:120px;padding:5px 8px;border:1px solid #d8dee9;border-radius:6px"><span class="muted">（0 = 禁用）</span></label>' +
-    '<div><b>Key</b> <code style="word-break:break-all" id="rdeskCfgKey">' + esc(data.key || cfg.key || '-') + '</code> ' +
-    '<button id="rdeskCfgCopyKey" style="padding:3px 10px;border:1px solid #d8dee9;background:#fff;border-radius:6px;cursor:pointer">复制</button> ' +
-    '<button id="rdeskCfgRegenKey" style="padding:3px 10px;border:1px solid #ef4444;color:#ef4444;background:#fff;border-radius:6px;cursor:pointer">重新生成（重置所有客户端）</button></div>' +
-    '<p class="muted">端口/Key 的修改需重启服务生效；保存时系统会自动短暂重启 linas-web，约 2~3 秒后页面自动刷新。</p>' +
-    '</div>' +
-    '<div style="margin-top:14px;text-align:right">' +
-    '<button id="rdeskCfgSave" style="padding:6px 14px;background:#2563eb;color:#fff;border:none;border-radius:6px;cursor:pointer">保存并重启服务</button> ' +
-    '<button id="rdeskCfgClose" style="padding:6px 14px;border:1px solid #d8dee9;background:#fff;border-radius:6px;cursor:pointer">关闭</button>' +
-    '</div></div></div>';
-  document.body.appendChild(dlg);
-  document.getElementById('rdeskCfgClose').onclick = () => dlg.remove();
-  document.getElementById('rdeskCfgCopyKey').onclick = () => {
-    try { navigator.clipboard.writeText(cfg.key || ''); notify('Key 已复制'); } catch (e) {}
-  };
-  document.getElementById('rdeskCfgRegenKey').onclick = async () => {
-    if (!(await modalConfirm('重新生成 Key 后，所有已配置的 RustDesk 客户端都要重新填 Key，确认继续？'))) return;
-    try {
-      const r = await (await api('/api/rdesk/regen-key', { method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ restart: 1 }) })).json();
-      document.getElementById('rdeskCfgKey').textContent = r.key || '';
-      notify('新 Key 已生成，约 2 秒后服务自动重启');
-      setTimeout(() => location.reload(), 2500);
-    } catch (e) { alert('重生成失败：' + e.message); }
-  };
-  document.getElementById('rdeskCfgSave').onclick = async () => {
-    try {
-      await api('/api/rdesk/config', { method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          port: Number(document.getElementById('rdeskCfgPort').value),
-          relayPort: Number(document.getElementById('rdeskCfgRelayPort').value),
-          apiPort: Number(document.getElementById('rdeskCfgApiPort').value),
-          restart: 1 }) });
-      notify('已保存，约 2 秒后服务自动重启');
-      setTimeout(() => location.reload(), 2500);
-    } catch (e) { alert('保存失败：' + e.message); }
-    dlg.remove();
-  };
-}
 
   // —— 事件委托：整个 rdeskRoot 内一次性生效，不怕局部重绘 ——
   const root = panel.querySelector('#rdeskRoot');
@@ -7092,7 +7085,6 @@ async function openRdeskServiceDialog(data) {
   root.addEventListener('change', async (ev) => {
     const t = ev.target;
     if (t.id === 'rdeskSort') { prefs.sort = t.value; savePrefs(); applyDevices(); return; }
-    if (t.id === 'rdeskMine') { prefs.mine = t.checked; savePrefs(); applyDevices(); return; }
     if (t.dataset && t.dataset.ownerId) {
       const id = t.dataset.ownerId;
       try {
