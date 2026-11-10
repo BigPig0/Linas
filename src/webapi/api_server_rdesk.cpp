@@ -496,6 +496,9 @@ void CApiServer::HandleRdeskApi(uvNetPlus::Http::CHttpMsg& msg, const std::strin
     }
 
     // ---- 在线心跳：客户端登录后周期上报 {id,uuid,ver}（刷新管理页 last_seen） ----
+    // **自动归属**：谁登录的客户端，控制的就是谁的设备（rdesk_peer.owner = 当前
+    // 用户）。RustDesk 客户端每 12s 会上报，服务端按 owner 空值时补写，
+    // 管理页「我的设备」/ 自研客户端「登录即见」靠的就是这一字段。
     if(path == "/api/heartbeat") {
         const std::string id = JsonString(msg.content, "id");
         const std::string uuid = JsonString(msg.content, "uuid");
@@ -505,6 +508,11 @@ void CApiServer::HandleRdeskApi(uvNetPlus::Http::CHttpMsg& msg, const std::strin
             db->Execute("UPDATE rdesk_peer SET last_seen = " + std::to_string(now) +
                         " WHERE id = " + SqlStr(id) + " AND last_seen < " +
                         std::to_string(now - 25));
+            // 自动归属：owner 已有值（含自己是本人）则不动，未绑定则归属当前用户
+            db->Execute(
+                "UPDATE rdesk_peer SET owner = " + SqlStr(m_currentUser) +
+                " WHERE id = " + SqlStr(id) +
+                " AND (owner IS NULL OR owner = '')");
         }
         cJSON* root = cJSON_CreateObject();
         SendRdeskJson(response, root);
@@ -624,10 +632,15 @@ void CApiServer::HandleRdeskPeers(uvNetPlus::Http::CHttpResponse& response) {
     }
     cJSON_AddItemToObject(root, "sessions", sessions);
 
+    // 非管理员只能看到 owner 是自己的设备；管理员全量可见
     cJSON* peers = cJSON_CreateArray();
     if(rdeskDb != nullptr) {
-        auto result = rdeskDb->Query(
-            "SELECT id, info, last_seen, owner, alias FROM rdesk_peer ORDER BY id");
+        std::string query =
+            "SELECT id, info, last_seen, owner, alias FROM rdesk_peer ORDER BY id";
+        if(!m_currentAdmin)
+            query = "SELECT id, info, last_seen, owner, alias FROM rdesk_peer WHERE owner = "
+                  + SqlStr(m_currentUser) + " ORDER BY id";
+        auto result = rdeskDb->Query(query);
         if(result != nullptr) {
             const long long now = static_cast<long long>(std::time(nullptr));
             while(result->Next()) {

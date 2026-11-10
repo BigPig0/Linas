@@ -620,7 +620,7 @@ table.mount-files a.btn:hover { border-color: var(--accent); }
   color: var(--muted); }
 .vplayer-bar select { padding: 3px 6px; }
 
-/* —— 远程桌面卡片（rdesk-web 风格） —— */
+/* —— 远程桌面卡片（rdeck-web 风格） —— */
 .rdcard {
   background: var(--panel, #fff);
   border: 1px solid var(--line, #d8dee9);
@@ -635,3 +635,32 @@ table.mount-files a.btn:hover { border-color: var(--accent); }
 }
 .rdcard[offline="1"] { opacity: .55; cursor: not-allowed; }
 .rdcard:hover .rdcard-title { color: #2563eb; }
+.rdcard-title {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rdcard-sub {
+  font-size: 12px;
+  color: var(--muted, #6b7280);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rdcard-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+  border-top: 1px solid var(--line, #d8dee9);
+  border-radius: 6px;
+}
+.rdcard-menu { cursor: pointer; padding: 0 4px; font-size: 17px; color: var(--text, #1f2937); }
+.rdcard-menupanel {
+  display: none; position: absolute; right: 0; top: 24px; z-index: 40;
+  background: var(--panel, #fff); color: var(--text, #1f2937);
+  border: 1px solid var(--line, #d8dee9); border-radius: 8px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, .12); min-width: 190px; padding: 6px 0;
+  text-align: left;
+}
