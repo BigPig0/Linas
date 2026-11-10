@@ -6739,6 +6739,8 @@ async function renderRdesk(panel) {
   const prefs = (() => {
     let p = { view: 'list', sort: 'recency', search: '', mine: false };
     try { Object.assign(p, JSON.parse(localStorage.getItem('rdeskUiPrefs') || '{}')); } catch (e) {}
+    if (['list', 'grid'].indexOf(p.view) < 0) p.view = 'list';
+    if (['recency', 'alias', 'id', 'owner'].indexOf(p.sort) < 0) p.sort = 'recency';
     return p;
   })();
   const savePrefs = () => { try { localStorage.setItem('rdeskUiPrefs', JSON.stringify(prefs)); } catch (e) {} };
@@ -6749,26 +6751,43 @@ async function renderRdesk(panel) {
     return Object.assign({}, p, { hostname: hostname });
   });
 
+  /* 打开指定模式的远控：
+     connect   → 新标签自动连接
+     file/term → 引擎主页（顶部切页签后输入 ID），需桌面客户端不介入 */
+  const openRD = (id, mode) => {
+    if (mode === 'connect') {
+      const url = rdeskBase + '/rdesk-web/index.html?id=' + encodeURIComponent(id);
+      const w = window.open(url, '_blank');
+      if (!w) notify('浏览器拦截了弹窗，请允许弹窗后重试');
+      return;
+    }
+    const url = rdeskBase + '/rdesk-web/index.html';
+    const w = window.open(url, '_blank');
+    if (!w) notify('浏览器拦截了弹窗，请允许弹窗后重试');
+    notify('在打开页面的顶部切到「' + (mode === 'file' ? '文件传输' : '远程终端') +
+           '」，输入设备 ID ' + id + ' 即可');
+  };
+
   panel.innerHTML =
     '<h2>远程桌面</h2>' +
     '<p class="muted">基于 RustDesk 协议（官方客户端直接可用）。设备列表来自信令注册表；' +
     '90 秒内收到过心跳即显示在线。别名/归属用于设备多时标识与授权。</p>' +
+    '<div id="rdeskRoot">' +
     '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0">' +
       '<input id="rdeskSearch" placeholder="🔍 搜索 ID / 别名 / 主机名 / 归属" style="flex:1 1 220px;min-width:180px;padding:6px 10px;border:1px solid #d8dee9;border-radius:6px">' +
       '<div style="display:flex;border:1px solid #d8dee9;border-radius:6px;overflow:hidden">' +
-        '<button data-rdesk-view="list" style="border:none;padding:6px 10px;background:none;cursor:pointer">☰ 列表</button>' +
-        '<button data-rdesk-view="grid" style="border:none;padding:6px 10px;background:none;cursor:pointer">▦ 卡片</button>' +
+        '<button data-rdeck-view="list" style="border:none;padding:6px 10px;background:none;cursor:pointer">☰ 列表</button>' +
+        '<button data-rdeck-view="grid" style="border:none;padding:6px 10px;background:none;cursor:pointer">▦ 卡片</button>' +
       '</div>' +
-      '<select id="rdeskSort" style="padding:6px 10px;border:1px solid #d8dee9;border-radius:6px">' +
-        '<option value="recency">最近活动（默认）</option><option value="alias">按别名</option>' +
+      '<select id="rdeskSort" style="padding:6px 10px;border:1px solid #d8dee9;border-radius:6px" title="默认按最近活动排序">' +
+        '<option value="recency">最近活动</option><option value="alias">按别名</option>' +
         '<option value="id">按设备 ID</option><option value="owner">按归属</option>' +
       '</select>' +
       (isAdmin()
         ? '<label style="display:flex;gap:4px;align-items:center;cursor:pointer"><input type="checkbox" id="rdeskMine"> 只看我的</label>'
         : '') +
-      '<span style="flex:1"></span>' +
-      '<button id="rdeskDirectToggle" style="padding:6px 12px;border:1px solid #2563eb;color:#2563eb;background:none;border-radius:6px;cursor:pointer">＋ 输入 ID 直连</button>' +
-      '<button id="rdescSettingsBtn" title="服务端口 / Key" style="padding:6px 12px;border:1px solid #d8dee9;background:#fff;border-radius:6px;cursor:pointer">⚙ 服务设置</button>' +
+      '<button id="rdeskDirectToggle" style="margin-left:auto;padding:6px 12px;border:1px solid #2563eb;color:#2563eb;background:none;border-radius:6px;cursor:pointer">＋ 输入 ID 直连</button>' +
+      '<button id="rdeskCfgBtn" title="服务端口 / Key" style="padding:6px 12px;border:1px solid #d8dee9;background:#fff;border-radius:6px;cursor:pointer">⚙ 服务设置</button>' +
     '</div>' +
     '<div id="rdeskDirectBox" style="display:none;gap:8px;align-items:center;margin-bottom:10px">' +
       '<input id="rdeskDirectId" placeholder="目标设备 ID" style="flex:0 1 260px;padding:6px 10px;border:1px solid #d8dee9;border-radius:6px">' +
@@ -6778,23 +6797,19 @@ async function renderRdesk(panel) {
     '<div id="rdeskDevicesWrap"></div>' +
     '<h3>进行中的远控会话</h3>' +
     '<table><thead><tr><th>被控设备</th><th>主控端</th><th>开始时间</th></tr></thead><tbody id="rdeskSessionRows"></tbody></table>' +
-        '<h3>客户端配置</h3>' +
-    '<p class="muted">ID 服务器 / 中继 / Key 等配置已收进右上角 <b>⚙ 服务设置</b> 弹窗；' +
-    '桌面客户端按其中的 Key 与服务器地址填写即可（默认同机端口联调时自用 localhost）。</p>' +
-'<p class="muted">外网使用 API 服务器时需在路由器放行 ' + apiPort +
-    ' 端口（或经 nginx 反代）；仅用 ID + Key 远控不需要 API 服务器。</p>';
+    '<h3>客户端配置</h3>' +
+    '<p class="muted">ID 服务器 / 中继 / Key 等配置已收进右上角 <b>⚙ 服务设置</b> 弹窗。</p>' +
+    '</div>';
 
   // —— 偏好控件初值 ——
-  const searchInp = panel.querySelector('#rdeskSearch');
-  searchInp.value = prefs.search || '';
-  prefs.sort = ['recency', 'alias', 'id', 'owner'].includes(prefs.sort) ? prefs.sort : 'recency';
+  panel.querySelector('#rdeskSearch').value = prefs.search || '';
   panel.querySelector('#rdeskSort').value = prefs.sort;
   const mineBox = panel.querySelector('#rdeskMine');
   if (mineBox) mineBox.checked = !!prefs.mine;
   const setViewBtns = () => {
-    panel.querySelectorAll('[data-rdesk-view]').forEach(b => {
-      b.style.background = b.dataset.rdeskView === prefs.view ? '#2563eb' : 'none';
-      b.style.color = b.dataset.rdeskView === prefs.view ? '#fff' : 'inherit';
+    panel.querySelectorAll('[data-rdeck-view]').forEach(b => {
+      b.style.background = b.dataset.rdeckView === prefs.view ? '#2563eb' : 'none';
+      b.style.color = b.dataset.rdeckView === prefs.view ? '#fff' : 'inherit';
     });
   };
 
@@ -6811,9 +6826,9 @@ async function renderRdesk(panel) {
     });
     if (prefs.sort === 'alias') list.sort((a, b) => String(a.alias || a.id).localeCompare(String(b.alias || b.id)));
     else if (prefs.sort === 'id') list.sort((a, b) => a.id.localeCompare(b.id));
-    else if (prefs.sort === 'recency') list.sort((a, b) => (b.lastSeen - a.lastSeen) ||
-      (String(a.alias || a.id).localeCompare(String(b.alias || b.id))));
     else if (prefs.sort === 'owner') list.sort((a, b) => String(a.owner || '').localeCompare(String(b.owner || '')) || a.id.localeCompare(b.id));
+    else list.sort((a, b) => (b.lastSeen - a.lastSeen) ||
+      String(a.alias || a.id).localeCompare(String(b.alias || b.id)));
 
     const badge = (p) => p.busy
       ? '<span style="color:#f59e0b">◉ 会话中</span>'
@@ -6827,22 +6842,26 @@ async function renderRdesk(panel) {
         '<rect x="18" y="44" width="28" height="3" rx="1.5" fill="#ffffff"/>' +
         '<rect x="24" y="46" width="16" height="3" rx="1.5" fill="#ffffff"/></svg>';
     };
-    const connBtn = (p) => p.busy
-      ? '<span class="muted">◉ 远控进行中</span>'
-      : p.online
-        ? '<button data-connect="' + esc(p.id) + '">远程控制</button>'
-        : '<button data-connect="' + esc(p.id) + '" disabled style="opacity:.5;cursor:not-allowed">远程控制</button>';
-    const actionMenu = (p) =>
-      '<span style="position:relative;display:inline-block">' +
-      '<button data-menu="' + esc(p.id) + '" title="更多操作" style="border:1px solid #d8dee9;background:#fff;cursor:pointer;padding:3px 9px;border-radius:6px;font-size:16px;color:#1f2937">⋮</button>' +
-      '<div data-menupanel="' + esc(p.id) + '" style="display:none;position:absolute;right:0;top:24px;z-index:30;background:#fff;color:#1f2937;border:1px solid #e3e8ef;border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.12);min-width:210px;padding:6px 0;text-align:left">' +
-        '<div data-menuit="connect" data-mid="' + esc(p.id) + '" style="padding:7px 14px;cursor:pointer;' + (p.online && !p.busy ? '' : 'opacity:.5') + '">远程控制</div>' +
-        '<div data-menuit="file" data-mid="' + esc(p.id) + '" style="padding:7px 14px;cursor:pointer">文件传输（浏览器）</div>' +
-        '<div data-menuit="terminal" data-mid="' + esc(p.id) + '" style="padding:7px 14px;cursor:pointer">远程终端（浏览器）</div>' +
-        '<div data-menuit="copyid" data-mid="' + esc(p.id) + '" style="padding:7px 14px;cursor:pointer">复制 ID</div>' +
-        (isAdmin() ? '<div data-menuit="owner" data-mid="' + esc(p.id) + '" style="padding:7px 14px;cursor:pointer">绑定归属…</div>' : '') +
-        (canEdit(p) ? '<div data-menuit="alias" data-mid="' + esc(p.id) + '" style="padding:7px 14px;cursor:pointer">编辑别名 / 备注…</div>' : '') +
-      '</div></span>';
+    const btnRow = (p, withMenu) => {
+      // 并列按钮：远程控制 / 文件传输 / 远程终端（官方 rdesk-web 做法），卡片视图另有 ⋮
+      const dis = (p.busy || !p.online) ? 'opacity:.5;cursor:not-allowed' : '';
+      const st = (p.busy ? '会话中' : (!p.online ? '离线' : '')) && (p.busy ? '：远控进行中' : (!p.online ? '：离线，不可连接' : ''));
+      let html =
+        '<button data-rdesk-open="connect" data-mid="' + esc(p.id) + '" ' +
+        (p.online && !p.busy ? '' : 'disabled style="' + dis + '"') + '>远程控制' + (p.busy ? '' : (!p.online ? '（离线）' : '')) + '</button> ' +
+        '<button data-rdesk-open="file" data-mid="' + esc(p.id) + '" title="打开 rdesk-web，顶部切到文件传输">文件传输</button> ' +
+        '<button data-rdesk-open="terminal" data-mid="' + esc(p.id) + '" title="打开 rdesk-web，顶部切到远程终端">远程终端</button>';
+      if (withMenu) {
+        html += ' <span style="position:relative;display:inline-block">' +
+        '<button data-menu="' + esc(p.id) + '" title="更多操作" style="border:1px solid #d8dee9;background:#fff;cursor:pointer;padding:3px 9px;border-radius:6px;font-size:16px;color:#1f2937">⋮</button>' +
+        '<div data-menupanel="' + esc(p.id) + '" style="display:none;position:absolute;right:0;top:24px;z-index:40;background:#fff;color:#1f2937;border:1px solid #e3e8ef;border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.12);min-width:190px;padding:6px 0;text-align:left">' +
+          '<div data-menuit="copyid" data-mid="' + esc(p.id) + '" style="padding:7px 14px;cursor:pointer">复制 ID</div>' +
+          (canEdit(p) ? '<div data-menuit="alias" data-mid="' + esc(p.id) + '" style="padding:7px 14px;cursor:pointer">编辑别名 / 备注…</div>' : '') +
+          (isAdmin() ? '<div data-menuit="owner" data-mid="' + esc(p.id) + '" style="padding:7px 14px;cursor:pointer">绑定归属…</div>' : '') +
+        '</div></span>';
+      }
+      return html;
+    };
 
     const wrap = panel.querySelector('#rdeskDevicesWrap');
     if (!peers.length) {
@@ -6852,132 +6871,58 @@ async function renderRdesk(panel) {
     } else if (prefs.view === 'grid') {
       wrap.innerHTML = '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px">' +
         list.map(p =>
-          '<div class="remote-control stretch" data-connect="' + esc(p.id) + '" data-connected=' + esc(p.online && !p.busy ? '1' : '0') +
-          ' style="background:#fff;border:1px solid #d8dee9;border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:6px;align-items:stretch;cursor:' + (p.online && !p.busy ? 'pointer' : 'not-allowed') + ';opacity:' + (p.online || p.busy ? '1' : '.55') + '">' +
+          '<div style="background:#fff;border:1px solid #d8dee9;border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:6px">' +
           '<div style="display:flex;gap:8px;align-items:center;flex-wrap:nowrap">' + icon(p) +
           '<div style="flex:1;min-width:0"><div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' +
             esc(p.alias || p.id) + '</div>' +
             '<div class="muted" style="font-size:12px"><code>' + esc(p.id) + '</code>' +
-            (p.hostname ? ' · ' + esc(p.hostname) : '') + '</div></div>' + actionMenu(p) + '</div>' +
+            (p.hostname ? ' · ' + esc(p.hostname) : '') + '</div></div>' +
+          '<span data-menu="' + esc(p.id) + '" title="更多操作" style="cursor:pointer;padding:0 4px;font-size:17px;color:#1f2937">⋮</span></div>' +
           '<div>' + badge(p) + '</div>' +
           '<div class="muted" style="font-size:12px">' +
           (p.ip ? 'IP ' + esc(p.ip) : '') + (p.owner ? ' · 归属 ' + esc(p.owner) : '') +
           (p.lastSeen ? ' · ' + new Date(p.lastSeen * 1000).toLocaleString() : '') + '</div>' +
-          '<div>' + connBtn(p) + '</div>' +
+          '<div>' + btnRow(p, false) + '</div>' +
           '</div>').join('') + '</div>';
     } else {
       const rows = list.map(p => {
         const last = p.lastSeen ? new Date(p.lastSeen * 1000).toLocaleString() : '从未';
-        // 会话中不给控制按钮（避免并发顶掉正在远控的连接）。
-        const connect = p.online && !p.busy
-          ? '<button data-connect="' + esc(p.id) + '">远程控制</button>'
-          : '<span class="muted">' + (p.busy ? '远控进行中' : '离线') + '</span>';
+        // 会话中不给远程控制按钮（避免并发顶掉正在远控的连接）。
+        const connect = p.busy
+          ? '<span class="muted">◉ 远控进行中</span>'
+          : p.online
+            ? '<button data-rdeck-open="connect" data-mid="' + esc(p.id) + '">远程控制</button>'
+            : '<button data-rdesk-open="connect" data-mid="' + esc(p.id) + '" disabled style="opacity:.5;cursor:not-allowed">远程控制（离线）</button>';
         const ownerCell = '<td><input data-owner-id="' + esc(p.id) +
           '" value="' + esc(p.owner || '') + '" placeholder="未绑定" ' +
           'style="width:110px" title="绑定 Linas 用户名（绑定后该用户登录即可见可控）"></td>';
         const name = p.alias
           ? '<b>' + esc(p.alias) + '</b> <span class="muted">(<code>' + esc(p.id) + '</code>)</span>'
           : '<code>' + esc(p.id) + '</code>';
+        const acts =
+          '<button data-rdesk-open="connect" data-mid="' + esc(p.id) + '" ' +
+          (p.busy || !p.online ? 'disabled style="opacity:.5;cursor:not-allowed"' : '') + '>远程控制</button> ' +
+          '<button data-rdesk-open="file" data-mid="' + esc(p.id) + '" title="打开 rdesk-web，顶部切到文件传输">文件传输</button> ' +
+          '<button data-rdesk-open="terminal" data-mid="' + esc(p.id) + '" title="打开 rdesk-web，顶部切到远程终端">远程终端</button> ' +
+          '<button data-menuit="copyid" data-mid="' + esc(p.id) + '" title="复制 ID" style="padding:3px 9px;border:1px solid #d8dee9;background:#fff;border-radius:6px;cursor:pointer">复制 ID</button>' +
+          (canEdit(p) ? ' <button data-menuit="alias" data-mid="' + esc(p.id) + '" title="编辑别名/备注" style="padding:3px 9px;border:1px solid #d8dee9;background:#fff;border-radius:6px;cursor:pointer">别名</button>' : '');
         return '<tr><td style="white-space:nowrap">' + icon(p) + ' ' + name +
           '</td><td>' + badge(p) + '</td><td>' + esc(p.hostname || '-') + '</td><td>' +
           esc(p.ip || '-') + '</td><td>' + esc(last) + '</td>' +
-          ownerCell + '<td>' + connect + '</td><td>' + actionMenu(p) + '</td></tr>';
+          ownerCell + '<td style="white-space:nowrap">' + acts + '</td><td>' +
+          (isAdmin() ? '<button data-menuit="owner" data-mid="' + esc(p.id) + '" title="绑定归属" style="padding:3px 9px;border:1px solid #d8dee9;background:#fff;border-radius:6px;cursor:pointer">归属</button>' : '') +
+          '</td></tr>';
       }).join('');
       wrap.innerHTML = '<table><thead><tr><th>设备</th><th>状态</th><th>主机名</th><th>来源 IP</th>' +
-        '<th>最近心跳</th><th>归属</th><th>操作</th><th>更多</th></tr></thead><tbody>' + rows + '</tbody></table>';
+        '<th>最近心跳</th><th>归属</th><th>操作</th><th>归属(管理员)</th></tr></thead><tbody>' + rows + '</tbody></table>';
     }
 
-    // —— 交互（每次 applyDevices 后重绑） ——
-    wrap.querySelectorAll('[data-menu]').forEach(btn => {
-      btn.onclick = (ev) => {
-        ev.stopPropagation();
-        const id = btn.dataset.menu;
-        wrap.querySelectorAll('[data-menupanel]').forEach(x => {
-          if (x.dataset.menupanel !== id) x.style.display = 'none';
-        });
-        const mp = wrap.querySelector('[data-menupanel="' + id + '"]');
-        if (mp) mp.style.display = mp.style.display === 'none' ? 'block' : 'none';
-      };
-    });
-    wrap.querySelectorAll('[data-menuit]').forEach(item => {
-      item.onclick = async (ev) => {
-        ev.stopPropagation();
-        const it = item.dataset.menuit, id = item.dataset.mid;
-        wrap.querySelectorAll('[data-menupanel]').forEach(x => { x.style.display = 'none'; });
-        if (it === 'connect') {
-          const url = rdeskBase + '/rdesk-web/index.html?id=' + encodeURIComponent(id);
-          const w = window.open(url, '_blank');
-          if (!w) notify('浏览器拦截了弹窗，请允许弹窗后重试');
-          return;
-        }
-        if (it === 'copyid') {
-          try { await navigator.clipboard.writeText(id); notify('已复制 ID ' + id); }
-          catch (e) { await modalPrompt('设备 ID', id); }
-          return;
-        }
-        if (it === 'alias') {
-          const cur = (list.find(p => p.id === id) || {}).alias || '';
-          const v = await modalPrompt('别名 / 备注（留空清除）', cur);
-          if (v === null) return;
-          try {
-            await api('/api/rdesk/alias', { method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ id: id, alias: v.trim() }) });
-            const row = peers.find(p => p.id === id);
-            if (row) row.alias = v.trim();
-            applyDevices();
-          } catch (e) { alert('保存别名失败：' + e.message); }
-          return;
-        }
-        if (it === 'owner') {
-          const cur = (list.find(p => p.id === id) || {}).owner || '';
-          const v = await modalPrompt('绑定 Linas 用户名（留空解绑）', cur);
-          if (v === null) return;
-          try {
-            await api('/api/rdesk/owner', { method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ id: id, owner: v.trim() }) });
-            loadTab(state.tab);
-          } catch (e) { alert('绑定失败：' + e.message); }
-          return;
-        }
-        if (it === 'file' || it === 'terminal') {
-          // 打开 rdesk-web 引擎主界面：顶部有「文件传输 / 远程终端 / 远程控制」切页，
-          // 用户直接从入口发起对应类型的会话（会使用相同的 ID 服务器与 Key 配置）。
-          const kind = it === 'file' ? 'file' : 'terminal';
-          const url = rdeskBase + '/rdeck-web/index.html?mode=' + kind;
-          const w = window.open(url, '_blank');
-          if (!w) notify('浏览器拦截了弹窗，请允许弹窗后重试');
-        }
-      };
-    });
-    wrap.querySelectorAll('[data-owner-id]').forEach(inp => {
-      inp.onchange = async () => {
-        const id = inp.dataset.ownerId;
-        try {
-          await api('/api/rdesk/owner', { method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ id: id, owner: inp.value.trim() }) });
-        } catch (e) { alert('绑定失败：' + e.message); }
-      };
-    });
-    wrap.querySelectorAll('[data-connect]').forEach(btn => {
-      btn.onclick = () => {
-        const id = btn.dataset.connect; if (!id) return;
-        const url = rdeskBase + '/rdesk-web/index.html?id=' + encodeURIComponent(id);
-        const w = window.open(url, '_blank');
-        if (!w) notify('浏览器拦截了弹窗，请允许弹窗后重试');
-      };
-    });
-    wrap.onmousedown = () => {
-      wrap.querySelectorAll('[data-menupanel]').forEach(x => { x.style.display = 'none'; });
-    };
     // 深链定位：#rdesk?id=<设备ID> 打开时，滚动并高亮目标设备行
     if (state.rdeskFocusId) {
       let target = null;
       wrap.querySelectorAll('tbody tr').forEach(tr => {
         const code = tr.querySelector('td code');
-        if (code && code.textContent === state.rdeskFocusId) target = tr;
+        if (code && code.textContent === state.rdeckFocusId) target = tr;
       });
       if (target) {
         target.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -6997,30 +6942,162 @@ async function renderRdesk(panel) {
     : '<tr><td colspan="3" class="muted">当前没有进行中的远控会话</td></tr>';
   panel.querySelector('#rdeskSessionRows').innerHTML = sessionRows;
 
-  // —— 工具栏事件 ——
-  searchInp.oninput = () => { prefs.search = searchInp.value; savePrefs(); applyDevices(); };
-  panel.querySelectorAll('[data-rdeck-view]').forEach(b => {
-    b.onclick = () => { prefs.view = b.dataset.rdeskView; savePrefs(); setViewBtns(); applyDevices(); };
+  // —— 服务设置（端口 / Key）——
+  const openSettings = async () => {
+    let cfg = {};
+    try { cfg = await (await api('/api/rdesk/config')).json(); } catch (e) { cfg = {}; }
+    const dlg = document.createElement('div');
+    dlg.id = 'rdeskCfgDialog';
+    dlg.className = 'modal';
+    dlg.style.display = 'flex';
+    dlg.innerHTML =
+      '<div class="modal-box" style="min-width:340px">' +
+      '<h3>远程桌面服务设置</h3>' +
+      '<div style="display:flex;flex-direction:column;gap:10px">' +
+      '<label>信令端口 <input id="rdeskCfgPort" type="number" value="' + (cfg.port || 21116) + '" style="width:120px;padding:5px 8px;border:1px solid #d8dee9;border-radius:6px"></label>' +
+      '<label>中继端口 <input id="rdeskCfgRelayPort" type="number" value="' + (cfg.relayPort || 21117) + '" style="width:120px;padding:5px 8px;border:1px solid #d8dee9;border-radius:6px"></label>' +
+      '<label>API 端口 <input id="rdeskCfgApiPort" type="number" value="' + (cfg.apiPort || 21114) + '" style="width:120px;padding:5px 8px;border:1px solid #d8dee9;border-radius:6px"><span class="muted">（0 = 禁用）</span></label>' +
+      '<div><b>Key</b> <code style="word-break:break-all" id="rdeskCfgKey">' + esc(data.key || '-') + '</code> ' +
+      '<button id="rdeskCfgCopyKey" style="padding:3px 10px;border:1px solid #d8dee9;background:#fff;border-radius:6px;cursor:pointer">复制</button> ' +
+      '<button id="rdeskCfgRegenKey" style="padding:3px 10px;border:1px solid #ef4444;color:#ef4444;background:#fff;border-radius:6px;cursor:pointer">重新生成（重置所有客户端）</button></div>' +
+      '<p class="muted">端口/Key 的修改需重启服务生效；保存时系统会自动短暂重启 linas-web，约 2~3 秒后页面自动刷新。</p>' +
+      '</div>' +
+      '<div style="margin-top:14px;text-align:right">' +
+      '<button id="rdeskCfgSave" style="padding:6px 14px;background:#2563eb;color:#fff;border:none;border-radius:6px;cursor:pointer">保存并重启服务</button> ' +
+      '<button id="rdeskCfgClose" style="padding:6px 14px;border:1px solid #d8dee9;background:#fff;border-radius:6px;cursor:pointer">关闭</button>' +
+      '</div></div></div>';
+    document.body.appendChild(dlg);
+    document.getElementById('rdeskCfgClose').onclick = () => dlg.remove();
+    document.getElementById('rdeskCfgCopyKey').onclick = () => {
+      try { navigator.clipboard.writeText(cfg.key || ''); notify('Key 已复制'); } catch (e) {}
+    };
+    document.getElementById('rdeskCfgRegenKey').onclick = async () => {
+      if (!(await modalConfirm('重新生成 Key 后，所有已配置的 RustDesk 客户端都要重新填 Key，确认继续？'))) return;
+      try {
+        const r = await (await api('/api/rdesk/regen-key', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ restart: 1 }) })).json();
+        document.getElementById('rdeskCfgKey').textContent = r.key || '';
+        notify('新 Key 已生成，约 2 秒后服务自动重启');
+        setTimeout(() => location.reload(), 2500);
+      } catch (e) { alert('重生成失败：' + e.message); }
+    };
+    document.getElementById('rdeskCfgSave').onclick = async () => {
+      try {
+        await api('/api/rdesk/config', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            port: Number(document.getElementById('rdeskCfgPort').value),
+            relayPort: Number(document.getElementById('rdeskCfgRelayPort').value),
+            apiPort: Number(document.getElementById('rdeskCfgApiPort').value),
+            restart: 1 }) });
+        notify('已保存，约 2 秒后服务自动重启');
+        setTimeout(() => location.reload(), 2500);
+      } catch (e) { alert('保存失败：' + e.message); }
+      dlg.remove();
+    };
+  };
+
+  // —— 事件委托：整个 rdeskRoot 内一次性生效，不怕局部重绘 ——
+  const root = panel.querySelector('#rdeskRoot');
+  root.addEventListener('click', async (ev) => {
+    const t = ev.target;
+    const menuBtn = t.closest('[data-menu]');
+    if (menuBtn) {
+      ev.stopPropagation();
+      const id = menuBtn.dataset.menu;
+      wrapAll();
+      const mp = root.querySelector('[data-menupanel="' + id + '"]');
+      if (mp) mp.style.display = mp.style.display === 'none' ? 'block' : 'none';
+      return;
+    }
+    const menuit = t.closest('[data-menuit]');
+    if (menuit) {
+      const it = menuit.dataset.menuit, id = menuit.dataset.mid;
+      wrapAll();
+      if (it === 'connect') return openRD(id, 'connect');
+      if (it === 'copyid') {
+        try { await navigator.clipboard.writeText(id); notify('已复制 ID ' + id); }
+        catch (e) { await modalPrompt('设备 ID', id); }
+        return;
+      }
+      if (it === 'alias') {
+        const cur = (peers.find(p => p.id === id) || {}).alias || '';
+        const v = await modalPrompt('别名 / 备注（留空清除）', cur);
+        if (v === null) return;
+        try {
+          await api('/api/rdesk/alias', { method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: id, alias: v.trim() }) });
+          const row = peers.find(p => p.id === id);
+          if (row) row.alias = v.trim();
+          applyDevices();
+        } catch (e) { alert('保存别名失败：' + e.message); }
+        return;
+      }
+      if (it === 'owner') {
+        const cur = (peers.find(p => p.id === id) || {}).owner || '';
+        const v = await modalPrompt('绑定 Linas 用户名（留空解绑）', cur);
+        if (v === null) return;
+        try {
+          await api('/api/rdesk/owner', { method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: id, owner: v.trim() }) });
+          applyDevices();
+        } catch (e) { alert('绑定失败：' + e.message); }
+        return;
+      }
+    }
+    const viewBtn = t.closest('[data-rdeck-view]');
+    if (viewBtn) {
+      prefs.view = viewBtn.dataset.rdeckView; savePrefs(); setViewBtns(); applyDevices();
+      return;
+    }
+    const openBtn = t.closest('[data-rdesk-open]');
+    if (openBtn) {
+      if (openBtn.disabled) return;
+      openRD(openBtn.dataset.mid, openBtn.dataset.rdeskOpen);
+      return;
+    }
+    const dirToggle = t.closest('#rdeskDirectToggle');
+    if (dirToggle) {
+      const box = root.querySelector('#rdeskDirectBox');
+      box.style.display = box.style.display === 'none' ? 'flex' : 'none';
+      if (box.style.display === 'flex') root.querySelector('#rdeskDirectId').focus();
+      return;
+    }
+    if (t.closest('#rdeskDirectGo')) {
+      const id = root.querySelector('#rdeskDirectId').value.trim();
+      if (id) openRD(id, 'connect');
+      return;
+    }
+    if (t.closest('#rdeskCfgBtn')) openSettings();
   });
-  panel.querySelector('#rdeskSort').onchange = (e) => { prefs.sort = e.target.value; savePrefs(); applyDevices(); };
-  if (mineBox) {
-    mineBox.onchange = () => { prefs.mine = mineBox.checked; savePrefs(); applyDevices(); };
+  root.addEventListener('change', async (ev) => {
+    const t = ev.target;
+    if (t.id === 'rdeskSort') { prefs.sort = t.value; savePrefs(); applyDevices(); return; }
+    if (t.id === 'rdeskMine') { prefs.mine = t.checked; savePrefs(); applyDevices(); return; }
+    if (t.dataset && t.dataset.ownerId) {
+      const id = t.dataset.ownerId;
+      try {
+        await api('/api/rdesk/owner', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: id, owner: t.value.trim() }) });
+      } catch (e) { alert('绑定失败：' + e.message); }
+    }
+  });
+  const searchInp = root.querySelector('#rdeskSearch');
+  searchInp.addEventListener('input', () => { prefs.search = searchInp.value; savePrefs(); applyDevices(); });
+  root.querySelector('#rdeskDirectId').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      const id = root.querySelector('#rdeskDirectId').value.trim();
+      if (id) openRD(id, 'connect');
+    }
+  });
+
+  function wrapAll() {
+    root.querySelectorAll('[data-menupanel]').forEach(x => { x.style.display = 'none'; });
   }
-  panel.querySelector('#rdeskDirectToggle').onclick = () => {
-    const box = panel.querySelector('#rdeskDirectBox');
-    box.style.display = box.style.display === 'none' ? 'flex' : 'none';
-    if (box.style.display === 'flex') panel.querySelector('#rdeskDirectId').focus();
-  };
-  panel.querySelector('#rdeskDirectGo').onclick = () => {
-    const id = panel.querySelector('#rdeskDirectId').value.trim();
-    if (!id) return;
-    const url = rdeskBase + '/rdesk-web/index.html?id=' + encodeURIComponent(id);
-    const w = window.open(url, '_blank');
-    if (!w) notify('浏览器拦截了弹窗，请允许弹窗后重试');
-  };
-  panel.querySelector('#rdeskDirectId').onkeydown = (e) => {
-    if (e.key === 'Enter') panel.querySelector('#rdeskDirectGo').click();
-  };
 
   setViewBtns();
   applyDevices();
