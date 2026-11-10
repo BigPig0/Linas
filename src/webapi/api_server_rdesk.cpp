@@ -13,12 +13,14 @@
 
 #include <cctype>
 #include <ctime>
+#include <filesystem>
 #include <fstream>
 #include <set>
 
 #include "api_server_util.h"
 #include "application.h"
 #include "config.h"
+#include "config_writer.h"
 #include "database.h"
 #include "i_http.h"
 #include "log.h"
@@ -204,6 +206,126 @@ void CApiServer::HandleRdeskAlias(uvNetPlus::Http::CHttpMsg& msg,
     cJSON* root = cJSON_CreateNull();
     SendJson(response, root);
     cJSON_Delete(root);
+}
+
+/**
+ * 保存 & 重启：把变更写盘后安排进程优雅退出（Restart=always 的 systemd
+ * 单元会自动拉起）。webapi 自身运行的 linas-web 也是被重启对象。
+ */
+void appScheduleRestart(CApplication* app, int delayMs) {
+    app->Scheduler().Every(0x7FFFFFFF, [app]() { app->Stop(); },
+                           static_cast<uint64_t>(delayMs));
+}
+
+/** GET 返回当前端口设置；POST {port, relayPort, apiPort, restart} 写盘。 */
+void CApiServer::HandleRdeskConfig(uvNetPlus::Http::CHttpMsg& msg,
+                                   uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    auto jsonNumber = [&msg](const char* key, int fallback) -> int {
+        cJSON* body = cJSON_Parse(msg.content.c_str());
+        if(body == nullptr)
+            return fallback;
+        cJSON* item = cJSON_GetObjectItemCaseSensitive(body, key);
+        int value = cJSON_IsNumber(item) ? static_cast<int>(item->valuedouble) : fallback;
+        cJSON_Delete(body);
+        return value;
+    };
+    if(!m_currentAdmin) {
+        SendError(response, 403, "仅管理员可修改服务设置");
+        return;
+    }
+    if(msg.method == METHOD::GET) {
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddNumberToObject(root, "port",
+                                CConfig::GetInt("RDesk", "port", 21116));
+        cJSON_AddNumberToObject(root, "relayPort",
+                                CConfig::GetInt("RDesk", "relayPort", 21117));
+        cJSON_AddNumberToObject(root, "apiPort",
+                                CConfig::GetInt("RDesk", "apiPort", 21114));
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+    if(msg.method == METHOD::POST) {
+        std::vector<CConfigWriter::SectionValues> values;
+        CConfigWriter::SectionValues rv{"RDesk", {}};
+        int port = jsonNumber("port", 21116);
+        int relayPort = jsonNumber("relayPort", 21117);
+        int apiPort = jsonNumber("apiPort", 21114);
+        if(port <= 0 || port > 65535 || relayPort <= 0 || relayPort > 65535 ||
+           apiPort < 0 || apiPort > 65535) {
+            SendError(response, 400, "端口需为 1-65535（apiPort 可为 0 表示禁用）");
+            return;
+        }
+        if(port == relayPort) {
+            SendError(response, 400, "信令端口与中继端口不能相同");
+            return;
+        }
+        rv.second.push_back({"port", std::to_string(port)});
+        rv.second.push_back({"relayPort", std::to_string(relayPort)});
+        rv.second.push_back({"apiPort", std::to_string(apiPort)});
+        values.push_back(rv);
+        std::string err;
+        if(!CConfigWriter::SetValues(CConfig::File(), values, err)) {
+            SendError(response, 500, ("写配置失败: " + err).c_str());
+            return;
+        }
+        CConfig::Reload();
+        AuditAdmin("rdesk.config", "linas.conf", true,
+                   "port=" + std::to_string(port) + " relayPort=" +
+                   std::to_string(relayPort) + " apiPort=" + std::to_string(apiPort));
+        const int restart = jsonNumber("restart", 0);
+        if(restart) {
+            SendOk(response, 200, "已写入，服务重启中…");
+            appScheduleRestart(m_app, 300);
+            return;
+        }
+        SendOk(response, 200, "已写入（重启服务后生效）");
+        return;
+    }
+    SendError(response, 405, "method not allowed");
+}
+
+/** POST {restart}：重生成 rdesk 服务器 Ed25519 密钥对（写文件；重启后生效）。 */
+void CApiServer::HandleRdeskRegenKey(uvNetPlus::Http::CHttpMsg& msg,
+                                     uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    auto jsonNumber = [&msg](const char* key, int fallback) -> int {
+        cJSON* body = cJSON_Parse(msg.content.c_str());
+        if(body == nullptr)
+            return fallback;
+        cJSON* item = cJSON_GetObjectItemCaseSensitive(body, key);
+        int value = cJSON_IsNumber(item) ? static_cast<int>(item->valuedouble) : fallback;
+        cJSON_Delete(body);
+        return value;
+    };
+    if(!m_currentAdmin) {
+        SendError(response, 403, "仅管理员可重生成密钥");
+        return;
+    }
+    const std::string keyFile =
+        CConfig::Get("RDesk", "keyFile", "./data/rdesk/id_ed25519");
+    std::error_code ec;
+    fs::remove(keyFile, ec);
+    fs::remove(keyFile + ".pub", ec);
+    // 生成逻辑在 CKeyStore::Load（缺文件即生成）——直接以临时 KeyPair 调用，
+    // **不更新运行中的 m_key**：旧 Key 在重启前继续有效。
+    linas::rdesk::RdeskKeyPair fresh;
+    std::string err;
+    if(!linas::rdesk::CKeyStore::Load(keyFile, fresh, err)) {
+        SendError(response, 500, ("密钥生成失败: " + err).c_str());
+        return;
+    }
+    AuditAdmin("rdesk.regen-key", keyFile, true, "新 Key " + fresh.pubKeyBase64);
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "key", fresh.pubKeyBase64.c_str());
+    const int restart = jsonNumber("restart", 1);
+    SendJson(response, root);
+    cJSON_Delete(root);
+    if(restart) {
+        // 300ms 后优雅退出，交给 systemd Restart=always 自动拉起
+        appScheduleRestart(m_app, 300);
+    }
 }
 
 /** POST {id, owner}：绑定/解除设备归属（仅管理员；owner 空 = 解除绑定）。 */

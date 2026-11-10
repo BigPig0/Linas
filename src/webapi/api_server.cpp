@@ -280,6 +280,15 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         HandleRdeskAlias(msg, response);
         return;
     }
+    // 服务设置（端口）与服务器密钥重生成
+    if(path == "/api/rdesk/config") {
+        HandleRdeskConfig(msg, response);
+        return;
+    }
+    if(path == "/api/rdesk/regen-key" && msg.method == METHOD::POST) {
+        HandleRdeskRegenKey(msg, response);
+        return;
+    }
 
     // ---- 存储运维：SMART 自检 / 磁盘休眠 / RAID 状态 ----
     if(path.rfind("/api/storage/smart/selftest", 0) == 0
