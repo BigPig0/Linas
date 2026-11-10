@@ -619,3 +619,19 @@ table.mount-files a.btn:hover { border-color: var(--accent); }
 .vplayer-bar label { display: inline-flex; align-items: center; gap: 4px; font-size: 13px;
   color: var(--muted); }
 .vplayer-bar select { padding: 3px 6px; }
+
+/* —— 远程桌面卡片（rdesk-web 风格） —— */
+.rdcard {
+  background: var(--panel, #fff);
+  border: 1px solid var(--line, #d8dee9);
+  border-radius: 10px;
+  cursor: pointer;
+  transition: border-color .15s, box-shadow .15s, transform .15s;
+}
+.rdcard:hover {
+  border-color: #2563eb;
+  box-shadow: 0 6px 18px rgba(37, 99, 235, .12);
+  transform: translateY(-1px);
+}
+.rdcard[offline="1"] { opacity: .55; cursor: not-allowed; }
+.rdcard:hover .rdcard-title { color: #2563eb; }
