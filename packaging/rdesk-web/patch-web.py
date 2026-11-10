@@ -23,7 +23,7 @@ import shutil
 import sys
 from pathlib import Path
 
-BUILD = "20261108l"
+BUILD = "20261108m"
 
 BD5_OLD = (
     "bd5(a){var s,r,q,p,o,n,m,l,k,j,i,h,g,f,e,d=null,c=$.bRD\n"
@@ -43,15 +43,21 @@ BD5_CPO = (
     "A.cpO(null,null,'rustdesk://'+_id)},0);return}}}"
     "catch(_e){}\nif(c.length===0)return"
 )
+BD5_CALL_OLD = "A.pW(a,_id,null,!1,!1,!1,null,!1,!1,!1,null)"
+BD5_CALL_NEW = (
+    "A.pW(a,_id,null,!1,"
+    "(new URLSearchParams(window.location.search).get('mode')||'')==='file',!1,null,!1,"
+    "(new URLSearchParams(window.location.search).get('mode')||'')==='terminal',!1,null)"
+)
 BD5_NEW = (
     "bd5(a){var s,r,q,p,o,n,m,l,k,j,i,h,g,f,e,d=null,c=$.bRD;"
     "try{if(!window.__rdeskAuto){var _u=new URLSearchParams(window.location.search),"
     "_id=_u.get('id');if(_id){window.__rdeskAuto=1;try{"
-    "A.pW(a,_id,null,!1,!1,!1,null,!1,!1,!1,null)"
+    + BD5_CALL_NEW +
     "}catch(_e){window.__rdeskAuto=0;console.warn('[rdesk-web] auto connect failed',_e)}"
     "return}}}catch(_e){}\nif(c.length===0)return"
 )
-BD5_MARKER = "A.pW(a,_id,null,!1,!1,!1,null"
+BD5_MARKER = "get('mode')||'')==='file'"
 Aoz_OLD = 'aoz(){throw A.m(A.bC("mainUriPrefixSync"))}'
 Aoz_NEW = 'aoz(){return"rustdesk://"}'
 Yr_OLD = (
@@ -159,6 +165,12 @@ def patch_bd5(path: Path) -> bool:
     text = path.read_text(encoding="utf-8", errors="replace")
     if BD5_MARKER in text:
         print(f"  [skip] {path.name}: bd5 已打补丁")
+        return True
+    # 旧版已打 connect-only 调用：原地升级为兼容 ?mode=file/terminal
+    if BD5_CALL_OLD in text:
+        text = text.replace(BD5_CALL_OLD, BD5_CALL_NEW, 1)
+        path.write_text(text, encoding="utf-8")
+        print(f"  [ok]   {path.name}: bd5 升级为 mode 感知（file/terminal）")
         return True
     for old, label in ((BD5_CPO, "cpO 旧补丁"), (BD5_HASH, "hash 旧补丁"), (BD5_OLD, "官方原版")):
         if text.count(old) == 1:

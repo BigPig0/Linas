@@ -6775,9 +6775,61 @@ async function openFeaturePermissions() {
 }
 
 /* 远程桌面：RustDesk 设备列表 + 客户端配置提示（信令/中继由 linas-rdesk 提供） */
+/* RustDesk 官方 formatID：从左侧起首组 1~3 位，其后每 3 位一组（1 855 444 069） */
+function formatRdeskId(id) {
+  const d = String(id == null ? '' : id).replace(/\s/g, '');
+  if (!/^\d+$/.test(d) || d.length <= 3) return d;
+  const a = d.length % 3 || 3;
+  let out = d.slice(0, a);
+  for (let i = a; i < d.length; i += 3) out += ' ' + d.slice(i, i + 3);
+  return out;
+}
+
+/* 官方 RustDesk web 客户端把"最近设备"存进 IndexedDB：
+     db=wc-database, store=wc-store, key=wc-peers
+   值形如 { "<id>": { tm, alias, info:{ username, hostname, platform, ... } } }。
+   管理页与 rdesk-web 同源，可直接复用官方数据（卡片上的 BigPig@bighp / OS 图标）。 */
+function loadRdeskHistory() {
+  return new Promise((resolve) => {
+    const done = (v) => { try { resolve(v || {}); } catch (e) {} };
+    try {
+      // 必须确认 DB 已存在再打开：若用 open(name, 1) 凭空创建了空库，
+      // 引擎之后再打开时 onupgradeneeded 不会触发，会因缺 objectStore 初始化失败。
+      if (!indexedDB.databases) { done({}); return; }
+      indexedDB.databases().then((list) => {
+        if (!list || !list.some((d) => d.name === 'wc-database')) { done({}); return; }
+        const req = indexedDB.open('wc-database');
+        req.onerror = () => done({});
+        req.onsuccess = () => {
+          const db = req.result;
+          try {
+            if (!db.objectStoreNames.contains('wc-store')) { db.close(); done({}); return; }
+            const rq = db.transaction(['wc-store'], 'readonly').objectStore('wc-store').get('wc-peers');
+            rq.onsuccess = () => {
+              let m = {};
+              try { m = JSON.parse(rq.result || '{}') || {}; } catch (e) { m = {}; }
+              db.close(); done(m);
+            };
+            rq.onerror = () => { db.close(); done({}); };
+          } catch (e) { try { db.close(); } catch (_) {} done({}); }
+        };
+      }).catch(() => done({}));
+    } catch (e) { done({}); }
+  });
+}
+
+/* 官方 assets/{win,linux,mac,android}.svg（白色），与 getPlatformImage 一致 */
+const RD_OS_SVG = {"Windows": "<svg preserveAspectRatio=\"xMidYMid meet\" viewBox=\"0 0 448 512\"><path fill=\"#fff\" d=\"m0 93.7 183.6-25.3v177.4H0V93.7zm0 324.6 183.6 25.3V268.4H0v149.9zm203.8 28L448 480V268.4H203.8v177.9zm0-380.6v180.1H448V32L203.8 65.7z\"/></svg>","Linux": "<svg preserveAspectRatio=\"xMidYMid meet\" xmlns=\"http://www.w3.org/2000/svg\" width=\"441\" height=\"512\" style=\"isolation:isolate\"><path fill=\"#FFF\" fill-rule=\"evenodd\" d=\"M220.499 479.926c-74.052 0-136.663-53.729-147.853-118.13-.591-3.404-3.789-5.476-7.137-4.626l-50.683 12.879C3.107 373.027-2.913 366.27 1.39 354.971q26.627-69.911 87.656-131.908c30.862-31.352 41.876-59.308 43.591-106.328 1.715-47.02 40.427-84.661 87.862-84.661 47.435 0 86.149 37.641 87.864 84.661 1.715 47.02 12.729 74.976 43.591 106.328q61.027 61.997 87.656 131.908c4.303 11.299-1.717 18.056-13.436 15.078l-50.683-12.879c-3.348-.85-6.546 1.222-7.137 4.626-11.192 64.401-73.801 118.13-147.855 118.13Zm0-251.676c-1.591.049-3.181-.338-4.393-1.113l-50.912-32.578c-6.324-4.004-7.244-11.629-2.051-17.02 5.194-5.388 29.297-12.27 57.356-12.27 28.061 0 52.162 6.882 57.356 12.27 5.193 5.391 4.275 13.016-2.049 17.02l-50.912 32.578c-1.214.775-2.804 1.162-4.395 1.113Zm-44.627-7.73c-38.185 15.381-67.218 55.636-67.218 102.62 0 61.729 50.116 111.847 111.845 111.847s111.845-50.118 111.845-111.847c0-46.986-29.035-87.243-67.225-102.622-1.601-.647-4.082-.416-5.538.516l-27.383 17.52c-.03.021-.062.043-.083.064a20.762 20.762 0 0 1-5.705 2.473c-1.848.49-3.755.73-5.676.73h-.177l-.062-.011-.054.011h-.175c-1.921 0-3.83-.24-5.686-.73a20.7 20.7 0 0 1-5.697-2.473 3.83 3.83 0 0 0-.094-.064l-27.376-17.516c-1.456-.931-3.937-1.165-5.541-.518Z\"/></svg>","Mac OS": "<svg preserveAspectRatio=\"xMidYMid meet\" viewBox=\"0 0 384 512\"><path fill=\"#fff\" d=\"M318.7 268.7c-.2-36.7 16.4-64.4 50-84.8-18.8-26.9-47.2-41.7-84.7-44.6-35.5-2.8-74.3 20.7-88.5 20.7-15 0-49.4-19.7-76.4-19.7C63.3 141.2 4 184.8 4 273.5q0 39.3 14.4 81.2c12.8 36.7 59 126.7 107.2 125.2 25.2-.6 43-17.9 75.8-17.9 31.8 0 48.3 17.9 76.4 17.9 48.6-.7 90.4-82.5 102.6-119.3-65.2-30.7-61.7-90-61.7-91.9zm-56.6-164.2c27.3-32.4 24.8-61.9 24-72.5-24.1 1.4-52 16.4-67.9 34.9-17.5 19.8-27.8 44.3-25.6 71.9 26.1 2 49.9-11.4 69.5-34.3z\"/></svg>","Android": "<svg preserveAspectRatio=\"xMidYMid meet\" width=\"553\" height=\"553\"><path fill=\"#fff\" d=\"M77 179a33 33 0 0 0-25 10 33 33 0 0 0-9 24v143a33 33 0 0 0 10 24 33 33 0 0 0 24 10c9 0 17-3 24-10a33 33 0 0 0 10-24V213c0-9-4-17-10-24a33 33 0 0 0-24-10zM352 51l24-44c1-3 1-5-2-6-3-2-5-1-7 2l-24 43a163 163 0 0 0-133 0L186 3c-2-3-4-4-7-2-2 1-3 3-1 6l23 44c-24 12-43 29-57 51a129 129 0 0 0-21 72h307c0-26-7-50-21-72a146 146 0 0 0-57-51zm-136 63a13 13 0 0 1-10 4 13 13 0 0 1-12-13c0-4 1-7 3-9 3-3 6-4 9-4s7 1 10 4c2 2 3 5 3 9s-1 7-3 9zm140 0a12 12 0 0 1-9 4c-4 0-7-1-9-4a12 12 0 0 1-4-9c0-4 1-7 4-9 2-3 5-4 9-4a12 12 0 0 1 9 4c2 2 3 5 3 9s-1 7-3 9zM124 407c0 10 4 19 11 26s15 10 26 10h24v76c0 9 4 17 10 24s15 10 24 10c10 0 18-3 25-10s10-15 10-24v-76h45v76c0 9 4 17 10 24s15 10 25 10c9 0 17-3 24-10s10-15 10-24v-76h25a35 35 0 0 0 25-10c7-7 11-16 11-26V185H124v222zm352-228a33 33 0 0 0-24 10 33 33 0 0 0-10 24v143a34 34 0 0 0 34 34c10 0 18-3 25-10s10-15 10-24V213c0-9-4-17-10-24a33 33 0 0 0-25-10z\"/></svg>"};
+function rdeskPlatformKey(platform) {
+  if (platform === 'Mac OS') return 'Mac OS';
+  if (platform === 'Linux' || platform === 'Android') return platform;
+  return 'Windows';
+}
+
 async function renderRdesk(panel) {
   const data = await (await api('/api/rdesk/peers')).json();
   const sessions = data.sessions || [];
+  const history = await loadRdeskHistory();
   const host = (typeof location !== 'undefined' && location.hostname) ? location.hostname : '';
   const port = data.port || 21116;
   const apiPort = data.apiPort || 21114;
@@ -6806,26 +6858,33 @@ async function renderRdesk(panel) {
   const savePrefs = () => { try { localStorage.setItem('rdeskUiPrefs', JSON.stringify(prefs)); } catch (e) {} };
 
   const peers = (data.peers || []).map(p => {
-    let hostname = '';
-    try { hostname = (JSON.parse(p.info || '{}').hostname) || ''; } catch (e) {}
-    return Object.assign({}, p, { hostname: hostname });
+    let info = {};
+    try { info = JSON.parse(p.info || '{}') || {}; } catch (e) {}
+    // 官方 web 客户端的历史（IndexedDB）优先补全 username/hostname/platform
+    const h = history[p.id] || {};
+    const hi = h.info || {};
+    return Object.assign({}, p, {
+      info: p.info,
+      username: hi.username || info.username || '',
+      hostname: hi.hostname || info.hostname || '',
+      platform: hi.platform || info.platform || '',
+      alias: p.alias || h.alias || ''
+    });
   });
 
   /* 打开指定模式的远控：
      connect   → 新标签自动连接
      file/term → 引擎主页（顶部切页签后输入 ID），需桌面客户端不介入 */
   const openRD = (id, mode) => {
-    if (mode === 'connect') {
-      const url = rdeskBase + '/rdesk-web/index.html?id=' + encodeURIComponent(id);
-      const w = window.open(url, '_blank');
-      if (!w) notify('浏览器拦截了弹窗，请允许弹窗后重试');
-      return;
-    }
-    const url = rdeskBase + '/rdesk-web/index.html';
+    // 直接打开引擎会话页（remote.html），不经过控制台壳页/主页：
+    //  - connect   : 自动连接（远控）
+    //  - file      : 自动发起文件传输
+    //  - terminal  : 自动发起远程终端
+    // 会话结束后引擎自动 window.close()，回到管理页卡片列表（不再显示 RustDesk 主页）。
+    let url = rdeskBase + '/rdesk-web/remote.html?id=' + encodeURIComponent(id);
+    if (mode === 'file' || mode === 'terminal') url += '&mode=' + mode;
     const w = window.open(url, '_blank');
     if (!w) notify('浏览器拦截了弹窗，请允许弹窗后重试');
-    notify('在打开页面的顶部切到「' + (mode === 'file' ? '文件传输' : '远程终端') +
-           '」，输入设备 ID ' + id + ' 即可');
   };
 
   panel.innerHTML =
@@ -6846,12 +6905,12 @@ async function renderRdesk(panel) {
 
 
     '</div>' +
-    '<div style="max-width:780px;margin:4px auto 18px;background:#e8eaee;border-radius:16px;padding:8px 74px 10px 24px;position:relative">' +
-      '<div style="font-size:12px;color:#6b7280">远程 ID</div>' +
+    '<div style="max-width:780px;margin:4px auto 18px;background:#EFEFF2;border-radius:16px;padding:8px 74px 10px 24px;position:relative">' +
+      '<div style="font-size:12px;color:#949494">远程 ID</div>' +
       '<input id="rdeskDirectId" inputmode="numeric" autocomplete="off" placeholder="0 000 000 000" ' +
-      'style="width:100%;font-size:30px;font-weight:600;color:#1d9bf0;background:transparent;border:none;outline:none">' +
-      '<button id="rdeskDirectClear" style="position:absolute;right:64px;top:50%;transform:translateY(-50%);font-size:22px;color:#9aa2ad;background:none;border:none;cursor:pointer">✕</button>' +
-      '<button id="rdeskDirectGo" style="position:absolute;right:12px;top:50%;transform:translateY(-50%);font-size:26px;color:#1d9bf0;background:none;border:none;cursor:pointer">→</button>' +
+      'style="width:100%;font-size:28px;font-weight:500;color:#00B6F0;background:transparent;border:none;outline:none">' +
+      '<button id="rdeskDirectClear" style="position:absolute;right:64px;top:50%;transform:translateY(-50%);font-size:22px;color:#949494;background:none;border:none;cursor:pointer">✕</button>' +
+      '<button id="rdeskDirectGo" style="position:absolute;right:12px;top:50%;transform:translateY(-50%);font-size:26px;color:#949494;background:none;border:none;cursor:pointer">→</button>' +
     '</div>' +
     '<h3>最近远控会话</h3>' +
     '<table><thead><tr><th>被控设备</th><th>主控端</th><th>开始时间</th></tr></thead><tbody id="rdeskSessionRows"></tbody></table>' +
@@ -6926,32 +6985,44 @@ async function renderRdesk(panel) {
     } else if (!list.length) {
       wrap.innerHTML = '<p class="muted">没有匹配的设备（搜索词 / 筛选调整后重试）</p>';
     } else if (prefs.view === 'grid') {
-      const pal = [['#fb923c', '#c2410c'], ['#f87171', '#b91c1c'], ['#60a5fa', '#1d4ed8'],
-                   ['#4ade80', '#15803d'], ['#c084fc', '#7e22ce'], ['#2dd4bf', '#0f766e']];
-      const colorOf = (id) => { let h = 0; for (const c of id) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-        return pal[h % pal.length]; };
-      const logo = (c) => '<svg width="56" height="56" viewBox="0 0 64 64">' +
-        '<rect x="8" y="12" width="22" height="22" rx="2" fill="#fff" fill-opacity=".95"/>' +
-        '<rect x="34" y="12" width="22" height="22" rx="2" fill="#fff" fill-opacity=".75"/>' +
-        '<rect x="8" y="38" width="22" height="22" rx="2" fill="#fff" fill-opacity=".75"/>' +
-        '<rect x="34" y="38" width="22" height="22" rx="2" fill="#fff" fill-opacity=".95"/></svg>';
-      wrap.innerHTML = '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:16px">' +
+      // —— 精确复刻 RustDesk Flutter PeerCard（grid）——
+      // 尺寸/圆角/配色/字体全部对齐引擎源码 peer_card.dart：
+      //   Card 220x140、圆角 16（内部 14）、2px 透明描边（hover 主色）
+      //   头图色 = str2color(id + platform, 0x7f) 叠在白卡上
+      //   底条 = 主题背景 #EFEFF2，在线点 Colors.green / 离线 kColorWarn
+      //   ID 用官方 formatID 三位分组
+      const str2color = (str) => {
+        let r = 0;   // 与 dart2js 编译产物一致：种子 0，32 位回绕
+        for (let i = 0; i < str.length; i++) r = str.charCodeAt(i) + (((r << 5) >>> 0) - r);
+        let m = r % 16777216; if (m < 0) m += 16777216;
+        m = m & 0xFF7FFF;   // 官方 Color((hash & 0xFF7FFF) | alpha<<24)
+        return [(m >>> 16) & 255, (m >>> 8) & 255, m & 255];
+      };
+      const headBg = (p) => {
+        const c = str2color(String(p.id) + (p.platform || 'Windows'));
+        return 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',0.498)';
+      };
+      wrap.innerHTML = '<div style="display:grid;grid-template-columns:repeat(auto-fill,220px);gap:5px 10px">' +
         list.map(p => {
-          const c = colorOf(p.id);
-          const name = p.alias || (p.hostname ? p.hostname : p.id);
-          const dot = p.busy ? '#f59e0b' : p.online ? '#22c55e' : '#cbd5e1';
-          return '<div class="rdcard" offline="' + (!p.online && !p.busy ? '1' : '0') + '" style="overflow:hidden;padding:0">' +
-            '<div style="background:linear-gradient(180deg,' + c[0] + ',' + c[1] + ');' +
-            'display:flex;flex-direction:column;align-items:center;justify-content:center;padding:22px 10px 14px">' +
-            logo(c) +
-            '<div style="color:#fff;font-weight:600;margin-top:8px;text-shadow:0 1px 2px rgba(0,0,0,.25);' +
-            'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%">' + esc(name) + '</div>' +
+          const dot = p.busy ? '#f59e0b' : p.online ? '#4caf50' : '#f5853b'; // green / kColorWarn
+          // 官方：username@hostname（两者都有才加 @）；无历史时退回别名
+          const name = (p.username && p.hostname) ? (p.username + '@' + p.hostname)
+                     : (p.username || p.hostname || p.alias || '');
+          const offline = (!p.online && !p.busy) ? '1' : '0';
+          const osKey = rdeskPlatformKey(p.platform);
+          const osSvg = RD_OS_SVG[osKey] || RD_OS_SVG['Windows'];
+          return '<div class="rdcard" offline="' + offline + '">' +
+            '<div class="rdcard-head" style="background:' + headBg(p) + '">' +
+              '<div class="rdcard-logo">' + osSvg + '</div>' +
+              (name ? '<div class="rdcard-name" title="' + esc(name) + '">' + esc(name) + '</div>' : '') +
             '</div>' +
-            '<div style="display:flex;align-items:center;gap:6px;padding:8px 10px;background:#fff">' +
-            '<span style="width:8px;height:8px;border-radius:50%;background:' + dot + ';flex:none"></span>' +
-            '<span style="font-weight:600;color:#1f2937">' + esc(p.id.replace(/(\d{3})(?=\d)/g, '$1 ')) + '</span>' +
-            '<span style="flex:1"></span>' +
-            '<span data-menu="' + esc(p.id) + '" title="更多操作" style="cursor:pointer;padding:0 6px;font-size:17px;color:#6b7280">⋮</span>' +
+            '<div class="rdcard-bar">' +
+              '<span class="rdcard-dot" style="background:' + dot + '"></span>' +
+              '<span class="rdcard-id">' + esc(formatRdeskId(p.id)) + '</span>' +
+              '<span class="rdcard-more" data-menu="' + esc(p.id) + '" title="更多操作">' +
+                '<svg width="18" height="18" viewBox="0 0 24 24" fill="rgba(32,33,36,.5)">' +
+                '<circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>' +
+              '</span>' +
             '</div></div>';
         }).join('') + '</div>';
     } else {
@@ -7019,7 +7090,26 @@ async function renderRdesk(panel) {
       const id = menuBtn.dataset.menu;
       wrapAll();
       const mp = root.querySelector('[data-menupanel="' + id + '"]');
-      if (mp) mp.style.display = mp.style.display === 'none' ? 'block' : 'none';
+      if (mp) { mp.style.display = mp.style.display === 'none' ? 'block' : 'none'; return; }
+      // 卡片上的 ⋮：卡片 overflow:hidden，用 fixed 浮动菜单复用同一套 menuit 事件
+      const fm = document.createElement('div');
+      fm.className = 'rdesk-float-menu';
+      fm.setAttribute('data-menupanel', id);
+      fm.style.cssText = 'position:fixed;z-index:200;background:#fff;color:#1f2937;' +
+        'border:1px solid #e3e8ef;border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.14);' +
+        'min-width:150px;padding:6px 0;text-align:left';
+      fm.innerHTML =
+        '<div data-menuit="rename" data-mid="' + esc(id) + '" style="padding:7px 14px;cursor:pointer">重命名</div>' +
+        '<div data-menuit="copyid" data-mid="' + esc(id) + '" style="padding:7px 14px;cursor:pointer">复制 ID</div>';
+      const r = menuBtn.getBoundingClientRect();
+      fm.style.left = Math.max(8, Math.min(r.left, window.innerWidth - 170)) + 'px';
+      fm.style.top = Math.min(r.bottom + 4, window.innerHeight - 90) + 'px';
+      root.appendChild(fm);
+      setTimeout(() => document.addEventListener('click', function off(e) {
+        if (fm.contains(e.target)) return;
+        fm.remove();
+        document.removeEventListener('click', off);
+      }), 0);
       return;
     }
     const menuit = t.closest('[data-menuit]');
@@ -7099,7 +7189,7 @@ async function renderRdesk(panel) {
   const searchInp = root.querySelector('#rdeskSearch');
   searchInp.addEventListener('input', () => { prefs.search = searchInp.value; savePrefs(); applyDevices(); });
   const dirInp = root.querySelector('#rdeskDirectId');
-  const fmtId = (v) => v.replace(/\D/g, '').slice(0, 12).replace(/(\d{3})(?=\d)/g, '$1 ');
+  const fmtId = (v) => formatRdeskId(v.replace(/\D/g, '').slice(0, 12));
   dirInp.addEventListener('input', () => { dirInp.value = fmtId(dirInp.value); });
   dirInp.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
@@ -7115,6 +7205,7 @@ async function renderRdesk(panel) {
 
   function wrapAll() {
     root.querySelectorAll('[data-menupanel]').forEach(x => { x.style.display = 'none'; });
+    root.querySelectorAll('.rdesk-float-menu').forEach(x => x.remove());
   }
 
   setViewBtns();
