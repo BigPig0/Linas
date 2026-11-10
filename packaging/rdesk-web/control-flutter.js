@@ -12,6 +12,9 @@
       return i > 0 ? p.slice(0, i) : '';
     })();
     var id = q.get('id') || '';
+    // ?id= 直连模式：会话结束（连接关闭）后自动关闭该标签页，回到管理页卡片页
+    // —— 不再显示 RustDesk 主页（用户要求 web 入口只留 远控/文件传输/终端）。
+    if (id) { try { window.__rdeskAutoClose = true; } catch (e) {} }
     var key = q.get('key') || '';
     var api = q.get('api') || window.location.origin;
     // 引擎的 localStorage 前缀是 `wc-`：custom-rendezvous-server 的实际键是

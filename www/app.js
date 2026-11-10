@@ -6844,13 +6844,14 @@ async function renderRdesk(panel) {
         '<option value="id">按设备 ID</option><option value="owner">按归属</option>' +
       '</select>' +
 
-      '<button id="rdeskDirectToggle" style="margin-left:auto;padding:6px 12px;border:1px solid #2563eb;color:#2563eb;background:none;border-radius:6px;cursor:pointer">＋ 输入 ID 直连</button>' +
 
     '</div>' +
-    '<div id="rdeskDirectBox" style="display:none;gap:8px;align-items:center;margin-bottom:10px">' +
-      '<input id="rdeskDirectId" placeholder="目标设备 ID" style="flex:0 1 260px;padding:6px 10px;border:1px solid #d8dee9;border-radius:6px">' +
-      '<button id="rdeskDirectGo" style="padding:6px 14px">打开远控</button>' +
-      '<span class="muted">目标必须是本服务器已注册的设备（被控端填好 ID 服务器即可）</span>' +
+    '<div style="max-width:780px;margin:4px auto 18px;background:#e8eaee;border-radius:16px;padding:8px 74px 10px 24px;position:relative">' +
+      '<div style="font-size:12px;color:#6b7280">远程 ID</div>' +
+      '<input id="rdeskDirectId" inputmode="numeric" autocomplete="off" placeholder="0 000 000 000" ' +
+      'style="width:100%;font-size:30px;font-weight:600;color:#1d9bf0;background:transparent;border:none;outline:none">' +
+      '<button id="rdeskDirectClear" style="position:absolute;right:64px;top:50%;transform:translateY(-50%);font-size:22px;color:#9aa2ad;background:none;border:none;cursor:pointer">✕</button>' +
+      '<button id="rdeskDirectGo" style="position:absolute;right:12px;top:50%;transform:translateY(-50%);font-size:26px;color:#1d9bf0;background:none;border:none;cursor:pointer">→</button>' +
     '</div>' +
     '<h3>最近远控会话</h3>' +
     '<table><thead><tr><th>被控设备</th><th>主控端</th><th>开始时间</th></tr></thead><tbody id="rdeskSessionRows"></tbody></table>' +
@@ -6925,21 +6926,34 @@ async function renderRdesk(panel) {
     } else if (!list.length) {
       wrap.innerHTML = '<p class="muted">没有匹配的设备（搜索词 / 筛选调整后重试）</p>';
     } else if (prefs.view === 'grid') {
-      wrap.innerHTML = '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px">' +
-        list.map(p =>
-          '<div class="rdcard" offline="' + (!p.online && !p.busy ? '1' : '0') + '">' +
-          '<div style="display:flex;gap:8px;align-items:center;flex-wrap:nowrap">' + icon(p) +
-          '<div style="flex:1;min-width:0"><div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' +
-            esc(p.alias || p.id) + '</div>' +
-            '<div class="muted" style="font-size:12px"><code>' + esc(p.id) + '</code>' +
-            (p.hostname ? ' · ' + esc(p.hostname) : '') + '</div></div>' +
-          '<span data-menu="' + esc(p.id) + '" title="更多操作" style="cursor:pointer;padding:0 4px;font-size:17px;color:#1f2937">⋮</span></div>' +
-          '<div>' + badge(p) + '</div>' +
-          '<div class="muted" style="font-size:12px">' +
-          (p.ip ? 'IP ' + esc(p.ip) : '') + (p.owner ? ' · 归属 ' + esc(p.owner) : '') +
-          (p.lastSeen ? ' · ' + new Date(p.lastSeen * 1000).toLocaleString() : '') + '</div>' +
-          '<div>' + btnRow(p, false) + '</div>' +
-          '</div>').join('') + '</div>';
+      const pal = [['#fb923c', '#c2410c'], ['#f87171', '#b91c1c'], ['#60a5fa', '#1d4ed8'],
+                   ['#4ade80', '#15803d'], ['#c084fc', '#7e22ce'], ['#2dd4bf', '#0f766e']];
+      const colorOf = (id) => { let h = 0; for (const c of id) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+        return pal[h % pal.length]; };
+      const logo = (c) => '<svg width="56" height="56" viewBox="0 0 64 64">' +
+        '<rect x="8" y="12" width="22" height="22" rx="2" fill="#fff" fill-opacity=".95"/>' +
+        '<rect x="34" y="12" width="22" height="22" rx="2" fill="#fff" fill-opacity=".75"/>' +
+        '<rect x="8" y="38" width="22" height="22" rx="2" fill="#fff" fill-opacity=".75"/>' +
+        '<rect x="34" y="38" width="22" height="22" rx="2" fill="#fff" fill-opacity=".95"/></svg>';
+      wrap.innerHTML = '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:16px">' +
+        list.map(p => {
+          const c = colorOf(p.id);
+          const name = p.alias || (p.hostname ? p.hostname : p.id);
+          const dot = p.busy ? '#f59e0b' : p.online ? '#22c55e' : '#cbd5e1';
+          return '<div class="rdcard" offline="' + (!p.online && !p.busy ? '1' : '0') + '" style="overflow:hidden;padding:0">' +
+            '<div style="background:linear-gradient(180deg,' + c[0] + ',' + c[1] + ');' +
+            'display:flex;flex-direction:column;align-items:center;justify-content:center;padding:22px 10px 14px">' +
+            logo(c) +
+            '<div style="color:#fff;font-weight:600;margin-top:8px;text-shadow:0 1px 2px rgba(0,0,0,.25);' +
+            'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%">' + esc(name) + '</div>' +
+            '</div>' +
+            '<div style="display:flex;align-items:center;gap:6px;padding:8px 10px;background:#fff">' +
+            '<span style="width:8px;height:8px;border-radius:50%;background:' + dot + ';flex:none"></span>' +
+            '<span style="font-weight:600;color:#1f2937">' + esc(p.id.replace(/(\d{3})(?=\d)/g, '$1 ')) + '</span>' +
+            '<span style="flex:1"></span>' +
+            '<span data-menu="' + esc(p.id) + '" title="更多操作" style="cursor:pointer;padding:0 6px;font-size:17px;color:#6b7280">⋮</span>' +
+            '</div></div>';
+        }).join('') + '</div>';
     } else {
       const rows = list.map(p => {
         const last = p.lastSeen ? new Date(p.lastSeen * 1000).toLocaleString() : '从未';
@@ -7056,18 +7070,6 @@ async function renderRdesk(panel) {
       openRD(openBtn.dataset.mid, openBtn.dataset.rdeskOpen);
       return;
     }
-    const dirToggle = t.closest('#rdeskDirectToggle');
-    if (dirToggle) {
-      const box = root.querySelector('#rdeskDirectBox');
-      box.style.display = box.style.display === 'none' ? 'flex' : 'none';
-      if (box.style.display === 'flex') root.querySelector('#rdeskDirectId').focus();
-      return;
-    }
-    if (t.closest('#rdeskDirectGo')) {
-      const id = root.querySelector('#rdeskDirectId').value.trim();
-      if (id) openRD(id, 'connect');
-      return;
-    }
     if (t.closest('#rdeskCfgBtn')) openSettings();
     // 卡片主体点击 = 远程连接（菜单/按钮/输入框除外）
     const card = t.closest('.rdcard');
@@ -7096,12 +7098,20 @@ async function renderRdesk(panel) {
   });
   const searchInp = root.querySelector('#rdeskSearch');
   searchInp.addEventListener('input', () => { prefs.search = searchInp.value; savePrefs(); applyDevices(); });
-  root.querySelector('#rdeskDirectId').addEventListener('keydown', (e) => {
+  const dirInp = root.querySelector('#rdeskDirectId');
+  const fmtId = (v) => v.replace(/\D/g, '').slice(0, 12).replace(/(\d{3})(?=\d)/g, '$1 ');
+  dirInp.addEventListener('input', () => { dirInp.value = fmtId(dirInp.value); });
+  dirInp.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
-      const id = root.querySelector('#rdeskDirectId').value.trim();
+      const id = dirInp.value.replace(/\s/g, '');
       if (id) openRD(id, 'connect');
     }
   });
+  root.querySelector('#rdeskDirectClear').onclick = () => { dirInp.value = ''; dirInp.focus(); };
+  root.querySelector('#rdeskDirectGo').onclick = () => {
+    const id = dirInp.value.replace(/\s/g, '');
+    if (id) openRD(id, 'connect');
+  };
 
   function wrapAll() {
     root.querySelectorAll('[data-menupanel]').forEach(x => { x.style.display = 'none'; });

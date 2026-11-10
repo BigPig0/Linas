@@ -23,7 +23,7 @@ import shutil
 import sys
 from pathlib import Path
 
-BUILD = "20261108k"
+BUILD = "20261108l"
 
 BD5_OLD = (
     "bd5(a){var s,r,q,p,o,n,m,l,k,j,i,h,g,f,e,d=null,c=$.bRD\n"
@@ -241,8 +241,17 @@ AUTO_ERR_REP_NEW = (
 AUTO_SUCCESS_OLD = (
     "else e.peer_info&&(this._firstFrame=!1,this.handlePeerInfo(e.peer_info));return!0"
 )
+# 会话结束自动关窗：__rdeskAutoClose 由 control.js 在 ?id= 直连时置位；
+# __rdeskSessionOpened 由 AUTO_SUCCESS 置位（真实进过会话）。两者都真时，
+# 连接关闭后延时 window.close()——回到管理页卡片页，不再见 RustDesk 主页。
+AUTO_CLOSE_OLD = ("close(){var e,i,n,a,t;this._trustedDevice=void 0,")
+AUTO_CLOSE_NEW = ("close(){var e,i,n,a,t;"
+                  "if(window.__rdeskAutoClose&&window.__rdeskSessionOpened)"
+                  "setTimeout(function(){try{window.close()}catch(_e){}},600);"
+                  "this._trustedDevice=void 0,")
 AUTO_SUCCESS_NEW = (
     "else e.peer_info&&(this._firstFrame=!1,this.handlePeerInfo(e.peer_info));"
+    "try{window.__rdeskSessionOpened=!0}catch(_e){}"
     "try{window.__rdeskSaveHash&&window.__rdeskSaveHash(null)}catch(_e){}return!0"
 )
 
@@ -259,6 +268,8 @@ def patch_autologin(path: Path) -> bool:
                        "delete window.__rdeskCreds[this._id],this.msgbox(\"re-input")
     ok &= replace_once(path, AUTO_SUCCESS_OLD, AUTO_SUCCESS_NEW,
                        "window.__rdeskSaveHash&&window.__rdeskSaveHash(null)")
+    ok &= replace_once(path, AUTO_CLOSE_OLD, AUTO_CLOSE_NEW,
+                       "window.__rdeskAutoClose&&window.__rdeskSessionOpened")
     return ok
 
 
