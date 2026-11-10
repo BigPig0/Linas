@@ -6872,7 +6872,7 @@ async function renderRdesk(panel) {
     } else if (prefs.view === 'grid') {
       wrap.innerHTML = '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px">' +
         list.map(p =>
-          '<div style="background:#fff;border:1px solid #d8dee9;border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:6px">' +
+          '<div class="rdcard" offline="' + (!p.online && !p.busy ? '1' : '0') + '">' +
           '<div style="display:flex;gap:8px;align-items:center;flex-wrap:nowrap">' + icon(p) +
           '<div style="flex:1;min-width:0"><div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' +
             esc(p.alias || p.id) + '</div>' +
@@ -7072,6 +7072,18 @@ async function renderRdesk(panel) {
       return;
     }
     if (t.closest('#rdeskCfgBtn')) openSettings();
+    // 卡片主体点击 = 远程连接（菜单/按钮/输入框除外）
+    const card = t.closest('.rdcard');
+    if (card && card.getAttribute('offline') !== '1'
+        && !t.closest('[data-rdesk-open]')
+        && !t.closest('[data-menu]')
+        && !t.closest('[data-menupanel]')
+        && !t.closest('button')
+        && !t.closest('input')) {
+      const mid = card.querySelector('[data-rdesk-open="connect"]')?.dataset.mid
+                  || card.querySelector('[data-menu]')?.dataset.menu;
+      if (mid) openRD(mid, 'connect');
+    }
   });
   root.addEventListener('change', async (ev) => {
     const t = ev.target;
