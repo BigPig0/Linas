@@ -6794,9 +6794,10 @@ async function renderRdesk(panel) {
       '<button id="rdeskDirectGo" style="padding:6px 14px">打开远控</button>' +
       '<span class="muted">目标必须是本服务器已注册的设备（被控端填好 ID 服务器即可）</span>' +
     '</div>' +
-    '<div id="rdeskDevicesWrap"></div>' +
-    '<h3>进行中的远控会话</h3>' +
+    '<h3>最近远控会话</h3>' +
     '<table><thead><tr><th>被控设备</th><th>主控端</th><th>开始时间</th></tr></thead><tbody id="rdeskSessionRows"></tbody></table>' +
+    '<h3>设备</h3>' +
+    '<div id="rdeskDevicesWrap"></div>' +
     '<h3>客户端配置</h3>' +
     '<p class="muted">ID 服务器 / 中继 / Key 等配置已收进右上角 <b>⚙ 服务设置</b> 弹窗。</p>' +
     '</div>';
@@ -6855,8 +6856,8 @@ async function renderRdesk(panel) {
         html += ' <span style="position:relative;display:inline-block">' +
         '<button data-menu="' + esc(p.id) + '" title="更多操作" style="border:1px solid #d8dee9;background:#fff;cursor:pointer;padding:3px 9px;border-radius:6px;font-size:16px;color:#1f2937">⋮</button>' +
         '<div data-menupanel="' + esc(p.id) + '" style="display:none;position:absolute;right:0;top:24px;z-index:40;background:#fff;color:#1f2937;border:1px solid #e3e8ef;border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.12);min-width:190px;padding:6px 0;text-align:left">' +
+          '<div data-menuit="rename" data-mid="' + esc(p.id) + '" style="padding:7px 14px;cursor:pointer">重命名</div>' +
           '<div data-menuit="copyid" data-mid="' + esc(p.id) + '" style="padding:7px 14px;cursor:pointer">复制 ID</div>' +
-          (canEdit(p) ? '<div data-menuit="alias" data-mid="' + esc(p.id) + '" style="padding:7px 14px;cursor:pointer">编辑别名 / 备注…</div>' : '') +
           (isAdmin() ? '<div data-menuit="owner" data-mid="' + esc(p.id) + '" style="padding:7px 14px;cursor:pointer">绑定归属…</div>' : '') +
         '</div></span>';
       }
@@ -6904,8 +6905,7 @@ async function renderRdesk(panel) {
           (p.busy || !p.online ? 'disabled style="opacity:.5;cursor:not-allowed"' : '') + '>远程控制</button> ' +
           '<button data-rdesk-open="file" data-mid="' + esc(p.id) + '" title="打开 rdesk-web，顶部切到文件传输">文件传输</button> ' +
           '<button data-rdesk-open="terminal" data-mid="' + esc(p.id) + '" title="打开 rdesk-web，顶部切到远程终端">远程终端</button> ' +
-          '<button data-menuit="copyid" data-mid="' + esc(p.id) + '" title="复制 ID" style="padding:3px 9px;border:1px solid #d8dee9;background:#fff;border-radius:6px;cursor:pointer">复制 ID</button>' +
-          (canEdit(p) ? ' <button data-menuit="alias" data-mid="' + esc(p.id) + '" title="编辑别名/备注" style="padding:3px 9px;border:1px solid #d8dee9;background:#fff;border-radius:6px;cursor:pointer">别名</button>' : '');
+          (canEdit(p) ? ' <button data-menuit="rename" data-mid="' + esc(p.id) + '" title="重命名（别名/备注）" style="padding:3px 9px;border:1px solid #d8dee9;background:#fff;border-radius:6px;cursor:pointer">重命名</button>' : '');
         return '<tr><td style="white-space:nowrap">' + icon(p) + ' ' + name +
           '</td><td>' + badge(p) + '</td><td>' + esc(p.hostname || '-') + '</td><td>' +
           esc(p.ip || '-') + '</td><td>' + esc(last) + '</td>' +
@@ -7021,7 +7021,7 @@ async function renderRdesk(panel) {
         catch (e) { await modalPrompt('设备 ID', id); }
         return;
       }
-      if (it === 'alias') {
+      if (it === 'alias' || it === 'rename') {
         const cur = (peers.find(p => p.id === id) || {}).alias || '';
         const v = await modalPrompt('别名 / 备注（留空清除）', cur);
         if (v === null) return;
