@@ -7236,7 +7236,9 @@ async function renderRdesk(panel) {
           await api('/api/rdesk/owner', { method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ id: id, owner: v.trim() }) });
-          applyDevices();
+          peers.forEach(p => { if (p.id === id) p.owner = v.trim(); });
+          historyPeers.forEach(p => { if (p.id === id) p.owner = v.trim(); });
+          applyDevices(); applyHistory();
         } catch (e) { alert('绑定失败：' + e.message); }
         return;
       }
