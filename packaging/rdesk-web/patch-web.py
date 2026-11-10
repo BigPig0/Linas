@@ -23,7 +23,7 @@ import shutil
 import sys
 from pathlib import Path
 
-BUILD = "20261108m"
+BUILD = "20261108n"
 
 BD5_OLD = (
     "bd5(a){var s,r,q,p,o,n,m,l,k,j,i,h,g,f,e,d=null,c=$.bRD\n"
@@ -44,10 +44,19 @@ BD5_CPO = (
     "catch(_e){}\nif(c.length===0)return"
 )
 BD5_CALL_OLD = "A.pW(a,_id,null,!1,!1,!1,null,!1,!1,!1,null)"
-BD5_CALL_NEW = (
+# 上一版（仅 file/terminal）已打补丁的调用：安装升级时原地替换
+BD5_CALL_MODEV1 = (
     "A.pW(a,_id,null,!1,"
     "(new URLSearchParams(window.location.search).get('mode')||'')==='file',!1,null,!1,"
     "(new URLSearchParams(window.location.search).get('mode')||'')==='terminal',!1,null)"
+)
+# 官方 pW 参数位：第5=isFileTransfer、第9=isTerminal、第10=isViewCamera。
+# terminal-admin 需先置 IS_TERMINAL_ADMIN=Y，再走 terminal 流程。
+BD5_CALL_NEW = (
+    "(function(){var _m=new URLSearchParams(window.location.search).get('mode')||'';"
+    'if(_m==="terminal-admin"){try{$.u().b.aox("IS_TERMINAL_ADMIN","Y")}catch(_e){}}'
+    "A.pW(a,_id,null,!1,_m==='file',!1,null,!1,"
+    "(_m==='terminal'||_m==='terminal-admin'),_m==='camera',null)})()"
 )
 BD5_NEW = (
     "bd5(a){var s,r,q,p,o,n,m,l,k,j,i,h,g,f,e,d=null,c=$.bRD;"
@@ -57,7 +66,7 @@ BD5_NEW = (
     "}catch(_e){window.__rdeskAuto=0;console.warn('[rdesk-web] auto connect failed',_e)}"
     "return}}}catch(_e){}\nif(c.length===0)return"
 )
-BD5_MARKER = "get('mode')||'')==='file'"
+BD5_MARKER = "_m==='terminal-admin'"
 Aoz_OLD = 'aoz(){throw A.m(A.bC("mainUriPrefixSync"))}'
 Aoz_NEW = 'aoz(){return"rustdesk://"}'
 Yr_OLD = (
@@ -166,12 +175,14 @@ def patch_bd5(path: Path) -> bool:
     if BD5_MARKER in text:
         print(f"  [skip] {path.name}: bd5 已打补丁")
         return True
-    # 旧版已打 connect-only 调用：原地升级为兼容 ?mode=file/terminal
-    if BD5_CALL_OLD in text:
-        text = text.replace(BD5_CALL_OLD, BD5_CALL_NEW, 1)
-        path.write_text(text, encoding="utf-8")
-        print(f"  [ok]   {path.name}: bd5 升级为 mode 感知（file/terminal）")
-        return True
+    # 旧版已打补丁：原地升级为完整 mode（file/camera/terminal/terminal-admin）
+    for old_call, label in ((BD5_CALL_MODEV1, "file/terminal 旧补丁"),
+                            (BD5_CALL_OLD, "connect-only 旧补丁")):
+        if text.count(old_call) == 1:
+            text = text.replace(old_call, BD5_CALL_NEW, 1)
+            path.write_text(text, encoding="utf-8")
+            print(f"  [ok]   {path.name}: bd5 升级为完整 mode（{label}）")
+            return True
     for old, label in ((BD5_CPO, "cpO 旧补丁"), (BD5_HASH, "hash 旧补丁"), (BD5_OLD, "官方原版")):
         if text.count(old) == 1:
             path.write_text(text.replace(old, BD5_NEW, 1), encoding="utf-8")
