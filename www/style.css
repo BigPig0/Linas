@@ -745,6 +745,8 @@ table.mount-files a.btn:hover { border-color: var(--accent); }
   height: 46px;                 /* Flutter TabBar 默认高度 */
   border-bottom: 1px solid var(--line);
   margin: 4px 0 12px;
+  position: relative;           /* 让悬浮提示压在下方列表/卡片之上 */
+  z-index: 5;
 }
 /* TabBar(isScrollable) 的图标页签：左右各 16 + 图标 24 = 56 宽 */
 .rdtab {
@@ -776,13 +778,14 @@ table.mount-files a.btn:hover { border-color: var(--accent); }
   height: 2px;
   background: #0071ff;
 }
-/* 官方用 Flutter Tooltip：深灰 90% 圆角框 + 白色 12px 文字 */
+/* 官方用 Flutter Tooltip：深灰 90% 圆角框 + 白色 12px 文字；
+   与 rdesk-web 一致显示在页签上方（官方 preferBelow: false） */
 .rdtab::after {
   content: attr(data-tip);
   position: absolute;
-  top: 100%;
+  bottom: 100%;
   left: 50%;
-  transform: translate(-50%, 6px);
+  transform: translate(-50%, -8px);
   padding: 4px 8px;
   border-radius: 4px;
   background: rgba(97, 97, 97, .9);
@@ -795,7 +798,7 @@ table.mount-files a.btn:hover { border-color: var(--accent); }
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  z-index: 230;
+  z-index: 300;
   transition: opacity .1s ease .35s, visibility 0s linear .45s;
 }
 .rdtab:hover::after,
