@@ -709,6 +709,87 @@ table.mount-files a.btn:hover { border-color: var(--accent); }
 }
 .rdcard-more:hover { background: #e4e6eb; }
 
+/* —— 连接框：对齐官方 ConnectionPage._buildRemoteIDTextField ——
+   360 宽、内边距 24/20/22/20、圆角 13、1px #EFEFF2 描边；标题 19px +
+   帮助图标；输入框灰底 #EFEFF2 圆角 8（聚焦蓝描边）；底部右对齐
+   「连接」(#0071FF 圆角 8, 高 28) + 28x28 圆角 8 的 ⋯ 按钮 */
+.rdconn {
+  width: 360px;
+  max-width: 100%;
+  box-sizing: border-box;
+  margin: 18px 0 6px 12px;
+  padding: 24px 20px 22px;
+  background: var(--card, #fff);
+  border: 1px solid #EFEFF2;
+  border-radius: 13px;
+}
+.rdconn-title {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 15px;
+  font-size: 19px;
+  color: rgba(32, 33, 36, .87);
+}
+.rdconn-help {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: rgba(32, 33, 36, .5);
+  color: #fff;
+  font-size: 12px;
+  line-height: 16px;
+  text-align: center;
+  cursor: help;
+}
+.rdconn input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 13px 15px;
+  background: #EFEFF2;
+  border: 1px solid #EFEFF2;
+  border-radius: 8px;
+  outline: none;
+  font-family: inherit;
+  font-size: 22px;
+  line-height: 1.4;
+  color: rgba(32, 33, 36, .87);
+}
+.rdconn input::placeholder { color: #AAAAAA; }
+.rdconn input:focus { border-color: #2196F3; }
+.rdconn-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 13px;
+}
+.rdconn-actions button {
+  height: 28px;
+  padding: 0 16px;
+  border: none;
+  border-radius: 8px;
+  background: #0071FF;
+  color: #fff;
+  font-size: 14px;
+  cursor: pointer;
+}
+.rdconn-actions button:hover { filter: brightness(1.08); }
+.rdconn-more {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  box-sizing: border-box;
+  border: 1px solid rgba(0, 0, 0, .15);
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.rdconn-more:hover { background: rgba(127, 127, 127, .12); }
+
 /* —— 小图标视图（tile）：对齐官方 PeerCard 的 makeChild ——
    220x42、左侧 42px 平台色块 + 30px 图标，右侧上排「在线点 + 别名/ID」、
    下排 username@hostname（11px 灰） */
@@ -781,6 +862,101 @@ table.mount-files a.btn:hover { border-color: var(--accent); }
   justify-content: center;
 }
 .rdtile-more:hover { background: #e4e6eb; }
+
+/* —— 列表视图（list）：对齐官方 PeerUiType.list ——
+   peers_view.dart 里 Container(height:45) 包住小图标，通栏显示：
+   右边距 12、行距 6；行内结构与小图标一致（42px 色块 + 两行文字 + ⋮） */
+.rdrows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-right: 12px;
+}
+.rdrow {
+  display: flex;
+  align-items: stretch;
+  height: 45px;
+  box-sizing: border-box;
+  background: #fff;
+  border: 2px solid transparent;
+  border-radius: 5px;
+  overflow: hidden;
+  cursor: pointer;
+  transition: border-color .12s ease;
+}
+.rdrow:hover { border-color: #0071ff; }
+.rdrow[offline="1"] { cursor: default; }
+.rdrow-logo {
+  flex: none;
+  width: 42px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.rdrow-logo svg { width: 30px; height: 30px; display: block; }
+.rdrow-main {
+  flex: 1;
+  min-width: 0;
+  padding: 2px 4px 0 10px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  line-height: 1.25;
+}
+.rdrow-line1 { display: flex; align-items: center; }
+.rdrow-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  margin-right: 8px;
+  flex: none;
+}
+.rdrow-alias {
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: #202124;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rdrow-line2 {
+  font-size: 11px;
+  color: rgba(32, 33, 36, .55);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rdrow-more {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  align-self: center;
+  margin-right: 4px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.rdrow-more:hover { background: #e4e6eb; }
+
+/* —— 空态：对齐官方（sentiment_very_dissatisfied + 文字，居中）—— */
+.rdempty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 48px 12px;
+  color: rgba(32, 33, 36, .87);
+  font-size: 14px;
+  text-align: center;
+}
+.rdempty-ico {
+  font-family: "rd-icon", sans-serif;
+  font-size: 40px;
+  line-height: 1;
+  color: rgba(32, 33, 36, .87);
+}
 
 /* 卡片 ⋮ 浮动菜单（与 rdesk-web 卡片菜单同项） */
 .rdmenu-item {
@@ -1034,8 +1210,7 @@ table.mount-files a.btn:hover { border-color: var(--accent); }
   transform: rotate(45deg);
 }
 .rdcard .rdcheck { margin-right: -2px; }
-.rdtile .rdcheck { margin-right: 8px; }
-.rdcheck-cell { width: 34px; padding-right: 0 !important; text-align: center; }
+.rdtile .rdcheck, .rdrow .rdcheck { align-self: center; margin-right: 8px; }
 .rdselbar {
   display: flex;
   align-items: center;
