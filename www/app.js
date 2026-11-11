@@ -7024,6 +7024,7 @@ async function renderRdesk(panel) {
      connect   → 新标签自动连接
      file/term → 引擎主页（顶部切页签后输入 ID），需桌面客户端不介入 */
   const openRD = (id, mode) => {
+    if (!id) { notify('请先输入远程 ID'); return; }
     // 直接打开引擎会话页（remote.html），不经过控制台壳页/主页：
     //  - connect   : 自动连接（远控）
     //  - file      : 自动发起文件传输
@@ -7038,16 +7039,21 @@ async function renderRdesk(panel) {
   };
 
   panel.innerHTML =
-    '<div class="toolbar">' + settingsButton('rdesk') +
-    '<span class="muted">历史=官方 Web 客户端本地记录；地址簿=客户端同步到服务端的通讯录；' +
-    '发现=当前在线设备；可访问的设备=服务器注册表（非管理员只看自己的）。</span></div>' +
+    '<div class="toolbar">' + settingsButton('rdesk') + '</div>' +
     '<div id="rdeskRoot">' +
-    '<div style="max-width:780px;margin:4px auto 18px;background:#EFEFF2;border-radius:16px;padding:8px 74px 10px 24px;position:relative">' +
-      '<div style="font-size:12px;color:#949494">远程 ID</div>' +
-      '<input id="rdeskDirectId" inputmode="numeric" autocomplete="off" placeholder="0 000 000 000" ' +
-      'style="width:100%;font-size:28px;font-weight:500;color:#00B6F0;background:transparent;border:none;outline:none">' +
-      '<button id="rdeskDirectClear" style="position:absolute;right:64px;top:50%;transform:translateY(-50%);font-size:22px;color:#949494;background:none;border:none;cursor:pointer">✕</button>' +
-      '<button id="rdeskDirectGo" style="position:absolute;right:12px;top:50%;transform:translateY(-50%);font-size:26px;color:#949494;background:none;border:none;cursor:pointer">→</button>' +
+    '<div class="rdconn">' +
+      '<div class="rdconn-title">控制远程桌面' +
+        '<span class="rdconn-help" title="输入设备 ID 回车连接；也可以在下方列表里直接点击设备">?</span>' +
+      '</div>' +
+      '<input id="rdeskDirectId" inputmode="numeric" autocomplete="off" placeholder="输入远程 ID">' +
+      '<div class="rdconn-actions">' +
+        '<button id="rdeskDirectGo" type="button">连接</button>' +
+        '<span class="rdconn-more" id="rdeskDirectMore" title="更多连接方式">' +
+          '<svg width="14" height="14" viewBox="0 0 24 24" fill="rgba(32,33,36,.5)">' +
+            '<circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/>' +
+          '</svg>' +
+        '</span>' +
+      '</div>' +
     '</div>' +
     '<div id="rdeskTabs" class="rdtabs">' +
       '<span id="rdeskTabBtns" class="rdtabbtns"></span>' +
@@ -7060,7 +7066,6 @@ async function renderRdesk(panel) {
     '</div>';
 
   // —— 四个标签页共用：筛选、排序、列表/卡片渲染 ——
-  const canEdit = (p) => isAdmin() || (p.owner && p.owner === me);
   const matchKw = (p, kw) => {
     if (!kw) return true;
     const hay = (p.id + ' ' + (p.alias || '') + ' ' + (p.hostname || '') + ' ' +
@@ -7095,40 +7100,31 @@ async function renderRdesk(panel) {
       (!prefs.mine || (p.owner && p.owner === me)) && matchKw(p, kw)), prefs.sort);
   };
 
-  const badge = (p) => p.busy
-    ? '<span style="color:#f59e0b">◉ 会话中</span>'
-    : p.online ? '<span style="color:#22c55e">● 在线</span>' : '<span class="muted">○ 离线</span>';
-  const icon = (p) => {
-    const color = p.busy ? '#f59e0b' : p.online ? '#22c55e' : '#94a3b8';
-    return '<svg width="22" height="22" viewBox="0 0 64 64" style="vertical-align:-4px">' +
-      '<rect x="4" y="4" width="56" height="56" rx="12" fill="' + color + '"/>' +
-      '<rect x="12" y="16" width="40" height="26" rx="3" fill="#ffffff" fill-opacity="0.92"/>' +
-      '<rect x="16" y="20" width="32" height="18" rx="1" fill="#93c5fd"/>' +
-      '<rect x="18" y="44" width="28" height="3" rx="1.5" fill="#ffffff"/>' +
-      '<rect x="24" y="46" width="16" height="3" rx="1.5" fill="#ffffff"/></svg>';
-  };
-
-  // —— 列表视图（设备 / 最近会话完全一致）——
+  // —— 列表视图：官方 PeerUiType.list = 高 45px 的通栏行（peers_view.dart
+  //    里 Container(height:45) 包住小图标 makeChild），左 42px 平台色块 +
+  //    右侧「在线点 + 别名 / username@hostname」，右侧 ⋮（多选时复选框）——
   const peerRowHtml = (p) => {
-    const ms = stampActive(p);
-    const last = ms ? new Date(ms).toLocaleString() : '从未';
-    // 归属 UI 移除：owner 由服务端在客户端登录时自动写入（谁登录，谁归属）
-    const name = p.alias
-      ? '<b>' + esc(p.alias) + '</b> <span class="muted">(<code>' + esc(p.id) + '</code>)</span>'
-      : '<code>' + esc(p.id) + '</code>';
-    const acts =
-      '<button data-rdesk-open="connect" data-mid="' + esc(p.id) + '" ' +
-      (p.busy || !p.online ? 'disabled style="opacity:.5;cursor:not-allowed"' : '') + '>远程控制</button> ' +
-      '<button data-rdesk-open="file" data-mid="' + esc(p.id) + '" title="打开 rdesk-web，顶部切到文件传输">文件传输</button> ' +
-      '<button data-rdesk-open="terminal" data-mid="' + esc(p.id) + '" title="打开 rdesk-web，顶部切到远程终端">远程终端</button> ' +
-      ((p.source !== 'ab' && (canEdit(p) || p.localOnly)) ? ' <button data-menuit="rename" data-mid="' + esc(p.id) + '" title="重命名（别名/备注）" style="padding:3px 9px;border:1px solid #d8dee9;background:#fff;border-radius:6px;cursor:pointer">重命名</button>' : '');
-    return '<tr data-peer="' + esc(p.id) + '">' +
-      (selMode ? '<td class="rdcheck-cell"><span class="rdcheck' + (sel.has(p.id) ? ' on' : '') +
-        '" data-check="' + esc(p.id) + '"></span></td>' : '') +
-      '<td style="white-space:nowrap">' + icon(p) + ' ' + name +
-      '</td><td>' + badge(p) + '</td><td>' + esc(p.hostname || '-') + '</td><td>' +
-      esc(p.ip || '-') + '</td><td>' + esc(last) + '</td>' +
-      '<td style="white-space:nowrap">' + acts + '</td></tr>';
+    const dot = p.busy ? '#f59e0b' : p.online ? '#4caf50' : '#f5853b';
+    const name = (p.username && p.hostname) ? (p.username + '@' + p.hostname)
+               : (p.username || p.hostname || '');
+    const alias = p.alias || formatRdeskId(p.id);
+    const offline = (!p.online && !p.busy) ? '1' : '0';
+    const osSvg = RD_OS_SVG[rdeskPlatformKey(p.platform)] || RD_OS_SVG['Windows'];
+    const more = selMode
+      ? '<span class="rdcheck' + (sel.has(p.id) ? ' on' : '') + '" data-check="' + esc(p.id) + '"></span>'
+      : '<span class="rdrow-more" data-menu="' + esc(p.id) + '" title="更多操作">' +
+          '<svg width="18" height="18" viewBox="0 0 24 24" fill="rgba(32,33,36,.5)">' +
+          '<circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>' +
+        '</span>';
+    return '<div class="rdrow" data-peer="' + esc(p.id) + '" offline="' + offline + '">' +
+      '<div class="rdrow-logo" style="background:' + headBg(p) + '">' + osSvg + '</div>' +
+      '<div class="rdrow-main">' +
+        '<div class="rdrow-line1">' +
+          '<span class="rdrow-dot" style="background:' + dot + '"></span>' +
+          '<span class="rdrow-alias">' + esc(alias) + '</span>' +
+        '</div>' +
+        (name ? '<div class="rdrow-line2" title="' + esc(name) + '">' + esc(name) + '</div>' : '') +
+      '</div>' + more + '</div>';
   };
 
   // —— 卡片视图：精确复刻 RustDesk Flutter PeerCard ——
@@ -7205,17 +7201,17 @@ async function renderRdesk(panel) {
   const paintPeers = (wrap, list, emptyText) => {
     if (!wrap) return;
     if (!list.length) {
-      wrap.innerHTML = '<p class="muted">' + emptyText + '</p>';
+      // 官方空态：sentiment_very_dissatisfied 图标 + 提示文字（居中）
+      wrap.innerHTML = '<div class="rdempty"><span class="rdempty-ico">' +
+        String.fromCodePoint(0xE814) + '</span>' + esc(emptyText) + '</div>';
       return;
     }
     if (prefs.view === 'grid' || prefs.view === 'tile') {
       wrap.innerHTML = '<div style="display:grid;grid-template-columns:repeat(auto-fill,220px);gap:5px 10px">' +
         list.map(prefs.view === 'tile' ? peerTileHtml : peerCardHtml).join('') + '</div>';
     } else {
-      wrap.innerHTML = '<table><thead><tr>' + (selMode ? '<th style="width:34px"></th>' : '') +
-        '<th>设备</th><th>状态</th><th>主机名</th><th>来源 IP</th>' +
-        '<th>最近活动</th><th>操作</th></tr></thead><tbody>' +
-        list.map(peerRowHtml).join('') + '</tbody></table>';
+      // 官方列表：通栏行，右 12px、行距 6px（peers_view.dart marginOnly）
+      wrap.innerHTML = '<div class="rdrows">' + list.map(peerRowHtml).join('') + '</div>';
     }
 
     // 深链定位：#rdesk?id=<设备ID> 打开时，滚动并高亮目标设备
@@ -7671,14 +7667,8 @@ async function renderRdesk(panel) {
       return;
     }
     if (t.closest('#rdeskCfgBtn')) openSettingsDialog('rdesk');
-    // 列表行：多选模式下点击行切换选中
-    const row = t.closest('tr[data-peer]');
-    if (selMode && row && !t.closest('button') && !t.closest('input')) {
-      toggleSel(row.dataset.peer);
-      return;
-    }
-    // 卡片主体点击 = 远程连接（多选模式下 = 切换选中；菜单/按钮/输入框除外）
-    const card = t.closest('.rdcard, .rdtile');
+    // 卡片/行主体点击 = 远程连接（多选模式下 = 切换选中；菜单/按钮/输入框除外）
+    const card = t.closest('.rdcard, .rdtile, .rdrow');
     if (card
         && !t.closest('[data-rdesk-open]')
         && !t.closest('[data-menu]')
@@ -7715,11 +7705,34 @@ async function renderRdesk(panel) {
       if (id) openRD(id, 'connect');
     }
   });
-  root.querySelector('#rdeskDirectClear').onclick = () => { dirInp.value = ''; dirInp.focus(); };
   root.querySelector('#rdeskDirectGo').onclick = () => {
     const id = dirInp.value.replace(/\s/g, '');
     if (id) openRD(id, 'connect');
   };
+  // 输入框下「⋯」：传输文件 / 查看摄像头 / 终端（官方连接框同款）
+  root.querySelector('#rdeskDirectMore').addEventListener('click', () => {
+    wrapAll();
+    const fm = document.createElement('div');
+    fm.className = 'rdesk-float-menu';
+    fm.setAttribute('data-menupanel', 'direct');
+    fm.style.cssText = 'position:fixed;z-index:200;background:#fff;color:#1f2937;' +
+      'border:1px solid #e3e8ef;border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.14);' +
+      'min-width:150px;padding:6px 0;text-align:left';
+    const idNow = dirInp.value.replace(/\s/g, '');
+    fm.innerHTML =
+      '<div class="rdmenu-item" data-menuit="file" data-mid="' + esc(idNow) + '">传输文件</div>' +
+      '<div class="rdmenu-item" data-menuit="camera" data-mid="' + esc(idNow) + '">查看摄像头</div>' +
+      '<div class="rdmenu-item" data-menuit="terminal" data-mid="' + esc(idNow) + '">终端</div>';
+    const r = root.querySelector('#rdeskDirectMore').getBoundingClientRect();
+    fm.style.left = Math.max(8, Math.min(r.left, window.innerWidth - 160)) + 'px';
+    fm.style.top = Math.min(r.bottom + 4, window.innerHeight - 110) + 'px';
+    root.appendChild(fm);
+    setTimeout(() => document.addEventListener('click', function off(e) {
+      if (fm.contains(e.target)) return;
+      fm.remove();
+      document.removeEventListener('click', off);
+    }), 0);
+  });
 
   function wrapAll() {
     root.querySelectorAll('[data-menupanel]').forEach(x => { x.style.display = 'none'; });
