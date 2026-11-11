@@ -259,6 +259,8 @@ private:
                         uvNetPlus::Http::CHttpResponse& response);
     /** 管理页：GET /api/rdesk/peers（设备列表 + 在线状态 + 客户端配置提示） */
     void HandleRdeskPeers(uvNetPlus::Http::CHttpResponse& response);
+    /** 管理页：GET /api/rdesk/addressbook（当前用户的官方地址簿 peers） */
+    void HandleRdeskAddressBook(uvNetPlus::Http::CHttpResponse& response);
     /** Bearer 令牌校验（RustDesk 客户端 API 用） */
     bool RdeskAuthorize(const uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
                         User& out);
