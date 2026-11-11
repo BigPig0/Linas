@@ -265,6 +265,11 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         HandleRdeskPeers(response);
         return;
     }
+    // 当前用户的官方地址簿（客户端同步到 rdesk_ab，管理页「地址簿」标签）
+    if(path == "/api/rdesk/addressbook") {
+        HandleRdeskAddressBook(response);
+        return;
+    }
     // 免密凭据（登录用户私有：网页端自动保存/取用设备密码 hash）
     if(path == "/api/rdesk/credentials") {
         HandleRdeskCredentials(msg, response);

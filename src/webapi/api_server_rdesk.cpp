@@ -15,6 +15,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <set>
 
 #include "api_server_util.h"
@@ -684,6 +685,87 @@ void CApiServer::HandleRdeskPeers(uvNetPlus::Http::CHttpResponse& response) {
     cJSON_AddStringToObject(root, "localIp", CConfig::Get("RDesk", "localIp", "").c_str());
     const std::string key = ReadServerKey(CConfig::Get("RDesk", "keyFile", ""));
     cJSON_AddStringToObject(root, "key", key.c_str());
+
+    SendJson(response, root);
+    cJSON_Delete(root);
+}
+
+/**
+ * GET /api/rdesk/addressbook：当前用户同步到服务端的官方地址簿。
+ *
+ * 客户端 legacy 模式把整本地址簿 JSON 原样存进 rdesk_ab.data，形如
+ *   {"tags":[...],"peers":[{id,alias,username,hostname,platform,note,...}],
+ *    "tag_colors":{...}}
+ * 管理页只需要 peers；这里抽取字段并合并 rdesk_peer 的在线/会话中状态。
+ */
+void CApiServer::HandleRdeskAddressBook(uvNetPlus::Http::CHttpResponse& response) {
+    cJSON* root = cJSON_CreateObject();
+    cJSON* out = cJSON_CreateArray();
+    cJSON_AddItemToObject(root, "peers", out);
+
+    CDatabase* db = RdeskDb();
+    if(db == nullptr) {
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+    auto result = db->Query("SELECT data FROM rdesk_ab WHERE username = " + SqlStr(m_currentUser));
+    if(result == nullptr || !result->Next()) {
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    // 在线状态（与 /api/rdesk/peers 同口径：90s 内收到过心跳）
+    std::map<std::string, long long> lastSeen;
+    auto peersResult = db->Query("SELECT id, last_seen FROM rdesk_peer");
+    if(peersResult != nullptr) {
+        while(peersResult->Next())
+            lastSeen[peersResult->GetString(1)] = peersResult->GetInt64(2);
+    }
+    std::set<std::string> busyIds;
+    auto sessions = db->Query("SELECT peer_id FROM rdesk_session");
+    if(sessions != nullptr) {
+        while(sessions->Next())
+            busyIds.insert(sessions->GetString(1));
+    }
+    const long long now = static_cast<long long>(std::time(nullptr));
+
+    cJSON* ab = cJSON_Parse(result->GetString(1).c_str());
+    if(ab != nullptr) {
+        auto strField = [](cJSON* obj, const char* key) -> std::string {
+            cJSON* v = cJSON_GetObjectItemCaseSensitive(obj, key);
+            return (cJSON_IsString(v) && v->valuestring != nullptr) ? v->valuestring
+                                                                   : std::string();
+        };
+        cJSON* list = cJSON_GetObjectItemCaseSensitive(ab, "peers");
+        if(cJSON_IsArray(list)) {
+            cJSON* item = nullptr;
+            cJSON_ArrayForEach(item, list) {
+                if(!cJSON_IsObject(item))
+                    continue;
+                const std::string id = strField(item, "id");
+                if(id.empty())
+                    continue;
+                const long long seen = lastSeen.count(id) ? lastSeen[id] : 0;
+                cJSON* node = cJSON_CreateObject();
+                cJSON_AddStringToObject(node, "id", id.c_str());
+                cJSON_AddStringToObject(node, "alias", strField(item, "alias").c_str());
+                cJSON_AddStringToObject(node, "username",
+                                        strField(item, "username").c_str());
+                cJSON_AddStringToObject(node, "hostname",
+                                        strField(item, "hostname").c_str());
+                cJSON_AddStringToObject(node, "platform",
+                                        strField(item, "platform").c_str());
+                cJSON_AddStringToObject(node, "note", strField(item, "note").c_str());
+                cJSON_AddNumberToObject(node, "lastSeen", static_cast<double>(seen));
+                cJSON_AddBoolToObject(node, "online", seen > 0 && now - seen <= 90);
+                cJSON_AddBoolToObject(node, "busy", busyIds.count(id) != 0);
+                cJSON_AddItemToArray(out, node);
+            }
+        }
+        cJSON_Delete(ab);
+    }
 
     SendJson(response, root);
     cJSON_Delete(root);

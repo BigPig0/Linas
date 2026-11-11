@@ -719,3 +719,42 @@ table.mount-files a.btn:hover { border-color: var(--accent); }
 .rdmenu-item:hover { background: #f2f4f7; }
 .rdmenu-sep { height: 1px; background: #e8eaee; margin: 4px 0; }
 
+/* —— 顶部标签页：对齐 rdesk-web 的 TabBar（下划线指示条 + 官方主色） —— */
+.rdtabs {
+  display: flex;
+  align-items: stretch;
+  gap: 0;
+  border-bottom: 1px solid #e3e8ef;
+  margin: 4px 0 12px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.rdtabs::-webkit-scrollbar { display: none; }
+.rdtab {
+  position: relative;
+  flex: 0 0 auto;
+  padding: 10px 16px;
+  background: none;
+  border: none;
+  font-size: 14px;
+  line-height: 20px;
+  color: rgba(32, 33, 36, .6);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color .12s ease;
+}
+.rdtab:hover { color: #202124; }
+.rdtab.active { color: #0071ff; font-weight: 500; }
+/* 官方 TabBar indicator：3px 圆角下划线 */
+.rdtab.active::after {
+  content: "";
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 0;
+  height: 3px;
+  border-radius: 3px 3px 0 0;
+  background: #0071ff;
+}
+
