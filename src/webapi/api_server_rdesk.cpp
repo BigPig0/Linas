@@ -758,6 +758,10 @@ void CApiServer::HandleRdeskAddressBook(uvNetPlus::Http::CHttpResponse& response
                 cJSON_AddStringToObject(node, "platform",
                                         strField(item, "platform").c_str());
                 cJSON_AddStringToObject(node, "note", strField(item, "note").c_str());
+                // 官方地址簿 peer 的标签（字符串数组），供管理页「切换标签」筛选
+                cJSON* tags = cJSON_GetObjectItemCaseSensitive(item, "tags");
+                if(cJSON_IsArray(tags))
+                    cJSON_AddItemToObject(node, "tags", cJSON_Duplicate(tags, 1));
                 cJSON_AddNumberToObject(node, "lastSeen", static_cast<double>(seen));
                 cJSON_AddBoolToObject(node, "online", seen > 0 && now - seen <= 90);
                 cJSON_AddBoolToObject(node, "busy", busyIds.count(id) != 0);

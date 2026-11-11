@@ -844,6 +844,11 @@ table.mount-files a.btn:hover { border-color: var(--accent); }
   position: relative;           /* 让悬浮提示压在下方列表/卡片之上 */
   z-index: 5;
 }
+.rdtabbtns {
+  display: flex;
+  align-items: stretch;
+  flex: none;
+}
 /* TabBar(isScrollable) 的图标页签：左右各 16 + 图标 24 = 56 宽 */
 .rdtab {
   position: relative;
@@ -908,8 +913,9 @@ table.mount-files a.btn:hover { border-color: var(--accent); }
 }
 
 /* —— 标签栏右侧工具按钮（图标 + 弹出菜单）——
-   逐标签与 rdesk-web 桌面端一致：刷新只出现在地址簿/可访问的设备，
-   切换视图所有标签都有，排序只在历史标签。 */
+   逐标签与 rdesk-web 桌面端一致：
+     历史=搜索/选择/切换视图；发现=搜索/刷新/切换视图/排序；
+     地址簿=搜索/刷新/切换视图/排序/切换标签；可访问的设备=搜索/刷新/切换视图/排序 */
 .rdtools {
   display: flex;
   align-items: center;
@@ -939,5 +945,142 @@ table.mount-files a.btn:hover { border-color: var(--accent); }
 .rdtool:hover {
   color: var(--text);
   background: rgba(127, 127, 127, .14);
+}
+.rdtool.on { color: #0071ff; }
+/* 「选择」按钮的图标用引擎资源 checkbox-outline.svg（官方同款） */
+.rdtool-mask {
+  display: block;
+  width: 18px;
+  height: 18px;
+  background: currentColor;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-size: 18px 18px;
+  mask-size: 18px 18px;
+}
+.rdtool-select {
+  -webkit-mask-image: url("rdesk-web/assets-6271c693/assets/assets/checkbox-outline.svg");
+  mask-image: url("rdesk-web/assets-6271c693/assets/assets/checkbox-outline.svg");
+}
+/* 搜索：官方点击搜索图标后在原位展开 140px 搜索框 */
+.rdsearch-box {
+  display: none;
+  align-items: center;
+  height: 30px;
+  margin-right: 4px;
+  padding: 0 4px 0 8px;
+  background: var(--bg-soft);
+  border-radius: 16px;
+}
+.rdtools.searching .rdsearch-box { display: flex; }
+.rdtools.searching .rdtool[data-rdtool="search"] { display: none; }
+.rdsearch-ico {
+  flex: none;
+  margin-right: 4px;
+  font-family: "rd-icon", sans-serif;
+  font-size: 16px;
+  line-height: 1;
+  color: var(--muted);
+}
+#rdeskSearch {
+  width: 150px;
+  min-width: 0;
+  max-width: 40vw;
+  border: none;
+  outline: none;
+  background: none;
+  color: var(--text);
+  font-size: 13px;
+  font-family: inherit;
+}
+.rdsearch-clear {
+  flex: none;
+  padding: 0 2px;
+  border: none;
+  background: none;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.rdsearch-clear:hover { color: var(--text); }
+
+/* —— 多选（历史标签）—— */
+.rdcheck {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  box-sizing: border-box;
+  border: 2px solid rgba(32, 33, 36, .55);
+  border-radius: 3px;
+  cursor: pointer;
+  position: relative;
+}
+.rdcheck.on {
+  background: #0071ff;
+  border-color: #0071ff;
+}
+.rdcheck.on::after {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 1px;
+  width: 5px;
+  height: 10px;
+  border: solid #fff;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+.rdcard .rdcheck { margin-right: -2px; }
+.rdtile .rdcheck { margin-right: 8px; }
+.rdcheck-cell { width: 34px; padding-right: 0 !important; text-align: center; }
+.rdselbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
+  padding: 6px 10px;
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.rdsel-count { font-size: 13px; font-weight: 500; }
+.rdsel-btn {
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+}
+.rdsel-btn:hover:not([disabled]) { border-color: var(--accent); color: var(--accent); }
+.rdsel-btn[disabled] { opacity: .5; cursor: not-allowed; }
+.rdsel-btn.danger { color: var(--danger); }
+.rdsel-sp { flex: 1; }
+
+/* —— 地址簿标签筛选条（切换标签按钮控制显隐）—— */
+.rdtags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 10px;
+}
+.rdtag {
+  padding: 2px 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.rdtag:hover { border-color: var(--accent); color: var(--accent); }
+.rdtag.on {
+  background: #0071ff;
+  border-color: #0071ff;
+  color: #fff;
 }
 
