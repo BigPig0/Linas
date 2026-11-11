@@ -7161,19 +7161,23 @@ async function renderRdesk(panel) {
     }
   };
 
-  // —— 顶部标签页：与 rdesk-web 一致（历史/发现/地址簿/可访问的设备，去掉收藏）——
+  // —— 顶部标签页：与 rdesk-web 一致（纯图标 + 悬浮提示，去掉收藏）——
+  // 图标码位取自引擎 IconFont（main.dart.js 的 peer tab 图标表）：
+  //   历史 Icons.history 0xE03B / 发现 0xE248 / 地址簿 AddressBook 0xE602 /
+  //   可访问的设备 DeviceGroup 0xE748（字体由 style.css 的 @font-face 引入）
   const RD_TABS = [
-    ['history', '历史'],
-    ['discovered', '发现'],
-    ['addressbook', '地址簿'],
-    ['accessible', '可访问的设备']
+    ['history', '历史', '\uE03B'],
+    ['discovered', '发现', '\uE248'],
+    ['addressbook', '地址簿', '\uE602'],
+    ['accessible', '可访问的设备', '\uE748']
   ];
   const renderTabs = () => {
     const bar = panel.querySelector('#rdeskTabs');
     if (!bar) return;
     bar.innerHTML = RD_TABS.map(t =>
-      '<button class="rdtab' + (prefs.tab === t[0] ? ' active' : '') +
-      '" data-rdesk-tab="' + t[0] + '">' + t[1] + '</button>').join('');
+      '<button type="button" class="rdtab' + (prefs.tab === t[0] ? ' active' : '') +
+      '" data-rdesk-tab="' + t[0] + '" data-tip="' + t[1] +
+      '" aria-label="' + t[1] + '">' + t[2] + '</button>').join('');
   };
 
   // 进行中的远控会话（只在「历史」页顶部展示，没有则整块隐藏）
