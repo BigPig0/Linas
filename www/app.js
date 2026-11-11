@@ -6858,6 +6858,39 @@ function saveRdeskHistoryAlias(id, alias) {
   });
 }
 
+/* 从官方 IndexedDB 历史（wc-peers）中删除设备（管理页历史多选「删除」） */
+function saveRdeskHistoryDelete(ids) {
+  return new Promise((resolve) => {
+    const done = (v) => { try { resolve(!!v); } catch (e) {} };
+    try {
+      if (!indexedDB.databases) { done(false); return; }
+      indexedDB.databases().then((list) => {
+        if (!list || !list.some((d) => d.name === 'wc-database')) { done(false); return; }
+        const req = indexedDB.open('wc-database');
+        req.onerror = () => done(false);
+        req.onsuccess = () => {
+          const db = req.result;
+          try {
+            if (!db.objectStoreNames.contains('wc-store')) { db.close(); done(false); return; }
+            const tx = db.transaction(['wc-store'], 'readwrite');
+            const store = tx.objectStore('wc-store');
+            const rq = store.get('wc-peers');
+            rq.onsuccess = () => {
+              let m = {};
+              try { m = JSON.parse(rq.result || '{}') || {}; } catch (e) { m = {}; }
+              (ids || []).forEach((id) => { delete m[id]; });
+              store.put(JSON.stringify(m), 'wc-peers');
+              tx.oncomplete = () => { db.close(); done(true); };
+              tx.onerror = () => { db.close(); done(false); };
+            };
+            rq.onerror = () => { db.close(); done(false); };
+          } catch (e) { try { db.close(); } catch (_) {} done(false); }
+        };
+      }).catch(() => done(false));
+    } catch (e) { done(false); }
+  });
+}
+
 /* 官方 assets/{win,linux,mac,android}.svg（白色），与 getPlatformImage 一致 */
 const RD_OS_SVG = {"Windows": "<svg preserveAspectRatio=\"xMidYMid meet\" viewBox=\"0 0 448 512\"><path fill=\"#fff\" d=\"m0 93.7 183.6-25.3v177.4H0V93.7zm0 324.6 183.6 25.3V268.4H0v149.9zm203.8 28L448 480V268.4H203.8v177.9zm0-380.6v180.1H448V32L203.8 65.7z\"/></svg>","Linux": "<svg preserveAspectRatio=\"xMidYMid meet\" xmlns=\"http://www.w3.org/2000/svg\" width=\"441\" height=\"512\" style=\"isolation:isolate\"><path fill=\"#FFF\" fill-rule=\"evenodd\" d=\"M220.499 479.926c-74.052 0-136.663-53.729-147.853-118.13-.591-3.404-3.789-5.476-7.137-4.626l-50.683 12.879C3.107 373.027-2.913 366.27 1.39 354.971q26.627-69.911 87.656-131.908c30.862-31.352 41.876-59.308 43.591-106.328 1.715-47.02 40.427-84.661 87.862-84.661 47.435 0 86.149 37.641 87.864 84.661 1.715 47.02 12.729 74.976 43.591 106.328q61.027 61.997 87.656 131.908c4.303 11.299-1.717 18.056-13.436 15.078l-50.683-12.879c-3.348-.85-6.546 1.222-7.137 4.626-11.192 64.401-73.801 118.13-147.855 118.13Zm0-251.676c-1.591.049-3.181-.338-4.393-1.113l-50.912-32.578c-6.324-4.004-7.244-11.629-2.051-17.02 5.194-5.388 29.297-12.27 57.356-12.27 28.061 0 52.162 6.882 57.356 12.27 5.193 5.391 4.275 13.016-2.049 17.02l-50.912 32.578c-1.214.775-2.804 1.162-4.395 1.113Zm-44.627-7.73c-38.185 15.381-67.218 55.636-67.218 102.62 0 61.729 50.116 111.847 111.845 111.847s111.845-50.118 111.845-111.847c0-46.986-29.035-87.243-67.225-102.622-1.601-.647-4.082-.416-5.538.516l-27.383 17.52c-.03.021-.062.043-.083.064a20.762 20.762 0 0 1-5.705 2.473c-1.848.49-3.755.73-5.676.73h-.177l-.062-.011-.054.011h-.175c-1.921 0-3.83-.24-5.686-.73a20.7 20.7 0 0 1-5.697-2.473 3.83 3.83 0 0 0-.094-.064l-27.376-17.516c-1.456-.931-3.937-1.165-5.541-.518Z\"/></svg>","Mac OS": "<svg preserveAspectRatio=\"xMidYMid meet\" viewBox=\"0 0 384 512\"><path fill=\"#fff\" d=\"M318.7 268.7c-.2-36.7 16.4-64.4 50-84.8-18.8-26.9-47.2-41.7-84.7-44.6-35.5-2.8-74.3 20.7-88.5 20.7-15 0-49.4-19.7-76.4-19.7C63.3 141.2 4 184.8 4 273.5q0 39.3 14.4 81.2c12.8 36.7 59 126.7 107.2 125.2 25.2-.6 43-17.9 75.8-17.9 31.8 0 48.3 17.9 76.4 17.9 48.6-.7 90.4-82.5 102.6-119.3-65.2-30.7-61.7-90-61.7-91.9zm-56.6-164.2c27.3-32.4 24.8-61.9 24-72.5-24.1 1.4-52 16.4-67.9 34.9-17.5 19.8-27.8 44.3-25.6 71.9 26.1 2 49.9-11.4 69.5-34.3z\"/></svg>","Android": "<svg preserveAspectRatio=\"xMidYMid meet\" width=\"553\" height=\"553\"><path fill=\"#fff\" d=\"M77 179a33 33 0 0 0-25 10 33 33 0 0 0-9 24v143a33 33 0 0 0 10 24 33 33 0 0 0 24 10c9 0 17-3 24-10a33 33 0 0 0 10-24V213c0-9-4-17-10-24a33 33 0 0 0-24-10zM352 51l24-44c1-3 1-5-2-6-3-2-5-1-7 2l-24 43a163 163 0 0 0-133 0L186 3c-2-3-4-4-7-2-2 1-3 3-1 6l23 44c-24 12-43 29-57 51a129 129 0 0 0-21 72h307c0-26-7-50-21-72a146 146 0 0 0-57-51zm-136 63a13 13 0 0 1-10 4 13 13 0 0 1-12-13c0-4 1-7 3-9 3-3 6-4 9-4s7 1 10 4c2 2 3 5 3 9s-1 7-3 9zm140 0a12 12 0 0 1-9 4c-4 0-7-1-9-4a12 12 0 0 1-4-9c0-4 1-7 4-9 2-3 5-4 9-4a12 12 0 0 1 9 4c2 2 3 5 3 9s-1 7-3 9zM124 407c0 10 4 19 11 26s15 10 26 10h24v76c0 9 4 17 10 24s15 10 24 10c10 0 18-3 25-10s10-15 10-24v-76h45v76c0 9 4 17 10 24s15 10 25 10c9 0 17-3 24-10s10-15 10-24v-76h25a35 35 0 0 0 25-10c7-7 11-16 11-26V185H124v222zm352-228a33 33 0 0 0-24 10 33 33 0 0 0-10 24v143a34 34 0 0 0 34 34c10 0 18-3 25-10s10-15 10-24V213c0-9-4-17-10-24a33 33 0 0 0-25-10z\"/></svg>"};
 function rdeskPlatformKey(platform) {
@@ -6889,14 +6922,26 @@ async function renderRdesk(panel) {
 
   // 视图偏好（本地记忆）
   const prefs = (() => {
-    let p = { view: 'grid', sort: 'id', search: '', mine: false, tab: 'history' };
+    let p = {
+      view: 'grid', sort: 'id', search: '', searchOpen: false,
+      tagsPanel: true, tagFilter: '', mine: false, tab: 'history'
+    };
     try { Object.assign(p, JSON.parse(localStorage.getItem('rdeskUiPrefs') || '{}')); } catch (e) {}
     if (['grid', 'tile', 'list'].indexOf(p.view) < 0) p.view = 'grid';
     if (['id', 'host', 'username', 'status'].indexOf(p.sort) < 0) p.sort = 'id';
     if (['history', 'discovered', 'addressbook', 'accessible'].indexOf(p.tab) < 0) p.tab = 'history';
+    if (typeof p.searchOpen !== 'boolean') p.searchOpen = false;
+    if (!p.searchOpen) p.search = '';   // 搜索框未展开时不应残留过滤条件
+    if (typeof p.tagsPanel !== 'boolean') p.tagsPanel = true;
+    if (!p.tagsPanel) p.tagFilter = '';
+    if (typeof p.tagFilter !== 'string') p.tagFilter = '';
     return p;
   })();
   const savePrefs = () => { try { localStorage.setItem('rdeskUiPrefs', JSON.stringify(prefs)); } catch (e) {} };
+  // 多选（官方标签栏的「选择」按钮，只在历史标签可用）
+  let selMode = false;
+  const sel = new Set();
+  let lastList = [];
 
   const peers = (data.peers || []).map(p => {
     let info = {};
@@ -6959,6 +7004,7 @@ async function renderRdesk(panel) {
       hostname: a.hostname || (p && p.hostname) || '',
       platform: a.platform || (p && p.platform) || '',
       note: a.note || '',
+      tags: Array.isArray(a.tags) ? a.tags.filter(t => typeof t === 'string') : [],
       owner: (p && p.owner) || '',
       ip: (p && p.ip) || '',
       online: !!(a.online || (p && p.online)),
@@ -6996,9 +7042,6 @@ async function renderRdesk(panel) {
     '<span class="muted">历史=官方 Web 客户端本地记录；地址簿=客户端同步到服务端的通讯录；' +
     '发现=当前在线设备；可访问的设备=服务器注册表（非管理员只看自己的）。</span></div>' +
     '<div id="rdeskRoot">' +
-    '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0">' +
-      '<input id="rdeskSearch" placeholder="🔍 搜索 ID / 别名 / 主机名 / 用户名" style="flex:1 1 220px;min-width:180px;padding:6px 10px;border:1px solid #d8dee9;border-radius:6px">' +
-    '</div>' +
     '<div style="max-width:780px;margin:4px auto 18px;background:#EFEFF2;border-radius:16px;padding:8px 74px 10px 24px;position:relative">' +
       '<div style="font-size:12px;color:#949494">远程 ID</div>' +
       '<input id="rdeskDirectId" inputmode="numeric" autocomplete="off" placeholder="0 000 000 000" ' +
@@ -7006,20 +7049,23 @@ async function renderRdesk(panel) {
       '<button id="rdeskDirectClear" style="position:absolute;right:64px;top:50%;transform:translateY(-50%);font-size:22px;color:#949494;background:none;border:none;cursor:pointer">✕</button>' +
       '<button id="rdeskDirectGo" style="position:absolute;right:12px;top:50%;transform:translateY(-50%);font-size:26px;color:#949494;background:none;border:none;cursor:pointer">→</button>' +
     '</div>' +
-    '<div id="rdeskTabs" class="rdtabs"></div>' +
+    '<div id="rdeskTabs" class="rdtabs">' +
+      '<span id="rdeskTabBtns" class="rdtabbtns"></span>' +
+      '<span id="rdeskTools" class="rdtools"></span>' +
+    '</div>' +
+    '<div id="rdeskTagsBar"></div>' +
+    '<div id="rdeskSelBar"></div>' +
     '<div id="rdeskTabBody"></div>' +
 
     '</div>';
-
-  // —— 偏好控件初值 ——
-  panel.querySelector('#rdeskSearch').value = prefs.search || '';
 
   // —— 四个标签页共用：筛选、排序、列表/卡片渲染 ——
   const canEdit = (p) => isAdmin() || (p.owner && p.owner === me);
   const matchKw = (p, kw) => {
     if (!kw) return true;
     const hay = (p.id + ' ' + (p.alias || '') + ' ' + (p.hostname || '') + ' ' +
-                 (p.username || '') + ' ' + (p.ip || '') + ' ' + (p.owner || '')).toLowerCase();
+                 (p.username || '') + ' ' + (p.ip || '') + ' ' + (p.owner || '') + ' ' +
+                 (p.tags || []).join(' ')).toLowerCase();
     return hay.indexOf(kw) >= 0;
   };
   // 最近活动：心跳时间与官方历史 tm 取较新者
@@ -7076,7 +7122,10 @@ async function renderRdesk(panel) {
       '<button data-rdesk-open="file" data-mid="' + esc(p.id) + '" title="打开 rdesk-web，顶部切到文件传输">文件传输</button> ' +
       '<button data-rdesk-open="terminal" data-mid="' + esc(p.id) + '" title="打开 rdesk-web，顶部切到远程终端">远程终端</button> ' +
       ((p.source !== 'ab' && (canEdit(p) || p.localOnly)) ? ' <button data-menuit="rename" data-mid="' + esc(p.id) + '" title="重命名（别名/备注）" style="padding:3px 9px;border:1px solid #d8dee9;background:#fff;border-radius:6px;cursor:pointer">重命名</button>' : '');
-    return '<tr data-peer="' + esc(p.id) + '"><td style="white-space:nowrap">' + icon(p) + ' ' + name +
+    return '<tr data-peer="' + esc(p.id) + '">' +
+      (selMode ? '<td class="rdcheck-cell"><span class="rdcheck' + (sel.has(p.id) ? ' on' : '') +
+        '" data-check="' + esc(p.id) + '"></span></td>' : '') +
+      '<td style="white-space:nowrap">' + icon(p) + ' ' + name +
       '</td><td>' + badge(p) + '</td><td>' + esc(p.hostname || '-') + '</td><td>' +
       esc(p.ip || '-') + '</td><td>' + esc(last) + '</td>' +
       '<td style="white-space:nowrap">' + acts + '</td></tr>';
@@ -7107,6 +7156,13 @@ async function renderRdesk(panel) {
     const offline = (!p.online && !p.busy) ? '1' : '0';
     const osKey = rdeskPlatformKey(p.platform);
     const osSvg = RD_OS_SVG[osKey] || RD_OS_SVG['Windows'];
+    // 多选模式下 ⋮ 换成复选框（与官方 checkBoxOrActionMore 一致）
+    const more = selMode
+      ? '<span class="rdcheck' + (sel.has(p.id) ? ' on' : '') + '" data-check="' + esc(p.id) + '"></span>'
+      : '<span class="rdcard-more" data-menu="' + esc(p.id) + '" title="更多操作">' +
+          '<svg width="18" height="18" viewBox="0 0 24 24" fill="rgba(32,33,36,.5)">' +
+          '<circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>' +
+        '</span>';
     return '<div class="rdcard" data-peer="' + esc(p.id) + '" offline="' + offline + '"' +
       (offline === '1' ? ' title="离线设备"' : '') + '>' +
       '<div class="rdcard-head" style="background:' + headBg(p) + '">' +
@@ -7116,10 +7172,7 @@ async function renderRdesk(panel) {
       '<div class="rdcard-bar">' +
         '<span class="rdcard-dot" style="background:' + dot + '"></span>' +
         '<span class="rdcard-id">' + esc(formatRdeskId(p.id)) + '</span>' +
-        '<span class="rdcard-more" data-menu="' + esc(p.id) + '" title="更多操作">' +
-          '<svg width="18" height="18" viewBox="0 0 24 24" fill="rgba(32,33,36,.5)">' +
-          '<circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>' +
-        '</span>' +
+        more +
       '</div></div>';
   };
 
@@ -7132,6 +7185,12 @@ async function renderRdesk(panel) {
     const alias = p.alias || formatRdeskId(p.id);
     const offline = (!p.online && !p.busy) ? '1' : '0';
     const osSvg = RD_OS_SVG[rdeskPlatformKey(p.platform)] || RD_OS_SVG['Windows'];
+    const more = selMode
+      ? '<span class="rdcheck' + (sel.has(p.id) ? ' on' : '') + '" data-check="' + esc(p.id) + '"></span>'
+      : '<span class="rdtile-more" data-menu="' + esc(p.id) + '" title="更多操作">' +
+          '<svg width="18" height="18" viewBox="0 0 24 24" fill="rgba(32,33,36,.5)">' +
+          '<circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>' +
+        '</span>';
     return '<div class="rdtile" data-peer="' + esc(p.id) + '" offline="' + offline + '">' +
       '<div class="rdtile-logo" style="background:' + headBg(p) + '">' + osSvg + '</div>' +
       '<div class="rdtile-main">' +
@@ -7140,11 +7199,7 @@ async function renderRdesk(panel) {
           '<span class="rdtile-alias">' + esc(alias) + '</span>' +
         '</div>' +
         (name ? '<div class="rdtile-line2" title="' + esc(name) + '">' + esc(name) + '</div>' : '') +
-      '</div>' +
-      '<span class="rdtile-more" data-menu="' + esc(p.id) + '" title="更多操作">' +
-        '<svg width="18" height="18" viewBox="0 0 24 24" fill="rgba(32,33,36,.5)">' +
-        '<circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>' +
-      '</span></div>';
+      '</div>' + more + '</div>';
   };
 
   const paintPeers = (wrap, list, emptyText) => {
@@ -7157,7 +7212,8 @@ async function renderRdesk(panel) {
       wrap.innerHTML = '<div style="display:grid;grid-template-columns:repeat(auto-fill,220px);gap:5px 10px">' +
         list.map(prefs.view === 'tile' ? peerTileHtml : peerCardHtml).join('') + '</div>';
     } else {
-      wrap.innerHTML = '<table><thead><tr><th>设备</th><th>状态</th><th>主机名</th><th>来源 IP</th>' +
+      wrap.innerHTML = '<table><thead><tr>' + (selMode ? '<th style="width:34px"></th>' : '') +
+        '<th>设备</th><th>状态</th><th>主机名</th><th>来源 IP</th>' +
         '<th>最近活动</th><th>操作</th></tr></thead><tbody>' +
         list.map(peerRowHtml).join('') + '</tbody></table>';
     }
@@ -7183,7 +7239,9 @@ async function renderRdesk(panel) {
   // 图标码位取自引擎 IconFont（main.dart.js 的 peer tab / 工具栏图标表）：
   //   历史 Icons.history 0xE03B / 发现 0xE248 / 地址簿 AddressBook 0xE602 /
   //   可访问的设备 DeviceGroup 0xE748（字体由 style.css 的 @font-face 引入）
-  //   工具栏：刷新 0xE514 / 排序 0xF01A8 / 视图 0xF7C4(大图标) 0xF0281(小图标) 0xF028A(列表)
+  //   工具栏：搜索 0xF013D / 刷新 0xE514 / 排序 0xF01A8 / 切换标签 0xF0216
+  //          视图 0xF7C4(大图标) 0xF0281(小图标) 0xF028A(列表)
+  //   选择按钮用引擎资源 assets/checkbox-outline.svg（官方同款）
   const RD_TABS = [
     ['history', '历史', String.fromCodePoint(0xE03B)],
     ['discovered', '发现', String.fromCodePoint(0xE248)],
@@ -7191,20 +7249,24 @@ async function renderRdesk(panel) {
     ['accessible', '可访问的设备', String.fromCodePoint(0xE748)]
   ];
   const RD_GLYPH = {
+    search: String.fromCodePoint(0xF013D),
     refresh: String.fromCodePoint(0xE514),
     sort: String.fromCodePoint(0xF01A8),
+    tags: String.fromCodePoint(0xF0216),
     viewGrid: String.fromCodePoint(0xF7C4),
     viewTile: String.fromCodePoint(0xF0281),
     viewList: String.fromCodePoint(0xF028A)
   };
-  // 与 rdesk-web 桌面端标签栏右侧按钮一致（逐个标签）：
-  //   历史=视图+排序；发现=视图；地址簿=刷新+视图；可访问的设备=刷新+视图
-  //   （官方另有「选择/标签过滤/地址簿控制台」按钮，管理页无对应能力，暂不放置）
+  // 与 rdesk-web 标签栏右侧按钮逐标签一致（来源 main.dart.js 的
+  // `aXL` / `brc.$0`；顺序：搜索在最左，其余依次向右）：
+  //   历史=搜索+选择+切换视图；发现=搜索+刷新+切换视图+排序；
+  //   地址簿=搜索+刷新+切换视图+排序+切换标签；
+  //   可访问的设备=搜索+刷新+切换视图+排序
   const RD_TAB_TOOLS = {
-    history: ['view', 'sort'],
-    discovered: ['view'],
-    addressbook: ['refresh', 'view'],
-    accessible: ['refresh', 'view']
+    history: ['search', 'select', 'view'],
+    discovered: ['search', 'refresh', 'view', 'sort'],
+    addressbook: ['search', 'refresh', 'view', 'sort', 'tags'],
+    accessible: ['search', 'refresh', 'view', 'sort']
   };
   const RD_VIEW_LABEL = { grid: '大图标', tile: '小图标', list: '列表' };
   const RD_SORT_LABEL = { id: '远程 ID', host: '远程主机', username: '用户名', status: '状态' };
@@ -7212,23 +7274,53 @@ async function renderRdesk(panel) {
     : prefs.view === 'tile' ? RD_GLYPH.viewTile : RD_GLYPH.viewGrid;
 
   const renderTabs = () => {
-    const bar = panel.querySelector('#rdeskTabs');
-    if (!bar) return;
+    const tabBar = panel.querySelector('#rdeskTabBtns');
+    const toolsBar = panel.querySelector('#rdeskTools');
+    if (!tabBar || !toolsBar) return;
+    tabBar.innerHTML = RD_TABS.map(t =>
+      '<button type="button" class="rdtab' + (prefs.tab === t[0] ? ' active' : '') +
+      '" data-rdesk-tab="' + t[0] + '" data-tip="' + t[1] +
+      '" aria-label="' + t[1] + '">' + t[2] + '</button>').join('');
     const tools = (RD_TAB_TOOLS[prefs.tab] || []).map(k => {
+      if (k === 'search')
+        return '<button type="button" class="rdtool" data-rdtool="search" data-tip="搜索" aria-label="搜索">' +
+          RD_GLYPH.search + '</button>';
       if (k === 'refresh')
         return '<button type="button" class="rdtool" data-rdtool="refresh" data-tip="刷新" aria-label="刷新">' +
           RD_GLYPH.refresh + '</button>';
       if (k === 'sort')
         return '<button type="button" class="rdtool" data-rdtool="sort" data-tip="排序方式" aria-label="排序方式">' +
           RD_GLYPH.sort + '</button>';
+      if (k === 'select')
+        return '<button type="button" class="rdtool' + (selMode ? ' on' : '') +
+          '" data-rdtool="select" data-tip="选择" aria-label="选择">' +
+          '<span class="rdtool-mask rdtool-select"></span></button>';
+      if (k === 'tags')
+        return '<button type="button" class="rdtool' + (prefs.tagsPanel ? ' on' : '') +
+          '" data-rdtool="tags" data-tip="切换标签" aria-label="切换标签">' +
+          RD_GLYPH.tags + '</button>';
       return '<button type="button" class="rdtool" data-rdtool="view" data-tip="切换视图" aria-label="切换视图">' +
         viewGlyph() + '</button>';
     }).join('');
-    bar.innerHTML = RD_TABS.map(t =>
-      '<button type="button" class="rdtab' + (prefs.tab === t[0] ? ' active' : '') +
-      '" data-rdesk-tab="' + t[0] + '" data-tip="' + t[1] +
-      '" aria-label="' + t[1] + '">' + t[2] + '</button>').join('') +
-      (tools ? '<span class="rdtools">' + tools + '</span>' : '');
+    toolsBar.innerHTML =
+      '<span class="rdsearch-box">' +
+        '<span class="rdsearch-ico">' + RD_GLYPH.search + '</span>' +
+        '<input id="rdeskSearch" type="text" autocomplete="off" ' +
+          'placeholder="搜索 ID / 别名 / 主机名 / 用户名">' +
+        '<button type="button" class="rdsearch-clear" data-rdsearch="clear" title="关闭搜索">✕</button>' +
+      '</span>' + tools;
+    toolsBar.classList.toggle('searching', !!prefs.searchOpen);
+    const inp = toolsBar.querySelector('#rdeskSearch');
+    inp.value = prefs.search || '';
+    inp.addEventListener('input', () => {
+      prefs.search = inp.value; savePrefs(); applyTab();
+    });
+    inp.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        prefs.searchOpen = false; prefs.search = '';
+        savePrefs(); renderTabs(); applyTab();
+      }
+    });
   };
 
   // 工具栏弹出菜单（视图三选一 / 排序四选一），样式复用卡片 ⋮ 的浮动菜单
@@ -7285,24 +7377,89 @@ async function renderRdesk(panel) {
       }).join('') + '</tbody></table></div>'
     : '';
 
+  // —— 地址簿「切换标签」：标签筛选条（官方 hideAbTagsPanel 的对应功能）——
+  const renderTagsBar = () => {
+    const bar = panel.querySelector('#rdeskTagsBar');
+    if (!bar) return;
+    if (prefs.tab !== 'addressbook' || !prefs.tagsPanel) { bar.innerHTML = ''; return; }
+    const tags = [];
+    abPeers.forEach(p => (p.tags || []).forEach(t => {
+      if (tags.indexOf(t) < 0) tags.push(t);
+    }));
+    tags.sort();
+    const hasUntagged = abPeers.some(p => !(p.tags || []).length);
+    if (!tags.length) { bar.innerHTML = ''; return; }
+    const chip = (val, label, on) =>
+      '<button type="button" class="rdtag' + (on ? ' on' : '') + '" data-rdtag="' +
+      esc(val) + '">' + esc(label) + '</button>';
+    bar.innerHTML = '<div class="rdtags">' +
+      chip('', '全部', !prefs.tagFilter) +
+      tags.map(t => chip(t, t, prefs.tagFilter === t)).join('') +
+      (hasUntagged ? chip('__untagged__', '未标记', prefs.tagFilter === '__untagged__') : '') +
+      '</div>';
+  };
+
+  // —— 历史多选：与官方 multiSelectionMode 一致（⋮ 位置换成复选框）——
+  const renderSelBar = () => {
+    const bar = panel.querySelector('#rdeskSelBar');
+    if (!bar) return;
+    if (!selMode) { bar.innerHTML = ''; return; }
+    const n = sel.size;
+    bar.innerHTML = '<div class="rdselbar">' +
+      '<span class="rdsel-count">已选 ' + n + ' 个</span>' +
+      '<button type="button" class="rdsel-btn" data-rdsel="connect"' + (n === 1 ? '' : ' disabled') + '>连接</button>' +
+      '<button type="button" class="rdsel-btn" data-rdsel="file"' + (n === 1 ? '' : ' disabled') + '>传输文件</button>' +
+      '<button type="button" class="rdsel-btn danger" data-rdsel="delete"' + (n ? '' : ' disabled') + '>删除</button>' +
+      '<span class="rdsel-sp"></span>' +
+      '<button type="button" class="rdsel-btn" data-rdsel="all">全选</button>' +
+      '<button type="button" class="rdsel-btn" data-rdsel="cancel">取消</button>' +
+      '</div>';
+  };
+  const refreshSelUi = () => {
+    panel.querySelectorAll('[data-check]').forEach(el => {
+      el.classList.toggle('on', sel.has(el.dataset.check));
+    });
+    renderSelBar();
+  };
+  const toggleSel = (id) => {
+    if (sel.has(id)) sel.delete(id); else sel.add(id);
+    refreshSelUi();
+  };
+
   // 搜索/排序/视图/标签切换只重画当前页，保住搜索框焦点
   const applyTab = () => {
     const body = panel.querySelector('#rdeskTabBody');
     if (!body) return;
+    // 选择只在历史标签可用，切走后自动退出
+    if (prefs.tab !== 'history' && selMode) { selMode = false; sel.clear(); }
     let list, empty;
     if (prefs.tab === 'discovered') {
       list = filteredList(peers.filter(p => p.online || p.busy));
       empty = '当前没有在线设备（客户端启动并连上本服务器后会出现在这里）';
     } else if (prefs.tab === 'addressbook') {
       list = filteredList(abPeers);
-      empty = '地址簿为空（在 RustDesk 客户端登录并同步地址簿后自动出现）';
+      const tf = prefs.tagFilter || '';
+      if (tf) {
+        list = list.filter(p => tf === '__untagged__'
+          ? !(p.tags || []).length : (p.tags || []).indexOf(tf) >= 0);
+      }
+      empty = tf ? '该标签下没有设备'
+        : '地址簿为空（在 RustDesk 客户端登录并同步地址簿后自动出现）';
     } else if (prefs.tab === 'accessible') {
       list = filteredList(peers);
       empty = '暂无设备注册（客户端填好 ID 服务器并启动后自动出现）';
     } else {
-      list = filteredList(historyPeers);
+      // 官方「最近」不参与排序菜单，固定按最近活动倒序
+      const kw = (prefs.search || '').trim().toLowerCase();
+      list = historyPeers.filter(p =>
+        (!prefs.mine || (p.owner && p.owner === me)) && matchKw(p, kw))
+        .sort((a, b) => (stampActive(b) - stampActive(a)) ||
+          String(a.alias || a.id).localeCompare(String(b.alias || b.id)));
       empty = '暂无历史设备（在 RustDesk 客户端连接过的设备会自动出现在这里）';
     }
+    lastList = list;
+    renderTagsBar();
+    renderSelBar();
     body.innerHTML = (prefs.tab === 'history' ? sessionsHtml : '') +
       '<div id="rdeskListWrap"></div>';
     paintPeers(body.querySelector('#rdeskListWrap'), list, empty);
@@ -7411,7 +7568,57 @@ async function renderRdesk(panel) {
     const tabBtn = t.closest('[data-rdesk-tab]');
     if (tabBtn) {
       closeToolMenus();
-      prefs.tab = tabBtn.dataset.rdeskTab; savePrefs(); renderTabs(); applyTab();
+      const next = tabBtn.dataset.rdeskTab;
+      if (next !== 'history') { selMode = false; sel.clear(); }
+      prefs.tab = next; savePrefs(); renderTabs(); applyTab();
+      return;
+    }
+    // 多选
+    const checkEl = t.closest('[data-check]');
+    if (checkEl) {
+      ev.stopPropagation();
+      toggleSel(checkEl.dataset.check);
+      return;
+    }
+    const selAct = t.closest('[data-rdsel]');
+    if (selAct) {
+      const act = selAct.dataset.rdsel;
+      if (act === 'connect' || act === 'file') {
+        if (sel.size !== 1) return;
+        openRD(Array.from(sel)[0], act === 'connect' ? 'connect' : 'file');
+        return;
+      }
+      if (act === 'delete') {
+        if (!sel.size) return;
+        if (!confirm('从本地历史中移除选中的 ' + sel.size + ' 个设备？')) return;
+        const ok = await saveRdeskHistoryDelete(Array.from(sel));
+        if (!ok) { notify('删除失败：浏览器未允许写入历史库'); return; }
+        selMode = false; sel.clear();
+        try { await renderRdesk(panel); } catch (e) { notify('刷新失败：' + e.message); }
+        return;
+      }
+      if (act === 'all') {
+        lastList.forEach(p => sel.add(p.id));
+        refreshSelUi();
+        return;
+      }
+      if (act === 'cancel') {
+        selMode = false; sel.clear(); renderTabs(); applyTab();
+        return;
+      }
+      return;
+    }
+    // 地址簿标签筛选
+    const tagBtn = t.closest('[data-rdtag]');
+    if (tagBtn) {
+      prefs.tagFilter = tagBtn.dataset.rdtag || '';
+      savePrefs(); applyTab();
+      return;
+    }
+    // 搜索框关闭按钮
+    if (t.closest('[data-rdsearch="clear"]')) {
+      prefs.search = ''; prefs.searchOpen = false;
+      savePrefs(); renderTabs(); applyTab();
       return;
     }
     const toolBtn = t.closest('[data-rdtool]');
@@ -7420,6 +7627,28 @@ async function renderRdesk(panel) {
       if (kind === 'refresh') {
         wrapAll();
         try { await renderRdesk(panel); } catch (e) { notify('刷新失败：' + e.message); }
+        return;
+      }
+      if (kind === 'search') {
+        prefs.searchOpen = !prefs.searchOpen;
+        if (!prefs.searchOpen) prefs.search = '';
+        savePrefs(); renderTabs(); applyTab();
+        if (prefs.searchOpen) {
+          const inp = panel.querySelector('#rdeskSearch');
+          if (inp) inp.focus();
+        }
+        return;
+      }
+      if (kind === 'select') {
+        selMode = !selMode;
+        sel.clear();
+        renderTabs(); applyTab();
+        return;
+      }
+      if (kind === 'tags') {
+        prefs.tagsPanel = !prefs.tagsPanel;
+        if (!prefs.tagsPanel) prefs.tagFilter = '';
+        savePrefs(); renderTabs(); applyTab();
         return;
       }
       openToolMenu(toolBtn, kind);
@@ -7442,9 +7671,15 @@ async function renderRdesk(panel) {
       return;
     }
     if (t.closest('#rdeskCfgBtn')) openSettingsDialog('rdesk');
-    // 卡片主体点击 = 远程连接（菜单/按钮/输入框除外）
+    // 列表行：多选模式下点击行切换选中
+    const row = t.closest('tr[data-peer]');
+    if (selMode && row && !t.closest('button') && !t.closest('input')) {
+      toggleSel(row.dataset.peer);
+      return;
+    }
+    // 卡片主体点击 = 远程连接（多选模式下 = 切换选中；菜单/按钮/输入框除外）
     const card = t.closest('.rdcard, .rdtile');
-    if (card && card.getAttribute('offline') !== '1'
+    if (card
         && !t.closest('[data-rdesk-open]')
         && !t.closest('[data-menu]')
         && !t.closest('[data-menupanel]')
@@ -7453,7 +7688,9 @@ async function renderRdesk(panel) {
       const mid = card.dataset.peer
                   || card.querySelector('[data-rdesk-open="connect"]')?.dataset.mid
                   || card.querySelector('[data-menu]')?.dataset.menu;
-      if (mid) openRD(mid, 'connect');
+      if (!mid) return;
+      if (selMode) { toggleSel(mid); return; }
+      if (card.getAttribute('offline') !== '1') openRD(mid, 'connect');
     }
   });
   root.addEventListener('change', async (ev) => {
@@ -7468,10 +7705,6 @@ async function renderRdesk(panel) {
         applyTab();
       } catch (e) { alert('绑定失败：' + e.message); }
     }
-  });
-  const searchInp = root.querySelector('#rdeskSearch');
-  searchInp.addEventListener('input', () => {
-    prefs.search = searchInp.value; savePrefs(); applyTab();
   });
   const dirInp = root.querySelector('#rdeskDirectId');
   const fmtId = (v) => formatRdeskId(v.replace(/\D/g, '').slice(0, 12));
