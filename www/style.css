@@ -719,42 +719,89 @@ table.mount-files a.btn:hover { border-color: var(--accent); }
 .rdmenu-item:hover { background: #f2f4f7; }
 .rdmenu-sep { height: 1px; background: #e8eaee; margin: 4px 0; }
 
-/* —— 顶部标签页：对齐 rdesk-web 的 TabBar（下划线指示条 + 官方主色） —— */
+/* —— 顶部标签页：对齐 rdesk-web 的 TabBar（纯图标 + 悬浮提示）——
+   图标字体直接复用 rdesk-web 引擎自带资源（MaterialIcons / AddressBook /
+   DeviceGroup），不另做一套图标。assets-6271c693 是当前引擎构建的资产目录
+   （remote.html 里的 assetBase），引擎重建换了哈希时这里要同步更新。 */
+@font-face {
+  font-family: "rd-icon";
+  src: url("rdesk-web/assets-6271c693/assets/fonts/MaterialIcons-Regular.otf") format("opentype");
+  font-display: block;
+}
+@font-face {
+  font-family: "rd-icon-addressbook";
+  src: url("rdesk-web/assets-6271c693/assets/assets/address_book.ttf") format("truetype");
+  font-display: block;
+}
+@font-face {
+  font-family: "rd-icon-devicegroup";
+  src: url("rdesk-web/assets-6271c693/assets/assets/device_group.ttf") format("truetype");
+  font-display: block;
+}
+
 .rdtabs {
   display: flex;
   align-items: stretch;
-  gap: 0;
-  border-bottom: 1px solid #e3e8ef;
+  height: 46px;                 /* Flutter TabBar 默认高度 */
+  border-bottom: 1px solid var(--line);
   margin: 4px 0 12px;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
 }
-.rdtabs::-webkit-scrollbar { display: none; }
+/* TabBar(isScrollable) 的图标页签：左右各 16 + 图标 24 = 56 宽 */
 .rdtab {
   position: relative;
   flex: 0 0 auto;
-  padding: 10px 16px;
+  width: 56px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
   background: none;
   border: none;
-  font-size: 14px;
-  line-height: 20px;
-  color: rgba(32, 33, 36, .6);
   cursor: pointer;
-  white-space: nowrap;
+  font-family: "rd-icon", "rd-icon-addressbook", "rd-icon-devicegroup", sans-serif;
+  font-size: 24px;              /* TabBar 默认 iconTheme size */
+  line-height: 1;
+  color: var(--muted);          /* 官方未选中图标 = 50% 前景色 */
   transition: color .12s ease;
 }
-.rdtab:hover { color: #202124; }
-.rdtab.active { color: #0071ff; font-weight: 500; }
-/* 官方 TabBar indicator：3px 圆角下划线 */
-.rdtab.active::after {
+.rdtab:hover { color: var(--text); }
+.rdtab.active { color: #0071ff; }
+/* 官方 TabBar indicator：2px 主色横线，铺满整个页签 */
+.rdtab.active::before {
   content: "";
   position: absolute;
-  left: 16px;
-  right: 16px;
+  left: 0;
+  right: 0;
   bottom: 0;
-  height: 3px;
-  border-radius: 3px 3px 0 0;
+  height: 2px;
   background: #0071ff;
+}
+/* 官方用 Flutter Tooltip：深灰 90% 圆角框 + 白色 12px 文字 */
+.rdtab::after {
+  content: attr(data-tip);
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  transform: translate(-50%, 6px);
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: rgba(97, 97, 97, .9);
+  color: #fff;
+  font-family: system-ui, -apple-system, "Segoe UI", "Noto Sans CJK SC", sans-serif;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 400;
+  white-space: nowrap;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  z-index: 230;
+  transition: opacity .1s ease .35s, visibility 0s linear .45s;
+}
+.rdtab:hover::after,
+.rdtab:focus-visible::after {
+  opacity: 1;
+  visibility: visible;
+  transition-delay: .35s, 0s;
 }
 
