@@ -7496,6 +7496,7 @@ async function renderRdesk(panel) {
         'min-width:170px;padding:6px 0;text-align:left';
       // 与 rdesk-web 卡片 ⋮ 菜单一致：
       //   连接 / 传输文件 / 查看摄像头 / 终端 /（Windows）终端（以管理员）/ 重命名
+      //   /（分隔线）删除（官方 _removeAction：红色，带确认框）
       const peer = findPeer(id);
       const isWin = (peer.platform || 'Windows') === 'Windows';
       const mi = (act, label) =>
@@ -7507,7 +7508,9 @@ async function renderRdesk(panel) {
         mi('terminal', '终端') +
         (isWin ? mi('terminal-admin', '终端（以管理员）') : '') +
         '<div class="rdmenu-sep"></div>' +
-        mi('rename', '重命名');
+        mi('rename', '重命名') +
+        '<div class="rdmenu-sep"></div>' +
+        '<div class="rdmenu-item rdmenu-danger" data-menuit="delete" data-mid="' + esc(id) + '">删除</div>';
       const r = menuBtn.getBoundingClientRect();
       fm.style.left = Math.max(8, Math.min(r.left, window.innerWidth - 170)) + 'px';
       fm.style.top = Math.min(r.bottom + 4, window.innerHeight - 90) + 'px';
@@ -7558,6 +7561,35 @@ async function renderRdesk(panel) {
         historyPeers.forEach(p => { if (p.id === id) p.alias = alias; });
         abPeers.forEach(p => { if (p.id === id) p.alias = alias; });
         applyTab();
+        return;
+      }
+      // 官方 _removeAction：红色「删除」+ 确认框，按设备所在标签走各自删除路径
+      if (it === 'delete') {
+        const peer = findPeer(id);
+        const label = peer.alias || id;
+        const inAb = abPeers.some(p => p.id === id);
+        const inHistory = historyPeers.some(p => p.id === id);
+        if (inAb) {
+          if (!confirm('从地址簿删除 "' + label + '"？')) return;
+          try {
+            await api('/api/rdesk/addressbook/delete', { method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ ids: [id] }) });
+          } catch (e) { alert('删除失败：' + e.message); return; }
+        } else if (inHistory) {
+          // 只存在于本地历史的设备：从官方 IndexedDB wc-peers 移除
+          if (!confirm('从历史记录删除 "' + label + '"？')) return;
+          const ok = await saveRdeskHistoryDelete([id]);
+          if (!ok) { notify('删除失败：浏览器未允许写入历史库'); return; }
+        } else {
+          if (!confirm('从服务器删除设备 "' + label + '"？\n（免密凭据一并清除；设备重新上线会自动重新注册）')) return;
+          try {
+            await api('/api/rdesk/peers/delete', { method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ ids: [id] }) });
+          } catch (e) { alert('删除失败：' + e.message); return; }
+        }
+        try { await renderRdesk(panel); } catch (e) { notify('刷新失败：' + e.message); }
         return;
       }
       if (it === 'owner') {

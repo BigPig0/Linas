@@ -17,6 +17,7 @@
 #include <fstream>
 #include <map>
 #include <set>
+#include <vector>
 
 #include "api_server_util.h"
 #include "application.h"
@@ -771,6 +772,136 @@ void CApiServer::HandleRdeskAddressBook(uvNetPlus::Http::CHttpResponse& response
         cJSON_Delete(ab);
     }
 
+    SendJson(response, root);
+    cJSON_Delete(root);
+}
+
+/**
+ * 管理页卡片菜单「删除」（发现 / 可访问的设备标签）：从注册表移除设备。
+ * owner 本人或管理员；同时清理该设备的免密凭据。设备重新上线会自动重新注册
+ * （与官方 discovered 删除语义一致）。
+ */
+void CApiServer::HandleRdeskPeersDelete(uvNetPlus::Http::CHttpMsg& msg,
+                                        uvNetPlus::Http::CHttpResponse& response) {
+    CDatabase* db = RdeskDb();
+    if(db == nullptr) {
+        SendRdeskError(response, 503, "database unavailable");
+        return;
+    }
+    const std::vector<std::string> ids = JsonStringList(msg.content, "ids");
+    if(ids.empty()) {
+        SendRdeskError(response, 400, "ids required");
+        return;
+    }
+    // 逐个校验权限（非管理员需为设备 owner）
+    std::vector<std::string> valid;
+    for(const auto& id : ids) {
+        if(id.empty())
+            continue;
+        if(!m_currentAdmin) {
+            auto result = db->Query("SELECT owner FROM rdesk_peer WHERE id = " + SqlStr(id));
+            std::string owner;
+            if(result != nullptr && result->Next())
+                owner = result->GetString(1);
+            if(owner.empty() || owner != m_currentUser) {
+                SendError(response, 403, "仅设备 owner 或管理员可删除设备");
+                return;
+            }
+        }
+        valid.push_back(id);
+    }
+    if(valid.empty()) {
+        SendRdeskError(response, 400, "ids required");
+        return;
+    }
+    for(const auto& id : valid) {
+        db->Execute("DELETE FROM rdesk_peer WHERE id = " + SqlStr(id));
+        db->Execute("DELETE FROM rdesk_cred WHERE peer_id = " + SqlStr(id));
+    }
+    AuditAdmin("rdesk.peers.delete", valid.size() == 1 ? valid[0] : "*",
+               true, "删除 " + std::to_string(valid.size()) + " 台设备（注册表）");
+    cJSON* root = cJSON_CreateNull();
+    SendJson(response, root);
+    cJSON_Delete(root);
+}
+
+/**
+ * 管理页卡片菜单「删除」（地址簿标签）：从当前用户的官方地址簿移除设备。
+ * legacy 模式整本 JSON 原样存 rdesk_ab.data；这里仅从 peers 数组剔除，
+ * tags/tag_colors 等其余字段原样保留。
+ */
+void CApiServer::HandleRdeskAddressBookDelete(uvNetPlus::Http::CHttpMsg& msg,
+                                              uvNetPlus::Http::CHttpResponse& response) {
+    CDatabase* db = RdeskDb();
+    if(db == nullptr) {
+        SendRdeskError(response, 503, "database unavailable");
+        return;
+    }
+    if(!EnsureRdeskAbTable()) {
+        SendRdeskError(response, 503, "database unavailable");
+        return;
+    }
+    const std::vector<std::string> ids = JsonStringList(msg.content, "ids");
+    if(ids.empty()) {
+        SendRdeskError(response, 400, "ids required");
+        return;
+    }
+    auto result = db->Query("SELECT data FROM rdesk_ab WHERE username = " + SqlStr(m_currentUser));
+    std::string data;
+    if(result != nullptr && result->Next())
+        data = result->GetString(1);
+    if(data.empty()) {
+        cJSON* root = cJSON_CreateNull();   // 本来就没有地址簿：视为已删除
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+    cJSON* ab = cJSON_Parse(data.c_str());
+    if(ab == nullptr) {
+        SendRdeskError(response, 500, "address book data corrupted");
+        return;
+    }
+    cJSON* list = cJSON_GetObjectItemCaseSensitive(ab, "peers");
+    if(!cJSON_IsArray(list)) {
+        cJSON_Delete(ab);
+        SendRdeskError(response, 500, "address book data corrupted");
+        return;
+    }
+    cJSON* kept = cJSON_CreateArray();
+    cJSON* item = nullptr;
+    cJSON_ArrayForEach(item, list) {
+        if(!cJSON_IsObject(item))
+            continue;
+        cJSON* v = cJSON_GetObjectItemCaseSensitive(item, "id");
+        const std::string id = (cJSON_IsString(v) && v->valuestring != nullptr)
+                                   ? v->valuestring : std::string();
+        bool drop = false;
+        for(const auto& delId : ids) {
+            if(id == delId) {
+                drop = true;
+                break;
+            }
+        }
+        if(!drop)
+            cJSON_AddItemToArray(kept, cJSON_Duplicate(item, 1));
+    }
+    cJSON_ReplaceItemInObjectCaseSensitive(ab, "peers", kept);
+    char* out = cJSON_PrintUnformatted(ab);
+    cJSON_Delete(ab);
+    if(out == nullptr) {
+        SendRdeskError(response, 500, "write failed");
+        return;
+    }
+    const std::string newText = out;
+    cJSON_free(out);
+    if(!db->Execute("UPDATE rdesk_ab SET data = " + SqlStr(newText)
+                    + ", updated_at = " + std::to_string(static_cast<long long>(std::time(nullptr)))
+                    + " WHERE username = " + SqlStr(m_currentUser))) {
+        SendRdeskError(response, 500, "write failed");
+        return;
+    }
+    AuditAdmin("rdesk.ab.delete", m_currentUser, true, "从地址簿删除设备");
+    cJSON* root = cJSON_CreateNull();
     SendJson(response, root);
     cJSON_Delete(root);
 }

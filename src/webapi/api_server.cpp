@@ -287,6 +287,16 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         HandleRdeskAlias(msg, response);
         return;
     }
+    // 卡片菜单「删除」：注册表设备移除（发现/可访问的设备标签，owner 本人或管理员）
+    if(path == "/api/rdesk/peers/delete" && msg.method == METHOD::POST) {
+        HandleRdeskPeersDelete(msg, response);
+        return;
+    }
+    // 卡片菜单「删除」：当前用户地址簿移除设备（地址簿标签）
+    if(path == "/api/rdesk/addressbook/delete" && msg.method == METHOD::POST) {
+        HandleRdeskAddressBookDelete(msg, response);
+        return;
+    }
     // 服务设置（端口）与服务器密钥重生成
     if(path == "/api/rdesk/config") {
         HandleRdeskConfig(msg, response);
