@@ -4,11 +4,15 @@
     var host = window.location.host;
     // 协议自适应：https 页面走 wss，http（局域网明文口）走 ws，避免混合内容被拦。
     var wsProto = window.location.protocol === 'https:' ? 'wss' : 'ws';
-    // 子路径部署自适应：页面形如 <prefix>/rdesk-web/remote.html 时，
-    // 信令/中继挂在同一前缀下（<prefix>/ws/id / /ws/relay）。
+    // 子路径部署自适应：页面形如 <prefix>/rdesk.html（旧路径
+    // <prefix>/rdesk-web/remote.html 同理兼容）时，信令/中继挂在同一前缀下
+    // （<prefix>/ws/id / /ws/relay）。
     var prefix = (function () {
       var p = window.location.pathname.replace(/\/+$/, '');
       var i = p.indexOf('/rdesk-web');
+      if (i >= 0) return p.slice(0, i);
+      // 引擎页在根上：/linas/rdesk.html
+      i = p.indexOf('/rdesk.html');
       return i > 0 ? p.slice(0, i) : '';
     })();
     var id = q.get('id') || '';

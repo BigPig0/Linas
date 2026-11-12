@@ -113,6 +113,8 @@ std::string FeatureForRequest(const std::string& path, const std::string& query)
         return "media";
     if(path.rfind("/api/files", 0) == 0 || path.rfind("/api/trash", 0) == 0)
         return "files";
+    if(path.rfind("/api/downloads", 0) == 0)
+        return "download";
     if(path.rfind("/api/shares", 0) == 0)
         return "shares";
     if(path.rfind("/api/backup", 0) == 0)
@@ -704,6 +706,12 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
             return;
         }
         HandleFiles(msg, path, query, response);
+        return;
+    }
+
+    // ---- 离线下载（BT / HTTP）----
+    if(path.rfind("/api/downloads", 0) == 0) {
+        HandleDownloads(msg, path, query, response);
         return;
     }
 
@@ -1413,6 +1421,10 @@ bool CApiServer::HasAccess(const User& user, const std::string& path,
     if(path.rfind("/api/files", 0) == 0)
         return true;
 
+    // 离线下载：任意登录用户（owner 与目标位置逐请求判定）
+    if(path.rfind("/api/downloads", 0) == 0)
+        return true;
+
     // 默认仅管理员
     return admin;
 }
@@ -1651,6 +1663,7 @@ std::string CApiServer::NormalizePath(const std::string& rawPath) {
         "/api/backup/restore", "/api/backup/verify", "/api/backup/verify/history",
         "/api/files", "/api/files/download", "/api/files/upload",
         "/api/files/mkdir", "/api/files/rename", "/api/share-links", "/s",
+        "/api/downloads", "/api/downloads/roots",
         "/dav", "/webdav",
         "/api/videos", "/api/videos/status", "/api/videos/roots", "/api/videos/rescan", "/api/videos/item",
         "/api/videos/scrape", "/api/videos/scrape/status", "/api/videos/transcode",
@@ -1796,7 +1809,7 @@ void CApiServer::ServeStatic(const std::string& path,
         return;
     }
 
-    const bool webClient = rel.rfind("/rdesk-web/", 0) == 0;
+    const bool webClient = rel.rfind("/rdesk-web/", 0) == 0 || rel == "/rdesk.html";
     std::string extra;
     std::string file = fp.string();
 
@@ -1815,7 +1828,8 @@ void CApiServer::ServeStatic(const std::string& path,
             }
         }
         const std::string name = fp.filename().string();
-        if(name == "index.html" || name == "control.js" || name == "remote.html")
+        if(name == "index.html" || name == "control.js" ||
+           name == "remote.html" || name == "rdesk.html")
             extra += "Cache-Control: no-cache\r\n";
         else
             extra += "Cache-Control: public, max-age=3600\r\n";
