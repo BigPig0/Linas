@@ -1,0 +1,94 @@
+# Linas 客户端间 Message 协议规格（MVP 子集）
+
+> 版本：2026-11-12（M0 初稿）
+> 基线：官方 `libs/base/protos/message.proto`（master 提取，字段号即协议约定）；
+> **最终以现网官方被控端实机抓包核验为准**（家里 `1855444069` / 办公机 `203951888`）。
+> 服务端侧规格（信令/中继/加密）见 `doc/rustdesk_server_cpp_port.md` §3–§9，客户端必须
+> 镜像实现，本文不重复，只写差异与客户端侧要点。
+
+## 1. 传输与分帧
+
+| 通道 | 承载 | 分帧 |
+|---|---|---|
+| UDP 21116 | rendezvous 信令（RegisterPeer/RegisterPk/…） | 裸 protobuf 数据报，**无帧头** |
+| TCP 打洞直连 / 中继 21117 | peer 会话（Message） | BytesCodec 变长头（`proto_wire.h` 已实现，§3） |
+| WS 21118/21119 | 备用信令/中继 | 与网页端一致（control.js 经验） |
+
+会话内 Message 编码：protobuf `Message{ oneof union { … } }`（字段号见 §2），外层套
+BytesCodec 帧。加密：双方互发 `PublicKey`（X25519 32B + 对称 32B，kx_version=0 原始方案）
+后派生对称密钥，后续帧按官方 secure 语义加密（对齐 §7.5 的客户端视角）。
+
+## 2. MVP 消息子集（字段号来自官方 proto）
+
+### 2.1 握手与登录
+| 消息 | 字段 | 方向 | 说明 |
+|---|---|---|---|
+| `PublicKey` | 1 asymmetric_value (X25519 pk) / 2 symmetric_value / 3 kx_version | 双向 | 连接建立后各自先发；交换对称密钥 |
+| `Hash` | 1 salt / 2 challenge | 被控→主控 | 无人值守密码校验质询（主控无密码模式则跳过直接 LoginRequest） |
+| `LoginRequest` | 1 username / 2 password(hash) / 4 my_id / 5 my_name / 9 video_ack_required / 10 session_id / 11 version / 13 my_platform | 主控→被控 | password：无人值守为 `hash(password+salt)`；已登录模式可带 token |
+| `LoginResponse` | 1 oneof(error / PeerInfo peer_info) | 被控→主控 | error 非空 = 失败（如 hash 不匹配再走 Hash 质询） |
+| `PeerInfo` | 1 username / 2 hostname / 3 platform / 4 repeated DisplayInfo / 5 current_display / 7 version / 10 SupportedEncoding | 被控→主控 | displays 决定会话页初始视图 |
+
+### 2.2 视频
+| 消息 | 字段 | 方向 |
+|---|---|---|
+| `VideoFrame` | oneof: 12 vp8s / 6 vp9s / 8 yuv / …；14 display | 被控→主控 |
+| `EncodedVideoFrame` | 1 data / 2 key(关键帧) / 3 pts | — |
+| `EncodedVideoFrames` | repeated frames | — |
+
+MVP：VP8（`vp8s`）；`YUV`（1 compress / 2 stride，I420 裸帧）作为无编码直传备用。
+关键帧请求走 `Misc.refresh_video`。
+
+### 2.3 输入（主控→被控）
+| 消息 | 字段 |
+|---|---|
+| `MouseEvent` | 1 mask(位：按下/左右中键) / 2 x(sint32) / 3 y(sint32) / 4 modifiers |
+| `KeyEvent` | 1 down / 2 press / oneof{3 ControlKey / 4 chr(scancode|keycode) / 5 unicode / 6 seq / 7 win2win_hotkey} / 8 modifiers / 9 KeyboardMode |
+
+坐标为被控端逻辑分辨率像素；`ControlKey` 枚举与官方 proto 一致（Alt/Control/Shift/…）。
+
+### 2.4 剪贴板与其他
+| 消息 | 字段 | 说明 |
+|---|---|---|
+| `Clipboard` | 1 compress / 2 content / 5 format(Text) | 双向同步（文本） |
+| `TestDelay` | 1 time / 2 from_client / 3 last_delay / 4 target_bitrate | 每秒 ping/pong（延迟显示 + 帧率控制） |
+| `Misc` | 5 SwitchDisplay / 6 PermissionInfo / 9 close_reason / 10 refresh_video / 15 uac / 30 CaptureDisplays | 会话控制杂项 |
+
+### 2.5 明确不在 MVP 内
+端口转发、远程打印、截图、终端（`TerminalAction`）、语音通话、2FA、信任设备 v2、
+插件——消息号已在基线 proto 中登记，后续按需补规格。
+
+## 3. 客户端状态机（与官方行为对齐）
+
+### 3.1 rendezvous 信令（已实现：`core/rdcore::SignalingClient`）
+```
+启动 ──► RegisterPeer(id) ──► 应答：
+    request_pk=true  ──► RegisterPk(id,uuid,pk) ──► OK ⇒ key 已确认
+    （UUID_MISMATCH ⇒ 停止并报错；TOO_FREQUENT ⇒ 放宽重试）
+    request_pk=false ⇒ key 已确认
+确认后：30s 周期 RegisterPeer（刷新 rdesk_peer.last_seen ⇒ 管理页「发现」在线）
+未确认：10s 周期 RegisterPk（服务端频控 6s 窗口 >2 次，勿小于 7s）
+```
+服务端语义对齐 `Linas/src/rdesk/rendezvous/rendezvous_udp.cpp`（§7.1/7.2）。
+
+### 3.2 主控端连接流程（M1）
+```
+选设备 ──► PunchHoleRequest(TCP 21116) ─┬─ PunchHoleResponse{socket_addr,pk} ──► UDP 打洞
+                                        └─ RelayResponse{uuid,relay_server,pk} ──► 连 21117 发 uuid
+连接建立 ──► PublicKey 交换 ──► [Hash 质询 ──► LoginRequest] ──► LoginResponse(PeerInfo)
+          ──► 会话：VideoFrame / MouseEvent / KeyEvent / Clipboard / TestDelay(1s)
+断开 ──► Misc.close_reason 或 TCP 断开
+```
+
+### 3.3 被控端要点（M2）
+- 无主控连接时：信令心跳保持注册（本文 §3.1）。
+- 主控连入：PublicKey 应答 → （无人值守开启时）发 `Hash` 质询校验密码 hash →
+  `LoginResponse(PeerInfo)` → 捕获/编码循环 + 输入注入。
+- 权限开关（键鼠/剪贴板）经 `PermissionInfo` 告知主控。
+
+## 4. 核验清单（M1 抓包时逐条勾选）
+- [ ] 被控端在 key 已确认时是否仍周期发 RegisterPk（间隔实测）
+- [ ] LoginRequest.password 的确切 hash 拼接（`hash(password+salt)` 的编码与大小写）
+- [ ] secure 后帧是否仍带 BytesCodec 头（加密层次确认）
+- [ ] VideoFrame.vp8s 的分片策略（一帧多 EncodedVideoFrame 的场景）
+- [ ] TestDelay 回应方向与 `from_client` 赋值

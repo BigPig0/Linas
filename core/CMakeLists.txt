@@ -1,0 +1,25 @@
+# rdcore —— 平台无关会话核心（M0：rendezvous 信令客户端）
+# nanopb 从安装前缀取（include/nanopb + libprotobuf-nanopb，与 Linas 服务端一致）
+find_path(NANOPB_INCLUDE_DIR pb.h
+    PATHS ${CMAKE_INSTALL_PREFIX}/include/nanopb
+          ${CMAKE_INSTALL_PREFIX}/include
+    NO_DEFAULT_PATH)
+find_library(NANOPB_LIB protobuf-nanopb
+    PATHS ${CMAKE_INSTALL_PREFIX}/lib
+    NO_DEFAULT_PATH)
+if(NOT NANOPB_INCLUDE_DIR OR NOT NANOPB_LIB)
+    message(FATAL_ERROR "rdcore: 未找到 nanopb（先构建安装 thirdparty/nanopb 到安装前缀）")
+endif()
+message(STATUS "rdcore: nanopb ${NANOPB_INCLUDE_DIR} / ${NANOPB_LIB}")
+
+add_library(rdcore STATIC
+    src/signaling_client.cpp
+    src/config.cpp
+    src/random.cpp
+    proto/gen/rendezvous.pb.c)
+
+target_include_directories(rdcore PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/proto/gen
+    ${NANOPB_INCLUDE_DIR})
+target_link_libraries(rdcore PUBLIC ${NANOPB_LIB})
