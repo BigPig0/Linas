@@ -7025,12 +7025,13 @@ async function renderRdesk(panel) {
      file/term → 引擎主页（顶部切页签后输入 ID），需桌面客户端不介入 */
   const openRD = (id, mode) => {
     if (!id) { notify('请先输入远程 ID'); return; }
-    // 直接打开引擎会话页（remote.html），不经过控制台壳页/主页：
+    // 直接打开引擎会话页（rdesk.html，旧地址 rdesk-web/remote.html 仍兼容），
+    // 不经过跳转器/主页：
     //  - connect   : 自动连接（远控）
     //  - file      : 自动发起文件传输
     //  - terminal  : 自动发起远程终端
     // 会话结束后引擎自动 window.close()，回到管理页卡片列表（不再显示 RustDesk 主页）。
-    let url = rdeskBase + '/rdesk-web/remote.html?id=' + encodeURIComponent(id);
+    let url = rdeskBase + '/rdesk.html?id=' + encodeURIComponent(id);
     if (['file', 'terminal', 'camera', 'terminal-admin'].indexOf(mode) >= 0) {
       url += '&mode=' + mode;
     }

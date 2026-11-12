@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>远程桌面</title>
-  <!-- Linas rdesk-web 入口跳转器（原控制台壳页的设备列表已被管理页 #rdesk 覆盖）：
-       ?id=<设备ID>  → 直通 remote.html（保持旧入口契约，可选 &mode= 同步透传）
+  <!-- Linas rdesk-web 入口跳转器（引擎页已迁到根上的 rdesk.html）：
+       ?id=<设备ID>  → 直通 rdesk.html（保持旧入口契约，可选 &mode= 同步透传）
        无参数        → 回管理页（部署前缀自适应，如 /linas/） -->
   <script>
     (function () {
@@ -13,7 +13,7 @@
       var q = new URLSearchParams(window.location.search);
       var id = (q.get('id') || '').trim();
       if (id) {
-        var url = 'remote.html?id=' + encodeURIComponent(id);
+        var url = 'rdesk.html?id=' + encodeURIComponent(id);
         var mode = (q.get('mode') || '').trim();
         if (mode) url += '&mode=' + encodeURIComponent(mode);
         window.location.replace(url);

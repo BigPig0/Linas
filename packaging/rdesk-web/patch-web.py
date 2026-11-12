@@ -413,19 +413,40 @@ def replace_all(path: Path, pattern: str, new: str, label: str, regex: bool = Fa
 
 CONSOLE_MARKER = "linas-console"
 REDIRECT_MARKER = "rdesk-web 入口跳转器"
+# 旧地址兼容桩：/rdesk-web/remote.html → ../rdesk.html（携带查询参数）
+REMOTE_STUB = (
+    "<!DOCTYPE html>\n"
+    "<html><head><meta charset=\"utf-8\"><title>远程桌面</title>\n"
+    "<script>// 旧入口兼容：remote.html → 根上的 rdesk.html\n"
+    "window.location.replace('../rdesk.html' + window.location.search + "
+    "window.location.hash);</script>\n"
+    "</head><body></body></html>\n"
+)
 
 def ensure_layout(root: Path) -> Path:
-    """入口 = 跳转器（redirect.html）：?id= 直通 remote.html，无参回管理页；
-    官方引擎页为 remote.html。旧控制台壳页（console.*）已退役，安装时清除。"""
-    shell = root / "index.html"
-    engine = root / "remote.html"
+    """引擎页 = www 根上的 rdesk.html（URL /linas/rdesk.html）；资产仍在 rdesk-web/。
+    页内 <base href=\"/rdesk-web/\"> 是站点根绝对路径，页面搬移无需改资源引用；
+    旧地址 /rdesk-web/remote.html 由同名重定向桩兼容；index.html 仍是跳转器。
+    注意：root 参数是 www/rdesk-web，引擎页写在 root.parent（www 根）。"""
+    engine = root.parent / "rdesk.html"
     here = Path(__file__).resolve().parent
     if not engine.is_file():
-        text = shell.read_text(encoding="utf-8", errors="replace") if shell.is_file() else ""
-        if CONSOLE_MARKER not in text and REDIRECT_MARKER not in text:
-            shell.rename(engine)
-            print("  [ok]   index.html -> remote.html（引擎页改名）")
+        # 旧安装：引擎页在 rdesk-web/remote.html → 移到根上的 rdesk.html
+        old = root / "remote.html"
+        old_index = root / "index.html"
+        old_index_text = (old_index.read_text(encoding="utf-8", errors="replace")
+                          if old_index.is_file() else "")
+        if old.is_file():
+            old.replace(engine)
+            print("  [ok]   rdesk-web/remote.html -> rdesk.html（引擎页迁到根）")
+        elif old_index.is_file() and (CONSOLE_MARKER not in old_index_text
+                                      and REDIRECT_MARKER not in old_index_text):
+            old_index.replace(engine)
+            print("  [ok]   index.html -> rdesk.html（引擎页改名）")
+    # 旧地址兼容桩每次覆盖（幂等）
+    (root / "remote.html").write_text(REMOTE_STUB, encoding="utf-8")
     # 跳转器每次安装覆盖，与仓库版本一致
+    shell = root / "index.html"
     shell.write_text((here / "redirect.html").read_text(encoding="utf-8")
                      .replace("__BUILD__", BUILD), encoding="utf-8")
     shutil.copy2(here / "control-flutter.js", root / "control.js")  # 引擎引导脚本
@@ -445,7 +466,7 @@ def ensure_layout(root: Path) -> Path:
                      ("firebase-analytics.stub.js", "libs/firebase-analytics.js")):
         if (here / src).is_file():
             shutil.copy2(here / src, root / dst)
-    print(f"  [ok]   index.html: 入口跳转器（?id= 直通 remote.html）")
+    print(f"  [ok]   rdesk.html: 引擎页（/linas/rdesk.html）+ remote.html 兼容桩")
     return engine
 
 
@@ -495,7 +516,7 @@ def debrand(root: Path, main: Path, index_js: Path) -> None:
 
 
 def patch_engine_page(engine: Path) -> None:
-    """remote.html：标题/白标 app-name/CSP/版本号。"""
+    """引擎页 rdesk.html：标题/白标 app-name/CSP/版本号。"""
     text = engine.read_text(encoding="utf-8", errors="replace")
     old = text
     # 清理旧版本误注入注释的 app-name（幂等修复）
@@ -508,12 +529,18 @@ def patch_engine_page(engine: Path) -> None:
     # 官方白标机制：custom-config 增加 app-name → 引擎所有 app-name 判断进入自定义模式
     if "app-name = Linas" not in text:
         text = text.replace("local-assets = Y", "local-assets = Y\napp-name = Linas", 1)
+    # nginx /linas/ 通道的 sub_filter 会把 '/s/' 改写成 '/linas/s/'，误伤
+    # Google 字体探测 URL（https://fonts.gstatic.com/s/...）。拆开字面量避开。
+    PROBE_OLD = 'probe("https://fonts.gstatic.com/s/" + robotoFontPath)'
+    PROBE_NEW = 'probe("https://fonts.gstatic.com/" + "s/" + robotoFontPath)'
+    if PROBE_NEW not in text and PROBE_OLD in text:
+        text = text.replace(PROBE_OLD, PROBE_NEW, 1)
     if text != old:
         engine.write_text(text, encoding="utf-8")
-        print("  [ok]   remote.html: 标题/app-name/CSP 白标")
+        print("  [ok]   rdesk.html: 标题/app-name/CSP 白标")
     if CSP_OLD in text:
         engine.write_text(text.replace(CSP_OLD, CSP_NEW, 1), encoding="utf-8")
-        print("  [ok]   remote.html: connect-src 放行 data:/blob:")
+        print("  [ok]   rdesk.html: connect-src 放行 data:/blob:")
     patch_versions(engine)
 
 
@@ -553,7 +580,8 @@ def patch_root(root: Path) -> bool:
     if engine.is_file():
         patch_engine_page(engine)
 
-    for p in (main, index_js, engine, root / "index.html", root / "control.js"):
+    for p in (main, index_js, engine, root / "remote.html", root / "index.html",
+              root / "control.js"):
         regzip(p)
     return ok
 
