@@ -1828,8 +1828,7 @@ void CApiServer::ServeStatic(const std::string& path,
             }
         }
         const std::string name = fp.filename().string();
-        if(name == "index.html" || name == "control.js" ||
-           name == "remote.html" || name == "rdesk.html")
+        if(name == "index.html" || name == "control.js" || name == "rdesk.html")
             extra += "Cache-Control: no-cache\r\n";
         else
             extra += "Cache-Control: public, max-age=3600\r\n";
