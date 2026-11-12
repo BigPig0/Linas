@@ -1,0 +1,231 @@
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "database.h"
+#include "destination.h"
+#include "download_task.h"
+#include "module.h"
+#include "bt_engine.h"
+
+namespace linas {
+
+class CApplication;
+class CAuthManager;
+class CDownloadStore;
+class CHttpEngine;
+class CShareManager;
+class CStorageManager;
+struct User;
+
+/**
+ * 离线下载模块（doc/download_design.md）。
+ *
+ * 目标位置由 [Download] roots 白名单决定：
+ *   @private / @public / share:<名称>
+ * 任务持久化于 download_tasks / download_files，普通用户只见自己的任务，
+ * 管理员可见全部。
+ *
+ * D2：HTTP(S) 直链引擎（CHttpEngine）+ 队列调度 + 暂停/继续/取消/删除。
+ * BT 引擎（libtorrent）在 D3 接入；未接入时 BtAvailable() 为 false，
+ * 新建 BT 任务返回 503。
+ *
+ * 配置（linas.conf）见 conf/linas.conf [Download] 段。
+ */
+class CDownloadManager : public IModule {
+public:
+    CDownloadManager();
+    ~CDownloadManager() override;
+
+    const char* Name() const override { return "download"; }
+
+    bool Init(CApplication& app) override;
+    void Start() override;
+    void Stop() override;
+
+    /** 打开数据库并建表（Init 与单元测试共用）。 */
+    bool Open(const DbConfig& config);
+
+    bool Enabled() const { return m_settings.enabled; }
+    /** BT 引擎是否可用（libtorrent 已编译并初始化）。 */
+    bool BtAvailable() const { return m_btAvailable; }    /** 传输引擎是否已就绪；false 时 API 拒绝新建任务。 */
+    bool EngineReady() const { return m_engineReady; }
+
+    /** 重新读取 [Download] 配置（热重载与单元测试用）。 */
+    void ReloadConfig();
+
+    /** 当前用户可写目标位置（按 [Download] roots 白名单过滤）。 */
+    std::vector<DownloadRoot> Roots(const User& user) const;
+
+    /**
+     * 任务列表。
+     * @param all 仅管理员有效：true = 全部用户，false = 仅自己
+     * @param status 空 = 全部状态
+     */
+    bool ListTasks(const User& user, bool all, const std::string& status,
+                   std::vector<DownloadTask>& out, std::string& error) const;
+
+    enum class TaskAccess { Ok, NotFound, Denied, Error };
+    TaskAccess GetTask(const User& user, int64_t id, DownloadTask& out,
+                       std::string& error) const;
+
+    /** 新建任务的参数（API → 管理器）。 */
+    struct CreateRequest {
+        std::string kind;               // bt / http
+        std::string source;             // magnet 或 URL
+        std::string torrentBase64;      // 可选：上传的 .torrent
+        std::string destRoot;           // @private / @public / share:<名称>
+        std::string destPath;           // 目标根内的相对目录
+        bool        paused = false;
+        bool        sequential = false;
+        int64_t     downloadLimit = 0;  // 字节/秒，0 = 不限
+        int64_t     uploadLimit = 0;
+        bool        seedAfterComplete = false;
+    };
+
+    /**
+     * 校验并落库（status=queued）；引擎就绪后由调度器接手。
+     * 失败时不落库，返回值区分 HTTP 语义（400/403/409/503/507/500）。
+     */
+    enum class CreateResult { Ok, Invalid, Forbidden, Duplicate, Unavailable, Quota, Error };
+    CreateResult CreateTask(const User& user, const CreateRequest& request, int64_t& id,
+                            std::string& error);
+
+    /** 暂停 / 继续 / 取消 / 删除（owner 或管理员）。 */
+    enum class TaskAction { Ok, NotFound, Denied, Conflict, Unavailable, Error };
+
+    TaskAction PauseTask(const User& user, int64_t id, std::string& error);
+    TaskAction ResumeTask(const User& user, int64_t id, std::string& error);
+    /** 取消：中止传输并清理暂存；保留任务记录（status=cancelled）。 */
+    TaskAction CancelTask(const User& user, int64_t id, std::string& error);
+    /** 删除任务记录；deleteData=true 时同时删除已完成的数据。 */
+    TaskAction RemoveTask(const User& user, int64_t id, bool deleteData,
+                          std::string& error);
+
+    /** 单任务限速（字节/秒，0 = 不限；HTTP 引擎暂未实施限速，仅持久化）。 */
+    TaskAction SetTaskLimits(const User& user, int64_t id, int64_t downloadLimit,
+                             int64_t uploadLimit, std::string& error);
+
+    /** BT 文件选择（运行中亦可）；selected 为文件索引集合，空表示全部取消。 */
+    TaskAction SetFileSelection(const User& user, int64_t id,
+                                const std::vector<int>& selected, std::string& error);
+
+    /** 读取任务对应的 BT 快照（HTTP 任务或未就绪时返回 false）。 */
+    bool GetTorrentSnapshot(int64_t id, CBtEngine::TorrentSnapshot& out) const;
+    /** 全局 BT session 状态（GET /api/downloads/session）。 */
+    CBtEngine::SessionInfo BtSessionInfo() const;
+
+    /** 管理员修改全局 BT 设置（全局限速/DHT 等；监听端口需重启）。 */
+    TaskAction ApplyBtSessionConfig(const User& user, int64_t downloadLimit,
+                                    int64_t uploadLimit, int64_t altDownloadLimit,
+                                    int64_t altUploadLimit, bool altSpeedEnabled,
+                                    bool dht, std::string& error);
+
+private:
+    struct Settings {
+        bool                     enabled = false;
+        std::vector<std::string> roots;
+        int                      maxActive = 3;
+        int                      maxActivePerUser = 1;
+        int                      listenPort = 6881;
+        int                      listenPortMax = 6891;
+        bool                     dht = true;
+        bool                     pex = true;
+        bool                     lsd = true;
+        bool                     upnp = true;
+        bool                     natpmp = true;
+        std::string              encryption = "preferred";
+        int64_t                  downloadLimit = 0;
+        int64_t                  uploadLimit = 0;
+        int64_t                  altDownloadLimit = 0;
+        int64_t                  altUploadLimit = 0;
+        bool                     altSpeedEnabled = false;
+        bool                     seedAfterComplete = false;
+        double                   seedRatioLimit = 1.0;
+        int                      seedTimeLimit = 3600;
+        std::string              dataDir = "./data/downloads";
+        bool                     defaultSequential = false;
+        int64_t                  maxTorrentBytes = 10 * 1024 * 1024;
+    };
+
+    /** 运行中任务的进度快照（仅事件循环线程访问）。 */
+    struct Runtime {
+        uint64_t downloaded = 0;
+        uint64_t total = 0;
+        int64_t  rate = 0;
+        int64_t  lastBytes = 0;
+        int64_t  lastSample = 0;
+        int64_t  lastPersist = 0;
+        uint64_t uploaded = 0;
+        int      ratio = 0;
+        int64_t  uploadRate = 0;
+        int64_t  lastResume = 0;
+        bool     fromBt = false;
+        bool     finalizing = false;
+    };
+
+    void LoadSettings();
+    std::vector<ShareRoot> CollectShareRoots(const User& user) const;
+
+    bool HasAccess(const User& user, const DownloadTask& task) const;
+
+    /** 调度器每秒：刷新速率/进度 → 每 5 秒落库 → 派发 queued 任务。 */
+    void Tick();
+    void StartQueued();
+    bool StartTask(const DownloadTask& task, std::string& error);
+
+    void OnHttpProgress(int64_t id, uint64_t downloaded, uint64_t total);
+    void OnHttpFinished(int64_t id, const std::string& error);
+
+    /*==================== BT（libtorrent） ====================*/
+    CBtEngine::Config BtConfig() const;
+    CBtEngine::TorrentParams BtParamsOf(const DownloadTask& task) const;
+    /** 每秒按快照刷新 BT 任务：元数据/进度/完成/错误。 */
+    void RefreshBt();
+    /** 磁力元数据到达后落库名称、总大小与文件清单。 */
+    bool ApplyBtMetadata(DownloadTask& task,
+                         const CBtEngine::TorrentSnapshot& snapshot,
+                         std::string& error);
+    /** 完成后暂停并移出 session，把暂存目录内容移到目标位置。 */
+    void FinalizeBtTask(int64_t id);
+
+    /** 完成后从暂存移动到目标目录（同盘 rename / 跨盘 copy+remove）。 */
+    void FinalizeTask(const DownloadTask& task);
+    void FailTask(int64_t id, const std::string& error, bool terminal);
+    void CleanupStaging(const DownloadTask& task);
+
+    /** 目标根 key → 文件系统根目录（不再校验 ACL：创建时已校验）。 */
+    bool ResolveRootPath(const std::string& rootKey, std::filesystem::path& root,
+                         std::string& error) const;
+    /** 目标根 + 相对目录 → 目录（含创建）。 */
+    bool EnsureDestDir(const DownloadTask& task, std::filesystem::path& dir,
+                       std::string& error) const;
+
+    /** 重启恢复：活动任务回到队列或直接续传；moving 重新落位。 */
+    void Recover();
+    void PublishTask(const DownloadTask& task);
+    void PublishDone(const DownloadTask& task, const std::string& finalPath);
+    void PublishError(int64_t id, const std::string& error);
+
+    CApplication*                m_app = nullptr;
+    CAuthManager*                m_auth = nullptr;
+    CStorageManager*             m_storage = nullptr;
+    CShareManager*               m_shares = nullptr;
+    CDatabase                    m_db;
+    std::unique_ptr<CDownloadStore> m_store;
+    std::unique_ptr<CHttpEngine> m_http;
+    std::unique_ptr<CBtEngine>   m_bt;
+    Settings                     m_settings;
+    bool                         m_engineReady = false;
+    bool                         m_btAvailable = false;
+
+    uint64_t                     m_tickId = 0;
+    std::unordered_map<int64_t, Runtime> m_runtime;
+};
+
+} // namespace linas

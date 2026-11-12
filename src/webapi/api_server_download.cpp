@@ -1,0 +1,484 @@
+/**
+ * 离线下载 API（doc/download_design.md §8）。
+ *
+ * D1 阶段落地：目标位置、任务列表、任务详情、创建任务的参数校验与落库；
+ * 传输引擎（HTTP / libtorrent）接入后由调度器接手 queued 任务。
+ */
+#include "api_server.h"
+#include "api_server_util.h"
+
+#include <cctype>
+#include <cstring>
+#include <filesystem>
+
+#include <cJSON.h>
+
+#include "auth_manager.h"
+#include "application.h"
+#include "download_manager.h"
+#include "log.h"
+
+namespace fs = std::filesystem;
+
+namespace linas {
+
+namespace {
+
+const char* kDownloadsPrefix = "/api/downloads/";
+
+bool IsDigits(const std::string& text) {
+    if(text.empty())
+        return false;
+    for(char c : text) {
+        if(!std::isdigit(static_cast<unsigned char>(c)))
+            return false;
+    }
+    return true;
+}
+
+std::string ShortSource(const std::string& source) {
+    if(source.size() <= 512)
+        return source;
+    return source.substr(0, 512) + "…";
+}
+
+cJSON* TaskToJson(const DownloadTask& task, bool admin, bool detailed) {
+    cJSON* item = cJSON_CreateObject();
+    cJSON_AddNumberToObject(item, "id", static_cast<double>(task.id));
+    cJSON_AddStringToObject(item, "kind", task.kind.c_str());
+    cJSON_AddStringToObject(item, "name", task.name.c_str());
+    cJSON_AddStringToObject(item, "status", DownloadStatusName(task.status));
+    cJSON_AddStringToObject(item, "destRoot", task.destRoot.c_str());
+    cJSON_AddStringToObject(item, "destPath", task.destPath.c_str());
+    cJSON_AddNumberToObject(item, "progress", task.progress);
+    cJSON_AddNumberToObject(item, "totalBytes", static_cast<double>(task.totalBytes));
+    cJSON_AddNumberToObject(item, "downloadedBytes",
+                            static_cast<double>(task.downloadedBytes));
+    cJSON_AddNumberToObject(item, "uploadedBytes", static_cast<double>(task.uploadedBytes));
+    cJSON_AddNumberToObject(item, "downloadRate", static_cast<double>(task.downloadRate));
+    cJSON_AddNumberToObject(item, "uploadRate", static_cast<double>(task.uploadRate));
+    cJSON_AddNumberToObject(item, "etaSeconds", static_cast<double>(task.etaSeconds));
+    cJSON_AddNumberToObject(item, "ratio", task.ratio);
+    cJSON_AddNumberToObject(item, "createdAt", static_cast<double>(task.createdAt));
+    cJSON_AddNumberToObject(item, "startedAt", static_cast<double>(task.startedAt));
+    cJSON_AddNumberToObject(item, "finishedAt", static_cast<double>(task.finishedAt));
+    cJSON_AddNumberToObject(item, "updatedAt", static_cast<double>(task.updatedAt));
+    if(!task.error.empty())
+        cJSON_AddStringToObject(item, "error", task.error.c_str());
+    if(detailed)
+        cJSON_AddStringToObject(item, "source", task.source.c_str());
+    else
+        cJSON_AddStringToObject(item, "source", ShortSource(task.source).c_str());
+    if(!task.infoHash.empty())
+        cJSON_AddStringToObject(item, "infoHash", task.infoHash.c_str());
+    if(!task.finalPath.empty())
+        cJSON_AddStringToObject(item, "finalPath", task.finalPath.c_str());
+    if(admin)
+        cJSON_AddStringToObject(item, "owner", task.owner.c_str());
+    if(detailed) {
+        cJSON_AddStringToObject(item, "stagingPath", task.stagingPath.c_str());
+        cJSON* files = cJSON_CreateArray();
+        for(const auto& file : task.files) {
+            cJSON* entry = cJSON_CreateObject();
+            cJSON_AddNumberToObject(entry, "index", file.fileIndex);
+            cJSON_AddStringToObject(entry, "path", file.path.c_str());
+            cJSON_AddNumberToObject(entry, "size", static_cast<double>(file.size));
+            cJSON_AddNumberToObject(entry, "downloaded",
+                                    static_cast<double>(file.downloaded));
+            cJSON_AddBoolToObject(entry, "selected", file.selected);
+            cJSON_AddItemToArray(files, entry);
+        }
+        cJSON_AddItemToObject(item, "files", files);
+    }
+    return item;
+}
+
+/** 解析 POST /api/downloads 的请求体。 */
+bool ParseCreateBody(const std::string& body, CDownloadManager::CreateRequest& request,
+                     std::string& error) {
+    cJSON* root = cJSON_Parse(body.c_str());
+    if(root == nullptr) {
+        error = "请求体不是合法 JSON";
+        return false;
+    }
+    auto text = [root](const char* key) {
+        cJSON* item = cJSON_GetObjectItemCaseSensitive(root, key);
+        return (cJSON_IsString(item) && item->valuestring != nullptr)
+                   ? std::string(item->valuestring)
+                   : std::string();
+    };
+    auto number = [root](const char* key) -> int64_t {
+        cJSON* item = cJSON_GetObjectItemCaseSensitive(root, key);
+        return cJSON_IsNumber(item) ? static_cast<int64_t>(item->valuedouble) : 0;
+    };
+    auto boolean = [root](const char* key) {
+        cJSON* item = cJSON_GetObjectItemCaseSensitive(root, key);
+        return cJSON_IsTrue(item);
+    };
+
+    request.kind = text("kind");
+    request.source = text("source");
+    request.torrentBase64 = text("torrent");
+
+    cJSON* dest = cJSON_GetObjectItemCaseSensitive(root, "dest");
+    if(cJSON_IsObject(dest)) {
+        cJSON* key = cJSON_GetObjectItemCaseSensitive(dest, "root");
+        if(cJSON_IsString(key) && key->valuestring != nullptr)
+            request.destRoot = key->valuestring;
+        cJSON* path = cJSON_GetObjectItemCaseSensitive(dest, "path");
+        if(cJSON_IsString(path) && path->valuestring != nullptr)
+            request.destPath = path->valuestring;
+    }
+    if(request.destRoot.empty())
+        request.destRoot = text("destRoot");
+    if(request.destPath.empty())
+        request.destPath = text("destPath");
+
+    cJSON* options = cJSON_GetObjectItemCaseSensitive(root, "options");
+    if(cJSON_IsObject(options)) {
+        cJSON* paused = cJSON_GetObjectItemCaseSensitive(options, "paused");
+        cJSON* sequential = cJSON_GetObjectItemCaseSensitive(options, "sequential");
+        cJSON* downloadLimit = cJSON_GetObjectItemCaseSensitive(options, "downloadLimit");
+        cJSON* uploadLimit = cJSON_GetObjectItemCaseSensitive(options, "uploadLimit");
+        cJSON* seed = cJSON_GetObjectItemCaseSensitive(options, "seedAfterComplete");
+        request.paused = cJSON_IsTrue(paused);
+        request.sequential = cJSON_IsTrue(sequential);
+        request.downloadLimit = cJSON_IsNumber(downloadLimit)
+                                    ? static_cast<int64_t>(downloadLimit->valuedouble) : 0;
+        request.uploadLimit = cJSON_IsNumber(uploadLimit)
+                                  ? static_cast<int64_t>(uploadLimit->valuedouble) : 0;
+        request.seedAfterComplete = cJSON_IsTrue(seed);
+        if(request.downloadLimit < 0 || request.uploadLimit < 0) {
+            cJSON_Delete(root);
+            error = "限速不能为负数";
+            return false;
+        }
+    } else {
+        request.paused = boolean("paused");
+        request.sequential = boolean("sequential");
+        request.downloadLimit = number("downloadLimit");
+        request.uploadLimit = number("uploadLimit");
+        request.seedAfterComplete = boolean("seedAfterComplete");
+    }
+
+    cJSON_Delete(root);
+    return true;
+}
+
+int StatusForCreate(CDownloadManager::CreateResult result) {
+    switch(result) {
+        case CDownloadManager::CreateResult::Ok:          return 201;
+        case CDownloadManager::CreateResult::Invalid:     return 400;
+        case CDownloadManager::CreateResult::Forbidden:   return 403;
+        case CDownloadManager::CreateResult::Duplicate:   return 409;
+        case CDownloadManager::CreateResult::Unavailable: return 503;
+        case CDownloadManager::CreateResult::Quota:       return 507;
+        case CDownloadManager::CreateResult::Error:       return 500;
+    }
+    return 500;
+}
+
+int StatusForAction(CDownloadManager::TaskAction action) {
+    switch(action) {
+        case CDownloadManager::TaskAction::Ok:          return 200;
+        case CDownloadManager::TaskAction::NotFound:    return 404;
+        case CDownloadManager::TaskAction::Denied:      return 403;
+        case CDownloadManager::TaskAction::Conflict:    return 409;
+        case CDownloadManager::TaskAction::Unavailable: return 503;
+        case CDownloadManager::TaskAction::Error:       return 500;
+    }
+    return 500;
+}
+
+} // namespace
+
+void CApiServer::HandleDownloads(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                                 const std::string& query,
+                                 uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    auto* manager = dynamic_cast<CDownloadManager*>(m_app->FindModule("download"));
+    if(manager == nullptr) {
+        SendError(response, 503, "download module not available");
+        return;
+    }
+    User user;
+    if(m_authRequired && !Authorize(msg, query, user)) {
+        SendError(response, 401, "unauthorized");
+        return;
+    }
+    const bool admin = (user.role == "admin");
+    const bool writable = user.scope != "read" && user.scope != "ai";
+
+    if(path == "/api/downloads/roots" && msg.method == METHOD::GET) {
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "enabled", manager->Enabled());
+        cJSON_AddBoolToObject(root, "bt", manager->BtAvailable());
+        cJSON_AddBoolToObject(root, "engineReady", manager->EngineReady());
+        cJSON* roots = cJSON_CreateArray();
+        for(const auto& item : manager->Roots(user)) {
+            cJSON* entry = cJSON_CreateObject();
+            cJSON_AddStringToObject(entry, "key", item.key.c_str());
+            cJSON_AddStringToObject(entry, "label", item.label.c_str());
+            cJSON_AddBoolToObject(entry, "writable", item.writable);
+            std::error_code ec;
+            const fs::space_info space = fs::space(item.path, ec);
+            if(!ec) {
+                cJSON_AddNumberToObject(entry, "freeBytes",
+                                        static_cast<double>(space.available));
+                cJSON_AddNumberToObject(entry, "capacityBytes",
+                                        static_cast<double>(space.capacity));
+            }
+            if(admin)
+                cJSON_AddStringToObject(entry, "path", item.path.c_str());
+            cJSON_AddItemToArray(roots, entry);
+        }
+        cJSON_AddItemToObject(root, "roots", roots);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/downloads" && msg.method == METHOD::GET) {
+        const std::string scope = QueryValue(query, "scope");
+        const bool all = (scope == "all");
+        std::vector<DownloadTask> tasks;
+        std::string error;
+        if(!manager->ListTasks(user, all, UrlDecode(QueryValue(query, "status")), tasks,
+                               error)) {
+            const bool forbidden = (all && !admin);
+            SendError(response, forbidden ? 403 : 400, error.c_str());
+            return;
+        }
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "enabled", manager->Enabled());
+        cJSON_AddBoolToObject(root, "bt", manager->BtAvailable());
+        cJSON_AddBoolToObject(root, "engineReady", manager->EngineReady());
+        cJSON* arr = cJSON_CreateArray();
+        int active = 0;
+        for(const auto& task : tasks) {
+            if(task.Active())
+                ++active;
+            cJSON_AddItemToArray(arr, TaskToJson(task, admin, false));
+        }
+        cJSON_AddNumberToObject(root, "active", active);
+        cJSON_AddItemToObject(root, "tasks", arr);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/downloads" && msg.method == METHOD::POST) {
+        if(!writable) {
+            SendError(response, 403, "只读令牌不能创建下载任务");
+            return;
+        }
+        if(!manager->Enabled()) {
+            SendError(response, 403, "离线下载未启用");
+            return;
+        }
+        if(!manager->EngineReady()) {
+            SendError(response, 503, "下载引擎未就绪");
+            return;
+        }
+        CDownloadManager::CreateRequest request;
+        std::string error;
+        if(!ParseCreateBody(msg.content, request, error)) {
+            SendError(response, 400, error.c_str());
+            return;
+        }
+        int64_t id = 0;
+        const auto result = manager->CreateTask(user, request, id, error);
+        if(result != CDownloadManager::CreateResult::Ok) {
+            if(result == CDownloadManager::CreateResult::Error)
+                LINAS_WARN("创建离线下载任务失败: %s", error.c_str());
+            SendError(response, StatusForCreate(result), error.c_str());
+            return;
+        }
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddNumberToObject(root, "id", static_cast<double>(id));
+        cJSON_AddStringToObject(root, "status",
+                                request.paused ? "paused" : "queued");
+        SendJson(response, root, 201);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/downloads/session") {
+        if(!admin) {
+            SendError(response, 403, "需要管理员权限");
+            return;
+        }
+        if(msg.method == METHOD::GET) {
+            const CBtEngine::SessionInfo info = manager->BtSessionInfo();
+            cJSON* root = cJSON_CreateObject();
+            cJSON_AddBoolToObject(root, "available", info.available);
+            cJSON_AddStringToObject(root, "version", info.version.c_str());
+            cJSON_AddNumberToObject(root, "listenPort", info.listenPort);
+            cJSON_AddNumberToObject(root, "connections", info.connections);
+            cJSON_AddNumberToObject(root, "torrents", info.torrents);
+            cJSON_AddNumberToObject(root, "downloadRate",
+                                    static_cast<double>(info.downloadRate));
+            cJSON_AddNumberToObject(root, "uploadRate",
+                                    static_cast<double>(info.uploadRate));
+            cJSON_AddNumberToObject(root, "downloadLimit",
+                                    static_cast<double>(info.downloadLimit));
+            cJSON_AddNumberToObject(root, "uploadLimit",
+                                    static_cast<double>(info.uploadLimit));
+            cJSON_AddNumberToObject(root, "altDownloadLimit",
+                                    static_cast<double>(info.altDownloadLimit));
+            cJSON_AddNumberToObject(root, "altUploadLimit",
+                                    static_cast<double>(info.altUploadLimit));
+            cJSON_AddBoolToObject(root, "altSpeed", info.altSpeed);
+            cJSON_AddBoolToObject(root, "dht", info.dht);
+            cJSON_AddBoolToObject(root, "lsd", info.lsd);
+            cJSON_AddBoolToObject(root, "upnp", info.upnp);
+            cJSON_AddBoolToObject(root, "natpmp", info.natpmp);
+            SendJson(response, root);
+            cJSON_Delete(root);
+            return;
+        }
+        if(msg.method == METHOD::POST) {
+            if(!writable) {
+                SendError(response, 403, "只读令牌不能修改 BT 设置");
+                return;
+            }
+            const auto downloadLimit =
+                static_cast<int64_t>(JsonUint(msg.content, "downloadLimit"));
+            const auto uploadLimit =
+                static_cast<int64_t>(JsonUint(msg.content, "uploadLimit"));
+            const auto altDownloadLimit =
+                static_cast<int64_t>(JsonUint(msg.content, "altDownloadLimit"));
+            const auto altUploadLimit =
+                static_cast<int64_t>(JsonUint(msg.content, "altUploadLimit"));
+            std::string error;
+            const auto result = manager->ApplyBtSessionConfig(
+                user, downloadLimit, uploadLimit, altDownloadLimit, altUploadLimit,
+                JsonBool(msg.content, "altSpeed"), JsonBool(msg.content, "dht"), error);
+            if(result != CDownloadManager::TaskAction::Ok) {
+                SendError(response, StatusForAction(result), error.c_str());
+                return;
+            }
+            SendOk(response, 200, "updated");
+            return;
+        }
+        SendError(response, 405, "method not allowed");
+        return;
+    }
+
+    if(path.rfind(kDownloadsPrefix, 0) == 0) {
+        std::string rest = path.substr(std::strlen(kDownloadsPrefix));
+        while(!rest.empty() && rest.back() == '/')
+            rest.pop_back();
+        const size_t slash = rest.find('/');
+        const std::string idText = slash == std::string::npos ? rest : rest.substr(0, slash);
+        const std::string action = slash == std::string::npos ? std::string()
+                                                              : rest.substr(slash + 1);
+        if(!IsDigits(idText)) {
+            SendError(response, 404, "not found");
+            return;
+        }
+        const int64_t id = std::atoll(idText.c_str());
+
+        if(action.empty() && msg.method == METHOD::GET) {
+            DownloadTask task;
+            std::string error;
+            switch(manager->GetTask(user, id, task, error)) {
+                case CDownloadManager::TaskAccess::Ok:
+                    break;
+                case CDownloadManager::TaskAccess::NotFound:
+                    SendError(response, 404, error.c_str());
+                    return;
+                case CDownloadManager::TaskAccess::Denied:
+                    SendError(response, 403, error.c_str());
+                    return;
+                case CDownloadManager::TaskAccess::Error:
+                    SendError(response, 503, error.c_str());
+                    return;
+            }
+            cJSON* root = TaskToJson(task, admin, true);
+            if(task.kind == "bt") {
+                CBtEngine::TorrentSnapshot snapshot;
+                if(manager->GetTorrentSnapshot(id, snapshot)) {
+                    cJSON_AddStringToObject(root, "btState", snapshot.state.c_str());
+                    cJSON_AddBoolToObject(root, "seeding",
+                                          snapshot.finished && !snapshot.seedDone);
+                    cJSON* trackers = cJSON_CreateArray();
+                    for(const auto& tracker : snapshot.trackers)
+                        cJSON_AddItemToArray(trackers, cJSON_CreateString(tracker.c_str()));
+                    cJSON_AddItemToObject(root, "trackers", trackers);
+                    cJSON* peers = cJSON_CreateArray();
+                    for(const auto& peer : snapshot.peers) {
+                        cJSON* entry = cJSON_CreateObject();
+                        cJSON_AddStringToObject(entry, "address", peer.address.c_str());
+                        cJSON_AddStringToObject(entry, "client", peer.client.c_str());
+                        cJSON_AddNumberToObject(entry, "downloadRate",
+                                                static_cast<double>(peer.downloadRate));
+                        cJSON_AddNumberToObject(entry, "uploadRate",
+                                                static_cast<double>(peer.uploadRate));
+                        cJSON_AddNumberToObject(entry, "downloaded",
+                                                static_cast<double>(peer.downloaded));
+                        cJSON_AddNumberToObject(entry, "uploaded",
+                                                static_cast<double>(peer.uploaded));
+                        cJSON_AddNumberToObject(entry, "progress", peer.progress);
+                        cJSON_AddBoolToObject(entry, "seed", peer.seed);
+                        cJSON_AddItemToArray(peers, entry);
+                    }
+                    cJSON_AddItemToObject(root, "peers", peers);
+                }
+            }
+            SendJson(response, root);
+            cJSON_Delete(root);
+            return;
+        }
+
+        std::string error;
+        CDownloadManager::TaskAction result = CDownloadManager::TaskAction::NotFound;
+        if(action.empty() && msg.method == METHOD::DEL) {
+            const std::string deleteData = QueryValue(query, "deleteData");
+            const bool wipe = deleteData == "1" || deleteData == "true";
+            result = manager->RemoveTask(user, id, wipe, error);
+        } else if(action == "pause" && msg.method == METHOD::POST) {
+            result = manager->PauseTask(user, id, error);
+        } else if(action == "resume" && msg.method == METHOD::POST) {
+            result = manager->ResumeTask(user, id, error);
+        } else if(action == "cancel" && msg.method == METHOD::POST) {
+            result = manager->CancelTask(user, id, error);
+        } else if(action == "limits" && msg.method == METHOD::POST) {
+            const auto downloadLimit = static_cast<int64_t>(JsonUint(msg.content, "downloadLimit"));
+            const auto uploadLimit = static_cast<int64_t>(JsonUint(msg.content, "uploadLimit"));
+            result = manager->SetTaskLimits(user, id, downloadLimit, uploadLimit, error);
+        } else if(action == "files" && msg.method == METHOD::POST) {
+            std::vector<int> selected;
+            cJSON* body = cJSON_Parse(msg.content.c_str());
+            cJSON* list = body != nullptr
+                              ? cJSON_GetObjectItemCaseSensitive(body, "selected")
+                              : nullptr;
+            if(!cJSON_IsArray(list)) {
+                cJSON_Delete(body);
+                SendError(response, 400, "selected 必须是文件索引数组");
+                return;
+            }
+            cJSON* item = nullptr;
+            cJSON_ArrayForEach(item, list) {
+                if(cJSON_IsNumber(item))
+                    selected.push_back(static_cast<int>(item->valuedouble));
+            }
+            cJSON_Delete(body);
+            result = manager->SetFileSelection(user, id, selected, error);
+        } else {
+            SendError(response, 404, "not found");
+            return;
+        }
+
+        if(result != CDownloadManager::TaskAction::Ok) {
+            SendError(response, StatusForAction(result), error.c_str());
+            return;
+        }
+        SendOk(response, 200, action.empty() ? "deleted" : action.c_str());
+        return;
+    }
+
+    SendError(response, 404, "not found");
+}
+
+} // namespace linas

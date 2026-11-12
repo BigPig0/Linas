@@ -108,6 +108,22 @@ else()
     message(WARNING "Linas: 未找到 ffmpeg，媒体缩略图将被禁用")
 endif()
 
+# ---- libtorrent（离线下载 BT，可选）----
+option(LINAS_WITH_BT "Enable BitTorrent downloads (libtorrent)" ON)
+set(LINAS_HAS_BT OFF)
+if(LINAS_WITH_BT)
+    find_path(LINAS_TORRENT_INC NAMES libtorrent/session.hpp
+        PATHS "${_linas_prefix}/include" NO_DEFAULT_PATH)
+    find_library(LINAS_TORRENT_LIB NAMES torrent-rasterbar
+        PATHS "${_linas_prefix}/lib" NO_DEFAULT_PATH)
+    if(LINAS_TORRENT_INC AND LINAS_TORRENT_LIB)
+        set(LINAS_HAS_BT ON)
+        message(STATUS "Linas: libtorrent found, 启用 BT 离线下载")
+    else()
+        message(WARNING "Linas: 未找到 libtorrent（header/lib），BT 离线下载禁用")
+    endif()
+endif()
+
 # ---- 公共平台依赖 ----
 # 注意：libuvnetplus.a 在 USE_TLS=ON 下编译，虚表包含 TLS 接口，
 #       因此消费方必须一致地定义 USE_TLS；

@@ -1,0 +1,1782 @@
+#include "download_manager.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <chrono>
+#include <ctime>
+#include <fstream>
+#include <sstream>
+
+#include <cJSON.h>
+
+#include "application.h"
+#include "auth_manager.h"
+#include "base64.h"
+#include "config.h"
+#include "download_store.h"
+#include "event_bus.h"
+#include "http_engine.h"
+#include "log.h"
+#include "module_registry.h"
+#include "scheduler.h"
+#include "share_manager.h"
+#include "share_path.h"
+#include "storage_manager.h"
+
+namespace fs = std::filesystem;
+
+namespace linas {
+
+namespace {
+
+int64_t Now() {
+    return static_cast<int64_t>(std::time(nullptr));
+}
+
+std::atomic<uint64_t> g_tempTorrentSeq{1};
+
+int64_t NowMs() {
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+std::string ToLower(std::string text) {
+    for(char& c : text)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return text;
+}
+
+std::string Trim(const std::string& text) {
+    const size_t begin = text.find_first_not_of(" \t\r\n");
+    if(begin == std::string::npos)
+        return std::string();
+    const size_t end = text.find_last_not_of(" \t\r\n");
+    return text.substr(begin, end - begin + 1);
+}
+
+bool StartsWithNoCase(const std::string& text, const std::string& prefix) {
+    return text.size() >= prefix.size()
+           && ToLower(text.substr(0, prefix.size())) == prefix;
+}
+
+/** 归一化目标根内的相对目录（去掉首尾 '/' 与 "."）。 */
+std::string NormalizeRel(std::string rel) {
+    while(!rel.empty() && rel.front() == '/')
+        rel.erase(rel.begin());
+    while(!rel.empty() && rel.back() == '/')
+        rel.pop_back();
+    if(rel == ".")
+        return std::string();
+    const fs::path normalized = fs::path(rel).lexically_normal();
+    if(normalized == ".")
+        return std::string();
+    return normalized.string();
+}
+
+std::string PercentDecode(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    for(size_t i = 0; i < text.size(); ++i) {
+        if(text[i] == '%' && i + 2 < text.size()
+           && std::isxdigit(static_cast<unsigned char>(text[i + 1]))
+           && std::isxdigit(static_cast<unsigned char>(text[i + 2]))) {
+            const std::string hex = text.substr(i + 1, 2);
+            out.push_back(static_cast<char>(std::stoi(hex, nullptr, 16)));
+            i += 2;
+        } else {
+            out.push_back(text[i]);
+        }
+    }
+    return out;
+}
+
+/** HTTP URL 的末段作为默认文件名。 */
+std::string NameFromUrl(const std::string& url) {
+    std::string path = url;
+    const size_t stop = path.find_first_of("?#");
+    if(stop != std::string::npos)
+        path = path.substr(0, stop);
+    const size_t slash = path.find_last_of('/');
+    std::string name = (slash == std::string::npos) ? path : path.substr(slash + 1);
+    return PercentDecode(name);
+}
+
+bool LooksLikeBase64(const std::string& text) {
+    if(text.empty())
+        return false;
+    for(char c : text) {
+        const auto uc = static_cast<unsigned char>(c);
+        const bool ok = (uc >= 'A' && uc <= 'Z') || (uc >= 'a' && uc <= 'z')
+                        || (uc >= '0' && uc <= '9') || c == '+' || c == '/'
+                        || c == '=' || c == '\r' || c == '\n';
+        if(!ok)
+            return false;
+    }
+    return true;
+}
+
+std::string BuildOptionsJson(const CDownloadManager::CreateRequest& request,
+                             bool seedAfterComplete) {
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddBoolToObject(root, "sequential", request.sequential);
+    cJSON_AddNumberToObject(root, "downloadLimit",
+                            static_cast<double>(request.downloadLimit));
+    cJSON_AddNumberToObject(root, "uploadLimit",
+                            static_cast<double>(request.uploadLimit));
+    cJSON_AddBoolToObject(root, "seedAfterComplete", seedAfterComplete);
+    char* text = cJSON_PrintUnformatted(root);
+    std::string out = text != nullptr ? text : "{}";
+    if(text != nullptr)
+        cJSON_free(text);
+    cJSON_Delete(root);
+    return out;
+}
+
+/** 单文件直链的 `.part`：<暂存目录>/<清洗后的任务名>.part */
+std::string PartPathOf(const DownloadTask& task) {
+    const std::string name = SanitizeName(task.name, task.id);
+    return (fs::path(task.stagingPath) / (name + ".part")).string();
+}
+
+/** base64 解码（种子文件上传）；非法输入返回空串。 */
+std::string DecodeBase64(const std::string& text) {
+    size_t outLen = 0;
+    const std::string data = crypto::Base64::Decode(text, outLen);
+    if(data.size() != outLen)
+        return std::string();
+    return data;
+}
+
+/** options_json 里的布尔项（缺失/非法时返回 fallback）。 */
+bool OptionBool(const std::string& json, const char* key, bool fallback) {
+    if(json.empty())
+        return fallback;
+    cJSON* root = cJSON_Parse(json.c_str());
+    if(root == nullptr)
+        return fallback;
+    cJSON* item = cJSON_GetObjectItemCaseSensitive(root, key);
+    const bool value = cJSON_IsBool(item) ? cJSON_IsTrue(item) : fallback;
+    cJSON_Delete(root);
+    return value;
+}
+
+/** options_json 里的数值项（缺失/非法时返回 fallback）。 */
+double JsonNumber(const std::string& json, const char* key, double fallback) {
+    if(json.empty())
+        return fallback;
+    cJSON* root = cJSON_Parse(json.c_str());
+    if(root == nullptr)
+        return fallback;
+    cJSON* item = cJSON_GetObjectItemCaseSensitive(root, key);
+    const double value = cJSON_IsNumber(item) ? item->valuedouble : fallback;
+    cJSON_Delete(root);
+    return value;
+}
+
+/** 递归统计目录内普通文件大小（不跟随符号链接）。 */
+uint64_t TreeSize(const fs::path& path, std::error_code& ec) {
+    uint64_t total = 0;
+    if(fs::is_regular_file(path, ec))
+        return fs::file_size(path, ec);
+    if(!fs::is_directory(path, ec))
+        return 0;
+    for(fs::recursive_directory_iterator it(path, ec), end; it != end; it.increment(ec)) {
+        if(ec)
+            break;
+        if(it->is_regular_file(ec))
+            total += it->file_size(ec);
+    }
+    return total;
+}
+
+/** 同盘 rename；跨盘时复制后删除源（保留目录结构）。 */
+bool MovePath(const fs::path& from, const fs::path& to, std::string& error) {
+    std::error_code ec;
+    fs::rename(from, to, ec);
+    if(!ec)
+        return true;
+    ec.clear();
+    if(fs::is_directory(from, ec)) {
+        fs::copy(from, to, fs::copy_options::recursive | fs::copy_options::copy_symlinks,
+                 ec);
+        if(ec) {
+            error = "复制目录失败: " + ec.message();
+            return false;
+        }
+        fs::remove_all(from, ec);
+        if(ec) {
+            error = "清理源目录失败: " + ec.message();
+            return false;
+        }
+        return true;
+    }
+    fs::copy_file(from, to, fs::copy_options::overwrite_existing, ec);
+    if(ec) {
+        error = "复制文件失败: " + ec.message();
+        return false;
+    }
+    fs::remove(from, ec);
+    if(ec) {
+        error = "清理源文件失败: " + ec.message();
+        return false;
+    }
+    return true;
+}
+
+/** 改写 options_json 中的限速字段（保留其它字段）。 */
+std::string WithLimits(const std::string& optionsJson, int64_t downloadLimit,
+                       int64_t uploadLimit) {
+    cJSON* root = cJSON_Parse(optionsJson.empty() ? "{}" : optionsJson.c_str());
+    if(root == nullptr)
+        root = cJSON_CreateObject();
+    cJSON_DeleteItemFromObjectCaseSensitive(root, "downloadLimit");
+    cJSON_DeleteItemFromObjectCaseSensitive(root, "uploadLimit");
+    cJSON_AddNumberToObject(root, "downloadLimit", static_cast<double>(downloadLimit));
+    cJSON_AddNumberToObject(root, "uploadLimit", static_cast<double>(uploadLimit));
+    char* text = cJSON_PrintUnformatted(root);
+    std::string out = text != nullptr ? text : "{}";
+    if(text != nullptr)
+        cJSON_free(text);
+    cJSON_Delete(root);
+    return out;
+}
+
+} // namespace
+
+CDownloadManager::CDownloadManager() = default;
+CDownloadManager::~CDownloadManager() = default;
+
+void CDownloadManager::ReloadConfig() {
+    LoadSettings();
+}
+
+void CDownloadManager::LoadSettings() {
+    m_settings.enabled = CConfig::GetBool("Download", "enable", false);
+    m_settings.roots = ParseRootWhitelist(CConfig::Get("Download", "roots", ""));
+    m_settings.maxActive =
+        std::max(0, CConfig::GetInt("Download", "maxActive", 3));
+    m_settings.maxActivePerUser =
+        std::max(0, CConfig::GetInt("Download", "maxActivePerUser", 1));
+    m_settings.listenPort = CConfig::GetInt("Download", "listenPort", 6881);
+    m_settings.listenPortMax = CConfig::GetInt("Download", "listenPortMax", 6891);
+    m_settings.dht = CConfig::GetBool("Download", "dht", true);
+    m_settings.pex = CConfig::GetBool("Download", "pex", true);
+    m_settings.lsd = CConfig::GetBool("Download", "lsd", true);
+    m_settings.upnp = CConfig::GetBool("Download", "upnp", true);
+    m_settings.natpmp = CConfig::GetBool("Download", "natpmp", true);
+    m_settings.encryption = CConfig::Get("Download", "encryption", "preferred");
+    m_settings.downloadLimit = CConfig::GetInt("Download", "downloadLimit", 0);
+    m_settings.uploadLimit = CConfig::GetInt("Download", "uploadLimit", 0);
+    m_settings.altDownloadLimit = CConfig::GetInt("Download", "altDownloadLimit", 0);
+    m_settings.altUploadLimit = CConfig::GetInt("Download", "altUploadLimit", 0);
+    m_settings.altSpeedEnabled = CConfig::GetBool("Download", "altSpeedEnabled", false);
+    m_settings.seedAfterComplete = CConfig::GetBool("Download", "seedAfterComplete", false);
+    m_settings.seedRatioLimit =
+        std::atof(CConfig::Get("Download", "seedRatioLimit", "1.0").c_str());
+    m_settings.seedTimeLimit = CConfig::GetInt("Download", "seedTimeLimit", 3600);
+    m_settings.dataDir = CConfig::Get("Download", "dataDir", "./data/downloads");
+    m_settings.defaultSequential =
+        CConfig::GetBool("Download", "defaultSequential", false);
+    m_settings.maxTorrentBytes =
+        CConfig::GetInt("Download", "maxTorrentBytes", 10 * 1024 * 1024);
+}
+
+bool CDownloadManager::Open(const DbConfig& config) {
+    if(!m_db.Open(config))
+        return false;
+    m_store = std::make_unique<CDownloadStore>(m_db);
+    std::string error;
+    if(!m_store->EnsureSchema(error)) {
+        LINAS_ERROR("离线下载初始化失败：%s", error.c_str());
+        m_store.reset();
+        return false;
+    }
+    return true;
+}
+
+bool CDownloadManager::Init(CApplication& app) {
+    m_app = &app;
+    m_auth = dynamic_cast<CAuthManager*>(app.FindModule("auth"));
+    m_storage = dynamic_cast<CStorageManager*>(app.FindModule("storage"));
+    m_shares = dynamic_cast<CShareManager*>(app.FindModule("share"));
+
+    LoadSettings();
+    if(!m_settings.enabled) {
+        LINAS_INFO("离线下载未启用（[Download] enable=false）");
+        return true;
+    }
+    if(m_settings.roots.empty()) {
+        m_settings.enabled = false;
+        LINAS_WARN("离线下载未启用：[Download] roots 为空");
+        return true;
+    }
+    if(!Open(CApplication::DatabaseConfig()))
+        return false;
+
+    // 白名单里的共享必须存在，否则该位置被静默忽略（只在这里提示一次）
+    for(const auto& key : m_settings.roots) {
+        if(!StartsWithNoCase(key, "share:"))
+            continue;
+        const std::string name = Trim(key.substr(6));
+        if(m_shares == nullptr || name.empty() || m_shares->FindShare(name) == nullptr)
+            LINAS_WARN("离线下载白名单中的共享不存在（该位置不可用）: %s", name.c_str());
+    }
+
+    // 传输引擎：HTTP(S) 直链（D2）；BT（libtorrent，D3）
+    m_http = std::make_unique<CHttpEngine>();
+    if(m_http->Init(*app.Net())) {
+        m_http->SetCallbacks({
+            [this](int64_t id, uint64_t downloaded, uint64_t total) {
+                OnHttpProgress(id, downloaded, total);
+            },
+            [this](int64_t id, const std::string& error) {
+                OnHttpFinished(id, error);
+            }});
+        m_engineReady = true;
+    } else {
+        m_http.reset();
+        LINAS_WARN("离线下载：HTTP 引擎初始化失败，新建任务将被拒绝");
+    }
+
+    m_bt = std::make_unique<CBtEngine>();
+    std::string btError;
+    m_btAvailable = m_bt->Init(BtConfig(), btError);
+    if(!m_btAvailable) {
+        m_bt.reset();
+        LINAS_WARN("离线下载：BT 引擎未启用（%s）", btError.c_str());
+    }
+
+    LINAS_INFO("离线下载模块就绪：白名单 %zu 项，BT 引擎%s，HTTP 引擎%s",
+               m_settings.roots.size(), m_btAvailable ? "可用" : "未启用",
+               m_engineReady ? "可用" : "不可用");
+    return true;
+}
+
+void CDownloadManager::Start() {
+    if(!m_settings.enabled)
+        return;
+    std::error_code ec;
+    fs::create_directories(m_settings.dataDir, ec);
+    if(ec)
+        LINAS_WARN("离线下载数据目录创建失败: %s（%s）", m_settings.dataDir.c_str(),
+                   ec.message().c_str());
+    fs::create_directories(fs::path(m_settings.dataDir) / "resume", ec);
+    fs::create_directories(fs::path(m_settings.dataDir) / "torrents", ec);
+
+    Recover();
+    if(m_app != nullptr)
+        m_tickId = m_app->Scheduler().Every(1000, [this]() { Tick(); });
+}
+
+void CDownloadManager::Stop() {
+    if(m_app != nullptr && m_tickId != 0) {
+        m_app->Scheduler().Cancel(m_tickId);
+        m_tickId = 0;
+    }
+    if(m_http)
+        m_http->Shutdown();
+    m_http.reset();
+    if(m_bt)
+        m_bt->Shutdown();
+    m_bt.reset();
+    m_btAvailable = false;
+    m_engineReady = false;
+    m_runtime.clear();
+    if(m_store)
+        m_store.reset();
+    m_db.Close();
+}
+
+std::vector<ShareRoot> CDownloadManager::CollectShareRoots(const User& user) const {
+    std::vector<ShareRoot> out;
+    if(m_shares == nullptr)
+        return out;
+    for(const auto& key : m_settings.roots) {
+        if(!StartsWithNoCase(key, "share:"))
+            continue;
+        const std::string name = Trim(key.substr(6));
+        const ShareDef* share = name.empty() ? nullptr : m_shares->FindShare(name);
+        if(share == nullptr) {
+            LINAS_WARN("离线下载白名单中的共享不存在: %s", name.c_str());
+            continue;
+        }
+        ShareRoot root;
+        root.name = share->name;
+        root.path = share->path;
+        root.writable = m_shares->CanWrite(user, *share);
+        out.push_back(root);
+    }
+    return out;
+}
+
+std::vector<DownloadRoot> CDownloadManager::Roots(const User& user) const {
+    if(!m_settings.enabled)
+        return {};
+    return BuildRoots(CConfig::Get("Files", "root", "./files"),
+                      CConfig::GetBool("Files", "writable", true),
+                      user.name, m_settings.roots, CollectShareRoots(user));
+}
+
+bool CDownloadManager::ListTasks(const User& user, bool all, const std::string& status,
+                                 std::vector<DownloadTask>& out, std::string& error) const {
+    error.clear();
+    out.clear();
+    if(!m_store) {
+        error = "离线下载未启用";
+        return false;
+    }
+    if(all && user.role != "admin") {
+        error = "无权查看全部任务";
+        return false;
+    }
+    std::string normalizedStatus;
+    if(!status.empty()) {
+        DownloadStatus parsed = DownloadStatus::Queued;
+        if(!ParseDownloadStatus(ToLower(status), parsed)) {
+            error = "状态参数无效";
+            return false;
+        }
+        normalizedStatus = DownloadStatusName(parsed);
+    }
+    const std::string owner = all ? std::string() : user.name;
+    if(!m_store->List(owner, normalizedStatus, out)) {
+        error = "读取下载任务失败";
+        return false;
+    }
+    return true;
+}
+
+CDownloadManager::TaskAccess CDownloadManager::GetTask(const User& user, int64_t id,
+                                                       DownloadTask& out,
+                                                       std::string& error) const {
+    error.clear();
+    if(!m_store) {
+        error = "离线下载未启用";
+        return TaskAccess::Error;
+    }
+    if(!m_store->Get(id, out)) {
+        error = "任务不存在";
+        return TaskAccess::NotFound;
+    }
+    if(user.role != "admin" && out.owner != user.name) {
+        error = "无权访问该任务";
+        return TaskAccess::Denied;
+    }
+    if(!m_store->ListFiles(id, out.files)) {
+        error = "读取任务文件列表失败";
+        return TaskAccess::Error;
+    }
+    return TaskAccess::Ok;
+}
+
+CDownloadManager::CreateResult CDownloadManager::CreateTask(const User& user,
+                                                            const CreateRequest& request,
+                                                            int64_t& id,
+                                                            std::string& error) {
+    id = 0;
+    error.clear();
+    if(!m_store || !m_settings.enabled) {
+        error = "离线下载未启用";
+        return CreateResult::Unavailable;
+    }
+    if(user.name.empty()) {
+        error = "需要登录";
+        return CreateResult::Forbidden;
+    }
+
+    const std::string kind = ToLower(Trim(request.kind));
+    if(kind != "bt" && kind != "http") {
+        error = "kind 必须是 bt 或 http";
+        return CreateResult::Invalid;
+    }
+    if(kind == "bt" && !m_btAvailable) {
+        error = "BT 引擎未启用（libtorrent 未编译进来）";
+        return CreateResult::Unavailable;
+    }
+
+    const std::string source = Trim(request.source);
+    const std::string torrent = Trim(request.torrentBase64);
+    if(kind == "http") {
+        if(!StartsWithNoCase(source, "http://")
+           && !StartsWithNoCase(source, "https://")) {
+            error = "仅支持 http:// 或 https:// 直链";
+            return CreateResult::Invalid;
+        }
+        if(source.size() > 4096) {
+            error = "URL 过长";
+            return CreateResult::Invalid;
+        }
+    } else if(torrent.empty()) {
+        if(!StartsWithNoCase(source, "magnet:?")) {
+            error = "磁力链接格式不正确";
+            return CreateResult::Invalid;
+        }
+        if(source.size() > 4096) {
+            error = "磁力链接过长";
+            return CreateResult::Invalid;
+        }
+        if(ToLower(source).find("xt=") == std::string::npos) {
+            error = "磁力链接缺少 xt 参数";
+            return CreateResult::Invalid;
+        }
+    } else {        const int64_t maxBase64 = (m_settings.maxTorrentBytes + 2) / 3 * 4 + 4;
+        if(static_cast<int64_t>(torrent.size()) > maxBase64) {
+            error = "种子文件超过大小限制";
+            return CreateResult::Invalid;
+        }
+        if(!LooksLikeBase64(torrent)) {
+            error = "种子数据不是有效的 base64";
+            return CreateResult::Invalid;
+        }
+    }
+
+    // ---- BT 磁力：用 libtorrent 解析（校验 xt/btih）并提前拿到 info-hash ----
+    std::string tempTorrent;
+    CBtEngine::TorrentMeta torrentMeta;
+    bool hasTorrentMeta = false;
+    bool hasMagnetMeta = false;
+    if(kind == "bt" && torrent.empty()) {
+        if(!m_bt->InspectMagnet(source, torrentMeta, error))
+            return CreateResult::Invalid;
+        hasMagnetMeta = true;
+        int64_t duplicate = 0;
+        if(!torrentMeta.infoHash.empty()
+           && m_store->FindActiveByInfoHash(std::string(), torrentMeta.infoHash, duplicate)) {
+            error = "该种子已在下载队列中";
+            return CreateResult::Duplicate;
+        }
+    }
+
+    // 目标位置：白名单 + 写权限 + 路径安全
+    const std::string destRootKey = Trim(request.destRoot);
+    const std::vector<DownloadRoot> roots = Roots(user);
+    const DownloadRoot* root = nullptr;
+    for(const auto& item : roots) {
+        if(item.key == destRootKey) {
+            root = &item;
+            break;
+        }
+    }
+    if(root == nullptr) {
+        error = "目标位置不在白名单内";
+        return CreateResult::Forbidden;
+    }
+    if(!root->writable) {
+        error = "目标位置不可写";
+        return CreateResult::Forbidden;
+    }
+    fs::path target;
+    if(!ResolveRelative(*root, request.destPath, target, error))
+        return CreateResult::Invalid;
+
+    // ---- BT：先落临时种子并解析（校验/去重），再入库 ----
+    const fs::path dataDir(m_settings.dataDir);
+    if(kind == "bt" && !torrent.empty()) {
+        const std::string binary = DecodeBase64(torrent);
+        if(binary.empty()) {
+            error = "种子数据不是有效的 base64";
+            return CreateResult::Invalid;
+        }
+        if(static_cast<int64_t>(binary.size()) > m_settings.maxTorrentBytes) {
+            error = "种子文件超过大小限制";
+            return CreateResult::Invalid;
+        }
+        std::error_code ec;
+        const fs::path torrentDir = dataDir / "torrents";
+        fs::create_directories(torrentDir, ec);
+        if(ec) {
+            error = "创建种子目录失败: " + ec.message();
+            return CreateResult::Error;
+        }
+        tempTorrent = (torrentDir
+                       / (".upload-" + std::to_string(Now()) + "-"
+                          + std::to_string(g_tempTorrentSeq.fetch_add(1)) + ".torrent"))
+                          .string();
+        {
+            std::ofstream out(tempTorrent, std::ios::binary | std::ios::trunc);
+            out.write(binary.data(), static_cast<std::streamsize>(binary.size()));
+            if(!out) {
+                error = "写入种子文件失败";
+                fs::remove(tempTorrent, ec);
+                return CreateResult::Error;
+            }
+        }
+        if(!m_bt->InspectTorrent(tempTorrent, torrentMeta, error)) {
+            fs::remove(tempTorrent, ec);
+            return CreateResult::Invalid;
+        }
+        int64_t duplicate = 0;
+        if(m_store->FindActiveByInfoHash(std::string(), torrentMeta.infoHash, duplicate)) {
+            fs::remove(tempTorrent, ec);
+            error = "该种子已在下载队列中";
+            return CreateResult::Duplicate;
+        }
+        hasTorrentMeta = true;
+    }
+
+    // 配额 / 磁盘余量预检
+    if(m_auth != nullptr && root->key == "@private") {
+        std::string quotaError;
+        if(!m_auth->CheckUserQuota(user.name, 0, quotaError)) {
+            error = quotaError;
+            return CreateResult::Quota;
+        }
+    }
+    if(m_storage != nullptr) {
+        std::string quotaError;
+        if(!m_storage->CheckWriteAllowed(target.string(), 0, quotaError)) {
+            error = quotaError;
+            return CreateResult::Quota;
+        }
+    }
+
+    const bool hasBtMeta = hasTorrentMeta || hasMagnetMeta;
+    const std::string btName = hasBtMeta ? torrentMeta.name : std::string();
+    DownloadTask task;
+    task.owner = user.name;
+    task.kind = kind;
+    task.source = source;
+    task.destRoot = root->key;
+    task.destPath = NormalizeRel(request.destPath);
+    task.status = request.paused ? DownloadStatus::Paused : DownloadStatus::Queued;
+    task.name = SanitizeName(
+        kind == "http" ? NameFromUrl(source)
+                       : (btName.empty() ? "download" : btName),
+        0);
+    task.infoHash = hasBtMeta ? torrentMeta.infoHash : std::string();
+    task.totalBytes = hasTorrentMeta ? torrentMeta.totalBytes : 0;
+    task.optionsJson = BuildOptionsJson(
+        request, request.seedAfterComplete || m_settings.seedAfterComplete);
+    task.etaSeconds = -1;
+    task.createdAt = Now();
+    task.updatedAt = task.createdAt;
+
+    id = m_store->Insert(task, error);
+    if(id <= 0) {
+        id = 0;
+        if(!tempTorrent.empty()) {
+            std::error_code ec;
+            fs::remove(tempTorrent, ec);
+        }
+        return CreateResult::Error;
+    }
+
+    task.id = id;
+    task.name = SanitizeName(
+        kind == "http" ? NameFromUrl(source)
+                       : (btName.empty() ? "download" : btName),
+        id);
+    task.stagingPath = StagingDir(root->path, id).string();
+    task.resumePath = (dataDir / "resume" / (std::to_string(id) + ".fastresume")).string();
+    if(kind == "bt" && !torrent.empty())
+        task.torrentPath = (dataDir / "torrents" / (std::to_string(id) + ".torrent")).string();
+    if(!m_store->UpdatePaths(id, task.stagingPath, task.torrentPath, task.resumePath)
+       || !m_store->UpdateMetadata(id, task.infoHash, task.name, task.totalBytes)) {
+        m_store->Remove(id);
+        id = 0;
+        error = "写入下载任务失败";
+        if(!tempTorrent.empty()) {
+            std::error_code ec;
+            fs::remove(tempTorrent, ec);
+        }
+        return CreateResult::Error;
+    }
+    if(!tempTorrent.empty()) {
+        std::error_code ec;
+        fs::rename(tempTorrent, task.torrentPath, ec);
+        if(ec) {
+            m_store->Remove(id);
+            id = 0;
+            error = "保存种子文件失败: " + ec.message();
+            fs::remove(tempTorrent, ec);
+            return CreateResult::Error;
+        }
+    }
+
+    LINAS_INFO("离线下载任务已创建: id=%lld owner=%s kind=%s dest=%s/%s",
+               static_cast<long long>(id), user.name.c_str(), kind.c_str(),
+               task.destRoot.c_str(), task.destPath.c_str());
+    return CreateResult::Ok;
+}
+
+/*==================== 调度（D2） ====================*/
+
+bool CDownloadManager::HasAccess(const User& user, const DownloadTask& task) const {
+    return user.role == "admin" || task.owner == user.name;
+}
+
+CBtEngine::Config CDownloadManager::BtConfig() const {
+    CBtEngine::Config config;
+    config.listenPort = m_settings.listenPort;
+    config.listenPortMax = m_settings.listenPortMax;
+    config.dht = m_settings.dht;
+    config.pex = m_settings.pex;
+    config.lsd = m_settings.lsd;
+    config.upnp = m_settings.upnp;
+    config.natpmp = m_settings.natpmp;
+    config.encryption = m_settings.encryption;
+    config.downloadLimit = m_settings.downloadLimit;
+    config.uploadLimit = m_settings.uploadLimit;
+    config.altDownloadLimit = m_settings.altDownloadLimit;
+    config.altUploadLimit = m_settings.altUploadLimit;
+    config.altSpeedEnabled = m_settings.altSpeedEnabled;
+    config.dataDir = m_settings.dataDir;
+    return config;
+}
+
+CBtEngine::TorrentParams CDownloadManager::BtParamsOf(const DownloadTask& task) const {
+    CBtEngine::TorrentParams params;
+    params.id = task.id;
+    params.infoHash = task.infoHash;
+    params.torrentPath = task.torrentPath;
+    params.resumePath = task.resumePath;
+    params.savePath = task.stagingPath;
+    params.name = task.name;
+    params.sequential = OptionBool(task.optionsJson, "sequential",
+                                   m_settings.defaultSequential);
+    params.paused = task.status == DownloadStatus::Paused;
+    params.seedAfterComplete = OptionBool(task.optionsJson, "seedAfterComplete",
+                                         m_settings.seedAfterComplete);
+    params.seedRatioLimit = m_settings.seedRatioLimit;
+    params.seedTimeLimit = m_settings.seedTimeLimit;
+    params.downloadLimit =
+        static_cast<int64_t>(JsonNumber(task.optionsJson, "downloadLimit", 0));
+    params.uploadLimit =
+        static_cast<int64_t>(JsonNumber(task.optionsJson, "uploadLimit", 0));
+    if(!task.files.empty()) {
+        for(const auto& file : task.files) {
+            if(file.selected)
+                params.selectedFiles.push_back(file.fileIndex);
+        }
+        if(params.selectedFiles.size() == task.files.size())
+            params.selectedFiles.clear();      // 全选 = 空（引擎默认全部）
+    }
+    if(StartsWithNoCase(task.source, "magnet:?"))
+        params.magnet = task.source;
+    return params;
+}
+
+bool CDownloadManager::ResolveRootPath(const std::string& rootKey, fs::path& root,
+                                       std::string& error) const {
+    error.clear();
+    const std::string filesRoot = CConfig::Get("Files", "root", "./files");
+    if(rootKey == "@private") {
+        // 私人空间依赖任务所有者，由 EnsureDestDir 单独拼接
+        error = "私人空间路径需要任务所有者";
+        return false;
+    }
+    if(rootKey == "@public") {
+        root = fs::path(filesRoot);
+        return true;
+    }
+    if(StartsWithNoCase(rootKey, "share:")) {
+        if(m_shares == nullptr) {
+            error = "共享模块未加载";
+            return false;
+        }
+        const std::string name = Trim(rootKey.substr(6));
+        const ShareDef* share = name.empty() ? nullptr : m_shares->FindShare(name);
+        if(share == nullptr) {
+            error = "共享不存在：" + name;
+            return false;
+        }
+        root = fs::path(share->path);
+        return true;
+    }
+    error = "未知目标位置";
+    return false;
+}
+
+bool CDownloadManager::EnsureDestDir(const DownloadTask& task, fs::path& dir,
+                                     std::string& error) const {
+    fs::path rootPath;
+    if(task.destRoot == "@private") {
+        if(!IsSafeUserName(task.owner)) {
+            error = "任务所有者名称非法";
+            return false;
+        }
+        rootPath = fs::path(CConfig::Get("Files", "root", "./files")) / ".users" / task.owner;
+    } else if(!ResolveRootPath(task.destRoot, rootPath, error)) {
+        return false;
+    }
+    DownloadRoot root;
+    root.key = task.destRoot;
+    root.path = rootPath.string();
+    root.writable = true;
+    fs::path target;
+    if(!ResolveRelative(root, task.destPath, target, error))
+        return false;
+    std::error_code ec;
+    fs::create_directories(target, ec);
+    if(ec) {
+        error = "创建目标目录失败: " + ec.message();
+        return false;
+    }
+    dir = target;
+    return true;
+}
+
+void CDownloadManager::Tick() {
+    if(!m_store || !m_settings.enabled)
+        return;
+    if(!m_engineReady && !m_btAvailable)
+        return;
+
+    if(m_btAvailable)
+        RefreshBt();
+
+    const int64_t nowMs = NowMs();
+    std::vector<DownloadTask> active;
+    for(auto it = m_runtime.begin(); it != m_runtime.end();) {
+        const int64_t id = it->first;
+        DownloadTask task;
+        if(!m_store->Get(id, task) || task.Terminal()) {
+            it = m_runtime.erase(it);
+            continue;
+        }
+        Runtime& rt = it->second;
+        const int64_t elapsed = nowMs - rt.lastSample;
+        if(elapsed >= 500) {
+            rt.rate = elapsed > 0
+                          ? static_cast<int64_t>((rt.downloaded - rt.lastBytes) * 1000 / elapsed)
+                          : 0;
+            rt.lastBytes = static_cast<int64_t>(rt.downloaded);
+            rt.lastSample = nowMs;
+        }
+        task.downloadedBytes = static_cast<int64_t>(rt.downloaded);
+        if(rt.total > 0)
+            task.totalBytes = static_cast<int64_t>(rt.total);
+        task.downloadRate = rt.rate;
+        if(rt.fromBt) {
+            task.uploadedBytes = static_cast<int64_t>(rt.uploaded);
+            task.uploadRate = rt.uploadRate;
+            task.ratio = rt.ratio;
+        } else {
+            task.uploadRate = 0;
+        }
+        task.progress = task.totalBytes > 0
+                            ? static_cast<int>(std::min<uint64_t>(
+                                  1000, rt.downloaded * 1000 / static_cast<uint64_t>(task.totalBytes)))
+                            : 0;
+        task.etaSeconds = (rt.rate > 0 && task.totalBytes > task.downloadedBytes)
+                              ? (task.totalBytes - task.downloadedBytes) / rt.rate
+                              : -1;
+        if(nowMs - rt.lastPersist >= 5000) {
+            if(m_store->UpdateRuntime(task))
+                rt.lastPersist = nowMs;
+        }
+        active.push_back(task);
+        ++it;
+    }
+
+    if(!active.empty()) {
+        cJSON* arr = cJSON_CreateArray();
+        for(const auto& task : active) {
+            cJSON* item = cJSON_CreateObject();
+            cJSON_AddNumberToObject(item, "id", static_cast<double>(task.id));
+            cJSON_AddStringToObject(item, "status", DownloadStatusName(task.status));
+            cJSON_AddNumberToObject(item, "progress", task.progress);
+            cJSON_AddNumberToObject(item, "totalBytes", static_cast<double>(task.totalBytes));
+            cJSON_AddNumberToObject(item, "downloadedBytes",
+                                    static_cast<double>(task.downloadedBytes));
+            cJSON_AddNumberToObject(item, "downloadRate",
+                                    static_cast<double>(task.downloadRate));
+            cJSON_AddNumberToObject(item, "uploadRate",
+                                    static_cast<double>(task.uploadRate));
+            cJSON_AddNumberToObject(item, "etaSeconds", static_cast<double>(task.etaSeconds));
+            cJSON_AddItemToArray(arr, item);
+        }
+        char* text = cJSON_PrintUnformatted(arr);
+        if(text != nullptr) {
+            CEventBus::Instance().Publish("download.task", text);
+            cJSON_free(text);
+        }
+        cJSON_Delete(arr);
+    }
+
+    StartQueued();
+}
+
+void CDownloadManager::StartQueued() {
+    int active = 0;
+    if(!m_store->CountActive(std::string(), active))
+        return;
+    if(m_settings.maxActive > 0 && active >= m_settings.maxActive)
+        return;
+
+    std::vector<DownloadTask> queued;
+    if(!m_store->ListByStatus("queued", queued))
+        return;
+    // List 按 id 倒序；派发从最老的任务开始（FIFO）
+    for(auto it = queued.rbegin(); it != queued.rend(); ++it) {
+        if(m_settings.maxActive > 0 && active >= m_settings.maxActive)
+            break;
+        const DownloadTask& task = *it;
+        int ownerActive = 0;
+        m_store->CountActive(task.owner, ownerActive);
+        if(m_settings.maxActivePerUser > 0
+           && ownerActive >= m_settings.maxActivePerUser)
+            continue;
+        std::string error;
+        if(!StartTask(task, error)) {
+            FailTask(task.id, error.empty() ? "启动下载失败" : error, true);
+            continue;
+        }
+        ++active;
+    }
+}
+
+bool CDownloadManager::StartTask(const DownloadTask& task, std::string& error) {
+    error.clear();
+    if(task.stagingPath.empty()) {
+        error = "任务缺少暂存目录";
+        return false;
+    }
+    if(task.kind == "bt") {
+        if(!m_btAvailable || !m_bt) {
+            error = "BT 引擎未启用";
+            return false;
+        }
+        if(task.source.empty() && task.torrentPath.empty()) {
+            error = "种子来源为空";
+            return false;
+        }
+        std::error_code ec;
+        fs::create_directories(task.stagingPath, ec);
+        if(ec) {
+            error = "创建暂存目录失败: " + ec.message();
+            return false;
+        }
+        if(!m_bt->Add(BtParamsOf(task), error))
+            return false;
+        // 磁力/无元数据的种子先进入 fetching_metadata；.torrent 直接 downloading
+        const DownloadStatus next = task.totalBytes > 0 ? DownloadStatus::Downloading
+                                                        : DownloadStatus::FetchingMetadata;
+        if(!m_store->UpdateStatus(task.id, next, error))
+            return false;
+        m_store->SetError(task.id, "");
+        Runtime rt;
+        rt.lastSample = NowMs();
+        rt.lastPersist = rt.lastSample;
+        rt.lastResume = rt.lastSample;
+        rt.fromBt = true;
+        m_runtime[task.id] = rt;
+        return true;
+    }
+    if(task.kind != "http") {
+        error = "未知的下载类型";
+        return false;
+    }
+    std::error_code ec;
+    fs::create_directories(task.stagingPath, ec);
+    if(ec) {
+        error = "创建暂存目录失败: " + ec.message();
+        return false;
+    }
+
+    const std::string part = PartPathOf(task);
+    if(task.totalBytes > 0 && fs::exists(part, ec) && !ec
+       && fs::file_size(part, ec) == static_cast<uint64_t>(task.totalBytes)) {
+        // 上次已下完但没来得及落位：直接完成移动
+        if(!m_store->UpdateStatus(task.id, DownloadStatus::Moving, error))
+            return false;
+        DownloadTask moving = task;
+        moving.status = DownloadStatus::Moving;
+        FinalizeTask(moving);
+        return true;
+    }
+
+    if(!m_store->UpdateStatus(task.id, DownloadStatus::Downloading, error))
+        return false;
+    m_store->SetError(task.id, "");
+
+    if(!m_http->Start(task.id, task.source, part, error))
+        return false;
+    if(error.empty()) {
+        Runtime rt;
+        rt.lastSample = NowMs();
+        rt.lastPersist = rt.lastSample;
+        if(fs::exists(part, ec) && !ec)
+            rt.downloaded = fs::file_size(part, ec);
+        rt.lastBytes = static_cast<int64_t>(rt.downloaded);
+        rt.total = static_cast<uint64_t>(task.totalBytes > 0 ? task.totalBytes : 0);
+        m_runtime[task.id] = rt;
+    }
+    return true;
+}
+
+void CDownloadManager::RefreshBt() {
+    if(!m_bt || !m_btAvailable)
+        return;
+    const int64_t nowMs = NowMs();
+    const auto snapshots = m_bt->Snapshots();
+    for(const auto& snap : snapshots) {
+        DownloadTask task;
+        if(!m_store->Get(snap.id, task) || task.kind != "bt")
+            continue;
+        if(task.Terminal()) {
+            m_bt->Remove(snap.id, false);
+            m_runtime.erase(snap.id);
+            continue;
+        }
+        auto runtimeIt = m_runtime.find(snap.id);
+        if(runtimeIt != m_runtime.end() && runtimeIt->second.finalizing)
+            continue;
+
+        if(!snap.error.empty()) {
+            if(m_bt)
+                m_bt->Remove(snap.id, false);
+            FailTask(snap.id, snap.error, true);
+            continue;
+        }
+
+        if(snap.hasMetadata) {
+            const std::string name = SanitizeName(snap.name, task.id);
+            if(task.infoHash != snap.infoHash || task.name != name
+               || task.totalBytes != snap.totalBytes || task.files.empty()) {
+                std::string error;
+                if(!ApplyBtMetadata(task, snap, error)) {
+                    if(m_bt)
+                        m_bt->Remove(snap.id, false);
+                    FailTask(snap.id, error.empty() ? "BT 元数据处理失败" : error, true);
+                    continue;
+                }
+            }
+            if(task.status == DownloadStatus::Queued
+               || task.status == DownloadStatus::FetchingMetadata) {
+                std::string error;
+                if(m_store->UpdateStatus(task.id, DownloadStatus::Downloading, error))
+                    task.status = DownloadStatus::Downloading;
+                else
+                    LINAS_WARN("离线下载：BT 任务 %lld 置下载状态失败：%s",
+                               static_cast<long long>(task.id), error.c_str());
+            }
+        }
+
+        Runtime& rt = m_runtime[snap.id];
+        if(rt.lastSample == 0) {
+            rt.lastSample = nowMs;
+            rt.lastBytes = static_cast<int64_t>(snap.downloadedBytes);
+            rt.lastPersist = nowMs;
+            rt.lastResume = nowMs;
+        }
+        rt.fromBt = true;
+        rt.downloaded = static_cast<uint64_t>(snap.downloadedBytes);
+        rt.total = static_cast<uint64_t>(snap.totalBytes);
+        rt.uploaded = static_cast<uint64_t>(snap.uploadedBytes);
+        rt.ratio = snap.ratio;
+        rt.uploadRate = snap.uploadRate;
+
+        if(nowMs - rt.lastResume >= 60000) {
+            m_bt->SaveResume(snap.id);
+            rt.lastResume = nowMs;
+        }
+
+        if(snap.finished && task.status == DownloadStatus::Downloading) {
+            const bool seedAfter = OptionBool(task.optionsJson, "seedAfterComplete",
+                                              m_settings.seedAfterComplete);
+            if(!seedAfter) {
+                FinalizeBtTask(snap.id);
+            } else if(snap.seedDone) {
+                FinalizeBtTask(snap.id);
+            } else {
+                // 继续做种：状态标记 done（暂存仍保留），等分享率/时间达标再落位
+                std::string error;
+                if(m_store->UpdateStatus(snap.id, DownloadStatus::Moving, error)
+                   && m_store->UpdateStatus(snap.id, DownloadStatus::Done, error)) {
+                    task.status = DownloadStatus::Done;
+                    LINAS_INFO("离线下载：任务 %lld 开始做种（分享率 %.2f）",
+                               static_cast<long long>(snap.id), snap.ratio / 1000.0);
+                } else {
+                    LINAS_WARN("离线下载：任务 %lld 做种状态更新失败：%s",
+                               static_cast<long long>(snap.id), error.c_str());
+                }
+            }
+        } else if(snap.finished && task.status == DownloadStatus::Done
+                  && snap.seedDone) {
+            FinalizeBtTask(snap.id);
+        }
+    }
+}
+
+bool CDownloadManager::ApplyBtMetadata(DownloadTask& task,
+                                       const CBtEngine::TorrentSnapshot& snapshot,
+                                       std::string& error) {
+    error.clear();
+    const std::string name = SanitizeName(snapshot.name, task.id);
+    int64_t duplicate = 0;
+    if(m_store->FindActiveByInfoHash(std::string(), snapshot.infoHash, duplicate)
+       && duplicate != task.id) {
+        error = "该种子已在下载队列中";
+        return false;
+    }
+
+    std::vector<DownloadFileEntry> files;
+    files.reserve(snapshot.files.size());
+    for(const auto& file : snapshot.files) {
+        DownloadFileEntry entry;
+        entry.fileIndex = file.index;
+        entry.path = file.path;
+        entry.size = file.size;
+        entry.downloaded = file.downloaded;
+        entry.selected = file.selected;
+        files.push_back(entry);
+    }
+
+    // 配额 / 磁盘余量：拿到种子总大小后再查一次
+    fs::path targetDir;
+    if(!EnsureDestDir(task, targetDir, error))
+        return false;
+    if(task.destRoot == "@private" && m_auth != nullptr
+       && !m_auth->CheckUserQuota(task.owner, snapshot.totalBytes, error)) {
+        return false;
+    }
+    if(m_storage != nullptr
+       && !m_storage->CheckWriteAllowed(targetDir.string(), snapshot.totalBytes, error)) {
+        return false;
+    }
+
+    if(!m_store->UpdateMetadata(task.id, snapshot.infoHash, name, snapshot.totalBytes)) {
+        error = "保存种子元数据失败";
+        return false;
+    }
+    if(!files.empty() && !m_store->ReplaceFiles(task.id, files)) {
+        error = "保存种子文件列表失败";
+        return false;
+    }
+
+    task.infoHash = snapshot.infoHash;
+    task.name = name;
+    task.totalBytes = snapshot.totalBytes;
+    task.files = files;
+    LINAS_INFO("离线下载：BT 元数据就绪 id=%lld name=%s files=%zu total=%lld",
+               static_cast<long long>(task.id), name.c_str(), files.size(),
+               static_cast<long long>(snapshot.totalBytes));
+    return true;
+}
+
+void CDownloadManager::FinalizeBtTask(int64_t id) {
+    DownloadTask task;
+    if(!m_store->Get(id, task))
+        return;
+    if(task.kind != "bt")
+        return;
+
+    auto& rt = m_runtime[id];
+    if(rt.finalizing)
+        return;
+    rt.finalizing = true;
+
+    std::string error;
+    if(m_bt) {
+        if(!m_bt->PauseAndWait(id, error)) {
+            m_runtime.erase(id);
+            FailTask(id, error, true);
+            return;
+        }
+        m_bt->Remove(id, false);
+    }
+
+    const fs::path staging(task.stagingPath);
+    std::error_code ec;
+    if(!fs::exists(staging, ec) || !fs::is_directory(staging, ec)) {
+        m_runtime.erase(id);
+        FailTask(id, "暂存目录缺失，无法完成移动", true);
+        return;
+    }
+
+    std::vector<fs::path> children;
+    for(fs::directory_iterator it(staging, ec), end; it != end; it.increment(ec)) {
+        if(ec)
+            break;
+        children.push_back(it->path());
+    }
+    if(ec || children.empty()) {
+        m_runtime.erase(id);
+        FailTask(id, "暂存目录为空，无法完成移动", true);
+        return;
+    }
+
+    ec.clear();
+    const uint64_t size = TreeSize(staging, ec);
+    if(ec || size == 0) {
+        m_runtime.erase(id);
+        FailTask(id, "暂存文件不可读或为空", true);
+        return;
+    }
+
+    fs::path dir;
+    if(!EnsureDestDir(task, dir, error)) {
+        m_runtime.erase(id);
+        FailTask(id, error, true);
+        return;
+    }
+    if(task.destRoot == "@private" && m_auth != nullptr
+       && !m_auth->CheckUserQuota(task.owner, static_cast<int64_t>(size), error)) {
+        m_runtime.erase(id);
+        FailTask(id, error, true);
+        return;
+    }
+    if(m_storage != nullptr
+       && !m_storage->CheckWriteAllowed(dir.string(), static_cast<int64_t>(size), error)) {
+        m_runtime.erase(id);
+        FailTask(id, error, true);
+        return;
+    }
+    const fs::space_info space = fs::space(dir, ec);
+    if(!ec && space.available < size) {
+        m_runtime.erase(id);
+        FailTask(id, "目标磁盘空间不足", true);
+        return;
+    }
+
+    if(task.status != DownloadStatus::Done) {
+        if(!m_store->UpdateStatus(id, DownloadStatus::Moving, error)) {
+            m_runtime.erase(id);
+            FailTask(id, error.empty() ? "无法进入移动状态" : error, true);
+            return;
+        }
+    }
+
+    const fs::path desired = dir / SanitizeName(task.name, id);
+    const fs::path final = UniqueTarget(desired);
+    bool moved = false;
+    if(children.size() == 1) {
+        moved = MovePath(children.front(), final, error);
+    } else {
+        ec.clear();
+        fs::create_directories(final, ec);
+        if(ec) {
+            error = "创建目标目录失败: " + ec.message();
+        } else {
+            moved = true;
+            for(const auto& child : children) {
+                if(!MovePath(child, final / child.filename(), error)) {
+                    moved = false;
+                    break;
+                }
+            }
+        }
+    }
+    if(!moved) {
+        m_runtime.erase(id);
+        FailTask(id, error.empty() ? "移动到目标位置失败" : error, true);
+        return;
+    }
+
+    m_store->UpdateFinalPath(id, final.string());
+    DownloadTask done = task;
+    done.status = DownloadStatus::Done;
+    done.finalPath = final.string();
+    done.totalBytes = static_cast<int64_t>(size);
+    done.downloadedBytes = static_cast<int64_t>(size);
+    done.progress = 1000;
+    done.downloadRate = 0;
+    done.uploadRate = 0;
+    done.etaSeconds = 0;
+    m_store->UpdateRuntime(done);
+    if(!m_store->UpdateStatus(id, DownloadStatus::Done, error)) {
+        LINAS_WARN("下载任务 %lld 状态更新失败：%s", static_cast<long long>(id),
+                   error.c_str());
+    }
+    m_runtime.erase(id);
+    CleanupStaging(task);
+    PublishDone(done, final.string());
+    LINAS_INFO("离线下载完成（BT）: id=%lld %s", static_cast<long long>(id),
+               final.c_str());
+}
+
+void CDownloadManager::OnHttpProgress(int64_t id, uint64_t downloaded, uint64_t total) {
+    auto it = m_runtime.find(id);
+    if(it == m_runtime.end())
+        return;
+    it->second.downloaded = downloaded;
+    if(total > 0)
+        it->second.total = total;
+}
+
+void CDownloadManager::OnHttpFinished(int64_t id, const std::string& error) {
+    if(!error.empty()) {
+        FailTask(id, error, true);
+        return;
+    }
+    DownloadTask task;
+    if(!m_store->Get(id, task))
+        return;
+    std::string moveError;
+    if(!m_store->UpdateStatus(id, DownloadStatus::Moving, moveError)) {
+        FailTask(id, moveError, false);
+        return;
+    }
+    task.status = DownloadStatus::Moving;
+    FinalizeTask(task);
+}
+
+void CDownloadManager::FinalizeTask(const DownloadTask& task) {
+    const int64_t id = task.id;
+    const std::string part = PartPathOf(task);
+    std::error_code ec;
+    if(!fs::exists(part, ec)) {
+        FailTask(id, "暂存文件缺失，无法完成移动", true);
+        return;
+    }
+    const uint64_t size = fs::file_size(part, ec);
+    if(ec || size == 0) {
+        FailTask(id, "暂存文件为空或不可读", true);
+        return;
+    }
+
+    fs::path dir;
+    std::string error;
+    if(!EnsureDestDir(task, dir, error)) {
+        FailTask(id, error, true);
+        return;
+    }
+    if(m_auth != nullptr && task.destRoot == "@private") {
+        if(!m_auth->CheckUserQuota(task.owner, size, error)) {
+            FailTask(id, error, true);
+            return;
+        }
+    }
+    if(m_storage != nullptr
+       && !m_storage->CheckWriteAllowed(dir.string(), size, error)) {
+        FailTask(id, error, true);
+        return;
+    }
+    const fs::space_info space = fs::space(dir, ec);
+    if(!ec && space.available < size) {
+        FailTask(id, "目标磁盘空间不足", true);
+        return;
+    }
+
+    const fs::path final = UniqueTarget(dir / SanitizeName(task.name, id));
+    fs::rename(part, final, ec);
+    if(ec) {
+        // 跨文件系统：复制后删除源
+        std::error_code copyEc;
+        fs::copy_file(part, final, fs::copy_options::none, copyEc);
+        if(copyEc) {
+            FailTask(id, "移动到目标位置失败: " + copyEc.message(), true);
+            return;
+        }
+        fs::remove(part, copyEc);
+    }
+
+    m_store->UpdateFinalPath(id, final.string());
+    DownloadTask done = task;
+    done.status = DownloadStatus::Done;
+    done.finalPath = final.string();
+    done.totalBytes = static_cast<int64_t>(size);
+    done.downloadedBytes = static_cast<int64_t>(size);
+    done.progress = 1000;
+    done.downloadRate = 0;
+    done.uploadRate = 0;
+    done.etaSeconds = 0;
+    m_store->UpdateRuntime(done);
+    if(!m_store->UpdateStatus(id, DownloadStatus::Done, error))
+        LINAS_WARN("下载任务 %lld 状态更新失败：%s", static_cast<long long>(id),
+                   error.c_str());
+    m_runtime.erase(id);
+    CleanupStaging(task);
+    PublishDone(done, final.string());
+    LINAS_INFO("离线下载完成: id=%lld %s", static_cast<long long>(id), final.c_str());
+}
+
+void CDownloadManager::FailTask(int64_t id, const std::string& error, bool terminal) {
+    m_runtime.erase(id);
+    if(!m_store)
+        return;
+    m_store->SetError(id, error);
+    DownloadTask task;
+    if(m_store->Get(id, task) && terminal && !task.Terminal()) {
+        std::string ignored;
+        if(!m_store->UpdateStatus(id, DownloadStatus::Failed, ignored))
+            LINAS_WARN("下载任务 %lld 置失败状态失败：%s", static_cast<long long>(id),
+                       ignored.c_str());
+    }
+    PublishError(id, error);
+    LINAS_WARN("离线下载失败: id=%lld %s", static_cast<long long>(id), error.c_str());
+}
+
+void CDownloadManager::CleanupStaging(const DownloadTask& task) {
+    std::error_code ec;
+    if(!task.resumePath.empty())
+        fs::remove(task.resumePath, ec);
+    if(!task.torrentPath.empty())
+        fs::remove(task.torrentPath, ec);
+    if(task.stagingPath.empty())
+        return;
+    const fs::path staging(task.stagingPath);
+    // 只清理内部暂存目录（<根>/.linas-downloads/<id>），避免误删用户数据
+    if(staging.parent_path().filename().string() != ".linas-downloads")
+        return;
+    fs::remove_all(staging, ec);
+}
+
+CDownloadManager::TaskAction CDownloadManager::PauseTask(const User& user, int64_t id,
+                                                         std::string& error) {
+    DownloadTask task;
+    switch(GetTask(user, id, task, error)) {
+        case TaskAccess::Ok:        break;
+        case TaskAccess::NotFound:  return TaskAction::NotFound;
+        case TaskAccess::Denied:    return TaskAction::Denied;
+        case TaskAccess::Error:     return TaskAction::Error;
+    }
+    if(task.status == DownloadStatus::Paused)
+        return TaskAction::Ok;
+    if(task.status == DownloadStatus::Queued) {
+        return m_store->UpdateStatus(id, DownloadStatus::Paused, error)
+                   ? TaskAction::Ok : TaskAction::Error;
+    }
+    if(task.status == DownloadStatus::Downloading
+       || task.status == DownloadStatus::FetchingMetadata) {
+        if(task.kind == "bt") {
+            if(m_bt) {
+                m_bt->Pause(id);
+                m_bt->SaveResume(id);
+            }
+            auto it = m_runtime.find(id);
+            if(it != m_runtime.end()) {
+                DownloadTask snapshot = task;
+                snapshot.downloadedBytes = static_cast<int64_t>(it->second.downloaded);
+                snapshot.uploadedBytes = static_cast<int64_t>(it->second.uploaded);
+                snapshot.ratio = it->second.ratio;
+                if(it->second.total > 0)
+                    snapshot.totalBytes = static_cast<int64_t>(it->second.total);
+                m_store->UpdateRuntime(snapshot);
+            }
+            return m_store->UpdateStatus(id, DownloadStatus::Paused, error)
+                       ? TaskAction::Ok : TaskAction::Error;
+        }
+        if(m_http)
+            m_http->Stop(id);
+        auto it = m_runtime.find(id);
+        if(it != m_runtime.end()) {
+            DownloadTask snapshot = task;
+            snapshot.downloadedBytes = static_cast<int64_t>(it->second.downloaded);
+            if(it->second.total > 0)
+                snapshot.totalBytes = static_cast<int64_t>(it->second.total);
+            m_store->UpdateRuntime(snapshot);
+            m_runtime.erase(it);
+        }
+        return m_store->UpdateStatus(id, DownloadStatus::Paused, error)
+                   ? TaskAction::Ok : TaskAction::Error;
+    }
+    if(task.status == DownloadStatus::Moving) {
+        error = "任务正在移动文件，无法暂停";
+        return TaskAction::Conflict;
+    }
+    error = "当前状态不可暂停";
+    return TaskAction::Conflict;
+}
+
+CDownloadManager::TaskAction CDownloadManager::ResumeTask(const User& user, int64_t id,
+                                                          std::string& error) {
+    DownloadTask task;
+    switch(GetTask(user, id, task, error)) {
+        case TaskAccess::Ok:        break;
+        case TaskAccess::NotFound:  return TaskAction::NotFound;
+        case TaskAccess::Denied:    return TaskAction::Denied;
+        case TaskAccess::Error:     return TaskAction::Error;
+    }
+    if(task.Active() || task.status == DownloadStatus::Paused) {
+        if(task.status == DownloadStatus::Paused) {
+            m_store->SetError(id, "");
+            return m_store->UpdateStatus(id, DownloadStatus::Queued, error)
+                       ? TaskAction::Ok : TaskAction::Error;
+        }
+        return TaskAction::Ok;           // 已在队列/下载中：幂等
+    }
+    if(task.status == DownloadStatus::Failed) {
+        m_store->SetError(id, "");
+        return m_store->UpdateStatus(id, DownloadStatus::Queued, error)
+                   ? TaskAction::Ok : TaskAction::Error;
+    }
+    error = "已结束的任务不能继续";
+    return TaskAction::Conflict;
+}
+
+CDownloadManager::TaskAction CDownloadManager::CancelTask(const User& user, int64_t id,
+                                                          std::string& error) {
+    DownloadTask task;
+    switch(GetTask(user, id, task, error)) {
+        case TaskAccess::Ok:        break;
+        case TaskAccess::NotFound:  return TaskAction::NotFound;
+        case TaskAccess::Denied:    return TaskAction::Denied;
+        case TaskAccess::Error:     return TaskAction::Error;
+    }
+    if(task.status == DownloadStatus::Cancelled)
+        return TaskAction::Ok;
+    if(task.status == DownloadStatus::Done) {
+        error = "已完成的下载请直接删除任务";
+        return TaskAction::Conflict;
+    }
+    if(m_http)
+        m_http->Stop(id);
+    if(m_bt)
+        m_bt->Remove(id, false);
+    m_runtime.erase(id);
+    if(!m_store->UpdateStatus(id, DownloadStatus::Cancelled, error))
+        return TaskAction::Error;
+    CleanupStaging(task);
+    DownloadTask snapshot = task;
+    snapshot.status = DownloadStatus::Cancelled;
+    PublishTask(snapshot);
+    return TaskAction::Ok;
+}
+
+CDownloadManager::TaskAction CDownloadManager::RemoveTask(const User& user, int64_t id,
+                                                          bool deleteData,
+                                                          std::string& error) {
+    DownloadTask task;
+    switch(GetTask(user, id, task, error)) {
+        case TaskAccess::Ok:        break;
+        case TaskAccess::NotFound:  return TaskAction::NotFound;
+        case TaskAccess::Denied:    return TaskAction::Denied;
+        case TaskAccess::Error:     return TaskAction::Error;
+    }
+
+    if(m_http)
+        m_http->Stop(id);
+    if(m_bt)
+        m_bt->Remove(id, false);
+    m_runtime.erase(id);
+    CleanupStaging(task);
+
+    if(deleteData && !task.finalPath.empty()) {
+        // 只允许删除目标根内的路径（防止被篡改的 DB 值删到别处）
+        fs::path rootPath;
+        std::string rootError;
+        bool rootOk = false;
+        if(task.destRoot == "@private") {
+            rootOk = IsSafeUserName(task.owner);
+            if(rootOk)
+                rootPath = fs::path(CConfig::Get("Files", "root", "./files"))
+                           / ".users" / task.owner;
+            else
+                rootError = "任务所有者名称非法";
+        } else {
+            rootOk = ResolveRootPath(task.destRoot, rootPath, rootError);
+        }
+        if(rootOk && IsPathWithinRoot(rootPath.string(), task.finalPath)) {
+            std::error_code ec;
+            fs::remove_all(task.finalPath, ec);
+            if(ec)
+                LINAS_WARN("删除下载数据失败 %s: %s", task.finalPath.c_str(),
+                           ec.message().c_str());
+        } else {
+            LINAS_WARN("拒绝删除目标位置之外的数据: %s（%s）", task.finalPath.c_str(),
+                       rootError.c_str());
+        }
+    }
+
+    if(!m_store->Remove(id)) {
+        error = "删除任务记录失败";
+        return TaskAction::Error;
+    }
+    error.clear();
+    return TaskAction::Ok;
+}
+
+CDownloadManager::TaskAction CDownloadManager::SetTaskLimits(const User& user, int64_t id,
+                                                             int64_t downloadLimit,
+                                                             int64_t uploadLimit,
+                                                             std::string& error) {
+    if(downloadLimit < 0 || uploadLimit < 0) {
+        error = "限速不能为负数";
+        return TaskAction::Conflict;
+    }
+    DownloadTask task;
+    switch(GetTask(user, id, task, error)) {
+        case TaskAccess::Ok:        break;
+        case TaskAccess::NotFound:  return TaskAction::NotFound;
+        case TaskAccess::Denied:    return TaskAction::Denied;
+        case TaskAccess::Error:     return TaskAction::Error;
+    }
+    if(!m_store->UpdateOptions(id, WithLimits(task.optionsJson, downloadLimit, uploadLimit))) {
+        error = "保存限速失败";
+        return TaskAction::Error;
+    }
+    // BT 任务立即生效；HTTP 引擎暂未实施客户端限速（仅持久化）。
+    if(task.kind == "bt" && m_bt) {
+        m_bt->SetLimits(id, downloadLimit, uploadLimit);
+        task.optionsJson = WithLimits(task.optionsJson, downloadLimit, uploadLimit);
+        m_bt->Update(BtParamsOf(task));
+    }
+    return TaskAction::Ok;
+}
+
+CDownloadManager::TaskAction CDownloadManager::SetFileSelection(
+    const User& user, int64_t id, const std::vector<int>& selected, std::string& error) {
+    DownloadTask task;
+    switch(GetTask(user, id, task, error)) {
+        case TaskAccess::Ok:        break;
+        case TaskAccess::NotFound:  return TaskAction::NotFound;
+        case TaskAccess::Denied:    return TaskAction::Denied;
+        case TaskAccess::Error:     return TaskAction::Error;
+    }
+    if(task.kind != "bt") {
+        error = "只有 BT 任务支持文件选择";
+        return TaskAction::Conflict;
+    }
+    if(task.status == DownloadStatus::Done || task.status == DownloadStatus::Cancelled) {
+        error = "已结束的任务不能修改文件选择";
+        return TaskAction::Conflict;
+    }
+    if(task.files.empty()) {
+        error = "种子元数据尚未就绪";
+        return TaskAction::Conflict;
+    }
+
+    std::vector<DownloadFileEntry> files = task.files;
+    std::vector<bool> keep(files.size(), false);
+    for(int index : selected) {
+        if(index < 0 || static_cast<size_t>(index) >= files.size()) {
+            error = "文件索引超出范围";
+            return TaskAction::Conflict;
+        }
+        keep[static_cast<size_t>(index)] = true;
+    }
+    bool anySelected = false;
+    for(size_t i = 0; i < files.size(); ++i) {
+        files[i].selected = keep[i];
+        anySelected = anySelected || keep[i];
+    }
+    if(!anySelected) {
+        error = "至少选择一个文件";
+        return TaskAction::Conflict;
+    }
+    if(!m_store->ReplaceFiles(id, files)) {
+        error = "保存文件选择失败";
+        return TaskAction::Error;
+    }
+    task.files = files;
+    m_bt->SetFileSelection(id, selected);
+    m_bt->Update(BtParamsOf(task));
+    return TaskAction::Ok;
+}
+
+bool CDownloadManager::GetTorrentSnapshot(int64_t id,
+                                          CBtEngine::TorrentSnapshot& out) const {
+    return m_bt && m_bt->Snapshot(id, out);
+}
+
+CBtEngine::SessionInfo CDownloadManager::BtSessionInfo() const {
+    return m_bt ? m_bt->Info() : CBtEngine::SessionInfo();
+}
+
+CDownloadManager::TaskAction CDownloadManager::ApplyBtSessionConfig(
+    const User& user, int64_t downloadLimit, int64_t uploadLimit,
+    int64_t altDownloadLimit, int64_t altUploadLimit, bool altSpeedEnabled, bool dht,
+    std::string& error) {
+    if(user.role != "admin") {
+        error = "需要管理员权限";
+        return TaskAction::Denied;
+    }
+    if(downloadLimit < 0 || uploadLimit < 0 || altDownloadLimit < 0
+       || altUploadLimit < 0) {
+        error = "限速不能为负数";
+        return TaskAction::Conflict;
+    }
+    m_settings.downloadLimit = downloadLimit;
+    m_settings.uploadLimit = uploadLimit;
+    m_settings.altDownloadLimit = altDownloadLimit;
+    m_settings.altUploadLimit = altUploadLimit;
+    m_settings.altSpeedEnabled = altSpeedEnabled;
+    m_settings.dht = dht;
+    if(m_bt)
+        m_bt->ApplyConfig(BtConfig());
+    return TaskAction::Ok;
+}
+
+void CDownloadManager::Recover() {
+    if(!m_store)
+        return;
+
+    // moving：上次在移动中断，重新移一次（暂存还在就继续）
+    std::vector<DownloadTask> moving;
+    m_store->ListByStatus("moving", moving);
+    for(auto& task : moving) {
+        LINAS_INFO("离线下载恢复移动: id=%lld kind=%s", static_cast<long long>(task.id),
+                   task.kind.c_str());
+        if(task.kind == "bt") {
+            FinalizeBtTask(task.id);
+            continue;
+        }
+        std::error_code ec;
+        if(!fs::exists(PartPathOf(task), ec)) {
+            FailTask(task.id, "暂存文件缺失，无法恢复移动", true);
+            continue;
+        }
+        FinalizeTask(task);
+    }
+
+    // 其它活动状态：放回队列等待续传/重新加种
+    for(const char* status : {"queued", "fetching_metadata", "downloading", "paused"}) {
+        std::vector<DownloadTask> tasks;
+        m_store->ListByStatus(status, tasks);
+        for(auto& task : tasks) {
+            if(task.kind == "bt" && !m_btAvailable) {
+                FailTask(task.id, "BT 引擎未启用，任务已停止", true);
+                continue;
+            }
+            if(task.status == DownloadStatus::Paused)
+                continue;
+            std::string error;
+            if(m_store->UpdateStatus(task.id, DownloadStatus::Queued, error))
+                LINAS_INFO("离线下载恢复排队: id=%lld（%.1f%%）",
+                           static_cast<long long>(task.id), task.progress / 10.0);
+            else
+                LINAS_WARN("离线下载恢复失败: id=%lld %s",
+                           static_cast<long long>(task.id), error.c_str());
+        }
+    }
+}
+
+void CDownloadManager::PublishTask(const DownloadTask& task) {
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddNumberToObject(root, "id", static_cast<double>(task.id));
+    cJSON_AddStringToObject(root, "status", DownloadStatusName(task.status));
+    cJSON_AddNumberToObject(root, "progress", task.progress);
+    cJSON_AddNumberToObject(root, "totalBytes", static_cast<double>(task.totalBytes));
+    cJSON_AddNumberToObject(root, "downloadedBytes",
+                            static_cast<double>(task.downloadedBytes));
+    char* text = cJSON_PrintUnformatted(root);
+    if(text != nullptr) {
+        CEventBus::Instance().Publish("download.task", text);
+        cJSON_free(text);
+    }
+    cJSON_Delete(root);
+}
+
+void CDownloadManager::PublishDone(const DownloadTask& task, const std::string& finalPath) {
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddNumberToObject(root, "id", static_cast<double>(task.id));
+    cJSON_AddStringToObject(root, "name", task.name.c_str());
+    cJSON_AddStringToObject(root, "destRoot", task.destRoot.c_str());
+    cJSON_AddStringToObject(root, "destPath", task.destPath.c_str());
+    cJSON_AddStringToObject(root, "path", finalPath.c_str());
+    char* text = cJSON_PrintUnformatted(root);
+    if(text != nullptr) {
+        CEventBus::Instance().Publish("download.done", text);
+        cJSON_free(text);
+    }
+    cJSON_Delete(root);
+}
+
+void CDownloadManager::PublishError(int64_t id, const std::string& error) {
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddNumberToObject(root, "id", static_cast<double>(id));
+    cJSON_AddStringToObject(root, "error", error.c_str());
+    char* text = cJSON_PrintUnformatted(root);
+    if(text != nullptr) {
+        CEventBus::Instance().Publish("download.error", text);
+        cJSON_free(text);
+    }
+    cJSON_Delete(root);
+}
+
+LINAS_REGISTER_MODULE("download", CDownloadManager);
+
+} // namespace linas

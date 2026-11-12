@@ -1798,6 +1798,7 @@ void CShareManager::StartSmb() {
         if(!trashName.empty())
             out.hiddenNames.push_back(trashName);   // 回收站：SMB 上不可见/不可读写
         out.hiddenNames.push_back(".users");    // 私有空间：SMB 上不可见
+        out.hiddenNames.push_back(".linas-downloads"); // 离线下载半成品
         out.hiddenPrefixes.push_back(".linas-part-"); // 上传/复制暂存文件
         LINAS_INFO("SMB: %s 挂载共享 %s → %s%s", u.name.c_str(), def->name.c_str(),
                    def->path.c_str(), writable ? "" : "（只读）");
