@@ -2619,6 +2619,7 @@ void CApiServer::HandlePermissions(uvNetPlus::Http::CHttpMsg& msg,
         static const struct { const char* key; const char* label; } features[] = {
             {"video", "影视库"}, {"music", "音乐库"}, {"media", "相册"},
             {"files", "文件"}, {"shares", "共享"}, {"backup", "备份"},
+            {"download", "离线下载"},
         };
         cJSON* root = cJSON_CreateObject();
         cJSON* arr = cJSON_CreateArray();

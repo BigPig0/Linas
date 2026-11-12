@@ -219,6 +219,17 @@ bool CApiServer::ResolveSharePath(const User& user, const std::string& shareName
             return false;
         }
     }
+    // 离线下载半成品（<根>/.linas-downloads）不经文件 API 访问
+    {
+        std::stringstream segments(rel);
+        std::string segment;
+        while(std::getline(segments, segment, '/')) {
+            if(segment == ".linas-downloads") {
+                SendError(response, 403, "forbidden");
+                return false;
+            }
+        }
+    }
     std::error_code ec;
     const fs::path root = fs::weakly_canonical(fs::path(share.path), ec);
     if(ec) {
@@ -293,6 +304,8 @@ void CApiServer::HandleFiles(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
                 continue;                              // 隐藏回收站目录
             if(share.name == "@files" && entryName == ".users")
                 continue;                              // 私人空间入口不出现在公共空间
+            if(entryName == ".linas-downloads")
+                continue;                              // 离线下载半成品不可见
             cJSON* item = cJSON_CreateObject();
             const std::string name = entryName;
             cJSON_AddStringToObject(item, "name", name.c_str());

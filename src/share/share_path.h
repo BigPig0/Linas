@@ -64,15 +64,15 @@ inline bool IsTrashVPath(const std::string& vpath) {
 }
 
 /**
- * 虚拟路径是否包含内部临时文件分量（`.linas-part-*`）。
- * 上传/复制的暂存文件只供协议内部使用，列表与直接访问都应隐藏。
+ * 虚拟路径是否包含内部临时文件分量（`.linas-part-*`、`.linas-downloads`）。
+ * 上传/复制的暂存文件与离线下载半成品只供协议内部使用，列表与直接访问都应隐藏。
  */
 inline bool IsInternalVPath(const std::string& vpath) {
     const std::string normalized = NormalizeVPath("/", vpath);
     std::stringstream ss(normalized);
     std::string seg;
     while(std::getline(ss, seg, '/')) {
-        if(seg.rfind(".linas-part-", 0) == 0)
+        if(seg.rfind(".linas-part-", 0) == 0 || seg == ".linas-downloads")
             return true;
     }
     return false;

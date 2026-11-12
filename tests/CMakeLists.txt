@@ -7,7 +7,8 @@ add_executable(linas_test_runner
     test_media.cpp
     test_backup.cpp
     test_video.cpp
-    test_mount.cpp)
+    test_mount.cpp
+    test_download.cpp)
 
 target_include_directories(linas_test_runner PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(linas_test_runner PRIVATE
@@ -27,10 +28,28 @@ target_link_libraries(linas_test_runner PRIVATE
     linas_backup
     linas_share
     linas_mount
+    linas_download
     linas_webapi)
 
 add_test(NAME linas_unit COMMAND linas_test_runner)
 set_tests_properties(linas_unit PROPERTIES TIMEOUT 300)
+
+# ---- 离线下载 e2e 的本地做种器（仅测试用，BT 未启用时不构建）----
+if(LINAS_HAS_BT)
+    add_executable(linas-bt-seed bt_seed.cpp)
+    target_include_directories(linas-bt-seed PRIVATE ${LINAS_TORRENT_INC})
+    target_compile_options(linas-bt-seed PRIVATE
+        -DTORRENT_LINKING_SHARED
+        -DBOOST_ASIO_ENABLE_CANCELIO
+        -DBOOST_ASIO_NO_DEPRECATED
+        -DTORRENT_NO_DEPRECATE
+        -DTORRENT_USE_OPENSSL
+        -DTORRENT_USE_LIBCRYPTO
+        -DTORRENT_SSL_PEERS
+        -DOPENSSL_NO_SSL2
+        -DBOOST_ALL_NO_LIB)
+    target_link_libraries(linas-bt-seed PRIVATE ${LINAS_TORRENT_LIB})
+endif()
 
 # ---- 端到端冒烟：真实进程 + 真实 HTTP/FTP/SMB 客户端 ----
 find_package(Python3 COMPONENTS Interpreter)
@@ -49,4 +68,11 @@ if(Python3_FOUND AND LINAS_BUILD_APPS)
                 --conf ${CMAKE_SOURCE_DIR}/conf/linas.conf
                 --www ${CMAKE_SOURCE_DIR}/www)
     set_tests_properties(linas_notify PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
+
+    add_test(NAME linas_download
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/e2e/download.py
+                --web $<TARGET_FILE:linas-web>
+                --conf ${CMAKE_SOURCE_DIR}/conf/linas.conf
+                --www ${CMAKE_SOURCE_DIR}/www)
+    set_tests_properties(linas_download PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
 endif()

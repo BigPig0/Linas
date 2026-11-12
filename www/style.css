@@ -1306,3 +1306,31 @@ table.mount-files a.btn:hover { border-color: var(--accent); }
   color: #fff;
 }
 
+
+/*==================== 离线下载（文件页） ====================*/
+.modal .modal-box textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  font-family: inherit;
+}
+.dl-opts { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 6px 0; }
+.dl-opts label { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
+.dl-opts input[type="number"] { width: 90px; }
+.dl-toolbar { margin-bottom: 10px; }
+.dl-table { width: 100%; border-collapse: collapse; }
+.dl-table th, .dl-table td { padding: 8px 6px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.dl-table th { font-size: 12px; color: var(--muted); font-weight: 600; }
+.dl-actions { white-space: nowrap; }
+.dl-actions button { margin: 0 2px 2px 0; }
+.dl-bar { height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; min-width: 140px; }
+.dl-bar span { display: block; height: 100%; background: var(--accent-action); border-radius: 4px; transition: width .3s; }
+.dl-detail { padding: 8px 4px; line-height: 1.7; }
+.dl-detail h4 { margin: 10px 0 4px; font-size: 13px; }
+.dl-files { display: flex; flex-direction: column; gap: 3px; max-height: 220px; overflow-y: auto; }
+.dl-files label { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--text); }
+.dl-files input { width: auto; margin: 0; }
+.dl-trackers { font-size: 12px; color: var(--muted); word-break: break-all; }
+.dl-peers { font-size: 12px; border-collapse: collapse; }
+.dl-peers td { padding: 2px 8px 2px 0; }
+.dl-detail-row > td { background: color-mix(in srgb, var(--card) 88%, var(--line)); }

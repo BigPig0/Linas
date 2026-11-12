@@ -1,0 +1,34 @@
+add_library(linas_download STATIC
+    download_manager.cpp
+    download_store.cpp
+    download_task.cpp
+    destination.cpp
+    bt_engine.cpp
+    http_engine.cpp)
+
+target_include_directories(linas_download PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+
+# 目标位置解析复用 share 的路径安全工具；配额/用户信息走 auth + storage。
+target_link_libraries(linas_download PUBLIC
+    linas_core
+    linas_auth
+    linas_storage
+    linas_share)
+
+# BT 引擎（libtorrent）：找不到时 bt_engine.cpp 走空实现，HTTP 直链不受影响。
+if(LINAS_HAS_BT)
+    target_compile_definitions(linas_download PRIVATE LINAS_WITH_BT=1)
+    target_include_directories(linas_download PRIVATE ${LINAS_TORRENT_INC})
+    # 与 libtorrent 的 pkg-config Cflags 保持一致（ABI/SSL 相关）
+    target_compile_options(linas_download PRIVATE
+        -DTORRENT_LINKING_SHARED
+        -DBOOST_ASIO_ENABLE_CANCELIO
+        -DBOOST_ASIO_NO_DEPRECATED
+        -DTORRENT_NO_DEPRECATE
+        -DTORRENT_USE_OPENSSL
+        -DTORRENT_USE_LIBCRYPTO
+        -DTORRENT_SSL_PEERS
+        -DOPENSSL_NO_SSL2
+        -DBOOST_ALL_NO_LIB)
+    target_link_libraries(linas_download PRIVATE ${LINAS_TORRENT_LIB})
+endif()
