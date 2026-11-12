@@ -709,86 +709,131 @@ table.mount-files a.btn:hover { border-color: var(--accent); }
 }
 .rdcard-more:hover { background: #e4e6eb; }
 
-/* —— 连接框：对齐官方 ConnectionPage._buildRemoteIDTextField ——
-   360 宽、内边距 24/20/22/20、圆角 13、1px #EFEFF2 描边；标题 19px +
-   帮助图标；输入框灰底 #EFEFF2 圆角 8（聚焦蓝描边）；底部右对齐
-   「连接」(#0071FF 圆角 8, 高 28) + 28x28 圆角 8 的 ⋯ 按钮 */
+/* —— 连接框：逐项复刻官方 Web 客户端 V2 连接组件（main.dart.js aFN）——
+   Align(topCenter) + Container(maxWidth 600)：标题行 padding 12/15/0/10
+   （19px 黑87、帮助图标 0xF0F7 16px 50%）；输入条总高 84（内边距 2/8/2/8），
+   灰底 #EFEFF2 圆角 13、文字区左右 16；右侧 ✕ 清除（0xE168 灰，有文字才
+   出现）+ 60x60 箭头连接（0xE09B 45px 灰 #949494） */
+.rdconn-wrap {
+  display: flex;
+  justify-content: center;    /* 官方 Align(topCenter)：左右居中 */
+  margin: 18px 0 6px;
+}
 .rdconn {
-  width: 360px;
-  max-width: 100%;
+  width: 100%;
+  max-width: 600px;           /* 官方 BoxConstraints(0,600,0,∞) */
   box-sizing: border-box;
-  margin: 18px 0 6px 12px;
-  padding: 24px 20px 22px;
-  background: var(--card, #fff);
-  border: 1px solid #EFEFF2;
-  border-radius: 13px;
 }
 .rdconn-title {
   display: flex;
   align-items: center;
   gap: 4px;
-  margin-bottom: 15px;
+  padding: 15px 0 10px 12px;
   font-size: 19px;
-  color: rgba(32, 33, 36, .87);
+  line-height: 1;             /* titleLarge.merge(height:1) */
+  color: rgba(0, 0, 0, .87);
 }
 .rdconn-help {
+  position: relative;
   flex: none;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: rgba(32, 33, 36, .5);
+  font-family: "rd-icon", sans-serif;
+  font-size: 16px;
+  line-height: 1;
+  color: rgba(0, 0, 0, .435); /* titleLarge 色 50% */
+  cursor: default;
+}
+/* 官方 Tooltip(waitDuration 300ms, preferBelow 默认下方) */
+.rdconn-help::after {
+  content: attr(data-tip);
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  transform: translate(-50%, 8px);
+  margin-top: 4px;
+  padding: 6px 10px;
+  border-radius: 4px;
+  background: rgba(97, 97, 97, .9);
   color: #fff;
+  font-family: system-ui, -apple-system, "Segoe UI", "Noto Sans CJK SC", sans-serif;
   font-size: 12px;
-  line-height: 16px;
-  text-align: center;
-  cursor: help;
+  line-height: 17px;
+  font-weight: 400;
+  white-space: pre-line;
+  text-align: left;
+  max-width: 460px;
+  width: max-content;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  z-index: 300;
+  transition: opacity .1s ease .3s, visibility 0s linear .4s;
 }
-.rdconn input {
-  width: 100%;
+.rdconn-help:hover::after {
+  opacity: 1;
+  visibility: visible;
+  transition-delay: .3s, 0s;
+}
+.rdconn-box {
+  height: 84px;
   box-sizing: border-box;
-  padding: 13px 15px;
-  background: #EFEFF2;
-  border: 1px solid #EFEFF2;
-  border-radius: 8px;
-  outline: none;
-  font-family: inherit;
-  font-size: 22px;
-  line-height: 1.4;
-  color: rgba(32, 33, 36, .87);
+  padding: 8px 2px;           /* B.a88 = EdgeInsets(2,8,2,8) */
 }
-.rdconn input::placeholder { color: #AAAAAA; }
-.rdconn input:focus { border-color: #2196F3; }
-.rdconn-actions {
+.rdconn-field {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 13px;
-}
-.rdconn-actions button {
-  height: 28px;
-  padding: 0 16px;
-  border: none;
-  border-radius: 8px;
-  background: #0071FF;
-  color: #fff;
-  font-size: 14px;
-  cursor: pointer;
-}
-.rdconn-actions button:hover { filter: brightness(1.08); }
-.rdconn-more {
-  flex: none;
-  width: 28px;
-  height: 28px;
+  height: 100%;
   box-sizing: border-box;
-  border: 1px solid rgba(0, 0, 0, .15);
-  border-radius: 8px;
+  background: #EFEFF2;        /* 主题背景色，圆角 13 */
+  border-radius: 13px;
+  padding: 0 0 0 16px;        /* B.eQ = EdgeInsets(16,0,16,0) */
+}
+.rdconn-field input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: none;
+  font-family: inherit;
+  font-size: 22px;
+  color: rgba(0, 0, 0, .87);
+}
+.rdconn-field input::placeholder { color: #AAAAAA; }
+.rdconn-clear {
+  flex: none;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 60px;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+  font-family: "rd-icon", sans-serif;
+  font-size: 24px;
+  line-height: 1;
+  color: #949494;
+}
+.rdconn-field.has-text .rdconn-clear { display: flex; }
+.rdconn-clear:hover { color: #6b6b6b; }
+.rdconn-go {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: center;
+  width: 60px;
+  height: 60px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: none;
   cursor: pointer;
+  font-family: "rd-icon", sans-serif;
+  font-size: 45px;
+  line-height: 1;
+  color: #949494;
 }
-.rdconn-more:hover { background: rgba(127, 127, 127, .12); }
+.rdconn-go:hover { background: rgba(0, 0, 0, .06); }
 
 /* —— 小图标视图（tile）：对齐官方 PeerCard 的 makeChild ——
    220x42、左侧 42px 平台色块 + 30px 图标，右侧上排「在线点 + 别名/ID」、

@@ -7038,22 +7038,36 @@ async function renderRdesk(panel) {
     if (!w) notify('浏览器拦截了弹窗，请允许弹窗后重试');
   };
 
+  // 官方 web_id_input_tip 的中文文案（rustdesk src/lang/cn.rs），悬浮在帮助图标下方
+  const RD_WEB_ID_TIP =
+    '可以输入同一个服务器内的 ID，web 客户端不支持直接 IP 访问。\n' +
+    '要访问另一台服务器上的设备，请附加服务器地址（<ID>@<服务器地址>?key=<密钥>）。比如，\n' +
+    '9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=。\n' +
+    '要访问公共服务器上的设备，请输入 "<ID>@public"，无需密钥。';
+
   panel.innerHTML =
     '<div class="toolbar">' + settingsButton('rdesk') + '</div>' +
     '<div id="rdeskRoot">' +
+    // 官方 Web 客户端 V2 连接组件（main.dart.js aFN）：Align(topCenter) +
+    // Container(maxWidth 600) + 标题行(padding 12/15/0/10) + 高 84 的输入条
+    // （灰底 #EFEFF2 圆角 13、内边距 2/8/2/8、文字区左右 16），
+    // 右侧 ✕ 清除（有文字时出现，0xE168 灰）+ 60x60 箭头连接（0xE09B 45px 灰）
+    '<div class="rdconn-wrap">' +
     '<div class="rdconn">' +
       '<div class="rdconn-title">控制远程桌面' +
-        '<span class="rdconn-help" title="输入设备 ID 回车连接；也可以在下方列表里直接点击设备">?</span>' +
+        '<span class="rdconn-help" data-tip="' + esc(RD_WEB_ID_TIP) + '">' +
+          String.fromCodePoint(0xF0F7) + '</span>' +
       '</div>' +
-      '<input id="rdeskDirectId" inputmode="numeric" autocomplete="off" placeholder="输入远程 ID">' +
-      '<div class="rdconn-actions">' +
-        '<button id="rdeskDirectGo" type="button">连接</button>' +
-        '<span class="rdconn-more" id="rdeskDirectMore" title="更多连接方式">' +
-          '<svg width="14" height="14" viewBox="0 0 24 24" fill="rgba(32,33,36,.5)">' +
-            '<circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/>' +
-          '</svg>' +
-        '</span>' +
+      '<div class="rdconn-box">' +
+        '<div class="rdconn-field" id="rdeskConnField">' +
+          '<input id="rdeskDirectId" inputmode="numeric" autocomplete="off" placeholder="输入远程 ID">' +
+          '<button type="button" class="rdconn-clear" id="rdeskDirectClear" title="清空">' +
+            String.fromCodePoint(0xE168) + '</button>' +
+          '<button type="button" class="rdconn-go" id="rdeskDirectGo" title="连接">' +
+            String.fromCodePoint(0xE09B) + '</button>' +
+        '</div>' +
       '</div>' +
+    '</div>' +
     '</div>' +
     '<div id="rdeskTabs" class="rdtabs">' +
       '<span id="rdeskTabBtns" class="rdtabbtns"></span>' +
@@ -7698,41 +7712,25 @@ async function renderRdesk(panel) {
   });
   const dirInp = root.querySelector('#rdeskDirectId');
   const fmtId = (v) => formatRdeskId(v.replace(/\D/g, '').slice(0, 12));
-  dirInp.addEventListener('input', () => { dirInp.value = fmtId(dirInp.value); });
+  // 官方：清除按钮只在有输入时出现（bhC 里 e = text.isEmpty 驱动 Offstage）
+  const syncClearBtn = () => {
+    const f = root.querySelector('#rdeskConnField');
+    if (f) f.classList.toggle('has-text', dirInp.value.length > 0);
+  };
+  dirInp.addEventListener('input', () => { dirInp.value = fmtId(dirInp.value); syncClearBtn(); });
   dirInp.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
       const id = dirInp.value.replace(/\s/g, '');
       if (id) openRD(id, 'connect');
     }
   });
+  root.querySelector('#rdeskDirectClear').onclick = () => {
+    dirInp.value = ''; syncClearBtn(); dirInp.focus();
+  };
   root.querySelector('#rdeskDirectGo').onclick = () => {
     const id = dirInp.value.replace(/\s/g, '');
     if (id) openRD(id, 'connect');
   };
-  // 输入框下「⋯」：传输文件 / 查看摄像头 / 终端（官方连接框同款）
-  root.querySelector('#rdeskDirectMore').addEventListener('click', () => {
-    wrapAll();
-    const fm = document.createElement('div');
-    fm.className = 'rdesk-float-menu';
-    fm.setAttribute('data-menupanel', 'direct');
-    fm.style.cssText = 'position:fixed;z-index:200;background:#fff;color:#1f2937;' +
-      'border:1px solid #e3e8ef;border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.14);' +
-      'min-width:150px;padding:6px 0;text-align:left';
-    const idNow = dirInp.value.replace(/\s/g, '');
-    fm.innerHTML =
-      '<div class="rdmenu-item" data-menuit="file" data-mid="' + esc(idNow) + '">传输文件</div>' +
-      '<div class="rdmenu-item" data-menuit="camera" data-mid="' + esc(idNow) + '">查看摄像头</div>' +
-      '<div class="rdmenu-item" data-menuit="terminal" data-mid="' + esc(idNow) + '">终端</div>';
-    const r = root.querySelector('#rdeskDirectMore').getBoundingClientRect();
-    fm.style.left = Math.max(8, Math.min(r.left, window.innerWidth - 160)) + 'px';
-    fm.style.top = Math.min(r.bottom + 4, window.innerHeight - 110) + 'px';
-    root.appendChild(fm);
-    setTimeout(() => document.addEventListener('click', function off(e) {
-      if (fm.contains(e.target)) return;
-      fm.remove();
-      document.removeEventListener('click', off);
-    }), 0);
-  });
 
   function wrapAll() {
     root.querySelectorAll('[data-menupanel]').forEach(x => { x.style.display = 'none'; });
