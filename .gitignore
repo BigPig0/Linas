@@ -39,3 +39,7 @@ __pycache__/
 
 # 下载的 RustDesk Web 客户端静态文件（packaging/rdesk-web/mirror.py 生成）
 www/rdesk-web/
+
+# rdesk-web 引擎页迁到 www 根（由 packaging/rdesk-web/patch-web.py 从引擎生成）
+/www/rdesk.html
+/www/rdesk.html.gz
