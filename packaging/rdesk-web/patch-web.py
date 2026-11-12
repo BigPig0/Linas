@@ -23,7 +23,7 @@ import shutil
 import sys
 from pathlib import Path
 
-BUILD = "20261108n"
+BUILD = "20261112a"
 
 BD5_OLD = (
     "bd5(a){var s,r,q,p,o,n,m,l,k,j,i,h,g,f,e,d=null,c=$.bRD\n"
@@ -61,12 +61,46 @@ BD5_CALL_NEW = (
 BD5_NEW = (
     "bd5(a){var s,r,q,p,o,n,m,l,k,j,i,h,g,f,e,d=null,c=$.bRD;"
     "try{if(!window.__rdeskAuto){var _u=new URLSearchParams(window.location.search),"
-    "_id=_u.get('id');if(_id){window.__rdeskAuto=1;try{"
+    "_id=_u.get('id');if(_id){window.__rdeskAuto=1;window.__rdeskNoHome=1;try{"
     + BD5_CALL_NEW +
-    "}catch(_e){window.__rdeskAuto=0;console.warn('[rdesk-web] auto connect failed',_e)}"
+    "}catch(_e){window.__rdeskAuto=0;console.warn('[rdesk-web] auto connect failed',_e);"
+    "setTimeout(function(){try{window.close()}catch(_e){}},800)}"
     "return}}}catch(_e){}\nif(c.length===0)return"
 )
 BD5_MARKER = "_m==='terminal-admin'"
+# P1 单功能窗口：?id= 直连时置 __rdeskNoHome，主页构建（ajj.B）直接返回空
+# Scaffold——首页（连接框 + 四标签）不再渲染；会话是压在根 Navigator 上的
+# 整页路由 + 全局对话框浮层，均不受影响。
+# 已打 bd5 旧补丁的安装原地升级：在 window.__rdeskAuto=1 后补 NoHome 标记。
+NOHOME_FLAG_OLD = "window.__rdeskAuto=1;try{"
+NOHOME_FLAG_NEW = "window.__rdeskAuto=1;window.__rdeskNoHome=1;try{"
+NOHOME_FLAG_MARKER = "window.__rdeskNoHome=1;try{"
+# bd5 兜底：A.pW 同步抛错（罕见）→ 空首页会永远挂着，直接关窗。
+AUTOFAIL_OLD = "catch(_e){window.__rdeskAuto=0;console.warn('[rdesk-web] auto connect failed',_e)}"
+AUTOFAIL_NEW = ("catch(_e){window.__rdeskAuto=0;console.warn('[rdesk-web] auto connect failed',_e);"
+                "setTimeout(function(){try{window.close()}catch(_e){}},800)}")
+AUTOFAIL_MARKER = "window.close()}catch(_e){}},800)"
+# 空白首页：ajj.B 是主窗口「首页」的构建（Scaffold(标题栏 + 连接页)）。
+NOHOME_B_OLD = (
+    "B(a){var s,r=null\n"
+    "$.cN().Q=!0\n"
+    "this.bd5(a)\n"
+    "$.u()\n"
+    "s=this.c\n"
+    "return A.Cb(A.bTb(s.e,!0,A.N($.ai().W(\"getByName\",[\"app-name\"])+\" (Preview)\""
+    ",r,r,r,r,r,r,r,r,r,r,r,r,r,r,r)),r,s,r)}"
+)
+NOHOME_B_NEW = (
+    "B(a){var s,r=null\n"
+    "$.cN().Q=!0\n"
+    "this.bd5(a)\n"
+    "$.u()\n"
+    "if(window.__rdeskNoHome)return A.Cb(r,r,r,r)\n"
+    "s=this.c\n"
+    "return A.Cb(A.bTb(s.e,!0,A.N($.ai().W(\"getByName\",[\"app-name\"])+\" (Preview)\""
+    ",r,r,r,r,r,r,r,r,r,r,r,r,r,r,r)),r,s,r)}"
+)
+NOHOME_B_MARKER = "if(window.__rdeskNoHome)return A.Cb"
 Aoz_OLD = 'aoz(){throw A.m(A.bC("mainUriPrefixSync"))}'
 Aoz_NEW = 'aoz(){return"rustdesk://"}'
 Yr_OLD = (
@@ -265,13 +299,33 @@ AUTO_SUCCESS_OLD = (
     "else e.peer_info&&(this._firstFrame=!1,this.handlePeerInfo(e.peer_info));return!0"
 )
 # 会话结束自动关窗：__rdeskAutoClose 由 control.js 在 ?id= 直连时置位；
-# __rdeskSessionOpened 由 AUTO_SUCCESS 置位（真实进过会话）。两者都真时，
-# 连接关闭后延时 window.close()——回到管理页卡片页，不再见 RustDesk 主页。
+# __rdeskSessionOpened 由 AUTO_SUCCESS 置位（真实进过会话）。
+# P2/P3：连接关闭一律关窗（进过会话 600ms，未进过（密码取消/连接失败）2000ms，
+# 留出错弹窗的阅读时间）；window.close() 无效（地址栏直开的窗口）时，
+# 再把 body 换成极简提示页，绝不回落引擎首页。
 AUTO_CLOSE_OLD = ("close(){var e,i,n,a,t;this._trustedDevice=void 0,")
 AUTO_CLOSE_NEW = ("close(){var e,i,n,a,t;"
-                  "if(window.__rdeskAutoClose&&window.__rdeskSessionOpened)"
-                  "setTimeout(function(){try{window.close()}catch(_e){}},600);"
+                  "if(window.__rdeskAutoClose)setTimeout(function(){"
+                  "try{window.close()}catch(_e){}"
+                  "setTimeout(function(){try{document.body.innerHTML="
+                  "'<div style=\"display:flex;height:100vh;align-items:center;"
+                  "justify-content:center;font-family:system-ui,sans-serif;"
+                  "font-size:14px;color:#666;background:#fff\">会话已结束，可关闭此标签页。"
+                  "</div>'}catch(_e){}},300)},"
+                  "window.__rdeskSessionOpened?600:2000);"
                   "this._trustedDevice=void 0,")
+AUTO_CLOSE_MARKER = "window.__rdeskSessionOpened?600:2000"
+# 已打上一版自动关窗补丁的安装原地升级
+AUTO_CLOSE_UP_OLD = ("if(window.__rdeskAutoClose&&window.__rdeskSessionOpened)"
+                     "setTimeout(function(){try{window.close()}catch(_e){}},600);")
+AUTO_CLOSE_UP_NEW = ("if(window.__rdeskAutoClose)setTimeout(function(){"
+                     "try{window.close()}catch(_e){}"
+                     "setTimeout(function(){try{document.body.innerHTML="
+                     "'<div style=\"display:flex;height:100vh;align-items:center;"
+                     "justify-content:center;font-family:system-ui,sans-serif;"
+                     "font-size:14px;color:#666;background:#fff\">会话已结束，可关闭此标签页。"
+                     "</div>'}catch(_e){}},300)},"
+                     "window.__rdeskSessionOpened?600:2000);")
 AUTO_SUCCESS_NEW = (
     "else e.peer_info&&(this._firstFrame=!1,this.handlePeerInfo(e.peer_info));"
     "try{window.__rdeskSessionOpened=!0}catch(_e){}"
@@ -291,8 +345,45 @@ def patch_autologin(path: Path) -> bool:
                        "delete window.__rdeskCreds[this._id],this.msgbox(\"re-input")
     ok &= replace_once(path, AUTO_SUCCESS_OLD, AUTO_SUCCESS_NEW,
                        "window.__rdeskSaveHash&&window.__rdeskSaveHash(null)")
-    ok &= replace_once(path, AUTO_CLOSE_OLD, AUTO_CLOSE_NEW,
-                       "window.__rdeskAutoClose&&window.__rdeskSessionOpened")
+    # 自动关窗：新版（含关窗兜底提示页）→ 上一版（仅 SessionOpened）→ 官方原版
+    if AUTO_CLOSE_MARKER in path.read_text(encoding="utf-8", errors="replace"):
+        print(f"  [skip] {path.name}: 自动关窗已是新版（含兜底提示页）")
+    else:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if AUTO_CLOSE_UP_OLD in text:
+            path.write_text(text.replace(AUTO_CLOSE_UP_OLD, AUTO_CLOSE_UP_NEW, 1),
+                            encoding="utf-8")
+            print(f"  [ok]   {path.name}: 自动关窗升级（一律关窗 + 兜底提示页）")
+        else:
+            ok &= replace_once(path, AUTO_CLOSE_OLD, AUTO_CLOSE_NEW, AUTO_CLOSE_MARKER)
+    return ok
+
+
+def patch_single_window(path: Path) -> bool:
+    """P1 单功能窗口：?id= 直连时不渲染引擎首页（连接框 + 四标签）。
+    - bd5 已有补丁：补 __rdeskNoHome 标记（原地升级）
+    - bd5 原版：直接打含标记的新补丁
+    - ajj.B 主页构建：__rdeskNoHome 时返回空 Scaffold
+    - bd5 自动连接同步失败：关窗兜底"""
+    ok = True
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if NOHOME_B_MARKER not in text:
+        ok &= replace_once(path, NOHOME_B_OLD, NOHOME_B_NEW, NOHOME_B_MARKER)
+    else:
+        print(f"  [skip] {path.name}: 空白首页已打好补丁")
+    if NOHOME_FLAG_MARKER not in text:
+        if NOHOME_FLAG_OLD in text:
+            ok &= replace_once(path, NOHOME_FLAG_OLD, NOHOME_FLAG_NEW, NOHOME_FLAG_MARKER)
+        else:
+            # 原版 bd5 由 patch_bd5 处理（BD5_NEW 已含标记）
+            print(f"  [skip] {path.name}: bd5 未打补丁，NoHome 标记随 patch_bd5 一起打")
+    else:
+        print(f"  [skip] {path.name}: NoHome 标记已存在")
+    if AUTOFAIL_MARKER not in text:
+        if AUTOFAIL_OLD in text:
+            ok &= replace_once(path, AUTOFAIL_OLD, AUTOFAIL_NEW, AUTOFAIL_MARKER)
+    else:
+        print(f"  [skip] {path.name}: bd5 关窗兜底已存在")
     return ok
 
 
@@ -321,22 +412,32 @@ def replace_all(path: Path, pattern: str, new: str, label: str, regex: bool = Fa
 
 
 CONSOLE_MARKER = "linas-console"
+REDIRECT_MARKER = "rdesk-web 入口跳转器"
 
 def ensure_layout(root: Path) -> Path:
-    """入口 = 自研控制台壳页（index.html）；官方引擎页改名 remote.html 供 iframe 内嵌。"""
+    """入口 = 跳转器（redirect.html）：?id= 直通 remote.html，无参回管理页；
+    官方引擎页为 remote.html。旧控制台壳页（console.*）已退役，安装时清除。"""
     shell = root / "index.html"
     engine = root / "remote.html"
     here = Path(__file__).resolve().parent
     if not engine.is_file():
         text = shell.read_text(encoding="utf-8", errors="replace") if shell.is_file() else ""
-        if CONSOLE_MARKER not in text:
+        if CONSOLE_MARKER not in text and REDIRECT_MARKER not in text:
             shell.rename(engine)
             print("  [ok]   index.html -> remote.html（引擎页改名）")
-    # 壳页与脚本每次安装覆盖，与仓库版本一致
-    shell_html = (here / "console.html").read_text(encoding="utf-8")
-    shell.write_text(shell_html.replace("__BUILD__", BUILD), encoding="utf-8")
-    shutil.copy2(here / "console.js", root / "console.js")
+    # 跳转器每次安装覆盖，与仓库版本一致
+    shell.write_text((here / "redirect.html").read_text(encoding="utf-8")
+                     .replace("__BUILD__", BUILD), encoding="utf-8")
     shutil.copy2(here / "control-flutter.js", root / "control.js")  # 引擎引导脚本
+    # 退役的壳页（早期 iframe 标签控制台），不再属于安装清单
+    for stale in ("console.html", "console.js"):
+        stale_path = root / stale
+        if stale_path.is_file():
+            stale_path.unlink()
+            gz = stale_path.with_name(stale + ".gz")
+            if gz.is_file():
+                gz.unlink()
+            print(f"  [ok]   已移除退役壳页 {stale}")
     # 官方引擎页引用的 firebase（无外呼占位实现），缺失时引擎启动报错
     for src, dst in (("firebase-app.stub.js", "firebase-app.js"),
                      ("firebase-analytics.stub.js", "firebase-analytics.js"),
@@ -344,7 +445,7 @@ def ensure_layout(root: Path) -> Path:
                      ("firebase-analytics.stub.js", "libs/firebase-analytics.js")):
         if (here / src).is_file():
             shutil.copy2(here / src, root / dst)
-    print(f"  [ok]   index.html: Linas 控制台壳页")
+    print(f"  [ok]   index.html: 入口跳转器（?id= 直通 remote.html）")
     return engine
 
 
@@ -428,6 +529,7 @@ def patch_root(root: Path) -> bool:
     index_js = root / "js/dist/index.js"
     if main.is_file():
         ok &= patch_bd5(main)
+        ok &= patch_single_window(main)
         ok &= replace_once(main, Aoz_OLD, Aoz_NEW, Aoz_NEW)
     else:
         print("  [warn] 没有 main.dart.js（legacy/engine-only 安装，跳过 Flutter 补丁）")
@@ -451,8 +553,7 @@ def patch_root(root: Path) -> bool:
     if engine.is_file():
         patch_engine_page(engine)
 
-    for p in (main, index_js, engine, root / "index.html", root / "control.js",
-              root / "console.js"):
+    for p in (main, index_js, engine, root / "index.html", root / "control.js"):
         regzip(p)
     return ok
 
