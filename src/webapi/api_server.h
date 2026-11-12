@@ -120,6 +120,10 @@ private:
     void HandleMountPublicLink(const uvNetPlus::Http::CHttpMsg& msg,
                                uvNetPlus::Http::CHttpResponse& response);
 
+    /** 离线下载（BT / HTTP）：目标位置、任务列表/详情、新建任务。 */
+    void HandleDownloads(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                         const std::string& query, uvNetPlus::Http::CHttpResponse& response);
+
     /** 系统状态：版本/运行时长/模块/配置摘要/服务端口（仅管理员）。 */
     void HandleSystem(uvNetPlus::Http::CHttpResponse& response);
 
@@ -272,6 +276,12 @@ private:
                           uvNetPlus::Http::CHttpResponse& response);
     void HandleRdeskAlias(uvNetPlus::Http::CHttpMsg& msg,
                           uvNetPlus::Http::CHttpResponse& response);
+    /** 管理页：POST /api/rdesk/peers/delete（注册表设备移除，owner 本人或管理员） */
+    void HandleRdeskPeersDelete(uvNetPlus::Http::CHttpMsg& msg,
+                                uvNetPlus::Http::CHttpResponse& response);
+    /** 管理页：POST /api/rdesk/addressbook/delete（当前用户地址簿移除设备） */
+    void HandleRdeskAddressBookDelete(uvNetPlus::Http::CHttpMsg& msg,
+                                      uvNetPlus::Http::CHttpResponse& response);
     void HandleRdeskConfig(uvNetPlus::Http::CHttpMsg& msg,
                            uvNetPlus::Http::CHttpResponse& response);
     void HandleRdeskRegenKey(uvNetPlus::Http::CHttpMsg& msg,

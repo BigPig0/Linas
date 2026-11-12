@@ -1011,6 +1011,8 @@ table.mount-files a.btn:hover { border-color: var(--accent); }
   white-space: nowrap;
 }
 .rdmenu-item:hover { background: #f2f4f7; }
+.rdmenu-item.rdmenu-danger { color: #d93025; }
+.rdmenu-item.rdmenu-danger:hover { background: #fdecea; }
 .rdmenu-sep { height: 1px; background: #e8eaee; margin: 4px 0; }
 /* 工具栏弹出菜单：小标题 / 左侧图标 / 右侧勾选 */
 .rdmenu-head {
