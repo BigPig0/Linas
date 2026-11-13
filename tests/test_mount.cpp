@@ -10,7 +10,7 @@
 
 #include "i_driver.h"
 #include "local_driver.h"
-#include "sha256.h"
+#include "mount_sha256.h"
 #include "sha1.h"
 
 namespace fs = std::filesystem;
