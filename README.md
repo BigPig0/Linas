@@ -29,6 +29,10 @@ Linas/
 │   ├── share/              文件共享（FTP/FTPS + WebDAV + SFTP + SMB2）
 │   ├── webapi/             Web API（REST）
 │   └── backup/             备份/同步
+├── client/                 跨平台客户端（独立 CMake 工程：linas-client / linas-host）
+│   ├── core/               平台无关客户端核心（信令/REST/同步引擎）
+│   ├── app/                linas-client 主应用（xamlui 壳 + 模块页面）
+│   └── host/               linas-host 设备代理（被控端）
 └── apps/                   独立可执行程序
     ├── linas-media         媒体库服务
     ├── linas-storage       存储管理服务
