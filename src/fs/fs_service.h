@@ -1,0 +1,140 @@
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include "database.h"
+#include "fs_index.h"
+#include "fs_journal.h"
+#include "fs_notify.h"
+#include "module.h"
+
+namespace linas {
+
+class CApplication;
+
+/** 文件服务配置（[Files] 段）。 */
+struct FsConfig {
+    std::string filesRoot = "./files";   // 公共空间根
+    bool        writable = true;         // 公共空间是否可写
+    bool        versionQuota = true;     // 版本/回收站是否计入配额
+    int         maxVersions = 10;        // 每文件保留版本数
+    int         maxVersionAgeDays = 30;  // 版本保留天数
+};
+
+/**
+ * 统一文件服务（CFileService）。
+ *
+ * 文件系统是内容的事实来源，`fs_entries` / `fs_changes` 是索引与变更日志缓存：
+ *   * 新写入一律经本服务（后续 P3.1），保证索引/日志/版本/配额同步更新；
+ *   * 旧协议直接写盘后通过 IFileChangeSink 上报，漏报由定期对账兜底；
+ *   * 根解析与权限通过 IRootPolicy 注入，避免 `fs ↔ share` 循环依赖。
+ *
+ * 本类同时是 `fs` 模块（IModule）：`Init` 读取 [Files] 配置、打开数据库并建表。
+ */
+class CFileService : public IModule, public IFileChangeSink {
+public:
+    CFileService();
+    ~CFileService() override;
+
+    // ---- IModule ----
+    const char* Name() const override { return "fs"; }
+    bool Init(CApplication& app) override;
+    void Stop() override;
+
+    // ---- 生命周期（Init 与单元测试共用） ----
+    /** 打开数据库并建立/迁移 fs 表。 */
+    bool Open(const DbConfig& config, std::string& error);
+    void Close();
+    bool IsOpen() const { return m_db.IsOpen(); }
+
+    // ---- 配置与策略 ----
+    void SetConfig(const FsConfig& config) { m_config = config; }
+    const FsConfig& Config() const { return m_config; }
+    /** 注入根/ACL 策略（不取得所有权；传 nullptr 恢复内置默认规则）。 */
+    void SetRootPolicy(IRootPolicy* policy) { m_policy = policy; }
+
+    /**
+     * 解析根键 → 绝对目录。
+     * @param owner @private 的用户名（可由调用方按当前登录用户补齐）
+     */
+    bool ResolveRoot(const std::string& rootKey, const std::string& owner,
+                     std::string& absPath, std::string& error);
+
+    /**
+     * 解析根内路径 → 绝对路径（含内部目录拒绝、ACL 与越界检查）。
+     * @param forWrite true 时要求父目录真实路径在根内且目标不是符号链接
+     */
+    bool ResolvePath(const std::string& rootKey, const std::string& owner,
+                     const std::string& relPath, std::filesystem::path& absPath,
+                     std::string& error, bool forWrite = false);
+
+    /** 列出目录（索引优先；目录未索引/已变化时按磁盘同步）。 */
+    bool List(const std::string& rootKey, const std::string& owner,
+              const std::string& relPath, std::vector<FsEntry>& out,
+              std::string& error);
+
+    /** 单条目详情（索引缺失时按磁盘补录）。 */
+    bool Stat(const std::string& rootKey, const std::string& owner,
+              const std::string& relPath, FsEntry& out, std::string& error);
+
+    /** 索引统计（文件数/目录数/字节数）。 */
+    bool Stats(const std::string& rootKey, const std::string& owner,
+               int64_t& files, int64_t& dirs, int64_t& bytes);
+
+    // ---- IFileChangeSink ----
+    void OnFileChanged(const std::string& rootKey, const std::string& owner,
+                       const std::string& relPath, const std::string& op,
+                       const std::string& source,
+                       const std::string& oldRelPath) override;
+
+    // ---- 供上层/对账使用 ----
+    CDatabase& Db() { return m_db; }
+    CFsIndex& Index() { return m_index; }
+    CFsJournal& Journal() { return m_journal; }
+
+    /** 同步一个目录的直属子项到索引（供对账复用）。 */
+    bool SyncDirectory(const std::string& rootKey, const std::string& owner,
+                       const std::string& relPath, std::string& error);
+
+private:
+    bool InitSchema(std::string& error);
+
+    /** 规范化 (根键, 用户名)：@public/share 的 owner 一律置空。 */
+    bool NormalizeRootOwner(const std::string& rootKey, const std::string& owner,
+                            std::string& outRoot, std::string& outOwner,
+                            std::string& error);
+
+    /** 内置默认根解析（未注入 IRootPolicy 时）。 */
+    bool ResolveRootFallback(const std::string& rootKey, const std::string& owner,
+                             std::string& absPath, std::string& error);
+
+    /** 内部目录/ACL 检查。 */
+    bool CheckAccess(const std::string& rootKey, const std::string& owner,
+                     const std::string& relPath, bool forWrite, std::string& error);
+
+    /** 补录父目录条目（逐级）。 */
+    bool EnsureAncestors(const std::string& rootKey, const std::string& owner,
+                         const std::string& absRoot, const std::string& relPath,
+                         std::string& error);
+
+    /** 磁盘元信息 → 条目（不含 id/version）。 */
+    bool ReadDiskEntry(const std::filesystem::path& absPath, const std::string& relPath,
+                       const std::string& rootKey, const std::string& owner,
+                       FsEntry& entry);
+
+    /** 追加变更日志（失败只记日志，不影响调用方）。 */
+    bool RecordChange(const FsEntry& entry, const std::string& op,
+                      const std::string& oldRelPath, const std::string& source,
+                      const std::string& deviceId, std::string& error);
+
+    CDatabase  m_db;
+    CFsIndex   m_index{m_db};
+    CFsJournal m_journal{m_db};
+    FsConfig   m_config;
+    IRootPolicy* m_policy = nullptr;
+};
+
+} // namespace linas

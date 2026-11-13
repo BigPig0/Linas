@@ -9,7 +9,7 @@
 #include "cloud_http.h"
 #include "i_http.h"
 #include "log.h"
-#include "sha256.h"
+#include "mount_sha256.h"
 #include "uvnetplus.h"
 
 namespace linas {

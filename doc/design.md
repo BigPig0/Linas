@@ -3,7 +3,7 @@
 > 版本：0.1.0 ｜ 状态：功能可用（网盘 / 相册 / 影视 / 音乐 / 共享 / 备份 / 运维）
 > 本文描述 Linas（Lithium NAS）重新设计后的系统结构、分层、模块划分与
 > 约定，并记录各子系统的实现细节（与代码同步维护）。
-> 当前自动化回归：`bash scripts/ci.sh`（uvnetplus 147 + Linas 单测 169 +
+> 当前自动化回归：`bash scripts/ci.sh`（uvnetplus 147 + Linas 单测 210 +
 > e2e 455 + 通知 8 + 前端冒烟 12 页 + 前端交互 239 项 + 接口文档 122/122；
 > 覆盖率 13618/18967 = 71.8%）。
 
@@ -97,7 +97,7 @@ Run(): 各模块 Init → 各模块 Start → uv_run() → 各模块 Stop → �
 | webapi | `linas_webapi` | REST API + 令牌鉴权/角色授权 + 静态前端托管 + WebSocket 进度推送 | 可用 |
 | backup | `linas_backup` | 多任务备份/同步（任务持久化于 DB、周期调度、后台线程执行、镜像模式、执行结果回写 + 事件推送） | 可用 |
 | video | `linas_video` | 影视/音乐库：目录解析（电影/剧集/歌手-专辑）、NFO 与本地海报、刮削（TMDB/Bangumi）、按需在线转码（fMP4）、播放进度与连播 | 可用 |
-| fs | `linas_fs` | 云盘内核（设计中）：根解析/ACL、文件条目索引、变更日志、版本快照、统一回收站、FTS5 搜索、对账；设计见 `doc/cloud_drive_design.md` | 规划 |
+| fs | `linas_fs` | 云盘内核（P3.0 骨架完成）：根解析/路径安全/ACL 注入、`fs_entries` 索引（`path_hash`）、`fs_changes` 变更日志与游标、目录对账/墓碑、协议变更上报 `IFileChangeSink`；版本/回收站/搜索/分块写入在 P3.1+；设计见 `doc/cloud_drive_design.md` | 进行中 |
 | sync | `linas_sync` | 自研同步服务端（设计中）：设备/文件夹/游标、增量拉取、分块上传、冲突副本；设计见 `doc/cloud_drive_design.md` | 规划 |
 
 ### 媒体扫描（media）

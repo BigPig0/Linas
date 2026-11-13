@@ -19,7 +19,7 @@
 #include "cJSON.h"
 #include "crypto/md5.h"
 #include "crypto/sha1.h"
-#include "sha256.h"
+#include "mount_sha256.h"
 
 namespace fs = std::filesystem;
 

@@ -10,7 +10,7 @@
 #include "cloud_http.h"
 #include "crc.h"
 #include "md5.h"
-#include "sha256.h"
+#include "mount_sha256.h"
 #include "i_http.h"
 #include "log.h"
 #include "uvnetplus.h"
