@@ -1,10 +1,17 @@
-# Linas Client（自研远程桌面客户端）
+# Linas Client（Linas 全功能客户端，跨平台）
 
-跨平台客户端：主控端 `linas-client`（xamlui UI）+ 被控端 `linas-host`（服务/托盘）。
-会话核心 `rdcore` 平台无关（信令/打洞/中继/编解码抽象）。
+Linas 服务端（NAS）的原生客户端：登录/文件/媒体/下载/通知/**远程桌面**等全部能力，
+模块化挂载在统一的应用壳上。UI 用自研 xamlui（C++20/Skia），Windows/Linux 同步。
 
-规划文档：`../doc/linas_client_plan.md`
-协议规格：`docs/client_proto.md`（对齐官方 message.proto 子集）
+- 规划文档：`../doc/linas_client_plan.md`
+- 协议规格：`docs/client_proto.md`（远控模块，对齐官方 message.proto 子集）
+- 原则：服务端零改动（REST API 对齐管理页 `www/app.js` 参考实现）；模块化，按权限显隐
+
+结构：
+- `core/`   平台无关核心（当前：rdesk 信令；将长出 认证/REST/通知/各模块服务层）
+- `host/`   `linas-host` 设备代理（被控端；M0 为信令客户端）
+- `app/`    `linas-client` 主应用（xamlui 壳 + 模块页面）
+- `modules/` 功能模块（rdesk / files / media / downloads / …，逐步长出）
 
 ## M0 状态
 
