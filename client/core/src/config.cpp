@@ -38,11 +38,14 @@ bool ClientConfig::LoadOrCreate(const std::string& path) {
             if (eq == std::string::npos) continue;
             const std::string k = Trim(line.substr(0, eq));
             const std::string v = Trim(line.substr(eq + 1));
-            if (k == "server_host") serverHost = v;
+            if (k == "server_url") serverUrl = v;
+            else if (k == "server_host") serverHost = v;
             else if (k == "server_port") serverPort = static_cast<uint16_t>(std::stoi(v));
             else if (k == "id") id = v;
             else if (k == "uuid") uuid = FromHex(v);
             else if (k == "pk") pk = FromHex(v);
+            else if (k == "token") token = v;
+            else if (k == "username") username = v;
         }
     }
 
@@ -68,11 +71,14 @@ bool ClientConfig::LoadOrCreate(const std::string& path) {
 bool ClientConfig::Save(const std::string& path) const {
     std::ofstream out(path);
     if (!out.is_open()) return false;
-    out << "server_host = " << serverHost << "\n"
+    out << "server_url = " << serverUrl << "\n"
+        << "server_host = " << serverHost << "\n"
         << "server_port = " << serverPort << "\n"
         << "id = " << id << "\n"
         << "uuid = " << ToHex(uuid) << "\n"
-        << "pk = " << ToHex(pk) << "\n";
+        << "pk = " << ToHex(pk) << "\n"
+        << "token = " << token << "\n"
+        << "username = " << username << "\n";
     return out.good();
 }
 

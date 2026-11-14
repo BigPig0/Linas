@@ -16,10 +16,25 @@ add_library(rdcore STATIC
     src/signaling_client.cpp
     src/config.cpp
     src/random.cpp
+    src/http_client.cpp
+    src/linas_api.cpp
     proto/gen/rendezvous.pb.c)
+
+# cJSON（安装前缀：include/cjson/cJSON.h + libcjson.a，与 Linas webapi 一致）
+find_path(CJSON_INCLUDE_DIR cJSON.h
+    PATHS ${CMAKE_INSTALL_PREFIX}/include/cjson
+          ${CMAKE_INSTALL_PREFIX}/include
+    NO_DEFAULT_PATH)
+find_library(CJSON_LIB cjson
+    PATHS ${CMAKE_INSTALL_PREFIX}/lib
+    NO_DEFAULT_PATH)
+if(NOT CJSON_INCLUDE_DIR OR NOT CJSON_LIB)
+    message(FATAL_ERROR "rdcore: 未找到 cJSON（先安装到前缀）")
+endif()
 
 target_include_directories(rdcore PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}/proto/gen
-    ${NANOPB_INCLUDE_DIR})
-target_link_libraries(rdcore PUBLIC ${NANOPB_LIB})
+    ${NANOPB_INCLUDE_DIR}
+    ${CJSON_INCLUDE_DIR})
+target_link_libraries(rdcore PUBLIC ${NANOPB_LIB} ${CJSON_LIB})

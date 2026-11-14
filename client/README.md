@@ -13,12 +13,23 @@ Linas 服务端（NAS）的原生客户端：登录/文件/媒体/下载/通知/
 - `app/`    `linas-client` 主应用（xamlui 壳 + 模块页面）
 - `modules/` 功能模块（rdesk / files / media / downloads / …，逐步长出）
 
-## M0 状态
+## M0 状态 ✅
 
 - [x] 代码并入 Linas 仓（`Linas/client/`）+ rdcore 静态库（rendezvous 信令客户端：注册/心跳/key 确认状态机）
 - [x] `linas-host` headless 信令客户端（30s 周期心跳，管理页「发现」可见）
 - [x] `linas-client` xamlui 烟囱窗口（显示本机 ID/服务器）
 - [x] 协议规格初稿
+
+## M1 状态（代码完成，待真机登录验收）
+
+- [x] `core/http_client`：极简 HTTP/1.1 客户端（http://，Content-Length/chunked，
+      非阻塞连接 + 超时；HTTPS 明确报错，TLS 后续接入）
+- [x] `core/linas_api`：登录（含 2FA 提示）/登出/ticket/permissions（cJSON）
+- [x] 登录视图（服务器地址/用户名/密码 + 错误提示；token/用户名随配置持久化）
+- [x] 应用壳：NavigationView 导航（远程桌面/文件/媒体/下载/共享/退出登录），
+      每模块按探测接口 403 隐藏入口，占位页显示 REST 通道状态（Dispatcher 回投）
+- [x] HTTP 链路对真实服务端验证通过（401 用户名或密码错误 / 连接失败 / HTTPS 提示）
+- [ ] 带正确账号的登录 + 壳切换（待真机验收）
 
 ## 构建（不加 -j）
 
