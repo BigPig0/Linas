@@ -2636,6 +2636,21 @@ def main():
         check(code == 200 and isinstance(json.loads(body).get("entries"), list),
               "跨根检索可用")
 
+        # ---- 列表排序 / 分页 ----
+        code, body, _ = http(
+            "GET", base + "/api/files?share=public&path=e2e&sort=size&order=desc&limit=1",
+            token=token)
+        page = json.loads(body) if code == 200 else {}
+        check(code == 200 and page.get("total", 0) >= 2
+              and len(page.get("entries", [])) == 1,
+              "列表按大小排序并分页（%s）" % body)
+        code, body, _ = http(
+            "GET", base + "/api/files?share=public&path=e2e&sort=name&order=desc&limit=200",
+            token=token)
+        names = [e.get("name") for e in json.loads(body).get("entries", [])]
+        check(code == 200 and names == sorted(names, reverse=True),
+              "列表按名称倒序")
+
         # ---- 同步 API（P4.0）----
         code, body, _ = http("POST", base + "/api/sync/v1/devices", token=token,
                              data={"name": "e2e-client", "platform": "linux"})

@@ -383,7 +383,7 @@ resolve(root, owner, rel) → 路径安全 + ACL + 配额预检
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/files` | 增加 `id/etag/version/isFavorite/hashState`，支持 `sort/order/offset/limit` |
+| GET | `/api/files` | 已支持 `sort=name\|mtime\|size`、`order=asc\|desc`、`limit`(≤1000)/`offset`，响应含 `total`；`id/etag/hashState` 等字段随 `entry` 提供 |
 | GET | `/api/files/search` | `q/share/path/type/limit/offset`（已实现，见 §8.1） |
 | GET | `/api/files/entry` | 单条目详情（已实现：hash/owner/version/版本数/收藏） |
 | GET | `/api/files/versions` | 版本列表（已实现） |
@@ -435,7 +435,8 @@ resolve(root, owner, rel) → 路径安全 + ACL + 配额预检
   （包含 `oldPath` 命中），按 `seq` 倒序，最多 200 条。
 - `GET /api/files/entry`：单条目详情（含收藏状态与历史版本数），供客户端详情抽屉使用。
 - `GET /api/files/stats?share=`：索引计数（文件/目录/字节）。
-- Web 文件页新增：收藏夹 / 最近 视图、行内星标、详情弹窗（含最近活动）。
+- Web 文件页新增：收藏夹 / 最近 视图、行内星标、详情弹窗（含最近活动）、
+  排序下拉与分页（200/页）；文件夹列表接口支持 `sort/order/offset/limit` 并返回 `total`。
 
 同步 API 见 §9.2 / §9.6（前缀 `/api/sync/v1`，实现于 `api_server_sync.cpp`；
 P4.0 已提供 ping/devices/folders/changes/manifest/download/status，写入接口在 P4.1）。
