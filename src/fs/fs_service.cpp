@@ -885,6 +885,10 @@ bool CFileService::Rename(const std::string& rootKey, const std::string& owner,
             *out = same;
         return true;
     }
+    if(toRel.rfind(fromRel + "/", 0) == 0) {
+        error = "不能移动到自身的子目录";
+        return false;
+    }
 
     fs::path fromAbs;
     fs::path toAbs;

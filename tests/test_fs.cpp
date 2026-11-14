@@ -432,6 +432,8 @@ TEST_CASE(Fs_Rename_Keeps_Id_And_Subtree) {
     CHECK_EQ(movedFile.id, fileId);
     CHECK_EQ(movedFile.name, std::string("x.txt"));
     CHECK(!env.service.Index().Find("@public", "", "dir/sub/x.txt", movedFile, false));
+    // 不能移动到自身子目录
+    CHECK(!env.service.Rename("@public", "", "moved", "moved/sub2", false, nullptr, error));
 
     // 目标是已存在文件：不覆盖则拒绝，覆盖则先快照目标再替换
     CHECK(env.service.WriteFile("@public", "", "a.txt", "aaa", "", nullptr, error));

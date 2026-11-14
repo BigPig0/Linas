@@ -431,6 +431,57 @@ void CApiServer::HandleFiles(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
             SendOk(response, 200, "renamed");
             return;
         }
+        if(path == "/api/files/move") {
+            std::string fromPath = JsonString(msg.content, "from");
+            const std::string toPath = JsonString(msg.content, "to");
+            if(fromPath.empty())
+                fromPath = relPath;
+            if(fromPath.empty() || toPath.empty()) {
+                SendError(response, 400, "from/to required");
+                return;
+            }
+            ShareDef share;
+            std::string fsPath;
+            if(!ResolveSharePath(user, shareName, fromPath, true, share, fsPath, response))
+                return;
+            std::string toFsPath;
+            if(!ResolveSharePath(user, shareName, toPath, true, share, toFsPath, response))
+                return;
+            std::string rootKey;
+            std::string owner;
+            if(m_fs == nullptr || !MapShareToFsRoot(user, shareName, rootKey, owner)) {
+                SendError(response, 503, "file service unavailable");
+                return;
+            }
+            const int64_t baseVersion = static_cast<int64_t>(
+                std::strtoll(UrlDecode(QueryValue(query, "baseVersion")).c_str(), nullptr,
+                             10));
+            if(baseVersion > 0) {
+                FsEntry current;
+                std::string statError;
+                if(m_fs->Stat(rootKey, owner, fromPath, current, statError)
+                   && current.version != baseVersion) {
+                    cJSON* conflict = cJSON_CreateObject();
+                    cJSON_AddBoolToObject(conflict, "ok", false);
+                    cJSON_AddStringToObject(conflict, "error", "version conflict");
+                    cJSON_AddNumberToObject(conflict, "version",
+                                            static_cast<double>(current.version));
+                    SendJson(response, conflict, 409);
+                    cJSON_Delete(conflict);
+                    return;
+                }
+            }
+            std::string error;
+            if(!m_fs->Rename(rootKey, owner, fromPath, toPath, false, nullptr, error)) {
+                AuditAdmin("files.move", shareName + ":" + fromPath + " -> " + toPath,
+                           false, error);
+                SendError(response, FsErrorStatus(error), error.c_str());
+                return;
+            }
+            AuditAdmin("files.move", shareName + ":" + fromPath + " -> " + toPath, true);
+            SendOk(response, 200, "moved");
+            return;
+        }
         SendError(response, 404, "not found");
         return;
     }
