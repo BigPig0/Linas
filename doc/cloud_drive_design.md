@@ -394,6 +394,7 @@ resolve(root, owner, rel) → 路径安全 + ACL + 配额预检
 | PATCH | `/api/files/upload/{id}?offset=` | 上传分块（二进制，幂等偏移；已实现） |
 | POST | `/api/files/upload/{id}/complete` | 校验 hash → 冲突检查 → 原子落位（已实现） |
 | DELETE | `/api/files/upload/{id}` | 取消并清理（已实现） |
+| POST | `/api/files/move` | `{from,to,baseVersion}` 同根移动/改名（已实现，设备令牌可用） |
 | POST | `/api/files/conflict/resolve` | 覆盖/保留两者/跳过 |
 | GET | `/api/files/stats` | 条目数、最后对账时间、FTS 状态 |
 | POST | `/api/fs/reindex` | 管理员触发重建（后台 + WebSocket 进度） |
@@ -677,7 +678,7 @@ uploadLimit=0
 | 下载 | `GET /download?folder=&path=&version=`：流式 + Range，可选历史版本 |
 | 状态/诊断 | `GET /ping`、`GET /status` |
 
-尚未实现（P4.1 剩余）：`sync.change` WebSocket 推送、跨目录 `move`、只读设备
+尚未实现（P4.1 剩余）：`sync.change` WebSocket 推送、只读设备
 （`sync_folder_users.can_write=0`）强制、客户端（Linux/Windows）同步模块与「同步」页。
 
 写入路径（P4.1 已接通，复用文件 API，设备令牌也可鉴权）：
@@ -686,7 +687,7 @@ uploadLimit=0
 |---|---|---|
 | 新建/覆盖上传 | `POST /api/files/upload/init?share=&path=`（JSON 可带 `baseVersion`）→ `PATCH /api/files/upload/{id}?offset=` → `POST .../complete` | `complete` 校验：`baseVersion=0` 要求目标不存在；`>0` 要求版本一致，否则 409 + 当前 `version/size/mtime/hash` |
 | 删除 | `DELETE /api/files?share=&path=&baseVersion=` | 版本不一致 → 409 |
-| 重命名（同目录） | `POST /api/files/rename?share=&path=&baseVersion=` | 版本不一致 → 409 |
+| 重命名/移动 | `POST /api/files/rename`（同目录改名）/ `POST /api/files/move`（`{from,to}`，同根跨目录） | 版本不一致 → 409；禁止移到自身子目录 |
 
 客户端拿到 409 后按 `原名 (冲突 <设备名> <时间>).扩展名` 生成副本再上传（服务端不做隐式覆盖）。
 

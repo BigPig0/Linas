@@ -98,7 +98,7 @@ Run(): 各模块 Init → 各模块 Start → uv_run() → 各模块 Stop → �
 | backup | `linas_backup` | 多任务备份/同步（任务持久化于 DB、周期调度、后台线程执行、镜像模式、执行结果回写 + 事件推送） | 可用 |
 | video | `linas_video` | 影视/音乐库：目录解析（电影/剧集/歌手-专辑）、NFO 与本地海报、刮削（TMDB/Bangumi）、按需在线转码（fMP4）、播放进度与连播 | 可用 |
 | fs | `linas_fs` | 云盘内核（P3.0 骨架 + P3.1 写路径完成）：根解析/路径安全/ACL 注入、`fs_entries` 索引（`path_hash`）、`fs_changes` 变更日志与游标、目录对账/墓碑、协议变更上报 `IFileChangeSink`；原子写/改名/删除、版本快照与列表/下载/恢复（`fs_versions`）、回收站（`.linas-trash`）、Web 文件写接口统一接入、分块上传/断点续传（`.linas-uploads`）、离线下载落位索引（`IndexTree`/`ImportTree`）、文件检索（`/api/files/search`，LIKE 子串 + 类型过滤 + 分页）；P3.2 其余（收藏/最近/活动）待开发；设计见 `doc/cloud_drive_design.md` | 进行中 |
-| sync | `linas_sync` | 自研同步服务端（P4.0 + P4.1 写入）：设备令牌（仅存 SHA-256）/吊销、文件夹配对（白名单 + 方向 + 上限）、增量变更/初始清单/下载（Range、可选版本）、游标持久化；写入复用文件 API（设备令牌 + `baseVersion` 409 冲突检测）；WS 推送/跨目录 move/客户端同步模块待开发；设计见 `doc/cloud_drive_design.md` §9 | 进行中 |
+| sync | `linas_sync` | 自研同步服务端（P4.0 + P4.1 写入）：设备令牌（仅存 SHA-256）/吊销、文件夹配对（白名单 + 方向 + 上限）、增量变更/初始清单/下载（Range、可选版本）、游标持久化；写入复用文件 API（设备令牌 + `baseVersion` 409 冲突检测，含上传/删除/改名/跨目录移动）；WS 推送、只读设备与客户端同步模块待开发；设计见 `doc/cloud_drive_design.md` §9 | 进行中 |
 
 ### 媒体扫描（media）
 

@@ -2678,6 +2678,28 @@ def main():
             "DELETE", base + "/api/files?share=@private&path=sync-e2e/dev.txt&baseVersion=2",
             headers=dheaders)
         check(code == 200, "删除 baseVersion 正确 -> 200")
+
+        # 跨目录移动（设备令牌）：rename → move
+        check(http("POST", base + "/api/files/mkdir?share=@private&path=sync-e2e/moved",
+                   headers=dheaders, data={})[0] == 201, "设备令牌新建目录")
+        code, body, _ = http("POST", base + "/api/files/move?share=@private",
+                             headers=dheaders,
+                             data={"from": "sync-e2e/hello.txt",
+                                   "to": "sync-e2e/moved/hello.txt"})
+        check(code == 200, "设备令牌跨目录移动（%s）" % body)
+        code, body, _ = http(
+            "GET", base + "/api/files?share=@private&path=sync-e2e/moved",
+            headers=dheaders)
+        listed = json.loads(body).get("entries", []) if code == 200 else []
+        check(any(e.get("name") == "hello.txt" for e in listed), "移动后目标位置可见")
+        code, body, _ = http(
+            "GET", base + "/api/sync/v1/changes?folder=%d&cursor=%d"
+            % (fid, cinfo.get("nextCursor", 0)), headers=dheaders)
+        moved = json.loads(body).get("changes", []) if code == 200 else []
+        check(any(c.get("op") == "rename"
+                  and c.get("oldPath") == "sync-e2e/hello.txt"
+                  and c.get("path") == "sync-e2e/moved/hello.txt" for c in moved),
+              "变更日志记录移动 oldPath")
         code, body, _ = http("GET", base + "/api/sync/v1/folders", headers=dheaders)
         check(code == 200 and len(json.loads(body).get("folders", [])) == 1,
               "同步文件夹列表")
