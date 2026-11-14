@@ -7,6 +7,9 @@
 
 namespace lrd {
 
+/** BytesCodec 变长头分帧（hbb_common bytes_codec 移植；会话层与链路层共用） */
+std::string FrameEncode(const std::string& payload);
+
 /** RequestRelay → RelayResponse → 中继挂载 的结果 */
 struct RdeskRelayResult {
     bool ok = false;

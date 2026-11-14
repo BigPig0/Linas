@@ -19,17 +19,6 @@
 
 namespace lrd {
 
-namespace {
-
-constexpr size_t kMaxDatagram = 2048;
-
-hbb_RendezvousMessage NewMsg() {
-    hbb_RendezvousMessage m;
-    std::memset(&m, 0, sizeof(m));
-    return m;
-}
-
-/** BytesCodec 变长头分帧（hbb_common bytes_codec 移植，与服务端 proto_wire.h 一致） */
 std::string FrameEncode(const std::string& payload) {
     std::string out;
     const size_t len = payload.size();
@@ -49,6 +38,16 @@ std::string FrameEncode(const std::string& payload) {
     }
     out += payload;
     return out;
+}
+
+namespace {
+
+constexpr size_t kMaxDatagram = 2048;
+
+hbb_RendezvousMessage NewMsg() {
+    hbb_RendezvousMessage m;
+    std::memset(&m, 0, sizeof(m));
+    return m;
 }
 
 /** RFC4122 v4 字符串 uuid（36 字符），与服务端 ws_signaling 的 MakeUuid 一致 */

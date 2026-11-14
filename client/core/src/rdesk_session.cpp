@@ -1,0 +1,211 @@
+#include "rdcore/rdesk_session.h"
+
+#include <cstring>
+
+#include <pb_decode.h>
+#include <pb_encode.h>
+
+#include "rdcore/log.h"
+#include "rdcore/sha256.h"
+#include "message.pb.h"
+
+namespace lrd {
+
+namespace {
+
+hbb_Message NewMsg() {
+    hbb_Message m;
+    std::memset(&m, 0, sizeof(m));
+    return m;
+}
+
+// LoginRequest.password 是 pb_callback_t：编码回调（单次 pb_encode_string）
+bool EncodePasswordCallback(pb_ostream_t* stream, const pb_field_t* field, void* const* arg) {
+    const auto* bytes = static_cast<const std::vector<uint8_t>*>(*arg);
+    if (!pb_encode_tag_for_field(stream, field)) return false;
+    return pb_encode_string(stream, bytes->data(), bytes->size());
+}
+
+/** 网页引擎 Yu(parts)：sha256(concat)；字符串按 UTF-8 字节 */
+std::vector<uint8_t> Yu(const std::vector<std::vector<uint8_t>>& parts) {
+    Sha256 h;
+    for (const auto& p : parts) h.update(p);
+    return h.digest();
+}
+
+} // namespace
+
+bool RdeskSession::Start(RdeskLink& link, const std::string& peerId,
+                         const std::string& credHashB64, const std::string& typedPassword,
+                         const std::string& myId, std::string& err) {
+    m_link = &link;
+    m_peerId = peerId;
+    m_myId = myId;
+
+    if (!credHashB64.empty()) {
+        // e0 = sodium from_base64(ORIGINAL)
+        static const char* table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        int8_t rev[256];
+        std::memset(rev, -1, sizeof(rev));
+        for (int i = 0; i < 64; ++i) rev[static_cast<uint8_t>(table[i])] = static_cast<int8_t>(i);
+        rev[static_cast<uint8_t>('-')] = 62;
+        rev[static_cast<uint8_t>('_')] = 63;
+        std::string b64;
+        for (char c : credHashB64)
+            if (c != '=') b64.push_back(c);
+        uint32_t acc = 0;
+        int bits = 0;
+        for (char c : b64) {
+            if (rev[static_cast<uint8_t>(c)] < 0) continue;
+            acc = (acc << 6) | rev[static_cast<uint8_t>(c)];
+            bits += 6;
+            if (bits >= 8) {
+                bits -= 8;
+                m_credBytes.push_back(static_cast<uint8_t>((acc >> bits) & 0xFF));
+            }
+        }
+        if (m_credBytes.empty()) {
+            err = "免密凭据解码失败";
+            return false;
+        }
+        m_hasCred = true;
+    }
+    m_typedPassword = typedPassword;
+
+    link.OnFrame([this](const std::string& frame) {
+        if (frame.empty()) {
+            SetStage(Stage::Failed, "会话通道关闭");
+            return;
+        }
+        HandleMessage(frame);
+    });
+
+    SetStage(Stage::WaitHash, "等待被控端登录质询");
+    // 首帧由被控端主动发（Hash 质询），Pump 后到达
+    return true;
+}
+
+void RdeskSession::SetStage(Stage st, const std::string& info) {
+    m_stage = st;
+    if (m_stageCb) m_stageCb(st, info);
+}
+
+void RdeskSession::HandleMessage(const std::string& payload) {
+    hbb_Message msg = NewMsg();
+    pb_istream_t in = pb_istream_from_buffer(
+        reinterpret_cast<const uint8_t*>(payload.data()), payload.size());
+    if (!pb_decode(&in, hbb_Message_fields, &msg)) {
+        LRDI("[session] Message 解析失败（%zu 字节，字段未注册或格式变化）", payload.size());
+        return;
+    }
+
+    switch (msg.which_payload) {
+    case hbb_Message_hash_tag: {
+        m_hashChallenge.assign(msg.payload.hash.challenge,
+                               msg.payload.hash.challenge + std::strlen(msg.payload.hash.challenge));
+        // _password = sha256(utf8(password) ‖ salt)；免密 = from_base64(cred)
+        if (m_hasCred) {
+            m_passwordPart = m_credBytes;
+            m_hasPasswordPart = true;
+        } else if (!m_typedPassword.empty()) {
+            Sha256 h;
+            h.update(m_typedPassword);            // utf8 字节
+            h.update(msg.payload.hash.salt);      // salt 字符串原样（ASCII）
+            m_passwordPart = h.digest();
+            m_hasPasswordPart = true;
+        }
+        SetStage(Stage::LoggingIn, "收到登录质询");
+        SendLoginRequest();
+        break;
+    }
+    case hbb_Message_login_response_tag: {
+        const auto& lr = msg.payload.login_response;
+        if (lr.which_payload == hbb_LoginResponse_error_tag) {
+            SetStage(Stage::Failed, std::string("登录失败: ") + lr.payload.error);
+        } else {
+            const auto& pi = lr.payload.peer_info;
+            m_peer.username = pi.username;
+            m_peer.hostname = pi.hostname;
+            m_peer.platform = pi.platform;
+            m_peer.version = pi.version;
+            SetStage(Stage::LoggedIn,
+                     std::string(pi.hostname) + " / " + pi.platform + " / " + pi.version);
+        }
+        break;
+    }
+    case hbb_Message_test_delay_tag: {
+        // 回应延迟探测（对齐官方：原样回带，from_client=false）
+        hbb_Message pong = NewMsg();
+        pong.which_payload = hbb_Message_test_delay_tag;
+        pong.payload.test_delay.time = msg.payload.test_delay.time;
+        pong.payload.test_delay.from_client = false;
+        uint8_t buf[64];
+        pb_ostream_t os = pb_ostream_from_buffer(buf, sizeof(buf));
+        if (pb_encode(&os, hbb_Message_fields, &pong) && m_link)
+            m_link->SendFrame(lrd::FrameEncode(
+                std::string(reinterpret_cast<const char*>(buf), os.bytes_written)));
+        break;
+    }
+    case hbb_Message_video_frame_tag: {
+        // MVP：视频帧字段是 callback（未注册回调时不解码），只统计帧到达
+        const auto& vf = msg.payload.video_frame;
+        if (m_videoCb)
+            m_videoCb(std::string(), vf.which_payload == hbb_VideoFrame_vp8s_tag);
+        ++m_videoCount;
+        if (m_videoCount <= 3 || m_videoCount % 100 == 0)
+            LRDI("[session] 视频帧 #%d（payload=%u display=%d）", m_videoCount,
+                static_cast<unsigned>(vf.which_payload), vf.display);
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+bool RdeskSession::Pump(int timeoutMs) {
+    if (!m_link) return false;
+    return m_link->PumpSession(timeoutMs);
+}
+
+void RdeskSession::Close() {
+    if (m_link) m_link->Close();
+}
+
+void RdeskSession::SendLoginRequest() {
+    // login.password = sha256(_password ‖ challenge)
+    std::vector<uint8_t> passwordBytes;
+    if (m_hasPasswordPart) {
+        Sha256 h;
+        h.update(m_passwordPart);
+        h.update(m_hashChallenge);
+        passwordBytes = h.digest();
+    }
+
+    hbb_Message msg = NewMsg();
+    msg.which_payload = hbb_Message_login_request_tag;
+    auto& lr = msg.payload.login_request;
+    // 官方被控端校验：username 必须等于被控端自身 ID（否则回 LOGIN_MSG_OFFLINE）
+    std::snprintf(lr.username, sizeof(lr.username), "%s", m_peerId.c_str());
+    lr.password.funcs.encode = &EncodePasswordCallback;
+    m_loginPasswordBytes = passwordBytes;
+    lr.password.arg = &m_loginPasswordBytes;
+    std::snprintf(lr.my_id, sizeof(lr.my_id), "%s", m_myId.c_str());
+    std::snprintf(lr.my_name, sizeof(lr.my_name), "%s", "linas-desktop");
+    std::snprintf(lr.version, sizeof(lr.version), "%s", "1.4.1");
+    std::snprintf(lr.my_platform, sizeof(lr.my_platform), "%s", "linux");
+
+    uint8_t buf[1024];
+    pb_ostream_t os = pb_ostream_from_buffer(buf, sizeof(buf));
+    if (!pb_encode(&os, hbb_Message_fields, &msg) || !m_link) {
+        SetStage(Stage::Failed, "编码 LoginRequest 失败");
+        return;
+    }
+    if (!m_link->SendFrame(lrd::FrameEncode(
+            std::string(reinterpret_cast<const char*>(buf), os.bytes_written)))) {
+        SetStage(Stage::Failed, "发送 LoginRequest 失败");
+        return;
+    }
+    LRI("[session] LoginRequest 已发送（password %zu 字节）", passwordBytes.size());
+}
+
+} // namespace lrd

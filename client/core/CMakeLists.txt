@@ -16,11 +16,13 @@ add_library(rdcore STATIC
     src/signaling_client.cpp
     src/ws_client.cpp
     src/rdesk_link.cpp
+    src/rdesk_session.cpp
     src/config.cpp
     src/random.cpp
     src/http_client.cpp
     src/linas_api.cpp
-    proto/gen/rendezvous.pb.c)
+    proto/gen/rendezvous.pb.c
+    proto/gen/message.pb.c)
 
 # cJSON（安装前缀：include/cjson/cJSON.h + libcjson.a，与 Linas webapi 一致）
 find_path(CJSON_INCLUDE_DIR cJSON.h
