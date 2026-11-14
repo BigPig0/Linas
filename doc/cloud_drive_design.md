@@ -310,6 +310,9 @@ resolve(root, owner, rel) → 路径安全 + ACL + 配额预检
 - 临时目录固定为 `<root>/.linas-tmp`，提交失败时残留由启动对账清理。
 - 覆盖写先 `hardlink` 旧文件到版本目录（跨盘退化为复制），再替换目标，因此旧版本不占双份空间。
 - `Rename` 覆盖文件时，旧目标内容快照挂在**保留条目**的 id 下，保证按目标路径能查到版本。
+- Web API 的 `mkdir/rename/delete/PUT upload` 已全部改走本服务；`share` 参数映射为
+  `@files→@public`、`@private→@private`、其它→`share:<名称>`，`@lib:` 只读不进入写路径。
+- 上传请求体先流式写入 `<root>/.linas-tmp/up-*`，完成后 `CommitFile` 原子落位。
 
 ---
 

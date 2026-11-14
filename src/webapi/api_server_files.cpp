@@ -13,6 +13,9 @@
 #include "auth_manager.h"
 #include "config.h"
 #include "config_writer.h"
+#include "fs_path.h"
+#include "fs_policy.h"
+#include "fs_service.h"
 #include "schema.h"
 #include "share_access.h"
 #include "share_path.h"
@@ -129,6 +132,37 @@ const char* kPageHead =
 
 } // namespace
 
+
+/** "share" 参数 → 文件服务根键/owner。@lib 只读，不进入写路径。 */
+bool CApiServer::MapShareToFsRoot(const User& user, const std::string& shareName,
+                                  std::string& rootKey, std::string& owner) {
+    owner.clear();
+    if(shareName.empty() || shareName == "@files") {
+        rootKey = "@public";
+        return true;
+    }
+    if(shareName == "@private") {
+        rootKey = "@private";
+        owner = user.name;
+        return true;
+    }
+    if(shareName.rfind("@lib:", 0) == 0)
+        return false;
+    rootKey = "share:" + shareName;
+    return true;
+}
+
+/** 文件服务错误 → HTTP 状态码。 */
+int FsErrorStatus(const std::string& error) {
+    if(error.find("已存在") != std::string::npos)
+        return 409;
+    if(error.find("无权") != std::string::npos || error.find("越界") != std::string::npos
+       || error.find("内部") != std::string::npos || error.find("非法") != std::string::npos)
+        return 403;
+    if(error.find("不存在") != std::string::npos || error.find("未知的根") != std::string::npos)
+        return 404;
+    return 500;
+}
 
 bool CApiServer::ResolveSharePath(const User& user, const std::string& shareName,
                                   const std::string& relPath, bool write, ShareDef& share,
@@ -327,13 +361,16 @@ void CApiServer::HandleFiles(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
             std::string fsPath;
             if(!ResolveSharePath(user, shareName, relPath, true, share, fsPath, response))
                 return;
-            std::error_code ec;
-            if(fs::exists(fsPath, ec)) {
-                SendError(response, 409, "already exists");
+            std::string rootKey;
+            std::string owner;
+            if(m_fs == nullptr || !MapShareToFsRoot(user, shareName, rootKey, owner)) {
+                SendError(response, 503, "file service unavailable");
                 return;
             }
-            if(!fs::create_directories(fsPath, ec) || ec) {
-                SendError(response, 500, "mkdir failed");
+            std::string error;
+            if(!m_fs->Mkdir(rootKey, owner, relPath, nullptr, error)) {
+                AuditAdmin("files.mkdir", shareName + ":" + relPath, false, error);
+                SendError(response, FsErrorStatus(error), error.c_str());
                 return;
             }
             AuditAdmin("files.mkdir", shareName + ":" + relPath, true);
@@ -355,15 +392,19 @@ void CApiServer::HandleFiles(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
                 SendError(response, 400, "cannot rename share root");
                 return;
             }
-            std::error_code ec;
-            const fs::path target = fs::path(fsPath).parent_path() / newName;
-            if(fs::exists(target, ec)) {
-                SendError(response, 409, "target exists");
+            std::string rootKey;
+            std::string owner;
+            if(m_fs == nullptr || !MapShareToFsRoot(user, shareName, rootKey, owner)) {
+                SendError(response, 503, "file service unavailable");
                 return;
             }
-            fs::rename(fsPath, target, ec);
-            if(ec) {
-                SendError(response, 500, "rename failed");
+            const std::string parent = CFsPath::ParentOf(relPath);
+            const std::string toRel = parent.empty() ? newName : parent + "/" + newName;
+            std::string error;
+            if(!m_fs->Rename(rootKey, owner, relPath, toRel, false, nullptr, error)) {
+                AuditAdmin("files.rename", shareName + ":" + relPath + " -> " + newName,
+                           false, error);
+                SendError(response, FsErrorStatus(error), error.c_str());
                 return;
             }
             AuditAdmin("files.rename", shareName + ":" + relPath + " -> " + newName, true);
@@ -383,37 +424,25 @@ void CApiServer::HandleFiles(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
             SendError(response, 400, "cannot delete share root");
             return;
         }
-        std::error_code ec;
-        if(!fs::exists(fsPath, ec)) {
-            SendError(response, 404, "not found");
+        std::string rootKey;
+        std::string owner;
+        if(m_fs == nullptr || !MapShareToFsRoot(user, shareName, rootKey, owner)) {
+            SendError(response, 503, "file service unavailable");
             return;
         }
-        // 启用回收站时删除 = 移入回收站（可还原）
-        if(CShareTrash::Enabled() && !CShareTrash::IsTrashPath(fsPath)) {
-            std::string trashError;
-            if(!CShareTrash::MoveToTrash(share, relPath, trashError)) {
-                AuditAdmin("files.delete", shareName + ":" + relPath, false, trashError);
-                SendError(response, 500, trashError.c_str());
-                return;
-            }
-            AuditAdmin("files.delete", shareName + ":" + relPath, true, "移入回收站");
-            cJSON* root = cJSON_CreateObject();
-            cJSON_AddBoolToObject(root, "ok", true);
-            cJSON_AddStringToObject(root, "result", "trashed");
-            SendJson(response, root);
-            cJSON_Delete(root);
+        // 启用回收站时删除 = 移入回收站（可还原）；否则永久删除（先留版本）
+        const bool permanent = !CShareTrash::Enabled();
+        std::string error;
+        if(!m_fs->Delete(rootKey, owner, relPath, permanent, error)) {
+            AuditAdmin("files.delete", shareName + ":" + relPath, false, error);
+            SendError(response, FsErrorStatus(error), error.c_str());
             return;
         }
-        const auto removed = fs::remove_all(fsPath, ec);
-        if(ec) {
-            AuditAdmin("files.delete", shareName + ":" + relPath, false, "删除失败");
-            SendError(response, 500, "delete failed");
-            return;
-        }
-        AuditAdmin("files.delete", shareName + ":" + relPath, true, "永久删除");
+        AuditAdmin("files.delete", shareName + ":" + relPath, true,
+                   permanent ? "永久删除" : "移入回收站");
         cJSON* root = cJSON_CreateObject();
         cJSON_AddBoolToObject(root, "ok", true);
-        cJSON_AddNumberToObject(root, "removed", static_cast<double>(removed));
+        cJSON_AddStringToObject(root, "result", permanent ? "deleted" : "trashed");
         SendJson(response, root);
         cJSON_Delete(root);
         return;
@@ -605,11 +634,32 @@ bool CApiServer::HandleUploadHeaders(uvNetPlus::Http::CHttpMsg& msg,
     if(fs::path(fsPath).has_parent_path())
         fs::create_directories(fs::path(fsPath).parent_path(), ec);
 
+    std::string rootKey;
+    std::string owner;
+    if(m_fs == nullptr || !MapShareToFsRoot(user, shareName, rootKey, owner)) {
+        SendError(response, 503, "file service unavailable");
+        return false;
+    }
+    std::string rootAbs;
+    std::string rootError;
+    if(!m_fs->ResolveRoot(rootKey, owner, rootAbs, rootError)) {
+        SendError(response, 503, rootError.c_str());
+        return false;
+    }
+    const fs::path tempDir = fs::path(rootAbs) / ".linas-tmp";
+    fs::create_directories(tempDir, ec);
+    if(ec) {
+        SendError(response, 500, "cannot create temp dir");
+        return false;
+    }
+
     auto state = std::make_shared<UploadState>();
     state->fsPath = fsPath;
     state->share = shareName;
     state->relPath = relPath;
-    state->tmpPath = fsPath + ".linas-upload";
+    state->rootKey = rootKey;
+    state->owner = owner;
+    state->tmpPath = (tempDir / ("up-" + CryptoRandomHex(16))).string();
     state->out = std::make_shared<std::ofstream>(state->tmpPath,
                                                  std::ios::binary | std::ios::trunc);
     if(!*state->out) {

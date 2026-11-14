@@ -25,10 +25,12 @@
 #include "metadata.h"
 #include "metrics_bucket.h"
 #include "module.h"
+#include "fs_notify.h"
 
 namespace linas {
 
 class CApplication;
+class CFileService;
 
 /**
  * Web API 模块：基于 uvNetPlus HTTP 服务端的 REST 接口。
@@ -217,6 +219,9 @@ private:
     bool ResolveSharePath(const User& user, const std::string& shareName,
                           const std::string& relPath, bool write, ShareDef& share,
                           std::string& fsPath, uvNetPlus::Http::CHttpResponse& response);
+    /** "share" 查询参数 → 文件服务根键/owner（@lib 只读返回 false）。 */
+    static bool MapShareToFsRoot(const User& user, const std::string& shareName,
+                                 std::string& rootKey, std::string& owner);
 
     /*================ 首次启动引导 ================*/
     /** GET /api/bootstrap（是否需要引导） / POST /api/bootstrap（创建首个管理员） */
@@ -406,6 +411,8 @@ private:
     std::string                                  m_clientIp;
 
     CApplication*                                m_app = nullptr;
+    CFileService*                                m_fs = nullptr;
+    std::unique_ptr<IRootPolicy>                 m_fsPolicy;
     std::shared_ptr<uvNetPlus::Http::CHttpServer> m_server;
     /** RustDesk 客户端 API（独立端口，默认 21114；登录/地址簿） */
     std::shared_ptr<uvNetPlus::Http::CHttpServer> m_rdeskServer;
@@ -468,6 +475,8 @@ private:
         std::string fsPath;
         std::string share;
         std::string relPath;
+        std::string rootKey;      // @public / @private / share:<名>
+        std::string owner;        // @private 的用户名
         uint64_t    written = 0;
         bool        failed = false;
     };
