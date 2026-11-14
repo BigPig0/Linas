@@ -284,8 +284,8 @@ bool CWebDavShare::List(const std::string& path, std::vector<uvNetPlus::WebDav::
         const std::string leaf = entry.path().filename().string();
         if(!trashName.empty() && leaf == trashName)
             continue;                       // 不暴露回收站
-        if(leaf.rfind(".linas-part-", 0) == 0)
-            continue;                       // 上传/复制暂存文件不列出
+        if(IsInternalVPath(leaf))
+            continue;                       // .users / .linas-* 内部项不列出
         std::error_code lec;
         if(entry.is_symlink(lec) && !WithinRoot(share->path, entry.path()))
             continue;                       // 不列出指向共享外的符号链接
