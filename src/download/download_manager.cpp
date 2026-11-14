@@ -16,6 +16,7 @@
 #include "config.h"
 #include "download_store.h"
 #include "event_bus.h"
+#include "fs_service.h"
 #include "http_engine.h"
 #include "log.h"
 #include "module_registry.h"
@@ -788,18 +789,24 @@ bool CDownloadManager::ResolveRootPath(const std::string& rootKey, fs::path& roo
     return false;
 }
 
-bool CDownloadManager::EnsureDestDir(const DownloadTask& task, fs::path& dir,
-                                     std::string& error) const {
-    fs::path rootPath;
+bool CDownloadManager::DestRootPath(const DownloadTask& task, fs::path& rootPath,
+                                    std::string& error) const {
     if(task.destRoot == "@private") {
         if(!IsSafeUserName(task.owner)) {
             error = "任务所有者名称非法";
             return false;
         }
         rootPath = fs::path(CConfig::Get("Files", "root", "./files")) / ".users" / task.owner;
-    } else if(!ResolveRootPath(task.destRoot, rootPath, error)) {
-        return false;
+        return true;
     }
+    return ResolveRootPath(task.destRoot, rootPath, error);
+}
+
+bool CDownloadManager::EnsureDestDir(const DownloadTask& task, fs::path& dir,
+                                     std::string& error) const {
+    fs::path rootPath;
+    if(!DestRootPath(task, rootPath, error))
+        return false;
     DownloadRoot root;
     root.key = task.destRoot;
     root.path = rootPath.string();
@@ -815,6 +822,38 @@ bool CDownloadManager::EnsureDestDir(const DownloadTask& task, fs::path& dir,
     }
     dir = target;
     return true;
+}
+
+void CDownloadManager::IndexImported(const DownloadTask& task, const fs::path& final) {
+    if(m_app == nullptr)
+        return;
+    auto* fsService = dynamic_cast<CFileService*>(m_app->FindModule("fs"));
+    if(fsService == nullptr) {
+        LINAS_WARN("下载落位索引跳过：未加载 fs 模块");
+        return;
+    }
+
+    fs::path rootPath;
+    std::string error;
+    if(!DestRootPath(task, rootPath, error)) {
+        LINAS_WARN("下载落位后索引跳过：%s", error.c_str());
+        return;
+    }
+    std::error_code ec;
+    const fs::path rel = fs::relative(final, rootPath, ec);
+    if(ec || rel.empty()) {
+        LINAS_WARN("下载落位后索引跳过：无法计算相对路径 %s", final.c_str());
+        return;
+    }
+    const std::string relPath = rel.generic_string();
+    const std::string owner = task.destRoot == "@private" ? task.owner : std::string();
+    int64_t indexed = 0;
+    if(!fsService->IndexTree(task.destRoot, owner, relPath, &indexed, error, true)) {
+        LINAS_WARN("下载落位后索引失败 %s：%s", relPath.c_str(), error.c_str());
+        return;
+    }
+    LINAS_INFO("下载落位已写入文件索引：%s（%lld 条）", relPath.c_str(),
+               static_cast<long long>(indexed));
 }
 
 void CDownloadManager::Tick() {
@@ -1265,6 +1304,8 @@ void CDownloadManager::FinalizeBtTask(int64_t id) {
         return;
     }
 
+    IndexImported(task, final);
+
     m_store->UpdateFinalPath(id, final.string());
     DownloadTask done = task;
     done.status = DownloadStatus::Done;
@@ -1362,6 +1403,8 @@ void CDownloadManager::FinalizeTask(const DownloadTask& task) {
         }
         fs::remove(part, copyEc);
     }
+
+    IndexImported(task, final);
 
     m_store->UpdateFinalPath(id, final.string());
     DownloadTask done = task;

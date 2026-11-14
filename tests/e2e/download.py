@@ -257,7 +257,7 @@ def main():
     for old, new in replacements:
         conf = conf.replace(old, new)
     # 不启动 rdesk（信令/中继端口固定，可能与宿主机上已运行的实例冲突）
-    conf = patch_section_setting(conf, "Core", "modules", "storage,auth,media,video,backup,share,mount,download,webapi")
+    conf = patch_section_setting(conf, "Core", "modules", "storage,fs,auth,media,video,backup,share,mount,download,webapi")
     conf = patch_section_setting(conf, "Download", "enable", "true")
     conf = patch_section_setting(conf, "Download", "roots", "@private,@public")
     conf = patch_section_setting(conf, "Download", "maxActive", "2")
@@ -350,6 +350,16 @@ def main():
         listed = json.loads(body).get("entries", []) if code == 200 else []
         check(code == 200 and any(item.get("name") == "file.bin" for item in listed),
               "文件页可见下载结果")
+        try:
+            import sqlite3
+            db = sqlite3.connect(os.path.join(work, "linas.db"))
+            rows = db.execute(
+                "SELECT rel_path FROM fs_entries WHERE root='@public' AND owner='' "
+                "AND rel_path='incoming/file.bin' AND deleted=0").fetchall()
+            db.close()
+            check(bool(rows), "下载结果已写入文件索引")
+        except Exception as exc:          # 缺少 sqlite3 模块不应阻塞主流程
+            check(False, "下载结果已写入文件索引（%s）" % exc)
         code, body = api_http("GET",
                               base + "/api/files?share=@files&path=incoming",
                               token=token)
@@ -368,6 +378,15 @@ def main():
         check(task is not None and task.get("status") == "done"
               and private_path.startswith(os.path.join(files_root, ".users", "admin")),
               "私人空间落点正确")
+        try:
+            db = sqlite3.connect(os.path.join(work, "linas.db"))
+            rows = db.execute(
+                "SELECT rel_path FROM fs_entries WHERE root='@private' "
+                "AND owner='admin' AND rel_path='file.bin' AND deleted=0").fetchall()
+            db.close()
+            check(bool(rows), "私人空间下载结果已写入索引")
+        except Exception as exc:
+            check(False, "私人空间下载结果已写入索引（%s）" % exc)
 
         # ---- 暂停 / 继续（Range 续传） ----
         code, body = api_http("POST", base + "/api/downloads", token=token, data={

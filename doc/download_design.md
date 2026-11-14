@@ -572,8 +572,8 @@ resume 文件每 60 秒与暂停/退出时保存，崩溃最多丢 60 秒进度�
 bool FinalizeTask(CDownloadTask& task, std::string& error);
 ```
 
-P1 完成后，把 `FinalizeTask` 的实现从 `fs::rename` 换成
-`CFileService::ImportTree(stagingPath, destRoot, destPath)`，即可自动获得：
+P1 完成后，把 `FinalizeTask` / `FinalizeBtTask` 落位后的索引动作接入
+`CFileService::IndexTree(staging...)`，即可自动获得：
 
 - `fs_changes` 变更记录（同步客户端与搜索立刻可见）
 - 文件条目与版本
@@ -582,8 +582,11 @@ P1 完成后，把 `FinalizeTask` 的实现从 `fs::rename` 换成
 
 接口保持不变，前端与 API 不需要改动。
 
-> 注意事项：`ImportTree` 需要支持“整目录带结构导入 + 重名策略 + 原子性”，
-> 在 P1 设计里预留该方法。若 P1 未提供，保持当前 `rename` 实现即可。
+> 实现说明（2026-11-14）：HTTP 与 BT 都在原有搬移逻辑成功后调用
+> `CFileService::IndexTree(root, owner, relPath, &count, error, /*system=*/true)`，
+> 生成 `fs_entries`/`fs_changes`（同一份内容重复索引会跳过，不重复记日志）。
+> `ImportTree` 也已提供（整体搬入 + 索引），供后续“导入目录”类场景复用。
+> fs 模块未加载时静默跳过，下载功能保持独立可用。
 
 ---
 

@@ -142,6 +142,24 @@ public:
                         const std::string& relPath, int64_t version,
                         FsEntry* out, std::string& error);
 
+    /**
+     * 扫描已存在的文件/目录树并写入索引与变更日志（离线下载落位后调用）。
+     * 已索引且 inode/大小/mtime 未变的条目直接跳过，不重复记日志。
+     * @param indexed 可选：返回本次新建/更新的条目数
+     * @param system  true = 内部服务调用（跳过 ACL；调用方已完成鉴权）
+     */
+    bool IndexTree(const std::string& rootKey, const std::string& owner,
+                   const std::string& relPath, int64_t* indexed, std::string& error,
+                   bool system = false);
+
+    /**
+     * 把暂存文件/目录整体搬入根内并索引（离线下载完成时使用）。
+     * 目标已存在时失败（调用方负责重名后缀），跨盘退化为复制后删除源。
+     */
+    bool ImportTree(const std::string& rootKey, const std::string& owner,
+                    const std::string& relPath, const std::string& stagingPath,
+                    FsEntry* out, std::string& error);
+
     // ---- IFileChangeSink ----
     void OnFileChanged(const std::string& rootKey, const std::string& owner,
                        const std::string& relPath, const std::string& op,

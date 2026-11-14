@@ -1149,6 +1149,186 @@ bool CFileService::RestoreVersion(const std::string& rootKey, const std::string&
     return ok;
 }
 
+bool CFileService::IndexTree(const std::string& rootKey, const std::string& owner,
+                             const std::string& relPath, int64_t* indexed,
+                             std::string& error, bool system) {
+    if(indexed != nullptr)
+        *indexed = 0;
+
+    std::string root;
+    std::string own;
+    if(!NormalizeRootOwner(rootKey, owner, root, own, error))
+        return false;
+
+    std::string rel;
+    if(!CFsPath::NormalizeRel(relPath, rel, error))
+        return false;
+    if(rel.empty() || CFsPath::IsInternal(rel)) {
+        error = "内部目录不对外可见";
+        return false;
+    }
+
+    std::filesystem::path absPath;
+    std::string absRoot;
+    if(!ResolveRoot(root, own, absRoot, error))
+        return false;
+    if(system) {
+        // 服务端内部调用（如离线下载落位）：权限在任务创建时已校验，
+        // 这里只做路径安全校验，不要求请求级用户上下文。
+        if(!CFsPath::Join(absRoot, rel, absPath, error))
+            return false;
+        if(!CFsPath::IsPathWithinRoot(absRoot, absPath)) {
+            error = "路径越界（符号链接指向根外或无权限）";
+            return false;
+        }
+    } else if(!ResolvePath(root, own, rel, absPath, error, false)) {
+        return false;
+    }
+
+    std::error_code ec;
+    if(!std::filesystem::exists(absPath, ec)) {
+        error = "导入路径不存在";
+        return false;
+    }
+
+    if(!EnsureAncestors(root, own, absRoot, rel, error))
+        return false;
+
+    int64_t count = 0;
+    std::vector<std::pair<std::filesystem::path, std::string>> stack;
+    stack.emplace_back(absPath, rel);
+    while(!stack.empty()) {
+        const auto item = stack.back();
+        stack.pop_back();
+
+        FsEntry disk;
+        if(!ReadDiskEntry(item.first, item.second, root, own, disk))
+            continue;
+
+        FsEntry existing;
+        const bool found = m_index.Find(root, own, item.second, existing, true);
+        std::string op = "create";
+        if(found) {
+            const bool unchanged = !existing.deleted && existing.kind == disk.kind
+                                   && existing.size == disk.size
+                                   && existing.mtime == disk.mtime
+                                   && existing.inode == disk.inode
+                                   && !existing.inode.empty();
+            if(unchanged)
+                continue;               // 已索引且未变化：不重复记日志
+            disk.id = existing.id;
+            disk.createdAt = existing.createdAt;
+            disk.version = existing.version + 1;
+            disk.contentHash = existing.contentHash;
+            disk.hashState = existing.hashState;
+            op = existing.deleted ? "restore" : "update";
+        } else {
+            disk.version = 1;
+        }
+        disk.deleted = false;
+
+        if(!m_index.Upsert(disk, error))
+            return false;
+        RecordChange(disk, op, "", "download", "", error);
+        ++count;
+
+        if(disk.kind == static_cast<int>(FsKind::Dir)) {
+            std::error_code dirEc;
+            for(std::filesystem::directory_iterator it(item.first, dirEc), end;
+                it != end; it.increment(dirEc)) {
+                if(dirEc)
+                    break;
+                const std::string childRel = item.second + "/"
+                                             + it->path().filename().string();
+                stack.emplace_back(it->path(), childRel);
+            }
+        }
+    }
+
+    if(indexed != nullptr)
+        *indexed = count;
+    return true;
+}
+
+bool CFileService::ImportTree(const std::string& rootKey, const std::string& owner,
+                              const std::string& relPath, const std::string& stagingPath,
+                              FsEntry* out, std::string& error) {
+    std::string root;
+    std::string own;
+    if(!NormalizeRootOwner(rootKey, owner, root, own, error))
+        return false;
+
+    std::string rel;
+    if(!CFsPath::NormalizeRel(relPath, rel, error))
+        return false;
+    if(rel.empty() || CFsPath::IsInternal(rel)) {
+        error = "内部目录不对外可见";
+        return false;
+    }
+
+    const std::filesystem::path staging(stagingPath);
+    std::error_code ec;
+    if(staging.empty() || !std::filesystem::exists(staging, ec)) {
+        error = "暂存文件不存在";
+        return false;
+    }
+
+    std::filesystem::path target;
+    if(!ResolvePath(root, own, rel, target, error, true))
+        return false;
+    if(std::filesystem::exists(target, ec)) {
+        error = "目标已存在";
+        return false;
+    }
+
+    std::string absRoot;
+    if(!ResolveRoot(root, own, absRoot, error))
+        return false;
+    if(target.has_parent_path()) {
+        std::filesystem::create_directories(target.parent_path(), ec);
+        if(ec) {
+            error = "创建目标目录失败: " + ec.message();
+            return false;
+        }
+    }
+    if(!EnsureAncestors(root, own, absRoot, rel, error))
+        return false;
+
+    std::filesystem::rename(staging, target, ec);
+    if(ec) {
+        // 跨文件系统：复制后删除源
+        ec.clear();
+        if(std::filesystem::is_directory(staging, ec)) {
+            std::filesystem::copy(staging, target,
+                                  std::filesystem::copy_options::recursive
+                                      | std::filesystem::copy_options::copy_symlinks,
+                                  ec);
+        } else {
+            std::filesystem::copy_file(staging, target,
+                                       std::filesystem::copy_options::overwrite_existing,
+                                       ec);
+        }
+        if(ec) {
+            error = "搬入目标位置失败: " + ec.message();
+            return false;
+        }
+        std::error_code removeEc;
+        std::filesystem::remove_all(staging, removeEc);
+    }
+
+    if(!IndexTree(rootKey, owner, rel, nullptr, error)) {
+        std::error_code cleanupEc;
+        std::filesystem::remove_all(target, cleanupEc);
+        return false;
+    }
+
+    if(out != nullptr) {
+        if(!Stat(rootKey, owner, rel, *out, error))
+            return false;
+    }
+    return true;
+}
+
 void CFileService::OnFileChanged(const std::string& rootKey, const std::string& owner,
                                  const std::string& relPath, const std::string& op,
                                  const std::string& source, const std::string& oldRelPath) {

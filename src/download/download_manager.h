@@ -202,9 +202,14 @@ private:
     /** 目标根 key → 文件系统根目录（不再校验 ACL：创建时已校验）。 */
     bool ResolveRootPath(const std::string& rootKey, std::filesystem::path& root,
                          std::string& error) const;
+    /** 目标根（含 @private 的 <Files.root>/.users/<owner>）。 */
+    bool DestRootPath(const DownloadTask& task, std::filesystem::path& root,
+                      std::string& error) const;
     /** 目标根 + 相对目录 → 目录（含创建）。 */
     bool EnsureDestDir(const DownloadTask& task, std::filesystem::path& dir,
                        std::string& error) const;
+    /** 落位后把最终路径加入文件索引（fs 模块未加载时静默跳过）。 */
+    void IndexImported(const DownloadTask& task, const std::filesystem::path& final);
 
     /** 重启恢复：活动任务回到队列或直接续传；moving 重新落位。 */
     void Recover();
