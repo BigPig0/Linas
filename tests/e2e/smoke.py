@@ -2650,6 +2650,14 @@ def main():
         names = [e.get("name") for e in json.loads(body).get("entries", [])]
         check(code == 200 and names == sorted(names, reverse=True),
               "列表按名称倒序")
+        code, body, _ = http("POST", base + "/api/fs/reindex?share=public", token=token,
+                             data={})
+        rinfo = json.loads(body) if code == 200 else {}
+        check(code == 200 and rinfo.get("ok") is True and rinfo.get("roots", 0) >= 1,
+              "管理员重建索引（%s）" % body)
+        check(http("POST", base + "/api/fs/reindex?share=public",
+                   headers={"Authorization": "Bearer bad"}, data={})[0] == 401,
+              "重建索引需要登录")
 
         # ---- 同步 API（P4.0）----
         code, body, _ = http("POST", base + "/api/sync/v1/devices", token=token,
