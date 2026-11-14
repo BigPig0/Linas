@@ -56,7 +56,8 @@ std::string ReadAll(const std::string& path) {
                        std::istreambuf_iterator<char>());
 }
 
-bool ContainsName(const std::vector<FsEntry>& entries, const std::string& name) {    for(const auto& e : entries) {
+bool ContainsName(const std::vector<FsEntry>& entries, const std::string& name) {
+    for(const auto& e : entries) {
         if(e.name == name)
             return true;
     }
@@ -512,4 +513,72 @@ TEST_CASE(Fs_TrashBatchName_And_Normalize) {
     std::string error;
     CHECK(CFsPath::NormalizeRel("/a/b/", out, error));
     CHECK_EQ(out, std::string("a/b"));
+}
+
+TEST_CASE(Fs_Version_Find_And_Restore) {
+    ScopedService env;
+    CHECK(env.opened);
+
+    std::string error;
+    FsEntry entry;
+    CHECK(env.service.WriteFile("@public", "", "v.txt", "one", "", &entry, error));
+    CHECK(env.service.WriteFile("@public", "", "v.txt", "two!", "", &entry, error));
+    CHECK(env.service.WriteFile("@public", "", "v.txt", "three!!", "", &entry, error));
+    CHECK_EQ(ReadAll(env.root + "/v.txt"), std::string("three!!"));
+
+    std::vector<FsVersion> versions;
+    CHECK(env.service.ListVersions("@public", "", "v.txt", versions, error));
+    CHECK_EQ(versions.size(), static_cast<size_t>(2));
+
+    // 按版本号定位物理文件（版本 1 = 第一次覆盖前的内容 "one"）
+    fs::path path;
+    FsVersion info;
+    CHECK(env.service.FindVersionFile("@public", "", "v.txt", 1, path, info, error));
+    CHECK_EQ(info.version, static_cast<int64_t>(1));
+    CHECK(fs::is_regular_file(path));
+    CHECK_EQ(ReadAll(path.string()), std::string("one"));
+    CHECK_EQ(info.size, static_cast<int64_t>(3));
+
+    // 不存在的版本 / 文件
+    CHECK(!env.service.FindVersionFile("@public", "", "v.txt", 99, path, info, error));
+    CHECK(!env.service.FindVersionFile("@public", "", "none.txt", 1, path, info, error));
+
+    // 恢复：当前内容（three!!）先快照，再把版本 1 写回目标；日志动作 restore
+    const int64_t seqBefore = env.service.Journal().LastSeq("@public", "");
+    FsEntry restored;
+    CHECK(env.service.RestoreVersion("@public", "", "v.txt", 1, &restored, error));
+    CHECK_EQ(restored.id, entry.id);
+    CHECK_EQ(ReadAll(env.root + "/v.txt"), std::string("one"));
+    CHECK_EQ(restored.version, entry.version + 1);
+    CHECK_EQ(restored.contentHash.size(), static_cast<size_t>(64));
+
+    std::vector<FsChange> changes;
+    CHECK(env.service.Journal().Since("@public", "", seqBefore, 100, changes));
+    CHECK_EQ(changes.size(), static_cast<size_t>(1));
+    CHECK_EQ(changes[0].op, std::string("restore"));
+
+    CHECK(env.service.ListVersions("@public", "", "v.txt", versions, error));
+    CHECK_EQ(versions.size(), static_cast<size_t>(3));   // 新增一份当前内容快照
+    bool foundThree = false;
+    for(const auto& item : versions) {
+        if(ReadAll((fs::path(env.root) / item.storagePath).string()) == "three!!")
+            foundThree = true;
+    }
+    CHECK(foundThree);
+
+    // 版本文件恢复后仍在（复制而非搬走），可重复恢复
+    CHECK(env.service.FindVersionFile("@public", "", "v.txt", 1, path, info, error));
+    CHECK(fs::is_regular_file(path));
+
+    // 临时目录不残留
+    CHECK(!fs::exists(env.root + "/.linas-tmp/r-missing"));
+    std::error_code ec;
+    if(fs::is_directory(env.root + "/.linas-tmp", ec)) {
+        size_t left = 0;
+        for(const auto& item : fs::directory_iterator(env.root + "/.linas-tmp", ec)) {
+            if(item.path().filename().string().rfind("r-", 0) == 0)
+                ++left;
+        }
+        CHECK_EQ(left, static_cast<size_t>(0));
+    }
 }

@@ -2515,6 +2515,41 @@ def main():
         check(not os.path.exists(os.path.join(media, "e2e", "cancel.bin")),
               "取消后未落盘")
 
+        # ---- 历史版本：列表 / 下载 / 恢复 ----
+        code, body, _ = http("PUT", base + "/api/files/upload?share=public&path=e2e/chunk.bin",
+                             data=b"new-content-after-chunk", token=token,
+                             headers={"Content-Type": "application/octet-stream"})
+        check(code == 201, "覆盖上传生成版本")
+        code, body, _ = http("GET",
+                             base + "/api/files/versions?share=public&path=e2e/chunk.bin",
+                             token=token)
+        check(code == 200, "版本列表可用")
+        vers = json.loads(body).get("versions", []) if code == 200 else []
+        check(len(vers) >= 1 and vers[0].get("version") == 1
+              and vers[0].get("reason") == "overwrite",
+              "版本列表含覆盖前版本（%s）" % body)
+        code, body, _ = http(
+            "GET",
+            base + "/api/files/versions/download?share=public&path=e2e/chunk.bin&version=1",
+            token=token, raw=True)
+        check(code == 200 and body == chunk_data, "下载历史版本内容一致")
+        code, body, _ = http("POST",
+                             base + "/api/files/versions/restore?share=public&path=e2e/chunk.bin",
+                             token=token, data={"version": 1})
+        check(code == 200, "恢复历史版本（HTTP %s: %s）" % (code, body))
+        check(open(os.path.join(media, "e2e", "chunk.bin"), "rb").read() == chunk_data,
+              "恢复后内容为历史版本")
+        code, body, _ = http("GET",
+                             base + "/api/files/versions?share=public&path=e2e/chunk.bin",
+                             token=token)
+        vers = json.loads(body).get("versions", []) if code == 200 else []
+        check(len(vers) >= 2, "恢复前内容也保留为版本（%d 份）" % len(vers))
+        code, _, _ = http(
+            "GET",
+            base + "/api/files/versions/download?share=public&path=e2e/chunk.bin&version=9999",
+            token=token, raw=True)
+        check(code == 404, "不存在的版本 -> 404")
+
         # ---- 回收站 ----
         code, body, _ = http("DELETE", base + "/api/files?share=public&path=e2e", token=token)
         check(code == 200 and json.loads(body).get("result") == "trashed", "删除进回收站")

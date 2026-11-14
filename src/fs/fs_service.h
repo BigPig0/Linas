@@ -102,7 +102,8 @@ public:
     /** 把已落盘的临时文件原子提交到目标路径（分块上传完成时使用）。 */
     bool CommitFile(const std::string& rootKey, const std::string& owner,
                     const std::string& relPath, const std::string& tempPath,
-                    const std::string& contentHash, FsEntry* out, std::string& error);
+                    const std::string& contentHash, FsEntry* out, std::string& error,
+                    const std::string& changeOp = "");
 
     /**
      * 改名/移动（同根内）。
@@ -123,6 +124,23 @@ public:
     bool ListVersions(const std::string& rootKey, const std::string& owner,
                       const std::string& relPath, std::vector<FsVersion>& out,
                       std::string& error);
+
+    /**
+     * 定位某个历史版本的物理文件（读/下载用）。
+     * @param absPath 版本文件绝对路径（位于 `<root>/.linas-versions/...`）
+     */
+    bool FindVersionFile(const std::string& rootKey, const std::string& owner,
+                         const std::string& relPath, int64_t version,
+                         std::filesystem::path& absPath, FsVersion& info,
+                         std::string& error);
+
+    /**
+     * 恢复历史版本到当前路径：复制版本文件 → 统一写路径（当前内容先快照）。
+     * @param changeOp 变更日志动作（默认 restore）
+     */
+    bool RestoreVersion(const std::string& rootKey, const std::string& owner,
+                        const std::string& relPath, int64_t version,
+                        FsEntry* out, std::string& error);
 
     // ---- IFileChangeSink ----
     void OnFileChanged(const std::string& rootKey, const std::string& owner,
@@ -179,7 +197,8 @@ private:
     bool IndexCommitted(const std::string& rootKey, const std::string& owner,
                         const std::string& rootAbs, const std::string& relPath,
                         const std::string& contentHash, bool existed,
-                        FsEntry* out, std::string& error);
+                        FsEntry* out, std::string& error,
+                        const std::string& changeOp = "");
 
     /** 标记某路径及其所有后代为墓碑，并记录日志。 */
     bool TombstoneSubtree(const std::string& root, const std::string& owner,

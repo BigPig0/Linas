@@ -1357,4 +1357,171 @@ void CApiServer::HandleBootstrap(uvNetPlus::Http::CHttpMsg& msg,
     SendOk(response, 201, "created");
 }
 
+void CApiServer::HandleFilesVersions(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                                     const std::string& query,
+                                     uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    User user;
+    if(m_authRequired && !Authorize(msg, query, user)) {
+        SendError(response, 401, "unauthorized");
+        return;
+    }
+    if(m_fs == nullptr) {
+        SendError(response, 503, "file service unavailable");
+        return;
+    }
+
+    const std::string shareName = UrlDecode(QueryValue(query, "share"));
+    const std::string relPath = UrlDecode(QueryValue(query, "path"));
+    if(relPath.empty()) {
+        SendError(response, 400, "path required");
+        return;
+    }
+
+    // ---- 列表 ----
+    if(path == "/api/files/versions") {
+        if(msg.method != METHOD::GET) {
+            SendError(response, 405, "method not allowed");
+            return;
+        }
+        ShareDef share;
+        std::string fsPath;
+        if(!ResolveSharePath(user, shareName, relPath, false, share, fsPath, response))
+            return;
+        std::string rootKey;
+        std::string owner;
+        if(!MapShareToFsRoot(user, shareName, rootKey, owner)) {
+            // 本地库只读：允许查看版本（若曾写入过），跳过写权限映射
+            SendError(response, 403, "read-only share");
+            return;
+        }
+
+        std::vector<FsVersion> versions;
+        std::string error;
+        if(!m_fs->ListVersions(rootKey, owner, relPath, versions, error)) {
+            SendError(response, 404, error.empty() ? "not found" : error.c_str());
+            return;
+        }
+        FsEntry current;
+        if(m_fs->Stat(rootKey, owner, relPath, current, error)) {
+            // 仅用于展示当前版本号
+        }
+
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddStringToObject(root, "share", share.name.c_str());
+        cJSON_AddStringToObject(root, "path", relPath.c_str());
+        cJSON_AddNumberToObject(root, "currentVersion",
+                                static_cast<double>(current.version));
+        cJSON* list = cJSON_CreateArray();
+        for(const auto& item : versions) {
+            cJSON* node = cJSON_CreateObject();
+            cJSON_AddNumberToObject(node, "version", static_cast<double>(item.version));
+            cJSON_AddNumberToObject(node, "size", static_cast<double>(item.size));
+            cJSON_AddNumberToObject(node, "createdAt",
+                                    static_cast<double>(item.createdAt));
+            cJSON_AddStringToObject(node, "hash", item.contentHash.c_str());
+            cJSON_AddStringToObject(node, "reason", item.reason.c_str());
+            cJSON_AddStringToObject(node, "createdBy", item.createdBy.c_str());
+            cJSON_AddItemToArray(list, node);
+        }
+        cJSON_AddItemToObject(root, "versions", list);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    // ---- 下载指定版本（带 Range）----
+    if(path == "/api/files/versions/download") {
+        if(msg.method != METHOD::GET) {
+            SendError(response, 405, "method not allowed");
+            return;
+        }
+        ShareDef share;
+        std::string fsPath;
+        if(!ResolveSharePath(user, shareName, relPath, false, share, fsPath, response))
+            return;
+        std::string rootKey;
+        std::string owner;
+        if(!MapShareToFsRoot(user, shareName, rootKey, owner)) {
+            SendError(response, 403, "read-only share");
+            return;
+        }
+        const std::string versionText = QueryValue(query, "version");
+        const int64_t version = std::strtoll(versionText.c_str(), nullptr, 10);
+        if(version <= 0) {
+            SendError(response, 400, "version required");
+            return;
+        }
+        fs::path versionPath;
+        FsVersion info;
+        std::string error;
+        if(!m_fs->FindVersionFile(rootKey, owner, relPath, version, versionPath, info,
+                                  error)) {
+            SendError(response, 404, error.empty() ? "version not found" : error.c_str());
+            return;
+        }
+        const fs::path rel(relPath);
+        std::string name = rel.filename().string();
+        const std::string ext = rel.extension().string();
+        const std::string stem = ext.empty()
+                                     ? name
+                                     : name.substr(0, name.size() - ext.size());
+        const std::string outName =
+            stem + " (v" + std::to_string(version) + ")" + ext;
+        ServeFileWithRange(msg, response, versionPath.string(), MimeType(versionPath.string()),
+                           "attachment; filename=\"" + name + "\"; filename*=UTF-8''"
+                           + UrlEncode(outName),
+                           EffectiveDownloadLimit(user.name));
+        return;
+    }
+
+    // ---- 恢复指定版本 ----
+    if(path == "/api/files/versions/restore") {
+        if(msg.method != METHOD::POST) {
+            SendError(response, 405, "method not allowed");
+            return;
+        }
+        ShareDef share;
+        std::string fsPath;
+        if(!ResolveSharePath(user, shareName, relPath, true, share, fsPath, response))
+            return;
+        std::string rootKey;
+        std::string owner;
+        if(!MapShareToFsRoot(user, shareName, rootKey, owner)) {
+            SendError(response, 403, "read-only share");
+            return;
+        }
+        int64_t version = 0;
+        if(!msg.content.empty())
+            version = static_cast<int64_t>(JsonUint(msg.content, "version"));
+        if(version <= 0)
+            version = std::strtoll(UrlDecode(QueryValue(query, "version")).c_str(), nullptr, 10);
+        if(version <= 0) {
+            SendError(response, 400, "version required");
+            return;
+        }
+        FsEntry entry;
+        std::string error;
+        if(!m_fs->RestoreVersion(rootKey, owner, relPath, version, &entry, error)) {
+            AuditAdmin("files.version.restore", shareName + ":" + relPath, false, error);
+            SendError(response, FsErrorStatus(error), error.empty() ? "restore failed"
+                                                                     : error.c_str());
+            return;
+        }
+        AuditAdmin("files.version.restore",
+                   shareName + ":" + relPath + " v" + std::to_string(version), true,
+                   "恢复为版本 " + std::to_string(version));
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "ok", true);
+        cJSON_AddNumberToObject(root, "version", static_cast<double>(entry.version));
+        cJSON_AddNumberToObject(root, "size", static_cast<double>(entry.size));
+        cJSON_AddStringToObject(root, "hash", entry.contentHash.c_str());
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    SendError(response, 404, "not found");
+}
+
 } // namespace linas

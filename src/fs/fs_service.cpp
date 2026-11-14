@@ -551,7 +551,8 @@ bool CFileService::SnapshotExisting(const std::string& rootAbs, const FsEntry& e
 bool CFileService::IndexCommitted(const std::string& rootKey, const std::string& owner,
                                   const std::string& rootAbs, const std::string& relPath,
                                   const std::string& contentHash, bool existed,
-                                  FsEntry* out, std::string& error) {
+                                  FsEntry* out, std::string& error,
+                                  const std::string& changeOp) {
     fs::path absPath;
     if(!CFsPath::Join(rootAbs, relPath, absPath, error))
         return false;
@@ -579,7 +580,14 @@ bool CFileService::IndexCommitted(const std::string& rootKey, const std::string&
     if(!m_index.Upsert(disk, error))
         return false;
 
-    const std::string op = found ? (existing.deleted ? "restore" : "update") : "create";
+    std::string op;
+    if(!changeOp.empty()) {
+        op = changeOp;
+    } else if(found) {
+        op = existing.deleted ? "restore" : "update";
+    } else {
+        op = "create";
+    }
     (void)existed;
     RecordChange(disk, op, "", "api", "", error);
     if(out != nullptr)
@@ -709,7 +717,7 @@ bool CFileService::WriteFile(const std::string& rootKey, const std::string& owne
 bool CFileService::CommitFile(const std::string& rootKey, const std::string& owner,
                               const std::string& relPath, const std::string& tempPath,
                               const std::string& contentHash, FsEntry* out,
-                              std::string& error) {
+                              std::string& error, const std::string& changeOp) {
     std::string root;
     std::string own;
     if(!NormalizeRootOwner(rootKey, owner, root, own, error))
@@ -769,7 +777,7 @@ bool CFileService::CommitFile(const std::string& rootKey, const std::string& own
     std::string hash = contentHash;
     if(hash.empty())
         hash = crypto::SHA256::FileHex(absPath.string().c_str());
-    return IndexCommitted(root, own, absRoot, rel, hash, found, out, error);
+    return IndexCommitted(root, own, absRoot, rel, hash, found, out, error, changeOp);
 }
 
 bool CFileService::MoveSubtree(const std::string& root, const std::string& owner,
@@ -1030,6 +1038,115 @@ bool CFileService::ListVersions(const std::string& rootKey, const std::string& o
         return false;
     }
     return true;
+}
+
+bool CFileService::FindVersionFile(const std::string& rootKey, const std::string& owner,
+                                   const std::string& relPath, int64_t version,
+                                   std::filesystem::path& absPath, FsVersion& info,
+                                   std::string& error) {
+    absPath.clear();
+    info = FsVersion();
+
+    std::string root;
+    std::string own;
+    if(!NormalizeRootOwner(rootKey, owner, root, own, error))
+        return false;
+
+    std::string rel;
+    if(!CFsPath::NormalizeRel(relPath, rel, error))
+        return false;
+    if(CFsPath::IsInternal(rel)) {
+        error = "内部目录不对外可见";
+        return false;
+    }
+
+    std::filesystem::path target;
+    if(!ResolvePath(root, own, rel, target, error, false))
+        return false;
+
+    FsEntry entry;
+    if(!m_index.Find(root, own, rel, entry, false)
+       && !m_index.Find(root, own, rel, entry, true)) {
+        if(!Stat(root, own, rel, entry, error))
+            return false;
+    }
+
+    std::vector<FsVersion> versions;
+    if(!m_versions.List(entry.id, versions)) {
+        error = "读取版本列表失败";
+        return false;
+    }
+    const FsVersion* found = nullptr;
+    for(const auto& item : versions) {
+        if(item.version == version) {
+            found = &item;
+            break;
+        }
+    }
+    if(found == nullptr) {
+        error = "版本不存在";
+        return false;
+    }
+
+    std::string absRoot;
+    if(!ResolveRoot(root, own, absRoot, error))
+        return false;
+    absPath = CFsVersion::AbsolutePath(absRoot, found->storagePath);
+
+    std::error_code ec;
+    if(!std::filesystem::is_regular_file(absPath, ec)) {
+        error = "版本文件缺失";
+        return false;
+    }
+    info = *found;
+    return true;
+}
+
+bool CFileService::RestoreVersion(const std::string& rootKey, const std::string& owner,
+                                  const std::string& relPath, int64_t version,
+                                  FsEntry* out, std::string& error) {
+    std::filesystem::path source;
+    FsVersion info;
+    if(!FindVersionFile(rootKey, owner, relPath, version, source, info, error))
+        return false;
+
+    std::string root;
+    std::string own;
+    if(!NormalizeRootOwner(rootKey, owner, root, own, error))
+        return false;
+
+    std::string rel;
+    if(!CFsPath::NormalizeRel(relPath, rel, error))
+        return false;
+
+    std::filesystem::path target;
+    if(!ResolvePath(root, own, rel, target, error, true))
+        return false;
+
+    std::string absRoot;
+    if(!ResolveRoot(root, own, absRoot, error))
+        return false;
+
+    std::error_code ec;
+    const std::filesystem::path tempDir = std::filesystem::path(absRoot) / ".linas-tmp";
+    std::filesystem::create_directories(tempDir, ec);
+    if(ec) {
+        error = "创建写入暂存目录失败: " + ec.message();
+        return false;
+    }
+    const std::filesystem::path temp = tempDir / ("r-" + CryptoRandomHex(16));
+    std::filesystem::copy_file(source, temp, std::filesystem::copy_options::overwrite_existing,
+                               ec);
+    if(ec) {
+        error = "复制版本文件失败: " + ec.message();
+        return false;
+    }
+
+    const bool ok = CommitFile(rootKey, owner, rel, temp.string(), info.contentHash, out,
+                               error, "restore");
+    if(!ok)
+        std::filesystem::remove(temp, ec);
+    return ok;
 }
 
 void CFileService::OnFileChanged(const std::string& rootKey, const std::string& owner,
