@@ -62,6 +62,29 @@ bool CApiServer::Authorize(uvNetPlus::Http::CHttpMsg& msg, const std::string& qu
     return false;
 }
 
+bool CApiServer::AuthorizeUserOrDevice(uvNetPlus::Http::CHttpMsg& msg,
+                                       const std::string& query, User& out) {
+    if(Authorize(msg, query, out))
+        return true;
+    if(m_sync == nullptr)
+        return false;
+    SyncDevice device;
+    std::string error;
+    if(!m_sync->VerifyDeviceToken(ExtractToken(msg, query), device, error))
+        return false;
+    out = User();
+    out.name = device.user;
+    out.role = "user";
+    if(auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"))) {
+        User stored;
+        if(auth->GetUser(device.user, stored))
+            out = stored;
+        else
+            out.name = device.user;
+    }
+    return true;
+}
+
 bool CApiServer::AuthorizeTicket(const std::string& ticket, User& out) {
     auto it = m_tickets.find(ticket);
     if(it == m_tickets.end())
@@ -244,9 +267,14 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
     }
 
     // ---- 鉴权 + 授权中间件 ----
+    // 同步设备令牌只放行文件/回收站接口（同步 API 已在上方单独处理）
+    const bool deviceCapable = path.rfind("/api/files", 0) == 0
+                               || path.rfind("/api/trash", 0) == 0;
     User user;
     if(m_authRequired) {
-        if(!Authorize(msg, query, user)) {
+        const bool authorized = deviceCapable ? AuthorizeUserOrDevice(msg, query, user)
+                                              : Authorize(msg, query, user);
+        if(!authorized) {
             SendError(response, 401, "unauthorized");
             return;
         }

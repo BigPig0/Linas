@@ -2618,6 +2618,66 @@ def main():
             "GET", base + "/api/sync/v1/download?folder=%d&path=hello.txt" % fid,
             headers=dheaders, raw=True)
         check(code == 200 and body == b"sync-payload", "同步下载内容一致")
+
+        # ---- 设备令牌写入（复用分块上传 + baseVersion 冲突检测）----
+        dev_payload = b"device-token-payload"
+        code, body, _ = http("POST", base + "/api/files/upload/init?share=@private",
+                             headers=dheaders,
+                             data={"path": "sync-e2e/dev.txt", "size": len(dev_payload),
+                                   "chunkSize": 262144, "baseVersion": 0})
+        check(code == 200, "设备令牌初始化上传（%s）" % body)
+        uinfo = json.loads(body) if code == 200 else {}
+        duid = uinfo.get("uploadId", "")
+        code, body, _ = http("PATCH",
+                             base + "/api/files/upload/%s?offset=0" % duid,
+                             data=dev_payload, headers=dict(dheaders, **{
+                                 "Content-Type": "application/octet-stream"}))
+        check(code == 200, "设备令牌上传分块")
+        code, body, _ = http("POST", base + "/api/files/upload/%s/complete" % duid,
+                             headers=dheaders, data={})
+        check(code == 201, "设备令牌完成上传（%s）" % body)
+        dver = json.loads(body).get("version", 0) if code == 201 else 0
+        check(dver == 1, "新文件版本为 1")
+
+        # 再次以 baseVersion=0 上传同路径：应冲突并返回当前版本
+        code, body, _ = http("POST", base + "/api/files/upload/init?share=@private",
+                             headers=dheaders,
+                             data={"path": "sync-e2e/dev.txt",
+                                   "size": len(dev_payload), "chunkSize": 262144,
+                                   "baseVersion": 0})
+        duid = json.loads(body).get("uploadId", "") if code == 200 else ""
+        http("PATCH", base + "/api/files/upload/%s?offset=0" % duid, data=dev_payload,
+             headers=dict(dheaders, **{"Content-Type": "application/octet-stream"}))
+        code, body, _ = http("POST", base + "/api/files/upload/%s/complete" % duid,
+                             headers=dheaders, data={})
+        cinfo = json.loads(body) if body else {}
+        check(code == 409 and cinfo.get("error") == "version conflict"
+              and cinfo.get("version") == 1, "baseVersion 不匹配 -> 409（%s）" % body)
+
+        # 带正确 baseVersion 重传：版本 +1
+        dev_payload2 = b"device-token-payload-v2"
+        code, body, _ = http("POST", base + "/api/files/upload/init?share=@private",
+                             headers=dheaders,
+                             data={"path": "sync-e2e/dev.txt", "size": len(dev_payload2),
+                                   "chunkSize": 262144, "baseVersion": 1})
+        duid = json.loads(body).get("uploadId", "") if code == 200 else ""
+        http("PATCH", base + "/api/files/upload/%s?offset=0" % duid,
+             data=dev_payload2,
+             headers=dict(dheaders, **{"Content-Type": "application/octet-stream"}))
+        code, body, _ = http("POST", base + "/api/files/upload/%s/complete" % duid,
+                             headers=dheaders, data={})
+        check(code == 201 and json.loads(body).get("version") == 2,
+              "baseVersion 正确 -> 提交成功且版本 +1（%s）" % body)
+
+        # 删除也校验 baseVersion：过期 -> 409，正确 -> 200
+        code, body, _ = http(
+            "DELETE", base + "/api/files?share=@private&path=sync-e2e/dev.txt&baseVersion=1",
+            headers=dheaders)
+        check(code == 409, "删除 baseVersion 过期 -> 409（%s）" % body)
+        code, body, _ = http(
+            "DELETE", base + "/api/files?share=@private&path=sync-e2e/dev.txt&baseVersion=2",
+            headers=dheaders)
+        check(code == 200, "删除 baseVersion 正确 -> 200")
         code, body, _ = http("GET", base + "/api/sync/v1/folders", headers=dheaders)
         check(code == 200 and len(json.loads(body).get("folders", [])) == 1,
               "同步文件夹列表")

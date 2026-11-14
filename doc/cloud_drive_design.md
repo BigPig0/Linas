@@ -1,6 +1,6 @@
 # Linas 云盘与同步设计（P3 云盘内核 + P4 自研同步）
 
-> 版本：1.6 ｜ 日期：2026-11-14 ｜ 状态：P3.0/P3.1/P3.2 文件内核与检索已完成；P4.0 同步服务端（设备/配对/增量/清单/下载）已实施
+> 版本：1.7 ｜ 日期：2026-11-14 ｜ 状态：P3 文件内核/检索完成；P4.0 同步服务端、P4.1 同步写入（设备令牌 + baseVersion 冲突检测）已实施
 > 关联文档：
 > - `download_design.md`（P2 离线下载，已交付；§12 预留 `ImportTree` 钩子）
 > - `linas_client_plan.md`（客户端规划，M0 已交付；本文只在其上补 UI 操作入口）
@@ -677,9 +677,18 @@ uploadLimit=0
 | 下载 | `GET /download?folder=&path=&version=`：流式 + Range，可选历史版本 |
 | 状态/诊断 | `GET /ping`、`GET /status` |
 
-尚未实现（P4.1）：`upload/begin|PATCH|commit`、`delete`、`move`、`sync.change` WebSocket 推送、
-客户端（Linux/Windows）同步模块与「同步」页。当前客户端可用 `changes` + `manifest` +
-`download` 做只读/下行同步验证。
+尚未实现（P4.1 剩余）：`sync.change` WebSocket 推送、跨目录 `move`、只读设备
+（`sync_folder_users.can_write=0`）强制、客户端（Linux/Windows）同步模块与「同步」页。
+
+写入路径（P4.1 已接通，复用文件 API，设备令牌也可鉴权）：
+
+| 操作 | 接口 | 冲突控制 |
+|---|---|---|
+| 新建/覆盖上传 | `POST /api/files/upload/init?share=&path=`（JSON 可带 `baseVersion`）→ `PATCH /api/files/upload/{id}?offset=` → `POST .../complete` | `complete` 校验：`baseVersion=0` 要求目标不存在；`>0` 要求版本一致，否则 409 + 当前 `version/size/mtime/hash` |
+| 删除 | `DELETE /api/files?share=&path=&baseVersion=` | 版本不一致 → 409 |
+| 重命名（同目录） | `POST /api/files/rename?share=&path=&baseVersion=` | 版本不一致 → 409 |
+
+客户端拿到 409 后按 `原名 (冲突 <设备名> <时间>).扩展名` 生成副本再上传（服务端不做隐式覆盖）。
 
 实现细节：
 
@@ -695,7 +704,7 @@ uploadLimit=0
 - 设备 token：32 字节随机，服务端只存 SHA-256；可吊销、可看最后在线；仅 HTTPS。
 - 路径安全与 `fs` 同源：拒绝 `..`、绝对路径、符号链接跟随、`.linas-*` 内部目录。
 - 白名单强制：`SyncFolder.root` 必须命中 `[Sync] roots`；`share:` 要求用户对该共享有读权限，写方向另需写权限。
-- 只读设备：`sync_folder_users.can_write=0` 时，`upload/delete/move` 返回 403。
+- 只读设备：`sync_folder_users.can_write=0` 时，`upload/delete/move` 返回 403（P4.1 剩余：当前写入按用户 ACL 判定）。
 - 审计：设备注册/吊销、文件夹订阅、上传/删除/冲突、批量删除。
 
 ---

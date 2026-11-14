@@ -287,7 +287,7 @@ void CApiServer::HandleFiles(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
                              const std::string& query, uvNetPlus::Http::CHttpResponse& response) {
     using uvNetPlus::Http::METHOD;
     User user;
-    if(m_authRequired && !Authorize(msg, query, user)) {
+    if(m_authRequired && !AuthorizeUserOrDevice(msg, query, user)) {
         SendError(response, 401, "unauthorized");
         return;
     }
@@ -402,6 +402,24 @@ void CApiServer::HandleFiles(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
             }
             const std::string parent = CFsPath::ParentOf(relPath);
             const std::string toRel = parent.empty() ? newName : parent + "/" + newName;
+            const int64_t baseVersion = static_cast<int64_t>(
+                std::strtoll(UrlDecode(QueryValue(query, "baseVersion")).c_str(), nullptr,
+                             10));
+            if(baseVersion > 0) {
+                FsEntry current;
+                std::string statError;
+                if(m_fs->Stat(rootKey, owner, relPath, current, statError)
+                   && current.version != baseVersion) {
+                    cJSON* conflict = cJSON_CreateObject();
+                    cJSON_AddBoolToObject(conflict, "ok", false);
+                    cJSON_AddStringToObject(conflict, "error", "version conflict");
+                    cJSON_AddNumberToObject(conflict, "version",
+                                            static_cast<double>(current.version));
+                    SendJson(response, conflict, 409);
+                    cJSON_Delete(conflict);
+                    return;
+                }
+            }
             std::string error;
             if(!m_fs->Rename(rootKey, owner, relPath, toRel, false, nullptr, error)) {
                 AuditAdmin("files.rename", shareName + ":" + relPath + " -> " + newName,
@@ -431,6 +449,23 @@ void CApiServer::HandleFiles(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
         if(m_fs == nullptr || !MapShareToFsRoot(user, shareName, rootKey, owner)) {
             SendError(response, 503, "file service unavailable");
             return;
+        }
+        const int64_t baseVersion = static_cast<int64_t>(
+            std::strtoll(UrlDecode(QueryValue(query, "baseVersion")).c_str(), nullptr, 10));
+        if(baseVersion > 0) {
+            FsEntry current;
+            std::string statError;
+            if(m_fs->Stat(rootKey, owner, relPath, current, statError)
+               && current.version != baseVersion) {
+                cJSON* conflict = cJSON_CreateObject();
+                cJSON_AddBoolToObject(conflict, "ok", false);
+                cJSON_AddStringToObject(conflict, "error", "version conflict");
+                cJSON_AddNumberToObject(conflict, "version",
+                                        static_cast<double>(current.version));
+                SendJson(response, conflict, 409);
+                cJSON_Delete(conflict);
+                return;
+            }
         }
         // 启用回收站时删除 = 移入回收站（可还原）；否则永久删除（先留版本）
         const bool permanent = !CShareTrash::Enabled();
@@ -586,7 +621,7 @@ bool CApiServer::HandleUploadHeaders(uvNetPlus::Http::CHttpMsg& msg,
         return true;
 
     User user;
-    if(m_authRequired && !Authorize(msg, query, user)) {
+    if(m_authRequired && !AuthorizeUserOrDevice(msg, query, user)) {
         SendError(response, 401, "unauthorized");
         return false;
     }
@@ -845,7 +880,7 @@ void CApiServer::HandleTrash(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
                              const std::string& query, uvNetPlus::Http::CHttpResponse& response) {
     using uvNetPlus::Http::METHOD;
     User user;
-    if(m_authRequired && !Authorize(msg, query, user)) {
+    if(m_authRequired && !AuthorizeUserOrDevice(msg, query, user)) {
         SendError(response, 401, "unauthorized");
         return;
     }
@@ -1364,7 +1399,7 @@ void CApiServer::HandleFilesVersions(uvNetPlus::Http::CHttpMsg& msg, const std::
                                      uvNetPlus::Http::CHttpResponse& response) {
     using uvNetPlus::Http::METHOD;
     User user;
-    if(m_authRequired && !Authorize(msg, query, user)) {
+    if(m_authRequired && !AuthorizeUserOrDevice(msg, query, user)) {
         SendError(response, 401, "unauthorized");
         return;
     }
@@ -1530,7 +1565,7 @@ void CApiServer::HandleFilesSearch(uvNetPlus::Http::CHttpMsg& msg, const std::st
                                    uvNetPlus::Http::CHttpResponse& response) {
     using uvNetPlus::Http::METHOD;
     User user;
-    if(m_authRequired && !Authorize(msg, query, user)) {
+    if(m_authRequired && !AuthorizeUserOrDevice(msg, query, user)) {
         SendError(response, 401, "unauthorized");
         return;
     }

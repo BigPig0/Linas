@@ -241,6 +241,9 @@ private:
     void HandleSync(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
                     const std::string& query,
                     uvNetPlus::Http::CHttpResponse& response);
+    /** 用户会话或同步设备令牌 → 用户（设备令牌仅用于文件/同步接口）。 */
+    bool AuthorizeUserOrDevice(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                               User& out);
     /** 设备令牌 → 设备与用户；失败已写 401。 */
     bool SyncDeviceAuth(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
                         SyncDevice& device, User& user,
