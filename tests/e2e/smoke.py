@@ -2756,6 +2756,12 @@ def main():
         check(code == 200 and json.loads(body).get("result") == "trashed", "删除进回收站")
         entries = json.loads(http("GET", base + "/api/trash?share=public", token=token)[1])["entries"]
         check(len(entries) == 1 and entries[0]["path"] == "e2e", "回收站列出条目")
+        code, body, _ = http("GET", base + "/api/trash/all", token=token)
+        all_trash = json.loads(body).get("entries", []) if code == 200 else []
+        match = [e for e in all_trash if e.get("path") == "e2e"]
+        check(code == 200 and match and match[0].get("share") == "public"
+              and match[0].get("writable") is True,
+              "跨根回收站聚合（%s）" % body)
         code, _, _ = http("POST", base + "/api/trash/restore?share=public", token=token,
                           data={"id": entries[0]["id"]})
         check(code == 200 and os.path.exists(os.path.join(media, "e2e", "moved.bin")),

@@ -950,6 +950,70 @@ void CApiServer::HandleTrash(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
         return;
     }
 
+    // 跨根回收站（网盘 + 私人空间 + 可读共享）
+    if(path == "/api/trash/all" && msg.method == METHOD::GET) {
+        struct Row {
+            TrashEntry item;
+            std::string shareKey;
+            bool writable = false;
+        };
+        std::vector<Row> rows;
+        auto append = [&](const ShareDef& share, const std::string& key, bool writable) {
+            for(const auto& item : CShareTrash::List(share))
+                rows.push_back({item, key, writable});
+        };
+
+        ShareDef netdisk;
+        netdisk.name = "@files";
+        netdisk.path = FilesRoot();
+        netdisk.protocol = "webdav";
+        append(netdisk, "", CConfig::GetBool("Files", "writable", true));
+
+        if(!user.name.empty() && user.name != "." && user.name != "..") {
+            bool safe = true;
+            for(char c : user.name) {
+                if(c == '/' || c == '\\' || c == '\0' || c == ':')
+                    safe = false;
+            }
+            if(safe) {
+                ShareDef priv;
+                priv.name = "@private";
+                priv.path = (fs::path(FilesRoot()) / ".users" / user.name).string();
+                priv.protocol = "webdav";
+                append(priv, "@private", CConfig::GetBool("Files", "writable", true));
+            }
+        }
+        for(const auto& share : ParseSharesFromConfig()) {
+            if(share.name.empty() || !ShareAllows(user, share, "webdav"))
+                continue;
+            append(share, share.name, ShareAllowsWrite(user, share, "webdav"));
+        }
+        std::stable_sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) {
+            return a.item.ts > b.item.ts;
+        });
+        if(rows.size() > 1000)
+            rows.resize(1000);
+
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "enabled", CShareTrash::Enabled());
+        cJSON* entries = cJSON_CreateArray();
+        for(const auto& row : rows) {
+            cJSON* node = cJSON_CreateObject();
+            cJSON_AddStringToObject(node, "id", row.item.id.c_str());
+            cJSON_AddStringToObject(node, "path", row.item.relPath.c_str());
+            cJSON_AddStringToObject(node, "share", row.shareKey.c_str());
+            cJSON_AddBoolToObject(node, "isDir", row.item.isDir);
+            cJSON_AddNumberToObject(node, "size", static_cast<double>(row.item.size));
+            cJSON_AddNumberToObject(node, "ts", static_cast<double>(row.item.ts));
+            cJSON_AddBoolToObject(node, "writable", row.writable);
+            cJSON_AddItemToArray(entries, node);
+        }
+        cJSON_AddItemToObject(root, "entries", entries);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
     if(path == "/api/trash" && msg.method == METHOD::GET) {
         ShareDef share;
         std::string fsPath;
