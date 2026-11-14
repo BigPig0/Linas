@@ -13,7 +13,6 @@ enum class FsKind : int {
     File = 1,
     Dir  = 2,
 };
-
 /** 路径键哈希状态（内容 SHA-256 懒计算）。 */
 enum class FsHashState : int {
     None     = 0,   // 未计算

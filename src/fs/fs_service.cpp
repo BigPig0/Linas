@@ -20,7 +20,9 @@
 #include "module_registry.h"
 #include "random.h"
 #include "schema.h"
+#include "sha1.h"
 #include "sha256.h"
+#include "sql.h"
 
 namespace fs = std::filesystem;
 
@@ -45,6 +47,26 @@ bool IsDeleteOp(const std::string& op) {
 
 bool IsMoveOp(const std::string& op) {
     return op == "move" || op == "rename";
+}
+
+std::string SqlEscape(const std::string& value) {
+    std::string out;
+    out.reserve(value.size());
+    for(char c : value) {
+        if(c == '\'')
+            out += "''";
+        else
+            out.push_back(c);
+    }
+    return out;
+}
+
+/** 收藏/最近的唯一键：SHA1(user|root|owner|rel_path)。 */
+std::string UserPathHash(const std::string& user, const std::string& root,
+                         const std::string& owner, const std::string& relPath) {
+    const std::string key = user + "|" + root + "|" + owner + "|" + relPath;
+    return crypto::SHA1::ComputeHex(reinterpret_cast<const uint8_t*>(key.data()),
+                                    key.size());
 }
 
 /** 写临时文件并刷盘（原子 rename 前必须落盘）。 */
@@ -141,6 +163,36 @@ bool CFileService::InitSchema(std::string& error) {
             return CFsIndex::EnsureSchema(db) && CFsJournal::EnsureSchema(db);
         },
         [](CDatabase& db) { return CFsVersion::EnsureSchema(db); },   // v2：版本快照
+        [](CDatabase& db) {                                           // v3：收藏/最近
+            const SqlDialect sql(db.Backend());
+            const std::string autoPk = sql.AutoIncrementPk();
+            if(!db.Execute(
+                   "CREATE TABLE IF NOT EXISTS fs_favorites ("
+                   "  id         " + autoPk + ","
+                   "  user       VARCHAR(128) NOT NULL,"
+                   "  root       VARCHAR(32)  NOT NULL,"
+                   "  owner      VARCHAR(128) NOT NULL DEFAULT '',"
+                   "  rel_path   VARCHAR(2048) NOT NULL,"
+                   "  path_hash  CHAR(40)     NOT NULL,"
+                   "  created_at BIGINT       NOT NULL DEFAULT 0"
+                   ");"))
+                return false;
+            if(!db.Execute(
+                   "CREATE TABLE IF NOT EXISTS fs_recent ("
+                   "  id          " + autoPk + ","
+                   "  user        VARCHAR(128) NOT NULL,"
+                   "  root        VARCHAR(32)  NOT NULL,"
+                   "  owner       VARCHAR(128) NOT NULL DEFAULT '',"
+                   "  rel_path    VARCHAR(2048) NOT NULL,"
+                   "  path_hash   CHAR(40)     NOT NULL,"
+                   "  accessed_at BIGINT       NOT NULL DEFAULT 0"
+                   ");"))
+                return false;
+            return EnsureIndex(db, "idx_fs_favorites_user", "fs_favorites",
+                               "user,path_hash")
+                   && EnsureIndex(db, "idx_fs_recent_user", "fs_recent",
+                                  "user,path_hash");
+        },
     };
     return CSchema::Migrate(m_db, "fs", steps, error);
 }
@@ -1476,6 +1528,234 @@ void CFileService::OnFileChanged(const std::string& rootKey, const std::string& 
         return;
     }
     RecordChange(disk, "create", "", source, "", error);
+}
+
+bool CFileService::SetFavorite(const std::string& user, const std::string& rootKey,
+                               const std::string& owner, const std::string& relPath,
+                               bool favorite, std::string& error) {
+    error.clear();
+    std::string root;
+    std::string own;
+    if(!NormalizeRootOwner(rootKey, owner, root, own, error))
+        return false;
+    std::string rel;
+    if(!CFsPath::NormalizeRel(relPath, rel, error))
+        return false;
+    if(rel.empty() || CFsPath::IsInternal(rel)) {
+        error = "路径不可收藏";
+        return false;
+    }
+
+    FsEntry entry;
+    if(!Stat(root, own, rel, entry, error))
+        return false;
+
+    const std::string hash = UserPathHash(user, root, own, rel);
+    auto del = m_db.Query("DELETE FROM fs_favorites WHERE user='" + SqlEscape(user)
+                          + "' AND path_hash='" + hash + "';");
+    if(del == nullptr && !favorite) {
+        error = "取消收藏失败";
+        return false;
+    }
+    if(!favorite)
+        return true;
+
+    if(!m_db.Execute("INSERT INTO fs_favorites(user,root,owner,rel_path,path_hash,"
+                     "created_at) VALUES('" + SqlEscape(user) + "','" + SqlEscape(root)
+                     + "','" + SqlEscape(own) + "','" + SqlEscape(rel) + "','" + hash
+                     + "'," + std::to_string(static_cast<long long>(std::time(nullptr)))
+                     + ");")) {
+        error = "收藏失败";
+        return false;
+    }
+    return true;
+}
+
+bool CFileService::IsFavorite(const std::string& user, const std::string& rootKey,
+                              const std::string& owner, const std::string& relPath) {
+    std::string root;
+    std::string own;
+    std::string error;
+    if(!NormalizeRootOwner(rootKey, owner, root, own, error))
+        return false;
+    std::string rel;
+    if(!CFsPath::NormalizeRel(relPath, rel, error))
+        return false;
+    const std::string hash = UserPathHash(user, root, own, rel);
+    auto row = m_db.Query("SELECT 1 FROM fs_favorites WHERE user='" + SqlEscape(user)
+                          + "' AND path_hash='" + hash + "';");
+    return row != nullptr && row->Next();
+}
+
+bool CFileService::ListFavorites(const std::string& user, std::vector<FsUserEntry>& out,
+                                 std::string& error) {
+    out.clear();
+    error.clear();
+    auto rows = m_db.Query(
+        "SELECT f.root,f.owner,f.rel_path,COALESCE(e.kind,1),COALESCE(e.size,0),"
+        "COALESCE(e.mtime,0),COALESCE(e.version,0),f.created_at,"
+        "COALESCE(e.content_hash,'') FROM fs_favorites f LEFT JOIN fs_entries e "
+        "ON e.root=f.root AND e.owner=f.owner AND e.rel_path=f.rel_path "
+        "WHERE f.user='" + SqlEscape(user) + "' ORDER BY f.created_at DESC LIMIT 500;");
+    if(rows == nullptr) {
+        error = "读取收藏失败";
+        return false;
+    }
+    while(rows->Next()) {
+        FsUserEntry item;
+        item.root = rows->GetString(1);
+        item.owner = rows->GetString(2);
+        item.relPath = rows->GetString(3);
+        item.kind = rows->GetInt(4);
+        item.size = rows->GetInt64(5);
+        item.mtime = rows->GetInt64(6);
+        item.version = rows->GetInt64(7);
+        item.markedAt = rows->GetInt64(8);
+        item.contentHash = rows->GetString(9);
+        if(m_policy != nullptr && !m_policy->CanRead(item.root, item.owner, item.relPath))
+            continue;
+        out.push_back(item);
+    }
+    return true;
+}
+
+bool CFileService::TouchRecent(const std::string& user, const std::string& rootKey,
+                               const std::string& owner, const std::string& relPath,
+                               std::string& error) {
+    error.clear();
+    std::string root;
+    std::string own;
+    if(!NormalizeRootOwner(rootKey, owner, root, own, error))
+        return false;
+    std::string rel;
+    if(!CFsPath::NormalizeRel(relPath, rel, error))
+        return false;
+    if(CFsPath::IsInternal(rel)) {
+        error = "内部目录不对外可见";
+        return false;
+    }
+
+    const std::string hash = UserPathHash(user, root, own, rel);
+    m_db.Execute("DELETE FROM fs_recent WHERE user='" + SqlEscape(user)
+                 + "' AND path_hash='" + hash + "';");
+    if(!m_db.Execute("INSERT INTO fs_recent(user,root,owner,rel_path,path_hash,"
+                     "accessed_at) VALUES('" + SqlEscape(user) + "','" + SqlEscape(root)
+                     + "','" + SqlEscape(own) + "','" + SqlEscape(rel) + "','" + hash
+                     + "'," + std::to_string(static_cast<long long>(std::time(nullptr)))
+                     + ");")) {
+        error = "记录最近访问失败";
+        return false;
+    }
+    // 每用户最多保留 200 条
+    m_db.Execute("DELETE FROM fs_recent WHERE user='" + SqlEscape(user)
+                 + "' AND id NOT IN (SELECT id FROM (SELECT id FROM fs_recent WHERE user='"
+                 + SqlEscape(user) + "' ORDER BY accessed_at DESC LIMIT 200) t);");
+    return true;
+}
+
+bool CFileService::ListRecent(const std::string& user, int limit,
+                              std::vector<FsUserEntry>& out, std::string& error) {
+    out.clear();
+    error.clear();
+    if(limit <= 0)
+        limit = 50;
+    if(limit > 200)
+        limit = 200;
+    auto rows = m_db.Query(
+        "SELECT r.root,r.owner,r.rel_path,COALESCE(e.kind,1),COALESCE(e.size,0),"
+        "COALESCE(e.mtime,0),COALESCE(e.version,0),r.accessed_at,"
+        "COALESCE(e.content_hash,'') FROM fs_recent r LEFT JOIN fs_entries e "
+        "ON e.root=r.root AND e.owner=r.owner AND e.rel_path=r.rel_path "
+        "WHERE r.user='" + SqlEscape(user) + "' ORDER BY r.accessed_at DESC LIMIT "
+        + std::to_string(limit) + ";");
+    if(rows == nullptr) {
+        error = "读取最近访问失败";
+        return false;
+    }
+    while(rows->Next()) {
+        FsUserEntry item;
+        item.root = rows->GetString(1);
+        item.owner = rows->GetString(2);
+        item.relPath = rows->GetString(3);
+        item.kind = rows->GetInt(4);
+        item.size = rows->GetInt64(5);
+        item.mtime = rows->GetInt64(6);
+        item.version = rows->GetInt64(7);
+        item.markedAt = rows->GetInt64(8);
+        item.contentHash = rows->GetString(9);
+        if(m_policy != nullptr && !m_policy->CanRead(item.root, item.owner, item.relPath))
+            continue;
+        out.push_back(item);
+    }
+    return true;
+}
+
+bool CFileService::Activity(const std::string& rootKey, const std::string& owner,
+                            const std::string& relPath, int limit,
+                            std::vector<FsChange>& out, std::string& error) {
+    out.clear();
+    error.clear();
+    std::string root;
+    std::string own;
+    if(!NormalizeRootOwner(rootKey, owner, root, own, error))
+        return false;
+    std::string rel;
+    if(!CFsPath::NormalizeRel(relPath, rel, error))
+        return false;
+    if(!rel.empty() && CFsPath::IsInternal(rel)) {
+        error = "内部目录不对外可见";
+        return false;
+    }
+    if(m_policy != nullptr && !m_policy->CanRead(root, own, rel)) {
+        error = "无权访问该路径";
+        return false;
+    }
+    if(limit <= 0)
+        limit = 50;
+    if(limit > 200)
+        limit = 200;
+
+    std::string where = " WHERE root='" + SqlEscape(root) + "' AND owner='"
+                        + SqlEscape(own) + "'";
+    if(!rel.empty()) {
+        std::string pattern;
+        for(char c : rel) {
+            if(c == '!' || c == '%' || c == '_')
+                pattern.push_back('!');
+            pattern.push_back(c);
+        }
+        where += " AND (rel_path='" + SqlEscape(rel) + "' OR rel_path LIKE '"
+                 + SqlEscape(pattern) + "/%' ESCAPE '!' OR old_rel_path='"
+                 + SqlEscape(rel) + "' OR old_rel_path LIKE '" + SqlEscape(pattern)
+                 + "/%' ESCAPE '!')";
+    }
+
+    auto rows = m_db.Query(
+        "SELECT seq,root,owner,rel_path,old_rel_path,entry_id,op,version,size,"
+        "content_hash,source,device_id,ts FROM fs_changes" + where
+        + " ORDER BY seq DESC LIMIT " + std::to_string(limit) + ";");
+    if(rows == nullptr) {
+        error = "读取活动失败";
+        return false;
+    }
+    while(rows->Next()) {
+        FsChange change;
+        change.seq = rows->GetInt64(1);
+        change.root = rows->GetString(2);
+        change.owner = rows->GetString(3);
+        change.relPath = rows->GetString(4);
+        change.oldRelPath = rows->GetString(5);
+        change.entryId = rows->GetInt64(6);
+        change.op = rows->GetString(7);
+        change.version = rows->GetInt64(8);
+        change.size = rows->GetInt64(9);
+        change.contentHash = rows->GetString(10);
+        change.source = rows->GetString(11);
+        change.deviceId = rows->GetString(12);
+        change.ts = rows->GetInt64(13);
+        out.push_back(change);
+    }
+    return true;
 }
 
 LINAS_REGISTER_MODULE("fs", CFileService);

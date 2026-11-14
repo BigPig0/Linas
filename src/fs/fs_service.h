@@ -26,6 +26,19 @@ struct FsConfig {
     std::string trashDir = ".linas-trash"; // 回收站目录名（与 [Share] trashDir 共用）
 };
 
+/** 收藏 / 最近访问条目（含索引信息；索引缺失时 size/mtime 为 0）。 */
+struct FsUserEntry {
+    std::string root;
+    std::string owner;
+    std::string relPath;
+    int         kind = static_cast<int>(FsKind::File);
+    int64_t     size = 0;
+    int64_t     mtime = 0;
+    int64_t     version = 0;
+    int64_t     markedAt = 0;       // 收藏时间 / 最近访问时间
+    std::string contentHash;
+};
+
 /**
  * 统一文件服务（CFileService）。
  *
@@ -95,6 +108,28 @@ public:
                 const std::string& query, const std::string& pathPrefix, int kind,
                 int limit, int offset, std::vector<FsEntry>& out, int64_t& total,
                 std::string& error);
+
+    // ---- 收藏 / 最近 / 活动（P3.2）----
+    /** 收藏或取消收藏（user 维度；路径需存在于索引或磁盘）。 */
+    bool SetFavorite(const std::string& user, const std::string& rootKey,
+                     const std::string& owner, const std::string& relPath,
+                     bool favorite, std::string& error);
+    bool IsFavorite(const std::string& user, const std::string& rootKey,
+                    const std::string& owner, const std::string& relPath);
+    bool ListFavorites(const std::string& user, std::vector<FsUserEntry>& out,
+                       std::string& error);
+
+    /** 记录一次访问（客户端打开文件/目录时调用）。 */
+    bool TouchRecent(const std::string& user, const std::string& rootKey,
+                     const std::string& owner, const std::string& relPath,
+                     std::string& error);
+    bool ListRecent(const std::string& user, int limit, std::vector<FsUserEntry>& out,
+                    std::string& error);
+
+    /** 条目/目录活动（来自 fs_changes，按 seq 倒序）。 */
+    bool Activity(const std::string& rootKey, const std::string& owner,
+                  const std::string& relPath, int limit, std::vector<FsChange>& out,
+                  std::string& error);
 
     // ---- 写路径（P3.1） ----
     /** 新建目录（父目录必须存在）。 */

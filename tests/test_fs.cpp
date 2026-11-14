@@ -705,3 +705,57 @@ TEST_CASE(Fs_Search_Index) {
     CHECK(!env.service.Search("@public", "", "x", ".linas-tmp", 0, 50, 0, hits, total,
                               error));
 }
+
+TEST_CASE(Fs_Favorites_Recent_Activity) {
+    ScopedService env;
+    CHECK(env.opened);
+
+    std::string error;
+    CHECK(env.service.Mkdir("@public", "", "docs", nullptr, error));
+    CHECK(env.service.WriteFile("@public", "", "docs/a.txt", "aaa", "", nullptr, error));
+    CHECK(env.service.WriteFile("@public", "", "docs/b.txt", "bbb", "", nullptr, error));
+
+    // 收藏 / 取消
+    CHECK(env.service.SetFavorite("alice", "@public", "", "docs/a.txt", true, error));
+    CHECK(env.service.IsFavorite("alice", "@public", "", "docs/a.txt"));
+    CHECK(!env.service.IsFavorite("bob", "@public", "", "docs/a.txt"));
+
+    std::vector<FsUserEntry> favorites;
+    CHECK(env.service.ListFavorites("alice", favorites, error));
+    CHECK_EQ(favorites.size(), static_cast<size_t>(1));
+    CHECK_EQ(favorites[0].relPath, std::string("docs/a.txt"));
+    CHECK_EQ(favorites[0].kind, static_cast<int>(FsKind::File));
+    CHECK_EQ(favorites[0].size, static_cast<int64_t>(3));
+
+    CHECK(env.service.SetFavorite("alice", "@public", "", "docs/a.txt", false, error));
+    CHECK(env.service.ListFavorites("alice", favorites, error));
+    CHECK(favorites.empty());
+
+    // 不存在的路径不可收藏
+    CHECK(!env.service.SetFavorite("alice", "@public", "", "docs/none.txt", true, error));
+    CHECK(!env.service.SetFavorite("alice", "@public", "", "", true, error));
+
+    // 最近访问
+    CHECK(env.service.TouchRecent("alice", "@public", "", "docs/a.txt", error));
+    CHECK(env.service.TouchRecent("alice", "@public", "", "docs/b.txt", error));
+    CHECK(env.service.TouchRecent("alice", "@public", "", "docs/a.txt", error));
+    std::vector<FsUserEntry> recent;
+    CHECK(env.service.ListRecent("alice", 10, recent, error));
+    CHECK_EQ(recent.size(), static_cast<size_t>(2));   // 同路径去重
+    CHECK_EQ(recent[0].relPath, std::string("docs/a.txt"));
+    CHECK(recent[0].markedAt > 0);
+
+    // 活动：目录前缀、倒序
+    std::vector<FsChange> activity;
+    CHECK(env.service.Activity("@public", "", "docs", 20, activity, error));
+    CHECK(!activity.empty());
+    bool sawA = false;
+    for(size_t i = 0; i < activity.size(); ++i) {
+        if(activity[i].relPath == "docs/a.txt")
+            sawA = true;
+        if(i > 0)
+            CHECK(activity[i - 1].seq > activity[i].seq);
+    }
+    CHECK(sawA);
+    CHECK(!env.service.Activity("@public", "", ".linas-tmp", 10, activity, error));
+}

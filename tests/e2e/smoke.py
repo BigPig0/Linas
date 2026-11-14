@@ -2710,6 +2710,47 @@ def main():
         check(http("GET", base + "/api/sync/v1/ping", headers=dheaders)[0] == 401,
               "吊销后设备令牌失效")
 
+        # ---- 收藏 / 最近 / 详情 / 活动 / 统计 ----
+        code, body, _ = http(
+            "GET", base + "/api/files/entry?share=public&path=e2e/chunk.bin",
+            token=token)
+        einfo = json.loads(body) if code == 200 else {}
+        check(code == 200 and einfo.get("path") == "e2e/chunk.bin"
+              and einfo.get("versionCount", 0) >= 1 and einfo.get("favorite") is False,
+              "条目详情（版本数/收藏状态）")
+        check(http("POST", base + "/api/files/favorite?share=public&path=e2e/chunk.bin",
+                   token=token, data={"favorite": True})[0] == 200, "收藏文件")
+        code, body, _ = http("GET", base + "/api/files/entry?share=public&path=e2e/chunk.bin",
+                             token=token)
+        check(code == 200 and json.loads(body).get("favorite") is True,
+              "详情反映已收藏")
+        code, body, _ = http("GET", base + "/api/files/favorites", token=token)
+        check(code == 200 and any(e.get("path") == "e2e/chunk.bin"
+                                  for e in json.loads(body).get("entries", [])),
+              "收藏列表包含文件")
+        check(http("POST", base + "/api/files/recent?share=public&path=e2e/chunk.bin",
+                   token=token, data={})[0] == 200, "记录最近访问")
+        code, body, _ = http("GET", base + "/api/files/recent?limit=10", token=token)
+        check(code == 200 and any(e.get("path") == "e2e/chunk.bin"
+                                  for e in json.loads(body).get("entries", [])),
+              "最近访问列表包含文件")
+        code, body, _ = http(
+            "GET", base + "/api/files/activity?share=public&path=e2e/chunk.bin",
+            token=token)
+        check(code == 200 and any(c.get("op") == "restore"
+                                  for c in json.loads(body).get("changes", [])),
+              "活动日志包含恢复记录")
+        code, body, _ = http("GET", base + "/api/files/stats?share=public", token=token)
+        st = json.loads(body) if code == 200 else {}
+        check(code == 200 and st.get("files", 0) >= 1 and st.get("bytes", 0) > 0,
+              "索引统计可用")
+        check(http("POST", base + "/api/files/favorite?share=public&path=e2e/chunk.bin",
+                   token=token, data={"favorite": False})[0] == 200, "取消收藏")
+        code, body, _ = http("GET", base + "/api/files/favorites", token=token)
+        check(code == 200 and not any(e.get("path") == "e2e/chunk.bin"
+                                      for e in json.loads(body).get("entries", [])),
+              "取消后不在收藏列表")
+
         # ---- 回收站 ----
         code, body, _ = http("DELETE", base + "/api/files?share=public&path=e2e", token=token)
         check(code == 200 and json.loads(body).get("result") == "trashed", "删除进回收站")

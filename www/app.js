@@ -29,6 +29,8 @@ const state = {
   mountView: 'list',      // 存储页视图：list/grid
   mountSelected: {},      // 存储页多选（rel 路径 -> true）
   filesPathView: false,   // 文件页按路径卡片视图
+  filesList: '',          // '' | favorites | recent
+  filesFavSet: null,
   downloadInfo: null,     // /api/downloads/roots 缓存（离线下载入口）
   downloadEnabled: false, // 离线下载是否启用（入口按钮显隐）
   scrollPos: {}           // tab -> 切页前的 window.scrollY
@@ -400,6 +402,37 @@ function notify(message, type) { return toast(message, type); }
  * 异步确认框：替代原生 confirm()（同步阻塞、样式不可控）。
  * 返回 Promise<boolean>；Enter = 确定，Esc/点遮罩 = 取消。
  */
+/** 信息弹窗（HTML 内容由调用方转义） */
+function modalInfo(title, html) {
+  return new Promise((resolve) => {
+    const dlg = document.createElement('div');
+    dlg.className = 'modal';
+    dlg.innerHTML =
+      '<div class="modal-box confirm-box"><h3>' + esc(title) + '</h3>' +
+      '<div class="info-body">' + html + '</div>' +
+      '<div class="modal-actions"><button id="infoClose" type="button" class="primary">关闭</button></div></div>';
+    document.body.appendChild(dlg);
+    dlg.style.display = 'flex';
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      document.removeEventListener('keydown', onKey);
+      openModalCount = Math.max(0, openModalCount - 1);
+      dlg.style.display = 'none';
+      if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
+      resolve();
+    };
+    const onKey = (e) => { if (e.key === 'Escape' || e.key === 'Enter') finish(); };
+    dlg.querySelector('#infoClose').onclick = finish;
+    dlg.onclick = (e) => { if (e.target === dlg) finish(); };
+    document.addEventListener('keydown', onKey);
+    openModalCount++;
+    const btn = dlg.querySelector('#infoClose');
+    if (btn && btn.focus) btn.focus();
+  });
+}
+
 function modalConfirm(message, opts) {
   const o = opts || {};
   return new Promise((resolve) => {
@@ -3159,6 +3192,14 @@ function fileApiUrl(path, share, rel) {
   return path + '?' + q.toString();
 }
 
+/** 同步/搜索/收藏结果里的根键 → 展示名。 */
+function shareKeyLabel(key) {
+  if (!key) return '网盘';
+  if (key === '@private') return '私人空间';
+  if (String(key).startsWith('share:')) return String(key).slice(6);
+  return key;
+}
+
 function joinRel(base, name) {
   const b = (base || '').replace(/^\/+|\/+$/g, '');
   return b ? b + '/' + name : name;
@@ -3197,6 +3238,15 @@ async function renderFiles(panel) {
 
   if (state.filesTrash) return renderTrash(panel, shares);
 
+  // 收藏集合（用于列表行的星标状态；失败不影响列表）
+  try {
+    const favs = await (await api('/api/files/favorites')).json();
+    state.filesFavSet = new Set((favs.entries || []).map(
+      e => (e.share || '') + '|' + e.path));
+  } catch (e) {
+    state.filesFavSet = new Set();
+  }
+
   let data = { entries: [], writable: false };
   try {
     data = await (await api(fileApiUrl('/api/files', state.filesShare, state.filesPath))).json();
@@ -3224,6 +3274,8 @@ async function renderFiles(panel) {
     '</select></label> ' +
     '<button id="filesUp">上一级</button> <button id="filesRefresh">刷新</button> ' +
     `<button id="filesTrash">${state.filesTrash ? '返回文件' : '回收站'}</button> ` +
+    `<button id="filesFavorites">${state.filesList === 'favorites' ? '返回文件' : '收藏夹'}</button> ` +
+    `<button id="filesRecent">${state.filesList === 'recent' ? '返回文件' : '最近'}</button> ` +
     `<button id="filesPathView">${state.filesPathView ? '列表视图' : '路径视图'}</button> ` +
     '<button id="filesLinks">分享链接</button> ' +
     (state.downloadEnabled
@@ -3265,13 +3317,55 @@ async function renderFiles(panel) {
         const icon = e.isDir ? '📁' : '📄';
         const shareKey = e.share || '';
         html += `<tr><td>${icon} ${esc(e.name)}</td>` +
-          `<td>${esc(shareLabel(shareKey))} / ${esc(e.path)}</td>` +
+          `<td>${esc(shareKeyLabel(shareKey))} / ${esc(e.path)}</td>` +
           `<td>${e.isDir ? '-' : humanSize(e.size)}</td>` +
           `<td>${e.mtime ? fmtTime(e.mtime) : '-'}</td><td>` +
           (e.isDir
             ? `<button data-hit-dir="${esc(e.path)}" data-hit-share="${esc(shareKey)}">打开</button>`
             : `<a href="${esc(fileApiUrl('/api/files/download', shareKey, e.path))}` +
               `&ticket=${encodeURIComponent(state.ticket || '')}">下载</a>`) +
+          '</td></tr>';
+      }
+      html += '</tbody></table>';
+    }
+    panel.innerHTML = html;
+    bindFiles(panel, writable);
+    return;
+  }
+
+  // 收藏夹 / 最近访问
+  if (state.filesList) {
+    let list = { entries: [] };
+    try {
+      list = await (await api(state.filesList === 'favorites'
+        ? '/api/files/favorites' : '/api/files/recent?limit=100')).json();
+    } catch (e) {
+      list = { entries: [], error: String(e) };
+    }
+    const title = state.filesList === 'favorites' ? '收藏夹' : '最近访问';
+    html += `<p class="muted">${title}：${(list.entries || []).length} 条</p>`;
+    if (list.error) {
+      html += `<p class="error">${esc(list.error)}</p>`;
+    } else if (!(list.entries || []).length) {
+      html += `<p class="muted">${state.filesList === 'favorites' ? '还没有收藏' : '还没有访问记录'}</p>`;
+    } else {
+      html += '<table class="files"><thead><tr><th>名称</th><th>位置</th>' +
+        '<th>大小</th><th>修改时间</th><th>操作</th></tr></thead><tbody>';
+      for (const e of list.entries) {
+        const icon = e.isDir ? '📁' : '📄';
+        const shareKey = e.share || '';
+        html += `<tr><td>${icon} ${esc(e.name)}</td>` +
+          `<td>${esc(shareKeyLabel(shareKey))} / ${esc(e.path)}</td>` +
+          `<td>${e.isDir ? '-' : humanSize(e.size)}</td>` +
+          `<td>${e.mtime ? fmtTime(e.mtime) : '-'}</td><td>` +
+          (e.isDir
+            ? `<button data-hit-dir="${esc(e.path)}" data-hit-share="${esc(shareKey)}">打开</button> `
+            : `<a href="${esc(fileApiUrl('/api/files/download', shareKey, e.path))}` +
+              `&ticket=${encodeURIComponent(state.ticket || '')}">下载</a> `) +
+          `<button data-detail="${esc(e.path)}" data-detail-share="${esc(shareKey)}">详情</button> ` +
+          (state.filesList === 'favorites'
+            ? `<button data-fav="${esc(e.path)}" data-fav-share="${esc(shareKey)}"
+                 data-fav-on="1">取消收藏</button>` : '') +
           '</td></tr>';
       }
       html += '</tbody></table>';
@@ -3323,6 +3417,10 @@ async function renderFiles(panel) {
         `<td>${e.isDir ? '-' : humanSize(e.size)}</td>` +
         `<td>${e.mtime ? fmtTime(e.mtime) : '-'}</td><td>` +
         (!e.isDir ? `<a href="${esc(fileApiUrl('/api/files/download', state.filesShare, rel))}&ticket=${encodeURIComponent(state.ticket || '')}">下载</a> ` : '') +
+        `<button data-fav="${esc(rel)}" data-fav-share="${esc(state.filesShare)}"` +
+        `${state.filesFavSet && state.filesFavSet.has((state.filesShare || '') + '|' + rel) ? ' data-fav-on="1"' : ''}>` +
+        `${state.filesFavSet && state.filesFavSet.has((state.filesShare || '') + '|' + rel) ? '★' : '☆'}</button> ` +
+        `<button data-detail="${esc(rel)}" data-detail-share="${esc(state.filesShare)}">详情</button> ` +
         (writable ? `<button data-rename="${esc(rel)}" data-name="${esc(e.name)}">重命名</button> ` +
                     `<button data-del="${esc(rel)}" data-name="${esc(e.name)}">删除</button>` : '') +
         '</td></tr>';
@@ -3351,10 +3449,84 @@ function bindFiles(panel, writable) {
     scrollPageTop();
     loadTab('files');
   };
+  const favList = panel.querySelector('#filesFavorites');
+  if (favList) favList.onclick = () => {
+    state.filesList = state.filesList === 'favorites' ? '' : 'favorites';
+    state.filesSearch = '';
+    scrollPageTop();
+    loadTab('files');
+  };
+  const recentList = panel.querySelector('#filesRecent');
+  if (recentList) recentList.onclick = () => {
+    state.filesList = state.filesList === 'recent' ? '' : 'recent';
+    state.filesSearch = '';
+    scrollPageTop();
+    loadTab('files');
+  };
+  panel.querySelectorAll('[data-fav]').forEach(b => b.onclick = async () => {
+    const shareKey = b.dataset.favShare || '';
+    const path = b.dataset.fav;
+    const next = b.dataset.favOn !== '1';
+    try {
+      await api('/api/files/favorite?share=' + encodeURIComponent(shareKey) +
+                '&path=' + encodeURIComponent(path), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ share: shareKey, path, favorite: next }),
+      });
+      loadTab('files');
+    } catch (e) {
+      modalInfo('操作失败', '<p class="error">' + esc(String(e)) + '</p>');
+    }
+  });
+  panel.querySelectorAll('[data-detail]').forEach(b => b.onclick = async () => {
+    const shareKey = b.dataset.detailShare || '';
+    const path = b.dataset.detail;
+    try {
+      // 打开详情视为一次访问（失败不阻塞）
+      try {
+        await api('/api/files/recent?share=' + encodeURIComponent(shareKey) +
+                  '&path=' + encodeURIComponent(path), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ share: shareKey, path }),
+        });
+      } catch (e) { /* ignore */ }
+      const q = '?share=' + encodeURIComponent(shareKey) +
+                '&path=' + encodeURIComponent(path);
+      const info = await (await api('/api/files/entry' + q)).json();
+      let activity = { changes: [] };
+      try { activity = await (await api('/api/files/activity' + q + '&limit=10')).json(); }
+      catch (e) { activity = { changes: [] }; }
+      const rows = [
+        ['位置', esc(shareKeyLabel(shareKey)) + ' / ' + esc(info.path)],
+        ['类型', info.isDir ? '目录' : '文件'],
+        ['大小', info.isDir ? '-' : humanSize(info.size)],
+        ['修改时间', info.mtime ? fmtTime(info.mtime) : '-'],
+        ['版本', String(info.version || 0)],
+        ['历史版本', String(info.versionCount || 0) + ' 份'],
+        ['收藏', info.favorite ? '是' : '否'],
+        ['SHA-256', info.hash ? '<code>' + esc(info.hash) + '</code>' : '（未计算）'],
+      ];
+      let body = '<table class="kv">' + rows.map(r =>
+        '<tr><th>' + r[0] + '</th><td>' + r[1] + '</td></tr>').join('') + '</table>';
+      const changes = activity.changes || [];
+      body += '<h4>最近活动</h4>';
+      body += changes.length
+        ? '<ul class="activity">' + changes.map(c =>
+            '<li>' + esc(fmtTime(c.ts)) + ' · ' + esc(c.op) + ' · ' + esc(c.path) +
+            (c.oldPath ? '（原 ' + esc(c.oldPath) + '）' : '') + '</li>').join('') + '</ul>'
+        : '<p class="muted">暂无记录</p>';
+      await modalInfo(info.name || '条目详情', body);
+    } catch (e) {
+      modalInfo('读取详情失败', '<p class="error">' + esc(String(e)) + '</p>');
+    }
+  });
   panel.querySelectorAll('[data-hit-dir]').forEach(b => b.onclick = () => {
     state.filesShare = b.dataset.hitShare;
     state.filesPath = b.dataset.hitDir;
     state.filesSearch = '';
+    state.filesList = '';
     scrollPageTop();
     loadTab('files');
   });
@@ -3362,6 +3534,8 @@ function bindFiles(panel, writable) {
   if (shareSel) shareSel.onchange = () => {
     state.filesShare = shareSel.value;
     state.filesPath = '';
+    state.filesList = '';
+    state.filesSearch = '';
     scrollPageTop();
     loadTab('files');
   };
@@ -3379,12 +3553,15 @@ function bindFiles(panel, writable) {
   panel.querySelectorAll('[data-crumb]').forEach(a => a.onclick = (e) => {
     e.preventDefault();
     state.filesPath = a.dataset.crumb;
+    state.filesList = '';
+    state.filesSearch = '';
     scrollPageTop();
     loadTab('files');
   });
   panel.querySelectorAll('[data-dir]').forEach(a => a.onclick = (e) => {
     e.preventDefault();
     state.filesPath = a.dataset.dir;
+    state.filesSearch = '';
     scrollPageTop();
     loadTab('files');
   });
