@@ -1,6 +1,6 @@
 # Linas 云盘与同步设计（P3 云盘内核 + P4 自研同步）
 
-> 版本：1.3 ｜ 日期：2026-11-14 ｜ 状态：P3.0 骨架、P3.1 写路径（原子写/版本/回收站）、分块上传、版本列表/下载/恢复已实施
+> 版本：1.4 ｜ 日期：2026-11-14 ｜ 状态：P3.0 骨架、P3.1 写路径（原子写/版本/回收站）、分块上传、版本列表/下载/恢复、离线下载落位索引已实施
 > 关联文档：
 > - `download_design.md`（P2 离线下载，已交付；§12 预留 `ImportTree` 钩子）
 > - `linas_client_plan.md`（客户端规划，M0 已交付；本文只在其上补 UI 操作入口）
@@ -584,25 +584,32 @@ client 的 CMake 需从 `$HOME/install` 查找这些库（当前只依赖 nanopb
 
 | 模块 | 做法 |
 |---|---|
-| 离线下载 | `FinalizeTask`/`FinalizeBtTask` 改调 `CFileService::ImportTree(staging, root, destPath, policy)`，自动产生日志/版本/配额/审计；接口不变 |
+| 离线下载 | 落位（`rename`/跨盘复制）完成后调用 `CFileService::IndexTree(..., system=true)`，自动产生索引/日志；HTTP 与 BT（多子项）都适用，接口不变 |
 | 共享协议 | `IFileChangeSink::Notify` 在 upload/rename/delete/move/copy 处上报；漏报由 60 秒对账兜底 |
 | 媒体扫描 | 保持独立；对账把媒体文件纳入索引，文件页搜索即可覆盖 |
 | 分享链接 | `share_links` 保持；新增 `entry_id` 可选列，重命名后链接仍有效 |
 | 挂载（mount） | v1 不进 `fs` 与同步；文件页保持现有 mount 页 |
 | 回收站 | `CShareTrash` 降为底层目录操作，`fs_trash` 做统一视图与保留策略 |
 
-`ImportTree` 约定（供 `download_design.md` §12 对齐）：
+落位后的索引接口（P3.1 已实现）：
 
 ```cpp
-struct ImportOptions {
-    bool        overwrite = false;   // 默认不覆盖，重名加后缀
-    bool        atomic    = true;    // 先写 .linas-tmp 再 rename
-    std::string conflict  = "keep-both"; // keep-both / overwrite / skip
-};
-bool ImportTree(const std::string& stagingPath, const std::string& root,
-                const std::string& owner, const std::string& destRel,
-                const ImportOptions& opt, std::string& error);
+// 扫描已存在的文件/目录树写入索引与 fs_changes；
+// system=true 跳过 ACL（调用方在任务创建时已鉴权），仅做路径安全校验。
+bool IndexTree(const std::string& rootKey, const std::string& owner,
+               const std::string& relPath, int64_t* indexed,
+               std::string& error, bool system = false);
+
+// 把暂存文件/目录整体搬入根内（rename，跨盘退化为复制）并索引；
+// 目标已存在时失败（重名后缀由调用方决定）。
+bool ImportTree(const std::string& rootKey, const std::string& owner,
+                const std::string& relPath, const std::string& stagingPath,
+                FsEntry* out, std::string& error);
 ```
+
+约定：`IndexTree` 对 inode/大小/mtime 未变的条目直接跳过，重复调用不产生日志；
+`ImportTree` 用于"整目录带结构导入"，下载侧当前采用"先搬移、后 `IndexTree`"，
+以便 BT 多子项与重名策略保持原有行为。
 
 ---
 

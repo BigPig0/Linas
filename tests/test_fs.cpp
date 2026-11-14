@@ -582,3 +582,64 @@ TEST_CASE(Fs_Version_Find_And_Restore) {
         CHECK_EQ(left, static_cast<size_t>(0));
     }
 }
+
+TEST_CASE(Fs_Import_Tree_And_Index) {
+    ScopedService env;
+    CHECK(env.opened);
+
+    const std::string stagingRoot = TempRoot() + "_staging";
+    ResetDir(stagingRoot);
+
+    std::string error;
+    FsEntry entry;
+    const std::string file = stagingRoot + "/a.txt";
+    WriteFile(file, "imported");
+    CHECK(env.service.ImportTree("@public", "", "imp/a.txt", file, &entry, error));
+    CHECK_EQ(entry.relPath, std::string("imp/a.txt"));
+    CHECK_EQ(entry.size, static_cast<int64_t>(8));
+    CHECK_EQ(ReadAll(env.root + "/imp/a.txt"), std::string("imported"));
+    CHECK(!fs::exists(file));                       // 搬走而非复制
+
+    FsEntry dirEntry;
+    CHECK(env.service.Index().Find("@public", "", "imp", dirEntry, false));
+    CHECK_EQ(dirEntry.kind, static_cast<int>(FsKind::Dir));
+
+    // 目录整体导入（含子目录）
+    WriteFile(stagingRoot + "/tree/x.txt", "x");
+    WriteFile(stagingRoot + "/tree/sub/y.txt", "y");
+    CHECK(env.service.ImportTree("@public", "", "tree", stagingRoot + "/tree", nullptr,
+                                 error));
+    FsEntry x;
+    FsEntry y;
+    CHECK(env.service.Index().Find("@public", "", "tree/x.txt", x, false));
+    CHECK(env.service.Index().Find("@public", "", "tree/sub/y.txt", y, false));
+    CHECK_EQ(ReadAll(env.root + "/tree/sub/y.txt"), std::string("y"));
+
+    // 重复索引未变化的内容：不写日志
+    const int64_t seq = env.service.Journal().LastSeq("@public", "");
+    int64_t indexed = -1;
+    CHECK(env.service.IndexTree("@public", "", "tree", &indexed, error));
+    CHECK_EQ(indexed, static_cast<int64_t>(0));
+    CHECK_EQ(env.service.Journal().LastSeq("@public", ""), seq);
+
+    // 目标已存在 → 拒绝（暂存文件保留）
+    const std::string second = stagingRoot + "/b.txt";
+    WriteFile(second, "b");
+    CHECK(!env.service.ImportTree("@public", "", "tree", second, nullptr, error));
+    CHECK(fs::exists(second));
+
+    // 内容被外部改动 → 重新索引记 update、版本递增
+    CHECK(env.service.WriteFile("@public", "", "tree/x.txt", "xx", "", nullptr, error));
+    const int64_t beforeVersion = env.service.Index().Find("@public", "", "tree/x.txt", x, false)
+                                      ? x.version
+                                      : 0;
+    WriteFile(env.root + "/tree/x.txt", "xxx");
+    CHECK(env.service.IndexTree("@public", "", "tree/x.txt", &indexed, error));
+    CHECK_EQ(indexed, static_cast<int64_t>(1));
+    FsEntry updated;
+    CHECK(env.service.Index().Find("@public", "", "tree/x.txt", updated, false));
+    CHECK(updated.version > beforeVersion);
+
+    std::error_code ec;
+    fs::remove_all(stagingRoot, ec);
+}
