@@ -1,6 +1,6 @@
 # Linas 云盘与同步设计（P3 云盘内核 + P4 自研同步）
 
-> 版本：1.1 ｜ 日期：2026-11-14 ｜ 状态：P3.0 骨架、P3.1 写路径（原子写/版本/回收站）已实施
+> 版本：1.2 ｜ 日期：2026-11-14 ｜ 状态：P3.0 骨架、P3.1 写路径（原子写/版本/回收站）与分块上传已实施
 > 关联文档：
 > - `download_design.md`（P2 离线下载，已交付；§12 预留 `ImportTree` 钩子）
 > - `linas_client_plan.md`（客户端规划，M0 已交付；本文只在其上补 UI 操作入口）
@@ -314,6 +314,36 @@ resolve(root, owner, rel) → 路径安全 + ACL + 配额预检
   `@files→@public`、`@private→@private`、其它→`share:<名称>`，`@lib:` 只读不进入写路径。
 - 上传请求体先流式写入 `<root>/.linas-tmp/up-*`，完成后 `CommitFile` 原子落位。
 
+### 6.6 分块上传（P3.1 已实现）
+
+会话落盘在 `<根>/.linas-uploads/<uploadId>/`（`uploadId` 为 16 字节随机数的 hex）：
+
+| 文件 | 内容 |
+|---|---|
+| `meta` | 单行 `key=value`：`root/owner/path/size/chunk/offset/hash/expires`，值中的 `%` 与控制字符按 `%XX` 转义 |
+| `data` | 顺序追加的已收分块 |
+
+协议：
+
+1. `POST /api/files/upload/init?share=&path=`（也可写在 JSON 体里，查询参数优先）
+   `{size, chunkSize, hash}` → `{uploadId, chunkSize, offset:0, expiresAt}`。
+   `chunkSize` 钳制在 256KB–64MB，默认 4MB；`hash` 为整文件 SHA-256（可空）。
+2. `PATCH /api/files/upload/{id}?offset=N`：请求体自动分流到 `data`，
+   `offset` 必须等于会话当前偏移，否则 409 并返回真实偏移（断点续传）；
+   单块超过 `chunkSize` 或超过声明大小 → 413。成功回 `{offset,size}`。
+3. `POST /api/files/upload/{id}/complete`：偏移必须等于 `size`（否则 409 `upload incomplete`）；
+   有 `hash` 时校验整文件 SHA-256（不符 400 `hash mismatch`，会话保留待取消）；
+   通过后 `CommitFile` 原子落位并删除会话目录，返回 `{size,hash,version}`（201）。
+4. `DELETE /api/files/upload/{id}`：取消并删除会话目录。
+
+约束：
+
+- 会话 24 小时过期，`init` 时顺带清理同根过期会话；过期后使用返回 410。
+- 请求头阶段（PATCH）也要给文件服务提供用户上下文（`CFsUserScope`），
+  否则根策略拿不到当前用户会判成无权。
+- `complete` 失败（如 hash 不符）不会推进偏移，客户端应先 `DELETE` 再重新 `init`。
+- 会话目录属内部目录，不出现在文件页/协议列表/搜索中。
+
 ---
 
 ## 7. 版本与回收站
@@ -350,10 +380,10 @@ resolve(root, owner, rel) → 路径安全 + ACL + 配额预检
 | GET | `/api/files/favorites` | 收藏列表 |
 | GET | `/api/files/recent` | 最近访问（POST 记录） |
 | GET | `/api/files/activity` | 条目/目录活动（来自 `fs_changes`） |
-| POST | `/api/files/upload/init` | 分块上传初始化 → `uploadId/chunkSize/expiresAt/offset` |
-| PATCH | `/api/files/upload/{id}?offset=` | 上传分块（二进制，幂等偏移） |
-| POST | `/api/files/upload/{id}/complete` | 校验 hash → 冲突检查 → 原子落位 |
-| DELETE | `/api/files/upload/{id}` | 取消并清理 |
+| POST | `/api/files/upload/init` | 分块上传初始化 → `uploadId/chunkSize/expiresAt/offset`（已实现） |
+| PATCH | `/api/files/upload/{id}?offset=` | 上传分块（二进制，幂等偏移；已实现） |
+| POST | `/api/files/upload/{id}/complete` | 校验 hash → 冲突检查 → 原子落位（已实现） |
+| DELETE | `/api/files/upload/{id}` | 取消并清理（已实现） |
 | POST | `/api/files/conflict/resolve` | 覆盖/保留两者/跳过 |
 | GET | `/api/files/stats` | 条目数、最后对账时间、FTS 状态 |
 | POST | `/api/fs/reindex` | 管理员触发重建（后台 + WebSocket 进度） |
