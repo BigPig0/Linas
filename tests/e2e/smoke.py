@@ -2782,6 +2782,25 @@ def main():
               "同步文件夹列表")
         check(http("DELETE", base + "/api/sync/v1/folders/%d" % fid,
                    headers=dheaders)[0] == 200, "删除同步文件夹")
+
+        # Web 管理页：用户会话也能管理服务端配对
+        code, body, _ = http("POST", base + "/api/sync/v1/folders", token=token,
+                             data={"name": "web-pair", "root": "@private",
+                                   "path": "sync-web", "direction": "down"})
+        check(code == 201, "会话令牌创建同步配对（%s）" % body)
+        web_fid = json.loads(body).get("id", 0) if code == 201 else 0
+        code, body, _ = http("GET", base + "/api/sync/v1/folders", token=token)
+        check(code == 200 and any(f.get("id") == web_fid
+                                  for f in json.loads(body).get("folders", [])),
+              "会话令牌列出同步配对")
+        check(http("DELETE", base + "/api/sync/v1/folders/%d" % web_fid,
+                   token=token)[0] == 200, "会话令牌移除同步配对")
+        code, body, _ = http("GET", base + "/api/sync/v1/devices?all=1", token=token)
+        all_devices = json.loads(body) if code == 200 else []
+        check(code == 200 and isinstance(all_devices, list)
+              and any(d.get("user") == "admin" and d.get("id") == did
+                      for d in all_devices), "管理员查看全部设备")
+
         check(http("DELETE", base + "/api/sync/v1/devices/%d" % did,
                    token=token)[0] == 200, "吊销同步设备")
         check(http("GET", base + "/api/sync/v1/ping", headers=dheaders)[0] == 401,

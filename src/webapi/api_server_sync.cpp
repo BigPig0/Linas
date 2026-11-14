@@ -151,7 +151,11 @@ void CApiServer::HandleSync(uvNetPlus::Http::CHttpMsg& msg, const std::string& p
         if(path == "/api/sync/v1/devices" && msg.method == METHOD::GET) {
             std::vector<SyncDevice> devices;
             std::string error;
-            if(!m_sync->ListDevices(sessionUser.name, devices, error)) {
+            const std::string all = QueryValue(query, "all");
+            const bool listAll = (all == "1" || all == "true") && sessionUser.role == "admin";
+            const bool ok = listAll ? m_sync->ListAllDevices(devices, error)
+                                    : m_sync->ListDevices(sessionUser.name, devices, error);
+            if(!ok) {
                 SendError(response, 500, "list devices failed");
                 return;
             }
@@ -159,6 +163,7 @@ void CApiServer::HandleSync(uvNetPlus::Http::CHttpMsg& msg, const std::string& p
             for(const auto& device : devices) {
                 cJSON* node = cJSON_CreateObject();
                 cJSON_AddNumberToObject(node, "id", static_cast<double>(device.id));
+                cJSON_AddStringToObject(node, "user", device.user.c_str());
                 cJSON_AddStringToObject(node, "name", device.name.c_str());
                 cJSON_AddStringToObject(node, "platform", device.platform.c_str());
                 cJSON_AddNumberToObject(node, "createdAt",
@@ -191,10 +196,20 @@ void CApiServer::HandleSync(uvNetPlus::Http::CHttpMsg& msg, const std::string& p
         return;
     }
 
-    // ---- 其余接口：设备令牌 ----
+    // ---- 其余接口：设备令牌（文件夹管理也可用用户会话，供 Web 管理页）----
     SyncDevice device;
     User user;
-    if(!SyncDeviceAuth(msg, query, device, user, response))
+    bool sessionMode = false;
+    const bool folderApi = path == "/api/sync/v1/folders"
+                           || path.rfind("/api/sync/v1/folders/", 0) == 0;
+    if(folderApi) {
+        User sessionUser;
+        if(Authorize(msg, query, sessionUser)) {
+            user = sessionUser;
+            sessionMode = true;
+        }
+    }
+    if(!sessionMode && !SyncDeviceAuth(msg, query, device, user, response))
         return;
     m_currentUser = user.name.empty() ? "guest" : user.name;
     CFsUserScope fsScope(user);

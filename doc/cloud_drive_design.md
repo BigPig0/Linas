@@ -718,6 +718,8 @@ uploadLimit=0
   服务端把设备所属用户注入 `CFsUserScope`，路径与 ACL 复用文件页同一套实现。
 - 游标按 `(device_id, folder_id)` 持久化；请求传 `cursor=0` 时自动续用已保存游标。
 - `reset=true`：`fs_changes` 已按保留期清理（`[Sync] changeRetentionDays`），客户端应改走 `manifest`。
+- Web「同步」页（`www/app.js` → `renderSync`）：设备列表/吊销、注册设备（令牌只显示一次）、
+  服务端配对增删；文件夹接口同时接受用户会话与设备令牌，便于管理页预配置。
 
 ---
 

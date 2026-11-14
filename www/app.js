@@ -32,6 +32,7 @@ const state = {
   filesList: '',          // '' | favorites | recent
   filesTrashAll: false,
   filesFavSet: null,
+  syncAllDevices: false,
   downloadInfo: null,     // /api/downloads/roots 缓存（离线下载入口）
   downloadEnabled: false, // 离线下载是否启用（入口按钮显隐）
   scrollPos: {}           // tab -> 切页前的 window.scrollY
@@ -155,7 +156,8 @@ function esc(v) {
 
 /*==================== URL 状态（#tab?...）与滚动位置记忆 ====================*/
 const HASH_TABS = ['dashboard', 'shares', 'video', 'music', 'media',
-                   'files', 'backup', 'users', 'system', 'audit', 'mounts', 'rdesk'];
+                   'files', 'sync', 'backup', 'users', 'system', 'audit', 'mounts',
+                   'rdesk'];
 const ALBUM_BYS = ['date', 'day', 'place', 'type', 'format', 'path', 'person', 'object', 'scene'];
 const MEDIA_ORDERS = ['time_desc', 'time_asc', 'name', 'size_desc'];
 
@@ -880,6 +882,7 @@ async function loadTab(tab) {
     else if (tab === 'music') result = renderMusic(panel);
     else if (tab === 'media') result = renderMedia(panel, Promise.resolve([]));
     else if (tab === 'files') result = renderFiles(panel);
+    else if (tab === 'sync') result = renderSync(panel);
     else if (tab === 'backup') result = renderBackup(panel);
     else if (tab === 'rdesk') result = renderRdesk(panel);
     else if (tab === 'users') result = renderUsers(panel, (await api('/api/users')).json());
@@ -3210,6 +3213,168 @@ function parentRel(rel) {
   const r = (rel || '').replace(/\/+$/, '');
   const i = r.lastIndexOf('/');
   return i < 0 ? '' : r.slice(0, i);
+}
+
+/** 同步管理页：设备令牌 + 服务端配对文件夹（Web 侧管理/预配置）。 */
+async function renderSync(panel) {
+  const admin = isAdmin();
+  let devices = [];
+  let folders = [];
+  let roots = [];
+  try {
+    devices = await (await api('/api/sync/v1/devices' +
+      (admin && state.syncAllDevices ? '?all=1' : ''))).json();
+  } catch (e) { devices = []; }
+  try {
+    folders = (await (await api('/api/sync/v1/folders')).json()).folders || [];
+  } catch (e) { folders = []; }
+  try {
+    roots = await (await api('/api/files/roots')).json();
+  } catch (e) { roots = []; }
+
+  const rootLabel = (key) => {
+    const info = (roots || []).find(r => r.key === key);
+    if (info) return info.label;
+    return shareKeyLabel(key);
+  };
+
+  let html = '<div class="toolbar files-bar">' +
+    '<button id="syncRefresh">刷新</button> ' +
+    '<button id="syncAddDevice">注册设备</button> ' +
+    '<button id="syncAddFolder">新增配对</button> ' +
+    (admin ? `<label class="share-check"><input id="syncAllDevices" type="checkbox"` +
+      (state.syncAllDevices ? ' checked' : '') + '> 全部用户设备</label> ' : '') +
+    '<span class="muted">同步由客户端发起；此处用于预配置服务端配对、管理与吊销设备令牌</span></div>';
+
+  html += '<h3>同步设备</h3>';
+  if (!devices.length) {
+    html += '<p class="muted">还没有注册设备（可在客户端登录后注册，或在此生成令牌后填入客户端）</p>';
+  } else {
+    html += '<table><thead><tr>' + (state.syncAllDevices && admin ? '<th>用户</th>' : '') +
+      '<th>名称</th><th>平台</th><th>注册时间</th><th>最后在线</th><th>状态</th>' +
+      '<th>操作</th></tr></thead><tbody>';
+    for (const d of devices) {
+      const revoked = !!d.revoked;
+      html += '<tr>' + (state.syncAllDevices && admin
+          ? '<td>' + esc(d.user || '') + '</td>' : '') +
+        '<td>' + esc(d.name || '') + '</td>' +
+        '<td>' + esc(d.platform || '-') + '</td>' +
+        '<td>' + (d.createdAt ? fmtTime(d.createdAt) : '-') + '</td>' +
+        '<td>' + (d.lastSeen ? fmtTime(d.lastSeen) : '-') + '</td>' +
+        '<td>' + (revoked ? '<span class="muted">已吊销</span>' : '正常') + '</td>' +
+        '<td>' + (revoked ? '-' :
+          `<button data-sync-revoke="${d.id}">吊销</button>`) + '</td></tr>';
+    }
+    html += '</tbody></table>';
+  }
+
+  html += '<h3>同步文件夹（服务端配对）</h3>';
+  if (!folders.length) {
+    html += '<p class="muted">还没有配对文件夹。可在客户端「同步」页添加，或在此预配置。</p>';
+  } else {
+    html += '<table><thead><tr><th>名称</th><th>根</th><th>路径</th><th>方向</th>' +
+      '<th>操作</th></tr></thead><tbody>';
+    for (const f of folders) {
+      html += '<tr><td>' + esc(f.name || '') + '</td>' +
+        '<td>' + esc(rootLabel(f.root)) + '</td>' +
+        '<td>' + esc(f.path || '/') + '</td>' +
+        '<td>' + esc(f.direction || '') + '</td>' +
+        '<td><button data-sync-unpair="' + f.id + '">移除配对</button></td></tr>';
+    }
+    html += '</tbody></table>';
+  }
+
+  panel.innerHTML = html;
+
+  const refresh = panel.querySelector('#syncRefresh');
+  if (refresh) refresh.onclick = () => loadTab('sync');
+  const allBox = panel.querySelector('#syncAllDevices');
+  if (allBox) allBox.onchange = () => {
+    state.syncAllDevices = allBox.checked;
+    loadTab('sync');
+  };
+  const addDevice = panel.querySelector('#syncAddDevice');
+  if (addDevice) addDevice.onclick = async () => {
+    const name = await modalPrompt('设备名称（用于冲突副本命名，如 DESKTOP-01）', 'web-provision');
+    if (name === null) return;
+    try {
+      const res = await api('/api/sync/v1/devices', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: name.trim() || 'web-provision', platform: 'web' }),
+      });
+      const info = await res.json();
+      await modalInfo('设备令牌（只显示一次）',
+        '<p>设备名：' + esc(info.name || name) + '</p>' +
+        '<p>请立即复制到客户端；关闭后无法再次查看：</p>' +
+        '<p><code style="word-break:break-all">' + esc(info.token || '') + '</code></p>');
+    } catch (e) {
+      modalInfo('注册失败', '<p class="error">' + esc(String(e)) + '</p>');
+    }
+    loadTab('sync');
+  };
+  const addFolder = panel.querySelector('#syncAddFolder');
+  if (addFolder) addFolder.onclick = () => openSyncPairDialog(roots);
+  panel.querySelectorAll('[data-sync-revoke]').forEach(b => b.onclick = async () => {
+    if (!(await modalConfirm('吊销该设备令牌？该设备将立即无法同步。', { danger: true, okText: '吊销' }))) return;
+    try { await api('/api/sync/v1/devices/' + b.dataset.syncRevoke, { method: 'DELETE' }); }
+    catch (e) { notify('吊销失败：' + e); }
+    loadTab('sync');
+  });
+  panel.querySelectorAll('[data-sync-unpair]').forEach(b => b.onclick = async () => {
+    if (!(await modalConfirm('移除该配对？只删除配对，不会删除任何文件。', { danger: true, okText: '移除' }))) return;
+    try { await api('/api/sync/v1/folders/' + b.dataset.syncUnpair, { method: 'DELETE' }); }
+    catch (e) { notify('移除失败：' + e); }
+    loadTab('sync');
+  });
+}
+
+/** 预配置配对：根 + 路径 + 方向 + 名称。 */
+function openSyncPairDialog(roots) {
+  const dlg = document.createElement('div');
+  dlg.className = 'modal';
+  dlg.style.display = 'flex';
+  const options = (roots || []).map(r =>
+    `<option value="${esc(r.key)}"${r.writable ? '' : ' data-readonly="1"'}>` +
+    `${esc(r.label)}${r.writable ? '' : '（只读）'}</option>`).join('');
+  dlg.innerHTML =
+    '<div class="modal-box" style="min-width:420px"><h3>新增同步配对</h3>' +
+    '<p class="muted">路径相对于所选根；留空 = 整个根。客户端仍需在本机选择对应目录。</p>' +
+    '<table><tbody>' +
+    '<tr><td>名称</td><td><input id="spName" type="text" placeholder="可选，默认取目录名"></td></tr>' +
+    '<tr><td>服务端根</td><td><select id="spRoot">' + options + '</select></td></tr>' +
+    '<tr><td>路径</td><td><input id="spPath" type="text" placeholder="如 work/docs"></td></tr>' +
+    '<tr><td>方向</td><td><select id="spDir">' +
+    '<option value="two-way">双向</option><option value="up">仅上传</option>' +
+    '<option value="down">仅下载</option></select></td></tr>' +
+    '</tbody></table><p id="spError" class="error"></p>' +
+    '<div class="modal-actions"><button id="spCancel" type="button">取消</button>' +
+    '<button id="spOk" type="button" class="primary">创建配对</button></div></div>';
+  document.body.appendChild(dlg);
+  openModalCount++;
+  const close = () => {
+    openModalCount = Math.max(0, openModalCount - 1);
+    if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
+  };
+  dlg.querySelector('#spCancel').onclick = close;
+  dlg.onclick = (e) => { if (e.target === dlg) close(); };
+  dlg.querySelector('#spOk').onclick = async () => {
+    const name = dlg.querySelector('#spName').value.trim();
+    const root = dlg.querySelector('#spRoot').value;
+    const path = dlg.querySelector('#spPath').value.trim();
+    const direction = dlg.querySelector('#spDir').value;
+    try {
+      await api('/api/sync/v1/folders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, root, path, direction }),
+      });
+      close();
+      loadTab('sync');
+    } catch (e) {
+      dlg.querySelector('#spError').textContent = String(e);
+    }
+  };
 }
 
 async function renderFiles(panel) {

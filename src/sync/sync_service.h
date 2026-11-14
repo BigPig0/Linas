@@ -107,6 +107,8 @@ public:
     bool RevokeDevice(const std::string& user, int64_t id, std::string& error);
     bool ListDevices(const std::string& user, std::vector<SyncDevice>& out,
                      std::string& error);
+    /** 管理员：列出所有用户的设备（含 user 字段）。 */
+    bool ListAllDevices(std::vector<SyncDevice>& out, std::string& error);
 
     // ---- 文件夹 ----
     bool CreateFolder(const std::string& user, const std::string& name,
