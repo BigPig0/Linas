@@ -311,6 +311,28 @@ bool CSyncService::ListDevices(const std::string& user, std::vector<SyncDevice>&
     return true;
 }
 
+bool CSyncService::ListAllDevices(std::vector<SyncDevice>& out, std::string& error) {
+    out.clear();
+    error.clear();
+    auto rows = m_db.Query("SELECT id,user,name,platform,token_hash,created_at,last_seen,"
+                           "revoked FROM sync_devices ORDER BY user ASC, id ASC;");
+    if(rows == nullptr)
+        return false;
+    while(rows->Next()) {
+        SyncDevice device;
+        device.id = rows->GetInt64(1);
+        device.user = rows->GetString(2);
+        device.name = rows->GetString(3);
+        device.platform = rows->GetString(4);
+        device.tokenHash = rows->GetString(5);
+        device.createdAt = rows->GetInt64(6);
+        device.lastSeen = rows->GetInt64(7);
+        device.revoked = rows->GetInt(8) != 0;
+        out.push_back(device);
+    }
+    return true;
+}
+
 bool CSyncService::CreateFolder(const std::string& user, const std::string& name,
                                 const std::string& rootKey, const std::string& relPath,
                                 const std::string& direction, const std::string& ignoreJson,
