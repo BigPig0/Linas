@@ -219,6 +219,9 @@ private:
     void HandleFilesVersions(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
                              const std::string& query,
                              uvNetPlus::Http::CHttpResponse& response);
+    /** GET /api/files/search?q=&share=&path=&type=&limit=&offset= 文件检索。 */
+    void HandleFilesSearch(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                           uvNetPlus::Http::CHttpResponse& response);
     /** 上传：在请求头阶段接管请求体（流式写盘），完成时改名落位 */
     bool HandleUploadHeaders(uvNetPlus::Http::CHttpMsg& msg, uvNetPlus::Http::CHttpResponse& response);
     /** 分块上传：PATCH /api/files/upload/{id}?offset= 的请求体接管。 */

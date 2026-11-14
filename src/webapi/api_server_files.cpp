@@ -4,8 +4,10 @@
 #include "api_server.h"
 #include "module_registry.h"
 #include <cstdlib>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <algorithm>
 #include <chrono>
@@ -1522,6 +1524,194 @@ void CApiServer::HandleFilesVersions(uvNetPlus::Http::CHttpMsg& msg, const std::
     }
 
     SendError(response, 404, "not found");
+}
+
+void CApiServer::HandleFilesSearch(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                                   uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    User user;
+    if(m_authRequired && !Authorize(msg, query, user)) {
+        SendError(response, 401, "unauthorized");
+        return;
+    }
+    if(msg.method != METHOD::GET) {
+        SendError(response, 405, "method not allowed");
+        return;
+    }
+    if(m_fs == nullptr) {
+        SendError(response, 503, "file service unavailable");
+        return;
+    }
+
+    const std::string keyword = UrlDecode(QueryValue(query, "q"));
+    if(keyword.empty()) {
+        SendError(response, 400, "q required");
+        return;
+    }
+    const std::string shareName = UrlDecode(QueryValue(query, "share"));
+    const std::string pathPrefix = UrlDecode(QueryValue(query, "path"));
+    const std::string type = UrlDecode(QueryValue(query, "type"));
+    int limit = std::atoi(QueryValue(query, "limit").c_str());
+    int offset = std::atoi(QueryValue(query, "offset").c_str());
+    if(limit <= 0)
+        limit = 100;
+    if(limit > 200)
+        limit = 200;
+    if(offset < 0)
+        offset = 0;
+
+    int kind = 0;
+    if(type == "dir")
+        kind = static_cast<int>(FsKind::Dir);
+    else if(type == "file" || type == "image" || type == "video" || type == "audio"
+            || type == "doc" || type == "archive")
+        kind = static_cast<int>(FsKind::File);
+
+    // 扩展名子集（仅在 type 为媒体/文档时使用；按小写比较）
+    auto extensionOf = [](const std::string& name) {
+        const size_t dot = name.find_last_of('.');
+        if(dot == std::string::npos || dot + 1 >= name.size())
+            return std::string();
+        std::string ext = name.substr(dot + 1);
+        for(char& c : ext)
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return ext;
+    };
+    auto typeMatches = [&](const FsEntry& entry) {
+        if(type.empty() || type == "file" || type == "dir")
+            return true;
+        if(entry.kind != static_cast<int>(FsKind::File))
+            return false;
+        const std::string ext = extensionOf(entry.name);
+        if(ext.empty())
+            return false;
+        static const std::set<std::string> images = {"jpg", "jpeg", "png", "gif", "webp",
+                                                     "bmp", "tif", "tiff", "heic", "avif",
+                                                     "svg"};
+        static const std::set<std::string> videos = {"mp4", "mkv", "mov", "avi", "wmv",
+                                                     "flv", "webm", "m4v", "ts", "mpg",
+                                                     "mpeg", "rmvb", "3gp"};
+        static const std::set<std::string> audios = {"mp3", "flac", "wav", "aac", "ogg",
+                                                     "m4a", "wma", "ape", "opus"};
+        static const std::set<std::string> docs = {"txt", "md", "pdf", "doc", "docx",
+                                                   "xls", "xlsx", "ppt", "pptx", "odt",
+                                                   "ods", "odp", "rtf", "csv", "epub"};
+        static const std::set<std::string> archives = {"zip", "rar", "7z", "tar", "gz",
+                                                       "bz2", "xz", "zst", "iso"};
+        if(type == "image")
+            return images.count(ext) != 0;
+        if(type == "video")
+            return videos.count(ext) != 0;
+        if(type == "audio")
+            return audios.count(ext) != 0;
+        if(type == "doc")
+            return docs.count(ext) != 0;
+        if(type == "archive")
+            return archives.count(ext) != 0;
+        return true;
+    };
+
+    // 目标根：指定 share 时只搜它，否则搜 @public + 本人 @private + 可读共享
+    std::vector<std::pair<std::string, std::string>> roots;
+    if(!shareName.empty()) {
+        ShareDef share;
+        std::string fsPath;
+        if(!ResolveSharePath(user, shareName, "", false, share, fsPath, response))
+            return;
+        std::string rootKey;
+        std::string owner;
+        if(!MapShareToFsRoot(user, shareName, rootKey, owner)) {
+            SendError(response, 403, "read-only share");
+            return;
+        }
+        roots.emplace_back(rootKey, owner);
+    } else {
+        roots.emplace_back("@public", "");
+        if(!user.name.empty())
+            roots.emplace_back("@private", user.name);
+        for(const auto& share : ParseSharesFromConfig()) {
+            if(share.name.empty() || !ShareAllows(user, share, "webdav"))
+                continue;
+            roots.emplace_back("share:" + share.name, "");
+        }
+    }
+
+    struct Hit {
+        FsEntry entry;
+        std::string rootKey;
+    };
+    std::vector<Hit> hits;
+    int64_t total = 0;
+    const int perRoot = std::min(200, offset + limit);
+    std::string error;
+    for(const auto& root : roots) {
+        std::vector<FsEntry> found;
+        int64_t matched = 0;
+        if(!m_fs->Search(root.first, root.second, keyword, pathPrefix, kind, perRoot, 0,
+                         found, matched, error))
+            continue;                    // 权限不足/根不可用：跳过
+        total += matched;
+        for(auto& entry : found) {
+            if(!typeMatches(entry))
+                continue;
+            hits.push_back({std::move(entry), root.first});
+        }
+    }
+
+    std::stable_sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) {
+        std::string an = a.entry.name;
+        std::string bn = b.entry.name;
+        for(char& c : an)
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        for(char& c : bn)
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if(an != bn)
+            return an < bn;
+        if(a.rootKey != b.rootKey)
+            return a.rootKey < b.rootKey;
+        return a.entry.relPath < b.entry.relPath;
+    });
+
+    auto displayShare = [](const std::string& rootKey) -> std::string {
+        if(rootKey == "@public")
+            return "";
+        if(rootKey == "@private")
+            return "@private";
+        if(rootKey.rfind("share:", 0) == 0)
+            return rootKey.substr(6);
+        return rootKey;
+    };
+
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "query", keyword.c_str());
+    cJSON_AddNumberToObject(root, "total", static_cast<double>(total));
+    cJSON_AddNumberToObject(root, "offset", offset);
+    cJSON_AddNumberToObject(root, "limit", limit);
+    cJSON* list = cJSON_CreateArray();
+    size_t skipped = 0;
+    int emitted = 0;
+    for(const auto& hit : hits) {
+        if(skipped < static_cast<size_t>(offset)) {
+            ++skipped;
+            continue;
+        }
+        if(emitted >= limit)
+            break;
+        cJSON* node = cJSON_CreateObject();
+        cJSON_AddStringToObject(node, "name", hit.entry.name.c_str());
+        cJSON_AddStringToObject(node, "path", hit.entry.relPath.c_str());
+        cJSON_AddStringToObject(node, "root", hit.rootKey.c_str());
+        cJSON_AddStringToObject(node, "share", displayShare(hit.rootKey).c_str());
+        cJSON_AddBoolToObject(node, "isDir",
+                              hit.entry.kind == static_cast<int>(FsKind::Dir));
+        cJSON_AddNumberToObject(node, "size", static_cast<double>(hit.entry.size));
+        cJSON_AddNumberToObject(node, "mtime", static_cast<double>(hit.entry.mtime));
+        cJSON_AddItemToArray(list, node);
+        ++emitted;
+    }
+    cJSON_AddItemToObject(root, "entries", list);
+    SendJson(response, root);
+    cJSON_Delete(root);
 }
 
 } // namespace linas

@@ -86,6 +86,16 @@ public:
     bool Stats(const std::string& rootKey, const std::string& owner,
                int64_t& files, int64_t& dirs, int64_t& bytes);
 
+    /**
+     * 文件检索（索引优先；按名字/相对路径子串匹配）。
+     * @param pathPrefix 限定目录（空 = 整根）
+     * @param kind       FsKind（0 = 不限）
+     */
+    bool Search(const std::string& rootKey, const std::string& owner,
+                const std::string& query, const std::string& pathPrefix, int kind,
+                int limit, int offset, std::vector<FsEntry>& out, int64_t& total,
+                std::string& error);
+
     // ---- 写路径（P3.1） ----
     /** 新建目录（父目录必须存在）。 */
     bool Mkdir(const std::string& rootKey, const std::string& owner,

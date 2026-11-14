@@ -669,6 +669,10 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
             HandleFilesVersions(msg, path, query, response);
             return;
         }
+        if(path == "/api/files/search") {
+            HandleFilesSearch(msg, query, response);
+            return;
+        }
         if(path == "/api/files/download") {
             HandleFileDownload(msg, query, response);
             return;

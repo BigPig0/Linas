@@ -3173,6 +3173,7 @@ function parentRel(rel) {
 async function renderFiles(panel) {
   state.filesShare = state.filesShare || '';
   state.filesPath = state.filesPath || '';
+  state.filesSearch = state.filesSearch || '';
 
   // 根列表：第一项永远是网盘（key 为空），其后是配置里的共享
   let shares = [];
@@ -3229,7 +3230,56 @@ async function renderFiles(panel) {
       ? '<button id="filesDownload">离线下载</button> <button id="filesTasks">下载任务</button> ' : '') +
     (writable ? '<button id="filesMkdir">新建目录</button> ' +
       '<label class="upload" title="上传到当前目录">上传<input id="filesUpload" type="file" multiple hidden></label>' : '') +
+    '<label class="searchbox">🔍 <input id="filesSearch" type="search" placeholder="搜索文件名" ' +
+    `value="${esc(state.filesSearch || '')}"></label> <button id="filesSearchGo">搜索</button> ` +
+    (state.filesSearch ? '<button id="filesSearchClear">清除搜索</button> ' : '') +
     '<span class="muted">路径：' + crumb.join(' / ') + '</span></div>';
+
+  if (state.filesSearch) {
+    let found = { entries: [], total: 0 };
+    try {
+      found = await (await api('/api/files/search?q=' +
+        encodeURIComponent(state.filesSearch) + '&limit=200')).json();
+    } catch (e) {
+      found = { entries: [], total: 0, error: String(e) };
+    }
+    const shareLabel = (key) => {
+      const info = shares.find(s => s.key === key);
+      if (info) return info.label;
+      if (key === '@public') return '网盘';
+      if (key === '@private') return '私人空间';
+      if (String(key).startsWith('share:')) return String(key).slice(6);
+      return key || '网盘';
+    };
+    html += `<p class="muted">检索「${esc(state.filesSearch)}」：共 ${found.total || 0} 条` +
+      ((found.entries || []).length < (found.total || 0)
+        ? `（显示前 ${(found.entries || []).length} 条）` : '') + '</p>';
+    if (found.error) {
+      html += `<p class="error">${esc(found.error)}</p>`;
+    } else if (!(found.entries || []).length) {
+      html += '<p class="muted">没有匹配的文件</p>';
+    } else {
+      html += '<table class="files"><thead><tr><th>名称</th><th>位置</th>' +
+        '<th>大小</th><th>修改时间</th><th>操作</th></tr></thead><tbody>';
+      for (const e of found.entries) {
+        const icon = e.isDir ? '📁' : '📄';
+        const shareKey = e.share || '';
+        html += `<tr><td>${icon} ${esc(e.name)}</td>` +
+          `<td>${esc(shareLabel(shareKey))} / ${esc(e.path)}</td>` +
+          `<td>${e.isDir ? '-' : humanSize(e.size)}</td>` +
+          `<td>${e.mtime ? fmtTime(e.mtime) : '-'}</td><td>` +
+          (e.isDir
+            ? `<button data-hit-dir="${esc(e.path)}" data-hit-share="${esc(shareKey)}">打开</button>`
+            : `<a href="${esc(fileApiUrl('/api/files/download', shareKey, e.path))}` +
+              `&ticket=${encodeURIComponent(state.ticket || '')}">下载</a>`) +
+          '</td></tr>';
+      }
+      html += '</tbody></table>';
+    }
+    panel.innerHTML = html;
+    bindFiles(panel, writable);
+    return;
+  }
 
   if (state.filesPathView) {
     let cards = '<div class="vgrid">';
@@ -3284,6 +3334,30 @@ async function renderFiles(panel) {
 }
 
 function bindFiles(panel, writable) {
+  const searchInput = panel.querySelector('#filesSearch');
+  const runSearch = () => {
+    state.filesSearch = (searchInput ? searchInput.value : '').trim();
+    scrollPageTop();
+    loadTab('files');
+  };
+  if (searchInput) searchInput.onkeydown = (e) => {
+    if (e.key === 'Enter') runSearch();
+  };
+  const searchGo = panel.querySelector('#filesSearchGo');
+  if (searchGo) searchGo.onclick = runSearch;
+  const searchClear = panel.querySelector('#filesSearchClear');
+  if (searchClear) searchClear.onclick = () => {
+    state.filesSearch = '';
+    scrollPageTop();
+    loadTab('files');
+  };
+  panel.querySelectorAll('[data-hit-dir]').forEach(b => b.onclick = () => {
+    state.filesShare = b.dataset.hitShare;
+    state.filesPath = b.dataset.hitDir;
+    state.filesSearch = '';
+    scrollPageTop();
+    loadTab('files');
+  });
   const shareSel = panel.querySelector('#filesShare');
   if (shareSel) shareSel.onchange = () => {
     state.filesShare = shareSel.value;
