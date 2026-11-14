@@ -83,8 +83,16 @@ public:
                       const std::string& parentPath, std::vector<FsEntry>& out,
                       bool includeDeleted = false);
 
+    /** 列出某路径下的所有后代（不含自身）。 */
+    bool ListSubtree(const std::string& root, const std::string& owner,
+                     const std::string& relPath, std::vector<FsEntry>& out,
+                     bool includeDeleted = false);
+
     /** 标记墓碑（deleted=1，version+1）。 */
     bool MarkDeleted(int64_t id, std::string& error);
+
+    /** 物理删除索引行（仅用于改名覆盖时腾出目标路径）。 */
+    bool Remove(int64_t id, std::string& error);
 
     /** 改名/移动：更新路径相关列（version+1）。 */
     bool UpdatePath(int64_t id, const std::string& newRelPath, std::string& error);

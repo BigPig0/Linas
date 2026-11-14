@@ -2,6 +2,8 @@ add_library(linas_fs STATIC
     fs_path.cpp
     fs_index.cpp
     fs_journal.cpp
+    fs_version.cpp
+    fs_trash.cpp
     fs_service.cpp)
 
 target_include_directories(linas_fs PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

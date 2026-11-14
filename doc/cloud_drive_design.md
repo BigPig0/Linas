@@ -1,6 +1,6 @@
 # Linas 云盘与同步设计（P3 云盘内核 + P4 自研同步）
 
-> 版本：1.0 ｜ 日期：2026-11-13 ｜ 状态：P3.0 骨架已实施（2026-11-14），P3.1+ 待开发
+> 版本：1.1 ｜ 日期：2026-11-14 ｜ 状态：P3.0 骨架、P3.1 写路径（原子写/版本/回收站）已实施
 > 关联文档：
 > - `download_design.md`（P2 离线下载，已交付；§12 预留 `ImportTree` 钩子）
 > - `linas_client_plan.md`（客户端规划，M0 已交付；本文只在其上补 UI 操作入口）
@@ -204,7 +204,7 @@ CREATE TABLE fs_versions (
   content_hash TEXT    NOT NULL DEFAULT '',
   storage_path TEXT    NOT NULL,
   created_by   TEXT    NOT NULL DEFAULT '',
-  reason       TEXT    NOT NULL,   -- overwrite/delete/restore/sync/manual
+  reason       TEXT    NOT NULL,   -- overwrite/delete/purge/restore/sync/manual
   created_at   INTEGER NOT NULL,
   UNIQUE(entry_id, version)
 );
@@ -293,6 +293,24 @@ resolve(root, owner, rel) → 路径安全 + ACL + 配额预检
 规则：不出现在文件页/搜索/协议目录列表/媒体扫描/回收站视图；任何接口写入 `.*` 命中内部目录一律 403。
 现有 `api_server_files.cpp` 里的 `entryName == ".linas-downloads"` 判断改为统一函数 `CFsPath::IsInternal(name)`。
 
+### 6.5 `CFileService` 写接口（P3.1 已实现）
+
+| 方法 | 语义 |
+|---|---|
+| `Mkdir(root, owner, rel, out)` | 父目录必须存在；成功后索引并记 `create` |
+| `WriteFile(root, owner, rel, data, hash, out)` | 写 `.linas-tmp/w-*` → fsync → rename；覆盖前快照旧内容 |
+| `CommitFile(root, owner, rel, temp, hash, out)` | 分块上传收尾：把已完成临时文件原子提交，同样先快照 |
+| `Rename(root, owner, from, to, overwrite, out)` | 同根改名/移动；目录整体平移后代路径，条目 id 不变 |
+| `Delete(root, owner, rel, permanent)` | `permanent=false` 移入 `.linas-trash`；`true` 先快照再物理删除 |
+| `ListVersions(root, owner, rel, out)` | 版本列表（墓碑条目也可查） |
+
+约定：
+
+- 每次写成功都会 `fs_entries.version+1` 并追加一条 `fs_changes`（`create/update/restore/rename/move/trash/purge`）。
+- 临时目录固定为 `<root>/.linas-tmp`，提交失败时残留由启动对账清理。
+- 覆盖写先 `hardlink` 旧文件到版本目录（跨盘退化为复制），再替换目标，因此旧版本不占双份空间。
+- `Rename` 覆盖文件时，旧目标内容快照挂在**保留条目**的 id 下，保证按目标路径能查到版本。
+
 ---
 
 ## 7. 版本与回收站
@@ -301,12 +319,12 @@ resolve(root, owner, rel) → 路径安全 + ACL + 配额预检
 
 - 存储：`<root>/.linas-versions/<entry_id>/<version>_<safeName>`；同盘优先 `hardlink`，失败退化为复制。
 - 触发：覆盖写、删除、清空回收站、同步覆盖、手动“保存版本”。
-- 保留：`maxVersions=10`、`maxAgeDays=30`、`maxBytesPercent=10`（占根可用空间比例），定时清理（1 小时一次）。
+- 保留：`maxVersions=10`、`maxAgeDays=30`（`[Files]`），定时清理（1 小时一次）。
 - 恢复：版本文件复制到 `.linas-tmp` → 走统一写路径 → `version+1`，日志 `restore`，原当前版本也会被快照。
 
 ### 7.2 回收站
 
-- 底层沿用 `CShareTrash` 的 `.linas-trash/<batch>/{meta,item}`，`meta` 记录原根与原相对路径。
+- 底层沿用 `CShareTrash` 的 `.linas-trash/<batch>/{meta,item}`，`meta` 记录原相对路径（与共享侧格式一致，`CShareTrash` 可直接列出/还原）。
 - 新增 `fs_trash` 作为统一视图（跨根、按用户过滤）。
 - 恢复到原路径；目标已存在返回 `409` + 冲突信息，前端选择重命名/覆盖/跳过。
 - 协议删除（WebDAV DELETE、SMB 删除等）同样进回收站并记日志。

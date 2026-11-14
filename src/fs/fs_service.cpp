@@ -1,16 +1,26 @@
 #include "fs_service.h"
 
 #include <chrono>
+#include <cstdio>
 #include <ctime>
 #include <set>
 #include <system_error>
 
+#ifndef _WIN32
+#include <unistd.h>
+#else
+#include <io.h>
+#endif
+
 #include "application.h"
 #include "config.h"
 #include "fs_path.h"
+#include "fs_trash.h"
 #include "log.h"
 #include "module_registry.h"
+#include "random.h"
 #include "schema.h"
+#include "sha256.h"
 
 namespace fs = std::filesystem;
 
@@ -37,6 +47,41 @@ bool IsMoveOp(const std::string& op) {
     return op == "move" || op == "rename";
 }
 
+/** 写临时文件并刷盘（原子 rename 前必须落盘）。 */
+bool WriteAndSync(const std::filesystem::path& path, const std::string& data,
+                  std::string& error) {
+    std::FILE* file = std::fopen(path.string().c_str(), "wb");
+    if(file == nullptr) {
+        error = "创建临时文件失败";
+        return false;
+    }
+    bool ok = true;
+    if(!data.empty() && std::fwrite(data.data(), 1, data.size(), file) != data.size()) {
+        error = "写入临时文件失败";
+        ok = false;
+    }
+    if(ok && std::fflush(file) != 0) {
+        error = "刷新临时文件失败";
+        ok = false;
+    }
+#ifdef _WIN32
+    if(ok && _commit(_fileno(file)) != 0) {
+        error = "临时文件落盘失败";
+        ok = false;
+    }
+#else
+    if(ok && ::fsync(::fileno(file)) != 0) {
+        error = "临时文件落盘失败";
+        ok = false;
+    }
+#endif
+    if(std::fclose(file) != 0 && ok) {
+        error = "关闭临时文件失败";
+        ok = false;
+    }
+    return ok;
+}
+
 } // namespace
 
 CFileService::CFileService() = default;
@@ -54,6 +99,9 @@ bool CFileService::Init(CApplication& app) {
     m_config.maxVersions = CConfig::GetInt("Files", "maxVersions", m_config.maxVersions);
     m_config.maxVersionAgeDays =
         CConfig::GetInt("Files", "maxVersionAgeDays", m_config.maxVersionAgeDays);
+    // 回收站目录与共享侧共用同一个配置键，便于两个模块看到同一批批次
+    m_config.trashDir = CConfig::Get("Files", "trashDir",
+                                     CConfig::Get("Share", "trashDir", m_config.trashDir));
 
     std::string error;
     if(!Open(CApplication::DatabaseConfig(), error)) {
@@ -92,6 +140,7 @@ bool CFileService::InitSchema(std::string& error) {
         [](CDatabase& db) {
             return CFsIndex::EnsureSchema(db) && CFsJournal::EnsureSchema(db);
         },
+        [](CDatabase& db) { return CFsVersion::EnsureSchema(db); },   // v2：版本快照
     };
     return CSchema::Migrate(m_db, "fs", steps, error);
 }
@@ -488,6 +537,499 @@ bool CFileService::Stats(const std::string& rootKey, const std::string& owner,
     if(!NormalizeRootOwner(rootKey, owner, root, own, error))
         return false;
     return m_index.Count(root, own, files, dirs, bytes);
+}
+
+bool CFileService::SnapshotExisting(const std::string& rootAbs, const FsEntry& entry,
+                                    const std::filesystem::path& absPath,
+                                    const std::string& reason, std::string& error) {
+    if(entry.id <= 0 || entry.version <= 0)
+        return true;
+    return m_versions.Snapshot(rootAbs, entry, absPath, reason, "api",
+                               m_config.maxVersions, m_config.maxVersionAgeDays, error);
+}
+
+bool CFileService::IndexCommitted(const std::string& rootKey, const std::string& owner,
+                                  const std::string& rootAbs, const std::string& relPath,
+                                  const std::string& contentHash, bool existed,
+                                  FsEntry* out, std::string& error) {
+    fs::path absPath;
+    if(!CFsPath::Join(rootAbs, relPath, absPath, error))
+        return false;
+
+    FsEntry existing;
+    const bool found = m_index.Find(rootKey, owner, relPath, existing, true);
+
+    FsEntry disk;
+    if(!ReadDiskEntry(absPath, relPath, rootKey, owner, disk)) {
+        error = "读取写入结果失败";
+        return false;
+    }
+
+    if(found) {
+        disk.id = existing.id;
+        disk.createdAt = existing.createdAt;
+        disk.version = existing.version + 1;
+    } else {
+        disk.version = 1;
+    }
+    disk.contentHash = contentHash;
+    disk.hashState = contentHash.empty() ? static_cast<int>(FsHashState::None)
+                                         : static_cast<int>(FsHashState::Complete);
+
+    if(!m_index.Upsert(disk, error))
+        return false;
+
+    const std::string op = found ? (existing.deleted ? "restore" : "update") : "create";
+    (void)existed;
+    RecordChange(disk, op, "", "api", "", error);
+    if(out != nullptr)
+        *out = disk;
+    return true;
+}
+
+bool CFileService::Mkdir(const std::string& rootKey, const std::string& owner,
+                         const std::string& relPath, FsEntry* out, std::string& error) {
+    std::string root;
+    std::string own;
+    if(!NormalizeRootOwner(rootKey, owner, root, own, error))
+        return false;
+
+    std::string rel;
+    if(!CFsPath::NormalizeRel(relPath, rel, error))
+        return false;
+    if(rel.empty()) {
+        error = "目标是根目录";
+        return false;
+    }
+
+    fs::path absPath;
+    if(!ResolvePath(root, own, rel, absPath, error, true))
+        return false;
+
+    std::error_code ec;
+    if(fs::exists(absPath, ec)) {
+        error = "目标已存在";
+        return false;
+    }
+    if(!fs::is_directory(absPath.parent_path(), ec)) {
+        error = "父目录不存在";
+        return false;
+    }
+
+    std::string absRoot;
+    if(!ResolveRoot(root, own, absRoot, error))
+        return false;
+    if(!EnsureAncestors(root, own, absRoot, rel, error))
+        return false;
+
+    if(!fs::create_directory(absPath, ec)) {
+        error = "创建目录失败: " + ec.message();
+        return false;
+    }
+    return IndexCommitted(root, own, absRoot, rel, "", false, out, error);
+}
+
+bool CFileService::WriteFile(const std::string& rootKey, const std::string& owner,
+                             const std::string& relPath, const std::string& data,
+                             const std::string& contentHash, FsEntry* out,
+                             std::string& error) {
+    std::string root;
+    std::string own;
+    if(!NormalizeRootOwner(rootKey, owner, root, own, error))
+        return false;
+
+    std::string rel;
+    if(!CFsPath::NormalizeRel(relPath, rel, error))
+        return false;
+    if(rel.empty()) {
+        error = "目标是根目录";
+        return false;
+    }
+
+    fs::path absPath;
+    if(!ResolvePath(root, own, rel, absPath, error, true))
+        return false;
+
+    std::error_code ec;
+    if(fs::is_directory(absPath, ec)) {
+        error = "目标是目录";
+        return false;
+    }
+    if(!fs::is_directory(absPath.parent_path(), ec)) {
+        error = "父目录不存在";
+        return false;
+    }
+
+    std::string absRoot;
+    if(!ResolveRoot(root, own, absRoot, error))
+        return false;
+    if(!EnsureAncestors(root, own, absRoot, rel, error))
+        return false;
+
+    FsEntry existing;
+    const bool found = m_index.Find(root, own, rel, existing, true);
+    if(found && fs::is_regular_file(absPath, ec)) {
+        if(!SnapshotExisting(absRoot, existing, absPath, "overwrite", error))
+            return false;
+    }
+
+    const fs::path tempDir = fs::path(absRoot) / ".linas-tmp";
+    fs::create_directories(tempDir, ec);
+    if(ec) {
+        error = "创建写入暂存目录失败: " + ec.message();
+        return false;
+    }
+    const fs::path temp = tempDir / ("w-" + CryptoRandomHex(16));
+    if(!WriteAndSync(temp, data, error)) {
+        fs::remove(temp, ec);
+        return false;
+    }
+
+    fs::rename(temp, absPath, ec);
+    if(ec) {
+        // Windows 上 rename 不覆盖已存在文件；版本已快照，先删后改名
+        ec.clear();
+        fs::remove(absPath, ec);
+        ec.clear();
+        fs::rename(temp, absPath, ec);
+        if(ec) {
+            fs::remove(temp, ec);
+            error = "写入目标失败: " + ec.message();
+            return false;
+        }
+    }
+
+    std::string hash = contentHash;
+    if(hash.empty())
+        hash = crypto::SHA256::ComputeHex(reinterpret_cast<const uint8_t*>(data.data()),
+                                          data.size());
+    return IndexCommitted(root, own, absRoot, rel, hash, found, out, error);
+}
+
+bool CFileService::CommitFile(const std::string& rootKey, const std::string& owner,
+                              const std::string& relPath, const std::string& tempPath,
+                              const std::string& contentHash, FsEntry* out,
+                              std::string& error) {
+    std::string root;
+    std::string own;
+    if(!NormalizeRootOwner(rootKey, owner, root, own, error))
+        return false;
+
+    std::string rel;
+    if(!CFsPath::NormalizeRel(relPath, rel, error))
+        return false;
+    if(rel.empty()) {
+        error = "目标是根目录";
+        return false;
+    }
+
+    const fs::path temp(tempPath);
+    std::error_code ec;
+    if(temp.empty() || !fs::is_regular_file(temp, ec)) {
+        error = "临时文件不存在";
+        return false;
+    }
+
+    fs::path absPath;
+    if(!ResolvePath(root, own, rel, absPath, error, true))
+        return false;
+    if(fs::is_directory(absPath, ec)) {
+        error = "目标是目录";
+        return false;
+    }
+    if(!fs::is_directory(absPath.parent_path(), ec)) {
+        error = "父目录不存在";
+        return false;
+    }
+
+    std::string absRoot;
+    if(!ResolveRoot(root, own, absRoot, error))
+        return false;
+    if(!EnsureAncestors(root, own, absRoot, rel, error))
+        return false;
+
+    FsEntry existing;
+    const bool found = m_index.Find(root, own, rel, existing, true);
+    if(found && fs::is_regular_file(absPath, ec)) {
+        if(!SnapshotExisting(absRoot, existing, absPath, "overwrite", error))
+            return false;
+    }
+
+    fs::rename(temp, absPath, ec);
+    if(ec) {
+        ec.clear();
+        fs::copy_file(temp, absPath, fs::copy_options::overwrite_existing, ec);
+        if(ec) {
+            error = "提交临时文件失败: " + ec.message();
+            return false;
+        }
+        fs::remove(temp, ec);
+    }
+
+    std::string hash = contentHash;
+    if(hash.empty())
+        hash = crypto::SHA256::FileHex(absPath.string().c_str());
+    return IndexCommitted(root, own, absRoot, rel, hash, found, out, error);
+}
+
+bool CFileService::MoveSubtree(const std::string& root, const std::string& owner,
+                               const std::string& fromRelPath,
+                               const std::string& toRelPath, std::string& error) {
+    std::vector<FsEntry> children;
+    if(!m_index.ListSubtree(root, owner, fromRelPath, children, false))
+        return false;
+
+    const std::string prefix = fromRelPath + "/";
+    for(const FsEntry& child : children) {
+        if(child.relPath.rfind(prefix, 0) != 0)
+            continue;
+        FsEntry moved = child;
+        moved.relPath = toRelPath + child.relPath.substr(fromRelPath.size());
+        moved.parentPath = CFsPath::ParentOf(moved.relPath);
+        moved.name = CFsPath::NameOf(moved.relPath);
+        moved.version = child.version + 1;
+        if(!m_index.Upsert(moved, error))
+            return false;
+        RecordChange(moved, "move", child.relPath, "api", "", error);
+    }
+    return true;
+}
+
+bool CFileService::Rename(const std::string& rootKey, const std::string& owner,
+                          const std::string& fromRelPath, const std::string& toRelPath,
+                          bool overwrite, FsEntry* out, std::string& error) {
+    std::string root;
+    std::string own;
+    if(!NormalizeRootOwner(rootKey, owner, root, own, error))
+        return false;
+
+    std::string fromRel;
+    std::string toRel;
+    if(!CFsPath::NormalizeRel(fromRelPath, fromRel, error)
+       || !CFsPath::NormalizeRel(toRelPath, toRel, error))
+        return false;
+    if(fromRel.empty() || toRel.empty()) {
+        error = "不能改名根目录";
+        return false;
+    }
+    if(fromRel == toRel) {
+        FsEntry same;
+        if(!Stat(root, own, toRel, same, error))
+            return false;
+        if(out != nullptr)
+            *out = same;
+        return true;
+    }
+
+    fs::path fromAbs;
+    fs::path toAbs;
+    if(!ResolvePath(root, own, fromRel, fromAbs, error, false))
+        return false;
+    if(!ResolvePath(root, own, toRel, toAbs, error, true))
+        return false;
+
+    std::error_code ec;
+    if(!fs::exists(fromAbs, ec)) {
+        error = "源路径不存在";
+        return false;
+    }
+    if(!fs::is_directory(toAbs.parent_path(), ec)) {
+        error = "目标父目录不存在";
+        return false;
+    }
+
+    std::string absRoot;
+    if(!ResolveRoot(root, own, absRoot, error))
+        return false;
+
+    FsEntry destEntry;
+    const bool destIndexed = m_index.Find(root, own, toRel, destEntry, true);
+    FsEntry fromEntry;
+    const bool fromIndexed = m_index.Find(root, own, fromRel, fromEntry, true);
+    if(fs::exists(toAbs, ec)) {
+        if(!overwrite) {
+            error = "目标已存在";
+            return false;
+        }
+        if(!fs::is_regular_file(fromAbs, ec) || !fs::is_regular_file(toAbs, ec)) {
+            error = "只能覆盖普通文件";
+            return false;
+        }
+        if(destIndexed) {
+            // 目标条目随后会被移出索引，版本快照改挂在保留的源条目 id 下，
+            // 这样 ListVersions(目标路径) 能看到被覆盖的旧内容。
+            FsEntry snapshot = destEntry;
+            if(fromIndexed) {
+                snapshot.id = fromEntry.id;
+                snapshot.version = fromEntry.version;
+            }
+            if(!SnapshotExisting(absRoot, snapshot, toAbs, "overwrite", error))
+                return false;
+        }
+        fs::remove(toAbs, ec);
+        if(ec) {
+            error = "删除目标失败: " + ec.message();
+            return false;
+        }
+    }
+    // 目标路径若有旧索引（含墓碑），先腾出唯一键，避免改名后 hash 冲突
+    if(destIndexed && !m_index.Remove(destEntry.id, error))
+        return false;
+
+    fs::rename(fromAbs, toAbs, ec);
+    if(ec) {
+        error = "改名失败: " + ec.message();
+        return false;
+    }
+
+    if(!fromIndexed)
+        return IndexCommitted(root, own, absRoot, toRel, "", false, out, error);
+
+    FsEntry disk;
+    if(!ReadDiskEntry(toAbs, toRel, root, own, disk)) {
+        error = "读取改名结果失败";
+        return false;
+    }
+    disk.id = fromEntry.id;
+    disk.createdAt = fromEntry.createdAt;
+    disk.contentHash = fromEntry.contentHash;
+    disk.hashState = fromEntry.hashState;
+    disk.version = fromEntry.version + 1;
+    if(!m_index.Upsert(disk, error))
+        return false;
+    RecordChange(disk, "rename", fromRel, "api", "", error);
+
+    if(fromEntry.kind == static_cast<int>(FsKind::Dir)
+       && !MoveSubtree(root, own, fromRel, toRel, error))
+        return false;
+
+    if(out != nullptr)
+        *out = disk;
+    return true;
+}
+
+bool CFileService::TombstoneSubtree(const std::string& root, const std::string& owner,
+                                    const std::string& relPath, const std::string& op,
+                                    std::string& error) {
+    FsEntry self;
+    if(!m_index.Find(root, owner, relPath, self, false))
+        return true;
+
+    std::vector<FsEntry> descendants;
+    m_index.ListSubtree(root, owner, relPath, descendants, false);
+
+    std::vector<FsEntry> all;
+    all.reserve(descendants.size() + 1);
+    all.push_back(self);
+    for(const auto& child : descendants)
+        all.push_back(child);
+
+    for(FsEntry& entry : all) {
+        if(!m_index.MarkDeleted(entry.id, error))
+            return false;
+        entry.deleted = true;
+        entry.version += 1;
+        RecordChange(entry, op, "", "api", "", error);
+    }
+    return true;
+}
+
+bool CFileService::Delete(const std::string& rootKey, const std::string& owner,
+                          const std::string& relPath, bool permanent,
+                          std::string& error) {
+    std::string root;
+    std::string own;
+    if(!NormalizeRootOwner(rootKey, owner, root, own, error))
+        return false;
+
+    std::string rel;
+    if(!CFsPath::NormalizeRel(relPath, rel, error))
+        return false;
+    if(rel.empty()) {
+        error = "不能删除根目录";
+        return false;
+    }
+
+    fs::path absPath;
+    if(!ResolvePath(root, own, rel, absPath, error, false))
+        return false;
+
+    std::error_code ec;
+    if(!fs::exists(absPath, ec)) {
+        error = "路径不存在";
+        return false;
+    }
+
+    FsEntry entry;
+    if(!m_index.Find(root, own, rel, entry, false)) {
+        if(!Stat(root, own, rel, entry, error))
+            return false;
+    }
+
+    std::string absRoot;
+    if(!ResolveRoot(root, own, absRoot, error))
+        return false;
+
+    if(permanent) {
+        if(entry.kind == static_cast<int>(FsKind::File)) {
+            if(!SnapshotExisting(absRoot, entry, absPath, "purge", error))
+                return false;
+        } else {
+            std::vector<FsEntry> descendants;
+            if(m_index.ListSubtree(root, own, rel, descendants, false)) {
+                for(const auto& child : descendants) {
+                    if(child.kind != static_cast<int>(FsKind::File))
+                        continue;
+                    fs::path childAbs;
+                    if(!CFsPath::Join(absRoot, child.relPath, childAbs, error))
+                        return false;
+                    if(!SnapshotExisting(absRoot, child, childAbs, "purge", error))
+                        return false;
+                }
+            }
+        }
+        fs::remove_all(absPath, ec);
+        if(ec) {
+            error = "删除失败: " + ec.message();
+            return false;
+        }
+    } else {
+        std::string batchId;
+        if(!CFsTrash::MoveToTrash(absRoot, rel, m_config.trashDir, batchId, error))
+            return false;
+    }
+
+    return TombstoneSubtree(root, own, rel, permanent ? "purge" : "trash", error);
+}
+
+bool CFileService::ListVersions(const std::string& rootKey, const std::string& owner,
+                                const std::string& relPath, std::vector<FsVersion>& out,
+                                std::string& error) {
+    out.clear();
+    std::string root;
+    std::string own;
+    if(!NormalizeRootOwner(rootKey, owner, root, own, error))
+        return false;
+
+    std::string rel;
+    if(!CFsPath::NormalizeRel(relPath, rel, error))
+        return false;
+    if(CFsPath::IsInternal(rel)) {
+        error = "内部目录不对外可见";
+        return false;
+    }
+
+    FsEntry entry;
+    if(!m_index.Find(root, own, rel, entry, false)
+       && !m_index.Find(root, own, rel, entry, true)) {
+        if(!Stat(root, own, rel, entry, error))
+            return false;
+    }
+    if(!m_versions.List(entry.id, out)) {
+        error = "读取版本列表失败";
+        return false;
+    }
+    return true;
 }
 
 void CFileService::OnFileChanged(const std::string& rootKey, const std::string& owner,

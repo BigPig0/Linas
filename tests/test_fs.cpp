@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -15,6 +16,8 @@
 #include "fs_journal.h"
 #include "fs_path.h"
 #include "fs_service.h"
+#include "fs_trash.h"
+#include "fs_version.h"
 
 #ifndef _WIN32
 #include <unistd.h>
@@ -47,8 +50,13 @@ void WriteFile(const std::string& path, const std::string& content) {
     out << content;
 }
 
-bool ContainsName(const std::vector<FsEntry>& entries, const std::string& name) {
-    for(const auto& e : entries) {
+std::string ReadAll(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(in)),
+                       std::istreambuf_iterator<char>());
+}
+
+bool ContainsName(const std::vector<FsEntry>& entries, const std::string& name) {    for(const auto& e : entries) {
         if(e.name == name)
             return true;
     }
@@ -309,4 +317,199 @@ TEST_CASE(Fs_Change_Sink_Delete_And_Move) {
     CHECK(!env.service.Index().Find("@public", "", "to.txt", moved, false));
     CHECK(env.service.Index().Find("@public", "", "to.txt", moved, true));
     CHECK(moved.deleted);
+}
+
+TEST_CASE(Fs_Write_Atomic_And_Versions) {
+    ScopedService env;
+    CHECK(env.opened);
+
+    FsEntry dir;
+    FsEntry file;
+    std::string error;
+
+    CHECK(env.service.Mkdir("@public", "", "docs", &dir, error));
+    CHECK_EQ(dir.kind, static_cast<int>(FsKind::Dir));
+    CHECK(fs::is_directory(env.root + "/docs"));
+
+    // 父目录不存在时拒绝
+    CHECK(!env.service.Mkdir("@public", "", "no/deep", nullptr, error));
+    CHECK(!env.service.WriteFile("@public", "", "no/deep.txt", "x", "", nullptr, error));
+
+    const int64_t seqBefore = env.service.Journal().LastSeq("@public", "");
+    CHECK(env.service.WriteFile("@public", "", "docs/a.txt", "v1", "", &file, error));
+    CHECK_EQ(file.relPath, std::string("docs/a.txt"));
+    CHECK_EQ(file.size, static_cast<int64_t>(2));
+    CHECK_EQ(file.version, static_cast<int64_t>(1));
+    CHECK_EQ(file.contentHash.size(), static_cast<size_t>(64));
+    CHECK_EQ(ReadAll(env.root + "/docs/a.txt"), std::string("v1"));
+
+    const int64_t id = file.id;
+
+    // 覆盖写：旧内容进版本目录，条目 id 稳定、version 递增
+    CHECK(env.service.WriteFile("@public", "", "docs/a.txt", "v2!", "", &file, error));
+    CHECK_EQ(file.id, id);
+    CHECK_EQ(file.version, static_cast<int64_t>(2));
+    CHECK_EQ(ReadAll(env.root + "/docs/a.txt"), std::string("v2!"));
+
+    std::vector<FsVersion> versions;
+    CHECK(env.service.ListVersions("@public", "", "docs/a.txt", versions, error));
+    CHECK_EQ(versions.size(), static_cast<size_t>(1));
+    CHECK_EQ(versions[0].version, static_cast<int64_t>(1));
+    CHECK_EQ(versions[0].reason, std::string("overwrite"));
+    CHECK_EQ(ReadAll(env.root + "/" + versions[0].storagePath), std::string("v1"));
+
+    // 变更日志：create → update
+    std::vector<FsChange> changes;
+    CHECK(env.service.Journal().Since("@public", "", seqBefore, 100, changes));
+    CHECK_EQ(changes.size(), static_cast<size_t>(2));
+    CHECK_EQ(changes[0].op, std::string("create"));
+    CHECK_EQ(changes[1].op, std::string("update"));
+
+    // 版本数量上限：maxVersions=1 时只保留最新一份
+    FsConfig config = env.service.Config();
+    config.maxVersions = 1;
+    env.service.SetConfig(config);
+    CHECK(env.service.WriteFile("@public", "", "docs/a.txt", "v3!!", "", &file, error));
+    CHECK(env.service.ListVersions("@public", "", "docs/a.txt", versions, error));
+    CHECK_EQ(versions.size(), static_cast<size_t>(1));
+    CHECK_EQ(versions[0].version, static_cast<int64_t>(2));
+    CHECK_EQ(ReadAll(env.root + "/" + versions[0].storagePath), std::string("v2!"));
+}
+
+TEST_CASE(Fs_Commit_File_From_Temp) {
+    ScopedService env;
+    CHECK(env.opened);
+
+    std::string error;
+    CHECK(env.service.Mkdir("@public", "", "up", nullptr, error));
+
+    const std::string temp = env.root + "/.linas-tmp/upload-1";
+    WriteFile(temp, "chunked-content");
+    FsEntry entry;
+    CHECK(env.service.CommitFile("@public", "", "up/big.bin", temp, "", &entry, error));
+    CHECK_EQ(entry.size, static_cast<int64_t>(15));
+    CHECK_EQ(ReadAll(env.root + "/up/big.bin"), std::string("chunked-content"));
+    CHECK(!fs::exists(temp));                       // 临时文件已原子搬走
+
+    // 已知内容哈希时直接采用
+    const std::string temp2 = env.root + "/.linas-tmp/upload-2";
+    WriteFile(temp2, "second");
+    CHECK(env.service.CommitFile("@public", "", "up/big.bin", temp2,
+                                 std::string(64, 'a'), &entry, error));
+    CHECK_EQ(entry.contentHash, std::string(64, 'a'));
+
+    // 临时文件缺失 → 拒绝
+    CHECK(!env.service.CommitFile("@public", "", "up/other.bin",
+                                  env.root + "/.linas-tmp/missing", "", nullptr, error));
+}
+
+TEST_CASE(Fs_Rename_Keeps_Id_And_Subtree) {
+    ScopedService env;
+    CHECK(env.opened);
+
+    std::string error;
+    CHECK(env.service.Mkdir("@public", "", "dir", nullptr, error));
+    CHECK(env.service.Mkdir("@public", "", "dir/sub", nullptr, error));
+    FsEntry file;
+    CHECK(env.service.WriteFile("@public", "", "dir/sub/x.txt", "x", "", &file, error));
+    const int64_t fileId = file.id;
+
+    FsEntry dirEntry;
+    CHECK(env.service.Stat("@public", "", "dir", dirEntry, error));
+    const int64_t dirId = dirEntry.id;
+
+    FsEntry renamed;
+    CHECK(env.service.Rename("@public", "", "dir", "moved", false, &renamed, error));
+    CHECK_EQ(renamed.id, dirId);
+    CHECK_EQ(renamed.kind, static_cast<int>(FsKind::Dir));
+    CHECK(!fs::exists(env.root + "/dir"));
+    CHECK_EQ(ReadAll(env.root + "/moved/sub/x.txt"), std::string("x"));
+
+    // 子文件 id 保持不变、路径整体平移
+    FsEntry movedFile;
+    CHECK(env.service.Index().Find("@public", "", "moved/sub/x.txt", movedFile, false));
+    CHECK_EQ(movedFile.id, fileId);
+    CHECK_EQ(movedFile.name, std::string("x.txt"));
+    CHECK(!env.service.Index().Find("@public", "", "dir/sub/x.txt", movedFile, false));
+
+    // 目标是已存在文件：不覆盖则拒绝，覆盖则先快照目标再替换
+    CHECK(env.service.WriteFile("@public", "", "a.txt", "aaa", "", nullptr, error));
+    CHECK(env.service.WriteFile("@public", "", "b.txt", "bbb", "", nullptr, error));
+    CHECK(!env.service.Rename("@public", "", "a.txt", "b.txt", false, nullptr, error));
+    CHECK(env.service.Rename("@public", "", "a.txt", "b.txt", true, &renamed, error));
+    CHECK_EQ(ReadAll(env.root + "/b.txt"), std::string("aaa"));
+    CHECK(!fs::exists(env.root + "/a.txt"));
+
+    std::vector<FsVersion> versions;
+    CHECK(env.service.ListVersions("@public", "", "b.txt", versions, error));
+    CHECK(!versions.empty());
+    CHECK_EQ(versions[0].reason, std::string("overwrite"));
+}
+
+TEST_CASE(Fs_Delete_Trash_And_Purge) {
+    ScopedService env;
+    CHECK(env.opened);
+
+    std::string error;
+    FsEntry file;
+    CHECK(env.service.WriteFile("@public", "", "t.txt", "content", "", &file, error));
+
+    // 非永久删除：进入回收站，保留 batch/meta/item 布局
+    CHECK(env.service.Delete("@public", "", "t.txt", false, error));
+    CHECK(!fs::exists(env.root + "/t.txt"));
+
+    const fs::path trashRoot = fs::path(env.root) / CFsTrash::DefaultDirName();
+    CHECK(fs::is_directory(trashRoot));
+    std::string batchName;
+    for(const auto& entry : fs::directory_iterator(trashRoot)) {
+        if(entry.is_directory() && CFsTrash::IsBatchName(entry.path().filename().string()))
+            batchName = entry.path().filename().string();
+    }
+    CHECK(!batchName.empty());
+    CHECK_EQ(ReadAll((trashRoot / batchName / "item").string()), std::string("content"));
+    CHECK_EQ(ReadAll((trashRoot / batchName / "meta").string()), std::string("t.txt\n"));
+
+    FsEntry tombstone;
+    CHECK(env.service.Index().Find("@public", "", "t.txt", tombstone, true));
+    CHECK(tombstone.deleted);
+
+    // 重新创建后走 restore 日志，再永久删除（先快照内容）
+    CHECK(env.service.WriteFile("@public", "", "t.txt", "again", "", &file, error));
+    CHECK_EQ(file.id, tombstone.id);
+    CHECK_EQ(file.version, tombstone.version + 1);
+    CHECK(env.service.Delete("@public", "", "t.txt", true, error));
+    CHECK(!fs::exists(env.root + "/t.txt"));
+
+    std::vector<FsVersion> versions;
+    CHECK(env.service.ListVersions("@public", "", "t.txt", versions, error));
+    CHECK_EQ(versions.size(), static_cast<size_t>(1));
+    CHECK_EQ(versions[0].reason, std::string("purge"));
+    CHECK_EQ(ReadAll(env.root + "/" + versions[0].storagePath), std::string("again"));
+
+    // 目录删除：子项全部墓碑，且目录内容进回收站
+    CHECK(env.service.Mkdir("@public", "", "d", nullptr, error));
+    CHECK(env.service.WriteFile("@public", "", "d/f.txt", "f", "", nullptr, error));
+    CHECK(env.service.Delete("@public", "", "d", false, error));
+    CHECK(!fs::exists(env.root + "/d"));
+    FsEntry child;
+    CHECK(env.service.Index().Find("@public", "", "d/f.txt", child, true));
+    CHECK(child.deleted);
+    CHECK(!env.service.Index().Find("@public", "", "d/f.txt", child, false));
+
+    // 根目录与内部目录不可删除
+    CHECK(!env.service.Delete("@public", "", "", false, error));
+    CHECK(!env.service.Delete("@public", "", ".linas-tmp/x", false, error));
+}
+
+TEST_CASE(Fs_TrashBatchName_And_Normalize) {
+    CHECK(CFsTrash::IsBatchName("20260101-120000"));
+    CHECK(CFsTrash::IsBatchName("20260101-120000-3"));
+    CHECK(!CFsTrash::IsBatchName("2026-01-01"));
+    CHECK(!CFsTrash::IsBatchName("20260101-120000-x"));
+    CHECK(!CFsTrash::IsBatchName(""));
+
+    std::string out;
+    std::string error;
+    CHECK(CFsPath::NormalizeRel("/a/b/", out, error));
+    CHECK_EQ(out, std::string("a/b"));
 }
