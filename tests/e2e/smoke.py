@@ -2550,6 +2550,30 @@ def main():
             token=token, raw=True)
         check(code == 404, "不存在的版本 -> 404")
 
+        # ---- 文件检索（索引）----
+        code, body, _ = http("GET", base + "/api/files/search?q=chunk.bin&share=public",
+                             token=token)
+        found = json.loads(body) if code == 200 else {}
+        check(code == 200 and found.get("total", 0) >= 1
+              and any(e.get("path") == "e2e/chunk.bin" for e in found.get("entries", [])),
+              "检索到文件（%s）" % body)
+        code, body, _ = http("GET", base + "/api/files/search?q=e2e&share=public&type=dir",
+                             token=token)
+        found = json.loads(body) if code == 200 else {}
+        check(code == 200
+              and any(e.get("path") == "e2e" and e.get("isDir") for e in found.get("entries", [])),
+              "按类型检索到目录")
+        code, body, _ = http(
+            "GET", base + "/api/files/search?q=chunk.bin&share=public&limit=1", token=token)
+        found = json.loads(body) if code == 200 else {}
+        check(code == 200 and len(found.get("entries", [])) == 1
+              and found.get("total", 0) >= 1, "检索分页 limit 生效")
+        check(http("GET", base + "/api/files/search?q=", token=token)[0] == 400,
+              "空关键字 -> 400")
+        code, body, _ = http("GET", base + "/api/files/search?q=x", token=token)
+        check(code == 200 and isinstance(json.loads(body).get("entries"), list),
+              "跨根检索可用")
+
         # ---- 回收站 ----
         code, body, _ = http("DELETE", base + "/api/files?share=public&path=e2e", token=token)
         check(code == 200 and json.loads(body).get("result") == "trashed", "删除进回收站")

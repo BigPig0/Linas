@@ -539,6 +539,63 @@ bool CFileService::Stats(const std::string& rootKey, const std::string& owner,
     return m_index.Count(root, own, files, dirs, bytes);
 }
 
+bool CFileService::Search(const std::string& rootKey, const std::string& owner,
+                          const std::string& query, const std::string& pathPrefix,
+                          int kind, int limit, int offset, std::vector<FsEntry>& out,
+                          int64_t& total, std::string& error) {
+    out.clear();
+    total = 0;
+
+    std::string root;
+    std::string own;
+    if(!NormalizeRootOwner(rootKey, owner, root, own, error))
+        return false;
+
+    std::string keyword;
+    for(char c : query) {
+        if(c == '\r' || c == '\n' || c == '\t')
+            keyword.push_back(' ');
+        else
+            keyword.push_back(c);
+    }
+    // 去掉首尾空白（按字节即可，不影响多字节字符）
+    while(!keyword.empty() && keyword.front() == ' ')
+        keyword.erase(keyword.begin());
+    while(!keyword.empty() && keyword.back() == ' ')
+        keyword.pop_back();
+    if(keyword.empty()) {
+        error = "关键字不能为空";
+        return false;
+    }
+    if(keyword.size() > 256)
+        keyword.resize(256);
+
+    std::string prefix;
+    if(!CFsPath::NormalizeRel(pathPrefix, prefix, error))
+        return false;
+    if(!prefix.empty() && CFsPath::IsInternal(prefix)) {
+        error = "内部目录不对外可见";
+        return false;
+    }
+    if(m_policy != nullptr && !m_policy->CanRead(root, own, prefix)) {
+        error = "无权访问该路径";
+        return false;
+    }
+
+    if(limit <= 0)
+        limit = 100;
+    if(limit > 200)
+        limit = 200;
+    if(offset < 0)
+        offset = 0;
+
+    if(!m_index.Search(root, own, keyword, prefix, kind, limit, offset, out, &total)) {
+        error = "检索失败";
+        return false;
+    }
+    return true;
+}
+
 bool CFileService::SnapshotExisting(const std::string& rootAbs, const FsEntry& entry,
                                     const std::filesystem::path& absPath,
                                     const std::string& reason, std::string& error) {

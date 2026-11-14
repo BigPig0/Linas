@@ -340,4 +340,60 @@ bool CFsIndex::Count(const std::string& root, const std::string& owner,
     return true;
 }
 
+bool CFsIndex::Search(const std::string& root, const std::string& owner,
+                      const std::string& query, const std::string& pathPrefix,
+                      int kind, int limit, int offset, std::vector<FsEntry>& out,
+                      int64_t* total) {
+    out.clear();
+    if(total != nullptr)
+        *total = 0;
+    if(query.empty())
+        return false;
+
+    // LIKE 转义：'%'/'_'/'!' 前加 '!'，与 ListSubtree 保持一致
+    auto likeEscape = [](const std::string& value) {
+        std::string out;
+        out.reserve(value.size() + 8);
+        for(char c : value) {
+            if(c == '!' || c == '%' || c == '_')
+                out.push_back('!');
+            out.push_back(c);
+        }
+        return out;
+    };
+
+    std::string where = " FROM fs_entries WHERE root='" + Escape(root) + "' AND owner='"
+                        + Escape(owner) + "' AND deleted=0";
+    if(kind > 0)
+        where += " AND kind=" + std::to_string(kind);
+    if(!pathPrefix.empty()) {
+        const std::string prefix = likeEscape(pathPrefix);
+        where += " AND (rel_path='" + Escape(pathPrefix) + "' OR rel_path LIKE '"
+                 + Escape(prefix) + "/%' ESCAPE '!')";
+    }
+    const std::string pattern = likeEscape(query);
+    where += " AND (name LIKE '%" + Escape(pattern) + "%' ESCAPE '!'"
+             " OR rel_path LIKE '%" + Escape(pattern) + "%' ESCAPE '!')";
+
+    auto row = m_db.Query("SELECT COUNT(*)" + where + ";");
+    if(row == nullptr || !row->Next())
+        return false;
+    const int64_t matched = row->GetInt64(1);
+    if(total != nullptr)
+        *total = matched;
+
+    if(limit <= 0)
+        limit = 100;
+    if(offset < 0)
+        offset = 0;
+    auto rows = m_db.Query("SELECT " + std::string(kEntryColumns) + where
+                           + " ORDER BY rel_path ASC LIMIT " + std::to_string(limit)
+                           + " OFFSET " + std::to_string(offset) + ";");
+    if(rows == nullptr)
+        return false;
+    while(rows->Next())
+        out.push_back(ReadEntry(*rows));
+    return true;
+}
+
 } // namespace linas

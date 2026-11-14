@@ -88,6 +88,20 @@ public:
                      const std::string& relPath, std::vector<FsEntry>& out,
                      bool includeDeleted = false);
 
+    /**
+     * 索引检索：按名字/相对路径子串匹配（大小写不敏感的 ASCII，中文按字节精确）。
+     *
+     * @param query      关键字（非空；`%_!` 由内部转义）
+     * @param pathPrefix 限定目录（空 = 整根；同时匹配目录自身与后代）
+     * @param kind       FsKind（0 = 不限）
+     * @param limit/offset 分页（limit <= 0 时按 100 处理）
+     * @param total      可选：满足条件的总数
+     */
+    bool Search(const std::string& root, const std::string& owner,
+                const std::string& query, const std::string& pathPrefix,
+                int kind, int limit, int offset, std::vector<FsEntry>& out,
+                int64_t* total = nullptr);
+
     /** 标记墓碑（deleted=1，version+1）。 */
     bool MarkDeleted(int64_t id, std::string& error);
 

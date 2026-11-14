@@ -643,3 +643,63 @@ TEST_CASE(Fs_Import_Tree_And_Index) {
     std::error_code ec;
     fs::remove_all(stagingRoot, ec);
 }
+
+TEST_CASE(Fs_Search_Index) {
+    ScopedService env;
+    CHECK(env.opened);
+
+    std::string error;
+    CHECK(env.service.Mkdir("@public", "", "docs", nullptr, error));
+    CHECK(env.service.Mkdir("@public", "", "中文目录", nullptr, error));
+    CHECK(env.service.WriteFile("@public", "", "docs/报告 Alpha.txt", "a", "", nullptr, error));
+    CHECK(env.service.WriteFile("@public", "", "docs/notes.txt", "n", "", nullptr, error));
+    CHECK(env.service.WriteFile("@public", "", "中文目录/说明.md", "m", "", nullptr, error));
+    CHECK(env.service.WriteFile("@public", "", "beta.txt", "b", "", nullptr, error));
+
+    std::vector<FsEntry> hits;
+    int64_t total = 0;
+
+    CHECK(env.service.Search("@public", "", "报告", "", 0, 50, 0, hits, total, error));
+    CHECK_EQ(total, static_cast<int64_t>(1));
+    CHECK_EQ(hits.size(), static_cast<size_t>(1));
+    CHECK_EQ(hits[0].relPath, std::string("docs/报告 Alpha.txt"));
+
+    // ASCII 大小写不敏感
+    CHECK(env.service.Search("@public", "", "ALPHA", "", 0, 50, 0, hits, total, error));
+    CHECK_EQ(total, static_cast<int64_t>(1));
+
+    // 子串匹配 + 分页 + 总数
+    CHECK(env.service.Search("@public", "", "txt", "", 0, 1, 0, hits, total, error));
+    CHECK_EQ(total, static_cast<int64_t>(3));
+    CHECK_EQ(hits.size(), static_cast<size_t>(1));
+    CHECK(env.service.Search("@public", "", "txt", "", 0, 1, 1, hits, total, error));
+    CHECK_EQ(hits.size(), static_cast<size_t>(1));
+    CHECK(hits[0].relPath != std::string("beta.txt")
+          || total == 3);                    // 第二页仍返回剩余条目
+
+    // 仅目录
+    CHECK(env.service.Search("@public", "", "目录", "", static_cast<int>(FsKind::Dir), 50, 0,
+                             hits, total, error));
+    CHECK_EQ(total, static_cast<int64_t>(1));
+    CHECK_EQ(hits[0].kind, static_cast<int>(FsKind::Dir));
+
+    // 限定目录前缀
+    CHECK(env.service.Search("@public", "", "txt", "docs", 0, 50, 0, hits, total, error));
+    CHECK_EQ(total, static_cast<int64_t>(2));
+
+    // 删除后不再出现在结果里（墓碑过滤）
+    CHECK(env.service.Delete("@public", "", "beta.txt", false, error));
+    CHECK(env.service.Search("@public", "", "beta", "", 0, 50, 0, hits, total, error));
+    CHECK_EQ(total, static_cast<int64_t>(0));
+
+    // 空关键字与通配符转义（不应把 % 当通配符）
+    CHECK(!env.service.Search("@public", "", "  ", "", 0, 50, 0, hits, total, error));
+    CHECK(env.service.Search("@public", "", "%", "", 0, 50, 0, hits, total, error));
+    CHECK_EQ(total, static_cast<int64_t>(0));
+    CHECK(env.service.Search("@public", "", "!", "", 0, 50, 0, hits, total, error));
+    CHECK_EQ(total, static_cast<int64_t>(0));
+
+    // 内部目录不可检索
+    CHECK(!env.service.Search("@public", "", "x", ".linas-tmp", 0, 50, 0, hits, total,
+                              error));
+}

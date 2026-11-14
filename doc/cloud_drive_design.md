@@ -1,6 +1,6 @@
 # Linas 云盘与同步设计（P3 云盘内核 + P4 自研同步）
 
-> 版本：1.4 ｜ 日期：2026-11-14 ｜ 状态：P3.0 骨架、P3.1 写路径（原子写/版本/回收站）、分块上传、版本列表/下载/恢复、离线下载落位索引已实施
+> 版本：1.5 ｜ 日期：2026-11-14 ｜ 状态：P3.0 骨架、P3.1 写路径/分块上传/版本/下载索引、P3.2 文件检索已实施
 > 关联文档：
 > - `download_design.md`（P2 离线下载，已交付；§12 预留 `ImportTree` 钩子）
 > - `linas_client_plan.md`（客户端规划，M0 已交付；本文只在其上补 UI 操作入口）
@@ -381,7 +381,7 @@ resolve(root, owner, rel) → 路径安全 + ACL + 配额预检
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/files` | 增加 `id/etag/version/isFavorite/hashState`，支持 `sort/order/offset/limit` |
-| GET | `/api/files/search` | `q/root/type/mtimeFrom/mtimeTo/sizeMin/sizeMax/favorite/sort/cursor` |
+| GET | `/api/files/search` | `q/share/path/type/limit/offset`（已实现，见 §8.1） |
 | GET | `/api/files/entry` | 单条目详情（hash/etag/owner/version/分享状态） |
 | GET | `/api/files/versions` | 版本列表（已实现） |
 | GET | `/api/files/versions/download` | 下载指定版本（Range；已实现） |
@@ -397,6 +397,24 @@ resolve(root, owner, rel) → 路径安全 + ACL + 配额预检
 | POST | `/api/files/conflict/resolve` | 覆盖/保留两者/跳过 |
 | GET | `/api/files/stats` | 条目数、最后对账时间、FTS 状态 |
 | POST | `/api/fs/reindex` | 管理员触发重建（后台 + WebSocket 进度） |
+
+### 8.1 文件检索（P3.2 已实现）
+
+`GET /api/files/search?q=<关键字>[&share=&path=&type=&limit=&offset=]`
+
+- 关键字按**子串**匹配 `name` 或 `rel_path`，ASCII 大小写不敏感，中文按字节精确；
+  `%`/`_`/`!` 均转义为字面量（`ESCAPE '!'`）。
+- `share` 为空时检索范围：`@public` + 本人 `@private` + 该用户可读的共享；
+  指定 `share` 时只搜该根（仍校验读权限）。
+- `path` 限定目录前缀（含目录自身）；`type` 取 `file/dir/image/video/audio/doc/archive`，
+  媒体/文档类按扩展名过滤。
+- `limit` 默认 100、最大 200；`offset` 分页。响应：
+  `{query,total,offset,limit,entries:[{name,path,root,share,isDir,size,mtime}]}`，
+  `root` 是内部根键（`@public`/`@private`/`share:x`），`share` 是前端可直接回填的
+  `share` 参数（网盘为空串）。
+- 已删除（墓碑）与内部目录（`.linas-*`、`.users`）不参与检索。
+- 存储层当前用 `LIKE` 扫描 `fs_entries`（SQLite/MySQL 通用）；FTS5/trigram 与
+  热门排序留作性能优化（10 万条目以上再评估）。
 
 同步 API 见 §9.2（前缀 `/api/sync/v1`，`api_server.cpp` 路由表新增 `path.rfind("/api/sync",0)==0`）。
 
