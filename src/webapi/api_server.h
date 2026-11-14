@@ -432,6 +432,9 @@ private:
     void OnWebSocket(uvNetPlus::WebSocket::CWebSocket& ws,
                      uvNetPlus::WebSocket::CWebSocketMsg& msg);
     void RemoveWsClient(uvNetPlus::WebSocket::CWebSocket* ws);
+    /** 同步 WS（/ws/sync）：设备令牌订阅 fs.change 推送。 */
+    void RemoveSyncClient(uvNetPlus::WebSocket::CWebSocket* ws);
+    void PushSyncChange(const std::string& payload);
     void Broadcast(const std::string& topic, const std::string& payload);
 
     /** 当前请求的审计上下文（请求在事件循环线程内串行处理） */
@@ -551,6 +554,12 @@ private:
     std::string                                  m_thumbDir = "./data/thumbs";
     std::chrono::steady_clock::time_point        m_started;
     std::vector<uvNetPlus::WebSocket::CWebSocket*> m_wsClients;
+    struct SyncWsClient {
+        uvNetPlus::WebSocket::CWebSocket* ws = nullptr;
+        std::string user;
+        int64_t     deviceId = 0;
+    };
+    std::vector<SyncWsClient> m_syncClients;
     CShareManager*                  m_share = nullptr;
     std::unique_ptr<CWebDavShare>   m_davShare;
 };

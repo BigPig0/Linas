@@ -225,7 +225,7 @@ void CApiServer::HandleSync(uvNetPlus::Http::CHttpMsg& msg, const std::string& p
         cJSON_AddNumberToObject(root, "maxFoldersPerUser",
                                 m_sync->Config().maxFoldersPerUser);
         cJSON* caps = cJSON_CreateArray();
-        for(const char* cap : {"changes", "manifest", "download", "versions"})
+        for(const char* cap : {"changes", "manifest", "download", "versions", "ws-change"})
             cJSON_AddItemToArray(caps, cJSON_CreateString(cap));
         cJSON_AddItemToObject(root, "capabilities", caps);
         SendJson(response, root);

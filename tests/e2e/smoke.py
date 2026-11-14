@@ -86,6 +86,68 @@ def free_port():
         return s.getsockname()[1]
 
 
+class MiniWs:
+    """最小 WebSocket 客户端（仅文本帧，测试用）。"""
+
+    def __init__(self, sock, buffer=b""):
+        self.sock = sock
+        self.buffer = buffer
+
+    def _take(self, n, timeout):
+        self.sock.settimeout(timeout)
+        while len(self.buffer) < n:
+            chunk = self.sock.recv(65536)
+            if not chunk:
+                return None
+            self.buffer += chunk
+        data, self.buffer = self.buffer[:n], self.buffer[n:]
+        return data
+
+    def read_text(self, timeout=5):
+        try:
+            header = self._take(2, timeout)
+            if header is None:
+                return None
+            length = header[1] & 0x7f
+            if length == 126:
+                ext = self._take(2, timeout)
+                length = int.from_bytes(ext, "big") if ext else 0
+            elif length == 127:
+                ext = self._take(8, timeout)
+                length = int.from_bytes(ext, "big") if ext else 0
+            payload = self._take(length, timeout) if length else b""
+            return payload.decode(errors="replace") if payload is not None else None
+        except OSError:
+            return None
+
+    def close(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+def ws_connect(port, path):
+    """完成 WebSocket 握手；返回 MiniWs（失败返回 None）。"""
+    try:
+        sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+        key = base64.b64encode(os.urandom(16)).decode()
+        req = ("GET %s HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nUpgrade: websocket\r\n"
+               "Connection: Upgrade\r\nSec-WebSocket-Key: %s\r\n"
+               "Sec-WebSocket-Version: 13\r\n\r\n") % (path, port, key)
+        sock.sendall(req.encode())
+        resp = sock.recv(65536)
+        if b" 101 " not in resp.split(b"\r\n")[0]:
+            sock.close()
+            return None
+        # 握手应答与首个帧可能在同一包里到达
+        split = resp.find(b"\r\n\r\n")
+        leftover = resp[split + 4:] if split >= 0 else b""
+        return MiniWs(sock, leftover)
+    except OSError:
+        return None
+
+
 def wait_port(port, timeout=20):
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -2588,6 +2650,10 @@ def main():
         check(http("GET", base + "/api/sync/v1/ping",
                    headers={"Authorization": "Bearer bad"})[0] == 401,
               "无效设备令牌 -> 401")
+        ws = ws_connect(web_port, "/ws/sync?token=" + dtoken)
+        check(ws is not None, "同步 WebSocket 连接")
+        ready = ws.read_text() if ws else None
+        check(bool(ready) and "sync.ready" in ready, "同步 WebSocket 就绪帧")
         code, body, _ = http("POST", base + "/api/sync/v1/folders", headers=dheaders,
                              data={"name": "e2e-sync", "root": "@private",
                                    "path": "sync-e2e", "direction": "two-way"})
@@ -2600,6 +2666,17 @@ def main():
                           data=b"sync-payload", token=token,
                           headers={"Content-Type": "application/octet-stream"})
         check(code == 201, "同步目录内写入文件")
+        if ws:
+            pushed = None
+            for _ in range(10):
+                frame = ws.read_text()
+                if not frame:
+                    break
+                if "sync.change" in frame and "sync-e2e/hello.txt" in frame:
+                    pushed = frame
+                    break
+            check(bool(pushed), "同步 WebSocket 收到文件变更推送")
+            ws.close()
         code, body, _ = http(
             "GET", base + "/api/sync/v1/changes?folder=%d&cursor=0" % fid,
             headers=dheaders)

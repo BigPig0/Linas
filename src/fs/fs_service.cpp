@@ -12,8 +12,11 @@
 #include <io.h>
 #endif
 
+#include <cJSON.h>
+
 #include "application.h"
 #include "config.h"
+#include "event_bus.h"
 #include "fs_path.h"
 #include "fs_trash.h"
 #include "log.h"
@@ -365,6 +368,29 @@ bool CFileService::RecordChange(const FsEntry& entry, const std::string& op,
         LINAS_WARN("文件变更日志写入失败（%s %s）: %s", op.c_str(),
                    entry.relPath.c_str(), error.c_str());
         return false;
+    }
+    // 进程内事件：同步客户端 WS 推送 / Web 实时刷新
+    cJSON* event = cJSON_CreateObject();
+    if(event != nullptr) {
+        cJSON_AddNumberToObject(event, "seq", static_cast<double>(change.seq));
+        cJSON_AddStringToObject(event, "root", change.root.c_str());
+        cJSON_AddStringToObject(event, "owner", change.owner.c_str());
+        cJSON_AddStringToObject(event, "path", change.relPath.c_str());
+        if(!change.oldRelPath.empty())
+            cJSON_AddStringToObject(event, "oldPath", change.oldRelPath.c_str());
+        cJSON_AddStringToObject(event, "op", change.op.c_str());
+        cJSON_AddNumberToObject(event, "version", static_cast<double>(change.version));
+        cJSON_AddNumberToObject(event, "size", static_cast<double>(change.size));
+        cJSON_AddStringToObject(event, "hash", change.contentHash.c_str());
+        cJSON_AddStringToObject(event, "source", change.source.c_str());
+        cJSON_AddStringToObject(event, "deviceId", change.deviceId.c_str());
+        cJSON_AddNumberToObject(event, "ts", static_cast<double>(std::time(nullptr)));
+        char* text = cJSON_PrintUnformatted(event);
+        if(text != nullptr) {
+            CEventBus::Instance().Publish("fs.change", text);
+            cJSON_free(text);
+        }
+        cJSON_Delete(event);
     }
     return true;
 }

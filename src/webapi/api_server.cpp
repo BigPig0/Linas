@@ -1777,6 +1777,49 @@ std::string CApiServer::NormalizePath(const std::string& rawPath) {
 
 void CApiServer::OnWebSocket(uvNetPlus::WebSocket::CWebSocket& ws,
                              uvNetPlus::WebSocket::CWebSocketMsg& msg) {
+    // 同步客户端：/ws/sync?token=<device-token>（不走用户会话鉴权）
+    {
+        std::string wsPath = msg.path;
+        std::string wsQuery;
+        const size_t qpos = wsPath.find('?');
+        if(qpos != std::string::npos) {
+            wsQuery = wsPath.substr(qpos + 1);
+            wsPath.resize(qpos);
+        }
+        if(wsPath == "/ws/sync") {
+            std::string token = QueryValue(wsQuery, "token");
+            if(token.empty()) {
+                for(const auto& kv : msg.headers) {
+                    std::string key = kv.first;
+                    for(char& c : key)
+                        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                    if(key == "authorization" && kv.second.rfind("Bearer ", 0) == 0) {
+                        token = kv.second.substr(7);
+                        break;
+                    }
+                }
+            }
+            SyncDevice device;
+            std::string error;
+            if(m_sync == nullptr || !m_sync->VerifyDeviceToken(token, device, error)) {
+                LINAS_WARN("同步 WebSocket 鉴权失败");
+                ws.Close(1008, "unauthorized");
+                return;
+            }
+            m_syncClients.push_back({&ws, device.user, device.id});
+            ws.OnClose = [this](uvNetPlus::WebSocket::CWebSocket& self) {
+                RemoveSyncClient(&self);
+            };
+            ws.OnMessage = [](uvNetPlus::WebSocket::CWebSocket&,
+                              std::string_view, uvNetPlus::WebSocket::WS_OPCODE) {};
+            ws.SendText("{\"topic\":\"sync.ready\",\"data\":{\"deviceId\":"
+                        + std::to_string(device.id) + "}}");
+            LINAS_INFO("同步 WebSocket 已连接：device=%lld user=%s",
+                       static_cast<long long>(device.id), device.user.c_str());
+            return;
+        }
+    }
+
     if(m_authRequired) {
         std::string token;
         std::string ticket;
@@ -1831,6 +1874,38 @@ void CApiServer::RemoveWsClient(uvNetPlus::WebSocket::CWebSocket* ws) {
                       m_wsClients.end());
 }
 
+void CApiServer::RemoveSyncClient(uvNetPlus::WebSocket::CWebSocket* ws) {
+    m_syncClients.erase(
+        std::remove_if(m_syncClients.begin(), m_syncClients.end(),
+                       [ws](const SyncWsClient& client) { return client.ws == ws; }),
+        m_syncClients.end());
+}
+
+void CApiServer::PushSyncChange(const std::string& payload) {
+    if(m_syncClients.empty() || payload.empty())
+        return;
+    std::string root;
+    std::string owner;
+    cJSON* obj = cJSON_Parse(payload.c_str());
+    if(obj != nullptr) {
+        const cJSON* item = cJSON_GetObjectItem(obj, "root");
+        if(cJSON_IsString(item))
+            root = item->valuestring;
+        item = cJSON_GetObjectItem(obj, "owner");
+        if(cJSON_IsString(item))
+            owner = item->valuestring;
+        cJSON_Delete(obj);
+    }
+    const std::string message = "{\"topic\":\"sync.change\",\"data\":" + payload + "}";
+    for(auto& client : m_syncClients) {
+        if(client.ws == nullptr || !client.ws->isConnected)
+            continue;
+        if(root == "@private" && owner != client.user)
+            continue;                       // 私人空间只推给所属用户
+        client.ws->SendText(message);
+    }
+}
+
 void CApiServer::RestartWebServer() {
     CConfig::Reload();                     // 端口等变更以磁盘配置为准
     m_host = CConfig::Get("Web", "host", m_host);
@@ -1840,6 +1915,11 @@ void CApiServer::RestartWebServer() {
             ws->Close();
     }
     m_wsClients.clear();
+    for(auto& client : m_syncClients) {
+        if(client.ws != nullptr)
+            client.ws->Close();
+    }
+    m_syncClients.clear();
     if(m_restartTimer != 0) {
         m_app->Scheduler().Cancel(m_restartTimer);
         m_restartTimer = 0;
@@ -1937,6 +2017,11 @@ void CApiServer::Start() {
     // 订阅事件总线，把进度事件转发给 WebSocket 客户端
     CEventBus::Instance().Subscribe([this](const std::string& topic, const std::string& payload) {
         Broadcast(topic, payload);
+    });
+    // 文件变更 → 同步客户端 WS 推送（/ws/sync 订阅者）
+    CEventBus::Instance().Subscribe([this](const std::string& topic, const std::string& payload) {
+        if(topic == "fs.change")
+            PushSyncChange(payload);
     });
     // 容量/索引趋势采样（趋势图数据源）
     if(m_metricInterval > 0) {
@@ -2088,6 +2173,11 @@ void CApiServer::Stop() {
             ws->Close();
     }
     m_wsClients.clear();
+    for(auto& client : m_syncClients) {
+        if(client.ws != nullptr)
+            client.ws->Close();
+    }
+    m_syncClients.clear();
 
     if(m_server) {
         m_server->Close();

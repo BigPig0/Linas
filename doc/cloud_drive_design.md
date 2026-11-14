@@ -477,7 +477,7 @@ Windows 客户端 ┘
 | POST | `/delete` | `{folder,path,baseVersion}` |
 | POST | `/move` | `{folder,from,to,baseVersion}` |
 | GET | `/status` | 设备/文件夹状态、队列、限速 |
-| WS | `sync.change` | 服务端 → 客户端变更通知 |
+| WS | `sync.change` | 服务端 → 客户端变更通知（已实现：`/ws/sync?token=`，先 `sync.ready`） |
 
 `changes` 返回示例：
 
@@ -697,9 +697,10 @@ uploadLimit=0
 | 初始清单 | `GET /manifest?folder=&after=&limit=`：按 `rel_path` 升序分页 |
 | 下载 | `GET /download?folder=&path=&version=`：流式 + Range，可选历史版本 |
 | 状态/诊断 | `GET /ping`、`GET /status` |
+| 变更推送 | `GET /ws/sync?token=`：`sync.ready` + `sync.change`（私有根只推所属用户） |
 
-尚未实现（P4.1 剩余）：`sync.change` WebSocket 推送、只读设备
-（`sync_folder_users.can_write=0`）强制、客户端（Linux/Windows）同步模块与「同步」页。
+尚未实现（P4.1 剩余）：只读设备（`sync_folder_users.can_write=0`）强制、
+客户端（Linux/Windows）同步模块与「同步」页（另一 agent 实现，规格见 `sync_client_design.md`）。
 
 写入路径（P4.1 已接通，复用文件 API，设备令牌也可鉴权）：
 
