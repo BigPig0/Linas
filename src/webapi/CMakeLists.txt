@@ -10,7 +10,8 @@ add_library(linas_webapi STATIC
     share_links.cpp
     zip_stream.cpp
     fs_policy.cpp
-    api_server_upload.cpp)
+    api_server_upload.cpp
+    api_server_sync.cpp)
 
 target_include_directories(linas_webapi PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
@@ -26,4 +27,5 @@ target_link_libraries(linas_webapi PUBLIC
     linas_mount
     linas_download
     linas_rdesk
-    linas_fs)
+    linas_fs
+    linas_sync)

@@ -1,6 +1,6 @@
 # Linas 云盘与同步设计（P3 云盘内核 + P4 自研同步）
 
-> 版本：1.5 ｜ 日期：2026-11-14 ｜ 状态：P3.0 骨架、P3.1 写路径/分块上传/版本/下载索引、P3.2 文件检索已实施
+> 版本：1.6 ｜ 日期：2026-11-14 ｜ 状态：P3.0/P3.1/P3.2 文件内核与检索已完成；P4.0 同步服务端（设备/配对/增量/清单/下载）已实施
 > 关联文档：
 > - `download_design.md`（P2 离线下载，已交付；§12 预留 `ImportTree` 钩子）
 > - `linas_client_plan.md`（客户端规划，M0 已交付；本文只在其上补 UI 操作入口）
@@ -416,7 +416,8 @@ resolve(root, owner, rel) → 路径安全 + ACL + 配额预检
 - 存储层当前用 `LIKE` 扫描 `fs_entries`（SQLite/MySQL 通用）；FTS5/trigram 与
   热门排序留作性能优化（10 万条目以上再评估）。
 
-同步 API 见 §9.2（前缀 `/api/sync/v1`，`api_server.cpp` 路由表新增 `path.rfind("/api/sync",0)==0`）。
+同步 API 见 §9.2 / §9.6（前缀 `/api/sync/v1`，实现于 `api_server_sync.cpp`；
+P4.0 已提供 ping/devices/folders/changes/manifest/download/status，写入接口在 P4.1）。
 
 ---
 
@@ -663,6 +664,32 @@ uploadLimit=0
 
 ---
 
+### 9.6 实现进度（P4.0）
+
+已实现（`src/sync` + `api_server_sync.cpp`）：
+
+| 能力 | 说明 |
+|---|---|
+| 设备令牌 | `POST/GET /devices`、`DELETE /devices/{id}`；token 32 字节随机，仅存 SHA-256；吊销后立即失效 |
+| 文件夹配对 | `GET/POST /folders`、`DELETE /folders/{id}`；白名单 + 方向 + 每用户上限 + 重复配对拒绝 |
+| 增量 | `GET /changes?folder=&cursor=&limit=`：按文件夹根/前缀过滤（含 `old_rel_path`，改名不丢），可带出 `reset` |
+| 初始清单 | `GET /manifest?folder=&after=&limit=`：按 `rel_path` 升序分页 |
+| 下载 | `GET /download?folder=&path=&version=`：流式 + Range，可选历史版本 |
+| 状态/诊断 | `GET /ping`、`GET /status` |
+
+尚未实现（P4.1）：`upload/begin|PATCH|commit`、`delete`、`move`、`sync.change` WebSocket 推送、
+客户端（Linux/Windows）同步模块与「同步」页。当前客户端可用 `changes` + `manifest` +
+`download` 做只读/下行同步验证。
+
+实现细节：
+
+- 设备接口走用户会话令牌，其余接口走 `Authorization: Bearer <device-token>`；
+  服务端把设备所属用户注入 `CFsUserScope`，路径与 ACL 复用文件页同一套实现。
+- 游标按 `(device_id, folder_id)` 持久化；请求传 `cursor=0` 时自动续用已保存游标。
+- `reset=true`：`fs_changes` 已按保留期清理（`[Sync] changeRetentionDays`），客户端应改走 `manifest`。
+
+---
+
 ## 13. 安全
 
 - 设备 token：32 字节随机，服务端只存 SHA-256；可吊销、可看最后在线；仅 HTTPS。
@@ -683,11 +710,13 @@ uploadLimit=0
 | `Fs_Journal_Order` | 日志顺序、游标、墓碑、改名识别（inode） |
 | `Fs_Version_Retention` | 数量/天数/比例三重保留、恢复后版本递增 |
 | `Fs_Trash_Restore` | 恢复原路径、目标存在 409、跨根列表 |
-| `Fs_Search_CJK` | trigram 中文子串、短词 LIKE 回退 |
+| `Fs_Search_CJK` | 中文/ASCII 子串、类型与目录前缀、分页、通配符转义（当前 LIKE 实现） |
 | `Fs_Conflict_KeepBoth` | `If-Match` 不匹配 409、保留两者命名 |
 | `Fs_Reconcile` | 外部新增/修改/删除/改名后的索引修正 |
-| `Sync_Cursor` | 分页、`hasMore`、`reset`、manifest 一致快照 |
-| `Sync_Conflict` | baseVersion 不匹配、删除 vs 修改 |
+| `Sync_Device_Token_Lifecycle` | 注册/校验/吊销、跨用户吊销隔离（已实现） |
+| `Sync_Folder_Validation` | 白名单/方向/重复/内部目录/上限（已实现） |
+| `Sync_Changes_And_Manifest` | 前缀过滤、分页、游标持久化、改名 oldPath、reset（已实现） |
+| `Sync_Conflict` | baseVersion 不匹配、删除 vs 修改（P4.1） |
 
 ### 14.2 e2e（沿用 `Linas/tests/e2e` 的 Python 驱动）
 

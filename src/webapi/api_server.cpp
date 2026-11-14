@@ -18,6 +18,7 @@
 #include "schema.h"
 #include "rdesk_server.h"
 #include "share_access.h"
+#include "sync_service.h"
 #include "trash.h"
 #include "share_config.h"
 #include "cJSON.h"
@@ -233,6 +234,12 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
     // ---- 静态前端资源（公开；页面本身再调用受保护的 API）----
     if(path.compare(0, 4, "/api") != 0) {
         ServeStatic(path, msg, response);
+        return;
+    }
+
+    // ---- 同步 API（设备令牌鉴权；/api/sync/v1）----
+    if(path.rfind("/api/sync/v1", 0) == 0) {
+        HandleSync(msg, path, query, response);
         return;
     }
 
@@ -1548,6 +1555,9 @@ bool CApiServer::Init(CApplication& app) {
     } else {
         LINAS_WARN("未加载 fs 模块，文件写接口退化为直接文件系统操作");
     }
+    m_sync = dynamic_cast<CSyncService*>(app.FindModule("sync"));
+    if(m_sync != nullptr)
+        LINAS_INFO("同步 API 已接入（/api/sync/v1）");
     // 嵌入式 WebDAV：复用共享模块的配置/认证，但不启动 linas-share 的监听。
     m_share = dynamic_cast<CShareManager*>(app.FindModule("share"));
     if(m_share != nullptr) {

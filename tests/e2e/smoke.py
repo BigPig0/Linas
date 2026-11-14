@@ -2574,6 +2574,60 @@ def main():
         check(code == 200 and isinstance(json.loads(body).get("entries"), list),
               "跨根检索可用")
 
+        # ---- 同步 API（P4.0）----
+        code, body, _ = http("POST", base + "/api/sync/v1/devices", token=token,
+                             data={"name": "e2e-client", "platform": "linux"})
+        check(code == 201, "注册同步设备")
+        dinfo = json.loads(body) if code == 201 else {}
+        dtoken = dinfo.get("token", "")
+        did = dinfo.get("deviceId", 0)
+        dheaders = {"Authorization": "Bearer " + dtoken}
+        code, body, _ = http("GET", base + "/api/sync/v1/ping", headers=dheaders)
+        check(code == 200 and "@private" in json.loads(body).get("roots", []),
+              "同步 ping 返回白名单根")
+        check(http("GET", base + "/api/sync/v1/ping",
+                   headers={"Authorization": "Bearer bad"})[0] == 401,
+              "无效设备令牌 -> 401")
+        code, body, _ = http("POST", base + "/api/sync/v1/folders", headers=dheaders,
+                             data={"name": "e2e-sync", "root": "@private",
+                                   "path": "sync-e2e", "direction": "two-way"})
+        check(code == 201, "创建同步文件夹（%s）" % body)
+        finfo = json.loads(body) if code == 201 else {}
+        fid = finfo.get("id", 0)
+        check(fid > 0, "返回同步文件夹 id")
+        code, _, _ = http("PUT",
+                          base + "/api/files/upload?share=@private&path=sync-e2e/hello.txt",
+                          data=b"sync-payload", token=token,
+                          headers={"Content-Type": "application/octet-stream"})
+        check(code == 201, "同步目录内写入文件")
+        code, body, _ = http(
+            "GET", base + "/api/sync/v1/changes?folder=%d&cursor=0" % fid,
+            headers=dheaders)
+        cinfo = json.loads(body) if code == 200 else {}
+        check(code == 200 and any(c.get("path") == "sync-e2e/hello.txt"
+                                  for c in cinfo.get("changes", [])),
+              "增量变更能看到文件（%s）" % body)
+        code, body, _ = http(
+            "GET", base + "/api/sync/v1/manifest?folder=%d&limit=10" % fid,
+            headers=dheaders)
+        minfo = json.loads(body) if code == 200 else {}
+        check(code == 200 and any(e.get("path") == "sync-e2e/hello.txt"
+                                  for e in minfo.get("entries", [])),
+              "初始清单包含文件")
+        code, body, _ = http(
+            "GET", base + "/api/sync/v1/download?folder=%d&path=hello.txt" % fid,
+            headers=dheaders, raw=True)
+        check(code == 200 and body == b"sync-payload", "同步下载内容一致")
+        code, body, _ = http("GET", base + "/api/sync/v1/folders", headers=dheaders)
+        check(code == 200 and len(json.loads(body).get("folders", [])) == 1,
+              "同步文件夹列表")
+        check(http("DELETE", base + "/api/sync/v1/folders/%d" % fid,
+                   headers=dheaders)[0] == 200, "删除同步文件夹")
+        check(http("DELETE", base + "/api/sync/v1/devices/%d" % did,
+                   token=token)[0] == 200, "吊销同步设备")
+        check(http("GET", base + "/api/sync/v1/ping", headers=dheaders)[0] == 401,
+              "吊销后设备令牌失效")
+
         # ---- 回收站 ----
         code, body, _ = http("DELETE", base + "/api/files?share=public&path=e2e", token=token)
         check(code == 200 and json.loads(body).get("result") == "trashed", "删除进回收站")

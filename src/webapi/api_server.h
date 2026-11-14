@@ -31,6 +31,8 @@ namespace linas {
 
 class CApplication;
 class CFileService;
+class CSyncService;
+struct SyncDevice;
 
 /**
  * Web API 模块：基于 uvNetPlus HTTP 服务端的 REST 接口。
@@ -233,6 +235,16 @@ private:
                              uvNetPlus::Http::CHttpResponse& response);
     void HandleChunkUploadComplete(const UploadState& state,
                                    uvNetPlus::Http::CHttpResponse& response);
+
+    /*================ 同步（P4）================*/
+    /** /api/sync/v1 全部分派（设备令牌或用户会话鉴权）。 */
+    void HandleSync(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                    const std::string& query,
+                    uvNetPlus::Http::CHttpResponse& response);
+    /** 设备令牌 → 设备与用户；失败已写 401。 */
+    bool SyncDeviceAuth(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                        SyncDevice& device, User& user,
+                        uvNetPlus::Http::CHttpResponse& response);
     /** 解析共享与相对路径（含 .. 防护）；失败已写应答并返回 false */
     bool ResolveSharePath(const User& user, const std::string& shareName,
                           const std::string& relPath, bool write, ShareDef& share,
@@ -430,6 +442,7 @@ private:
 
     CApplication*                                m_app = nullptr;
     CFileService*                                m_fs = nullptr;
+    CSyncService*                                m_sync = nullptr;
     std::unique_ptr<IRootPolicy>                 m_fsPolicy;
     std::shared_ptr<uvNetPlus::Http::CHttpServer> m_server;
     /** RustDesk 客户端 API（独立端口，默认 21114；登录/地址簿） */
