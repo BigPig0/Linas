@@ -1,0 +1,497 @@
+/**
+ * 同步 API（P4.0）：/api/sync/v1/ping、devices、folders、changes、manifest、download。
+ *
+ * 认证分两类：
+ *   * 设备令牌（注册后由客户端保存）：其余全部接口；
+ *   * 用户会话令牌：仅 POST /devices 注册与 GET/DELETE /devices 管理设备。
+ * 设备接口通过 `CFsUserScope` 把设备所属用户注入文件服务，路径与权限与文件页一致。
+ */
+#include "api_server.h"
+#include "api_server_util.h"
+
+#include <cstdlib>
+#include <ctime>
+#include <filesystem>
+#include <string>
+
+#include "application.h"
+#include "auth_manager.h"
+#include "config.h"
+#include "fs_path.h"
+#include "fs_policy.h"
+#include "fs_service.h"
+#include "log.h"
+#include "sync_service.h"
+
+namespace fs = std::filesystem;
+
+namespace linas {
+
+namespace {
+
+bool ParseId(const std::string& text, int64_t& out) {
+    if(text.empty())
+        return false;
+    char* end = nullptr;
+    const long long value = std::strtoll(text.c_str(), &end, 10);
+    if(end == nullptr || *end != '\0' || value <= 0)
+        return false;
+    out = static_cast<int64_t>(value);
+    return true;
+}
+
+/** 同步文件夹内路径 → 根内相对路径（拒绝越界与内部目录）。 */
+bool JoinFolderPath(const std::string& folderRel, const std::string& rel,
+                    std::string& out, std::string& error) {
+    std::string part;
+    if(!CFsPath::NormalizeRel(rel, part, error))
+        return false;
+    if(!part.empty() && CFsPath::IsInternal(part)) {
+        error = "内部目录不可同步";
+        return false;
+    }
+    std::string base;
+    if(!CFsPath::NormalizeRel(folderRel, base, error))
+        return false;
+    if(base.empty())
+        out = part;
+    else if(part.empty())
+        out = base;
+    else
+        out = base + "/" + part;
+    if(!out.empty() && CFsPath::IsInternal(out)) {
+        error = "内部目录不可同步";
+        return false;
+    }
+    return true;
+}
+
+} // namespace
+
+bool CApiServer::SyncDeviceAuth(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                                SyncDevice& device, User& user,
+                                uvNetPlus::Http::CHttpResponse& response) {
+    if(m_sync == nullptr) {
+        SendError(response, 503, "sync service unavailable");
+        return false;
+    }
+    const std::string token = ExtractToken(msg, query);
+    std::string error;
+    if(!m_sync->VerifyDeviceToken(token, device, error)) {
+        SendError(response, 401, "invalid device token");
+        return false;
+    }
+    user = User();
+    user.name = device.user;
+    user.role = "user";
+    if(auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"))) {
+        User stored;
+        if(auth->GetUser(device.user, stored))
+            user = stored;
+        else {
+            user.name = device.user;
+            user.role = "user";
+        }
+    }
+    return true;
+}
+
+void CApiServer::HandleSync(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                            const std::string& query,
+                            uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    if(m_sync == nullptr) {
+        SendError(response, 503, "sync service unavailable");
+        return;
+    }
+
+    // ---- 设备注册/管理：用户会话鉴权 ----
+    if(path == "/api/sync/v1/devices" || path.rfind("/api/sync/v1/devices/", 0) == 0) {
+        User sessionUser;
+        if(m_authRequired && !Authorize(msg, query, sessionUser)) {
+            SendError(response, 401, "unauthorized");
+            return;
+        }
+        m_currentUser = sessionUser.name.empty() ? "guest" : sessionUser.name;
+        if(path == "/api/sync/v1/devices" && msg.method == METHOD::POST) {
+            cJSON* body = cJSON_Parse(msg.content.empty() ? "{}" : msg.content.c_str());
+            std::string name;
+            std::string platform;
+            if(body != nullptr) {
+                const std::string n = JsonString(msg.content, "name");
+                const std::string p = JsonString(msg.content, "platform");
+                name = n;
+                platform = p;
+                cJSON_Delete(body);
+            }
+            if(platform.empty())
+                platform = QueryValue(query, "platform");
+            std::string token;
+            SyncDevice device;
+            std::string error;
+            if(!m_sync->CreateDevice(sessionUser.name, name, platform, token, device,
+                                     error)) {
+                SendError(response, 400, error.empty() ? "create device failed"
+                                                        : error.c_str());
+                return;
+            }
+            AuditAdmin("sync.device.create", device.name, true,
+                       "设备 " + std::to_string(device.id) + " / " + platform);
+            cJSON* root = cJSON_CreateObject();
+            cJSON_AddBoolToObject(root, "ok", true);
+            cJSON_AddNumberToObject(root, "deviceId", static_cast<double>(device.id));
+            cJSON_AddStringToObject(root, "token", token.c_str());
+            cJSON_AddStringToObject(root, "user", device.user.c_str());
+            cJSON_AddStringToObject(root, "name", device.name.c_str());
+            cJSON_AddStringToObject(root, "platform", device.platform.c_str());
+            SendJson(response, root, 201);
+            cJSON_Delete(root);
+            return;
+        }
+        if(path == "/api/sync/v1/devices" && msg.method == METHOD::GET) {
+            std::vector<SyncDevice> devices;
+            std::string error;
+            if(!m_sync->ListDevices(sessionUser.name, devices, error)) {
+                SendError(response, 500, "list devices failed");
+                return;
+            }
+            cJSON* root = cJSON_CreateArray();
+            for(const auto& device : devices) {
+                cJSON* node = cJSON_CreateObject();
+                cJSON_AddNumberToObject(node, "id", static_cast<double>(device.id));
+                cJSON_AddStringToObject(node, "name", device.name.c_str());
+                cJSON_AddStringToObject(node, "platform", device.platform.c_str());
+                cJSON_AddNumberToObject(node, "createdAt",
+                                        static_cast<double>(device.createdAt));
+                cJSON_AddNumberToObject(node, "lastSeen",
+                                        static_cast<double>(device.lastSeen));
+                cJSON_AddBoolToObject(node, "revoked", device.revoked);
+                cJSON_AddItemToArray(root, node);
+            }
+            SendJson(response, root);
+            cJSON_Delete(root);
+            return;
+        }
+        if(path.rfind("/api/sync/v1/devices/", 0) == 0 && msg.method == METHOD::DEL) {
+            int64_t id = 0;
+            if(!ParseId(path.substr(21), id)) {
+                SendError(response, 400, "invalid device id");
+                return;
+            }
+            std::string error;
+            if(!m_sync->RevokeDevice(sessionUser.name, id, error)) {
+                SendError(response, 500, "revoke failed");
+                return;
+            }
+            AuditAdmin("sync.device.revoke", std::to_string(id), true);
+            SendOk(response, 200, "revoked");
+            return;
+        }
+        SendError(response, 405, "method not allowed");
+        return;
+    }
+
+    // ---- 其余接口：设备令牌 ----
+    SyncDevice device;
+    User user;
+    if(!SyncDeviceAuth(msg, query, device, user, response))
+        return;
+    m_currentUser = user.name.empty() ? "guest" : user.name;
+    CFsUserScope fsScope(user);
+
+    auto findFolder = [&](int64_t folderId, SyncFolder& folder) -> bool {
+        std::string error;
+        if(m_sync->GetFolder(user.name, device.id, folderId, folder, error))
+            return true;
+        SendError(response, 404, error.c_str());
+        return false;
+    };
+
+    if(path == "/api/sync/v1/ping") {
+        if(msg.method != METHOD::GET) {
+            SendError(response, 405, "method not allowed");
+            return;
+        }
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddStringToObject(root, "server", "linas");
+        cJSON_AddStringToObject(root, "user", user.name.c_str());
+        cJSON_AddNumberToObject(root, "time", static_cast<double>(std::time(nullptr)));
+        cJSON* roots = cJSON_CreateArray();
+        for(const auto& item : m_sync->Config().roots)
+            cJSON_AddItemToArray(roots, cJSON_CreateString(item.c_str()));
+        cJSON_AddItemToObject(root, "roots", roots);
+        cJSON_AddNumberToObject(root, "chunkSize",
+                                static_cast<double>(m_sync->Config().chunkSize));
+        cJSON_AddNumberToObject(root, "maxFoldersPerUser",
+                                m_sync->Config().maxFoldersPerUser);
+        cJSON* caps = cJSON_CreateArray();
+        for(const char* cap : {"changes", "manifest", "download", "versions"})
+            cJSON_AddItemToArray(caps, cJSON_CreateString(cap));
+        cJSON_AddItemToObject(root, "capabilities", caps);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    // ---- 文件夹配对 ----
+    if(path == "/api/sync/v1/folders" && msg.method == METHOD::GET) {
+        std::vector<SyncFolder> folders;
+        std::string error;
+        if(!m_sync->ListFolders(user.name, device.id, folders, error)) {
+            SendError(response, 500, "list folders failed");
+            return;
+        }
+        cJSON* root = cJSON_CreateObject();
+        cJSON* list = cJSON_CreateArray();
+        for(const auto& folder : folders) {
+            cJSON* node = cJSON_CreateObject();
+            cJSON_AddNumberToObject(node, "id", static_cast<double>(folder.id));
+            cJSON_AddStringToObject(node, "name", folder.name.c_str());
+            cJSON_AddStringToObject(node, "root", folder.root.c_str());
+            cJSON_AddStringToObject(node, "path", folder.relPath.c_str());
+            cJSON_AddStringToObject(node, "direction", folder.direction.c_str());
+            cJSON_AddStringToObject(node, "ignore", folder.ignoreJson.c_str());
+            cJSON_AddNumberToObject(node, "cursor", static_cast<double>(folder.cursor));
+            cJSON_AddItemToArray(list, node);
+        }
+        cJSON_AddItemToObject(root, "folders", list);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+    if(path == "/api/sync/v1/folders" && msg.method == METHOD::POST) {
+        cJSON* body = cJSON_Parse(msg.content.empty() ? "{}" : msg.content.c_str());
+        std::string name;
+        std::string rootKey;
+        std::string relPath;
+        std::string direction = "two-way";
+        std::string ignore = "[]";
+        if(body != nullptr) {
+            name = JsonString(msg.content, "name");
+            rootKey = JsonString(msg.content, "root");
+            relPath = JsonString(msg.content, "path");
+            const std::string d = JsonString(msg.content, "direction");
+            if(!d.empty())
+                direction = d;
+            const cJSON* ignoreItem = cJSON_GetObjectItem(body, "ignore");
+            if(ignoreItem != nullptr) {
+                char* text = cJSON_PrintUnformatted(const_cast<cJSON*>(ignoreItem));
+                if(text != nullptr) {
+                    ignore = text;
+                    cJSON_free(text);
+                }
+            }
+            cJSON_Delete(body);
+        }
+        SyncFolder folder;
+        std::string error;
+        if(!m_sync->CreateFolder(user.name, name, rootKey, relPath, direction, ignore,
+                                 folder, error)) {
+            AuditAdmin("sync.folder.create", rootKey + ":" + relPath, false, error);
+            SendError(response, 400, error.empty() ? "create folder failed"
+                                                    : error.c_str());
+            return;
+        }
+        AuditAdmin("sync.folder.create",
+                   folder.root + ":" + folder.relPath, true,
+                   "folder " + std::to_string(folder.id));
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "ok", true);
+        cJSON_AddNumberToObject(root, "id", static_cast<double>(folder.id));
+        cJSON_AddStringToObject(root, "name", folder.name.c_str());
+        cJSON_AddStringToObject(root, "root", folder.root.c_str());
+        cJSON_AddStringToObject(root, "path", folder.relPath.c_str());
+        cJSON_AddStringToObject(root, "direction", folder.direction.c_str());
+        cJSON_AddNumberToObject(root, "cursor", 0);
+        SendJson(response, root, 201);
+        cJSON_Delete(root);
+        return;
+    }
+    if(path.rfind("/api/sync/v1/folders/", 0) == 0 && msg.method == METHOD::DEL) {
+        int64_t id = 0;
+        if(!ParseId(path.substr(21), id)) {
+            SendError(response, 400, "invalid folder id");
+            return;
+        }
+        std::string error;
+        if(!m_sync->DeleteFolder(user.name, id, error)) {
+            SendError(response, 500, "delete folder failed");
+            return;
+        }
+        AuditAdmin("sync.folder.delete", std::to_string(id), true);
+        SendOk(response, 200, "deleted");
+        return;
+    }
+
+    // ---- 增量变更 ----
+    if(path == "/api/sync/v1/changes" && msg.method == METHOD::GET) {
+        int64_t folderId = 0;
+        if(!ParseId(QueryValue(query, "folder"), folderId)) {
+            SendError(response, 400, "folder required");
+            return;
+        }
+        const int64_t cursor = std::strtoll(QueryValue(query, "cursor").c_str(),
+                                           nullptr, 10);
+        const int limit = std::atoi(QueryValue(query, "limit").c_str());
+        std::vector<SyncChangeItem> changes;
+        int64_t nextCursor = cursor;
+        bool hasMore = false;
+        bool reset = false;
+        std::string error;
+        if(!m_sync->Changes(device, folderId, cursor, limit, changes, nextCursor, hasMore,
+                            reset, error)) {
+            SendError(response, 400, error.empty() ? "changes failed" : error.c_str());
+            return;
+        }
+        cJSON* root = cJSON_CreateObject();
+        cJSON* list = cJSON_CreateArray();
+        for(const auto& item : changes) {
+            cJSON* node = cJSON_CreateObject();
+            cJSON_AddNumberToObject(node, "seq", static_cast<double>(item.seq));
+            cJSON_AddStringToObject(node, "op", item.op.c_str());
+            cJSON_AddStringToObject(node, "path", item.relPath.c_str());
+            if(!item.oldRelPath.empty())
+                cJSON_AddStringToObject(node, "oldPath", item.oldRelPath.c_str());
+            cJSON_AddNumberToObject(node, "version", static_cast<double>(item.version));
+            cJSON_AddNumberToObject(node, "size", static_cast<double>(item.size));
+            cJSON_AddNumberToObject(node, "mtime", static_cast<double>(item.mtime));
+            cJSON_AddStringToObject(node, "hash", item.contentHash.c_str());
+            cJSON_AddStringToObject(node, "source", item.source.c_str());
+            cJSON_AddBoolToObject(node, "isDir", item.isDir);
+            cJSON_AddItemToArray(list, node);
+        }
+        cJSON_AddItemToObject(root, "changes", list);
+        cJSON_AddNumberToObject(root, "nextCursor", static_cast<double>(nextCursor));
+        cJSON_AddBoolToObject(root, "hasMore", hasMore);
+        cJSON_AddBoolToObject(root, "reset", reset);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    // ---- 初始清单 ----
+    if(path == "/api/sync/v1/manifest" && msg.method == METHOD::GET) {
+        int64_t folderId = 0;
+        if(!ParseId(QueryValue(query, "folder"), folderId)) {
+            SendError(response, 400, "folder required");
+            return;
+        }
+        const std::string after = UrlDecode(QueryValue(query, "after"));
+        const int limit = std::atoi(QueryValue(query, "limit").c_str());
+        std::vector<SyncManifestItem> items;
+        std::string nextAfter;
+        bool hasMore = false;
+        std::string error;
+        if(!m_sync->Manifest(device, folderId, after, limit, items, nextAfter, hasMore,
+                             error)) {
+            SendError(response, 400, error.empty() ? "manifest failed" : error.c_str());
+            return;
+        }
+        cJSON* root = cJSON_CreateObject();
+        cJSON* list = cJSON_CreateArray();
+        for(const auto& item : items) {
+            cJSON* node = cJSON_CreateObject();
+            cJSON_AddStringToObject(node, "path", item.relPath.c_str());
+            cJSON_AddNumberToObject(node, "version", static_cast<double>(item.version));
+            cJSON_AddNumberToObject(node, "size", static_cast<double>(item.size));
+            cJSON_AddNumberToObject(node, "mtime", static_cast<double>(item.mtime));
+            cJSON_AddStringToObject(node, "hash", item.contentHash.c_str());
+            cJSON_AddBoolToObject(node, "isDir", item.isDir);
+            cJSON_AddItemToArray(list, node);
+        }
+        cJSON_AddItemToObject(root, "entries", list);
+        cJSON_AddStringToObject(root, "nextAfter", nextAfter.c_str());
+        cJSON_AddBoolToObject(root, "hasMore", hasMore);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    // ---- 下载（当前内容或历史版本，支持 Range）----
+    if(path == "/api/sync/v1/download" && msg.method == METHOD::GET) {
+        int64_t folderId = 0;
+        if(!ParseId(QueryValue(query, "folder"), folderId)) {
+            SendError(response, 400, "folder required");
+            return;
+        }
+        SyncFolder folder;
+        if(!findFolder(folderId, folder))
+            return;
+        const std::string rel = UrlDecode(QueryValue(query, "path"));
+        std::string targetRel;
+        std::string error;
+        if(!JoinFolderPath(folder.relPath, rel, targetRel, error)
+           || targetRel.empty()) {
+            SendError(response, 400, error.empty() ? "path required" : error.c_str());
+            return;
+        }
+        const std::string owner = folder.root == "@private" ? folder.owner : std::string();
+        const std::string versionText = QueryValue(query, "version");
+        fs::path filePath;
+        if(!versionText.empty()) {
+            const int64_t version = std::strtoll(versionText.c_str(), nullptr, 10);
+            FsVersion info;
+            if(!m_fs->FindVersionFile(folder.root, owner, targetRel, version, filePath,
+                                       info, error)) {
+                SendError(response, 404, error.c_str());
+                return;
+            }
+        } else {
+            if(!m_fs->ResolvePath(folder.root, owner, targetRel, filePath, error, false)) {
+                SendError(response, 403, error.c_str());
+                return;
+            }
+            std::error_code ec;
+            if(!fs::is_regular_file(filePath, ec)) {
+                SendError(response, 404, "not a file");
+                return;
+            }
+        }
+        const std::string name = fs::path(targetRel).filename().string();
+        ServeFileWithRange(msg, response, filePath.string(),
+                           MimeType(filePath.string()),
+                           "attachment; filename=\"" + name + "\"; filename*=UTF-8''"
+                               + UrlEncode(name),
+                           m_sync->Config().downloadLimit);
+        return;
+    }
+
+    // ---- 状态 ----
+    if(path == "/api/sync/v1/status" && msg.method == METHOD::GET) {
+        std::vector<SyncFolder> folders;
+        std::string error;
+        m_sync->ListFolders(user.name, device.id, folders, error);
+        cJSON* root = cJSON_CreateObject();
+        cJSON* dev = cJSON_CreateObject();
+        cJSON_AddNumberToObject(dev, "id", static_cast<double>(device.id));
+        cJSON_AddStringToObject(dev, "name", device.name.c_str());
+        cJSON_AddStringToObject(dev, "platform", device.platform.c_str());
+        cJSON_AddNumberToObject(dev, "lastSeen",
+                                static_cast<double>(device.lastSeen));
+        cJSON_AddItemToObject(root, "device", dev);
+        cJSON* list = cJSON_CreateArray();
+        for(const auto& folder : folders) {
+            cJSON* node = cJSON_CreateObject();
+            cJSON_AddNumberToObject(node, "id", static_cast<double>(folder.id));
+            cJSON_AddStringToObject(node, "root", folder.root.c_str());
+            cJSON_AddStringToObject(node, "path", folder.relPath.c_str());
+            cJSON_AddStringToObject(node, "direction", folder.direction.c_str());
+            cJSON_AddNumberToObject(node, "cursor", static_cast<double>(folder.cursor));
+            cJSON_AddItemToArray(list, node);
+        }
+        cJSON_AddItemToObject(root, "folders", list);
+        cJSON_AddNumberToObject(root, "chunkSize",
+                                static_cast<double>(m_sync->Config().chunkSize));
+        cJSON_AddNumberToObject(root, "uploadLimit",
+                                static_cast<double>(m_sync->Config().uploadLimit));
+        cJSON_AddNumberToObject(root, "downloadLimit",
+                                static_cast<double>(m_sync->Config().downloadLimit));
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    SendError(response, 404, "not found");
+}
+
+} // namespace linas
