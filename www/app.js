@@ -30,6 +30,9 @@ const state = {
   mountSelected: {},      // 存储页多选（rel 路径 -> true）
   filesPathView: false,   // 文件页按路径卡片视图
   filesList: '',          // '' | favorites | recent
+  filesSort: 'name_asc',  // name|mtime|size + _asc|_desc
+  filesOffset: 0,
+  filesLimit: 200,
   filesTrashAll: false,
   filesFavSet: null,
   syncAllDevices: false,
@@ -3413,11 +3416,16 @@ async function renderFiles(panel) {
     state.filesFavSet = new Set();
   }
 
-  let data = { entries: [], writable: false };
+  let data = { entries: [], writable: false, total: 0 };
+  const sortParts = String(state.filesSort || 'name_asc').split('_');
+  const sortKey = sortParts[0] || 'name';
+  const sortOrder = sortParts[1] || 'asc';
   try {
-    data = await (await api(fileApiUrl('/api/files', state.filesShare, state.filesPath))).json();
+    data = await (await api(fileApiUrl('/api/files', state.filesShare, state.filesPath) +
+      '&sort=' + encodeURIComponent(sortKey) + '&order=' + encodeURIComponent(sortOrder) +
+      '&limit=' + state.filesLimit + '&offset=' + state.filesOffset)).json();
   } catch (e) {
-    data = { entries: [], writable: false, error: String(e) };
+    data = { entries: [], writable: false, total: 0, error: String(e) };
   }
   const writable = !!data.writable;
   const crumb = [];
@@ -3439,6 +3447,11 @@ async function renderFiles(panel) {
       `${r.kind === 'netdisk' ? esc(r.label) + '（网盘）' : (r.kind === 'library' ? esc(r.label) + '（本地库）' : esc(r.label))}</option>`).join('') +
     '</select></label> ' +
     '<button id="filesUp">上一级</button> <button id="filesRefresh">刷新</button> ' +
+    '<label>排序：<select id="filesSort">' +
+    [['name_asc', '名称 ↑'], ['name_desc', '名称 ↓'], ['mtime_desc', '时间 ↓'],
+     ['mtime_asc', '时间 ↑'], ['size_desc', '大小 ↓'], ['size_asc', '大小 ↑']]
+      .map(([v, t]) => `<option value="${v}"${state.filesSort === v ? ' selected' : ''}>${t}</option>`).join('') +
+    '</select></label> ' +
     `<button id="filesTrash">${state.filesTrash ? '返回文件' : '回收站'}</button> ` +
     `<button id="filesFavorites">${state.filesList === 'favorites' ? '返回文件' : '收藏夹'}</button> ` +
     `<button id="filesRecent">${state.filesList === 'recent' ? '返回文件' : '最近'}</button> ` +
@@ -3592,6 +3605,14 @@ async function renderFiles(panel) {
         '</td></tr>';
     }
     html += '</tbody></table>';
+    const total = Number(data.total || 0);
+    if (total > state.filesLimit) {
+      const from = state.filesOffset + 1;
+      const to = Math.min(state.filesOffset + state.filesLimit, total);
+      html += `<p class="muted">共 ${total} 项，当前 ${from}-${to}` +
+        (state.filesOffset > 0 ? ' <button id="filesPrev">上一页</button>' : '') +
+        (to < total ? ' <button id="filesNext">下一页</button>' : '') + '</p>';
+    }
   }
   panel.innerHTML = html;
   bindFiles(panel, writable);
@@ -3740,15 +3761,33 @@ function bindFiles(panel, writable) {
     state.filesPath = b.dataset.hitDir;
     state.filesSearch = '';
     state.filesList = '';
+    state.filesOffset = 0;
     scrollPageTop();
     loadTab('files');
   });
+  const sortSel = panel.querySelector('#filesSort');
+  if (sortSel) sortSel.onchange = () => {
+    state.filesSort = sortSel.value;
+    state.filesOffset = 0;
+    loadTab('files');
+  };
+  const prevPage = panel.querySelector('#filesPrev');
+  if (prevPage) prevPage.onclick = () => {
+    state.filesOffset = Math.max(0, state.filesOffset - state.filesLimit);
+    loadTab('files');
+  };
+  const nextPage = panel.querySelector('#filesNext');
+  if (nextPage) nextPage.onclick = () => {
+    state.filesOffset += state.filesLimit;
+    loadTab('files');
+  };
   const shareSel = panel.querySelector('#filesShare');
   if (shareSel) shareSel.onchange = () => {
     state.filesShare = shareSel.value;
     state.filesPath = '';
     state.filesList = '';
     state.filesSearch = '';
+    state.filesOffset = 0;
     scrollPageTop();
     loadTab('files');
   };
@@ -3768,6 +3807,7 @@ function bindFiles(panel, writable) {
     state.filesPath = a.dataset.crumb;
     state.filesList = '';
     state.filesSearch = '';
+    state.filesOffset = 0;
     scrollPageTop();
     loadTab('files');
   });
@@ -3775,6 +3815,7 @@ function bindFiles(panel, writable) {
     e.preventDefault();
     state.filesPath = a.dataset.dir;
     state.filesSearch = '';
+    state.filesOffset = 0;
     scrollPageTop();
     loadTab('files');
   });

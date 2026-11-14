@@ -304,28 +304,17 @@ void CApiServer::HandleFiles(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
             SendError(response, 404, "not a directory");
             return;
         }
-        cJSON* root = cJSON_CreateObject();
-        cJSON_AddStringToObject(root, "share", share.name.c_str());
-        cJSON_AddStringToObject(root, "path", relPath.c_str());
-        cJSON_AddBoolToObject(root, "writable", ShareAllowsWrite(user, share, "webdav"));
-        cJSON* entries = cJSON_CreateArray();
-        std::vector<fs::directory_entry> items;
+        struct Row {
+            std::string name;
+            bool        isDir = false;
+            uint64_t    size = 0;
+            int64_t     mtime = 0;
+        };
+        std::vector<Row> rows;
         for(const auto& entry : fs::directory_iterator(
                 fsPath, fs::directory_options::skip_permission_denied, ec)) {
             if(ec)
                 break;
-            items.push_back(entry);
-        }
-        std::sort(items.begin(), items.end(),
-                  [](const fs::directory_entry& a, const fs::directory_entry& b) {
-                      std::error_code e1, e2;
-                      const bool da = a.is_directory(e1);
-                      const bool db = b.is_directory(e2);
-                      if(da != db)
-                          return da;                  // 目录在前
-                      return a.path().filename().string() < b.path().filename().string();
-                  });
-        for(const auto& entry : items) {
             std::error_code itemEc;
             const bool isDir = entry.is_directory(itemEc);
             if(!isDir && !entry.is_regular_file(itemEc))
@@ -335,20 +324,67 @@ void CApiServer::HandleFiles(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
                 continue;                              // 隐藏回收站目录
             if(IsInternalVPath(entryName))
                 continue;                              // .users / .linas-* 内部项不可见
-            cJSON* item = cJSON_CreateObject();
-            const std::string name = entryName;
-            cJSON_AddStringToObject(item, "name", name.c_str());
-            cJSON_AddBoolToObject(item, "isDir", isDir);
+            Row row;
+            row.name = entryName;
+            row.isDir = isDir;
             if(!isDir)
-                cJSON_AddNumberToObject(item, "size",
-                                        static_cast<double>(entry.file_size(itemEc)));
+                row.size = entry.file_size(itemEc);
             const auto ft = fs::last_write_time(entry.path(), itemEc);
             if(!itemEc) {
                 const auto sys = std::chrono::system_clock::now()
                                  + (ft - fs::file_time_type::clock::now());
-                cJSON_AddNumberToObject(item, "mtime",
-                                        static_cast<double>(std::chrono::system_clock::to_time_t(sys)));
+                row.mtime = static_cast<int64_t>(std::chrono::system_clock::to_time_t(sys));
             }
+            rows.push_back(std::move(row));
+        }
+
+        // 排序：默认目录在前 + 名称升序；sort=name|mtime|size，order=asc|desc
+        const std::string sort = UrlDecode(QueryValue(query, "sort"));
+        std::string order = UrlDecode(QueryValue(query, "order"));
+        const bool desc = (order == "desc" || order == "descending");
+        std::stable_sort(rows.begin(), rows.end(), [&](const Row& a, const Row& b) {
+            if(sort.empty() || sort == "name") {
+                if(a.isDir != b.isDir)
+                    return a.isDir;
+                const int cmp = a.name.compare(b.name);
+                return desc ? cmp > 0 : cmp < 0;
+            }
+            if(sort == "mtime" && a.mtime != b.mtime)
+                return desc ? a.mtime > b.mtime : a.mtime < b.mtime;
+            if(sort == "size" && a.size != b.size)
+                return desc ? a.size > b.size : a.size < b.size;
+            return a.name < b.name;
+        });
+
+        int limit = std::atoi(QueryValue(query, "limit").c_str());
+        int offset = std::atoi(QueryValue(query, "offset").c_str());
+        if(limit < 0)
+            limit = 0;
+        if(limit > 1000)
+            limit = 1000;
+        if(offset < 0)
+            offset = 0;
+        const int64_t total = static_cast<int64_t>(rows.size());
+        size_t begin = std::min<size_t>(static_cast<size_t>(offset), rows.size());
+        size_t endIndex = rows.size();
+        if(limit > 0)
+            endIndex = std::min<size_t>(begin + static_cast<size_t>(limit), rows.size());
+
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddStringToObject(root, "share", share.name.c_str());
+        cJSON_AddStringToObject(root, "path", relPath.c_str());
+        cJSON_AddBoolToObject(root, "writable", ShareAllowsWrite(user, share, "webdav"));
+        cJSON_AddNumberToObject(root, "total", static_cast<double>(total));
+        cJSON_AddNumberToObject(root, "offset", static_cast<double>(begin));
+        cJSON_AddNumberToObject(root, "limit", limit);
+        cJSON* entries = cJSON_CreateArray();
+        for(size_t i = begin; i < endIndex; ++i) {
+            const Row& row = rows[i];
+            cJSON* item = cJSON_CreateObject();
+            cJSON_AddStringToObject(item, "name", row.name.c_str());
+            cJSON_AddBoolToObject(item, "isDir", row.isDir);
+            cJSON_AddNumberToObject(item, "size", static_cast<double>(row.size));
+            cJSON_AddNumberToObject(item, "mtime", static_cast<double>(row.mtime));
             cJSON_AddItemToArray(entries, item);
         }
         cJSON_AddItemToObject(root, "entries", entries);
