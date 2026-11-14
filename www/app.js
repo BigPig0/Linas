@@ -30,6 +30,7 @@ const state = {
   mountSelected: {},      // 存储页多选（rel 路径 -> true）
   filesPathView: false,   // 文件页按路径卡片视图
   filesList: '',          // '' | favorites | recent
+  filesTrashAll: false,
   filesFavSet: null,
   downloadInfo: null,     // /api/downloads/roots 缓存（离线下载入口）
   downloadEnabled: false, // 离线下载是否启用（入口按钮显隐）
@@ -3498,6 +3499,11 @@ function bindFiles(panel, writable) {
       let activity = { changes: [] };
       try { activity = await (await api('/api/files/activity' + q + '&limit=10')).json(); }
       catch (e) { activity = { changes: [] }; }
+      let versions = [];
+      if (!info.isDir) {
+        try { versions = (await (await api('/api/files/versions' + q)).json()).versions || []; }
+        catch (e) { versions = []; }
+      }
       const rows = [
         ['位置', esc(shareKeyLabel(shareKey)) + ' / ' + esc(info.path)],
         ['类型', info.isDir ? '目录' : '文件'],
@@ -3510,6 +3516,29 @@ function bindFiles(panel, writable) {
       ];
       let body = '<table class="kv">' + rows.map(r =>
         '<tr><th>' + r[0] + '</th><td>' + r[1] + '</td></tr>').join('') + '</table>';
+      if (!info.isDir) {
+        body += '<h4>历史版本</h4>';
+        if (!versions.length) {
+          body += '<p class="muted">暂无历史版本</p>';
+        } else {
+          body += '<table class="files versions"><thead><tr><th>版本</th><th>大小</th>' +
+            '<th>时间</th><th>原因</th><th>操作</th></tr></thead><tbody>';
+          for (const v of versions) {
+            const dl = '/api/files/versions/download?share=' +
+              encodeURIComponent(shareKey) + '&path=' + encodeURIComponent(path) +
+              '&version=' + v.version + '&ticket=' +
+              encodeURIComponent(state.ticket || '');
+            body += '<tr><td>v' + esc(String(v.version)) + '</td>' +
+              '<td>' + humanSize(v.size) + '</td>' +
+              '<td>' + (v.createdAt ? fmtTime(v.createdAt) : '-') + '</td>' +
+              '<td>' + esc(v.reason || '') + '</td><td>' +
+              '<a href="' + dl + '">下载</a> ' +
+              '<button data-vrestore="' + esc(String(v.version)) + '">恢复</button>' +
+              '</td></tr>';
+          }
+          body += '</tbody></table>';
+        }
+      }
       const changes = activity.changes || [];
       body += '<h4>最近活动</h4>';
       body += changes.length
@@ -3517,7 +3546,26 @@ function bindFiles(panel, writable) {
             '<li>' + esc(fmtTime(c.ts)) + ' · ' + esc(c.op) + ' · ' + esc(c.path) +
             (c.oldPath ? '（原 ' + esc(c.oldPath) + '）' : '') + '</li>').join('') + '</ul>'
         : '<p class="muted">暂无记录</p>';
-      await modalInfo(info.name || '条目详情', body);
+      const dialogPromise = modalInfo(info.name || '条目详情', body);
+      document.querySelectorAll('[data-vrestore]').forEach(btn => btn.onclick = async () => {
+        const version = btn.dataset.vrestore;
+        if (!(await modalConfirm('恢复到版本 v' + version + '？当前内容会先保存为历史版本。',
+                                 { okText: '恢复' }))) return;
+        try {
+          await api('/api/files/versions/restore?share=' + encodeURIComponent(shareKey) +
+                    '&path=' + encodeURIComponent(path), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ share: shareKey, path, version: Number(version) }),
+          });
+          const close = document.getElementById('infoClose');
+          if (close) close.click();
+          loadTab('files');
+        } catch (e) {
+          modalInfo('恢复失败', '<p class="error">' + esc(String(e)) + '</p>');
+        }
+      });
+      await dialogPromise;
     } catch (e) {
       modalInfo('读取详情失败', '<p class="error">' + esc(String(e)) + '</p>');
     }
@@ -3635,9 +3683,11 @@ function bindFiles(panel, writable) {
 async function renderTrash(panel, shares) {
   const names = shares.map(s => s.name);
   const rootInfo = shares.find(s => s.key === state.filesShare) || { label: state.filesShare };
+  const all = !!state.filesTrashAll;
   let data = { entries: [], enabled: true, writable: false };
   try {
-    data = await (await api(`/api/trash?share=${encodeURIComponent(state.filesShare)}`)).json();
+    data = await (await api(all ? '/api/trash/all'
+      : `/api/trash?share=${encodeURIComponent(state.filesShare)}`)).json();
   } catch (e) {
     data = { entries: [], enabled: false, writable: false, error: String(e) };
   }
@@ -3649,7 +3699,9 @@ async function renderTrash(panel, shares) {
       `${r.kind === 'netdisk' ? esc(r.label) + '（网盘）' : (r.kind === 'library' ? esc(r.label) + '（本地库）' : esc(r.label))}</option>`).join('') +
     '</select></label> ' +
     '<button id="filesTrash">返回文件</button> <button id="filesRefresh">刷新</button> ' +
-    (data.writable && data.entries.length ? '<button id="trashEmpty">清空回收站</button> ' : '') +
+    `<button id="trashAll">${all ? '当前位置' : '全部位置'}</button> ` +
+    (!all && data.writable && data.entries.length
+      ? '<button id="trashEmpty">清空回收站</button> ' : '') +
     '<span class="muted">回收站（删除的文件会先移到这里，可还原或彻底删除）' +
     (data.enabled ? '' : '——当前已在配置中关闭（删除即永久删除）') + '</span></div>';
 
@@ -3658,13 +3710,17 @@ async function renderTrash(panel, shares) {
   } else if (!data.entries.length) {
     html += '<p class="muted">回收站为空</p>';
   } else {
-    html += '<table><thead><tr><th>原路径</th><th>类型</th><th>大小</th><th>删除时间</th><th>操作</th></tr></thead><tbody>';
+    html += '<table><thead><tr>' + (all ? '<th>位置</th>' : '') +
+      '<th>原路径</th><th>类型</th><th>大小</th><th>删除时间</th><th>操作</th></tr></thead><tbody>';
     for (const e of data.entries) {
-      html += `<tr><td>${esc(e.path)}</td><td>${e.isDir ? '目录' : '文件'}</td>` +
+      const canWrite = all ? !!e.writable : !!data.writable;
+      const rowShare = all ? (e.share || '') : state.filesShare;
+      html += '<tr>' + (all ? '<td>' + esc(shareKeyLabel(rowShare)) + '</td>' : '') +
+        `<td>${esc(e.path)}</td><td>${e.isDir ? '目录' : '文件'}</td>` +
         `<td>${e.isDir ? '-' : humanSize(e.size)}</td><td>${e.ts ? fmtTrashTs(e.ts) : '-'}</td><td>` +
-        (data.writable
-          ? `<button data-tr-restore="${esc(e.id)}">还原</button> ` +
-            `<button data-tr-purge="${esc(e.id)}">彻底删除</button>`
+        (canWrite
+          ? `<button data-tr-restore="${esc(e.id)}" data-tr-share="${esc(rowShare)}">还原</button> ` +
+            `<button data-tr-purge="${esc(e.id)}" data-tr-share="${esc(rowShare)}">彻底删除</button>`
           : '') + '</td></tr>';
     }
     html += '</tbody></table>';
@@ -3674,7 +3730,12 @@ async function renderTrash(panel, shares) {
   const sel = panel.querySelector('#filesShare');
   if (sel) sel.onchange = () => { state.filesShare = sel.value; loadTab('files'); };
   const back = panel.querySelector('#filesTrash');
-  if (back) back.onclick = () => { state.filesTrash = false; loadTab('files'); };
+  if (back) back.onclick = () => { state.filesTrash = false; state.filesTrashAll = false; loadTab('files'); };
+  const allBtn = panel.querySelector('#trashAll');
+  if (allBtn) allBtn.onclick = () => {
+    state.filesTrashAll = !state.filesTrashAll;
+    loadTab('files');
+  };
   const refresh = panel.querySelector('#filesRefresh');
   if (refresh) refresh.onclick = () => loadTab('files');
   const empty = panel.querySelector('#trashEmpty');
@@ -3687,19 +3748,21 @@ async function renderTrash(panel, shares) {
     loadTab('files');
   };
   panel.querySelectorAll('[data-tr-restore]').forEach(b => b.onclick = async () => {
+    const share = b.dataset.trShare === undefined ? state.filesShare : b.dataset.trShare;
     try {
-      await api(`/api/trash/restore?share=${encodeURIComponent(state.filesShare)}`,
+      await api(`/api/trash/restore?share=${encodeURIComponent(share)}`,
                 { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ id: b.dataset.trRestore }) });
+                  body: JSON.stringify({ id: b.dataset.trRestore, share }) });
     } catch (e) { notify('还原失败：' + e); }
     loadTab('files');
   });
   panel.querySelectorAll('[data-tr-purge]').forEach(b => b.onclick = async () => {
     if (!(await modalConfirm('彻底删除该条目？不可恢复。', { danger: true, okText: '彻底删除' }))) return;
+    const share = b.dataset.trShare === undefined ? state.filesShare : b.dataset.trShare;
     try {
-      await api(`/api/trash/purge?share=${encodeURIComponent(state.filesShare)}`,
+      await api(`/api/trash/purge?share=${encodeURIComponent(share)}`,
                 { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ id: b.dataset.trPurge }) });
+                  body: JSON.stringify({ id: b.dataset.trPurge, share }) });
     } catch (e) { notify('删除失败：' + e); }
     loadTab('files');
   });

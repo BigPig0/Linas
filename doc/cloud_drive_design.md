@@ -369,6 +369,8 @@ resolve(root, owner, rel) → 路径安全 + ACL + 配额预检
 ### 7.2 回收站
 
 - 底层沿用 `CShareTrash` 的 `.linas-trash/<batch>/{meta,item}`，`meta` 记录原相对路径（与共享侧格式一致，`CShareTrash` 可直接列出/还原）。
+- 跨根聚合：`GET /api/trash/all` 汇总网盘、本人私人空间与可读共享，按删除时间倒序；
+  Web 回收站提供「全部位置 / 当前位置」切换，还原/彻底删除按条目所属 `share` 操作。
 - 新增 `fs_trash` 作为统一视图（跨根、按用户过滤）。
 - 恢复到原路径；目标已存在返回 `409` + 冲突信息，前端选择重命名/覆盖/跳过。
 - 协议删除（WebDAV DELETE、SMB 删除等）同样进回收站并记日志。
@@ -398,6 +400,7 @@ resolve(root, owner, rel) → 路径安全 + ACL + 配额预检
 | POST | `/api/files/move` | `{from,to,baseVersion}` 同根移动/改名（已实现，设备令牌可用） |
 | POST | `/api/files/conflict/resolve` | 覆盖/保留两者/跳过 |
 | GET | `/api/files/stats` | 文件数/目录数/字节数（已实现） |
+| GET | `/api/trash/all` | 跨根回收站聚合（网盘 + 本人私人空间 + 可读共享；每项带 `share/writable`；已实现） |
 | POST | `/api/fs/reindex` | 管理员触发重建（待实现） |
 
 ### 8.1 文件检索（P3.2 已实现）
