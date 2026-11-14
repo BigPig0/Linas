@@ -17,6 +17,7 @@ set(CLIENT_XAMLUI_LIBDIR "${CLIENT_XAMLUI_DIR}/build/lib/Debug" CACHE PATH
 
 add_subdirectory(core)
 add_subdirectory(host)
+add_subdirectory(tools)
 
 if(CLIENT_BUILD_APP)
     add_subdirectory(app)

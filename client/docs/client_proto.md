@@ -87,8 +87,13 @@ MVP：VP8（`vp8s`）；`YUV`（1 compress / 2 stride，I420 裸帧）作为无�
 - 权限开关（键鼠/剪贴板）经 `PermissionInfo` 告知主控。
 
 ## 4. 核验清单（M1 抓包时逐条勾选）
-- [ ] 被控端在 key 已确认时是否仍周期发 RegisterPk（间隔实测）
-- [ ] LoginRequest.password 的确切 hash 拼接（`hash(password+salt)` 的编码与大小写）
-- [ ] secure 后帧是否仍带 BytesCodec 头（加密层次确认）
+- [x] **被控端在 key 已确认后走中继时，连接建立即发 `Message{hash{salt,challenge}}`（明文，
+      2026-11-13 relay-smoke 实测办公机 203951888：salt 32 字符 + challenge 6 字符）；
+      随后每秒 `Message{test_delay}`（字段 5 varint）** —— 即 M2 登录为明文
+      Hash→LoginRequest 路径，无需先做 PublicKey 加密交换
+- [ ] LoginRequest.password 的确切 hash 拼接（算法从网页引擎 index.js 提取）
+- [x] RelayResponse.pk = 64B Ed25519 签名 ‖ protobuf(IdPk{id,pk})，109 字节（实测）
 - [ ] VideoFrame.vp8s 的分片策略（一帧多 EncodedVideoFrame 的场景）
 - [ ] TestDelay 回应方向与 `from_client` 赋值
+- [x] 中继首帧 = BytesCodec 帧 + `RendezvousMessage{request_relay{id:"",uuid,licence_key}}`
+      （id 空 = 请求方侧），之后裸字节透传（2026-11-13 实测）
