@@ -8,6 +8,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <cstdio>
 #include <cstring>
 #include <ctime>
 
@@ -30,6 +31,16 @@ std::string Trim(const std::string& s) {
 std::string ToLower(std::string s) {
     for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return s;
+}
+
+bool SendAllRaw(int fd, const std::string& data) {
+    size_t sent = 0;
+    while (sent < data.size()) {
+        const ssize_t n = ::send(fd, data.data() + sent, data.size() - sent, 0);
+        if (n <= 0) return false;
+        sent += static_cast<size_t>(n);
+    }
+    return true;
 }
 
 // 大小写不敏感地取头部值；找不到返回 false
@@ -225,6 +236,216 @@ HttpResponse HttpClient::request(const std::string& method, const std::string& p
     }
     resp.body = std::move(bodyData);
     return resp;
+}
+
+bool HttpClient::downloadToFile(const std::string& path, const std::string& savePath,
+                                int* statusOut, size_t* sizeOut, std::string& err) {
+    if (statusOut) *statusOut = 0;
+    if (sizeOut) *sizeOut = 0;
+
+    const UrlParts base = ParseUrl(m_baseUrl);
+    if (!base.ok || base.tls) {
+        err = base.tls ? "HTTPS 暂不支持（M1）" : "服务器地址无效: " + m_baseUrl;
+        return false;
+    }
+    addrinfo hints{};
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo* res = nullptr;
+    if (getaddrinfo(base.host.c_str(), std::to_string(base.port).c_str(), &hints, &res) != 0 ||
+        !res) {
+        err = "无法解析服务器地址";
+        return false;
+    }
+    const int fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+    if (fd < 0) {
+        freeaddrinfo(res);
+        err = "socket() 失败";
+        return false;
+    }
+    timeval tv{};
+    tv.tv_sec = kIoTimeoutMs / 1000;
+    tv.tv_usec = (kIoTimeoutMs % 1000) * 1000;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    if (connect(fd, res->ai_addr, res->ai_addrlen) != 0) {
+        freeaddrinfo(res);
+        ::close(fd);
+        err = "连接服务器失败: " + base.host;
+        return false;
+    }
+    freeaddrinfo(res);
+
+    std::string target = base.path;
+    if (!target.empty() && target.back() == '/') target.pop_back();
+    target += path;
+    std::string req = "GET " + target + " HTTP/1.1\r\nHost: " + base.host +
+                      (base.port == 80 ? "" : ":" + std::to_string(base.port)) + "\r\n";
+    if (!m_token.empty()) req += "Authorization: Bearer " + m_token + "\r\n";
+    req += "Connection: close\r\n\r\n";
+    if (!SendAllRaw(fd, req)) {
+        ::close(fd);
+        err = "发送请求失败";
+        return false;
+    }
+
+    // 读头部
+    std::string raw, headers, body;
+    char buf[65536];
+    while (raw.find("\r\n\r\n") == std::string::npos) {
+        const ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
+        if (n <= 0) {
+            ::close(fd);
+            err = "读取响应失败/超时";
+            return false;
+        }
+        raw.append(buf, static_cast<size_t>(n));
+        if (raw.size() > 65536) break;
+    }
+    const size_t headEnd = raw.find("\r\n\r\n");
+    headers = raw.substr(0, headEnd);
+    body = raw.substr(headEnd + 4);
+
+    const size_t sp1 = headers.find(' ');
+    const size_t sp2 = headers.find(' ', sp1 + 1);
+    const int status = std::atoi(headers.substr(sp1 + 1, sp2 - sp1 - 1).c_str());
+    if (statusOut) *statusOut = status;
+    if (status < 200 || status >= 300) {
+        std::string msg = body.substr(0, body.find('\n'));
+        if (msg.size() > 200) msg.resize(200);
+        ::close(fd);
+        err = msg.empty() ? ("HTTP " + std::to_string(status)) : msg;
+        return false;
+    }
+
+    std::FILE* out = std::fopen(savePath.c_str(), "wb");
+    if (!out) {
+        ::close(fd);
+        err = "无法创建本地文件: " + savePath;
+        return false;
+    }
+    size_t total = body.size();
+    if (total) total += std::fwrite(body.data(), 1, body.size(), out) == body.size() ? 0 : 1;
+    while (true) {
+        const ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
+        if (n <= 0) break;
+        if (std::fwrite(buf, 1, static_cast<size_t>(n), out) != static_cast<size_t>(n)) {
+            ::close(fd);
+            std::fclose(out);
+            err = "本地写入失败";
+            return false;
+        }
+        total += static_cast<size_t>(n);
+        if (sizeOut) *sizeOut = total;
+    }
+    ::close(fd);
+    std::fclose(out);
+    if (sizeOut) *sizeOut = total;
+    return true;
+}
+
+bool HttpClient::putFile(const std::string& path, const std::string& localPath,
+                         int* statusOut, size_t* sizeOut, std::string& err) {
+    if (statusOut) *statusOut = 0;
+    if (sizeOut) *sizeOut = 0;
+
+    std::FILE* in = std::fopen(localPath.c_str(), "rb");
+    if (!in) {
+        err = "无法打开本地文件: " + localPath;
+        return false;
+    }
+    std::fseek(in, 0, SEEK_END);
+    const long fsize = std::ftell(in);
+    std::fseek(in, 0, SEEK_SET);
+
+    const UrlParts base = ParseUrl(m_baseUrl);
+    if (!base.ok || base.tls) {
+        std::fclose(in);
+        err = base.tls ? "HTTPS 暂不支持（M1）" : "服务器地址无效";
+        return false;
+    }
+    addrinfo hints{};
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo* res = nullptr;
+    if (getaddrinfo(base.host.c_str(), std::to_string(base.port).c_str(), &hints, &res) != 0 ||
+        !res) {
+        std::fclose(in);
+        err = "无法解析服务器地址";
+        return false;
+    }
+    const int fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+    if (fd < 0) {
+        freeaddrinfo(res);
+        std::fclose(in);
+        err = "socket() 失败";
+        return false;
+    }
+    timeval tv{};
+    tv.tv_sec = kIoTimeoutMs / 1000;
+    tv.tv_usec = (kIoTimeoutMs % 1000) * 1000;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    if (connect(fd, res->ai_addr, res->ai_addrlen) != 0) {
+        freeaddrinfo(res);
+        ::close(fd);
+        std::fclose(in);
+        err = "连接服务器失败: " + base.host;
+        return false;
+    }
+    freeaddrinfo(res);
+
+    std::string target = base.path;
+    if (!target.empty() && target.back() == '/') target.pop_back();
+    target += path;
+    std::string req = "PUT " + target + " HTTP/1.1\r\nHost: " + base.host +
+                      (base.port == 80 ? "" : ":" + std::to_string(base.port)) + "\r\n";
+    if (!m_token.empty()) req += "Authorization: Bearer " + m_token + "\r\n";
+    req += "Content-Type: application/octet-stream\r\n";
+    req += "Content-Length: " + std::to_string(fsize) + "\r\n";
+    req += "Connection: close\r\n\r\n";
+    if (!SendAllRaw(fd, req)) {
+        ::close(fd);
+        std::fclose(in);
+        err = "发送请求头失败";
+        return false;
+    }
+    char fbuf[65536];
+    size_t sent = 0;
+    size_t rn;
+    while ((rn = std::fread(fbuf, 1, sizeof(fbuf), in)) > 0) {
+        if (!SendAllRaw(fd, std::string(fbuf, rn))) {
+            ::close(fd);
+            std::fclose(in);
+            err = "发送文件内容失败";
+            return false;
+        }
+        sent += rn;
+    }
+    std::fclose(in);
+
+    std::string respRaw;
+    char rbuf[16384];
+    while (true) {
+        const ssize_t n = ::recv(fd, rbuf, sizeof(rbuf), 0);
+        if (n <= 0) break;
+        respRaw.append(rbuf, static_cast<size_t>(n));
+        if (respRaw.size() > 65536) break;
+    }
+    ::close(fd);
+
+    const size_t sp1 = respRaw.find(' ');
+    const size_t sp2 = respRaw.find(' ', sp1 + 1);
+    const int status = (sp1 == std::string::npos || sp2 == std::string::npos)
+                           ? 0
+                           : std::atoi(respRaw.substr(sp1 + 1, sp2 - sp1 - 1).c_str());
+    if (statusOut) *statusOut = status;
+    if (sizeOut) *sizeOut = sent;
+    if (status < 200 || status >= 300) {
+        err = "上传失败（HTTP " + std::to_string(status) + "）";
+        return false;
+    }
+    return true;
 }
 
 } // namespace lrd

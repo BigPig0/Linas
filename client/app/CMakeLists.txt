@@ -1,4 +1,4 @@
-# 主控端（M0：xamlui 烟囱工程，链接 ui/xamlui 的预构建库）
+# 主控端（xamlui 应用壳 + 模块页面）
 find_library(XAMLUI_LIB NAMES xamlui
     PATHS ${CLIENT_XAMLUI_LIBDIR}
     NO_DEFAULT_PATH)
@@ -8,7 +8,9 @@ if(NOT XAMLUI_LIB)
 endif()
 message(STATUS "linas-client: xamlui ${XAMLUI_LIB}")
 
-add_executable(linas-client main.cpp)
+add_executable(linas-client
+    main.cpp
+    pages.cpp)
 target_include_directories(linas-client PRIVATE ${CLIENT_XAMLUI_DIR}/src)
 target_link_libraries(linas-client PRIVATE ${XAMLUI_LIB} rdcore)
 # 运行期定位 libxamlui.so / libcairo.so 等同目录依赖

@@ -42,6 +42,14 @@ public:
         return request("POST", path, json);
     }
 
+    /** GET 并流式写入本地文件（大文件下载；不走内存缓冲） */
+    bool downloadToFile(const std::string& path, const std::string& savePath,
+                        int* statusOut, size_t* sizeOut, std::string& err);
+
+    /** PUT 本地文件内容到 path（裸 octet-stream，对齐管理页上传） */
+    bool putFile(const std::string& path, const std::string& localPath,
+                 int* statusOut, size_t* sizeOut, std::string& err);
+
 private:
     std::string m_baseUrl;
     std::string m_token;

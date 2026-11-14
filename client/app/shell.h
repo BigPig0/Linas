@@ -1,0 +1,62 @@
+#pragma once
+
+#include <functional>
+#include <memory>
+#include <string>
+
+#include <xamlui.h>
+
+#include <rdcore/linas_api.h>
+
+namespace linas {
+
+/** 应用壳共享上下文（登录态 + 服务器地址 + UI 件引用） */
+struct ShellCtx {
+    std::string baseUrl;
+    std::string token;
+    std::string username;
+    std::string role;
+
+    std::shared_ptr<xamlui::Window> window;
+    std::shared_ptr<xamlui::NavigationView> navView;
+    std::shared_ptr<xamlui::ScrollViewer> content;
+
+    lrd::LinasApi api() const {
+        lrd::LinasApi a(baseUrl);
+        a.setToken(token);
+        return a;
+    }
+    /** 后台线程执行 task（完成通知由 task 内部经 Dispatcher 回投） */
+    static void RunAsync(std::function<void()> task) {
+        std::thread([task] { task(); }).detach();
+    }
+    /** 后台线程执行 work，完成后回 UI 线程执行 done */
+    static void RunAsync(std::function<void()> work, std::function<void()> done) {
+        std::thread([work, done] {
+            work();
+            xamlui::Dispatcher::instance().beginInvoke(done);
+        }).detach();
+    }
+};
+
+// —— 模块页面（pages.cpp）——
+void ShowDashboard(ShellCtx& ctx);
+void ShowFiles(ShellCtx& ctx);
+void ShowShares(ShellCtx& ctx);
+void ShowMedia(ShellCtx& ctx);
+void ShowVideos(ShellCtx& ctx);
+void ShowMusic(ShellCtx& ctx);
+void ShowDownloads(ShellCtx& ctx);
+void ShowRdesk(ShellCtx& ctx);
+void ShowSystem(ShellCtx& ctx);
+
+// —— 通用小件（pages.cpp 提供）——
+std::shared_ptr<xamlui::TextBlock> MakeText(const std::string& text, float size,
+                                            xamlui::Color color =
+                                                xamlui::Color::fromRgb(0x1F1F1F));
+std::shared_ptr<xamlui::TextBlock> MakeMuted(const std::string& text, float size = 12);
+std::shared_ptr<xamlui::StackPanel> MakePage(const std::string& title,
+                                             const std::string& desc = {},
+                                             std::shared_ptr<xamlui::TextBlock>* statusOut = nullptr);
+
+} // namespace linas
