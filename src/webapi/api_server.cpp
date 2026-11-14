@@ -13,6 +13,8 @@
 #include "auth_manager.h"
 #include "config.h"
 #include "config_writer.h"
+#include "fs_policy.h"
+#include "fs_service.h"
 #include "schema.h"
 #include "rdesk_server.h"
 #include "share_access.h"
@@ -251,6 +253,7 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
     m_currentRole = user.role;
     m_clientIp = ClientIpOf(msg);
     m_currentAdmin = (user.role == "admin");
+    CFsUserScope fsScope(user);           // 文件服务根策略的请求级用户上下文
     m_currentLibs = m_store.LibsForUser(m_currentUser, m_currentAdmin);
     if(!m_currentAdmin) {
         auto* authMod = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
@@ -453,12 +456,14 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
             SendError(response, 500, "write failed");
             return;
         }
-        fs::rename(state->tmpPath, state->fsPath, ec);
-        if(ec) {
+        std::string commitError;
+        if(m_fs == nullptr
+           || !m_fs->CommitFile(state->rootKey, state->owner, state->relPath,
+                                state->tmpPath, "", nullptr, commitError)) {
             fs::remove(state->tmpPath, ec);
             AuditAdmin("files.upload", state->share + ":" + state->relPath, false,
-                       "落位失败");
-            SendError(response, 500, "rename failed");
+                       commitError.empty() ? "落位失败" : commitError);
+            SendError(response, 500, "write failed");
             return;
         }
         AuditAdmin("files.upload", state->share + ":" + state->relPath, true,
@@ -1516,6 +1521,15 @@ void CApiServer::HealthSummary(cJSON* root) {
 
 bool CApiServer::Init(CApplication& app) {
     m_app = &app;
+    // 云盘内核：注入根解析/ACL 策略（fs 模块不反向依赖 webapi/share）
+    m_fs = dynamic_cast<CFileService*>(app.FindModule("fs"));
+    if(m_fs != nullptr) {
+        m_fsPolicy = std::make_unique<CWebFsPolicy>(&app);
+        m_fs->SetRootPolicy(m_fsPolicy.get());
+        LINAS_INFO("文件服务已接入（@public/@private/share:* 写路径统一走 CFileService）");
+    } else {
+        LINAS_WARN("未加载 fs 模块，文件写接口退化为直接文件系统操作");
+    }
     // 嵌入式 WebDAV：复用共享模块的配置/认证，但不启动 linas-share 的监听。
     m_share = dynamic_cast<CShareManager*>(app.FindModule("share"));
     if(m_share != nullptr) {
