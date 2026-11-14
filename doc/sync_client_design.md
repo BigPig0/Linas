@@ -94,11 +94,11 @@ Authorization: Bearer <device-token>
 ```json
 {"server":"linas","user":"alice","time":1794650000,
  "roots":["@private"],"chunkSize":8388608,"maxFoldersPerUser":20,
- "capabilities":["changes","manifest","download","versions"]}
+ "capabilities":["changes","manifest","download","versions","ws-change"]}
 ```
 
-`capabilities` 用于客户端灰度：v1 已含 `changes/manifest/download/versions`；
-写入通过文件 API（见 §4.5）。未来新增 `ws-change` 时追加即可。
+`capabilities` 用于客户端灰度：已含 `changes/manifest/download/versions/ws-change`；
+写入通过文件 API（见 §4.5）。新增能力只追加字段，客户端缺失时降级。
 
 ### 4.2 文件夹配对
 
@@ -115,6 +115,26 @@ Authorization: Bearer <device-token>
 错误：根不在白名单（400）、重复配对（400）、超上限（400）、无权限（400）。
 
 - `DELETE /folders/{id}` → `{ok:true}`（只删配对，不删任何文件）
+
+### 4.2b WebSocket 推送（`/ws/sync`）
+
+```
+GET /ws/sync?token=<device-token>        （或 Authorization: Bearer）
+```
+
+- 升级成功后服务端立即下发 `{"topic":"sync.ready","data":{"deviceId":N}}`；
+- 之后每次文件变更推送：
+
+```json
+{"topic":"sync.change","data":{"seq":1024,"root":"@private","owner":"alice",
+  "path":"work/a.txt","oldPath":"","op":"update","version":7,"size":1234,
+  "hash":"…","source":"api","deviceId":"","ts":1790000000}}
+```
+
+- `root=@private` 只推给该用户；`@public`/`share:*` 推给所有同步连接（客户端按已配对文件夹过滤）；
+- 推送仅是“有新变更”的提示：客户端仍应以 `changes` 游标为准（去重/断线补拉），
+  不能把 WS 当作可靠传输；未连接或断线时按 10–30s 轮询；
+- 帧为文本帧；`sync.ready` 之前不要发送业务消息（服务端当前忽略客户端消息）。
 
 ### 4.3 增量 `GET /changes?folder=&cursor=&limit=`
 
@@ -370,7 +390,7 @@ sync_conflicts(
 |---|---|
 | 设备/配对/增量/清单/下载 | 服务端已实现（P4.0） |
 | 写入（上传/删除/改名/移动 + `baseVersion`） | 服务端已实现（P4.1，复用文件 API） |
-| `sync.change` WebSocket 推送 | 服务端待实现；v1 客户端用 10–30s 轮询 `changes` 即可 |
+| `sync.change` WebSocket 推送 | 已实现：`/ws/sync?token=`，`sync.ready` + `sync.change`；断线仍以 `changes` 补拉 |
 | 只读设备（`can_write=0`）强制 | 服务端待实现；当前按用户 ACL |
 | 配额/限速 | 配额已接入上传预检；限速字段已预留 |
 | 客户端同步引擎 + 「同步」页 | 本文档范围（另一 agent 实现） |
