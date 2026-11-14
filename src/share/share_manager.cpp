@@ -865,8 +865,8 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
                 for(const auto& entry : fs::directory_iterator(dir, ec)) {
                     const std::string leaf = entry.path().filename().string();
                     if((!trashName.empty() && leaf == trashName)
-                       || leaf.rfind(".linas-part-", 0) == 0)
-                        continue;                    // 不列出回收站/上传暂存
+                       || IsInternalVPath(leaf))
+                        continue;                    // 不列出回收站/内部项
                     std::error_code lec;
                     if(entry.is_symlink(lec) && !IsPathWithinRoot(share->path, entry.path()))
                         continue;                    // 不列出越界软链
@@ -1799,7 +1799,7 @@ void CShareManager::StartSmb() {
             out.hiddenNames.push_back(trashName);   // 回收站：SMB 上不可见/不可读写
         out.hiddenNames.push_back(".users");    // 私有空间：SMB 上不可见
         out.hiddenNames.push_back(".linas-downloads"); // 离线下载半成品
-        out.hiddenPrefixes.push_back(".linas-part-"); // 上传/复制暂存文件
+        out.hiddenPrefixes.push_back(".linas-");       // .linas-tmp / versions / uploads / part
         LINAS_INFO("SMB: %s 挂载共享 %s → %s%s", u.name.c_str(), def->name.c_str(),
                    def->path.c_str(), writable ? "" : "（只读）");
         return true;

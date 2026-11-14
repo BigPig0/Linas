@@ -237,6 +237,20 @@ TEST_CASE(Trash_RelPathDetection) {
     CHECK(!IsTrashVPath("/public/photos/20260101-000000"));
 }
 
+TEST_CASE(Share_InternalPathDetection) {
+    // 所有 .linas-* 内部目录与 .users 私人空间容器都必须隐藏/拒绝
+    CHECK(IsInternalVPath("/.linas-tmp/a"));
+    CHECK(IsInternalVPath("/.linas-versions/12/1_a"));
+    CHECK(IsInternalVPath("/.linas-uploads/session"));
+    CHECK(IsInternalVPath("/.linas-downloads/task"));
+    CHECK(IsInternalVPath("/.linas-trash/batch/item"));
+    CHECK(IsInternalVPath("/sub/.linas-part-123"));
+    CHECK(IsInternalVPath("/.users/alice/a.txt"));
+    CHECK(!IsInternalVPath("/photos/a.linas-trash"));     // 不是前缀
+    CHECK(!IsInternalVPath("/photos/normal.txt"));
+    CHECK(IsPrivateDirVPath("/.users/alice/photo.jpg"));
+}
+
 TEST_CASE(Trash_RejectsRootAndEscape) {
     const std::string root = MakeShareDir("trash5");
     const ShareDef share = MakeShare("s", root);

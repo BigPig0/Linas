@@ -15,6 +15,7 @@
 #include "config_writer.h"
 #include "schema.h"
 #include "share_access.h"
+#include "share_path.h"
 #include "trash.h"
 #include "share_config.h"
 #include "cJSON.h"
@@ -219,16 +220,10 @@ bool CApiServer::ResolveSharePath(const User& user, const std::string& shareName
             return false;
         }
     }
-    // 离线下载半成品（<根>/.linas-downloads）不经文件 API 访问
-    {
-        std::stringstream segments(rel);
-        std::string segment;
-        while(std::getline(segments, segment, '/')) {
-            if(segment == ".linas-downloads") {
-                SendError(response, 403, "forbidden");
-                return false;
-            }
-        }
+    // 内部目录（.users、.linas-*）不经文件 API 访问
+    if(IsInternalVPath(rel)) {
+        SendError(response, 403, "forbidden");
+        return false;
     }
     std::error_code ec;
     const fs::path root = fs::weakly_canonical(fs::path(share.path), ec);
@@ -302,10 +297,8 @@ void CApiServer::HandleFiles(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
             const std::string entryName = entry.path().filename().string();
             if(entryName == CShareTrash::TrashDirName())
                 continue;                              // 隐藏回收站目录
-            if(share.name == "@files" && entryName == ".users")
-                continue;                              // 私人空间入口不出现在公共空间
-            if(entryName == ".linas-downloads")
-                continue;                              // 离线下载半成品不可见
+            if(IsInternalVPath(entryName))
+                continue;                              // .users / .linas-* 内部项不可见
             cJSON* item = cJSON_CreateObject();
             const std::string name = entryName;
             cJSON_AddStringToObject(item, "name", name.c_str());
@@ -468,6 +461,8 @@ void CApiServer::HandleFilesZip(const uvNetPlus::Http::CHttpMsg& msg, const std:
         const fs::path relative = fs::relative(entry.path(), fsPath, ec);
         if(ec)
             break;
+        if(IsInternalVPath(relative.generic_string()))
+            continue;                              // .linas-* / .users 内部目录不进归档
         if(zip->AddFile(entry.path().string(), relative.string()))
             added++;
     }
@@ -1064,6 +1059,8 @@ std::string CApiServer::RenderPublicPage(const CShareLinks::Link& link, const Sh
             if(ec)
                 break;
             if(entry.path().filename().string() == CShareTrash::TrashDirName())
+                continue;
+            if(IsInternalVPath(entry.path().filename().string()))
                 continue;
             items.push_back(entry);
         }
