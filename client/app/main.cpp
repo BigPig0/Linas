@@ -1,17 +1,16 @@
 /**
  * @file main.cpp
- * @brief linas-client —— Linas 全功能客户端主应用（M1 客户端基座）。
+ * @brief linas-client —— Linas 全功能客户端主应用。
  *
- * 登录视图（/api/login + token 持久化）⇄ 应用壳（NavigationView 侧边导航 +
- * 模块页占位 + 功能权限探测）。各业务模块（远控/文件/媒体/下载/共享）在
- * 后续里程碑逐个挂载；REST 调用与 www/app.js（管理页）同源同语义。
- *
+ * 登录视图（/api/login + token 持久化）⇄ 应用壳（NavigationView 侧边导航，
+ * 页面实现见 pages.cpp：概览/文件/共享/媒体/视频/音乐/下载/远控/系统）。
  * 网络调用在后台线程执行，结果经 Dispatcher 回投 UI 线程。
  */
 #include <xamlui.h>
 
 #include <core/Dispatcher.h>
 
+#include <atomic>
 #include <memory>
 #include <thread>
 
@@ -19,41 +18,30 @@
 #include <rdcore/linas_api.h>
 #include <rdcore/log.h>
 
+#include "shell.h"
+
 using namespace xamlui;
 
 namespace {
 
 constexpr const char* kConfigPath = "linas-client.conf";
 
-struct ModuleEntry {
-    std::string title;
-    std::string tag;
-    std::string probePath;   // 探测路径：403 = 无权限，隐藏入口
-    std::string hint;
+struct NavEntry {
+    std::string title, tag, probePath;
 };
 
-std::vector<ModuleEntry> Modules() {
+std::vector<NavEntry> NavEntries() {
     return {
-        {"远程桌面", "rdesk", "/api/rdesk/peers", "设备列表与远控会话（M2，信令已打通）"},
-        {"文件", "files", "/api/files/roots", "浏览 / 上传 / 下载 / 分享链接（M5）"},
-        {"媒体", "media", "/api/media/albums", "相册与视频播放（M6）"},
-        {"下载", "download", "/api/downloads", "离线下载任务管理（M6）"},
-        {"共享", "shares", "/api/shares", "分享链接管理（M6）"},
+        {"概览", "dashboard", "/api/system"},
+        {"文件", "files", "/api/files/roots"},
+        {"共享", "shares", "/api/shares"},
+        {"媒体", "media", "/api/media/libs"},
+        {"视频", "video", "/api/videos"},
+        {"音乐", "music", "/api/videos/albums"},
+        {"下载", "download", "/api/downloads"},
+        {"远程桌面", "rdesk", "/api/rdesk/peers"},
+        {"系统", "system", "/api/system"},
     };
-}
-
-std::shared_ptr<TextBlock> makeText(const std::string& text, float size,
-                                    Color color = Color::fromRgb(0x1F1F1F)) {
-    auto tb = std::make_shared<TextBlock>(text);
-    tb->setFontSize(size);
-    tb->setForeground(color);
-    return tb;
-}
-
-std::shared_ptr<TextBlock> makeMuted(const std::string& text, float size = 12) {
-    auto tb = makeText(text, size, Color::fromRgb(0x8A8A8A));
-    tb->setTextWrapping(render::TextWrapping::Wrap);
-    return tb;
 }
 
 } // namespace
@@ -65,10 +53,10 @@ protected:
 
         auto window = std::make_shared<Window>();
         window->setTitle("Linas 客户端");
-        window->setSize({560, 420});
+        window->setSize({900, 640});
         window->setStartupLocation(WindowStartupLocation::CenterScreen);
         window->setBackground(Color::fromRgb(0xF3F4F6));
-        m_window = window;
+        m_ctx.window = window;
 
         showLogin();
         return window;
@@ -79,7 +67,8 @@ private:
     // 登录视图
     // ============================================
     void showLogin() {
-        m_window->setTitle("Linas 客户端 — 登录");
+        if (!m_ctx.window) return;
+        m_ctx.window->setTitle("Linas 客户端 — 登录");
 
         auto root = std::make_shared<Grid>();
         root->columns({GridLength::Star(1)});
@@ -95,24 +84,24 @@ private:
         Grid::setRow(panel.get(), 0);
         root->add(panel);
 
-        panel->add(makeText("Linas 客户端", 24, Color::fromRgb(0x0071FF)));
-        panel->add(makeMuted("登录到 Linas 服务端（账号与管理页一致）", 13));
+        panel->add(linas::MakeText("Linas 客户端", 24, Color::fromRgb(0x0071FF)));
+        panel->add(linas::MakeMuted("登录到 Linas 服务端（账号与管理页一致）", 13));
 
-        auto serverLabel = makeMuted("服务器地址", 12);
+        auto serverLabel = linas::MakeMuted("服务器地址", 12);
         panel->add(serverLabel);
         m_serverBox = std::make_shared<TextBox>();
         m_serverBox->setText(m_cfg.serverUrl);
         m_serverBox->setPlaceholderText("http://192.168.2.150:8001/linas");
         panel->add(m_serverBox);
 
-        auto userLabel = makeMuted("用户名", 12);
+        auto userLabel = linas::MakeMuted("用户名", 12);
         panel->add(userLabel);
         m_userBox = std::make_shared<TextBox>();
         m_userBox->setText(m_cfg.username);
         m_userBox->setPlaceholderText("admin");
         panel->add(m_userBox);
 
-        auto passLabel = makeMuted("密码", 12);
+        auto passLabel = linas::MakeMuted("密码", 12);
         panel->add(passLabel);
         m_passBox = std::make_shared<PasswordBox>();
         m_passBox->setPlaceholderText("密码");
@@ -129,10 +118,10 @@ private:
         m_loginStatus->setTextWrapping(render::TextWrapping::Wrap);
         panel->add(m_loginStatus);
 
-        panel->add(makeMuted("M1 提示：远控信令已由 linas-host 打通；"
-                             "文件/媒体/下载等模块页面将在后续里程碑挂载。", 11));
+        panel->add(linas::MakeMuted("已打通：远控信令/中继/免密登录（会话 UI 在 M2 后续）；"
+                                    "文件/媒体/下载/通知等模块页面随里程碑挂载。", 11));
 
-        m_window->setContent(std::static_pointer_cast<Element>(root));
+        m_ctx.window->setContent(std::static_pointer_cast<Element>(root));
     }
 
     void doLogin() {
@@ -148,7 +137,6 @@ private:
         m_loginStatus->setForeground(Color::fromRgb(0x5F6368));
         m_loginStatus->setText("登录中…");
 
-        // 后台线程执行 HTTP；结果回投 UI 线程
         std::thread([this, url, user, pass] {
             lrd::LinasApi api(url);
             const lrd::LoginResult r = api.login(user, pass);
@@ -170,50 +158,52 @@ private:
     }
 
     // ============================================
-    // 应用壳（NavigationView 侧边导航 + 模块页）
+    // 应用壳
     // ============================================
     void enterShell(const std::string& baseUrl, const std::string& token,
                     const std::string& username, const std::string& role) {
-        m_baseUrl = baseUrl;
-        m_token = token;
+        m_ctx.baseUrl = baseUrl;
+        m_ctx.token = token;
+        m_ctx.username = username;
+        m_ctx.role = role;
 
-        m_window->setTitle("Linas 客户端 — " + username +
-                           (role.empty() ? "" : "（" + role + "）"));
+        m_ctx.window->setTitle("Linas 客户端 — " + username +
+                               (role.empty() ? "" : "（" + role + "）"));
 
         auto root = std::make_shared<Grid>();
-        root->columns({GridLength::Pixel(280), GridLength::Star(1)});
+        root->columns({GridLength::Pixel(220), GridLength::Star(1)});
         root->rows({GridLength::Star(1)});
 
-        m_navView = std::make_shared<NavigationView>();
-        m_navView->setPaneDisplayMode(NavigationViewPaneDisplayMode::Left);
-        m_navView->setIsPaneOpen(true);
-        m_navView->setIsPaneToggleButtonVisible(false);
-        m_navView->setIsBackButtonVisible(false);
-        m_navView->setHeader("Linas");
-        m_navView->setOpenPaneLength(280);
-        Grid::setColumn(m_navView.get(), 0);
-        root->add(m_navView);
+        m_ctx.navView = std::make_shared<NavigationView>();
+        m_ctx.navView->setPaneDisplayMode(NavigationViewPaneDisplayMode::Left);
+        m_ctx.navView->setIsPaneOpen(true);
+        m_ctx.navView->setIsPaneToggleButtonVisible(false);
+        m_ctx.navView->setIsBackButtonVisible(false);
+        m_ctx.navView->setHeader("Linas");
+        m_ctx.navView->setOpenPaneLength(220);
+        Grid::setColumn(m_ctx.navView.get(), 0);
+        root->add(m_ctx.navView);
 
-        m_contentScroll = std::make_shared<ScrollViewer>();
-        m_contentScroll->setVerticalScrollBarVisibility(ScrollBarVisibility::Auto);
-        m_contentScroll->setBackground(Color::fromRgb(0xFAFAFA));
-        Grid::setColumn(m_contentScroll.get(), 1);
-        root->add(m_contentScroll);
+        m_ctx.content = std::make_shared<ScrollViewer>();
+        m_ctx.content->setVerticalScrollBarVisibility(ScrollBarVisibility::Auto);
+        m_ctx.content->setBackground(Color::fromRgb(0xFAFAFA));
+        Grid::setColumn(m_ctx.content.get(), 1);
+        root->add(m_ctx.content);
 
-        for (const auto& m : Modules()) {
+        for (const auto& e : NavEntries()) {
             auto item = std::make_shared<NavigationViewItem>();
-            item->setContent(std::make_shared<String>(m.title));
-            item->setTag(m.tag);
-            m_navView->addMenuItem(item);
-            m_menuItems.push_back({m.tag, item});
+            item->setContent(std::make_shared<String>(e.title));
+            item->setTag(e.tag);
+            m_ctx.navView->addMenuItem(item);
+            m_menuItems.push_back({e.tag, item});
         }
         auto logoutItem = std::make_shared<NavigationViewItem>();
         logoutItem->setContent(std::make_shared<String>("退出登录"));
         logoutItem->setTag("__logout");
-        m_navView->addMenuItem(logoutItem);
+        m_ctx.navView->addMenuItem(logoutItem);
 
-        m_navView->SelectionChanged += [this](Object&, EventArgs&) {
-            auto* item = m_navView->selectedItem();
+        m_ctx.navView->SelectionChanged += [this](Object&, EventArgs&) {
+            auto* item = m_ctx.navView->selectedItem();
             if (!item) return;
             const std::string tag = item->tag();
             if (tag == "__logout") {
@@ -223,82 +213,47 @@ private:
             showModule(tag);
         };
 
-        // 默认页
-        showModule(Modules().front().tag);
+        // 默认显示概览
+        linas::ShowDashboard(m_ctx);
         probePermissions();
 
-        m_window->setContent(std::static_pointer_cast<Element>(root));
+        m_ctx.window->setContent(std::static_pointer_cast<Element>(root));
     }
 
     void showModule(const std::string& tag) {
-        const ModuleEntry* entry = nullptr;
-        for (const auto& m : Modules())
-            if (m.tag == tag) entry = &m;
-        if (!entry) return;
-
-        auto page = std::make_shared<StackPanel>();
-        page->setOrientation(Orientation::Vertical);
-        page->setSpacing(12);
-        page->setMargin(Thickness(24.0f));
-
-        page->add(makeText(entry->title, 24));
-        page->add(makeMuted(entry->hint, 13));
-
-        auto status = std::make_shared<TextBlock>("权限检测中…");
-        status->setFontSize(13);
-        status->setForeground(Color::fromRgb(0x5F6368));
-        page->add(status);
-
-        m_contentScroll->setContent(std::static_pointer_cast<Element>(page));
-
-        // 探测模块权限（403 = 无权限）
-        const std::string url = m_baseUrl, token = m_token, path = entry->probePath;
-        std::thread([page, status, url, token, path] {
-            lrd::HttpClient client(url);
-            client.setToken(token);
-            const lrd::HttpResponse resp = client.get(path);
-            Dispatcher::instance().beginInvoke([page, status, resp] {
-                std::string text;
-                Color color = Color::fromRgb(0x5F6368);
-                if (!resp.error.empty()) {
-                    text = "无法访问服务器：" + resp.error;
-                    color = Color::fromRgb(0xD93025);
-                } else if (resp.status == 403) {
-                    text = "当前账号无此模块权限";
-                    color = Color::fromRgb(0xD93025);
-                } else {
-                    text = "模块建设中（见规划里程碑）。REST 通道已打通（HTTP " +
-                           std::to_string(resp.status) + "）";
-                }
-                status->setText(text);
-                status->setForeground(color);
-            });
-        }).detach();
+        if (tag == "dashboard") linas::ShowDashboard(m_ctx);
+        else if (tag == "files") linas::ShowFiles(m_ctx);
+        else if (tag == "shares") linas::ShowShares(m_ctx);
+        else if (tag == "media") linas::ShowMedia(m_ctx);
+        else if (tag == "video") linas::ShowVideos(m_ctx);
+        else if (tag == "music") linas::ShowMusic(m_ctx);
+        else if (tag == "download") linas::ShowDownloads(m_ctx);
+        else if (tag == "rdesk") linas::ShowRdesk(m_ctx);
+        else if (tag == "system") linas::ShowSystem(m_ctx);
     }
 
     void probePermissions() {
         // 后台探测各模块权限，403 的入口在导航里隐藏
-        const std::string url = m_baseUrl, token = m_token;
-        std::thread([this, url, token] {
-            lrd::HttpClient client(url);
+        const std::string baseUrl = m_ctx.baseUrl, token = m_ctx.token;
+        std::thread([this, baseUrl, token] {
+            lrd::HttpClient client(baseUrl);
             client.setToken(token);
-            for (const auto& m : Modules()) {
-                const lrd::HttpResponse resp = client.get(m.probePath);
+            for (const auto& e : NavEntries()) {
+                const lrd::HttpResponse resp = client.get(e.probePath);
                 if (resp.error.empty() && resp.status == 403) {
-                    Dispatcher::instance().beginInvoke([this, tag = m.tag] {
+                    Dispatcher::instance().beginInvoke([this, tag = e.tag] {
                         for (auto& [t, item] : m_menuItems)
                             if (t == tag) item->setVisibility(Visibility::Collapsed);
                     });
                 }
-                if (!m_running) break;
             }
         }).detach();
     }
 
     void doLogout() {
-        const std::string url = m_baseUrl, token = m_token;
-        std::thread([url, token] {
-            lrd::LinasApi api(url);
+        const std::string baseUrl = m_ctx.baseUrl, token = m_ctx.token;
+        std::thread([baseUrl, token] {
+            lrd::LinasApi api(baseUrl);
             api.setToken(token);
             api.logout();
         }).detach();
@@ -312,7 +267,7 @@ private:
     // 状态
     // ============================================
     lrd::ClientConfig m_cfg;
-    std::shared_ptr<Window> m_window;
+    linas::ShellCtx m_ctx;
 
     // 登录视图控件
     std::shared_ptr<TextBox> m_serverBox;
@@ -321,12 +276,7 @@ private:
     std::shared_ptr<Button> m_loginBtn;
     std::shared_ptr<TextBlock> m_loginStatus;
 
-    // 壳视图控件
-    std::string m_baseUrl;
-    std::string m_token;
-    std::atomic<bool> m_running{true};
-    std::shared_ptr<NavigationView> m_navView;
-    std::shared_ptr<ScrollViewer> m_contentScroll;
+    // 壳导航条目（tag → item，权限探测隐藏用）
     std::vector<std::pair<std::string, std::shared_ptr<NavigationViewItem>>> m_menuItems;
 };
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -50,6 +51,57 @@ public:
     HttpResponse postJson(const std::string& path, const std::string& json) {
         return m_http.postJson(path, json);
     }
+    HttpResponse request(const std::string& method, const std::string& path,
+                         const std::string& body = {}) {
+        return m_http.request(method, path, body);
+    }
+
+    // ======== 模块化 API（M1.5：文件/共享/媒体/视频/下载/系统/远控） ========
+
+    struct FileRoot { std::string key, label, kind; };
+    struct FileEntry { std::string name, path; bool isDir = false; long long size = 0; long long mtime = 0; };
+    struct ShareInfo { std::string name, protocol, path; };
+    struct DownloadTask { std::string id, status, name; double progress = 0; };
+
+    /** GET /api/files/roots → 位置清单（key：'' = 网盘、'@private'、'share:*'、'lib:*'） */
+    bool fileRoots(std::vector<FileRoot>& out);
+    /** GET /api/files?share&path&sort&order&limit&offset → 目录清单 */
+    bool fileList(const std::string& share, const std::string& rel,
+                  std::vector<FileEntry>& out, bool& writable, std::string& err);
+    bool fileMkdir(const std::string& share, const std::string& rel);
+    bool fileRename(const std::string& share, const std::string& rel,
+                    const std::string& newName);
+    bool fileDelete(const std::string& share, const std::string& rel);
+    /** GET /api/files/download → 流式保存本地 */
+    bool fileDownload(const std::string& share, const std::string& rel,
+                      const std::string& savePath, size_t* sizeOut, std::string& err);
+    /** PUT /api/files/upload → 上传本地文件 */
+    bool fileUpload(const std::string& share, const std::string& rel,
+                    const std::string& localPath, size_t* sizeOut, std::string& err);
+
+    /** GET /api/shares → 共享清单 */
+    bool shares(std::vector<ShareInfo>& out);
+    /** GET /api/health → {status, issues[]} */
+    bool health(std::string& status, std::vector<std::string>& issues);
+    /** GET /api/system → 原始 JSON（cJSON，调用方 cJSON_Delete） */
+    bool systemJson(std::string& raw);
+
+    /** GET /api/downloads[?scope=all] → 任务清单 */
+    bool downloads(std::vector<DownloadTask>& out);
+    bool downloadCreate(const std::string& url);
+    bool downloadAction(const std::string& id, const char* action);   // pause/resume/cancel
+    bool downloadDelete(const std::string& id, bool deleteData);
+
+    /** GET /api/media/libs → 图库清单 */
+    bool mediaLibs(std::vector<std::pair<int, std::string>>& out);
+    /** GET /api/videos?kind=&limit= → 条目清单（id/title） */
+    bool videos(const std::string& kind, int limit,
+                std::vector<std::pair<long long, std::string>>& out, int& total);
+
+    /** GET /api/rdesk/peers → 原始 JSON（设备清单 + key/relayServer 等） */
+    bool rdeskPeersJson(std::string& raw);
+    /** GET /api/rdesk/credentials → {peerId: hashB64} */
+    bool rdeskCredentials(std::map<std::string, std::string>& out);
 
 private:
     HttpClient m_http;

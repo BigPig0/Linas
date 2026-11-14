@@ -1,5 +1,7 @@
 #include "rdcore/linas_api.h"
 
+#include <cctype>
+
 #include <cJSON.h>
 
 namespace lrd {
@@ -18,6 +20,36 @@ std::string ExtractError(const HttpResponse& resp, const std::string& fallback) 
     if (!resp.error.empty()) return resp.error;
     if (!resp.body.empty() && resp.body.size() < 200) return resp.body;
     return fallback + "（HTTP " + std::to_string(resp.status) + "）";
+}
+
+std::string GetStr(const cJSON* obj, const char* key, const char* fb = "") {
+    cJSON* v = cJSON_GetObjectItemCaseSensitive(obj, key);
+    return (cJSON_IsString(v) && v->valuestring) ? v->valuestring : fb;
+}
+long long GetInt(const cJSON* obj, const char* key, long long fb = 0) {
+    cJSON* v = cJSON_GetObjectItemCaseSensitive(obj, key);
+    return cJSON_IsNumber(v) ? static_cast<long long>(v->valuedouble) : fb;
+}
+bool GetBool(const cJSON* obj, const char* key) {
+    cJSON* v = cJSON_GetObjectItemCaseSensitive(obj, key);
+    return cJSON_IsBool(v) ? cJSON_IsTrue(v) : cJSON_IsNumber(v) && v->valuedouble != 0;
+}
+
+std::string FileQuery(const std::string& share, const std::string& rel) {
+    auto enc = [](const std::string& s) {
+        std::string o;
+        char buf[8];
+        for (unsigned char c : s) {
+            if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~' || c == '/')
+                o.push_back(static_cast<char>(c));
+            else {
+                std::snprintf(buf, sizeof(buf), "%%%02X", c);
+                o += buf;
+            }
+        }
+        return o;
+    };
+    return "?share=" + enc(share) + "&path=" + enc(rel);
 }
 
 } // namespace
@@ -101,6 +133,241 @@ bool LinasApi::features(std::vector<FeatureInfo>& out) {
                 out.push_back({key->valuestring,
                                (cJSON_IsString(label) && label->valuestring)
                                    ? label->valuestring : key->valuestring});
+        }
+    }
+    cJSON_Delete(root);
+    return true;
+}
+
+// ======== 模块化 API ========
+
+bool LinasApi::fileRoots(std::vector<FileRoot>& out) {
+    const HttpResponse resp = get("/api/files/roots");
+    if (!resp.ok()) return false;
+    cJSON* root = cJSON_Parse(resp.body.c_str());
+    if (root == nullptr || !cJSON_IsArray(root)) {
+        cJSON_Delete(root);
+        return false;
+    }
+    cJSON* item = nullptr;
+    cJSON_ArrayForEach(item, root) {
+        FileRoot r;
+        r.key = GetStr(item, "key");
+        r.label = GetStr(item, "label", r.key.c_str());
+        r.kind = GetStr(item, "kind");
+        out.push_back(r);
+    }
+    cJSON_Delete(root);
+    return true;
+}
+
+bool LinasApi::fileList(const std::string& share, const std::string& rel,
+                        std::vector<FileEntry>& out, bool& writable, std::string& err) {
+    writable = false;
+    const std::string q = FileQuery(share, rel) + "&sort=name_asc&limit=500&offset=0";
+    const HttpResponse resp = get("/api/files" + q);
+    if (!resp.ok()) {
+        err = "HTTP " + std::to_string(resp.status) + (resp.error.empty() ? "" : " " + resp.error);
+        return false;
+    }
+    cJSON* root = cJSON_Parse(resp.body.c_str());
+    if (root == nullptr) {
+        err = "响应解析失败";
+        return false;
+    }
+    writable = GetBool(root, "writable");
+    cJSON* list = cJSON_GetObjectItemCaseSensitive(root, "entries");
+    if (cJSON_IsArray(list)) {
+        cJSON* item = nullptr;
+        cJSON_ArrayForEach(item, list) {
+            FileEntry e;
+            e.name = GetStr(item, "name");
+            e.path = GetStr(item, "path", e.name.c_str());
+            e.isDir = GetBool(item, "isDir");
+            e.size = GetInt(item, "size");
+            e.mtime = GetInt(item, "mtime");
+            if (!e.name.empty()) out.push_back(e);
+        }
+    }
+    cJSON_Delete(root);
+    return true;
+}
+
+bool LinasApi::fileMkdir(const std::string& share, const std::string& rel) {
+    return postJson("/api/files/mkdir" + FileQuery(share, rel), "{}").ok();
+}
+
+bool LinasApi::fileRename(const std::string& share, const std::string& rel,
+                          const std::string& newName) {
+    std::string body = "{\"newName\":\"";
+    for (char c : newName) {
+        if (c == '"' || c == '\\') body.push_back('\\');
+        body.push_back(c);
+    }
+    body += "\"}";
+    return postJson("/api/files/rename" + FileQuery(share, rel), body).ok();
+}
+
+bool LinasApi::fileDelete(const std::string& share, const std::string& rel) {
+    return request("DELETE", "/api/files" + FileQuery(share, rel)).ok();
+}
+
+bool LinasApi::fileDownload(const std::string& share, const std::string& rel,
+                            const std::string& savePath, size_t* sizeOut, std::string& err) {
+    return m_http.downloadToFile("/api/files/download" + FileQuery(share, rel), savePath,
+                                 nullptr, sizeOut, err);
+}
+
+bool LinasApi::fileUpload(const std::string& share, const std::string& rel,
+                          const std::string& localPath, size_t* sizeOut, std::string& err) {
+    return m_http.putFile("/api/files/upload" + FileQuery(share, rel), localPath,
+                          nullptr, sizeOut, err);
+}
+
+bool LinasApi::shares(std::vector<ShareInfo>& out) {
+    const HttpResponse resp = get("/api/shares");
+    if (!resp.ok()) return false;
+    cJSON* root = cJSON_Parse(resp.body.c_str());
+    if (root == nullptr || !cJSON_IsArray(root)) {
+        cJSON_Delete(root);
+        return false;
+    }
+    cJSON* item = nullptr;
+    cJSON_ArrayForEach(item, root) {
+        ShareInfo s;
+        s.name = GetStr(item, "name");
+        s.protocol = GetStr(item, "protocol");
+        s.path = GetStr(item, "path");
+        out.push_back(s);
+    }
+    cJSON_Delete(root);
+    return true;
+}
+
+bool LinasApi::health(std::string& status, std::vector<std::string>& issues) {
+    const HttpResponse resp = get("/api/health");
+    if (!resp.ok()) return false;
+    cJSON* root = cJSON_Parse(resp.body.c_str());
+    if (root == nullptr) return false;
+    status = GetStr(root, "status", "-");
+    cJSON* list = cJSON_GetObjectItemCaseSensitive(root, "issues");
+    if (cJSON_IsArray(list)) {
+        cJSON* item = nullptr;
+        cJSON_ArrayForEach(item, list) {
+            if (cJSON_IsString(item) && item->valuestring)
+                issues.push_back(item->valuestring);
+        }
+    }
+    cJSON_Delete(root);
+    return true;
+}
+
+bool LinasApi::systemJson(std::string& raw) {
+    const HttpResponse resp = get("/api/system");
+    if (!resp.ok()) return false;
+    raw = resp.body;
+    return true;
+}
+
+bool LinasApi::downloads(std::vector<DownloadTask>& out) {
+    const HttpResponse resp = get("/api/downloads");
+    if (!resp.ok()) return false;
+    cJSON* root = cJSON_Parse(resp.body.c_str());
+    if (root == nullptr) return false;
+    cJSON* list = cJSON_GetObjectItemCaseSensitive(root, "tasks");
+    if (cJSON_IsArray(list)) {
+        cJSON* item = nullptr;
+        cJSON_ArrayForEach(item, list) {
+            DownloadTask t;
+            t.id = GetStr(item, "id");
+            t.status = GetStr(item, "status");
+            t.name = GetStr(item, "name");
+            if (t.name.empty()) t.name = GetStr(item, "url");
+            cJSON* prog = cJSON_GetObjectItemCaseSensitive(item, "progress");
+            if (cJSON_IsNumber(prog)) t.progress = prog->valuedouble;
+            if (!t.id.empty()) out.push_back(t);
+        }
+    }
+    cJSON_Delete(root);
+    return true;
+}
+
+bool LinasApi::downloadCreate(const std::string& url) {
+    std::string body = "{\"url\":\"";
+    for (char c : url) {
+        if (c == '"' || c == '\\') body.push_back('\\');
+        body.push_back(c);
+    }
+    body += "\"}";
+    return postJson("/api/downloads", body).ok();
+}
+
+bool LinasApi::downloadAction(const std::string& id, const char* action) {
+    return postJson(std::string("/api/downloads/") + id + "/" + action, "{}").ok();
+}
+
+bool LinasApi::downloadDelete(const std::string& id, bool deleteData) {
+    return request("DELETE", "/api/downloads/" + id + (deleteData ? "?deleteData=1" : "")).ok();
+}
+
+bool LinasApi::mediaLibs(std::vector<std::pair<int, std::string>>& out) {
+    const HttpResponse resp = get("/api/media/libs");
+    if (!resp.ok()) return false;
+    cJSON* root = cJSON_Parse(resp.body.c_str());
+    if (root == nullptr || !cJSON_IsArray(root)) {
+        cJSON_Delete(root);
+        return false;
+    }
+    cJSON* item = nullptr;
+    cJSON_ArrayForEach(item, root) {
+        const long long id = GetInt(item, "id");
+        const std::string name = GetStr(item, "name");
+        if (id != 0) out.push_back({static_cast<int>(id), name});
+    }
+    cJSON_Delete(root);
+    return true;
+}
+
+bool LinasApi::videos(const std::string& kind, int limit,
+                      std::vector<std::pair<long long, std::string>>& out, int& total) {
+    total = 0;
+    const HttpResponse resp = get("/api/videos?kind=" + kind + "&limit=" +
+                                  std::to_string(limit) + "&offset=0&sort=name_asc");
+    if (!resp.ok()) return false;
+    cJSON* root = cJSON_Parse(resp.body.c_str());
+    if (root == nullptr) return false;
+    total = static_cast<int>(GetInt(root, "total"));
+    cJSON* list = cJSON_GetObjectItemCaseSensitive(root, "items");
+    if (cJSON_IsArray(list)) {
+        cJSON* item = nullptr;
+        cJSON_ArrayForEach(item, list) {
+            const long long id = GetInt(item, "id");
+            const std::string title = GetStr(item, "title");
+            out.push_back({id, title});
+        }
+    }
+    cJSON_Delete(root);
+    return true;
+}
+
+bool LinasApi::rdeskPeersJson(std::string& raw) {
+    const HttpResponse resp = get("/api/rdesk/peers");
+    if (!resp.ok()) return false;
+    raw = resp.body;
+    return true;
+}
+
+bool LinasApi::rdeskCredentials(std::map<std::string, std::string>& out) {
+    const HttpResponse resp = get("/api/rdesk/credentials");
+    if (!resp.ok()) return false;
+    cJSON* root = cJSON_Parse(resp.body.c_str());
+    if (root == nullptr) return false;
+    cJSON* creds = cJSON_GetObjectItemCaseSensitive(root, "credentials");
+    if (creds != nullptr) {
+        cJSON* it = nullptr;
+        cJSON_ArrayForEach(it, creds) {
+            if (cJSON_IsString(it) && it->valuestring && it->string)
+                out[it->string] = it->valuestring;
         }
     }
     cJSON_Delete(root);
