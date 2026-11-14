@@ -1,8 +1,9 @@
 # Linas 云盘与同步设计（P3 云盘内核 + P4 自研同步）
 
-> 版本：1.7 ｜ 日期：2026-11-14 ｜ 状态：P3 文件内核/检索完成；P4.0 同步服务端、P4.1 同步写入（设备令牌 + baseVersion 冲突检测）已实施
+> 版本：1.8 ｜ 日期：2026-11-14 ｜ 状态：P3 文件内核/检索/收藏/最近/活动完成；P4.0 同步服务端、P4.1 同步写入已实施；客户端规格见 `sync_client_design.md`
 > 关联文档：
 > - `download_design.md`（P2 离线下载，已交付；§12 预留 `ImportTree` 钩子）
+> - `sync_client_design.md`（P4.2 客户端实现规格：接口契约/本地状态库/同步算法/UI）
 > - `linas_client_plan.md`（客户端规划，M0 已交付；本文只在其上补 UI 操作入口）
 > - `design.md`（服务端分层与模块约定）
 > - `../client/README.md`、`../client/docs/client_proto.md`
@@ -382,22 +383,22 @@ resolve(root, owner, rel) → 路径安全 + ACL + 配额预检
 |---|---|---|
 | GET | `/api/files` | 增加 `id/etag/version/isFavorite/hashState`，支持 `sort/order/offset/limit` |
 | GET | `/api/files/search` | `q/share/path/type/limit/offset`（已实现，见 §8.1） |
-| GET | `/api/files/entry` | 单条目详情（hash/etag/owner/version/分享状态） |
+| GET | `/api/files/entry` | 单条目详情（已实现：hash/owner/version/版本数/收藏） |
 | GET | `/api/files/versions` | 版本列表（已实现） |
 | GET | `/api/files/versions/download` | 下载指定版本（Range；已实现） |
 | POST | `/api/files/versions/restore` | 恢复版本（已实现） |
-| POST | `/api/files/favorite` | 收藏/取消 |
-| GET | `/api/files/favorites` | 收藏列表 |
-| GET | `/api/files/recent` | 最近访问（POST 记录） |
-| GET | `/api/files/activity` | 条目/目录活动（来自 `fs_changes`） |
+| POST | `/api/files/favorite` | 收藏/取消（已实现） |
+| GET | `/api/files/favorites` | 收藏列表（已实现） |
+| GET/POST | `/api/files/recent` | 最近访问：POST 记录、GET 列表（已实现） |
+| GET | `/api/files/activity` | 条目/目录活动（来自 `fs_changes`，倒序；已实现） |
 | POST | `/api/files/upload/init` | 分块上传初始化 → `uploadId/chunkSize/expiresAt/offset`（已实现） |
 | PATCH | `/api/files/upload/{id}?offset=` | 上传分块（二进制，幂等偏移；已实现） |
 | POST | `/api/files/upload/{id}/complete` | 校验 hash → 冲突检查 → 原子落位（已实现） |
 | DELETE | `/api/files/upload/{id}` | 取消并清理（已实现） |
 | POST | `/api/files/move` | `{from,to,baseVersion}` 同根移动/改名（已实现，设备令牌可用） |
 | POST | `/api/files/conflict/resolve` | 覆盖/保留两者/跳过 |
-| GET | `/api/files/stats` | 条目数、最后对账时间、FTS 状态 |
-| POST | `/api/fs/reindex` | 管理员触发重建（后台 + WebSocket 进度） |
+| GET | `/api/files/stats` | 文件数/目录数/字节数（已实现） |
+| POST | `/api/fs/reindex` | 管理员触发重建（待实现） |
 
 ### 8.1 文件检索（P3.2 已实现）
 
@@ -416,6 +417,22 @@ resolve(root, owner, rel) → 路径安全 + ACL + 配额预检
 - 已删除（墓碑）与内部目录（`.linas-*`、`.users`）不参与检索。
 - 存储层当前用 `LIKE` 扫描 `fs_entries`（SQLite/MySQL 通用）；FTS5/trigram 与
   热门排序留作性能优化（10 万条目以上再评估）。
+
+### 8.2 收藏 / 最近 / 活动（P3.2 已实现）
+
+- 表：`fs_favorites(user, root, owner, rel_path, path_hash, created_at)`、
+  `fs_recent(..., accessed_at)`；唯一键 `path_hash = SHA1(user|root|owner|rel_path)`，
+  与 `fs_entries.path_hash` 同一套“长路径不建索引”的约定。
+- `POST /api/files/favorite {favorite:true|false}`：收藏/取消（读权限即可，按用户隔离）。
+- `GET /api/files/favorites`：最多 500 条，按收藏时间倒序；返回
+  `{name,path,root,share,isDir,size,mtime,version,hash,at}`，已按当前用户 ACL 过滤。
+- `POST /api/files/recent`：记录一次访问（同一路径去重后置顶，每用户保留 200 条）；
+  `GET /api/files/recent?limit=` 返回同结构列表。
+- `GET /api/files/activity?share=&path=&limit=`：来自 `fs_changes`，支持条目或目录前缀
+  （包含 `oldPath` 命中），按 `seq` 倒序，最多 200 条。
+- `GET /api/files/entry`：单条目详情（含收藏状态与历史版本数），供客户端详情抽屉使用。
+- `GET /api/files/stats?share=`：索引计数（文件/目录/字节）。
+- Web 文件页新增：收藏夹 / 最近 视图、行内星标、详情弹窗（含最近活动）。
 
 同步 API 见 §9.2 / §9.6（前缀 `/api/sync/v1`，实现于 `api_server_sync.cpp`；
 P4.0 已提供 ping/devices/folders/changes/manifest/download/status，写入接口在 P4.1）。

@@ -708,6 +708,12 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
             HandleFilesSearch(msg, query, response);
             return;
         }
+        if(path == "/api/files/favorite" || path == "/api/files/favorites"
+           || path == "/api/files/recent" || path == "/api/files/entry"
+           || path == "/api/files/activity" || path == "/api/files/stats") {
+            HandleFilesUserData(msg, path, query, response);
+            return;
+        }
         if(path == "/api/files/download") {
             HandleFileDownload(msg, query, response);
             return;

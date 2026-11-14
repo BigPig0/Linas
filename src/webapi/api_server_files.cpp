@@ -1800,4 +1800,288 @@ void CApiServer::HandleFilesSearch(uvNetPlus::Http::CHttpMsg& msg, const std::st
     cJSON_Delete(root);
 }
 
+void CApiServer::HandleFilesUserData(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                                     const std::string& query,
+                                     uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    User user;
+    if(m_authRequired && !AuthorizeUserOrDevice(msg, query, user)) {
+        SendError(response, 401, "unauthorized");
+        return;
+    }
+    if(m_fs == nullptr) {
+        SendError(response, 503, "file service unavailable");
+        return;
+    }
+
+    const std::string shareName = UrlDecode(QueryValue(query, "share"));
+    const std::string relPath = UrlDecode(QueryValue(query, "path"));
+
+    auto displayShare = [](const std::string& rootKey) -> std::string {
+        if(rootKey == "@public")
+            return "";
+        if(rootKey == "@private")
+            return "@private";
+        if(rootKey.rfind("share:", 0) == 0)
+            return rootKey.substr(6);
+        return rootKey;
+    };
+
+    auto addEntry = [&](cJSON* list, const FsUserEntry& item) {
+        cJSON* node = cJSON_CreateObject();
+        const std::string name = CFsPath::NameOf(item.relPath);
+        cJSON_AddStringToObject(node, "name", name.c_str());
+        cJSON_AddStringToObject(node, "path", item.relPath.c_str());
+        cJSON_AddStringToObject(node, "root", item.root.c_str());
+        cJSON_AddStringToObject(node, "share", displayShare(item.root).c_str());
+        cJSON_AddBoolToObject(node, "isDir",
+                              item.kind == static_cast<int>(FsKind::Dir));
+        cJSON_AddNumberToObject(node, "size", static_cast<double>(item.size));
+        cJSON_AddNumberToObject(node, "mtime", static_cast<double>(item.mtime));
+        cJSON_AddNumberToObject(node, "version", static_cast<double>(item.version));
+        cJSON_AddStringToObject(node, "hash", item.contentHash.c_str());
+        cJSON_AddNumberToObject(node, "at", static_cast<double>(item.markedAt));
+        cJSON_AddItemToArray(list, node);
+    };
+
+    // ---- 收藏 / 取消 ----
+    if(path == "/api/files/favorite") {
+        if(msg.method != METHOD::POST) {
+            SendError(response, 405, "method not allowed");
+            return;
+        }
+        ShareDef share;
+        std::string fsPath;
+        if(!ResolveSharePath(user, shareName, relPath, false, share, fsPath, response))
+            return;
+        std::string rootKey;
+        std::string owner;
+        if(!MapShareToFsRoot(user, shareName, rootKey, owner)) {
+            SendError(response, 403, "read-only share");
+            return;
+        }
+        bool favorite = true;
+        if(!msg.content.empty()) {
+            cJSON* body = cJSON_Parse(msg.content.c_str());
+            if(body != nullptr) {
+                const cJSON* item = cJSON_GetObjectItem(body, "favorite");
+                if(item != nullptr)
+                    favorite = cJSON_IsBool(item) ? cJSON_IsTrue(item)
+                                                   : item->valuedouble != 0;
+                cJSON_Delete(body);
+            }
+        }
+        std::string error;
+        if(!m_fs->SetFavorite(user.name, rootKey, owner, relPath, favorite, error)) {
+            SendError(response, FsErrorStatus(error), error.empty() ? "favorite failed"
+                                                                     : error.c_str());
+            return;
+        }
+        AuditAdmin("files.favorite", shareName + ":" + relPath, true,
+                   favorite ? "收藏" : "取消收藏");
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddBoolToObject(root, "ok", true);
+        cJSON_AddBoolToObject(root, "favorite", favorite);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    // ---- 收藏列表 ----
+    if(path == "/api/files/favorites") {
+        if(msg.method != METHOD::GET) {
+            SendError(response, 405, "method not allowed");
+            return;
+        }
+        std::vector<FsUserEntry> items;
+        std::string error;
+        if(!m_fs->ListFavorites(user.name, items, error)) {
+            SendError(response, 500, error.empty() ? "list favorites failed"
+                                                    : error.c_str());
+            return;
+        }
+        cJSON* root = cJSON_CreateObject();
+        cJSON* list = cJSON_CreateArray();
+        for(const auto& item : items)
+            addEntry(list, item);
+        cJSON_AddItemToObject(root, "entries", list);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    // ---- 记录最近访问 ----
+    if(path == "/api/files/recent" && msg.method == METHOD::POST) {
+        ShareDef share;
+        std::string fsPath;
+        if(!ResolveSharePath(user, shareName, relPath, false, share, fsPath, response))
+            return;
+        std::string rootKey;
+        std::string owner;
+        if(!MapShareToFsRoot(user, shareName, rootKey, owner)) {
+            SendError(response, 403, "read-only share");
+            return;
+        }
+        std::string error;
+        if(!m_fs->TouchRecent(user.name, rootKey, owner, relPath, error)) {
+            SendError(response, FsErrorStatus(error), error.empty() ? "recent failed"
+                                                                     : error.c_str());
+            return;
+        }
+        SendOk(response, 200, "recorded");
+        return;
+    }
+
+    // ---- 最近访问列表 ----
+    if(path == "/api/files/recent") {
+        if(msg.method != METHOD::GET) {
+            SendError(response, 405, "method not allowed");
+            return;
+        }
+        const int limit = std::atoi(QueryValue(query, "limit").c_str());
+        std::vector<FsUserEntry> items;
+        std::string error;
+        if(!m_fs->ListRecent(user.name, limit, items, error)) {
+            SendError(response, 500, error.empty() ? "list recent failed" : error.c_str());
+            return;
+        }
+        cJSON* root = cJSON_CreateObject();
+        cJSON* list = cJSON_CreateArray();
+        for(const auto& item : items)
+            addEntry(list, item);
+        cJSON_AddItemToObject(root, "entries", list);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    // ---- 单条目详情 ----
+    if(path == "/api/files/entry") {
+        if(msg.method != METHOD::GET) {
+            SendError(response, 405, "method not allowed");
+            return;
+        }
+        ShareDef share;
+        std::string fsPath;
+        if(!ResolveSharePath(user, shareName, relPath, false, share, fsPath, response))
+            return;
+        std::string rootKey;
+        std::string owner;
+        if(!MapShareToFsRoot(user, shareName, rootKey, owner)) {
+            SendError(response, 403, "read-only share");
+            return;
+        }
+        FsEntry entry;
+        std::string error;
+        if(!m_fs->Stat(rootKey, owner, relPath, entry, error)) {
+            SendError(response, FsErrorStatus(error), error.empty() ? "not found"
+                                                                    : error.c_str());
+            return;
+        }
+        std::vector<FsVersion> versions;
+        m_fs->ListVersions(rootKey, owner, relPath, versions, error);
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddStringToObject(root, "name", entry.name.c_str());
+        cJSON_AddStringToObject(root, "path", entry.relPath.c_str());
+        cJSON_AddStringToObject(root, "root", rootKey.c_str());
+        cJSON_AddStringToObject(root, "share", displayShare(rootKey).c_str());
+        cJSON_AddStringToObject(root, "owner", entry.owner.c_str());
+        cJSON_AddBoolToObject(root, "isDir",
+                              entry.kind == static_cast<int>(FsKind::Dir));
+        cJSON_AddNumberToObject(root, "size", static_cast<double>(entry.size));
+        cJSON_AddNumberToObject(root, "mtime", static_cast<double>(entry.mtime));
+        cJSON_AddNumberToObject(root, "version", static_cast<double>(entry.version));
+        cJSON_AddStringToObject(root, "hash", entry.contentHash.c_str());
+        cJSON_AddBoolToObject(root, "favorite",
+                              m_fs->IsFavorite(user.name, rootKey, owner, relPath));
+        cJSON_AddNumberToObject(root, "versionCount",
+                                static_cast<double>(versions.size()));
+        cJSON_AddNumberToObject(root, "id", static_cast<double>(entry.id));
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    // ---- 活动 ----
+    if(path == "/api/files/activity") {
+        if(msg.method != METHOD::GET) {
+            SendError(response, 405, "method not allowed");
+            return;
+        }
+        ShareDef share;
+        std::string fsPath;
+        if(!ResolveSharePath(user, shareName, relPath, false, share, fsPath, response))
+            return;
+        std::string rootKey;
+        std::string owner;
+        if(!MapShareToFsRoot(user, shareName, rootKey, owner)) {
+            SendError(response, 403, "read-only share");
+            return;
+        }
+        const int limit = std::atoi(QueryValue(query, "limit").c_str());
+        std::vector<FsChange> changes;
+        std::string error;
+        if(!m_fs->Activity(rootKey, owner, relPath, limit, changes, error)) {
+            SendError(response, FsErrorStatus(error), error.empty() ? "activity failed"
+                                                                     : error.c_str());
+            return;
+        }
+        cJSON* root = cJSON_CreateObject();
+        cJSON* list = cJSON_CreateArray();
+        for(const auto& item : changes) {
+            cJSON* node = cJSON_CreateObject();
+            cJSON_AddNumberToObject(node, "seq", static_cast<double>(item.seq));
+            cJSON_AddStringToObject(node, "op", item.op.c_str());
+            cJSON_AddStringToObject(node, "path", item.relPath.c_str());
+            if(!item.oldRelPath.empty())
+                cJSON_AddStringToObject(node, "oldPath", item.oldRelPath.c_str());
+            cJSON_AddStringToObject(node, "source", item.source.c_str());
+            cJSON_AddNumberToObject(node, "version", static_cast<double>(item.version));
+            cJSON_AddNumberToObject(node, "size", static_cast<double>(item.size));
+            cJSON_AddNumberToObject(node, "ts", static_cast<double>(item.ts));
+            cJSON_AddStringToObject(node, "deviceId", item.deviceId.c_str());
+            cJSON_AddItemToArray(list, node);
+        }
+        cJSON_AddItemToObject(root, "changes", list);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    // ---- 统计 ----
+    if(path == "/api/files/stats") {
+        if(msg.method != METHOD::GET) {
+            SendError(response, 405, "method not allowed");
+            return;
+        }
+        ShareDef share;
+        std::string fsPath;
+        if(!ResolveSharePath(user, shareName, relPath, false, share, fsPath, response))
+            return;
+        std::string rootKey;
+        std::string owner;
+        if(!MapShareToFsRoot(user, shareName, rootKey, owner)) {
+            SendError(response, 403, "read-only share");
+            return;
+        }
+        int64_t files = 0;
+        int64_t dirs = 0;
+        int64_t bytes = 0;
+        if(!m_fs->Stats(rootKey, owner, files, dirs, bytes)) {
+            SendError(response, 500, "stats failed");
+            return;
+        }
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddStringToObject(root, "share", shareName.c_str());
+        cJSON_AddNumberToObject(root, "files", static_cast<double>(files));
+        cJSON_AddNumberToObject(root, "dirs", static_cast<double>(dirs));
+        cJSON_AddNumberToObject(root, "bytes", static_cast<double>(bytes));
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    SendError(response, 404, "not found");
+}
+
 } // namespace linas
