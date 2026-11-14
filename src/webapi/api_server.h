@@ -228,6 +228,9 @@ private:
     void HandleFilesUserData(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
                              const std::string& query,
                              uvNetPlus::Http::CHttpResponse& response);
+    /** POST /api/fs/reindex?share= 管理员重建某个根的文件索引。 */
+    void HandleFsReindex(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                         uvNetPlus::Http::CHttpResponse& response);
     /** 上传：在请求头阶段接管请求体（流式写盘），完成时改名落位 */
     bool HandleUploadHeaders(uvNetPlus::Http::CHttpMsg& msg, uvNetPlus::Http::CHttpResponse& response);
     /** 分块上传：PATCH /api/files/upload/{id}?offset= 的请求体接管。 */

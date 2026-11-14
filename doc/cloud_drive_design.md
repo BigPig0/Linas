@@ -401,7 +401,7 @@ resolve(root, owner, rel) → 路径安全 + ACL + 配额预检
 | POST | `/api/files/conflict/resolve` | 覆盖/保留两者/跳过 |
 | GET | `/api/files/stats` | 文件数/目录数/字节数（已实现） |
 | GET | `/api/trash/all` | 跨根回收站聚合（网盘 + 本人私人空间 + 可读共享；每项带 `share/writable`；已实现） |
-| POST | `/api/fs/reindex` | 管理员触发重建（待实现） |
+| POST | `/api/fs/reindex?share=` | 管理员按磁盘重建某个根的索引（同步执行，返回 `roots/indexed`；Web 文件页有入口） |
 
 ### 8.1 文件检索（P3.2 已实现）
 
@@ -436,7 +436,8 @@ resolve(root, owner, rel) → 路径安全 + ACL + 配额预检
 - `GET /api/files/entry`：单条目详情（含收藏状态与历史版本数），供客户端详情抽屉使用。
 - `GET /api/files/stats?share=`：索引计数（文件/目录/字节）。
 - Web 文件页新增：收藏夹 / 最近 视图、行内星标、详情弹窗（含最近活动）、
-  排序下拉与分页（200/页）；文件夹列表接口支持 `sort/order/offset/limit` 并返回 `total`。
+  排序下拉与分页（200/页）；文件夹列表接口支持 `sort/order/offset/limit` 并返回 `total`；
+  管理员可「重建索引」按磁盘内容刷新当前位置的索引。
 
 同步 API 见 §9.2 / §9.6（前缀 `/api/sync/v1`，实现于 `api_server_sync.cpp`；
 P4.0 已提供 ping/devices/folders/changes/manifest/download/status，写入接口在 P4.1）。

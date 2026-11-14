@@ -3457,6 +3457,7 @@ async function renderFiles(panel) {
     `<button id="filesRecent">${state.filesList === 'recent' ? '返回文件' : '最近'}</button> ` +
     `<button id="filesPathView">${state.filesPathView ? '列表视图' : '路径视图'}</button> ` +
     '<button id="filesLinks">分享链接</button> ' +
+    (isAdmin() ? '<button id="filesReindex" title="按磁盘内容重建当前位置的索引">重建索引</button> ' : '') +
     (state.downloadEnabled
       ? '<button id="filesDownload">离线下载</button> <button id="filesTasks">下载任务</button> ' : '') +
     (writable ? '<button id="filesMkdir">新建目录</button> ' +
@@ -3634,6 +3635,20 @@ function bindFiles(panel, writable) {
   if (searchClear) searchClear.onclick = () => {
     state.filesSearch = '';
     scrollPageTop();
+    loadTab('files');
+  };
+  const reindex = panel.querySelector('#filesReindex');
+  if (reindex) reindex.onclick = async () => {
+    if (!(await modalConfirm('按磁盘内容重建当前位置的文件索引？大目录可能耗时较久。',
+                             { okText: '重建' }))) return;
+    try {
+      const res = await api('/api/fs/reindex?share=' + encodeURIComponent(state.filesShare),
+                            { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                              body: '{}' });
+      const info = await res.json();
+      notify('索引重建完成：' + (info.roots || 0) + ' 个顶层项 / ' +
+             (info.indexed || 0) + ' 条');
+    } catch (e) { notify('重建失败：' + e); }
     loadTab('files');
   };
   const favList = panel.querySelector('#filesFavorites');

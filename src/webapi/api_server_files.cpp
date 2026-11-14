@@ -2184,4 +2184,69 @@ void CApiServer::HandleFilesUserData(uvNetPlus::Http::CHttpMsg& msg, const std::
     SendError(response, 404, "not found");
 }
 
+void CApiServer::HandleFsReindex(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                                 uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    User user;
+    if(m_authRequired && !Authorize(msg, query, user)) {
+        SendError(response, 401, "unauthorized");
+        return;
+    }
+    if(msg.method != METHOD::POST) {
+        SendError(response, 405, "method not allowed");
+        return;
+    }
+    if(user.role != "admin") {
+        SendError(response, 403, "admin only");
+        return;
+    }
+    if(m_fs == nullptr) {
+        SendError(response, 503, "file service unavailable");
+        return;
+    }
+    const std::string shareName = UrlDecode(QueryValue(query, "share"));
+    ShareDef share;
+    std::string fsPath;
+    if(!ResolveSharePath(user, shareName, "", false, share, fsPath, response))
+        return;
+    std::string rootKey;
+    std::string owner;
+    if(!MapShareToFsRoot(user, shareName, rootKey, owner)) {
+        SendError(response, 400, "read-only share");
+        return;
+    }
+
+    std::string error;
+    std::string rootAbs;
+    if(!m_fs->ResolveRoot(rootKey, owner, rootAbs, error)) {
+        SendError(response, 400, error.c_str());
+        return;
+    }
+    int64_t indexed = 0;
+    std::error_code ec;
+    int64_t touched = 0;
+    for(const auto& entry : fs::directory_iterator(
+            rootAbs, fs::directory_options::skip_permission_denied, ec)) {
+        if(ec)
+            break;
+        const std::string name = entry.path().filename().string();
+        if(name == CShareTrash::TrashDirName() || IsInternalVPath(name))
+            continue;
+        int64_t count = 0;
+        if(!m_fs->IndexTree(rootKey, owner, name, &count, error, true))
+            LINAS_WARN("重建索引跳过 %s：%s", name.c_str(), error.c_str());
+        indexed += count;
+        ++touched;
+    }
+    AuditAdmin("fs.reindex", shareName, true,
+               std::to_string(touched) + " 个顶层项 / " + std::to_string(indexed) + " 条");
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddBoolToObject(root, "ok", true);
+    cJSON_AddStringToObject(root, "share", shareName.c_str());
+    cJSON_AddNumberToObject(root, "indexed", static_cast<double>(indexed));
+    cJSON_AddNumberToObject(root, "roots", static_cast<double>(touched));
+    SendJson(response, root);
+    cJSON_Delete(root);
+}
+
 } // namespace linas

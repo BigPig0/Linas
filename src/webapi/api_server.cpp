@@ -266,6 +266,12 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         return;
     }
 
+    // ---- 索引重建（管理员；后台任务会阻塞，限制为手动触发）----
+    if(path == "/api/fs/reindex") {
+        HandleFsReindex(msg, query, response);
+        return;
+    }
+
     // ---- 鉴权 + 授权中间件 ----
     // 同步设备令牌只放行文件/回收站接口（同步 API 已在上方单独处理）
     const bool deviceCapable = path.rfind("/api/files", 0) == 0
