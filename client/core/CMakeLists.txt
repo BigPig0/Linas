@@ -14,6 +14,8 @@ message(STATUS "rdcore: nanopb ${NANOPB_INCLUDE_DIR} / ${NANOPB_LIB}")
 
 add_library(rdcore STATIC
     src/signaling_client.cpp
+    src/ws_client.cpp
+    src/rdesk_link.cpp
     src/config.cpp
     src/random.cpp
     src/http_client.cpp
