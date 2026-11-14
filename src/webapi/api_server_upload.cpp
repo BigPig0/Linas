@@ -49,6 +49,7 @@ struct UploadSession {
     uint64_t    size = 0;
     uint64_t    chunkSize = kDefaultChunk;
     uint64_t    offset = 0;
+    int64_t     baseVersion = 0;      // 客户端上次同步到的版本（0 = 期望新建）
     int64_t     expiresAt = 0;
     std::string dir;
 };
@@ -136,6 +137,7 @@ bool WriteMeta(const UploadSession& session) {
             << "chunk=" << session.chunkSize << "\n"
             << "offset=" << session.offset << "\n"
             << "hash=" << EncodeField(session.hash) << "\n"
+            << "base=" << session.baseVersion << "\n"
             << "expires=" << session.expiresAt << "\n";
         if(!out)
             return false;
@@ -178,6 +180,8 @@ bool ReadMeta(const std::string& dir, UploadSession& out) {
             out.chunkSize = std::strtoull(value.c_str(), nullptr, 10);
         else if(key == "offset")
             out.offset = std::strtoull(value.c_str(), nullptr, 10);
+        else if(key == "base")
+            out.baseVersion = static_cast<int64_t>(std::strtoll(value.c_str(), nullptr, 10));
         else if(key == "expires")
             out.expiresAt = static_cast<int64_t>(std::strtoll(value.c_str(), nullptr, 10));
     }
@@ -290,7 +294,7 @@ bool CApiServer::HandleChunkUploadHeaders(uvNetPlus::Http::CHttpMsg& msg,
         return true;                     // 不是分块上传请求
 
     User user;
-    if(m_authRequired && !Authorize(msg, query, user)) {
+    if(m_authRequired && !AuthorizeUserOrDevice(msg, query, user)) {
         SendError(response, 401, "unauthorized");
         return false;
     }
@@ -420,7 +424,7 @@ void CApiServer::HandleUploadSession(uvNetPlus::Http::CHttpMsg& msg,
                                      uvNetPlus::Http::CHttpResponse& response) {
     using uvNetPlus::Http::METHOD;
     User user;
-    if(m_authRequired && !Authorize(msg, query, user)) {
+    if(m_authRequired && !AuthorizeUserOrDevice(msg, query, user)) {
         SendError(response, 401, "unauthorized");
         return;
     }
@@ -439,6 +443,7 @@ void CApiServer::HandleUploadSession(uvNetPlus::Http::CHttpMsg& msg,
         uint64_t size = 0;
         uint64_t chunkSize = kDefaultChunk;
         std::string hash;
+        int64_t baseVersion = 0;
         cJSON* body = cJSON_Parse(msg.content.c_str());
         if(body != nullptr) {
             const std::string s = JsonString(msg.content, "share");
@@ -457,8 +462,15 @@ void CApiServer::HandleUploadSession(uvNetPlus::Http::CHttpMsg& msg,
             item = cJSON_GetObjectItem(body, "hash");
             if(cJSON_IsString(item))
                 hash = item->valuestring;
+            item = cJSON_GetObjectItem(body, "baseVersion");
+            if(cJSON_IsNumber(item) && item->valuedouble > 0)
+                baseVersion = static_cast<int64_t>(item->valuedouble);
             cJSON_Delete(body);
         }
+        if(baseVersion <= 0)
+            baseVersion = static_cast<int64_t>(
+                std::strtoll(UrlDecode(QueryValue(query, "baseVersion")).c_str(), nullptr,
+                             10));
         if(relPath.empty() || relPath.back() == '/') {
             SendError(response, 400, "path must be a file");
             return;
@@ -517,6 +529,7 @@ void CApiServer::HandleUploadSession(uvNetPlus::Http::CHttpMsg& msg,
         session.size = size;
         session.chunkSize = chunkSize;
         session.offset = 0;
+        session.baseVersion = baseVersion;
         session.expiresAt = Now() + kSessionTtl;
         session.dir = dir.string();
         {
@@ -585,6 +598,38 @@ void CApiServer::HandleUploadSession(uvNetPlus::Http::CHttpMsg& msg,
             cJSON_AddNumberToObject(root, "size", static_cast<double>(session.size));
             SendJson(response, root, 409);
             cJSON_Delete(root);
+            return;
+        }
+        // 版本冲突检测（同步/多端写入）：baseVersion=0 表示期望新建；
+        // 目标已存在或版本不匹配时返回 409，由客户端生成冲突副本后重试。
+        FsEntry current;
+        std::string statError;
+        const bool exists = m_fs->Stat(session.rootKey, session.owner, session.relPath,
+                                       current, statError);
+        if(exists && current.kind == static_cast<int>(FsKind::Dir)) {
+            cJSON* conflict = cJSON_CreateObject();
+            cJSON_AddBoolToObject(conflict, "ok", false);
+            cJSON_AddStringToObject(conflict, "error", "target is a directory");
+            SendJson(response, conflict, 409);
+            cJSON_Delete(conflict);
+            return;
+        }
+        if(session.baseVersion > 0 ? (!exists || current.version != session.baseVersion)
+                                   : exists) {
+            cJSON* conflict = cJSON_CreateObject();
+            cJSON_AddBoolToObject(conflict, "ok", false);
+            cJSON_AddStringToObject(conflict, "error", "version conflict");
+            cJSON_AddNumberToObject(conflict, "version",
+                                    static_cast<double>(exists ? current.version : 0));
+            cJSON_AddNumberToObject(conflict, "size",
+                                    static_cast<double>(exists ? current.size : 0));
+            cJSON_AddNumberToObject(conflict, "mtime",
+                                    static_cast<double>(exists ? current.mtime : 0));
+            cJSON_AddStringToObject(conflict, "hash",
+                                    exists ? current.contentHash.c_str() : "");
+            cJSON_AddBoolToObject(conflict, "isDir", false);
+            SendJson(response, conflict, 409);
+            cJSON_Delete(conflict);
             return;
         }
         const fs::path data = DataPath(session.dir);
