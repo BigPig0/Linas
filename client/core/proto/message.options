@@ -1,0 +1,16 @@
+# nanopb 字段约束（Linas 客户端用到的字段；未列出的 string/bytes 为回调字段，可安全忽略）
+hbb.Hash.salt                            max_size:64
+hbb.Hash.challenge                       max_size:64
+hbb.LoginRequest.username                max_size:256
+hbb.LoginRequest.my_id                   max_size:254
+hbb.LoginRequest.my_name                 max_size:64
+hbb.LoginRequest.version                 max_size:32
+hbb.LoginRequest.my_platform             max_size:64
+hbb.LoginResponse.error                  max_size:256
+hbb.PeerInfo.username                    max_size:256
+hbb.PeerInfo.hostname                    max_size:256
+hbb.PeerInfo.platform                    max_size:64
+hbb.PeerInfo.version                     max_size:64
+hbb.PeerInfo.current_display             max_size:0
+hbb.ChatMessage.text                     max_size:1024
+hbb.Misc.close_reason                    max_size:256
