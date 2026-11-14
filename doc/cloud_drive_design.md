@@ -1,6 +1,6 @@
 # Linas 云盘与同步设计（P3 云盘内核 + P4 自研同步）
 
-> 版本：1.2 ｜ 日期：2026-11-14 ｜ 状态：P3.0 骨架、P3.1 写路径（原子写/版本/回收站）与分块上传已实施
+> 版本：1.3 ｜ 日期：2026-11-14 ｜ 状态：P3.0 骨架、P3.1 写路径（原子写/版本/回收站）、分块上传、版本列表/下载/恢复已实施
 > 关联文档：
 > - `download_design.md`（P2 离线下载，已交付；§12 预留 `ImportTree` 钩子）
 > - `linas_client_plan.md`（客户端规划，M0 已交付；本文只在其上补 UI 操作入口）
@@ -354,6 +354,16 @@ resolve(root, owner, rel) → 路径安全 + ACL + 配额预检
 - 触发：覆盖写、删除、清空回收站、同步覆盖、手动“保存版本”。
 - 保留：`maxVersions=10`、`maxAgeDays=30`（`[Files]`），定时清理（1 小时一次）。
 - 恢复：版本文件复制到 `.linas-tmp` → 走统一写路径 → `version+1`，日志 `restore`，原当前版本也会被快照。
+- 查询/下载/恢复 API（P3.1 已实现，均在 `share`+`path` 下做与浏览一致的 ACL）：
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/files/versions` | `{currentVersion, versions:[{version,size,createdAt,hash,reason,createdBy}]}`（新版本在前） |
+| GET | `/api/files/versions/download?version=N` | 流式下载指定版本（支持 Range），文件名加 `(vN)` 后缀 |
+| POST | `/api/files/versions/restore?version=N`（或 JSON 体） | 恢复成功返回 `{version,size,hash}`；版本缺失 404，只读共享 403 |
+
+版本快照挂在条目 id 下，因此文件改名后历史仍可查；文件被永久删除后条目变墓碑，
+`ListVersions` 仍能取到 `purge` 版本。
 
 ### 7.2 回收站
 
@@ -373,9 +383,9 @@ resolve(root, owner, rel) → 路径安全 + ACL + 配额预检
 | GET | `/api/files` | 增加 `id/etag/version/isFavorite/hashState`，支持 `sort/order/offset/limit` |
 | GET | `/api/files/search` | `q/root/type/mtimeFrom/mtimeTo/sizeMin/sizeMax/favorite/sort/cursor` |
 | GET | `/api/files/entry` | 单条目详情（hash/etag/owner/version/分享状态） |
-| GET | `/api/files/versions` | 版本列表 |
-| GET | `/api/files/versions/download` | 下载指定版本（Range） |
-| POST | `/api/files/versions/restore` | 恢复版本 |
+| GET | `/api/files/versions` | 版本列表（已实现） |
+| GET | `/api/files/versions/download` | 下载指定版本（Range；已实现） |
+| POST | `/api/files/versions/restore` | 恢复版本（已实现） |
 | POST | `/api/files/favorite` | 收藏/取消 |
 | GET | `/api/files/favorites` | 收藏列表 |
 | GET | `/api/files/recent` | 最近访问（POST 记录） |

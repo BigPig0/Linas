@@ -215,6 +215,10 @@ private:
     /** GET /api/files/download?share=&path= （带 Range） */
     void HandleFileDownload(const uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
                             uvNetPlus::Http::CHttpResponse& response);
+    /** 历史版本：列表 / 下载 / 恢复（/api/files/versions*）。 */
+    void HandleFilesVersions(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                             const std::string& query,
+                             uvNetPlus::Http::CHttpResponse& response);
     /** 上传：在请求头阶段接管请求体（流式写盘），完成时改名落位 */
     bool HandleUploadHeaders(uvNetPlus::Http::CHttpMsg& msg, uvNetPlus::Http::CHttpResponse& response);
     /** 分块上传：PATCH /api/files/upload/{id}?offset= 的请求体接管。 */

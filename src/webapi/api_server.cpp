@@ -665,6 +665,10 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
 
     // ---- 文件管理器（GET/DELETE/POST，按共享权限）----
     if(path.rfind("/api/files", 0) == 0) {
+        if(path.rfind("/api/files/versions", 0) == 0) {
+            HandleFilesVersions(msg, path, query, response);
+            return;
+        }
         if(path == "/api/files/download") {
             HandleFileDownload(msg, query, response);
             return;
