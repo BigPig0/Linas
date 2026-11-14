@@ -440,39 +440,49 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
     }
 
     // ---- 文件上传完成（请求体已流式写入临时文件）----
-    if(path == "/api/files/upload" && msg.bodyStreamed) {
+    if(msg.bodyStreamed) {
         auto it = m_uploads.find(&msg);
-        if(it == m_uploads.end()) {
-            SendError(response, 500, "upload state lost");
+        if(it != m_uploads.end()) {
+            auto state = it->second;
+            m_uploads.erase(it);
+            state->out->close();
+            if(state->kind == UploadState::Kind::Chunk) {
+                HandleChunkUploadComplete(*state, response);
+                return;
+            }
+            std::error_code ec;
+            if(state->failed || !state->out->good()) {
+                fs::remove(state->tmpPath, ec);
+                AuditAdmin("files.upload", state->share + ":" + state->relPath, false,
+                           "写入失败");
+                SendError(response, 500, "write failed");
+                return;
+            }
+            std::string commitError;
+            if(m_fs == nullptr
+               || !m_fs->CommitFile(state->rootKey, state->owner, state->relPath,
+                                    state->tmpPath, "", nullptr, commitError)) {
+                fs::remove(state->tmpPath, ec);
+                AuditAdmin("files.upload", state->share + ":" + state->relPath, false,
+                           commitError.empty() ? "落位失败" : commitError);
+                SendError(response, 500, "write failed");
+                return;
+            }
+            AuditAdmin("files.upload", state->share + ":" + state->relPath, true,
+                       std::to_string(state->written) + " 字节");
+            cJSON* root = cJSON_CreateObject();
+            cJSON_AddBoolToObject(root, "ok", true);
+            cJSON_AddNumberToObject(root, "size", static_cast<double>(state->written));
+            SendJson(response, root, 201);
+            cJSON_Delete(root);
             return;
         }
-        auto state = it->second;
-        m_uploads.erase(it);
-        state->out->close();
-        std::error_code ec;
-        if(state->failed || !state->out->good()) {
-            fs::remove(state->tmpPath, ec);
-            AuditAdmin("files.upload", state->share + ":" + state->relPath, false, "写入失败");
-            SendError(response, 500, "write failed");
-            return;
-        }
-        std::string commitError;
-        if(m_fs == nullptr
-           || !m_fs->CommitFile(state->rootKey, state->owner, state->relPath,
-                                state->tmpPath, "", nullptr, commitError)) {
-            fs::remove(state->tmpPath, ec);
-            AuditAdmin("files.upload", state->share + ":" + state->relPath, false,
-                       commitError.empty() ? "落位失败" : commitError);
-            SendError(response, 500, "write failed");
-            return;
-        }
-        AuditAdmin("files.upload", state->share + ":" + state->relPath, true,
-                   std::to_string(state->written) + " 字节");
-        cJSON* root = cJSON_CreateObject();
-        cJSON_AddBoolToObject(root, "ok", true);
-        cJSON_AddNumberToObject(root, "size", static_cast<double>(state->written));
-        SendJson(response, root, 201);
-        cJSON_Delete(root);
+        // 其它流式请求（挂载上传等）继续由各自处理器完成
+    }
+
+    // ---- 分块上传：init / complete / cancel ----
+    if(path.rfind("/api/files/upload/", 0) == 0) {
+        HandleUploadSession(msg, path, query, response);
         return;
     }
 
@@ -1906,7 +1916,7 @@ void CApiServer::StartWebServer() {
         // 请求计数（Prometheus /metrics）：状态码由各处理器写入 response
         static const char* kMethods[] = {"OPTIONS", "HEAD", "GET", "POST", "PUT", "DELETE",
                                         "TRACE", "CONNECT", "PROPFIND", "PROPPATCH",
-                                        "MKCOL", "COPY", "MOVE", "LOCK", "UNLOCK"};
+                                        "MKCOL", "COPY", "MOVE", "LOCK", "UNLOCK", "PATCH"};
         const int mi = static_cast<int>(msg.method);
         const std::string method = (mi >= 0 && mi < static_cast<int>(sizeof(kMethods) / sizeof(kMethods[0])))
                                        ? kMethods[mi] : "OTHER";

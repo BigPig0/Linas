@@ -97,7 +97,7 @@ Run(): 各模块 Init → 各模块 Start → uv_run() → 各模块 Stop → �
 | webapi | `linas_webapi` | REST API + 令牌鉴权/角色授权 + 静态前端托管 + WebSocket 进度推送 | 可用 |
 | backup | `linas_backup` | 多任务备份/同步（任务持久化于 DB、周期调度、后台线程执行、镜像模式、执行结果回写 + 事件推送） | 可用 |
 | video | `linas_video` | 影视/音乐库：目录解析（电影/剧集/歌手-专辑）、NFO 与本地海报、刮削（TMDB/Bangumi）、按需在线转码（fMP4）、播放进度与连播 | 可用 |
-| fs | `linas_fs` | 云盘内核（P3.0 骨架 + P3.1 写路径完成）：根解析/路径安全/ACL 注入、`fs_entries` 索引（`path_hash`）、`fs_changes` 变更日志与游标、目录对账/墓碑、协议变更上报 `IFileChangeSink`；原子写/改名/删除、版本快照（`fs_versions`）、回收站（`.linas-trash`）、Web 文件写接口统一接入；分块上传/搜索在 P3.1+/P3.2；设计见 `doc/cloud_drive_design.md` | 进行中 |
+| fs | `linas_fs` | 云盘内核（P3.0 骨架 + P3.1 写路径完成）：根解析/路径安全/ACL 注入、`fs_entries` 索引（`path_hash`）、`fs_changes` 变更日志与游标、目录对账/墓碑、协议变更上报 `IFileChangeSink`；原子写/改名/删除、版本快照（`fs_versions`）、回收站（`.linas-trash`）、Web 文件写接口统一接入、分块上传/断点续传（`.linas-uploads`）；搜索在 P3.2；设计见 `doc/cloud_drive_design.md` | 进行中 |
 | sync | `linas_sync` | 自研同步服务端（设计中）：设备/文件夹/游标、增量拉取、分块上传、冲突副本；设计见 `doc/cloud_drive_design.md` | 规划 |
 
 ### 媒体扫描（media）

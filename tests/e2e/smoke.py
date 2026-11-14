@@ -2468,6 +2468,53 @@ def main():
                    token=token, data={"newName": "moved.bin"})[0] == 200, "重命名")
         check(os.path.exists(os.path.join(media, "e2e", "moved.bin")), "重命名后文件存在")
 
+        # ---- 分块上传（断点续传 / 偏移校验 / 取消）----
+        chunk_data = bytes((i * 17) % 251 for i in range(700000))
+        code, body, _ = http("POST", base + "/api/files/upload/init?share=public",
+                             token=token,
+                             data={"path": "e2e/chunk.bin", "size": len(chunk_data),
+                                   "chunkSize": 262144})
+        check(code == 200, "分块上传初始化")
+        up = json.loads(body) if code == 200 else {}
+        uid = up.get("uploadId", "")
+        cs = int(up.get("chunkSize", 0))
+        off = int(up.get("offset", -1))
+        check(bool(uid) and cs == 262144 and off == 0,
+              "返回 uploadId/chunkSize/offset（%s）" % body)
+        if uid:
+            code, _, _ = http("PATCH",
+                              base + "/api/files/upload/%s?offset=999" % uid,
+                              token=token)
+            check(code == 409, "分块偏移不匹配 -> 409")
+            ok = True
+            while off < len(chunk_data):
+                piece = chunk_data[off:off + cs]
+                code, body, _ = http(
+                    "PATCH",
+                    base + "/api/files/upload/%s?offset=%d" % (uid, off),
+                    data=piece, token=token,
+                    headers={"Content-Type": "application/octet-stream"})
+                if code != 200:
+                    ok = False
+                    break
+                off = int(json.loads(body).get("offset", -1))
+            check(ok and off == len(chunk_data), "分块全部上传")
+            code, body, _ = http("POST", base + "/api/files/upload/%s/complete" % uid,
+                                 token=token, data={})
+            check(code == 201, "分块上传完成（HTTP %s: %s）" % (code, body))
+            chunk_path = os.path.join(media, "e2e", "chunk.bin")
+            check(os.path.exists(chunk_path)
+                  and open(chunk_path, "rb").read() == chunk_data,
+                  "分块上传内容一致")
+        code, body, _ = http("POST", base + "/api/files/upload/init?share=public",
+                             token=token,
+                             data={"path": "e2e/cancel.bin", "size": 10})
+        uid2 = json.loads(body).get("uploadId", "") if code == 200 else ""
+        check(bool(uid2) and http("DELETE", base + "/api/files/upload/" + uid2,
+                                  token=token)[0] == 200, "取消分块上传")
+        check(not os.path.exists(os.path.join(media, "e2e", "cancel.bin")),
+              "取消后未落盘")
+
         # ---- 回收站 ----
         code, body, _ = http("DELETE", base + "/api/files?share=public&path=e2e", token=token)
         check(code == 200 and json.loads(body).get("result") == "trashed", "删除进回收站")

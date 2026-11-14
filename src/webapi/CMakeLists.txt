@@ -9,7 +9,8 @@ add_library(linas_webapi STATIC
     api_server_rdesk.cpp    # 远程桌面：RustDesk 客户端 API + 管理页数据
     share_links.cpp
     zip_stream.cpp
-    fs_policy.cpp)
+    fs_policy.cpp
+    api_server_upload.cpp)
 
 target_include_directories(linas_webapi PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 

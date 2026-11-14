@@ -567,6 +567,10 @@ void CApiServer::HandleFileDownload(const uvNetPlus::Http::CHttpMsg& msg,
 
 bool CApiServer::HandleUploadHeaders(uvNetPlus::Http::CHttpMsg& msg,
                                      uvNetPlus::Http::CHttpResponse& response) {
+    if(msg.method == uvNetPlus::Http::METHOD::PATCH) {
+        // 分块上传（/api/files/upload/{id}?offset=）：不是该路径时返回 true
+        return HandleChunkUploadHeaders(msg, response);
+    }
     if(msg.method != uvNetPlus::Http::METHOD::PUT)
         return true;
     std::string path = msg.path;

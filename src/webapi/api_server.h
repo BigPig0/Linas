@@ -75,6 +75,8 @@ public:
     };
 
 private:
+    struct UploadState;
+
     void Handle(uvNetPlus::Http::CHttpMsg& msg,
                 uvNetPlus::Http::CHttpResponse& response);
 
@@ -215,6 +217,15 @@ private:
                             uvNetPlus::Http::CHttpResponse& response);
     /** 上传：在请求头阶段接管请求体（流式写盘），完成时改名落位 */
     bool HandleUploadHeaders(uvNetPlus::Http::CHttpMsg& msg, uvNetPlus::Http::CHttpResponse& response);
+    /** 分块上传：PATCH /api/files/upload/{id}?offset= 的请求体接管。 */
+    bool HandleChunkUploadHeaders(uvNetPlus::Http::CHttpMsg& msg,
+                                  uvNetPlus::Http::CHttpResponse& response);
+    /** 分块上传：init / complete / cancel 与 PATCH 完成后的偏移更新。 */
+    void HandleUploadSession(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
+                             const std::string& query,
+                             uvNetPlus::Http::CHttpResponse& response);
+    void HandleChunkUploadComplete(const UploadState& state,
+                                   uvNetPlus::Http::CHttpResponse& response);
     /** 解析共享与相对路径（含 .. 防护）；失败已写应答并返回 false */
     bool ResolveSharePath(const User& user, const std::string& shareName,
                           const std::string& relPath, bool write, ShareDef& share,
@@ -470,6 +481,7 @@ private:
     /** 进行中的上传（键 = 请求消息地址；完成时取回并改名落位） */
     /** 上传中的文件状态（webapi 与 files 两个编译单元共用 → 定义放在头里） */
     struct UploadState {
+        enum class Kind { Put, Chunk };
         std::shared_ptr<std::ofstream> out;
         std::string tmpPath;
         std::string fsPath;
@@ -477,6 +489,10 @@ private:
         std::string relPath;
         std::string rootKey;      // @public / @private / share:<名>
         std::string owner;        // @private 的用户名
+        Kind        kind = Kind::Put;
+        std::string uploadId;     // 分块上传会话
+        std::string sessionDir;
+        uint64_t    chunkStart = 0;
         uint64_t    written = 0;
         bool        failed = false;
     };
