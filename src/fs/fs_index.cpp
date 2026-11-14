@@ -236,8 +236,37 @@ bool CFsIndex::ListChildren(const std::string& root, const std::string& owner,
     return true;
 }
 
-bool CFsIndex::MarkDeleted(int64_t id, std::string& error) {
-    error.clear();
+bool CFsIndex::ListSubtree(const std::string& root, const std::string& owner,
+                           const std::string& relPath, std::vector<FsEntry>& out,
+                           bool includeDeleted) {
+    out.clear();
+    if(relPath.empty())
+        return false;
+
+    // LIKE 的通配符转义：用 '!' 作为转义符（反斜杠在 MySQL 关闭转义后语义不同）
+    std::string pattern;
+    pattern.reserve(relPath.size() + 4);
+    for(char c : relPath) {
+        if(c == '!' || c == '%' || c == '_')
+            pattern.push_back('!');
+        pattern.push_back(c);
+    }
+    pattern += "/%";
+
+    auto rows = m_db.Query(
+        "SELECT " + std::string(kEntryColumns) + " FROM fs_entries WHERE root='"
+        + Escape(root) + "' AND owner='" + Escape(owner) + "' AND rel_path LIKE '"
+        + Escape(pattern) + "' ESCAPE '!'"
+        + (includeDeleted ? "" : " AND deleted=0")
+        + " ORDER BY rel_path ASC;");
+    if(rows == nullptr)
+        return false;
+    while(rows->Next())
+        out.push_back(ReadEntry(*rows));
+    return true;
+}
+
+bool CFsIndex::MarkDeleted(int64_t id, std::string& error) {    error.clear();
     if(id <= 0) {
         error = "无效条目";
         return false;
@@ -250,8 +279,20 @@ bool CFsIndex::MarkDeleted(int64_t id, std::string& error) {
     return true;
 }
 
-bool CFsIndex::UpdatePath(int64_t id, const std::string& newRelPath, std::string& error) {
+bool CFsIndex::Remove(int64_t id, std::string& error) {
     error.clear();
+    if(id <= 0) {
+        error = "无效条目";
+        return false;
+    }
+    if(!m_db.Execute("DELETE FROM fs_entries WHERE id=" + std::to_string(id) + ";")) {
+        error = "删除索引行失败";
+        return false;
+    }
+    return true;
+}
+
+bool CFsIndex::UpdatePath(int64_t id, const std::string& newRelPath, std::string& error) {    error.clear();
     if(id <= 0 || newRelPath.size() > CFsPath::kMaxRelBytes) {
         error = "非法路径";
         return false;

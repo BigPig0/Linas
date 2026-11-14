@@ -9,6 +9,7 @@
 #include "fs_index.h"
 #include "fs_journal.h"
 #include "fs_notify.h"
+#include "fs_version.h"
 #include "module.h"
 
 namespace linas {
@@ -22,6 +23,7 @@ struct FsConfig {
     bool        versionQuota = true;     // 版本/回收站是否计入配额
     int         maxVersions = 10;        // 每文件保留版本数
     int         maxVersionAgeDays = 30;  // 版本保留天数
+    std::string trashDir = ".linas-trash"; // 回收站目录名（与 [Share] trashDir 共用）
 };
 
 /**
@@ -84,6 +86,44 @@ public:
     bool Stats(const std::string& rootKey, const std::string& owner,
                int64_t& files, int64_t& dirs, int64_t& bytes);
 
+    // ---- 写路径（P3.1） ----
+    /** 新建目录（父目录必须存在）。 */
+    bool Mkdir(const std::string& rootKey, const std::string& owner,
+               const std::string& relPath, FsEntry* out, std::string& error);
+
+    /**
+     * 原子写入文件：临时文件 + fsync + rename；覆盖前把旧内容快照到版本目录。
+     * @param contentHash 已知的 SHA-256（空则自动计算）
+     */
+    bool WriteFile(const std::string& rootKey, const std::string& owner,
+                   const std::string& relPath, const std::string& data,
+                   const std::string& contentHash, FsEntry* out, std::string& error);
+
+    /** 把已落盘的临时文件原子提交到目标路径（分块上传完成时使用）。 */
+    bool CommitFile(const std::string& rootKey, const std::string& owner,
+                    const std::string& relPath, const std::string& tempPath,
+                    const std::string& contentHash, FsEntry* out, std::string& error);
+
+    /**
+     * 改名/移动（同根内）。
+     * @param overwrite true 时允许覆盖已存在的普通文件（先快照旧内容）
+     */
+    bool Rename(const std::string& rootKey, const std::string& owner,
+                const std::string& fromRelPath, const std::string& toRelPath,
+                bool overwrite, FsEntry* out, std::string& error);
+
+    /**
+     * 删除文件/目录。
+     * @param permanent true = 永久删除（文件先快照版本）；false = 移入回收站
+     */
+    bool Delete(const std::string& rootKey, const std::string& owner,
+                const std::string& relPath, bool permanent, std::string& error);
+
+    /** 列出条目的历史版本。 */
+    bool ListVersions(const std::string& rootKey, const std::string& owner,
+                      const std::string& relPath, std::vector<FsVersion>& out,
+                      std::string& error);
+
     // ---- IFileChangeSink ----
     void OnFileChanged(const std::string& rootKey, const std::string& owner,
                        const std::string& relPath, const std::string& op,
@@ -130,9 +170,31 @@ private:
                       const std::string& oldRelPath, const std::string& source,
                       const std::string& deviceId, std::string& error);
 
+    /** 覆盖/删除前生成版本快照。 */
+    bool SnapshotExisting(const std::string& rootAbs, const FsEntry& entry,
+                          const std::filesystem::path& absPath, const std::string& reason,
+                          std::string& error);
+
+    /** 把已落盘的目标重新索引并记日志（写/提交成功后）。 */
+    bool IndexCommitted(const std::string& rootKey, const std::string& owner,
+                        const std::string& rootAbs, const std::string& relPath,
+                        const std::string& contentHash, bool existed,
+                        FsEntry* out, std::string& error);
+
+    /** 标记某路径及其所有后代为墓碑，并记录日志。 */
+    bool TombstoneSubtree(const std::string& root, const std::string& owner,
+                          const std::string& relPath, const std::string& op,
+                          std::string& error);
+
+    /** 目录改名后同步索引中的后代路径。 */
+    bool MoveSubtree(const std::string& root, const std::string& owner,
+                     const std::string& fromRelPath, const std::string& toRelPath,
+                     std::string& error);
+
     CDatabase  m_db;
     CFsIndex   m_index{m_db};
     CFsJournal m_journal{m_db};
+    CFsVersion m_versions{m_db};
     FsConfig   m_config;
     IRootPolicy* m_policy = nullptr;
 };
