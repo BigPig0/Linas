@@ -23,7 +23,7 @@ import shutil
 import sys
 from pathlib import Path
 
-BUILD = "20261112a"
+BUILD = "20261115a"
 
 BD5_OLD = (
     "bd5(a){var s,r,q,p,o,n,m,l,k,j,i,h,g,f,e,d=null,c=$.bRD\n"
@@ -515,6 +515,57 @@ def debrand(root: Path, main: Path, index_js: Path) -> None:
             replace_all(index_js, old, new, f"index.js 去品牌 {old[:24]!r}", is_re)
 
 
+# ---- 强制被控端编 VP8（防 wasm 软解 H265@1080p 内存暴胀 OOM；control.js 原方案的结构化版本）----
+# control.js 置 window.__rdeskForceVp8=1（默认）；此补丁让 getSupportedDecoding()
+# 宣布 prefer=VP8 且只保留 vp8 解码能力 ⇒ 被控端必然 VP8 编码（?codec= 参数仍可覆盖）。
+FORCE_CODEC_OLD = (
+    'getSupportedDecoding(){let e=this.getOption("codec-preference");'
+    'e=="vp8"?e=n0.VP8:'
+)
+FORCE_CODEC_NEW = (
+    'getSupportedDecoding(){let e=this.getOption("codec-preference");'
+    'if(window.__rdeskForceVp8)e="vp8";'
+    'e=="vp8"?e=n0.VP8:'
+)
+FORCE_CODEC_MARKER = "if(window.__rdeskForceVp8)e="
+
+FORCE_ABILITY_OLD = (
+    "ability_vp9:n||a0(1)?1:0,ability_av1:n||a0(2)?1:0,"
+    "ability_h264:n||a0(3)?1:0,ability_h265:n||a0(4)?1:0"
+)
+FORCE_ABILITY_NEW = (
+    "ability_vp9:window.__rdeskForceVp8?0:n||a0(1)?1:0,"
+    "ability_av1:window.__rdeskForceVp8?0:n||a0(2)?1:0,"
+    "ability_h264:window.__rdeskForceVp8?0:n||a0(3)?1:0,"
+    "ability_h265:window.__rdeskForceVp8?0:n||a0(4)?1:0"
+)
+FORCE_ABILITY_MARKER = "window.__rdeskForceVp8?0:n||a0(1)"
+
+def patch_force_vp8(path: Path) -> bool:
+    ok = True
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if FORCE_CODEC_MARKER not in text:
+        if FORCE_CODEC_OLD in text:
+            path.write_text(text.replace(FORCE_CODEC_OLD, FORCE_CODEC_NEW, 1), encoding="utf-8")
+            print("  [ok]   main.dart.js: 强制 VP8（prefer 注入）")
+        else:
+            print("  [FAIL] main.dart.js: 找不到 getSupportedDecoding 锚点", file=sys.stderr)
+            ok = False
+    else:
+        print("  [skip] main.dart.js: 强制 VP8 已打补丁")
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if FORCE_ABILITY_MARKER not in text:
+        if FORCE_ABILITY_OLD in text:
+            path.write_text(text.replace(FORCE_ABILITY_OLD, FORCE_ABILITY_NEW, 1), encoding="utf-8")
+            print("  [ok]   main.dart.js: 非 VP8 解码能力按需关闭")
+        else:
+            print("  [FAIL] main.dart.js: 找不到 ability 锚点", file=sys.stderr)
+            ok = False
+    else:
+        print("  [skip] main.dart.js: ability 补丁已存在")
+    return ok
+
+
 def patch_engine_page(engine: Path) -> None:
     """引擎页 rdesk.html：标题/白标 app-name/CSP/版本号。"""
     text = engine.read_text(encoding="utf-8", errors="replace")
@@ -572,6 +623,7 @@ def patch_root(root: Path) -> bool:
         ok &= replace_once(index_js, HASH_AB_OLD, HASH_AB_NEW, HASH_AB_NEW)
         ok &= replace_once(index_js, LOGIN_OPT_OLD, LOGIN_OPT_NEW, LOGIN_OPT_NEW)
         ok &= patch_autologin(index_js)
+        ok &= patch_force_vp8(index_js)
     else:
         print("  [FAIL] 缺少 js/dist/index.js", file=sys.stderr)
         ok = False
