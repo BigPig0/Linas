@@ -4070,6 +4070,10 @@ async function openDownloadDialog() {
     '<label><input id="dlPaused" type="checkbox"> 添加后暂停</label>' +
     '<label><input id="dlSequential" type="checkbox"> 顺序下载（BT）</label>' +
     '<label><input id="dlSeed" type="checkbox"> 完成后继续做种</label>' +
+    '<label>分享率上限 <input id="dlSeedRatio" type="number" min="0" step="0.1" ' +
+    'placeholder="留空=全局，0=不限"></label>' +
+    '<label>时间上限 <input id="dlSeedTime" type="number" min="0" ' +
+    'placeholder="分钟，留空=全局，0=不限"></label>' +
     '</div>' +
     '<div class="dl-opts">' +
     '<label>下载限速 <input id="dlDownLimit" type="number" min="0" placeholder="KB/s，0=不限"> KB/s</label>' +
@@ -4106,6 +4110,12 @@ async function openDownloadDialog() {
       downloadLimit: Math.max(0, Number(dlg.querySelector('#dlDownLimit').value || 0)) * 1024,
       uploadLimit: Math.max(0, Number(dlg.querySelector('#dlUpLimit').value || 0)) * 1024
     };
+    const seedRatioText = dlg.querySelector('#dlSeedRatio').value.trim();
+    const seedTimeText = dlg.querySelector('#dlSeedTime').value.trim();
+    if (seedRatioText !== '')
+      payload.seedRatioLimit = Math.max(0, Number(seedRatioText));
+    if (seedTimeText !== '')
+      payload.seedTimeLimit = Math.max(0, Number(seedTimeText)) * 60;
     try {
       if (torrentFile) {
         payload.kind = 'bt';

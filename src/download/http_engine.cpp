@@ -94,7 +94,7 @@ void CHttpEngine::Shutdown() {
 }
 
 bool CHttpEngine::Start(int64_t id, const std::string& url, const std::string& partPath,
-                        std::string& error) {
+                        uint64_t bytesPerSec, std::string& error) {
     error.clear();
     if(!m_client) {
         error = "HTTP 引擎未初始化";
@@ -126,8 +126,8 @@ bool CHttpEngine::Start(int64_t id, const std::string& url, const std::string& p
     m_transfers[id] = transfer;
 
     const bool ok = m_client->Request(url, std::any{id},
-        [this, transfer](uvNetPlus::Http::CHttpRequest& req, const std::any&,
-                         std::string_view err) {
+        [this, transfer, bytesPerSec](uvNetPlus::Http::CHttpRequest& req,
+                                      const std::any&, std::string_view err) {
             if(transfer->done)
                 return;
             if(!err.empty()) {
@@ -137,6 +137,7 @@ bool CHttpEngine::Start(int64_t id, const std::string& url, const std::string& p
             transfer->request = &req;
             req.method = uvNetPlus::Http::METHOD::GET;
             req.keepAlive = true;
+            req.SetReceiveRate(bytesPerSec);
             if(transfer->resumeFrom > 0) {
                 req.SetHeader("Range",
                               "bytes=" + std::to_string(transfer->resumeFrom) + "-");
@@ -245,6 +246,14 @@ void CHttpEngine::Stop(int64_t id) {
     m_transfers.erase(it);
     if(request != nullptr)
         request->Abort();
+}
+
+void CHttpEngine::SetLimit(int64_t id, uint64_t bytesPerSec) {
+    auto it = m_transfers.find(id);
+    if(it == m_transfers.end())
+        return;
+    if(it->second->request != nullptr)
+        it->second->request->SetReceiveRate(bytesPerSec);
 }
 
 bool CHttpEngine::Active(int64_t id) const {
