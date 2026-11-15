@@ -111,6 +111,8 @@ def wait_port(port, timeout=20):
 
 class FileHandler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    flaky_hits = 0
+    flaky_lock = threading.Lock()
 
     def _send_headers(self, status, length, extra=None):
         self.send_response(status)
@@ -132,7 +134,15 @@ class FileHandler(http.server.BaseHTTPRequestHandler):
         if path == "/missing":
             self._send_headers(404, 0)
             return
-        if path not in ("/file.bin", "/slow.bin"):
+        if path == "/flaky":
+            # 首次 500（用于验证失败重试），之后正常提供 file.bin
+            with FileHandler.flaky_lock:
+                FileHandler.flaky_hits += 1
+                first = FileHandler.flaky_hits == 1
+            if first:
+                self._send_headers(500, 0)
+                return
+        if path not in ("/file.bin", "/slow.bin", "/flaky"):
             self._send_headers(404, 0)
             return
 
@@ -164,6 +174,33 @@ class FileHandler(http.server.BaseHTTPRequestHandler):
                     time.sleep(0.15)
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+    def log_message(self, *args):                        # noqa: D401
+        pass
+
+
+class WebhookHandler(http.server.BaseHTTPRequestHandler):
+    """捕获 [Notify] webhook 推送，用于断言完成/失败通知。"""
+
+    protocol_version = "HTTP/1.1"
+    events = []
+    lock = threading.Lock()
+
+    def do_POST(self):                                   # noqa: N802
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        raw = self.rfile.read(length) if length else b""
+        try:
+            payload = json.loads(raw.decode("utf-8", "replace"))
+        except ValueError:
+            payload = {"raw": raw.decode("utf-8", "replace")}
+        with WebhookHandler.lock:
+            WebhookHandler.events.append(payload)
+        body = b"ok"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def log_message(self, *args):                        # noqa: D401
         pass
@@ -239,6 +276,11 @@ def main():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     check(wait_port(file_port), "假 HTTP 文件服务器已监听")
 
+    webhook = http.server.ThreadingHTTPServer(("127.0.0.1", 0), WebhookHandler)
+    webhook.daemon_threads = True
+    threading.Thread(target=webhook.serve_forever, daemon=True).start()
+    webhook_url = "http://127.0.0.1:%d/hook" % webhook.server_address[1]
+
     work = tempfile.mkdtemp(prefix="linas_download_")
     files_root = os.path.join(work, "files")
     os.makedirs(files_root, exist_ok=True)
@@ -268,6 +310,8 @@ def main():
     conf = patch_section_setting(conf, "Download", "listenPortMax", str(bt_port))
     conf = patch_section_setting(conf, "Download", "dataDir",
                                  os.path.join(work, "downloads"))
+    conf = patch_section_setting(conf, "Notify", "webhook", webhook_url)
+    conf = patch_section_setting(conf, "Notify", "silenceSec", "0")
     conf = patch_web_listen(conf, web_port)
     if args.www:
         conf = conf.replace("staticDir=./www", "staticDir=" + os.path.abspath(args.www))
@@ -299,6 +343,16 @@ def main():
                     return last
             time.sleep(0.2)
         print("    最后状态: %s" % json.dumps(last, ensure_ascii=False))
+        return None
+
+    def wait_webhook(keyword, timeout=20):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            with WebhookHandler.lock:
+                for event in WebhookHandler.events:
+                    if keyword in (event.get("title") or ""):
+                        return event
+            time.sleep(0.2)
         return None
 
     def wait_bytes(task_id, minimum, timeout=20):
@@ -362,6 +416,30 @@ def main():
         except Exception as exc:          # 缺少 sqlite3 模块不应阻塞主流程
             check(False, "下载结果已写入文件索引（%s）" % exc)
 
+        # ---- 完成通知（[Notify] webhook） ----
+        event = wait_webhook("完成", timeout=15)
+        check(event is not None, "完成通知已发送")
+        check(event is not None and (event.get("level") == "info")
+              and ("file.bin" in (event.get("title") or ""))
+              and ("incoming" in (event.get("body") or "")),
+              "完成通知内容正确")
+
+        # ---- 302 重定向 ----
+        code, body = api_http("POST", base + "/api/downloads", token=token, data={
+            "kind": "http", "source": source_base + "/redirect",
+            "dest": {"root": "@public", "path": "redirect"},
+        })
+        check(code == 201, "创建重定向任务")
+        redirect_id = json.loads(body)["id"] if code == 201 else 0
+        task = wait_task(redirect_id, {"done", "failed"})
+        check(task is not None and task.get("status") == "done", "重定向后下载完成")
+        redirect_path = (task or {}).get("finalPath", "")
+        if redirect_path and os.path.exists(redirect_path):
+            digest = hashlib.sha256(open(redirect_path, "rb").read()).hexdigest()
+            check(digest == PAYLOAD_SHA, "重定向下载内容一致")
+        else:
+            check(False, "重定向下载文件存在")
+
         # ---- 单任务下载限速（uvnetplus 客户端令牌桶）----
         started = time.time()
         code, body = api_http("POST", base + "/api/downloads", token=token, data={
@@ -385,6 +463,54 @@ def main():
             "options": {"seedRatioLimit": -1},
         })
         check(code == 400, "负做种上限被拒绝")
+
+        # ---- 单任务限速 API：回显 + 运行时调整 ----
+        code, body = api_http("POST", base + "/api/downloads", token=token, data={
+            "kind": "http", "source": source_base + "/slow.bin",
+            "dest": {"root": "@public", "path": "limits"},
+            "options": {"downloadLimit": 128 * 1024, "uploadLimit": 32 * 1024},
+        })
+        check(code == 201, "创建限速调整任务")
+        limit_id = json.loads(body)["id"] if code == 201 else 0
+        code, body = api_http("GET", base + "/api/downloads/%d" % limit_id, token=token)
+        detail = json.loads(body) if code == 200 else {}
+        check(code == 200 and detail.get("downloadLimit") == 128 * 1024
+              and detail.get("uploadLimit") == 32 * 1024, "任务详情回显限速")
+        code, _ = api_http("POST", base + "/api/downloads/%d/limits" % limit_id,
+                           token=token, data={"downloadLimit": 0, "uploadLimit": 0})
+        check(code == 200, "运行时调整限速")
+        code, body = api_http("GET", base + "/api/downloads/%d" % limit_id, token=token)
+        detail = json.loads(body) if code == 200 else {}
+        check(detail.get("downloadLimit") == 0 and detail.get("uploadLimit") == 0,
+              "限速调整已持久化")
+        code, _ = api_http("POST", base + "/api/downloads/%d/cancel" % limit_id,
+                           token=token, data={})
+        check(code == 200, "取消限速调整任务")
+
+        # ---- 失败重试（/flaky 首次 500，重试后成功） ----
+        code, body = api_http("POST", base + "/api/downloads", token=token, data={
+            "kind": "http", "source": source_base + "/flaky",
+            "dest": {"root": "@public", "path": "retry"},
+        })
+        check(code == 201, "创建可重试任务")
+        retry_id = json.loads(body)["id"] if code == 201 else 0
+        task = wait_task(retry_id, {"failed", "done"})
+        check(task is not None and task.get("status") == "failed", "首次下载失败")
+        check(bool((task or {}).get("error")), "失败任务带错误信息")
+        code, _ = api_http("POST", base + "/api/downloads/%d/retry" % retry_id,
+                           token=token, data={})
+        check(code == 200, "失败任务重试")
+        task = wait_task(retry_id, {"done", "failed"})
+        check(task is not None and task.get("status") == "done", "重试后下载完成")
+        retry_path = (task or {}).get("finalPath", "")
+        if retry_path and os.path.exists(retry_path):
+            digest = hashlib.sha256(open(retry_path, "rb").read()).hexdigest()
+            check(digest == PAYLOAD_SHA, "重试后内容一致")
+        else:
+            check(False, "重试后结果文件存在")
+        code, _ = api_http("POST", base + "/api/downloads/%d/retry" % retry_id,
+                           token=token, data={})
+        check(code == 409, "非失败任务重试被拒绝（409）")
         code, body = api_http("GET",
                               base + "/api/files?share=@files&path=incoming",
                               token=token)
@@ -641,6 +767,29 @@ def main():
         else:
             print("  [skip] 未找到 linas-bt-seed，跳过 BT 传输用例", flush=True)
 
+        # ---- 用户配额：超限的离线下载失败并给出原因 ----
+        code, _ = api_http("POST", base + "/api/users", token=token, data={
+            "username": "dlquota", "password": "Download12345", "role": "user"})
+        check(code == 201, "创建配额测试用户")
+        code, _ = api_http("POST", base + "/api/users/quota", token=token, data={
+            "username": "dlquota", "quota": 1024})
+        check(code == 200, "设置配额测试用户配额")
+        code, body = api_http("POST", base + "/api/login",
+                              {"username": "dlquota", "password": "Download12345"})
+        quota_token = json.loads(body).get("token", "") if code == 200 else ""
+        check(bool(quota_token), "配额测试用户登录")
+        code, body = api_http("POST", base + "/api/downloads", token=quota_token, data={
+            "kind": "http", "source": source_base + "/file.bin",
+            "dest": {"root": "@private", "path": ""},
+        })
+        quota_id = json.loads(body).get("id", 0) if code == 201 else 0
+        task = wait_task(quota_id, {"failed", "done"}) if quota_id else None
+        check(task is not None and task.get("status") == "failed", "超配额下载置 failed")
+        check("配额" in ((task or {}).get("error") or ""), "超配额失败原因明确")
+        if quota_id:
+            api_http("DELETE", base + "/api/downloads/%d" % quota_id, token=token)
+        api_http("DELETE", base + "/api/users?name=dlquota", token=token)
+
         # ---- 404 直链 → failed（不影响服务） ----
         code, body = api_http("POST", base + "/api/downloads", token=token, data={
             "kind": "http", "source": source_base + "/missing",
@@ -650,6 +799,18 @@ def main():
         task = wait_task(missing_id, {"failed", "done"})
         check(task is not None and task.get("status") == "failed", "404 直链任务置 failed")
         check(bool((task or {}).get("error")), "失败任务带错误信息")
+        event = wait_webhook("missing", timeout=15)
+        check(event is not None, "失败通知已发送")
+        check(event is not None and (event.get("level") == "warn")
+              and ("HTTP 404" in (event.get("body") or "")),
+              "失败通知内容正确")
+
+        # ---- 删除失败任务 + 暂存根目录回收 ----
+        code, _ = api_http("DELETE", base + "/api/downloads/%d" % missing_id,
+                           token=token)
+        check(code == 200, "删除失败任务")
+        check(not os.path.exists(os.path.join(files_root, ".linas-downloads")),
+              "空暂存根目录已回收")
 
         return 0 if not failures else 1
     finally:
@@ -667,6 +828,7 @@ def main():
         if tracker is not None:
             tracker.shutdown()
         log.close()
+        webhook.shutdown()
         server.shutdown()
         if failures:
             print("\n---- web.log (tail) ----")
