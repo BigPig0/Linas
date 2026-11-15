@@ -341,6 +341,92 @@ TEST_CASE(Download_Store_Crud) {
     RemoveDb(file);
 }
 
+TEST_CASE(Download_Store_ListFiltered) {
+    const std::string file = "/tmp/linas_test_download_list.db";
+    CDatabase db;
+    CHECK(OpenTestDb(db, file));
+    CDownloadStore store(db);
+    std::string error;
+    CHECK(store.EnsureSchema(error));
+
+    // 三个任务：名称/大小/状态各不相同，便于校验排序与筛选
+    // 注意：CHECK 内部有 return;，不能放在有返回值的 lambda 里
+    auto insert = [&](const std::string& name, int64_t total,
+                      DownloadStatus status) -> int64_t {
+        DownloadTask task;
+        task.owner = "wll";
+        task.kind = "http";
+        task.source = "http://127.0.0.1:9/" + name;
+        task.destRoot = "@public";
+        task.name = name;
+        task.totalBytes = total;
+        task.status = DownloadStatus::Queued;
+        const int64_t id = store.Insert(task, error);
+        if(id <= 0)
+            return 0;
+        if(status == DownloadStatus::Done) {
+            store.UpdateStatus(id, DownloadStatus::Downloading, error);
+            store.UpdateStatus(id, DownloadStatus::Moving, error);
+            store.UpdateStatus(id, DownloadStatus::Done, error);
+        } else if(status != DownloadStatus::Queued) {
+            store.UpdateStatus(id, status, error);
+        }
+        return id;
+    };
+    const int64_t a = insert("a.bin", 300, DownloadStatus::Queued);
+    const int64_t b = insert("b.bin", 100, DownloadStatus::Done);
+    const int64_t c = insert("c.bin", 200, DownloadStatus::Failed);
+    CHECK(a > 0 && b > 0 && c > 0);
+
+    std::vector<DownloadTask> list;
+    int total = -1;
+    // 默认：id desc
+    CHECK(store.ListFiltered("wll", "", "id", "desc", 10, 0, list, &total));
+    CHECK_EQ(total, 3);
+    CHECK_EQ(list.size(), static_cast<size_t>(3));
+    CHECK_EQ(list[0].id, c);
+    CHECK_EQ(list[2].id, a);
+
+    // name asc
+    CHECK(store.ListFiltered("wll", "", "name", "asc", 10, 0, list, &total));
+    CHECK_EQ(list[0].name, std::string("a.bin"));
+    CHECK_EQ(list[2].name, std::string("c.bin"));
+
+    // size desc
+    CHECK(store.ListFiltered("wll", "", "size", "desc", 10, 0, list, &total));
+    CHECK_EQ(list[0].id, a);
+    CHECK_EQ(list[2].id, b);
+
+    // 分页：limit=2 offset=0/2，total 忽略分页
+    CHECK(store.ListFiltered("wll", "", "id", "asc", 2, 0, list, &total));
+    CHECK_EQ(total, 3);
+    CHECK_EQ(list.size(), static_cast<size_t>(2));
+    CHECK_EQ(list[0].id, a);
+    CHECK_EQ(list[1].id, b);
+    CHECK(store.ListFiltered("wll", "", "id", "asc", 2, 2, list, &total));
+    CHECK_EQ(total, 3);
+    CHECK_EQ(list.size(), static_cast<size_t>(1));
+    CHECK_EQ(list[0].id, c);
+
+    // 状态筛选
+    CHECK(store.ListFiltered("wll", "done", "id", "desc", 10, 0, list, &total));
+    CHECK_EQ(total, 1);
+    CHECK_EQ(list[0].id, b);
+
+    // 非法排序字段回退 id；非法 order 回退 desc
+    CHECK(store.ListFiltered("wll", "", "name; DROP TABLE", "sideways", 10, 0, list,
+                             &total));
+    CHECK_EQ(total, 3);
+    CHECK_EQ(list[0].id, c);
+
+    // limit 上限 500
+    CHECK(store.ListFiltered("wll", "", "id", "desc", 100000, 0, list, &total));
+    CHECK_EQ(list.size(), static_cast<size_t>(3));
+
+    db.Close();
+    RemoveDb(file);
+}
+
 /*==================== 创建任务校验 ====================*/
 
 TEST_CASE(Download_CreateTask_Validation) {

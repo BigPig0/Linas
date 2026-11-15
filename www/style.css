@@ -1334,6 +1334,12 @@ table.mount-files a.btn:hover { border-color: var(--accent); }
 .dl-peers { font-size: 12px; border-collapse: collapse; }
 .dl-peers td { padding: 2px 8px 2px 0; }
 .dl-detail-row > td { background: color-mix(in srgb, var(--card) 88%, var(--line)); }
+.dl-filterbar { align-items: center; gap: 8px; }
+.dl-filterbar label { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
+.dl-filterbar select { width: auto; }
+.dl-spacer { flex: 1 1 auto; }
+.dl-pager { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 10px 0 2px; }
+.dl-pager button[disabled] { opacity: .45; cursor: default; }
 
 /* 文件详情弹窗（收藏/最近/活动） */
 .info-body { max-height: 60vh; overflow: auto; }

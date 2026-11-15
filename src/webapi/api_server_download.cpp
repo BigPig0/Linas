@@ -224,6 +224,17 @@ int StatusForCreate(CDownloadManager::CreateResult result) {
     return 500;
 }
 
+/** 查询串里的分页参数（非法/越界时回退）。 */
+int ParsePageSize(const std::string& text, int fallback, int maxValue = 500) {
+    if(text.empty())
+        return fallback;
+    char* end = nullptr;
+    const long value = std::strtol(text.c_str(), &end, 10);
+    if(end == text.c_str() || value < 0)
+        return fallback;
+    return static_cast<int>(std::min<long>(value, maxValue));
+}
+
 int StatusForAction(CDownloadManager::TaskAction action) {
     switch(action) {
         case CDownloadManager::TaskAction::Ok:          return 200;
@@ -287,10 +298,15 @@ void CApiServer::HandleDownloads(uvNetPlus::Http::CHttpMsg& msg, const std::stri
     if(path == "/api/downloads" && msg.method == METHOD::GET) {
         const std::string scope = QueryValue(query, "scope");
         const bool all = (scope == "all");
+        const std::string sort = QueryValue(query, "sort");
+        const std::string order = QueryValue(query, "order");
+        const int limit = ParsePageSize(QueryValue(query, "limit"), 500);
+        const int offset = ParsePageSize(QueryValue(query, "offset"), 0, 1000000);
         std::vector<DownloadTask> tasks;
         std::string error;
+        int total = 0;
         if(!manager->ListTasks(user, all, UrlDecode(QueryValue(query, "status")), tasks,
-                               error)) {
+                               error, sort, order, limit, offset, &total)) {
             const bool forbidden = (all && !admin);
             SendError(response, forbidden ? 403 : 400, error.c_str());
             return;
@@ -307,6 +323,9 @@ void CApiServer::HandleDownloads(uvNetPlus::Http::CHttpMsg& msg, const std::stri
             cJSON_AddItemToArray(arr, TaskToJson(task, admin, false));
         }
         cJSON_AddNumberToObject(root, "active", active);
+        cJSON_AddNumberToObject(root, "total", total);
+        cJSON_AddNumberToObject(root, "limit", limit);
+        cJSON_AddNumberToObject(root, "offset", offset);
         cJSON_AddItemToObject(root, "tasks", arr);
         SendJson(response, root);
         cJSON_Delete(root);
@@ -345,6 +364,30 @@ void CApiServer::HandleDownloads(uvNetPlus::Http::CHttpMsg& msg, const std::stri
         cJSON_AddStringToObject(root, "status",
                                 request.paused ? "paused" : "queued");
         SendJson(response, root, 201);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/downloads/batch" && msg.method == METHOD::POST) {
+        if(!writable) {
+            SendError(response, 403, "只读令牌不能操作下载任务");
+            return;
+        }
+        const std::string action = JsonString(msg.content, "action");
+        const std::string status = JsonString(msg.content, "status");
+        const bool deleteData = JsonBool(msg.content, "deleteData");
+        int affected = 0;
+        std::string error;
+        const auto result = manager->BatchAction(user, action, status, deleteData,
+                                                 affected, error);
+        if(result != CDownloadManager::TaskAction::Ok) {
+            SendError(response, StatusForAction(result), error.c_str());
+            return;
+        }
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddStringToObject(root, "action", action.c_str());
+        cJSON_AddNumberToObject(root, "affected", affected);
+        SendJson(response, root);
         cJSON_Delete(root);
         return;
     }

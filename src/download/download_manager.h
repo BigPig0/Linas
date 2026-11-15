@@ -17,6 +17,7 @@ namespace linas {
 
 class CApplication;
 class CAuthManager;
+class CMediaLibrary;
 class CDownloadStore;
 class CHttpEngine;
 class CShareManager;
@@ -63,12 +64,17 @@ public:
     std::vector<DownloadRoot> Roots(const User& user) const;
 
     /**
-     * 任务列表。
+     * 任务列表（排序/分页）。
      * @param all 仅管理员有效：true = 全部用户，false = 仅自己
      * @param status 空 = 全部状态
+     * @param sort id|name|status|progress|size|created|updated|rate
+     * @param order asc|desc
+     * @param total 非空时回填过滤后的总数
      */
     bool ListTasks(const User& user, bool all, const std::string& status,
-                   std::vector<DownloadTask>& out, std::string& error) const;
+                   std::vector<DownloadTask>& out, std::string& error,
+                   const std::string& sort = "id", const std::string& order = "desc",
+                   int limit = 500, int offset = 0, int* total = nullptr) const;
 
     enum class TaskAccess { Ok, NotFound, Denied, Error };
     TaskAccess GetTask(const User& user, int64_t id, DownloadTask& out,
@@ -115,6 +121,17 @@ public:
     TaskAction RemoveTask(const User& user, int64_t id, bool deleteData,
                           std::string& error);
 
+    /**
+     * 批量操作（仅当前用户自己的任务）：
+     *   pause  = 暂停全部活动任务（queued/downloading/fetching_metadata）
+     *   resume = 继续全部可继续任务（paused / failed）
+     *   clear  = 删除指定终态任务（status 仅 done/cancelled/failed）
+     * @param affected 实际处理的条数
+     */
+    TaskAction BatchAction(const User& user, const std::string& action,
+                           const std::string& status, bool deleteData, int& affected,
+                           std::string& error);
+
     /** 单任务限速（字节/秒，0 = 回落到全局限速；BT/HTTP 均即时生效）。 */
     TaskAction SetTaskLimits(const User& user, int64_t id, int64_t downloadLimit,
                              int64_t uploadLimit, std::string& error);
@@ -160,6 +177,7 @@ private:
         bool                     defaultSequential = false;
         int64_t                  maxTorrentBytes = 10 * 1024 * 1024;
         bool                     notify = true;   // 完成/失败时经 [Notify] 通道通知
+        bool                     autoIndexMedia = true;  // 落点在媒体根下时立即入库
     };
 
     /** 运行中任务的进度快照（仅事件循环线程访问）。 */
@@ -219,6 +237,8 @@ private:
                        std::string& error) const;
     /** 落位后把最终路径加入文件索引（fs 模块未加载时静默跳过）。 */
     void IndexImported(const DownloadTask& task, const std::filesystem::path& final);
+    /** 落点在媒体库根下时立即索引/刮削（media 模块未加载时静默跳过）。 */
+    void IndexMedia(const DownloadTask& task, const std::filesystem::path& final);
 
     /** 重启恢复：活动任务回到队列或直接续传；moving 重新落位。 */
     void Recover();
@@ -231,6 +251,7 @@ private:
     CAuthManager*                m_auth = nullptr;
     CStorageManager*             m_storage = nullptr;
     CShareManager*               m_shares = nullptr;
+    CMediaLibrary*               m_media = nullptr;
     CDatabase                    m_db;
     std::unique_ptr<CDownloadStore> m_store;
     std::unique_ptr<CHttpEngine> m_http;

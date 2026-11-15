@@ -199,6 +199,10 @@ maxTorrentBytes=10485760
 
 ; 完成/失败时经 [Notify] 通道（webhook/邮件）发送通知；未配置通道时自动忽略
 notify=true
+
+; 落点在媒体库根下时，完成后立即索引/刮削（安全空操作：非媒体文件、
+; 非媒体根目录会被 CMediaLibrary::IndexFile 内部忽略）
+autoIndexMedia=true
 ```
 
 约定：
@@ -399,7 +403,7 @@ bool ResolveRoot(const User& user, const std::string& key,
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
 | GET | `/api/downloads/roots` | 登录 | 可写目标位置 + 剩余空间 `{roots:[{key,label,freeBytes,writable}]}` |
-| GET | `/api/downloads?scope=mine\|all&status=` | 登录 | 任务列表；`scope=all` 仅管理员有效 |
+| GET | `/api/downloads?scope=mine\|all&status=&sort=&order=&limit=&offset=` | 登录 | 任务列表；`scope=all` 仅管理员有效；返回 `{tasks,total,limit,offset,active}` |
 | GET | `/api/downloads/<id>` | 登录（owner/管理员） | 详情：任务 + `files[]` + `trackers[]` + `peers[]` |
 | POST | `/api/downloads` | 登录 | 新建任务（见 8.3） |
 | POST | `/api/downloads/<id>/pause` | owner/管理员 | 暂停（BT：保留进度；HTTP：中止连接保留 `.part`） |
@@ -409,6 +413,7 @@ bool ResolveRoot(const User& user, const std::string& key,
 | DELETE | `/api/downloads/<id>?deleteData=1` | owner/管理员 | 删除任务；`deleteData=1` 同时删已完成数据 |
 | POST | `/api/downloads/<id>/files` | owner/管理员 | 选择文件 `{selected:[0,2,3]}`（BT；运行中亦可） |
 | POST | `/api/downloads/<id>/limits` | owner/管理员 | 单任务限速 `{downloadLimit,uploadLimit}`（字节/秒） |
+| POST | `/api/downloads/batch` | 登录（非只读） | 批量操作 `{action:pause\|resume\|clear,status?,deleteData?}`，仅作用于自己的任务，返回 `{action,affected}` |
 | GET | `/api/downloads/session` | 管理员 | 全局会话状态：版本、端口、DHT/PEX/LSD、全局限速、连接数 |
 | POST | `/api/downloads/session` | 管理员 | 修改全局限速 / 备用限速 / DHT 开关（端口需重启） |
 | POST | `/api/downloads/session/port-test` | 管理员 | 端口连通性测试（libtorrent `listen_port` + NAT 状态） |
@@ -428,7 +433,16 @@ bool ResolveRoot(const User& user, const std::string& key,
 ```
 
 - 每秒最多一条 `download.task`（批量数组，仅含活动任务）。
-- 弹窗打开时用 `GET /api/downloads` 兜底轮询（2 秒），关闭即停。
+- 弹窗打开时用 `GET /api/downloads` 兜底轮询（3 秒），关闭即停。
+
+### 8.2.1 列表参数
+
+- `sort`：`id|name|status|progress|size|created|updated|rate`，白名单外的值回退 `id`
+  （排序字段不拼接用户输入）。
+- `order`：`asc` / `desc`（其它值按 `desc`）。
+- `limit`：默认 500，最大 500；`offset`：默认 0，最大 1000000。
+- `total`：过滤后总数（忽略分页），供前端翻页；前端每页 20 条。
+- 排序统一追加 `, id DESC` 作为稳定次序，避免翻页时同值行漂移。
 
 ### 8.3 创建任务
 
@@ -484,6 +498,14 @@ POST /api/downloads
   被 libtorrent 校验复用）。重试后进入 `queued`，占用并发槽位。
 - **失败现场**：失败时不清理暂存目录/`.torrent`/resume，便于重试与排查；
   用户取消或删除任务时才清理。
+- **批量操作**（`POST /api/downloads/batch`）：
+  - `pause`：暂停自己的活动任务（`queued/downloading/fetching_metadata`）；
+  - `resume`：继续自己的可继续任务（`paused/failed`，等价逐条 resume/重试）；
+  - `clear`：删除终态任务记录；`status` 为空 = 全部终态
+    （`done/cancelled/failed`），指定时只能是这三种之一（否则 409）；
+    `deleteData=true` 时同时删除已完成数据（沿用单任务删除的根内校验）。
+  - 单次最多处理 500 条自己的任务；只读令牌返回 403。
+  - 返回 `affected` 为实际处理条数（状态不匹配或已被并发修改的任务不计数）。
 
 ---
 
@@ -519,13 +541,19 @@ BT 拿到元数据后（`name` 与文件列表可用），任务行出现「选�
 
 ### 9.3 任务列表
 
-表格列：名称、大小、进度、下行、上行、ETA、分享率、状态、操作。
+表格列：任务（名称 + 目标位置）、状态、进度（进度条 + 字节/速率/剩余）、操作。
 
-- 操作：暂停 / 继续 / 取消 / 删除（确认框，可选“同时删除已下载文件”）/ 选择文件 / 打开所在目录。
-- 「打开所在目录」：切到文件页，`share=dest_root`、`path=dest_path`，并高亮任务名。
-- 状态本地化：排队中 / 获取元数据 / 下载中 / 已暂停 / 整理中 / 已完成 / 失败 / 已取消。
-- 排序与筛选：全部 / 下载中 / 已完成 / 已暂停 / 失败。
-- 移动端：表格转卡片，保留进度条与暂停/继续。
+- 操作：暂停 / 继续 / 重试（仅失败）/ 取消 / 删除 / 删数据（有落点时）。
+- 状态本地化：排队中 / 解析元数据 / 下载中 / 已暂停 / 落位中 / 已完成 / 失败 / 已取消。
+- 筛选与排序：状态下拉（全部 + 各状态）、排序字段下拉
+  （创建时间/更新时间/名称/状态/进度/大小/速率）、升降序切换；
+  变更后重置到第一页并请求服务端排序（`sort/order/limit/offset`）。
+- 分页：底部「上一页 / 第 N/M 页 · 共 X 条 / 下一页」，每页 20 条；
+  自动刷新时若当前页越界（任务被清理）自动回退到最后一页。
+- 批量：工具栏「暂停全部 / 继续全部 / 清空已结束」，仅作用于自己的任务；
+  「清空已结束」有确认框，仅删记录、保留网盘数据。
+- 详情展开时暂停自动刷新，避免覆盖正在编辑的限速/文件选择。
+- 移动端：表格转卡片，保留进度条与暂停/继续（既有样式沿用）。
 
 ### 9.4 进度渲染
 
@@ -750,10 +778,18 @@ BT 用例在 CI 默认**跳过**（无外网/不稳定），用本地做种器
     任务详情回显单任务限速，运行中可改（Web 详情 → 保存限速）。
 11. 失败任务可一键重试（`POST /api/downloads/<id>/retry`）；非失败返回 409。
 12. 删除/取消任务时清理 `.linas-downloads` 空目录；暂存根不再残留。
+13. P2.2：完成后按 `[Download] autoIndexMedia` 调用
+    `CMediaLibrary::IndexFile` 立即入库（非媒体文件/非媒体根为安全空操作，
+    收件箱归档逻辑复用媒体库）；`linas_download` 因此链接 `linas_media`。
+14. P2.2：任务列表服务端排序/分页（白名单列 + `total`）、批量
+    pause/resume/clear，Web 工具栏提供状态筛选、排序、翻页与批量按钮。
 
 已知待办：
 
 - HTTP/2 流式下载限速（当前限速仅 HTTP/1.x；离线下载默认走 1.1）。
 - 每用户独立 libtorrent session（当前全局单 session）。
+- 单任务代理：uvnetplus 代理是 `CHttpClient` 客户端级配置，暂无按请求设置，
+  因此「每任务代理」需先扩展 uvnetplus；`proxy=auto` 仍为全局。
+- 自定义 User-Agent / Referer、可选 SHA-256 完整性校验（P2.2 待做）。
 - RSS 订阅/自动下载规则（设计为后续迭代）。
 - 限速精度依赖 1 秒令牌桶；极端小值（<16KB/s）下会有可见抖动。

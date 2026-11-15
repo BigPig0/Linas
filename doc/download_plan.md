@@ -17,7 +17,8 @@
 - Web：文件页入口、创建弹窗（含限速/做种上限）、任务列表/详情（Tracker/Peer/文件选择）、
   BT 全局设置、WebSocket `download.task` 实时进度。
 
-剩余工作见下表。工作量按单人估算，仅用于排序。
+P2.2 已完成 #1–#3（自动入库、列表增强、批量操作），#4–#7 见下表。
+工作量按单人估算，仅用于排序。
 
 ## 1. P2.1 v1 收尾（本会话完成）
 
@@ -46,16 +47,28 @@
 ## 2. P2.2 体验与可靠性（后续迭代）
 
 > P2.1 六项已全部落地：单测 224/224，下载 e2e 90/90。
+> P2.2 #1–#3 已落地：单测 225/225、下载 e2e 112/112、全量 smoke 630 通过
+> （仅宿主机 `linas-web` 占用端口导致的已知失败 `linas-web HTTPS 监听`）。
 
-| # | 任务 | 说明 | 估算 |
-|---|---|---|---|
-| 1 | 完成后自动刮削 | 落点在媒体库根下时触发媒体扫描/刮削 | 1d |
-| 2 | 任务列表增强 | 排序/筛选/分页、历史任务保留与清理策略 | 1–1.5d |
-| 3 | 批量操作 | 暂停全部 / 继续全部 / 清空已完成 | 1d |
-| 4 | HTTP 高级选项 | 代理、User-Agent / Referer（部分站点需要） | 1.5–2d |
-| 5 | 完整性校验 | 可选 SHA-256 并与来源声明比对，失败标记 | 1d |
-| 6 | HTTP/2 下载限速 | 当前仅 HTTP/1.x 生效（H2 需窗口控制） | 1d |
-| 7 | 每用户独立 BT session | v1 明确不做；多用户隔离更强、资源开销更大 | 3–5d |
+| # | 任务 | 说明 | 估算 | 状态 |
+|---|---|---|---|---|
+| 1 | 完成后自动入库 | 落点在媒体库根下时立即索引/刮削（`[Download] autoIndexMedia`，复用 `CMediaLibrary::IndexFile`，非媒体根为空操作） | 1d | 已完成 |
+| 2 | 任务列表增强 | 服务端排序（白名单列）/状态筛选/分页 + `total`；Web 下拉与翻页；自动刷新越界回退 | 1–1.5d | 已完成 |
+| 3 | 批量操作 | 暂停全部 / 继续全部 / 清空已结束（`POST /api/downloads/batch`，仅本人任务，单次 ≤500 条） | 1d | 已完成 |
+| 4 | HTTP 高级选项 | User-Agent / Referer 可按任务设置；每任务代理需先扩展 uvnetplus（当前代理为客户端级） | 1.5–2d | 未开始 |
+| 5 | 完整性校验 | 可选 SHA-256 并与来源声明比对，失败标记 | 1d | 未开始 |
+| 6 | HTTP/2 下载限速 | 当前仅 HTTP/1.x 生效（H2 需窗口控制）；离线下载默认走 1.1，暂不影响使用 | 1d | 暂缓 |
+| 7 | 每用户独立 BT session | v1 明确不做；多用户隔离更强、资源开销更大 | 3–5d | 不做（v1） |
+
+### 2.1 本轮落点（P2.2 #1–#3）
+
+- 自动入库：`CDownloadManager::IndexMedia` 在两条落位路径后调用；
+  `CMediaLibrary::IndexFile` 自带「非媒体扩展名 / 不在媒体根 / 扫描器忙」保护，
+  对普通下载目标是安全空操作。e2e 用真实 1×1 PNG + `media` 表断言。
+- 列表：`CDownloadStore::ListFiltered`（排序字段白名单、`total` 计数、
+  `limit ≤ 500`、`offset` 上限 1e6），旧 `List` 委托给它保持兼容。
+- 批量：`CDownloadManager::BatchAction`；`clear` 的 `status` 为空 = 全部终态，
+  指定时仅允许 `done/cancelled/failed`；只读令牌 403。
 
 ## 3. 明确不做 / 远期（保持设计 §1.2）
 
@@ -69,8 +82,11 @@
 
 - `GET /api/downloads/roots`：目标位置下拉（含剩余空间）。
 - `GET /api/downloads/<id>`：进度、限速、文件清单、Tracker、Peer、`finalPath`。
-- `POST /api/downloads/<id>/retry`：失败重试（本次新增）。
-- `POST /api/downloads/<id>/limits`：单任务限速（本次补 Web 入口）。
+- `POST /api/downloads/<id>/retry`：失败重试。
+- `POST /api/downloads/<id>/limits`：单任务限速。
+- `GET /api/downloads?...&sort=&order=&limit=&offset=`：服务端排序/分页，
+  返回 `{tasks,total,limit,offset}`（客户端可直接做虚拟列表）。
+- `POST /api/downloads/batch`：批量 pause/resume/clear（客户端「全部暂停」等入口）。
 - `download.done` / `download.error`：通知中心与「打开所在文件夹」。
 
 ## 5. 验证方式
@@ -100,3 +116,6 @@ python3 tests/e2e/smoke.py \
 | 2026-11-15 | P2.1-4 清理完整性 | 见 git log |
 | 2026-11-15 | P2.1-5 测试补齐 | 见 git log |
 | 2026-11-15 | P2.1-6 文档与事件契约 | 见 git log |
+| 2026-11-15 | P2.2-1 完成后自动入库（媒体） | 见 git log |
+| 2026-11-15 | P2.2-2 任务列表排序/筛选/分页 + Web 翻页 | 见 git log |
+| 2026-11-15 | P2.2-3 批量暂停/继续/清空 + 测试与文档 | 见 git log |

@@ -15,7 +15,8 @@ target_link_libraries(linas_download PUBLIC
     linas_auth
     linas_storage
     linas_share
-    linas_fs)
+    linas_fs
+    linas_media)
 
 # BT 引擎（libtorrent）：找不到时 bt_engine.cpp 走空实现，HTTP 直链不受影响。
 if(LINAS_HAS_BT)

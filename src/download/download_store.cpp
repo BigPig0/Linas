@@ -1,5 +1,6 @@
 #include "download_store.h"
 
+#include <cctype>
 #include <ctime>
 
 #include "schema.h"
@@ -11,6 +12,13 @@ namespace {
 
 int64_t Now() {
     return static_cast<int64_t>(std::time(nullptr));
+}
+
+std::string ToLowerCopy(const std::string& value) {
+    std::string out = value;
+    for(char& c : out)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return out;
 }
 
 std::string Escape(const std::string& value) {
@@ -258,14 +266,49 @@ bool CDownloadStore::Get(int64_t id, DownloadTask& out) {
 
 bool CDownloadStore::List(const std::string& owner, const std::string& status,
                           std::vector<DownloadTask>& out) {
+    return ListFiltered(owner, status, "id", "desc", 500, 0, out, nullptr);
+}
+
+bool CDownloadStore::ListFiltered(const std::string& owner, const std::string& status,
+                                  const std::string& sort, const std::string& order,
+                                  int limit, int offset, std::vector<DownloadTask>& out,
+                                  int* total) {
     out.clear();
+    if(total != nullptr)
+        *total = 0;
     std::string where = "1=1";
     if(!owner.empty())
         where += " AND owner='" + Escape(owner) + "'";
     if(!status.empty())
         where += " AND status='" + Escape(status) + "'";
+
+    if(total != nullptr) {
+        auto count = m_db.Query("SELECT COUNT(*) FROM download_tasks WHERE " + where + ";");
+        if(count == nullptr || !count->Next())
+            return false;
+        *total = count->GetInt(1);
+    }
+
+    // 排序字段白名单（禁止拼入任意 SQL）
+    std::string column = "id";
+    if(sort == "name")          column = "name";
+    else if(sort == "status")   column = "status";
+    else if(sort == "progress") column = "progress";
+    else if(sort == "size")     column = "total_bytes";
+    else if(sort == "created")  column = "created_at";
+    else if(sort == "updated")  column = "updated_at";
+    else if(sort == "rate")     column = "download_rate";
+    const std::string direction = ToLowerCopy(order) == "asc" ? "ASC" : "DESC";
+
+    int pageSize = limit <= 0 ? 500 : limit;
+    if(pageSize > 500)
+        pageSize = 500;
+    const int pageOffset = offset > 0 ? offset : 0;
+
     auto r = m_db.Query("SELECT " + std::string(kTaskColumns) + " FROM download_tasks WHERE "
-                        + where + " ORDER BY id DESC LIMIT 500;");
+                        + where + " ORDER BY " + column + " " + direction
+                        + ", id DESC LIMIT " + std::to_string(pageSize)
+                        + " OFFSET " + std::to_string(pageOffset) + ";");
     if(r == nullptr)
         return false;
     while(r->Next()) {
