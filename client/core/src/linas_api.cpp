@@ -374,4 +374,110 @@ bool LinasApi::rdeskCredentials(std::map<std::string, std::string>& out) {
     return true;
 }
 
+bool LinasApi::jsonRows(const std::string& path, const std::string& containerKey,
+                        std::vector<std::map<std::string, std::string>>& out) {
+    const HttpResponse resp = get(path);
+    if (!resp.ok()) return false;
+    cJSON* root = cJSON_Parse(resp.body.c_str());
+    if (root == nullptr) return false;
+
+    cJSON* list = nullptr;
+    if (cJSON_IsArray(root)) {
+        list = root;
+    } else if (!containerKey.empty()) {
+        list = cJSON_GetObjectItemCaseSensitive(root, containerKey.c_str());
+    } else {
+        // 自动探测：对象成员里第一个对象数组
+        cJSON* it = nullptr;
+        cJSON_ArrayForEach(it, root) {
+            if (cJSON_IsArray(it)) { list = it; break; }
+        }
+    }
+    if (cJSON_IsArray(list)) {
+        cJSON* item = nullptr;
+        cJSON_ArrayForEach(item, list) {
+            if (!cJSON_IsObject(item)) continue;
+            std::map<std::string, std::string> row;
+            cJSON* f = nullptr;
+            cJSON_ArrayForEach(f, item) {
+                if (f->string == nullptr) continue;
+                char* txt = cJSON_IsString(f) && f->valuestring
+                                ? nullptr
+                                : cJSON_PrintUnformatted(f);
+                if (cJSON_IsString(f) && f->valuestring) row[f->string] = f->valuestring;
+                else if (cJSON_IsBool(f)) row[f->string] = cJSON_IsTrue(f) ? "true" : "false";
+                else if (cJSON_IsNumber(f)) row[f->string] = std::to_string(f->valuedouble);
+                else if (txt != nullptr) row[f->string] = txt;
+                if (txt != nullptr) cJSON_free(txt);
+            }
+            out.push_back(std::move(row));
+        }
+    }
+    cJSON_Delete(root);
+    return true;
+}
+
+bool LinasApi::fileSearch(const std::string& q,
+                          std::vector<std::map<std::string, std::string>>& out) {
+    std::string qq;
+    for (char c : q) {
+        if (c == ' ') qq += "%20";
+        else if (c == '&') qq += "%26";
+        else qq.push_back(c);
+    }
+    return jsonRows("/api/files/search?q=" + qq + "&limit=200", "entries", out);
+}
+
+bool LinasApi::trashRows(std::vector<std::map<std::string, std::string>>& out, bool& enabled) {
+    out.clear();
+    enabled = true;
+    const HttpResponse resp = get("/api/trash/all");
+    if (!resp.ok()) return false;
+    cJSON* root = cJSON_Parse(resp.body.c_str());
+    if (root == nullptr) return false;
+    enabled = GetBool(root, "enabled");
+    // 复用通用行提取：把 entries 数组从根里提出来再走 jsonRows 逻辑
+    // （简化：直接遍历 entries）
+    cJSON* list = cJSON_GetObjectItemCaseSensitive(root, "entries");
+    if (cJSON_IsArray(list)) {
+        cJSON* item = nullptr;
+        cJSON_ArrayForEach(item, list) {
+            if (!cJSON_IsObject(item)) continue;
+            std::map<std::string, std::string> row;
+            cJSON* f = nullptr;
+            cJSON_ArrayForEach(f, item) {
+                if (f->string == nullptr) continue;
+                if (cJSON_IsString(f) && f->valuestring) row[f->string] = f->valuestring;
+                else if (cJSON_IsBool(f)) row[f->string] = cJSON_IsTrue(f) ? "true" : "false";
+                else if (cJSON_IsNumber(f)) row[f->string] = std::to_string(f->valuedouble);
+            }
+            if (!row.empty()) out.push_back(std::move(row));
+        }
+    }
+    cJSON_Delete(root);
+    return true;
+}
+
+bool LinasApi::trashPurge(const std::string& share) {
+    const std::string q = share.empty() ? "/api/trash/purge" : "/api/trash/purge?share=" + share;
+    return postJson(q, "{}").ok();
+}
+
+bool LinasApi::logsTail(int lines, std::vector<std::string>& out) {
+    const HttpResponse resp = get("/api/logs?lines=" + std::to_string(lines));
+    if (!resp.ok()) return false;
+    cJSON* root = cJSON_Parse(resp.body.c_str());
+    if (root == nullptr) return false;
+    cJSON* list = cJSON_GetObjectItemCaseSensitive(root, "lines");
+    if (cJSON_IsArray(list)) {
+        cJSON* item = nullptr;
+        cJSON_ArrayForEach(item, list) {
+            if (cJSON_IsString(item) && item->valuestring)
+                out.push_back(item->valuestring);
+        }
+    }
+    cJSON_Delete(root);
+    return true;
+}
+
 } // namespace lrd

@@ -103,6 +103,20 @@ public:
     /** GET /api/rdesk/credentials → {peerId: hashB64} */
     bool rdeskCredentials(std::map<std::string, std::string>& out);
 
+    /** 通用清单：GET path → 数组（根数组 / containerKey 数组 / 首个数组成员），
+     *  每行扁平化为 标量键值。行内嵌套结构以 JSON 文本呈现。 */
+    bool jsonRows(const std::string& path, const std::string& containerKey,
+                  std::vector<std::map<std::string, std::string>>& out);
+    /** GET /api/files/search?q=&limit=200 → {entries:[...]} */
+    bool fileSearch(const std::string& q,
+                    std::vector<std::map<std::string, std::string>>& out);
+    /** GET /api/trash/all → {entries:[...], enabled, writable} */
+    bool trashRows(std::vector<std::map<std::string, std::string>>& out, bool& enabled);
+    /** POST /api/trash/purge[?share=]（share 空 = 全部） */
+    bool trashPurge(const std::string& share);
+    /** GET /api/logs?lines= → {lines:[...]} */
+    bool logsTail(int lines, std::vector<std::string>& out);
+
 private:
     HttpClient m_http;
 };

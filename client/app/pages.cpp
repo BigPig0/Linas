@@ -276,6 +276,16 @@ public:
         mkRow->add(MakeBtn("新建目录", [this] { Mkdir(); }));
         page->add(mkRow);
 
+        auto searchRow = std::make_shared<StackPanel>();
+        searchRow->setOrientation(Orientation::Horizontal);
+        searchRow->setSpacing(8);
+        searchBox_ = std::make_shared<TextBox>();
+        searchBox_->setPlaceholderText("搜索文件名（全部位置）");
+        searchBox_->setWidth(220);
+        searchRow->add(searchBox_);
+        searchRow->add(MakeBtn("搜索", [this] { Search(); }));
+        page->add(searchRow);
+
         status_ = std::make_shared<TextBlock>("加载中…");
         status_->setFontSize(13);
         status_->setForeground(Color::fromRgb(0x5F6368));
@@ -375,6 +385,44 @@ private:
         Load();
     }
 
+    void Search() {
+        const std::string q = searchBox_->text();
+        if (q.empty()) return;
+        SetStatus(status_, "搜索中…");
+        ShellCtx::RunAsync([this, q] {
+            lrd::LinasApi api = ctx_.api();
+            std::vector<std::map<std::string, std::string>> rows;
+            api.fileSearch(q, rows);
+            Dispatcher::instance().beginInvoke([this, list = list_, status = status_, rows, q] {
+                list->clear();
+                status->setText("搜索 \"" + q + "\"：命中 " + std::to_string(rows.size()) + " 项");
+                status->setForeground(Color::fromRgb(0x5F6368));
+                for (const auto& row : rows) {
+                    auto line = std::make_shared<StackPanel>();
+                    line->setOrientation(Orientation::Horizontal);
+                    line->setSpacing(10);
+                    const std::string share = row.count("share") ? row.at("share") : "";
+                    const std::string path = row.count("path") ? row.at("path") : "";
+                    line->add(MakeFixedText(RowText(share, 14), 130, 12, Color::fromRgb(0x5F6368)));
+                    line->add(MakeFixedText(RowText(path, 40), 320, 13));
+                    line->add(MakeBtn("打开所在目录", [this, share, path] {
+                        share_ = share;
+                        const size_t slash = path.rfind('/');
+                        path_ = slash == std::string::npos ? "" : path.substr(0, slash);
+                        Load();
+                    }));
+                    list->add(MakeRow(line));
+                }
+                if (rows.empty()) {
+                    auto none = std::make_shared<TextBlock>("无匹配结果");
+                    none->setFontSize(13);
+                    none->setForeground(Color::fromRgb(0x8A8A8A));
+                    list->add(none);
+                }
+            });
+        });
+    }
+
     void Mkdir() {
         const std::string name = mkBox_->text();
         if (name.empty() || !writableNow()) return;
@@ -437,6 +485,7 @@ private:
     std::shared_ptr<Button> refreshBtn_;
     std::shared_ptr<TextBlock> pathLabel_;
     std::shared_ptr<TextBox> mkBox_;
+    std::shared_ptr<TextBox> searchBox_;
     std::shared_ptr<TextBlock> status_;
     std::shared_ptr<StackPanel> list_;
     std::shared_ptr<TextBlock> dlStatus_;
@@ -737,5 +786,271 @@ void ShowSystem(ShellCtx& ctx) {
         });
     });
 }
+
+} // namespace linas
+
+// ============ M1.6：通用清单页（同步/备份/挂载/审计/用户/磁盘/回收站） ============
+
+namespace linas {
+
+namespace {
+
+/** 通用清单页：GET path → 行（行扁平化 k=v 文本行），preferredKeys 优先展示 */
+void ShowJsonListPage(ShellCtx& ctx, const std::string& title, const std::string& desc,
+                      const std::string& path, const std::string& containerKey,
+                      const std::vector<std::string>& preferredKeys) {
+    auto page = std::make_shared<StackPanel>();
+    page->setOrientation(Orientation::Vertical);
+    page->setSpacing(10);
+    page->setMargin(Thickness(24.0f));
+    page->add(MakeText(title, 24));
+    if (!desc.empty()) page->add(MakeMuted(desc, 13));
+    auto status = std::make_shared<TextBlock>("加载中…");
+    status->setFontSize(13);
+    status->setForeground(Color::fromRgb(0x5F6368));
+    page->add(status);
+    auto body = std::make_shared<StackPanel>();
+    body->setOrientation(Orientation::Vertical);
+    page->add(body);
+    ctx.content->setContent(std::static_pointer_cast<Element>(page));
+
+    ShellCtx::RunAsync([&ctx, body, status, path, containerKey, preferredKeys] {
+        lrd::LinasApi api = ctx.api();
+        std::vector<std::map<std::string, std::string>> rows;
+        const bool ok = api.jsonRows(path, containerKey, rows);
+        Dispatcher::instance().beginInvoke([body, status, rows, ok, preferredKeys] {
+            status->setText(ok ? std::to_string(rows.size()) + " 行" : "读取失败（可能无权限）");
+            status->setForeground(ok ? Color::fromRgb(0x5F6368) : Color::fromRgb(0xD93025));
+            if (rows.empty()) return;
+            for (const auto& row : rows) {
+                auto line = std::make_shared<StackPanel>();
+                line->setOrientation(Orientation::Horizontal);
+                line->setSpacing(14);
+                if (!preferredKeys.empty()) {
+                    for (const auto& k : preferredKeys) {
+                        auto it = row.find(k);
+                        if (it == row.end()) continue;
+                        line->add(MakeFixedText(RowText(it->second, 30), 170, 13));
+                    }
+                } else {
+                    for (const auto& [k, v] : row) {
+                        (void)k;
+                        line->add(MakeFixedText(RowText(v, 24), 150, 13,
+                                                Color::fromRgb(0x5F6368)));
+                    }
+                }
+                body->add(MakeRow(line));
+            }
+        });
+    });
+}
+
+} // namespace
+
+void ShowSync(ShellCtx& ctx) {
+    ShowJsonListPage(ctx, "同步 · 设备", "本机加入的同步设备", "/api/sync/v1/devices",
+                     "", {"name", "id", "status"});
+    // 文件夹清单追加展示（独立小节）
+    auto page = std::static_pointer_cast<StackPanel>(ctx.content->content());
+    auto status = std::make_shared<TextBlock>("文件夹加载中…");
+    status->setFontSize(13);
+    status->setForeground(Color::fromRgb(0x5F6368));
+    page->add(status);
+    auto body = std::make_shared<StackPanel>();
+    body->setOrientation(Orientation::Vertical);
+    page->add(body);
+
+    ShellCtx::RunAsync([&ctx, body, status] {
+        lrd::LinasApi api = ctx.api();
+        std::vector<std::map<std::string, std::string>> rows;
+        api.jsonRows("/api/sync/v1/folders", "folders", rows);
+        Dispatcher::instance().beginInvoke([body, status, rows] {
+            status->setText(std::to_string(rows.size()) + " 个同步文件夹");
+            for (const auto& row : rows) {
+                auto line = std::make_shared<StackPanel>();
+                line->setOrientation(Orientation::Horizontal);
+                line->setSpacing(14);
+                for (const auto& k : {"id", "label", "path", "devices"})
+                    if (row.count(k)) line->add(MakeFixedText(RowText(row.at(k), 26), 180, 13));
+                body->add(MakeRow(line));
+            }
+        });
+    });
+}
+
+void ShowBackup(ShellCtx& ctx) {
+    ShowJsonListPage(ctx, "备份 · 任务", "备份任务清单", "/api/backup/tasks",
+                     "tasks", {"id", "name", "status"});
+    auto page = std::static_pointer_cast<StackPanel>(ctx.content->content());
+    auto status = std::make_shared<TextBlock>("历史加载中…");
+    status->setFontSize(13);
+    status->setForeground(Color::fromRgb(0x5F6368));
+    page->add(status);
+    auto body = std::make_shared<StackPanel>();
+    body->setOrientation(Orientation::Vertical);
+    page->add(body);
+
+    ShellCtx::RunAsync([&ctx, body, status] {
+        lrd::LinasApi api = ctx.api();
+        std::vector<std::map<std::string, std::string>> rows;
+        api.jsonRows("/api/backup/history?limit=20", "", rows);
+        Dispatcher::instance().beginInvoke([body, status, rows] {
+            status->setText(std::to_string(rows.size()) + " 条历史");
+            for (const auto& row : rows) {
+                auto line = std::make_shared<StackPanel>();
+                line->setOrientation(Orientation::Horizontal);
+                line->setSpacing(14);
+                for (const auto& k : {"ts", "task", "status", "detail"})
+                    if (row.count(k)) line->add(MakeFixedText(RowText(row.at(k), 26), 170, 13));
+                body->add(MakeRow(line));
+            }
+        });
+    });
+}
+
+void ShowMounts(ShellCtx& ctx) {
+    ShowJsonListPage(ctx, "挂载", "外部存储/网盘挂载清单", "/api/mounts",
+                     "", {"name", "type", "remote", "mountpoint", "enabled"});
+}
+
+void ShowAudit(ShellCtx& ctx) {
+    ShowJsonListPage(ctx, "审计", "最近操作审计（管理员）", "/api/audit?limit=200",
+                     "", {"ts", "user", "action", "target", "ok"});
+}
+
+void ShowUsers(ShellCtx& ctx) {
+    ShowJsonListPage(ctx, "用户", "账号清单（管理员）", "/api/users",
+                     "", {"name", "role", "groups"});
+    auto page = std::static_pointer_cast<StackPanel>(ctx.content->content());
+    auto status = std::make_shared<TextBlock>("用户组加载中…");
+    status->setFontSize(13);
+    status->setForeground(Color::fromRgb(0x5F6368));
+    page->add(status);
+    auto body = std::make_shared<StackPanel>();
+    body->setOrientation(Orientation::Vertical);
+    page->add(body);
+
+    ShellCtx::RunAsync([&ctx, body, status] {
+        lrd::LinasApi api = ctx.api();
+        std::vector<std::map<std::string, std::string>> rows;
+        api.jsonRows("/api/groups", "", rows);
+        Dispatcher::instance().beginInvoke([body, status, rows] {
+            status->setText(std::to_string(rows.size()) + " 个组");
+            for (const auto& row : rows) {
+                auto line = std::make_shared<StackPanel>();
+                line->setOrientation(Orientation::Horizontal);
+                line->setSpacing(14);
+                for (const auto& k : {"name", "description"})
+                    if (row.count(k)) line->add(MakeFixedText(RowText(row.at(k), 30), 180, 13));
+                body->add(MakeRow(line));
+            }
+        });
+    });
+}
+
+void ShowDisks(ShellCtx& ctx) {
+    ShowJsonListPage(ctx, "磁盘", "磁盘清单与 RAID", "/api/disks",
+                     "", {"name", "model", "size", "serial"});
+    auto page = std::static_pointer_cast<StackPanel>(ctx.content->content());
+    auto status = std::make_shared<TextBlock>("RAID 加载中…");
+    status->setFontSize(13);
+    status->setForeground(Color::fromRgb(0x5F6368));
+    page->add(status);
+    auto body = std::make_shared<StackPanel>();
+    body->setOrientation(Orientation::Vertical);
+    page->add(body);
+
+    ShellCtx::RunAsync([&ctx, body, status] {
+        lrd::LinasApi api = ctx.api();
+        std::vector<std::map<std::string, std::string>> rows;
+        api.jsonRows("/api/storage/raid", "raid", rows);
+        Dispatcher::instance().beginInvoke([body, status, rows] {
+            status->setText(std::to_string(rows.size()) + " 个 RAID 阵列");
+            for (const auto& row : rows) {
+                auto line = std::make_shared<StackPanel>();
+                line->setOrientation(Orientation::Horizontal);
+                line->setSpacing(14);
+                for (const auto& k : {"name", "level", "status"})
+                    if (row.count(k)) line->add(MakeFixedText(RowText(row.at(k), 24), 150, 13));
+                body->add(MakeRow(line));
+            }
+        });
+    });
+}
+
+// ============ 回收站（独立页；M1.6） ============
+
+void ShowTrash(ShellCtx& ctx) {
+    auto page = std::make_shared<StackPanel>();
+    page->setOrientation(Orientation::Vertical);
+    page->setSpacing(10);
+    page->setMargin(Thickness(24.0f));
+    page->add(MakeText("回收站", 24));
+    page->add(MakeMuted("已删除文件暂存于此（按共享区分）；「清空」为永久删除。", 13));
+    auto toolbar = std::make_shared<StackPanel>();
+    toolbar->setOrientation(Orientation::Horizontal);
+    toolbar->setSpacing(8);
+    auto purgeBtn = MakeBtn("清空回收站", nullptr);
+    auto refreshBtn = MakeBtn("刷新", nullptr);
+    toolbar->add(purgeBtn);
+    toolbar->add(refreshBtn);
+    page->add(toolbar);
+    auto status = std::make_shared<TextBlock>("加载中…");
+    status->setFontSize(13);
+    status->setForeground(Color::fromRgb(0x5F6368));
+    page->add(status);
+    auto body = std::make_shared<StackPanel>();
+    body->setOrientation(Orientation::Vertical);
+    page->add(body);
+    ctx.content->setContent(std::static_pointer_cast<Element>(page));
+
+    auto load = std::make_shared<std::function<void()>>();
+    *load = [ctx, body, status, purgeBtn, load]() {
+        ShellCtx::RunAsync([ctx, body, status] {
+            lrd::LinasApi api = ctx.api();
+            std::vector<std::map<std::string, std::string>> rows;
+            bool enabled = true;
+            api.trashRows(rows, enabled);
+            Dispatcher::instance().beginInvoke([body, status, rows, enabled] {
+                body->clear();
+                if (!enabled) {
+                    body->add(MakeMuted("回收站功能未启用", 13));
+                    return;
+                }
+                if (rows.empty()) {
+                    body->add(MakeMuted("回收站为空", 13));
+                    return;
+                }
+                for (const auto& row : rows) {
+                    auto line = std::make_shared<StackPanel>();
+                    line->setOrientation(Orientation::Horizontal);
+                    line->setSpacing(12);
+                    for (const auto& k : {"share", "path", "size", "deleted_at"})
+                        if (row.count(k))
+                            line->add(MakeFixedText(RowText(row.at(k), 30), 150, 12,
+                                                    Color::fromRgb(0x1F1F1F)));
+                    body->add(MakeRow(line));
+                }
+                (void)status;
+            });
+        });
+    };
+    purgeBtn->Click += [ctx, purgeBtn, load, confirmed = false](Object&, EventArgs&) mutable {
+        if (!confirmed) {
+            confirmed = true;
+            purgeBtn->setContent(std::string_view("确认清空？（永久删除）"));
+            return;
+        }
+        purgeBtn->setContent(std::string_view("清空回收站"));
+        ShellCtx::RunAsync([ctx] {
+            lrd::LinasApi api = ctx.api();
+            api.trashPurge("");
+        }, [load] { (*load)(); });
+    };
+    refreshBtn->Click += [load](Object&, EventArgs&) { (*load)(); };
+    (*load)();
+}
+
+// ============ 文件页搜索/回收站增强（补丁进 FileBrowser 由 main 调用） ============
 
 } // namespace linas
