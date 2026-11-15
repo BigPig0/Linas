@@ -58,6 +58,18 @@ public:
     bool List(const std::string& owner, const std::string& status,
               std::vector<DownloadTask>& out);
 
+    /**
+     * 任务列表（排序/分页）。
+     * @param sort  id | name | status | progress | size | created | updated
+     * @param order asc | desc（其它值按 desc）
+     * @param limit ≤0 时按 500 处理（与旧 List 一致），最大 500
+     * @param total 非空时回填过滤后的总数（忽略分页）
+     */
+    bool ListFiltered(const std::string& owner, const std::string& status,
+                      const std::string& sort, const std::string& order,
+                      int limit, int offset, std::vector<DownloadTask>& out,
+                      int* total = nullptr);
+
     /** 按状态列出（重启恢复用）。 */
     bool ListByStatus(const std::string& status, std::vector<DownloadTask>& out);
 

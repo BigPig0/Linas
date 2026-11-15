@@ -19,6 +19,7 @@
 #include "fs_service.h"
 #include "http_engine.h"
 #include "log.h"
+#include "media_library.h"
 #include "module_registry.h"
 #include "notify.h"
 #include "scheduler.h"
@@ -287,6 +288,8 @@ void CDownloadManager::LoadSettings() {
     m_settings.maxTorrentBytes =
         CConfig::GetInt("Download", "maxTorrentBytes", 10 * 1024 * 1024);
     m_settings.notify = CConfig::GetBool("Download", "notify", true);
+    m_settings.autoIndexMedia =
+        CConfig::GetBool("Download", "autoIndexMedia", true);
 }
 
 bool CDownloadManager::Open(const DbConfig& config) {
@@ -307,6 +310,7 @@ bool CDownloadManager::Init(CApplication& app) {
     m_auth = dynamic_cast<CAuthManager*>(app.FindModule("auth"));
     m_storage = dynamic_cast<CStorageManager*>(app.FindModule("storage"));
     m_shares = dynamic_cast<CShareManager*>(app.FindModule("share"));
+    m_media = dynamic_cast<CMediaLibrary*>(app.FindModule("media"));
 
     LoadSettings();
     if(!m_settings.enabled) {
@@ -426,7 +430,9 @@ std::vector<DownloadRoot> CDownloadManager::Roots(const User& user) const {
 }
 
 bool CDownloadManager::ListTasks(const User& user, bool all, const std::string& status,
-                                 std::vector<DownloadTask>& out, std::string& error) const {
+                                 std::vector<DownloadTask>& out, std::string& error,
+                                 const std::string& sort, const std::string& order,
+                                 int limit, int offset, int* total) const {
     error.clear();
     out.clear();
     if(!m_store) {
@@ -447,7 +453,8 @@ bool CDownloadManager::ListTasks(const User& user, bool all, const std::string& 
         normalizedStatus = DownloadStatusName(parsed);
     }
     const std::string owner = all ? std::string() : user.name;
-    if(!m_store->List(owner, normalizedStatus, out)) {
+    if(!m_store->ListFiltered(owner, normalizedStatus, sort, order, limit, offset, out,
+                              total)) {
         error = "读取下载任务失败";
         return false;
     }
@@ -865,6 +872,15 @@ void CDownloadManager::IndexImported(const DownloadTask& task, const fs::path& f
     }
     LINAS_INFO("下载落位已写入文件索引：%s（%lld 条）", relPath.c_str(),
                static_cast<long long>(indexed));
+}
+
+void CDownloadManager::IndexMedia(const DownloadTask& task, const fs::path& final) {
+    if(!m_settings.autoIndexMedia || m_media == nullptr)
+        return;
+    // IndexFile 内部会校验：只处理媒体扩展名且必须位于相册/媒体根下，
+    // 因此对普通下载目标（非媒体库）是安全的空操作。
+    const std::string owner = task.destRoot == "@private" ? task.owner : std::string();
+    m_media->IndexFile(final.string(), owner);
 }
 
 void CDownloadManager::Tick() {
@@ -1322,6 +1338,7 @@ void CDownloadManager::FinalizeBtTask(int64_t id) {
     }
 
     IndexImported(task, final);
+    IndexMedia(task, final);
 
     m_store->UpdateFinalPath(id, final.string());
     DownloadTask done = task;
@@ -1422,6 +1439,7 @@ void CDownloadManager::FinalizeTask(const DownloadTask& task) {
     }
 
     IndexImported(task, final);
+    IndexMedia(task, final);
 
     m_store->UpdateFinalPath(id, final.string());
     DownloadTask done = task;
@@ -1676,6 +1694,72 @@ CDownloadManager::TaskAction CDownloadManager::RemoveTask(const User& user, int6
     }
     error.clear();
     return TaskAction::Ok;
+}
+
+CDownloadManager::TaskAction CDownloadManager::BatchAction(const User& user,
+                                                           const std::string& action,
+                                                           const std::string& status,
+                                                           bool deleteData, int& affected,
+                                                           std::string& error) {
+    affected = 0;
+    error.clear();
+    if(!m_store) {
+        error = "离线下载未启用";
+        return TaskAction::Error;
+    }
+    std::vector<DownloadTask> tasks;
+    if(!m_store->ListFiltered(user.name, std::string(), "id", "asc", 500, 0, tasks)) {
+        error = "读取下载任务失败";
+        return TaskAction::Error;
+    }
+
+    if(action == "pause" || action == "resume") {
+        for(const auto& task : tasks) {
+            std::string ignored;
+            if(action == "pause") {
+                if(task.status == DownloadStatus::Queued
+                   || task.status == DownloadStatus::Downloading
+                   || task.status == DownloadStatus::FetchingMetadata) {
+                    if(PauseTask(user, task.id, ignored) == TaskAction::Ok)
+                        ++affected;
+                }
+            } else if(task.status == DownloadStatus::Paused
+                      || task.status == DownloadStatus::Failed) {
+                if(ResumeTask(user, task.id, ignored) == TaskAction::Ok)
+                    ++affected;
+            }
+        }
+        return TaskAction::Ok;
+    }
+
+    if(action == "clear") {
+        // status 为空 = 清理全部终态（done / cancelled / failed）
+        DownloadStatus parsed = DownloadStatus::Done;
+        const bool anyTerminal = status.empty();
+        if(!anyTerminal
+           && (!ParseDownloadStatus(ToLower(status), parsed)
+               || (parsed != DownloadStatus::Done && parsed != DownloadStatus::Cancelled
+                   && parsed != DownloadStatus::Failed))) {
+            error = "只能清理已完成/已取消/失败的任务";
+            return TaskAction::Conflict;
+        }
+        for(const auto& task : tasks) {
+            const bool terminal = task.status == DownloadStatus::Done
+                || task.status == DownloadStatus::Cancelled
+                || task.status == DownloadStatus::Failed;
+            if(!terminal)
+                continue;
+            if(!anyTerminal && task.status != parsed)
+                continue;
+            std::string ignored;
+            if(RemoveTask(user, task.id, deleteData, ignored) == TaskAction::Ok)
+                ++affected;
+        }
+        return TaskAction::Ok;
+    }
+
+    error = "未知的批量操作";
+    return TaskAction::Conflict;
 }
 
 CDownloadManager::TaskAction CDownloadManager::SetTaskLimits(const User& user, int64_t id,

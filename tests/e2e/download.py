@@ -31,6 +31,10 @@ import urllib.request
 
 PAYLOAD = bytes((i * 37 + 11) % 256 for i in range(1024 * 1024))
 PAYLOAD_SHA = hashlib.sha256(PAYLOAD).hexdigest()
+# 1x1 PNG：用于验证「下载完成后自动入库（媒体）」
+PNG_PAYLOAD = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAE"
+    "hQGAhKmMIQAAAABJRU5ErkJggg==")
 
 
 def bencode(value):
@@ -142,11 +146,15 @@ class FileHandler(http.server.BaseHTTPRequestHandler):
             if first:
                 self._send_headers(500, 0)
                 return
-        if path not in ("/file.bin", "/slow.bin", "/flaky"):
+        if path == "/pic.png":
+            payload = PNG_PAYLOAD
+        elif path in ("/file.bin", "/slow.bin", "/flaky"):
+            payload = PAYLOAD
+        else:
             self._send_headers(404, 0)
             return
 
-        total = len(PAYLOAD)
+        total = len(payload)
         start = 0
         rng = self.headers.get("Range")
         if rng and rng.startswith("bytes="):
@@ -168,7 +176,7 @@ class FileHandler(http.server.BaseHTTPRequestHandler):
             chunk = 16 * 1024
         try:
             for offset in range(start, total, chunk):
-                self.wfile.write(PAYLOAD[offset:offset + chunk])
+                self.wfile.write(payload[offset:offset + chunk])
                 self.wfile.flush()
                 if slow:
                     time.sleep(0.15)
@@ -310,6 +318,9 @@ def main():
     conf = patch_section_setting(conf, "Download", "listenPortMax", str(bt_port))
     conf = patch_section_setting(conf, "Download", "dataDir",
                                  os.path.join(work, "downloads"))
+    # 媒体根指向文件根（@public）：下载完成的媒体文件应被立即索引
+    # （[Download] autoIndexMedia，见 doc/download_design.md）
+    conf = patch_section_setting(conf, "Media", "scanDir", files_root)
     conf = patch_section_setting(conf, "Notify", "webhook", webhook_url)
     conf = patch_section_setting(conf, "Notify", "silenceSec", "0")
     conf = patch_web_listen(conf, web_port)
@@ -354,6 +365,26 @@ def main():
                         return event
             time.sleep(0.2)
         return None
+
+    def media_indexed(name, timeout=15):
+        """轮询 sqlite 的 media 表，确认文件已被媒体库索引。"""
+        import sqlite3
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                conn = sqlite3.connect(os.path.join(work, "linas.db"))
+                try:
+                    row = conn.execute(
+                        "SELECT COUNT(*) FROM media WHERE path LIKE ?",
+                        ("%" + name,)).fetchone()
+                finally:
+                    conn.close()
+                if row and row[0] > 0:
+                    return True
+            except sqlite3.Error:
+                pass
+            time.sleep(0.3)
+        return False
 
     def wait_bytes(task_id, minimum, timeout=20):
         deadline = time.time() + timeout
@@ -804,6 +835,101 @@ def main():
         check(event is not None and (event.get("level") == "warn")
               and ("HTTP 404" in (event.get("body") or "")),
               "失败通知内容正确")
+
+        # ---- 媒体自动入库：下载完成的图片直接出现在相册索引 ----
+        code, body = api_http("POST", base + "/api/downloads", token=token, data={
+            "kind": "http", "source": source_base + "/pic.png",
+            "dest": {"root": "@public", "path": "photos"},
+        })
+        media_id = json.loads(body).get("id", 0) if code == 201 else 0
+        check(code == 201 and media_id > 0, "创建媒体下载任务")
+        task = wait_task(media_id, {"done", "failed"}) if media_id else None
+        check(task is not None and task.get("status") == "done", "媒体文件下载完成")
+        check(media_indexed("pic.png"), "下载完成后自动入库（媒体）")
+        if media_id:
+            api_http("DELETE", base + "/api/downloads/%d?deleteData=1" % media_id,
+                     token=token)
+
+        # ---- 任务列表：排序 / 分页 / 总数 ----
+        list_ids = []
+        for idx in range(3):
+            code, body = api_http("POST", base + "/api/downloads", token=token, data={
+                "kind": "http", "source": source_base + "/slow.bin",
+                "paused": True,
+                "dest": {"root": "@public", "path": "list-%d" % idx},
+            })
+            check(code == 201, "创建列表测试任务 %d" % idx)
+            if code == 201:
+                list_ids.append(json.loads(body)["id"])
+
+        code, body = api_http(
+            "GET", base + "/api/downloads?sort=id&order=asc&limit=2&offset=0",
+            token=token)
+        page1 = json.loads(body) if code == 200 else {}
+        check(code == 200, "任务列表按 id 升序")
+        check(page1.get("limit") == 2 and page1.get("offset") == 0,
+              "列表回显分页参数")
+        check(int(page1.get("total") or 0) >= 3, "列表返回过滤后总数")
+        tasks1 = page1.get("tasks") or []
+        check(len(tasks1) == 2, "limit 生效")
+        check([t["id"] for t in tasks1] == sorted(t["id"] for t in tasks1),
+              "升序排序生效")
+
+        code, body = api_http(
+            "GET", base + "/api/downloads?sort=id&order=asc&limit=2&offset=2",
+            token=token)
+        page2 = json.loads(body) if code == 200 else {}
+        tasks2 = page2.get("tasks") or []
+        expect2 = max(0, min(2, int(page1.get("total") or 0) - 2))
+        check(code == 200 and len(tasks2) == expect2, "offset 翻页生效")
+        check(not ({t["id"] for t in tasks1} & {t["id"] for t in tasks2}),
+              "两页任务不重叠")
+
+        code, body = api_http(
+            "GET", base + "/api/downloads?sort=id%3B%20DROP%20TABLE&order=odd",
+            token=token)
+        check(code == 200 and len((json.loads(body).get("tasks") or [])) >= 3,
+              "非法排序参数回退默认")
+
+        code, body = api_http("GET", base + "/api/downloads?status=paused",
+                              token=token)
+        filtered = json.loads(body).get("tasks") or [] if code == 200 else []
+        check(code == 200 and filtered
+              and all(t["status"] == "paused" for t in filtered),
+              "状态筛选生效")
+
+        # ---- 批量操作：pause / resume / clear ----
+        code, body = api_http("POST", base + "/api/downloads/batch", token=token,
+                              data={"action": "resume"})
+        check(code == 200 and int(json.loads(body).get("affected") or 0) >= 3,
+              "批量继续任务")
+
+        code, body = api_http("POST", base + "/api/downloads/batch", token=token,
+                              data={"action": "pause"})
+        check(code == 200 and int(json.loads(body).get("affected") or 0) >= 3,
+              "批量暂停任务")
+        code, body = api_http("GET", base + "/api/downloads?status=paused",
+                              token=token)
+        paused_now = [t for t in (json.loads(body).get("tasks") or [])
+                      if t["id"] in list_ids]
+        check(len(paused_now) == len(list_ids), "批量暂停后状态为 paused")
+
+        for task_id in list_ids[:2]:
+            code, _ = api_http("POST", base + "/api/downloads/%d/cancel" % task_id,
+                               token=token)
+            check(code == 200, "取消批量清理测试任务")
+        code, body = api_http("POST", base + "/api/downloads/batch", token=token,
+                              data={"action": "clear", "status": "cancelled"})
+        check(code == 200 and int(json.loads(body).get("affected") or 0) >= 2,
+              "批量清空已取消任务")
+        code, _ = api_http("GET", base + "/api/downloads/%d" % list_ids[0],
+                           token=token)
+        check(code == 404, "批量清空后任务已删除")
+
+        if len(list_ids) > 2:
+            api_http("DELETE",
+                     base + "/api/downloads/%d?deleteData=1" % list_ids[2],
+                     token=token)
 
         # ---- 删除失败任务 + 暂存根目录回收 ----
         code, _ = api_http("DELETE", base + "/api/downloads/%d" % missing_id,

@@ -4007,6 +4007,42 @@ const dlStatusText = (s) => DL_STATUS_TEXT[s] || s || '';
 
 let dlTasksTimer = 0;
 
+/* 任务列表视图状态（筛选/排序/分页，服务端排序与分页） */
+const dlView = { status: '', sort: 'id', order: 'desc', limit: 20, offset: 0, total: 0 };
+
+const DL_STATUS_FILTERS = [
+  ['', '全部状态'], ['queued', '排队中'], ['fetching_metadata', '解析元数据'],
+  ['downloading', '下载中'], ['paused', '已暂停'], ['moving', '落位中'],
+  ['done', '已完成'], ['failed', '失败'], ['cancelled', '已取消']
+];
+const DL_SORTS = [
+  ['created', '创建时间'], ['updated', '更新时间'], ['name', '名称'],
+  ['status', '状态'], ['progress', '进度'], ['size', '大小'], ['rate', '速率']
+];
+
+function dlListQuery() {
+  const params = new URLSearchParams();
+  if (isAdmin()) params.set('scope', 'all');
+  if (dlView.status) params.set('status', dlView.status);
+  params.set('sort', dlView.sort);
+  params.set('order', dlView.order);
+  params.set('limit', String(dlView.limit));
+  params.set('offset', String(dlView.offset));
+  return '/api/downloads?' + params.toString();
+}
+
+function dlPagerHtml() {
+  const pages = Math.max(1, Math.ceil(dlView.total / dlView.limit));
+  const page = Math.floor(dlView.offset / dlView.limit) + 1;
+  const prevOff = Math.max(0, dlView.offset - dlView.limit);
+  const nextOff = dlView.offset + dlView.limit;
+  return '<div class="dl-pager">' +
+    `<button data-dl-page="${prevOff}"${dlView.offset <= 0 ? ' disabled' : ''}>上一页</button>` +
+    `<span class="muted">第 ${page} / ${pages} 页 · 共 ${dlView.total} 条</span>` +
+    `<button data-dl-page="${nextOff}"${nextOff >= dlView.total ? ' disabled' : ''}>下一页</button>` +
+    '</div>';
+}
+
 function closeDownloadModal(id) {
   const el = document.getElementById(id);
   if (!el) return;
@@ -4202,19 +4238,35 @@ async function refreshDownloadTasks() {
   if (!body) return;
   let data = { tasks: [] };
   try {
-    data = await (await api('/api/downloads' + (isAdmin() ? '?scope=all' : ''))).json();
+    data = await (await api(dlListQuery())).json();
   } catch (e) {
     body.innerHTML = `<p class="error">${esc(String(e))}</p>`;
     return;
   }
-  const tasks = data.tasks || [];
-  if (!tasks.length) {
+  dlView.total = Number(data.total) || 0;
+  if (data.limit) dlView.limit = Number(data.limit) || dlView.limit;
+  let tasks = data.tasks || [];
+  // 自动刷新期间任务被清理后当前页可能越界：回退到最后一页
+  if (!tasks.length && dlView.offset > 0 && dlView.total > 0) {
+    dlView.offset = Math.max(0, Math.floor((dlView.total - 1) / dlView.limit) * dlView.limit);
+    try {
+      data = await (await api(dlListQuery())).json();
+      tasks = data.tasks || [];
+      dlView.total = Number(data.total) || dlView.total;
+    } catch (e) { /* 保留空列表 */ }
+  }
+  if (!tasks.length && dlView.total === 0) {
     body.innerHTML = '<p class="muted">暂无下载任务</p>';
     return;
   }
   body.innerHTML = '<table class="dl-table"><thead><tr><th>任务</th><th>状态</th>' +
     '<th>进度</th><th>操作</th></tr></thead><tbody>' +
-    tasks.map(t => dlRowHtml(t, isAdmin())).join('') + '</tbody></table>';
+    tasks.map(t => dlRowHtml(t, isAdmin())).join('') + '</tbody></table>' +
+    dlPagerHtml();
+  body.querySelectorAll('[data-dl-page]').forEach(btn => btn.onclick = () => {
+    dlView.offset = Math.max(0, Number(btn.dataset.dlPage) || 0);
+    refreshDownloadTasks();
+  });
   dlg.querySelectorAll('[data-dl-act]').forEach(btn => btn.onclick = async () => {
     const id = btn.dataset.id;
     const act = btn.dataset.dlAct;
@@ -4240,6 +4292,19 @@ async function refreshDownloadTasks() {
     e.preventDefault();
     toggleDownloadDetail(dlg, Number(a.dataset.dlDetail));
   });
+}
+
+/** 批量操作（暂停全部 / 继续全部 / 清空已结束），仅作用于自己的任务。 */
+async function dlBatch(action, status, deleteData) {
+  try {
+    const r = await api('/api/downloads/batch', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, status, deleteData: !!deleteData })
+    });
+    const data = await r.json().catch(() => ({}));
+    notify(`已处理 ${data.affected || 0} 个任务`);
+  } catch (e) { notify('批量操作失败：' + e); }
+  refreshDownloadTasks();
 }
 
 async function toggleDownloadDetail(dlg, id) {
@@ -4324,6 +4389,11 @@ async function toggleDownloadDetail(dlg, id) {
 
 async function openDownloadTasks() {
   closeDownloadModal('downloadTasksDialog');
+  dlView.status = '';
+  dlView.sort = 'id';
+  dlView.order = 'desc';
+  dlView.offset = 0;
+  dlView.total = 0;
   const dlg = document.createElement('div');
   dlg.innerHTML =
     '<div class="modal-box wide">' +
@@ -4335,11 +4405,50 @@ async function openDownloadTasks() {
       ? '<button id="dlBtSession" type="button">BT 设置</button>' : '') +
     '<button id="dlClose" type="button">关闭</button>' +
     '<span class="muted" id="dlWsHint">进度通过 WebSocket 实时更新</span></div>' +
+    '<div class="toolbar dl-toolbar dl-filterbar">' +
+    '<label>状态 <select id="dlFilterStatus">' +
+    DL_STATUS_FILTERS.map(([v, t]) => `<option value="${v}"` +
+      (dlView.status === v ? ' selected' : '') + `>${t}</option>`).join('') +
+    '</select></label>' +
+    '<label>排序 <select id="dlSort">' +
+    DL_SORTS.map(([v, t]) => `<option value="${v}"` +
+      (dlView.sort === v ? ' selected' : '') + `>${t}</option>`).join('') +
+    '</select></label>' +
+    `<button id="dlOrder" type="button">${dlView.order === 'asc' ? '升序' : '降序'}</button>` +
+    '<span class="dl-spacer"></span>' +
+    '<button id="dlBatchPause" type="button">暂停全部</button>' +
+    '<button id="dlBatchResume" type="button">继续全部</button>' +
+    '<button id="dlBatchClear" type="button">清空已结束</button>' +
+    '<span class="muted">批量操作仅作用于自己的任务</span></div>' +
     '<div id="dlTaskBody"><p class="muted">加载中…</p></div></div>';
   openDownloadModal(dlg, 'downloadTasksDialog');
   dlg.querySelector('#dlClose').onclick = () => closeDownloadModal('downloadTasksDialog');
   dlg.querySelector('#dlRefresh').onclick = () => refreshDownloadTasks();
   dlg.querySelector('#dlNewTask').onclick = () => openDownloadDialog();
+  dlg.querySelector('#dlFilterStatus').onchange = (e) => {
+    dlView.status = e.target.value;
+    dlView.offset = 0;
+    refreshDownloadTasks();
+  };
+  dlg.querySelector('#dlSort').onchange = (e) => {
+    dlView.sort = e.target.value;
+    dlView.offset = 0;
+    refreshDownloadTasks();
+  };
+  dlg.querySelector('#dlOrder').onclick = (e) => {
+    dlView.order = dlView.order === 'asc' ? 'desc' : 'asc';
+    e.target.textContent = dlView.order === 'asc' ? '升序' : '降序';
+    dlView.offset = 0;
+    refreshDownloadTasks();
+  };
+  dlg.querySelector('#dlBatchPause').onclick = () => dlBatch('pause');
+  dlg.querySelector('#dlBatchResume').onclick = () => dlBatch('resume');
+  dlg.querySelector('#dlBatchClear').onclick = async () => {
+    if (!(await modalConfirm('清空所有已结束的任务记录（已完成 / 已取消 / 失败）？' +
+                             '已下载的数据会保留在网盘中。',
+                             { danger: true, okText: '清空记录' }))) return;
+    dlBatch('clear');
+  };
   const btBtn = dlg.querySelector('#dlBtSession');
   if (btBtn) btBtn.onclick = () => openBtSessionDialog();
   await refreshDownloadTasks();
