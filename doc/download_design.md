@@ -458,10 +458,17 @@ POST /api/downloads
     "sequential": false,
     "downloadLimit": 0,
     "uploadLimit": 0,
-    "seedAfterComplete": false
+    "seedAfterComplete": false,
+    "userAgent": "Mozilla/5.0 ...",   // 可选（HTTP）：自定义 UA，≤256，禁止换行
+    "referer": "https://site/page",   // 可选（HTTP）：Referer，≤1024，禁止换行
+    "sha256": "9f86d0..."             // 可选：64 位 hex，完成后校验内容
   }
 }
 ```
+
+> `userAgent` / `referer` 也接受顶层同名键（与其它单任务选项一致）；
+> BT 任务忽略这两个字段。`sha256` 对 HTTP 直链与单文件 BT 生效，
+> 多文件种子跳过校验并记 WARN。
 
 校验顺序：
 
@@ -778,10 +785,15 @@ BT 用例在 CI 默认**跳过**（无外网/不稳定），用本地做种器
     任务详情回显单任务限速，运行中可改（Web 详情 → 保存限速）。
 11. 失败任务可一键重试（`POST /api/downloads/<id>/retry`）；非失败返回 409。
 12. 删除/取消任务时清理 `.linas-downloads` 空目录；暂存根不再残留。
-13. P2.2：完成后按 `[Download] autoIndexMedia` 调用
+13. P2.2：单任务 HTTP 高级项与完整性校验：`options.userAgent` /
+    `options.referer` 在发请求时设置（校验长度与 CR/LF，防头注入），
+    `options.sha256` 在落位前对暂存文件计算 `crypto::SHA256::FileHex` 比对，
+    不一致置 `failed` 并保留现场（可删除或排查）。uvnetplus 修正：
+    调用方显式设置 `User-Agent` 时不再追加默认 `uvnethttp`（避免重复头）。
+14. P2.2：完成后按 `[Download] autoIndexMedia` 调用
     `CMediaLibrary::IndexFile` 立即入库（非媒体文件/非媒体根为安全空操作，
     收件箱归档逻辑复用媒体库）；`linas_download` 因此链接 `linas_media`。
-14. P2.2：任务列表服务端排序/分页（白名单列 + `total`）、批量
+15. P2.2：任务列表服务端排序/分页（白名单列 + `total`）、批量
     pause/resume/clear，Web 工具栏提供状态筛选、排序、翻页与批量按钮。
 
 已知待办：
@@ -790,6 +802,6 @@ BT 用例在 CI 默认**跳过**（无外网/不稳定），用本地做种器
 - 每用户独立 libtorrent session（当前全局单 session）。
 - 单任务代理：uvnetplus 代理是 `CHttpClient` 客户端级配置，暂无按请求设置，
   因此「每任务代理」需先扩展 uvnetplus；`proxy=auto` 仍为全局。
-- 自定义 User-Agent / Referer、可选 SHA-256 完整性校验（P2.2 待做）。
+- SHA-256 校验在落位前同步计算，超大文件会占用事件循环（后续可挪线程池）。
 - RSS 订阅/自动下载规则（设计为后续迭代）。
 - 限速精度依赖 1 秒令牌桶；极端小值（<16KB/s）下会有可见抖动。

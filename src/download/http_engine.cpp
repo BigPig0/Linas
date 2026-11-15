@@ -94,7 +94,8 @@ void CHttpEngine::Shutdown() {
 }
 
 bool CHttpEngine::Start(int64_t id, const std::string& url, const std::string& partPath,
-                        uint64_t bytesPerSec, std::string& error) {
+                        uint64_t bytesPerSec, const std::string& userAgent,
+                        const std::string& referer, std::string& error) {
     error.clear();
     if(!m_client) {
         error = "HTTP 引擎未初始化";
@@ -126,7 +127,8 @@ bool CHttpEngine::Start(int64_t id, const std::string& url, const std::string& p
     m_transfers[id] = transfer;
 
     const bool ok = m_client->Request(url, std::any{id},
-        [this, transfer, bytesPerSec](uvNetPlus::Http::CHttpRequest& req,
+        [this, transfer, bytesPerSec, userAgent, referer](
+            uvNetPlus::Http::CHttpRequest& req,
                                       const std::any&, std::string_view err) {
             if(transfer->done)
                 return;
@@ -138,6 +140,10 @@ bool CHttpEngine::Start(int64_t id, const std::string& url, const std::string& p
             req.method = uvNetPlus::Http::METHOD::GET;
             req.keepAlive = true;
             req.SetReceiveRate(bytesPerSec);
+            if(!userAgent.empty())
+                req.SetHeader("User-Agent", userAgent);
+            if(!referer.empty())
+                req.SetHeader("Referer", referer);
             if(transfer->resumeFrom > 0) {
                 req.SetHeader("Range",
                               "bytes=" + std::to_string(transfer->resumeFrom) + "-");

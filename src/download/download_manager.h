@@ -94,6 +94,9 @@ public:
         bool        seedAfterComplete = false;
         double      seedRatioLimit = -1;   // <0 = 使用全局（0 = 不按分享率）
         int         seedTimeLimit = -1;    // <0 = 使用全局（秒；0 = 不按时间）
+        std::string userAgent;             // HTTP 可选：自定义 User-Agent
+        std::string referer;               // HTTP 可选：Referer
+        std::string sha256;                // 可选：下载完成后的 SHA-256（hex）
     };
 
     /**
@@ -235,6 +238,13 @@ private:
     /** 目标根 + 相对目录 → 目录（含创建）。 */
     bool EnsureDestDir(const DownloadTask& task, std::filesystem::path& dir,
                        std::string& error) const;
+    /**
+     * 校验下载内容（options_json 的 sha256；未配置 = 跳过）。
+     * 只对单文件有效（HTTP 直链 / 单文件 BT）。
+     */
+    bool VerifyDigest(const DownloadTask& task, const std::filesystem::path& file,
+                      std::string& error) const;
+
     /** 落位后把最终路径加入文件索引（fs 模块未加载时静默跳过）。 */
     void IndexImported(const DownloadTask& task, const std::filesystem::path& final);
     /** 落点在媒体库根下时立即索引/刮削（media 模块未加载时静默跳过）。 */

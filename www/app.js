@@ -4115,6 +4115,11 @@ async function openDownloadDialog() {
     '<label>下载限速 <input id="dlDownLimit" type="number" min="0" placeholder="KB/s，0=不限"> KB/s</label>' +
     '<label>上传限速 <input id="dlUpLimit" type="number" min="0" placeholder="KB/s，0=不限"> KB/s</label>' +
     '</div>' +
+    '<div class="dl-opts dl-advanced">' +
+    '<label>User-Agent <input id="dlUserAgent" type="text" maxlength="256" placeholder="留空=默认"></label>' +
+    '<label>Referer <input id="dlReferer" type="text" maxlength="1024" placeholder="留空=不发送"></label>' +
+    '<label>SHA-256 <input id="dlSha256" type="text" maxlength="64" placeholder="64 位 hex，留空=不校验"></label>' +
+    '</div>' +
     '<p id="dlError" class="error"></p>' +
     '<div class="modal-actions">' +
     '<button id="dlCancel" type="button">取消</button>' +
@@ -4152,6 +4157,18 @@ async function openDownloadDialog() {
       payload.seedRatioLimit = Math.max(0, Number(seedRatioText));
     if (seedTimeText !== '')
       payload.seedTimeLimit = Math.max(0, Number(seedTimeText)) * 60;
+    const userAgent = dlg.querySelector('#dlUserAgent').value.trim();
+    const referer = dlg.querySelector('#dlReferer').value.trim();
+    const sha256 = dlg.querySelector('#dlSha256').value.trim().toLowerCase();
+    if (userAgent) payload.userAgent = userAgent;
+    if (referer) payload.referer = referer;
+    if (sha256) {
+      if (!/^[0-9a-f]{64}$/.test(sha256)) {
+        errorEl.textContent = 'SHA-256 必须是 64 位十六进制';
+        return;
+      }
+      payload.sha256 = sha256;
+    }
     try {
       if (torrentFile) {
         payload.kind = 'bt';
