@@ -493,15 +493,18 @@ https://<管理页host>:<端口>/rdesk-web/index.html?id=<设备ID>&server=wss:/
   访问返回 404）。`api_server` 静态分支把 `/rdesk.html` 纳入 rdesk-web 通道
   （no-cache + gz 直出）。另修 nginx `sub_filter` 把
   `fonts.gstatic.com/s/` 误改写为 `/linas/s/` 的问题（拆开字面量）。
-- **引擎资产精简（2026-11-12，引擎不再升级为前提）**：删除
-  `ffmpeg.js/ffmpeg-core.*`（~6.8M，H264/H265 wasm 软解 fallback——
-  `control.js` 默认强制 VP8，正常永不加载；删除后**必须 WebCodecs 可用
-  的浏览器**（Chrome/Edge 94+、Firefox 130+ 等），老浏览器视频将失败，
-  也不再支持 `?codec=h264/h265`）、`assets-6271c693/assets/assets/scam.png`
-  （627K，防诈骗提示图，仅移动端引用，Web 运行时零引用）、
-  `auth-*.svg`（12 个第三方登录图标，登录 UI 在单功能模式下不可达）、
-  `packages/window_manager/ic_chrome_*.png`（无框窗口标题栏按钮，Web
-  不用）。共释放 ~7.4M（44M → 37M）。保留：OS 图标（`win/mac/linux/
+- **引擎资产精简（2026-11-12，2026-11-15 修正）**：
+  **ffmpeg 三件（`ffmpeg.js/ffmpeg-core.js/ffmpeg-core.wasm`，~6.8M）必须
+  保留**——前版曾误删导致 Web 端远控瘫痪：被控端画面解码在 WebCodecs
+  不可用的浏览器（旧内核/部分国产浏览器，实测 "WebCodecs decoders: none"）
+  只能走 wasm ffmpeg 软解，缺文件 ⇒ 引擎初始化失败
+  （"no supported video decoder is available"）无法远控。已从官方源
+  `https://rustdesk.com/web/` 原样恢复（含 .gz）。懒加载不影响带宽，
+  任何精简不得再动这三件。
+  其余已删：`assets-6271c693/assets/assets/scam.png`（627K，防诈骗提示图，
+  仅移动端引用，Web 运行时零引用）、`auth-*.svg`（12 个第三方登录图标，
+  登录 UI 在单功能模式下不可达）、`packages/window_manager/ic_chrome_*.png`
+  （无框窗口标题栏按钮，Web 不用）。保留：OS 图标（`win/mac/linux/
   android.svg` 由 `assets/<platform 小写>.svg` 动态拼接）、全部图标字体
   ttf（FontManifest 按族加载）、`wakelock_plus/no_sleep.js`（会话防休眠）、
   `dash_chat_2`（会话聊天占位图）、`chromium/` CanvasKit 变体、全部 `.gz`、
