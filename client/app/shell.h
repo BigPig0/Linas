@@ -42,13 +42,20 @@ struct ShellCtx {
 // —— 模块页面（pages.cpp）——
 void ShowDashboard(ShellCtx& ctx);
 void ShowFiles(ShellCtx& ctx);
+void ShowTrash(ShellCtx& ctx);
 void ShowShares(ShellCtx& ctx);
 void ShowMedia(ShellCtx& ctx);
 void ShowVideos(ShellCtx& ctx);
 void ShowMusic(ShellCtx& ctx);
 void ShowDownloads(ShellCtx& ctx);
+void ShowSync(ShellCtx& ctx);
+void ShowBackup(ShellCtx& ctx);
+void ShowMounts(ShellCtx& ctx);
 void ShowRdesk(ShellCtx& ctx);
 void ShowSystem(ShellCtx& ctx);
+void ShowAudit(ShellCtx& ctx);
+void ShowUsers(ShellCtx& ctx);
+void ShowDisks(ShellCtx& ctx);
 
 // —— 通用小件（pages.cpp 提供）——
 std::shared_ptr<xamlui::TextBlock> MakeText(const std::string& text, float size,

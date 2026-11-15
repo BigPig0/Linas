@@ -34,13 +34,20 @@ std::vector<NavEntry> NavEntries() {
     return {
         {"概览", "dashboard", "/api/system"},
         {"文件", "files", "/api/files/roots"},
+        {"回收站", "trash", "/api/trash/all"},
         {"共享", "shares", "/api/shares"},
         {"媒体", "media", "/api/media/libs"},
         {"视频", "video", "/api/videos"},
         {"音乐", "music", "/api/videos/albums"},
         {"下载", "download", "/api/downloads"},
+        {"同步", "sync", "/api/sync/v1/devices"},
+        {"备份", "backup", "/api/backup/tasks"},
+        {"挂载", "mounts", "/api/mounts"},
         {"远程桌面", "rdesk", "/api/rdesk/peers"},
         {"系统", "system", "/api/system"},
+        {"审计", "audit", "/api/audit"},
+        {"用户", "users", "/api/users"},
+        {"磁盘", "disks", "/api/disks"},
     };
 }
 
@@ -223,13 +230,20 @@ private:
     void showModule(const std::string& tag) {
         if (tag == "dashboard") linas::ShowDashboard(m_ctx);
         else if (tag == "files") linas::ShowFiles(m_ctx);
+        else if (tag == "trash") linas::ShowTrash(m_ctx);
         else if (tag == "shares") linas::ShowShares(m_ctx);
         else if (tag == "media") linas::ShowMedia(m_ctx);
         else if (tag == "video") linas::ShowVideos(m_ctx);
         else if (tag == "music") linas::ShowMusic(m_ctx);
         else if (tag == "download") linas::ShowDownloads(m_ctx);
+        else if (tag == "sync") linas::ShowSync(m_ctx);
+        else if (tag == "backup") linas::ShowBackup(m_ctx);
+        else if (tag == "mounts") linas::ShowMounts(m_ctx);
         else if (tag == "rdesk") linas::ShowRdesk(m_ctx);
         else if (tag == "system") linas::ShowSystem(m_ctx);
+        else if (tag == "audit") linas::ShowAudit(m_ctx);
+        else if (tag == "users") linas::ShowUsers(m_ctx);
+        else if (tag == "disks") linas::ShowDisks(m_ctx);
     }
 
     void probePermissions() {
