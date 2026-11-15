@@ -222,6 +222,7 @@ def main():
     ap.add_argument("--web", required=True)
     ap.add_argument("--conf", required=True, help="conf/linas.conf 模板")
     ap.add_argument("--www", default="", help="静态前端目录（可选）")
+    ap.add_argument("--keep-logs", action="store_true", help="成功后也保留临时目录")
     args = ap.parse_args()
 
     failures = []
@@ -360,6 +361,30 @@ def main():
             check(bool(rows), "下载结果已写入文件索引")
         except Exception as exc:          # 缺少 sqlite3 模块不应阻塞主流程
             check(False, "下载结果已写入文件索引（%s）" % exc)
+
+        # ---- 单任务下载限速（uvnetplus 客户端令牌桶）----
+        started = time.time()
+        code, body = api_http("POST", base + "/api/downloads", token=token, data={
+            "kind": "http", "source": source_base + "/file.bin",
+            "dest": {"root": "@public", "path": "limited"},
+            "options": {"downloadLimit": 256 * 1024},
+        })
+        check(code == 201, "创建限速任务")
+        limited_id = json.loads(body)["id"] if code == 201 else 0
+        task = wait_task(limited_id, {"done", "failed"})
+        elapsed = time.time() - started
+        check(task is not None and task.get("status") == "done", "限速任务完成")
+        check(elapsed >= 2.5, "HTTP 下载限速生效（%.1fs）" % elapsed)
+        limited_path = (task or {}).get("finalPath", "")
+        if limited_path and os.path.exists(limited_path):
+            digest = hashlib.sha256(open(limited_path, "rb").read()).hexdigest()
+            check(digest == PAYLOAD_SHA, "限速任务内容一致")
+        code, _ = api_http("POST", base + "/api/downloads", token=token, data={
+            "kind": "http", "source": source_base + "/file.bin",
+            "dest": {"root": "@public", "path": "limited"},
+            "options": {"seedRatioLimit": -1},
+        })
+        check(code == 400, "负做种上限被拒绝")
         code, body = api_http("GET",
                               base + "/api/files?share=@files&path=incoming",
                               token=token)
@@ -648,7 +673,7 @@ def main():
             print(open(os.path.join(work, "web.log"), encoding="utf-8",
                        errors="replace").read()[-3000:])
             print("临时目录: " + work)
-        else:
+        elif not args.keep_logs:
             shutil.rmtree(work, ignore_errors=True)
 
 

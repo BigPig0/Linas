@@ -141,6 +141,12 @@ bool ParseCreateBody(const std::string& body, CDownloadManager::CreateRequest& r
         cJSON* downloadLimit = cJSON_GetObjectItemCaseSensitive(options, "downloadLimit");
         cJSON* uploadLimit = cJSON_GetObjectItemCaseSensitive(options, "uploadLimit");
         cJSON* seed = cJSON_GetObjectItemCaseSensitive(options, "seedAfterComplete");
+        cJSON* seedRatio = cJSON_GetObjectItemCaseSensitive(options, "seedRatioLimit");
+        cJSON* seedTime = cJSON_GetObjectItemCaseSensitive(options, "seedTimeLimit");
+        if(cJSON_IsNumber(seedRatio))
+            request.seedRatioLimit = seedRatio->valuedouble;
+        if(cJSON_IsNumber(seedTime))
+            request.seedTimeLimit = static_cast<int>(seedTime->valuedouble);
         request.paused = cJSON_IsTrue(paused);
         request.sequential = cJSON_IsTrue(sequential);
         request.downloadLimit = cJSON_IsNumber(downloadLimit)
@@ -153,12 +159,30 @@ bool ParseCreateBody(const std::string& body, CDownloadManager::CreateRequest& r
             error = "限速不能为负数";
             return false;
         }
+        if((cJSON_IsNumber(seedRatio) && seedRatio->valuedouble < 0)
+           || (cJSON_IsNumber(seedTime) && seedTime->valuedouble < 0)) {
+            cJSON_Delete(root);
+            error = "做种上限不能为负数";
+            return false;
+        }
     } else {
         request.paused = boolean("paused");
         request.sequential = boolean("sequential");
         request.downloadLimit = number("downloadLimit");
         request.uploadLimit = number("uploadLimit");
         request.seedAfterComplete = boolean("seedAfterComplete");
+        cJSON* seedRatio = cJSON_GetObjectItemCaseSensitive(root, "seedRatioLimit");
+        cJSON* seedTime = cJSON_GetObjectItemCaseSensitive(root, "seedTimeLimit");
+        if(cJSON_IsNumber(seedRatio))
+            request.seedRatioLimit = seedRatio->valuedouble;
+        if(cJSON_IsNumber(seedTime))
+            request.seedTimeLimit = static_cast<int>(seedTime->valuedouble);
+        if((cJSON_IsNumber(seedRatio) && seedRatio->valuedouble < 0)
+           || (cJSON_IsNumber(seedTime) && seedTime->valuedouble < 0)) {
+            cJSON_Delete(root);
+            error = "做种上限不能为负数";
+            return false;
+        }
     }
 
     cJSON_Delete(root);

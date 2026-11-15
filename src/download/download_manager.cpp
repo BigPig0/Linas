@@ -126,6 +126,10 @@ std::string BuildOptionsJson(const CDownloadManager::CreateRequest& request,
     cJSON_AddNumberToObject(root, "uploadLimit",
                             static_cast<double>(request.uploadLimit));
     cJSON_AddBoolToObject(root, "seedAfterComplete", seedAfterComplete);
+    if(request.seedRatioLimit >= 0)
+        cJSON_AddNumberToObject(root, "seedRatioLimit", request.seedRatioLimit);
+    if(request.seedTimeLimit >= 0)
+        cJSON_AddNumberToObject(root, "seedTimeLimit", request.seedTimeLimit);
     char* text = cJSON_PrintUnformatted(root);
     std::string out = text != nullptr ? text : "{}";
     if(text != nullptr)
@@ -739,8 +743,13 @@ CBtEngine::TorrentParams CDownloadManager::BtParamsOf(const DownloadTask& task) 
     params.paused = task.status == DownloadStatus::Paused;
     params.seedAfterComplete = OptionBool(task.optionsJson, "seedAfterComplete",
                                          m_settings.seedAfterComplete);
-    params.seedRatioLimit = m_settings.seedRatioLimit;
-    params.seedTimeLimit = m_settings.seedTimeLimit;
+    // 单任务做种上限：options_json 缺省（<0）时用全局配置；0 = 不按该维度限制
+    params.seedRatioLimit = JsonNumber(task.optionsJson, "seedRatioLimit", -1);
+    if(params.seedRatioLimit < 0)
+        params.seedRatioLimit = m_settings.seedRatioLimit;
+    const double seedTime = JsonNumber(task.optionsJson, "seedTimeLimit", -1);
+    params.seedTimeLimit = seedTime < 0 ? m_settings.seedTimeLimit
+                                        : static_cast<int>(seedTime);
     params.downloadLimit =
         static_cast<int64_t>(JsonNumber(task.optionsJson, "downloadLimit", 0));
     params.uploadLimit =
@@ -1030,7 +1039,13 @@ bool CDownloadManager::StartTask(const DownloadTask& task, std::string& error) {
         return false;
     m_store->SetError(task.id, "");
 
-    if(!m_http->Start(task.id, task.source, part, error))
+    int64_t limitPerSec = JsonNumber(task.optionsJson, "downloadLimit", 0);
+    if(limitPerSec <= 0)
+        limitPerSec = m_settings.downloadLimit;          // 未设单任务限速则用全局
+    if(limitPerSec < 0)
+        limitPerSec = 0;
+    if(!m_http->Start(task.id, task.source, part, static_cast<uint64_t>(limitPerSec),
+                      error))
         return false;
     if(error.empty()) {
         Runtime rt;
@@ -1641,11 +1656,15 @@ CDownloadManager::TaskAction CDownloadManager::SetTaskLimits(const User& user, i
         error = "保存限速失败";
         return TaskAction::Error;
     }
-    // BT 任务立即生效；HTTP 引擎暂未实施客户端限速（仅持久化）。
+    // BT 任务立即生效；HTTP 任务更新客户端接收限速（0 = 回落到全局）
     if(task.kind == "bt" && m_bt) {
         m_bt->SetLimits(id, downloadLimit, uploadLimit);
         task.optionsJson = WithLimits(task.optionsJson, downloadLimit, uploadLimit);
         m_bt->Update(BtParamsOf(task));
+    } else if(task.kind == "http" && m_http) {
+        const int64_t effective = downloadLimit > 0 ? downloadLimit
+                                                    : m_settings.downloadLimit;
+        m_http->SetLimit(id, static_cast<uint64_t>(effective > 0 ? effective : 0));
     }
     return TaskAction::Ok;
 }

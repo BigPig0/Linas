@@ -1,6 +1,6 @@
 # Linas 离线下载（BT / HTTP）设计
 
-> 版本：0.1.0 ｜ 状态：设计（未实现） ｜ 依赖：libtorrent-rasterbar 2.x（BSD-3-Clause）
+> 版本：1.0 ｜ 状态：已实现（D1–D4，HTTP 直链 + BT/libtorrent） ｜ 依赖：libtorrent-rasterbar 2.x（BSD-3-Clause）
 >
 > 本文定义 Linas「文件」页的**离线下载**能力：用户把磁力链接、`.torrent` 或
 > HTTP(S) 直链交给后台任务，下载完成后落到**私人空间**、**公共空间**或管理员
@@ -671,7 +671,7 @@ BT 用例在 CI 默认**跳过**（无外网/不稳定），用本地做种器
 | libtorrent 版本与 ABI | 2.0.5（Ubuntu）与 2.0.9（PPA）行为略有差异 | CMake 要求 `>=2.0`；CI 用发行版版本 |
 | 端口/NAT | 家庭网络端口映射失败影响做种与连接数 | UPnP/NAT-PMP 可开；端口测试接口给出提示 |
 | SQLite 写放大 | 多任务高频 UPDATE | 5 秒批量写；WAL；索引只保留必要列 |
-| 大文件 | uvnetplus Content-Length 为 32 位，文件页下载 >4GB 受限 | BT 直写磁盘不受影响；HTTP 直链下载同样直写；文件页下载待 P1 修 64 位 |
+| 大文件 | Content-Length/Range 需 64 位 | uvnetplus 已改为 64 位（`ParseUint64`/`kContentLenUnknown`），文件页与离线下载均支持 >4GB；HTTP/2 下载限速未接入 |
 | 移动跨盘 | NTFS / FUSE 上 `rename` 可能失败 | 退化为复制 + 校验大小 + 删除，期间状态 `moving` |
 | 做种策略 | 默认完成后停止，可能影响私有站点分享率 | 提供 `seedAfterComplete` + 分享率/时间上限 |
 | 任务重复 | 同一用户重复提交同一磁力 | 409 + 已有任务 id |
@@ -712,21 +712,26 @@ BT 用例在 CI 默认**跳过**（无外网/不稳定），用本地做种器
    （重启恢复回队列）。
 3. 单 session 下同一 info-hash 不能重复加种：去重改为**全局**检查，
    返回 409「该种子已在下载队列中」（不再区分用户）。
-4. HTTP 单任务限速仍未生效：uvnetplus 客户端缺少下载令牌桶，API 只持久化
-   `options_json`；BT 限速原生生效。后续在 uvnetplus 增加客户端限速后接入。
+4. HTTP 单任务限速已生效：uvnetplus 客户端新增 `CHttpRequest::SetReceiveRate`
+   （令牌桶 + 超速暂停 socket 读取并定时恢复），`CHttpEngine` 在请求发起时
+   设置、运行中可通过 `SetLimit` 即时调整；0 表示回落到 `[Download] downloadLimit`。
+   HTTP/2 请求（`RequestH2`）暂未接入限速。
 5. `fetched_metadata` 只用于磁力；`.torrent` 任务创建时即解析出名称/大小/
    info-hash，直接进入 `downloading`。
 6. 做种期间任务状态显示为 `done` 但暂存目录保留；达到分享率/时间上限后
    才移动到目标目录并写入 `final_path`。
-7. 修复 uvnetplus 连接池缺陷：主动 Abort 的 HTTP 连接此前会被放回空闲池，
+7. 单任务做种覆盖：创建任务可传 `seedRatioLimit`（0 = 不限）与
+   `seedTimeLimit`（秒，0 = 不限），缺省时用 `[Download]` 全局值；
+   Web 创建弹窗在「完成后继续做种」下提供两项输入。
+8. 修复 uvnetplus 连接池缺陷：主动 Abort 的 HTTP 连接此前会被放回空闲池，
    下一个请求会读到未完成的响应体（`std::stoi` 抛异常导致进程退出）；
    现在 `m_bInitiateClose` 的连接一律真正关闭。HTTP 下载的暂停/续传依赖此修复。
-8. e2e 新增本地 HTTP tracker + `linas-bt-seed` 做种器（仅测试构建），
+9. e2e 新增本地 HTTP tracker + `linas-bt-seed` 做种器（仅测试构建），
    无需外网即可验证 BT 元数据、真实传输、完成落位与内容校验。
 
 已知待办：
 
-- HTTP 客户端限速（uvnetplus `CRateLimiter` + 暂停读取）。
-- `seedRatioLimit/seedTimeLimit` 目前取全局配置，尚未做单任务覆盖。
-- 大文件（>4GB）HTTP 直链仍受 uvnetplus 32 位 Content-Length 限制；
-  BT 直写磁盘不受影响。
+- HTTP/2 流式下载限速（当前限速仅 HTTP/1.x；离线下载默认走 1.1）。
+- 每用户独立 libtorrent session（当前全局单 session）。
+- RSS 订阅/自动下载规则（设计为后续迭代）。
+- 限速精度依赖 1 秒令牌桶；极端小值（<16KB/s）下会有可见抖动。

@@ -86,6 +86,8 @@ public:
         int64_t     downloadLimit = 0;  // 字节/秒，0 = 不限
         int64_t     uploadLimit = 0;
         bool        seedAfterComplete = false;
+        double      seedRatioLimit = -1;   // <0 = 使用全局（0 = 不按分享率）
+        int         seedTimeLimit = -1;    // <0 = 使用全局（秒；0 = 不按时间）
     };
 
     /**
@@ -107,7 +109,7 @@ public:
     TaskAction RemoveTask(const User& user, int64_t id, bool deleteData,
                           std::string& error);
 
-    /** 单任务限速（字节/秒，0 = 不限；HTTP 引擎暂未实施限速，仅持久化）。 */
+    /** 单任务限速（字节/秒，0 = 回落到全局限速；BT/HTTP 均即时生效）。 */
     TaskAction SetTaskLimits(const User& user, int64_t id, int64_t downloadLimit,
                              int64_t uploadLimit, std::string& error);
 
