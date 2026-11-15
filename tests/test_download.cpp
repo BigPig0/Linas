@@ -443,3 +443,83 @@ TEST_CASE(Download_CreateTask_Validation) {
     std::error_code ec;
     fs::remove_all(filesRoot, ec);
 }
+
+/*==================== 失败重试 ====================*/
+
+TEST_CASE(Download_RetryTask) {
+    const std::string filesRoot = MakeDir("files_retry");
+    ScopedConfig config(
+        "[Files]\n"
+        "root=" + filesRoot + "\n"
+        "writable=true\n"
+        "[Download]\n"
+        "enable=true\n"
+        "roots=@private,@public\n"
+        "maxActive=3\n"
+        "maxActivePerUser=1\n"
+        "listenPort=6881\n"
+        "listenPortMax=6891\n"
+        "downloadLimit=0\n"
+        "uploadLimit=0\n"
+        "altDownloadLimit=0\n"
+        "altUploadLimit=0\n"
+        "seedTimeLimit=3600\n"
+        "maxTorrentBytes=10485760\n");
+    CHECK(config.ok());
+
+    const std::string dbFile = "/tmp/linas_test_download_retry.db";
+    CDownloadManager manager;
+    CHECK(manager.Open(DbConfig{DbBackend::Sqlite, dbFile, "", 0, "", "", ""}));
+    manager.ReloadConfig();
+
+    User user;
+    user.name = "wll";
+    user.role = "user";
+
+    CDownloadManager::CreateRequest request;
+    request.kind = "http";
+    request.source = "http://127.0.0.1:9/a.bin";
+    request.destRoot = "@public";
+    int64_t id = 0;
+    std::string error;
+    CHECK(manager.CreateTask(user, request, id, error) == CDownloadManager::CreateResult::Ok);
+
+    // 非 failed 状态不能重试
+    CHECK(manager.RetryTask(user, id, error) == CDownloadManager::TaskAction::Conflict);
+    CHECK_CONTAINS(error, "只有失败的任务");
+
+    // 直接把库里状态改成 failed（模拟引擎失败）
+    CDatabase raw;
+    CHECK(raw.Open(DbConfig{DbBackend::Sqlite, dbFile, "", 0, "", "", ""}));
+    CHECK(raw.Execute("UPDATE download_tasks SET status='failed', error='boom' WHERE id="
+                      + std::to_string(id)));
+
+    CHECK(manager.RetryTask(user, id, error) == CDownloadManager::TaskAction::Ok);
+    DownloadTask task;
+    CHECK(manager.GetTask(user, id, task, error) == CDownloadManager::TaskAccess::Ok);
+    CHECK(task.status == DownloadStatus::Queued);
+    CHECK(task.error.empty());
+    CHECK(task.downloadRate == 0 && task.uploadRate == 0);
+
+    // failed 走 resume 也等价于重试
+    CHECK(raw.Execute("UPDATE download_tasks SET status='failed', error='again' WHERE id="
+                      + std::to_string(id)));
+    CHECK(manager.ResumeTask(user, id, error) == CDownloadManager::TaskAction::Ok);
+    CHECK(manager.GetTask(user, id, task, error) == CDownloadManager::TaskAccess::Ok);
+    CHECK(task.status == DownloadStatus::Queued);
+    CHECK(task.error.empty());
+
+    // 非 owner 不可重试
+    User bob;
+    bob.name = "bob";
+    bob.role = "user";
+    CHECK(raw.Execute("UPDATE download_tasks SET status='failed', error='x' WHERE id="
+                      + std::to_string(id)));
+    CHECK(manager.RetryTask(bob, id, error) == CDownloadManager::TaskAction::Denied);
+
+    raw.Close();
+    manager.Stop();
+    RemoveDb(dbFile);
+    std::error_code ec;
+    fs::remove_all(filesRoot, ec);
+}
