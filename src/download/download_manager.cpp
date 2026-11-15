@@ -20,6 +20,7 @@
 #include "http_engine.h"
 #include "log.h"
 #include "module_registry.h"
+#include "notify.h"
 #include "scheduler.h"
 #include "share_manager.h"
 #include "share_path.h"
@@ -285,6 +286,7 @@ void CDownloadManager::LoadSettings() {
         CConfig::GetBool("Download", "defaultSequential", false);
     m_settings.maxTorrentBytes =
         CConfig::GetInt("Download", "maxTorrentBytes", 10 * 1024 * 1024);
+    m_settings.notify = CConfig::GetBool("Download", "notify", true);
 }
 
 bool CDownloadManager::Open(const DbConfig& config) {
@@ -1447,13 +1449,15 @@ void CDownloadManager::FailTask(int64_t id, const std::string& error, bool termi
         return;
     m_store->SetError(id, error);
     DownloadTask task;
-    if(m_store->Get(id, task) && terminal && !task.Terminal()) {
+    task.id = id;
+    const bool loaded = m_store->Get(id, task);
+    if(loaded && terminal && !task.Terminal()) {
         std::string ignored;
         if(!m_store->UpdateStatus(id, DownloadStatus::Failed, ignored))
             LINAS_WARN("下载任务 %lld 置失败状态失败：%s", static_cast<long long>(id),
                        ignored.c_str());
     }
-    PublishError(id, error);
+    PublishError(task, error, terminal);
     LINAS_WARN("离线下载失败: id=%lld %s", static_cast<long long>(id), error.c_str());
 }
 
@@ -1470,6 +1474,9 @@ void CDownloadManager::CleanupStaging(const DownloadTask& task) {
     if(staging.parent_path().filename().string() != ".linas-downloads")
         return;
     fs::remove_all(staging, ec);
+    // 暂存根目录为空时一并回收（remove 仅在空目录时成功，非空无副作用）
+    if(!ec)
+        fs::remove(staging.parent_path(), ec);
 }
 
 CDownloadManager::TaskAction CDownloadManager::PauseTask(const User& user, int64_t id,
@@ -1547,12 +1554,46 @@ CDownloadManager::TaskAction CDownloadManager::ResumeTask(const User& user, int6
         return TaskAction::Ok;           // 已在队列/下载中：幂等
     }
     if(task.status == DownloadStatus::Failed) {
-        m_store->SetError(id, "");
-        return m_store->UpdateStatus(id, DownloadStatus::Queued, error)
-                   ? TaskAction::Ok : TaskAction::Error;
+        // 统一走重试路径：清理 BT 残留并按 resume/.part 续传
+        return RetryTask(user, id, error);
     }
     error = "已结束的任务不能继续";
     return TaskAction::Conflict;
+}
+
+CDownloadManager::TaskAction CDownloadManager::RetryTask(const User& user, int64_t id,
+                                                         std::string& error) {
+    DownloadTask task;
+    switch(GetTask(user, id, task, error)) {
+        case TaskAccess::Ok:        break;
+        case TaskAccess::NotFound:  return TaskAction::NotFound;
+        case TaskAccess::Denied:    return TaskAction::Denied;
+        case TaskAccess::Error:     return TaskAction::Error;
+    }
+    if(task.status != DownloadStatus::Failed) {
+        error = "只有失败的任务可以重试";
+        return TaskAction::Conflict;
+    }
+    if(m_http)
+        m_http->Stop(id);
+    if(task.kind == "bt" && m_bt) {
+        // 失败任务可能仍在 session 中：先移除，下一拍调度按 resume 重新加种
+        m_bt->Remove(id, false);
+    }
+    m_runtime.erase(id);
+    m_store->SetError(id, "");
+    if(!m_store->UpdateStatus(id, DownloadStatus::Queued, error))
+        return TaskAction::Error;
+
+    DownloadTask snapshot = task;
+    snapshot.status = DownloadStatus::Queued;
+    snapshot.error.clear();
+    snapshot.downloadRate = 0;
+    snapshot.uploadRate = 0;
+    PublishTask(snapshot);
+    LINAS_INFO("离线下载重试: id=%lld kind=%s", static_cast<long long>(id),
+               task.kind.c_str());
+    return TaskAction::Ok;
 }
 
 CDownloadManager::TaskAction CDownloadManager::CancelTask(const User& user, int64_t id,
@@ -1825,11 +1866,23 @@ void CDownloadManager::PublishDone(const DownloadTask& task, const std::string& 
         cJSON_free(text);
     }
     cJSON_Delete(root);
+
+    if(m_settings.notify) {
+        const std::string name = task.name.empty()
+                                     ? "任务 " + std::to_string(task.id) : task.name;
+        std::string where = task.destRoot;
+        if(!task.destPath.empty())
+            where += " / " + task.destPath;
+        CNotifier::Instance().Notify("离线下载完成: " + name,
+                                     "位置：" + where + "\n文件：" + finalPath, "info");
+    }
 }
 
-void CDownloadManager::PublishError(int64_t id, const std::string& error) {
+void CDownloadManager::PublishError(const DownloadTask& task, const std::string& error,
+                                    bool notify) {
     cJSON* root = cJSON_CreateObject();
-    cJSON_AddNumberToObject(root, "id", static_cast<double>(id));
+    cJSON_AddNumberToObject(root, "id", static_cast<double>(task.id));
+    cJSON_AddStringToObject(root, "name", task.name.c_str());
     cJSON_AddStringToObject(root, "error", error.c_str());
     char* text = cJSON_PrintUnformatted(root);
     if(text != nullptr) {
@@ -1837,6 +1890,12 @@ void CDownloadManager::PublishError(int64_t id, const std::string& error) {
         cJSON_free(text);
     }
     cJSON_Delete(root);
+
+    if(notify && m_settings.notify) {
+        const std::string name = task.name.empty()
+                                     ? "任务 " + std::to_string(task.id) : task.name;
+        CNotifier::Instance().Notify("离线下载失败: " + name, error, "warn");
+    }
 }
 
 LINAS_REGISTER_MODULE("download", CDownloadManager);

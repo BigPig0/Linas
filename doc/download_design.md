@@ -196,6 +196,9 @@ dataDir=./data/downloads
 defaultSequential=false
 ; 单个种子文件大小上限（字节）
 maxTorrentBytes=10485760
+
+; 完成/失败时经 [Notify] 通道（webhook/邮件）发送通知；未配置通道时自动忽略
+notify=true
 ```
 
 约定：
@@ -400,7 +403,8 @@ bool ResolveRoot(const User& user, const std::string& key,
 | GET | `/api/downloads/<id>` | 登录（owner/管理员） | 详情：任务 + `files[]` + `trackers[]` + `peers[]` |
 | POST | `/api/downloads` | 登录 | 新建任务（见 8.3） |
 | POST | `/api/downloads/<id>/pause` | owner/管理员 | 暂停（BT：保留进度；HTTP：中止连接保留 `.part`） |
-| POST | `/api/downloads/<id>/resume` | owner/管理员 | 继续（回到队列，等待并发槽位） |
+| POST | `/api/downloads/<id>/resume` | owner/管理员 | 继续（回到队列，等待并发槽位；`failed` 等价重试） |
+| POST | `/api/downloads/<id>/retry` | owner/管理员 | 失败任务重试（HTTP 续传 `.part`；BT 重新加种；非 `failed` 返回 409） |
 | POST | `/api/downloads/<id>/cancel` | owner/管理员 | 取消并清理暂存 |
 | DELETE | `/api/downloads/<id>?deleteData=1` | owner/管理员 | 删除任务；`deleteData=1` 同时删已完成数据 |
 | POST | `/api/downloads/<id>/files` | owner/管理员 | 选择文件 `{selected:[0,2,3]}`（BT；运行中亦可） |
@@ -419,7 +423,8 @@ bool ResolveRoot(const User& user, const std::string& key,
   "etaSeconds":320,"totalBytes":1073741824,"downloadedBytes":469762048}}
 {"topic":"download.done","data":{"id":12,"destRoot":"@private",
   "destPath":"/media/wll/files/.users/wll/Movies/Some.Movie"}}
-{"topic":"download.error","data":{"id":12,"error":"磁盘空间不足"}}
+{"topic":"download.error","data":{"id":12,"name":"Some.Movie.mkv",
+  "error":"磁盘空间不足"}}
 ```
 
 - 每秒最多一条 `download.task`（批量数组，仅含活动任务）。
@@ -467,6 +472,19 @@ POST /api/downloads
 - 不同用户允许各自下载同一资源，但共享同一个 libtorrent torrent 句柄会增加
   复杂度，v1 **不做**跨用户共享句柄，各自独立下载。
 
+### 8.5 通知与重试
+
+- **完成/失败通知**：`PublishDone` / `PublishError` 除写事件总线外，还会经
+  `CNotifier` 发送 `[Notify]` 通道（webhook/邮件）。标题为
+  `离线下载完成: <任务名>` / `离线下载失败: <任务名>`，正文含落点或错误原因；
+  未配置通道时 `CNotifier` 保持禁用，调用为无操作。可用 `[Download] notify=false`
+  关闭。
+- **失败重试**：仅 `failed` 状态可重试。HTTP 复用 `.part`，从已下载字节续传；
+  BT 先移除引擎中的残留句柄、清空错误，再按 `resume` 文件重新加种（已下数据会
+  被 libtorrent 校验复用）。重试后进入 `queued`，占用并发槽位。
+- **失败现场**：失败时不清理暂存目录/`.torrent`/resume，便于重试与排查；
+  用户取消或删除任务时才清理。
+
 ---
 
 ## 9. 前端交互（文件页）
@@ -492,7 +510,7 @@ POST /api/downloads
 | HTTP | 文本框，`http(s)://` |
 | 目标位置 | 下拉，来自 `GET /api/downloads/roots`；默认 `@private` 且路径 = 当前目录（若属于该根） |
 | 保存到 | 当前根内的相对目录，预填文件页当前路径 |
-| 选项 | 添加后暂停、顺序下载、单任务限速、完成后继续做种 |
+| 选项 | 添加后暂停、顺序下载、单任务限速、完成后继续做种（含单任务分享率/时间上限） |
 
 点击「确定」→ `POST /api/downloads` → 成功后 toast + 打开任务列表。
 
@@ -700,9 +718,9 @@ BT 用例在 CI 默认**跳过**（无外网/不稳定），用本地做种器
   resume 数据每 60 秒、暂停、退出时保存，重启后自动重新加种续传。
 - **D4 前端**：文件页工具栏「离线下载」「下载任务」；创建弹窗（直链/磁力/
   种子文件、目标位置与子目录、暂停/顺序/做种、限速）；任务表（进度、
-  速率、ETA、暂停/继续/取消/删除/删数据）；详情（文件选择、tracker、peer）；
-  管理员「BT 设置」（全局限速/备用限速/DHT）；WebSocket `download.task`
-  实时刷新进度。
+  速率、ETA、暂停/继续/重试/取消/删除/删数据）；详情（单任务限速调整、
+  文件选择、tracker、peer）；管理员「BT 设置」（全局限速/备用限速/DHT）；
+  WebSocket `download.task` 实时刷新进度。
 
 与初版设计的差异/补充：
 
@@ -728,6 +746,10 @@ BT 用例在 CI 默认**跳过**（无外网/不稳定），用本地做种器
    现在 `m_bInitiateClose` 的连接一律真正关闭。HTTP 下载的暂停/续传依赖此修复。
 9. e2e 新增本地 HTTP tracker + `linas-bt-seed` 做种器（仅测试构建），
    无需外网即可验证 BT 元数据、真实传输、完成落位与内容校验。
+10. 完成/失败通知接入 `CNotifier`（`[Download] notify=true` 控制），
+    任务详情回显单任务限速，运行中可改（Web 详情 → 保存限速）。
+11. 失败任务可一键重试（`POST /api/downloads/<id>/retry`）；非失败返回 409。
+12. 删除/取消任务时清理 `.linas-downloads` 空目录；暂存根不再残留。
 
 已知待办：
 
