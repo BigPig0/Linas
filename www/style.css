@@ -1317,6 +1317,7 @@ table.mount-files a.btn:hover { border-color: var(--accent); }
 .dl-opts { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 6px 0; }
 .dl-opts label { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
 .dl-opts input[type="number"] { width: 90px; }
+.dl-advanced input[type="text"] { width: 220px; }
 .dl-toolbar { margin-bottom: 10px; }
 .dl-table { width: 100%; border-collapse: collapse; }
 .dl-table th, .dl-table td { padding: 8px 6px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }

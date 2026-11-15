@@ -146,7 +146,14 @@ class FileHandler(http.server.BaseHTTPRequestHandler):
             if first:
                 self._send_headers(500, 0)
                 return
-        if path == "/pic.png":
+        if path == "/ua.bin":
+            # 仅当 UA/Referer 与请求一致时才提供内容（验证按任务设置的头）
+            if (self.headers.get("User-Agent") != "LinasTest/1.0"
+                    or self.headers.get("Referer") != "http://ref.example/page"):
+                self._send_headers(403, 0)
+                return
+            payload = PAYLOAD
+        elif path == "/pic.png":
             payload = PNG_PAYLOAD
         elif path in ("/file.bin", "/slow.bin", "/flaky"):
             payload = PAYLOAD
@@ -835,6 +842,76 @@ def main():
         check(event is not None and (event.get("level") == "warn")
               and ("HTTP 404" in (event.get("body") or "")),
               "失败通知内容正确")
+
+        # ---- HTTP 高级选项：按任务 User-Agent / Referer ----
+        code, body = api_http("POST", base + "/api/downloads", token=token, data={
+            "kind": "http", "source": source_base + "/ua.bin",
+            "userAgent": "LinasTest/1.0",
+            "referer": "http://ref.example/page",
+            "dest": {"root": "@public", "path": "headers"},
+        })
+        ua_id = json.loads(body).get("id", 0) if code == 201 else 0
+        check(code == 201 and ua_id > 0, "创建带 UA/Referer 的任务")
+        task = wait_task(ua_id, {"done", "failed"}) if ua_id else None
+        check(task is not None and task.get("status") == "done",
+              "自定义 UA/Referer 下载成功")
+        if ua_id:
+            api_http("DELETE", base + "/api/downloads/%d?deleteData=1" % ua_id,
+                     token=token)
+
+        code, body = api_http("POST", base + "/api/downloads", token=token, data={
+            "kind": "http", "source": source_base + "/ua.bin",
+            "dest": {"root": "@public", "path": "headers"},
+        })
+        plain_id = json.loads(body).get("id", 0) if code == 201 else 0
+        task = wait_task(plain_id, {"done", "failed"}) if plain_id else None
+        check(task is not None and task.get("status") == "failed",
+              "未设置 UA/Referer 时服务端拒绝（403）")
+        if plain_id:
+            api_http("DELETE", base + "/api/downloads/%d" % plain_id, token=token)
+
+        code, _ = api_http("POST", base + "/api/downloads", token=token, data={
+            "kind": "http", "source": source_base + "/file.bin",
+            "userAgent": "Linas\r\nX-Evil: 1",
+            "dest": {"root": "@public", "path": "headers"},
+        })
+        check(code == 400, "UA 含换行被拒绝（头注入防护）")
+
+        # ---- 完整性校验：SHA-256 ----
+        code, body = api_http("POST", base + "/api/downloads", token=token, data={
+            "kind": "http", "source": source_base + "/file.bin",
+            "sha256": PAYLOAD_SHA,
+            "dest": {"root": "@public", "path": "digest"},
+        })
+        ok_id = json.loads(body).get("id", 0) if code == 201 else 0
+        task = wait_task(ok_id, {"done", "failed"}) if ok_id else None
+        check(task is not None and task.get("status") == "done",
+              "SHA-256 匹配时校验通过")
+        if ok_id:
+            api_http("DELETE", base + "/api/downloads/%d?deleteData=1" % ok_id,
+                     token=token)
+
+        code, body = api_http("POST", base + "/api/downloads", token=token, data={
+            "kind": "http", "source": source_base + "/file.bin",
+            "sha256": "0" * 64,
+            "dest": {"root": "@public", "path": "digest"},
+        })
+        bad_id = json.loads(body).get("id", 0) if code == 201 else 0
+        task = wait_task(bad_id, {"done", "failed"}) if bad_id else None
+        check(task is not None and task.get("status") == "failed",
+              "SHA-256 不匹配置 failed")
+        check("SHA-256" in ((task or {}).get("error") or ""),
+              "校验失败原因明确")
+        if bad_id:
+            api_http("DELETE", base + "/api/downloads/%d?deleteData=1" % bad_id,
+                     token=token)
+
+        code, _ = api_http("POST", base + "/api/downloads", token=token, data={
+            "kind": "http", "source": source_base + "/file.bin",
+            "sha256": "not-a-digest",
+            "dest": {"root": "@public", "path": "digest"},
+        })
+        check(code == 400, "非法 sha256 参数被拒绝")
 
         # ---- 媒体自动入库：下载完成的图片直接出现在相册索引 ----
         code, body = api_http("POST", base + "/api/downloads", token=token, data={

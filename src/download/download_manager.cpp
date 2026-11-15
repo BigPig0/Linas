@@ -18,6 +18,7 @@
 #include "event_bus.h"
 #include "fs_service.h"
 #include "http_engine.h"
+#include "crypto/sha256.h"
 #include "log.h"
 #include "media_library.h"
 #include "module_registry.h"
@@ -132,6 +133,12 @@ std::string BuildOptionsJson(const CDownloadManager::CreateRequest& request,
         cJSON_AddNumberToObject(root, "seedRatioLimit", request.seedRatioLimit);
     if(request.seedTimeLimit >= 0)
         cJSON_AddNumberToObject(root, "seedTimeLimit", request.seedTimeLimit);
+    if(!request.userAgent.empty())
+        cJSON_AddStringToObject(root, "userAgent", request.userAgent.c_str());
+    if(!request.referer.empty())
+        cJSON_AddStringToObject(root, "referer", request.referer.c_str());
+    if(!request.sha256.empty())
+        cJSON_AddStringToObject(root, "sha256", request.sha256.c_str());
     char* text = cJSON_PrintUnformatted(root);
     std::string out = text != nullptr ? text : "{}";
     if(text != nullptr)
@@ -168,6 +175,21 @@ bool OptionBool(const std::string& json, const char* key, bool fallback) {
     return value;
 }
 
+/** options_json 里的字符串项（缺失/非字符串返回空串）。 */
+std::string OptionText(const std::string& json, const char* key) {
+    if(json.empty())
+        return std::string();
+    cJSON* root = cJSON_Parse(json.c_str());
+    if(root == nullptr)
+        return std::string();
+    cJSON* item = cJSON_GetObjectItemCaseSensitive(root, key);
+    std::string value;
+    if(cJSON_IsString(item) && item->valuestring != nullptr)
+        value = item->valuestring;
+    cJSON_Delete(root);
+    return value;
+}
+
 /** options_json 里的数值项（缺失/非法时返回 fallback）。 */
 double JsonNumber(const std::string& json, const char* key, double fallback) {
     if(json.empty())
@@ -195,6 +217,17 @@ uint64_t TreeSize(const fs::path& path, std::error_code& ec) {
             total += it->file_size(ec);
     }
     return total;
+}
+
+bool EqualsIgnoreCase(const std::string& a, const std::string& b) {
+    if(a.size() != b.size())
+        return false;
+    for(size_t i = 0; i < a.size(); ++i) {
+        if(std::tolower(static_cast<unsigned char>(a[i]))
+           != std::tolower(static_cast<unsigned char>(b[i])))
+            return false;
+    }
+    return true;
 }
 
 /** 同盘 rename；跨盘时复制后删除源（保留目录结构）。 */
@@ -1063,7 +1096,8 @@ bool CDownloadManager::StartTask(const DownloadTask& task, std::string& error) {
     if(limitPerSec < 0)
         limitPerSec = 0;
     if(!m_http->Start(task.id, task.source, part, static_cast<uint64_t>(limitPerSec),
-                      error))
+                      OptionText(task.optionsJson, "userAgent"),
+                      OptionText(task.optionsJson, "referer"), error))
         return false;
     if(error.empty()) {
         Runtime rt;
@@ -1228,6 +1262,25 @@ bool CDownloadManager::ApplyBtMetadata(DownloadTask& task,
     return true;
 }
 
+bool CDownloadManager::VerifyDigest(const DownloadTask& task, const fs::path& file,
+                                    std::string& error) const {
+    const std::string expected = OptionText(task.optionsJson, "sha256");
+    if(expected.empty())
+        return true;
+    const std::string actual = crypto::SHA256::FileHex(file.string().c_str());
+    if(actual.empty()) {
+        error = "SHA-256 校验失败：无法读取文件";
+        return false;
+    }
+    if(!EqualsIgnoreCase(actual, expected)) {
+        error = "SHA-256 校验失败（期望 " + expected + "，实际 " + actual + "）";
+        return false;
+    }
+    LINAS_INFO("离线下载 SHA-256 校验通过: id=%lld %s", static_cast<long long>(task.id),
+               actual.c_str());
+    return true;
+}
+
 void CDownloadManager::FinalizeBtTask(int64_t id) {
     DownloadTask task;
     if(!m_store->Get(id, task))
@@ -1301,6 +1354,20 @@ void CDownloadManager::FinalizeBtTask(int64_t id) {
         m_runtime.erase(id);
         FailTask(id, "目标磁盘空间不足", true);
         return;
+    }
+
+    if(!OptionText(task.optionsJson, "sha256").empty()) {
+        if(children.size() == 1) {
+            if(!VerifyDigest(task, children.front(), error)) {
+                m_runtime.erase(id);
+                FailTask(id, error, true);
+                return;
+            }
+        } else {
+            // 多文件种子没有单一摘要语义：跳过校验并在日志中说明
+            LINAS_WARN("下载任务 %lld 为多文件种子，已跳过 SHA-256 校验",
+                       static_cast<long long>(id));
+        }
     }
 
     if(task.status != DownloadStatus::Done) {
@@ -1422,6 +1489,11 @@ void CDownloadManager::FinalizeTask(const DownloadTask& task) {
     const fs::space_info space = fs::space(dir, ec);
     if(!ec && space.available < size) {
         FailTask(id, "目标磁盘空间不足", true);
+        return;
+    }
+
+    if(!VerifyDigest(task, part, error)) {
+        FailTask(id, error, true);
         return;
     }
 

@@ -55,7 +55,8 @@ public:
      * @param error     立即失败的原因（连接前就能判定的错误）
      */
     bool Start(int64_t id, const std::string& url, const std::string& partPath,
-               uint64_t bytesPerSec, std::string& error);
+               uint64_t bytesPerSec, const std::string& userAgent,
+               const std::string& referer, std::string& error);
 
     /** 运行中调整下载限速（0 = 不限）。 */
     void SetLimit(int64_t id, uint64_t bytesPerSec);

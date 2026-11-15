@@ -116,6 +116,23 @@ cJSON* TaskToJson(const DownloadTask& task, bool admin, bool detailed) {
 }
 
 /** 解析 POST /api/downloads 的请求体。 */
+/** 去掉首尾空白（配置/输入容错）。 */
+std::string TrimAscii(const std::string& text) {
+    const char* ws = " \t\r\n";
+    const size_t begin = text.find_first_not_of(ws);
+    if(begin == std::string::npos)
+        return std::string();
+    const size_t end = text.find_last_not_of(ws);
+    return text.substr(begin, end - begin + 1);
+}
+
+std::string ToLowerAscii(const std::string& text) {
+    std::string out = text;
+    for(char& c : out)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return out;
+}
+
 bool ParseCreateBody(const std::string& body, CDownloadManager::CreateRequest& request,
                      std::string& error) {
     cJSON* root = cJSON_Parse(body.c_str());
@@ -203,6 +220,42 @@ bool ParseCreateBody(const std::string& body, CDownloadManager::CreateRequest& r
            || (cJSON_IsNumber(seedTime) && seedTime->valuedouble < 0)) {
             cJSON_Delete(root);
             error = "做种上限不能为负数";
+            return false;
+        }
+    }
+
+    // 可选 HTTP 高级项 + 完整性校验（BT 任务忽略 UA/Referer）
+    cJSON* optSource = cJSON_IsObject(options) ? options : root;
+    auto optionText = [optSource](const char* key) {
+        cJSON* item = cJSON_GetObjectItemCaseSensitive(optSource, key);
+        return (cJSON_IsString(item) && item->valuestring != nullptr)
+                   ? std::string(item->valuestring) : std::string();
+    };
+    request.userAgent = optionText("userAgent");
+    request.referer = optionText("referer");
+    request.sha256 = ToLowerAscii(TrimAscii(optionText("sha256")));
+
+    auto hasHeaderBreak = [](const std::string& text) {
+        return text.find('\r') != std::string::npos
+               || text.find('\n') != std::string::npos;
+    };
+    if(hasHeaderBreak(request.userAgent) || hasHeaderBreak(request.referer)) {
+        cJSON_Delete(root);
+        error = "User-Agent / Referer 不能包含换行";
+        return false;
+    }
+    if(request.userAgent.size() > 256 || request.referer.size() > 1024) {
+        cJSON_Delete(root);
+        error = "User-Agent（≤256）或 Referer（≤1024）过长";
+        return false;
+    }
+    if(!request.sha256.empty()) {
+        bool hex = request.sha256.size() == 64;
+        for(char c : request.sha256)
+            hex = hex && std::isxdigit(static_cast<unsigned char>(c)) != 0;
+        if(!hex) {
+            cJSON_Delete(root);
+            error = "sha256 必须是 64 位十六进制";
             return false;
         }
     }
