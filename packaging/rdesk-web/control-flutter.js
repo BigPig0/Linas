@@ -74,6 +74,13 @@
       codecPref = (['auto', 'vp8', 'vp9', 'h264', 'h265'].indexOf(qc) >= 0) ? qc : 'vp8';
     }
     set('override:codec-preference', codecPref);
+    // 结构化强制（配合 patch-web.py 的 getSupportedDecoding 补丁）：
+    // 默认 vp8 ⇒ 主控端向被控端宣布 prefer=VP8 且只保留 vp8 解码能力，
+    // 被控端必然 VP8 编码——杜绝 wasm 软解 H265@1080p 内存暴胀（OOM）。
+    // ?codec=auto/h264/h265 等显式指定时不强制（自担软解 OOM 风险）。
+    window.__rdeskForceVp8 = (codecPref === 'vp8');
+    window.__rdeskCodecPreference = codecPref;
+    console.log('[rdesk-web] force-vp8:', window.__rdeskForceVp8, 'codec-preference:', codecPref);
     console.log('[rdesk-web] codec-preference:', codecPref);
     if (!key && linasToken) {
       try {
