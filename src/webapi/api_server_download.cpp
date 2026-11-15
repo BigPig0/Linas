@@ -59,6 +59,28 @@ cJSON* TaskToJson(const DownloadTask& task, bool admin, bool detailed) {
     cJSON_AddNumberToObject(item, "uploadRate", static_cast<double>(task.uploadRate));
     cJSON_AddNumberToObject(item, "etaSeconds", static_cast<double>(task.etaSeconds));
     cJSON_AddNumberToObject(item, "ratio", task.ratio);
+    // 单任务选项（供前端回显；缺省值：限速 0 = 全局限速，做种上限 -1 = 全局）
+    {
+        double downloadLimit = 0, uploadLimit = 0;
+        double seedRatioLimit = -1, seedTimeLimit = -1;
+        cJSON* opts = task.optionsJson.empty()
+                          ? nullptr : cJSON_Parse(task.optionsJson.c_str());
+        if(opts != nullptr) {
+            auto number = [opts](const char* key, double fallback) {
+                cJSON* entry = cJSON_GetObjectItemCaseSensitive(opts, key);
+                return cJSON_IsNumber(entry) ? entry->valuedouble : fallback;
+            };
+            downloadLimit = number("downloadLimit", 0);
+            uploadLimit = number("uploadLimit", 0);
+            seedRatioLimit = number("seedRatioLimit", -1);
+            seedTimeLimit = number("seedTimeLimit", -1);
+            cJSON_Delete(opts);
+        }
+        cJSON_AddNumberToObject(item, "downloadLimit", downloadLimit);
+        cJSON_AddNumberToObject(item, "uploadLimit", uploadLimit);
+        cJSON_AddNumberToObject(item, "seedRatioLimit", seedRatioLimit);
+        cJSON_AddNumberToObject(item, "seedTimeLimit", seedTimeLimit);
+    }
     cJSON_AddNumberToObject(item, "createdAt", static_cast<double>(task.createdAt));
     cJSON_AddNumberToObject(item, "startedAt", static_cast<double>(task.startedAt));
     cJSON_AddNumberToObject(item, "finishedAt", static_cast<double>(task.finishedAt));
@@ -465,6 +487,8 @@ void CApiServer::HandleDownloads(uvNetPlus::Http::CHttpMsg& msg, const std::stri
             result = manager->PauseTask(user, id, error);
         } else if(action == "resume" && msg.method == METHOD::POST) {
             result = manager->ResumeTask(user, id, error);
+        } else if(action == "retry" && msg.method == METHOD::POST) {
+            result = manager->RetryTask(user, id, error);
         } else if(action == "cancel" && msg.method == METHOD::POST) {
             result = manager->CancelTask(user, id, error);
         } else if(action == "limits" && msg.method == METHOD::POST) {

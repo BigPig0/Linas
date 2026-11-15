@@ -103,6 +103,12 @@ public:
 
     TaskAction PauseTask(const User& user, int64_t id, std::string& error);
     TaskAction ResumeTask(const User& user, int64_t id, std::string& error);
+    /**
+     * 失败任务重试：清空错误并回到队列。
+     * HTTP 从 `.part` 续传；BT 重新加种（resume 保留进度）。
+     * 仅 `failed` 状态可重试，其余返回 Conflict。
+     */
+    TaskAction RetryTask(const User& user, int64_t id, std::string& error);
     /** 取消：中止传输并清理暂存；保留任务记录（status=cancelled）。 */
     TaskAction CancelTask(const User& user, int64_t id, std::string& error);
     /** 删除任务记录；deleteData=true 时同时删除已完成的数据。 */
@@ -153,6 +159,7 @@ private:
         std::string              dataDir = "./data/downloads";
         bool                     defaultSequential = false;
         int64_t                  maxTorrentBytes = 10 * 1024 * 1024;
+        bool                     notify = true;   // 完成/失败时经 [Notify] 通道通知
     };
 
     /** 运行中任务的进度快照（仅事件循环线程访问）。 */
@@ -217,7 +224,8 @@ private:
     void Recover();
     void PublishTask(const DownloadTask& task);
     void PublishDone(const DownloadTask& task, const std::string& finalPath);
-    void PublishError(int64_t id, const std::string& error);
+    void PublishError(const DownloadTask& task, const std::string& error,
+                      bool notify = true);
 
     CApplication*                m_app = nullptr;
     CAuthManager*                m_auth = nullptr;

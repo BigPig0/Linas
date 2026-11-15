@@ -4158,9 +4158,11 @@ function dlActionButtons(t) {
       t.status === 'queued') {
     html += `<button data-dl-act="pause" data-id="${id}">暂停</button> `;
     html += `<button data-dl-act="cancel" data-id="${id}">取消</button> `;
-  } else if (t.status === 'paused' || t.status === 'failed') {
+  } else if (t.status === 'paused') {
     html += `<button data-dl-act="resume" data-id="${id}">继续</button> `;
     html += `<button data-dl-act="cancel" data-id="${id}">取消</button> `;
+  } else if (t.status === 'failed') {
+    html += `<button class="primary" data-dl-act="retry" data-id="${id}">重试</button> `;
   }
   html += `<button data-dl-act="del" data-id="${id}">删除</button>`;
   if (t.finalPath) {
@@ -4219,6 +4221,7 @@ async function refreshDownloadTasks() {
     try {
       if (act === 'pause') await api(`/api/downloads/${id}/pause`, { method: 'POST' });
       else if (act === 'resume') await api(`/api/downloads/${id}/resume`, { method: 'POST' });
+      else if (act === 'retry') await api(`/api/downloads/${id}/retry`, { method: 'POST' });
       else if (act === 'cancel') {
         if (!(await modalConfirm('取消该下载？已下载的临时文件会被清理。', { okText: '取消任务' }))) return;
         await api(`/api/downloads/${id}/cancel`, { method: 'POST' });
@@ -4259,6 +4262,14 @@ async function toggleDownloadDetail(dlg, id) {
     if (task.finalPath) html += '<div class="muted">落点：' + esc(task.finalPath) + '</div>';
     if (task.btState) html += '<div class="muted">BT 状态：' + esc(task.btState) +
       (task.seeding ? ' · 做种中' : '') + '</div>';
+    const limDown = Math.round((task.downloadLimit || 0) / 1024);
+    const limUp = Math.round((task.uploadLimit || 0) / 1024);
+    html += '<h4>限速</h4><div class="dl-opts">' +
+      `<label>下载限速 <input id="dlLimDown" type="number" min="0" value="${limDown}">` +
+      ' KB/s（0=全局限速）</label>' +
+      `<label>上传限速 <input id="dlLimUp" type="number" min="0" value="${limUp}">` +
+      ' KB/s（0=全局限速）</label></div>' +
+      `<button data-dl-save-limits="${id}">保存限速</button>`;
     if (Array.isArray(task.files) && task.files.length) {
       html += '<h4>文件选择</h4><div class="dl-files">';
       task.files.forEach(f => {
@@ -4280,6 +4291,19 @@ async function toggleDownloadDetail(dlg, id) {
         '</tbody></table>';
     }
     box.innerHTML = html;
+    const saveLimits = box.querySelector('[data-dl-save-limits]');
+    if (saveLimits) saveLimits.onclick = async () => {
+      const kb = (sel) => Math.max(0, Number(box.querySelector(sel).value || 0)) * 1024;
+      try {
+        await api(`/api/downloads/${saveLimits.dataset.dlSaveLimits}/limits`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ downloadLimit: kb('#dlLimDown'),
+                                 uploadLimit: kb('#dlLimUp') })
+        });
+        notify('限速已保存');
+        refreshDownloadTasks();
+      } catch (e) { notify('保存失败：' + e); }
+    };
     const save = box.querySelector('[data-dl-save-files]');
     if (save) save.onclick = async () => {
       const selected = Array.from(box.querySelectorAll('[data-dl-file]:checked'))
@@ -4319,7 +4343,10 @@ async function openDownloadTasks() {
   const btBtn = dlg.querySelector('#dlBtSession');
   if (btBtn) btBtn.onclick = () => openBtSessionDialog();
   await refreshDownloadTasks();
-  dlTasksTimer = setInterval(refreshDownloadTasks, 3000);
+  dlTasksTimer = setInterval(() => {
+    // 详情展开时暂停自动刷新：避免覆盖正在编辑的限速/文件选择
+    if (!dlg.querySelector('.dl-detail-row')) refreshDownloadTasks();
+  }, 3000);
 }
 
 async function openBtSessionDialog() {
