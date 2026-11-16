@@ -492,16 +492,20 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
     if(path == "/api/mounts" && msg.method == METHOD::GET) {
         cJSON* root = cJSON_CreateArray();
         for(const auto& mount : manager->ListMounts()) {
-            if(!admin && !manager->CanAccess(mount.id, user.name, user.role, admin, false))
+            const bool owner = manager->IsMountOwner(mount.id, user.name);
+            if(!admin && !owner
+               && !manager->CanAccess(mount.id, user.name, user.role, admin, false))
                 continue;
-            cJSON_AddItemToArray(root, MountToJson(mount, admin));
+            cJSON_AddItemToArray(root, MountToJson(mount, admin || owner));
         }
         SendJson(response, root);
         cJSON_Delete(root);
         return;
     }
     if(path == "/api/mounts" && msg.method == METHOD::POST) {
-        if(!admin) {
+        // 网盘集成（OpenList 式）：登录用户可添加自己的网盘挂载；
+        // 本地文件夹是管理员登记的本机目录，仅管理员可创建。
+        if(!admin && (!writable || JsonString(msg.content, "driver") == "local")) {
             SendError(response, 403, "forbidden");
             return;
         }
@@ -519,17 +523,38 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             SendError(response, 400, error.c_str());
             return;
         }
+        if(!admin) {
+            // 用户自己添加的网盘默认只有本人（可写）与管理员可见
+            for(const auto& m : manager->ListMounts()) {
+                if(m.mountPath == mount.mountPath) {
+                    MountAcl acl;
+                    acl.type = "user";
+                    acl.name = user.name;
+                    acl.canWrite = true;
+                    std::vector<MountAcl> acls{acl};
+                    manager->SetAcls(m.id, acls, error);
+                    break;
+                }
+            }
+        }
         AuditAdmin("mount.create", mount.name, true, mount.mountPath);
         SendOk(response, 201, "created");
         return;
     }
     if(path == "/api/mounts/update" && msg.method == METHOD::POST) {
-        if(!admin) {
-            SendError(response, 403, "forbidden");
-            return;
-        }
         MountInfo mount;
         mount.id = static_cast<int>(JsonUint(msg.content, "id"));
+        MountInfo existing;
+        const bool owner = manager->IsMountOwner(mount.id, user.name);
+        if(!admin) {
+            // 非管理员只能改自己的网盘挂载；本地文件夹（管理员登记）不可改
+            if(!owner || !manager->GetMount(mount.id, existing)
+               || existing.driver == "local"
+               || JsonString(msg.content, "driver") == "local") {
+                SendError(response, 403, "forbidden");
+                return;
+            }
+        }
         mount.name = JsonString(msg.content, "name");
         mount.mountPath = JsonString(msg.content, "mountPath");
         mount.driver = JsonString(msg.content, "driver");
@@ -548,11 +573,16 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         return;
     }
     if(path == "/api/mounts" && msg.method == METHOD::DEL) {
-        if(!admin) {
-            SendError(response, 403, "forbidden");
-            return;
-        }
         const int id = std::atoi(QueryValue(query, "id").c_str());
+        MountInfo existing;
+        const bool owner = manager->IsMountOwner(id, user.name);
+        if(!admin) {
+            // 非管理员只能删除自己的网盘挂载
+            if(!owner || !manager->GetMount(id, existing) || existing.driver == "local") {
+                SendError(response, 403, "forbidden");
+                return;
+            }
+        }
         std::string error;
         if(!manager->RemoveMount(id, error)) {
             SendError(response, 400, error.c_str());
@@ -563,11 +593,11 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         return;
     }
     if(path == "/api/mounts/test" && msg.method == METHOD::POST) {
-        if(!admin) {
+        const int id = static_cast<int>(JsonUint(msg.content, "id"));
+        if(!admin && !manager->IsMountOwner(id, user.name)) {
             SendError(response, 403, "forbidden");
             return;
         }
-        const int id = static_cast<int>(JsonUint(msg.content, "id"));
         response.async = true;
         manager->TestMount(id, [this, responsePtr = &response](bool ok,
                                                                const std::string& detail) {

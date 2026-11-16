@@ -82,10 +82,11 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
 | GET | `/api/mounts` | 登录 | 挂载列表（管理员含 config；非管理员不含敏感配置） |
-| POST | `/api/mounts` | 管理员 | 新增挂载 `{name,mountPath,driver,config,readOnly,enabled,sort}`；driver=local/webdav/ftp/aliyun/onedrive/google/baidu/sftp/smb/s3/123pan/quark/115 |
+| POST | `/api/mounts` | 登录 | 新增挂载 `{name,mountPath,driver,config,readOnly,enabled,sort}`；登录用户可添加自己的网盘（创建后 ACL=本人可写，仅本人与管理员可见）；`driver=local` 仅管理员 |
+| POST | `/api/mounts/update` | 管理员或所有者 | 修改挂载（字段同上 + id）；非管理员只能改自己的网盘（不得改为 local） |
 | POST | `/api/mounts/update` | 管理员 | 修改挂载（字段同上 + id） |
-| DELETE | `/api/mounts?id=` | 管理员 | 删除挂载（不动远端文件） |
-| POST | `/api/mounts/test` | 管理员 | 连接测试 `{id}` → `{ok,detail}` |
+| DELETE | `/api/mounts?id=` | 管理员或所有者 | 删除挂载（不动远端文件；非管理员仅限自己的网盘） |
+| POST | `/api/mounts/test` | 管理员或所有者 | 连接测试 `{id}` → `{ok,detail}` |
 | GET | `/api/mounts/list?mount=&path=` | 登录 | 列目录：`{mount,name,readOnly,entries:[{name,isDir,size,mtime}]}` |
 | GET | `/api/mounts/stat?mount=&path=` | 登录 | 单条目属性 |
 | GET | `/api/mounts/download?mount=&path=` | 登录（支持 ticket） | 下载（Range/206） |
