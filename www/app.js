@@ -535,6 +535,92 @@ function modalPrompt(message, defaultValue, opts) {
   });
 }
 
+/**
+ * 通用表单弹窗：把原本「连续多次 modalPrompt」的流程合并为一个对话框。
+ *
+ * fields: [{ key, label, type, value, placeholder, hint, options }]
+ *   type: 'text'（默认）/ 'password' / 'number' / 'textarea' / 'select'
+ *   select 需给出 options: [{ v, label }]
+ * opts: { okText, wide, validate(values) -> string|'' }  validate 返回错误文案则不关闭
+ *
+ * 返回 Promise<object|null>：确定 → { key: 字符串值 }；取消/关闭 → null。
+ */
+function openFormDialog(title, fields, opts = {}) {
+  return new Promise((resolve) => {
+    const control = (f) => {
+      const id = 'ff-' + f.key;
+      if (f.type === 'select') {
+        return `<select id="${id}">` + (f.options || []).map(o =>
+          `<option value="${esc(o.v)}"${String(o.v) === String(f.value == null ? '' : f.value)
+            ? ' selected' : ''}>${esc(o.label == null ? o.v : o.label)}</option>`).join('') +
+          '</select>';
+      }
+      if (f.type === 'textarea') {
+        return `<textarea id="${id}" rows="${f.rows || 3}"` +
+          `${f.placeholder ? ` placeholder="${esc(f.placeholder)}"` : ''}>` +
+          `${esc(f.value == null ? '' : f.value)}</textarea>`;
+      }
+      const t = f.type === 'password' ? 'password' : f.type === 'number' ? 'number' : 'text';
+      return `<input id="${id}" type="${t}"` +
+        ` value="${esc(f.value == null ? '' : f.value)}"` +
+        `${f.placeholder ? ` placeholder="${esc(f.placeholder)}"` : ''}` +
+        `${f.type === 'number' ? ' min="0" step="any"' : ''}` +
+        `${f.type === 'password' ? ' autocomplete="new-password"' : ''}>`;
+    };
+    const dlg = document.createElement('div');
+    dlg.className = 'modal';
+    if (opts.wide) dlg.innerHTML = '<div class="modal-box wide share-form">';
+    else dlg.innerHTML = '<div class="modal-box share-form">';
+    dlg.firstChild.innerHTML += '<h3>' + esc(title) + '</h3>' +
+      fields.map(f => '<label>' + esc(f.label) + control(f) +
+        (f.hint ? `<small class="muted">${esc(f.hint)}</small>` : '') + '</label>').join('') +
+      '<p id="ffError" class="error"></p>' +
+      '<div class="modal-actions">' +
+      '<button id="ffCancel" type="button">取消</button>' +
+      '<button id="ffOk" type="button" class="primary">' + esc(opts.okText || '确定') + '</button>' +
+      '</div>';
+    document.body.appendChild(dlg);
+    dlg.style.display = 'flex';
+    let done = false;
+    const finish = (values) => {
+      if (done) return;
+      done = true;
+      document.removeEventListener('keydown', onKey);
+      openModalCount = Math.max(0, openModalCount - 1);
+      dlg.style.display = 'none';
+      if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
+      resolve(values);
+    };
+    const collect = () => {
+      const values = {};
+      for (const f of fields) {
+        const el = dlg.querySelector('#ff-' + f.key);
+        values[f.key] = el ? el.value : '';
+      }
+      return values;
+    };
+    const ok = () => {
+      const values = collect();
+      const err = opts.validate ? opts.validate(values) : '';
+      const errEl = dlg.querySelector('#ffError');
+      if (err) { if (errEl) errEl.textContent = err; return; }
+      finish(values);
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') finish(null);
+      else if (e.key === 'Enter' && e.target && e.target.tagName !== 'TEXTAREA'
+               && e.target.tagName !== 'SELECT') ok();
+    };
+    dlg.querySelector('#ffOk').onclick = ok;
+    dlg.querySelector('#ffCancel').onclick = () => finish(null);
+    dlg.onclick = (e) => { if (e.target === dlg) finish(null); };
+    document.addEventListener('keydown', onKey);
+    openModalCount++;
+    const first = dlg.querySelector('.modal-box input, .modal-box select, .modal-box textarea');
+    if (first && first.focus) first.focus();
+  });
+}
+
 /** 简单防抖（搜索输入用） */
 function debounce(fn, ms) {
   let timer = 0;
@@ -1118,21 +1204,33 @@ async function renderStorage(panel) {
 
   const newPoolBtn = panel.querySelector('#newPool');
   if (newPoolBtn) newPoolBtn.onclick = async () => {
-    const name = await modalPrompt('池名称'); if (!name) return;
-    const path = await modalPrompt('池路径', './data/pool/' + name); if (!path) return;
+    const values = await openFormDialog('新建存储池', [
+      { key: 'name', label: '池名称', placeholder: '如 data' },
+      { key: 'path', label: '池路径', value: '', placeholder: './data/pool/<名称>' },
+    ], { okText: '创建',
+         validate: (v) => v.name.trim() ? '' : '池名称不能为空' });
+    if (!values) return;
     await api('/api/storage/pools', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, path })
+      body: JSON.stringify({ name: values.name.trim(), path: values.path.trim() })
     });
     loadTab(state.tab || 'system');
   };
   const newVolumeBtn = panel.querySelector('#newVolume');
   if (newVolumeBtn) newVolumeBtn.onclick = async () => {
-    const pool = await modalPrompt('所属池'); if (!pool) return;
-    const name = await modalPrompt('卷名称'); if (!name) return;
+    const poolNames = pools.map(p => p.name);
+    const values = await openFormDialog('新建存储卷', [
+      { key: 'pool', label: '所属池', type: 'select',
+        value: poolNames[0] || '',
+        options: poolNames.map(p => ({ v: p, label: p })) },
+      { key: 'name', label: '卷名称', placeholder: '如 media' },
+    ], { okText: '创建',
+         validate: (v) => !v.name.trim() ? '卷名称不能为空'
+                        : (!v.pool ? '请先创建存储池' : '') });
+    if (!values) return;
     await api('/api/storage/volumes', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pool, name })
+      body: JSON.stringify({ pool: values.pool, name: values.name.trim() })
     });
     loadTab(state.tab || 'system');
   };
@@ -1144,12 +1242,18 @@ async function renderStorage(panel) {
   });
   panel.querySelectorAll('[data-trend]').forEach(b => b.onclick = () => openVolumeTrend(b.dataset.trend));
   panel.querySelectorAll('[data-quota]').forEach(b => b.onclick = async () => {
-    const input = await modalPrompt('配额（GB，0=不限）', '0');
-    if (input === null) return;
+    const values = await openFormDialog('卷配额：' + b.dataset.quota, [
+      { key: 'quota', label: '配额（GB，0 = 不限）', type: 'number', value: '0' },
+      { key: 'enforce', label: '配额方式', type: 'select', value: '0',
+        options: [{ v: '0', label: '仅记录（超限只提醒）' },
+                  { v: '1', label: '硬配额（超出后拒绝写入）' }] },
+    ], { okText: '保存' });
+    if (!values) return;
     await api('/api/storage/volumes/quota', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: b.dataset.quota, quota: (parseInt(input, 10) || 0) * 1048576,
-                             enforce: await modalConfirm('启用硬配额（超出后拒绝写入）？', { okText: '启用', cancelText: '仅记录' }) })
+      body: JSON.stringify({ name: b.dataset.quota,
+                             quota: (parseInt(values.quota, 10) || 0) * 1048576,
+                             enforce: values.enforce === '1' })
     });
     loadTab(state.tab || 'system');
   });
@@ -4608,10 +4712,15 @@ function applyDownloadUpdates(payload) {
 
 /** 登记一个外部图库（相册本地库） */
 async function registerMediaLib() {
-  const name = await modalPrompt('图库名称（如「家庭照片」「动漫壁纸」）');
-  if (!name) return false;
-  const path = await modalPrompt('服务器上的绝对路径（例如 /srv/photos/family）');
-  if (!path) return false;
+  const values = await openFormDialog('登记外部图库', [
+    { key: 'name', label: '图库名称', placeholder: '如「家庭照片」「动漫壁纸」' },
+    { key: 'path', label: '服务器上的绝对路径', placeholder: '例如 /srv/photos/family' },
+  ], { okText: '登记',
+       validate: (v) => (!v.name.trim() ? '图库名称不能为空'
+                        : (!v.path.trim() ? '路径不能为空' : '')) });
+  if (!values) return false;
+  const name = values.name.trim();
+  const path = values.path.trim();
   try {
     const r = await api('/api/media/libs', { method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -5744,13 +5853,15 @@ function bindMounts(panel, mount, rerender) {
   });
   const offlineBtn = panel.querySelector('#mountOffline');
   if (offlineBtn) offlineBtn.onclick = async () => {
-    const url = await modalPrompt('下载地址（http/https）', 'https://');
-    if (!url) return;
-    let name = 'download.bin';
-    try { name = decodeURIComponent(new URL(url).pathname.split('/').pop()) || name; }
-    catch (e) { /* 忽略 */ }
-    const target = await modalPrompt('保存到（当前挂载路径）',
-                                     joinRel(mountCtx.path, name));
+    const values = await openFormDialog('离线下载到当前挂载', [
+      { key: 'url', label: '下载地址（http/https）', placeholder: 'https://' },
+      { key: 'target', label: '保存到（当前挂载内的路径）', type: 'textarea', rows: 2,
+        value: joinRel(mountCtx.path, 'download.bin') },
+    ], { okText: '开始下载',
+         validate: (v) => v.url.trim() ? '' : '下载地址不能为空' });
+    if (!values) return;
+    const url = values.url.trim();
+    const target = values.target.trim();
     if (!target) return;
     try {
       await api('/api/mounts/tasks', { method: 'POST',
@@ -6561,8 +6672,13 @@ async function loadShareLinks() {
 }
 
 async function createShareLink() {
-  const pwd = (await modalPrompt('访问口令（留空 = 无口令）', '', { password: true })) || '';
-  const hours = parseInt(await modalPrompt('有效期（小时，0 = 永久）', '0'), 10) || 0;
+  const values = await openFormDialog('创建分享链接', [
+    { key: 'pwd', label: '访问口令（留空 = 无口令）', type: 'password' },
+    { key: 'hours', label: '有效期（小时，0 = 永久）', type: 'number', value: '0' },
+  ], { okText: '创建' });
+  if (!values) return;
+  const pwd = values.pwd || '';
+  const hours = parseInt(values.hours, 10) || 0;
   const payload = { share: state.filesShare, path: state.filesPath, password: pwd,
                     expiresSec: hours * 3600 };
   try {
@@ -7813,33 +7929,79 @@ async function refreshBackupProgress(panel) {
   }
 }
 
+/** 备份任务的统一新建/编辑弹窗（替代原来的连环 modalPrompt / modalConfirm）。 */
+async function openBackupTaskDialog(panel, task, tasks) {
+  const t = task || {};
+  const isEdit = !!task;
+  const values = await openFormDialog(isEdit ? '编辑备份任务：' + t.name : '新建备份任务', [
+    ...(isEdit ? [] : [{ key: 'name', label: '任务名（唯一）', placeholder: '如 media-daily' }]),
+    { key: 'source', label: '源目录（多个用 , 或 ; 分隔）',
+      value: t.source || '', placeholder: './media' },
+    { key: 'target', label: '目标目录（多个用 , 或 ; 分隔，逐个写入）',
+      value: t.target || '', placeholder: './backup/<任务名>' },
+    { key: 'mode', label: '模式', type: 'select',
+      value: t.snapshot ? 'snapshot' : 'sync',
+      options: [
+        { v: 'sync', label: '普通同步（保留目标已有文件）' },
+        { v: 'mirror', label: '镜像（删除目标中源已不存在的文件）' },
+        { v: 'snapshot', label: '版本化（每次复制到 target/<时间戳>/）' },
+      ] },
+    { key: 'keepCount', label: '版本化保留份数（0 = 不限）', type: 'number',
+      value: String(t.keepCount != null ? t.keepCount : 7),
+      hint: '仅版本化模式生效' },
+    { key: 'interval', label: '周期（秒，0 = 仅手动）', type: 'number',
+      value: String(t.interval != null ? t.interval : 3600) },
+    { key: 'retryCount', label: '失败自动重试次数（0 = 不重试）', type: 'number',
+      value: String(t.retryCount || 0) },
+    { key: 'retryDelaySec', label: '重试间隔（秒）', type: 'number',
+      value: String(t.retryDelaySec || 60) },
+    { key: 'maxMB', label: '写入限速（MB/s，0 = 不限）', type: 'number',
+      value: String(Math.round((t.maxBytesPerSec || 0) / 1048576)) },
+    { key: 'verify', label: '复制后 SHA-1 校验', type: 'select',
+      value: t.verify ? '1' : '0',
+      options: [{ v: '0', label: '不校验（更快）' }, { v: '1', label: '校验（较慢，可确认一致）' }] },
+  ], {
+    wide: true,
+    okText: isEdit ? '保存' : '创建',
+    validate: (v) => {
+      if (!isEdit && !v.name.trim()) return '任务名不能为空';
+      if (!v.source.trim()) return '源目录不能为空';
+      if (!v.target.trim()) return '目标目录不能为空';
+      const rc = parseInt(v.retryCount, 10) || 0;
+      if (rc > 0 && (parseInt(v.retryDelaySec, 10) || 0) < 0) return '重试间隔不能为负数';
+      return '';
+    },
+  });
+  if (!values) return;
+  const snapshot = values.mode === 'snapshot';
+  const mirror = values.mode === 'mirror';
+  const retryCount = parseInt(values.retryCount, 10) || 0;
+  const payload = {
+    source: values.source.trim(),
+    target: values.target.trim(),
+    interval: parseInt(values.interval, 10) || 0,
+    mirror, snapshot,
+    keepCount: snapshot ? (parseInt(values.keepCount, 10) || 0) : 0,
+    retryCount,
+    retryDelaySec: retryCount ? (parseInt(values.retryDelaySec, 10) || 60) : 60,
+    maxBytesPerSec: (parseInt(values.maxMB, 10) || 0) * 1024 * 1024,
+    verify: values.verify === '1',
+    enabled: isEdit ? t.enabled : true,
+  };
+  try {
+    await api(isEdit ? '/api/backup/tasks/update' : '/api/backup/tasks', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(isEdit ? Object.assign({ name: t.name }, payload) : Object.assign({ name: values.name.trim() }, payload))
+    });
+  } catch (e) { notify(isEdit ? '保存失败：' + e : '创建失败：' + e); return; }
+  loadTab('backup');
+}
+
 function bindBackupToolbar(panel, tasks, verifies) {
   verifies = verifies || [];
   const newBtn = panel.querySelector('#newBackup');
-  if (newBtn) newBtn.onclick = async () => {
-    const name = await modalPrompt('任务名（唯一）'); if (!name) return;
-    const source = await modalPrompt('源目录（多个用 , 或 ; 分隔）', './media'); if (!source) return;
-    const target = await modalPrompt('目标目录（多个用 , 或 ; 分隔，逐个写入）', './backup/' + name); if (!target) return;
-    const interval = await modalPrompt('周期（秒，0=仅手动）', '3600');
-    const retryCount = parseInt(await modalPrompt('失败自动重试次数（0=不重试）', '0'), 10) || 0;
-    const retryDelaySec = retryCount ? (parseInt(await modalPrompt('重试间隔（秒）', '60'), 10) || 60) : 60;
-    const maxMB = parseInt(await modalPrompt('写入限速（MB/s，0=不限）', '0'), 10) || 0;
-    const verify = await modalConfirm('复制后做 SHA-1 校验（较慢，但可确认数据一致）？', { okText: '校验', cancelText: '不校验' });
-    const snapshot = await modalConfirm('版本化模式（每次复制到 target/<时间戳>/）？', { okText: '版本化', cancelText: '同步/镜像' });
-    let mirror = false, keepCount = 0;
-    if (snapshot) {
-      keepCount = parseInt(await modalPrompt('保留份数（0=不限）', '7'), 10) || 0;
-    } else {
-      mirror = await modalConfirm('镜像模式（删除目标中源已不存在的文件）？', { okText: '镜像', cancelText: '普通同步' });
-    }
-    await api('/api/backup/tasks', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, source, target, interval: parseInt(interval, 10) || 0,
-                             mirror, snapshot, keepCount, retryCount, retryDelaySec,
-                             maxBytesPerSec: maxMB * 1024 * 1024, verify, enabled: true })
-    });
-    loadTab('backup');
-  };
+  if (newBtn) newBtn.onclick = () => openBackupTaskDialog(panel, null, tasks);
+
   panel.querySelectorAll('[data-browse-task]').forEach(b => b.onclick = () =>
     openBackupBrowser(b.dataset.browseTask, Number(b.dataset.targetCount) || 1));
   panel.querySelectorAll('[data-run-task]').forEach(b => b.onclick = async () => {
@@ -7887,30 +8049,9 @@ function bindBackupToolbar(panel, tasks, verifies) {
                                    String(v.finished) === b.dataset.verifyFinished);
     if (row) openVerifyDetail(row);
   });
-  panel.querySelectorAll('[data-edit-task]').forEach(b => b.onclick = async () => {
+  panel.querySelectorAll('[data-edit-task]').forEach(b => b.onclick = () => {
     const t = tasks.find(x => x.name === b.dataset.editTask);
-    if (!t) return;
-    const source = await modalPrompt('源目录（多个用 , 或 ; 分隔）', t.source); if (!source) return;
-    const target = await modalPrompt('目标目录（多个用 , 或 ; 分隔，逐个写入）', t.target); if (!target) return;
-    const interval = await modalPrompt('周期（秒，0=仅手动）', String(t.interval));
-    const retryCount = parseInt(await modalPrompt('失败自动重试次数（0=不重试）', String(t.retryCount || 0)), 10) || 0;
-    const retryDelaySec = retryCount ? (parseInt(await modalPrompt('重试间隔（秒）', String(t.retryDelaySec || 60)), 10) || 60) : (t.retryDelaySec || 60);
-    const maxMB = parseInt(await modalPrompt('写入限速（MB/s，0=不限）', String(Math.round((t.maxBytesPerSec || 0) / 1048576))), 10) || 0;
-    const verify = await modalConfirm('复制后做 SHA-1 校验？', { okText: '校验', cancelText: '不校验' });
-    const snapshot = await modalConfirm('版本化模式？', { okText: '版本化', cancelText: '同步/镜像' });
-    let mirror = false, keepCount = 0;
-    if (snapshot) {
-      keepCount = parseInt(await modalPrompt('保留份数（0=不限）', String(t.keepCount || 7)), 10) || 0;
-    } else {
-      mirror = await modalConfirm('镜像模式（删除目标中源已不存在的文件）？', { okText: '镜像', cancelText: '普通同步' });
-    }
-    await api('/api/backup/tasks/update', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: t.name, source, target, interval: parseInt(interval, 10) || 0,
-                             mirror, snapshot, keepCount, retryCount, retryDelaySec,
-                             maxBytesPerSec: maxMB * 1024 * 1024, verify, enabled: t.enabled })
-    });
-    loadTab('backup');
+    if (t) openBackupTaskDialog(panel, t, tasks);
   });
   panel.querySelectorAll('[data-del-task]').forEach(b => b.onclick = async () => {
     if (!(await modalConfirm('删除任务 ' + b.dataset.delTask + '？（不删除已备份数据）', { danger: true, okText: '删除' }))) return;
@@ -9078,13 +9219,17 @@ async function renderUsers(panel, promise) {
   const groupNames = groups.map(g => g.name);
 
   panel.querySelector('#newGroup').onclick = async () => {
-    const name = await modalPrompt('新组名称（字母/数字/下划线/中划线）');
-    if (!name) return;
-    const desc = await modalPrompt('组说明', '');
-    if (desc === null) return;
+    const values = await openFormDialog('新建用户组', [
+      { key: 'name', label: '组名称', placeholder: '字母/数字/下划线/中划线' },
+      { key: 'desc', label: '组说明', placeholder: '选填' },
+    ], {
+      validate: (v) => v.name.trim() ? '' : '组名称不能为空',
+      okText: '创建',
+    });
+    if (!values) return;
     try { await api('/api/groups', { method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: name.trim(), description: desc }) }); }
+      body: JSON.stringify({ name: values.name.trim(), description: values.desc }) }); }
     catch (e) { notify('创建组失败：' + e); return; }
     loadTab('users');
   };
@@ -9098,15 +9243,27 @@ async function renderUsers(panel, promise) {
     };
   });
   panel.querySelector('#newUser').onclick = async () => {
-    const name = await modalPrompt('用户名');
-    if (!name) return;
-    const pwd = await modalPrompt('初始口令', '', { password: true });
-    if (!pwd) return;
-    const group = await modalPrompt('所属组（' + groupNames.join(' / ') + '）', 'user');
-    if (!group) return;
+    const values = await openFormDialog('新建用户', [
+      { key: 'username', label: '用户名',
+        placeholder: '字母/数字/下划线/中划线/点' },
+      { key: 'password', label: '初始口令', type: 'password',
+        placeholder: '必填；无复杂度限制',
+        hint: '口令只要求非空（复杂度校验已移除）' },
+      { key: 'role', label: '用户组', type: 'select',
+        value: groupNames.includes('user') ? 'user' : (groupNames[0] || 'user'),
+        options: groupNames.map(g => ({ v: g, label: g === 'user' ? g + '（普通用户）' : g })) },
+    ], {
+      validate: (v) => {
+        if (!v.username.trim()) return '用户名不能为空';
+        if (!v.password) return '初始口令不能为空';
+        return '';
+      },
+    });
+    if (!values) return;
     try { await api('/api/users', { method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: name.trim(), password: pwd, role: group.trim() }) }); }
+      body: JSON.stringify({ username: values.username.trim(),
+                             password: values.password, role: values.role }) }); }
     catch (e) { notify('创建用户失败：' + e); return; }
     loadTab('users');
   };
@@ -9114,12 +9271,15 @@ async function renderUsers(panel, promise) {
     btn.onclick = async () => {
       const name = btn.dataset.setGroup;
       const old = (users.find(u => u.name === name) || {}).role || 'user';
-      const group = await modalPrompt('选择组：' + groupNames.join(' / '), old);
-      if (!group || group === old) return;
-      if (!groupNames.includes(group.trim())) { notify('组不存在'); return; }
+      const values = await openFormDialog('修改用户组：' + name, [
+        { key: 'role', label: '所属组', type: 'select', value: old,
+          options: groupNames.map(g => ({ v: g, label: g === 'user' ? g + '（普通用户）' : g })) },
+      ], { okText: '保存' });
+      if (!values || values.role === old) return;
+      if (!groupNames.includes(values.role)) { notify('组不存在'); return; }
       try { await api('/api/users/role', { method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: name, role: group.trim() }) }); }
+        body: JSON.stringify({ username: name, role: values.role }) }); }
       catch (e) { notify('改组失败：' + e); return; }
       loadTab('users');
     };
@@ -9167,16 +9327,15 @@ async function renderUsers(panel, promise) {
     btn.onclick = async () => {
       const name = btn.dataset.setLimits;
       const cur = users.find(u => u.name === name) || {};
-      const up = await modalPrompt(
-        name + ' 的上传限速（KB/s，0 = 不限）',
-        String(Number(cur.uploadKbps || 0)));
-      if (up === null) return;
-      const down = await modalPrompt(
-        name + ' 的下载限速（KB/s，0 = 不限）',
-        String(Number(cur.downloadKbps || 0)));
-      if (down === null) return;
-      const uploadKbps = parseInt(up, 10);
-      const downloadKbps = parseInt(down, 10);
+      const values = await openFormDialog('设置限速：' + name, [
+        { key: 'up', label: '上传限速（KB/s，0 = 不限）', type: 'number',
+          value: String(Number(cur.uploadKbps || 0)) },
+        { key: 'down', label: '下载限速（KB/s，0 = 不限）', type: 'number',
+          value: String(Number(cur.downloadKbps || 0)) },
+      ], { okText: '保存' });
+      if (!values) return;
+      const uploadKbps = parseInt(values.up, 10);
+      const downloadKbps = parseInt(values.down, 10);
       if (!isFinite(uploadKbps) || uploadKbps < 0 || !isFinite(downloadKbps) || downloadKbps < 0) {
         notify('请输入不小于 0 的整数（KB/s）');
         return;
@@ -9357,15 +9516,19 @@ async function renderSecurity(tab) {
       body.innerHTML = html + '</tbody></table>';
       const create = body.querySelector('#tokNew');
       if (create) create.onclick = async () => {
-        const name = await modalPrompt('Token 名称', 'my-token');
-        if (!name) return;
-        const readOnly = await modalConfirm('只读 Token（仅允许 GET）？', { okText: '只读', cancelText: '完整权限' });
-        const days = parseInt(await modalPrompt('有效期（天，0 = 永久）', '30'), 10) || 0;
+        const values = await openFormDialog('新建 API Token', [
+          { key: 'name', label: 'Token 名称', value: '', placeholder: '如 tv-client' },
+          { key: 'scope', label: '权限', type: 'select', value: 'read',
+            options: [{ v: 'read', label: '只读（仅 GET）' }, { v: 'full', label: '完整权限' }] },
+          { key: 'days', label: '有效期（天，0 = 永久）', type: 'number', value: '30' },
+        ], { okText: '创建',
+             validate: (v) => v.name.trim() ? '' : 'Token 名称不能为空' });
+        if (!values) return;
         try {
           const r = await (await api('/api/api-tokens', { method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name, scope: readOnly ? 'read' : 'full',
-                                   expiresSec: days * 86400 }) })).json();
+            body: JSON.stringify({ name: values.name.trim(), scope: values.scope,
+                                   expiresSec: (parseInt(values.days, 10) || 0) * 86400 }) })).json();
           await modalPrompt('请立即保存该 Token（只显示一次）：', r.token, { title: 'Token' });
         } catch (e) { notify('创建失败：' + e); }
         renderSecurity('tokens');
