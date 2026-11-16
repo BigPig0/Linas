@@ -161,6 +161,17 @@ function esc(v) {
 const HASH_TABS = ['dashboard', 'shares', 'video', 'music', 'media',
                    'files', 'sync', 'backup', 'users', 'system', 'audit', 'mounts',
                    'rdesk'];
+/**
+ * 管理员与普通用户的页签完全分离：
+ *   管理员 = 管理控制台（只做设置/管理，不使用普通功能）
+ *   普通用户 = 当前各功能页（共享页等仅查看，设置入口只属于管理员）
+ */
+const ADMIN_TABS = ['shares', 'mounts', 'users', 'system', 'audit'];
+const USER_TABS = ['dashboard', 'shares', 'video', 'music', 'media',
+                   'files', 'sync', 'backup', 'rdesk'];
+function tabsForRole() { return isAdmin() ? ADMIN_TABS : USER_TABS; }
+function tabAllowed(tab) { return tabsForRole().indexOf(tab) >= 0; }
+function defaultTabForRole() { return isAdmin() ? 'users' : 'dashboard'; }
 const ALBUM_BYS = ['date', 'day', 'place', 'type', 'format', 'path', 'person', 'object', 'scene'];
 const MEDIA_ORDERS = ['time_desc', 'time_asc', 'name', 'size_desc'];
 
@@ -293,7 +304,7 @@ function anyModalOpen() {
 }
 
 function goTab(tab) {
-  if (tab === 'users' && !isAdmin()) { notify('用户页仅管理员可访问'); return; }
+  if (!tabAllowed(tab)) { notify(isAdmin() ? '管理员不使用普通功能页' : '该页仅管理员可访问'); return; }
   if (tab === state.tab) return;
   // 页签切换留一条历史记录；筛选变化仍用 replaceState（由 syncHash 处理）
   if (typeof history !== 'undefined' && history.pushState) {
@@ -729,10 +740,13 @@ async function showMain() {
   $('loginView').hidden = true;
   $('mainView').hidden = false;
   $('logoutBtn').hidden = false;
-  document.querySelector('[data-tab="users"]').hidden = !isAdmin();
-  document.querySelector('[data-tab="rdesk"]').hidden = false;
-  if (!isAdmin() && state.tab === 'users') state.tab = 'dashboard';
-  $('status').textContent = '已登录（' + (isAdmin() ? '管理员' : '普通用户') + '）';
+  // 按角色显隐页签：管理员只看管理控制台，普通用户只看功能页
+  document.querySelectorAll('.tab[data-tab]').forEach(b => {
+    b.hidden = !tabAllowed(b.dataset.tab);
+  });
+  if (!tabAllowed(state.tab))
+    state.tab = defaultTabForRole();
+  $('status').textContent = '已登录（' + (isAdmin() ? '管理员 · 管理控制台' : '普通用户') + '）';
   $('userBox').hidden = false;
   // 先签发媒体票据（媒体 URL 只用票据；长期令牌仅走 Authorization 头）
   await refreshTicket();
@@ -869,6 +883,10 @@ function loadingSkeleton(kind) {
 }
 
 async function loadTab(tab) {
+  if (!tabAllowed(tab)) {
+    state.tab = defaultTabForRole();       // 深链/残留 hash 越权时回落
+    tab = state.tab;
+  }
   const prev = state.tab;
   if (prev && typeof window !== 'undefined' && typeof window.scrollY === 'number')
     rememberScroll(prev, window.scrollY);   // 离开前记住当前页签的滚动位置
@@ -7092,8 +7110,6 @@ const SETTINGS_SPECS = {
     title: '用户与安全设置',
     fields: [
       { key: 'sessionTtl', section: 'web', label: '登录会话有效期（秒）', type: 'number', def: 86400 },
-      { key: 'minPasswordLength', section: 'auth', label: '口令最小长度', type: 'number', def: 8 },
-      { key: 'requireStrongPassword', section: 'auth', label: '要求口令至少两类字符', type: 'checkbox', def: false },
       { key: 'auditRetentionDays', section: 'auth', label: '审计记录保留（天，0=永久）', type: 'number', def: 90 },
     ],
   },
@@ -7321,6 +7337,12 @@ async function renderSystem(panel) {
   const badge = health.status === 'ok' ? '正常'
     : (health.status === 'degraded' ? `<span class="error">降级</span>` : health.status);
   let html = '<div class="toolbar">' + settingsButton('system') +
+    '<button data-settings="files">文件设置</button> ' +
+    '<button data-settings="media">相册设置</button> ' +
+    '<button data-settings="video">影视设置</button> ' +
+    '<button data-settings="audio">音乐设置</button> ' +
+    '<button data-settings="mounts">存储设置</button> ' +
+    '<button data-settings="rdesk">远控设置</button> ' +
     '<button id="reloadLogs">刷新日志</button> ' +
     '<button id="sysExport">导出系统状态</button> ' +
     '<button id="sysImport">恢复系统状态</button></div>';
@@ -9420,7 +9442,7 @@ async function checkBootstrap() {
     $('password2').hidden = !state.bootstrap;
     $('loginSubmit').textContent = state.bootstrap ? '创建管理员并登录' : '登录';
     if (state.bootstrap)
-      $('password').placeholder = '设置管理员口令（至少 ' + (info.minPasswordLength || 8) + ' 位）';
+      $('password').placeholder = '设置管理员口令';
   } catch (e) {
     state.bootstrap = false;
   }

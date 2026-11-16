@@ -209,9 +209,6 @@ bool CAuthManager::Init(CApplication& app) {
         });
     }
 
-    m_minPasswordLength = static_cast<unsigned>(
-        CConfig::GetInt("Auth", "minPasswordLength", 8));
-    m_requireStrongPassword = CConfig::GetBool("Auth", "requireStrongPassword", false);
 
     // 首次运行时创建管理员账号
     auto result = m_db.Query("SELECT COUNT(*) FROM users;");
@@ -225,11 +222,7 @@ bool CAuthManager::Init(CApplication& app) {
         if(password.empty()) {
             LINAS_INFO("用户表为空且未配置 adminPassword：首次访问管理面时引导设置管理员口令");
         } else {
-            std::string strengthError;
-            if(!CheckPasswordStrength(password, strengthError))
-                LINAS_WARN("默认管理员口令偏弱（%s），建议登录后在 Web 管理面重置",
-                           strengthError.c_str());
-            if(CreateUser(admin, password, "admin", false))   // 引导账号：策略告警放行
+            if(CreateUser(admin, password, "admin", false))
                 LINAS_INFO("已创建默认管理员: %s", admin.c_str());
         }
     }
@@ -372,24 +365,10 @@ void CAuthManager::Stop() {
 bool CAuthManager::CheckPasswordStrength(const std::string& password,
                                          std::string& error) const {
     error.clear();
-    if(password.size() < m_minPasswordLength) {
-        error = "口令至少 " + std::to_string(m_minPasswordLength) + " 个字符";
+    // 口令复杂度校验已按需求移除：只要求非空，长度与字符类别由管理员自行把握。
+    if(password.empty()) {
+        error = "口令不能为空";
         return false;
-    }
-    if(m_requireStrongPassword) {
-        bool hasLower = false, hasUpper = false, hasDigit = false, hasOther = false;
-        for(unsigned char c : password) {
-            if(std::islower(c)) hasLower = true;
-            else if(std::isupper(c)) hasUpper = true;
-            else if(std::isdigit(c)) hasDigit = true;
-            else hasOther = true;
-        }
-        const int classes = (hasLower ? 1 : 0) + (hasUpper ? 1 : 0) + (hasDigit ? 1 : 0)
-                            + (hasOther ? 1 : 0);
-        if(classes < 2) {
-            error = "口令需包含至少两类字符（小写/大写/数字/符号）";
-            return false;
-        }
     }
     return true;
 }
@@ -431,15 +410,10 @@ bool CAuthManager::CreateUser(const std::string& name, const std::string& passwo
         return false;
     }
     std::string strengthError;
+    (void)enforcePolicy;                 // 复杂度校验已移除，仅保留非空检查
     if(!CheckPasswordStrength(password, strengthError)) {
-        if(enforcePolicy) {
-            LINAS_WARN("创建/重置用户 %s 被拒：%s", name.c_str(), strengthError.c_str());
-            error = strengthError;
-            return false;
-        }
-        // 引导场景（首个管理员）：策略不阻止启动，仅告警，便于登录后立即重置
-        LINAS_WARN("引导账号 %s 口令不符合强度策略（%s）：已放行，请尽快在管理面重置",
-                   name.c_str(), strengthError.c_str());
+        error = strengthError;
+        return false;
     }
     std::string salt = MakeSalt();
     std::string hash = HashPassword(salt, password);

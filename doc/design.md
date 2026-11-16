@@ -528,10 +528,8 @@ after 阶段回事件循环写库并发布 `backup.task` 事件（start/done/err
 （「来源地址失败过于频繁，请 N 秒后再试」）并记 `ip.block` 审计；其它来源不受影响，
 窗口过后自动恢复。来源地址优先取 `X-Forwarded-For`，否则用对端地址。
 
-**口令强度（auth）**：`[Auth] minPasswordLength`（默认 8）与 `requireStrongPassword`
-（默认 false，为 true 时要求至少两类字符）。Web 管理面创建/重置用户时强制校验，
-失败返回原因（如「口令至少 10 个字符」）；**首个管理员为「策略告警放行」**，
-避免严格策略导致无法引导登录，日志会提示尽快重置。
+**口令校验（auth）**：口令复杂度校验已按需求移除——创建/重置用户（含自助改密、
+引导设管）只要求口令**非空**，长度与字符类别由管理员自行把握。
 
 **审计保留期与导出**：`[Auth] auditRetentionDays`（默认 90 天，0 = 永久）——启动时与
 每日各清理一次过期记录，也可在「系统」页在线调整（写回配置并立即清理一次）。
@@ -910,6 +908,12 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 
 ### 首页（Dashboard）与页签收敛
 
+- **管理员与普通用户完全分离**：
+  * 普通用户 = 当前各功能页（首页/共享/影视/音乐/相册/文件/同步/备份/远程桌面）；
+    设置类入口一律隐藏，「共享」等管理页对普通用户**只读查看**。
+  * 管理员 = 管理控制台（用户 / 共享 / 存储 / 系统 / 审计），登录后直接进入管理页，
+    **不使用普通功能页**；页签按角色显隐，深链/残留 hash 越权时自动回落。
+    文件/相册/影视/音乐/存储/远控等设置弹窗集中在「系统」页入口。
 - 登录后默认进入首页：系统概况（健康/版本/监听/数据库/共享端口）、功能模块概览
   （含跳转按钮）、管理员的磁盘摘要表（含磁盘设置齿轮）。
 - 「磁盘」「存储」不再是独立页签：展示性内容并入首页，完整管理界面（SMART/自检/休眠、
@@ -1294,8 +1298,8 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 ### 个人资料与自助改密
 
 - `GET /api/profile`：当前用户（username/role/sessionTtl）；
-- `POST /api/password`：`{oldPassword,newPassword}`——校验原口令后按口令强度策略重置**自己的**
-  口令（同时更新 NT 哈希，SMB 立即生效），原口令错误/新口令不合规返回 400 并说明原因；
+- `POST /api/password`：`{oldPassword,newPassword}`——校验原口令后重置**自己的**
+  口令（同时更新 NT 哈希，SMB 立即生效），原口令错误/新口令为空返回 400 并说明原因；
   只能修改自己（不接收用户名参数）。成功与失败均记审计（`user.password`）。
 - 前端头部显示当前用户，「修改密码」弹窗（原密码/新密码/确认，前端先校验两次一致）。
 
@@ -1503,7 +1507,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 | `storage.pollInterval` / `smartInterval` | 存储模块重建容量采集与 SMART 采样定时器 |
 | `web.sessionTtl` | 立即用于新签发的令牌 |
 | `metadata.provider` / `tmdbAccessToken` / `tmdbApiKey` / `tmdbLanguage` / `autoScrape` | 影视设置页的「⚙ 设置」弹窗；令牌与 Key 二选一，令牌优先 |
-| `auth.auditRetentionDays` / `minPasswordLength` / `requireStrongPassword` | 立即生效（保留期调整后立即清理一次；口令策略对后续创建/重置生效） |
+| `auth.auditRetentionDays` | 立即生效（保留期调整后立即清理一次） |
 
 校验：`scanDir` 必须存在且为目录；周期 0-86400 秒；缩略图 0-4096 px；
 会话 60 秒-30 天；未提供任何可改字段返回 400。每次修改写入审计
@@ -1762,7 +1766,7 @@ cmake --build build/Linas      # 不加 -j
   `Range`（206/416、只读所需区间，大文件不再整读入内存））+
   三维授权 + 在线编辑 + 回收站 + 分享链接 + 并发上限 + 下载限速 + ZIP 打包 +
   FTP `REST` 断点续传 已实现。
-- **认证**：角色/令牌/限速（账号+IP）/口令强度/审计与导出/自助改密/会话管理/
+- **认证**：角色/令牌/限速（账号+IP）/口令校验（仅非空）/审计与导出/自助改密/会话管理/
   API Token（只读范围）/2FA（TOTP+恢复码）/用户级配额/审计图表（按天趋势 + 高频
   动作/用户）已实现。
 - **备份**：多任务/周期/镜像/版本化轮转/增量清单/SHA-1 校验/重试/限速/历史/

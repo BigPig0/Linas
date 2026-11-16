@@ -21,7 +21,7 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | POST | `/api/refresh` | 登录 | 续期 → `{expiresIn,expireAt}` |
 | GET | `/api/profile` | 登录 | 当前用户 `{username,role,sessionTtl}` |
 | POST | `/api/password` | 登录 | 自助改密 `{oldPassword,newPassword}`（改后吊销该用户其它会话） |
-| GET | `/api/bootstrap` | 公开 | 是否需要首次引导 `{needed,minPasswordLength,requireStrongPassword}` |
+| GET | `/api/bootstrap` | 公开 | 是否需要首次引导 `{needed}` |
 | POST | `/api/bootstrap` | 公开（仅无用户时） | 创建首个管理员；已初始化返回 409；配置 `[Web] bootstrapToken` 时须带 `token` |
 | GET | `/api/sessions` | 登录 | 在线会话列表（id 为令牌摘要前缀；普通用户仅自己，管理员全部） |
 | DELETE | `/api/sessions?id=` | 登录 | 踢下线（普通用户仅自己，管理员可踢任意） |
@@ -68,7 +68,7 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | POST | `/api/users/quota` | 管理员 | 设置用户存储配额 `{username,quota}`（字节，0 = 不限；写入口据此拦截） |
 | POST | `/api/users/limits` | 管理员 | 设置用户传输限速 `{username,uploadKbps,downloadKbps}`（KB/s，0 = 不限；HTTP 下载已强制） |
 | GET | `/api/users/usage?username=` | 管理员 | 用户用量 `{used,quota,free}`（私人空间 + 私有相册） |
-| POST | `/api/users` | 管理员 | 创建 `{username,password,role}`（口令强度校验）；重置口令用 `/api/users/password` |
+| POST | `/api/users` | 管理员 | 创建 `{username,password,role}`（口令只要求非空）；重置口令用 `/api/users/password` |
 | DELETE | `/api/users?name=` | 管理员 | 删除用户（同时吊销其会话与 API Token） |
 | GET | `/api/groups` | 管理员 | 用户组列表（默认 admin/user/child/guest 及自定义组） |
 | POST | `/api/groups` | 管理员 | 新建组 `{name,description}` |

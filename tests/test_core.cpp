@@ -166,23 +166,19 @@ TEST_CASE(Core_SqlDialect_FormatLatLon) {
     CHECK_CONTAINS(mysqlExpr, "lat");
 }
 
-/*==================== 口令强度 ====================*/
+/*==================== 口令校验（复杂度已移除） ====================*/
 
-TEST_CASE(Core_PasswordStrength_Length) {
-    CAuthManager auth;                                // 不 Init：策略取默认（min=8）
-    std::string error;
-    CHECK(!auth.CheckPasswordStrength("short", error));
-    CHECK_CONTAINS(error, "8");
-    CHECK(auth.CheckPasswordStrength("12345678", error));
-    CHECK(error.empty());
-}
-
-TEST_CASE(Core_PasswordStrength_LongEnoughAlwaysOk) {
+TEST_CASE(Core_PasswordStrength_NoComplexity) {
     CAuthManager auth;
     std::string error;
-    // 默认不要求字符类别：长度达标的纯数字口令通过
+    // 复杂度校验已移除：任意非空口令都通过（含短口令、纯数字）
+    CHECK(auth.CheckPasswordStrength("short", error));
+    CHECK(auth.CheckPasswordStrength("12345678", error));
     CHECK(auth.CheckPasswordStrength("1234567890", error));
     CHECK(error.empty());
+    // 空口令仍然拒绝
+    CHECK(!auth.CheckPasswordStrength("", error));
+    CHECK_CONTAINS(error, "不能为空");
 }
 
 /*==================== 审计保留期 ====================*/
