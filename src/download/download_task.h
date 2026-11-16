@@ -55,7 +55,7 @@ struct DownloadTask {
     std::string    source;          // magnet / URL
     std::string    infoHash;        // BT v1 hex；HTTP 为空
     std::string    name;
-    std::string    destRoot;        // @private / @public / share:<名称>
+    std::string    destRoot;        // @private / share:<名称> / mount:<id>
     std::string    destPath;        // 目标根内的相对目录（空 = 根）
     std::string    finalPath;       // 完成后的绝对路径（done 时写入）
     std::string    stagingPath;     // <目标根>/.linas-downloads/<id>

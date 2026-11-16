@@ -131,7 +131,7 @@ GET /ws/sync?token=<device-token>        （或 Authorization: Bearer）
   "hash":"…","source":"api","deviceId":"","ts":1790000000}}
 ```
 
-- `root=@private` 只推给该用户；`@public`/`share:*` 推给所有同步连接（客户端按已配对文件夹过滤）；
+- `root=@private` 只推给该用户；`share:*` 推给所有同步连接（客户端按已配对文件夹过滤）；
 - 推送仅是“有新变更”的提示：客户端仍应以 `changes` 游标为准（去重/断线补拉），
   不能把 WS 当作可靠传输；未连接或断线时按 10–30s 轮询；
 - 帧为文本帧；`sync.ready` 之前不要发送业务消息（服务端当前忽略客户端消息）。

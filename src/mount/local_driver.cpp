@@ -36,6 +36,21 @@ std::string CLocalMountDriver::FsPath(const std::string& path) const {
     const std::string norm = NormalizeDriverPath(path);
     if(norm.empty())
         return std::string();
+    // 内部目录（.users / .linas-*）不通过本地文件夹暴露：即使文件夹根包含网盘根，
+    // 也不会泄露私人空间或版本/回收站目录。
+    {
+        size_t begin = 0;
+        while(begin <= norm.size()) {
+            const size_t slash = norm.find('/', begin);
+            const std::string seg = norm.substr(
+                begin, slash == std::string::npos ? std::string::npos : slash - begin);
+            if(seg == ".users" || seg.rfind(".linas-", 0) == 0)
+                return std::string();
+            if(slash == std::string::npos)
+                break;
+            begin = slash + 1;
+        }
+    }
     std::error_code ec;
     const fs::path root(m_root);
     fs::path target = norm == "/" ? root : (root / norm.substr(1));
@@ -66,6 +81,8 @@ void CLocalMountDriver::List(const std::string& path, ListCb cb) {
         std::error_code itemEc;
         MountEntry e;
         e.name = entry.path().filename().string();
+        if(e.name == ".users" || e.name.rfind(".linas-", 0) == 0)
+            continue;                        // 内部目录不可见
         e.isDir = entry.is_directory(itemEc);
         if(!e.isDir && !entry.is_regular_file(itemEc))
             continue;

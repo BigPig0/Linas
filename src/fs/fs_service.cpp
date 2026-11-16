@@ -249,10 +249,6 @@ bool CFileService::ResolveRoot(const std::string& rootKey, const std::string& ow
 bool CFileService::ResolveRootFallback(const std::string& rootKey, const std::string& owner,
                                        std::string& absPath, std::string& error) {
     error.clear();
-    if(rootKey == "@public") {
-        absPath = m_config.filesRoot;
-        return true;
-    }
     if(rootKey == "@private") {
         if(!CFsPath::IsValidOwner(owner)) {
             error = "私人空间用户名非法";
@@ -278,9 +274,9 @@ bool CFileService::CheckAccess(const std::string& rootKey, const std::string& ow
         return true;
     }
 
-    // 内置规则：@public 受 [Files] writable 控制；@private 仅本人（owner 已校验）。
-    if(rootKey == "@public" && forWrite && !m_config.writable) {
-        error = "公共空间为只读";
+    // 内置规则：网盘（@private）受 [Files] writable 控制；owner 已在调用前校验。
+    if(rootKey == "@private" && forWrite && !m_config.writable) {
+        error = "网盘为只读";
         return false;
     }
     return true;

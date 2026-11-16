@@ -89,8 +89,8 @@
         ┌────────────────┼──────────────────┐
         ▼                ▼                  ▼
    文件系统 roots      SQLite          事件总线 / WebSocket
-   (@private/@public/  fs_entries      fs.change
-    share:xxx)         fs_changes      sync.change
+   (@private/share:xxx fs_entries      fs.change
+    )         fs_changes      sync.change
                        fs_search
 ```
 
@@ -157,7 +157,7 @@ target_link_libraries(linas_fs PUBLIC linas_core linas_auth linas_storage)
 -- 文件条目：rel_path 为逻辑键；id 在改名/移动后保持稳定
 CREATE TABLE fs_entries (
   id           INTEGER PRIMARY KEY AUTOINCREMENT,
-  root         TEXT    NOT NULL,              -- @private | @public | share:<名>
+  root         TEXT    NOT NULL,              -- @private | share:<名>
   owner        TEXT    NOT NULL DEFAULT '',   -- 仅 @private 有值
   rel_path     TEXT    NOT NULL,              -- 正斜杠、无前导 /
   parent_path  TEXT    NOT NULL DEFAULT '',
@@ -242,7 +242,9 @@ CREATE VIRTUAL TABLE fs_search USING fts5(name, rel_path, tokenize='trigram');
 
 约定：
 
-- `owner` 只对 `@private` 有意义；`@public` 与 `share:` 条目 `owner=''`，权限仍由 share ACL 决定。
+- `owner` 只对 `@private` 有意义；`share:` 条目 `owner=''`，权限仍由 share ACL 决定。
+- 公共空间已移除：网盘只有本人 `@private` 一个根；管理员登记的本地文件夹
+  （storage_mounts, driver=local）不进入 fs 索引，由 `/api/mounts/*` 直接浏览。
 - 目录也建条目（`kind=2`），才能追踪移动/删除与树形展示。
 - 墓碑（`deleted=1`）保留到变更日志过期（默认 30 天），供同步端识别删除。
 
@@ -312,7 +314,7 @@ resolve(root, owner, rel) → 路径安全 + ACL + 配额预检
 - 覆盖写先 `hardlink` 旧文件到版本目录（跨盘退化为复制），再替换目标，因此旧版本不占双份空间。
 - `Rename` 覆盖文件时，旧目标内容快照挂在**保留条目**的 id 下，保证按目标路径能查到版本。
 - Web API 的 `mkdir/rename/delete/PUT upload` 已全部改走本服务；`share` 参数映射为
-  `@files→@public`、`@private→@private`、其它→`share:<名称>`，`@lib:` 只读不进入写路径。
+  空/`@files`→`@private`（本人网盘）、其它→`share:<名称>`；旧 `@public`/`@lib:` 已移除。
 - 上传请求体先流式写入 `<root>/.linas-tmp/up-*`，完成后 `CommitFile` 原子落位。
 
 ### 6.6 分块上传（P3.1 已实现）
@@ -409,13 +411,13 @@ resolve(root, owner, rel) → 路径安全 + ACL + 配额预检
 
 - 关键字按**子串**匹配 `name` 或 `rel_path`，ASCII 大小写不敏感，中文按字节精确；
   `%`/`_`/`!` 均转义为字面量（`ESCAPE '!'`）。
-- `share` 为空时检索范围：`@public` + 本人 `@private` + 该用户可读的共享；
+- `share` 为空时检索范围：本人 `@private` + 该用户可读的共享；
   指定 `share` 时只搜该根（仍校验读权限）。
 - `path` 限定目录前缀（含目录自身）；`type` 取 `file/dir/image/video/audio/doc/archive`，
   媒体/文档类按扩展名过滤。
 - `limit` 默认 100、最大 200；`offset` 分页。响应：
   `{query,total,offset,limit,entries:[{name,path,root,share,isDir,size,mtime}]}`，
-  `root` 是内部根键（`@public`/`@private`/`share:x`），`share` 是前端可直接回填的
+  `root` 是内部根键（`@private`/`share:x`），`share` 是前端可直接回填的
   `share` 参数（网盘为空串）。
 - 已删除（墓碑）与内部目录（`.linas-*`、`.users`）不参与检索。
 - 存储层当前用 `LIKE` 扫描 `fs_entries`（SQLite/MySQL 通用）；FTS5/trigram 与
@@ -566,7 +568,7 @@ sync_conflicts(id, folder, path, local_hash, remote_hash, created_at)
 
 | 位置 | 入口 | 行为 / 对接 API | xamlui 控件 |
 |---|---|---|---|
-| 侧边导航「文件」 | 位置列表 | 我的空间 / 公共空间 / 共享 / 收藏 / 最近 | `TreeView` + `ItemsView` |
+| 侧边导航「文件」 | 位置列表 | 我的网盘（`@private`）/ 本地文件夹（`mount:<id>`）/ 收藏 / 最近 | `TreeView` + `ItemsView` |
 | 顶部工具栏 | 路径面包屑 | 逐级跳转，支持粘贴路径 | `BreadcrumbBar` |
 | 顶部工具栏 | 搜索框 | 当前目录 / 全局切换，输入防抖 300ms | `AutoSuggestBox` |
 | 顶部工具栏 | 排序与视图 | 名称/时间/大小/类型；列表/网格 | `MenuFlyout` + `ToggleSwitch` 式分段 |
@@ -606,7 +608,7 @@ sync_conflicts(id, folder, path, local_hash, remote_hash, created_at)
 |---|---|---|
 | 应用壳（M1） | 侧边导航新增「同步」项 | 按功能权限显隐；未登录不显示 |
 | 下载模块（M6） | 任务完成项「打开所在文件夹 / 在文件中显示」 | 对接离线下载 `final_path` |
-| 下载模块 | 新建任务时目标位置下拉 | 复用 `[Download] roots`（`@private/@public/share:x`），与云盘根同一套语义 |
+| 下载模块 | 新建任务时目标位置下拉 | 复用 `[Download] roots`（`@private/mount:*/share:x`），与云盘根同一套语义 |
 | 通知中心 | 冲突/配额/同步失败通知 | WS `sync.change` + `notify` |
 | 设置页 | 服务器地址、账号、设备名 | 设备名用于冲突副本命名 |
 
@@ -741,7 +743,7 @@ uploadLimit=0
 
 | 用例 | 覆盖 |
 |---|---|
-| `Fs_Path_Roots` | `@private/@public/share:x` 解析、越界、内部目录拒绝 |
+| `Fs_Path_Roots` | `@private/share:x` 解析、越界、内部目录拒绝、`@public` 拒绝 |
 | `Fs_Journal_Order` | 日志顺序、游标、墓碑、改名识别（inode） |
 | `Fs_Version_Retention` | 数量/天数/比例三重保留、恢复后版本递增 |
 | `Fs_Trash_Restore` | 恢复原路径、目标存在 409、跨根列表 |

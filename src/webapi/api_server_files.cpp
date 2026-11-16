@@ -135,15 +135,11 @@ const char* kPageHead =
 } // namespace
 
 
-/** "share" 参数 → 文件服务根键/owner。@lib 只读，不进入写路径。 */
+/** "share" 参数 → 文件服务根键/owner。空串/@files = 当前用户网盘；@lib 已移除。 */
 bool CApiServer::MapShareToFsRoot(const User& user, const std::string& shareName,
                                   std::string& rootKey, std::string& owner) {
     owner.clear();
-    if(shareName.empty() || shareName == "@files") {
-        rootKey = "@public";
-        return true;
-    }
-    if(shareName == "@private") {
+    if(shareName.empty() || shareName == "@files" || shareName == "@private") {
         rootKey = "@private";
         owner = user.name;
         return true;
@@ -172,8 +168,8 @@ bool CApiServer::ResolveSharePath(const User& user, const std::string& shareName
                                   uvNetPlus::Http::CHttpResponse& response) {
     CConfig::Reload();                          // 以磁盘配置为准（在线编辑后即时生效）
     bool found = false;
-    if(shareName == "@private") {
-        // 私人空间：<网盘根>/.users/<用户名>（根路径下自动生成），只有本人能访问
+    if(shareName.empty() || shareName == "@files" || shareName == "@private") {
+        // 网盘：<网盘根>/.users/<用户名>（根路径下自动生成），只有本人能访问
         bool safe = !user.name.empty() && user.name != "." && user.name != "..";
         for(char c : user.name) {
             const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
@@ -184,7 +180,7 @@ bool CApiServer::ResolveSharePath(const User& user, const std::string& shareName
             }
         }
         if(!safe) {
-            SendError(response, 403, "私人空间不可用（用户名含非法字符）");
+            SendError(response, 403, "网盘不可用（用户名含非法字符）");
             return false;
         }
         share.name = "@private";
@@ -196,30 +192,6 @@ bool CApiServer::ResolveSharePath(const User& user, const std::string& shareName
         std::error_code mkEc;
         fs::create_directories(share.path, mkEc);
         found = true;
-    }
-    if(!found && (shareName.empty() || shareName == "@files")) {
-        // 网盘公共空间：单一根目录（[Files] root）；私人空间在 <root>/.users 下
-        share.name = "@files";
-        share.path = FilesRoot();
-        share.protocol = "webdav";
-        share.readUsers.push_back(user.name);
-        if(CConfig::GetBool("Files", "writable", true))
-            share.writeUsers.push_back(user.name);
-        std::error_code mkEc;
-        fs::create_directories(share.path, mkEc);
-        found = true;
-    }
-    if(!found && shareName.rfind("@lib:", 0) == 0) {
-        // 本地库：管理员在文件页设置中登记的本地目录（只读浏览）
-        const int index = std::atoi(shareName.c_str() + 5);
-        const std::vector<std::string> libs = FilesLibraries();
-        if(index >= 0 && index < static_cast<int>(libs.size())) {
-            share.name = shareName;
-            share.path = libs[static_cast<size_t>(index)];
-            share.protocol = "webdav";
-            share.readUsers.push_back(user.name);   // 所有登录用户只读
-            found = true;
-        }
     }
     if(!found) {
         for(const auto& item : ParseSharesFromConfig()) {
@@ -248,14 +220,6 @@ bool CApiServer::ResolveSharePath(const User& user, const std::string& shareName
     std::string rel = relPath;
     while(!rel.empty() && rel.front() == '/')
         rel.erase(rel.begin());
-    // 公共空间不得进入私人空间目录（<root>/.users 只经 @private 访问）
-    if(share.name == "@files") {
-        const std::string first = rel.substr(0, rel.find('/'));
-        if(first == ".users") {
-            SendError(response, 403, "forbidden");
-            return false;
-        }
-    }
     // 内部目录（.users、.linas-*）不经文件 API 访问
     if(IsInternalVPath(rel)) {
         SendError(response, 403, "forbidden");
@@ -1000,24 +964,15 @@ void CApiServer::HandleTrash(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
         };
 
         ShareDef netdisk;
-        netdisk.name = "@files";
-        netdisk.path = FilesRoot();
+        netdisk.name = "@private";
+        netdisk.path = (fs::path(FilesRoot()) / ".users"
+                        / (user.name.empty() ? "admin" : user.name)).string();
         netdisk.protocol = "webdav";
-        append(netdisk, "", CConfig::GetBool("Files", "writable", true));
-
-        if(!user.name.empty() && user.name != "." && user.name != "..") {
-            bool safe = true;
-            for(char c : user.name) {
-                if(c == '/' || c == '\\' || c == '\0' || c == ':')
-                    safe = false;
-            }
-            if(safe) {
-                ShareDef priv;
-                priv.name = "@private";
-                priv.path = (fs::path(FilesRoot()) / ".users" / user.name).string();
-                priv.protocol = "webdav";
-                append(priv, "@private", CConfig::GetBool("Files", "writable", true));
-            }
+        if(!user.name.empty()) {
+            netdisk.readUsers.push_back(user.name);
+            if(CConfig::GetBool("Files", "writable", true))
+                netdisk.writeUsers.push_back(user.name);
+            append(netdisk, "@private", CConfig::GetBool("Files", "writable", true));
         }
         for(const auto& share : ParseSharesFromConfig()) {
             if(share.name.empty() || !ShareAllows(user, share, "webdav"))
@@ -1797,7 +1752,7 @@ void CApiServer::HandleFilesSearch(uvNetPlus::Http::CHttpMsg& msg, const std::st
         return true;
     };
 
-    // 目标根：指定 share 时只搜它，否则搜 @public + 本人 @private + 可读共享
+    // 目标根：指定 share 时只搜它，否则搜本人网盘 + 可读共享
     std::vector<std::pair<std::string, std::string>> roots;
     if(!shareName.empty()) {
         ShareDef share;
@@ -1812,7 +1767,6 @@ void CApiServer::HandleFilesSearch(uvNetPlus::Http::CHttpMsg& msg, const std::st
         }
         roots.emplace_back(rootKey, owner);
     } else {
-        roots.emplace_back("@public", "");
         if(!user.name.empty())
             roots.emplace_back("@private", user.name);
         for(const auto& share : ParseSharesFromConfig()) {
@@ -1859,8 +1813,6 @@ void CApiServer::HandleFilesSearch(uvNetPlus::Http::CHttpMsg& msg, const std::st
     });
 
     auto displayShare = [](const std::string& rootKey) -> std::string {
-        if(rootKey == "@public")
-            return "";
         if(rootKey == "@private")
             return "@private";
         if(rootKey.rfind("share:", 0) == 0)
@@ -1918,8 +1870,6 @@ void CApiServer::HandleFilesUserData(uvNetPlus::Http::CHttpMsg& msg, const std::
     const std::string relPath = UrlDecode(QueryValue(query, "path"));
 
     auto displayShare = [](const std::string& rootKey) -> std::string {
-        if(rootKey == "@public")
-            return "";
         if(rootKey == "@private")
             return "@private";
         if(rootKey.rfind("share:", 0) == 0)

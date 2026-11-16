@@ -97,7 +97,7 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | POST | `/api/mounts/delete` | 登录（需读写） | `{mount,path}` |
 | POST | `/api/mounts/copy` | 登录（需读写） | `{mount,from,to,fromMount?,toMount?,move?}`（同/跨挂载，文件/目录，单文件≤4GB） |
 | GET | `/api/mounts/acl?mount=` | 管理员 | 挂载授权列表 `[{type,name,write}]` |
-| POST | `/api/mounts/acl` | 管理员 | `{mount,acls:[{type,name,write}]}`（空数组 = 恢复所有登录用户可访问） |
+| POST | `/api/mounts/acl` | 管理员 | `{mount,acls:[{type,name,write}]}`（本地文件夹：空数组 = 仅管理员可见；远程挂载：空数组 = 恢复所有登录用户可访问） |
 | POST | `/api/mounts/links` | 登录 | 创建免登录分享 `{mount,path,password,expireSec,maxDownloads}` → `{token,url}` |
 | GET | `/api/mounts/links` | 登录 | 分享链接列表（管理员看全部，普通用户看自己创建的） |
 | DELETE | `/api/mounts/links?token=` | 登录 | 删除分享链接（创建者或管理员） |
@@ -146,8 +146,8 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| GET | `/api/files/roots` | 登录 | 可用位置：「私人空间」（`key="@private"`，`<网盘根>/.users/<用户名>`）、「公共空间」（`key=""`）、本地库（`key="@lib:<序号>"`，只读）、其后为配置的共享 |
-| GET | `/api/files?share=&path=` | 登录（按共享授权） | 列目录。`share=` 留空 = 公共空间（`[Files] root`）；`share=@private` = 自己的私人空间（`<网盘根>/.users/<用户名>`）；`share=@lib:<序号>` = 本地库（只读）；否则按共享 ACL |
+| GET | `/api/files/roots` | 登录 | 可用位置：「我的网盘」（`key="@private"`，`<网盘根>/.users/<用户名>`）+ 该用户可访问的本地文件夹（`key="mount:<id>"`，附 `capabilities`）。共享不出现在文件页 |
+| GET | `/api/files?share=&path=` | 登录 | 列目录。`share=` 留空或 `=@private` = 本人网盘（`<网盘根>/.users/<用户名>`）；否则按共享 ACL（仅同步/搜索等内部用途；文件页用 `/api/mounts/*` 浏览本地文件夹） |
 | GET | `/api/files/download?share=&path=` | 同上 | 下载（Range/206、Content-Disposition） |
 | PUT | `/api/files/upload?share=&path=` | 同上（需可写） | 流式上传（请求头阶段接管；配额预检 507） |
 | POST | `/api/files/mkdir?share=&path=` | 同上 | 新建目录 |

@@ -13,7 +13,6 @@ namespace linas {
  * 同时服务网盘、同步与各文件协议。
  *
  * 未注入策略时，CFileService 使用内置默认规则：
- *   @public       → [Files] root
  *   @private      → [Files] root/.users/<owner>
  *   share:<名称>  → 解析失败（必须由上层注入）
  */
@@ -23,7 +22,7 @@ public:
 
     /**
      * 根键 → 绝对目录路径。
-     * @param rootKey  @private | @public | share:<名称>
+     * @param rootKey  @private | share:<名称>
      * @param owner    @private 的用户名；其它根为空
      */
     virtual bool ResolveRoot(const std::string& rootKey, const std::string& owner,
@@ -50,7 +49,7 @@ public:
     virtual ~IFileChangeSink() = default;
 
     /**
-     * @param rootKey  @private | @public | share:<名称>
+     * @param rootKey  @private | share:<名称>
      * @param owner    @private 的用户名；其它根为空
      * @param relPath  根内相对路径（正斜杠、无前导 /）
      * @param op       create/update/delete/move/rename/trash/purge

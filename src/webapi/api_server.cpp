@@ -28,6 +28,7 @@
 #include "notify.h"
 #include "random.h"
 #include "media_library.h"
+#include "mount_manager.h"
 #include "transcoder.h"
 #include "video_library.h"
 #include "remux.h"
@@ -726,56 +727,57 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         }
         if(path == "/api/files/roots") {
             cJSON* root = cJSON_CreateArray();
+            auto addCapabilities = [](cJSON* item, bool netdisk, bool writable) {
+                cJSON* caps = cJSON_CreateObject();
+                cJSON_AddBoolToObject(caps, "versions", netdisk);
+                cJSON_AddBoolToObject(caps, "trash", netdisk);
+                cJSON_AddBoolToObject(caps, "favorites", netdisk);
+                cJSON_AddBoolToObject(caps, "recent", netdisk);
+                cJSON_AddBoolToObject(caps, "index", netdisk);
+                cJSON_AddBoolToObject(caps, "quota", netdisk);
+                cJSON_AddBoolToObject(caps, "shareLink", true);
+                cJSON_AddBoolToObject(caps, "offlineDownload", writable);
+                cJSON_AddItemToObject(item, "capabilities", caps);
+            };
             if(!user.name.empty()) {
-                // 私人空间：<网盘根>/.users/<用户名>，根路径下自动生成
+                // 网盘：<网盘根>/.users/<用户名>（只有本人的空间）
                 cJSON* item = cJSON_CreateObject();
                 cJSON_AddStringToObject(item, "key", "@private");
-                cJSON_AddStringToObject(item, "label", "私人空间");
+                cJSON_AddStringToObject(item, "label", "我的网盘");
                 cJSON_AddStringToObject(item, "kind", "private");
-                cJSON_AddBoolToObject(item, "writable",
-                                      CConfig::GetBool("Files", "writable", true));
+                const bool writable = CConfig::GetBool("Files", "writable", true);
+                cJSON_AddBoolToObject(item, "writable", writable);
+                addCapabilities(item, true, writable);
                 cJSON_AddItemToArray(root, item);
             }
-            {
-                cJSON* item = cJSON_CreateObject();
-                cJSON_AddStringToObject(item, "key", "");
-                cJSON_AddStringToObject(item, "label", "公共空间");
-                cJSON_AddStringToObject(item, "kind", "netdisk");
-                cJSON_AddBoolToObject(item, "writable",
-                                      CConfig::GetBool("Files", "writable", true));
-                if(user.role == "admin")
-                    cJSON_AddStringToObject(item, "path", FilesRoot().c_str());
-                cJSON_AddItemToArray(root, item);
-            }
-            // 本地库：管理员登记的本地目录（只读浏览，和影视/音乐库一样）
-            const std::vector<std::string> libs = FilesLibraries();
-            for(size_t i = 0; i < libs.size(); ++i) {
-                cJSON* item = cJSON_CreateObject();
-                const std::string key = "@lib:" + std::to_string(i);
-                std::string label = fs::path(libs[i]).filename().string();
-                if(label.empty())
-                    label = "本地库 " + std::to_string(i + 1);
-                cJSON_AddStringToObject(item, "key", key.c_str());
-                cJSON_AddStringToObject(item, "label", label.c_str());
-                cJSON_AddStringToObject(item, "kind", "library");
-                cJSON_AddBoolToObject(item, "writable", false);
-                if(user.role == "admin")
-                    cJSON_AddStringToObject(item, "path", libs[i].c_str());
-                cJSON_AddItemToArray(root, item);
-            }
-            for(const auto& share : ParseSharesFromConfig()) {
-                // 只列出该用户可见的共享（此前会把全部共享名与服务器路径暴露给所有用户）
-                if(!ShareAllows(user, share, ""))
-                    continue;
-                cJSON* item = cJSON_CreateObject();
-                cJSON_AddStringToObject(item, "key", share.name.c_str());
-                cJSON_AddStringToObject(item, "label", share.name.c_str());
-                cJSON_AddStringToObject(item, "kind", "share");
-                cJSON_AddBoolToObject(item, "writable",
-                                      ShareAllowsWrite(user, share, ""));
-                if(user.role == "admin")
-                    cJSON_AddStringToObject(item, "path", share.path.c_str());
-                cJSON_AddItemToArray(root, item);
+            // 本地文件夹（管理员登记的本地目录，按用户授权过滤）
+            if(auto* mounts = dynamic_cast<CMountManager*>(m_app->FindModule("mount"))) {
+                const bool admin = (user.role == "admin");
+                for(const auto& mount : mounts->ListMounts()) {
+                    if(!mount.enabled || mount.driver != "local")
+                        continue;
+                    if(!mounts->CanAccess(mount.id, user.name, user.role, admin, false))
+                        continue;
+                    const bool writable =
+                        !mount.readOnly
+                        && mounts->CanAccess(mount.id, user.name, user.role, admin, true);
+                    cJSON* item = cJSON_CreateObject();
+                    const std::string key = "mount:" + std::to_string(mount.id);
+                    cJSON_AddStringToObject(item, "key", key.c_str());
+                    cJSON_AddStringToObject(item, "label", mount.name.c_str());
+                    cJSON_AddStringToObject(item, "kind", "mount");
+                    cJSON_AddNumberToObject(item, "mountId", mount.id);
+                    cJSON_AddBoolToObject(item, "writable", writable);
+                    cJSON_AddBoolToObject(item, "readOnly", mount.readOnly);
+                    if(admin) {
+                        std::string localRoot;
+                        std::string error;
+                        if(mounts->LocalRootPath(mount.id, localRoot, error))
+                            cJSON_AddStringToObject(item, "path", localRoot.c_str());
+                    }
+                    addCapabilities(item, false, writable);
+                    cJSON_AddItemToArray(root, item);
+                }
             }
             SendJson(response, root);
             cJSON_Delete(root);
@@ -1591,7 +1593,7 @@ bool CApiServer::Init(CApplication& app) {
     if(m_fs != nullptr) {
         m_fsPolicy = std::make_unique<CWebFsPolicy>(&app);
         m_fs->SetRootPolicy(m_fsPolicy.get());
-        LINAS_INFO("文件服务已接入（@public/@private/share:* 写路径统一走 CFileService）");
+        LINAS_INFO("文件服务已接入（@private/share:* 写路径统一走 CFileService）");
     } else {
         LINAS_WARN("未加载 fs 模块，文件写接口退化为直接文件系统操作");
     }

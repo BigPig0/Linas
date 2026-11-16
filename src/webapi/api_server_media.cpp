@@ -25,6 +25,7 @@
 #include "notify.h"
 #include "random.h"
 #include "media_library.h"
+#include "mount_manager.h"
 #include "transcoder.h"
 #include "video_library.h"
 #include "remux.h"
@@ -558,15 +559,25 @@ std::vector<CApiServer::DedupRoot> CApiServer::DedupRootsFor(const User& user) {
 
     // 相册（照片/视频）—— 与网盘是两套存储，这里都覆盖
     add(CConfig::Get("Media", "scanDir", "./photos"), "@album", true);
-    // 公共空间
-    add(CConfig::Get("Files", "root", "./files"), "@public", true);
-    // 私人空间（<网盘根>/.users/<用户名>）
+    // 本人网盘（<网盘根>/.users/<用户名>）
     if(!user.name.empty())
         add((fs::path(CConfig::Get("Files", "root", "./files")) / ".users" / user.name).string(),
             "@private", true);
-    // 本地库（只读）
-    for(const auto& lib : FilesLibraries())
-        add(lib, "@lib", false);
+    // 本地文件夹（管理员登记，按用户授权过滤）
+    if(auto* mounts = dynamic_cast<CMountManager*>(m_app->FindModule("mount"))) {
+        const bool admin = (user.role == "admin");
+        for(const auto& mount : mounts->ListMounts()) {
+            if(!mount.enabled || mount.driver != "local")
+                continue;
+            if(!mounts->CanAccess(mount.id, user.name, user.role, admin, false))
+                continue;
+            std::string root;
+            std::string error;
+            if(!mounts->LocalRootPath(mount.id, root, error))
+                continue;
+            add(root, mount.name, false);
+        }
+    }
     // 用户可读的共享
     for(const auto& share : ParseSharesFromConfig()) {
         if(!ShareAllows(user, share, "webdav"))

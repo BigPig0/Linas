@@ -112,25 +112,42 @@ bool IsInternalRelPath(const std::string& relPath) {
 std::vector<DownloadRoot> BuildRoots(const std::string& filesRoot, bool filesWritable,
                                      const std::string& username,
                                      const std::vector<std::string>& whitelist,
-                                     const std::vector<ShareRoot>& shares) {
+                                     const std::vector<ShareRoot>& shares,
+                                     const std::vector<MountRoot>& mounts) {
     std::vector<DownloadRoot> out;
+    auto addMount = [&out](const MountRoot& mount) {
+        if(mount.path.empty() || !mount.writable)
+            return;                         // 只有可写本地文件夹可作为下载目标
+        DownloadRoot root;
+        root.key = "mount:" + std::to_string(mount.id);
+        root.label = mount.name.empty() ? root.key : mount.name;
+        root.path = mount.path;
+        root.writable = mount.writable;
+        out.push_back(root);
+    };
     for(const auto& key : whitelist) {
         if(ToLower(key) == "@private") {
             if(!IsSafeUserName(username))
                 continue;
             DownloadRoot root;
             root.key = "@private";
-            root.label = "私人空间";
+            root.label = "我的网盘";
             root.path = (fs::path(filesRoot) / ".users" / username).string();
             root.writable = filesWritable;
             out.push_back(root);
-        } else if(ToLower(key) == "@public") {
-            DownloadRoot root;
-            root.key = "@public";
-            root.label = "公共空间";
-            root.path = filesRoot;
-            root.writable = filesWritable;
-            out.push_back(root);
+        } else if(ToLower(key) == "mount:*") {
+            for(const auto& mount : mounts)
+                addMount(mount);
+        } else if(StartsWithNoCase(key, "mount:")) {
+            const std::string idText = Trim(key.substr(6));
+            if(idText.empty() || idText == "*")
+                continue;
+            for(const auto& mount : mounts) {
+                if(std::to_string(mount.id) != idText)
+                    continue;
+                addMount(mount);
+                break;
+            }
         } else if(StartsWithNoCase(key, "share:")) {
             ShareRoot match;
             bool found = false;
@@ -151,7 +168,7 @@ std::vector<DownloadRoot> BuildRoots(const std::string& filesRoot, bool filesWri
             root.writable = match.writable;
             out.push_back(root);
         }
-        // 其它取值（拼写错误/未登记）一律忽略，白名单只认上述三类。
+        // 其它取值（拼写错误/未登记）一律忽略，白名单只认上述几类。
     }
     return out;
 }

@@ -70,6 +70,14 @@ public:
     bool RemoveMount(int id, std::string& error);
     bool GetMount(int id, MountInfo& out);
 
+    /**
+     * 本地驱动的真实根目录（仅 driver=local 且已启用；只读/停用返回 false）。
+     * 文件页“本地文件夹”和离线下载目标都从这里取路径。
+     */
+    bool LocalRootPath(int id, std::string& root, std::string& error);
+    /** 删除某用户的全部挂载授权（删除用户时级联清理）。 */
+    bool RemoveUserAcls(const std::string& user);
+
     /** 校验驱动配置（创建实例，不访问网络） */
     bool ValidateDriver(const std::string& driver, const std::string& config,
                         std::string& error);
@@ -100,7 +108,7 @@ public:
     /*---------- 授权 ----------*/
     bool ListAcls(int mountId, std::vector<MountAcl>& out);
     bool SetAcls(int mountId, const std::vector<MountAcl>& acls, std::string& error);
-    /** 无 ACL 行时所有登录用户可读；admin 恒通过；write 还受只读挂载限制 */
+    /** 管理员授权：无 ACL 行时仅管理员可访问（本地文件夹）；远程挂载沿用旧行为 */
     bool CanAccess(int mountId, const std::string& user, const std::string& role,
                    bool admin, bool write);
 
@@ -122,6 +130,10 @@ public:
 
 private:
     bool InitSchema();
+    /** 本地文件夹路径校验：不得位于网盘根内；包含网盘根时只允许只读；不得与其它本地文件夹嵌套 */
+    bool ValidateLocalRoot(const MountInfo& mount, int excludeId, std::string& error);
+    /** [Files] libraries（旧“本地库”）一次性迁移为只读本地文件夹（幂等） */
+    void MigrateLegacyLibraries();
     std::shared_ptr<IMountDriver> CreateDriver(const MountInfo& mount, std::string& error);
     void MaybeRunTask();
     void UpdateTaskStatus(int id, const std::string& status, uint64_t downloaded,

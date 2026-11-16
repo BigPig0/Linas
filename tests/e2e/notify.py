@@ -46,6 +46,26 @@ def free_port():
         return s.getsockname()[1]
 
 
+def patch_section_setting(conf, section, key, value):
+    """替换指定 section 的某个键；不存在则插到段首（按行首匹配段头）。"""
+    match = re.search(r"(?m)^\s*\[" + re.escape(section) + r"\]\s*$", conf)
+    if match is None:
+        return conf
+    start = match.start()
+    end = conf.find("\n[", start + 1)
+    if end < 0:
+        end = len(conf)
+    block = conf[start:end]
+    pattern = re.compile(r"(?m)^" + re.escape(key) + r"=.*$")
+    line = "%s=%s" % (key, value)
+    if pattern.search(block):
+        block = pattern.sub(line, block, count=1)
+    else:
+        insert = block.find("\n")
+        block = block[:insert + 1] + line + "\n" + block[insert + 1:]
+    return conf[:start] + block + conf[end:]
+
+
 def wait_port(port, timeout=20):
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -182,6 +202,12 @@ def main():
     for old, new in replacements:
         conf = conf.replace(old, new)
     conf = patch_web_listen(conf, web_port)
+    # rdesk 端口固定，与本机已运行的服务冲突时模块初始化会直接退出；
+    # 测试统一改用临时端口。
+    conf = patch_section_setting(conf, "RDesk", "port", str(free_port()))
+    conf = patch_section_setting(conf, "RDesk", "relayPort", str(free_port()))
+    conf = patch_section_setting(conf, "RDesk", "apiPort", "0")
+
     if args.www:
         conf = conf.replace("staticDir=./www", "staticDir=" + os.path.abspath(args.www))
     os.makedirs(os.path.join(work, "media"), exist_ok=True)

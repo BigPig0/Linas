@@ -11,9 +11,11 @@ namespace linas {
  * 离线下载的目标位置（doc/download_design.md §6）。
  *
  * key 取值：
- *   "@private"       当前用户私人空间 <网盘根>/.users/<用户名>
- *   "@public"        公共空间 <网盘根>（[Files] root）
+ *   "@private"       当前用户网盘 <网盘根>/.users/<用户名>
  *   "share:<名称>"   [Share.<名称>] 定义的共享目录
+ *   "mount:<id>"     管理员登记的本地文件夹（storage_mounts, driver=local）
+ *
+ * 白名单里可写 "mount:*" 表示当前用户可写的全部本地文件夹。
  */
 struct DownloadRoot {
     std::string key;
@@ -24,6 +26,14 @@ struct DownloadRoot {
 
 /** 共享写权限快照：由 CShareManager 或其他来源提供，避免本模块重复 ACL 逻辑。 */
 struct ShareRoot {
+    std::string name;
+    std::string path;
+    bool        writable = false;
+};
+
+/** 本地文件夹快照（storage_mounts, driver=local），已按当前用户过滤。 */
+struct MountRoot {
+    int         id = 0;
     std::string name;
     std::string path;
     bool        writable = false;
@@ -45,11 +55,13 @@ bool IsInternalRelPath(const std::string& relPath);
  * @param username       当前用户（@private 用）
  * @param whitelist      ParseRootWhitelist 的结果
  * @param shares         白名单中 share:<名称> 的解析结果（缺失的共享被忽略）
+ * @param mounts         当前用户可见的本地文件夹（mount:* 与 mount:<id> 用）
  */
 std::vector<DownloadRoot> BuildRoots(const std::string& filesRoot, bool filesWritable,
                                      const std::string& username,
                                      const std::vector<std::string>& whitelist,
-                                     const std::vector<ShareRoot>& shares);
+                                     const std::vector<ShareRoot>& shares,
+                                     const std::vector<MountRoot>& mounts = {});
 
 /**
  * 把目标根内的相对路径解析为绝对路径。

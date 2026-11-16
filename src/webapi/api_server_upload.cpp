@@ -209,10 +209,9 @@ void SweepExpired(const std::string& rootAbs) {
     }
 }
 
-/** 候选根（当前用户可见范围）：@public、本人 @private、配置中的共享。 */
+/** 候选根（当前用户可见范围）：本人 @private、配置中的共享。 */
 std::vector<std::pair<std::string, std::string>> CandidateRoots() {
     std::vector<std::pair<std::string, std::string>> roots;
-    roots.emplace_back("@public", "");
     if(const User* user = CWebFsPolicy::CurrentUser()) {
         if(!user->name.empty())
             roots.emplace_back("@private", user->name);
@@ -448,7 +447,7 @@ void CApiServer::HandleUploadSession(uvNetPlus::Http::CHttpMsg& msg,
         if(body != nullptr) {
             const std::string s = JsonString(msg.content, "share");
             const std::string p = JsonString(msg.content, "path");
-            // 请求体字段可选：缺省时保留查询参数（避免空串把 share 覆盖成 @public）
+            // 请求体字段可选：缺省时保留查询参数（避免空串覆盖查询里的 share）
             if(!s.empty())
                 shareName = s;
             if(!p.empty())

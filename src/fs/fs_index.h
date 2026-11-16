@@ -23,7 +23,7 @@ enum class FsHashState : int {
 /** 文件索引条目（fs_entries 一行）。 */
 struct FsEntry {
     int64_t     id = 0;
-    std::string root;                    // @private | @public | share:<名>
+    std::string root;                    // @private | share:<名>
     std::string owner;                   // 仅 @private 有值
     std::string relPath;                 // 正斜杠、无前导 /
     std::string parentPath;              // 父目录相对路径（根目录为空）
