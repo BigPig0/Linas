@@ -1,5 +1,6 @@
 #pragma once
 
+#include <ctime>
 #include <functional>
 #include <string>
 #include <vector>
@@ -37,6 +38,27 @@ public:
 
     using StageCb = std::function<void(Stage, const std::string& info)>;
     using VideoCb = std::function<void(const std::string& encodedVp8, bool keyFrame)>;
+
+    // ===== 主控端输入 / 剪贴板 / 编码偏好（登录成功后有效）=====
+    bool SendMouse(int mask, int x, int y);
+    bool SendKeyCtrl(bool down, bool press, int controlKey);
+    bool SendKeyChar(bool down, bool press, uint32_t chr);
+    bool SendKeyText(const std::string& text);          // seq 文本输入
+    bool SendClipboard(const std::string& text);
+    /** 登录成功后自动调用：宣布 prefer=VP8（对齐强制补丁语义） */
+    bool SendCodecPreference();
+
+    // 鼠标掩码构造（对齐官方 JS inputMouse）
+    static constexpr int MouseDown = 1, MouseUp = 2, MouseWheel = 3, MouseTrackpad = 4;
+    static constexpr int BtnLeft = 1, BtnRight = 2, BtnWheel = 4, BtnBack = 8, BtnForward = 16;
+    static int MouseMask(int type, int button) { return (type << 3) | button; }
+
+    // 部分官方 ControlKey 值（完整枚举见 message.pb.h hbb_ControlKey）
+    enum CtrlKey : int {
+        CtrlBackspace = 2, CtrlDelete = 5, CtrlEscape = 8,
+        CtrlReturn = 27, CtrlSpace = 30, CtrlTab = 31,
+    };
+
 
     /**
      * 在已挂载中继的 link 上启动会话。credHashB64 = /api/rdesk/credentials 里
@@ -76,6 +98,7 @@ private:
     bool m_hasPasswordPart = false;
     std::vector<uint8_t> m_hashChallenge; // 被控端质询 challenge（utf8 字节）
     std::vector<uint8_t> m_loginPasswordBytes;
+    std::time_t m_nextPingSec = 0;        // 周期 test_delay
 };
 
 } // namespace lrd

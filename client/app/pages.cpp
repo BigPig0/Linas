@@ -8,6 +8,10 @@
  */
 #include "shell.h"
 
+#include <rdcore/rdesk_link.h>
+#include <rdcore/rdesk_session.h>
+#include <rdcore/random.h>
+
 #include <sys/stat.h>
 
 #include <algorithm>
@@ -679,7 +683,9 @@ void ShowDownloads(ShellCtx& ctx) {
     (void)loadOnce;
 }
 
-// ============ 远控（设备列表；会话 UI 属 M2 后续） ============
+// ============ 远控（设备列表；会话状态页见文件末尾） ============
+
+void showSessionView(ShellCtx& ctx, const std::string& peerId, const std::string& alias);
 
 void ShowRdesk(ShellCtx& ctx) {
     auto page = std::make_shared<StackPanel>();
@@ -716,7 +722,7 @@ void ShowRdesk(ShellCtx& ctx) {
             }
             cJSON_Delete(root);
         }
-        Dispatcher::instance().beginInvoke([body, status, devs] {
+        Dispatcher::instance().beginInvoke([body, status, devs, ctx] {
             status->setText("");
             if (devs.empty()) {
                 body->add(MakeMuted("暂无设备", 13));
@@ -732,13 +738,173 @@ void ShowRdesk(ShellCtx& ctx) {
                                        busy ? Color::fromRgb(0xD97706)
                                             : online ? Color::fromRgb(0x16A34A)
                                                      : Color::fromRgb(0x9CA3AF)));
+                if (online && !busy)
+                    row->add(MakeBtn("连接", [ctx, id, alias]() mutable {
+                        showSessionView(ctx, id, alias);
+                    }));
                 body->add(MakeRow(row));
             }
         });
     });
 }
 
-// ============ 系统 ============
+// ============ 远控会话状态页（链路可视化；视频画布 Windows 端 VideoSurface） ============
+
+namespace {
+
+struct RdeskSessionRunner {
+    ShellCtx ctx;                     // 按值持有（登录态/入口/窗口引用）
+    std::string peerId, alias;
+    lrd::RdeskLink link;
+    lrd::RdeskSession session;
+    std::atomic<bool> stop{false};
+    std::thread pumpThread;
+    std::atomic<long long> frames{0};
+
+    std::weak_ptr<TextBlock> stageText;
+    std::weak_ptr<TextBlock> frameText;
+
+    // 连接参数（连接前由取数线程填好）
+    std::string credHashB64;      // 免密 hash（base64，可空）
+    std::string typedPassword;    // 手输密码（credHash 优先）
+    std::string serverKey;        // 服务器公钥（信令 licence_key）
+    std::string wsHost;           // WS 信令主机
+
+    RdeskSessionRunner(const ShellCtx& c, std::string id, std::string a)
+        : ctx(c), peerId(std::move(id)), alias(std::move(a)) {}
+    ~RdeskSessionRunner() {
+        stop = true;
+        if (pumpThread.joinable()) pumpThread.join();
+        link.Close();
+    }
+
+    static std::string myId() {
+        auto rb = lrd::RandomBytes(4);
+        uint32_t n = 0;
+        for (auto b : rb) n = (n << 8) | b;
+        return std::to_string(1000000000ull + (n % 9000000000ull));
+    }
+
+    void disconnect() {
+        stop = true;
+        link.Close();
+    }
+
+    void start(const std::string& credHashB64, const std::string& serverKey,
+               const std::string& wsHost) {
+        session.OnStage([this](lrd::RdeskSession::Stage st, const std::string& info) {
+            const char* name = st == lrd::RdeskSession::Stage::WaitHash   ? "等待登录质询"
+                             : st == lrd::RdeskSession::Stage::LoggingIn ? "登录中"
+                             : st == lrd::RdeskSession::Stage::LoggedIn  ? "已登录"
+                             : st == lrd::RdeskSession::Stage::Failed    ? "失败"
+                                                                         : "连接中";
+            auto stg = stageText.lock();
+            if (stg) Dispatcher::instance().beginInvoke([stg, name, info] {
+                stg->setText(std::string(name) + " — " + info);
+                stg->setForeground(std::string(name) == "失败"
+                                       ? Color::fromRgb(0xD93025)
+                                       : Color::fromRgb(0x1F1F1F));
+            });
+        });
+        session.OnVideo([this](const std::string&, bool key) {
+            const long long n = ++frames;
+            auto ft = frameText.lock();
+            if (ft && (n <= 3 || n % 100 == 0)) {
+                Dispatcher::instance().beginInvoke([ft, n, key] {
+                    ft->setText("已收到视频帧：" + std::to_string(n) +
+                                "（最后关键帧 " + std::string(key ? "I" : "P") + "）"
+                                " —— 画布随 Windows 端 VideoSurface 接入");
+                });
+            }
+        });
+
+        lrd::RdeskRelayResult r;
+        if (!link.ConnectRelay(wsHost, 21118, peerId, serverKey, 20, r)) {
+            const std::string e = r.error;
+            auto stg = stageText.lock();
+            if (stg) Dispatcher::instance().beginInvoke([stg, e] {
+                stg->setText("连接失败：" + e);
+                stg->setForeground(Color::fromRgb(0xD93025));
+            });
+            return;
+        }
+        auto stg = stageText.lock();
+        if (stg) stg->setText("中继已挂载：" + r.relayHost + ":" +
+                              std::to_string(r.relayPort) + " — 登录中…");
+
+        std::string serr;
+        if (!session.Start(link, peerId, credHashB64, "", myId(), serr)) {
+            const std::string e = serr;
+            auto stg2 = stageText.lock();
+            if (stg2) Dispatcher::instance().beginInvoke([stg2, e] {
+                stg2->setText("会话启动失败：" + e);
+                stg2->setForeground(Color::fromRgb(0xD93025));
+            });
+            return;
+        }
+
+        pumpThread = std::thread([this] {
+            while (!stop) {
+                if (!session.Pump(200)) break;
+            }
+            auto ft = frameText.lock();
+            if (ft) Dispatcher::instance().beginInvoke([ft] {
+                ft->setText(ft->text() + "　[会话已结束]");
+            });
+        });
+    }
+};
+
+} // namespace
+
+void showSessionView(ShellCtx& ctx, const std::string& peerId,
+                     const std::string& alias) {
+    auto page = std::make_shared<StackPanel>();
+    page->setOrientation(Orientation::Vertical);
+    page->setSpacing(12);
+    page->setMargin(Thickness(24.0f));
+    page->add(MakeText("远控会话 — " + (alias.empty() ? peerId : alias), 22));
+
+    auto stage = std::make_shared<TextBlock>("准备连接（取服务器 Key 与免密凭据）…");
+    stage->setFontSize(15);
+    page->add(stage);
+    auto frames = std::make_shared<TextBlock>("");
+    frames->setFontSize(13);
+    frames->setForeground(Color::fromRgb(0x5F6368));
+    page->add(frames);
+    page->add(MakeMuted("视频画布将随 Windows 端 xamlui VideoSurface 接入；"
+                        "当前为链路与登录状态的可视化。", 12));
+
+    auto disconnectBtn = MakeBtn("断开会话", nullptr);
+    page->add(disconnectBtn);
+    ctx.content->setContent(std::static_pointer_cast<Element>(page));
+
+    auto runner = std::make_shared<RdeskSessionRunner>(ctx, peerId, alias);
+    runner->stageText = stage;
+    runner->frameText = frames;
+    ctx.rdeskKeep = runner;   // 持有会话；切页不中断
+    disconnectBtn->Click += [runner](Object&, EventArgs&) { runner->disconnect(); };
+
+    // 后台：取 Key/凭据 → 连接 → 登录 → 泵帧
+    ShellCtx::RunAsync([runner] {
+        lrd::LinasApi api = runner->ctx.api();
+        std::map<std::string, std::string> creds;
+        api.rdeskCredentials(creds);
+        auto it = creds.find(runner->peerId);
+        runner->credHashB64 = (it != creds.end()) ? it->second : "";
+        std::string raw;
+        if (api.rdeskPeersJson(raw)) {
+            cJSON* root = cJSON_Parse(raw.c_str());
+            if (root != nullptr) {
+                runner->serverKey = JsonStr(root, "key");
+                cJSON_Delete(root);
+            }
+        }
+        const lrd::UrlParts u = lrd::ParseUrl(runner->ctx.baseUrl);
+        runner->start(runner->credHashB64, runner->serverKey,
+                      u.ok && !u.host.empty() ? u.host : "127.0.0.1");
+    });
+}
 
 void ShowSystem(ShellCtx& ctx) {
     auto page = std::make_shared<StackPanel>();

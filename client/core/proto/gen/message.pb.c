@@ -87,7 +87,7 @@ PB_BIND(hbb_PointerDeviceEvent, hbb_PointerDeviceEvent, AUTO)
 PB_BIND(hbb_MouseEvent, hbb_MouseEvent, AUTO)
 
 
-PB_BIND(hbb_KeyEvent, hbb_KeyEvent, AUTO)
+PB_BIND(hbb_KeyEvent, hbb_KeyEvent, 2)
 
 
 PB_BIND(hbb_CursorData, hbb_CursorData, AUTO)
@@ -99,7 +99,7 @@ PB_BIND(hbb_CursorPosition, hbb_CursorPosition, AUTO)
 PB_BIND(hbb_Hash, hbb_Hash, AUTO)
 
 
-PB_BIND(hbb_Clipboard, hbb_Clipboard, AUTO)
+PB_BIND(hbb_Clipboard, hbb_Clipboard, 4)
 
 
 PB_BIND(hbb_MultiClipboards, hbb_MultiClipboards, AUTO)
@@ -339,7 +339,7 @@ PB_BIND(hbb_PortForwardWindowUpdate, hbb_PortForwardWindowUpdate, AUTO)
 PB_BIND(hbb_PortForwardChannel, hbb_PortForwardChannel, AUTO)
 
 
-PB_BIND(hbb_Message, hbb_Message, 2)
+PB_BIND(hbb_Message, hbb_Message, 4)
 
 
 
