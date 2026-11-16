@@ -1438,6 +1438,8 @@ void CApiServer::HandleRefresh(uvNetPlus::Http::CHttpMsg& msg, const std::string
 bool CApiServer::HasAccess(const User& user, const std::string& path,
                            uvNetPlus::Http::METHOD method) {
     const bool admin = (user.role == "admin");
+    // 会话 / 完整权限 Token 才能做写操作（read/ai/ticket 均只读语义）
+    const bool writable = user.scope.empty() || user.scope == "full";
     // AI 专用 Token：只能读媒体（取图/取清单）与读写 AI 结果，别的一律拒绝
     if(user.scope == "ai") {
         if(path.rfind("/api/ai/", 0) == 0)
@@ -1465,10 +1467,12 @@ bool CApiServer::HasAccess(const User& user, const std::string& path,
     if(path.rfind("/api/storage/", 0) == 0)
         return method == uvNetPlus::Http::METHOD::GET || admin;
 
-    // 远程存储挂载：管理接口仅管理员；浏览/文件操作任意登录用户
+    // 网盘集成（挂载）：列表/浏览任意登录用户；添加 = 登录用户（自己的网盘，
+    // driver=local 仅管理员）；改/删/测试 = 管理员或该挂载的所有者（handler 内判断）
     if(path.rfind("/api/mounts", 0) == 0) {
-        if(path == "/api/mounts" || path == "/api/mounts/update"
-           || path == "/api/mounts/test")
+        if(path == "/api/mounts" && method != uvNetPlus::Http::METHOD::GET)
+            return admin || writable;
+        if(path == "/api/mounts/update" || path == "/api/mounts/test")
             return admin || method == uvNetPlus::Http::METHOD::GET;
         return true;
     }

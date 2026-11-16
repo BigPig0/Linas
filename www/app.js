@@ -1,5 +1,13 @@
 'use strict';
 
+/**
+ * 双页面架构：index.html = 用户门户（功能页），admin.html = 管理控制台。
+ * APP_MODE 由所在 HTML 决定，页面内部不再判断用户类型：
+ *   - isAdmin() = 「当前页面是否管理控制台」，在同一页面内是常量；
+ *   - 用户类型只在登录/进入时判断一次（role 与页面不符 → 跳转到另一页面）。
+ */
+const APP_MODE = (typeof window !== 'undefined' && window.APP_MODE) || 'user';
+
 const TOKEN_KEY = 'linas_token';
 const ROLE_KEY = 'linas_role';
 const state = {
@@ -40,7 +48,11 @@ const state = {
   downloadEnabled: false, // 离线下载是否启用（入口按钮显隐）
   scrollPos: {}           // tab -> 切页前的 window.scrollY
 };
-const isAdmin = () => state.role === 'admin';
+// 页面模式常量：管理控制台页内恒为 true，用户门户页内恒为 false
+const isAdmin = () => APP_MODE === 'admin';
+/** 登录角色与当前页面是否匹配（不匹配 = 该去另一个页面） */
+const roleMatchesPage = () => (APP_MODE === 'admin') === (state.role === 'admin');
+const otherPageUrl = () => (APP_MODE === 'admin' ? '/' : '/admin.html');
 
 /*==================== 主题（深色/浅色） ====================*/
 const THEME_KEY = 'linas_theme';
@@ -162,13 +174,14 @@ const HASH_TABS = ['dashboard', 'shares', 'video', 'music', 'media',
                    'files', 'sync', 'backup', 'users', 'system', 'audit', 'mounts',
                    'rdesk'];
 /**
- * 管理员与普通用户的页签完全分离：
- *   管理员 = 管理控制台（只做设置/管理，不使用普通功能）
- *   普通用户 = 当前各功能页（共享页等仅查看，设置入口只属于管理员）
+ * 双页面的页签集合（同一页面内固定，不再按登录角色分支）：
+ *   admin.html 管理控制台 = 用户 / 共享 / 系统 / 审计
+ *   index.html 用户门户   = 首页 / 影视 / 音乐 / 相册 / 文件 / 同步 / 备份 /
+ *                           远程桌面 / 网盘（OpenList 式集成）/ 共享（只读）
  */
-const ADMIN_TABS = ['shares', 'mounts', 'users', 'system', 'audit'];
-const USER_TABS = ['dashboard', 'shares', 'video', 'music', 'media',
-                   'files', 'sync', 'backup', 'rdesk'];
+const ADMIN_TABS = ['users', 'shares', 'system', 'audit'];
+const USER_TABS = ['dashboard', 'video', 'music', 'media',
+                   'files', 'sync', 'backup', 'rdesk', 'mounts', 'shares'];
 function tabsForRole() { return isAdmin() ? ADMIN_TABS : USER_TABS; }
 function tabAllowed(tab) { return tabsForRole().indexOf(tab) >= 0; }
 function defaultTabForRole() { return isAdmin() ? 'users' : 'dashboard'; }
@@ -304,7 +317,7 @@ function anyModalOpen() {
 }
 
 function goTab(tab) {
-  if (!tabAllowed(tab)) { notify(isAdmin() ? '管理员不使用普通功能页' : '该页仅管理员可访问'); return; }
+  if (!tabAllowed(tab)) { notify(isAdmin() ? '管理控制台没有该页签' : '用户门户没有该页签'); return; }
   if (tab === state.tab) return;
   // 页签切换留一条历史记录；筛选变化仍用 replaceState（由 syncHash 处理）
   if (typeof history !== 'undefined' && history.pushState) {
@@ -821,18 +834,19 @@ function showLogin() {
 }
 
 async function showMain() {
+  // 用户类型只在进入页面时判断一次：角色与页面不符 → 去另一个页面
+  if (!roleMatchesPage()) { location.href = otherPageUrl(); return; }
   // 登录页可能改过 hash：进入主界面时以当前地址为准
   if (typeof location !== 'undefined' && location.hash) applyHash(location.hash);
   $('loginView').hidden = true;
   $('mainView').hidden = false;
   $('logoutBtn').hidden = false;
-  // 按角色显隐页签：管理员只看管理控制台，普通用户只看功能页
-  document.querySelectorAll('.tab[data-tab]').forEach(b => {
-    b.hidden = !tabAllowed(b.dataset.tab);
-  });
+  // 页面内所有页签都可用（不再按用户类型显隐）
+  document.querySelectorAll('.tab[data-tab]').forEach(b => { b.hidden = false; });
   if (!tabAllowed(state.tab))
     state.tab = defaultTabForRole();
-  $('status').textContent = '已登录（' + (isAdmin() ? '管理员 · 管理控制台' : '普通用户') + '）';
+  $('status').textContent = '已登录（'
+    + (isAdmin() ? '管理员 · 管理控制台' : ($('userName') ? state.user || '' : '用户')) + '）';
   $('userBox').hidden = false;
   // 先签发媒体票据（媒体 URL 只用票据；长期令牌仅走 Authorization 头）
   await refreshTicket();
@@ -5463,10 +5477,14 @@ async function renderMounts(panel, opts = {}) {
         '<p class="muted">还没有可用的本地文件夹，请联系管理员在「存储」页添加。</p>';
       return;
     }
-    panel.innerHTML = '<div class="toolbar">' + settingsButton('mounts') + '</div>' +
-      '<p>还没有可用的存储挂载。' +
-      (admin ? '请点击「⚙ 设置」添加本地目录、WebDAV 或 FTP 存储。'
-             : '请联系管理员添加。') + '</p>';
+    panel.innerHTML = '<div class="toolbar">' +
+      '<button id="netAdd" class="primary">＋ 添加网盘</button></div>' +
+      '<p>还没有网盘集成。点「添加网盘」接入 WebDAV、阿里云盘、OneDrive、' +
+      '百度网盘、115、夸克等（OpenList 式，仅本人可见）。' +
+      (admin ? '本地文件夹请在管理控制台的文件设置中登记。'
+             : '管理员登记的本地文件夹会出现在「文件」页。') + '</p>';
+    const netAdd0 = panel.querySelector('#netAdd');
+    if (netAdd0) netAdd0.onclick = () => openMountSettingsDialog();
     bindMountSettings(panel);
     return;
   }
@@ -5517,8 +5535,8 @@ async function renderMounts(panel, opts = {}) {
   const selectedCount = Object.keys(selected).length;
 
   const defaultTopBar = '<div class="toolbar files-bar">' +
-    settingsButton('mounts') +
-    '<label>存储：<select id="mountSel">' +
+    '<button id="netAdd">＋ 添加网盘</button> ' +
+    '<label>网盘：<select id="mountSel">' +
       usable.map(m => `<option value="${m.id}"${m.id === mountCtx.id ? ' selected' : ''}>` +
         `${esc(m.name)}（${esc((MOUNT_DRIVERS[m.driver] || {}).label || m.driver)}${m.readOnly ? '，只读' : ''}）` +
         '</option>').join('') +
@@ -5632,6 +5650,8 @@ function mountDownloadUrl(id, rel) {
 }
 
 function bindMounts(panel, mount, rerender) {
+  const netAdd = panel.querySelector('#netAdd');
+  if (netAdd) netAdd.onclick = () => openMountSettingsDialog();
   const sel = panel.querySelector('#mountSel');
   if (sel) sel.onchange = () => {
     mountCtx.id = Number(sel.value) || 0;
@@ -6067,7 +6087,6 @@ async function openMountAcl(mount) {
 
 /** 存储挂载管理（管理员设置弹窗） */
 async function openMountSettingsDialog() {
-  if (!isAdmin()) return;
   let mounts = [];
   try { mounts = await (await api('/api/mounts')).json(); }
   catch (e) { notify('读取挂载失败：' + e); return; }
@@ -6075,16 +6094,17 @@ async function openMountSettingsDialog() {
   const dlg = document.createElement('div');
   dlg.id = 'mountSettingsDialog';
   dlg.className = 'modal';
-  dlg.innerHTML = '<div class="modal-box wide settings-dialog"><h3>存储挂载设置</h3>' +
-    '<p class="muted">参考 OpenList：把本地目录、WebDAV 或 FTP 挂到统一位置，' +
-    '像本地文件一样浏览/下载/上传。每个挂载可设为只读。</p>' +
+  dlg.innerHTML = '<div class="modal-box wide settings-dialog"><h3>网盘集成</h3>' +
+    '<p class="muted">OpenList 式集成：把 WebDAV、FTP/SFTP/SMB、阿里云盘、' +
+    'OneDrive、Google Drive、百度网盘、115、夸克、123 等挂进来，' +
+    '像本地文件一样浏览/下载/上传。自己添加的网盘只有本人（与管理员）可见。</p>' +
     '<div id="msMountList" class="link-list"></div>' +
     '<p class="muted">新增 / 编辑挂载</p>' +
     '<table><tbody>' +
       '<tr><td>名称</td><td><input id="mmName" placeholder="如：家庭 NAS"></td></tr>' +
       '<tr><td>挂载路径</td><td><input id="mmPath" placeholder="/nas"></td></tr>' +
       '<tr><td>驱动</td><td><select id="mmDriver">' +
-        Object.entries(MOUNT_DRIVERS).map(([k, v]) =>
+        Object.entries(MOUNT_DRIVERS).filter(([k]) => k !== 'local').map(([k, v]) =>
           `<option value="${k}">${esc(v.label)}</option>`).join('') +
       '</select></td></tr>' +
     '</tbody></table>' +
@@ -6111,7 +6131,7 @@ async function openMountSettingsDialog() {
     editing = m || null;
     dlg.querySelector('#mmName').value = m ? m.name : '';
     dlg.querySelector('#mmPath').value = m ? m.mountPath : '/';
-    driverSel.value = m ? m.driver : 'local';
+    driverSel.value = m ? m.driver : 'webdav';
     const ro = dlg.querySelector('#mmReadonly');
     ro.checked = !!(m && m.readOnly);
     ro.disabled = false;
@@ -6126,13 +6146,19 @@ async function openMountSettingsDialog() {
     }
     listEl.innerHTML = '<table><thead><tr><th>名称</th><th>挂载路径</th><th>驱动</th>' +
       '<th>状态</th><th></th></tr></thead><tbody>' +
-      mounts.map(m => `<tr><td>${esc(m.name)}</td><td><code>${esc(m.mountPath)}</code></td>` +
-        `<td>${esc((MOUNT_DRIVERS[m.driver] || {}).label || m.driver)}</td>` +
-        `<td>${m.enabled ? (m.readOnly ? '只读' : '读写') : '<span class="muted">停用</span>'}</td>` +
-        `<td><button data-mtest="${m.id}">测试</button> ` +
-        `<button data-macl="${m.id}">授权</button> ` +
-        `<button data-medit="${m.id}">编辑</button> ` +
-        `<button data-mdelmount="${m.id}">删除</button></td></tr>`).join('') +
+      mounts.map(m => {
+        const isLocal = m.driver === 'local';
+        const acts = isLocal
+          ? '<span class="muted">本地文件夹（文件页使用，在管理控制台登记）</span>'
+          : `<button data-mtest="${m.id}">测试</button> ` +
+            (isAdmin() ? `<button data-macl="${m.id}">授权</button> ` : '') +
+            `<button data-medit="${m.id}">编辑</button> ` +
+            `<button data-mdelmount="${m.id}">删除</button>`;
+        return `<tr><td>${esc(m.name)}</td><td><code>${esc(m.mountPath)}</code></td>` +
+          `<td>${esc((MOUNT_DRIVERS[m.driver] || {}).label || m.driver)}</td>` +
+          `<td>${m.enabled ? (m.readOnly ? '只读' : '读写') : '<span class="muted">停用</span>'}</td>` +
+          `<td>${acts}</td></tr>`;
+      }).join('') +
       '</tbody></table>';
     listEl.querySelectorAll('[data-mtest]').forEach(b => b.onclick = async () => {
       b.disabled = true;
@@ -9370,6 +9396,7 @@ $('loginForm').addEventListener('submit', async (e) => {
       }
       state.bootstrap = false;
       await login($('username').value, pwd);
+      if (!roleMatchesPage()) { location.href = otherPageUrl(); return; }
       showMain();
     } catch (err) {
       $('loginError').textContent = err.message;
@@ -9378,6 +9405,7 @@ $('loginForm').addEventListener('submit', async (e) => {
   }
   try {
     await login($('username').value, $('password').value);
+    if (!roleMatchesPage()) { location.href = otherPageUrl(); return; }
     showMain();
   } catch (err) {
     $('loginError').textContent = err.message;
@@ -9396,7 +9424,9 @@ async function loadProfile() {
   try {
     const p = await (await api('/api/profile')).json();
     state.user = p.username;
-    $('userName').textContent = p.username + (p.role === 'admin' ? '（管理员）' : '');
+    state.role = p.role || state.role;      // 以服务端为准
+    $('userName').textContent = p.username
+      + (isAdmin() ? '（管理员·控制台）' : '');
   } catch (e) {
     $('userName').textContent = '';
   }
@@ -9613,4 +9643,11 @@ async function checkBootstrap() {
 
 // 登录前先应用 URL 里的页签/筛选，登录后直接打开书签目标
 if (typeof location !== 'undefined' && location.hash) applyHash(location.hash);
-if (state.token) showMain(); else { showLogin(); checkBootstrap(); }
+if (state.token && !roleMatchesPage()) {
+  location.href = otherPageUrl();          // 已登录但走错了页面
+} else if (state.token) {
+  showMain();
+} else {
+  showLogin();
+  checkBootstrap();
+}

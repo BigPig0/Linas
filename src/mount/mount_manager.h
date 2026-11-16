@@ -77,6 +77,8 @@ public:
     bool LocalRootPath(int id, std::string& root, std::string& error);
     /** 删除某用户的全部挂载授权（删除用户时级联清理）。 */
     bool RemoveUserAcls(const std::string& user);
+    /** 该用户是否在挂载 ACL 中拥有显式条目（网盘集成“自己的挂载”判定）。 */
+    bool IsMountOwner(int mountId, const std::string& user);
 
     /** 校验驱动配置（创建实例，不访问网络） */
     bool ValidateDriver(const std::string& driver, const std::string& config,

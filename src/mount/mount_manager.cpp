@@ -354,6 +354,16 @@ bool CMountManager::RemoveUserAcls(const std::string& user) {
                         + Escape(user) + "';");
 }
 
+bool CMountManager::IsMountOwner(int mountId, const std::string& user) {
+    if(user.empty())
+        return false;
+    auto r = m_db.Query("SELECT 1 FROM mount_acls WHERE mount_id="
+                        + std::to_string(mountId)
+                        + " AND principal_type='user' AND principal='"
+                        + Escape(user) + "' LIMIT 1;");
+    return r != nullptr && r->Next();
+}
+
 bool CMountManager::ValidateLocalRoot(const MountInfo& mount, int excludeId,
                                       std::string& error) {
     if(mount.driver != "local")
