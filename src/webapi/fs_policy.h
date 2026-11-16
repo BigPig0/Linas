@@ -10,7 +10,7 @@ class CApplication;
 /**
  * Web API 的根解析/权限策略（IRootPolicy 实现）。
  *
- * 把网盘的 `@public` / `@private` / `share:<名称>` 映射到绝对目录，并复用
+ * 把网盘的 `@private` / `share:<名称>` 映射到绝对目录，并复用
  * 现有的共享 ACL（`ShareAllows` / `ShareAllowsWrite`）。当前请求的用户通过
  * `CFsUserScope` 写入 thread_local，因此策略实例可以全局共享、无需每请求重建。
  */

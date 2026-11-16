@@ -39,7 +39,7 @@ struct SyncFolder {
     int64_t     id = 0;
     std::string owner;
     std::string name;
-    std::string root;         // @private | @public | share:<名称>
+    std::string root;         // @private | share:<名称>
     std::string relPath;
     std::string direction;    // two-way / up / down
     std::string ignoreJson;

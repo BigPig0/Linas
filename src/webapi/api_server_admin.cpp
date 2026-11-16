@@ -24,6 +24,7 @@
 #include "notify.h"
 #include "random.h"
 #include "media_library.h"
+#include "mount_manager.h"
 #include "transcoder.h"
 #include "video_library.h"
 #include "remux.h"
@@ -806,6 +807,8 @@ void CApiServer::HandleUsers(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
     if(msg.method == METHOD::DEL) {
         const std::string removed = UrlDecode(QueryValue(query, "name"));
         if(auth->RemoveUser(removed)) {
+            if(auto* mounts = dynamic_cast<CMountManager*>(m_app->FindModule("mount")))
+                mounts->RemoveUserAcls(removed);
             AuditAdmin("user.remove", removed, true);
             SendOk(response, 200, "removed");
         }
@@ -1132,20 +1135,11 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
         cJSON_AddNumberToObject(storage, "smartInterval", CConfig::GetInt("Storage", "smartInterval", 0));
         cJSON_AddItemToObject(root, "storage", storage);
 
-        // 网盘（Files）：公共根 + 本地库 + 可写开关
+        // 网盘（Files）：根目录 + 可写开关（本地文件夹在存储/文件设置中管理）
         cJSON* files = cJSON_CreateObject();
         cJSON_AddStringToObject(files, "root",
                                 CConfig::Get("Files", "root", "./files").c_str());
         cJSON_AddBoolToObject(files, "writable", CConfig::GetBool("Files", "writable", true));
-        {
-            std::string list;
-            for(const auto& lib : FilesLibraries()) {
-                if(!list.empty())
-                    list += ',';
-                list += lib;
-            }
-            cJSON_AddStringToObject(files, "libraries", list.c_str());
-        }
         cJSON_AddItemToObject(root, "files", files);
 
         cJSON* web = cJSON_CreateObject();
@@ -1291,9 +1285,9 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
         values.push_back(metadataValues);
     }
 
-    // 网盘（Files）：公共根 + 本地库 + 可写开关
+    // 网盘（Files）：根目录 + 可写开关
     CConfigWriter::SectionValues filesValues{"Files", {}};
-    if(hasField("root") || hasField("libraries") || hasField("writable")) {
+    if(hasField("root") || hasField("writable")) {
         CConfig::Reload();
         if(hasField("root")) {
             const std::string root = jsonText("root");
@@ -1309,44 +1303,6 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
                 return;
             }
             filesValues.second.push_back({"root", root});
-        }
-        if(hasField("libraries")) {
-            // 本地库：逗号分隔的本地目录（只读浏览）；必须已存在
-            std::vector<std::string> libs;
-            std::string text = jsonText("libraries");
-            std::string cur;
-            std::string badPath;
-            auto flush = [&]() {
-                if(cur.empty())
-                    return;
-                std::error_code ec;
-                if(badPath.empty() && (cur == "/" || !fs::is_directory(cur, ec)))
-                    badPath = cur;
-                if(badPath.empty()
-                   && std::find(libs.begin(), libs.end(), cur) == libs.end())
-                    libs.push_back(cur);
-                cur.clear();
-            };
-            for(char c : text) {
-                if(c == ',' || c == ';' || c == '\n') {
-                    flush();
-                } else if(c != ' ' && c != '\t' && c != '\r') {
-                    cur.push_back(c);
-                }
-            }
-            flush();
-            if(!badPath.empty()) {
-                SendError(response, 400,
-                          ("本地库目录不存在或不是目录: " + badPath).c_str());
-                return;
-            }
-            std::string joined;
-            for(const auto& lib : libs) {
-                if(!joined.empty())
-                    joined += ',';
-                joined += lib;
-            }
-            filesValues.second.push_back({"libraries", joined});
         }
         if(hasField("writable"))
             filesValues.second.push_back({"writable",
@@ -2516,15 +2472,22 @@ int CApiServer::PruneTrashes(bool verbose) {
         roots.push_back(std::move(share));
     };
     add(CConfig::Get("Media", "scanDir", "./photos"), "@album");
-    add(CConfig::Get("Files", "root", "./files"), "@public");
     const std::string filesRoot = CConfig::Get("Files", "root", "./files");
     if(auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"))) {
         for(const auto& user : auth->ListUsers())
             add((fs::path(filesRoot) / ".users" / user.name).string(),
                 "@private:" + user.name);
     }
-    for(const auto& lib : FilesLibraries())
-        add(lib, "@lib");
+    if(auto* mounts = dynamic_cast<CMountManager*>(m_app->FindModule("mount"))) {
+        for(const auto& mount : mounts->ListMounts()) {
+            if(!mount.enabled || mount.driver != "local")
+                continue;
+            std::string root;
+            std::string error;
+            if(mounts->LocalRootPath(mount.id, root, error))
+                add(root, "mount:" + std::to_string(mount.id));
+        }
+    }
     for(const auto& share : ParseSharesFromConfig())
         add(share.path, share.name);
 

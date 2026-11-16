@@ -20,6 +20,7 @@ class CAuthManager;
 class CMediaLibrary;
 class CDownloadStore;
 class CHttpEngine;
+class CMountManager;
 class CShareManager;
 class CStorageManager;
 struct User;
@@ -28,7 +29,7 @@ struct User;
  * 离线下载模块（doc/download_design.md）。
  *
  * 目标位置由 [Download] roots 白名单决定：
- *   @private / @public / share:<名称>
+ *   @private / share:<名称> / mount:<id>（mount:* = 全部可写本地文件夹）
  * 任务持久化于 download_tasks / download_files，普通用户只见自己的任务，
  * 管理员可见全部。
  *
@@ -85,7 +86,7 @@ public:
         std::string kind;               // bt / http
         std::string source;             // magnet 或 URL
         std::string torrentBase64;      // 可选：上传的 .torrent
-        std::string destRoot;           // @private / @public / share:<名称>
+        std::string destRoot;           // @private / share:<名称> / mount:<id>
         std::string destPath;           // 目标根内的相对目录
         bool        paused = false;
         bool        sequential = false;
@@ -201,6 +202,9 @@ private:
 
     void LoadSettings();
     std::vector<ShareRoot> CollectShareRoots(const User& user) const;
+    std::vector<MountRoot> CollectMountRoots(const User& user) const;
+    /** 任务落位前复核目标权限（本地文件夹可能已被停用/收回授权）。 */
+    bool CheckDestAccess(const DownloadTask& task, std::string& error) const;
 
     bool HasAccess(const User& user, const DownloadTask& task) const;
 
@@ -261,6 +265,7 @@ private:
     CAuthManager*                m_auth = nullptr;
     CStorageManager*             m_storage = nullptr;
     CShareManager*               m_shares = nullptr;
+    CMountManager*               m_mounts = nullptr;
     CMediaLibrary*               m_media = nullptr;
     CDatabase                    m_db;
     std::unique_ptr<CDownloadStore> m_store;

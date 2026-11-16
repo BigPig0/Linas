@@ -22,6 +22,7 @@
 #include "log.h"
 #include "media_library.h"
 #include "module_registry.h"
+#include "mount_manager.h"
 #include "notify.h"
 #include "scheduler.h"
 #include "share_manager.h"
@@ -343,6 +344,7 @@ bool CDownloadManager::Init(CApplication& app) {
     m_auth = dynamic_cast<CAuthManager*>(app.FindModule("auth"));
     m_storage = dynamic_cast<CStorageManager*>(app.FindModule("storage"));
     m_shares = dynamic_cast<CShareManager*>(app.FindModule("share"));
+    m_mounts = dynamic_cast<CMountManager*>(app.FindModule("mount"));
     m_media = dynamic_cast<CMediaLibrary*>(app.FindModule("media"));
 
     LoadSettings();
@@ -454,12 +456,80 @@ std::vector<ShareRoot> CDownloadManager::CollectShareRoots(const User& user) con
     return out;
 }
 
+std::vector<MountRoot> CDownloadManager::CollectMountRoots(const User& user) const {
+    std::vector<MountRoot> out;
+    if(m_mounts == nullptr)
+        return out;
+    bool want = false;
+    for(const auto& key : m_settings.roots) {
+        if(StartsWithNoCase(key, "mount:")) {
+            want = true;
+            break;
+        }
+    }
+    if(!want)
+        return out;
+    const bool admin = (user.role == "admin");
+    for(const auto& mount : m_mounts->ListMounts()) {
+        if(!mount.enabled || mount.driver != "local")
+            continue;
+        if(!m_mounts->CanAccess(mount.id, user.name, user.role, admin, false))
+            continue;
+        std::string root;
+        std::string error;
+        if(!m_mounts->LocalRootPath(mount.id, root, error))
+            continue;
+        MountRoot item;
+        item.id = mount.id;
+        item.name = mount.name;
+        item.path = root;
+        item.writable = !mount.readOnly
+                        && m_mounts->CanAccess(mount.id, user.name, user.role, admin, true);
+        out.push_back(std::move(item));
+    }
+    return out;
+}
+
 std::vector<DownloadRoot> CDownloadManager::Roots(const User& user) const {
     if(!m_settings.enabled)
         return {};
     return BuildRoots(CConfig::Get("Files", "root", "./files"),
                       CConfig::GetBool("Files", "writable", true),
-                      user.name, m_settings.roots, CollectShareRoots(user));
+                      user.name, m_settings.roots, CollectShareRoots(user),
+                      CollectMountRoots(user));
+}
+
+bool CDownloadManager::CheckDestAccess(const DownloadTask& task, std::string& error) const {
+    error.clear();
+    if(!StartsWithNoCase(task.destRoot, "mount:"))
+        return true;                        // 网盘/共享沿用创建时的校验
+    if(m_mounts == nullptr) {
+        error = "本地文件夹模块未加载";
+        return false;
+    }
+    const std::string idText = Trim(task.destRoot.substr(6));
+    int id = 0;
+    try {
+        id = std::stoi(idText);
+    } catch(...) {
+        error = "目标位置非法";
+        return false;
+    }
+    User owner;
+    std::string role;
+    bool admin = false;
+    if(m_auth != nullptr && m_auth->GetUser(task.owner, owner)) {
+        role = owner.role;
+        admin = (role == "admin");
+    }
+    if(!m_mounts->CanAccess(id, task.owner, role, admin, true)) {
+        error = "本地文件夹权限已变更，无法写入";
+        return false;
+    }
+    std::string root;
+    if(!m_mounts->LocalRootPath(id, root, error))
+        return false;
+    return true;
 }
 
 bool CDownloadManager::ListTasks(const User& user, bool all, const std::string& status,
@@ -812,14 +882,28 @@ CBtEngine::TorrentParams CDownloadManager::BtParamsOf(const DownloadTask& task) 
 bool CDownloadManager::ResolveRootPath(const std::string& rootKey, fs::path& root,
                                        std::string& error) const {
     error.clear();
-    const std::string filesRoot = CConfig::Get("Files", "root", "./files");
     if(rootKey == "@private") {
         // 私人空间依赖任务所有者，由 EnsureDestDir 单独拼接
         error = "私人空间路径需要任务所有者";
         return false;
     }
-    if(rootKey == "@public") {
-        root = fs::path(filesRoot);
+    if(StartsWithNoCase(rootKey, "mount:")) {
+        if(m_mounts == nullptr) {
+            error = "本地文件夹模块未加载";
+            return false;
+        }
+        const std::string idText = Trim(rootKey.substr(6));
+        int id = 0;
+        try {
+            id = std::stoi(idText);
+        } catch(...) {
+            error = "目标位置非法";
+            return false;
+        }
+        std::string localRoot;
+        if(!m_mounts->LocalRootPath(id, localRoot, error))
+            return false;
+        root = fs::path(localRoot);
         return true;
     }
     if(StartsWithNoCase(rootKey, "share:")) {
@@ -878,6 +962,8 @@ bool CDownloadManager::EnsureDestDir(const DownloadTask& task, fs::path& dir,
 void CDownloadManager::IndexImported(const DownloadTask& task, const fs::path& final) {
     if(m_app == nullptr)
         return;
+    if(StartsWithNoCase(task.destRoot, "mount:"))
+        return;                             // 本地文件夹不进入网盘索引（无版本/回收站）
     auto* fsService = dynamic_cast<CFileService*>(m_app->FindModule("fs"));
     if(fsService == nullptr) {
         LINAS_WARN("下载落位索引跳过：未加载 fs 模块");
@@ -1471,6 +1557,10 @@ void CDownloadManager::FinalizeTask(const DownloadTask& task) {
 
     fs::path dir;
     std::string error;
+    if(!CheckDestAccess(task, error)) {
+        FailTask(id, error, true);
+        return;
+    }
     if(!EnsureDestDir(task, dir, error)) {
         FailTask(id, error, true);
         return;

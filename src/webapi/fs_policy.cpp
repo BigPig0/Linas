@@ -45,9 +45,7 @@ bool CWebFsPolicy::ResolveRoot(const std::string& rootKey, const std::string& ow
     error.clear();
     absPath.clear();
 
-    if(rootKey == "@public") {
-        absPath = FilesRoot();
-    } else if(rootKey == "@private") {
+    if(rootKey == "@private") {
         if(owner.empty()) {
             error = "私人空间缺少用户名";
             return false;
@@ -73,9 +71,6 @@ bool CWebFsPolicy::ResolveRoot(const std::string& rootKey, const std::string& ow
 bool CWebFsPolicy::CanRead(const std::string& rootKey, const std::string& owner,
                            const std::string& relPath) {
     (void)relPath;
-    if(rootKey == "@public")
-        return true;
-
     const User* user = CurrentUser();
     if(user == nullptr)
         return false;
@@ -95,9 +90,6 @@ bool CWebFsPolicy::CanRead(const std::string& rootKey, const std::string& owner,
 bool CWebFsPolicy::CanWrite(const std::string& rootKey, const std::string& owner,
                             const std::string& relPath) {
     (void)relPath;
-    if(rootKey == "@public")
-        return CConfig::GetBool("Files", "writable", true);
-
     const User* user = CurrentUser();
     if(user == nullptr)
         return false;

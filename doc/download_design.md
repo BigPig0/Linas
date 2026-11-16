@@ -3,8 +3,8 @@
 > 版本：1.0 ｜ 状态：已实现（D1–D4，HTTP 直链 + BT/libtorrent） ｜ 依赖：libtorrent-rasterbar 2.x（BSD-3-Clause）
 >
 > 本文定义 Linas「文件」页的**离线下载**能力：用户把磁力链接、`.torrent` 或
-> HTTP(S) 直链交给后台任务，下载完成后落到**私人空间**、**公共空间**或管理员
-> 白名单中的**共享目录**。引擎内嵌 libtorrent 单全局 session，**不依赖
+> HTTP(S) 直链交给后台任务，下载完成后落到**本人网盘**、**可写的本地文件夹**
+> 或管理员白名单中的**共享目录**。引擎内嵌 libtorrent 单全局 session，**不依赖
 > Transmission 进程，也不复用其代码**（Transmission 核心为 C++ / GPLv2，
 > 与 Linas 的木兰宽松许可证不兼容，且不是为嵌入设计的稳定库）。
 
@@ -15,7 +15,8 @@
 ### 1.1 目标
 
 1. 文件页当前目录即可发起下载，任务在后台跑，关掉页面不影响。
-2. 目标位置由**管理员白名单**约束：`@private`（私人空间）、`@public`（公共空间）、
+2. 目标位置由**管理员白名单**约束：`@private`（本人网盘）、`mount:<id>`（本地
+   文件夹，`mount:*` = 当前用户可写的全部本地文件夹）、
    `share:<名称>`（`[Share.<名称>]` 中定义的共享，且当前用户有写权限）。
 3. 任务可暂停 / 继续 / 取消 / 删除（可选删数据），服务重启后能恢复。
 4. 进度、速度、ETA、分享率通过现有 WebSocket 推送到文件页。
@@ -79,7 +80,7 @@ add_library(linas_download STATIC
     http_engine.cpp)
 
 target_include_directories(linas_download PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(linas_download PUBLIC linas_core linas_auth linas_storage linas_share)
+target_link_libraries(linas_download PUBLIC linas_core linas_auth linas_storage linas_share linas_mount)
 
 # BT 可选：找不到 libtorrent 时自动关闭，其余模块不受影响
 option(LINAS_WITH_BT "Enable BitTorrent downloads (libtorrent)" ON)
@@ -109,7 +110,7 @@ src/download/
   download_manager.{h,cpp}   IModule：任务表、调度、配额预检、事件发布、重启恢复
   download_store.{h,cpp}     download_tasks / download_files 的读写（经 CDatabase）
   download_task.h            任务模型、状态枚举、状态机合法性
-  destination.{h,cpp}        目标根解析（@private / @public / share:<name>）+ ACL + 路径安全
+  destination.{h,cpp}        目标根解析（@private / mount:<id> / share:<name>）+ ACL + 路径安全
   bt_engine.{h,cpp}          libtorrent 全局 session（独立线程 + 命令队列 + 状态快照）
   http_engine.{h,cpp}        HTTP(S) 直链下载（uvnetplus 客户端，Range 续传）
 src/webapi/api_server_download.cpp   REST 路由
@@ -155,10 +156,11 @@ libtorrent 线程
 enable=true
 
 ; 目标位置白名单（逗号分隔，管理员配置，前端下拉只显示这些）
-;   @private        = 当前用户的私人空间 <网盘根>/.users/<用户名>
-;   @public         = 公共空间 <网盘根>（[Files] root）
+;   @private        = 本人网盘 <网盘根>/.users/<用户名>
+;   mount:<id>      = 指定本地文件夹（storage_mounts，driver=local，需可写）
+;   mount:*         = 当前用户可写的全部本地文件夹
 ;   share:<名称>    = [Share.<名称>] 定义的共享（仍需该用户有写权限）
-roots=@private,@public
+roots=@private,mount:*
 
 ; 全局并发（0 = 不限）
 maxActive=3
@@ -229,7 +231,7 @@ CREATE TABLE IF NOT EXISTS download_tasks (
   source           VARCHAR(4096),     -- magnet 链接或 HTTP URL（种子文件另存）
   info_hash        VARCHAR(64),       -- BT v1 hex；HTTP 为空
   name             VARCHAR(512),      -- 展示名 / 最终目录名
-  dest_root        VARCHAR(128),      -- @private / @public / share:名称
+  dest_root        VARCHAR(128),      -- @private / mount:<id> / share:名称
   dest_path        VARCHAR(2048),     -- 目标根内的相对目录（'' = 根）
   staging_path     VARCHAR(2048),     -- <目标根>/.linas-downloads/<id>
   torrent_path     VARCHAR(2048),     -- 上传的 .torrent 落盘位置（BT）
@@ -299,7 +301,7 @@ CREATE TABLE IF NOT EXISTS download_files (
 
 ```cpp
 struct DestinationRoot {
-    std::string key;      // @private / @public / share:名称
+    std::string key;      // @private / mount:<id> / share:名称
     std::string label;    // 前端展示名
     std::string path;     // 绝对文件系统路径
     bool        writable; // 当前用户是否可写
@@ -315,8 +317,12 @@ bool ResolveRoot(const User& user, const std::string& key,
 | key | 路径 | 可写条件 |
 |---|---|---|
 | `@private` | `<Files root>/.users/<用户名>` | 用户名合法且 `[Files] writable=true` |
-| `@public` | `<Files root>` | `[Files] writable=true` |
+| `mount:<id>` | 本地文件夹真实目录（`LocalRootPath`） | 非只读且用户有 `mount_acls` 写授权（落位前复核，权限变更 → 任务失败） |
 | `share:<名称>` | `[Share.<名称>] path` | `writable=true` 且用户在该共享的 `writeUsers/writeGroups`（管理员放行） |
+
+- 白名单 `mount:*` 展开为当前用户可写的全部本地文件夹；只读文件夹不进入下拉。
+- 本地文件夹目标不写入网盘索引（无版本/回收站，由操作系统管理）；
+  媒体文件落在媒体根下时仍会立即入库。
 
 ### 6.2 相对目录
 
@@ -388,7 +394,7 @@ bool ResolveRoot(const User& user, const std::string& key,
 | 移动前 | 再查一次剩余空间 | 任务 `failed`，暂存保留 |
 
 - 运行中：每 60 秒检查一次，超配额则 `paused` + `error="配额不足"`。
-- 公共空间与共享目录不受用户配额约束（但要检查磁盘余量）。
+- 本地文件夹与共享目录不受用户配额约束（但要检查磁盘余量）。
 - 私人空间计入用户配额（与现有 `UserUsage` 口径一致：私人空间 + 私有相册）。
 
 ---
@@ -649,7 +655,7 @@ P1 完成后，把 `FinalizeTask` / `FinalizeBtTask` 落位后的索引动作接
 
 | 用例 | 覆盖 |
 |---|---|
-| `Download_Destination_Roots` | `@private` / `@public` / `share:x` 解析，权限不足被拒 |
+| `Download_Roots_Build` | `@private` / `mount:*` / `mount:<id>` / `share:x` 解析，只读与未知项被跳过 |
 | `Download_Destination_Escape` | `..`、绝对路径、软链逃逸、`.linas-downloads` 作为目标全部拒绝 |
 | `Download_Name_Sanitize` | 非法字符、超长、空名回退、重名后缀 |
 | `Download_State_Machine` | 合法/非法状态迁移 |
@@ -662,7 +668,7 @@ P1 完成后，把 `FinalizeTask` / `FinalizeBtTask` 落位后的索引动作接
 | 用例 | 步骤 |
 |---|---|
 | `download_http_private` | 本地 HTTP 服务提供 10MB 文件 → 下载到 `@private` → 文件出现、大小一致、暂存目录已清理 |
-| `download_http_public` | 同上，目标 `@public` |
+| `download_http_private` | 同上，目标 `@private`（落点 `<网盘根>/.users/admin/`） |
 | `download_http_share` | 目标 `share:<可写共享>`；只读共享返回 403 |
 | `download_http_range_resume` | 中断后继续，最终大小与 SHA-256 一致 |
 | `download_pause_cancel` | 暂停 → 继续 → 取消；取消后暂存清理、状态 `cancelled` |
@@ -705,7 +711,7 @@ BT 用例在 CI 默认**跳过**（无外网/不稳定），用本地做种器
 ## 15. 验收标准
 
 1. 磁力、`.torrent`、HTTP 直链三种来源都能创建任务。
-2. `@private`、`@public`、`share:<名称>` 三种目标都能落盘；只读或无权限返回 403。
+2. `@private`、`mount:<id>`、`share:<名称>` 目标都能落盘；只读或无权限返回 403；落位前本地文件夹权限被收回 → 任务失败并提示。
 3. 暂停/继续/取消/删除/删除数据行为正确；重启后活动任务自动恢复并完成。
 4. 进度、速度、ETA、分享率、错误信息准确，WebSocket 更新不导致前端卡顿。
 5. 普通用户只能看到并操作自己的任务；管理员可看全部并改全局设置。

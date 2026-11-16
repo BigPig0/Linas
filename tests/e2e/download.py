@@ -3,7 +3,7 @@
 
 流程：
   1. 本进程内起一个支持 Range 的假 HTTP 文件服务器（慢速端点用于暂停/续传）；
-  2. 用临时配置启动 linas-web（[Download] enable=true，roots=@private,@public）；
+  2. 用临时配置启动 linas-web（[Download] enable=true，roots=@private）；
   3. 管理员登录 → 查询目标位置 → 新建直链任务；
   4. 断言：完成落点、内容校验、私有空间落点、暂停/继续（Range 续传）、
      取消清理、删除数据、BT 未启用时返回 503。
@@ -79,9 +79,10 @@ def patch_web_listen(conf, port):
 
 
 def patch_section_setting(conf, section, key, value):
-    start = conf.find("[" + section + "]")
-    if start < 0:
+    match = re.search(r"(?m)^\s*\[" + re.escape(section) + r"\]\s*$", conf)
+    if match is None:
         raise RuntimeError("配置缺少 [%s] 段" % section)
+    start = match.start()
     end = conf.find("\n[", start + 1)
     if end < 0:
         end = len(conf)
@@ -317,7 +318,7 @@ def main():
     # 不启动 rdesk（信令/中继端口固定，可能与宿主机上已运行的实例冲突）
     conf = patch_section_setting(conf, "Core", "modules", "storage,fs,auth,media,video,backup,share,mount,download,webapi")
     conf = patch_section_setting(conf, "Download", "enable", "true")
-    conf = patch_section_setting(conf, "Download", "roots", "@private,@public")
+    conf = patch_section_setting(conf, "Download", "roots", "@private")
     conf = patch_section_setting(conf, "Download", "maxActive", "2")
     conf = patch_section_setting(conf, "Download", "maxActivePerUser", "2")
     bt_port = free_port()
@@ -325,12 +326,19 @@ def main():
     conf = patch_section_setting(conf, "Download", "listenPortMax", str(bt_port))
     conf = patch_section_setting(conf, "Download", "dataDir",
                                  os.path.join(work, "downloads"))
-    # 媒体根指向文件根（@public）：下载完成的媒体文件应被立即索引
+    # 媒体根指向用户网盘：下载完成的媒体文件应被立即索引
     # （[Download] autoIndexMedia，见 doc/download_design.md）
-    conf = patch_section_setting(conf, "Media", "scanDir", files_root)
+    conf = patch_section_setting(conf, "Media", "scanDir",
+                             os.path.join(files_root, ".users", "admin"))
     conf = patch_section_setting(conf, "Notify", "webhook", webhook_url)
     conf = patch_section_setting(conf, "Notify", "silenceSec", "0")
     conf = patch_web_listen(conf, web_port)
+    # rdesk 端口固定，与本机已运行的服务冲突时模块初始化会直接退出；
+    # 测试统一改用临时端口。
+    conf = patch_section_setting(conf, "RDesk", "port", str(free_port()))
+    conf = patch_section_setting(conf, "RDesk", "relayPort", str(free_port()))
+    conf = patch_section_setting(conf, "RDesk", "apiPort", "0")
+
     if args.www:
         conf = conf.replace("staticDir=./www", "staticDir=" + os.path.abspath(args.www))
     os.makedirs(os.path.join(work, "photos"), exist_ok=True)
@@ -418,13 +426,13 @@ def main():
         code, body = api_http("GET", base + "/api/downloads/roots", token=token)
         roots = json.loads(body).get("roots", []) if code == 200 else []
         keys = [item.get("key") for item in roots]
-        check(code == 200 and "@private" in keys and "@public" in keys,
-              "目标位置白名单（@private/@public）")
+        check(code == 200 and "@private" in keys,
+              "目标位置白名单（@private）")
 
         # ---- 直链下载 → 完成落点 ----
         code, body = api_http("POST", base + "/api/downloads", token=token, data={
             "kind": "http", "source": source_base + "/file.bin",
-            "dest": {"root": "@public", "path": "incoming"},
+            "dest": {"root": "@private", "path": "incoming"},
         })
         check(code == 201, "创建 HTTP 直链任务")
         task_id = json.loads(body)["id"]
@@ -435,7 +443,7 @@ def main():
         if os.path.exists(final_path):
             digest = hashlib.sha256(open(final_path, "rb").read()).hexdigest()
             check(digest == PAYLOAD_SHA, "下载内容校验一致")
-        check((task or {}).get("destRoot") == "@public"
+        check((task or {}).get("destRoot") == "@private"
               and (task or {}).get("destPath") == "incoming", "目标位置记录正确")
 
         code, body = api_http("GET", base + "/api/files?share=@files&path=incoming",
@@ -447,7 +455,7 @@ def main():
             import sqlite3
             db = sqlite3.connect(os.path.join(work, "linas.db"))
             rows = db.execute(
-                "SELECT rel_path FROM fs_entries WHERE root='@public' AND owner='' "
+                "SELECT rel_path FROM fs_entries WHERE root='@private' AND owner='admin' "
                 "AND rel_path='incoming/file.bin' AND deleted=0").fetchall()
             db.close()
             check(bool(rows), "下载结果已写入文件索引")
@@ -465,7 +473,7 @@ def main():
         # ---- 302 重定向 ----
         code, body = api_http("POST", base + "/api/downloads", token=token, data={
             "kind": "http", "source": source_base + "/redirect",
-            "dest": {"root": "@public", "path": "redirect"},
+            "dest": {"root": "@private", "path": "redirect"},
         })
         check(code == 201, "创建重定向任务")
         redirect_id = json.loads(body)["id"] if code == 201 else 0
@@ -482,7 +490,7 @@ def main():
         started = time.time()
         code, body = api_http("POST", base + "/api/downloads", token=token, data={
             "kind": "http", "source": source_base + "/file.bin",
-            "dest": {"root": "@public", "path": "limited"},
+            "dest": {"root": "@private", "path": "limited"},
             "options": {"downloadLimit": 256 * 1024},
         })
         check(code == 201, "创建限速任务")
@@ -497,7 +505,7 @@ def main():
             check(digest == PAYLOAD_SHA, "限速任务内容一致")
         code, _ = api_http("POST", base + "/api/downloads", token=token, data={
             "kind": "http", "source": source_base + "/file.bin",
-            "dest": {"root": "@public", "path": "limited"},
+            "dest": {"root": "@private", "path": "limited"},
             "options": {"seedRatioLimit": -1},
         })
         check(code == 400, "负做种上限被拒绝")
@@ -505,7 +513,7 @@ def main():
         # ---- 单任务限速 API：回显 + 运行时调整 ----
         code, body = api_http("POST", base + "/api/downloads", token=token, data={
             "kind": "http", "source": source_base + "/slow.bin",
-            "dest": {"root": "@public", "path": "limits"},
+            "dest": {"root": "@private", "path": "limits"},
             "options": {"downloadLimit": 128 * 1024, "uploadLimit": 32 * 1024},
         })
         check(code == 201, "创建限速调整任务")
@@ -528,7 +536,7 @@ def main():
         # ---- 失败重试（/flaky 首次 500，重试后成功） ----
         code, body = api_http("POST", base + "/api/downloads", token=token, data={
             "kind": "http", "source": source_base + "/flaky",
-            "dest": {"root": "@public", "path": "retry"},
+            "dest": {"root": "@private", "path": "retry"},
         })
         check(code == 201, "创建可重试任务")
         retry_id = json.loads(body)["id"] if code == 201 else 0
@@ -580,7 +588,7 @@ def main():
         # ---- 暂停 / 继续（Range 续传） ----
         code, body = api_http("POST", base + "/api/downloads", token=token, data={
             "kind": "http", "source": source_base + "/slow.bin",
-            "dest": {"root": "@public", "path": "resume"},
+            "dest": {"root": "@private", "path": "resume"},
         })
         check(code == 201, "创建慢速任务（用于暂停）")
         slow_id = json.loads(body)["id"]
@@ -613,7 +621,7 @@ def main():
         # ---- 重启恢复：慢速任务下载中重启 linas-web，靠 .part + Range 续传 ----
         code, body = api_http("POST", base + "/api/downloads", token=token, data={
             "kind": "http", "source": source_base + "/slow.bin",
-            "dest": {"root": "@public", "path": "restart"},
+            "dest": {"root": "@private", "path": "restart"},
         })
         check(code == 201, "创建重启恢复任务")
         restart_id = json.loads(body)["id"]
@@ -643,7 +651,7 @@ def main():
         # ---- 取消（清理暂存） ----
         code, body = api_http("POST", base + "/api/downloads", token=token, data={
             "kind": "http", "source": source_base + "/slow.bin",
-            "dest": {"root": "@public", "path": "cancel"},
+            "dest": {"root": "@private", "path": "cancel"},
         })
         cancel_id = json.loads(body)["id"]
         check(wait_bytes(cancel_id, 64 * 1024) is not None, "取消前的任务已开始")
@@ -667,7 +675,7 @@ def main():
         # ---- 未完成/非法请求 ----
         code, _ = api_http("POST", base + "/api/downloads", token=token, data={
             "kind": "http", "source": "ftp://example.com/a.bin",
-            "dest": {"root": "@public", "path": ""},
+            "dest": {"root": "@private", "path": ""},
         })
         check(code == 400, "非 http(s) 直链被拒绝（400）")
         code, _ = api_http("POST", base + "/api/downloads", token=token, data={
@@ -677,7 +685,7 @@ def main():
         check(code == 403, "白名单外目标位置被拒绝（403）")
         code, _ = api_http("POST", base + "/api/downloads", token=token, data={
             "kind": "bt", "source": "magnet:?xt=urn:btih:0123456789abcdef",
-            "dest": {"root": "@public", "path": ""},
+            "dest": {"root": "@private", "path": ""},
         })
         check(code == 400, "非法磁力链接被拒绝（400）")
 
@@ -691,7 +699,7 @@ def main():
                  + "&dn=linas-e2e-magnet"
         code, body = api_http("POST", base + "/api/downloads", token=token, data={
             "kind": "bt", "source": magnet,
-            "dest": {"root": "@public", "path": "bt"},
+            "dest": {"root": "@private", "path": "bt"},
         })
         check(code == 201, "创建磁力任务")
         magnet_id = json.loads(body)["id"] if code == 201 else 0
@@ -714,7 +722,7 @@ def main():
         code, body = api_http("POST", base + "/api/downloads", token=token, data={
             "kind": "bt", "source": "",
             "torrent": base64.b64encode(torrent_data).decode(),
-            "dest": {"root": "@public", "path": "bt-torrent"},
+            "dest": {"root": "@private", "path": "bt-torrent"},
         })
         check(code == 201, "创建种子文件任务")
         seed_id = json.loads(body)["id"] if code == 201 else 0
@@ -738,7 +746,7 @@ def main():
             code, _ = api_http("POST", base + "/api/downloads", token=token, data={
                 "kind": "bt", "source": "",
                 "torrent": base64.b64encode(torrent_data).decode(),
-                "dest": {"root": "@public", "path": "bt-torrent-dup"},
+                "dest": {"root": "@private", "path": "bt-torrent-dup"},
             })
             check(code == 409, "重复种子任务被拒绝（409）")
             code, _ = api_http("POST",
@@ -779,7 +787,7 @@ def main():
             code, body = api_http("POST", base + "/api/downloads", token=token, data={
                 "kind": "bt",
                 "torrent": base64.b64encode(bt_torrent).decode(),
-                "dest": {"root": "@public", "path": "bt-download"},
+                "dest": {"root": "@private", "path": "bt-download"},
             })
             check(code == 201, "创建做种下载任务")
             bt_id = json.loads(body)["id"] if code == 201 else 0
@@ -831,7 +839,7 @@ def main():
         # ---- 404 直链 → failed（不影响服务） ----
         code, body = api_http("POST", base + "/api/downloads", token=token, data={
             "kind": "http", "source": source_base + "/missing",
-            "dest": {"root": "@public", "path": "errors"},
+            "dest": {"root": "@private", "path": "errors"},
         })
         missing_id = json.loads(body)["id"]
         task = wait_task(missing_id, {"failed", "done"})
@@ -848,7 +856,7 @@ def main():
             "kind": "http", "source": source_base + "/ua.bin",
             "userAgent": "LinasTest/1.0",
             "referer": "http://ref.example/page",
-            "dest": {"root": "@public", "path": "headers"},
+            "dest": {"root": "@private", "path": "headers"},
         })
         ua_id = json.loads(body).get("id", 0) if code == 201 else 0
         check(code == 201 and ua_id > 0, "创建带 UA/Referer 的任务")
@@ -861,7 +869,7 @@ def main():
 
         code, body = api_http("POST", base + "/api/downloads", token=token, data={
             "kind": "http", "source": source_base + "/ua.bin",
-            "dest": {"root": "@public", "path": "headers"},
+            "dest": {"root": "@private", "path": "headers"},
         })
         plain_id = json.loads(body).get("id", 0) if code == 201 else 0
         task = wait_task(plain_id, {"done", "failed"}) if plain_id else None
@@ -873,7 +881,7 @@ def main():
         code, _ = api_http("POST", base + "/api/downloads", token=token, data={
             "kind": "http", "source": source_base + "/file.bin",
             "userAgent": "Linas\r\nX-Evil: 1",
-            "dest": {"root": "@public", "path": "headers"},
+            "dest": {"root": "@private", "path": "headers"},
         })
         check(code == 400, "UA 含换行被拒绝（头注入防护）")
 
@@ -881,7 +889,7 @@ def main():
         code, body = api_http("POST", base + "/api/downloads", token=token, data={
             "kind": "http", "source": source_base + "/file.bin",
             "sha256": PAYLOAD_SHA,
-            "dest": {"root": "@public", "path": "digest"},
+            "dest": {"root": "@private", "path": "digest"},
         })
         ok_id = json.loads(body).get("id", 0) if code == 201 else 0
         task = wait_task(ok_id, {"done", "failed"}) if ok_id else None
@@ -894,7 +902,7 @@ def main():
         code, body = api_http("POST", base + "/api/downloads", token=token, data={
             "kind": "http", "source": source_base + "/file.bin",
             "sha256": "0" * 64,
-            "dest": {"root": "@public", "path": "digest"},
+            "dest": {"root": "@private", "path": "digest"},
         })
         bad_id = json.loads(body).get("id", 0) if code == 201 else 0
         task = wait_task(bad_id, {"done", "failed"}) if bad_id else None
@@ -909,14 +917,14 @@ def main():
         code, _ = api_http("POST", base + "/api/downloads", token=token, data={
             "kind": "http", "source": source_base + "/file.bin",
             "sha256": "not-a-digest",
-            "dest": {"root": "@public", "path": "digest"},
+            "dest": {"root": "@private", "path": "digest"},
         })
         check(code == 400, "非法 sha256 参数被拒绝")
 
         # ---- 媒体自动入库：下载完成的图片直接出现在相册索引 ----
         code, body = api_http("POST", base + "/api/downloads", token=token, data={
             "kind": "http", "source": source_base + "/pic.png",
-            "dest": {"root": "@public", "path": "photos"},
+            "dest": {"root": "@private", "path": "photos"},
         })
         media_id = json.loads(body).get("id", 0) if code == 201 else 0
         check(code == 201 and media_id > 0, "创建媒体下载任务")
@@ -933,7 +941,7 @@ def main():
             code, body = api_http("POST", base + "/api/downloads", token=token, data={
                 "kind": "http", "source": source_base + "/slow.bin",
                 "paused": True,
-                "dest": {"root": "@public", "path": "list-%d" % idx},
+                "dest": {"root": "@private", "path": "list-%d" % idx},
             })
             check(code == 201, "创建列表测试任务 %d" % idx)
             if code == 201:
@@ -1012,7 +1020,7 @@ def main():
         code, _ = api_http("DELETE", base + "/api/downloads/%d" % missing_id,
                            token=token)
         check(code == 200, "删除失败任务")
-        check(not os.path.exists(os.path.join(files_root, ".linas-downloads")),
+        check(not os.path.exists(os.path.join(files_root, ".users", "admin", ".linas-downloads")),
               "空暂存根目录已回收")
 
         return 0 if not failures else 1

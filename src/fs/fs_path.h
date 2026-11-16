@@ -11,7 +11,7 @@ namespace linas {
  * 文件根与路径工具（CFsPath）。
  *
  * 约定（与 `doc/cloud_drive_design.md` 一致）：
- *   * 根键：`@private`（当前用户私人空间）、`@public`（公共空间）、`share:<名称>`；
+ *   * 根键：`@private`（当前用户网盘）、`share:<名称>`（协议共享）；
  *   * 根内路径一律用**相对路径**：正斜杠分隔、无前导 `/`、无 `.`/`..` 分量；
  *   * 内部目录（`.linas-*`）与 `.users` 不出现在文件页/搜索/协议列表，也不允许经
  *     普通文件接口读写；
@@ -28,7 +28,7 @@ public:
     /**
      * 解析根键。
      * @param text    输入（可带前后空白）
-     * @param rootKey 输出规范化根键（@private/@public/share:<名称>）
+     * @param rootKey 输出规范化根键（@private/share:<名称>）
      * @param owner   @private 为输入中的用户名（原值），其它根为空
      */
     static bool ParseRoot(const std::string& text, std::string& rootKey,

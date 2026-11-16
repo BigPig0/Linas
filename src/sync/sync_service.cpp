@@ -367,12 +367,6 @@ bool CSyncService::CreateFolder(const std::string& user, const std::string& name
     // ACL：@private 仅本人；共享按方向要求读/写权限
     if(rootKey == "@private") {
         // 本人根，无需额外校验
-    } else if(rootKey == "@public") {
-        if(direction != "down"
-           && !CConfig::GetBool("Files", "writable", true)) {
-            error = "公共空间只读";
-            return false;
-        }
     } else if(rootKey.rfind("share:", 0) == 0) {
         const std::string shareName = rootKey.substr(6);
         bool found = false;

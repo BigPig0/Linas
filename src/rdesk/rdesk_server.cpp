@@ -126,31 +126,39 @@ bool CRdeskServer::Init(CApplication& app) {
     LINAS_INFO("[rdesk] port=%u relayPort=%u keyFile=%s relayServer=%s",
                m_port, m_relayPort, m_keyFile.c_str(), m_relayServer.c_str());
 
-    // ---- 端口占用自检（防误绑被其他进程占用的端口） ----
+    // ---- 端口占用自检（防误绑被其他进程占用的端口）----
+    // 端口冲突时降级为禁用（远程桌面是可选能力，不应拖垮整个进程）。
     std::string err;
     if (!PortTcpFree(m_port, err) || !PortUdpFree(m_port, err)) {
-        LINAS_ERROR("[rdesk] 信令端口 %u 被占用: %s", m_port, err.c_str());
-        return false;
+        LINAS_WARN("[rdesk] 信令端口 %u 被占用，远程桌面已禁用: %s", m_port, err.c_str());
+        m_enabled = false;
+        return true;
     }
     if (!PortTcpFree(m_relayPort, err)) {
-        LINAS_ERROR("[rdesk] 中继端口 %u 被占用: %s", m_relayPort, err.c_str());
-        return false;
+        LINAS_WARN("[rdesk] 中继端口 %u 被占用，远程桌面已禁用: %s", m_relayPort, err.c_str());
+        m_enabled = false;
+        return true;
     }
     const uint16_t wsPort = static_cast<uint16_t>(m_port + 2);          // 21118
     const uint16_t wsRelayPort = static_cast<uint16_t>(m_relayPort + 2); // 21119
     if (!PortTcpFree(wsPort, err)) {
-        LINAS_ERROR("[rdesk] WS 信令端口 %u 被占用: %s", wsPort, err.c_str());
-        return false;
+        LINAS_WARN("[rdesk] WS 信令端口 %u 被占用，远程桌面已禁用: %s", wsPort, err.c_str());
+        m_enabled = false;
+        return true;
     }
     if (!PortTcpFree(wsRelayPort, err)) {
-        LINAS_ERROR("[rdesk] WS 中继端口 %u 被占用: %s", wsRelayPort, err.c_str());
-        return false;
+        LINAS_WARN("[rdesk] WS 中继端口 %u 被占用，远程桌面已禁用: %s", wsRelayPort, err.c_str());
+        m_enabled = false;
+        return true;
     }
 
     // ---- 密钥 ----
     if (!CKeyStore::Load(m_keyFile, m_key, err)) {
-        LINAS_ERROR("[rdesk] 密钥加载失败: %s", err.c_str());
-        return false;
+        // 远程桌面是可选能力：密钥不可用（如 mbedtls 构建不支持 Ed25519 生成）
+        // 时降级为禁用，不再拖垮整个进程。
+        LINAS_WARN("[rdesk] 密钥不可用，远程桌面已禁用: %s", err.c_str());
+        m_enabled = false;
+        return true;
     }
     LINAS_INFO("[rdesk] 服务器公钥(Key): %s", m_key.pubKeyBase64.c_str());
 
@@ -274,6 +282,8 @@ void CRdeskServer::SyncSessions() {
 }
 
 void CRdeskServer::Start() {
+    if (!m_enabled)
+        return;                          // 密钥不可用：模块保持禁用
     // ---- P1: UDP 信令监听（RegisterPeer / RegisterPk） ----
     m_udp = m_app->Net()->CreateUdpServer();
     if (!m_udp) {

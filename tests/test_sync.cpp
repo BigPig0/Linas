@@ -66,6 +66,8 @@ public:
         for(const char* suffix : {"", "-wal", "-shm"})
             fs::remove(root + ".db" + suffix, ec);
 
+        fs::create_directories(root + "/.users/admin", ec);
+
         const DbConfig db = SqliteConfig(root + ".db");
 
         FsConfig fsConfig;
@@ -75,7 +77,7 @@ public:
         fsOk = fs.Open(db, error);
 
         SyncConfig syncConfig;
-        syncConfig.roots = {"@private", "@public"};
+        syncConfig.roots = {"@private"};
         sync.SetConfig(syncConfig);
         syncOk = sync.Open(db, error);
     }
@@ -175,7 +177,7 @@ TEST_CASE(Sync_Folder_Validation) {
     SyncConfig config = env.sync.Config();
     config.maxFoldersPerUser = 1;
     env.sync.SetConfig(config);
-    CHECK(!env.sync.CreateFolder("admin", "second", "@public", "", "down", "",
+    CHECK(!env.sync.CreateFolder("admin", "second", "@private", "", "down", "",
                                          folder, error));
 
     // 删除后游标与配对一起清掉
@@ -190,15 +192,15 @@ TEST_CASE(Sync_Changes_And_Manifest) {
     CHECK(env.syncOk);
 
     std::string error;
-    CHECK(env.fs.Mkdir("@public", "", "sub", nullptr, error));
-    CHECK(env.fs.WriteFile("@public", "", "a.txt", "aaa", "", nullptr, error));
-    CHECK(env.fs.WriteFile("@public", "", "sub/b.txt", "bbb", "", nullptr, error));
+    CHECK(env.fs.Mkdir("@private", "admin", "sub", nullptr, error));
+    CHECK(env.fs.WriteFile("@private", "admin", "a.txt", "aaa", "", nullptr, error));
+    CHECK(env.fs.WriteFile("@private", "admin", "sub/b.txt", "bbb", "", nullptr, error));
 
     std::string token;
     SyncDevice device;
     CHECK(env.sync.CreateDevice("admin", "laptop", "linux", token, device, error));
     SyncFolder folder;
-    CHECK(env.sync.CreateFolder("admin", "sub", "@public", "sub", "two-way",
+    CHECK(env.sync.CreateFolder("admin", "sub", "@private", "sub", "two-way",
                                         "[]", folder, error));
 
     // 清单：只含 sub 前缀，按路径升序
@@ -231,7 +233,7 @@ TEST_CASE(Sync_Changes_And_Manifest) {
     CHECK(!first.empty());
 
     // 增量：create（sub、sub/b.txt）+ 覆盖写 update
-    CHECK(env.fs.WriteFile("@public", "", "sub/b.txt", "bbb2", "", nullptr, error));
+    CHECK(env.fs.WriteFile("@private", "admin", "sub/b.txt", "bbb2", "", nullptr, error));
     std::vector<SyncChangeItem> changes;
     int64_t cursor = 0;
     bool reset = false;
@@ -258,7 +260,7 @@ TEST_CASE(Sync_Changes_And_Manifest) {
     CHECK_EQ(next, cursor);
 
     // 改名：old_rel_path 也命中前缀
-    CHECK(env.fs.Rename("@public", "", "sub/b.txt", "sub/c.txt", false, nullptr, error));
+    CHECK(env.fs.Rename("@private", "admin", "sub/b.txt", "sub/c.txt", false, nullptr, error));
     CHECK(env.sync.Changes(device, folder.id, cursor, 100, changes, cursor,
                                    hasMore, reset, error));
     bool sawRename = false;

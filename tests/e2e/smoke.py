@@ -54,9 +54,10 @@ def check(cond, what):
 
 def patch_section_setting(conf, section, key, value):
     """替换指定 section 的某个键；不存在则插到段首。"""
-    start = conf.find("[" + section + "]")
-    if start < 0:
-        raise RuntimeError("配置缺少 [" + section + "] 段")
+    match = re.search(r"(?m)^\s*\[" + re.escape(section) + r"\]\s*$", conf)
+    if match is None:
+        raise RuntimeError("配置缺少 [%s] 段" % section)
+    start = match.start()
     end = conf.find("\n[", start + 1)
     if end < 0:
         end = len(conf)
@@ -2216,6 +2217,12 @@ def main():
     # 自动刮削由专门用例显式开启；基线扫描不自动改标题/封面
     conf = conf.replace("autoScrape=true", "autoScrape=false", 1)
     conf = patch_web_listen(conf, web_port)
+    # rdesk 端口固定，与本机已运行的服务冲突时模块初始化会直接退出；
+    # 测试统一改用临时端口。
+    conf = patch_section_setting(conf, "RDesk", "port", str(free_port()))
+    conf = patch_section_setting(conf, "RDesk", "relayPort", str(free_port()))
+    conf = patch_section_setting(conf, "RDesk", "apiPort", "0")
+
     conf = patch_section_setting(conf, "Share", "webdavPort", str(dav_port))
     # 数据库后端：sqlite（默认）或 mysql/mariadb
     if args.db_backend == "mysql":
@@ -2242,9 +2249,6 @@ def main():
         conf = conf.replace("tmdbImageBase=https://image.tmdb.org/t/p",
                             "tmdbImageBase=http://127.0.0.1:%d/t/p" % mock.port, 1)
         conf = conf.replace("tmdbApiKey=", "tmdbApiKey=test-key", 1)
-
-    # 本地库（只读）：管理员登记的真实目录
-    conf = conf.replace("libraries=\n", "libraries=%s\n" % external, 1)
 
     # 测试共享：每个协议一个独立共享（同一目录允许以不同协议分别共享）；
     # restricted 只开 FTP —— WebDAV 端即使知道路径也必须拒绝。
@@ -2332,6 +2336,15 @@ def main():
                              {"username": "admin", "password": current_password})
         check(code == 200, "管理员登录")
         token = json.loads(body)["token"]
+
+        # ---- 本地文件夹：管理员登记本机已有目录（外部图库，只给指定用户读） ----
+        code, _, _ = http("POST", base + "/api/mounts", token=token,
+                          data={"name": "external-photos",
+                                "mountPath": "/local/external-photos",
+                                "driver": "local",
+                                "config": json.dumps({"root": external}),
+                                "enabled": 1})
+        check(code == 201, "管理员登记本地文件夹（external-photos）")
 
         # ---- 端点冒烟 ----
         endpoints = [
@@ -3195,7 +3208,8 @@ def main():
                           data=photo_bytes, token=token,
                           headers={"Content-Type": "application/octet-stream"})
         check(code == 201, "网盘上传到用户选择的目录")
-        check(os.path.exists(os.path.join(files_root, "nd-e2e", "photo.jpg")), "网盘落盘位置正确")
+        check(os.path.exists(os.path.join(files_root, ".users", "admin", "nd-e2e", "photo.jpg")),
+              "网盘落盘位置正确（<网盘根>/.users/<用户名>）")
         scan_names = [m["name"] for m in
                       json.loads(http("GET", base + "/api/media?limit=500", token=token)[1])]
         check("photo.jpg" not in scan_names or not any(
@@ -3227,7 +3241,8 @@ def main():
         code, body, _ = http("GET", base + "/api/files/roots", token=token)
         roots = json.loads(body) if code == 200 else []
         kinds = [r.get("kind") for r in roots]
-        check("private" in kinds and "netdisk" in kinds, "根列表含「私人空间」与「公共空间」")
+        check("private" in kinds and "netdisk" not in kinds,
+              "根列表只含「我的网盘」（无公共空间）")
         # 新建用户 dave，写自己的私人空间
         http("POST", base + "/api/users", token=token,
              data={"username": "dave2", "password": "Dave123456", "role": "user"})
@@ -3258,20 +3273,30 @@ def main():
                                              token=dave)[1]).get("entries", [])
             check(not any(e["name"] == ".users" for e in public_entries),
                   "公共空间列表不显示 .users")
-            # 本地库（只读）：登记后出现在位置列表，可浏览但不允许写入
-            lib_roots = [r for r in roots if r.get("kind") == "library"]
-            check(any(r.get("label") == "external-photos" for r in lib_roots),
-                  "本地库出现在文件页位置列表")
-            if lib_roots:
-                lib_key = urllib.parse.quote(lib_roots[0]["key"])
-                code, body, _ = http("GET", base + "/api/files?share=" + lib_key, token=dave)
+            # 本地文件夹：[Files] libraries 已迁移为只读本地文件夹（kind=mount）；
+            # 未授权用户不可见，授权后可浏览；写操作走 /api/mounts 且被拒
+            mount_roots = [r for r in roots if r.get("kind") == "mount"]
+            check(any(r.get("label") == "external-photos" for r in mount_roots),
+                  "旧本地库已迁移为本地文件夹并出现在位置列表")
+            if mount_roots:
+                lmount = next(r for r in mount_roots if r.get("label") == "external-photos")
+                check(http("GET", base + "/api/mounts/list?mount=%d" % lmount["mountId"],
+                           token=dave)[0] == 403, "未授权用户不可浏览本地文件夹")
+                code, _, _ = http("POST", base + "/api/mounts/acl", token=token,
+                                  data={"mount": lmount["mountId"],
+                                        "acls": [{"type": "user", "name": "dave2",
+                                                  "write": False}]})
+                check(code == 200, "管理员为用户授权本地文件夹（只读）")
+                code, body, _ = http("GET",
+                                     base + "/api/mounts/list?mount=%d" % lmount["mountId"],
+                                     token=dave)
                 check(code == 200 and any(e["name"] == "external.jpg"
                                           for e in json.loads(body).get("entries", [])),
-                      "本地库可浏览")
-                code, _, _ = http("PUT", base + "/api/files/upload?share=" + lib_key
-                                  + "&path=x.txt", data=b"x", token=dave,
-                                  headers={"Content-Type": "application/octet-stream"})
-                check(code == 403, "本地库只读（上传被拒）")
+                      "本地文件夹授权后可浏览")
+                code, _, _ = http("POST", base + "/api/mounts/mkdir", token=dave,
+                                  data={"mount": lmount["mountId"], "path": "x",
+                                        "name": "y"})
+                check(code == 403, "只读本地文件夹写操作被拒")
             # 去重会删除磁盘文件：仅管理员可操作
             check(http("POST", base + "/api/media/dedup/scan", token=dave, data={})[0] == 403,
                   "普通用户启动去重扫描 -> 403")
@@ -3458,11 +3483,12 @@ def main():
                                  data={"paths": [victim]})
             check(code == 200 and json.loads(body).get("removed") == 1, "删除网盘重复项")
             check(not os.path.exists(victim), "网盘重复项已移走")
-            check(os.path.exists(os.path.join(files_root, ".linas-trash")),
+            check(os.path.exists(os.path.join(files_root, ".users", "admin", ".linas-trash")),
                   "网盘删除进入所在根回收站（非硬删除）")
 
         # 回收站保留期：造一条很旧的条目，prune 后应被清掉
-        old_dir = os.path.join(files_root, ".linas-trash", "20200101-000000")
+        old_dir = os.path.join(files_root, ".users", "admin", ".linas-trash",
+                               "20200101-000000")
         os.makedirs(old_dir, exist_ok=True)
         with open(os.path.join(old_dir, "item"), "w") as fh:
             fh.write("old")
@@ -5221,7 +5247,7 @@ def main():
             check(bool(mta) and bool(mtb), "创建挂载 ACL 测试用户")
             if mta and mtb:
                 vis = json.loads(http("GET", base + "/api/mounts", token=mta)[1])
-                check(any(m["id"] == lmid for m in vis), "无 ACL 时普通用户可见挂载")
+                check(not any(m["id"] == lmid for m in vis), "无 ACL 时本地文件夹仅管理员可见")
                 check(http("POST", base + "/api/mounts/acl", token=token,
                            data={"mount": lmid,
                                  "acls": [{"type": "user", "name": "mnt_a",
@@ -5251,12 +5277,14 @@ def main():
                            data={"mount": lmid, "acls": []})[0] == 200,
                       "清空挂载 ACL")
                 vis_b2 = json.loads(http("GET", base + "/api/mounts", token=mtb)[1])
-                check(any(m["id"] == lmid for m in vis_b2), "清空 ACL 后恢复默认可见")
+                check(not any(m["id"] == lmid for m in vis_b2), "清空 ACL 后本地文件夹恢复仅管理员可见")
             http("DELETE", base + "/api/users?name=mnt_a", token=token)
             http("DELETE", base + "/api/users?name=mnt_b", token=token)
 
+        mount_dir3 = os.path.join(work, "mountlocal3")
+        os.makedirs(mount_dir3, exist_ok=True)
         ok_ro, ro_mount = create_mount("只读", "/readonly", "local",
-                                       {"root": mount_dir}, readonly=1)
+                                       {"root": mount_dir3}, readonly=1)
         check(ok_ro and ro_mount is not None, "新增只读挂载")
         if ro_mount:
             check(http("PUT", base + "/api/mounts/upload?mount=%d&path=no.txt"
@@ -5876,11 +5904,12 @@ def main():
         finally:
             s3_mock.stop()
 
-        # 清理挂载
+        # 清理挂载（external-photos 是本用例登记的本地文件夹，单独保留断言）
         for mid in mount_ids:
             http("DELETE", base + "/api/mounts?id=%d" % mid, token=token)
-        check(len(json.loads(http("GET", base + "/api/mounts", token=token)[1])) == 0,
-              "挂载已全部清理")
+        left = [m for m in json.loads(http("GET", base + "/api/mounts", token=token)[1])
+                if m.get("name") != "external-photos"]
+        check(len(left) == 0, "挂载已全部清理")
 
         # ---- HTTPS（管理面 TLS + 纯 HTTP 跳转端口）----
         if shutil.which("openssl"):
@@ -5907,6 +5936,11 @@ def main():
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if gen.returncode == 0:
                 tls_conf = patch_web_listen(conf, tls_port)
+                # 第二个实例：rdesk 端口不能与主实例冲突（模块初始化失败会退出进程）
+                tls_conf = patch_section_setting(tls_conf, "RDesk", "port",
+                                                 str(alloc_port()))
+                tls_conf = patch_section_setting(tls_conf, "RDesk", "relayPort",
+                                                 str(alloc_port()))
                 tls_conf = patch_web_setting(tls_conf, "tls", "true")
                 tls_conf = patch_web_setting(tls_conf, "tlsCert", crt)
                 tls_conf = patch_web_setting(tls_conf, "tlsKey", key)

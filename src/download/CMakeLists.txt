@@ -9,12 +9,14 @@ add_library(linas_download STATIC
 target_include_directories(linas_download PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
 # 目标位置解析复用 share 的路径安全工具；配额/用户信息走 auth + storage。
+# 本地文件夹（mount:<id>）通过 mount 模块取真实目录并复核权限。
 # 落位后通过 CFileService::IndexTree 写入文件索引（fs 未加载时自动跳过）。
 target_link_libraries(linas_download PUBLIC
     linas_core
     linas_auth
     linas_storage
     linas_share
+    linas_mount
     linas_fs
     linas_media)
 

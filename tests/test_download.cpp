@@ -114,48 +114,61 @@ TEST_CASE(Download_ActiveAndTerminal) {
 
 TEST_CASE(Download_RootWhitelist_Parse) {
     const auto list = ParseRootWhitelist(
-        " @private , @public,share:media,,  @Private , share:downloads ");
-    CHECK_EQ(list.size(), static_cast<size_t>(4));
+        " @private , mount:*, mount:2, share:media,,  @Private , share:downloads ");
+    CHECK_EQ(list.size(), static_cast<size_t>(5));
     CHECK_EQ(list[0], std::string("@private"));
-    CHECK_EQ(list[1], std::string("@public"));
-    CHECK_EQ(list[2], std::string("share:media"));
-    CHECK_EQ(list[3], std::string("share:downloads"));
+    CHECK_EQ(list[1], std::string("mount:*"));
+    CHECK_EQ(list[2], std::string("mount:2"));
+    CHECK_EQ(list[3], std::string("share:media"));
+    CHECK_EQ(list[4], std::string("share:downloads"));
     CHECK(ParseRootWhitelist("").empty());
 }
 
 TEST_CASE(Download_Roots_Build) {
     const std::vector<std::string> whitelist = {
-        "@private", "@public", "share:media", "share:missing", "bogus"};
+        "@private", "mount:*", "mount:2", "mount:99",
+        "share:media", "share:missing", "bogus"};
     const std::vector<ShareRoot> shares = {
         {"media", "/srv/media", true},
         {"other", "/srv/other", false}};
+    const std::vector<MountRoot> mounts = {
+        {1, "docs", "/srv/docs", true},
+        {2, "stash", "/srv/stash", false},
+        {3, "media2", "/srv/media2", true}};
 
-    auto roots = BuildRoots("/srv/files", true, "wll", whitelist, shares);
-    CHECK_EQ(roots.size(), static_cast<size_t>(3));
+    auto roots = BuildRoots("/srv/files", true, "wll", whitelist, shares, mounts);
+    CHECK_EQ(roots.size(), static_cast<size_t>(4));
     CHECK_EQ(roots[0].key, std::string("@private"));
     CHECK_EQ(roots[0].path, std::string("/srv/files/.users/wll"));
     CHECK(roots[0].writable);
-    CHECK_EQ(roots[1].key, std::string("@public"));
-    CHECK_EQ(roots[1].path, std::string("/srv/files"));
-    CHECK_EQ(roots[2].key, std::string("share:media"));
-    CHECK_EQ(roots[2].path, std::string("/srv/media"));
-    CHECK(roots[2].writable);
+    // mount:* 只列出可写文件夹（id=1/3），显式 mount:2 只读也跳过
+    CHECK_EQ(roots[1].key, std::string("mount:1"));
+    CHECK_EQ(roots[1].path, std::string("/srv/docs"));
+    CHECK_EQ(roots[2].key, std::string("mount:3"));
+    CHECK_EQ(roots[2].path, std::string("/srv/media2"));
+    CHECK_EQ(roots[3].key, std::string("share:media"));
+    CHECK_EQ(roots[3].path, std::string("/srv/media"));
+    CHECK(roots[3].writable);
 
-    // 非法用户名：私人空间不出现
-    roots = BuildRoots("/srv/files", true, "../etc", whitelist, shares);
-    CHECK_EQ(roots.size(), static_cast<size_t>(2));
-    CHECK_EQ(roots[0].key, std::string("@public"));
+    // 非法用户名：@private 不出现
+    roots = BuildRoots("/srv/files", true, "../etc", whitelist, shares, mounts);
+    CHECK_EQ(roots.size(), static_cast<size_t>(3));
+    CHECK_EQ(roots[0].key, std::string("mount:1"));
 
-    // 网盘只读：@private / @public 都不可写
-    roots = BuildRoots("/srv/files", false, "wll", whitelist, shares);
+    // 网盘只读：@private 仍列出但不可写
+    roots = BuildRoots("/srv/files", false, "wll", whitelist, shares, mounts);
     CHECK(!roots[0].writable);
-    CHECK(!roots[1].writable);
 
     // 共享只读仍列出（前端展示但不可选），由 CreateTask 拒绝
     roots = BuildRoots("/srv/files", true, "wll", whitelist,
-                       {{"media", "/srv/media", false}});
-    CHECK_EQ(roots.size(), static_cast<size_t>(3));
-    CHECK(!roots[2].writable);
+                       {{"media", "/srv/media", false}}, mounts);
+    CHECK_EQ(roots.size(), static_cast<size_t>(4));
+    CHECK(!roots[3].writable);
+
+    // 未配置 mount:* 时，显式 mount:<id> 依然可用
+    roots = BuildRoots("/srv/files", true, "wll", {"mount:1"}, {}, mounts);
+    CHECK_EQ(roots.size(), static_cast<size_t>(1));
+    CHECK_EQ(roots[0].key, std::string("mount:1"));
 }
 
 /*==================== 相对路径解析 ====================*/
@@ -164,7 +177,7 @@ TEST_CASE(Download_ResolveRelative) {
     const std::string rootPath = MakeDir("root");
     const std::string outsidePath = MakeDir("outside");
     DownloadRoot root;
-    root.key = "@public";
+    root.key = "@private";
     root.path = rootPath;
     root.writable = true;
 
@@ -357,7 +370,7 @@ TEST_CASE(Download_Store_ListFiltered) {
         task.owner = "wll";
         task.kind = "http";
         task.source = "http://127.0.0.1:9/" + name;
-        task.destRoot = "@public";
+        task.destRoot = "@private";
         task.name = name;
         task.totalBytes = total;
         task.status = DownloadStatus::Queued;
@@ -437,7 +450,7 @@ TEST_CASE(Download_CreateTask_Validation) {
         "writable=true\n"
         "[Download]\n"
         "enable=true\n"
-        "roots=@private,@public\n"
+        "roots=@private\n"
         "maxActive=3\n"
         "maxActivePerUser=1\n"
         "listenPort=6881\n"
@@ -463,7 +476,7 @@ TEST_CASE(Download_CreateTask_Validation) {
     CDownloadManager::CreateRequest request;
     request.kind = "http";
     request.source = "http://127.0.0.1:9/a.bin";
-    request.destRoot = "@public";
+    request.destRoot = "@private";
     request.destPath = "Movies";
     int64_t id = 0;
     std::string error;
@@ -472,7 +485,7 @@ TEST_CASE(Download_CreateTask_Validation) {
 
     DownloadTask task;
     CHECK(manager.GetTask(user, id, task, error) == CDownloadManager::TaskAccess::Ok);
-    CHECK_EQ(task.destRoot, std::string("@public"));
+    CHECK_EQ(task.destRoot, std::string("@private"));
     CHECK_EQ(task.destPath, std::string("Movies"));
     CHECK(task.stagingPath.find(".linas-downloads") != std::string::npos);
     CHECK_EQ(task.name, std::string("a.bin"));
@@ -509,7 +522,7 @@ TEST_CASE(Download_CreateTask_Validation) {
     CHECK(manager.CreateTask(user, request, id, error)
           == CDownloadManager::CreateResult::Forbidden);
 
-    request.destRoot = "@public";
+    request.destRoot = "@private";
     request.destPath = "../escape";
     CHECK(manager.CreateTask(user, request, id, error)
           == CDownloadManager::CreateResult::Invalid);
@@ -540,7 +553,7 @@ TEST_CASE(Download_RetryTask) {
         "writable=true\n"
         "[Download]\n"
         "enable=true\n"
-        "roots=@private,@public\n"
+        "roots=@private\n"
         "maxActive=3\n"
         "maxActivePerUser=1\n"
         "listenPort=6881\n"
@@ -565,7 +578,7 @@ TEST_CASE(Download_RetryTask) {
     CDownloadManager::CreateRequest request;
     request.kind = "http";
     request.source = "http://127.0.0.1:9/a.bin";
-    request.destRoot = "@public";
+    request.destRoot = "@private";
     int64_t id = 0;
     std::string error;
     CHECK(manager.CreateTask(user, request, id, error) == CDownloadManager::CreateResult::Ok);

@@ -54,6 +54,7 @@ public:
     PeerRegistry* Peers() { return m_peers.get(); }
 
 private:
+    bool m_enabled = true;   // Init 成功且密钥可用；false 时 Start/Stop 空转
     bool CheckPortsFree() const;
     void SyncSessions();
     void WriteAudit(const std::string& action, const std::string& target,

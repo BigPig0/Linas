@@ -223,7 +223,7 @@ public:
 private:
     bool InitSchema(std::string& error);
 
-    /** 规范化 (根键, 用户名)：@public/share 的 owner 一律置空。 */
+    /** 规范化 (根键, 用户名)：share 的 owner 一律置空。 */
     bool NormalizeRootOwner(const std::string& rootKey, const std::string& owner,
                             std::string& outRoot, std::string& outOwner,
                             std::string& error);

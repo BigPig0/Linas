@@ -41,6 +41,89 @@ bool IsSupportedDriver(const std::string& driver) {
            || driver == "123pan" || driver == "quark" || driver == "115";
 }
 
+/** 绝对化 + weakly_canonical（路径不存在时退回词法归一化）。 */
+fs::path CanonicalPath(const std::string& path) {
+    std::error_code ec;
+    const fs::path p(path);
+    const fs::path abs = p.is_absolute() ? p : fs::absolute(p, ec);
+    const fs::path canonical = fs::weakly_canonical(abs, ec);
+    return (ec ? abs : canonical).lexically_normal();
+}
+
+/** child 是否等于 parent 或位于 parent 之内。 */
+bool IsSameOrChild(const fs::path& child, const fs::path& parent) {
+    const std::string c = child.string();
+    const std::string p = parent.string();
+    if(c == p)
+        return true;
+    if(p.empty() || c.size() <= p.size())
+        return false;
+    if(c.compare(0, p.size(), p) != 0)
+        return false;
+    return p.back() == '/' || c[p.size()] == '/';
+}
+
+bool PathsOverlap(const fs::path& a, const fs::path& b) {
+    return IsSameOrChild(a, b) || IsSameOrChild(b, a);
+}
+
+std::string JsonEscape(const std::string& value) {
+    std::string out;
+    out.reserve(value.size() + 8);
+    for(char c : value) {
+        switch(c) {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default: out.push_back(c); break;
+        }
+    }
+    return out;
+}
+
+std::vector<std::string> SplitPathList(const std::string& text) {
+    std::vector<std::string> out;
+    std::string cur;
+    auto flush = [&]() {
+        if(cur.empty())
+            return;
+        if(std::find(out.begin(), out.end(), cur) == out.end())
+            out.push_back(cur);
+        cur.clear();
+    };
+    for(char c : text) {
+        if(c == ',' || c == ';' || c == '\n' || c == '\r') {
+            flush();
+        } else if(c != ' ' && c != '\t') {
+            cur.push_back(c);
+        }
+    }
+    flush();
+    return out;
+}
+
+/** 目录名 → 可用的挂载路径片段（保持唯一性由调用方处理）。 */
+std::string NameSlug(const std::string& name) {
+    std::string out;
+    for(char c : name) {
+        const auto uc = static_cast<unsigned char>(c);
+        if((uc >= 'a' && uc <= 'z') || (uc >= 'A' && uc <= 'Z')
+           || (uc >= '0' && uc <= '9') || c == '_' || c == '-' || c == '.')
+            out.push_back(c);
+        else
+            out.push_back('_');
+    }
+    while(!out.empty() && (out.front() == '.' || out.front() == '_'))
+        out.erase(out.begin());
+    if(out.empty())
+        out = "folder";
+    if(out.size() > 48)
+        out.resize(48);
+    return out;
+}
+
 } // namespace
 
 bool CMountManager::Init(CApplication& app) {
@@ -50,6 +133,7 @@ bool CMountManager::Init(CApplication& app) {
         return false;
     }
     SweepTempFiles();
+    MigrateLegacyLibraries();
     LINAS_INFO("存储挂载模块就绪：%zu 个挂载", ListMounts().size());
     m_taskTimer = app.Scheduler().Every(2000, [this]() { MaybeRunTask(); });
     return true;
@@ -187,17 +271,20 @@ bool CMountManager::CanAccess(int mountId, const std::string& user,
                               const std::string& role, bool admin, bool write) {
     if(admin)
         return true;
-    auto m = m_db.Query("SELECT read_only FROM storage_mounts WHERE id="
+    auto m = m_db.Query("SELECT read_only,driver FROM storage_mounts WHERE id="
                         + std::to_string(mountId) + ";");
     if(m == nullptr || !m->Next())
         return false;
     if(write && m->GetInt(1) != 0)
         return false;
+    const std::string driver = m->GetString(2);
     auto count = m_db.Query("SELECT COUNT(*) FROM mount_acls WHERE mount_id="
                             + std::to_string(mountId) + ";");
     const int rows = (count != nullptr && count->Next()) ? count->GetInt(1) : 0;
-    if(rows == 0)
-        return true;                      // 未配置 = 所有登录用户可访问
+    if(rows == 0) {
+        // 本地文件夹必须由管理员显式授权；远程挂载沿用旧行为（所有登录用户可读）
+        return driver != "local";
+    }
     if(user.empty())
         return false;
     std::string sql = "SELECT 1 FROM mount_acls WHERE mount_id="
@@ -225,6 +312,195 @@ bool CMountManager::GetMount(int id, MountInfo& out) {
     out.enabled = r->GetInt(7) != 0;
     out.sort = r->GetInt(8);
     return true;
+}
+
+bool CMountManager::LocalRootPath(int id, std::string& root, std::string& error) {
+    root.clear();
+    error.clear();
+    MountInfo mount;
+    if(!GetMount(id, mount)) {
+        error = "本地文件夹不存在";
+        return false;
+    }
+    if(!mount.enabled) {
+        error = "本地文件夹已停用";
+        return false;
+    }
+    if(mount.driver != "local") {
+        error = "不是本地文件夹";
+        return false;
+    }
+    std::map<std::string, std::string> cfg;
+    if(!ParseDriverConfig(mount.config, cfg, error))
+        return false;
+    const std::string value = DriverConfigValue(cfg, "root");
+    if(value.empty()) {
+        error = "本地文件夹缺少目录";
+        return false;
+    }
+    std::error_code ec;
+    if(!fs::is_directory(value, ec)) {
+        error = "目录不存在: " + value;
+        return false;
+    }
+    root = CanonicalPath(value).string();
+    return true;
+}
+
+bool CMountManager::RemoveUserAcls(const std::string& user) {
+    if(user.empty())
+        return false;
+    return m_db.Execute("DELETE FROM mount_acls WHERE principal_type='user' AND principal='"
+                        + Escape(user) + "';");
+}
+
+bool CMountManager::ValidateLocalRoot(const MountInfo& mount, int excludeId,
+                                      std::string& error) {
+    if(mount.driver != "local")
+        return true;
+    std::map<std::string, std::string> cfg;
+    if(!ParseDriverConfig(mount.config, cfg, error))
+        return false;
+    const std::string value = DriverConfigValue(cfg, "root");
+    if(value.empty()) {
+        error = "本地文件夹缺少目录";
+        return false;
+    }
+    std::error_code ec;
+    if(!fs::is_directory(value, ec)) {
+        error = "目录不存在或不是目录: " + value;
+        return false;
+    }
+    const fs::path root = CanonicalPath(value);
+    if(root == root.root_path()) {
+        error = "不能选择文件系统根目录";
+        return false;
+    }
+
+    const fs::path filesRoot = CanonicalPath(CConfig::Get("Files", "root", "./files"));
+    if(IsSameOrChild(root, filesRoot)) {
+        error = "该目录位于网盘根内，请直接在网盘中使用";
+        return false;
+    }
+    if(IsSameOrChild(filesRoot, root) && !mount.readOnly) {
+        error = "该目录包含网盘数据（含 .users），只能添加为只读本地文件夹";
+        return false;
+    }
+
+    for(const auto& other : ListMounts()) {
+        if(other.id == excludeId || other.driver != "local")
+            continue;
+        std::map<std::string, std::string> otherCfg;
+        std::string parseError;
+        if(!ParseDriverConfig(other.config, otherCfg, parseError))
+            continue;
+        const std::string otherValue = DriverConfigValue(otherCfg, "root");
+        if(otherValue.empty())
+            continue;
+        const fs::path otherRoot = CanonicalPath(otherValue);
+        if(PathsOverlap(root, otherRoot)) {
+            error = "与已有本地文件夹重叠: " + other.name + "（" + otherRoot.string() + "）";
+            return false;
+        }
+    }
+    return true;
+}
+
+void CMountManager::MigrateLegacyLibraries() {
+    const std::vector<std::string> libs = SplitPathList(CConfig::Get("Files", "libraries", ""));
+    if(libs.empty())
+        return;
+
+    auto localRootOf = [](const MountInfo& mount, fs::path& out) -> bool {
+        if(mount.driver != "local")
+            return false;
+        std::map<std::string, std::string> cfg;
+        std::string error;
+        if(!ParseDriverConfig(mount.config, cfg, error))
+            return false;
+        const std::string value = DriverConfigValue(cfg, "root");
+        if(value.empty())
+            return false;
+        out = CanonicalPath(value);
+        return true;
+    };
+
+    std::vector<std::pair<int, fs::path>> existing;
+    for(const auto& mount : ListMounts()) {
+        fs::path root;
+        if(localRootOf(mount, root))
+            existing.emplace_back(mount.id, root);
+    }
+
+    int migrated = 0;
+    for(const auto& lib : libs) {
+        std::error_code ec;
+        if(!fs::is_directory(lib, ec)) {
+            LINAS_WARN("本地库迁移跳过（目录不存在）: %s", lib.c_str());
+            continue;
+        }
+        const fs::path root = CanonicalPath(lib);
+        bool seen = false;
+        for(const auto& item : existing) {
+            if(item.second == root) {
+                seen = true;
+                break;
+            }
+        }
+        if(seen)
+            continue;                        // 幂等：已迁移过
+
+        MountInfo mount;
+        mount.name = root.filename().string();
+        if(mount.name.empty())
+            mount.name = root.string();
+        mount.driver = "local";
+        mount.config = std::string("{\"root\":\"") + JsonEscape(root.string()) + "\"}";
+        mount.readOnly = true;
+        mount.enabled = true;
+        std::string base = "/local/" + NameSlug(mount.name);
+        std::string mountPath = base;
+        int suffix = 2;
+        while(true) {
+            auto used = m_db.Query("SELECT id FROM storage_mounts WHERE mount_path='"
+                                   + Escape(mountPath) + "';");
+            if(used == nullptr || !used->Next())
+                break;
+            mountPath = base + "-" + std::to_string(suffix++);
+        }
+        mount.mountPath = mountPath;
+
+        std::string error;
+        if(!AddMount(mount, error)) {
+            LINAS_WARN("本地库迁移失败 %s：%s", lib.c_str(), error.c_str());
+            continue;
+        }
+        ++migrated;
+        existing.emplace_back(0, root);
+
+        // 旧“本地库”是全员只读：迁移后给现有用户补只读授权（之后由管理员调整）。
+        // 直接查 users 表，避免 mount 模块反向依赖 auth。
+        int id = 0;
+        auto row = m_db.Query("SELECT id FROM storage_mounts WHERE mount_path='"
+                              + Escape(mountPath) + "';");
+        if(row != nullptr && row->Next())
+            id = row->GetInt(1);
+        if(id > 0) {
+            auto users = m_db.Query("SELECT name FROM users;");
+            while(users != nullptr && users->Next()) {
+                const std::string name = users->GetString(1);
+                if(name.empty())
+                    continue;
+                m_db.Execute("INSERT INTO mount_acls(mount_id,principal_type,principal,"
+                             "can_write) VALUES(" + std::to_string(id) + ",'user','"
+                             + Escape(name) + "',0);");
+            }
+        }
+    }
+    if(migrated > 0) {
+        LINAS_INFO("旧本地库已迁移为只读本地文件夹：%d 个（[Files] libraries 不再使用）",
+                   migrated);
+    }
 }
 
 std::shared_ptr<IMountDriver> CMountManager::CreateDriver(const MountInfo& mount,
@@ -287,6 +563,10 @@ bool CMountManager::AddMount(const MountInfo& mount, std::string& error) {
     }
     if(!ValidateDriver(mount.driver, mount.config, error))
         return false;
+    if(!ValidateLocalRoot(mount, 0, error)) {
+        error = "本地文件夹路径不可用：" + error;
+        return false;
+    }
     auto r = m_db.Query("SELECT id FROM storage_mounts WHERE mount_path='"
                         + Escape(mountPath) + "';");
     if(r != nullptr && r->Next()) {
@@ -322,6 +602,10 @@ bool CMountManager::UpdateMount(const MountInfo& mount, std::string& error) {
     }
     if(!ValidateDriver(mount.driver, mount.config, error))
         return false;
+    if(!ValidateLocalRoot(mount, mount.id, error)) {
+        error = "本地文件夹路径不可用：" + error;
+        return false;
+    }
     auto r = m_db.Query("SELECT id FROM storage_mounts WHERE mount_path='"
                         + Escape(mountPath) + "' AND id<>" + std::to_string(mount.id) + ";");
     if(r != nullptr && r->Next()) {
