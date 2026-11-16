@@ -354,7 +354,7 @@ typedef struct _hbb_KeyEvent {
         /* position key code. win: scancode, linux: key code, macos: key code */
         uint32_t chr;
         uint32_t unicode;
-        pb_callback_t seq;
+        char seq[256];
         /* high word. virtual keycode
      low word. unicode */
         uint32_t win2win_hotkey;
@@ -384,9 +384,10 @@ typedef struct _hbb_Hash {
     char challenge[64];
 } hbb_Hash;
 
+typedef PB_BYTES_ARRAY_T(16384) hbb_Clipboard_content_t;
 typedef struct _hbb_Clipboard {
     bool compress;
-    pb_callback_t content;
+    hbb_Clipboard_content_t content;
     int32_t width;
     int32_t height;
     hbb_ClipboardFormat format;
@@ -1326,7 +1327,7 @@ extern "C" {
 #define hbb_CursorData_init_default              {0, 0, 0, 0, 0, {{NULL}, NULL}}
 #define hbb_CursorPosition_init_default          {0, 0}
 #define hbb_Hash_init_default                    {"", ""}
-#define hbb_Clipboard_init_default               {0, {{NULL}, NULL}, 0, 0, _hbb_ClipboardFormat_MIN, {{NULL}, NULL}}
+#define hbb_Clipboard_init_default               {0, {0, {0}}, 0, 0, _hbb_ClipboardFormat_MIN, {{NULL}, NULL}}
 #define hbb_MultiClipboards_init_default         {{{NULL}, NULL}}
 #define hbb_FileEntry_init_default               {_hbb_FileType_MIN, {{NULL}, NULL}, 0, 0, 0}
 #define hbb_FileDirectory_init_default           {0, {{NULL}, NULL}, {{NULL}, NULL}}
@@ -1438,7 +1439,7 @@ extern "C" {
 #define hbb_CursorData_init_zero                 {0, 0, 0, 0, 0, {{NULL}, NULL}}
 #define hbb_CursorPosition_init_zero             {0, 0}
 #define hbb_Hash_init_zero                       {"", ""}
-#define hbb_Clipboard_init_zero                  {0, {{NULL}, NULL}, 0, 0, _hbb_ClipboardFormat_MIN, {{NULL}, NULL}}
+#define hbb_Clipboard_init_zero                  {0, {0, {0}}, 0, 0, _hbb_ClipboardFormat_MIN, {{NULL}, NULL}}
 #define hbb_MultiClipboards_init_zero            {{{NULL}, NULL}}
 #define hbb_FileEntry_init_zero                  {_hbb_FileType_MIN, {{NULL}, NULL}, 0, 0, 0}
 #define hbb_FileDirectory_init_zero              {0, {{NULL}, NULL}, {{NULL}, NULL}}
@@ -2209,7 +2210,7 @@ X(a, STATIC,   SINGULAR, BOOL,     press,             2) \
 X(a, STATIC,   ONEOF,    UENUM,    (payload,control_key,payload.control_key),   3) \
 X(a, STATIC,   ONEOF,    UINT32,   (payload,chr,payload.chr),   4) \
 X(a, STATIC,   ONEOF,    UINT32,   (payload,unicode,payload.unicode),   5) \
-X(a, CALLBACK, ONEOF,    STRING,   (payload,seq,payload.seq),   6) \
+X(a, STATIC,   ONEOF,    STRING,   (payload,seq,payload.seq),   6) \
 X(a, STATIC,   ONEOF,    UINT32,   (payload,win2win_hotkey,payload.win2win_hotkey),   7) \
 X(a, CALLBACK, REPEATED, UENUM,    modifiers,         8) \
 X(a, STATIC,   SINGULAR, UENUM,    mode,              9)
@@ -2240,7 +2241,7 @@ X(a, STATIC,   SINGULAR, STRING,   challenge,         2)
 
 #define hbb_Clipboard_FIELDLIST(X, a) \
 X(a, STATIC,   SINGULAR, BOOL,     compress,          1) \
-X(a, CALLBACK, SINGULAR, BYTES,    content,           2) \
+X(a, STATIC,   SINGULAR, BYTES,    content,           2) \
 X(a, STATIC,   SINGULAR, INT32,    width,             3) \
 X(a, STATIC,   SINGULAR, INT32,    height,            4) \
 X(a, STATIC,   SINGULAR, UENUM,    format,            5) \

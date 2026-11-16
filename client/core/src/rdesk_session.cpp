@@ -1,6 +1,7 @@
 #include "rdcore/rdesk_session.h"
 
 #include <cstring>
+#include <ctime>
 
 #include <pb_decode.h>
 #include <pb_encode.h>
@@ -12,6 +13,8 @@
 namespace lrd {
 
 namespace {
+
+constexpr size_t kMaxMsg = 4096;
 
 hbb_Message NewMsg() {
     hbb_Message m;
@@ -90,6 +93,28 @@ void RdeskSession::SetStage(Stage st, const std::string& info) {
     if (m_stageCb) m_stageCb(st, info);
 }
 
+bool RdeskSession::Pump(int timeoutMs) {
+    if (!m_link) return false;
+    // 登录后周期 test_delay（官方主控端 1s/次，被控回应后计算延迟）
+    if (m_stage == Stage::LoggedIn && std::time(nullptr) >= m_nextPingSec) {
+        hbb_Message ping = NewMsg();
+        ping.which_payload = hbb_Message_test_delay_tag;
+        ping.payload.test_delay.time = static_cast<int64_t>(std::time(nullptr)) * 1000;
+        ping.payload.test_delay.from_client = true;
+        uint8_t buf[128];
+        pb_ostream_t os = pb_ostream_from_buffer(buf, sizeof(buf));
+        if (pb_encode(&os, hbb_Message_fields, &ping))
+            m_link->SendFrame(lrd::FrameEncode(
+                std::string(reinterpret_cast<const char*>(buf), os.bytes_written)));
+        m_nextPingSec = std::time(nullptr) + 1;
+    }
+    return m_link->PumpSession(timeoutMs);
+}
+
+void RdeskSession::Close() {
+    if (m_link) m_link->Close();
+}
+
 void RdeskSession::HandleMessage(const std::string& payload) {
     hbb_Message msg = NewMsg();
     pb_istream_t in = pb_istream_from_buffer(
@@ -128,13 +153,14 @@ void RdeskSession::HandleMessage(const std::string& payload) {
             m_peer.hostname = pi.hostname;
             m_peer.platform = pi.platform;
             m_peer.version = pi.version;
+            SendCodecPreference();   // 宣布 prefer=VP8（对齐强制补丁语义）
             SetStage(Stage::LoggedIn,
                      std::string(pi.hostname) + " / " + pi.platform + " / " + pi.version);
         }
         break;
     }
     case hbb_Message_test_delay_tag: {
-        // 回应延迟探测（对齐官方：原样回带，from_client=false）
+        // 回应被控端探测：原样回带，from_client=false
         hbb_Message pong = NewMsg();
         pong.which_payload = hbb_Message_test_delay_tag;
         pong.payload.test_delay.time = msg.payload.test_delay.time;
@@ -149,9 +175,9 @@ void RdeskSession::HandleMessage(const std::string& payload) {
     case hbb_Message_video_frame_tag: {
         // MVP：视频帧字段是 callback（未注册回调时不解码），只统计帧到达
         const auto& vf = msg.payload.video_frame;
+        ++m_videoCount;
         if (m_videoCb)
             m_videoCb(std::string(), vf.which_payload == hbb_VideoFrame_vp8s_tag);
-        ++m_videoCount;
         if (m_videoCount <= 3 || m_videoCount % 100 == 0)
             LRDI("[session] 视频帧 #%d（payload=%u display=%d）", m_videoCount,
                 static_cast<unsigned>(vf.which_payload), vf.display);
@@ -160,15 +186,6 @@ void RdeskSession::HandleMessage(const std::string& payload) {
     default:
         break;
     }
-}
-
-bool RdeskSession::Pump(int timeoutMs) {
-    if (!m_link) return false;
-    return m_link->PumpSession(timeoutMs);
-}
-
-void RdeskSession::Close() {
-    if (m_link) m_link->Close();
 }
 
 void RdeskSession::SendLoginRequest() {
@@ -206,6 +223,95 @@ void RdeskSession::SendLoginRequest() {
         return;
     }
     LRI("[session] LoginRequest 已发送（password %zu 字节）", passwordBytes.size());
+}
+
+// ===== 主控端输入 / 剪贴板 / 编码偏好 =====
+
+bool RdeskSession::SendMouse(int mask, int x, int y) {
+    if (m_stage != Stage::LoggedIn || !m_link) return false;
+    hbb_Message msg = NewMsg();
+    msg.which_payload = hbb_Message_mouse_event_tag;
+    msg.payload.mouse_event.mask = mask;
+    msg.payload.mouse_event.x = x;
+    msg.payload.mouse_event.y = y;
+    uint8_t buf[128];
+    pb_ostream_t os = pb_ostream_from_buffer(buf, sizeof(buf));
+    if (!pb_encode(&os, hbb_Message_fields, &msg)) return false;
+    return m_link->SendFrame(lrd::FrameEncode(
+        std::string(reinterpret_cast<const char*>(buf), os.bytes_written)));
+}
+
+bool RdeskSession::SendKeyCtrl(bool down, bool press, int controlKey) {
+    if (m_stage != Stage::LoggedIn || !m_link) return false;
+    hbb_Message msg = NewMsg();
+    msg.which_payload = hbb_Message_key_event_tag;
+    msg.payload.key_event.down = down;
+    msg.payload.key_event.press = press;
+    msg.payload.key_event.payload.control_key = static_cast<hbb_ControlKey>(controlKey);
+    uint8_t buf[128];
+    pb_ostream_t os = pb_ostream_from_buffer(buf, sizeof(buf));
+    if (!pb_encode(&os, hbb_Message_fields, &msg)) return false;
+    return m_link->SendFrame(lrd::FrameEncode(
+        std::string(reinterpret_cast<const char*>(buf), os.bytes_written)));
+}
+
+bool RdeskSession::SendKeyChar(bool down, bool press, uint32_t chr) {
+    if (m_stage != Stage::LoggedIn || !m_link) return false;
+    hbb_Message msg = NewMsg();
+    msg.which_payload = hbb_Message_key_event_tag;
+    msg.payload.key_event.down = down;
+    msg.payload.key_event.press = press;
+    msg.payload.key_event.payload.chr = chr;
+    uint8_t buf[128];
+    pb_ostream_t os = pb_ostream_from_buffer(buf, sizeof(buf));
+    if (!pb_encode(&os, hbb_Message_fields, &msg)) return false;
+    return m_link->SendFrame(lrd::FrameEncode(
+        std::string(reinterpret_cast<const char*>(buf), os.bytes_written)));
+}
+
+bool RdeskSession::SendKeyText(const std::string& text) {
+    // 官方 inputString：seq 逐串 down（被控端自行补 up/去重）
+    for (unsigned char c : text) {
+        if (!SendKeyChar(true, true, c)) return false;
+    }
+    return true;
+}
+
+bool RdeskSession::SendClipboard(const std::string& text) {
+    if (m_stage != Stage::LoggedIn || !m_link) return false;
+    hbb_Message msg = NewMsg();
+    msg.which_payload = hbb_Message_clipboard_tag;
+    msg.payload.clipboard.compress = false;
+    msg.payload.clipboard.content.size = static_cast<pb_size_t>(
+        text.size() < sizeof(msg.payload.clipboard.content.bytes)
+            ? text.size() : sizeof(msg.payload.clipboard.content.bytes));
+    std::memcpy(msg.payload.clipboard.content.bytes, text.data(),
+                msg.payload.clipboard.content.size);
+    msg.payload.clipboard.format = hbb_ClipboardFormat_Text;
+    uint8_t buf[2048];
+    pb_ostream_t os = pb_ostream_from_buffer(buf, sizeof(buf));
+    if (!pb_encode(&os, hbb_Message_fields, &msg)) return false;
+    return m_link->SendFrame(lrd::FrameEncode(
+        std::string(reinterpret_cast<const char*>(buf), os.bytes_written)));
+}
+
+bool RdeskSession::SendCodecPreference() {
+    if (!m_link) return false;
+    hbb_Message msg = NewMsg();
+    msg.which_payload = hbb_Message_misc_tag;
+    auto& opt = msg.payload.misc.payload.option;
+    opt.has_supported_decoding = true;
+    opt.supported_decoding.ability_vp8 = 1;
+    opt.supported_decoding.ability_vp9 = 0;
+    opt.supported_decoding.ability_av1 = 0;
+    opt.supported_decoding.ability_h264 = 0;
+    opt.supported_decoding.ability_h265 = 0;
+    opt.supported_decoding.prefer = hbb_SupportedDecoding_PreferCodec_VP8;
+    uint8_t buf[256];
+    pb_ostream_t os = pb_ostream_from_buffer(buf, sizeof(buf));
+    if (!pb_encode(&os, hbb_Message_fields, &msg)) return false;
+    return m_link->SendFrame(lrd::FrameEncode(
+        std::string(reinterpret_cast<const char*>(buf), os.bytes_written)));
 }
 
 } // namespace lrd

@@ -21,6 +21,9 @@ struct ShellCtx {
     std::shared_ptr<xamlui::NavigationView> navView;
     std::shared_ptr<xamlui::ScrollViewer> content;
 
+    /** 远控会话持有者（类型擦除；切页不销毁会话，供 ShowRdesk 使用） */
+    std::shared_ptr<void> rdeskKeep;
+
     lrd::LinasApi api() const {
         lrd::LinasApi a(baseUrl);
         a.setToken(token);
