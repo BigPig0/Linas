@@ -52,7 +52,7 @@ const state = {
 const isAdmin = () => APP_MODE === 'admin';
 /** 登录角色与当前页面是否匹配（不匹配 = 该去另一个页面） */
 const roleMatchesPage = () => (APP_MODE === 'admin') === (state.role === 'admin');
-const otherPageUrl = () => (APP_MODE === 'admin' ? '/' : '/admin.html');
+const otherPageUrl = () => (APP_MODE === 'admin' ? 'index.html' : 'admin.html');
 
 /*==================== 主题（深色/浅色） ====================*/
 const THEME_KEY = 'linas_theme';
@@ -179,9 +179,9 @@ const HASH_TABS = ['dashboard', 'shares', 'video', 'music', 'media',
  *   index.html 用户门户   = 首页 / 影视 / 音乐 / 相册 / 文件 / 同步 / 备份 /
  *                           远程桌面 / 网盘（OpenList 式集成）/ 共享（只读）
  */
-const ADMIN_TABS = ['users', 'shares', 'system', 'audit'];
+const ADMIN_TABS = ['users', 'shares', 'system', 'audit', 'backup'];
 const USER_TABS = ['dashboard', 'video', 'music', 'media',
-                   'files', 'sync', 'backup', 'rdesk', 'mounts', 'shares'];
+                   'files', 'sync', 'rdesk', 'mounts', 'shares'];
 function tabsForRole() { return isAdmin() ? ADMIN_TABS : USER_TABS; }
 function tabAllowed(tab) { return tabsForRole().indexOf(tab) >= 0; }
 function defaultTabForRole() { return isAdmin() ? 'users' : 'dashboard'; }
@@ -845,8 +845,7 @@ async function showMain() {
   document.querySelectorAll('.tab[data-tab]').forEach(b => { b.hidden = false; });
   if (!tabAllowed(state.tab))
     state.tab = defaultTabForRole();
-  $('status').textContent = '已登录（'
-    + (isAdmin() ? '管理员 · 管理控制台' : ($('userName') ? state.user || '' : '用户')) + '）';
+  $('status').textContent = isAdmin() ? '已登录（管理控制台）' : '已登录';
   $('userBox').hidden = false;
   // 先签发媒体票据（媒体 URL 只用票据；长期令牌仅走 Authorization 头）
   await refreshTicket();
@@ -1024,69 +1023,44 @@ async function loadTab(tab) {
 
 /** 首页：模块概览 + 系统信息摘要（原磁盘/存储页的展示内容并入这里与系统页） */
 async function renderDashboard(panel) {
-  const admin = isAdmin();
-  const sys = await (await api('/api/system')).json();
+  // 用户门户首页：不调用管理接口（/api/system 对普通用户只返回基本信息子集）
+  let sys = {};
+  try { sys = await (await api('/api/system')).json(); } catch (e) { sys = {}; }
   const rt = sys.runtime || {};
-  const cfg = sys.config || {};
-  const sh = cfg.share || {};
-  const md = cfg.media || {};
   let health = { status: '-', issues: [] };
   try { health = await (await api('/api/health')).json(); } catch (e) { /* 忽略 */ }
   let shares = [];
   try { shares = await (await api('/api/shares')).json(); } catch (e) { shares = []; }
-  const byProto = (p) => shares.filter(s => s.protocol === p).length;
+  const byProto = (p) => shares.filter(x => x.protocol === p).length;
   const badge = health.status === 'ok' ? '<span class="ok">正常</span>'
     : (health.status === 'degraded' ? '<span class="error">降级</span>' : esc(health.status));
 
   let html = '<div class="toolbar">' +
-    (admin ? settingsButton('disks') : '') +
-    '<span class="muted">欢迎回来，' + esc(sys.user || '') + '</span></div>';
+    '<span class="muted">欢迎回来，' + esc(sys.user || state.user || '') + '</span></div>';
 
-  html += '<h3>系统概况</h3><table><tbody>' +
+  html += '<h3>概况</h3><table><tbody>' +
     `<tr><td>健康状态</td><td>${badge}` +
-    ((health.issues && health.issues.length) ? `（${esc(health.issues.join('；'))}）` : '') + '</td></tr>' +
-    `<tr><td>程序</td><td>${esc(sys.app)} v${esc(sys.version)}，运行 ` +
-    `${Math.floor(sys.uptime / 60)} 分 ${sys.uptime % 60} 秒</td></tr>` +
-    `<tr><td>监听</td><td>${esc(sys.host)}:${sys.port}</td></tr>` +
-    `<tr><td>数据库</td><td>${esc(cfg.database)}</td></tr>` +
-    `<tr><td>共享端口</td><td>FTP ${sh.ftpPort} · WebDAV ${sh.webdavPort} · SFTP ${sh.sftpPort} · SMB ${sh.smbPort}</td></tr>` +
+    ((health.issues && health.issues.length) ? `（${esc(health.issues.join('；'))}）` : '') +
+    ((health.warnings && health.warnings.length) ? `（警告：${esc(health.warnings.join('；'))}）` : '') +
+    '</td></tr>' +
+    `<tr><td>程序</td><td>${esc(sys.app || 'Linas')} v${esc(sys.version || '')}，运行 ` +
+    `${Math.floor((sys.uptime || 0) / 60)} 分 ${(sys.uptime || 0) % 60} 秒</td></tr>` +
+    `<tr><td>已索引媒体</td><td>${rt.media != null ? rt.media : '-'}</td></tr>` +
     '</tbody></table>';
 
   const moduleRow = (tab, name, summary) =>
     `<tr><td>${esc(name)}</td><td>${summary}</td>` +
     `<td><button data-jump="${tab}">打开</button></td></tr>`;
-  html += '<h3>功能模块</h3><table><thead><tr><th>模块</th><th>概览</th><th></th></tr></thead><tbody>' +
-    moduleRow('shares', '共享',
-      `FTP ${byProto('ftp')} · SMB ${byProto('smb')} · SFTP ${byProto('sftp')} · WebDAV ${byProto('webdav')} 个共享`) +
-    moduleRow('files', '文件（网盘）',
-      `公共目录 ${esc(cfg.files?.root ?? '')}；用户空间 ${esc(cfg.files?.root ?? '')}/.users/&lt;用户名&gt;`) +
-    moduleRow('media', '相册',
-      `本地图库 ${esc(md.scanDir)}；已索引 ${rt.media ?? '-'} 项`) +
-    moduleRow('video', '影视', `${(cfg.metadata?.provider === 'off') ? '本地库（刮削关闭）' : '元数据 ' + esc(cfg.metadata?.provider)}`) +
+  html += '<h3>功能入口</h3><table><thead><tr><th>模块</th><th>概览</th><th></th></tr></thead><tbody>' +
+    moduleRow('files', '文件（网盘）', '我的网盘 + 本地文件夹') +
+    moduleRow('media', '相册', `已索引 ${rt.media != null ? rt.media : '-'} 项`) +
+    moduleRow('video', '影视', '电影 / 剧集 / 刮削') +
     moduleRow('music', '音乐', '本机音乐库') +
-    moduleRow('backup', '备份', '备份任务与恢复') +
-    (admin ? moduleRow('users', '用户', `已索引磁盘 ${(rt.disks || []).length} 块，池 ${rt.pools ?? '-'} 个 / 卷 ${rt.volumes ?? '-'} 个`) : '') +
-    (admin ? moduleRow('system', '系统', '日志、数据库维护、磁盘与存储管理') : '') +
+    moduleRow('mounts', '聚合网盘', 'OpenList 式外站汇集（WebDAV / 阿里云盘 / 115 等）') +
+    moduleRow('shares', '共享', `FTP ${byProto('ftp')} · SMB ${byProto('smb')} · ` +
+      `SFTP ${byProto('sftp')} · WebDAV ${byProto('webdav')} 个共享`) +
+    moduleRow('rdesk', '远程桌面', '远控设备与连接') +
     '</tbody></table>';
-
-  if (admin) {
-    let disks = [];
-    try { disks = await (await api('/api/disks')).json(); } catch (e) { disks = []; }
-    if (!diskHealth.size) await loadDiskHealth();
-    html += '<h3>磁盘</h3><table><thead><tr><th>设备</th><th>挂载点</th><th>总量</th>' +
-      '<th>可用</th><th>健康</th><th></th></tr></thead><tbody>';
-    for (const d of disks) {
-      const pct = d.total ? Math.round((d.free / d.total) * 100) : 0;
-      const h = diskHealthOf(d.name);
-      const cls = h === 'FAILED' ? ' class="error"' : '';
-      html += `<tr><td>${esc(d.name)}</td><td>${esc(d.mountPoint)}</td>` +
-        `<td>${humanSize(d.total)}</td><td>${humanSize(d.free)} (${pct}%)</td>` +
-        `<td${cls}>${esc(h)}</td><td><button data-jump="system">管理</button></td></tr>`;
-    }
-    html += '</tbody></table>';
-    if (!disks.length)
-      html += '<p class="muted">未读取到磁盘信息。</p>';
-  }
 
   panel.innerHTML = html;
   panel.querySelectorAll('[data-jump]').forEach(b => b.onclick = () => loadTab(b.dataset.jump));
@@ -5478,9 +5452,9 @@ async function renderMounts(panel, opts = {}) {
       return;
     }
     panel.innerHTML = '<div class="toolbar">' +
-      '<button id="netAdd" class="primary">＋ 添加网盘</button></div>' +
-      '<p>还没有网盘集成。点「添加网盘」接入 WebDAV、阿里云盘、OneDrive、' +
-      '百度网盘、115、夸克等（OpenList 式，仅本人可见）。' +
+      '<button id="netAdd" class="primary">＋ 添加外站</button></div>' +
+      '<p>还没有聚合网盘。点「添加外站」接入 WebDAV、阿里云盘、OneDrive、' +
+      '百度网盘、115、夸克等（OpenList 式汇集，自己添加的仅本人可见）。' +
       (admin ? '本地文件夹请在管理控制台的文件设置中登记。'
              : '管理员登记的本地文件夹会出现在「文件」页。') + '</p>';
     const netAdd0 = panel.querySelector('#netAdd');
@@ -5535,8 +5509,8 @@ async function renderMounts(panel, opts = {}) {
   const selectedCount = Object.keys(selected).length;
 
   const defaultTopBar = '<div class="toolbar files-bar">' +
-    '<button id="netAdd">＋ 添加网盘</button> ' +
-    '<label>网盘：<select id="mountSel">' +
+    '<button id="netAdd">＋ 添加外站</button> ' +
+    '<label>聚合网盘：<select id="mountSel">' +
       usable.map(m => `<option value="${m.id}"${m.id === mountCtx.id ? ' selected' : ''}>` +
         `${esc(m.name)}（${esc((MOUNT_DRIVERS[m.driver] || {}).label || m.driver)}${m.readOnly ? '，只读' : ''}）` +
         '</option>').join('') +
@@ -6094,10 +6068,11 @@ async function openMountSettingsDialog() {
   const dlg = document.createElement('div');
   dlg.id = 'mountSettingsDialog';
   dlg.className = 'modal';
-  dlg.innerHTML = '<div class="modal-box wide settings-dialog"><h3>网盘集成</h3>' +
-    '<p class="muted">OpenList 式集成：把 WebDAV、FTP/SFTP/SMB、阿里云盘、' +
+  dlg.innerHTML = '<div class="modal-box wide settings-dialog"><h3>聚合网盘（外站汇集）</h3>' +
+    '<p class="muted">OpenList 式汇集：把 WebDAV、FTP/SFTP/SMB、阿里云盘、' +
     'OneDrive、Google Drive、百度网盘、115、夸克、123 等挂进来，' +
-    '像本地文件一样浏览/下载/上传。自己添加的网盘只有本人（与管理员）可见。</p>' +
+    '像本地文件一样浏览/下载/上传。自己添加的外站只有本人（与管理员）可见；' +
+    '本地文件夹是管理员登记的本机目录，出现在「文件」页。</p>' +
     '<div id="msMountList" class="link-list"></div>' +
     '<p class="muted">新增 / 编辑挂载</p>' +
     '<table><tbody>' +
@@ -6148,12 +6123,15 @@ async function openMountSettingsDialog() {
       '<th>状态</th><th></th></tr></thead><tbody>' +
       mounts.map(m => {
         const isLocal = m.driver === 'local';
+        const canManage = isAdmin() || m.config !== undefined;   // 所有者/管理员才返回 config
         const acts = isLocal
           ? '<span class="muted">本地文件夹（文件页使用，在管理控制台登记）</span>'
-          : `<button data-mtest="${m.id}">测试</button> ` +
-            (isAdmin() ? `<button data-macl="${m.id}">授权</button> ` : '') +
-            `<button data-medit="${m.id}">编辑</button> ` +
-            `<button data-mdelmount="${m.id}">删除</button>`;
+          : (canManage
+              ? `<button data-mtest="${m.id}">测试</button> ` +
+                (isAdmin() ? `<button data-macl="${m.id}">授权</button> ` : '') +
+                `<button data-medit="${m.id}">编辑</button> ` +
+                `<button data-mdelmount="${m.id}">删除</button>`
+              : '<span class="muted">共享外站（仅可浏览）</span>');
         return `<tr><td>${esc(m.name)}</td><td><code>${esc(m.mountPath)}</code></td>` +
           `<td>${esc((MOUNT_DRIVERS[m.driver] || {}).label || m.driver)}</td>` +
           `<td>${m.enabled ? (m.readOnly ? '只读' : '读写') : '<span class="muted">停用</span>'}</td>` +
@@ -6972,16 +6950,25 @@ async function renderShares(panel) {
       html += `<p class="muted">暂无 ${label} 共享。</p>`;
       continue;
     }
-    html += '<table><thead><tr><th>名称</th><th>路径</th><th>可读</th><th>可写</th>' +
+    html += '<table><thead><tr><th>名称</th><th>路径</th><th>我的权限</th>' +
       '<th>加密</th><th>目录</th><th></th></tr></thead><tbody>';
     for (const s of list) {
-      const read = [...(s.readUsers || []), ...(s.readGroups || []),
-                    ...(s.writeUsers || []), ...(s.writeGroups || [])];
-      const write = [...(s.writeUsers || []), ...(s.writeGroups || [])];
+      const pathCell = admin
+        ? (esc(s.path || '') + (s.pathExists ? '' : ' <span class="error">（目录不存在）</span>'))
+        : '<span class="muted">—</span>';
+      const permCell = admin
+        ? (() => {
+            const read = [...(s.readUsers || []), ...(s.readGroups || []),
+                          ...(s.writeUsers || []), ...(s.writeGroups || [])];
+            const write = [...(s.writeUsers || []), ...(s.writeGroups || [])];
+            return (read.length ? esc(read.join(', '))
+                                : '<span class="error">未授权（无人可访问）</span>') +
+              ' / ' + (write.length ? esc(write.join(', ')) : '<span class="muted">只读</span>');
+          })()
+        : (s.canWrite ? '读写' : (s.canRead ? '只读' : '<span class="error">无权限</span>'));
       html += `<tr><td>${esc(s.name)}</td>` +
-        `<td>${esc(s.path)}${s.pathExists ? '' : ' <span class="error">（目录不存在）</span>'}</td>` +
-        `<td>${read.length ? esc(read.join(', ')) : '<span class="error">未授权（无人可访问）</span>'}</td>` +
-        `<td>${write.length ? esc(write.join(', ')) : '<span class="muted">只读</span>'}</td>` +
+        `<td>${pathCell}</td>` +
+        `<td>${permCell}</td>` +
         `<td>${type === 'smb' ? (s.smbEncrypt ? '要求加密' : '可选') : '—'}</td>` +
         `<td>${s.pathExists ? '正常' : '<span class="error">缺失</span>'}</td>` +
         `<td>` + (admin ? `<button data-edit-share="${esc(s.name)}" data-share-type="${type}">编辑</button> ` +

@@ -41,7 +41,7 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
 | GET | `/api/health` | 公开 | `status=ok|degraded`、`issues[]`、`warnings[]`、`db`（quick_check/缩略图缺失）、模块/媒体计数 |
-| GET | `/api/system` | 管理员 | 运行状态 + 配置摘要 + `schema`（各模块结构版本） |
+| GET | `/api/system` | 登录 | 运行状态 + 配置摘要 + `schema`（普通用户仅基本信息子集：app/version/uptime/host/port/user/runtime.media；配置/磁盘/模块细节仅管理员） |
 | GET | `/api/system/db` | 管理员 | 数据库诊断：文件/WAL 大小、页/空闲页、journal、缓存的 quick_check 与缩略图缺失 |
 | POST | `/api/system/db/maintain` | 管理员 | `{action:"check"\|"optimize"\|"vacuum"}`；check 跑 quick_check+缩略图扫描，optimize/vacuum 仅 SQLite |
 | GET | `/api/logs?lines=` | 管理员 | 日志尾部（≤500 行，回看 ≤256KiB） |
@@ -136,7 +136,7 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| GET | `/api/shares` | 登录 | 共享列表（`protocol`/`readUsers`/`writeUsers`/`readGroups`/`writeGroups`/`smbEncrypt`；管理员看全部，普通用户只看已授权；管理员另有 `canRead/canWrite` 派生） |
+| GET | `/api/shares` | 登录 | 共享列表（管理员：`path`/授权名单/`canRead/canWrite`；普通用户：只读视图，仅 `canRead/canWrite`，无 path 与授权名单） |
 | POST | `/api/shares` | 管理员 | 新建协议专属共享 `{name,path,protocol,readUsers,writeUsers,readGroups,writeGroups,smbEncrypt,createDir}`（每个共享只启用一种协议 ftp/smb/sftp/webdav；空白名单 = 无人可访问；写回 conf + 热重载） |
 | POST | `/api/shares/update` | 管理员 | 修改共享（字段同上；同一目录可用不同协议分别共享） |
 | DELETE | `/api/shares?name=` | 管理员 | 删除共享定义（目录保留；允许删到 0 个） |
