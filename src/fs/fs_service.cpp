@@ -133,7 +133,7 @@ bool CFileService::Init(CApplication& app) {
         LINAS_ERROR("文件服务初始化失败: %s", error.c_str());
         return false;
     }
-    LINAS_INFO("文件服务已就绪（公共空间 %s，%s）", m_config.filesRoot.c_str(),
+    LINAS_INFO("文件服务已就绪（网盘根 %s，%s）", m_config.filesRoot.c_str(),
                m_config.writable ? "可写" : "只读");
     return true;
 }
