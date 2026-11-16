@@ -6,7 +6,9 @@
  *   - isAdmin() = 「当前页面是否管理控制台」，在同一页面内是常量；
  *   - 用户类型只在登录/进入时判断一次（role 与页面不符 → 跳转到另一页面）。
  */
-const APP_MODE = (typeof window !== 'undefined' && window.APP_MODE) || 'user';
+const APP_MODE =
+  (typeof document !== 'undefined' && document.currentScript
+   && document.currentScript.getAttribute('data-app-mode')) || 'user';
 
 const TOKEN_KEY = 'linas_token';
 const ROLE_KEY = 'linas_role';
@@ -53,6 +55,23 @@ const isAdmin = () => APP_MODE === 'admin';
 /** 登录角色与当前页面是否匹配（不匹配 = 该去另一个页面） */
 const roleMatchesPage = () => (APP_MODE === 'admin') === (state.role === 'admin');
 const otherPageUrl = () => (APP_MODE === 'admin' ? 'index.html' : 'admin.html');
+/** 跳到另一个页面；5 秒内已跳过一次（如静态页被缓存/脚本被拦）则回登录页兜底 */
+function goToOtherPage() {
+  try {
+    const last = Number(sessionStorage.getItem('linas_page_redirect') || 0);
+    const now = Date.now();
+    if (now - last < 5000) {
+      sessionStorage.removeItem('linas_page_redirect');
+      state.token = '';
+      showLogin();
+      checkBootstrap();
+      return false;
+    }
+    sessionStorage.setItem('linas_page_redirect', String(now));
+  } catch (e) { /* 隐私模式等场景忽略 */ }
+  location.href = otherPageUrl();
+  return true;
+}
 
 /*==================== 主题（深色/浅色） ====================*/
 const THEME_KEY = 'linas_theme';
@@ -835,7 +854,7 @@ function showLogin() {
 
 async function showMain() {
   // 用户类型只在进入页面时判断一次：角色与页面不符 → 去另一个页面
-  if (!roleMatchesPage()) { location.href = otherPageUrl(); return; }
+  if (!roleMatchesPage()) { goToOtherPage(); return; }
   // 登录页可能改过 hash：进入主界面时以当前地址为准
   if (typeof location !== 'undefined' && location.hash) applyHash(location.hash);
   $('loginView').hidden = true;
@@ -9383,7 +9402,7 @@ $('loginForm').addEventListener('submit', async (e) => {
       }
       state.bootstrap = false;
       await login($('username').value, pwd);
-      if (!roleMatchesPage()) { location.href = otherPageUrl(); return; }
+      if (!roleMatchesPage()) { goToOtherPage(); return; }
       showMain();
     } catch (err) {
       $('loginError').textContent = err.message;
@@ -9392,7 +9411,7 @@ $('loginForm').addEventListener('submit', async (e) => {
   }
   try {
     await login($('username').value, $('password').value);
-    if (!roleMatchesPage()) { location.href = otherPageUrl(); return; }
+    if (!roleMatchesPage()) { goToOtherPage(); return; }
     showMain();
   } catch (err) {
     $('loginError').textContent = err.message;
@@ -9631,7 +9650,7 @@ async function checkBootstrap() {
 // 登录前先应用 URL 里的页签/筛选，登录后直接打开书签目标
 if (typeof location !== 'undefined' && location.hash) applyHash(location.hash);
 if (state.token && !roleMatchesPage()) {
-  location.href = otherPageUrl();          // 已登录但走错了页面
+  goToOtherPage();                         // 已登录但走错了页面（带死循环护栏）
 } else if (state.token) {
   showMain();
 } else {
