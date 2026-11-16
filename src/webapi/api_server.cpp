@@ -1503,6 +1503,20 @@ bool CApiServer::HasAccess(const User& user, const std::string& path,
        || path == "/api/api-tokens" || path.rfind("/api/2fa/", 0) == 0)
         return true;
 
+    // 共享列表：任意登录用户（只读视图；path/授权字段对普通用户裁剪在 handler 内）
+    if(path.rfind("/api/shares", 0) == 0)
+        return method == uvNetPlus::Http::METHOD::GET || admin;
+
+    // 系统信息：GET 任意登录用户（普通用户只拿到基本信息子集，handler 内裁剪）；
+    // /api/system/db 维护类仍走默认（仅管理员）
+    if(path == "/api/system")
+        return method == uvNetPlus::Http::METHOD::GET || admin;
+
+    // 远程桌面：列表/地址簿/凭据任意登录用户；归属/配置/密钥在 handler 内要求管理员，
+    // 别名与删除要求 owner 或管理员
+    if(path.rfind("/api/rdesk/", 0) == 0)
+        return true;
+
     // 文件管理器：任意登录用户（按共享的 roles/users/writable 逐请求判定）
     if(path.rfind("/api/files", 0) == 0)
         return true;

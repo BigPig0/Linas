@@ -1655,6 +1655,17 @@ void CApiServer::HandleSystem(uvNetPlus::Http::CHttpResponse& response)
     cJSON_AddStringToObject(root, "scheme", Scheme().c_str());   // http / https
     cJSON_AddBoolToObject(root, "tls", m_tls);
     cJSON_AddBoolToObject(root, "authRequired", m_authRequired);
+    cJSON_AddStringToObject(root, "user", m_currentUser.c_str());
+
+    if(m_currentRole != "admin") {
+        // 普通用户：仅基本信息 + 媒体计数；配置/磁盘/模块细节不返回
+        cJSON* rt = cJSON_CreateObject();
+        cJSON_AddNumberToObject(rt, "media", static_cast<double>(m_store.CountMedia()));
+        cJSON_AddItemToObject(root, "runtime", rt);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
 
     // 本进程已加载的模块（决定本进程实际提供哪些服务）
     cJSON* modules = cJSON_CreateArray();
@@ -1954,23 +1965,26 @@ void CApiServer::HandleShares(uvNetPlus::Http::CHttpResponse& response)
 
         cJSON* item = cJSON_CreateObject();
         cJSON_AddStringToObject(item, "name", share.name.c_str());
-        cJSON_AddStringToObject(item, "path", share.path.c_str());
         cJSON_AddStringToObject(item, "protocol", share.protocol.c_str());
         cJSON_AddBoolToObject(item, "canRead", canRead);
         cJSON_AddBoolToObject(item, "canWrite", ShareAllowsWrite(user, share));
         cJSON_AddBoolToObject(item, "smbEncrypt", share.smbEncrypt);
         std::error_code ec;
         cJSON_AddBoolToObject(item, "pathExists", fs::exists(share.path, ec));
-        auto addList = [item](const char* key, const std::vector<std::string>& values) {
-            cJSON* arr = cJSON_CreateArray();
-            for(const auto& value : values)
-                cJSON_AddItemToArray(arr, cJSON_CreateString(value.c_str()));
-            cJSON_AddItemToObject(item, key, arr);
-        };
-        addList("readUsers", share.readUsers);
-        addList("writeUsers", share.writeUsers);
-        addList("readGroups", share.readGroups);
-        addList("writeGroups", share.writeGroups);
+        if(admin) {
+            // 服务器目录与授权名单只有管理员可见
+            cJSON_AddStringToObject(item, "path", share.path.c_str());
+            auto addList = [item](const char* key, const std::vector<std::string>& values) {
+                cJSON* arr = cJSON_CreateArray();
+                for(const auto& value : values)
+                    cJSON_AddItemToArray(arr, cJSON_CreateString(value.c_str()));
+                cJSON_AddItemToObject(item, key, arr);
+            };
+            addList("readUsers", share.readUsers);
+            addList("writeUsers", share.writeUsers);
+            addList("readGroups", share.readGroups);
+            addList("writeGroups", share.writeGroups);
+        }
         cJSON_AddItemToArray(root, item);
     }
     SendJson(response, root);
