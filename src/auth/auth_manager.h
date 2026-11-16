@@ -62,8 +62,7 @@ public:
     bool Open(const DbConfig& cfg);
 
     /**
-     * 创建/重置用户口令。口令需满足强度策略（[Auth] minPasswordLength 默认 8、
-     * 可选 requireStrongPassword 需含至少两类字符）。
+     * 创建/重置用户口令。口令复杂度校验已移除：仅要求非空。
      */
     bool CreateUser(const std::string& name, const std::string& password,
                     const std::string& role = "user", bool enforcePolicy = true);
@@ -291,10 +290,8 @@ private:
     void ClearFailures(const std::string& key);
 
     CApplication*                             m_app = nullptr;
-    unsigned                                  m_minPasswordLength = 8;
     int                                       m_auditRetentionDays = 90;
     uint64_t                                  m_auditPruneTimer = 0;
-    bool                                      m_requireStrongPassword = false;
     mutable CDatabase                         m_db;
     std::mutex                                m_sessionMutex;
     std::mutex                                m_failMutex;

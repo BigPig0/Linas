@@ -1164,10 +1164,6 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
         cJSON* authObj = cJSON_CreateObject();
         cJSON_AddNumberToObject(authObj, "auditRetentionDays",
                                 CConfig::GetInt("Auth", "auditRetentionDays", 90));
-        cJSON_AddNumberToObject(authObj, "minPasswordLength",
-                                CConfig::GetInt("Auth", "minPasswordLength", 8));
-        cJSON_AddBoolToObject(authObj, "requireStrongPassword",
-                              CConfig::GetBool("Auth", "requireStrongPassword", false));
         cJSON_AddItemToObject(root, "auth", authObj);
 
         // 需重启才能生效的设置（只读展示）
@@ -1387,18 +1383,6 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
             return;
         }
         authValues.second.push_back({"auditRetentionDays", std::to_string(days)});
-    }
-    if(hasField("minPasswordLength")) {
-        const int len = jsonNumber("minPasswordLength", 8);
-        if(len < 4 || len > 128) {
-            SendError(response, 400, "口令最小长度需为 4-128");
-            return;
-        }
-        authValues.second.push_back({"minPasswordLength", std::to_string(len)});
-    }
-    if(hasField("requireStrongPassword")) {
-        authValues.second.push_back({"requireStrongPassword",
-                                     jsonNumber("requireStrongPassword", 0) != 0 ? "true" : "false"});
     }
     if(!authValues.second.empty()) {
         changed.push_back("auth");

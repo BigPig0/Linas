@@ -1444,10 +1444,6 @@ void CApiServer::HandleBootstrap(uvNetPlus::Http::CHttpMsg& msg,
     if(msg.method == METHOD::GET) {
         cJSON* root = cJSON_CreateObject();
         cJSON_AddBoolToObject(root, "needed", !auth->HasUsers());
-        cJSON_AddNumberToObject(root, "minPasswordLength",
-                                CConfig::GetInt("Auth", "minPasswordLength", 8));
-        cJSON_AddBoolToObject(root, "requireStrongPassword",
-                              CConfig::GetBool("Auth", "requireStrongPassword", false));
         SendJson(response, root);
         cJSON_Delete(root);
         return;
