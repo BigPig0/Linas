@@ -1005,7 +1005,6 @@ async function loadTab(tab) {
     else if (tab === 'audit') result = renderAudit(panel);
     else if (tab === 'mounts') result = renderMounts(panel);
     if (result && typeof result.then === 'function') await result;
-    bindSettingsButtons(panel);
     syncHash();                             // 渲染过程可能补全默认共享/路径
     if (tab !== prev && typeof window !== 'undefined' && typeof window.scrollTo === 'function')
       window.scrollTo(0, savedScroll(tab)); // 切回旧页签时恢复位置，新页签从顶部开始
@@ -2694,11 +2693,17 @@ async function renderVideos(panel) {
     body.innerHTML = '<p class="error">加载失败：' + e + '</p>';
   }
 }
-async function openRootsDialog(kind) {
+/**
+ * 影视/音乐库设置（内嵌在设置页）：库路径 + 路径权限（+ 影视元数据刮削）。
+ * 视频与音乐各渲染一份，元素 ID 用前缀区分（vr* / ar*）。
+ */
+async function renderRootsSection(box, kind) {
+  if (!isAdmin()) return;
   const isVideo = kind === 'video';
+  const p = isVideo ? 'vr' : 'ar';          // 本节元素 ID 前缀
   let data = { video: [], audio: [] };
   try { data = await (await api('/api/videos/roots')).json(); }
-  catch (e) { notify('读取库路径失败：' + e); return; }
+  catch (e) { box.innerHTML = '<p class="error">读取库路径失败：' + esc(String(e)) + '</p>'; return; }
   let settings = {};
   if (isVideo) {
     try { settings = await (await api('/api/settings')).json(); }
@@ -2707,7 +2712,6 @@ async function openRootsDialog(kind) {
   let paths = (isVideo ? data.video : data.audio).slice();
   const other = (isVideo ? data.audio : data.video).slice();
   let aclMap = (isVideo ? data.videoAcl : data.audioAcl) || {};
-  // 影视页唯一的「设置」按钮打开此弹窗：库路径 + 元数据刮削在同一处
   let metaHtml = '';
   if (isVideo) {
     let rows = '';
@@ -2716,40 +2720,33 @@ async function openRootsDialog(kind) {
     metaHtml = '<h3 class="roots-meta-title">元数据刮削</h3>' +
       '<table><tbody>' + rows + '</tbody></table>' +
       '<p class="muted">保存后立即热应用；扫描到新片目时按此配置刮削。</p>' +
-      '<button id="rootsMetaSave" type="button">保存刮削设置</button>';
+      `<button id="${p}MetaSave" type="button">保存刮削设置</button>`;
   }
-  const dlg = document.createElement('div');
-  dlg.id = 'rootsDialog';
-  dlg.className = 'modal';
-  dlg.innerHTML = '<div class="modal-box wide roots-form">' +
+  box.innerHTML =
     `<h3>${isVideo ? '影视设置' : '音乐库设置'}</h3>` +
     '<p class="muted">库路径可以添加多个目录；每行一个绝对路径，例如 /mnt/media/movies。' +
     '删除后点击保存生效。</p>' +
-    '<div id="rootsList" class="roots-list"></div>' +
+    `<div id="${p}List" class="roots-list"></div>` +
     '<label>添加路径（每行一个）' +
-      '<textarea id="rootsInput" rows="2" placeholder="/mnt/media/movies"></textarea>' +
+      `<textarea id="${p}Input" rows="2" placeholder="/mnt/media/movies"></textarea>` +
     '</label>' +
     metaHtml +
-    '<p id="rootsError" class="error roots-error"></p>' +
-    '<div class="modal-actions"><button id="rootsCancel" type="button">关闭</button>' +
-      '<button id="rootsAdd" type="button">添加</button>' +
-      '<button id="rootsSave" type="button" class="primary">保存并重新扫描</button>' +
-    '</div></div>';
-  document.body.appendChild(dlg);
-  dlg.style.display = 'flex';
-  const errorEl = dlg.querySelector('#rootsError');
-  const listEl = dlg.querySelector('#rootsList');
-  const inputEl = dlg.querySelector('#rootsInput');
+    `<p id="${p}Error" class="error roots-error"></p>` +
+    `<button id="${p}Add" type="button">添加</button> ` +
+    `<button id="${p}Save" type="button" class="primary">保存并重新扫描</button>`;
+  const errorEl = box.querySelector('#' + p + 'Error');
+  const listEl = box.querySelector('#' + p + 'List');
+  const inputEl = box.querySelector('#' + p + 'Input');
   const render = () => {
     if (!paths.length) {
       listEl.innerHTML = '<p class="muted">暂无路径</p>';
       return;
     }
-    listEl.innerHTML = paths.map((p, i) => {
-      const a = aclMap[p] || {};
+    listEl.innerHTML = paths.map((pth, i) => {
+      const a = aclMap[pth] || {};
       const scope = ((a.groups || []).join(',') || '全部组') + ' / '
                   + ((a.users || []).join(',') || '全部用户');
-      return `<div class="roots-row"><code>${esc(p)}</code>` +
+      return `<div class="roots-row"><code>${esc(pth)}</code>` +
         `<span class="muted">${esc(scope)}</span>` +
         `<button type="button" data-acl-root="${i}">权限</button>` +
         `<button type="button" data-rm-root="${i}">删除</button></div>`;
@@ -2763,13 +2760,13 @@ async function openRootsDialog(kind) {
     });
     listEl.querySelectorAll('[data-acl-root]').forEach(b => {
       b.onclick = async () => {
-        const path = paths[Number(b.dataset.aclRoot)];
-        const acl = await editAcl((isVideo ? '影视库' : '音乐库') + '路径权限：' + path,
-                                  aclMap[path] || {});
+        const pth = paths[Number(b.dataset.aclRoot)];
+        const acl = await editAcl((isVideo ? '影视库' : '音乐库') + '路径权限：' + pth,
+                                  aclMap[pth] || {});
         if (!acl) return;
         try {
-          await saveResourceAcl(isVideo ? 'video' : 'music', path, acl);
-          aclMap[path] = acl;
+          await saveResourceAcl(isVideo ? 'video' : 'music', pth, acl);
+          aclMap[pth] = acl;
           notify('路径权限已保存');
           render();
         } catch (e) { notify('保存权限失败：' + e); }
@@ -2780,27 +2777,21 @@ async function openRootsDialog(kind) {
     const lines = String(inputEl && inputEl.value || '').split(/\r?\n/);
     let added = 0;
     for (const line of lines) {
-      const p = line.trim();
-      if (!p) continue;
-      if (paths.includes(p)) {
-        if (errorEl) errorEl.textContent = '路径已在列表中：' + p;
+      const q = line.trim();
+      if (!q) continue;
+      if (paths.includes(q)) {
+        if (errorEl) errorEl.textContent = '路径已在列表中：' + q;
         continue;
       }
-      paths.push(p);
+      paths.push(q);
       added++;
     }
     if (inputEl) inputEl.value = '';
     if (added && errorEl) errorEl.textContent = '';
     render();
   };
-  const close = () => {
-    dlg.style.display = 'none';
-    if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
-  };
-  dlg.querySelector('#rootsAdd').onclick = add;
-  dlg.querySelector('#rootsCancel').onclick = close;
-  dlg.onclick = (e) => { if (e.target === dlg) close(); };
-  const save = async () => {
+  box.querySelector('#' + p + 'Add').onclick = add;
+  box.querySelector('#' + p + 'Save').onclick = async () => {
     if (errorEl) errorEl.textContent = '';
     try {
       const body = isVideo ? { video: paths, audio: other }
@@ -2813,21 +2804,18 @@ async function openRootsDialog(kind) {
         const err = await res.json().catch(() => ({}));
         throw new Error(err.error || ('HTTP ' + res.status));
       }
-      close();
       notify('库路径已保存，正在重新扫描…');
       try { await api('/api/videos/rescan', { method: 'POST' }); } catch (e) { /* 可能已在扫描 */ }
-      setTimeout(() => loadTab(isVideo ? 'video' : 'music'), 1500);
     } catch (e) {
       if (errorEl) errorEl.textContent = '保存失败：' + e;
     }
   };
-  dlg.querySelector('#rootsSave').onclick = save;
-  const metaSave = dlg.querySelector('#rootsMetaSave');
+  const metaSave = box.querySelector('#' + p + 'MetaSave');
   if (metaSave) metaSave.onclick = async () => {
     if (errorEl) errorEl.textContent = '';
     const payload = {};
     for (const field of SETTINGS_SPECS.video.fields) {
-      const el = dlg.querySelector('[id="settings_' + field.key + '"]');
+      const el = box.querySelector('[id="settings_' + field.key + '"]');
       if (!el) continue;
       if (field.type === 'checkbox') payload[field.key] = el.checked ? 1 : 0;
       else if (field.type === 'number') payload[field.key] = parseInt(el.value, 10) || 0;
@@ -2843,11 +2831,9 @@ async function openRootsDialog(kind) {
     }
   };
   render();
-  if (inputEl && inputEl.focus) inputEl.focus();
 }
 
 function bindVideosToolbar(panel) {
-  panel.querySelectorAll('[data-roots]').forEach(b => b.onclick = () => openRootsDialog(b.dataset.roots));
   const scan = panel.querySelector('#vRescan');
   if (scan) scan.onclick = async () => {
     try {
@@ -3247,7 +3233,6 @@ async function renderMusic(panel) {
 }
 
 function bindMusicToolbar(panel) {
-  panel.querySelectorAll('[data-roots]').forEach(b => b.onclick = () => openRootsDialog(b.dataset.roots));
   const rescan = panel.querySelector('#mRescan');
   if (rescan) rescan.onclick = async () => {
     try { await api('/api/videos/rescan', { method: 'POST' }); notify('已开始扫描'); }
@@ -3523,7 +3508,6 @@ async function renderFiles(panel) {
       '<span class="muted">本地文件夹：' + esc(rootLabel) + '</span></div>';
     await renderMounts(panel, { mounts: localMounts, shareMode: true, topBar: topBar,
                                 rerender: () => renderFiles(panel) });
-    bindSettingsButtons(panel);
     const sel = panel.querySelector('#filesShare');
     if (sel) sel.onchange = () => {
       state.filesShare = sel.value;
@@ -4751,54 +4735,43 @@ async function renderMediaLibsInto(box, refresh) {
 }
 
 /** 相册设置：本地库（共享相册扫描）+ 外部图库 + 私有相册说明 */
-async function openMediaSettingsDialog() {
+/** 相册设置（内嵌在设置页）：共享相册扫描 + 外部图库登记/授权 */
+async function renderMediaSettingsSection(box) {
   if (!isAdmin()) return;
   let settings = {};
   try { settings = await (await api('/api/settings')).json(); }
-  catch (e) { notify('读取设置失败：' + e); return; }
+  catch (e) { box.innerHTML = '<p class="error">读取设置失败：' + esc(String(e)) + '</p>'; return; }
   const md = settings.media || {};
-  const dlg = document.createElement('div');
-  dlg.id = 'mediaSettingsDialog';
-  dlg.className = 'modal';
-  dlg.innerHTML = '<div class="modal-box wide settings-dialog"><h3>相册设置</h3>' +
+  box.innerHTML =
+    '<h3>相册设置</h3>' +
     '<h3 class="roots-meta-title">本地库（共享相册）</h3>' +
     '<table><tbody>' +
-      `<tr><td>相册根目录</td><td><input id="msScanDir" value="${esc(md.scanDir || './photos')}"></td></tr>` +
-      `<tr><td>扫描周期（秒）</td><td><input id="msInterval" type="number" value="${esc(md.scanInterval ?? 300)}"></td></tr>` +
-      `<tr><td>缩略图长边（px）</td><td><input id="msThumb" type="number" value="${esc(md.thumbSize ?? 320)}"></td></tr>` +
-      `<tr><td>增量扫描</td><td><label class="share-check"><input id="msIncremental" type="checkbox"` +
+      `<tr><td>相册根目录</td><td><input id="medScanDir" value="${esc(md.scanDir || './photos')}"></td></tr>` +
+      `<tr><td>扫描周期（秒）</td><td><input id="medInterval" type="number" value="${esc(md.scanInterval ?? 300)}"></td></tr>` +
+      `<tr><td>缩略图长边（px）</td><td><input id="medThumb" type="number" value="${esc(md.thumbSize ?? 320)}"></td></tr>` +
+      `<tr><td>增量扫描</td><td><label class="share-check"><input id="medIncremental" type="checkbox"` +
         `${md.incremental === false ? '' : ' checked'}> 仅处理变化的文件</label></td></tr>` +
     '</tbody></table>' +
     '<p class="muted">每个用户的私有相册自动保存在 <code>&lt;相册根&gt;/.users/&lt;用户名&gt;</code>，' +
     '仅本人可见，不会混入共享相册。</p>' +
     '<h3 class="roots-meta-title">外部图库（本地目录）</h3>' +
-    '<div class="row"><button id="msLibAdd" type="button">登记目录…</button> ' +
+    '<div class="row"><button id="medLibAdd" type="button">登记目录…</button> ' +
       '<span class="muted">只读索引；可授权给用户/组，授权仅管理员可见</span></div>' +
-    '<div id="msLibsList" class="link-list"></div>' +
-    '<p id="msError" class="error"></p>' +
-    '<div class="modal-actions"><button id="msCancel" type="button">关闭</button>' +
-    '<button id="msSave" type="button" class="primary">保存并扫描</button></div></div>';
-  document.body.appendChild(dlg);
-  dlg.style.display = 'flex';
-  const box = dlg.querySelector('#msLibsList');
-  const errorEl = dlg.querySelector('#msError');
-  const close = () => {
-    dlg.style.display = 'none';
-    if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
-  };
-  dlg.querySelector('#msCancel').onclick = close;
-  dlg.onclick = (e) => { if (e.target === dlg) close(); };
-  dlg.querySelector('#msLibAdd').onclick = async () => {
+    '<div id="medLibsList" class="link-list"></div>' +
+    '<p id="medError" class="error"></p>' +
+    '<button id="medSave" type="button" class="primary">保存并扫描</button>';
+  const errorEl = box.querySelector('#medError');
+  box.querySelector('#medLibAdd').onclick = async () => {
     if (await registerMediaLib())
-      await renderMediaLibsInto(box);
+      await renderMediaLibsInto(box.querySelector('#medLibsList'));
   };
-  dlg.querySelector('#msSave').onclick = async () => {
+  box.querySelector('#medSave').onclick = async () => {
     if (errorEl) errorEl.textContent = '';
     const payload = {
-      scanDir: dlg.querySelector('#msScanDir').value.trim(),
-      scanInterval: parseInt(dlg.querySelector('#msInterval').value, 10) || 0,
-      thumbSize: parseInt(dlg.querySelector('#msThumb').value, 10) || 0,
-      incremental: dlg.querySelector('#msIncremental').checked ? 1 : 0,
+      scanDir: box.querySelector('#medScanDir').value.trim(),
+      scanInterval: parseInt(box.querySelector('#medInterval').value, 10) || 0,
+      thumbSize: parseInt(box.querySelector('#medThumb').value, 10) || 0,
+      incremental: box.querySelector('#medIncremental').checked ? 1 : 0,
     };
     if (!payload.scanDir) {
       if (errorEl) errorEl.textContent = '相册根目录不能为空';
@@ -4812,30 +4785,28 @@ async function openMediaSettingsDialog() {
       else notify('保存失败：' + e);
       return;
     }
-    close();
     notify('相册设置已保存，正在重新扫描…');
     try { await api('/api/media/scan', { method: 'POST' }); } catch (e) { /* 可能已在扫描 */ }
-    loadTab('media');
+    loadTab('system');
   };
-  await renderMediaLibsInto(box);
+  await renderMediaLibsInto(box.querySelector('#medLibsList'));
 }
 
 /** 文件设置：网盘根路径 + 本地文件夹（读写按用户授权） */
-async function openFilesSettingsDialog() {
+/** 文件设置（内嵌在设置页）：网盘根路径 + 本地文件夹登记/授权 */
+async function renderFilesSettingsSection(box) {
   if (!isAdmin()) return;
   let settings = {};
   try { settings = await (await api('/api/settings')).json(); }
-  catch (e) { notify('读取设置失败：' + e); return; }
+  catch (e) { box.innerHTML = '<p class="error">读取设置失败：' + esc(String(e)) + '</p>'; return; }
   const files = settings.files || {};
   let mounts = [];
   try { mounts = await (await api('/api/mounts')).json(); }
   catch (e) { mounts = []; }
   const locals = mounts.filter(m => m.driver === 'local');
 
-  const dlg = document.createElement('div');
-  dlg.id = 'filesSettingsDialog';
-  dlg.className = 'modal';
-  dlg.innerHTML = '<div class="modal-box wide settings-dialog"><h3>文件设置</h3>' +
+  box.innerHTML =
+    '<h3>文件设置</h3>' +
     '<h3 class="roots-meta-title">网盘空间</h3>' +
     '<table><tbody>' +
       `<tr><td>网盘根目录</td><td><input id="fsRoot" value="${esc(files.root || './files')}"></td></tr>` +
@@ -4852,20 +4823,11 @@ async function openFilesSettingsDialog() {
       '<tr><td>名称</td><td><input id="fsMountName" placeholder="显示名称，如 影视盘"></td></tr>' +
       '<tr><td>目录</td><td><input id="fsMountPath" placeholder="/mnt/disk1/files（绝对路径）"></td></tr>' +
     '</tbody></table>' +
-    '<button id="fsMountAdd" type="button">添加本地文件夹</button>' +
-    '<p id="fsError" class="error"></p>' +
-    '<div class="modal-actions"><button id="fsCancel" type="button">关闭</button>' +
-    '<button id="fsSave" type="button" class="primary">保存</button></div></div>';
-  document.body.appendChild(dlg);
-  dlg.style.display = 'flex';
-  const errorEl = dlg.querySelector('#fsError');
-  const listEl = dlg.querySelector('#fsMountsList');
-  const close = () => {
-    dlg.style.display = 'none';
-    if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
-  };
-  dlg.querySelector('#fsCancel').onclick = close;
-  dlg.onclick = (e) => { if (e.target === dlg) close(); };
+    '<button id="fsMountAdd" type="button">添加本地文件夹</button> ' +
+    '<button id="fsSave" type="button" class="primary">保存</button>' +
+    '<p id="fsError" class="error"></p>';
+  const errorEl = box.querySelector('#fsError');
+  const listEl = box.querySelector('#fsMountsList');
   const renderMounts = () => {
     if (!locals.length) {
       listEl.innerHTML = '<p class="muted">还没有登记本地文件夹</p>';
@@ -4896,10 +4858,10 @@ async function openFilesSettingsDialog() {
       };
     });
   };
-  dlg.querySelector('#fsMountAdd').onclick = async () => {
+  box.querySelector('#fsMountAdd').onclick = async () => {
     if (errorEl) errorEl.textContent = '';
-    const name = dlg.querySelector('#fsMountName').value.trim();
-    const root = dlg.querySelector('#fsMountPath').value.trim();
+    const name = box.querySelector('#fsMountName').value.trim();
+    const root = box.querySelector('#fsMountPath').value.trim();
     if (!name || !root) {
       if (errorEl) errorEl.textContent = '名称和目录不能为空';
       return;
@@ -4914,24 +4876,24 @@ async function openFilesSettingsDialog() {
       if (errorEl) errorEl.textContent = '添加失败：' + e;
       return;
     }
-    dlg.querySelector('#fsMountName').value = '';
-    dlg.querySelector('#fsMountPath').value = '';
+    box.querySelector('#fsMountName').value = '';
+    box.querySelector('#fsMountPath').value = '';
     try { mounts = await (await api('/api/mounts')).json(); }
     catch (e) { /* 忽略 */ }
     locals.length = 0;
     locals.push(...mounts.filter(m => m.driver === 'local'));
     renderMounts();
   };
-  dlg.querySelector('#fsSave').onclick = async () => {
+  box.querySelector('#fsSave').onclick = async () => {
     if (errorEl) errorEl.textContent = '';
-    const root = dlg.querySelector('#fsRoot').value.trim();
+    const root = box.querySelector('#fsRoot').value.trim();
     if (!root) {
       if (errorEl) errorEl.textContent = '网盘根目录不能为空';
       return;
     }
     const payload = {
       root: root,
-      writable: dlg.querySelector('#fsWritable').checked ? 1 : 0,
+      writable: box.querySelector('#fsWritable').checked ? 1 : 0,
     };
     try {
       await api('/api/settings', { method: 'POST',
@@ -4941,9 +4903,8 @@ async function openFilesSettingsDialog() {
       else notify('保存失败：' + e);
       return;
     }
-    close();
     notify('文件设置已保存');
-    loadTab('files');
+    loadTab('system');
   };
   renderMounts();
 }
@@ -5447,7 +5408,6 @@ async function renderMounts(panel, opts = {}) {
       '管理员登记的本地文件夹会出现在「文件」页。</p>';
     const netAdd0 = panel.querySelector('#netAdd');
     if (netAdd0) netAdd0.onclick = () => openMountSettingsDialog();
-    bindMountSettings(panel);
     return;
   }
   if (!usable.some(m => m.id === mountCtx.id)) {
@@ -5596,8 +5556,6 @@ async function renderMounts(panel, opts = {}) {
     html += '</tbody></table></div>';
   }
   panel.innerHTML = html;
-  if (!shareMode)
-    bindMountSettings(panel);
   bindMounts(panel, mount, rerender);
 }
 
@@ -6048,20 +6006,22 @@ async function openMountAcl(mount) {
 }
 
 /** 存储挂载管理（管理员设置弹窗） */
-async function openMountSettingsDialog() {
+/**
+ * 聚合（外站汇集）设置（内嵌在设置页；「＋ 添加外站」按钮经弹窗包装调用）。
+ * 仅外站驱动；本地文件夹（driver=local）不在本节显示。
+ */
+async function renderMountsSection(box) {
   let mounts = [];
   try { mounts = await (await api('/api/mounts')).json(); }
-  catch (e) { notify('读取挂载失败：' + e); return; }
+  catch (e) { box.innerHTML = '<p class="error">读取挂载失败：' + esc(String(e)) + '</p>'; return; }
   let editing = null;      // null = 新增
-  const dlg = document.createElement('div');
-  dlg.id = 'mountSettingsDialog';
-  dlg.className = 'modal';
-  dlg.innerHTML = '<div class="modal-box wide settings-dialog"><h3>聚合（外站汇集）</h3>' +
+  box.innerHTML =
+    '<h3>聚合设置（外站汇集）</h3>' +
     '<p class="muted">OpenList 式汇集：把 WebDAV、FTP/SFTP/SMB、阿里云盘、' +
     'OneDrive、Google Drive、百度网盘、115、夸克、123 等挂进来，' +
     '像本地文件一样浏览/下载/上传。自己添加的外站只有本人（与管理员）可见；' +
     '本地路径不支持在这里添加，管理员登记的本地文件夹出现在「文件」页。</p>' +
-    '<div id="msMountList" class="link-list"></div>' +
+    '<div id="mmList" class="link-list"></div>' +
     '<p class="muted">新增 / 编辑挂载</p>' +
     '<table><tbody>' +
       '<tr><td>名称</td><td><input id="mmName" placeholder="如：家庭 NAS"></td></tr>' +
@@ -6075,30 +6035,27 @@ async function openMountSettingsDialog() {
     '<label class="share-check"><input id="mmReadonly" type="checkbox"> 只读挂载</label> ' +
     '<label class="share-check"><input id="mmEnabled" type="checkbox" checked> 启用</label>' +
     '<p id="mmError" class="error"></p>' +
-    '<div class="modal-actions"><button id="mmExport" type="button">导出配置</button>' +
+    '<button id="mmExport" type="button">导出配置</button> ' +
       '<button id="mmImport" type="button">导入配置</button>' +
-      '<input id="mmImportFile" type="file" accept="application/json,.json" hidden>' +
-      '<button id="mmReset" type="button">清空表单</button>' +
-      '<button id="mmSave" type="button" class="primary">保存挂载</button>' +
-      '<button id="msClose" type="button">关闭</button></div></div>';
-  document.body.appendChild(dlg);
-  dlg.style.display = 'flex';
-  const errEl = dlg.querySelector('#mmError');
-  const listEl = dlg.querySelector('#msMountList');
-  const driverSel = dlg.querySelector('#mmDriver');
-  const configBox = dlg.querySelector('#mmConfig');
+      '<input id="mmImportFile" type="file" accept="application/json,.json" hidden> ' +
+      '<button id="mmReset" type="button">清空表单</button> ' +
+      '<button id="mmSave" type="button" class="primary">保存挂载</button>';
+  const errEl = box.querySelector('#mmError');
+  const listEl = box.querySelector('#mmList');
+  const driverSel = box.querySelector('#mmDriver');
+  const configBox = box.querySelector('#mmConfig');
   const fillConfig = (values) => {
     configBox.innerHTML = mountConfigFields(driverSel.value, values);
   };
   const fillForm = (m) => {
     editing = m || null;
-    dlg.querySelector('#mmName').value = m ? m.name : '';
-    dlg.querySelector('#mmPath').value = m ? m.mountPath : '/';
+    box.querySelector('#mmName').value = m ? m.name : '';
+    box.querySelector('#mmPath').value = m ? m.mountPath : '/';
     driverSel.value = m ? m.driver : 'webdav';
-    const ro = dlg.querySelector('#mmReadonly');
+    const ro = box.querySelector('#mmReadonly');
     ro.checked = !!(m && m.readOnly);
     ro.disabled = false;
-    dlg.querySelector('#mmEnabled').checked = m ? m.enabled : true;
+    box.querySelector('#mmEnabled').checked = m ? m.enabled : true;
     fillConfig(m ? mountConfigOf(m) : {});
     if (errEl) errEl.textContent = '';
   };
@@ -6153,7 +6110,7 @@ async function openMountSettingsDialog() {
     });
   };
   driverSel.onchange = () => fillConfig({});
-  const exportBtn = dlg.querySelector('#mmExport');
+  const exportBtn = box.querySelector('#mmExport');
   if (exportBtn) exportBtn.onclick = () => {
     const payload = { version: 1, exportedAt: new Date().toISOString(),
       mounts: mounts.filter(m => m.driver !== 'local').map(m =>
@@ -6169,8 +6126,8 @@ async function openMountSettingsDialog() {
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
     notify('已导出挂载配置（含凭据，请妥善保管）');
   };
-  const importBtn = dlg.querySelector('#mmImport');
-  const importFile = dlg.querySelector('#mmImportFile');
+  const importBtn = box.querySelector('#mmImport');
+  const importFile = box.querySelector('#mmImportFile');
   if (importBtn && importFile) {
     importBtn.onclick = () => importFile.click();
     importFile.onchange = async () => {
@@ -6207,23 +6164,17 @@ async function openMountSettingsDialog() {
       importFile.value = '';
     };
   }
-  dlg.querySelector('#mmReset').onclick = () => fillForm(null);
-  dlg.querySelector('#msClose').onclick = () => {
-    dlg.style.display = 'none';
-    if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
-    if (state.tab === 'mounts') loadTab('mounts');
-  };
-  dlg.onclick = (e) => { if (e.target === dlg) dlg.querySelector('#msClose').onclick(); };
-  dlg.querySelector('#mmSave').onclick = async () => {
+  box.querySelector('#mmReset').onclick = () => fillForm(null);
+  box.querySelector('#mmSave').onclick = async () => {
     if (errEl) errEl.textContent = '';
-    const name = dlg.querySelector('#mmName').value.trim();
-    const mountPath = dlg.querySelector('#mmPath').value.trim();
+    const name = box.querySelector('#mmName').value.trim();
+    const mountPath = box.querySelector('#mmPath').value.trim();
     if (!name || !mountPath) {
       if (errEl) errEl.textContent = '名称与挂载路径不能为空';
       return;
     }
     const config = {};
-    dlg.querySelectorAll('.mf').forEach(el => {
+    box.querySelectorAll('.mf').forEach(el => {
       config[el.dataset.key] = el.dataset.type === 'checkbox' ? el.checked : el.value;
     });
     const payload = {
@@ -6232,8 +6183,8 @@ async function openMountSettingsDialog() {
       mountPath: mountPath,
       driver: driverSel.value,
       config: JSON.stringify(config),
-      readOnly: dlg.querySelector('#mmReadonly').checked ? 1 : 0,
-      enabled: dlg.querySelector('#mmEnabled').checked ? 1 : 0,
+      readOnly: box.querySelector('#mmReadonly').checked ? 1 : 0,
+      enabled: box.querySelector('#mmEnabled').checked ? 1 : 0,
       sort: editing ? editing.sort : 0,
     };
     try {
@@ -6253,9 +6204,22 @@ async function openMountSettingsDialog() {
   renderList();
 }
 
-function bindMountSettings(panel) {
-  const b = panel.querySelector('[data-settings="mounts"]');
-  if (b) b.onclick = () => openMountSettingsDialog();
+/** 聚合页「＋ 添加外站」仍以弹窗打开（内容与设置页一致） */
+async function openMountSettingsDialog() {
+  const dlg = document.createElement('div');
+  dlg.id = 'mountSettingsDialog';
+  dlg.className = 'modal';
+  dlg.style.display = 'flex';
+  dlg.innerHTML = '<div class="modal-box wide settings-dialog"><div id="mmBox"></div>' +
+    '<div class="modal-actions"><button id="mmCloseBtn" type="button">关闭</button></div></div>';
+  document.body.appendChild(dlg);
+  dlg.onclick = (e) => { if (e.target === dlg) dlg.remove(); };
+  const done = () => {
+    dlg.remove();
+    if (state.tab === 'mounts' || state.tab === 'system') loadTab(state.tab);
+  };
+  dlg.querySelector('#mmCloseBtn').onclick = done;
+  await renderMountsSection(dlg.querySelector('#mmBox'));
 }
 
 /*==================== 人物管理（AI 聚类的人工纠正） ====================*/
@@ -6924,7 +6888,6 @@ async function renderShares(panel) {
   }
   const types = [['ftp', 'FTP'], ['smb', 'SMB'], ['sftp', 'SFTP'], ['webdav', 'WebDAV']];
   let html = '<div class="toolbar">' +
-    (admin ? '<button data-settings="shares">⚙ 共享设置</button> ' : '') +
     '<span class="muted">每个共享只启用一种协议；未出现在授权列表中的用户/组没有任何访问权限。</span></div>';
   for (const [type, label] of types) {
     const list = shares.filter(s => s.protocol === type);
@@ -7237,156 +7200,67 @@ const SETTINGS_SPECS = {
   },
 };
 
-function settingsButton(kind) {
-  return isAdmin() ? `<button data-settings="${kind}">⚙ 设置</button> ` : '';
-}
-
-function bindSettingsButtons(panel) {
-  panel.querySelectorAll('[data-settings]').forEach(b => {
-    b.onclick = () => openSettingsDialog(b.dataset.settings);
-  });
-}
-
-function settingsFieldValue(settings, field) {
-  const section = settings && settings[field.section] ? settings[field.section] : {};
-  return section[field.key] === undefined ? field.def : section[field.key];
-}
-
-function settingsFieldHtml(field, settings) {
-  const id = 'settings_' + field.key;
-  const value = settingsFieldValue(settings, field);
-  if (field.type === 'checkbox') {
-    return `<label class="share-check"><input id="${id}" type="checkbox"${value ? ' checked' : ''}> ` +
-      esc(field.label) + '</label>';
-  }
-  if (field.type === 'select') {
-    const opts = (field.options || []).map(([v, text]) =>
-      `<option value="${esc(v)}"${String(value) === v ? ' selected' : ''}>${esc(text)}</option>`).join('');
-    return `<select id="${id}">${opts}</select>`;
-  }
-  return `<input id="${id}" type="${field.type || 'text'}" value="${esc(value === null || value === undefined ? '' : String(value))}"` +
-    (field.type === 'password' ? ' autocomplete="off"' : '') + '>';
-}
-
-function settingsModalHtml(kind, settings) {
-  if (kind === 'shares')
-    return '<div class="modal-box wide settings-dialog"><h3>共享设置</h3>' +
-      '<p class="muted">FTP / SMB / SFTP 的监听端口与加密选项在配置文件中设置；修改端口后需重启共享服务。</p>' +
-      '<table><tbody><tr><td>FTP 端口</td><td>' + esc((settings.restartRequired?.share?.ftpPort) ?? '-') + '</td></tr>' +
-      '<tr><td>SMB 端口</td><td>' + esc((settings.restartRequired?.share?.smbPort) ?? '-') + '</td></tr>' +
-      '<tr><td>SFTP 端口</td><td>' + esc((settings.restartRequired?.share?.sftpPort) ?? '-') + '</td></tr>' +
-      '<tr><td>WebDAV</td><td>不在此页配置；由网盘/共享模块独立提供</td></tr>' +
-      '</tbody></table>' +
-      '<div class="modal-actions"><button id="settingsRestartShare" type="button">重启共享服务</button>' +
-      '<button id="settingsRestartWeb" type="button">重启 Web 监听</button>' +
-      '<button id="settingsCancel" type="button">关闭</button></div></div>';
-  const spec = SETTINGS_SPECS[kind];
-  if (!spec)
-    return '';
-  let rows = '';
-  for (const field of spec.fields)
-    rows += `<tr><td>${esc(field.label)}</td><td>${settingsFieldHtml(field, settings)}</td></tr>`;
-  return '<div class="modal-box wide settings-dialog"><h3>' + esc(spec.title) + '</h3>' +
-    '<table><tbody>' + rows + '</tbody></table>' +
-    '<p id="settingsError" class="error"></p>' +
-    '<div class="modal-actions"><button id="settingsCancel" type="button">取消</button>' +
-    '<button id="settingsSave" type="button" class="primary">保存并热应用</button></div></div>';
-}
-
-async function openRdeskServiceDialog(data) {
-  let cfg = {};
-  try { cfg = await (await api('/api/rdesk/config')).json(); } catch (e) { cfg = {}; }
-  if (!data || !data.key) {
-    try { const pd = await (await api('/api/rdesk/peers')).json(); data = { key: pd.key || '' }; }
-    catch (e) { data = { key: (cfg.key || '') }; }
-  }
-  const dlg = document.createElement('div');
-  dlg.id = 'rdeskCfgDialog';
-  dlg.className = 'modal';
-  dlg.style.display = 'flex';
-  dlg.innerHTML =
-    '<div class="modal-box" style="min-width:340px">' +
-    '<h3>远程桌面服务设置</h3>' +
-    '<div style="display:flex;flex-direction:column;gap:10px">' +
-    '<label>信令端口 <input id="rdeskCfgPort" type="number" value="' + (cfg.port || 21116) + '" style="width:120px;padding:5px 8px;border:1px solid #d8dee9;border-radius:6px"></label>' +
-    '<label>中继端口 <input id="rdeskCfgRelayPort" type="number" value="' + (cfg.relayPort || 21117) + '" style="width:120px;padding:5px 8px;border:1px solid #d8dee9;border-radius:6px"></label>' +
-    '<label>API 端口 <input id="rdeskCfgApiPort" type="number" value="' + (cfg.apiPort || 21114) + '" style="width:120px;padding:5px 8px;border:1px solid #d8dee9;border-radius:6px"><span class="muted">（0 = 禁用）</span></label>' +
-    '<div><b>Key</b> <code style="word-break:break-all" id="rdeskCfgKey">' + esc(data.key || cfg.key || '-') + '</code> ' +
-    '<button id="rdeskCfgCopyKey" style="padding:3px 10px;border:1px solid #d8dee9;background:#fff;border-radius:6px;cursor:pointer">复制</button> ' +
-    '<button id="rdeskCfgRegenKey" style="padding:3px 10px;border:1px solid #ef4444;color:#ef4444;background:#fff;border-radius:6px;cursor:pointer">重新生成（重置所有客户端）</button></div>' +
-    '<p class="muted">端口/Key 的修改需重启服务生效；保存时系统会自动短暂重启 linas-web，约 2~3 秒后页面自动刷新。</p>' +
-    '</div>' +
-    '<div style="margin-top:14px;text-align:right">' +
-    '<button id="rdeskCfgSave" style="padding:6px 14px;background:#2563eb;color:#fff;border:none;border-radius:6px;cursor:pointer">保存并重启服务</button> ' +
-    '<button id="rdeskCfgClose" style="padding:6px 14px;border:1px solid #d8dee9;background:#fff;border-radius:6px;cursor:pointer">关闭</button>' +
-    '</div></div></div>';
-  document.body.appendChild(dlg);
-  document.getElementById('rdeskCfgClose').onclick = () => dlg.remove();
-  document.getElementById('rdeskCfgCopyKey').onclick = () => {
-    try { navigator.clipboard.writeText(cfg.key || ''); notify('Key 已复制'); } catch (e) {}
-  };
-  document.getElementById('rdeskCfgRegenKey').onclick = async () => {
-    if (!(await modalConfirm('重新生成 Key 后，所有已配置的 RustDesk 客户端都要重新填 Key，确认继续？'))) return;
-    try {
-      const r = await (await api('/api/rdesk/regen-key', { method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ restart: 1 }) })).json();
-      document.getElementById('rdeskCfgKey').textContent = r.key || '';
-      notify('新 Key 已生成，约 2 秒后服务自动重启');
-      setTimeout(() => location.reload(), 2500);
-    } catch (e) { alert('重生成失败：' + e.message); }
-  };
-  document.getElementById('rdeskCfgSave').onclick = async () => {
-    try {
-      await api('/api/rdesk/config', { method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          port: Number(document.getElementById('rdeskCfgPort').value),
-          relayPort: Number(document.getElementById('rdeskCfgRelayPort').value),
-          apiPort: Number(document.getElementById('rdeskCfgApiPort').value),
-          restart: 1 }) });
-      notify('已保存，约 2 秒后服务自动重启');
-      setTimeout(() => location.reload(), 2500);
-    } catch (e) { alert('保存失败：' + e.message); }
-    dlg.remove();
-  };
-}
-
-async function openSettingsDialog(kind) {
-  if (!isAdmin()) return;
-  // 有专门弹窗的设置在这里统一入口（管理控制台「系统」页也走这里）
-  if (kind === 'media') { await openMediaSettingsDialog(); return; }
-  if (kind === 'files') { await openFilesSettingsDialog(); return; }
-  if (kind === 'mounts') { await openMountSettingsDialog(); return; }
-  if (kind === 'rdesk') { await openRdeskServiceDialog(); return; }
-  // 影视/音乐：库路径 + 权限（+ 刮削）共用 openRootsDialog
-  if (kind === 'video' || kind === 'audio') { await openRootsDialog(kind); return; }
+/**
+ * 简单键值设置（通知/磁盘/存储/用户与安全/备份）：内嵌在设置页，每节独立保存。
+ */
+async function renderSpecSections(box) {
   let settings = {};
-  try { settings = await (await api('/api/settings')).json(); }
-  catch (e) { notify('读取设置失败：' + e); return; }
-  const dlg = document.createElement('div');
-  dlg.id = 'settingsDialog';
-  dlg.className = 'modal';
-  dlg.innerHTML = settingsModalHtml(kind, settings);
-  document.body.appendChild(dlg);
-  dlg.style.display = 'flex';
-  let done = false;
-  const finish = () => {
-    if (done) return;
-    done = true;
-    document.removeEventListener('keydown', onKey);
-    openModalCount = Math.max(0, openModalCount - 1);
-    dlg.style.display = 'none';
-    if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
-  };
-  const onKey = (e) => { if (e.key === 'Escape') finish(); };
-  dlg.onclick = (e) => { if (e.target === dlg) finish(); };
-  document.addEventListener('keydown', onKey);
-  openModalCount++;
-  const cancel = dlg.querySelector('#settingsCancel');
-  if (cancel) cancel.onclick = finish;
+  try { settings = await (await api('/api/settings')).json(); } catch (e) { settings = {}; }
+  const kinds = ['system', 'disks', 'storage', 'users', 'backup'];
+  let html = '';
+  for (const kind of kinds) {
+    const spec = SETTINGS_SPECS[kind];
+    if (!spec) continue;
+    let rows = '';
+    for (const field of spec.fields)
+      rows += `<tr><td>${esc(field.label)}</td><td>${settingsFieldHtml(field, settings)}</td></tr>`;
+    html += `<h3>${esc(spec.title)}</h3><table><tbody>${rows}</tbody></table>` +
+      `<p id="specErr_${kind}" class="error"></p>` +
+      `<button id="specSave_${kind}" type="button" class="primary">保存并热应用</button>`;
+  }
+  box.innerHTML = html;
+  for (const kind of kinds) {
+    const save = box.querySelector('#specSave_' + kind);
+    if (!save) continue;
+    save.onclick = async () => {
+      const err = box.querySelector('#specErr_' + kind);
+      if (err) err.textContent = '';
+      const payload = {};
+      for (const field of SETTINGS_SPECS[kind].fields) {
+        const el = box.querySelector('[id="settings_' + field.key + '"]');
+        if (!el) continue;
+        if (field.type === 'checkbox') payload[field.key] = el.checked ? 1 : 0;
+        else if (field.type === 'number') payload[field.key] = parseInt(el.value, 10) || 0;
+        else payload[field.key] = el.value;
+      }
+      try {
+        const r = await (await api('/api/settings', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload) })).json();
+        notify('已应用：' + ((r.applied || []).join(', ') || 'ok'));
+      } catch (e) {
+        if (err) err.textContent = '保存失败：' + e;
+        else notify('保存失败：' + e);
+      }
+    };
+  }
+}
 
-  const restartShare = dlg.querySelector('#settingsRestartShare');
+/** 共享服务设置（内嵌在设置页）：端口展示 + 重启操作 */
+async function renderSharesSection(box) {
+  let settings = {};
+  try { settings = await (await api('/api/settings')).json(); } catch (e) { settings = {}; }
+  box.innerHTML = '<h3>共享设置</h3>' +
+    '<p class="muted">FTP / SMB / SFTP 的监听端口与加密选项在配置文件中设置；修改端口后需重启共享服务。</p>' +
+    '<table><tbody>' +
+      `<tr><td>FTP 端口</td><td>${esc((settings.restartRequired?.share?.ftpPort) ?? '-')}</td></tr>` +
+      `<tr><td>SMB 端口</td><td>${esc((settings.restartRequired?.share?.smbPort) ?? '-')}</td></tr>` +
+      `<tr><td>SFTP 端口</td><td>${esc((settings.restartRequired?.share?.sftpPort) ?? '-')}</td></tr>` +
+      '<tr><td>WebDAV</td><td>内嵌在 Web 服务（/dav），不单独配置端口</td></tr>' +
+    '</tbody></table>' +
+    '<button id="settingsRestartShare" type="button">重启共享服务</button> ' +
+    '<button id="settingsRestartWeb" type="button">重启 Web 监听</button>';
+  const restartShare = box.querySelector('#settingsRestartShare');
   if (restartShare) restartShare.onclick = async () => {
     if (!(await modalConfirm('重启共享服务监听（FTP/SMB/SFTP）？正在进行中的传输会中断。',
                              { danger: true, okText: '重启' }))) return;
@@ -7395,10 +7269,8 @@ async function openSettingsDialog(kind) {
         headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: 'share' }) })).json();
       notify(r.detail || '已重启共享服务');
     } catch (e) { notify('重启失败：' + e); }
-    finish();
-    loadTab('shares');
   };
-  const restartWeb = dlg.querySelector('#settingsRestartWeb');
+  const restartWeb = box.querySelector('#settingsRestartWeb');
   if (restartWeb) restartWeb.onclick = async () => {
     if (!(await modalConfirm('重启 Web 监听？当前页面会断开，需要手动刷新。',
                              { danger: true, okText: '重启' }))) return;
@@ -7408,34 +7280,34 @@ async function openSettingsDialog(kind) {
     } catch (e) { /* 连接会断开，忽略 */ }
     setTimeout(() => location.reload(), 1500);
   };
-
-  const save = dlg.querySelector('#settingsSave');
-  if (!save) return;
-  save.onclick = async () => {
-    const spec = SETTINGS_SPECS[kind];
-    const payload = {};
-    for (const field of spec.fields) {
-      const el = dlg.querySelector('[id="settings_' + field.key + '"]');
-      if (!el) continue;
-      if (field.type === 'checkbox') payload[field.key] = el.checked ? 1 : 0;
-      else if (field.type === 'number') payload[field.key] = parseInt(el.value, 10) || 0;
-      else payload[field.key] = el.value;
-    }
-    try {
-      const r = await (await api('/api/settings', { method: 'POST',
-        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })).json();
-      notify('已应用：' + (r.applied || []).join(', '));
-      finish();
-      loadTab(state.tab || 'system');
-    } catch (e) {
-      const err = dlg.querySelector('#settingsError');
-      if (err) err.textContent = '保存失败：' + e;
-      else notify('保存失败：' + e);
-    }
-  };
 }
 
 async function renderSystem(panel) {
+  // —— 设置区：各模块设置自上而下直接内嵌在页面里（不再弹窗） ——
+  panel.innerHTML =
+    '<div id="sysSetSpecs"></div>' +      // 通知/磁盘/存储/用户与安全/备份
+    '<div id="sysSetFiles"></div>' +      // 文件设置（网盘根 + 本地文件夹）
+    '<div id="sysSetMedia"></div>' +      // 相册设置
+    '<div id="sysSetVideo"></div>' +      // 影视设置（库路径 + 刮削）
+    '<div id="sysSetAudio"></div>' +      // 音乐库设置
+    '<div id="sysSetMounts"></div>' +     // 聚合设置（外站汇集）
+    '<div id="sysSetRdesk"></div>' +      // 远程桌面服务设置
+    '<div id="sysSetShares"></div>' +     // 共享设置（端口 + 重启）
+    '<hr>' +
+    '<div id="sysBody"></div>';           // 运行状态/维护/日志/磁盘/存储管理
+  renderSpecSections(panel.querySelector('#sysSetSpecs'));
+  renderFilesSettingsSection(panel.querySelector('#sysSetFiles'));
+  renderMediaSettingsSection(panel.querySelector('#sysSetMedia'));
+  renderRootsSection(panel.querySelector('#sysSetVideo'), 'video');
+  renderRootsSection(panel.querySelector('#sysSetAudio'), 'audio');
+  renderMountsSection(panel.querySelector('#sysSetMounts'));
+  renderRdeskSection(panel.querySelector('#sysSetRdesk'));
+  renderSharesSection(panel.querySelector('#sysSetShares'));
+  await renderSystemBody(panel.querySelector('#sysBody'));
+}
+
+/** 系统页状态区：运行状态/数据库维护/通知历史/日志/磁盘与存储管理 */
+async function renderSystemBody(panel) {
   const sys = await (await api('/api/system')).json();
   let logs = { lines: [] };
   try {
@@ -7453,17 +7325,7 @@ async function renderSystem(panel) {
   try { db = await (await api('/api/system/db')).json(); } catch (e) { /* 忽略 */ }
   const badge = health.status === 'ok' ? '正常'
     : (health.status === 'degraded' ? `<span class="error">降级</span>` : health.status);
-  let html = '<div class="toolbar">' + settingsButton('system') +
-    '<button data-settings="disks">磁盘设置</button> ' +
-    '<button data-settings="storage">存储设置</button> ' +
-    '<button data-settings="files">文件设置</button> ' +
-    '<button data-settings="media">相册设置</button> ' +
-    '<button data-settings="video">影视设置</button> ' +
-    '<button data-settings="audio">音乐设置</button> ' +
-    '<button data-settings="mounts">聚合设置</button> ' +
-    '<button data-settings="rdesk">远控设置</button> ' +
-    '<button data-settings="backup">备份设置</button> ' +
-    '<button data-settings="users">用户与安全设置</button> ' +
+  let html = '<div class="toolbar">' +
     '<button id="reloadLogs">刷新日志</button> ' +
     '<button id="sysExport">导出系统状态</button> ' +
     '<button id="sysImport">恢复系统状态</button></div>';
@@ -7533,7 +7395,7 @@ async function renderSystem(panel) {
   if (!Array.isArray(notifyHistory)) notifyHistory = [];
   html += '<h3>通知历史（最近 50 条）</h3>' +
     '<p><button id="reloadNotify">刷新</button> ' +
-    '<span class="muted">通知入队即记录，发送完成后回填结果；保留期可在右上角 ⚙ 设置中调整。</span></p>';
+    '<span class="muted">通知入队即记录，发送完成后回填结果；保留期可在上方「通知设置」中调整。</span></p>';
   if (!notifyHistory.length) {
     html += '<p class="muted">暂无通知记录（备份失败、健康降级等会记在这里）。</p>';
   } else {
@@ -9117,7 +8979,7 @@ async function renderRdesk(panel) {
       openRD(openBtn.dataset.mid, openBtn.dataset.rdeskOpen);
       return;
     }
-    if (t.closest('#rdeskCfgBtn')) openSettingsDialog('rdesk');
+    if (t.closest('#rdeskCfgBtn')) openRdeskServiceDialog();
     // 卡片/行主体点击 = 远程连接（多选模式下 = 切换选中；菜单/按钮/输入框除外）
     const card = t.closest('.rdcard, .rdtile, .rdrow');
     if (card
