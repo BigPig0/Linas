@@ -1,51 +1,12 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f4f5f7">
-  <title>Linas 管理控制台</title>
-  <script src="/theme-init.js"></script>
-  <link rel="stylesheet" href="/style.css">
+<meta charset="utf-8">
+<!-- 管理控制台已合并回主页面；旧地址/书签跳回 index.html（管理页签仅管理员可见） -->
+<meta http-equiv="refresh" content="0; url=index.html">
+<title>Linas</title>
 </head>
 <body>
-  <header>
-    <h1>Linas</h1>
-    <span id="status"></span>
-    <span id="userBox" hidden><b id="userName"></b>
-      <button id="pwdBtn" class="linkbtn">修改密码</button>
-      <button id="secBtn" class="linkbtn">安全设置</button></span>
-    <span id="wsStatus" class="muted"></span>
-    <button id="themeBtn" class="linkbtn" type="button" title="切换到深色模式"
-            aria-label="切换深色/浅色主题">🌙</button>
-    <button id="logoutBtn" hidden>退出</button>
-  </header>
-
-  <section id="loginView" class="card">
-    <h2 id="loginTitle">登录</h2>
-    <p id="bootstrapHint" class="muted" hidden>首次启动：请设置管理员账号与口令</p>
-    <form id="loginForm">
-      <input id="username" placeholder="用户名" value="admin" autocomplete="username">
-      <input id="password" type="password" placeholder="密码" autocomplete="current-password">
-      <input id="password2" type="password" placeholder="确认口令（首次设置时填写）"
-             autocomplete="new-password" hidden>
-      <button type="submit" id="loginSubmit">登录</button>
-    </form>
-    <p id="loginError" class="error"></p>
-  </section>
-
-  <main id="mainView" hidden>
-    <nav>
-      <button class="tab" data-tab="users">用户</button>
-      <button class="tab" data-tab="shares">共享</button>
-      <button class="tab" data-tab="system">系统</button>
-      <button class="tab" data-tab="audit">审计</button>
-      <button class="tab" data-tab="backup">备份</button>
-      <button id="refreshBtn">刷新</button>
-    </nav>
-    <div id="panel" class="card"></div>
-  </main>
-
-  <script src="/app.js" data-app-mode="admin"></script>
+<p>管理功能已合并到主页面，正在跳转… <a href="index.html">如果没有自动跳转请点这里</a></p>
 </body>
 </html>

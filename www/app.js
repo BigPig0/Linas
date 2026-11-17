@@ -1,14 +1,10 @@
 'use strict';
 
 /**
- * 双页面架构：index.html = 用户门户（功能页），admin.html = 管理控制台。
- * APP_MODE 由所在 HTML 决定，页面内部不再判断用户类型：
- *   - isAdmin() = 「当前页面是否管理控制台」，在同一页面内是常量；
- *   - 用户类型只在登录/进入时判断一次（role 与页面不符 → 跳转到另一页面）。
+ * 单页面架构（所有角色共用 index.html）：
+ *   - 普通用户页签 + 仅管理员可见的管理页签（用户/系统/审计）在同一页；
+ *   - isAdmin() = 登录角色是否管理员，页签显隐与页内管理按钮都按它判定。
  */
-const APP_MODE =
-  (typeof document !== 'undefined' && document.currentScript
-   && document.currentScript.getAttribute('data-app-mode')) || 'user';
 
 const TOKEN_KEY = 'linas_token';
 const ROLE_KEY = 'linas_role';
@@ -51,27 +47,7 @@ const state = {
   scrollPos: {}           // tab -> 切页前的 window.scrollY
 };
 // 页面模式常量：管理控制台页内恒为 true，用户门户页内恒为 false
-const isAdmin = () => APP_MODE === 'admin';
-/** 登录角色与当前页面是否匹配（不匹配 = 该去另一个页面） */
-const roleMatchesPage = () => (APP_MODE === 'admin') === (state.role === 'admin');
-const otherPageUrl = () => (APP_MODE === 'admin' ? 'index.html' : 'admin.html');
-/** 跳到另一个页面；5 秒内已跳过一次（如静态页被缓存/脚本被拦）则回登录页兜底 */
-function goToOtherPage() {
-  try {
-    const last = Number(sessionStorage.getItem('linas_page_redirect') || 0);
-    const now = Date.now();
-    if (now - last < 5000) {
-      sessionStorage.removeItem('linas_page_redirect');
-      state.token = '';
-      showLogin();
-      checkBootstrap();
-      return false;
-    }
-    sessionStorage.setItem('linas_page_redirect', String(now));
-  } catch (e) { /* 隐私模式等场景忽略 */ }
-  location.href = otherPageUrl();
-  return true;
-}
+const isAdmin = () => state.role === 'admin';
 
 /*==================== 主题（深色/浅色） ====================*/
 const THEME_KEY = 'linas_theme';
@@ -193,17 +169,18 @@ const HASH_TABS = ['dashboard', 'shares', 'video', 'music', 'media',
                    'files', 'sync', 'backup', 'users', 'system', 'audit', 'mounts',
                    'rdesk'];
 /**
- * 双页面的页签集合（同一页面内固定，不再按登录角色分支）：
- *   admin.html 管理控制台 = 用户 / 共享 / 系统 / 审计
- *   index.html 用户门户   = 首页 / 影视 / 音乐 / 相册 / 文件 / 同步 / 备份 /
- *                           远程桌面 / 网盘（OpenList 式集成）/ 共享（只读）
+ * 页签集合：用户页签所有登录用户可见；管理页签（用户/系统/审计）仅管理员可见。
+ * 共享 / 备份是两类角色都使用的功能，共用同一页签（管理按钮只对管理员出现）。
  */
-const ADMIN_TABS = ['users', 'shares', 'system', 'audit', 'backup'];
 const USER_TABS = ['dashboard', 'video', 'music', 'media',
                    'files', 'sync', 'backup', 'rdesk', 'mounts', 'shares'];
-function tabsForRole() { return isAdmin() ? ADMIN_TABS : USER_TABS; }
+/** 仅管理员可见的管理页签（普通用户的页签里不出现） */
+const ADMIN_ONLY_TABS = ['users', 'system', 'audit'];
+function tabsForRole() {
+  return isAdmin() ? USER_TABS.concat(ADMIN_ONLY_TABS) : USER_TABS.slice();
+}
 function tabAllowed(tab) { return tabsForRole().indexOf(tab) >= 0; }
-function defaultTabForRole() { return isAdmin() ? 'users' : 'dashboard'; }
+function defaultTabForRole() { return 'dashboard'; }
 const ALBUM_BYS = ['date', 'day', 'place', 'type', 'format', 'path', 'person', 'object', 'scene'];
 const MEDIA_ORDERS = ['time_desc', 'time_asc', 'name', 'size_desc'];
 
@@ -336,7 +313,7 @@ function anyModalOpen() {
 }
 
 function goTab(tab) {
-  if (!tabAllowed(tab)) { notify(isAdmin() ? '管理控制台没有该页签' : '用户门户没有该页签'); return; }
+  if (!tabAllowed(tab)) { notify('该页签仅管理员可见'); return; }
   if (tab === state.tab) return;
   // 页签切换留一条历史记录；筛选变化仍用 replaceState（由 syncHash 处理）
   if (typeof history !== 'undefined' && history.pushState) {
@@ -853,18 +830,17 @@ function showLogin() {
 }
 
 async function showMain() {
-  // 用户类型只在进入页面时判断一次：角色与页面不符 → 去另一个页面
-  if (!roleMatchesPage()) { goToOtherPage(); return; }
   // 登录页可能改过 hash：进入主界面时以当前地址为准
   if (typeof location !== 'undefined' && location.hash) applyHash(location.hash);
   $('loginView').hidden = true;
   $('mainView').hidden = false;
   $('logoutBtn').hidden = false;
-  // 页面内所有页签都可用（不再按用户类型显隐）
-  document.querySelectorAll('.tab[data-tab]').forEach(b => { b.hidden = false; });
+  // 页签按角色显隐：管理页签只有管理员可见
+  document.querySelectorAll('.tab[data-tab]')
+    .forEach(b => { b.hidden = !tabAllowed(b.dataset.tab); });
   if (!tabAllowed(state.tab))
     state.tab = defaultTabForRole();
-  $('status').textContent = isAdmin() ? '已登录（管理控制台）' : '已登录';
+  $('status').textContent = isAdmin() ? '已登录（管理员）' : '已登录';
   $('userBox').hidden = false;
   // 先签发媒体票据（媒体 URL 只用票据；长期令牌仅走 Authorization 头）
   await refreshTicket();
@@ -9404,7 +9380,6 @@ $('loginForm').addEventListener('submit', async (e) => {
       }
       state.bootstrap = false;
       await login($('username').value, pwd);
-      if (!roleMatchesPage()) { goToOtherPage(); return; }
       showMain();
     } catch (err) {
       $('loginError').textContent = err.message;
@@ -9413,7 +9388,6 @@ $('loginForm').addEventListener('submit', async (e) => {
   }
   try {
     await login($('username').value, $('password').value);
-    if (!roleMatchesPage()) { goToOtherPage(); return; }
     showMain();
   } catch (err) {
     $('loginError').textContent = err.message;
@@ -9434,7 +9408,7 @@ async function loadProfile() {
     state.user = p.username;
     state.role = p.role || state.role;      // 以服务端为准
     $('userName').textContent = p.username
-      + (isAdmin() ? '（管理员·控制台）' : '');
+      + (isAdmin() ? '（管理员）' : '');
   } catch (e) {
     $('userName').textContent = '';
   }
@@ -9651,9 +9625,7 @@ async function checkBootstrap() {
 
 // 登录前先应用 URL 里的页签/筛选，登录后直接打开书签目标
 if (typeof location !== 'undefined' && location.hash) applyHash(location.hash);
-if (state.token && !roleMatchesPage()) {
-  goToOtherPage();                         // 已登录但走错了页面（带死循环护栏）
-} else if (state.token) {
+if (state.token) {
   showMain();
 } else {
   showLogin();
