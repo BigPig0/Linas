@@ -246,21 +246,21 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| GET | `/api/backup/tasks` | 管理员 | 任务列表（含上次结果/重试/限速/校验数；运行中附带实时进度 `runFiles`/`runBytes`/`runCurrent`/`cancelling`） |
+| GET | `/api/backup/tasks` | 登录 | 任务列表（含上次结果/重试/限速/校验数；运行中附带实时进度 `runFiles`/`runBytes`/`runCurrent`/`cancelling`） |
 | POST | `/api/backup/tasks` | 管理员 | 新建 `{name,source,target,interval,mirror,snapshot,keepCount,retryCount,retryDelaySec,maxBytesPerSec,verify,enabled}`；`source`/`target` 支持 `,`/`;` 分隔多个（多目标逐个写入，校验/清理逐目标执行） |
 | POST | `/api/backup/tasks/update` | 管理员 | 修改 |
 | DELETE | `/api/backup/tasks?name=` | 管理员 | 删除 |
-| POST | `/api/backup/run` | 管理员 | 立即执行 `{name}` → 202 |
-| POST | `/api/backup/cancel` | 管理员 | 请求取消运行中的任务 `{name}` → 202；未运行 409。取消记为失败「已取消」，不重试/不告警；半成品临时文件会删除 |
-| GET | `/api/backup/history?task=&limit=&offset=` | 管理员 | 执行历史 |
+| POST | `/api/backup/run` | 登录 | 立即执行 `{name}` → 202 |
+| POST | `/api/backup/cancel` | 登录 | 请求取消运行中的任务 `{name}` → 202；未运行 409。取消记为失败「已取消」，不重试/不告警；半成品临时文件会删除 |
+| GET | `/api/backup/history?task=&limit=&offset=` | 登录 | 执行历史 |
 | POST | `/api/backup/system/export` | 管理员 | 导出**系统状态**（数据库快照 + 配置 + 清单）到 `{target}`，返回导出目录 |
 | POST | `/api/backup/system/import` | 管理员 | 准备恢复系统状态 `{dir}`（写入标记，**下次启动**时应用） |
-| GET | `/api/backup/browse?task=&version=&path=&targetIndex=` | 管理员 | 浏览备份内容（同步目标/版本目录；`targetIndex` 选多目标中的第 N 个，默认 0；返回 versions/entries） |
-| GET | `/api/backup/download?task=&version=&path=&targetIndex=` | 管理员 | 从备份下载文件（Range；`targetIndex` 同上） |
-| POST | `/api/backup/restore` | 管理员 | 恢复 `{task,version,paths:[],target,overwrite?,targetIndex?}`（后台执行；空路径=整个备份；`targetIndex` 选来源目标） |
-| POST | `/api/backup/verify` | 管理员 | 启动完整校验 `{name}` → 202；逐个目标只读、按清单 SHA-1 比对，并在有 `.linas-backup-blocks` 时按 4MiB 块定位坏块（多目标结果合并，问题标注「目标 N」），不访问源；版本化任务不支持 |
-| GET | `/api/backup/verify?name=` | 管理员 | 当前进度/最近结果（含 `problems`、`badBlocks/blockChecked/blockNoDigest/blockSize`、各计数、`running/okAll`）；`problems` 的 `block` 行格式为 `block\t路径\t偏移\t长度` |
-| GET | `/api/backup/verify/history?task=&limit=&offset=` | 管理员 | 完整校验历史（新→旧，含块级计数与问题清单） |
+| GET | `/api/backup/browse?task=&version=&path=&targetIndex=` | 登录 | 浏览备份内容（同步目标/版本目录；`targetIndex` 选多目标中的第 N 个，默认 0；返回 versions/entries） |
+| GET | `/api/backup/download?task=&version=&path=&targetIndex=` | 登录 | 从备份下载文件（Range；`targetIndex` 同上） |
+| POST | `/api/backup/restore` | 登录 | 恢复 `{task,version,paths:[],target,overwrite?,targetIndex?}`（后台执行；空路径=整个备份；`targetIndex` 选来源目标） |
+| POST | `/api/backup/verify` | 登录 | 启动完整校验 `{name}` → 202；逐个目标只读、按清单 SHA-1 比对，并在有 `.linas-backup-blocks` 时按 4MiB 块定位坏块（多目标结果合并，问题标注「目标 N」），不访问源；版本化任务不支持 |
+| GET | `/api/backup/verify?name=` | 登录 | 当前进度/最近结果（含 `problems`、`badBlocks/blockChecked/blockNoDigest/blockSize`、各计数、`running/okAll`）；`problems` 的 `block` 行格式为 `block\t路径\t偏移\t长度` |
+| GET | `/api/backup/verify/history?task=&limit=&offset=` | 登录 | 完整校验历史（新→旧，含块级计数与问题清单） |
 
 ## 错误约定
 

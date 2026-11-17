@@ -200,7 +200,7 @@ const HASH_TABS = ['dashboard', 'shares', 'video', 'music', 'media',
  */
 const ADMIN_TABS = ['users', 'shares', 'system', 'audit', 'backup'];
 const USER_TABS = ['dashboard', 'video', 'music', 'media',
-                   'files', 'sync', 'rdesk', 'mounts', 'shares'];
+                   'files', 'sync', 'backup', 'rdesk', 'mounts', 'shares'];
 function tabsForRole() { return isAdmin() ? ADMIN_TABS : USER_TABS; }
 function tabAllowed(tab) { return tabsForRole().indexOf(tab) >= 0; }
 function defaultTabForRole() { return isAdmin() ? 'users' : 'dashboard'; }
@@ -7387,11 +7387,13 @@ async function openRdeskServiceDialog(data) {
 
 async function openSettingsDialog(kind) {
   if (!isAdmin()) return;
-  // 相册 / 文件使用专门设置弹窗（本地文件夹 + 网盘空间）
+  // 有专门弹窗的设置在这里统一入口（管理控制台「系统」页也走这里）
   if (kind === 'media') { await openMediaSettingsDialog(); return; }
   if (kind === 'files') { await openFilesSettingsDialog(); return; }
   if (kind === 'mounts') { await openMountSettingsDialog(); return; }
   if (kind === 'rdesk') { await openRdeskServiceDialog(); return; }
+  // 影视/音乐：库路径 + 权限（+ 刮削）共用 openRootsDialog
+  if (kind === 'video' || kind === 'audio') { await openRootsDialog(kind); return; }
   let settings = {};
   try { settings = await (await api('/api/settings')).json(); }
   catch (e) { notify('读取设置失败：' + e); return; }
@@ -7851,17 +7853,17 @@ async function renderBackup(panel) {
           (t.maxBytesPerSec ? `，限速 ${(t.maxBytesPerSec / 1048576).toFixed(0)}MB/s` : '') + '）' : 
           (t.maxBytesPerSec ? `（限速 ${(t.maxBytesPerSec / 1048576).toFixed(0)}MB/s）` : '')}</td>` +
       `<td>${result}${verifyBadge}</td><td>` +
-      (admin ? (t.running
-                 ? `<button data-cancel-task="${esc(t.name)}"${t.cancelling ? ' disabled' : ''}>` +
-                   `${t.cancelling ? '取消中…' : '取消'}</button> `
-                 : '') +
-               `<button data-browse-task="${esc(t.name)}" data-snapshot="${t.snapshot ? 1 : 0}" ` +
-                 `data-target-count="${targetCount}">浏览/恢复</button> ` +
-               `<button data-run-task="${esc(t.name)}"${t.running ? ' disabled' : ''}>执行</button> ` +
-               (t.snapshot ? '' :
-                 `<button data-verify-task="${esc(t.name)}"${t.verifying ? ' disabled' : ''}>` +
-                 `${t.verifying ? '校验中…' : '校验'}</button> `) +
-               `<button data-edit-task="${esc(t.name)}">编辑</button> ` +
+      (t.running
+         ? `<button data-cancel-task="${esc(t.name)}"${t.cancelling ? ' disabled' : ''}>` +
+           `${t.cancelling ? '取消中…' : '取消'}</button> `
+         : '') +
+      `<button data-browse-task="${esc(t.name)}" data-snapshot="${t.snapshot ? 1 : 0}" ` +
+        `data-target-count="${targetCount}">浏览/恢复</button> ` +
+      `<button data-run-task="${esc(t.name)}"${t.running ? ' disabled' : ''}>执行</button> ` +
+      (t.snapshot ? '' :
+        `<button data-verify-task="${esc(t.name)}"${t.verifying ? ' disabled' : ''}>` +
+        `${t.verifying ? '校验中…' : '校验'}</button> `) +
+      (admin ? `<button data-edit-task="${esc(t.name)}">编辑</button> ` +
                `<button data-del-task="${esc(t.name)}">删除</button>` : '') +
       '</td></tr>';
   }

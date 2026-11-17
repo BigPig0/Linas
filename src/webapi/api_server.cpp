@@ -1517,6 +1517,19 @@ bool CApiServer::HasAccess(const User& user, const std::string& path,
     if(path.rfind("/api/rdesk/", 0) == 0)
         return true;
 
+    // 备份：查看/执行/校验/浏览/恢复任意登录用户（写操作需可写会话）；
+    // 任务新建/修改/删除与系统级导入/导出仅管理员
+    if(path.rfind("/api/backup", 0) == 0) {
+        if(path == "/api/backup/tasks/update" || path == "/api/backup/system/export"
+           || path == "/api/backup/system/import")
+            return admin;
+        if(path == "/api/backup/tasks")
+            return method == uvNetPlus::Http::METHOD::GET || admin;
+        if(method != uvNetPlus::Http::METHOD::GET)
+            return admin || writable;
+        return true;
+    }
+
     // 文件管理器：任意登录用户（按共享的 roles/users/writable 逐请求判定）
     if(path.rfind("/api/files", 0) == 0)
         return true;
