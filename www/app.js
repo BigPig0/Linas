@@ -1064,8 +1064,7 @@ async function renderDashboard(panel) {
 async function renderDisks(panel, promise) {
   const disks = await promise;
   await loadDiskHealth();
-  let html = '<div class="toolbar">' + settingsButton('disks') + '</div>' +
-    '<table><thead><tr><th>设备</th><th>挂载点</th><th>类型</th><th>总量</th><th>可用</th><th>健康</th><th>可移动</th><th></th></tr></thead><tbody>';
+  let html = '<table><thead><tr><th>设备</th><th>挂载点</th><th>类型</th><th>总量</th><th>可用</th><th>健康</th><th>可移动</th><th></th></tr></thead><tbody>';
   for (const d of disks) {
     const pct = d.total ? Math.round((d.free / d.total) * 100) : 0;
     const health = diskHealthOf(d.name);
@@ -1139,8 +1138,7 @@ async function renderStorage(panel) {
 
   const admin = isAdmin();
 
-  let html = '<div class="toolbar">' + settingsButton('storage') + '</div>' +
-    '<h3>存储池 ' + (admin ? '<button id="newPool">新建池</button>' : '') + '</h3>';
+  let html = '<h3>存储池 ' + (admin ? '<button id="newPool">新建池</button>' : '') + '</h3>';
   html += '<table><thead><tr><th>名称</th><th>路径</th><th>总量</th><th>可用</th><th></th></tr></thead><tbody>';
   for (const p of pools) {
     html += `<tr><td>${esc(p.name)}</td><td>${esc(p.path)}</td><td>${humanSize(p.total)}</td>` +
@@ -1578,7 +1576,6 @@ async function renderMedia(panel, promise, opts = {}) {
   const orders = [['time_desc', '最新优先'], ['time_asc', '最早优先'],
                   ['name', '名称'], ['size_desc', '大小']];
   let html = '<div class="toolbar">' +
-    settingsButton('media') +
     '<label class="albumsel searchbox">🔍 <input id="mediaSearch" type="search" ' +
       'placeholder="搜索文件名前缀…" value="' + esc(keyword) + '" aria-label="搜索媒体">' +
     '</label>' +
@@ -2443,7 +2440,6 @@ function videoToolbar(status) {
   const views = ['home:首页', 'movie:电影', 'series:剧集', 'continue:继续观看',
                  'played:最近播放', 'recent:最近添加', 'watchlist:我的片单', 'path:按路径'];
   return '<div class="toolbar files-bar">' +
-    (isAdmin() ? '<button data-roots="video" title="库路径与刮削设置">⚙ 设置</button>' : '') +
     '<button id="vRescan">重新扫描</button>' +
     '<button id="vScrape" title="从 TMDB / Bangumi 拉取片名、简介、评分与海报">刮削元数据</button>' +
     '<label class="albumsel">视图：<select id="vView">' +
@@ -3159,7 +3155,6 @@ const musicState = { by: 'album', key: '', q: '', path: '' };
 
 async function renderMusic(panel) {
   let html = '<div class="toolbar">' +
-    (isAdmin() ? '<button data-roots="audio" title="音乐库路径">⚙ 设置</button>' : '') +
     '<button id="mRescan" title="重新扫描影视/音乐库">重新扫描</button>' +
     '<label class="albumsel">分组：<select id="mBy">' +
       ['album:按专辑', 'artist:按歌手', 'path:按路径'].map(o => {
@@ -3520,7 +3515,6 @@ async function renderFiles(panel) {
     const localMounts = allMounts.filter(m => m.driver === 'local');
     const rootLabel = (shares.find(s => s.key === state.filesShare) || {}).label || '';
     const topBar = '<div class="toolbar files-bar">' +
-      settingsButton('files') +
       '<label>位置：<select id="filesShare">' +
       shares.map(r => `<option value="${r.key}"${r.key === state.filesShare ? ' selected' : ''}>` +
         `${esc(r.label)}${r.kind === 'mount' ? '（本地文件夹）' : ''}</option>`).join('') +
@@ -3578,7 +3572,6 @@ async function renderFiles(panel) {
   });
 
   let html = '<div class="toolbar files-bar">' +
-    settingsButton('files') +
     (rootInfo.kind === 'private'
       ? '<span class="muted" title="只有你自己能访问">🔒 仅自己可见</span>' : '') +
     '<label>位置：<select id="filesShare">' +
@@ -7461,12 +7454,16 @@ async function renderSystem(panel) {
   const badge = health.status === 'ok' ? '正常'
     : (health.status === 'degraded' ? `<span class="error">降级</span>` : health.status);
   let html = '<div class="toolbar">' + settingsButton('system') +
+    '<button data-settings="disks">磁盘设置</button> ' +
+    '<button data-settings="storage">存储设置</button> ' +
     '<button data-settings="files">文件设置</button> ' +
     '<button data-settings="media">相册设置</button> ' +
     '<button data-settings="video">影视设置</button> ' +
     '<button data-settings="audio">音乐设置</button> ' +
-    '<button data-settings="mounts">存储设置</button> ' +
+    '<button data-settings="mounts">聚合设置</button> ' +
     '<button data-settings="rdesk">远控设置</button> ' +
+    '<button data-settings="backup">备份设置</button> ' +
+    '<button data-settings="users">用户与安全设置</button> ' +
     '<button id="reloadLogs">刷新日志</button> ' +
     '<button id="sysExport">导出系统状态</button> ' +
     '<button id="sysImport">恢复系统状态</button></div>';
@@ -7779,7 +7776,6 @@ async function renderBackup(panel) {
   let raid = { count: 0, arrays: [], note: '' };
   try { raid = await (await api('/api/storage/raid')).json(); } catch (e) { /* 忽略 */ }
   let html = '<div class="toolbar">' +
-    settingsButton('backup') +
     (admin ? '<button id="newBackup">新建任务</button> ' : '') +
     '<span class="muted">备份/同步：把源目录覆盖同步到目标目录（目标可多个，便于异地容灾）；' +
     '镜像模式会删除目标中源已不存在的文件。任务在后台线程执行，不阻塞服务。</span></div>';
@@ -8456,7 +8452,6 @@ async function renderRdesk(panel) {
     '要访问公共服务器上的设备，请输入 "<ID>@public"，无需密钥。';
 
   panel.innerHTML =
-    '<div class="toolbar">' + settingsButton('rdesk') + '</div>' +
     '<div id="rdeskRoot">' +
     // 官方 Web 客户端 V2 连接组件（main.dart.js aFN）：Align(topCenter) +
     // Container(maxWidth 600) + 标题行(padding 12/15/0/10) + 高 84 的输入条
@@ -9195,7 +9190,7 @@ async function renderUsers(panel, promise) {
   const users = await promise;
   let groups = [];
   try { groups = await (await api('/api/groups')).json(); } catch (e) { groups = []; }
-  let html = '<div class="toolbar">' + settingsButton('users') +
+  let html = '<div class="toolbar">' +
     '<button id="newUser">新建用户</button> ' +
     '<button id="newGroup">新建组</button> ' +
     '<button id="featurePerms">功能权限</button></div>';

@@ -469,7 +469,7 @@ TEST_CASE(Media_UpgradeFromV8_BackfillsDateColumns) {
         cfg.backend = DbBackend::Sqlite;
         cfg.file = file;
         CHECK(db.Open(cfg));
-        CHECK_EQ(CSchema::Current(db, "metadata"), 9);
+        CHECK_EQ(CSchema::Current(db, "metadata"), 10);
         auto rows = db.Query("SELECT SUM(CASE WHEN taken_month IS NULL OR taken_month='' "
                              "THEN 1 ELSE 0 END), SUM(CASE WHEN taken_day IS NULL OR taken_day='' "
                              "THEN 1 ELSE 0 END) FROM media;");
