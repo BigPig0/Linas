@@ -326,6 +326,47 @@ bool CMetadataStore::InitSchema() {
                 EnsureIndex(db, "idx_media_day_taken", "media", "taken_day, taken_at");
                 return true;
             },
+            [](CDatabase& db) {             // v10：图库 ACL 结构兜底（曾并入 v6，老库早已跑过 v6 → 补建）
+                const SqlDialect sql10 = DialectOf(db);
+                if(!db.Execute("CREATE TABLE IF NOT EXISTS media_libs ("
+                               "  id         " + std::string(sql10.AutoIncrementPk()) + ","
+                               "  name       VARCHAR(128) NOT NULL,"
+                               "  path       VARCHAR(1024) NOT NULL,"
+                               "  created_at BIGINT"
+                               ");"))
+                    return false;
+                if(!ColumnExists(db, "media_libs", "kind"))
+                    db.Execute("ALTER TABLE media_libs ADD COLUMN kind VARCHAR(16) DEFAULT 'external';");
+                // media_lib_users：老库缺 can_write（或整表缺失）→ 重建为完整结构
+                if(!ColumnExists(db, "media_lib_users", "can_write")) {
+                    if(!db.Execute("CREATE TABLE media_lib_users_v10 ("
+                                   "  lib_id    BIGINT NOT NULL,"
+                                   "  user_name VARCHAR(128) NOT NULL,"
+                                   "  can_write INTEGER DEFAULT 0,"
+                                   "  PRIMARY KEY(lib_id, user_name)"
+                                   ");"))
+                        return false;
+                    if(ColumnExists(db, "media_lib_users", "lib_id")
+                       && !db.Execute(sql10.ReplacePrefix("media_lib_users_v10",
+                                                          "lib_id,user_name,can_write")
+                                      + " SELECT lib_id,user_name,0 FROM media_lib_users;"))
+                        return false;
+                    db.Execute("DROP TABLE media_lib_users;");
+                    if(!db.Execute("ALTER TABLE media_lib_users_v10 RENAME TO media_lib_users;"))
+                        return false;
+                }
+                if(!db.Execute("CREATE TABLE IF NOT EXISTS media_lib_groups ("
+                               "  lib_id    BIGINT NOT NULL,"
+                               "  group_name VARCHAR(128) NOT NULL,"
+                               "  can_write INTEGER DEFAULT 0,"
+                               "  PRIMARY KEY(lib_id, group_name)"
+                               ");"))
+                    return false;
+                // 存量个人相册：owner 直接给管理权限
+                db.Execute("UPDATE media_lib_users SET can_write=1 WHERE can_write=0 AND lib_id IN"
+                           " (SELECT id FROM media_libs WHERE kind='personal');");
+                return true;
+            },
         };
         // 老库（无版本记录）先打标到 v3，再依次跑 v4/v5/…
         if(CSchema::Current(m_db, "metadata") == 0)
