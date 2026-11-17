@@ -1051,7 +1051,7 @@ async function renderDashboard(panel) {
     moduleRow('media', '相册', `已索引 ${rt.media != null ? rt.media : '-'} 项`) +
     moduleRow('video', '影视', '电影 / 剧集 / 刮削') +
     moduleRow('music', '音乐', '本机音乐库') +
-    moduleRow('mounts', '聚合网盘', 'OpenList 式外站汇集（WebDAV / 阿里云盘 / 115 等）') +
+    moduleRow('mounts', '聚合', 'OpenList 式外站汇集（WebDAV / 阿里云盘 / 115 等）') +
     moduleRow('shares', '共享', `FTP ${byProto('ftp')} · SMB ${byProto('smb')} · ` +
       `SFTP ${byProto('sftp')} · WebDAV ${byProto('webdav')} 个共享`) +
     moduleRow('rdesk', '远程桌面', '远控设备与连接') +
@@ -5439,7 +5439,8 @@ async function renderMounts(panel, opts = {}) {
     try { mounts = await (await api('/api/mounts')).json(); }
     catch (e) { panel.innerHTML = '<p class="error">加载失败：' + e + '</p>'; return; }
   }
-  const usable = mounts.filter(m => m.enabled);
+  // 聚合页只显示外站驱动；本地文件夹（driver=local）只在文件页出现
+  const usable = mounts.filter(m => m.enabled && (shareMode || m.driver !== 'local'));
   if (!usable.length) {
     if (shareMode) {
       panel.innerHTML = (opts.topBar || '') +
@@ -5448,10 +5449,9 @@ async function renderMounts(panel, opts = {}) {
     }
     panel.innerHTML = '<div class="toolbar">' +
       '<button id="netAdd" class="primary">＋ 添加外站</button></div>' +
-      '<p>还没有聚合网盘。点「添加外站」接入 WebDAV、阿里云盘、OneDrive、' +
+      '<p>还没有聚合外站。点「添加外站」接入 WebDAV、阿里云盘、OneDrive、' +
       '百度网盘、115、夸克等（OpenList 式汇集，自己添加的仅本人可见）。' +
-      (admin ? '本地文件夹请在管理控制台的文件设置中登记。'
-             : '管理员登记的本地文件夹会出现在「文件」页。') + '</p>';
+      '管理员登记的本地文件夹会出现在「文件」页。</p>';
     const netAdd0 = panel.querySelector('#netAdd');
     if (netAdd0) netAdd0.onclick = () => openMountSettingsDialog();
     bindMountSettings(panel);
@@ -5505,7 +5505,7 @@ async function renderMounts(panel, opts = {}) {
 
   const defaultTopBar = '<div class="toolbar files-bar">' +
     '<button id="netAdd">＋ 添加外站</button> ' +
-    '<label>聚合网盘：<select id="mountSel">' +
+    '<label>聚合：<select id="mountSel">' +
       usable.map(m => `<option value="${m.id}"${m.id === mountCtx.id ? ' selected' : ''}>` +
         `${esc(m.name)}（${esc((MOUNT_DRIVERS[m.driver] || {}).label || m.driver)}${m.readOnly ? '，只读' : ''}）` +
         '</option>').join('') +
@@ -6063,11 +6063,11 @@ async function openMountSettingsDialog() {
   const dlg = document.createElement('div');
   dlg.id = 'mountSettingsDialog';
   dlg.className = 'modal';
-  dlg.innerHTML = '<div class="modal-box wide settings-dialog"><h3>聚合网盘（外站汇集）</h3>' +
+  dlg.innerHTML = '<div class="modal-box wide settings-dialog"><h3>聚合（外站汇集）</h3>' +
     '<p class="muted">OpenList 式汇集：把 WebDAV、FTP/SFTP/SMB、阿里云盘、' +
     'OneDrive、Google Drive、百度网盘、115、夸克、123 等挂进来，' +
     '像本地文件一样浏览/下载/上传。自己添加的外站只有本人（与管理员）可见；' +
-    '本地文件夹是管理员登记的本机目录，出现在「文件」页。</p>' +
+    '本地路径不支持在这里添加，管理员登记的本地文件夹出现在「文件」页。</p>' +
     '<div id="msMountList" class="link-list"></div>' +
     '<p class="muted">新增 / 编辑挂载</p>' +
     '<table><tbody>' +
@@ -6116,22 +6116,19 @@ async function openMountSettingsDialog() {
     }
     listEl.innerHTML = '<table><thead><tr><th>名称</th><th>挂载路径</th><th>驱动</th>' +
       '<th>状态</th><th></th></tr></thead><tbody>' +
-      mounts.map(m => {
-        const isLocal = m.driver === 'local';
+      (mounts.filter(m => m.driver !== 'local').map(m => {
         const canManage = isAdmin() || m.config !== undefined;   // 所有者/管理员才返回 config
-        const acts = isLocal
-          ? '<span class="muted">本地文件夹（文件页使用，在管理控制台登记）</span>'
-          : (canManage
-              ? `<button data-mtest="${m.id}">测试</button> ` +
-                (isAdmin() ? `<button data-macl="${m.id}">授权</button> ` : '') +
-                `<button data-medit="${m.id}">编辑</button> ` +
-                `<button data-mdelmount="${m.id}">删除</button>`
-              : '<span class="muted">共享外站（仅可浏览）</span>');
+        const acts = canManage
+          ? `<button data-mtest="${m.id}">测试</button> ` +
+            (isAdmin() ? `<button data-macl="${m.id}">授权</button> ` : '') +
+            `<button data-medit="${m.id}">编辑</button> ` +
+            `<button data-mdelmount="${m.id}">删除</button>`
+          : '<span class="muted">共享外站（仅可浏览）</span>';
         return `<tr><td>${esc(m.name)}</td><td><code>${esc(m.mountPath)}</code></td>` +
           `<td>${esc((MOUNT_DRIVERS[m.driver] || {}).label || m.driver)}</td>` +
           `<td>${m.enabled ? (m.readOnly ? '只读' : '读写') : '<span class="muted">停用</span>'}</td>` +
           `<td>${acts}</td></tr>`;
-      }).join('') +
+      }).join('') || '<p class="muted">还没有外站</p>') +
       '</tbody></table>';
     listEl.querySelectorAll('[data-mtest]').forEach(b => b.onclick = async () => {
       b.disabled = true;
@@ -6166,9 +6163,10 @@ async function openMountSettingsDialog() {
   const exportBtn = dlg.querySelector('#mmExport');
   if (exportBtn) exportBtn.onclick = () => {
     const payload = { version: 1, exportedAt: new Date().toISOString(),
-      mounts: mounts.map(m => ({ name: m.name, mountPath: m.mountPath,
-        driver: m.driver, config: mountConfigOf(m), readOnly: !!m.readOnly,
-        enabled: !!m.enabled, sort: m.sort || 0 })) };
+      mounts: mounts.filter(m => m.driver !== 'local').map(m =>
+        ({ name: m.name, mountPath: m.mountPath, driver: m.driver,
+           config: mountConfigOf(m), readOnly: !!m.readOnly,
+           enabled: !!m.enabled, sort: m.sort || 0 })) };
     const blob = new Blob([JSON.stringify(payload, null, 2)],
                           { type: 'application/json' });
     const a = document.createElement('a');
