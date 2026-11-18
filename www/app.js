@@ -7200,6 +7200,27 @@ const SETTINGS_SPECS = {
   },
 };
 
+function settingsFieldValue(settings, field) {
+  const section = settings && settings[field.section] ? settings[field.section] : {};
+  return section[field.key] === undefined ? field.def : section[field.key];
+}
+
+function settingsFieldHtml(field, settings) {
+  const id = 'settings_' + field.key;
+  const value = settingsFieldValue(settings, field);
+  if (field.type === 'checkbox') {
+    return `<label class="share-check"><input id="${id}" type="checkbox"${value ? ' checked' : ''}> ` +
+      esc(field.label) + '</label>';
+  }
+  if (field.type === 'select') {
+    const opts = (field.options || []).map(([v, text]) =>
+      `<option value="${esc(v)}"${String(value) === v ? ' selected' : ''}>${esc(text)}</option>`).join('');
+    return `<select id="${id}">${opts}</select>`;
+  }
+  return `<input id="${id}" type="${field.type || 'text'}" value="${esc(value === null || value === undefined ? '' : String(value))}"` +
+    (field.type === 'password' ? ' autocomplete="off"' : '') + '>';
+}
+
 /**
  * 简单键值设置（通知/磁盘/存储/用户与安全/备份）：内嵌在设置页，每节独立保存。
  */
