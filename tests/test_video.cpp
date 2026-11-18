@@ -554,6 +554,49 @@ TEST_CASE(VideoStore_RescanKeepsAudioTags) {
     store.Close();
 }
 
+TEST_CASE(VideoStore_AudioGroupsIncludeUntagged) {
+    CVideoStore store;
+    CHECK(OpenVideo(store));
+    int64_t id = 0;
+    CVideoStore::Item song;
+    song.path = "/v/tagged.mp3";
+    song.root = "/videos/audios";
+    song.kind = "audio";
+    song.title = "有标签";
+    song.artist = "歌手";
+    song.album = "专辑";
+    CHECK(store.Upsert(song, id));
+    CVideoStore::Item loose;
+    loose.path = "/v/loose.mp3";
+    loose.root = "/videos/audios";
+    loose.kind = "audio";
+    loose.title = "未打标签";
+    CHECK(store.Upsert(loose, id));
+    // 未打标签的曲目要单独出现在分组列表里（否则专辑/歌手视图完全看不到）
+    const auto albums = store.ListAudioGroups("album", 200);
+    long long untaggedCount = 0;
+    bool tagged = false;
+    for(const auto& g : albums) {
+        if(g.key == "专辑")
+            tagged = true;
+        if(g.key == CVideoStore::kUntaggedAudioKey)
+            untaggedCount = g.trackCount;
+    }
+    CHECK(tagged);
+    CHECK_EQ(untaggedCount, 1);
+    const auto artists = store.ListAudioGroups("artist", 200);
+    CHECK_EQ(artists.back().key, std::string(CVideoStore::kUntaggedAudioKey));
+    CHECK_EQ(artists.back().trackCount, 1);
+    // 用占位键过滤 = 取未打标签的曲目
+    long long total = 0;
+    const auto rows = store.List("audio", "", "title", 50, 0, total,
+                                 CVideoStore::kUntaggedAudioKey);
+    CHECK_EQ(total, 1);
+    CHECK_EQ(rows.size(), std::size_t(1));
+    CHECK_EQ(rows[0].title, std::string("未打标签"));
+    store.Close();
+}
+
 TEST_CASE(VideoStore_RemoveMissingKeepsProtectedRoots) {
     CVideoStore store;
     CHECK(OpenVideo(store));

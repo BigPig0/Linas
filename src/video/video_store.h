@@ -100,6 +100,8 @@ public:
         long long   trackCount = 0;
         std::string poster;
     };
+    /** 分组列表中「未打标签」曲目的占位键（接口显示为「未分类/未知歌手」） */
+    static constexpr const char* kUntaggedAudioKey = "__untagged__";
     std::vector<AudioGroup> ListAudioGroups(const std::string& by, int limit,
                                             const std::vector<std::string>* roots = nullptr);
 

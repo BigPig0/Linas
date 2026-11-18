@@ -369,10 +369,18 @@ std::vector<CVideoStore::Item> CVideoStore::List(const std::string& kind,
                  " OR plot LIKE '%" + like + "%' ESCAPE '!'"
                  " OR genres LIKE '%" + like + "%' ESCAPE '!')";
     }
-    if(!album.empty())
-        where += " AND album='" + Escape(album) + "'";
-    if(!artist.empty())
-        where += " AND artist='" + Escape(artist) + "'";
+    if(!album.empty()) {
+        if(album == kUntaggedAudioKey)
+            where += " AND album=''";
+        else
+            where += " AND album='" + Escape(album) + "'";
+    }
+    if(!artist.empty()) {
+        if(artist == kUntaggedAudioKey)
+            where += " AND artist=''";
+        else
+            where += " AND artist='" + Escape(artist) + "'";
+    }
     if(!genre.empty()) {
         const std::string like = Escape(LikeValue(genre));
         where += " AND genres LIKE '%" + like + "%' ESCAPE '!'";
@@ -502,6 +510,18 @@ std::vector<CVideoStore::AudioGroup> CVideoStore::ListAudioGroups(const std::str
         group.artist = r->GetString(2);
         group.trackCount = r->GetInt64(3);
         group.poster = r->GetString(4);
+        out.push_back(std::move(group));
+    }
+    // 未打标签的曲目单独归入「未分类」：平铺目录 / 无标签文件很常见，
+    // 不单独分组的话它们在专辑、歌手视图里完全不出现（只能靠搜索找到）。
+    auto untagged = m_db.Query("SELECT COUNT(*),MAX(poster) FROM video_items "
+                               "WHERE kind='audio' AND " + column + "=''"
+                               + RootFilter("root", roots) + ";");
+    if(untagged != nullptr && untagged->Next() && untagged->GetInt64(1) > 0) {
+        AudioGroup group;
+        group.key = kUntaggedAudioKey;
+        group.trackCount = untagged->GetInt64(1);
+        group.poster = untagged->GetString(2);
         out.push_back(std::move(group));
     }
     return out;

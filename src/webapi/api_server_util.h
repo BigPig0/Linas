@@ -84,7 +84,15 @@ inline std::string QueryValue(const std::string& query, const std::string& key) 
         return "";
     pos += token.size();
     size_t end = query.find('&', pos);
-    return query.substr(pos, end == std::string::npos ? end : end - pos);
+    std::string value = query.substr(pos, end == std::string::npos ? end : end - pos);
+    // 查询串按 application/x-www-form-urlencoded 语义解析：'+' 表示空格
+    // （浏览器 URLSearchParams / HTML 表单就是这样编码的；字面加号必须写成 %2B，
+    // 经 UrlDecode 还原后仍是 '+'）。此前不处理 '+'，前端用 URLSearchParams 传
+    // 含空格的专辑/歌手/共享名时会变成 "A+B"，与数据库里的 "A B" 匹配不上。
+    for(char& c : value)
+        if(c == '+')
+            c = ' ';
+    return value;
 }
 
 /** 大小写不敏感地取请求头。 */

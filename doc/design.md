@@ -1166,7 +1166,8 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - 标签优先：用 libavformat 读 `title/artist/album/album_artist/track` 覆盖文件名推断，
   并抽取 **内嵌封面**（`AV_DISPOSITION_ATTACHED_PIC`）到 `posterDir/a-<id>.jpg`；同时探测时长。
 - API：`GET /api/videos?kind=audio`（含 `album=`/`artist=` 过滤）、
-  `GET /api/videos/albums?by=album|artist`（曲目数 + 封面）。
+  `GET /api/videos/albums?by=album|artist`（曲目数 + 封面；未打标签的曲目归入
+  「未分类 / 未知歌手」，避免平铺目录或无标签文件在分组视图里完全看不到）。
 - 前端：「音乐」页 = 专辑/歌手/路径网格 → 曲目列表 → 复用播放器（含进度、继续收听）；
   「按路径」先按根目录统计，点入后按该路径过滤专辑/曲目。
 

@@ -3739,6 +3739,11 @@ def main():
         tracks = json.loads(http("GET", base + "/api/videos?kind=audio&limit=20"
                                  "&album=Test%20Album", token=token)[1]).get("items", [])
         check(len(tracks) == 2, "按专辑列出曲目")
+        # 前端用 URLSearchParams 编码，空格会变成 '+'：后端必须按表单编码解码，
+        # 否则含空格的专辑/歌手名永远匹配不到（点了分组进去是空的）
+        tracks_plus = json.loads(http("GET", base + "/api/videos?kind=audio&limit=20"
+                                      "&album=Test+Album", token=token)[1]).get("items", [])
+        check(len(tracks_plus) == 2, "查询串 '+' 编码空格时按专辑列出曲目")
         if tracks:
             first_track = tracks[0]
             check(first_track.get("title") == "First Song", "曲目名去掉前导序号")
