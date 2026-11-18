@@ -876,9 +876,12 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         for(const auto& group : store.ListAudioGroups(by == "artist" ? "artist" : "album",
                                                       QueryInt(query, "limit", 200),
                                                       &albumRoots)) {
+            const bool untagged = group.key == CVideoStore::kUntaggedAudioKey;
+            const std::string name = !untagged ? group.key
+                : (by == "artist" ? std::string("未知歌手") : std::string("未分类"));
             cJSON* node = cJSON_CreateObject();
             cJSON_AddStringToObject(node, "key", group.key.c_str());
-            cJSON_AddStringToObject(node, "name", group.key.c_str());
+            cJSON_AddStringToObject(node, "name", name.c_str());
             cJSON_AddStringToObject(node, "artist", group.artist.c_str());
             cJSON_AddNumberToObject(node, "trackCount",
                                     static_cast<double>(group.trackCount));
@@ -886,7 +889,9 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             if(!group.poster.empty()) {
                 CVideoStore::Item first;
                 long long total = 0;
-                auto items = store.List("audio", "", "title", 1, 0, total, group.key,
+                // 封面取该分组的第一条：按专辑分组只看 album，按歌手分组只看 artist
+                auto items = store.List("audio", "", "title", 1, 0, total,
+                                        by == "artist" ? std::string() : group.key,
                                         by == "artist" ? group.key : std::string(),
                                         &albumRoots);
                 if(!items.empty())

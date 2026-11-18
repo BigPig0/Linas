@@ -3192,7 +3192,7 @@ function closeVideoPlayer() {
 
 /*==================== 音乐库 ====================*/
 
-const musicState = { by: 'album', key: '', q: '', path: '' };
+const musicState = { by: 'album', key: '', name: '', q: '', path: '' };  // name = 分组显示名（key 可能是未分类占位符）
 
 async function renderMusic(panel) {
   let html = '<div class="toolbar">' +
@@ -3226,13 +3226,14 @@ async function renderMusic(panel) {
       musicState.path = decodeURIComponent(f.dataset.mpath);
       musicState.by = 'album';
       musicState.key = '';
+      musicState.name = '';
       renderMusic(panel);
     });
     return;
   }
 
   if (musicState.key) {
-    const q = new URLSearchParams({ kind: 'audio', limit: '300' });
+    const q = new URLSearchParams({ kind: 'audio', limit: '500' });
     if (musicState.by === 'artist') q.set('artist', musicState.key);
     else q.set('album', musicState.key);
     if (musicState.path) q.set('root', musicState.path);
@@ -3244,7 +3245,7 @@ async function renderMusic(panel) {
     catch (e) { body.innerHTML = '<p class="error">加载失败：' + e + '</p>'; return; }
     const items = data.items || [];
     if (!items.length) { body.innerHTML = '<p class="muted">没有曲目</p>'; return; }
-    let list = '<h3>' + musicState.key + '</h3><div class="vlist">';
+    let list = '<h3>' + esc(musicState.name || musicState.key) + '</h3><div class="vlist">';
     for (const t of items) {
       list += `<div class="vrow" data-vid="${t.id}">` +
         `<span>${t.trackNo ? String(t.trackNo).padStart(2, '0') : '—'}</span>` +
@@ -3267,8 +3268,8 @@ async function renderMusic(panel) {
   catch (e) { body.innerHTML = '<p class="error">加载失败：' + e + '</p>'; return; }
   if (!groups.length) {
     body.innerHTML = '<p class="muted">音乐库为空。' +
-      (isAdmin() ? '请点击上方「库路径」添加一个或多个音乐目录。'
-                 : '请联系管理员在「库路径」中配置。') + '</p>';
+      (isAdmin() ? '请在「设置 → 音乐」中完善库路径并保存。'
+                 : '请联系管理员在「设置 → 音乐」中配置库路径。') + '</p>';
     return;
   }
   let grid = '<div class="vgrid">';
@@ -3283,6 +3284,8 @@ async function renderMusic(panel) {
   body.innerHTML = grid + '</div>';
   body.querySelectorAll('[data-mkey]').forEach(f => f.onclick = () => {
     musicState.key = decodeURIComponent(f.dataset.mkey);
+    const g = groups.find(x => x.key === musicState.key);
+    musicState.name = g ? (g.name || g.key) : musicState.key;
     renderMusic(panel);
   });
 }
@@ -3295,7 +3298,10 @@ function bindMusicToolbar(panel) {
     setTimeout(() => renderMusic(panel), 2000);
   };
   const by = panel.querySelector('#mBy');
-  if (by) by.onchange = () => { musicState.by = by.value; musicState.key = ''; musicState.path = ''; renderMusic(panel); };
+  if (by) by.onchange = () => {
+    musicState.by = by.value; musicState.key = ''; musicState.name = '';
+    musicState.path = ''; renderMusic(panel);
+  };
   const search = panel.querySelector('#mSearch');
   if (search) {
     const apply = () => {
@@ -3326,7 +3332,7 @@ function bindMusicToolbar(panel) {
   }
   const back = panel.querySelector('#mBack');
   if (back) back.onclick = () => {
-    if (musicState.key) musicState.key = '';
+    if (musicState.key) { musicState.key = ''; musicState.name = ''; }
     else { musicState.path = ''; musicState.by = 'path'; }
     renderMusic(panel);
   };
