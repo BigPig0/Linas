@@ -1011,7 +1011,12 @@ async function loadTab(tab) {
     return result;
   } catch (e) {
     if (String(e).includes('401')) { logout(); return; }
-    panel.innerHTML = '<p class="error">加载失败</p>';
+    // 不静默吞异常：控制台留栈，页面上给出具体原因（403/500/JS 错误各不相同）
+    if (typeof console !== 'undefined' && console.error) console.error('[loadTab] ' + tab + ' 渲染失败', e);
+    const reason = (e && (e.message || e)) ? String(e.message || e) : '';
+    panel.innerHTML = '<p class="error">加载失败' +
+      (reason ? '：' + esc(reason) : '') + '</p>' +
+      '<p class="muted">详情见浏览器控制台（Console）。</p>';
   }
 }
 
@@ -7301,6 +7306,73 @@ async function renderSharesSection(box) {
     } catch (e) { /* 连接会断开，忽略 */ }
     setTimeout(() => location.reload(), 1500);
   };
+}
+
+/** 远程桌面服务设置（内嵌在设置页；远程桌面页的按钮经弹窗包装调用） */
+async function renderRdeskSection(box, data) {
+  if (!isAdmin()) { box.innerHTML = ''; return; }
+  let cfg = {};
+  try { cfg = await (await api('/api/rdesk/config')).json(); } catch (e) { cfg = {}; }
+  if (!data || !data.key) {
+    try { const pd = await (await api('/api/rdesk/peers')).json(); data = { key: pd.key || '' }; }
+    catch (e) { data = { key: (cfg.key || '') }; }
+  }
+  box.innerHTML =
+    '<h3>远程桌面服务设置</h3>' +
+    '<table><tbody>' +
+    `<tr><td>信令端口</td><td><input id="rdeskCfgPort" type="number" value="${cfg.port || 21116}"></td></tr>` +
+    `<tr><td>中继端口</td><td><input id="rdeskCfgRelayPort" type="number" value="${cfg.relayPort || 21117}"></td></tr>` +
+    `<tr><td>API 端口</td><td><input id="rdeskCfgApiPort" type="number" value="${cfg.apiPort || 21114}">` +
+      '<span class="muted">（0 = 禁用）</span></td></tr>' +
+    '<tr><td>Key</td><td><code style="word-break:break-all" id="rdeskCfgKey">' +
+      esc(data.key || cfg.key || '-') + '</code> ' +
+      '<button id="rdeskCfgCopyKey" type="button">复制</button> ' +
+      '<button id="rdeskCfgRegenKey" type="button" class="danger">重新生成（重置所有客户端）</button></td></tr>' +
+    '</tbody></table>' +
+    '<p class="muted">端口/Key 的修改需重启服务生效；保存时系统会自动短暂重启 linas-web，' +
+      '约 2~3 秒后页面自动刷新。</p>' +
+    '<button id="rdeskCfgSave" type="button" class="primary">保存并重启服务</button>';
+  box.querySelector('#rdeskCfgCopyKey').onclick = () => {
+    try { navigator.clipboard.writeText(cfg.key || ''); notify('Key 已复制'); } catch (e) {}
+  };
+  box.querySelector('#rdeskCfgRegenKey').onclick = async () => {
+    if (!(await modalConfirm('重新生成 Key 后，所有已配置的 RustDesk 客户端都要重新填 Key，确认继续？'))) return;
+    try {
+      const r = await (await api('/api/rdesk/regen-key', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ restart: 1 }) })).json();
+      box.querySelector('#rdeskCfgKey').textContent = r.key || '';
+      notify('新 Key 已生成，约 2 秒后服务自动重启');
+      setTimeout(() => location.reload(), 2500);
+    } catch (e) { alert('重生成失败：' + e.message); }
+  };
+  box.querySelector('#rdeskCfgSave').onclick = async () => {
+    try {
+      await api('/api/rdesk/config', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          port: Number(box.querySelector('#rdeskCfgPort').value),
+          relayPort: Number(box.querySelector('#rdeskCfgRelayPort').value),
+          apiPort: Number(box.querySelector('#rdeskCfgApiPort').value),
+          restart: 1 }) });
+      notify('已保存，约 2 秒后服务自动重启');
+      setTimeout(() => location.reload(), 2500);
+    } catch (e) { alert('保存失败：' + e.message); }
+  };
+}
+
+/** 远程桌面页的「服务设置」仍以弹窗打开（内容与设置页一致） */
+async function openRdeskServiceDialog(data) {
+  const dlg = document.createElement('div');
+  dlg.id = 'rdeskCfgDialog';
+  dlg.className = 'modal';
+  dlg.style.display = 'flex';
+  dlg.innerHTML = '<div class="modal-box settings-dialog"><div id="rdeskCfgBox"></div>' +
+    '<div class="modal-actions"><button id="rdeskCfgCloseBtn" type="button">关闭</button></div></div>';
+  document.body.appendChild(dlg);
+  dlg.onclick = (e) => { if (e.target === dlg) dlg.remove(); };
+  dlg.querySelector('#rdeskCfgCloseBtn').onclick = () => dlg.remove();
+  await renderRdeskSection(dlg.querySelector('#rdeskCfgBox'), data);
 }
 
 async function renderSystem(panel) {
