@@ -105,6 +105,10 @@ public:
     std::vector<AudioGroup> ListAudioGroups(const std::string& by, int limit,
                                             const std::vector<std::string>* roots = nullptr);
 
+    /** 分组封面：该分组（album/artist 过滤，支持未分类占位键）里第一张有海报的曲目 id；0 = 无 */
+    int64_t FirstCoverId(const std::string& album, const std::string& artist,
+                         const std::vector<std::string>* roots = nullptr);
+
     /** 最近入库 */
     std::vector<Item> ListRecent(int days, int limit,
                                      const std::vector<std::string>* roots = nullptr);

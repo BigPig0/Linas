@@ -887,15 +887,13 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
                                     static_cast<double>(group.trackCount));
             cJSON_AddBoolToObject(node, "hasPoster", !group.poster.empty());
             if(!group.poster.empty()) {
-                CVideoStore::Item first;
-                long long total = 0;
-                // 封面取该分组的第一条：按专辑分组只看 album，按歌手分组只看 artist
-                auto items = store.List("audio", "", "title", 1, 0, total,
-                                        by == "artist" ? std::string() : group.key,
-                                        by == "artist" ? group.key : std::string(),
-                                        &albumRoots);
-                if(!items.empty())
-                    cJSON_AddNumberToObject(node, "coverId", static_cast<double>(items[0].id));
+                // 封面取该分组里第一张真正带海报的曲目（按专辑只看 album，按歌手只看 artist）
+                const int64_t coverId = store.FirstCoverId(
+                    by == "artist" ? std::string() : group.key,
+                    by == "artist" ? group.key : std::string(),
+                    &albumRoots);
+                if(coverId > 0)
+                    cJSON_AddNumberToObject(node, "coverId", static_cast<double>(coverId));
             }
             cJSON_AddItemToArray(root, node);
         }

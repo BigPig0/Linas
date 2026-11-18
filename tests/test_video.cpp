@@ -594,6 +594,17 @@ TEST_CASE(VideoStore_AudioGroupsIncludeUntagged) {
     CHECK_EQ(total, 1);
     CHECK_EQ(rows.size(), std::size_t(1));
     CHECK_EQ(rows[0].title, std::string("未打标签"));
+    // 分组封面必须取「有海报」的条目（FirstCoverId），而不是分组内第一条
+    CVideoStore::Item covered;
+    covered.path = "/v/cover.mp3";
+    covered.root = "/videos/audios";
+    covered.kind = "audio";
+    covered.title = "带封面";
+    covered.poster = "/posters/a-9.jpg";
+    CHECK(store.Upsert(covered, id));
+    CHECK_EQ(store.FirstCoverId(CVideoStore::kUntaggedAudioKey, "", nullptr), id);
+    CHECK_EQ(store.FirstCoverId("专辑", "", nullptr), (int64_t)0);
+    CHECK_EQ(store.FirstCoverId("", "歌手", nullptr), (int64_t)0);
     store.Close();
 }
 
