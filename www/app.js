@@ -9488,6 +9488,21 @@ $('loginForm').addEventListener('submit', async (e) => {
 
 $('logoutBtn').addEventListener('click', logout);
 $('themeBtn').addEventListener('click', toggleTheme);
+
+/**
+ * 媒体图片用短时票据（ticket）放在 URL 里：票据过期或服务重启后，
+ * 已渲染的 <img> 会拿到 401。这里捕获一次错误、续期票据后重试一次。
+ */
+document.addEventListener('error', async (e) => {
+  const el = e.target;
+  if (!el || el.tagName !== 'IMG') return;
+  const src = el.getAttribute('src') || '';
+  if (!src.includes('ticket=') || el.dataset.ticketRetry === '1') return;
+  el.dataset.ticketRetry = '1';
+  await refreshTicket();
+  if (!state.ticket) return;
+  el.src = src.replace(/ticket=[^&]*/, 'ticket=' + encodeURIComponent(state.ticket));
+}, true);
 applyTheme(currentTheme(), false);   // 首屏主题已由 index.html 内联脚本设置，这里只同步图标
 initDropUpload();
 document.addEventListener('keydown', handleShortcut);
