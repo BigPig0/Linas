@@ -1503,6 +1503,11 @@ bool CApiServer::HasAccess(const User& user, const std::string& path,
        || path == "/api/api-tokens" || path.rfind("/api/2fa/", 0) == 0)
         return true;
 
+    // 媒体票据：任意可写会话都能为自己签发（票据 scope=ticket，仅允许 GET，
+    // 用于 <img>/<video> 这类不能带 Authorization 头的 URL 场景）
+    if(path == "/api/ticket")
+        return method == uvNetPlus::Http::METHOD::GET || writable;
+
     // 共享列表：任意登录用户（只读视图；path/授权字段对普通用户裁剪在 handler 内）
     if(path.rfind("/api/shares", 0) == 0)
         return method == uvNetPlus::Http::METHOD::GET || admin;
