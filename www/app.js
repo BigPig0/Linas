@@ -3192,13 +3192,20 @@ function closeVideoPlayer() {
 
 /*==================== 音乐库 ====================*/
 
-const musicState = { by: 'album', key: '', name: '', q: '', path: '' };  // name = 分组显示名（key 可能是未分类占位符）
+const musicState = { by: 'path', key: '', name: '', q: '', path: '' };  // 默认按路径（文件夹式浏览）；name = 分组显示名（key 可能是未分类占位符）
+let musicRenderSeq = 0;   // 渲染代数：慢请求返回时若已有更新的渲染，丢弃旧结果（防止旧视图覆盖新视图）
 
 async function renderMusic(panel) {
+  const seq = ++musicRenderSeq;
+  // 曲目列表标题：分组名（专辑/歌手）或路径节点名
+  const trackTitle = musicState.key ? (musicState.name || musicState.key)
+    : (musicState.by === 'path' && musicState.path
+        ? (String(musicState.path).split('/').filter(Boolean).pop() || musicState.path) : '');
+
   let html = '<div class="toolbar">' +
     '<button id="mRescan" title="重新扫描影视/音乐库">重新扫描</button>' +
     '<label class="albumsel">分组：<select id="mBy">' +
-      ['album:按专辑', 'artist:按歌手', 'path:按路径'].map(o => {
+      ['path:按路径', 'album:按专辑', 'artist:按歌手'].map(o => {
         const [v, t] = o.split(':');
         return `<option value="${v}"${v === musicState.by ? ' selected' : ''}>${t}</option>`;
       }).join('') +
@@ -3207,45 +3214,32 @@ async function renderMusic(panel) {
     (musicState.key || musicState.path ? '<button id="mBack">返回' + (musicState.key ? '列表' : '路径') + '</button>' : '') +
     '</div>';
 
-  if (musicState.by === 'path' && !musicState.path) {
-    panel.innerHTML = html + '<div id="mBody">' + loadingSkeleton('music') + '</div>';
-    bindMusicToolbar(panel);
-    const body = panel.querySelector('#mBody');
-    let paths = [];
-    try { paths = await (await api('/api/videos/paths?kind=audio')).json(); }
-    catch (e) { body.innerHTML = '<p class="error">加载失败：' + e + '</p>'; return; }
-    if (!paths.length) { body.innerHTML = '<p class="muted">暂无可见音乐路径</p>'; return; }
-    body.innerHTML = '<div class="vgrid">' + paths.map(p => {
-      const name = String(p.path || '').split('/').filter(Boolean).pop() || p.path;
-      return `<figure class="vcard" data-mpath="${encodeURIComponent(p.path)}">` +
-        '<div class="noimg">🎵</div><figcaption>' + esc(name) +
-        `<br><small>${esc(p.path)}</small><br><small>${p.count || 0} 首</small>` +
-        '</figcaption></figure>';
-    }).join('') + '</div>';
-    body.querySelectorAll('[data-mpath]').forEach(f => f.onclick = () => {
-      musicState.path = decodeURIComponent(f.dataset.mpath);
-      musicState.by = 'album';
-      musicState.key = '';
-      musicState.name = '';
-      renderMusic(panel);
-    });
-    return;
-  }
-
-  if (musicState.key) {
+  // 曲目列表：点开专辑/歌手分组，或点开一个路径节点
+  if (musicState.key || (musicState.by === 'path' && musicState.path)) {
     const q = new URLSearchParams({ kind: 'audio', limit: '500' });
-    if (musicState.by === 'artist') q.set('artist', musicState.key);
-    else q.set('album', musicState.key);
+    if (musicState.key) {
+      if (musicState.by === 'artist') q.set('artist', musicState.key);
+      else q.set('album', musicState.key);
+    }
     if (musicState.path) q.set('root', musicState.path);
     panel.innerHTML = html + '<div id="mBody">' + loadingSkeleton('music') + '</div>';
     bindMusicToolbar(panel);
     const body = panel.querySelector('#mBody');
     let data = { items: [] };
     try { data = await (await api('/api/videos?' + q.toString())).json(); }
-    catch (e) { body.innerHTML = '<p class="error">加载失败：' + e + '</p>'; return; }
+    catch (e) {
+      if (seq === musicRenderSeq) body.innerHTML = '<p class="error">加载失败：' + e + '</p>';
+      return;
+    }
+    if (seq !== musicRenderSeq) return;   // 已有更新的渲染，丢弃旧结果
     const items = data.items || [];
-    if (!items.length) { body.innerHTML = '<p class="muted">没有曲目</p>'; return; }
-    let list = '<h3>' + esc(musicState.name || musicState.key) + '</h3><div class="vlist">';
+    if (!items.length) {
+      body.innerHTML = '<p class="muted">' +
+        (musicState.key ? '没有曲目' : '该路径下没有曲目') + '</p>';
+      return;
+    }
+    let list = '<h3>' + esc(trackTitle) +
+      `<small class="muted">（${items.length} 首）</small></h3><div class="vlist">`;
     for (const t of items) {
       list += `<div class="vrow" data-vid="${t.id}">` +
         `<span>${t.trackNo ? String(t.trackNo).padStart(2, '0') : '—'}</span>` +
@@ -3259,13 +3253,48 @@ async function renderMusic(panel) {
     return;
   }
 
+  // 按路径：先列路径节点，点节点进入该路径的曲目列表
+  if (musicState.by === 'path') {
+    panel.innerHTML = html + '<div id="mBody">' + loadingSkeleton('music') + '</div>';
+    bindMusicToolbar(panel);
+    const body = panel.querySelector('#mBody');
+    let paths = [];
+    try { paths = await (await api('/api/videos/paths?kind=audio')).json(); }
+    catch (e) {
+      if (seq === musicRenderSeq) body.innerHTML = '<p class="error">加载失败：' + e + '</p>';
+      return;
+    }
+    if (seq !== musicRenderSeq) return;
+    if (!paths.length) { body.innerHTML = '<p class="muted">暂无可见音乐路径</p>'; return; }
+    body.innerHTML = '<div class="vgrid">' + paths.map(p => {
+      const name = String(p.path || '').split('/').filter(Boolean).pop() || p.path;
+      return `<figure class="vcard" data-mpath="${encodeURIComponent(p.path)}">` +
+        '<div class="noimg">🎵</div><figcaption>' + esc(name) +
+        `<br><small>${esc(p.path)}</small><br><small>${p.count || 0} 首</small>` +
+        '</figcaption></figure>';
+    }).join('') + '</div>';
+    body.querySelectorAll('[data-mpath]').forEach(f => f.onclick = () => {
+      // 点节点 = 进入该路径：直接列出曲目（文件夹式浏览），不再套一层专辑分组
+      musicState.path = decodeURIComponent(f.dataset.mpath);
+      musicState.key = '';
+      musicState.name = '';
+      renderMusic(panel);
+    });
+    return;
+  }
+
+  // 按专辑/歌手：分组卡片
   panel.innerHTML = html + '<div id="mBody">' + loadingSkeleton('music') + '</div>';
   bindMusicToolbar(panel);
   const body = panel.querySelector('#mBody');
   let groups = [];
   try { groups = await (await api('/api/videos/albums?by=' + musicState.by +
       (musicState.path ? '&root=' + encodeURIComponent(musicState.path) : ''))).json(); }
-  catch (e) { body.innerHTML = '<p class="error">加载失败：' + e + '</p>'; return; }
+  catch (e) {
+    if (seq === musicRenderSeq) body.innerHTML = '<p class="error">加载失败：' + e + '</p>';
+    return;
+  }
+  if (seq !== musicRenderSeq) return;
   if (!groups.length) {
     body.innerHTML = '<p class="muted">音乐库为空。' +
       (isAdmin() ? '请在「设置 → 音乐」中完善库路径并保存。'
@@ -3307,9 +3336,11 @@ function bindMusicToolbar(panel) {
     const apply = () => {
       musicState.q = String(search.value || '').trim();
       if (musicState.q) {
-        api('/api/videos?kind=audio&limit=300&q=' + encodeURIComponent(musicState.q) +
+        const seq = ++musicRenderSeq;   // 搜索结果也走代数守卫，避免慢结果覆盖新视图
+        api('/api/videos?kind=audio&limit=500&q=' + encodeURIComponent(musicState.q) +
               (musicState.path ? '&root=' + encodeURIComponent(musicState.path) : ''))
           .then(r => r.json()).then(data => {
+            if (seq !== musicRenderSeq) return;
             const body = panel.querySelector('#mBody');
             const items = data.items || [];
             if (!body) return;
@@ -9556,12 +9587,22 @@ $('themeBtn').addEventListener('click', toggleTheme);
 /**
  * 媒体图片用短时票据（ticket）放在 URL 里：票据过期或服务重启后，
  * 已渲染的 <img> 会拿到 401。这里捕获一次错误、续期票据后重试一次。
+ * 重试后仍失败（如封面文件已不存在）→ 影视/音乐卡片换成 ♪ 占位图，
+ * 避免留下破图图标或错位的卡片高度。
  */
 document.addEventListener('error', async (e) => {
   const el = e.target;
   if (!el || el.tagName !== 'IMG') return;
   const src = el.getAttribute('src') || '';
-  if (!src.includes('ticket=') || el.dataset.ticketRetry === '1') return;
+  if (!src.includes('ticket=') || el.dataset.ticketRetry === '1') {
+    if (el.closest && el.closest('.vcard')) {
+      const ph = document.createElement('div');
+      ph.className = 'noimg';
+      ph.textContent = '♪';
+      el.replaceWith(ph);
+    }
+    return;
+  }
   el.dataset.ticketRetry = '1';
   await refreshTicket();
   if (!state.ticket) return;

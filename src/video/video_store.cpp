@@ -527,6 +527,27 @@ std::vector<CVideoStore::AudioGroup> CVideoStore::ListAudioGroups(const std::str
     return out;
 }
 
+int64_t CVideoStore::FirstCoverId(const std::string& album, const std::string& artist,
+                                  const std::vector<std::string>* roots) {
+    // 注意：不能用「分组内第一条」当封面——它多半没有内嵌封面（poster 为空），
+    // 前端会拿到一个 404 的封面 URL。必须专门挑有海报的条目。
+    std::string where = "kind='audio' AND poster<>''";
+    if(!album.empty())
+        where += album == kUntaggedAudioKey
+            ? std::string(" AND album=''")
+            : " AND album='" + Escape(album) + "'";
+    if(!artist.empty())
+        where += artist == kUntaggedAudioKey
+            ? std::string(" AND artist=''")
+            : " AND artist='" + Escape(artist) + "'";
+    where += RootFilter("root", roots);
+    auto r = m_db.Query("SELECT id FROM video_items WHERE " + where
+                        + " ORDER BY id LIMIT 1;");
+    if(r != nullptr && r->Next())
+        return r->GetInt64(1);
+    return 0;
+}
+
 std::vector<CVideoStore::Item> CVideoStore::ListRecent(int days, int limit,
                                                        const std::vector<std::string>* roots) {
     std::vector<Item> out;
