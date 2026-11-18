@@ -1351,3 +1351,36 @@ table.mount-files a.btn:hover { border-color: var(--accent); }
 .info-body h4 { margin: 12px 0 6px; }
 .info-body ul.activity { margin: 0; padding-left: 18px; }
 .info-body ul.activity li { margin: 2px 0; color: #555; }
+
+/* ===== 设置页（管理员）：模块分节 + 常驻保存栏 ===== */
+.settings-page { padding-bottom: 4px; }
+.set-section { padding: 18px 0 10px; border-top: 1px solid var(--line); }
+.set-section:first-child { border-top: 0; padding-top: 2px; }
+.set-section > h3:first-child { margin-top: 0; }
+.set-section .roots-meta-title { margin: 16px 0 6px; }
+.set-subtitle { margin: 16px 0 6px; font-size: 14px; color: var(--muted); }
+.restart-hint { color: var(--danger); font-size: 12px; margin-left: 6px; white-space: nowrap; }
+.set-savebar { position: sticky; bottom: 0; z-index: 20; display: flex; align-items: center;
+  gap: 12px; flex-wrap: wrap; padding: 10px 2px; margin-top: 10px;
+  background: var(--card); border-top: 1px solid var(--line);
+  box-shadow: 0 -6px 14px rgba(0, 0, 0, .06); }
+.set-savebar .primary { background: var(--accent-action); color: #fff;
+  border-color: var(--accent-action); padding: 6px 18px; }
+.set-savebar .save-state { font-size: 13px; color: var(--muted); }
+.set-savebar .save-state.ok { color: #16a34a; }
+.set-savebar .save-state.error { color: var(--danger); }
+
+/* 列表下方的「＋ 添加目录」按钮与按需出现的填写框 */
+.add-dir { margin: 8px 0 4px; }
+.add-dir-form { margin-top: 8px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 10px; border: 1px dashed var(--line); border-radius: 6px;
+  background: color-mix(in srgb, var(--card) 92%, var(--line)); }
+.add-dir-form label { display: inline-flex; align-items: center; gap: 6px; margin: 0;
+  font-size: 13px; color: var(--muted); }
+.add-dir-form input { width: 240px; max-width: 60vw; }
+.add-dir-form[hidden] { display: none; }
+/* 表单块（默认收起，点按钮展开） */
+.form-block { margin-top: 10px; padding: 12px; border: 1px dashed var(--line);
+  border-radius: 6px; background: color-mix(in srgb, var(--card) 92%, var(--line)); }
+.form-block[hidden] { display: none; }
+.form-block > p:first-child { margin-top: 0; }
