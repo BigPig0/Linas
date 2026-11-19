@@ -142,6 +142,17 @@ std::string RootFilter(const char* column, const std::vector<std::string>* roots
     }
     return std::string(" AND ") + column + " IN (" + in + ")";
 }
+
+/** 媒体类型过滤：video=电影/剧集，audio=音乐；空/all=不过滤（影视与音乐共用接口）。 */
+std::string KindFilter(const char* column, const std::string& kind) {
+    if(kind.empty() || kind == "all")
+        return std::string();
+    if(kind == "video")
+        return std::string(" AND ") + column + " IN ('movie','episode')";
+    if(kind == "audio")
+        return std::string(" AND ") + column + "='audio'";
+    return std::string();
+}
 } // namespace
 
 void CVideoStore::Close() {
@@ -548,8 +559,8 @@ int64_t CVideoStore::FirstCoverId(const std::string& album, const std::string& a
     return 0;
 }
 
-std::vector<CVideoStore::Item> CVideoStore::ListRecent(int days, int limit,
-                                                       const std::vector<std::string>* roots) {
+std::vector<CVideoStore::Item> CVideoStore::ListRecent(
+    int days, int limit, const std::vector<std::string>* roots, const std::string& kind) {
     std::vector<Item> out;
     if(limit <= 0 || limit > 200)
         limit = 24;
@@ -557,6 +568,7 @@ std::vector<CVideoStore::Item> CVideoStore::ListRecent(int days, int limit,
                          - static_cast<int64_t>(days > 0 ? days : 30) * 86400;
     auto r = m_db.Query(std::string("SELECT ") + kColumns
                         + " FROM video_items WHERE added_at>=" + std::to_string(from)
+                        + KindFilter("kind", kind)
                         + RootFilter("root", roots)
                         + " ORDER BY added_at DESC,id DESC LIMIT " + std::to_string(limit)
                         + ";");
@@ -570,9 +582,9 @@ std::vector<CVideoStore::Item> CVideoStore::ListRecent(int days, int limit,
     return out;
 }
 
-std::vector<CVideoStore::Item> CVideoStore::ListContinue(const std::string& user,
-                                                         int limit,
-                                                         const std::vector<std::string>* roots) {
+std::vector<CVideoStore::Item> CVideoStore::ListContinue(
+    const std::string& user, int limit, const std::vector<std::string>* roots,
+    const std::string& kind) {
     std::vector<Item> out;
     if(user.empty())
         return out;
@@ -583,8 +595,9 @@ std::vector<CVideoStore::Item> CVideoStore::ListContinue(const std::string& user
     auto r = m_db.Query(
         std::string("SELECT ") + kColumnsV
         + " FROM video_items v JOIN video_progress p ON p.item_id=v.id WHERE p.user='"
-        + Escape(user)
-        + "' AND p.watched=0 AND p.position_ms>5000 AND "
+        + Escape(user) + "'"
+        + KindFilter("v.kind", kind)
+        + " AND p.watched=0 AND p.position_ms>5000 AND "
           "(p.duration_ms=0 OR p.position_ms < p.duration_ms*95/100)"
           + RootFilter("v.root", roots)
           + " ORDER BY p.updated_at DESC LIMIT " + std::to_string(limit) + ";");
@@ -598,8 +611,9 @@ std::vector<CVideoStore::Item> CVideoStore::ListContinue(const std::string& user
     return out;
 }
 
-std::vector<CVideoStore::Item> CVideoStore::ListPlayed(const std::string& user, int limit,
-                                                       const std::vector<std::string>* roots) {
+std::vector<CVideoStore::Item> CVideoStore::ListPlayed(
+    const std::string& user, int limit, const std::vector<std::string>* roots,
+    const std::string& kind) {
     std::vector<Item> out;
     if(user.empty())
         return out;
@@ -608,7 +622,9 @@ std::vector<CVideoStore::Item> CVideoStore::ListPlayed(const std::string& user, 
     auto r = m_db.Query(
         std::string("SELECT ") + kColumnsV
         + " FROM video_items v JOIN video_progress p ON p.item_id=v.id WHERE p.user='"
-        + Escape(user) + "'" + RootFilter("v.root", roots)
+        + Escape(user) + "'"
+        + KindFilter("v.kind", kind)
+        + RootFilter("v.root", roots)
         + " ORDER BY p.updated_at DESC LIMIT " + std::to_string(limit) + ";");
     if(r == nullptr)
         return out;

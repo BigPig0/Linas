@@ -109,15 +109,18 @@ public:
     int64_t FirstCoverId(const std::string& album, const std::string& artist,
                          const std::vector<std::string>* roots = nullptr);
 
-    /** 最近入库 */
+    /** 最近入库；kind: ""/"all"=全部，video=电影/剧集，audio=音乐 */
     std::vector<Item> ListRecent(int days, int limit,
-                                     const std::vector<std::string>* roots = nullptr);
-    /** 继续观看（有进度、未看完） */
+                                     const std::vector<std::string>* roots = nullptr,
+                                     const std::string& kind = "");
+    /** 继续观看（有进度、未看完；kind 同上） */
     std::vector<Item> ListContinue(const std::string& user, int limit,
-                                       const std::vector<std::string>* roots = nullptr);
-    /** 最近播放（按播放时间倒序；含已看完的） */
+                                       const std::vector<std::string>* roots = nullptr,
+                                       const std::string& kind = "");
+    /** 最近播放（按播放时间倒序；含已看完的；kind 同上） */
     std::vector<Item> ListPlayed(const std::string& user, int limit,
-                                     const std::vector<std::string>* roots = nullptr);
+                                     const std::vector<std::string>* roots = nullptr,
+                                     const std::string& kind = "");
     /** 同剧的下一集（按季/集排序）；没有则 nextId=0 */
     bool NextEpisode(int64_t id, int64_t& nextId,
                       const std::vector<std::string>* roots = nullptr);

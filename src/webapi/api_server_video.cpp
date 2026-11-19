@@ -913,7 +913,8 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             return;
         }
         const auto items = store.ListRecent(QueryInt(query, "days", 30),
-                                            QueryInt(query, "limit", 24), &recentRoots);
+                                            QueryInt(query, "limit", 24), &recentRoots,
+                                            UrlDecode(QueryValue(query, "kind")));
         cJSON* root = cJSON_CreateArray();
         for(const auto& item : items)
             cJSON_AddItemToArray(root, VideoToJson(item));
@@ -933,7 +934,8 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             return;
         }
         cJSON* root = cJSON_CreateArray();
-        for(const auto& item : store.ListPlayed(me, QueryInt(query, "limit", 40), &playedRoots)) {
+        for(const auto& item : store.ListPlayed(me, QueryInt(query, "limit", 40), &playedRoots,
+                                                UrlDecode(QueryValue(query, "kind")))) {
             cJSON* node = VideoToJson(item);
             CVideoStore::Progress progress;
             if(store.GetProgress(item.id, me, progress))
@@ -956,7 +958,8 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             return;
         }
         cJSON* root = cJSON_CreateArray();
-        for(const auto& item : store.ListContinue(me, QueryInt(query, "limit", 20), &continueRoots)) {
+        for(const auto& item : store.ListContinue(me, QueryInt(query, "limit", 20), &continueRoots,
+                                                  UrlDecode(QueryValue(query, "kind")))) {
             cJSON* node = VideoToJson(item);
             CVideoStore::Progress progress;
             if(store.GetProgress(item.id, me, progress))

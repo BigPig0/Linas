@@ -461,16 +461,43 @@ TEST_CASE(VideoStore_ListPlayed_OrderAndIncludesWatched) {
     CHECK(store.SetProgress(a, "alice", 60000, 600000, false));
     std::this_thread::sleep_for(std::chrono::milliseconds(1100));
     CHECK(store.SetProgress(b, "alice", 600000, 600000, true));      // 看完也算"最近播放"
-    auto played = store.ListPlayed("alice", 10);
+
+    // 音乐（kind=audio）即便有播放进度，也不能出现在影视的最近播放/继续观看/最近添加里
+    CVideoStore::Item song;
+    song.path = "/v/music/a.mp3";
+    song.root = "/videos/audios";
+    song.kind = "audio";
+    song.title = "Song";
+    song.artist = "Artist";
+    int64_t songId = 0;
+    CHECK(store.Upsert(song, songId));
+    CHECK(store.SetProgress(songId, "alice", 60000, 300000, false));
+
+    auto played = store.ListPlayed("alice", 10, nullptr, "video");
     CHECK_EQ(played.size(), static_cast<size_t>(2));
     CHECK_EQ(played[0].id, b);                                       // 最近播放的在前
     CHECK_EQ(played[1].id, a);
+    for(const auto& item : played)
+        CHECK(item.kind != "audio");
+    // kind=audio 只看音乐；默认（不传 kind）保持向后兼容，仍然包含音乐
+    auto songs = store.ListPlayed("alice", 10, nullptr, "audio");
+    CHECK_EQ(songs.size(), static_cast<size_t>(1));
+    CHECK_EQ(songs[0].id, songId);
+    CHECK_EQ(store.ListPlayed("alice", 10).size(), static_cast<size_t>(3));
     // 别人看不到
     CHECK(store.ListPlayed("bob", 10).empty());
-    // 继续观看只含未看完的
-    auto cont = store.ListContinue("alice", 10);
+    // 继续观看：kind=video 只含未看完的影视（不含音乐）
+    auto cont = store.ListContinue("alice", 10, nullptr, "video");
     CHECK_EQ(cont.size(), static_cast<size_t>(1));
     CHECK_EQ(cont[0].id, a);
+    auto contSongs = store.ListContinue("alice", 10, nullptr, "audio");
+    CHECK_EQ(contSongs.size(), static_cast<size_t>(1));
+    CHECK_EQ(contSongs[0].id, songId);
+    CHECK_EQ(store.ListContinue("alice", 10).size(), static_cast<size_t>(2));
+    // 最近添加：kind=video 只列影视，kind=audio 只列音乐
+    for(const auto& item : store.ListRecent(30, 10, nullptr, "video"))
+        CHECK(item.kind != "audio");
+    CHECK_EQ(store.ListRecent(30, 10).size(), static_cast<size_t>(3));
     store.Close();
 }
 

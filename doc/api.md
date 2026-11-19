@@ -214,9 +214,9 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | GET | `/api/videos/series/<key>` | 登录 | 某剧全部集（按季/集排序，含本人进度）+ 剧级 `plot/genres/rating/year/nextEpisodeId/watchlisted` |
 | GET | `/api/videos/series/poster?key=` | 登录 | 剧集封面 |
 | GET | `/api/videos/albums?by=album\|artist&limit=&root=` | 登录 | 音乐专辑/歌手汇总（曲目数、封面；可按路径过滤）。未打标签的曲目归入 `key=__untagged__`、`name=未分类/未知歌手` 的分组；用该 key 查 `/api/videos?album=`/`artist=` 可列出这些曲目 |
-| GET | `/api/videos/recent?days=&limit=` | 登录 | 最近入库 |
-| GET | `/api/videos/continue?limit=` | 登录 | 继续观看（有进度、未看完） |
-| GET | `/api/videos/played?limit=` | 登录 | **最近播放**（按播放时间倒序，含已看完） |
+| GET | `/api/videos/recent?days=&limit=&kind=` | 登录 | 最近入库；`kind=video\|audio` 过滤媒体类型，留空 = 全部 |
+| GET | `/api/videos/continue?limit=&kind=` | 登录 | 继续观看（有进度、未看完）；`kind=video` 只看电影/剧集，`audio` 只看音乐，留空 = 全部 |
+| GET | `/api/videos/played?limit=&kind=` | 登录 | **最近播放**（按播放时间倒序，含已看完）；`kind` 同上 |
 | GET | `/api/videos/item?id=` | 登录 | 详情 + 本人进度 + 字幕列表 + **下一集**（`nextEpisodeId`/`nextEpisodeLabel`）+ `watchlisted` |
 | GET | `/api/videos/facets?kind=` | 登录 | 筛选分面 `{genres:[],years:[]}` |
 | GET | `/api/videos/discover?id=` | 登录 | TMDB 详情页扩展 `{cast:[],trailer?,similar:[]}`（按需查询） |
