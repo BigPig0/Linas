@@ -231,6 +231,10 @@ private:
     /** POST /api/fs/reindex?share= 管理员重建某个根的文件索引。 */
     void HandleFsReindex(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
                          uvNetPlus::Http::CHttpResponse& response);
+    /** GET /api/fs/browse?path= 管理员浏览服务器目录（路径选择弹窗用）。
+     *  path 为空时返回起始视图：Windows = 此电脑（盘符列表），Linux = 用户 home。 */
+    void HandleFsBrowse(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                        uvNetPlus::Http::CHttpResponse& response);
     /** 上传：在请求头阶段接管请求体（流式写盘），完成时改名落位 */
     bool HandleUploadHeaders(uvNetPlus::Http::CHttpMsg& msg, uvNetPlus::Http::CHttpResponse& response);
     /** 分块上传：PATCH /api/files/upload/{id}?offset= 的请求体接管。 */

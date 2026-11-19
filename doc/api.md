@@ -41,6 +41,7 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
 | GET | `/api/health` | 公开 | `status=ok|degraded`、`issues[]`、`warnings[]`、`db`（quick_check/缩略图缺失）、模块/媒体计数 |
+| GET | `/api/fs/browse?path=` | 管理员 | 浏览服务器目录（只列子目录，上限 500）。`path` 为空 = 起始视图：Windows「此电脑」（盘符列表）/ Linux 用户 home。返回 `{platform,home,path,name,parent,dirs[]}`。前端路径选择弹窗用 |
 | GET | `/api/system` | 登录 | 运行状态 + 配置摘要 + `schema`（普通用户仅基本信息子集：app/version/uptime/host/port/user/runtime.media；配置/磁盘/模块细节仅管理员） |
 | GET | `/api/system/db` | 管理员 | 数据库诊断：文件/WAL 大小、页/空闲页、journal、缓存的 quick_check 与缩略图缺失 |
 | POST | `/api/system/db/maintain` | 管理员 | `{action:"check"\|"optimize"\|"vacuum"}`；check 跑 quick_check+缩略图扫描，optimize/vacuum 仅 SQLite |
