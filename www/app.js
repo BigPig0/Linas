@@ -2642,9 +2642,9 @@ async function loadSeriesGrid(body) {
 async function renderHome(body) {
   body.innerHTML = '<p class="muted">加载中…</p>';
   const specs = [
-    { title: '继续观看', view: 'continue', url: '/api/videos/continue?limit=20', play: true },
-    { title: '最近添加', view: 'recent', url: '/api/videos/recent?days=30&limit=20', play: false },
-    { title: '最近播放', view: 'played', url: '/api/videos/played?limit=20', play: true },
+    { title: '继续观看', view: 'continue', url: '/api/videos/continue?limit=20&kind=video', play: true },
+    { title: '最近添加', view: 'recent', url: '/api/videos/recent?days=30&limit=20&kind=video', play: false },
+    { title: '最近播放', view: 'played', url: '/api/videos/played?limit=20&kind=video', play: true },
     { title: '我的片单', view: 'watchlist', url: '/api/videos/watchlist?limit=20', play: false },
     { title: '剧集片单', view: '', url: '/api/videos/watchlist?kind=series&limit=20', series: true },
     { title: '电影', view: 'movie', url: '/api/videos?kind=movie&sort=mtime_desc&limit=18', play: false },
@@ -2654,6 +2654,14 @@ async function renderHome(body) {
     try { return await (await api(spec.url)).json(); }
     catch (e) { return spec.series ? [] : { items: [] }; }
   }));
+  // 「继续观看」已展示的条目，不在「最近播放」里重复出现；
+  // 最近播放仍保留已看完/更早的条目，两个栏目语义不重叠。
+  const continueIds = new Set();
+  results.forEach((data, i) => {
+    if(specs[i].view !== 'continue') return;
+    const rows = Array.isArray(data) ? data : (data.items || []);
+    rows.forEach(it => continueIds.add(String(it.id)));
+  });
   let html = '';
   specs.forEach((spec, i) => {
     const data = results[i];
@@ -2663,7 +2671,9 @@ async function renderHome(body) {
         html += videoSection(spec.title, spec.view, rows.map(seriesCard).join(''));
       return;
     }
-    const items = Array.isArray(data) ? data : (data.items || []);
+    let items = Array.isArray(data) ? data : (data.items || []);
+    if(spec.view === 'played')
+      items = items.filter(it => !continueIds.has(String(it.id)));
     if(items.length)
       html += videoSection(spec.title, spec.view,
         items.map(item => videoCard(item, spec.play)).join(''));
@@ -2760,10 +2770,10 @@ async function renderVideos(panel) {
     // 继续观看 / 最近播放 / 最近添加 / 片单
     let url = '';
     let play = true;
-    if(videoState.view === 'continue') url = '/api/videos/continue?limit=60';
-    else if(videoState.view === 'played') url = '/api/videos/played?limit=60';
+    if(videoState.view === 'continue') url = '/api/videos/continue?limit=60&kind=video';
+    else if(videoState.view === 'played') url = '/api/videos/played?limit=60&kind=video';
     else if(videoState.view === 'watchlist') { url = '/api/videos/watchlist?limit=200'; play = false; }
-    else url = '/api/videos/recent?days=30&limit=60';
+    else url = '/api/videos/recent?days=30&limit=60&kind=video';
     if(videoState.rootPath)
       url += '&root=' + encodeURIComponent(videoState.rootPath);
     let data = { items: [] };
