@@ -47,7 +47,7 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | POST | `/api/system/db/maintain` | 管理员 | `{action:"check"\|"optimize"\|"vacuum"}`；check 跑 quick_check+缩略图扫描，optimize/vacuum 仅 SQLite |
 | GET | `/api/logs?lines=` | 管理员 | 日志尾部（≤500 行，回看 ≤256KiB） |
 | GET | `/api/settings` | 管理员 | 可在线修改项 + 需重启项 + 生效端口（含 `metadata`：provider/tmdbAccessToken/tmdbApiKey/tmdbLanguage/autoScrape；`notify` 段）
-| POST | `/api/settings` | 管理员 | 修改 media/storage/web/auth/metadata 设置并热应用；metadata 支持 provider/tmdbAccessToken/tmdbApiKey/tmdbLanguage/autoScrape（令牌优先） |
+| POST | `/api/settings` | 管理员 | 修改 media/storage/web/auth/metadata/files/share 设置并热应用；metadata 支持 provider/tmdbAccessToken/tmdbApiKey/tmdbLanguage/autoScrape（令牌优先）；share 支持 ftpPort/smbPort/sftpPort/webdavPort（0=禁用，FTP 除外；写入配置后需重启共享服务） |
 | POST | `/api/settings/restart` | 管理员 | `{target:"share"|"web"|"all"}` 优雅重启 |
 | GET | `/metrics` | metricsToken 或管理员令牌 | Prometheus 文本指标（含 `linas_http_request_duration_seconds` 耗时直方图） |
 | GET | `/api/metrics/history?hours=&points=` | 管理员 | 容量/索引趋势（分桶平均） |

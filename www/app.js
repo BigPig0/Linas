@@ -633,7 +633,8 @@ function openFormDialog(title, fields, opts = {}) {
         const f = fields.find(x => 'ff-' + x.key === btn.dataset.for);
         if (!inp) return;
         const first = String(inp.value || '').split(/[,;]/)[0].trim();
-        const picked = await openFsPicker({ start: first, title: f ? f.label : '' });
+        const start = isAbsFsPath(first) ? first : '';   // 相对路径从默认视图开始
+        const picked = await openFsPicker({ start: start, title: f ? f.label : '' });
         if (picked == null) return;
         inp.value = (f && f.pickMulti && String(inp.value || '').trim())
           ? inp.value.trim() + ', ' + picked
@@ -5008,6 +5009,7 @@ async function renderFilesSettingsSection(box, ctx) {
       };
     });
   };
+  addPathBrowseBtn(box.querySelector('#fsRoot'), { title: '选择网盘根目录' });
   addPathBrowseBtn(box.querySelector('#fsMountPath'), { title: '选择本地文件夹' });
   const closeForm = () => {
     if (formEl) formEl.hidden = true;
@@ -5379,6 +5381,11 @@ function openMountPreview(mountId, rel) {
   dlg.onclick = (e) => { if (e.target === dlg) close(); };
 }
 
+/** 是否为绝对路径（/xxx 或 C:\\xxx）——相对路径不能作为浏览起点 */
+function isAbsFsPath(p) {
+  return /^[A-Za-z]:[\\/]/.test(p) || String(p).startsWith('/');
+}
+
 /** 拼子目录路径（兼容 Linux "/" 与 Windows "C:\"） */
 function joinFsPath(base, name) {
   if (!base) return name;
@@ -5453,6 +5460,7 @@ function openFsPicker(opts = {}) {
         crumbEl.appendChild(mkLink(part, acc));
       }
     };
+    let firstLoad = true;
     const load = async (p) => {
       cur = p || '';
       errEl.textContent = '';
@@ -5462,10 +5470,15 @@ function openFsPicker(opts = {}) {
         data = await (await api('/api/fs/browse' +
           (cur ? '?path=' + encodeURIComponent(cur) : ''))).json();
       } catch (e) {
+        // 起点可能是相对路径/已失效目录：首次打开时回落到默认视图（home/此电脑），
+        // 避免弹窗空白；用户之后手动输入的坏路径仍显示错误。
+        if (firstLoad && cur) { firstLoad = false; return load(''); }
+        firstLoad = false;
         errEl.textContent = '读取目录失败：' + e;
         listEl.innerHTML = '';
         return;
       }
+      firstLoad = false;
       platform = data.platform || platform;
       home = data.home || home;
       parentOfCur = data.parent || '';
@@ -5518,7 +5531,8 @@ function addPathBrowseBtn(input, opts = {}) {
   btn.style.marginLeft = '6px';
   btn.onclick = async () => {
     const first = String(input.value || '').split(/[,;]/)[0].trim();
-    const picked = await openFsPicker({ start: first, title: opts.title });
+    const start = isAbsFsPath(first) ? first : '';
+    const picked = await openFsPicker({ start: start, title: opts.title });
     if (picked == null) return;
     input.value = (opts.multi && String(input.value || '').trim())
       ? input.value.trim() + ', ' + picked
@@ -7576,29 +7590,64 @@ function renderSpecSection(box, kind, ctx) {
   });
 }
 
-/** 共享服务设置：端口在配置文件中修改，改完需重启共享服务 */
-async function renderSharesSection(box) {
-  let settings = {};
-  try { settings = await (await api('/api/settings')).json(); } catch (e) { settings = {}; }
+/** 共享服务设置：端口可编辑（保存写入配置；改完需重启共享服务才生效） */
+async function renderSharesSection(box, ctx) {
+  let settings = (ctx && ctx.settings) || {};
+  if (!ctx) {
+    try { settings = await (await api('/api/settings')).json(); } catch (e) { settings = {}; }
+  }
   const sh = (settings.restartRequired && settings.restartRequired.share) || {};
   const live = (settings.restartRequired && settings.restartRequired.shareLive) || {};
-  const row = (label, key) =>
-    `<tr><td>${esc(label)}</td><td>${esc(sh[key] ?? '-')}` +
-    (live[key] !== undefined && live[key] !== sh[key]
-      ? `<span class="muted">（当前生效 ${esc(live[key])}）</span>` : '') +
-    '<span class="restart-hint">修改后需重启共享服务</span></td></tr>';
+  // 配置键 → 生效端口键（后端 shareLive 用 ftp/webdav/sftp/smb 命名）
+  const PORTS = [
+    { key: 'ftpPort', live: 'ftp', label: 'FTP 端口', def: 2121, zero: false },
+    { key: 'smbPort', live: 'smb', label: 'SMB 端口', def: 445, zero: true },
+    { key: 'sftpPort', live: 'sftp', label: 'SFTP 端口', def: 2022, zero: true },
+  ];
+  const row = (p) => {
+    const val = sh[p.key] ?? p.def;
+    const cur = live[p.live];
+    return `<tr><td>${esc(p.label)}</td><td>` +
+      `<input id="share_${p.key}" type="number" min="0" max="65535" value="${esc(val)}">` +
+      (p.zero ? '<span class="muted">（0 = 禁用）</span>' : '') +
+      (cur !== undefined && Number(cur) !== Number(val)
+        ? `<span class="muted">（当前生效 ${esc(cur)}）</span>` : '') +
+      '<span class="restart-hint">修改后需重启共享服务</span></td></tr>';
+  };
   box.innerHTML =
     '<h3>共享设置</h3>' +
-    '<p class="muted">FTP / SMB / SFTP 的监听端口与加密选项在配置文件中设置；' +
+    '<p class="muted">FTP / SMB / SFTP 的监听端口可在此修改，保存后写入配置文件；' +
+      '端口要重启共享服务才生效（见下方按钮）。' +
       'WebDAV 内嵌在 Web 服务（<code>/dav</code>），不单独配置端口。</p>' +
     '<table><tbody>' +
-      row('FTP 端口', 'ftpPort') +
-      row('SMB 端口', 'smbPort') +
-      row('SFTP 端口', 'sftpPort') +
+      PORTS.map(row).join('') +
     '</tbody></table>' +
     '<button id="settingsRestartShare" type="button">重启共享服务</button> ' +
     '<button id="settingsRestartWeb" type="button">重启 Web 监听</button>' +
     '<span class="restart-hint">重启 Web 监听会短暂断开当前页面</span>';
+  if (ctx) {
+    // 重启后本函数会重绘（刷新「当前生效」），先移除旧的收集器，避免重复提交
+    if (ctx.shareCollector) {
+      const i = ctx.collectors.indexOf(ctx.shareCollector);
+      if (i >= 0) ctx.collectors.splice(i, 1);
+    }
+    const collect = () => {
+      const out = {};
+      const curSh = (ctx.settings && ctx.settings.restartRequired
+                     && ctx.settings.restartRequired.share) || {};
+      for (const p of PORTS) {
+        const el = box.querySelector('#share_' + p.key);
+        if (!el) continue;
+        const v = parseInt(el.value, 10);
+        if (!Number.isFinite(v) || v < (p.zero ? 0 : 1) || v > 65535)
+          throw new Error(p.label + (p.zero ? ' 需为 0-65535' : ' 需为 1-65535'));
+        if (v !== Number(curSh[p.key] ?? p.def)) out[p.key] = v;
+      }
+      return Object.keys(out).length ? { settings: out } : {};
+    };
+    ctx.shareCollector = collect;
+    ctx.collectors.push(collect);
+  }
   const restartShare = box.querySelector('#settingsRestartShare');
   if (restartShare) restartShare.onclick = async () => {
     if (!(await modalConfirm('重启共享服务监听（FTP/SMB/SFTP）？正在进行中的传输会中断。',
@@ -7607,6 +7656,10 @@ async function renderSharesSection(box) {
       const r = await (await api('/api/settings/restart', { method: 'POST',
         headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: 'share' }) })).json();
       notify(r.detail || '已重启共享服务');
+      if (ctx) {   // 刷新「当前生效」显示
+        try { ctx.settings = await (await api('/api/settings')).json(); } catch (e) { /* 忽略 */ }
+        renderSharesSection(box, ctx);
+      }
     } catch (e) { notify('重启失败：' + e); }
   };
   const restartWeb = box.querySelector('#settingsRestartWeb');
@@ -7742,7 +7795,7 @@ async function renderSettings(panel) {
     renderRootsSection(box('setAudio'), 'audio', ctx),
     renderMountsSection(box('setMounts')),
     renderRdeskSection(box('setRdesk'), ctx),
-    renderSharesSection(box('setShares')),
+    renderSharesSection(box('setShares'), ctx),
   ]);
 }
 
