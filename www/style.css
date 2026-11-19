@@ -1384,3 +1384,9 @@ table.mount-files a.btn:hover { border-color: var(--accent); }
   border-radius: 6px; background: color-mix(in srgb, var(--card) 92%, var(--line)); }
 .form-block[hidden] { display: none; }
 .form-block > p:first-child { margin-top: 0; }
+
+/* 路径选择：服务器目录浏览器弹窗 + 输入框旁「浏览」按钮 */
+.path-picker .picker-list { max-height: 50vh; }
+.path-picker .picker-crumb a { color: var(--accent); }
+.pick-group { display: flex; gap: 6px; align-items: center; width: 100%; }
+.pick-group input { flex: 1; min-width: 0; }

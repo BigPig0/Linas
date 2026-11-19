@@ -5,6 +5,7 @@
 #include "module_registry.h"
 #include <cstdlib>
 #include <cctype>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <set>
@@ -2128,6 +2129,139 @@ void CApiServer::HandleFilesUserData(uvNetPlus::Http::CHttpMsg& msg, const std::
     }
 
     SendError(response, 404, "not found");
+}
+
+/** GET /api/fs/browse?path= —— 服务器目录浏览（管理员；前端路径选择弹窗用）。
+ *  只列子目录，不暴露文件；path 为空 = 起始视图：
+ *  Windows = 「此电脑」（盘符列表，需 WINDOWS_IMPL），Linux/其它 = 用户 home。 */
+void CApiServer::HandleFsBrowse(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
+                                uvNetPlus::Http::CHttpResponse& response) {
+    using uvNetPlus::Http::METHOD;
+    User user;
+    if(m_authRequired && !Authorize(msg, query, user)) {
+        SendError(response, 401, "unauthorized");
+        return;
+    }
+    if(msg.method != METHOD::GET) {
+        SendError(response, 405, "method not allowed");
+        return;
+    }
+    if(user.role != "admin") {
+        SendError(response, 403, "admin only");
+        return;
+    }
+
+#if defined(WINDOWS_IMPL)
+    const bool kWindows = true;
+#else
+    const bool kWindows = false;
+#endif
+    std::string home;
+    if(const char* h = std::getenv("HOME"); h != nullptr && *h != '\0')
+        home = h;
+#if defined(WINDOWS_IMPL)
+    if(home.empty()) {
+        if(const char* up = std::getenv("USERPROFILE"); up != nullptr && *up != '\0')
+            home = up;
+    }
+#endif
+
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "platform", kWindows ? "windows" : "linux");
+    cJSON_AddStringToObject(root, "home", home.c_str());
+
+    std::string raw = UrlDecode(QueryValue(query, "path"));
+    if(!kWindows && raw.empty())
+        raw = home;                     // Linux：从 home 开始
+    // Windows：空路径 = 「此电脑」视图，列盘符
+    if(kWindows && raw.empty()) {
+        cJSON_AddStringToObject(root, "path", "");
+        cJSON_AddStringToObject(root, "name", "此电脑");
+        cJSON_AddStringToObject(root, "parent", "");
+        cJSON* drives = cJSON_CreateArray();
+#if defined(WINDOWS_IMPL)
+        char buf[1024];
+        if(GetLogicalDriveStringsA(sizeof(buf) - 1, buf) > 0) {
+            for(const char* p = buf; *p != '\0'; p += std::strlen(p) + 1) {
+                const std::string drive = p;         // 形如 "C:\"
+                const UINT type = GetDriveTypeA(drive.c_str());
+                if(type == DRIVE_UNKNOWN || type == DRIVE_NO_ROOT_DIR)
+                    continue;
+                cJSON* node = cJSON_CreateObject();
+                cJSON_AddStringToObject(node, "path", drive.c_str());
+                std::string label = type == DRIVE_REMOVABLE ? "可移动磁盘 ("
+                                    : type == DRIVE_CDROM ? "光驱 (" : "本地磁盘 (";
+                label += drive.substr(0, drive.size() - (drive.back() == '\\'?1:0)) + ")";
+                cJSON_AddStringToObject(node, "name", label.c_str());
+                cJSON_AddItemToArray(drives, node);
+            }
+        }
+#endif
+        cJSON_AddItemToObject(root, "drives", drives);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    std::error_code ec;
+    const fs::path cur = fs::weakly_canonical(fs::path(raw), ec);
+    const std::string curStr = ec
+        ? fs::absolute(fs::path(raw)).lexically_normal().string()
+        : cur.string();
+    if(!fs::is_directory(cur, ec)) {
+        SendError(response, 404, "目录不存在");
+        cJSON_Delete(root);
+        return;
+    }
+    cJSON_AddStringToObject(root, "path", curStr.c_str());
+    std::string name = cur.filename().string();
+    if(name.empty())
+        name = curStr;                  // 根目录（"/" 或 "C:\"）没有文件名段
+    cJSON_AddStringToObject(root, "name", name.c_str());
+    // 上级目录；已在根（parent == cur）时留空，前端据此隐藏「上级」
+    const fs::path parent = cur.parent_path();
+    std::string parentStr;
+    if(!parent.empty() && parent != cur)
+        parentStr = parent.string();
+    cJSON_AddStringToObject(root, "parent", parentStr.c_str());
+
+    // 只收集子目录（跳过无权限项），大小写不敏感排序；上限 500 防止巨型目录拖垮页面
+    std::vector<std::pair<std::string, std::string>> found;   // (原始名, 小写名)
+    int entries = 0;
+    bool truncated = false;
+    fs::directory_iterator it(cur, fs::directory_options::skip_permission_denied, ec);
+    if(!ec) {
+        for(fs::directory_iterator end; it != end && entries < 5000; it.increment(ec)) {
+            if(ec)
+                break;
+            std::error_code dec;
+            if(!it->is_directory(dec) || dec)
+                continue;
+            const std::string n = it->path().filename().string();
+            if(n.empty() || n == "." || n == "..")
+                continue;
+            entries++;
+            if(found.size() >= 500) {
+                truncated = true;
+                continue;
+            }
+            std::string lower = n;
+            for(char& c : lower)
+                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            found.emplace_back(n, lower);
+        }
+    }
+    std::sort(found.begin(), found.end(),
+              [](const auto& a, const auto& b) { return a.second < b.second; });
+    cJSON* dirs = cJSON_CreateArray();
+    for(const auto& [n, lower] : found) {
+        (void)lower;
+        cJSON_AddItemToArray(dirs, cJSON_CreateString(n.c_str()));
+    }
+    cJSON_AddItemToObject(root, "dirs", dirs);
+    cJSON_AddBoolToObject(root, "truncated", truncated);
+    SendJson(response, root);
+    cJSON_Delete(root);
 }
 
 void CApiServer::HandleFsReindex(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,

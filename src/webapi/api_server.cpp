@@ -273,6 +273,12 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         return;
     }
 
+    // ---- 服务器路径浏览（管理员；前端路径选择弹窗用）----
+    if(path == "/api/fs/browse") {
+        HandleFsBrowse(msg, query, response);
+        return;
+    }
+
     // ---- 鉴权 + 授权中间件 ----
     // 同步设备令牌只放行文件/回收站接口（同步 API 已在上方单独处理）
     const bool deviceCapable = path.rfind("/api/files", 0) == 0

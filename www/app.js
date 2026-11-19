@@ -572,11 +572,15 @@ function openFormDialog(title, fields, opts = {}) {
           `${esc(f.value == null ? '' : f.value)}</textarea>`;
       }
       const t = f.type === 'password' ? 'password' : f.type === 'number' ? 'number' : 'text';
-      return `<input id="${id}" type="${t}"` +
+      const input = `<input id="${id}" type="${t}"` +
         ` value="${esc(f.value == null ? '' : f.value)}"` +
         `${f.placeholder ? ` placeholder="${esc(f.placeholder)}"` : ''}` +
         `${f.type === 'number' ? ' min="0" step="any"' : ''}` +
         `${f.type === 'password' ? ' autocomplete="new-password"' : ''}>`;
+      if (f.pick === 'dir')    // 服务器路径：输入框旁加「浏览」按钮（目录选择弹窗）
+        return `<span class="pick-group">${input}` +
+          `<button type="button" class="ff-pickbtn" data-for="${id}">浏览…</button></span>`;
+      return input;
     };
     const dlg = document.createElement('div');
     dlg.className = 'modal';
@@ -622,6 +626,20 @@ function openFormDialog(title, fields, opts = {}) {
       else if (e.key === 'Enter' && e.target && e.target.tagName !== 'TEXTAREA'
                && e.target.tagName !== 'SELECT') ok();
     };
+    // 路径字段的「浏览」按钮：打开目录选择弹窗，选中后回填（multi=逗号分隔多个时追加）
+    dlg.querySelectorAll('.ff-pickbtn').forEach(btn => {
+      btn.onclick = async () => {
+        const inp = dlg.querySelector('#' + btn.dataset.for);
+        const f = fields.find(x => 'ff-' + x.key === btn.dataset.for);
+        if (!inp) return;
+        const first = String(inp.value || '').split(/[,;]/)[0].trim();
+        const picked = await openFsPicker({ start: first, title: f ? f.label : '' });
+        if (picked == null) return;
+        inp.value = (f && f.pickMulti && String(inp.value || '').trim())
+          ? inp.value.trim() + ', ' + picked
+          : picked;
+      };
+    });
     dlg.querySelector('#ffOk').onclick = ok;
     dlg.querySelector('#ffCancel').onclick = () => finish(null);
     dlg.onclick = (e) => { if (e.target === dlg) finish(null); };
@@ -2808,6 +2826,7 @@ async function renderRootsSection(box, kind, ctx) {
   const listEl = box.querySelector('#' + p + 'List');
   const formEl = box.querySelector('#' + p + 'Form');
   const inputEl = box.querySelector('#' + p + 'Input');
+  addPathBrowseBtn(inputEl, { title: p === 'video' ? '选择影视库目录' : '选择音乐库目录' });
   const render = () => {
     if (!paths.length) {
       listEl.innerHTML = '<p class="muted">暂无路径</p>';
@@ -4766,7 +4785,7 @@ function applyDownloadUpdates(payload) {
 async function registerMediaLib() {
   const values = await openFormDialog('登记外部图库', [
     { key: 'name', label: '图库名称', placeholder: '如「家庭照片」「动漫壁纸」' },
-    { key: 'path', label: '服务器上的绝对路径', placeholder: '例如 /srv/photos/family' },
+    { key: 'path', label: '服务器上的绝对路径', placeholder: '例如 /srv/photos/family', pick: 'dir' },
   ], { okText: '登记',
        validate: (v) => (!v.name.trim() ? '图库名称不能为空'
                         : (!v.path.trim() ? '路径不能为空' : '')) });
@@ -4863,6 +4882,8 @@ async function renderMediaSettingsSection(box, ctx) {
     '<p id="medError" class="error"></p>';
   const errorEl = box.querySelector('#medError');
   const formEl = box.querySelector('#medLibForm');
+  addPathBrowseBtn(box.querySelector('#medScanDir'), { title: '选择相册根目录' });
+  addPathBrowseBtn(box.querySelector('#medLibPath'), { title: '选择外部图库目录' });
   const closeForm = () => {
     if (formEl) formEl.hidden = true;
     box.querySelector('#medLibName').value = '';
@@ -4987,6 +5008,7 @@ async function renderFilesSettingsSection(box, ctx) {
       };
     });
   };
+  addPathBrowseBtn(box.querySelector('#fsMountPath'), { title: '选择本地文件夹' });
   const closeForm = () => {
     if (formEl) formEl.hidden = true;
     box.querySelector('#fsMountName').value = '';
@@ -5355,6 +5377,155 @@ function openMountPreview(mountId, rel) {
   };
   dlg.querySelector('#mpClose').onclick = close;
   dlg.onclick = (e) => { if (e.target === dlg) close(); };
+}
+
+/** 拼子目录路径（兼容 Linux "/" 与 Windows "C:\"） */
+function joinFsPath(base, name) {
+  if (!base) return name;
+  const sep = /^[A-Za-z]:/.test(base) ? '\\' : '/';
+  return base.endsWith(sep) ? base + name : base + sep + name;
+}
+
+/**
+ * 服务器路径选择弹窗（类桌面系统的目录选择器）：浏览并选定一个目录。
+ * 返回所选绝对路径；取消返回 null。起始视图由后端 /api/fs/browse 决定：
+ * Windows = 「此电脑」（盘符列表），Linux = 用户 home 目录。
+ */
+function openFsPicker(opts = {}) {
+  return new Promise((resolve) => {
+    let platform = '', home = '', cur = '', parentOfCur = '';
+    const dlg = document.createElement('div');
+    dlg.className = 'modal';
+    dlg.innerHTML = '<div class="modal-box wide mount-picker path-picker">' +
+      '<h3>' + esc(opts.title || '选择服务器目录') + '</h3>' +
+      '<div class="picker-row"><input id="ppPath" placeholder="服务器上的绝对路径，如 /mnt/media">' +
+        '<button id="ppGo" type="button">转到</button></div>' +
+      '<div class="picker-crumb" id="ppCrumb"></div>' +
+      '<div class="picker-list" id="ppList"></div>' +
+      '<p id="ppError" class="error"></p>' +
+      '<div class="modal-actions">' +
+        '<button id="ppHome" type="button">主页</button>' +
+        '<button id="ppRoot" type="button">根目录</button>' +
+        '<button id="ppUp" type="button">上级</button>' +
+        '<span style="flex:1"></span>' +
+        '<button id="ppCancel" type="button">取消</button>' +
+        '<button id="ppOk" type="button" class="primary">选择此目录</button>' +
+      '</div></div>';
+    document.body.appendChild(dlg);
+    dlg.style.display = 'flex';
+    const errEl = dlg.querySelector('#ppError');
+    const listEl = dlg.querySelector('#ppList');
+    const crumbEl = dlg.querySelector('#ppCrumb');
+    const pathEl = dlg.querySelector('#ppPath');
+    const upEl = dlg.querySelector('#ppUp');
+    const okEl = dlg.querySelector('#ppOk');
+    const close = (val) => {
+      document.removeEventListener('keydown', onKey);
+      dlg.style.display = 'none';
+      if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
+      resolve(val);
+    };
+    // Escape 只关本弹窗：监听挂在 dlg 上并在到达 document 前拦截，
+    // 避免把底下的表单弹窗（openFormDialog 也监听 Escape）一起关掉。
+    const onKey = (e) => {
+      if (e.key === 'Escape') { e.stopPropagation(); close(null); }
+      else if (e.key === 'Enter' && e.target === pathEl) { e.stopPropagation(); load(pathEl.value.trim()); }
+    };
+    dlg.addEventListener('keydown', onKey);
+    const mkLink = (label, target) => {
+      const a = document.createElement('a');
+      a.href = '#';
+      a.textContent = label;
+      a.onclick = (e) => { e.preventDefault(); load(target); };
+      return a;
+    };
+    const renderCrumb = (data) => {
+      crumbEl.innerHTML = '';
+      if (!data.path) { crumbEl.appendChild(mkLink('此电脑', '')); return; }
+      const isWin = /^[A-Za-z]:/.test(data.path);
+      const sep = isWin ? '\\' : '/';
+      const parts = data.path.split(/[\\/]/).filter(Boolean);
+      let acc = isWin ? parts[0] + sep : '';
+      crumbEl.appendChild(mkLink(isWin ? parts[0] : '/', acc || sep));
+      for (const part of parts.slice(isWin ? 1 : 0)) {
+        acc = acc.endsWith(sep) ? acc + part : acc + sep + part;
+        crumbEl.appendChild(document.createTextNode(' / '));
+        crumbEl.appendChild(mkLink(part, acc));
+      }
+    };
+    const load = async (p) => {
+      cur = p || '';
+      errEl.textContent = '';
+      listEl.innerHTML = '<p class="muted">加载中…</p>';
+      let data;
+      try {
+        data = await (await api('/api/fs/browse' +
+          (cur ? '?path=' + encodeURIComponent(cur) : ''))).json();
+      } catch (e) {
+        errEl.textContent = '读取目录失败：' + e;
+        listEl.innerHTML = '';
+        return;
+      }
+      platform = data.platform || platform;
+      home = data.home || home;
+      parentOfCur = data.parent || '';
+      cur = data.path || '';
+      pathEl.value = cur;
+      okEl.disabled = !cur;
+      upEl.hidden = !cur || (!parentOfCur && platform !== 'windows');
+      dlg.querySelector('#ppRoot').textContent = platform === 'windows' ? '此电脑' : '根目录';
+      dlg.querySelector('#ppHome').hidden = !home;
+      renderCrumb(data);
+      if (data.drives) {
+        listEl.innerHTML = (data.drives || []).map(d =>
+          `<button type="button" class="picker-dir" data-ppl="${esc(d.path)}" data-name="${esc(d.name)}">⛖ ${esc(d.name)}</button>`
+        ).join('') || '<p class="muted">没有可用磁盘</p>';
+      } else {
+        const dirs = data.dirs || [];
+        listEl.innerHTML = (dirs.length
+          ? dirs.map(d => `<button type="button" class="picker-dir" data-ppl="${esc(d)}">📁 ${esc(d)}</button>`).join('')
+          : '<p class="muted">没有子目录</p>') +
+          (data.truncated ? '<p class="muted">（目录过多，仅显示前 500 个）</p>' : '');
+      }
+      listEl.querySelectorAll('[data-ppl]').forEach(b => b.onclick = () => {
+        const target = cur ? joinFsPath(cur, b.dataset.ppl) : b.dataset.ppl;
+        load(target);
+      });
+    };
+    dlg.querySelector('#ppGo').onclick = () => load(pathEl.value.trim());
+    dlg.querySelector('#ppHome').onclick = () => load(home);
+    dlg.querySelector('#ppRoot').onclick = () => load(platform === 'windows' ? '' : '/');
+    upEl.onclick = () => {
+      if (parentOfCur) load(parentOfCur);
+      else if (platform === 'windows') load('');   // 盘符根的上级 = 此电脑
+    };
+    okEl.onclick = () => { if (cur) close(cur); };
+    dlg.querySelector('#ppCancel').onclick = () => close(null);
+    dlg.onclick = (e) => { if (e.target === dlg) close(null); };
+    load(opts.start || '');
+    if (pathEl.focus) pathEl.focus();
+  });
+}
+
+/** 在「路径输入框」旁加一个「浏览」按钮：点开服务器目录选择弹窗，选中后回填。
+ *  opts.multi = 输入框可含多个路径（逗号分隔，如备份源/目标）→ 追加而非覆盖。 */
+function addPathBrowseBtn(input, opts = {}) {
+  if (!input || input.dataset.pickBound === '1') return;
+  input.dataset.pickBound = '1';
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.textContent = '浏览';
+  btn.style.marginLeft = '6px';
+  btn.onclick = async () => {
+    const first = String(input.value || '').split(/[,;]/)[0].trim();
+    const picked = await openFsPicker({ start: first, title: opts.title });
+    if (picked == null) return;
+    input.value = (opts.multi && String(input.value || '').trim())
+      ? input.value.trim() + ', ' + picked
+      : picked;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  input.insertAdjacentElement('afterend', btn);
 }
 
 /** 选定目标挂载 + 目录（复制/移动/批量用） */
@@ -8134,9 +8305,9 @@ async function openBackupTaskDialog(panel, task, tasks) {
   const values = await openFormDialog(isEdit ? '编辑备份任务：' + t.name : '新建备份任务', [
     ...(isEdit ? [] : [{ key: 'name', label: '任务名（唯一）', placeholder: '如 media-daily' }]),
     { key: 'source', label: '源目录（多个用 , 或 ; 分隔）',
-      value: t.source || '', placeholder: './media' },
+      value: t.source || '', placeholder: './media', pick: 'dir', pickMulti: true },
     { key: 'target', label: '目标目录（多个用 , 或 ; 分隔，逐个写入）',
-      value: t.target || '', placeholder: './backup/<任务名>' },
+      value: t.target || '', placeholder: './backup/<任务名>', pick: 'dir', pickMulti: true },
     { key: 'mode', label: '模式', type: 'select',
       value: t.snapshot ? 'snapshot' : 'sync',
       options: [
