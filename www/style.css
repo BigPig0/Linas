@@ -433,7 +433,9 @@ table.mount-files a.btn:hover { border-color: var(--accent); }
 .mount-picker .picker-list { max-height: 40vh; overflow-y: auto; border: 1px solid var(--line);
   border-radius: 6px; padding: 4px; }
 .mount-picker .picker-dir { display: block; width: 100%; text-align: left; background: transparent;
-  border: 0; padding: 6px 8px; border-radius: 4px; cursor: pointer; }
+  border: 0; padding: 6px 8px; border-radius: 4px; cursor: pointer;
+  /* 覆盖全局 button 的白色文字：透明背景上必须用正文色，否则浅色主题下不可见 */
+  color: var(--text); font-size: 14px; }
 .mount-picker .picker-dir:hover { background: var(--bg-soft); }
 
 .task-table td.task-progress { min-width: 190px; }

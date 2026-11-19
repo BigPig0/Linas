@@ -1309,6 +1309,38 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
         }
     }
 
+    // 共享服务端口（需重启共享服务才生效；0 = 禁用，FTP 不支持 0）
+    CConfigWriter::SectionValues shareValues{"Share", {}};
+    if(hasField("ftpPort") || hasField("smbPort") || hasField("sftpPort")
+       || hasField("webdavPort")) {
+        CConfig::Reload();
+        auto portField = [&](const char* key, int fallback, bool allowZero) -> bool {
+            if(!hasField(key))
+                return true;
+            const int v = jsonNumber(key, fallback);
+            if(v < (allowZero ? 0 : 1) || v > 65535) {
+                const std::string msg = std::string(key) +
+                    (allowZero ? " 需为 0-65535（0=禁用）" : " 需为 1-65535");
+                SendError(response, 400, msg.c_str());
+                return false;
+            }
+            shareValues.second.push_back({key, std::to_string(v)});
+            return true;
+        };
+        if(!portField("ftpPort", 2121, false))
+            return;
+        if(!portField("smbPort", 445, true))
+            return;
+        if(!portField("sftpPort", 2022, true))
+            return;
+        if(!portField("webdavPort", 8081, true))
+            return;
+        if(!shareValues.second.empty()) {
+            changed.push_back("share（需重启共享服务）");
+            values.push_back(shareValues);
+        }
+    }
+
     if(hasField("pollInterval") || hasField("smartInterval")) {
         CConfig::Reload();
         const int poll = hasField("pollInterval") ? jsonNumber("pollInterval", 30)
