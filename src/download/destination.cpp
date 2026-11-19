@@ -109,7 +109,7 @@ bool IsInternalRelPath(const std::string& relPath) {
     return false;
 }
 
-std::vector<DownloadRoot> BuildRoots(const std::string& filesRoot, bool filesWritable,
+std::vector<DownloadRoot> BuildRoots(const std::string& filesRoot,
                                      const std::string& username,
                                      const std::vector<std::string>& whitelist,
                                      const std::vector<ShareRoot>& shares,
@@ -133,7 +133,7 @@ std::vector<DownloadRoot> BuildRoots(const std::string& filesRoot, bool filesWri
             root.key = "@private";
             root.label = "我的网盘";
             root.path = (fs::path(filesRoot) / ".users" / username).string();
-            root.writable = filesWritable;
+            root.writable = true;       // 网盘恒可写
             out.push_back(root);
         } else if(ToLower(key) == "mount:*") {
             for(const auto& mount : mounts)

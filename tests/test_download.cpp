@@ -136,7 +136,7 @@ TEST_CASE(Download_Roots_Build) {
         {2, "stash", "/srv/stash", false},
         {3, "media2", "/srv/media2", true}};
 
-    auto roots = BuildRoots("/srv/files", true, "wll", whitelist, shares, mounts);
+    auto roots = BuildRoots("/srv/files", "wll", whitelist, shares, mounts);
     CHECK_EQ(roots.size(), static_cast<size_t>(4));
     CHECK_EQ(roots[0].key, std::string("@private"));
     CHECK_EQ(roots[0].path, std::string("/srv/files/.users/wll"));
@@ -151,22 +151,18 @@ TEST_CASE(Download_Roots_Build) {
     CHECK(roots[3].writable);
 
     // 非法用户名：@private 不出现
-    roots = BuildRoots("/srv/files", true, "../etc", whitelist, shares, mounts);
+    roots = BuildRoots("/srv/files", "../etc", whitelist, shares, mounts);
     CHECK_EQ(roots.size(), static_cast<size_t>(3));
     CHECK_EQ(roots[0].key, std::string("mount:1"));
 
-    // 网盘只读：@private 仍列出但不可写
-    roots = BuildRoots("/srv/files", false, "wll", whitelist, shares, mounts);
-    CHECK(!roots[0].writable);
-
     // 共享只读仍列出（前端展示但不可选），由 CreateTask 拒绝
-    roots = BuildRoots("/srv/files", true, "wll", whitelist,
+    roots = BuildRoots("/srv/files", "wll", whitelist,
                        {{"media", "/srv/media", false}}, mounts);
     CHECK_EQ(roots.size(), static_cast<size_t>(4));
     CHECK(!roots[3].writable);
 
     // 未配置 mount:* 时，显式 mount:<id> 依然可用
-    roots = BuildRoots("/srv/files", true, "wll", {"mount:1"}, {}, mounts);
+    roots = BuildRoots("/srv/files", "wll", {"mount:1"}, {}, mounts);
     CHECK_EQ(roots.size(), static_cast<size_t>(1));
     CHECK_EQ(roots[0].key, std::string("mount:1"));
 }

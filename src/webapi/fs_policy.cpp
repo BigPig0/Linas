@@ -95,7 +95,7 @@ bool CWebFsPolicy::CanWrite(const std::string& rootKey, const std::string& owner
         return false;
 
     if(rootKey == "@private") {
-        return owner == user->name && CConfig::GetBool("Files", "writable", true);
+        return owner == user->name;      // 网盘是用户自己的上传空间，恒可写
     }
 
     if(rootKey.rfind("share:", 0) == 0) {

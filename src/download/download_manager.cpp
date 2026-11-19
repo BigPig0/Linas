@@ -494,7 +494,6 @@ std::vector<DownloadRoot> CDownloadManager::Roots(const User& user) const {
     if(!m_settings.enabled)
         return {};
     return BuildRoots(CConfig::Get("Files", "root", "./files"),
-                      CConfig::GetBool("Files", "writable", true),
                       user.name, m_settings.roots, CollectShareRoots(user),
                       CollectMountRoots(user));
 }

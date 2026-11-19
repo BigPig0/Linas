@@ -4860,7 +4860,8 @@ async function renderMediaSettingsSection(box, ctx) {
   box.innerHTML =
     '<h3>相册设置</h3>' +
     '<p class="muted">共享相册根目录 + 扫描参数；每个用户的私有相册自动保存在 ' +
-      '<code>&lt;相册根&gt;/.users/&lt;用户名&gt;</code>，仅本人可见。</p>' +
+      '<code>&lt;相册根&gt;/.users/&lt;用户名&gt;</code>，仅本人可见，' +
+      '始终可写（供客户端上传照片）。</p>' +
     '<table><tbody>' +
       `<tr><td>相册根目录</td><td><input id="medScanDir" value="${esc(md.scanDir || './photos')}"></td></tr>` +
       `<tr><td>扫描周期（秒）</td><td><input id="medInterval" type="number" value="${esc(md.scanInterval ?? 300)}"></td></tr>` +
@@ -4955,11 +4956,10 @@ async function renderFilesSettingsSection(box, ctx) {
   box.innerHTML =
     '<h3>文件设置</h3>' +
     '<p class="muted">网盘只有私有空间：每个用户的目录为 ' +
-      '<code>&lt;网盘根&gt;/.users/&lt;用户名&gt;</code>，仅本人可见。</p>' +
+      '<code>&lt;网盘根&gt;/.users/&lt;用户名&gt;</code>，仅本人可见，' +
+      '始终可写（供客户端上传/改名/删除）。</p>' +
     '<table><tbody>' +
       `<tr><td>网盘根目录</td><td><input id="fsRoot" value="${esc(files.root || './files')}"></td></tr>` +
-      '<tr><td>可写</td><td><label class="share-check"><input id="fsWritable" type="checkbox"' +
-        `${files.writable === false ? '' : ' checked'}> 允许上传/改名/删除</label></td></tr>` +
     '</tbody></table>' +
     '<h3 class="roots-meta-title">本地文件夹</h3>' +
     '<p class="muted">登记本机已有的目录，出现在「文件」页的位置列表；' +
@@ -5049,11 +5049,9 @@ async function renderFilesSettingsSection(box, ctx) {
     ctx.collectors.push(() => {
       const root = box.querySelector('#fsRoot').value.trim();
       if (!root) throw new Error('网盘根目录不能为空');
-      const writable = box.querySelector('#fsWritable').checked ? 1 : 0;
       const cur = (ctx.settings && ctx.settings.files) || {};
-      const changed = root !== String(cur.root || './files')
-        || (writable === 1) !== (cur.writable !== false);
-      return changed ? { settings: { root: root, writable: writable } } : {};
+      const changed = root !== String(cur.root || './files');
+      return changed ? { settings: { root: root } } : {};
     });
   }
   renderMounts();

@@ -1135,11 +1135,10 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
         cJSON_AddNumberToObject(storage, "smartInterval", CConfig::GetInt("Storage", "smartInterval", 0));
         cJSON_AddItemToObject(root, "storage", storage);
 
-        // 网盘（Files）：根目录 + 可写开关（本地文件夹在存储/文件设置中管理）
+        // 网盘（Files）：根目录（用户网盘恒可写；本地文件夹在存储/文件设置中管理）
         cJSON* files = cJSON_CreateObject();
         cJSON_AddStringToObject(files, "root",
                                 CConfig::Get("Files", "root", "./files").c_str());
-        cJSON_AddBoolToObject(files, "writable", CConfig::GetBool("Files", "writable", true));
         cJSON_AddItemToObject(root, "files", files);
 
         cJSON* web = cJSON_CreateObject();
@@ -1281,32 +1280,25 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
         values.push_back(metadataValues);
     }
 
-    // 网盘（Files）：根目录 + 可写开关
+    // 网盘（Files）：根目录（网盘恒可写，不再提供只读开关）
     CConfigWriter::SectionValues filesValues{"Files", {}};
-    if(hasField("root") || hasField("writable")) {
+    if(hasField("root")) {
         CConfig::Reload();
-        if(hasField("root")) {
-            const std::string root = jsonText("root");
-            if(root.empty() || root == "/") {
-                SendError(response, 400, "网盘根目录不能为空且不能是文件系统根");
-                return;
-            }
-            std::error_code mkEc;
-            fs::create_directories(root, mkEc);
-            std::error_code ec;
-            if(!fs::is_directory(root, ec)) {
-                SendError(response, 400, ("网盘根目录不存在且无法创建: " + root).c_str());
-                return;
-            }
-            filesValues.second.push_back({"root", root});
+        const std::string root = jsonText("root");
+        if(root.empty() || root == "/") {
+            SendError(response, 400, "网盘根目录不能为空且不能是文件系统根");
+            return;
         }
-        if(hasField("writable"))
-            filesValues.second.push_back({"writable",
-                                          jsonNumber("writable", 1) != 0 ? "true" : "false"});
-        if(!filesValues.second.empty()) {
-            changed.push_back("files");
-            values.push_back(filesValues);
+        std::error_code mkEc;
+        fs::create_directories(root, mkEc);
+        std::error_code ec;
+        if(!fs::is_directory(root, ec)) {
+            SendError(response, 400, ("网盘根目录不存在且无法创建: " + root).c_str());
+            return;
         }
+        filesValues.second.push_back({"root", root});
+        changed.push_back("files");
+        values.push_back(filesValues);
     }
 
     // 共享服务端口（需重启共享服务才生效；0 = 禁用，FTP 不支持 0）

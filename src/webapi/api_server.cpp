@@ -751,7 +751,7 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
                 cJSON_AddStringToObject(item, "key", "@private");
                 cJSON_AddStringToObject(item, "label", "我的网盘");
                 cJSON_AddStringToObject(item, "kind", "private");
-                const bool writable = CConfig::GetBool("Files", "writable", true);
+                const bool writable = true;      // 网盘恒可写
                 cJSON_AddBoolToObject(item, "writable", writable);
                 addCapabilities(item, true, writable);
                 cJSON_AddItemToArray(root, item);
