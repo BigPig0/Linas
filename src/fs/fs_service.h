@@ -18,8 +18,7 @@ class CApplication;
 
 /** 文件服务配置（[Files] 段）。 */
 struct FsConfig {
-    std::string filesRoot = "./files";   // 公共空间根
-    bool        writable = true;         // 公共空间是否可写
+    std::string filesRoot = "./files";   // 公共空间根（用户网盘恒可写）
     bool        versionQuota = true;     // 版本/回收站是否计入配额
     int         maxVersions = 10;        // 每文件保留版本数
     int         maxVersionAgeDays = 30;  // 版本保留天数

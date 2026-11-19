@@ -316,7 +316,7 @@ bool ResolveRoot(const User& user, const std::string& key,
 
 | key | 路径 | 可写条件 |
 |---|---|---|
-| `@private` | `<Files root>/.users/<用户名>` | 用户名合法且 `[Files] writable=true` |
+| `@private` | `<Files root>/.users/<用户名>` | 用户名合法（网盘恒可写） |
 | `mount:<id>` | 本地文件夹真实目录（`LocalRootPath`） | 非只读且用户有 `mount_acls` 写授权（落位前复核，权限变更 → 任务失败） |
 | `share:<名称>` | `[Share.<名称>] path` | `writable=true` 且用户在该共享的 `writeUsers/writeGroups`（管理员放行） |
 

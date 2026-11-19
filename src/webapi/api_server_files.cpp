@@ -188,8 +188,7 @@ bool CApiServer::ResolveSharePath(const User& user, const std::string& shareName
         share.path = (fs::path(FilesRoot()) / ".users" / user.name).string();
         share.protocol = "webdav";
         share.readUsers.push_back(user.name);
-        if(CConfig::GetBool("Files", "writable", true))
-            share.writeUsers.push_back(user.name);
+        share.writeUsers.push_back(user.name);      // 网盘恒可写
         std::error_code mkEc;
         fs::create_directories(share.path, mkEc);
         found = true;
@@ -971,9 +970,8 @@ void CApiServer::HandleTrash(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
         netdisk.protocol = "webdav";
         if(!user.name.empty()) {
             netdisk.readUsers.push_back(user.name);
-            if(CConfig::GetBool("Files", "writable", true))
-                netdisk.writeUsers.push_back(user.name);
-            append(netdisk, "@private", CConfig::GetBool("Files", "writable", true));
+            netdisk.writeUsers.push_back(user.name);   // 网盘恒可写
+            append(netdisk, "@private", true);
         }
         for(const auto& share : ParseSharesFromConfig()) {
             if(share.name.empty() || !ShareAllows(user, share, "webdav"))

@@ -118,7 +118,6 @@ CFileService::~CFileService() {
 bool CFileService::Init(CApplication& app) {
     (void)app;
     m_config.filesRoot = CConfig::Get("Files", "root", m_config.filesRoot);
-    m_config.writable = CConfig::GetBool("Files", "writable", m_config.writable);
     m_config.versionQuota =
         CConfig::GetBool("Files", "versionQuota", m_config.versionQuota);
     m_config.maxVersions = CConfig::GetInt("Files", "maxVersions", m_config.maxVersions);
@@ -133,8 +132,7 @@ bool CFileService::Init(CApplication& app) {
         LINAS_ERROR("文件服务初始化失败: %s", error.c_str());
         return false;
     }
-    LINAS_INFO("文件服务已就绪（网盘根 %s，%s）", m_config.filesRoot.c_str(),
-               m_config.writable ? "可写" : "只读");
+    LINAS_INFO("文件服务已就绪（网盘根 %s，可写）", m_config.filesRoot.c_str());
     return true;
 }
 
@@ -274,11 +272,8 @@ bool CFileService::CheckAccess(const std::string& rootKey, const std::string& ow
         return true;
     }
 
-    // 内置规则：网盘（@private）受 [Files] writable 控制；owner 已在调用前校验。
-    if(rootKey == "@private" && forWrite && !m_config.writable) {
-        error = "网盘为只读";
-        return false;
-    }
+    // 内置规则：网盘（@private）是用户自己的上传空间，恒可写；owner 已在调用前校验。
+    (void)forWrite;
     return true;
 }
 

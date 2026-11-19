@@ -1028,7 +1028,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - **配置写回**：`WriteSharesToConfig` 重写全部 `[Share.*]` 段（旧字段残留一并清除），
   删除共享允许删到 0 个；`ParseSharesFromConfig` 跳过无 `protocol` 的旧式段。
 - **网盘与共享分离**：`/api/files/*` 以 `@private` 伪共享承载本人网盘，
-  伪共享按当前用户动态构造读写授权（`[Files] writable=false` → 只读）；
+  伪共享按当前用户动态构造读写授权（用户网盘**恒可写**，供客户端上传/改名/删除）；
   `DedupRootsFor` 只把 **webdav 协议**共享纳入去重范围。
 - **WebDAV 分区回到共享页**：共享页按 FTP/SMB/SFTP/WebDAV 四个分区管理，
   WebDAV 共享通过内嵌在 linas-web 的 `/dav/`、`/webdav/` 入口提供；
@@ -1226,7 +1226,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 | 删除 | 进 `<根>/.linas-trash` | 不提供删除（走文件页或归档前处理） |
 
 - 网盘是一个**单一根**的伪共享：`ResolveSharePath` 对空共享名返回 `[Files] root` 的
-  `ShareDef`（任意登录用户可读写，`[Files] writable=false` 可改只读），因此现有
+  `ShareDef`（任一登录用户对自己的私人空间恒可写），因此现有
   上传/下载/Range/建目录/改名/删除/打包 ZIP/回收站全部复用，无需第二套代码。
 - **私人空间隔离**：`ResolveSharePath` 对 `share=@private` 只返回
   `<网盘根>/.users/<当前用户名>`，

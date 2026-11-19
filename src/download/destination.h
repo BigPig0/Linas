@@ -51,13 +51,12 @@ bool IsInternalRelPath(const std::string& relPath);
 /**
  * 按白名单构建当前用户可用的目标位置列表。
  * @param filesRoot      [Files] root
- * @param filesWritable  [Files] writable
  * @param username       当前用户（@private 用）
  * @param whitelist      ParseRootWhitelist 的结果
  * @param shares         白名单中 share:<名称> 的解析结果（缺失的共享被忽略）
  * @param mounts         当前用户可见的本地文件夹（mount:* 与 mount:<id> 用）
  */
-std::vector<DownloadRoot> BuildRoots(const std::string& filesRoot, bool filesWritable,
+std::vector<DownloadRoot> BuildRoots(const std::string& filesRoot,
                                      const std::string& username,
                                      const std::vector<std::string>& whitelist,
                                      const std::vector<ShareRoot>& shares,
