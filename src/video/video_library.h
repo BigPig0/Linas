@@ -8,6 +8,7 @@
 
 #include "module.h"
 #include "scraper.h"
+#include "audio_store.h"
 #include "video_store.h"
 
 namespace linas {
@@ -41,6 +42,7 @@ public:
                      std::string& error);
 
     CVideoStore& Store() { return m_store; }
+    CAudioStore& AudioStore() { return m_audioStore; }
     const std::string& PosterDir() const { return m_posterDir; }
     /** 按需生成单集缩略图（e-<id>.png；异步串行，不阻塞请求） */
     void QueueEpisodeThumb(int64_t id);
@@ -68,7 +70,8 @@ public:
     ScrapeStatus GetScrapeStatus() const;
 
 private:
-    void OnScanFinished(std::vector<CVideoStore::Item> items, bool ok,
+    void OnScanFinished(std::vector<CVideoStore::Item> items,
+                        std::vector<CAudioStore::Item> audioItems, bool ok,
                         const std::vector<std::string>& failedRoots = {});
     /** 缺封面的条目后台抽帧生成海报 */
     void QueuePosters();
@@ -83,6 +86,7 @@ private:
 
     CApplication*                  m_app = nullptr;
     CVideoStore                    m_store;
+    CAudioStore                    m_audioStore;
     std::vector<std::string>       m_roots;
     std::vector<std::string>       m_audioRoots;
     std::string                    m_posterDir;

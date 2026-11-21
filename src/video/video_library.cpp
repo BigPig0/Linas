@@ -270,6 +270,7 @@ struct ScanJob {
     std::vector<std::string>      roots;
     std::vector<std::string>      audioRoots;
     std::vector<CVideoStore::Item> items;
+    std::vector<CAudioStore::Item> audioItems;
     std::vector<std::string>      failedRoots;   // 本次未能完整遍历的根（其条目须保留）
     std::atomic<int>              processed{0};
     int                           total = 0;
@@ -307,14 +308,20 @@ bool CVideoLibrary::Init(CApplication& app) {
         LINAS_ERROR("影视库数据库初始化失败");
         return false;
     }
+    if(!m_audioStore.Open(CApplication::DatabaseConfig())) {
+        LINAS_ERROR("音乐库数据库初始化失败");
+        return false;
+    }
     LINAS_INFO("影视库已加载：%zu 个根目录，%lld 部电影 / %lld 集剧集（海报目录 %s）",
                m_roots.size(), m_store.Count("movie"), m_store.Count("episode"),
                m_posterDir.c_str());
+    LINAS_INFO("音乐库已加载：%zu 个根目录，%lld 首曲目",
+               m_audioRoots.size(), m_audioStore.Count());
     return true;
 }
 
 void CVideoLibrary::Start() {
-    if(!m_roots.empty())
+    if(!m_roots.empty() || !m_audioRoots.empty())
         ScanNow();
     if(m_interval > 0) {
         m_scanTimer = m_app->Scheduler().Every(
@@ -332,6 +339,7 @@ void CVideoLibrary::Stop() {
         m_scrapeTimer = 0;
     }
     m_store.Close();
+    m_audioStore.Close();
 }
 
 bool CVideoLibrary::UpdateRoots(const std::vector<std::string>& videoRoots,
@@ -379,7 +387,7 @@ bool CVideoLibrary::IsUnderRoots(const std::string& path) const {
 }
 
 bool CVideoLibrary::ScanNow() {
-    if(m_roots.empty() || m_scanning.exchange(true))
+    if((m_roots.empty() && m_audioRoots.empty()) || m_scanning.exchange(true))
         return false;
     m_progress = 0;
 
@@ -412,13 +420,12 @@ bool CVideoLibrary::ScanNow() {
                     if(!IsAudioExtension(entry.path().extension().string()))
                         continue;
                     const AudioInfo info = ParseAudioPath(root, entry.path().string());
-                    CVideoStore::Item row;
+                    CAudioStore::Item row;
                     std::error_code canonEc;
                     const std::string canonical =
                         fs::weakly_canonical(entry.path(), canonEc).string();
                     row.path = canonEc ? entry.path().string() : canonical;
                     row.root = root;
-                    row.kind = "audio";
                     row.title = info.title;
                     row.artist = info.artist;
                     row.album = info.album;
@@ -430,7 +437,7 @@ bool CVideoLibrary::ScanNow() {
                                          + (ft - fs::file_time_type::clock::now());
                         row.mtime = std::chrono::system_clock::to_time_t(sys);
                     }
-                    job->items.push_back(std::move(row));
+                    job->audioItems.push_back(std::move(row));
                     job->processed++;
                 }
             }
@@ -541,15 +548,17 @@ bool CVideoLibrary::ScanNow() {
             ScanJob* job = static_cast<ScanJob*>(req->data);
             CVideoLibrary* self = job->self;
             auto items = std::move(job->items);
+            auto audioItems = std::move(job->audioItems);
             auto failedRoots = std::move(job->failedRoots);
             const bool ok = job->ok;
             delete job;
-            self->OnScanFinished(std::move(items), ok, failedRoots);
+            self->OnScanFinished(std::move(items), std::move(audioItems), ok, failedRoots);
         });
     return true;
 }
 
-void CVideoLibrary::OnScanFinished(std::vector<CVideoStore::Item> items, bool ok,
+void CVideoLibrary::OnScanFinished(std::vector<CVideoStore::Item> items,
+                                   std::vector<CAudioStore::Item> audioItems, bool ok,
                                    const std::vector<std::string>& failedRoots) {
     int added = 0;
     int failed = 0;
@@ -563,12 +572,25 @@ void CVideoLibrary::OnScanFinished(std::vector<CVideoStore::Item> items, bool ok
             failed++;
         seen.push_back(item.path);
     }
+    // 音乐：独立的 audio_items 表（与影视解耦）
+    int audioAdded = 0;
+    int audioFailed = 0;
+    std::vector<std::string> audioSeen;
+    audioSeen.reserve(audioItems.size());
+    for(const auto& item : audioItems) {
+        int64_t id = 0;
+        if(m_audioStore.Upsert(item, id))
+            audioAdded++;
+        else
+            audioFailed++;
+        audioSeen.push_back(item.path);
+    }
     // 音频：读标签与内嵌封面（在事件循环里做，量不大；失败不影响入库）
     if(!m_audioRoots.empty()) {
         long long audioTotal = 0;
-        std::vector<CVideoStore::Item> audio;
+        std::vector<CAudioStore::Item> audio;
         for(int offset = 0; offset < 20000; offset += 500) {
-            auto page = m_store.List("audio", "", "mtime_desc", 500, offset, audioTotal);
+            auto page = m_audioStore.List("", "mtime_desc", 500, offset, audioTotal);
             if(page.empty())
                 break;
             audio.insert(audio.end(), std::make_move_iterator(page.begin()),
@@ -582,7 +604,7 @@ void CVideoLibrary::OnScanFinished(std::vector<CVideoStore::Item> items, bool ok
             if(tags.title.empty() && tags.artist.empty() && tags.album.empty()
                && tags.coverPath.empty() && tags.durationMs == 0)
                 continue;
-            CVideoStore::Item updated = item;
+            CAudioStore::Item updated = item;
             if(!tags.title.empty())
                 updated.title = tags.title;
             if(!tags.artist.empty())
@@ -596,7 +618,7 @@ void CVideoLibrary::OnScanFinished(std::vector<CVideoStore::Item> items, bool ok
             if(!tags.coverPath.empty())
                 updated.poster = tags.coverPath;
             int64_t out = 0;
-            if(m_store.Upsert(updated, out))
+            if(m_audioStore.Upsert(updated, out))
                 enriched++;
         }
         if(enriched > 0)
@@ -604,20 +626,24 @@ void CVideoLibrary::OnScanFinished(std::vector<CVideoStore::Item> items, bool ok
     }
     // 扫描异常或存在未扫全的根 → 不清理（宁可残留过期条目，也不能把在盘上的数据删了）
     int removed = 0;
+    int audioRemoved = 0;
     int deduped = 0;
     if(ok && failedRoots.empty()) {
         removed = m_store.RemoveMissing(seen);
+        audioRemoved = m_audioStore.RemoveMissing(audioSeen);
         deduped = m_store.DedupeEpisodes();
     }
     else if(!ok || !failedRoots.empty()) {
         removed = m_store.RemoveMissing(seen, failedRoots);
-        LINAS_WARN("影视库扫描未完整（%zu 个根未扫全/异常），相关条目已保留",
+        audioRemoved = m_audioStore.RemoveMissing(audioSeen, failedRoots);
+        LINAS_WARN("媒体库扫描未完整（%zu 个根未扫全/异常），相关条目已保留",
                    failedRoots.size());
     }
     m_scanning = false;
     m_progress = 100;
-    LINAS_INFO("影视库扫描完成：%d 条入库（失败 %d），清理 %d 条已删除记录，%d 条重复集",
-               added, failed, removed, deduped);
+    LINAS_INFO("媒体库扫描完成：影视 %d 条 / 音乐 %d 首入库（失败 %d/%d），"
+               "清理 %d/%d 条，%d 条重复集",
+               added, audioAdded, failed, audioFailed, removed, audioRemoved, deduped);
     QueuePosters();
     // 新入库的片目自动补元数据；TMDB/Bangumi 未启用时 StartScrape 会直接拒绝，
     // 这里先判断一次，避免每次扫描都写一条“没有待刮削”的噪声。
@@ -631,7 +657,9 @@ void CVideoLibrary::OnScanFinished(std::vector<CVideoStore::Item> items, bool ok
         cJSON* payload = cJSON_CreateObject();
         cJSON_AddStringToObject(payload, "state", ok ? "done" : "error");
         cJSON_AddNumberToObject(payload, "items", added);
+        cJSON_AddNumberToObject(payload, "audioItems", audioAdded);
         cJSON_AddNumberToObject(payload, "removed", removed);
+        cJSON_AddNumberToObject(payload, "audioRemoved", audioRemoved);
         char* text = cJSON_PrintUnformatted(payload);
         CEventBus::Instance().Publish("video.scan", text != nullptr ? text : "{}");
         cJSON_free(text);

@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <thread>
 
+#include "audio_store.h"
 #include "scraper.h"
 #include "video_parser.h"
 
@@ -306,6 +307,18 @@ bool OpenVideo(CVideoStore& store) {
     return store.Open(cfg);
 }
 
+bool OpenAudio(CAudioStore& store) {
+    std::error_code ec;
+    const std::string file = "/tmp/linas_test_audio.db";
+    fs::remove(file, ec);
+    fs::remove(file + "-wal", ec);
+    fs::remove(file + "-shm", ec);
+    DbConfig cfg;
+    cfg.backend = DbBackend::Sqlite;
+    cfg.file = file;
+    return store.Open(cfg);
+}
+
 CVideoStore::Item MakeMovie(const std::string& path, const std::string& title, int year) {
     CVideoStore::Item item;
     item.path = path;
@@ -462,42 +475,18 @@ TEST_CASE(VideoStore_ListPlayed_OrderAndIncludesWatched) {
     std::this_thread::sleep_for(std::chrono::milliseconds(1100));
     CHECK(store.SetProgress(b, "alice", 600000, 600000, true));      // 看完也算"最近播放"
 
-    // 音乐（kind=audio）即便有播放进度，也不能出现在影视的最近播放/继续观看/最近添加里
-    CVideoStore::Item song;
-    song.path = "/v/music/a.mp3";
-    song.root = "/videos/audios";
-    song.kind = "audio";
-    song.title = "Song";
-    song.artist = "Artist";
-    int64_t songId = 0;
-    CHECK(store.Upsert(song, songId));
-    CHECK(store.SetProgress(songId, "alice", 60000, 300000, false));
-
-    auto played = store.ListPlayed("alice", 10, nullptr, "video");
+    auto played = store.ListPlayed("alice", 10);
     CHECK_EQ(played.size(), static_cast<size_t>(2));
     CHECK_EQ(played[0].id, b);                                       // 最近播放的在前
     CHECK_EQ(played[1].id, a);
-    for(const auto& item : played)
-        CHECK(item.kind != "audio");
-    // kind=audio 只看音乐；默认（不传 kind）保持向后兼容，仍然包含音乐
-    auto songs = store.ListPlayed("alice", 10, nullptr, "audio");
-    CHECK_EQ(songs.size(), static_cast<size_t>(1));
-    CHECK_EQ(songs[0].id, songId);
-    CHECK_EQ(store.ListPlayed("alice", 10).size(), static_cast<size_t>(3));
     // 别人看不到
     CHECK(store.ListPlayed("bob", 10).empty());
-    // 继续观看：kind=video 只含未看完的影视（不含音乐）
-    auto cont = store.ListContinue("alice", 10, nullptr, "video");
+    // 继续观看只含未看完的
+    auto cont = store.ListContinue("alice", 10);
     CHECK_EQ(cont.size(), static_cast<size_t>(1));
     CHECK_EQ(cont[0].id, a);
-    auto contSongs = store.ListContinue("alice", 10, nullptr, "audio");
-    CHECK_EQ(contSongs.size(), static_cast<size_t>(1));
-    CHECK_EQ(contSongs[0].id, songId);
-    CHECK_EQ(store.ListContinue("alice", 10).size(), static_cast<size_t>(2));
-    // 最近添加：kind=video 只列影视，kind=audio 只列音乐
-    for(const auto& item : store.ListRecent(30, 10, nullptr, "video"))
-        CHECK(item.kind != "audio");
-    CHECK_EQ(store.ListRecent(30, 10).size(), static_cast<size_t>(3));
+    // 最近添加也只列影视（音乐在独立表里，根本不会出现）
+    CHECK_EQ(store.ListRecent(30, 10).size(), static_cast<size_t>(2));
     store.Close();
 }
 
@@ -553,27 +542,25 @@ TEST_CASE(VideoStore_RescanKeepsScrapedMetadata) {
     store.Close();
 }
 
-TEST_CASE(VideoStore_RescanKeepsAudioTags) {
-    CVideoStore store;
-    CHECK(OpenVideo(store));
+TEST_CASE(AudioStore_RescanKeepsTags) {
+    CAudioStore store;
+    CHECK(OpenAudio(store));
     int64_t id = 0;
-    CVideoStore::Item item;
+    CAudioStore::Item item;
     item.path = "/v/a.mp3";
     item.root = "/videos/audios";
-    item.kind = "audio";
     item.title = "歌名";
     item.artist = "歌手";
     item.album = "专辑";
     item.trackNo = 3;
     CHECK(store.Upsert(item, id));
     // 再次 Upsert（扫描结果没有标签）不得清掉已有标签
-    CVideoStore::Item plain;
+    CAudioStore::Item plain;
     plain.path = "/v/a.mp3";
     plain.root = "/videos/audios";
-    plain.kind = "audio";
     plain.title = "歌名";
     CHECK(store.Upsert(plain, id));
-    CVideoStore::Item after;
+    CAudioStore::Item after;
     CHECK(store.Get(id, after));
     CHECK_EQ(after.artist, std::string("歌手"));
     CHECK_EQ(after.album, std::string("专辑"));
@@ -581,55 +568,77 @@ TEST_CASE(VideoStore_RescanKeepsAudioTags) {
     store.Close();
 }
 
-TEST_CASE(VideoStore_AudioGroupsIncludeUntagged) {
-    CVideoStore store;
-    CHECK(OpenVideo(store));
+TEST_CASE(AudioStore_AlbumTracksOrderedByTrackNo) {
+    CAudioStore store;
+    CHECK(OpenAudio(store));
+    // 同一批扫描的文件 mtime 往往相同：专辑内必须按曲目号排序，不能依赖 mtime
     int64_t id = 0;
-    CVideoStore::Item song;
+    CAudioStore::Item second;
+    second.path = "/v/album/02 - Second.wav";
+    second.root = "/music";
+    second.title = "Second";
+    second.album = "A";
+    second.trackNo = 2;
+    CHECK(store.Upsert(second, id));
+    CAudioStore::Item first = second;
+    first.path = "/v/album/01 - First.wav";
+    first.title = "First";
+    first.trackNo = 1;
+    CHECK(store.Upsert(first, id));
+    long long total = 0;
+    const auto rows = store.List("", "", 50, 0, total, "A");
+    CHECK_EQ(rows.size(), std::size_t(2));
+    CHECK_EQ(rows[0].trackNo, 1);
+    CHECK_EQ(rows[1].trackNo, 2);
+    store.Close();
+}
+
+TEST_CASE(AudioStore_GroupsIncludeUntagged) {
+    CAudioStore store;
+    CHECK(OpenAudio(store));
+    int64_t id = 0;
+    CAudioStore::Item song;
     song.path = "/v/tagged.mp3";
     song.root = "/videos/audios";
-    song.kind = "audio";
     song.title = "有标签";
     song.artist = "歌手";
     song.album = "专辑";
     CHECK(store.Upsert(song, id));
-    CVideoStore::Item loose;
+    CAudioStore::Item loose;
     loose.path = "/v/loose.mp3";
     loose.root = "/videos/audios";
-    loose.kind = "audio";
     loose.title = "未打标签";
     CHECK(store.Upsert(loose, id));
     // 未打标签的曲目要单独出现在分组列表里（否则专辑/歌手视图完全看不到）
-    const auto albums = store.ListAudioGroups("album", 200);
+    const auto albums = store.Groups("album", 200);
     long long untaggedCount = 0;
     bool tagged = false;
     for(const auto& g : albums) {
         if(g.key == "专辑")
             tagged = true;
-        if(g.key == CVideoStore::kUntaggedAudioKey)
+        if(g.key == CAudioStore::kUntaggedKey)
             untaggedCount = g.trackCount;
     }
     CHECK(tagged);
     CHECK_EQ(untaggedCount, 1);
-    const auto artists = store.ListAudioGroups("artist", 200);
-    CHECK_EQ(artists.back().key, std::string(CVideoStore::kUntaggedAudioKey));
+    const auto artists = store.Groups("artist", 200);
+    CHECK_EQ(artists.back().key, std::string(CAudioStore::kUntaggedKey));
     CHECK_EQ(artists.back().trackCount, 1);
     // 用占位键过滤 = 取未打标签的曲目
     long long total = 0;
-    const auto rows = store.List("audio", "", "title", 50, 0, total,
-                                 CVideoStore::kUntaggedAudioKey);
+    const auto rows = store.List("", "title", 50, 0, total,
+                                 CAudioStore::kUntaggedKey);
     CHECK_EQ(total, 1);
     CHECK_EQ(rows.size(), std::size_t(1));
     CHECK_EQ(rows[0].title, std::string("未打标签"));
-    // 分组封面必须取「有海报」的条目（FirstCoverId），而不是分组内第一条
-    CVideoStore::Item covered;
+    // 分组封面必须取「有封面」的条目（FirstCoverId），而不是分组内第一条
+    CAudioStore::Item covered;
     covered.path = "/v/cover.mp3";
     covered.root = "/videos/audios";
-    covered.kind = "audio";
     covered.title = "带封面";
     covered.poster = "/posters/a-9.jpg";
     CHECK(store.Upsert(covered, id));
-    CHECK_EQ(store.FirstCoverId(CVideoStore::kUntaggedAudioKey, "", nullptr), id);
+    CHECK_EQ(store.FirstCoverId(CAudioStore::kUntaggedKey, "", nullptr), id);
     CHECK_EQ(store.FirstCoverId("专辑", "", nullptr), (int64_t)0);
     CHECK_EQ(store.FirstCoverId("", "歌手", nullptr), (int64_t)0);
     store.Close();
