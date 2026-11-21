@@ -39,10 +39,6 @@ public:
         int64_t     updatedAt = 0;
         int64_t     scrapedAt = 0;     // 上次刮削时间（0 = 没刮过）
         std::string provider;          // tmdb / bangumi
-        // 音频（kind = "audio"）标签
-        std::string artist;
-        std::string album;
-        int         trackNo = 0;
     };
 
     struct Progress {
@@ -81,8 +77,6 @@ public:
     /** 列表（kind 空=全部；q 匹配标题/剧名）；sort: added_desc|title|year_desc|year_asc|rating_desc|mtime_desc */
     std::vector<Item> List(const std::string& kind, const std::string& q,
                            const std::string& sort, int limit, int offset, long long& total,
-                           const std::string& album = std::string(),
-                           const std::string& artist = std::string(),
                            const std::vector<std::string>* roots = nullptr,
                            const std::string& genre = std::string(), int year = 0);
     /** 剧集汇总（每个 series_key 一条）；sort: latest|name_asc|rating_desc|episodes_desc */
@@ -93,34 +87,15 @@ public:
     /** 某剧的全部集（按季、集排序） */
     std::vector<Item> ListEpisodes(const std::string& seriesKey,
                                    const std::vector<std::string>* roots = nullptr);
-    /** 音乐专辑/歌手汇总（by = album | artist） */
-    struct AudioGroup {
-        std::string key;        // 专辑名 / 歌手名
-        std::string artist;
-        long long   trackCount = 0;
-        std::string poster;
-    };
-    /** 分组列表中「未打标签」曲目的占位键（接口显示为「未分类/未知歌手」） */
-    static constexpr const char* kUntaggedAudioKey = "__untagged__";
-    std::vector<AudioGroup> ListAudioGroups(const std::string& by, int limit,
-                                            const std::vector<std::string>* roots = nullptr);
-
-    /** 分组封面：该分组（album/artist 过滤，支持未分类占位键）里第一张有海报的曲目 id；0 = 无 */
-    int64_t FirstCoverId(const std::string& album, const std::string& artist,
-                         const std::vector<std::string>* roots = nullptr);
-
-    /** 最近入库；kind: ""/"all"=全部，video=电影/剧集，audio=音乐 */
+    /** 最近入库 */
     std::vector<Item> ListRecent(int days, int limit,
-                                     const std::vector<std::string>* roots = nullptr,
-                                     const std::string& kind = "");
-    /** 继续观看（有进度、未看完；kind 同上） */
+                                     const std::vector<std::string>* roots = nullptr);
+    /** 继续观看（有进度、未看完） */
     std::vector<Item> ListContinue(const std::string& user, int limit,
-                                       const std::vector<std::string>* roots = nullptr,
-                                       const std::string& kind = "");
-    /** 最近播放（按播放时间倒序；含已看完的；kind 同上） */
+                                       const std::vector<std::string>* roots = nullptr);
+    /** 最近播放（按播放时间倒序；含已看完的） */
     std::vector<Item> ListPlayed(const std::string& user, int limit,
-                                     const std::vector<std::string>* roots = nullptr,
-                                     const std::string& kind = "");
+                                     const std::vector<std::string>* roots = nullptr);
     /** 同剧的下一集（按季/集排序）；没有则 nextId=0 */
     bool NextEpisode(int64_t id, int64_t& nextId,
                       const std::vector<std::string>* roots = nullptr);

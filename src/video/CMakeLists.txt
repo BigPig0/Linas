@@ -2,6 +2,7 @@ add_library(linas_video STATIC
     scraper.cpp
     transcoder.cpp
     video_parser.cpp
+    audio_store.cpp
     video_store.cpp
     video_library.cpp)
 
