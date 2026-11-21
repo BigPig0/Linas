@@ -1363,6 +1363,7 @@ table.mount-files a.btn:hover { border-color: var(--accent); }
 /* 模块内部配置逐条排列即可，不要行间横线；模块之间由 .set-section 的顶部分割线区分 */
 .set-section table th, .set-section table td { border-bottom: 0; }
 .set-subtitle { margin: 16px 0 6px; font-size: 14px; color: var(--muted); }
+.ports-actions { margin: 16px 0 4px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .restart-hint { color: var(--danger); font-size: 12px; margin-left: 6px; white-space: nowrap; }
 .set-savebar { position: sticky; bottom: 0; z-index: 20; display: flex; align-items: center;
   gap: 12px; flex-wrap: wrap; padding: 10px 2px; margin-top: 10px;

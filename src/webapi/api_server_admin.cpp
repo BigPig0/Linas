@@ -1165,6 +1165,33 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
                                 CConfig::GetInt("Auth", "auditRetentionDays", 90));
         cJSON_AddItemToObject(root, "auth", authObj);
 
+        // 端口集中展示（设置页「网络端口」一节统一编辑）
+        cJSON* ports = cJSON_CreateObject();
+        cJSON_AddNumberToObject(ports, "webPort", CConfig::GetInt("Web", "port", 8080));
+        cJSON_AddNumberToObject(ports, "tlsRedirectPort",
+                                CConfig::GetInt("Web", "tlsRedirectPort", 0));
+        cJSON_AddNumberToObject(ports, "ftpPort", CConfig::GetInt("Share", "ftpPort", 2121));
+        cJSON_AddNumberToObject(ports, "webdavPort",
+                                CConfig::GetInt("Share", "webdavPort", 0));
+        cJSON_AddNumberToObject(ports, "sftpPort", CConfig::GetInt("Share", "sftpPort", 2022));
+        cJSON_AddNumberToObject(ports, "smbPort", CConfig::GetInt("Share", "smbPort", 445));
+        cJSON_AddNumberToObject(ports, "wsdPort", CConfig::GetInt("Share", "wsdPort", 3702));
+        cJSON_AddNumberToObject(ports, "nbnsPort", CConfig::GetInt("Share", "nbnsPort", 137));
+        cJSON_AddNumberToObject(ports, "discoverMetaPort",
+                                CConfig::GetInt("Share", "discoverMetaPort", 5357));
+        cJSON_AddNumberToObject(ports, "rdeskPort", CConfig::GetInt("RDesk", "port", 21116));
+        cJSON_AddNumberToObject(ports, "rdeskRelayPort",
+                                CConfig::GetInt("RDesk", "relayPort", 21117));
+        cJSON_AddNumberToObject(ports, "rdeskApiPort",
+                                CConfig::GetInt("RDesk", "apiPort", 21114));
+        cJSON_AddNumberToObject(ports, "btPort",
+                                CConfig::GetInt("Download", "listenPort", 6881));
+        cJSON_AddNumberToObject(ports, "btPortMax",
+                                CConfig::GetInt("Download", "listenPortMax", 6891));
+        cJSON_AddNumberToObject(ports, "dbPort", CConfig::GetInt("Database", "port", 3306));
+        cJSON_AddNumberToObject(ports, "smtpPort", CConfig::GetInt("Notify", "smtpPort", 0));
+        cJSON_AddItemToObject(root, "ports", ports);
+
         // 需重启才能生效的设置（只读展示）
         cJSON* restart = cJSON_CreateObject();
         cJSON* share = cJSON_CreateObject();
@@ -1304,7 +1331,8 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
     // 共享服务端口（需重启共享服务才生效；0 = 禁用，FTP 不支持 0）
     CConfigWriter::SectionValues shareValues{"Share", {}};
     if(hasField("ftpPort") || hasField("smbPort") || hasField("sftpPort")
-       || hasField("webdavPort")) {
+       || hasField("webdavPort") || hasField("wsdPort") || hasField("nbnsPort")
+       || hasField("discoverMetaPort")) {
         CConfig::Reload();
         auto portField = [&](const char* key, int fallback, bool allowZero) -> bool {
             if(!hasField(key))
@@ -1325,12 +1353,109 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
             return;
         if(!portField("sftpPort", 2022, true))
             return;
-        if(!portField("webdavPort", 8081, true))
+        if(!portField("webdavPort", 0, true))
+            return;
+        if(!portField("wsdPort", 3702, true))
+            return;
+        if(!portField("nbnsPort", 137, true))
+            return;
+        if(!portField("discoverMetaPort", 5357, true))
             return;
         if(!shareValues.second.empty()) {
             changed.push_back("share（需重启共享服务）");
             values.push_back(shareValues);
         }
+    }
+
+    // Web 监听端口 / HTTPS 跳转端口（需重启 Web 监听）
+    if(hasField("webPort") || hasField("tlsRedirectPort")) {
+        CConfigWriter::SectionValues webPortValues{"Web", {}};
+        CConfig::Reload();
+        if(hasField("webPort")) {
+            const int v = jsonNumber("webPort", 8080);
+            if(v < 1 || v > 65535) {
+                SendError(response, 400, "Web 服务端口需为 1-65535");
+                return;
+            }
+            webPortValues.second.push_back({"port", std::to_string(v)});
+        }
+        if(hasField("tlsRedirectPort")) {
+            const int v = jsonNumber("tlsRedirectPort", 0);
+            if(v < 0 || v > 65535) {
+                SendError(response, 400, "HTTPS 跳转端口需为 0-65535（0=不启用）");
+                return;
+            }
+            webPortValues.second.push_back({"tlsRedirectPort", std::to_string(v)});
+        }
+        changed.push_back("web（端口，需重启 Web 监听）");
+        values.push_back(webPortValues);
+    }
+
+    // 远程桌面端口（需重启 linas-web）
+    if(hasField("rdeskPort") || hasField("rdeskRelayPort") || hasField("rdeskApiPort")) {
+        CConfig::Reload();
+        const int port = hasField("rdeskPort")
+            ? jsonNumber("rdeskPort", 21116) : CConfig::GetInt("RDesk", "port", 21116);
+        const int relayPort = hasField("rdeskRelayPort")
+            ? jsonNumber("rdeskRelayPort", 21117)
+            : CConfig::GetInt("RDesk", "relayPort", 21117);
+        const int apiPort = hasField("rdeskApiPort")
+            ? jsonNumber("rdeskApiPort", 21114) : CConfig::GetInt("RDesk", "apiPort", 21114);
+        if(port < 1 || port > 65535 || relayPort < 1 || relayPort > 65535
+           || apiPort < 0 || apiPort > 65535) {
+            SendError(response, 400, "远程桌面端口需为 1-65535（API 端口可为 0 表示禁用）");
+            return;
+        }
+        if(port == relayPort) {
+            SendError(response, 400, "远程桌面信令端口与中继端口不能相同");
+            return;
+        }
+        CConfigWriter::SectionValues rdeskValues{"RDesk", {}};
+        if(hasField("rdeskPort"))
+            rdeskValues.second.push_back({"port", std::to_string(port)});
+        if(hasField("rdeskRelayPort"))
+            rdeskValues.second.push_back({"relayPort", std::to_string(relayPort)});
+        if(hasField("rdeskApiPort"))
+            rdeskValues.second.push_back({"apiPort", std::to_string(apiPort)});
+        changed.push_back("rdesk（需重启 linas-web）");
+        values.push_back(rdeskValues);
+    }
+
+    // BT 监听端口（需重启 linas-web）
+    if(hasField("btPort") || hasField("btPortMax")) {
+        CConfigWriter::SectionValues downloadValues{"Download", {}};
+        CConfig::Reload();
+        const int port = hasField("btPort")
+            ? jsonNumber("btPort", 6881) : CConfig::GetInt("Download", "listenPort", 6881);
+        const int maxPort = hasField("btPortMax")
+            ? jsonNumber("btPortMax", 6891)
+            : CConfig::GetInt("Download", "listenPortMax", 6891);
+        if(port < 0 || port > 65535 || maxPort < 0 || maxPort > 65535) {
+            SendError(response, 400, "BT 监听端口需为 0-65535（0=自动选择）");
+            return;
+        }
+        if(port > 0 && maxPort > 0 && maxPort < port) {
+            SendError(response, 400, "BT 端口上限不能小于起始端口");
+            return;
+        }
+        if(hasField("btPort"))
+            downloadValues.second.push_back({"listenPort", std::to_string(port)});
+        if(hasField("btPortMax"))
+            downloadValues.second.push_back({"listenPortMax", std::to_string(maxPort)});
+        changed.push_back("download（端口，需重启 linas-web）");
+        values.push_back(downloadValues);
+    }
+
+    // 数据库端口（仅 MySQL 生效；需重启 linas-web）
+    if(hasField("dbPort")) {
+        const int v = jsonNumber("dbPort", 3306);
+        if(v < 1 || v > 65535) {
+            SendError(response, 400, "数据库端口需为 1-65535");
+            return;
+        }
+        CConfigWriter::SectionValues dbValues{"Database", {{"port", std::to_string(v)}}};
+        changed.push_back("database（仅 MySQL，需重启 linas-web）");
+        values.push_back(dbValues);
     }
 
     if(hasField("pollInterval") || hasField("smartInterval")) {
@@ -1393,6 +1518,14 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
             return;
         }
         notifyValues.second.push_back({"historyRetentionDays", std::to_string(days)});
+    }
+    if(hasField("smtpPort")) {
+        const int port = jsonNumber("smtpPort", 0);
+        if(port < 0 || port > 65535) {
+            SendError(response, 400, "SMTP 端口需为 0-65535（0=不发送邮件）");
+            return;
+        }
+        notifyValues.second.push_back({"smtpPort", std::to_string(port)});
     }
     if(!notifyValues.second.empty()) {
         changed.push_back("notify");
@@ -1475,8 +1608,8 @@ void CApiServer::HandleRestart(const uvNetPlus::Http::CHttpMsg& msg,
             cJSON_Delete(body);
         }
     }
-    if(want != "share" && want != "web" && want != "all") {
-        SendError(response, 400, "target 需为 share/web/all");
+    if(want != "share" && want != "web" && want != "all" && want != "app") {
+        SendError(response, 400, "target 需为 share/web/all/app");
         return;
     }
 
@@ -1520,6 +1653,11 @@ void CApiServer::HandleRestart(const uvNetPlus::Http::CHttpMsg& msg,
             RestartWebServer();
         });
         detail += "Web 监听将在 0.4 秒后重启（需重连）；";
+    }
+    if(want == "app") {
+        // 端口等只能在进程启动时绑定的设置：优雅退出，由 systemd（Restart=always）拉起。
+        m_app->Scheduler().Every(0x7FFFFFFF, [this]() { m_app->Stop(); }, 500);
+        detail += "linas-web 将在 0.5 秒后重启（由 systemd 拉起）；";
     }
 
     cJSON_AddBoolToObject(root, "ok", ok);

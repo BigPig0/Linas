@@ -3730,6 +3730,18 @@ def main():
             status = json.loads(http("GET", base + "/api/videos/status", token=token)[1])
             if not status.get("scanning"):
                 break
+        # ---- 设置页：端口集中展示（只读校验 + 非法值被拒）----
+        settings = json.loads(http("GET", base + "/api/settings", token=token)[1])
+        ports = settings.get("ports") or {}
+        check(ports.get("webPort") == web_port, "设置返回 Web 服务端口")
+        check(all(k in ports for k in ("ftpPort", "smbPort", "rdeskPort",
+                                       "rdeskRelayPort", "btPort", "dbPort",
+                                       "smtpPort")),
+              "设置集中返回共享/远程桌面/其它端口")
+        code, _, _ = http("POST", base + "/api/settings", token=token,
+                          data={"webPort": 70000})
+        check(code == 400, "非法 Web 端口被拒（HTTP %s）" % code)
+
         albums = json.loads(http("GET", base + "/api/videos/albums?by=album", token=token)[1])
         album = next((a for a in albums if a["name"] == "Test Album"), None)
         check(album is not None and album.get("trackCount") == 2,
@@ -3748,12 +3760,15 @@ def main():
             first_track = tracks[0]
             check(first_track.get("title") == "First Song", "曲目名去掉前导序号")
             check(first_track.get("trackNo") == 1, "曲目号解析")
-            code, body, hdr = http("GET", base + "/api/videos/stream?id=%d" % first_track["id"],
+            code, body, hdr = http("GET", base + "/api/videos/stream?kind=audio&id=%d"
+                                   % first_track["id"],
                                    token=token, raw=True, headers={"Range": "bytes=0-3"})
             check(code == 206 and body, "音频播放 Range -> 206")
             http("POST", base + "/api/videos/progress", token=token,
-                 data={"id": first_track["id"], "positionMs": 8000, "durationMs": 60000})
-            cont = json.loads(http("GET", base + "/api/videos/continue", token=token)[1])
+                 data={"id": first_track["id"], "kind": "audio",
+                       "positionMs": 8000, "durationMs": 60000})
+            cont = json.loads(http("GET", base + "/api/videos/continue?kind=audio",
+                                   token=token)[1])
             check(any(c["id"] == first_track["id"] for c in cont), "音乐进度进入继续收听")
 
         # ---- 备份：源与目标互相包含必须被拒（否则镜像清理会删源）----

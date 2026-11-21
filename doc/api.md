@@ -47,8 +47,8 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | POST | `/api/system/db/maintain` | 管理员 | `{action:"check"\|"optimize"\|"vacuum"}`；check 跑 quick_check+缩略图扫描，optimize/vacuum 仅 SQLite |
 | GET | `/api/logs?lines=` | 管理员 | 日志尾部（≤500 行，回看 ≤256KiB） |
 | GET | `/api/settings` | 管理员 | 可在线修改项 + 需重启项 + 生效端口（含 `metadata`：provider/tmdbAccessToken/tmdbApiKey/tmdbLanguage/autoScrape；`notify` 段）
-| POST | `/api/settings` | 管理员 | 修改 media/storage/web/auth/metadata/files/share 设置并热应用；metadata 支持 provider/tmdbAccessToken/tmdbApiKey/tmdbLanguage/autoScrape（令牌优先）；share 支持 ftpPort/smbPort/sftpPort/webdavPort（0=禁用，FTP 除外；写入配置后需重启共享服务） |
-| POST | `/api/settings/restart` | 管理员 | `{target:"share"|"web"|"all"}` 优雅重启 |
+| POST | `/api/settings` | 管理员 | 修改 media/storage/web/auth/metadata/files/share/rdesk/download/database 设置并热应用；metadata 支持 provider/tmdbAccessToken/tmdbApiKey/tmdbLanguage/autoScrape（令牌优先）；端口字段：webPort/tlsRedirectPort（重启 Web）、ftpPort/smbPort/sftpPort/webdavPort/wsdPort/nbnsPort/discoverMetaPort（重启共享服务；0=禁用，FTP 除外）、rdeskPort/rdeskRelayPort/rdeskApiPort、btPort/btPortMax、dbPort、smtpPort（重启 linas-web） |
+| POST | `/api/settings/restart` | 管理员 | `{target:"share"|"web"|"all"|"app"}` 优雅重启；`app` = 退出进程由 systemd 拉起（端口类设置的最终生效方式） |
 | GET | `/metrics` | metricsToken 或管理员令牌 | Prometheus 文本指标（含 `linas_http_request_duration_seconds` 耗时直方图） |
 | GET | `/api/metrics/history?hours=&points=` | 管理员 | 容量/索引趋势（分桶平均） |
 | GET | `/api/metrics/export?from=&to=&limit=` | 管理员 | 指标样本导出（CSV：ts,media_files,media_bytes,disk_used,disk_total） |
@@ -214,20 +214,20 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | GET | `/api/videos/series/<key>` | 登录 | 某剧全部集（按季/集排序，含本人进度）+ 剧级 `plot/genres/rating/year/nextEpisodeId/watchlisted` |
 | GET | `/api/videos/series/poster?key=` | 登录 | 剧集封面 |
 | GET | `/api/videos/albums?by=album\|artist&limit=&root=` | 登录 | 音乐专辑/歌手汇总（曲目数、封面；可按路径过滤）。未打标签的曲目归入 `key=__untagged__`、`name=未分类/未知歌手` 的分组；用该 key 查 `/api/videos?album=`/`artist=` 可列出这些曲目 |
-| GET | `/api/videos/recent?days=&limit=&kind=` | 登录 | 最近入库；`kind=video\|audio` 过滤媒体类型，留空 = 全部 |
-| GET | `/api/videos/continue?limit=&kind=` | 登录 | 继续观看（有进度、未看完）；`kind=video` 只看电影/剧集，`audio` 只看音乐，留空 = 全部 |
-| GET | `/api/videos/played?limit=&kind=` | 登录 | **最近播放**（按播放时间倒序，含已看完）；`kind` 同上 |
-| GET | `/api/videos/item?id=` | 登录 | 详情 + 本人进度 + 字幕列表 + **下一集**（`nextEpisodeId`/`nextEpisodeLabel`）+ `watchlisted` |
+| GET | `/api/videos/recent?days=&limit=&kind=` | 登录 | 最近入库；默认影视（`video_items`），`kind=audio` 查音乐（`audio_items`） |
+| GET | `/api/videos/continue?limit=&kind=` | 登录 | 继续观看/收听（有进度、未看完）；默认影视，`kind=audio` 查音乐 |
+| GET | `/api/videos/played?limit=&kind=` | 登录 | **最近播放**（按播放时间倒序，含已看完）；默认影视，`kind=audio` 查音乐 |
+| GET | `/api/videos/item?id=&kind=` | 登录 | 详情 + 本人进度 + 字幕列表 + **下一集**（`nextEpisodeId`/`nextEpisodeLabel`）+ `watchlisted`；`kind=audio` 查音乐表 |
 | GET | `/api/videos/facets?kind=` | 登录 | 筛选分面 `{genres:[],years:[]}` |
 | GET | `/api/videos/discover?id=` | 登录 | TMDB 详情页扩展 `{cast:[],trailer?,similar:[]}`（按需查询） |
 | GET | `/api/videos/watchlist?limit=&kind=` | 登录 | 我的片单（含本人进度）；`kind=series` 返回剧集片单 |
 | POST | `/api/videos/watchlist` | 登录 | `{id,add}` 加入/移出条目；`{seriesKey,add}` 加入/移出剧集 |
 | GET | `/api/videos/episode-thumb?id=` | 登录 | 单集缩略图（首次返回剧集海报并异步抽帧，之后返回 `e-<id>.png`） |
-| GET | `/api/videos/poster?id=` | 登录 | 封面（抽帧生成或本地 poster.jpg） |
-| GET | `/api/videos/stream?id=` | 登录 | 原文件播放（支持 Range/206） |
+| GET | `/api/videos/poster?id=&kind=` | 登录 | 封面（抽帧生成或本地 poster.jpg）；`kind=audio` 查音乐封面 |
+| GET | `/api/videos/stream?id=&kind=` | 登录 | 原文件播放（支持 Range/206）；`kind=audio` 查音乐表 |
 | GET | `/api/videos/transcode?id=&maxHeight=&vBitrate=&aBitrate=&start=` | 登录 | **在线转码**为 H.264/AAC 的 fMP4（分块流式）；无编码器时 501 |
 | GET | `/api/videos/subtitle?id=&index=` | 登录 | 外挂字幕；SRT 自动转 WebVTT |
-| POST | `/api/videos/progress` | 登录 | `{id,positionMs,durationMs,watched}`；≥95% 自动标记看完 |
+| POST | `/api/videos/progress` | 登录 | `{id,kind,positionMs,durationMs,watched}`；`kind=audio` 写音乐进度；≥95% 自动标记看完 |
 
 ## AI 识别结果（外部 AI 回写）
 
