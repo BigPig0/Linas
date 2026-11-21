@@ -2520,7 +2520,7 @@ async function loadDiscover(itemId, container, kind) {
 
 /** 工具栏 + 视图/搜索/刮削状态 */
 function videoToolbar(status) {
-  const views = ['home:首页', 'movie:电影', 'series:剧集', 'continue:继续观看',
+  const views = ['home:首页', 'movie:电影', 'series:剧集',
                  'played:最近播放', 'recent:最近添加', 'watchlist:我的片单', 'path:按路径'];
   return '<div class="toolbar files-bar">' +
     '<button id="vRescan">重新扫描</button>' +
@@ -2642,7 +2642,6 @@ async function loadSeriesGrid(body) {
 async function renderHome(body) {
   body.innerHTML = '<p class="muted">加载中…</p>';
   const specs = [
-    { title: '继续观看', view: 'continue', url: '/api/videos/continue?limit=20&kind=video', play: true },
     { title: '最近添加', view: 'recent', url: '/api/videos/recent?days=30&limit=20&kind=video', play: false },
     { title: '最近播放', view: 'played', url: '/api/videos/played?limit=20&kind=video', play: true },
     { title: '我的片单', view: 'watchlist', url: '/api/videos/watchlist?limit=20', play: false },
@@ -2654,14 +2653,6 @@ async function renderHome(body) {
     try { return await (await api(spec.url)).json(); }
     catch (e) { return spec.series ? [] : { items: [] }; }
   }));
-  // 「继续观看」已展示的条目，不在「最近播放」里重复出现；
-  // 最近播放仍保留已看完/更早的条目，两个栏目语义不重叠。
-  const continueIds = new Set();
-  results.forEach((data, i) => {
-    if(specs[i].view !== 'continue') return;
-    const rows = Array.isArray(data) ? data : (data.items || []);
-    rows.forEach(it => continueIds.add(String(it.id)));
-  });
   let html = '';
   specs.forEach((spec, i) => {
     const data = results[i];
@@ -2671,9 +2662,7 @@ async function renderHome(body) {
         html += videoSection(spec.title, spec.view, rows.map(seriesCard).join(''));
       return;
     }
-    let items = Array.isArray(data) ? data : (data.items || []);
-    if(spec.view === 'played')
-      items = items.filter(it => !continueIds.has(String(it.id)));
+    const items = Array.isArray(data) ? data : (data.items || []);
     if(items.length)
       html += videoSection(spec.title, spec.view,
         items.map(item => videoCard(item, spec.play)).join(''));
@@ -2770,8 +2759,7 @@ async function renderVideos(panel) {
     // 继续观看 / 最近播放 / 最近添加 / 片单
     let url = '';
     let play = true;
-    if(videoState.view === 'continue') url = '/api/videos/continue?limit=60&kind=video';
-    else if(videoState.view === 'played') url = '/api/videos/played?limit=60&kind=video';
+    if(videoState.view === 'played') url = '/api/videos/played?limit=60&kind=video';
     else if(videoState.view === 'watchlist') { url = '/api/videos/watchlist?limit=200'; play = false; }
     else url = '/api/videos/recent?days=30&limit=60&kind=video';
     if(videoState.rootPath)
@@ -2986,9 +2974,10 @@ function bindVideosToolbar(panel) {
 let videoKeyHandler = null;
 let videoTimer = null;
 
-async function openVideoPlayer(id) {
+async function openVideoPlayer(id, kind) {
   let info;
-  try { info = await (await api('/api/videos/item?id=' + id)).json(); }
+  try { info = await (await api('/api/videos/item?kind=' + encodeURIComponent(kind || 'video') +
+      '&id=' + id)).json(); }
   catch (e) { notify('读取失败：' + e); return; }
   if(document.getElementById('videoPlayer'))
     closeVideoPlayer();
@@ -2997,7 +2986,9 @@ async function openVideoPlayer(id) {
   overlay.className = 'modal';
   const title = info.kind === 'episode'
     ? `${info.seriesName} ${info.episodeLabel || ''}`
-    : `${info.title}${info.year ? ' (' + info.year + ')' : ''}`;
+    : (info.kind === 'audio'
+        ? `${info.title}${info.artist ? ' — ' + info.artist : ''}`
+        : `${info.title}${info.year ? ' (' + info.year + ')' : ''}`);
   const subs = (info.subtitles || []).filter(s => s.webPlayable);
   let tracks = '';
   subs.forEach(s => {
@@ -3020,7 +3011,8 @@ async function openVideoPlayer(id) {
     '</div>' +
     '<div class="vplayer-stage" id="vStage">' +
       `<video id="vPlayer" controls autoplay playsinline preload="metadata"` +
-      ` src="/api/videos/stream?id=${info.id}&ticket=${encodeURIComponent(state.ticket || '')}">` +
+      ` src="/api/videos/stream?kind=${encodeURIComponent(info.kind)}&id=${info.id}` +
+      `&ticket=${encodeURIComponent(state.ticket || '')}">` +
       `${tracks}</video>` +
       '<div class="vnext-card" id="vNextCard" hidden>' +
         '<strong id="vNextTitle">下一集</strong>' +
@@ -3074,7 +3066,7 @@ async function openVideoPlayer(id) {
     try {
       await api('/api/videos/progress', { method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: info.id, positionMs: position,
+        body: JSON.stringify({ id: info.id, kind: info.kind, positionMs: position,
                                durationMs: duration, watched }) });
     } catch (e) { /* 忽略 */ }
   };
@@ -3151,10 +3143,12 @@ async function openVideoPlayer(id) {
     const start = Math.floor(player.currentTime || 0);
     const wasPlaying = !player.paused;
     if(maxHeight === 0) {
-      player.src = `/api/videos/stream?id=${info.id}&ticket=${encodeURIComponent(state.ticket || '')}`;
+      player.src = `/api/videos/stream?kind=${encodeURIComponent(info.kind)}&id=${info.id}` +
+        `&ticket=${encodeURIComponent(state.ticket || '')}`;
       if(hintT) hintT.textContent = '';
     } else {
-      player.src = `/api/videos/transcode?id=${info.id}&maxHeight=${maxHeight}` +
+      player.src = `/api/videos/transcode?kind=${encodeURIComponent(info.kind)}&id=${info.id}` +
+        `&maxHeight=${maxHeight}` +
         `&start=${start}&ticket=${encodeURIComponent(state.ticket || '')}`;
       if(hintT) hintT.textContent = '转码需要 CPU；本机慢时请选更低画质';
     }
@@ -3279,7 +3273,8 @@ async function renderMusic(panel) {
         (t.watched ? '<span class="vbadge">已听</span>' : '<span></span>') + '</div>';
     }
     body.innerHTML = list + '</div>';
-    body.querySelectorAll('[data-vid]').forEach(el => el.onclick = () => openVideoPlayer(Number(el.dataset.vid)));
+    body.querySelectorAll('[data-vid]').forEach(el => el.onclick =
+      () => openVideoPlayer(Number(el.dataset.vid), 'audio'));
     return;
   }
 
@@ -3334,7 +3329,7 @@ async function renderMusic(panel) {
   let grid = '<div class="vgrid">';
   for (const g of groups) {
     const poster = g.coverId
-      ? `/api/videos/poster?id=${g.coverId}&ticket=${encodeURIComponent(state.ticket || '')}` : '';
+      ? `/api/videos/poster?kind=audio&id=${g.coverId}&ticket=${encodeURIComponent(state.ticket || '')}` : '';
     grid += `<figure class="vcard" data-mkey="${encodeURIComponent(g.key)}">` +
       (poster ? `<img src="${poster}" loading="lazy" alt="">` : '<div class="noimg">♪</div>') +
       `<figcaption>${esc(g.name)}${musicState.by === 'album' && g.artist ? '<br><small>' + esc(g.artist) + '</small>' : ''}` +
@@ -3382,7 +3377,7 @@ function bindMusicToolbar(panel) {
                 ).join('') + '</div>'
               : '<p class="muted">没有匹配</p>';
             body.querySelectorAll('[data-vid]').forEach(el =>
-              el.onclick = () => openVideoPlayer(Number(el.dataset.vid)));
+              el.onclick = () => openVideoPlayer(Number(el.dataset.vid), 'audio'));
           });
       } else {
         renderMusic(panel);
@@ -7598,88 +7593,127 @@ function renderSpecSection(box, kind, ctx) {
   });
 }
 
-/** 共享服务设置：端口可编辑（保存写入配置；改完需重启共享服务才生效） */
-async function renderSharesSection(box, ctx) {
+/** 网络端口：把 Web / 共享 / 远程桌面 / BT / 数据库 / SMTP 的端口集中在一处编辑 */
+async function renderPortsSection(box, ctx) {
   let settings = (ctx && ctx.settings) || {};
   if (!ctx) {
     try { settings = await (await api('/api/settings')).json(); } catch (e) { settings = {}; }
   }
-  const sh = (settings.restartRequired && settings.restartRequired.share) || {};
+  const pp = settings.ports || {};
   const live = (settings.restartRequired && settings.restartRequired.shareLive) || {};
-  // 配置键 → 生效端口键（后端 shareLive 用 ftp/webdav/sftp/smb 命名）
-  const PORTS = [
-    { key: 'ftpPort', live: 'ftp', label: 'FTP 端口', def: 2121, zero: false },
-    { key: 'smbPort', live: 'smb', label: 'SMB 端口', def: 445, zero: true },
-    { key: 'sftpPort', live: 'sftp', label: 'SFTP 端口', def: 2022, zero: true },
+  const liveWeb = (settings.restartRequired && settings.restartRequired.web) || {};
+
+  const GROUPS = [
+    { title: '管理服务', hint: '修改后需重启 Web 监听', items: [
+      { key: 'webPort', label: 'Web 服务端口', def: 8080, group: 'web', live: 'web' },
+      { key: 'tlsRedirectPort', label: 'HTTPS 跳转端口', def: 0, zero: true, group: 'web', live: 'web' },
+    ]},
+    { title: '文件共享', hint: '修改后需重启共享服务', items: [
+      { key: 'ftpPort', label: 'FTP 端口', def: 2121, group: 'share', live: 'ftp' },
+      { key: 'webdavPort', label: 'WebDAV 独立端口', def: 0, zero: true, group: 'share', live: 'webdav' },
+      { key: 'sftpPort', label: 'SFTP 端口', def: 2022, zero: true, group: 'share', live: 'sftp' },
+      { key: 'smbPort', label: 'SMB 端口', def: 445, zero: true, group: 'share', live: 'smb' },
+    ]},
+    { title: '局域网发现', hint: '修改后需重启共享服务（需开启 discover）', items: [
+      { key: 'wsdPort', label: 'WSD 端口（UDP）', def: 3702, zero: true, group: 'share' },
+      { key: 'nbnsPort', label: 'NBNS 端口（UDP）', def: 137, zero: true, group: 'share' },
+      { key: 'discoverMetaPort', label: 'WSD 元数据端口', def: 5357, zero: true, group: 'share' },
+    ]},
+    { title: '远程桌面（RustDesk）', hint: '修改后需重启 linas-web', items: [
+      { key: 'rdeskPort', label: '信令端口', def: 21116, group: 'app' },
+      { key: 'rdeskRelayPort', label: '中继端口', def: 21117, group: 'app' },
+      { key: 'rdeskApiPort', label: 'API 端口', def: 21114, zero: true, group: 'app' },
+    ]},
+    { title: '其它', hint: '修改后需重启 linas-web', items: [
+      { key: 'btPort', label: 'BT 监听起始端口', def: 6881, zero: true, group: 'app' },
+      { key: 'btPortMax', label: 'BT 监听端口上限', def: 6891, zero: true, group: 'app' },
+      { key: 'dbPort', label: '数据库端口（仅 MySQL）', def: 3306, group: 'app' },
+      { key: 'smtpPort', label: 'SMTP 端口', def: 0, zero: true, group: 'app' },
+    ]},
   ];
-  const row = (p) => {
-    const val = sh[p.key] ?? p.def;
-    const cur = live[p.live];
-    return `<tr><td>${esc(p.label)}</td><td>` +
-      `<input id="share_${p.key}" type="number" min="0" max="65535" value="${esc(val)}">` +
-      (p.zero ? '<span class="muted">（0 = 禁用）</span>' : '') +
-      (cur !== undefined && Number(cur) !== Number(val)
-        ? `<span class="muted">（当前生效 ${esc(cur)}）</span>` : '') +
-      '<span class="restart-hint">修改后需重启共享服务</span></td></tr>';
+
+  const liveHint = (p, val) => {
+    if (p.live === 'web') {
+      if (liveWeb.port !== undefined && Number(liveWeb.port) !== Number(val))
+        return `<span class="muted">（当前生效 ${esc(liveWeb.port)}）</span>`;
+      return '';
+    }
+    if (p.live && live[p.live] !== undefined && Number(live[p.live]) !== Number(val))
+      return `<span class="muted">（当前生效 ${esc(live[p.live])}）</span>`;
+    return '';
   };
-  box.innerHTML =
-    '<h3>共享设置</h3>' +
-    '<p class="muted">FTP / SMB / SFTP 的监听端口可在此修改，保存后写入配置文件；' +
-      '端口要重启共享服务才生效（见下方按钮）。' +
-      'WebDAV 内嵌在 Web 服务（<code>/dav</code>），不单独配置端口。</p>' +
-    '<table><tbody>' +
-      PORTS.map(row).join('') +
-    '</tbody></table>' +
+  const row = (p) => {
+    const val = pp[p.key] === undefined ? p.def : pp[p.key];
+    return `<tr><td>${esc(p.label)}${p.zero ? '<span class="muted">（0 = 禁用）</span>' : ''}</td><td>` +
+      `<input id="port_${p.key}" type="number" min="0" max="65535" value="${esc(val)}">` +
+      liveHint(p, val) + '</td></tr>';
+  };
+
+  let html = '<h3>网络端口</h3>' +
+    '<p class="muted">所有服务的监听端口集中在此修改，保存后按提示重启对应服务才会生效；' +
+    '端口冲突会导致启动失败，修改前请确认未被占用。WebDAV 默认内嵌在 Web 服务（/dav），' +
+    '独立端口为 0 即不单独监听。</p>';
+  for (const g of GROUPS) {
+    html += `<h4 class="set-subtitle">${esc(g.title)}` +
+      (g.hint ? `<span class="restart-hint">${esc(g.hint)}</span>` : '') + '</h4>' +
+      '<table><tbody>' + g.items.map(row).join('') + '</tbody></table>';
+  }
+  html += '<div class="ports-actions">' +
     '<button id="settingsRestartShare" type="button">重启共享服务</button> ' +
-    '<button id="settingsRestartWeb" type="button">重启 Web 监听</button>' +
-    '<span class="restart-hint">重启 Web 监听会短暂断开当前页面</span>';
+    '<button id="settingsRestartWeb" type="button">重启 Web 监听</button> ' +
+    '<button id="settingsRestartApp" type="button" class="danger">重启 linas-web</button>' +
+    '<span class="restart-hint">重启会短暂中断对应服务</span></div>';
+  box.innerHTML = html;
+
   if (ctx) {
-    // 重启后本函数会重绘（刷新「当前生效」），先移除旧的收集器，避免重复提交
-    if (ctx.shareCollector) {
-      const i = ctx.collectors.indexOf(ctx.shareCollector);
+    // 保存后本函数可能重绘（刷新「当前生效」），先移除旧收集器，避免重复提交
+    if (ctx.portsCollector) {
+      const i = ctx.collectors.indexOf(ctx.portsCollector);
       if (i >= 0) ctx.collectors.splice(i, 1);
     }
     const collect = () => {
-      const out = {};
-      const curSh = (ctx.settings && ctx.settings.restartRequired
-                     && ctx.settings.restartRequired.share) || {};
-      for (const p of PORTS) {
-        const el = box.querySelector('#share_' + p.key);
+      const values = {};
+      const groups = new Set();
+      for (const p of GROUPS.flatMap(g => g.items)) {
+        const el = box.querySelector('#port_' + p.key);
         if (!el) continue;
         const v = parseInt(el.value, 10);
         if (!Number.isFinite(v) || v < (p.zero ? 0 : 1) || v > 65535)
           throw new Error(p.label + (p.zero ? ' 需为 0-65535' : ' 需为 1-65535'));
-        if (v !== Number(curSh[p.key] ?? p.def)) out[p.key] = v;
+        const init = Number(pp[p.key] === undefined ? p.def : pp[p.key]);
+        if (v !== init) { values[p.key] = v; groups.add(p.group); }
       }
-      return Object.keys(out).length ? { settings: out } : {};
+      const eff = (key, def) => values[key] !== undefined ? values[key]
+        : Number(pp[key] === undefined ? def : pp[key]);
+      if (eff('rdeskPort', 21116) === eff('rdeskRelayPort', 21117))
+        throw new Error('远程桌面信令端口与中继端口不能相同');
+      const bt = eff('btPort', 6881), btMax = eff('btPortMax', 6891);
+      if (bt > 0 && btMax > 0 && btMax < bt)
+        throw new Error('BT 端口上限不能小于起始端口');
+      return Object.keys(values).length ? { settings: values, restart: [...groups] } : {};
     };
-    ctx.shareCollector = collect;
+    ctx.portsCollector = collect;
     ctx.collectors.push(collect);
   }
-  const restartShare = box.querySelector('#settingsRestartShare');
-  if (restartShare) restartShare.onclick = async () => {
-    if (!(await modalConfirm('重启共享服务监听（FTP/SMB/SFTP）？正在进行中的传输会中断。',
-                             { danger: true, okText: '重启' }))) return;
-    try {
-      const r = await (await api('/api/settings/restart', { method: 'POST',
-        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: 'share' }) })).json();
-      notify(r.detail || '已重启共享服务');
-      if (ctx) {   // 刷新「当前生效」显示
-        try { ctx.settings = await (await api('/api/settings')).json(); } catch (e) { /* 忽略 */ }
-        renderSharesSection(box, ctx);
-      }
-    } catch (e) { notify('重启失败：' + e); }
-  };
-  const restartWeb = box.querySelector('#settingsRestartWeb');
-  if (restartWeb) restartWeb.onclick = async () => {
-    if (!(await modalConfirm('重启 Web 监听？当前页面会断开，需要手动刷新。',
+
+  const restart = async (target, label) => {
+    if (!(await modalConfirm(`重启${label}？正在进行中的连接/传输会中断。`,
                              { danger: true, okText: '重启' }))) return;
     try {
       await api('/api/settings/restart', { method: 'POST',
-        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: 'web' }) });
-    } catch (e) { /* 连接会断开，忽略 */ }
-    setTimeout(() => location.reload(), 1500);
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target }) });
+      if (target === 'share' && ctx) {   // 刷新「当前生效」显示
+        try { ctx.settings = await (await api('/api/settings')).json(); } catch (e) { /* 忽略 */ }
+        renderPortsSection(box, ctx);
+      } else {
+        setTimeout(() => location.reload(), target === 'app' ? 3000 : 1500);
+      }
+    } catch (e) { notify('重启失败：' + e); }
   };
+  box.querySelector('#settingsRestartShare').onclick = () => restart('share', '共享服务');
+  box.querySelector('#settingsRestartWeb').onclick = () => restart('web', ' Web 监听');
+  box.querySelector('#settingsRestartApp').onclick = () => restart('app', ' linas-web');
 }
 
 /**
@@ -7694,27 +7728,17 @@ async function renderRdeskSection(box, ctx, data) {
     try { const pd = await (await api('/api/rdesk/peers')).json(); data = { key: pd.key || '' }; }
     catch (e) { data = { key: (cfg.key || '') }; }
   }
-  const init = { port: cfg.port || 21116, relayPort: cfg.relayPort || 21117,
-                 apiPort: cfg.apiPort || 21114 };
   box.innerHTML =
     '<h3>远程桌面服务设置</h3>' +
     '<table><tbody>' +
-      `<tr><td>信令端口</td><td><input id="rdeskCfgPort" type="number" value="${init.port}">` +
-        '<span class="restart-hint">修改后需重启 linas-web</span></td></tr>' +
-      `<tr><td>中继端口</td><td><input id="rdeskCfgRelayPort" type="number" value="${init.relayPort}">` +
-        '<span class="restart-hint">修改后需重启 linas-web</span></td></tr>' +
-      `<tr><td>API 端口</td><td><input id="rdeskCfgApiPort" type="number" value="${init.apiPort}">` +
-        '<span class="muted">（0 = 禁用）</span>' +
-        '<span class="restart-hint">修改后需重启 linas-web</span></td></tr>' +
     '<tr><td>Key</td><td><code style="word-break:break-all" id="rdeskCfgKey">' +
       esc(data.key || cfg.key || '-') + '</code> ' +
       '<button id="rdeskCfgCopyKey" type="button">复制</button> ' +
       '<button id="rdeskCfgRegenKey" type="button" class="danger">重新生成（重置所有客户端）</button>' +
       '<span class="restart-hint">重新生成后需重启 linas-web</span></td></tr>' +
     '</tbody></table>' +
-    '<p class="muted">保存时如端口/Key 有变化，系统会自动短暂重启 linas-web，' +
-      '约 2~3 秒后页面自动刷新。</p>' +
-    (ctx ? '' : '<button id="rdeskCfgSave" type="button" class="primary">保存并重启服务</button>');
+    '<p class="muted">信令 / 中继 / API 端口已统一在「设置 → 网络端口」中管理；' +
+      '修改端口后需重启 linas-web。</p>';
   box.querySelector('#rdeskCfgCopyKey').onclick = () => {
     try { navigator.clipboard.writeText(cfg.key || ''); notify('Key 已复制'); } catch (e) {}
   };
@@ -7728,29 +7752,6 @@ async function renderRdeskSection(box, ctx, data) {
       notify('新 Key 已生成，约 2 秒后服务自动重启');
       setTimeout(() => location.reload(), 2500);
     } catch (e) { alert('重生成失败：' + e.message); }
-  };
-  const collect = () => ({
-    port: Number(box.querySelector('#rdeskCfgPort').value),
-    relayPort: Number(box.querySelector('#rdeskCfgRelayPort').value),
-    apiPort: Number(box.querySelector('#rdeskCfgApiPort').value),
-  });
-  if (ctx) {
-    ctx.collectors.push(() => {
-      const want = collect();
-      const changed = want.port !== init.port || want.relayPort !== init.relayPort
-                   || want.apiPort !== init.apiPort;
-      return changed ? { rdesk: want } : {};
-    });
-    return;
-  }
-  box.querySelector('#rdeskCfgSave').onclick = async () => {
-    try {
-      await api('/api/rdesk/config', { method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(Object.assign({ restart: 1 }, collect())) });
-      notify('已保存，约 2 秒后服务自动重启');
-      setTimeout(() => location.reload(), 2500);
-    } catch (e) { alert('保存失败：' + e.message); }
   };
 }
 
@@ -7783,7 +7784,7 @@ async function renderSettings(panel) {
       sec('setNotify') + sec('setDisks') + sec('setStorage') +
       sec('setUsers') + sec('setBackup') + sec('setFiles') + sec('setMedia') +
       sec('setVideo') + sec('setAudio') + sec('setMounts') +
-      sec('setRdesk') + sec('setShares') +
+      sec('setPorts') + sec('setRdesk') +
     '</div>' +
     '<div class="set-savebar">' +
       '<button id="setSaveAll" type="button" class="primary">保存设置</button>' +
@@ -7803,7 +7804,7 @@ async function renderSettings(panel) {
     renderRootsSection(box('setAudio'), 'audio', ctx),
     renderMountsSection(box('setMounts')),
     renderRdeskSection(box('setRdesk'), ctx),
-    renderSharesSection(box('setShares'), ctx),
+    renderPortsSection(box('setPorts'), ctx),
   ]);
 }
 
@@ -7819,6 +7820,7 @@ async function saveSettingsPage(ctx) {
   const payload = {};
   let roots = null;
   let rdesk = null;
+  const restartGroups = new Set();
   try {
     for (const collect of ctx.collectors) {
       const out = collect();
@@ -7826,6 +7828,7 @@ async function saveSettingsPage(ctx) {
       if (out.settings) Object.assign(payload, out.settings);
       if (out.roots) roots = out.roots;
       if (out.rdesk) rdesk = out.rdesk;
+      if (out.restart) out.restart.forEach(g => restartGroups.add(g));
     }
   } catch (e) {
     setState('保存失败：' + (e && e.message ? e.message : e), 'error');
@@ -7858,6 +7861,36 @@ async function saveSettingsPage(ctx) {
       notify('设置已保存，服务约 2 秒后自动重启');
       setTimeout(() => location.reload(), 2500);
       return;
+    }
+    // 端口类设置：保存后按需重启对应服务（app 会由 systemd 拉起）
+    const wantApp = restartGroups.has('app');
+    const wantWeb = restartGroups.has('web');
+    const restartService = async (target) => {
+      try {
+        await api('/api/settings/restart', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ target }) });
+      } catch (e) { /* 重启时连接会断开，忽略 */ }
+    };
+    if(wantApp || wantWeb) {
+      if(restartGroups.has('share'))
+        await restartService('share');
+      if(wantApp) {
+        setState('已保存，linas-web 正在重启（约 3 秒后恢复）…', 'ok');
+        notify('设置已保存，linas-web 正在重启');
+        await restartService('app');
+        setTimeout(() => location.reload(), 3500);
+      } else {
+        setState('已保存，Web 监听正在重启…', 'ok');
+        notify('设置已保存，Web 监听正在重启');
+        await restartService('web');
+        setTimeout(() => location.reload(), 2500);
+      }
+      return;
+    }
+    if(restartGroups.has('share')) {
+      await restartService('share');
+      applied.push('共享服务已重启');
     }
     // 刷新基线，使「再次保存」能正确判断无改动
     try { ctx.settings = await (await api('/api/settings')).json(); } catch (e) { /* 忽略 */ }

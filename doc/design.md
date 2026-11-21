@@ -96,7 +96,7 @@ Run(): 各模块 Init → 各模块 Start → uv_run() → 各模块 Stop → �
 | share | `linas_share` | FTP + WebDAV + SFTP + SMB2 服务端（浏览/下载/上传/改名/增删/复制/移动，复制/移动原子替换，路径与软链限定在共享根内）；WebDAV 同时可由 `linas-web` 以嵌入式模式挂载到同一 HTTP 端口 `/dav/` | 可用 |
 | webapi | `linas_webapi` | REST API + 令牌鉴权/角色授权 + 静态前端托管 + WebSocket 进度推送 | 可用 |
 | backup | `linas_backup` | 多任务备份/同步（任务持久化于 DB、周期调度、后台线程执行、镜像模式、执行结果回写 + 事件推送） | 可用 |
-| video | `linas_video` | 影视/音乐库：目录解析（电影/剧集/歌手-专辑）、NFO 与本地海报、刮削（TMDB/Bangumi）、按需在线转码（fMP4）、播放进度与连播 | 可用 |
+| video | `linas_video` | 影视/音乐库：目录解析（电影/剧集/歌手-专辑）、NFO 与本地海报、刮削（TMDB/Bangumi）、按需在线转码（fMP4）、播放进度与连播；影视与音乐使用**各自独立的表** | 可用 |
 | fs | `linas_fs` | 云盘内核（P3.0 骨架 + P3.1 写路径完成）：根解析/路径安全/ACL 注入、`fs_entries` 索引（`path_hash`）、`fs_changes` 变更日志与游标、目录对账/墓碑、协议变更上报 `IFileChangeSink`；原子写/改名/删除、版本快照与列表/下载/恢复（`fs_versions`）、回收站（`.linas-trash`，含跨根聚合 `/api/trash/all`）、Web 文件写接口统一接入、分块上传/断点续传（`.linas-uploads`）、离线下载落位索引（`IndexTree`/`ImportTree`）、文件检索（`/api/files/search`，LIKE 子串 + 类型过滤 + 分页）、收藏/最近访问/活动/条目详情/统计；设计见 `doc/cloud_drive_design.md` | 进行中 |
 | sync | `linas_sync` | 自研同步服务端（P4.0 + P4.1 写入）：设备令牌（仅存 SHA-256）/吊销、文件夹配对（白名单 + 方向 + 上限）、增量变更/初始清单/下载（Range、可选版本）、游标持久化；写入复用文件 API（设备令牌 + `baseVersion` 409 冲突检测，含上传/删除/改名/跨目录移动）、WS 变更推送（`/ws/sync`）；只读设备与客户端同步模块待开发；设计见 `doc/cloud_drive_design.md` §9 | 进行中 |
 
@@ -976,7 +976,9 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   仍为只读索引 + 用户/组读与可管理授权。
 - **设置整合**：相册页、文件页各只保留一个「⚙ 设置」按钮——
   相册：本地库（扫描根/周期/缩略图/增量）+ 外部图库 + 私有空间说明；
-  文件：网盘根/可写 + 本地文件夹列表（添加/删除/授权）。影视/音乐设置同为单一按钮（库路径 + 刮削）。
+  文件：网盘根 + 本地文件夹列表（添加/删除/授权；网盘恒可写）。影视/音乐设置同为单一按钮（库路径 + 刮削）。
+  「网络端口」一节集中管理 Web / 文件共享 / 局域网发现 / 远程桌面 / BT / 数据库 / SMTP 端口，
+  保存后按提示重启对应服务（重启项标红）。
 
 ### 数据安全：扫描不得误删、刮削不得被覆盖
 
@@ -989,8 +991,8 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   `CASE WHEN scraped_at>0 THEN <旧值> ELSE <新值> END`，简介/评分/类型/海报/标题/年份
   以刮削结果为准（此前每次重扫都会把 TMDB/Bangumi 的数据清空，且因 `scraped_at` 未清空
   而不会自动重刮，等于永久丢失）。
-- **音频标签落库**：`Upsert` 的 UPDATE 现在也写 `artist/album/track_no`，且**仅在新值非空时**
-  写入（此前补全的标签在再次扫描时被清空，专辑/歌手视图会丢条目）。
+- **音频标签落库**：音乐独立 `audio_items` 表，`Upsert` 的 UPDATE 写 `artist/album/track_no`，
+  且**仅在新值非空时**写入（避免重扫清空已补全的标签/封面）。
 - **列表 limit 语义**：`limit>500` 截断到 500（原先会静默变成 60，导致"补全全部曲目"
   一类大批量任务只处理 60 条）；音乐库补全改为分页遍历。
 - **备份源/目标不得互相包含**：源在目标内时 `mirror` 清理会删掉源数据，目标在源内会无限
@@ -1088,18 +1090,19 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - **元数据**：本地 `movie.nfo` / `tvshow.nfo` / `<影片>.nfo`（Kodi XML：title/plot/year/genre/
   rating/poster）；封面优先本地 `poster.jpg|folder.jpg|<name>-poster.jpg`，缺失时用 ffmpeg
   **取 10% 处的帧**生成（片头多为黑屏/厂标），并顺手探测时长。
-- **状态**：`video_items`（路径/类型/片名/年份/季/集/简介/类型/评分/封面/时长/size/mtime/
-  added_at）+ `video_progress`（按用户：位置/时长/是否看完）。schema module = `video`。
+- **状态**：影视使用 `video_items`（路径/类型/片名/年份/季/集/简介/类型/评分/封面/时长/
+  size/mtime/added_at）+ `video_progress`；音乐使用独立的 `audio_items`（路径/歌名/歌手/
+  专辑/曲目号/封面/时长/size/mtime/added_at）+ `audio_progress`。schema module 分别为
+  `video` / `audio`。两类业务互不查询对方的表，也不再需要 `kind` 过滤。
   `added_at` 保留首次入库时间（用于「最近添加」），重扫不会刷新它。
 - **API**：列表/状态/重扫/剧集/单集/封面/播放（Range）/字幕/进度（≥95% 自动看完），
   见 `doc/api.md`「影视库」。进度按用户隔离；播放走原文件直连（不转码）。
 - **字幕**：同名字幕文件（`<stem>.srt/.vtt/.ass/.ssa`，含 `<stem>.zh.srt`）自动列出；
   `.srt` 在服务端转成 **WebVTT** 供浏览器 `<track>`；`.ass/.ssa` 只列出（浏览器不支持）。
 - **前端（P0–P2）**：
-  * **首页**：继续观看/最近添加/最近播放/我的片单/电影/剧集 横向卡片行（可「查看全部」）；
-    「最近播放」会剔除已在「继续观看」出现的条目，两个栏目不重复；
-    影视页的继续/最近播放/最近添加请求带 `kind=video`，只含电影/剧集，音乐不在影视页出现
-    （接口留空 `kind` 时仍返回全部类型，供音乐「继续收听」等场景复用）；
+  * **首页**：最近添加/最近播放/我的片单/电影/剧集 横向卡片行（可「查看全部」）；
+    影视页只保留「最近播放」一个播放记录栏目（不再单独显示「继续观看」）；
+    影视请求只查 `video_items`，音乐在独立的 `audio_items` 表，不会混入影视页；
   * **详情**：电影=背景图+海报+简介/评分/类型+播放/片单/刷新元数据；剧集=剧级简介 +
     季选择器 + 集列表（缩略图/进度/时长）；
   * **卡片**：评分徽标、已看/进度、悬停简介与快捷播放、「⋯」菜单（播放/详情/片单/标记已看/刷新）；
@@ -1116,7 +1119,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 **最近播放与剧集联播**
 
 - **最近播放**：`GET /api/videos/played` 按 `video_progress.updated_at` 倒序返回，
-  **包含已看完**的条目（区别于「继续观看」只列未看完的）；前端视图下拉新增「最近播放」。
+  **包含已看完**的条目；前端影视页只保留这一个播放记录栏目。
 - **剧集联播**：`GET /api/videos/item?id=` 额外返回 `nextEpisodeId/nextEpisodeLabel` —
   同剧内按「季、集、路径」排序的下一条（同季优先，跨季自动衔接，**不会跨剧**；最后一集不返回）。
   播放器播完后：若「连播」勾选（默认开）→ 显示 3 秒倒计时并自动播下一集（点视频可取消）；
@@ -1162,9 +1165,11 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - 前端：相册页「图库」下拉（全部 / 我的相册 / 已授权库）；管理员在相册设置弹窗中支持
   登记目录、查看条目数、逐个授权、删除索引（并明确提示磁盘文件不受影响）。
 
-**音乐库（复用影视库）**：`[Audio] roots=` 扫描音频（mp3/flac/m4a/aac/ogg/opus/wav/ape/wma）；
+**音乐库（独立存储）**：`[Audio] roots=` 扫描音频（mp3/flac/m4a/aac/ogg/opus/wav/ape/wma）；
 「音乐」页的「库路径」可管理多个音乐目录，保存后立即重新扫描。
-入库为 `kind='audio'`，与电影/剧集共享同一张表、同一套播放/进度/继续收听逻辑。
+音乐写入独立的 `audio_items` / `audio_progress` 表（schema module = `audio`），
+与影视的 `video_items` / `video_progress` 完全解耦：扫描、列表、进度、继续收听各自独立。
+旧版本存放在 `video_items(kind='audio')` 的曲目与进度会在首次启动时一次性迁移到音频表。
 
 - 命名解析（`ParseAudioPath`）：`Artist/Album/NN - Title.ext`；也支持 `Artist - Title.ext`；
   前导曲目号去掉并写入 `track_no`。
@@ -1173,7 +1178,8 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - API：`GET /api/videos?kind=audio`（含 `album=`/`artist=` 过滤）、
   `GET /api/videos/albums?by=album|artist`（曲目数 + 封面；未打标签的曲目归入
   「未分类 / 未知歌手」，避免平铺目录或无标签文件在分组视图里完全看不到）。
-- 前端：「音乐」页 = 专辑/歌手/路径网格 → 曲目列表 → 复用播放器（含进度、继续收听）；
+- 前端：「音乐」页 = 专辑/歌手/路径网格 → 曲目列表 → 复用播放器（请求带 `kind=audio`，
+  读写的都是音乐表）；
   默认分组为「按路径」：先按根目录统计，点节点直接列出该路径全部曲目；
   「按专辑/歌手」未打标签的曲目归入「未分类 / 未知歌手」。
   分组封面取分组内第一张**真正带海报**的曲目（`FirstCoverId`），避免 404 破图。
@@ -1537,14 +1543,17 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - **web**：应答写完后 0.4 秒重启 HTTP 监听（重读 `[Web] host/port`），并用
   `Listening()` 校验（最多 10 次 × 300ms 重建）以覆盖「同端口快速重建」；
   WebSocket 客户端会断开，页面需重连。
-- **all**：两者都执行。前端「系统」页提供「重启共享服务」「重启 Web 监听」按钮，
-  并同时显示配置端口与当前生效端口。
+- **all**：两者都执行。
+- **app**：等待 0.5 秒后优雅退出进程，由 systemd（`Restart=always`）拉起；
+  远程桌面/BT/数据库/SMTP 等只能在进程启动时绑定的端口靠它生效。
+- 前端「设置 → 网络端口」与「系统」页提供「重启共享服务」「重启 Web 监听」
+  「重启 linas-web」按钮，并同时显示配置端口与当前生效端口。
 
 ### 运行时设置（在线修改 + 热应用）
 
-`GET /api/settings`（仅管理员）返回**可在线修改**项与当前值，以及需重启才能生效的项
-（共享服务端口、Web 端口）。`POST /api/settings` 校验后**写回 linas.conf**（保留其余
-段落与注释，原子替换）并**立即热应用**：
+`GET /api/settings`（仅管理员）返回**可在线修改**项与当前值，以及需重启才能生效的项；
+`ports` 对象集中给出所有可配置端口（Web、共享、远程桌面、BT、数据库、SMTP）。
+`POST /api/settings` 校验后**写回 linas.conf**（保留其余段落与注释，原子替换）并**立即热应用**：
 
 | 字段 | 生效方式 |
 |---|---|
@@ -1553,9 +1562,11 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 | `web.sessionTtl` | 立即用于新签发的令牌 |
 | `metadata.provider` / `tmdbAccessToken` / `tmdbApiKey` / `tmdbLanguage` / `autoScrape` | 影视设置页的「⚙ 设置」弹窗；令牌与 Key 二选一，令牌优先 |
 | `auth.auditRetentionDays` | 立即生效（保留期调整后立即清理一次） |
+| 端口字段（`webPort`/`tlsRedirectPort`、`ftpPort`/`smbPort`/`sftpPort`/`webdavPort`/`wsdPort`/`nbnsPort`/`discoverMetaPort`、`rdeskPort`/`rdeskRelayPort`/`rdeskApiPort`、`btPort`/`btPortMax`、`dbPort`、`smtpPort`） | 只写配置；设置页保存后按组重启（Web / 共享服务 / linas-web）使其生效。端口校验 0-65535（必要项 1-65535），信令≠中继、BT 上限≥起始 |
 
 校验：`scanDir` 必须存在且为目录；周期 0-86400 秒；缩略图 0-4096 px；
-会话 60 秒-30 天；未提供任何可改字段返回 400。每次修改写入审计
+会话 60 秒-30 天；端口 0-65535（必要项 1-65535）；
+未提供任何可改字段返回 400。每次修改写入审计
 （`settings.update`，含被改字段）并记录日志。前端各功能页的「⚙ 设置」按钮
 （仅管理员可见）分别打开磁盘/存储/共享/影视/相册/备份/用户/系统设置弹窗；
 保存即热应用，并显示需重启项。
@@ -1624,7 +1635,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 | auth | `users`（含 `ntHash`/`totpSecret`/`totpEnabled`/`recoveryCodes`）、`sessions`、`api_tokens`、`audit_log` |
 | storage | `pools`、`volumes`（含 `enforce`）、`volume_samples` |
 | backup | `backup_tasks`、`backup_history` |
-| video | `video_items`、`video_progress` |
+| video | `video_items`、`video_progress`（影视）；`audio_items`、`audio_progress`（音乐，独立表） |
 | webapi | `share_links` |
 | core | `schema_version` |
 
