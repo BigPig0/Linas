@@ -7694,6 +7694,8 @@ async function renderPortsSection(box, ctx) {
     };
     ctx.portsCollector = collect;
     ctx.collectors.push(collect);
+    // 保存并重启共享服务后刷新「当前生效」显示（基线更新后由 saveSettingsPage 调用）
+    ctx.refreshPorts = () => { renderPortsSection(box, ctx); };
   }
 
   const restart = async (target, label) => {
@@ -7895,6 +7897,7 @@ async function saveSettingsPage(ctx) {
     // 刷新基线，使「再次保存」能正确判断无改动
     try { ctx.settings = await (await api('/api/settings')).json(); } catch (e) { /* 忽略 */ }
     (ctx.afterSave || []).forEach(fn => { try { fn(); } catch (e) { /* 忽略 */ } });
+    if(ctx.refreshPorts) { try { ctx.refreshPorts(); } catch (e) { /* 忽略 */ } }
     setState('已保存：' + (applied.join('、') || '无变化'), 'ok');
     notify('设置已保存' + (applied.length ? '：' + applied.join('、') : ''));
   } catch (e) {
