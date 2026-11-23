@@ -63,6 +63,11 @@ void CPrivClient::Stop() {
     StopRetry();
     StopTimeout();
     if(m_sock) {
+        // 先摘掉回调，避免关闭事件在模块销毁后才执行时访问 this
+        m_sock->OnConnect = nullptr;
+        m_sock->OnRecv = nullptr;
+        m_sock->OnClose = nullptr;
+        m_sock->OnError = nullptr;
         m_sock->Close();
         m_sock.reset();
     }
