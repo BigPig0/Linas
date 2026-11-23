@@ -60,14 +60,16 @@ $ROOT/Linas/packaging/install.sh --prefix /opt/linas --src /tmp/linas-stage --wi
 ## 三、首次启动
 
 ```bash
-# systemd
-sudo systemctl enable --now linas-web linas-share
-systemctl status linas-web
+# systemd（linas-privd 是 root 特权助手，必须先于 web/share 启动）
+sudo systemctl enable --now linas-privd linas-web linas-share
+systemctl status linas-privd linas-web
 
 # 或手工前台运行（便于看日志）
 cd /opt/linas
 ./bin/linas-web   --config conf/linas.conf --log-config conf/uvlogplus.properties
 ./bin/linas-share --config conf/linas.conf --log-config conf/uvlogplus.properties
+# 特权助手（可选；不启动时存储挂载/SMART/休眠接口返回「权限服务离线」）
+sudo ./bin/linas-privd --socket /run/linas/priv.sock --socket-group linas --allow-uid $(id -u linas)
 ```
 
 - 浏览器打开 `http://<主机>:8080/`。
@@ -113,7 +115,7 @@ sudo systemctl start linas-web
 
 ```bash
 sudo systemctl disable --now linas-web linas-share
-sudo rm -f /etc/systemd/system/linas-{web,share}.service
+sudo rm -f /etc/systemd/system/linas-{web,share,privd}.service
 sudo systemctl daemon-reload
 # 先备份 data/ 与 conf/，再删除前缀
 sudo rm -rf /opt/linas

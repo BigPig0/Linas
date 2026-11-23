@@ -293,6 +293,8 @@ bool CPrivServer::Start(const Options& options, std::string& error) {
 void CPrivServer::Stop() {
     m_stopped = true;
     if(m_server) {
+        m_server->OnConnection = nullptr;
+        m_server->OnListen = nullptr;
         m_server->Close();
         m_server.reset();
     }
@@ -319,8 +321,13 @@ void CPrivServer::HandleConnection(std::shared_ptr<uvNetPlus::CUnixSocket> clien
     auto buffer = std::make_shared<std::string>();
     m_buffers[client.get()] = buffer;
 
-    client->OnRecv = [this, client, buffer](uvNetPlus::CUnixSocket&,
-                                            std::string_view data) {
+    // 用 weak_ptr 捕获连接：回调保存在连接自身里，强引用会形成环导致连接永不释放
+    std::weak_ptr<uvNetPlus::CUnixSocket> weakClient = client;
+    client->OnRecv = [this, weakClient, buffer](uvNetPlus::CUnixSocket&,
+                                                std::string_view data) {
+        auto alive = weakClient.lock();
+        if(!alive)
+            return;
         buffer->append(data.data(), data.size());
         size_t pos = 0;
         while(true) {
@@ -330,14 +337,14 @@ void CPrivServer::HandleConnection(std::shared_ptr<uvNetPlus::CUnixSocket> clien
             std::string line = buffer->substr(pos, nl - pos);
             pos = nl + 1;
             if(!line.empty())
-                Enqueue(client, line);
+                Enqueue(alive, line);
         }
         if(pos > 0)
             buffer->erase(0, pos);
         if(buffer->size() > kMaxLine) {
             LINAS_WARN("linas-privd 请求超长（%zu 字节），断开连接", buffer->size());
             buffer->clear();
-            client->Close();
+            alive->Close();
         }
     };
     client->OnClose = [this, key = client.get()](uvNetPlus::CUnixSocket&) {

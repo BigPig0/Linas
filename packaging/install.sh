@@ -109,21 +109,26 @@ if [ "$WITH_SYSTEMD" = "1" ]; then
         exit 1
     fi
     UNIT_DIR=/etc/systemd/system
-    for unit in linas-web.service linas-share.service linas-rdesk.service; do
+    for unit in linas-web.service linas-share.service linas-privd.service; do
         src_unit="$SRC/share/linas/systemd/$unit"
         [ -f "$src_unit" ] || src_unit="$SCRIPT_DIR/systemd/$unit"
         [ -f "$src_unit" ] || src_unit="$ROOT/packaging/systemd/$unit"
         sed "s#/opt/linas#$PREFIX#g" "$src_unit" > "$UNIT_DIR/$unit"
+        # 特权助手只接受服务账号：把模板里的占位 uid 换成 linas 用户真实 uid
+        if [ "$unit" = "linas-privd.service" ]; then
+            LINAS_UID="$(id -u linas 2>/dev/null || echo 1000)"
+            sed -i "s#--allow-uid 1000#--allow-uid $LINAS_UID#" "$UNIT_DIR/$unit"
+        fi
         echo "  安装 unit: $UNIT_DIR/$unit"
     done
     systemctl daemon-reload
-    echo "  已 daemon-reload；启动：systemctl enable --now linas-web linas-share linas-rdesk"
+    echo "  已 daemon-reload；启动：systemctl enable --now linas-privd linas-web linas-share"
 fi
 
 echo
 echo "完成。启动："
 echo "  $PREFIX/bin/linas-web   --config $PREFIX/conf/linas.conf --log-config $PREFIX/conf/uvlogplus.properties"
 echo "  $PREFIX/bin/linas-share --config $PREFIX/conf/linas.conf --log-config $PREFIX/conf/uvlogplus.properties"
-echo "  $PREFIX/bin/linas-rdesk --config $PREFIX/conf/linas.conf --log-config $PREFIX/conf/uvlogplus.properties"
+echo "  $PREFIX/bin/linas-privd --socket /run/linas/priv.sock --socket-group linas --allow-uid $(id -u linas 2>/dev/null || echo 1000)   # 需 root"
 echo "首次启动若 conf 中 adminPassword 为空，浏览器打开 http://<host>:8080/ 会引导设置管理员口令。"
 echo "SFTP 主机密钥（conf/ssh_host_rsa_key）在首次启动时自动生成（需要 ssh-keygen）。"
