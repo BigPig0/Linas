@@ -1712,7 +1712,9 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   `mount / umount / mkfs / mdadm / smart / sleep(hdparm -y) / led`。
   媒体扫描、转码、备份、路径解析、FTP/SMB 协议处理等**绝不放进 root 进程**。
 - 低端口（445/21/137）用 systemd `AmbientCapabilities=CAP_NET_BIND_SERVICE`
-  或 socket activation，不需要 root。
+  或 socket activation，不需要 root。注意：`systemd --user` **不能**授予该能力，
+  因此 `linas-share` 需要系统级 unit（仍以普通账号运行）；若本机 Samba 占用
+  445/139/137，需先停用 `smbd/nmbd`。
 
 **配置只有一个写入者**：配置文件属主为服务账号，**只有 `linas-web` 写**
 （`CConfigWriter::SetValues`）。`linas-share` 只读 + 轮询/通知热重载；

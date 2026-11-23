@@ -7599,7 +7599,9 @@ async function renderPortsSection(box, ctx) {
       { key: 'webPort', label: 'Web 服务端口', def: 8080, group: 'web', live: 'web' },
       { key: 'tlsRedirectPort', label: 'HTTPS 跳转端口', def: 0, zero: true, group: 'web', live: 'web' },
     ]},
-    { title: '文件共享', hint: '修改后需重启共享服务', items: [
+    { title: '文件共享', hint: '修改后需重启共享服务',
+      note: '445/21/137 等 <1024 端口需要系统级 unit 授予 CAP_NET_BIND_SERVICE' +
+            '（systemd --user 无法绑定）；若本机 Samba 占用 445，需先停用 smbd/nmbd。', items: [
       { key: 'ftpPort', label: 'FTP 端口', def: 2121, group: 'share', live: 'ftp' },
       { key: 'webdavPort', label: 'WebDAV 独立端口', def: 0, zero: true, group: 'share', live: 'webdav' },
       { key: 'sftpPort', label: 'SFTP 端口', def: 2022, zero: true, group: 'share', live: 'sftp' },

@@ -93,8 +93,34 @@ sudo ./bin/linas-privd --socket /run/linas/priv.sock --socket-group linas --allo
 | SFTP | 2022 | `[Share] sftpPort` |
 | SMB | 1445 | `[Share] smbPort` |
 
-端口置 `0` 表示不启动该服务。SMB 445 / SFTP 22 属于特权端口：systemd 单元已声明
-`AmbientCapabilities=CAP_NET_BIND_SERVICE`，非 root 运行也能绑定。
+端口置 `0` 表示不启动该服务。
+
+### 低端口与 systemd（445 / 21 / 137 / 22）
+
+绑定 <1024 端口需要 `CAP_NET_BIND_SERVICE`，**`systemd --user` 无法授予该能力**。
+要把 SMB 放在 445、FTP 放在 21、NBNS 放在 137，请用**系统级 unit** 运行
+`linas-share`（`User=linas`（或你的服务账号），仍然不是 root）：
+
+```ini
+[Service]
+User=linas
+Group=linas
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+```
+
+`packaging/systemd/linas-share.service` 已包含这两行，安装时把前缀/用户替换为实际值即可。
+
+注意冲突：**发行版自带的 Samba（smbd/nmbd）会占用 445/139/137**。如果用
+`linas-share` 提供 SMB，请先停用它们：
+
+```bash
+sudo systemctl disable --now smbd nmbd
+```
+
+否则 `linas-share` 的 SMB 监听会失败（其它协议不受影响），而 445 实际仍由 Samba 提供。
+`linas-web` 只监听高位端口，继续用用户级 unit 即可。
 
 ## 五、升级
 
