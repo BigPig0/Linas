@@ -245,7 +245,8 @@ bool CShareManager::Init(CApplication& app) {
 
 namespace {
 /** 写「生效端口」状态文件（定义见下；Start/重启后调用） */
-void WriteShareState(const std::string& path, const std::map<std::string, int>& ports);
+void WriteShareState(const std::string& path, const std::map<std::string, int>& ports,
+                     bool dropSmb = false);
 std::string StateFileFor(const std::string& configFile, bool smbOnly);
 } // namespace
 
@@ -258,7 +259,8 @@ void CShareManager::Start() {
         LINAS_INFO("SMB-only 模式（linas-smb）：只监听 SMB，不启动 FTP/WebDAV/SFTP/发现");
         StartSmb();
         StartConfigWatch(5);
-        WriteShareState(StateFileFor(m_configFile, m_smbOnly), LivePorts());
+        WriteShareState(StateFileFor(m_configFile, m_smbOnly), LivePorts(),
+                        !m_smbOnly && !m_smbInShare);
         return;
     }
     StartFtp();
@@ -268,7 +270,8 @@ void CShareManager::Start() {
     StartDiscover();
     StartControl();               // 控制套接字：web 主动通知重载/重启
     StartConfigWatch(5);          // 配置文件变更轮询（手工编辑后热重载共享定义）
-    WriteShareState(StateFileFor(m_configFile, m_smbOnly), LivePorts());
+    WriteShareState(StateFileFor(m_configFile, m_smbOnly), LivePorts(),
+                        !m_smbOnly && !m_smbInShare);
 }
 
 void CShareManager::ApplyForceUser() {
@@ -595,7 +598,8 @@ std::string StateFileFor(const std::string& configFile, bool smbOnly) {
 namespace {
 
 /** 写「生效端口」状态文件（其它进程读取用；原子替换） */
-void WriteShareState(const std::string& path, const std::map<std::string, int>& ports) {
+void WriteShareState(const std::string& path, const std::map<std::string, int>& ports,
+                     bool dropSmb) {
     if(path.empty())
         return;
     const std::string tmp = path + ".tmp";
@@ -609,7 +613,10 @@ void WriteShareState(const std::string& path, const std::map<std::string, int>& 
             const size_t eq = line.find('=');
             if(eq == std::string::npos || line.compare(0, eq, "seen") == 0)
                 continue;
-            merged[line.substr(0, eq)] = std::atoi(line.c_str() + eq + 1);
+            const std::string key = line.substr(0, eq);
+            if(dropSmb && key == "smb")
+                continue;   // linas-share 不再监听 SMB：清掉旧状态，避免显示错的生效端口
+            merged[key] = std::atoi(line.c_str() + eq + 1);
         }
     }
     for(const auto& kv : ports)
@@ -649,7 +656,8 @@ bool CShareManager::RestartServices(std::string& error) {
         m_lastStat = statEc ? std::string()
                             : (std::to_string(static_cast<long long>(t.time_since_epoch().count()))
                                + ":" + std::to_string(fs::file_size(m_configFile, statEc)));
-        WriteShareState(StateFileFor(m_configFile, m_smbOnly), LivePorts());
+        WriteShareState(StateFileFor(m_configFile, m_smbOnly), LivePorts(),
+                        !m_smbOnly && !m_smbInShare);
         LINAS_INFO("SMB 服务已重启：端口=%d IPC$=%s 访客=%s", m_smbPort,
                    m_smbIpc ? "开" : "关", m_guestEnabled ? "开" : "关");
         return true;
@@ -705,7 +713,8 @@ bool CShareManager::RestartServices(std::string& error) {
     LINAS_INFO("共享服务已重启：FTP=%d WebDAV=%d SFTP=%d SMB=%d 局域网发现=%s",
                m_ftpPort, m_davPort, m_sftpPort, m_smbPort,
                (m_discover && m_discoverer) ? "开" : "关");
-    WriteShareState(StateFileFor(m_configFile, m_smbOnly), LivePorts());
+    WriteShareState(StateFileFor(m_configFile, m_smbOnly), LivePorts(),
+                        !m_smbOnly && !m_smbInShare);
     return true;
 }
 
@@ -2170,6 +2179,11 @@ void CShareManager::StartSmb() {
     };
     // 匿名/guest 会话：Samba 的 map to guest / public=yes 等价物（受 [Smb] guest 控制）
     server->OnAnonymous = [this]() { return m_guestEnabled || !m_requireAuth; };
+    // Samba map to guest = bad user：用户名不存在才降级 guest，口令错误仍拒绝
+    server->OnUserKnown = [this](const std::string& user) {
+        User u;
+        return LookupUser(user, u);
+    };
 
     // 每用户传输限速：延迟 READ/WRITE 应答（客户端凭据耗尽后停流）
     server->OnRateLimit = [this](const std::string& user)
