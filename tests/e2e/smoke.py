@@ -3735,12 +3735,25 @@ def main():
         ports = settings.get("ports") or {}
         check(ports.get("webPort") == web_port, "设置返回 Web 服务端口")
         check(all(k in ports for k in ("ftpPort", "smbPort", "rdeskPort",
-                                       "rdeskRelayPort", "btPort", "dbPort",
-                                       "smtpPort")),
+                                       "rdeskRelayPort", "rdeskApiPort", "btPort",
+                                       "dbPort", "smtpPort", "wsdPort", "nbnsPort",
+                                       "discoverMetaPort")),
               "设置集中返回共享/远程桌面/其它端口")
+        check("discover" in ports, "设置返回局域网发现开关")
         code, _, _ = http("POST", base + "/api/settings", token=token,
                           data={"webPort": 70000})
         check(code == 400, "非法 Web 端口被拒（HTTP %s）" % code)
+        # 远程桌面固定再占用 信令-1 / 信令+2 / 中继+2，这些派生端口不能与其它监听重叠
+        code, _, _ = http("POST", base + "/api/settings", token=token,
+                          data={"rdeskPort": 1})
+        check(code == 400, "信令端口过小被拒（派生 NAT 端口非法）")
+        code, _, _ = http("POST", base + "/api/settings", token=token,
+                          data={"rdeskApiPort": int(ports.get("rdeskPort", 21116)) + 2})
+        check(code == 400, "远程桌面端口与派生 WS 端口重叠被拒")
+        r = json.loads(http("POST", base + "/api/settings", token=token,
+                            data={"discover": 1})[1])
+        check(any("share" in a for a in (r.get("applied") or [])),
+              "开启局域网发现写入共享配置")
 
         albums = json.loads(http("GET", base + "/api/videos/albums?by=album", token=token)[1])
         album = next((a for a in albums if a["name"] == "Test Album"), None)

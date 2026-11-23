@@ -1177,6 +1177,7 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
         cJSON_AddNumberToObject(ports, "smbPort", CConfig::GetInt("Share", "smbPort", 445));
         cJSON_AddNumberToObject(ports, "wsdPort", CConfig::GetInt("Share", "wsdPort", 3702));
         cJSON_AddNumberToObject(ports, "nbnsPort", CConfig::GetInt("Share", "nbnsPort", 137));
+        cJSON_AddBoolToObject(ports, "discover", CConfig::GetBool("Share", "discover", false));
         cJSON_AddNumberToObject(ports, "discoverMetaPort",
                                 CConfig::GetInt("Share", "discoverMetaPort", 5357));
         cJSON_AddNumberToObject(ports, "rdeskPort", CConfig::GetInt("RDesk", "port", 21116));
@@ -1332,7 +1333,7 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
     CConfigWriter::SectionValues shareValues{"Share", {}};
     if(hasField("ftpPort") || hasField("smbPort") || hasField("sftpPort")
        || hasField("webdavPort") || hasField("wsdPort") || hasField("nbnsPort")
-       || hasField("discoverMetaPort")) {
+       || hasField("discoverMetaPort") || hasField("discover")) {
         CConfig::Reload();
         auto portField = [&](const char* key, int fallback, bool allowZero) -> bool {
             if(!hasField(key))
@@ -1361,6 +1362,9 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
             return;
         if(!portField("discoverMetaPort", 5357, true))
             return;
+        if(hasField("discover"))
+            shareValues.second.push_back(
+                {"discover", jsonNumber("discover", 0) != 0 ? "true" : "false"});
         if(!shareValues.second.empty()) {
             changed.push_back("share（需重启共享服务）");
             values.push_back(shareValues);
@@ -1401,14 +1405,40 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
             : CConfig::GetInt("RDesk", "relayPort", 21117);
         const int apiPort = hasField("rdeskApiPort")
             ? jsonNumber("rdeskApiPort", 21114) : CConfig::GetInt("RDesk", "apiPort", 21114);
-        if(port < 1 || port > 65535 || relayPort < 1 || relayPort > 65535
-           || apiPort < 0 || apiPort > 65535) {
-            SendError(response, 400, "远程桌面端口需为 1-65535（API 端口可为 0 表示禁用）");
+        // RustDesk 服务端固定占用 6 个监听端口：
+        //   API = apiPort；UDP/TCP 信令 = port；NAT 测试/在线查询 = port-1；
+        //   中继 = relayPort；WS 信令 = port+2；WS 中继 = relayPort+2。
+        if(port < 2 || port > 65533) {
+            SendError(response, 400, "信令端口需为 2-65533（自动占用 信令-1 与 信令+2）");
             return;
         }
-        if(port == relayPort) {
-            SendError(response, 400, "远程桌面信令端口与中继端口不能相同");
+        if(relayPort < 1 || relayPort > 65533) {
+            SendError(response, 400, "中继端口需为 1-65533（自动占用 中继+2）");
             return;
+        }
+        if(apiPort < 0 || apiPort > 65535) {
+            SendError(response, 400, "API 端口需为 0-65535（0 = 禁用）");
+            return;
+        }
+        // 派生端口不能与其它监听端口重叠，否则启动时会因端口占用而失败
+        const std::vector<std::pair<std::string, int>> listeners = {
+            {"API", apiPort}, {"信令", port}, {"NAT 测试/在线查询", port - 1},
+            {"中继", relayPort}, {"WS 信令", port + 2}, {"WS 中继", relayPort + 2},
+        };
+        for(size_t i = 0; i < listeners.size(); ++i) {
+            if(listeners[i].second == 0)
+                continue;
+            for(size_t j = i + 1; j < listeners.size(); ++j) {
+                if(listeners[j].second == 0)
+                    continue;
+                if(listeners[i].second == listeners[j].second) {
+                    SendError(response, 400,
+                              (listeners[i].first + " 与 " + listeners[j].first +
+                               " 端口相同（" + std::to_string(listeners[i].second) +
+                               "），请错开").c_str());
+                    return;
+                }
+            }
         }
         CConfigWriter::SectionValues rdeskValues{"RDesk", {}};
         if(hasField("rdeskPort"))

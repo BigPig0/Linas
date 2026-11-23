@@ -176,6 +176,8 @@ private:
     void StartSmb();
     /** 局域网发现：WSD（WS-Discovery）+ NBNS 应答器 */
     void StartDiscover();
+    /** 停止局域网发现应答器（重启共享服务/关闭 discover 时调用） */
+    void StopDiscover();
     /** 写回配置前的一致性校验（名称/路径唯一性、路径合法性） */
     bool ValidateShare(const ShareDef& share, bool isNew, std::string& error) const;
     /** 重建 SFTP 挂载表（Reload 时调用） */
