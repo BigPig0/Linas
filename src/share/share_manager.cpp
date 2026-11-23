@@ -185,15 +185,16 @@ void CShareManager::LoadServiceConfig() {
     // 发现信息缺省复用 SMB 的名称/注释/工作组
     if(m_discoverName.empty())
         m_discoverName = m_smbName;
+    // 注释（FriendlyName）只复用 SMB 备注；不要拿工作组名当设备名
     if(m_discoverComment.empty())
-        m_discoverComment = m_smbComment.empty() ? m_smbDomain : m_smbComment;
+        m_discoverComment = m_smbComment;
     if(m_discoverWorkgroup.empty())
         m_discoverWorkgroup = m_smbDomain;
 #endif
     if(m_discoverWorkgroup.empty())
         m_discoverWorkgroup = "WORKGROUP";
-    if(m_discoverComment.empty())
-        m_discoverComment = m_discoverWorkgroup;
+    // FriendlyName 留空时由 uvnetplus 用主机名；不要回落到工作组名
+
     m_tls = CConfig::GetBool("Share", "tls", false);
     m_tlsCert = CConfig::Get("Share", "tlsCert", "");
     m_tlsKey = CConfig::Get("Share", "tlsKey", "");
