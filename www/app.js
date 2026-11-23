@@ -6321,8 +6321,9 @@ async function openMountAcl(mount) {
 
 /** 存储挂载管理（管理员设置弹窗） */
 /**
- * 聚合（外站汇集）设置（内嵌在设置页；「＋ 添加外站」按钮经弹窗包装调用）。
- * 仅外站驱动；本地文件夹（driver=local）不在本节显示。
+ * 聚合（外站汇集）管理：**每个用户自己的**外站挂载，不属于站点配置。
+ * 只能从「聚合」页的「＋ 添加外站 / 管理外站」按钮打开（弹窗），
+ * 设置页不出现本节。仅外站驱动；本地文件夹（driver=local）不在此显示。
  */
 async function renderMountsSection(box) {
   let mounts = [];
@@ -6330,7 +6331,7 @@ async function renderMountsSection(box) {
   catch (e) { box.innerHTML = '<p class="error">读取挂载失败：' + esc(String(e)) + '</p>'; return; }
   let editing = null;      // null = 新增
   box.innerHTML =
-    '<h3>聚合设置（外站汇集）</h3>' +
+    '<h3>我的外站（聚合）</h3>' +
     '<p class="muted">OpenList 式汇集：把 WebDAV、FTP/SFTP/SMB、阿里云盘、' +
     'OneDrive、Google Drive、百度网盘、115、夸克、123 等挂进来，' +
     '像本地文件一样浏览/下载/上传。自己添加的外站只有本人（与管理员）可见；' +
@@ -6542,7 +6543,7 @@ async function renderMountsSection(box) {
   renderList();
 }
 
-/** 聚合页「＋ 添加外站」仍以弹窗打开（内容与设置页一致） */
+/** 聚合页「＋ 添加外站 / 管理外站」弹窗（每个用户管理自己的外站） */
 async function openMountSettingsDialog() {
   const dlg = document.createElement('div');
   dlg.id = 'mountSettingsDialog';
@@ -7785,7 +7786,7 @@ async function renderSettings(panel) {
     '<div class="settings-page">' +
       sec('setNotify') + sec('setDisks') + sec('setStorage') +
       sec('setUsers') + sec('setBackup') + sec('setFiles') + sec('setMedia') +
-      sec('setVideo') + sec('setAudio') + sec('setMounts') +
+      sec('setVideo') + sec('setAudio') +
       sec('setPorts') + sec('setRdesk') +
     '</div>' +
     '<div class="set-savebar">' +
@@ -7804,7 +7805,6 @@ async function renderSettings(panel) {
     renderMediaSettingsSection(box('setMedia'), ctx),
     renderRootsSection(box('setVideo'), 'video', ctx),
     renderRootsSection(box('setAudio'), 'audio', ctx),
-    renderMountsSection(box('setMounts')),
     renderRdeskSection(box('setRdesk'), ctx),
     renderPortsSection(box('setPorts'), ctx),
   ]);
