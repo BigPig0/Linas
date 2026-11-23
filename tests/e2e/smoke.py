@@ -6035,6 +6035,20 @@ def main():
         check(http("GET", base + "/api/media/file?path=/etc/passwd", token=token)[0] == 403,
               "媒体越权路径 -> 403")
 
+        # ---- 共享控制套接字：web 主动通知 linas-share 重启（不再用 .restart 文件）----
+        check(os.path.exists(conf_path + ".share.sock"),
+              "linas-share 控制套接字已创建")
+        check(not os.path.exists(conf_path + ".restart"),
+              "不再使用 .restart 标记文件")
+        code, body, _ = http("POST", base + "/api/settings/restart", token=token,
+                             data={"target": "share"})
+        restarted = json.loads(body)
+        check(code == 200 and restarted.get("ok") is True,
+              "经控制套接字重启共享服务（HTTP %s）" % code)
+        check((restarted.get("ports") or {}).get("ftp") == ftp_port,
+              "重启应答返回生效 FTP 端口")
+        check(wait_port(ftp_port), "重启后 FTP 仍在监听")
+
         return 0 if not FAILED else 1
     finally:
         if proxy is not None:

@@ -117,7 +117,9 @@ if [ "$WITH_SYSTEMD" = "1" ]; then
         # 特权助手只接受服务账号：把模板里的占位 uid 换成 linas 用户真实 uid
         if [ "$unit" = "linas-privd.service" ]; then
             LINAS_UID="$(id -u linas 2>/dev/null || echo 1000)"
+            LINAS_GROUP="$(id -gn linas 2>/dev/null || echo linas)"
             sed -i "s#--allow-uid 1000#--allow-uid $LINAS_UID#" "$UNIT_DIR/$unit"
+            sed -i "s#--socket-group linas#--socket-group $LINAS_GROUP#" "$UNIT_DIR/$unit"
         fi
         echo "  安装 unit: $UNIT_DIR/$unit"
     done

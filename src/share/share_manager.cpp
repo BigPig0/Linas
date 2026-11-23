@@ -14,6 +14,7 @@
 
 #include "application.h"
 #include "base64.h"
+#include "cJSON.h"
 #include "config.h"
 #include "share_config.h"
 #include "log.h"
@@ -233,12 +234,248 @@ void CShareManager::Start() {
     StartSftp();
     StartSmb();
     StartDiscover();
-    StartConfigWatch(5);          // 配置文件变更轮询（在线编辑后热重载）
+    StartControl();               // 控制套接字：web 主动通知重载/重启
+    StartConfigWatch(5);          // 配置文件变更轮询（手工编辑后热重载共享定义）
     WriteShareState(m_configFile, LivePorts());
 }
 
-std::string CShareManager::RestartMarkerPath(const std::string& configFile) {
-    return configFile + ".restart";
+std::string CShareManager::ControlSocketPath(const std::string& configFile) {
+    return configFile + ".share.sock";
+}
+
+bool CShareManager::ControlListening() const {
+    return m_control != nullptr && m_control->Listening();
+}
+
+void CShareManager::StartControl() {
+    if(m_configFile.empty() || m_embedded || m_control)
+        return;
+    const std::string path = ControlSocketPath(m_configFile);
+    m_control = m_app->Net()->CreateUnixServer();
+    if(m_control == nullptr) {
+        LINAS_WARN("共享控制套接字创建失败（web 将无法主动通知重启）");
+        return;
+    }
+    m_control->OnListen = [path](uvNetPlus::CUnixServer&, std::string_view error) {
+        if(error.empty())
+            LINAS_INFO("共享控制套接字已监听: %s", path.c_str());
+        else
+            LINAS_WARN("共享控制套接字监听失败 %s: %s", path.c_str(),
+                       std::string(error).c_str());
+    };
+    m_control->OnConnection = [this](uvNetPlus::CUnixServer&,
+                                     std::shared_ptr<uvNetPlus::CUnixSocket> client) {
+        auto buffer = std::make_shared<std::string>();
+        std::weak_ptr<uvNetPlus::CUnixSocket> weakClient = client;
+        client->OnRecv = [this, weakClient, buffer](uvNetPlus::CUnixSocket&,
+                                                    std::string_view data) {
+            auto alive = weakClient.lock();
+            if(!alive)
+                return;
+            buffer->append(data.data(), data.size());
+            size_t pos = 0;
+            while(true) {
+                const size_t nl = buffer->find('\n', pos);
+                if(nl == std::string::npos)
+                    break;
+                std::string line = buffer->substr(pos, nl - pos);
+                pos = nl + 1;
+                if(!line.empty())
+                    HandleControlLine(alive, line);
+            }
+            if(pos > 0)
+                buffer->erase(0, pos);
+            if(buffer->size() > 64 * 1024) {
+                buffer->clear();
+                alive->Close();
+            }
+        };
+    };
+    if(!m_control->Listen(path, 0600)) {
+        LINAS_WARN("共享控制套接字无法监听: %s", path.c_str());
+        m_control.reset();
+    }
+}
+
+void CShareManager::StopControl() {
+    if(!m_control)
+        return;
+    m_control->OnConnection = nullptr;
+    m_control->OnListen = nullptr;
+    m_control->Close();
+    m_control.reset();
+}
+
+void CShareManager::HandleControlLine(const std::shared_ptr<uvNetPlus::CUnixSocket>& client,
+                                      const std::string& line) {
+    cJSON* request = cJSON_Parse(line.c_str());
+    std::string id;
+    std::string op;
+    if(request != nullptr) {
+        cJSON* idJson = cJSON_GetObjectItemCaseSensitive(request, "id");
+        if(cJSON_IsString(idJson))
+            id = idJson->valuestring;
+        cJSON* opJson = cJSON_GetObjectItemCaseSensitive(request, "op");
+        if(cJSON_IsString(opJson))
+            op = opJson->valuestring;
+        cJSON_Delete(request);
+    }
+
+    cJSON* reply = cJSON_CreateObject();
+    cJSON_AddStringToObject(reply, "id", id.c_str());
+    cJSON* data = cJSON_CreateObject();
+    cJSON* ports = cJSON_CreateObject();
+
+    bool ok = true;
+    std::string detail;
+    if(op == "reload" || op == "restart") {
+        std::string error;
+        if(RestartServices(error)) {
+            detail = "共享服务已重启";
+        } else {
+            ok = false;
+            detail = "共享服务重启失败：" + error;
+        }
+    } else if(op == "status") {
+        detail = "running";
+    } else {
+        ok = false;
+        detail = "未知操作: " + op;
+    }
+
+    for(const auto& kv : LivePorts())
+        cJSON_AddNumberToObject(ports, kv.first.c_str(), kv.second);
+    cJSON_AddNumberToObject(data, "pid", static_cast<double>(::getpid()));
+    cJSON_AddStringToObject(data, "detail", detail.c_str());
+    cJSON_AddItemToObject(data, "ports", ports);
+    cJSON_AddBoolToObject(reply, "ok", ok);
+    cJSON_AddItemToObject(reply, "data", data);
+    if(!ok)
+        cJSON_AddStringToObject(reply, "error", detail.c_str());
+
+    char* text = cJSON_PrintUnformatted(reply);
+    std::string out = text != nullptr ? text : "{}";
+    if(text != nullptr)
+        cJSON_free(text);
+    cJSON_Delete(reply);
+    if(client)
+        client->Send(out + "\n");
+}
+
+bool CShareManager::NotifyPeerRestart(NotifyCallback cb) {
+    if(m_app == nullptr || m_configFile.empty()) {
+        if(cb)
+            cb(false, "未配置共享控制套接字", {});
+        return false;
+    }
+
+    const std::string path = ControlSocketPath(m_configFile);
+    auto sock = m_app->Net()->CreateUnixSocket();
+    if(sock == nullptr) {
+        if(cb)
+            cb(false, "无法创建控制连接", {});
+        return false;
+    }
+
+    struct NotifyState {
+        std::shared_ptr<uvNetPlus::CUnixSocket> sock;
+        std::string                             buffer;
+        uv_timer_t                              timer{};
+        bool                                    finished = false;
+        NotifyCallback                          cb;
+
+        void finish(bool ok, const std::string& detail,
+                    const std::map<std::string, int>& ports) {
+            if(finished)
+                return;
+            finished = true;
+            uv_timer_stop(&timer);
+            if(!uv_is_closing(reinterpret_cast<uv_handle_t*>(&timer))) {
+                // timer.data 持有 shared_ptr，close 回调里释放
+                uv_close(reinterpret_cast<uv_handle_t*>(&timer), [](uv_handle_t* handle) {
+                    delete static_cast<std::shared_ptr<NotifyState>*>(handle->data);
+                });
+            }
+            if(sock) {
+                sock->OnConnect = nullptr;
+                sock->OnRecv = nullptr;
+                sock->OnClose = nullptr;
+                sock->OnError = nullptr;
+                sock->Close();
+                sock.reset();
+            }
+            if(cb) {
+                auto callback = std::move(cb);
+                cb = nullptr;
+                callback(ok, detail, ports);
+            }
+        }
+    };
+
+    auto state = std::make_shared<NotifyState>();
+    state->sock = sock;
+    state->cb = std::move(cb);
+    state->timer.data = new std::shared_ptr<NotifyState>(state);
+    uv_timer_init(m_app->Loop(), &state->timer);
+    uv_timer_start(&state->timer, [](uv_timer_t* timer) {
+        auto* holder = static_cast<std::shared_ptr<NotifyState>*>(timer->data);
+        if(holder && *holder)
+            (*holder)->finish(false, "等待 linas-share 应答超时（控制套接字未响应）", {});
+    }, 3000, 0);
+
+    sock->OnConnect = [state](uvNetPlus::CUnixSocket&, std::string_view error) {
+        if(!error.empty()) {
+            state->finish(false, "无法连接 linas-share（" + std::string(error) + "）", {});
+            return;
+        }
+        state->sock->Send("{\"id\":\"1\",\"op\":\"reload\"}\n");
+    };
+    sock->OnRecv = [state](uvNetPlus::CUnixSocket&, std::string_view data) {
+        state->buffer.append(data.data(), data.size());
+        const size_t nl = state->buffer.find('\n');
+        if(nl == std::string::npos)
+            return;
+        const std::string line = state->buffer.substr(0, nl);
+        cJSON* root = cJSON_Parse(line.c_str());
+        if(root == nullptr) {
+            state->finish(false, "linas-share 应答不是合法 JSON", {});
+            return;
+        }
+        const bool ok = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "ok"));
+        std::string detail;
+        cJSON* dataJson = cJSON_GetObjectItemCaseSensitive(root, "data");
+        if(cJSON_IsObject(dataJson)) {
+            cJSON* detailJson = cJSON_GetObjectItemCaseSensitive(dataJson, "detail");
+            if(cJSON_IsString(detailJson))
+                detail = detailJson->valuestring;
+        }
+        std::map<std::string, int> ports;
+        cJSON* portsJson = cJSON_IsObject(dataJson)
+            ? cJSON_GetObjectItemCaseSensitive(dataJson, "ports") : nullptr;
+        if(cJSON_IsObject(portsJson)) {
+            cJSON* item = nullptr;
+            cJSON_ArrayForEach(item, portsJson) {
+                if(cJSON_IsNumber(item))
+                    ports[item->string] = item->valueint;
+            }
+        }
+        cJSON_Delete(root);
+        state->finish(ok, detail.empty() ? (ok ? "共享服务已重启" : "共享服务重启失败") : detail,
+                      ports);
+    };
+    sock->OnClose = [state](uvNetPlus::CUnixSocket&) {
+        state->finish(false, "linas-share 控制连接已关闭（服务可能未运行）", {});
+    };
+    sock->OnError = [state](uvNetPlus::CUnixSocket&, uvNetPlus::ErrorCode,
+                            std::string_view error) {
+        state->finish(false, "控制连接错误：" + std::string(error), {});
+    };
+
+    if(!sock->Connect(path)) {
+        state->finish(false, "无法连接控制套接字: " + path, {});
+        return false;
+    }
+    return true;
 }
 
 std::string CShareManager::StateFilePath(const std::string& configFile) {
@@ -517,15 +754,6 @@ void CShareManager::StartConfigWatch(unsigned intervalSec) {
     m_watchTimer = m_app->Scheduler().Every(
         static_cast<uint64_t>(intervalSec) * 1000, [this]() {
             std::error_code ec;
-            // 其它进程请求重启监听（写标记文件）
-            const std::string marker = RestartMarkerPath(m_configFile);
-            if(fs::exists(marker, ec)) {
-                fs::remove(marker, ec);
-                std::string error;
-                LINAS_INFO("收到重启请求，重启文件服务监听");
-                if(!RestartServices(error))
-                    LINAS_ERROR("共享服务重启失败: %s", error.c_str());
-            }
             const auto t = fs::last_write_time(m_configFile, ec);
             if(ec)
                 return;
@@ -544,6 +772,7 @@ void CShareManager::Stop() {
         m_app->Scheduler().Cancel(m_watchTimer);
         m_watchTimer = 0;
     }
+    StopControl();
     if(m_server) {
         m_server->Close();
         m_server.reset();

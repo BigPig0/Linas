@@ -1649,11 +1649,12 @@ void CApiServer::HandleRestart(const uvNetPlus::Http::CHttpMsg& msg,
     cJSON* live = cJSON_CreateObject();
 
     if(want == "share" || want == "all") {
-        // 跨进程协作：写重启标记，由加载 share 模块的进程（linas-share）的配置轮询执行；
-        // 若本进程也加载了 share 模块（单进程部署）则立即执行并删除标记。
+        // 共享服务可能在本进程（linas-share）或独立进程（linas-web 内嵌 share 时）。
+        // 本进程非嵌入式 → 直接重启；否则先刷新内嵌视图，再通过控制套接字通知
+        // 独立的 linas-share 重建监听（不再依赖 .restart 文件轮询）。
         auto* share = dynamic_cast<CShareManager*>(m_app->FindModule("share"));
-        const std::string marker = CShareManager::RestartMarkerPath(CConfig::File());
-        if(share != nullptr) {
+        const bool localShare = share != nullptr && !share->Embedded();
+        if(localShare) {
             std::string error;
             if(share->RestartServices(error)) {
                 for(const auto& kv : share->LivePorts())
@@ -1664,13 +1665,44 @@ void CApiServer::HandleRestart(const uvNetPlus::Http::CHttpMsg& msg,
                 detail += "共享服务重启失败：" + error + "；";
             }
         } else {
-            std::ofstream out(marker, std::ios::trunc);
-            if(out.is_open()) {
-                out << "restart\n";
-                detail += "已请求重启共享服务（linas-share 将在 ≤5 秒内重建监听）；";
-            } else {
+            if(share != nullptr) {
+                std::string error;
+                if(!share->RestartServices(error))
+                    LINAS_WARN("嵌入式共享重载失败: %s", error.c_str());
+            }
+            if(share == nullptr) {
                 ok = false;
-                detail += "无法写入重启标记：" + marker + "；";
+                detail += "共享模块未加载，无法通知 linas-share；";
+            } else if(want == "share") {
+                // 等独立进程应答后再返回（客户端需要知道端口是否真的重建成功）
+                response.async = true;
+                const bool scheduled = share->NotifyPeerRestart(
+                    [this, responsePtr = &response](bool peerOk, const std::string& peerDetail,
+                                                    const std::map<std::string, int>& ports) {
+                        cJSON* body = cJSON_CreateObject();
+                        cJSON* portJson = cJSON_CreateObject();
+                        for(const auto& kv : ports)
+                            cJSON_AddNumberToObject(portJson, kv.first.c_str(), kv.second);
+                        cJSON_AddBoolToObject(body, "ok", peerOk);
+                        cJSON_AddStringToObject(body, "target", "share");
+                        cJSON_AddStringToObject(body, "detail", peerDetail.c_str());
+                        cJSON_AddItemToObject(body, "ports", portJson);
+                        AuditAdmin("settings.restart", "share", peerOk, peerDetail);
+                        SendJson(*responsePtr, body, peerOk ? 200 : 503);
+                        cJSON_Delete(body);
+                    });
+                if(!scheduled) {
+                    ok = false;
+                    detail += "无法通知 linas-share；";
+                } else {
+                    cJSON_Delete(root);
+                    cJSON_Delete(live);
+                    return;
+                }
+            } else {
+                // all：尽力通知，不等待应答，随后继续重启 Web 监听
+                share->NotifyPeerRestart(nullptr);
+                detail += "已通知 linas-share 重启共享服务；";
             }
         }
     }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <map>
 #include <mutex>
 #include <memory>
@@ -10,6 +11,7 @@
 #include "i_discover.h"
 #include "i_ftp.h"
 #include "i_http.h"
+#include "i_unix.h"
 #include "module.h"
 #include "share.h"
 #include "storage_manager.h"
@@ -99,10 +101,21 @@ public:
     /** 硬配额校验（转发 storage 模块；未加载 storage 时永真） */
     bool CheckQuota(const std::string& fsPath, uint64_t bytes, std::string& error) const;
     /**
-     * 重启请求标记文件（`<config>.restart`）：其它进程（如 linas-web 的管理面）
-     * 只需写入该文件，本进程的配置轮询会检测到并执行 RestartServices()。
+     * 共享控制套接字路径（`<config>.share.sock`，仅本机 0600）：
+     * linas-web 通过它通知独立的 linas-share 重建监听，不再使用标记文件轮询。
      */
-    static std::string RestartMarkerPath(const std::string& configFile);
+    static std::string ControlSocketPath(const std::string& configFile);
+
+    /** 控制套接字是否在监听（仅独立的 linas-share 会监听）。 */
+    bool ControlListening() const;
+
+    using NotifyCallback = std::function<void(bool ok, const std::string& detail,
+                                              const std::map<std::string, int>& ports)>;
+    /**
+     * 通知独立的 linas-share 重启共享服务（通过控制套接字，异步）。
+     * @param cb 为空 = 尽力通知、不等待应答；返回 false 表示无法发起（如未配置）。
+     */
+    bool NotifyPeerRestart(NotifyCallback cb);
     /** 生效端口状态文件（`<config>.share-state`）：重启/启动后写回，供其它进程读取 */
     static std::string StateFilePath(const std::string& configFile);
 
@@ -178,6 +191,11 @@ private:
     void StartDiscover();
     /** 停止局域网发现应答器（重启共享服务/关闭 discover 时调用） */
     void StopDiscover();
+    /** 启动/停止控制套接字（只有独立的 linas-share 启动它） */
+    void StartControl();
+    void StopControl();
+    void HandleControlLine(const std::shared_ptr<uvNetPlus::CUnixSocket>& client,
+                           const std::string& line);
     /** 写回配置前的一致性校验（名称/路径唯一性、路径合法性） */
     bool ValidateShare(const ShareDef& share, bool isNew, std::string& error) const;
     /** 重建 SFTP 挂载表（Reload 时调用） */
@@ -266,6 +284,9 @@ private:
     int         m_nbnsPort = 137;            // NetBIOS 名称服务 UDP（<1024 需 root）
     int         m_discoverMetaPort = 5357;   // WSD 元数据 HTTP（0 = 关闭）
     std::shared_ptr<uvNetPlus::Discover::CDiscoverResponder> m_discoverer;
+
+    // ---- 控制套接字（web → linas-share 的重载/重启通知）----
+    std::shared_ptr<uvNetPlus::CUnixServer> m_control;
 
     std::vector<ShareDef> m_shares;
     std::string           m_configFile;      // 已加载的配置文件路径
