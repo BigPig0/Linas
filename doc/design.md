@@ -1561,11 +1561,15 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 
 `POST /api/settings/restart`（仅管理员）body `{"target":"share"|"web"|"all"}`：
 
-- **share**：写重启标记 `<config>.restart`，由加载 share 模块的进程（linas-share）的
-  配置轮询（≤5 秒）检测到后执行 `CShareManager::RestartServices()`——关闭并重建
-  FTP/WebDAV/SFTP/SMB 监听、重读 `[Share]` 配置与共享定义（端口/加密/签名等随之生效）；
-  重启后把**生效端口**写入 `<config>.share-state`，管理面 `/api/settings` 的
-  `restartRequired.shareLive` 即读取该文件（跨进程可见）。正在进行中的传输会中断。
+- **share**：通过**控制套接字**主动通知独立的 `linas-share`（`<config>.share.sock`，
+  0600，按行 JSON：`{"op":"reload"}` / `{"op":"status"}`），不再使用 `.restart`
+  标记文件轮询。独立进程收到后执行 `CShareManager::RestartServices()`——关闭并重建
+  FTP/WebDAV/SFTP/SMB 监听、重读 `[Share]` 配置与共享定义（端口/加密/签名等随之生效），
+  并把**生效端口**随应答返回；web 等待应答（3 秒超时），失败返回 503 并说明原因。
+  重启后仍把生效端口写入 `<config>.share-state`，供 `/api/settings` 的
+  `restartRequired.shareLive` 跨进程读取。正在进行中的传输会中断。
+  * 本进程非嵌入式（即进程本身就是 `linas-share`）时直接在本进程重启；
+  * `linas-web` 内嵌 share 时先重载内嵌视图，再通知独立进程。
 - **web**：应答写完后 0.4 秒重启 HTTP 监听（重读 `[Web] host/port`），并用
   `Listening()` 校验（最多 10 次 × 300ms 重建）以覆盖「同端口快速重建」；
   WebSocket 客户端会断开，页面需重连。
@@ -1722,7 +1726,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 
 - **P0**：安装列表收敛为 `linas-web` + `linas-share`（调试程序改可选构建）；
 - **P1**：`linas-privd` + 存储特权操作（mount/umount/SMART/休眠）走 RPC；
-- **P2**：共享重载改为 web 主动通知，去掉 `.restart` 文件轮询；
+- **P2（已完成）**：共享重载改为 web 主动通知（控制套接字），去掉 `.restart` 文件轮询；
 - **P3（可选）**：低端口 socket activation、SMB 每连接线程化。
 
 **模块自注册**：模块用 `LINAS_REGISTER_MODULE("name", CType)` 在静态初始化时
