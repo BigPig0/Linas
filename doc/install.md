@@ -5,7 +5,8 @@ Linas 以**目录前缀**方式部署，不依赖包管理器：所有文件落�
 
 ```
 <前缀>/
-├── bin/            linas-web  linas-share  linas-media  linas-storage
+├── bin/            linas-web  linas-share  linas-privd
+│                   （调试构建才有 linas-media / linas-storage / linas-rdesk）
 ├── conf/           linas.conf  uvlogplus.properties  authorized_keys.d/
 ├── www/            管理前端（静态文件）
 ├── doc/            design.md  api.md  testing.md  install.md

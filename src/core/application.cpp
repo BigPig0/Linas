@@ -38,19 +38,23 @@ CApplication::~CApplication() {
     CLogger::Shutdown();
 }
 
-bool CApplication::Init(const std::string& configFile, const std::string& logConfigFile) {
+bool CApplication::Init(const std::string& configFile, const std::string& logConfigFile,
+                        bool enableNotifier) {
     if(!CLogger::Init(logConfigFile)) {
         // 日志系统初始化失败不阻止启动，但要在控制台给出提示。
         fprintf(stderr, "Linas: 日志初始化失败\n");
     }
     m_logFile = ParseLogFilePath(logConfigFile);
 
-    if(!configFile.empty() && !CConfig::Load(configFile)) {
-        LINAS_ERROR("加载配置文件失败: %s", configFile.c_str());
-        return false;
+    if(!configFile.empty()) {
+        if(!CConfig::Load(configFile)) {
+            LINAS_ERROR("加载配置文件失败: %s", configFile.c_str());
+            return false;
+        }
+        m_configLoaded = true;
     }
 
-    return InitLoop();
+    return InitLoop(enableNotifier);
 }
 
 /* 从日志配置（uvlogplus properties）里解析滚动日志文件路径：
@@ -100,10 +104,10 @@ std::string CApplication::ParseLogFilePath(const std::string& logConfigFile) {
     return result;
 }
 
-bool CApplication::InitLoop() {
+bool CApplication::InitLoop(bool enableNotifier) {
     // libuv 的工作线程池默认只有 4 个线程，而扫描/缩略图/海报/备份/转封装共用它；
     // 可用 [Core] threadPoolSize 调整（不覆盖外部已设的 UV_THREADPOOL_SIZE）。
-    const int poolSize = CConfig::GetInt("Core", "threadPoolSize", 8);
+    const int poolSize = m_configLoaded ? CConfig::GetInt("Core", "threadPoolSize", 8) : 8;
     if(poolSize > 0)
         setenv("UV_THREADPOOL_SIZE", std::to_string(poolSize).c_str(), 0);
     if(uv_loop_init(&m_loop) != 0) {
@@ -123,8 +127,10 @@ bool CApplication::InitLoop() {
     uv_signal_init(&m_loop, &m_sigTerm);
     uv_signal_start(&m_sigTerm, OnSignal, SIGTERM);
 
-    // 通知（备份失败/存储降级）：需在事件循环创建之后配置
-    CNotifier::Instance().Configure(*this);
+    // 通知（备份失败/存储降级）：需在事件循环创建之后配置。
+    // 特权助手不读配置、不碰数据库，因此跳过。
+    if(enableNotifier)
+        CNotifier::Instance().Configure(*this);
 
     LINAS_INFO("Linas %s v%s 初始化完成", m_name.c_str(), Version());
     return true;

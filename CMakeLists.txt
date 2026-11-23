@@ -48,6 +48,7 @@ include(LinasDeps)
 
 # ---- 选项目录 ----
 option(LINAS_BUILD_APPS "构建 Linas 可执行程序" ON)
+option(LINAS_BUILD_DEV_APPS "构建单功能调试程序（linas-media/storage/rdesk；默认不安装）" OFF)
 option(LINAS_BUILD_TESTS "构建 Linas 测试（单元 + 端到端冒烟）" ON)
 option(LINAS_COVERAGE "启用 gcov 覆盖率统计（Debug/-O0，仅用于 scripts/coverage.sh）" OFF)
 
@@ -117,11 +118,12 @@ install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/www/
 # 文档
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/doc/design.md
               ${CMAKE_CURRENT_SOURCE_DIR}/doc/api.md
+              ${CMAKE_CURRENT_SOURCE_DIR}/doc/privd.md
               ${CMAKE_CURRENT_SOURCE_DIR}/doc/testing.md
               ${CMAKE_CURRENT_SOURCE_DIR}/doc/install.md
     DESTINATION ${CMAKE_INSTALL_DOCDIR})
 # systemd 单元（模板：安装脚本会替换前缀）
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/packaging/systemd/linas-web.service
               ${CMAKE_CURRENT_SOURCE_DIR}/packaging/systemd/linas-share.service
-              ${CMAKE_CURRENT_SOURCE_DIR}/packaging/systemd/linas-rdesk.service
+              ${CMAKE_CURRENT_SOURCE_DIR}/packaging/systemd/linas-privd.service
     DESTINATION ${CMAKE_INSTALL_DATADIR}/linas/systemd)

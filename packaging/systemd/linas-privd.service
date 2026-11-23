@@ -1,0 +1,39 @@
+# Linas 特权助手（root，极小）
+#
+# 只做 mount/umount/mkfs/mdadm/SMART/hdparm/LED；不监听 TCP、不读业务配置、不碰数据库。
+# 安装脚本会把 --allow-uid 替换为运行 linas-web 的服务账号 uid。
+#
+# 安装：cp linas-privd.service /etc/systemd/system/ && systemctl daemon-reload
+#       systemctl enable --now linas-privd
+[Unit]
+Description=Linas NAS 特权助手（存储特权操作）
+Documentation=file:/usr/local/share/doc/linas/privd.md
+After=local-fs.target
+Before=linas-web.service linas-share.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+# RuntimeDirectory 保证 /run/linas 存在且权限固定
+RuntimeDirectory=linas
+RuntimeDirectoryMode=0750
+WorkingDirectory=/opt/linas
+ExecStart=/opt/linas/bin/linas-privd \
+    --socket /run/linas/priv.sock \
+    --socket-mode 0660 \
+    --socket-group linas \
+    --allow-uid 1000 \
+    --log-config /opt/linas/conf/uvlogplus.properties
+Restart=on-failure
+RestartSec=3
+KillSignal=SIGTERM
+TimeoutStopSec=20
+# 只保留必要的加固；不要 NoNewPrivileges（mount 等系统调用仍由 root 直接执行）
+PrivateTmp=true
+ProtectHome=read-only
+ProtectSystem=full
+ReadWritePaths=/run/linas /opt/linas/log
+
+[Install]
+WantedBy=multi-user.target

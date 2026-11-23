@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -11,6 +12,7 @@
 namespace linas {
 
 class CApplication;
+class CPrivClient;
 
 /** 磁盘/挂载点信息。 */
 struct DiskInfo {
@@ -173,6 +175,25 @@ public:
      */
     SmartInfo Smart(const std::string& device);
 
+    /** 解析 smartctl 输出（单测与 privd 返回的原始输出共用）。 */
+    static SmartInfo ParseSmartOutput(const std::string& device, const std::string& output,
+                                      int exitCode, int tempWarnC = 50, int tempCritC = 60,
+                                      int64_t maxRealloc = 0);
+
+    /*================ 特权操作（优先经 linas-privd） ================*/
+
+    using PrivilegedCallback = std::function<void(bool ok, const std::string& error)>;
+
+    /** 特权助手可用（模块已加载且连接建立）。 */
+    bool HasPrivilegedOps() const;
+    /** 异步挂载：助手可用时走 RPC，否则回落到进程内 mount(2)。 */
+    void MountAsync(const std::string& device, const std::string& mountPoint,
+                    const std::string& fsType, PrivilegedCallback cb);
+    void UnmountAsync(const std::string& mountPoint, PrivilegedCallback cb);
+    void SleepDiskAsync(const std::string& device, PrivilegedCallback cb);
+    /** 异步读取 SMART；助手离线时回落到进程内 smartctl（可能因权限不足显示不可测）。 */
+    void SmartAsync(const std::string& device, std::function<void(const SmartInfo&)> cb);
+
     /**
      * 磁盘健康缓存：后台按 `intervalSec` 周期用工作线程采样（0 = 关闭），
      * 结果按设备名缓存，`GET /api/storage/health` 直接读取缓存（不阻塞事件循环）。
@@ -199,6 +220,8 @@ private:
     static bool Capacity(const std::string& path, uint64_t& total, uint64_t& free);
     /** 递归统计目录下普通文件的总大小。 */
     static uint64_t DirectoryUsage(const std::string& path);
+
+    CPrivClient* Priv() const;
 
     CApplication*         m_app = nullptr;
     CDatabase             m_db;

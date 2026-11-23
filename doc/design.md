@@ -16,7 +16,8 @@
 - **一个仓库**：只保留 Linas；去掉全部 git 子模块。
 - **多功能合集，而非单一程序**：媒体库、存储、共享、用户、元数据、Web API、
   备份等能力各自独立成模块，可自由组合。
-- **多个独立可执行程序**：每个功能可单独作为守护进程运行。
+- **少量独立可执行程序**：发布形态为 `linas-web` + `linas-share`（普通用户）
+  与 `linas-privd`（root，特权助手）；单功能调试程序默认不构建。
 - **统一风格**：C++20、CMake、统一命名与目录约定。
 
 ## 2. 设计原则
@@ -39,8 +40,8 @@
 
 ```
                          ┌───────────────────────────────────────────┐
-   可执行程序            │  linas-media  linas-storage  linas-share   │
-   (apps/)               │              linas-web                     │
+   可执行程序            │   linas-web        linas-share             │
+   (apps/)               │        linas-privd（root，特权助手）       │
                          └───────────────┬───────────────────────────┘
                                          │ AddModule(...)
                          ┌───────────────▼───────────────────────────┐
@@ -97,6 +98,7 @@ Run(): 各模块 Init → 各模块 Start → uv_run() → 各模块 Stop → �
 | webapi | `linas_webapi` | REST API + 令牌鉴权/角色授权 + 静态前端托管 + WebSocket 进度推送 | 可用 |
 | backup | `linas_backup` | 多任务备份/同步（任务持久化于 DB、周期调度、后台线程执行、镜像模式、执行结果回写 + 事件推送） | 可用 |
 | video | `linas_video` | 影视/音乐库：目录解析（电影/剧集/歌手-专辑）、NFO 与本地海报、刮削（TMDB/Bangumi）、按需在线转码（fMP4）、播放进度与连播；影视与音乐使用**各自独立的表** | 可用 |
+| priv | `linas_priv` / `linas_privd` | 特权助手客户端（web 侧，unix socket）/ 服务端（root，固定动词白名单）；见 `doc/privd.md` | 可用 |
 | fs | `linas_fs` | 云盘内核（P3.0 骨架 + P3.1 写路径完成）：根解析/路径安全/ACL 注入、`fs_entries` 索引（`path_hash`）、`fs_changes` 变更日志与游标、目录对账/墓碑、协议变更上报 `IFileChangeSink`；原子写/改名/删除、版本快照与列表/下载/恢复（`fs_versions`）、回收站（`.linas-trash`，含跨根聚合 `/api/trash/all`）、Web 文件写接口统一接入、分块上传/断点续传（`.linas-uploads`）、离线下载落位索引（`IndexTree`/`ImportTree`）、文件检索（`/api/files/search`，LIKE 子串 + 类型过滤 + 分页）、收藏/最近访问/活动/条目详情/统计；设计见 `doc/cloud_drive_design.md` | 进行中 |
 | sync | `linas_sync` | 自研同步服务端（P4.0 + P4.1 写入）：设备令牌（仅存 SHA-256）/吊销、文件夹配对（白名单 + 方向 + 上限）、增量变更/初始清单/下载（Range、可选版本）、游标持久化；写入复用文件 API（设备令牌 + `baseVersion` 409 冲突检测，含上传/删除/改名/跨目录移动）、WS 变更推送（`/ws/sync`）；只读设备与客户端同步模块待开发；设计见 `doc/cloud_drive_design.md` §9 | 进行中 |
 
@@ -368,8 +370,11 @@ after 阶段回事件循环写库并发布 `backup.task` 事件（start/done/err
   返回 device/mountPoint/available/health/detail；未安装 smartctl 时 available=false
   （前端显示「不可测」），FAILED 在「磁盘」页标红。
 - **SMART**：调用 `smartctl -H <device>` 读取健康状态（未安装时 `available=false`）；
-  设备路径严格校验为 `/dev/` 前缀以防命令注入。
-- **挂载/卸载**：使用 `mount(2)`/`umount2(2)`，需要 root 权限，失败时返回系统错误。
+  设备路径严格校验为 `/dev/` 前缀以防命令注入。生产环境由 `linas-privd`
+  以 root 执行（普通用户通常读不到 SATA 的 SMART 属性），web 侧只做展示与缓存。
+- **挂载/卸载**：优先经 `linas-privd`（unix socket 白名单 RPC）执行
+  `mount(2)`/`umount2(2)`；助手离线时接口返回「权限服务离线」而不是裸 EPERM。
+  未加载 `priv` 模块的开发形态（如单独运行 `linas-storage`）仍在进程内直接调用。
 - 通过 Web API（`/api/storage/pools|volumes`）与前端「存储」页管理。
 
 ### 共享服务（share）
@@ -1667,15 +1672,58 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 
 ## 6. 进程划分（apps）
 
-| 程序 | 注册模块 | 用途 |
-|---|---|---|
-| `linas-media` | media | 媒体库扫描与索引 |
-| `linas-storage` | storage | 磁盘容量监控 |
-| `linas-share` | auth + share | 文件共享（FTP/WebDAV/SFTP/SMB） |
-| `linas-web` | storage + auth + media + video + backup + webapi | Web 管理服务（网盘/相册/影视/音乐/备份/管理面） |
+**发布形态只有 3 个可执行程序**：两个常驻业务进程（普通用户）+ 一个特权助手（root）。
+其余 `linas-media` / `linas-storage` / `linas-rdesk` 只是单功能调试形态，
+默认**不构建、不安装**（`-DLINAS_BUILD_DEV_APPS=ON` 才构建）。
+
+| 程序 | 运行用户 | 注册模块 | 用途 |
+|---|---|---|---|
+| `linas-web` | 普通用户（如 `linas`） | storage + fs + sync + auth + media + video + backup + share(embedded) + mount + download + rdesk + priv + webapi | Web 管理服务（网盘/相册/影视/音乐/备份/远程桌面/管理面），WebDAV 内嵌 `/dav` |
+| `linas-share` | 普通用户（如 `linas`） | auth + storage + share | 文件共享（FTP/SFTP/SMB/局域网发现）；低端口用 capability 或 socket activation |
+| `linas-privd` | **root**（极小） | 无（不加载业务模块） | 特权动作代理：mount/umount/mkfs/mdadm/SMART/hdparm/LED |
+| `linas-media` 等 | — | 单模块 | 仅调试构建（`LINAS_BUILD_DEV_APPS=ON`） |
 
 每个程序是约 20 行的 `main.cpp`：解析参数、创建 `CApplication`、
-`AddModulesFromConfig("<默认模块列表>")`、`Run()`。
+`AddModulesFromConfig("<默认模块列表>")`、`Run()`（`linas-privd` 是独立最小
+进程，只创建事件循环 + unix socket，不读配置、不碰数据库）。
+
+### 进程与权限模型
+
+**为什么不用 fork / master-worker**：`systemd` 已经是 supervisor，提供重启、
+限权、日志、资源限制；fork 模型需要自研 listen fd 继承、SQLite 跨 fork 重开、
+日志句柄重开、信号与优雅重载、worker 崩溃退避，收益为零。因此三个程序都是
+**独立 systemd unit**，各自单进程、单事件循环。
+
+**权限边界**（最小特权）：
+
+- `linas-web`、`linas-share` 永远不以 root 运行；文件读写以服务账号身份进行。
+- 只有 `linas-privd` 以 root 运行，且**只做**：
+  `mount / umount / mkfs / mdadm / smart / sleep(hdparm -y) / led`。
+  媒体扫描、转码、备份、路径解析、FTP/SMB 协议处理等**绝不放进 root 进程**。
+- 低端口（445/21/137）用 systemd `AmbientCapabilities=CAP_NET_BIND_SERVICE`
+  或 socket activation，不需要 root。
+
+**配置只有一个写入者**：配置文件属主为服务账号，**只有 `linas-web` 写**
+（`CConfigWriter::SetValues`）。`linas-share` 只读 + 轮询/通知热重载；
+`linas-privd` 无状态，不读配置、不写配置、不碰数据库。web → share 的重载通知
+走非特权通道（unix socket 或 SIGHUP），不经过 root 进程。
+
+**`linas-privd` 接口**（详见 `doc/privd.md`）：
+
+- 监听 `/run/linas/priv.sock`（`0660 root:linas`），不监听任何 TCP 端口；
+- `SO_PEERCRED` 校验对端 uid/gid，只接受服务账号与 root；
+- 协议为按行分隔的 JSON：`{"id","op","...参数"}` → `{"id","ok","data"|"error"}`；
+- 只接受**固定动词 + 类型化参数**，不接受 shell 字符串；设备路径按
+  `/sys/block` 白名单校验（拒绝软链/`..`），挂载点拒绝系统关键目录；
+- 磁盘操作串行执行（`uv_queue_work`，同一时刻一个任务），不阻塞事件循环；
+- 审计由 `linas-web` 写，助手只返回结构化结果。
+
+**迁移阶段**（每步可独立上线/回滚）：
+
+- **P0**：安装列表收敛为 `linas-web` + `linas-share`（调试程序改可选构建）；
+- **P1**：`linas-privd` + 存储特权操作（mount/umount/SMART/休眠）走 RPC；
+- **P2**：共享重载改为 web 主动通知，去掉 `.restart` 文件轮询；
+- **P3（可选）**：低端口 socket activation、SMB 每连接线程化。
 
 **模块自注册**：模块用 `LINAS_REGISTER_MODULE("name", CType)` 在静态初始化时
 注册工厂；`AddModulesFromConfig` 读取 `[Core] modules`（逗号分隔）创建模块，
@@ -1706,6 +1754,8 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 cmake -S Linas -B build/Linas -DCMAKE_INSTALL_PREFIX=$HOME/install \
       -DCMAKE_BUILD_TYPE=Release
 cmake --build build/Linas      # 不加 -j
+
+# 需要单功能调试程序时再加：-DLINAS_BUILD_DEV_APPS=ON
 ```
 
 ## 8. 代码风格规范
@@ -1723,7 +1773,7 @@ cmake --build build/Linas      # 不加 -j
 
 `conf/linas.conf`（INI，`key=value`，等号两侧无空格）按模块分 section：
 `[Core]`、`[Database]`、`[Media]`、`[Video]`、`[Audio]`、`[Metadata]`、`[Files]`、
-`[Storage]`、`[Share]`、`[Share.<name>]`（每个共享一段）、`[Web]`、`[Auth]`、
+`[Storage]`、`[Priv]`、`[Share]`、`[Share.<name>]`（每个共享一段）、`[Web]`、`[Auth]`、
 `[Backup]`、`[Notify]`。
 `conf/uvlogplus.properties` 为日志配置（控制台 + 滚动文件）。
 
