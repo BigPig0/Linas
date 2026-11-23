@@ -142,8 +142,10 @@ void CApplication::AddModule(std::unique_ptr<IModule> module) {
 }
 
 void CApplication::AddModulesFromConfig(const std::string& defaultList) {
-    std::string list = CConfig::Get("Core", "modules", defaultList);
+    AddModules(CConfig::Get("Core", "modules", defaultList));
+}
 
+void CApplication::AddModules(const std::string& list) {
     std::stringstream ss(list);
     std::string name;
     while(std::getline(ss, name, ',')) {

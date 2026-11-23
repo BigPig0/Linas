@@ -1,0 +1,34 @@
+# Linas SMB2 服务（独立进程，root）
+#
+# 由 linas-smb 接管 SMB 445：系统账号（Samba passdb 导入的 NT 哈希）+ Linas 账号兜底，
+# 文件 IO 通过 [Smb] forceUser 的 fsuid 执行，避免 root 属主文件。
+#
+# 安装：sudo cp linas-smb.service /etc/systemd/system/ && sudo systemctl daemon-reload
+#       sudo systemctl enable --now linas-smb
+# 注意：本机若装有 Samba，需先 `systemctl disable --now smbd nmbd` 释放 445/139/137。
+[Unit]
+Description=Linas NAS SMB2 服务（445，系统账号 + Linas 账号）
+Documentation=file:/usr/local/share/doc/linas/design.md
+After=network-online.target
+Wants=network-online.target
+# 与 linas-share 共用配置与数据库；SMB 只由本服务监听
+Before=linas-share.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/opt/linas
+ExecStart=/opt/linas/bin/linas-smb --config /opt/linas/conf/linas.conf --log-config /opt/linas/conf/uvlogplus.properties
+Restart=on-failure
+RestartSec=3
+KillSignal=SIGTERM
+TimeoutStopSec=20
+LimitNOFILE=65536
+# 读 Samba passdb / 绑定 445 需要 root；文件 IO 由程序自身切到 forceUser
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=/opt/linas/conf /opt/linas/data /opt/linas/log /opt/linas/share /opt/linas/inbox /srv/media /media
+
+[Install]
+WantedBy=multi-user.target

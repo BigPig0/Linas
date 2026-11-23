@@ -1209,14 +1209,9 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
         cJSON_AddItemToObject(restart, "web", webR);
         cJSON* live = cJSON_CreateObject();
         bool haveLive = false;
-        if(auto* shareMod = dynamic_cast<CShareManager*>(m_app->FindModule("share"))) {
-            for(const auto& kv : shareMod->LivePorts()) {
-                cJSON_AddNumberToObject(live, kv.first.c_str(), kv.second);
-                haveLive = true;
-            }
-        } else {
-            // 读取 share 进程写回的生效端口（跨进程）
-            std::ifstream in(CShareManager::StateFilePath(CConfig::File()));
+        // 读取 linas-share / linas-smb 两个进程各自写回的生效端口
+        const auto addState = [&live, &haveLive](const std::string& path) {
+            std::ifstream in(path);
             std::string line;
             while(std::getline(in, line)) {
                 const size_t eq = line.find('=');
@@ -1225,6 +1220,16 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
                 cJSON_AddNumberToObject(live, line.substr(0, eq).c_str(),
                                         std::atoi(line.c_str() + eq + 1));
                 haveLive = true;
+            }
+        };
+        addState(CShareManager::StateFilePath(CConfig::File()));
+        addState(CShareManager::SmbStateFilePath(CConfig::File()));
+        if(!haveLive) {
+            if(auto* shareMod = dynamic_cast<CShareManager*>(m_app->FindModule("share"))) {
+                for(const auto& kv : shareMod->LivePorts()) {
+                    cJSON_AddNumberToObject(live, kv.first.c_str(), kv.second);
+                    haveLive = true;
+                }
             }
         }
         if(haveLive)
@@ -2193,6 +2198,8 @@ void CApiServer::HandleShares(uvNetPlus::Http::CHttpResponse& response)
         cJSON_AddBoolToObject(item, "canRead", canRead);
         cJSON_AddBoolToObject(item, "canWrite", ShareAllowsWrite(user, share));
         cJSON_AddBoolToObject(item, "smbEncrypt", share.smbEncrypt);
+        cJSON_AddBoolToObject(item, "guestOk", share.guestOk);
+        cJSON_AddBoolToObject(item, "guestWrite", share.guestWrite);
         std::error_code ec;
         cJSON_AddBoolToObject(item, "pathExists", fs::exists(share.path, ec));
         if(admin) {

@@ -14,11 +14,15 @@ bool Listed(const std::vector<std::string>& list, const std::string& value) {
 }
 
 bool ReadAllowed(const User& user, const ShareDef& share) {
+    if(user.role == "guest" && share.guestOk)
+        return true;
     return Listed(share.readUsers, user.name) || Listed(share.writeUsers, user.name)
            || Listed(share.readGroups, user.role) || Listed(share.writeGroups, user.role);
 }
 
 bool WriteAllowed(const User& user, const ShareDef& share) {
+    if(user.role == "guest")
+        return share.guestOk && share.guestWrite;
     return Listed(share.writeUsers, user.name) || Listed(share.writeGroups, user.role);
 }
 

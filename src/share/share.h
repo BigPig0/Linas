@@ -20,6 +20,8 @@ struct ShareDef {
     std::vector<std::string> readGroups;          // 可读用户组
     std::vector<std::string> writeGroups;         // 可写用户组（同时可读）
     bool                     smbEncrypt = false;  // SMB 3.x：该共享要求加密（仅 SMB）
+    bool                     guestOk = false;     // 允许访客（对应 Samba public/guest ok）
+    bool                     guestWrite = false;  // 访客可写（Samba public + writable）
 };
 
 /** 从配置（CConfig）解析共享定义（shares= 与 [Share.<name>] 段） */

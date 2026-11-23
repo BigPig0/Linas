@@ -923,6 +923,10 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         def.readGroups = jsonListField("readGroups");
         def.writeGroups = jsonListField("writeGroups");
         def.smbEncrypt = jsonBoolField("smbEncrypt", false);
+        def.guestOk = jsonBoolField("guestOk", false);
+        def.guestWrite = jsonBoolField("guestWrite", false);
+        const bool hasGuestFields = msg.content.find("\"guestOk\"") != std::string::npos
+                                    || msg.content.find("\"guestWrite\"") != std::string::npos;
         const bool createDir = jsonBoolField("createDir", false);
         std::string error;
 
@@ -968,8 +972,18 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
                 }
             }
             std::vector<ShareDef> next;
-            for(const auto& other : current)
-                next.push_back(sameName(other.name, def.name) ? def : other);
+            for(const auto& other : current) {
+                if(!sameName(other.name, def.name)) {
+                    next.push_back(other);
+                    continue;
+                }
+                ShareDef merged = def;
+                if(!hasGuestFields) {          // 旧前端未提交访客字段：保留原值
+                    merged.guestOk = other.guestOk;
+                    merged.guestWrite = other.guestWrite;
+                }
+                next.push_back(std::move(merged));
+            }
             if(!applyChange(next, error)) {
                 AuditAdmin("share.update", def.name, false, error);
                 SendError(response, 500, error.c_str());

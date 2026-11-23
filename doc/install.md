@@ -91,7 +91,7 @@ sudo ./bin/linas-privd --socket /run/linas/priv.sock --socket-group linas --allo
 | WebDAV | 与 Web 同端口 `/dav/`（`/webdav/` 别名） | 内嵌在 `linas-web`；`[Share] webdavPort=0` 关闭旧独立监听 |
 | FTP | 2121 | `[Share] ftpPort` |
 | SFTP | 2022 | `[Share] sftpPort` |
-| SMB | 1445 | `[Share] smbPort` |
+| SMB | 445（`linas-smb` 独立进程） | `[Share] smbPort`；`[Share] smbInShare=false` 表示由独立进程监听 |
 
 端口置 `0` 表示不启动该服务。
 
@@ -111,6 +111,12 @@ NoNewPrivileges=true
 ```
 
 `packaging/systemd/linas-share.service` 已包含这两行，安装时把前缀/用户替换为实际值即可。
+
+SMB 的标准 445 由 **`linas-smb`**（root 系统服务）接管；`linas-share` 设
+`[Share] smbInShare=false` 后不再监听 SMB。`linas-smb` 同时负责：
+系统账号认证（`[Smb] importSambaHashes=true` 从 Samba passdb 读取 NT 哈希，
+每 60 秒刷新）、Linas 账号兜底、访客映射（`[Smb] guest=true` + 共享
+`guestOk/guestWrite`），并通过 `[Smb] forceUser` 把文件 IO 的 fsuid 切到服务账号。
 
 注意冲突：**发行版自带的 Samba（smbd/nmbd）会占用 445/139/137**。如果用
 `linas-share` 提供 SMB，请先停用它们：

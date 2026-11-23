@@ -1690,7 +1690,8 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 | 程序 | 运行用户 | 注册模块 | 用途 |
 |---|---|---|---|
 | `linas-web` | 普通用户（如 `linas`） | storage + fs + sync + auth + media + video + backup + share(embedded) + mount + download + rdesk + priv + webapi | Web 管理服务（网盘/相册/影视/音乐/备份/远程桌面/管理面），WebDAV 内嵌 `/dav` |
-| `linas-share` | 普通用户（如 `linas`） | auth + storage + share | 文件共享（FTP/SFTP/SMB/局域网发现）；低端口用 capability 或 socket activation |
+| `linas-share` | 普通用户（如 `linas`） | auth + storage + share | FTP/SFTP/WebDAV/局域网发现；`[Share] smbInShare=false` 时不监听 SMB |
+| `linas-smb` | **root**（系统级） | auth + share（SMB-only） | 仅 SMB2/445；系统账号（Samba passdb NT 哈希）+ Linas 账号兜底 + 访客映射 |
 | `linas-privd` | **root**（极小） | 无（不加载业务模块） | 特权动作代理：mount/umount/mkfs/mdadm/SMART/hdparm/LED |
 | `linas-media` 等 | — | 单模块 | 仅调试构建（`LINAS_BUILD_DEV_APPS=ON`） |
 
@@ -1715,6 +1716,13 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   或 socket activation，不需要 root。注意：`systemd --user` **不能**授予该能力，
   因此 `linas-share` 需要系统级 unit（仍以普通账号运行）；若本机 Samba 占用
   445/139/137，需先停用 `smbd/nmbd`。
+
+**SMB 的独立进程**：SMB 解析面与 445 低端口收进 `linas-smb`（root），
+`linas-share` 不再监听 SMB（`[Share] smbInShare=false`）。这样既满足标准端口/系统账号，
+又避免 FTP/SFTP/发现这些非 SMB 业务跟着提权。`linas-smb` 的文件 IO 通过
+`[Smb] forceUser` 的 `fsuid/fsgid` 执行，避免 root 属主文件；Samba 账号密码
+由 `[Smb] importSambaHashes` 从 `pdbedit -L -w` 导入 NT 哈希（每 60 秒刷新），
+未知用户可按 `[Smb] guest=true` 映射为访客，共享再用 `guestOk/guestWrite` 控制。
 
 **配置只有一个写入者**：配置文件属主为服务账号，**只有 `linas-web` 写**
 （`CConfigWriter::SetValues`）。`linas-share` 只读 + 轮询/通知热重载；

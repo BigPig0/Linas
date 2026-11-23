@@ -61,6 +61,8 @@ public:
      * 缺失时使用 defaultList。模块需已通过 LINAS_REGISTER_MODULE 注册。
      */
     void AddModulesFromConfig(const std::string& defaultList);
+    /** 按显式列表创建并注册模块（忽略 [Core] modules）；用于 linas-smb 等固定角色进程。 */
+    void AddModules(const std::string& list);
 
     /** 运行直至收到退出信号或调用 Stop()。返回进程退出码。 */
     int Run();
