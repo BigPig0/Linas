@@ -365,8 +365,10 @@ after 阶段回事件循环写库并发布 `backup.task` 事件（start/done/err
   `/metrics` 额外暴露 `linas_disk_temperature_celsius{device}` 与
   `linas_disk_reallocated_sectors{device}`。
 - **磁盘健康采样**：`[Storage] smartInterval`（秒，0=关闭）启用后台周期采样——
-  `uv_queue_work` 在工作线程对每个 `/dev/*` 挂载设备执行 `smartctl -H`，结果按设备
-  缓存在存储模块；`GET /api/storage/health` 只读缓存（**不阻塞事件循环**），
+  **优先经 `linas-privd` 异步逐设备读取 SMART**（普通用户读不到 SATA 的 SMART）；
+  助手不可用时回落到 `uv_queue_work` 工作线程直接执行 `smartctl -H`（结果为
+  「需要 root 权限读取 SMART」）。结果按设备缓存在存储模块；
+  `GET /api/storage/health` 只读缓存（**不阻塞事件循环**），
   返回 device/mountPoint/available/health/detail；未安装 smartctl 时 available=false
   （前端显示「不可测」），FAILED 在「磁盘」页标红。
 - **SMART**：调用 `smartctl -H <device>` 读取健康状态（未安装时 `available=false`）；
@@ -970,6 +972,11 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - **WSD（WS-Discovery，UDP 3702 组播）**：应答 Probe/Resolve 并返回设备名与型号，
   是 Win10/11 的默认发现路径；`discoverMetaPort`（默认 5357）提供元数据（友好名/型号）。
 - **NBNS（NetBIOS 名称服务，UDP 137）**：应答旧式名称查询；标准端口 <1024，非 root 时不生效。
+- **广播地址自动探测**：`Discover::DetectLanIpv4()` 优先选真实网卡的 RFC1918 地址
+  （192.168/10/172.16-31），跳过 loopback、169.254、198.18/15（代理 fake-ip）以及
+  `tun/tap/wg/docker/br-/Meta/clash` 等虚拟网卡；组播加入与出站也绑定该网卡，
+  避免多网卡/代理环境下「WSD 应答指向 198.18.0.1 之类不可达地址」。
+  可用 `[Share] discoverAddress=<本机局域网 IP>` 强制指定。
 - 三个端口都在设置页「网络端口 → 局域网发现」中集中配置，可设为 0 关闭单个监听。
 - 默认 `discover=false`（需显式开启）：Windows 自带的「网络」浏览也可直接用
   `\\<主机>\<共享名>` 访问 SMB 共享，不依赖发现。

@@ -173,6 +173,7 @@ void CShareManager::LoadServiceConfig() {
 
     // ---- 局域网发现（WSD / NBNS）：让 Windows「网络」里出现本机 ----
     m_discover = CConfig::GetBool("Share", "discover", false);
+    m_discoverAddress = CConfig::Get("Share", "discoverAddress", "");
     m_discoverName = CConfig::Get("Share", "discoverName", "");
     m_discoverComment = CConfig::Get("Share", "discoverComment", "");
     m_discoverModel = CConfig::Get("Share", "discoverModel", "Linas NAS");
@@ -2089,6 +2090,7 @@ void CShareManager::StartDiscover() {
     }
 
     uvNetPlus::Discover::DiscoverInfo info;
+    info.address = m_discoverAddress;           // 空 = 自动探测（跳过 tun/docker 等虚拟网卡）
     info.name = m_discoverName;                 // 空 = 主机名
     info.workgroup = m_discoverWorkgroup;
     info.comment = m_discoverComment;

@@ -81,10 +81,23 @@ def patch_web_listen(conf, port):
     conf = patch_web_setting(conf, "host", "127.0.0.1")
     return patch_web_setting(conf, "port", str(port))
 
+_USED_PORTS = set()
+
+
 def free_port():
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    """分配一个本次运行内不重复的空闲端口。
+
+    仅 bind(0) 后立即关闭时，内核可能连续返回同一个端口（曾导致 web 与 SMB
+    拿到同一端口，web 绑定失败而测试误判为已监听），因此这里记录已用端口。
+    """
+    for _ in range(100):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        if port not in _USED_PORTS:
+            _USED_PORTS.add(port)
+            return port
+    raise RuntimeError("无法分配不重复的空闲端口")
 
 
 class MiniWs:

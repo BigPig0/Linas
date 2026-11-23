@@ -276,6 +276,7 @@ private:
 
     // ---- 局域网发现（WSD / NBNS）：让 Windows「网络」列出本机 ----
     bool        m_discover = false;          // [Share] discover
+    std::string m_discoverAddress;           // discoverAddress（空 = 自动探测局域网地址）
     std::string m_discoverName;              // discoverName（空 = 主机名）
     std::string m_discoverComment;           // discoverComment（空 = smbComment/工作组）
     std::string m_discoverModel = "Linas NAS";   // discoverModel（WSD ThisModel）
