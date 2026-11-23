@@ -208,6 +208,25 @@ uint64_t CStorageManager::DirectoryUsage(const std::string& path) {
 
 namespace {
 
+/** 解析 linas-privd 的 smart 应答（data 里含 exitCode/output）为 SmartInfo。 */
+SmartInfo ParsePrivSmartData(const std::string& device, const std::string& dataJson,
+                             int warnC, int critC, int64_t maxRealloc) {
+    int exitCode = -1;
+    std::string output;
+    cJSON* root = cJSON_Parse(dataJson.c_str());
+    if(root != nullptr) {
+        cJSON* ec = cJSON_GetObjectItemCaseSensitive(root, "exitCode");
+        if(cJSON_IsNumber(ec))
+            exitCode = ec->valueint;
+        cJSON* out = cJSON_GetObjectItemCaseSensitive(root, "output");
+        if(cJSON_IsString(out))
+            output = out->valuestring;
+        cJSON_Delete(root);
+    }
+    return CStorageManager::ParseSmartOutput(device, output, exitCode, warnC, critC,
+                                             maxRealloc);
+}
+
 /** SMART 采样任务：work 逐设备执行 smartctl（阻塞在工作线程），after 回事件循环落缓存 */
 struct SmartJob {
     uv_work_t                          req{};
@@ -221,6 +240,52 @@ struct SmartJob {
 void CStorageManager::SampleSmartNow() {
     if(m_smartSampling || m_disks.empty() || m_app == nullptr)
         return;
+
+    std::vector<std::string> devices;
+    for(const auto& disk : m_disks) {
+        if(disk.name.rfind("/dev/", 0) == 0)
+            devices.push_back(disk.name);
+    }
+    if(devices.empty())
+        return;
+
+    // 普通用户读不到 SMART（SATA 需要 root）：优先经 linas-privd 采样。
+    auto* priv = Priv();
+    if(priv != nullptr && priv->Enabled() && priv->Available()) {
+        m_smartSampling = true;
+        auto pending = std::make_shared<size_t>(devices.size());
+        auto results = std::make_shared<std::map<std::string, SmartInfo>>();
+        const int warnC = m_smartTempWarnC;
+        const int critC = m_smartTempCritC;
+        const int64_t maxRealloc = m_smartMaxRealloc;
+        for(const auto& dev : devices) {
+            priv->Smart(dev, [this, dev, pending, results, warnC, critC, maxRealloc](
+                                 bool ok, const std::string& error,
+                                 const std::string& dataJson) {
+                SmartInfo info;
+                if(!ok) {
+                    info.device = dev;
+                    info.detail = error;
+                } else {
+                    info = ParsePrivSmartData(dev, dataJson, warnC, critC, maxRealloc);
+                }
+                (*results)[dev] = info;
+                if(--(*pending) > 0)
+                    return;
+                m_smartCache = *results;
+                m_smartSampling = false;
+                size_t failed = 0;
+                for(const auto& kv : m_smartCache) {
+                    if(kv.second.health == "FAILED")
+                        ++failed;
+                }
+                LINAS_INFO("磁盘健康采样完成（经 linas-privd）: %zu 个设备%s",
+                           m_smartCache.size(), failed ? "（有 FAILED！）" : "");
+            });
+        }
+        return;
+    }
+
     SmartJob* job = new SmartJob();
     job->self = this;
     for(const auto& disk : m_disks) {
@@ -602,6 +667,11 @@ SmartInfo CStorageManager::ParseSmartOutput(const std::string& device, const std
                                             int64_t maxRealloc) {
     SmartInfo info;
     info.device = device;
+    if(output.find("Permission denied") != std::string::npos
+       || output.find("Operation not permitted") != std::string::npos) {
+        info.detail = "需要 root 权限读取 SMART（请确认 linas-privd 已运行）";
+        return info;
+    }
     if(output.empty() || exitCode == 127
        || output.find("not found") != std::string::npos
        || output.find("No such file") != std::string::npos) {
@@ -817,20 +887,8 @@ void CStorageManager::SmartAsync(const std::string& device,
                 cb(info);
                 return;
             }
-            int exitCode = -1;
-            std::string output;
-            cJSON* root = cJSON_Parse(dataJson.c_str());
-            if(root != nullptr) {
-                cJSON* ec = cJSON_GetObjectItemCaseSensitive(root, "exitCode");
-                if(cJSON_IsNumber(ec))
-                    exitCode = ec->valueint;
-                cJSON* out = cJSON_GetObjectItemCaseSensitive(root, "output");
-                if(cJSON_IsString(out))
-                    output = out->valuestring;
-                cJSON_Delete(root);
-            }
-            SmartInfo info = ParseSmartOutput(device, output, exitCode, m_smartTempWarnC,
-                                              m_smartTempCritC, m_smartMaxRealloc);
+            SmartInfo info = ParsePrivSmartData(device, dataJson, m_smartTempWarnC,
+                                                m_smartTempCritC, m_smartMaxRealloc);
             m_smartCache[device] = info;
             cb(info);
         });
