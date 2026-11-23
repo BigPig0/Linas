@@ -28,7 +28,7 @@ LimitNOFILE=65536
 # 读 Samba passdb / 绑定 445 需要 root；文件 IO 由程序自身切到 forceUser
 PrivateTmp=true
 ProtectSystem=full
-ReadWritePaths=/opt/linas/conf /opt/linas/data /opt/linas/log /opt/linas/share /opt/linas/inbox /srv/media /media
+ReadWritePaths=-/opt/linas/conf -/opt/linas/data -/opt/linas/log -/opt/linas/share -/opt/linas/inbox
 
 [Install]
 WantedBy=multi-user.target

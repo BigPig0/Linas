@@ -128,6 +128,26 @@ sudo systemctl disable --now smbd nmbd
 否则 `linas-share` 的 SMB 监听会失败（其它协议不受影响），而 445 实际仍由 Samba 提供。
 `linas-web` 只监听高位端口，继续用用户级 unit 即可。
 
+SMB 由独立的 **`linas-smb`**（root 系统服务）监听 445，`linas-share` 设
+`[Share] smbInShare=false` 后完全不碰 SMB。`linas-smb` 的账号策略：
+
+| Samba 配置 | Linas 等价项 |
+|---|---|
+| `passdb backend = tdbsam` + `valid users = wll` | `[Smb] importSambaHashes=true`：启动时与每 60 秒用 `pdbedit -L -w` 导入系统账号 NT 哈希 |
+| `map to guest = bad user` | `[Smb] guest=true`：未知用户名（不是口令错误）降级为 guest 会话 |
+| `public = yes` / `guest ok` | 共享 `guestOk=true`（写权限再加 `guestWrite=true`） |
+| `force user/group = wll` | `[Smb] forceUser=wll`：文件 IO 的 fsuid/fsgid 切到该账号，避免 root 属主文件 |
+
+切换步骤（会中断 SMB 连接）：
+
+```bash
+sudo systemctl disable --now smbd nmbd          # 释放 445/139/137（保留 passdb 供 linas-smb 读取）
+sudo systemctl enable --now linas-smb           # 需要按实际前缀安装 unit
+```
+
+长期完全移除 Samba 前，请先在 Linas 里为同名账号设置口令（写入 ntHash），
+否则 `importSambaHashes` 没有数据源，只有 Linas 账号能登录 SMB。
+
 ## 五、升级
 
 ```bash

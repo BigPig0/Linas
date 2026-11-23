@@ -10,7 +10,8 @@ int main(int argc, char** argv) {
     }
 
     linas::CApplication app("linas-smb");
-    if(!app.Init(args.config, args.logConfig))
+    // 不启用通知（避免 root 在切换 fsuid 前额外打开/创建数据库）
+    if(!app.Init(args.config, args.logConfig, false))
         return 1;
 
     // 只加载 auth + share；不加载 storage（避免重复的磁盘/健康采样）。
