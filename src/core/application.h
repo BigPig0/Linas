@@ -45,10 +45,13 @@ public:
 
     /**
      * 初始化：日志、配置文件、事件循环、网络环境。
-     * @param configFile     业务配置文件（INI），为空则跳过
+     * @param configFile     业务配置文件（INI），为空则跳过（linas-privd 不读配置）
      * @param logConfigFile  日志配置文件，为空则使用 uvLogPlus 默认搜索
+     * @param enableNotifier 是否配置通知（webhook/SMTP + 历史库）；
+     *                       特权助手等无数据库进程传 false
      */
-    bool Init(const std::string& configFile, const std::string& logConfigFile);
+    bool Init(const std::string& configFile, const std::string& logConfigFile,
+              bool enableNotifier = true);
 
     /** 注册功能模块（转移所有权）。 */
     void AddModule(std::unique_ptr<IModule> module);
@@ -75,7 +78,7 @@ public:
     std::vector<std::string> ModuleNames() const;
 
 private:
-    bool InitLoop();
+    bool InitLoop(bool enableNotifier);
     void ShutdownLoop();
     static void OnSignal(uv_signal_t* handle, int signum);
 
@@ -83,6 +86,7 @@ private:
     std::string                              m_logFile;   // 从日志配置解析出的滚动日志文件
     uv_loop_t                                m_loop{};
     bool                                     m_loopReady = false;
+    bool                                     m_configLoaded = false;
     std::unique_ptr<CScheduler>              m_scheduler;
     std::shared_ptr<uvNetPlus::CNet>         m_net;
     std::vector<std::unique_ptr<IModule>>    m_modules;

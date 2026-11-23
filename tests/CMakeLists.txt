@@ -10,7 +10,8 @@ add_executable(linas_test_runner
     test_mount.cpp
     test_download.cpp
     test_fs.cpp
-    test_sync.cpp)
+    test_sync.cpp
+    test_priv.cpp)
 
 target_include_directories(linas_test_runner PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(linas_test_runner PRIVATE
@@ -33,6 +34,8 @@ target_link_libraries(linas_test_runner PRIVATE
     linas_download
     linas_fs
     linas_sync
+    linas_priv
+    linas_privd
     linas_webapi)
 
 add_test(NAME linas_unit COMMAND linas_test_runner)

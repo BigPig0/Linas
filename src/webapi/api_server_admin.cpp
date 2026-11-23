@@ -2343,46 +2343,61 @@ void CApiServer::HandleStorage(uvNetPlus::Http::CHttpMsg& msg, const std::string
 
     // ---- 磁盘 SMART ----
     if(path == "/api/storage/smart" && msg.method == METHOD::GET) {
-        SmartInfo info = storage->Smart(UrlDecode(QueryValue(query, "device")));
-        cJSON* root = cJSON_CreateObject();
-        cJSON_AddStringToObject(root, "device", info.device.c_str());
-        cJSON_AddBoolToObject(root, "available", info.available);
-        cJSON_AddStringToObject(root, "health", info.health.c_str());
-        cJSON_AddStringToObject(root, "detail", info.detail.c_str());
-        if(info.temperatureC >= 0)
-            cJSON_AddNumberToObject(root, "temperature", info.temperatureC);
-        if(info.powerOnHours >= 0)
-            cJSON_AddNumberToObject(root, "powerOnHours", static_cast<double>(info.powerOnHours));
-        if(info.reallocatedSectors >= 0)
-            cJSON_AddNumberToObject(root, "reallocatedSectors",
-                                    static_cast<double>(info.reallocatedSectors));
-        if(info.pendingSectors >= 0)
-            cJSON_AddNumberToObject(root, "pendingSectors",
-                                    static_cast<double>(info.pendingSectors));
-        if(info.mediaErrors >= 0)
-            cJSON_AddNumberToObject(root, "mediaErrors", static_cast<double>(info.mediaErrors));
-        if(!info.model.empty())
-            cJSON_AddStringToObject(root, "model", info.model.c_str());
-        SendJson(response, root);
-        cJSON_Delete(root);
+        response.async = true;
+        const std::string device = UrlDecode(QueryValue(query, "device"));
+        storage->SmartAsync(device, [responsePtr = &response](const SmartInfo& info) {
+            cJSON* root = cJSON_CreateObject();
+            cJSON_AddStringToObject(root, "device", info.device.c_str());
+            cJSON_AddBoolToObject(root, "available", info.available);
+            cJSON_AddStringToObject(root, "health", info.health.c_str());
+            cJSON_AddStringToObject(root, "detail", info.detail.c_str());
+            if(info.temperatureC >= 0)
+                cJSON_AddNumberToObject(root, "temperature", info.temperatureC);
+            if(info.powerOnHours >= 0)
+                cJSON_AddNumberToObject(root, "powerOnHours",
+                                        static_cast<double>(info.powerOnHours));
+            if(info.reallocatedSectors >= 0)
+                cJSON_AddNumberToObject(root, "reallocatedSectors",
+                                        static_cast<double>(info.reallocatedSectors));
+            if(info.pendingSectors >= 0)
+                cJSON_AddNumberToObject(root, "pendingSectors",
+                                        static_cast<double>(info.pendingSectors));
+            if(info.mediaErrors >= 0)
+                cJSON_AddNumberToObject(root, "mediaErrors",
+                                        static_cast<double>(info.mediaErrors));
+            if(!info.model.empty())
+                cJSON_AddStringToObject(root, "model", info.model.c_str());
+            SendJson(*responsePtr, root);
+            cJSON_Delete(root);
+        });
         return;
     }
 
     // ---- 挂载/卸载 ----
     if(path == "/api/storage/mount" && msg.method == METHOD::POST) {
-        std::string error;
-        if(storage->Mount(jsonField("device"), jsonField("mountPoint"), jsonField("fsType"), error))
-            SendOk(response, 200, "mounted");
-        else
-            SendError(response, 400, error.c_str());
+        response.async = true;
+        storage->MountAsync(jsonField("device"), jsonField("mountPoint"), jsonField("fsType"),
+                            [responsePtr = &response](bool ok, const std::string& error) {
+            if(ok) {
+                SendOk(*responsePtr, 200, "mounted");
+                return;
+            }
+            const int status = error.find("权限服务离线") != std::string::npos ? 503 : 400;
+            SendError(*responsePtr, status, error.c_str());
+        });
         return;
     }
     if(path == "/api/storage/unmount" && msg.method == METHOD::POST) {
-        std::string error;
-        if(storage->Unmount(jsonField("mountPoint"), error))
-            SendOk(response, 200, "unmounted");
-        else
-            SendError(response, 400, error.c_str());
+        response.async = true;
+        storage->UnmountAsync(jsonField("mountPoint"),
+                              [responsePtr = &response](bool ok, const std::string& error) {
+            if(ok) {
+                SendOk(*responsePtr, 200, "unmounted");
+                return;
+            }
+            const int status = error.find("权限服务离线") != std::string::npos ? 503 : 400;
+            SendError(*responsePtr, status, error.c_str());
+        });
         return;
     }
 

@@ -409,14 +409,17 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         }
         if(path == "/api/storage/disk/sleep" && msg.method == METHOD::POST) {
             const std::string device = JsonString(msg.content, "device");
-            std::string error;
-            if(!storage->SleepDisk(device, error)) {
-                AuditAdmin("storage.sleep", device, false, error);
-                SendError(response, 400, error.c_str());
-                return;
-            }
-            AuditAdmin("storage.sleep", device, true);
-            SendOk(response, 200, "sleeping");
+            response.async = true;
+            storage->SleepDiskAsync(device, [this, responsePtr = &response, device](
+                                                 bool ok, const std::string& error) {
+                AuditAdmin("storage.sleep", device, ok, error);
+                if(!ok) {
+                    const int status = error.find("权限服务离线") != std::string::npos ? 503 : 400;
+                    SendError(*responsePtr, status, error.c_str());
+                    return;
+                }
+                SendOk(*responsePtr, 200, "sleeping");
+            });
             return;
         }
         if(path == "/api/storage/disk/wake" && msg.method == METHOD::POST) {

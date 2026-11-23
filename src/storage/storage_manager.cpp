@@ -1,5 +1,7 @@
 #include "storage_manager.h"
 
+#include "priv_client.h"
+
 #include "schema.h"
 
 #include "sql.h"
@@ -13,6 +15,8 @@
 
 #include "application.h"
 #include "config.h"
+
+#include "cJSON.h"
 #include "log.h"
 
 #ifdef WINDOWS_IMPL
@@ -589,6 +593,15 @@ SmartInfo CStorageManager::Smart(const std::string& device) {
     int status = pclose(pipe);
     int exitCode = (status != -1 && WIFEXITED(status)) ? WEXITSTATUS(status) : -1;
 
+    return ParseSmartOutput(device, output, exitCode, m_smartTempWarnC, m_smartTempCritC,
+                            m_smartMaxRealloc);
+}
+
+SmartInfo CStorageManager::ParseSmartOutput(const std::string& device, const std::string& output,
+                                            int exitCode, int tempWarnC, int tempCritC,
+                                            int64_t maxRealloc) {
+    SmartInfo info;
+    info.device = device;
     if(output.empty() || exitCode == 127
        || output.find("not found") != std::string::npos
        || output.find("No such file") != std::string::npos) {
@@ -674,12 +687,12 @@ SmartInfo CStorageManager::Smart(const std::string& device) {
 
     // ---- 阈值判定：FAILED > WARN（温度/重映射）> PASSED ----
     bool warn = false;
-    if(info.temperatureC >= 0 && m_smartTempCritC > 0 && info.temperatureC >= m_smartTempCritC)
+    if(info.temperatureC >= 0 && tempCritC > 0 && info.temperatureC >= tempCritC)
         warn = true;
-    else if(info.temperatureC >= 0 && m_smartTempWarnC > 0
-            && info.temperatureC >= m_smartTempWarnC)
+    else if(info.temperatureC >= 0 && tempWarnC > 0
+            && info.temperatureC >= tempWarnC)
         warn = true;
-    if(info.reallocatedSectors > m_smartMaxRealloc || info.pendingSectors > 0)
+    if(info.reallocatedSectors > maxRealloc || info.pendingSectors > 0)
         warn = true;
     if(info.mediaErrors > 0)
         warn = true;
@@ -697,8 +710,8 @@ SmartInfo CStorageManager::Smart(const std::string& device) {
     if(info.pendingSectors >= 0)
         summary << " 待映射=" << info.pendingSectors;
     if(warn && info.health == "WARN")
-        summary << "（超过阈值 [" << m_smartTempWarnC << "C/" << m_smartTempCritC << "C/重映射≤"
-                << m_smartMaxRealloc << "]）";
+        summary << "（超过阈值 [" << tempWarnC << "C/" << tempCritC << "C/重映射≤"
+                << maxRealloc << "]）";
     info.detail = summary.str();
     if(info.model.empty()) {
         const size_t dm = output.find("Device Model:");
@@ -712,6 +725,118 @@ SmartInfo CStorageManager::Smart(const std::string& device) {
         }
     }
     return info;
+}
+
+CPrivClient* CStorageManager::Priv() const {
+    if(m_app == nullptr)
+        return nullptr;
+    return dynamic_cast<CPrivClient*>(m_app->FindModule("priv"));
+}
+
+bool CStorageManager::HasPrivilegedOps() const {
+    auto* priv = Priv();
+    return priv != nullptr && priv->Enabled() && priv->Available();
+}
+
+void CStorageManager::MountAsync(const std::string& device, const std::string& mountPoint,
+                                 const std::string& fsType, PrivilegedCallback cb) {
+    auto* priv = Priv();
+    if(priv != nullptr && priv->Enabled()) {
+        if(!priv->Available()) {
+            cb(false, "权限服务离线（linas-privd 未运行）");
+            return;
+        }
+        priv->Mount(device, mountPoint, fsType, "",
+                    [this, device, mountPoint, cb](bool ok, const std::string& error,
+                                                   const std::string&) {
+            if(ok) {
+                LINAS_INFO("已挂载 %s -> %s（经 linas-privd）", device.c_str(),
+                           mountPoint.c_str());
+                Refresh();
+            }
+            cb(ok, error);
+        });
+        return;
+    }
+    std::string error;
+    const bool ok = Mount(device, mountPoint, fsType, error);
+    cb(ok, error);
+}
+
+void CStorageManager::UnmountAsync(const std::string& mountPoint, PrivilegedCallback cb) {
+    auto* priv = Priv();
+    if(priv != nullptr && priv->Enabled()) {
+        if(!priv->Available()) {
+            cb(false, "权限服务离线（linas-privd 未运行）");
+            return;
+        }
+        priv->Umount(mountPoint, [this, mountPoint, cb](bool ok, const std::string& error,
+                                                        const std::string&) {
+            if(ok) {
+                LINAS_INFO("已卸载 %s（经 linas-privd）", mountPoint.c_str());
+                Refresh();
+            }
+            cb(ok, error);
+        });
+        return;
+    }
+    std::string error;
+    const bool ok = Unmount(mountPoint, error);
+    cb(ok, error);
+}
+
+void CStorageManager::SleepDiskAsync(const std::string& device, PrivilegedCallback cb) {
+    auto* priv = Priv();
+    if(priv != nullptr && priv->Enabled()) {
+        if(!priv->Available()) {
+            cb(false, "权限服务离线（linas-privd 未运行）");
+            return;
+        }
+        priv->Sleep(device, [device, cb](bool ok, const std::string& error, const std::string&) {
+            if(ok)
+                LINAS_INFO("磁盘已休眠: %s（经 linas-privd）", device.c_str());
+            cb(ok, error);
+        });
+        return;
+    }
+    std::string error;
+    const bool ok = SleepDisk(device, error);
+    cb(ok, error);
+}
+
+void CStorageManager::SmartAsync(const std::string& device,
+                                 std::function<void(const SmartInfo&)> cb) {
+    auto* priv = Priv();
+    if(priv != nullptr && priv->Enabled() && priv->Available()) {
+        priv->Smart(device, [this, device, cb](bool ok, const std::string& error,
+                                               const std::string& dataJson) {
+            if(!ok) {
+                SmartInfo info;
+                info.device = device;
+                info.detail = error;
+                cb(info);
+                return;
+            }
+            int exitCode = -1;
+            std::string output;
+            cJSON* root = cJSON_Parse(dataJson.c_str());
+            if(root != nullptr) {
+                cJSON* ec = cJSON_GetObjectItemCaseSensitive(root, "exitCode");
+                if(cJSON_IsNumber(ec))
+                    exitCode = ec->valueint;
+                cJSON* out = cJSON_GetObjectItemCaseSensitive(root, "output");
+                if(cJSON_IsString(out))
+                    output = out->valuestring;
+                cJSON_Delete(root);
+            }
+            SmartInfo info = ParseSmartOutput(device, output, exitCode, m_smartTempWarnC,
+                                              m_smartTempCritC, m_smartMaxRealloc);
+            m_smartCache[device] = info;
+            cb(info);
+        });
+        return;
+    }
+    cb(Smart(device));
 }
 
 void CStorageManager::RefreshQuotaRules() const {

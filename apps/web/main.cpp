@@ -17,6 +17,6 @@ int main(int argc, char** argv) {
     // rdesk（RustDesk 信令/中继/API）与 web 同进程：单服务、单数据库连接。
     // 独立进程形态（linas-rdesk）仍可单独运行（配置 modules=rdesk），二者互斥——
     // 信令/中继端口只有一份。
-    app.AddModulesFromConfig("storage,fs,sync,auth,media,video,backup,share,mount,download,rdesk,webapi");
+    app.AddModulesFromConfig("storage,fs,sync,auth,media,video,backup,share,mount,download,rdesk,priv,webapi");
     return app.Run();
 }
