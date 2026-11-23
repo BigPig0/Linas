@@ -77,6 +77,9 @@ public:
      */
     void SetEmbedded(bool embedded) { m_embedded = embedded; }
     bool Embedded() const { return m_embedded; }
+    /** SMB-only 模式（linas-smb）：只监听 SMB，不启动 FTP/SFTP/WebDAV/发现/控制套接字。 */
+    void SetSmbOnly(bool smbOnly) { m_smbOnly = smbOnly; }
+    bool SmbOnly() const { return m_smbOnly; }
 
     // ---- 供 WebDAV 处理器使用的查询/授权接口 ----
     /*---------- 需重启项：优雅重启监听 ----------*/
@@ -116,8 +119,10 @@ public:
      * @param cb 为空 = 尽力通知、不等待应答；返回 false 表示无法发起（如未配置）。
      */
     bool NotifyPeerRestart(NotifyCallback cb);
-    /** 生效端口状态文件（`<config>.share-state`）：重启/启动后写回，供其它进程读取 */
+    /** 生效端口状态文件（`<config>.share-state`）：linas-share 写回，供其它进程读取 */
     static std::string StateFilePath(const std::string& configFile);
+    /** linas-smb 的生效端口文件（`<config>.smb-state`），与 share 分开避免互相覆盖 */
+    static std::string SmbStateFilePath(const std::string& configFile);
 
     /*---------- 在线编辑（写回 linas.conf + 热重载） ----------*/
     /**
@@ -194,6 +199,13 @@ private:
     /** 启动/停止控制套接字（只有独立的 linas-share 启动它） */
     void StartControl();
     void StopControl();
+    /** root 进程把文件 IO 的 fsuid/fsgid 切到 forceUser（Samba 的 force user 等价物）。 */
+    void ApplyForceUser();
+    /** 从 Samba passdb 导入系统账号 NT 哈希（需 root；失败仅告警）。 */
+    void LoadSambaHashes();
+    /** 读取 Samba passdb 并刷新哈希缓存（定时器） */
+    void RefreshSambaHashes();
+    void StopSambaHashTimer();
     void HandleControlLine(const std::shared_ptr<uvNetPlus::CUnixSocket>& client,
                            const std::string& line);
     /** 写回配置前的一致性校验（名称/路径唯一性、路径合法性） */
@@ -207,6 +219,10 @@ private:
     /** 从请求头解析 Basic 认证并校验；成功时写入 user。 */
     bool BasicAuth(const uvNetPlus::Http::CHttpMsg& msg, User& user,
                    const std::string& service) const;
+    /** 按用户名取用户（系统/Samba 账号优先，其次 auth 模块；回退凭据/免认证模式）。 */
+    bool LookupUser(const std::string& name, User& out) const;
+    /** 是否是系统账号（Samba passdb 导入的 NT 哈希或 POSIX 用户）。 */
+    bool IsSystemUser(const std::string& name) const;
 
 #if defined(LINAS_HAS_SFTP)
     /** 一个 SFTP 挂载点：虚拟前缀（如 "/public"）→ 共享 */
@@ -218,8 +234,6 @@ private:
     /** 计算 SFTP 根目录与共享虚拟前缀（sftpRoot 显式配置或共享公共父目录）。 */
     bool BuildSftpExposed();
     bool EnsureHostKey(const std::string& path) const;
-    /** 按用户名取用户（auth 模块优先；回退凭据/免认证模式）。 */
-    bool LookupUser(const std::string& name, User& out) const;
     /** 虚拟路径 → 所属共享（挂载点最长前缀匹配）。 */
     const ShareDef* ShareOfVPath(const std::string& vpath) const;
     /** 虚拟路径 -> 文件系统绝对路径（按共享/挂载表解析；失败返回空） */
@@ -288,6 +302,22 @@ private:
 
     // ---- 控制套接字（web → linas-share 的重载/重启通知）----
     std::shared_ptr<uvNetPlus::CUnixServer> m_control;
+
+    // ---- SMB-only / Samba 账号迁移 ----
+    bool        m_smbOnly = false;          // linas-smb：只启动 SMB
+    bool        m_smbInShare = true;        // [Share] smbInShare：linas-share 是否也启动 SMB
+    std::string m_forceUser;                // [Smb] forceUser：root 进程文件 IO 的身份
+    int         m_forceUid = -1;
+    int         m_forceGid = -1;
+    bool        m_importSambaHashes = false;  // [Smb] importSambaHashes
+    std::string m_pdbeditBin;               // [Smb] pdbeditBin
+    std::string m_systemAuthRole = "user";  // 系统账号在 Linas 中的角色
+    bool        m_guestEnabled = false;     // [Smb] guest：允许匿名 SMB 会话
+    uint64_t    m_sambaHashTimer = 0;
+    bool        m_sambaHashWarned = false;
+    size_t      m_sambaHashLastSize = 0;
+    mutable std::mutex              m_sambaMutex;
+    std::map<std::string, std::string> m_sambaHashes;  // username -> 16B NT hash
 
     std::vector<ShareDef> m_shares;
     std::string           m_configFile;      // 已加载的配置文件路径

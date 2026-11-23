@@ -112,6 +112,8 @@ bool WriteSharesToConfig(const std::string& file, const std::vector<ShareDef>& s
         out.push_back("writeGroups=" + JoinList(s.writeGroups));
         if(s.protocol == "smb")
             out.push_back(std::string("smbEncrypt=") + (s.smbEncrypt ? "true" : "false"));
+        out.push_back(std::string("guestOk=") + (s.guestOk ? "true" : "false"));
+        out.push_back(std::string("guestWrite=") + (s.guestWrite ? "true" : "false"));
     }
 
     std::string content;

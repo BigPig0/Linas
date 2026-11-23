@@ -109,7 +109,7 @@ if [ "$WITH_SYSTEMD" = "1" ]; then
         exit 1
     fi
     UNIT_DIR=/etc/systemd/system
-    for unit in linas-web.service linas-share.service linas-privd.service; do
+    for unit in linas-web.service linas-share.service linas-smb.service linas-privd.service; do
         src_unit="$SRC/share/linas/systemd/$unit"
         [ -f "$src_unit" ] || src_unit="$SCRIPT_DIR/systemd/$unit"
         [ -f "$src_unit" ] || src_unit="$ROOT/packaging/systemd/$unit"
@@ -124,13 +124,14 @@ if [ "$WITH_SYSTEMD" = "1" ]; then
         echo "  安装 unit: $UNIT_DIR/$unit"
     done
     systemctl daemon-reload
-    echo "  已 daemon-reload；启动：systemctl enable --now linas-privd linas-web linas-share"
+    echo "  已 daemon-reload；启动：systemctl enable --now linas-privd linas-smb linas-web linas-share"
 fi
 
 echo
 echo "完成。启动："
 echo "  $PREFIX/bin/linas-web   --config $PREFIX/conf/linas.conf --log-config $PREFIX/conf/uvlogplus.properties"
 echo "  $PREFIX/bin/linas-share --config $PREFIX/conf/linas.conf --log-config $PREFIX/conf/uvlogplus.properties"
+echo "  $PREFIX/bin/linas-smb  --config $PREFIX/conf/linas.conf --log-config $PREFIX/conf/uvlogplus.properties   # 需 root（445）"
 echo "  $PREFIX/bin/linas-privd --socket /run/linas/priv.sock --socket-group linas --allow-uid $(id -u linas 2>/dev/null || echo 1000)   # 需 root"
 echo "首次启动若 conf 中 adminPassword 为空，浏览器打开 http://<host>:8080/ 会引导设置管理员口令。"
 echo "SFTP 主机密钥（conf/ssh_host_rsa_key）在首次启动时自动生成（需要 ssh-keygen）。"

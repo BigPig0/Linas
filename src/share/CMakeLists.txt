@@ -3,6 +3,7 @@ add_library(linas_share STATIC
     share_config.cpp
     share_edit.cpp
     share_manager.cpp
+    ntlm_source.cpp
     trash.cpp
     webdav_share.cpp)
 

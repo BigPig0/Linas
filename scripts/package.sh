@@ -56,7 +56,7 @@ STAGE="$(mktemp -d /tmp/linas_stage_XXXXXX)"
 trap 'rm -rf "$STAGE"' EXIT
 cmake --install "$BUILD" --prefix "$STAGE" > /tmp/linas_pkg_install.log 2>&1 \
     || { echo "安装失败"; tail -20 /tmp/linas_pkg_install.log; exit 1; }
-for f in bin/linas-web bin/linas-share bin/linas-privd; do
+for f in bin/linas-web bin/linas-share bin/linas-smb bin/linas-privd; do
     [ -x "$STAGE/$f" ] || { echo "缺少可执行文件: $f"; exit 1; }
 done
 echo "  bin: $(ls "$STAGE/bin" | tr '\n' ' ')"
@@ -85,10 +85,11 @@ Linas NAS ${VERSION}（${ARCH}，${DATE}）
   1) tar -xJf ${NAME}.tar.xz && cd ${NAME}
   2) sudo ./install.sh --prefix /opt/linas --with-systemd
      （或用户目录：./install.sh --prefix ~/linas --no-user）
-  3) sudo systemctl enable --now linas-privd linas-web linas-share（若用了 --with-systemd）
+  3) sudo systemctl enable --now linas-privd linas-smb linas-web linas-share（若用了 --with-systemd）
      否则手工启动：
        /opt/linas/bin/linas-web   --config /opt/linas/conf/linas.conf --log-config /opt/linas/conf/uvlogplus.properties
        /opt/linas/bin/linas-share --config /opt/linas/conf/linas.conf --log-config /opt/linas/conf/uvlogplus.properties
+       sudo /opt/linas/bin/linas-smb --config /opt/linas/conf/linas.conf --log-config /opt/linas/conf/uvlogplus.properties
        sudo /opt/linas/bin/linas-privd --socket /run/linas/priv.sock --socket-group linas --allow-uid <服务账号 uid>
   4) 浏览器打开 http://<主机>:8080/ —— 首次访问会引导设置管理员口令
      （conf 中 adminPassword 留空即启用引导；填了则直接创建该账号）

@@ -66,6 +66,10 @@ std::vector<ShareDef> ParseSharesFromConfig() {
         share.writeGroups = SplitList(CConfig::Get("Share." + name, "writeGroups", ""));
         share.smbEncrypt = share.protocol == "smb"
                            && CConfig::GetBool("Share." + name, "smbEncrypt", false);
+        // 兼容 Samba 的 public=yes（guest ok）：两种写法都接受
+        share.guestOk = CConfig::GetBool("Share." + name, "guestOk",
+                                         CConfig::GetBool("Share." + name, "public", false));
+        share.guestWrite = CConfig::GetBool("Share." + name, "guestWrite", false);
         shares.push_back(std::move(share));
     }
     return shares;

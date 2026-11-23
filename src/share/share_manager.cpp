@@ -10,12 +10,15 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <pwd.h>
+#include <sys/fsuid.h>
 #include <unistd.h>
 
 #include "application.h"
 #include "base64.h"
 #include "cJSON.h"
 #include "config.h"
+#include "ntlm_source.h"
 #include "share_config.h"
 #include "log.h"
 #include "share_path.h"
@@ -139,6 +142,7 @@ void CShareManager::LoadServiceConfig() {
     m_sftpHostKey = CConfig::Get("Share", "sftpHostKey", "./conf/ssh_host_rsa_key");
     m_sftpAuthorizedKeys = CConfig::Get("Share", "sftpAuthorizedKeys", "./conf/authorized_keys.d");
 #if defined(LINAS_HAS_SMB)
+    m_smbInShare = CConfig::GetBool("Share", "smbInShare", true);
     m_smbPort = CConfig::GetInt("Share", "smbPort", 445);
     m_smbName = CConfig::Get("Share", "smbName", "");
     m_smbSigningRequired = CConfig::GetBool("Share", "smbSigningRequired", false);
@@ -172,6 +176,13 @@ void CShareManager::LoadServiceConfig() {
 #endif
 
     // ---- 局域网发现（WSD / NBNS）：让 Windows「网络」里出现本机 ----
+    // ---- 独立 linas-smb / Samba 账号迁移 ----
+    m_forceUser = CConfig::Get("Smb", "forceUser", "");
+    m_importSambaHashes = CConfig::GetBool("Smb", "importSambaHashes", false);
+    m_pdbeditBin = CConfig::Get("Smb", "pdbeditBin", "pdbedit");
+    m_systemAuthRole = CConfig::Get("Smb", "systemUserRole", "user");
+    m_guestEnabled = CConfig::GetBool("Smb", "guest", false);
+
     m_discover = CConfig::GetBool("Share", "discover", false);
     m_discoverAddress = CConfig::Get("Share", "discoverAddress", "");
     m_discoverName = CConfig::Get("Share", "discoverName", "");
@@ -216,6 +227,17 @@ bool CShareManager::Init(CApplication& app) {
     for(const auto& share : m_shares)
         fs::create_directories(share.path, ec);
 
+    // 顺序很重要：先以 root 读取 Samba passdb（pdbedit 需要 root），
+    // 再把本线程的文件 IO 身份（fsuid/fsgid）切到 forceUser。
+    if(m_importSambaHashes && ::geteuid() == 0) {
+        LoadSambaHashes();
+        m_sambaHashTimer = m_app->Scheduler().Every(60 * 1000, [this]() { RefreshSambaHashes(); });
+        if(m_sambaHashes.empty())
+            LINAS_WARN("Samba passdb 未读到 NT 哈希（pdbedit=%s）；SMB 将只接受 Linas 用户",
+                       m_pdbeditBin.c_str());
+    }
+    ApplyForceUser();
+
     LINAS_INFO("共享模块就绪：%zu 个共享，认证=%s",
                m_shares.size(), m_auth != nullptr ? "auth 模块" : "配置回退");
     return true;
@@ -223,12 +245,20 @@ bool CShareManager::Init(CApplication& app) {
 
 namespace {
 /** 写「生效端口」状态文件（定义见下；Start/重启后调用） */
-void WriteShareState(const std::string& configFile, const std::map<std::string, int>& ports);
+void WriteShareState(const std::string& path, const std::map<std::string, int>& ports);
+std::string StateFileFor(const std::string& configFile, bool smbOnly);
 } // namespace
 
 void CShareManager::Start() {
     if(m_embedded) {
         LINAS_INFO("共享模块嵌入式模式：不监听 FTP/WebDAV/SFTP/SMB（WebDAV 由 linas-web 提供）");
+        return;
+    }
+    if(m_smbOnly) {
+        LINAS_INFO("SMB-only 模式（linas-smb）：只监听 SMB，不启动 FTP/WebDAV/SFTP/发现");
+        StartSmb();
+        StartConfigWatch(5);
+        WriteShareState(StateFileFor(m_configFile, m_smbOnly), LivePorts());
         return;
     }
     StartFtp();
@@ -238,7 +268,74 @@ void CShareManager::Start() {
     StartDiscover();
     StartControl();               // 控制套接字：web 主动通知重载/重启
     StartConfigWatch(5);          // 配置文件变更轮询（手工编辑后热重载共享定义）
-    WriteShareState(m_configFile, LivePorts());
+    WriteShareState(StateFileFor(m_configFile, m_smbOnly), LivePorts());
+}
+
+void CShareManager::ApplyForceUser() {
+    if(::geteuid() != 0 || m_forceUser.empty())
+        return;
+    struct passwd* pw = ::getpwnam(m_forceUser.c_str());
+    if(pw == nullptr) {
+        LINAS_WARN("[Smb] forceUser=%s 不存在；SMB 文件将以 root 身份写入", m_forceUser.c_str());
+        return;
+    }
+    m_forceUid = static_cast<int>(pw->pw_uid);
+    m_forceGid = static_cast<int>(pw->pw_gid);
+    ::setfsgid(static_cast<gid_t>(m_forceGid));
+    ::setfsuid(static_cast<uid_t>(m_forceUid));
+    if(::setfsuid(static_cast<uid_t>(m_forceUid)) != m_forceUid
+       || ::setfsgid(static_cast<gid_t>(m_forceGid)) != m_forceGid) {
+        LINAS_WARN("[Smb] forceUser=%s 切换 fsuid/fsgid 失败（需要 root）",
+                   m_forceUser.c_str());
+        m_forceUid = -1;
+        m_forceGid = -1;
+        return;
+    }
+    LINAS_INFO("SMB 文件 IO 以 %s(uid=%d,gid=%d) 的 fsuid 执行（Samba force user 等价）",
+               m_forceUser.c_str(), m_forceUid, m_forceGid);
+}
+
+void CShareManager::LoadSambaHashes() {
+    if(::geteuid() != 0)
+        return;
+    std::map<std::string, std::string> hashes;
+    std::string error;
+    if(!LoadSambaNtHashes(m_pdbeditBin, hashes, error)) {
+        if(!m_sambaHashWarned) {
+            LINAS_WARN("读取 Samba passdb 失败：%s（SMB 将只接受 Linas 用户）", error.c_str());
+            m_sambaHashWarned = true;
+        }
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_sambaMutex);
+        m_sambaHashes.swap(hashes);
+    }
+    m_sambaHashWarned = false;
+    if(m_sambaHashes.size() != m_sambaHashLastSize) {
+        LINAS_INFO("已从 Samba passdb 载入 %zu 个系统账号的 NT 哈希", m_sambaHashes.size());
+        m_sambaHashLastSize = m_sambaHashes.size();
+    }
+}
+
+void CShareManager::RefreshSambaHashes() {
+    if(::geteuid() != 0)
+        return;
+    // 定时器回调运行在事件循环线程（fsuid 已切到 forceUser）；读 passdb 需要 root
+    ::setfsgid(0);
+    ::setfsuid(0);
+    LoadSambaHashes();
+    if(m_forceUid >= 0) {
+        ::setfsgid(static_cast<gid_t>(m_forceGid));
+        ::setfsuid(static_cast<uid_t>(m_forceUid));
+    }
+}
+
+void CShareManager::StopSambaHashTimer() {
+    if(m_sambaHashTimer != 0 && m_app != nullptr) {
+        m_app->Scheduler().Cancel(m_sambaHashTimer);
+        m_sambaHashTimer = 0;
+    }
 }
 
 std::string CShareManager::ControlSocketPath(const std::string& configFile) {
@@ -484,20 +581,45 @@ std::string CShareManager::StateFilePath(const std::string& configFile) {
     return configFile + ".share-state";
 }
 
+std::string CShareManager::SmbStateFilePath(const std::string& configFile) {
+    return configFile + ".smb-state";
+}
+
+namespace {
+std::string StateFileFor(const std::string& configFile, bool smbOnly) {
+    return smbOnly ? CShareManager::SmbStateFilePath(configFile)
+                   : CShareManager::StateFilePath(configFile);
+}
+} // namespace
+
 namespace {
 
 /** 写「生效端口」状态文件（其它进程读取用；原子替换） */
-void WriteShareState(const std::string& configFile, const std::map<std::string, int>& ports) {
-    if(configFile.empty())
+void WriteShareState(const std::string& path, const std::map<std::string, int>& ports) {
+    if(path.empty())
         return;
-    const std::string path = configFile + ".share-state";
     const std::string tmp = path + ".tmp";
+    // 合并：linas-share 与 linas-smb 是两个进程，各自只写自己负责的端口，
+    // 不能互相截断（否则「当前生效端口」会丢一半）。
+    std::map<std::string, int> merged;
+    {
+        std::ifstream in(path);
+        std::string line;
+        while(std::getline(in, line)) {
+            const size_t eq = line.find('=');
+            if(eq == std::string::npos || line.compare(0, eq, "seen") == 0)
+                continue;
+            merged[line.substr(0, eq)] = std::atoi(line.c_str() + eq + 1);
+        }
+    }
+    for(const auto& kv : ports)
+        merged[kv.first] = kv.second;
     {
         std::ofstream out(tmp, std::ios::trunc);
         if(!out.is_open())
             return;
         out << "seen=" << static_cast<long long>(std::time(nullptr)) << "\n";
-        for(const auto& kv : ports)
+        for(const auto& kv : merged)
             out << kv.first << "=" << kv.second << "\n";
     }
     std::error_code ec;
@@ -510,6 +632,28 @@ void WriteShareState(const std::string& configFile, const std::map<std::string, 
 
 bool CShareManager::RestartServices(std::string& error) {
     error.clear();
+    if(m_smbOnly) {
+        if(m_smbServer) {
+            m_smbServer->Close();
+            m_smbServer.reset();
+        }
+        if(!CConfig::Reload()) {
+            error = "重新读取配置文件失败";
+            return false;
+        }
+        LoadServiceConfig();
+        LoadShares();
+        StartSmb();
+        std::error_code statEc;
+        const auto t = fs::last_write_time(m_configFile, statEc);
+        m_lastStat = statEc ? std::string()
+                            : (std::to_string(static_cast<long long>(t.time_since_epoch().count()))
+                               + ":" + std::to_string(fs::file_size(m_configFile, statEc)));
+        WriteShareState(StateFileFor(m_configFile, m_smbOnly), LivePorts());
+        LINAS_INFO("SMB 服务已重启：端口=%d IPC$=%s 访客=%s", m_smbPort,
+                   m_smbIpc ? "开" : "关", m_guestEnabled ? "开" : "关");
+        return true;
+    }
     if(m_embedded) {
         if(!CConfig::Reload()) {
             error = "重新读取配置文件失败";
@@ -561,7 +705,7 @@ bool CShareManager::RestartServices(std::string& error) {
     LINAS_INFO("共享服务已重启：FTP=%d WebDAV=%d SFTP=%d SMB=%d 局域网发现=%s",
                m_ftpPort, m_davPort, m_sftpPort, m_smbPort,
                (m_discover && m_discoverer) ? "开" : "关");
-    WriteShareState(m_configFile, LivePorts());
+    WriteShareState(StateFileFor(m_configFile, m_smbOnly), LivePorts());
     return true;
 }
 
@@ -615,15 +759,21 @@ bool CShareManager::CheckQuota(const std::string& fsPath, uint64_t bytes,
 
 std::map<std::string, int> CShareManager::LivePorts() const {
     std::map<std::string, int> out;
+    if(m_smbOnly) {
+#if defined(LINAS_HAS_SMB)
+        out["smb"] = m_smbServer ? m_smbPort : 0;
+#endif
+        return out;
+    }
     out["ftp"] = m_server ? m_ftpPort : 0;
     out["webdav"] = m_davServer ? m_davPort : 0;
-    out["sftp"] = 0;
-    out["smb"] = 0;
 #if defined(LINAS_HAS_SFTP)
     out["sftp"] = m_sshServer ? m_sftpPort : 0;
 #endif
 #if defined(LINAS_HAS_SMB)
-    out["smb"] = m_smbServer ? m_smbPort : 0;
+    // smbInShare=false 时不写 smb 键：保留 linas-smb 写入的生效端口
+    if(m_smbInShare)
+        out["smb"] = m_smbServer ? m_smbPort : 0;
 #endif
     return out;
 }
@@ -764,6 +914,13 @@ void CShareManager::StartConfigWatch(unsigned intervalSec) {
                 + std::to_string(fs::file_size(m_configFile, ec));
             if(stamp == m_lastStat)
                 return;
+            if(m_smbOnly) {
+                LINAS_INFO("检测到配置文件变更，重启 SMB 监听");
+                std::string error;
+                if(!RestartServices(error))
+                    LINAS_ERROR("SMB 重启失败: %s", error.c_str());
+                return;
+            }
             LINAS_INFO("检测到配置文件变更，热重载共享定义");
             Reload();
         });
@@ -774,6 +931,7 @@ void CShareManager::Stop() {
         m_app->Scheduler().Cancel(m_watchTimer);
         m_watchTimer = 0;
     }
+    StopSambaHashTimer();
     StopControl();
     if(m_server) {
         m_server->Close();
@@ -1578,6 +1736,25 @@ bool CShareManager::BuildSftpExposed() {
     return true;
 }
 
+bool CShareManager::IsSystemUser(const std::string& name) const {
+    if(name.empty())
+        return false;
+    {
+        std::lock_guard<std::mutex> lock(m_sambaMutex);
+        if(m_sambaHashes.find(name) != m_sambaHashes.end())
+            return true;
+    }
+    if(m_forceUid >= 0) {
+        struct passwd pwd;
+        struct passwd* result = nullptr;
+        char buffer[4096] = {0};
+        if(::getpwnam_r(name.c_str(), &pwd, buffer, sizeof(buffer), &result) == 0
+           && result != nullptr)
+            return true;
+    }
+    return false;
+}
+
 bool CShareManager::LookupUser(const std::string& name, User& out) const {
     // 免认证模式：任意来访者按管理员处理（与 WebDAV 的 guest 语义一致）
     if(!m_requireAuth) {
@@ -1585,8 +1762,14 @@ bool CShareManager::LookupUser(const std::string& name, User& out) const {
         out.role = "admin";
         return true;
     }
-    if(m_auth != nullptr)
-        return m_auth->GetUser(name, out);
+    // 系统账号优先（Samba passdb / POSIX 用户），Linas 用户表兜底
+    if(IsSystemUser(name)) {
+        out.name = name;
+        out.role = m_systemAuthRole;
+        return true;
+    }
+    if(m_auth != nullptr && m_auth->GetUser(name, out))
+        return true;
     if(name == m_fallbackUser) {
         out.name = name;
         out.role = "admin";
@@ -1831,13 +2014,24 @@ void CShareManager::StartSftp() {
 bool CShareManager::SmbAuth(const std::string& user, std::string& ntHash) const {
     if(user.empty())
         return false;
-    if(m_auth != nullptr)
-        return m_auth->GetNtHash(user, ntHash);   // 用户存在 + 已存 NT 哈希
-    // auth 模块不可用：回退凭据（即时派生 NT 哈希）
-    if(m_requireAuth && user != m_fallbackUser)
-        return false;
-    ntHash = uvNetPlus::Smb::NtlmHash(m_fallbackPassword);
-    return ntHash.size() == 16;
+    // 1) Samba passdb 导入的系统账号哈希（迁移期与系统口令保持一致）
+    {
+        std::lock_guard<std::mutex> lock(m_sambaMutex);
+        auto it = m_sambaHashes.find(user);
+        if(it != m_sambaHashes.end() && it->second.size() == 16) {
+            ntHash = it->second;
+            return true;
+        }
+    }
+    // 2) Linas 用户表（创建/改密时写入 ntHash）
+    if(m_auth != nullptr && m_auth->GetNtHash(user, ntHash))
+        return true;
+    // 3) auth 模块不可用：回退凭据（即时派生 NT 哈希）
+    if(m_auth == nullptr && (!m_requireAuth || user == m_fallbackUser)) {
+        ntHash = uvNetPlus::Smb::NtlmHash(m_fallbackPassword);
+        return ntHash.size() == 16;
+    }
+    return false;
 }
 
 const ShareDef* CShareManager::FindShareNoCase(const std::string& name) const {
@@ -1855,6 +2049,10 @@ const ShareDef* CShareManager::FindShareNoCase(const std::string& name) const {
 }
 
 void CShareManager::StartSmb() {
+    if(!m_smbOnly && !m_smbInShare) {
+        LINAS_INFO("SMB 由独立 linas-smb 提供（[Share] smbInShare=false）");
+        return;
+    }
     if(!m_enable) {
         LINAS_INFO("SMB 共享未启用（[Share] enable=false）");
         return;
@@ -1970,8 +2168,8 @@ void CShareManager::StartSmb() {
             m_auth->Audit(user, "login", "smb", false, "NTLM 认证失败（不存在或无 NT 哈希）");
         return false;
     };
-    // 免认证模式：接受匿名（guest）会话
-    server->OnAnonymous = [this]() { return !m_requireAuth; };
+    // 匿名/guest 会话：Samba 的 map to guest / public=yes 等价物（受 [Smb] guest 控制）
+    server->OnAnonymous = [this]() { return m_guestEnabled || !m_requireAuth; };
 
     // 每用户传输限速：延迟 READ/WRITE 应答（客户端凭据耗尽后停流）
     server->OnRateLimit = [this](const std::string& user)
@@ -1992,8 +2190,12 @@ void CShareManager::StartSmb() {
     server->OnShareEnum = [this](const std::string& user,
                                  std::vector<uvNetPlus::Smb::SmbShareEntry>& out) {
         User u;
-        if(!LookupUser(user, u))
+        if(user.empty()) {
+            u.name = "guest";
+            u.role = "guest";
+        } else if(!LookupUser(user, u)) {
             return;
+        }
         for(const ShareDef* def : SharesFor(u, "smb")) {
             if(def == nullptr)
                 continue;
@@ -2015,7 +2217,10 @@ void CShareManager::StartSmb() {
             return false;
         }
         User u;
-        if(!LookupUser(user, u)) {
+        if(user.empty()) {
+            u.name = "guest";
+            u.role = "guest";
+        } else if(!LookupUser(user, u)) {
             LINAS_WARN("SMB: 用户 %s 不存在，拒绝共享 %s", user.c_str(), share.c_str());
             return false;
         }

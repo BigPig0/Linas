@@ -11,7 +11,8 @@ add_executable(linas_test_runner
     test_download.cpp
     test_fs.cpp
     test_sync.cpp
-    test_priv.cpp)
+    test_priv.cpp
+    test_smb.cpp)
 
 target_include_directories(linas_test_runner PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(linas_test_runner PRIVATE
