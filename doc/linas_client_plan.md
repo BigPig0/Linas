@@ -21,7 +21,7 @@ REST API（管理页 `www/app.js` 即其参考实现），客户端把这些能�
 | 模块 | 能力 | 对齐的服务端 API |
 |---|---|---|
 | 登录/账号 | 统一认证、token 持久化 | `/api/login`、`/api/ticket` |
-| 概览 | 欢迎 + 健康状态 + 共享/下载/同步摘要（公共信息） | `/api/system`、`/api/health` |
+| 概览 | 欢迎 + 健康状态 + **磁盘健康/容量卡片** + 共享/下载/同步摘要（公共信息） | `/api/system`、`/api/health`、`/api/disks` |
 | 文件 | 浏览/上传/下载/搜索/收藏/回收站 | `/api/files/*`、`/api/trash` |
 | 共享 | 分享链接清单与管理 | `/api/shares` |
 | 媒体 | 相册/照片浏览 | `/api/media/*` |
