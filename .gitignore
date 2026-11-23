@@ -23,6 +23,7 @@ conf/authorized_keys.d/
 .idea/
 .vscode/
 conf/*.restart
+conf/*.share.sock
 conf/*.share-state
 dist/
 /files/
