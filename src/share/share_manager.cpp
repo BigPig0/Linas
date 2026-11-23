@@ -281,6 +281,7 @@ bool CShareManager::RestartServices(std::string& error) {
         return true;
     }
     // 1) 关闭现有监听（配置轮询定时器不动）
+    StopDiscover();
     if(m_server) {
         m_server->Close();
         m_server.reset();
@@ -317,8 +318,10 @@ bool CShareManager::RestartServices(std::string& error) {
     StartWebDav();
     StartSftp();
     StartSmb();
-    LINAS_INFO("共享服务已重启：FTP=%d WebDAV=%d SFTP=%d SMB=%d", m_ftpPort, m_davPort,
-               m_sftpPort, m_smbPort);
+    StartDiscover();
+    LINAS_INFO("共享服务已重启：FTP=%d WebDAV=%d SFTP=%d SMB=%d 局域网发现=%s",
+               m_ftpPort, m_davPort, m_sftpPort, m_smbPort,
+               (m_discover && m_discoverer) ? "开" : "关");
     WriteShareState(m_configFile, LivePorts());
     return true;
 }
@@ -562,6 +565,7 @@ void CShareManager::Stop() {
         m_smbServer.reset();
     }
 #endif
+    StopDiscover();
 }
 
 // ============================ 认证/授权 ============================
@@ -1876,6 +1880,14 @@ void CShareManager::StartDiscover() {
     if(m_nbnsPort == 137)
         LINAS_INFO("提示: NBNS 使用标准端口 137，需 root 权限；非 root 时仅 WSD（Win10/11 默认路径）生效");
     m_discoverer = responder;
+}
+
+void CShareManager::StopDiscover() {
+    if(!m_discoverer)
+        return;
+    m_discoverer->Stop();
+    m_discoverer.reset();
+    LINAS_INFO("局域网发现已停止");
 }
 
 // ============================ WebDAV ============================

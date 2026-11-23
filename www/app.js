@@ -2831,15 +2831,10 @@ async function renderRootsSection(box, kind, ctx) {
       listEl.innerHTML = '<p class="muted">暂无路径</p>';
       return;
     }
-    listEl.innerHTML = paths.map((pth, i) => {
-      const a = aclMap[pth] || {};
-      const scope = ((a.groups || []).join(',') || '全部组') + ' / '
-                  + ((a.users || []).join(',') || '全部用户');
-      return `<div class="roots-row"><code>${esc(pth)}</code>` +
-        `<span class="muted">${esc(scope)}</span>` +
-        `<button type="button" data-acl-root="${i}">权限</button>` +
-        `<button type="button" data-rm-root="${i}">删除</button></div>`;
-    }).join('');
+    listEl.innerHTML = paths.map((pth, i) =>
+      `<div class="roots-row"><code>${esc(pth)}</code>` +
+      `<button type="button" data-acl-root="${i}">权限</button>` +
+      `<button type="button" data-rm-root="${i}">删除</button></div>`).join('');
     listEl.querySelectorAll('[data-rm-root]').forEach(b => {
       b.onclick = () => {
         paths.splice(Number(b.dataset.rmRoot), 1);
@@ -4824,14 +4819,9 @@ async function renderMediaLibsInto(box, refresh) {
     box.innerHTML = '<p class="muted">还没有登记外部图库。点「登记目录」添加本机目录。</p>';
     return;
   }
-  let html = '<table><thead><tr><th>名称</th><th>路径</th><th>条目</th><th>可读</th><th>可写</th><th></th></tr></thead><tbody>';
+  let html = '<table><thead><tr><th>名称</th><th>路径</th><th>条目</th><th></th></tr></thead><tbody>';
   for (const l of libs) {
-    const read = [...(l.readUsers || []), ...(l.readGroups || []),
-                  ...(l.writeUsers || []), ...(l.writeGroups || [])];
-    const write = [...(l.writeUsers || []), ...(l.writeGroups || [])];
     html += `<tr><td>${esc(l.name)}</td><td class="muted">${esc(l.path || '')}</td><td>${l.count || 0}</td>` +
-      `<td>${read.length ? esc(read.join(', ')) : '<span class="muted">仅管理员</span>'}</td>` +
-      `<td>${write.length ? esc(write.join(', ')) : '<span class="muted">只读</span>'}</td>` +
       `<td><button data-mlib-acl="${l.id}" type="button">授权</button> ` +
       `<button data-mlib-del="${l.id}" type="button">删除索引</button></td></tr>`;
   }
@@ -4991,7 +4981,7 @@ async function renderFilesSettingsSection(box, ctx) {
     }
     listEl.innerHTML = locals.map(m =>
       `<div class="roots-row"><code>${esc(m.name)}</code>` +
-      `<span class="muted">${m.readOnly ? '只读 · ' : ''}${esc(m.mountPath)}</span>` +
+      `<span class="muted">${esc(m.mountPath)}</span>` +
       `<button type="button" data-fs-acl="${m.id}">授权</button>` +
       `<button type="button" data-fs-del="${m.id}" class="danger">删除</button></div>`).join('');
     listEl.querySelectorAll('[data-fs-acl]').forEach(b => {
@@ -7594,7 +7584,7 @@ function renderSpecSection(box, kind, ctx) {
   });
 }
 
-/** 网络端口：把 Web / 共享 / 远程桌面 / BT / 数据库 / SMTP 的端口集中在一处编辑 */
+/** 网络端口：把 Web / 共享 / 局域网发现 / 远程桌面 / BT / 数据库 / SMTP 的端口集中在一处编辑 */
 async function renderPortsSection(box, ctx) {
   let settings = (ctx && ctx.settings) || {};
   if (!ctx) {
@@ -7615,16 +7605,31 @@ async function renderPortsSection(box, ctx) {
       { key: 'sftpPort', label: 'SFTP 端口', def: 2022, zero: true, group: 'share', live: 'sftp' },
       { key: 'smbPort', label: 'SMB 端口', def: 445, zero: true, group: 'share', live: 'smb' },
     ]},
-    { title: '局域网发现', hint: '修改后需重启共享服务（需开启 discover）', items: [
-      { key: 'wsdPort', label: 'WSD 端口（UDP）', def: 3702, zero: true, group: 'share' },
-      { key: 'nbnsPort', label: 'NBNS 端口（UDP）', def: 137, zero: true, group: 'share' },
-      { key: 'discoverMetaPort', label: 'WSD 元数据端口', def: 5357, zero: true, group: 'share' },
-    ]},
-    { title: '远程桌面（RustDesk）', hint: '修改后需重启 linas-web', items: [
-      { key: 'rdeskPort', label: '信令端口', def: 21116, group: 'app' },
-      { key: 'rdeskRelayPort', label: '中继端口', def: 21117, group: 'app' },
-      { key: 'rdeskApiPort', label: 'API 端口', def: 21114, zero: true, group: 'app' },
-    ]},
+    { title: '局域网发现（WSD / NBNS）', hint: '修改后需重启共享服务',
+      note: '由独立共享服务（linas-share）提供：让 Windows 资源管理器「网络」自动列出本机' +
+            '（WSD 设备发现 + NBNS 名称应答）。linas-web 内嵌共享不监听这些端口；' +
+            '关闭「启用局域网发现」时三个端口都不会监听（NBNS 标准端口 137 需 root）。',
+      custom: 'discover',
+      items: [
+        { key: 'wsdPort', label: 'WSD 端口（UDP）', def: 3702, zero: true, group: 'share' },
+        { key: 'nbnsPort', label: 'NBNS 端口（UDP，需 root）', def: 137, zero: true, group: 'share' },
+        { key: 'discoverMetaPort', label: 'WSD 元数据端口', def: 5357, zero: true, group: 'share' },
+      ]},
+    { title: '远程桌面（RustDesk）', hint: '修改后需重启 linas-web',
+      note: 'RustDesk 客户端会同时连接多个端口：信令、NAT 测试/在线查询、中继、WS 信令/中继。' +
+            '后三个（NAT 测试、WS 信令、WS 中继）由前两个自动派生，不能单独设置；' +
+            '网页端也可只经 Web 服务端口的 /ws/id、/ws/relay 访问。',
+      items: [
+        { key: 'rdeskPort', label: '信令端口（UDP + TCP）', def: 21116, group: 'app' },
+        { key: 'rdeskRelayPort', label: '中继端口（TCP）', def: 21117, group: 'app' },
+        { key: 'rdeskApiPort', label: '客户端 API 端口', def: 21114, zero: true, group: 'app' },
+        { derived: true, id: 'portDerivedNat', label: 'NAT 测试 / 在线查询端口',
+          formula: '信令 − 1', from: 'rdeskPort', def: 21116, offset: -1 },
+        { derived: true, id: 'portDerivedWs', label: 'WS 信令端口',
+          formula: '信令 + 2', from: 'rdeskPort', def: 21116, offset: 2 },
+        { derived: true, id: 'portDerivedWsRelay', label: 'WS 中继端口',
+          formula: '中继 + 2', from: 'rdeskRelayPort', def: 21117, offset: 2 },
+      ]},
     { title: '其它', hint: '修改后需重启 linas-web', items: [
       { key: 'btPort', label: 'BT 监听起始端口', def: 6881, zero: true, group: 'app' },
       { key: 'btPortMax', label: 'BT 监听端口上限', def: 6891, zero: true, group: 'app' },
@@ -7649,6 +7654,12 @@ async function renderPortsSection(box, ctx) {
       `<input id="port_${p.key}" type="number" min="0" max="65535" value="${esc(val)}">` +
       liveHint(p, val) + '</td></tr>';
   };
+  const derivedRow = (p) => {
+    const base = pp[p.from] === undefined ? p.def : Number(pp[p.from]);
+    return `<tr><td>${esc(p.label)}<span class="muted">（自动 = ${esc(p.formula)}）</span></td><td>` +
+      `<input id="${p.id}" type="number" value="${base + p.offset}" disabled>` +
+      '<span class="muted">随上面修改的端口自动变化，不能单独设置</span></td></tr>';
+  };
 
   let html = '<h3>网络端口</h3>' +
     '<p class="muted">所有服务的监听端口集中在此修改，保存后按提示重启对应服务才会生效；' +
@@ -7656,8 +7667,15 @@ async function renderPortsSection(box, ctx) {
     '独立端口为 0 即不单独监听。</p>';
   for (const g of GROUPS) {
     html += `<h4 class="set-subtitle">${esc(g.title)}` +
-      (g.hint ? `<span class="restart-hint">${esc(g.hint)}</span>` : '') + '</h4>' +
-      '<table><tbody>' + g.items.map(row).join('') + '</tbody></table>';
+      (g.hint ? `<span class="restart-hint">${esc(g.hint)}</span>` : '') + '</h4>';
+    if (g.note) html += `<p class="muted ports-note">${esc(g.note)}</p>`;
+    const extra = g.custom === 'discover'
+      ? '<tr><td>启用局域网发现</td><td><label class="share-check">' +
+        `<input id="port_discover" type="checkbox"${pp.discover ? ' checked' : ''}> ` +
+        '在 Windows「网络」中自动出现本机</label></td></tr>'
+      : '';
+    html += '<table><tbody>' + extra +
+      g.items.map(p => p.derived ? derivedRow(p) : row(p)).join('') + '</tbody></table>';
   }
   html += '<div class="ports-actions">' +
     '<button id="settingsRestartShare" type="button">重启共享服务</button> ' +
@@ -7665,6 +7683,23 @@ async function renderPortsSection(box, ctx) {
     '<button id="settingsRestartApp" type="button" class="danger">重启 linas-web</button>' +
     '<span class="restart-hint">重启会短暂中断对应服务</span></div>';
   box.innerHTML = html;
+
+  // 派生端口：随基端口输入实时刷新（只读，不参与提交）
+  const derivedItems = GROUPS.flatMap(g => g.items).filter(p => p.derived);
+  const syncDerived = () => {
+    for (const d of derivedItems) {
+      const baseEl = box.querySelector('#port_' + d.from);
+      const outEl = box.querySelector('#' + d.id);
+      if (!baseEl || !outEl) continue;
+      const base = parseInt(baseEl.value, 10);
+      outEl.value = Number.isFinite(base) ? String(base + d.offset) : '';
+    }
+  };
+  GROUPS.flatMap(g => g.items).filter(p => !p.derived).forEach(p => {
+    const el = box.querySelector('#port_' + p.key);
+    if (el) el.oninput = syncDerived;
+  });
+  syncDerived();
 
   if (ctx) {
     // 保存后本函数可能重绘（刷新「当前生效」），先移除旧收集器，避免重复提交
@@ -7676,6 +7711,7 @@ async function renderPortsSection(box, ctx) {
       const values = {};
       const groups = new Set();
       for (const p of GROUPS.flatMap(g => g.items)) {
+        if (p.derived) continue;
         const el = box.querySelector('#port_' + p.key);
         if (!el) continue;
         const v = parseInt(el.value, 10);
@@ -7684,10 +7720,23 @@ async function renderPortsSection(box, ctx) {
         const init = Number(pp[p.key] === undefined ? p.def : pp[p.key]);
         if (v !== init) { values[p.key] = v; groups.add(p.group); }
       }
+      const disc = box.querySelector('#port_discover');
+      if (disc) {
+        const cur = disc.checked ? 1 : 0, init = pp.discover ? 1 : 0;
+        if (cur !== init) { values.discover = cur; groups.add('share'); }
+      }
       const eff = (key, def) => values[key] !== undefined ? values[key]
         : Number(pp[key] === undefined ? def : pp[key]);
-      if (eff('rdeskPort', 21116) === eff('rdeskRelayPort', 21117))
-        throw new Error('远程桌面信令端口与中继端口不能相同');
+      // 远程桌面固定占用 6 个监听端口（信令±1/2、中继+2、API），派生值不能与其它端口冲突
+      const rp = eff('rdeskPort', 21116), rrp = eff('rdeskRelayPort', 21117);
+      const rap = eff('rdeskApiPort', 21114);
+      if (rp < 2 || rp > 65533)
+        throw new Error('远程桌面信令端口需为 2-65533（自动占用 信令−1 与 信令+2）');
+      if (rrp < 1 || rrp > 65533)
+        throw new Error('远程桌面中继端口需为 1-65533（自动占用 中继+2）');
+      const listeners = [rap, rp, rp - 1, rrp, rp + 2, rrp + 2].filter(v => v > 0);
+      if (new Set(listeners).size !== listeners.length)
+        throw new Error('远程桌面各监听端口不能重复（含自动派生的 信令−1/+2、中继+2）');
       const bt = eff('btPort', 6881), btMax = eff('btPortMax', 6891);
       if (bt > 0 && btMax > 0 && btMax < bt)
         throw new Error('BT 端口上限不能小于起始端口');
