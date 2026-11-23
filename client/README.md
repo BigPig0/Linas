@@ -1,6 +1,7 @@
 # Linas Client（Linas 全功能客户端，跨平台）
 
-Linas 服务端（NAS）的原生客户端：登录/文件/媒体/下载/通知/**远程桌面**等全部能力，
+Linas 服务端（NAS）的原生客户端——**普通用户视角**（管理员登录也按普通用户呈现，
+管理操作统一回管理页）：概览/文件/回收站/共享/媒体/视频/音乐/下载/同步/远程桌面，
 模块化挂载在统一的应用壳上。UI 用自研 xamlui（C++20/Skia），Windows/Linux 同步。
 
 - 规划文档：`../doc/linas_client_plan.md`（云盘/同步：`../doc/cloud_drive_design.md`）
@@ -11,7 +12,8 @@ Linas 服务端（NAS）的原生客户端：登录/文件/媒体/下载/通知/
 - `core/`   平台无关核心（当前：rdesk 信令；将长出 认证/REST/通知/各模块服务层）
 - `host/`   `linas-host` 设备代理（被控端；M0 为信令客户端）
 - `app/`    `linas-client` 主应用（xamlui 壳 + 模块页面）
-- `modules/` 功能模块（rdesk / files / media / downloads / …，逐步长出）
+- `modules/` 功能模块（rdesk / files / media / downloads / …，逐步长出；
+  管理专属模块（审计/用户/存储/挂载等）不在客户端范围）
 
 ## M0 状态 ✅
 
