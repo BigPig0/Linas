@@ -1,8 +1,11 @@
 #include "app_args.h"
 #include "linas.h"
 
+#include <cerrno>
 #include <cstdio>
+#include <cstring>
 #include <map>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <string>
 
@@ -48,12 +51,16 @@ int ImportSambaUsers(const linas::AppArgs& args) {
         return 1;
     }
 
+    const linas::DbConfig db = linas::CApplication::DatabaseConfig();
+    struct stat dbStat {};
+    const bool haveDbStat = ::stat(db.file.c_str(), &dbStat) == 0;
+    size_t ok = 0;
+    {
     linas::CAuthManager auth;
-    if(!auth.Open(linas::CApplication::DatabaseConfig())) {
+    if(!auth.Open(db)) {
         std::fprintf(stderr, "打开数据库失败\n");
         return 1;
     }
-    size_t ok = 0;
     for(const auto& kv : hashes) {
         std::string itemError;
         if(auth.UpsertNtlmUser(kv.first, ToHex(kv.second), role, itemError)) {
@@ -61,6 +68,17 @@ int ImportSambaUsers(const linas::AppArgs& args) {
             std::printf("  [ok]   %s（NT 哈希已导入，角色=%s）\n", kv.first.c_str(), role.c_str());
         } else {
             std::printf("  [skip] %s: %s\n", kv.first.c_str(), itemError.c_str());
+        }
+    }
+    }
+    // root 写入 SQLite 可能新建 -wal/-shm；把它们交还给原数据库属主，避免
+    // 之后以服务账号运行的 web/share 无法写 WAL。
+    if(haveDbStat) {
+        for(const char* suffix : {"", "-wal", "-shm"}) {
+            const std::string path = db.file + suffix;
+            if(::chown(path.c_str(), dbStat.st_uid, dbStat.st_gid) != 0 && errno != ENOENT)
+                std::fprintf(stderr, "警告：chown %s 失败: %s\n", path.c_str(),
+                             std::strerror(errno));
         }
     }
     std::printf("完成：导入 %zu/%zu 个系统账号（角色=%s）。\n", ok, hashes.size(), role.c_str());
