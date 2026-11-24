@@ -114,5 +114,11 @@ MVP：VP8（`vp8s`）；`YUV`（1 compress / 2 stride，I420 裸帧）作为无�
 - 带宽收益（1080p 同画质公网中继）：H265 ≈ 0.5×H264 ≈ 0.35×VP8；
 - 兜底：任何协商失败回退 VP8 软编软解（libvpx）。
 
-> 现状：rdcore `SendCodecPreference()` 为占位（无条件 prefer=VP8），M2 编解码
-> 实现时按本节改为协商选优。
+> 现状（2026-11-24 已实现）：rdcore `RdeskSession::ChooseCodec()` 按本节协商选优，
+> `SendCodecPreference()` 发送 OptionMessage{supported_decoding}（仅选中项 ability=1）。
+> 注意：本仓 proto 的 `PeerInfo.encoding` 只有 h264/h265/vp8/av1 布尔位（无 vp9、
+> 不分硬/软），故选优收敛为 **H265 > H264 > VP8**；硬/软细分与 hwaccel 探测待
+> Windows 解码器落地。本端能力经 `SetDecoderCaps()` 注入（默认仅 VP8 兜底）。
+> 验证：`tools/codec-nego-test`（6 用例 assert）。
+> 修正记录：占位版 `SendCodecPreference` 未设 `misc.which_payload`（nanopb oneof
+> 未选中 → OptionMessage 从未真正发出，被控端一直按自身默认编码工作）——已修复。

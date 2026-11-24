@@ -153,9 +153,15 @@ void RdeskSession::HandleMessage(const std::string& payload) {
             m_peer.hostname = pi.hostname;
             m_peer.platform = pi.platform;
             m_peer.version = pi.version;
-            SendCodecPreference();   // 宣布 prefer=VP8（对齐强制补丁语义）
+            m_peer.hasEncoding = pi.has_encoding;
+            m_peer.encH264 = pi.encoding.h264;
+            m_peer.encH265 = pi.encoding.h265;
+            m_peer.encVp8 = pi.encoding.vp8;
+            m_peer.encAv1 = pi.encoding.av1;
+            m_negotiated = SendCodecPreference() ? m_negotiated : Codec::Auto;
             SetStage(Stage::LoggedIn,
-                     std::string(pi.hostname) + " / " + pi.platform + " / " + pi.version);
+                     std::string(pi.hostname) + " / " + pi.platform + " / " + pi.version
+                         + " · 编码 " + CodecName(m_negotiated));
         }
         break;
     }
@@ -295,23 +301,69 @@ bool RdeskSession::SendClipboard(const std::string& text) {
         std::string(reinterpret_cast<const char*>(buf), os.bytes_written)));
 }
 
+// ===== §5 编解码协商（client_proto.md）=====
+
+RdeskSession::Codec RdeskSession::ChooseCodec(const PeerInfo& peer, const DecoderCaps& local) {
+    // 候选 = 被控端能编 ∩ 本端能解；优先级 H265 > H264 > VP9 > VP8。
+    // 本仓 proto 的 PeerInfo.encoding 无 vp9 位（仅 h264/h265/vp8/av1），
+    // §5 的硬/软细分待 Windows 解码器落地后按 hwaccel 探测恢复。
+    if (peer.encH265 && local.h265) return Codec::H265;
+    if (peer.encH264 && local.h264) return Codec::H264;
+    if (peer.encVp8 && local.vp8) return Codec::VP8;   // 兜底（local.vp8 默认 true）
+    return Codec::VP8;                                 // 协商失败仍回退 VP8 软编软解
+}
+
+const char* RdeskSession::CodecName(Codec c) {
+    switch (c) {
+    case Codec::H265: return "H265";
+    case Codec::H264: return "H264";
+    case Codec::VP9: return "VP9";
+    case Codec::AV1: return "AV1";
+    case Codec::Auto: return "auto";
+    case Codec::VP8: break;
+    }
+    return "VP8";
+}
+
+static hbb_SupportedDecoding_PreferCodec ToPbPrefer(RdeskSession::Codec c) {
+    switch (c) {
+    case RdeskSession::Codec::VP9: return hbb_SupportedDecoding_PreferCodec_VP9;
+    case RdeskSession::Codec::H264: return hbb_SupportedDecoding_PreferCodec_H264;
+    case RdeskSession::Codec::H265: return hbb_SupportedDecoding_PreferCodec_H265;
+    case RdeskSession::Codec::AV1: return hbb_SupportedDecoding_PreferCodec_AV1;
+    case RdeskSession::Codec::Auto:
+    case RdeskSession::Codec::VP8: break;
+    }
+    return hbb_SupportedDecoding_PreferCodec_VP8;
+}
+
 bool RdeskSession::SendCodecPreference() {
     if (!m_link) return false;
+    // §5：候选交集选优；宣布 = 仅选中项 ability=1（严格钉死，防止被控端自选）
+    const Codec chosen = ChooseCodec(m_peer, m_caps);
     hbb_Message msg = NewMsg();
     msg.which_payload = hbb_Message_misc_tag;
+    msg.payload.misc.which_payload = hbb_Misc_option_tag;   // oneof 必须显式选中
     auto& opt = msg.payload.misc.payload.option;
     opt.has_supported_decoding = true;
-    opt.supported_decoding.ability_vp8 = 1;
-    opt.supported_decoding.ability_vp9 = 0;
-    opt.supported_decoding.ability_av1 = 0;
-    opt.supported_decoding.ability_h264 = 0;
-    opt.supported_decoding.ability_h265 = 0;
-    opt.supported_decoding.prefer = hbb_SupportedDecoding_PreferCodec_VP8;
+    auto& sd = opt.supported_decoding;
+    sd.ability_vp9 = chosen == Codec::VP9 ? 1 : 0;
+    sd.ability_h264 = chosen == Codec::H264 ? 1 : 0;
+    sd.ability_h265 = chosen == Codec::H265 ? 1 : 0;
+    sd.ability_av1 = chosen == Codec::AV1 ? 1 : 0;
+    sd.ability_vp8 = chosen == Codec::VP8 ? 1 : 0;
+    sd.prefer = ToPbPrefer(chosen);
     uint8_t buf[256];
     pb_ostream_t os = pb_ostream_from_buffer(buf, sizeof(buf));
     if (!pb_encode(&os, hbb_Message_fields, &msg)) return false;
-    return m_link->SendFrame(lrd::FrameEncode(
-        std::string(reinterpret_cast<const char*>(buf), os.bytes_written)));
+    if (!m_link->SendFrame(lrd::FrameEncode(
+            std::string(reinterpret_cast<const char*>(buf), os.bytes_written))))
+        return false;
+    m_negotiated = chosen;
+    LRI("[session] 编码协商：被控端可编(h265=%d h264=%d vp8=%d av1=%d) → %s",
+        m_peer.encH265, m_peer.encH264, m_peer.encVp8, m_peer.encAv1,
+        CodecName(chosen));
+    return true;
 }
 
 } // namespace lrd
