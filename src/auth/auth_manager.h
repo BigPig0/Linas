@@ -140,6 +140,14 @@ public:
     bool GetNtHash(const std::string& name, std::string& hash);
 
     /**
+     * 迁移/外部账号导入：写入/更新 NT 哈希（32 位十六进制）。
+     * 新用户的口令哈希留空（Web/FTP 口令登录不可用，仅 SMB NTLM 可用）；
+     * 已存在用户只更新 ntHash，不改变其角色与口令。
+     */
+    bool UpsertNtlmUser(const std::string& name, const std::string& ntHashHex,
+                        const std::string& role, std::string& error);
+
+    /**
      * 登录：校验口令并签发会话令牌（内存会话 + sessions 表持久化）。
      * 失败会累计（按「用户名|来源」）：连续失败达到阈值后临时锁定并返回
      * 429 语义的 reason（防在线暴力破解）。

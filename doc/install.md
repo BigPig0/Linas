@@ -91,7 +91,7 @@ sudo ./bin/linas-privd --socket /run/linas/priv.sock --socket-group linas --allo
 | WebDAV | 与 Web 同端口 `/dav/`（`/webdav/` 别名） | 内嵌在 `linas-web`；`[Share] webdavPort=0` 关闭旧独立监听 |
 | FTP | 2121 | `[Share] ftpPort` |
 | SFTP | 2022 | `[Share] sftpPort` |
-| SMB | 445（`linas-smb` 独立进程） | `[Share] smbPort`；`[Share] smbInShare=false` 表示由独立进程监听 |
+| SMB | 445（`linas-share`，系统级 unit + 能力） | `[Share] smbPort` |
 
 端口置 `0` 表示不启动该服务。
 
@@ -112,11 +112,21 @@ NoNewPrivileges=true
 
 `packaging/systemd/linas-share.service` 已包含这两行，安装时把前缀/用户替换为实际值即可。
 
-SMB 的标准 445 由 **`linas-smb`**（root 系统服务）接管；`linas-share` 设
-`[Share] smbInShare=false` 后不再监听 SMB。`linas-smb` 同时负责：
-系统账号认证（`[Smb] importSambaHashes=true` 从 Samba passdb 读取 NT 哈希，
-每 60 秒刷新）、Linas 账号兜底、访客映射（`[Smb] guest=true` + 共享
-`guestOk/guestWrite`），并通过 `[Smb] forceUser` 把文件 IO 的 fsuid 切到服务账号。
+SMB 445、FTP 21、NBNS 137 都由 **`linas-share`** 监听，但必须把
+`linas-share` 安装为**系统级 unit**（`User=linas` + `AmbientCapabilities=CAP_NET_BIND_SERVICE`），
+`systemd --user` 无法授予该能力。进程仍是普通账号，文件不会变成 root 属主。
+
+Samba 账号迁移（root 执行一次，需 Samba 的 passdb 仍在）：
+
+```bash
+sudo -u linas /opt/linas/bin/linas-share --config /opt/linas/conf/linas.conf --import-samba-users
+```
+
+它把 `pdbedit -L -w` 的系统账号 NT 哈希写入 Linas 用户表（角色由
+`[Smb] systemUserRole` 决定），之后 SMB 直接用系统口令认证，**不再依赖运行中的
+Samba**。这些账号的 Web/FTP 口令登录默认不可用（未存 PBKDF2 口令），需要时在
+管理页为同名账号设置口令。未知用户名按 `[Smb] guest=true` 映射为访客，
+共享用 `guestOk/guestWrite` 控制读写。
 
 注意冲突：**发行版自带的 Samba（smbd/nmbd）会占用 445/139/137**。如果用
 `linas-share` 提供 SMB，请先停用它们：
@@ -128,25 +138,24 @@ sudo systemctl disable --now smbd nmbd
 否则 `linas-share` 的 SMB 监听会失败（其它协议不受影响），而 445 实际仍由 Samba 提供。
 `linas-web` 只监听高位端口，继续用用户级 unit 即可。
 
-SMB 由独立的 **`linas-smb`**（root 系统服务）监听 445，`linas-share` 设
-`[Share] smbInShare=false` 后完全不碰 SMB。`linas-smb` 的账号策略：
+SMB 由 `linas-share`（系统级 unit + 能力）监听 445，账号策略：
 
 | Samba 配置 | Linas 等价项 |
 |---|---|
-| `passdb backend = tdbsam` + `valid users = <smb用户>` | `[Smb] importSambaHashes=true`：启动时与每 60 秒用 `pdbedit -L -w` 导入系统账号 NT 哈希 |
+| `passdb backend = tdbsam` + `valid users = <smb用户>` | `linas-share --import-samba-users`（root，一次性）导入系统账号 NT 哈希 |
 | `map to guest = bad user` | `[Smb] guest=true`：未知用户名（不是口令错误）降级为 guest 会话 |
 | `public = yes` / `guest ok` | 共享 `guestOk=true`（写权限再加 `guestWrite=true`） |
-| `force user/group = <smb用户>` | `[Smb] forceUser=wll`：文件 IO 的 fsuid/fsgid 切到该账号，避免 root 属主文件 |
+| `force user/group = <smb用户>` | `linas-share` 本身以服务账号运行，文件天然属于该账号 |
 
 切换步骤（会中断 SMB 连接）：
 
 ```bash
-sudo systemctl disable --now smbd nmbd          # 释放 445/139/137（保留 passdb 供 linas-smb 读取）
-sudo systemctl enable --now linas-smb           # 需要按实际前缀安装 unit
+sudo systemctl disable --now smbd nmbd          # 释放 445/139/137
+sudo systemctl enable --now linas-share         # 系统级 unit（User=linas + CAP_NET_BIND_SERVICE）
 ```
 
-长期完全移除 Samba 前，请先在 Linas 里为同名账号设置口令（写入 ntHash），
-否则 `importSambaHashes` 没有数据源，只有 Linas 账号能登录 SMB。
+长期完全移除 Samba 前，请确认导入已完成；之后删除 Samba 不影响 SMB 登录。
+如需 Web/FTP 也用同一账号，请在管理页为同名账号设置口令。
 
 ## 五、升级
 

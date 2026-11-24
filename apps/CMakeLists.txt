@@ -23,12 +23,11 @@ endfunction()
 
 # ---- 发布程序 ----
 linas_add_app(linas-share   share/main.cpp   linas_share linas_auth)
-linas_add_app(linas-smb     smb/main.cpp     linas_share linas_auth)
 linas_add_app(linas-web     web/main.cpp     linas_webapi linas_video linas_media linas_storage
                                              linas_auth linas_download linas_fs linas_sync linas_priv)
 linas_add_app(linas-privd   privd/main.cpp   linas_privd)
 
-install(TARGETS linas-share linas-smb linas-web linas-privd
+install(TARGETS linas-share linas-web linas-privd
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 # ---- 调试/单功能程序（默认不构建） ----

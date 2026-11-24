@@ -740,6 +740,45 @@ bool CAuthManager::Verify(const std::string& name, const std::string& password) 
     return true;
 }
 
+bool CAuthManager::UpsertNtlmUser(const std::string& name, const std::string& ntHashHex,
+                                  const std::string& role, std::string& error) {
+    error.clear();
+    if(!SafeUserName(name)) {
+        error = "用户名只允许字母/数字/下划线/中划线/点（1-64 字符）";
+        return false;
+    }
+    if(ntHashHex.size() != 32
+       || ntHashHex.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) {
+        error = "NT 哈希必须是 32 位十六进制";
+        return false;
+    }
+    const std::string group = role.empty() ? "user" : role;
+    if(!GroupExists(group)) {
+        error = "组不存在: " + group;
+        return false;
+    }
+
+    auto existing = m_db.Query("SELECT id FROM users WHERE name='" + Escape(name) + "';");
+    if(existing != nullptr && existing->Next()) {
+        if(!m_db.Execute("UPDATE users SET ntHash='" + Escape(ntHashHex) + "' WHERE name='"
+                         + Escape(name) + "';")) {
+            error = "更新 NT 哈希失败";
+            return false;
+        }
+        return true;
+    }
+
+    // 新用户：不设置可用口令（空 salt/password 无法通过 Verify），仅用于 SMB NTLM
+    std::string sql = SqlDialect(m_db.Backend()).ReplacePrefix("users",
+        "name,salt,password,role,ntHash") + " VALUES('" + Escape(name) + "','','','"
+        + Escape(group) + "','" + Escape(ntHashHex) + "');";
+    if(!m_db.Execute(sql)) {
+        error = "写入数据库失败";
+        return false;
+    }
+    return true;
+}
+
 bool CAuthManager::GetNtHash(const std::string& name, std::string& hash) {
     auto result = m_db.Query(
         "SELECT ntHash FROM users WHERE name='" + Escape(name) + "';");
