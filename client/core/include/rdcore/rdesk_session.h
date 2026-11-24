@@ -34,7 +34,30 @@ public:
         std::string hostname;
         std::string platform;
         std::string version;
+        /** 被控端编码能力（PeerInfo.encoding，登录响应下发） */
+        bool hasEncoding = false;
+        bool encH264 = false, encH265 = false, encVp8 = false, encAv1 = false;
     };
+
+    /**
+     * 主控端解码能力声明（实现层填：Windows 上探测 ffmpeg hwaccel/hard解码，
+     * 兜底 libvpx 软解 VP8；默认仅 VP8 —— 见 client_proto.md §5）。
+     * 注：本仓 proto 的 SupportedEncoding 只有 h264/h265/vp8/av1 布尔位，
+     * 不区分硬/软，故 §5 优先级在实现上收敛为 H265 > H264 > VP8（兜底）。
+     */
+    struct DecoderCaps {
+        bool h265 = false;
+        bool h264 = false;
+        bool vp9 = false;
+        bool vp8 = true;      // 软解兜底恒可用
+        bool av1 = false;     // 不优先（§5 顺序未含 AV1）
+    };
+
+    enum class Codec { Auto, VP9, H264, H265, VP8, AV1 };
+
+    /** §5 协商：候选 = 被控端能编 ∩ 本端能解；选优 H265 > H264 > VP8。纯函数便于测试。 */
+    static Codec ChooseCodec(const PeerInfo& peer, const DecoderCaps& local);
+    static const char* CodecName(Codec c);
 
     using StageCb = std::function<void(Stage, const std::string& info)>;
     using VideoCb = std::function<void(const std::string& encodedVp8, bool keyFrame)>;
@@ -45,7 +68,7 @@ public:
     bool SendKeyChar(bool down, bool press, uint32_t chr);
     bool SendKeyText(const std::string& text);          // seq 文本输入
     bool SendClipboard(const std::string& text);
-    /** 登录成功后自动调用：宣布 prefer=VP8（对齐强制补丁语义） */
+    /** 登录成功后自动调用：按 §5 能力协商选优并发送 supported_decoding */
     bool SendCodecPreference();
 
     // 鼠标掩码构造（对齐官方 JS inputMouse）
@@ -73,6 +96,9 @@ public:
 
     Stage stage() const { return m_stage; }
     const PeerInfo& peerInfo() const { return m_peer; }
+    /** 登录后协商结果（LoggedIn 前为 Auto） */
+    Codec negotiatedCodec() const { return m_negotiated; }
+    void SetDecoderCaps(const DecoderCaps& caps) { m_caps = caps; }
 
     void OnStage(StageCb cb) { m_stageCb = std::move(cb); }
     void OnVideo(VideoCb cb) { m_videoCb = std::move(cb); }
@@ -85,6 +111,8 @@ private:
     RdeskLink* m_link = nullptr;
     Stage m_stage = Stage::Idle;
     PeerInfo m_peer;
+    DecoderCaps m_caps;                   // 本端解码能力（默认仅 VP8 兜底）
+    Codec m_negotiated = Codec::Auto;
     StageCb m_stageCb;
     VideoCb m_videoCb;
     int m_videoCount = 0;
