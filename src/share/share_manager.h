@@ -283,6 +283,7 @@ private:
     std::string m_discoverWorkgroup = "WORKGROUP"; // discoverWorkgroup（空 = smbDomain）
     int         m_wsdPort = 3702;            // WS-Discovery UDP
     int         m_nbnsPort = 137;            // NetBIOS 名称服务 UDP（<1024 需 root）
+    int         m_llmnrPort = 5355;          // LLMNR UDP（0 = 关闭）
     int         m_discoverMetaPort = 5357;   // WSD 元数据 HTTP（0 = 关闭）
     std::shared_ptr<uvNetPlus::Discover::CDiscoverResponder> m_discoverer;
 
