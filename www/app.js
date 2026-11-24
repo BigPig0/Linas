@@ -9809,6 +9809,31 @@ async function renderUsers(panel, promise) {
       loadTab('users');
     };
   });
+  // 重置口令（管理员）：只改 Linas 用户表，同步更新 SMB 的 ntHash，不改 Linux 系统口令
+  panel.querySelectorAll('[data-reset-pwd]').forEach(btn => {
+    btn.onclick = async () => {
+      const name = btn.dataset.resetPwd;
+      const values = await openFormDialog('重置口令：' + name, [
+        { key: 'password', label: '新口令', type: 'password', placeholder: '不能为空' },
+        { key: 'password2', label: '确认新口令', type: 'password', placeholder: '再输入一次' },
+      ], {
+        validate: (v) => {
+          if (!v.password) return '新口令不能为空';
+          if (v.password !== v.password2) return '两次输入的口令不一致';
+          return '';
+        },
+        okText: '重置',
+      });
+      if (!values) return;
+      try {
+        await api('/api/users/password', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: name, password: values.password }) });
+      } catch (e) { notify('重置失败：' + e); return; }
+      notify('已重置 ' + name + ' 的口令（Web/SMB/FTP 同步生效，Linux 口令不变）');
+    };
+  });
+
   panel.querySelector('#featurePerms').onclick = () => openFeaturePermissions();
 
   // 设置配额：先看当前用量，再让管理员输入（单位 GB，支持小数）
