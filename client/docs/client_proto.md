@@ -97,3 +97,22 @@ MVP：VP8（`vp8s`）；`YUV`（1 compress / 2 stride，I420 裸帧）作为无�
 - [ ] TestDelay 回应方向与 `from_client` 赋值
 - [x] 中继首帧 = BytesCodec 帧 + `RendezvousMessage{request_relay{id:"",uuid,licence_key}}`
       （id 空 = 请求方侧），之后裸字节透传（2026-11-13 实测）
+
+## 5. 编解码选择策略（桌面客户端，区别于 web 强制 VP8）
+
+网页端因浏览器解码能力参差（WebCodecs 不可用时 wasm 软解 H265@1080p OOM）而强制 VP8；
+**桌面客户端解码器自主可控，不受此约束**，应按能力协商选优：
+
+```
+候选 = 被控端 PeerInfo.encoding（能编） ∩ 本端解码能力（能解）
+选择 = H265硬 > H264硬 > H265软 > H264软 > VP9 > VP8
+宣布 = OptionMessage{supported_decoding{prefer: 选中项, ability_*: 仅选中项=1}}
+```
+
+- 被控端编码能力来自 `PeerInfo.encoding`（登录响应下发）；
+- 主控端解码能力由实现层声明（ffmpeg hwaccel: d3d11va/cuda/qsv；libvpx 兜底）；
+- 带宽收益（1080p 同画质公网中继）：H265 ≈ 0.5×H264 ≈ 0.35×VP8；
+- 兜底：任何协商失败回退 VP8 软编软解（libvpx）。
+
+> 现状：rdcore `SendCodecPreference()` 为占位（无条件 prefer=VP8），M2 编解码
+> 实现时按本节改为协商选优。
