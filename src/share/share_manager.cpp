@@ -141,6 +141,8 @@ void CShareManager::LoadServiceConfig() {
 #if defined(LINAS_HAS_SMB)
     m_smbPort = CConfig::GetInt("Share", "smbPort", 445);
     m_smbName = CConfig::Get("Share", "smbName", "");
+    m_smbSigning = CConfig::GetBool("Share", "smbSigning", true);
+    m_smbMaxDialect = CConfig::Get("Share", "smbMaxDialect", "auto");
     m_smbSigningRequired = CConfig::GetBool("Share", "smbSigningRequired", false);
     m_smbEncryptData = CConfig::GetBool("Share", "smbEncrypt", false);
     m_smbIpc = CConfig::GetBool("Share", "smbIpc", false);
@@ -1881,7 +1883,18 @@ void CShareManager::StartSmb() {
     }
     if(!m_smbName.empty())
         server->SetServerName(m_smbName);
+    server->SetSigningEnabled(m_smbSigning);
     server->SetSigningRequired(m_smbSigningRequired);
+    if(m_smbMaxDialect == "2.0.2")
+        server->SetMaxDialect(0x0202);
+    else if(m_smbMaxDialect == "2.1")
+        server->SetMaxDialect(0x0210);
+    else if(m_smbMaxDialect == "3.0")
+        server->SetMaxDialect(0x0300);
+    else if(m_smbMaxDialect == "3.0.2")
+        server->SetMaxDialect(0x0302);
+    else if(m_smbMaxDialect == "3.1.1")
+        server->SetMaxDialect(0x0311);
     // SMB 3.x 加密：smbEncrypt=true 要求整个会话加密（仅 3.x 方言，匿名会话被拒绝）
     if(m_smbEncryptData) {
         server->SetEncryptData(true);
@@ -2069,7 +2082,7 @@ void CShareManager::StartSmb() {
         LINAS_INFO("SMB 监听端口: %d（服务端名: %s，签名: %s，加密: %s，IPC$/srvsvc: %s，"
                    "oplock: %s，租约: %s）",
                    m_smbPort, m_smbName.empty() ? "(主机名)" : m_smbName.c_str(),
-                   m_smbSigningRequired ? "必须" : "允许",
+                   !m_smbSigning ? "关闭" : (m_smbSigningRequired ? "必须" : "允许"),
                    m_smbEncryptData ? "必须" : "可选（3.1.1）",
                    m_smbIpc ? "启用" : "关闭",
                    m_smbOplocks ? "授予" : "关闭",

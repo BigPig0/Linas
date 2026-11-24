@@ -252,6 +252,8 @@ private:
 
     int         m_smbPort = 445;          // 代码默认标准端口；样例配置用 1445
     std::string m_smbName;                // 空 = 主机名
+    bool        m_smbSigning = true;       // [Share] smbSigning：是否启用报文签名
+    std::string m_smbMaxDialect;           // [Share] smbMaxDialect：auto/2.1/3.0/3.0.2/3.1.1
     bool        m_smbSigningRequired = false;
     bool        m_smbEncryptData = false; // [Share] smbEncrypt：要求 SMB 3.x 会话加密
     bool        m_smbIpc = false;        // [Share] smbIpc：开放 IPC$（srvsvc 枚举）
