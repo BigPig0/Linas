@@ -10,6 +10,8 @@ struct AppArgs {
     std::string config = "./conf/linas.conf";
     std::string logConfig = "./conf/uvlogplus.properties";
     bool        help = false;
+    /** linas-share 专用：从 Samba passdb 导入系统账号 NT 哈希（需 root） */
+    bool        importSambaUsers = false;
 };
 
 inline bool ParseArgs(int argc, char** argv, AppArgs& args) {
@@ -19,6 +21,8 @@ inline bool ParseArgs(int argc, char** argv, AppArgs& args) {
             args.config = argv[++i];
         else if(arg == "--log-config" && i + 1 < argc)
             args.logConfig = argv[++i];
+        else if(arg == "--import-samba-users")
+            args.importSambaUsers = true;
         else if(arg == "--help" || arg == "-h")
             args.help = true;
         else

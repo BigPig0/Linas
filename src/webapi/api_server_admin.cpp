@@ -1209,7 +1209,7 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
         cJSON_AddItemToObject(restart, "web", webR);
         cJSON* live = cJSON_CreateObject();
         bool haveLive = false;
-        // 读取 linas-share / linas-smb 两个进程各自写回的生效端口
+        // 读取 linas-share 写回的生效端口（跨进程）
         const auto addState = [&live, &haveLive](const std::string& path) {
             std::ifstream in(path);
             std::string line;
@@ -1223,7 +1223,6 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
             }
         };
         addState(CShareManager::StateFilePath(CConfig::File()));
-        addState(CShareManager::SmbStateFilePath(CConfig::File()));
         if(!haveLive) {
             if(auto* shareMod = dynamic_cast<CShareManager*>(m_app->FindModule("share"))) {
                 for(const auto& kv : shareMod->LivePorts()) {

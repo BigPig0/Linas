@@ -25,7 +25,6 @@ conf/authorized_keys.d/
 conf/*.restart
 conf/*.share.sock
 conf/*.share-state
-conf/*.smb-state
 dist/
 /files/
 /photos/
