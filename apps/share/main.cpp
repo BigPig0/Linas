@@ -4,6 +4,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <map>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -51,14 +52,34 @@ int ImportSambaUsers(const linas::AppArgs& args) {
         return 1;
     }
 
-    const linas::DbConfig db = linas::CApplication::DatabaseConfig();
+    linas::DbConfig db = linas::CApplication::DatabaseConfig();
+    // 配置里的相对路径以「Linas 根目录」为基准（systemd 的 WorkingDirectory）。
+    // CLI 可能从任意目录启动，这里按配置文件位置推导根目录并转成绝对路径。
+    {
+        std::error_code ec;
+        const std::filesystem::path cfgPath = std::filesystem::absolute(args.config, ec);
+        std::filesystem::path base = cfgPath.parent_path();
+        if(base.filename() == "conf")
+            base = base.parent_path();
+        if(db.backend == linas::DbBackend::Sqlite
+           && !std::filesystem::path(db.file).is_absolute()) {
+            db.file = (base / db.file).lexically_normal().string();
+        }
+    }
+    if(db.backend == linas::DbBackend::Sqlite && !std::filesystem::exists(db.file)) {
+        std::fprintf(stderr, "数据库不存在: %s\n"
+                             "（相对路径以 Linas 根目录为基准；请检查 [Database] file）\n",
+                     db.file.c_str());
+        return 1;
+    }
     struct stat dbStat {};
     const bool haveDbStat = ::stat(db.file.c_str(), &dbStat) == 0;
     size_t ok = 0;
     {
     linas::CAuthManager auth;
     if(!auth.Open(db)) {
-        std::fprintf(stderr, "打开数据库失败\n");
+        std::fprintf(stderr, "打开数据库失败: %s（backend=%s）\n", db.file.c_str(),
+                     db.backend == linas::DbBackend::Sqlite ? "sqlite" : "mysql");
         return 1;
     }
     for(const auto& kv : hashes) {
