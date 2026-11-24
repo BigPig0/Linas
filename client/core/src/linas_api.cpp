@@ -244,6 +244,28 @@ bool LinasApi::shares(std::vector<ShareInfo>& out) {
     return true;
 }
 
+bool LinasApi::disks(std::vector<DiskInfo>& out) {
+    const HttpResponse resp = get("/api/disks");
+    if (!resp.ok()) return false;
+    cJSON* root = cJSON_Parse(resp.body.c_str());
+    if (root == nullptr || !cJSON_IsArray(root)) {
+        cJSON_Delete(root);
+        return false;
+    }
+    cJSON* item = nullptr;
+    cJSON_ArrayForEach(item, root) {
+        DiskInfo d;
+        d.name = GetStr(item, "name");
+        d.mountPoint = GetStr(item, "mountPoint");
+        d.fsType = GetStr(item, "fsType");
+        d.total = GetInt(item, "total");
+        d.free = GetInt(item, "free");
+        if (d.total > 0) out.push_back(d);
+    }
+    cJSON_Delete(root);
+    return true;
+}
+
 bool LinasApi::health(std::string& status, std::vector<std::string>& issues) {
     const HttpResponse resp = get("/api/health");
     if (!resp.ok()) return false;

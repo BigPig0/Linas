@@ -59,6 +59,27 @@ protected:
         window->setBackground(Color::fromRgb(0xF3F4F6));
         m_ctx.window = window;
 
+        // 已保存登录态 → 后台校验 token（POST /api/ticket）自动进入壳；
+        // 失效则回到登录页。首次使用/已登出 → 登录视图。
+        if (!m_cfg.token.empty()) {
+            linas::ShellCtx::RunAsync([this] {
+                lrd::LinasApi api(m_cfg.serverUrl);
+                api.setToken(m_cfg.token);
+                std::string ticket;
+                const bool ok = api.ticket(ticket);
+                Dispatcher::instance().beginInvoke([this, ok] {
+                    if (ok) enterShell(m_cfg.serverUrl, m_cfg.token,
+                                       m_cfg.username, m_cfg.role);
+                    else {
+                        m_cfg.token.clear();
+                        if (!m_cfg.Save(kConfigPath)) LRW("配置保存失败: %s", kConfigPath);
+                        showLogin("登录已过期，请重新登录");
+                    }
+                });
+            });
+            return window;
+        }
+
         showLogin();
         return window;
     }
@@ -67,7 +88,7 @@ private:
     // ============================================
     // 登录视图
     // ============================================
-    void showLogin() {
+    void showLogin(const std::string& err = {}) {
         if (!m_ctx.window) return;
         m_ctx.window->setTitle("Linas 客户端 — 登录");
 
@@ -106,6 +127,9 @@ private:
         panel->add(passLabel);
         m_passBox = std::make_shared<PasswordBox>();
         m_passBox->setPlaceholderText("密码");
+        m_passBox->KeyDown += [this](Object&, KeyEventArgs& e) {
+            if (e.key() == Key::Return) doLogin();
+        };
         panel->add(m_passBox);
 
         m_loginBtn = std::make_shared<Button>("登  录");
@@ -122,6 +146,10 @@ private:
         panel->add(linas::MakeMuted("已打通：远控信令/中继/免密登录（会话 UI 在 M2 后续）；"
                                     "文件/媒体/下载/通知等模块页面随里程碑挂载。", 11));
 
+        if (!err.empty()) {
+            m_loginStatus->setForeground(Color::fromRgb(0xD93025));
+            m_loginStatus->setText(err);
+        }
         m_ctx.window->setContent(std::static_pointer_cast<Element>(root));
     }
 
@@ -151,6 +179,7 @@ private:
                 m_cfg.serverUrl = url;
                 m_cfg.token = r.token;
                 m_cfg.username = r.username;
+                m_cfg.role = r.role;
                 if (!m_cfg.Save(kConfigPath))
                     LRW("配置保存失败: %s", kConfigPath);
                 enterShell(url, r.token, r.username, r.role);

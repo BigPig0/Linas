@@ -27,6 +27,7 @@ struct ClientConfig {
     std::vector<uint8_t> pk;
     std::string token;
     std::string username;
+    std::string role;
 
     /** 读取配置文件；id/uuid/pk 缺失时自动生成（并回写）。返回 false = 读/写失败。 */
     bool LoadOrCreate(const std::string& path);
