@@ -46,6 +46,7 @@ bool ClientConfig::LoadOrCreate(const std::string& path) {
             else if (k == "pk") pk = FromHex(v);
             else if (k == "token") token = v;
             else if (k == "username") username = v;
+            else if (k == "role") role = v;
         }
     }
 
@@ -78,7 +79,8 @@ bool ClientConfig::Save(const std::string& path) const {
         << "uuid = " << ToHex(uuid) << "\n"
         << "pk = " << ToHex(pk) << "\n"
         << "token = " << token << "\n"
-        << "username = " << username << "\n";
+        << "username = " << username << "\n"
+        << "role = " << role << "\n";
     return out.good();
 }
 

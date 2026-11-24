@@ -200,9 +200,11 @@ void ShowDashboard(ShellCtx& ctx) {
         std::string sysRaw, healthStatus = "-";
         std::vector<std::string> issues;
         std::vector<lrd::LinasApi::ShareInfo> shares;
+        std::vector<lrd::LinasApi::DiskInfo> disks;
         const bool sysOk = api.systemJson(sysRaw);
         api.health(healthStatus, issues);
         api.shares(shares);
+        api.disks(disks);
 
         std::vector<std::pair<std::string, std::string>> rows;
         cJSON* sys = sysOk ? cJSON_Parse(sysRaw.c_str()) : nullptr;
@@ -221,6 +223,11 @@ void ShowDashboard(ShellCtx& ctx) {
         rows.push_back({"健康", healthStatus + (issues.empty()
             ? "" : "（" + [&] { std::string s; for (auto& i : issues) s += (s.empty() ? "" : "；") + i; return s; }() + "）")});
         rows.push_back({"共享", std::to_string(shares.size()) + " 个"});
+        for (const auto& d : disks) {
+            const long long used = d.total > d.free ? d.total - d.free : 0;
+            rows.push_back({"磁盘 " + d.mountPoint,
+                            HumanSize(used) + " / " + HumanSize(d.total) + "（" + d.fsType + "）"});
+        }
 
         Dispatcher::instance().beginInvoke([body, status, rows] {
             status->setText("");

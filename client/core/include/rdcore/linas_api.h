@@ -61,6 +61,7 @@ public:
     struct FileRoot { std::string key, label, kind; };
     struct FileEntry { std::string name, path; bool isDir = false; long long size = 0; long long mtime = 0; };
     struct ShareInfo { std::string name, protocol, path; };
+    struct DiskInfo { std::string name, mountPoint, fsType; long long total = 0, free = 0; };
     struct DownloadTask { std::string id, status, name; double progress = 0; };
 
     /** GET /api/files/roots → 位置清单（key：'' = 网盘、'@private'、'share:*'、'lib:*'） */
@@ -81,6 +82,8 @@ public:
 
     /** GET /api/shares → 共享清单 */
     bool shares(std::vector<ShareInfo>& out);
+    /** GET /api/disks → 磁盘/挂载/容量清单 */
+    bool disks(std::vector<DiskInfo>& out);
     /** GET /api/health → {status, issues[]} */
     bool health(std::string& status, std::vector<std::string>& issues);
     /** GET /api/system → 原始 JSON（cJSON，调用方 cJSON_Delete） */
