@@ -2,6 +2,7 @@
 #include "notify.h"
 
 #include <cctype>
+#include <malloc.h>
 #include <fstream>
 #include <sstream>
 #include <utility>
@@ -110,6 +111,15 @@ bool CApplication::InitLoop(bool enableNotifier) {
     const int poolSize = m_configLoaded ? CConfig::GetInt("Core", "threadPoolSize", 8) : 8;
     if(poolSize > 0)
         setenv("UV_THREADPOOL_SIZE", std::to_string(poolSize).c_str(), 0);
+
+    // 内存占用控制（受限设备/路由器）：glibc 每线程 malloc arena 一旦分配就
+    // 不归还内核（实测 linas-web 4 个 libuv-worker 各囤 30~60M，RSS+Swap≈225M）。
+    //   [Core] mallocArenaMax   glibc arena 数上限（默认 2；0 = 不限制）
+    //   [Core] trimIntervalSec  定期 malloc_trim(0) 把空闲页归还内核（默认 300 秒；0 = 关闭）
+    const int arenaMax = m_configLoaded ? CConfig::GetInt("Core", "mallocArenaMax", 2) : 2;
+    if(arenaMax > 0)
+        mallopt(M_ARENA_MAX, arenaMax);
+
     if(uv_loop_init(&m_loop) != 0) {
         LINAS_FATAL("初始化事件循环失败");
         return false;
@@ -117,6 +127,10 @@ bool CApplication::InitLoop(bool enableNotifier) {
     m_loopReady = true;
 
     m_scheduler = std::make_unique<CScheduler>(&m_loop);
+    const int trimSec = m_configLoaded ? CConfig::GetInt("Core", "trimIntervalSec", 300) : 300;
+    if(trimSec > 0)
+        m_scheduler->Every(static_cast<uint64_t>(trimSec) * 1000, []() { malloc_trim(0); });
+
     m_net = uvNetPlus::CNet::Create(&m_loop);
 
     m_sigInt.data = this;

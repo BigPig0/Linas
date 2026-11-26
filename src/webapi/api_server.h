@@ -432,6 +432,10 @@ private:
     void ServeStatic(const std::string& path,
                      const uvNetPlus::Http::CHttpMsg& msg,
                      uvNetPlus::Http::CHttpResponse& response);
+    /** 静态大文件分块流式发送（超过 [Web] staticStreamMinBytes 时避免整读进内存）。 */
+    void ServeStaticStream(const std::string& file, uint64_t size,
+                           const std::string& contentType, const std::string& extra,
+                           bool webClient, uvNetPlus::Http::CHttpResponse& response);
     /** 提供媒体缩略图字节流。 */
     void ServeThumb(const std::string& query, uvNetPlus::Http::CHttpResponse& response);
 
@@ -551,6 +555,7 @@ private:
     /** 请求耗时直方图：key = method|path → 各桶计数（单位 ms） */
     std::map<std::string, std::vector<uint64_t>>   m_reqDurations;
     unsigned                                     m_metricInterval = 300;   // 趋势采样周期（秒；0=关）
+    uint64_t                                     m_staticStreamMin = 1024 * 1024; // 静态文件流式阈值（字节；0=全部流式）
     int                                          m_metricRetentionDays = 7; // 趋势保留天数
     uint64_t                                     m_metricTimer = 0;
     uint64_t                                     m_trashTimer = 0;

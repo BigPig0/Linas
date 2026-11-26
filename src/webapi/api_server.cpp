@@ -1674,6 +1674,10 @@ bool CApiServer::Init(CApplication& app) {
     m_sessionTtl = CConfig::GetInt("Web", "sessionTtl", 86400);
     m_metricsToken = CConfig::Get("Web", "metricsToken", "");
     m_staticDir = CConfig::Get("Web", "staticDir", "./www");
+    // 大静态文件（rdesk-web 的 wasm/main.dart.js 等）分块流式发送，
+    // 避免整读进内存（受限设备上这是 arena 膨胀的主要推手）。
+    m_staticStreamMin = static_cast<uint64_t>(
+        CConfig::GetInt("Web", "staticStreamMinBytes", 1024 * 1024));
     m_thumbDir = CConfig::Get("Media", "thumbDir", "./data/thumbs");
     m_metricInterval = static_cast<unsigned>(CConfig::GetInt("Web", "metricSampleInterval", 300));
     // 离线反向地理编码（地点表由 [Media] geoDbPath 提供）
@@ -2068,11 +2072,88 @@ void CApiServer::ServeStatic(const std::string& path,
     }
 
     std::string body;
+    // 大文件走分块流式（背压泵复用文件下载模式），不再整读进内存
+    std::error_code szEc;
+    const uint64_t fsize = fs::file_size(fp, szEc);
+    if(!szEc && fsize > m_staticStreamMin) {
+        ServeStaticStream(file, fsize, MimeType(fp.string()), extra, webClient, response);
+        return;
+    }
     if(!ReadFile(file, body)) {
         SendError(response, 500, "read error");
         return;
     }
     SendBinary(response, 200, MimeType(fp.string()), body, extra, webClient);
+}
+
+void CApiServer::ServeStaticStream(const std::string& file, uint64_t size,
+                                   const std::string& contentType, const std::string& extra,
+                                   bool webClient, uvNetPlus::Http::CHttpResponse& response) {
+    std::string head = "Content-Type: " + contentType + "\r\n"
+        + "Content-Length: " + std::to_string(size) + "\r\n" + extra
+        + SecurityHeaders(webClient);
+    response.async = true;                        // 回调返回后继续发送
+    response.statusCode = 200;
+    response.WriteHead(200, "", head);
+
+    if(size == 0) {
+        response.End();
+        return;
+    }
+
+    struct StaticStream {
+        std::shared_ptr<std::ifstream> in;
+        uint64_t remaining = 0;
+        uint64_t timer = 0;
+        bool     cancelled = false;
+    };
+    auto st = std::make_shared<StaticStream>();
+    st->in = std::make_shared<std::ifstream>(file, std::ios::binary);
+    if(!*st->in) {
+        response.End();
+        return;
+    }
+    st->remaining = size;
+
+    response.OnClose = [this, st](uvNetPlus::Http::CHttpResponse&) {
+        st->cancelled = true;
+        if(st->timer != 0) {
+            m_app->Scheduler().Cancel(st->timer);
+            st->timer = 0;
+        }
+    };
+
+    // 背压：发送队列积压低于高水位才读下一块（复用文件下载泵的参数）
+    constexpr size_t kChunk = 256 * 1024;
+    constexpr size_t kHighWater = 2 * 1024 * 1024;
+    auto pump = [this, &response, st, kChunk, kHighWater]() {
+        auto& res = response;
+        if(st->cancelled) {
+            m_app->Scheduler().Cancel(st->timer);
+            st->timer = 0;
+            return;
+        }
+        while(st->remaining > 0 && res.PendingBytes() < kHighWater) {
+            const size_t want = static_cast<size_t>(
+                std::min<uint64_t>(kChunk, st->remaining));
+            std::vector<char> buf(want);
+            st->in->read(buf.data(), static_cast<std::streamsize>(want));
+            const std::streamsize got = st->in->gcount();
+            if(got <= 0) {                        // 文件被截断：按已发送长度结束
+                st->remaining = 0;
+                break;
+            }
+            res.Write(std::string_view(buf.data(), static_cast<size_t>(got)));
+            st->remaining -= static_cast<uint64_t>(got);
+        }
+        if(st->remaining == 0) {
+            m_app->Scheduler().Cancel(st->timer);
+            st->timer = 0;
+            res.End();
+        }
+    };
+    // Scheduler::Every 首次触发延迟为 0 会立刻执行一次，无需手动 pump
+    st->timer = m_app->Scheduler().Every(1, pump);
 }
 
 void CApiServer::Start() {
