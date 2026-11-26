@@ -1143,7 +1143,21 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
 
         cJSON* web = cJSON_CreateObject();
         cJSON_AddNumberToObject(web, "sessionTtl", CConfig::GetInt("Web", "sessionTtl", 86400));
+        cJSON_AddNumberToObject(web, "staticStreamMinBytes",
+                                CConfig::GetInt("Web", "staticStreamMinBytes", 1024 * 1024));
         cJSON_AddItemToObject(root, "web", web);
+
+        // 内存占用（Core 节；mallopt/trim 在进程启动时读取，改动需重启进程）
+        cJSON* core = cJSON_CreateObject();
+        cJSON_AddNumberToObject(core, "mallocArenaMax",
+                                CConfig::GetInt("Core", "mallocArenaMax", 2));
+        cJSON_AddNumberToObject(core, "trimIntervalSec",
+                                CConfig::GetInt("Core", "trimIntervalSec", 15));
+        cJSON_AddNumberToObject(core, "trimQuietSec",
+                                CConfig::GetInt("Core", "trimQuietSec", 30));
+        cJSON_AddNumberToObject(core, "threadPoolSize",
+                                CConfig::GetInt("Core", "threadPoolSize", 8));
+        cJSON_AddItemToObject(root, "core", core);
 
         cJSON* notifyObj = cJSON_CreateObject();
         cJSON_AddNumberToObject(notifyObj, "diskFreePercent",
@@ -1508,15 +1522,59 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
         values.push_back(storageValues);
     }
 
-    if(hasField("sessionTtl")) {
-        const int ttl = jsonNumber("sessionTtl", m_sessionTtl);
-        if(ttl < 60 || ttl > 30 * 86400) {
-            SendError(response, 400, "sessionTtl 需为 60 秒 - 30 天");
-            return;
+    if(hasField("sessionTtl") || hasField("staticStreamMinBytes")) {
+        CConfig::Reload();
+        if(hasField("sessionTtl")) {
+            const int ttl = jsonNumber("sessionTtl", m_sessionTtl);
+            if(ttl < 60 || ttl > 30 * 86400) {
+                SendError(response, 400, "sessionTtl 需为 60 秒 - 30 天");
+                return;
+            }
+            webValues.second = {{"sessionTtl", std::to_string(ttl)}};
+            changed.push_back("web");
         }
-        webValues.second = {{"sessionTtl", std::to_string(ttl)}};
-        changed.push_back("web");
-        values.push_back(webValues);
+        if(hasField("staticStreamMinBytes")) {
+            const int v = jsonNumber("staticStreamMinBytes", 1024 * 1024);
+            if(v < 0 || v > 64 * 1024 * 1024) {
+                SendError(response, 400, "staticStreamMinBytes 需为 0-67108864（0=全部流式）");
+                return;
+            }
+            webValues.second.push_back({"staticStreamMinBytes", std::to_string(v)});
+            changed.push_back("web（静态流式阈值，重启 Web 监听生效）");
+        }
+        if(!webValues.second.empty())
+            values.push_back(webValues);
+    }
+
+    // 内存占用（Core 节；mallopt/trim 在进程启动时读取，需重启进程生效）
+    if(hasField("mallocArenaMax") || hasField("trimIntervalSec")
+       || hasField("trimQuietSec") || hasField("threadPoolSize")) {
+        CConfigWriter::SectionValues coreValues{"Core", {}};
+        CConfig::Reload();
+        auto intField = [&](const char* key, int fallback, int lo, int hi,
+                            const char* range) -> bool {
+            if(!hasField(key))
+                return true;
+            const int v = jsonNumber(key, fallback);
+            if(v < lo || v > hi) {
+                SendError(response, 400, range);
+                return false;
+            }
+            coreValues.second.push_back({key, std::to_string(v)});
+            return true;
+        };
+        if(!intField("mallocArenaMax", 2, 0, 16, "mallocArenaMax 需为 0-16（0=不限制）"))
+            return;
+        if(!intField("trimIntervalSec", 15, 0, 3600, "trimIntervalSec 需为 0-3600（0=关闭归还）"))
+            return;
+        if(!intField("trimQuietSec", 30, 0, 3600, "trimQuietSec 需为 0-3600（0=总是归还）"))
+            return;
+        if(!intField("threadPoolSize", 8, 1, 64, "threadPoolSize 需为 1-64"))
+            return;
+        if(!coreValues.second.empty()) {
+            changed.push_back("core（内存占用，需重启 linas-web 进程）");
+            values.push_back(coreValues);
+        }
     }
 
     CConfigWriter::SectionValues notifyValues{"Notify", {}};

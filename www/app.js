@@ -7528,6 +7528,19 @@ const SETTINGS_SPECS = {
       { key: 'historyRetentionDays', section: 'notify', label: '通知历史保留（天，0=永久）', type: 'number', def: 30 },
     ],
   },
+  memory: {
+    title: '内存占用',
+    hint: '面向受限设备（路由器/小内存 NAS）。策略：任务（媒体扫描/备份/下载）进行中允许内存增长，'
+      + '任务结束静默 trimQuietSec 秒后把空闲内存归还系统，空闲期保持很小占用。'
+      + 'Core 各项保存后需重启 linas-web 进程生效；静态流式阈值重启 Web 监听即可。',
+    fields: [
+      { key: 'mallocArenaMax', section: 'core', label: 'malloc arena 数上限（0=不限制；低配建议 1~2）', type: 'number', def: 2 },
+      { key: 'trimIntervalSec', section: 'core', label: '内存归还检查周期（秒，0=关闭归还）', type: 'number', def: 15 },
+      { key: 'trimQuietSec', section: 'core', label: '静默阈值（秒：任务结束后等待多久才归还内存）', type: 'number', def: 30 },
+      { key: 'threadPoolSize', section: 'core', label: '工作线程池大小（1~64；越小内存越省）', type: 'number', def: 8 },
+      { key: 'staticStreamMinBytes', section: 'web', label: '静态文件流式阈值（字节，0=全部流式；大文件不整读进内存）', type: 'number', def: 1048576 },
+    ],
+  },
 };
 
 function settingsFieldValue(settings, field) {
@@ -7836,7 +7849,7 @@ async function renderSettings(panel) {
   panel.innerHTML =
     '<div class="settings-page">' +
       sec('setNotify') + sec('setDisks') + sec('setStorage') +
-      sec('setUsers') + sec('setBackup') + sec('setFiles') + sec('setMedia') +
+      sec('setUsers') + sec('setMemory') + sec('setBackup') + sec('setFiles') + sec('setMedia') +
       sec('setVideo') + sec('setAudio') +
       sec('setPorts') + sec('setRdesk') +
     '</div>' +
@@ -7849,6 +7862,7 @@ async function renderSettings(panel) {
   renderSpecSection(box('setDisks'), 'disks', ctx);
   renderSpecSection(box('setStorage'), 'storage', ctx);
   renderSpecSection(box('setUsers'), 'users', ctx);
+  renderSpecSection(box('setMemory'), 'memory', ctx);
   renderSpecSection(box('setBackup'), 'backup', ctx);
   panel.querySelector('#setSaveAll').onclick = () => saveSettingsPage(ctx);
   await Promise.all([

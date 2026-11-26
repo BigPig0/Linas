@@ -1981,6 +1981,9 @@ void CApiServer::RestartWebServer() {
     CConfig::Reload();                     // 端口等变更以磁盘配置为准
     m_host = CConfig::Get("Web", "host", m_host);
     m_port = CConfig::GetInt("Web", "port", m_port);
+    m_staticStreamMin = static_cast<uint64_t>(
+        CConfig::GetInt("Web", "staticStreamMinBytes",
+                        static_cast<int>(m_staticStreamMin)));
     for(auto* ws : m_wsClients) {
         if(ws != nullptr)
             ws->Close();
