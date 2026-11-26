@@ -1,4 +1,5 @@
 #include "application.h"
+#include "event_bus.h"
 #include "notify.h"
 
 #include <cctype>
@@ -114,8 +115,13 @@ bool CApplication::InitLoop(bool enableNotifier) {
 
     // 内存占用控制（受限设备/路由器）：glibc 每线程 malloc arena 一旦分配就
     // 不归还内核（实测 linas-web 4 个 libuv-worker 各囤 30~60M，RSS+Swap≈225M）。
+    // 策略：任务期允许增长（事件活跃则跳过 trim），任务结束/空闲时归还。
     //   [Core] mallocArenaMax   glibc arena 数上限（默认 2；0 = 不限制）
-    //   [Core] trimIntervalSec  定期 malloc_trim(0) 把空闲页归还内核（默认 300 秒；0 = 关闭）
+    //   [Core] trimIntervalSec  空闲检查周期（默认 15 秒；0 = 关闭归还）
+    //   [Core] trimQuietSec     静默阈值（默认 30 秒）：最近 N 秒内无任务事件
+    //                           才执行 malloc_trim(0)，把各 arena 空闲页归还内核。
+    //                           任务事件 = media./video./backup./download. 前缀话题。
+    //                           fs.change 等高频无关话题不计入（避免长期繁忙时永不归还）。
     const int arenaMax = m_configLoaded ? CConfig::GetInt("Core", "mallocArenaMax", 2) : 2;
     if(arenaMax > 0)
         mallopt(M_ARENA_MAX, arenaMax);
@@ -127,9 +133,17 @@ bool CApplication::InitLoop(bool enableNotifier) {
     m_loopReady = true;
 
     m_scheduler = std::make_unique<CScheduler>(&m_loop);
-    const int trimSec = m_configLoaded ? CConfig::GetInt("Core", "trimIntervalSec", 300) : 300;
-    if(trimSec > 0)
-        m_scheduler->Every(static_cast<uint64_t>(trimSec) * 1000, []() { malloc_trim(0); });
+    const int trimSec = m_configLoaded ? CConfig::GetInt("Core", "trimIntervalSec", 15) : 15;
+    if(trimSec > 0) {
+        const int quietSec = m_configLoaded ? CConfig::GetInt("Core", "trimQuietSec", 30) : 30;
+        m_scheduler->Every(static_cast<uint64_t>(trimSec) * 1000, [this, quietSec]() {
+            const long long last = m_lastTaskEvent.load(std::memory_order_relaxed);
+            const long long now = std::time(nullptr);
+            // 空闲（无任务事件，或静默已超阈值）→ 归还空闲页；任务期跳过以允许增长
+            if(quietSec <= 0 || last == 0 || now - last >= quietSec)
+                malloc_trim(0);
+        });
+    }
 
     m_net = uvNetPlus::CNet::Create(&m_loop);
 

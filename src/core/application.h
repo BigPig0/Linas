@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+#include <ctime>
 #include <memory>
 #include <string>
 #include <vector>
@@ -86,6 +88,9 @@ private:
 
     std::string                              m_name;
     std::string                              m_logFile;   // 从日志配置解析出的滚动日志文件
+    /** 最近一次任务事件的时间戳（UTC 秒）。EventBus 回调可能在发布者线程，
+     *  只做原子写；trim 判定在事件循环线程读取。见 InitLoop 内存控制。 */
+    std::atomic<long long>                   m_lastTaskEvent{0};
     uv_loop_t                                m_loop{};
     bool                                     m_loopReady = false;
     bool                                     m_configLoaded = false;
