@@ -1150,7 +1150,7 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
         // 内存占用（Core 节；mallopt/trim 在进程启动时读取，改动需重启进程）
         cJSON* core = cJSON_CreateObject();
         cJSON_AddNumberToObject(core, "mallocArenaMax",
-                                CConfig::GetInt("Core", "mallocArenaMax", 2));
+                                CConfig::GetInt("Core", "mallocArenaMax", 0));
         cJSON_AddNumberToObject(core, "trimIntervalSec",
                                 CConfig::GetInt("Core", "trimIntervalSec", 15));
         cJSON_AddNumberToObject(core, "trimQuietSec",
@@ -1563,7 +1563,7 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
             coreValues.second.push_back({key, std::to_string(v)});
             return true;
         };
-        if(!intField("mallocArenaMax", 2, 0, 16, "mallocArenaMax 需为 0-16（0=不限制）"))
+        if(!intField("mallocArenaMax", 0, 0, 16, "mallocArenaMax 需为 0-16（0=自动，按 CPU 核数）"))
             return;
         if(!intField("trimIntervalSec", 15, 0, 3600, "trimIntervalSec 需为 0-3600（0=关闭归还）"))
             return;

@@ -7531,10 +7531,11 @@ const SETTINGS_SPECS = {
   memory: {
     title: '内存占用',
     hint: '面向受限设备（路由器/小内存 NAS）。策略：任务（媒体扫描/备份/下载）进行中允许内存增长，'
-      + '任务结束静默 trimQuietSec 秒后把空闲内存归还系统，空闲期保持很小占用。'
-      + 'Core 各项保存后需重启 linas-web 进程生效；静态流式阈值重启 Web 监听即可。',
+      + '任务结束静默 trimQuietSec 秒后把空闲内存归还系统，空闲期保持很小占用，不影响任务性能。'
+      + 'arena 上限 0=自动（推荐，按 CPU 核数）。Core 各项保存后需重启 linas-web 进程生效；'
+      + '静态流式阈值重启 Web 监听即可。arena 限制仅对 Linux/glibc 有效，Windows 等平台自动忽略。',
     fields: [
-      { key: 'mallocArenaMax', section: 'core', label: 'malloc arena 数上限（0=不限制；低配建议 1~2）', type: 'number', def: 2 },
+      { key: 'mallocArenaMax', section: 'core', label: 'malloc arena 数上限（0=自动；低配设备可 1~2）', type: 'number', def: 0 },
       { key: 'trimIntervalSec', section: 'core', label: '内存归还检查周期（秒，0=关闭归还）', type: 'number', def: 15 },
       { key: 'trimQuietSec', section: 'core', label: '静默阈值（秒：任务结束后等待多久才归还内存）', type: 'number', def: 30 },
       { key: 'threadPoolSize', section: 'core', label: '工作线程池大小（1~64；越小内存越省）', type: 'number', def: 8 },
