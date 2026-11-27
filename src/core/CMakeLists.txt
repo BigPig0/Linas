@@ -2,6 +2,7 @@ add_library(linas_core STATIC
     log.cpp
     config.cpp
     config_writer.cpp
+    memctrl.cpp
     notify.cpp
     schema.cpp
     scheduler.cpp
