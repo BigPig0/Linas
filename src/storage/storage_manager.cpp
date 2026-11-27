@@ -269,6 +269,12 @@ void CStorageManager::SampleSmartNow() {
                 } else {
                     info = ParsePrivSmartData(dev, dataJson, warnC, critC, maxRealloc);
                 }
+                // 休眠（-n standby 跳过）：保留上一次的健康信息，避免被“休眠”覆盖
+                if(info.health == "STANDBY") {
+                    auto prev = m_smartCache.find(dev);
+                    if(prev != m_smartCache.end())
+                        info = prev->second;
+                }
                 (*results)[dev] = info;
                 if(--(*pending) > 0)
                     return;
@@ -306,6 +312,13 @@ void CStorageManager::SampleSmartNow() {
         },
         [](uv_work_t* req, int) {
             SmartJob* job = static_cast<SmartJob*>(req->data);
+            for(auto& kv : job->results) {   // 休眠设备保留上次结果
+                if(kv.second.health != "STANDBY")
+                    continue;
+                auto prev = job->self->m_smartCache.find(kv.first);
+                if(prev != job->self->m_smartCache.end())
+                    kv.second = prev->second;
+            }
             job->self->m_smartCache = std::move(job->results);
             job->self->m_smartSampling = false;
             size_t failed = 0;
@@ -644,7 +657,7 @@ SmartInfo CStorageManager::Smart(const std::string& device) {
     }
 
     const std::string smartctl = CConfig::Get("Storage", "smartctlBin", "smartctl");
-    std::string command = smartctl + " -H -A " + device + " 2>&1";
+    std::string command = smartctl + " -n standby -H -A " + device + " 2>&1";
     FILE* pipe = popen(command.c_str(), "r");
     if(pipe == nullptr) {
         info.detail = "无法执行 smartctl";
@@ -676,6 +689,14 @@ SmartInfo CStorageManager::ParseSmartOutput(const std::string& device, const std
        || output.find("not found") != std::string::npos
        || output.find("No such file") != std::string::npos) {
         info.detail = "smartctl 不可用（未安装？）";
+        return info;
+    }
+
+    // -n standby：磁盘休眠时 smartctl 直接退出（码 2）并提示 STANDBY，不唤醒磁盘
+    if(output.find("STANDBY") != std::string::npos
+       || output.find("standby") != std::string::npos) {
+        info.health = "STANDBY";
+        info.detail = "磁盘休眠中（已跳过采样，不唤醒）";
         return info;
     }
 
