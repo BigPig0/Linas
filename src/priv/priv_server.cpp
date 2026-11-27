@@ -714,7 +714,7 @@ std::string CPrivServer::Execute(const std::string& line, const Options& options
             return finish(false, nullptr, error);
         std::string output;
         int exitCode = -1;
-        if(!RunCapture({options.smartctlBin, "-H", "-A", device}, output, exitCode))
+        if(!RunCapture({options.smartctlBin, "-n", "standby", "-H", "-A", device}, output, exitCode))
             return finish(false, nullptr, "无法执行 smartctl");
         cJSON* data = cJSON_CreateObject();
         cJSON_AddStringToObject(data, "device", device.c_str());
