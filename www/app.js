@@ -7482,23 +7482,33 @@ function bindShares(panel, shares, users, groups) {
 }
 
 const SETTINGS_SPECS = {
-  disks: {
-    title: '磁盘设置',
+  notify: {
+    title: '通知与告警',
     fields: [
-      { key: 'smartInterval', section: 'storage', label: 'SMART 采样周期（秒，0=关闭）', type: 'number', def: 0 },
+      { key: 'silenceSec', section: 'notify', label: '同一通知静默期（秒，0=不静默）', type: 'number', def: 3600 },
+      { key: 'historyRetentionDays', section: 'notify', label: '通知历史保留（天，0=永久）', type: 'number', def: 30 },
       { key: 'diskFreePercent', section: 'notify', label: '磁盘可用空间告警阈值（%，0=不检查）', type: 'number', def: 10 },
       { key: 'smartFail', section: 'notify', label: 'SMART FAILED 时告警', type: 'checkbox', def: true },
       { key: 'smartWarn', section: 'notify', label: 'SMART 温度/重映射阈值告警', type: 'checkbox', def: true },
+      { key: 'backupFail', section: 'notify', label: '备份失败时告警', type: 'checkbox', def: true },
     ],
   },
   storage: {
-    title: '存储设置',
+    title: '存储与磁盘',
     fields: [
       { key: 'pollInterval', section: 'storage', label: '容量采集周期（秒）', type: 'number', def: 30 },
+      { key: 'smartInterval', section: 'storage', label: 'SMART 采样周期（秒，0=关闭）', type: 'number', def: 0 },
+    ],
+  },
+  security: {
+    title: '用户与安全',
+    fields: [
+      { key: 'sessionTtl', section: 'web', label: '登录会话有效期（秒）', type: 'number', def: 86400 },
+      { key: 'auditRetentionDays', section: 'auth', label: '审计记录保留（天，0=永久）', type: 'number', def: 90 },
     ],
   },
   video: {
-    title: '影视设置',
+    title: '元数据刮削',
     fields: [
       { key: 'provider', section: 'metadata', label: '元数据提供方', type: 'select', def: 'off',
         options: [['off', '关闭'], ['tmdb', 'TMDB'], ['bangumi', 'Bangumi']] },
@@ -7506,26 +7516,6 @@ const SETTINGS_SPECS = {
       { key: 'tmdbApiKey', section: 'metadata', label: 'TMDB API Key（与令牌二选一）', type: 'password', def: '' },
       { key: 'tmdbLanguage', section: 'metadata', label: '刮削语言', type: 'text', def: 'zh-CN' },
       { key: 'autoScrape', section: 'metadata', label: '扫描到新片目后自动刮削', type: 'checkbox', def: true },
-    ],
-  },
-  backup: {
-    title: '备份设置',
-    fields: [
-      { key: 'backupFail', section: 'notify', label: '备份失败时告警', type: 'checkbox', def: true },
-    ],
-  },
-  users: {
-    title: '用户与安全设置',
-    fields: [
-      { key: 'sessionTtl', section: 'web', label: '登录会话有效期（秒）', type: 'number', def: 86400 },
-      { key: 'auditRetentionDays', section: 'auth', label: '审计记录保留（天，0=永久）', type: 'number', def: 90 },
-    ],
-  },
-  system: {
-    title: '通知设置',
-    fields: [
-      { key: 'silenceSec', section: 'notify', label: '同一通知静默期（秒，0=不静默）', type: 'number', def: 3600 },
-      { key: 'historyRetentionDays', section: 'notify', label: '通知历史保留（天，0=永久）', type: 'number', def: 30 },
     ],
   },
   memory: {
@@ -7598,61 +7588,92 @@ function renderSpecSection(box, kind, ctx) {
   });
 }
 
-/** 网络端口：把 Web / 共享 / 局域网发现 / 远程桌面 / BT / 数据库 / SMTP 的端口集中在一处编辑 */
-async function renderPortsSection(box, ctx) {
-  let settings = (ctx && ctx.settings) || {};
-  if (!ctx) {
-    try { settings = await (await api('/api/settings')).json(); } catch (e) { settings = {}; }
-  }
+/**
+ * 端口定义：按模块分组。设置页各模块只渲染自己那一组端口，
+ * 不再把所有端口堆在一个「网络端口」里。
+ */
+const PORT_GROUPS = {
+  web: {
+    title: '监听端口', hint: '修改后需重启 Web 监听',
+    items: [
+      { key: 'webPort', label: 'Web 服务端口', def: 8080, group: 'web', live: 'web' },
+      { key: 'tlsRedirectPort', label: 'HTTPS 跳转端口', def: 0, zero: true, group: 'web', live: 'web' },
+    ],
+  },
+  share: {
+    title: '监听端口', hint: '修改后需重启共享服务',
+    note: '445/21/137 等 <1024 端口需要系统级 unit 授予 CAP_NET_BIND_SERVICE' +
+          '（systemd --user 无法绑定）；若本机 Samba 占用 445，需先停用 smbd/nmbd。',
+    items: [
+      { key: 'ftpPort', label: 'FTP 端口', def: 2121, group: 'share', live: 'ftp' },
+      { key: 'webdavPort', label: 'WebDAV 独立端口（0=仅内嵌 /dav）', def: 0, zero: true, group: 'share', live: 'webdav' },
+      { key: 'sftpPort', label: 'SFTP 端口', def: 2022, zero: true, group: 'share', live: 'sftp' },
+      { key: 'smbPort', label: 'SMB 端口', def: 445, zero: true, group: 'share', live: 'smb' },
+    ],
+  },
+  discover: {
+    title: '发现端口', hint: '修改后需重启共享服务',
+    note: '由独立共享服务（linas-share）提供：让 Windows 资源管理器「网络」自动列出本机' +
+          '（WSD 设备发现 + NBNS 名称应答）。linas-web 内嵌共享不监听这些端口；' +
+          '关闭「启用局域网发现」时三个端口都不会监听（NBNS 标准端口 137 需 root）。',
+    custom: 'discover',
+    items: [
+      { key: 'wsdPort', label: 'WSD 端口（UDP）', def: 3702, zero: true, group: 'share' },
+      { key: 'nbnsPort', label: 'NBNS 端口（UDP，需 root）', def: 137, zero: true, group: 'share' },
+      { key: 'discoverMetaPort', label: 'WSD 元数据端口', def: 5357, zero: true, group: 'share' },
+    ],
+  },
+  rdesk: {
+    title: '端口', hint: '修改后需重启 linas-web',
+    note: 'RustDesk 客户端会同时连接多个端口：信令、NAT 测试/在线查询、中继、WS 信令/中继。' +
+          '后三个（NAT 测试、WS 信令、WS 中继）由前两个自动派生，不能单独设置；' +
+          '网页端也可只经 Web 服务端口的 /ws/id、/ws/relay 访问。',
+    items: [
+      { key: 'rdeskPort', label: '信令端口（UDP + TCP）', def: 21116, group: 'app' },
+      { key: 'rdeskRelayPort', label: '中继端口（TCP）', def: 21117, group: 'app' },
+      { key: 'rdeskApiPort', label: '客户端 API 端口', def: 21114, zero: true, group: 'app' },
+      { derived: true, id: 'portDerivedNat', label: 'NAT 测试 / 在线查询端口',
+        formula: '信令 − 1', from: 'rdeskPort', def: 21116, offset: -1 },
+      { derived: true, id: 'portDerivedWs', label: 'WS 信令端口',
+        formula: '信令 + 2', from: 'rdeskPort', def: 21116, offset: 2 },
+      { derived: true, id: 'portDerivedWsRelay', label: 'WS 中继端口',
+        formula: '中继 + 2', from: 'rdeskRelayPort', def: 21117, offset: 2 },
+    ],
+  },
+  bt: {
+    title: '监听端口', hint: '修改后需重启 linas-web',
+    items: [
+      { key: 'btPort', label: 'BT 监听起始端口', def: 6881, zero: true, group: 'app' },
+      { key: 'btPortMax', label: 'BT 监听端口上限', def: 6891, zero: true, group: 'app' },
+    ],
+  },
+  db: {
+    title: '连接端口', hint: '修改后需重启 linas-web',
+    note: '仅在数据库后端为 MySQL/MariaDB 时生效；SQLite 忽略此项。',
+    items: [
+      { key: 'dbPort', label: '数据库端口（仅 MySQL）', def: 3306, group: 'app' },
+    ],
+  },
+  mail: {
+    title: '邮件服务器', hint: '修改后需重启 linas-web',
+    items: [
+      { key: 'smtpPort', label: 'SMTP 端口（0=不发送邮件）', def: 0, zero: true, group: 'app' },
+    ],
+  },
+};
+
+/**
+ * 渲染某个模块的端口设置（只含 PORT_GROUPS 中指定的一组或几组）。
+ * 返回的收集器把改动并入设置页的统一保存；端口变化按所属服务提示重启。
+ */
+function renderPortSection(box, ctx, ids, heading) {
+  const settings = (ctx && ctx.settings) || {};
   const pp = settings.ports || {};
   const live = (settings.restartRequired && settings.restartRequired.shareLive) || {};
   const liveWeb = (settings.restartRequired && settings.restartRequired.web) || {};
-
-  const GROUPS = [
-    { title: '管理服务', hint: '修改后需重启 Web 监听', items: [
-      { key: 'webPort', label: 'Web 服务端口', def: 8080, group: 'web', live: 'web' },
-      { key: 'tlsRedirectPort', label: 'HTTPS 跳转端口', def: 0, zero: true, group: 'web', live: 'web' },
-    ]},
-    { title: '文件共享', hint: '修改后需重启共享服务',
-      note: '445/21/137 等 <1024 端口需要系统级 unit 授予 CAP_NET_BIND_SERVICE' +
-            '（systemd --user 无法绑定）；若本机 Samba 占用 445，需先停用 smbd/nmbd。', items: [
-      { key: 'ftpPort', label: 'FTP 端口', def: 2121, group: 'share', live: 'ftp' },
-      { key: 'webdavPort', label: 'WebDAV 独立端口', def: 0, zero: true, group: 'share', live: 'webdav' },
-      { key: 'sftpPort', label: 'SFTP 端口', def: 2022, zero: true, group: 'share', live: 'sftp' },
-      { key: 'smbPort', label: 'SMB 端口', def: 445, zero: true, group: 'share', live: 'smb' },
-    ]},
-    { title: '局域网发现（WSD / NBNS）', hint: '修改后需重启共享服务',
-      note: '由独立共享服务（linas-share）提供：让 Windows 资源管理器「网络」自动列出本机' +
-            '（WSD 设备发现 + NBNS 名称应答）。linas-web 内嵌共享不监听这些端口；' +
-            '关闭「启用局域网发现」时三个端口都不会监听（NBNS 标准端口 137 需 root）。',
-      custom: 'discover',
-      items: [
-        { key: 'wsdPort', label: 'WSD 端口（UDP）', def: 3702, zero: true, group: 'share' },
-        { key: 'nbnsPort', label: 'NBNS 端口（UDP，需 root）', def: 137, zero: true, group: 'share' },
-        { key: 'discoverMetaPort', label: 'WSD 元数据端口', def: 5357, zero: true, group: 'share' },
-      ]},
-    { title: '远程桌面（RustDesk）', hint: '修改后需重启 linas-web',
-      note: 'RustDesk 客户端会同时连接多个端口：信令、NAT 测试/在线查询、中继、WS 信令/中继。' +
-            '后三个（NAT 测试、WS 信令、WS 中继）由前两个自动派生，不能单独设置；' +
-            '网页端也可只经 Web 服务端口的 /ws/id、/ws/relay 访问。',
-      items: [
-        { key: 'rdeskPort', label: '信令端口（UDP + TCP）', def: 21116, group: 'app' },
-        { key: 'rdeskRelayPort', label: '中继端口（TCP）', def: 21117, group: 'app' },
-        { key: 'rdeskApiPort', label: '客户端 API 端口', def: 21114, zero: true, group: 'app' },
-        { derived: true, id: 'portDerivedNat', label: 'NAT 测试 / 在线查询端口',
-          formula: '信令 − 1', from: 'rdeskPort', def: 21116, offset: -1 },
-        { derived: true, id: 'portDerivedWs', label: 'WS 信令端口',
-          formula: '信令 + 2', from: 'rdeskPort', def: 21116, offset: 2 },
-        { derived: true, id: 'portDerivedWsRelay', label: 'WS 中继端口',
-          formula: '中继 + 2', from: 'rdeskRelayPort', def: 21117, offset: 2 },
-      ]},
-    { title: '其它', hint: '修改后需重启 linas-web', items: [
-      { key: 'btPort', label: 'BT 监听起始端口', def: 6881, zero: true, group: 'app' },
-      { key: 'btPortMax', label: 'BT 监听端口上限', def: 6891, zero: true, group: 'app' },
-      { key: 'dbPort', label: '数据库端口（仅 MySQL）', def: 3306, group: 'app' },
-      { key: 'smtpPort', label: 'SMTP 端口', def: 0, zero: true, group: 'app' },
-    ]},
-  ];
+  const groups = ids.map(id => Object.assign({ id }, PORT_GROUPS[id])).filter(g => g.items);
+  if (!groups.length) { box.innerHTML = ''; return; }
+  const items = groups.flatMap(g => g.items);
 
   const liveHint = (p, val) => {
     if (p.live === 'web') {
@@ -7677,13 +7698,14 @@ async function renderPortsSection(box, ctx) {
       '<span class="muted">随上面修改的端口自动变化，不能单独设置</span></td></tr>';
   };
 
-  let html = '<h3>网络端口</h3>' +
-    '<p class="muted">所有服务的监听端口集中在此修改，保存后按提示重启对应服务才会生效；' +
-    '端口冲突会导致启动失败，修改前请确认未被占用。WebDAV 默认内嵌在 Web 服务（/dav），' +
-    '独立端口为 0 即不单独监听。</p>';
-  for (const g of GROUPS) {
-    html += `<h4 class="set-subtitle">${esc(g.title)}` +
-      (g.hint ? `<span class="restart-hint">${esc(g.hint)}</span>` : '') + '</h4>';
+  let html = '<h3>' + esc(heading || '监听端口') + '</h3>';
+  for (const g of groups) {
+    const showGroupTitle = groups.length > 1 || (g.title !== '监听端口' && g.title !== heading);
+    if (showGroupTitle)
+      html += `<h4 class="set-subtitle">${esc(g.title)}` +
+        (g.hint ? `<span class="restart-hint">${esc(g.hint)}</span>` : '') + '</h4>';
+    else if (g.hint)
+      html += `<p class="muted ports-note"><span class="restart-hint">${esc(g.hint)}</span></p>`;
     if (g.note) html += `<p class="muted ports-note">${esc(g.note)}</p>`;
     const extra = g.custom === 'discover'
       ? '<tr><td>启用局域网发现</td><td><label class="share-check">' +
@@ -7693,15 +7715,10 @@ async function renderPortsSection(box, ctx) {
     html += '<table><tbody>' + extra +
       g.items.map(p => p.derived ? derivedRow(p) : row(p)).join('') + '</tbody></table>';
   }
-  html += '<div class="ports-actions">' +
-    '<button id="settingsRestartShare" type="button">重启共享服务</button> ' +
-    '<button id="settingsRestartWeb" type="button">重启 Web 监听</button> ' +
-    '<button id="settingsRestartApp" type="button" class="danger">重启 linas-web</button>' +
-    '<span class="restart-hint">重启会短暂中断对应服务</span></div>';
   box.innerHTML = html;
 
   // 派生端口：随基端口输入实时刷新（只读，不参与提交）
-  const derivedItems = GROUPS.flatMap(g => g.items).filter(p => p.derived);
+  const derivedItems = items.filter(p => p.derived);
   const syncDerived = () => {
     for (const d of derivedItems) {
       const baseEl = box.querySelector('#port_' + d.from);
@@ -7711,39 +7728,36 @@ async function renderPortsSection(box, ctx) {
       outEl.value = Number.isFinite(base) ? String(base + d.offset) : '';
     }
   };
-  GROUPS.flatMap(g => g.items).filter(p => !p.derived).forEach(p => {
+  items.filter(p => !p.derived).forEach(p => {
     const el = box.querySelector('#port_' + p.key);
     if (el) el.oninput = syncDerived;
   });
   syncDerived();
 
-  if (ctx) {
-    // 保存后本函数可能重绘（刷新「当前生效」），先移除旧收集器，避免重复提交
-    if (ctx.portsCollector) {
-      const i = ctx.collectors.indexOf(ctx.portsCollector);
-      if (i >= 0) ctx.collectors.splice(i, 1);
+  if (!ctx) return;
+  const collect = () => {
+    const values = {};
+    const changedGroups = new Set();
+    for (const p of items) {
+      if (p.derived) continue;
+      const el = box.querySelector('#port_' + p.key);
+      if (!el) continue;
+      const v = parseInt(el.value, 10);
+      if (!Number.isFinite(v) || v < (p.zero ? 0 : 1) || v > 65535)
+        throw new Error(p.label + (p.zero ? ' 需为 0-65535' : ' 需为 1-65535'));
+      const init = Number(pp[p.key] === undefined ? p.def : pp[p.key]);
+      if (v !== init) { values[p.key] = v; changedGroups.add(p.group); }
     }
-    const collect = () => {
-      const values = {};
-      const groups = new Set();
-      for (const p of GROUPS.flatMap(g => g.items)) {
-        if (p.derived) continue;
-        const el = box.querySelector('#port_' + p.key);
-        if (!el) continue;
-        const v = parseInt(el.value, 10);
-        if (!Number.isFinite(v) || v < (p.zero ? 0 : 1) || v > 65535)
-          throw new Error(p.label + (p.zero ? ' 需为 0-65535' : ' 需为 1-65535'));
-        const init = Number(pp[p.key] === undefined ? p.def : pp[p.key]);
-        if (v !== init) { values[p.key] = v; groups.add(p.group); }
-      }
-      const disc = box.querySelector('#port_discover');
-      if (disc) {
-        const cur = disc.checked ? 1 : 0, init = pp.discover ? 1 : 0;
-        if (cur !== init) { values.discover = cur; groups.add('share'); }
-      }
-      const eff = (key, def) => values[key] !== undefined ? values[key]
-        : Number(pp[key] === undefined ? def : pp[key]);
-      // 远程桌面固定占用 6 个监听端口（信令±1/2、中继+2、API），派生值不能与其它端口冲突
+    const disc = box.querySelector('#port_discover');
+    if (disc) {
+      const cur = disc.checked ? 1 : 0, init = pp.discover ? 1 : 0;
+      if (cur !== init) { values.discover = cur; changedGroups.add('share'); }
+    }
+    const eff = (key, def) => values[key] !== undefined ? values[key]
+      : Number(pp[key] === undefined ? def : pp[key]);
+    // 远程桌面固定占用 6 个监听端口（信令±1/2、中继+2、API），派生值不能与其它端口冲突
+    if (ids.includes('rdesk') && (values.rdeskPort !== undefined
+        || values.rdeskRelayPort !== undefined || values.rdeskApiPort !== undefined)) {
       const rp = eff('rdeskPort', 21116), rrp = eff('rdeskRelayPort', 21117);
       const rap = eff('rdeskApiPort', 21114);
       if (rp < 2 || rp > 65533)
@@ -7753,17 +7767,28 @@ async function renderPortsSection(box, ctx) {
       const listeners = [rap, rp, rp - 1, rrp, rp + 2, rrp + 2].filter(v => v > 0);
       if (new Set(listeners).size !== listeners.length)
         throw new Error('远程桌面各监听端口不能重复（含自动派生的 信令−1/+2、中继+2）');
+    }
+    if (ids.includes('bt') && (values.btPort !== undefined || values.btPortMax !== undefined)) {
       const bt = eff('btPort', 6881), btMax = eff('btPortMax', 6891);
       if (bt > 0 && btMax > 0 && btMax < bt)
         throw new Error('BT 端口上限不能小于起始端口');
-      return Object.keys(values).length ? { settings: values, restart: [...groups] } : {};
-    };
-    ctx.portsCollector = collect;
-    ctx.collectors.push(collect);
-    // 保存并重启共享服务后刷新「当前生效」显示（基线更新后由 saveSettingsPage 调用）
-    ctx.refreshPorts = () => { renderPortsSection(box, ctx); };
-  }
+    }
+    return Object.keys(values).length
+      ? { settings: values, restart: [...changedGroups] } : {};
+  };
+  ctx.collectors.push(collect);
+}
 
+/** 服务操作：重启共享 / Web 监听 / linas-web（与端口分散在各模块后仍集中在一处） */
+function renderServiceActions(box, ctx) {
+  box.innerHTML = '<h3>服务操作</h3>' +
+    '<p class="muted">修改端口或需要重新加载服务时在此重启；保存设置本身不会重启服务。' +
+    '重启会短暂中断对应服务，进行中的连接/传输会断开。</p>' +
+    '<div class="ports-actions">' +
+    '<button id="settingsRestartShare" type="button">重启共享服务</button> ' +
+    '<button id="settingsRestartWeb" type="button">重启 Web 监听</button> ' +
+    '<button id="settingsRestartApp" type="button" class="danger">重启 linas-web</button>' +
+    '</div>';
   const restart = async (target, label) => {
     if (!(await modalConfirm(`重启${label}？正在进行中的连接/传输会中断。`,
                              { danger: true, okText: '重启' }))) return;
@@ -7771,9 +7796,8 @@ async function renderPortsSection(box, ctx) {
       await api('/api/settings/restart', { method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ target }) });
-      if (target === 'share' && ctx) {   // 刷新「当前生效」显示
-        try { ctx.settings = await (await api('/api/settings')).json(); } catch (e) { /* 忽略 */ }
-        renderPortsSection(box, ctx);
+      if (target === 'share' && ctx && ctx.reload) {
+        ctx.reload();
       } else {
         setTimeout(() => location.reload(), target === 'app' ? 3000 : 1500);
       }
@@ -7805,7 +7829,7 @@ async function renderRdeskSection(box, ctx, data) {
       '<button id="rdeskCfgRegenKey" type="button" class="danger">重新生成（重置所有客户端）</button>' +
       '<span class="restart-hint">重新生成后需重启 linas-web</span></td></tr>' +
     '</tbody></table>' +
-    '<p class="muted">信令 / 中继 / API 端口已统一在「设置 → 网络端口」中管理；' +
+    '<p class="muted">信令 / 中继 / API 端口在下方「端口」中管理（已归入本模块）；' +
       '修改端口后需重启 linas-web。</p>';
   box.querySelector('#rdeskCfgCopyKey').onclick = () => {
     try { navigator.clipboard.writeText(cfg.key || ''); notify('Key 已复制'); } catch (e) {}
@@ -7838,42 +7862,108 @@ async function openRdeskServiceDialog(data) {
 }
 
 /**
- * 设置页（仅管理员）：各模块设置自上而下依次排列，模块之间用分隔线隔开；
- * 底部「保存设置」常驻（sticky），一次提交全部修改。
+ * 设置页（仅管理员）：左侧模块导航 + 右侧按模块分节的配置。
+ * 每节只包含本模块的设置（端口也归到各自模块），底部「保存设置」常驻、
+ * 一次提交全部修改。
  */
+const SETTINGS_NAV = [
+  ['setNotify', '通知与告警'],
+  ['setWeb', 'Web 服务'],
+  ['setSecurity', '用户与安全'],
+  ['setShare', '文件共享'],
+  ['setFiles', '文件与网盘'],
+  ['setDiscover', '局域网发现'],
+  ['setStorage', '存储与磁盘'],
+  ['setMemory', '内存占用'],
+  ['setMedia', '相册'],
+  ['setVideo', '影视库'],
+  ['setAudio', '音乐库'],
+  ['setRdesk', '远程桌面'],
+  ['setBt', '下载（BT）'],
+  ['setDb', '数据库'],
+  ['setActions', '服务操作'],
+];
+
 async function renderSettings(panel) {
   let settings = {};
   try { settings = await (await api('/api/settings')).json(); }
   catch (e) { panel.innerHTML = '<p class="error">读取设置失败：' + esc(String(e)) + '</p>'; return; }
   const ctx = { settings: settings, collectors: [], afterSave: [] };
-  const sec = (id) => `<section class="set-section" id="${id}"></section>`;
+  const navHtml = SETTINGS_NAV.map(([id, label], i) =>
+    `<a href="#${id}" data-target="${id}"${i === 0 ? ' class="active"' : ''}>${esc(label)}</a>`).join('');
   panel.innerHTML =
-    '<div class="settings-page">' +
-      sec('setNotify') + sec('setDisks') + sec('setStorage') +
-      sec('setUsers') + sec('setMemory') + sec('setBackup') + sec('setFiles') + sec('setMedia') +
-      sec('setVideo') + sec('setAudio') +
-      sec('setPorts') + sec('setRdesk') +
+    '<div class="settings-layout">' +
+      '<nav class="settings-nav" aria-label="设置导航">' +
+        '<div class="settings-nav-title">设置</div>' + navHtml +
+      '</nav>' +
+      '<div class="settings-main">' +
+        '<div class="settings-page">' +
+          SETTINGS_NAV.map(([id]) => `<section class="set-section" id="${id}"></section>`).join('') +
+        '</div>' +
+      '</div>' +
     '</div>' +
     '<div class="set-savebar">' +
       '<button id="setSaveAll" type="button" class="primary">保存设置</button>' +
       '<span id="setSaveState" class="save-state">修改后点此保存</span>' +
     '</div>';
+
   const box = (id) => panel.querySelector('#' + id);
-  renderSpecSection(box('setNotify'), 'system', ctx);
-  renderSpecSection(box('setDisks'), 'disks', ctx);
-  renderSpecSection(box('setStorage'), 'storage', ctx);
-  renderSpecSection(box('setUsers'), 'users', ctx);
-  renderSpecSection(box('setMemory'), 'memory', ctx);
-  renderSpecSection(box('setBackup'), 'backup', ctx);
+  // 每个模块可包含多个渲染块：给每块分配一个子容器，避免互相覆盖
+  const part = (id) => {
+    const d = document.createElement('div');
+    d.className = 'set-block';
+    box(id).appendChild(d);
+    return d;
+  };
+
+  renderSpecSection(part('setNotify'), 'notify', ctx);
+  renderPortSection(part('setNotify'), ctx, ['mail'], '邮件服务器');
+  renderPortSection(part('setWeb'), ctx, ['web'], 'Web 服务');
+  renderSpecSection(part('setSecurity'), 'security', ctx);
+  renderPortSection(part('setShare'), ctx, ['share'], '文件共享');
+  renderPortSection(part('setDiscover'), ctx, ['discover'], '局域网发现');
+  renderSpecSection(part('setStorage'), 'storage', ctx);
+  renderSpecSection(part('setMemory'), 'memory', ctx);
+  // 影视模块的「元数据刮削」由 renderRootsSection 一并渲染（含库路径与授权），此处不再重复
+  renderPortSection(part('setBt'), ctx, ['bt'], 'BT 下载');
+  renderPortSection(part('setDb'), ctx, ['db'], '数据库');
+  renderServiceActions(part('setActions'), ctx);
   panel.querySelector('#setSaveAll').onclick = () => saveSettingsPage(ctx);
+
+  // 服务重启后刷新设置页（保留导航位置）
+  ctx.reload = () => renderSettings(panel);
+
+  // 左侧导航：点击平滑定位 + 滚动时高亮当前模块
+  const links = [...panel.querySelectorAll('.settings-nav a')];
+  const setActive = (id) => links.forEach(a => a.classList.toggle('active', a.dataset.target === id));
+  links.forEach(a => {
+    a.onclick = (ev) => {
+      ev.preventDefault();
+      const el = panel.querySelector('#' + a.dataset.target);
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      setActive(a.dataset.target);
+    };
+  });
+  if (panel._settingsObserver) panel._settingsObserver.disconnect();
+  if ('IntersectionObserver' in window) {
+    const io = new IntersectionObserver((entries) => {
+      const vis = entries.filter(e => e.isIntersecting)
+        .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0];
+      if (vis) setActive(vis.target.id);
+    }, { rootMargin: '-10% 0px -75% 0px', threshold: 0 });
+    panel.querySelectorAll('.set-section').forEach(sec => io.observe(sec));
+    panel._settingsObserver = io;
+  }
+
   await Promise.all([
-    renderFilesSettingsSection(box('setFiles'), ctx),
-    renderMediaSettingsSection(box('setMedia'), ctx),
-    renderRootsSection(box('setVideo'), 'video', ctx),
-    renderRootsSection(box('setAudio'), 'audio', ctx),
-    renderRdeskSection(box('setRdesk'), ctx),
-    renderPortsSection(box('setPorts'), ctx),
+    renderFilesSettingsSection(part('setFiles'), ctx),
+    renderMediaSettingsSection(part('setMedia'), ctx),
+    renderRootsSection(part('setVideo'), 'video', ctx),
+    renderRootsSection(part('setAudio'), 'audio', ctx),
   ]);
+  // 远程桌面：Key 在上、端口在下
+  await renderRdeskSection(part('setRdesk'), ctx);
+  renderPortSection(part('setRdesk'), ctx, ['rdesk'], '端口');
 }
 
 /** 设置页统一保存：普通设置 → 库路径（含重新扫描）→ 远控端口（需重启） */
@@ -7963,7 +8053,6 @@ async function saveSettingsPage(ctx) {
     // 刷新基线，使「再次保存」能正确判断无改动
     try { ctx.settings = await (await api('/api/settings')).json(); } catch (e) { /* 忽略 */ }
     (ctx.afterSave || []).forEach(fn => { try { fn(); } catch (e) { /* 忽略 */ } });
-    if(ctx.refreshPorts) { try { ctx.refreshPorts(); } catch (e) { /* 忽略 */ } }
     setState('已保存：' + (applied.join('、') || '无变化'), 'ok');
     notify('设置已保存' + (applied.length ? '：' + applied.join('、') : ''));
   } catch (e) {
