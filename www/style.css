@@ -1415,3 +1415,41 @@ table.mount-files a.btn:hover { border-color: var(--accent); }
 .path-picker .picker-crumb a { color: var(--accent); }
 .pick-group { display: flex; gap: 6px; align-items: center; width: 100%; }
 .pick-group input { flex: 1; min-width: 0; }
+
+/* 聚合页：左侧分组导航（每组可添加）+ 右侧浏览/配置，替代原弹窗 */
+.mounts-layout { display: grid; grid-template-columns: 208px minmax(0, 1fr);
+  gap: 16px; align-items: start; }
+.mounts-side { position: sticky; top: 8px; align-self: start; display: flex;
+  flex-direction: column; gap: 8px; padding: 8px; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--card); max-height: calc(100vh - 150px);
+  overflow: auto; }
+.mount-group { border-top: 1px solid var(--line); padding-top: 6px; }
+.mount-group:first-child { border-top: 0; padding-top: 0; }
+.mount-group-head { display: flex; align-items: center; justify-content: space-between;
+  gap: 6px; padding: 2px 4px; font-size: 12px; color: var(--muted); letter-spacing: .03em; }
+.mount-group-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mount-add { padding: 0 7px; line-height: 20px; border-radius: 5px; }
+.mount-group ul { list-style: none; margin: 2px 0 0; padding: 0; }
+.mount-item { display: flex; align-items: center; gap: 4px; padding: 5px 6px;
+  border-radius: 6px; cursor: pointer; font-size: 13px; }
+.mount-item:hover { background: color-mix(in srgb, var(--accent-action) 9%, transparent); }
+.mount-item.active { background: color-mix(in srgb, var(--accent-action) 16%, transparent);
+  color: var(--accent-action); font-weight: 600; }
+.mount-item.off .mount-item-name { color: var(--muted); text-decoration: line-through; }
+.mount-item-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; }
+.mount-item-acts { display: inline-flex; gap: 2px; opacity: .55; }
+.mount-item:hover .mount-item-acts, .mount-item.active .mount-item-acts { opacity: 1; }
+.mount-item-acts button { padding: 0 5px; font-size: 11px; line-height: 18px; border-radius: 4px; }
+.mounts-side-tools { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line);
+  display: flex; flex-wrap: wrap; gap: 4px; }
+.mounts-side-tools button { font-size: 12px; padding: 3px 8px; }
+.mounts-main { min-width: 0; }
+.mount-form { padding: 2px 0; }
+.mount-form table { width: auto; min-width: 420px; max-width: 720px; }
+.mount-form-actions { margin-top: 12px; display: flex; gap: 8px; flex-wrap: wrap; }
+@media (max-width: 820px) {
+  .mounts-layout { grid-template-columns: 1fr; gap: 8px; }
+  .mounts-side { position: static; max-height: 46vh; }
+  .mount-form table { min-width: 0; width: 100%; }
+}

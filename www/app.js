@@ -5213,6 +5213,9 @@ const MOUNT_DRIVERS = {
   ] },
 };
 
+/** 聚合页左侧的分组（本地文件夹不在聚合页出现） */
+const MOUNT_GROUPS = Object.keys(MOUNT_DRIVERS).filter(k => k !== 'local');
+
 const MOUNT_HELP = {
   local: '填服务器上的绝对路径（如 <code>/mnt/data</code>）；运行 linas-web 的用户需要读写权限。',
   webdav: '填完整 URL（含路径），例如 <code>https://nas:5006/dav</code>；账号密码走 Basic 认证。',
@@ -5263,7 +5266,7 @@ function mountConfigFields(driver, values) {
     return `<tr><td>${esc(f.label)}</td><td><input class="mf" data-key="${esc(f.key)}" ` +
       `type="${f.type === 'password' ? 'password' : 'text'}" value="${esc(v === null || v === undefined ? '' : String(v))}"` +
       `${f.ph ? ` placeholder="${esc(f.ph)}"` : ''}` +
-      `${f.type === 'password' ? ' autocomplete="off"' : ''}></td></tr>`;
+      ` autocomplete="${f.type === 'password' ? 'new-password' : 'off'}" spellcheck="false"></td></tr>`;
   });
   if (driver === 'baidu') {
     rows.push('<tr><td>获取刷新令牌</td><td>' +
@@ -5697,10 +5700,20 @@ function filesMountStore() {
  *   shareMode  true = 文件页模式：隐藏存储设置入口与挂载下拉
  *   rerender   重渲染回调（缺省重跑 renderMounts）
  */
+/**
+ * 聚合页入口：页面内左侧分组 + 右侧内容，不再使用弹窗。
+ * 文件页（shareMode）仍复用挂载浏览器。
+ */
 async function renderMounts(panel, opts = {}) {
-  const admin = isAdmin();
+  if (opts.shareMode)
+    return renderMountBrowser(panel, opts);
+  return renderMountsPage(panel);
+}
+
+/** 挂载浏览器主体（聚合页右侧 / 文件页的本地文件夹浏览）。 */
+async function renderMountBrowser(panel, opts = {}) {
   const shareMode = !!opts.shareMode;
-  const rerender = opts.rerender || (() => renderMounts(panel));
+  const rerender = opts.rerender || (() => renderMountBrowser(panel, opts));
   mountCtx = shareMode ? filesMountStore() : mountStateStore();
   let mounts = opts.mounts;
   if (!mounts) {
@@ -5715,13 +5728,11 @@ async function renderMounts(panel, opts = {}) {
         '<p class="muted">还没有可用的本地文件夹，请联系管理员在「存储」页添加。</p>';
       return;
     }
-    panel.innerHTML = '<div class="toolbar">' +
-      '<button id="netAdd" class="primary">＋ 添加外站</button></div>' +
-      '<p>还没有聚合外站。点「添加外站」接入 WebDAV、阿里云盘、OneDrive、' +
-      '百度网盘、115、夸克等（OpenList 式汇集，自己添加的仅本人可见）。' +
-      '管理员登记的本地文件夹会出现在「文件」页。</p>';
-    const netAdd0 = panel.querySelector('#netAdd');
-    if (netAdd0) netAdd0.onclick = () => openMountSettingsDialog();
+    const anyExternal = mounts.some(m => m.driver !== 'local');
+    panel.innerHTML = '<p class="muted">' + (anyExternal
+      ? '左侧的外站都已停用：点「编辑」勾选「启用」后即可浏览。'
+      : '还没有聚合外站。外站属于你自己的数据（只有本人可见），' +
+        '点左侧对应类型分组上的「＋」添加。') + '</p>';
     return;
   }
   if (!usable.some(m => m.id === mountCtx.id)) {
@@ -5771,12 +5782,14 @@ async function renderMounts(panel, opts = {}) {
   const selectedCount = Object.keys(selected).length;
 
   const defaultTopBar = '<div class="toolbar files-bar">' +
-    '<button id="netAdd">＋ 添加外站</button> ' +
-    '<label>聚合：<select id="mountSel">' +
-      usable.map(m => `<option value="${m.id}"${m.id === mountCtx.id ? ' selected' : ''}>` +
-        `${esc(m.name)}（${esc((MOUNT_DRIVERS[m.driver] || {}).label || m.driver)}${m.readOnly ? '，只读' : ''}）` +
-        '</option>').join('') +
-    '</select></label> ' +
+    (opts.hideAdd ? '' : '<button id="netAdd">＋ 添加外站</button> ') +
+    (opts.hideMountSelect
+       ? '<strong>' + esc(mount.name) + '</strong> '
+       : '<label>聚合：<select id="mountSel">' +
+           usable.map(m => `<option value="${m.id}"${m.id === mountCtx.id ? ' selected' : ''}>` +
+             `${esc(m.name)}（${esc((MOUNT_DRIVERS[m.driver] || {}).label || m.driver)}${m.readOnly ? '，只读' : ''}）` +
+             '</option>').join('') +
+         '</select></label> ') +
     '<button id="mountUp">上一级</button> <button id="mountRefresh">刷新</button> ' +
     '<button id="mountLinks">分享链接</button> ' +
     '<button id="mountOffline">离线下载</button> ' +
@@ -5789,7 +5802,8 @@ async function renderMounts(panel, opts = {}) {
   const topBar = opts.topBar !== undefined ? opts.topBar : defaultTopBar;
   let html = topBar +
     '<div class="toolbar files-bar mount-filter">' +
-      '<input id="mountSearch" placeholder="搜索当前目录…" value="' + esc(mountCtx.query || '') + '">' +
+      '<input id="mountSearch" name="mount-query" autocomplete="off" spellcheck="false"' +
+        ' placeholder="搜索当前目录…" value="' + esc(mountCtx.query || '') + '">' +
       '<label>排序：<select id="mountSort">' +
         [['name_asc', '名称 ↑'], ['name_desc', '名称 ↓'],
          ['size_desc', '大小 ↓'], ['size_asc', '大小 ↑'],
@@ -5884,8 +5898,6 @@ function mountDownloadUrl(id, rel) {
 }
 
 function bindMounts(panel, mount, rerender) {
-  const netAdd = panel.querySelector('#netAdd');
-  if (netAdd) netAdd.onclick = () => openMountSettingsDialog();
   const sel = panel.querySelector('#mountSel');
   if (sel) sel.onchange = () => {
     mountCtx.id = Number(sel.value) || 0;
@@ -6319,180 +6331,135 @@ async function openMountAcl(mount) {
   };
 }
 
-/** 存储挂载管理（管理员设置弹窗） */
 /**
- * 聚合（外站汇集）管理：**每个用户自己的**外站挂载，不属于站点配置。
- * 只能从「聚合」页的「＋ 添加外站 / 管理外站」按钮打开（弹窗），
- * 设置页不出现本节。仅外站驱动；本地文件夹（driver=local）不在此显示。
+ * 聚合页（外站汇集）：**每个用户自己的**外站，不属于站点配置。
+ * 左侧按驱动分组列出自己的外站（分组标题上的「＋」直接进入该类型的配置），
+ * 右侧是文件浏览器或配置表单；没有弹窗，也没有驱动下拉框。
  */
-async function renderMountsSection(box) {
+async function renderMountsPage(panel, opts = {}) {
   let mounts = [];
   try { mounts = await (await api('/api/mounts')).json(); }
-  catch (e) { box.innerHTML = '<p class="error">读取挂载失败：' + esc(String(e)) + '</p>'; return; }
-  let editing = null;      // null = 新增
-  box.innerHTML =
-    '<h3>我的外站（聚合）</h3>' +
-    '<p class="muted">OpenList 式汇集：把 WebDAV、FTP/SFTP/SMB、阿里云盘、' +
-    'OneDrive、Google Drive、百度网盘、115、夸克、123 等挂进来，' +
-    '像本地文件一样浏览/下载/上传。外站属于添加者自己的业务数据：只有本人可见' +
-    '（管理员也看不到他人的外站），不在这里分配授权；' +
-    '管理员登记的本地文件夹在「文件」页，那里才按用户授权。</p>' +
-    '<div id="mmList" class="link-list"></div>' +
-    '<div class="add-dir">' +
-      '<button id="mmAddBtn" type="button">＋ 新增外站</button> ' +
-      '<button id="mmExport" type="button">导出配置</button> ' +
-      '<button id="mmImport" type="button">导入配置</button>' +
-      '<input id="mmImportFile" type="file" accept="application/json,.json" hidden>' +
-    '</div>' +
-    '<div id="mmForm" class="form-block" hidden>' +
-      '<p class="set-subtitle" id="mmFormTitle">新增外站</p>' +
-      '<table><tbody>' +
-        '<tr><td>名称</td><td><input id="mmName" placeholder="如：家庭 NAS"></td></tr>' +
-        '<tr><td>挂载路径</td><td><input id="mmPath" placeholder="/nas"></td></tr>' +
-        '<tr><td>驱动</td><td><select id="mmDriver">' +
-          Object.entries(MOUNT_DRIVERS).filter(([k]) => k !== 'local').map(([k, v]) =>
-            `<option value="${k}">${esc(v.label)}</option>`).join('') +
-        '</select></td></tr>' +
-      '</tbody></table>' +
-      '<table><tbody id="mmConfig"></tbody></table>' +
-      '<label class="share-check"><input id="mmReadonly" type="checkbox"> 只读挂载</label> ' +
-      '<label class="share-check"><input id="mmEnabled" type="checkbox" checked> 启用</label>' +
-      '<p id="mmError" class="error"></p>' +
-      '<button id="mmReset" type="button">清空表单</button> ' +
-      '<button id="mmSave" type="button" class="primary">确定</button>' +
-      '<button id="mmCancel" type="button">取消</button>' +
-    '</div>';
-  const errEl = box.querySelector('#mmError');
-  const listEl = box.querySelector('#mmList');
-  const driverSel = box.querySelector('#mmDriver');
-  const configBox = box.querySelector('#mmConfig');
-  const fillConfig = (values) => {
-    configBox.innerHTML = mountConfigFields(driverSel.value, values);
-    wireBaiduAuth();
-  };
-  const configField = (key) => configBox.querySelector('.mf[data-key="' + key + '"]');
-  const wireBaiduAuth = () => {
-    if (driverSel.value !== 'baidu') return;
-    const link = configBox.querySelector('#baiduAuthLink');
-    const btn = configBox.querySelector('#baiduTokenBtn');
-    const codeEl = configBox.querySelector('#baiduCode');
-    const stateEl = configBox.querySelector('#baiduTokenState');
-    const setState = (t) => { if (stateEl) stateEl.textContent = t; };
-    if (link) link.onclick = (ev) => {
-      ev.preventDefault();
-      const appKey = configField('clientId') ? configField('clientId').value.trim() : '';
-      if (!appKey) { setState('请先填写 AppKey'); return; }
-      const u = 'https://openapi.baidu.com/oauth/2.0/authorize?response_type=code&client_id='
-        + encodeURIComponent(appKey) + '&redirect_uri=oob&scope=basic,netdisk&qrcode=1';
-      window.open(u, '_blank');
-      setState('授权后把页面上的 code 填到右边');
-    };
-    if (btn) btn.onclick = async () => {
-      const appKey = configField('clientId') ? configField('clientId').value.trim() : '';
-      const secret = configField('clientSecret') ? configField('clientSecret').value.trim() : '';
-      const code = codeEl ? codeEl.value.trim() : '';
-      if (!appKey || !secret || !code) { setState('需先填 AppKey、SecretKey 和授权码'); return; }
-      btn.disabled = true;
-      setState('换取中…');
-      try {
-        const r = await (await api('/api/mounts/baidu/token', { method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ appKey, secretKey: secret, code }) })).json();
-        const rt = configField('refreshToken');
-        if (rt) rt.value = r.refreshToken || '';
-        const at = configField('accessToken');
-        if (at && r.accessToken) at.value = r.accessToken;
-        setState('已获取刷新令牌（已填入上方）');
-      } catch (e) {
-        setState('换取失败：' + (e && e.message ? e.message : e));
-      }
-      btn.disabled = false;
-    };
-  };
-  const formEl = box.querySelector('#mmForm');
-  const showForm = (visible) => {
-    if (formEl) formEl.hidden = !visible;
-    const title = box.querySelector('#mmFormTitle');
-    if (title) title.textContent = editing ? '编辑外站' : '新增外站';
-  };
-  const fillForm = (m) => {
-    editing = m || null;
-    box.querySelector('#mmName').value = m ? m.name : '';
-    box.querySelector('#mmPath').value = m ? m.mountPath : '/';
-    driverSel.value = m ? m.driver : 'webdav';
-    const ro = box.querySelector('#mmReadonly');
-    ro.checked = !!(m && m.readOnly);
-    ro.disabled = false;
-    box.querySelector('#mmEnabled').checked = m ? m.enabled : true;
-    fillConfig(m ? mountConfigOf(m) : {});
-    if (errEl) errEl.textContent = '';
-  };
-  const renderList = () => {
-    if (!mounts.length) {
-      listEl.innerHTML = '<p class="muted">还没有挂载</p>';
-      return;
+  catch (e) { panel.innerHTML = '<p class="error">读取挂载失败：' + esc(String(e)) + '</p>'; return; }
+  const external = mounts.filter(m => m.driver !== 'local');
+  mountCtx = mountStateStore();
+  const usable = external.filter(m => m.enabled);
+  if (opts.selectPath) {
+    const hit = external.find(m => m.mountPath === opts.selectPath);
+    if (hit) {
+      mountCtx.id = hit.id;
+      mountCtx.path = '';
+      mountCtx.query = '';
+      mountCtx.selected = {};
     }
-    listEl.innerHTML = '<table><thead><tr><th>名称</th><th>挂载路径</th><th>驱动</th>' +
-      '<th>状态</th><th></th></tr></thead><tbody>' +
-      (mounts.filter(m => m.driver !== 'local').map(m => {
-        const canManage = isAdmin() || m.config !== undefined;   // 所有者/管理员才返回 config
-        const acts = canManage
-          ? `<button data-mtest="${m.id}">测试</button> ` +
-            `<button data-medit="${m.id}">编辑</button> ` +
-            `<button data-mdelmount="${m.id}">删除</button>`
-          : '<span class="muted">共享外站（仅可浏览）</span>';
-        return `<tr><td>${esc(m.name)}</td><td><code>${esc(m.mountPath)}</code></td>` +
-          `<td>${esc((MOUNT_DRIVERS[m.driver] || {}).label || m.driver)}</td>` +
-          `<td>${m.enabled ? (m.readOnly ? '只读' : '读写') : '<span class="muted">停用</span>'}</td>` +
-          `<td>${acts}</td></tr>`;
-      }).join('') || '<p class="muted">还没有外站</p>') +
-      '</tbody></table>';
-    listEl.querySelectorAll('[data-mtest]').forEach(b => b.onclick = async () => {
-      b.disabled = true;
-      b.textContent = '测试中…';
-      try {
-        const r = await (await api('/api/mounts/test', { method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: Number(b.dataset.mtest) }) })).json();
-        notify((r.ok ? '连接成功：' : '连接失败：') + (r.detail || ''));
-      } catch (e) { notify('测试失败：' + e); }
-      b.disabled = false;
-      b.textContent = '测试';
+  }
+  if (!usable.some(m => m.id === mountCtx.id)) {
+    mountCtx.id = usable.length ? usable[0].id : 0;
+    mountCtx.path = '';
+    mountCtx.query = '';
+    mountCtx.selected = {};
+  }
+
+  const groupsHtml = () => MOUNT_GROUPS.map(driver => {
+    const label = (MOUNT_DRIVERS[driver] || {}).label || driver;
+    const items = external.filter(m => m.driver === driver);
+    return '<div class="mount-group">' +
+      '<div class="mount-group-head">' +
+        '<span class="mount-group-name">' + esc(label) + '</span>' +
+        '<button type="button" class="mount-add" data-add-driver="' + esc(driver) + '"' +
+          ' title="添加' + esc(label) + '">＋</button>' +
+      '</div>' +
+      (items.length ? '<ul>' + items.map(m =>
+        '<li class="mount-item' + (m.id === mountCtx.id ? ' active' : '') +
+            (m.enabled ? '' : ' off') + '" data-mount="' + m.id + '"' +
+          ' title="' + esc(m.mountPath) + '">' +
+          '<span class="mount-item-name">' + esc(m.name) + '</span>' +
+          '<span class="mount-item-acts">' +
+            '<button type="button" data-medit="' + m.id + '">编辑</button>' +
+            '<button type="button" data-mdelmount="' + m.id + '" class="danger">删除</button>' +
+          '</span>' +
+        '</li>').join('') + '</ul>' : '') +
+      '</div>';
+  }).join('');
+
+  panel.innerHTML = '<div class="mounts-layout">' +
+    '<aside class="mounts-side" id="mountsSide">' + groupsHtml() +
+      '<div class="mounts-side-tools">' +
+        '<button id="mmExport" type="button">导出配置</button>' +
+        '<button id="mmImport" type="button">导入配置</button>' +
+        '<input id="mmImportFile" type="file" accept="application/json,.json" hidden>' +
+      '</div>' +
+    '</aside>' +
+    '<section class="mounts-main" id="mountsMain"></section>' +
+    '</div>';
+
+  const side = panel.querySelector('#mountsSide');
+  const main = panel.querySelector('#mountsMain');
+
+  const markActive = () => {
+    side.querySelectorAll('.mount-item').forEach(li =>
+      li.classList.toggle('active', Number(li.dataset.mount) === mountCtx.id));
+  };
+
+  const showBrowse = async () => {
+    markActive();
+    await renderMountBrowser(main, {
+      mounts: external,
+      hideAdd: true,
+      hideMountSelect: true,
+      rerender: showBrowse,
     });
-    listEl.querySelectorAll('[data-medit]').forEach(b => b.onclick = () => {
-      const m = mounts.find(x => String(x.id) === b.dataset.medit);
+  };
+
+  const showForm = (driver, editing) => {
+    side.querySelectorAll('.mount-item').forEach(li => li.classList.remove('active'));
+    renderMountForm(main, driver, editing, {
+      onCancel: () => { mountCtx.query = ''; showBrowse(); },
+      onSaved: (mountPath) => { renderMountsPage(panel, { selectPath: mountPath }); },
+    });
+  };
+
+  side.querySelectorAll('[data-add-driver]').forEach(b => b.onclick = () => {
+    showForm(b.dataset.addDriver, null);
+  });
+  side.querySelectorAll('.mount-item').forEach(li => {
+    li.onclick = (ev) => {
+      if (ev.target.closest('button')) return;
+      const m = external.find(x => String(x.id) === li.dataset.mount);
       if (!m) return;
-      fillForm(m);
-      showForm(true);
-    });
-    listEl.querySelectorAll('[data-mdelmount]').forEach(b => b.onclick = async () => {
-      if (!(await modalConfirm('删除该挂载？（不会删除远端文件）', { danger: true, okText: '删除' }))) return;
-      try {
-        await api('/api/mounts?id=' + b.dataset.mdelmount, { method: 'DELETE' });
-      } catch (e) { notify('删除失败：' + e); return; }
-      mounts = mounts.filter(x => String(x.id) !== b.dataset.mdelmount);
-      renderList();
-    });
-  };
-  driverSel.onchange = () => fillConfig({});
-  box.querySelector('#mmAddBtn').onclick = () => {
-    if (errEl) errEl.textContent = '';
-    if (formEl && formEl.hidden) { fillForm(null); showForm(true); }
-    else showForm(false);
-  };
-  box.querySelector('#mmCancel').onclick = () => {
-    fillForm(null);
-    showForm(false);
-  };
-  const exportBtn = box.querySelector('#mmExport');
+      if (!m.enabled) { showForm(m.driver, m); return; }   // 停用的外站直接进编辑去启用
+      mountCtx.id = m.id;
+      mountCtx.path = '';
+      mountCtx.query = '';
+      mountCtx.selected = {};
+      showBrowse();
+    };
+  });
+  side.querySelectorAll('[data-medit]').forEach(b => b.onclick = (ev) => {
+    ev.stopPropagation();
+    const m = external.find(x => String(x.id) === b.dataset.medit);
+    if (m) showForm(m.driver, m);
+  });
+  side.querySelectorAll('[data-mdelmount]').forEach(b => b.onclick = async (ev) => {
+    ev.stopPropagation();
+    const m = external.find(x => String(x.id) === b.dataset.mdelmount);
+    if (!m) return;
+    if (!(await modalConfirm('删除「' + m.name + '」？（不会删除远端文件）',
+                             { danger: true, okText: '删除' }))) return;
+    try { await api('/api/mounts?id=' + m.id, { method: 'DELETE' }); }
+    catch (e) { notify('删除失败：' + e); return; }
+    notify('已删除：' + m.name);
+    renderMountsPage(panel);
+  });
+
+  // 导入 / 导出（含凭据，仅本人可导出）
+  const exportBtn = side.querySelector('#mmExport');
   if (exportBtn) exportBtn.onclick = () => {
     const payload = { version: 1, exportedAt: new Date().toISOString(),
-      mounts: mounts.filter(m => m.driver !== 'local').map(m =>
-        ({ name: m.name, mountPath: m.mountPath, driver: m.driver,
-           config: mountConfigOf(m), readOnly: !!m.readOnly,
-           enabled: !!m.enabled, sort: m.sort || 0 })) };
-    const blob = new Blob([JSON.stringify(payload, null, 2)],
-                          { type: 'application/json' });
+      mounts: external.map(m => ({
+        name: m.name, mountPath: m.mountPath, driver: m.driver,
+        config: mountConfigOf(m), readOnly: !!m.readOnly,
+        enabled: !!m.enabled, sort: m.sort || 0 })) };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = 'linas-mounts.json';
@@ -6500,8 +6467,8 @@ async function renderMountsSection(box) {
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
     notify('已导出挂载配置（含凭据，请妥善保管）');
   };
-  const importBtn = box.querySelector('#mmImport');
-  const importFile = box.querySelector('#mmImportFile');
+  const importBtn = side.querySelector('#mmImport');
+  const importFile = side.querySelector('#mmImportFile');
   if (importBtn && importFile) {
     importBtn.onclick = () => importFile.click();
     importFile.onchange = async () => {
@@ -6532,13 +6499,104 @@ async function renderMountsSection(box) {
         } catch (e) { fail++; }
       }
       notify(`导入完成：成功 ${ok} 个` + (fail ? `，跳过/失败 ${fail} 个` : ''));
-      try { mounts = await (await api('/api/mounts')).json(); } catch (e) { /* 忽略 */ }
-      renderList();
-      fillForm(null);
       importFile.value = '';
+      renderMountsPage(panel);
     };
   }
-  box.querySelector('#mmReset').onclick = () => fillForm(null);
+
+  await showBrowse();
+}
+
+/** 百度网盘「授权码换刷新令牌」的表单接线（仅百度驱动） */
+function wireMountBaiduAuth(driver, configBox) {
+  if (driver !== 'baidu') return;
+  const field = (key) => configBox.querySelector('.mf[data-key="' + key + '"]');
+  const link = configBox.querySelector('#baiduAuthLink');
+  const btn = configBox.querySelector('#baiduTokenBtn');
+  const codeEl = configBox.querySelector('#baiduCode');
+  const stateEl = configBox.querySelector('#baiduTokenState');
+  const setState = (t) => { if (stateEl) stateEl.textContent = t; };
+  if (link) link.onclick = (ev) => {
+    ev.preventDefault();
+    const appKey = field('clientId') ? field('clientId').value.trim() : '';
+    if (!appKey) { setState('请先填写 AppKey'); return; }
+    const u = 'https://openapi.baidu.com/oauth/2.0/authorize?response_type=code&client_id='
+      + encodeURIComponent(appKey) + '&redirect_uri=oob&scope=basic,netdisk&qrcode=1';
+    window.open(u, '_blank');
+    setState('授权后把页面上的 code 填到右边');
+  };
+  if (btn) btn.onclick = async () => {
+    const appKey = field('clientId') ? field('clientId').value.trim() : '';
+    const secret = field('clientSecret') ? field('clientSecret').value.trim() : '';
+    const code = codeEl ? codeEl.value.trim() : '';
+    if (!appKey || !secret || !code) { setState('需先填 AppKey、SecretKey 和授权码'); return; }
+    btn.disabled = true;
+    setState('换取中…');
+    try {
+      const r = await (await api('/api/mounts/baidu/token', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ appKey, secretKey: secret, code }) })).json();
+      const rt = field('refreshToken');
+      if (rt) rt.value = r.refreshToken || '';
+      const at = field('accessToken');
+      if (at && r.accessToken) at.value = r.accessToken;
+      setState('已获取刷新令牌（已填入上方）');
+    } catch (e) {
+      setState('换取失败：' + (e && e.message ? e.message : e));
+    }
+    btn.disabled = false;
+  };
+}
+
+/** 外站配置表单（内嵌在右侧，驱动由左侧分组决定，不再出现下拉框） */
+function renderMountForm(box, driver, editing, hooks) {
+  const spec = MOUNT_DRIVERS[driver] || MOUNT_DRIVERS.webdav;
+  box.innerHTML = '<div class="mount-form">' +
+    '<h3>' + (editing ? '编辑外站' : '添加外站') + ' · ' + esc(spec.label) + '</h3>' +
+    '<p class="muted">' + (editing ? '修改「' + esc(editing.name) + '」的配置。' : '') +
+      '外站属于你自己的数据，只有本人可见。</p>' +
+    '<table><tbody>' +
+      '<tr><td>名称</td><td><input id="mmName" name="mount-name" autocomplete="off"></td></tr>' +
+      '<tr><td>挂载路径</td><td><input id="mmPath" name="mount-path" placeholder="/nas"' +
+        ' autocomplete="off"></td></tr>' +
+    '</tbody></table>' +
+    '<table><tbody id="mmConfig">' +
+      mountConfigFields(driver, editing ? mountConfigOf(editing) : {}) +
+    '</tbody></table>' +
+    '<label class="share-check"><input id="mmReadonly" type="checkbox"> 只读挂载</label> ' +
+    '<label class="share-check"><input id="mmEnabled" type="checkbox" checked> 启用</label>' +
+    '<p id="mmError" class="error"></p>' +
+    '<div class="mount-form-actions">' +
+      '<button id="mmCancel" type="button">取消</button>' +
+      (editing ? '<button id="mmTest" type="button">测试连接</button>' : '') +
+      '<button id="mmSave" type="button" class="primary">保存</button>' +
+    '</div>' +
+  '</div>';
+
+  box.querySelector('#mmName').value = editing ? editing.name : '';
+  box.querySelector('#mmPath').value = editing ? editing.mountPath : '/';
+  box.querySelector('#mmReadonly').checked = !!(editing && editing.readOnly);
+  box.querySelector('#mmEnabled').checked = editing ? !!editing.enabled : true;
+  const errEl = box.querySelector('#mmError');
+  const configBox = box.querySelector('#mmConfig');
+  wireMountBaiduAuth(driver, configBox);
+
+  box.querySelector('#mmCancel').onclick = () => hooks.onCancel();
+
+  const testBtn = box.querySelector('#mmTest');
+  if (testBtn && editing) testBtn.onclick = async () => {
+    testBtn.disabled = true;
+    testBtn.textContent = '测试中…';
+    try {
+      const r = await (await api('/api/mounts/test', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: editing.id }) })).json();
+      notify((r.ok ? '连接成功：' : '连接失败：') + (r.detail || ''));
+    } catch (e) { notify('测试失败：' + e); }
+    testBtn.disabled = false;
+    testBtn.textContent = '测试连接';
+  };
+
   box.querySelector('#mmSave').onclick = async () => {
     if (errEl) errEl.textContent = '';
     const name = box.querySelector('#mmName').value.trim();
@@ -6548,14 +6606,14 @@ async function renderMountsSection(box) {
       return;
     }
     const config = {};
-    box.querySelectorAll('.mf').forEach(el => {
+    configBox.querySelectorAll('.mf').forEach(el => {
       config[el.dataset.key] = el.dataset.type === 'checkbox' ? el.checked : el.value;
     });
     const payload = {
       id: editing ? editing.id : 0,
       name: name,
       mountPath: mountPath,
-      driver: driverSel.value,
+      driver: driver,
       config: JSON.stringify(config),
       readOnly: box.querySelector('#mmReadonly').checked ? 1 : 0,
       enabled: box.querySelector('#mmEnabled').checked ? 1 : 0,
@@ -6570,32 +6628,8 @@ async function renderMountsSection(box) {
       return;
     }
     notify('挂载已保存');
-    try { mounts = await (await api('/api/mounts')).json(); } catch (e) { /* 忽略 */ }
-    renderList();
-    fillForm(null);
-    showForm(false);
+    hooks.onSaved(mountPath);
   };
-  fillForm(null);
-  renderList();
-}
-
-/** 聚合页「＋ 添加外站 / 管理外站」弹窗（每个用户管理自己的外站） */
-async function openMountSettingsDialog() {
-  const dlg = document.createElement('div');
-  dlg.id = 'mountSettingsDialog';
-  dlg.className = 'modal';
-  dlg.style.display = 'flex';
-  dlg.innerHTML = '<div class="modal-box wide settings-dialog"><div id="mmBox"></div>' +
-    '<div class="modal-actions"><button id="mmCloseBtn" type="button">关闭</button></div></div>';
-  document.body.appendChild(dlg);
-  dlg.onclick = (e) => { if (e.target === dlg) dlg.remove(); };
-  const done = () => {
-    dlg.remove();
-    if (state.tab === 'mounts' || state.tab === 'settings' || state.tab === 'system')
-      loadTab(state.tab);
-  };
-  dlg.querySelector('#mmCloseBtn').onclick = done;
-  await renderMountsSection(dlg.querySelector('#mmBox'));
 }
 
 /*==================== 人物管理（AI 聚类的人工纠正） ====================*/
