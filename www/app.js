@@ -5849,7 +5849,9 @@ async function renderMountBrowser(panel, opts = {}) {
     let out = '';
     if (!e.isDir && !compact)
       out += `<button type="button" data-mpreview="${esc(rel)}" title="预览">预览</button>`;
-    if (!e.isDir)
+    if (e.isDir)
+      out += `<a class="btn" href="${mountZipUrl(mountCtx.id, rel)}" title="下载文件夹（ZIP）">下载</a>`;
+    else
       out += `<a class="btn" href="${mountDownloadUrl(mountCtx.id, rel)}" download title="下载">下载</a>`;
     out += `<button type="button" data-mshare="${esc(rel)}" title="分享">分享</button>`;
     if (!mount.readOnly) {
@@ -5941,6 +5943,12 @@ function mountDownloadUrl(id, rel) {
     '&ticket=' + encodeURIComponent(state.ticket || '');
 }
 
+/** 文件夹打包下载：服务端按目录实时打 ZIP 流式返回 */
+function mountZipUrl(id, rel) {
+  return mountApiUrl('/api/mounts/zip', id, rel) +
+    '&ticket=' + encodeURIComponent(state.ticket || '');
+}
+
 function bindMounts(panel, mount, rerender) {
   panel.querySelectorAll('[data-mmore]').forEach(b => b.onclick = (ev) => {
     ev.stopPropagation();
@@ -5972,8 +5980,7 @@ function bindMounts(panel, mount, rerender) {
   if (refresh) refresh.onclick = () => rerender();
   const zipBtn = panel.querySelector('#mountZip');
   if (zipBtn) zipBtn.onclick = () => {
-    location.href = mountApiUrl('/api/mounts/zip', mount.id, mountCtx.path) +
-      '&ticket=' + encodeURIComponent(state.ticket || '');
+    location.href = mountZipUrl(mount.id, mountCtx.path);
   };
   const mkdir = panel.querySelector('#mountMkdir');
   if (mkdir) mkdir.onclick = async () => {
