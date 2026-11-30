@@ -557,6 +557,84 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         return;
     }
 
+    // 阿里云盘：用授权码换 refresh_token（浏览器直连阿里开放平台会受 CORS 限制）
+    if(path == "/api/mounts/aliyun/token" && msg.method == METHOD::POST) {
+        if(!admin && !writable) {
+            SendError(response, 403, "forbidden");
+            return;
+        }
+        const std::string clientId = JsonString(msg.content, "clientId");
+        const std::string clientSecret = JsonString(msg.content, "clientSecret");
+        const std::string code = JsonString(msg.content, "code");
+        const std::string redirect = JsonString(msg.content, "redirectUri");
+        if(clientId.empty() || clientSecret.empty() || code.empty() || redirect.empty()) {
+            SendError(response, 400, "缺少 clientId / clientSecret / code / redirectUri");
+            return;
+        }
+        cJSON* payload = cJSON_CreateObject();
+        cJSON_AddStringToObject(payload, "client_id", clientId.c_str());
+        cJSON_AddStringToObject(payload, "client_secret", clientSecret.c_str());
+        cJSON_AddStringToObject(payload, "grant_type", "authorization_code");
+        cJSON_AddStringToObject(payload, "code", code.c_str());
+        cJSON_AddStringToObject(payload, "redirect_uri", redirect.c_str());
+        char* text = cJSON_PrintUnformatted(payload);
+        cJSON_Delete(payload);
+        const std::string body = text ? text : "{}";
+        if(text != nullptr)
+            cJSON_free(text);
+
+        auto http = std::make_shared<CCloudHttp>(m_app->Net()->CreateHttpClient());
+        response.async = true;                 // 回调返回后继续发送
+        auto* res = &response;
+        http->Request("POST", "https://openapi.alipan.com/oauth/access_token", body,
+            {{"Content-Type", "application/json"}},
+            [http, res](bool ok, int status, const std::string& resp,
+                        const std::string& error) {
+                // 阿里对无效 code/应用会返回 4xx + JSON 错误体：有响应体就按错误信息展示
+                if(!ok && resp.empty()) {
+                    const std::string why = error.empty()
+                        ? ("HTTP " + std::to_string(status)) : error;
+                    SendError(*res, 502, ("阿里云盘授权服务不可达：" + why).c_str());
+                    return;
+                }
+                cJSON* j = cJSON_Parse(resp.c_str());
+                if(j == nullptr) {
+                    const std::string why = error.empty()
+                        ? ("HTTP " + std::to_string(status)) : error;
+                    SendError(*res, 502, ("阿里云盘返回内容无法解析：" + why).c_str());
+                    return;
+                }
+                auto jstr = [](const cJSON* o, const char* k) {
+                    const cJSON* it = cJSON_GetObjectItemCaseSensitive(o, k);
+                    return (cJSON_IsString(it) && it->valuestring != nullptr)
+                               ? std::string(it->valuestring) : std::string();
+                };
+                const std::string refresh = jstr(j, "refresh_token");
+                const std::string access = jstr(j, "access_token");
+                const std::string code = jstr(j, "code");
+                const std::string message = jstr(j, "message");
+                const cJSON* expires = cJSON_GetObjectItemCaseSensitive(j, "expires_in");
+                if(refresh.empty()) {
+                    const std::string why = !message.empty() ? message
+                                          : (!code.empty() ? code : "未返回 refresh_token");
+                    const std::string err = "换取失败：" + why;
+                    cJSON_Delete(j);
+                    SendError(*res, 400, err.c_str());
+                    return;
+                }
+                cJSON* out = cJSON_CreateObject();
+                cJSON_AddStringToObject(out, "refreshToken", refresh.c_str());
+                if(!access.empty())
+                    cJSON_AddStringToObject(out, "accessToken", access.c_str());
+                cJSON_AddNumberToObject(out, "expiresIn",
+                                        cJSON_IsNumber(expires) ? expires->valuedouble : 0.0);
+                cJSON_Delete(j);
+                SendJson(*res, out);
+                cJSON_Delete(out);
+            });
+        return;
+    }
+
     /*==================== 管理（仅管理员） ====================*/
     if(path == "/api/mounts" && msg.method == METHOD::GET) {
         cJSON* root = cJSON_CreateArray();

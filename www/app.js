@@ -5135,6 +5135,8 @@ const MOUNT_DRIVERS = {
     { key: 'refreshToken', label: '刷新令牌（refresh_token）', def: '' },
     { key: 'clientId', label: '应用 client_id', def: '' },
     { key: 'clientSecret', label: '应用 client_secret', type: 'password', def: '' },
+    { key: 'redirectUri', label: 'OAuth 回调地址（与开放平台填写一致）',
+      ph: 'https://你的域名/oauth/callback', def: '' },
     { key: 'accessToken', label: '访问令牌（可选，直接给 access_token）', type: 'password', def: '' },
     { key: 'driveId', label: '资源库 drive_id（可选）', def: '' },
     { key: 'rootFileId', label: '根目录 file_id（默认 root）', def: 'root' },
@@ -5219,7 +5221,11 @@ const MOUNT_GROUPS = Object.keys(MOUNT_DRIVERS).filter(k => k !== 'local');
 const MOUNT_HELP = {
   local: '填服务器上的绝对路径（如 <code>/mnt/data</code>）；运行 linas-web 的用户需要读写权限。',
   webdav: '填完整 URL（含路径），例如 <code>https://nas:5006/dav</code>；账号密码走 Basic 认证。',
-  aliyun: '在阿里云盘开放平台创建应用后，用授权码换取 <code>refresh_token</code>；也可直接填短期 <code>access_token</code>。',
+  aliyun: '阿里云盘开放平台（<code>alipan.com/developer</code>）创建应用后拿 <b>client_id / client_secret</b>；' +
+    '在应用里登记 <b>OAuth 回调地址</b>（与本页「回调地址」一致），' +
+    '① 点「打开阿里云盘授权页」登录授权，浏览器会跳到回调地址（页面 404 也没关系）；' +
+    '② 复制地址栏里的 <code>code</code>，点「换取刷新令牌」自动回填。' +
+    '也可以直接填短期 <code>access_token</code>。',
   onedrive: '在 Azure 应用注册（个人账号可用，tenant=common）并申请 <code>offline_access</code>，授权后换 <code>refresh_token</code>。',
   google: '在 Google Cloud 创建 OAuth 客户端，授权后换 <code>refresh_token</code>；共享盘需填 <code>driveId</code>。',
   baidu: '百度网盘开放平台的应用页给出 <b>AppID / AppKey / SecretKey / SignKey</b>：' +
@@ -5268,6 +5274,13 @@ function mountConfigFields(driver, values) {
       `${f.ph ? ` placeholder="${esc(f.ph)}"` : ''}` +
       ` autocomplete="${f.type === 'password' ? 'new-password' : 'off'}" spellcheck="false"></td></tr>`;
   });
+  if (driver === 'aliyun') {
+    rows.push('<tr><td>获取刷新令牌</td><td>' +
+      '<a id="aliyunAuthLink" href="#" class="muted">① 打开阿里云盘授权页（需先填 client_id、secret 与回调地址）</a><br>' +
+      '<input id="aliyunCode" placeholder="粘贴授权后回调地址里的 code"> ' +
+      '<button id="aliyunTokenBtn" type="button">② 换取刷新令牌</button> ' +
+      '<span id="aliyunTokenState" class="muted"></span></td></tr>');
+  }
   if (driver === 'baidu') {
     rows.push('<tr><td>获取刷新令牌</td><td>' +
       '<a id="baiduAuthLink" href="#" class="muted">① 打开百度授权页（需先填 AppKey）</a><br>' +
@@ -6600,6 +6613,56 @@ function wireMountBaiduAuth(driver, configBox) {
   };
 }
 
+/** 阿里云盘「授权码换刷新令牌」的表单接线 */
+function wireMountAliyunAuth(driver, configBox) {
+  if (driver !== 'aliyun') return;
+  const field = (key) => configBox.querySelector('.mf[data-key="' + key + '"]');
+  const link = configBox.querySelector('#aliyunAuthLink');
+  const btn = configBox.querySelector('#aliyunTokenBtn');
+  const codeEl = configBox.querySelector('#aliyunCode');
+  const stateEl = configBox.querySelector('#aliyunTokenState');
+  const setState = (t) => { if (stateEl) stateEl.textContent = t; };
+  if (link) link.onclick = (ev) => {
+    ev.preventDefault();
+    const clientId = field('clientId') ? field('clientId').value.trim() : '';
+    const redirect = field('redirectUri') ? field('redirectUri').value.trim() : '';
+    if (!clientId) { setState('请先填写 client_id'); return; }
+    if (!redirect) { setState('请先填写 OAuth 回调地址（要与开放平台登记的一致）'); return; }
+    const u = 'https://openapi.alipan.com/oauth/authorize?client_id='
+      + encodeURIComponent(clientId)
+      + '&redirect_uri=' + encodeURIComponent(redirect)
+      + '&scope=' + encodeURIComponent('user:base,file:all:read,file:all:write')
+      + '&response_type=code&state=linas';
+    window.open(u, '_blank');
+    setState('授权后浏览器会跳到回调地址，复制地址栏里的 code');
+  };
+  if (btn) btn.onclick = async () => {
+    const clientId = field('clientId') ? field('clientId').value.trim() : '';
+    const secret = field('clientSecret') ? field('clientSecret').value.trim() : '';
+    const redirect = field('redirectUri') ? field('redirectUri').value.trim() : '';
+    const code = codeEl ? codeEl.value.trim() : '';
+    if (!clientId || !secret || !redirect || !code) {
+      setState('需先填 client_id、client_secret、回调地址和授权码');
+      return;
+    }
+    btn.disabled = true;
+    setState('换取中…');
+    try {
+      const r = await (await api('/api/mounts/aliyun/token', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clientId, clientSecret: secret, code, redirectUri: redirect }) })).json();
+      const rt = field('refreshToken');
+      if (rt) rt.value = r.refreshToken || '';
+      const at = field('accessToken');
+      if (at && r.accessToken) at.value = r.accessToken;
+      setState('已获取刷新令牌（已填入上方）');
+    } catch (e) {
+      setState('换取失败：' + (e && e.message ? e.message : e));
+    }
+    btn.disabled = false;
+  };
+}
+
 /** 外站配置表单（内嵌在右侧，驱动由左侧分组决定，不再出现下拉框） */
 function renderMountForm(box, driver, editing, hooks) {
   const spec = MOUNT_DRIVERS[driver] || MOUNT_DRIVERS.webdav;
@@ -6632,6 +6695,7 @@ function renderMountForm(box, driver, editing, hooks) {
   const errEl = box.querySelector('#mmError');
   const configBox = box.querySelector('#mmConfig');
   wireMountBaiduAuth(driver, configBox);
+  wireMountAliyunAuth(driver, configBox);
 
   box.querySelector('#mmCancel').onclick = () => hooks.onCancel();
 
