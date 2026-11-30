@@ -561,11 +561,12 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
     if(path == "/api/mounts" && msg.method == METHOD::GET) {
         cJSON* root = cJSON_CreateArray();
         for(const auto& mount : manager->ListMounts()) {
-            const bool owner = manager->IsMountOwner(mount.id, user.name);
-            if(!admin && !owner
-               && !manager->CanAccess(mount.id, user.name, user.role, admin, false))
+            if(!manager->CanAccess(mount.id, user.name, user.role, admin, false))
                 continue;
-            cJSON_AddItemToArray(root, MountToJson(mount, admin || owner));
+            const bool owner = manager->IsMountOwner(mount.id, user.name);
+            // 凭据只回给所有者；本地文件夹（系统配置）回给管理员
+            const bool showConfig = owner || (admin && mount.driver == "local");
+            cJSON_AddItemToArray(root, MountToJson(mount, showConfig));
         }
         SendJson(response, root);
         cJSON_Delete(root);
@@ -592,8 +593,8 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             SendError(response, 400, error.c_str());
             return;
         }
-        if(!admin) {
-            // 用户自己添加的网盘默认只有本人（可写）与管理员可见
+        if(JsonString(msg.content, "driver") != "local") {
+            // 外站属于创建者本人（管理员添加的也归管理员），写入所有权记录
             for(const auto& m : manager->ListMounts()) {
                 if(m.mountPath == mount.mountPath) {
                     MountAcl acl;
@@ -614,15 +615,20 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         MountInfo mount;
         mount.id = static_cast<int>(JsonUint(msg.content, "id"));
         MountInfo existing;
+        if(!manager->GetMount(mount.id, existing)) {
+            SendError(response, 404, "挂载不存在");
+            return;
+        }
         const bool owner = manager->IsMountOwner(mount.id, user.name);
-        if(!admin) {
-            // 非管理员只能改自己的网盘挂载；本地文件夹（管理员登记）不可改
-            if(!owner || !manager->GetMount(mount.id, existing)
-               || existing.driver == "local"
-               || JsonString(msg.content, "driver") == "local") {
-                SendError(response, 403, "forbidden");
-                return;
-            }
+        const bool manageLocal = admin && existing.driver == "local";
+        // 外站只有所有者能改（管理员也不例外）；本地文件夹只有管理员能改
+        if(!owner && !manageLocal) {
+            SendError(response, 403, "forbidden");
+            return;
+        }
+        if(!admin && JsonString(msg.content, "driver") == "local") {
+            SendError(response, 403, "forbidden");
+            return;
         }
         mount.name = JsonString(msg.content, "name");
         mount.mountPath = JsonString(msg.content, "mountPath");
@@ -644,13 +650,15 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
     if(path == "/api/mounts" && msg.method == METHOD::DEL) {
         const int id = std::atoi(QueryValue(query, "id").c_str());
         MountInfo existing;
+        if(!manager->GetMount(id, existing)) {
+            SendError(response, 404, "挂载不存在");
+            return;
+        }
         const bool owner = manager->IsMountOwner(id, user.name);
-        if(!admin) {
-            // 非管理员只能删除自己的网盘挂载
-            if(!owner || !manager->GetMount(id, existing) || existing.driver == "local") {
-                SendError(response, 403, "forbidden");
-                return;
-            }
+        const bool manageLocal = admin && existing.driver == "local";
+        if(!owner && !manageLocal) {
+            SendError(response, 403, "forbidden");
+            return;
         }
         std::string error;
         if(!manager->RemoveMount(id, error)) {
@@ -663,7 +671,13 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
     }
     if(path == "/api/mounts/test" && msg.method == METHOD::POST) {
         const int id = static_cast<int>(JsonUint(msg.content, "id"));
-        if(!admin && !manager->IsMountOwner(id, user.name)) {
+        MountInfo target;
+        if(!manager->GetMount(id, target)) {
+            SendError(response, 404, "挂载不存在");
+            return;
+        }
+        if(!manager->IsMountOwner(id, user.name)
+           && !(admin && target.driver == "local")) {
             SendError(response, 403, "forbidden");
             return;
         }

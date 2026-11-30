@@ -191,13 +191,13 @@ public:
                         const std::vector<std::string>& writeUsers,
                         const std::vector<std::string>& readGroups,
                         const std::vector<std::string>& writeGroups);
-    /** 用户是否可见该图库（管理员恒可见；personal 库 owner 恒可见） */
+    /** 用户是否可见该图库（external 库管理员恒可见；personal 库只有本人可见，管理员亦然） */
     bool CanAccessLib(int64_t libId, const std::string& user, const std::string& role,
                       bool isAdmin);
-    /** 用户是否可管理该图库（上传/删除/修改；管理员恒可） */
+    /** 用户是否可管理该图库（external 库管理员恒可；personal 库仅本人可写） */
     bool CanWriteLib(int64_t libId, const std::string& user, const std::string& role,
                      bool isAdmin);
-    /** 用户可访问的图库 id（含 0 = 自建相册；管理员拿到全部） */
+    /** 用户可访问的图库 id（含 0 = 自建相册；管理员拿到 external + 自己的 personal） */
     std::vector<int64_t> LibsForUser(const std::string& user, bool isAdmin);
     /** 全部用户名（清理已删账号的孤儿相册时用；users 表由 auth 模块维护） */
     std::set<std::string> UserNames();

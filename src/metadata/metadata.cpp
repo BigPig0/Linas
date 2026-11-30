@@ -705,8 +705,15 @@ bool CMetadataStore::CanAccessLib(int64_t libId, const std::string& user,
                                   const std::string& role, bool isAdmin) {
     if(libId <= 0)
         return true;                                  // 自建相册：登录即可
-    if(isAdmin || user.empty())
-        return isAdmin;
+    // 私有相册（kind=personal）是用户自己的数据：管理员也不因角色获得访问权
+    std::string kind;
+    auto k = m_db.Query("SELECT kind FROM media_libs WHERE id=" + std::to_string(libId) + ";");
+    if(k != nullptr && k->Next())
+        kind = k->GetString(1);
+    if(isAdmin && kind != "personal")
+        return true;                                  // 共享/外部相册属于 NAS 内容，管理员可见
+    if(user.empty())
+        return false;
     // personal 库的 owner 行 / external 库的授权行都在同一张授权表里
     auto r = m_db.Query(
         "SELECT 1 FROM media_lib_users WHERE lib_id=" + std::to_string(libId)
@@ -720,8 +727,14 @@ bool CMetadataStore::CanWriteLib(int64_t libId, const std::string& user,
                                  const std::string& role, bool isAdmin) {
     if(libId <= 0)
         return true;                                  // 自建相册：登录即可写
-    if(isAdmin || user.empty())
-        return isAdmin;
+    std::string kind;
+    auto k = m_db.Query("SELECT kind FROM media_libs WHERE id=" + std::to_string(libId) + ";");
+    if(k != nullptr && k->Next())
+        kind = k->GetString(1);
+    if(isAdmin && kind != "personal")
+        return true;
+    if(user.empty())
+        return false;
     auto r = m_db.Query(
         "SELECT 1 FROM media_lib_users WHERE lib_id=" + std::to_string(libId)
         + " AND user_name='" + Escape(user) + "' AND can_write=1"
@@ -734,7 +747,11 @@ std::vector<int64_t> CMetadataStore::LibsForUser(const std::string& user, bool i
     std::vector<int64_t> out;
     out.push_back(0);                              // 自建相册：所有登录用户可见
     if(isAdmin) {
-        auto r = m_db.Query("SELECT id FROM media_libs;");
+        // 管理员可见：共享/外部相册（NAS 内容）+ 自己名下的私有相册
+        auto r = m_db.Query(
+            "SELECT id FROM media_libs WHERE COALESCE(kind,'external')<>'personal'"
+            " UNION SELECT lib_id FROM media_lib_users WHERE user_name='"
+            + Escape(user) + "';");
         if(r != nullptr) {
             while(r->Next())
                 out.push_back(r->GetInt64(1));

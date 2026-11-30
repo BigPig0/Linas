@@ -1793,6 +1793,25 @@ void CApiServer::HandleRestart(const uvNetPlus::Http::CHttpMsg& msg,
     cJSON_Delete(root);
 }
 
+
+namespace {
+
+/** 审计动作是否属于「用户私有数据」（聚合外站、网盘、私有相册、下载、同步等）。
+ *  管理员可以知道“发生过什么”，但看不到他人私有数据的对象与细节。 */
+bool IsPrivateAuditAction(const std::string& action) {
+    static const char* kPrefixes[] = {
+        "mount.", "fs.", "file.", "album.", "photo.", "download.", "sync.",
+    };
+    for(const char* p : kPrefixes) {
+        const size_t n = std::strlen(p);
+        if(action.size() >= n && action.compare(0, n, p) == 0)
+            return true;
+    }
+    return false;
+}
+
+} // namespace
+
 void CApiServer::HandleAudit(const std::string& query, uvNetPlus::Http::CHttpResponse& response) {
     auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
     if(auth == nullptr) {
@@ -1803,15 +1822,19 @@ void CApiServer::HandleAudit(const std::string& query, uvNetPlus::Http::CHttpRes
     const int offset = QueryInt(query, "offset", 0);
     const std::string userFilter = UrlDecode(QueryValue(query, "user"));
     cJSON* root = cJSON_CreateArray();
+    const std::string me = m_currentUser;
     for(const auto& e : auth->ListAudit(limit, offset, userFilter)) {
+        const bool priv = IsPrivateAuditAction(e.action) && !e.user.empty() && e.user != me;
         cJSON* item = cJSON_CreateObject();
         cJSON_AddNumberToObject(item, "ts", static_cast<double>(e.ts));
         cJSON_AddStringToObject(item, "user", e.user.c_str());
         cJSON_AddStringToObject(item, "ip", e.ip.c_str());
         cJSON_AddStringToObject(item, "action", e.action.c_str());
-        cJSON_AddStringToObject(item, "target", e.target.c_str());
+        cJSON_AddStringToObject(item, "target", priv ? "（私有数据）" : e.target.c_str());
         cJSON_AddBoolToObject(item, "ok", e.ok);
-        cJSON_AddStringToObject(item, "detail", e.detail.c_str());
+        cJSON_AddStringToObject(item, "detail", priv ? "仅本人可见" : e.detail.c_str());
+        if(priv)
+            cJSON_AddBoolToObject(item, "private", true);
         cJSON_AddItemToArray(root, item);
     }
     SendJson(response, root);
@@ -1891,15 +1914,20 @@ void CApiServer::HandleAuditExport(const std::string& query,
 
     std::string csv = "\xEF\xBB\xBF";                  // UTF-8 BOM，便于 Excel 直接打开
     csv += "ts,time,user,ip,action,target,ok,detail\n";
+    const std::string me = m_currentUser;
     for(const auto& e : rows) {
         char stamp[32] = {0};
         std::time_t t = static_cast<std::time_t>(e.ts);
         std::tm tm{};
         localtime_r(&t, &tm);
         std::strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", &tm);
+        // 他人私有数据：导出时同样脱敏（只保留动作与时间）
+        const bool priv = IsPrivateAuditAction(e.action) && !e.user.empty() && e.user != me;
         csv += std::to_string(e.ts) + "," + csvField(stamp) + "," + csvField(e.user) + ","
-               + csvField(e.ip) + "," + csvField(e.action) + "," + csvField(e.target) + ","
-               + (e.ok ? "1" : "0") + "," + csvField(e.detail) + "\n";
+               + csvField(e.ip) + "," + csvField(e.action) + ","
+               + csvField(priv ? "（私有数据）" : e.target) + ","
+               + (e.ok ? "1" : "0") + ","
+               + csvField(priv ? "仅本人可见" : e.detail) + "\n";
     }
 
     AuditAdmin("audit.export", "audit_log", true,

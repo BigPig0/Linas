@@ -134,6 +134,13 @@ bool CMountManager::Init(CApplication& app) {
     }
     SweepTempFiles();
     MigrateLegacyLibraries();
+    // 兼容旧数据：非 local 挂载在“所有权记录”机制之前创建时没有 ACL 行，
+    // 统一归到 admin 名下（否则管理员自己也看不到/改不了自己的外站）。
+    m_db.Execute(
+        "INSERT INTO mount_acls(mount_id,principal_type,principal,can_write) "
+        "SELECT m.id,'user','admin',1 FROM storage_mounts m "
+        "WHERE m.driver<>'local' AND NOT EXISTS("
+        "  SELECT 1 FROM mount_acls a WHERE a.mount_id=m.id);");
     LINAS_INFO("存储挂载模块就绪：%zu 个挂载", ListMounts().size());
     m_taskTimer = app.Scheduler().Every(2000, [this]() { MaybeRunTask(); });
     return true;
@@ -269,8 +276,6 @@ bool CMountManager::SetAcls(int mountId, const std::vector<MountAcl>& acls,
 
 bool CMountManager::CanAccess(int mountId, const std::string& user,
                               const std::string& role, bool admin, bool write) {
-    if(admin)
-        return true;
     auto m = m_db.Query("SELECT read_only,driver FROM storage_mounts WHERE id="
                         + std::to_string(mountId) + ";");
     if(m == nullptr || !m->Next())
@@ -278,12 +283,18 @@ bool CMountManager::CanAccess(int mountId, const std::string& user,
     if(write && m->GetInt(1) != 0)
         return false;
     const std::string driver = m->GetString(2);
+    // 两类挂载的权限模型不同：
+    //   本地文件夹（local）= 管理员登记的系统配置/ NAS 内容 → 管理员始终可见可管；
+    //   聚合外站（其它驱动）= 用户自己的业务数据 → 管理员不因角色获得访问权，
+    //   只按所有权/授权行判定（避免管理员看到用户的网盘凭据与内容）。
+    if(admin && driver == "local")
+        return true;
     auto count = m_db.Query("SELECT COUNT(*) FROM mount_acls WHERE mount_id="
                             + std::to_string(mountId) + ";");
     const int rows = (count != nullptr && count->Next()) ? count->GetInt(1) : 0;
     if(rows == 0) {
-        // 本地文件夹必须由管理员显式授权；远程挂载沿用旧行为（所有登录用户可读）
-        return driver != "local";
+        // 本地文件夹必须显式授权；无所有者的历史外站按“管理员早期创建”处理
+        return driver == "local" ? false : admin;
     }
     if(user.empty())
         return false;

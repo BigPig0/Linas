@@ -6335,8 +6335,9 @@ async function renderMountsSection(box) {
     '<h3>我的外站（聚合）</h3>' +
     '<p class="muted">OpenList 式汇集：把 WebDAV、FTP/SFTP/SMB、阿里云盘、' +
     'OneDrive、Google Drive、百度网盘、115、夸克、123 等挂进来，' +
-    '像本地文件一样浏览/下载/上传。外站属于添加者自己的数据：只有本人与管理员可见，' +
-    '不在这里分配授权（管理员登记的本地文件夹在「文件」页，那里才按用户授权）。</p>' +
+    '像本地文件一样浏览/下载/上传。外站属于添加者自己的业务数据：只有本人可见' +
+    '（管理员也看不到他人的外站），不在这里分配授权；' +
+    '管理员登记的本地文件夹在「文件」页，那里才按用户授权。</p>' +
     '<div id="mmList" class="link-list"></div>' +
     '<div class="add-dir">' +
       '<button id="mmAddBtn" type="button">＋ 新增外站</button> ' +
@@ -8295,7 +8296,8 @@ async function renderAudit(panel) {
       [7, 14, 30, 90].map(d =>
         `<option value="${d}"${d === auditChartDays ? ' selected' : ''}>${d} 天</option>`).join('') +
     '</select></label> ' +
-    '<span class="muted">最近 200 条：登录（成功/失败/锁定）与管理操作（共享/备份/存储/用户）。</span></div>';
+    '<span class="muted">最近 200 条：登录（成功/失败/锁定）与管理操作（共享/备份/存储/用户）。' +
+    '他人私有数据（外站/网盘/私有相册/下载）只显示动作与时间，对象与细节仅本人可见。</span></div>';
   if (stats && Array.isArray(stats.daily) && stats.daily.length) {
     const points = stats.daily.map(d => ({
       label: String(d.date || '').slice(5),

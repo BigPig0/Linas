@@ -284,6 +284,20 @@ void CApiServer::HandleMediaLibs(uvNetPlus::Http::CHttpMsg& msg, const std::stri
             SendError(response, 400, "路径应为 /api/media/libs/<id>/acl");
             return;
         }
+        {
+            // 私有相册（kind=personal）归本人，管理员也不能改其授权
+            bool personal = false;
+            for(const auto& lib : m_store.ListMediaLibs()) {
+                if(lib.id == id && lib.kind == "personal") {
+                    personal = true;
+                    break;
+                }
+            }
+            if(personal) {
+                SendError(response, 400, "私有相册属于本人数据，不支持分配授权");
+                return;
+            }
+        }
         if(!m_store.SetMediaLibAcl(id,
                                    JsonStringList(msg.content, "readUsers"),
                                    JsonStringList(msg.content, "writeUsers"),
@@ -303,8 +317,8 @@ void CApiServer::HandleMediaLibs(uvNetPlus::Http::CHttpMsg& msg, const std::stri
     if(path == "/api/media/libs" && msg.method == METHOD::GET) {
         cJSON* root = cJSON_CreateArray();
         for(const auto& lib : m_store.ListMediaLibs()) {
-            if(!admin && !CanAccessLib(lib.id))
-                continue;
+            if(!CanAccessLib(lib.id))
+                continue;                       // personal 库即使管理员也不列出（非本人）
             cJSON* node = cJSON_CreateObject();
             cJSON_AddNumberToObject(node, "id", static_cast<double>(lib.id));
             cJSON_AddStringToObject(node, "name", lib.name.c_str());
