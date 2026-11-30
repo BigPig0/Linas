@@ -2075,9 +2075,11 @@ void CApiServer::ServeStatic(const std::string& path,
     }
 
     std::string body;
-    // 大文件走分块流式（背压泵复用文件下载模式），不再整读进内存
+    // 大文件走分块流式（背压泵复用文件下载模式），不再整读进内存。
+    // 注意：file 可能已被切换为 .gz 变体，尺寸必须取自实际发送的文件——
+    // 否则 Content-Length 与 gz 字节数不符，浏览器报 ERR_CONTENT_LENGTH_MISMATCH。
     std::error_code szEc;
-    const uint64_t fsize = fs::file_size(fp, szEc);
+    const uint64_t fsize = fs::file_size(fs::path(file), szEc);
     if(!szEc && fsize > m_staticStreamMin) {
         ServeStaticStream(file, fsize, MimeType(fp.string()), extra, webClient, response);
         return;
