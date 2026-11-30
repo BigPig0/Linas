@@ -143,6 +143,8 @@ private:
     void UpdateTaskProgress(int id, uint64_t downloaded, uint64_t total);
     /** 清理 24 小时前遗留的传输临时文件（进程崩溃残留） */
     void SweepTempFiles();
+    /** 阿里云盘 refresh_token 轮换后写回 storage_mounts.config */
+    void PersistRefreshToken(int mountId, const std::string& refreshToken);
 
     /*---------- 复制/移动（文件与目录，流式经临时文件） ----------*/
     using OpDone = std::function<void(bool, const std::string&)>;

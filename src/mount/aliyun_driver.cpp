@@ -1,6 +1,7 @@
 #include "aliyun_driver.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <ctime>
@@ -57,6 +58,22 @@ int64_t NowSec() {
     return static_cast<int64_t>(std::time(nullptr));
 }
 
+std::string UrlEncode(const std::string& value) {
+    static const char* kHex = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(value.size() + 8);
+    for(unsigned char c : value) {
+        if(std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
+            out.push_back(static_cast<char>(c));
+        } else {
+            out.push_back('%');
+            out.push_back(kHex[c >> 4]);
+            out.push_back(kHex[c & 0x0F]);
+        }
+    }
+    return out;
+}
+
 } // namespace
 
 std::shared_ptr<CAliyunDrive> CAliyunDrive::Create(const std::string& config,
@@ -80,13 +97,15 @@ std::shared_ptr<CAliyunDrive> CAliyunDrive::Create(const std::string& config,
     driver->m_accessToken = DriverConfigValue(cfg, "accessToken");
     driver->m_driveId = DriverConfigValue(cfg, "driveId");
     driver->m_rootId = DriverConfigValue(cfg, "rootFileId", "root");
+    driver->m_renewApi = DriverConfigValue(cfg, "renewApi");
     if(driver->m_accessToken.empty() && driver->m_refreshToken.empty()) {
         error = "阿里云盘需要 accessToken 或 refreshToken";
         return nullptr;
     }
     if(driver->m_accessToken.empty()
-       && (driver->m_clientId.empty() || driver->m_clientSecret.empty())) {
-        error = "使用 refreshToken 时需要 clientId/clientSecret";
+       && (driver->m_clientId.empty() || driver->m_clientSecret.empty())
+       && driver->m_renewApi.empty()) {
+        error = "使用 refreshToken 时需要 clientId/clientSecret，或配置 renewApi 令牌服务";
         return nullptr;
     }
     driver->m_http = std::make_shared<CCloudHttp>(net->CreateHttpClient());
@@ -97,6 +116,11 @@ void CAliyunDrive::EnsureAuth(std::function<void(bool, const std::string&)> done
     if(!m_accessToken.empty()
        && (m_expiresAt == 0 || NowSec() < m_expiresAt - 60)) {
         done(true, "");
+        return;
+    }
+    if((m_clientId.empty() || m_clientSecret.empty())
+       && !m_renewApi.empty() && !m_refreshToken.empty()) {
+        RefreshOnline(done);
         return;
     }
     if(m_refreshToken.empty() || m_clientId.empty() || m_clientSecret.empty()) {
@@ -132,6 +156,41 @@ void CAliyunDrive::EnsureAuth(std::function<void(bool, const std::string&)> done
         m_expiresAt = NowSec() + expires;
         done(true, "");
     });
+}
+
+void CAliyunDrive::RefreshOnline(std::function<void(bool, const std::string&)> done) {
+    std::string url = m_renewApi;
+    url += (url.find('?') == std::string::npos ? "?" : "&");
+    url += "apps_types=alicloud_go&server_use=true&refresh_ui=" + UrlEncode(m_refreshToken);
+    m_http->Request("GET", url, "", {},
+        [this, done](bool ok, int status, const std::string& resp,
+                     const std::string& err) {
+            // 令牌服务对无效/过期令牌返回 4xx/5xx + JSON（{"text": "..."}），有响应体就展示原因
+            if(!ok && resp.empty()) {
+                done(false, err.empty() ? ("令牌服务 HTTP " + std::to_string(status)) : err);
+                return;
+            }
+            const std::string token = JsonStr(resp, "access_token");
+            if(token.empty()) {
+                std::string why = JsonStr(resp, "text");
+                if(why.empty())
+                    why = JsonStr(resp, "message");
+                if(why.empty())
+                    why = err.empty() ? ("令牌服务 HTTP " + std::to_string(status)) : err;
+                done(false, why);
+                return;
+            }
+            m_accessToken = token;
+            const std::string next = JsonStr(resp, "refresh_token");
+            if(!next.empty() && next != m_refreshToken) {
+                m_refreshToken = next;
+                if(m_onToken)
+                    m_onToken(next);      // 阿里刷新会轮换令牌，交给上层写回配置
+            }
+            const long long expires = JsonInt(resp, "expires_in", 7200);
+            m_expiresAt = NowSec() + (expires > 0 ? expires : 7200);
+            done(true, "");
+        });
 }
 
 void CAliyunDrive::EnsureDrive(std::function<void(bool, const std::string&)> done) {

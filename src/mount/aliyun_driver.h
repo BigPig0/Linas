@@ -22,6 +22,9 @@ namespace linas {
  *   driveId                                  资源库 id（留空自动取 getDriveInfo）
  *   rootFileId                               根目录 file_id（默认 "root"）
  *   apiBase                                  默认 https://openapi.alipan.com（测试/镜像可改）
+ *   renewApi                                 令牌刷新服务（个人开发者无法申请应用时使用，
+ *                                            如 https://api.oplist.org/alicloud/renewapi；
+ *                                            配置后可不填 clientId/clientSecret）
  */
 class CAliyunDrive : public IMountDriver,
                      public std::enable_shared_from_this<CAliyunDrive> {
@@ -38,6 +41,11 @@ public:
     void WriteFile(const std::string& path, const std::string& filePath,
                    uint64_t size, OpCb cb) override;
     bool SupportsFileWrite() const override { return true; }
+    /** 刷新令牌轮换（阿里/在线刷新都会返回新的 refresh_token）时回调，便于上层持久化 */
+    void SetTokenUpdateCallback(std::function<void(const std::string&)> cb) {
+        m_onToken = std::move(cb);
+    }
+
     void Mkdir(const std::string& path, OpCb cb) override;
     void Remove(const std::string& path, OpCb cb) override;
     void Rename(const std::string& from, const std::string& to, OpCb cb) override;
@@ -50,6 +58,8 @@ private:
                                   const std::string& err)>;
 
     void EnsureAuth(std::function<void(bool, const std::string&)> done);
+    /** 通过第三方令牌服务（OpenList renewapi）刷新 access_token */
+    void RefreshOnline(std::function<void(bool, const std::string&)> done);
     void EnsureDrive(std::function<void(bool, const std::string&)> done);
     void Api(const std::string& method, const std::string& path, const std::string& body,
              Cb cb);
@@ -75,6 +85,8 @@ private:
     std::string m_accessToken;
     std::string m_driveId;
     std::string m_rootId = "root";
+    std::string m_renewApi;
+    std::function<void(const std::string&)> m_onToken;
     int64_t     m_expiresAt = 0;
     std::map<std::string, std::string> m_pathIds;
 };

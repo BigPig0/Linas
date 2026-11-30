@@ -5137,6 +5137,9 @@ const MOUNT_DRIVERS = {
     { key: 'clientSecret', label: '应用 client_secret', type: 'password', def: '' },
     { key: 'redirectUri', label: 'OAuth 回调地址（与开放平台填写一致）',
       ph: 'https://你的域名/oauth/callback', def: '' },
+    { key: 'renewApi', label: '令牌刷新服务（无自有应用时用 OpenList）',
+      def: 'https://api.oplist.org/alicloud/renewapi',
+      ph: 'https://api.oplist.org/alicloud/renewapi' },
     { key: 'accessToken', label: '访问令牌（可选，直接给 access_token）', type: 'password', def: '' },
     { key: 'driveId', label: '资源库 drive_id（可选）', def: '' },
     { key: 'rootFileId', label: '根目录 file_id（默认 root）', def: 'root' },
@@ -5221,11 +5224,12 @@ const MOUNT_GROUPS = Object.keys(MOUNT_DRIVERS).filter(k => k !== 'local');
 const MOUNT_HELP = {
   local: '填服务器上的绝对路径（如 <code>/mnt/data</code>）；运行 linas-web 的用户需要读写权限。',
   webdav: '填完整 URL（含路径），例如 <code>https://nas:5006/dav</code>；账号密码走 Basic 认证。',
-  aliyun: '阿里云盘开放平台（<code>alipan.com/developer</code>）创建应用后拿 <b>client_id / client_secret</b>；' +
-    '在应用里登记 <b>OAuth 回调地址</b>（与本页「回调地址」一致），' +
-    '① 点「打开阿里云盘授权页」登录授权，浏览器会跳到回调地址（页面 404 也没关系）；' +
-    '② 复制地址栏里的 <code>code</code>，点「换取刷新令牌」自动回填。' +
-    '也可以直接填短期 <code>access_token</code>。',
+  aliyun: '自 <b>2025-07-01</b> 起阿里云盘开放平台已暂停个人开发者申请（企业需邮件联系）。' +
+    '<br>• 有企业/已有应用：填 <b>client_id / client_secret</b>，登记 <b>OAuth 回调地址</b>，' +
+    '点「打开阿里云盘授权页」→ 复制回调地址里的 <code>code</code> →「换取刷新令牌」。' +
+    '<br>• 个人用户：打开 <a href="https://api.oplist.org/" target="_blank" rel="noopener">OpenList 授权页</a>，' +
+    '选「阿里云盘 应用登录」+「使用 OpenList 提供的参数」扫码，把 <code>refresh_token</code> 填到「刷新令牌」，' +
+    'client_id/secret 留空，保留默认的令牌刷新服务即可（令牌会经 OpenList 服务器刷新，90 天有效）。',
   onedrive: '在 Azure 应用注册（个人账号可用，tenant=common）并申请 <code>offline_access</code>，授权后换 <code>refresh_token</code>。',
   google: '在 Google Cloud 创建 OAuth 客户端，授权后换 <code>refresh_token</code>；共享盘需填 <code>driveId</code>。',
   baidu: '百度网盘开放平台的应用页给出 <b>AppID / AppKey / SecretKey / SignKey</b>：' +
@@ -5279,7 +5283,12 @@ function mountConfigFields(driver, values) {
       '<a id="aliyunAuthLink" href="#" class="muted">① 打开阿里云盘授权页（需先填 client_id、secret 与回调地址）</a><br>' +
       '<input id="aliyunCode" placeholder="粘贴授权后回调地址里的 code"> ' +
       '<button id="aliyunTokenBtn" type="button">② 换取刷新令牌</button> ' +
-      '<span id="aliyunTokenState" class="muted"></span></td></tr>');
+      '<span id="aliyunTokenState" class="muted"></span>' +
+      '<div class="muted" style="margin-top:6px">个人开发者已停申（2025-07-01 起）：' +
+        '可打开 <a href="https://api.oplist.org/" target="_blank" rel="noopener">OpenList 授权页</a>，' +
+        '选「阿里云盘 应用登录」并勾选「使用 OpenList 提供的参数」，扫码后把返回的 ' +
+        '<code>refresh_token</code> 填到上面的「刷新令牌」即可（client_id/secret 可留空）。</div>' +
+      '</td></tr>');
   }
   if (driver === 'baidu') {
     rows.push('<tr><td>获取刷新令牌</td><td>' +

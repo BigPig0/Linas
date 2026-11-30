@@ -838,6 +838,11 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
     - `aliyun`：阿里云盘 OpenAPI（OAuth refresh_token → access_token；路径逐级解析
       file_id 并缓存；list/get/getDownloadUrl(Range)/create+part+complete/
       recycle/update/move；支持自定义 apiBase 便于镜像/测试）。
+      **个人开发者限制**：阿里云盘开放平台自 2025-07-01 起暂停个人开发者申请；
+      没有自有应用时可配置 `renewApi`（默认 OpenList 公共刷新服务
+      `https://api.oplist.org/alicloud/renewapi`），只提供 `refresh_token` 即可。
+      在线刷新会轮换 `refresh_token`，驱动通过 `SetTokenUpdateCallback` 把新令牌
+      写回 `storage_mounts.config`，避免进程重启后旧令牌失效。
     - `onedrive`：Microsoft Graph（OAuth refresh_token；/me/drive 或 /drives/<id>；
       列表（@odata.nextLink 分页）/元数据/Range 下载/简单上传（>4MB 走
       createUploadSession 分片）/建目录/删除/改名与跨目录移动（PATCH））。

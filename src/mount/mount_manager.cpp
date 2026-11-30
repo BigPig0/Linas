@@ -5,7 +5,9 @@
 #include <filesystem>
 #include <fstream>
 
+#include "aliyun_driver.h"
 #include "application.h"
+#include "cJSON.h"
 #include "config.h"
 #include "ftp_driver.h"
 #include "local_driver.h"
@@ -663,9 +665,44 @@ std::shared_ptr<IMountDriver> CMountManager::DriverFor(const MountInfo& mount,
     if(it != m_drivers.end())
         return it->second;
     auto driver = CreateDriver(mount, error);
-    if(driver != nullptr)
+    if(driver != nullptr) {
+        // 阿里云盘刷新会轮换 refresh_token：在线刷新服务下必须写回配置，
+        // 否则进程重启后旧令牌失效（阿里只给很短的宽限期）。
+        if(mount.driver == "aliyun") {
+            if(auto* aliyun = dynamic_cast<CAliyunDrive*>(driver.get())) {
+                const int mountId = mount.id;
+                aliyun->SetTokenUpdateCallback([this, mountId](const std::string& token) {
+                    PersistRefreshToken(mountId, token);
+                });
+            }
+        }
         m_drivers[mount.id] = driver;
+    }
     return driver;
+}
+
+void CMountManager::PersistRefreshToken(int mountId, const std::string& refreshToken) {
+    if(mountId <= 0 || refreshToken.empty())
+        return;
+    auto row = m_db.Query("SELECT config FROM storage_mounts WHERE id="
+                          + std::to_string(mountId) + ";");
+    if(row == nullptr || !row->Next())
+        return;
+    cJSON* root = cJSON_Parse(row->GetString(1).c_str());
+    if(root == nullptr)
+        root = cJSON_CreateObject();
+    cJSON_DeleteItemFromObjectCaseSensitive(root, "refreshToken");
+    cJSON_AddStringToObject(root, "refreshToken", refreshToken.c_str());
+    char* text = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if(text == nullptr)
+        return;
+    const std::string config = text;
+    cJSON_free(text);
+    if(!m_db.Execute("UPDATE storage_mounts SET config='" + Escape(config)
+                     + "' WHERE id=" + std::to_string(mountId) + ";")) {
+        LINAS_WARN("阿里云盘刷新令牌写回失败：挂载 %d", mountId);
+    }
 }
 
 bool CMountManager::Resolve(int mountId, const std::string& path, MountInfo& mount,
