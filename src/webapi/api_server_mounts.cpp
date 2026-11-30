@@ -12,6 +12,7 @@
 #include "auth_manager.h"
 #include "config.h"
 #include "mount_manager.h"
+#include "cloud_http.h"
 #include "cJSON.h"
 #include "log.h"
 #include "random.h"
@@ -487,6 +488,74 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         return (write ? writable : true)
                && manager->CanAccess(mountId, user.name, user.role, admin, write);
     };
+
+    // 百度网盘：用授权码换 refresh_token（浏览器直连百度会受 CORS 限制，由服务端代换）
+    if(path == "/api/mounts/baidu/token" && msg.method == METHOD::POST) {
+        if(!admin && !writable) {
+            SendError(response, 403, "forbidden");
+            return;
+        }
+        const std::string appKey = JsonString(msg.content, "appKey");
+        const std::string secretKey = JsonString(msg.content, "secretKey");
+        const std::string code = JsonString(msg.content, "code");
+        std::string redirect = JsonString(msg.content, "redirectUri");
+        if(redirect.empty())
+            redirect = "oob";
+        if(appKey.empty() || secretKey.empty() || code.empty()) {
+            SendError(response, 400, "缺少 appKey / secretKey / code");
+            return;
+        }
+        const std::string url =
+            "https://openapi.baidu.com/oauth/2.0/token?grant_type=authorization_code"
+            "&code=" + UrlEncode(code) + "&client_id=" + UrlEncode(appKey)
+            + "&client_secret=" + UrlEncode(secretKey)
+            + "&redirect_uri=" + UrlEncode(redirect);
+        auto http = std::make_shared<CCloudHttp>(m_app->Net()->CreateHttpClient());
+        response.async = true;                 // 回调返回后继续发送
+        auto* res = &response;
+        http->Request("GET", url, "", {},
+            [http, res](bool ok, int status, const std::string& body,
+                        const std::string& error) {
+                (void)status;
+                if(!ok) {
+                    SendError(*res, 502, ("百度授权服务不可达：" + error).c_str());
+                    return;
+                }
+                cJSON* j = cJSON_Parse(body.c_str());
+                if(j == nullptr) {
+                    SendError(*res, 502, "百度返回内容无法解析");
+                    return;
+                }
+                auto jstr = [](const cJSON* o, const char* k) {
+                    const cJSON* it = cJSON_GetObjectItemCaseSensitive(o, k);
+                    return (cJSON_IsString(it) && it->valuestring != nullptr)
+                               ? std::string(it->valuestring) : std::string();
+                };
+                const std::string errCode = jstr(j, "error");
+                const std::string errDesc = jstr(j, "error_description");
+                const std::string refresh = jstr(j, "refresh_token");
+                const std::string access = jstr(j, "access_token");
+                const cJSON* expires = cJSON_GetObjectItemCaseSensitive(j, "expires_in");
+                if(!errCode.empty() || refresh.empty()) {
+                    const std::string msg = !errDesc.empty() ? errDesc
+                                          : (!errCode.empty() ? errCode : "未返回 refresh_token");
+                    const std::string text = "换取失败：" + msg;
+                    cJSON_Delete(j);
+                    SendError(*res, 400, text.c_str());
+                    return;
+                }
+                cJSON* out = cJSON_CreateObject();
+                cJSON_AddStringToObject(out, "refreshToken", refresh.c_str());
+                if(!access.empty())
+                    cJSON_AddStringToObject(out, "accessToken", access.c_str());
+                cJSON_AddNumberToObject(out, "expiresIn",
+                                        cJSON_IsNumber(expires) ? expires->valuedouble : 0.0);
+                cJSON_Delete(j);
+                SendJson(*res, out);
+                cJSON_Delete(out);
+            });
+        return;
+    }
 
     /*==================== 管理（仅管理员） ====================*/
     if(path == "/api/mounts" && msg.method == METHOD::GET) {

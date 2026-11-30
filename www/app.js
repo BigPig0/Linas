@@ -5158,11 +5158,11 @@ const MOUNT_DRIVERS = {
     { key: 'driveId', label: '共享盘 id（可选）', def: '' },
   ] },
   baidu: { label: '百度网盘', fields: [
-    { key: 'refreshToken', label: '刷新令牌（refresh_token）', def: '' },
-    { key: 'clientId', label: '应用 client_id', def: '' },
-    { key: 'clientSecret', label: '应用 client_secret', type: 'password', def: '' },
-    { key: 'accessToken', label: '访问令牌（可选）', type: 'password', def: '' },
-    { key: 'rootDir', label: '根目录（默认 /）', def: '/' },
+    { key: 'clientId', label: 'AppKey（client_id）', ph: '开放平台应用页的 AppKey', def: '' },
+    { key: 'clientSecret', label: 'SecretKey（client_secret）', type: 'password', ph: '开放平台应用页的 SecretKey', def: '' },
+    { key: 'refreshToken', label: '刷新令牌（refresh_token，授权后获得）', ph: '用下方「换取刷新令牌」自动填入', def: '' },
+    { key: 'accessToken', label: '访问令牌（access_token，可选）', type: 'password', def: '' },
+    { key: 'rootDir', label: '挂载根目录（默认 /）', def: '/' },
   ] },
   sftp: { label: 'SFTP', fields: [
     { key: 'host', label: '主机', def: '' },
@@ -5220,7 +5220,11 @@ const MOUNT_HELP = {
   aliyun: '在阿里云盘开放平台创建应用后，用授权码换取 <code>refresh_token</code>；也可直接填短期 <code>access_token</code>。',
   onedrive: '在 Azure 应用注册（个人账号可用，tenant=common）并申请 <code>offline_access</code>，授权后换 <code>refresh_token</code>。',
   google: '在 Google Cloud 创建 OAuth 客户端，授权后换 <code>refresh_token</code>；共享盘需填 <code>driveId</code>。',
-  baidu: '在百度网盘开放平台创建应用并开通 xpan 权限，用授权码换 <code>refresh_token</code>。',
+  baidu: '百度网盘开放平台的应用页给出 <b>AppID / AppKey / SecretKey / SignKey</b>：' +
+    '本驱动用 <b>AppKey</b> 与 <b>SecretKey</b>（即 client_id / client_secret），' +
+    'AppID 与 SignKey 不需要。<code>refresh_token</code> 不在控制台：' +
+    '① 填好 AppKey 后点下面「打开百度授权页」，登录授权（scope 含 basic,netdisk）；' +
+    '② 把页面显示的授权码 code 填入「授权码」并点「换取刷新令牌」，会自动回填。',
   sftp: '默认 22 端口，密码认证；<code>root</code> 可限定在服务器上的子目录。',
   smb: '默认 445 端口；共享名必填；域账号时填写域。',
   s3: 'MinIO 建议开启 Path-Style；Endpoint 要带 <code>http://</code> 或 <code>https://</code>。',
@@ -5262,6 +5266,13 @@ function mountConfigFields(driver, values) {
       `${f.ph ? ` placeholder="${esc(f.ph)}"` : ''}` +
       `${f.type === 'password' ? ' autocomplete="off"' : ''}></td></tr>`;
   });
+  if (driver === 'baidu') {
+    rows.push('<tr><td>获取刷新令牌</td><td>' +
+      '<a id="baiduAuthLink" href="#" class="muted">① 打开百度授权页（需先填 AppKey）</a><br>' +
+      '<input id="baiduCode" placeholder="粘贴百度授权后显示的 code"> ' +
+      '<button id="baiduTokenBtn" type="button">② 换取刷新令牌</button> ' +
+      '<span id="baiduTokenState" class="muted"></span></td></tr>');
+  }
   if (spec.help)
     rows.push('<tr><td></td><td><details class="driver-help"><summary>如何获取配置</summary>' +
       '<div class="muted">' + spec.help + '</div></details></td></tr>');
@@ -6357,6 +6368,46 @@ async function renderMountsSection(box) {
   const configBox = box.querySelector('#mmConfig');
   const fillConfig = (values) => {
     configBox.innerHTML = mountConfigFields(driverSel.value, values);
+    wireBaiduAuth();
+  };
+  const configField = (key) => configBox.querySelector('.mf[data-key="' + key + '"]');
+  const wireBaiduAuth = () => {
+    if (driverSel.value !== 'baidu') return;
+    const link = configBox.querySelector('#baiduAuthLink');
+    const btn = configBox.querySelector('#baiduTokenBtn');
+    const codeEl = configBox.querySelector('#baiduCode');
+    const stateEl = configBox.querySelector('#baiduTokenState');
+    const setState = (t) => { if (stateEl) stateEl.textContent = t; };
+    if (link) link.onclick = (ev) => {
+      ev.preventDefault();
+      const appKey = configField('clientId') ? configField('clientId').value.trim() : '';
+      if (!appKey) { setState('请先填写 AppKey'); return; }
+      const u = 'https://openapi.baidu.com/oauth/2.0/authorize?response_type=code&client_id='
+        + encodeURIComponent(appKey) + '&redirect_uri=oob&scope=basic,netdisk&qrcode=1';
+      window.open(u, '_blank');
+      setState('授权后把页面上的 code 填到右边');
+    };
+    if (btn) btn.onclick = async () => {
+      const appKey = configField('clientId') ? configField('clientId').value.trim() : '';
+      const secret = configField('clientSecret') ? configField('clientSecret').value.trim() : '';
+      const code = codeEl ? codeEl.value.trim() : '';
+      if (!appKey || !secret || !code) { setState('需先填 AppKey、SecretKey 和授权码'); return; }
+      btn.disabled = true;
+      setState('换取中…');
+      try {
+        const r = await (await api('/api/mounts/baidu/token', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ appKey, secretKey: secret, code }) })).json();
+        const rt = configField('refreshToken');
+        if (rt) rt.value = r.refreshToken || '';
+        const at = configField('accessToken');
+        if (at && r.accessToken) at.value = r.accessToken;
+        setState('已获取刷新令牌（已填入上方）');
+      } catch (e) {
+        setState('换取失败：' + (e && e.message ? e.message : e));
+      }
+      btn.disabled = false;
+    };
   };
   const formEl = box.querySelector('#mmForm');
   const showForm = (visible) => {
