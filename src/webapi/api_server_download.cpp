@@ -350,7 +350,9 @@ void CApiServer::HandleDownloads(uvNetPlus::Http::CHttpMsg& msg, const std::stri
 
     if(path == "/api/downloads" && msg.method == METHOD::GET) {
         const std::string scope = QueryValue(query, "scope");
-        const bool all = (scope == "all");
+        // 下载任务是用户自己的业务数据：管理员也不再查看他人的任务（scope=all 不再生效）
+        const bool all = false;
+        (void)scope;
         const std::string sort = QueryValue(query, "sort");
         const std::string order = QueryValue(query, "order");
         const int limit = ParsePageSize(QueryValue(query, "limit"), 500);

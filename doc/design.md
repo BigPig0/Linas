@@ -963,6 +963,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 | 聚合外站（mount，非 local） | 创建者 | 可见/可改/可删 | 不可见 | **不可见**（只按所有权/授权行判定，不因角色旁路） |
 | 网盘 `@private` | 用户 | 可见/可写 | 不可见 | **不可见**（`CWebFsPolicy` 要求 owner==当前用户） |
 | 私有相册（`media_libs.kind=personal`） | 用户 | 可见/可写 | 不可见 | **不可见**（`CanAccessLib`/`LibsForUser` 对 personal 不走管理员旁路） |
+| 下载任务（BT/HTTP） | 用户 | 可见 | 不可见 | **不可见**（`scope=all` 不再返回他人任务） |
 | 本地文件夹（`driver=local`） | 系统（管理员登记） | 按授权 | 按授权 | 可见/可管（NAS 内容属于系统管理范围） |
 | 共享（NAS 路径） | 系统 | 按共享 ACL | 按共享 ACL | 可见/可管 |
 | 审计记录 | 系统 | 本人记录 | — | 可见“谁做了什么动作”，他人私有数据的目标与细节脱敏 |

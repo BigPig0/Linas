@@ -4254,7 +4254,6 @@ const DL_SORTS = [
 
 function dlListQuery() {
   const params = new URLSearchParams();
-  if (isAdmin()) params.set('scope', 'all');
   if (dlView.status) params.set('status', dlView.status);
   params.set('sort', dlView.sort);
   params.set('order', dlView.order);
