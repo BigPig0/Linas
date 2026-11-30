@@ -5781,68 +5781,105 @@ async function renderMountBrowser(panel, opts = {}) {
   const selected = mountCtx.selected || {};
   const selectedCount = Object.keys(selected).length;
 
-  const defaultTopBar = '<div class="toolbar files-bar">' +
-    (opts.hideAdd ? '' : '<button id="netAdd">＋ 添加外站</button> ') +
-    (opts.hideMountSelect
-       ? '<strong>' + esc(mount.name) + '</strong> '
-       : '<label>聚合：<select id="mountSel">' +
-           usable.map(m => `<option value="${m.id}"${m.id === mountCtx.id ? ' selected' : ''}>` +
-             `${esc(m.name)}（${esc((MOUNT_DRIVERS[m.driver] || {}).label || m.driver)}${m.readOnly ? '，只读' : ''}）` +
-             '</option>').join('') +
-         '</select></label> ') +
-    '<button id="mountUp">上一级</button> <button id="mountRefresh">刷新</button> ' +
-    '<button id="mountLinks">分享链接</button> ' +
-    '<button id="mountOffline">离线下载</button> ' +
-    '<button id="mountTasks">任务</button> ' +
-    '<button id="mountZip">打包下载</button> ' +
-    (mount.readOnly ? '<span class="muted">只读挂载</span>' : '') +
-    (!mount.readOnly ? '<button id="mountMkdir">新建目录</button> ' +
-      '<label class="upload">上传<input id="mountUpload" type="file" multiple hidden></label>' : '') +
-    '<span class="muted">路径：' + crumb.join(' / ') + '</span></div>';
-  const topBar = opts.topBar !== undefined ? opts.topBar : defaultTopBar;
-  let html = topBar +
-    '<div class="toolbar files-bar mount-filter">' +
+  const driverLabel = (MOUNT_DRIVERS[mount.driver] || {}).label || mount.driver;
+  const filterTools =
+    '<div class="drive-search">' +
+      '<span aria-hidden="true">🔍</span>' +
       '<input id="mountSearch" name="mount-query" autocomplete="off" spellcheck="false"' +
-        ' placeholder="搜索当前目录…" value="' + esc(mountCtx.query || '') + '">' +
-      '<label>排序：<select id="mountSort">' +
-        [['name_asc', '名称 ↑'], ['name_desc', '名称 ↓'],
-         ['size_desc', '大小 ↓'], ['size_asc', '大小 ↑'],
-         ['time_desc', '时间 ↓'], ['time_asc', '时间 ↑']]
-          .map(([v, label]) => `<option value="${v}"${mountCtx.sort === v ? ' selected' : ''}>${label}</option>`).join('') +
-      '</select></label> ' +
-      '<button id="mountView" type="button">' +
-        (mountCtx.view === 'grid' ? '列表视图' : '网格视图') + '</button> ' +
-      '<button id="mountSelectAll" type="button">全选</button> ' +
-      '<button id="mountSelectNone" type="button">清空选择</button>' +
+        ' placeholder="搜索当前目录" value="' + esc(mountCtx.query || '') + '">' +
     '</div>' +
-    '<div class="toolbar files-bar mount-batch" id="mountBatch"' + (selectedCount ? '' : ' hidden') + '>' +
-      '<span id="mountBatchInfo">已选 ' + selectedCount + ' 项</span> ' +
-      '<button id="mountBatchCopy">复制</button> ' +
-      '<button id="mountBatchMove">移动</button> ' +
-      '<button id="mountBatchDelete" class="danger">删除</button> ' +
-      '<button id="mountBatchClear">清空选择</button>' +
+    '<select id="mountSort" class="drive-sort" title="排序方式">' +
+      [['name_asc', '名称 ↑'], ['name_desc', '名称 ↓'],
+       ['size_desc', '大小 ↓'], ['size_asc', '大小 ↑'],
+       ['time_desc', '时间 ↓'], ['time_asc', '时间 ↑']]
+        .map(([v, label]) => `<option value="${v}"${mountCtx.sort === v ? ' selected' : ''}>${label}</option>`).join('') +
+    '</select>' +
+    '<button id="mountView" class="icon-btn" type="button" title="' +
+      (mountCtx.view === 'grid' ? '列表视图' : '网格视图') + '">' +
+      (mountCtx.view === 'grid' ? '☰' : '▦') + '</button>' +
+    '<button id="mountSelectAll" class="icon-btn" type="button" title="全选">☑</button>' +
+    '<button id="mountSelectNone" class="icon-btn" type="button" title="清空选择">✕</button>';
+
+  const defaultTopBar = '<div class="drive-head">' +
+      '<div class="drive-title">' +
+        '<span class="drive-glyph">' + (mount.readOnly ? '🔒' : '☁️') + '</span>' +
+        '<div class="drive-title-text">' +
+          '<div class="drive-name">' + esc(mount.name) + '</div>' +
+          '<div class="drive-sub">' + esc(driverLabel) + ' · ' + esc(mount.mountPath) + '</div>' +
+        '</div>' +
+        (mount.readOnly ? '<span class="drive-badge">只读</span>' : '') +
+      '</div>' +
+      '<div class="drive-actions">' +
+        (!mount.readOnly
+          ? '<label class="upload" title="上传文件">上传<input id="mountUpload" type="file" multiple hidden></label>'
+          : '') +
+        (!mount.readOnly
+          ? '<button id="mountMkdir" class="ghost" type="button">＋ 新建文件夹</button>'
+          : '') +
+        '<button id="mountLinks" class="ghost" type="button">分享链接</button>' +
+        '<button id="mountOffline" class="ghost" type="button">离线下载</button>' +
+        '<button id="mountTasks" class="ghost" type="button">任务</button>' +
+        '<button id="mountZip" class="ghost" type="button">打包下载</button>' +
+      '</div>' +
+    '</div>';
+  const topBar = opts.topBar !== undefined ? opts.topBar : defaultTopBar;
+  const pathBar = opts.topBar !== undefined
+    ? '<div class="drive-bar"><div class="drive-tools">' + filterTools + '</div></div>'
+    : '<div class="drive-bar">' +
+        '<button id="mountUp" class="icon-btn" type="button" title="上一级">↑</button>' +
+        '<div class="drive-crumbs">' +
+          crumb.join('<span class="crumb-sep">›</span>') +
+        '</div>' +
+        '<div class="drive-tools">' + filterTools +
+          '<button id="mountRefresh" class="icon-btn" type="button" title="刷新">⟳</button>' +
+        '</div>' +
+      '</div>';
+
+  let html = topBar + pathBar +
+    '<div class="drive-batch" id="mountBatch"' + (selectedCount ? '' : ' hidden') + '>' +
+      '<span id="mountBatchInfo">已选 ' + selectedCount + ' 项</span>' +
+      '<span class="drive-batch-spacer"></span>' +
+      '<button id="mountBatchCopy" class="ghost" type="button">复制</button>' +
+      '<button id="mountBatchMove" class="ghost" type="button">移动</button>' +
+      '<button id="mountBatchDelete" class="danger" type="button">删除</button>' +
+      '<button id="mountBatchClear" class="ghost" type="button">取消选择</button>' +
     '</div>';
 
-  const actionsHtml = (rel, e) => {
-    const kind = e.isDir ? '' : mountPreviewKind(e.name);
+  const actionsHtml = (rel, e, compact) => {
     let out = '';
-    if(!e.isDir) out += `<button data-mpreview="${esc(rel)}">预览</button> `;
-    if(!e.isDir)
-      out += `<a class="btn" href="${mountDownloadUrl(mountCtx.id, rel)}" download>下载</a> `;
-    out += `<button data-mshare="${esc(rel)}">分享</button> `;
-    if(!mount.readOnly)
-      out += `<button data-mcopy="${esc(rel)}">复制</button> ` +
-             `<button data-mmove="${esc(rel)}">移动</button> ` +
-             `<button data-mrename="${esc(rel)}">重命名</button> ` +
-             `<button data-mdel="${esc(rel)}" class="danger">删除</button>`;
+    if (!e.isDir && !compact)
+      out += `<button type="button" data-mpreview="${esc(rel)}" title="预览">预览</button>`;
+    if (!e.isDir)
+      out += `<a class="btn" href="${mountDownloadUrl(mountCtx.id, rel)}" download title="下载">下载</a>`;
+    out += `<button type="button" data-mshare="${esc(rel)}" title="分享">分享</button>`;
+    if (!mount.readOnly) {
+      if (compact) {
+        out += `<button type="button" data-mdel="${esc(rel)}" class="danger" title="删除">删除</button>`;
+      } else {
+        // 列表行只放常用操作，复制/移动/重命名收进「⋯」菜单，避免按钮挤满一行
+        out += `<span class="act-more-wrap">` +
+          `<button type="button" class="act-more" data-mmore="${esc(rel)}" title="更多操作">⋯</button>` +
+          `<span class="act-menu" data-mmenu="${esc(rel)}">` +
+            `<button type="button" data-mcopy="${esc(rel)}">复制</button>` +
+            `<button type="button" data-mmove="${esc(rel)}">移动</button>` +
+            `<button type="button" data-mrename="${esc(rel)}">重命名</button>` +
+          `</span></span>` +
+          `<button type="button" data-mdel="${esc(rel)}" class="danger" title="删除">删除</button>`;
+      }
+    }
     return out;
   };
 
-  if (data.error)
-    html += `<p class="error">${esc(data.error)}</p>`;
-  else if (!entries.length)
-    html += '<p class="muted">' + (q ? '没有匹配项' : '空目录') + '</p>';
-  else if (mountCtx.view === 'grid') {
+  if (data.error) {
+    html += '<div class="drive-empty error"><div class="drive-empty-icon">⚠️</div>' +
+      '<p class="error">' + esc(data.error) + '</p></div>';
+  } else if (!entries.length) {
+    html += '<div class="drive-empty"><div class="drive-empty-icon">' + (q ? '🔍' : '📂') + '</div>' +
+      '<p>' + (q ? '没有匹配的文件' : '这里还是空的') + '</p>' +
+      (q ? '' : '<span class="muted">' +
+        (mount.readOnly ? '只读挂载，暂无文件' : '点右上角「上传」添加文件') + '</span>') +
+      '</div>';
+  } else if (mountCtx.view === 'grid') {
     html += '<div class="mount-grid">' + entries.map(e => {
       const rel = joinRel(mountCtx.path, e.name);
       const kind = e.isDir ? '' : mountPreviewKind(e.name);
@@ -5852,33 +5889,40 @@ async function renderMountBrowser(panel, opts = {}) {
       return `<div class="mount-card" data-mrow="${esc(rel)}">` +
         `<label class="mc-check"><input type="checkbox" data-msel="${esc(rel)}"` +
           `${selected[rel] ? ' checked' : ''}></label>` +
-        `<div class="mc-open" data-mopen="${esc(rel)}" data-misdir="${e.isDir ? '1' : '0'}">` +
+        `<div class="mc-open" data-mopen="${esc(rel)}" data-misdir="${e.isDir ? '1' : '0'}"` +
+          ` title="${esc(e.name)}">` +
           `<div class="mc-icon">${icon}</div>` +
           `<div class="mc-name">${esc(e.name)}</div>` +
-          `<div class="mc-meta">${e.isDir ? '目录' : humanSize(e.size)}` +
+          `<div class="mc-meta">${e.isDir ? '文件夹' : humanSize(e.size)}` +
             `${e.mtime ? ' · ' + fmtTime(e.mtime) : ''}</div>` +
         `</div>` +
-        `<div class="mc-acts">${actionsHtml(rel, e)}</div>` +
+        `<div class="mc-acts">${actionsHtml(rel, e, true)}</div>` +
       `</div>`;
     }).join('') + '</div>';
   } else {
-    html += '<div class="files-scroll"><table class="files mount-files">' +
-      '<thead><tr><th class="sel"><input type="checkbox" id="mountSelAll"></th>' +
-      '<th>名称</th><th>大小</th><th>修改时间</th><th>操作</th></tr></thead><tbody>';
+    html += '<div class="drive-list"><table class="files mount-files">' +
+      '<thead><tr><th class="sel"><input type="checkbox" id="mountSelAll" title="全选"></th>' +
+      '<th class="col-name">名称</th><th class="col-size">大小</th>' +
+      '<th class="col-time">修改时间</th><th class="col-acts"></th></tr></thead><tbody>';
     for (const e of entries) {
       const rel = joinRel(mountCtx.path, e.name);
-      const icon = e.isDir ? '📁' : '📄';
-      const kind = e.isDir ? '' : mountPreviewKind(e.name);
+      const isDir = !!e.isDir;
+      const kind = isDir ? '' : mountPreviewKind(e.name);
+      const icon = isDir ? '📁'
+        : kind === 'image' ? '🖼️' : kind === 'video' ? '🎬'
+        : kind === 'audio' ? '🎵' : '📄';
+      const open = isDir
+        ? `<a href="#" data-mdir="${esc(rel)}" title="${esc(e.name)}">`
+        : (kind ? `<a href="#" data-mpreview="${esc(rel)}" title="${esc(e.name)}">`
+                : `<a href="${mountDownloadUrl(mountCtx.id, rel)}" title="${esc(e.name)}">`);
       html += `<tr data-mrow="${esc(rel)}">` +
         `<td class="sel" data-label="选择"><input type="checkbox" data-msel="${esc(rel)}"` +
           `${selected[rel] ? ' checked' : ''}></td>` +
-        `<td data-label="名称">${e.isDir
-          ? `<a href="#" data-mdir="${esc(rel)}">${icon} ${esc(e.name)}</a>`
-          : (kind
-              ? `<a href="#" data-mpreview="${esc(rel)}">${icon} ${esc(e.name)}</a>`
-              : `<a href="${mountDownloadUrl(mountCtx.id, rel)}">${icon} ${esc(e.name)}</a>`)}</td>` +
-        `<td data-label="大小">${e.isDir ? '—' : humanSize(e.size)}</td>` +
-        `<td data-label="修改">${e.mtime ? fmtTime(e.mtime) : '—'}</td>` +
+        `<td class="name" data-label="名称">${open}` +
+          `<span class="file-ico${isDir ? ' dir' : ''}">${icon}</span>` +
+          `<span class="file-name">${esc(e.name)}</span></a></td>` +
+        `<td class="size" data-label="大小">${isDir ? '—' : humanSize(e.size)}</td>` +
+        `<td class="time" data-label="修改时间">${e.mtime ? fmtTime(e.mtime) : '—'}</td>` +
         `<td class="acts" data-label="操作">${actionsHtml(rel, e)}</td></tr>`;
     }
     html += '</tbody></table></div>';
@@ -5898,12 +5942,15 @@ function mountDownloadUrl(id, rel) {
 }
 
 function bindMounts(panel, mount, rerender) {
-  const sel = panel.querySelector('#mountSel');
-  if (sel) sel.onchange = () => {
-    mountCtx.id = Number(sel.value) || 0;
-    mountCtx.path = '';
-    rerender();
-  };
+  panel.querySelectorAll('[data-mmore]').forEach(b => b.onclick = (ev) => {
+    ev.stopPropagation();
+    const wrap = b.closest('.act-more-wrap');
+    const menu = wrap && wrap.querySelector('.act-menu');
+    if (!menu) return;
+    const wasOpen = menu.classList.contains('open');
+    panel.querySelectorAll('.act-menu.open').forEach(m => m.classList.remove('open'));
+    if (!wasOpen) menu.classList.add('open');
+  });
   panel.querySelectorAll('[data-mcrumb]').forEach(a => a.onclick = (e) => {
     e.preventDefault();
     mountCtx.path = a.dataset.mcrumb || '';
@@ -6404,8 +6451,6 @@ async function renderMountsPage(panel, opts = {}) {
     markActive();
     await renderMountBrowser(main, {
       mounts: external,
-      hideAdd: true,
-      hideMountSelect: true,
       rerender: showBrowse,
     });
   };
@@ -10337,6 +10382,10 @@ async function renderSecurity(tab) {
   }
 }
 $('refreshBtn').addEventListener('click', () => loadTab(state.tab));
+// 网盘文件行的「⋯」菜单：点击其它位置关闭
+document.addEventListener('click', () => {
+  document.querySelectorAll('.act-menu.open').forEach(m => m.classList.remove('open'));
+});
 document.querySelectorAll('.tab').forEach(b => b.addEventListener('click', () => goTab(b.dataset.tab)));
 
 // 外部修改 hash（书签/手输地址/前进后退）时应用视图状态
