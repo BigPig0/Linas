@@ -12,6 +12,7 @@
   --warn: #b8860b;
   --ai: #7c3aed;
   --shadow: rgba(0,0,0,.16);
+  --page-max: 1920px;      /* 主内容最大宽度（含左侧列表的宽页面） */
 }
 
 /* 深色主题：index.html 的内联脚本在首屏前设置 data-theme，避免闪白 */
@@ -56,13 +57,15 @@ header {
 header h1 { font-size: 18px; margin: 0; color: var(--accent); }
 header #status { color: var(--muted); flex: 1; }
 
+#mainView { padding: 0 20px; }
+
 .card {
   background: var(--card);
   border: 1px solid var(--line);
   border-radius: 10px;
   padding: 18px;
   margin: 18px auto;
-  max-width: 960px;
+  max-width: var(--page-max);
 }
 
 #loginView { max-width: 360px; }
@@ -92,7 +95,7 @@ button:hover { filter: brightness(1.05); }
 
 #loginForm { display: grid; gap: 10px; }
 
-nav { display: flex; gap: 8px; max-width: 960px; margin: 18px auto 0; }
+nav { display: flex; gap: 8px; max-width: var(--page-max); margin: 18px auto 0; }
 
 .tab { background: transparent; color: var(--text); border: 1px solid var(--line); }
 .tab.active { background: var(--accent-action); color: #fff; border-color: var(--accent-action); }
@@ -357,6 +360,7 @@ html[data-theme="dark"] input:-webkit-autofill:focus {
 
 /* ---------- 移动端（≤720px）：导航横滑、表格横滚、弹窗收窄 ---------- */
 @media (max-width: 720px) {
+  #mainView { padding: 0; }
   header { flex-wrap: wrap; gap: 8px; padding: 10px 12px; }
   header h1 { font-size: 16px; }
   header #status { flex: 1 1 100%; order: 3; font-size: 13px; }
@@ -1417,7 +1421,7 @@ table.mount-files a.btn:hover { border-color: var(--accent); }
 .pick-group input { flex: 1; min-width: 0; }
 
 /* 聚合页：左侧分组导航（每组可添加）+ 右侧浏览/配置，替代原弹窗 */
-.mounts-layout { display: grid; grid-template-columns: 208px minmax(0, 1fr);
+.mounts-layout { display: grid; grid-template-columns: minmax(200px, 240px) minmax(0, 1fr);
   gap: 16px; align-items: start; }
 .mounts-side { position: sticky; top: 8px; align-self: start; display: flex;
   flex-direction: column; gap: 8px; padding: 8px; border: 1px solid var(--line);
