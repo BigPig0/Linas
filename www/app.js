@@ -6335,8 +6335,8 @@ async function renderMountsSection(box) {
     '<h3>我的外站（聚合）</h3>' +
     '<p class="muted">OpenList 式汇集：把 WebDAV、FTP/SFTP/SMB、阿里云盘、' +
     'OneDrive、Google Drive、百度网盘、115、夸克、123 等挂进来，' +
-    '像本地文件一样浏览/下载/上传。自己添加的外站只有本人（与管理员）可见；' +
-    '本地路径不支持在这里添加，管理员登记的本地文件夹出现在「文件」页。</p>' +
+    '像本地文件一样浏览/下载/上传。外站属于添加者自己的数据：只有本人与管理员可见，' +
+    '不在这里分配授权（管理员登记的本地文件夹在「文件」页，那里才按用户授权）。</p>' +
     '<div id="mmList" class="link-list"></div>' +
     '<div class="add-dir">' +
       '<button id="mmAddBtn" type="button">＋ 新增外站</button> ' +
@@ -6438,7 +6438,6 @@ async function renderMountsSection(box) {
         const canManage = isAdmin() || m.config !== undefined;   // 所有者/管理员才返回 config
         const acts = canManage
           ? `<button data-mtest="${m.id}">测试</button> ` +
-            (isAdmin() ? `<button data-macl="${m.id}">授权</button> ` : '') +
             `<button data-medit="${m.id}">编辑</button> ` +
             `<button data-mdelmount="${m.id}">删除</button>`
           : '<span class="muted">共享外站（仅可浏览）</span>';
@@ -6459,10 +6458,6 @@ async function renderMountsSection(box) {
       } catch (e) { notify('测试失败：' + e); }
       b.disabled = false;
       b.textContent = '测试';
-    });
-    listEl.querySelectorAll('[data-macl]').forEach(b => b.onclick = () => {
-      const m = mounts.find(x => String(x.id) === b.dataset.macl);
-      if (m) openMountAcl(m);
     });
     listEl.querySelectorAll('[data-medit]').forEach(b => b.onclick = () => {
       const m = mounts.find(x => String(x.id) === b.dataset.medit);

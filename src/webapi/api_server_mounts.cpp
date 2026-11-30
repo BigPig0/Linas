@@ -685,6 +685,15 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             return;
         }
         const int id = std::atoi(QueryValue(query, "mount").c_str());
+        MountInfo target;
+        if(!manager->GetMount(id, target)) {
+            SendError(response, 404, "挂载不存在");
+            return;
+        }
+        if(target.driver != "local") {
+            SendError(response, 400, "外站（聚合）是添加者自己的数据，不支持分配授权");
+            return;
+        }
         std::vector<MountAcl> acls;
         manager->ListAcls(id, acls);
         cJSON* root = cJSON_CreateArray();
@@ -705,6 +714,15 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             return;
         }
         const int id = static_cast<int>(JsonUint(msg.content, "mount"));
+        MountInfo target;
+        if(!manager->GetMount(id, target)) {
+            SendError(response, 404, "挂载不存在");
+            return;
+        }
+        if(target.driver != "local") {
+            SendError(response, 400, "外站（聚合）是添加者自己的数据，不支持分配授权");
+            return;
+        }
         std::vector<MountAcl> acls;
         cJSON* root = cJSON_Parse(msg.content.c_str());
         cJSON* arr = root ? cJSON_GetObjectItemCaseSensitive(root, "acls") : nullptr;
