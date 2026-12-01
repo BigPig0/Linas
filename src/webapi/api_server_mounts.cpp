@@ -39,6 +39,15 @@ cJSON* MountToJson(const MountInfo& m, bool admin) {
     return node;
 }
 
+std::shared_ptr<CCloudHttp> MakeCloudHttp(CApplication& app, uint32_t timeoutMs) {
+    auto client = app.Net()->CreateHttpClient();
+    if(client != nullptr)
+        client->SetTimeout(timeoutMs);
+    auto cloud = std::make_shared<CCloudHttp>(client);
+    cloud->SetKeepAlive(false);        // 避免复用半关闭连接导致二维码状态查询卡住
+    return cloud;
+}
+
 cJSON* EntryToJson(const MountEntry& e) {
     cJSON* item = cJSON_CreateObject();
     cJSON_AddStringToObject(item, "name", e.name.c_str());
@@ -583,7 +592,7 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         if(text != nullptr)
             cJSON_free(text);
 
-        auto http = std::make_shared<CCloudHttp>(m_app->Net()->CreateHttpClient());
+        auto http = MakeCloudHttp(*m_app, 30000);
         response.async = true;                 // 回调返回后继续发送
         auto* res = &response;
         http->Request("POST", "https://openapi.alipan.com/oauth/access_token", body,

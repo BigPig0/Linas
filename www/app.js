@@ -6622,6 +6622,72 @@ function wireMountBaiduAuth(driver, configBox) {
   };
 }
 
+/** 阿里云盘专用表单：扫码授权 / 自己的应用两种方式，常用字段之外收进高级选项 */
+function aliyunMountFields(values) {
+  const v = values || {};
+  const own = !!(v.clientId && v.clientSecret);
+  const renew = v.renewApi || 'https://api.oplist.org/alicloud/renewapi';
+  const input = (key, opts) => {
+    const o = opts || {};
+    return `<input class="mf" data-key="${esc(key)}"` +
+      (o.id ? ` id="${esc(o.id)}"` : '') +
+      (o.type ? ` type="${esc(o.type)}"` : '') +
+      (o.ph ? ` placeholder="${esc(o.ph)}"` : '') +
+      (o.def !== undefined ? ` value="${esc(o.def)}"` : '') +
+      (o.type === 'password' ? ' autocomplete="new-password"' : ' autocomplete="off"') +
+      ` spellcheck="false">`;
+  };
+  return '' +
+    '<div class="aliyun-mode">' +
+      '<label class="aliyun-mode-card"><input type="radio" name="aliyunMode" value="openlist"' +
+        (own ? '' : ' checked') + '><span><b>OpenList 授权</b>' +
+        '<small>无需开发者应用：扫码获取刷新令牌（推荐）</small></span></label>' +
+      '<label class="aliyun-mode-card"><input type="radio" name="aliyunMode" value="own"' +
+        (own ? ' checked' : '') + '><span><b>自己的应用 ID</b>' +
+        '<small>企业或已有应用：client_id + client_secret</small></span></label>' +
+    '</div>' +
+    '<div data-aliyun-panel="openlist"' + (own ? ' hidden' : '') + '>' +
+      '<p class="muted">个人用户：打开 ' +
+        '<a href="https://api.oplist.org/" target="_blank" rel="noopener">OpenList 授权页</a>' +
+        '，选「阿里云盘 应用登录」，勾选「使用 OpenList 提供的参数」，扫码后复制 ' +
+        '<code>Refresh Token</code> 粘贴到下面的「刷新令牌」。令牌之后由 OpenList 公共服务续期。' +
+        '有企业/已有应用请切到「自己的应用 ID」。</p>' +
+    '</div>' +
+    '<div data-aliyun-panel="own"' + (own ? '' : ' hidden') + '>' +
+      '<table><tbody>' +
+        '<tr><td>应用 client_id</td><td>' + input('clientId', { def: v.clientId || '' }) + '</td></tr>' +
+        '<tr><td>应用 client_secret</td><td>' +
+          input('clientSecret', { def: v.clientSecret || '', type: 'password' }) + '</td></tr>' +
+        '<tr><td>OAuth 回调地址</td><td>' +
+          input('redirectUri', { def: v.redirectUri || '', ph: 'https://你的域名/oauth/callback' }) +
+        '</td></tr>' +
+      '</tbody></table>' +
+      '<div class="aliyun-auth-row">' +
+        '<a id="aliyunAuthLink" href="#" class="muted">① 打开阿里云盘授权页</a>' +
+        '<input id="aliyunCode" placeholder="粘贴回调地址里的 code" autocomplete="off">' +
+        '<button id="aliyunTokenBtn" type="button">② 换取刷新令牌</button>' +
+        '<span id="aliyunTokenState" class="muted"></span>' +
+      '</div>' +
+    '</div>' +
+    '<table><tbody>' +
+      '<tr><td>刷新令牌</td><td>' +
+        input('refreshToken', { id: 'aliyunRefreshToken', def: v.refreshToken || '',
+                                ph: '扫码/授权后自动填入，也可手动粘贴' }) + '</td></tr>' +
+    '</tbody></table>' +
+    '<details class="mount-advanced"><summary>高级选项（一般不用改）</summary>' +
+      '<table><tbody>' +
+        '<tr><td>访问令牌（可选）</td><td>' +
+          input('accessToken', { def: v.accessToken || '', type: 'password' }) + '</td></tr>' +
+        '<tr><td>资源库 drive_id（可选）</td><td>' +
+          input('driveId', { def: v.driveId || '', ph: '留空自动获取' }) + '</td></tr>' +
+        '<tr><td>根目录 file_id</td><td>' +
+          input('rootFileId', { def: v.rootFileId || 'root' }) + '</td></tr>' +
+        '<tr><td>令牌刷新服务</td><td>' + input('renewApi', { def: renew }) + '</td></tr>' +
+      '</tbody></table>' +
+      '<p class="muted">OpenList 授权保持默认刷新服务；使用自己的应用时会自动改为官方直连。</p>' +
+    '</details>';
+}
+
 /** 阿里云盘「授权码换刷新令牌」的表单接线 */
 function wireMountAliyunAuth(driver, configBox) {
   if (driver !== 'aliyun') return;
@@ -6672,6 +6738,39 @@ function wireMountAliyunAuth(driver, configBox) {
   };
 }
 
+/** 阿里云盘：两种添加方式的切换与保存前校验 */
+function wireAliyunMode(configBox) {
+  const radios = Array.from(configBox.querySelectorAll('input[name="aliyunMode"]'));
+  const panelOpen = configBox.querySelector('[data-aliyun-panel="openlist"]');
+  const panelOwn = configBox.querySelector('[data-aliyun-panel="own"]');
+  const setMode = (mode) => {
+    radios.forEach(r => { r.checked = r.value === mode; });
+    if (panelOpen) panelOpen.hidden = mode !== 'openlist';
+    if (panelOwn) panelOwn.hidden = mode !== 'own';
+  };
+  radios.forEach(r => r.onchange = () => { if (r.checked) setMode(r.value); });
+
+  configBox.__aliyunPrepare = (config) => {
+    const mode = (radios.find(r => r.checked) || {}).value || 'openlist';
+    const val = (k) => String(config[k] == null ? '' : config[k]).trim();
+    if (mode === 'openlist') {
+      if (!val('refreshToken'))
+        return '请先粘贴从 OpenList 获取的刷新令牌';
+      config.clientId = '';
+      config.clientSecret = '';
+      config.redirectUri = '';
+      config.renewApi = val('renewApi') || 'https://api.oplist.org/alicloud/renewapi';
+    } else {
+      if (!val('clientId') || !val('clientSecret'))
+        return '请填写自己应用的 client_id 与 client_secret';
+      if (!val('refreshToken') && !val('accessToken'))
+        return '请先完成授权获取刷新令牌（或填写访问令牌）';
+      config.renewApi = '';
+    }
+    return '';
+  };
+}
+
 /** 外站配置表单（内嵌在右侧，驱动由左侧分组决定，不再出现下拉框） */
 function renderMountForm(box, driver, editing, hooks) {
   const spec = MOUNT_DRIVERS[driver] || MOUNT_DRIVERS.webdav;
@@ -6684,9 +6783,13 @@ function renderMountForm(box, driver, editing, hooks) {
       '<tr><td>挂载路径</td><td><input id="mmPath" name="mount-path" placeholder="/nas"' +
         ' autocomplete="off"></td></tr>' +
     '</tbody></table>' +
-    '<table><tbody id="mmConfig">' +
-      mountConfigFields(driver, editing ? mountConfigOf(editing) : {}) +
-    '</tbody></table>' +
+    '<div id="mmConfig">' +
+      (driver === 'aliyun'
+        ? aliyunMountFields(editing ? mountConfigOf(editing) : {})
+        : '<table><tbody>' +
+            mountConfigFields(driver, editing ? mountConfigOf(editing) : {}) +
+          '</tbody></table>') +
+    '</div>' +
     '<label class="share-check"><input id="mmReadonly" type="checkbox"> 只读挂载</label> ' +
     '<label class="share-check"><input id="mmEnabled" type="checkbox" checked> 启用</label>' +
     '<p id="mmError" class="error"></p>' +
@@ -6705,6 +6808,8 @@ function renderMountForm(box, driver, editing, hooks) {
   const configBox = box.querySelector('#mmConfig');
   wireMountBaiduAuth(driver, configBox);
   wireMountAliyunAuth(driver, configBox);
+  if (driver === 'aliyun')
+    wireAliyunMode(configBox);
 
   box.querySelector('#mmCancel').onclick = () => hooks.onCancel();
 
@@ -6734,6 +6839,13 @@ function renderMountForm(box, driver, editing, hooks) {
     configBox.querySelectorAll('.mf').forEach(el => {
       config[el.dataset.key] = el.dataset.type === 'checkbox' ? el.checked : el.value;
     });
+    if (typeof configBox.__aliyunPrepare === 'function') {
+      const problem = configBox.__aliyunPrepare(config);
+      if (problem) {
+        if (errEl) errEl.textContent = problem;
+        return;
+      }
+    }
     const payload = {
       id: editing ? editing.id : 0,
       name: name,
