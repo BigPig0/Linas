@@ -6631,7 +6631,6 @@ function wireMountBaiduAuth(driver, configBox) {
 function aliyunMountFields(values) {
   const v = values || {};
   const own = !!(v.clientId && v.clientSecret);
-  const renew = v.renewApi || 'https://api.oplist.org/alicloud/renewapi';
   const input = (key, opts) => {
     const o = opts || {};
     return `<input class="mf" data-key="${esc(key)}"` +
@@ -6679,18 +6678,7 @@ function aliyunMountFields(values) {
         input('refreshToken', { id: 'aliyunRefreshToken', def: v.refreshToken || '',
                                 ph: '扫码/授权后自动填入，也可手动粘贴' }) + '</td></tr>' +
     '</tbody></table>' +
-    '<details class="mount-advanced"><summary>高级选项（一般不用改）</summary>' +
-      '<table><tbody>' +
-        '<tr><td>访问令牌（可选）</td><td>' +
-          input('accessToken', { def: v.accessToken || '', type: 'password' }) + '</td></tr>' +
-        '<tr><td>资源库 drive_id（可选）</td><td>' +
-          input('driveId', { def: v.driveId || '', ph: '留空自动获取' }) + '</td></tr>' +
-        '<tr><td>根目录 file_id</td><td>' +
-          input('rootFileId', { def: v.rootFileId || 'root' }) + '</td></tr>' +
-        '<tr><td>令牌刷新服务</td><td>' + input('renewApi', { def: renew }) + '</td></tr>' +
-      '</tbody></table>' +
-      '<p class="muted">OpenList 授权保持默认刷新服务；使用自己的应用时会自动改为官方直连。</p>' +
-    '</details>';
+    '';
 }
 
 /** 阿里云盘「授权码换刷新令牌」的表单接线 */
@@ -6780,7 +6768,6 @@ function wireAliyunMode(configBox) {
 function quarkMountFields(values) {
   const v = values || {};
   const own = !!(v.appId && v.signKey);
-  const renew = v.renewApi || 'https://api.oplist.org/quarkyun/renewapi';
   const input = (key, opts) => {
     const o = opts || {};
     return `<input class="mf" data-key="${esc(key)}"` +
@@ -6804,11 +6791,16 @@ function quarkMountFields(values) {
       '<p class="muted">打开 ' +
         '<a href="https://api.oplist.org/" target="_blank" rel="noopener">OpenList 授权页</a>' +
         '，选「夸克网盘 - 验证登录」，登录后复制 <code>Refresh Token</code> 粘贴到下面的「刷新令牌」。' +
-        '夸克请求必须带 AppID/SignKey 签名：如果 OpenList 页面没有一并给出，' +
-        '请在下面手动填写（在线刷新也可能自动带回）。</p>' +
+        '夸克请求必须带 AppID/SignKey 签名：在线刷新会自动带回；' +
+        '如果没有带回，请切换到「自己的应用 ID」填写。</p>' +
     '</div>' +
     '<div data-quark-panel="own"' + (own ? '' : ' hidden') + '>' +
       '<table><tbody>' +
+        '<tr><td>AppID</td><td>' +
+          input('appId', { def: v.appId || '', ph: 'x-pan-client-id' }) + '</td></tr>' +
+        '<tr><td>SignKey</td><td>' +
+          input('signKey', { def: v.signKey || '', type: 'password',
+                             ph: '请求签名密钥，同时作为 OAuth client_secret' }) + '</td></tr>' +
         '<tr><td>OAuth 回调地址</td><td>' +
           input('redirectUri', { def: v.redirectUri || '',
                                  ph: 'https://你的域名/oauth/callback' }) + '</td></tr>' +
@@ -6821,25 +6813,11 @@ function quarkMountFields(values) {
       '</div>' +
     '</div>' +
     '<table><tbody>' +
-      '<tr><td>AppID</td><td>' +
-        input('appId', { def: v.appId || '', ph: 'x-pan-client-id（从 OpenList/夸克控制台获取）' }) + '</td></tr>' +
-      '<tr><td>SignKey</td><td>' +
-        input('signKey', { def: v.signKey || '', type: 'password',
-                           ph: '请求签名密钥，同时作为 OAuth client_secret' }) + '</td></tr>' +
       '<tr><td>刷新令牌</td><td>' +
         input('refreshToken', { id: 'quarkRefreshToken', def: v.refreshToken || '',
                                 ph: '授权后自动填入，也可手动粘贴' }) + '</td></tr>' +
     '</tbody></table>' +
-    '<details class="mount-advanced"><summary>高级选项（一般不用改）</summary>' +
-      '<table><tbody>' +
-        '<tr><td>访问令牌（可选）</td><td>' +
-          input('accessToken', { def: v.accessToken || '', type: 'password' }) + '</td></tr>' +
-        '<tr><td>根目录 fid</td><td>' +
-          input('rootParentId', { def: v.rootParentId || '0' }) + '</td></tr>' +
-        '<tr><td>令牌刷新服务</td><td>' + input('renewApi', { def: renew }) + '</td></tr>' +
-      '</tbody></table>' +
-      '<p class="muted">OpenList 模式保持默认刷新服务；自己的应用会改为本地刷新。</p>' +
-    '</details>';
+    '';
 }
 
 /** 夸克 Open：授权页 + 授权码换刷新令牌 */

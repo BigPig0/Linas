@@ -1598,6 +1598,3 @@ table.mount-files td.acts .act-menu button:hover { background: var(--bg-soft);
 .mount-auth-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   margin-top: 8px; }
 .mount-auth-row input { min-width: 220px; }
-.mount-advanced { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
-.mount-advanced summary { cursor: pointer; color: var(--muted); font-size: 13px; }
-.mount-advanced table { margin-top: 8px; }
