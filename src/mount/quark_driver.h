@@ -5,7 +5,6 @@
 #include <map>
 #include <memory>
 #include <string>
-#include <utility>
 #include <vector>
 
 namespace uvNetPlus { class CNet; }
@@ -14,14 +13,18 @@ namespace linas { class CCloudHttp; }
 namespace linas {
 
 /**
- * 夸克网盘驱动（按公开的 web/PC 接口实现）：
- *   Cookie 认证（__pus / __puus 等）→ 列表/下载（Range）/建目录/改名/移动/删除。
- * 上传需要 OSS 上传授权流程，首期不支持（Write 返回明确错误）。
+ * 夸克网盘 Open 驱动（open-api-drive.quark.cn）：
+ *   OAuth access_token + AppID/SignKey 请求签名（不再使用浏览器 Cookie）。
  *
  * 配置：
- *   cookie        必填，浏览器登录后的完整 Cookie
+ *   appId         应用 AppID（x-pan-client-id）
+ *   signKey       签名密钥（x-pan-token = SHA256(method&path&tm&signKey)）
+ *   refreshToken  刷新令牌（必填，除非只给短期 accessToken）
+ *   accessToken   可选，短期令牌
+ *   renewApi      可选，OpenList 在线刷新
+ *                 （https://api.oplist.org/quarkyun/renewapi）
  *   rootParentId  根目录 fid（默认 "0"）
- *   apiBase       默认 https://drive-pc.quark.cn/1/clouddrive
+ *   apiBase       默认 https://open-api-drive.quark.cn
  */
 class CQuarkDriver : public IMountDriver,
                      public std::enable_shared_from_this<CQuarkDriver> {
@@ -30,6 +33,13 @@ public:
                                                 uvNetPlus::CNet* net,
                                                 std::string& error);
 
+    /** 刷新令牌轮换 / 在线刷新带回 AppID、SignKey 时回调，便于上层写回配置 */
+    void SetTokenUpdateCallback(std::function<void(const std::string& refreshToken,
+                                                   const std::string& appId,
+                                                   const std::string& signKey)> cb) {
+        m_onToken = std::move(cb);
+    }
+
     void List(const std::string& path, ListCb cb) override;
     void Stat(const std::string& path, StatCb cb) override;
     void ReadRange(const std::string& path, uint64_t offset, uint64_t length,
@@ -37,7 +47,7 @@ public:
     void Write(const std::string& path, const std::string& data, OpCb cb) override;
     void WriteFile(const std::string& path, const std::string& filePath,
                    uint64_t size, OpCb cb) override;
-    bool SupportsFileWrite() const override { return true; }
+    bool SupportsFileWrite() const override { return false; }
     void Mkdir(const std::string& path, OpCb cb) override;
     void Remove(const std::string& path, OpCb cb) override;
     void Rename(const std::string& from, const std::string& to, OpCb cb) override;
@@ -52,6 +62,7 @@ private:
         uint64_t    size = 0;
         int64_t     mtime = 0;
     };
+
     using Cb = std::function<void(bool ok, int status, const std::string& body,
                                   const std::string& error)>;
     using ItemCb = std::function<void(bool ok, const Item& item,
@@ -59,46 +70,30 @@ private:
 
     void Api(const std::string& method, const std::string& path,
              const std::map<std::string, std::string>& query,
-             const std::string& body, Cb cb);
-    void Resolve(const std::string& path, ItemCb cb);
+             const std::string& body, Cb cb, bool allowRetry = true);
+    void RefreshToken(std::function<void(bool, const std::string&)> done);
+    void RefreshOnline(std::function<void(bool, const std::string&)> done);
+    void RefreshOwn(std::function<void(bool, const std::string&)> done);
     void ListChildren(const std::string& parentId,
                       std::function<void(bool, const std::vector<Item>&,
                                          const std::string&)> cb);
-    void ClearCache() { m_cache.clear(); }
-    static Item ParseItem(const std::string& json);
-    static std::string JsonEscape(const std::string& text);
-
-    /** 夸克 OSS 分片上传状态 */
-    struct UpState {
-        std::string data;
-        std::string filePath;      // 非空 = 从临时文件分片读取
-        uint64_t    fileSize = 0;
-        std::string contentType;
-        std::string taskId;
-        std::string uploadId;
-        std::string objKey;
-        std::string uploadUrl;
-        std::string bucket;
-        std::string authInfo;
-        std::string callbackUrl;
-        std::string callbackBody;
-        size_t      partSize = 5 * 1024 * 1024;
-        size_t      offset = 0;
-        int         partNumber = 1;
-        std::vector<std::pair<int, std::string>> parts;  // partNumber -> etag
-    };
-    /** 上传主流程（内存数据或临时文件） */
-    void Upload(const std::string& norm, uint64_t size, const std::string& filePath,
-                const std::string& data, OpCb cb);
-    void UploadStep(std::shared_ptr<UpState> st, OpCb cb);
-    void CommitUpload(std::shared_ptr<UpState> st, OpCb cb);
-    void FinishUpload(std::shared_ptr<UpState> st, OpCb cb);
+    void Resolve(const std::string& path, ItemCb cb);
+    std::string SignToken(const std::string& method, const std::string& path,
+                          const std::string& tm) const;
 
     std::shared_ptr<CCloudHttp> m_http;
     std::string m_apiBase;
-    std::string m_cookie;
+    std::string m_appId;
+    std::string m_signKey;
+    std::string m_accessToken;
+    std::string m_refreshToken;
+    std::string m_renewApi;
     std::string m_rootId = "0";
-    std::map<std::string, Item> m_cache;   // path -> item
+    std::map<std::string, Item> m_cache;
+    bool m_refreshing = false;
+    std::vector<std::function<void(bool, const std::string&)>> m_refreshWaiters;
+    std::function<void(const std::string&, const std::string&,
+                       const std::string&)> m_onToken;
 };
 
 } // namespace linas

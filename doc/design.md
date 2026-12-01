@@ -861,10 +861,10 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
       签名）；列表/下载(Range)/建目录/改名/移动/删除；上传走
       `upload_request` → 返回的 S3 凭证做 SigV4 单次 PUT（≤4GB，流式）→
       `upload_complete`，`Reuse=true` 时直接完成。
-    - `quark`：夸克网盘（Cookie 认证）；列表/下载(Range)/建目录/改名/移动/
-      删除；上传走 `upload/pre` → `upload/auth`（OSS v1 签名）→ OSS 分片
-      PUT → multipart commit（带 callback）→ `upload/finish`，`finish=true`
-      时直接秒传完成。
+    - `quark`：夸克 **Open API**（`open-api-drive.quark.cn`；`access_token` +
+      AppID/SignKey 每请求 SHA256 签名，非浏览器 Cookie）；列表/下载(Range)/
+      建目录/改名/移动/删除；刷新支持 OpenList 在线刷新或自有应用本地刷新；
+      暂不支持上传。
     - `115`：115 网盘**官方开放平台**接口（Bearer access_token/refresh_token，
       非 Cookie 网页版）；列表/下载(Range)/建目录/改名/移动/删除；上传走
       SHA1 秒传(fileid/preid) → `/open/upload/init`（含 sign_check 二次校验）

@@ -644,6 +644,74 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         return;
     }
 
+    // 夸克 Open：用授权码换 refresh_token（自有应用）
+    if(path == "/api/mounts/quark/token" && msg.method == METHOD::POST) {
+        if(!admin && !writable) {
+            SendError(response, 403, "forbidden");
+            return;
+        }
+        const std::string appId = JsonString(msg.content, "appId");
+        const std::string signKey = JsonString(msg.content, "signKey");
+        const std::string code = JsonString(msg.content, "code");
+        const std::string redirect = JsonString(msg.content, "redirectUri");
+        if(appId.empty() || signKey.empty() || code.empty()) {
+            SendError(response, 400, "缺少 appId / signKey / code");
+            return;
+        }
+        std::string url = "https://open-api-drive.quark.cn/open/v1/oauth/token"
+            "?grant_type=authorization_code&code=" + UrlEncode(code)
+            + "&client_id=" + UrlEncode(appId)
+            + "&client_secret=" + UrlEncode(signKey)
+            + "&scope=" + UrlEncode("clouddrive.base clouddrive.netdisk")
+            + "&req_id=" + CryptoRandomHex(16);
+        if(!redirect.empty())
+            url += "&redirect_uri=" + UrlEncode(redirect);
+        auto http = MakeCloudHttp(*m_app, 30000);
+        response.async = true;
+        auto* res = &response;
+        http->Request("GET", url, "", {},
+            [http, res](bool ok, int status, const std::string& body,
+                        const std::string& error) {
+                if(!ok && body.empty()) {
+                    SendError(*res, 502, ("夸克授权服务不可达：" + error).c_str());
+                    return;
+                }
+                cJSON* j = cJSON_Parse(body.c_str());
+                if(j == nullptr) {
+                    SendError(*res, 502, "夸克返回内容无法解析");
+                    return;
+                }
+                const cJSON* data = cJSON_GetObjectItemCaseSensitive(j, "data");
+                auto field = [](const cJSON* obj, const char* key) {
+                    const cJSON* item = obj ? cJSON_GetObjectItemCaseSensitive(obj, key)
+                                            : nullptr;
+                    return (cJSON_IsString(item) && item->valuestring != nullptr)
+                               ? std::string(item->valuestring) : std::string();
+                };
+                const std::string access = field(data, "access_token");
+                const std::string refresh = field(data, "refresh_token");
+                std::string message = field(data, "error_info");
+                if(message.empty())
+                    message = field(j, "error_info");
+                if(message.empty())
+                    message = field(j, "message");
+                cJSON_Delete(j);
+                if(refresh.empty()) {
+                    const std::string text = "换取失败："
+                        + (message.empty() ? "未返回 refresh_token" : message);
+                    SendError(*res, 400, text.c_str());
+                    return;
+                }
+                cJSON* out = cJSON_CreateObject();
+                cJSON_AddStringToObject(out, "refreshToken", refresh.c_str());
+                if(!access.empty())
+                    cJSON_AddStringToObject(out, "accessToken", access.c_str());
+                SendJson(*res, out);
+                cJSON_Delete(out);
+            });
+        return;
+    }
+
     /*==================== 管理（仅管理员） ====================*/
     if(path == "/api/mounts" && msg.method == METHOD::GET) {
         cJSON* root = cJSON_CreateArray();

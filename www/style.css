@@ -1584,20 +1584,20 @@ table.mount-files td.acts .act-menu button:hover { background: var(--bg-soft);
 }
 
 /* 阿里云盘：扫码授权 / 自己的应用 两种方式 */
-.aliyun-mode { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+.mount-mode { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 10px; margin: 4px 0 14px; }
-.aliyun-mode-card { display: flex; align-items: flex-start; gap: 9px; margin: 0;
+.mount-mode-card { display: flex; align-items: flex-start; gap: 9px; margin: 0;
   padding: 11px 12px; border: 1px solid var(--line); border-radius: 9px;
   background: var(--card); cursor: pointer; }
-.aliyun-mode-card:has(input:checked) { border-color: var(--accent);
+.mount-mode-card:has(input:checked) { border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 7%, var(--card)); }
-.aliyun-mode-card input { width: auto; margin: 3px 0 0; }
-.aliyun-mode-card span { display: flex; flex-direction: column; gap: 2px; }
-.aliyun-mode-card b { font-size: 14px; }
-.aliyun-mode-card small { color: var(--muted); font-size: 12px; line-height: 1.4; }
-.aliyun-auth-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+.mount-mode-card input { width: auto; margin: 3px 0 0; }
+.mount-mode-card span { display: flex; flex-direction: column; gap: 2px; }
+.mount-mode-card b { font-size: 14px; }
+.mount-mode-card small { color: var(--muted); font-size: 12px; line-height: 1.4; }
+.mount-auth-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   margin-top: 8px; }
-.aliyun-auth-row input { min-width: 220px; }
+.mount-auth-row input { min-width: 220px; }
 .mount-advanced { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
 .mount-advanced summary { cursor: pointer; color: var(--muted); font-size: 13px; }
 .mount-advanced table { margin-top: 8px; }

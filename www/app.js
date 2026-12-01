@@ -5200,7 +5200,11 @@ const MOUNT_DRIVERS = {
     { key: 'rootParentId', label: '根目录 fileId（默认 0）', def: '0' },
   ] },
   quark: { label: '夸克网盘', fields: [
-    { key: 'cookie', label: 'Cookie（__pus / __puus 等，浏览器登录后复制）', type: 'password', def: '' },
+    { key: 'appId', label: '应用 AppID', def: '' },
+    { key: 'signKey', label: '签名密钥 SignKey', type: 'password', def: '' },
+    { key: 'refreshToken', label: '刷新令牌（refresh_token）', def: '' },
+    { key: 'renewApi', label: '令牌刷新服务', def: 'https://api.oplist.org/quarkyun/renewapi' },
+    { key: 'accessToken', label: '访问令牌（可选）', type: 'password', def: '' },
     { key: 'rootParentId', label: '根目录 fid（默认 0）', def: '0' },
   ] },
   '115': { label: '115 网盘（开放平台）', fields: [
@@ -5241,7 +5245,8 @@ const MOUNT_HELP = {
   smb: '默认 445 端口；共享名必填；域账号时填写域。',
   s3: 'MinIO 建议开启 Path-Style；Endpoint 要带 <code>http://</code> 或 <code>https://</code>。',
   '123pan': '可直接用账号密码登录；<code>token</code> 为网页登录后的 access_token（二选一）。',
-  quark: '浏览器登录 <code>pan.quark.cn</code> 后，从开发者工具复制完整 Cookie（含 <code>__pus</code>/<code>__puus</code>）。',
+  quark: '夸克 Open：自己的应用填 <b>AppID + SignKey</b>（每个请求用 SignKey 签名）；' +
+    '个人用户从 OpenList 授权页获取 <code>refresh_token</code>。不再使用 Cookie。',
   '115': '在 115 开放平台创建应用拿 <code>access_token</code>；填 <code>refresh_token</code> 可自动续期。',
   ftp: '默认 21 端口；勾选 FTPS 使用 TLS（不校验证书，适合自签）。',
 };
@@ -6638,11 +6643,11 @@ function aliyunMountFields(values) {
       ` spellcheck="false">`;
   };
   return '' +
-    '<div class="aliyun-mode">' +
-      '<label class="aliyun-mode-card"><input type="radio" name="aliyunMode" value="openlist"' +
+    '<div class="mount-mode">' +
+      '<label class="mount-mode-card"><input type="radio" name="aliyunMode" value="openlist"' +
         (own ? '' : ' checked') + '><span><b>OpenList 授权</b>' +
         '<small>无需开发者应用：扫码获取刷新令牌（推荐）</small></span></label>' +
-      '<label class="aliyun-mode-card"><input type="radio" name="aliyunMode" value="own"' +
+      '<label class="mount-mode-card"><input type="radio" name="aliyunMode" value="own"' +
         (own ? ' checked' : '') + '><span><b>自己的应用 ID</b>' +
         '<small>企业或已有应用：client_id + client_secret</small></span></label>' +
     '</div>' +
@@ -6662,7 +6667,7 @@ function aliyunMountFields(values) {
           input('redirectUri', { def: v.redirectUri || '', ph: 'https://你的域名/oauth/callback' }) +
         '</td></tr>' +
       '</tbody></table>' +
-      '<div class="aliyun-auth-row">' +
+      '<div class="mount-auth-row">' +
         '<a id="aliyunAuthLink" href="#" class="muted">① 打开阿里云盘授权页</a>' +
         '<input id="aliyunCode" placeholder="粘贴回调地址里的 code" autocomplete="off">' +
         '<button id="aliyunTokenBtn" type="button">② 换取刷新令牌</button>' +
@@ -6750,7 +6755,7 @@ function wireAliyunMode(configBox) {
   };
   radios.forEach(r => r.onchange = () => { if (r.checked) setMode(r.value); });
 
-  configBox.__aliyunPrepare = (config) => {
+  configBox.__mountPrepare = (config) => {
     const mode = (radios.find(r => r.checked) || {}).value || 'openlist';
     const val = (k) => String(config[k] == null ? '' : config[k]).trim();
     if (mode === 'openlist') {
@@ -6763,6 +6768,152 @@ function wireAliyunMode(configBox) {
     } else {
       if (!val('clientId') || !val('clientSecret'))
         return '请填写自己应用的 client_id 与 client_secret';
+      if (!val('refreshToken') && !val('accessToken'))
+        return '请先完成授权获取刷新令牌（或填写访问令牌）';
+      config.renewApi = '';
+    }
+    return '';
+  };
+}
+
+/** 夸克 Open 专用表单：OpenList 授权 / 自己的应用两种方式 */
+function quarkMountFields(values) {
+  const v = values || {};
+  const own = !!(v.appId && v.signKey);
+  const renew = v.renewApi || 'https://api.oplist.org/quarkyun/renewapi';
+  const input = (key, opts) => {
+    const o = opts || {};
+    return `<input class="mf" data-key="${esc(key)}"` +
+      (o.id ? ` id="${esc(o.id)}"` : '') +
+      (o.type ? ` type="${esc(o.type)}"` : '') +
+      (o.ph ? ` placeholder="${esc(o.ph)}"` : '') +
+      (o.def !== undefined ? ` value="${esc(o.def)}"` : '') +
+      (o.type === 'password' ? ' autocomplete="new-password"' : ' autocomplete="off"') +
+      ` spellcheck="false">`;
+  };
+  return '' +
+    '<div class="mount-mode">' +
+      '<label class="mount-mode-card"><input type="radio" name="quarkMode" value="openlist"' +
+        (own ? '' : ' checked') + '><span><b>OpenList 授权</b>' +
+        '<small>个人用户：从 OpenList 获取 refresh_token（推荐）</small></span></label>' +
+      '<label class="mount-mode-card"><input type="radio" name="quarkMode" value="own"' +
+        (own ? ' checked' : '') + '><span><b>自己的应用 ID</b>' +
+        '<small>夸克开放平台 AppID + SignKey，本地刷新</small></span></label>' +
+    '</div>' +
+    '<div data-quark-panel="openlist"' + (own ? ' hidden' : '') + '>' +
+      '<p class="muted">打开 ' +
+        '<a href="https://api.oplist.org/" target="_blank" rel="noopener">OpenList 授权页</a>' +
+        '，选「夸克网盘 - 验证登录」，登录后复制 <code>Refresh Token</code> 粘贴到下面的「刷新令牌」。' +
+        '夸克请求必须带 AppID/SignKey 签名：如果 OpenList 页面没有一并给出，' +
+        '请在下面手动填写（在线刷新也可能自动带回）。</p>' +
+    '</div>' +
+    '<div data-quark-panel="own"' + (own ? '' : ' hidden') + '>' +
+      '<table><tbody>' +
+        '<tr><td>OAuth 回调地址</td><td>' +
+          input('redirectUri', { def: v.redirectUri || '',
+                                 ph: 'https://你的域名/oauth/callback' }) + '</td></tr>' +
+      '</tbody></table>' +
+      '<div class="mount-auth-row">' +
+        '<a id="quarkAuthLink" href="#" class="muted">① 打开夸克授权页</a>' +
+        '<input id="quarkCode" placeholder="粘贴回调地址里的 code" autocomplete="off">' +
+        '<button id="quarkTokenBtn" type="button">② 换取刷新令牌</button>' +
+        '<span id="quarkTokenState" class="muted"></span>' +
+      '</div>' +
+    '</div>' +
+    '<table><tbody>' +
+      '<tr><td>AppID</td><td>' +
+        input('appId', { def: v.appId || '', ph: 'x-pan-client-id（从 OpenList/夸克控制台获取）' }) + '</td></tr>' +
+      '<tr><td>SignKey</td><td>' +
+        input('signKey', { def: v.signKey || '', type: 'password',
+                           ph: '请求签名密钥，同时作为 OAuth client_secret' }) + '</td></tr>' +
+      '<tr><td>刷新令牌</td><td>' +
+        input('refreshToken', { id: 'quarkRefreshToken', def: v.refreshToken || '',
+                                ph: '授权后自动填入，也可手动粘贴' }) + '</td></tr>' +
+    '</tbody></table>' +
+    '<details class="mount-advanced"><summary>高级选项（一般不用改）</summary>' +
+      '<table><tbody>' +
+        '<tr><td>访问令牌（可选）</td><td>' +
+          input('accessToken', { def: v.accessToken || '', type: 'password' }) + '</td></tr>' +
+        '<tr><td>根目录 fid</td><td>' +
+          input('rootParentId', { def: v.rootParentId || '0' }) + '</td></tr>' +
+        '<tr><td>令牌刷新服务</td><td>' + input('renewApi', { def: renew }) + '</td></tr>' +
+      '</tbody></table>' +
+      '<p class="muted">OpenList 模式保持默认刷新服务；自己的应用会改为本地刷新。</p>' +
+    '</details>';
+}
+
+/** 夸克 Open：授权页 + 授权码换刷新令牌 */
+function wireQuarkAuth(configBox) {
+  const field = (key) => configBox.querySelector('.mf[data-key="' + key + '"]');
+  const link = configBox.querySelector('#quarkAuthLink');
+  const btn = configBox.querySelector('#quarkTokenBtn');
+  const codeEl = configBox.querySelector('#quarkCode');
+  const stateEl = configBox.querySelector('#quarkTokenState');
+  const setState = (t) => { if (stateEl) stateEl.textContent = t; };
+  if (link) link.onclick = (ev) => {
+    ev.preventDefault();
+    const appId = field('appId') ? field('appId').value.trim() : '';
+    const redirect = field('redirectUri') ? field('redirectUri').value.trim() : '';
+    if (!appId) { setState('请先填写 AppID'); return; }
+    if (!redirect) { setState('请先填写 OAuth 回调地址'); return; }
+    const u = 'https://pan.quark.cn/open/v1/oauth/authorize?client_id='
+      + encodeURIComponent(appId)
+      + '&response_type=code&scope=' + encodeURIComponent('clouddrive.base clouddrive.netdisk')
+      + '&redirect_uri=' + encodeURIComponent(redirect)
+      + '&state=linas';
+    window.open(u, '_blank');
+    setState('授权后浏览器会跳到回调地址，复制地址栏里的 code');
+  };
+  if (btn) btn.onclick = async () => {
+    const appId = field('appId') ? field('appId').value.trim() : '';
+    const signKey = field('signKey') ? field('signKey').value.trim() : '';
+    const redirect = field('redirectUri') ? field('redirectUri').value.trim() : '';
+    const code = codeEl ? codeEl.value.trim() : '';
+    if (!appId || !signKey || !code) {
+      setState('需先填 AppID、SignKey 和授权码');
+      return;
+    }
+    btn.disabled = true;
+    setState('换取中…');
+    try {
+      const r = await (await api('/api/mounts/quark/token', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ appId, signKey, code, redirectUri: redirect }) })).json();
+      const rt = field('refreshToken');
+      if (rt) rt.value = r.refreshToken || '';
+      const at = field('accessToken');
+      if (at && r.accessToken) at.value = r.accessToken;
+      setState('已获取刷新令牌（已填入上方）');
+    } catch (e) {
+      setState('换取失败：' + (e && e.message ? e.message : e));
+    }
+    btn.disabled = false;
+  };
+}
+
+/** 夸克：模式切换与保存前校验 */
+function wireQuarkMode(configBox) {
+  const radios = Array.from(configBox.querySelectorAll('input[name="quarkMode"]'));
+  const panelOpen = configBox.querySelector('[data-quark-panel="openlist"]');
+  const panelOwn = configBox.querySelector('[data-quark-panel="own"]');
+  const setMode = (mode) => {
+    radios.forEach(r => { r.checked = r.value === mode; });
+    if (panelOpen) panelOpen.hidden = mode !== 'openlist';
+    if (panelOwn) panelOwn.hidden = mode !== 'own';
+  };
+  radios.forEach(r => r.onchange = () => { if (r.checked) setMode(r.value); });
+
+  configBox.__mountPrepare = (config) => {
+    const mode = (radios.find(r => r.checked) || {}).value || 'openlist';
+    const val = (k) => String(config[k] == null ? '' : config[k]).trim();
+    if (mode === 'openlist') {
+      if (!val('refreshToken'))
+        return '请先粘贴从 OpenList 获取的刷新令牌';
+      config.redirectUri = '';
+      config.renewApi = val('renewApi') || 'https://api.oplist.org/quarkyun/renewapi';
+    } else {
+      if (!val('appId') || !val('signKey'))
+        return '请填写 AppID 与 SignKey';
       if (!val('refreshToken') && !val('accessToken'))
         return '请先完成授权获取刷新令牌（或填写访问令牌）';
       config.renewApi = '';
@@ -6786,9 +6937,11 @@ function renderMountForm(box, driver, editing, hooks) {
     '<div id="mmConfig">' +
       (driver === 'aliyun'
         ? aliyunMountFields(editing ? mountConfigOf(editing) : {})
-        : '<table><tbody>' +
-            mountConfigFields(driver, editing ? mountConfigOf(editing) : {}) +
-          '</tbody></table>') +
+        : driver === 'quark'
+          ? quarkMountFields(editing ? mountConfigOf(editing) : {})
+          : '<table><tbody>' +
+              mountConfigFields(driver, editing ? mountConfigOf(editing) : {}) +
+            '</tbody></table>') +
     '</div>' +
     '<label class="share-check"><input id="mmReadonly" type="checkbox"> 只读挂载</label> ' +
     '<label class="share-check"><input id="mmEnabled" type="checkbox" checked> 启用</label>' +
@@ -6808,8 +6961,12 @@ function renderMountForm(box, driver, editing, hooks) {
   const configBox = box.querySelector('#mmConfig');
   wireMountBaiduAuth(driver, configBox);
   wireMountAliyunAuth(driver, configBox);
-  if (driver === 'aliyun')
+  if (driver === 'aliyun') {
     wireAliyunMode(configBox);
+  } else if (driver === 'quark') {
+    wireQuarkAuth(configBox);
+    wireQuarkMode(configBox);
+  }
 
   box.querySelector('#mmCancel').onclick = () => hooks.onCancel();
 
@@ -6839,8 +6996,8 @@ function renderMountForm(box, driver, editing, hooks) {
     configBox.querySelectorAll('.mf').forEach(el => {
       config[el.dataset.key] = el.dataset.type === 'checkbox' ? el.checked : el.value;
     });
-    if (typeof configBox.__aliyunPrepare === 'function') {
-      const problem = configBox.__aliyunPrepare(config);
+    if (typeof configBox.__mountPrepare === 'function') {
+      const problem = configBox.__mountPrepare(config);
       if (problem) {
         if (errEl) errEl.textContent = problem;
         return;

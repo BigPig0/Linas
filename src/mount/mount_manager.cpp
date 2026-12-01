@@ -11,6 +11,7 @@
 #include "config.h"
 #include "ftp_driver.h"
 #include "local_driver.h"
+#include "quark_driver.h"
 #include "log.h"
 #include "cloud_http.h"
 #include "module_registry.h"
@@ -675,10 +676,53 @@ std::shared_ptr<IMountDriver> CMountManager::DriverFor(const MountInfo& mount,
                     PersistRefreshToken(mountId, token);
                 });
             }
+        } else if(mount.driver == "quark") {
+            if(auto* quark = dynamic_cast<CQuarkDriver*>(driver.get())) {
+                const int mountId = mount.id;
+                quark->SetTokenUpdateCallback(
+                    [this, mountId](const std::string& refresh, const std::string& appId,
+                                    const std::string& signKey) {
+                        PersistQuarkTokens(mountId, refresh, appId, signKey);
+                    });
+            }
         }
         m_drivers[mount.id] = driver;
     }
     return driver;
+}
+
+void CMountManager::PersistQuarkTokens(int mountId, const std::string& refreshToken,
+                                       const std::string& appId,
+                                       const std::string& signKey) {
+    if(mountId <= 0 || refreshToken.empty())
+        return;
+    auto row = m_db.Query("SELECT config FROM storage_mounts WHERE id="
+                          + std::to_string(mountId) + ";");
+    if(row == nullptr || !row->Next())
+        return;
+    cJSON* root = cJSON_Parse(row->GetString(1).c_str());
+    if(root == nullptr)
+        root = cJSON_CreateObject();
+    cJSON_DeleteItemFromObjectCaseSensitive(root, "refreshToken");
+    cJSON_AddStringToObject(root, "refreshToken", refreshToken.c_str());
+    if(!appId.empty()) {
+        cJSON_DeleteItemFromObjectCaseSensitive(root, "appId");
+        cJSON_AddStringToObject(root, "appId", appId.c_str());
+    }
+    if(!signKey.empty()) {
+        cJSON_DeleteItemFromObjectCaseSensitive(root, "signKey");
+        cJSON_AddStringToObject(root, "signKey", signKey.c_str());
+    }
+    char* text = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if(text == nullptr)
+        return;
+    const std::string config = text;
+    cJSON_free(text);
+    if(!m_db.Execute("UPDATE storage_mounts SET config='" + Escape(config)
+                     + "' WHERE id=" + std::to_string(mountId) + ";")) {
+        LINAS_WARN("夸克刷新令牌写回失败：挂载 %d", mountId);
+    }
 }
 
 void CMountManager::PersistRefreshToken(int mountId, const std::string& refreshToken) {

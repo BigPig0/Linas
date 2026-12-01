@@ -145,6 +145,9 @@ private:
     void SweepTempFiles();
     /** 阿里云盘 refresh_token 轮换后写回 storage_mounts.config */
     void PersistRefreshToken(int mountId, const std::string& refreshToken);
+    /** 夸克 Open 刷新令牌/在线刷新带回的 AppID、SignKey 写回配置 */
+    void PersistQuarkTokens(int mountId, const std::string& refreshToken,
+                            const std::string& appId, const std::string& signKey);
 
     /*---------- 复制/移动（文件与目录，流式经临时文件） ----------*/
     using OpDone = std::function<void(bool, const std::string&)>;
