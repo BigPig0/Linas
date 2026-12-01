@@ -73,6 +73,8 @@ private:
              const std::string& body, Cb cb, bool allowRetry = true);
     void RefreshToken(std::function<void(bool, const std::string&)> done);
     void RefreshOnline(std::function<void(bool, const std::string&)> done);
+    /** 夸克公共 agent 授权：用 device_id + refresh_token 轮换 */
+    void RefreshAgent(std::function<void(bool, const std::string&)> done);
     void RefreshOwn(std::function<void(bool, const std::string&)> done);
     void ListChildren(const std::string& parentId,
                       std::function<void(bool, const std::vector<Item>&,
@@ -88,6 +90,7 @@ private:
     std::string m_accessToken;
     std::string m_refreshToken;
     std::string m_renewApi;
+    std::string m_deviceId;
     std::string m_rootId = "0";
     std::map<std::string, Item> m_cache;
     bool m_refreshing = false;

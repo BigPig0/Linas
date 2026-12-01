@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
 
 #include "application.h"
@@ -39,6 +40,47 @@ cJSON* MountToJson(const MountInfo& m, bool admin) {
     if(admin)
         cJSON_AddStringToObject(node, "config", m.config.c_str());
     return node;
+}
+
+/** 夸克公共 agent 凭据（夸克 CLI/OpenList 同款，用于无自有应用时的授权） */
+const char kQuarkAgentId[] = "third_party_agent";
+const char kQuarkAgentSignKey[] = "cf134812e2de4032bd1cb7c3727e84b3";
+
+std::string QuarkUuid() {
+    const std::string h = CryptoRandomHex(16);
+    if(h.size() < 32)
+        return h;
+    return h.substr(0, 8) + "-" + h.substr(8, 4) + "-" + h.substr(12, 4)
+           + "-" + h.substr(16, 4) + "-" + h.substr(20, 12);
+}
+
+long long QuarkNowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+std::string QuarkSign(const std::string& method, const std::string& path,
+                      const std::string& tm, const std::string& key) {
+    return Sha256Hex(method + "&" + path + "&" + tm + "&" + key);
+}
+
+struct QuarkAgentSession {
+    std::string pageCode;
+    std::string deviceId;
+    std::string user;
+    int64_t createdAt = 0;
+};
+
+std::mutex g_quarkAgentMutex;
+std::map<std::string, QuarkAgentSession> g_quarkAgentSessions;
+
+void PurgeQuarkAgentSessions(int64_t now) {
+    for(auto it = g_quarkAgentSessions.begin(); it != g_quarkAgentSessions.end();) {
+        if(now - it->second.createdAt > 900)
+            it = g_quarkAgentSessions.erase(it);
+        else
+            ++it;
+    }
 }
 
 std::shared_ptr<CCloudHttp> MakeCloudHttp(CApplication& app, uint32_t timeoutMs) {
@@ -719,6 +761,237 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
                 cJSON_AddStringToObject(out, "refreshToken", refresh.c_str());
                 if(!access.empty())
                     cJSON_AddStringToObject(out, "accessToken", access.c_str());
+                SendJson(*res, out);
+                cJSON_Delete(out);
+            });
+        return;
+    }
+
+    // 夸克公共应用授权：生成授权页（不需要 AppID/SignKey）
+    if(path == "/api/mounts/quark/agent/start" && msg.method == METHOD::POST) {
+        if(!admin && !writable) {
+            SendError(response, 403, "forbidden");
+            return;
+        }
+        const int64_t now = static_cast<int64_t>(std::time(nullptr));
+        {
+            std::lock_guard<std::mutex> lock(g_quarkAgentMutex);
+            PurgeQuarkAgentSessions(now);
+        }
+        const std::string deviceId = QuarkUuid();
+        const std::string reqId = QuarkUuid();
+        const std::string tm = std::to_string(QuarkNowMs());
+        const std::string sign = QuarkSign("POST", "/agent/v1/get_authorize_page_url",
+                                           tm, kQuarkAgentSignKey);
+        cJSON* payload = cJSON_CreateObject();
+        cJSON_AddStringToObject(payload, "client_device_id", deviceId.c_str());
+        cJSON_AddStringToObject(payload, "device_name", "Linas");
+        cJSON_AddStringToObject(payload, "agent_id", "linas");
+        cJSON_AddStringToObject(payload, "client_id", kQuarkAgentId);
+        cJSON_AddStringToObject(payload, "work_dir", "/");
+        cJSON_AddStringToObject(payload, "is_cloud_agent", "false");
+        cJSON_AddStringToObject(payload, "is_unsure_agent", "false");
+        char* raw = cJSON_PrintUnformatted(payload);
+        cJSON_Delete(payload);
+        const std::string body = raw != nullptr ? raw : "{}";
+        if(raw != nullptr)
+            cJSON_free(raw);
+        std::map<std::string, std::string> headers = {
+            {"Content-Type", "application/json"},
+            {"Accept", "application/json"},
+            {"x-pan-client-id", kQuarkAgentId},
+            {"x-pan-tm", tm},
+            {"x-pan-token", sign}};
+        const std::string url = "https://open-api-drive.quark.cn/agent/v1/"
+            "get_authorize_page_url?req_id=" + reqId;
+        auto http = MakeCloudHttp(*m_app, 25000);
+        response.async = true;
+        auto* res = &response;
+        const std::string me = user.name;
+        http->Request("POST", url, body, headers,
+            [http, res, me, now](bool ok, int status, const std::string& resp,
+                           const std::string& error) {
+                (void)status;
+                if(!ok && resp.empty()) {
+                    SendError(*res, 502, ("夸克授权服务不可达：" + error).c_str());
+                    return;
+                }
+                cJSON* j = cJSON_Parse(resp.c_str());
+                const cJSON* data = j ? cJSON_GetObjectItemCaseSensitive(j, "data")
+                                      : nullptr;
+                auto field = [](const cJSON* obj, const char* key) {
+                    const cJSON* item = obj ? cJSON_GetObjectItemCaseSensitive(obj, key)
+                                            : nullptr;
+                    return (cJSON_IsString(item) && item->valuestring != nullptr)
+                               ? std::string(item->valuestring) : std::string();
+                };
+                const std::string authUrl = field(data, "authorize_page_url");
+                const std::string pageCode = field(data, "page_code");
+                const std::string deviceId = field(data, "device_id");
+                std::string message = field(j, "error_info");
+                if(message.empty())
+                    message = field(j, "message");
+                if(j != nullptr)
+                    cJSON_Delete(j);
+                if(authUrl.empty() || pageCode.empty()) {
+                    const std::string text = "生成授权链接失败："
+                        + (message.empty() ? "未返回 authorize_page_url" : message);
+                    SendError(*res, 400, text.c_str());
+                    return;
+                }
+                const std::string session = CryptoRandomHex(16);
+                {
+                    std::lock_guard<std::mutex> lock(g_quarkAgentMutex);
+                    g_quarkAgentSessions[session] = QuarkAgentSession{
+                        pageCode, deviceId, me, now};
+                }
+                cJSON* out = cJSON_CreateObject();
+                cJSON_AddStringToObject(out, "session", session.c_str());
+                cJSON_AddStringToObject(out, "url", authUrl.c_str());
+                if(!deviceId.empty())
+                    cJSON_AddStringToObject(out, "deviceId", deviceId.c_str());
+                SendJson(*res, out);
+                cJSON_Delete(out);
+            });
+        return;
+    }
+
+    // 夸克公共应用授权：轮询授权结果，成功后返回 refresh_token/device_id
+    if(path == "/api/mounts/quark/agent/poll" && msg.method == METHOD::GET) {
+        const std::string session = QueryValue(query, "session");
+        const int64_t now = static_cast<int64_t>(std::time(nullptr));
+        QuarkAgentSession qs;
+        {
+            std::lock_guard<std::mutex> lock(g_quarkAgentMutex);
+            PurgeQuarkAgentSessions(now);
+            auto it = g_quarkAgentSessions.find(session);
+            if(it == g_quarkAgentSessions.end()) {
+                cJSON* out = cJSON_CreateObject();
+                cJSON_AddStringToObject(out, "status", "expired");
+                SendJson(response, out);
+                cJSON_Delete(out);
+                return;
+            }
+            if(it->second.user != user.name) {
+                SendError(response, 403, "forbidden");
+                return;
+            }
+            qs = it->second;
+        }
+        const std::string tm = std::to_string(QuarkNowMs());
+        const std::string sign = QuarkSign("GET", "/agent/v1/oauth/get_aac_by_pagecode",
+                                           tm, kQuarkAgentSignKey);
+        const std::string url = "https://open-api-drive.quark.cn/agent/v1/oauth/"
+            "get_aac_by_pagecode?req_id=" + QuarkUuid()
+            + "&page_code=" + UrlEncode(qs.pageCode);
+        std::map<std::string, std::string> headers = {
+            {"Accept", "application/json"},
+            {"x-pan-client-id", kQuarkAgentId},
+            {"x-pan-tm", tm},
+            {"x-pan-token", sign}};
+        auto http = MakeCloudHttp(*m_app, 20000);
+        auto* res = &response;
+        response.async = true;
+        http->Request("GET", url, "", headers,
+            [this, http, res, session, qs](bool ok, int status, const std::string& resp,
+                                     const std::string& error) {
+                (void)status;
+                if(!ok && resp.empty()) {
+                    SendError(*res, 502, ("查询夸克授权状态失败：" + error).c_str());
+                    return;
+                }
+                cJSON* j = cJSON_Parse(resp.c_str());
+                const cJSON* data = j ? cJSON_GetObjectItemCaseSensitive(j, "data")
+                                      : nullptr;
+                auto field = [](const cJSON* obj, const char* key) {
+                    const cJSON* item = obj ? cJSON_GetObjectItemCaseSensitive(obj, key)
+                                            : nullptr;
+                    return (cJSON_IsString(item) && item->valuestring != nullptr)
+                               ? std::string(item->valuestring) : std::string();
+                };
+                const std::string state = field(data, "status");
+                const std::string authCode = field(data, "agent_auth_code");
+                std::string message = field(j, "error_info");
+                if(message.empty())
+                    message = field(j, "message");
+                if(j != nullptr)
+                    cJSON_Delete(j);
+                if(!authCode.empty()) {
+                    const std::string tm2 = std::to_string(QuarkNowMs());
+                    const std::string sign2 = QuarkSign(
+                        "GET", "/agent/v1/oauth/agent_auth_code", tm2,
+                        kQuarkAgentSignKey);
+                    const std::string url2 = "https://open-api-drive.quark.cn/agent/v1/"
+                        "oauth/agent_auth_code?req_id=" + QuarkUuid()
+                        + "&agent_auth_code=" + UrlEncode(authCode);
+                    std::map<std::string, std::string> headers2 = {
+                        {"Accept", "application/json"},
+                        {"x-pan-client-id", kQuarkAgentId},
+                        {"x-pan-tm", tm2},
+                        {"x-pan-token", sign2}};
+                    auto http2 = MakeCloudHttp(*m_app, 25000);
+                    http2->Request("GET", url2, "", headers2,
+                        [http2, res, session, qs](bool tokOk, int tokStatus,
+                                       const std::string& tokBody,
+                                       const std::string& tokErr) {
+                            (void)tokStatus;
+                            if(!tokOk && tokBody.empty()) {
+                                SendError(*res, 502,
+                                    ("换取夸克令牌失败：" + tokErr).c_str());
+                                return;
+                            }
+                            cJSON* t = cJSON_Parse(tokBody.c_str());
+                            const cJSON* d = t ? cJSON_GetObjectItemCaseSensitive(t, "data")
+                                               : nullptr;
+                            auto f = [](const cJSON* obj, const char* key) {
+                                const cJSON* item = obj
+                                    ? cJSON_GetObjectItemCaseSensitive(obj, key) : nullptr;
+                                return (cJSON_IsString(item) && item->valuestring != nullptr)
+                                           ? std::string(item->valuestring)
+                                           : std::string();
+                            };
+                            const std::string access = f(d, "access_token");
+                            const std::string refresh = f(d, "refresh_token");
+                            const std::string device = f(d, "device_id");
+                            std::string msg = f(t, "error_info");
+                            if(msg.empty())
+                                msg = f(t, "message");
+                            if(t != nullptr)
+                                cJSON_Delete(t);
+                            if(refresh.empty()) {
+                                const std::string text = "换取令牌失败："
+                                    + (msg.empty() ? "未返回 refresh_token" : msg);
+                                SendError(*res, 400, text.c_str());
+                                return;
+                            }
+                            {
+                                std::lock_guard<std::mutex> lock(g_quarkAgentMutex);
+                                g_quarkAgentSessions.erase(session);
+                            }
+                            cJSON* out = cJSON_CreateObject();
+                            cJSON_AddStringToObject(out, "status", "ok");
+                            cJSON_AddStringToObject(out, "refreshToken", refresh.c_str());
+                            if(!access.empty())
+                                cJSON_AddStringToObject(out, "accessToken", access.c_str());
+                            cJSON_AddStringToObject(out, "deviceId",
+                                (device.empty() ? qs.deviceId : device).c_str());
+                            SendJson(*res, out);
+                            cJSON_Delete(out);
+                        });
+                    return;
+                }
+                cJSON* out = cJSON_CreateObject();
+                if(state == "pending" || state == "0" || state.empty()) {
+                    cJSON_AddStringToObject(out, "status", "waiting");
+                } else if(state == "expired" || state == "2") {
+                    cJSON_AddStringToObject(out, "status", "expired");
+                    std::lock_guard<std::mutex> lock(g_quarkAgentMutex);
+                    g_quarkAgentSessions.erase(session);
+                } else {
+                    cJSON_AddStringToObject(out, "status", "error");
+                    cJSON_AddStringToObject(out, "detail",
+                        (message.empty() ? state : message).c_str());
+                }
                 SendJson(*res, out);
                 cJSON_Delete(out);
             });

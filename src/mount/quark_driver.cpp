@@ -123,7 +123,15 @@ std::shared_ptr<CQuarkDriver> CQuarkDriver::Create(const std::string& config,
     driver->m_refreshToken = DriverConfigValue(cfg, "refreshToken");
     driver->m_accessToken = DriverConfigValue(cfg, "accessToken");
     driver->m_renewApi = DriverConfigValue(cfg, "renewApi");
+    driver->m_deviceId = DriverConfigValue(cfg, "deviceId");
     driver->m_rootId = DriverConfigValue(cfg, "rootParentId", "0");
+    // 公共 agent 授权（deviceId 非空）使用夸克 CLI 的公开凭据签名
+    if(!driver->m_deviceId.empty()) {
+        if(driver->m_appId.empty())
+            driver->m_appId = "third_party_agent";
+        if(driver->m_signKey.empty())
+            driver->m_signKey = "cf134812e2de4032bd1cb7c3727e84b3";
+    }
     if(driver->m_accessToken.empty() && driver->m_refreshToken.empty()) {
         error = "夸克 Open 需要 refreshToken（或短期 accessToken）";
         return nullptr;
@@ -241,7 +249,9 @@ void CQuarkDriver::RefreshToken(std::function<void(bool, const std::string&)> do
         done(ok, err);
         finish(ok, err);
     };
-    if(!m_renewApi.empty())
+    if(!m_deviceId.empty())
+        RefreshAgent(complete);
+    else if(!m_renewApi.empty())
         RefreshOnline(complete);
     else
         RefreshOwn(complete);
@@ -291,6 +301,62 @@ void CQuarkDriver::RefreshOnline(std::function<void(bool, const std::string&)> d
                 done(false, "在线刷新未返回 AppID/SignKey，请切换到「自己的应用」填写");
                 return;
             }
+            if(m_onToken)
+                m_onToken(m_refreshToken, m_appId, m_signKey);
+            done(true, "");
+        });
+}
+
+void CQuarkDriver::RefreshAgent(std::function<void(bool, const std::string&)> done) {
+    if(m_refreshToken.empty() || m_deviceId.empty()) {
+        done(false, "缺少刷新令牌或设备 ID");
+        return;
+    }
+    const std::string path = "/agent/v1/oauth/access_token/rotate";
+    const std::string tm = std::to_string(NowMs());
+    std::map<std::string, std::string> headers = {
+        {"Content-Type", "application/json"},
+        {"Accept", "application/json"},
+        {"x-pan-client-id", m_appId},
+        {"x-pan-tm", tm},
+        {"x-pan-token", SignToken("POST", path, tm)}};
+    cJSON* body = cJSON_CreateObject();
+    cJSON_AddStringToObject(body, "refresh_token", m_refreshToken.c_str());
+    cJSON_AddStringToObject(body, "device_id", m_deviceId.c_str());
+    char* raw = cJSON_PrintUnformatted(body);
+    cJSON_Delete(body);
+    const std::string payload = raw != nullptr ? raw : "{}";
+    if(raw != nullptr)
+        cJSON_free(raw);
+    const std::string url = m_apiBase + path + "?req_id=" + Uuid();
+    m_http->Request("POST", url, payload, headers,
+        [this, done](bool ok, int status, const std::string& resp,
+                     const std::string& err) {
+            if(!ok && resp.empty()) {
+                done(false, err.empty() ? ("刷新令牌 HTTP " + std::to_string(status)) : err);
+                return;
+            }
+            cJSON* root = cJSON_Parse(resp.c_str());
+            const cJSON* data = root ? cJSON_GetObjectItemCaseSensitive(root, "data")
+                                     : nullptr;
+            std::string access;
+            std::string refresh;
+            std::string message;
+            if(root != nullptr) {
+                access = JsonField(data, "access_token");
+                refresh = JsonField(data, "refresh_token");
+                message = JsonField(root, "error_info");
+                if(message.empty())
+                    message = JsonField(root, "message");
+                cJSON_Delete(root);
+            }
+            if(access.empty()) {
+                done(false, message.empty() ? "刷新令牌失败" : message);
+                return;
+            }
+            m_accessToken = access;
+            if(!refresh.empty())
+                m_refreshToken = refresh;
             if(m_onToken)
                 m_onToken(m_refreshToken, m_appId, m_signKey);
             done(true, "");

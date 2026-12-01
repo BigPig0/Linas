@@ -6781,18 +6781,20 @@ function quarkMountFields(values) {
   return '' +
     '<div class="mount-mode">' +
       '<label class="mount-mode-card"><input type="radio" name="quarkMode" value="openlist"' +
-        (own ? '' : ' checked') + '><span><b>OpenList 授权</b>' +
-        '<small>个人用户：从 OpenList 获取 refresh_token（推荐）</small></span></label>' +
+        (own ? '' : ' checked') + '><span><b>夸克授权</b>' +
+        '<small>无需 AppID/SignKey，打开夸克授权页（推荐）</small></span></label>' +
       '<label class="mount-mode-card"><input type="radio" name="quarkMode" value="own"' +
         (own ? ' checked' : '') + '><span><b>自己的应用 ID</b>' +
         '<small>夸克开放平台 AppID + SignKey，本地刷新</small></span></label>' +
     '</div>' +
     '<div data-quark-panel="openlist"' + (own ? ' hidden' : '') + '>' +
-      '<p class="muted">打开 ' +
-        '<a href="https://api.oplist.org/" target="_blank" rel="noopener">OpenList 授权页</a>' +
-        '，选「夸克网盘 - 验证登录」，登录后复制 <code>Refresh Token</code> 粘贴到下面的「刷新令牌」。' +
-        '夸克请求必须带 AppID/SignKey 签名；OpenList 的令牌绑定其应用，' +
-        '没有对应密钥时请使用「自己的应用 ID」。</p>' +
+      '<div class="mount-auth-row">' +
+        '<button id="quarkAgentStart" type="button" class="primary">生成授权链接</button>' +
+        '<a id="quarkAgentLink" href="#" target="_blank" rel="noopener" hidden>打开夸克授权页</a>' +
+        '<span id="quarkAgentState" class="muted"></span>' +
+      '</div>' +
+      '<p class="muted">点「生成授权链接」后在夸克页面登录并确认，刷新令牌和设备 ID 会自动填入；' +
+        '不需要填写 AppID/SignKey。</p>' +
     '</div>' +
     '<div data-quark-panel="own"' + (own ? '' : ' hidden') + '>' +
       '<table><tbody>' +
@@ -6812,10 +6814,12 @@ function quarkMountFields(values) {
         '<span id="quarkTokenState" class="muted"></span>' +
       '</div>' +
     '</div>' +
+    '<input class="mf" data-key="deviceId" id="quarkDeviceId" type="hidden"' +
+      ' value="' + esc(v.deviceId || '') + '">' +
     '<table><tbody>' +
       '<tr><td>刷新令牌</td><td>' +
         input('refreshToken', { id: 'quarkRefreshToken', def: v.refreshToken || '',
-                                ph: '授权后自动填入，也可手动粘贴' }) + '</td></tr>' +
+                                ph: '授权后自动填入' }) + '</td></tr>' +
     '</tbody></table>' +
     '';
 }
@@ -6867,6 +6871,71 @@ function wireQuarkAuth(configBox) {
     }
     btn.disabled = false;
   };
+
+  const agentStart = configBox.querySelector('#quarkAgentStart');
+  const agentLink = configBox.querySelector('#quarkAgentLink');
+  const agentState = configBox.querySelector('#quarkAgentState');
+  const deviceInput = configBox.querySelector('#quarkDeviceId');
+  const tokenInput = configBox.querySelector('#quarkRefreshToken');
+  let agentTimer = null;
+  let agentSession = '';
+  const setAgent = (t) => { if (agentState) agentState.textContent = t; };
+  const stopAgent = () => { if (agentTimer) { clearTimeout(agentTimer); agentTimer = null; } };
+  const request = async (url, opts, ms) => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), ms);
+    try {
+      return await (await api(url, Object.assign({}, opts || {}, { signal: ctrl.signal }))).json();
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const pollAgent = async () => {
+    if (!document.body.contains(configBox)) { stopAgent(); return; }
+    if (!agentSession) return;
+    try {
+      const r = await request('/api/mounts/quark/agent/poll?session='
+        + encodeURIComponent(agentSession), {}, 12000);
+      if (r.status === 'ok') {
+        if (tokenInput && r.refreshToken) tokenInput.value = r.refreshToken;
+        if (deviceInput && r.deviceId) deviceInput.value = r.deviceId;
+        stopAgent();
+        agentSession = '';
+        if (agentLink) agentLink.hidden = true;
+        setAgent('授权成功，刷新令牌和设备 ID 已填入');
+        notify('夸克授权成功');
+        return;
+      }
+      if (r.status === 'expired') {
+        stopAgent();
+        setAgent('授权已过期，请重新生成');
+        return;
+      }
+      setAgent('等待授权…');
+      agentTimer = setTimeout(pollAgent, 1500);
+    } catch (e) {
+      setAgent('状态查询失败，重试中…');
+      agentTimer = setTimeout(pollAgent, 2500);
+    }
+  };
+  const startAgent = async () => {
+    stopAgent();
+    agentSession = '';
+    setAgent('正在生成授权链接…');
+    if (agentLink) agentLink.hidden = true;
+    try {
+      const r = await request('/api/mounts/quark/agent/start', { method: 'POST' }, 15000);
+      if (!r.session || !r.url) throw new Error('服务未返回授权链接');
+      agentSession = r.session;
+      if (deviceInput && r.deviceId) deviceInput.value = r.deviceId;
+      if (agentLink) { agentLink.href = r.url; agentLink.hidden = false; }
+      setAgent('请打开授权链接，登录并确认…');
+      agentTimer = setTimeout(pollAgent, 2000);
+    } catch (e) {
+      setAgent('生成失败：' + (e && e.message ? e.message : e));
+    }
+  };
+  if (agentStart) agentStart.onclick = startAgent;
 }
 
 /** 夸克：模式切换与保存前校验 */
@@ -6885,15 +6954,18 @@ function wireQuarkMode(configBox) {
     const mode = (radios.find(r => r.checked) || {}).value || 'openlist';
     const val = (k) => String(config[k] == null ? '' : config[k]).trim();
     if (mode === 'openlist') {
-      if (!val('refreshToken'))
-        return '请先粘贴从 OpenList 获取的刷新令牌';
+      if (!val('refreshToken') || !val('deviceId'))
+        return '请先点「生成授权链接」完成夸克授权';
+      config.appId = '';
+      config.signKey = '';
       config.redirectUri = '';
-      config.renewApi = val('renewApi') || 'https://api.oplist.org/quarkyun/renewapi';
+      config.renewApi = '';
     } else {
       if (!val('appId') || !val('signKey'))
         return '请填写 AppID 与 SignKey';
       if (!val('refreshToken') && !val('accessToken'))
         return '请先完成授权获取刷新令牌（或填写访问令牌）';
+      config.deviceId = '';
       config.renewApi = '';
     }
     return '';

@@ -863,8 +863,8 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
       `upload_complete`，`Reuse=true` 时直接完成。
     - `quark`：夸克 **Open API**（`open-api-drive.quark.cn`；`access_token` +
       AppID/SignKey 每请求 SHA256 签名，非浏览器 Cookie）；列表/下载(Range)/
-      建目录/改名/移动/删除；刷新支持 OpenList 在线刷新或自有应用本地刷新；
-      暂不支持上传。
+      建目录/改名/移动/删除；刷新支持公共 agent 授权（device_id + refresh_token，
+      无需 AppID/SignKey）或自有应用本地刷新；暂不支持上传。
     - `115`：115 网盘**官方开放平台**接口（Bearer access_token/refresh_token，
       非 Cookie 网页版）；列表/下载(Range)/建目录/改名/移动/删除；上传走
       SHA1 秒传(fileid/preid) → `/open/upload/init`（含 sign_check 二次校验）
