@@ -65,6 +65,9 @@ private:
              Cb cb);
     void ApiUrl(const std::string& method, const std::string& url, const std::string& body,
                 bool withAuth, Cb cb);
+    /** 401 时强制刷新一次 access_token 再重试（令牌可能被其它客户端刷新轮换） */
+    void ApiUrlOnce(const std::string& method, const std::string& url,
+                    const std::string& body, bool withAuth, Cb cb, bool allowRetry);
     /** 上传主流程（内存数据或临时文件，4MB 分片） */
     void Upload(const std::string& norm, uint64_t size, const std::string& filePath,
                 const std::string& data, OpCb cb);

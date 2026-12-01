@@ -228,13 +228,34 @@ void CAliyunDrive::EnsureDrive(std::function<void(bool, const std::string&)> don
 
 void CAliyunDrive::ApiUrl(const std::string& method, const std::string& url,
                           const std::string& body, bool withAuth, Cb cb) {
+    ApiUrlOnce(method, url, body, withAuth, cb, true);
+}
+
+void CAliyunDrive::ApiUrlOnce(const std::string& method, const std::string& url,
+                              const std::string& body, bool withAuth, Cb cb,
+                              bool allowRetry) {
     std::map<std::string, std::string> headers;
     if(!body.empty())
         headers["Content-Type"] = "application/json";
     if(withAuth)
         headers["Authorization"] = "Bearer " + m_accessToken;
     m_http->Request(method, url, body, headers,
-        [cb](bool ok, int status, const std::string& resp, const std::string& err) {
+        [this, method, url, body, withAuth, cb, allowRetry](
+            bool ok, int status, const std::string& resp, const std::string& err) {
+            // 令牌可能被其它客户端刷新轮换而提前失效：强制刷新一次再重试
+            if(!ok && status == 401 && withAuth && allowRetry) {
+                m_accessToken.clear();
+                m_expiresAt = 0;
+                EnsureAuth([this, method, url, body, cb](bool authOk,
+                                                         const std::string& authErr) {
+                    if(!authOk) {
+                        cb(false, 401, "", authErr);
+                        return;
+                    }
+                    ApiUrlOnce(method, url, body, true, cb, false);
+                });
+                return;
+            }
             // 阿里错误体是 {"code":"...","message":"..."}：把原因带出来，避免只看到 HTTP 403
             if(!ok && err.empty()) {
                 std::string why = JsonStr(resp, "message");
