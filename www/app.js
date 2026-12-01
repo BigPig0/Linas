@@ -5832,7 +5832,7 @@ async function renderMountBrowser(panel, opts = {}) {
         '<span class="drive-glyph">' + (mount.readOnly ? '🔒' : '☁️') + '</span>' +
         '<div class="drive-title-text">' +
           '<div class="drive-name">' + esc(mount.name) + '</div>' +
-          '<div class="drive-sub">' + esc(driverLabel) + ' · ' + esc(mount.mountPath) + '</div>' +
+          '<div class="drive-sub">' + esc(driverLabel) + '</div>' +
         '</div>' +
         (mount.readOnly ? '<span class="drive-badge">只读</span>' : '') +
       '</div>' +
@@ -6452,7 +6452,7 @@ async function renderMountsPage(panel, opts = {}) {
       (items.length ? '<ul>' + items.map(m =>
         '<li class="mount-item' + (m.id === mountCtx.id ? ' active' : '') +
             (m.enabled ? '' : ' off') + '" data-mount="' + m.id + '"' +
-          ' title="' + esc(m.mountPath) + '">' +
+          ' title="' + esc((MOUNT_DRIVERS[m.driver] || {}).label || m.driver) + '">' +
           '<span class="mount-item-name">' + esc(m.name) + '</span>' +
           '<span class="mount-item-acts">' +
             '<button type="button" data-medit="' + m.id + '">编辑</button>' +
@@ -6981,8 +6981,6 @@ function renderMountForm(box, driver, editing, hooks) {
       '外站属于你自己的数据，只有本人可见。</p>' +
     '<table><tbody>' +
       '<tr><td>名称</td><td><input id="mmName" name="mount-name" autocomplete="off"></td></tr>' +
-      '<tr><td>挂载路径</td><td><input id="mmPath" name="mount-path" placeholder="/nas"' +
-        ' autocomplete="off"></td></tr>' +
     '</tbody></table>' +
     '<div id="mmConfig">' +
       (driver === 'aliyun'
@@ -7004,7 +7002,6 @@ function renderMountForm(box, driver, editing, hooks) {
   '</div>';
 
   box.querySelector('#mmName').value = editing ? editing.name : '';
-  box.querySelector('#mmPath').value = editing ? editing.mountPath : '/';
   box.querySelector('#mmReadonly').checked = !!(editing && editing.readOnly);
   box.querySelector('#mmEnabled').checked = editing ? !!editing.enabled : true;
   const errEl = box.querySelector('#mmError');
@@ -7037,11 +7034,15 @@ function renderMountForm(box, driver, editing, hooks) {
   box.querySelector('#mmSave').onclick = async () => {
     if (errEl) errEl.textContent = '';
     const name = box.querySelector('#mmName').value.trim();
-    const mountPath = box.querySelector('#mmPath').value.trim();
-    if (!name || !mountPath) {
-      if (errEl) errEl.textContent = '名称与挂载路径不能为空';
+    if (!name) {
+      if (errEl) errEl.textContent = '名称不能为空';
       return;
     }
+    // 挂载路径只是数据库里的唯一键（外站访问按 mount id），对用户没有意义：
+    // 新建时自动生成，编辑时保留原值。
+    const mountPath = editing
+      ? editing.mountPath
+      : '/m/' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
     const config = {};
     configBox.querySelectorAll('.mf').forEach(el => {
       config[el.dataset.key] = el.dataset.type === 'checkbox' ? el.checked : el.value;
