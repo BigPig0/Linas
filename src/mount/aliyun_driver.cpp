@@ -203,7 +203,8 @@ void CAliyunDrive::EnsureDrive(std::function<void(bool, const std::string&)> don
             done(false, err);
             return;
         }
-        ApiUrl("GET", m_apiBase + "/adrive/v1.0/user/getDriveInfo", "", true,
+        // 官方接口是 POST（OpenList 同样用 POST；GET 会返回 400）
+        ApiUrl("POST", m_apiBase + "/adrive/v1.0/user/getDriveInfo", "", true,
                [this, done](bool good, int status, const std::string& resp,
                             const std::string& e) {
             if(!good) {
@@ -211,6 +212,8 @@ void CAliyunDrive::EnsureDrive(std::function<void(bool, const std::string&)> don
                 return;
             }
             std::string id = JsonStr(resp, "resource_drive_id");
+            if(id.empty())
+                id = JsonStr(resp, "default_drive_id");
             if(id.empty())
                 id = JsonStr(resp, "backup_drive_id");
             if(id.empty()) {
@@ -230,7 +233,21 @@ void CAliyunDrive::ApiUrl(const std::string& method, const std::string& url,
         headers["Content-Type"] = "application/json";
     if(withAuth)
         headers["Authorization"] = "Bearer " + m_accessToken;
-    m_http->Request(method, url, body, headers, cb);
+    m_http->Request(method, url, body, headers,
+        [cb](bool ok, int status, const std::string& resp, const std::string& err) {
+            // 阿里错误体是 {"code":"...","message":"..."}：把原因带出来，避免只看到 HTTP 403
+            if(!ok && err.empty()) {
+                std::string why = JsonStr(resp, "message");
+                if(why.empty())
+                    why = JsonStr(resp, "code");
+                if(!why.empty()) {
+                    cb(false, status, resp,
+                       why + "（HTTP " + std::to_string(status) + "）");
+                    return;
+                }
+            }
+            cb(ok, status, resp, err);
+        });
 }
 
 void CAliyunDrive::Api(const std::string& method, const std::string& path,
@@ -240,7 +257,19 @@ void CAliyunDrive::Api(const std::string& method, const std::string& path,
             cb(false, 0, "", err);
             return;
         }
-        ApiUrl(method, m_apiBase + path, body, true, cb);
+        // 首次调用时 drive_id 还没有解析出来（body 里是空串），这里补上，
+        // 否则第一次 list/stat 会被阿里拒绝：user not allowed access drive
+        std::string fixed = body;
+        if(!m_driveId.empty()) {
+            const std::string empty = "\"drive_id\":\"\"";
+            size_t pos = 0;
+            while((pos = fixed.find(empty, pos)) != std::string::npos) {
+                const std::string value = "\"drive_id\":\"" + JsonEscape(m_driveId) + "\"";
+                fixed.replace(pos, empty.size(), value);
+                pos += value.size();
+            }
+        }
+        ApiUrl(method, m_apiBase + path, fixed, true, cb);
     });
 }
 
