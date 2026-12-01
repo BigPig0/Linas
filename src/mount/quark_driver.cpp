@@ -315,7 +315,13 @@ void CQuarkDriver::RefreshOwn(std::function<void(bool, const std::string&)> done
         {"req_id", Uuid()},
     };
     const std::string url = m_apiBase + "/open/v1/oauth/token?" + QueryJoin(query);
-    m_http->Request("GET", url, "", {},
+    const std::string tm = std::to_string(NowMs());
+    std::map<std::string, std::string> headers = {
+        {"x-pan-client-id", m_appId},
+        {"x-pan-tm", tm},
+        {"x-pan-token", SignToken("GET", "/open/v1/oauth/token", tm)},
+        {"Accept", "application/json"}};
+    m_http->Request("GET", url, "", headers,
         [this, done](bool ok, int status, const std::string& resp,
                      const std::string& err) {
             if(!ok && resp.empty()) {

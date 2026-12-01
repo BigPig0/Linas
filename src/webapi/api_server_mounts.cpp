@@ -2,6 +2,7 @@
 #include "api_server_util.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -12,6 +13,7 @@
 #include "auth_manager.h"
 #include "config.h"
 #include "mount_manager.h"
+#include "mount_sha256.h"
 #include "cloud_http.h"
 #include "cJSON.h"
 #include "log.h"
@@ -666,10 +668,21 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             + "&req_id=" + CryptoRandomHex(16);
         if(!redirect.empty())
             url += "&redirect_uri=" + UrlEncode(redirect);
+        // 夸克 Open 的所有接口（含 OAuth token）都要求 x-pan-* 签名头
+        const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        const std::string tm = std::to_string(ms);
+        const std::string sign = Sha256Hex("GET&/open/v1/oauth/token&" + tm + "&"
+                                           + signKey);
+        std::map<std::string, std::string> headers = {
+            {"x-pan-client-id", appId},
+            {"x-pan-tm", tm},
+            {"x-pan-token", sign},
+            {"Accept", "application/json"}};
         auto http = MakeCloudHttp(*m_app, 30000);
         response.async = true;
         auto* res = &response;
-        http->Request("GET", url, "", {},
+        http->Request("GET", url, "", headers,
             [http, res](bool ok, int status, const std::string& body,
                         const std::string& error) {
                 if(!ok && body.empty()) {

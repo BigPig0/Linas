@@ -6791,8 +6791,8 @@ function quarkMountFields(values) {
       '<p class="muted">打开 ' +
         '<a href="https://api.oplist.org/" target="_blank" rel="noopener">OpenList 授权页</a>' +
         '，选「夸克网盘 - 验证登录」，登录后复制 <code>Refresh Token</code> 粘贴到下面的「刷新令牌」。' +
-        '夸克请求必须带 AppID/SignKey 签名：在线刷新会自动带回；' +
-        '如果没有带回，请切换到「自己的应用 ID」填写。</p>' +
+        '夸克请求必须带 AppID/SignKey 签名；OpenList 的令牌绑定其应用，' +
+        '没有对应密钥时请使用「自己的应用 ID」。</p>' +
     '</div>' +
     '<div data-quark-panel="own"' + (own ? '' : ' hidden') + '>' +
       '<table><tbody>' +
