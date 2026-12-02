@@ -23,7 +23,7 @@ import shutil
 import sys
 from pathlib import Path
 
-BUILD = "20261202a"
+BUILD = "20261202b"
 
 BD5_OLD = (
     "bd5(a){var s,r,q,p,o,n,m,l,k,j,i,h,g,f,e,d=null,c=$.bRD\n"
@@ -328,10 +328,17 @@ _AUTO_V3_GUARD = ("if(window.__rdeskAutoClose){"
                   "var iv=setInterval(function(){"
                   "if((window.__rdeskPeerInfoTs||0)>t0){clearInterval(iv);return;}"
                   "if(Date.now()-t0>6000){clearInterval(iv);" + _CLOSE_FALLBACK_JS + "}"
-                  ",500);}"
+                  "},500);}"
                   "else{setTimeout(function(){" + _CLOSE_FALLBACK_JS + "},2000);}}")
 AUTO_CLOSE_V3 = ("close(){var e,i,n,a,t;" + _AUTO_V3_GUARD + "this._trustedDevice=void 0,")
 AUTO_CLOSE_MARKER = "__rdeskPeerInfoTs"
+# V3 首版缺陷升级源：守卫少一个函数闭合大括号（},300);},500);} → },300);}},500);}）
+_AUTO_V3_BROKEN_SEG = ("if(Date.now()-t0>6000){clearInterval(iv);try{window.close()}catch(_e){}"
+                       "setTimeout(function(){try{document.body.innerHTML='" + _FALLBACK_PAGE +
+                       "'}catch(_e){}},300);},500);}")
+_AUTO_V3_FIXED_SEG = ("if(Date.now()-t0>6000){clearInterval(iv);try{window.close()}catch(_e){}"
+                      "setTimeout(function(){try{document.body.innerHTML='" + _FALLBACK_PAGE +
+                      "'}catch(_e){}},300);}},500);}")
 # 历史形态升级源（1）UP_NEW 变体：},300)},window...（无分号）
 AUTO_CLOSE_UP2_OLD = ("if(window.__rdeskAutoClose)setTimeout(function(){"
                       "try{window.close()}catch(_e){}"
@@ -364,6 +371,13 @@ def patch_autologin(path: Path) -> bool:
                        "delete window.__rdeskCreds[this._id],this.msgbox(\"re-input")
     ok &= replace_once(path, AUTO_SUCCESS_OLD, AUTO_SUCCESS_NEW,
                        "window.__rdeskSaveHash&&window.__rdeskSaveHash(null)")
+    # V3 首版缺陷修复升级：守卫缺函数闭合大括号（先于其它分支判断——
+    # 缺陷版已含 __rdeskPeerInfoTs 标记，否则会被幂等跳过）
+    text2 = path.read_text(encoding="utf-8", errors="replace")
+    if ('}},500);}' not in text2 and _AUTO_V3_BROKEN_SEG in text2):
+        path.write_text(text2.replace(_AUTO_V3_BROKEN_SEG, _AUTO_V3_FIXED_SEG, 1),
+                        encoding="utf-8")
+        print(f"  [ok]   {path.name}: 自动关窗修复（守卫缺右括号）")
     # PeerInfoTs 时间戳升级：已打 SessionOpened 版 → 增加时间戳（V3 重连保护依赖）
     # 注意：标记用「PeerInfoTs=Date.now()」（写侧唯一）——close 守卫里有
     # __rdeskPeerInfoTs 读侧引用，不能用作幂等标记。
