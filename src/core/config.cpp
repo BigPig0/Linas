@@ -1,5 +1,6 @@
 #include "config.h"
 
+#include <cstdlib>
 #include <mutex>
 #include <shared_mutex>
 #include <utility>
@@ -55,7 +56,14 @@ std::string CConfig::Get(const std::string& section, const std::string& key,
 }
 
 int CConfig::GetInt(const std::string& section, const std::string& key, int defaultValue) {
-    return util::Settings::getValue(section, key, defaultValue);
+    const std::string v = Get(section, key, std::to_string(defaultValue));
+    if(v.empty())
+        return defaultValue;
+    char* end = nullptr;
+    const long value = std::strtol(v.c_str(), &end, 10);
+    if(end == v.c_str())
+        return defaultValue;
+    return static_cast<int>(value);
 }
 
 void CConfig::LoadOverrides(
@@ -83,8 +91,7 @@ bool CConfig::SetRuntimeValues(const std::vector<CConfigWriter::SectionValues>& 
 }
 
 bool CConfig::GetBool(const std::string& section, const std::string& key, bool defaultValue) {
-    std::string v = util::Settings::getValue(section, key,
-                                             defaultValue ? "true" : "false");
+    const std::string v = Get(section, key, defaultValue ? "true" : "false");
     return v == "1" || v == "true" || v == "yes" || v == "on";
 }
 
