@@ -1203,7 +1203,6 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
                                 CConfig::GetInt("Download", "listenPort", 6881));
         cJSON_AddNumberToObject(ports, "btPortMax",
                                 CConfig::GetInt("Download", "listenPortMax", 6891));
-        cJSON_AddNumberToObject(ports, "dbPort", CConfig::GetInt("Database", "port", 3306));
         cJSON_AddNumberToObject(ports, "smtpPort", CConfig::GetInt("Notify", "smtpPort", 0));
         cJSON_AddItemToObject(root, "ports", ports);
 
@@ -1494,18 +1493,6 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
         values.push_back(downloadValues);
     }
 
-    // 数据库端口（仅 MySQL 生效；需重启 linas-web）
-    if(hasField("dbPort")) {
-        const int v = jsonNumber("dbPort", 3306);
-        if(v < 1 || v > 65535) {
-            SendError(response, 400, "数据库端口需为 1-65535");
-            return;
-        }
-        CConfigWriter::SectionValues dbValues{"Database", {{"port", std::to_string(v)}}};
-        changed.push_back("database（仅 MySQL，需重启 linas-web）");
-        values.push_back(dbValues);
-    }
-
     if(hasField("pollInterval") || hasField("smartInterval")) {
         CConfig::Reload();
         const int poll = hasField("pollInterval") ? jsonNumber("pollInterval", 30)
@@ -1642,7 +1629,7 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
         SendError(response, 400, "没有可修改的字段");
         return;
     }
-    if(!CConfigWriter::SetValues(CConfig::File(), values, error)) {
+    if(!CConfig::SetRuntimeValues(values, error)) {
         AuditAdmin("settings.update", "config", false, error);
         SendError(response, 500, error.c_str());
         return;

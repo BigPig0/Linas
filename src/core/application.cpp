@@ -12,6 +12,7 @@
 #include "config.h"
 #include "log.h"
 #include "module_registry.h"
+#include "settings_store.h"
 #include "version.h"
 
 namespace linas {
@@ -54,6 +55,31 @@ bool CApplication::Init(const std::string& configFile, const std::string& logCon
             return false;
         }
         m_configLoaded = true;
+
+        // 运行时设置以数据库为准（部署配置仍在文件里）。
+        // 首次启动 app_settings 为空时，把旧配置文件中的可运维项迁移进来。
+        std::string settingsError;
+        auto& store = CSettingsStore::Instance();
+        if(store.Open(DatabaseConfig())) {
+            if(!store.EnsureTable(settingsError)) {
+                LINAS_WARN("初始化运行时设置失败：%s", settingsError.c_str());
+            } else {
+                bool empty = false;
+                if(!store.IsEmpty(empty, settingsError)) {
+                    LINAS_WARN("读取运行时设置失败：%s", settingsError.c_str());
+                } else {
+                    if(empty && !store.MigrateFromFile(configFile, settingsError))
+                        LINAS_WARN("迁移运行时设置失败：%s", settingsError.c_str());
+                    std::map<std::string, std::map<std::string, std::string>> values;
+                    if(store.LoadAll(values, settingsError))
+                        CConfig::LoadOverrides(values);
+                    else
+                        LINAS_WARN("加载运行时设置失败：%s", settingsError.c_str());
+                }
+            }
+        } else {
+            LINAS_WARN("数据库不可用，运行时设置回退到配置文件");
+        }
     }
 
     return InitLoop(enableNotifier);

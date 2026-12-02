@@ -268,7 +268,7 @@ void CApiServer::HandleRdeskConfig(uvNetPlus::Http::CHttpMsg& msg,
         rv.second.push_back({"apiPort", std::to_string(apiPort)});
         values.push_back(rv);
         std::string err;
-        if(!CConfigWriter::SetValues(CConfig::File(), values, err)) {
+        if(!CConfig::SetRuntimeValues(values, err)) {
             SendError(response, 500, ("写配置失败: " + err).c_str());
             return;
         }

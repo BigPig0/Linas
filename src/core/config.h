@@ -1,6 +1,10 @@
 #pragma once
 
+#include <map>
 #include <string>
+#include <vector>
+
+#include "config_writer.h"
 
 namespace linas {
 
@@ -23,6 +27,15 @@ public:
                            const std::string& defaultValue = "");
     static int GetInt(const std::string& section, const std::string& key, int defaultValue = 0);
     static bool GetBool(const std::string& section, const std::string& key, bool defaultValue = false);
+
+    /** 启动时把数据库里的运行时设置作为覆盖层（优先于配置文件） */
+    static void LoadOverrides(
+        const std::map<std::string, std::map<std::string, std::string>>& values);
+    /** Web 设置页保存：写入数据库并更新覆盖层（不修改部署配置文件） */
+    static bool SetRuntimeValues(const std::vector<CConfigWriter::SectionValues>& values,
+                                 std::string& error);
+    /** 清空覆盖层（测试/诊断用） */
+    static void ClearOverrides();
 };
 
 } // namespace linas

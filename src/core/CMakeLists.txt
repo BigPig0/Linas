@@ -5,6 +5,7 @@ add_library(linas_core STATIC
     memctrl.cpp
     notify.cpp
     schema.cpp
+    settings_store.cpp
     scheduler.cpp
     database.cpp
     sql.cpp

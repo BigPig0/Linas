@@ -1,11 +1,18 @@
 #include "config.h"
 
+#include <mutex>
+#include <shared_mutex>
+#include <utility>
+
+#include "settings_store.h"
 #include "util_settings.h"
 
 namespace linas {
 
 namespace {
 std::string g_file;   // 当前配置文件路径
+std::map<std::string, std::map<std::string, std::string>> g_overrides;
+std::shared_mutex g_overridesMutex;
 } // namespace
 
 bool CConfig::Load(const std::string& file) {
@@ -34,11 +41,45 @@ bool CConfig::Reload() {
 
 std::string CConfig::Get(const std::string& section, const std::string& key,
                          const std::string& defaultValue) {
+    // 数据库连接本身必须来自部署配置，不能被运行时覆盖层改写
+    if(section != "Database") {
+        std::shared_lock<std::shared_mutex> lock(g_overridesMutex);
+        auto s = g_overrides.find(section);
+        if(s != g_overrides.end()) {
+            auto k = s->second.find(key);
+            if(k != s->second.end())
+                return k->second;
+        }
+    }
     return util::Settings::getValue(section, key, defaultValue);
 }
 
 int CConfig::GetInt(const std::string& section, const std::string& key, int defaultValue) {
     return util::Settings::getValue(section, key, defaultValue);
+}
+
+void CConfig::LoadOverrides(
+    const std::map<std::string, std::map<std::string, std::string>>& values) {
+    std::unique_lock<std::shared_mutex> lock(g_overridesMutex);
+    g_overrides = values;
+}
+
+void CConfig::ClearOverrides() {
+    std::unique_lock<std::shared_mutex> lock(g_overridesMutex);
+    g_overrides.clear();
+}
+
+bool CConfig::SetRuntimeValues(const std::vector<CConfigWriter::SectionValues>& values,
+                               std::string& error) {
+    if(!CSettingsStore::Instance().SetMany(values, error))
+        return false;
+    std::unique_lock<std::shared_mutex> lock(g_overridesMutex);
+    for(const auto& section : values) {
+        auto& target = g_overrides[section.first];
+        for(const auto& kv : section.second)
+            target[kv.first] = kv.second;
+    }
+    return true;
 }
 
 bool CConfig::GetBool(const std::string& section, const std::string& key, bool defaultValue) {

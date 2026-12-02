@@ -8176,7 +8176,6 @@ const PORT_GROUPS = {
     title: '连接端口', hint: '修改后需重启 linas-web',
     note: '仅在数据库后端为 MySQL/MariaDB 时生效；SQLite 忽略此项。',
     items: [
-      { key: 'dbPort', label: '数据库端口（仅 MySQL）', def: 3306, group: 'app' },
     ],
   },
   mail: {

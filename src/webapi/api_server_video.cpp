@@ -432,7 +432,7 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         std::vector<CConfigWriter::SectionValues> values;
         values.push_back({"Video", {{"roots", join(videoRoots)}}});
         values.push_back({"Audio", {{"roots", join(audioRoots)}}});
-        if(!CConfigWriter::SetValues(CConfig::File(), values, error)) {
+        if(!CConfig::SetRuntimeValues(values, error)) {
             video->UpdateRoots(oldVideo, oldAudio, error);   // 回滚运行时列表
             SendError(response, 500, error.c_str());
             return;
