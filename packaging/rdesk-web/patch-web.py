@@ -23,7 +23,7 @@ import shutil
 import sys
 from pathlib import Path
 
-BUILD = "20261115a"
+BUILD = "20261202a"
 
 BD5_OLD = (
     "bd5(a){var s,r,q,p,o,n,m,l,k,j,i,h,g,f,e,d=null,c=$.bRD\n"
@@ -299,36 +299,55 @@ AUTO_SUCCESS_OLD = (
     "else e.peer_info&&(this._firstFrame=!1,this.handlePeerInfo(e.peer_info));return!0"
 )
 # 会话结束自动关窗：__rdeskAutoClose 由 control.js 在 ?id= 直连时置位；
-# __rdeskSessionOpened 由 AUTO_SUCCESS 置位（真实进过会话）。
-# P2/P3：连接关闭一律关窗（进过会话 600ms，未进过（密码取消/连接失败）2000ms，
-# 留出错弹窗的阅读时间）；window.close() 无效（地址栏直开的窗口）时，
-# 再把 body 换成极简提示页，绝不回落引擎首页。
+# __rdeskSessionOpened / __rdeskPeerInfoTs 由 AUTO_SUCCESS 置位（真实进过会话/
+# 最近一次会话建立时间戳）。
+# V3（重连保护）：连接断开弹框的 close() 同时也是「重连倒计时」弹框的关闭路径——
+# 倒计时到点引擎开始自动重连时同样会调 close()，V2 一律关窗会把重连中的标签
+# 一起关掉。V3 区分两种情况：进过会话（SessionOpened）时不再立即关窗，而是
+# 观察 6 秒——期间出现新的 PeerInfo（__rdeskPeerInfoTs 刷新）= 重连成功，保留
+# 标签继续远控；否则判定真结束 → 关窗 + 兜底提示页。未进过会话（密码取消/
+# 连接失败）保持原 2 秒关窗（留出错弹窗阅读时间）。
+# window.close() 无效（地址栏直开的窗口）时，再把 body 换成极简提示页，
+# 绝不回落引擎首页。
 AUTO_CLOSE_OLD = ("close(){var e,i,n,a,t;this._trustedDevice=void 0,")
-AUTO_CLOSE_NEW = ("close(){var e,i,n,a,t;"
-                  "if(window.__rdeskAutoClose)setTimeout(function(){"
-                  "try{window.close()}catch(_e){}"
-                  "setTimeout(function(){try{document.body.innerHTML="
-                  "'<div style=\"display:flex;height:100vh;align-items:center;"
-                  "justify-content:center;font-family:system-ui,sans-serif;"
-                  "font-size:14px;color:#666;background:#fff\">会话已结束，可关闭此标签页。"
-                  "</div>'}catch(_e){}},300)},"
-                  "window.__rdeskSessionOpened?600:2000);"
-                  "this._trustedDevice=void 0,")
-AUTO_CLOSE_MARKER = "window.__rdeskSessionOpened?600:2000"
+_FALLBACK_PAGE = ('<div style="display:flex;height:100vh;align-items:center;'
+                  'justify-content:center;font-family:system-ui,sans-serif;'
+                  'font-size:14px;color:#666;background:#fff">会话已结束，可关闭此标签页。'
+                  '</div>')
+_CLOSE_FALLBACK_JS = ("try{window.close()}catch(_e){}"
+                      "setTimeout(function(){try{document.body.innerHTML='" +
+                      _FALLBACK_PAGE + "'}catch(_e){}},300);")
+AUTO_CLOSE_V2 = ("close(){var e,i,n,a,t;"
+                 "if(window.__rdeskAutoClose)setTimeout(function(){"
+                 + _CLOSE_FALLBACK_JS +
+                 "},window.__rdeskSessionOpened?600:2000);"
+                 "this._trustedDevice=void 0,")
+_AUTO_V3_GUARD = ("if(window.__rdeskAutoClose){"
+                  "if(window.__rdeskSessionOpened){"
+                  "var t0=Date.now();"
+                  "var iv=setInterval(function(){"
+                  "if((window.__rdeskPeerInfoTs||0)>t0){clearInterval(iv);return;}"
+                  "if(Date.now()-t0>6000){clearInterval(iv);" + _CLOSE_FALLBACK_JS + "}"
+                  ",500);}"
+                  "else{setTimeout(function(){" + _CLOSE_FALLBACK_JS + "},2000);}}")
+AUTO_CLOSE_V3 = ("close(){var e,i,n,a,t;" + _AUTO_V3_GUARD + "this._trustedDevice=void 0,")
+AUTO_CLOSE_MARKER = "__rdeskPeerInfoTs"
+# 历史形态升级源（1）UP_NEW 变体：},300)},window...（无分号）
+AUTO_CLOSE_UP2_OLD = ("if(window.__rdeskAutoClose)setTimeout(function(){"
+                      "try{window.close()}catch(_e){}"
+                      "setTimeout(function(){try{document.body.innerHTML='" + _FALLBACK_PAGE +
+                      "'}catch(_e){}},300)"
+                      "},window.__rdeskSessionOpened?600:2000);")
+# 历史形态升级源（2）V2 变体：},300);},window...（_CLOSE_FALLBACK_JS 生成）
+AUTO_CLOSE_V2SEG_OLD = ("if(window.__rdeskAutoClose)setTimeout(function(){"
+                        + _CLOSE_FALLBACK_JS +
+                        "},window.__rdeskSessionOpened?600:2000);")
 # 已打上一版自动关窗补丁的安装原地升级
 AUTO_CLOSE_UP_OLD = ("if(window.__rdeskAutoClose&&window.__rdeskSessionOpened)"
                      "setTimeout(function(){try{window.close()}catch(_e){}},600);")
-AUTO_CLOSE_UP_NEW = ("if(window.__rdeskAutoClose)setTimeout(function(){"
-                     "try{window.close()}catch(_e){}"
-                     "setTimeout(function(){try{document.body.innerHTML="
-                     "'<div style=\"display:flex;height:100vh;align-items:center;"
-                     "justify-content:center;font-family:system-ui,sans-serif;"
-                     "font-size:14px;color:#666;background:#fff\">会话已结束，可关闭此标签页。"
-                     "</div>'}catch(_e){}},300)},"
-                     "window.__rdeskSessionOpened?600:2000);")
 AUTO_SUCCESS_NEW = (
     "else e.peer_info&&(this._firstFrame=!1,this.handlePeerInfo(e.peer_info));"
-    "try{window.__rdeskSessionOpened=!0}catch(_e){}"
+    "try{window.__rdeskSessionOpened=!0;window.__rdeskPeerInfoTs=Date.now()}catch(_e){}"
     "try{window.__rdeskSaveHash&&window.__rdeskSaveHash(null)}catch(_e){}return!0"
 )
 
@@ -345,17 +364,37 @@ def patch_autologin(path: Path) -> bool:
                        "delete window.__rdeskCreds[this._id],this.msgbox(\"re-input")
     ok &= replace_once(path, AUTO_SUCCESS_OLD, AUTO_SUCCESS_NEW,
                        "window.__rdeskSaveHash&&window.__rdeskSaveHash(null)")
-    # 自动关窗：新版（含关窗兜底提示页）→ 上一版（仅 SessionOpened）→ 官方原版
+    # PeerInfoTs 时间戳升级：已打 SessionOpened 版 → 增加时间戳（V3 重连保护依赖）
+    # 注意：标记用「PeerInfoTs=Date.now()」（写侧唯一）——close 守卫里有
+    # __rdeskPeerInfoTs 读侧引用，不能用作幂等标记。
+    text0 = path.read_text(encoding="utf-8", errors="replace")
+    if ('__rdeskPeerInfoTs=Date.now()' not in text0
+            and 'try{window.__rdeskSessionOpened=!0}catch(_e){}' in text0):
+        path.write_text(text0.replace(
+            'try{window.__rdeskSessionOpened=!0}catch(_e){}',
+            'try{window.__rdeskSessionOpened=!0;'
+            'window.__rdeskPeerInfoTs=Date.now()}catch(_e){}', 1), encoding="utf-8")
+        print(f"  [ok]   {path.name}: 自动关窗升级（PeerInfoTs 时间戳）")
+    # 老安装升级：saveHash 已打但无 SessionOpened/PeerInfoTs（现场形态）——
+    # 在 handlePeerInfo 之后注入两个标记（替换后 marker 变化，幂等）
+    text1 = path.read_text(encoding="utf-8", errors="replace")
+    if ('__rdeskPeerInfoTs=Date.now()' not in text1
+            and 'this.handlePeerInfo(e.peer_info));try{window.__rdeskSaveHash' in text1):
+        path.write_text(text1.replace(
+            'this.handlePeerInfo(e.peer_info));try{window.__rdeskSaveHash',
+            'this.handlePeerInfo(e.peer_info));try{window.__rdeskSessionOpened=!0;'
+            'window.__rdeskPeerInfoTs=Date.now()}catch(_e){}try{window.__rdeskSaveHash', 1),
+            encoding="utf-8")
+        print(f"  [ok]   {path.name}: 自动关窗升级（SessionOpened+PeerInfoTs 注入）")
+    # 自动关窗升级链：V3（重连保护；任一历史形态 → 原地升级）→ 官方原版
     if AUTO_CLOSE_MARKER in path.read_text(encoding="utf-8", errors="replace"):
-        print(f"  [skip] {path.name}: 自动关窗已是新版（含兜底提示页）")
+        print(f"  [skip] {path.name}: 自动关窗已是 V3（重连保护）")
+    elif AUTO_CLOSE_UP2_OLD in path.read_text(encoding="utf-8", errors="replace"):
+        ok &= replace_once(path, AUTO_CLOSE_UP2_OLD, _AUTO_V3_GUARD, AUTO_CLOSE_MARKER)
+    elif AUTO_CLOSE_V2SEG_OLD in path.read_text(encoding="utf-8", errors="replace"):
+        ok &= replace_once(path, AUTO_CLOSE_V2SEG_OLD, _AUTO_V3_GUARD, AUTO_CLOSE_MARKER)
     else:
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if AUTO_CLOSE_UP_OLD in text:
-            path.write_text(text.replace(AUTO_CLOSE_UP_OLD, AUTO_CLOSE_UP_NEW, 1),
-                            encoding="utf-8")
-            print(f"  [ok]   {path.name}: 自动关窗升级（一律关窗 + 兜底提示页）")
-        else:
-            ok &= replace_once(path, AUTO_CLOSE_OLD, AUTO_CLOSE_NEW, AUTO_CLOSE_MARKER)
+        ok &= replace_once(path, AUTO_CLOSE_OLD, AUTO_CLOSE_V3, AUTO_CLOSE_MARKER)
     return ok
 
 
