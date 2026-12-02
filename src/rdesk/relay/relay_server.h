@@ -39,6 +39,7 @@ public:
 private:
     struct ConnCtx {
         std::string buf;                 // 握手前：分帧缓冲；配对后不再使用
+        std::string tail;                // 配对后：最近 512 字节滚动缓冲（断开时解码诊断）
         std::string remoteIp;
         uint32_t    remotePort = 0;
         std::string uuid;
@@ -49,6 +50,7 @@ private:
     void OnConn(uvNetPlus::CTcpServer&, std::string_view, uvNetPlus::CTcpSocket& conn);
     void OnRecv(uvNetPlus::CTcpSocket& conn, std::string_view data);
     bool TryHandshake(ConnCtx& ctx, uvNetPlus::CTcpSocket& conn);
+    void LogTailFrames(ConnCtx& ctx);
     void Detach(ConnCtx& ctx);
 
     Deps m_deps;
