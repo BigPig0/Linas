@@ -50,32 +50,154 @@ const state = {
 // 页面模式常量：管理控制台页内恒为 true，用户门户页内恒为 false
 const isAdmin = () => state.role === 'admin';
 
-/*==================== 主题（深色/浅色） ====================*/
+/*==================== 主题与配色 ====================*/
 const THEME_KEY = 'linas_theme';
+const ACCENT_KEY = 'linas_accent';
+const THEMES = [
+  { id: 'paper', name: '纸感', mode: 'light', desc: '暖白纸感，衬线标题',
+    swatches: ['#f7f6f3', '#1a1c22', '#bb1919'] },
+  { id: 'cinema', name: '影院', mode: 'dark', desc: '近黑影院，暖金点睛',
+    swatches: ['#0b0b0c', '#f3f0ea', '#d6b36a'] },
+  { id: 'midnight', name: '午夜', mode: 'dark', desc: '深蓝夜色，电光青',
+    swatches: ['#0a0f18', '#e8eefb', '#38e1c4'] },
+  { id: 'ember', name: '暖夜', mode: 'dark', desc: '暖棕夜色，琥珀',
+    swatches: ['#120e0b', '#f5e9dd', '#ff8a4c'] },
+];
+const ACCENT_SWATCHES = ['#bb1919', '#d6b36a', '#38e1c4', '#ff8a4c', '#4f7cff', '#2f9e6e'];
 
-function currentTheme() {
-  return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+function themeById(id) {
+  return THEMES.find(t => t.id === id) || THEMES[0];
 }
-
-/** 应用主题；persist=true 时才写 localStorage（首屏恢复不重复写） */
-function applyTheme(theme, persist) {
-  const dark = theme === 'dark';
-  document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
-  const btn = document.getElementById('themeBtn');
-  if (btn) {
-    btn.textContent = dark ? '☀' : '🌙';
-    btn.title = dark ? '切换到浅色模式' : '切换到深色模式';
+function currentTheme() {
+  return document.documentElement.getAttribute('data-theme') || 'paper';
+}
+function currentMode() {
+  return document.documentElement.getAttribute('data-mode') === 'dark' ? 'dark' : 'light';
+}
+function accentInk(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || ''));
+  if (!m) return '#ffffff';
+  const n = parseInt(m[1], 16);
+  const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+  return lum > 0.58 ? '#111111' : '#ffffff';
+}
+function applyAccent(hex, persist) {
+  const value = String(hex || '').trim();
+  const root = document.documentElement;
+  if (!value) {
+    root.style.removeProperty('--accent');
+    root.style.removeProperty('--accent-action');
+    root.style.removeProperty('--accent-ink');
+  } else {
+    root.style.setProperty('--accent', value);
+    root.style.setProperty('--accent-action', value);
+    root.style.setProperty('--accent-ink', accentInk(value));
   }
-  const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute('content', dark ? '#14161a' : '#f4f5f7');
   if (persist) {
-    try { localStorage.setItem(THEME_KEY, dark ? 'dark' : 'light'); }
+    try {
+      if (value) localStorage.setItem(ACCENT_KEY, value);
+      else localStorage.removeItem(ACCENT_KEY);
+    } catch (e) { /* ignore */ }
+  }
+}
+function applyTheme(id, persist) {
+  const theme = themeById(id);
+  const root = document.documentElement;
+  root.setAttribute('data-theme', theme.id);
+  root.setAttribute('data-mode', theme.mode);
+  let savedAccent = '';
+  try { savedAccent = localStorage.getItem(ACCENT_KEY) || ''; } catch (e) { savedAccent = ''; }
+  applyAccent(savedAccent, false);
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', theme.swatches[0]);
+  const btn = document.getElementById('themeBtn');
+  if (btn) btn.title = '主题与配色';
+  if (persist) {
+    try { localStorage.setItem(THEME_KEY, theme.id); }
     catch (e) { /* 隐私模式禁用存储时忽略 */ }
   }
 }
-
 function toggleTheme() {
-  applyTheme(currentTheme() === 'dark' ? 'light' : 'dark', true);
+  openThemeDialog();
+}
+
+function openThemeDialog() {
+  let dlg = document.getElementById('themeDialog');
+  if (!dlg) {
+    dlg = document.createElement('div');
+    dlg.id = 'themeDialog';
+    dlg.className = 'modal';
+    dlg.innerHTML = '<div class="modal-box theme-box">' +
+      '<h3>主题与配色</h3>' +
+      '<p class="muted">主题只影响当前浏览器；强调色用于按钮、链接和选中态。</p>' +
+      '<div class="theme-grid" id="themeGrid"></div>' +
+      '<div class="accent-panel">' +
+        '<div class="accent-head"><span>强调色</span>' +
+          '<button type="button" id="accentReset" class="linkbtn">恢复主题默认</button></div>' +
+        '<div class="accent-row" id="accentSwatches"></div>' +
+        '<label class="accent-custom">自定义 <input type="color" id="accentColor"></label>' +
+      '</div>' +
+      '<div class="modal-actions"><button type="button" id="themeClose">完成</button></div>' +
+      '</div>';
+    document.body.appendChild(dlg);
+    dlg.onclick = (e) => { if (e.target === dlg) dlg.style.display = 'none'; };
+    dlg.querySelector('#themeClose').onclick = () => { dlg.style.display = 'none'; };
+    const grid = dlg.querySelector('#themeGrid');
+    grid.innerHTML = THEMES.map(t =>
+      '<button type="button" class="theme-card" data-theme-id="' + t.id + '">' +
+        '<span class="theme-swatches">' +
+          t.swatches.map(c => '<i style="background:' + c + '"></i>').join('') +
+        '</span>' +
+        '<b>' + t.name + '</b>' +
+        '<small>' + t.desc + '</small>' +
+      '</button>').join('');
+    grid.querySelectorAll('[data-theme-id]').forEach(card => {
+      card.onclick = () => {
+        applyTheme(card.dataset.themeId, true);
+        refreshThemeDialog();
+      };
+    });
+    const sw = dlg.querySelector('#accentSwatches');
+    sw.innerHTML = ACCENT_SWATCHES.map(c =>
+      '<button type="button" class="accent-swatch" data-accent="' + c + '"' +
+      ' style="background:' + c + '" title="' + c + '"></button>').join('');
+    sw.querySelectorAll('[data-accent]').forEach(b => {
+      b.onclick = () => {
+        applyAccent(b.dataset.accent, true);
+        refreshThemeDialog();
+      };
+    });
+    dlg.querySelector('#accentColor').oninput = (ev) => {
+      applyAccent(ev.target.value, true);
+      refreshThemeDialog(ev.target.value);
+    };
+    dlg.querySelector('#accentReset').onclick = () => {
+      applyAccent('', true);
+      applyTheme(currentTheme(), false);
+      refreshThemeDialog();
+    };
+  }
+  dlg.style.display = 'flex';
+  refreshThemeDialog();
+}
+
+function refreshThemeDialog(accentOverride) {
+  const dlg = document.getElementById('themeDialog');
+  if (!dlg) return;
+  const cur = currentTheme();
+  dlg.querySelectorAll('[data-theme-id]').forEach(card =>
+    card.classList.toggle('active', card.dataset.themeId === cur));
+  let accent = accentOverride || '';
+  if (!accent) {
+    try { accent = localStorage.getItem(ACCENT_KEY) || ''; } catch (e) { accent = ''; }
+  }
+  if (!accent)
+    accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
+  const picker = dlg.querySelector('#accentColor');
+  if (picker && /^#[0-9a-f]{6}$/i.test(accent)) picker.value = accent;
+  dlg.querySelectorAll('[data-accent]').forEach(b =>
+    b.classList.toggle('active', b.dataset.accent.toLowerCase() === String(accent).toLowerCase()));
 }
 
 let ws = null;
@@ -1007,6 +1129,12 @@ async function loadTab(tab) {
     rememberScroll(prev, window.scrollY);   // 离开前记住当前页签的滚动位置
   state.tab = tab;
   document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+  const activeTab = document.querySelector('.tab.active');
+  const title = activeTab && activeTab.querySelector('span');
+  const topTitle = document.getElementById('topbarTitle');
+  if (topTitle && title) topTitle.textContent = title.textContent;
+  const shell = document.getElementById('mainView');
+  if (shell && window.innerWidth <= 900) shell.classList.remove('sidebar-open');
   syncHash();
   const panel = $('panel');
   panel.innerHTML = loadingSkeleton(tab);
@@ -1048,40 +1176,90 @@ async function renderDashboard(panel) {
   let sys = {};
   try { sys = await (await api('/api/system')).json(); } catch (e) { sys = {}; }
   const rt = sys.runtime || {};
-  let health = { status: '-', issues: [] };
+  let health = { status: '-', issues: [], warnings: [] };
   try { health = await (await api('/api/health')).json(); } catch (e) { /* 忽略 */ }
   let shares = [];
   try { shares = await (await api('/api/shares')).json(); } catch (e) { shares = []; }
+
   const byProto = (p) => shares.filter(x => x.protocol === p).length;
-  const badge = health.status === 'ok' ? '<span class="ok">正常</span>'
-    : (health.status === 'degraded' ? '<span class="error">降级</span>' : esc(health.status));
+  const user = sys.user || state.user || '';
+  const hour = new Date().getHours();
+  const greet = hour < 6 ? '夜深了' : hour < 12 ? '早上好' : hour < 18 ? '下午好' : '晚上好';
+  const mediaCount = rt.media != null ? rt.media : '-';
+  const uptime = (() => {
+    const sec = Number(sys.uptime || 0);
+    if (sec < 60) return sec + ' 秒';
+    if (sec < 3600) return Math.floor(sec / 60) + ' 分钟';
+    if (sec < 86400) return Math.floor(sec / 3600) + ' 小时';
+    return Math.floor(sec / 86400) + ' 天';
+  })();
+  const healthy = health.status === 'ok';
+  const healthLabel = healthy ? '运行正常'
+    : (health.status === 'degraded' ? '部分降级' : (health.status || '未知'));
+  const healthNotes = [].concat(health.issues || [], health.warnings || []);
 
-  let html = '<div class="toolbar">' +
-    '<span class="muted">欢迎回来，' + esc(sys.user || state.user || '') + '</span></div>';
+  const moduleCard = (tab, kicker, title, desc) =>
+    `<button type="button" class="module-card" data-jump="${esc(tab)}">` +
+      `<span class="module-kicker">${esc(kicker)}</span>` +
+      `<span class="module-title">${esc(title)}</span>` +
+      `<span class="module-desc">${esc(desc)}</span>` +
+      `<span class="module-arrow">→</span>` +
+    `</button>`;
 
-  html += '<h3>概况</h3><table><tbody>' +
-    `<tr><td>健康状态</td><td>${badge}` +
-    ((health.issues && health.issues.length) ? `（${esc(health.issues.join('；'))}）` : '') +
-    ((health.warnings && health.warnings.length) ? `（警告：${esc(health.warnings.join('；'))}）` : '') +
-    '</td></tr>' +
-    `<tr><td>程序</td><td>${esc(sys.app || 'Linas')} v${esc(sys.version || '')}，运行 ` +
-    `${Math.floor((sys.uptime || 0) / 60)} 分 ${(sys.uptime || 0) % 60} 秒</td></tr>` +
-    `<tr><td>已索引媒体</td><td>${rt.media != null ? rt.media : '-'}</td></tr>` +
-    '</tbody></table>';
-
-  const moduleRow = (tab, name, summary) =>
-    `<tr><td>${esc(name)}</td><td>${summary}</td>` +
-    `<td><button data-jump="${tab}">打开</button></td></tr>`;
-  html += '<h3>功能入口</h3><table><thead><tr><th>模块</th><th>概览</th><th></th></tr></thead><tbody>' +
-    moduleRow('files', '文件（网盘）', '我的网盘 + 本地文件夹') +
-    moduleRow('media', '相册', `已索引 ${rt.media != null ? rt.media : '-'} 项`) +
-    moduleRow('video', '影视', '电影 / 剧集 / 刮削') +
-    moduleRow('music', '音乐', '本机音乐库') +
-    moduleRow('mounts', '聚合', 'OpenList 式外站汇集（WebDAV / 阿里云盘 / 115 等）') +
-    moduleRow('shares', '共享', `FTP ${byProto('ftp')} · SMB ${byProto('smb')} · ` +
-      `SFTP ${byProto('sftp')} · WebDAV ${byProto('webdav')} 个共享`) +
-    moduleRow('rdesk', '远程桌面', '远控设备与连接') +
-    '</tbody></table>';
+  let html = '<div class="dash">' +
+    '<section class="dash-hero">' +
+      '<div class="dash-copy">' +
+        '<p class="eyebrow">LINAS · 个人云</p>' +
+        `<h1>${greet}，${esc(user)}</h1>` +
+        '<p class="dash-lead">媒体、文件与共享都在一个地方。今天想先看点什么？</p>' +
+        '<div class="dash-actions">' +
+          '<button type="button" class="primary" data-jump="video">打开影视</button>' +
+          '<button type="button" data-jump="files">浏览文件</button>' +
+          '<button type="button" data-jump="media">打开相册</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="dash-side">' +
+        `<span class="health-chip${healthy ? '' : ' warn'}">${esc(healthLabel)}</span>` +
+        (healthNotes.length ? `<span class="dash-note">${esc(healthNotes.join('；'))}</span>` : '') +
+        `<span class="dash-meta">${esc(sys.app || 'Linas')} v${esc(sys.version || '')} · 已运行 ${uptime}</span>` +
+      '</div>' +
+    '</section>' +
+    '<div class="stat-grid">' +
+      `<div class="stat-card"><span>媒体条目</span><b>${esc(mediaCount)}</b><small>照片与视频索引</small></div>` +
+      `<div class="stat-card"><span>共享</span><b>${shares.length}</b><small>FTP · SMB · SFTP · WebDAV</small></div>` +
+      `<div class="stat-card"><span>健康状态</span><b class="${healthy ? 'good' : 'warn'}">${healthy ? '正常' : '注意'}</b><small>${esc(healthLabel)}</small></div>` +
+      `<div class="stat-card"><span>运行时间</span><b>${esc(uptime)}</b><small>当前进程</small></div>` +
+    '</div>' +
+    '<section class="dash-section">' +
+      '<div class="section-head"><h2>媒体</h2><span class="muted">内容与收藏</span></div>' +
+      '<div class="module-grid">' +
+        moduleCard('media', 'PHOTOS', '相册', `${mediaCount} 项已索引，按时间与地点浏览`) +
+        moduleCard('video', 'FILM', '影视', '电影、剧集、继续观看与刮削') +
+        moduleCard('music', 'AUDIO', '音乐', '本机音乐库与专辑封面') +
+      '</div>' +
+    '</section>' +
+    '<section class="dash-section">' +
+      '<div class="section-head"><h2>文件与系统</h2><span class="muted">日常操作</span></div>' +
+      '<div class="module-grid">' +
+        moduleCard('files', 'FILES', '文件', '我的网盘、本地文件夹与回收站') +
+        moduleCard('mounts', 'CLOUD', '聚合', 'WebDAV、阿里云盘、百度、115 等外站') +
+        moduleCard('shares', 'SHARE', '共享', `FTP ${byProto('ftp')} · SMB ${byProto('smb')} · ` +
+          `SFTP ${byProto('sftp')} · WebDAV ${byProto('webdav')}`) +
+        moduleCard('rdesk', 'REMOTE', '远程桌面', '远控设备、地址簿与连接') +
+      '</div>' +
+    '</section>';
+  if (isAdmin()) {
+    html += '<section class="dash-section">' +
+      '<div class="section-head"><h2>管理</h2><span class="muted">仅管理员</span></div>' +
+      '<div class="module-grid">' +
+        moduleCard('users', 'USERS', '用户', '账号、角色与两步验证') +
+        moduleCard('system', 'SYSTEM', '系统', '日志、磁盘与运行状态') +
+        moduleCard('settings', 'SETTINGS', '设置', '站点配置、端口与外观主题') +
+        moduleCard('audit', 'AUDIT', '审计', '登录与管理操作记录') +
+      '</div>' +
+    '</section>';
+  }
+  html += '</div>';
 
   panel.innerHTML = html;
   panel.querySelectorAll('[data-jump]').forEach(b => b.onclick = () => loadTab(b.dataset.jump));
@@ -8391,6 +8569,7 @@ async function openRdeskServiceDialog(data) {
  * 一次提交全部修改。
  */
 const SETTINGS_NAV = [
+  ['setAppearance', '外观与主题'],
   ['setNotify', '通知与告警'],
   ['setWeb', 'Web 服务'],
   ['setSecurity', '用户与安全'],
@@ -8407,6 +8586,20 @@ const SETTINGS_NAV = [
   ['setDb', '数据库'],
   ['setActions', '服务操作'],
 ];
+
+/** 设置页「外观与主题」：只影响当前浏览器，立即生效，不参与服务端保存 */
+function renderAppearanceSection(box) {
+  const cur = themeById(currentTheme());
+  box.innerHTML = '<h3>外观与主题</h3>' +
+    '<p class="muted">主题只影响当前浏览器；强调色用于按钮、链接和选中态。</p>' +
+    '<div class="appearance-current">' +
+      '<span class="appearance-dot"></span>' +
+      '<span>当前：<b>' + esc(cur.name) + '</b>（' + (cur.mode === 'dark' ? '深色' : '浅色') + '）</span>' +
+      '<button type="button" class="primary" data-theme-open>更改主题与配色</button>' +
+    '</div>';
+  const btn = box.querySelector('[data-theme-open]');
+  if (btn) btn.onclick = openThemeDialog;
+}
 
 async function renderSettings(panel) {
   let settings = {};
@@ -8440,6 +8633,7 @@ async function renderSettings(panel) {
     return d;
   };
 
+  renderAppearanceSection(part('setAppearance'));
   renderSpecSection(part('setNotify'), 'notify', ctx);
   renderPortSection(part('setNotify'), ctx, ['mail'], '邮件服务器');
   renderPortSection(part('setWeb'), ctx, ['web'], 'Web 服务');
@@ -10555,7 +10749,20 @@ $('loginForm').addEventListener('submit', async (e) => {
 });
 
 $('logoutBtn').addEventListener('click', logout);
-$('themeBtn').addEventListener('click', toggleTheme);
+$('themeBtn').addEventListener('click', openThemeDialog);
+const shellEl = $('mainView');
+if (shellEl) shellEl.addEventListener('click', (e) => {
+  if (window.innerWidth <= 900 && shellEl.classList.contains('sidebar-open')
+      && e.target === shellEl)
+    shellEl.classList.remove('sidebar-open');
+});
+const sidebarToggleBtn = $('sidebarToggle');
+if (sidebarToggleBtn) sidebarToggleBtn.addEventListener('click', () => {
+  const shell = $('mainView');
+  if (!shell) return;
+  if (window.innerWidth <= 900) shell.classList.toggle('sidebar-open');
+  else shell.classList.toggle('sidebar-hidden');
+});
 
 /**
  * 媒体图片用短时票据（ticket）放在 URL 里：票据过期或服务重启后，
@@ -10581,7 +10788,7 @@ document.addEventListener('error', async (e) => {
   if (!state.ticket) return;
   el.src = src.replace(/ticket=[^&]*/, 'ticket=' + encodeURIComponent(state.ticket));
 }, true);
-applyTheme(currentTheme(), false);   // 首屏主题已由 index.html 内联脚本设置，这里只同步图标
+applyTheme(currentTheme(), false);   // 首屏主题已由 theme-init.js 设置，这里同步按钮/强调色
 initDropUpload();
 document.addEventListener('keydown', handleShortcut);
 
