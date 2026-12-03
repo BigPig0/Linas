@@ -4578,8 +4578,8 @@ async function openDownloadDialog() {
   }).join('');
   const localHint = readOnlyRoots.length
     ? '<p class="picker-note muted">' + esc(readOnlyNames) +
-      ' 为只读位置，不能作为保存目标；可在「存储」页取消只读，' +
-      '或把可写子目录单独登记为本地文件夹。</p>'
+      ' 为只读位置，不能作为保存目标；可把其中不含网盘数据的' +
+      '可写子目录单独登记为本地文件夹。</p>'
     : (!hasWritableLocal
       ? '<p class="picker-note muted">没有可写的本地文件夹；' +
         '可在「存储」页添加并授权后出现在这里。</p>'
@@ -5279,6 +5279,8 @@ async function renderFilesSettingsSection(box, ctx) {
     '<h3 class="roots-meta-title">本地文件夹</h3>' +
     '<p class="muted">登记本机已有的目录，出现在「文件」页的位置列表；' +
       '读写权限按用户分配（「授权」），未授权用户不可见。' +
+      '勾选「只读」后仅可浏览；只读文件夹不能作为下载/转存目标。' +
+      '包含网盘数据（.users）的目录只能设为只读。' +
       '本地文件夹没有版本/回收站，由操作系统自身管理。</p>' +
     '<div id="fsMountsList" class="roots-list"></div>' +
     '<div class="add-dir">' +
@@ -5286,6 +5288,8 @@ async function renderFilesSettingsSection(box, ctx) {
       '<div id="fsMountForm" class="add-dir-form" hidden>' +
         '<label>名称 <input id="fsMountName" placeholder="如 影视盘"></label>' +
         '<label>目录 <input id="fsMountPath" placeholder="/mnt/disk1/files"></label>' +
+        '<label class="share-check"><input id="fsMountReadonly" type="checkbox">' +
+          ' 只读（仅浏览，不能上传/下载/转存）</label>' +
         '<button id="fsMountConfirm" type="button" class="primary">确定</button>' +
         '<button id="fsMountCancel" type="button">取消</button>' +
       '</div>' +
@@ -5294,6 +5298,16 @@ async function renderFilesSettingsSection(box, ctx) {
   const errorEl = box.querySelector('#fsError');
   const listEl = box.querySelector('#fsMountsList');
   const formEl = box.querySelector('#fsMountForm');
+  const nameEl = box.querySelector('#fsMountName');
+  const pathEl = box.querySelector('#fsMountPath');
+  const readOnlyEl = box.querySelector('#fsMountReadonly');
+  const confirmEl = box.querySelector('#fsMountConfirm');
+  let editingId = 0;
+  const rootOf = (m) => {
+    try { return JSON.parse(m.config || '{}').root || m.mountPath; }
+    catch (e) { return m.mountPath; }
+  };
+  const editingMount = () => locals.find(x => Number(x.id) === editingId) || {};
   const renderMounts = () => {
     if (!locals.length) {
       listEl.innerHTML = '<p class="muted">还没有登记本地文件夹</p>';
@@ -5301,9 +5315,17 @@ async function renderFilesSettingsSection(box, ctx) {
     }
     listEl.innerHTML = locals.map(m =>
       `<div class="roots-row"><code>${esc(m.name)}</code>` +
-      `<span class="muted">${esc(m.mountPath)}</span>` +
+      `<span class="muted">${esc(rootOf(m))}</span>` +
+      (m.readOnly ? '<span class="roots-ro">只读</span>' : '') +
+      `<button type="button" data-fs-edit="${m.id}">编辑</button>` +
       `<button type="button" data-fs-acl="${m.id}">授权</button>` +
       `<button type="button" data-fs-del="${m.id}" class="danger">删除</button></div>`).join('');
+    listEl.querySelectorAll('[data-fs-edit]').forEach(b => {
+      b.onclick = () => {
+        const m = locals.find(x => String(x.id) === b.dataset.fsEdit);
+        if (m) openForm(m);
+      };
+    });
     listEl.querySelectorAll('[data-fs-acl]').forEach(b => {
       b.onclick = async () => {
         const m = locals.find(x => String(x.id) === b.dataset.fsAcl);
@@ -5324,41 +5346,67 @@ async function renderFilesSettingsSection(box, ctx) {
       };
     });
   };
-  addPathBrowseBtn(box.querySelector('#fsRoot'), { title: '选择网盘根目录' });
-  addPathBrowseBtn(box.querySelector('#fsMountPath'), { title: '选择本地文件夹' });
-  const closeForm = () => {
-    if (formEl) formEl.hidden = true;
-    box.querySelector('#fsMountName').value = '';
-    box.querySelector('#fsMountPath').value = '';
-    if (errorEl) errorEl.textContent = '';
-  };
-  box.querySelector('#fsMountAddBtn').onclick = () => {
-    if (errorEl) errorEl.textContent = '';
-    if (formEl && formEl.hidden) { formEl.hidden = false; box.querySelector('#fsMountName').focus(); }
-    else closeForm();
-  };
-  box.querySelector('#fsMountCancel').onclick = closeForm;
-  box.querySelector('#fsMountConfirm').onclick = async () => {
-    if (errorEl) errorEl.textContent = '';
-    const name = box.querySelector('#fsMountName').value.trim();
-    const root = box.querySelector('#fsMountPath').value.trim();
-    if (!name || !root) { if (errorEl) errorEl.textContent = '名称和目录不能为空'; return; }
-    try {
-      await api('/api/mounts', { method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: name, mountPath: '/local/' + name,
-                               driver: 'local', config: JSON.stringify({ root: root }),
-                               enabled: 1 }) });
-    } catch (e) {
-      if (errorEl) errorEl.textContent = '添加失败：' + e;
-      return;
-    }
-    closeForm();
+  const refreshLocals = async () => {
     try { mounts = await (await api('/api/mounts')).json(); }
     catch (e) { /* 忽略 */ }
     locals.length = 0;
     locals.push(...(Array.isArray(mounts) ? mounts : []).filter(m => m.driver === 'local'));
     renderMounts();
+  };
+  const openForm = (m) => {
+    editingId = m ? Number(m.id) : 0;
+    if (formEl) formEl.hidden = false;
+    nameEl.value = m ? m.name : '';
+    pathEl.value = m ? rootOf(m) : '';
+    readOnlyEl.checked = !!(m && m.readOnly);
+    confirmEl.textContent = m ? '保存' : '确定';
+    if (errorEl) errorEl.textContent = '';
+    if (nameEl.focus) nameEl.focus();
+  };
+  addPathBrowseBtn(box.querySelector('#fsRoot'), { title: '选择网盘根目录' });
+  addPathBrowseBtn(pathEl, { title: '选择本地文件夹' });
+  const closeForm = () => {
+    editingId = 0;
+    if (formEl) formEl.hidden = true;
+    nameEl.value = '';
+    pathEl.value = '';
+    readOnlyEl.checked = false;
+    confirmEl.textContent = '确定';
+    if (errorEl) errorEl.textContent = '';
+  };
+  box.querySelector('#fsMountAddBtn').onclick = () => {
+    if (errorEl) errorEl.textContent = '';
+    if (formEl && formEl.hidden) openForm(null);
+    else closeForm();
+  };
+  box.querySelector('#fsMountCancel').onclick = closeForm;
+  box.querySelector('#fsMountConfirm').onclick = async () => {
+    if (errorEl) errorEl.textContent = '';
+    const name = nameEl.value.trim();
+    const root = pathEl.value.trim();
+    if (!name || !root) { if (errorEl) errorEl.textContent = '名称和目录不能为空'; return; }
+    const old = editingMount();
+    const payload = {
+      name: name,
+      mountPath: editingId ? old.mountPath : '/local/' + name,
+      driver: 'local',
+      config: JSON.stringify({ root: root }),
+      readOnly: readOnlyEl.checked ? 1 : 0,
+      enabled: 1,
+      sort: editingId ? (old.sort || 0) : 0
+    };
+    if (editingId) payload.id = editingId;
+    try {
+      await api(editingId ? '/api/mounts/update' : '/api/mounts', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload) });
+    } catch (e) {
+      if (errorEl) errorEl.textContent =
+        (editingId ? '保存失败：' : '添加失败：') + e;
+      return;
+    }
+    closeForm();
+    await refreshLocals();
   };
   if (ctx) {
     ctx.collectors.push(() => {
@@ -6476,8 +6524,8 @@ async function saveMountEntry(mount, rel, isDir, size) {
         '</select></label>' +
       (readOnlyNames
         ? '<p class="picker-note muted">' + esc(readOnlyNames) +
-          ' 为只读位置，不能作为保存目标；可在「存储」页取消只读，' +
-          '或把可写子目录单独登记为本地文件夹。</p>'
+          ' 为只读位置，不能作为保存目标；可把其中不含网盘数据的' +
+          '可写子目录单独登记为本地文件夹。</p>'
         : '') +
       '<div class="transfer-browse">' +
         '<div class="transfer-pathbar">' +

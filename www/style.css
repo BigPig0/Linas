@@ -2126,3 +2126,8 @@ table.mount-files td.name > .file-name { display: inline-block;
 
 /* 位置下拉的只读提示 */
 .picker-note { margin: -4px 0 10px; font-size: 12px; line-height: 1.5; }
+
+/* 本地文件夹列表：只读标记 + 编辑表单里的复选框宽度 */
+.roots-ro { flex: none; padding: 0 6px; font-size: 11px; color: var(--muted);
+  border: 1px solid var(--line); border-radius: 999px; }
+.add-dir-form input[type="checkbox"] { width: auto; }
