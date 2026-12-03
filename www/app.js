@@ -201,17 +201,18 @@ function refreshThemeDialog(accentOverride) {
 }
 
 let ws = null;
+let wsSuspended = false;
 
 function connectWS() {
-  if (ws) return;
+  if (ws || wsSuspended) return;
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   ws = new WebSocket(`${proto}://${location.host}/ws?ticket=${encodeURIComponent(state.ticket || '')}`);
   ws.onopen = () => { $('wsStatus').textContent = 'WS 已连接'; };
   ws.onclose = () => {
     $('wsStatus').textContent = '';
     ws = null;
-    // 服务重启/轮换过程中自动重连；已登录才重连，未登录静默
-    if (state.token || state.ticket) setTimeout(connectWS, 3000);
+    // 页面进入 bfcache 时由 pagehide 主动关闭，不在这里重连
+    if (!wsSuspended && (state.token || state.ticket)) setTimeout(connectWS, 3000);
   };
   ws.onerror = () => { $('wsStatus').textContent = 'WS 连接失败'; };
   ws.onmessage = (e) => handleWs(JSON.parse(e.data));
@@ -10850,6 +10851,25 @@ document.addEventListener('error', async (e) => {
 applyTheme(currentTheme(), false);   // 首屏主题已由 theme-init.js 设置，这里同步按钮/强调色
 initDropUpload();
 document.addEventListener('keydown', handleShortcut);
+
+// bfcache：页面进入后退/前进缓存前主动断开 WS，恢复时刷新票据并重连。
+window.addEventListener('pagehide', (e) => {
+  if (!e.persisted) return;
+  wsSuspended = true;
+  disconnectWS();
+});
+window.addEventListener('pageshow', (e) => {
+  if (!e.persisted) return;
+  wsSuspended = false;
+  if (state.token || state.ticket)
+    refreshTicket().then(connectWS).catch(connectWS);
+});
+// 移动端切后台/回来：没有连接时补一次（票据可能已过期）
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible' || ws || wsSuspended) return;
+  if (!state.token && !state.ticket) return;
+  refreshTicket().then(connectWS).catch(connectWS);
+});
 
 /*==================== 个人资料 / 修改密码 ====================*/
 
