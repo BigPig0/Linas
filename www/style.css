@@ -1889,13 +1889,8 @@ table.mount-files td.acts .act-menu button:hover { background: var(--bg-soft);
 .appearance-current button { margin-left: auto; }
 
 /* 影视详情：媒体页始终用影院深色，不受浅色主题影响 */
-.vdetail {
-  --bg: #0b0b0c; --surface: #141416; --card: #141416; --bg-soft: #1c1c1f;
-  --line: #2a2a2e; --text: #f3f0ea; --muted: #9b9a94;
-  --accent: #d6b36a; --accent-action: #d6b36a; --accent-ink: #141416;
-  border-radius: 18px; overflow: hidden; background: #0b0b0c;
-}
-.vdetail-hero { min-height: 340px; }
+.vdetail { border-radius: 18px; overflow: hidden; }
+.vdetail-hero { min-height: 340px; background-color: #141416; }
 .vdetail-main { padding: 28px; gap: 26px; }
 .vdetail-poster { width: 180px; flex-basis: 180px; border-radius: 12px;
   box-shadow: 0 14px 40px rgba(0, 0, 0, .55); }
@@ -1935,3 +1930,13 @@ table.files th {
 }
 table.files tbody tr:hover { background: color-mix(in srgb, var(--accent) 5%, transparent); }
 table.files tbody tr:last-child td { border-bottom: 0; }
+.drive-list table.files { border: 0; border-radius: 0; }
+.drive-location { border: 0; background: transparent; padding: 0; font: inherit;
+  font-weight: 600; font-size: 17px; color: var(--text); max-width: 100%; cursor: pointer; }
+.drive-location:focus { outline: none; }
+table.mount-files td.name > .file-ico,
+table.mount-files td.name > .file-name { vertical-align: middle; }
+table.mount-files td.name > .file-name { display: inline-block;
+  max-width: calc(100% - 40px); }
+.drive-list .col-path, .drive-list td.path { width: 26%; color: var(--muted);
+  font-size: 12px; }

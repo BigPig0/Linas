@@ -3616,266 +3616,56 @@ async function renderSync(panel) {
     return shareKeyLabel(key);
   };
 
-  let html = '<div class="toolbar files-bar">' +
-    '<button id="syncRefresh">刷新</button> ' +
-    '<button id="syncAddDevice">注册设备</button> ' +
-    '<button id="syncAddFolder">新增配对</button> ' +
-    (admin ? `<label class="share-check"><input id="syncAllDevices" type="checkbox"` +
-      (state.syncAllDevices ? ' checked' : '') + '> 全部用户设备</label> ' : '') +
-    '<span class="muted">同步由客户端发起；此处用于预配置服务端配对、管理与吊销设备令牌</span></div>';
-
-  html += '<h3>同步设备</h3>';
-  if (!devices.length) {
-    html += '<p class="muted">还没有注册设备（可在客户端登录后注册，或在此生成令牌后填入客户端）</p>';
-  } else {
-    html += '<table><thead><tr>' + (state.syncAllDevices && admin ? '<th>用户</th>' : '') +
-      '<th>名称</th><th>平台</th><th>注册时间</th><th>最后在线</th><th>状态</th>' +
-      '<th>操作</th></tr></thead><tbody>';
-    for (const d of devices) {
-      const revoked = !!d.revoked;
-      html += '<tr>' + (state.syncAllDevices && admin
-          ? '<td>' + esc(d.user || '') + '</td>' : '') +
-        '<td>' + esc(d.name || '') + '</td>' +
-        '<td>' + esc(d.platform || '-') + '</td>' +
-        '<td>' + (d.createdAt ? fmtTime(d.createdAt) : '-') + '</td>' +
-        '<td>' + (d.lastSeen ? fmtTime(d.lastSeen) : '-') + '</td>' +
-        '<td>' + (revoked ? '<span class="muted">已吊销</span>' : '正常') + '</td>' +
-        '<td>' + (revoked ? '-' :
-          `<button data-sync-revoke="${d.id}">吊销</button>`) + '</td></tr>';
-    }
-    html += '</tbody></table>';
-  }
-
-  html += '<h3>同步文件夹（服务端配对）</h3>';
-  if (!folders.length) {
-    html += '<p class="muted">还没有配对文件夹。可在客户端「同步」页添加，或在此预配置。</p>';
-  } else {
-    html += '<table><thead><tr><th>名称</th><th>根</th><th>路径</th><th>方向</th>' +
-      '<th>操作</th></tr></thead><tbody>';
-    for (const f of folders) {
-      html += '<tr><td>' + esc(f.name || '') + '</td>' +
-        '<td>' + esc(rootLabel(f.root)) + '</td>' +
-        '<td>' + esc(f.path || '/') + '</td>' +
-        '<td>' + esc(f.direction || '') + '</td>' +
-        '<td><button data-sync-unpair="' + f.id + '">移除配对</button></td></tr>';
-    }
-    html += '</tbody></table>';
-  }
-
-  panel.innerHTML = html;
-
-  const refresh = panel.querySelector('#syncRefresh');
-  if (refresh) refresh.onclick = () => loadTab('sync');
-  const allBox = panel.querySelector('#syncAllDevices');
-  if (allBox) allBox.onchange = () => {
-    state.syncAllDevices = allBox.checked;
-    loadTab('sync');
-  };
-  const addDevice = panel.querySelector('#syncAddDevice');
-  if (addDevice) addDevice.onclick = async () => {
-    const name = await modalPrompt('设备名称（用于冲突副本命名，如 DESKTOP-01）', 'web-provision');
-    if (name === null) return;
-    try {
-      const res = await api('/api/sync/v1/devices', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: name.trim() || 'web-provision', platform: 'web' }),
-      });
-      const info = await res.json();
-      await modalInfo('设备令牌（只显示一次）',
-        '<p>设备名：' + esc(info.name || name) + '</p>' +
-        '<p>请立即复制到客户端；关闭后无法再次查看：</p>' +
-        '<p><code style="word-break:break-all">' + esc(info.token || '') + '</code></p>');
-    } catch (e) {
-      modalInfo('注册失败', '<p class="error">' + esc(String(e)) + '</p>');
-    }
-    loadTab('sync');
-  };
-  const addFolder = panel.querySelector('#syncAddFolder');
-  if (addFolder) addFolder.onclick = () => openSyncPairDialog(roots);
-  panel.querySelectorAll('[data-sync-revoke]').forEach(b => b.onclick = async () => {
-    if (!(await modalConfirm('吊销该设备令牌？该设备将立即无法同步。', { danger: true, okText: '吊销' }))) return;
-    try { await api('/api/sync/v1/devices/' + b.dataset.syncRevoke, { method: 'DELETE' }); }
-    catch (e) { notify('吊销失败：' + e); }
-    loadTab('sync');
-  });
-  panel.querySelectorAll('[data-sync-unpair]').forEach(b => b.onclick = async () => {
-    if (!(await modalConfirm('移除该配对？只删除配对，不会删除任何文件。', { danger: true, okText: '移除' }))) return;
-    try { await api('/api/sync/v1/folders/' + b.dataset.syncUnpair, { method: 'DELETE' }); }
-    catch (e) { notify('移除失败：' + e); }
-    loadTab('sync');
-  });
-}
-
-/** 预配置配对：根 + 路径 + 方向 + 名称。 */
-function openSyncPairDialog(roots) {
-  const dlg = document.createElement('div');
-  dlg.className = 'modal';
-  dlg.style.display = 'flex';
-  const options = (roots || []).map(r =>
-    `<option value="${esc(r.key)}"${r.writable ? '' : ' data-readonly="1"'}>` +
-    `${esc(r.label)}${r.writable ? '' : '（只读）'}</option>`).join('');
-  dlg.innerHTML =
-    '<div class="modal-box" style="min-width:420px"><h3>新增同步配对</h3>' +
-    '<p class="muted">路径相对于所选根；留空 = 整个根。客户端仍需在本机选择对应目录。</p>' +
-    '<table><tbody>' +
-    '<tr><td>名称</td><td><input id="spName" type="text" placeholder="可选，默认取目录名"></td></tr>' +
-    '<tr><td>服务端根</td><td><select id="spRoot">' + options + '</select></td></tr>' +
-    '<tr><td>路径</td><td><input id="spPath" type="text" placeholder="如 work/docs"></td></tr>' +
-    '<tr><td>方向</td><td><select id="spDir">' +
-    '<option value="two-way">双向</option><option value="up">仅上传</option>' +
-    '<option value="down">仅下载</option></select></td></tr>' +
-    '</tbody></table><p id="spError" class="error"></p>' +
-    '<div class="modal-actions"><button id="spCancel" type="button">取消</button>' +
-    '<button id="spOk" type="button" class="primary">创建配对</button></div></div>';
-  document.body.appendChild(dlg);
-  openModalCount++;
-  const close = () => {
-    openModalCount = Math.max(0, openModalCount - 1);
-    if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
-  };
-  dlg.querySelector('#spCancel').onclick = close;
-  dlg.onclick = (e) => { if (e.target === dlg) close(); };
-  dlg.querySelector('#spOk').onclick = async () => {
-    const name = dlg.querySelector('#spName').value.trim();
-    const root = dlg.querySelector('#spRoot').value;
-    const path = dlg.querySelector('#spPath').value.trim();
-    const direction = dlg.querySelector('#spDir').value;
-    try {
-      await api('/api/sync/v1/folders', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, root, path, direction }),
-      });
-      close();
-      loadTab('sync');
-    } catch (e) {
-      dlg.querySelector('#spError').textContent = String(e);
-    }
-  };
-}
-
-async function renderFiles(panel) {
-  state.filesShare = state.filesShare || '';
-  state.filesPath = state.filesPath || '';
-  state.filesSearch = state.filesSearch || '';
-
-  // 根列表：我的网盘（@private）+ 本地文件夹（mount:<id>）；共享不出现在文件页
-  let shares = [];
-  try { shares = await (await api('/api/files/roots')).json(); } catch (e) { shares = []; }
-  if (!shares.length) {
-    panel.innerHTML = '<p>暂无可用位置（请检查 [Files] root 配置）</p>';
-    return;
-  }
-  // 离线下载入口：未启用/引擎未就绪时不显示（不影响文件页其它功能）
-  try {
-    state.downloadInfo = await (await api('/api/downloads/roots')).json();
-  } catch (e) {
-    state.downloadInfo = null;
-  }
-  state.downloadEnabled = !!(state.downloadInfo && state.downloadInfo.enabled &&
-                             state.downloadInfo.engineReady);
-  const names = shares.map(s => s.key);
-  if (!names.includes(state.filesShare))
-    state.filesShare = names[0];
-  syncHash();                      // 补上默认共享/实际路径
-
-  // 本地文件夹：复用存储页的挂载浏览器（只列出本地文件夹）
-  if (String(state.filesShare).startsWith('mount:')) {
-    state.filesTrash = false;
-    state.filesList = '';
-    let allMounts = [];
-    try { allMounts = await (await api('/api/mounts')).json(); }
-    catch (e) { allMounts = []; }
-    const localMounts = allMounts.filter(m => m.driver === 'local');
-    const rootLabel = (shares.find(s => s.key === state.filesShare) || {}).label || '';
-    const topBar = '<div class="toolbar files-bar">' +
-      '<label>位置：<select id="filesShare">' +
-      shares.map(r => `<option value="${r.key}"${r.key === state.filesShare ? ' selected' : ''}>` +
-        `${esc(r.label)}${r.kind === 'mount' ? '（本地文件夹）' : ''}</option>`).join('') +
-      '</select></label> ' +
-      '<button id="mountUp">上一级</button> <button id="mountRefresh">刷新</button> ' +
-      '<span class="muted">本地文件夹：' + esc(rootLabel) + '</span></div>';
-    await renderMounts(panel, { mounts: localMounts, shareMode: true, topBar: topBar,
-                                rerender: () => renderFiles(panel) });
-    const sel = panel.querySelector('#filesShare');
-    if (sel) sel.onchange = () => {
-      state.filesShare = sel.value;
-      state.filesPath = '';
-      state.filesTrash = false;
-      state.filesList = '';
-      loadTab('files');
-    };
-    return;
-  }
-
-  if (state.filesTrash) return renderTrash(panel, shares);
-
-  // 收藏集合（用于列表行的星标状态；失败不影响列表）
-  try {
-    const favs = await (await api('/api/files/favorites')).json();
-    state.filesFavSet = new Set((favs.entries || []).map(
-      e => (e.share || '') + '|' + e.path));
-  } catch (e) {
-    state.filesFavSet = new Set();
-  }
-
-  let data = { entries: [], writable: false, total: 0 };
-  const sortParts = String(state.filesSort || 'name_asc').split('_');
-  const sortKey = sortParts[0] || 'name';
-  const sortOrder = sortParts[1] || 'asc';
-  try {
-    data = await (await api(fileApiUrl('/api/files', state.filesShare, state.filesPath) +
-      '&sort=' + encodeURIComponent(sortKey) + '&order=' + encodeURIComponent(sortOrder) +
-      '&limit=' + state.filesLimit + '&offset=' + state.filesOffset)).json();
-  } catch (e) {
-    data = { entries: [], writable: false, total: 0, error: String(e) };
-  }
-  const writable = !!data.writable;
-  const crumb = [];
-  const parts = (state.filesPath || '').split('/').filter(Boolean);
-  const rootInfo = shares.find(s => s.key === state.filesShare) || { label: state.filesShare };
-  const caps = rootInfo.capabilities ||
-    { versions: true, trash: true, favorites: true, recent: true, index: true,
-      shareLink: true, offlineDownload: true };
-  crumb.push(`<a data-crumb="" href="#">${esc(rootInfo.label)}</a>`);
-  let acc = '';
-  parts.forEach((p, i) => {
-    acc = acc ? acc + '/' + p : p;
-    crumb.push(`<a data-crumb="${esc(acc)}" href="#">${esc(p)}</a>`);
-  });
-
-  let html = '<div class="toolbar files-bar">' +
-    (rootInfo.kind === 'private'
-      ? '<span class="muted" title="只有你自己能访问">🔒 仅自己可见</span>' : '') +
-    '<label>位置：<select id="filesShare">' +
-    shares.map(r => `<option value="${r.key}"${r.key === state.filesShare ? ' selected' : ''}>` +
-      `${esc(r.label)}${r.kind === 'mount' ? '（本地文件夹）' : ''}</option>`).join('') +
-    '</select></label> ' +
-    '<button id="filesUp">上一级</button> <button id="filesRefresh">刷新</button> ' +
-    '<label>排序：<select id="filesSort">' +
-    [['name_asc', '名称 ↑'], ['name_desc', '名称 ↓'], ['mtime_desc', '时间 ↓'],
-     ['mtime_asc', '时间 ↑'], ['size_desc', '大小 ↓'], ['size_asc', '大小 ↑']]
-      .map(([v, t]) => `<option value="${v}"${state.filesSort === v ? ' selected' : ''}>${t}</option>`).join('') +
-    '</select></label> ' +
-    (caps.trash
-      ? `<button id="filesTrash">${state.filesTrash ? '返回文件' : '回收站'}</button> ` : '') +
-    (caps.favorites
-      ? `<button id="filesFavorites">${state.filesList === 'favorites' ? '返回文件' : '收藏夹'}</button> ` : '') +
-    (caps.recent
-      ? `<button id="filesRecent">${state.filesList === 'recent' ? '返回文件' : '最近'}</button> ` : '') +
-    `<button id="filesPathView">${state.filesPathView ? '列表视图' : '路径视图'}</button> ` +
-    (caps.shareLink ? '<button id="filesLinks">分享链接</button> ' : '') +
-    (isAdmin() && caps.index
-      ? '<button id="filesReindex" title="按磁盘内容重建当前位置的索引">重建索引</button> ' : '') +
-    (state.downloadEnabled
-      ? '<button id="filesDownload">离线下载</button> <button id="filesTasks">下载任务</button> ' : '') +
-    (writable ? '<button id="filesMkdir">新建目录</button> ' +
-      '<label class="upload" title="上传到当前目录">上传<input id="filesUpload" type="file" multiple hidden></label>' : '') +
-    '<label class="searchbox">🔍 <input id="filesSearch" type="search" placeholder="搜索文件名" ' +
-    `value="${esc(state.filesSearch || '')}"></label> <button id="filesSearchGo">搜索</button> ` +
-    (state.filesSearch ? '<button id="filesSearchClear">清除搜索</button> ' : '') +
-    '<span class="muted">路径：' + crumb.join(' / ') + '</span></div>';
+  const kindLabel = rootInfo.kind === 'private' ? '我的网盘'
+    : (rootInfo.kind === 'mount' ? '本地文件夹' : '共享位置');
+  const sortOptions = [['name_asc', '名称 ↑'], ['name_desc', '名称 ↓'],
+    ['mtime_desc', '时间 ↓'], ['mtime_asc', '时间 ↑'],
+    ['size_desc', '大小 ↓'], ['size_asc', '大小 ↑']]
+    .map(([v, t]) => `<option value="${v}"${state.filesSort === v ? ' selected' : ''}>${t}</option>`).join('');
+  let html = '<div class="drive-head">' +
+    '<div class="drive-title">' +
+      '<span class="drive-glyph">' + (rootInfo.kind === 'private' ? '🔒' : '📁') + '</span>' +
+      '<div class="drive-title-text">' +
+        '<div class="drive-name"><select id="filesShare" class="drive-location">' +
+          shares.map(r => `<option value="${r.key}"${r.key === state.filesShare ? ' selected' : ''}>` +
+            `${esc(r.label)}${r.kind === 'mount' ? '（本地文件夹）' : ''}</option>`).join('') +
+        '</select></div>' +
+        '<div class="drive-sub">' + esc(kindLabel) + '</div>' +
+      '</div>' +
+    '</div>' +
+    '<div class="drive-actions">' +
+      (writable
+        ? '<label class="upload" title="上传到当前目录">上传<input id="filesUpload" type="file" multiple hidden></label>' +
+          '<button id="filesMkdir" class="ghost" type="button">＋ 新建文件夹</button>'
+        : '') +
+      (caps.favorites
+        ? `<button id="filesFavorites" class="ghost" type="button">${state.filesList === 'favorites' ? '返回文件' : '收藏夹'}</button>` : '') +
+      (caps.recent
+        ? `<button id="filesRecent" class="ghost" type="button">${state.filesList === 'recent' ? '返回文件' : '最近'}</button>` : '') +
+      (caps.trash
+        ? `<button id="filesTrash" class="ghost" type="button">${state.filesTrash ? '返回文件' : '回收站'}</button>` : '') +
+      (caps.shareLink ? '<button id="filesLinks" class="ghost" type="button">分享链接</button>' : '') +
+      (state.downloadEnabled
+        ? '<button id="filesDownload" class="ghost" type="button">离线下载</button>' +
+          '<button id="filesTasks" class="ghost" type="button">任务</button>' : '') +
+      (isAdmin() && caps.index
+        ? '<button id="filesReindex" class="ghost" type="button" title="按磁盘内容重建当前位置的索引">重建索引</button>' : '') +
+    '</div>' +
+  '</div>' +
+  '<div class="drive-bar">' +
+    '<button id="filesUp" class="icon-btn" type="button" title="上一级">↑</button>' +
+    '<div class="drive-crumbs">' + crumb.join('<span class="crumb-sep">›</span>') + '</div>' +
+    '<div class="drive-tools">' +
+      '<div class="drive-search">🔍 <input id="filesSearch" type="search" placeholder="搜索文件名" ' +
+        `value="${esc(state.filesSearch || '')}" autocomplete="off"></div>` +
+      '<select id="filesSort" title="排序方式">' + sortOptions + '</select>' +
+      '<button id="filesPathView" class="icon-btn" type="button" title="切换列表/路径视图">' +
+        (state.filesPathView ? '☰' : '▦') + '</button>' +
+      '<button id="filesSearchGo" class="icon-btn" type="button" title="搜索">↵</button>' +
+      (state.filesSearch ? '<button id="filesSearchClear" class="icon-btn" type="button" title="清除搜索">✕</button>' : '') +
+      '<button id="filesRefresh" class="icon-btn" type="button" title="刷新">⟳</button>' +
+    '</div>' +
+  '</div>';
 
   if (state.filesSearch) {
     let found = { entries: [], total: 0 };
@@ -3993,29 +3783,48 @@ async function renderFiles(panel) {
   }
 
   if (data.error) {
-    html += `<p class="error">${esc(data.error)}</p>`;
+    html += '<div class="drive-empty error"><div class="drive-empty-icon">⚠️</div>' +
+      '<p class="error">' + esc(data.error) + '</p></div>';
   } else if (!data.entries.length) {
-    html += '<p class="muted">空目录</p>';
+    html += '<div class="drive-empty"><div class="drive-empty-icon">📂</div>' +
+      '<p>这里还是空的</p><span class="muted">' +
+      (writable ? '点右上角「上传」添加文件' : '只读位置') + '</span></div>';
   } else {
-    html += '<table class="files"><thead><tr><th>名称</th><th>大小</th><th>修改时间</th><th>操作</th></tr></thead><tbody>';
+    html += '<div class="drive-list"><table class="files mount-files">' +
+      '<thead><tr><th class="col-name">名称</th><th class="col-size">大小</th>' +
+      '<th class="col-time">修改时间</th><th class="col-acts"></th></tr></thead><tbody>';
     for (const e of data.entries) {
       const rel = joinRel(state.filesPath, e.name);
-      const icon = e.isDir ? '📁' : '📄';
-      html += `<tr><td>${e.isDir
-          ? `<a href="#" data-dir="${esc(rel)}">${icon} ${esc(e.name)}</a>`
-          : `${icon} ${esc(e.name)}`}</td>` +
-        `<td>${e.isDir ? '-' : humanSize(e.size)}</td>` +
-        `<td>${e.mtime ? fmtTime(e.mtime) : '-'}</td><td>` +
-        (!e.isDir ? `<a href="${esc(fileApiUrl('/api/files/download', state.filesShare, rel))}&ticket=${encodeURIComponent(state.ticket || '')}">下载</a> ` : '') +
-        `<button data-fav="${esc(rel)}" data-fav-share="${esc(state.filesShare)}"` +
-        `${state.filesFavSet && state.filesFavSet.has((state.filesShare || '') + '|' + rel) ? ' data-fav-on="1"' : ''}>` +
-        `${state.filesFavSet && state.filesFavSet.has((state.filesShare || '') + '|' + rel) ? '★' : '☆'}</button> ` +
-        `<button data-detail="${esc(rel)}" data-detail-share="${esc(state.filesShare)}">详情</button> ` +
-        (writable ? `<button data-rename="${esc(rel)}" data-name="${esc(e.name)}">重命名</button> ` +
-                    `<button data-del="${esc(rel)}" data-name="${esc(e.name)}">删除</button>` : '') +
-        '</td></tr>';
+      const isDir = !!e.isDir;
+      const kind = isDir ? '' : mountPreviewKind(e.name);
+      const icon = isDir ? '📁' : kind === 'image' ? '🖼️' : kind === 'video' ? '🎬'
+        : kind === 'audio' ? '🎵' : '📄';
+      const fav = !!(state.filesFavSet &&
+        state.filesFavSet.has((state.filesShare || '') + '|' + rel));
+      const nameHtml = isDir
+        ? `<a href="#" data-dir="${esc(rel)}" title="${esc(e.name)}">` +
+            `<span class="file-ico dir">${icon}</span>` +
+            `<span class="file-name">${esc(e.name)}</span></a>`
+        : `<span class="file-ico">${icon}</span>` +
+          `<span class="file-name" title="${esc(e.name)}">${esc(e.name)}</span>`;
+      html += `<tr data-mrow="${esc(rel)}">` +
+        `<td class="name" data-label="名称">${nameHtml}</td>` +
+        `<td class="size" data-label="大小">${isDir ? '—' : humanSize(e.size)}</td>` +
+        `<td class="time" data-label="修改时间">${e.mtime ? fmtTime(e.mtime) : '—'}</td>` +
+        `<td class="acts" data-label="操作">` +
+          (!isDir
+            ? `<a class="btn" href="${esc(fileApiUrl('/api/files/download', state.filesShare, rel))}` +
+              `&ticket=${encodeURIComponent(state.ticket || '')}" title="下载">下载</a>` : '') +
+          `<button type="button" data-fav="${esc(rel)}" data-fav-share="${esc(state.filesShare)}"` +
+            `${fav ? ' data-fav-on="1"' : ''} title="${fav ? '取消收藏' : '收藏'}">${fav ? '★' : '☆'}</button>` +
+          `<button type="button" data-detail="${esc(rel)}" data-detail-share="${esc(state.filesShare)}" title="详情">详情</button>` +
+          (writable
+            ? `<button type="button" data-rename="${esc(rel)}" data-name="${esc(e.name)}" title="重命名">重命名</button>` +
+              `<button type="button" data-del="${esc(rel)}" data-name="${esc(e.name)}" class="danger" title="删除">删除</button>`
+            : '') +
+        `</td></tr>`;
     }
-    html += '</tbody></table>';
+    html += '</tbody></table></div>';
     const total = Number(data.total || 0);
     if (total > state.filesLimit) {
       const from = state.filesOffset + 1;
