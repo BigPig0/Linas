@@ -2131,3 +2131,36 @@ table.mount-files td.name > .file-name { display: inline-block;
 .roots-ro { flex: none; padding: 0 6px; font-size: 11px; color: var(--muted);
   border: 1px solid var(--line); border-radius: 999px; }
 .add-dir-form input[type="checkbox"] { width: auto; }
+
+/* 影视详情：头部固定、下方内容区独立滚动；矮屏压缩头部，避免列表只剩一条缝 */
+.modal .vdetail { display: flex; flex-direction: column; max-height: 92vh;
+  overflow: hidden; }
+.vdetail-hero { flex: 0 0 auto; }
+.vdetail-content { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+
+@media (max-height: 860px) {
+  .vdetail-hero { min-height: 0; }
+  .vdetail-main { padding: 16px 20px; gap: 16px; }
+  .vdetail-poster { width: 120px; flex-basis: 120px; }
+  .vdetail-info h2 { font-size: 22px; }
+  .vdetail-meta { margin-bottom: 5px; }
+  .vdetail-plot { font-size: 13px; max-height: 4.8em; margin-bottom: 8px; }
+  .vdetail-actions button { padding: 7px 13px; }
+  .vmatch-list { max-height: none; overflow: visible; }
+}
+
+@media (max-height: 700px) {
+  .vdetail-main { padding: 12px 16px; gap: 12px; }
+  .vdetail-poster { width: 96px; flex-basis: 96px; }
+  .vdetail-info h2 { font-size: 19px; }
+  .vdetail-plot { max-height: 3.2em; }
+}
+
+@media (max-width: 900px) {
+  .vdetail-hero { min-height: 0; }
+}
+
+/* 手动匹配：搜索行输入框不要被弹窗的 block 表单样式撑满 */
+.modal .vmatch-row input { display: inline-block; width: auto; margin: 0; }
+.modal .vmatch-row .vmatch-q { flex: 1 1 220px; width: auto; }
+.modal .vmatch-row .vmatch-y { width: 110px; flex: 0 0 110px; }

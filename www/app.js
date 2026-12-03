@@ -2392,6 +2392,8 @@ function openVideoMatch(panel, opts) {
   if(!panel)
     return;
   panel.hidden = false;
+  const scroller = panel.closest('.vdetail-content');
+  if(scroller) scroller.scrollTop = 0;
   panel.innerHTML =
     '<div class="vmatch-head">手动搜索 TMDB（用正确的片名/剧名匹配）</div>' +
     '<div class="vmatch-row">' +
@@ -2495,8 +2497,10 @@ async function openVideoDetail(id) {
         '</div>' +
       '</div>' +
     '</div>' +
-    '<div class="vmatch" id="vdMatch" hidden></div>' +
-    '<div class="vdetail-extra" id="vdExtra"></div>' +
+    '<div class="vdetail-content">' +
+      '<div class="vmatch" id="vdMatch" hidden></div>' +
+      '<div class="vdetail-extra" id="vdExtra"></div>' +
+    '</div>' +
   '</div>';
   document.body.appendChild(dlg);
   dlg.style.display = 'flex';
@@ -2584,12 +2588,14 @@ async function openSeriesDetail(key) {
         '</div>' +
       '</div>' +
     '</div>' +
+    '<div class="vdetail-content">' +
     '<div class="vmatch" id="vsMatch" hidden></div>' +
     `<div class="vdetail-body"><div class="season-tabs" id="vsSeasons">` +
       seasons.map(s => `<button type="button" data-season="${s}"` +
         `${s === currentSeason ? ' class="active"' : ''}>第 ${s} 季</button>`).join('') +
     '</div><div id="vsEpisodes" class="ep-list"></div>' +
     '<div class="vdetail-extra" id="vsExtra"></div></div>' +
+    '</div>' +
   '</div>';
   document.body.appendChild(dlg);
   dlg.style.display = 'flex';
