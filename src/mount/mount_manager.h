@@ -106,6 +106,15 @@ public:
     void Transfer(int srcMountId, const std::string& from,
                   int dstMountId, const std::string& to, bool move,
                   std::function<void(bool, const std::string&)> cb);
+    /**
+     * 把挂载内的文件/目录复制到本地路径（目录递归；文件流式写入）。
+     * @param localPath 目标绝对路径（目录会在此创建，文件会写入该路径）
+     * @param progress 可选：已复制字节/总字节（目录总计未知时为 0）
+     * @param cb       完成回调：成功标志、总字节数、错误
+     */
+    void SaveToLocal(int mountId, const std::string& path, const std::string& localPath,
+                     std::function<void(uint64_t done, uint64_t total)> progress,
+                     std::function<void(bool, uint64_t bytes, const std::string& error)> cb);
 
     /*---------- 授权 ----------*/
     bool ListAcls(int mountId, std::vector<MountAcl>& out);
@@ -161,7 +170,14 @@ private:
                        uint64_t size, OpDone cb);
     void ReadToTemp(const std::shared_ptr<IMountDriver>& src,
                     const std::string& srcPath, uint64_t size, const std::string& tmp,
-                    OpDone cb);
+                    OpDone cb,
+                    std::function<void(uint64_t done, uint64_t total)> progress = nullptr);
+    /** 递归复制挂载目录到本地路径（供 SaveToLocal 使用）。 */
+    void SaveTree(const std::shared_ptr<IMountDriver>& src, const std::string& srcPath,
+                  const std::string& dstPath, int depth,
+                  const std::shared_ptr<uint64_t>& bytes,
+                  std::function<void(uint64_t done, uint64_t total)> progress,
+                  OpDone cb);
     void EnsureDir(const std::shared_ptr<IMountDriver>& dst, const std::string& path,
                    OpDone cb);
     void RemoveTree(const std::shared_ptr<IMountDriver>& src, const std::string& path,

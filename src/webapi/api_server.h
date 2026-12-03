@@ -491,6 +491,20 @@ private:
     CGeoIndex                                    m_geo;            // 离线反向地理编码（可空）
     CShareLinks                                  m_links;      // 分享链接（独立表）
 
+    /*---------- 挂载 → Linas 文件「转存」任务（内存态，轮询进度） ----------*/
+    struct MountSaveJob {
+        std::string user;
+        std::string name;      // 最终文件名
+        std::string relPath;   // 相对网盘根
+        std::string state;     // running / done / failed
+        uint64_t    doneBytes = 0;
+        uint64_t    totalBytes = 0;
+        std::string error;
+        int64_t     updatedAt = 0;
+    };
+    std::mutex                                   m_mountSaveMutex;
+    std::map<std::string, MountSaveJob>          m_mountSaveJobs;
+
     /** 重复检测状态（工作线程写、事件循环读，用互斥保护结果集） */
     std::atomic<bool>                            m_dedupRunning{false};
     std::atomic<int>                             m_dedupTotal{0};

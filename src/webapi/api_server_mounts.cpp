@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -13,7 +14,10 @@
 #include "application.h"
 #include "auth_manager.h"
 #include "config.h"
+#include "fs_path.h"
+#include "fs_service.h"
 #include "mount_manager.h"
+#include "share.h"
 #include "mount_sha256.h"
 #include "cloud_http.h"
 #include "cJSON.h"
@@ -1279,6 +1283,191 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         });
         return;
     }
+    // 转存：把挂载内的文件/目录复制进「我的网盘」（Linas 文件）。
+    // 大文件/大目录可能很久，接口立即返回任务 id，前端轮询进度。
+    if(path == "/api/mounts/save" && msg.method == METHOD::POST) {
+        if(!writable) {
+            SendError(response, 403, "forbidden");
+            return;
+        }
+        if(m_fs == nullptr) {
+            SendError(response, 503, "file service not available");
+            return;
+        }
+        const int id = static_cast<int>(JsonUint(msg.content, "mount"));
+        const std::string rel = JsonString(msg.content, "path");
+        MountInfo mount;
+        std::string driverPath, error;
+        if(rel.empty() || !manager->Resolve(id, rel, mount, driverPath, error)
+           || driverPath.empty() || driverPath == "/") {
+            SendError(response, 400,
+                      error.empty() ? "不能转存挂载根目录" : error.c_str());
+            return;
+        }
+        if(!allowed(mount.id, false)) {
+            SendError(response, 403, "forbidden");
+            return;
+        }
+
+        std::string relDir;
+        if(!CFsPath::NormalizeRel(JsonString(msg.content, "dir"), relDir, error)) {
+            SendError(response, 400, error.c_str());
+            return;
+        }
+        std::string rootKey, owner;
+        if(!MapShareToFsRoot(user, "", rootKey, owner)) {
+            SendError(response, 400, "网盘不可用");
+            return;
+        }
+        ShareDef targetShare;
+        std::string dirAbs;
+        if(!ResolveSharePath(user, "", relDir, true, targetShare, dirAbs, response))
+            return;
+        std::error_code ec;
+        if(!fs::exists(dirAbs, ec)) {
+            fs::create_directories(dirAbs, ec);
+            if(ec) {
+                SendError(response, 400,
+                          ("创建目标目录失败：" + ec.message()).c_str());
+                return;
+            }
+        } else if(!fs::is_directory(dirAbs, ec)) {
+            SendError(response, 400, "目标不是目录");
+            return;
+        }
+
+        std::string name = CFsPath::NameOf(driverPath);
+        if(name.empty() || name == "." || name == ".."
+           || name.find('/') != std::string::npos) {
+            SendError(response, 400, "无法识别的文件名");
+            return;
+        }
+        // 重名自动加序号：name.ext → name (1).ext
+        std::string base = name, ext;
+        const size_t dot = name.find_last_of('.');
+        if(dot != std::string::npos && dot > 0 && dot + 1 < name.size()) {
+            base = name.substr(0, dot);
+            ext = name.substr(dot);
+        }
+        std::string finalName = name;
+        for(int n = 1; n < 1000; ++n) {
+            std::error_code exEc;
+            if(!fs::exists(fs::path(dirAbs) / finalName, exEc))
+                break;
+            finalName = base + " (" + std::to_string(n) + ")" + ext;
+        }
+        {
+            std::error_code exEc;
+            if(fs::exists(fs::path(dirAbs) / finalName, exEc)) {
+                SendError(response, 409, "目标目录同名文件过多");
+                return;
+            }
+        }
+        const std::string finalRel = relDir.empty() ? finalName
+                                                    : (relDir + "/" + finalName);
+
+        std::string rootAbs;
+        if(!m_fs->ResolveRoot(rootKey, owner, rootAbs, error)) {
+            SendError(response, 500, error.c_str());
+            return;
+        }
+        const int64_t now = static_cast<int64_t>(std::time(nullptr));
+        {
+            std::lock_guard<std::mutex> lock(m_mountSaveMutex);
+            for(auto it = m_mountSaveJobs.begin(); it != m_mountSaveJobs.end();) {
+                if((it->second.state == "done" || it->second.state == "failed")
+                   && now - it->second.updatedAt > 3600)
+                    it = m_mountSaveJobs.erase(it);
+                else
+                    ++it;
+            }
+        }
+        const std::string jobId = CryptoRandomHex(12);
+        const std::string stagingDir =
+            (fs::path(rootAbs) / ".linas-transfers" / jobId).string();
+        fs::create_directories(stagingDir, ec);
+        if(ec) {
+            SendError(response, 500, ("创建暂存目录失败：" + ec.message()).c_str());
+            return;
+        }
+        const std::string itemPath = (fs::path(stagingDir) / finalName).string();
+        {
+            std::lock_guard<std::mutex> lock(m_mountSaveMutex);
+            MountSaveJob job;
+            job.user = user.name;
+            job.name = finalName;
+            job.relPath = finalRel;
+            job.state = "running";
+            job.updatedAt = now;
+            m_mountSaveJobs[jobId] = job;
+        }
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddStringToObject(root, "id", jobId.c_str());
+        cJSON_AddStringToObject(root, "name", finalName.c_str());
+        cJSON_AddStringToObject(root, "path", finalRel.c_str());
+        SendJson(response, root);
+        cJSON_Delete(root);
+
+        manager->SaveToLocal(mount.id, rel, itemPath,
+            [this, jobId](uint64_t done, uint64_t total) {
+                std::lock_guard<std::mutex> lock(m_mountSaveMutex);
+                auto it = m_mountSaveJobs.find(jobId);
+                if(it == m_mountSaveJobs.end())
+                    return;
+                it->second.doneBytes = done;
+                if(total > 0)
+                    it->second.totalBytes = total;
+                it->second.updatedAt = static_cast<int64_t>(std::time(nullptr));
+            },
+            [this, jobId, stagingDir, itemPath, rootKey, owner, finalRel](
+                bool ok, uint64_t bytes, const std::string& err) {
+                std::string error = err;
+                if(ok) {
+                    FsEntry entry;
+                    std::string importError;
+                    if(!m_fs->ImportTree(rootKey, owner, finalRel, itemPath,
+                                         &entry, importError)) {
+                        ok = false;
+                        error = importError;
+                    }
+                }
+                std::error_code cleanupEc;
+                fs::remove_all(stagingDir, cleanupEc);
+                std::lock_guard<std::mutex> lock(m_mountSaveMutex);
+                auto it = m_mountSaveJobs.find(jobId);
+                if(it == m_mountSaveJobs.end())
+                    return;
+                it->second.state = ok ? "done" : "failed";
+                it->second.doneBytes = bytes;
+                it->second.updatedAt = static_cast<int64_t>(std::time(nullptr));
+                it->second.error = ok ? "" : (error.empty() ? "转存失败" : error);
+            });
+        return;
+    }
+    if(path == "/api/mounts/save" && msg.method == METHOD::GET) {
+        const std::string jobId = QueryValue(query, "id");
+        std::lock_guard<std::mutex> lock(m_mountSaveMutex);
+        auto it = m_mountSaveJobs.find(jobId);
+        if(jobId.empty() || it == m_mountSaveJobs.end()
+           || (it->second.user != user.name && !admin)) {
+            SendError(response, 404, "task not found");
+            return;
+        }
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddStringToObject(root, "id", jobId.c_str());
+        cJSON_AddStringToObject(root, "state", it->second.state.c_str());
+        cJSON_AddStringToObject(root, "name", it->second.name.c_str());
+        cJSON_AddStringToObject(root, "path", it->second.relPath.c_str());
+        cJSON_AddNumberToObject(root, "doneBytes",
+                                static_cast<double>(it->second.doneBytes));
+        cJSON_AddNumberToObject(root, "totalBytes",
+                                static_cast<double>(it->second.totalBytes));
+        cJSON_AddStringToObject(root, "error", it->second.error.c_str());
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
     if(path == "/api/mounts/download" && msg.method == METHOD::GET) {
         const int id = std::atoi(QueryValue(query, "mount").c_str());
         const std::string rel = UrlDecode(QueryValue(query, "path"));

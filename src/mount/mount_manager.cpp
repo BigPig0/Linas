@@ -1359,8 +1359,9 @@ void CMountManager::CopyFileEntry(const std::shared_ptr<IMountDriver>& src,
 
 void CMountManager::ReadToTemp(const std::shared_ptr<IMountDriver>& src,
                                const std::string& srcPath, uint64_t size,
-                               const std::string& tmp, OpDone cb) {
-    if(src->ReadToFile(srcPath, tmp, nullptr, cb))
+                               const std::string& tmp, OpDone cb,
+                               std::function<void(uint64_t done, uint64_t total)> progress) {
+    if(src->ReadToFile(srcPath, tmp, progress, cb))
         return;
     // 驱动未实现流式读取：按 4MB 分块 ReadRange 写入临时文件
     auto out = std::make_shared<std::ofstream>(tmp, std::ios::binary | std::ios::trunc);
@@ -1370,16 +1371,18 @@ void CMountManager::ReadToTemp(const std::shared_ptr<IMountDriver>& src,
     }
     auto offset = std::make_shared<uint64_t>(0);
     auto step = std::make_shared<std::function<void()>>();
-    *step = [src, srcPath, size, out, offset, step, cb]() {
+    *step = [src, srcPath, size, out, offset, step, progress, cb]() {
         if(*offset >= size) {
             out->close();
+            if(progress)
+                progress(size, size);
             cb(true, "");
             return;
         }
         const uint64_t take = std::min<uint64_t>(4ull * 1024 * 1024, size - *offset);
         src->ReadRange(srcPath, *offset, take,
-            [out, offset, step, cb](bool ok, const std::string& data,
-                                    const std::string& err) {
+            [size, out, offset, step, progress, cb](bool ok, const std::string& data,
+                                                    const std::string& err) {
             if(!ok) {
                 out->close();
                 cb(false, err);
@@ -1397,10 +1400,124 @@ void CMountManager::ReadToTemp(const std::shared_ptr<IMountDriver>& src,
                 return;
             }
             *offset += data.size();
+            if(progress)
+                progress(*offset, size);
             (*step)();
         });
     };
     (*step)();
+}
+
+void CMountManager::SaveToLocal(
+    int mountId, const std::string& path, const std::string& localPath,
+    std::function<void(uint64_t done, uint64_t total)> progress,
+    std::function<void(bool, uint64_t bytes, const std::string& error)> cb) {
+    MountInfo mount;
+    std::string driverPath, error;
+    if(!Resolve(mountId, path, mount, driverPath, error)) {
+        cb(false, 0, error);
+        return;
+    }
+    auto driver = DriverFor(mount, error);
+    if(driver == nullptr) {
+        cb(false, 0, error);
+        return;
+    }
+    driver->Stat(driverPath, [this, driver, driverPath, localPath, progress, cb](
+                                 bool ok, const MountEntry& entry,
+                                 const std::string& err) {
+        if(!ok) {
+            cb(false, 0, err);
+            return;
+        }
+        if(!entry.isDir) {
+            if(progress)
+                progress(0, entry.size);
+            ReadToTemp(driver, driverPath, entry.size, localPath,
+                [entry, cb](bool okFile, const std::string& errFile) {
+                    cb(okFile, okFile ? entry.size : 0, errFile);
+                },
+                progress);
+            return;
+        }
+        auto bytes = std::make_shared<uint64_t>(0);
+        SaveTree(driver, driverPath, localPath, 0, bytes, progress,
+            [bytes, cb](bool okTree, const std::string& errTree) {
+                cb(okTree, *bytes, errTree);
+            });
+    });
+}
+
+void CMountManager::SaveTree(const std::shared_ptr<IMountDriver>& src,
+                             const std::string& srcPath, const std::string& dstPath,
+                             int depth, const std::shared_ptr<uint64_t>& bytes,
+                             std::function<void(uint64_t done, uint64_t total)> progress,
+                             OpDone cb) {
+    if(depth > 64) {
+        cb(false, "目录层级过深");
+        return;
+    }
+    std::error_code dirEc;
+    fs::create_directories(dstPath, dirEc);
+    if(dirEc) {
+        cb(false, "创建本地目录失败: " + dirEc.message());
+        return;
+    }
+    src->List(srcPath, [this, src, srcPath, dstPath, depth, bytes, progress, cb](
+                            bool ok, const std::vector<MountEntry>& entries,
+                            const std::string& err) {
+        if(!ok) {
+            cb(false, err);
+            return;
+        }
+        auto list = std::make_shared<std::vector<MountEntry>>(entries);
+        auto index = std::make_shared<size_t>(0);
+        auto step = std::make_shared<std::function<void()>>();
+        *step = [this, src, srcPath, dstPath, depth, bytes, progress, cb,
+                 list, index, step]() {
+            if(*index >= list->size()) {
+                cb(true, "");
+                return;
+            }
+            const MountEntry entry = (*list)[(*index)++];
+            if(entry.name.empty() || entry.name == "." || entry.name == ".."
+               || entry.name.find('/') != std::string::npos
+               || entry.name.find('\\') != std::string::npos) {
+                cb(false, "远端返回了非法文件名");
+                return;
+            }
+            const std::string childSrc = JoinDriverPath(srcPath, entry.name);
+            const std::string childDst = (fs::path(dstPath) / entry.name).string();
+            if(entry.isDir) {
+                SaveTree(src, childSrc, childDst, depth + 1, bytes, progress,
+                    [cb, step](bool okChild, const std::string& errChild) {
+                        if(!okChild) {
+                            cb(false, errChild);
+                            return;
+                        }
+                        (*step)();
+                    });
+                return;
+            }
+            const uint64_t base = *bytes;
+            std::function<void(uint64_t, uint64_t)> childProgress;
+            if(progress)
+                childProgress = [progress, base](uint64_t done, uint64_t) {
+                    progress(base + done, 0);
+                };
+            ReadToTemp(src, childSrc, entry.size, childDst,
+                [bytes, entry, cb, step](bool okFile, const std::string& errFile) {
+                    if(!okFile) {
+                        cb(false, errFile);
+                        return;
+                    }
+                    *bytes += entry.size;
+                    (*step)();
+                },
+                childProgress);
+        };
+        (*step)();
+    });
 }
 
 void CMountManager::EnsureDir(const std::shared_ptr<IMountDriver>& dst,

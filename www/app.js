@@ -6131,6 +6131,7 @@ async function renderMountBrowser(panel, opts = {}) {
       out += `<a class="btn" href="${mountZipUrl(mountCtx.id, rel)}" title="下载文件夹（ZIP）">下载</a>`;
     else
       out += `<a class="btn" href="${mountDownloadUrl(mountCtx.id, rel)}" download title="下载">下载</a>`;
+    out += `<button type="button" data-msave="${esc(rel)}" title="转存到 Linas 文件">转存</button>`;
     out += `<button type="button" data-mshare="${esc(rel)}" title="分享">分享</button>`;
     if (!mount.readOnly) {
       if (compact) {
@@ -6225,6 +6226,47 @@ function mountDownloadUrl(id, rel) {
 function mountZipUrl(id, rel) {
   return mountApiUrl('/api/mounts/zip', id, rel) +
     '&ticket=' + encodeURIComponent(state.ticket || '');
+}
+
+/**
+ * 转存：把挂载里的文件/目录复制进「我的网盘」（Linas 文件）。
+ * 服务端异步复制，这里轮询任务状态；目录会递归转存，重名由服务端加序号。
+ */
+async function saveMountEntry(mount, rel) {
+  const name = mountBasename(rel);
+  const values = await openFormDialog('转存「' + name + '」到 Linas 文件', [
+    { key: 'dir', label: '目标目录（我的网盘内）', value: '',
+      placeholder: '留空 = 网盘根目录',
+      hint: '例如 影视/下载；重名自动加序号，文件夹会递归转存' },
+  ], { okText: '开始转存' });
+  if (!values) return;
+
+  let job;
+  try {
+    const r = await api('/api/mounts/save', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mount: mount.id, path: rel, dir: values.dir.trim() }) });
+    job = await r.json();
+  } catch (e) { notify('转存失败：' + e); return; }
+  notify('开始转存：' + name);
+
+  const timer = setInterval(async () => {
+    let st;
+    try {
+      st = await (await api('/api/mounts/save?id=' + encodeURIComponent(job.id))).json();
+    } catch (e) {
+      clearInterval(timer);
+      notify('转存状态读取失败：' + e);
+      return;
+    }
+    if (st.state === 'done') {
+      clearInterval(timer);
+      notify('已转存到我的网盘：' + (st.path || st.name));
+    } else if (st.state === 'failed') {
+      clearInterval(timer);
+      notify('转存失败：' + (st.error || st.name));
+    }
+  }, 1500);
 }
 
 function bindMounts(panel, mount, rerender) {
@@ -6448,6 +6490,9 @@ function bindMounts(panel, mount, rerender) {
     b.onclick = (e) => { e.preventDefault(); openMountPreview(mount.id, b.dataset.mpreview); });
   panel.querySelectorAll('[data-mshare]').forEach(b => b.onclick = async () => {
     openMountShare(mount, b.dataset.mshare);
+  });
+  panel.querySelectorAll('[data-msave]').forEach(b => b.onclick = () => {
+    saveMountEntry(mount, b.dataset.msave);
   });
   const offlineBtn = panel.querySelector('#mountOffline');
   if (offlineBtn) offlineBtn.onclick = async () => {
