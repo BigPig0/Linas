@@ -628,16 +628,19 @@ void CVideoLibrary::OnScanFinished(std::vector<CVideoStore::Item> items,
     int removed = 0;
     int audioRemoved = 0;
     int deduped = 0;
-    if(ok && failedRoots.empty()) {
-        removed = m_store.RemoveMissing(seen);
-        audioRemoved = m_audioStore.RemoveMissing(audioSeen);
-        deduped = m_store.DedupeEpisodes();
-    }
-    else if(!ok || !failedRoots.empty()) {
+    if(!ok) {
+        // 扫描中途异常（如 EMFILE/掉盘）时，seen 不完整；此时清理会把
+        // 未扫到的条目全部当成“已删除”。整轮放弃清理，保护已有索引。
+        LINAS_WARN("媒体库扫描异常，本次不清理任何条目");
+    } else if(!failedRoots.empty()) {
         removed = m_store.RemoveMissing(seen, failedRoots);
         audioRemoved = m_audioStore.RemoveMissing(audioSeen, failedRoots);
         LINAS_WARN("媒体库扫描未完整（%zu 个根未扫全/异常），相关条目已保留",
                    failedRoots.size());
+    } else {
+        removed = m_store.RemoveMissing(seen);
+        audioRemoved = m_audioStore.RemoveMissing(audioSeen);
+        deduped = m_store.DedupeEpisodes();
     }
     m_scanning = false;
     m_progress = 100;
