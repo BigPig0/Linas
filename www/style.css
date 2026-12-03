@@ -2123,3 +2123,6 @@ table.mount-files td.name > .file-name { display: inline-block;
 
 /* 长内容弹窗：限制高度并可滚动 */
 .modal .transfer-dialog, .modal .download-dialog { max-height: 90vh; overflow-y: auto; }
+
+/* 位置下拉的只读提示 */
+.picker-note { margin: -4px 0 10px; font-size: 12px; line-height: 1.5; }

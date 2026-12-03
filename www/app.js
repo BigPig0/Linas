@@ -4548,9 +4548,13 @@ async function openDownloadDialog() {
   try { info = await (await api('/api/downloads/roots')).json(); }
   catch (e) { notify('离线下载不可用：' + e); return; }
   state.downloadInfo = info;
-  const roots = (info && info.roots) || [];
+  const allRoots = (info && info.roots) || [];
+  const roots = allRoots.filter(r => r.writable !== false);
+  const readOnlyRoots = allRoots.filter(r => r.writable === false);
   if (!info || !info.enabled || !info.engineReady || !roots.length) {
-    notify('离线下载未启用或没有可写目标位置');
+    const names = readOnlyRoots.map(r => r.label).filter(Boolean).join('、');
+    notify('离线下载未启用或没有可写目标位置' +
+      (names ? '（' + names + ' 为只读）' : ''));
     return;
   }
   const preferred = dlRootForCurrent();
@@ -4560,15 +4564,26 @@ async function openDownloadDialog() {
     ? (String(preferred).startsWith('mount:') ? (state.filesMountPath || '')
                                                : (state.filesPath || ''))
     : '';
-  const hasLocal = roots.some(r => String(r.key).startsWith('mount:'));
-  const rootOptions = roots.map(r => {
+  const hasWritableLocal = roots.some(r => String(r.key).startsWith('mount:'));
+  const readOnlyNames = readOnlyRoots.map(r => r.label).filter(Boolean).join('、');
+  const rootOptions = allRoots.map(r => {
+    const ro = r.writable === false;
     const local = String(r.key).startsWith('mount:');
-    const free = (r.freeBytes !== undefined && r.freeBytes !== null)
+    const free = (!ro && r.freeBytes !== undefined && r.freeBytes !== null)
       ? ' · 剩余 ' + humanSize(r.freeBytes) : '';
-    return '<option value="' + esc(r.key) + '"' +
+    return '<option value="' + esc(r.key) + '"' + (ro ? ' disabled' : '') +
       (r.key === defaultRoot ? ' selected' : '') + '>' +
-      esc(r.label) + (local ? '（本地文件夹）' : '') + esc(free) + '</option>';
+      esc(r.label) + (local ? '（本地文件夹）' : '') +
+      (ro ? ' · 只读，不可写入' : esc(free)) + '</option>';
   }).join('');
+  const localHint = readOnlyRoots.length
+    ? '<p class="picker-note muted">' + esc(readOnlyNames) +
+      ' 为只读位置，不能作为保存目标；可在「存储」页取消只读，' +
+      '或把可写子目录单独登记为本地文件夹。</p>'
+    : (!hasWritableLocal
+      ? '<p class="picker-note muted">没有可写的本地文件夹；' +
+        '可在「存储」页添加并授权后出现在这里。</p>'
+      : '');
 
   const dlg = document.createElement('div');
   dlg.innerHTML =
@@ -4589,8 +4604,7 @@ async function openDownloadDialog() {
       '<label class="transfer-root">保存到' +
         '<select id="dlDestRoot">' + rootOptions + '</select>' +
       '</label>' +
-      (hasLocal ? '' : '<p class="dl-hint muted">' +
-        '没有可写的本地文件夹；可在「存储」页添加并授权后出现在这里。</p>') +
+      localHint +
       '<div class="transfer-browse">' +
         '<div class="transfer-pathbar">' +
           '<button id="dlUp" class="icon-btn" type="button" title="上一级">↑</button>' +
@@ -6423,12 +6437,19 @@ function createMountDirPicker(opts) {
 async function saveMountEntry(mount, rel, isDir, size) {
   const name = mountBasename(rel);
   const sizeText = isDir ? '文件夹' : (size > 0 ? humanSize(size) : '');
-  let roots = [];
-  try { roots = await (await api('/api/files/roots')).json(); }
+  let allRoots = [];
+  try { allRoots = await (await api('/api/files/roots')).json(); }
   catch (e) { notify('读取目标位置失败：' + e); return; }
-  roots = (roots || []).filter(r => r.writable !== false &&
-    (r.kind === 'private' || r.kind === 'mount'));
-  if (!roots.length) { notify('没有可写入的位置'); return; }
+  allRoots = (allRoots || []).filter(r =>
+    r.kind === 'private' || r.kind === 'mount');
+  const roots = allRoots.filter(r => r.writable !== false);
+  const readOnlyRoots = allRoots.filter(r => r.writable === false);
+  if (!roots.length) {
+    const names = readOnlyRoots.map(r => r.label).filter(Boolean).join('、');
+    notify('没有可写入的位置' + (names ? '（' + names + ' 为只读）' : ''));
+    return;
+  }
+  const readOnlyNames = readOnlyRoots.map(r => r.label).filter(Boolean).join('、');
 
   const dlg = document.createElement('div');
   dlg.className = 'modal';
@@ -6445,10 +6466,19 @@ async function saveMountEntry(mount, rel, isDir, size) {
         '</div>' +
       '</div>' +
       '<label class="transfer-root">保存到' +
-        '<select id="svRoot">' + roots.map(r =>
-          '<option value="' + esc(r.key) + '">' + esc(r.label) +
-          (r.kind === 'mount' ? '（本地文件夹）' : '') + '</option>').join('') +
+        '<select id="svRoot">' + allRoots.map(r => {
+          const ro = r.writable === false;
+          return '<option value="' + esc(r.key) + '"' + (ro ? ' disabled' : '') +
+            (r.key === roots[0].key ? ' selected' : '') + '>' +
+            esc(r.label) + (r.kind === 'mount' ? '（本地文件夹）' : '') +
+            (ro ? ' · 只读，不可写入' : '') + '</option>';
+        }).join('') +
         '</select></label>' +
+      (readOnlyNames
+        ? '<p class="picker-note muted">' + esc(readOnlyNames) +
+          ' 为只读位置，不能作为保存目标；可在「存储」页取消只读，' +
+          '或把可写子目录单独登记为本地文件夹。</p>'
+        : '') +
       '<div class="transfer-browse">' +
         '<div class="transfer-pathbar">' +
           '<button id="svUp" class="icon-btn" type="button" title="上一级">↑</button>' +

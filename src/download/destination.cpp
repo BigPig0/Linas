@@ -116,8 +116,10 @@ std::vector<DownloadRoot> BuildRoots(const std::string& filesRoot,
                                      const std::vector<MountRoot>& mounts) {
     std::vector<DownloadRoot> out;
     auto addMount = [&out](const MountRoot& mount) {
-        if(mount.path.empty() || !mount.writable)
-            return;                         // 只有可写本地文件夹可作为下载目标
+        if(mount.path.empty())
+            return;                         // 目录无效
+        // 只读本地文件夹也列出（writable=false），前端置灰并提示；
+        // 新建任务时仍由 writable 检查拒绝。
         DownloadRoot root;
         root.key = "mount:" + std::to_string(mount.id);
         root.label = mount.name.empty() ? root.key : mount.name;
