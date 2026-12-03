@@ -3802,6 +3802,9 @@ async function renderFiles(panel) {
   if (String(state.filesShare).startsWith('mount:')) {
     state.filesTrash = false;
     state.filesList = '';
+    // 位置下拉里选中的本地文件夹 → 挂载浏览器当前挂载
+    const selectedMountId = Number(String(state.filesShare).slice(6));
+    if (selectedMountId > 0) state.filesMountId = selectedMountId;
     let allMounts = [];
     try { allMounts = await (await api('/api/mounts')).json(); }
     catch (e) { allMounts = []; }
@@ -3813,6 +3816,7 @@ async function renderFiles(panel) {
         `${esc(r.label)}${r.kind === 'mount' ? '（本地文件夹）' : ''}</option>`).join('') +
       '</select></label> ' +
       '<button id="mountUp">上一级</button> <button id="mountRefresh">刷新</button> ' +
+      '<button id="mountSaveTasks" type="button">转存任务</button> ' +
       '<span class="muted">本地文件夹：' + esc(rootLabel) + '</span></div>';
     await renderMounts(panel, { mounts: localMounts, shareMode: true, topBar: topBar,
                                 rerender: () => renderFiles(panel) });
@@ -3820,6 +3824,8 @@ async function renderFiles(panel) {
     if (sel) sel.onchange = () => {
       state.filesShare = sel.value;
       state.filesPath = '';
+      state.filesMountPath = '';
+      state.filesMountSelected = {};
       state.filesTrash = false;
       state.filesList = '';
       loadTab('files');
@@ -6097,6 +6103,7 @@ async function renderMountBrowser(panel, opts = {}) {
         '<button id="mountLinks" class="ghost" type="button">分享链接</button>' +
         '<button id="mountOffline" class="ghost" type="button">离线下载</button>' +
         '<button id="mountTasks" class="ghost" type="button">任务</button>' +
+        '<button id="mountSaveTasks" class="ghost" type="button">转存任务</button>' +
         '<button id="mountZip" class="ghost" type="button">打包下载</button>' +
       '</div>' +
     '</div>';
@@ -6131,7 +6138,10 @@ async function renderMountBrowser(panel, opts = {}) {
       out += `<a class="btn" href="${mountZipUrl(mountCtx.id, rel)}" title="下载文件夹（ZIP）">下载</a>`;
     else
       out += `<a class="btn" href="${mountDownloadUrl(mountCtx.id, rel)}" download title="下载">下载</a>`;
-    out += `<button type="button" data-msave="${esc(rel)}" title="转存到 Linas 文件">转存</button>`;
+    out += `<button type="button" data-msave="${esc(rel)}"` +
+      ` data-msavedir="${e.isDir ? '1' : '0'}"` +
+      ` data-msavesize="${e.isDir ? '' : (e.size || 0)}"` +
+      ` title="转存到 Linas 文件">转存</button>`;
     out += `<button type="button" data-mshare="${esc(rel)}" title="分享">分享</button>`;
     if (!mount.readOnly) {
       if (compact) {
@@ -6229,44 +6239,282 @@ function mountZipUrl(id, rel) {
 }
 
 /**
- * 转存：把挂载里的文件/目录复制进「我的网盘」（Linas 文件）。
- * 服务端异步复制，这里轮询任务状态；目录会递归转存，重名由服务端加序号。
+ * 转存：把挂载里的文件/目录复制进 Linas（我的网盘或本地文件夹）。
+ * 目标根下拉选择，目录用浏览的方式挑选（不需要手输路径）。
  */
-async function saveMountEntry(mount, rel) {
+async function saveMountEntry(mount, rel, isDir, size) {
   const name = mountBasename(rel);
-  const values = await openFormDialog('转存「' + name + '」到 Linas 文件', [
-    { key: 'dir', label: '目标目录（我的网盘内）', value: '',
-      placeholder: '留空 = 网盘根目录',
-      hint: '例如 影视/下载；重名自动加序号，文件夹会递归转存' },
-  ], { okText: '开始转存' });
-  if (!values) return;
+  const sizeText = isDir ? '文件夹'
+    : (size > 0 ? humanSize(size) : '');
+  let roots = [];
+  try { roots = await (await api('/api/files/roots')).json(); }
+  catch (e) { notify('读取目标位置失败：' + e); return; }
+  roots = (roots || []).filter(r => r.writable !== false &&
+    (r.kind === 'private' || r.kind === 'mount'));
+  if (!roots.length) { notify('没有可写入的位置'); return; }
 
-  let job;
-  try {
-    const r = await api('/api/mounts/save', { method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mount: mount.id, path: rel, dir: values.dir.trim() }) });
-    job = await r.json();
-  } catch (e) { notify('转存失败：' + e); return; }
-  notify('开始转存：' + name);
+  const dlg = document.createElement('div');
+  dlg.className = 'modal';
+  dlg.innerHTML =
+    '<div class="modal-box wide transfer-dialog">' +
+      '<h3>转存到 Linas</h3>' +
+      '<div class="transfer-source">' +
+        '<span class="transfer-ico">' + (isDir ? '📁' : '📄') + '</span>' +
+        '<div class="transfer-src-text">' +
+          '<div class="transfer-name">' + esc(name) + '</div>' +
+          '<div class="transfer-sub">来自 ' + esc(mount.name) +
+            (sizeText ? ' · ' + esc(sizeText) : '') +
+            ' · ' + esc(rel) + '</div>' +
+        '</div>' +
+      '</div>' +
+      '<label class="transfer-root">保存到' +
+        '<select id="svRoot">' + roots.map(r =>
+          '<option value="' + esc(r.key) + '">' + esc(r.label) +
+          (r.kind === 'mount' ? '（本地文件夹）' : '') + '</option>').join('') +
+        '</select></label>' +
+      '<div class="transfer-browse">' +
+        '<div class="transfer-pathbar">' +
+          '<button id="svUp" class="icon-btn" type="button" title="上一级">↑</button>' +
+          '<div class="transfer-crumbs" id="svCrumb"></div>' +
+          '<button id="svRefresh" class="icon-btn" type="button" title="刷新">⟳</button>' +
+        '</div>' +
+        '<div class="transfer-list" id="svList"></div>' +
+      '</div>' +
+      '<p class="transfer-current" id="svCurrent"></p>' +
+      '<p id="svError" class="error"></p>' +
+      '<div class="modal-actions">' +
+        '<button id="svCancel" type="button">取消</button>' +
+        '<button id="svStart" type="button" class="primary">开始转存</button>' +
+      '</div>' +
+    '</div>';
+  document.body.appendChild(dlg);
+  dlg.style.display = 'flex';
+  openModalCount++;
 
-  const timer = setInterval(async () => {
-    let st;
+  const listEl = dlg.querySelector('#svList');
+  const crumbEl = dlg.querySelector('#svCrumb');
+  const upEl = dlg.querySelector('#svUp');
+  const errEl = dlg.querySelector('#svError');
+  const curEl = dlg.querySelector('#svCurrent');
+  const startEl = dlg.querySelector('#svStart');
+  let root = roots[0];
+  let cur = '';
+  let loading = false;
+  let closed = false;
+
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    document.removeEventListener('keydown', onKey);
+    openModalCount = Math.max(0, openModalCount - 1);
+    dlg.style.display = 'none';
+    if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
+  };
+  const onKey = (e) => {
+    if (e.key === 'Escape') { e.stopPropagation(); close(); }
+  };
+  document.addEventListener('keydown', onKey);
+
+  const renderCrumb = () => {
+    const parts = String(cur || '').split('/').filter(Boolean);
+    let html = '<a href="#" data-crumb="">' + esc(root.label) + '</a>';
+    let acc = '';
+    parts.forEach(p => {
+      acc = acc ? acc + '/' + p : p;
+      html += '<span class="sep">›</span>' +
+        '<a href="#" data-crumb="' + esc(acc) + '">' + esc(p) + '</a>';
+    });
+    crumbEl.innerHTML = html;
+    crumbEl.querySelectorAll('[data-crumb]').forEach(a => a.onclick = (e) => {
+      e.preventDefault();
+      load(a.dataset.crumb);
+    });
+  };
+
+  const load = async (p) => {
+    cur = p || '';
+    errEl.textContent = '';
+    loading = true;
+    startEl.disabled = true;
+    listEl.innerHTML = '<p class="transfer-empty muted">加载中…</p>';
+    renderCrumb();
+    curEl.innerHTML = '将保存到：<b>' +
+      esc(root.label + (cur ? ' / ' + cur.split('/').join(' / ') : '')) + '</b>';
+    upEl.disabled = !cur;
+    let data;
     try {
-      st = await (await api('/api/mounts/save?id=' + encodeURIComponent(job.id))).json();
+      if (root.kind === 'mount') {
+        data = await (await api('/api/mounts/list?mount=' + root.mountId +
+          '&path=' + encodeURIComponent(cur))).json();
+      } else {
+        data = await (await api('/api/files?share=&path=' + encodeURIComponent(cur))).json();
+      }
     } catch (e) {
-      clearInterval(timer);
-      notify('转存状态读取失败：' + e);
+      listEl.innerHTML = '<p class="transfer-empty error">读取目录失败：' +
+        esc(String(e)) + '</p>';
+      loading = false;
+      startEl.disabled = false;
       return;
     }
-    if (st.state === 'done') {
-      clearInterval(timer);
-      notify('已转存到我的网盘：' + (st.path || st.name));
-    } else if (st.state === 'failed') {
-      clearInterval(timer);
-      notify('转存失败：' + (st.error || st.name));
+    if (data.error) {
+      listEl.innerHTML = '<p class="transfer-empty error">' + esc(data.error) + '</p>';
+      loading = false;
+      startEl.disabled = false;
+      return;
     }
-  }, 1500);
+    const dirs = (data.entries || []).filter(e => e.isDir)
+      .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+    listEl.innerHTML = dirs.length
+      ? dirs.map(d => '<button type="button" class="transfer-dir" data-dir="' +
+          esc(joinRel(cur, d.name)) + '"><span class="ico">📁</span>' +
+          '<span class="nm">' + esc(d.name) + '</span></button>').join('')
+      : '<p class="transfer-empty muted">' +
+        (cur ? '这个目录下没有子文件夹' : '还没有子文件夹') + '</p>';
+    listEl.querySelectorAll('[data-dir]').forEach(b =>
+      b.onclick = () => load(b.dataset.dir));
+    loading = false;
+    startEl.disabled = false;
+  };
+
+  dlg.querySelector('#svRoot').onchange = (e) => {
+    root = roots.find(r => String(r.key) === e.target.value) || roots[0];
+    load('');
+  };
+  upEl.onclick = () => {
+    const parts = String(cur || '').split('/').filter(Boolean);
+    parts.pop();
+    load(parts.join('/'));
+  };
+  dlg.querySelector('#svRefresh').onclick = () => load(cur);
+  dlg.querySelector('#svCancel').onclick = close;
+  dlg.onclick = (e) => { if (e.target === dlg) close(); };
+
+  startEl.onclick = async () => {
+    if (loading) return;
+    startEl.disabled = true;
+    startEl.textContent = '开始中…';
+    let job;
+    try {
+      job = await (await api('/api/mounts/save', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mount: mount.id, path: rel, root: root.key, dir: cur }) })).json();
+    } catch (e) {
+      errEl.textContent = '转存失败：' + e;
+      startEl.disabled = false;
+      startEl.textContent = '开始转存';
+      return;
+    }
+    close();
+    notify('开始转存：' + name);
+    const timer = setInterval(async () => {
+      let st;
+      try {
+        st = await (await api('/api/mounts/save?id=' + encodeURIComponent(job.id))).json();
+      } catch (e) {
+        clearInterval(timer);
+        notify('转存状态读取失败：' + e);
+        return;
+      }
+      if (st.state === 'done') {
+        clearInterval(timer);
+        notify('已转存到' + (st.target ? '：' + st.target : ''));
+      } else if (st.state === 'failed') {
+        clearInterval(timer);
+        notify('转存失败：' + (st.error || st.name));
+      }
+    }, 1500);
+  };
+
+  await load('');
+}
+
+/** 转存任务列表（运行中与最近 24 小时完成的）。 */
+async function openSaveTasks() {
+  const dlg = document.createElement('div');
+  dlg.className = 'modal';
+  dlg.innerHTML =
+    '<div class="modal-box wide save-tasks">' +
+      '<h3>转存任务</h3>' +
+      '<div id="svTaskList" class="save-task-list">' +
+        '<p class="muted empty">加载中…</p></div>' +
+      '<div class="modal-actions">' +
+        '<button id="svTaskRefresh" type="button">刷新</button>' +
+        '<button id="svTaskClose" type="button" class="primary">关闭</button>' +
+      '</div>' +
+    '</div>';
+  document.body.appendChild(dlg);
+  dlg.style.display = 'flex';
+  openModalCount++;
+
+  const listEl = dlg.querySelector('#svTaskList');
+  const stateMap = { running: '转存中', done: '已完成', failed: '失败' };
+  let timer = 0;
+  let busy = false;
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    if (timer) clearInterval(timer);
+    document.removeEventListener('keydown', onKey);
+    openModalCount = Math.max(0, openModalCount - 1);
+    dlg.style.display = 'none';
+    if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
+  };
+  const onKey = (e) => {
+    if (e.key === 'Escape') { e.stopPropagation(); close(); }
+  };
+  document.addEventListener('keydown', onKey);
+
+  const render = async () => {
+    if (busy) return;
+    busy = true;
+    let tasks = [];
+    try {
+      tasks = (await (await api('/api/mounts/save/tasks')).json()).tasks || [];
+    } catch (e) {
+      listEl.innerHTML = '<p class="muted empty error">读取失败：' + esc(String(e)) + '</p>';
+      busy = false;
+      return;
+    }
+    if (!tasks.length) {
+      listEl.innerHTML = '<p class="muted empty">还没有转存任务</p>';
+      busy = false;
+      return;
+    }
+    listEl.innerHTML = tasks.map(t => {
+      const pct = t.totalBytes > 0
+        ? Math.min(100, Math.round(t.doneBytes / t.totalBytes * 100)) : 0;
+      const size = t.totalBytes > 0
+        ? humanSize(t.doneBytes) + ' / ' + humanSize(t.totalBytes)
+        : '已复制 ' + humanSize(t.doneBytes);
+      return '<div class="save-task">' +
+        '<div class="save-task-head">' +
+          '<span class="save-task-name">' + esc(t.name) + '</span>' +
+          '<span class="save-task-state ' + esc(t.state) + '">' +
+            esc(stateMap[t.state] || t.state) + '</span>' +
+        '</div>' +
+        '<div class="save-task-meta" title="' + esc(t.source || '') + '">' +
+          esc(t.source || '') + '</div>' +
+        '<div class="save-task-meta" title="' + esc(t.target || '') + '">→ ' +
+          esc(t.target || '') + '</div>' +
+        (t.state === 'running'
+          ? '<div class="save-task-bar"><span style="width:' + pct + '%"></span></div>'
+          : '') +
+        '<div class="save-task-sub">' + esc(size) +
+          (t.createdAt ? ' · ' + esc(fmtTime(t.createdAt)) : '') +
+          (t.error ? ' · <span class="error">' + esc(t.error) + '</span>' : '') +
+        '</div>' +
+      '</div>';
+    }).join('');
+    busy = false;
+  };
+
+  dlg.querySelector('#svTaskClose').onclick = close;
+  dlg.querySelector('#svTaskRefresh').onclick = render;
+  dlg.onclick = (e) => { if (e.target === dlg) close(); };
+
+  await render();
+  timer = setInterval(render, 2000);
 }
 
 function bindMounts(panel, mount, rerender) {
@@ -6485,6 +6733,9 @@ function bindMounts(panel, mount, rerender) {
     refreshBatch();
   };
 
+  const saveTasksBtn = panel.querySelector('#mountSaveTasks');
+  if (saveTasksBtn) saveTasksBtn.onclick = () => openSaveTasks();
+
   // ---- 预览 ----
   panel.querySelectorAll('[data-mpreview]').forEach(b =>
     b.onclick = (e) => { e.preventDefault(); openMountPreview(mount.id, b.dataset.mpreview); });
@@ -6492,7 +6743,8 @@ function bindMounts(panel, mount, rerender) {
     openMountShare(mount, b.dataset.mshare);
   });
   panel.querySelectorAll('[data-msave]').forEach(b => b.onclick = () => {
-    saveMountEntry(mount, b.dataset.msave);
+    saveMountEntry(mount, b.dataset.msave, b.dataset.msavedir === '1',
+                   Number(b.dataset.msavesize || 0));
   });
   const offlineBtn = panel.querySelector('#mountOffline');
   if (offlineBtn) offlineBtn.onclick = async () => {
@@ -11170,6 +11422,7 @@ async function renderSecurity(tab) {
   }
 }
 $('refreshBtn').addEventListener('click', () => loadTab(state.tab));
+if ($('saveTasksBtn')) $('saveTasksBtn').addEventListener('click', () => openSaveTasks());
 // 网盘文件行的「⋯」菜单：点击其它位置关闭
 document.addEventListener('click', () => {
   document.querySelectorAll('.act-menu.open').forEach(m => m.classList.remove('open'));

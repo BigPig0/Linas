@@ -525,6 +525,95 @@ bool CApiServer::HandleMountUploadHeaders(uvNetPlus::Http::CHttpMsg& msg,
     return true;
 }
 
+/** 解析转存目标：@private（我的网盘）或 mount:<id>（管理员登记的本地文件夹）。 */
+bool CApiServer::ResolveSaveTarget(const User& user, const std::string& root,
+                                   const std::string& dir, SaveTarget& out,
+                                   uvNetPlus::Http::CHttpResponse& response) {
+    std::string relDir, error;
+    if(!CFsPath::NormalizeRel(dir, relDir, error)) {
+        SendError(response, 400, error.c_str());
+        return false;
+    }
+    std::string rootAbs;
+    out = SaveTarget();
+    if(root.empty() || root == "@private" || root == "@files") {
+        if(m_fs == nullptr) {
+            SendError(response, 503, "file service not available");
+            return false;
+        }
+        std::string rootKey, owner;
+        if(!MapShareToFsRoot(user, "", rootKey, owner)) {
+            SendError(response, 400, "网盘不可用");
+            return false;
+        }
+        ShareDef share;
+        std::string dirAbs;
+        if(!ResolveSharePath(user, "", relDir, true, share, dirAbs, response))
+            return false;
+        if(!m_fs->ResolveRoot(rootKey, owner, rootAbs, error)) {
+            SendError(response, 500, error.c_str());
+            return false;
+        }
+        out.rootKey = rootKey;
+        out.owner = owner;
+        out.rootAbs = rootAbs;
+        out.dirAbs = dirAbs;
+        out.relDir = relDir;
+        out.label = "我的网盘";
+        out.indexed = true;
+        return true;
+    }
+    if(root.rfind("mount:", 0) == 0) {
+        const int mountId = std::atoi(root.c_str() + 6);
+        auto* manager = dynamic_cast<CMountManager*>(m_app->FindModule("mount"));
+        if(manager == nullptr || mountId <= 0) {
+            SendError(response, 404, "本地文件夹不存在");
+            return false;
+        }
+        MountInfo mount;
+        if(!manager->GetMount(mountId, mount) || !mount.enabled
+           || mount.driver != "local") {
+            SendError(response, 404, "本地文件夹不存在");
+            return false;
+        }
+        const bool admin = (user.role == "admin");
+        if(mount.readOnly
+           || !manager->CanAccess(mount.id, user.name, user.role, admin, true)) {
+            SendError(response, 403, "本地文件夹不可写");
+            return false;
+        }
+        if(!manager->LocalRootPath(mountId, rootAbs, error)) {
+            SendError(response, 400, error.c_str());
+            return false;
+        }
+        std::error_code ec;
+        const fs::path rootCanon = fs::weakly_canonical(fs::path(rootAbs), ec);
+        if(ec) {
+            SendError(response, 400, "本地文件夹路径无效");
+            return false;
+        }
+        fs::path dirPath = relDir.empty()
+            ? rootCanon
+            : fs::weakly_canonical(rootCanon / relDir, ec);
+        if(ec) {
+            ec.clear();
+            dirPath = (rootCanon / relDir).lexically_normal();
+        }
+        if(!CFsPath::IsSameOrChildPath(rootCanon, dirPath)) {
+            SendError(response, 403, "目标路径越界");
+            return false;
+        }
+        out.rootAbs = rootCanon.string();
+        out.dirAbs = dirPath.string();
+        out.relDir = relDir;
+        out.label = mount.name;
+        out.indexed = false;
+        return true;
+    }
+    SendError(response, 400, "不支持的目标位置");
+    return false;
+}
+
 void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
                               const std::string& query,
                               uvNetPlus::Http::CHttpResponse& response) {
@@ -1283,15 +1372,11 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         });
         return;
     }
-    // 转存：把挂载内的文件/目录复制进「我的网盘」（Linas 文件）。
+    // 转存：把挂载内的文件/目录复制进「我的网盘」或本地文件夹。
     // 大文件/大目录可能很久，接口立即返回任务 id，前端轮询进度。
     if(path == "/api/mounts/save" && msg.method == METHOD::POST) {
         if(!writable) {
             SendError(response, 403, "forbidden");
-            return;
-        }
-        if(m_fs == nullptr) {
-            SendError(response, 503, "file service not available");
             return;
         }
         const int id = static_cast<int>(JsonUint(msg.content, "mount"));
@@ -1309,29 +1394,45 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             return;
         }
 
-        std::string relDir;
-        if(!CFsPath::NormalizeRel(JsonString(msg.content, "dir"), relDir, error)) {
-            SendError(response, 400, error.c_str());
+        SaveTarget target;
+        if(!ResolveSaveTarget(user, JsonString(msg.content, "root"),
+                              JsonString(msg.content, "dir"), target, response))
             return;
+
+        // 本地源目录若包含目标（例如把包含网盘的目录转存进网盘），
+        // 复制时会把正在写入的暂存目录也读进来，必须拒绝。
+        if(mount.driver == "local") {
+            std::string srcRoot, srcError;
+            if(manager->LocalRootPath(mount.id, srcRoot, srcError)) {
+                std::string relSrc = driverPath;
+                while(!relSrc.empty() && relSrc.front() == '/')
+                    relSrc.erase(relSrc.begin());
+                std::error_code srcEc;
+                fs::path srcAbs = fs::weakly_canonical(
+                    fs::path(srcRoot) / relSrc, srcEc);
+                if(srcEc) {
+                    srcEc.clear();
+                    srcAbs = (fs::path(srcRoot) / relSrc).lexically_normal();
+                }
+                std::error_code dirEc;
+                if(fs::is_directory(srcAbs, dirEc)
+                   && (CFsPath::IsSameOrChildPath(srcAbs, target.dirAbs)
+                       || CFsPath::IsSameOrChildPath(srcAbs, target.rootAbs))) {
+                    SendError(response, 400, "源目录包含转存目标，无法转存");
+                    return;
+                }
+            }
         }
-        std::string rootKey, owner;
-        if(!MapShareToFsRoot(user, "", rootKey, owner)) {
-            SendError(response, 400, "网盘不可用");
-            return;
-        }
-        ShareDef targetShare;
-        std::string dirAbs;
-        if(!ResolveSharePath(user, "", relDir, true, targetShare, dirAbs, response))
-            return;
-        std::error_code ec;
-        if(!fs::exists(dirAbs, ec)) {
-            fs::create_directories(dirAbs, ec);
-            if(ec) {
+
+        std::error_code targetEc;
+        if(!fs::exists(target.dirAbs, targetEc)) {
+            fs::create_directories(target.dirAbs, targetEc);
+            if(targetEc) {
                 SendError(response, 400,
-                          ("创建目标目录失败：" + ec.message()).c_str());
+                          ("创建目标目录失败：" + targetEc.message()).c_str());
                 return;
             }
-        } else if(!fs::is_directory(dirAbs, ec)) {
+        } else if(!fs::is_directory(target.dirAbs, targetEc)) {
             SendError(response, 400, "目标不是目录");
             return;
         }
@@ -1352,52 +1453,68 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         std::string finalName = name;
         for(int n = 1; n < 1000; ++n) {
             std::error_code exEc;
-            if(!fs::exists(fs::path(dirAbs) / finalName, exEc))
+            if(!fs::exists(fs::path(target.dirAbs) / finalName, exEc))
                 break;
             finalName = base + " (" + std::to_string(n) + ")" + ext;
         }
         {
             std::error_code exEc;
-            if(fs::exists(fs::path(dirAbs) / finalName, exEc)) {
+            if(fs::exists(fs::path(target.dirAbs) / finalName, exEc)) {
                 SendError(response, 409, "目标目录同名文件过多");
                 return;
             }
         }
-        const std::string finalRel = relDir.empty() ? finalName
-                                                    : (relDir + "/" + finalName);
+        const std::string finalRel = target.relDir.empty()
+            ? finalName : (target.relDir + "/" + finalName);
+        const std::string finalPath =
+            (fs::path(target.dirAbs) / finalName).string();
 
-        std::string rootAbs;
-        if(!m_fs->ResolveRoot(rootKey, owner, rootAbs, error)) {
-            SendError(response, 500, error.c_str());
-            return;
-        }
         const int64_t now = static_cast<int64_t>(std::time(nullptr));
         {
             std::lock_guard<std::mutex> lock(m_mountSaveMutex);
             for(auto it = m_mountSaveJobs.begin(); it != m_mountSaveJobs.end();) {
                 if((it->second.state == "done" || it->second.state == "failed")
-                   && now - it->second.updatedAt > 3600)
+                   && now - it->second.updatedAt > 86400)
                     it = m_mountSaveJobs.erase(it);
                 else
                     ++it;
             }
         }
         const std::string jobId = CryptoRandomHex(12);
-        const std::string stagingDir =
-            (fs::path(rootAbs) / ".linas-transfers" / jobId).string();
+        const std::string stagingBase =
+            (fs::path(target.rootAbs) / ".linas-transfers").string();
+        const std::string stagingDir = (fs::path(stagingBase) / jobId).string();
+        std::error_code ec;
         fs::create_directories(stagingDir, ec);
         if(ec) {
             SendError(response, 500, ("创建暂存目录失败：" + ec.message()).c_str());
             return;
         }
         const std::string itemPath = (fs::path(stagingDir) / finalName).string();
+        std::string normRel = rel;
+        while(!normRel.empty() && normRel.front() == '/')
+            normRel.erase(normRel.begin());
+        const std::string sourceText =
+            mount.name + (normRel.empty() ? "" : (" / " + normRel));
+        std::string targetText = target.label;
+        if(!target.relDir.empty())
+            targetText += " / ";
+        for(char c : target.relDir) {
+            if(c == '/')
+                targetText += " / ";
+            else
+                targetText.push_back(c);
+        }
         {
             std::lock_guard<std::mutex> lock(m_mountSaveMutex);
             MountSaveJob job;
             job.user = user.name;
             job.name = finalName;
+            job.source = sourceText;
+            job.target = targetText;
             job.relPath = finalRel;
             job.state = "running";
+            job.createdAt = now;
             job.updatedAt = now;
             m_mountSaveJobs[jobId] = job;
         }
@@ -1405,6 +1522,7 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         cJSON_AddStringToObject(root, "id", jobId.c_str());
         cJSON_AddStringToObject(root, "name", finalName.c_str());
         cJSON_AddStringToObject(root, "path", finalRel.c_str());
+        cJSON_AddStringToObject(root, "target", targetText.c_str());
         SendJson(response, root);
         cJSON_Delete(root);
 
@@ -1419,20 +1537,50 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
                     it->second.totalBytes = total;
                 it->second.updatedAt = static_cast<int64_t>(std::time(nullptr));
             },
-            [this, jobId, stagingDir, itemPath, rootKey, owner, finalRel](
-                bool ok, uint64_t bytes, const std::string& err) {
+            [this, jobId, stagingBase, stagingDir, itemPath, finalPath, finalName,
+             target](bool ok, uint64_t bytes, const std::string& err) {
                 std::string error = err;
                 if(ok) {
-                    FsEntry entry;
-                    std::string importError;
-                    if(!m_fs->ImportTree(rootKey, owner, finalRel, itemPath,
-                                         &entry, importError)) {
-                        ok = false;
-                        error = importError;
+                    if(target.indexed) {
+                        FsEntry entry;
+                        std::string importError;
+                        const std::string importRel = target.relDir.empty()
+                            ? finalName : (target.relDir + "/" + finalName);
+                        if(!m_fs->ImportTree(target.rootKey, target.owner,
+                                             importRel, itemPath, &entry,
+                                             importError)) {
+                            ok = false;
+                            error = importError;
+                        }
+                    } else {
+                        std::error_code mvEc;
+                        fs::rename(itemPath, finalPath, mvEc);
+                        if(mvEc) {
+                            mvEc.clear();
+                            std::error_code typeEc;
+                            if(fs::is_directory(itemPath, typeEc))
+                                fs::copy(itemPath, finalPath,
+                                         fs::copy_options::recursive
+                                             | fs::copy_options::copy_symlinks,
+                                         mvEc);
+                            else
+                                fs::copy_file(itemPath, finalPath,
+                                              fs::copy_options::overwrite_existing,
+                                              mvEc);
+                            if(!mvEc) {
+                                std::error_code rmEc;
+                                fs::remove_all(itemPath, rmEc);
+                            }
+                        }
+                        if(mvEc) {
+                            ok = false;
+                            error = "写入目标失败：" + mvEc.message();
+                        }
                     }
                 }
                 std::error_code cleanupEc;
                 fs::remove_all(stagingDir, cleanupEc);
+                fs::remove(stagingBase, cleanupEc);   // 仅当为空时成功
                 std::lock_guard<std::mutex> lock(m_mountSaveMutex);
                 auto it = m_mountSaveJobs.find(jobId);
                 if(it == m_mountSaveJobs.end())
@@ -1442,6 +1590,53 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
                 it->second.updatedAt = static_cast<int64_t>(std::time(nullptr));
                 it->second.error = ok ? "" : (error.empty() ? "转存失败" : error);
             });
+        return;
+    }
+    if(path == "/api/mounts/save/tasks" && msg.method == METHOD::GET) {
+        const int64_t now = static_cast<int64_t>(std::time(nullptr));
+        std::lock_guard<std::mutex> lock(m_mountSaveMutex);
+        for(auto it = m_mountSaveJobs.begin(); it != m_mountSaveJobs.end();) {
+            if((it->second.state == "done" || it->second.state == "failed")
+               && now - it->second.updatedAt > 86400)
+                it = m_mountSaveJobs.erase(it);
+            else
+                ++it;
+        }
+        std::vector<std::pair<std::string, const MountSaveJob*>> jobs;
+        for(const auto& kv : m_mountSaveJobs) {
+            if(kv.second.user == user.name || admin)
+                jobs.emplace_back(kv.first, &kv.second);
+        }
+        std::sort(jobs.begin(), jobs.end(),
+                  [](const std::pair<std::string, const MountSaveJob*>& a,
+                     const std::pair<std::string, const MountSaveJob*>& b) {
+                      return a.second->createdAt > b.second->createdAt;
+                  });
+        cJSON* root = cJSON_CreateObject();
+        cJSON* arr = cJSON_CreateArray();
+        for(const auto& item : jobs) {
+            const MountSaveJob* job = item.second;
+            cJSON* node = cJSON_CreateObject();
+            cJSON_AddStringToObject(node, "id", item.first.c_str());
+            cJSON_AddStringToObject(node, "name", job->name.c_str());
+            cJSON_AddStringToObject(node, "source", job->source.c_str());
+            cJSON_AddStringToObject(node, "target", job->target.c_str());
+            cJSON_AddStringToObject(node, "path", job->relPath.c_str());
+            cJSON_AddStringToObject(node, "state", job->state.c_str());
+            cJSON_AddNumberToObject(node, "doneBytes",
+                                    static_cast<double>(job->doneBytes));
+            cJSON_AddNumberToObject(node, "totalBytes",
+                                    static_cast<double>(job->totalBytes));
+            cJSON_AddStringToObject(node, "error", job->error.c_str());
+            cJSON_AddNumberToObject(node, "createdAt",
+                                    static_cast<double>(job->createdAt));
+            cJSON_AddNumberToObject(node, "updatedAt",
+                                    static_cast<double>(job->updatedAt));
+            cJSON_AddItemToArray(arr, node);
+        }
+        cJSON_AddItemToObject(root, "tasks", arr);
+        SendJson(response, root);
+        cJSON_Delete(root);
         return;
     }
     if(path == "/api/mounts/save" && msg.method == METHOD::GET) {
@@ -1457,6 +1652,8 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         cJSON_AddStringToObject(root, "id", jobId.c_str());
         cJSON_AddStringToObject(root, "state", it->second.state.c_str());
         cJSON_AddStringToObject(root, "name", it->second.name.c_str());
+        cJSON_AddStringToObject(root, "source", it->second.source.c_str());
+        cJSON_AddStringToObject(root, "target", it->second.target.c_str());
         cJSON_AddStringToObject(root, "path", it->second.relPath.c_str());
         cJSON_AddNumberToObject(root, "doneBytes",
                                 static_cast<double>(it->second.doneBytes));
@@ -1467,7 +1664,6 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         cJSON_Delete(root);
         return;
     }
-
     if(path == "/api/mounts/download" && msg.method == METHOD::GET) {
         const int id = std::atoi(QueryValue(query, "mount").c_str());
         const std::string rel = UrlDecode(QueryValue(query, "path"));

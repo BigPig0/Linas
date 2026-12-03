@@ -495,15 +495,32 @@ private:
     struct MountSaveJob {
         std::string user;
         std::string name;      // 最终文件名
-        std::string relPath;   // 相对网盘根
+        std::string source;    // 源：挂载名 / 路径
+        std::string target;    // 目标：我的网盘或本地文件夹 / 目录
+        std::string relPath;   // 网盘内相对路径（本地文件夹为空）
         std::string state;     // running / done / failed
         uint64_t    doneBytes = 0;
         uint64_t    totalBytes = 0;
         std::string error;
+        int64_t     createdAt = 0;
         int64_t     updatedAt = 0;
     };
     std::mutex                                   m_mountSaveMutex;
     std::map<std::string, MountSaveJob>          m_mountSaveJobs;
+
+    /** 转存目标（我的网盘 / 本地文件夹）解析结果。 */
+    struct SaveTarget {
+        std::string rootKey;    // @private 的 fs 根键
+        std::string owner;
+        std::string rootAbs;    // 目标根绝对路径（暂存目录放在这里）
+        std::string dirAbs;     // 目标目录绝对路径
+        std::string relDir;     // 归一化相对目录
+        std::string label;      // 显示名（我的网盘 / 挂载名）
+        bool        indexed = false;  // true = 走 CFileService::ImportTree
+    };
+    bool ResolveSaveTarget(const User& user, const std::string& root,
+                           const std::string& dir, SaveTarget& out,
+                           uvNetPlus::Http::CHttpResponse& response);
 
     /** 重复检测状态（工作线程写、事件循环读，用互斥保护结果集） */
     std::atomic<bool>                            m_dedupRunning{false};
