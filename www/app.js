@@ -694,11 +694,13 @@ function openFormDialog(title, fields, opts = {}) {
           `${esc(f.value == null ? '' : f.value)}</textarea>`;
       }
       const t = f.type === 'password' ? 'password' : f.type === 'number' ? 'number' : 'text';
-      const input = `<input id="${id}" type="${t}"` +
+      const input = `<input id="${id}" name="${esc(id)}" type="${t}"` +
         ` value="${esc(f.value == null ? '' : f.value)}"` +
         `${f.placeholder ? ` placeholder="${esc(f.placeholder)}"` : ''}` +
         `${f.type === 'number' ? ' min="0" step="any"' : ''}` +
-        `${f.type === 'password' ? ' autocomplete="new-password"' : ''}>`;
+        `${f.type === 'password'
+            ? ' autocomplete="new-password" spellcheck="false" data-lpignore="true" data-1p-ignore="true"'
+            : ' autocomplete="off"'}>`;
       if (f.pick === 'dir')    // 服务器路径：输入框旁加「浏览」按钮（目录选择弹窗）
         return `<span class="pick-group">${input}` +
           `<button type="button" class="ff-pickbtn" data-for="${id}">浏览…</button></span>`;
@@ -718,6 +720,20 @@ function openFormDialog(title, fields, opts = {}) {
       '</div>';
     document.body.appendChild(dlg);
     dlg.style.display = 'flex';
+    // 浏览器可能把已保存凭据自动填进口令框；没有默认值的口令字段主动清空一次
+    const emptyPasswords = fields
+      .filter(f => f.type === 'password' && (f.value == null || f.value === ''))
+      .map(f => 'ff-' + f.key);
+    if (emptyPasswords.length) {
+      dlg.querySelectorAll('input[type="password"]').forEach(el =>
+        el.addEventListener('input', () => { el.dataset.userTyped = '1'; }));
+      setTimeout(() => {
+        for (const id of emptyPasswords) {
+          const el = dlg.querySelector('#' + id);
+          if (el && !el.dataset.userTyped) el.value = '';
+        }
+      }, 80);
+    }
     let done = false;
     const finish = (values) => {
       if (done) return;
@@ -3885,8 +3901,10 @@ async function renderFiles(panel) {
     '<button id="filesUp" class="icon-btn" type="button" title="上一级">↑</button>' +
     '<div class="drive-crumbs">' + crumb.join('<span class="crumb-sep">›</span>') + '</div>' +
     '<div class="drive-tools">' +
-      '<div class="drive-search">🔍 <input id="filesSearch" type="search" placeholder="搜索文件名" ' +
-        `value="${esc(state.filesSearch || '')}" autocomplete="off"></div>` +
+      '<div class="drive-search">🔍 <input id="filesSearch" name="files-search"' +
+        ' type="search" placeholder="搜索文件名" autocomplete="off"' +
+        ' spellcheck="false" autocapitalize="off" data-lpignore="true" data-1p-ignore="true"' +
+        ` value="${esc(state.filesSearch || '')}"></div>` +
       '<select id="filesSort" title="排序方式">' + sortOptions + '</select>' +
       '<button id="filesPathView" class="icon-btn" type="button" title="切换列表/路径视图">' +
         (state.filesPathView ? '☰' : '▦') + '</button>' +
@@ -5550,7 +5568,8 @@ async function openMountShare(mount, rel) {
   dlg.innerHTML = `<div class="modal-box mount-share"><h3>分享：${esc(rel)}</h3>` +
     '<p class="muted">目录分享会打开一个免登录文件列表页；密码/过期/次数在创建时设置。</p>' +
     '<label>访问密码（留空 = 无密码）' +
-      '<input id="shPwd" type="password" autocomplete="off"></label>' +
+      '<input id="shPwd" name="share-access-password" type="password"' +
+      ' autocomplete="new-password" spellcheck="false"></label>' +
     '<label>有效期（小时，0 = 永久）' +
       '<input id="shHours" type="number" min="0" value="24"></label>' +
     '<label>最大下载次数（0 = 不限；目录按实际文件下载计）' +
@@ -5561,6 +5580,8 @@ async function openMountShare(mount, rel) {
     '<button id="shClose" type="button">关闭</button></div></div>';
   document.body.appendChild(dlg);
   dlg.style.display = 'flex';
+  const pwdInput = dlg.querySelector('#shPwd');
+  if (pwdInput) pwdInput.value = '';
   let linkUrl = '';
   const close = () => {
     dlg.style.display = 'none';
@@ -6028,7 +6049,7 @@ async function renderMountBrowser(panel, opts = {}) {
   const filterTools =
     '<div class="drive-search">' +
       '<span aria-hidden="true">🔍</span>' +
-      '<input id="mountSearch" name="mount-query" autocomplete="off" spellcheck="false"' +
+      '<input id="mountSearch" name="mount-query" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true"' +
         ' placeholder="搜索当前目录" value="' + esc(mountCtx.query || '') + '">' +
     '</div>' +
     '<select id="mountSort" class="drive-sort" title="排序方式">' +
