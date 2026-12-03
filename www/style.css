@@ -2084,3 +2084,42 @@ table.mount-files td.name > .file-name { display: inline-block;
 @media (max-width: 700px) {
   .transfer-list { height: 220px; grid-template-columns: 1fr; }
 }
+
+/* 离线下载弹窗：与转存弹窗一致的来源卡片 + 目录浏览 */
+.download-dialog .dl-source { padding: 12px 14px; margin-bottom: 14px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--bg-soft); }
+.download-dialog .dl-source > label { display: block; margin: 0; }
+.download-dialog .dl-source textarea { width: 100%; margin-top: 6px; }
+.download-dialog .dl-file-row { display: flex; align-items: center; gap: 10px;
+  flex-wrap: wrap; margin-top: 10px; }
+.download-dialog .dl-file-btn { display: inline-flex; align-items: center;
+  gap: 6px; padding: 6px 12px; margin: 0; border: 1px solid var(--line);
+  border-radius: 7px; background: var(--card); cursor: pointer;
+  font-size: 13px; color: var(--text); }
+.download-dialog .dl-file-btn:hover { border-color: var(--accent);
+  color: var(--accent); }
+.download-dialog .dl-hint { margin: -4px 0 10px; font-size: 12px; }
+.download-dialog .dl-more { margin-top: 12px; padding-top: 8px;
+  border-top: 1px solid var(--line); }
+.download-dialog .dl-more summary { cursor: pointer; font-size: 13px;
+  color: var(--muted); }
+.download-dialog .dl-more summary:hover { color: var(--text); }
+.download-dialog .dl-more[open] summary { margin-bottom: 6px; }
+.download-dialog .transfer-list { height: 240px; }
+
+/* 离线下载选项：覆盖弹窗默认的 block 表单排版 */
+.modal .download-dialog .dl-file-btn { display: inline-flex; align-items: center;
+  width: auto; margin: 0; }
+.modal .download-dialog .dl-opts { display: flex; flex-wrap: wrap;
+  gap: 10px 22px; margin: 10px 0; }
+.modal .download-dialog .dl-opts > label { display: inline-flex; flex-direction: row;
+  align-items: center; gap: 6px; margin: 0; color: var(--text); }
+.modal .download-dialog .dl-opts input[type="checkbox"] { display: inline-block;
+  width: auto; margin: 0; flex: none; }
+.modal .download-dialog .dl-opts input[type="number"] { display: inline-block;
+  width: 110px; margin: 0; }
+.modal .download-dialog .dl-opts input[type="text"] { display: inline-block;
+  width: 170px; margin: 0; }
+
+/* 长内容弹窗：限制高度并可滚动 */
+.modal .transfer-dialog, .modal .download-dialog { max-height: 90vh; overflow-y: auto; }

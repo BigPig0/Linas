@@ -4544,79 +4544,143 @@ function dlRootForCurrent() {
 }
 
 async function openDownloadDialog() {
-  let info = state.downloadInfo;
-  if (!info) {
-    try { info = await (await api('/api/downloads/roots')).json(); }
-    catch (e) { notify('离线下载不可用：' + e); return; }
-  }
+  let info;
+  try { info = await (await api('/api/downloads/roots')).json(); }
+  catch (e) { notify('离线下载不可用：' + e); return; }
+  state.downloadInfo = info;
   const roots = (info && info.roots) || [];
   if (!info || !info.enabled || !info.engineReady || !roots.length) {
     notify('离线下载未启用或没有可写目标位置');
     return;
   }
   const preferred = dlRootForCurrent();
-  const defaultRoot = roots.some(r => r.key === preferred) ? preferred : roots[0].key;
-  const defaultPath = roots.some(r => r.key === preferred) ? (state.filesPath || '') : '';
+  const hasPreferred = roots.some(r => r.key === preferred);
+  const defaultRoot = hasPreferred ? preferred : roots[0].key;
+  const defaultPath = hasPreferred
+    ? (String(preferred).startsWith('mount:') ? (state.filesMountPath || '')
+                                               : (state.filesPath || ''))
+    : '';
+  const hasLocal = roots.some(r => String(r.key).startsWith('mount:'));
+  const rootOptions = roots.map(r => {
+    const local = String(r.key).startsWith('mount:');
+    const free = (r.freeBytes !== undefined && r.freeBytes !== null)
+      ? ' · 剩余 ' + humanSize(r.freeBytes) : '';
+    return '<option value="' + esc(r.key) + '"' +
+      (r.key === defaultRoot ? ' selected' : '') + '>' +
+      esc(r.label) + (local ? '（本地文件夹）' : '') + esc(free) + '</option>';
+  }).join('');
 
   const dlg = document.createElement('div');
   dlg.innerHTML =
-    '<div class="modal-box wide">' +
-    '<h3>离线下载</h3>' +
-    '<label>下载地址（HTTP/HTTPS 直链或 magnet 磁力）' +
-    '<textarea id="dlSource" rows="3" placeholder="https://example.com/file.iso 或 magnet:?xt=urn:btih:..."></textarea>' +
-    '</label>' +
-    '<label>或上传种子文件（.torrent）' +
-    '<input id="dlTorrent" type="file" accept=".torrent,application/x-bittorrent">' +
-    '</label>' +
-    '<label>目标位置 <select id="dlDestRoot">' +
-    roots.map(r => `<option value="${esc(r.key)}"${r.key === defaultRoot ? ' selected' : ''}>` +
-      `${esc(r.label)}${r.freeBytes !== undefined ? '（剩余 ' + humanSize(r.freeBytes) + '）' : ''}</option>`).join('') +
-    '</select></label>' +
-    '<label>目标子目录（相对目标根，留空表示根目录）' +
-    '<input id="dlDestPath" type="text" value="' + esc(defaultPath) + '"></label>' +
-    '<div class="dl-opts">' +
-    '<label><input id="dlPaused" type="checkbox"> 添加后暂停</label>' +
-    '<label><input id="dlSequential" type="checkbox"> 顺序下载（BT）</label>' +
-    '<label><input id="dlSeed" type="checkbox"> 完成后继续做种</label>' +
-    '<label>分享率上限 <input id="dlSeedRatio" type="number" min="0" step="0.1" ' +
-    'placeholder="留空=全局，0=不限"></label>' +
-    '<label>时间上限 <input id="dlSeedTime" type="number" min="0" ' +
-    'placeholder="分钟，留空=全局，0=不限"></label>' +
-    '</div>' +
-    '<div class="dl-opts">' +
-    '<label>下载限速 <input id="dlDownLimit" type="number" min="0" placeholder="KB/s，0=不限"> KB/s</label>' +
-    '<label>上传限速 <input id="dlUpLimit" type="number" min="0" placeholder="KB/s，0=不限"> KB/s</label>' +
-    '</div>' +
-    '<div class="dl-opts dl-advanced">' +
-    '<label>User-Agent <input id="dlUserAgent" type="text" maxlength="256" placeholder="留空=默认"></label>' +
-    '<label>Referer <input id="dlReferer" type="text" maxlength="1024" placeholder="留空=不发送"></label>' +
-    '<label>SHA-256 <input id="dlSha256" type="text" maxlength="64" placeholder="64 位 hex，留空=不校验"></label>' +
-    '</div>' +
-    '<p id="dlError" class="error"></p>' +
-    '<div class="modal-actions">' +
-    '<button id="dlCancel" type="button">取消</button>' +
-    '<button id="dlSubmit" type="button" class="primary">开始下载</button>' +
-    '</div></div>';
+    '<div class="modal-box wide download-dialog">' +
+      '<h3>离线下载</h3>' +
+      '<div class="dl-source">' +
+        '<label>下载地址（HTTP/HTTPS 直链或 magnet 磁力）' +
+          '<textarea id="dlSource" rows="3" ' +
+            'placeholder="https://example.com/file.iso 或 magnet:?xt=urn:btih:..."></textarea>' +
+        '</label>' +
+        '<div class="dl-file-row">' +
+          '<label class="dl-file-btn">📄 选择种子文件' +
+            '<input id="dlTorrent" type="file" accept=".torrent,application/x-bittorrent" hidden>' +
+          '</label>' +
+          '<span id="dlTorrentName" class="muted">未选择 .torrent</span>' +
+        '</div>' +
+      '</div>' +
+      '<label class="transfer-root">保存到' +
+        '<select id="dlDestRoot">' + rootOptions + '</select>' +
+      '</label>' +
+      (hasLocal ? '' : '<p class="dl-hint muted">' +
+        '没有可写的本地文件夹；可在「存储」页添加并授权后出现在这里。</p>') +
+      '<div class="transfer-browse">' +
+        '<div class="transfer-pathbar">' +
+          '<button id="dlUp" class="icon-btn" type="button" title="上一级">↑</button>' +
+          '<div class="transfer-crumbs" id="dlCrumb"></div>' +
+          '<button id="dlRefresh" class="icon-btn" type="button" title="刷新">⟳</button>' +
+        '</div>' +
+        '<div class="transfer-list" id="dlList"></div>' +
+      '</div>' +
+      '<p class="transfer-current" id="dlCurrent"></p>' +
+      '<details class="dl-more">' +
+        '<summary>下载选项（限速 / 做种 / 高级）</summary>' +
+        '<div class="dl-opts">' +
+          '<label><input id="dlPaused" type="checkbox"> 添加后暂停</label>' +
+          '<label><input id="dlSequential" type="checkbox"> 顺序下载（BT）</label>' +
+          '<label><input id="dlSeed" type="checkbox"> 完成后继续做种</label>' +
+          '<label>分享率上限 <input id="dlSeedRatio" type="number" min="0" step="0.1" ' +
+          'placeholder="全局"></label>' +
+          '<label>时间上限 <input id="dlSeedTime" type="number" min="0" ' +
+          'placeholder="全局"> 分钟</label>' +
+        '</div>' +
+        '<div class="dl-opts">' +
+          '<label>下载限速 <input id="dlDownLimit" type="number" min="0" ' +
+          'placeholder="0=不限"> KB/s</label>' +
+          '<label>上传限速 <input id="dlUpLimit" type="number" min="0" ' +
+          'placeholder="0=不限"> KB/s</label>' +
+        '</div>' +
+        '<div class="dl-opts dl-advanced">' +
+          '<label>User-Agent <input id="dlUserAgent" type="text" maxlength="256" ' +
+          'placeholder="留空=默认"></label>' +
+          '<label>Referer <input id="dlReferer" type="text" maxlength="1024" ' +
+          'placeholder="留空=不发送"></label>' +
+          '<label>SHA-256 <input id="dlSha256" type="text" maxlength="64" ' +
+          'placeholder="64 位 hex，留空=不校验"></label>' +
+        '</div>' +
+      '</details>' +
+      '<p id="dlError" class="error"></p>' +
+      '<div class="modal-actions">' +
+        '<button id="dlCancel" type="button">取消</button>' +
+        '<button id="dlSubmit" type="button" class="primary" disabled>开始下载</button>' +
+      '</div>' +
+    '</div>';
 
   openDownloadModal(dlg, 'downloadCreateDialog');
+  const submitEl = dlg.querySelector('#dlSubmit');
+  const errorEl = dlg.querySelector('#dlError');
+  const picker = createMountDirPicker({
+    roots,
+    rootKey: defaultRoot,
+    path: defaultPath,
+    listEl: dlg.querySelector('#dlList'),
+    crumbEl: dlg.querySelector('#dlCrumb'),
+    upEl: dlg.querySelector('#dlUp'),
+    currentEl: dlg.querySelector('#dlCurrent'),
+    onBusy: (busy) => { submitEl.disabled = busy; },
+    onError: (msg) => { errorEl.textContent = msg; },
+  });
+
+  dlg.querySelector('#dlDestRoot').onchange = (e) => picker.setRoot(e.target.value);
+  dlg.querySelector('#dlRefresh').onclick = () => picker.reload();
   dlg.querySelector('#dlCancel').onclick = () => closeDownloadModal('downloadCreateDialog');
-  dlg.querySelector('#dlTorrent').onchange = () => {
-    if (dlg.querySelector('#dlTorrent').files.length) dlg.querySelector('#dlSource').value = '';
+
+  const torrentEl = dlg.querySelector('#dlTorrent');
+  const torrentNameEl = dlg.querySelector('#dlTorrentName');
+  torrentEl.onchange = () => {
+    const f = torrentEl.files[0];
+    torrentNameEl.textContent = f ? f.name : '未选择';
+    if (f) dlg.querySelector('#dlSource').value = '';
   };
   dlg.querySelector('#dlSource').oninput = () => {
-    if (dlg.querySelector('#dlSource').value.trim()) dlg.querySelector('#dlTorrent').value = '';
+    if (dlg.querySelector('#dlSource').value.trim()) {
+      torrentEl.value = '';
+      torrentNameEl.textContent = '未选择';
+    }
   };
-  dlg.querySelector('#dlSubmit').onclick = async () => {
+
+  submitEl.onclick = async () => {
     const errorEl = dlg.querySelector('#dlError');
     errorEl.textContent = '';
     const source = dlg.querySelector('#dlSource').value.trim();
-    const torrentFile = dlg.querySelector('#dlTorrent').files[0];
-    if (!source && !torrentFile) { errorEl.textContent = '请填写下载地址或选择种子文件'; return; }
+    const torrentFile = torrentEl.files[0];
+    if (!source && !torrentFile) {
+      errorEl.textContent = '请填写下载地址或选择种子文件';
+      return;
+    }
+    if (!picker.root) {
+      errorEl.textContent = '请选择保存位置';
+      return;
+    }
     const payload = {
-      dest: {
-        root: dlg.querySelector('#dlDestRoot').value,
-        path: dlg.querySelector('#dlDestPath').value.trim()
-      },
+      dest: { root: picker.root.key, path: picker.path },
       paused: dlg.querySelector('#dlPaused').checked,
       sequential: dlg.querySelector('#dlSequential').checked,
       seedAfterComplete: dlg.querySelector('#dlSeed').checked,
@@ -4658,9 +4722,8 @@ async function openDownloadDialog() {
         payload.kind = 'http';
         payload.source = source;
       }
-      const btn = dlg.querySelector('#dlSubmit');
-      btn.disabled = true;
-      btn.textContent = '提交中…';
+      submitEl.disabled = true;
+      submitEl.textContent = '提交中…';
       await api('/api/downloads', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -4670,10 +4733,12 @@ async function openDownloadDialog() {
       openDownloadTasks();
     } catch (e) {
       errorEl.textContent = String(e);
-      dlg.querySelector('#dlSubmit').disabled = false;
-      dlg.querySelector('#dlSubmit').textContent = '开始下载';
+      submitEl.disabled = false;
+      submitEl.textContent = '开始下载';
     }
   };
+
+  await picker.load(defaultPath);
 }
 
 function dlActionButtons(t) {
@@ -6242,10 +6307,122 @@ function mountZipUrl(id, rel) {
  * 转存：把挂载里的文件/目录复制进 Linas（我的网盘或本地文件夹）。
  * 目标根下拉选择，目录用浏览的方式挑选（不需要手输路径）。
  */
+/**
+ * 目录选择器（转存 / 离线下载共用）：网盘、共享或本地文件夹。
+ * opts: { roots, rootKey, path, listEl, crumbEl, upEl, currentEl,
+ *         prefix, onBusy(busy), onError(msg) }
+ * 返回 { load, reload, setRoot, root, path }。
+ */
+function createMountDirPicker(opts) {
+  const roots = opts.roots || [];
+  let root = roots.find(r => r.key === opts.rootKey) || roots[0] || null;
+  let cur = opts.path || '';
+  let seq = 0;
+  const listEl = opts.listEl;
+  const crumbEl = opts.crumbEl;
+  const upEl = opts.upEl;
+  const currentEl = opts.currentEl;
+  const prefix = opts.prefix || '将保存到：';
+  const setBusy = opts.onBusy || (() => {});
+  const setError = opts.onError || (() => {});
+
+  const renderCurrent = () => {
+    if (!currentEl) return;
+    const text = root
+      ? root.label + (cur ? ' / ' + cur.split('/').join(' / ') : '') : '';
+    currentEl.innerHTML = esc(prefix) + ' <b>' + esc(text) + '</b>';
+  };
+
+  const renderCrumb = () => {
+    if (!crumbEl || !root) return;
+    const parts = String(cur || '').split('/').filter(Boolean);
+    let html = '<a href="#" data-crumb="">' + esc(root.label) + '</a>';
+    let acc = '';
+    parts.forEach(p => {
+      acc = acc ? acc + '/' + p : p;
+      html += '<span class="sep">›</span><a href="#" data-crumb="' +
+        esc(acc) + '">' + esc(p) + '</a>';
+    });
+    crumbEl.innerHTML = html;
+    crumbEl.querySelectorAll('[data-crumb]').forEach(a => {
+      a.onclick = (e) => { e.preventDefault(); load(a.dataset.crumb); };
+    });
+  };
+
+  const load = async (p) => {
+    if (!root) return;
+    const my = ++seq;
+    cur = p || '';
+    setError('');
+    renderCurrent();
+    renderCrumb();
+    if (upEl) upEl.disabled = !cur;
+    listEl.innerHTML = '<p class="transfer-empty muted">加载中…</p>';
+    setBusy(true);
+    let data;
+    try {
+      const key = String(root.key || '');
+      if (key.startsWith('mount:')) {
+        data = await (await api('/api/mounts/list?mount=' +
+          encodeURIComponent(key.slice(6)) +
+          '&path=' + encodeURIComponent(cur))).json();
+      } else if (key.startsWith('share:')) {
+        data = await (await api('/api/files?share=' +
+          encodeURIComponent(key.slice(6)) +
+          '&path=' + encodeURIComponent(cur))).json();
+      } else {
+        data = await (await api('/api/files?share=&path=' +
+          encodeURIComponent(cur))).json();
+      }
+    } catch (e) {
+      if (my !== seq) return;
+      listEl.innerHTML = '<p class="transfer-empty error">读取目录失败：' +
+        esc(String(e)) + '</p>';
+      setBusy(false);
+      return;
+    }
+    if (my !== seq) return;          // 快速切换时丢弃过期结果
+    if (data.error) {
+      listEl.innerHTML = '<p class="transfer-empty error">' +
+        esc(data.error) + '</p>';
+      setBusy(false);
+      return;
+    }
+    const dirs = (data.entries || []).filter(e => e.isDir)
+      .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+    listEl.innerHTML = dirs.length
+      ? dirs.map(d => '<button type="button" class="transfer-dir" data-dir="' +
+          esc(joinRel(cur, d.name)) + '"><span class="ico">📁</span>' +
+          '<span class="nm">' + esc(d.name) + '</span></button>').join('')
+      : '<p class="transfer-empty muted">' +
+        (cur ? '这个目录下没有子文件夹' : '还没有子文件夹') + '</p>';
+    listEl.querySelectorAll('[data-dir]').forEach(b =>
+      b.onclick = () => load(b.dataset.dir));
+    setBusy(false);
+  };
+
+  if (upEl) upEl.onclick = () => {
+    const parts = String(cur || '').split('/').filter(Boolean);
+    parts.pop();
+    load(parts.join('/'));
+  };
+
+  const setRoot = (key) => {
+    root = roots.find(r => r.key === key) || roots[0] || null;
+    load('');
+  };
+
+  return {
+    load, setRoot,
+    reload: () => load(cur),
+    get root() { return root; },
+    get path() { return cur; },
+  };
+}
+
 async function saveMountEntry(mount, rel, isDir, size) {
   const name = mountBasename(rel);
-  const sizeText = isDir ? '文件夹'
-    : (size > 0 ? humanSize(size) : '');
+  const sizeText = isDir ? '文件夹' : (size > 0 ? humanSize(size) : '');
   let roots = [];
   try { roots = await (await api('/api/files/roots')).json(); }
   catch (e) { notify('读取目标位置失败：' + e); return; }
@@ -6291,17 +6468,9 @@ async function saveMountEntry(mount, rel, isDir, size) {
   dlg.style.display = 'flex';
   openModalCount++;
 
-  const listEl = dlg.querySelector('#svList');
-  const crumbEl = dlg.querySelector('#svCrumb');
-  const upEl = dlg.querySelector('#svUp');
-  const errEl = dlg.querySelector('#svError');
-  const curEl = dlg.querySelector('#svCurrent');
   const startEl = dlg.querySelector('#svStart');
-  let root = roots[0];
-  let cur = '';
-  let loading = false;
+  const errEl = dlg.querySelector('#svError');
   let closed = false;
-
   const close = () => {
     if (closed) return;
     closed = true;
@@ -6315,89 +6484,33 @@ async function saveMountEntry(mount, rel, isDir, size) {
   };
   document.addEventListener('keydown', onKey);
 
-  const renderCrumb = () => {
-    const parts = String(cur || '').split('/').filter(Boolean);
-    let html = '<a href="#" data-crumb="">' + esc(root.label) + '</a>';
-    let acc = '';
-    parts.forEach(p => {
-      acc = acc ? acc + '/' + p : p;
-      html += '<span class="sep">›</span>' +
-        '<a href="#" data-crumb="' + esc(acc) + '">' + esc(p) + '</a>';
-    });
-    crumbEl.innerHTML = html;
-    crumbEl.querySelectorAll('[data-crumb]').forEach(a => a.onclick = (e) => {
-      e.preventDefault();
-      load(a.dataset.crumb);
-    });
-  };
+  const picker = createMountDirPicker({
+    roots,
+    rootKey: roots[0].key,
+    path: '',
+    listEl: dlg.querySelector('#svList'),
+    crumbEl: dlg.querySelector('#svCrumb'),
+    upEl: dlg.querySelector('#svUp'),
+    currentEl: dlg.querySelector('#svCurrent'),
+    onBusy: (busy) => { startEl.disabled = busy; },
+    onError: (msg) => { errEl.textContent = msg; },
+  });
 
-  const load = async (p) => {
-    cur = p || '';
-    errEl.textContent = '';
-    loading = true;
-    startEl.disabled = true;
-    listEl.innerHTML = '<p class="transfer-empty muted">加载中…</p>';
-    renderCrumb();
-    curEl.innerHTML = '将保存到：<b>' +
-      esc(root.label + (cur ? ' / ' + cur.split('/').join(' / ') : '')) + '</b>';
-    upEl.disabled = !cur;
-    let data;
-    try {
-      if (root.kind === 'mount') {
-        data = await (await api('/api/mounts/list?mount=' + root.mountId +
-          '&path=' + encodeURIComponent(cur))).json();
-      } else {
-        data = await (await api('/api/files?share=&path=' + encodeURIComponent(cur))).json();
-      }
-    } catch (e) {
-      listEl.innerHTML = '<p class="transfer-empty error">读取目录失败：' +
-        esc(String(e)) + '</p>';
-      loading = false;
-      startEl.disabled = false;
-      return;
-    }
-    if (data.error) {
-      listEl.innerHTML = '<p class="transfer-empty error">' + esc(data.error) + '</p>';
-      loading = false;
-      startEl.disabled = false;
-      return;
-    }
-    const dirs = (data.entries || []).filter(e => e.isDir)
-      .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
-    listEl.innerHTML = dirs.length
-      ? dirs.map(d => '<button type="button" class="transfer-dir" data-dir="' +
-          esc(joinRel(cur, d.name)) + '"><span class="ico">📁</span>' +
-          '<span class="nm">' + esc(d.name) + '</span></button>').join('')
-      : '<p class="transfer-empty muted">' +
-        (cur ? '这个目录下没有子文件夹' : '还没有子文件夹') + '</p>';
-    listEl.querySelectorAll('[data-dir]').forEach(b =>
-      b.onclick = () => load(b.dataset.dir));
-    loading = false;
-    startEl.disabled = false;
-  };
-
-  dlg.querySelector('#svRoot').onchange = (e) => {
-    root = roots.find(r => String(r.key) === e.target.value) || roots[0];
-    load('');
-  };
-  upEl.onclick = () => {
-    const parts = String(cur || '').split('/').filter(Boolean);
-    parts.pop();
-    load(parts.join('/'));
-  };
-  dlg.querySelector('#svRefresh').onclick = () => load(cur);
+  dlg.querySelector('#svRoot').onchange = (e) => picker.setRoot(e.target.value);
+  dlg.querySelector('#svRefresh').onclick = () => picker.reload();
   dlg.querySelector('#svCancel').onclick = close;
   dlg.onclick = (e) => { if (e.target === dlg) close(); };
 
   startEl.onclick = async () => {
-    if (loading) return;
+    if (!picker.root) return;
     startEl.disabled = true;
     startEl.textContent = '开始中…';
     let job;
     try {
       job = await (await api('/api/mounts/save', { method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mount: mount.id, path: rel, root: root.key, dir: cur }) })).json();
+        body: JSON.stringify({ mount: mount.id, path: rel,
+                               root: picker.root.key, dir: picker.path }) })).json();
     } catch (e) {
       errEl.textContent = '转存失败：' + e;
       startEl.disabled = false;
@@ -6425,7 +6538,7 @@ async function saveMountEntry(mount, rel, isDir, size) {
     }, 1500);
   };
 
-  await load('');
+  await picker.load('');
 }
 
 /** 转存任务列表（运行中与最近 24 小时完成的）。 */
