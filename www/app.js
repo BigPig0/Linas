@@ -1154,6 +1154,7 @@ async function loadTab(tab) {
   if (shell && window.innerWidth <= 900) shell.classList.remove('sidebar-open');
   syncHash();
   const panel = $('panel');
+  panel.classList.toggle('has-split', tab === 'mounts' || tab === 'settings');
   panel.innerHTML = loadingSkeleton(tab);
   try {
     let result;
@@ -5459,6 +5460,18 @@ const MOUNT_DRIVERS = {
 
 /** 聚合页左侧的分组（本地文件夹不在聚合页出现） */
 const MOUNT_GROUPS = Object.keys(MOUNT_DRIVERS).filter(k => k !== 'local');
+const MOUNT_GROUP_ORDER_KEY = 'linas_mount_group_order';
+
+/** 用户拖拽后的分组顺序（localStorage；新增驱动自动追加到末尾） */
+function mountGroupOrder() {
+  let saved = [];
+  try { saved = JSON.parse(localStorage.getItem(MOUNT_GROUP_ORDER_KEY) || '[]'); }
+  catch (e) { saved = []; }
+  const order = Array.isArray(saved)
+    ? saved.filter(id => MOUNT_GROUPS.includes(id)) : [];
+  for (const id of MOUNT_GROUPS) if (!order.includes(id)) order.push(id);
+  return order;
+}
 
 const MOUNT_HELP = {
   local: '填服务器上的绝对路径（如 <code>/mnt/data</code>）；运行 linas-web 的用户需要读写权限。',
@@ -6678,12 +6691,14 @@ async function renderMountsPage(panel, opts = {}) {
     mountCtx.selected = {};
   }
 
-  const groupsHtml = () => MOUNT_GROUPS.map(driver => {
+  const groupsHtml = () => mountGroupOrder().map(driver => {
     const label = (MOUNT_DRIVERS[driver] || {}).label || driver;
     const items = external.filter(m => m.driver === driver);
-    return '<div class="mount-group">' +
+    return '<div class="mount-group" data-group="' + esc(driver) + '">' +
       '<div class="mount-group-head">' +
+        '<span class="drag-handle" draggable="true" title="拖动排序">⋮⋮</span>' +
         '<span class="mount-group-name">' + esc(label) + '</span>' +
+        (items.length ? '<span class="mount-group-count">' + items.length + '</span>' : '') +
         '<button type="button" class="mount-add" data-add-driver="' + esc(driver) + '"' +
           ' title="添加' + esc(label) + '">＋</button>' +
       '</div>' +
@@ -6766,6 +6781,49 @@ async function renderMountsPage(panel, opts = {}) {
     catch (e) { notify('删除失败：' + e); return; }
     notify('已删除：' + m.name);
     renderMountsPage(panel);
+  });
+
+  // 分组拖拽排序：只移动 DOM 节点并保存顺序，不重建侧栏（保留已有事件）
+  let dragGroup = null;
+  const saveGroupOrder = () => {
+    const ids = Array.from(side.querySelectorAll('.mount-group'))
+      .map(g => g.dataset.group);
+    try { localStorage.setItem(MOUNT_GROUP_ORDER_KEY, JSON.stringify(ids)); }
+    catch (e) { /* ignore */ }
+  };
+  side.querySelectorAll('.drag-handle').forEach(handle => {
+    handle.addEventListener('dragstart', (e) => {
+      dragGroup = handle.closest('.mount-group');
+      if (!dragGroup) return;
+      dragGroup.classList.add('dragging');
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', dragGroup.dataset.group || '');
+      try { e.dataTransfer.setDragImage(dragGroup, 12, 12); } catch (err) { /* ignore */ }
+    });
+    handle.addEventListener('dragend', () => {
+      if (dragGroup) dragGroup.classList.remove('dragging');
+      dragGroup = null;
+      side.querySelectorAll('.mount-group').forEach(g => g.classList.remove('drag-over'));
+    });
+  });
+  side.querySelectorAll('.mount-group').forEach(group => {
+    group.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      if (dragGroup && group !== dragGroup) group.classList.add('drag-over');
+    });
+    group.addEventListener('dragleave', () => group.classList.remove('drag-over'));
+    group.addEventListener('drop', (e) => {
+      e.preventDefault();
+      group.classList.remove('drag-over');
+      if (!dragGroup || dragGroup === group) return;
+      const rect = group.getBoundingClientRect();
+      const after = e.clientY > rect.top + rect.height / 2;
+      if (after)
+        group.parentNode.insertBefore(dragGroup, group.nextSibling);
+      else
+        group.parentNode.insertBefore(dragGroup, group);
+      saveGroupOrder();
+    });
   });
 
   // 导入 / 导出（含凭据，仅本人可导出）
@@ -8677,11 +8735,11 @@ async function renderSettings(panel) {
         '<div class="settings-page">' +
           SETTINGS_NAV.map(([id]) => `<section class="set-section" id="${id}"></section>`).join('') +
         '</div>' +
+        '<div class="set-savebar">' +
+          '<button id="setSaveAll" type="button" class="primary">保存设置</button>' +
+          '<span id="setSaveState" class="save-state">修改后点此保存</span>' +
+        '</div>' +
       '</div>' +
-    '</div>' +
-    '<div class="set-savebar">' +
-      '<button id="setSaveAll" type="button" class="primary">保存设置</button>' +
-      '<span id="setSaveState" class="save-state">修改后点此保存</span>' +
     '</div>';
 
   const box = (id) => panel.querySelector('#' + id);
