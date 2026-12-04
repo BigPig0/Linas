@@ -842,6 +842,24 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         return;
     }
 
+    // 新建共享时文件夹选择器的默认起点：优先 [Share] defaultRoot，
+    // 否则用网盘根的上一级（数据目录），避免落到程序工作目录 ./share。
+    if(path == "/api/shares/defaults" && msg.method == METHOD::GET) {
+        std::string root = CConfig::Get("Share", "defaultRoot", "");
+        if(root.empty()) {
+            const std::string filesRoot = CConfig::Get("Files", "root", "./files");
+            if(!filesRoot.empty() && filesRoot.front() == '/')
+                root = fs::path(filesRoot).parent_path().string();
+        }
+        if(root.empty())
+            root = "./share";
+        cJSON* obj = cJSON_CreateObject();
+        cJSON_AddStringToObject(obj, "root", root.c_str());
+        SendJson(response, obj);
+        cJSON_Delete(obj);
+        return;
+    }
+
     // ---- 共享（GET 列表 + 增删改：写回 linas.conf 并热重载，仅管理员）----
     if(path.rfind("/api/shares", 0) == 0) {
         if(msg.method == METHOD::GET) {

@@ -2240,9 +2240,8 @@ table.mount-files td.name > .file-name { display: inline-block;
 /* 共享新建/编辑：基础字段 + 内嵌读/写授权树 */
 .modal .share-editor { display: flex; flex-direction: column; max-height: 90vh;
   overflow: hidden; }
-.share-editor-fields { display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 8px 14px; margin-bottom: 8px; }
+.share-editor-fields { display: flex; flex-direction: column;
+  gap: 8px; margin-bottom: 8px; }
 .modal .share-editor-fields label { margin: 0; }
 .share-editor-protocol { display: flex; align-items: center; gap: 10px;
   flex-wrap: wrap; font-size: 13px; padding-top: 4px; }

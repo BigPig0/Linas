@@ -8927,14 +8927,11 @@ function shareFormHtml(def, type, users, groups) {
           '<button id="sfPathPick" type="button">浏览…</button>' +
         '</span>' +
       '</label>' +
-      '<div class="share-editor-protocol">' +
-        '<span class="muted">协议</span><b>' + esc(label) + '</b>' +
-        (t === 'smb'
-          ? '<label class="share-check"><input id="sfSmbEncrypt" type="checkbox"' +
-            `${d.smbEncrypt ? ' checked' : ''}> 要求 SMB 3.x 加密</label>`
-          : '') +
-      '</div>' +
     '</div>' +
+    (t === 'smb'
+      ? '<label class="share-check"><input id="sfSmbEncrypt" type="checkbox"' +
+        `${d.smbEncrypt ? ' checked' : ''}> 要求 SMB 3.x 加密</label>`
+      : '') +
     '<label class="share-check"><input id="sfCreateDir" type="checkbox"' +
       `${isEdit ? '' : ' checked'}> 目录不存在时自动创建</label>` +
     '<div class="share-editor-acl">' +
@@ -8950,7 +8947,12 @@ function shareFormHtml(def, type, users, groups) {
 }
 
 /** 共享新建/编辑表单：返回提交给 /api/shares 的对象，取消返回 null */
-function askShare(def, type, users, groups) {
+async function askShare(def, type, users, groups) {
+  let defaultRoot = '';
+  if (!def) {
+    try { defaultRoot = (await (await api('/api/shares/defaults')).json()).root || ''; }
+    catch (e) { defaultRoot = ''; }
+  }
   return new Promise((resolve) => {
     const isEdit = !!def;
     const t = type || (def && def.protocol) || 'ftp';
@@ -9026,7 +9028,7 @@ function askShare(def, type, users, groups) {
     const pathEl = dlg.querySelector('#sfPath');
     const pickBtn = dlg.querySelector('#sfPathPick');
     if (pickBtn) pickBtn.onclick = async () => {
-      const start = isEdit && def.path ? def.path : './share';
+      const start = isEdit && def.path ? def.path : defaultRoot;
       const picked = await openFsPicker({ start, title: '选择共享目录' });
       if (picked == null) return;
       pathEl.value = picked;
