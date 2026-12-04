@@ -7280,7 +7280,11 @@ async function openAclTree(opts) {
  * 共享协议授权树（FTP/SMB/SFTP/WebDAV）：按协议只分「读 / 写」两列。
  * 组勾选后组内用户对应项置灰并跟随组；用户自己的勾选仍保留，组取消后恢复。
  */
-function openShareAclTree(def, users, groups, onSaved) {
+/**
+ * 共享读/写授权树（内嵌在新建/编辑共享弹框里）。
+ * 返回 { collect() }：收集 readUsers/writeUsers/readGroups/writeGroups。
+ */
+function createShareAclTree(container, def, users, groups) {
   const groupRead = new Set(def.readGroups || []);
   const groupWrite = new Set(def.writeGroups || []);
   const userRead = new Set(def.readUsers || []);
@@ -7294,48 +7298,30 @@ function openShareAclTree(def, users, groups, onSaved) {
     name: u.name, role: u.role,
   }));
 
-  const dlg = document.createElement('div');
-  dlg.className = 'modal';
-  dlg.innerHTML =
-    '<div class="modal-box wide acl-tree-dialog acl-share-tree">' +
-      '<h3>共享授权：' + esc(def.name) + '</h3>' +
-      '<p class="muted acl-tree-hint">' +
-        '共享按协议只分读/写：读 = 浏览/下载，写 = 上传/新建/删除/改名（写同时包含读）。' +
-        '组勾选后组内用户对应项置灰并跟随组；组取消后恢复用户自己的勾选。</p>' +
-      '<div class="acl-tree-toolbar">' +
-        '<div class="acl-tree-search"><span aria-hidden="true">🔍</span>' +
-          '<input id="saclSearch" type="text" placeholder="搜索组或用户" ' +
-          'autocomplete="off" spellcheck="false"></div>' +
-        '<button id="saclExpand" type="button">展开全部</button>' +
-        '<button id="saclCollapse" type="button">折叠全部</button>' +
+  container.classList.add('acl-share-tree');
+  container.innerHTML =
+    '<div class="acl-tree-toolbar">' +
+      '<div class="acl-tree-search"><span aria-hidden="true">🔍</span>' +
+        '<input id="saclSearch" type="text" placeholder="搜索组或用户" ' +
+        'autocomplete="off" spellcheck="false"></div>' +
+      '<button id="saclExpand" type="button">展开全部</button>' +
+      '<button id="saclCollapse" type="button">折叠全部</button>' +
+    '</div>' +
+    '<div class="acl-tree-scroll">' +
+      '<div class="acl-tree-row acl-tree-head">' +
+        '<div class="acl-name">名称</div>' +
+        '<div class="acl-perm">读</div><div class="acl-perm">写</div>' +
       '</div>' +
-      '<div class="acl-tree-scroll">' +
-        '<div class="acl-tree-row acl-tree-head">' +
-          '<div class="acl-name">名称</div>' +
-          '<div class="acl-perm">读</div><div class="acl-perm">写</div>' +
-        '</div>' +
-        '<div id="saclBody"></div>' +
-      '</div>' +
-      '<p id="saclError" class="error"></p>' +
-      '<div class="modal-actions">' +
-        '<button id="saclCancel" type="button">取消</button>' +
-        '<button id="saclSave" type="button" class="primary">保存</button>' +
-      '</div>' +
+      '<div id="saclBody"></div>' +
     '</div>';
-  document.body.appendChild(dlg);
-  dlg.style.display = 'flex';
-  openModalCount++;
-  const body = dlg.querySelector('#saclBody');
-  const errEl = dlg.querySelector('#saclError');
-  const searchEl = dlg.querySelector('#saclSearch');
+  const body = container.querySelector('#saclBody');
+  const searchEl = container.querySelector('#saclSearch');
 
   const box = (cls, kind, name, group) =>
     '<input type="checkbox" class="' + cls + '" data-' + kind + '="' + esc(name) + '"' +
     (group ? ' data-group="' + esc(group) + '"' : '') + '>';
 
   const groupRow = (g) => {
-    const read = groupRead.has(g.name);
-    const write = groupWrite.has(g.name);
     return '<div class="acl-tree-row acl-group" data-grow="' + esc(g.name) + '">' +
       '<div class="acl-name"><button type="button" class="acl-caret" data-gcaret="' +
         esc(g.name) + '">' + (g.expanded ? '▾' : '▸') + '</button>' +
@@ -7481,44 +7467,18 @@ function openShareAclTree(def, users, groups, onSaved) {
   };
 
   searchEl.oninput = applySearch;
-  dlg.querySelector('#saclExpand').onclick = () => groupRows.forEach(g => setExpanded(g, true));
-  dlg.querySelector('#saclCollapse').onclick = () => groupRows.forEach(g => setExpanded(g, false));
-  const close = () => {
-    openModalCount = Math.max(0, openModalCount - 1);
-    dlg.style.display = 'none';
-    if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
-  };
-  dlg.querySelector('#saclCancel').onclick = close;
-  dlg.onclick = (e) => { if (e.target === dlg) close(); };
-  dlg.querySelector('#saclSave').onclick = async () => {
-    errEl.textContent = '';
-    const payload = {
-      name: def.name,
-      path: def.path,
-      protocol: def.protocol,
+  container.querySelector('#saclExpand').onclick = () => groupRows.forEach(g => setExpanded(g, true));
+  container.querySelector('#saclCollapse').onclick = () => groupRows.forEach(g => setExpanded(g, false));
+  render();
+
+  return {
+    collect: () => ({
       readUsers: Array.from(userRead),
       writeUsers: Array.from(userWrite),
       readGroups: Array.from(groupRead),
       writeGroups: Array.from(groupWrite),
-      smbEncrypt: !!def.smbEncrypt,
-      guestOk: !!def.guestOk,
-      guestWrite: !!def.guestWrite,
-      createDir: false,
-    };
-    try {
-      await api('/api/shares/update', { method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload) });
-    } catch (e) {
-      errEl.textContent = '保存失败：' + e;
-      return;
-    }
-    close();
-    notify('共享授权已保存');
-    if (onSaved) onSaved();
+    }),
   };
-
-  render();
 }
 
 async function openMountAcl(mount) {
@@ -8920,29 +8880,17 @@ async function renderShares(panel) {
       html += `<p class="muted">暂无 ${label} 共享。</p>`;
       continue;
     }
-    html += '<table><thead><tr><th>名称</th><th>路径</th><th>我的权限</th>' +
+    html += '<table><thead><tr><th>名称</th><th>路径</th>' +
       '<th>加密</th><th>目录</th><th></th></tr></thead><tbody>';
     for (const s of list) {
       const pathCell = admin
         ? (esc(s.path || '') + (s.pathExists ? '' : ' <span class="error">（目录不存在）</span>'))
         : '<span class="muted">—</span>';
-      const permCell = admin
-        ? (() => {
-            const read = [...(s.readUsers || []), ...(s.readGroups || []),
-                          ...(s.writeUsers || []), ...(s.writeGroups || [])];
-            const write = [...(s.writeUsers || []), ...(s.writeGroups || [])];
-            return (read.length ? esc(read.join(', '))
-                                : '<span class="error">未授权（无人可访问）</span>') +
-              ' / ' + (write.length ? esc(write.join(', ')) : '<span class="muted">只读</span>');
-          })()
-        : (s.canWrite ? '读写' : (s.canRead ? '只读' : '<span class="error">无权限</span>'));
       html += `<tr><td>${esc(s.name)}</td>` +
         `<td>${pathCell}</td>` +
-        `<td>${permCell}</td>` +
         `<td>${type === 'smb' ? (s.smbEncrypt ? '要求加密' : '可选') : '—'}</td>` +
         `<td>${s.pathExists ? '正常' : '<span class="error">缺失</span>'}</td>` +
         `<td>` + (admin ? `<button data-edit-share="${esc(s.name)}" data-share-type="${type}">编辑</button> ` +
-                          `<button data-share-acl="${esc(s.name)}">授权</button> ` +
                           `<button data-del-share="${esc(s.name)}">删除</button>` : '') + '</td></tr>';
     }
     html += '</tbody></table>';
@@ -8962,87 +8910,40 @@ function shareFormHtml(def, type, users, groups) {
   const isEdit = !!def;
   const t = type || d.protocol || 'ftp';
   const label = SHARE_TYPE_LABELS[t] || String(t).toUpperCase();
-  const readUsers = new Set(d.readUsers || []);
-  const writeUsers = new Set(d.writeUsers || []);
-  const readGroups = new Set(d.readGroups || []);
-  const writeGroups = new Set(d.writeGroups || []);
-  const checks = (cls, values, reads, writes) => {
-    if (!values.length) return '';
-    return '<div class="share-users">' +
-      values.map(v => {
-        const canRead = reads.has(v);
-        const canWrite = writes.has(v);
-        return `<label class="share-check"><input class="${cls}" type="checkbox" value="${esc(v)}"` +
-          `${canRead ? ' checked' : ''}> ${esc(v)} ` +
-          `<input class="${cls}W" type="checkbox" value="${esc(v)}" title="可写（同时可读）"` +
-          `${canWrite ? ' checked' : ''}> <small>读写</small></label>`;
-      }).join('') + '</div>';
-  };
-  const userChecks = users && users.length
-    ? checks('sfUser', users.map(u => u.name), readUsers, writeUsers)
-    : '<label>可读用户 / 可写用户（逗号分隔）' +
-      `<input id="sfReadUsers" value="${esc((d.readUsers || []).join(','))}" placeholder="alice,bob">` +
-      `<input id="sfWriteUsers" value="${esc((d.writeUsers || []).join(','))}" placeholder="留空 = 只读">` +
-      '</label>';
-  const groupChecks = groups && groups.length
-    ? checks('sfGroup', groups.map(g => g.name), readGroups, writeGroups)
-    : '<label>可读组 / 可写组（逗号分隔）' +
-      `<input id="sfReadGroups" value="${esc((d.readGroups || []).join(','))}" placeholder="user">` +
-      `<input id="sfWriteGroups" value="${esc((d.writeGroups || []).join(','))}" placeholder="留空 = 只读">` +
-      '</label>';
-  return '<div class="modal-box wide share-form">' +
+  return '<div class="modal-box wide share-form share-editor">' +
     `<h3>${isEdit ? '编辑' : '新建'} ${esc(label)} 共享</h3>` +
     '<p class="muted">协议：' + esc(label) +
-    '；共享路径是服务器上的真实目录；协议权限按读/写授权：勾选「读写」' +
-    '= 可上传/删除/改名（同时可读）。保存后也可在共享列表点「授权」用树形界面配置。</p>' +
-    '<label>共享名' +
-      `<input id="sfName" maxlength="32" value="${esc(d.name || '')}"` +
-      `${isEdit ? ' disabled' : ' placeholder="字母/数字/_- .$，1-32 字符"'}>` +
-    '</label>' +
-    '<label>地址（服务器目录）' +
-      `<input id="sfPath" value="${esc(d.path || './share/')}"` +
-      ' placeholder="./share/name 或 /srv/media">' +
-    '</label>' +
-    '<p class="muted">用户授权（不勾选 = 没有访问权限）</p>' + userChecks +
-    '<p class="muted">用户组授权（不勾选 = 没有访问权限）</p>' + groupChecks +
-    (t === 'smb'
-      ? '<label class="share-check"><input id="sfSmbEncrypt" type="checkbox"' +
-        `${d.smbEncrypt ? ' checked' : ''}> 该共享要求 SMB 3.x 加密</label>`
-      : '') +
+    '；共享路径是服务器上的真实目录。协议权限按读/写：读 = 浏览/下载，' +
+    '写 = 上传/新建/删除/改名（写同时包含读）。</p>' +
+    '<div class="share-editor-fields">' +
+      '<label>共享名' +
+        `<input id="sfName" maxlength="32" value="${esc(d.name || '')}"` +
+        `${isEdit ? ' disabled' : ' placeholder="字母/数字/_- .$，1-32 字符"'}>` +
+      '</label>' +
+      '<label>地址（服务器目录）' +
+        `<input id="sfPath" value="${esc(d.path || './share/')}"` +
+        ' placeholder="./share/name 或 /srv/media">' +
+      '</label>' +
+      '<div class="share-editor-protocol">' +
+        '<span class="muted">协议</span><b>' + esc(label) + '</b>' +
+        (t === 'smb'
+          ? '<label class="share-check"><input id="sfSmbEncrypt" type="checkbox"' +
+            `${d.smbEncrypt ? ' checked' : ''}> 要求 SMB 3.x 加密</label>`
+          : '') +
+      '</div>' +
+    '</div>' +
     '<label class="share-check"><input id="sfCreateDir" type="checkbox"' +
       `${isEdit ? '' : ' checked'}> 目录不存在时自动创建</label>` +
+    '<div class="share-editor-acl">' +
+      '<div class="share-editor-acl-head"><b>授权</b>' +
+        '<span class="muted">按协议：读 / 写（组优先，组勾选后成员置灰跟随）</span></div>' +
+      '<div id="sfAclTree"></div>' +
+    '</div>' +
     '<p id="sfError" class="error share-form-error"></p>' +
     '<div class="modal-actions">' +
       '<button id="sfCancel" type="button">取消</button>' +
       '<button id="sfSave" type="button" class="primary">保存</button>' +
     '</div></div>';
-}
-
-/** 收集一组成对的读/写 checkbox：写勾选时自动补读 */
-function shareAclOf(dlg, userCls, userFallbackRead, userFallbackWrite,
-                    groupCls, groupFallbackRead, groupFallbackWrite) {
-  const pick = (cls) => {
-    const boxes = Array.from(dlg.querySelectorAll('.' + cls));
-    if (!boxes.length) return null;
-    return {
-      read: boxes.filter(b => b.checked).map(b => b.value),
-      write: Array.from(dlg.querySelectorAll('.' + cls + 'W')).filter(b => b.checked)
-                   .map(b => b.value),
-    };
-  };
-  const users = pick(userCls);
-  const groups = pick(groupCls);
-  const split = (id) => {
-    const el = dlg.querySelector('#' + id);
-    const text = el && el.value ? el.value : '';
-    return text.split(/[,，;；]+/).map(x => x.trim()).filter(Boolean);
-  };
-  return {
-    readUsers: users ? users.read : split(userFallbackRead),
-    writeUsers: users ? users.write : split(userFallbackWrite),
-    readGroups: groups ? groups.read : split(groupFallbackRead),
-    writeGroups: groups ? groups.write : split(groupFallbackWrite),
-  };
 }
 
 /** 共享新建/编辑表单：返回提交给 /api/shares 的对象，取消返回 null */
@@ -9066,8 +8967,8 @@ function askShare(def, type, users, groups) {
       if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
       resolve(value);
     };
-    const acl = () => shareAclOf(dlg, 'sfUser', 'sfReadUsers', 'sfWriteUsers',
-                                 'sfGroup', 'sfReadGroups', 'sfWriteGroups');
+    const tree = createShareAclTree(dlg.querySelector('#sfAclTree'), def || {},
+                                    users || [], groups || []);
     const submit = () => {
       const nameEl = dlg.querySelector('#sfName');
       const pathEl = dlg.querySelector('#sfPath');
@@ -9086,9 +8987,9 @@ function askShare(def, type, users, groups) {
         if (errorEl) errorEl.textContent = '共享路径不能为空';
         return;
       }
-      const value = acl();
-      if (!value.readUsers.length && !value.writeUsers.length
-          && !value.readGroups.length && !value.writeGroups.length) {
+      const acl = tree.collect();
+      if (!acl.readUsers.length && !acl.writeUsers.length
+          && !acl.readGroups.length && !acl.writeGroups.length) {
         if (errorEl) errorEl.textContent = '至少给一个用户或组授权，否则无人能访问该共享';
         return;
       }
@@ -9098,10 +8999,10 @@ function askShare(def, type, users, groups) {
         name: name,
         path: path,
         protocol: t,
-        readUsers: value.readUsers,
-        writeUsers: value.writeUsers,
-        readGroups: value.readGroups,
-        writeGroups: value.writeGroups,
+        readUsers: acl.readUsers,
+        writeUsers: acl.writeUsers,
+        readGroups: acl.readGroups,
+        writeGroups: acl.writeGroups,
         smbEncrypt: t === 'smb' ? !!(smbEl && smbEl.checked) : false,
         createDir: !!(createEl && createEl.checked),
       });
@@ -9118,20 +9019,9 @@ function askShare(def, type, users, groups) {
     dlg.onclick = (e) => { if (e.target === dlg) finish(null); };
     document.addEventListener('keydown', onKey);
     openModalCount++;
-    // 勾「读写」时自动补「可读」（写隐含读）
-    dlg.querySelectorAll('input[class$="W"]').forEach(box => {
-      box.addEventListener('change', () => {
-        if (!box.checked) return;
-        const cls = box.className.replace(/W$/, '');
-        const readBox = Array.from(dlg.querySelectorAll('.' + cls))
-          .find(b => b.value === box.value);
-        if (readBox) readBox.checked = true;
-      });
-    });
     const nameEl = dlg.querySelector('#sfName');
     const pathEl = dlg.querySelector('#sfPath');
     if (!isEdit && nameEl && pathEl) {
-      // 新共享：用户输入名称时，若路径仍是默认值则同步为 ./share/<名称>
       pathEl.addEventListener('input', () => { pathEl.dataset.autoPath = '0'; });
       nameEl.addEventListener('input', () => {
         if (pathEl.dataset.autoPath !== '0')
@@ -9164,10 +9054,6 @@ function bindShares(panel, shares, users, groups) {
                                         body: JSON.stringify(def) });
     } catch (e) { notify('保存失败：' + e); }
     loadTab('shares');
-  });
-  panel.querySelectorAll('[data-share-acl]').forEach(b => b.onclick = () => {
-    const def = shares.find(x => x.name === b.dataset.shareAcl);
-    if (def) openShareAclTree(def, users, groups, () => renderShares(panel));
   });
   panel.querySelectorAll('[data-del-share]').forEach(b => b.onclick = async () => {
     if (!(await modalConfirm('删除共享定义 ' + b.dataset.delShare + '？（不会删除目录内容）', { danger: true, okText: '删除' }))) return;

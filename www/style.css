@@ -2236,3 +2236,23 @@ table.mount-files td.name > .file-name { display: inline-block;
   .acl-share-tree .acl-tree-row { grid-template-columns: minmax(180px, 1fr) repeat(2, 60px);
     min-width: 300px; }
 }
+
+/* 共享新建/编辑：基础字段 + 内嵌读/写授权树 */
+.modal .share-editor { display: flex; flex-direction: column; max-height: 90vh;
+  overflow: hidden; }
+.share-editor-fields { display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px 14px; margin-bottom: 8px; }
+.modal .share-editor-fields label { margin: 0; }
+.share-editor-protocol { display: flex; align-items: center; gap: 10px;
+  flex-wrap: wrap; font-size: 13px; padding-top: 4px; }
+.share-editor-protocol b { color: var(--text); }
+.share-editor-acl { flex: 1 1 auto; min-height: 0; display: flex;
+  flex-direction: column; margin-top: 10px; }
+.share-editor-acl-head { display: flex; align-items: baseline; gap: 10px;
+  margin-bottom: 6px; }
+.share-editor-acl-head b { font-size: 13px; }
+.share-editor-acl-head .muted { font-size: 12px; }
+#sfAclTree { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.share-editor .acl-tree-scroll { flex: 1 1 auto; min-height: 140px; max-height: none; }
+.share-editor .acl-tree-toolbar { margin-bottom: 6px; }
