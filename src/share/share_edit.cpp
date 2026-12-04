@@ -134,7 +134,8 @@ bool ValidateShareChange(const std::vector<ShareDef>& current, const ShareDef& c
         }
     }
     if(isNew && exists) {
-        error = "同名共享已存在";
+        error = "共享名在所有协议中唯一（SMB/WebDAV 也不能同名）；"
+                "同一目录请用不同名称分别共享，例如 media-smb / media-webdav";
         return false;
     }
     if(!isNew && !exists) {
