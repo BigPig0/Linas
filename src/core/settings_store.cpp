@@ -195,4 +195,23 @@ bool CSettingsStore::SetMany(const std::vector<CConfigWriter::SectionValues>& va
     return true;
 }
 
+
+bool CSettingsStore::RemoveShareOverrides(std::string& error) {
+    error.clear();
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if(!m_ready) {
+        error = "数据库未连接";
+        return false;
+    }
+    if(!m_db.Execute("DELETE FROM app_settings WHERE section LIKE 'Share.%';")) {
+        error = "清理共享覆盖段失败";
+        return false;
+    }
+    if(!m_db.Execute("DELETE FROM app_settings WHERE section='Share' AND skey='shares';")) {
+        error = "清理共享列表覆盖失败";
+        return false;
+    }
+    return true;
+}
+
 } // namespace linas

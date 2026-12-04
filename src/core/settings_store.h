@@ -29,6 +29,11 @@ public:
     bool MigrateFromFile(const std::string& file, std::string& error);
     bool SetMany(const std::vector<CConfigWriter::SectionValues>& values,
                  std::string& error);
+    /**
+     * 共享定义以配置文件为准：删除 app_settings 里的 Share.<name> 覆盖段
+     * 和 Share.shares 列表，避免旧的数据库覆盖层盖掉共享保存结果。
+     */
+    bool RemoveShareOverrides(std::string& error);
 
 private:
     CSettingsStore() = default;

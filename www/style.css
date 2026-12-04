@@ -2225,3 +2225,14 @@ table.mount-files td.name > .file-name { display: inline-block;
   .acl-tree-row { grid-template-columns: minmax(170px, 1fr) repeat(5, 56px); min-width: 520px; }
   .acl-tree-dialog { padding: 14px; }
 }
+
+/* 共享协议授权树：只有读/写两列 */
+.acl-share-tree .acl-tree-row { grid-template-columns: minmax(260px, 1fr) repeat(2, 90px);
+  min-width: 440px; }
+.acl-share-tree input[type="checkbox"] { width: 16px; height: 16px; margin: 0;
+  accent-color: var(--accent); }
+.acl-share-tree input[type="checkbox"]:disabled { opacity: .45; cursor: not-allowed; }
+@media (max-width: 720px) {
+  .acl-share-tree .acl-tree-row { grid-template-columns: minmax(180px, 1fr) repeat(2, 60px);
+    min-width: 300px; }
+}

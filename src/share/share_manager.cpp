@@ -16,6 +16,7 @@
 #include "base64.h"
 #include "cJSON.h"
 #include "config.h"
+#include "settings_store.h"
 #include "share_config.h"
 #include "log.h"
 #include "share_path.h"
@@ -741,6 +742,14 @@ bool CShareManager::Reload() {
     // util::Settings 是「带进程内缓存」的惰性读取：必须清缓存并重读文件，
     // 否则配置已变但读到的仍是启动时的旧值（历史缺陷：热重载实际无效）
     const bool reloaded = CConfig::Reload();
+    // app_settings 覆盖层可能包含旧的共享 ACL；重新加载，避免进程内旧值
+    // 盖住刚写入配置文件的 read/write 列表（linas-web / linas-share 都适用）。
+    {
+        std::map<std::string, std::map<std::string, std::string>> overrides;
+        std::string overrideError;
+        if(CSettingsStore::Instance().LoadAll(overrides, overrideError))
+            CConfig::LoadOverrides(overrides);
+    }
     if(m_configFile.empty())
         m_configFile = CConfig::File();
     LINAS_INFO("共享配置重载: 文件重读=%s，shares=%s", reloaded ? "成功" : "失败（沿用旧配置）",

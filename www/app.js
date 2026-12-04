@@ -7276,6 +7276,251 @@ async function openAclTree(opts) {
   render();
 }
 
+/**
+ * 共享协议授权树（FTP/SMB/SFTP/WebDAV）：按协议只分「读 / 写」两列。
+ * 组勾选后组内用户对应项置灰并跟随组；用户自己的勾选仍保留，组取消后恢复。
+ */
+function openShareAclTree(def, users, groups, onSaved) {
+  const groupRead = new Set(def.readGroups || []);
+  const groupWrite = new Set(def.writeGroups || []);
+  const userRead = new Set(def.readUsers || []);
+  const userWrite = new Set(def.writeUsers || []);
+  const groupRows = (groups || []).map(g => ({
+    name: g.name, description: g.description || '', expanded: true,
+    members: (users || []).filter(u => u.role === g.name).map(u => u.name),
+  }));
+  const knownGroups = new Set(groupRows.map(g => g.name));
+  const loose = (users || []).filter(u => !knownGroups.has(u.role)).map(u => ({
+    name: u.name, role: u.role,
+  }));
+
+  const dlg = document.createElement('div');
+  dlg.className = 'modal';
+  dlg.innerHTML =
+    '<div class="modal-box wide acl-tree-dialog acl-share-tree">' +
+      '<h3>共享授权：' + esc(def.name) + '</h3>' +
+      '<p class="muted acl-tree-hint">' +
+        '共享按协议只分读/写：读 = 浏览/下载，写 = 上传/新建/删除/改名（写同时包含读）。' +
+        '组勾选后组内用户对应项置灰并跟随组；组取消后恢复用户自己的勾选。</p>' +
+      '<div class="acl-tree-toolbar">' +
+        '<div class="acl-tree-search"><span aria-hidden="true">🔍</span>' +
+          '<input id="saclSearch" type="text" placeholder="搜索组或用户" ' +
+          'autocomplete="off" spellcheck="false"></div>' +
+        '<button id="saclExpand" type="button">展开全部</button>' +
+        '<button id="saclCollapse" type="button">折叠全部</button>' +
+      '</div>' +
+      '<div class="acl-tree-scroll">' +
+        '<div class="acl-tree-row acl-tree-head">' +
+          '<div class="acl-name">名称</div>' +
+          '<div class="acl-perm">读</div><div class="acl-perm">写</div>' +
+        '</div>' +
+        '<div id="saclBody"></div>' +
+      '</div>' +
+      '<p id="saclError" class="error"></p>' +
+      '<div class="modal-actions">' +
+        '<button id="saclCancel" type="button">取消</button>' +
+        '<button id="saclSave" type="button" class="primary">保存</button>' +
+      '</div>' +
+    '</div>';
+  document.body.appendChild(dlg);
+  dlg.style.display = 'flex';
+  openModalCount++;
+  const body = dlg.querySelector('#saclBody');
+  const errEl = dlg.querySelector('#saclError');
+  const searchEl = dlg.querySelector('#saclSearch');
+
+  const box = (cls, kind, name, group) =>
+    '<input type="checkbox" class="' + cls + '" data-' + kind + '="' + esc(name) + '"' +
+    (group ? ' data-group="' + esc(group) + '"' : '') + '>';
+
+  const groupRow = (g) => {
+    const read = groupRead.has(g.name);
+    const write = groupWrite.has(g.name);
+    return '<div class="acl-tree-row acl-group" data-grow="' + esc(g.name) + '">' +
+      '<div class="acl-name"><button type="button" class="acl-caret" data-gcaret="' +
+        esc(g.name) + '">' + (g.expanded ? '▾' : '▸') + '</button>' +
+        '<span class="acl-group-name">' + esc(g.name) + '</span>' +
+        '<span class="acl-count">' + g.members.length + ' 人</span>' +
+        (g.description ? '<span class="acl-desc">' + esc(g.description) + '</span>' : '') +
+      '</div>' +
+      '<div class="acl-perm">' + box('s-g-read', 'group', g.name) + '</div>' +
+      '<div class="acl-perm">' + box('s-g-write', 'group', g.name) + '</div>' +
+    '</div>';
+  };
+  const userRow = (u, group) => {
+    return '<div class="acl-tree-row acl-user' + (group ? '' : ' acl-loose') + '"' +
+      ' data-urow="' + esc(u.name) + '"' + (group ? ' data-member="' + esc(group.name) + '"' : '') + '>' +
+      '<div class="acl-name acl-indent"><span class="acl-caret-space"></span>' +
+        '<span class="acl-user-name">' + esc(u.name) + '</span>' +
+        '<span class="acl-role muted">' + esc(u.role || '') + '</span></div>' +
+      '<div class="acl-perm">' + box('s-u-read', 'user', u.name, group ? group.name : '') + '</div>' +
+      '<div class="acl-perm">' + box('s-u-write', 'user', u.name, group ? group.name : '') + '</div>' +
+    '</div>';
+  };
+
+  const syncGroup = (gName) => {
+    const gr = groupRead.has(gName), gw = groupWrite.has(gName);
+    body.querySelectorAll('.s-u-read[data-group="' + CSS.escape(gName) + '"]').forEach(b => {
+      if (gr) { b.checked = true; b.disabled = true; }
+      else { b.disabled = false; b.checked = userRead.has(b.dataset.user); }
+    });
+    body.querySelectorAll('.s-u-write[data-group="' + CSS.escape(gName) + '"]').forEach(b => {
+      if (gw) { b.checked = true; b.disabled = true; }
+      else { b.disabled = false; b.checked = userWrite.has(b.dataset.user); }
+    });
+  };
+
+  const syncAll = () => {
+    body.querySelectorAll('.s-g-read').forEach(b => { b.checked = groupRead.has(b.dataset.group); });
+    body.querySelectorAll('.s-g-write').forEach(b => { b.checked = groupWrite.has(b.dataset.group); });
+    body.querySelectorAll('.s-u-read').forEach(b => {
+      const g = b.dataset.group;
+      if (g && groupRead.has(g)) { b.checked = true; b.disabled = true; }
+      else { b.disabled = false; b.checked = userRead.has(b.dataset.user); }
+    });
+    body.querySelectorAll('.s-u-write').forEach(b => {
+      const g = b.dataset.group;
+      if (g && groupWrite.has(g)) { b.checked = true; b.disabled = true; }
+      else { b.disabled = false; b.checked = userWrite.has(b.dataset.user); }
+    });
+  };
+
+  const setExpanded = (g, on) => {
+    g.expanded = on;
+    const caret = body.querySelector('.acl-caret[data-gcaret="' + CSS.escape(g.name) + '"]');
+    if (caret) caret.textContent = on ? '▾' : '▸';
+    body.querySelectorAll('[data-member="' + CSS.escape(g.name) + '"]').forEach(r => {
+      r.hidden = !on;
+    });
+  };
+
+  const applySearch = () => {
+    const q = String(searchEl.value || '').trim().toLowerCase();
+    for (const g of groupRows) {
+      const grow = body.querySelector('[data-grow="' + CSS.escape(g.name) + '"]');
+      if (!grow) continue;
+      const gm = !q || g.name.toLowerCase().includes(q);
+      let any = gm;
+      body.querySelectorAll('[data-member="' + CSS.escape(g.name) + '"]').forEach(r => {
+        const show = gm || (!q ? true : (r.dataset.urow || '').toLowerCase().includes(q));
+        r.hidden = !show || !g.expanded;
+        if (show) any = true;
+      });
+      grow.hidden = !any;
+      if (q && any && !g.expanded) setExpanded(g, true);
+    }
+    body.querySelectorAll('.acl-loose').forEach(r => {
+      r.hidden = !!q && !(r.dataset.urow || '').toLowerCase().includes(q);
+    });
+  };
+
+  const render = () => {
+    let html = '';
+    for (const g of groupRows) {
+      html += groupRow(g) + g.members.map(n => {
+        const u = (users || []).find(x => x.name === n) || { name: n, role: g.name };
+        return userRow(u, g);
+      }).join('');
+    }
+    if (loose.length) html += loose.map(u => userRow(u, null)).join('');
+    body.innerHTML = html;
+    bind();
+    syncAll();
+    applySearch();
+  };
+
+  const bind = () => {
+    body.querySelectorAll('.s-g-read').forEach(b => b.onchange = () => {
+      const g = b.dataset.group;
+      if (b.checked) groupRead.add(g);
+      else {
+        groupRead.delete(g);
+        groupWrite.delete(g);
+        const wb = body.querySelector('.s-g-write[data-group="' + CSS.escape(g) + '"]');
+        if (wb) wb.checked = false;
+      }
+      syncGroup(g);
+    });
+    body.querySelectorAll('.s-g-write').forEach(b => b.onchange = () => {
+      const g = b.dataset.group;
+      if (b.checked) {
+        groupWrite.add(g);
+        groupRead.add(g);
+        const rb = body.querySelector('.s-g-read[data-group="' + CSS.escape(g) + '"]');
+        if (rb) rb.checked = true;
+      } else {
+        groupWrite.delete(g);
+      }
+      syncGroup(g);
+    });
+    body.querySelectorAll('.s-u-read').forEach(b => b.onchange = () => {
+      const u = b.dataset.user;
+      if (b.checked) userRead.add(u);
+      else {
+        userRead.delete(u);
+        userWrite.delete(u);
+        const wb = body.querySelector('.s-u-write[data-user="' + CSS.escape(u) + '"]');
+        if (wb) wb.checked = false;
+      }
+    });
+    body.querySelectorAll('.s-u-write').forEach(b => b.onchange = () => {
+      const u = b.dataset.user;
+      if (b.checked) {
+        userWrite.add(u);
+        userRead.add(u);
+        const rb = body.querySelector('.s-u-read[data-user="' + CSS.escape(u) + '"]');
+        if (rb) rb.checked = true;
+      } else {
+        userWrite.delete(u);
+      }
+    });
+    body.querySelectorAll('.acl-caret').forEach(b => b.onclick = () => {
+      const g = groupRows.find(x => x.name === b.dataset.gcaret);
+      if (g) setExpanded(g, !g.expanded);
+    });
+  };
+
+  searchEl.oninput = applySearch;
+  dlg.querySelector('#saclExpand').onclick = () => groupRows.forEach(g => setExpanded(g, true));
+  dlg.querySelector('#saclCollapse').onclick = () => groupRows.forEach(g => setExpanded(g, false));
+  const close = () => {
+    openModalCount = Math.max(0, openModalCount - 1);
+    dlg.style.display = 'none';
+    if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
+  };
+  dlg.querySelector('#saclCancel').onclick = close;
+  dlg.onclick = (e) => { if (e.target === dlg) close(); };
+  dlg.querySelector('#saclSave').onclick = async () => {
+    errEl.textContent = '';
+    const payload = {
+      name: def.name,
+      path: def.path,
+      protocol: def.protocol,
+      readUsers: Array.from(userRead),
+      writeUsers: Array.from(userWrite),
+      readGroups: Array.from(groupRead),
+      writeGroups: Array.from(groupWrite),
+      smbEncrypt: !!def.smbEncrypt,
+      guestOk: !!def.guestOk,
+      guestWrite: !!def.guestWrite,
+      createDir: false,
+    };
+    try {
+      await api('/api/shares/update', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload) });
+    } catch (e) {
+      errEl.textContent = '保存失败：' + e;
+      return;
+    }
+    close();
+    notify('共享授权已保存');
+    if (onSaved) onSaved();
+  };
+
+  render();
+}
+
 async function openMountAcl(mount) {
   const local = mount.driver === 'local';
   await openAclTree({
@@ -8697,6 +8942,7 @@ async function renderShares(panel) {
         `<td>${type === 'smb' ? (s.smbEncrypt ? '要求加密' : '可选') : '—'}</td>` +
         `<td>${s.pathExists ? '正常' : '<span class="error">缺失</span>'}</td>` +
         `<td>` + (admin ? `<button data-edit-share="${esc(s.name)}" data-share-type="${type}">编辑</button> ` +
+                          `<button data-share-acl="${esc(s.name)}">授权</button> ` +
                           `<button data-del-share="${esc(s.name)}">删除</button>` : '') + '</td></tr>';
     }
     html += '</tbody></table>';
@@ -8748,7 +8994,7 @@ function shareFormHtml(def, type, users, groups) {
     `<h3>${isEdit ? '编辑' : '新建'} ${esc(label)} 共享</h3>` +
     '<p class="muted">协议：' + esc(label) +
     '；共享路径是服务器上的真实目录；协议权限按读/写授权：勾选「读写」' +
-    '= 可上传/删除/改名（同时可读）。</p>' +
+    '= 可上传/删除/改名（同时可读）。保存后也可在共享列表点「授权」用树形界面配置。</p>' +
     '<label>共享名' +
       `<input id="sfName" maxlength="32" value="${esc(d.name || '')}"` +
       `${isEdit ? ' disabled' : ' placeholder="字母/数字/_- .$，1-32 字符"'}>` +
@@ -8918,6 +9164,10 @@ function bindShares(panel, shares, users, groups) {
                                         body: JSON.stringify(def) });
     } catch (e) { notify('保存失败：' + e); }
     loadTab('shares');
+  });
+  panel.querySelectorAll('[data-share-acl]').forEach(b => b.onclick = () => {
+    const def = shares.find(x => x.name === b.dataset.shareAcl);
+    if (def) openShareAclTree(def, users, groups, () => renderShares(panel));
   });
   panel.querySelectorAll('[data-del-share]').forEach(b => b.onclick = async () => {
     if (!(await modalConfirm('删除共享定义 ' + b.dataset.delShare + '？（不会删除目录内容）', { danger: true, okText: '删除' }))) return;

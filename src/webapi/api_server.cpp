@@ -12,6 +12,7 @@
 #include "application.h"
 #include "auth_manager.h"
 #include "config.h"
+#include "settings_store.h"
 #include "config_writer.h"
 #include "fs_policy.h"
 #include "fs_service.h"
@@ -852,6 +853,19 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         auto applyChange = [this](const std::vector<ShareDef>& next, std::string& error) {
             if(!WriteSharesToConfig(CConfig::File(), next, error))
                 return false;
+            // 共享定义以配置文件为准：清掉数据库里旧的 Share.* 覆盖段，
+            // 否则 app_settings 会盖掉刚保存的 read/write 列表。
+            std::string syncError;
+            if(!CSettingsStore::Instance().RemoveShareOverrides(syncError))
+                LINAS_WARN("清理共享设置覆盖失败: %s", syncError.c_str());
+            else {
+                // 重新加载覆盖层，清掉进程内仍保留的旧 Share.* 值
+                std::map<std::string, std::map<std::string, std::string>> overrides;
+                if(CSettingsStore::Instance().LoadAll(overrides, syncError))
+                    CConfig::LoadOverrides(overrides);
+                else
+                    LINAS_WARN("重载设置覆盖层失败: %s", syncError.c_str());
+            }
             if(auto* share = dynamic_cast<CShareManager*>(m_app->FindModule("share")))
                 share->Reload();
             return true;
