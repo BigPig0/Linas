@@ -12,6 +12,7 @@ namespace linas {
  * read/write 分开授权，write 同时隐含 read。组名对应用户的 role（admin/user/child/guest）。
  */
 struct ShareDef {
+    int                      id = 0;              // 数据库 shares.id（内部键）
     std::string              name;
     std::string              path;
     std::string              protocol;            // ftp/smb/sftp/webdav（每个共享只启用一种协议）
@@ -24,8 +25,25 @@ struct ShareDef {
     bool                     guestWrite = false;  // 访客可写（Samba public + writable）
 };
 
-/** 从配置（CConfig）解析共享定义（shares= 与 [Share.<name>] 段） */
+/** 从配置（CConfig）解析共享定义（仅用于旧配置迁移/回退） */
 std::vector<ShareDef> ParseSharesFromConfig();
+
+/** 共享定义提供者（数据库由 CShareManager 实现并注册）。 */
+class IShareProvider {
+public:
+    virtual ~IShareProvider() = default;
+    virtual std::vector<ShareDef> ListShares() const = 0;
+    virtual const ShareDef* FindShare(const std::string& name,
+                                      const std::string& service = std::string()) const = 0;
+};
+void SetShareProvider(IShareProvider* provider);
+IShareProvider* GetShareProvider();
+
+/** 当前共享列表（优先数据库；未注册时回退配置） */
+std::vector<ShareDef> ListShares();
+/** 按名称查找（service 非空时限定协议） */
+const ShareDef* FindShareByName(const std::string& name,
+                                const std::string& service = std::string());
 
 /**
  * 校验一次共享变更（新增/修改）：

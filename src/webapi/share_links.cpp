@@ -61,17 +61,21 @@ bool CShareLinks::InitSchema() {
                      "  created_by VARCHAR(128),"
                      "  created_at BIGINT,"
                      "  downloads  BIGINT,"
-                     "  enabled    INTEGER"
+                     "  enabled    INTEGER,"
+                     "  share_id   INTEGER DEFAULT 0"
                      ");"))
         return false;
+    if(!ColumnExists(m_db, "share_links", "share_id"))
+        m_db.Execute("ALTER TABLE share_links ADD COLUMN share_id INTEGER DEFAULT 0;");
     EnsureIndex(m_db, "idx_share_links_token", "share_links", "token");
     CSchema::Set(m_db, "share_links", 1);
     return true;
 }
 
-bool CShareLinks::Create(const std::string& share, const std::string& path,
-                         const std::string& password, int64_t expiresAt,
-                         const std::string& createdBy, Link& out, std::string& error) {
+bool CShareLinks::Create(int64_t shareId, const std::string& share,
+                         const std::string& path, const std::string& password,
+                         int64_t expiresAt, const std::string& createdBy,
+                         Link& out, std::string& error) {
     error.clear();
     if(share.empty()) {
         error = "缺少共享名";
@@ -79,6 +83,7 @@ bool CShareLinks::Create(const std::string& share, const std::string& path,
     }
     Link link;
     link.token = RandomHex(16);
+    link.shareId = shareId;
     link.share = share;
     link.path = path;
     while(!link.path.empty() && link.path.front() == '/')
@@ -93,11 +98,11 @@ bool CShareLinks::Create(const std::string& share, const std::string& path,
         digest = Sha1Hex(salt + password);
     }
     if(!m_db.Execute(SqlDialect(m_db.Backend()).ReplacePrefix("share_links",
-            "token,share,path,salt,password,expires_at,created_by,created_at,downloads,enabled")
+            "token,share,path,salt,password,expires_at,created_by,created_at,downloads,enabled,share_id")
             + " VALUES('" + Escape(link.token) + "','" + Escape(link.share) + "','"
             + Escape(link.path) + "','" + Escape(salt) + "','" + Escape(digest) + "',"
             + std::to_string(link.expiresAt) + ",'" + Escape(link.createdBy) + "',"
-            + std::to_string(link.createdAt) + ",0,1);")) {
+            + std::to_string(link.createdAt) + ",0,1," + std::to_string(link.shareId) + ");")) {
         error = "写入数据库失败";
         return false;
     }
@@ -120,7 +125,7 @@ std::vector<CShareLinks::Link> CShareLinks::List(const std::string& user, int li
     if(limit <= 0 || limit > 1000)
         limit = 200;
     std::string sql = "SELECT id,token,share,path,salt,expires_at,created_by,created_at,"
-                      "downloads,enabled FROM share_links";
+                      "downloads,enabled,share_id FROM share_links";
     if(!user.empty())
         sql += " WHERE created_by='" + Escape(user) + "'";
     sql += " ORDER BY id DESC LIMIT " + std::to_string(limit) + ";";
@@ -139,9 +144,17 @@ std::vector<CShareLinks::Link> CShareLinks::List(const std::string& user, int li
         link.createdAt = r->GetInt64(8);
         link.downloads = static_cast<uint64_t>(r->GetInt64(9));
         link.enabled = r->GetInt(10) != 0;
+        link.shareId = r->GetInt64(11);
         out.push_back(std::move(link));
     }
     return out;
+}
+
+bool CShareLinks::UpdateShareName(int64_t shareId, const std::string& newName) {
+    if(shareId <= 0 || newName.empty())
+        return true;
+    return m_db.Execute("UPDATE share_links SET share='" + Escape(newName)
+                        + "' WHERE share_id=" + std::to_string(shareId) + ";");
 }
 
 bool CShareLinks::RenameShare(const std::string& oldName, const std::string& newName) {
@@ -177,7 +190,7 @@ bool CShareLinks::Resolve(const std::string& token, Link& out, std::string& erro
         return false;
     }
     auto r = m_db.Query("SELECT id,token,share,path,salt,password,expires_at,created_by,"
-                        "created_at,downloads,enabled FROM share_links WHERE token='"
+                        "created_at,downloads,enabled,share_id FROM share_links WHERE token='"
                         + Escape(token) + "';");
     if(r == nullptr || !r->Next()) {
         error = "链接不存在";
@@ -194,6 +207,7 @@ bool CShareLinks::Resolve(const std::string& token, Link& out, std::string& erro
     out.createdAt = r->GetInt64(9);
     out.downloads = static_cast<uint64_t>(r->GetInt64(10));
     out.enabled = r->GetInt(11) != 0;
+    out.shareId = r->GetInt64(12);
     if(!out.enabled) {
         error = "链接已被禁用";
         return false;

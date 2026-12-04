@@ -370,7 +370,7 @@ bool CSyncService::CreateFolder(const std::string& user, const std::string& name
     } else if(rootKey.rfind("share:", 0) == 0) {
         const std::string shareName = rootKey.substr(6);
         bool found = false;
-        for(const auto& share : ParseSharesFromConfig()) {
+        for(const auto& share : ListShares()) {
             if(share.name != shareName)
                 continue;
             found = true;

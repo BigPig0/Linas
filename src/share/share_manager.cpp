@@ -7,8 +7,10 @@
 #include <atomic>
 #include <cerrno>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <unistd.h>
 
@@ -20,6 +22,7 @@
 #include "share_config.h"
 #include "log.h"
 #include "share_path.h"
+#include "sql.h"
 
 namespace fs = std::filesystem;
 
@@ -28,6 +31,19 @@ namespace linas {
 namespace {
 
 /** 共享名比较：大小写不敏感（SMB/SFTP 语义） */
+/** 单引号转义（共享库 SQL 参数都是内部字符串）。 */
+std::string SqlQuote(const std::string& value) {
+    std::string out = "'";
+    for(char c : value) {
+        if(c == '\'')
+            out += "''";
+        else
+            out.push_back(c);
+    }
+    out.push_back('\'');
+    return out;
+}
+
 bool IsSameName(const std::string& a, const std::string& b) {
     if(a.size() != b.size())
         return false;
@@ -124,7 +140,42 @@ struct FtpSession {
 // ============================ 生命周期 ============================
 
 void CShareManager::LoadShares() {
-    m_shares = ParseSharesFromConfig();
+    m_shares.clear();
+    if(!m_storeOpen)
+        return;
+    auto r = m_db.Query("SELECT id,name,protocol,path,smb_encrypt,guest_ok,guest_write"
+                        " FROM shares ORDER BY id;");
+    if(r == nullptr)
+        return;
+    while(r->Next()) {
+        ShareDef share;
+        share.id = r->GetInt(1);
+        share.name = r->GetString(2);
+        share.protocol = r->GetString(3);
+        share.path = r->GetString(4);
+        share.smbEncrypt = r->GetInt(5) != 0;
+        share.guestOk = r->GetInt(6) != 0;
+        share.guestWrite = r->GetInt(7) != 0;
+        auto a = m_db.Query("SELECT principal_type,principal,can_write FROM share_acls"
+                            " WHERE share_id=" + std::to_string(share.id) + ";");
+        if(a != nullptr) {
+            while(a->Next()) {
+                const std::string type = a->GetString(1);
+                const std::string principal = a->GetString(2);
+                const bool canWrite = a->GetInt(3) != 0;
+                if(type == "group") {
+                    share.readGroups.push_back(principal);
+                    if(canWrite)
+                        share.writeGroups.push_back(principal);
+                } else {
+                    share.readUsers.push_back(principal);
+                    if(canWrite)
+                        share.writeUsers.push_back(principal);
+                }
+            }
+        }
+        m_shares.push_back(std::move(share));
+    }
 }
 
 void CShareManager::LoadServiceConfig() {
@@ -215,18 +266,189 @@ bool CShareManager::Init(CApplication& app) {
     m_storage = dynamic_cast<CStorageManager*>(app.FindModule("storage"));   // 硬配额（可空）
 
     LoadServiceConfig();
-
     m_configFile = CConfig::File();
+
+    std::string storeError;
+    if(!OpenStore(storeError)) {
+        LINAS_ERROR("共享数据库初始化失败: %s", storeError.c_str());
+        return false;
+    }
+    MigrateLegacyShares();
     LoadShares();
+    RefreshDbWatchStamp();
+    StartDbWatch(5);
+    SetShareProvider(this);
 
     std::error_code ec;
     for(const auto& share : m_shares)
         fs::create_directories(share.path, ec);
 
-
-    LINAS_INFO("共享模块就绪：%zu 个共享，认证=%s",
+    LINAS_INFO("共享模块就绪：%zu 个共享（数据库），认证=%s",
                m_shares.size(), m_auth != nullptr ? "auth 模块" : "配置回退");
     return true;
+}
+
+bool CShareManager::OpenStore(std::string& error) {
+    error.clear();
+    const DbConfig config = CApplication::DatabaseConfig();
+    if(!m_db.Open(config)) {
+        error = "打开共享数据库失败";
+        return false;
+    }
+    if(!InitStoreSchema(error)) {
+        m_db.Close();
+        return false;
+    }
+    m_storeOpen = true;
+    return true;
+}
+
+bool CShareManager::InitStoreSchema(std::string& error) {
+    error.clear();
+    const SqlDialect sql = DialectOf(m_db);
+    bool ok = m_db.Execute(
+        "CREATE TABLE IF NOT EXISTS shares ("
+        "  id           " + std::string(sql.AutoIncrementPk()) + ","
+        "  name         VARCHAR(128),"
+        "  protocol     VARCHAR(16),"
+        "  path         VARCHAR(1024),"
+        "  smb_encrypt  INTEGER DEFAULT 0,"
+        "  guest_ok     INTEGER DEFAULT 0,"
+        "  guest_write  INTEGER DEFAULT 0,"
+        "  created_at   BIGINT,"
+        "  updated_at   BIGINT,"
+        "  UNIQUE(protocol, name)"
+        ");");
+    ok = ok && m_db.Execute(
+        "CREATE TABLE IF NOT EXISTS share_acls ("
+        "  share_id       INTEGER,"
+        "  principal_type VARCHAR(8),"
+        "  principal      VARCHAR(128),"
+        "  can_write      INTEGER DEFAULT 0,"
+        "  PRIMARY KEY(share_id, principal_type, principal)"
+        ");");
+    if(!ok)
+        error = "创建共享表失败";
+    return ok;
+}
+
+bool CShareManager::SaveShareAcls(int shareId, const ShareDef& share, std::string& error) {
+    error.clear();
+    if(!m_db.Execute("DELETE FROM share_acls WHERE share_id=" + std::to_string(shareId) + ";")) {
+        error = "清理共享授权失败";
+        return false;
+    }
+    auto insert = [&](const std::string& type, const std::string& principal, bool canWrite) {
+        return m_db.Execute("INSERT INTO share_acls(share_id,principal_type,principal,can_write)"
+                            " VALUES(" + std::to_string(shareId) + "," + SqlQuote(type) + ","
+                            + SqlQuote(principal) + "," + (canWrite ? "1" : "0") + ");");
+    };
+    std::set<std::string> readUsers(share.readUsers.begin(), share.readUsers.end());
+    std::set<std::string> writeUsers(share.writeUsers.begin(), share.writeUsers.end());
+    std::set<std::string> readGroups(share.readGroups.begin(), share.readGroups.end());
+    std::set<std::string> writeGroups(share.writeGroups.begin(), share.writeGroups.end());
+    for(const auto& name : readUsers) {
+        if(!insert("user", name, writeUsers.count(name) > 0)) {
+            error = "写入用户授权失败: " + name;
+            return false;
+        }
+    }
+    for(const auto& name : writeUsers) {
+        if(readUsers.count(name) == 0 && !insert("user", name, true)) {
+            error = "写入用户授权失败: " + name;
+            return false;
+        }
+    }
+    for(const auto& name : readGroups) {
+        if(!insert("group", name, writeGroups.count(name) > 0)) {
+            error = "写入组授权失败: " + name;
+            return false;
+        }
+    }
+    for(const auto& name : writeGroups) {
+        if(readGroups.count(name) == 0 && !insert("group", name, true)) {
+            error = "写入组授权失败: " + name;
+            return false;
+        }
+    }
+    return true;
+}
+
+void CShareManager::MigrateLegacyShares() {
+    if(!m_storeOpen)
+        return;
+    auto count = m_db.Query("SELECT COUNT(*) FROM shares;");
+    const bool empty = count == nullptr || !count->Next() || count->GetInt64(1) == 0;
+    if(empty) {
+        const auto legacy = ParseSharesFromConfig();
+        for(const auto& share : legacy) {
+            const std::string sql =
+                "INSERT INTO shares(name,protocol,path,smb_encrypt,guest_ok,guest_write,"
+                "created_at,updated_at) VALUES(" + SqlQuote(share.name) + ","
+                + SqlQuote(share.protocol) + "," + SqlQuote(share.path) + ","
+                + (share.smbEncrypt ? "1" : "0") + "," + (share.guestOk ? "1" : "0") + ","
+                + (share.guestWrite ? "1" : "0") + ","
+                + std::to_string(static_cast<int64_t>(std::time(nullptr))) + ","
+                + std::to_string(static_cast<int64_t>(std::time(nullptr))) + ");";
+            if(!m_db.Execute(sql))
+                continue;                    // 重复/非法条目跳过
+            auto last = m_db.Query(m_db.IsSqlite() ? "SELECT last_insert_rowid();"
+                                                   : "SELECT LAST_INSERT_ID();");
+            if(last == nullptr || !last->Next())
+                continue;
+            std::string aclError;
+            SaveShareAcls(last->GetInt(1), share, aclError);
+        }
+        if(!legacy.empty())
+            LINAS_INFO("已迁移 %zu 个共享到数据库", legacy.size());
+    }
+    // 共享定义已入库：清理配置文件中的 shares= 和 [Share.*] 段（保留 [Share] 全局设置）
+    if(!CConfig::Get("Share", "shares", "").empty()) {
+        std::string error;
+        if(!WriteSharesToConfig(CConfig::File(), {}, error))
+            LINAS_WARN("清理配置文件共享段失败: %s", error.c_str());
+        else
+            LINAS_INFO("已从配置文件移除共享定义（改存数据库）");
+    }
+    // 旧公开链接只存了共享名：按 WebDAV 共享回填 share_id
+    m_db.Execute("UPDATE share_links SET share_id=(SELECT id FROM shares"
+                 " WHERE shares.name=share_links.share AND shares.protocol='webdav'"
+                 " LIMIT 1) WHERE share_id=0;");
+    std::string overrideError;
+    if(CSettingsStore::Instance().RemoveShareOverrides(overrideError)) {
+        std::map<std::string, std::map<std::string, std::string>> overrides;
+        if(CSettingsStore::Instance().LoadAll(overrides, overrideError))
+            CConfig::LoadOverrides(overrides);
+    }
+}
+
+void CShareManager::RefreshDbWatchStamp() {
+    if(!m_storeOpen)
+        return;
+    auto r = m_db.Query("SELECT COUNT(*),COALESCE(MAX(updated_at),0) FROM shares;");
+    if(r != nullptr && r->Next())
+        m_dbWatchStamp = std::to_string(r->GetInt64(1)) + ":"
+                         + std::to_string(r->GetInt64(2));
+}
+
+void CShareManager::StartDbWatch(unsigned intervalSec) {
+    if(intervalSec == 0 || m_dbWatchTimer != 0 || m_app == nullptr || !m_storeOpen)
+        return;
+    m_dbWatchTimer = m_app->Scheduler().Every(
+        static_cast<uint64_t>(intervalSec) * 1000, [this]() {
+            if(!m_storeOpen)
+                return;
+            auto r = m_db.Query("SELECT COUNT(*),COALESCE(MAX(updated_at),0) FROM shares;");
+            if(r == nullptr || !r->Next())
+                return;
+            const std::string stamp = std::to_string(r->GetInt64(1)) + ":"
+                                      + std::to_string(r->GetInt64(2));
+            if(stamp == m_dbWatchStamp)
+                return;
+            m_dbWatchStamp = stamp;
+            LINAS_INFO("检测到共享数据库变更，热重载共享定义");
+            Reload();
+        });
 }
 
 namespace {
@@ -639,12 +861,13 @@ std::map<std::string, int> CShareManager::LivePorts() const {
 
 /*====================== 在线编辑：校验 / 写回 / 热重载 ======================*/
 
-bool CShareManager::ValidateShare(const ShareDef& share, bool isNew, std::string& error) const {
-    return ValidateShareChange(m_shares, share, isNew, error);
-}
-
-bool CShareManager::AddShare(const ShareDef& share, bool createDir, std::string& error) {
-    if(!ValidateShare(share, true, error))
+bool CShareManager::AddShare(ShareDef& share, bool createDir, std::string& error) {
+    error.clear();
+    if(!m_storeOpen) {
+        error = "共享数据库未打开";
+        return false;
+    }
+    if(!ValidateShareChange(m_shares, share, true, error))
         return false;
     if(createDir) {
         std::error_code ec;
@@ -654,33 +877,58 @@ bool CShareManager::AddShare(const ShareDef& share, bool createDir, std::string&
             return false;
         }
     }
-    std::vector<ShareDef> next = m_shares;
-    next.push_back(share);
-    if(!WriteSharesToConfig(m_configFile, next, error))
-        return false;
-    if(!Reload()) {
-        error = "配置已写入但重载失败";
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    const std::string sql =
+        "INSERT INTO shares(name,protocol,path,smb_encrypt,guest_ok,guest_write,"
+        "created_at,updated_at) VALUES(" + SqlQuote(share.name) + ","
+        + SqlQuote(share.protocol) + "," + SqlQuote(share.path) + ","
+        + (share.smbEncrypt ? "1" : "0") + "," + (share.guestOk ? "1" : "0") + ","
+        + (share.guestWrite ? "1" : "0") + "," + std::to_string(now) + ","
+        + std::to_string(now) + ");";
+    if(!m_db.Execute(sql)) {
+        error = "写入共享失败（同协议下名称可能重复）";
         return false;
     }
-    LINAS_INFO("已新增共享: %s → %s（%s）", share.name.c_str(), share.path.c_str(),
-               share.protocol.c_str());
+    auto last = m_db.Query(m_db.IsSqlite() ? "SELECT last_insert_rowid();"
+                                           : "SELECT LAST_INSERT_ID();");
+    if(last == nullptr || !last->Next()) {
+        error = "读取共享 id 失败";
+        return false;
+    }
+    share.id = last->GetInt(1);
+    if(!SaveShareAcls(share.id, share, error)) {
+        m_db.Execute("DELETE FROM shares WHERE id=" + std::to_string(share.id) + ";");
+        share.id = 0;
+        return false;
+    }
+    Reload();
+    LINAS_INFO("已新增共享: [%s] %s → %s", share.protocol.c_str(), share.name.c_str(),
+               share.path.c_str());
     return true;
 }
 
-bool CShareManager::UpdateShare(const ShareDef& share, bool createDir, std::string& error) {
-    if(!ValidateShare(share, false, error))
+bool CShareManager::UpdateShare(ShareDef& share, bool createDir, std::string& error) {
+    error.clear();
+    if(!m_storeOpen) {
+        error = "共享数据库未打开";
         return false;
-    bool found = false;
-    for(const auto& other : m_shares) {
-        if(IsSameName(other.name, share.name)) {
-            found = true;
-            break;
-        }
     }
-    if(!found) {
+    if(share.id <= 0) {
+        error = "缺少共享 id";
+        return false;
+    }
+    if(FindShare(share.id) == nullptr) {
         error = "共享不存在";
         return false;
     }
+    std::vector<ShareDef> others;
+    for(const auto& other : m_shares) {
+        if(other.id != share.id)
+            others.push_back(other);
+    }
+    // 按“新增”校验新名称/协议/路径，但排除自身
+    if(!ValidateShareChange(others, share, true, error))
+        return false;
     if(createDir) {
         std::error_code ec;
         fs::create_directories(share.path, ec);
@@ -689,52 +937,48 @@ bool CShareManager::UpdateShare(const ShareDef& share, bool createDir, std::stri
             return false;
         }
     }
-    std::vector<ShareDef> next;
-    for(const auto& other : m_shares) {
-        if(IsSameName(other.name, share.name))
-            next.push_back(share);
-        else
-            next.push_back(other);
-    }
-    if(!WriteSharesToConfig(m_configFile, next, error))
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    const std::string sql =
+        "UPDATE shares SET name=" + SqlQuote(share.name)
+        + ",protocol=" + SqlQuote(share.protocol)
+        + ",path=" + SqlQuote(share.path)
+        + ",smb_encrypt=" + (share.smbEncrypt ? "1" : "0")
+        + ",guest_ok=" + (share.guestOk ? "1" : "0")
+        + ",guest_write=" + (share.guestWrite ? "1" : "0")
+        + ",updated_at=" + std::to_string(now)
+        + " WHERE id=" + std::to_string(share.id) + ";";
+    if(!m_db.Execute(sql)) {
+        error = "更新共享失败（同协议下名称可能重复）";
         return false;
-    if(!Reload()) {
-        error = "配置已写入但重载失败";
-        return false;
     }
-    LINAS_INFO("已更新共享: %s → %s（%s）", share.name.c_str(), share.path.c_str(),
-               share.protocol.c_str());
+    if(!SaveShareAcls(share.id, share, error))
+        return false;
+    Reload();
+    LINAS_INFO("已更新共享: [%s] %s → %s", share.protocol.c_str(), share.name.c_str(),
+               share.path.c_str());
     return true;
 }
 
-bool CShareManager::RemoveShare(const std::string& name, std::string& error) {
-    if(name.empty()) {
-        error = "缺少共享名";
+bool CShareManager::RemoveShare(int id, std::string& error) {
+    error.clear();
+    if(!m_storeOpen) {
+        error = "共享数据库未打开";
         return false;
     }
-    std::vector<ShareDef> next;
-    bool found = false;
-    for(const auto& other : m_shares) {
-        if(IsSameName(other.name, name))
-            found = true;
-        else
-            next.push_back(other);
-    }
-    if(!found) {
+    if(id <= 0 || FindShare(id) == nullptr) {
         error = "共享不存在";
         return false;
     }
-    if(next.empty()) {
-        error = "至少保留一个共享";
+    if(!m_db.Execute("DELETE FROM share_acls WHERE share_id=" + std::to_string(id) + ";")) {
+        error = "清理共享授权失败";
         return false;
     }
-    if(!WriteSharesToConfig(m_configFile, next, error))
-        return false;
-    if(!Reload()) {
-        error = "配置已写入但重载失败";
+    if(!m_db.Execute("DELETE FROM shares WHERE id=" + std::to_string(id) + ";")) {
+        error = "删除共享失败";
         return false;
     }
-    LINAS_INFO("已删除共享定义: %s（目录保留）", name.c_str());
+    Reload();
+    LINAS_INFO("已删除共享定义: id=%d（目录保留）", id);
     return true;
 }
 
@@ -752,9 +996,8 @@ bool CShareManager::Reload() {
     }
     if(m_configFile.empty())
         m_configFile = CConfig::File();
-    LINAS_INFO("共享配置重载: 文件重读=%s，shares=%s", reloaded ? "成功" : "失败（沿用旧配置）",
-               CConfig::Get("Share", "shares", "<none>").c_str());
     LoadShares();
+    RefreshDbWatchStamp();
     BuildSftpExposed();               // 重建 SFTP 挂载表（FTP/WebDAV/SMB 每次请求查表，自动生效）
     m_lastReload = static_cast<int64_t>(std::time(nullptr));
     // 记录当前配置状态，避免配置轮询把本次写入当成"外部变更"再触发一次
@@ -787,6 +1030,16 @@ void CShareManager::StartConfigWatch(unsigned intervalSec) {
 }
 
 void CShareManager::Stop() {
+    if(GetShareProvider() == this)
+        SetShareProvider(nullptr);
+    if(m_dbWatchTimer != 0 && m_app != nullptr) {
+        m_app->Scheduler().Cancel(m_dbWatchTimer);
+        m_dbWatchTimer = 0;
+    }
+    if(m_storeOpen) {
+        m_db.Close();
+        m_storeOpen = false;
+    }
     if(m_watchTimer != 0) {
         m_app->Scheduler().Cancel(m_watchTimer);
         m_watchTimer = 0;
@@ -893,8 +1146,19 @@ bool CShareManager::CanWrite(const User& user, const ShareDef& share,
     return ShareAllowsWrite(user, share, service);
 }
 
-const ShareDef* CShareManager::FindShare(const std::string& name) const {
+const ShareDef* CShareManager::FindShare(int id) const {
     for(const auto& share : m_shares) {
+        if(share.id == id)
+            return &share;
+    }
+    return nullptr;
+}
+
+const ShareDef* CShareManager::FindShare(const std::string& name,
+                                         const std::string& service) const {
+    for(const auto& share : m_shares) {
+        if(!service.empty() && share.protocol != service)
+            continue;
         if(share.name == name)
             return &share;
     }
@@ -935,7 +1199,7 @@ bool CShareManager::Resolve(const User& user, const std::string& vpath,
     }
 
     std::string name = FirstSegment(normalized, rest);
-    const ShareDef* found = FindShare(name);
+    const ShareDef* found = FindShare(name, service);
     if(found == nullptr || !CanAccess(user, *found, service))
         return false;
 
@@ -1857,7 +2121,8 @@ bool CShareManager::SmbAuth(const std::string& user, std::string& ntHash) const 
     return false;
 }
 
-const ShareDef* CShareManager::FindShareNoCase(const std::string& name) const {
+const ShareDef* CShareManager::FindShareNoCase(const std::string& name,
+                                               const std::string& service) const {
     auto lower = [](std::string s) {
         for(char& c : s)
             c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -1865,6 +2130,8 @@ const ShareDef* CShareManager::FindShareNoCase(const std::string& name) const {
     };
     const std::string target = lower(name);
     for(const auto& share : m_shares) {
+        if(!service.empty() && share.protocol != service)
+            continue;
         if(lower(share.name) == target)
             return &share;
     }
@@ -1970,7 +2237,7 @@ void CShareManager::StartSmb() {
             return -1;
         if(!CShareTrash::Enabled())
             return 0;                                  // 未启用：走默认删除
-        const ShareDef* share = FindShare(shareName);
+        const ShareDef* share = FindShare(shareName, "smb");
         if(share == nullptr)
             return 0;
         std::error_code ec;
@@ -2290,6 +2557,38 @@ void CShareManager::StartWebDav() {
 
     if(!m_davServer->Listen("0.0.0.0", static_cast<uint32_t>(m_davPort)))
         LINAS_ERROR("WebDAV 启动失败: 端口 %d", m_davPort);
+}
+
+namespace {
+IShareProvider* g_shareProvider = nullptr;
+thread_local std::vector<ShareDef> g_fallbackShares;
+} // namespace
+
+void SetShareProvider(IShareProvider* provider) {
+    g_shareProvider = provider;
+}
+
+IShareProvider* GetShareProvider() {
+    return g_shareProvider;
+}
+
+std::vector<ShareDef> ListShares() {
+    if(g_shareProvider != nullptr)
+        return g_shareProvider->ListShares();
+    return ParseSharesFromConfig();
+}
+
+const ShareDef* FindShareByName(const std::string& name, const std::string& service) {
+    if(g_shareProvider != nullptr)
+        return g_shareProvider->FindShare(name, service);
+    g_fallbackShares = ParseSharesFromConfig();
+    for(const auto& share : g_fallbackShares) {
+        if(!service.empty() && share.protocol != service)
+            continue;
+        if(share.name == name)
+            return &share;
+    }
+    return nullptr;
 }
 
 LINAS_REGISTER_MODULE("share", CShareManager);

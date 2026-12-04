@@ -216,7 +216,7 @@ std::vector<std::pair<std::string, std::string>> CandidateRoots() {
         if(!user->name.empty())
             roots.emplace_back("@private", user->name);
     }
-    for(const auto& share : ParseSharesFromConfig())
+    for(const auto& share : ListShares())
         roots.emplace_back("share:" + share.name, "");
     return roots;
 }

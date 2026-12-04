@@ -8890,8 +8890,8 @@ async function renderShares(panel) {
         `<td>${pathCell}</td>` +
         `<td>${type === 'smb' ? (s.smbEncrypt ? '要求加密' : '可选') : '—'}</td>` +
         `<td>${s.pathExists ? '正常' : '<span class="error">缺失</span>'}</td>` +
-        `<td>` + (admin ? `<button data-edit-share="${esc(s.name)}" data-share-type="${type}">编辑</button> ` +
-                          `<button data-del-share="${esc(s.name)}">删除</button>` : '') + '</td></tr>';
+        `<td>` + (admin ? `<button data-edit-share="${s.id}" data-share-type="${type}">编辑</button> ` +
+                          `<button data-del-share="${s.id}">删除</button>` : '') + '</td></tr>';
     }
     html += '</tbody></table>';
   }
@@ -9000,8 +9000,8 @@ async function askShare(def, type, users, groups) {
       const smbEl = dlg.querySelector('#sfSmbEncrypt');
       const createEl = dlg.querySelector('#sfCreateDir');
       finish({
+        id: isEdit ? def.id : 0,
         name: name,
-        oldName: isEdit ? def.name : '',
         path: path,
         protocol: t,
         readUsers: acl.readUsers,
@@ -9051,7 +9051,7 @@ function bindShares(panel, shares, users, groups) {
     loadTab('shares');
   });
   panel.querySelectorAll('[data-edit-share]').forEach(b => b.onclick = async () => {
-    const def = await askShare(shares.find(x => x.name === b.dataset.editShare),
+    const def = await askShare(shares.find(x => String(x.id) === b.dataset.editShare),
                                b.dataset.shareType, users, groups);
     if (!def) return;
     try {
@@ -9061,9 +9061,12 @@ function bindShares(panel, shares, users, groups) {
     loadTab('shares');
   });
   panel.querySelectorAll('[data-del-share]').forEach(b => b.onclick = async () => {
-    if (!(await modalConfirm('删除共享定义 ' + b.dataset.delShare + '？（不会删除目录内容）', { danger: true, okText: '删除' }))) return;
+    const def = shares.find(x => String(x.id) === b.dataset.delShare);
+    if (!def) return;
+    if (!(await modalConfirm('删除共享定义 ' + def.name + '（' + def.protocol + '）？（不会删除目录内容）',
+                             { danger: true, okText: '删除' }))) return;
     try {
-      await api('/api/shares?name=' + encodeURIComponent(b.dataset.delShare), { method: 'DELETE' });
+      await api('/api/shares?id=' + encodeURIComponent(b.dataset.delShare), { method: 'DELETE' });
     } catch (e) { notify('删除失败：' + e); }
     loadTab('shares');
   });

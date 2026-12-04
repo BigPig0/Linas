@@ -119,7 +119,8 @@ bool ValidateShareChange(const std::vector<ShareDef>& current, const ShareDef& c
     }
     bool exists = false;
     for(const auto& other : current) {
-        if(SameName(other.name, candidate.name)) {
+        if(SameName(other.name, candidate.name)
+           && other.protocol == candidate.protocol) {
             exists = true;
             continue;                       // 与自身比较：跳过目录重复检查
         }
@@ -129,13 +130,12 @@ bool ValidateShareChange(const std::vector<ShareDef>& current, const ShareDef& c
         const fs::path a = fs::weakly_canonical(fs::path(other.path), aEc);
         const fs::path b = fs::weakly_canonical(path, bEc);
         if(!aEc && !bEc && a == b) {
-            error = "已有共享使用同一目录: " + other.name;
+            error = "同一协议下已有共享使用该目录: " + other.name;
             return false;
         }
     }
     if(isNew && exists) {
-        error = "共享名在所有协议中唯一（SMB/WebDAV 也不能同名）；"
-                "同一目录请用不同名称分别共享，例如 media-smb / media-webdav";
+        error = "同一协议下已有同名共享；不同协议可以同名";
         return false;
     }
     if(!isNew && !exists) {

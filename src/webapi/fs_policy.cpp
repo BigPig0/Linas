@@ -17,13 +17,12 @@ namespace {
 thread_local const User* t_user = nullptr;
 
 bool FindShare(const std::string& name, ShareDef& out) {
-    for(const auto& share : ParseSharesFromConfig()) {
-        if(share.name == name) {
-            out = share;
-            return true;
-        }
-    }
-    return false;
+    // 文件 API 的 share:<名称> 走 WebDAV 协议；跨协议同名时只取 WebDAV 那个
+    const ShareDef* share = FindShareByName(name, "webdav");
+    if(share == nullptr)
+        return false;
+    out = *share;
+    return true;
 }
 
 } // namespace

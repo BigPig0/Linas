@@ -196,11 +196,21 @@ bool CApiServer::ResolveSharePath(const User& user, const std::string& shareName
         found = true;
     }
     if(!found) {
-        for(const auto& item : ParseSharesFromConfig()) {
-            if(item.name == shareName) {
+        // 文件 API/公开链接走 WebDAV；跨协议同名时优先 WebDAV 共享
+        for(const auto& item : ListShares()) {
+            if(item.name == shareName && item.protocol == "webdav") {
                 share = item;
                 found = true;
                 break;
+            }
+        }
+        if(!found) {
+            for(const auto& item : ListShares()) {
+                if(item.name == shareName) {
+                    share = item;
+                    found = true;
+                    break;
+                }
             }
         }
     }
@@ -977,7 +987,7 @@ void CApiServer::HandleTrash(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
             netdisk.writeUsers.push_back(user.name);   // 网盘恒可写
             append(netdisk, "@private", true);
         }
-        for(const auto& share : ParseSharesFromConfig()) {
+        for(const auto& share : ListShares()) {
             if(share.name.empty() || !ShareAllows(user, share, "webdav"))
                 continue;
             append(share, share.name, ShareAllowsWrite(user, share, "webdav"));
@@ -1102,7 +1112,14 @@ void CApiServer::HandlePublicLink(uvNetPlus::Http::CHttpMsg& msg,
         return;
     }
     ShareDef share;
-    if(!FindShareByName(link.share, share)) {
+    bool found = false;
+    if(link.shareId > 0 && m_share != nullptr) {
+        if(const ShareDef* s = m_share->FindShare(link.shareId)) {
+            share = *s;
+            found = true;
+        }
+    }
+    if(!found && !FindShareByName(link.share, share)) {
         pageError("共享已被删除");
         return;
     }
@@ -1329,8 +1346,12 @@ std::string CApiServer::RenderPublicPage(const CShareLinks::Link& link, const Sh
 }
 
 bool CApiServer::FindShareByName(const std::string& name, ShareDef& out) {
-    CConfig::Reload();
-    for(const auto& share : ParseSharesFromConfig()) {
+    // 公开链接走 WebDAV；跨协议同名时优先 WebDAV 共享
+    if(const ShareDef* share = ::linas::FindShareByName(name, "webdav")) {
+        out = *share;
+        return true;
+    }
+    for(const auto& share : ListShares()) {
         if(share.name == name) {
             out = share;
             return true;
@@ -1401,7 +1422,7 @@ void CApiServer::HandleShareLinks(uvNetPlus::Http::CHttpMsg& msg, const std::str
         const int64_t expiresAt = expiresSec > 0
                                       ? static_cast<int64_t>(std::time(nullptr)) + expiresSec
                                       : 0;
-        if(!m_links.Create(share.name, relPath, password, expiresAt, user.name, link, error)) {
+        if(!m_links.Create(share.id, share.name, relPath, password, expiresAt, user.name, link, error)) {
             SendError(response, 500, error.c_str());
             return;
         }
@@ -1768,7 +1789,7 @@ void CApiServer::HandleFilesSearch(uvNetPlus::Http::CHttpMsg& msg, const std::st
     } else {
         if(!user.name.empty())
             roots.emplace_back("@private", user.name);
-        for(const auto& share : ParseSharesFromConfig()) {
+        for(const auto& share : ListShares()) {
             if(share.name.empty() || !ShareAllows(user, share, "webdav"))
                 continue;
             roots.emplace_back("share:" + share.name, "");

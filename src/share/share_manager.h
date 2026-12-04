@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "auth_manager.h"
+#include "database.h"
 #include "i_discover.h"
 #include "i_ftp.h"
 #include "i_http.h"
@@ -61,7 +62,7 @@ class CApplication;
  *   [Share.public]  path = ./share/public   ; writable=false ; roles=
  *   [Share.private] path = ./share/private  ; writable=true  ; roles=admin,user
  */
-class CShareManager : public IModule {
+class CShareManager : public IModule, public IShareProvider {
 public:
     const char* Name() const override { return "share"; }
 
@@ -119,17 +120,17 @@ public:
     /** 生效端口状态文件（`<config>.share-state`）：linas-share 写回，供其它进程读取 */
     static std::string StateFilePath(const std::string& configFile);
 
-    /*---------- 在线编辑（写回 linas.conf + 热重载） ----------*/
-    /**
-     * 新增共享：校验名称/路径 → 写回配置文件 → 热重载。
-     * @param createDir true 时自动创建共享目录
-     */
-    bool AddShare(const ShareDef& share, bool createDir, std::string& error);
-    /** 修改共享（按名称定位）；不能改名（改名请删除后新增）。 */
-    bool UpdateShare(const ShareDef& share, bool createDir, std::string& error);
-    /** 删除共享（仅移除定义，不删除目录）。 */
-    bool RemoveShare(const std::string& name, std::string& error);
-    /** 从配置文件重新加载共享定义（热重载：FTP/WebDAV/SMB 立即生效，SFTP 挂载表重建） */
+    /*---------- 共享定义/ACL（数据库） ----------*/
+    /** 当前共享列表（含 ACL；按 id 排序） */
+    std::vector<ShareDef> ListShares() const override { return m_shares; }
+    const ShareDef* FindShare(int id) const;
+    /** 新增共享：校验 → 写数据库 → 热重载。成功时回填 share.id */
+    bool AddShare(ShareDef& share, bool createDir, std::string& error);
+    /** 修改共享（按 share.id 定位，可改名/改协议） */
+    bool UpdateShare(ShareDef& share, bool createDir, std::string& error);
+    /** 删除共享（仅移除定义/ACL，不删除目录） */
+    bool RemoveShare(int id, std::string& error);
+    /** 从数据库重新加载共享定义（FTP/WebDAV/SMB 立即生效，SFTP 挂载表重建） */
     bool Reload();
     /** 监听配置文件变化（秒；0 = 关闭），变更后自动 Reload() */
     void StartConfigWatch(unsigned intervalSec);
@@ -143,7 +144,9 @@ public:
      * `[Share.<name>] services=` 为空表示对所有服务可见）。
      */
     std::vector<const ShareDef*> SharesFor(const User& user, const std::string& service) const;
-    const ShareDef* FindShare(const std::string& name) const;
+    /** 按名称查找；service 非空时同时要求协议匹配（跨协议同名时用） */
+    const ShareDef* FindShare(const std::string& name,
+                              const std::string& service = std::string()) const override;
     bool CanAccess(const User& user, const ShareDef& share) const;
     /** 该共享是否属于指定协议（每个共享只启用一种协议） */
     bool ServiceAllowed(const ShareDef& share, const std::string& service) const;
@@ -183,6 +186,15 @@ public:
 
 private:
     void LoadShares();
+    /** 打开共享库并建表；失败返回 false */
+    bool OpenStore(std::string& error);
+    bool InitStoreSchema(std::string& error);
+    /** 首次启动：把旧 [Share.*] 配置导入数据库并清理配置段 */
+    void MigrateLegacyShares();
+    bool SaveShareAcls(int shareId, const ShareDef& share, std::string& error);
+    /** 数据库变更轮询（秒；0 = 关闭） */
+    void StartDbWatch(unsigned intervalSec);
+    void RefreshDbWatchStamp();
     void StartFtp();
     void StartWebDav();
     void StartSftp();
@@ -196,8 +208,6 @@ private:
     void StopControl();
     void HandleControlLine(const std::shared_ptr<uvNetPlus::CUnixSocket>& client,
                            const std::string& line);
-    /** 写回配置前的一致性校验（名称/路径唯一性、路径合法性） */
-    bool ValidateShare(const ShareDef& share, bool isNew, std::string& error) const;
     /** 重建 SFTP 挂载表（Reload 时调用） */
     void BuildSftpMounts();
     void HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
@@ -245,8 +255,9 @@ private:
 #endif
 
 #if defined(LINAS_HAS_SMB)
-    /** 按共享名查找（SMB 共享名大小写不敏感） */
-    const ShareDef* FindShareNoCase(const std::string& name) const;
+    /** 按共享名查找（SMB 共享名大小写不敏感；可限定协议） */
+    const ShareDef* FindShareNoCase(const std::string& name,
+                                    const std::string& service = "smb") const;
     /** SMB 认证：查用户存在并输出 16 字节 NT 哈希（auth 模块优先；回退凭据即时计算）。 */
     bool SmbAuth(const std::string& user, std::string& ntHash) const;
 
@@ -296,6 +307,10 @@ private:
     bool        m_guestEnabled = false;     // [Smb] guest：允许匿名 SMB 会话
 
     std::vector<ShareDef> m_shares;
+    CDatabase             m_db;              // shares / share_acls
+    bool                  m_storeOpen = false;
+    uint64_t              m_dbWatchTimer = 0;
+    std::string           m_dbWatchStamp;
     std::string           m_configFile;      // 已加载的配置文件路径
     uint64_t              m_watchTimer = 0;  // 配置变更轮询
     std::string           m_lastStat;        // 上次看到的 (mtime,size)

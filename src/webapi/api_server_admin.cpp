@@ -2252,20 +2252,24 @@ void CApiServer::HandleLogs(const std::string& query, uvNetPlus::Http::CHttpResp
 
 void CApiServer::HandleShares(uvNetPlus::Http::CHttpResponse& response)
 {
-    // 以磁盘上的当前配置为准（写回共享/设置后本进程快照可能滞后）
-    CConfig::Reload();
     User user;
     user.name = m_currentUser;
     user.role = m_currentRole;
     const bool admin = m_currentRole == "admin";
 
     cJSON* root = cJSON_CreateArray();
-    for(const auto& share : ParseSharesFromConfig()) {
+    if(m_share == nullptr) {
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+    for(const auto& share : m_share->ListShares()) {
         const bool canRead = ShareAllows(user, share);
         if(!admin && !canRead)
             continue;
 
         cJSON* item = cJSON_CreateObject();
+        cJSON_AddNumberToObject(item, "id", share.id);
         cJSON_AddStringToObject(item, "name", share.name.c_str());
         cJSON_AddStringToObject(item, "protocol", share.protocol.c_str());
         cJSON_AddBoolToObject(item, "canRead", canRead);
@@ -2805,7 +2809,7 @@ int CApiServer::PruneTrashes(bool verbose) {
                 add(root, "mount:" + std::to_string(mount.id));
         }
     }
-    for(const auto& share : ParseSharesFromConfig())
+    for(const auto& share : ListShares())
         add(share.path, share.name);
 
     int total = 0;

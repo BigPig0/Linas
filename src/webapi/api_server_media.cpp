@@ -594,7 +594,7 @@ std::vector<CApiServer::DedupRoot> CApiServer::DedupRootsFor(const User& user) {
         }
     }
     // 用户可读的共享
-    for(const auto& share : ParseSharesFromConfig()) {
+    for(const auto& share : ListShares()) {
         if(!ShareAllows(user, share, "webdav"))
             continue;
         add(share.path, share.name, ShareAllowsWrite(user, share, "webdav"));
