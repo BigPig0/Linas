@@ -1805,10 +1805,14 @@ std::vector<User> CAuthManager::ListUsers() {
 
 std::vector<GroupInfo> CAuthManager::ListGroups() const {
     std::vector<GroupInfo> out;
+    // 授权界面/用户管理按创建顺序（SQLite rowid）排列，而不是名称字母序；
+    // 组名是主键、没有显式 id，rowid 即插入顺序。MySQL 无 rowid，回退名称序。
+    const std::string order = DialectOf(m_db).IsSqlite()
+                                  ? "g.rowid" : "g.is_default DESC,g.name";
     auto r = m_db.Query(
         "SELECT g.name,g.description,g.is_default,"
         "(SELECT COUNT(*) FROM users u WHERE u.role=g.name) "
-        "FROM groups g ORDER BY g.is_default DESC,g.name;");
+        "FROM groups g ORDER BY " + order + ";");
     if(r == nullptr)
         return out;
     while(r->Next()) {

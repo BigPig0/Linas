@@ -8912,15 +8912,12 @@ function shareFormHtml(def, type, users, groups) {
   const label = SHARE_TYPE_LABELS[t] || String(t).toUpperCase();
   return '<div class="modal-box wide share-form share-editor">' +
     `<h3>${isEdit ? '编辑' : '新建'} ${esc(label)} 共享</h3>` +
-    '<p class="muted">协议：' + esc(label) +
-    '；共享路径是服务器上的真实目录。协议权限按读/写：读 = 浏览/下载，' +
-    '写 = 上传/新建/删除/改名（写同时包含读）。</p>' +
     '<div class="share-editor-fields">' +
-      '<label>共享名' +
+      '<label class="share-field-row"><span>共享名</span>' +
         `<input id="sfName" maxlength="32" value="${esc(d.name || '')}"` +
         `${isEdit ? ' disabled' : ' placeholder="字母/数字/_- .$，1-32 字符"'}>` +
       '</label>' +
-      '<label>地址（服务器目录）' +
+      '<label class="share-field-row"><span>路径</span>' +
         '<span class="pick-group">' +
           `<input id="sfPath" value="${esc(d.path || '')}"` +
           ' placeholder="/srv/media 或 ./share/name">' +
@@ -8928,12 +8925,14 @@ function shareFormHtml(def, type, users, groups) {
         '</span>' +
       '</label>' +
     '</div>' +
-    (t === 'smb'
-      ? '<label class="share-check"><input id="sfSmbEncrypt" type="checkbox"' +
-        `${d.smbEncrypt ? ' checked' : ''}> 要求 SMB 3.x 加密</label>`
-      : '') +
-    '<label class="share-check"><input id="sfCreateDir" type="checkbox"' +
-      `${isEdit ? '' : ' checked'}> 目录不存在时自动创建</label>` +
+    '<div class="share-editor-checks">' +
+      (t === 'smb'
+        ? '<label class="share-check"><input id="sfSmbEncrypt" type="checkbox"' +
+          `${d.smbEncrypt ? ' checked' : ''}> 要求 SMB 3.x 加密</label>`
+        : '') +
+      '<label class="share-check"><input id="sfCreateDir" type="checkbox"' +
+        `${isEdit ? '' : ' checked'}> 目录不存在时自动创建</label>` +
+    '</div>' +
     '<div class="share-editor-acl">' +
       '<div class="share-editor-acl-head"><b>授权</b>' +
         '<span class="muted">按协议：读 / 写（组优先，组勾选后成员置灰跟随）</span></div>' +
