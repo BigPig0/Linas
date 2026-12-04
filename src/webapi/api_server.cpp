@@ -989,10 +989,34 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
             return;
         }
 
-        // POST /api/shares/update：修改
+        // POST /api/shares/update：修改（oldName 非空时支持重命名）
         if(path == "/api/shares/update" && msg.method == METHOD::POST) {
             const std::vector<ShareDef> current = ParseSharesFromConfig();
-            if(!ValidateShareChange(current, def, false, error)) {
+            const std::string oldName = jsonString("oldName");
+            const std::string original = oldName.empty() ? def.name : oldName;
+            const bool renamed = !sameName(original, def.name);
+            bool found = false;
+            for(const auto& other : current) {
+                if(sameName(other.name, original)) {
+                    found = true;
+                    break;
+                }
+            }
+            if(!found) {
+                SendError(response, 404, "共享不存在");
+                return;
+            }
+            if(renamed) {
+                std::vector<ShareDef> base;
+                for(const auto& other : current) {
+                    if(!sameName(other.name, original))
+                        base.push_back(other);
+                }
+                if(!ValidateShareChange(base, def, true, error)) {
+                    SendError(response, 400, error.c_str());
+                    return;
+                }
+            } else if(!ValidateShareChange(current, def, false, error)) {
                 SendError(response, 400, error.c_str());
                 return;
             }
@@ -1006,7 +1030,7 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
             }
             std::vector<ShareDef> next;
             for(const auto& other : current) {
-                if(!sameName(other.name, def.name)) {
+                if(!sameName(other.name, original)) {
                     next.push_back(other);
                     continue;
                 }
@@ -1022,6 +1046,9 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
                 SendError(response, 500, error.c_str());
                 return;
             }
+            if(renamed && !m_links.RenameShare(original, def.name))
+                LINAS_WARN("共享重命名后同步分享链接失败: %s -> %s",
+                           original.c_str(), def.name.c_str());
             AuditAdmin("share.update", def.name, true, def.path);
             SendOk(response, 200, "updated");
             return;

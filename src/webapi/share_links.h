@@ -45,6 +45,8 @@ public:
     /** 列出（user 为空 = 全部；否则只看该用户创建的） */
     std::vector<Link> List(const std::string& user, int limit = 200);
     bool Remove(int64_t id, const std::string& user, bool isAdmin, std::string& error);
+    /** 共享重命名后同步更新链接里的共享名 */
+    bool RenameShare(const std::string& oldName, const std::string& newName);
 
     /** 按 token 取链接（含口令摘要，供校验）；不存在/未启用/过期返回 false */
     bool Resolve(const std::string& token, Link& out, std::string& error);

@@ -144,6 +144,13 @@ std::vector<CShareLinks::Link> CShareLinks::List(const std::string& user, int li
     return out;
 }
 
+bool CShareLinks::RenameShare(const std::string& oldName, const std::string& newName) {
+    if(oldName.empty() || newName.empty() || oldName == newName)
+        return true;
+    return m_db.Execute("UPDATE share_links SET share='" + Escape(newName)
+                        + "' WHERE share='" + Escape(oldName) + "';");
+}
+
 bool CShareLinks::Remove(int64_t id, const std::string& user, bool isAdmin,
                          std::string& error) {
     error.clear();

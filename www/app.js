@@ -8915,7 +8915,7 @@ function shareFormHtml(def, type, users, groups) {
     '<div class="share-editor-fields">' +
       '<label class="share-field-row"><span>共享名</span>' +
         `<input id="sfName" maxlength="32" value="${esc(d.name || '')}"` +
-        `${isEdit ? ' disabled' : ' placeholder="字母/数字/_- .$，1-32 字符"'}>` +
+        ' placeholder="字母/数字/_- .$，1-32 字符">' +
       '</label>' +
       '<label class="share-field-row"><span>路径</span>' +
         '<span class="pick-group">' +
@@ -9001,6 +9001,7 @@ async function askShare(def, type, users, groups) {
       const createEl = dlg.querySelector('#sfCreateDir');
       finish({
         name: name,
+        oldName: isEdit ? def.name : '',
         path: path,
         protocol: t,
         readUsers: acl.readUsers,
