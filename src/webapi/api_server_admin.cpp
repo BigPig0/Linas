@@ -2938,6 +2938,11 @@ void CApiServer::HandlePermissions(uvNetPlus::Http::CHttpMsg& msg,
             SendError(response, 400, "scope/resource 不能为空");
             return;
         }
+        if(scope != "mount" && scope != "media" && scope != "video"
+           && scope != "music") {
+            SendError(response, 400, "共享使用协议自带的读/写权限");
+            return;
+        }
         if(msg.method == METHOD::GET) {
             CAuthManager::AclTreeState state;
             std::string error;
@@ -2956,17 +2961,7 @@ void CApiServer::HandlePermissions(uvNetPlus::Http::CHttpMsg& msg,
                     else
                         state.users[name] |= mask;
                 };
-                if(scope == "share") {
-                    for(const auto& share : ParseSharesFromConfig()) {
-                        if(share.name != resource)
-                            continue;
-                        for(const auto& g : share.readGroups) addBit("group", g, readMask);
-                        for(const auto& u : share.readUsers) addBit("user", u, readMask);
-                        for(const auto& g : share.writeGroups) addBit("group", g, writeMask);
-                        for(const auto& u : share.writeUsers) addBit("user", u, writeMask);
-                        break;
-                    }
-                } else if(scope == "mount") {
+                if(scope == "mount") {
                     auto* mounts = dynamic_cast<CMountManager*>(m_app->FindModule("mount"));
                     std::vector<MountAcl> acls;
                     if(mounts != nullptr

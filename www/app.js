@@ -8697,7 +8697,6 @@ async function renderShares(panel) {
         `<td>${type === 'smb' ? (s.smbEncrypt ? '要求加密' : '可选') : '—'}</td>` +
         `<td>${s.pathExists ? '正常' : '<span class="error">缺失</span>'}</td>` +
         `<td>` + (admin ? `<button data-edit-share="${esc(s.name)}" data-share-type="${type}">编辑</button> ` +
-                          `<button data-share-acl="${esc(s.name)}">授权</button> ` +
                           `<button data-del-share="${esc(s.name)}">删除</button>` : '') + '</td></tr>';
     }
     html += '</tbody></table>';
@@ -8748,8 +8747,8 @@ function shareFormHtml(def, type, users, groups) {
   return '<div class="modal-box wide share-form">' +
     `<h3>${isEdit ? '编辑' : '新建'} ${esc(label)} 共享</h3>` +
     '<p class="muted">协议：' + esc(label) +
-    '；共享路径是服务器上的真实目录。细粒度权限（查看/上传/删除/下载/分享）请在保存后点列表里的「授权」配置；' +
-    '下方读/写列表仅作为未配置细粒度授权时的兼容回退。</p>' +
+    '；共享路径是服务器上的真实目录；协议权限按读/写授权：勾选「读写」' +
+    '= 可上传/删除/改名（同时可读）。</p>' +
     '<label>共享名' +
       `<input id="sfName" maxlength="32" value="${esc(d.name || '')}"` +
       `${isEdit ? ' disabled' : ' placeholder="字母/数字/_- .$，1-32 字符"'}>` +
@@ -8919,14 +8918,6 @@ function bindShares(panel, shares, users, groups) {
                                         body: JSON.stringify(def) });
     } catch (e) { notify('保存失败：' + e); }
     loadTab('shares');
-  });
-  panel.querySelectorAll('[data-share-acl]').forEach(b => b.onclick = async () => {
-    const name = b.dataset.shareAcl;
-    await openAclTree({
-      scope: 'share', resource: name, title: '共享授权：' + name,
-      hint: '设置后立即对 WebDAV/FTP/SMB/SFTP 生效；组优先于用户。',
-      onSaved: () => renderShares(panel),
-    });
   });
   panel.querySelectorAll('[data-del-share]').forEach(b => b.onclick = async () => {
     if (!(await modalConfirm('删除共享定义 ' + b.dataset.delShare + '？（不会删除目录内容）', { danger: true, okText: '删除' }))) return;
