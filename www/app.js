@@ -8921,8 +8921,11 @@ function shareFormHtml(def, type, users, groups) {
         `${isEdit ? ' disabled' : ' placeholder="字母/数字/_- .$，1-32 字符"'}>` +
       '</label>' +
       '<label>地址（服务器目录）' +
-        `<input id="sfPath" value="${esc(d.path || './share/')}"` +
-        ' placeholder="./share/name 或 /srv/media">' +
+        '<span class="pick-group">' +
+          `<input id="sfPath" value="${esc(d.path || '')}"` +
+          ' placeholder="/srv/media 或 ./share/name">' +
+          '<button id="sfPathPick" type="button">浏览…</button>' +
+        '</span>' +
       '</label>' +
       '<div class="share-editor-protocol">' +
         '<span class="muted">协议</span><b>' + esc(label) + '</b>' +
@@ -9021,14 +9024,14 @@ function askShare(def, type, users, groups) {
     openModalCount++;
     const nameEl = dlg.querySelector('#sfName');
     const pathEl = dlg.querySelector('#sfPath');
-    if (!isEdit && nameEl && pathEl) {
-      pathEl.addEventListener('input', () => { pathEl.dataset.autoPath = '0'; });
-      nameEl.addEventListener('input', () => {
-        if (pathEl.dataset.autoPath !== '0')
-          pathEl.value = './share/' + nameEl.value.trim();
-      });
-      pathEl.dataset.autoPath = '1';
-    }
+    const pickBtn = dlg.querySelector('#sfPathPick');
+    if (pickBtn) pickBtn.onclick = async () => {
+      const start = isEdit && def.path ? def.path : './share';
+      const picked = await openFsPicker({ start, title: '选择共享目录' });
+      if (picked == null) return;
+      pathEl.value = picked;
+      pathEl.dispatchEvent(new Event('input', { bubbles: true }));
+    };
     const focusEl = isEdit ? pathEl : nameEl;
     if (focusEl && focusEl.focus) focusEl.focus();
     if (focusEl && focusEl.select) focusEl.select();
