@@ -1,5 +1,6 @@
 #include "api_server.h"
 #include "api_server_util.h"
+#include "acl_provider.h"
 
 #include "api_server.h"
 #include "module_registry.h"
@@ -1591,12 +1592,26 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
                 SendError(response, 404, "not found");
                 return;
             }
+            if(auto* provider = GetAclProvider();
+               provider != nullptr && provider->AclConfigured("music", audioItem.root)
+               && !provider->AclAllowed("music", audioItem.root, user.name, user.role,
+                                        kAclDownload)) {
+                SendError(response, 403, "forbidden");
+                return;
+            }
             ServeFileWithRange(msg, response, audioItem.path, MimeType(audioItem.path));
             return;
         }
         CVideoStore::Item item;
         if(!store.Get(id, item) || !ItemAllowed(auth, user, item)) {
             SendError(response, 404, "not found");
+            return;
+        }
+        if(auto* provider = GetAclProvider();
+           provider != nullptr && provider->AclConfigured("video", item.root)
+           && !provider->AclAllowed("video", item.root, user.name, user.role,
+                                    kAclDownload)) {
+            SendError(response, 403, "forbidden");
             return;
         }
         ServeFileWithRange(msg, response, item.path, MimeType(item.path));

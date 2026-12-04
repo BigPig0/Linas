@@ -1,3 +1,4 @@
+#include "acl_provider.h"
 #include "metadata.h"
 
 #include "schema.h"
@@ -705,6 +706,12 @@ bool CMetadataStore::CanAccessLib(int64_t libId, const std::string& user,
                                   const std::string& role, bool isAdmin) {
     if(libId <= 0)
         return true;                                  // 自建相册：登录即可
+    if(auto* provider = GetAclProvider();
+       provider != nullptr
+       && provider->AclConfigured("media", std::to_string(libId))) {
+        return provider->AclAllowed("media", std::to_string(libId),
+                                    user, role, kAclView);
+    }
     // 私有相册（kind=personal）是用户自己的数据：管理员也不因角色获得访问权
     std::string kind;
     auto k = m_db.Query("SELECT kind FROM media_libs WHERE id=" + std::to_string(libId) + ";");
@@ -727,6 +734,12 @@ bool CMetadataStore::CanWriteLib(int64_t libId, const std::string& user,
                                  const std::string& role, bool isAdmin) {
     if(libId <= 0)
         return true;                                  // 自建相册：登录即可写
+    if(auto* provider = GetAclProvider();
+       provider != nullptr
+       && provider->AclConfigured("media", std::to_string(libId))) {
+        return provider->AclAllowed("media", std::to_string(libId),
+                                    user, role, kAclUpload);
+    }
     std::string kind;
     auto k = m_db.Query("SELECT kind FROM media_libs WHERE id=" + std::to_string(libId) + ";");
     if(k != nullptr && k->Next())

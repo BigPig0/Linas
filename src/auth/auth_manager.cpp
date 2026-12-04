@@ -193,6 +193,7 @@ bool CAuthManager::Init(CApplication& app) {
     }
 
     m_app = &app;
+    SetAclProvider(this);
     m_auditRetentionDays = CConfig::GetInt("Auth", "auditRetentionDays", 90);
     m_ipFailLimit = CConfig::GetInt("Auth", "ipFailLimit", 30);
     m_ipFailWindowSec = CConfig::GetInt("Auth", "ipFailWindowSec", 300);
@@ -260,6 +261,23 @@ bool CAuthManager::InitSchema() {
         "  subject_type VARCHAR(8),"
         "  subject     VARCHAR(128),"
         "  PRIMARY KEY(feature, resource, subject_type, subject)"
+        ");");
+    // 细粒度 ACL：资源是否已配置 + 每个组/用户的允许/禁止位
+    ok = ok && m_db.Execute(
+        "CREATE TABLE IF NOT EXISTS acl_resources ("
+        "  scope    VARCHAR(32),"
+        "  resource VARCHAR(1024),"
+        "  PRIMARY KEY(scope, resource)"
+        ");");
+    ok = ok && m_db.Execute(
+        "CREATE TABLE IF NOT EXISTS acl_entries ("
+        "  scope          VARCHAR(32),"
+        "  resource       VARCHAR(1024),"
+        "  principal_type VARCHAR(8),"
+        "  principal      VARCHAR(128),"
+        "  allow_mask     INTEGER DEFAULT 0,"
+        "  deny_mask      INTEGER DEFAULT 0,"
+        "  PRIMARY KEY(scope, resource, principal_type, principal)"
         ");");
     ok = ok && m_db.Execute(
         "CREATE TABLE IF NOT EXISTS sessions ("
@@ -359,6 +377,8 @@ bool CAuthManager::InitSchema() {
 }
 
 void CAuthManager::Stop() {
+    if(GetAclProvider() == this)
+        SetAclProvider(nullptr);
     m_db.Close();
 }
 
@@ -1933,6 +1953,8 @@ bool CAuthManager::ResourceAllowed(const std::string& feature, const std::string
                                    const std::string& user, const std::string& group) const {
     if(group == "admin")
         return true;
+    if(AclConfigured(feature, resource))
+        return AclAllowed(feature, resource, user, group, kAclView);
     auto c = m_db.Query("SELECT COUNT(*) FROM resource_acl WHERE feature='"
                         + Escape(feature) + "' AND resource='" + Escape(resource) + "';");
     if(c == nullptr || !c->Next() || c->GetInt64(1) == 0)
@@ -2003,6 +2025,126 @@ bool CAuthManager::SetResourceAcl(const std::string& feature, const std::string&
         if(!m_db.Execute("INSERT INTO resource_acl(feature,resource,subject_type,subject) "
                          "VALUES('" + Escape(feature) + "','" + Escape(resource)
                          + "','user','" + Escape(u) + "');")) {
+            error = "写入用户权限失败";
+            return false;
+        }
+    }
+    return true;
+}
+
+
+bool CAuthManager::AclConfigured(const std::string& scope,
+                                 const std::string& resource) const {
+    if(scope.empty() || resource.empty())
+        return false;
+    auto r = const_cast<CDatabase&>(m_db).Query(
+        "SELECT COUNT(*) FROM acl_resources WHERE scope='" + Escape(scope)
+        + "' AND resource='" + Escape(resource) + "';");
+    return r != nullptr && r->Next() && r->GetInt64(1) > 0;
+}
+
+bool CAuthManager::AclAllowed(const std::string& scope, const std::string& resource,
+                              const std::string& user, const std::string& group,
+                              int permission) const {
+    if(permission == 0 || scope.empty() || resource.empty())
+        return false;
+    // 组优先：组明确允许/禁止时覆盖用户自身的选择。
+    if(!group.empty()) {
+        auto g = const_cast<CDatabase&>(m_db).Query(
+            "SELECT allow_mask,deny_mask FROM acl_entries WHERE scope='" + Escape(scope)
+            + "' AND resource='" + Escape(resource)
+            + "' AND principal_type='group' AND principal='" + Escape(group) + "';");
+        if(g != nullptr && g->Next()) {
+            const int allow = g->GetInt(1);
+            const int deny = g->GetInt(2);
+            if(deny & permission)
+                return false;
+            if(allow & permission)
+                return true;
+        }
+    }
+    if(user.empty())
+        return false;
+    auto u = const_cast<CDatabase&>(m_db).Query(
+        "SELECT allow_mask FROM acl_entries WHERE scope='" + Escape(scope)
+        + "' AND resource='" + Escape(resource)
+        + "' AND principal_type='user' AND principal='" + Escape(user) + "';");
+    return u != nullptr && u->Next() && (u->GetInt(1) & permission) != 0;
+}
+
+bool CAuthManager::GetAclState(const std::string& scope, const std::string& resource,
+                               AclTreeState& out, std::string& error) const {
+    error.clear();
+    out = AclTreeState();
+    if(scope.empty() || resource.empty()) {
+        error = "scope/resource 不能为空";
+        return false;
+    }
+    out.configured = AclConfigured(scope, resource);
+    auto r = const_cast<CDatabase&>(m_db).Query(
+        "SELECT principal_type,principal,allow_mask,deny_mask FROM acl_entries"
+        " WHERE scope='" + Escape(scope) + "' AND resource='" + Escape(resource) + "';");
+    if(r == nullptr)
+        return true;
+    while(r->Next()) {
+        const std::string type = r->GetString(1);
+        const std::string principal = r->GetString(2);
+        const int allow = r->GetInt(3);
+        const int deny = r->GetInt(4);
+        if(type == "group") {
+            out.groups[principal].allowMask = allow;
+            out.groups[principal].denyMask = deny;
+        } else if(type == "user") {
+            out.users[principal] = allow;
+        }
+    }
+    return true;
+}
+
+bool CAuthManager::SetAclState(const std::string& scope, const std::string& resource,
+                               const AclTreeState& state, std::string& error) {
+    error.clear();
+    if(scope.empty() || resource.empty()) {
+        error = "scope/resource 不能为空";
+        return false;
+    }
+    if(!m_db.Execute("DELETE FROM acl_entries WHERE scope='" + Escape(scope)
+                     + "' AND resource='" + Escape(resource) + "';")) {
+        error = "清理旧权限失败";
+        return false;
+    }
+    m_db.Execute("DELETE FROM acl_resources WHERE scope='" + Escape(scope)
+                 + "' AND resource='" + Escape(resource) + "';");
+    if(!m_db.Execute("INSERT INTO acl_resources(scope,resource) VALUES('"
+                     + Escape(scope) + "','" + Escape(resource) + "');")) {
+        error = "标记资源权限失败";
+        return false;
+    }
+    for(const auto& kv : state.groups) {
+        const int allow = kv.second.allowMask & kAclAll;
+        const int deny = kv.second.denyMask & kAclAll;
+        if(allow == 0 && deny == 0)
+            continue;
+        if(!GroupExists(kv.first)) {
+            error = "组不存在: " + kv.first;
+            return false;
+        }
+        if(!m_db.Execute("INSERT INTO acl_entries(scope,resource,principal_type,principal,"
+                         "allow_mask,deny_mask) VALUES('" + Escape(scope) + "','"
+                         + Escape(resource) + "','group','" + Escape(kv.first) + "',"
+                         + std::to_string(allow) + "," + std::to_string(deny) + ");")) {
+            error = "写入组权限失败";
+            return false;
+        }
+    }
+    for(const auto& kv : state.users) {
+        const int allow = kv.second & kAclAll;
+        if(allow == 0)
+            continue;
+        if(!m_db.Execute("INSERT INTO acl_entries(scope,resource,principal_type,principal,"
+                         "allow_mask,deny_mask) VALUES('" + Escape(scope) + "','"
+                         + Escape(resource) + "','user','" + Escape(kv.first) + "',"
+                         + std::to_string(allow) + ",0);")) {
             error = "写入用户权限失败";
             return false;
         }

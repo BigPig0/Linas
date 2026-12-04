@@ -8,6 +8,7 @@
 #include <tuple>
 #include <vector>
 
+#include "acl_provider.h"
 #include "database.h"
 #include "module.h"
 
@@ -51,7 +52,7 @@ struct Acl {
  *   [Auth]     adminUser = admin
  *   [Auth]     adminPassword = admin   # 首次运行用于创建管理员
  */
-class CAuthManager : public IModule {
+class CAuthManager : public IModule, public IAclProvider {
 public:
     const char* Name() const override { return "auth"; }
 
@@ -132,6 +133,28 @@ public:
     bool SetFeatureAcl(const std::string& feature, const Acl& acl, std::string& error);
     bool SetResourceAcl(const std::string& feature, const std::string& resource,
                         const Acl& acl, std::string& error);
+
+    /*---------- 细粒度 ACL（5 位权限 + 组三态）----------*/
+    struct AclState {
+        int allowMask = 0;
+        int denyMask = 0;
+    };
+    struct AclTreeState {
+        bool configured = false;
+        std::map<std::string, AclState> groups;   // 组：允许/禁止
+        std::map<std::string, int>      users;    // 用户：仅允许位
+    };
+    bool GetAclState(const std::string& scope, const std::string& resource,
+                     AclTreeState& out, std::string& error) const;
+    bool SetAclState(const std::string& scope, const std::string& resource,
+                     const AclTreeState& state, std::string& error);
+
+    // ---- IAclProvider ----
+    bool AclConfigured(const std::string& scope,
+                       const std::string& resource) const override;
+    bool AclAllowed(const std::string& scope, const std::string& resource,
+                    const std::string& user, const std::string& group,
+                    int permission) const override;
 
     /**
      * 取用户的 NT 哈希（16 字节；SMB/NTLM 认证用）。

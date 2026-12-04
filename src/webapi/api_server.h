@@ -262,7 +262,8 @@ private:
     /** 解析共享与相对路径（含 .. 防护）；失败已写应答并返回 false */
     bool ResolveSharePath(const User& user, const std::string& shareName,
                           const std::string& relPath, bool write, ShareDef& share,
-                          std::string& fsPath, uvNetPlus::Http::CHttpResponse& response);
+                          std::string& fsPath, uvNetPlus::Http::CHttpResponse& response,
+                          int permission = 0);
     /** "share" 查询参数 → 文件服务根键/owner（旧 @lib 一律返回 false）。 */
     static bool MapShareToFsRoot(const User& user, const std::string& shareName,
                                  std::string& rootKey, std::string& owner);

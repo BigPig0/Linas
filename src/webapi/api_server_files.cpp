@@ -1,5 +1,6 @@
 #include "api_server.h"
 #include "api_server_util.h"
+#include "acl_provider.h"
 
 #include "api_server.h"
 #include "module_registry.h"
@@ -166,7 +167,8 @@ int FsErrorStatus(const std::string& error) {
 bool CApiServer::ResolveSharePath(const User& user, const std::string& shareName,
                                   const std::string& relPath, bool write, ShareDef& share,
                                   std::string& fsPath,
-                                  uvNetPlus::Http::CHttpResponse& response) {
+                                  uvNetPlus::Http::CHttpResponse& response,
+                                  int permission) {
     CConfig::Reload();                          // 以磁盘配置为准（在线编辑后即时生效）
     bool found = false;
     if(shareName.empty() || shareName == "@files" || shareName == "@private") {
@@ -202,12 +204,14 @@ bool CApiServer::ResolveSharePath(const User& user, const std::string& shareName
             }
         }
     }
-    if(!found || !ShareAllows(user, share, "webdav")) {
+    if(!found) {
         SendError(response, 404, "share not found");
         return false;
     }
-    if(write && !ShareAllowsWrite(user, share, "webdav")) {
-        SendError(response, 403, "read-only share");
+    const int perm = permission != 0 ? permission
+                                     : (write ? kAclUpload : kAclView);
+    if(!ShareAllowsPerm(user, share, "webdav", perm)) {
+        SendError(response, 403, "forbidden");
         return false;
     }
     // 回收站目录只由回收站 API 管理：文件管理器不得写入/改动
@@ -361,7 +365,7 @@ void CApiServer::HandleFiles(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
         if(path == "/api/files/mkdir") {
             ShareDef share;
             std::string fsPath;
-            if(!ResolveSharePath(user, shareName, relPath, true, share, fsPath, response))
+            if(!ResolveSharePath(user, shareName, relPath, true, share, fsPath, response, kAclUpload))
                 return;
             std::string rootKey;
             std::string owner;
@@ -388,7 +392,7 @@ void CApiServer::HandleFiles(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
             }
             ShareDef share;
             std::string fsPath;
-            if(!ResolveSharePath(user, shareName, relPath, true, share, fsPath, response))
+            if(!ResolveSharePath(user, shareName, relPath, true, share, fsPath, response, kAclDelete))
                 return;
             if(relPath.empty()) {
                 SendError(response, 400, "cannot rename share root");
@@ -442,10 +446,10 @@ void CApiServer::HandleFiles(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
             }
             ShareDef share;
             std::string fsPath;
-            if(!ResolveSharePath(user, shareName, fromPath, true, share, fsPath, response))
+            if(!ResolveSharePath(user, shareName, fromPath, true, share, fsPath, response, kAclDelete))
                 return;
             std::string toFsPath;
-            if(!ResolveSharePath(user, shareName, toPath, true, share, toFsPath, response))
+            if(!ResolveSharePath(user, shareName, toPath, true, share, toFsPath, response, kAclUpload))
                 return;
             std::string rootKey;
             std::string owner;
@@ -489,7 +493,7 @@ void CApiServer::HandleFiles(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
     if(msg.method == METHOD::DEL) {
         ShareDef share;
         std::string fsPath;
-        if(!ResolveSharePath(user, shareName, relPath, true, share, fsPath, response))
+        if(!ResolveSharePath(user, shareName, relPath, true, share, fsPath, response, kAclDelete))
             return;
         if(relPath.empty()) {
             SendError(response, 400, "cannot delete share root");
@@ -551,7 +555,7 @@ void CApiServer::HandleFilesZip(const uvNetPlus::Http::CHttpMsg& msg, const std:
     const std::string relPath = UrlDecode(QueryValue(query, "path"));
     ShareDef share;
     std::string fsPath;
-    if(!ResolveSharePath(user, shareName, relPath, false, share, fsPath, response))
+    if(!ResolveSharePath(user, shareName, relPath, false, share, fsPath, response, kAclDownload))
         return;
     std::error_code ec;
     if(!fs::is_directory(fsPath, ec)) {
@@ -639,7 +643,7 @@ void CApiServer::HandleFileDownload(const uvNetPlus::Http::CHttpMsg& msg,
     const std::string relPath = UrlDecode(QueryValue(query, "path"));
     ShareDef share;
     std::string fsPath;
-    if(!ResolveSharePath(user, shareName, relPath, false, share, fsPath, response))
+    if(!ResolveSharePath(user, shareName, relPath, false, share, fsPath, response, kAclDownload))
         return;
     std::error_code ec;
     if(!fs::is_regular_file(fsPath, ec)) {
@@ -703,7 +707,7 @@ bool CApiServer::HandleUploadHeaders(uvNetPlus::Http::CHttpMsg& msg,
     msg.uploadBytesPerSec = EffectiveUploadLimit(user.name);
     ShareDef share;
     std::string fsPath;
-    if(!ResolveSharePath(user, shareName, relPath, true, share, fsPath, response))
+    if(!ResolveSharePath(user, shareName, relPath, true, share, fsPath, response, kAclUpload))
         return false;
 
     std::error_code ec;
@@ -1033,7 +1037,7 @@ void CApiServer::HandleTrash(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
        && (path == "/api/trash/restore" || path == "/api/trash/purge")) {
         ShareDef share;
         std::string fsPath;
-        if(!ResolveSharePath(user, shareName, "", true, share, fsPath, response))
+        if(!ResolveSharePath(user, shareName, "", true, share, fsPath, response, kAclDelete))
             return;
         const std::string id = JsonString(msg.content, "id");
         std::string error;
@@ -1385,7 +1389,7 @@ void CApiServer::HandleShareLinks(uvNetPlus::Http::CHttpMsg& msg, const std::str
             expiresSec = 0;
         ShareDef share;
         std::string fsPath;
-        if(!ResolveSharePath(user, shareName, relPath, false, share, fsPath, response))
+        if(!ResolveSharePath(user, shareName, relPath, false, share, fsPath, response, kAclShare))
             return;
         std::error_code ec;
         if(!fs::exists(fsPath, ec)) {
@@ -1576,7 +1580,7 @@ void CApiServer::HandleFilesVersions(uvNetPlus::Http::CHttpMsg& msg, const std::
         }
         ShareDef share;
         std::string fsPath;
-        if(!ResolveSharePath(user, shareName, relPath, false, share, fsPath, response))
+        if(!ResolveSharePath(user, shareName, relPath, false, share, fsPath, response, kAclDownload))
             return;
         std::string rootKey;
         std::string owner;
@@ -1621,7 +1625,7 @@ void CApiServer::HandleFilesVersions(uvNetPlus::Http::CHttpMsg& msg, const std::
         }
         ShareDef share;
         std::string fsPath;
-        if(!ResolveSharePath(user, shareName, relPath, true, share, fsPath, response))
+        if(!ResolveSharePath(user, shareName, relPath, true, share, fsPath, response, kAclDelete))
             return;
         std::string rootKey;
         std::string owner;

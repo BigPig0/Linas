@@ -1,5 +1,6 @@
 #include "api_server.h"
 #include "api_server_util.h"
+#include "acl_provider.h"
 
 #include "api_server.h"
 #include "module_registry.h"
@@ -1385,6 +1386,15 @@ void CApiServer::ServeMediaFile(const uvNetPlus::Http::CHttpMsg& msg, const std:
     // 图库授权：外面目录直接 403；索引内条目还要按图库授权判定
     if(!CheckMediaPathAccess(file, false, response))
         return;
+    const int64_t libId = m_store.LibIdOfPath(file);
+    if(auto* provider = GetAclProvider();
+       provider != nullptr
+       && provider->AclConfigured("media", std::to_string(libId))
+       && !provider->AclAllowed("media", std::to_string(libId), m_currentUser,
+                                m_currentRole, kAclDownload)) {
+        SendError(response, 403, "forbidden");
+        return;
+    }
     std::error_code ec;
     if(!fs::is_regular_file(file, ec)) {
         SendError(response, 404, "not found");

@@ -1,5 +1,6 @@
 #include "api_server.h"
 #include "api_server_util.h"
+#include "acl_provider.h"
 
 #include <algorithm>
 #include <chrono>
@@ -472,7 +473,7 @@ bool CApiServer::HandleMountUploadHeaders(uvNetPlus::Http::CHttpMsg& msg,
         SendError(response, 403, "read-only mount");
         return false;
     }
-    if(!manager->CanAccess(mountId, user.name, user.role, user.role == "admin", true)) {
+    if(!manager->CanAccessPerm(mountId, user.name, user.role, user.role == "admin", kAclUpload)) {
         SendError(response, 403, "forbidden");
         return false;
     }
@@ -578,7 +579,7 @@ bool CApiServer::ResolveSaveTarget(const User& user, const std::string& root,
         }
         const bool admin = (user.role == "admin");
         if(mount.readOnly
-           || !manager->CanAccess(mount.id, user.name, user.role, admin, true)) {
+           || !manager->CanAccessPerm(mount.id, user.name, user.role, admin, kAclUpload)) {
             SendError(response, 403, "本地文件夹不可写");
             return false;
         }
@@ -630,9 +631,10 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
     }
     const bool admin = (user.role == "admin");
     const bool writable = user.scope != "read" && user.scope != "ai";
-    auto allowed = [&](int mountId, bool write) {
-        return (write ? writable : true)
-               && manager->CanAccess(mountId, user.name, user.role, admin, write);
+    auto allowed = [&](int mountId, int permission) {
+        if((permission & (kAclUpload | kAclDelete)) && !writable)
+            return false;
+        return manager->CanAccessPerm(mountId, user.name, user.role, admin, permission);
     };
 
     // 百度网盘：用授权码换 refresh_token（浏览器直连百度会受 CORS 限制，由服务端代换）
@@ -1095,7 +1097,7 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
     if(path == "/api/mounts" && msg.method == METHOD::GET) {
         cJSON* root = cJSON_CreateArray();
         for(const auto& mount : manager->ListMounts()) {
-            if(!manager->CanAccess(mount.id, user.name, user.role, admin, false))
+            if(!manager->CanAccessPerm(mount.id, user.name, user.role, admin, kAclView))
                 continue;
             const bool owner = manager->IsMountOwner(mount.id, user.name);
             // 凭据只回给所有者；本地文件夹（系统配置）回给管理员
@@ -1312,7 +1314,7 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             SendError(response, 404, error.c_str());
             return;
         }
-        if(!allowed(mount.id, false)) {
+        if(!allowed(mount.id, kAclView)) {
             SendError(response, 403, "forbidden");
             return;
         }
@@ -1350,7 +1352,7 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             SendError(response, 404, error.c_str());
             return;
         }
-        if(!allowed(mount.id, false)) {
+        if(!allowed(mount.id, kAclView)) {
             SendError(response, 403, "forbidden");
             return;
         }
@@ -1389,7 +1391,7 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
                       error.empty() ? "不能转存挂载根目录" : error.c_str());
             return;
         }
-        if(!allowed(mount.id, false)) {
+        if(!allowed(mount.id, kAclDownload)) {
             SendError(response, 403, "forbidden");
             return;
         }
@@ -1673,7 +1675,7 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             SendError(response, 404, error.c_str());
             return;
         }
-        if(!allowed(mount.id, false)) {
+        if(!allowed(mount.id, kAclDownload)) {
             SendError(response, 403, "forbidden");
             return;
         }
@@ -1690,7 +1692,7 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             SendError(response, 404, error.c_str());
             return;
         }
-        if(!allowed(mount.id, false)) {
+        if(!allowed(mount.id, kAclDownload)) {
             SendError(response, 403, "forbidden");
             return;
         }
@@ -1728,7 +1730,7 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             SendError(response, 403, "read-only mount");
             return;
         }
-        if(!allowed(mount.id, true)) {
+        if(!allowed(mount.id, kAclUpload)) {
             SendError(response, 403, "forbidden");
             return;
         }
@@ -1765,7 +1767,7 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             SendError(response, 403, "read-only mount");
             return;
         }
-        if(!allowed(mount.id, true)) {
+        if(!allowed(mount.id, kAclDelete)) {
             SendError(response, 403, "forbidden");
             return;
         }
@@ -1801,7 +1803,7 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             SendError(response, 403, "read-only mount");
             return;
         }
-        if(!allowed(mount.id, true)) {
+        if(!allowed(mount.id, kAclDelete)) {
             SendError(response, 403, "forbidden");
             return;
         }
@@ -1828,7 +1830,7 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         const bool move = JsonUint(msg.content, "move") != 0;
         const int srcId = fromMount > 0 ? fromMount : id;
         const int dstId = toMount > 0 ? toMount : id;
-        if(!allowed(srcId, false) || !allowed(dstId, true)) {
+        if(!allowed(srcId, kAclDownload) || !allowed(dstId, kAclUpload)) {
             SendError(response, 403, "forbidden");
             return;
         }
@@ -1844,7 +1846,7 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
     }
 
     if(path == "/api/mounts/links" && msg.method == METHOD::POST) {
-        if(!allowed(static_cast<int>(JsonUint(msg.content, "mount")), false)) {
+        if(!allowed(static_cast<int>(JsonUint(msg.content, "mount")), kAclShare)) {
             SendError(response, 403, "forbidden");
             return;
         }
@@ -1904,7 +1906,7 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
     }
 
     if(path == "/api/mounts/tasks" && msg.method == METHOD::POST) {
-        if(!allowed(static_cast<int>(JsonUint(msg.content, "mount")), true)) {
+        if(!allowed(static_cast<int>(JsonUint(msg.content, "mount")), kAclUpload)) {
             SendError(response, 403, "forbidden");
             return;
         }

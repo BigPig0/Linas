@@ -14,6 +14,7 @@
 #include "config.h"
 #include "config_writer.h"
 #include "schema.h"
+#include "share.h"
 #include "share_access.h"
 #include "trash.h"
 #include "share_config.h"
@@ -2884,6 +2885,42 @@ void CApiServer::HandleGroups(uvNetPlus::Http::CHttpMsg& msg, const std::string&
     SendError(response, 405, "method not allowed");
 }
 
+namespace {
+
+int AclBitOf(const std::string& name) {
+    if(name == "view") return kAclView;
+    if(name == "upload") return kAclUpload;
+    if(name == "delete") return kAclDelete;
+    if(name == "download") return kAclDownload;
+    if(name == "share") return kAclShare;
+    return 0;
+}
+
+int AclMaskOf(const cJSON* arr) {
+    int mask = 0;
+    if(!cJSON_IsArray(arr))
+        return mask;
+    const cJSON* item = nullptr;
+    cJSON_ArrayForEach(item, arr) {
+        if(cJSON_IsString(item) && item->valuestring != nullptr)
+            mask |= AclBitOf(item->valuestring);
+    }
+    return mask & kAclAll;
+}
+
+void AclMaskToArray(cJSON* arr, int mask) {
+    static const struct { int bit; const char* name; } names[] = {
+        {kAclView, "view"}, {kAclUpload, "upload"}, {kAclDelete, "delete"},
+        {kAclDownload, "download"}, {kAclShare, "share"},
+    };
+    for(const auto& n : names) {
+        if(mask & n.bit)
+            cJSON_AddItemToArray(arr, cJSON_CreateString(n.name));
+    }
+}
+
+} // namespace
+
 void CApiServer::HandlePermissions(uvNetPlus::Http::CHttpMsg& msg,
                                    const std::string& path, const std::string& query,
                                    uvNetPlus::Http::CHttpResponse& response) {
@@ -2894,6 +2931,153 @@ void CApiServer::HandlePermissions(uvNetPlus::Http::CHttpMsg& msg,
         SendError(response, 503, "auth module not available");
         return;
     }
+    if(path == "/api/acl/tree") {
+        const std::string scope = UrlDecode(QueryValue(query, "scope"));
+        const std::string resource = UrlDecode(QueryValue(query, "resource"));
+        if(scope.empty() || resource.empty()) {
+            SendError(response, 400, "scope/resource 不能为空");
+            return;
+        }
+        if(msg.method == METHOD::GET) {
+            CAuthManager::AclTreeState state;
+            std::string error;
+            if(!auth->GetAclState(scope, resource, state, error)) {
+                SendError(response, 400, error.c_str());
+                return;
+            }
+            // 尚未用新树保存过的资源：从现有读/写规则生成展示
+            if(!state.configured) {
+                const int readMask = kAclView | kAclDownload;
+                const int writeMask = kAclAll;
+                auto addBit = [&state](const std::string& type, const std::string& name,
+                                       int mask) {
+                    if(type == "group")
+                        state.groups[name].allowMask |= mask;
+                    else
+                        state.users[name] |= mask;
+                };
+                if(scope == "share") {
+                    for(const auto& share : ParseSharesFromConfig()) {
+                        if(share.name != resource)
+                            continue;
+                        for(const auto& g : share.readGroups) addBit("group", g, readMask);
+                        for(const auto& u : share.readUsers) addBit("user", u, readMask);
+                        for(const auto& g : share.writeGroups) addBit("group", g, writeMask);
+                        for(const auto& u : share.writeUsers) addBit("user", u, writeMask);
+                        break;
+                    }
+                } else if(scope == "mount") {
+                    auto* mounts = dynamic_cast<CMountManager*>(m_app->FindModule("mount"));
+                    std::vector<MountAcl> acls;
+                    if(mounts != nullptr
+                       && mounts->ListAcls(std::atoi(resource.c_str()), acls)) {
+                        for(const auto& a : acls)
+                            addBit(a.type, a.name, a.canWrite ? writeMask : readMask);
+                    }
+                } else if(scope == "media") {
+                    for(const auto& lib : m_store.ListMediaLibs()) {
+                        if(std::to_string(lib.id) != resource)
+                            continue;
+                        for(const auto& g : lib.groups) addBit("group", g, readMask);
+                        for(const auto& u : lib.users) addBit("user", u, readMask);
+                        for(const auto& g : lib.writeGroups) addBit("group", g, writeMask);
+                        for(const auto& u : lib.writeUsers) addBit("user", u, writeMask);
+                        break;
+                    }
+                } else if(scope == "video" || scope == "music") {
+                    const Acl legacy = auth->GetResourceAcl(scope, resource);
+                    for(const auto& g : legacy.groups) addBit("group", g, readMask);
+                    for(const auto& u : legacy.users) addBit("user", u, readMask);
+                }
+            }
+            cJSON* root = cJSON_CreateObject();
+            cJSON_AddBoolToObject(root, "configured", state.configured);
+            cJSON_AddStringToObject(root, "scope", scope.c_str());
+            cJSON_AddStringToObject(root, "resource", resource.c_str());
+            const auto users = auth->ListUsers();
+            cJSON* groups = cJSON_CreateArray();
+            for(const auto& g : auth->ListGroups()) {
+                cJSON* node = cJSON_CreateObject();
+                cJSON_AddStringToObject(node, "name", g.name.c_str());
+                cJSON_AddStringToObject(node, "description", g.description.c_str());
+                cJSON* members = cJSON_CreateArray();
+                for(const auto& u : users) {
+                    if(u.role == g.name)
+                        cJSON_AddItemToArray(members, cJSON_CreateString(u.name.c_str()));
+                }
+                cJSON_AddItemToObject(node, "members", members);
+                const auto it = state.groups.find(g.name);
+                const int allow = it == state.groups.end() ? 0 : it->second.allowMask;
+                const int deny = it == state.groups.end() ? 0 : it->second.denyMask;
+                cJSON* a = cJSON_CreateArray();
+                AclMaskToArray(a, allow);
+                cJSON_AddItemToObject(node, "allow", a);
+                cJSON* d = cJSON_CreateArray();
+                AclMaskToArray(d, deny);
+                cJSON_AddItemToObject(node, "deny", d);
+                cJSON_AddItemToArray(groups, node);
+            }
+            cJSON_AddItemToObject(root, "groups", groups);
+            cJSON* userArr = cJSON_CreateArray();
+            for(const auto& u : users) {
+                cJSON* node = cJSON_CreateObject();
+                cJSON_AddStringToObject(node, "name", u.name.c_str());
+                cJSON_AddStringToObject(node, "role", u.role.c_str());
+                const auto it = state.users.find(u.name);
+                cJSON* a = cJSON_CreateArray();
+                AclMaskToArray(a, it == state.users.end() ? 0 : it->second);
+                cJSON_AddItemToObject(node, "allow", a);
+                cJSON_AddItemToArray(userArr, node);
+            }
+            cJSON_AddItemToObject(root, "users", userArr);
+            SendJson(response, root);
+            cJSON_Delete(root);
+            return;
+        }
+        if(msg.method != METHOD::POST) {
+            SendError(response, 405, "method not allowed");
+            return;
+        }
+        CAuthManager::AclTreeState state;
+        state.configured = true;
+        cJSON* body = cJSON_Parse(msg.content.c_str());
+        if(body == nullptr) {
+            SendError(response, 400, "invalid json");
+            return;
+        }
+        const cJSON* groups = cJSON_GetObjectItemCaseSensitive(body, "groups");
+        const cJSON* userArr = cJSON_GetObjectItemCaseSensitive(body, "users");
+        const cJSON* item = nullptr;
+        cJSON_ArrayForEach(item, groups) {
+            const cJSON* name = cJSON_GetObjectItemCaseSensitive(item, "name");
+            if(!cJSON_IsString(name) || name->valuestring == nullptr)
+                continue;
+            const int allow = AclMaskOf(cJSON_GetObjectItemCaseSensitive(item, "allow"));
+            const int deny = AclMaskOf(cJSON_GetObjectItemCaseSensitive(item, "deny"));
+            if(allow == 0 && deny == 0)
+                continue;
+            state.groups[name->valuestring].allowMask = allow & ~deny;
+            state.groups[name->valuestring].denyMask = deny;
+        }
+        cJSON_ArrayForEach(item, userArr) {
+            const cJSON* name = cJSON_GetObjectItemCaseSensitive(item, "name");
+            if(!cJSON_IsString(name) || name->valuestring == nullptr)
+                continue;
+            const int allow = AclMaskOf(cJSON_GetObjectItemCaseSensitive(item, "allow"));
+            if(allow != 0)
+                state.users[name->valuestring] = allow;
+        }
+        cJSON_Delete(body);
+        std::string error;
+        if(!auth->SetAclState(scope, resource, state, error)) {
+            SendError(response, 400, error.c_str());
+            return;
+        }
+        AuditAdmin("acl.update", scope + ":" + resource, true);
+        SendOk(response, 200, "updated");
+        return;
+    }
+
     if(msg.method == METHOD::GET) {
         static const struct { const char* key; const char* label; } features[] = {
             {"video", "影视库"}, {"music", "音乐库"}, {"media", "相册"},

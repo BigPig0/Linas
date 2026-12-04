@@ -1,5 +1,7 @@
 #include "mount_manager.h"
 
+#include "acl_provider.h"
+
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
@@ -279,11 +281,18 @@ bool CMountManager::SetAcls(int mountId, const std::vector<MountAcl>& acls,
 
 bool CMountManager::CanAccess(int mountId, const std::string& user,
                               const std::string& role, bool admin, bool write) {
+    return CanAccessPerm(mountId, user, role, admin,
+                         write ? kAclUpload : kAclView);
+}
+
+bool CMountManager::CanAccessPerm(int mountId, const std::string& user,
+                                  const std::string& role, bool admin,
+                                  int permission) {
     auto m = m_db.Query("SELECT read_only,driver FROM storage_mounts WHERE id="
                         + std::to_string(mountId) + ";");
     if(m == nullptr || !m->Next())
         return false;
-    if(write && m->GetInt(1) != 0)
+    if((permission & (kAclUpload | kAclDelete)) && m->GetInt(1) != 0)
         return false;
     const std::string driver = m->GetString(2);
     // 两类挂载的权限模型不同：
@@ -292,6 +301,12 @@ bool CMountManager::CanAccess(int mountId, const std::string& user,
     //   只按所有权/授权行判定（避免管理员看到用户的网盘凭据与内容）。
     if(admin && driver == "local")
         return true;
+    if(auto* provider = GetAclProvider();
+       provider != nullptr
+       && provider->AclConfigured("mount", std::to_string(mountId))) {
+        return provider->AclAllowed("mount", std::to_string(mountId),
+                                    user, role, permission);
+    }
     auto count = m_db.Query("SELECT COUNT(*) FROM mount_acls WHERE mount_id="
                             + std::to_string(mountId) + ";");
     const int rows = (count != nullptr && count->Next()) ? count->GetInt(1) : 0;
@@ -305,7 +320,7 @@ bool CMountManager::CanAccess(int mountId, const std::string& user,
         + std::to_string(mountId)
         + " AND ((principal_type='user' AND principal='" + Escape(user) + "')"
         + " OR (principal_type='group' AND principal='" + Escape(role) + "'))";
-    if(write)
+    if(permission & (kAclUpload | kAclDelete))
         sql += " AND can_write=1";
     sql += " LIMIT 1;";
     auto hit = m_db.Query(sql);

@@ -3047,15 +3047,12 @@ async function renderRootsSection(box, kind, ctx) {
     listEl.querySelectorAll('[data-acl-root]').forEach(b => {
       b.onclick = async () => {
         const pth = paths[Number(b.dataset.aclRoot)];
-        const acl = await editAcl((isVideo ? '影视库' : '音乐库') + '路径权限：' + pth,
-                                  aclMap[pth] || {});
-        if (!acl) return;
-        try {
-          await saveResourceAcl(isVideo ? 'video' : 'music', pth, acl);
-          aclMap[pth] = acl;
-          notify('路径权限已保存');
-          render();
-        } catch (e) { notify('保存权限失败：' + e); }
+        await openAclTree({
+          scope: isVideo ? 'video' : 'music',
+          resource: pth,
+          title: (isVideo ? '影视库' : '音乐库') + '路径权限：' + pth,
+          hint: '该路径下：查看/下载用于浏览与播放；上传/删除/分享暂由文件管理能力决定。',
+        });
       };
     });
   };
@@ -5428,69 +5425,12 @@ async function renderFilesSettingsSection(box, ctx) {
 
 /** 图库授权编辑：用户/组 × 可见/可管理（复用共享表单的成对 checkbox 结构） */
 async function editLibAcl(lib) {
-  let users = [];
-  let groups = [];
-  try { users = await (await api('/api/users')).json(); } catch (e) { users = []; }
-  try { groups = await (await api('/api/groups')).json(); } catch (e) { groups = []; }
-  const readUsers = new Set(lib.readUsers || []);
-  const writeUsers = new Set(lib.writeUsers || []);
-  const readGroups = new Set(lib.readGroups || []);
-  const writeGroups = new Set(lib.writeGroups || []);
-  const section = (title, values, cls, reads, writes) => {
-    if (!values.length) return '';
-    return `<p class="muted">${esc(title)}</p><div class="share-users">` +
-      values.map(v => `<label class="share-check">` +
-        `<input class="lib${cls}" type="checkbox" value="${esc(v)}"${reads.has(v) ? ' checked' : ''}> ${esc(v)} ` +
-        `<input class="lib${cls}W" type="checkbox" value="${esc(v)}" title="可管理（同时可见）"` +
-        `${writes.has(v) ? ' checked' : ''}> <small>读写</small></label>`).join('') + '</div>';
-  };
-  const dlg = document.createElement('div');
-  dlg.id = 'libAclDialog';
-  dlg.className = 'modal';
-  dlg.innerHTML = '<div class="modal-box wide share-form"><h3>授权图库：' + esc(lib.name) + '</h3>' +
-    '<p class="muted">不勾选 = 没有访问权限；「读写」= 可上传/删除/修改（同时可见）。</p>' +
-    section('用户', users.map(u => u.name), 'User', readUsers, writeUsers) +
-    section('用户组', groups.map(g => g.name), 'Group', readGroups, writeGroups) +
-    '<p id="libAclError" class="error"></p>' +
-    '<div class="modal-actions"><button id="libAclCancel" type="button">取消</button>' +
-    '<button id="libAclSave" type="button" class="primary">保存</button></div></div>';
-  document.body.appendChild(dlg);
-  dlg.style.display = 'flex';
-  const finish = () => {
-    dlg.style.display = 'none';
-    if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
-  };
-  dlg.querySelector('#libAclCancel').onclick = finish;
-  dlg.onclick = (e) => { if (e.target === dlg) finish(); };
-  dlg.querySelectorAll('input[class$="W"]').forEach(box => {
-    box.addEventListener('change', () => {
-      if (!box.checked) return;
-      const cls = box.className.replace(/W$/, '');
-      const peer = Array.from(dlg.querySelectorAll('.' + cls)).find(b => b.value === box.value);
-      if (peer) peer.checked = true;
-    });
+  await openAclTree({
+    scope: 'media',
+    resource: String(lib.id),
+    title: '授权图库：' + lib.name,
+    hint: '图库：未授予「查看」时不可见；上传/删除用于管理图库内容。',
   });
-  dlg.querySelector('#libAclSave').onclick = async () => {
-    const pick = (cls) => ({
-      read: Array.from(dlg.querySelectorAll('.' + cls)).filter(b => b.checked).map(b => b.value),
-      write: Array.from(dlg.querySelectorAll('.' + cls + 'W')).filter(b => b.checked).map(b => b.value),
-    });
-    const u = pick('libUser');
-    const g = pick('libGroup');
-    if (!u.read.length && !u.write.length && !g.read.length && !g.write.length) {
-      dlg.querySelector('#libAclError').textContent = '至少给一个用户或组授权，否则无人能访问该图库';
-      return;
-    }
-    try {
-      await api('/api/media/libs/' + lib.id + '/acl', { method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ readUsers: u.read, writeUsers: u.write,
-                               readGroups: g.read, writeGroups: g.write }) });
-    } catch (e) { notify('授权失败：' + e); return; }
-    finish();
-    const box = document.getElementById('msLibsList');
-    if (box) await renderMediaLibsInto(box);
-  };
 }
 
 
@@ -7068,93 +7008,284 @@ function bindMounts(panel, mount, rerender) {
 }
 
 /** 挂载授权：用户/组 × 读/写（空 = 所有登录用户可访问） */
-async function openMountAcl(mount) {
-  let users = [];
-  let groups = [];
-  let acls = [];
-  try { users = await (await api('/api/users')).json(); } catch (e) { users = []; }
-  try { groups = await (await api('/api/groups')).json(); } catch (e) { groups = []; }
-  try { acls = await (await api('/api/mounts/acl?mount=' + mount.id)).json(); }
-  catch (e) { acls = []; }
-  const readUsers = new Set();
-  const writeUsers = new Set();
-  const readGroups = new Set();
-  const writeGroups = new Set();
-  (acls || []).forEach(a => {
-    const isUser = a.type === 'user';
-    (isUser ? readUsers : readGroups).add(a.name);
-    if (a.write) (isUser ? writeUsers : writeGroups).add(a.name);
-  });
-  const section = (title, values, cls, reads, writes) => {
-    if (!values.length) return '';
-    return `<p class="muted">${esc(title)}</p><div class="share-users">` +
-      values.map(v => `<label class="share-check">` +
-        `<input class="${cls}" type="checkbox" value="${esc(v)}"${reads.has(v) ? ' checked' : ''}> ${esc(v)} ` +
-        `<input class="${cls}W" type="checkbox" value="${esc(v)}" title="可写（同时可读）"` +
-        `${writes.has(v) ? ' checked' : ''}> <small>读写</small></label>`).join('') + '</div>';
-  };
+/** 细粒度权限列（顺序即表格列顺序） */
+const ACL_PERMS = [
+  ['view', '查看'],
+  ['upload', '上传'],
+  ['delete', '删除'],
+  ['download', '下载'],
+  ['share', '分享'],
+];
+
+/**
+ * 统一授权树（共享/挂载/图库/影视音乐根路径共用）。
+ * 组三态：空 / 允许 / 禁止；组允许或禁止时，组内用户的对应项置灰并跟随组状态；
+ * 组的优先级高于用户（数据库仍保留用户自己的勾选，组回到“空”时恢复显示）。
+ */
+async function openAclTree(opts) {
+  let data;
+  try {
+    data = await (await api('/api/acl/tree?scope=' + encodeURIComponent(opts.scope) +
+      '&resource=' + encodeURIComponent(String(opts.resource || '')))).json();
+  } catch (e) {
+    notify('读取授权失败：' + e);
+    return;
+  }
+  const groups = (data.groups || []).map(g => ({
+    name: g.name,
+    description: g.description || '',
+    members: (g.members || []).slice(),
+    allow: new Set(g.allow || []),
+    deny: new Set(g.deny || []),
+    expanded: true,
+  }));
+  const users = new Map();
+  for (const u of (data.users || [])) {
+    users.set(u.name, {
+      name: u.name,
+      role: u.role || '',
+      allow: new Set(u.allow || []),
+    });
+  }
+  const known = new Set(groups.map(g => g.name));
+  const loose = Array.from(users.values()).filter(u => !known.has(u.role));
+
   const dlg = document.createElement('div');
   dlg.className = 'modal';
-  dlg.innerHTML = '<div class="modal-box wide share-form"><h3>挂载授权：' + esc(mount.name) + '</h3>' +
-    '<p class="muted">' +
-    (mount.driver === 'local'
-      ? '本地文件夹：不勾选任何对象 = 仅管理员可见；勾选后仅列出的用户/组可见。'
-      : '远程挂载：不勾选任何对象 = 所有登录用户可访问（兼容旧行为）；一旦勾选，仅列出的用户/组可见。') +
-    '「读写」同时包含可见与上传/删除/复制。</p>' +
-    section('用户', (users || []).map(u => u.name), 'maclUser', readUsers, writeUsers) +
-    section('用户组', (groups || []).map(g => g.name), 'maclGroup', readGroups, writeGroups) +
-    '<p id="maclError" class="error"></p>' +
-    '<div class="modal-actions"><button id="maclCancel" type="button">取消</button>' +
-    '<button id="maclSave" type="button" class="primary">保存</button></div></div>';
+  dlg.innerHTML =
+    '<div class="modal-box wide acl-tree-dialog">' +
+      '<h3>' + esc(opts.title || '授权') + '</h3>' +
+      '<p class="muted acl-tree-hint">' +
+        '组权限优先于用户：组选「允许」或「禁止」后，组内用户对应项置灰并跟随组状态；' +
+        '组回到「空」时恢复用户自己的勾选。点击组的选择框按「空 → 允许 → 禁止」循环。' +
+        (opts.hint ? '<br>' + esc(opts.hint) : '') +
+      '</p>' +
+      '<div class="acl-tree-toolbar">' +
+        '<div class="acl-tree-search"><span aria-hidden="true">🔍</span>' +
+          '<input id="aclSearch" type="text" placeholder="搜索组或用户" ' +
+          'autocomplete="off" spellcheck="false"></div>' +
+        '<button id="aclExpand" type="button">展开全部</button>' +
+        '<button id="aclCollapse" type="button">折叠全部</button>' +
+      '</div>' +
+      '<div class="acl-tree-scroll">' +
+        '<div class="acl-tree-row acl-tree-head">' +
+          '<div class="acl-name">名称</div>' +
+          ACL_PERMS.map(([k, label]) => '<div class="acl-perm">' + esc(label) + '</div>').join('') +
+        '</div>' +
+        '<div id="aclTreeBody"></div>' +
+      '</div>' +
+      '<p id="aclError" class="error"></p>' +
+      '<div class="modal-actions">' +
+        '<button id="aclCancel" type="button">取消</button>' +
+        '<button id="aclSave" type="button" class="primary">保存</button>' +
+      '</div>' +
+    '</div>';
   document.body.appendChild(dlg);
   dlg.style.display = 'flex';
-  const finish = () => {
+  openModalCount++;
+  const body = dlg.querySelector('#aclTreeBody');
+  const errEl = dlg.querySelector('#aclError');
+  const searchEl = dlg.querySelector('#aclSearch');
+
+  const groupState = (g, perm) =>
+    g.deny.has(perm) ? 'deny' : (g.allow.has(perm) ? 'allow' : 'none');
+  const stateText = { none: '☐', allow: '☑', deny: '⊘' };
+  const stateTitle = { none: '空（不限制）', allow: '允许', deny: '禁止' };
+
+  const groupRow = (g) => {
+    const cells = ACL_PERMS.map(([perm]) => {
+      const st = groupState(g, perm);
+      return '<div class="acl-perm"><button type="button" class="acl-tri state-' + st + '"' +
+        ' data-group="' + esc(g.name) + '" data-perm="' + perm + '"' +
+        ' title="组「' + esc(g.name) + '」' + esc(stateTitle[st]) + '（点击切换）">' +
+        stateText[st] + '</button></div>';
+    }).join('');
+    return '<div class="acl-tree-row acl-group" data-group-row="' + esc(g.name) + '">' +
+      '<div class="acl-name"><button type="button" class="acl-caret" data-caret="' +
+        esc(g.name) + '">' + (g.expanded ? '▾' : '▸') + '</button>' +
+        '<span class="acl-group-name">' + esc(g.name) + '</span>' +
+        '<span class="acl-count">' + g.members.length + ' 人</span>' +
+        (g.description ? '<span class="acl-desc">' + esc(g.description) + '</span>' : '') +
+      '</div>' + cells + '</div>';
+  };
+
+  const userRow = (u, group) => {
+    const cells = ACL_PERMS.map(([perm]) => {
+      const st = group ? groupState(group, perm) : 'none';
+      const disabled = st !== 'none';
+      const checked = st === 'allow' || (st === 'none' && u.allow.has(perm));
+      return '<div class="acl-perm"><input type="checkbox" class="acl-user-box"' +
+        ' data-user="' + esc(u.name) + '" data-perm="' + perm + '"' +
+        (group ? ' data-group="' + esc(group.name) + '"' : '') +
+        ' data-gstate="' + st + '"' +
+        (checked ? ' checked' : '') + (disabled ? ' disabled' : '') + '></div>';
+    }).join('');
+    return '<div class="acl-tree-row acl-user' + (group ? '' : ' acl-loose') + '"' +
+      ' data-user-row="' + esc(u.name) + '"' +
+      (group ? ' data-member-of="' + esc(group.name) + '"' : '') + '>' +
+      '<div class="acl-name acl-indent"><span class="acl-caret-space"></span>' +
+        '<span class="acl-user-name">' + esc(u.name) + '</span>' +
+        '<span class="acl-role muted">' + esc(u.role || '') + '</span></div>' +
+      cells + '</div>';
+  };
+
+  const render = () => {
+    let html = '';
+    for (const g of groups) {
+      const members = g.members.map(n => users.get(n)).filter(Boolean);
+      html += groupRow(g);
+      html += members.map(u => userRow(u, g)).join('');
+    }
+    if (loose.length)
+      html += loose.map(u => userRow(u, null)).join('');
+    body.innerHTML = html;
+    bindRows();
+    applySearch();
+  };
+
+  const bindRows = () => {
+    body.querySelectorAll('.acl-tri').forEach(btn => {
+      btn.onclick = () => {
+        const g = groups.find(x => x.name === btn.dataset.group);
+        if (!g) return;
+        const perm = btn.dataset.perm;
+        const st = groupState(g, perm);
+        if (st === 'none') {
+          g.allow.add(perm); g.deny.delete(perm);
+        } else if (st === 'allow') {
+          g.allow.delete(perm); g.deny.add(perm);
+        } else {
+          g.deny.delete(perm); g.allow.delete(perm);
+        }
+        const next = groupState(g, perm);
+        btn.className = 'acl-tri state-' + next;
+        btn.textContent = stateText[next];
+        btn.title = '组「' + g.name + '」' + stateTitle[next] + '（点击切换）';
+        syncGroupUsers(g.name, perm, next);
+      };
+    });
+    body.querySelectorAll('.acl-caret').forEach(btn => {
+      btn.onclick = () => {
+        const g = groups.find(x => x.name === btn.dataset.caret);
+        if (!g) return;
+        setExpanded(g, !g.expanded);
+      };
+    });
+    body.querySelectorAll('.acl-user-box').forEach(box => {
+      box.onchange = () => {
+        if (box.disabled) return;
+        const u = users.get(box.dataset.user);
+        if (!u) return;
+        if (box.checked) u.allow.add(box.dataset.perm);
+        else u.allow.delete(box.dataset.perm);
+      };
+    });
+  };
+
+  const syncGroupUsers = (groupName, perm, state) => {
+    const g = groups.find(x => x.name === groupName);
+    body.querySelectorAll('.acl-user-box[data-group="' + CSS.escape(groupName) + '"]' +
+      '[data-perm="' + perm + '"]').forEach(box => {
+      const u = users.get(box.dataset.user);
+      if (!u) return;
+      if (state === 'allow') {
+        box.checked = true;
+        box.disabled = true;
+      } else if (state === 'deny') {
+        box.checked = false;
+        box.disabled = true;
+      } else {
+        box.checked = u.allow.has(perm);
+        box.disabled = false;
+      }
+      box.dataset.gstate = state;
+    });
+  };
+
+  const setExpanded = (g, expanded) => {
+    g.expanded = expanded;
+    const caret = body.querySelector('.acl-caret[data-caret="' + CSS.escape(g.name) + '"]');
+    if (caret) caret.textContent = expanded ? '▾' : '▸';
+    body.querySelectorAll('[data-member-of="' + CSS.escape(g.name) + '"]').forEach(row => {
+      row.hidden = !expanded;
+    });
+  };
+
+  const applySearch = () => {
+    const q = String(searchEl.value || '').trim().toLowerCase();
+    for (const g of groups) {
+      const groupRowEl = body.querySelector('[data-group-row="' + CSS.escape(g.name) + '"]');
+      if (!groupRowEl) continue;
+      const groupMatch = !q || g.name.toLowerCase().includes(q);
+      let any = groupMatch;
+      const memberRows = body.querySelectorAll('[data-member-of="' + CSS.escape(g.name) + '"]');
+      memberRows.forEach(row => {
+        const name = (row.dataset.userRow || '').toLowerCase();
+        const show = groupMatch || (!q ? true : name.includes(q));
+        row.hidden = !show || !g.expanded;
+        if (show) any = true;
+      });
+      groupRowEl.hidden = !any;
+      if (q && any && !g.expanded) setExpanded(g, true);
+    }
+    body.querySelectorAll('.acl-loose').forEach(row => {
+      const name = (row.dataset.userRow || '').toLowerCase();
+      row.hidden = !!q && !name.includes(q);
+    });
+  };
+
+  searchEl.oninput = applySearch;
+  dlg.querySelector('#aclExpand').onclick = () => groups.forEach(g => setExpanded(g, true));
+  dlg.querySelector('#aclCollapse').onclick = () => groups.forEach(g => setExpanded(g, false));
+  const close = () => {
+    openModalCount = Math.max(0, openModalCount - 1);
     dlg.style.display = 'none';
     if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
   };
-  dlg.querySelector('#maclCancel').onclick = finish;
-  dlg.onclick = (e) => { if (e.target === dlg) finish(); };
-  dlg.querySelectorAll('input[class$="W"]').forEach(box => {
-    box.addEventListener('change', () => {
-      if (!box.checked) return;
-      const cls = box.className.replace(/W$/, '');
-      const peer = Array.from(dlg.querySelectorAll('.' + cls))
-        .find(b => b.value === box.value);
-      if (peer) peer.checked = true;
-    });
-  });
-  dlg.querySelectorAll('input[class$="W"]').forEach(wbox => {
-    const cls = wbox.className.replace(/W$/, '');
-    const readBox = Array.from(dlg.querySelectorAll('.' + cls))
-      .find(b => b.value === wbox.value);
-    if (readBox) readBox.addEventListener('change', () => {
-      if (!readBox.checked) wbox.checked = false;
-    });
-  });
-  dlg.querySelector('#maclSave').onclick = async () => {
-    const errEl = dlg.querySelector('#maclError');
+  dlg.querySelector('#aclCancel').onclick = close;
+  dlg.onclick = (e) => { if (e.target === dlg) close(); };
+  dlg.querySelector('#aclSave').onclick = async () => {
     errEl.textContent = '';
-    const aclsOut = [];
-    const collect = (cls, type) => {
-      const reads = Array.from(dlg.querySelectorAll('.' + cls))
-        .filter(b => b.checked).map(b => b.value);
-      const writes = new Set(Array.from(dlg.querySelectorAll('.' + cls + 'W'))
-        .filter(b => b.checked).map(b => b.value));
-      reads.forEach(name => aclsOut.push({ type, name, write: writes.has(name) }));
+    const payload = {
+      scope: opts.scope,
+      resource: String(opts.resource || ''),
+      groups: groups.map(g => ({
+        name: g.name,
+        allow: ACL_PERMS.map(p => p[0]).filter(p => g.allow.has(p)),
+        deny: ACL_PERMS.map(p => p[0]).filter(p => g.deny.has(p)),
+      })),
+      users: Array.from(users.values()).map(u => ({
+        name: u.name,
+        allow: ACL_PERMS.map(p => p[0]).filter(p => u.allow.has(p)),
+      })),
     };
-    collect('maclUser', 'user');
-    collect('maclGroup', 'group');
     try {
-      await api('/api/mounts/acl', { method: 'POST',
+      await api('/api/acl/tree?scope=' + encodeURIComponent(opts.scope) +
+        '&resource=' + encodeURIComponent(String(opts.resource || '')), { method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mount: mount.id, acls: aclsOut }) });
+        body: JSON.stringify(payload) });
     } catch (e) {
       errEl.textContent = '保存失败：' + e;
       return;
     }
-    finish();
-    notify('挂载授权已保存');
+    close();
+    notify('授权已保存');
+    if (opts.onSaved) opts.onSaved();
   };
+
+  render();
+}
+
+async function openMountAcl(mount) {
+  const local = mount.driver === 'local';
+  await openAclTree({
+    scope: 'mount',
+    resource: String(mount.id),
+    title: '挂载授权：' + mount.name,
+    hint: local
+      ? '本地文件夹：组/用户未授予「查看」时不可见；管理员始终可管理。'
+      : '远程挂载：未配置任何组/用户时沿用旧行为（所有登录用户可访问）。',
+  });
 }
 
 /**
@@ -8566,6 +8697,7 @@ async function renderShares(panel) {
         `<td>${type === 'smb' ? (s.smbEncrypt ? '要求加密' : '可选') : '—'}</td>` +
         `<td>${s.pathExists ? '正常' : '<span class="error">缺失</span>'}</td>` +
         `<td>` + (admin ? `<button data-edit-share="${esc(s.name)}" data-share-type="${type}">编辑</button> ` +
+                          `<button data-share-acl="${esc(s.name)}">授权</button> ` +
                           `<button data-del-share="${esc(s.name)}">删除</button>` : '') + '</td></tr>';
     }
     html += '</tbody></table>';
@@ -8616,7 +8748,8 @@ function shareFormHtml(def, type, users, groups) {
   return '<div class="modal-box wide share-form">' +
     `<h3>${isEdit ? '编辑' : '新建'} ${esc(label)} 共享</h3>` +
     '<p class="muted">协议：' + esc(label) +
-    '；共享路径是服务器上的真实目录；勾选「读写」= 可上传/删除/改名（同时可读）。</p>' +
+    '；共享路径是服务器上的真实目录。细粒度权限（查看/上传/删除/下载/分享）请在保存后点列表里的「授权」配置；' +
+    '下方读/写列表仅作为未配置细粒度授权时的兼容回退。</p>' +
     '<label>共享名' +
       `<input id="sfName" maxlength="32" value="${esc(d.name || '')}"` +
       `${isEdit ? ' disabled' : ' placeholder="字母/数字/_- .$，1-32 字符"'}>` +
@@ -8786,6 +8919,14 @@ function bindShares(panel, shares, users, groups) {
                                         body: JSON.stringify(def) });
     } catch (e) { notify('保存失败：' + e); }
     loadTab('shares');
+  });
+  panel.querySelectorAll('[data-share-acl]').forEach(b => b.onclick = async () => {
+    const name = b.dataset.shareAcl;
+    await openAclTree({
+      scope: 'share', resource: name, title: '共享授权：' + name,
+      hint: '设置后立即对 WebDAV/FTP/SMB/SFTP 生效；组优先于用户。',
+      onSaved: () => renderShares(panel),
+    });
   });
   panel.querySelectorAll('[data-del-share]').forEach(b => b.onclick = async () => {
     if (!(await modalConfirm('删除共享定义 ' + b.dataset.delShare + '？（不会删除目录内容）', { danger: true, okText: '删除' }))) return;

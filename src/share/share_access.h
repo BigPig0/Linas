@@ -23,4 +23,11 @@ bool ShareAllows(const User& user, const ShareDef& share,
 bool ShareAllowsWrite(const User& user, const ShareDef& share,
                       const std::string& service = std::string());
 
+/**
+ * 细粒度权限：配置了 acl_entries 时按 5 位权限判定；未配置时回退到
+ * 旧的 read/write 列表（读 → 查看/下载，写 → 上传/删除/分享）。
+ */
+bool ShareAllowsPerm(const User& user, const ShareDef& share,
+                     const std::string& service, int permission);
+
 } // namespace linas

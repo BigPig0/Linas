@@ -122,6 +122,9 @@ public:
     /** 管理员授权：无 ACL 行时仅管理员可访问（本地文件夹）；远程挂载沿用旧行为 */
     bool CanAccess(int mountId, const std::string& user, const std::string& role,
                    bool admin, bool write);
+    /** 细粒度权限判定（未配置新 ACL 时按旧读/写规则回退）。 */
+    bool CanAccessPerm(int mountId, const std::string& user, const std::string& role,
+                       bool admin, int permission);
 
     /*---------- 分享链接 ----------*/
     bool CreateLink(MountLink& link, std::string& error);

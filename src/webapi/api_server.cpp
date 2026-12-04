@@ -485,7 +485,8 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         HandleGroups(msg, path, query, response);
         return;
     }
-    if(path.rfind("/api/permissions", 0) == 0) {
+    if(path.rfind("/api/permissions", 0) == 0
+       || path.rfind("/api/acl", 0) == 0) {
         HandlePermissions(msg, path, query, response);
         return;
     }
@@ -1479,7 +1480,8 @@ bool CApiServer::HasAccess(const User& user, const std::string& path,
 
     // 用户/组/权限管理：仅管理员
     if(path.rfind("/api/users", 0) == 0 || path.rfind("/api/groups", 0) == 0
-       || path.rfind("/api/permissions", 0) == 0)
+       || path.rfind("/api/permissions", 0) == 0
+       || path.rfind("/api/acl", 0) == 0)
         return admin;
 
     // 通知历史 / 指标导出：仅管理员
