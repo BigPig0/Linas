@@ -42,7 +42,20 @@ std::string KeyName(const std::string& line) {
 
 bool CConfigWriter::WriteFileAtomically(const std::string& file, const std::string& content,
                                         std::string& error) {
-    const std::string tmp = file + ".tmp";
+    // 配置路径可能是指向部署目录（如 ~/.linas/linas.conf）的软链接；
+    // 原子替换会把它变成普通文件，必须写到软链接目标并保留链接。
+    std::error_code ec;
+    fs::path target(file);
+    if(fs::is_symlink(target, ec)) {
+        ec.clear();
+        const fs::path link = fs::read_symlink(target, ec);
+        if(!ec) {
+            target = link.is_relative() ? (target.parent_path() / link) : link;
+            target = target.lexically_normal();
+        }
+    }
+    const std::string real = target.string();
+    const std::string tmp = real + ".tmp";
     {
         std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
         if(!out.is_open()) {
@@ -55,8 +68,7 @@ bool CConfigWriter::WriteFileAtomically(const std::string& file, const std::stri
             return false;
         }
     }
-    std::error_code ec;
-    fs::rename(tmp, file, ec);
+    fs::rename(tmp, real, ec);
     if(ec) {
         error = "替换配置文件失败: " + ec.message();
         fs::remove(tmp, ec);
