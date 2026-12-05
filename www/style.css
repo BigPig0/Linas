@@ -656,9 +656,19 @@ html[data-mode="dark"] input:-webkit-autofill:focus {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .drive-badge { flex: 0 0 auto; padding: 2px 8px; border-radius: 999px; font-size: 11px;
   color: var(--muted); background: var(--bg-soft); border: 1px solid var(--line); }
-.drive-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.drive-actions button, .drive-actions .upload { padding: 7px 13px; border-radius: 8px;
+.drive-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.drive-actions button, .drive-actions .upload { padding: 6px 10px; border-radius: 8px;
   font-size: 13px; line-height: 1.2; }
+/* 桌面端标题+操作按钮保持同一行；路径栏也不折行（窄屏时操作区横向滚动） */
+@media (min-width: 901px) {
+  .drive-head { flex-wrap: nowrap; }
+  .drive-actions { flex-wrap: nowrap; min-width: 0; }
+  .drive-bar { flex-wrap: nowrap; }
+  .drive-tools { flex-wrap: nowrap; }
+}
+@media (min-width: 901px) and (max-width: 1120px) {
+  .drive-actions { overflow-x: auto; scrollbar-width: thin; }
+}
 button:disabled, .upload.disabled { opacity: .45; cursor: not-allowed; }
 button:disabled:hover { border-color: var(--line); color: var(--muted); filter: none; }
 .drive-actions .upload.disabled { background: var(--bg-soft); color: var(--muted);

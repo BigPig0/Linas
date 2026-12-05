@@ -3806,7 +3806,7 @@ async function renderFiles(panel) {
       '<div class="drive-title-text">' +
         '<div class="drive-name"><select id="filesShare" class="drive-location">' +
           shares.map(r => `<option value="${r.key}"${r.key === state.filesShare ? ' selected' : ''}>` +
-            `${esc(r.label)}${r.kind === 'mount' ? '（本地文件夹）' : ''}</option>`).join('') +
+            `${esc(r.label)}</option>`).join('') +
         '</select></div>' +
         '<div class="drive-sub">' + esc(kindLabel) + '</div>' +
       '</div>' +
@@ -6113,9 +6113,7 @@ async function renderMountBrowser(panel, opts = {}) {
     '</select>' +
     '<button id="mountView" class="icon-btn" type="button" title="' +
       (mountCtx.view === 'grid' ? '列表视图' : '网格视图') + '">' +
-      (mountCtx.view === 'grid' ? '☰' : '▦') + '</button>' +
-    '<button id="mountSelectAll" class="icon-btn" type="button" title="全选">☑</button>' +
-    '<button id="mountSelectNone" class="icon-btn" type="button" title="清空选择">✕</button>';
+      (mountCtx.view === 'grid' ? '☰' : '▦') + '</button>';
 
   const ghost = (id, label, enabled, reason) =>
     `<button${id ? ` id="${id}"` : ''} class="ghost" type="button"` +
@@ -6131,7 +6129,7 @@ async function renderMountBrowser(panel, opts = {}) {
               ? '<select id="filesShare" class="drive-location">' +
                   sharesForSelect.map(r =>
                     `<option value="${r.key}"${r.key === state.filesShare ? ' selected' : ''}>` +
-                    `${esc(r.label)}${r.kind === 'mount' ? '（本地文件夹）' : ''}</option>`).join('') +
+                    `${esc(r.label)}</option>`).join('') +
                 '</select>'
               : esc(mount.name)) +
           '</div>' +
@@ -6152,8 +6150,6 @@ async function renderMountBrowser(panel, opts = {}) {
               writable ? '离线下载未启用' : '只读位置，无法写入') +
         ghost('mountTasks', '任务', !!state.downloadEnabled, '离线下载未启用') +
         ghost('', '重建索引', isAdmin() && !!caps.index, '本地文件夹不支持索引重建') +
-        ghost('mountSaveTasks', '转存任务', true) +
-        ghost('mountZip', '打包下载', true) +
       '</div>' +
     '</div>';
 
