@@ -3742,6 +3742,7 @@ async function renderFiles(panel) {
   if (String(state.filesShare).startsWith('mount:')) {
     state.filesTrash = false;
     state.filesList = '';
+    state.filesSearch = '';
     // 位置下拉里选中的本地文件夹 → 挂载浏览器当前挂载
     const selectedMountId = Number(String(state.filesShare).slice(6));
     if (selectedMountId > 0) state.filesMountId = selectedMountId;
@@ -3749,27 +3750,11 @@ async function renderFiles(panel) {
     try { allMounts = await (await api('/api/mounts')).json(); }
     catch (e) { allMounts = []; }
     const localMounts = allMounts.filter(m => m.driver === 'local');
-    const rootLabel = (shares.find(s => s.key === state.filesShare) || {}).label || '';
-    const topBar = '<div class="toolbar files-bar">' +
-      '<label>位置：<select id="filesShare">' +
-      shares.map(r => `<option value="${r.key}"${r.key === state.filesShare ? ' selected' : ''}>` +
-        `${esc(r.label)}${r.kind === 'mount' ? '（本地文件夹）' : ''}</option>`).join('') +
-      '</select></label> ' +
-      '<button id="mountUp">上一级</button> <button id="mountRefresh">刷新</button> ' +
-      '<button id="mountSaveTasks" type="button">转存任务</button> ' +
-      '<span class="muted">本地文件夹：' + esc(rootLabel) + '</span></div>';
-    await renderMounts(panel, { mounts: localMounts, shareMode: true, topBar: topBar,
+    const rootInfo = shares.find(s => s.key === state.filesShare) || {};
+    // 与网盘共用同一套外壳（位置/上传/搜索/排序/面包屑/表格），
+    // 本地文件夹不支持的按钮在 renderMountBrowser 里置灰。
+    await renderMounts(panel, { mounts: localMounts, shareMode: true, shares, rootInfo,
                                 rerender: () => renderFiles(panel) });
-    const sel = panel.querySelector('#filesShare');
-    if (sel) sel.onchange = () => {
-      state.filesShare = sel.value;
-      state.filesPath = '';
-      state.filesMountPath = '';
-      state.filesMountSelected = {};
-      state.filesTrash = false;
-      state.filesList = '';
-      loadTab('files');
-    };
     return;
   }
 
@@ -3828,21 +3813,28 @@ async function renderFiles(panel) {
     '</div>' +
     '<div class="drive-actions">' +
       (writable
-        ? '<label class="upload" title="上传到当前目录">上传<input id="filesUpload" type="file" multiple hidden></label>' +
-          '<button id="filesMkdir" class="ghost" type="button">＋ 新建文件夹</button>'
-        : '') +
-      (caps.favorites
-        ? `<button id="filesFavorites" class="ghost" type="button">${state.filesList === 'favorites' ? '返回文件' : '收藏夹'}</button>` : '') +
-      (caps.recent
-        ? `<button id="filesRecent" class="ghost" type="button">${state.filesList === 'recent' ? '返回文件' : '最近'}</button>` : '') +
-      (caps.trash
-        ? `<button id="filesTrash" class="ghost" type="button">${state.filesTrash ? '返回文件' : '回收站'}</button>` : '') +
-      (caps.shareLink ? '<button id="filesLinks" class="ghost" type="button">分享链接</button>' : '') +
-      (state.downloadEnabled
-        ? '<button id="filesDownload" class="ghost" type="button">离线下载</button>' +
-          '<button id="filesTasks" class="ghost" type="button">任务</button>' : '') +
-      (isAdmin() && caps.index
-        ? '<button id="filesReindex" class="ghost" type="button" title="按磁盘内容重建当前位置的索引">重建索引</button>' : '') +
+        ? '<label class="upload" title="上传到当前目录">上传<input id="filesUpload" type="file" multiple hidden></label>'
+        : '<span class="upload disabled" title="只读位置，无法上传">上传</span>') +
+      `<button id="filesMkdir" class="ghost" type="button"` +
+        `${writable ? '' : ' disabled title="只读位置，无法新建"'}>＋ 新建文件夹</button>` +
+      `<button id="filesFavorites" class="ghost" type="button"` +
+        `${caps.favorites ? '' : ' disabled title="此位置不支持收藏夹"'}>` +
+        `${state.filesList === 'favorites' ? '返回文件' : '收藏夹'}</button>` +
+      `<button id="filesRecent" class="ghost" type="button"` +
+        `${caps.recent ? '' : ' disabled title="此位置不支持最近访问"'}>` +
+        `${state.filesList === 'recent' ? '返回文件' : '最近'}</button>` +
+      `<button id="filesTrash" class="ghost" type="button"` +
+        `${caps.trash ? '' : ' disabled title="此位置不支持回收站"'}>` +
+        `${state.filesTrash ? '返回文件' : '回收站'}</button>` +
+      `<button id="filesLinks" class="ghost" type="button"` +
+        `${caps.shareLink ? '' : ' disabled title="无分享权限"'}>分享链接</button>` +
+      `<button id="filesDownload" class="ghost" type="button"` +
+        `${state.downloadEnabled ? '' : ' disabled title="离线下载未启用"'}>离线下载</button>` +
+      `<button id="filesTasks" class="ghost" type="button"` +
+        `${state.downloadEnabled ? '' : ' disabled title="离线下载未启用"'}>任务</button>` +
+      `<button id="filesReindex" class="ghost" type="button"` +
+        `${isAdmin() && caps.index ? '' : ' disabled'}` +
+        ` title="${isAdmin() && caps.index ? '按磁盘内容重建当前位置的索引' : '此位置不支持索引重建'}">重建索引</button>` +
     '</div>' +
   '</div>' +
   '<div class="drive-bar">' +
@@ -5657,6 +5649,25 @@ async function openMountShare(mount, rel) {
   };
 }
 
+/** 本地文件夹/挂载条目详情（stat） */
+async function openMountDetail(mount, rel) {
+  try {
+    const info = await (await api(mountApiUrl('/api/mounts/stat', mount.id, rel))).json();
+    const rows = [
+      ['位置', esc(mount.name) + ' / ' + esc(rel || '/')],
+      ['类型', info.isDir ? '目录' : '文件'],
+      ['大小', info.isDir ? '-' : humanSize(info.size)],
+      ['修改时间', info.mtime ? fmtTime(info.mtime) : '-'],
+      ['版本 / 收藏 / 回收站', '本地文件夹不支持'],
+    ];
+    modalInfo('详情', '<table class="kv">' +
+      rows.map(r => '<tr><th>' + r[0] + '</th><td>' + r[1] + '</td></tr>').join('') +
+      '</table>');
+  } catch (e) {
+    notify('读取详情失败：' + e);
+  }
+}
+
 /** 文件在线预览（图片/视频/音频；不支持的类型提示下载） */
 function openMountPreview(mountId, rel) {
   const kind = mountPreviewKind(rel);
@@ -6083,6 +6094,10 @@ async function renderMountBrowser(panel, opts = {}) {
   const selected = mountCtx.selected || {};
   const selectedCount = Object.keys(selected).length;
 
+  const rootInfo = opts.rootInfo || {};
+  const caps = rootInfo.capabilities || {};
+  const sharesForSelect = opts.shares || [];
+  const writable = shareMode ? (!!rootInfo.writable && !mount.readOnly) : !mount.readOnly;
   const driverLabel = (MOUNT_DRIVERS[mount.driver] || {}).label || mount.driver;
   const filterTools =
     '<div class="drive-search">' +
@@ -6102,7 +6117,47 @@ async function renderMountBrowser(panel, opts = {}) {
     '<button id="mountSelectAll" class="icon-btn" type="button" title="全选">☑</button>' +
     '<button id="mountSelectNone" class="icon-btn" type="button" title="清空选择">✕</button>';
 
-  const defaultTopBar = '<div class="drive-head">' +
+  const ghost = (id, label, enabled, reason) =>
+    `<button${id ? ` id="${id}"` : ''} class="ghost" type="button"` +
+    `${enabled ? '' : ' disabled'}${(!enabled && reason)
+      ? ` title="${esc(reason)}"` : ''}>${label}</button>`;
+
+  const shareHead = '<div class="drive-head">' +
+      '<div class="drive-title">' +
+        '<span class="drive-glyph">' + (mount.readOnly ? '🔒' : '📁') + '</span>' +
+        '<div class="drive-title-text">' +
+          '<div class="drive-name">' +
+            (sharesForSelect.length
+              ? '<select id="filesShare" class="drive-location">' +
+                  sharesForSelect.map(r =>
+                    `<option value="${r.key}"${r.key === state.filesShare ? ' selected' : ''}>` +
+                    `${esc(r.label)}${r.kind === 'mount' ? '（本地文件夹）' : ''}</option>`).join('') +
+                '</select>'
+              : esc(mount.name)) +
+          '</div>' +
+          '<div class="drive-sub">本地文件夹' + (writable ? '' : ' · 只读') + '</div>' +
+        '</div>' +
+        (mount.readOnly ? '<span class="drive-badge">只读</span>' : '') +
+      '</div>' +
+      '<div class="drive-actions">' +
+        (writable
+          ? '<label class="upload" title="上传到当前目录">上传<input id="mountUpload" type="file" multiple hidden></label>'
+          : '<span class="upload disabled" title="只读位置，无法上传">上传</span>') +
+        ghost('mountMkdir', '＋ 新建文件夹', writable, '只读位置，无法新建') +
+        ghost('', '收藏夹', !!caps.favorites, '本地文件夹不支持收藏夹') +
+        ghost('', '最近', !!caps.recent, '本地文件夹不支持最近访问') +
+        ghost('', '回收站', !!caps.trash, '本地文件夹不支持回收站') +
+        ghost('mountLinks', '分享链接', !!caps.shareLink, '无分享权限') +
+        ghost('mountOffline', '离线下载', writable && !!state.downloadEnabled,
+              writable ? '离线下载未启用' : '只读位置，无法写入') +
+        ghost('mountTasks', '任务', !!state.downloadEnabled, '离线下载未启用') +
+        ghost('', '重建索引', isAdmin() && !!caps.index, '本地文件夹不支持索引重建') +
+        ghost('mountSaveTasks', '转存任务', true) +
+        ghost('mountZip', '打包下载', true) +
+      '</div>' +
+    '</div>';
+
+  const defaultTopBar = shareMode ? shareHead : ('<div class="drive-head">' +
       '<div class="drive-title">' +
         '<span class="drive-glyph">' + (mount.readOnly ? '🔒' : '☁️') + '</span>' +
         '<div class="drive-title-text">' +
@@ -6112,31 +6167,31 @@ async function renderMountBrowser(panel, opts = {}) {
         (mount.readOnly ? '<span class="drive-badge">只读</span>' : '') +
       '</div>' +
       '<div class="drive-actions">' +
-        (!mount.readOnly
+        (writable
           ? '<label class="upload" title="上传文件">上传<input id="mountUpload" type="file" multiple hidden></label>'
-          : '') +
-        (!mount.readOnly
-          ? '<button id="mountMkdir" class="ghost" type="button">＋ 新建文件夹</button>'
-          : '') +
-        '<button id="mountLinks" class="ghost" type="button">分享链接</button>' +
-        '<button id="mountOffline" class="ghost" type="button">离线下载</button>' +
-        '<button id="mountTasks" class="ghost" type="button">任务</button>' +
-        '<button id="mountSaveTasks" class="ghost" type="button">转存任务</button>' +
-        '<button id="mountZip" class="ghost" type="button">打包下载</button>' +
+          : '<span class="upload disabled" title="只读位置，无法上传">上传</span>') +
+        ghost('mountMkdir', '＋ 新建文件夹', writable, '只读位置，无法新建') +
+        ghost('mountLinks', '分享链接', true) +
+        ghost('mountOffline', '离线下载', shareMode ? !!state.downloadEnabled : true,
+              '离线下载未启用') +
+        ghost('mountTasks', '任务', shareMode ? !!state.downloadEnabled : true,
+              '离线下载未启用') +
+        ghost('mountSaveTasks', '转存任务', true) +
+        ghost('mountZip', '打包下载', true) +
       '</div>' +
-    '</div>';
+    '</div>');
   const topBar = opts.topBar !== undefined ? opts.topBar : defaultTopBar;
-  const pathBar = opts.topBar !== undefined
-    ? '<div class="drive-bar"><div class="drive-tools">' + filterTools + '</div></div>'
-    : '<div class="drive-bar">' +
-        '<button id="mountUp" class="icon-btn" type="button" title="上一级">↑</button>' +
-        '<div class="drive-crumbs">' +
-          crumb.join('<span class="crumb-sep">›</span>') +
-        '</div>' +
-        '<div class="drive-tools">' + filterTools +
-          '<button id="mountRefresh" class="icon-btn" type="button" title="刷新">⟳</button>' +
-        '</div>' +
-      '</div>';
+  const upBtn = '<button id="mountUp" class="icon-btn" type="button" title="上一级">↑</button>';
+  const crumbBar = '<div class="drive-crumbs">' +
+      crumb.join('<span class="crumb-sep">›</span>') + '</div>';
+  const refreshBtn = '<button id="mountRefresh" class="icon-btn" type="button" title="刷新">⟳</button>';
+  const pathBar = shareMode
+    ? '<div class="drive-bar">' + upBtn + crumbBar +
+        '<div class="drive-tools">' + filterTools + refreshBtn + '</div></div>'
+    : (opts.topBar !== undefined
+        ? '<div class="drive-bar"><div class="drive-tools">' + filterTools + '</div></div>'
+        : '<div class="drive-bar">' + upBtn + crumbBar +
+            '<div class="drive-tools">' + filterTools + refreshBtn + '</div></div>');
 
   let html = topBar + pathBar +
     '<div class="drive-batch" id="mountBatch"' + (selectedCount ? '' : ' hidden') + '>' +
@@ -6150,6 +6205,45 @@ async function renderMountBrowser(panel, opts = {}) {
 
   const actionsHtml = (rel, e, compact) => {
     let out = '';
+    if (shareMode) {
+      // 与网盘行保持同一组主操作；本地专有的预览/转存/分享/复制/移动收进「⋯」
+      const canShare = !!caps.shareLink;
+      const transfer = `<button type="button" data-msave="${esc(rel)}"` +
+        ` data-msavedir="${e.isDir ? '1' : '0'}"` +
+        ` data-msavesize="${e.isDir ? '' : (e.size || 0)}">转存</button>`;
+      const shareBtn = canShare
+        ? `<button type="button" data-mshare="${esc(rel)}">分享</button>` : '';
+      if (e.isDir)
+        out += `<a class="btn" href="${mountZipUrl(mountCtx.id, rel)}" title="下载文件夹（ZIP）">下载</a>`;
+      else
+        out += `<a class="btn" href="${mountDownloadUrl(mountCtx.id, rel)}" download title="下载">下载</a>`;
+      out += '<button type="button" disabled title="本地文件夹不支持收藏">☆</button>';
+      out += `<button type="button" data-mdetail="${esc(rel)}" title="详情">详情</button>`;
+      if (compact) {
+        out += transfer + shareBtn;
+        out += writable
+          ? `<button type="button" data-mdel="${esc(rel)}" class="danger" title="删除">删除</button>`
+          : '<button type="button" disabled title="只读位置">删除</button>';
+        return out;
+      }
+      out += `<span class="act-more-wrap">` +
+        `<button type="button" class="act-more" data-mmore="${esc(rel)}" title="更多操作">⋯</button>` +
+        `<span class="act-menu" data-mmenu="${esc(rel)}">` +
+          (!e.isDir && mountPreviewKind(rel)
+            ? `<button type="button" data-mpreview="${esc(rel)}">预览</button>` : '') +
+          transfer + shareBtn +
+          (writable
+            ? `<button type="button" data-mcopy="${esc(rel)}">复制</button>` +
+              `<button type="button" data-mmove="${esc(rel)}">移动</button>` +
+              `<button type="button" data-mrename="${esc(rel)}">重命名</button>`
+            : '') +
+        `</span></span>`;
+      out += writable
+        ? `<button type="button" data-mdel="${esc(rel)}" class="danger" title="删除">删除</button>`
+        : '<button type="button" disabled title="只读位置">重命名</button>' +
+          '<button type="button" disabled title="只读位置">删除</button>';
+      return out;
+    }
     if (!e.isDir && !compact)
       out += `<button type="button" data-mpreview="${esc(rel)}" title="预览">预览</button>`;
     if (e.isDir)
@@ -6161,20 +6255,20 @@ async function renderMountBrowser(panel, opts = {}) {
       ` data-msavesize="${e.isDir ? '' : (e.size || 0)}"` +
       ` title="转存到 Linas 文件">转存</button>`;
     out += `<button type="button" data-mshare="${esc(rel)}" title="分享">分享</button>`;
-    if (!mount.readOnly) {
-      if (compact) {
-        out += `<button type="button" data-mdel="${esc(rel)}" class="danger" title="删除">删除</button>`;
-      } else {
-        // 列表行只放常用操作，复制/移动/重命名收进「⋯」菜单，避免按钮挤满一行
-        out += `<span class="act-more-wrap">` +
-          `<button type="button" class="act-more" data-mmore="${esc(rel)}" title="更多操作">⋯</button>` +
-          `<span class="act-menu" data-mmenu="${esc(rel)}">` +
-            `<button type="button" data-mcopy="${esc(rel)}">复制</button>` +
-            `<button type="button" data-mmove="${esc(rel)}">移动</button>` +
-            `<button type="button" data-mrename="${esc(rel)}">重命名</button>` +
-          `</span></span>` +
-          `<button type="button" data-mdel="${esc(rel)}" class="danger" title="删除">删除</button>`;
-      }
+    if (!writable) {
+      out += '<button type="button" disabled title="只读位置">重命名</button>' +
+             '<button type="button" disabled title="只读位置">删除</button>';
+    } else if (compact) {
+      out += `<button type="button" data-mdel="${esc(rel)}" class="danger" title="删除">删除</button>`;
+    } else {
+      out += `<span class="act-more-wrap">` +
+        `<button type="button" class="act-more" data-mmore="${esc(rel)}" title="更多操作">⋯</button>` +
+        `<span class="act-menu" data-mmenu="${esc(rel)}">` +
+          `<button type="button" data-mcopy="${esc(rel)}">复制</button>` +
+          `<button type="button" data-mmove="${esc(rel)}">移动</button>` +
+          `<button type="button" data-mrename="${esc(rel)}">重命名</button>` +
+        `</span></span>` +
+        `<button type="button" data-mdel="${esc(rel)}" class="danger" title="删除">删除</button>`;
     }
     return out;
   };
@@ -6186,7 +6280,7 @@ async function renderMountBrowser(panel, opts = {}) {
     html += '<div class="drive-empty"><div class="drive-empty-icon">' + (q ? '🔍' : '📂') + '</div>' +
       '<p>' + (q ? '没有匹配的文件' : '这里还是空的') + '</p>' +
       (q ? '' : '<span class="muted">' +
-        (mount.readOnly ? '只读挂载，暂无文件' : '点右上角「上传」添加文件') + '</span>') +
+        (writable ? '点右上角「上传」添加文件' : '只读挂载，暂无文件') + '</span>') +
       '</div>';
   } else if (mountCtx.view === 'grid') {
     html += '<div class="mount-grid">' + entries.map(e => {
@@ -6600,6 +6694,20 @@ async function openSaveTasks() {
 }
 
 function bindMounts(panel, mount, rerender) {
+  const shareSel = panel.querySelector('#filesShare');
+  if (shareSel) shareSel.onchange = () => {
+    state.filesShare = shareSel.value;
+    state.filesPath = '';
+    state.filesMountPath = '';
+    state.filesMountSelected = {};
+    state.filesMountQuery = '';
+    state.filesTrash = false;
+    state.filesList = '';
+    loadTab('files');
+  };
+  panel.querySelectorAll('[data-mdetail]').forEach(b => b.onclick = () => {
+    openMountDetail(mount, b.dataset.mdetail);
+  });
   panel.querySelectorAll('[data-mmore]').forEach(b => b.onclick = (ev) => {
     ev.stopPropagation();
     const wrap = b.closest('.act-more-wrap');

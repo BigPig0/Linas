@@ -659,6 +659,10 @@ html[data-mode="dark"] input:-webkit-autofill:focus {
 .drive-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .drive-actions button, .drive-actions .upload { padding: 7px 13px; border-radius: 8px;
   font-size: 13px; line-height: 1.2; }
+button:disabled, .upload.disabled { opacity: .45; cursor: not-allowed; }
+button:disabled:hover { border-color: var(--line); color: var(--muted); filter: none; }
+.drive-actions .upload.disabled { background: var(--bg-soft); color: var(--muted);
+  border-color: var(--line); cursor: not-allowed; }
 .drive-actions .ghost { background: transparent; color: var(--text);
   border: 1px solid var(--line); }
 .drive-actions .ghost:hover { border-color: var(--accent); color: var(--accent); filter: none; }
@@ -713,7 +717,8 @@ table.mount-files thead th:last-child { border-top-right-radius: 10px; }
 table.mount-files tbody tr:last-child td:first-child { border-bottom-left-radius: 10px; }
 table.mount-files tbody tr:last-child td:last-child { border-bottom-right-radius: 10px; }
 table.mount-files thead th { background: var(--bg-soft); padding: 10px 12px;
-  font-size: 12px; font-weight: 500; border-bottom: 1px solid var(--line); }
+  font-size: 12px; font-weight: 500; border-bottom: 1px solid var(--line);
+  white-space: nowrap; }
 table.mount-files tbody td { padding: 9px 12px; border-bottom: 1px solid var(--line);
   font-size: 13px; vertical-align: middle; }
 table.mount-files tbody tr:last-child td { border-bottom: 0; }
