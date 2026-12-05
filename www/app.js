@@ -4323,7 +4323,7 @@ async function renderTrash(panel, shares) {
       ? '<span class="muted" title="只有你自己能访问">🔒 仅自己可见</span>' : '') +
     '<label>位置：<select id="filesShare">' +
     shares.map(r => `<option value="${r.key}"${r.key === state.filesShare ? ' selected' : ''}>` +
-      `${esc(r.label)}${r.kind === 'mount' ? '（本地文件夹）' : ''}</option>`).join('') +
+      `${esc(r.label)}</option>`).join('') +
     '</select></label> ' +
     '<button id="filesTrash">返回文件</button> <button id="filesRefresh">刷新</button> ' +
     `<button id="trashAll">${all ? '当前位置' : '全部位置'}</button> ` +
@@ -4505,7 +4505,7 @@ async function openDownloadDialog() {
       ? ' · 剩余 ' + humanSize(r.freeBytes) : '';
     return '<option value="' + esc(r.key) + '"' + (ro ? ' disabled' : '') +
       (r.key === defaultRoot ? ' selected' : '') + '>' +
-      esc(r.label) + (local ? '（本地文件夹）' : '') +
+      esc(r.label) +
       (ro ? ' · 只读，不可写入' : esc(free)) + '</option>';
   }).join('');
   const localHint = readOnlyRoots.length
@@ -6501,7 +6501,7 @@ async function saveMountEntry(mount, rel, isDir, size) {
           const ro = r.writable === false;
           return '<option value="' + esc(r.key) + '"' + (ro ? ' disabled' : '') +
             (r.key === roots[0].key ? ' selected' : '') + '>' +
-            esc(r.label) + (r.kind === 'mount' ? '（本地文件夹）' : '') +
+            esc(r.label) +
             (ro ? ' · 只读，不可写入' : '') + '</option>';
         }).join('') +
         '</select></label>' +
