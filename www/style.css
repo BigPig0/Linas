@@ -707,6 +707,13 @@ button:disabled:hover { border-color: var(--line); color: var(--muted); filter: 
   border: 1px solid var(--line); border-radius: 8px; }
 .icon-btn:hover { border-color: var(--accent); color: var(--accent); filter: none; }
 
+/* 统一任务页：离线下载 + 转存任务 */
+.task-section-head { display: flex; align-items: baseline; gap: 10px;
+  margin: 18px 0 8px; padding-top: 12px; border-top: 1px solid var(--line); }
+.task-section-head h4 { margin: 0; }
+#svTaskBody { display: flex; flex-direction: column; gap: 8px;
+  max-height: 40vh; overflow-y: auto; }
+
 /* 多选批量条 */
 .drive-batch { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   margin-bottom: 12px; padding: 8px 12px; border-radius: 10px;
