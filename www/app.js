@@ -37,8 +37,11 @@ const state = {
   mountSelected: {},      // 存储页多选（rel 路径 -> true）
   mountGroups: [],        // 聚合页左侧分组顺序（账号级偏好）
   prefsLoaded: false,     // 账号偏好是否已从服务端加载
+  filesRoots: [],         // 文件页位置列表（我的网盘 + 本地文件夹）
+  filesSelected: {},      // 文件页多选（网盘模式）
+  filesSelKey: '',        // 多选所属的 share|path
   filesPathView: false,   // 文件页按路径卡片视图
-  filesList: '',          // '' | favorites | recent
+  filesList: '',          // '' | favorites
   filesSort: 'name_asc',  // name|mtime|size + _asc|_desc
   filesOffset: 0,
   filesLimit: 200,
@@ -3540,6 +3543,84 @@ function shareKeyLabel(key) {
   return key;
 }
 
+/*==================== 文件页位置下拉（根路径 + 收藏夹/回收站） ====================*/
+function filesLocationKey() {
+  if (state.filesTrash) return '@trash';
+  if (state.filesList === 'favorites') return '@favorites';
+  return state.filesShare || '';
+}
+
+function filesLocationLabel(shares, key) {
+  if (key === '@favorites') return '收藏夹';
+  if (key === '@trash') return '回收站';
+  const hit = (shares || []).find(r => r.key === key);
+  return hit ? hit.label : (key || '位置');
+}
+
+function filesLocationPicker(shares) {
+  const cur = filesLocationKey();
+  const roots = (shares || []).map(r =>
+    `<button type="button" class="loc-item${r.key === cur ? ' active' : ''}"` +
+    ` data-loc="${esc(r.key)}">${esc(r.label)}</button>`).join('');
+  return '<div class="loc-picker" id="filesLocPicker">' +
+    '<button type="button" id="filesLocBtn" class="drive-location loc-btn">' +
+      `<span id="filesLocLabel">${esc(filesLocationLabel(shares, cur))}</span>` +
+      '<span class="loc-caret" aria-hidden="true">▾</span>' +
+    '</button>' +
+    '<div class="loc-menu" id="filesLocMenu" hidden>' + roots +
+      '<hr class="loc-sep">' +
+      `<button type="button" class="loc-item${cur === '@favorites' ? ' active' : ''}"` +
+        ' data-loc="@favorites">收藏夹</button>' +
+      `<button type="button" class="loc-item${cur === '@trash' ? ' active' : ''}"` +
+        ' data-loc="@trash">回收站</button>' +
+    '</div></div>';
+}
+
+function selectFilesLocation(key) {
+  state.filesSearch = '';
+  state.filesOffset = 0;
+  state.filesSelected = {};
+  state.filesMountSelected = {};
+  state.filesMountQuery = '';
+  if (key === '@favorites') {
+    state.filesList = 'favorites';
+    state.filesTrash = false;
+    state.filesTrashAll = false;
+    state.filesPath = '';
+    loadTab('files');
+    return;
+  }
+  if (key === '@trash') {
+    state.filesList = '';
+    state.filesTrash = true;
+    state.filesTrashAll = true;
+    state.filesPath = '';
+    loadTab('files');
+    return;
+  }
+  state.filesList = '';
+  state.filesTrash = false;
+  state.filesTrashAll = false;
+  state.filesShare = key;
+  state.filesPath = '';
+  loadTab('files');
+}
+
+function bindFilesLocation(panel, shares) {
+  const btn = panel.querySelector('#filesLocBtn');
+  const menu = panel.querySelector('#filesLocMenu');
+  if (!btn || !menu) return;
+  btn.onclick = (e) => {
+    e.stopPropagation();
+    menu.hidden = !menu.hidden;
+  };
+  menu.querySelectorAll('[data-loc]').forEach(b => b.onclick = (e) => {
+    e.stopPropagation();
+    menu.hidden = true;
+    selectFilesLocation(b.dataset.loc, shares);
+  });
+}
+
 function joinRel(base, name) {
   const b = (base || '').replace(/^\/+|\/+$/g, '');
   return b ? b + '/' + name : name;
@@ -3733,10 +3814,20 @@ async function renderFiles(panel) {
   }
   state.downloadEnabled = !!(state.downloadInfo && state.downloadInfo.enabled &&
                              state.downloadInfo.engineReady);
+  state.filesRoots = shares;
+  const selKey = state.filesShare + '|' + (state.filesPath || '');
+  if (state.filesSelKey !== selKey) {
+    state.filesSelected = {};
+    state.filesSelKey = selKey;
+  }
   const names = shares.map(s => s.key);
   if (!names.includes(state.filesShare))
     state.filesShare = names[0];
   syncHash();                      // 补上默认共享/实际路径
+
+  // 收藏夹 / 回收站视图：由位置下拉切换，不依赖当前文件根
+  if (state.filesTrash) return renderTrash(panel, shares);
+  if (state.filesList === 'favorites') return renderFavorites(panel, shares);
 
   // 本地文件夹：复用存储页的挂载浏览器（只列出本地文件夹）
   if (String(state.filesShare).startsWith('mount:')) {
@@ -3757,8 +3848,6 @@ async function renderFiles(panel) {
                                 rerender: () => renderFiles(panel) });
     return;
   }
-
-  if (state.filesTrash) return renderTrash(panel, shares);
 
   // 收藏集合（用于列表行的星标状态；失败不影响列表）
   try {
@@ -3785,8 +3874,8 @@ async function renderFiles(panel) {
   const parts = (state.filesPath || '').split('/').filter(Boolean);
   const rootInfo = shares.find(s => s.key === state.filesShare) || { label: state.filesShare };
   const caps = rootInfo.capabilities ||
-    { versions: true, trash: true, favorites: true, recent: true, index: true,
-      shareLink: true, offlineDownload: true };
+    { versions: true, trash: true, favorites: true, index: true,
+      shareLink: false, offlineDownload: true };
   crumb.push(`<a data-crumb="" href="#">${esc(rootInfo.label)}</a>`);
   let acc = '';
   parts.forEach((p, i) => {
@@ -3804,10 +3893,7 @@ async function renderFiles(panel) {
     '<div class="drive-title">' +
       '<span class="drive-glyph">' + (rootInfo.kind === 'private' ? '🔒' : '📁') + '</span>' +
       '<div class="drive-title-text">' +
-        '<div class="drive-name"><select id="filesShare" class="drive-location">' +
-          shares.map(r => `<option value="${r.key}"${r.key === state.filesShare ? ' selected' : ''}>` +
-            `${esc(r.label)}</option>`).join('') +
-        '</select></div>' +
+        '<div class="drive-name">' + filesLocationPicker(shares) + '</div>' +
         '<div class="drive-sub">' + esc(kindLabel) + '</div>' +
       '</div>' +
     '</div>' +
@@ -3817,17 +3903,6 @@ async function renderFiles(panel) {
         : '<span class="upload disabled" title="只读位置，无法上传">上传</span>') +
       `<button id="filesMkdir" class="ghost" type="button"` +
         `${writable ? '' : ' disabled title="只读位置，无法新建"'}>＋ 新建文件夹</button>` +
-      `<button id="filesFavorites" class="ghost" type="button"` +
-        `${caps.favorites ? '' : ' disabled title="此位置不支持收藏夹"'}>` +
-        `${state.filesList === 'favorites' ? '返回文件' : '收藏夹'}</button>` +
-      `<button id="filesRecent" class="ghost" type="button"` +
-        `${caps.recent ? '' : ' disabled title="此位置不支持最近访问"'}>` +
-        `${state.filesList === 'recent' ? '返回文件' : '最近'}</button>` +
-      `<button id="filesTrash" class="ghost" type="button"` +
-        `${caps.trash ? '' : ' disabled title="此位置不支持回收站"'}>` +
-        `${state.filesTrash ? '返回文件' : '回收站'}</button>` +
-      `<button id="filesLinks" class="ghost" type="button"` +
-        `${caps.shareLink ? '' : ' disabled title="无分享权限"'}>分享链接</button>` +
       `<button id="filesDownload" class="ghost" type="button"` +
         `${state.downloadEnabled ? '' : ' disabled title="离线下载未启用"'}>离线下载</button>` +
       `<button id="filesTasks" class="ghost" type="button"` +
@@ -3900,48 +3975,6 @@ async function renderFiles(panel) {
     return;
   }
 
-  // 收藏夹 / 最近访问
-  if (state.filesList) {
-    let list = { entries: [] };
-    try {
-      list = await (await api(state.filesList === 'favorites'
-        ? '/api/files/favorites' : '/api/files/recent?limit=100')).json();
-    } catch (e) {
-      list = { entries: [], error: String(e) };
-    }
-    const title = state.filesList === 'favorites' ? '收藏夹' : '最近访问';
-    html += `<p class="muted">${title}：${(list.entries || []).length} 条</p>`;
-    if (list.error) {
-      html += `<p class="error">${esc(list.error)}</p>`;
-    } else if (!(list.entries || []).length) {
-      html += `<p class="muted">${state.filesList === 'favorites' ? '还没有收藏' : '还没有访问记录'}</p>`;
-    } else {
-      html += '<table class="files"><thead><tr><th>名称</th><th>位置</th>' +
-        '<th>大小</th><th>修改时间</th><th>操作</th></tr></thead><tbody>';
-      for (const e of list.entries) {
-        const icon = e.isDir ? '📁' : '📄';
-        const shareKey = e.share || '';
-        html += `<tr><td>${icon} ${esc(e.name)}</td>` +
-          `<td>${esc(shareKeyLabel(shareKey))} / ${esc(e.path)}</td>` +
-          `<td>${e.isDir ? '-' : humanSize(e.size)}</td>` +
-          `<td>${e.mtime ? fmtTime(e.mtime) : '-'}</td><td>` +
-          (e.isDir
-            ? `<button data-hit-dir="${esc(e.path)}" data-hit-share="${esc(shareKey)}">打开</button> `
-            : `<a href="${esc(fileApiUrl('/api/files/download', shareKey, e.path))}` +
-              `&ticket=${encodeURIComponent(state.ticket || '')}">下载</a> `) +
-          `<button data-detail="${esc(e.path)}" data-detail-share="${esc(shareKey)}">详情</button> ` +
-          (state.filesList === 'favorites'
-            ? `<button data-fav="${esc(e.path)}" data-fav-share="${esc(shareKey)}"
-                 data-fav-on="1">取消收藏</button>` : '') +
-          '</td></tr>';
-      }
-      html += '</tbody></table>';
-    }
-    panel.innerHTML = html;
-    bindFiles(panel, writable);
-    return;
-  }
-
   if (state.filesPathView) {
     let cards = '<div class="vgrid">';
     if (!state.filesPath) {
@@ -3977,8 +4010,15 @@ async function renderFiles(panel) {
       '<p>这里还是空的</p><span class="muted">' +
       (writable ? '点右上角「上传」添加文件' : '只读位置') + '</span></div>';
   } else {
+    html += '<div class="drive-batch" id="filesBatch" hidden>' +
+      '<span id="filesBatchInfo">已选 0 项</span>' +
+      '<span class="drive-batch-spacer"></span>' +
+      '<button id="filesBatchFav" class="ghost" type="button">收藏</button>' +
+      '<button id="filesBatchClear" class="ghost" type="button">取消选择</button>' +
+      '</div>';
     html += '<div class="drive-list"><table class="files mount-files">' +
-      '<thead><tr><th class="col-name">名称</th><th class="col-size">大小</th>' +
+      '<thead><tr><th class="sel"><input type="checkbox" id="filesSelAll" title="全选"></th>' +
+      '<th class="col-name">名称</th><th class="col-size">大小</th>' +
       '<th class="col-time">修改时间</th><th class="col-acts"></th></tr></thead><tbody>';
     for (const e of data.entries) {
       const rel = joinRel(state.filesPath, e.name);
@@ -3995,6 +4035,8 @@ async function renderFiles(panel) {
         : `<span class="file-ico">${icon}</span>` +
           `<span class="file-name" title="${esc(e.name)}">${esc(e.name)}</span>`;
       html += `<tr data-mrow="${esc(rel)}">` +
+        `<td class="sel" data-label="选择"><input type="checkbox" data-fsel="${esc(rel)}"` +
+          `${state.filesSelected[rel] ? ' checked' : ''}></td>` +
         `<td class="name" data-label="名称">${nameHtml}</td>` +
         `<td class="size" data-label="大小">${isDir ? '—' : humanSize(e.size)}</td>` +
         `<td class="time" data-label="修改时间">${e.mtime ? fmtTime(e.mtime) : '—'}</td>` +
@@ -4002,9 +4044,16 @@ async function renderFiles(panel) {
           (!isDir
             ? `<a class="btn" href="${esc(fileApiUrl('/api/files/download', state.filesShare, rel))}` +
               `&ticket=${encodeURIComponent(state.ticket || '')}" title="下载">下载</a>` : '') +
-          `<button type="button" data-fav="${esc(rel)}" data-fav-share="${esc(state.filesShare)}"` +
-            `${fav ? ' data-fav-on="1"' : ''} title="${fav ? '取消收藏' : '收藏'}">${fav ? '★' : '☆'}</button>` +
           `<button type="button" data-detail="${esc(rel)}" data-detail-share="${esc(state.filesShare)}" title="详情">详情</button>` +
+          `<span class="act-more-wrap">` +
+            `<button type="button" class="act-more" data-mmore="${esc(rel)}" title="更多操作">⋯</button>` +
+            `<span class="act-menu" data-mmenu="${esc(rel)}">` +
+              `<button type="button" data-fav="${esc(rel)}" data-fav-share="${esc(state.filesShare)}"` +
+                `${fav ? ' data-fav-on="1"' : ''}>${fav ? '取消收藏' : '收藏'}</button>` +
+              (isDir
+                ? `<button type="button" data-cloud-share="${esc(rel)}">分享</button>` : '') +
+            `</span>` +
+          `</span>` +
           (writable
             ? `<button type="button" data-rename="${esc(rel)}" data-name="${esc(e.name)}" title="重命名">重命名</button>` +
               `<button type="button" data-del="${esc(rel)}" data-name="${esc(e.name)}" class="danger" title="删除">删除</button>`
@@ -4026,6 +4075,57 @@ async function renderFiles(panel) {
 }
 
 function bindFiles(panel, writable) {
+  bindFilesLocation(panel, state.filesRoots || []);
+  const batch = panel.querySelector('#filesBatch');
+  const batchInfo = panel.querySelector('#filesBatchInfo');
+  const refreshBatch = () => {
+    const n = Object.keys(state.filesSelected || {}).length;
+    if (batch) batch.hidden = n === 0;
+    if (batchInfo) batchInfo.textContent = `已选 ${n} 项`;
+  };
+  panel.querySelectorAll('[data-fsel]').forEach(cb => cb.onchange = () => {
+    if (cb.checked) state.filesSelected[cb.dataset.fsel] = true;
+    else delete state.filesSelected[cb.dataset.fsel];
+    refreshBatch();
+  });
+  const selAll = panel.querySelector('#filesSelAll');
+  if (selAll) selAll.onchange = () => {
+    panel.querySelectorAll('[data-fsel]').forEach(cb => {
+      cb.checked = selAll.checked;
+      if (cb.checked) state.filesSelected[cb.dataset.fsel] = true;
+      else delete state.filesSelected[cb.dataset.fsel];
+    });
+    refreshBatch();
+  };
+  const batchClear = panel.querySelector('#filesBatchClear');
+  if (batchClear) batchClear.onclick = () => {
+    state.filesSelected = {};
+    panel.querySelectorAll('[data-fsel]').forEach(cb => { cb.checked = false; });
+    if (selAll) selAll.checked = false;
+    refreshBatch();
+  };
+  const batchFav = panel.querySelector('#filesBatchFav');
+  if (batchFav) batchFav.onclick = async () => {
+    const paths = Object.keys(state.filesSelected || {});
+    if (!paths.length) return;
+    let ok = 0;
+    const failed = [];
+    for (const rel of paths) {
+      try {
+        await api('/api/files/favorite?share=' + encodeURIComponent(state.filesShare) +
+                  '&path=' + encodeURIComponent(rel), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ share: state.filesShare, path: rel, favorite: true })
+        });
+        ok++;
+      } catch (e) { failed.push(rel + '：' + e); }
+    }
+    state.filesSelected = {};
+    notify(`已收藏 ${ok} 项` + (failed.length ? `，失败 ${failed.length} 项（${failed[0]}）` : ''));
+    loadTab('files');
+  };
+  refreshBatch();
   const searchInput = panel.querySelector('#filesSearch');
   const runSearch = () => {
     state.filesSearch = (searchInput ? searchInput.value : '').trim();
@@ -4057,20 +4157,18 @@ function bindFiles(panel, writable) {
     } catch (e) { notify('重建失败：' + e); }
     loadTab('files');
   };
-  const favList = panel.querySelector('#filesFavorites');
-  if (favList) favList.onclick = () => {
-    state.filesList = state.filesList === 'favorites' ? '' : 'favorites';
-    state.filesSearch = '';
-    scrollPageTop();
-    loadTab('files');
-  };
-  const recentList = panel.querySelector('#filesRecent');
-  if (recentList) recentList.onclick = () => {
-    state.filesList = state.filesList === 'recent' ? '' : 'recent';
-    state.filesSearch = '';
-    scrollPageTop();
-    loadTab('files');
-  };
+  panel.querySelectorAll('[data-mmore]').forEach(b => b.onclick = (ev) => {
+    ev.stopPropagation();
+    const wrap = b.closest('.act-more-wrap');
+    const menu = wrap && wrap.querySelector('.act-menu');
+    if (!menu) return;
+    const wasOpen = menu.classList.contains('open');
+    panel.querySelectorAll('.act-menu.open').forEach(m => m.classList.remove('open'));
+    if (!wasOpen) menu.classList.add('open');
+  });
+  panel.querySelectorAll('[data-cloud-share]').forEach(b => b.onclick = () => {
+    openShareLinks(state.filesShare, b.dataset.cloudShare);
+  });
   panel.querySelectorAll('[data-fav]').forEach(b => b.onclick = async () => {
     const shareKey = b.dataset.favShare || '';
     const path = b.dataset.fav;
@@ -4090,16 +4188,13 @@ function bindFiles(panel, writable) {
   panel.querySelectorAll('[data-detail]').forEach(b => b.onclick = async () => {
     const shareKey = b.dataset.detailShare || '';
     const path = b.dataset.detail;
+    if (String(shareKey).startsWith('mount:')) {
+      const hit = (state.filesRoots || []).find(r => r.key === shareKey);
+      openMountDetail({ id: Number(String(shareKey).slice(6)),
+                        name: hit ? hit.label : shareKeyLabel(shareKey) }, path);
+      return;
+    }
     try {
-      // 打开详情视为一次访问（失败不阻塞）
-      try {
-        await api('/api/files/recent?share=' + encodeURIComponent(shareKey) +
-                  '&path=' + encodeURIComponent(path), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ share: shareKey, path }),
-        });
-      } catch (e) { /* ignore */ }
       const q = '?share=' + encodeURIComponent(shareKey) +
                 '&path=' + encodeURIComponent(path);
       const info = await (await api('/api/files/entry' + q)).json();
@@ -4202,16 +4297,6 @@ function bindFiles(panel, writable) {
     state.filesOffset += state.filesLimit;
     loadTab('files');
   };
-  const shareSel = panel.querySelector('#filesShare');
-  if (shareSel) shareSel.onchange = () => {
-    state.filesShare = shareSel.value;
-    state.filesPath = '';
-    state.filesList = '';
-    state.filesSearch = '';
-    state.filesOffset = 0;
-    scrollPageTop();
-    loadTab('files');
-  };
   panel.querySelectorAll('[data-file]').forEach(f => f.onclick = () => {
     location.href = fileApiUrl('/api/files/download', state.filesShare, f.dataset.file) +
       '&ticket=' + encodeURIComponent(state.ticket || '');
@@ -4248,18 +4333,11 @@ function bindFiles(panel, writable) {
   };
   const refresh = panel.querySelector('#filesRefresh');
   if (refresh) refresh.onclick = () => loadTab('files');
-  const trash = panel.querySelector('#filesTrash');
-  if (trash) trash.onclick = () => {
-    state.filesTrash = !state.filesTrash;
-    loadTab('files');
-  };
   const pathView = panel.querySelector('#filesPathView');
   if (pathView) pathView.onclick = () => {
     state.filesPathView = !state.filesPathView;
     loadTab('files');
   };
-  const links = panel.querySelector('#filesLinks');
-  if (links) links.onclick = () => openShareLinks();
 
   const downloadBtn = panel.querySelector('#filesDownload');
   if (downloadBtn) downloadBtn.onclick = () => openDownloadDialog();
@@ -4307,10 +4385,74 @@ function bindFiles(panel, writable) {
   });
 }
 
+/** 文件页收藏夹（网盘 + 本地文件夹；位置下拉里的「收藏夹」） */
+async function renderFavorites(panel, shares) {
+  let list = { entries: [] };
+  try {
+    list = await (await api('/api/files/favorites')).json();
+  } catch (e) {
+    list = { entries: [], error: String(e) };
+  }
+  const labelOf = (shareKey) => {
+    const hit = (shares || []).find(r => r.key === shareKey);
+    if (hit) return hit.label;
+    if (String(shareKey).startsWith('mount:')) return '本地文件夹';
+    return shareKeyLabel(shareKey);
+  };
+  let html = '<div class="drive-head">' +
+    '<div class="drive-title">' +
+      '<span class="drive-glyph">⭐</span>' +
+      '<div class="drive-title-text">' +
+        '<div class="drive-name">' + filesLocationPicker(shares) + '</div>' +
+        '<div class="drive-sub">我的网盘与本地文件夹</div>' +
+      '</div>' +
+    '</div>' +
+    '<div class="drive-actions">' +
+      '<button id="filesRefresh" class="ghost" type="button">刷新</button>' +
+    '</div>' +
+  '</div>';
+
+  html += `<p class="muted">收藏夹：${(list.entries || []).length} 条</p>`;
+  if (list.error) {
+    html += `<p class="error">${esc(list.error)}</p>`;
+  } else if (!(list.entries || []).length) {
+    html += '<p class="muted">还没有收藏。可在文件行的「⋯」菜单或多选工具栏里收藏。</p>';
+  } else {
+    html += '<div class="drive-list"><table class="files mount-files">' +
+      '<thead><tr><th class="col-name">名称</th><th class="col-loc">位置</th>' +
+      '<th class="col-size">大小</th><th class="col-time">修改时间</th>' +
+      '<th class="col-acts"></th></tr></thead><tbody>';
+    for (const e of list.entries) {
+      const icon = e.isDir ? '📁' : '📄';
+      const shareKey = e.share || '';
+      const isMount = String(shareKey).startsWith('mount:');
+      const dl = isMount
+        ? mountDownloadUrl(Number(String(shareKey).slice(6)), e.path)
+        : fileApiUrl('/api/files/download', shareKey, e.path) +
+          '&ticket=' + encodeURIComponent(state.ticket || '');
+      html += `<tr><td class="name" data-label="名称">${icon} ${esc(e.name)}</td>` +
+        `<td class="loc" data-label="位置">${esc(labelOf(shareKey))} / ${esc(e.path)}</td>` +
+        `<td class="size" data-label="大小">${e.isDir ? '—' : humanSize(e.size)}</td>` +
+        `<td class="time" data-label="修改时间">${e.mtime ? fmtTime(e.mtime) : '—'}</td>` +
+        `<td class="acts" data-label="操作">` +
+          (e.isDir
+            ? `<button data-hit-dir="${esc(e.path)}" data-hit-share="${esc(shareKey)}">打开</button>`
+            : `<a class="btn" href="${esc(dl)}" download>下载</a>`) +
+          ` <button data-detail="${esc(e.path)}" data-detail-share="${esc(shareKey)}">详情</button>` +
+          ` <button data-fav="${esc(e.path)}" data-fav-share="${esc(shareKey)}"` +
+            ` data-fav-on="1">取消收藏</button>` +
+        `</td></tr>`;
+    }
+    html += '</tbody></table></div>';
+  }
+  panel.innerHTML = html;
+  bindFilesLocation(panel, shares);
+  bindFiles(panel, false);
+}
+
 async function renderTrash(panel, shares) {
-  const names = shares.map(s => s.name);
-  const rootInfo = shares.find(s => s.key === state.filesShare) || { label: state.filesShare };
   const all = !!state.filesTrashAll;
+  const scoped = !String(state.filesShare || '').startsWith('mount:');
   let data = { entries: [], enabled: true, writable: false };
   try {
     data = await (await api(all ? '/api/trash/all'
@@ -4318,19 +4460,23 @@ async function renderTrash(panel, shares) {
   } catch (e) {
     data = { entries: [], enabled: false, writable: false, error: String(e) };
   }
-  let html = '<div class="toolbar files-bar">' +
-    (rootInfo.kind === 'private'
-      ? '<span class="muted" title="只有你自己能访问">🔒 仅自己可见</span>' : '') +
-    '<label>位置：<select id="filesShare">' +
-    shares.map(r => `<option value="${r.key}"${r.key === state.filesShare ? ' selected' : ''}>` +
-      `${esc(r.label)}</option>`).join('') +
-    '</select></label> ' +
-    '<button id="filesTrash">返回文件</button> <button id="filesRefresh">刷新</button> ' +
-    `<button id="trashAll">${all ? '当前位置' : '全部位置'}</button> ` +
-    (!all && data.writable && data.entries.length
-      ? '<button id="trashEmpty">清空回收站</button> ' : '') +
-    '<span class="muted">回收站（删除的文件会先移到这里，可还原或彻底删除）' +
-    (data.enabled ? '' : '——当前已在配置中关闭（删除即永久删除）') + '</span></div>';
+  let html = '<div class="drive-head">' +
+    '<div class="drive-title">' +
+      '<span class="drive-glyph">🗑️</span>' +
+      '<div class="drive-title-text">' +
+        '<div class="drive-name">' + filesLocationPicker(shares) + '</div>' +
+        '<div class="drive-sub">' + (all ? '全部位置' : '当前位置') +
+          (data.enabled ? '' : ' · 回收站已关闭（删除即永久删除）') + '</div>' +
+      '</div>' +
+    '</div>' +
+    '<div class="drive-actions">' +
+      '<button id="filesRefresh" class="ghost" type="button">刷新</button>' +
+      `<button id="trashAll" class="ghost" type="button"` +
+        `${scoped ? '' : ' disabled title="本地文件夹不支持回收站"'}>` +
+        `${all ? '只看当前位置' : '全部位置'}</button>` +
+      (!all && data.writable && data.entries.length
+        ? '<button id="trashEmpty" class="ghost" type="button">清空回收站</button>' : '') +
+    '</div></div>';
 
   if (data.error) {
     html += `<p class="error">${esc(data.error)}</p>`;
@@ -4354,10 +4500,7 @@ async function renderTrash(panel, shares) {
   }
   panel.innerHTML = html;
 
-  const sel = panel.querySelector('#filesShare');
-  if (sel) sel.onchange = () => { state.filesShare = sel.value; loadTab('files'); };
-  const back = panel.querySelector('#filesTrash');
-  if (back) back.onclick = () => { state.filesTrash = false; state.filesTrashAll = false; loadTab('files'); };
+  bindFilesLocation(panel, shares);
   const allBtn = panel.querySelector('#trashAll');
   if (allBtn) allBtn.onclick = () => {
     state.filesTrashAll = !state.filesTrashAll;
@@ -4493,8 +4636,7 @@ async function openDownloadDialog() {
   const hasPreferred = roots.some(r => r.key === preferred);
   const defaultRoot = hasPreferred ? preferred : roots[0].key;
   const defaultPath = hasPreferred
-    ? (String(preferred).startsWith('mount:') ? (state.filesMountPath || '')
-                                               : (state.filesPath || ''))
+    ? (state.filesPath || '')
     : '';
   const hasWritableLocal = roots.some(r => String(r.key).startsWith('mount:'));
   const readOnlyNames = readOnlyRoots.map(r => r.label).filter(Boolean).join('、');
@@ -5995,7 +6137,7 @@ function mountStateStore() {
 function filesMountStore() {
   return {
     get id() { return state.filesMountId; }, set id(v) { state.filesMountId = v; },
-    get path() { return state.filesMountPath; }, set path(v) { state.filesMountPath = v; },
+    get path() { return state.filesPath; }, set path(v) { state.filesPath = v; },
     get selected() { return state.filesMountSelected || (state.filesMountSelected = {}); },
     set selected(v) { state.filesMountSelected = v; },
     get query() { return state.filesMountQuery; }, set query(v) { state.filesMountQuery = v; },
@@ -6057,6 +6199,13 @@ async function renderMountBrowser(panel, opts = {}) {
   mountCtx.readOnly = !!mount.readOnly;
   if (!mount.readOnly && !mountCtx.path)
     mountCtx.path = '';
+  let favSet = new Set();
+  if (shareMode) {
+    try {
+      const f = await (await api('/api/files/favorites')).json();
+      favSet = new Set((f.entries || []).map(e => (e.share || '') + '|' + e.path));
+    } catch (e) { favSet = new Set(); }
+  }
 
   let data = { entries: [], error: '' };
   try {
@@ -6125,13 +6274,8 @@ async function renderMountBrowser(panel, opts = {}) {
         '<span class="drive-glyph">' + (mount.readOnly ? '🔒' : '📁') + '</span>' +
         '<div class="drive-title-text">' +
           '<div class="drive-name">' +
-            (sharesForSelect.length
-              ? '<select id="filesShare" class="drive-location">' +
-                  sharesForSelect.map(r =>
-                    `<option value="${r.key}"${r.key === state.filesShare ? ' selected' : ''}>` +
-                    `${esc(r.label)}</option>`).join('') +
-                '</select>'
-              : esc(mount.name)) +
+            (sharesForSelect.length ? filesLocationPicker(sharesForSelect)
+                                    : esc(mount.name)) +
           '</div>' +
           '<div class="drive-sub">本地文件夹' + (writable ? '' : ' · 只读') + '</div>' +
         '</div>' +
@@ -6142,10 +6286,6 @@ async function renderMountBrowser(panel, opts = {}) {
           ? '<label class="upload" title="上传到当前目录">上传<input id="mountUpload" type="file" multiple hidden></label>'
           : '<span class="upload disabled" title="只读位置，无法上传">上传</span>') +
         ghost('mountMkdir', '＋ 新建文件夹', writable, '只读位置，无法新建') +
-        ghost('', '收藏夹', !!caps.favorites, '本地文件夹不支持收藏夹') +
-        ghost('', '最近', !!caps.recent, '本地文件夹不支持最近访问') +
-        ghost('', '回收站', !!caps.trash, '本地文件夹不支持回收站') +
-        ghost('mountLinks', '分享链接', !!caps.shareLink, '无分享权限') +
         ghost('mountOffline', '离线下载', writable && !!state.downloadEnabled,
               writable ? '离线下载未启用' : '只读位置，无法写入') +
         ghost('mountTasks', '任务', !!state.downloadEnabled, '离线下载未启用') +
@@ -6195,6 +6335,7 @@ async function renderMountBrowser(panel, opts = {}) {
     '<div class="drive-batch" id="mountBatch"' + (selectedCount ? '' : ' hidden') + '>' +
       '<span id="mountBatchInfo">已选 ' + selectedCount + ' 项</span>' +
       '<span class="drive-batch-spacer"></span>' +
+      (shareMode ? '<button id="mountBatchFav" class="ghost" type="button">收藏</button>' : '') +
       '<button id="mountBatchCopy" class="ghost" type="button">复制</button>' +
       '<button id="mountBatchMove" class="ghost" type="button">移动</button>' +
       '<button id="mountBatchDelete" class="danger" type="button">删除</button>' +
@@ -6206,19 +6347,22 @@ async function renderMountBrowser(panel, opts = {}) {
     if (shareMode) {
       // 与网盘行保持同一组主操作；本地专有的预览/转存/分享/复制/移动收进「⋯」
       const canShare = !!caps.shareLink;
+      const fav = favSet.has('mount:' + mount.id + '|' + rel);
+      const favBtn = `<button type="button" data-fav="${esc(rel)}"` +
+        ` data-fav-share="mount:${mount.id}"${fav ? ' data-fav-on="1"' : ''}>` +
+        `${fav ? '取消收藏' : '收藏'}</button>`;
       const transfer = `<button type="button" data-msave="${esc(rel)}"` +
         ` data-msavedir="${e.isDir ? '1' : '0'}"` +
         ` data-msavesize="${e.isDir ? '' : (e.size || 0)}">转存</button>`;
-      const shareBtn = canShare
+      const shareBtn = (e.isDir && canShare)
         ? `<button type="button" data-mshare="${esc(rel)}">分享</button>` : '';
       if (e.isDir)
         out += `<a class="btn" href="${mountZipUrl(mountCtx.id, rel)}" title="下载文件夹（ZIP）">下载</a>`;
       else
         out += `<a class="btn" href="${mountDownloadUrl(mountCtx.id, rel)}" download title="下载">下载</a>`;
-      out += '<button type="button" disabled title="本地文件夹不支持收藏">☆</button>';
       out += `<button type="button" data-mdetail="${esc(rel)}" title="详情">详情</button>`;
       if (compact) {
-        out += transfer + shareBtn;
+        out += transfer + shareBtn + favBtn;
         out += writable
           ? `<button type="button" data-mdel="${esc(rel)}" class="danger" title="删除">删除</button>`
           : '<button type="button" disabled title="只读位置">删除</button>';
@@ -6229,7 +6373,7 @@ async function renderMountBrowser(panel, opts = {}) {
         `<span class="act-menu" data-mmenu="${esc(rel)}">` +
           (!e.isDir && mountPreviewKind(rel)
             ? `<button type="button" data-mpreview="${esc(rel)}">预览</button>` : '') +
-          transfer + shareBtn +
+          favBtn + transfer + shareBtn +
           (writable
             ? `<button type="button" data-mcopy="${esc(rel)}">复制</button>` +
               `<button type="button" data-mmove="${esc(rel)}">移动</button>` +
@@ -6252,7 +6396,8 @@ async function renderMountBrowser(panel, opts = {}) {
       ` data-msavedir="${e.isDir ? '1' : '0'}"` +
       ` data-msavesize="${e.isDir ? '' : (e.size || 0)}"` +
       ` title="转存到 Linas 文件">转存</button>`;
-    out += `<button type="button" data-mshare="${esc(rel)}" title="分享">分享</button>`;
+    if (e.isDir)
+      out += `<button type="button" data-mshare="${esc(rel)}" title="分享">分享</button>`;
     if (!writable) {
       out += '<button type="button" disabled title="只读位置">重命名</button>' +
              '<button type="button" disabled title="只读位置">删除</button>';
@@ -6692,19 +6837,23 @@ async function openSaveTasks() {
 }
 
 function bindMounts(panel, mount, rerender) {
-  const shareSel = panel.querySelector('#filesShare');
-  if (shareSel) shareSel.onchange = () => {
-    state.filesShare = shareSel.value;
-    state.filesPath = '';
-    state.filesMountPath = '';
-    state.filesMountSelected = {};
-    state.filesMountQuery = '';
-    state.filesTrash = false;
-    state.filesList = '';
-    loadTab('files');
-  };
+  bindFilesLocation(panel, state.filesRoots || []);
   panel.querySelectorAll('[data-mdetail]').forEach(b => b.onclick = () => {
     openMountDetail(mount, b.dataset.mdetail);
+  });
+  panel.querySelectorAll('[data-fav]').forEach(b => b.onclick = async (ev) => {
+    ev.stopPropagation();
+    const shareKey = b.dataset.favShare || ('mount:' + mount.id);
+    const next = b.dataset.favOn !== '1';
+    try {
+      await api('/api/files/favorite?share=' + encodeURIComponent(shareKey) +
+                '&path=' + encodeURIComponent(b.dataset.fav), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ share: shareKey, path: b.dataset.fav, favorite: next })
+      });
+    } catch (e) { notify((next ? '收藏' : '取消收藏') + '失败：' + e); return; }
+    rerender();
   });
   panel.querySelectorAll('[data-mmore]').forEach(b => b.onclick = (ev) => {
     ev.stopPropagation();
@@ -6878,6 +7027,29 @@ function bindMounts(panel, mount, rerender) {
     mountCtx.selected = {};
     notify(`${move ? '移动' : '复制'}完成：成功 ${ok} 项` +
            (failed.length ? `，失败 ${failed.length} 项（${failed[0]}）` : ''));
+    rerender();
+  };
+
+  const batchFavBtn = panel.querySelector('#mountBatchFav');
+  if (batchFavBtn) batchFavBtn.onclick = async () => {
+    const paths = Object.keys(mountCtx.selected);
+    if (!paths.length) return;
+    const shareKey = 'mount:' + mount.id;
+    let ok = 0;
+    const failed = [];
+    for (const rel of paths) {
+      try {
+        await api('/api/files/favorite?share=' + encodeURIComponent(shareKey) +
+                  '&path=' + encodeURIComponent(rel), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ share: shareKey, path: rel, favorite: true })
+        });
+        ok++;
+      } catch (e) { failed.push(rel + '：' + e); }
+    }
+    mountCtx.selected = {};
+    notify(`已收藏 ${ok} 项` + (failed.length ? `，失败 ${failed.length} 项（${failed[0]}）` : ''));
     rerender();
   };
 
@@ -8562,7 +8734,7 @@ async function deleteSelectedDuplicates() {
 
 /*==================== 分享链接 ====================*/
 
-async function openShareLinks() {
+async function openShareLinks(presetShare, presetPath) {
   let dlg = document.getElementById('linksDialog');
   if (!dlg) {
     dlg = document.createElement('div');
@@ -8579,8 +8751,11 @@ async function openShareLinks() {
     dlg.onclick = (e) => { if (e.target === dlg) dlg.style.display = 'none'; };
     dlg.querySelector('#linkClose').onclick = () => { dlg.style.display = 'none'; };
     dlg.querySelector('#linkRefresh').onclick = () => loadShareLinks();
-    dlg.querySelector('#linkCreate').onclick = createShareLink;
   }
+  dlg._presetShare = presetShare !== undefined ? presetShare : state.filesShare;
+  dlg._presetPath = presetPath !== undefined ? presetPath : state.filesPath;
+  dlg.querySelector('#linkCreate').onclick =
+    () => createShareLink(dlg._presetShare, dlg._presetPath);
   dlg.style.display = 'flex';
   loadShareLinks();
 }
@@ -8621,7 +8796,7 @@ async function loadShareLinks() {
   });
 }
 
-async function createShareLink() {
+async function createShareLink(shareKey, relPath) {
   const values = await openFormDialog('创建分享链接', [
     { key: 'pwd', label: '访问口令（留空 = 无口令）', type: 'password' },
     { key: 'hours', label: '有效期（小时，0 = 永久）', type: 'number', value: '0' },
@@ -8629,8 +8804,9 @@ async function createShareLink() {
   if (!values) return;
   const pwd = values.pwd || '';
   const hours = parseInt(values.hours, 10) || 0;
-  const payload = { share: state.filesShare, path: state.filesPath, password: pwd,
-                    expiresSec: hours * 3600 };
+  const payload = { share: shareKey !== undefined ? shareKey : state.filesShare,
+                    path: relPath !== undefined ? relPath : state.filesPath,
+                    password: pwd, expiresSec: hours * 3600 };
   try {
     const r = await (await api('/api/share-links', { method: 'POST',
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })).json();
@@ -11931,6 +12107,7 @@ if ($('saveTasksBtn')) $('saveTasksBtn').addEventListener('click', () => openSav
 // 网盘文件行的「⋯」菜单：点击其它位置关闭
 document.addEventListener('click', () => {
   document.querySelectorAll('.act-menu.open').forEach(m => m.classList.remove('open'));
+  document.querySelectorAll('.loc-menu').forEach(m => { m.hidden = true; });
 });
 document.querySelectorAll('.tab').forEach(b => {
   b.addEventListener('click', () => goTab(b.dataset.tab));

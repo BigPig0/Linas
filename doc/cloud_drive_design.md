@@ -1,6 +1,6 @@
 # Linas 云盘与同步设计（P3 云盘内核 + P4 自研同步）
 
-> 版本：1.8 ｜ 日期：2026-11-14 ｜ 状态：P3 文件内核/检索/收藏/最近/活动完成；P4.0 同步服务端、P4.1 同步写入已实施；客户端规格见 `sync_client_design.md`
+> 版本：1.8 ｜ 日期：2026-11-14 ｜ 状态：P3 文件内核/检索/收藏/活动完成（最近访问已移除）；P4.0 同步服务端、P4.1 同步写入已实施；客户端规格见 `sync_client_design.md`
 > 关联文档：
 > - `download_design.md`（P2 离线下载，已交付；§12 预留 `ImportTree` 钩子）
 > - `sync_client_design.md`（P4.2 客户端实现规格：接口契约/本地状态库/同步算法/UI）
@@ -34,7 +34,7 @@
 - 分块上传、断点续传、大文件（>4GB）
 - 版本历史：覆盖/删除前快照、列表、下载、恢复、保留策略
 - 统一回收站：跨根聚合、恢复、冲突处理、保留期清理
-- 收藏 / 最近访问 / 文件活动
+- 收藏 / 文件活动（最近访问已移除）
 - ETag / 内容哈希 / 写冲突检测（409）
 - 同步：设备管理、文件夹配对、双向增量、冲突副本、断点续传、选择性同步、忽略规则、限速、暂停
 - 客户端 UI：文件模块补齐云盘操作入口；新增「同步」页
@@ -61,7 +61,7 @@
 | 回收站 | 每共享 `.linas-trash/<batch>/{meta,item}` | 无统一索引/跨根视图；恢复冲突弱 |
 | 分享链接 | `share_links` 只读、口令、过期 | 只到共享/目录级，未绑定文件条目 |
 | 用户/组/ACL/配额/审计 | 已有 | 云盘需统一复用 |
-| 搜索/收藏/最近/活动/版本 | 无 | 全缺 |
+| 搜索/收藏/活动/版本 | 无 | 全缺 |
 | 同步 | 无 | 设备/文件夹/游标/增量/冲突/客户端全缺 |
 | 客户端 | 仓库内 `client/` M0：壳 + 远控信令；文件/同步模块仅有规划 | 需补 REST 基座、文件模块、同步页 |
 
@@ -224,7 +224,7 @@ CREATE TABLE fs_trash (
   expires_at    INTEGER NOT NULL DEFAULT 0
 );
 
--- 收藏 / 最近
+-- 收藏 / 最近（fs_recent 为历史遗留表，功能已移除、不再写入）
 CREATE TABLE fs_favorites (
   user TEXT NOT NULL, root TEXT NOT NULL, rel_path TEXT NOT NULL,
   created_at INTEGER NOT NULL,
@@ -393,7 +393,6 @@ resolve(root, owner, rel) → 路径安全 + ACL + 配额预检
 | POST | `/api/files/versions/restore` | 恢复版本（已实现） |
 | POST | `/api/files/favorite` | 收藏/取消（已实现） |
 | GET | `/api/files/favorites` | 收藏列表（已实现） |
-| GET/POST | `/api/files/recent` | 最近访问：POST 记录、GET 列表（已实现） |
 | GET | `/api/files/activity` | 条目/目录活动（来自 `fs_changes`，倒序；已实现） |
 | POST | `/api/files/upload/init` | 分块上传初始化 → `uploadId/chunkSize/expiresAt/offset`（已实现） |
 | PATCH | `/api/files/upload/{id}?offset=` | 上传分块（二进制，幂等偏移；已实现） |
@@ -423,23 +422,23 @@ resolve(root, owner, rel) → 路径安全 + ACL + 配额预检
 - 存储层当前用 `LIKE` 扫描 `fs_entries`（SQLite/MySQL 通用）；FTS5/trigram 与
   热门排序留作性能优化（10 万条目以上再评估）。
 
-### 8.2 收藏 / 最近 / 活动（P3.2 已实现）
+### 8.2 收藏 / 活动（最近访问已移除）
 
-- 表：`fs_favorites(user, root, owner, rel_path, path_hash, created_at)`、
-  `fs_recent(..., accessed_at)`；唯一键 `path_hash = SHA1(user|root|owner|rel_path)`，
-  与 `fs_entries.path_hash` 同一套“长路径不建索引”的约定。
+- 表：`fs_favorites(user, root, owner, rel_path, path_hash, created_at)`
+  （`fs_recent` 保留为历史表，不再写入/展示）；唯一键
+  `path_hash = SHA1(user|root|owner|rel_path)`，与 `fs_entries.path_hash` 同一套
+  “长路径不建索引”的约定。
 - `POST /api/files/favorite {favorite:true|false}`：收藏/取消（读权限即可，按用户隔离）。
 - `GET /api/files/favorites`：最多 500 条，按收藏时间倒序；返回
   `{name,path,root,share,isDir,size,mtime,version,hash,at}`，已按当前用户 ACL 过滤。
-- `POST /api/files/recent`：记录一次访问（同一路径去重后置顶，每用户保留 200 条）；
-  `GET /api/files/recent?limit=` 返回同结构列表。
 - `GET /api/files/activity?share=&path=&limit=`：来自 `fs_changes`，支持条目或目录前缀
   （包含 `oldPath` 命中），按 `seq` 倒序，最多 200 条。
 - `GET /api/files/entry`：单条目详情（含收藏状态与历史版本数），供客户端详情抽屉使用。
 - `GET /api/files/stats?share=`：索引计数（文件/目录/字节）。
-- Web 文件页新增：收藏夹 / 最近 视图、行内星标、详情弹窗（含最近活动）、
-  排序下拉与分页（200/页）；文件夹列表接口支持 `sort/order/offset/limit` 并返回 `total`；
-  管理员可「重建索引」按磁盘内容刷新当前位置的索引。
+- Web 文件页：位置下拉底部固定「收藏夹」「回收站」（横线与根路径分隔）；
+  收藏放在文件行「⋯」菜单与多选工具栏，网盘与本地文件夹都生效；
+  分享只对文件夹开放并放在其「⋯」菜单；详情弹窗含最近活动；
+  排序下拉与分页（200/页）；管理员可「重建索引」按磁盘内容刷新当前位置的索引。
 
 同步 API 见 §9.2 / §9.6（前缀 `/api/sync/v1`，实现于 `api_server_sync.cpp`；
 P4.0 已提供 ping/devices/folders/changes/manifest/download/status，写入接口在 P4.1）。
@@ -568,7 +567,7 @@ sync_conflicts(id, folder, path, local_hash, remote_hash, created_at)
 
 | 位置 | 入口 | 行为 / 对接 API | xamlui 控件 |
 |---|---|---|---|
-| 侧边导航「文件」 | 位置列表 | 我的网盘（`@private`）/ 本地文件夹（`mount:<id>`）/ 收藏 / 最近 | `TreeView` + `ItemsView` |
+| 侧边导航「文件」 | 位置列表 | 我的网盘（`@private`）/ 本地文件夹（`mount:<id>`）/ 收藏夹 / 回收站 | `TreeView` + `ItemsView` |
 | 顶部工具栏 | 路径面包屑 | 逐级跳转，支持粘贴路径 | `BreadcrumbBar` |
 | 顶部工具栏 | 搜索框 | 当前目录 / 全局切换，输入防抖 300ms | `AutoSuggestBox` |
 | 顶部工具栏 | 排序与视图 | 名称/时间/大小/类型；列表/网格 | `MenuFlyout` + `ToggleSwitch` 式分段 |
@@ -760,7 +759,7 @@ uploadLimit=0
 - 上传覆盖 → 产生版本 → 恢复
 - 分块上传中断（kill 进程）→ 续传完成
 - 删除进回收站 → 恢复 → 冲突恢复
-- 搜索中文/英文/过滤/排序/收藏/最近/活动
+- 搜索中文/英文/过滤/排序/收藏/活动
 - WebDAV 外部写入 → 60 秒内文件页可见
 - 下载完成经 `ImportTree` → 立即出现在索引/日志/搜索
 - 大文件 5GB 上传/下载（uvnetplus 64 位）
@@ -789,7 +788,7 @@ uploadLimit=0
 | **R0** | uvnetplus 64 位 Content-Length、分块请求体、下载 sink/Range/ETag、crypto SHA-256、`IFileWatcher`、内部目录统一判定 | 3–5 |
 | **P3.0** | `src/fs` 骨架：根/路径/ACL、`fs_entries`、`fs_changes`、对账、只读列表/详情/搜索 API | 8–10 |
 | **P3.1** | 写路径统一、分块上传、版本、回收站、配额/审计、下载 `ImportTree` 改造 | 8–10 |
-| **P3.2** | FTS5 搜索、收藏/最近/活动、Web 文件页（`www/app.js`）详情/版本/冲突/搜索 UI | 6–8 |
+| **P3.2** | FTS5 搜索、收藏/活动、Web 文件页（`www/app.js`）详情/版本/冲突/搜索 UI | 6–8 |
 | **P3.3** | 协议钩子、对账优化、性能、e2e、文档、发布 | 5–7 |
 | **P4.0** | 同步服务端：设备/文件夹/游标、changes/manifest、upload/download/delete/move、冲突 409、Python 客户端 e2e | 7–10 |
 | **P4.1** | `client/core` REST/WS/uploader + 同步引擎（Linux 守护进程/CLI）、双客户端 e2e | 10–15 |

@@ -76,6 +76,16 @@ bool CFsPath::ParseRoot(const std::string& text, std::string& rootKey,
         return true;                        // owner 由调用方按当前用户补齐
     }
 
+    if(StartsWith(trimmed, "mount:")) {
+        const std::string id = trimmed.substr(6);
+        if(id.empty() || id.find_first_not_of("0123456789") != std::string::npos) {
+            error = "本地文件夹根键非法（应为 mount:<数字 id>）";
+            return false;
+        }
+        rootKey = "mount:" + id;
+        return true;
+    }
+
     if(StartsWith(trimmed, "share:")) {
         const std::string name = trimmed.substr(6);
         if(!IsSafeShareName(name)) {
@@ -86,7 +96,7 @@ bool CFsPath::ParseRoot(const std::string& text, std::string& rootKey,
         return true;
     }
 
-    error = "未知根键（应为 @private 或 share:<名称>）";
+    error = "未知根键（应为 @private、share:<名称> 或 mount:<id>）";
     return false;
 }
 

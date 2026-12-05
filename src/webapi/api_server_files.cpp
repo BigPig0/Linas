@@ -32,6 +32,7 @@
 #include "notify.h"
 #include "random.h"
 #include "media_library.h"
+#include "mount_manager.h"
 #include "transcoder.h"
 #include "video_library.h"
 #include "remux.h"
@@ -1908,15 +1909,36 @@ void CApiServer::HandleFilesUserData(uvNetPlus::Http::CHttpMsg& msg, const std::
             SendError(response, 405, "method not allowed");
             return;
         }
-        ShareDef share;
-        std::string fsPath;
-        if(!ResolveSharePath(user, shareName, relPath, false, share, fsPath, response))
-            return;
         std::string rootKey;
         std::string owner;
-        if(!MapShareToFsRoot(user, shareName, rootKey, owner)) {
-            SendError(response, 403, "read-only share");
-            return;
+        if(shareName.rfind("mount:", 0) == 0) {
+            // 本地文件夹收藏：不走 WebDAV 共享解析，按挂载 ACL 校验读权限
+            const std::string idText = shareName.substr(6);
+            if(idText.empty() || idText.find_first_not_of("0123456789") != std::string::npos) {
+                SendError(response, 400, "本地文件夹 id 非法");
+                return;
+            }
+            auto* mounts = dynamic_cast<CMountManager*>(m_app->FindModule("mount"));
+            if(mounts == nullptr) {
+                SendError(response, 503, "mount module not available");
+                return;
+            }
+            const int id = std::atoi(idText.c_str());
+            const bool admin = (user.role == "admin");
+            if(!mounts->CanAccess(id, user.name, user.role, admin, false)) {
+                SendError(response, 403, "forbidden");
+                return;
+            }
+            rootKey = "mount:" + std::to_string(id);
+        } else {
+            ShareDef share;
+            std::string fsPath;
+            if(!ResolveSharePath(user, shareName, relPath, false, share, fsPath, response))
+                return;
+            if(!MapShareToFsRoot(user, shareName, rootKey, owner)) {
+                SendError(response, 403, "read-only share");
+                return;
+            }
         }
         bool favorite = true;
         if(!msg.content.empty()) {
@@ -1956,51 +1978,6 @@ void CApiServer::HandleFilesUserData(uvNetPlus::Http::CHttpMsg& msg, const std::
         if(!m_fs->ListFavorites(user.name, items, error)) {
             SendError(response, 500, error.empty() ? "list favorites failed"
                                                     : error.c_str());
-            return;
-        }
-        cJSON* root = cJSON_CreateObject();
-        cJSON* list = cJSON_CreateArray();
-        for(const auto& item : items)
-            addEntry(list, item);
-        cJSON_AddItemToObject(root, "entries", list);
-        SendJson(response, root);
-        cJSON_Delete(root);
-        return;
-    }
-
-    // ---- 记录最近访问 ----
-    if(path == "/api/files/recent" && msg.method == METHOD::POST) {
-        ShareDef share;
-        std::string fsPath;
-        if(!ResolveSharePath(user, shareName, relPath, false, share, fsPath, response))
-            return;
-        std::string rootKey;
-        std::string owner;
-        if(!MapShareToFsRoot(user, shareName, rootKey, owner)) {
-            SendError(response, 403, "read-only share");
-            return;
-        }
-        std::string error;
-        if(!m_fs->TouchRecent(user.name, rootKey, owner, relPath, error)) {
-            SendError(response, FsErrorStatus(error), error.empty() ? "recent failed"
-                                                                     : error.c_str());
-            return;
-        }
-        SendOk(response, 200, "recorded");
-        return;
-    }
-
-    // ---- 最近访问列表 ----
-    if(path == "/api/files/recent") {
-        if(msg.method != METHOD::GET) {
-            SendError(response, 405, "method not allowed");
-            return;
-        }
-        const int limit = std::atoi(QueryValue(query, "limit").c_str());
-        std::vector<FsUserEntry> items;
-        std::string error;
-        if(!m_fs->ListRecent(user.name, limit, items, error)) {
-            SendError(response, 500, error.empty() ? "list recent failed" : error.c_str());
             return;
         }
         cJSON* root = cJSON_CreateObject();

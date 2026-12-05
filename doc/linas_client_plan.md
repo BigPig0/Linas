@@ -203,7 +203,7 @@ M-被控先接受官方主控端——每端独立验收。规格见 `client/doc
 
 | 入口 | 行为 | 服务端 API |
 |---|---|---|
-| 侧边「文件」位置列表 | 我的空间 / 公共空间 / 共享 / 收藏 / 最近 | `/api/files`、`/api/files/favorites`、`/api/files/recent` |
+| 侧边「文件」位置列表 | 我的网盘 / 本地文件夹 / 收藏夹 / 回收站 | `/api/files`、`/api/files/favorites`、`/api/trash/all` |
 | 顶部搜索框 | 当前目录 / 全局切换（防抖 300ms） | `/api/files/search` |
 | 排序 / 分页 | 名称、时间、大小、类型 | `/api/files?sort=&order=&offset=&limit=` |
 | 上传 | 选文件 / 选文件夹 / 拖拽；分块 + 断点续传 + 进度 | `/api/files/upload/init`、`PATCH /upload/{id}`、`/complete` |

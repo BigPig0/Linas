@@ -738,16 +738,6 @@ TEST_CASE(Fs_Favorites_Recent_Activity) {
     CHECK(!env.service.SetFavorite("alice", "@private", "alice", "docs/none.txt", true, error));
     CHECK(!env.service.SetFavorite("alice", "@private", "alice", "", true, error));
 
-    // 最近访问
-    CHECK(env.service.TouchRecent("alice", "@private", "alice", "docs/a.txt", error));
-    CHECK(env.service.TouchRecent("alice", "@private", "alice", "docs/b.txt", error));
-    CHECK(env.service.TouchRecent("alice", "@private", "alice", "docs/a.txt", error));
-    std::vector<FsUserEntry> recent;
-    CHECK(env.service.ListRecent("alice", 10, recent, error));
-    CHECK_EQ(recent.size(), static_cast<size_t>(2));   // 同路径去重
-    CHECK_EQ(recent[0].relPath, std::string("docs/a.txt"));
-    CHECK(recent[0].markedAt > 0);
-
     // 活动：目录前缀、倒序
     std::vector<FsChange> activity;
     CHECK(env.service.Activity("@private", "alice", "docs", 20, activity, error));

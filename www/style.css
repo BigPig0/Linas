@@ -746,8 +746,8 @@ table.mount-files .file-ico { width: 28px; height: 28px; flex: 0 0 auto;
   background: var(--bg-soft); font-size: 15px; }
 table.mount-files .file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; }
-table.mount-files td.size, table.mount-files td.time { width: 1%; color: var(--muted);
-  white-space: nowrap; }
+table.mount-files td.size, table.mount-files td.time,
+table.mount-files td.loc { width: 1%; color: var(--muted); white-space: nowrap; }
 table.mount-files td.acts { width: 1%; white-space: nowrap; opacity: .38;
   transition: opacity .12s; }
 table.mount-files tbody tr:hover td.acts,
@@ -2041,6 +2041,27 @@ table.files tbody tr:last-child td { border-bottom: 0; }
 .drive-location { border: 0; background: transparent; padding: 0; font: inherit;
   font-weight: 600; font-size: 17px; color: var(--text); max-width: 100%; cursor: pointer; }
 .drive-location:focus { outline: none; }
+.loc-picker { position: relative; display: inline-block; max-width: 100%; }
+.drive-name:has(.loc-picker) { overflow: visible; }
+.loc-btn { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; }
+.loc-btn #filesLocLabel { max-width: 280px; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; }
+.loc-caret { font-size: 11px; color: var(--muted); }
+.loc-menu { position: absolute; left: 0; top: calc(100% + 6px); z-index: 90;
+  width: max-content; min-width: 200px; max-width: min(320px, 80vw);
+  max-height: 60vh; overflow-x: hidden; overflow-y: auto; padding: 6px;
+  display: flex; flex-direction: column; gap: 2px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: 0 14px 34px var(--shadow); }
+.loc-menu[hidden] { display: none; }
+.loc-item { width: 100%; text-align: left; border: 0; background: transparent;
+  padding: 8px 10px; border-radius: 7px; font-size: 13.5px; color: var(--text);
+  cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.loc-item:hover { background: var(--bg-soft); }
+.loc-item.active { color: var(--accent); font-weight: 600;
+  background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.loc-sep { align-self: stretch; border: 0; border-top: 1px solid var(--line);
+  margin: 6px 4px; }
 table.mount-files td.name > .file-ico,
 table.mount-files td.name > .file-name { vertical-align: middle; }
 table.mount-files td.name > .file-name { display: inline-block;

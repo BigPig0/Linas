@@ -776,7 +776,7 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
             return;
         }
         if(path == "/api/files/favorite" || path == "/api/files/favorites"
-           || path == "/api/files/recent" || path == "/api/files/entry"
+           || path == "/api/files/entry"
            || path == "/api/files/activity" || path == "/api/files/stats") {
             HandleFilesUserData(msg, path, query, response);
             return;
@@ -792,7 +792,6 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
                 cJSON_AddBoolToObject(caps, "versions", netdisk);
                 cJSON_AddBoolToObject(caps, "trash", netdisk);
                 cJSON_AddBoolToObject(caps, "favorites", netdisk);
-                cJSON_AddBoolToObject(caps, "recent", netdisk);
                 cJSON_AddBoolToObject(caps, "index", netdisk);
                 cJSON_AddBoolToObject(caps, "quota", netdisk);
                 cJSON_AddBoolToObject(caps, "shareLink", true);

@@ -118,13 +118,6 @@ public:
     bool ListFavorites(const std::string& user, std::vector<FsUserEntry>& out,
                        std::string& error);
 
-    /** 记录一次访问（客户端打开文件/目录时调用）。 */
-    bool TouchRecent(const std::string& user, const std::string& rootKey,
-                     const std::string& owner, const std::string& relPath,
-                     std::string& error);
-    bool ListRecent(const std::string& user, int limit, std::vector<FsUserEntry>& out,
-                    std::string& error);
-
     /** 条目/目录活动（来自 fs_changes，按 seq 倒序）。 */
     bool Activity(const std::string& rootKey, const std::string& owner,
                   const std::string& relPath, int limit, std::vector<FsChange>& out,

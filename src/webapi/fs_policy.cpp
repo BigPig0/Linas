@@ -4,7 +4,9 @@
 #include <system_error>
 
 #include "api_server_util.h"
+#include "application.h"
 #include "config.h"
+#include "mount_manager.h"
 #include "share.h"
 #include "share_access.h"
 
@@ -15,6 +17,20 @@ namespace linas {
 namespace {
 
 thread_local const User* t_user = nullptr;
+
+bool MountIdFromRoot(const std::string& rootKey, int& id) {
+    if(rootKey.rfind("mount:", 0) != 0)
+        return false;
+    const std::string text = rootKey.substr(6);
+    if(text.empty() || text.find_first_not_of("0123456789") != std::string::npos)
+        return false;
+    try {
+        id = std::stoi(text);
+    } catch(...) {
+        return false;
+    }
+    return id > 0;
+}
 
 bool FindShare(const std::string& name, ShareDef& out) {
     // 文件 API 的 share:<名称> 走 WebDAV 协议；跨协议同名时只取 WebDAV 那个
@@ -50,6 +66,21 @@ bool CWebFsPolicy::ResolveRoot(const std::string& rootKey, const std::string& ow
             return false;
         }
         absPath = (fs::path(FilesRoot()) / ".users" / owner).string();
+    } else if(rootKey.rfind("mount:", 0) == 0) {
+        int id = 0;
+        if(!MountIdFromRoot(rootKey, id)) {
+            error = "本地文件夹根键非法";
+            return false;
+        }
+        auto* mounts = m_app == nullptr
+                           ? nullptr
+                           : dynamic_cast<CMountManager*>(m_app->FindModule("mount"));
+        if(mounts == nullptr) {
+            error = "本地文件夹模块未加载";
+            return false;
+        }
+        if(!mounts->LocalRootPath(id, absPath, error))
+            return false;
     } else if(rootKey.rfind("share:", 0) == 0) {
         const std::string name = rootKey.substr(6);
         ShareDef share;
@@ -77,6 +108,16 @@ bool CWebFsPolicy::CanRead(const std::string& rootKey, const std::string& owner,
     if(rootKey == "@private")
         return !owner.empty() && owner == user->name;
 
+    if(rootKey.rfind("mount:", 0) == 0) {
+        int id = 0;
+        auto* mounts = m_app == nullptr
+                           ? nullptr
+                           : dynamic_cast<CMountManager*>(m_app->FindModule("mount"));
+        return mounts != nullptr && MountIdFromRoot(rootKey, id)
+               && mounts->CanAccess(id, user->name, user->role, user->role == "admin",
+                                    false);
+    }
+
     if(rootKey.rfind("share:", 0) == 0) {
         ShareDef share;
         if(!FindShare(rootKey.substr(6), share))
@@ -95,6 +136,16 @@ bool CWebFsPolicy::CanWrite(const std::string& rootKey, const std::string& owner
 
     if(rootKey == "@private") {
         return owner == user->name;      // 网盘是用户自己的上传空间，恒可写
+    }
+
+    if(rootKey.rfind("mount:", 0) == 0) {
+        int id = 0;
+        auto* mounts = m_app == nullptr
+                           ? nullptr
+                           : dynamic_cast<CMountManager*>(m_app->FindModule("mount"));
+        return mounts != nullptr && MountIdFromRoot(rootKey, id)
+               && mounts->CanAccess(id, user->name, user->role, user->role == "admin",
+                                    true);
     }
 
     if(rootKey.rfind("share:", 0) == 0) {
