@@ -6150,6 +6150,8 @@ async function renderMountBrowser(panel, opts = {}) {
               writable ? '离线下载未启用' : '只读位置，无法写入') +
         ghost('mountTasks', '任务', !!state.downloadEnabled, '离线下载未启用') +
         ghost('', '重建索引', isAdmin() && !!caps.index, '本地文件夹不支持索引重建') +
+        ghost('mountSaveTasks', '转存任务', true) +
+        ghost('mountZip', '打包下载', true) +
       '</div>' +
     '</div>';
 
