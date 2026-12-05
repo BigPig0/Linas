@@ -35,6 +35,8 @@ const state = {
   mountSort: 'name_asc',  // 存储页排序
   mountView: 'list',      // 存储页视图：list/grid
   mountSelected: {},      // 存储页多选（rel 路径 -> true）
+  mountGroups: [],        // 聚合页左侧分组顺序（账号级偏好）
+  prefsLoaded: false,     // 账号偏好是否已从服务端加载
   filesPathView: false,   // 文件页按路径卡片视图
   filesList: '',          // '' | favorites | recent
   filesSort: 'name_asc',  // name|mtime|size + _asc|_desc
@@ -224,7 +226,12 @@ async function savePreferences() {
     await api('/api/profile/preferences', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ theme: currentTheme(), accent: currentAccentValue() })
+      body: JSON.stringify({
+        theme: currentTheme(),
+        accent: currentAccentValue(),
+        ...(state.prefsLoaded && Array.isArray(state.mountGroups)
+          ? { mountGroups: state.mountGroups } : {})
+      })
     });
   } catch (e) { /* 离线/会话过期：本地已生效，下次登录会重试 */ }
 }
@@ -238,19 +245,37 @@ async function loadPreferences() {
     return;
   }
   if (!prefs || !prefs.configured) {
-    // 服务端还没有记录：把本机当前值作为账号初始值
+    // 服务端还没有记录：把本机当前值（含旧版分组顺序）作为账号初始值
+    try {
+      const localGroups = JSON.parse(localStorage.getItem(MOUNT_GROUP_ORDER_KEY) || '[]');
+      if (Array.isArray(localGroups)) state.mountGroups = localGroups;
+    } catch (e) { /* ignore */ }
+    state.prefsLoaded = true;
     scheduleSavePreferences();
     return;
   }
   const theme = THEMES.some(t => t.id === prefs.theme) ? prefs.theme : 'paper';
   const accent = String(prefs.accent || '');
+  const hasGroups = Array.isArray(prefs.mountGroups);
+  if (hasGroups) {
+    state.mountGroups = prefs.mountGroups.filter(id => typeof id === 'string');
+  } else {
+    // 旧记录只有主题/强调色：沿用本机分组顺序并补写回账号
+    try {
+      const localGroups = JSON.parse(localStorage.getItem(MOUNT_GROUP_ORDER_KEY) || '[]');
+      if (Array.isArray(localGroups)) state.mountGroups = localGroups;
+    } catch (e) { /* ignore */ }
+  }
+  state.prefsLoaded = true;
   try {
     localStorage.setItem(THEME_KEY, theme);
     if (accent) localStorage.setItem(ACCENT_KEY, accent);
     else localStorage.removeItem(ACCENT_KEY);
+    localStorage.setItem(MOUNT_GROUP_ORDER_KEY, JSON.stringify(state.mountGroups));
   } catch (e) { /* ignore */ }
   applyTheme(theme, false);      // 内部会应用 localStorage 里的强调色
   applyAccent(accent, false);
+  if (!hasGroups) scheduleSavePreferences();
 }
 
 let ws = null;
@@ -442,6 +467,8 @@ function savedScroll(tab) {
 }
 
 function scrollPageTop() {
+  const panel = typeof document !== 'undefined' ? document.getElementById('panel') : null;
+  if (panel) panel.scrollTop = 0;
   if (typeof window !== 'undefined' && typeof window.scrollTo === 'function')
     window.scrollTo(0, 0);
 }
@@ -989,6 +1016,8 @@ function handleUnauthorized() {
   disconnectWS();
   state.token = '';
   state.role = '';
+  state.prefsLoaded = false;
+  state.mountGroups = [];
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(ROLE_KEY);
   showLogin();
@@ -1029,6 +1058,8 @@ function logout() {
   state.token = '';
   state.role = '';
   state.ticket = '';
+  state.prefsLoaded = false;
+  state.mountGroups = [];
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(ROLE_KEY);
   showLogin();
@@ -1197,8 +1228,10 @@ async function loadTab(tab) {
     tab = state.tab;
   }
   const prev = state.tab;
-  if (prev && typeof window !== 'undefined' && typeof window.scrollY === 'number')
-    rememberScroll(prev, window.scrollY);   // 离开前记住当前页签的滚动位置
+  const panelEl = $('panel');
+  const prevTop = panelEl ? panelEl.scrollTop : 0;
+  if (prev)
+    rememberScroll(prev, prevTop);          // 离开前记住当前页签的滚动位置
   state.tab = tab;
   document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
   const activeTab = document.querySelector('.tab.active');
@@ -1229,8 +1262,14 @@ async function loadTab(tab) {
     else if (tab === 'mounts') result = renderMounts(panel);
     if (result && typeof result.then === 'function') await result;
     syncHash();                             // 渲染过程可能补全默认共享/路径
-    if (tab !== prev && typeof window !== 'undefined' && typeof window.scrollTo === 'function')
-      window.scrollTo(0, savedScroll(tab)); // 切回旧页签时恢复位置，新页签从顶部开始
+    if (tab !== prev) {
+      const top = savedScroll(tab);
+      if (panel) panel.scrollTop = top;      // 切回旧页签恢复位置，新页签从顶部开始
+      if (typeof window !== 'undefined' && typeof window.scrollTo === 'function')
+        window.scrollTo(0, top);
+    } else if (panel) {
+      panel.scrollTop = prevTop;             // 原地刷新时保持滚动位置
+    }
     return result;
   } catch (e) {
     if (String(e).includes('401')) { logout(); return; }
@@ -5439,13 +5478,21 @@ const MOUNT_DRIVERS = {
 const MOUNT_GROUPS = Object.keys(MOUNT_DRIVERS).filter(k => k !== 'local');
 const MOUNT_GROUP_ORDER_KEY = 'linas_mount_group_order';
 
-/** 用户拖拽后的分组顺序（localStorage；新增驱动自动追加到末尾） */
+/** 用户拖拽后的分组顺序（账号级偏好；未加载时回退本机缓存，新增驱动自动追加到末尾） */
 function mountGroupOrder() {
   let saved = [];
-  try { saved = JSON.parse(localStorage.getItem(MOUNT_GROUP_ORDER_KEY) || '[]'); }
-  catch (e) { saved = []; }
-  const order = Array.isArray(saved)
-    ? saved.filter(id => MOUNT_GROUPS.includes(id)) : [];
+  if (state.prefsLoaded && Array.isArray(state.mountGroups)) {
+    saved = state.mountGroups;
+  } else {
+    try { saved = JSON.parse(localStorage.getItem(MOUNT_GROUP_ORDER_KEY) || '[]'); }
+    catch (e) { saved = []; }
+  }
+  const order = [];
+  if (Array.isArray(saved)) {
+    for (const id of saved) {
+      if (MOUNT_GROUPS.includes(id) && !order.includes(id)) order.push(id);
+    }
+  }
   for (const id of MOUNT_GROUPS) if (!order.includes(id)) order.push(id);
   return order;
 }
@@ -7516,8 +7563,10 @@ async function renderMountsPage(panel, opts = {}) {
   const saveGroupOrder = () => {
     const ids = Array.from(side.querySelectorAll('.mount-group'))
       .map(g => g.dataset.group);
+    state.mountGroups = ids;
     try { localStorage.setItem(MOUNT_GROUP_ORDER_KEY, JSON.stringify(ids)); }
     catch (e) { /* ignore */ }
+    scheduleSavePreferences();        // 账号级保存（防抖）
   };
   side.querySelectorAll('.drag-handle').forEach(handle => {
     handle.addEventListener('dragstart', (e) => {
@@ -11509,9 +11558,25 @@ const sidebarToggleBtn = $('sidebarToggle');
 if (sidebarToggleBtn) sidebarToggleBtn.addEventListener('click', () => {
   const shell = $('mainView');
   if (!shell) return;
-  if (window.innerWidth <= 900) shell.classList.toggle('sidebar-open');
-  else shell.classList.toggle('sidebar-hidden');
+  if (window.innerWidth <= 900) {
+    shell.classList.remove('sidebar-hidden');
+    shell.classList.toggle('sidebar-open');
+  } else {
+    shell.classList.remove('sidebar-open');
+    shell.classList.toggle('sidebar-hidden');
+  }
+  sidebarToggleBtn.setAttribute('aria-expanded',
+    String(!shell.classList.contains('sidebar-hidden')
+           && !(window.innerWidth <= 900 && !shell.classList.contains('sidebar-open'))));
 });
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('resize', () => {
+    const shell = $('mainView');
+    if (!shell) return;
+    if (window.innerWidth > 900) shell.classList.remove('sidebar-open');
+    else shell.classList.remove('sidebar-hidden');
+  });
+}
 
 /**
  * 媒体图片用短时票据（ticket）放在 URL 里：票据过期或服务重启后，
@@ -11761,7 +11826,11 @@ if ($('saveTasksBtn')) $('saveTasksBtn').addEventListener('click', () => openSav
 document.addEventListener('click', () => {
   document.querySelectorAll('.act-menu.open').forEach(m => m.classList.remove('open'));
 });
-document.querySelectorAll('.tab').forEach(b => b.addEventListener('click', () => goTab(b.dataset.tab)));
+document.querySelectorAll('.tab').forEach(b => {
+  b.addEventListener('click', () => goTab(b.dataset.tab));
+  const label = b.querySelector('span');
+  if (label && !b.title) b.title = label.textContent;   // 收起时图标靠 tooltip 识别
+});
 
 // 外部修改 hash（书签/手输地址/前进后退）时应用视图状态
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {

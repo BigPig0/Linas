@@ -5,6 +5,7 @@
 #include "module_registry.h"
 #include <cctype>
 #include <cstdlib>
+#include <map>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -598,8 +599,7 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         return;
     }
 
-    // ---- 个人资料 / 自助改密（任意登录用户）----
-    // ---- 当前用户的界面偏好（主题/强调色，跟随账号）----
+    // ---- 当前用户的界面偏好（主题/强调色/聚合分组顺序，跟随账号）----
     if(path == "/api/profile/preferences") {
         auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
         if(auth == nullptr) {
@@ -608,43 +608,107 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         }
         if(msg.method == METHOD::GET) {
             const auto prefs = auth->UserPrefs(m_currentUser);
-            const auto theme = prefs.find("theme");
-            const auto accent = prefs.find("accent");
+            const auto valueOf = [&prefs](const char* key) {
+                const auto it = prefs.find(key);
+                return it == prefs.end() ? std::string() : it->second;
+            };
             cJSON* root = cJSON_CreateObject();
-            cJSON_AddStringToObject(root, "theme",
-                                    theme == prefs.end() ? "" : theme->second.c_str());
-            cJSON_AddStringToObject(root, "accent",
-                                    accent == prefs.end() ? "" : accent->second.c_str());
+            cJSON_AddStringToObject(root, "theme", valueOf("theme").c_str());
+            cJSON_AddStringToObject(root, "accent", valueOf("accent").c_str());
+            cJSON* groups = cJSON_Parse(valueOf("mountGroups").c_str());
+            if(!cJSON_IsArray(groups)) {
+                cJSON_Delete(groups);
+                groups = cJSON_CreateArray();
+            }
+            cJSON_AddItemToObject(root, "mountGroups", groups);
             cJSON_AddBoolToObject(root, "configured", !prefs.empty());
             SendJson(response, root);
             cJSON_Delete(root);
             return;
         }
         if(msg.method == METHOD::PUT || msg.method == METHOD::POST) {
-            const std::string theme = JsonString(msg.content, "theme");
-            const std::string accent = JsonString(msg.content, "accent");
-            bool valid = theme.size() <= 32;
-            for(char c : theme) {
-                if(!(std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_'))
-                    valid = false;
+            cJSON* body = cJSON_Parse(msg.content.c_str());
+            if(body == nullptr) {
+                SendError(response, 400, "请求体不是合法 JSON");
+                return;
             }
-            if(!accent.empty()) {
-                if(accent.size() != 7 || accent[0] != '#')
-                    valid = false;
-                else {
-                    for(size_t i = 1; i < accent.size(); ++i) {
-                        if(!std::isxdigit(static_cast<unsigned char>(accent[i])))
-                            valid = false;
+            const auto validToken = [](const std::string& value, size_t maxLen) {
+                if(value.size() > maxLen)
+                    return false;
+                for(char c : value) {
+                    if(!(std::isalnum(static_cast<unsigned char>(c)) || c == '-'
+                         || c == '_'))
+                        return false;
+                }
+                return true;
+            };
+            std::map<std::string, std::string> prefs;
+            bool invalid = false;
+
+            cJSON* theme = cJSON_GetObjectItemCaseSensitive(body, "theme");
+            if(theme != nullptr) {
+                if(!cJSON_IsString(theme) || !validToken(theme->valuestring, 32))
+                    invalid = true;
+                else
+                    prefs["theme"] = theme->valuestring;
+            }
+            cJSON* accent = cJSON_GetObjectItemCaseSensitive(body, "accent");
+            if(accent != nullptr) {
+                if(!cJSON_IsString(accent)) {
+                    invalid = true;
+                } else {
+                    const std::string value = accent->valuestring;
+                    bool ok = value.empty();
+                    if(!ok && value.size() == 7 && value[0] == '#') {
+                        ok = true;
+                        for(size_t i = 1; i < value.size(); ++i) {
+                            if(!std::isxdigit(static_cast<unsigned char>(value[i])))
+                                ok = false;
+                        }
+                    }
+                    if(!ok)
+                        invalid = true;
+                    else
+                        prefs["accent"] = value;
+                }
+            }
+            cJSON* groups = cJSON_GetObjectItemCaseSensitive(body, "mountGroups");
+            if(groups != nullptr) {
+                if(!cJSON_IsArray(groups)) {
+                    invalid = true;
+                } else {
+                    int count = 0;
+                    cJSON* item = nullptr;
+                    cJSON_ArrayForEach(item, groups) {
+                        if(!cJSON_IsString(item) || !validToken(item->valuestring, 32)
+                           || ++count > 64) {
+                            invalid = true;
+                            break;
+                        }
+                    }
+                    if(!invalid) {
+                        char* printed = cJSON_PrintUnformatted(groups);
+                        if(printed == nullptr) {
+                            invalid = true;
+                        } else {
+                            prefs["mountGroups"] = printed;
+                            cJSON_free(printed);
+                        }
                     }
                 }
             }
-            if(!valid) {
-                SendError(response, 400, "主题或强调色格式错误");
+            cJSON_Delete(body);
+
+            if(invalid) {
+                SendError(response, 400, "偏好格式错误");
+                return;
+            }
+            if(prefs.empty()) {
+                SendError(response, 400, "没有可保存的偏好");
                 return;
             }
             std::string error;
-            if(!auth->SetUserPrefs(m_currentUser, {{"theme", theme}, {"accent", accent}},
-                                   error)) {
+            if(!auth->SetUserPrefs(m_currentUser, prefs, error)) {
                 SendError(response, 400, error.empty() ? "保存失败" : error.c_str());
                 return;
             }
@@ -655,6 +719,7 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         return;
     }
 
+    // ---- 个人资料 / 自助改密（任意登录用户）----
     if(path == "/api/profile" || path == "/api/password") {
         auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
         if(auth == nullptr) {

@@ -1385,8 +1385,9 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 ### 个人资料与自助改密
 
 - `GET /api/profile`：当前用户（username/role/sessionTtl）；
-- `GET/PUT /api/profile/preferences`：主题与强调色（`{theme,accent,configured}`），
-  存 `user_prefs` 表，跟随账号；`localStorage` 只作首屏缓存；
+- `GET/PUT /api/profile/preferences`：主题、强调色与聚合页分组顺序
+  （`{theme,accent,mountGroups,configured}`），存 `user_prefs` 表，跟随账号；
+  `localStorage` 只作首屏缓存与旧数据迁移；
 - `POST /api/password`：`{oldPassword,newPassword}`——校验原口令后重置**自己的**
   口令（同时更新 NT 哈希，SMB 立即生效），原口令错误/新口令为空返回 400 并说明原因；
   只能修改自己（不接收用户名参数）。成功与失败均记审计（`user.password`）。
@@ -1486,6 +1487,18 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   不接受文件。4 秒后刷新相册/文件列表前会检查页签，用户已切走时不再强制跳回。
 - 自动化：交互测试覆盖事件绑定、drop 默认行为与页签路由（当前 239 项）。
 
+### Web 外壳布局（固定侧栏 + 页内滚动）
+
+- **桌面端**：`.app-shell` 固定 `100dvh` 且 `overflow:hidden`，`body` 不再滚动；
+  顶栏常驻，`#panel` 是唯一的页面滚动容器（自带滚动条并稳定预留宽度）。
+  因此侧栏不会随页面内容上下移动。
+- **侧栏收起**：不是整条隐藏，而是变成 `64px` 图标栏；品牌标记、每个页签图标、
+  退出图标仍可见，文字/分组标题隐藏，图标用 `title` 做悬浮提示。
+  `.side-nav` 自身 `overflow-y:auto`，导航过长时只在侧栏内部滚动。
+- **聚合/设置分栏页**：`#panel.has-split` 改为填充剩余高度，内部
+  `.mounts-main` / `.settings-page` 各自滚动。
+- **移动端**（≤900px）：保持 `body` 滚动与抽屉式侧栏，收起=完全移出屏幕。
+
 ### Web URL 状态与滚动位置记忆
 
 - **可分享的地址**：页签写入 `#<tab>`；相册页附带 `by/album/q/order/lib/fav/tag`，
@@ -1495,8 +1508,9 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - **解析与校验**：`parseHash()` 只接受白名单页签；`applyHash()` 对非法的分组/排序值
   回退到默认（按月/最新），未知页签不改当前视图。媒体/文件页缺省参数会重置为该页
   默认视图；登录后 `showMain()` 会重新应用当前 hash，登录页改地址也能生效。
-- **滚动记忆**：`loadTab()` 在离开前把 `window.scrollY` 存进 `state.scrollPos[tab]`，
-  渲染完成后仅在页签切换时恢复；相册进入内容、文件页进入目录/上级/切换共享时回到顶部。
+- **滚动记忆**：`loadTab()` 在离开前把页面滚动容器的 `scrollTop` 存进
+  `state.scrollPos[tab]`，渲染完成后仅在页签切换时恢复；相册进入内容、文件页进入
+  目录/上级/切换共享时回到顶部。
 - 自动化：交互测试覆盖 hash 往返/编码/非法值回退与滚动位置取整/归零（当前 239 项）。
 
 ### Web 全局快捷键
@@ -1541,9 +1555,10 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   `/theme-init.js`，读取 `localStorage.linas_theme`；没有记录时默认「纸感」，
   把 `data-theme` 写到 `<html>` 上。app.js 只负责同步按钮图标，
   避免脚本加载前先渲染一帧浅色（外部脚本也更符合 `script-src 'self'`）。
-- **账号级偏好**：主题与强调色存 `user_prefs(user_name,skey,value)`，登录后由
-  `GET /api/profile/preferences` 对齐并以服务端为准（服务端无记录时把本机值上传）；
-  修改时先写 `localStorage` 立即生效，再防抖 `PUT` 回数据库。
+- **账号级偏好**：主题、强调色与聚合页左侧分组顺序存
+  `user_prefs(user_name,skey,value)`，登录后由 `GET /api/profile/preferences`
+  对齐并以服务端为准（服务端无记录时把本机值上传）；修改时先写 `localStorage`
+  立即生效，再防抖 `PUT` 回数据库。
 - **变量化配色**：新增 `--bg-soft/--accent-action/--danger/--good/--warn/--ai/--shadow`
   等变量，卡片、输入框、表格、弹窗、toast、趋势卡片、状态色全部走变量；深色主题在
   `html[data-theme="dark"]` 覆盖，并用 `color-scheme: dark` 让滚动条与原生控件跟随。
@@ -1551,8 +1566,9 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - **局部适配**：缩略图星标在深色下改半透明黑底；SVG 趋势图网格/刻度改用
   `.chart-grid`/`.chart-label` 类；灯箱、日志区保持原有深色，不随主题反转。
   顺带补充 `:focus-visible` 键盘焦点描边。
-- **切换与持久化**：头部新增 🌙/☀ 按钮，点击切换并写入 `localStorage`，同时更新
-  `<meta name="theme-color">`（移动端地址栏）；`persist=false` 用于首屏恢复，不重复写。
+- **切换与持久化**：头部主题按钮打开「主题与配色」弹窗（4 套主题 + 强调色 + 自定义）；
+  修改先写 `localStorage` 立即生效，再防抖同步到账号偏好（`user_prefs`）；
+  同时更新 `<meta name="theme-color">`（移动端地址栏），`persist=false` 用于恢复，不重复写。
 - 自动化：`scripts/frontend_interact.js` 覆盖应用/切换/持久化与 `persist=false`
   （当前 239 项）。
 
