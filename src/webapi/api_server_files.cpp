@@ -35,7 +35,6 @@
 #include "transcoder.h"
 #include "video_library.h"
 #include "remux.h"
-#include "storage_manager.h"
 
 namespace linas {
 
@@ -724,17 +723,6 @@ bool CApiServer::HandleUploadHeaders(uvNetPlus::Http::CHttpMsg& msg,
     if(fs::is_directory(fsPath, ec)) {
         SendError(response, 409, "target is a directory");
         return false;
-    }
-    // 硬配额：Content-Length 已知时按该值预检（不足 → 507，请求体不会被接收）
-    if(auto* storage = dynamic_cast<CStorageManager*>(m_app->FindModule("storage"))) {
-        std::string quotaError;
-        if(!storage->CheckWriteAllowed(fsPath, msg.contentLen, quotaError)) {
-            LINAS_WARN("文件上传被配额拒绝: %s（%s）", fsPath.c_str(), quotaError.c_str());
-            response.WriteHead(507, "Insufficient Storage",
-                               std::string("Content-Length: 0\r\n") + SecurityHeaders());
-            response.End();
-            return false;
-        }
     }
 
     if(fs::path(fsPath).has_parent_path())

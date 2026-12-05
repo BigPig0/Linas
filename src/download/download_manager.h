@@ -22,7 +22,6 @@ class CDownloadStore;
 class CHttpEngine;
 class CMountManager;
 class CShareManager;
-class CStorageManager;
 struct User;
 
 /**
@@ -263,7 +262,6 @@ private:
 
     CApplication*                m_app = nullptr;
     CAuthManager*                m_auth = nullptr;
-    CStorageManager*             m_storage = nullptr;
     CShareManager*               m_shares = nullptr;
     CMountManager*               m_mounts = nullptr;
     CMediaLibrary*               m_media = nullptr;

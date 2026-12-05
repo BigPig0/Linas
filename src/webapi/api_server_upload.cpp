@@ -28,7 +28,6 @@
 #include "log.h"
 #include "random.h"
 #include "share.h"
-#include "storage_manager.h"
 
 namespace fs = std::filesystem;
 
@@ -499,13 +498,6 @@ void CApiServer::HandleUploadSession(uvNetPlus::Http::CHttpMsg& msg,
         if(auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"))) {
             std::string quotaError;
             if(!auth->CheckUserQuota(user.name, size, quotaError)) {
-                SendError(response, 507, quotaError.c_str());
-                return;
-            }
-        }
-        if(auto* storage = dynamic_cast<CStorageManager*>(m_app->FindModule("storage"))) {
-            std::string quotaError;
-            if(!storage->CheckWriteAllowed(fsPath, size, quotaError)) {
                 SendError(response, 507, quotaError.c_str());
                 return;
             }

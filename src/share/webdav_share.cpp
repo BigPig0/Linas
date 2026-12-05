@@ -425,13 +425,6 @@ bool CWebDavShare::BeginPut(const std::string& path, uint64_t contentLength,
         }
     }
 
-    // 硬配额：Content-Length 已知时按该值预检（不足 → 507，请求体不会被接收）；
-    // chunked（contentLength == 0，长度未知）只检查是否还有余量
-    if(!m_manager.CheckQuota(fp.string(), contentLength, error)) {
-        LINAS_WARN("WebDAV: 拒绝流式 PUT %s（%s）", path.c_str(), error.c_str());
-        return false;                       // error 非空 → 507
-    }
-
     if(fp.has_parent_path())
         fs::create_directories(fp.parent_path(), ec);
     const fs::path temp = PartPathOf(fp);
@@ -553,12 +546,11 @@ bool CWebDavShare::Copy(const std::string& src, const std::string& dst, bool ove
     if(IsSameOrChild(fromC, toC) || IsSameOrChild(toC, fromC))
         return false;
 
-    // 配额：复制会增加目标卷与用户占用
+    // 配额：复制会增加用户占用
     const uint64_t bytes = TreeBytes(from);
     if(bytes > 0) {
         std::string quotaError;
-        if(!m_manager.CheckQuota(to.string(), bytes, quotaError)
-           || !m_manager.CheckUserQuota(m_user, bytes, quotaError)) {
+        if(!m_manager.CheckUserQuota(m_user, bytes, quotaError)) {
             LINAS_WARN("WebDAV: 拒绝复制 %s -> %s（%s）", src.c_str(), dst.c_str(),
                        quotaError.c_str());
             return false;
@@ -623,20 +615,6 @@ bool CWebDavShare::Move(const std::string& src, const std::string& dst, bool ove
                 fs::rename(old, to, backEc);
             }
             return false;
-        }
-        // 跨卷：复制 + 删除源；先确认目标卷有足够空间（用户配额净增为 0）
-        const uint64_t bytes = TreeBytes(from);
-        if(bytes > 0) {
-            std::string quotaError;
-            if(!m_manager.CheckQuota(to.string(), bytes, quotaError)) {
-                LINAS_WARN("WebDAV: 拒绝跨卷移动 %s -> %s（%s）", src.c_str(), dst.c_str(),
-                           quotaError.c_str());
-                if(!old.empty()) {
-                    std::error_code backEc;
-                    fs::rename(old, to, backEc);
-                }
-                return false;
-            }
         }
         if(!CopyTreeAtomic(from, to, false)) {
             if(!old.empty()) {

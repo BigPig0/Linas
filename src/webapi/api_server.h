@@ -108,7 +108,7 @@ private:
     static bool HasAccess(const User& user, const std::string& path,
                           uvNetPlus::Http::METHOD method);
 
-    /** 存储池/卷接口。 */
+    /** 存储健康接口（磁盘 SMART / 健康汇总）。 */
     void HandleStorage(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
                        const std::string& query, uvNetPlus::Http::CHttpResponse& response);
 

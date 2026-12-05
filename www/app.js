@@ -1295,32 +1295,10 @@ async function renderDisks(panel, promise) {
             `<td>${humanSize(d.total)}</td><td>${humanSize(d.free)} (${pct}%)</td>` +
             `<td${cls}>${health}</td>` +
             `<td>${d.removable ? '是' : '否'}</td>` +
-            `<td><button data-smart="${esc(d.name)}">SMART</button> ` +
-            (isAdmin() ? `<button data-selftest="${esc(d.name)}">自检</button> ` +
-                         `<button data-sleep="${esc(d.name)}">休眠</button>` : '') +
-            '</td></tr>';
+            `<td><button data-smart="${esc(d.name)}">SMART</button></td></tr>`;
   }
   panel.innerHTML = html + '</tbody></table>';
 
-  panel.querySelectorAll('[data-selftest]').forEach(b => b.onclick = async () => {
-    const type = (await modalConfirm('长自检（Extended）？', { okText: '长自检', cancelText: '短自检' })) ? 'long' : 'short';
-    try {
-      await api('/api/storage/smart/selftest', { method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ device: b.dataset.selftest, type }) });
-      notify('已触发 ' + (type === 'long' ? '长' : '短') + '自检（后台执行，可能数分钟）');
-    } catch (e) { notify('触发失败：' + e); }
-    showSelfTest(b.dataset.selftest);
-  });
-  panel.querySelectorAll('[data-sleep]').forEach(b => b.onclick = async () => {
-    if (!(await modalConfirm('让该磁盘立即休眠？', { okText: '休眠' }))) return;
-    try {
-      await api('/api/storage/disk/sleep', { method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ device: b.dataset.sleep }) });
-      notify('已发送休眠指令');
-    } catch (e) { notify('操作失败：' + e); }
-  });
   panel.querySelectorAll('[data-smart]').forEach(b => b.onclick = async () => {
     const res = await api('/api/storage/smart?device=' + encodeURIComponent(b.dataset.smart));
     const info = await res.json();
@@ -1330,63 +1308,11 @@ async function renderDisks(panel, promise) {
   });
 }
 
-async function showSelfTest(device) {
-  try {
-    const r = await (await api('/api/storage/smart/selftest?device=' + encodeURIComponent(device))).json();
-    const rows = r.history || [];
-    notify(`${device} 自检历史（${rows.length} 条）\n\n` +
-      rows.map(h => `#${h.index} ${h.type}\n  ${h.status}  剩余 ${h.remaining}%  寿命 ${h.lifeHours ?? '-'}h`)
-          .join('\n') + (r.error ? ('\n\n' + r.error) : ''));
-  } catch (e) { notify('读取失败：' + e); }
-}
-
 async function renderStorage(panel) {
-  const pools = await (await api('/api/storage/pools')).json();
-  const volumes = await (await api('/api/storage/volumes')).json();
-  let health = [];
-  try { health = await (await api('/api/storage/health')).json(); } catch (e) { health = []; }
   let raid = { count: 0, arrays: [], note: '' };
   try { raid = await (await api('/api/storage/raid')).json(); } catch (e) { /* 忽略：无 RAID 时不可用 */ }
-  const healthOf = (dev) => {
-    const h = health.find(x => x.device === dev);
-    if (!h) return '—';
-    if (!h.available) return '不可测';
-    const extra = (h.temperature !== undefined ? ` ${h.temperature}°C` : '') +
-                  (h.reallocatedSectors ? ` 重映射 ${h.reallocatedSectors}` : '');
-    if (h.health === 'FAILED') return `<span class="error">FAILED${extra}</span>`;
-    if (h.health === 'WARN') return `<span class="warn">WARN${extra}</span>`;
-    return `${h.health}${extra}`;
-  };
 
-  const admin = isAdmin();
-
-  let html = '<h3>存储池 ' + (admin ? '<button id="newPool">新建池</button>' : '') + '</h3>';
-  html += '<table><thead><tr><th>名称</th><th>路径</th><th>总量</th><th>可用</th><th></th></tr></thead><tbody>';
-  for (const p of pools) {
-    html += `<tr><td>${esc(p.name)}</td><td>${esc(p.path)}</td><td>${humanSize(p.total)}</td>` +
-            `<td>${humanSize(p.free)}</td><td>` +
-            (admin ? `<button data-del-pool="${esc(p.name)}">删除</button>` : '') + '</td></tr>';
-  }
-  html += '</tbody></table>';
-
-  html += '<h3>存储卷 ' + (admin ? '<button id="newVolume">新建卷</button>' : '') + '</h3>';
-  html += '<p class="muted">卷是池下的目录，不会自动出现在文件页；请在「共享」中把路径指向卷目录，或在影视/音乐/相册中添加该路径。</p>';
-  html += '<table><thead><tr><th>名称</th><th>池</th><th>路径</th><th>已用</th><th>配额</th><th>可用</th><th></th></tr></thead><tbody>';
-  for (const v of volumes) {
-    const quota = v.quota ? (humanSize(v.quota) + (v.enforce ? '（硬）' : '')) : '不限';
-    html += `<tr><td>${esc(v.name)}</td><td>${esc(v.pool)}</td><td class="muted">${esc(v.path)}</td>` +
-            `<td>${humanSize(v.used)}</td><td>${quota}</td><td>${humanSize(v.free)}</td><td>` +
-            `<button data-trend="${esc(v.name)}">趋势</button> ` +
-            (admin ? `<button data-quota="${esc(v.name)}">配额</button> ` +
-                     `<button data-rename-vol="${esc(v.name)}">改名</button> ` +
-                     `<button data-move-vol="${esc(v.name)}">换池</button> ` +
-                     `<button data-del-vol="${esc(v.name)}">删除</button>` : '') +
-            '</td></tr>';
-  }
-  html += '</tbody></table>';
-
-  // RAID 阵列（无阵列时只提示）
-  html += '<h3>RAID 阵列</h3>';
+  let html = '';
   if (!raid.arrays || !raid.arrays.length) {
     html += '<p class="muted">未检测到 RAID 阵列' +
       (raid.note ? ('（' + raid.note + '）') : '') + '</p>';
@@ -1402,90 +1328,7 @@ async function renderStorage(panel) {
     }
     html += '</tbody></table>';
   }
-
   panel.innerHTML = html;
-
-  const newPoolBtn = panel.querySelector('#newPool');
-  if (newPoolBtn) newPoolBtn.onclick = async () => {
-    const values = await openFormDialog('新建存储池', [
-      { key: 'name', label: '池名称', placeholder: '如 data' },
-      { key: 'path', label: '池路径', value: '', placeholder: './data/pool/<名称>' },
-    ], { okText: '创建',
-         validate: (v) => v.name.trim() ? '' : '池名称不能为空' });
-    if (!values) return;
-    await api('/api/storage/pools', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: values.name.trim(), path: values.path.trim() })
-    });
-    loadTab(state.tab || 'system');
-  };
-  const newVolumeBtn = panel.querySelector('#newVolume');
-  if (newVolumeBtn) newVolumeBtn.onclick = async () => {
-    const poolNames = pools.map(p => p.name);
-    const values = await openFormDialog('新建存储卷', [
-      { key: 'pool', label: '所属池', type: 'select',
-        value: poolNames[0] || '',
-        options: poolNames.map(p => ({ v: p, label: p })) },
-      { key: 'name', label: '卷名称', placeholder: '如 media' },
-    ], { okText: '创建',
-         validate: (v) => !v.name.trim() ? '卷名称不能为空'
-                        : (!v.pool ? '请先创建存储池' : '') });
-    if (!values) return;
-    await api('/api/storage/volumes', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pool: values.pool, name: values.name.trim() })
-    });
-    loadTab(state.tab || 'system');
-  };
-  panel.querySelectorAll('[data-del-pool]').forEach(b => b.onclick = async () => {
-    if (await modalConfirm('删除存储池 ' + b.dataset.delPool + '？', { danger: true, okText: '删除' })) {
-      await api('/api/storage/pools?name=' + encodeURIComponent(b.dataset.delPool), { method: 'DELETE' });
-      loadTab(state.tab || 'system');
-    }
-  });
-  panel.querySelectorAll('[data-trend]').forEach(b => b.onclick = () => openVolumeTrend(b.dataset.trend));
-  panel.querySelectorAll('[data-quota]').forEach(b => b.onclick = async () => {
-    const values = await openFormDialog('卷配额：' + b.dataset.quota, [
-      { key: 'quota', label: '配额（GB，0 = 不限）', type: 'number', value: '0' },
-      { key: 'enforce', label: '配额方式', type: 'select', value: '0',
-        options: [{ v: '0', label: '仅记录（超限只提醒）' },
-                  { v: '1', label: '硬配额（超出后拒绝写入）' }] },
-    ], { okText: '保存' });
-    if (!values) return;
-    await api('/api/storage/volumes/quota', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: b.dataset.quota,
-                             quota: (parseInt(values.quota, 10) || 0) * 1048576,
-                             enforce: values.enforce === '1' })
-    });
-    loadTab(state.tab || 'system');
-  });
-  panel.querySelectorAll('[data-rename-vol]').forEach(b => b.onclick = async () => {
-    const oldName = b.dataset.renameVol;
-    const newName = await modalPrompt('新卷名', oldName);
-    if (!newName || newName === oldName) return;
-    await api('/api/storage/volumes/rename', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: oldName, newName })
-    });
-    loadTab(state.tab || 'system');
-  });
-  panel.querySelectorAll('[data-move-vol]').forEach(b => b.onclick = async () => {
-    const name = b.dataset.moveVol;
-    const pool = await modalPrompt('目标存储池名', '');
-    if (!pool) return;
-    await api('/api/storage/volumes/move', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, pool })
-    });
-    loadTab(state.tab || 'system');
-  });
-  panel.querySelectorAll('[data-del-vol]').forEach(b => b.onclick = async () => {
-    if (await modalConfirm('删除存储卷 ' + b.dataset.delVol + '？', { danger: true, okText: '删除' })) {
-      await api('/api/storage/volumes?name=' + encodeURIComponent(b.dataset.delVol), { method: 'DELETE' });
-      loadTab(state.tab || 'system');
-    }
-  });
 }
 
 /**
@@ -8421,44 +8264,6 @@ async function restoreCurrentBackupPath() {
   } catch (e) { notify('提交失败：' + e); }
 }
 
-/*==================== 卷用量趋势 ====================*/
-
-async function openVolumeTrend(volume) {
-  let dlg = document.getElementById('trendDialog');
-  if (!dlg) {
-    dlg = document.createElement('div');
-    dlg.id = 'trendDialog';
-    dlg.className = 'modal';
-    dlg.innerHTML = '<div class="modal-box wide"><h3 id="trendTitle">卷用量趋势</h3>' +
-      '<div id="trendBody" style="margin-top:8px"></div>' +
-      '<div class="modal-actions"><button id="trendClose">关闭</button></div></div>';
-    document.body.appendChild(dlg);
-    dlg.onclick = (e) => { if (e.target === dlg) dlg.style.display = 'none'; };
-    dlg.querySelector('#trendClose').onclick = () => { dlg.style.display = 'none'; };
-  }
-  dlg.style.display = 'flex';
-  dlg.querySelector('#trendTitle').textContent = '卷用量趋势：' + volume;
-  const body = dlg.querySelector('#trendBody');
-  body.innerHTML = '<p class="muted">加载中…</p>';
-  let data = null;
-  for (const hours of [24, 24 * 7]) {
-    try {
-      data = await (await api(`/api/metrics/history?scope=volume&name=${encodeURIComponent(volume)}&hours=${hours}`)).json();
-      if (data.series && data.series.length >= 2) break;
-    } catch (e) { data = null; }
-  }
-  const series = (data && data.series) || [];
-  if (series.length < 2) {
-    body.innerHTML = '<p class="muted">采样点不足（趋势按采样周期累积；可在「系统」页调整采样间隔）</p>';
-    return;
-  }
-  const used = series.map(p => ({ ts: p.ts, value: p.total ? p.used / p.total * 100 : 0 }));
-  const last = series[series.length - 1];
-  body.innerHTML = '<div class="muted">当前 ' + humanSize(last.used) + ' / ' +
-    humanSize(last.total) + '（' + (last.total ? (last.used / last.total * 100).toFixed(1) : '0') + '%）</div>' +
-    svgTrend(used, { color: '#f59e0b', fmt: (v) => v.toFixed(0) + '%' });
-}
-
 /*==================== 重复文件检测 ====================*/
 
 async function openDedupDialog() {
@@ -9702,7 +9507,7 @@ async function renderSystem(panel) {
     `<tr><td>日志文件</td><td>${esc(cfg.logFile || '(未配置)')}</td></tr>` +
     `<tr><td>媒体库</td><td>扫描目录 ${esc(md.scanDir)}，周期 ${md.scanInterval}s，缩略图 ${md.thumbSize}px，` +
       `已索引 ${rt.media}</td></tr>` +
-    `<tr><td>存储</td><td>池 ${rt.pools ?? '-'} 个 / 卷 ${rt.volumes ?? '-'} 个 / 磁盘 ${(rt.disks || []).length} 个</td></tr>` +
+    `<tr><td>存储</td><td>磁盘 ${(rt.disks || []).length} 个</td></tr>` +
     `<tr><td>共享服务端口</td><td>FTP ${sh.ftpPort} · WebDAV ${sh.webdavPort} · SFTP ${sh.sftpPort} · SMB ${sh.smbPort}` +
       `（加密 ${sh.smbEncrypt ? '要求' : '可选'}，oplock ${sh.smbOplocks ? '开' : '关'}）</td></tr>` +
     `<tr><td>局域网发现</td><td>${sh.discover ? `开（WSD ${sh.wsdPort} / NBNS ${sh.nbnsPort}）` : '关'}</td></tr>` +
@@ -9775,7 +9580,7 @@ async function renderSystem(panel) {
     `<pre class="logs">${(logs.lines || []).map(l => esc(l)).join('\n')}</pre>`;
   // 磁盘与存储管理（原独立页签并入系统页）
   html += '<h3>磁盘管理</h3><div id="sysDisks"></div>' +
-    '<h3>存储管理</h3><div id="sysStorage"></div>';
+    '<h3>RAID 状态</h3><div id="sysStorage"></div>';
   panel.innerHTML = html;
   renderDisks(panel.querySelector('#sysDisks'), (await api('/api/disks')).json()).catch(() => {});
   renderStorage(panel.querySelector('#sysStorage')).catch(() => {});
@@ -11428,7 +11233,7 @@ async function renderUsers(panel, promise) {
   }
   html += '</tbody></table>';
   html += '<h3>用户</h3><table><thead><tr><th>ID</th><th>用户名</th><th>组</th>' +
-    '<th>存储配额</th><th>上传限速</th><th>下载限速</th><th>操作</th></tr></thead><tbody>';
+    '<th>私人空间配额</th><th>上传限速</th><th>下载限速</th><th>操作</th></tr></thead><tbody>';
   for (const u of users) {
     const quota = Number(u.quota || 0);
     const quotaText = quota > 0 ? humanSize(quota) : '不限';
@@ -11559,8 +11364,9 @@ async function renderUsers(panel, promise) {
         quota = Number(u.quota || 0);
       } catch (e) { /* 用量查询失败：仍允许设置 */ }
       const cur = quota > 0 ? (quota / 1073741824).toFixed(2) : '0';
-      const input = await modalPrompt('设置 ' + name + ' 的存储配额（单位 GB，0 = 不限）\n当前已用：'
-        + humanSize(used) + '\n当前配额：' + (quota > 0 ? humanSize(quota) : '不限'), cur);
+      const input = await modalPrompt('设置 ' + name + ' 的私人空间配额（单位 GB，0 = 不限）\n'
+        + '仅统计「我的网盘」与私人相册，不含共享目录。\n'
+        + '当前已用：' + humanSize(used) + '\n当前配额：' + (quota > 0 ? humanSize(quota) : '不限'), cur);
       if (input === null) return;
       const gb = Number(input);
       if (!isFinite(gb) || gb < 0) { notify('请输入不小于 0 的数字（GB）'); return; }

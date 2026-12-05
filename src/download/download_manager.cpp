@@ -27,7 +27,6 @@
 #include "scheduler.h"
 #include "share_manager.h"
 #include "share_path.h"
-#include "storage_manager.h"
 
 namespace fs = std::filesystem;
 
@@ -342,7 +341,6 @@ bool CDownloadManager::Open(const DbConfig& config) {
 bool CDownloadManager::Init(CApplication& app) {
     m_app = &app;
     m_auth = dynamic_cast<CAuthManager*>(app.FindModule("auth"));
-    m_storage = dynamic_cast<CStorageManager*>(app.FindModule("storage"));
     m_shares = dynamic_cast<CShareManager*>(app.FindModule("share"));
     m_mounts = dynamic_cast<CMountManager*>(app.FindModule("mount"));
     m_media = dynamic_cast<CMediaLibrary*>(app.FindModule("media"));
@@ -739,14 +737,6 @@ CDownloadManager::CreateResult CDownloadManager::CreateTask(const User& user,
             return CreateResult::Quota;
         }
     }
-    if(m_storage != nullptr) {
-        std::string quotaError;
-        if(!m_storage->CheckWriteAllowed(target.string(), 0, quotaError)) {
-            error = quotaError;
-            return CreateResult::Quota;
-        }
-    }
-
     const bool hasBtMeta = hasTorrentMeta || hasMagnetMeta;
     const std::string btName = hasBtMeta ? torrentMeta.name : std::string();
     DownloadTask task;
@@ -1323,10 +1313,6 @@ bool CDownloadManager::ApplyBtMetadata(DownloadTask& task,
        && !m_auth->CheckUserQuota(task.owner, snapshot.totalBytes, error)) {
         return false;
     }
-    if(m_storage != nullptr
-       && !m_storage->CheckWriteAllowed(targetDir.string(), snapshot.totalBytes, error)) {
-        return false;
-    }
 
     if(!m_store->UpdateMetadata(task.id, snapshot.infoHash, name, snapshot.totalBytes)) {
         error = "保存种子元数据失败";
@@ -1424,12 +1410,6 @@ void CDownloadManager::FinalizeBtTask(int64_t id) {
     }
     if(task.destRoot == "@private" && m_auth != nullptr
        && !m_auth->CheckUserQuota(task.owner, static_cast<int64_t>(size), error)) {
-        m_runtime.erase(id);
-        FailTask(id, error, true);
-        return;
-    }
-    if(m_storage != nullptr
-       && !m_storage->CheckWriteAllowed(dir.string(), static_cast<int64_t>(size), error)) {
         m_runtime.erase(id);
         FailTask(id, error, true);
         return;
@@ -1569,11 +1549,6 @@ void CDownloadManager::FinalizeTask(const DownloadTask& task) {
             FailTask(id, error, true);
             return;
         }
-    }
-    if(m_storage != nullptr
-       && !m_storage->CheckWriteAllowed(dir.string(), size, error)) {
-        FailTask(id, error, true);
-        return;
     }
     const fs::space_info space = fs::space(dir, ec);
     if(!ec && space.available < size) {

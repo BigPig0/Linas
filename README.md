@@ -20,7 +20,7 @@ Lithium NAS —— 私有 NAS 系统的功能合集。Linas 不是单一程序�
 | `src/metadata` | 媒体元数据存储（SQLite） |
 | `src/media` | 媒体库：扫描、签名识别、EXIF、缩略图、索引 |
 | `src/video` | 影视/音乐库：扫描、刮削、按需转码、播放进度 |
-| `src/storage` | 磁盘发现、存储池/卷管理、配额、SMART、挂载 |
+| `src/storage` | 磁盘发现、SMART 健康采样、RAID 只读状态 |
 | `src/share` | 文件共享：FTP/FTPS、WebDAV/HTTPS-DAV、SFTP、SMB2 |
 | `src/fs` | 文件系统操作、回收站 |
 | `src/download` | 下载任务 |
@@ -106,7 +106,7 @@ Linas 以**目录前缀**方式部署（默认 `/opt/linas`），不依赖包管
 | `[Video]` / `[Audio]` / `[Media]` | 影视/音乐/媒体扫描、转码、缩略图 |
 | `[Metadata]` | 元数据存储 |
 | `[Files]` / `[Download]` / `[Sync]` | 文件、下载、同步 |
-| `[Storage]` | 存储池/卷、磁盘 |
+| `[Storage]` | 磁盘容量刷新、SMART 采样与阈值 |
 | `[Share]` | FTP/FTPS、WebDAV、SFTP、SMB2 端口与 TLS |
 | `[Share.<name>]` | 单个共享：`path`、`writable`、`roles` |
 | `[Web]` | HTTP 端口、静态目录、鉴权开关 |

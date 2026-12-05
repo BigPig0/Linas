@@ -263,7 +263,6 @@ void CShareManager::LoadServiceConfig() {
 bool CShareManager::Init(CApplication& app) {
     m_app = &app;
     m_auth = dynamic_cast<CAuthManager*>(app.FindModule("auth"));
-    m_storage = dynamic_cast<CStorageManager*>(app.FindModule("storage"));   // 硬配额（可空）
 
     LoadServiceConfig();
     m_configFile = CConfig::File();
@@ -834,14 +833,6 @@ void CShareManager::EndTransfer() {
 int CShareManager::ActiveTransfers() const {
     std::lock_guard<std::mutex> lock(m_transferMutex);
     return m_activeTransfers;
-}
-
-bool CShareManager::CheckQuota(const std::string& fsPath, uint64_t bytes,
-                               std::string& error) const {
-    error.clear();
-    if(m_storage == nullptr)
-        return true;
-    return m_storage->CheckWriteAllowed(fsPath, bytes, error);
 }
 
 std::map<std::string, int> CShareManager::LivePorts() const {
@@ -1463,18 +1454,6 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
                     break;
                 }
             }
-            // 硬配额：先看是否有余量（FTP 不预先告知大小），再在流式中按累计字节拦截
-            uint64_t quotaRemaining = UINT64_MAX;
-            if(m_storage != nullptr) {
-                std::string quotaError;
-                if(!m_storage->CheckWriteAllowed(file.string(), 0, quotaError)) {
-                    LINAS_WARN("FTP: 拒绝写入 %s（%s）", file.string().c_str(), quotaError.c_str());
-                    EndTransfer();
-                    response.Reject("552 配额不足");
-                    break;
-                }
-                quotaRemaining = m_storage->VolumeQuotaRemaining(file.string());
-            }
             // 用户级配额：先看是否还有余量（FTP 不预先告知大小）
             {
                 std::string userQuotaError;
@@ -1578,29 +1557,13 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
                 break;
             }
             auto written = std::make_shared<uint64_t>(0);
-            auto exceeded = std::make_shared<bool>(false);
             auto failed = std::make_shared<bool>(false);
             const std::string temp = writePath.string();
-            response.OnReceiveData = [this, out, written, exceeded, failed, quotaRemaining,
-                                      temp, target, atomic, hadOriginal, originalSize](
+            response.OnReceiveData = [this, out, written, failed, temp, target, atomic,
+                                      hadOriginal, originalSize](
                                          const char* data, uint32_t len) {
-                if(*exceeded || *failed)
+                if(*failed)
                     return;
-                if(*written + len > quotaRemaining) {       // 硬配额超限：只回滚本次写入
-                    *exceeded = true;
-                    out->close();
-                    std::error_code ec;
-                    if(atomic)
-                        fs::remove(temp, ec);
-                    else if(hadOriginal)
-                        fs::resize_file(target, originalSize, ec);
-                    else
-                        fs::remove(target, ec);
-                    LINAS_WARN("FTP: 硬配额超限，已中断写入 %s（已写 %llu 字节，配额余量 %llu）",
-                               target.c_str(), static_cast<unsigned long long>(*written),
-                               static_cast<unsigned long long>(quotaRemaining));
-                    return;
-                }
                 out->write(data, len);
                 if(!*out) {                                 // 磁盘满/写失败：回滚
                     *failed = true;
@@ -1616,9 +1579,9 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
                 }
                 *written += len;
             };
-            response.OnReceiveComplete = [this, out, exceeded, failed, atomic, temp, target,
+            response.OnReceiveComplete = [this, out, failed, atomic, temp, target,
                                           targetPerms, hadOriginal, originalSize]() {
-                if(!*exceeded && !*failed) {
+                if(!*failed) {
                     out->close();
                     if(!*out) {                             // 关闭失败：回滚
                         std::error_code ec;
@@ -1919,15 +1882,6 @@ bool CShareManager::SftpAllowed(const std::string& user, const std::string& vpat
     if(write) {
         if(share == nullptr || !CanWrite(u, *share, "sftp"))
             return false;
-        if(m_storage != nullptr) {                 // 硬配额：无余量则拒绝写入
-            std::string quotaError;
-            const std::string abs = FsPathOfVPath(vpath);
-            if(!abs.empty() && !m_storage->CheckWriteAllowed(abs, 0, quotaError)) {
-                LINAS_WARN("SFTP: 拒绝 %s 写入 %s（%s）", user.c_str(), vpath.c_str(),
-                           quotaError.c_str());
-                return false;
-            }
-        }
         {   // 用户级配额：无余量则拒绝写入
             User u;
             std::string quotaError;
@@ -2071,14 +2025,6 @@ void CShareManager::StartSftp() {
                 return false;
             }
         }
-        if(m_storage == nullptr || length == 0)
-            return true;
-        std::string quotaError;
-        if(!m_storage->CheckWriteAllowed(path, length, quotaError)) {
-            LINAS_WARN("SFTP: 拒绝 %s 写入 %s（+%zu@%llu，%s）", user.c_str(), path.c_str(),
-                       length, static_cast<unsigned long long>(offset), quotaError.c_str());
-            return false;
-        }
         return true;
     };
     server->OnListen = [](uvNetPlus::Ssh::CSSHServer&, std::string_view err) {
@@ -2217,15 +2163,6 @@ void CShareManager::StartSmb() {
                            static_cast<unsigned long long>(offset), userQuotaError.c_str());
                 return false;
             }
-        }
-        if(m_storage == nullptr || length == 0)
-            return true;
-        std::string quotaError;
-        if(!m_storage->CheckWriteAllowed(path, length, quotaError)) {
-            LINAS_WARN("SMB: 拒绝 %s 写入 %s/%s（+%u@%llu，%s）", user.c_str(), share.c_str(),
-                       path.c_str(), length, static_cast<unsigned long long>(offset),
-                       quotaError.c_str());
-            return false;
         }
         return true;
     };
@@ -2499,22 +2436,6 @@ void CShareManager::StartWebDav() {
                 res.WriteHead(403, "Forbidden", "Content-Length: 0\r\n");
                 res.End();
                 return false;
-            }
-
-            // 硬配额：PUT 按 Content-Length 预检（未知长度则只检查是否有余量）
-            if(msg.method == METHOD::PUT && m_storage != nullptr && share != nullptr) {
-                const std::string length = GetHeader(msg, "Content-Length");
-                uint64_t need = 0;
-                if(!length.empty())
-                    need = static_cast<uint64_t>(std::strtoull(length.c_str(), nullptr, 10));
-                std::string quotaError;
-                const std::string abs = (fs::path(share->path) / rest).string();
-                if(!m_storage->CheckWriteAllowed(abs, need, quotaError)) {
-                    LINAS_WARN("WebDAV: 拒绝 PUT %s（%s）", path.c_str(), quotaError.c_str());
-                    res.WriteHead(507, "Insufficient Storage", "Content-Length: 0\r\n");
-                    res.End();
-                    return false;
-                }
             }
 
             // 每用户传输限速：上传走 uvnetplus 请求体限速，下载走应答队列限速

@@ -15,7 +15,6 @@
 #include "i_unix.h"
 #include "module.h"
 #include "share.h"
-#include "storage_manager.h"
 #include "webdav_share.h"
 
 /* SSH/SFTP 接口来自 uvnetplus（以 mbedtls 后端 + USE_SSH 构建时可用） */
@@ -100,7 +99,6 @@ public:
     int  ActiveTransfers() const;
 
     /** 硬配额校验（转发 storage 模块；未加载 storage 时永真） */
-    bool CheckQuota(const std::string& fsPath, uint64_t bytes, std::string& error) const;
     /**
      * 共享控制套接字路径（`<config>.share.sock`，仅本机 0600）：
      * linas-web 通过它通知独立的 linas-share 重建监听，不再使用标记文件轮询。
@@ -280,7 +278,6 @@ private:
 
     CApplication* m_app = nullptr;
     CAuthManager*    m_auth = nullptr;      // 可能为 nullptr
-    CStorageManager* m_storage = nullptr;   // 硬配额校验；未加载 storage 时为 nullptr
 
     /* 并发传输控制 */
     mutable std::mutex m_transferMutex;

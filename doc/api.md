@@ -114,24 +114,9 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
 | GET | `/api/disks` | 登录 | 磁盘/挂载点与容量 |
-| GET | `/api/storage/pools` | 登录 | 存储池列表 |
-| POST | `/api/storage/pools` | 管理员 | 创建 `{name,path}` |
-| DELETE | `/api/storage/pools?name=` | 管理员 | 删除 |
-| GET | `/api/storage/volumes` | 登录 | 卷列表（含 quota/enforce/used） |
-| POST | `/api/storage/volumes` | 管理员 | 创建 `{pool,name,quota}` |
-| DELETE | `/api/storage/volumes?name=` | 管理员 | 删除 |
-| POST | `/api/storage/volumes/quota` | 管理员 | 配额 `{name,quota,enforce}`（enforce=硬配额） |
-| POST | `/api/storage/volumes/rename` | 管理员 | 改名 `{name,newName}` |
-| POST | `/api/storage/volumes/move` | 管理员 | 换池 `{name,pool}` |
-| POST | `/api/storage/mount` | 管理员 | 挂载 `{device,mountPoint,fsType}`（经 linas-privd；助手离线返回 503） |
-| POST | `/api/storage/unmount` | 管理员 | 卸载 `{mountPoint}`（经 linas-privd；助手离线返回 503） |
 | GET | `/api/storage/smart?device=` | 登录 | 单盘 SMART 明细（按需采样；经 linas-privd） |
 | GET | `/api/storage/health` | 登录 | 全部磁盘的 SMART 缓存（温度/重映射/待映射） |
-| POST | `/api/storage/smart/selftest` | 管理员 | 触发自检 `{device,type:short|long|conveyance}` |
-| GET | `/api/storage/smart/selftest?device=` | 登录 | 自检历史（类型/状态/剩余%/寿命小时） |
-| POST | `/api/storage/disk/sleep` | 管理员 | 磁盘休眠 `{device}`（经 linas-privd 执行 hdparm -y；离线返回 503） |
-| POST | `/api/storage/disk/wake` | 管理员 | 唤醒 `{device}` |
-| GET | `/api/storage/raid` | 登录 | RAID 状态（解析 /proc/mdstat + mdadm） |
+| GET | `/api/storage/raid` | 登录 | RAID 只读状态（解析 /proc/mdstat + mdadm） |
 
 ## 共享
 

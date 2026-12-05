@@ -92,7 +92,7 @@ Run(): 各模块 Init → 各模块 Start → uv_run() → 各模块 Stop → �
 |---|---|---|---|
 | metadata | `linas_metadata` | 媒体元数据存储（sqlite 建表、增删查） | 可用 |
 | media | `linas_media` | 目录扫描、文件签名识别（图片 jpg/png/bmp/tif/gif/webp/heic/avif；视频 avi/mp4/mov/mpeg/flv/webm/mkv/3gp；音频 mp3/flac/wav/ogg/aac/m4a）、EXIF（拍摄时间/GPS）、音视频时长、增量索引、缩略图（ffmpeg） | 可用 |
-| storage | `linas_storage` | 磁盘/挂载点发现与容量统计 + 存储池/卷管理（建/删/改名/换池、软配额，持久化于 sqlite）+ SMART 健康后台采样与缓存 | 可用 |
+| storage | `linas_storage` | 磁盘/挂载点发现与容量统计 + SMART 健康后台采样与缓存 + RAID 只读状态 | 可用 |
 | auth | `linas_auth` | 用户表、`SHA1(salt+password)` 口令 + NT 哈希（SMB 用）、管理员初始化、内存会话（登录/校验/注销） | 可用 |
 | share | `linas_share` | FTP + WebDAV + SFTP + SMB2 服务端（浏览/下载/上传/改名/增删/复制/移动，复制/移动原子替换，路径与软链限定在共享根内）；WebDAV 同时可由 `linas-web` 以嵌入式模式挂载到同一 HTTP 端口 `/dav/` | 可用 |
 | webapi | `linas_webapi` | REST API + 令牌鉴权/角色授权 + 静态前端托管 + WebSocket 进度推送 | 可用 |
@@ -309,42 +309,11 @@ after 阶段回事件循环写库并发布 `backup.task` 事件（start/done/err
 
 - **磁盘**：Linux 读取 `/proc/mounts` + `statvfs`，Windows 枚举逻辑盘，
   过滤伪文件系统，输出容量与是否可移动。
-- **存储池**：具名根目录，持久化于 `pools(id,name,path)` 表；首次运行可按
-  `[Storage] defaultPool` 自动创建 `default` 池。
-- **存储卷**：存储池下的目录，持久化于 `volumes(id,name,pool,path,quota)` 表；
-  创建即在池目录下建目录，删除要求目录为空。
-- **多进程共用 sqlite**：`linas-web`/`linas-share`/… 常同时打开同一个 `linas.db`，
-  `CDatabase::Open`（sqlite）会设置 `PRAGMA busy_timeout=10000`、`journal_mode=WAL`、
-  `synchronous=NORMAL`，避免并发建表/迁移时出现 `database is locked` 导致模块初始化失败
-  （实测：两进程并发启动 3 轮均正常；修复前 linas-share 的 auth 初始化会因锁失败退出）。
-- **软配额**（默认）：每个卷可设 `quota`（字节，0=不限）；API 返回 `used`
-  （卷目录递归统计）与 `quota`，前端展示用量。**默认只统计展示、不拦截写入**；
-  同一卷另有 `enforce` 开关（默认 0），打开后即为下文的硬配额。
-- **卷改名/换池**：`POST /api/storage/volumes/rename`（`{name,newName}`，目录改名 +
-  更新库，非法名/重名/目标已存在均拒绝并返回原因）、`POST /api/storage/volumes/move`
-  （`{name,pool}`，同一文件系统用 `rename`，跨文件系统自动递归复制后删除源目录；
-  库更新失败时改名会回滚目录）。
-### 存储卷硬配额（写入拦截）
-
-- 卷新增 `enforce`（硬配额开关）：`POST /api/storage/volumes/quota {"name","quota","enforce"}`；
-  **用量按所在文件系统统计**（`capacity - available`，写入路径上开销恒定，不依赖递归扫描；
-  按目录精确配额需文件系统 project quota，当前未使用）。
-- `CStorageManager::CheckWriteAllowed(path, addBytes, error)`：按**最长前缀**找到硬配额卷，
-  `addBytes=0` 时只判断「是否还有余量」（大小未知的流式写入）。
-- 各服务接入：
-  - **WebDAV PUT**：按 `Content-Length` 预检，超限返回 **507 Insufficient Storage**；
-  - **FTP STOR/APPE**：开始前查余量（无余量回 552），流式写入时累计字节，超限即中断；
-    STOR 写同目录 `.linas-part-ftp-*`，正常完成才 `rename` 原子替换，失败/超限只清理
-    临时文件并保留原文件；APPE 超限/写失败回退到原大小（客户端看到传输中断）。
-  - **SFTP**：uvnetplus 新增 `OnSftpWrite(user, path, offset, len)`——每次 WRITE 前按字节
-    校验（超限回 PERMISSION_DENIED）；`OnSftpAccess(write)` 仍做路径/权限判定；
-  - **SMB**：uvnetplus 新增 `OnWrite(user, share, path, offset, len)`——每次 WRITE 前按字节
-    校验（超限回 `STATUS_DISK_FULL`）；
-  - 配额规则带 2 秒缓存（`SetQuota` 立即失效），避免每次写入都查库；用量仍按 statvfs 实时取。
-- `linas-share` 的模块列表加入 `storage`（配额校验需要），操作记审计 `storage.quota`。
-- 实测：SMB/SFTP 上传超配额被拒（SMB `STATUS_DISK_FULL`、SFTP `PermissionError`），
-  余量充足时 100KiB/2MiB 上传成功且落盘内容 SHA-1 一致。
-
+- **只读监控**：存储模块只提供磁盘发现、SMART 健康采样与 RAID 状态展示；
+  不提供存储池/卷、配额、挂载/卸载、磁盘休眠或 RAID 写操作：
+  高风险运维（建池、扩缩容、重建阵列等）交给宿主系统的 mdadm/LVM/文件系统工具。
+- **历史表**：旧库中可能残留 `pools`/`volumes`/`volume_samples`，模块已不再读写，
+  确认无用后可手工 `DROP TABLE`。
 ### 媒体：HEIC/AVIF 缩略图与离线反向地理编码
 
 - **缩略图回退**：ffmpeg 路径失败（HEIC/AVIF 等容器）时调用 ImageMagick
@@ -778,19 +747,17 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 
 ### 用户级存储配额
 
-- **背景**：卷硬配额按文件系统统计，无法表达「每个用户最多用 N GB」；
-  用户之间互相挤占空间是 NAS 的常见抱怨。
+- **背景**：需要表达「每个用户最多用 N GB」，并避免用户之间互相挤占私人空间。
 - **实现**：
   * `users` 表增加 `quota`（字节，0 = 不限）；`POST /api/users/quota` 设置、
     `GET /api/users/usage?username=` 查询（`used/quota/free`）。
   * **统计口径**：用量 = 用户的**私人空间**（`<网盘根>/.users/<用户名>`）+
     **私有相册**（`<相册根>/.users/<用户名>`）的递归占用（跳过符号链接）；
     递归统计开销大 → 10 秒缓存。
-  * **写入口拦截**（与卷硬配额并存）：网盘上传（按 Content-Length 预检 → 507）、
+  * **写入口拦截**：网盘上传（按 Content-Length 预检 → 507）、
     WebDAV PUT（按 Content-Length）、FTP STOR（大小未知 → 先判余量，流式按累计字节）、
     SFTP/SMB 写回调（按字节）。任一入口超限即拒绝并写审计/日志。
   * 管理员在「用户」页可设置配额（单位 GB，0 = 不限），并看到当前用量。
-- **与卷硬配额的分工**：卷配额管「卷不能被写爆」，用户配额管「某个人不能占满卷」。
 
 ### 每用户传输限速（全协议）
 
@@ -989,12 +956,13 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
     API Token 的 read/ticket 作用域照常拒绝）。系统状态导入/导出仅管理员。
   * **表单化交互**：原来「连续弹出多个输入框」的操作合并为单个表单弹窗
     （通用 `openFormDialog`）：新建/编辑用户（口令无默认值、用户组下拉默认普通用户）、
-    新建用户组、用户限速、备份任务新建/编辑、存储池/卷/配额、外部图库登记、
+    新建用户组、用户限速、备份任务新建/编辑、外部图库登记、
     分享链接、挂载离线下载、API Token 等；下拉选择代替手动输入的场合一律用下拉。
 - 登录后默认进入首页：系统概况（健康/版本/监听/数据库/共享端口）、功能模块概览
   （含跳转按钮）、管理员的磁盘摘要表（含磁盘设置齿轮）。
-- 「磁盘」「存储」不再是独立页签：展示性内容并入首页，完整管理界面（SMART/自检/休眠、
-  存储池/卷/RAID）内嵌到系统页（`renderSystem` 复用 `renderDisks`/`renderStorage`）。
+- 「磁盘」「存储」不再是独立页签：展示性内容并入首页，完整管理界面
+  （SMART 健康与 RAID 只读状态）内嵌到系统页（`renderSystem` 复用
+  `renderDisks`/`renderStorage`）。
 - URL hash 页签集合同步更新（`#dashboard` 等）；文件/相册使用专门的设置弹窗
   （见下节「文件库与相册库」）。
 
@@ -1382,20 +1350,18 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   大相册改为**分页 + 滚动加载**（每页 120，IntersectionObserver 预取 600px，
   无 IO 时退化为「加载更多」按钮），并用 `X-Total-Count` 显示「共 N 项（已显示 M）」。
 
-### 存储运维：SMART 自检 / 磁盘休眠 / RAID 状态
+### 存储健康：SMART 采样 / RAID 只读状态
 
-- **SMART 自检**：`POST /api/storage/smart/selftest {device,type:short|long|conveyance}` 调用
-  `[Storage] smartctlBin -t <type> <dev>`；`GET /api/storage/smart/selftest?device=`
-  解析 `-l selftest`（序号/类型/状态/剩余%/寿命小时）；`[Storage] smartSelfTestHours`
-  （0=关）按小时对所有磁盘做短自检。设备路径做白名单校验（防命令注入）。
-- **磁盘休眠**：`POST /api/storage/disk/sleep {device}` 调 `hdparm -y`（通常需 root，
-  失败返回系统原因）；`wake` 读取一个块触发 spin-up（不依赖 hdparm）。
+- **SMART**：`GET /api/storage/smart?device=` 返回单盘健康与明细；
+  `GET /api/storage/health` 返回全部磁盘的后台采样缓存；
+  `[Storage] smartInterval`（秒，0=关闭）控制采样周期，设备路径严格校验 `/dev/` 前缀。
 - **RAID 状态**：`GET /api/storage/raid` 解析 `[Storage] mdstatPath`（默认 /proc/mdstat）
   的阵列名/级别/状态/成员数（`[n/m]` 与 `[UU_]` 判定 degraded/inactive），并用
-  `mdadm --detail --scan` 补充明细（不存在则跳过）；无 mdstat 时返回 `note` 而非报错。
-- 可测性：`ListRaidFrom(path)` 与 `ParseSelfTestHistory(text)` 为纯解析入口，
-  单测覆盖健康/降级/inactive 与自检历史；前端磁盘页提供「自检/休眠」，
-  存储页展示 RAID 表（降级橙色、inactive 红色）。
+  `mdadm --detail --scan` 补充明细（不存在则跳过）；无 mdstat 时返回 `note` 而非报错；
+  只读，不提供创建/重建/移除等写操作。
+- 可测性：`ListRaidFrom(path)` 为纯解析入口，单测覆盖健康/降级/inactive；
+  系统页的 RAID 表降级橙色、inactive 红色。
+- 已移除：SMART 自检触发与历史、磁盘休眠/唤醒、挂载/卸载、存储池/卷与配额 API。
 
 ### 认证增强：会话管理 / API Token / 两步验证
 
@@ -1439,7 +1405,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   | POST | `/api/files/rename?share=&path=` | 重命名（body `newName`） |
   | DELETE | `/api/files?share=&path=` | 删除（目录递归；禁止删共享根） |
 - 安全：相对路径 `weakly_canonical` 归一化并校验仍在共享根内（越界 403）；共享不存在/无权 404；
-  只读共享的写操作 403。上传前按 `Content-Length` 做硬配额预检（不足 507，请求体不接收）；
+  只读共享的写操作 403。上传前按 `Content-Length` 做用户私人空间配额预检（不足 507，请求体不接收）；
   上传中断（客户端断开）自动删除临时文件。所有写操作记审计（files.upload/mkdir/rename/delete）。
 - 前端「文件」页：共享选择、面包屑、上一级、新建目录、多文件上传、下载/重命名/删除。
 
@@ -1589,7 +1555,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 
 - uvnetplus 提供 `CHttpServer::OnRequestHeaders` + `CHttpMsg::bodySink`（请求体逐块交付），
   WebDAV 侧经 `IDavHandler::BeginPut/WritePut/EndPut` 边收边写：`BeginPut` 先按
-  `Content-Length` 做硬配额预检（不足 → **507**，请求体不被接收），随后分块落盘，
+  `Content-Length` 做用户私人空间配额预检（不足 → **507**，请求体不被接收），随后分块落盘，
   `EndPut` 收尾（失败时删除半成品）。**chunked（无 Content-Length）同样流式**：
   块长度行/块扩展/尾部头均由 HTTP 层状态机解析，数据块直接交付 `bodySink`；
   `BeginPut` 收到长度 0（未知）时只检查「是否还有余量」。上限 64MB 的整体缓冲路径
@@ -1693,7 +1659,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   以及配置摘要（数据库后端与库名、日志文件、媒体扫描目录/周期/缩略图尺寸、
   共享服务端口与开关（FTP/WebDAV/SFTP/SMB、`smbEncrypt`/`smbOplocks`/`smbLeases`/
   `smbCompress`/`smbIpc`/`smbDomain`、局域网发现与 WSD/NBNS 端口）、Web 静态目录与会话 TTL）
-  与运行时概览（媒体条目数、磁盘数、存储池/卷数）。
+  与运行时概览（媒体条目数、磁盘数）。
 - `GET /api/logs?lines=N`（N ≤ 500）：从**滚动日志文件尾部**回看最多 256 KiB 取最后 N 行；
   日志文件由日志配置（`appender.<name>.fileName`）在 `CApplication::Init` 时解析
   （`CApplication::LogFilePath()`），避免把日志配置读进业务配置。
@@ -1703,13 +1669,13 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 
 ### 数据模型
 
-当前共 **22 张表**（按模块归属，schema 版本由 `schema_version` 表按模块管理）：
+当前表（按模块归属，schema 版本由 `schema_version` 表按模块管理）：
 
 | 模块 | 表 |
 |---|---|
 | metadata | `media`（含 `thumb`/`duration_ms`/`lib_id`/`path_hash`）、`media_favorites`、`media_tags`（按用户）、`media_libs`、`media_lib_users`、`ai_models`、`media_ai`、`people`、`media_people`、`metric_samples` |
 | auth | `users`（含 `ntHash`/`totpSecret`/`totpEnabled`/`recoveryCodes`）、`sessions`、`api_tokens`、`audit_log` |
-| storage | `pools`、`volumes`（含 `enforce`）、`volume_samples` |
+| storage | 无（池/卷/配额已移除；旧库残留的空表可手工清理） |
 | backup | `backup_tasks`、`backup_history` |
 | video | `video_items`、`video_progress`（影视）；`audio_items`、`audio_progress`（音乐，独立表） |
 | webapi | `share_links` |
@@ -1727,7 +1693,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 | 程序 | 运行用户 | 注册模块 | 用途 |
 |---|---|---|---|
 | `linas-web` | 普通用户（如 `linas`） | storage + fs + sync + auth + media + video + backup + share(embedded) + mount + download + rdesk + priv + webapi | Web 管理服务（网盘/相册/影视/音乐/备份/远程桌面/管理面），WebDAV 内嵌 `/dav` |
-| `linas-share` | 普通用户（如 `linas`，**系统级 unit**） | auth + storage + share | FTP/SFTP/WebDAV/SMB2/局域网发现；仅授予 `CAP_NET_BIND_SERVICE` 绑定 21/22/137/445 |
+| `linas-share` | 普通用户（如 `linas`，**系统级 unit**） | auth + share | FTP/SFTP/WebDAV/SMB2/局域网发现；仅授予 `CAP_NET_BIND_SERVICE` 绑定 21/22/137/445 |
 | `linas-privd` | **root**（极小） | 无（不加载业务模块） | 特权动作代理：mount/umount/mkfs/mdadm/SMART/hdparm/LED |
 | `linas-media` 等 | — | 单模块 | 仅调试构建（`LINAS_BUILD_DEV_APPS=ON`） |
 
@@ -1778,7 +1744,7 @@ Samba 账号通过一次性迁移 `linas-share --import-samba-users`（root 执�
 **迁移阶段**（每步可独立上线/回滚）：
 
 - **P0**：安装列表收敛为 `linas-web` + `linas-share`（调试程序改可选构建）；
-- **P1**：`linas-privd` + 存储特权操作（mount/umount/SMART/休眠）走 RPC；
+- **P1**：`linas-privd` + 存储特权操作（mount/umount/SMART）走 RPC；
 - **P2（已完成）**：共享重载改为 web 主动通知（控制套接字），去掉 `.restart` 文件轮询；
 - **P3（可选）**：低端口 socket activation、SMB 每连接线程化。
 
@@ -1947,7 +1913,7 @@ cmake --build build/Linas      # 不加 -j
   检查均已落地；GitHub Actions 每周一 03:00 UTC 定时跑覆盖率并归档 HTML 报告。
 - **媒体**：扫描/识别/EXIF/时长/缩略图（含 HEIC·AVIF）/8 种相册（月/日/地点/类型/格式/人物/物体/场景）/地点反查/原文件 Range/
   灯箱/标签收藏/重复检测/转封装（含可选压缩）/文件名搜索与排序/多选批量操作/时间轴跳转 均已实现。
-- **存储**：池/卷/软硬配额/SMART 明细与阈值/自检/休眠/RAID 状态/卷用量趋势 已实现。
+- **存储**：磁盘容量/SMART 明细与阈值/RAID 只读状态 已实现；池/卷/配额/自检/休眠已移除。
 - **共享**：FTP/FTPS/WebDAV/HTTPS-DAV/SFTP/SMB2（租约/压缩框架/IPC$/发现；WebDAV 已支持
   `Range`（206/416、只读所需区间，大文件不再整读入内存））+
   三维授权 + 在线编辑 + 回收站 + 分享链接 + 并发上限 + 下载限速 + ZIP 打包 +

@@ -2026,7 +2026,7 @@ void CApiServer::HandleSystem(uvNetPlus::Http::CHttpResponse& response)
     cJSON_AddItemToObject(config, "web", web);
     cJSON_AddItemToObject(root, "config", config);
 
-    // 运行时概览：磁盘 / 存储池卷 / 媒体库
+    // 运行时概览：磁盘 / 媒体库
     cJSON* runtime = cJSON_CreateObject();
     cJSON_AddNumberToObject(runtime, "media", static_cast<double>(m_store.CountMedia()));
     if(auto* storage = dynamic_cast<CStorageManager*>(m_app->FindModule("storage"))) {
@@ -2039,9 +2039,6 @@ void CApiServer::HandleSystem(uvNetPlus::Http::CHttpResponse& response)
             cJSON_AddItemToArray(disks, d);
         }
         cJSON_AddItemToObject(runtime, "disks", disks);
-        cJSON_AddNumberToObject(runtime, "pools", static_cast<double>(storage->ListPools().size()));
-        cJSON_AddNumberToObject(runtime, "volumes",
-                                static_cast<double>(storage->ListVolumes().size()));
     }
     cJSON_AddItemToObject(root, "runtime", runtime);
 
@@ -2309,127 +2306,6 @@ void CApiServer::HandleStorage(uvNetPlus::Http::CHttpMsg& msg, const std::string
         return;
     }
 
-    auto jsonField = [&msg](const char* key) -> std::string {
-        cJSON* body = cJSON_Parse(msg.content.c_str());
-        if(body == nullptr)
-            return "";
-        cJSON* item = cJSON_GetObjectItemCaseSensitive(body, key);
-        std::string value = cJSON_IsString(item) ? item->valuestring : "";
-        cJSON_Delete(body);
-        return value;
-    };
-
-    // ---- 存储池 ----
-    if(path == "/api/storage/pools") {
-        if(msg.method == METHOD::GET) {
-            cJSON* root = cJSON_CreateArray();
-            for(const auto& pool : storage->ListPools()) {
-                cJSON* item = cJSON_CreateObject();
-                cJSON_AddNumberToObject(item, "id", pool.id);
-                cJSON_AddStringToObject(item, "name", pool.name.c_str());
-                cJSON_AddStringToObject(item, "path", pool.path.c_str());
-                cJSON_AddNumberToObject(item, "total", static_cast<double>(pool.totalBytes));
-                cJSON_AddNumberToObject(item, "free", static_cast<double>(pool.freeBytes));
-                cJSON_AddItemToArray(root, item);
-            }
-            SendJson(response, root);
-            cJSON_Delete(root);
-            return;
-        }
-        if(msg.method == METHOD::POST) {
-            if(storage->CreatePool(jsonField("name"), jsonField("path"))) {
-                AuditAdmin("pool.create", jsonField("name"), true, jsonField("path"));
-                SendOk(response, 201, "created");
-            }
-            else
-                SendError(response, 400, "create failed");
-            return;
-        }
-        if(msg.method == METHOD::DEL) {
-            const std::string pool = UrlDecode(QueryValue(query, "name"));
-            if(storage->RemovePool(pool)) {
-                AuditAdmin("pool.remove", pool, true);
-                SendOk(response, 200, "removed");
-            }
-            else
-                SendError(response, 404, "not found");
-            return;
-        }
-    }
-
-    // ---- 存储卷 ----
-    if(path == "/api/storage/volumes") {
-        if(msg.method == METHOD::GET) {
-            cJSON* root = cJSON_CreateArray();
-            for(const auto& volume : storage->ListVolumes()) {
-                cJSON* item = cJSON_CreateObject();
-                cJSON_AddNumberToObject(item, "id", volume.id);
-                cJSON_AddStringToObject(item, "name", volume.name.c_str());
-                cJSON_AddStringToObject(item, "pool", volume.pool.c_str());
-                cJSON_AddStringToObject(item, "path", volume.path.c_str());
-                cJSON_AddNumberToObject(item, "total", static_cast<double>(volume.totalBytes));
-                cJSON_AddNumberToObject(item, "free", static_cast<double>(volume.freeBytes));
-                cJSON_AddNumberToObject(item, "quota", static_cast<double>(volume.quota));
-                cJSON_AddBoolToObject(item, "enforce", volume.enforce);
-                cJSON_AddNumberToObject(item, "used", static_cast<double>(volume.usedBytes));
-                cJSON_AddItemToArray(root, item);
-            }
-            SendJson(response, root);
-            cJSON_Delete(root);
-            return;
-        }
-        if(msg.method == METHOD::POST) {
-            if(storage->CreateVolume(jsonField("pool"), jsonField("name"), JsonUint(msg.content, "quota")))
-                SendOk(response, 201, "created");
-            else
-                SendError(response, 400, "create failed");
-            return;
-        }
-        if(msg.method == METHOD::DEL) {
-            if(storage->RemoveVolume(UrlDecode(QueryValue(query, "name"))))
-                SendOk(response, 200, "removed");
-            else
-                SendError(response, 404, "not found");
-            return;
-        }
-    }
-
-    // ---- 卷配额 ----
-    if(path == "/api/storage/volumes/quota" && msg.method == METHOD::POST) {
-        const bool enforce = JsonBool(msg.content, "enforce");
-        if(storage->SetQuota(jsonField("name"), JsonUint(msg.content, "quota"), enforce)) {
-            AuditAdmin("storage.quota", jsonField("name"), true,
-                       std::string(enforce ? "硬配额 " : "配额 ")
-                       + std::to_string(JsonUint(msg.content, "quota")) + " 字节");
-            SendOk(response, 200, "updated");
-        }
-        else
-            SendError(response, 404, "not found");
-        return;
-    }
-
-    // ---- 卷改名 / 换池 ----
-    if(path == "/api/storage/volumes/rename" && msg.method == METHOD::POST) {
-        std::string error;
-        if(storage->RenameVolume(jsonField("name"), jsonField("newName"), error)) {
-            AuditAdmin("volume.rename", jsonField("name"), true, "→ " + jsonField("newName"));
-            SendOk(response, 200, "renamed");
-        }
-        else
-            SendError(response, 400, error.empty() ? "rename failed" : error.c_str());
-        return;
-    }
-    if(path == "/api/storage/volumes/move" && msg.method == METHOD::POST) {
-        std::string error;
-        if(storage->MoveVolume(jsonField("name"), jsonField("pool"), error)) {
-            AuditAdmin("volume.move", jsonField("name"), true, "→ 池 " + jsonField("pool"));
-            SendOk(response, 200, "moved");
-        }
-        else
-            SendError(response, 400, error.empty() ? "move failed" : error.c_str());
-        return;
-    }
-
     // ---- 磁盘健康汇总（读取后台采样缓存，不阻塞事件循环）----
     if(path == "/api/storage/health" && msg.method == METHOD::GET) {
         cJSON* root = cJSON_CreateArray();
@@ -2489,35 +2365,6 @@ void CApiServer::HandleStorage(uvNetPlus::Http::CHttpMsg& msg, const std::string
         return;
     }
 
-    // ---- 挂载/卸载 ----
-    if(path == "/api/storage/mount" && msg.method == METHOD::POST) {
-        response.async = true;
-        storage->MountAsync(jsonField("device"), jsonField("mountPoint"), jsonField("fsType"),
-                            [responsePtr = &response](bool ok, const std::string& error) {
-            if(ok) {
-                SendOk(*responsePtr, 200, "mounted");
-                return;
-            }
-            const int status = error.find("权限服务离线") != std::string::npos ? 503 : 400;
-            SendError(*responsePtr, status, error.c_str());
-        });
-        return;
-    }
-    if(path == "/api/storage/unmount" && msg.method == METHOD::POST) {
-        response.async = true;
-        storage->UnmountAsync(jsonField("mountPoint"),
-                              [responsePtr = &response](bool ok, const std::string& error) {
-            if(ok) {
-                SendOk(*responsePtr, 200, "unmounted");
-                return;
-            }
-            const int status = error.find("权限服务离线") != std::string::npos ? 503 : 400;
-            SendError(*responsePtr, status, error.c_str());
-        });
-        return;
-    }
-
-    SendError(response, 404, "not found");
 }
 
 void CApiServer::HandleMetrics(uvNetPlus::Http::CHttpResponse& response) {
@@ -2556,10 +2403,6 @@ void CApiServer::HandleMetrics(uvNetPlus::Http::CHttpResponse& response) {
 
     // 存储
     if(auto* storage = dynamic_cast<CStorageManager*>(m_app->FindModule("storage"))) {
-        out << "# HELP linas_storage_pools 存储池数量\n# TYPE linas_storage_pools gauge\n";
-        out << "linas_storage_pools " << storage->ListPools().size() << "\n";
-        out << "# HELP linas_storage_volumes 存储卷数量\n# TYPE linas_storage_volumes gauge\n";
-        out << "linas_storage_volumes " << storage->ListVolumes().size() << "\n";
         out << "# HELP linas_disk_total_bytes 挂载点总容量\n# TYPE linas_disk_total_bytes gauge\n";
         out << "# HELP linas_disk_free_bytes 挂载点可用容量\n# TYPE linas_disk_free_bytes gauge\n";
         for(const auto& disk : storage->Disks()) {
@@ -2684,23 +2527,9 @@ void CApiServer::SampleMetrics() {
         cJSON_Delete(health);
     }
 
-    // 卷用量（按卷所在文件系统；与硬配额口径一致，开销恒定）
-    if(auto* storage = dynamic_cast<CStorageManager*>(m_app->FindModule("storage"))) {
-        for(const auto& volume : storage->ListVolumes()) {
-            std::error_code ec;
-            const auto space = fs::space(volume.path, ec);
-            if(ec)
-                continue;
-            const uint64_t used = space.capacity > space.available
-                                      ? space.capacity - space.available : 0;
-            storage->AddVolumeSample(volume.name, used, space.capacity);
-        }
-    }
     if(m_metricRetentionDays > 0) {
         const int64_t cutoff = sample.ts - static_cast<int64_t>(m_metricRetentionDays) * 86400;
         m_store.PruneMetricSamples(cutoff);
-        if(auto* storage = dynamic_cast<CStorageManager*>(m_app->FindModule("storage")))
-            storage->PruneVolumeSamples(cutoff);
     }
 }
 
@@ -2709,43 +2538,12 @@ void CApiServer::HandleMetricHistory(const std::string& query,
     int hours = QueryInt(query, "hours", 24);
     if(hours < 1 || hours > 24 * 30)
         hours = 24;
-    const std::string scope = QueryValue(query, "scope");
-    const std::string volumeName = UrlDecode(QueryValue(query, "name"));
     int points = QueryInt(query, "points", 60);
     if(points < 5 || points > 500)
         points = 60;
 
     const int64_t now = static_cast<int64_t>(std::time(nullptr));
     const int64_t from = now - static_cast<int64_t>(hours) * 3600;
-    if(scope == "volume") {
-        if(volumeName.empty()) {
-            SendError(response, 400, "缺少 name");
-            return;
-        }
-        auto* storage = dynamic_cast<CStorageManager*>(m_app->FindModule("storage"));
-        if(storage == nullptr) {
-            SendError(response, 503, "storage module not available");
-            return;
-        }
-        const auto raw = storage->ListVolumeSamples(volumeName, from);
-        cJSON* root = cJSON_CreateObject();
-        cJSON_AddStringToObject(root, "volume", volumeName.c_str());
-        cJSON_AddNumberToObject(root, "from", static_cast<double>(from));
-        cJSON_AddNumberToObject(root, "to", static_cast<double>(now));
-        cJSON* series = cJSON_CreateArray();
-        for(const auto& item : raw) {
-            cJSON* node = cJSON_CreateObject();
-            cJSON_AddNumberToObject(node, "ts", static_cast<double>(item.ts));
-            cJSON_AddNumberToObject(node, "used", static_cast<double>(item.used));
-            cJSON_AddNumberToObject(node, "total", static_cast<double>(item.total));
-            cJSON_AddItemToArray(series, node);
-        }
-        cJSON_AddItemToObject(root, "series", series);
-        SendJson(response, root);
-        cJSON_Delete(root);
-        return;
-    }
-
     std::vector<MetricPoint> samples;
     for(const auto& s : m_store.ListMetricSamples(from)) {
         MetricPoint p;
