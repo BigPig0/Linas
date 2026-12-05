@@ -346,7 +346,7 @@ function handleWs(msg) {
     const d = msg.data || {};
     notify(`下载完成：${d.name || ('任务 ' + d.id)}`);
     if (document.getElementById('downloadTasksDialog')) refreshDownloadTasks();
-    if (state.tab === 'files') setTimeout(() => loadTab('files'), 300);
+    if (state.tab === 'files') setTimeout(() => refreshFilesView(), 300);
   }
   if (msg.topic === 'download.error') {
     const d = msg.data || {};
@@ -1224,6 +1224,20 @@ function loadingSkeleton(kind) {
     body + '</div>';
 }
 
+/** 文件页局部刷新：只替换 #panel 内容，不走页签骨架/整页重渲染 */
+async function refreshFilesView(opts = {}) {
+  if (state.tab !== 'files') return;
+  const panel = $('panel');
+  if (!panel) return;
+  if (opts.resetScroll) panel.scrollTop = 0;
+  try {
+    await renderFiles(panel);
+    if (state.tab === 'files') syncHash();
+  } catch (e) {
+    notify('加载失败：' + e);
+  }
+}
+
 async function loadTab(tab) {
   if (!tabAllowed(tab)) {
     state.tab = defaultTabForRole();       // 深链/残留 hash 越权时回落
@@ -1992,7 +2006,7 @@ async function dropUploadFiles(files) {
   const result = await uploadFilesWithProgress(files,
     f => fileApiUrl('/api/files/upload', state.filesShare, joinRel(state.filesPath, f.name)));
   if (result.canceled) notify(`已取消上传：成功 ${result.ok} 个`);
-  if (state.tab === 'files') loadTab('files');
+  if (state.tab === 'files') refreshFilesView();
 }
 
 /** 拖到存储页 = 上传到当前挂载/当前目录 */
@@ -3581,14 +3595,14 @@ function selectFilesLocation(key) {
     state.filesList = 'favorites';
     state.filesTrash = false;
     state.filesPath = '';
-    loadTab('files');
+    refreshFilesView({ resetScroll: true });
     return;
   }
   state.filesList = '';
   state.filesTrash = false;
   state.filesShare = key;
   state.filesPath = '';
-  loadTab('files');
+  refreshFilesView({ resetScroll: true });
 }
 
 function bindFilesLocation(panel, shares) {
@@ -4007,6 +4021,7 @@ async function renderFiles(panel) {
     html += '<div class="drive-batch" id="filesBatch" hidden>' +
       '<span id="filesBatchInfo">已选 0 项</span>' +
       '<span class="drive-batch-spacer"></span>' +
+      '<button id="filesBatchDownload" class="ghost" type="button">下载</button>' +
       '<button id="filesBatchFav" class="ghost" type="button">收藏</button>' +
       '<button id="filesBatchClear" class="ghost" type="button">取消选择</button>' +
       '</div>';
@@ -4046,9 +4061,11 @@ async function renderFiles(panel) {
         `<td class="size" data-label="大小">${isDir ? '—' : humanSize(e.size)}</td>` +
         `<td class="time" data-label="修改时间">${e.mtime ? fmtTime(e.mtime) : '—'}</td>` +
         `<td class="acts" data-label="操作">` +
-          (!isDir
-            ? `<a class="btn" href="${esc(fileApiUrl('/api/files/download', state.filesShare, rel))}` +
-              `&ticket=${encodeURIComponent(state.ticket || '')}" title="下载">下载</a>` : '') +
+          (isDir
+            ? `<a class="btn" href="${esc(fileApiUrl('/api/files/zip', state.filesShare, rel))}` +
+              `&ticket=${encodeURIComponent(state.ticket || '')}" title="下载文件夹（ZIP）">下载</a>`
+            : `<a class="btn" href="${esc(fileApiUrl('/api/files/download', state.filesShare, rel))}` +
+              `&ticket=${encodeURIComponent(state.ticket || '')}" title="下载">下载</a>`) +
           `<button type="button" data-detail="${esc(rel)}" data-detail-share="${esc(state.filesShare)}" title="详情">详情</button>` +
           `<span class="act-more-wrap">` +
             `<button type="button" class="act-more" data-mmore="${esc(rel)}" title="更多操作">⋯</button>` +
@@ -4089,7 +4106,7 @@ function bindFiles(panel, writable) {
     state.filesShare = '@private';
     state.filesPath = '';
     state.filesSearch = '';
-    loadTab('files');
+    refreshFilesView();
   });
   const batch = panel.querySelector('#filesBatch');
   const batchInfo = panel.querySelector('#filesBatchInfo');
@@ -4119,6 +4136,22 @@ function bindFiles(panel, writable) {
     if (selAll) selAll.checked = false;
     refreshBatch();
   };
+  const batchDownload = panel.querySelector('#filesBatchDownload');
+  if (batchDownload) batchDownload.onclick = async () => {
+    const cbs = Array.from(panel.querySelectorAll('[data-fsel]'))
+      .filter(cb => state.filesSelected[cb.dataset.fsel]);
+    for (const cb of cbs) {
+      const rel = cb.dataset.fsel;
+      const row = cb.closest('tr');
+      const isDir = !!(row && row.querySelector('td.name [data-dir]'));
+      const url = (isDir
+        ? fileApiUrl('/api/files/zip', state.filesShare, rel)
+        : fileApiUrl('/api/files/download', state.filesShare, rel)) +
+        '&ticket=' + encodeURIComponent(state.ticket || '');
+      triggerBrowserDownload(url);
+      await new Promise(r => setTimeout(r, 150));
+    }
+  };
   const batchFav = panel.querySelector('#filesBatchFav');
   if (batchFav) batchFav.onclick = async () => {
     const paths = Object.keys(state.filesSelected || {});
@@ -4138,14 +4171,14 @@ function bindFiles(panel, writable) {
     }
     state.filesSelected = {};
     notify(`已收藏 ${ok} 项` + (failed.length ? `，失败 ${failed.length} 项（${failed[0]}）` : ''));
-    loadTab('files');
+    refreshFilesView();
   };
   refreshBatch();
   const searchInput = panel.querySelector('#filesSearch');
   const runSearch = () => {
     state.filesSearch = (searchInput ? searchInput.value : '').trim();
     scrollPageTop();
-    loadTab('files');
+    refreshFilesView();
   };
   if (searchInput) searchInput.onkeydown = (e) => {
     if (e.key === 'Enter') runSearch();
@@ -4156,7 +4189,7 @@ function bindFiles(panel, writable) {
   if (searchClear) searchClear.onclick = () => {
     state.filesSearch = '';
     scrollPageTop();
-    loadTab('files');
+    refreshFilesView();
   };
   const reindex = panel.querySelector('#filesReindex');
   if (reindex) reindex.onclick = async () => {
@@ -4170,7 +4203,7 @@ function bindFiles(panel, writable) {
       notify('索引重建完成：' + (info.roots || 0) + ' 个顶层项 / ' +
              (info.indexed || 0) + ' 条');
     } catch (e) { notify('重建失败：' + e); }
-    loadTab('files');
+    refreshFilesView();
   };
   panel.querySelectorAll('[data-mmore]').forEach(b => b.onclick = (ev) => {
     ev.stopPropagation();
@@ -4195,7 +4228,7 @@ function bindFiles(panel, writable) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ share: shareKey, path, favorite: next }),
       });
-      loadTab('files');
+      refreshFilesView();
     } catch (e) {
       modalInfo('操作失败', '<p class="error">' + esc(String(e)) + '</p>');
     }
@@ -4277,7 +4310,7 @@ function bindFiles(panel, writable) {
           });
           const close = document.getElementById('infoClose');
           if (close) close.click();
-          loadTab('files');
+          refreshFilesView();
         } catch (e) {
           modalInfo('恢复失败', '<p class="error">' + esc(String(e)) + '</p>');
         }
@@ -4294,23 +4327,23 @@ function bindFiles(panel, writable) {
     state.filesList = '';
     state.filesOffset = 0;
     scrollPageTop();
-    loadTab('files');
+    refreshFilesView();
   });
   const sortSel = panel.querySelector('#filesSort');
   if (sortSel) sortSel.onchange = () => {
     state.filesSort = sortSel.value;
     state.filesOffset = 0;
-    loadTab('files');
+    refreshFilesView();
   };
   const prevPage = panel.querySelector('#filesPrev');
   if (prevPage) prevPage.onclick = () => {
     state.filesOffset = Math.max(0, state.filesOffset - state.filesLimit);
-    loadTab('files');
+    refreshFilesView();
   };
   const nextPage = panel.querySelector('#filesNext');
   if (nextPage) nextPage.onclick = () => {
     state.filesOffset += state.filesLimit;
-    loadTab('files');
+    refreshFilesView();
   };
   panel.querySelectorAll('[data-file]').forEach(f => f.onclick = () => {
     location.href = fileApiUrl('/api/files/download', state.filesShare, f.dataset.file) +
@@ -4321,7 +4354,7 @@ function bindFiles(panel, writable) {
     state.filesPath = '';
     state.filesPathView = false;   // 进入选中的根目录，先显示列表
     scrollPageTop();
-    loadTab('files');
+    refreshFilesView();
   });
   panel.querySelectorAll('[data-crumb]').forEach(a => a.onclick = (e) => {
     e.preventDefault();
@@ -4330,7 +4363,7 @@ function bindFiles(panel, writable) {
     state.filesSearch = '';
     state.filesOffset = 0;
     scrollPageTop();
-    loadTab('files');
+    refreshFilesView();
   });
   panel.querySelectorAll('[data-dir]').forEach(a => a.onclick = (e) => {
     e.preventDefault();
@@ -4338,20 +4371,20 @@ function bindFiles(panel, writable) {
     state.filesSearch = '';
     state.filesOffset = 0;
     scrollPageTop();
-    loadTab('files');
+    refreshFilesView();
   });
   const up = panel.querySelector('#filesUp');
   if (up) up.onclick = () => {
     state.filesPath = parentRel(state.filesPath);
     scrollPageTop();
-    loadTab('files');
+    refreshFilesView();
   };
   const refresh = panel.querySelector('#filesRefresh');
-  if (refresh) refresh.onclick = () => loadTab('files');
+  if (refresh) refresh.onclick = () => refreshFilesView();
   const pathView = panel.querySelector('#filesPathView');
   if (pathView) pathView.onclick = () => {
     state.filesPathView = !state.filesPathView;
-    loadTab('files');
+    refreshFilesView();
   };
 
   const downloadBtn = panel.querySelector('#filesDownload');
@@ -4367,7 +4400,7 @@ function bindFiles(panel, writable) {
       await api(fileApiUrl('/api/files/mkdir', state.filesShare, joinRel(state.filesPath, name)),
                 { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     } catch (e) { notify('创建失败：' + e); }
-    loadTab('files');
+    refreshFilesView();
   };
 
   const upload = panel.querySelector('#filesUpload');
@@ -4377,7 +4410,7 @@ function bindFiles(panel, writable) {
     const result = await uploadFilesWithProgress(files,
       f => fileApiUrl('/api/files/upload', state.filesShare, joinRel(state.filesPath, f.name)));
     if (result.canceled) notify(`已取消上传：成功 ${result.ok} 个`);
-    if (state.tab === 'files') loadTab('files');
+    if (state.tab === 'files') refreshFilesView();
   };
 
   panel.querySelectorAll('[data-rename]').forEach(b => b.onclick = async () => {
@@ -4389,14 +4422,14 @@ function bindFiles(panel, writable) {
         body: JSON.stringify({ newName: nn })
       });
     } catch (e) { notify('重命名失败：' + e); }
-    loadTab('files');
+    refreshFilesView();
   });
   panel.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
     if (!(await modalConfirm(`删除「${b.dataset.name}」？目录会连同内容一起删除。`, { danger: true, okText: '删除' }))) return;
     try {
       await api(fileApiUrl('/api/files', state.filesShare, b.dataset.del), { method: 'DELETE' });
     } catch (e) { notify('删除失败：' + e); }
-    loadTab('files');
+    refreshFilesView();
   });
 }
 
@@ -4513,7 +4546,7 @@ async function renderTrash(panel, shares) {
 
   bindFilesLocation(panel, shares);
   const refresh = panel.querySelector('#filesRefresh');
-  if (refresh) refresh.onclick = () => loadTab('files');
+  if (refresh) refresh.onclick = () => refreshFilesView();
   const empty = panel.querySelector('#trashEmpty');
   if (empty) empty.onclick = async () => {
     if (!(await modalConfirm('清空回收站？其中的文件将被永久删除。', { danger: true, okText: '清空' }))) return;
@@ -4521,7 +4554,7 @@ async function renderTrash(panel, shares) {
       await api(`/api/trash/purge?share=${encodeURIComponent(state.filesShare)}`,
                 { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     } catch (e) { notify('清空失败：' + e); }
-    loadTab('files');
+    refreshFilesView();
   };
   panel.querySelectorAll('[data-tr-restore]').forEach(b => b.onclick = async () => {
     const share = b.dataset.trShare === undefined ? state.filesShare : b.dataset.trShare;
@@ -4530,7 +4563,7 @@ async function renderTrash(panel, shares) {
                 { method: 'POST', headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({ id: b.dataset.trRestore, share }) });
     } catch (e) { notify('还原失败：' + e); }
-    loadTab('files');
+    refreshFilesView();
   });
   panel.querySelectorAll('[data-tr-purge]').forEach(b => b.onclick = async () => {
     if (!(await modalConfirm('彻底删除该条目？不可恢复。', { danger: true, okText: '彻底删除' }))) return;
@@ -4540,7 +4573,7 @@ async function renderTrash(panel, shares) {
                 { method: 'POST', headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({ id: b.dataset.trPurge, share }) });
     } catch (e) { notify('删除失败：' + e); }
-    loadTab('files');
+    refreshFilesView();
   });
 }
 
@@ -6346,7 +6379,6 @@ async function renderMountBrowser(panel, opts = {}) {
               writable ? '离线下载未启用' : '只读位置，无法写入') +
         ghost('mountTasks', '任务', !!state.downloadEnabled, '离线下载未启用') +
         ghost('', '重建索引', isAdmin() && !!caps.index, '本地文件夹不支持索引重建') +
-        ghost('mountZip', '打包下载', true) +
       '</div>' +
     '</div>';
 
@@ -6389,6 +6421,7 @@ async function renderMountBrowser(panel, opts = {}) {
     '<div class="drive-batch" id="mountBatch"' + (selectedCount ? '' : ' hidden') + '>' +
       '<span id="mountBatchInfo">已选 ' + selectedCount + ' 项</span>' +
       '<span class="drive-batch-spacer"></span>' +
+      (shareMode ? '<button id="mountBatchDownload" class="ghost" type="button">下载</button>' : '') +
       (shareMode ? '<button id="mountBatchFav" class="ghost" type="button">收藏</button>' : '') +
       '<button id="mountBatchCopy" class="ghost" type="button">复制</button>' +
       '<button id="mountBatchMove" class="ghost" type="button">移动</button>' +
@@ -6539,6 +6572,17 @@ function mountApiUrl(path, id, rel) {
 function mountDownloadUrl(id, rel) {
   return mountApiUrl('/api/mounts/download', id, rel) +
     '&ticket=' + encodeURIComponent(state.ticket || '');
+}
+
+/** 触发一次浏览器下载（多选批量时逐个调用，中间留间隔避免被拦截） */
+function triggerBrowserDownload(url) {
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = '';
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
 }
 
 /** 文件夹打包下载：服务端按目录实时打 ZIP 流式返回 */
@@ -6993,6 +7037,22 @@ function bindMounts(panel, mount, rerender) {
     notify(`${move ? '移动' : '复制'}完成：成功 ${ok} 项` +
            (failed.length ? `，失败 ${failed.length} 项（${failed[0]}）` : ''));
     rerender();
+  };
+
+  const batchDownloadBtn = panel.querySelector('#mountBatchDownload');
+  if (batchDownloadBtn) batchDownloadBtn.onclick = async () => {
+    const paths = Object.keys(mountCtx.selected);
+    if (!paths.length) return;
+    const rows = Array.from(panel.querySelectorAll('[data-mrow]'));
+    for (const rel of paths) {
+      const row = rows.find(r => r.dataset.mrow === rel);
+      const isDir = !!(row && (row.querySelector('[data-mdir]')
+        || row.querySelector('[data-misdir="1"]')));
+      const url = isDir ? mountZipUrl(mount.id, rel)
+                        : mountDownloadUrl(mount.id, rel);
+      triggerBrowserDownload(url);
+      await new Promise(r => setTimeout(r, 150));
+    }
   };
 
   const batchFavBtn = panel.querySelector('#mountBatchFav');
