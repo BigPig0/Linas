@@ -1385,6 +1385,8 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 ### 个人资料与自助改密
 
 - `GET /api/profile`：当前用户（username/role/sessionTtl）；
+- `GET/PUT /api/profile/preferences`：主题与强调色（`{theme,accent,configured}`），
+  存 `user_prefs` 表，跟随账号；`localStorage` 只作首屏缓存；
 - `POST /api/password`：`{oldPassword,newPassword}`——校验原口令后重置**自己的**
   口令（同时更新 NT 哈希，SMB 立即生效），原口令错误/新口令为空返回 400 并说明原因；
   只能修改自己（不接收用户名参数）。成功与失败均记审计（`user.password`）。
@@ -1536,9 +1538,12 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 ### Web 深色主题
 
 - **首屏无闪白**：`index.html` 在 `<link rel="stylesheet">` 之前同步加载
-  `/theme-init.js`，读取 `localStorage.linas_theme`；没有记录时跟随
-  `prefers-color-scheme`，把 `data-theme` 写到 `<html>` 上。app.js 只负责同步按钮图标，
+  `/theme-init.js`，读取 `localStorage.linas_theme`；没有记录时默认「纸感」，
+  把 `data-theme` 写到 `<html>` 上。app.js 只负责同步按钮图标，
   避免脚本加载前先渲染一帧浅色（外部脚本也更符合 `script-src 'self'`）。
+- **账号级偏好**：主题与强调色存 `user_prefs(user_name,skey,value)`，登录后由
+  `GET /api/profile/preferences` 对齐并以服务端为准（服务端无记录时把本机值上传）；
+  修改时先写 `localStorage` 立即生效，再防抖 `PUT` 回数据库。
 - **变量化配色**：新增 `--bg-soft/--accent-action/--danger/--good/--warn/--ai/--shadow`
   等变量，卡片、输入框、表格、弹窗、toast、趋势卡片、状态色全部走变量；深色主题在
   `html[data-theme="dark"]` 覆盖，并用 `color-scheme: dark` 让滚动条与原生控件跟随。
@@ -1674,7 +1679,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 | 模块 | 表 |
 |---|---|
 | metadata | `media`（含 `thumb`/`duration_ms`/`lib_id`/`path_hash`）、`media_favorites`、`media_tags`（按用户）、`media_libs`、`media_lib_users`、`ai_models`、`media_ai`、`people`、`media_people`、`metric_samples` |
-| auth | `users`（含 `ntHash`/`totpSecret`/`totpEnabled`/`recoveryCodes`）、`sessions`、`api_tokens`、`audit_log` |
+| auth | `users`（含 `ntHash`/`totpSecret`/`totpEnabled`/`recoveryCodes`）、`sessions`、`api_tokens`、`user_prefs`、`audit_log` |
 | storage | 无（池/卷/配额已移除；旧库残留的空表可手工清理） |
 | backup | `backup_tasks`、`backup_history` |
 | video | `video_items`、`video_progress`（影视）；`audio_items`、`audio_progress`（音乐，独立表） |

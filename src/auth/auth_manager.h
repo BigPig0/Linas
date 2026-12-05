@@ -101,6 +101,11 @@ public:
     int UserDownloadKbps(const std::string& name);
     /** 一次取回上/下行限速（10 秒缓存；共享协议每条读写命令都会查询） */
     void UserLimits(const std::string& name, int& uploadKbps, int& downloadKbps);
+    /** 读取用户界面偏好（theme/accent 等 key-value；无记录返回空 map） */
+    std::map<std::string, std::string> UserPrefs(const std::string& name);
+    /** 覆盖写入用户界面偏好；空值也会落库，用于表达「显式恢复默认」 */
+    bool SetUserPrefs(const std::string& name, const std::map<std::string, std::string>& prefs,
+                      std::string& error);
     /**
      * 共享协议（FTP/WebDAV/SFTP/SMB）认证：带失败限速，且**拒绝启用 2FA 的账号**
      * （这些协议无法承载二次验证；此类账号请改用 API Token）。

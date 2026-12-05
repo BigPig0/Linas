@@ -20,6 +20,8 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | POST | `/api/logout` | 登录 | 注销当前令牌 |
 | POST | `/api/refresh` | 登录 | 续期 → `{expiresIn,expireAt}` |
 | GET | `/api/profile` | 登录 | 当前用户 `{username,role,sessionTtl}` |
+| GET | `/api/profile/preferences` | 登录 | 当前用户界面偏好 `{theme,accent,configured}` |
+| PUT | `/api/profile/preferences` | 登录 | 保存界面偏好 `{theme,accent}`（空字符串 = 恢复默认；仅影响自己） |
 | POST | `/api/password` | 登录 | 自助改密 `{oldPassword,newPassword}`（改后吊销该用户其它会话） |
 | GET | `/api/bootstrap` | 公开 | 是否需要首次引导 `{needed}` |
 | POST | `/api/bootstrap` | 公开（仅无用户时） | 创建首个管理员；已初始化返回 409；配置 `[Web] bootstrapToken` 时须带 `token` |

@@ -99,6 +99,7 @@ function applyAccent(hex, persist) {
       if (value) localStorage.setItem(ACCENT_KEY, value);
       else localStorage.removeItem(ACCENT_KEY);
     } catch (e) { /* ignore */ }
+    scheduleSavePreferences();
   }
 }
 function applyTheme(id, persist) {
@@ -116,6 +117,7 @@ function applyTheme(id, persist) {
   if (persist) {
     try { localStorage.setItem(THEME_KEY, theme.id); }
     catch (e) { /* 隐私模式禁用存储时忽略 */ }
+    scheduleSavePreferences();
   }
 }
 function toggleTheme() {
@@ -130,7 +132,7 @@ function openThemeDialog() {
     dlg.className = 'modal';
     dlg.innerHTML = '<div class="modal-box theme-box">' +
       '<h3>主题与配色</h3>' +
-      '<p class="muted">主题只影响当前浏览器；强调色用于按钮、链接和选中态。</p>' +
+      '<p class="muted">主题与强调色跟随账号，本机缓存用于首屏避免闪烁；强调色用于按钮、链接和选中态。</p>' +
       '<div class="theme-grid" id="themeGrid"></div>' +
       '<div class="accent-panel">' +
         '<div class="accent-head"><span>强调色</span>' +
@@ -198,6 +200,57 @@ function refreshThemeDialog(accentOverride) {
   if (picker && /^#[0-9a-f]{6}$/i.test(accent)) picker.value = accent;
   dlg.querySelectorAll('[data-accent]').forEach(b =>
     b.classList.toggle('active', b.dataset.accent.toLowerCase() === String(accent).toLowerCase()));
+}
+
+/* 偏好同步：数据库存账号级配置，localStorage 只做首屏缓存 */
+let prefsSaveTimer = 0;
+
+function currentAccentValue() {
+  try { return localStorage.getItem(ACCENT_KEY) || ''; } catch (e) { return ''; }
+}
+
+function scheduleSavePreferences() {
+  if (!state.token) return;
+  if (prefsSaveTimer) clearTimeout(prefsSaveTimer);
+  prefsSaveTimer = setTimeout(() => {
+    prefsSaveTimer = 0;
+    savePreferences();
+  }, 400);
+}
+
+async function savePreferences() {
+  if (!state.token) return;
+  try {
+    await api('/api/profile/preferences', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ theme: currentTheme(), accent: currentAccentValue() })
+    });
+  } catch (e) { /* 离线/会话过期：本地已生效，下次登录会重试 */ }
+}
+
+async function loadPreferences() {
+  if (!state.token) return;
+  let prefs;
+  try {
+    prefs = await (await api('/api/profile/preferences')).json();
+  } catch (e) {
+    return;
+  }
+  if (!prefs || !prefs.configured) {
+    // 服务端还没有记录：把本机当前值作为账号初始值
+    scheduleSavePreferences();
+    return;
+  }
+  const theme = THEMES.some(t => t.id === prefs.theme) ? prefs.theme : 'paper';
+  const accent = String(prefs.accent || '');
+  try {
+    localStorage.setItem(THEME_KEY, theme);
+    if (accent) localStorage.setItem(ACCENT_KEY, accent);
+    else localStorage.removeItem(ACCENT_KEY);
+  } catch (e) { /* ignore */ }
+  applyTheme(theme, false);      // 内部会应用 localStorage 里的强调色
+  applyAccent(accent, false);
 }
 
 let ws = null;
@@ -992,6 +1045,8 @@ function showLogin() {
 async function showMain() {
   // 登录页可能改过 hash：进入主界面时以当前地址为准
   if (typeof location !== 'undefined' && location.hash) applyHash(location.hash);
+  await loadPreferences();               // 先对齐账号偏好，避免进主界面后主题跳变
+  if (!state.token) return;              // 会话已失效时 handleUnauthorized 已切回登录页
   $('loginView').hidden = true;
   $('mainView').hidden = false;
   $('logoutBtn').hidden = false;

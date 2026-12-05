@@ -181,6 +181,42 @@ TEST_CASE(Core_PasswordStrength_NoComplexity) {
     CHECK_CONTAINS(error, "不能为空");
 }
 
+/*==================== 用户界面偏好（账号级） ====================*/
+
+TEST_CASE(Core_UserPrefs_RoundTrip) {
+    CAuthManager auth;
+    const std::string file = "/tmp/linas_test_user_prefs.db";
+    std::error_code ec;
+    fs::remove(file, ec);
+    fs::remove(file + "-wal", ec);
+    fs::remove(file + "-shm", ec);
+    DbConfig cfg;
+    cfg.backend = DbBackend::Sqlite;
+    cfg.file = file;
+    CHECK(auth.Open(cfg));
+
+    std::string error;
+    CHECK(auth.CreateUser("alice", "pw", "user", false, error));
+    CHECK(auth.UserPrefs("alice").empty());
+
+    CHECK(auth.SetUserPrefs("alice", {{"theme", "midnight"}, {"accent", "#38e1c4"}},
+                            error));
+    auto prefs = auth.UserPrefs("alice");
+    CHECK_EQ(prefs.size(), static_cast<size_t>(2));
+    CHECK_EQ(prefs["theme"], std::string("midnight"));
+    CHECK_EQ(prefs["accent"], std::string("#38e1c4"));
+
+    // 显式恢复默认：空值也落库，表示「已配置、使用主题默认」
+    CHECK(auth.SetUserPrefs("alice", {{"theme", "paper"}, {"accent", ""}}, error));
+    prefs = auth.UserPrefs("alice");
+    CHECK_EQ(prefs.size(), static_cast<size_t>(2));
+    CHECK_EQ(prefs["theme"], std::string("paper"));
+    CHECK_EQ(prefs["accent"], std::string(""));
+
+    CHECK(!auth.SetUserPrefs("nobody", {{"theme", "paper"}}, error));
+    CHECK(!error.empty());
+}
+
 /*==================== 审计保留期 ====================*/
 
 TEST_CASE(Core_AuditRetention_DefaultAndSet) {

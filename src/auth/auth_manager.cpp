@@ -364,7 +364,14 @@ bool CAuthManager::InitSchema() {
             }
         }
     }
-    CSchema::Set(m_db, "auth", 5);              // 结构版本（+ groups/ACL）
+    m_db.Execute("CREATE TABLE IF NOT EXISTS user_prefs ("
+                 "  user_name  VARCHAR(255),"
+                 "  skey       VARCHAR(64),"
+                 "  value      VARCHAR(2048),"
+                 "  updated_at BIGINT,"
+                 "  PRIMARY KEY(user_name, skey)"
+                 ");");
+    CSchema::Set(m_db, "auth", 6);              // 结构版本（+ groups/ACL/user_prefs）
 
     // 存量库迁移：users 表缺 ntHash 列时补齐（老库升级，口令验证成功后回填）
     if(!ColumnExists(m_db, "users", "ntHash"))
@@ -599,6 +606,50 @@ void CAuthManager::UserLimits(const std::string& name, int& uploadKbps, int& dow
     downloadKbps = UserDownloadKbps(name);
     // 改限速时顺手清缓存，避免最多 10 秒的旧值窗口
     m_limitsCache[name] = {uploadKbps, downloadKbps, nowMs + 10 * 1000};
+}
+
+std::map<std::string, std::string> CAuthManager::UserPrefs(const std::string& name) {
+    std::map<std::string, std::string> out;
+    if(name.empty())
+        return out;
+    auto r = m_db.Query("SELECT skey,value FROM user_prefs WHERE user_name='"
+                        + Escape(name) + "';");
+    if(r == nullptr)
+        return out;
+    while(r->Next()) {
+        const std::string key = r->GetString(1);
+        if(!key.empty())
+            out[key] = r->GetString(2);
+    }
+    return out;
+}
+
+bool CAuthManager::SetUserPrefs(const std::string& name,
+                                const std::map<std::string, std::string>& prefs,
+                                std::string& error) {
+    error.clear();
+    User user;
+    if(!GetUser(name, user)) {
+        error = "用户不存在";
+        return false;
+    }
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    for(const auto& kv : prefs) {
+        if(kv.first.empty() || kv.first.size() > 64) {
+            error = "偏好键非法";
+            return false;
+        }
+        std::string value = kv.second;
+        if(value.size() > 2048)
+            value.resize(2048);
+        if(!m_db.Execute("REPLACE INTO user_prefs(user_name,skey,value,updated_at) VALUES('"
+                         + Escape(name) + "','" + Escape(kv.first) + "','"
+                         + Escape(value) + "'," + std::to_string(now) + ");")) {
+            error = "写入偏好失败";
+            return false;
+        }
+    }
+    return true;
 }
 
 uint64_t CAuthManager::UserUsage(const std::string& name) {

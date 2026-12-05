@@ -3,6 +3,7 @@
 
 #include "api_server.h"
 #include "module_registry.h"
+#include <cctype>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -598,6 +599,62 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
     }
 
     // ---- 个人资料 / 自助改密（任意登录用户）----
+    // ---- 当前用户的界面偏好（主题/强调色，跟随账号）----
+    if(path == "/api/profile/preferences") {
+        auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
+        if(auth == nullptr) {
+            SendError(response, 503, "auth module not available");
+            return;
+        }
+        if(msg.method == METHOD::GET) {
+            const auto prefs = auth->UserPrefs(m_currentUser);
+            const auto theme = prefs.find("theme");
+            const auto accent = prefs.find("accent");
+            cJSON* root = cJSON_CreateObject();
+            cJSON_AddStringToObject(root, "theme",
+                                    theme == prefs.end() ? "" : theme->second.c_str());
+            cJSON_AddStringToObject(root, "accent",
+                                    accent == prefs.end() ? "" : accent->second.c_str());
+            cJSON_AddBoolToObject(root, "configured", !prefs.empty());
+            SendJson(response, root);
+            cJSON_Delete(root);
+            return;
+        }
+        if(msg.method == METHOD::PUT || msg.method == METHOD::POST) {
+            const std::string theme = JsonString(msg.content, "theme");
+            const std::string accent = JsonString(msg.content, "accent");
+            bool valid = theme.size() <= 32;
+            for(char c : theme) {
+                if(!(std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_'))
+                    valid = false;
+            }
+            if(!accent.empty()) {
+                if(accent.size() != 7 || accent[0] != '#')
+                    valid = false;
+                else {
+                    for(size_t i = 1; i < accent.size(); ++i) {
+                        if(!std::isxdigit(static_cast<unsigned char>(accent[i])))
+                            valid = false;
+                    }
+                }
+            }
+            if(!valid) {
+                SendError(response, 400, "主题或强调色格式错误");
+                return;
+            }
+            std::string error;
+            if(!auth->SetUserPrefs(m_currentUser, {{"theme", theme}, {"accent", accent}},
+                                   error)) {
+                SendError(response, 400, error.empty() ? "保存失败" : error.c_str());
+                return;
+            }
+            SendOk(response, 200, "updated");
+            return;
+        }
+        SendError(response, 405, "method not allowed");
+        return;
+    }
+
     if(path == "/api/profile" || path == "/api/password") {
         auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
         if(auth == nullptr) {
@@ -1382,7 +1439,8 @@ bool CApiServer::HasAccess(const User& user, const std::string& path,
         return true;
 
     // 个人资料与自助改密 / 会话 / API Token / 2FA：任意登录用户
-    if(path == "/api/profile" || path == "/api/password" || path == "/api/sessions"
+    if(path == "/api/profile" || path.rfind("/api/profile/", 0) == 0
+       || path == "/api/password" || path == "/api/sessions"
        || path == "/api/api-tokens" || path.rfind("/api/2fa/", 0) == 0)
         return true;
 
