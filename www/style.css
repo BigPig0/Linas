@@ -246,6 +246,9 @@ h1, h2, h3, h4 {
   position: sticky;
   top: 0;
   z-index: 40;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  overflow: hidden;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -257,7 +260,8 @@ h1, h2, h3, h4 {
 }
 .topbar-title { font-size: 15px; font-weight: 600; }
 .topbar-spacer { flex: 1; }
-#userBox { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+#userBox { display: inline-flex; align-items: center; gap: 8px; color: var(--muted);
+  font-size: 13px; white-space: nowrap; }
 #userBox b { color: var(--text); font-weight: 600; }
 
 .iconbtn {

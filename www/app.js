@@ -3593,13 +3593,11 @@ function selectFilesLocation(key) {
   state.filesMountQuery = '';
   if (key === '@favorites') {
     state.filesList = 'favorites';
-    state.filesTrash = false;
     state.filesPath = '';
     refreshFilesView({ resetScroll: true });
     return;
   }
   state.filesList = '';
-  state.filesTrash = false;
   state.filesShare = key;
   state.filesPath = '';
   refreshFilesView({ resetScroll: true });
@@ -3619,6 +3617,10 @@ function bindFilesLocation(panel, shares) {
     selectFilesLocation(b.dataset.loc, shares);
   });
 }
+
+/** 网盘内的「回收站」伪目录：像普通文件夹一样打开，内容区展示回收站条目 */
+const TRASH_PATH = '@trash';
+const TRASH_LABEL = '回收站';
 
 function joinRel(base, name) {
   const b = (base || '').replace(/^\/+|\/+$/g, '');
@@ -3824,13 +3826,11 @@ async function renderFiles(panel) {
     state.filesShare = names[0];
   syncHash();                      // 补上默认共享/实际路径
 
-  // 收藏夹 / 回收站视图：由位置下拉切换，不依赖当前文件根
-  if (state.filesTrash) return renderTrash(panel, shares);
+  // 收藏夹视图：由位置下拉切换，不依赖当前文件根
   if (state.filesList === 'favorites') return renderFavorites(panel, shares);
 
   // 本地文件夹：复用存储页的挂载浏览器（只列出本地文件夹）
   if (String(state.filesShare).startsWith('mount:')) {
-    state.filesTrash = false;
     state.filesList = '';
     state.filesSearch = '';
     // 位置下拉里选中的本地文件夹 → 挂载浏览器当前挂载
@@ -3848,27 +3848,33 @@ async function renderFiles(panel) {
     return;
   }
 
+  const trashMode = state.filesShare === '@private' && state.filesPath === TRASH_PATH;
+
   // 收藏集合（用于列表行的星标状态；失败不影响列表）
-  try {
-    const favs = await (await api('/api/files/favorites')).json();
-    state.filesFavSet = new Set((favs.entries || []).map(
-      e => (e.share || '') + '|' + e.path));
-  } catch (e) {
-    state.filesFavSet = new Set();
+  if (!trashMode) {
+    try {
+      const favs = await (await api('/api/files/favorites')).json();
+      state.filesFavSet = new Set((favs.entries || []).map(
+        e => (e.share || '') + '|' + e.path));
+    } catch (e) {
+      state.filesFavSet = new Set();
+    }
   }
 
   let data = { entries: [], writable: false, total: 0 };
-  const sortParts = String(state.filesSort || 'name_asc').split('_');
-  const sortKey = sortParts[0] || 'name';
-  const sortOrder = sortParts[1] || 'asc';
-  try {
-    data = await (await api(fileApiUrl('/api/files', state.filesShare, state.filesPath) +
-      '&sort=' + encodeURIComponent(sortKey) + '&order=' + encodeURIComponent(sortOrder) +
-      '&limit=' + state.filesLimit + '&offset=' + state.filesOffset)).json();
-  } catch (e) {
-    data = { entries: [], writable: false, total: 0, error: String(e) };
+  if (!trashMode) {
+    const sortParts = String(state.filesSort || 'name_asc').split('_');
+    const sortKey = sortParts[0] || 'name';
+    const sortOrder = sortParts[1] || 'asc';
+    try {
+      data = await (await api(fileApiUrl('/api/files', state.filesShare, state.filesPath) +
+        '&sort=' + encodeURIComponent(sortKey) + '&order=' + encodeURIComponent(sortOrder) +
+        '&limit=' + state.filesLimit + '&offset=' + state.filesOffset)).json();
+    } catch (e) {
+      data = { entries: [], writable: false, total: 0, error: String(e) };
+    }
   }
-  const writable = !!data.writable;
+  const writable = trashMode ? false : !!data.writable;
   const crumb = [];
   const parts = (state.filesPath || '').split('/').filter(Boolean);
   const rootInfo = shares.find(s => s.key === state.filesShare) || { label: state.filesShare };
@@ -3879,7 +3885,7 @@ async function renderFiles(panel) {
   let acc = '';
   parts.forEach((p, i) => {
     acc = acc ? acc + '/' + p : p;
-    crumb.push(`<a data-crumb="${esc(acc)}" href="#">${esc(p)}</a>`);
+    crumb.push(`<a data-crumb="${esc(acc)}" href="#">${esc(p === TRASH_PATH ? TRASH_LABEL : p)}</a>`);
   });
 
   const kindLabel = rootInfo.kind === 'private' ? '我的网盘'
@@ -3907,8 +3913,9 @@ async function renderFiles(panel) {
       `<button id="filesTasks" class="ghost" type="button"` +
         `${state.downloadEnabled ? '' : ' disabled title="离线下载未启用"'}>任务</button>` +
       `<button id="filesReindex" class="ghost" type="button"` +
-        `${isAdmin() && caps.index ? '' : ' disabled'}` +
-        ` title="${isAdmin() && caps.index ? '按磁盘内容重建当前位置的索引' : '此位置不支持索引重建'}">重建索引</button>` +
+        `${!trashMode && isAdmin() && caps.index ? '' : ' disabled'}` +
+        ` title="${!trashMode && isAdmin() && caps.index
+                   ? '按磁盘内容重建当前位置的索引' : '此位置不支持索引重建'}">重建索引</button>` +
     '</div>' +
   '</div>' +
   '<div class="drive-bar">' +
@@ -3927,6 +3934,41 @@ async function renderFiles(panel) {
       '<button id="filesRefresh" class="icon-btn" type="button" title="刷新">⟳</button>' +
     '</div>' +
   '</div>';
+
+  if (trashMode) {
+    let trash = { entries: [], enabled: true, writable: false };
+    try {
+      trash = await (await api('/api/trash?share=@private')).json();
+    } catch (e) {
+      trash = { entries: [], enabled: false, writable: false, error: String(e) };
+    }
+    if (trash.error) {
+      html += `<p class="error">${esc(trash.error)}</p>`;
+    } else if (!(trash.entries || []).length) {
+      html += '<div class="drive-empty"><div class="drive-empty-icon">🗑️</div>' +
+        '<p>回收站为空</p></div>';
+    } else {
+      html += '<div class="drive-list"><table class="files mount-files">' +
+        '<thead><tr><th>原路径</th><th>类型</th><th>大小</th>' +
+        '<th>删除时间</th><th class="col-acts"></th></tr></thead><tbody>';
+      for (const e of trash.entries) {
+        html += '<tr>' +
+          `<td class="name" data-label="原路径">${esc(e.path)}</td>` +
+          `<td data-label="类型">${e.isDir ? '目录' : '文件'}</td>` +
+          `<td class="size" data-label="大小">${e.isDir ? '—' : humanSize(e.size)}</td>` +
+          `<td class="time" data-label="删除时间">${e.ts ? fmtTrashTs(e.ts) : '—'}</td>` +
+          '<td class="acts" data-label="操作">' +
+            `<button type="button" data-tr-restore="${esc(e.id)}">还原</button>` +
+            `<button type="button" data-tr-purge="${esc(e.id)}" class="danger">彻底删除</button>` +
+          '</td></tr>';
+      }
+      html += '</tbody></table></div>';
+    }
+    panel.innerHTML = html;
+    bindFiles(panel, writable);
+    bindTrashActions(panel);
+    return;
+  }
 
   if (state.filesSearch) {
     let found = { entries: [], total: 0 };
@@ -3978,7 +4020,7 @@ async function renderFiles(panel) {
     let cards = '<div class="vgrid">';
     if (!state.filesPath) {
       if (rootInfo.kind === 'private') {
-        cards += '<figure class="vcard" data-trash-open>' +
+        cards += `<figure class="vcard" data-dir="${TRASH_PATH}">` +
           '<div class="noimg">🗑️</div><figcaption>回收站' +
           '<br><small>已删除的文件与文件夹</small></figcaption></figure>';
       }
@@ -4030,14 +4072,16 @@ async function renderFiles(panel) {
       '<th class="col-name">名称</th><th class="col-size">大小</th>' +
       '<th class="col-time">修改时间</th><th class="col-acts"></th></tr></thead><tbody>';
     if (rootInfo.kind === 'private' && !state.filesPath) {
-      html += '<tr class="trash-entry-row" data-trash-open>' +
+      html += `<tr data-mrow="${TRASH_PATH}">` +
         '<td class="sel"></td>' +
-        '<td class="name" data-label="名称">' +
-          '<a href="#" data-trash-open><span class="file-ico dir">🗑️</span>' +
-          '<span class="file-name">回收站</span></a></td>' +
+        `<td class="name" data-label="名称">` +
+          `<a href="#" data-dir="${TRASH_PATH}" title="${TRASH_LABEL}">` +
+            '<span class="file-ico dir">🗑️</span>' +
+            `<span class="file-name">${TRASH_LABEL}</span></a></td>` +
         '<td class="size" data-label="大小">—</td>' +
         '<td class="time" data-label="修改时间">—</td>' +
-        '<td class="acts" data-label="操作"><button type="button" data-trash-open>打开</button></td>' +
+        `<td class="acts" data-label="操作">` +
+          `<button type="button" data-dir="${TRASH_PATH}">打开</button></td>` +
         '</tr>';
     }
     for (const e of data.entries) {
@@ -4096,18 +4140,32 @@ async function renderFiles(panel) {
   bindFiles(panel, writable);
 }
 
-function bindFiles(panel, writable) {
-  bindFilesLocation(panel, state.filesRoots || []);
-  panel.querySelectorAll('[data-trash-open]').forEach(el => el.onclick = (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    state.filesTrash = true;
-    state.filesList = '';
-    state.filesShare = '@private';
-    state.filesPath = '';
-    state.filesSearch = '';
+/** 回收站（伪目录内容）：还原 / 彻底删除 */
+function bindTrashActions(panel) {
+  panel.querySelectorAll('[data-tr-restore]').forEach(b => b.onclick = async () => {
+    try {
+      await api('/api/trash/restore?share=@private', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: b.dataset.trRestore, share: '@private' })
+      });
+    } catch (e) { notify('还原失败：' + e); }
     refreshFilesView();
   });
+  panel.querySelectorAll('[data-tr-purge]').forEach(b => b.onclick = async () => {
+    if (!(await modalConfirm('彻底删除该条目？不可恢复。',
+                             { danger: true, okText: '彻底删除' }))) return;
+    try {
+      await api('/api/trash/purge?share=@private', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: b.dataset.trPurge, share: '@private' })
+      });
+    } catch (e) { notify('删除失败：' + e); }
+    refreshFilesView();
+  });
+}
+
+function bindFiles(panel, writable) {
+  bindFilesLocation(panel, state.filesRoots || []);
   const batch = panel.querySelector('#filesBatch');
   const batchInfo = panel.querySelector('#filesBatchInfo');
   const refreshBatch = () => {
@@ -4496,85 +4554,6 @@ async function renderFavorites(panel, shares) {
   panel.innerHTML = html;
   bindFilesLocation(panel, shares);
   bindFiles(panel, false);
-}
-
-async function renderTrash(panel, shares) {
-  // 回收站只属于「我的网盘」：入口在网盘根目录，不聚合共享/本地文件夹
-  state.filesShare = '@private';
-  let data = { entries: [], enabled: true, writable: false };
-  try {
-    data = await (await api('/api/trash?share=@private')).json();
-  } catch (e) {
-    data = { entries: [], enabled: false, writable: false, error: String(e) };
-  }
-  let html = '<div class="drive-head">' +
-    '<div class="drive-title">' +
-      '<span class="drive-glyph">🗑️</span>' +
-      '<div class="drive-title-text">' +
-        '<div class="drive-name">' + filesLocationPicker(shares) + '</div>' +
-        '<div class="drive-sub">回收站' +
-          (data.enabled ? '' : ' · 已关闭（删除即永久删除）') + '</div>' +
-      '</div>' +
-    '</div>' +
-    '<div class="drive-actions">' +
-      '<button id="filesRefresh" class="ghost" type="button">刷新</button>' +
-      (data.writable && data.entries.length
-        ? '<button id="trashEmpty" class="ghost" type="button">清空回收站</button>' : '') +
-    '</div></div>';
-
-  if (data.error) {
-    html += `<p class="error">${esc(data.error)}</p>`;
-  } else if (!data.entries.length) {
-    html += '<p class="muted">回收站为空</p>';
-  } else {
-    html += '<table><thead><tr>' +
-      '<th>原路径</th><th>类型</th><th>大小</th><th>删除时间</th><th>操作</th></tr></thead><tbody>';
-    for (const e of data.entries) {
-      const canWrite = !!data.writable;
-      const rowShare = '@private';
-      html += '<tr>' +
-        `<td>${esc(e.path)}</td><td>${e.isDir ? '目录' : '文件'}</td>` +
-        `<td>${e.isDir ? '-' : humanSize(e.size)}</td><td>${e.ts ? fmtTrashTs(e.ts) : '-'}</td><td>` +
-        (canWrite
-          ? `<button data-tr-restore="${esc(e.id)}" data-tr-share="${esc(rowShare)}">还原</button> ` +
-            `<button data-tr-purge="${esc(e.id)}" data-tr-share="${esc(rowShare)}">彻底删除</button>`
-          : '') + '</td></tr>';
-    }
-    html += '</tbody></table>';
-  }
-  panel.innerHTML = html;
-
-  bindFilesLocation(panel, shares);
-  const refresh = panel.querySelector('#filesRefresh');
-  if (refresh) refresh.onclick = () => refreshFilesView();
-  const empty = panel.querySelector('#trashEmpty');
-  if (empty) empty.onclick = async () => {
-    if (!(await modalConfirm('清空回收站？其中的文件将被永久删除。', { danger: true, okText: '清空' }))) return;
-    try {
-      await api(`/api/trash/purge?share=${encodeURIComponent(state.filesShare)}`,
-                { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-    } catch (e) { notify('清空失败：' + e); }
-    refreshFilesView();
-  };
-  panel.querySelectorAll('[data-tr-restore]').forEach(b => b.onclick = async () => {
-    const share = b.dataset.trShare === undefined ? state.filesShare : b.dataset.trShare;
-    try {
-      await api(`/api/trash/restore?share=${encodeURIComponent(share)}`,
-                { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ id: b.dataset.trRestore, share }) });
-    } catch (e) { notify('还原失败：' + e); }
-    refreshFilesView();
-  });
-  panel.querySelectorAll('[data-tr-purge]').forEach(b => b.onclick = async () => {
-    if (!(await modalConfirm('彻底删除该条目？不可恢复。', { danger: true, okText: '彻底删除' }))) return;
-    const share = b.dataset.trShare === undefined ? state.filesShare : b.dataset.trShare;
-    try {
-      await api(`/api/trash/purge?share=${encodeURIComponent(share)}`,
-                { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ id: b.dataset.trPurge, share }) });
-    } catch (e) { notify('删除失败：' + e); }
-    refreshFilesView();
-  });
 }
 
 /** 批次名 YYYYmmdd-HHMMSS → 可读时间 */
