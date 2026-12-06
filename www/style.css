@@ -246,13 +246,15 @@ h1, h2, h3, h4 {
   position: sticky;
   top: 0;
   z-index: 40;
+  flex: 0 0 auto;
   flex-wrap: nowrap;
   white-space: nowrap;
   overflow: hidden;
   display: flex;
   align-items: center;
   gap: 10px;
-  height: 60px;
+  height: var(--topbar-h);
+  min-height: var(--topbar-h);
   padding: 0 24px;
   border-bottom: 1px solid var(--line);
   background: color-mix(in srgb, var(--bg) 82%, transparent);
