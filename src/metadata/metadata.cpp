@@ -1467,6 +1467,15 @@ std::string BuildWhere(const CMetadataStore::Query& query, DbBackend backend) {
                + " AND latitude<=" + std::to_string(query.latMax)
                + " AND longitude>=" + std::to_string(query.lonMin)
                + " AND longitude<=" + std::to_string(query.lonMax);
+    if(!query.placeKeys.empty()) {
+        std::string in;
+        for(const auto& k : query.placeKeys) {
+            if(!in.empty())
+                in += ",";
+            in += "'" + Escape(k) + "'";
+        }
+        where += " AND place IN (" + in + ")";
+    }
     return where;
 }
 
@@ -1534,6 +1543,8 @@ std::string QueryKey(const CMetadataStore::Query& q) {
                       + q.dir + "|" + std::to_string(q.personId) + "|" + q.aiKind + ":" + q.aiLabel + "|";
     for(int64_t lib : q.libs)
         key += std::to_string(lib) + ",";
+    for(const auto& k : q.placeKeys)
+        key += k + ",";
     return key;
 }
 

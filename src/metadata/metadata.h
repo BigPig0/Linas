@@ -106,6 +106,7 @@ public:
         std::string aiKind;                 // 非空 = 仅含该 AI 标注类型
         std::string aiLabel;                // 非空（需同时给 aiKind）= 仅该标签
         std::vector<int64_t> libs;          // 非空 = 只在这些图库内（0 = 自建相册）
+        std::vector<std::string> placeKeys; // 非空 = 按城市检索时的 ~1km 网格键集合
     };
 
     /** 按条件查询（分页）。 */

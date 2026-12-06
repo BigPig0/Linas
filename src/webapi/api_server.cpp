@@ -1170,24 +1170,102 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         }
 
         cJSON* root = cJSON_CreateArray();
-        const std::vector<int64_t> albumLibs = m_currentAdmin ? std::vector<int64_t>()
-                                                             : m_currentLibs;
+        // 显式 ?lib=<id> 时按该图库过滤（含 0 = 网盘相册）；否则管理员看全部、
+        // 普通用户看自己有权限的图库
+        const std::string albumLibStr = QueryValue(query, "lib");
+        std::vector<int64_t> albumLibs;
+        if(!albumLibStr.empty())
+            albumLibs.push_back(std::strtoll(albumLibStr.c_str(), nullptr, 10));
+        else
+            albumLibs = m_currentAdmin ? std::vector<int64_t>() : m_currentLibs;
+        if(by == "place" && m_geo.Loaded()) {
+            // 按城市分组：每个 ~1km 网格 → GPS 反查最近地点名（城市），同名合并。
+            // 地点表未覆盖的网格保持原样（key=坐标，回退为按位置浏览）。
+            struct CityAlbum {
+                std::string key;
+                std::string label;
+                long long   count = 0;
+                int64_t     from = 0;
+                int64_t     to = 0;
+                std::string cover;
+                std::string coverThumb;
+                std::string coverPick;   // 选封面用的排序键（取最大相册）
+            };
+            std::map<std::string, CityAlbum> cities;
+            std::vector<cJSON*> others;      // 地点表未覆盖：保持网格相册
+            const auto raw = m_store.ListAlbums("place", 500, 1, albumLibs);
+            for(const auto& album : raw) {
+                const size_t comma = album.key.find(',');
+                const double lat = comma == std::string::npos
+                                       ? 0.0 : std::strtod(album.key.c_str(), nullptr);
+                const double lon = comma == std::string::npos
+                                       ? 0.0 : std::strtod(album.key.c_str() + comma + 1, nullptr);
+                const std::string name = comma == std::string::npos
+                                             ? std::string()
+                                             : m_geo.Nearest(lat, lon, m_geoRadiusKm);
+                if(comma == std::string::npos || name.empty()) {
+                    cJSON* item = cJSON_CreateObject();
+                    cJSON_AddStringToObject(item, "key", album.key.c_str());
+                    const std::string label = album.label.empty() ? album.key : album.label;
+                    cJSON_AddStringToObject(item, "label", label.c_str());
+                    cJSON_AddNumberToObject(item, "count", static_cast<double>(album.count));
+                    cJSON_AddNumberToObject(item, "from", static_cast<double>(album.from));
+                    cJSON_AddNumberToObject(item, "to", static_cast<double>(album.to));
+                    if(!album.cover.empty())
+                        cJSON_AddStringToObject(item, "cover", album.cover.c_str());
+                    if(!album.coverThumb.empty())
+                        cJSON_AddStringToObject(item, "coverThumb", album.coverThumb.c_str());
+                    others.push_back(item);
+                    continue;
+                }
+                CityAlbum& city = cities[name];
+                if(city.key.empty()) {
+                    city.key = name;
+                    city.label = name;
+                }
+                city.count += album.count;
+                if(city.from == 0 || (album.from > 0 && album.from < city.from))
+                    city.from = album.from;
+                if(album.to > city.to)
+                    city.to = album.to;
+                // 封面取子相册条数最多的那个（通常最具代表性）
+                const std::string pickKey = std::to_string(album.count) + "|" + album.key;
+                if(city.coverPick.empty() || pickKey > city.coverPick) {
+                    city.coverPick = pickKey;
+                    city.cover = album.cover;
+                    city.coverThumb = album.coverThumb;
+                }
+            }
+            std::vector<CityAlbum> merged;
+            merged.reserve(cities.size());
+            for(auto& kv : cities)
+                merged.push_back(std::move(kv.second));
+            std::sort(merged.begin(), merged.end(), [](const CityAlbum& a, const CityAlbum& b) {
+                return a.count != b.count ? a.count > b.count : a.key < b.key;
+            });
+            for(const auto& city : merged) {
+                cJSON* item = cJSON_CreateObject();
+                cJSON_AddStringToObject(item, "key", city.key.c_str());
+                cJSON_AddStringToObject(item, "label", city.label.c_str());
+                cJSON_AddNumberToObject(item, "count", static_cast<double>(city.count));
+                cJSON_AddNumberToObject(item, "from", static_cast<double>(city.from));
+                cJSON_AddNumberToObject(item, "to", static_cast<double>(city.to));
+                if(!city.cover.empty())
+                    cJSON_AddStringToObject(item, "cover", city.cover.c_str());
+                if(!city.coverThumb.empty())
+                    cJSON_AddStringToObject(item, "coverThumb", city.coverThumb.c_str());
+                cJSON_AddItemToArray(root, item);
+            }
+            for(cJSON* item : others)
+                cJSON_AddItemToArray(root, item);
+            SendJson(response, root);
+            cJSON_Delete(root);
+            return;
+        }
         for(const auto& album : m_store.ListAlbums(by, limit, minItems, albumLibs)) {
             cJSON* item = cJSON_CreateObject();
             cJSON_AddStringToObject(item, "key", album.key.c_str());
-            std::string label = album.label;
-            if(by == "place" && m_geo.Loaded()) {
-                // key 形如 "39.90,116.40"（~1km 网格中心）→ 最近地点名
-                const size_t comma = album.key.find(',');
-                if(comma != std::string::npos) {
-                    const double lat = std::strtod(album.key.c_str(), nullptr);
-                    const double lon = std::strtod(album.key.c_str() + comma + 1, nullptr);
-                    const std::string place = m_geo.Nearest(lat, lon, m_geoRadiusKm);
-                    if(!place.empty())
-                        label = place + "（" + album.key + "）";
-                }
-            }
-            cJSON_AddStringToObject(item, "label", label.c_str());
+            cJSON_AddStringToObject(item, "label", album.label.c_str());
             cJSON_AddNumberToObject(item, "count", static_cast<double>(album.count));
             cJSON_AddNumberToObject(item, "from", static_cast<double>(album.from));
             cJSON_AddNumberToObject(item, "to", static_cast<double>(album.to));
@@ -1287,6 +1365,31 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
                 filter.hasBox = true;
                 filter.latMin = lat - 0.005; filter.latMax = lat + 0.005;
                 filter.lonMin = lon - 0.005; filter.lonMax = lon + 0.005;
+            }
+        }
+        // city=城市名 → GPS 反查最近地点，按该城市的全部网格键过滤（需配置地点表）
+        const std::string city = UrlDecode(QueryValue(query, "city"));
+        if(!city.empty()) {
+            if(!m_geo.Loaded()) {
+                SendError(response, 503, "未配置地点表（[Media] geoDbPath），无法按城市检索");
+                return;
+            }
+            const auto placeAlbums = m_store.ListAlbums("place", 500, 1, filter.libs);
+            for(const auto& pa : placeAlbums) {
+                const size_t comma = pa.key.find(',');
+                if(comma == std::string::npos)
+                    continue;
+                const double lat = std::strtod(pa.key.c_str(), nullptr);
+                const double lon = std::strtod(pa.key.c_str() + comma + 1, nullptr);
+                if(m_geo.Nearest(lat, lon, m_geoRadiusKm) == city)
+                    filter.placeKeys.push_back(pa.key);
+            }
+            if(filter.placeKeys.empty()) {
+                // 该城市没有匹配的照片：直接返回空结果
+                cJSON* root = cJSON_CreateArray();
+                SendJson(response, root);
+                cJSON_Delete(root);
+                return;
             }
         }
 

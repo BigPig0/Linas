@@ -24,7 +24,9 @@ const state = {
   mediaSelected: {},      // path -> true（只存当前视图已加载的条目）
   mediaAnchor: null,      // Shift 范围选择的锚点（已加载列表下标）
   mediaLib: 0,            // 图库过滤：0/''=全部，'0'=共享相册，其它=外部图库 id
-  mediaFav: false,        // 仅收藏
+  mediaFav: false,        // 仅收藏（由位置下拉「收藏」控制）
+  mediaLoc: '',           // 相册位置：'' 全部 | lib:0 相册 | lib:<id> 图库 | @fav 收藏
+  mediaView: 'grid',      // 相册内容视图：grid | list
   mediaTag: '',           // 标签过滤
   filesShare: '',         // 文件页当前共享
   filesPath: '',          // 文件页当前相对路径
@@ -441,6 +443,10 @@ function applyHash(hash) {
     state.mediaOrder = MEDIA_ORDERS.indexOf(order) >= 0 ? order : 'time_desc';
     state.mediaLib = p.has('lib') ? p.get('lib') : 0;
     state.mediaFav = p.get('fav') === '1';
+    if (state.mediaFav) state.mediaLoc = '@fav';
+    else if (!p.has('lib')) state.mediaLoc = '';
+    else state.mediaLoc = String(state.mediaLib) === '0'
+      ? 'lib:0' : 'lib:' + state.mediaLib;
     state.mediaTag = p.get('tag') || '';
   } else if (h.tab === 'files') {
     state.filesShare = p.get('share') || '';
@@ -1456,7 +1462,11 @@ function albumQuery(by, album, opts = {}) {
                                  offset: String(opts.offset || 0) });
   if (opts.lib) q.set('lib', String(opts.lib));
   if (by === 'date' || by === 'day') q.set('album', album);
-  else if (by === 'place') q.set('place', album);
+  else if (by === 'place') {
+    // 城市相册（GPS 反查地点名）→ city 参数；未覆盖的坐标 → 原网格框
+    if (String(album).includes(',')) q.set('place', album);
+    else q.set('city', album);
+  }
   else if (by === 'type')
     q.set('kind', album === '1' ? 'image' : album === '2' ? 'video'
                    : album === '3' ? 'audio' : '');
@@ -1737,12 +1747,13 @@ function restoreMediaFocus(panel, opts) {
 async function renderMedia(panel, promise, opts = {}) {
   await promise;
   const by = state.albumBy || 'date';
+  state.mediaFav = state.mediaLoc === '@fav';
   const album = state.albumKey || '';
   const keyword = (state.mediaQ || '').trim();
   clearMediaSelection();          // 视图/筛选变化后旧选择不再可见
   syncHash();                     // 搜索/排序/图库/相册变化后立即反映到地址栏
 
-  if (!opts.lite) {
+  if (!opts.lite || !(state.mediaLibs && state.mediaLibs.length)) {
     try {
       state.mediaTags = (await (await api('/api/media/tags')).json()).map(t => t.tag);
     } catch (e) { state.mediaTags = state.mediaTags || []; }
@@ -1753,11 +1764,8 @@ async function renderMedia(panel, promise, opts = {}) {
     } catch (e) { state.mediaLibs = state.mediaLibs || []; }
   }
 
-  const orders = [['time_desc', '最新优先'], ['time_asc', '最早优先'],
-                  ['name', '名称'], ['size_desc', '大小']];
-
-  // 相册列表：列表视图与「相册」下拉共用（按 分组+图库 缓存）
-  const albumsCacheKey = by + '|' + (state.mediaLib || '');
+  // 相册列表：列表视图与分组联动共用（按 分组+图库 缓存）
+  const albumsCacheKey = by + '|' + String(state.mediaLib || '');
   let albums = [];
   if (state.albumsCache && state.albumsCache.key === albumsCacheKey) {
     albums = state.albumsCache.albums;
@@ -1772,55 +1780,80 @@ async function renderMedia(panel, promise, opts = {}) {
     }
   }
 
-  let html = '<div class="toolbar media-bar">' +
-    '<label class="albumsel searchbox">' +
-      `<input id="mediaSearch" type="search" placeholder="搜索文件名前缀…" value="${esc(keyword)}"` +
-      ' aria-label="搜索媒体" autocomplete="off" spellcheck="false">' +
-      `<button id="mediaSearchClear" class="search-ico" type="button" title="清除"` +
-        `${keyword ? '' : ' hidden'}>✕</button>` +
-      '<button id="mediaSearchGo" class="search-ico" type="button" title="搜索" aria-label="搜索">' +
-        '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/>' +
-        '<path d="m20 20-4-4"/></svg>' +
-      '</button>' +
-    '</label>' +
-    '<button id="scanBtn" class="ghost" type="button">立即扫描</button>' +
-    (state.mediaLibs && state.mediaLibs.length > 1
-      ? '<label class="albumsel">图库：<select id="mediaLibSel"><option value="">全部</option>' +
-        state.mediaLibs.map(l => `<option value="${l.id}"${String(l.id) === String(state.mediaLib || '') ? ' selected' : ''}>` +
-          `${l.id === 0 ? '共享相册' : esc(l.name)}</option>`).join('') + '</select></label>'
-      : '') +
-    '<label class="albumsel">分组：<select id="albumBy">' +
-    ['date:按月', 'day:按日', 'place:按地点', 'type:按类型', 'format:按格式', 'path:按路径',
-     'person:按人物', 'object:按物体', 'scene:按场景']
-      .map(o => { const [v, t] = o.split(':'); return `<option value="${v}"${v === by ? ' selected' : ''}>${t}</option>`; })
-      .join('') +
-    '</select></label>' +
-    '<label class="albumsel">相册：<select id="albumSelList">' +
-      `<option value=""${album ? '' : ' selected'}>全部相册</option>` +
-      albums.map(a => `<option value="${esc(a.key)}"${a.key === album ? ' selected' : ''}>` +
-        `${esc(by === 'person' && /^p_|^\d+$/.test(a.label) ? '未命名' : a.label)}（${a.count}）</option>`).join('') +
-    '</select></label>' +
-    '<label class="albumsel">排序：<select id="mediaOrder">' +
-    orders.map(o => `<option value="${o[0]}"${o[0] === (state.mediaOrder || 'time_desc') ? ' selected' : ''}>${o[1]}</option>`).join('') +
-    '</select></label>' +
-    (keyword
-      ? '<button id="mediaSearchReset" class="ghost" type="button">清除搜索</button>'
-      : (album ? `<button id="albumClear" class="ghost" type="button">返回相册列表</button>` : '')) +
-    ((album || keyword) ? `<button id="multiSelectBtn" class="ghost" type="button">${state.mediaSelect ? '退出多选' : '多选'}</button>` : '') +
-    '<button id="dedupBtn" class="ghost" type="button">重复文件</button>' +
-    '<button id="albumUploadBtn" class="ghost" type="button" title="上传到收件箱，系统会按拍摄时间归档到 YYYY/MM">上传到相册</button>' +
-    '<input id="albumUploadInput" type="file" accept="image/*,video/*" multiple hidden>' +
-    (by === 'person' ? '<button id="peopleBtn" class="ghost" type="button">人物管理</button>' : '') +
-    `<label class="albumsel"><input id="onlyFav" type="checkbox"${state.mediaFav ? ' checked' : ''}> 仅收藏</label>` +
-    `<label class="albumsel">标签：<select id="tagFilter"><option value="">全部</option>` +
-    (state.mediaTags || []).map(t =>
-      `<option value="${esc(t)}"${t === state.mediaTag ? ' selected' : ''}>${esc(t)}</option>`).join('') +
-    '</select></label>' +
-    '</div>';
+  const favMode = !!state.mediaFav;
+  const locKey = state.mediaLoc || '';
+  const locOptions = [
+    { key: '', label: '全部' },
+    { key: 'lib:0', label: '相册' },
+    { key: '@fav', label: '收藏' },
+    ...(state.mediaLibs || []).filter(l => Number(l.id) !== 0)
+      .map(l => ({ key: 'lib:' + l.id, label: l.name })),
+  ];
+  const locLabel = (locOptions.find(o => o.key === locKey) || { label: '全部' }).label;
+  const isLib = locKey.startsWith('lib:') && Number(locKey.slice(4)) !== 0;
+  const view = state.mediaView === 'list' ? 'list' : 'grid';
+
+  const orders = [['time_desc', '最新优先'], ['time_asc', '最早优先'],
+                  ['name', '名称'], ['size_desc', '大小']];
+  const searchIcons = (clearVisible) =>
+    `<button id="mediaSearchClear" class="search-ico" type="button" title="清除"` +
+      `${clearVisible ? '' : ' hidden'}>✕</button>` +
+    '<button id="mediaSearchGo" class="search-ico" type="button" title="搜索" aria-label="搜索">' +
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/>' +
+      '<path d="m20 20-4-4"/></svg>' +
+    '</button>';
+
+  let html = '<div class="drive-head">' +
+    '<div class="drive-title">' +
+      '<span class="drive-glyph">' + (favMode ? '⭐' : '🖼️') + '</span>' +
+      '<div class="drive-title-text">' +
+        '<div class="drive-name">' + mediaLocationPicker(locOptions, locKey) + '</div>' +
+        '<div class="drive-sub">' + esc(locLabel) + '</div>' +
+      '</div>' +
+    '</div>' +
+    '<div class="drive-actions">' +
+      '<label class="upload" id="albumUploadBtn" title="上传到收件箱，系统会按拍摄时间归档到 YYYY/MM">上传' +
+        '<input id="albumUploadInput" type="file" accept="image/*,video/*" multiple hidden></label>' +
+      `<button id="mediaMkdir" class="ghost" type="button"` +
+        `${isLib ? '' : ' disabled title="选择一个本地文件夹图库后，可在其中创建文件夹"'}>＋ 创建文件夹</button>` +
+      '<button id="dedupBtn" class="ghost" type="button">重复文件</button>' +
+    '</div>' +
+  '</div>' +
+  '<div class="drive-bar">' +
+    '<div class="drive-crumbs">' + esc(locLabel) +
+      (album ? ' › ' + esc(album) : '') +
+      (keyword ? ' › 搜索「' + esc(keyword) + '」' : '') +
+    '</div>' +
+    '<div class="drive-tools">' +
+      '<div class="drive-search">' +
+        '<input id="mediaSearch" type="search" placeholder="搜索文件名前缀…" value="' + esc(keyword) + '"' +
+        ' aria-label="搜索媒体" autocomplete="off" spellcheck="false">' +
+        searchIcons(!!keyword) +
+      '</div>' +
+      '<label class="albumsel">分组：<select id="albumBy">' +
+      ['date:按月', 'day:按日', 'place:按城市', 'type:按类型', 'format:按格式', 'path:按路径',
+       'person:按人物', 'object:按物体', 'scene:按场景']
+        .map(o => { const [v, t] = o.split(':'); return `<option value="${v}"${v === by ? ' selected' : ''}>${t}</option>`; })
+        .join('') +
+      '</select></label>' +
+      '<label class="albumsel">排序：<select id="mediaOrder">' +
+      orders.map(o => `<option value="${o[0]}"${o[0] === (state.mediaOrder || 'time_desc') ? ' selected' : ''}>${o[1]}</option>`).join('') +
+      '</select></label>' +
+      '<button id="mediaView" class="icon-btn" type="button" title="切换网格/列表视图">' +
+        (view === 'grid' ? '☰' : '▦') + '</button>' +
+      '<button id="mediaRefresh" class="icon-btn" type="button" title="刷新">⟳</button>' +
+      (by === 'person' ? '<button id="peopleBtn" class="ghost" type="button">人物管理</button>' : '') +
+      ((album || keyword) ? `<button id="multiSelectBtn" class="ghost" type="button">${state.mediaSelect ? '退出多选' : '多选'}</button>` : '') +
+      `<label class="albumsel">标签：<select id="tagFilter"><option value="">全部</option>` +
+      (state.mediaTags || []).map(t =>
+        `<option value="${esc(t)}"${t === state.mediaTag ? ' selected' : ''}>${esc(t)}</option>`).join('') +
+      '</select></label>' +
+    '</div>' +
+  '</div>';
 
   if (!album && !keyword) {
-    // 相册列表视图（albums 已在上方拉取，供「相册」下拉共用）
-    state.mediaSelect = false;   // 多选只作用于相册内容/搜索结果
+    // 相册列表视图
+    state.mediaSelect = false;
     const albumsErr = (state.albumsCache && state.albumsCache.key === albumsCacheKey
                        && state.albumsCache.error) || '';
     if (albumsErr) {
@@ -1839,30 +1872,47 @@ async function renderMedia(panel, promise, opts = {}) {
       return;
     }
     html += timelineBarHtml(albums, by);
-    html += '<div class="albums">';
-    for (const a of albums) {
-      const cover = a.coverThumb
-        ? `/api/media/thumb?path=${encodeURIComponent(a.coverThumb)}&ticket=${encodeURIComponent(state.ticket || '')}`
-        : '';
-      const month = (by === 'date' || by === 'day') ? String(a.key).slice(0, 7) : '';
-      html += '<figure class="album" data-album="' + esc(a.key) + '"' +
-        (month ? ' data-month="' + esc(month) + '"' : '') + '>' +
-        (cover ? `<img src="${cover}" loading="lazy" alt="">` : '<div class="noimg">无预览</div>') +
-        `<figcaption>${by === 'person' && /^p_|^\d+$/.test(a.label) ? '未命名' : esc(a.label)}` +
-        `<br><small>${a.count} 项</small></figcaption>` +
-        '</figure>';
+    if (view === 'grid') {
+      html += '<div class="albums">';
+      for (const a of albums) {
+        const cover = a.coverThumb
+          ? `/api/media/thumb?path=${encodeURIComponent(a.coverThumb)}&ticket=${encodeURIComponent(state.ticket || '')}`
+          : '';
+        const month = (by === 'date' || by === 'day') ? String(a.key).slice(0, 7) : '';
+        html += '<figure class="album" data-album="' + esc(a.key) + '"' +
+          (month ? ' data-month="' + esc(month) + '"' : '') + '>' +
+          (cover ? `<img src="${cover}" loading="lazy" alt="">` : '<div class="noimg">无预览</div>') +
+          `<figcaption>${by === 'person' && /^p_|^\d+$/.test(a.label) ? '未命名' : esc(a.label)}` +
+          `<br><small>${a.count} 项</small></figcaption>` +
+          '</figure>';
+      }
+      html += '</div>';
+    } else {
+      html += '<div class="drive-list"><table class="files mount-files">' +
+        '<thead><tr><th>名称</th><th class="col-size">数量</th><th class="col-acts"></th></tr></thead><tbody>';
+      for (const a of albums) {
+        const label = by === 'person' && /^p_|^\d+$/.test(a.label) ? '未命名' : a.label;
+        html += `<tr data-album="${esc(a.key)}">` +
+          `<td class="name" data-label="名称">📁 ${esc(label)}</td>` +
+          `<td class="size" data-label="数量">${a.count} 项</td>` +
+          '<td class="acts" data-label="操作"><button type="button">打开</button></td></tr>';
+      }
+      html += '</tbody></table></div>';
     }
-    panel.innerHTML = html + '</div>';
-    panel.querySelectorAll('.album').forEach(f => f.onclick = () => {
-      state.albumKey = f.dataset.album;
-      scrollPageTop();              // 从相册网格进入内容视图时回到顶部
+    panel.innerHTML = html;
+    bindMediaLocation(panel, locOptions);
+    bindMediaToolbar(panel, by);
+    bindMediaActions(panel, by);
+    panel.querySelectorAll('.album, [data-album]').forEach(el => el.onclick = () => {
+      state.albumKey = el.dataset.album;
+      scrollPageTop();
       refreshMedia();
     });
     const jump = panel.querySelector('#timelineJump');
     if (jump) jump.onchange = () => {
       const month = jump.value;
       if (!month) return;
-      jump.value = '';   // 一次性动作：同一月份可以再次选择并跳转
+      jump.value = '';
       const target = panel.querySelector('.album[data-month="' + month + '"]');
       if (!target) return;
       if (target.scrollIntoView)
@@ -1870,16 +1920,13 @@ async function renderMedia(panel, promise, opts = {}) {
       target.classList.add('jump-target');
       setTimeout(() => target.classList.remove('jump-target'), 1600);
     };
-    bindMediaToolbar(panel, by);
-    bindMediaActions(panel, by);
     restoreMediaFocus(panel, opts);
     return;
   }
 
-  // 相册内容 / 搜索结果视图
-  // 分页 + 滚动加载：大相册（几千张）也不会一次性渲染，避免卡顿
+  // 相册内容 / 搜索结果 / 收藏视图
   const q = albumQuery(by, keyword ? '' : album, {
-    lib: state.mediaLib, fav: state.mediaFav, tag: state.mediaTag,
+    lib: String(state.mediaLib || ''), fav: state.mediaFav, tag: state.mediaTag,
     q: keyword, order: state.mediaOrder || 'time_desc'
   });
 
@@ -1891,6 +1938,13 @@ async function renderMedia(panel, promise, opts = {}) {
     `${f.favorite ? '取消收藏' : '收藏'}">${f.favorite ? '★' : '☆'}</button>` +
     (thumbOf(f) ? `<img src="${thumbOf(f)}" loading="lazy" alt="">` : '<div class="noimg">无预览</div>') +
     `<figcaption>${mediaCaptionHtml(f)}</figcaption></figure>`;
+  const rowHtml = (f, i) => `<tr data-media-idx="${i}">` +
+    `<td class="name" data-label="名称">${f.favorite ? '★' : ''} ${esc(f.name)}</td>` +
+    `<td class="size" data-label="大小">${f.kind === 'dir' ? '—' : humanSize(f.size || 0)}</td>` +
+    `<td class="time" data-label="修改时间">${f.taken ? fmtTime(f.taken) : '—'}</td>` +
+    '<td class="acts" data-label="操作">' +
+      `<button class="star${f.favorite ? ' on' : ''}" data-fav="${i}" title="` +
+      `${f.favorite ? '取消收藏' : '收藏'}">${f.favorite ? '★' : '☆'}</button></td></tr>`;
 
   const bindItems = (root) => {
     root.querySelectorAll('[data-media-idx]:not([data-bound])').forEach(el => {
@@ -1910,31 +1964,42 @@ async function renderMedia(panel, promise, opts = {}) {
   };
 
   let first;
-  try {
-    first = await api('/api/media?' + q.toString());
-  } catch (e) {
-    panel.innerHTML = html + '<p class="error">媒体加载失败：' + e + '</p>';
-    bindMediaToolbar(panel, by);
-    bindMediaActions(panel, by);
-    restoreMediaFocus(panel, opts);
-    return;
+  const reuseItems = opts.reuse && state.mediaCache && state.mediaCache.q === q.toString();
+  if (reuseItems) {
+    state.mediaItems = state.mediaCache.items.slice();
+    state.mediaTotal = state.mediaCache.total;
+  } else {
+    try {
+      first = await api('/api/media?' + q.toString());
+    } catch (e) {
+      panel.innerHTML = html + '<p class="error">媒体加载失败：' + e + '</p>';
+      bindMediaToolbar(panel, by);
+      bindMediaActions(panel, by);
+      restoreMediaFocus(panel, opts);
+      return;
+    }
+    const items = await first.json();
+    const total = parseInt(first.headers.get('X-Total-Count') || '0', 10) || items.length;
+    state.mediaItems = items.slice();
+    state.mediaTotal = total;
+    state.mediaCache = { q: q.toString(), items: state.mediaItems.slice(), total };
   }
-  const items = await first.json();
-  const total = parseInt(first.headers.get('X-Total-Count') || '0', 10) || items.length;
-  state.mediaItems = items.slice();       // 灯箱用：当前已加载列表
-  state.mediaTotal = total;
+  const items = state.mediaItems;
+  const total = state.mediaTotal;
 
   if (keyword || album) {
     html += '<div id="galleryScope" class="muted">' +
       (keyword ? '搜索「' + esc(keyword) + '」的结果（按文件名前缀匹配）'
                : '相册：' + esc(album)) + '</div>';
+  } else if (favMode) {
+    html += '<div id="galleryScope" class="muted">收藏的媒体</div>';
   }
   html += `<div class="muted" id="galleryStat">共 ${total} 项（已显示 ${items.length}）</div>`;
 
   if (!items.length) {
     html += '<p class="muted empty">' + (keyword
       ? '没有匹配「' + esc(keyword) + '」的文件。搜索按文件名前缀匹配（不区分大小写）。'
-      : (state.mediaFav ? '还没有收藏任何媒体。' : '这里还没有媒体文件。')) + '</p>';
+      : (favMode ? '还没有收藏任何媒体。' : '这里还没有媒体文件。')) + '</p>';
     panel.innerHTML = html;
     bindMediaToolbar(panel, by);
     bindMediaActions(panel, by);
@@ -1952,10 +2017,18 @@ async function renderMedia(panel, promise, opts = {}) {
     '<button id="selClearTagBtn">清空标签</button>' +
     '<span class="muted">Shift 点击选择范围</span>' +
     '</div>';
-  html += '<div class="gallery" id="galleryGrid">' + items.map(itemHtml).join('') + '</div>';
+  if (view === 'grid') {
+    html += '<div class="gallery" id="galleryGrid">' + items.map(itemHtml).join('') + '</div>';
+  } else {
+    html += '<div class="drive-list"><table class="files mount-files">' +
+      '<thead><tr><th>名称</th><th class="col-size">大小</th>' +
+      '<th class="col-time">修改时间</th><th class="col-acts"></th></tr></thead><tbody id="galleryGrid">' +
+      items.map(rowHtml).join('') + '</tbody></table></div>';
+  }
   html += '<div id="galleryMore" class="muted" style="padding:10px 0">' +
     (items.length < total ? '向下滚动加载更多…' : '') + '</div>';
   panel.innerHTML = html;
+  bindMediaLocation(panel, locOptions);
   bindMediaToolbar(panel, by);
   bindMediaActions(panel, by);
   bindItems(panel);
@@ -1976,7 +2049,8 @@ async function renderMedia(panel, promise, opts = {}) {
       if (!grid) { loading = false; return; }
       const start = state.mediaItems.length;
       const holder = document.createElement('div');
-      holder.innerHTML = list.map((f, k) => itemHtml(f, start + k)).join('');
+      holder.innerHTML = list.map((f, k) => (view === 'grid'
+        ? itemHtml(f, start + k) : rowHtml(f, start + k))).join('');
       while (holder.firstChild) grid.appendChild(holder.firstChild);
       state.mediaItems.push.apply(state.mediaItems, list);
       bindItems(panel);
@@ -2003,6 +2077,37 @@ async function renderMedia(panel, promise, opts = {}) {
   }
 }
 
+/** 相册页位置下拉（全部 / 相册 / 收藏 / 各图库） */
+function mediaLocationPicker(options, current) {
+  const items = options.map(o =>
+    `<button type="button" class="loc-item${o.key === current ? ' active' : ''}"` +
+    ` data-loc="${esc(o.key)}">${esc(o.label)}</button>`).join('');
+  const label = (options.find(o => o.key === current) || { label: '全部' }).label;
+  return '<div class="loc-picker" id="mediaLocPicker">' +
+    '<button type="button" id="mediaLocBtn" class="drive-location loc-btn">' +
+      `<span id="mediaLocLabel">${esc(label)}</span><span class="loc-caret">▾</span>` +
+    '</button>' +
+    '<div class="loc-menu" id="mediaLocMenu" hidden>' + items + '</div></div>';
+}
+
+function bindMediaLocation(panel, options) {
+  const btn = panel.querySelector('#mediaLocBtn');
+  const menu = panel.querySelector('#mediaLocMenu');
+  if (!btn || !menu) return;
+  btn.onclick = (e) => { e.stopPropagation(); menu.hidden = !menu.hidden; };
+  menu.querySelectorAll('[data-loc]').forEach(b => b.onclick = (e) => {
+    e.stopPropagation();
+    menu.hidden = true;
+    const key = b.dataset.loc;
+    state.mediaLoc = key;
+    state.mediaFav = key === '@fav';
+    state.mediaLib = key === '@fav' ? ''
+      : (key === 'lib:0' ? '0' : key.startsWith('lib:') ? key.slice(4) : 0);
+    state.albumKey = '';
+    scrollPageTop();
+    refreshMedia({ resetScroll: true });
+  });
+}
 /*==================== 拖拽上传（媒体收件箱 / 文件管理器当前目录） ====================*/
 
 /** 当前页签是否接受文件拖拽；只有媒体页与文件页有明确上传目标 */
@@ -2134,11 +2239,6 @@ function bindMediaActions(panel, by) {
   if (libSel) libSel.onchange = () => {
     state.mediaLib = libSel.value;
     refreshMedia({ focusId: 'mediaLibSel' });
-  };
-  const fav = panel.querySelector('#onlyFav');
-  if (fav) fav.onchange = () => {
-    state.mediaFav = fav.checked;
-    refreshMedia({ focusId: 'onlyFav' });
   };
   const tagSel = panel.querySelector('#tagFilter');
   if (tagSel) tagSel.onchange = () => {
@@ -9031,13 +9131,37 @@ function bindMediaToolbar(panel, by) {
   if (clear) clear.onclick = () => {
     state.albumKey = '';
     scrollPageTop();
-    refreshMedia({ focusId: 'albumSelList' });
+    refreshMedia();
   };
-  const albumSelList = panel.querySelector('#albumSelList');
-  if (albumSelList) albumSelList.onchange = () => {
-    state.albumKey = albumSelList.value;
-    scrollPageTop();
-    refreshMedia({ focusId: 'albumSelList' });
+  const locOptions = [
+    { key: '', label: '全部' },
+    { key: 'lib:0', label: '相册' },
+    { key: '@fav', label: '收藏' },
+    ...(state.mediaLibs || []).filter(l => Number(l.id) !== 0)
+      .map(l => ({ key: 'lib:' + l.id, label: l.name })),
+  ];
+  bindMediaLocation(panel, locOptions);
+  const viewBtn = panel.querySelector('#mediaView');
+  if (viewBtn) viewBtn.onclick = () => {
+    state.mediaView = state.mediaView === 'list' ? 'grid' : 'list';
+    refreshMedia({ reuse: true });
+  };
+  const refreshBtn = panel.querySelector('#mediaRefresh');
+  if (refreshBtn) refreshBtn.onclick = () => refreshMedia();
+  const mkdirBtn = panel.querySelector('#mediaMkdir');
+  if (mkdirBtn && !mkdirBtn.disabled) mkdirBtn.onclick = async () => {
+    const libId = Number(String(state.mediaLoc || '').slice(4));
+    if (!libId) return;
+    const name = await modalPrompt('文件夹名称（可含子路径，如 2026/春节）');
+    if (!name || !name.trim()) return;
+    try {
+      await api('/api/media/libs/folder', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lib: libId, name: name.trim() }) });
+      notify('文件夹已创建，媒体扫描会自动收录其中的媒体');
+      try { await api('/api/media/scan', { method: 'POST' }); } catch (e) { /* 忽略 */ }
+      refreshMedia();
+    } catch (e) { notify('创建失败：' + e); }
   };
   const clearSearch = panel.querySelector('#mediaSearchReset');
   if (clearSearch) clearSearch.onclick = () => {
@@ -9071,21 +9195,6 @@ function bindMediaToolbar(panel, by) {
     if (searchGo) searchGo.onclick = apply;
     if (searchClear) searchClear.hidden = !(state.mediaQ || '').trim();
   }
-  const btn = panel.querySelector('#scanBtn');
-  if (btn) btn.onclick = async () => {
-    // WS 未连接时（例如代理限制）回落到 HTTP 接口，避免按钮点了没反应
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send('{"action":"scan"}');
-      notify('已开始扫描');
-      return;
-    }
-    try {
-      await api('/api/media/scan', { method: 'POST' });
-      notify('已开始扫描（进度稍后刷新查看）');
-    } catch (e) {
-      notify('触发扫描失败：' + e);
-    }
-  };
 }
 
 /** 磁盘健康缓存（渲染磁盘页时懒加载一次），供表格显示 */

@@ -30,6 +30,7 @@
 #include "transcoder.h"
 #include "video_library.h"
 #include "remux.h"
+#include "fs_path.h"
 #include "storage_manager.h"
 
 namespace linas {
@@ -364,6 +365,50 @@ void CApiServer::HandleMediaLibs(uvNetPlus::Http::CHttpMsg& msg, const std::stri
         cJSON_AddNumberToObject(root, "id", static_cast<double>(id));
         SendJson(response, root, 201);
         cJSON_Delete(root);
+        return;
+    }
+
+    // 图库内创建文件夹（本地目录；媒体扫描会自动收录其中的媒体）
+    if(path == "/api/media/libs/folder" && msg.method == METHOD::POST) {
+        const int64_t libId = std::strtoll(JsonString(msg.content, "lib").c_str(),
+                                           nullptr, 10);
+        const std::string rawName = JsonString(msg.content, "name");
+        std::string rel;
+        std::string error;
+        if(!CFsPath::NormalizeRel(rawName, rel, error)) {
+            SendError(response, 400, error.empty() ? "文件夹名非法" : error.c_str());
+            return;
+        }
+        if(!m_store.CanWriteLib(libId, m_currentUser, m_currentRole, m_currentAdmin)) {
+            SendError(response, 403, "forbidden");
+            return;
+        }
+        const auto libs = m_store.ListMediaLibs();
+        auto it = std::find_if(libs.begin(), libs.end(),
+                               [libId](const CMetadataStore::MediaLib& l) { return l.id == libId; });
+        if(it == libs.end() || it->path.empty()) {
+            SendError(response, 404, "图库不存在");
+            return;
+        }
+        namespace fsns = std::filesystem;
+        std::error_code ec;
+        const fsns::path root = fsns::weakly_canonical(fsns::path(it->path), ec);
+        const fsns::path target = fsns::weakly_canonical(root / fsns::path(rel), ec);
+        const std::string rootStr = root.string();
+        const std::string targetStr = target.string();
+        if(ec || targetStr.size() <= rootStr.size()
+           || targetStr.compare(0, rootStr.size(), rootStr) != 0
+           || targetStr[rootStr.size()] != '/') {
+            SendError(response, 400, "路径越界");
+            return;
+        }
+        fsns::create_directories(target, ec);
+        if(ec) {
+            SendError(response, 500, ec.message().c_str());
+            return;
+        }
+        AuditAdmin("media.lib.mkdir", it->name + "/" + rel, true);
+        SendOk(response, 201, "created");
         return;
     }
 
