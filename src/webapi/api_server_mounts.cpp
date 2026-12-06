@@ -3,6 +3,7 @@
 #include "acl_provider.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -1305,6 +1306,136 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
     }
 
     /*==================== 浏览 / 文件操作（任意登录用户） ====================*/
+    // 本地文件夹递归搜索（文件页搜索按钮；仅 driver=local，目录遍历有预算上限）
+    if(path == "/api/mounts/search" && msg.method == METHOD::GET) {
+        const int id = std::atoi(QueryValue(query, "mount").c_str());
+        const std::string rel = UrlDecode(QueryValue(query, "path"));
+        const std::string keywordRaw = UrlDecode(QueryValue(query, "q"));
+        int limit = std::atoi(QueryValue(query, "limit").c_str());
+        if(limit <= 0)
+            limit = 200;
+        if(limit > 500)
+            limit = 500;
+        std::string keyword;
+        keyword.reserve(keywordRaw.size());
+        for(char c : keywordRaw) {
+            keyword.push_back((c == '\r' || c == '\n' || c == '\t') ? ' ' : c);
+        }
+        while(!keyword.empty() && keyword.front() == ' ')
+            keyword.erase(keyword.begin());
+        while(!keyword.empty() && keyword.back() == ' ')
+            keyword.pop_back();
+        std::string keywordLower;
+        keywordLower.reserve(keyword.size());
+        for(char c : keyword)
+            keywordLower.push_back(static_cast<char>(
+                std::tolower(static_cast<unsigned char>(c))));
+        if(keywordLower.empty()) {
+            SendError(response, 400, "q required");
+            return;
+        }
+        MountInfo mount;
+        std::string driverPath, error;
+        if(!manager->Resolve(id, rel.empty() ? "/" : rel, mount, driverPath, error)) {
+            SendError(response, 404, error.c_str());
+            return;
+        }
+        if(!allowed(mount.id, kAclView)) {
+            SendError(response, 403, "forbidden");
+            return;
+        }
+        if(mount.driver != "local") {
+            SendError(response, 400, "该位置不支持递归搜索");
+            return;
+        }
+        std::string rootAbs;
+        if(!manager->LocalRootPath(mount.id, rootAbs, error)) {
+            SendError(response, 502, error.c_str());
+            return;
+        }
+        namespace fsns = std::filesystem;
+        std::error_code pathEc;
+        const fsns::path base = fsns::weakly_canonical(
+            fsns::path(rootAbs) / fsns::path(rel.empty() ? "" : rel), pathEc);
+        if(pathEc || !fsns::is_directory(base, pathEc)) {
+            SendError(response, 404, "目录不存在");
+            return;
+        }
+
+        struct Hit {
+            std::string rel;
+            bool        isDir = false;
+            uint64_t    size = 0;
+            int64_t     mtime = 0;
+        };
+        std::vector<Hit> hits;
+        size_t visited = 0;
+        std::error_code ec;
+        const int kMaxDepth = 8;
+        const size_t kMaxVisited = 20000;
+        for(fsns::recursive_directory_iterator it(base,
+                fsns::directory_options::skip_permission_denied, ec);
+            it != fsns::recursive_directory_iterator(); it.increment(ec)) {
+            if(ec)
+                break;
+            if(++visited > kMaxVisited)
+                break;
+            if(it.depth() > kMaxDepth) {
+                it.disable_recursion_pending();
+                continue;
+            }
+            std::error_code itemEc;
+            const bool isDir = it->is_directory(itemEc);
+            if(!isDir && !it->is_regular_file(itemEc))
+                continue;
+            const std::string name = it->path().filename().string();
+            std::string nameLower;
+            nameLower.reserve(name.size());
+            for(char c : name)
+                nameLower.push_back(static_cast<char>(
+                    std::tolower(static_cast<unsigned char>(c))));
+            if(nameLower.find(keywordLower) == std::string::npos)
+                continue;
+            Hit hit;
+            std::error_code relEc;
+            hit.rel = fsns::relative(it->path(), base, relEc).generic_string();
+            hit.isDir = isDir;
+            if(!isDir) {
+                hit.size = static_cast<uint64_t>(it->file_size(itemEc));
+                const auto ft = it->last_write_time(itemEc);
+                if(!itemEc) {
+                    const auto sys = std::chrono::system_clock::now()
+                                     + (ft - fsns::file_time_type::clock::now());
+                    hit.mtime = static_cast<int64_t>(
+                        std::chrono::system_clock::to_time_t(sys));
+                }
+            }
+            hits.push_back(std::move(hit));
+            if(static_cast<int>(hits.size()) >= limit)
+                break;
+        }
+
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddNumberToObject(root, "mount", mount.id);
+        cJSON_AddStringToObject(root, "name", mount.name.c_str());
+        cJSON_AddStringToObject(root, "query", keyword.c_str());
+        cJSON_AddNumberToObject(root, "total", static_cast<double>(hits.size()));
+        cJSON* arr = cJSON_CreateArray();
+        for(const auto& h : hits) {
+            const std::string name = h.rel.substr(h.rel.find_last_of('/') + 1);
+            cJSON* node = cJSON_CreateObject();
+            cJSON_AddStringToObject(node, "name", name.c_str());
+            cJSON_AddStringToObject(node, "path", h.rel.c_str());
+            cJSON_AddBoolToObject(node, "isDir", h.isDir);
+            cJSON_AddNumberToObject(node, "size", static_cast<double>(h.size));
+            cJSON_AddNumberToObject(node, "mtime", static_cast<double>(h.mtime));
+            cJSON_AddItemToArray(arr, node);
+        }
+        cJSON_AddItemToObject(root, "entries", arr);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
     if(path == "/api/mounts/list" && msg.method == METHOD::GET) {
         const int id = std::atoi(QueryValue(query, "mount").c_str());
         const std::string rel = UrlDecode(QueryValue(query, "path"));

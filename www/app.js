@@ -40,6 +40,11 @@ const state = {
   filesRoots: [],         // 文件页位置列表（我的网盘 + 本地文件夹）
   filesSelected: {},      // 文件页多选（网盘模式）
   filesSelKey: '',        // 多选所属的 share|path
+  filesCache: null,       // 网盘目录数据缓存（share|path → data，用于视图切换不重拉）
+  filesFavSet: null,      // 收藏集合缓存（Set）
+  mountListCache: null,   // /api/mounts 列表缓存
+  mountFavSet: null,      // 本地文件夹收藏集合缓存（Set）
+  filesMountData: null,   // 本地文件夹目录数据缓存（mount|path → entries）
   filesPathView: false,   // 文件页按路径卡片视图
   filesList: '',          // '' | favorites
   filesSort: 'name_asc',  // name|mtime|size + _asc|_desc
@@ -1231,7 +1236,7 @@ async function refreshFilesView(opts = {}) {
   if (!panel) return;
   if (opts.resetScroll) panel.scrollTop = 0;
   try {
-    await renderFiles(panel);
+    await renderFiles(panel, opts);
     if (state.tab === 'files') syncHash();
   } catch (e) {
     notify('加载失败：' + e);
@@ -3795,23 +3800,30 @@ function openSyncPairDialog(roots) {
   };
 }
 
-async function renderFiles(panel) {
+async function renderFiles(panel, opts = {}) {
   state.filesShare = state.filesShare || '';
   state.filesPath = state.filesPath || '';
   state.filesSearch = state.filesSearch || '';
+  const cacheKey = state.filesShare + '|' + (state.filesPath || '');
 
   // 根列表：我的网盘（@private）+ 本地文件夹（mount:<id>）；共享不出现在文件页
   let shares = [];
-  try { shares = await (await api('/api/files/roots')).json(); } catch (e) { shares = []; }
+  if (opts.reuse && Array.isArray(state.filesRoots) && state.filesRoots.length) {
+    shares = state.filesRoots;                       // 视图切换等局部刷新：不重拉
+  } else {
+    try { shares = await (await api('/api/files/roots')).json(); } catch (e) { shares = []; }
+  }
   if (!shares.length) {
     panel.innerHTML = '<p>暂无可用位置（请检查 [Files] root 配置）</p>';
     return;
   }
   // 离线下载入口：未启用/引擎未就绪时不显示（不影响文件页其它功能）
-  try {
-    state.downloadInfo = await (await api('/api/downloads/roots')).json();
-  } catch (e) {
-    state.downloadInfo = null;
+  if (!opts.reuse || !state.downloadInfo) {
+    try {
+      state.downloadInfo = await (await api('/api/downloads/roots')).json();
+    } catch (e) {
+      state.downloadInfo = null;
+    }
   }
   state.downloadEnabled = !!(state.downloadInfo && state.downloadInfo.enabled &&
                              state.downloadInfo.engineReady);
@@ -3832,26 +3844,90 @@ async function renderFiles(panel) {
   // 本地文件夹：复用存储页的挂载浏览器（只列出本地文件夹）
   if (String(state.filesShare).startsWith('mount:')) {
     state.filesList = '';
-    state.filesSearch = '';
     // 位置下拉里选中的本地文件夹 → 挂载浏览器当前挂载
     const selectedMountId = Number(String(state.filesShare).slice(6));
     if (selectedMountId > 0) state.filesMountId = selectedMountId;
+    const localRootInfo = shares.find(s => s.key === state.filesShare) || {};
+
+    // 搜索按钮触发的递归搜索结果（与网盘搜索同一种视图）
+    if (state.filesSearch) {
+      const q = state.filesSearch;
+      let res = { entries: [] };
+      try {
+        res = await (await api(mountApiUrl('/api/mounts/search', selectedMountId, '') +
+          '&q=' + encodeURIComponent(q) + '&limit=200')).json();
+      } catch (e) {
+        res = { entries: [], error: String(e) };
+      }
+      let html = '<div class="drive-head">' +
+        '<div class="drive-title">' +
+          '<span class="drive-glyph">📁</span>' +
+          '<div class="drive-title-text">' +
+            '<div class="drive-name">' + filesLocationPicker(shares) + '</div>' +
+            '<div class="drive-sub">本地文件夹 · 搜索「' + esc(q) + '」</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="drive-bar">' +
+          '<div class="drive-search">' +
+            `<input id="filesSearch" name="files-search" type="search" autocomplete="off"` +
+            ` spellcheck="false" value="${esc(q)}">` +
+            '<button id="filesSearchClear" class="search-ico" type="button" title="清除">✕</button>' +
+            '<button id="filesSearchGo" class="search-ico" type="button" title="搜索" aria-label="搜索">' +
+              '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/>' +
+              '<path d="m20 20-4-4"/></svg>' +
+            '</button>' +
+          '</div>' +
+        '</div>';
+      html += `<p class="muted">搜索「${esc(q)}」：共 ${(res.entries || []).length} 条</p>`;
+      if (res.error) {
+        html += `<p class="error">${esc(res.error)}</p>`;
+      } else if (!(res.entries || []).length) {
+        html += '<p class="muted">没有匹配的文件</p>';
+      } else {
+        html += '<div class="drive-list"><table class="files mount-files">' +
+          '<thead><tr><th>名称</th><th>位置</th><th>大小</th>' +
+          '<th>修改时间</th><th class="col-acts"></th></tr></thead><tbody>';
+        for (const e of res.entries) {
+          const icon = e.isDir ? '📁' : '📄';
+          html += `<tr data-mrow="${esc(e.name)}">` +
+            `<td class="name" data-label="名称">${icon} ${esc(e.name)}</td>` +
+            `<td class="loc" data-label="位置">${esc(localRootInfo.label || '本地文件夹')} / ${esc(e.path)}</td>` +
+            `<td class="size" data-label="大小">${e.isDir ? '—' : humanSize(e.size)}</td>` +
+            `<td class="time" data-label="修改时间">${e.mtime ? fmtTime(e.mtime) : '—'}</td>` +
+            '<td class="acts" data-label="操作">' +
+              (e.isDir
+                ? `<button data-hit-dir="${esc(e.path)}" data-hit-share="${esc(state.filesShare)}">打开</button>`
+                : `<a class="btn" href="${esc(mountDownloadUrl(selectedMountId, e.path))}" download>下载</a>`) +
+            '</td></tr>';
+        }
+        html += '</tbody></table></div>';
+      }
+      panel.innerHTML = html;
+      bindFilesLocation(panel, shares);
+      bindFiles(panel, false);
+      return;
+    }
+
     let allMounts = [];
-    try { allMounts = await (await api('/api/mounts')).json(); }
-    catch (e) { allMounts = []; }
+    if (opts.reuse && Array.isArray(state.mountListCache) && state.mountListCache.length) {
+      allMounts = state.mountListCache;
+    } else {
+      try { allMounts = await (await api('/api/mounts')).json(); }
+      catch (e) { allMounts = []; }
+      state.mountListCache = allMounts;
+    }
     const localMounts = allMounts.filter(m => m.driver === 'local');
-    const rootInfo = shares.find(s => s.key === state.filesShare) || {};
     // 与网盘共用同一套外壳（位置/上传/搜索/排序/面包屑/表格），
     // 本地文件夹不支持的按钮在 renderMountBrowser 里置灰。
-    await renderMounts(panel, { mounts: localMounts, shareMode: true, shares, rootInfo,
-                                rerender: () => renderFiles(panel) });
+    await renderMounts(panel, { mounts: localMounts, shareMode: true, shares, rootInfo: localRootInfo,
+                                rerender: () => renderFiles(panel), reuse: !!opts.reuse });
     return;
   }
 
   const trashMode = state.filesShare === '@private' && state.filesPath === TRASH_PATH;
 
   // 收藏集合（用于列表行的星标状态；失败不影响列表）
-  if (!trashMode) {
+  if (!trashMode && !(opts.reuse && state.filesFavSet instanceof Set)) {
     try {
       const favs = await (await api('/api/files/favorites')).json();
       state.filesFavSet = new Set((favs.entries || []).map(
@@ -3861,8 +3937,13 @@ async function renderFiles(panel) {
     }
   }
 
-  let data = { entries: [], writable: false, total: 0 };
-  if (!trashMode) {
+  let data;
+  if (trashMode) {
+    data = { entries: [], writable: false, total: 0 };
+  } else if (opts.reuse && state.filesCache && state.filesCache.key === cacheKey
+             && state.filesCache.data) {
+    data = state.filesCache.data;                    // 视图切换：只换显示，不重拉
+  } else {
     const sortParts = String(state.filesSort || 'name_asc').split('_');
     const sortKey = sortParts[0] || 'name';
     const sortOrder = sortParts[1] || 'asc';
@@ -3870,6 +3951,8 @@ async function renderFiles(panel) {
       data = await (await api(fileApiUrl('/api/files', state.filesShare, state.filesPath) +
         '&sort=' + encodeURIComponent(sortKey) + '&order=' + encodeURIComponent(sortOrder) +
         '&limit=' + state.filesLimit + '&offset=' + state.filesOffset)).json();
+      if (!data.error)
+        state.filesCache = { key: cacheKey, data };
     } catch (e) {
       data = { entries: [], writable: false, total: 0, error: String(e) };
     }
@@ -3922,15 +4005,20 @@ async function renderFiles(panel) {
     '<button id="filesUp" class="icon-btn" type="button" title="上一级">↑</button>' +
     '<div class="drive-crumbs">' + crumb.join('<span class="crumb-sep">›</span>') + '</div>' +
     '<div class="drive-tools">' +
-      '<div class="drive-search">🔍 <input id="filesSearch" name="files-search"' +
-        ' type="search" placeholder="搜索文件名" autocomplete="off"' +
-        ' spellcheck="false" autocapitalize="off" data-lpignore="true" data-1p-ignore="true"' +
-        ` value="${esc(state.filesSearch || '')}"></div>` +
+      '<div class="drive-search">' +
+        '<input id="filesSearch" name="files-search" type="search" placeholder="搜索文件名"' +
+        ' autocomplete="off" spellcheck="false" autocapitalize="off"' +
+        ' data-lpignore="true" data-1p-ignore="true"' +
+        ` value="${esc(state.filesSearch || '')}">` +
+        '<button id="filesSearchClear" class="search-ico" type="button" title="清除" hidden>✕</button>' +
+        '<button id="filesSearchGo" class="search-ico" type="button" title="搜索" aria-label="搜索">' +
+          '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/>' +
+          '<path d="m20 20-4-4"/></svg>' +
+        '</button>' +
+      '</div>' +
       '<select id="filesSort" title="排序方式">' + sortOptions + '</select>' +
       '<button id="filesPathView" class="icon-btn" type="button" title="切换列表/路径视图">' +
         (state.filesPathView ? '☰' : '▦') + '</button>' +
-      '<button id="filesSearchGo" class="icon-btn" type="button" title="搜索">↵</button>' +
-      (state.filesSearch ? '<button id="filesSearchClear" class="icon-btn" type="button" title="清除搜索">✕</button>' : '') +
       '<button id="filesRefresh" class="icon-btn" type="button" title="刷新">⟳</button>' +
     '</div>' +
   '</div>';
@@ -3994,12 +4082,12 @@ async function renderFiles(panel) {
     } else if (!(found.entries || []).length) {
       html += '<p class="muted">没有匹配的文件</p>';
     } else {
-      html += '<table class="files"><thead><tr><th>名称</th><th>位置</th>' +
-        '<th>大小</th><th>修改时间</th><th>操作</th></tr></thead><tbody>';
+      html += '<table class="files mount-files"><thead><tr><th>名称</th><th>位置</th>' +
+        '<th>大小</th><th>修改时间</th><th class="col-acts"></th></tr></thead><tbody>';
       for (const e of found.entries) {
         const icon = e.isDir ? '📁' : '📄';
         const shareKey = e.share || '';
-        html += `<tr><td>${icon} ${esc(e.name)}</td>` +
+        html += `<tr data-mrow="${esc(e.name)}"><td>${icon} ${esc(e.name)}</td>` +
           `<td>${esc(shareKeyLabel(shareKey))} / ${esc(e.path)}</td>` +
           `<td>${e.isDir ? '-' : humanSize(e.size)}</td>` +
           `<td>${e.mtime ? fmtTime(e.mtime) : '-'}</td><td>` +
@@ -4017,29 +4105,25 @@ async function renderFiles(panel) {
   }
 
   if (state.filesPathView) {
+    // 网格视图只改变展示方式：内容与列表视图一致（根目录也显示当前内容）
     let cards = '<div class="vgrid">';
-    if (!state.filesPath) {
-      if (rootInfo.kind === 'private') {
+    if (data.error) {
+      cards += `<p class="error">${esc(data.error)}</p>`;
+    } else {
+      if (rootInfo.kind === 'private' && !state.filesPath) {
         cards += `<figure class="vcard" data-dir="${TRASH_PATH}">` +
           '<div class="noimg">🗑️</div><figcaption>回收站' +
           '<br><small>已删除的文件与文件夹</small></figcaption></figure>';
       }
-      for (const r of shares) {
-        cards += `<figure class="vcard" data-share-root="${esc(r.key)}">` +
-          '<div class="noimg">📁</div><figcaption>' + esc(r.label) +
-          `<br><small>${r.kind === 'private' ? '我的网盘' : (r.kind === 'mount' ? '本地文件夹' : '共享')}</small>` +
-          '</figcaption></figure>';
-      }
-    } else if (data.error) {
-      cards += `<p class="error">${esc(data.error)}</p>`;
-    } else if (!data.entries.length) {
-      cards += '<p class="muted">空目录</p>';
-    } else {
-      for (const e of data.entries) {
-        const rel = joinRel(state.filesPath, e.name);
-        cards += `<figure class="vcard"${e.isDir ? ` data-dir="${esc(rel)}"` : ` data-file="${esc(rel)}"`}>` +
-          `<div class="noimg">${e.isDir ? '📁' : '📄'}</div><figcaption>${esc(e.name)}` +
-          `<br><small>${e.isDir ? '目录' : humanSize(e.size)}</small></figcaption></figure>`;
+      if (!data.entries.length) {
+        cards += '<p class="muted">空目录</p>';
+      } else {
+        for (const e of data.entries) {
+          const rel = joinRel(state.filesPath, e.name);
+          cards += `<figure class="vcard"${e.isDir ? ` data-dir="${esc(rel)}"` : ` data-file="${esc(rel)}"`}>` +
+            `<div class="noimg">${e.isDir ? '📁' : '📄'}</div><figcaption>${esc(e.name)}` +
+            `<br><small>${e.isDir ? '目录' : humanSize(e.size)}</small></figcaption></figure>`;
+        }
       }
     }
     cards += '</div>';
@@ -4233,21 +4317,39 @@ function bindFiles(panel, writable) {
   };
   refreshBatch();
   const searchInput = panel.querySelector('#filesSearch');
+  const searchClearBtn = panel.querySelector('#filesSearchClear');
+  const applyFilesFilter = () => {
+    const q = (searchInput ? searchInput.value : '').trim().toLowerCase();
+    if (searchClearBtn) searchClearBtn.hidden = !q;
+    panel.querySelectorAll('[data-mrow]').forEach(row => {
+      const label = row.querySelector('.file-name');
+      const text = label ? label.textContent.toLowerCase() : '';
+      row.style.display = (!q || text.includes(q)) ? '' : 'none';
+    });
+    panel.querySelectorAll('.vcard').forEach(card => {
+      const cap = card.querySelector('figcaption');
+      const text = cap ? cap.textContent.toLowerCase() : '';
+      card.style.display = (!q || text.includes(q)) ? '' : 'none';
+    });
+  };
   const runSearch = () => {
     state.filesSearch = (searchInput ? searchInput.value : '').trim();
-    scrollPageTop();
-    refreshFilesView();
+    refreshFilesView({ resetScroll: true });
   };
-  if (searchInput) searchInput.onkeydown = (e) => {
-    if (e.key === 'Enter') runSearch();
-  };
+  if (searchInput) {
+    searchInput.oninput = applyFilesFilter;
+    searchInput.onkeydown = (e) => { if (e.key === 'Enter') runSearch(); };
+  }
   const searchGo = panel.querySelector('#filesSearchGo');
   if (searchGo) searchGo.onclick = runSearch;
-  const searchClear = panel.querySelector('#filesSearchClear');
-  if (searchClear) searchClear.onclick = () => {
-    state.filesSearch = '';
-    scrollPageTop();
-    refreshFilesView();
+  if (searchClearBtn) searchClearBtn.onclick = () => {
+    searchInput.value = '';
+    if (state.filesSearch) {
+      state.filesSearch = '';
+      refreshFilesView();
+    } else {
+      applyFilesFilter();
+    }
   };
   const reindex = panel.querySelector('#filesReindex');
   if (reindex) reindex.onclick = async () => {
@@ -4441,8 +4543,12 @@ function bindFiles(panel, writable) {
   if (refresh) refresh.onclick = () => refreshFilesView();
   const pathView = panel.querySelector('#filesPathView');
   if (pathView) pathView.onclick = () => {
+    if (state.filesShare === '@private' && state.filesPath === TRASH_PATH) {
+      notify('回收站暂不支持网格视图');
+      return;
+    }
     state.filesPathView = !state.filesPathView;
-    refreshFilesView();
+    refreshFilesView({ reuse: true });     // 只换显示，不重新拉数据
   };
 
   const downloadBtn = panel.querySelector('#filesDownload');
@@ -6217,18 +6323,28 @@ async function renderMountBrowser(panel, opts = {}) {
   if (!mount.readOnly && !mountCtx.path)
     mountCtx.path = '';
   let favSet = new Set();
-  if (shareMode) {
+  if (shareMode && !(opts.reuse && state.mountFavSet instanceof Set)) {
     try {
       const f = await (await api('/api/files/favorites')).json();
       favSet = new Set((f.entries || []).map(e => (e.share || '') + '|' + e.path));
+      state.mountFavSet = favSet;
     } catch (e) { favSet = new Set(); }
+  } else if (shareMode) {
+    favSet = state.mountFavSet;
   }
 
-  let data = { entries: [], error: '' };
-  try {
-    data = await (await api(mountApiUrl('/api/mounts/list', mountCtx.id, mountCtx.path))).json();
-  } catch (e) {
-    data = { entries: [], error: String(e) };
+  const listKey = mountCtx.id + '|' + (mountCtx.path || '');
+  let data;
+  if (opts.reuse && state.filesMountData && state.filesMountData.key === listKey) {
+    data = { entries: state.filesMountData.entries, error: '' };
+  } else {
+    data = { entries: [], error: '' };
+    try {
+      data = await (await api(mountApiUrl('/api/mounts/list', mountCtx.id, mountCtx.path))).json();
+      state.filesMountData = { key: listKey, entries: data.entries || [] };
+    } catch (e) {
+      data = { entries: [], error: String(e) };
+    }
   }
   const parts = String(mountCtx.path || '').split('/').filter(Boolean);
   const crumb = [`<a data-mcrumb="" href="#">${esc(mount.name)}</a>`];
@@ -6267,9 +6383,14 @@ async function renderMountBrowser(panel, opts = {}) {
   const driverLabel = (MOUNT_DRIVERS[mount.driver] || {}).label || mount.driver;
   const filterTools =
     '<div class="drive-search">' +
-      '<span aria-hidden="true">🔍</span>' +
-      '<input id="mountSearch" name="mount-query" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true"' +
-        ' placeholder="搜索当前目录" value="' + esc(mountCtx.query || '') + '">' +
+      '<input id="mountSearch" name="mount-query" type="search" autocomplete="off"' +
+      ' spellcheck="false" data-lpignore="true" data-1p-ignore="true"' +
+      ' placeholder="搜索当前目录" value="' + esc(mountCtx.query || '') + '">' +
+      '<button id="mountSearchClear" class="search-ico" type="button" title="清除" hidden>✕</button>' +
+      '<button id="mountSearchGo" class="search-ico" type="button" title="搜索" aria-label="搜索">' +
+        '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/>' +
+        '<path d="m20 20-4-4"/></svg>' +
+      '</button>' +
     '</div>' +
     '<select id="mountSort" class="drive-sort" title="排序方式">' +
       [['name_asc', '名称 ↑'], ['name_desc', '名称 ↓'],
@@ -6868,18 +6989,48 @@ function bindMounts(panel, mount, rerender) {
   });
   // ---- 搜索（即时过滤当前行，不重拉目录）----
   const search = panel.querySelector('#mountSearch');
-  if (search) search.oninput = () => {
-    mountCtx.query = search.value;
-    const q = search.value.trim().toLowerCase();
+  const searchClearBtn = panel.querySelector('#mountSearchClear');
+  const applyMountFilter = () => {
+    const q = (search ? search.value : '').trim().toLowerCase();
+    if (searchClearBtn) searchClearBtn.hidden = !q;
     panel.querySelectorAll('[data-mrow]').forEach(tr => {
       const show = !q || mountBasename(tr.dataset.mrow).toLowerCase().includes(q);
       tr.style.display = show ? '' : 'none';
     });
   };
+  if (search) {
+    search.oninput = () => { mountCtx.query = search.value; applyMountFilter(); };
+    search.onkeydown = (e) => {
+      if (e.key === 'Enter') {
+        const q = search.value.trim();
+        if (!q) return;
+        state.filesSearch = q;      // 搜索按钮/回车 = 递归搜索
+        refreshFilesView({ resetScroll: true });
+      }
+    };
+  }
+  const searchGoBtn = panel.querySelector('#mountSearchGo');
+  if (searchGoBtn) searchGoBtn.onclick = () => {
+    const q = (search ? search.value : '').trim();
+    if (!q) return;
+    state.filesSearch = q;
+    refreshFilesView({ resetScroll: true });
+  };
+  if (searchClearBtn) searchClearBtn.onclick = () => {
+    if (search) search.value = '';
+    mountCtx.query = '';
+    if (state.filesSearch) {
+      state.filesSearch = '';
+      refreshFilesView();
+    } else {
+      applyMountFilter();
+    }
+  };
   const sortSel = panel.querySelector('#mountSort');
   if (sortSel) sortSel.onchange = () => {
     mountCtx.sort = sortSel.value;
-    rerender();
+    if (state.tab === 'files') refreshFilesView({ reuse: true });
+    else rerender();
   };
 
   // ---- 多选 + 批量 ----
@@ -6915,7 +7066,8 @@ function bindMounts(panel, mount, rerender) {
   const viewBtn = panel.querySelector('#mountView');
   if (viewBtn) viewBtn.onclick = () => {
     mountCtx.view = mountCtx.view === 'grid' ? 'list' : 'grid';
-    rerender();
+    if (state.tab === 'files') refreshFilesView({ reuse: true });
+    else rerender();
   };
   panel.querySelectorAll('[data-mopen]').forEach(el => el.onclick = (ev) => {
     ev.preventDefault();
