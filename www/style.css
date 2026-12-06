@@ -713,6 +713,23 @@ button:disabled:hover { border-color: var(--line); color: var(--muted); filter: 
   border: 1px solid var(--line); border-radius: 8px; }
 .icon-btn:hover { border-color: var(--accent); color: var(--accent); filter: none; }
 
+/* 统一任务弹窗：文件页同款表格与按钮 */
+.task-dialog { padding: 20px 22px 22px; }
+.task-dialog h3 { margin: 0 0 12px; }
+.task-dialog .task-filterbar { padding: 0 0 10px; gap: 6px; }
+.task-dialog .task-filterbar button { padding: 5px 10px; font-size: 12px;
+  border-radius: 7px; background: transparent; color: var(--text);
+  border: 1px solid var(--line); }
+.task-dialog .task-filterbar button:hover { border-color: var(--accent);
+  color: var(--accent); filter: none; }
+.task-dialog .task-filterbar select { height: 30px; padding: 0 6px;
+  border-radius: 7px; font-size: 12.5px; }
+.task-dialog .task-body { max-height: 62vh; overflow-y: auto;
+  scrollbar-gutter: stable; }
+.task-table th.col-kind, .task-table td.size { width: 1%;
+  white-space: nowrap; color: var(--muted); }
+.task-table td.acts button { opacity: 1; }
+
 /* 统一任务页：离线下载 + 转存任务 */
 .task-section-head { display: flex; align-items: baseline; gap: 10px;
   margin: 18px 0 8px; padding-top: 12px; border-top: 1px solid var(--line); }
