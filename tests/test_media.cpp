@@ -252,9 +252,9 @@ MediaRecord MakeRecord(const std::string& path, const std::string& name) {
 } // namespace
 
 
-TEST_CASE(Media_LegacyFavoritesMigrateToOwner) {
-    // 存量库（v4 建的是全局收藏/标签表，无 user_name）→ v7 迁移必须保留数据并归属到首个管理员
-    const std::string file = "/tmp/linas_test_media_legacy.db";
+TEST_CASE(Media_UnifiedFavoritesSchema) {
+    // v11：旧的媒体收藏/标签表被统一收藏表取代（历史数据无保留价值）
+    const std::string file = "/tmp/linas_test_media_unified.db";
     std::error_code ec;
     fs::remove(file, ec);
     fs::remove(file + "-wal", ec);
@@ -265,16 +265,10 @@ TEST_CASE(Media_LegacyFavoritesMigrateToOwner) {
         cfg.backend = DbBackend::Sqlite;
         cfg.file = file;
         CHECK(db.Open(cfg));
-        db.Execute("CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, "
-                   "salt TEXT, password TEXT, role TEXT);");
-        db.Execute("INSERT INTO users(name,salt,password,role) "
-                   "VALUES('admin','s','p','admin');");
         db.Execute("CREATE TABLE media_favorites (path VARCHAR(512) PRIMARY KEY, "
                    "created_at BIGINT);");
-        db.Execute("INSERT INTO media_favorites(path,created_at) VALUES('/m/old.jpg',1);");
         db.Execute("CREATE TABLE media_tags (path VARCHAR(512), tag VARCHAR(64), "
                    "PRIMARY KEY(path, tag));");
-        db.Execute("INSERT INTO media_tags(path,tag) VALUES('/m/old.jpg','旧标签');");
         db.Close();
     }
     CMetadataStore store;
@@ -282,16 +276,19 @@ TEST_CASE(Media_LegacyFavoritesMigrateToOwner) {
     cfg.backend = DbBackend::Sqlite;
     cfg.file = file;
     CHECK(store.Open(cfg));
-    // 数据仍在，并归属到 admin
-    const auto favs = store.FavoritePaths("admin");
-    CHECK_EQ(favs.size(), static_cast<size_t>(1));
-    CHECK(favs.count("/m/old.jpg") == 1);
-    const auto tags = store.TagsFor({"/m/old.jpg"}, "admin");
-    CHECK_EQ(tags.at("/m/old.jpg").size(), static_cast<size_t>(1));
-    CHECK_EQ(tags.at("/m/old.jpg")[0], std::string("旧标签"));
-    // 其它用户看不到（迁移后是 admin 的私有数据）
-    CHECK(store.FavoritePaths("bob").empty());
     store.Close();
+    CDatabase check;
+    CHECK(check.Open(cfg));
+    auto tableExists = [&check](const char* name) {
+        auto r = check.Query(std::string("SELECT name FROM sqlite_master WHERE type='table'"
+                                        " AND name='") + name + "';");
+        return r != nullptr && r->Next();
+    };
+    CHECK(!tableExists("media_favorites"));
+    CHECK(!tableExists("media_tags"));
+    CHECK(tableExists("favorites"));
+    CHECK(tableExists("favorite_tags"));
+    check.Close();
     fs::remove(file, ec);
 }
 
@@ -404,14 +401,6 @@ TEST_CASE(Media_CountCacheInvalidatedOnWrite) {
     CHECK(store.RemoveMedia("/m/1.jpg"));
     CHECK_EQ(store.CountMedia(q), 1LL);
 
-    // 页内收藏：只返回给定路径里的收藏
-    CHECK(store.SetFavorite("/m/2.jpg", true, "alice"));
-    const auto favs = store.FavoritePathsOf({"/m/2.jpg", "/m/other.jpg"}, "alice");
-    CHECK_EQ(favs.size(), static_cast<size_t>(1));
-    CHECK(favs.count("/m/2.jpg") == 1);
-    // 别人的收藏不返回
-    CHECK(store.FavoritePathsOf({"/m/2.jpg"}, "bob").empty());
-
     store.Close();
 }
 
@@ -469,7 +458,7 @@ TEST_CASE(Media_UpgradeFromV8_BackfillsDateColumns) {
         cfg.backend = DbBackend::Sqlite;
         cfg.file = file;
         CHECK(db.Open(cfg));
-        CHECK_EQ(CSchema::Current(db, "metadata"), 10);
+        CHECK_EQ(CSchema::Current(db, "metadata"), 11);
         auto rows = db.Query("SELECT SUM(CASE WHEN taken_month IS NULL OR taken_month='' "
                              "THEN 1 ELSE 0 END), SUM(CASE WHEN taken_day IS NULL OR taken_day='' "
                              "THEN 1 ELSE 0 END) FROM media;");
@@ -585,139 +574,130 @@ TEST_CASE(Media_AlbumDateGroupingAndCache) {
     store.Close();
 }
 
-TEST_CASE(Media_FavoriteAddListRemove) {
+TEST_CASE(Media_UnifiedFavoriteAddListRemove) {
     CMetadataStore store;
     CHECK(OpenStore(store));
     CHECK(store.UpsertMedia(MakeRecord("/m/a.jpg", "a.jpg")));
-    CHECK(store.UpsertMedia(MakeRecord("/m/b.jpg", "b.jpg")));
-    CHECK(store.FavoritePaths("alice").empty());
 
-    CHECK(store.SetFavorite("/m/a.jpg", true, "alice"));
-    auto favorites = store.FavoritePaths("alice");
-    CHECK_EQ(favorites.size(), static_cast<size_t>(1));
-    CHECK(favorites.count("/m/a.jpg") == 1);
+    const auto keyA = CMetadataStore::FavoriteKey("media", "", "", "", "/m/a.jpg");
+    CHECK(!store.IsFavorite("alice", "media", keyA));
 
-    CHECK(store.SetFavorite("/m/a.jpg", true, "alice"));       // 幂等（REPLACE）
-    CHECK_EQ(store.FavoritePaths("alice").size(), static_cast<size_t>(1));
+    std::vector<std::string> tags = {"风景", "2026"};
+    CHECK(store.SetFavorite("alice", "media", keyA, "", "", "", "/m/a.jpg", tags));
+    CHECK(store.IsFavorite("alice", "media", keyA));
 
-    CHECK(store.SetFavorite("/m/a.jpg", false, "alice"));
-    CHECK(store.FavoritePaths("alice").empty());
+    // 重复收藏 = 更新标签（替换集合）
+    CHECK(store.SetFavorite("alice", "media", keyA, "", "", "", "/m/a.jpg", {"人物"}));
+    const auto items = store.ListFavorites("alice", "media", "", 10);
+    CHECK_EQ(items.size(), static_cast<size_t>(1));
+    CHECK_EQ(items[0].mediaPath, std::string("/m/a.jpg"));
+    CHECK_EQ(items[0].tags.size(), static_cast<size_t>(1));
+    CHECK_EQ(items[0].tags[0], std::string("人物"));
+
+    // 星标状态查询
+    const auto keys = store.FavoriteKeysOf("alice", "media", {"/m/a.jpg", "/m/b.jpg"});
+    CHECK_EQ(keys.count("/m/a.jpg"), static_cast<size_t>(1));
+    CHECK_EQ(store.FavoriteKeysOf("bob", "media", {"/m/a.jpg"}).size(),
+             static_cast<size_t>(0));
+
+    // 取消收藏
+    CHECK(store.RemoveFavorite("alice", "media", keyA));
+    CHECK(!store.IsFavorite("alice", "media", keyA));
+    CHECK(store.ListFavorites("alice", "media", "", 10).empty());
+
+    // 默认收藏（无标签）
+    CHECK(store.SetFavorite("alice", "media", keyA, "", "", "", "/m/a.jpg", {}));
+    const auto def = store.ListFavorites("alice", "media", "-", 10);
+    CHECK_EQ(def.size(), static_cast<size_t>(1));
+    CHECK(def[0].tags.empty());
     store.Close();
 }
 
-TEST_CASE(Media_FavoriteFilterQuery) {
+TEST_CASE(Media_UnifiedFavoritesPerUserAndTags) {
     CMetadataStore store;
     CHECK(OpenStore(store));
     CHECK(store.UpsertMedia(MakeRecord("/m/a.jpg", "a.jpg")));
-    CHECK(store.UpsertMedia(MakeRecord("/m/b.jpg", "b.jpg")));
-    CHECK(store.SetFavorite("/m/a.jpg", true, "alice"));
 
-    CMetadataStore::Query onlyFav;
-    onlyFav.favorite = 1;
-    onlyFav.user = "alice";
-    CHECK_EQ(store.CountMedia(onlyFav), static_cast<long long>(1));
-    const auto favs = store.QueryMedia(onlyFav, 10, 0);
-    CHECK_EQ(favs.size(), static_cast<size_t>(1));
-    CHECK_EQ(favs[0].path, std::string("/m/a.jpg"));
+    const auto keyAlice = CMetadataStore::FavoriteKey("media", "", "", "", "/m/a.jpg");
+    CHECK(store.SetFavorite("alice", "media", keyAlice, "", "", "", "/m/a.jpg", {"风景"}));
 
-    CMetadataStore::Query notFav;
-    notFav.favorite = 0;
-    notFav.user = "alice";
-    CHECK_EQ(store.CountMedia(notFav), static_cast<long long>(1));
-    store.Close();
-}
+    // alice 看到自己的收藏与标签
+    CHECK_EQ(store.ListFavorites("alice", "media", "", 10).size(), static_cast<size_t>(1));
+    const auto aliceTags = store.FavoriteTags("alice");
+    CHECK_EQ(aliceTags.at("风景"), static_cast<long long>(1));
 
-TEST_CASE(Media_FavoriteAndTagsArePerUser) {
-    CMetadataStore store;
-    CHECK(OpenStore(store));
-    CHECK(store.UpsertMedia(MakeRecord("/m/a.jpg", "a.jpg")));
-    CHECK(store.SetFavorite("/m/a.jpg", true, "alice"));
-    CHECK(store.SetTags("/m/a.jpg", {"风景"}, "alice"));
-
-    // alice 看得到自己的收藏与标签
-    CHECK_EQ(store.FavoritePaths("alice").size(), static_cast<size_t>(1));
-    CHECK_EQ(store.TagsFor({"/m/a.jpg"}, "alice")["/m/a.jpg"].size(), static_cast<size_t>(1));
-    CHECK_EQ(store.AllTags("alice").size(), static_cast<size_t>(1));
-
-    // bob 看不到（收藏/标签不再全局共享）
-    CHECK(store.FavoritePaths("bob").empty());
-    CHECK(store.TagsFor({"/m/a.jpg"}, "bob").empty());
-    CHECK(store.AllTags("bob").empty());
+    // bob 看不到 alice 的收藏/标签
+    CHECK(store.ListFavorites("bob", "media", "", 10).empty());
+    CHECK(store.FavoriteTags("bob").empty());
 
     // bob 自己的收藏与 alice 互不影响
-    CHECK(store.SetFavorite("/m/a.jpg", true, "bob"));
-    CHECK(store.SetFavorite("/m/a.jpg", false, "bob"));
-    CHECK_EQ(store.FavoritePaths("alice").size(), static_cast<size_t>(1));
-    CHECK(store.FavoritePaths("bob").empty());
+    const auto keyBob = CMetadataStore::FavoriteKey("media", "", "", "", "/m/a.jpg");
+    CHECK(store.SetFavorite("bob", "media", keyBob, "", "", "", "/m/a.jpg", {}));
+    CHECK_EQ(store.ListFavorites("bob", "media", "", 10).size(), static_cast<size_t>(1));
+    CHECK_EQ(store.ListFavorites("alice", "media", "", 10).size(), static_cast<size_t>(1));
 
-    // 查询过滤按用户
-    CMetadataStore::Query onlyFav;
-    onlyFav.favorite = 1;
-    onlyFav.user = "alice";
-    CHECK_EQ(store.CountMedia(onlyFav), static_cast<long long>(1));
-    onlyFav.user = "bob";
-    CHECK_EQ(store.CountMedia(onlyFav), static_cast<long long>(0));
+    // 按标签过滤
+    const auto byTag = store.ListFavorites("alice", "media", "风景", 10);
+    CHECK_EQ(byTag.size(), static_cast<size_t>(1));
+    const auto byNone = store.ListFavorites("alice", "media", "-", 10);
+    CHECK(byNone.empty());
     store.Close();
 }
 
-TEST_CASE(Media_TagsSetReplaceClear) {
+TEST_CASE(Media_UnifiedFavoriteTagsReplaceClear) {
     CMetadataStore store;
     CHECK(OpenStore(store));
     CHECK(store.UpsertMedia(MakeRecord("/m/a.jpg", "a.jpg")));
-    CHECK(store.SetTags("/m/a.jpg", {"风景", "2026"}, "alice"));
+    const auto key = CMetadataStore::FavoriteKey("media", "", "", "", "/m/a.jpg");
 
-    auto tags = store.TagsFor({"/m/a.jpg"}, "alice");
-    CHECK_EQ(tags["/m/a.jpg"].size(), static_cast<size_t>(2));
-    auto all = store.AllTags("alice");
+    CHECK(store.SetFavorite("alice", "media", key, "", "", "", "/m/a.jpg", {"风景", "2026"}));
+    auto items = store.ListFavorites("alice", "media", "", 10);
+    CHECK_EQ(items[0].tags.size(), static_cast<size_t>(2));
+    auto all = store.FavoriteTags("alice");
     CHECK_EQ(all["风景"], static_cast<long long>(1));
     CHECK_EQ(all["2026"], static_cast<long long>(1));
 
     // 替换：旧标签消失
-    CHECK(store.SetTags("/m/a.jpg", {"人物"}, "alice"));
-    tags = store.TagsFor({"/m/a.jpg"}, "alice");
-    CHECK_EQ(tags["/m/a.jpg"].size(), static_cast<size_t>(1));
-    CHECK_EQ(tags["/m/a.jpg"][0], std::string("人物"));
-    CHECK(store.AllTags("alice").count("风景") == 0);
+    CHECK(store.SetFavorite("alice", "media", key, "", "", "", "/m/a.jpg", {"人物"}));
+    items = store.ListFavorites("alice", "media", "", 10);
+    CHECK_EQ(items[0].tags.size(), static_cast<size_t>(1));
+    CHECK_EQ(items[0].tags[0], std::string("人物"));
+    CHECK(store.FavoriteTags("alice").count("风景") == 0);
 
-    // 清除
-    CHECK(store.SetTags("/m/a.jpg", {}, "alice"));
-    CHECK(store.TagsFor({"/m/a.jpg"}, "alice").empty());
-    CHECK(store.AllTags("alice").empty());
+    // 清除（默认收藏）
+    CHECK(store.SetFavorite("alice", "media", key, "", "", "", "/m/a.jpg", {}));
+    items = store.ListFavorites("alice", "media", "", 10);
+    CHECK(items[0].tags.empty());
+    CHECK(store.FavoriteTags("alice").empty());
     store.Close();
 }
 
-TEST_CASE(Media_TagsFilterAndBlankIgnored) {
+TEST_CASE(Media_UnifiedFavoriteTagsTrimAndFilter) {
     CMetadataStore store;
     CHECK(OpenStore(store));
     CHECK(store.UpsertMedia(MakeRecord("/m/a.jpg", "a.jpg")));
     CHECK(store.UpsertMedia(MakeRecord("/m/b.jpg", "b.jpg")));
-    CHECK(store.SetTags("/m/a.jpg", {"x"}, "alice"));
-    CHECK(store.SetTags("/m/b.jpg", {"y"}, "alice"));
-    // 空白标签被忽略
-    CHECK(store.SetTags("/m/b.jpg", {"", "   ", " y "}, "alice"));
-    const auto tags = store.TagsFor({"/m/a.jpg", "/m/b.jpg"}, "alice");
-    CHECK_EQ(tags.at("/m/a.jpg").size(), static_cast<size_t>(1));
-    CHECK_EQ(tags.at("/m/b.jpg").size(), static_cast<size_t>(1));
-    CHECK_EQ(tags.at("/m/b.jpg")[0], std::string("y"));   // 已 trim
-
-    CMetadataStore::Query byTag;
-    byTag.tag = "x";
-    byTag.user = "alice";
-    CHECK_EQ(store.CountMedia(byTag), static_cast<long long>(1));
-    byTag.tag = "nope";
-    CHECK_EQ(store.CountMedia(byTag), static_cast<long long>(0));
+    const auto keyA = CMetadataStore::FavoriteKey("media", "", "", "", "/m/a.jpg");
+    const auto keyB = CMetadataStore::FavoriteKey("media", "", "", "", "/m/b.jpg");
+    // 空白/纯空白标签被忽略并 trim
+    CHECK(store.SetFavorite("alice", "media", keyA, "", "", "", "/m/a.jpg", {"   ", ""}));
+    {
+            const auto items = store.ListFavorites("alice", "media", "-", 10);
+        CHECK_EQ(items.size(), static_cast<size_t>(1));   // 全部被过滤 → 默认收藏
+        CHECK(items[0].tags.empty());
+    }
+    CHECK(store.SetFavorite("alice", "media", keyA, "", "", "", "/m/a.jpg", {"x"}));
+    CHECK(store.SetFavorite("alice", "media", keyB, "", "", "", "/m/b.jpg", {" y "}));
+    const auto items = store.ListFavorites("alice", "media", "", 10);
+    CHECK_EQ(items.size(), static_cast<size_t>(2));
+    for(const auto& it : items)
+        CHECK_EQ(it.tags.size(), static_cast<size_t>(1));
+    CHECK_EQ(store.ListFavorites("alice", "media", "x", 10).size(),
+             static_cast<size_t>(1));
+    CHECK(store.ListFavorites("alice", "media", "nope", 10).empty());
+    CHECK_EQ(store.FavoriteTags("alice", "media").size(), static_cast<size_t>(2));
     store.Close();
 }
-
-TEST_CASE(Media_TagsBatchLookupEmpty) {
-    CMetadataStore store;
-    CHECK(OpenStore(store));
-    CHECK(store.TagsFor({}, "alice").empty());                  // 空集合不查库
-    CHECK(store.SetTags("/m/x.jpg", {"t"}, "alice"));           // 未入库的 path 也允许（调用方负责校验）
-    CHECK_EQ(store.TagsFor({"/m/x.jpg"}, "alice").at("/m/x.jpg").size(), static_cast<size_t>(1));
-    store.Close();
-}
-
 
 /*==================== 转封装输出路径 ====================*/
 

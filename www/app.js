@@ -27,7 +27,6 @@ const state = {
   mediaFav: false,        // 仅收藏（由位置下拉「收藏」控制）
   mediaLoc: '',           // 相册位置：'' 全部 | lib:0 相册 | lib:<id> 图库 | @fav 收藏
   mediaView: 'grid',      // 相册内容视图：grid | list
-  mediaTag: '',           // 标签过滤
   filesShare: '',         // 文件页当前共享
   filesPath: '',          // 文件页当前相对路径
   mountId: 0,             // 存储页当前挂载
@@ -42,6 +41,8 @@ const state = {
   filesRoots: [],         // 文件页位置列表（我的网盘 + 本地文件夹）
   filesSelected: {},      // 文件页多选（网盘模式）
   filesSelKey: '',        // 多选所属的 share|path
+  filesFavTag: '',        // 文件收藏视图的标签筛选
+  mediaFavTag: '',        // 相册收藏视图的标签筛选
   filesCache: null,       // 网盘目录数据缓存（share|path → data，用于视图切换不重拉）
   filesFavSet: null,      // 收藏集合缓存（Set）
   mountListCache: null,   // /api/mounts 列表缓存
@@ -407,7 +408,6 @@ function stateHash() {
     if (state.mediaOrder && state.mediaOrder !== 'time_desc') q.set('order', state.mediaOrder);
     if (state.mediaLib) q.set('lib', String(state.mediaLib));
     if (state.mediaFav) q.set('fav', '1');
-    if (state.mediaTag) q.set('tag', state.mediaTag);
   } else if (state.tab === 'files') {
     if (state.filesShare) q.set('share', state.filesShare);
     if (state.filesPath) q.set('path', state.filesPath);
@@ -447,7 +447,6 @@ function applyHash(hash) {
     else if (!p.has('lib')) state.mediaLoc = '';
     else state.mediaLoc = String(state.mediaLib) === '0'
       ? 'lib:0' : 'lib:' + state.mediaLib;
-    state.mediaTag = p.get('tag') || '';
   } else if (h.tab === 'files') {
     state.filesShare = p.get('share') || '';
     state.filesPath = p.get('path') || '';
@@ -1474,7 +1473,6 @@ function albumQuery(by, album, opts = {}) {
   else if (by === 'path') q.set('dir', album);
   else if (by === 'person') q.set('person', album);
   else if (by === 'object' || by === 'scene' || by === 'label') q.set('ai', by + ':' + album);
-  if (opts.fav) q.set('fav', '1');
   if (opts.tag) q.set('tag', opts.tag);
   if (opts.q) q.set('q', opts.q);
   if (opts.order) q.set('order', opts.order);
@@ -1585,7 +1583,6 @@ function removeMediaItem(panel, idx) {
 function mediaCaptionHtml(f) {
   return `${esc(f.name)}<br><small>${esc(f.format)} · ${humanSize(f.size)}` +
     `${f.duration ? ' · ' + humanDuration(f.duration) : ''}</small>` +
-    ((f.tags && f.tags.length) ? `<br><span class="tags">${esc(f.tags.join(' / '))}</span>` : '') +
     ((f.ai && f.ai.length) ? `<br><span class="ai">${esc(f.ai.join(' · '))}</span>` : '');
 }
 
@@ -1654,8 +1651,7 @@ async function runMediaBatch(panel, action, tags) {
     notify('先选择媒体');
     return;
   }
-  const label = { favorite: '收藏', unfavorite: '取消收藏',
-                  addTags: '加标签', clearTags: '清空标签' }[action] || action;
+  const label = { favorite: '收藏', unfavorite: '取消收藏' }[action] || action;
   let result;
   try {
     result = await (await api('/api/media/batch', {
@@ -1671,11 +1667,8 @@ async function runMediaBatch(panel, action, tags) {
   const successSet = new Set(paths.filter(p => !failedSet.has(p)));
   for (const f of (state.mediaItems || [])) {
     if (!successSet.has(f.path)) continue;
-    if (action === 'favorite') f.favorite = true;
-    else if (action === 'unfavorite') f.favorite = false;
-    else if (action === 'addTags')
-      f.tags = Array.from(new Set((f.tags || []).concat(tags || [])));
-    else if (action === 'clearTags') f.tags = [];
+    if (action === 'favorite') { f.favorite = true; f.tags = tags || []; }
+    else if (action === 'unfavorite') { f.favorite = false; f.tags = []; }
   }
   panel.querySelectorAll('[data-media-idx]').forEach(el => {
     const f = (state.mediaItems || [])[Number(el.dataset.mediaIdx)];
@@ -1691,7 +1684,7 @@ async function runMediaBatch(panel, action, tags) {
   const failed = (result.failed || []).length;
   notify(`${label}：成功 ${result.updated} 项` + (failed ? `，${failed} 项失败` : ''));
   // 收藏/标签过滤视图里，批量结果可能不再满足筛选条件 → 重新查询
-  if (state.mediaFav || state.mediaTag) refreshMedia();
+  if (state.mediaFav) refreshMedia();
 }
 
 function bindSelectBar(panel) {
@@ -1713,23 +1706,16 @@ function bindSelectBar(panel) {
     updateMediaSelectionUi(panel);
   });
   on('#selNoneBtn', () => { clearMediaSelection(); updateMediaSelectionUi(panel); });
-  on('#selFavBtn', () => runMediaBatch(panel, 'favorite'));
-  on('#selUnfavBtn', () => runMediaBatch(panel, 'unfavorite'));
-  on('#selClearTagBtn', () => runMediaBatch(panel, 'clearTags'));
-  on('#selTagBtn', async () => {
+  on('#selFavBtn', async () => {
     if (!Object.keys(state.mediaSelected || {}).length) {
       notify('先选择媒体');
       return;
     }
-    const input = await modalPrompt('追加标签（用逗号分隔）', '', { title: '批量加标签' });
-    if (input === null) return;
-    const tags = input.split(',').map(t => t.trim()).filter(Boolean);
-    if (!tags.length) {
-      notify('没有输入标签');
-      return;
-    }
-    runMediaBatch(panel, 'addTags', tags);
+    const tags = await openFavoriteTagsDialog();
+    if (tags === null) return;
+    runMediaBatch(panel, 'favorite', tags);
   });
+  on('#selUnfavBtn', () => runMediaBatch(panel, 'unfavorite'));
   updateMediaSelectionUi(panel);
 }
 
@@ -1754,9 +1740,6 @@ async function renderMedia(panel, promise, opts = {}) {
   syncHash();                     // 搜索/排序/图库/相册变化后立即反映到地址栏
 
   if (!opts.lite || !(state.mediaLibs && state.mediaLibs.length)) {
-    try {
-      state.mediaTags = (await (await api('/api/media/tags')).json()).map(t => t.tag);
-    } catch (e) { state.mediaTags = state.mediaTags || []; }
     try {
       const libs = await (await api('/api/media/libs')).json();
       state.mediaLibs = [{ id: 0, name: '我的相册' }].concat(
@@ -1844,12 +1827,11 @@ async function renderMedia(panel, promise, opts = {}) {
       '<button id="mediaRefresh" class="icon-btn" type="button" title="刷新">⟳</button>' +
       (by === 'person' ? '<button id="peopleBtn" class="ghost" type="button">人物管理</button>' : '') +
       ((album || keyword) ? `<button id="multiSelectBtn" class="ghost" type="button">${state.mediaSelect ? '退出多选' : '多选'}</button>` : '') +
-      `<label class="albumsel">标签：<select id="tagFilter"><option value="">全部</option>` +
-      (state.mediaTags || []).map(t =>
-        `<option value="${esc(t)}"${t === state.mediaTag ? ' selected' : ''}>${esc(t)}</option>`).join('') +
-      '</select></label>' +
     '</div>' +
   '</div>';
+
+  // 「收藏」位置：统一收藏列表（kind=media）
+  if (favMode) return renderMediaFavorites(panel, locOptions);
 
   if (!album && !keyword) {
     // 相册列表视图
@@ -1926,7 +1908,7 @@ async function renderMedia(panel, promise, opts = {}) {
 
   // 相册内容 / 搜索结果 / 收藏视图
   const q = albumQuery(by, keyword ? '' : album, {
-    lib: String(state.mediaLib || ''), fav: state.mediaFav, tag: state.mediaTag,
+    lib: String(state.mediaLib || ''),
     q: keyword, order: state.mediaOrder || 'time_desc'
   });
 
@@ -1959,7 +1941,40 @@ async function renderMedia(panel, promise, opts = {}) {
     });
     root.querySelectorAll('[data-fav]:not([data-fav-bound])').forEach(btn => {
       btn.dataset.favBound = '1';
-      btn.onclick = (e) => { e.stopPropagation(); toggleMediaFavorite(panel, btn); };
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const idx = Number(btn.dataset.fav);
+        const f = (state.mediaItems || [])[idx];
+        if (!f) return;
+        if (f.favorite) {
+          // 已收藏 → 直接取消（星标视图里也可取消）
+          btn.disabled = true;
+          try {
+            await api('/api/media/favorite', { method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ path: f.path, favorite: false }) });
+            f.favorite = false; f.tags = [];
+            btn.classList.remove('on');
+            btn.textContent = '☆';
+            btn.title = '收藏';
+          } catch (err) { notify('取消收藏失败：' + err); }
+          btn.disabled = false;
+          return;
+        }
+        const tags = await openFavoriteTagsDialog();
+        if (tags === null) return;
+        btn.disabled = true;
+        try {
+          await api('/api/media/favorite', { method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: f.path, favorite: true, tags }) });
+          f.favorite = true; f.tags = tags.slice();
+          btn.classList.add('on');
+          btn.textContent = '★';
+          btn.title = '取消收藏';
+        } catch (err) { notify('收藏失败：' + err); }
+        btn.disabled = false;
+      };
     });
   };
 
@@ -2013,8 +2028,6 @@ async function renderMedia(panel, promise, opts = {}) {
     '<button id="selNoneBtn">清空</button>' +
     '<button id="selFavBtn">收藏</button>' +
     '<button id="selUnfavBtn">取消收藏</button>' +
-    '<button id="selTagBtn">加标签…</button>' +
-    '<button id="selClearTagBtn">清空标签</button>' +
     '<span class="muted">Shift 点击选择范围</span>' +
     '</div>';
   if (view === 'grid') {
@@ -2108,6 +2121,159 @@ function bindMediaLocation(panel, options) {
     refreshMedia({ resetScroll: true });
   });
 }
+/*==================== 统一收藏：标签选择对话框与列表视图 ====================*/
+
+/** 当前用户的收藏标签清单（可选按类型过滤） */
+async function fetchFavoriteTags(kind) {
+  const q = kind ? '?kind=' + encodeURIComponent(kind) : '';
+  try { return await (await api('/api/favorites/tags' + q)).json(); }
+  catch (e) { return []; }
+}
+
+/** 标签选择对话框：勾选已有标签 + 新建标签；确定返回标签数组，取消返回 null */
+async function openFavoriteTagsDialog(currentTags = []) {
+  const tags = await fetchFavoriteTags();
+  const dlg = document.createElement('div');
+  dlg.className = 'modal';
+  const boxes = tags.map(t =>
+    '<label class="fav-tag-item"><input type="checkbox" value="' + esc(t.tag) + '"' +
+    `${currentTags.includes(t.tag) ? ' checked' : ''}> ${esc(t.tag)}` +
+    ` <small class="muted">(${t.count})</small></label>`).join('');
+  dlg.innerHTML = '<div class="modal-box">' +
+    '<h3>收藏到…</h3>' +
+    '<div class="fav-tag-list">' + (boxes || '<p class="muted">还没有标签，直接确定 = 收藏到「默认」</p>') + '</div>' +
+    '<label class="albumsel">新建标签：<input id="favNewTag" type="text" placeholder="如：旅行"></label>' +
+    '<p class="muted">不选任何标签 = 收藏到「默认」</p>' +
+    '<div class="modal-actions"><button id="favTagsCancel" type="button">取消</button>' +
+    '<button id="favTagsOk" type="button" class="primary">确定</button></div></div>';
+  document.body.appendChild(dlg);
+  dlg.style.display = 'flex';
+  openModalCount++;
+  return new Promise(resolve => {
+    const close = (v) => {
+      dlg.style.display = 'none';
+      if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
+      openModalCount = Math.max(0, openModalCount - 1);
+      resolve(v);
+    };
+    dlg.querySelector('#favTagsCancel').onclick = () => close(null);
+    dlg.onclick = (e) => { if (e.target === dlg) close(null); };
+    dlg.querySelector('#favTagsOk').onclick = () => {
+      const picked = Array.from(dlg.querySelectorAll('.fav-tag-list input:checked'))
+        .map(c => c.value);
+      const nt = (dlg.querySelector('#favNewTag') || {}).value || '';
+      nt.split(',').map(t => t.trim()).filter(Boolean).forEach(t => {
+        if (!picked.includes(t)) picked.push(t);
+      });
+      close(picked);
+    };
+  });
+}
+
+/** 相册页「收藏」视图：kind=media 的统一收藏列表（可按标签筛选） */
+async function renderMediaFavorites(panel, locOptions) {
+  const view = state.mediaView === 'list' ? 'list' : 'grid';
+  const tag = state.mediaFavTag || '';
+  let tags = [];
+  let list = { entries: [] };
+  try {
+    tags = await (await api('/api/favorites/tags?kind=media')).json();
+    list = await (await api('/api/media/favorites' +
+      (tag ? '?tag=' + encodeURIComponent(tag) : ''))).json();
+  } catch (e) {
+    list = { entries: [], error: String(e) };
+  }
+  state.mediaItems = (list.entries || []).slice();   // 灯箱用
+  state.mediaTotal = state.mediaItems.length;
+
+  let html = '<div class="drive-head">' +
+    '<div class="drive-title">' +
+      '<span class="drive-glyph">⭐</span>' +
+      '<div class="drive-title-text">' +
+        '<div class="drive-name">' + mediaLocationPicker(locOptions, '@fav') + '</div>' +
+        '<div class="drive-sub">收藏</div>' +
+      '</div>' +
+    '</div>' +
+    '<div class="drive-actions">' +
+      '<button id="mediaRefresh" class="ghost" type="button">刷新</button>' +
+    '</div>' +
+  '</div>' +
+  '<div class="drive-bar">' +
+    '<div class="drive-crumbs">收藏' +
+      (tag === '-' ? ' › 默认' : (tag ? ' › ' + esc(tag) : '')) + '</div>' +
+    '<div class="drive-tools">' +
+      '<label class="albumsel">标签：<select id="mediaFavTagSel">' +
+        `<option value=""${tag === '' ? ' selected' : ''}>全部</option>` +
+        `<option value="-"${tag === '-' ? ' selected' : ''}>默认</option>` +
+        tags.map(t => `<option value="${esc(t.tag)}"${t.tag === tag ? ' selected' : ''}>` +
+          `${esc(t.tag)}（${t.count}）</option>`).join('') +
+      '</select></label>' +
+      '<button id="mediaView" class="icon-btn" type="button" title="切换网格/列表视图">' +
+        (view === 'grid' ? '☰' : '▦') + '</button>' +
+      '<button id="mediaRefresh2" class="icon-btn" type="button" title="刷新">⟳</button>' +
+    '</div>' +
+  '</div>';
+
+  const thumbOf = (f) => f.thumb
+    ? `/api/media/thumb?path=${encodeURIComponent(f.thumb)}&ticket=${encodeURIComponent(state.ticket || '')}`
+    : '';
+  if (list.error) {
+    html += `<p class="error">${esc(list.error)}</p>`;
+  } else if (!state.mediaItems.length) {
+    html += '<div class="drive-empty"><div class="drive-empty-icon">⭐</div>' +
+      '<p>还没有收藏任何媒体</p><span class="muted">在照片上点「收藏」即可加入</span></div>';
+  } else if (view === 'grid') {
+    html += '<div class="gallery" id="galleryGrid">' +
+      state.mediaItems.map((f, i) =>
+        `<figure class="item" data-media-idx="${i}">` +
+        `<button class="star on" data-unfav="${i}" title="取消收藏">★</button>` +
+        (thumbOf(f) ? `<img src="${thumbOf(f)}" loading="lazy" alt="">` : '<div class="noimg">无预览</div>') +
+        `<figcaption>${mediaCaptionHtml(f)}</figcaption></figure>`).join('') +
+      '</div>';
+  } else {
+    html += '<div class="drive-list"><table class="files mount-files">' +
+      '<thead><tr><th>名称</th><th class="col-size">大小</th>' +
+      '<th class="col-time">拍摄时间</th><th class="col-acts"></th></tr></thead><tbody>' +
+      state.mediaItems.map((f, i) =>
+        `<tr data-media-idx="${i}">` +
+        `<td class="name" data-label="名称">${esc(f.name)}</td>` +
+        `<td class="size" data-label="大小">${humanSize(f.size || 0)}</td>` +
+        `<td class="time" data-label="拍摄时间">${f.taken ? fmtTime(f.taken) : '—'}</td>` +
+        '<td class="acts" data-label="操作">' +
+          '<button type="button" data-unfav="' + i + '">取消收藏</button></td></tr>').join('') +
+      '</tbody></table></div>';
+  }
+  panel.innerHTML = html;
+  bindMediaLocation(panel, locOptions);
+  bindMediaToolbar(panel, 'date');
+  // 卡片点击 → 灯箱；星标/操作列 → 取消收藏
+  panel.querySelectorAll('[data-media-idx]').forEach(el => {
+    el.onclick = (e) => {
+      if (e.target.closest('[data-unfav]')) return;
+      openLightbox(Number(el.dataset.mediaIdx));
+    };
+  });
+  panel.querySelectorAll('[data-unfav]').forEach(b => b.onclick = async (ev) => {
+    ev.stopPropagation();
+    const idx = Number(b.dataset.unfav);
+    const f = state.mediaItems[idx];
+    if (!f) return;
+    try {
+      await api('/api/media/favorite', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: f.path, favorite: false }) });
+    } catch (e) { notify('取消收藏失败：' + e); return; }
+    removeMediaItem(panel, idx);
+  });
+  const tagSel = panel.querySelector('#mediaFavTagSel');
+  if (tagSel) tagSel.onchange = () => {
+    state.mediaFavTag = tagSel.value;
+    refreshMedia({ reuse: true });
+  };
+  const rBtn2 = panel.querySelector('#mediaRefresh2');
+  if (rBtn2) rBtn2.onclick = () => refreshMedia();
+}
+
 /*==================== 拖拽上传（媒体收件箱 / 文件管理器当前目录） ====================*/
 
 /** 当前页签是否接受文件拖拽；只有媒体页与文件页有明确上传目标 */
@@ -2239,11 +2405,6 @@ function bindMediaActions(panel, by) {
   if (libSel) libSel.onchange = () => {
     state.mediaLib = libSel.value;
     refreshMedia({ focusId: 'mediaLibSel' });
-  };
-  const tagSel = panel.querySelector('#tagFilter');
-  if (tagSel) tagSel.onchange = () => {
-    state.mediaTag = tagSel.value;
-    refreshMedia({ focusId: 'tagFilter' });
   };
 }
 
@@ -4508,12 +4669,17 @@ function bindFiles(panel, writable) {
     const shareKey = b.dataset.favShare || '';
     const path = b.dataset.fav;
     const next = b.dataset.favOn !== '1';
+    let tags = [];
+    if (next) {
+      tags = await openFavoriteTagsDialog();
+      if (tags === null) return;
+    }
     try {
       await api('/api/files/favorite?share=' + encodeURIComponent(shareKey) +
                 '&path=' + encodeURIComponent(path), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ share: shareKey, path, favorite: next }),
+        body: JSON.stringify({ share: shareKey, path, favorite: next, tags }),
       });
       refreshFilesView();
     } catch (e) {
@@ -4726,9 +4892,13 @@ function bindFiles(panel, writable) {
 
 /** 文件页收藏夹（网盘 + 本地文件夹；位置下拉里的「收藏夹」） */
 async function renderFavorites(panel, shares) {
+  const favTag = state.filesFavTag || '';
+  let tags = [];
   let list = { entries: [] };
   try {
-    list = await (await api('/api/files/favorites')).json();
+    tags = await (await api('/api/favorites/tags?kind=file')).json();
+    list = await (await api('/api/files/favorites' +
+      (favTag ? '?tag=' + encodeURIComponent(favTag) : ''))).json();
   } catch (e) {
     list = { entries: [], error: String(e) };
   }
@@ -4748,6 +4918,18 @@ async function renderFavorites(panel, shares) {
     '</div>' +
     '<div class="drive-actions">' +
       '<button id="filesRefresh" class="ghost" type="button">刷新</button>' +
+    '</div>' +
+  '</div>' +
+  '<div class="drive-bar">' +
+    '<div class="drive-crumbs">收藏夹' +
+      (favTag === '-' ? ' › 默认' : (favTag ? ' › ' + esc(favTag) : '')) + '</div>' +
+    '<div class="drive-tools">' +
+      '<label class="albumsel">标签：<select id="filesFavTagSel">' +
+        `<option value=""${favTag === '' ? ' selected' : ''}>全部</option>` +
+        `<option value="-"${favTag === '-' ? ' selected' : ''}>默认</option>` +
+        tags.map(t => `<option value="${esc(t.tag)}"${t.tag === favTag ? ' selected' : ''}>` +
+          `${esc(t.tag)}（${t.count}）</option>`).join('') +
+      '</select></label>' +
     '</div>' +
   '</div>';
 
@@ -4770,7 +4952,8 @@ async function renderFavorites(panel, shares) {
         : fileApiUrl('/api/files/download', shareKey, e.path) +
           '&ticket=' + encodeURIComponent(state.ticket || '');
       html += `<tr><td class="name" data-label="名称">${icon} ${esc(e.name)}</td>` +
-        `<td class="loc" data-label="位置">${esc(labelOf(shareKey))} / ${esc(e.path)}</td>` +
+        `<td class="loc" data-label="位置">${esc(labelOf(shareKey))} / ${esc(e.path)}${(e.tags && e.tags.length)
+          ? '<br><small class="muted">标签：' + esc(e.tags.join(' / ')) + '</small>' : ''}</td>` +
         `<td class="size" data-label="大小">${e.isDir ? '—' : humanSize(e.size)}</td>` +
         `<td class="time" data-label="修改时间">${e.mtime ? fmtTime(e.mtime) : '—'}</td>` +
         `<td class="acts" data-label="操作">` +
@@ -4787,6 +4970,11 @@ async function renderFavorites(panel, shares) {
   panel.innerHTML = html;
   bindFilesLocation(panel, shares);
   bindFiles(panel, false);
+  const tagSel = panel.querySelector('#filesFavTagSel');
+  if (tagSel) tagSel.onchange = () => {
+    state.filesFavTag = tagSel.value;
+    refreshFilesView({ reuse: true });
+  };
 }
 
 /** 批次名 YYYYmmdd-HHMMSS → 可读时间 */
@@ -9006,7 +9194,6 @@ function openLightbox(index) {
       '<button class="lb-close" title="关闭 (Esc)">×</button>' +
       '<button class="lb-prev" title="上一个 (←)">‹</button>' +
       '<button class="lb-next" title="下一个 (→)">›</button>' +
-      '<button class="lb-tag" title="编辑标签">🏷</button>' +
       '<div class="lb-stage"></div>' +
       '<div class="lb-caption"></div>' +
       '</div>';
@@ -9080,35 +9267,12 @@ function openLightbox(index) {
   if (remuxBtn) remuxBtn.onclick = () => submitRemux(false);
   const compressBtn = overlay.querySelector('#lbCompress');
   if (compressBtn) compressBtn.onclick = () => submitRemux(true);
-  const tagBtn = overlay.querySelector('.lb-tag');
-  if (tagBtn) tagBtn.onclick = async (e) => {
-    e.stopPropagation();
-    const input = await modalPrompt('标签（用逗号分隔，留空 = 清除）',
-                                     (f.tags || []).join(','), { title: '编辑标签' });
-    if (input === null) return;
-    const tags = input.split(',').map(t => t.trim()).filter(Boolean);
-    try {
-      await api('/api/media/tags', { method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: f.path, tags }) });
-    } catch (err) { notify('保存标签失败：' + err); return; }
-    f.tags = tags;
-    // 就地更新灯箱与网格卡片：不重绘整页，不打断浏览
-    overlay.querySelector('.lb-caption').textContent = lightboxCaption(f, index, items.length);
-    const idx = (state.mediaItems || []).indexOf(f);
-    const card = idx >= 0 ? document.querySelector('[data-media-idx="' + idx + '"]') : null;
-    if (card) {
-      const cap = card.querySelector('figcaption');
-      if (cap) cap.innerHTML = mediaCaptionHtml(f);
-    }
-  };
 }
 
 /** 灯箱底部说明（标签改动后就地重绘） */
 function lightboxCaption(f, index, total) {
   return `${f.name} · ${f.format} · ${humanSize(f.size)}` +
     (f.duration ? ` · ${humanDuration(f.duration)}` : '') +
-    ((f.tags && f.tags.length) ? ` · 标签：${f.tags.join(' / ')}` : '') +
     `（${index + 1}/${total}）`;
 }
 

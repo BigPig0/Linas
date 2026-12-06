@@ -641,6 +641,14 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   （`POST /api/users/role`）。
 - **收藏与标签按用户隔离**（metadata schema v7）：`media_favorites`/`media_tags`
   增加 `user_name` 并入主键，存量数据归属首个管理员；此前任意用户可改他人标注。
+- **统一收藏（metadata schema v11）**：文件与相册收藏合并为 `favorites`
+  （`user,kind,key_hash,root,owner,rel_path,media_path,created_at`；kind=file 用
+  `root|owner|rel` 定位、kind=media 用绝对路径，`key_hash=SHA1(user|kind|key)`）+
+  `favorite_tags(key_hash,user,tag)`（一条收藏可挂多标签，无标签 = 「默认」）；
+  旧 `media_favorites`/`media_tags` 直接 DROP（无存量数据，不迁移）；
+  fs 库的 `fs_favorites`/`fs_recent` 同步废弃（fs schema v3 为 no-op）。
+  标签是全局命名空间，文件页与相册页共用；列表接口带 `tag=` 过滤
+  （`tag=-` 表示仅「默认」）。
 - **Token 作用域收紧**：`ai` 范围 Token 只能由**管理员**创建（此前普通用户可自助创建，
   从而读取全部媒体路径并改写 AI 结果）；`read` 范围 Token 在接收请求体之前即被拒，
   不会落地临时文件。
@@ -1012,6 +1020,10 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   `#panel` 内容（`refreshFilesView`），不经过页签骨架，因此不会闪白或重置整页。
 - **位置下拉**：根路径（我的网盘 + 本地文件夹）之后用横线分隔，底部固定
   「收藏夹」；收藏同时覆盖网盘与本地文件夹。
+- **收藏夹视图**：列表展示收藏的文件/目录（打开/下载/详情/取消收藏），顶部有
+  标签筛选下拉（全部 / 默认 / 各标签，数据来自 `GET /api/favorites/tags?kind=file`，
+  列表走 `GET /api/files/favorites?tag=`），行内在位置下方显示所属标签；
+  收藏时先弹标签选择对话框（与相册页同一套统一收藏，标签全局共用）。
 - **回收站**：只属于「我的网盘」，入口是网盘根目录下的一个伪目录「回收站」，
   点击行为与打开普通文件夹一致（面包屑 `我的网盘 › 回收站`，内容区展示
   还原/彻底删除），顶部栏、位置下拉等外部区域不变；
@@ -1450,9 +1462,13 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   输入 300ms 防抖后自动查询；搜索时暂时忽略当前相册分组，清空搜索后回到相册列表。
   无结果时提示「按文件名前缀匹配」，避免用户误以为是全文搜索。
 - **排序**：新增 `order` 下拉（最新/最早/名称/大小），与 `q`、图库、收藏、标签过滤可叠加。
-- **收藏就地更新**：点击星标只切换当前卡片与内存状态，不再触发整页重绘（此前会跳回顶部）；
-  在「仅收藏」视图取消收藏时立即移除卡片、同步总数并重排 `data-media-idx`，灯箱索引保持正确。
-- **标签就地更新**：灯箱内编辑标签改为异步输入框，保存后只更新灯箱说明与对应卡片标题。
+- **收藏与标签（统一收藏）**：点击星标/「收藏」先弹出标签选择对话框（勾选已有标签 +
+  新建标签，不选 = 归入「默认」，可多标签），确定后 `POST /api/media/favorite`（带 `tags`）；
+  已收藏的星标再点一次直接取消收藏（无需对话框）。收藏在卡片/列表上就地更新，
+  不触发整页重绘；灯箱内的标签编辑已移除（标签编辑统一走收藏对话框）。
+- **收藏视图**：位置下拉选「收藏」渲染 kind=media 的统一收藏列表
+  （`GET /api/media/favorites?tag=`），支持标签筛选（全部 / 默认 / 各标签）、
+  网格/列表切换与取消收藏；只显示媒体收藏，文件收藏在文件页的收藏夹里显示。
 - **统一通知**：`toast()` 取代全部 67 处原生 `alert()`（失败文案自动红色并延长展示，
   长文本可滚动、可手动关闭）；`modalConfirm()`/`modalPrompt()` 取代原生 `confirm()`/`prompt()`
   （支持 Enter/Esc、危险操作红色按钮）。原生对话框会阻塞页面且无法在移动端主线程外关闭。
@@ -1481,12 +1497,13 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 - **多选模式**：相册内容/搜索结果工具栏的「多选」按钮进入选择态，卡片左上角显示勾选
   标记，点击切换；Shift 点击按锚点范围选择/取消；「全选已加载」只作用于当前已分页
   加载的条目（避免未加载的大相册一次性全选）。
-- **吸顶操作条**：显示已选数量，提供收藏/取消收藏、追加标签、清空标签；批量走
-  `POST /api/media/batch`（一次请求，≤500 项），后端逐项校验图库权限并返回
-  `{updated, failed[]}`；前端只对成功项就地更新星标/标签，失败项提示数量，不再逐项
-  发请求。
-- **状态一致性**：切换相册/搜索/排序/图库时清空选择；在「仅收藏」或标签过滤视图
-  批量操作后重新查询，避免卡片仍显示但已不满足筛选条件；取消收藏导致卡片移除时
+- **吸顶操作条**：显示已选数量，提供收藏（先选标签，对话框同单卡）、取消收藏；批量走
+  `POST /api/media/batch`（一次请求，≤500 项，favorite 时 `tags` 作用于全部选中项），
+  后端逐项校验图库权限并返回 `{updated, failed[]}`；前端只对成功项就地更新星标，
+  失败项提示数量，不再逐项发请求。原「追加标签/清空标签」按钮已移除
+  （标签统一在收藏时选择）。
+- **状态一致性**：切换相册/搜索/排序/图库时清空选择；在「收藏」视图批量取消收藏后
+  重新查询，避免卡片仍显示但已不满足筛选条件；取消收藏导致卡片移除时
   同步从选择集合删除。
 - 自动化：`scripts/frontend_interact.js` 覆盖多选切换、Shift 范围、批量请求体、
   成功/部分失败就地更新（239 项）；e2e 覆盖批量收藏/追加标签/清空/取消、不存在路径
@@ -1727,7 +1744,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
 
 | 模块 | 表 |
 |---|---|
-| metadata | `media`（含 `thumb`/`duration_ms`/`lib_id`/`path_hash`）、`media_favorites`、`media_tags`（按用户）、`media_libs`、`media_lib_users`、`ai_models`、`media_ai`、`people`、`media_people`、`metric_samples` |
+| metadata | `media`（含 `thumb`/`duration_ms`/`lib_id`/`path_hash`）、`favorites`、`favorite_tags`（统一收藏，按用户）、`media_libs`、`media_lib_users`、`ai_models`、`media_ai`、`people`、`media_people`、`metric_samples` |
 | auth | `users`（含 `ntHash`/`totpSecret`/`totpEnabled`/`recoveryCodes`）、`sessions`、`api_tokens`、`user_prefs`、`audit_log` |
 | storage | 无（池/卷/配额已移除；旧库残留的空表可手工清理） |
 | backup | `backup_tasks`、`backup_history` |

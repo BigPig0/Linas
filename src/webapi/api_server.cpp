@@ -519,9 +519,59 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         return;
     }
 
-    // ---- 媒体收藏/标签（POST，登录用户）----
-    if(path.rfind("/api/media/favorite", 0) == 0 || path.rfind("/api/media/tags", 0) == 0 ||
-       path == "/api/media/batch") {
+    // ---- 统一收藏：媒体收藏列表 / 标签清单（GET，登录用户）----
+    if(path == "/api/media/favorites" && msg.method == METHOD::GET) {
+        User favUser;
+        if(m_authRequired && !AuthorizeUserOrDevice(msg, query, favUser)) {
+            SendError(response, 401, "unauthorized");
+            return;
+        }
+        const std::string tag = UrlDecode(QueryValue(query, "tag"));
+        const auto items = m_store.ListFavorites(favUser.name, "media", tag, 500);
+        cJSON* root = cJSON_CreateObject();
+        cJSON* list = cJSON_CreateArray();
+        for(const auto& item : items) {
+            cJSON* node = cJSON_CreateObject();
+            cJSON_AddStringToObject(node, "path", item.mediaPath.c_str());
+            cJSON_AddStringToObject(node, "name", item.name.c_str());
+            cJSON_AddStringToObject(node, "format", item.format.c_str());
+            cJSON_AddNumberToObject(node, "size", static_cast<double>(item.size));
+            cJSON_AddNumberToObject(node, "mtime", static_cast<double>(item.mtime));
+            cJSON_AddNumberToObject(node, "taken", static_cast<double>(item.taken));
+            if(!item.thumb.empty())
+                cJSON_AddStringToObject(node, "thumb", item.thumb.c_str());
+            cJSON_AddNumberToObject(node, "at", static_cast<double>(item.createdAt));
+            cJSON* tags = cJSON_CreateArray();
+            for(const auto& t : item.tags)
+                cJSON_AddItemToArray(tags, cJSON_CreateString(t.c_str()));
+            cJSON_AddItemToObject(node, "tags", tags);
+            cJSON_AddItemToArray(list, node);
+        }
+        cJSON_AddItemToObject(root, "entries", list);
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+    if(path == "/api/favorites/tags" && msg.method == METHOD::GET) {
+        User favUser;
+        if(m_authRequired && !AuthorizeUserOrDevice(msg, query, favUser)) {
+            SendError(response, 401, "unauthorized");
+            return;
+        }
+        const std::string kind = UrlDecode(QueryValue(query, "kind"));
+        cJSON* root = cJSON_CreateArray();
+        for(const auto& kv : m_store.FavoriteTags(favUser.name, kind)) {
+            cJSON* item = cJSON_CreateObject();
+            cJSON_AddStringToObject(item, "tag", kv.first.c_str());
+            cJSON_AddNumberToObject(item, "count", static_cast<double>(kv.second));
+            cJSON_AddItemToArray(root, item);
+        }
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path.rfind("/api/media/favorite", 0) == 0 || path == "/api/media/batch") {
         HandleMediaMeta(msg, path, query, response);
         return;
     }
@@ -1318,10 +1368,6 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         const std::string order = QueryValue(query, "order");
         if(!order.empty())
             filter.orderBy = order;
-        const std::string fav = QueryValue(query, "fav");
-        if(fav == "1")      filter.favorite = 1;
-        else if(fav == "0") filter.favorite = 0;
-        filter.tag = UrlDecode(QueryValue(query, "tag"));
         filter.dir = UrlDecode(QueryValue(query, "dir"));
         // 人物相册：?person=<id>；AI 标注：?ai=<kind>[:<label>]（label 可省略）
         filter.personId = QueryInt(query, "person", 0);
@@ -1399,9 +1445,8 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         paths.reserve(records.size());
         for(const auto& record : records)
             paths.push_back(record.path);
-        // 只查当前页的收藏/标签，不再每次加载该用户的全部收藏
-        const auto favorites = m_store.FavoritePathsOf(paths, m_currentUser);
-        const auto tags = m_store.TagsFor(paths, m_currentUser);
+        // 只查当前页的收藏状态/AI 标注（收藏含标签，不再有独立媒体标签）
+        const auto favKeys = m_store.FavoriteKeysOf(m_currentUser, "media", paths);
         const auto aiLabels = m_store.AiLabelsFor(paths);
 
         cJSON* root = cJSON_CreateArray();
@@ -1422,14 +1467,7 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
             }
             if(!record.thumb.empty())
                 cJSON_AddStringToObject(item, "thumb", record.thumb.c_str());
-            cJSON_AddBoolToObject(item, "favorite", favorites.count(record.path) != 0);
-            auto tagIt = tags.find(record.path);
-            if(tagIt != tags.end()) {
-                cJSON* arr = cJSON_CreateArray();
-                for(const auto& tag : tagIt->second)
-                    cJSON_AddItemToArray(arr, cJSON_CreateString(tag.c_str()));
-                cJSON_AddItemToObject(item, "tags", arr);
-            }
+            cJSON_AddBoolToObject(item, "favorite", favKeys.count(record.path) != 0);
             auto aiIt = aiLabels.find(record.path);
             if(aiIt != aiLabels.end()) {
                 cJSON* arr = cJSON_CreateArray();

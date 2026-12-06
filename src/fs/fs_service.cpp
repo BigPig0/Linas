@@ -164,35 +164,9 @@ bool CFileService::InitSchema(std::string& error) {
             return CFsIndex::EnsureSchema(db) && CFsJournal::EnsureSchema(db);
         },
         [](CDatabase& db) { return CFsVersion::EnsureSchema(db); },   // v2：版本快照
-        [](CDatabase& db) {                                           // v3：收藏/最近
-            const SqlDialect sql(db.Backend());
-            const std::string autoPk = sql.AutoIncrementPk();
-            if(!db.Execute(
-                   "CREATE TABLE IF NOT EXISTS fs_favorites ("
-                   "  id         " + autoPk + ","
-                   "  user       VARCHAR(128) NOT NULL,"
-                   "  root       VARCHAR(32)  NOT NULL,"
-                   "  owner      VARCHAR(128) NOT NULL DEFAULT '',"
-                   "  rel_path   VARCHAR(2048) NOT NULL,"
-                   "  path_hash  CHAR(40)     NOT NULL,"
-                   "  created_at BIGINT       NOT NULL DEFAULT 0"
-                   ");"))
-                return false;
-            if(!db.Execute(
-                   "CREATE TABLE IF NOT EXISTS fs_recent ("
-                   "  id          " + autoPk + ","
-                   "  user        VARCHAR(128) NOT NULL,"
-                   "  root        VARCHAR(32)  NOT NULL,"
-                   "  owner       VARCHAR(128) NOT NULL DEFAULT '',"
-                   "  rel_path    VARCHAR(2048) NOT NULL,"
-                   "  path_hash   CHAR(40)     NOT NULL,"
-                   "  accessed_at BIGINT       NOT NULL DEFAULT 0"
-                   ");"))
-                return false;
-            return EnsureIndex(db, "idx_fs_favorites_user", "fs_favorites",
-                               "user,path_hash")
-                   && EnsureIndex(db, "idx_fs_recent_user", "fs_recent",
-                                  "user,path_hash");
+        [](CDatabase& db) {                 // v3：收藏/最近表已废弃（统一收藏在 metadata 库）
+            (void)db;
+            return true;
         },
     };
     return CSchema::Migrate(m_db, "fs", steps, error);
@@ -1545,95 +1519,6 @@ void CFileService::OnFileChanged(const std::string& rootKey, const std::string& 
         return;
     }
     RecordChange(disk, "create", "", source, "", error);
-}
-
-bool CFileService::SetFavorite(const std::string& user, const std::string& rootKey,
-                               const std::string& owner, const std::string& relPath,
-                               bool favorite, std::string& error) {
-    error.clear();
-    std::string root;
-    std::string own;
-    if(!NormalizeRootOwner(rootKey, owner, root, own, error))
-        return false;
-    std::string rel;
-    if(!CFsPath::NormalizeRel(relPath, rel, error))
-        return false;
-    if(rel.empty() || CFsPath::IsInternal(rel)) {
-        error = "路径不可收藏";
-        return false;
-    }
-
-    FsEntry entry;
-    if(!Stat(root, own, rel, entry, error))
-        return false;
-
-    const std::string hash = UserPathHash(user, root, own, rel);
-    auto del = m_db.Query("DELETE FROM fs_favorites WHERE user='" + SqlEscape(user)
-                          + "' AND path_hash='" + hash + "';");
-    if(del == nullptr && !favorite) {
-        error = "取消收藏失败";
-        return false;
-    }
-    if(!favorite)
-        return true;
-
-    if(!m_db.Execute("INSERT INTO fs_favorites(user,root,owner,rel_path,path_hash,"
-                     "created_at) VALUES('" + SqlEscape(user) + "','" + SqlEscape(root)
-                     + "','" + SqlEscape(own) + "','" + SqlEscape(rel) + "','" + hash
-                     + "'," + std::to_string(static_cast<long long>(std::time(nullptr)))
-                     + ");")) {
-        error = "收藏失败";
-        return false;
-    }
-    return true;
-}
-
-bool CFileService::IsFavorite(const std::string& user, const std::string& rootKey,
-                              const std::string& owner, const std::string& relPath) {
-    std::string root;
-    std::string own;
-    std::string error;
-    if(!NormalizeRootOwner(rootKey, owner, root, own, error))
-        return false;
-    std::string rel;
-    if(!CFsPath::NormalizeRel(relPath, rel, error))
-        return false;
-    const std::string hash = UserPathHash(user, root, own, rel);
-    auto row = m_db.Query("SELECT 1 FROM fs_favorites WHERE user='" + SqlEscape(user)
-                          + "' AND path_hash='" + hash + "';");
-    return row != nullptr && row->Next();
-}
-
-bool CFileService::ListFavorites(const std::string& user, std::vector<FsUserEntry>& out,
-                                 std::string& error) {
-    out.clear();
-    error.clear();
-    auto rows = m_db.Query(
-        "SELECT f.root,f.owner,f.rel_path,COALESCE(e.kind,1),COALESCE(e.size,0),"
-        "COALESCE(e.mtime,0),COALESCE(e.version,0),f.created_at,"
-        "COALESCE(e.content_hash,'') FROM fs_favorites f LEFT JOIN fs_entries e "
-        "ON e.root=f.root AND e.owner=f.owner AND e.rel_path=f.rel_path "
-        "WHERE f.user='" + SqlEscape(user) + "' ORDER BY f.created_at DESC LIMIT 500;");
-    if(rows == nullptr) {
-        error = "读取收藏失败";
-        return false;
-    }
-    while(rows->Next()) {
-        FsUserEntry item;
-        item.root = rows->GetString(1);
-        item.owner = rows->GetString(2);
-        item.relPath = rows->GetString(3);
-        item.kind = rows->GetInt(4);
-        item.size = rows->GetInt64(5);
-        item.mtime = rows->GetInt64(6);
-        item.version = rows->GetInt64(7);
-        item.markedAt = rows->GetInt64(8);
-        item.contentHash = rows->GetString(9);
-        if(m_policy != nullptr && !m_policy->CanRead(item.root, item.owner, item.relPath))
-            continue;
-        out.push_back(item);
-    }
-    return true;
 }
 
 bool CFileService::Activity(const std::string& rootKey, const std::string& owner,

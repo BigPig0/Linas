@@ -945,18 +945,6 @@ void CApiServer::HandleMediaMeta(uvNetPlus::Http::CHttpMsg& msg, const std::stri
         SendError(response, 401, "unauthorized");
         return;
     }
-    if(path == "/api/media/tags" && msg.method == METHOD::GET) {
-        cJSON* root = cJSON_CreateArray();
-        for(const auto& kv : m_store.AllTags(m_currentUser)) {
-            cJSON* item = cJSON_CreateObject();
-            cJSON_AddStringToObject(item, "tag", kv.first.c_str());
-            cJSON_AddNumberToObject(item, "count", static_cast<double>(kv.second));
-            cJSON_AddItemToArray(root, item);
-        }
-        SendJson(response, root);
-        cJSON_Delete(root);
-        return;
-    }
     if(msg.method != METHOD::POST) {
         SendError(response, 405, "method not allowed");
         return;
@@ -968,22 +956,39 @@ void CApiServer::HandleMediaMeta(uvNetPlus::Http::CHttpMsg& msg, const std::stri
             SendError(response, 400, "缺少 path");
             return;
         }
-        bool favorite = true;
-        {
-            cJSON* body = cJSON_Parse(msg.content.c_str());
-            if(body != nullptr) {
-                cJSON* item = cJSON_GetObjectItemCaseSensitive(body, "favorite");
-                if(cJSON_IsBool(item) || cJSON_IsNumber(item))
-                    favorite = cJSON_IsTrue(item) || (cJSON_IsNumber(item) && item->valuedouble != 0);
-                cJSON_Delete(body);
-            }
-        }
         if(!CanAccessLib(m_store.LibIdOfPath(file))) {
             SendError(response, 403, "forbidden");
             return;
         }
-        if(!m_store.SetFavorite(file, favorite, m_currentUser)) {
-            SendError(response, 500, "更新失败");
+        bool favorite = true;
+        std::vector<std::string> tags;
+        {
+            cJSON* body = cJSON_Parse(msg.content.c_str());
+            if(body != nullptr) {
+                cJSON* item = cJSON_GetObjectItemCaseSensitive(body, "favorite");
+                if(item != nullptr)
+                    favorite = cJSON_IsTrue(item) || (cJSON_IsNumber(item) && item->valuedouble != 0);
+                cJSON* tagsArr = cJSON_GetObjectItemCaseSensitive(body, "tags");
+                if(cJSON_IsArray(tagsArr)) {
+                    const int count = cJSON_GetArraySize(tagsArr);
+                    for(int i = 0; i < count && static_cast<int>(tags.size()) < 32; ++i) {
+                        cJSON* t = cJSON_GetArrayItem(tagsArr, i);
+                        if(cJSON_IsString(t) && t->valuestring[0] != '\0'
+                           && std::string(t->valuestring).find(',') == std::string::npos)
+                            tags.push_back(t->valuestring);
+                    }
+                }
+                cJSON_Delete(body);
+            }
+        }
+        const std::string key = CMetadataStore::FavoriteKey("media", "", "", "", file);
+        if(favorite) {
+            if(!m_store.SetFavorite(m_currentUser, "media", key, "", "", "", file, tags)) {
+                SendError(response, 500, "收藏失败");
+                return;
+            }
+        } else if(!m_store.RemoveFavorite(m_currentUser, "media", key)) {
+            SendError(response, 500, "取消收藏失败");
             return;
         }
         AuditAdmin(favorite ? "media.favorite" : "media.unfavorite", file, true);
@@ -995,49 +1000,36 @@ void CApiServer::HandleMediaMeta(uvNetPlus::Http::CHttpMsg& msg, const std::stri
         return;
     }
 
-    if(path == "/api/media/tags") {
-        const std::string file = JsonString(msg.content, "path");
-        if(file.empty()) {
-            SendError(response, 400, "缺少 path");
-            return;
-        }
-        std::vector<std::string> tags;
-        cJSON* body = cJSON_Parse(msg.content.c_str());
-        if(body == nullptr) {
-            SendError(response, 400, "invalid json");
-            return;
-        }
-        cJSON* arr = cJSON_GetObjectItemCaseSensitive(body, "tags");
-        if(cJSON_IsArray(arr)) {
-            const int count = cJSON_GetArraySize(arr);
-            for(int i = 0; i < count; ++i) {
-                cJSON* item = cJSON_GetArrayItem(arr, i);
-                if(cJSON_IsString(item))
-                    tags.push_back(item->valuestring);
-            }
-        }
-        cJSON_Delete(body);
-        if(!CanAccessLib(m_store.LibIdOfPath(file))) {
-            SendError(response, 403, "forbidden");
-            return;
-        }
-        if(!m_store.SetTags(file, tags, m_currentUser)) {
-            SendError(response, 500, "更新失败");
-            return;
-        }
-        AuditAdmin("media.tags", file, true, std::to_string(tags.size()) + " 个标签");
+    if(path == "/api/media/favorites") {
+        // 收藏列表（kind=media；tag=标签名 / "-" 仅默认）
+        const std::string tag = UrlDecode(QueryValue(query, "tag"));
+        const auto items = m_store.ListFavorites(m_currentUser, "media", tag, 500);
         cJSON* root = cJSON_CreateObject();
-        cJSON_AddBoolToObject(root, "ok", true);
-        cJSON* out = cJSON_CreateArray();
-        for(const auto& tag : tags)
-            cJSON_AddItemToArray(out, cJSON_CreateString(tag.c_str()));
-        cJSON_AddItemToObject(root, "tags", out);
+        cJSON* list = cJSON_CreateArray();
+        for(const auto& item : items) {
+            cJSON* node = cJSON_CreateObject();
+            cJSON_AddStringToObject(node, "path", item.mediaPath.c_str());
+            cJSON_AddStringToObject(node, "name", item.name.c_str());
+            cJSON_AddStringToObject(node, "format", item.format.c_str());
+            cJSON_AddNumberToObject(node, "size", static_cast<double>(item.size));
+            cJSON_AddNumberToObject(node, "mtime", static_cast<double>(item.mtime));
+            cJSON_AddNumberToObject(node, "taken", static_cast<double>(item.taken));
+            if(!item.thumb.empty())
+                cJSON_AddStringToObject(node, "thumb", item.thumb.c_str());
+            cJSON_AddNumberToObject(node, "at", static_cast<double>(item.createdAt));
+            cJSON* tags = cJSON_CreateArray();
+            for(const auto& t : item.tags)
+                cJSON_AddItemToArray(tags, cJSON_CreateString(t.c_str()));
+            cJSON_AddItemToObject(node, "tags", tags);
+            cJSON_AddItemToArray(list, node);
+        }
+        cJSON_AddItemToObject(root, "entries", list);
         SendJson(response, root);
         cJSON_Delete(root);
         return;
     }
 
-    // 批量收藏/标签：减少多选时的请求风暴；逐项校验图库权限，失败项单独返回
+    // 批量收藏（统一收藏，可带标签）：逐项校验图库权限，失败项单独返回
     if(path == "/api/media/batch") {
         cJSON* body = cJSON_Parse(msg.content.c_str());
         if(body == nullptr) {
@@ -1060,30 +1052,20 @@ void CApiServer::HandleMediaMeta(uvNetPlus::Http::CHttpMsg& msg, const std::stri
                 paths.push_back(item->valuestring);
         }
         std::vector<std::string> tags;
-        if(action == "addTags") {
+        if(action == "favorite") {
             cJSON* tagsItem = cJSON_GetObjectItemCaseSensitive(body, "tags");
             if(cJSON_IsArray(tagsItem)) {
                 const int tagCount = cJSON_GetArraySize(tagsItem);
-                for(int i = 0; i < tagCount; ++i) {
+                for(int i = 0; i < tagCount && static_cast<int>(tags.size()) < 32; ++i) {
                     cJSON* item = cJSON_GetArrayItem(tagsItem, i);
-                    if(cJSON_IsString(item) && item->valuestring[0] != '\0')
+                    if(cJSON_IsString(item) && item->valuestring[0] != '\0'
+                       && std::string(item->valuestring).find(',') == std::string::npos)
                         tags.push_back(item->valuestring);
                 }
             }
-            if(tags.size() > 32) {
-                cJSON_Delete(body);
-                SendError(response, 400, "tags 最多 32 个");
-                return;
-            }
-            if(tags.empty()) {
-                cJSON_Delete(body);
-                SendError(response, 400, "缺少 tags");
-                return;
-            }
         }
         cJSON_Delete(body);
-        if(action != "favorite" && action != "unfavorite" &&
-           action != "addTags" && action != "clearTags") {
+        if(action != "favorite" && action != "unfavorite") {
             SendError(response, 400, "未知批量操作");
             return;
         }
@@ -1092,11 +1074,6 @@ void CApiServer::HandleMediaMeta(uvNetPlus::Http::CHttpMsg& msg, const std::stri
             return;
         }
 
-        // 追加标签需要先取现有标签（按用户隔离），一次批量查询避免逐项回表
-        std::map<std::string, std::vector<std::string>> existing;
-        if(action == "addTags")
-            existing = m_store.TagsFor(paths, m_currentUser);
-
         int updated = 0;
         cJSON* failed = cJSON_CreateArray();
         for(const auto& file : paths) {
@@ -1104,20 +1081,10 @@ void CApiServer::HandleMediaMeta(uvNetPlus::Http::CHttpMsg& msg, const std::stri
                 cJSON_AddItemToArray(failed, cJSON_CreateString(file.c_str()));
                 continue;
             }
-            bool ok = false;
-            if(action == "favorite" || action == "unfavorite") {
-                ok = m_store.SetFavorite(file, action == "favorite", m_currentUser);
-            } else if(action == "addTags") {
-                std::vector<std::string> merged = existing.count(file)
-                    ? existing[file] : std::vector<std::string>();
-                for(const auto& tag : tags) {
-                    if(std::find(merged.begin(), merged.end(), tag) == merged.end())
-                        merged.push_back(tag);
-                }
-                ok = m_store.SetTags(file, merged, m_currentUser);
-            } else {  // clearTags
-                ok = m_store.SetTags(file, {}, m_currentUser);
-            }
+            const std::string key = CMetadataStore::FavoriteKey("media", "", "", "", file);
+            bool ok = action == "favorite"
+                ? m_store.SetFavorite(m_currentUser, "media", key, "", "", "", file, tags)
+                : m_store.RemoveFavorite(m_currentUser, "media", key);
             if(ok)
                 updated++;
             else

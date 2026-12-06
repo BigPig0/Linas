@@ -98,8 +98,6 @@ public:
         double      latMin = 0, latMax = 0, lonMin = 0, lonMax = 0;   // 需同时设置
         bool        hasBox = false;
         std::string orderBy = "time_desc";  // time_desc / time_asc / name / size_desc
-        int         favorite = -1;          // -1 = 不限，1 = 仅收藏，0 = 仅未收藏
-        std::string tag;                    // 非空 = 仅含该标签
         std::string dir;                    // 非空 = 仅该目录（按路径分组用）
         std::string user;                   // 收藏/标签的归属用户（按用户隔离）
         int64_t     personId = 0;           // >0 = 仅该人物
@@ -114,23 +112,53 @@ public:
     /** 按条件计数（用于分页/相册计数）。 */
     long long CountMedia(const Query& query);
 
-    /*================ 收藏与标签 ================*/
+    /*================ 统一收藏（文件 + 媒体，可带标签） ================*/
 
-    /** 设置/取消收藏（path 必须存在于 media 表）；收藏按用户隔离 */
-    bool SetFavorite(const std::string& path, bool favorite, const std::string& user);
-    /** 某用户的全部收藏路径（通常远小于媒体总数） */
-    std::set<std::string> FavoritePaths(const std::string& user);
-    /** 仅取给定路径中的收藏（列表页用，避免每次加载全部收藏） */
-    std::set<std::string> FavoritePathsOf(const std::vector<std::string>& paths,
-                                         const std::string& user);
-    /** 批量取若干媒体的标签（path -> tags）；无标签的 path 不出现；按用户隔离 */
-    std::map<std::string, std::vector<std::string>> TagsFor(const std::vector<std::string>& paths,
-                                                            const std::string& user);
-    /** 替换某媒体的标签集（空数组 = 清除全部标签）；按用户隔离 */
-    bool SetTags(const std::string& path, const std::vector<std::string>& tags,
-                 const std::string& user);
-    /** 某用户出现过的标签及计数（用于前端标签云/筛选） */
-    std::map<std::string, long long> AllTags(const std::string& user);
+    struct FavoriteItem {
+        int64_t     id = 0;
+        std::string kind;        // 'file' | 'media'
+        std::string root;        // file: 根键（@private / share:<名> / mount:<id>）
+        std::string owner;       // file: 根 owner（通常空）
+        std::string relPath;     // file: 根内相对路径
+        std::string mediaPath;   // media: 媒体绝对路径
+        int64_t     createdAt = 0;
+        std::vector<std::string> tags;   // 空 = 默认收藏
+        // 仅 kind=media 时由列表接口联查 media 表填充：
+        std::string name;
+        uint64_t    size = 0;
+        int64_t     mtime = 0;
+        int64_t     taken = 0;
+        std::string thumb;
+        std::string format;
+    };
+
+    /** 定位键：media 用绝对路径；file 用 root|owner|rel 组合 */
+    static std::string FavoriteKey(const std::string& kind, const std::string& root,
+                                   const std::string& owner,
+                                   const std::string& relPath,
+                                   const std::string& mediaPath);
+    /** 收藏/更新标签；已收藏时只替换标签集合。tags 空 = 默认收藏 */
+    bool SetFavorite(const std::string& user, const std::string& kind,
+                     const std::string& key, const std::string& root,
+                     const std::string& owner, const std::string& relPath,
+                     const std::string& mediaPath,
+                     const std::vector<std::string>& tags);
+    bool RemoveFavorite(const std::string& user, const std::string& kind,
+                        const std::string& key);
+    bool IsFavorite(const std::string& user, const std::string& kind,
+                    const std::string& key);
+    /** 给定键中已收藏的（列表页星标状态用） */
+    std::set<std::string> FavoriteKeysOf(const std::string& user,
+                                         const std::string& kind,
+                                         const std::vector<std::string>& keys);
+    /** 收藏列表：kind 空 = 全部；tag 空 = 全部，"-" = 仅默认（无标签） */
+    std::vector<FavoriteItem> ListFavorites(const std::string& user,
+                                            const std::string& kind,
+                                            const std::string& tag,
+                                            int limit);
+    /** 用户使用中的标签及收藏数（两个页面共用同一套标签） */
+    std::map<std::string, long long> FavoriteTags(const std::string& user,
+                                                  const std::string& kind = "");
 
     /*================ 数据库维护与诊断 ================*/
 

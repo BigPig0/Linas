@@ -246,8 +246,6 @@ bool CMetadataStore::InitSchema() {
                                "OR name_lc='';");
                 }
                 EnsureIndex(db, "idx_media_name_lc", "media", "name_lc");
-                EnsureIndex(db, "idx_media_fav_user", "media_favorites", "user_name");
-                EnsureIndex(db, "idx_media_tag_user", "media_tags", "user_name, tag");
                 // v8：图库种类（external=管理员登记 / personal=用户私有相册）
                 if(!ColumnExists(db, "media_libs", "kind"))
                     db.Execute("ALTER TABLE media_libs ADD COLUMN kind VARCHAR(16) DEFAULT 'external';");
@@ -366,6 +364,36 @@ bool CMetadataStore::InitSchema() {
                 // 存量个人相册：owner 直接给管理权限
                 db.Execute("UPDATE media_lib_users SET can_write=1 WHERE can_write=0 AND lib_id IN"
                            " (SELECT id FROM media_libs WHERE kind='personal');");
+                return true;
+            },
+            [this](CDatabase& db) {         // v11：统一收藏（文件+媒体，可带标签）
+                // 旧的媒体收藏/标签表废弃（无存量数据），由 favorites/favorite_tags 取代
+                db.Execute("DROP TABLE IF EXISTS media_favorites;");
+                db.Execute("DROP TABLE IF EXISTS media_tags;");
+                const SqlDialect sql11 = DialectOf(db);
+                if(!db.Execute("CREATE TABLE IF NOT EXISTS favorites ("
+                               "  id         " + std::string(sql11.AutoIncrementPk()) + ","
+                               "  user       VARCHAR(128) NOT NULL,"
+                               "  kind       VARCHAR(16)  NOT NULL,"
+                               "  key_hash   CHAR(40)     NOT NULL,"
+                               "  root       VARCHAR(64)  NOT NULL DEFAULT '',"
+                               "  owner      VARCHAR(128) NOT NULL DEFAULT '',"
+                               "  rel_path   VARCHAR(2048) NOT NULL DEFAULT '',"
+                               "  media_path VARCHAR(2048) NOT NULL DEFAULT '',"
+                               "  created_at BIGINT NOT NULL DEFAULT 0"
+                               ");"))
+                    return false;
+                if(!db.Execute("CREATE TABLE IF NOT EXISTS favorite_tags ("
+                               "  key_hash CHAR(40)     NOT NULL,"
+                               "  user     VARCHAR(128) NOT NULL,"
+                               "  tag      VARCHAR(64)  NOT NULL,"
+                               "  PRIMARY KEY(key_hash, user, tag)"
+                               ");"))
+                    return false;
+                EnsureIndex(db, "idx_fav_user_kind_key", "favorites",
+                            "user, kind, key_hash");
+                EnsureIndex(db, "idx_fav_user_kind", "favorites", "user, kind, created_at");
+                EnsureIndex(db, "idx_fav_tags_user_tag", "favorite_tags", "user, tag");
                 return true;
             },
         };
@@ -1209,98 +1237,195 @@ CMetadataStore::AiLabelsFor(const std::vector<std::string>& paths) {
     return out;
 }
 
-bool CMetadataStore::SetFavorite(const std::string& path, bool favorite,
-                                 const std::string& user) {
-    if(favorite) {
-        return m_db.Execute(
-            SqlDialect(m_db.Backend()).ReplacePrefix("media_favorites",
-                                                      "path,user_name,created_at")
-            + " VALUES('" + Escape(path) + "','" + Escape(user) + "',"
-            + std::to_string(static_cast<int64_t>(std::time(nullptr))) + ");");
-    }
-    return m_db.Execute("DELETE FROM media_favorites WHERE path='" + Escape(path)
-                         + "' AND user_name='" + Escape(user) + "';");
+/*==================== 统一收藏（文件 + 媒体，可带标签） ====================*/
+
+namespace {
+
+/** 收藏唯一键：SHA1(user|kind|定位键)，与 media.path_hash 同一套约定 */
+std::string FavoriteKeyHash(const std::string& user, const std::string& kind,
+                            const std::string& key) {
+    const std::string material = user + "|" + kind + "|" + key;
+    return crypto::SHA1::ComputeHex(reinterpret_cast<const uint8_t*>(material.data()),
+                                    material.size());
 }
 
-std::set<std::string> CMetadataStore::FavoritePaths(const std::string& user) {
-    std::set<std::string> out;
-    auto r = m_db.Query("SELECT path FROM media_favorites WHERE user_name IN ('"
-                        + Escape(user) + "','');");
-    if(r == nullptr)
-        return out;
-    while(r->Next())
-        out.insert(r->GetString(1));
+/** 标签集合 → 逗号分隔（写入前已过滤逗号/空白） */
+std::string JoinTags(const std::vector<std::string>& tags) {
+    std::string out;
+    for(const auto& t : tags) {
+        if(!out.empty())
+            out += ",";
+        out += t;
+    }
     return out;
 }
 
-std::set<std::string> CMetadataStore::FavoritePathsOf(const std::vector<std::string>& paths,
-                                                      const std::string& user) {
-    std::set<std::string> out;
-    if(paths.empty())
-        return out;
-    std::string in;
-    for(const auto& path : paths) {
-        if(!in.empty())
-            in += ",";
-        in += "'" + Escape(path) + "'";
-    }
-    auto r = m_db.Query("SELECT path FROM media_favorites WHERE user_name IN ('"
-                        + Escape(user) + "','') AND path IN (" + in + ");");
-    if(r == nullptr)
-        return out;
-    while(r->Next())
-        out.insert(r->GetString(1));
-    return out;
+} // namespace
+
+std::string CMetadataStore::FavoriteKey(const std::string& kind,
+                                        const std::string& root,
+                                        const std::string& owner,
+                                        const std::string& relPath,
+                                        const std::string& mediaPath) {
+    return kind == "media" ? mediaPath
+                           : root + "|" + owner + "|" + relPath;
 }
 
-std::map<std::string, std::vector<std::string>>
-CMetadataStore::TagsFor(const std::vector<std::string>& paths, const std::string& user) {
-    std::map<std::string, std::vector<std::string>> out;
-    if(paths.empty())
-        return out;
-    std::string in;
-    for(const auto& p : paths) {
-        if(!in.empty())
-            in += ",";
-        in += "'" + Escape(p) + "'";
-    }
-    auto r = m_db.Query("SELECT path,tag FROM media_tags WHERE path IN (" + in
-                        + ") AND user_name IN ('" + Escape(user) + "','') ORDER BY path,tag;");
-    if(r == nullptr)
-        return out;
-    while(r->Next())
-        out[r->GetString(1)].push_back(r->GetString(2));
-    return out;
-}
-
-bool CMetadataStore::SetTags(const std::string& path, const std::vector<std::string>& tags,
-                             const std::string& user) {
-    // 标签按用户隔离：只清自己的
-    if(!m_db.Execute("DELETE FROM media_tags WHERE path='" + Escape(path)
-                     + "' AND user_name='" + Escape(user) + "';"))
+bool CMetadataStore::SetFavorite(const std::string& user, const std::string& kind,
+                                 const std::string& key, const std::string& root,
+                                 const std::string& owner, const std::string& relPath,
+                                 const std::string& mediaPath,
+                                 const std::vector<std::string>& tags) {
+    if(user.empty() || kind.empty() || key.empty())
         return false;
-    for(const auto& tag : tags) {
-        std::string trimmed = tag;
-        size_t b = trimmed.find_first_not_of(" \t");
-        size_t e = trimmed.find_last_not_of(" \t");
-        if(b == std::string::npos)
-            continue;
-        trimmed = trimmed.substr(b, e - b + 1);
-        if(trimmed.empty() || trimmed.size() > 64)
-            continue;
-        if(!m_db.Execute(
-               SqlDialect(m_db.Backend()).ReplacePrefix("media_tags", "path,tag,user_name")
-               + " VALUES('" + Escape(path) + "','" + Escape(trimmed) + "','"
-               + Escape(user) + "');"))
+    std::vector<std::string> clean;
+    for(const auto& t : tags) {
+        std::string tag = t;
+        while(!tag.empty() && (tag.front() == ' ' || tag.front() == '\t'))
+            tag.erase(tag.begin());
+        while(!tag.empty() && (tag.back() == ' ' || tag.back() == '\t'))
+            tag.pop_back();
+        if(!tag.empty() && tag.find(',') == std::string::npos && tag.size() <= 64)
+            clean.push_back(tag);
+    }
+    const std::string hash = FavoriteKeyHash(user, kind, key);
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    // 先删旧行再插入（同一收藏只保留一条，标签集合在下方整体替换）
+    if(!m_db.Execute("DELETE FROM favorites WHERE user='" + Escape(user)
+                     + "' AND kind='" + Escape(kind) + "' AND key_hash='"
+                     + Escape(hash) + "';"))
+        return false;
+    if(!m_db.Execute(SqlDialect(m_db.Backend()).ReplacePrefix(
+           "favorites",
+           "user,kind,key_hash,root,owner,rel_path,media_path,created_at")
+           + " VALUES('" + Escape(user) + "','" + Escape(kind) + "','"
+           + Escape(hash) + "','" + Escape(root) + "','" + Escape(owner) + "','"
+           + Escape(relPath) + "','" + Escape(mediaPath) + "',"
+           + std::to_string(now) + ");"))
+        return false;
+    // 替换标签集合（无标签 = 默认收藏）
+    if(!m_db.Execute("DELETE FROM favorite_tags WHERE key_hash='" + Escape(hash)
+                     + "' AND user='" + Escape(user) + "';"))
+        return false;
+    for(const auto& tag : clean) {
+        if(!m_db.Execute("INSERT INTO favorite_tags(key_hash,user,tag) VALUES('"
+                         + Escape(hash) + "','" + Escape(user) + "','"
+                         + Escape(tag) + "');"))
             return false;
     }
     return true;
 }
 
-std::map<std::string, long long> CMetadataStore::AllTags(const std::string& user) {
+bool CMetadataStore::RemoveFavorite(const std::string& user, const std::string& kind,
+                                    const std::string& key) {
+    const std::string hash = FavoriteKeyHash(user, kind, key);
+    if(!m_db.Execute("DELETE FROM favorite_tags WHERE key_hash='" + Escape(hash)
+                     + "' AND user='" + Escape(user) + "';"))
+        return false;
+    return m_db.Execute("DELETE FROM favorites WHERE user='" + Escape(user)
+                        + "' AND kind='" + Escape(kind) + "' AND key_hash='"
+                        + Escape(hash) + "';");
+}
+
+bool CMetadataStore::IsFavorite(const std::string& user, const std::string& kind,
+                                const std::string& key) {
+    const std::string hash = FavoriteKeyHash(user, kind, key);
+    auto r = m_db.Query("SELECT 1 FROM favorites WHERE user='" + Escape(user)
+                        + "' AND kind='" + Escape(kind) + "' AND key_hash='"
+                        + Escape(hash) + "';");
+    return r != nullptr && r->Next();
+}
+
+std::set<std::string> CMetadataStore::FavoriteKeysOf(
+    const std::string& user, const std::string& kind,
+    const std::vector<std::string>& keys) {
+    std::set<std::string> out;
+    if(keys.empty())
+        return out;
+    std::string in;
+    std::map<std::string, std::string> hashToKey;
+    for(const auto& k : keys) {
+        const std::string hash = FavoriteKeyHash(user, kind, k);
+        if(!in.empty())
+            in += ",";
+        in += "'" + Escape(hash) + "'";
+        hashToKey[hash] = k;
+    }
+    auto r = m_db.Query("SELECT key_hash FROM favorites WHERE user='" + Escape(user)
+                        + "' AND kind='" + Escape(kind) + "' AND key_hash IN ("
+                        + in + ");");
+    if(r == nullptr)
+        return out;
+    while(r->Next()) {
+        const auto it = hashToKey.find(r->GetString(1));
+        if(it != hashToKey.end())
+            out.insert(it->second);
+    }
+    return out;
+}
+
+std::vector<CMetadataStore::FavoriteItem> CMetadataStore::ListFavorites(
+    const std::string& user, const std::string& kind,
+    const std::string& tag, int limit) {
+    std::vector<FavoriteItem> out;
+    if(limit <= 0)
+        limit = 200;
+    std::string where = "WHERE f.user='" + Escape(user) + "'";
+    if(!kind.empty())
+        where += " AND f.kind='" + Escape(kind) + "'";
+    if(tag == "-") {
+        // 仅默认（无标签）
+        where += " AND NOT EXISTS (SELECT 1 FROM favorite_tags t"
+                 " WHERE t.key_hash=f.key_hash AND t.user=f.user)";
+    } else if(!tag.empty()) {
+        where += " AND EXISTS (SELECT 1 FROM favorite_tags t WHERE t.key_hash=f.key_hash"
+                 " AND t.user=f.user AND t.tag='" + Escape(tag) + "')";
+    }
+    auto r = m_db.Query(
+        "SELECT f.id,f.kind,f.root,f.owner,f.rel_path,f.media_path,f.created_at,"
+        " COALESCE(m.name,''),COALESCE(m.size,0),COALESCE(m.mtime,0),COALESCE(m.taken,0),"
+        " COALESCE(m.thumb,''),COALESCE(m.format,'')"
+        " FROM favorites f LEFT JOIN media m ON m.path=f.media_path "
+        + where + " ORDER BY f.created_at DESC, f.id DESC LIMIT "
+        + std::to_string(limit) + ";");
+    if(r == nullptr)
+        return out;
+    while(r->Next()) {
+        FavoriteItem item;
+        item.id = r->GetInt64(1);
+        item.kind = r->GetString(2);
+        item.root = r->GetString(3);
+        item.owner = r->GetString(4);
+        item.relPath = r->GetString(5);
+        item.mediaPath = r->GetString(6);
+        item.createdAt = r->GetInt64(7);
+        item.name = r->GetString(8);
+        item.size = static_cast<uint64_t>(r->GetInt64(9));
+        item.mtime = r->GetInt64(10);
+        item.taken = r->GetInt64(11);
+        item.thumb = r->GetString(12);
+        item.format = r->GetString(13);
+        const std::string key = FavoriteKey(item.kind, item.root, item.owner,
+                                            item.relPath, item.mediaPath);
+        auto tr = m_db.Query("SELECT tag FROM favorite_tags WHERE key_hash='"
+                             + FavoriteKeyHash(user, item.kind, key)
+                             + "' AND user='" + Escape(user) + "' ORDER BY tag;");
+        while(tr != nullptr && tr->Next())
+            item.tags.push_back(tr->GetString(1));
+        out.push_back(std::move(item));
+    }
+    return out;
+}
+
+std::map<std::string, long long> CMetadataStore::FavoriteTags(
+    const std::string& user, const std::string& kind) {
     std::map<std::string, long long> out;
-    auto r = m_db.Query("SELECT tag,COUNT(*) FROM media_tags WHERE user_name IN ('"
-                        + Escape(user) + "','') GROUP BY tag ORDER BY tag;");
+    std::string where = "WHERE t.user='" + Escape(user) + "'";
+    if(!kind.empty())
+        where += " AND f.kind='" + Escape(kind) + "'";
+    auto r = m_db.Query("SELECT t.tag,COUNT(*) FROM favorite_tags t JOIN favorites f "
+                        "ON f.key_hash=t.key_hash AND f.user=t.user " + where +
+                        " GROUP BY t.tag ORDER BY t.tag;");
     if(r == nullptr)
         return out;
     while(r->Next())
@@ -1432,15 +1557,6 @@ std::string BuildWhere(const CMetadataStore::Query& query, DbBackend backend) {
         where += " AND (latitude<>0 OR longitude<>0)";
     else if(query.hasGeo == 0)
         where += " AND latitude=0 AND longitude=0";
-    if(query.favorite == 1)
-        where += " AND path IN (SELECT path FROM media_favorites WHERE user_name IN ('"
-                 + Escape(query.user) + "',''))";
-    else if(query.favorite == 0)
-        where += " AND path NOT IN (SELECT path FROM media_favorites WHERE user_name IN ('"
-                 + Escape(query.user) + "',''))";
-    if(!query.tag.empty())
-        where += " AND path IN (SELECT path FROM media_tags WHERE tag='"
-                 + Escape(query.tag) + "' AND user_name IN ('" + Escape(query.user) + "',''))";
     if(!query.dir.empty())
         where += " AND SUBSTR(path,1,LENGTH(path)-LENGTH(name)-1)='" + Escape(query.dir) + "'";
     if(!query.libs.empty()) {
@@ -1539,7 +1655,7 @@ std::string QueryKey(const CMetadataStore::Query& q) {
                       + std::to_string(q.hasGeo) + "|" + std::to_string(q.hasBox) + "|"
                       + std::to_string(q.latMin) + "," + std::to_string(q.latMax) + ","
                       + std::to_string(q.lonMin) + "," + std::to_string(q.lonMax) + "|"
-                      + std::to_string(q.favorite) + "|" + q.tag + "|" + q.user + "|"
+                      + q.user + "|"
                       + q.dir + "|" + std::to_string(q.personId) + "|" + q.aiKind + ":" + q.aiLabel + "|";
     for(int64_t lib : q.libs)
         key += std::to_string(lib) + ",";

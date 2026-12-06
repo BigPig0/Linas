@@ -424,13 +424,18 @@ resolve(root, owner, rel) → 路径安全 + ACL + 配额预检
 
 ### 8.2 收藏 / 活动（最近访问已移除）
 
-- 表：`fs_favorites(user, root, owner, rel_path, path_hash, created_at)`
-  （`fs_recent` 保留为历史表，不再写入/展示）；唯一键
-  `path_hash = SHA1(user|root|owner|rel_path)`，与 `fs_entries.path_hash` 同一套
-  “长路径不建索引”的约定。
-- `POST /api/files/favorite {favorite:true|false}`：收藏/取消（读权限即可，按用户隔离）。
-- `GET /api/files/favorites`：最多 500 条，按收藏时间倒序；返回
-  `{name,path,root,share,isDir,size,mtime,version,hash,at}`，已按当前用户 ACL 过滤。
+> **统一收藏改造后**，文件收藏的存储已迁移到 metadata 库的 `favorites`/`favorite_tags`
+> 表（kind=file，见 `doc/design.md`「统一收藏」），支持多标签与跨页共用标签命名空间；
+> fs 库的 `fs_favorites`/`fs_recent` 表不再创建（fs schema v3 为 no-op）。
+> 本节保留为历史设计记录。
+
+- 旧表：`fs_favorites(user, root, owner, rel_path, path_hash, created_at)`；
+  唯一键 `path_hash = SHA1(user|root|owner|rel_path)`。
+- `POST /api/files/favorite {favorite:true|false,tags?:[]}`：收藏/取消（读权限即可，
+  按用户隔离）；收藏时可带标签，不传 `tags` = 沿用已有标签。
+- `GET /api/files/favorites?tag=`：最多 500 条，按收藏时间倒序；返回
+  `{name,path,root,share,isDir,size,mtime,version,hash,at,tags[]}`，已按当前用户
+  ACL 过滤；`tag=` 按标签过滤、`tag=-` 仅「默认」。
 - `GET /api/files/activity?share=&path=&limit=`：来自 `fs_changes`，支持条目或目录前缀
   （包含 `oldPath` 命中），按 `seq` 倒序，最多 200 条。
 - `GET /api/files/entry`：单条目详情（含收藏状态与历史版本数），供客户端详情抽屉使用。

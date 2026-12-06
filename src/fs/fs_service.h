@@ -108,15 +108,7 @@ public:
                 int limit, int offset, std::vector<FsEntry>& out, int64_t& total,
                 std::string& error);
 
-    // ---- 收藏 / 最近 / 活动（P3.2）----
-    /** 收藏或取消收藏（user 维度；路径需存在于索引或磁盘）。 */
-    bool SetFavorite(const std::string& user, const std::string& rootKey,
-                     const std::string& owner, const std::string& relPath,
-                     bool favorite, std::string& error);
-    bool IsFavorite(const std::string& user, const std::string& rootKey,
-                    const std::string& owner, const std::string& relPath);
-    bool ListFavorites(const std::string& user, std::vector<FsUserEntry>& out,
-                       std::string& error);
+    // ---- 活动（P3.2）----
 
     /** 条目/目录活动（来自 fs_changes，按 seq 倒序）。 */
     bool Activity(const std::string& rootKey, const std::string& owner,

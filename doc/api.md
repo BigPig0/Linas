@@ -152,12 +152,28 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | DELETE | `/api/share-links?id=` | 登录（本人或管理员） | 撤销 |
 | GET | `/s/<token>` | 公开 | 分享页（目录浏览/文件预览；口令链接先表单） |
 | GET | `/s/<token>/download?path=` | 公开 | 分享下载（Range/206） |
+| POST | `/api/files/favorite?share=&path=` | 登录 | 收藏/取消 `{share,path,favorite,tags?:[]}`（统一收藏，见「统一收藏」；不传 `tags` = 沿用已有标签，收藏时传空数组 = 归入「默认」） |
+| GET | `/api/files/favorites?tag=` | 登录 | 文件收藏列表（`tag=` 按标签过滤、`tag=-` 仅「默认」；含挂载 ACL 校验与当前名称/大小/时间解析；**按用户隔离**） |
+
+## 统一收藏（文件 + 相册）
+
+> 收藏与标签集中在 metadata 库的 `favorites` / `favorite_tags` 表（schema v11），
+> 文件页收藏（kind=file）与相册页收藏（kind=media）共用同一套标签命名空间；
+> 旧 `media_favorites` / `media_tags` 表已废弃。
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/api/favorites/tags?kind=` | 登录 | 当前用户的收藏标签清单 `[{tag,count}]`（`kind=file|media` 可选，缺省为全部；count 只统计该类型下带此标签的收藏数） |
+
+- **定位键**：kind=file 用 `root|owner|rel` 组合（root=share/mount key）；kind=media 用媒体绝对路径；
+  `key_hash = SHA1(user|kind|key)`，同一收藏可挂多个标签（`favorite_tags`，无标签 = 「默认」）。
+- **分页面显示**：文件页收藏视图只列 kind=file，相册页收藏视图只列 kind=media；标签全局共用。
 
 ## 媒体
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| GET | `/api/media?limit=&offset=&q=&format=&kind=&from=&to=&geo=&album=&place=&fav=&tag=&person=&ai=&lib=&order=&dir=` | 登录 | 媒体列表（`X-Total-Count` 返回总数；`ai=<kind>[:<label>]`、`person=<id>`、`lib=<id>`、`dir=<目录>`；**仅返回有权限的图库**） |
+| GET | `/api/media?limit=&offset=&q=&format=&kind=&from=&to=&geo=&album=&place=&person=&ai=&lib=&order=&dir=` | 登录 | 媒体列表（`X-Total-Count` 返回总数；`ai=<kind>[:<label>]`、`person=<id>`、`lib=<id>`、`dir=<目录>`；**仅返回有权限的图库**） |
 | GET | `/api/media/config` | 登录 | 相册配置 `{scanDir,inboxDir,inboxShare,autoOrganize,filesRoot}` |
 | POST | `/api/media/scan` | 登录 | 立即扫描（自建相册 + 所有外部图库） |
 | GET | `/api/media/libs` | 登录 | 图库列表 `{id,name,kind,count}`（`kind`=external/personal；管理员含 path 与 read/write 用户组授权；普通用户只看已授权） |
@@ -167,9 +183,9 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | GET | `/api/media/albums?by=date|day|place|type|format|person|object|scene&limit=&minItems=` | 登录 | 相册分组（place 离线反查；person/object/scene 来自 AI 结果） |
 | GET | `/api/media/thumb?path=` | 登录 | 缩略图（限制在 thumbDir 内） |
 | GET | `/api/media/file?path=` | 登录 | 原文件（Range/206；限制在 scanDir 内） |
-| POST | `/api/media/favorite` | 登录 | 收藏/取消 `{path,favorite}`（**按用户隔离**） |
-| POST | `/api/media/tags` | 登录 | 设置标签 `{path,tags:[]}`（**按用户隔离**） |
-| POST | `/api/media/batch` | 登录 | 批量 `{action:favorite|unfavorite|addTags|clearTags,paths:[],tags:[]}`（paths ≤500、tags ≤32；逐项校验权限，返回 `{updated,failed[]}`） |
+| POST | `/api/media/favorite` | 登录 | 收藏/取消 `{path,favorite,tags?:[]}`（统一收藏 kind=media；不传 `tags` = 沿用已有标签，传空数组 = 归入「默认」；**按用户隔离**） |
+| GET | `/api/media/favorites?tag=` | 登录 | 媒体收藏列表（`tag=` 按标签过滤、`tag=-` 仅「默认」；条目含 path/name/format/size/taken/thumb/tags） |
+| POST | `/api/media/batch` | 登录 | 批量 `{action:favorite|unfavorite,paths:[],tags?:[]}`（favorite 时 `tags` 作用于全部选中项；paths ≤500、tags ≤32；逐项校验权限，返回 `{updated,failed[]}`） |
 | POST | `/api/media/remux` | 登录 | 转封装为 mp4（`{path}`，后台执行；默认只重排容器不重新编码；`compress=true` 用 libx264+AAC 重编码，可选 `maxHeight`(默认 720，0=原高)/`videoBitrateKbps`(2000)/`audioBitrateKbps`(128)，输出 `<主名>.compressed.mp4`；不覆盖已有文件） |
 | GET | `/api/media/remux` | 登录 | 进行中的转封装任务列表 |
 | GET | `/api/media/people` | 登录 | 人物列表（id/key/name/cover/coverThumb/count） |

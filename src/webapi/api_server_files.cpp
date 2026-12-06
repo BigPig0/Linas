@@ -1886,23 +1886,6 @@ void CApiServer::HandleFilesUserData(uvNetPlus::Http::CHttpMsg& msg, const std::
         return rootKey;
     };
 
-    auto addEntry = [&](cJSON* list, const FsUserEntry& item) {
-        cJSON* node = cJSON_CreateObject();
-        const std::string name = CFsPath::NameOf(item.relPath);
-        cJSON_AddStringToObject(node, "name", name.c_str());
-        cJSON_AddStringToObject(node, "path", item.relPath.c_str());
-        cJSON_AddStringToObject(node, "root", item.root.c_str());
-        cJSON_AddStringToObject(node, "share", displayShare(item.root).c_str());
-        cJSON_AddBoolToObject(node, "isDir",
-                              item.kind == static_cast<int>(FsKind::Dir));
-        cJSON_AddNumberToObject(node, "size", static_cast<double>(item.size));
-        cJSON_AddNumberToObject(node, "mtime", static_cast<double>(item.mtime));
-        cJSON_AddNumberToObject(node, "version", static_cast<double>(item.version));
-        cJSON_AddStringToObject(node, "hash", item.contentHash.c_str());
-        cJSON_AddNumberToObject(node, "at", static_cast<double>(item.markedAt));
-        cJSON_AddItemToArray(list, node);
-    };
-
     // ---- 收藏 / 取消 ----
     if(path == "/api/files/favorite") {
         if(msg.method != METHOD::POST) {
@@ -1941,6 +1924,7 @@ void CApiServer::HandleFilesUserData(uvNetPlus::Http::CHttpMsg& msg, const std::
             }
         }
         bool favorite = true;
+        std::vector<std::string> tags;
         if(!msg.content.empty()) {
             cJSON* body = cJSON_Parse(msg.content.c_str());
             if(body != nullptr) {
@@ -1948,17 +1932,38 @@ void CApiServer::HandleFilesUserData(uvNetPlus::Http::CHttpMsg& msg, const std::
                 if(item != nullptr)
                     favorite = cJSON_IsBool(item) ? cJSON_IsTrue(item)
                                                    : item->valuedouble != 0;
+                const cJSON* tagsArr = cJSON_GetObjectItem(body, "tags");
+                if(cJSON_IsArray(tagsArr)) {
+                    const int count = cJSON_GetArraySize(tagsArr);
+                    for(int i = 0; i < count && static_cast<int>(tags.size()) < 32; ++i) {
+                        const cJSON* t = cJSON_GetArrayItem(tagsArr, i);
+                        if(cJSON_IsString(t) && t->valuestring[0] != '\0'
+                           && std::string(t->valuestring).find(',') == std::string::npos)
+                            tags.push_back(t->valuestring);
+                    }
+                }
                 cJSON_Delete(body);
             }
         }
-        std::string error;
-        if(!m_fs->SetFavorite(user.name, rootKey, owner, relPath, favorite, error)) {
-            SendError(response, FsErrorStatus(error), error.empty() ? "favorite failed"
-                                                                     : error.c_str());
+        // 收藏条目必须仍存在且可读
+        FsEntry statEntry;
+        std::string statError;
+        if(!m_fs->Stat(rootKey, owner, relPath, statEntry, statError)) {
+            SendError(response, 404, statError.empty() ? "not found" : statError.c_str());
             return;
         }
-        AuditAdmin("files.favorite", shareName + ":" + relPath, true,
-                   favorite ? "收藏" : "取消收藏");
+        const std::string key = CMetadataStore::FavoriteKey("file", rootKey, owner, relPath, "");
+        if(favorite) {
+            if(!m_store.SetFavorite(user.name, "file", key, rootKey, owner, relPath, "", tags)) {
+                SendError(response, 500, "收藏失败");
+                return;
+            }
+        } else if(!m_store.RemoveFavorite(user.name, "file", key)) {
+            SendError(response, 500, "取消收藏失败");
+            return;
+        }
+        AuditAdmin(favorite ? "files.favorite" : "files.unfavorite", shareName + ":" + relPath, true,
+                   favorite ? "收藏（" + std::to_string(tags.size()) + " 个标签）" : "取消收藏");
         cJSON* root = cJSON_CreateObject();
         cJSON_AddBoolToObject(root, "ok", true);
         cJSON_AddBoolToObject(root, "favorite", favorite);
@@ -1967,23 +1972,40 @@ void CApiServer::HandleFilesUserData(uvNetPlus::Http::CHttpMsg& msg, const std::
         return;
     }
 
-    // ---- 收藏列表 ----
+    // ---- 收藏列表（统一收藏；tag=标签名 / "-" 仅默认；条目按当前状态解析） ----
     if(path == "/api/files/favorites") {
         if(msg.method != METHOD::GET) {
             SendError(response, 405, "method not allowed");
             return;
         }
-        std::vector<FsUserEntry> items;
-        std::string error;
-        if(!m_fs->ListFavorites(user.name, items, error)) {
-            SendError(response, 500, error.empty() ? "list favorites failed"
-                                                    : error.c_str());
-            return;
-        }
+        const std::string tag = UrlDecode(QueryValue(query, "tag"));
+        const auto items = m_store.ListFavorites(user.name, "file", tag, 200);
         cJSON* root = cJSON_CreateObject();
         cJSON* list = cJSON_CreateArray();
-        for(const auto& item : items)
-            addEntry(list, item);
+        for(const auto& item : items) {
+            const bool readable = !m_fsPolicy
+                || m_fsPolicy->CanRead(item.root, item.owner, item.relPath);
+            if(!readable)
+                continue;                       // 权限已收回的收藏不再展示
+            FsEntry entry;
+            std::string statError;
+            const bool found = m_fs->Stat(item.root, item.owner, item.relPath, entry, statError);
+            const std::string name = CFsPath::NameOf(item.relPath);
+            cJSON* node = cJSON_CreateObject();
+            cJSON_AddStringToObject(node, "root", item.root.c_str());
+            cJSON_AddStringToObject(node, "path", item.relPath.c_str());
+            cJSON_AddStringToObject(node, "name", found ? entry.name.c_str() : name.c_str());
+            cJSON_AddBoolToObject(node, "isDir", found && entry.kind == static_cast<int>(FsKind::Dir));
+            cJSON_AddNumberToObject(node, "size", found ? static_cast<double>(entry.size) : 0);
+            cJSON_AddNumberToObject(node, "mtime", found ? static_cast<double>(entry.mtime) : 0);
+            cJSON_AddNumberToObject(node, "at", static_cast<double>(item.createdAt));
+            cJSON* tags = cJSON_CreateArray();
+            for(const auto& t : item.tags)
+                cJSON_AddItemToArray(tags, cJSON_CreateString(t.c_str()));
+            cJSON_AddItemToObject(node, "tags", tags);
+            cJSON_AddBoolToObject(node, "exists", found);
+            cJSON_AddItemToArray(list, node);
+        }
         cJSON_AddItemToObject(root, "entries", list);
         SendJson(response, root);
         cJSON_Delete(root);
@@ -2028,7 +2050,9 @@ void CApiServer::HandleFilesUserData(uvNetPlus::Http::CHttpMsg& msg, const std::
         cJSON_AddNumberToObject(root, "version", static_cast<double>(entry.version));
         cJSON_AddStringToObject(root, "hash", entry.contentHash.c_str());
         cJSON_AddBoolToObject(root, "favorite",
-                              m_fs->IsFavorite(user.name, rootKey, owner, relPath));
+                              m_store.IsFavorite(user.name, "file",
+                                 CMetadataStore::FavoriteKey("file", rootKey, owner,
+                                                             relPath, "")));
         cJSON_AddNumberToObject(root, "versionCount",
                                 static_cast<double>(versions.size()));
         cJSON_AddNumberToObject(root, "id", static_cast<double>(entry.id));

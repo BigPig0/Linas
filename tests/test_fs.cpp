@@ -709,7 +709,7 @@ TEST_CASE(Fs_Search_Index) {
                               error));
 }
 
-TEST_CASE(Fs_Favorites_Recent_Activity) {
+TEST_CASE(Fs_Activity) {
     ScopedService env;
     CHECK(env.opened);
 
@@ -717,26 +717,6 @@ TEST_CASE(Fs_Favorites_Recent_Activity) {
     CHECK(env.service.Mkdir("@private", "alice", "docs", nullptr, error));
     CHECK(env.service.WriteFile("@private", "alice", "docs/a.txt", "aaa", "", nullptr, error));
     CHECK(env.service.WriteFile("@private", "alice", "docs/b.txt", "bbb", "", nullptr, error));
-
-    // 收藏 / 取消
-    CHECK(env.service.SetFavorite("alice", "@private", "alice", "docs/a.txt", true, error));
-    CHECK(env.service.IsFavorite("alice", "@private", "alice", "docs/a.txt"));
-    CHECK(!env.service.IsFavorite("bob", "@private", "alice", "docs/a.txt"));
-
-    std::vector<FsUserEntry> favorites;
-    CHECK(env.service.ListFavorites("alice", favorites, error));
-    CHECK_EQ(favorites.size(), static_cast<size_t>(1));
-    CHECK_EQ(favorites[0].relPath, std::string("docs/a.txt"));
-    CHECK_EQ(favorites[0].kind, static_cast<int>(FsKind::File));
-    CHECK_EQ(favorites[0].size, static_cast<int64_t>(3));
-
-    CHECK(env.service.SetFavorite("alice", "@private", "alice", "docs/a.txt", false, error));
-    CHECK(env.service.ListFavorites("alice", favorites, error));
-    CHECK(favorites.empty());
-
-    // 不存在的路径不可收藏
-    CHECK(!env.service.SetFavorite("alice", "@private", "alice", "docs/none.txt", true, error));
-    CHECK(!env.service.SetFavorite("alice", "@private", "alice", "", true, error));
 
     // 活动：目录前缀、倒序
     std::vector<FsChange> activity;
