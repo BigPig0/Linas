@@ -1755,33 +1755,62 @@ async function renderMedia(panel, promise, opts = {}) {
 
   const orders = [['time_desc', '最新优先'], ['time_asc', '最早优先'],
                   ['name', '名称'], ['size_desc', '大小']];
-  let html = '<div class="toolbar">' +
-    '<label class="albumsel searchbox">🔍 <input id="mediaSearch" type="search" ' +
-      'placeholder="搜索文件名前缀…" value="' + esc(keyword) + '" aria-label="搜索媒体">' +
+
+  // 相册列表：列表视图与「相册」下拉共用（按 分组+图库 缓存）
+  const albumsCacheKey = by + '|' + (state.mediaLib || '');
+  let albums = [];
+  if (state.albumsCache && state.albumsCache.key === albumsCacheKey) {
+    albums = state.albumsCache.albums;
+  } else {
+    try {
+      albums = await (await api(`/api/media/albums?by=${by}` +
+        (state.mediaLib ? '&lib=' + state.mediaLib : ''))).json();
+      state.albumsCache = { key: albumsCacheKey, albums };
+    } catch (e) {
+      albums = [];
+      state.albumsCache = { key: albumsCacheKey, albums, error: String(e) };
+    }
+  }
+
+  let html = '<div class="toolbar media-bar">' +
+    '<label class="albumsel searchbox">' +
+      `<input id="mediaSearch" type="search" placeholder="搜索文件名前缀…" value="${esc(keyword)}"` +
+      ' aria-label="搜索媒体" autocomplete="off" spellcheck="false">' +
+      `<button id="mediaSearchClear" class="search-ico" type="button" title="清除"` +
+        `${keyword ? '' : ' hidden'}>✕</button>` +
+      '<button id="mediaSearchGo" class="search-ico" type="button" title="搜索" aria-label="搜索">' +
+        '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/>' +
+        '<path d="m20 20-4-4"/></svg>' +
+      '</button>' +
     '</label>' +
-    '<button id="scanBtn">立即扫描</button>' +
+    '<button id="scanBtn" class="ghost" type="button">立即扫描</button>' +
     (state.mediaLibs && state.mediaLibs.length > 1
       ? '<label class="albumsel">图库：<select id="mediaLibSel"><option value="">全部</option>' +
         state.mediaLibs.map(l => `<option value="${l.id}"${String(l.id) === String(state.mediaLib || '') ? ' selected' : ''}>` +
           `${l.id === 0 ? '共享相册' : esc(l.name)}</option>`).join('') + '</select></label>'
       : '') +
-    '<label class="albumsel">相册：<select id="albumBy">' +
+    '<label class="albumsel">分组：<select id="albumBy">' +
     ['date:按月', 'day:按日', 'place:按地点', 'type:按类型', 'format:按格式', 'path:按路径',
      'person:按人物', 'object:按物体', 'scene:按场景']
       .map(o => { const [v, t] = o.split(':'); return `<option value="${v}"${v === by ? ' selected' : ''}>${t}</option>`; })
       .join('') +
     '</select></label>' +
+    '<label class="albumsel">相册：<select id="albumSelList">' +
+      `<option value=""${album ? '' : ' selected'}>全部相册</option>` +
+      albums.map(a => `<option value="${esc(a.key)}"${a.key === album ? ' selected' : ''}>` +
+        `${esc(by === 'person' && /^p_|^\d+$/.test(a.label) ? '未命名' : a.label)}（${a.count}）</option>`).join('') +
+    '</select></label>' +
     '<label class="albumsel">排序：<select id="mediaOrder">' +
     orders.map(o => `<option value="${o[0]}"${o[0] === (state.mediaOrder || 'time_desc') ? ' selected' : ''}>${o[1]}</option>`).join('') +
     '</select></label>' +
     (keyword
-      ? '<button id="mediaSearchClear">清除搜索</button>'
-      : (album ? `<button id="albumClear">返回相册（当前：${esc(album)}）</button>` : '')) +
-    ((album || keyword) ? `<button id="multiSelectBtn">${state.mediaSelect ? '退出多选' : '多选'}</button>` : '') +
-    '<button id="dedupBtn">重复文件</button>' +
-    '<button id="albumUploadBtn" title="上传到收件箱，系统会按拍摄时间归档到 YYYY/MM">上传到相册</button>' +
+      ? '<button id="mediaSearchReset" class="ghost" type="button">清除搜索</button>'
+      : (album ? `<button id="albumClear" class="ghost" type="button">返回相册列表</button>` : '')) +
+    ((album || keyword) ? `<button id="multiSelectBtn" class="ghost" type="button">${state.mediaSelect ? '退出多选' : '多选'}</button>` : '') +
+    '<button id="dedupBtn" class="ghost" type="button">重复文件</button>' +
+    '<button id="albumUploadBtn" class="ghost" type="button" title="上传到收件箱，系统会按拍摄时间归档到 YYYY/MM">上传到相册</button>' +
     '<input id="albumUploadInput" type="file" accept="image/*,video/*" multiple hidden>' +
-    (by === 'person' ? '<button id="peopleBtn">人物管理</button>' : '') +
+    (by === 'person' ? '<button id="peopleBtn" class="ghost" type="button">人物管理</button>' : '') +
     `<label class="albumsel"><input id="onlyFav" type="checkbox"${state.mediaFav ? ' checked' : ''}> 仅收藏</label>` +
     `<label class="albumsel">标签：<select id="tagFilter"><option value="">全部</option>` +
     (state.mediaTags || []).map(t =>
@@ -1790,14 +1819,12 @@ async function renderMedia(panel, promise, opts = {}) {
     '</div>';
 
   if (!album && !keyword) {
-    // 相册列表视图
+    // 相册列表视图（albums 已在上方拉取，供「相册」下拉共用）
     state.mediaSelect = false;   // 多选只作用于相册内容/搜索结果
-    let albums = [];
-    try {
-      albums = await (await api(`/api/media/albums?by=${by}` +
-        (state.mediaLib ? '&lib=' + state.mediaLib : ''))).json();
-    } catch (e) {
-      panel.innerHTML = html + '<p class="error">相册加载失败：' + e + '</p>';
+    const albumsErr = (state.albumsCache && state.albumsCache.key === albumsCacheKey
+                       && state.albumsCache.error) || '';
+    if (albumsErr) {
+      panel.innerHTML = html + '<p class="error">相册加载失败：' + esc(albumsErr) + '</p>';
       bindMediaToolbar(panel, by);
       bindMediaActions(panel, by);
       restoreMediaFocus(panel, opts);
@@ -9004,9 +9031,15 @@ function bindMediaToolbar(panel, by) {
   if (clear) clear.onclick = () => {
     state.albumKey = '';
     scrollPageTop();
-    refreshMedia();
+    refreshMedia({ focusId: 'albumSelList' });
   };
-  const clearSearch = panel.querySelector('#mediaSearchClear');
+  const albumSelList = panel.querySelector('#albumSelList');
+  if (albumSelList) albumSelList.onchange = () => {
+    state.albumKey = albumSelList.value;
+    scrollPageTop();
+    refreshMedia({ focusId: 'albumSelList' });
+  };
+  const clearSearch = panel.querySelector('#mediaSearchReset');
   if (clearSearch) clearSearch.onclick = () => {
     state.mediaQ = '';
     refreshMedia({ focusId: 'mediaSearch' });
@@ -9019,9 +9052,12 @@ function bindMediaToolbar(panel, by) {
   const multi = panel.querySelector('#multiSelectBtn');
   if (multi) multi.onclick = () => toggleMediaSelectMode(panel);
   const search = panel.querySelector('#mediaSearch');
+  const searchGo = panel.querySelector('#mediaSearchGo');
+  const searchClear = panel.querySelector('#mediaSearchClear');
   if (search) {
     const apply = () => {
       const v = String(search.value || '').trim();
+      if (searchClear) searchClear.hidden = !v;
       if (v === (state.mediaQ || '')) return;
       state.mediaQ = v;
       if (v) state.albumKey = '';
@@ -9032,6 +9068,8 @@ function bindMediaToolbar(panel, by) {
       if (e.key === 'Enter') apply();
       else if (e.key === 'Escape') { search.value = ''; apply(); }
     };
+    if (searchGo) searchGo.onclick = apply;
+    if (searchClear) searchClear.hidden = !(state.mediaQ || '').trim();
   }
   const btn = panel.querySelector('#scanBtn');
   if (btn) btn.onclick = async () => {
