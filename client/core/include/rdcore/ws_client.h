@@ -4,6 +4,8 @@
 #include <functional>
 #include <string>
 
+#include "rdcore/net.h"
+
 namespace lrd {
 
 /**
@@ -23,7 +25,7 @@ public:
                  int timeoutSec, std::string& err);
     void Close();
 
-    bool IsOpen() const { return m_fd >= 0; }
+    bool IsOpen() const { return m_fd != kInvalidSocket; }
 
     /** 收帧泵：阻塞至多 timeoutMs，处理到的帧经回调交付；连接关闭时触发 onClosed */
     void Pump(int timeoutMs);
@@ -39,7 +41,7 @@ private:
     bool SendAll(const std::string& data);
     bool ReadAll(std::string& out, size_t n);
 
-    int m_fd = -1;
+    socket_t m_fd = kInvalidSocket;
     std::string m_rx;            // 未解析完的接收缓冲
     MessageCb m_messageCb;
     CloseCb m_closeCb;

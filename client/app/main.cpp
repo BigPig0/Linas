@@ -291,6 +291,9 @@ private:
         m_cfg.token.clear();
         if (!m_cfg.Save(kConfigPath)) LRW("配置保存失败: %s", kConfigPath);
         m_menuItems.clear();
+        // 结束远控会话；文件/下载页持有者保留（其异步回调以裸 this 引用，
+        // 提前释放会悬空；定时器会因页面已切走而自动停止）。
+        m_ctx.rdeskKeep.reset();
         showLogin();
     }
 

@@ -6,6 +6,15 @@
 
 namespace lrd {
 
+/** 线程安全 localtime（Windows: localtime_s，POSIX: localtime_r） */
+inline void LocalTime(const std::time_t* t, std::tm* out) {
+#ifdef _WIN32
+    localtime_s(out, t);
+#else
+    localtime_r(t, out);
+#endif
+}
+
 enum class LogLevel { Debug, Info, Warn, Error };
 
 inline void Log(LogLevel lv, const char* fmt, ...) {
@@ -15,7 +24,7 @@ inline void Log(LogLevel lv, const char* fmt, ...) {
                                               : "E";
     std::time_t t = std::time(nullptr);
     std::tm tmBuf{};
-    localtime_r(&t, &tmBuf);
+    LocalTime(&t, &tmBuf);
     char ts[16];
     std::strftime(ts, sizeof(ts), "%H:%M:%S", &tmBuf);
     std::fprintf(stderr, "%s %s [client] ", ts, tag);

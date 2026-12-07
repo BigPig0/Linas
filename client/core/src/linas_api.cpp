@@ -304,9 +304,16 @@ bool LinasApi::downloads(std::vector<DownloadTask>& out) {
             t.id = GetStr(item, "id");
             t.status = GetStr(item, "status");
             t.name = GetStr(item, "name");
+            t.kind = GetStr(item, "kind");
+            t.error = GetStr(item, "error");
+            if (t.name.empty()) t.name = GetStr(item, "source");
             if (t.name.empty()) t.name = GetStr(item, "url");
             cJSON* prog = cJSON_GetObjectItemCaseSensitive(item, "progress");
             if (cJSON_IsNumber(prog)) t.progress = prog->valuedouble;
+            t.totalBytes = GetInt(item, "totalBytes");
+            t.downloadedBytes = GetInt(item, "downloadedBytes");
+            t.downloadRate = GetInt(item, "downloadRate");
+            t.etaSeconds = GetInt(item, "etaSeconds", -1);
             if (!t.id.empty()) out.push_back(t);
         }
     }

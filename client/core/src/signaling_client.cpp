@@ -2,15 +2,12 @@
 
 #include <cstring>
 #include <ctime>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
 #include <pb_decode.h>
 #include <pb_encode.h>
 
 #include "rdcore/log.h"
+#include "rdcore/net.h"
 #include "rendezvous.pb.h"
 
 namespace lrd {
@@ -92,6 +89,7 @@ bool SignalingClient::Start(const SignalingConfig& cfg, std::string& err) {
     }
     m_cfg = cfg;
 
+    EnsureNetInit();
     addrinfo hints{};
     hints.ai_family = AF_INET;
     hints.ai_socktype = SOCK_DGRAM;
@@ -102,7 +100,7 @@ bool SignalingClient::Start(const SignalingConfig& cfg, std::string& err) {
         return false;
     }
     m_fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
-    if (m_fd < 0) {
+    if (m_fd == kInvalidSocket) {
         freeaddrinfo(res);
         err = "socket() 失败";
         return false;
@@ -110,9 +108,7 @@ bool SignalingClient::Start(const SignalingConfig& cfg, std::string& err) {
     std::memcpy(&m_addr, res->ai_addr, sizeof(sockaddr_in));
     freeaddrinfo(res);
 
-    timeval tv{};
-    tv.tv_usec = kRecvTimeoutMs * 1000;
-    setsockopt(m_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    SetSocketTimeout(m_fd, kRecvTimeoutMs);
 
     m_running = true;
     m_thread = std::thread([this] { RunLoop(); });
@@ -123,9 +119,9 @@ void SignalingClient::Stop() {
     if (!m_running) return;
     m_running = false;
     if (m_thread.joinable()) m_thread.join();
-    if (m_fd >= 0) {
-        ::close(m_fd);
-        m_fd = -1;
+    if (m_fd != kInvalidSocket) {
+        CloseSocket(m_fd);
+        m_fd = kInvalidSocket;
     }
     SetState(SignalingState::Idle);
 }
@@ -137,16 +133,18 @@ void SignalingClient::SetState(SignalingState st, const std::string& info) {
 bool SignalingClient::SendRegisterPeer(std::string& err) {
     std::string data;
     if (!EncodeRegisterPeer(m_cfg.id, data, err)) return false;
-    const ssize_t n = sendto(m_fd, data.data(), data.size(), 0,
-                             reinterpret_cast<const sockaddr*>(&m_addr), sizeof(m_addr));
+    const int n = sendto(m_fd, data.data(), static_cast<int>(data.size()), 0,
+                         reinterpret_cast<const sockaddr*>(&m_addr),
+                         static_cast<int>(sizeof(m_addr)));
     return n >= 0;
 }
 
 bool SignalingClient::SendRegisterPk(std::string& err) {
     std::string data;
     if (!EncodeRegisterPk(m_cfg, data, err)) return false;
-    const ssize_t n = sendto(m_fd, data.data(), data.size(), 0,
-                             reinterpret_cast<const sockaddr*>(&m_addr), sizeof(m_addr));
+    const int n = sendto(m_fd, data.data(), static_cast<int>(data.size()), 0,
+                         reinterpret_cast<const sockaddr*>(&m_addr),
+                         static_cast<int>(sizeof(m_addr)));
     return n >= 0;
 }
 
@@ -184,9 +182,10 @@ void SignalingClient::RunLoop() {
         uint8_t buf[kMaxDatagram];
         for (;;) {
             sockaddr_in from{};
-            socklen_t flen = sizeof(from);
-            const ssize_t n = recvfrom(m_fd, buf, sizeof(buf), 0,
-                                       reinterpret_cast<sockaddr*>(&from), &flen);
+            int flen = static_cast<int>(sizeof(from));
+            const int n = recvfrom(m_fd, reinterpret_cast<char*>(buf),
+                                   static_cast<int>(sizeof(buf)), 0,
+                                   reinterpret_cast<sockaddr*>(&from), &flen);
             if (n <= 0) break;   // 超时 / 错误：回到外层推进定时器
 
             bool requestPk = false;

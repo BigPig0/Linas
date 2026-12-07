@@ -62,7 +62,16 @@ public:
     struct FileEntry { std::string name, path; bool isDir = false; long long size = 0; long long mtime = 0; };
     struct ShareInfo { std::string name, protocol, path; };
     struct DiskInfo { std::string name, mountPoint, fsType; long long total = 0, free = 0; };
-    struct DownloadTask { std::string id, status, name; double progress = 0; };
+    struct DownloadTask {
+        std::string id, status, name;
+        std::string kind;               // bt / http
+        std::string error;
+        double progress = 0;            // 0..1000（服务端千分比）
+        long long totalBytes = 0;
+        long long downloadedBytes = 0;
+        long long downloadRate = 0;     // 字节/秒
+        long long etaSeconds = -1;      // -1 = 未知
+    };
 
     /** GET /api/files/roots → 位置清单（key：'' = 网盘、'@private'、'share:*'、'lib:*'） */
     bool fileRoots(std::vector<FileRoot>& out);

@@ -1,37 +1,16 @@
 #include "rdcore/ws_client.h"
 
-#include <netdb.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
-
-#include <cstring>
-#include <ctime>
-#include <random>
+#include <cctype>
 #include <vector>
 
 #include "rdcore/base64.h"
 #include "rdcore/log.h"
-
-#include <cctype>
+#include "rdcore/net.h"
+#include "rdcore/random.h"
 
 namespace lrd {
 
 namespace {
-
-std::string RandomBytes(size_t n) {
-    std::string s(n, '\0');
-    FILE* f = std::fopen("/dev/urandom", "rb");
-    if (f) {
-        if (std::fread(s.data(), 1, n, f) != n) s.clear();
-        std::fclose(f);
-    }
-    if (s.empty()) {
-        std::mt19937 gen(static_cast<unsigned>(std::time(nullptr)));
-        for (auto& c : s) c = static_cast<char>(gen());
-    }
-    return s;
-}
 
 std::string Lower(std::string s) {
     for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -44,35 +23,13 @@ WsClient::~WsClient() { Close(); }
 
 bool WsClient::Connect(const std::string& host, uint16_t port, const std::string& path,
                        int timeoutSec, std::string& err) {
-    addrinfo hints{};
-    hints.ai_family = AF_INET;
-    hints.ai_socktype = SOCK_STREAM;
-    addrinfo* res = nullptr;
-    if (getaddrinfo(host.c_str(), std::to_string(port).c_str(), &hints, &res) != 0 || !res) {
-        err = "无法解析地址: " + host;
-        return false;
-    }
-    m_fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
-    if (m_fd < 0) {
-        freeaddrinfo(res);
-        err = "socket() 失败";
-        return false;
-    }
-    timeval tv{};
-    tv.tv_sec = timeoutSec;
-    setsockopt(m_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    setsockopt(m_fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-    if (connect(m_fd, res->ai_addr, res->ai_addrlen) != 0) {
-        freeaddrinfo(res);
-        ::close(m_fd);
-        m_fd = -1;
-        err = "连接失败: " + host + ":" + std::to_string(port);
-        return false;
-    }
-    freeaddrinfo(res);
+    socket_t fd = kInvalidSocket;
+    if (!TcpConnect(host, port, timeoutSec * 1000, fd, err)) return false;
+    m_fd = fd;
+    SetSocketTimeout(m_fd, timeoutSec * 1000);
 
-    const std::string key = Base64Encode(
-        reinterpret_cast<const uint8_t*>(RandomBytes(16).data()), 16);
+    const std::vector<uint8_t> nonce = RandomBytes(16);
+    const std::string key = Base64Encode(nonce.data(), nonce.size());
     std::string req = "GET " + (path.empty() ? "/" : path) + " HTTP/1.1\r\n"
                       "Host: " + host + ":" + std::to_string(port) + "\r\n"
                       "Upgrade: websocket\r\nConnection: Upgrade\r\n"
@@ -88,7 +45,7 @@ bool WsClient::Connect(const std::string& host, uint16_t port, const std::string
     std::string resp;
     char buf[1024];
     while (resp.find("\r\n\r\n") == std::string::npos) {
-        const ssize_t n = ::recv(m_fd, buf, sizeof(buf), 0);
+        const int n = ::recv(m_fd, buf, static_cast<int>(sizeof(buf)), 0);
         if (n <= 0) {
             err = "升级应答读取失败/超时";
             Close();
@@ -107,9 +64,9 @@ bool WsClient::Connect(const std::string& host, uint16_t port, const std::string
 }
 
 void WsClient::Close() {
-    if (m_fd >= 0) {
-        ::close(m_fd);
-        m_fd = -1;
+    if (m_fd != kInvalidSocket) {
+        CloseSocket(m_fd);
+        m_fd = kInvalidSocket;
         if (m_closeCb) m_closeCb();
     }
 }
@@ -117,7 +74,8 @@ void WsClient::Close() {
 bool WsClient::SendAll(const std::string& data) {
     size_t sent = 0;
     while (sent < data.size()) {
-        const ssize_t n = ::send(m_fd, data.data() + sent, data.size() - sent, 0);
+        const int n = ::send(m_fd, data.data() + sent,
+                             static_cast<int>(data.size() - sent), 0);
         if (n <= 0) return false;
         sent += static_cast<size_t>(n);
     }
@@ -125,8 +83,8 @@ bool WsClient::SendAll(const std::string& data) {
 }
 
 bool WsClient::SendFrame(uint8_t opcode, const std::string& payload) {
-    if (m_fd < 0) return false;
-    const std::string mask = RandomBytes(4);
+    if (m_fd == kInvalidSocket) return false;
+    const std::vector<uint8_t> mask = RandomBytes(4);
     std::string frame;
     frame.push_back(static_cast<char>(0x80 | opcode));   // FIN + opcode
     const size_t len = payload.size();
@@ -141,9 +99,9 @@ bool WsClient::SendFrame(uint8_t opcode, const std::string& payload) {
         for (int i = 7; i >= 0; --i)
             frame.push_back(static_cast<char>((static_cast<uint64_t>(len) >> (8 * i)) & 0xFF));
     }
-    frame += mask;
+    frame += std::string(mask.begin(), mask.end());
     for (size_t i = 0; i < len; ++i)
-        frame.push_back(payload[i] ^ mask[i % 4]);
+        frame.push_back(static_cast<char>(payload[i] ^ static_cast<char>(mask[i % 4])));
     return SendAll(frame);
 }
 
@@ -152,15 +110,11 @@ bool WsClient::SendBinary(const std::string& data) { return SendFrame(0x2, data)
 bool WsClient::SendPong(const std::string& echoPayload) { return SendFrame(0xA, echoPayload); }
 
 void WsClient::Pump(int timeoutMs) {
-    if (m_fd < 0) return;
-    fd_set rset;
-    FD_ZERO(&rset);
-    FD_SET(m_fd, &rset);
-    timeval tv{timeoutMs / 1000, (timeoutMs % 1000) * 1000};
-    if (select(m_fd + 1, &rset, nullptr, nullptr, &tv) <= 0) return;
+    if (m_fd == kInvalidSocket) return;
+    if (WaitSocket(m_fd, false, timeoutMs) <= 0) return;
 
     char buf[16384];
-    const ssize_t n = ::recv(m_fd, buf, sizeof(buf), 0);
+    const int n = ::recv(m_fd, buf, static_cast<int>(sizeof(buf)), 0);
     if (n <= 0) {
         Close();
         return;

@@ -24,6 +24,12 @@ struct ShellCtx {
     /** 远控会话持有者（类型擦除；切页不销毁会话，供 ShowRdesk 使用） */
     std::shared_ptr<void> rdeskKeep;
 
+    /** 文件浏览状态持有者（类型擦除；切页保留共享/路径/控件引用） */
+    std::shared_ptr<void> filesKeep;
+
+    /** 下载任务页持有者（类型擦除；自动刷新定时器随页面存活） */
+    std::shared_ptr<void> downloadsKeep;
+
     lrd::LinasApi api() const {
         lrd::LinasApi a(baseUrl);
         a.setToken(token);

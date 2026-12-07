@@ -4,17 +4,32 @@
 #include <cstring>
 #include <ctime>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <bcrypt.h>
+#endif
+
 namespace lrd {
 
 std::vector<uint8_t> RandomBytes(size_t n) {
     std::vector<uint8_t> out(n, 0);
+#ifdef _WIN32
+    if (n > 0 &&
+        BCryptGenRandom(nullptr, out.data(), static_cast<ULONG>(n),
+                        BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0)
+        return out;
+#else
     FILE* f = std::fopen("/dev/urandom", "rb");
     if (f != nullptr) {
         size_t got = std::fread(out.data(), 1, n, f);
         std::fclose(f);
         if (got == n) return out;
     }
-    // 兜底：时间 + 地址混合（仅极端情况；正确性弱于 urandom）
+#endif
+    // 兜底：时间 + 地址混合（仅极端情况；正确性弱于系统随机源）
     std::uint64_t x = static_cast<std::uint64_t>(std::time(nullptr)) * 88172645463325252ull
                       ^ reinterpret_cast<uintptr_t>(&out);
     for (auto& b : out) {

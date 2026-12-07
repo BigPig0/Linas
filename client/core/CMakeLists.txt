@@ -19,6 +19,7 @@ add_library(rdcore STATIC
     src/rdesk_session.cpp
     src/config.cpp
     src/random.cpp
+    src/net.cpp
     src/http_client.cpp
     src/linas_api.cpp
     proto/gen/rendezvous.pb.c
@@ -42,3 +43,9 @@ target_include_directories(rdcore PUBLIC
     ${NANOPB_INCLUDE_DIR}
     ${CJSON_INCLUDE_DIR})
 target_link_libraries(rdcore PUBLIC ${NANOPB_LIB} ${CJSON_LIB})
+
+if(WIN32)
+    target_compile_definitions(rdcore PUBLIC
+        _WIN32_WINNT=0x0601 NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    target_link_libraries(rdcore PUBLIC ws2_32 bcrypt)
+endif()

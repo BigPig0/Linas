@@ -3,10 +3,11 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
-#include <netinet/in.h>
 #include <string>
 #include <thread>
 #include <vector>
+
+#include "rdcore/net.h"
 
 namespace lrd {
 
@@ -54,7 +55,7 @@ private:
     void SetState(SignalingState st, const std::string& info = {});
 
     SignalingConfig m_cfg;
-    int m_fd = -1;
+    socket_t m_fd = kInvalidSocket;
     sockaddr_in m_addr{};
     std::atomic<bool> m_running{false};
     std::thread m_thread;

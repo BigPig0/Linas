@@ -11,13 +11,16 @@
 #include <rdcore/rdesk_link.h>
 #include <rdcore/rdesk_session.h>
 #include <rdcore/random.h>
+#include <rdcore/path_util.h>
 
-#include <sys/stat.h>
+#include <core/DispatcherQueueTimer.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <filesystem>
 #include <thread>
 
 #include <cJSON.h>
@@ -79,7 +82,7 @@ std::string TimeStr(long long t) {
     if (t <= 0) return "-";
     std::time_t tt = t;
     std::tm tmBuf{};
-    localtime_r(&tt, &tmBuf);
+    lrd::LocalTime(&tt, &tmBuf);
     char buf[32];
     std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M", &tmBuf);
     return buf;
@@ -117,7 +120,24 @@ std::shared_ptr<TextBlock> MakeFixedText(const std::string& s, float width, floa
 
 std::string HomeDir() {
     const char* h = std::getenv("HOME");
-    return h ? h : ".";
+#ifdef _WIN32
+    if (!h || !*h) h = std::getenv("USERPROFILE");
+#endif
+    return (h && *h) ? h : ".";
+}
+
+/** 目标文件已存在时追加 " (n)"，避免静默覆盖 */
+std::string UniqueSavePath(const std::string& dir, const std::string& name) {
+    std::string candidate = dir + "/" + name;
+    if (!lrd::PathExistsUtf8(candidate)) return candidate;
+    const size_t dot = name.find_last_of('.');
+    const std::string stem = dot == std::string::npos ? name : name.substr(0, dot);
+    const std::string ext = dot == std::string::npos ? std::string() : name.substr(dot);
+    for (int i = 1; i < 1000; ++i) {
+        candidate = dir + "/" + stem + " (" + std::to_string(i) + ")" + ext;
+        if (!lrd::PathExistsUtf8(candidate)) return candidate;
+    }
+    return dir + "/" + name;
 }
 
 /** 状态文本：设置 + 颜色 */
@@ -248,9 +268,19 @@ void ShowDashboard(ShellCtx& ctx) {
 
 namespace {
 
-class FileBrowser {
+class FileBrowser : public std::enable_shared_from_this<FileBrowser> {
 public:
     explicit FileBrowser(ShellCtx& ctx) : ctx_(ctx) {}
+
+    /** 取当前会话共用的浏览器实例（切页保留共享/路径，避免重建后丢状态） */
+    static std::shared_ptr<FileBrowser> GetOrCreate(ShellCtx& ctx) {
+        auto browser = std::static_pointer_cast<FileBrowser>(ctx.filesKeep);
+        if (!browser) {
+            browser = std::make_shared<FileBrowser>(ctx);
+            ctx.filesKeep = browser;
+        }
+        return browser;
+    }
 
     std::shared_ptr<Element> Build() {
         auto page = std::make_shared<StackPanel>();
@@ -287,6 +317,16 @@ public:
         mkRow->add(MakeBtn("新建目录", [this] { Mkdir(); }));
         page->add(mkRow);
 
+        auto upRow = std::make_shared<StackPanel>();
+        upRow->setOrientation(Orientation::Horizontal);
+        upRow->setSpacing(8);
+        upBox_ = std::make_shared<TextBox>();
+        upBox_->setPlaceholderText("本地文件路径（如 D:\\photo.jpg）");
+        upBox_->setWidth(380);
+        upRow->add(upBox_);
+        upRow->add(MakeBtn("上传到当前目录", [this] { Upload(); }));
+        page->add(upRow);
+
         auto searchRow = std::make_shared<StackPanel>();
         searchRow->setOrientation(Orientation::Horizontal);
         searchRow->setSpacing(8);
@@ -314,27 +354,37 @@ public:
         page->add(dlStatus_);
 
         LoadRoots();
-        return std::static_pointer_cast<Element>(page);
-    }
+        return std::static_pointer_cast<Element>(page);    }
 
 private:
-    void LoadRoots() {
-        ShellCtx::RunAsync([this] {
-            lrd::LinasApi api = ctx_.api();
-            api.fileRoots(roots_);
-        }, [this] {
-            Dispatcher::instance().beginInvoke([this] {
-                rootsRow_->clear();
-                for (const auto& r : roots_) {
-                    rootsRow_->add(MakeBtn(r.label, [this, key = r.key] {
-                        share_ = key;
-                        path_.clear();
-                        Load();
-                    }));
-                }
-                if (!roots_.empty() && share_.empty()) share_ = roots_.front().key;
+    void RenderRoots() {
+        rootsRow_->clear();
+        for (const auto& r : roots_) {
+            const bool active = (r.key == share_);
+            auto btn = MakeBtn((active ? "● " : "") + r.label, [this, key = r.key] {
+                share_ = key;
+                path_.clear();
+                pendingDelete_.clear();
                 Load();
             });
+            rootsRow_->add(btn);
+        }
+    }
+
+    void LoadRoots() {
+        SetStatus(status_, "读取位置…");
+        ShellCtx::RunAsync([this, self = shared_from_this()] {
+            lrd::LinasApi api = ctx_.api();
+            api.fileRoots(roots_);
+        }, [this, self = shared_from_this()] {
+            RenderRoots();
+            if (roots_.empty()) {
+                list_->clear();
+                SetStatus(status_, "没有可用位置（或读取位置失败）", true);
+                return;
+            }
+            if (share_.empty()) share_ = roots_.front().key;
+            Load();
         });
     }
 
@@ -348,10 +398,12 @@ private:
         auto entries = std::make_shared<std::vector<lrd::LinasApi::FileEntry>>();
         auto writable = std::make_shared<bool>(false);
         auto err = std::make_shared<std::string>();
-        ShellCtx::RunAsync([this, entries, writable, err] {
+        const std::string share = share_, rel = path_;
+        ShellCtx::RunAsync([this, entries, writable, err, share, rel, self = shared_from_this()] {
             lrd::LinasApi api = ctx_.api();
-            *writable = api.fileList(share_, path_, *entries, *writable, *err);
-        }, [this, entries, writable, err] {
+            *writable = api.fileList(share, rel, *entries, *writable, *err);
+        }, [this, entries, writable, err, share, rel, self = shared_from_this()] {
+            if (share != share_ || rel != path_) return;   // 已切换目录，丢弃迟到结果
             pathLabel_->setText((share_.empty() ? "" : share_) + " / " +
                                 (path_.empty() ? "" : path_));
             list_->clear();
@@ -359,8 +411,9 @@ private:
                 SetStatus(status_, *err, true);
                 return;
             }
+            writable_ = *writable;
             SetStatus(status_, std::to_string(entries->size()) + " 项" +
-                                    (*writable ? "（可写）" : "（只读）"));
+                                    (writable_ ? "（可写）" : "（只读）"));
             for (const auto& e : *entries) {
                 auto row = std::make_shared<StackPanel>();
                 row->setOrientation(Orientation::Horizontal);
@@ -374,19 +427,20 @@ private:
                 row->add(MakeFixedText(TimeStr(e.mtime), 130, 13, Color::fromRgb(0x5F6368)));
                 if (e.isDir) {
                     row->add(MakeBtn("打开", [this, e] {
-                        share_ = share_;
                         path_ = e.path;
                         Load();
                     }));
                 } else {
-                    row->add(MakeBtn("下载", [this, e] { Download(e); }));
+                    row->add(MakeBtn("下载", [this, e, share] { Download(e, share); }));
                 }
-                if (*writable) {
-                    row->add(MakeBtn("删除", [this, e] { Delete(e); }));
+                if (writable_) {
+                    row->add(MakeBtn("重命名", [this, e, share, row] {
+                        BeginRename(e, share, row);
+                    }));
+                    row->add(MakeBtn("删除", [this, e, share] { Delete(e, share); }));
                 }
                 list_->add(MakeRow(row));
             }
-            (void)writable;
         });
     }
 
@@ -400,11 +454,11 @@ private:
         const std::string q = searchBox_->text();
         if (q.empty()) return;
         SetStatus(status_, "搜索中…");
-        ShellCtx::RunAsync([this, q] {
+        ShellCtx::RunAsync([this, q, self = shared_from_this()] {
             lrd::LinasApi api = ctx_.api();
             std::vector<std::map<std::string, std::string>> rows;
             api.fileSearch(q, rows);
-            Dispatcher::instance().beginInvoke([this, list = list_, status = status_, rows, q] {
+            Dispatcher::instance().beginInvoke([this, self, list = list_, status = status_, rows, q] {
                 list->clear();
                 status->setText("搜索 \"" + q + "\"：命中 " + std::to_string(rows.size()) + " 项");
                 status->setForeground(Color::fromRgb(0x5F6368));
@@ -436,41 +490,111 @@ private:
 
     void Mkdir() {
         const std::string name = mkBox_->text();
-        if (name.empty() || !writableNow()) return;
+        if (name.empty()) {
+            SetStatus(status_, "请输入目录名", true);
+            return;
+        }
+        if (!writable_) {
+            SetStatus(status_, "当前位置不可写", true);
+            return;
+        }
+        const std::string share = share_;
         const std::string rel = path_.empty() ? name : path_ + "/" + name;
-        ShellCtx::RunAsync([this, rel] {
-            lrd::LinasApi api = ctx_.api();
-            api.fileMkdir(share_, rel);
-        }, [this] { Load(); });
         mkBox_->setText("");
+        ShellCtx::RunAsync([this, share, rel, self = shared_from_this()] {
+            lrd::LinasApi api = ctx_.api();
+            if (!api.fileMkdir(share, rel))
+                Dispatcher::instance().beginInvoke([this, self = shared_from_this(), rel] {
+                    SetStatus(status_, "新建目录失败：" + rel, true);
+                });
+        }, [this, self = shared_from_this()] { Load(); });
     }
 
-    void Delete(const lrd::LinasApi::FileEntry& e) {
-        if (!writableNow()) return;
-        // 两段式确认：第一次点击置为「确认删除」，再次点击执行
-        if (!confirmPending_) {
-            confirmPending_ = true;
+    /** 行内重命名：把该行换成 输入框 + 确定/取消 */
+    void BeginRename(const lrd::LinasApi::FileEntry& e, const std::string& share,
+                     const std::shared_ptr<StackPanel>& row) {
+        row->clear();
+        auto box = std::make_shared<TextBox>();
+        box->setText(e.name);
+        box->setWidth(240);
+        row->add(box);
+        row->add(MakeBtn("确定", [this, e, share, box] { ApplyRename(e, share, box->text()); }));
+        row->add(MakeBtn("取消", [this] { Load(); }));
+        row->add(MakeFixedText("重命名：" + e.name, 220, 12, Color::fromRgb(0x8A8A8A)));
+        pendingDelete_.clear();
+    }
+
+    void ApplyRename(const lrd::LinasApi::FileEntry& e, const std::string& share,
+                     const std::string& newName) {
+        if (newName.empty() || newName == e.name) {
+            Load();
+            return;
+        }
+        const std::string rel = e.path;
+        ShellCtx::RunAsync([this, share, rel, newName, self = shared_from_this()] {
+            lrd::LinasApi api = ctx_.api();
+            api.fileRename(share, rel, newName);
+        }, [this, self = shared_from_this()] { Load(); });
+    }
+
+    void Delete(const lrd::LinasApi::FileEntry& e, const std::string& share) {
+        if (!writable_) return;
+        // 两段式确认：第一次点击置为「确认删除」，同一路径再次点击才执行
+        if (pendingDelete_ != e.path) {
+            pendingDelete_ = e.path;
             SetStatus(status_, "再点一次「删除」确认删除 " + e.name, true);
             return;
         }
-        confirmPending_ = false;
+        pendingDelete_.clear();
         const std::string rel = e.path;
-        ShellCtx::RunAsync([this, rel] {
+        ShellCtx::RunAsync([this, share, rel, self = shared_from_this()] {
             lrd::LinasApi api = ctx_.api();
-            api.fileDelete(share_, rel);
-        }, [this] { Load(); });
+            api.fileDelete(share, rel);
+        }, [this, self = shared_from_this()] { Load(); });
     }
 
-    void Download(const lrd::LinasApi::FileEntry& e) {
-        std::string dir = HomeDir() + "/Downloads";
-        ::mkdir(dir.c_str(), 0755);   // 已存在时忽略
-        const std::string savePath = dir + "/" + e.name;
+    /** 上传本地文件到当前目录（无系统文件对话框，直接填路径） */
+    void Upload() {
+        const std::string local = upBox_->text();
+        if (local.empty()) {
+            SetStatus(status_, "请填写本地文件路径", true);
+            return;
+        }
+        if (share_.empty() || !writable_) {
+            SetStatus(status_, "当前位置不可写", true);
+            return;
+        }
+        const std::string share = share_;
+        const std::string name = lrd::BaseNameUtf8(local);
+        const std::string rel = path_.empty() ? name : path_ + "/" + name;
+        auto ok = std::make_shared<bool>(false);
+        auto size = std::make_shared<size_t>(0);
+        auto err = std::make_shared<std::string>();
+        SetStatus(dlStatus_, "上传中：" + local + " → " + rel);
+        ShellCtx::RunAsync([this, share, rel, local, ok, size, err, self = shared_from_this()] {
+            lrd::LinasApi api = ctx_.api();
+            *ok = api.fileUpload(share, rel, local, size.get(), *err);
+        }, [this, share, rel, ok, size, err, self = shared_from_this()] {
+            if (*ok) {
+                SetStatus(dlStatus_, "上传完成：" + rel + "（" +
+                                          HumanSize(static_cast<long long>(*size)) + "）");
+                if (share == share_) Load();
+            } else {
+                SetStatus(dlStatus_, "上传失败：" + *err, true);
+            }
+        });
+    }
+
+    void Download(const lrd::LinasApi::FileEntry& e, const std::string& share) {
+        const std::string dir = HomeDir() + "/Downloads";
+        lrd::MakeDirsUtf8(dir);
+        const std::string savePath = UniqueSavePath(dir, e.name);
         SetStatus(dlStatus_, "下载中：" + e.name + " → " + savePath);
-        ShellCtx::RunAsync([this, e, savePath] {
+        ShellCtx::RunAsync([this, e, share, savePath, self = shared_from_this()] {
             lrd::LinasApi api = ctx_.api();
             size_t size = 0;
             std::string err;
-            api.fileDownload(share_, e.path, savePath, &size, err);
+            api.fileDownload(share, e.path, savePath, &size, err);
             auto status = dlStatus_;
             Dispatcher::instance().beginInvoke([status, savePath, size, err] {
                 SetStatus(status, err.empty()
@@ -480,15 +604,11 @@ private:
         });
     }
 
-    bool writableNow() const {
-        return writable_;
-    }
-
     ShellCtx& ctx_;
     std::string share_;
     std::string path_;
     bool writable_ = false;
-    bool confirmPending_ = false;
+    std::string pendingDelete_;          // 待确认删除的相对路径
     std::vector<lrd::LinasApi::FileRoot> roots_;
 
     std::shared_ptr<StackPanel> rootsRow_;
@@ -496,6 +616,7 @@ private:
     std::shared_ptr<Button> refreshBtn_;
     std::shared_ptr<TextBlock> pathLabel_;
     std::shared_ptr<TextBox> mkBox_;
+    std::shared_ptr<TextBox> upBox_;
     std::shared_ptr<TextBox> searchBox_;
     std::shared_ptr<TextBlock> status_;
     std::shared_ptr<StackPanel> list_;
@@ -505,8 +626,8 @@ private:
 } // namespace
 
 void ShowFiles(ShellCtx& ctx) {
-    FileBrowser browser(ctx);
-    ctx.content->setContent(browser.Build());
+    auto browser = FileBrowser::GetOrCreate(ctx);
+    ctx.content->setContent(browser->Build());
 }
 
 // ============ 共享 ============
@@ -621,73 +742,246 @@ void ShowMusic(ShellCtx& ctx) { ShowVideoList(ctx, "audio", "音乐"); }
 
 // ============ 下载任务 ============
 
-void ShowDownloads(ShellCtx& ctx) {
-    auto page = std::make_shared<StackPanel>();
-    page->setOrientation(Orientation::Vertical);
-    page->setSpacing(10);
-    page->setMargin(Thickness(24.0f));
-    page->add(MakeText("下载", 24));
+namespace {
 
-    auto newRow = std::make_shared<StackPanel>();
-    newRow->setOrientation(Orientation::Horizontal);
-    newRow->setSpacing(8);
-    auto urlBox = std::make_shared<TextBox>();
-    urlBox->setPlaceholderText("下载 URL（http(s) 直链）");
-    urlBox->setWidth(380);
-    newRow->add(urlBox);
-    auto status = std::make_shared<TextBlock>("");
-    status->setFontSize(12);
-    newRow->add(MakeBtn("开始下载", [&ctx, urlBox, status] {
-        const std::string url = urlBox->text();
+std::string DownloadStatusText(const std::string& s) {
+    if (s == "queued") return "排队中";
+    if (s == "fetching_metadata") return "获取元数据";
+    if (s == "downloading") return "下载中";
+    if (s == "paused") return "已暂停";
+    if (s == "moving") return "整理中";
+    if (s == "done") return "已完成";
+    if (s == "failed") return "失败";
+    if (s == "cancelled") return "已取消";
+    return s;
+}
+
+Color DownloadStatusColor(const std::string& s) {
+    if (s == "downloading" || s == "moving") return Color::fromRgb(0x0071FF);
+    if (s == "done") return Color::fromRgb(0x16A34A);
+    if (s == "failed") return Color::fromRgb(0xD93025);
+    if (s == "paused") return Color::fromRgb(0xD97706);
+    return Color::fromRgb(0x5F6368);
+}
+
+bool DownloadActive(const std::string& s) {
+    return s == "queued" || s == "fetching_metadata" || s == "downloading" || s == "moving";
+}
+
+std::string EtaText(long long sec) {
+    if (sec < 0) return {};
+    if (sec >= 3600)
+        return std::to_string(sec / 3600) + "h" + std::to_string((sec % 3600) / 60) + "m";
+    if (sec >= 60) return std::to_string(sec / 60) + "m" + std::to_string(sec % 60) + "s";
+    return std::to_string(sec) + "s";
+}
+
+/** 下载任务页：3 秒自动刷新 + 暂停/继续/重试/取消/删除 */
+class DownloadsPage : public std::enable_shared_from_this<DownloadsPage> {
+public:
+    explicit DownloadsPage(ShellCtx& ctx) : ctx_(ctx) {}
+
+    static std::shared_ptr<DownloadsPage> GetOrCreate(ShellCtx& ctx) {
+        auto page = std::static_pointer_cast<DownloadsPage>(ctx.downloadsKeep);
+        if (!page) {
+            page = std::make_shared<DownloadsPage>(ctx);
+            ctx.downloadsKeep = page;
+        }
+        return page;
+    }
+
+    std::shared_ptr<Element> Build() {
+        auto page = std::make_shared<StackPanel>();
+        page->setOrientation(Orientation::Vertical);
+        page->setSpacing(10);
+        page->setMargin(Thickness(24.0f));
+        page->add(MakeText("下载", 24));
+        page->add(MakeMuted("离线下载（HTTP 直链 / BT 磁力）；列表每 3 秒自动刷新", 13));
+
+        auto newRow = std::make_shared<StackPanel>();
+        newRow->setOrientation(Orientation::Horizontal);
+        newRow->setSpacing(8);
+        urlBox_ = std::make_shared<TextBox>();
+        urlBox_->setPlaceholderText("下载 URL 或磁力链接");
+        urlBox_->setWidth(420);
+        newRow->add(urlBox_);
+        createStatus_ = std::make_shared<TextBlock>("");
+        createStatus_->setFontSize(12);
+        newRow->add(MakeBtn("开始下载", [self = shared_from_this()]( ) {
+            self->Create();
+        }));
+        newRow->add(createStatus_);
+        page->add(newRow);
+
+        auto toolbar = std::make_shared<StackPanel>();
+        toolbar->setOrientation(Orientation::Horizontal);
+        toolbar->setSpacing(8);
+        toolbar->add(MakeBtn("刷新", [self = shared_from_this()] { self->Reload(); }));
+        note_ = MakeMuted("", 12);
+        note_->setVerticalAlignment(VerticalAlignment::Center);
+        toolbar->add(note_);
+        page->add(toolbar);
+
+        body_ = std::make_shared<StackPanel>();
+        body_->setOrientation(Orientation::Vertical);
+        auto scroll = std::make_shared<ScrollViewer>();
+        scroll->setVerticalScrollBarVisibility(ScrollBarVisibility::Auto);
+        scroll->setHeight(420);
+        scroll->setContent(std::static_pointer_cast<Element>(body_));
+        page->add(scroll);
+
+        root_ = page;
+        ctx_.content->setContent(std::static_pointer_cast<Element>(page));
+
+        // 自动刷新：弱引用避免 timer → page → timer 循环引用
+        timer_ = Dispatcher::instance().createTimer(std::chrono::milliseconds(3000));
+        std::weak_ptr<DownloadsPage> weak = weak_from_this();
+        timer_->Tick += [weak](Object&, EventArgs&) {
+            auto self = weak.lock();
+            if (!self) return;
+            auto root = self->root_.lock();
+            auto shown = self->ctx_.content->content();
+            if (!root || !shown || shown.get() != root.get()) {
+                if (self->timer_) self->timer_->stop();   // 已切页：停止刷新
+                return;
+            }
+            self->Reload();
+        };
+        timer_->start();
+        Reload();
+        return std::static_pointer_cast<Element>(page);
+    }
+
+private:
+    void Create() {
+        const std::string url = urlBox_->text();
         if (url.empty()) return;
-        ShellCtx::RunAsync([&ctx, url, status] {
-            lrd::LinasApi api = ctx.api();
-            const bool ok = api.downloadCreate(url);
-            Dispatcher::instance().beginInvoke([status, ok] {
-                status->setText(ok ? "已加入下载队列" : "提交失败");
-                status->setForeground(ok ? Color::fromRgb(0x5F6368) : Color::fromRgb(0xD93025));
-            });
-        }, [] {});
-    }));
-    newRow->add(status);
-    page->add(newRow);
+        auto self = shared_from_this();
+        auto ok = std::make_shared<bool>(false);
+        SetStatus(createStatus_, "提交中…");
+        ShellCtx::RunAsync([self, url, ok] {
+            lrd::LinasApi api = self->ctx_.api();
+            *ok = api.downloadCreate(url);
+        }, [self, url, ok] {
+            if (*ok) {
+                self->urlBox_->setText("");
+                SetStatus(self->createStatus_, "已加入下载队列");
+                self->Reload();
+            } else {
+                SetStatus(self->createStatus_, "提交失败", true);
+            }
+        });
+    }
 
-    auto body = std::make_shared<StackPanel>();
-    body->setOrientation(Orientation::Vertical);
-    page->add(body);
-    auto refreshNote = MakeMuted("", 12);
-    page->add(refreshNote);
-    ctx.content->setContent(std::static_pointer_cast<Element>(page));
+    void Reload() {
+        if (loading_) return;
+        loading_ = true;
+        auto self = shared_from_this();
+        auto tasks = std::make_shared<std::vector<lrd::LinasApi::DownloadTask>>();
+        auto ok = std::make_shared<bool>(false);
+        ShellCtx::RunAsync([self, tasks, ok] {
+            lrd::LinasApi api = self->ctx_.api();
+            *ok = api.downloads(*tasks);
+        }, [self, tasks, ok] {
+            self->loading_ = false;
+            self->Render(*tasks, *ok);
+        });
+    }
 
-    auto loadOnce = [ctx, body, refreshNote]() mutable {
-        ShellCtx::RunAsync([&ctx, body, refreshNote] {
-            lrd::LinasApi api = ctx.api();
-            std::vector<lrd::LinasApi::DownloadTask> tasks;
-            api.downloads(tasks);
-            Dispatcher::instance().beginInvoke([body, tasks, refreshNote] {
-                body->clear();
-                if (tasks.empty()) {
-                    body->add(MakeMuted("暂无下载任务", 13));
+    void Render(const std::vector<lrd::LinasApi::DownloadTask>& tasks, bool ok) {
+        body_->clear();
+        if (!ok) {
+            note_->setText("");
+            body_->add(MakeMuted("读取下载任务失败（可能无权限）", 13));
+            return;
+        }
+        note_->setText("共 " + std::to_string(tasks.size()) + " 个任务");
+        if (tasks.empty()) {
+            body_->add(MakeMuted("暂无下载任务", 13));
+            return;
+        }
+        for (const auto& t : tasks) body_->add(MakeRow(BuildRow(t)));
+    }
+
+    std::shared_ptr<StackPanel> BuildRow(const lrd::LinasApi::DownloadTask& t) {
+        auto row = std::make_shared<StackPanel>();
+        row->setOrientation(Orientation::Horizontal);
+        row->setSpacing(10);
+        row->add(MakeFixedText(RowText(t.id, 12), 110, 12, Color::fromRgb(0x8A8A8A)));
+        row->add(MakeFixedText(RowText(t.name, 42), 320, 13));
+        row->add(MakeFixedText(DownloadStatusText(t.status), 90, 13,
+                               DownloadStatusColor(t.status)));
+
+        char pct[32];
+        std::snprintf(pct, sizeof(pct), "%.1f%%", t.progress / 10.0);
+        std::string detail = pct;
+        if (t.totalBytes > 0)
+            detail += "  " + HumanSize(t.downloadedBytes) + " / " + HumanSize(t.totalBytes);
+        if (t.downloadRate > 0) detail += "  " + HumanSize(t.downloadRate) + "/s";
+        const std::string eta = EtaText(t.etaSeconds);
+        if (!eta.empty()) detail += "  剩余 " + eta;
+        if (!t.error.empty()) detail += "  " + RowText(t.error, 24);
+        row->add(MakeFixedText(RowText(detail, 46), 340, 12, Color::fromRgb(0x5F6368)));
+
+        const std::string id = t.id;
+        if (t.status == "paused") {
+            row->add(MakeBtn("继续", [self = shared_from_this(), id] { self->Act(id, "resume"); }));
+        } else if (DownloadActive(t.status)) {
+            row->add(MakeBtn("暂停", [self = shared_from_this(), id] { self->Act(id, "pause"); }));
+        } else if (t.status == "failed") {
+            row->add(MakeBtn("重试", [self = shared_from_this(), id] { self->Act(id, "retry"); }));
+        }
+        if (DownloadActive(t.status)) {
+            row->add(MakeBtn("取消", [self = shared_from_this(), id] { self->Act(id, "cancel"); }));
+        } else {
+            auto armed = std::make_shared<bool>(false);
+            auto delBtn = MakeBtn("删除", nullptr);
+            std::weak_ptr<Button> delWeak = delBtn;
+            delBtn->Click += [self = shared_from_this(), id, armed, delWeak](Object&, EventArgs&) {
+                if (!*armed) {
+                    *armed = true;
+                    if (auto b = delWeak.lock()) b->setContent(std::string_view("确认删除"));
                     return;
                 }
-                for (const auto& t : tasks) {
-                    auto row = std::make_shared<StackPanel>();
-                    row->setOrientation(Orientation::Horizontal);
-                    row->setSpacing(10);
-                    row->add(MakeFixedText(RowText(t.id, 12), 130, 12, Color::fromRgb(0x5F6368)));
-                    row->add(MakeFixedText(RowText(t.name, 40), 300, 13));
-                    row->add(MakeFixedText(t.status, 110, 13,
-                                           t.status == "downloading"
-                                               ? Color::fromRgb(0x0071FF)
-                                               : Color::fromRgb(0x5F6368)));
-                    body->add(MakeRow(row));
-                }
-                refreshNote->setText("共 " + std::to_string(tasks.size()) + " 个任务");
-            });
-        }, [] {});
-    };
-    loadOnce();
-    (void)loadOnce;
+                self->Remove(id);
+            };
+            row->add(delBtn);
+        }
+        return row;
+    }
+
+    void Act(const std::string& id, const char* action) {
+        auto self = shared_from_this();
+        const std::string act = action;
+        ShellCtx::RunAsync([self, id, act] {
+            lrd::LinasApi api = self->ctx_.api();
+            api.downloadAction(id, act.c_str());
+        }, [self] { self->Reload(); });
+    }
+
+    void Remove(const std::string& id) {
+        auto self = shared_from_this();
+        ShellCtx::RunAsync([self, id] {
+            lrd::LinasApi api = self->ctx_.api();
+            api.downloadDelete(id, false);
+        }, [self] { self->Reload(); });
+    }
+
+    ShellCtx& ctx_;
+    std::shared_ptr<TextBox> urlBox_;
+    std::shared_ptr<TextBlock> createStatus_;
+    std::shared_ptr<TextBlock> note_;
+    std::shared_ptr<StackPanel> body_;
+    std::weak_ptr<Element> root_;
+    std::shared_ptr<DispatcherQueueTimer> timer_;
+    bool loading_ = false;
+};
+
+} // namespace
+
+void ShowDownloads(ShellCtx& ctx) {
+    auto page = DownloadsPage::GetOrCreate(ctx);
+    ctx.content->setContent(page->Build());
 }
 
 // ============ 远控（设备列表；会话状态页见文件末尾） ============
@@ -701,7 +995,7 @@ void ShowRdesk(ShellCtx& ctx) {
     page->setMargin(Thickness(24.0f));
     page->add(MakeText("远程桌面", 24));
     page->add(MakeMuted("信令/中继链路已打通（relay-smoke 实测登录互通官方被控端）；"
-                        "会话窗口（视频渲染 + 键鼠）为 M2 后续工作。", 13));
+                        "点「连接」建立信令/中继/登录并显示阶段，画面渲染待 xamlui VideoSurface。", 13));
     auto body = std::make_shared<StackPanel>();
     body->setOrientation(Orientation::Vertical);
     page->add(body);
@@ -784,7 +1078,7 @@ struct RdeskSessionRunner {
     ~RdeskSessionRunner() {
         stop = true;
         if (pumpThread.joinable()) pumpThread.join();
-        link.Close();
+        link.Close();   // 幂等：仅在线程尚未启动/异常路径下兜底
     }
 
     static std::string myId() {
@@ -795,8 +1089,7 @@ struct RdeskSessionRunner {
     }
 
     void disconnect() {
-        stop = true;
-        link.Close();
+        stop = true;   // 泵线程退出时关闭中继
     }
 
     void start(const std::string& credHashB64, const std::string& linasToken) {
@@ -837,8 +1130,13 @@ struct RdeskSessionRunner {
             return;
         }
         auto stg = stageText.lock();
-        if (stg) stg->setText("中继已挂载：" + r.relayHost + ":" +
-                              std::to_string(r.relayPort) + " — 登录中…");
+        if (stg) {
+            const std::string host = r.relayHost;
+            const uint16_t port = r.relayPort;
+            Dispatcher::instance().beginInvoke([stg, host, port] {
+                stg->setText("中继已挂载：" + host + ":" + std::to_string(port) + " — 登录中…");
+            });
+        }
 
         std::string serr;
         if (!session.Start(link, peerId, credHashB64, "", myId(), serr)) {
@@ -854,7 +1152,7 @@ struct RdeskSessionRunner {
         pumpThread = std::thread([this] {
             while (!stop) {
                 if (!session.Pump(200)) break;
-            }
+            }            link.Close();   // 由泵线程关闭，避免与阻塞中的 Pump 竞争
             auto ft = frameText.lock();
             if (ft) Dispatcher::instance().beginInvoke([ft] {
                 ft->setText(ft->text() + "　[会话已结束]");
