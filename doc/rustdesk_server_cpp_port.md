@@ -430,11 +430,17 @@ OPTIONS 返回 204+CORS；群组端点空集；主端口 8090 `GET /api/rdesk/pe
    Key 同上；目标填家里/办公机 ID。
 3. 网页端无 UDP，服务端强制中继：`/ws/id` 发 PunchHole/RequestRelay，
    `/ws/relay` 与目标 21117 中继按 uuid 配对。
-4. 若浏览器拒绝自签证书导致 WSS 失败，需要给该域名签发受信任证书：
+4. 若浏览器拒绝自签证书导致 WSS 失败，需要给该域名签发受信任证书
+   （**推荐直接用一键脚本**，签发 + 替换 8443 站点证书 + 装续期钩子一次完成）：
+   ```bash
+   # 前提：路由器把外部 80 端口转发到本机 80（HTTP-01 验证用，与业务端口 27080 并存）
+   sudo bash scripts/letsencrypt-setup.sh nas.example.com /var/www/html
+   ```
+   脚本等价于手工执行：
    ```bash
    sudo certbot certonly --webroot -w /var/www/html -d nas.example.com
    ```
-   然后把 `/etc/nginx/sites-available/rustdesk-8443.conf` 的证书换成
+   然后把 `/etc/nginx/sites-available/linas-https.conf` 的证书换成
    `/etc/letsencrypt/live/nas.example.com/{fullchain.pem,privkey.pem}`；
    如要支持不带端口的 `wss://域名/ws/id`（443），再加一个同样的 `listen 443 ssl`
    server 块，并在路由器把外部 443 转发到本机 443/8443。

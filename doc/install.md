@@ -447,6 +447,50 @@ tlsRedirectPort=8080
 - 共享服务侧的 TLS（FTPS / HTTPS-WebDAV）是**另一套**配置，在 `[Share]` 段
   （`tls`/`tlsCert`/`tlsKey`），两者互不影响。
 
+### 用 Let's Encrypt + nginx 反代（外网入口推荐形态）
+
+家里宽带 80/443 被封、或不想让管理面直接暴露时，标准形态是
+**nginx 终结 TLS、内部明文反代**（不需要给 linas-web 再配证书）：
+
+```
+浏览器 ──TLS(LE证书)──> nginx 8443 ──明文 HTTP──> linas-web 127.0.0.1:8090
+```
+
+`/etc/nginx/sites-available/linas-https.conf` 已包含这套结构
+（`/linas/` 子路径 → 8090，WebSocket Upgrade 透传，`client_max_body_size 0` +
+`proxy_request_buffering off` 保证大文件上传不分块落盘）：
+
+```nginx
+server {
+    server_name nas.example.com;
+    listen 8443 ssl;
+    ssl_certificate     /etc/letsencrypt/live/nas.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/nas.example.com/privkey.pem;
+    include /etc/nginx/snippets/linas.conf;   # /linas/ -> 127.0.0.1:8090
+    ...
+}
+```
+
+证书签发与续期一条命令（需 root；前提：域名公网解析到出口，
+路由器把**外部 80** 转发到本机 80 供 HTTP-01 验证）：
+
+```bash
+sudo bash scripts/letsencrypt-setup.sh nas.example.com /var/www/html
+```
+
+脚本做的事：`certbot certonly --webroot` 签发 → 把站点 `ssl_certificate(→fullchain.pem)`
+与 `ssl_certificate_key(→privkey.pem)` 换成 LE 路径（`nginx -t` 失败自动回滚）→
+reload nginx → 安装续期 deploy 钩子（续期后自动 reload）。Ubuntu 的 `certbot.timer`
+每天两次自动检查，到期前 30 天续期，全程无需人工。
+
+反代相关配置要点：
+
+- nginx 传了 `X-Forwarded-For/Proto`；后端默认**不信任** XFF（防伪造绕过登录限速）。
+  确信只经 nginx 暴露时可开 `[Auth] trustForwardedFor=true`，让登录限速看到真实
+  来源 IP；8090 仍直接暴露给局域网时不要开（局域网可伪造该头）。
+- 内部明文段只在内网/本机回环传输；token 在外网段始终走 TLS。
+- 8090 的 `tlsRedirectPort` 等管理面 TLS 配置在此形态下保持关闭（`tls=false`）。
+
 
 ## 十、用户私有相册（按用户隔离）
 
