@@ -1641,6 +1641,7 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         {
             std::lock_guard<std::mutex> lock(m_mountSaveMutex);
             MountSaveJob job;
+            job.kind = "save";
             job.user = user.name;
             job.name = finalName;
             job.source = sourceText;
@@ -1725,6 +1726,210 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             });
         return;
     }
+    // 从 Linas 上传：把我的网盘/本地文件夹里的文件或目录上传到挂载（转存的反向）。
+    // 大文件/目录可能很久，接口立即返回任务 id（复用转存任务表，kind=push），前端轮询进度。
+    if(path == "/api/mounts/push" && msg.method == METHOD::POST) {
+        if(!writable) {
+            SendError(response, 403, "forbidden");
+            return;
+        }
+        const int id = static_cast<int>(JsonUint(msg.content, "mount"));
+        const std::string dstDir = JsonString(msg.content, "path");
+        const std::string srcRootKey = JsonString(msg.content, "root");
+        std::vector<std::string> paths;
+        {
+            cJSON* body = cJSON_Parse(msg.content.c_str());
+            const cJSON* arr = body ? cJSON_GetObjectItemCaseSensitive(body, "paths") : nullptr;
+            if(cJSON_IsArray(arr)) {
+                const cJSON* item = nullptr;
+                cJSON_ArrayForEach(item, arr) {
+                    if(cJSON_IsString(item) && item->valuestring && *item->valuestring)
+                        paths.push_back(item->valuestring);
+                }
+            }
+            cJSON_Delete(body);
+        }
+        if(paths.empty()) {
+            SendError(response, 400, "缺少 paths");
+            return;
+        }
+        if(paths.size() > 64) {
+            SendError(response, 400, "一次最多上传 64 项");
+            return;
+        }
+        MountInfo mount;
+        std::string driverPath, error;
+        if(!manager->Resolve(id, dstDir.empty() ? "/" : dstDir,
+                             mount, driverPath, error)) {
+            SendError(response, 400, error.c_str());
+            return;
+        }
+        if(mount.readOnly) {
+            SendError(response, 403, "目标挂载为只读");
+            return;
+        }
+        if(!allowed(mount.id, kAclUpload)) {
+            SendError(response, 403, "forbidden");
+            return;
+        }
+
+        // 解析来源根目录（本地绝对路径）
+        std::string srcRoot, sourceLabel;
+        if(srcRootKey.empty() || srcRootKey == "@private" || srcRootKey == "@files") {
+            if(m_fs == nullptr) {
+                SendError(response, 503, "file service not available");
+                return;
+            }
+            std::string rootKey, owner;
+            if(!MapShareToFsRoot(user, "", rootKey, owner)) {
+                SendError(response, 400, "网盘不可用");
+                return;
+            }
+            if(!m_fs->ResolveRoot(rootKey, owner, srcRoot, error)) {
+                SendError(response, 500, error.c_str());
+                return;
+            }
+            sourceLabel = "我的网盘";
+        } else if(srcRootKey.rfind("mount:", 0) == 0) {
+            const int srcId = std::atoi(srcRootKey.c_str() + 6);
+            MountInfo srcMount;
+            if(!manager->GetMount(srcId, srcMount) || !srcMount.enabled) {
+                SendError(response, 400, "来源本地文件夹不存在或已停用");
+                return;
+            }
+            if(!manager->CanAccess(srcId, user.name, user.role, admin, false)) {
+                SendError(response, 403, "forbidden");
+                return;
+            }
+            if(srcMount.driver != "local"
+               || !manager->LocalRootPath(srcId, srcRoot, error)) {
+                SendError(response, 400, "来源必须是本地文件夹或我的网盘");
+                return;
+            }
+            if(srcId == mount.id) {
+                SendError(response, 400, "来源与目标是同一位置");
+                return;
+            }
+            sourceLabel = srcMount.name;
+        } else {
+            SendError(response, 400, "不支持的上传来源");
+            return;
+        }
+        // 目标是本地文件夹时，来源与目标不得互相嵌套（避免自我复制）
+        if(mount.driver == "local") {
+            std::string dstRoot, dstError;
+            if(manager->LocalRootPath(mount.id, dstRoot, dstError)) {
+                std::error_code cEc;
+                const fs::path srcAbs = fs::weakly_canonical(srcRoot, cEc);
+                const fs::path dstAbs = fs::weakly_canonical(dstRoot, cEc);
+                if(CFsPath::IsSameOrChildPath(srcAbs, dstAbs)
+                   || CFsPath::IsSameOrChildPath(dstAbs, srcAbs)) {
+                    SendError(response, 400, "来源与目标互相嵌套，无法上传");
+                    return;
+                }
+            }
+        }
+
+        // 清理一天前已结束的任务（与转存一致）
+        const int64_t now = static_cast<int64_t>(std::time(nullptr));
+        {
+            std::lock_guard<std::mutex> lock(m_mountSaveMutex);
+            for(auto it = m_mountSaveJobs.begin(); it != m_mountSaveJobs.end();) {
+                if((it->second.state == "done" || it->second.state == "failed")
+                   && now - it->second.updatedAt > 86400)
+                    it = m_mountSaveJobs.erase(it);
+                else
+                    ++it;
+            }
+        }
+        std::string dstText = mount.name;
+        {
+            std::string relNorm = dstDir;
+            while(!relNorm.empty() && relNorm.front() == '/')
+                relNorm.erase(relNorm.begin());
+            if(!relNorm.empty()) {
+                dstText += " / ";
+                for(char c : relNorm) {
+                    if(c == '/')
+                        dstText += " / ";
+                    else
+                        dstText.push_back(c);
+                }
+            }
+        }
+        cJSON* outRoot = cJSON_CreateObject();
+        cJSON* outArr = cJSON_CreateArray();
+        std::vector<std::pair<std::string, fs::path>> jobs;   // jobId → 本地路径
+        for(const auto& rawPath : paths) {
+            std::string rel, normError;
+            if(!CFsPath::NormalizeRel(rawPath, rel, normError))
+                continue;
+            if(rel.empty())
+                continue;
+            const fs::path itemAbs = fs::path(srcRoot) / rel;
+            std::error_code exEc;
+            if(!fs::exists(itemAbs, exEc))
+                continue;
+            const std::string name = CFsPath::NameOf(rel);
+            if(name.empty() || name.find('/') != std::string::npos)
+                continue;
+            const std::string jobId = CryptoRandomHex(12);
+            {
+                std::lock_guard<std::mutex> lock(m_mountSaveMutex);
+                MountSaveJob job;
+                job.kind = "push";
+                job.user = user.name;
+                job.name = name;
+                job.source = sourceLabel + " / " + rel;
+                job.target = dstText;
+                job.state = "running";
+                job.createdAt = now;
+                job.updatedAt = now;
+                m_mountSaveJobs[jobId] = job;
+            }
+            cJSON* node = cJSON_CreateObject();
+            cJSON_AddStringToObject(node, "id", jobId.c_str());
+            cJSON_AddStringToObject(node, "name", name.c_str());
+            cJSON_AddItemToArray(outArr, node);
+            jobs.emplace_back(jobId, itemAbs);
+        }
+        if(jobs.empty()) {
+            cJSON_Delete(outRoot);
+            cJSON_Delete(outArr);
+            SendError(response, 400, "没有可上传的条目（路径无效或不存在）");
+            return;
+        }
+        cJSON_AddItemToObject(outRoot, "jobs", outArr);
+        SendJson(response, outRoot);
+        cJSON_Delete(outRoot);
+
+        for(const auto& kv : jobs) {
+            const std::string& jobId = kv.first;
+            const std::string& itemAbs = kv.second.string();
+            manager->PushFromLocal(mount.id, dstDir, itemAbs,
+                [this, jobId](uint64_t done, uint64_t total) {
+                    std::lock_guard<std::mutex> lock(m_mountSaveMutex);
+                    auto it = m_mountSaveJobs.find(jobId);
+                    if(it == m_mountSaveJobs.end())
+                        return;
+                    it->second.doneBytes = done;
+                    if(total > 0)
+                        it->second.totalBytes = total;
+                    it->second.updatedAt = static_cast<int64_t>(std::time(nullptr));
+                },
+                [this, jobId](bool ok, uint64_t bytes, const std::string& err) {
+                    std::lock_guard<std::mutex> lock(m_mountSaveMutex);
+                    auto it = m_mountSaveJobs.find(jobId);
+                    if(it == m_mountSaveJobs.end())
+                        return;
+                    it->second.state = ok ? "done" : "failed";
+                    it->second.doneBytes = bytes;
+                    it->second.updatedAt = static_cast<int64_t>(std::time(nullptr));
+                    it->second.error = ok ? "" : (err.empty() ? "上传失败" : err);
+                });
+        }
+        return;
+    }
     if(path == "/api/mounts/save/tasks" && msg.method == METHOD::GET) {
         const int64_t now = static_cast<int64_t>(std::time(nullptr));
         std::lock_guard<std::mutex> lock(m_mountSaveMutex);
@@ -1751,6 +1956,7 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             const MountSaveJob* job = item.second;
             cJSON* node = cJSON_CreateObject();
             cJSON_AddStringToObject(node, "id", item.first.c_str());
+            cJSON_AddStringToObject(node, "kind", job->kind.c_str());
             cJSON_AddStringToObject(node, "name", job->name.c_str());
             cJSON_AddStringToObject(node, "source", job->source.c_str());
             cJSON_AddStringToObject(node, "target", job->target.c_str());
@@ -1783,6 +1989,7 @@ void CApiServer::HandleMounts(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         }
         cJSON* root = cJSON_CreateObject();
         cJSON_AddStringToObject(root, "id", jobId.c_str());
+        cJSON_AddStringToObject(root, "kind", it->second.kind.c_str());
         cJSON_AddStringToObject(root, "state", it->second.state.c_str());
         cJSON_AddStringToObject(root, "name", it->second.name.c_str());
         cJSON_AddStringToObject(root, "source", it->second.source.c_str());

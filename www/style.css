@@ -741,6 +741,18 @@ button:disabled:hover { border-color: var(--line); color: var(--muted); filter: 
 .modal .modal-box .fav-tag-item input { margin: 0; width: auto;
   display: inline-block; flex: none; }
 
+/* 聚合页「从 Linas 上传」来源选择列表 */
+.modal .modal-box .push-item { display: flex; align-items: center; gap: 8px;
+  padding: 6px 8px; border-radius: 7px; cursor: pointer; font-size: 13.5px;
+  color: var(--text); grid-column: 1 / -1; }
+.modal .modal-box .push-item:hover { background: var(--bg-soft); }
+.modal .modal-box .push-item input { margin: 0; width: auto;
+  display: inline-block; flex: none; }
+.modal .modal-box .push-item .nm { flex: 1; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.modal .modal-box .push-item .sz { flex: none; font-size: 12px; }
+.modal .modal-box .push-item .push-open { flex: none; }
+
 /* 统一任务弹窗：文件页同款表格与按钮 */
 .task-dialog { padding: 20px 22px 22px; }
 .task-dialog h3 { margin: 0 0 12px; }

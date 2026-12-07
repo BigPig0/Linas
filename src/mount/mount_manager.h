@@ -115,6 +115,15 @@ public:
     void SaveToLocal(int mountId, const std::string& path, const std::string& localPath,
                      std::function<void(uint64_t done, uint64_t total)> progress,
                      std::function<void(bool, uint64_t bytes, const std::string& error)> cb);
+    /**
+     * 把本地文件/目录上传到挂载目录（聚合页「从 Linas 上传」；目录递归）。
+     * @param remoteDir 驱动内目标目录（源条目会落在该目录下）
+     * @param localPath 源文件/目录的本地绝对路径
+     */
+    void PushFromLocal(int mountId, const std::string& remoteDir,
+                       const std::string& localPath,
+                       std::function<void(uint64_t done, uint64_t total)> progress,
+                       std::function<void(bool, uint64_t bytes, const std::string& error)> cb);
 
     /*---------- 授权 ----------*/
     bool ListAcls(int mountId, std::vector<MountAcl>& out);
@@ -181,6 +190,12 @@ private:
                   const std::shared_ptr<uint64_t>& bytes,
                   std::function<void(uint64_t done, uint64_t total)> progress,
                   OpDone cb);
+    /** 递归上传本地目录到挂载路径（供 PushFromLocal 使用）。 */
+    void UploadTree(const std::shared_ptr<IMountDriver>& dst,
+                    const std::string& localDir, const std::string& remoteDir,
+                    int depth, const std::shared_ptr<uint64_t>& bytes,
+                    std::function<void(uint64_t done, uint64_t total)> progress,
+                    OpDone cb);
     void EnsureDir(const std::shared_ptr<IMountDriver>& dst, const std::string& path,
                    OpDone cb);
     void RemoveTree(const std::shared_ptr<IMountDriver>& src, const std::string& path,

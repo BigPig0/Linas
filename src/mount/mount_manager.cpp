@@ -1535,6 +1535,183 @@ void CMountManager::SaveTree(const std::shared_ptr<IMountDriver>& src,
     });
 }
 
+void CMountManager::PushFromLocal(
+    int mountId, const std::string& remoteDir, const std::string& localPath,
+    std::function<void(uint64_t done, uint64_t total)> progress,
+    std::function<void(bool, uint64_t bytes, const std::string& error)> cb) {
+    MountInfo mount;
+    std::string error;
+    if(!GetMount(mountId, mount)) {
+        cb(false, 0, "挂载不存在");
+        return;
+    }
+    if(!mount.enabled) {
+        cb(false, 0, "挂载已停用");
+        return;
+    }
+    if(mount.readOnly) {
+        cb(false, 0, "目标挂载为只读");
+        return;
+    }
+    auto driver = DriverFor(mount, error);
+    if(driver == nullptr) {
+        cb(false, 0, error.empty() ? "驱动创建失败" : error);
+        return;
+    }
+    std::error_code ec;
+    const bool isDir = fs::is_directory(localPath, ec);
+    if(ec || (!isDir && !fs::is_regular_file(localPath, ec))) {
+        cb(false, 0, "本地源不存在");
+        return;
+    }
+    // 预计算总字节数（目录递归求和；单文件取 file_size）
+    auto total = std::make_shared<uint64_t>(0);
+    if(isDir) {
+        for(fs::recursive_directory_iterator it(localPath,
+                fs::directory_options::skip_permission_denied, ec), end;
+            it != end; it.increment(ec)) {
+            if(ec) break;
+            std::error_code fe;
+            if(it->is_regular_file(fe))
+                *total += static_cast<uint64_t>(it->file_size(fe));
+        }
+    } else {
+        *total = static_cast<uint64_t>(fs::file_size(localPath, ec));
+        if(ec) {
+            *total = 0;
+            ec.clear();
+        }
+    }
+    const std::string dir = NormalizeDriverPath(remoteDir.empty() ? "/" : remoteDir);
+    const std::string name = fs::path(localPath).filename().string();
+    if(name.empty() || name == "." || name == "..") {
+        cb(false, 0, "无法识别的文件名");
+        return;
+    }
+    auto bytes = std::make_shared<uint64_t>(0);
+    EnsureDir(driver, dir, [this, driver, dir, name, isDir, localPath,
+                            total, bytes, progress, cb](bool okDir, const std::string& errDir) {
+        if(!okDir) {
+            cb(false, 0, errDir);
+            return;
+        }
+        const std::string remote = JoinDriverPath(dir, name);
+        auto finish = [bytes, cb](bool ok, const std::string& err) {
+            cb(ok, *bytes, err);
+        };
+        if(!isDir) {
+            std::error_code fe;
+            const uint64_t size =
+                static_cast<uint64_t>(fs::file_size(localPath, fe));
+            driver->WriteFile(remote, localPath, size,
+                [this, bytes, size, total, progress, finish]
+                    (bool okFile, const std::string& errFile) {
+                    if(!okFile) {
+                        finish(false, errFile.empty() ? "上传文件失败" : errFile);
+                        return;
+                    }
+                    *bytes += size;
+                    if(progress)
+                        progress(*bytes, *total);
+                    finish(true, "");
+                });
+            return;
+        }
+        UploadTree(driver, localPath, remote, 0, bytes,
+            [total, progress](uint64_t done, uint64_t) {
+                if(progress)
+                    progress(done, *total);
+            }, finish);
+    });
+}
+
+void CMountManager::UploadTree(const std::shared_ptr<IMountDriver>& dst,
+                               const std::string& localDir, const std::string& remoteDir,
+                               int depth, const std::shared_ptr<uint64_t>& bytes,
+                               std::function<void(uint64_t done, uint64_t total)> progress,
+                               OpDone cb) {
+    if(depth > 64) {
+        cb(false, "目录层级过深");
+        return;
+    }
+    EnsureDir(dst, remoteDir, [this, dst, localDir, remoteDir, depth, bytes,
+                               progress, cb](bool okDir, const std::string& errDir) {
+        if(!okDir) {
+            cb(false, errDir);
+            return;
+        }
+        std::error_code ec;
+        fs::directory_iterator it(localDir,
+                                  fs::directory_options::skip_permission_denied, ec), end;
+        if(ec) {
+            cb(false, "读取本地目录失败: " + ec.message());
+            return;
+        }
+        auto list = std::make_shared<std::vector<fs::path>>();
+        for(; it != end; it.increment(ec)) {
+            if(ec) break;
+            list->push_back(it->path());
+        }
+        if(ec) {
+            cb(false, "读取本地目录失败: " + ec.message());
+            return;
+        }
+        std::sort(list->begin(), list->end(),
+                  [](const fs::path& a, const fs::path& b) {
+                      return a.filename().string() < b.filename().string();
+                  });
+        auto index = std::make_shared<size_t>(0);
+        auto step = std::make_shared<std::function<void()>>();
+        *step = [this, dst, localDir, remoteDir, depth, bytes, progress, cb,
+                 list, index, step]() {
+            if(*index >= list->size()) {
+                cb(true, "");
+                return;
+            }
+            const fs::path child = (*list)[(*index)++];
+            const std::string name = child.filename().string();
+            if(name.empty() || name == "." || name == ".."
+               || name.find('/') != std::string::npos
+               || name.find('\\') != std::string::npos) {
+                cb(false, "本地返回了非法文件名");
+                return;
+            }
+            const std::string childRemote = JoinDriverPath(remoteDir, name);
+            std::error_code fe;
+            if(fs::is_directory(child, fe)) {
+                UploadTree(dst, child.string(), childRemote, depth + 1, bytes,
+                    progress,
+                    [cb, step](bool okChild, const std::string& errChild) {
+                        if(!okChild) {
+                            cb(false, errChild);
+                            return;
+                        }
+                        (*step)();
+                    });
+                return;
+            }
+            if(!fs::is_regular_file(child, fe)) {
+                (*step)();          // 跳过非常规文件（套接字/设备等）
+                return;
+            }
+            const uint64_t size = static_cast<uint64_t>(fs::file_size(child, fe));
+            dst->WriteFile(childRemote, child.string(), size,
+                [this, bytes, size, progress, cb, step]
+                    (bool okFile, const std::string& errFile) {
+                    if(!okFile) {
+                        cb(false, errFile.empty() ? "上传文件失败" : errFile);
+                        return;
+                    }
+                    *bytes += size;
+                    if(progress)
+                        progress(*bytes, 0);   // 总计由顶层传入
+                    (*step)();
+                });
+        };
+        (*step)();
+    });
+}
+
 void CMountManager::EnsureDir(const std::shared_ptr<IMountDriver>& dst,
                               const std::string& path, OpDone cb) {
     dst->Stat(path, [dst, path, cb](bool ok, const MountEntry& st, const std::string&) {

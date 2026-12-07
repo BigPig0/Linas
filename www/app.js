@@ -5324,8 +5324,9 @@ function taskRowHtml(t) {
   const error = t.error ? `<br><small class="error">${esc(t.error)}</small>` : '';
   const status = isDl
     ? dlStatusText(t.status)
-    : ({ running: '转存中', done: '已完成', failed: '失败' }[t.state] || t.state);
-  const kind = isDl ? '离线下载' : '转存';
+    : ({ running: t.kind === 'push' ? '上传中' : '转存中',
+         done: '已完成', failed: '失败' }[t.state] || t.state);
+  const kind = isDl ? '离线下载' : (t.kind === 'push' ? '上传' : '转存');
   const name = isDl
     ? `<a href="#" data-dl-detail="${t.id}">${esc(t.name || ('任务 ' + t.id))}</a>` +
       `<br><small class="muted">${esc(t.destRoot || '')}${t.destPath ? ' / ' + esc(t.destPath) : ''}</small>`
@@ -6759,6 +6760,7 @@ async function renderMountBrowser(panel, opts = {}) {
         (writable
           ? '<label class="upload" title="上传文件">上传<input id="mountUpload" type="file" multiple hidden></label>'
           : '<span class="upload disabled" title="只读位置，无法上传">上传</span>') +
+        ghost('mountPush', '从 Linas 上传', writable, '只读位置，无法上传') +
         ghost('mountMkdir', '＋ 新建文件夹', writable, '只读位置，无法新建') +
         ghost('mountLinks', '分享链接', true) +
         ghost('mountOffline', '离线下载', shareMode ? !!state.downloadEnabled : true,
@@ -7209,6 +7211,214 @@ async function saveMountEntry(mount, rel, isDir, size) {
   await picker.load('');
 }
 
+/**
+ * 从 Linas 上传：把我的网盘/本地文件夹里的文件或目录上传到聚合外站的当前目录。
+ * 来源浏览支持多选（文件与文件夹），后端按条目建任务（kind=push），进度在「任务」里看。
+ */
+async function pushFromLinas(mount, dstDir, onDone) {
+  let allRoots = [];
+  try { allRoots = await (await api('/api/files/roots')).json(); }
+  catch (e) { notify('读取来源位置失败：' + e); return; }
+  allRoots = (allRoots || []).filter(r => r.kind === 'private' || r.kind === 'mount');
+  if (!allRoots.length) {
+    notify('没有可作为来源的位置');
+    return;
+  }
+  const dstText = mount.name + (dstDir ? ' / ' + dstDir.split('/').join(' / ') : '');
+
+  const dlg = document.createElement('div');
+  dlg.className = 'modal';
+  dlg.innerHTML =
+    '<div class="modal-box wide transfer-dialog">' +
+      '<h3>从 Linas 上传到 ' + esc(mount.name) + '</h3>' +
+      '<p class="transfer-current">上传到：' + esc(dstText || '/ (根目录)') + '</p>' +
+      '<label class="transfer-root">来源' +
+        '<select id="puRoot">' + allRoots.map(r =>
+          '<option value="' + esc(r.key) + '"' +
+          (r.key === allRoots[0].key ? ' selected' : '') + '>' +
+          esc(r.label) + '</option>').join('') +
+        '</select></label>' +
+      '<div class="transfer-browse">' +
+        '<div class="transfer-pathbar">' +
+          '<button id="puUp" class="icon-btn" type="button" title="上一级">↑</button>' +
+          '<div class="transfer-crumbs" id="puCrumb"></div>' +
+          '<button id="puRefresh" class="icon-btn" type="button" title="刷新">⟳</button>' +
+        '</div>' +
+        '<div class="transfer-list" id="puList"></div>' +
+      '</div>' +
+      '<p class="transfer-current" id="puCurrent"></p>' +
+      '<p id="puError" class="error"></p>' +
+      '<div class="modal-actions">' +
+        '<span class="muted" id="puCount">已选 0 项</span>' +
+        '<span style="flex:1"></span>' +
+        '<button id="puCancel" type="button">取消</button>' +
+        '<button id="puStart" type="button" class="primary" disabled>开始上传</button>' +
+      '</div>' +
+    '</div>';
+  document.body.appendChild(dlg);
+  dlg.style.display = 'flex';
+  openModalCount++;
+
+  const startEl = dlg.querySelector('#puStart');
+  const errEl = dlg.querySelector('#puError');
+  const countEl = dlg.querySelector('#puCount');
+  const listEl = dlg.querySelector('#puList');
+  let cur = '';
+  const sel = new Map();          // rel → {name,isDir}
+  let seq = 0;
+
+  const close = () => {
+    document.removeEventListener('keydown', onKey);
+    openModalCount = Math.max(0, openModalCount - 1);
+    dlg.style.display = 'none';
+    if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
+  };
+  const onKey = (e) => {
+    if (e.key === 'Escape') { e.stopPropagation(); close(); }
+  };
+  document.addEventListener('keydown', onKey);
+  dlg.onclick = (e) => { if (e.target === dlg) close(); };
+  dlg.querySelector('#puCancel').onclick = close;
+
+  const updateCount = () => {
+    countEl.textContent = '已选 ' + sel.size + ' 项';
+    startEl.disabled = sel.size === 0;
+  };
+  const renderCrumb = () => {
+    const root = allRoots.find(r => r.key === curRoot) || allRoots[0];
+    let html = '<a href="#" data-crumb="">' + esc(root.label) + '</a>';
+    let acc = '';
+    String(cur || '').split('/').filter(Boolean).forEach(p => {
+      acc = acc ? acc + '/' + p : p;
+      html += '<span class="sep">›</span><a href="#" data-crumb="' +
+        esc(acc) + '">' + esc(p) + '</a>';
+    });
+    const crumbEl = dlg.querySelector('#puCrumb');
+    crumbEl.innerHTML = html;
+    crumbEl.querySelectorAll('[data-crumb]').forEach(a => {
+      a.onclick = (e) => { e.preventDefault(); load(a.dataset.crumb); };
+    });
+  };
+  const renderCurrent = () => {
+    const root = allRoots.find(r => r.key === curRoot) || allRoots[0];
+    dlg.querySelector('#puCurrent').innerHTML = '来源：' +
+      '<b>' + esc(root.label + (cur ? ' / ' + cur.split('/').join(' / ') : '')) + '</b>';
+  };
+  const renderRow = (e) => {
+    const rel = cur ? cur + '/' + e.name : e.name;
+    const checked = sel.has(rel);
+    const glyph = e.isDir ? '📁' : '📄';
+    const sizeText = e.isDir ? '文件夹' : (e.size > 0 ? humanSize(e.size) : '');
+    return '<label class="push-item" data-rel="' + esc(rel) + '">' +
+      '<input type="checkbox" data-pick="' + esc(rel) + '"' +
+        ' data-name="' + esc(e.name) + '" data-dir="' + (e.isDir ? '1' : '0') + '"' +
+        (checked ? ' checked' : '') + '>' +
+      '<span class="ico">' + glyph + '</span>' +
+      '<span class="nm">' + esc(e.name) + '</span>' +
+      (e.isDir
+        ? '<button type="button" class="push-open" data-open="' + esc(rel) + '">打开</button>'
+        : '<span class="muted sz">' + esc(sizeText) + '</span>') +
+      '</label>';
+  };
+  const load = async (p) => {
+    const my = ++seq;
+    cur = p || '';
+    setError('');
+    renderCurrent();
+    renderCrumb();
+    dlg.querySelector('#puUp').disabled = !cur;
+    listEl.innerHTML = '<p class="transfer-empty muted">加载中…</p>';
+    let data;
+    try {
+      const key = String(curRoot || '');
+      if (key.startsWith('mount:')) {
+        data = await (await api('/api/mounts/list?mount=' +
+          encodeURIComponent(key.slice(6)) +
+          '&path=' + encodeURIComponent(cur))).json();
+      } else {
+        data = await (await api('/api/files?share=&path=' +
+          encodeURIComponent(cur))).json();
+      }
+    } catch (e) {
+      if (my !== seq) return;
+      listEl.innerHTML = '<p class="transfer-empty error">读取目录失败：' +
+        esc(String(e)) + '</p>';
+      return;
+    }
+    if (my !== seq) return;
+    if (data.error) {
+      listEl.innerHTML = '<p class="transfer-empty error">' +
+        esc(data.error) + '</p>';
+      return;
+    }
+    const entries = (data.entries || []).slice()
+      .sort((a, b) => (!!b.isDir - !!a.isDir) ||
+        a.name.localeCompare(b.name, 'zh-CN'));
+    listEl.innerHTML = entries.length
+      ? entries.map(renderRow).join('')
+      : '<p class="transfer-empty muted">这个目录是空的</p>';
+    listEl.querySelectorAll('[data-pick]').forEach(box => {
+      box.addEventListener('click', (e) => e.stopPropagation());
+      box.addEventListener('change', () => {
+        const rel = box.dataset.pick;
+        if (box.checked) {
+          sel.set(rel, { name: box.dataset.name, isDir: box.dataset.dir === '1' });
+        } else {
+          sel.delete(rel);
+        }
+        updateCount();
+      });
+    });
+    listEl.querySelectorAll('[data-open]').forEach(b => {
+      b.onclick = (e) => { e.preventDefault(); e.stopPropagation(); load(b.dataset.open); };
+    });
+  };
+  const setError = (msg) => { errEl.textContent = msg || ''; };
+  let curRoot = allRoots[0].key;
+
+  dlg.querySelector('#puRoot').onchange = (e) => {
+    curRoot = e.target.value;
+    load('');
+  };
+  dlg.querySelector('#puUp').onclick = () => {
+    const parts = String(cur || '').split('/').filter(Boolean);
+    parts.pop();
+    load(parts.join('/'));
+  };
+  dlg.querySelector('#puRefresh').onclick = () => load(cur);
+  updateCount();
+
+  startEl.onclick = async () => {
+    if (!sel.size) return;
+    startEl.disabled = true;
+    startEl.textContent = '开始中…';
+    let resp;
+    try {
+      resp = await (await api('/api/mounts/push', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mount: mount.id, path: dstDir,
+                               root: curRoot, paths: Array.from(sel.keys()) }) })).json();
+    } catch (e) {
+      setError('上传失败：' + e);
+      startEl.disabled = false;
+      startEl.textContent = '开始上传';
+      return;
+    }
+    if (resp.error) {
+      setError(resp.error);
+      startEl.disabled = false;
+      startEl.textContent = '开始上传';
+      return;
+    }
+    const n = (resp.jobs || []).length;
+    close();
+    notify('开始上传 ' + n + ' 项到 ' + mount.name + '，进度见「任务」');
+    if (typeof onDone === 'function') onDone();
+  };
+
+  await load('');
+}
+
 function bindMounts(panel, mount, rerender) {
   bindFilesLocation(panel, state.filesRoots || []);
   panel.querySelectorAll('[data-mdetail]').forEach(b => b.onclick = () => {
@@ -7279,6 +7489,10 @@ function bindMounts(panel, mount, rerender) {
       f => mountApiUrl('/api/mounts/upload', mount.id, joinRel(mountCtx.path, f.name)));
     if (result.canceled) notify(`已取消上传：成功 ${result.ok} 个`);
     rerender();
+  };
+  const pushBtn = panel.querySelector('#mountPush');
+  if (pushBtn) pushBtn.onclick = () => {
+    pushFromLinas(mount, mountCtx.path, rerender);
   };
   panel.querySelectorAll('[data-mrename]').forEach(b => b.onclick = async () => {
     const rel = b.dataset.mrename;

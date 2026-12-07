@@ -106,6 +106,9 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | GET | `/api/mounts/links` | 登录 | 分享链接列表（管理员看全部，普通用户看自己创建的） |
 | DELETE | `/api/mounts/links?token=` | 登录 | 删除分享链接（创建者或管理员） |
 | GET | `/s/m/<token>?password=` | 公开 | 分享链接下载（Range；校验密码/过期/次数） |
+| POST | `/api/mounts/save` | 登录（需读写） | 转存：把挂载内的文件/目录复制进 Linas `{mount,path,root,dir}`（root=@private 或 mount:本地文件夹；后台任务，返回 `{id}`） |
+| POST | `/api/mounts/push` | 登录（需读写） | 从 Linas 上传：把我的网盘/本地文件夹里的条目上传到挂载 `{mount,path(目标目录),root,paths:[≤64]}`（目录递归；后台任务，返回 `{jobs:[{id,name}]}`；来源与目标相同/互相嵌套 → 400） |
+| GET | `/api/mounts/save?id=` / `/api/mounts/save/tasks` | 登录 | 转存/上传任务状态与列表（`kind`=save/push；管理员看全部，普通用户看自己的） |
 | POST | `/api/mounts/tasks` | 登录（需读写） | 离线下载 `{url,mount,path}`（http/https；≤4GB；加入队列） |
 | GET | `/api/mounts/tasks` | 登录 | 任务列表（管理员全部，普通用户自己的；含 status/downloaded/error） |
 | POST | `/api/mounts/tasks/cancel` | 登录 | 取消排队任务 `{id}`（运行中暂不支持取消） |

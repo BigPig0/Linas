@@ -494,6 +494,7 @@ private:
 
     /*---------- 挂载 → Linas 文件「转存」任务（内存态，轮询进度） ----------*/
     struct MountSaveJob {
+        std::string kind;      // save（挂载 → Linas）/ push（Linas → 挂载）
         std::string user;
         std::string name;      // 最终文件名
         std::string source;    // 源：挂载名 / 路径
