@@ -1774,6 +1774,12 @@ async function renderMedia(panel, promise, opts = {}) {
   ];
   const locLabel = (locOptions.find(o => o.key === locKey) || { label: '全部' }).label;
   const isLib = locKey.startsWith('lib:') && Number(locKey.slice(4)) !== 0;
+  // 面包屑用显示名：person/object 等分组的 key（p_123 等）转成列表同款 label
+  const albumInfo = (state.albumsCache && state.albumsCache.key === albumsCacheKey
+                     && (state.albumsCache.albums || []).find(a => String(a.key) === album)) || null;
+  const albumLabel = albumInfo
+    ? ((by === 'person' && /^p_|^\d+$/.test(albumInfo.label) ? '未命名' : albumInfo.label))
+    : album;
   const view = state.mediaView === 'list' ? 'list' : 'grid';
 
   const orders = [['time_desc', '最新优先'], ['time_asc', '最早优先'],
@@ -1795,17 +1801,31 @@ async function renderMedia(panel, promise, opts = {}) {
       '</div>' +
     '</div>' +
     '<div class="drive-actions">' +
+      '<label class="albumsel">分组：<select id="albumBy">' +
+      ['date:按月', 'day:按日', 'place:按城市', 'type:按类型', 'format:按格式', 'path:按路径',
+       'person:按人物', 'object:按物体', 'scene:按场景']
+        .map(o => { const [v, t] = o.split(':'); return `<option value="${v}"${v === by ? ' selected' : ''}>${t}</option>`; })
+        .join('') +
+      '</select></label>' +
       '<label class="upload" id="albumUploadBtn" title="上传到收件箱，系统会按拍摄时间归档到 YYYY/MM">上传' +
         '<input id="albumUploadInput" type="file" accept="image/*,video/*" multiple hidden></label>' +
       `<button id="mediaMkdir" class="ghost" type="button"` +
         `${isLib ? '' : ' disabled title="选择一个本地文件夹图库后，可在其中创建文件夹"'}>＋ 创建文件夹</button>` +
       '<button id="dedupBtn" class="ghost" type="button">重复文件</button>' +
+      (by === 'person' ? '<button id="peopleBtn" class="ghost" type="button">人物管理</button>' : '') +
+      ((album || keyword) ? `<button id="multiSelectBtn" class="ghost" type="button">${state.mediaSelect ? '退出多选' : '多选'}</button>` : '') +
     '</div>' +
   '</div>' +
+  // 路径行与文件页同构：↑ 上一级 + 可点面包屑 + 搜索/排序/视图/刷新
   '<div class="drive-bar">' +
-    '<div class="drive-crumbs">' + esc(locLabel) +
-      (album ? ' › ' + esc(album) : '') +
-      (keyword ? ' › 搜索「' + esc(keyword) + '」' : '') +
+    `<button id="mediaUp" class="icon-btn" type="button" title="上一级"` +
+      `${(album || keyword) ? '' : ' disabled'}>↑</button>` +
+    '<div class="drive-crumbs">' +
+      `<a data-mcrumb="" href="#">${esc(locLabel)}</a>` +
+      (album ? '<span class="crumb-sep">›</span>' +
+        `<a data-mcrumb="${esc(album)}" href="#">${esc(albumLabel)}</a>` : '') +
+      (keyword ? '<span class="crumb-sep">›</span>' +
+        `<a data-mcrumb="@search" href="#">搜索「${esc(keyword)}」</a>` : '') +
     '</div>' +
     '<div class="drive-tools">' +
       '<div class="drive-search">' +
@@ -1813,20 +1833,12 @@ async function renderMedia(panel, promise, opts = {}) {
         ' aria-label="搜索媒体" autocomplete="off" spellcheck="false">' +
         searchIcons(!!keyword) +
       '</div>' +
-      '<label class="albumsel">分组：<select id="albumBy">' +
-      ['date:按月', 'day:按日', 'place:按城市', 'type:按类型', 'format:按格式', 'path:按路径',
-       'person:按人物', 'object:按物体', 'scene:按场景']
-        .map(o => { const [v, t] = o.split(':'); return `<option value="${v}"${v === by ? ' selected' : ''}>${t}</option>`; })
-        .join('') +
-      '</select></label>' +
-      '<label class="albumsel">排序：<select id="mediaOrder">' +
+      '<select id="mediaOrder" title="排序方式">' +
       orders.map(o => `<option value="${o[0]}"${o[0] === (state.mediaOrder || 'time_desc') ? ' selected' : ''}>${o[1]}</option>`).join('') +
-      '</select></label>' +
+      '</select>' +
       '<button id="mediaView" class="icon-btn" type="button" title="切换网格/列表视图">' +
         (view === 'grid' ? '☰' : '▦') + '</button>' +
       '<button id="mediaRefresh" class="icon-btn" type="button" title="刷新">⟳</button>' +
-      (by === 'person' ? '<button id="peopleBtn" class="ghost" type="button">人物管理</button>' : '') +
-      ((album || keyword) ? `<button id="multiSelectBtn" class="ghost" type="button">${state.mediaSelect ? '退出多选' : '多选'}</button>` : '') +
     '</div>' +
   '</div>';
 
@@ -9553,6 +9565,31 @@ function bindMediaToolbar(panel, by) {
   };
   const multi = panel.querySelector('#multiSelectBtn');
   if (multi) multi.onclick = () => toggleMediaSelectMode(panel);
+  // 面包屑点击跳转：''=回位置根（清相册与搜索），@search=只清搜索，其它=跳到该相册
+  panel.querySelectorAll('[data-mcrumb]').forEach(a => a.onclick = (e) => {
+    e.preventDefault();
+    const v = a.dataset.mcrumb;
+    if (v === '@search') {
+      state.mediaQ = '';
+      refreshMedia({ focusId: 'mediaSearch' });
+      return;
+    }
+    state.albumKey = v;
+    state.mediaQ = '';
+    scrollPageTop();
+    refreshMedia();
+  });
+  const up = panel.querySelector('#mediaUp');
+  if (up && !up.disabled) up.onclick = () => {
+    if ((state.mediaQ || '').trim()) {
+      state.mediaQ = '';          // 搜索结果 → 回到相册内容
+      refreshMedia({ focusId: 'mediaSearch' });
+      return;
+    }
+    state.albumKey = '';          // 相册内容 → 回到相册列表
+    scrollPageTop();
+    refreshMedia();
+  };
   const search = panel.querySelector('#mediaSearch');
   const searchGo = panel.querySelector('#mediaSearchGo');
   const searchClear = panel.querySelector('#mediaSearchClear');

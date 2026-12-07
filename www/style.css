@@ -676,6 +676,10 @@ html[data-mode="dark"] input:-webkit-autofill:focus {
 .drive-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .drive-actions button, .drive-actions .upload { padding: 6px 10px; border-radius: 8px;
   font-size: 13px; line-height: 1.2; }
+/* 相册页第一行的「分组」下拉：高度与相邻按钮一致 */
+.drive-actions .albumsel { display: inline-flex; align-items: center; gap: 4px; }
+.drive-actions .albumsel select { height: 32px; padding: 0 8px; border-radius: 8px;
+  font-size: 13px; }
 /* 桌面端标题+操作按钮保持同一行；路径栏也不折行（窄屏时操作区横向滚动） */
 @media (min-width: 901px) {
   .drive-head { flex-wrap: nowrap; }
@@ -873,6 +877,8 @@ table.mount-files td.acts .act-menu button:hover { background: var(--bg-soft);
   /* 网盘浏览：工具条换行，文件行改为卡片，避免横向挤压 */
   .drive-actions { width: 100%; }
   .drive-actions button, .drive-actions .upload { flex: 1 1 auto; text-align: center; }
+  .drive-actions .albumsel { flex: 1 1 auto; }
+  .drive-actions .albumsel select { flex: 1; min-width: 0; }
   .drive-crumbs { flex-basis: 100%; order: 3; }
   .drive-tools { width: 100%; margin-left: 0; }
   .drive-search { flex: 1 1 100%; }
