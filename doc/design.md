@@ -1918,7 +1918,9 @@ cmake --build build/Linas      # 不加 -j
   把 `http://` 请求 **301** 跳到 `https://`（Host 头取客户端主机名，端口用配置端口）。
 - **配套**：分享链接的口令 Cookie 在 TLS 下自动加 `Secure`；`/api/system` 与
   `/api/settings` 增加 `scheme`/`tls`/`tlsRedirectPort`，便于确认是否生效；
-  `scripts/gen-cert.sh` 生成自签证书（含 SAN，浏览器不报名称不匹配）。
+  `scripts/gen-cert.sh` 生成自签证书（SAN 自动包含 CN/localhost/127.0.0.1 与
+  本机主机名、全部本机 IP，可用额外参数补充 DDNS 域名等；浏览器不报名称不匹配；
+  自签证书仍需客户端导入信任库才会显示「安全」）。
 - **验证**：e2e 起第二个实例（自签证书）→ `https://` 请求 200、`http://` 跳转端口 301
   且 Location 指向 https。
 
