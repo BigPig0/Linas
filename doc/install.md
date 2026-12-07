@@ -491,6 +491,44 @@ reload nginx → 安装续期 deploy 钩子（续期后自动 reload）。Ubuntu
 - 内部明文段只在内网/本机回环传输；token 在外网段始终走 TLS。
 - 8090 的 `tlsRedirectPort` 等管理面 TLS 配置在此形态下保持关闭（`tls=false`）。
 
+### 拿不到 Let's Encrypt 时的兜底：自签 + 客户端导入
+
+Let's Encrypt 三种验证方式的前提：HTTP-01 要**外部 80**、TLS-ALPN-01 要**外部 443**、
+DNS-01 要能给域名加 **TXT 记录**。家庭宽带 80/443 双封 + 花生壳壳域名
+（`*.oray-ddns.example` 无 DNS 记录管理权限）时，**任何受信任 CA 的证书都办不了**——
+这不是配置问题，是公网 CA 行业规则的硬约束。此时：
+
+```bash
+# 1) 生成自签证书（SAN 自动含域名 + 本机主机名 + 全部本机 IP，外网域名与内网 IP 都匹配）
+sudo mkdir -p /etc/nginx/ssl/linas
+sudo bash scripts/gen-cert.sh /etc/nginx/ssl/linas nas.example.com 3650
+
+# 2) nginx 8443 站点换用新证书（替换后 nginx -t 失败可从 .bak 恢复）
+sudo cp /etc/nginx/sites-available/linas-https.conf{,.bak}
+sudo sed -i \
+  -e 's#^\(\s*ssl_certificate\s\+\).\+;\$#\1/etc/nginx/ssl/linas/linas.crt;#' \
+  -e 's#^\(\s*ssl_certificate_key\s\+\).\+;\$#\1/etc/nginx/ssl/linas/linas.key;#' \
+  /etc/nginx/sites-available/linas-https.conf
+sudo nginx -t && sudo systemctl reload nginx
+
+# 3) 把 /etc/nginx/ssl/linas/linas.crt 导入每台客户端（见下方）
+```
+
+**客户端导入**（导入后所有浏览器都显示「安全」，有效期 10 年）：
+
+- Windows：双击 `linas.crt` → 安装证书 → 存储位置选「本地计算机」→
+  「将所有的证书都放入下列存储」→ 浏览选「受信任的根证书颁发机构」；
+  或管理员 PowerShell：`Import-Certificate -FilePath .\linas.crt -CertStoreLocation Cert:\LocalMachine\Root`
+- macOS：双击导入「钥匙串访问」→ 系统钥匙串 → 双击该证书 → 信任 →
+  「使用此证书时」选「始终信任」
+- Android：设置 → 安全 → 加密与凭据 → 安装证书 → CA 证书（Chrome 浏览网页可用）
+- iOS：用 AirDrop/文件分享把 crt 发到手机 → 设置里出现「已下载描述文件」→ 安装 →
+  再到 设置 → 通用 → 关于本机 → 证书信任设置 → 打开完整信任
+
+注意：重装系统/换 IP/重新生成证书后需重新分发；换 IP 只需重新生成（SAN 会带上新 IP）
+并重新导入。若花生壳控制台确实提供了壳域名的 DNS 解析管理（可加 TXT 记录），
+可以改用 `acme.sh --dns` 手动 DNS 验证走 Let's Encrypt，但壳域名通常没有这个入口。
+
 
 ## 十、用户私有相册（按用户隔离）
 
