@@ -44,6 +44,7 @@ bool ParseInt(const char* text, int& out) {
 } // namespace
 
 int main(int argc, char** argv) {
+    linas_win_init_console();
     linas::CPrivServer::Options options;
     std::string logConfig = "./conf/uvlogplus.properties";
     bool help = false;

@@ -505,7 +505,7 @@ bool CSyncService::DeleteFolder(const std::string& user, int64_t id, std::string
     return true;
 }
 
-bool CSyncService::LoadCursor(int64_t deviceId, int64_t folderId, int64_t& cursor) {
+bool CSyncService::LoadSyncCursor(int64_t deviceId, int64_t folderId, int64_t& cursor) {
     cursor = 0;
     auto row = m_db.Query("SELECT cursor FROM sync_cursors WHERE device_id="
                           + std::to_string(deviceId) + " AND folder_id="
@@ -551,7 +551,7 @@ bool CSyncService::Changes(const SyncDevice& device, int64_t folderId, int64_t c
         return false;
 
     if(cursor <= 0)
-        LoadCursor(device.id, folderId, cursor);
+        LoadSyncCursor(device.id, folderId, cursor);
     if(cursor < 0)
         cursor = 0;
     if(limit <= 0)

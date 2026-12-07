@@ -12,16 +12,19 @@
 #include <sstream>
 
 #include <fcntl.h>
-#include <grp.h>
-#include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#if !defined(_WIN32)
+#include <grp.h>
+#include <sys/mount.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 #include "application.h"
 #include "log.h"
 #include "version.h"
+#include "priv_path.h"
 
 #include "cJSON.h"
 #include "uvnetplus.h"
@@ -64,6 +67,9 @@ bool IsProtectedMountPoint(const std::string& normalized) {
 
 /** 解析可执行文件：优先固定系统目录，避免受服务进程 PATH 影响。 */
 std::string ResolveBinary(const std::string& name) {
+#if defined(_WIN32)
+    return name;
+#else
     if(name.find('/') != std::string::npos)
         return name;
     static const char* kDirs[] = {
@@ -75,15 +81,43 @@ std::string ResolveBinary(const std::string& name) {
             return candidate;
     }
     return name;
+#endif
 }
 
-/** fork + execv 执行命令，合并 stdout/stderr，最多保留 kMaxToolOutput 字节。 */
+/** 执行命令，合并 stdout/stderr，最多保留 kMaxToolOutput 字节。 */
 bool RunCapture(const std::vector<std::string>& args, std::string& output, int& exitCode) {
     output.clear();
     exitCode = -1;
     if(args.empty())
         return false;
 
+#if defined(_WIN32)
+    std::string cmd;
+    for(const auto& a : args) {
+        if(!cmd.empty())
+            cmd.push_back(' ');
+        cmd.push_back('"');
+        cmd += a;
+        cmd.push_back('"');
+    }
+    FILE* pipe = ::_popen(cmd.c_str(), "r");
+    if(pipe == nullptr)
+        return false;
+    char buf[4096];
+    while(true) {
+        const size_t n = std::fread(buf, 1, sizeof(buf), pipe);
+        if(n > 0) {
+            if(output.size() < kMaxToolOutput) {
+                const size_t room = kMaxToolOutput - output.size();
+                output.append(buf, std::min(n, room));
+            }
+            continue;
+        }
+        break;
+    }
+    exitCode = ::_pclose(pipe);
+    return true;
+#else
     const std::string bin = ResolveBinary(args[0]);
     std::vector<char*> argv;
     argv.reserve(args.size() + 1);
@@ -140,6 +174,7 @@ bool RunCapture(const std::vector<std::string>& args, std::string& output, int& 
     else if(WIFSIGNALED(status))
         exitCode = 128 + WTERMSIG(status);
     return true;
+#endif
 }
 
 std::string ReplyOk(const std::string& id, cJSON* data) {
@@ -175,6 +210,7 @@ std::string JsonString(const cJSON* root, const char* key) {
 }
 
 /** mount(2) 的常用选项位（其余作为 data 传给文件系统）。 */
+#if !defined(_WIN32)
 unsigned long ParseMountFlags(const std::string& options, std::string& data) {
     unsigned long flags = 0;
     data.clear();
@@ -203,6 +239,7 @@ unsigned long ParseMountFlags(const std::string& options, std::string& data) {
     }
     return flags;
 }
+#endif // !_WIN32
 
 } // namespace
 
@@ -227,6 +264,7 @@ CPrivServer::~CPrivServer() {
 bool CPrivServer::Start(const Options& options, std::string& error) {
     error.clear();
     m_options = options;
+    m_options.socketPath = NormalizePrivSocketPath(options.socketPath);
     m_stopped = false;
 
     if(::geteuid() != 0 && !m_options.allowNonRoot) {
@@ -238,6 +276,7 @@ bool CPrivServer::Start(const Options& options, std::string& error) {
         return false;
     }
 
+#if !defined(_WIN32)
     if(!m_options.socketGroup.empty()) {
         struct group* gr = ::getgrnam(m_options.socketGroup.c_str());
         if(gr == nullptr) {
@@ -249,6 +288,7 @@ bool CPrivServer::Start(const Options& options, std::string& error) {
            == m_options.allowGids.end())
             m_options.allowGids.push_back(m_socketGid);
     }
+#endif
 
     const fs::path sockPath(m_options.socketPath);
     if(sockPath.has_parent_path()) {
@@ -271,8 +311,10 @@ bool CPrivServer::Start(const Options& options, std::string& error) {
                         std::string(err).c_str());
             return;
         }
+#if !defined(_WIN32)
         if(m_socketGid >= 0)
             ::chown(m_options.socketPath.c_str(), 0, static_cast<gid_t>(m_socketGid));
+#endif
         LINAS_INFO("linas-privd 已监听 %s（mode=%o，uid=%d）", m_options.socketPath.c_str(),
                    static_cast<unsigned>(m_options.socketMode), static_cast<int>(::geteuid()));
         (void)server;
@@ -402,6 +444,11 @@ void CPrivServer::AfterWork(uv_work_t* req, int status) {
 
 bool CPrivServer::ValidateDevice(const std::string& device, std::string& error) {
     error.clear();
+#if defined(_WIN32)
+    (void)device;
+    error = "Windows 不支持块设备操作（mount/mkfs/mdadm/smart/led）";
+    return false;
+#else
     if(!StartsWith(device, "/dev/")) {
         error = "设备路径必须以 /dev/ 开头";
         return false;
@@ -464,10 +511,35 @@ bool CPrivServer::ValidateDevice(const std::string& device, std::string& error) 
         return false;
     }
     return true;
+#endif
 }
 
 bool CPrivServer::ValidateMountPoint(const std::string& path, std::string& error) {
     error.clear();
+#if defined(_WIN32)
+    if(path.empty()) {
+        error = "挂载点不能为空";
+        return false;
+    }
+    const fs::path p(path);
+    if(!p.is_absolute()) {
+        error = "挂载点必须是绝对路径（如 D:\\\\data）";
+        return false;
+    }
+    std::error_code ec;
+    if(!fs::exists(p, ec)) {
+        fs::create_directories(p, ec);
+        if(ec) {
+            error = "创建挂载点失败: " + ec.message();
+            return false;
+        }
+    }
+    if(!fs::is_directory(p, ec)) {
+        error = "挂载点不是目录";
+        return false;
+    }
+    return true;
+#else
     if(path.empty() || path[0] != '/') {
         error = "挂载点必须是绝对路径";
         return false;
@@ -509,6 +581,7 @@ bool CPrivServer::ValidateMountPoint(const std::string& path, std::string& error
         }
     }
     return true;
+#endif
 }
 
 bool CPrivServer::ValidateFsType(const std::string& fstype, bool allowEmpty) {
@@ -579,6 +652,9 @@ std::string CPrivServer::Execute(const std::string& line, const Options& options
     }
 
     if(op == "mount") {
+#if defined(_WIN32)
+        return finish(false, nullptr, "Windows 不支持 mount 命令（请用系统盘符/网络驱动器）");
+#else
         const std::string device = JsonString(root, "device");
         const std::string target = JsonString(root, "target");
         const std::string fstype = JsonString(root, "fstype");
@@ -601,9 +677,13 @@ std::string CPrivServer::Execute(const std::string& line, const Options& options
         cJSON_AddStringToObject(data, "device", device.c_str());
         cJSON_AddStringToObject(data, "target", target.c_str());
         return finish(true, data, "");
+#endif
     }
 
     if(op == "umount") {
+#if defined(_WIN32)
+        return finish(false, nullptr, "Windows 不支持 umount 命令");
+#else
         const std::string target = JsonString(root, "target");
         std::string error;
         if(!ValidateMountPoint(target, error))
@@ -613,6 +693,7 @@ std::string CPrivServer::Execute(const std::string& line, const Options& options
         cJSON* data = cJSON_CreateObject();
         cJSON_AddStringToObject(data, "target", target.c_str());
         return finish(true, data, "");
+#endif
     }
 
     if(op == "mkfs") {

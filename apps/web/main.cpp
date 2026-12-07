@@ -2,6 +2,7 @@
 #include "linas.h"
 
 int main(int argc, char** argv) {
+    linas_win_init_console();
     linas::AppArgs args;
     if(!linas::ParseArgs(argc, argv, args) || args.help) {
         linas::PrintUsage(argv[0], "Web 管理服务（REST API + 静态前端 + WebSocket + RustDesk 服务端）");

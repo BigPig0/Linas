@@ -29,8 +29,29 @@ option(LINAS_WITH_THUMBNAILS "启用媒体缩略图（需要 ffmpeg）" ON)
 option(LINAS_STRIP "剥离发布版可执行文件符号表" ON)
 
 if(WIN32)
-    add_definitions(-D_CRT_SECURE_NO_WARNINGS -DNOMINMAX -DWIN32_LEAN_AND_MEAN)
+    add_definitions(-D_CRT_SECURE_NO_WARNINGS -DNOMINMAX -DWIN32_LEAN_AND_MEAN -DWINDOWS_IMPL)
     add_compile_options(/utf-8)
+    # libmariadb 静态库内置 zlib，与独立 zlib 存在同名符号（与 RelayLive 同样的处理）
+    add_link_options(/FORCE:MULTIPLE)
+    # Windows 兼容层：POSIX 时间/字符串函数 + <unistd.h> 替身
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/FI${CMAKE_CURRENT_SOURCE_DIR}/src/core/win_compat.h>")
+    include_directories(${CMAKE_CURRENT_SOURCE_DIR}/src/core/win)
+    # ---- 活动代码页声明为 UTF-8 ----
+    # MSVC 的 std::filesystem::path / CRT 窄接口按进程 ACP 解析窄字符串；中文系统
+    # ACP=936(GBK)，UTF-8 路径（如 "子目录"）转换失败会抛 filesystem_error 并终止
+    # 进程。嵌入该清单后 ACP 变为 65001，全进程窄字符串统一按 UTF-8 处理。
+    set(LINAS_UTF8_MANIFEST ${CMAKE_BINARY_DIR}/linas-utf8.manifest)
+    file(WRITE ${LINAS_UTF8_MANIFEST}
+"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>
+<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\">
+  <application xmlns=\"urn:schemas-microsoft-com:asm.v3\">
+    <windowsSettings>
+      <activeCodePage xmlns=\"http://schemas.microsoft.com/SMI/2019/WindowsSettings\">UTF-8</activeCodePage>
+    </windowsSettings>
+  </application>
+</assembly>
+")
+    add_link_options("/MANIFEST:EMBED" "/MANIFESTINPUT:${LINAS_UTF8_MANIFEST}")
 else()
     add_compile_options(-Wall -finput-charset=utf-8 -fexec-charset=utf-8)
     # 函数/数据分节 + 回收未用节，减小体积

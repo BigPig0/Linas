@@ -2,6 +2,7 @@
 
 #include "backup_index.h"
 #include "notify.h"
+#include "path_check.h"
 #include "schema.h"
 #include "module_registry.h"
 
@@ -307,9 +308,15 @@ bool PathsNested(const std::string& a, const std::string& b) {
             return false;
         if(inner.compare(0, outer.size(), outer) != 0)
             return false;
-        return inner[outer.size()] == '/' || (outer == "/" && inner[0] == '/');
+        // Windows 的 path::string() 用 '\\'，必须两种分隔符都认
+        return IsPathSeparator(inner[outer.size()]) || (outer == "/" && inner[0] == '/');
     };
     return inside(sa, sb) || inside(sb, sa);
+}
+
+/** 备份清单键：统一用 '/'（manifest 是跨平台的纯文本；Windows path::string() 是 '\\'）。 */
+std::string RelKey(const fs::path& relative) {
+    return relative.generic_string();
 }
 
 /**
@@ -857,9 +864,7 @@ bool CBackupManager::Browse(const std::string& taskName, const std::string& vers
     const fs::path dir = rel.empty() ? root : fs::weakly_canonical(root / rel, ec);
     const std::string dirStr = dir.string();
     const std::string rootStr = root.string();
-    if(ec || dirStr.size() < rootStr.size()
-       || dirStr.compare(0, rootStr.size(), rootStr) != 0
-       || (dirStr.size() > rootStr.size() && dirStr[rootStr.size()] != '/')) {
+    if(ec || !PathIsUnder(rootStr, dirStr)) {
         error = "路径越界";
         return false;
     }
@@ -1495,7 +1500,7 @@ bool CBackupManager::SnapshotTreeTo(const BackupTask& task,
             const fs::path relative = fs::relative(entry.path(), root, ec);
             if(ec)
                 break;
-            const std::string key = relative.string();
+            const std::string key = RelKey(relative);
             if(hooks != nullptr && hooks->cancelled && hooks->cancelled())
                 return fail(error, kBackupCancelled);
             if(hooks != nullptr && hooks->file)
@@ -1690,7 +1695,7 @@ bool CBackupManager::CopyTreeTo(const BackupTask& task, const std::string& targe
             const fs::path relative = fs::relative(entry.path(), root, ec);
             if(ec)
                 break;
-            const std::string relKey = relative.string();
+            const std::string relKey = RelKey(relative);
             if(hooks != nullptr && hooks->cancelled && hooks->cancelled()) {
                 saveProgress();
                 error = kBackupCancelled;
@@ -2067,7 +2072,9 @@ bool CBackupManager::VerifyTarget(const std::string& target, VerifyResult& resul
         const CBackupIndex::Entry& ent = kv.second;
         // 清单可能被篡改：拒绝绝对路径与 .. 组件，避免把校验变成任意文件探测
         const fs::path relPath(rel);
-        bool unsafe = rel.empty() || relPath.is_absolute();
+        // Windows 上 "/etc/x" 不是 is_absolute()（没有盘符）但有根目录分量，
+        // 会解析到当前盘根 —— 两种情况都必须拒绝。
+        bool unsafe = rel.empty() || relPath.is_absolute() || relPath.has_root_directory();
         if(!unsafe) {
             for(const auto& part : relPath) {
                 if(part == "..") {
@@ -2171,9 +2178,9 @@ bool CBackupManager::VerifyTarget(const std::string& target, VerifyResult& resul
             continue;                      // 清单文件本身是元数据，不算“多出”
         if(IsBackupTempName(name))
             continue;                      // 复制中的半成品/暂存目录，不算“多出”
-        if(index.find(relative.string()) == index.end()) {
+        if(index.find(RelKey(relative)) == index.end()) {
             result.extra++;
-            AddVerifyProblem(result, "extra", relative.string());
+            AddVerifyProblem(result, "extra", RelKey(relative));
         }
     }
     if(progress)

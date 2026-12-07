@@ -99,6 +99,13 @@ find_library(LINAS_AVUTIL_LIB   NAMES avutil   PATHS "${_linas_prefix}/lib" NO_D
 find_library(LINAS_SWSCALE_LIB  NAMES swscale  PATHS "${_linas_prefix}/lib" NO_DEFAULT_PATH)
 find_library(LINAS_SWRESAMPLE_LIB NAMES swresample PATHS "${_linas_prefix}/lib" NO_DEFAULT_PATH)
 find_library(LINAS_X264_LIB     NAMES x264     PATHS "${_linas_prefix}/lib" NO_DEFAULT_PATH)
+# x264 是独立库（Linux 自编 ffmpeg 时单独链接）；Windows 预编译 ffmpeg 已内置 x264，
+# 找不到 x264 时视为已内置，不再单独链接。
+if(LINAS_X264_LIB)
+    set(LINAS_HAS_X264 ON)
+else()
+    set(LINAS_HAS_X264 OFF)
+endif()
 
 if(LINAS_AV_INC AND LINAS_AVFORMAT_LIB AND LINAS_AVCODEC_LIB AND LINAS_AVUTIL_LIB AND LINAS_SWSCALE_LIB)
     set(LINAS_HAS_FFMPEG ON)
@@ -142,7 +149,15 @@ target_include_directories(linas_platform INTERFACE
     ${LINAS_PUGIXML_INC}
     ${LINAS_ZLIB_INC}
     ${LINAS_MBEDTLS_INC})
-target_compile_definitions(linas_platform INTERFACE USE_TLS USE_SSH USE_SMB)
+target_compile_definitions(linas_platform INTERFACE USE_TLS USE_SMB)
+if(WIN32)
+    # 使用静态 libsodium（MSVC 头文件默认按 DLL 导入声明）
+    target_compile_definitions(linas_platform INTERFACE SODIUM_STATIC)
+endif()
+if(NOT WIN32)
+    # SSH/SFTP 服务端目前仅在 POSIX 构建（见 uvnetplus 的 USE_SSH）
+    target_compile_definitions(linas_platform INTERFACE USE_SSH)
+endif()
 target_link_libraries(linas_platform INTERFACE
     ${LINAS_UVNETPLUS_LIB}
     ${LINAS_UVLOGPLUS_LIB}
@@ -162,6 +177,11 @@ target_link_libraries(linas_platform INTERFACE
     ${LINAS_UV_LIB})
 if(NOT WIN32)
     target_link_libraries(linas_platform INTERFACE pthread dl)
+else()
+    # libuv / uvnetplus / libmariadb 在 Windows 上依赖的系统库
+    target_link_libraries(linas_platform INTERFACE
+        ws2_32 iphlpapi psapi userenv user32 shell32 advapi32 ole32
+        winmm crypt32 secur32 shlwapi bcrypt)
 endif()
 
 # ---- 数据库依赖 ----
@@ -178,6 +198,10 @@ target_link_libraries(linas_database INTERFACE
     ${LINAS_LUDB_LIB}
     ${LINAS_SQLITE3_LIB}
     ${LINAS_MARIADB_LIB}
-    ${LINAS_SYS_SSL_LIB}
-    ${LINAS_SYS_CRYPTO_LIB}
     ${LINAS_LUA_LIB})
+if(NOT WIN32 AND LINAS_SYS_SSL_LIB AND LINAS_SYS_CRYPTO_LIB)
+    # Linux 上 libmariadb 的 TLS 依赖系统 OpenSSL（Windows 使用 SChannel）
+    target_link_libraries(linas_database INTERFACE
+        ${LINAS_SYS_SSL_LIB}
+        ${LINAS_SYS_CRYPTO_LIB})
+endif()

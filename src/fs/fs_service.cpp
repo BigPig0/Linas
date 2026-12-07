@@ -1313,11 +1313,14 @@ bool CFileService::IndexTree(const std::string& rootKey, const std::string& owne
         const bool found = m_index.Find(root, own, item.second, existing, true);
         std::string op = "create";
         if(found) {
+            // inode 仅在双方都有值时参与比较（Windows 没有 inode，InodeOf 返回空；
+            // 若把“有 inode”作为未变化的前提，Windows 上每次重扫都会被当成 update）
+            const bool sameInode = existing.inode.empty() || disk.inode.empty()
+                                   || existing.inode == disk.inode;
             const bool unchanged = !existing.deleted && existing.kind == disk.kind
                                    && existing.size == disk.size
                                    && existing.mtime == disk.mtime
-                                   && existing.inode == disk.inode
-                                   && !existing.inode.empty();
+                                   && sameInode;
             if(unchanged)
                 continue;               // 已索引且未变化：不重复记日志
             disk.id = existing.id;

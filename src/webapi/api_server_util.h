@@ -16,6 +16,7 @@
 #include "cJSON.h"
 #include "config.h"
 #include "i_http.h"
+#include "path_check.h"
 #include "uv.h"
 
 namespace linas {
@@ -372,11 +373,7 @@ inline std::string FilesRoot() {
 
     auto baseStr = base.string();
     auto targetStr = target.string();
-    if(targetStr.size() < baseStr.size())
-        return false;
-    if(targetStr.compare(0, baseStr.size(), baseStr) != 0)
-        return false;
-    return targetStr.size() == baseStr.size() || targetStr[baseStr.size()] == '/';
+    return PathIsUnder(baseStr, targetStr);
 }
 
 

@@ -15,11 +15,10 @@
 #include "cJSON.h"
 #include "log.h"
 
-#ifdef WINDOWS_IMPL
-#include <windows.h>
-#else
 #include <fstream>
 #include <sstream>
+
+#ifndef WINDOWS_IMPL
 #include <sys/statvfs.h>
 #include <sys/wait.h>
 #endif

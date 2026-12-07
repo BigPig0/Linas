@@ -1199,7 +1199,7 @@ std::string JoinDriverPath(const std::string& base, const std::string& name) {
 
 } // namespace
 
-void CMountManager::CopyFile(int mountId, const std::string& from, const std::string& to,
+void CMountManager::CopyMountFile(int mountId, const std::string& from, const std::string& to,
                              std::function<void(bool, const std::string&)> cb) {
     Transfer(mountId, from, mountId, to, false, std::move(cb));
 }

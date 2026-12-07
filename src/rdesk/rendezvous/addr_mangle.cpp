@@ -1,14 +1,18 @@
 #include "addr_mangle.h"
 
+#if defined(_WIN32)
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
 #include <arpa/inet.h>
+#endif
+
 #include <chrono>
 #include <cstring>
 
 namespace linas::rdesk {
 
 namespace {
-
-using u128 = unsigned __int128;   // x86_64 GCC 扩展（平台明确，可用）
 
 uint64_t NowMicros() {
     auto now = std::chrono::system_clock::now().time_since_epoch();
@@ -43,13 +47,18 @@ std::vector<uint8_t> AddrMangleEncode(const std::string& ip, uint16_t port) {
         std::memcpy(&ipHost, &fallback, sizeof(ipHost));
     }
 
-    const u128 tm = static_cast<uint64_t>(NowMicros()) & 0xFFFFFFFFu;   // (micros as u32) as u128
-    const u128 ipV = ipHost;                                            // from_le_bytes(octets)
-    const u128 p = port;
-    const u128 v = ((ipV + tm) << 49) | (tm << 17) | (p + (tm & 0xFFFF));
+    // v = ((ipV + tm) << 49) | (tm << 17) | (p + (tm & 0xFFFF))
+    // 用两个 64 位分片表示 128 位结果（原实现是 unsigned __int128，MSVC 不支持）。
+    const uint64_t tm = static_cast<uint32_t>(NowMicros());
+    const uint64_t a = static_cast<uint64_t>(ipHost) + tm;
+    const uint64_t lo = ((a & 0x7FFFull) << 49)
+                        | (tm << 17)
+                        | ((port + (tm & 0xFFFFull)) & 0x1FFFFull);
+    const uint64_t hi = a >> 15;
 
     std::vector<uint8_t> out(16, 0);
-    std::memcpy(out.data(), &v, sizeof(v));   // to_le_bytes
+    std::memcpy(out.data(), &lo, sizeof(lo));
+    std::memcpy(out.data() + 8, &hi, sizeof(hi));
     while (out.size() > 1 && out.back() == 0) out.pop_back();   // 裁掉末尾 0 字节
     return out;
 }
@@ -69,12 +78,14 @@ bool AddrMangleDecode(const uint8_t* data, size_t len, std::string& ipOut, uint1
 
     uint8_t padded[16] = {0};
     std::memcpy(padded, data, len);
-    u128 n = 0;
-    std::memcpy(&n, padded, sizeof(n));
+    uint64_t lo = 0, hi = 0;
+    std::memcpy(&lo, padded, sizeof(lo));
+    std::memcpy(&hi, padded + 8, sizeof(hi));
 
-    const u128 tm = (n >> 17) & 0xFFFFFFFFu;
-    const uint32_t ip32 = static_cast<uint32_t>((n >> 49) - tm);
-    const uint32_t port32 = static_cast<uint32_t>((n & 0xFFFFFFu) - (tm & 0xFFFFu));
+    const uint64_t tm = (lo >> 17) & 0xFFFFFFFFull;
+    const uint64_t a = (hi << 15) | (lo >> 49);
+    const uint32_t ip32 = static_cast<uint32_t>(a - tm);
+    const uint32_t port32 = static_cast<uint32_t>((lo & 0xFFFFFFull) - (tm & 0xFFFFull));
 
     uint8_t octets[4];
     std::memcpy(octets, &ip32, sizeof(octets));   // to_le_bytes

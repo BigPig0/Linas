@@ -139,15 +139,16 @@ TEST_CASE(Download_Roots_Build) {
     auto roots = BuildRoots("/srv/files", "wll", whitelist, shares, mounts);
     CHECK_EQ(roots.size(), static_cast<size_t>(4));
     CHECK_EQ(roots[0].key, std::string("@private"));
-    CHECK_EQ(roots[0].path, std::string("/srv/files/.users/wll"));
+    // 路径用 fs::path 比较（Windows 的 path::string() 是 '\\'）
+    CHECK_EQ(fs::path(roots[0].path), fs::path("/srv/files/.users/wll"));
     CHECK(roots[0].writable);
     // mount:* 只列出可写文件夹（id=1/3），显式 mount:2 只读也跳过
     CHECK_EQ(roots[1].key, std::string("mount:1"));
-    CHECK_EQ(roots[1].path, std::string("/srv/docs"));
+    CHECK_EQ(fs::path(roots[1].path), fs::path("/srv/docs"));
     CHECK_EQ(roots[2].key, std::string("mount:3"));
-    CHECK_EQ(roots[2].path, std::string("/srv/media2"));
+    CHECK_EQ(fs::path(roots[2].path), fs::path("/srv/media2"));
     CHECK_EQ(roots[3].key, std::string("share:media"));
-    CHECK_EQ(roots[3].path, std::string("/srv/media"));
+    CHECK_EQ(fs::path(roots[3].path), fs::path("/srv/media"));
     CHECK(roots[3].writable);
 
     // 非法用户名：@private 不出现

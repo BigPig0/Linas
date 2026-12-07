@@ -1,4 +1,4 @@
-add_library(linas_mount STATIC
+set(LINAS_MOUNT_SOURCES
     aliyun_driver.cpp
     baidu_driver.cpp
     cloud_http.cpp
@@ -11,11 +11,17 @@ add_library(linas_mount STATIC
     pan123_driver.cpp
     quark_driver.cpp
     pan115_driver.cpp
-    sftp_driver.cpp
     smb_driver.cpp
     mount_manager.cpp
     mount_util.cpp
     webdav_driver.cpp)
+
+# SFTP 挂载驱动依赖 uvnetplus 的 SSH 客户端；该模块目前仅 POSIX 构建。
+if(NOT WIN32)
+    list(APPEND LINAS_MOUNT_SOURCES sftp_driver.cpp)
+endif()
+
+add_library(linas_mount STATIC ${LINAS_MOUNT_SOURCES})
 
 target_include_directories(linas_mount PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 

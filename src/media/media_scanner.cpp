@@ -151,7 +151,12 @@ void CMediaScanner::OnOpen(uv_fs_t* req) {
     uv_fs_t statReq;
     if(uv_fs_fstat(loop, &statReq, probe->fd, nullptr) == 0) {
         probe->size = statReq.statbuf.st_size;
+#if defined(_WIN32)
+        // libuv 在 Windows 也统一暴露 st_mtim（不再有 st_mtime 宏）
+        probe->mtime = static_cast<int64_t>(statReq.statbuf.st_mtim.tv_sec);
+#else
         probe->mtime = static_cast<int64_t>(statReq.statbuf.st_mtime);
+#endif
     }
     uv_fs_req_cleanup(&statReq);
 

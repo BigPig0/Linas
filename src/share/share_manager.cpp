@@ -186,10 +186,12 @@ void CShareManager::LoadServiceConfig() {
     m_maxConcurrentTransfers = CConfig::GetInt("Share", "maxConcurrentTransfers", 0);
     m_ftpPort = CConfig::GetInt("Share", "ftpPort", 2121);
     m_davPort = CConfig::GetInt("Share", "webdavPort", 8081);
+#if defined(LINAS_HAS_SFTP)
     m_sftpPort = CConfig::GetInt("Share", "sftpPort", 2022);
     m_sftpRoot = CConfig::Get("Share", "sftpRoot", "");
     m_sftpHostKey = CConfig::Get("Share", "sftpHostKey", "./conf/ssh_host_rsa_key");
     m_sftpAuthorizedKeys = CConfig::Get("Share", "sftpAuthorizedKeys", "./conf/authorized_keys.d");
+#endif
 #if defined(LINAS_HAS_SMB)
     m_smbPort = CConfig::GetInt("Share", "smbPort", 445);
     m_smbName = CConfig::Get("Share", "smbName", "");
@@ -471,7 +473,20 @@ void CShareManager::Start() {
 }
 
 std::string CShareManager::ControlSocketPath(const std::string& configFile) {
+#if defined(_WIN32)
+    // Windows 的 libuv 使用命名管道：从配置路径派生稳定的管道名
+    uint64_t h = 1469598103934665603ull;
+    for(unsigned char c : configFile) {
+        h ^= c;
+        h *= 1099511628211ull;
+    }
+    char name[64];
+    std::snprintf(name, sizeof(name), "\\\\.\\pipe\\linas-share-%016llx",
+                  static_cast<unsigned long long>(h));
+    return name;
+#else
     return configFile + ".share.sock";
+#endif
 }
 
 bool CShareManager::ControlListening() const {
@@ -780,7 +795,9 @@ bool CShareManager::RestartServices(std::string& error) {
     }
     LoadServiceConfig();
     LoadShares();
+#if defined(LINAS_HAS_SFTP)
     BuildSftpExposed();
+#endif
 
     // 3) 重新启动监听
     StartFtp();
@@ -788,8 +805,13 @@ bool CShareManager::RestartServices(std::string& error) {
     StartSftp();
     StartSmb();
     StartDiscover();
+#if defined(LINAS_HAS_SFTP)
+    const int sftpPortForLog = m_sftpPort;
+#else
+    const int sftpPortForLog = 0;
+#endif
     LINAS_INFO("共享服务已重启：FTP=%d WebDAV=%d SFTP=%d SMB=%d 局域网发现=%s",
-               m_ftpPort, m_davPort, m_sftpPort, m_smbPort,
+               m_ftpPort, m_davPort, sftpPortForLog, m_smbPort,
                (m_discover && m_discoverer) ? "开" : "关");
     WriteShareState(m_configFile, LivePorts());
     return true;
@@ -989,7 +1011,9 @@ bool CShareManager::Reload() {
         m_configFile = CConfig::File();
     LoadShares();
     RefreshDbWatchStamp();
+#if defined(LINAS_HAS_SFTP)
     BuildSftpExposed();               // 重建 SFTP 挂载表（FTP/WebDAV/SMB 每次请求查表，自动生效）
+#endif
     m_lastReload = static_cast<int64_t>(std::time(nullptr));
     // 记录当前配置状态，避免配置轮询把本次写入当成"外部变更"再触发一次
     std::error_code ec;
@@ -1699,6 +1723,23 @@ void CShareManager::HandleFtp(uvNetPlus::Ftp::CFtpServer& server,
 }
 
 // ============================ SFTP（SSH 文件传输） ============================
+
+bool CShareManager::LookupUser(const std::string& name, User& out) const {
+    // 免认证模式：任意来访者按管理员处理（与 WebDAV 的 guest 语义一致）
+    if(!m_requireAuth) {
+        out.name = name.empty() ? "guest" : name;
+        out.role = "admin";
+        return true;
+    }
+    if(m_auth != nullptr && m_auth->GetUser(name, out))
+        return true;
+    if(name == m_fallbackUser) {
+        out.name = name;
+        out.role = "admin";
+        return true;
+    }
+    return false;
+}
 
 #if defined(LINAS_HAS_SFTP)
 

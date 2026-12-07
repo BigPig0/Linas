@@ -13,7 +13,9 @@
 #include "pan123_driver.h"
 #include "quark_driver.h"
 #include "pan115_driver.h"
+#if defined(USE_SSH)
 #include "sftp_driver.h"
+#endif
 #include "s3_driver.h"
 #include "smb_driver.h"
 #include "cJSON.h"
@@ -204,8 +206,10 @@ std::shared_ptr<IMountDriver> CreateMountDriver(const std::string& driver,
         return CGoogleDriveDriver::Create(config, net, error);
     if(driver == "baidu")
         return CBaiduPanDriver::Create(config, net, error);
+#if defined(USE_SSH)
     if(driver == "sftp")
         return CSftpMountDriver::Create(config, net, error);
+#endif
     if(driver == "smb")
         return CSmbMountDriver::Create(config, net, error);
     if(driver == "s3")

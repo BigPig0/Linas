@@ -22,15 +22,18 @@ inline std::string CryptoRandomBytes(int bytes) {
     std::ifstream urandom("/dev/urandom", std::ios::binary);
     if(urandom.is_open()) {
         urandom.read(raw.data(), bytes);
-        if(urandom.gcount() != bytes)
-            raw.clear();                  // 读不足 → 退回 random_device
+        if(urandom.gcount() == bytes) {
+            urandom.close();
+            return raw;                   // 内核 CSPRNG 成功
+        }
         urandom.close();
     }
-    if(raw.empty()) {
-        std::random_device rd;
-        for(int i = 0; i < bytes; ++i)
-            raw[static_cast<size_t>(i)] = static_cast<char>(rd() & 0xFF);
-    }
+    // 不能用 raw.empty() 判断失败：resize() 已经把串填成非空。平台没有
+    // /dev/urandom（如 Windows）时若不显式回退，返回值是全 0 —— 所有
+    // token/会话都退化为常量，等同于凭据裸奔。
+    std::random_device rd;
+    for(int i = 0; i < bytes; ++i)
+        raw[static_cast<size_t>(i)] = static_cast<char>(rd() & 0xFF);
     return raw;
 }
 

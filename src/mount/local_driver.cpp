@@ -1,5 +1,7 @@
 #include "local_driver.h"
 
+#include "path_check.h"
+
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
@@ -57,9 +59,7 @@ std::string CLocalMountDriver::FsPath(const std::string& path) const {
     target = target.lexically_normal();
     const std::string rootStr = root.string();
     const std::string targetStr = target.string();
-    if(targetStr.size() < rootStr.size()
-       || targetStr.compare(0, rootStr.size(), rootStr) != 0
-       || (targetStr.size() > rootStr.size() && targetStr[rootStr.size()] != '/'))
+    if(!PathIsUnder(rootStr, targetStr))
         return std::string();
     return targetStr;
 }

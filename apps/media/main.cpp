@@ -2,6 +2,7 @@
 #include "linas.h"
 
 int main(int argc, char** argv) {
+    linas_win_init_console();
     linas::AppArgs args;
     if(!linas::ParseArgs(argc, argv, args) || args.help) {
         linas::PrintUsage(argv[0], "媒体库服务（扫描并索引照片/视频）");

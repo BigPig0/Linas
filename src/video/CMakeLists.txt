@@ -13,5 +13,8 @@ if(LINAS_HAS_FFMPEG)
     target_compile_definitions(linas_video PRIVATE LINAS_HAS_FFMPEG)
     target_link_libraries(linas_video PRIVATE
         ${LINAS_AVFORMAT_LIB} ${LINAS_AVCODEC_LIB} ${LINAS_AVUTIL_LIB}
-        ${LINAS_SWSCALE_LIB} ${LINAS_SWRESAMPLE_LIB} ${LINAS_X264_LIB})
+        ${LINAS_SWSCALE_LIB} ${LINAS_SWRESAMPLE_LIB})
+    if(LINAS_HAS_X264)
+        target_link_libraries(linas_video PRIVATE ${LINAS_X264_LIB})
+    endif()
 endif()

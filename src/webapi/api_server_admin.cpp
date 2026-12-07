@@ -514,8 +514,7 @@ void CApiServer::HandleBackupDownload(const uvNetPlus::Http::CHttpMsg& msg,
     const fs::path target = path.empty() ? root : fs::weakly_canonical(root / path, ec);
     const std::string targetStr = target.string();
     const std::string rootStr = root.string();
-    if(ec || targetStr.size() <= rootStr.size()
-       || targetStr.compare(0, rootStr.size(), rootStr) != 0) {
+    if(ec || !PathIsUnder(rootStr, targetStr) || targetStr.size() <= rootStr.size()) {
         SendError(response, 403, "路径越界");
         return;
     }

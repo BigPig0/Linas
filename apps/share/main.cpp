@@ -111,6 +111,7 @@ int ImportSambaUsers(const linas::AppArgs& args) {
 } // namespace
 
 int main(int argc, char** argv) {
+    linas_win_init_console();
     linas::AppArgs args;
     if(!linas::ParseArgs(argc, argv, args) || args.help) {
         linas::PrintUsage(argv[0], "文件共享服务（FTP + WebDAV + SFTP + SMB）");

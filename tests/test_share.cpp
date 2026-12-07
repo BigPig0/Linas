@@ -455,17 +455,25 @@ TEST_CASE(Share_Path_NormalizeCannotEscapeRoot) {
 
 TEST_CASE(Share_Path_ToFsPathStaysInsideRoot) {
     const fs::path root = "/srv/share";
-    CHECK_EQ(ToFsPath(root.string(), "a/b.txt").string(), std::string("/srv/share/a/b.txt"));
-    CHECK_EQ(ToFsPath(root.string(), "/a/b.txt").string(), std::string("/srv/share/a/b.txt"));
+    // 用 fs::path 比较（Windows 的 path::string() 是 '\\'，不能与 POSIX 字面量比）
+    CHECK(ToFsPath(root.string(), "a/b.txt") == fs::path(root) / "a" / "b.txt");
+    CHECK(ToFsPath(root.string(), "/a/b.txt") == fs::path(root) / "a" / "b.txt");
     // 穿越尝试：结果仍在共享根内（落到 <root>/etc/passwd）
-    CHECK_EQ(ToFsPath(root.string(), "../../etc/passwd").string(),
-             std::string("/srv/share/etc/passwd"));
-    // ".." 回到共享根本身（尾部分隔符等价，用 lexically_normal 比较）
-    CHECK_EQ(ToFsPath(root.string(), "..").string(), std::string("/srv/share/"));
+    CHECK(ToFsPath(root.string(), "../../etc/passwd") == fs::path(root) / "etc" / "passwd");
+    // ".." 回到共享根本身（可能带尾分隔符；统一去掉后按字符串比较）
+    {
+        auto stripTrail = [](std::string s) {
+            while(s.size() > 1 && (s.back() == '/' || s.back() == '\\'))
+                s.pop_back();
+            return s;
+        };
+        CHECK_EQ(stripTrail(ToFsPath(root.string(), "..").lexically_normal().string()),
+                 stripTrail(root.lexically_normal().string()));
+    }
     // 归一化后的路径必须以 root 为前缀（不越界）
     for(const char* evil : {"../x", "../../../../etc/shadow", "a/../../b", "/../.."}) {
-        const std::string out = ToFsPath(root.string(), evil).lexically_normal().string();
-        CHECK(out.rfind("/srv/share", 0) == 0);
+        const fs::path out = ToFsPath(root.string(), evil).lexically_normal();
+        CHECK(IsSameOrChildPath(root.lexically_normal(), out));
     }
 }
 

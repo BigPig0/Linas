@@ -3,6 +3,7 @@
 #include <string>
 
 #include "uvlogplus.h"
+#include "win_compat.h"
 
 namespace linas {
 
@@ -30,9 +31,9 @@ public:
 
 } // namespace linas
 
-#define LINAS_TRACE(fmt, ...) linas::CLogger::Root().Trace(__FILE__, __LINE__, __FUNCTION__, fmt __VA_OPT__(,) __VA_ARGS__)
-#define LINAS_DEBUG(fmt, ...) linas::CLogger::Root().Debug(__FILE__, __LINE__, __FUNCTION__, fmt __VA_OPT__(,) __VA_ARGS__)
-#define LINAS_INFO(fmt, ...)  linas::CLogger::Root().Info(__FILE__, __LINE__, __FUNCTION__, fmt __VA_OPT__(,) __VA_ARGS__)
-#define LINAS_WARN(fmt, ...)  linas::CLogger::Root().Warn(__FILE__, __LINE__, __FUNCTION__, fmt __VA_OPT__(,) __VA_ARGS__)
-#define LINAS_ERROR(fmt, ...) linas::CLogger::Root().Error(__FILE__, __LINE__, __FUNCTION__, fmt __VA_OPT__(,) __VA_ARGS__)
-#define LINAS_FATAL(fmt, ...) linas::CLogger::Root().Fatal(__FILE__, __LINE__, __FUNCTION__, fmt __VA_OPT__(,) __VA_ARGS__)
+#define LINAS_TRACE(...) linas::CLogger::Root().Trace(__FILE__, __LINE__, __FUNCTION__, __VA_ARGS__)
+#define LINAS_DEBUG(...) linas::CLogger::Root().Debug(__FILE__, __LINE__, __FUNCTION__, __VA_ARGS__)
+#define LINAS_INFO(...)  linas::CLogger::Root().Info(__FILE__, __LINE__, __FUNCTION__, __VA_ARGS__)
+#define LINAS_WARN(...)  linas::CLogger::Root().Warn(__FILE__, __LINE__, __FUNCTION__, __VA_ARGS__)
+#define LINAS_ERROR(...) linas::CLogger::Root().Error(__FILE__, __LINE__, __FUNCTION__, __VA_ARGS__)
+#define LINAS_FATAL(...) linas::CLogger::Root().Fatal(__FILE__, __LINE__, __FUNCTION__, __VA_ARGS__)

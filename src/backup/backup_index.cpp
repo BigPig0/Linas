@@ -45,7 +45,13 @@ bool CBackupIndex::Load(const std::string& path, Map& out) {
                 pathStart = t3 + 1;
             }
         }
-        out[line.substr(pathStart)] = entry;
+        // 键统一归一为 '/' 分隔（Windows 旧清单可能是 '\\'；清单是跨平台纯文本）
+        std::string key = line.substr(pathStart);
+        for(char& c : key) {
+            if(c == '\\')
+                c = '/';
+        }
+        out[std::move(key)] = entry;
     }
     return true;
 }
@@ -160,7 +166,13 @@ bool CBackupBlockIndex::Load(const std::string& path, uint32_t& blockSize, Map& 
         const std::string rel = line.substr(pos);
         if(rel.empty())
             continue;
-        out[rel] = std::move(hashes);
+        // 键统一归一为 '/' 分隔（与 .linas-backup-index 一致）
+        std::string key = rel;
+        for(char& c : key) {
+            if(c == '\\')
+                c = '/';
+        }
+        out[std::move(key)] = std::move(hashes);
     }
     return true;
 }

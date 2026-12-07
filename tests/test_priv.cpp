@@ -75,7 +75,8 @@ TEST_CASE(Priv_Validate_MountPoint) {
     CHECK(!CPrivServer::ValidateMountPoint("/usr", error));
     CHECK(!CPrivServer::ValidateMountPoint("/tmp/../etc", error));
 
-    const std::string okPath = "/tmp/linas_test_priv_mnt";
+    // 有效挂载点必须是本平台的绝对路径（Windows 需要盘符；用系统临时目录）
+    const std::string okPath = (fs::temp_directory_path() / "linas_test_priv_mnt").string();
     std::error_code ec;
     fs::remove_all(okPath, ec);
     error.clear();

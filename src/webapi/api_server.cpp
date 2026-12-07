@@ -2319,7 +2319,23 @@ void CApiServer::StartWebServer() {
             std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
             .count());
         SetSecurityHeaders(response, msg.path.rfind("/rdesk-web/", 0) == 0);
-        Handle(msg, response);
+        try {
+            Handle(msg, response);
+        } catch(const std::exception& e) {
+            // 单个请求处理异常（如路径编码非法）不应拖垮整个服务：
+            // 尽量回 500，未写响应时补一个 JSON 错误。
+            LINAS_ERROR("请求处理异常 %s: %s", msg.path.c_str(), e.what());
+            if(!response.Started())
+                SendError(response, 500, "internal error");
+            else if(!response.Finished())
+                response.End();
+        } catch(...) {
+            LINAS_ERROR("请求处理异常（未知），path=%s", msg.path.c_str());
+            if(!response.Started())
+                SendError(response, 500, "internal error");
+            else if(!response.Finished())
+                response.End();
+        }
         const int64_t costMs = static_cast<int64_t>(std::chrono::duration_cast<
             std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
             .count()) - startMs;
@@ -2337,14 +2353,21 @@ void CApiServer::StartWebServer() {
     m_server->OnRequestHeaders = [this](uvNetPlus::Http::CHttpServer&,
                                         uvNetPlus::Http::CHttpMsg& msg,
                                         uvNetPlus::Http::CHttpResponse& response) -> bool {
-        if(IsDavPath(msg.path))
-            return HandleDavPutHeaders(msg, response);
-        {
-            std::string p = msg.path.substr(0, msg.path.find('?'));
-            if(p == "/api/mounts/upload")
-                return HandleMountUploadHeaders(msg, response);
+        try {
+            if(IsDavPath(msg.path))
+                return HandleDavPutHeaders(msg, response);
+            {
+                std::string p = msg.path.substr(0, msg.path.find('?'));
+                if(p == "/api/mounts/upload")
+                    return HandleMountUploadHeaders(msg, response);
+            }
+            return HandleUploadHeaders(msg, response);
+        } catch(const std::exception& e) {
+            LINAS_ERROR("请求头处理异常 %s: %s", msg.path.c_str(), e.what());
+            if(!response.Started())
+                SendError(response, 500, "internal error");
+            return false;
         }
-        return HandleUploadHeaders(msg, response);
     };
 
     // 连接空闲回收（秒；0 = 不回收）：大文件上传/长请求期间连接可能被视为空闲，

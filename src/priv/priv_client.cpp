@@ -6,6 +6,7 @@
 #include "config.h"
 #include "log.h"
 #include "module_registry.h"
+#include "priv_path.h"
 
 #include "cJSON.h"
 #include "uvnetplus.h"
@@ -34,7 +35,7 @@ std::string PrintJson(cJSON* value) {
 
 bool CPrivClient::Init(CApplication& app) {
     m_app = &app;
-    m_socketPath = CConfig::Get("Priv", "socket", "/run/linas/priv.sock");
+    m_socketPath = NormalizePrivSocketPath(CConfig::Get("Priv", "socket", "/run/linas/priv.sock"));
     m_enabled = CConfig::GetBool("Priv", "enabled", true) && !m_socketPath.empty();
 
     uv_timer_init(m_app->Loop(), &m_retryTimer);

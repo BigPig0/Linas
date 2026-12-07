@@ -141,7 +141,7 @@ public:
 
 private:
     bool SaveCursor(int64_t deviceId, int64_t folderId, int64_t cursor);
-    bool LoadCursor(int64_t deviceId, int64_t folderId, int64_t& cursor);
+    bool LoadSyncCursor(int64_t deviceId, int64_t folderId, int64_t& cursor);
     int64_t OldestRetainedSeq();
 
     CDatabase m_db;

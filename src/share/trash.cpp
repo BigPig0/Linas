@@ -9,6 +9,7 @@
 
 #include "config.h"
 #include "log.h"
+#include "path_check.h"
 #include "share.h"
 
 namespace fs = std::filesystem;
@@ -371,9 +372,7 @@ bool CShareTrash::Restore(const ShareDef& share, const std::string& id, std::str
     }
     const std::string targetStr = target.string();
     const std::string rootStr = shareRoot.string();
-    if(targetStr.size() <= rootStr.size()
-       || targetStr.compare(0, rootStr.size(), rootStr) != 0
-       || targetStr[rootStr.size()] != '/') {
+    if(!PathIsUnder(rootStr, targetStr) || targetStr.size() <= rootStr.size()) {
         error = "回收站条目已损坏（原路径越界）";
         return false;
     }

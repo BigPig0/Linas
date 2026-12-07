@@ -24,7 +24,11 @@ if(LINAS_HAS_FFMPEG AND LINAS_WITH_THUMBNAILS)
         ${LINAS_SWSCALE_LIB}
         ${LINAS_SWRESAMPLE_LIB}
         ${LINAS_AVUTIL_LIB}
-        ${LINAS_X264_LIB}
-        ${LINAS_ZLIB_LIB}
-        m)
+        ${LINAS_ZLIB_LIB})
+    if(LINAS_HAS_X264)
+        target_link_libraries(linas_media PUBLIC ${LINAS_X264_LIB})
+    endif()
+    if(NOT WIN32)
+        target_link_libraries(linas_media PUBLIC m)
+    endif()
 endif()

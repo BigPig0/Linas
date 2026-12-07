@@ -251,9 +251,7 @@ bool CApiServer::ResolveSharePath(const User& user, const std::string& shareName
     }
     const std::string rootStr = root.string();
     const std::string targetStr = target.string();
-    if(targetStr.size() < rootStr.size()
-       || targetStr.compare(0, rootStr.size(), rootStr) != 0
-       || (targetStr.size() > rootStr.size() && targetStr[rootStr.size()] != '/')) {
+    if(!PathIsUnder(rootStr, targetStr)) {
         SendError(response, 403, "path escapes share");
         return false;
     }

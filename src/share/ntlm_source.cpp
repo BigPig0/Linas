@@ -5,9 +5,11 @@
 #include <cstring>
 #include <vector>
 
+#ifndef _WIN32
 #include <fcntl.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 namespace linas {
 
@@ -48,6 +50,7 @@ std::string DecodeHex16(const std::string& hex) {
     return out;
 }
 
+#if !defined(_WIN32)
 bool RunCapture(const std::vector<std::string>& args, std::string& output, int& exitCode) {
     output.clear();
     exitCode = -1;
@@ -105,6 +108,7 @@ bool RunCapture(const std::vector<std::string>& args, std::string& output, int& 
         exitCode = 128 + WTERMSIG(status);
     return true;
 }
+#endif // !_WIN32
 
 } // namespace
 
@@ -148,6 +152,11 @@ bool LoadSambaNtHashes(const std::string& pdbeditBin,
                        std::map<std::string, std::string>& out, std::string& error) {
     error.clear();
     out.clear();
+#if defined(_WIN32)
+    (void)pdbeditBin;
+    error = "Windows 不支持从 Samba passdb 导入账号";
+    return false;
+#else
     const std::string bin = pdbeditBin.empty() ? "pdbedit" : pdbeditBin;
     std::string output;
     int exitCode = -1;
@@ -165,6 +174,7 @@ bool LoadSambaNtHashes(const std::string& pdbeditBin,
     }
     out = ParsePdbeditDump(output);
     return true;
+#endif
 }
 
 } // namespace linas

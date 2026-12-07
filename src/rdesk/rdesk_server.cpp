@@ -1,9 +1,14 @@
 #include "rdesk_server.h"
 
+#if defined(_WIN32)
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#endif
 
 #include <cerrno>
 #include <cctype>
@@ -31,6 +36,26 @@ std::string AbsPath(const std::string& path) {
 
 /** 端口占用自检：试探性 bind 后立即关闭（系统调用层面的探测，非业务功能）。 */
 bool PortTcpFree(uint16_t port, std::string& err) {
+#if defined(_WIN32)
+    static bool wsaInited = [] {
+        WSADATA wsa{};
+        return WSAStartup(MAKEWORD(2, 2), &wsa) == 0;
+    }();
+    (void)wsaInited;
+    SOCKET fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (fd == INVALID_SOCKET) {
+        err = "socket() failed";
+        return false;
+    }
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_port = htons(port);
+    bool ok = ::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0;
+    if (!ok) err = "bind() failed";
+    ::closesocket(fd);
+    return ok;
+#else
     int fd = ::socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) {
         err = std::string("socket(): ") + std::strerror(errno);
@@ -46,9 +71,25 @@ bool PortTcpFree(uint16_t port, std::string& err) {
     if (!ok) err = std::string("bind(): ") + std::strerror(errno);
     ::close(fd);
     return ok;
+#endif
 }
 
 bool PortUdpFree(uint16_t port, std::string& err) {
+#if defined(_WIN32)
+    SOCKET fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd == INVALID_SOCKET) {
+        err = "socket() failed";
+        return false;
+    }
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_port = htons(port);
+    bool ok = ::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0;
+    if (!ok) err = "bind() failed";
+    ::closesocket(fd);
+    return ok;
+#else
     int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
     if (fd < 0) {
         err = std::string("socket(): ") + std::strerror(errno);
@@ -62,6 +103,7 @@ bool PortUdpFree(uint16_t port, std::string& err) {
     if (!ok) err = std::string("bind(): ") + std::strerror(errno);
     ::close(fd);
     return ok;
+#endif
 }
 
 /** rdesk_peer 表（列与 rustdesk 官方 db_v2.sqlite3 一致，便于数据导入）。 */

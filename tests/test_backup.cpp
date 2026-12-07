@@ -32,7 +32,9 @@ const std::string kIndexPath = "/tmp/linas_test_index.tsv";
 
 TEST_CASE(Backup_IndexPathUnderTarget) {
     const std::string path = CBackupIndex::IndexPath("/data/backup");
-    CHECK_CONTAINS(path, "/data/backup/");
+    // Windows 的 path::string() 用 '\\'；用 fs::path 比较（平台无关）
+    CHECK_EQ(fs::path(path).parent_path().lexically_normal(),
+             fs::path("/data/backup").lexically_normal());
     CHECK_CONTAINS(path, ".linas-backup-index");
 }
 

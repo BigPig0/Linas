@@ -2,6 +2,7 @@
 #include "linas.h"
 
 int main(int argc, char** argv) {
+    linas_win_init_console();
     linas::AppArgs args;
     if(!linas::ParseArgs(argc, argv, args) || args.help) {
         linas::PrintUsage(argv[0], "存储管理服务（磁盘发现与存储池/卷管理）");

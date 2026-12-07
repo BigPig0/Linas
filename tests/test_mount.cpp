@@ -72,6 +72,7 @@ TEST_CASE(Mount_LocalDriver_WriteFile) {
                           std::istreambuf_iterator<char>());
     CHECK_EQ(got.size(), payload.size());
     CHECK(got == payload);
+    in.close();                                        // Windows 无法删除仍被打开的文件
     fs::remove_all(root);
 }
 
@@ -124,6 +125,7 @@ TEST_CASE(Mount_LocalDriver_ReadToFile) {
     const std::string got((std::istreambuf_iterator<char>(in)),
                           std::istreambuf_iterator<char>());
     CHECK(got == payload);
+    in.close();                                        // Windows 无法删除仍被打开的文件
     fs::remove_all(root);
 }
 

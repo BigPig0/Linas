@@ -39,26 +39,59 @@ struct RemuxContext {
     }
 };
 
+/** 目录部分（含结尾分隔符；无目录返回空）。保留源路径的分隔符风格。 */
+std::string DirPartOf(const std::string& src) {
+    const size_t slash = src.find_last_of("/\\");
+    return slash == std::string::npos ? std::string() : src.substr(0, slash + 1);
+}
+
+/** 主名（去掉目录与最后一个扩展名） */
+std::string StemOf(const std::string& src) {
+    const size_t slash = src.find_last_of("/\\");
+    std::string name = slash == std::string::npos ? src : src.substr(slash + 1);
+    const size_t dot = name.find_last_of('.');
+    if(dot != std::string::npos && dot > 0)
+        name.resize(dot);
+    return name;
+}
+
+/** 最后一个扩展名（小写，含点；无则空） */
+std::string ExtOf(const std::string& src) {
+    const size_t slash = src.find_last_of("/\\");
+    std::string name = slash == std::string::npos ? src : src.substr(slash + 1);
+    const size_t dot = name.find_last_of('.');
+    if(dot == std::string::npos || dot == 0)
+        return std::string();
+    std::string ext = name.substr(dot);
+    for(char& c : ext) {
+        if(c >= 'A' && c <= 'Z')
+            c = static_cast<char>(c - 'A' + 'a');
+    }
+    return ext;
+}
+
+/** 用源路径的分隔符风格拼接目录与文件名（fs::path 在 Windows 会统一成 '\\'） */
+std::string JoinLikeSrc(const std::string& src, const std::string& name) {
+    return DirPartOf(src) + name;
+}
+
 } // namespace
 
 std::string CVideoRemux::SuggestOutput(const std::string& src) {
-    const fs::path path(src);
-    const std::string stem = path.stem().string();
-    const std::string dir = path.parent_path().string();
+    const std::string stem = StemOf(src);
     // 优先 <主名>.mp4；已存在（或源本身是 mp4）则 <主名>.remux.mp4，仍冲突则追加序号。
     // 绝不覆盖已有文件（转封装是附加产物，不破坏源或既有文件）。
     std::string name = stem + ".mp4";
-    if(path.extension() == ".mp4")
+    if(ExtOf(src) == ".mp4")
         name = stem + ".remux.mp4";
     std::error_code ec;
-    fs::path candidate = fs::path(dir) / name;
-    if(fs::exists(candidate, ec)) {
+    if(fs::exists(fs::path(JoinLikeSrc(src, name)), ec)) {
         const std::string base = stem + ".remux";
         name = base + ".mp4";
-        for(int i = 2; fs::exists(fs::path(dir) / name, ec) && i < 1000; ++i)
+        for(int i = 2; fs::exists(fs::path(JoinLikeSrc(src, name)), ec) && i < 1000; ++i)
             name = base + "-" + std::to_string(i) + ".mp4";
     }
-    return (fs::path(dir) / name).string();
+    return JoinLikeSrc(src, name);
 }
 
 bool CVideoRemux::Run(const std::string& src, const std::string& dst, Result* result,
@@ -180,8 +213,18 @@ bool CVideoRemux::Run(const std::string& src, const std::string& dst, Result* re
 namespace linas {
 
 std::string CVideoRemux::SuggestOutput(const std::string& src) {
-    const fs::path path(src);
-    return (path.parent_path() / (path.stem().string() + ".mp4")).string();
+    // 与 ffmpeg 版一致：保留源路径的分隔符风格，绝不覆盖已有文件
+    const size_t slash = src.find_last_of("/\\");
+    std::string name = slash == std::string::npos ? src : src.substr(slash + 1);
+    const size_t dot = name.find_last_of('.');
+    if(dot != std::string::npos && dot > 0)
+        name.resize(dot);
+    const std::string dir = slash == std::string::npos ? std::string() : src.substr(0, slash + 1);
+    std::string out = dir + name + ".mp4";
+    std::error_code ec;
+    for(int i = 2; fs::exists(fs::path(out), ec) && i < 1000; ++i)
+        out = dir + name + "-" + std::to_string(i) + ".mp4";
+    return out;
 }
 
 bool CVideoRemux::Run(const std::string&, const std::string&, Result*, std::string& error) {
