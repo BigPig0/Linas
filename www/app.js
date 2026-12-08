@@ -5612,169 +5612,177 @@ async function refreshDownloadTasks() {
     return dlView.order === 'asc' ? cmp : -cmp;
   });
 
-  // ---- 侧栏计数（基于全量；状态/位置/搜索为前端过滤）----
-  const side = { '': 0 };
-  const roots = {};
+  // 统计条（全量合计）
   let sumDl = 0, sumUl = 0;
   for (const t of all) {
-    const bucket = dlTaskBucket(t);
-    side[''] = (side[''] || 0) + 1;
-    side[bucket] = (side[bucket] || 0) + 1;
-    roots[t.destRoot] = (roots[t.destRoot] || 0) + 1;
     sumDl += t.downloadRate || 0;
     sumUl += t.uploadRate || 0;
   }
-  renderDlSidebar(side, roots);
+  const stats = document.getElementById('dlStats');
+  if (stats) stats.innerHTML =
+    `<span>↓ ${humanSize(sumDl)}/s</span><span>↑ ${humanSize(sumUl)}/s</span>` +
+    `<span>任务 ${all.length} 项</span>`;
 
-  // ---- 前端过滤：状态 / 保存位置 / 名称搜索 ----
+  // 前端过滤：状态下拉 / 名称搜索
   const q = (dlView.search || '').trim().toLowerCase();
   const rows = all.filter(t => {
     if (dlView.status && dlTaskBucket(t) !== dlView.status) return false;
-    if (dlView.rootKey && t.destRoot !== dlView.rootKey) return false;
     if (q && !String(t.name || '').toLowerCase().includes(q)) return false;
     return true;
   });
-  window.__filteredCount = rows.length;
-  const statsEl = document.getElementById('dlStats');
-  if (statsEl) statsEl.innerHTML =
-    `<span>↓ ${humanSize(sumDl)}/s</span><span>↑ ${humanSize(sumUl)}/s</span>` +
-    `<span>显示 ${rows.length} / 共 ${all.length} 项</span>`;
 
-  if (!rows.length) {
-    body.innerHTML = '<div class="drive-empty"><div class="drive-empty-icon">📥</div>' +
-      '<p>' + (all.length ? '当前筛选没有任务' : '暂无任务') + '</p>' +
-      '<span class="muted">点「新建下载」添加磁力 / 种子 / HTTP 任务</span></div>';
+  const tbody = document.getElementById('dlTaskTbody');
+  const tableAlive = !!tbody;                     // 已有表格 → 只原地更新
+  const detailOpen = !!document.querySelector('.dl-detail-row');
+
+  if (!tableAlive) {
+    // ---- 首次渲染：完整表格 + 事件委托（后续刷新不重建） ----
+    body.innerHTML = '<div class="drive-list"><table class="files mount-files task-table dl-table">' +
+      '<thead><tr><th class="col-sel"><input type="checkbox" id="dlSelAll"></th>' +
+      '<th class="col-kind">类型</th><th>任务</th><th>状态</th><th>大小</th>' +
+      '<th>速度</th><th>进度</th><th class="col-acts"></th></tr></thead>' +
+      '<tbody id="dlTaskTbody">' +
+      rows.map(taskRowHtml).join('') +
+      (rows.length ? '' :
+        '<tr><td colspan="8"><div class="drive-empty">' +
+        '<div class="drive-empty-icon">📥</div><p>' +
+        (all.length ? '当前筛选没有任务' : '暂无任务') + '</p>' +
+        '<span class="muted">点「新建下载」添加磁力 / 种子 / HTTP 任务</span></div></td></tr>') +
+      '</tbody></table></div>';
+
+    // 事件委托：按钮 / 详情链接 / 勾选（表格重建时绑一次即可）
+    const tbodyEl = document.getElementById('dlTaskTbody');
+    tbodyEl.addEventListener('click', async (e) => {
+      const detailLink = e.target.closest('[data-dl-detail]');
+      if (detailLink) {
+        e.preventDefault();
+        toggleDownloadDetail(Number(detailLink.dataset.dlDetail));
+        return;
+      }
+      const btn = e.target.closest('[data-dl-act]');
+      if (!btn) return;
+      const id = btn.dataset.id;
+      const act = btn.dataset.dlAct;
+      try {
+        if (act === 'pause') await api(`/api/downloads/${id}/pause`, { method: 'POST' });
+        else if (act === 'resume') await api(`/api/downloads/${id}/resume`, { method: 'POST' });
+        else if (act === 'retry') await api(`/api/downloads/${id}/retry`, { method: 'POST' });
+        else if (act === 'cancel') {
+          if (!(await modalConfirm('取消该下载？已下载的临时文件会被清理。', { okText: '取消任务' }))) return;
+          await api(`/api/downloads/${id}/cancel`, { method: 'POST' });
+        } else if (act === 'del') {
+          if (!(await modalConfirm('删除任务记录？已完成的数据会保留在网盘中。', { danger: true, okText: '删除' }))) return;
+          await api(`/api/downloads/${id}`, { method: 'DELETE' });
+        } else if (act === 'deldata') {
+          if (!(await modalConfirm('删除任务并同时删除已下载的数据？不可恢复。',
+                                   { danger: true, okText: '删除数据' }))) return;
+          await api(`/api/downloads/${id}?deleteData=1`, { method: 'DELETE' });
+        }
+      } catch (err) { notify('操作失败：' + err); }
+      refreshDownloadTasks();
+    });
+    tbodyEl.addEventListener('change', (e) => {
+      const box = e.target.closest('[data-dlsel]');
+      if (!box) return;
+      if (box.checked) dlSel[box.dataset.dlsel] = true;
+      else delete dlSel[box.dataset.dlsel];
+      updateDlSelButtons();
+    });
+    const selAll = document.getElementById('dlSelAll');
+    if (selAll) selAll.onchange = () => {
+      document.querySelectorAll('#dlTaskTbody [data-dlsel]').forEach(box => {
+        box.checked = selAll.checked;
+        if (selAll.checked) dlSel[box.dataset.dlsel] = true;
+        else delete dlSel[box.dataset.dlsel];
+      });
+      updateDlSelButtons();
+    };
     updateDlSelButtons();
     return;
   }
-  // 可点击列排序（后端白名单键），当前排序列显示箭头
-  const th = (label, key, cls) => {
-    const arrow = dlView.sort === key
-      ? (dlView.order === 'asc' ? ' ↑' : ' ↓') : '';
-    return `<th data-dlsort="${esc(key)}"${cls ? ` class="${cls}"` : ''}>${label}${arrow}</th>`;
-  };
-  body.innerHTML = '<div class="drive-list"><table class="files mount-files task-table dl-table">' +
-    '<thead><tr><th class="col-sel"><input type="checkbox" id="dlSelAll"></th>' +
-    '<th class="col-kind">类型</th>' + th('任务', 'name') + th('状态', 'status') +
-    th('大小', 'size') + th('速度', 'rate') + th('进度', 'progress') +
-    '<th class="col-acts"></th></tr></thead><tbody>' +
-    rows.map(taskRowHtml).join('') + '</tbody></table></div>';
-  document.querySelectorAll('#dlTaskBody [data-dlsort]').forEach(el => el.onclick = () => {
-    const key = el.dataset.dlsort;
-    if (dlView.sort === key) dlView.order = dlView.order === 'asc' ? 'desc' : 'asc';
-    else { dlView.sort = key; dlView.order = 'desc'; }
-    refreshDownloadTasks();
-  });
-  document.querySelectorAll('#dlTaskBody [data-dl-act]').forEach(btn => btn.onclick = async () => {
-    const id = btn.dataset.id;
-    const act = btn.dataset.dlAct;
-    try {
-      if (act === 'pause') await api(`/api/downloads/${id}/pause`, { method: 'POST' });
-      else if (act === 'resume') await api(`/api/downloads/${id}/resume`, { method: 'POST' });
-      else if (act === 'retry') await api(`/api/downloads/${id}/retry`, { method: 'POST' });
-      else if (act === 'cancel') {
-        if (!(await modalConfirm('取消该下载？已下载的临时文件会被清理。', { okText: '取消任务' }))) return;
-        await api(`/api/downloads/${id}/cancel`, { method: 'POST' });
-      } else if (act === 'del') {
-        if (!(await modalConfirm('删除任务记录？已完成的数据会保留在网盘中。', { danger: true, okText: '删除' }))) return;
-        await api(`/api/downloads/${id}`, { method: 'DELETE' });
-      } else if (act === 'deldata') {
-        if (!(await modalConfirm('删除任务并同时删除已下载的数据？不可恢复。',
-                                 { danger: true, okText: '删除数据' }))) return;
-        await api(`/api/downloads/${id}?deleteData=1`, { method: 'DELETE' });
+
+  // ---- 原地更新：不重建表格（保住横向滚动 / 详情展开 / 焦点） ----
+  const existing = {};
+  tbody.querySelectorAll('tr[data-dl-id]').forEach(tr => existing[tr.dataset.dlId] = tr);
+  const seen = {};
+  for (const t of rows) {
+    const id = String(t.id);
+    seen[id] = true;
+    const tr = existing[id];
+    if (!tr) continue;               // 详情展开期间跳过新增行，关闭后自然出现
+    updateDlTaskRow(tr, t);
+  }
+  for (const id in existing)
+    if (!seen[id]) existing[id].remove();
+  // 重新排序：把现有行按目标顺序移动（appendChild 移动节点不影响横向滚动）；
+  // 详情展开时跳过重排，避免详情行错位
+  if (!detailOpen)
+    for (const t of rows) {
+      const tr = existing[String(t.id)];
+      if (tr) tbody.appendChild(tr);
+    }
+  // 空表提示
+  let emptyHint = body.querySelector('.drive-empty');
+  if (!rows.length && !emptyHint) {
+    const hint = document.createElement('tr');
+    hint.innerHTML = '<td colspan="8"><div class="drive-empty">' +
+      '<div class="drive-empty-icon">📥</div><p>当前筛选没有任务</p></div></td>';
+    tbody.appendChild(hint);
+  } else if (rows.length && emptyHint) {
+    emptyHint.closest('tr').remove();
+  }
+}
+
+/** 原地更新一行里会变的文字/进度条/按钮，不动整行 DOM（保留滚动与勾选）。 */
+function updateDlTaskRow(tr, t) {
+  const isDl = t.kind === 'dl';
+  const status = isDl
+    ? dlStatusText(t.status)
+    : ({ running: t.kind === 'push' ? '上传中' : '转存中',
+         done: '已完成', failed: '失败' }[t.state] || t.state);
+  const st = tr.querySelector('[data-dl-status]');
+  if (st && st.textContent !== status) {
+    st.textContent = status;
+    // 状态变化 → 操作按钮组不同，重绘操作列
+    const actCell = tr.querySelector('td.acts');
+    if (actCell && isDl) actCell.innerHTML = dlActionButtons(t);
+  }
+  const errSmall = tr.querySelector('td[data-label="状态"] small.error');
+  if (t.error) {
+    if (errSmall) errSmall.textContent = t.error;
+    else {
+      const cell = tr.querySelector('td[data-label="状态"]');
+      if (cell) {
+        const el = document.createElement('small');
+        el.className = 'error';
+        el.textContent = t.error;
+        cell.appendChild(el);
       }
-    } catch (e) { notify('操作失败：' + e); }
-    refreshDownloadTasks();
-  });
-  document.querySelectorAll('#dlTaskBody [data-dl-detail]').forEach(a => a.onclick = (e) => {
-    e.preventDefault();
-    toggleDownloadDetail(Number(a.dataset.dlDetail));
-  });
-  document.querySelectorAll('#dlTaskBody [data-dlsel]').forEach(box => box.onchange = () => {
-    if (box.checked) dlSel[box.dataset.dlsel] = true;
-    else delete dlSel[box.dataset.dlsel];
-    updateDlSelButtons();
-  });
-  const selAll = document.getElementById('dlSelAll');
-  if (selAll) selAll.onchange = () => {
-    document.querySelectorAll('#dlTaskBody [data-dlsel]').forEach(box => {
-      box.checked = selAll.checked;
-      if (selAll.checked) dlSel[box.dataset.dlsel] = true;
-      else delete dlSel[box.dataset.dlsel];
-    });
-    updateDlSelButtons();
-  };
-  updateDlSelButtons();
-}
+    }
+  } else if (errSmall) errSmall.remove();
 
-/** 批量操作作用到勾选的任务（继续 / 暂停 / 删除记录）。 */
-async function dlSelAction(action) {
-  const ids = Object.keys(dlSel);
-  if (!ids.length) return;
-  for (const id of ids) {
-    try {
-      if (action === 'resume') await api(`/api/downloads/${id}/resume`, { method: 'POST' });
-      else if (action === 'pause') await api(`/api/downloads/${id}/pause`, { method: 'POST' });
-      else if (action === 'delete') await api(`/api/downloads/${id}`, { method: 'DELETE' });
-    } catch (e) { notify('任务 ' + id + ' 操作失败：' + e); }
-    delete dlSel[id];
+  const pct = isDl
+    ? Math.max(0, Math.min(100, (t.progress || 0) / 10))
+    : (t.totalBytes > 0
+        ? Math.min(100, Math.round((t.doneBytes || 0) / t.totalBytes * 100)) : 0);
+  const bar = tr.querySelector('.dl-bar span');
+  if (bar) bar.style.width = pct + '%';
+  const nums = tr.querySelector('[data-dl-nums]');
+  if (nums) {
+    const eta = isDl && t.etaSeconds > 0 ? ' · ' + fmtEta(t.etaSeconds) : '';
+    const ratioTxt = isDl && t.ratio ? ' · 分享率 ' + t.ratio / 1000 : '';
+    nums.textContent = `${pct.toFixed(1)}%${eta}${ratioTxt}`;
   }
-  notify('已对 ' + ids.length + ' 个任务执行' +
-         (action === 'resume' ? '继续' : action === 'pause' ? '暂停' : '删除'));
-  updateDlSelButtons();
-  refreshDownloadTasks();
-}
-
-function updateDlSelButtons() {
-  const n = Object.keys(dlSel).length;
-  ['dlSelResume', 'dlSelPause', 'dlSelDelete'].forEach(id => {
-    const b = document.getElementById(id);
-    if (b) b.disabled = n === 0;
-  });
-  const counter = document.getElementById('dlSelCount');
-  if (counter) counter.textContent = n ? `已选 ${n} 项` : '';
-}
-
-/** 侧栏：状态与保存位置计数（qB 风格过滤栏） */
-function renderDlSidebar(side, roots) {
-  const statusEl = document.getElementById('dlSideStatus');
-  if (statusEl) {
-    const order = ['', 'downloading', 'queued', 'fetching_metadata', 'paused',
-                   'moving', 'done', 'failed', 'cancelled'];
-    statusEl.innerHTML = order.map(st => {
-      const n = side[st] || 0;
-      if (!n && st) return '';
-      const label = st ? DL_STATUS_TEXT[st] : '全部';
-      const active = dlView.status === st ? ' active' : '';
-      return `<button type="button" class="dl-fchip${active}" data-dlst="${esc(st)}">` +
-        `${esc(label)} <span class="n">${n}</span></button>`;
-    }).join('');
-    statusEl.querySelectorAll('[data-dlst]').forEach(b => b.onclick = () => {
-      dlView.status = b.dataset.dlst;
-      refreshDownloadTasks();
-    });
-  }
-  const rootEl = document.getElementById('dlSideRoots');
-  if (rootEl) {
-    const rootMap = (state.downloadInfo && state.downloadInfo.roots) || [];
-    const labelOf = (key) => {
-      const hit = rootMap.find(r => r.key === key);
-      return hit ? hit.label : (key === '@private' ? '我的网盘' : key);
-    };
-    const entries = Object.entries(roots).sort((a, b) => b[1] - a[1]);
-    rootEl.innerHTML = entries.map(([key, n]) => {
-      const active = dlView.rootKey === key ? ' active' : '';
-      return `<button type="button" class="dl-fchip${active}" data-dlroot="${esc(key)}">` +
-        `${esc(labelOf(key))} <span class="n">${n}</span></button>`;
-    }).join('');
-    rootEl.querySelectorAll('[data-dlroot]').forEach(b => b.onclick = () => {
-      dlView.rootKey = dlView.rootKey === b.dataset.dlroot ? '' : b.dataset.dlroot;
-      refreshDownloadTasks();
-    });
+  const rate = tr.querySelector('.col-rate');
+  if (rate) {
+    rate.innerHTML = isDl
+      ? `↓ ${humanSize(t.downloadRate || 0)}/s` +
+        (t.uploadRate ? `<br>↑ ${humanSize(t.uploadRate)}/s` : '')
+      : '—';
   }
 }
 
-/** 批量操作（暂停全部 / 继续全部 / 清空已结束），仅作用于自己的任务。 */
+/** 批量操作（暂停全部 / 继续全部 / 清空已结束），仅作用于自己的任务。 *//** 批量操作（暂停全部 / 继续全部 / 清空已结束），仅作用于自己的任务。 */
 async function dlBatch(action, status, deleteData) {
   try {
     const r = await api('/api/downloads/batch', {
@@ -5797,107 +5805,206 @@ async function toggleDownloadDetail(id) {
   }
   const tr = document.createElement('tr');
   tr.className = 'dl-detail-row';
-  tr.innerHTML = '<td colspan="5"><div class="dl-detail">加载中…</div></td>';
+  tr.innerHTML = '<td colspan="8"><div class="dl-detail">加载中…</div></td>';
   row.after(tr);
   const box = tr.querySelector('.dl-detail');
   try {
     const task = await (await api('/api/downloads/' + id)).json();
-    let html = '<div class="muted">来源：' + esc(task.source || '（种子文件）') + '</div>';
-    if (task.infoHash) html += '<div class="muted">info-hash：<code>' + esc(task.infoHash) + '</code></div>';
-    if (task.finalPath) html += '<div class="muted">落点：' + esc(task.finalPath) + '</div>';
-    if (task.btState) html += '<div class="muted">BT 状态：' + esc(task.btState) +
-      (task.seeding ? ' · 做种中' : '') + '</div>';
-    const limDown = Math.round((task.downloadLimit || 0) / 1024);
-    const limUp = Math.round((task.uploadLimit || 0) / 1024);
-    html += '<h4>限速</h4><div class="dl-opts">' +
-      `<label>下载限速 <input id="dlLimDown" type="number" min="0" value="${limDown}">` +
-      ' KB/s（0=全局限速）</label>' +
-      `<label>上传限速 <input id="dlLimUp" type="number" min="0" value="${limUp}">` +
-      ' KB/s（0=全局限速）</label></div>' +
-      `<button data-dl-save-limits="${id}">保存限速</button>`;
-    if (Array.isArray(task.files) && task.files.length) {
-      html += '<h4>文件选择</h4><div class="dl-files">';
-      task.files.forEach(f => {
-        html += `<label><input type="checkbox" data-dl-file="${f.index}"` +
-          (f.selected ? ' checked' : '') + `> ${esc(f.path)} <small class="muted">` +
-          humanSize(f.size) + '</small></label>';
-      });
-      html += '</div><button data-dl-save-files="' + id + '">保存文件选择</button>';
-    }
-    if (Array.isArray(task.trackers) && task.trackers.length) {
-      html += '<h4>Tracker</h4><div class="dl-trackers">' +
-        task.trackers.map(t => '<div>' + esc(t) + '</div>').join('') + '</div>';
-    }
-    if (task.kind === 'bt') {
-      html += '<h4>追加 Tracker（资源少的种子补 peer，每行一个 URL）</h4>' +
-        '<textarea id="dlTrkAdd" rows="4" class="dl-trk-add" ' +
-        'placeholder="http://tracker.example.com:6969/announce"></textarea>' +
-        '<div class="dl-trk-btns">' +
-        `<button data-dl-add-trackers="${id}" data-replace="0">追加</button>` +
-        `<button data-dl-add-trackers="${id}" data-replace="1">替换全部</button>` +
-        '</div>';
-    }
-    if (Array.isArray(task.peers) && task.peers.length) {
-      html += '<h4>Peer（前 ' + task.peers.length + ' 个）</h4><table class="dl-peers"><tbody>' +
-        task.peers.map(p => '<tr><td>' + esc(p.address) + '</td><td>' + esc(p.client || '') +
-          '</td><td>' + p.progress / 10 + '%</td><td>↓' + humanSize(p.downloadRate) +
-          '/s ↑' + humanSize(p.uploadRate) + '/s</td></tr>').join('') +
-        '</tbody></table>';
-    }
-    box.innerHTML = html;
-    const saveLimits = box.querySelector('[data-dl-save-limits]');
-    if (saveLimits) saveLimits.onclick = async () => {
-      const kb = (sel) => Math.max(0, Number(box.querySelector(sel).value || 0)) * 1024;
-      try {
-        await api(`/api/downloads/${saveLimits.dataset.dlSaveLimits}/limits`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ downloadLimit: kb('#dlLimDown'),
-                                 uploadLimit: kb('#dlLimUp') })
-        });
-        notify('限速已保存');
-        refreshDownloadTasks();
-      } catch (e) { notify('保存失败：' + e); }
-    };
-    const save = box.querySelector('[data-dl-save-files]');
-    if (save) save.onclick = async () => {
-      const selected = Array.from(box.querySelectorAll('[data-dl-file]:checked'))
-        .map(el => Number(el.dataset.dlFile));
-      try {
-        await api(`/api/downloads/${save.dataset.dlSaveFiles}/files`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ selected })
-        });
-        notify('文件选择已保存');
-        refreshDownloadTasks();
-      } catch (e) { notify('保存失败：' + e); }
-    };
-    box.querySelectorAll('[data-dl-add-trackers]').forEach(btn => {
-      btn.onclick = async () => {
-        const textarea = box.querySelector('#dlTrkAdd');
-        const urls = String(textarea.value || '').split(/\r?\n/)
-          .map(l => l.trim()).filter(l => l && l.includes('://'));
-        if (!urls.length) { notify('请粘贴 tracker URL（每行一个）'); return; }
-        const replace = btn.dataset.replace === '1';
-        if (replace && !(await modalConfirm('替换将移除现有全部 tracker，确定？',
-                                            { danger: true, okText: '替换' }))) return;
-        try {
-          const resp = await (await api(`/api/downloads/${btn.dataset.dlAddTrackers}/trackers`, {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ urls, replace })
-          })).json();
-          notify(`已${replace ? '替换' : '追加'} ${urls.length} 个 tracker，现共 ${resp.trackers.length} 个`);
-          refreshDownloadTasks();
-        } catch (e) { notify('添加失败：' + e); }
-      };
-    });
+    box.innerHTML = downloadDetailHtml(task);
+    wireDownloadDetail(box, task);
   } catch (e) {
     box.innerHTML = `<p class="error">${esc(String(e))}</p>`;
   }
 }
 
+/** 任务详情内容（qB 风格：常规 / 限速 / 文件 / Tracker / Peer）。 */
+function downloadDetailHtml(task) {
+  const id = task.id;
+  const peerCount = Array.isArray(task.peers) ? task.peers.length : 0;
+  const trkCount = Array.isArray(task.trackers) ? task.trackers.length : 0;
+  let html = '<h4>常规</h4><div class="dl-gen">' +
+    `状态：${esc(dlStatusText(task.status))}` +
+    (task.error ? ` · <span class="error">${esc(task.error)}</span>` : '') + '<br>' +
+    `已下载 ${humanSize(task.downloadedBytes || 0)} / ${humanSize(task.totalBytes || 0)} · ` +
+    `进度 ${(task.progress / 10).toFixed(1)}%<br>` +
+    `速度 ↓ ${humanSize(task.downloadRate || 0)}/s · ↑ ${humanSize(task.uploadRate || 0)}/s · ` +
+    `分享率 ${(task.ratio || 0) / 1000} · 剩余 ` +
+    `${task.etaSeconds > 0 ? fmtEta(task.etaSeconds) : '—'}<br>` +
+    `连接 peer ${peerCount} 个 · tracker ${trkCount} 个<br>` +
+    `<div class="muted">来源：${esc(task.source || '（种子文件）')}` +
+    (task.infoHash ? ` · info-hash：<code>${esc(task.infoHash)}</code>` : '') + '</div>' +
+    (task.stagingPath ? `<div class="muted">暂存：${esc(task.stagingPath)}</div>` : '') +
+    (task.finalPath ? `<div class="muted">落点：${esc(task.finalPath)}</div>` : '') +
+    (task.btState ? `<div class="muted">BT 状态：${esc(task.btState)}` +
+      (task.seeding ? ' · 做种中' : '') + '</div>' : '') +
+    '</div>';
+  const limDown = Math.round((task.downloadLimit || 0) / 1024);
+  const limUp = Math.round((task.uploadLimit || 0) / 1024);
+  html += '<h4>限速</h4><div class="dl-opts">' +
+    `<label>下载限速 <input id="dlLimDown" type="number" min="0" value="${limDown}">` +
+    ' KB/s（0=全局限速）</label>' +
+    `<label>上传限速 <input id="dlLimUp" type="number" min="0" value="${limUp}">` +
+    ' KB/s（0=全局限速）</label></div>' +
+    `<button data-dl-save-limits="${id}">保存限速</button>`;
+  if (Array.isArray(task.files) && task.files.length) {
+    html += '<h4>文件下载情况</h4><div class="dl-files">';
+    task.files.forEach(f => {
+      const fpct = f.size > 0 ? Math.min(100, Math.round((f.downloaded || 0) / f.size * 100)) : 0;
+      html += `<label><input type="checkbox" data-dl-file="${f.index}"` +
+        (f.selected ? ' checked' : '') + `> ${esc(f.path)} ` +
+        `<small class="muted">${humanSize(f.downloaded || 0)} / ${humanSize(f.size)}（${fpct}%）</small></label>`;
+    });
+    html += '</div><button data-dl-save-files="' + id + '">保存文件选择</button>';
+  }
+  if (Array.isArray(task.trackers) && task.trackers.length) {
+    html += '<h4>Tracker（' + task.trackers.length + '）</h4><div class="dl-trackers">' +
+      task.trackers.map(t => '<div>' + esc(t) + '</div>').join('') + '</div>';
+  }
+  if (task.kind === 'bt') {
+    html += '<h4>追加 Tracker（资源少的种子补 peer，每行一个 URL）</h4>' +
+      '<textarea id="dlTrkAdd" rows="4" class="dl-trk-add" ' +
+      'placeholder="http://tracker.example.com:6969/announce"></textarea>' +
+      '<div class="dl-trk-btns">' +
+      `<button data-dl-add-trackers="${id}" data-replace="0">追加</button>` +
+      `<button data-dl-add-trackers="${id}" data-replace="1">替换全部</button>` +
+      '</div>';
+  }
+  if (Array.isArray(task.peers) && task.peers.length) {
+    html += '<h4>Peer（前 ' + task.peers.length + ' 个）</h4><table class="dl-peers"><tbody>' +
+      task.peers.map(p => '<tr><td>' + esc(p.address) + '</td><td>' + esc(p.client || '') +
+        '</td><td>' + p.progress / 10 + '%</td><td>↓' + humanSize(p.downloadRate) +
+        '/s ↑' + humanSize(p.uploadRate) + '/s</td></tr>').join('') +
+      '</tbody></table>';
+  }
+  html += '<div class="dl-detail-foot">' +
+    `<button data-dl-refresh-detail="${id}">刷新详情</button></div>`;
+  return html;
+}
+
+/** 详情交互绑定（限速 / 文件选择 / 追加 tracker / 刷新）。 */
+function wireDownloadDetail(box, task) {
+  const id = task.id;
+  const saveLimits = box.querySelector('[data-dl-save-limits]');
+  if (saveLimits) saveLimits.onclick = async () => {
+    const kb = (sel) => Math.max(0, Number(box.querySelector(sel).value || 0)) * 1024;
+    try {
+      await api(`/api/downloads/${saveLimits.dataset.dlSaveLimits}/limits`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ downloadLimit: kb('#dlLimDown'),
+                               uploadLimit: kb('#dlLimUp') })
+      });
+      notify('限速已保存');
+      refreshDownloadTasks();
+    } catch (e) { notify('保存失败：' + e); }
+  };
+  const save = box.querySelector('[data-dl-save-files]');
+  if (save) save.onclick = async () => {
+    const selected = Array.from(box.querySelectorAll('[data-dl-file]:checked'))
+      .map(el => Number(el.dataset.dlFile));
+    try {
+      await api(`/api/downloads/${save.dataset.dlSaveFiles}/files`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ selected })
+      });
+      notify('文件选择已保存');
+      refreshDownloadTasks();
+    } catch (e) { notify('保存失败：' + e); }
+  };
+  box.querySelectorAll('[data-dl-add-trackers]').forEach(btn => {
+    btn.onclick = async () => {
+      const textarea = box.querySelector('#dlTrkAdd');
+      const urls = String(textarea.value || '').split(/\r?\n/)
+        .map(l => l.trim()).filter(l => l && l.includes('://'));
+      if (!urls.length) { notify('请粘贴 tracker URL（每行一个）'); return; }
+      const replace = btn.dataset.replace === '1';
+      if (replace && !(await modalConfirm('替换将移除现有全部 tracker，确定？',
+                                          { danger: true, okText: '替换' }))) return;
+      try {
+        const resp = await (await api(`/api/downloads/${btn.dataset.dlAddTrackers}/trackers`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ urls, replace })
+        })).json();
+        notify(`已${replace ? '替换' : '追加'} ${urls.length} 个 tracker，现共 ${resp.trackers.length} 个`);
+        refreshDownloadTasks();
+      } catch (e) { notify('添加失败：' + e); }
+    };
+  });
+  const refreshBtn = box.querySelector('[data-dl-refresh-detail]');
+  if (refreshBtn) refreshBtn.onclick = async () => {
+    try {
+      const fresh = await (await api('/api/downloads/' + id)).json();
+      box.innerHTML = downloadDetailHtml(fresh);
+      wireDownloadDetail(box, fresh);
+    } catch (e) { notify('刷新详情失败：' + e); }
+  };
+}
+
+/** 端口检测：结果渲染到 box（页面/弹窗共用）。 */
+async function runPortTest(box, btn) {
+  if (!box) return;
+  if (btn) btn.disabled = true;
+  box.hidden = false;
+  box.innerHTML = '<p class="muted">检测中…（需要已开启 BT 并运行片刻）</p>';
+  try {
+    const r = await (await api('/api/downloads/session/port-test',
+      { method: 'POST' })).json();
+    const natText = { public: '公网直连', nat: '路由器后（有公网出口）',
+      cgnat: '运营商大内网（CGNAT）', unknown: '未知（稍后再试）' }[r.nat] || r.nat;
+    box.innerHTML =
+      `<div>观测外部地址：<b>${esc(r.externalIp || '尚未观测到')}</b>` +
+      `（本机：${esc((r.lanIps || []).join(', ') || '—')}）</div>` +
+      `<div>BT 监听端口：<b>${esc(r.listenPort)}</b>（TCP+UDP）</div>` +
+      `<div>NAT 判定：<b>${esc(natText)}</b> · UPnP：${esc(r.upnpLog || '尚无结果')}</div>` +
+      `<div>DHT：${r.dht ? '开启' : '关闭'} · 路由表节点 ${r.dhtNodes >= 0 ? r.dhtNodes : '未知'} 个</div>` +
+      `<div class="muted">${esc(r.advice || '')}</div>`;
+  } catch (e) {
+    box.innerHTML = `<p class="error">${esc(String(e))}</p>`;
+  }
+  if (btn) btn.disabled = false;
+}
+
+/** 任务列表自动刷新（页面/弹窗共用一个定时器；无容器时空转）。 */
+function startDlAutoRefresh() {
+  if (dlTasksTimer)
+    clearInterval(dlTasksTimer);
+  dlTasksTimer = setInterval(() => {
+    if (!document.getElementById('dlTaskBody')) return;
+    if (document.querySelector('.dl-detail-row')) return;   // 详情展开时不覆盖编辑
+    refreshDownloadTasks();
+  }, 3000);
+}
+
+function updateDlSelButtons() {
+  const n = Object.keys(dlSel).length;
+  ['dlSelResume', 'dlSelPause', 'dlSelDelete'].forEach(id2 => {
+    const b = document.getElementById(id2);
+    if (b) b.disabled = n === 0;
+  });
+  const counter = document.getElementById('dlSelCount');
+  if (counter) counter.textContent = n ? `已选 ${n} 项` : '';
+}
+
+/** 批量操作作用到勾选的任务（继续 / 暂停 / 删除记录）。 */
+async function dlSelAction(action) {
+  const ids = Object.keys(dlSel);
+  if (!ids.length) return;
+  for (const id of ids) {
+    try {
+      if (action === 'resume') await api(`/api/downloads/${id}/resume`, { method: 'POST' });
+      else if (action === 'pause') await api(`/api/downloads/${id}/pause`, { method: 'POST' });
+      else if (action === 'delete') await api(`/api/downloads/${id}`, { method: 'DELETE' });
+    } catch (e) { notify('任务 ' + id + ' 操作失败：' + e); }
+    delete dlSel[id];
+  }
+  notify('已对 ' + ids.length + ' 个任务执行' +
+         (action === 'resume' ? '继续' : action === 'pause' ? '暂停' : '删除'));
+  updateDlSelButtons();
+  refreshDownloadTasks();
+}
+
 /**
  * BT 下载页（左侧导航）：qBittorrent WebUI 风格。
- * 左侧过滤栏（状态 / 保存位置）+ 工具栏（新建下载 / 批量 / 搜索）+ 任务表 + 状态条。
+ * 工具栏（状态过滤 / 批量 / 搜索 / 新建下载）+ 任务表 + 底部状态条。
  */
 async function renderDownloads(panel) {
   let info = { enabled: true, bt: false, engineReady: false, roots: [] };
@@ -5908,82 +6015,60 @@ async function renderDownloads(panel) {
 
   const enabled = !!info.enabled && !!info.engineReady;
   const btOn = !!info.bt;
+  const statusOptions = DL_STATUS_FILTERS.map(([v, t]) =>
+    `<option value="${esc(v)}"${dlView.status === v ? ' selected' : ''}>${esc(t)}</option>`).join('');
   panel.innerHTML =
-    '<div class="dl-page">' +
-      '<aside class="dl-side">' +
-        '<div class="dl-side-title">状态</div>' +
-        '<div id="dlSideStatus"></div>' +
-        '<div class="dl-side-title">保存位置</div>' +
-        '<div id="dlSideRoots"></div>' +
-      '</aside>' +
-      '<div class="dl-main">' +
-        '<div class="drive-head">' +
-          '<div class="drive-title">' +
-            '<span class="drive-glyph">📥</span>' +
-            '<div class="drive-title-text">' +
-              '<div class="drive-name">BT 下载</div>' +
-              '<div class="drive-sub">磁力 / 种子 / HTTP 离线下载</div>' +
-            '</div>' +
-          '</div>' +
-          '<div class="drive-actions">' +
-            `<button id="dlNew" class="ghost" type="button"` +
-              `${enabled ? '' : ' disabled title="离线下载未启用"'}>＋ 新建下载</button>` +
-            (isAdmin() && btOn ? '<button id="dlPortTest" class="ghost" type="button">端口检测</button>' : '') +
-            (isAdmin() && btOn ? '<button id="dlBtSettings" class="ghost" type="button">BT 设置</button>' : '') +
-          '</div>' +
+    '<div class="drive-head">' +
+      '<div class="drive-title">' +
+        '<span class="drive-glyph">📥</span>' +
+        '<div class="drive-title-text">' +
+          '<div class="drive-name">BT 下载</div>' +
+          '<div class="drive-sub">磁力 / 种子 / HTTP 离线下载</div>' +
         '</div>' +
-        '<div class="drive-bar">' +
-          '<div class="dl-batch">' +
-            '<span id="dlSelCount" class="muted"></span>' +
-            '<button id="dlSelResume" type="button" disabled>继续</button>' +
-            '<button id="dlSelPause" type="button" disabled>暂停</button>' +
-            '<button id="dlSelDelete" type="button" class="danger" disabled>删除</button>' +
-          '</div>' +
-          '<div class="drive-tools">' +
-            '<div class="drive-search">' +
-              '<input id="dlSearch" type="search" placeholder="搜索任务名…" ' +
-              'autocomplete="off" spellcheck="false" value="' + esc(dlView.search || '') + '">' +
-            '</div>' +
-          '</div>' +
-        '</div>' +
-        '<div id="dlPortResult" class="dl-port-result" hidden></div>' +
-        '<div id="dlTaskBody">' +
-          (enabled ? '<p class="muted">加载中…</p>'
-                   : '<p class="muted">离线下载未启用：请管理员在配置中开启 [Download] enable。</p>') +
-        '</div>' +
-        '<div class="dl-statusbar" id="dlStats"></div>' +
       '</div>' +
-    '</div>';
+      '<div class="drive-actions">' +
+        `<button id="dlNew" class="ghost" type="button"` +
+          `${enabled ? '' : ' disabled title="离线下载未启用"'}>＋ 新建下载</button>` +
+        (isAdmin() && btOn ? '<button id="dlPortTest" class="ghost" type="button">端口检测</button>' : '') +
+        (isAdmin() && btOn ? '<button id="dlBtSettings" class="ghost" type="button">BT 设置</button>' : '') +
+      '</div>' +
+    '</div>' +
+    '<div class="drive-bar">' +
+      '<label class="task-filter">状态 <select id="dlFilterStatus">' +
+        statusOptions + '</select></label>' +
+      '<span class="dl-spacer"></span>' +
+      '<span id="dlSelCount" class="muted"></span>' +
+      '<button id="dlSelResume" type="button" disabled>继续</button>' +
+      '<button id="dlSelPause" type="button" disabled>暂停</button>' +
+      '<button id="dlSelDelete" type="button" disabled>删除</button>' +
+      '<div class="drive-tools">' +
+        '<div class="drive-search">' +
+          '<input id="dlSearch" type="search" placeholder="搜索任务名…" ' +
+          'autocomplete="off" spellcheck="false" value="' + esc(dlView.search || '') + '">' +
+        '</div>' +
+      '</div>' +
+    '</div>' +
+    '<div id="dlPortResult" class="dl-port-result" hidden></div>' +
+    '<div id="dlTaskBody">' +
+      (enabled ? '<p class="muted">加载中…</p>'
+               : '<p class="muted">离线下载未启用：请管理员在配置中开启 [Download] enable。</p>') +
+    '</div>' +
+    '<div class="dl-statusbar" id="dlStats"></div>';
 
   const newBtn = panel.querySelector('#dlNew');
   if (newBtn) newBtn.onclick = () => openDownloadDialog();
 
   const portBox = panel.querySelector('#dlPortResult');
   const portBtn = panel.querySelector('#dlPortTest');
-  if (portBtn && portBox) portBtn.onclick = async () => {
-    portBtn.disabled = true;
-    portBox.hidden = false;
-    portBox.innerHTML = '<p class="muted">检测中…</p>';
-    try {
-      const r = await (await api('/api/downloads/session/port-test',
-        { method: 'POST' })).json();
-      const natText = { public: '公网直连', nat: '路由器后（有公网出口）',
-        cgnat: '运营商大内网（CGNAT）', unknown: '未知（稍后再试）' }[r.nat] || r.nat;
-      portBox.innerHTML =
-        `<div>观测外部地址：<b>${esc(r.externalIp || '尚未观测到')}</b>` +
-        `（本机：${esc((r.lanIps || []).join(', ') || '—')}）</div>` +
-        `<div>BT 监听端口：<b>${esc(r.listenPort)}</b>（TCP+UDP）</div>` +
-        `<div>NAT 判定：<b>${esc(natText)}</b> · UPnP：${esc(r.upnpLog || '尚无结果')}</div>` +
-        `<div>DHT：${r.dht ? '开启' : '关闭'} · 路由表节点 ${r.dhtNodes >= 0 ? r.dhtNodes : '未知'} 个</div>` +
-        `<div class="muted">${esc(r.advice || '')}</div>`;
-    } catch (e) {
-      portBox.innerHTML = `<p class="error">${esc(String(e))}</p>`;
-    }
-    portBtn.disabled = false;
-  };
+  if (portBtn && portBox) portBtn.onclick = () => runPortTest(portBox, portBtn);
   const btSettingsBtn = panel.querySelector('#dlBtSettings');
   if (btSettingsBtn) btSettingsBtn.onclick = () => openBtSessionDialog();
 
+  const statusSel = panel.querySelector('#dlFilterStatus');
+  if (statusSel) statusSel.onchange = (e) => {
+    dlView.status = e.target.value;
+    refreshDownloadTasks();
+  };
   const search = panel.querySelector('#dlSearch');
   if (search) {
     search.oninput = () => {
@@ -6005,17 +6090,6 @@ async function renderDownloads(panel) {
 
   startDlAutoRefresh();
   await refreshDownloadTasks();
-}
-
-/** 任务列表自动刷新（页面/弹窗共用一个定时器；无容器时空转） */
-function startDlAutoRefresh() {
-  if (dlTasksTimer)
-    clearInterval(dlTasksTimer);
-  dlTasksTimer = setInterval(() => {
-    if (!document.getElementById('dlTaskBody')) return;
-    if (document.querySelector('.dl-detail-row')) return;   // 详情展开时不覆盖编辑
-    refreshDownloadTasks();
-  }, 3000);
 }
 
 async function openDownloadTasks() {
@@ -6063,27 +6137,7 @@ async function openDownloadTasks() {
   };
   const portBtn = dlg.querySelector('#dlPortTest');
   const portBox = dlg.querySelector('#dlPortResult');
-  if (portBtn && portBox) portBtn.onclick = async () => {
-    portBtn.disabled = true;
-    portBox.hidden = false;
-    portBox.innerHTML = '<p class="muted">检测中…（需要已开启 BT 并运行片刻）</p>';
-    try {
-      const r = await (await api('/api/downloads/session/port-test',
-        { method: 'POST' })).json();
-      const natText = { public: '公网直连', nat: '路由器后（有公网出口）',
-        cgnat: '运营商大内网（CGNAT）', unknown: '未知（稍后再试）' }[r.nat] || r.nat;
-      portBox.innerHTML =
-        `<div>观测外部地址：<b>${esc(r.externalIp || '尚未观测到')}</b>` +
-        `（本机：${esc((r.lanIps || []).join(', ') || '—')}）</div>` +
-        `<div>BT 监听端口：<b>${esc(r.listenPort)}</b>（TCP+UDP）</div>` +
-        `<div>NAT 判定：<b>${esc(natText)}</b> · UPnP：${esc(r.upnpLog || '尚无结果')}</div>` +
-        `<div>DHT：${r.dht ? '开启' : '关闭'} · 路由表节点 ${r.dhtNodes >= 0 ? r.dhtNodes : '未知'} 个</div>` +
-        `<div class="muted">${esc(r.advice || '')}</div>`;
-    } catch (e) {
-      portBox.innerHTML = `<p class="error">${esc(String(e))}</p>`;
-    }
-    portBtn.disabled = false;
-  };
+  if (portBtn && portBox) portBtn.onclick = () => runPortTest(portBox, portBtn);
   await refreshDownloadTasks();
   startDlAutoRefresh();
 }

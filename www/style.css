@@ -1825,7 +1825,11 @@ table.mount-files td.acts .act-menu button:hover { background: var(--bg-soft);
   max-height: 180px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
 .dl-detail .dl-trk-add { width: 100%; min-height: 72px; font-size: 12.5px;
   font-family: monospace; }
+/* 任务详情：常规信息块 */
+.dl-detail .dl-gen { font-size: 13px; line-height: 1.7; word-break: break-all; }
+.dl-detail .dl-detail-foot { margin-top: 8px; }
 .dl-detail .dl-trk-btns { margin-top: 6px; display: flex; gap: 8px; }
+.dl-detail h4 { margin: 10px 0 4px; font-size: 13px; color: var(--muted); }
 .dl-port-result { margin: 8px 0; padding: 8px 12px; background: var(--bg-soft);
   border-radius: 8px; font-size: 13px; display: flex; flex-direction: column;
   gap: 4px; word-break: break-all; }
