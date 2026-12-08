@@ -5672,6 +5672,15 @@ async function toggleDownloadDetail(dlg, id) {
       html += '<h4>Tracker</h4><div class="dl-trackers">' +
         task.trackers.map(t => '<div>' + esc(t) + '</div>').join('') + '</div>';
     }
+    if (task.kind === 'bt') {
+      html += '<h4>追加 Tracker（资源少的种子补 peer，每行一个 URL）</h4>' +
+        '<textarea id="dlTrkAdd" rows="4" class="dl-trk-add" ' +
+        'placeholder="http://tracker.example.com:6969/announce"></textarea>' +
+        '<div class="dl-trk-btns">' +
+        `<button data-dl-add-trackers="${id}" data-replace="0">追加</button>` +
+        `<button data-dl-add-trackers="${id}" data-replace="1">替换全部</button>` +
+        '</div>';
+    }
     if (Array.isArray(task.peers) && task.peers.length) {
       html += '<h4>Peer（前 ' + task.peers.length + ' 个）</h4><table class="dl-peers"><tbody>' +
         task.peers.map(p => '<tr><td>' + esc(p.address) + '</td><td>' + esc(p.client || '') +
@@ -5706,6 +5715,25 @@ async function toggleDownloadDetail(dlg, id) {
         refreshDownloadTasks();
       } catch (e) { notify('保存失败：' + e); }
     };
+    box.querySelectorAll('[data-dl-add-trackers]').forEach(btn => {
+      btn.onclick = async () => {
+        const textarea = box.querySelector('#dlTrkAdd');
+        const urls = String(textarea.value || '').split(/\r?\n/)
+          .map(l => l.trim()).filter(l => l && l.includes('://'));
+        if (!urls.length) { notify('请粘贴 tracker URL（每行一个）'); return; }
+        const replace = btn.dataset.replace === '1';
+        if (replace && !(await modalConfirm('替换将移除现有全部 tracker，确定？',
+                                            { danger: true, okText: '替换' }))) return;
+        try {
+          const resp = await (await api(`/api/downloads/${btn.dataset.dlAddTrackers}/trackers`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ urls, replace })
+          })).json();
+          notify(`已${replace ? '替换' : '追加'} ${urls.length} 个 tracker，现共 ${resp.trackers.length} 个`);
+          refreshDownloadTasks();
+        } catch (e) { notify('添加失败：' + e); }
+      };
+    });
   } catch (e) {
     box.innerHTML = `<p class="error">${esc(String(e))}</p>`;
   }

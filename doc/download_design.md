@@ -419,6 +419,7 @@ bool ResolveRoot(const User& user, const std::string& key,
 | DELETE | `/api/downloads/<id>?deleteData=1` | owner/管理员 | 删除任务；`deleteData=1` 同时删已完成数据 |
 | POST | `/api/downloads/<id>/files` | owner/管理员 | 选择文件 `{selected:[0,2,3]}`（BT；运行中亦可） |
 | POST | `/api/downloads/<id>/limits` | owner/管理员 | 单任务限速 `{downloadLimit,uploadLimit}`（字节/秒） |
+| POST | `/api/downloads/<id>/trackers` | owner/管理员 | BT 追加/替换 tracker `{urls:[≤100],replace?}` → `{trackers:[合并后]}`；持久化于 `options_json.extraTrackers`（重启有效），并立即 force_reannounce + 保存 resume。资源少的种子靠粘贴公开 tracker 列表补 peer（qBittorrent 导入的任务自带其原 tracker 列表） |
 | POST | `/api/downloads/batch` | 登录（非只读） | 批量操作 `{action:pause\|resume\|clear,status?,deleteData?}`，仅作用于自己的任务，返回 `{action,affected}` |
 | GET | `/api/downloads/session` | 管理员 | 全局会话状态：版本、端口、DHT/PEX/LSD、全局限速、连接数 |
 | POST | `/api/downloads/session` | 管理员 | 修改全局限速 / 备用限速 / DHT 开关（端口需重启） |

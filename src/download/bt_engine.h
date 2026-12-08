@@ -56,6 +56,8 @@ public:
         int64_t     downloadLimit = 0;      // 字节/秒；0 = 不限
         int64_t     uploadLimit = 0;
         std::vector<int> selectedFiles;     // 空 = 全部
+        std::vector<std::string> extraTrackers; // 追加 tracker（任务持久化在 options_json）
+        bool        replaceTrackers = false;    // true = 用 extraTrackers 替换全部 tracker
     };
 
     struct FileInfo {
@@ -183,6 +185,8 @@ public:
 
     void SetFileSelection(int64_t id, const std::vector<int>& selected);
     void SetLimits(int64_t id, int64_t downloadLimit, int64_t uploadLimit);
+    /** 追加/替换任务的 tracker（资源少的种子补 peer 用）；完成后触发 save resume。 */
+    void AddTrackers(int64_t id, const std::vector<std::string>& urls, bool replace);
 
     /** 读取单个任务快照；不存在返回 false。 */
     bool Snapshot(int64_t id, TorrentSnapshot& out) const;

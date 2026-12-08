@@ -719,6 +719,18 @@ bool CBtEngine::Add(const TorrentParams& params, std::string& error) {
     if(!params.infoHash.empty() && !atp.ti)
         atp.info_hashes.v1 = Sha1FromHex(params.infoHash);
 
+    // 任务持久化的追加/替换 tracker（options_json.extraTrackers）
+    if(params.replaceTrackers && !params.extraTrackers.empty()) {
+        atp.trackers.clear();
+        for(const auto& url : params.extraTrackers)
+            atp.trackers.push_back(url);
+    } else if(!params.extraTrackers.empty()) {
+        for(const auto& url : params.extraTrackers)
+            if(std::find(atp.trackers.begin(), atp.trackers.end(), url)
+               == atp.trackers.end())
+                atp.trackers.push_back(url);
+    }
+
     m_impl->Post([params, atp = std::move(atp)](Impl& impl) mutable {
         impl.AddTorrent(std::move(atp), params);
     });
@@ -843,6 +855,37 @@ void CBtEngine::SetLimits(int64_t id, int64_t downloadLimit, int64_t uploadLimit
             static_cast<int>(std::min<int64_t>(downloadLimit, 2000000000LL)));
         it->second.handle.set_upload_limit(
             static_cast<int>(std::min<int64_t>(uploadLimit, 2000000000LL)));
+    });
+}
+
+void CBtEngine::AddTrackers(int64_t id, const std::vector<std::string>& urls,
+                            bool replace) {
+    if(!m_impl || !m_impl->available)
+        return;
+    m_impl->Post([id, urls, replace](Impl& impl) {
+        auto it = impl.entries.find(id);
+        if(it == impl.entries.end())
+            return;
+        auto& handle = it->second.handle;
+        if(replace) {
+            std::vector<lt::announce_entry> list;
+            for(const auto& url : urls)
+                list.emplace_back(url);
+            handle.replace_trackers(list);
+            it->second.trackers = urls;
+        } else {
+            for(const auto& url : urls) {
+                if(std::find(it->second.trackers.begin(),
+                             it->second.trackers.end(), url)
+                   == it->second.trackers.end()) {
+                    handle.add_tracker(lt::announce_entry(url));
+                    it->second.trackers.push_back(url);
+                }
+            }
+        }
+        // 立即向新 tracker announce 并持久化（写 resume，重启不丢）
+        handle.force_reannounce();
+        handle.save_resume_data();
     });
 }
 
@@ -1086,6 +1129,7 @@ void CBtEngine::Resume(int64_t) {}
 void CBtEngine::Remove(int64_t, bool) {}
 void CBtEngine::SetFileSelection(int64_t, const std::vector<int>&) {}
 void CBtEngine::SetLimits(int64_t, int64_t, int64_t) {}
+void CBtEngine::AddTrackers(int64_t, const std::vector<std::string>&, bool) {}
 bool CBtEngine::InspectTorrent(const std::string&, TorrentMeta&, std::string& error) const {
     error = "BT 未启用（编译时未找到 libtorrent）";
     return false;

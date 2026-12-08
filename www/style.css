@@ -1821,7 +1821,11 @@ table.mount-files td.acts .act-menu button:hover { background: var(--bg-soft);
 .dl-files { display: flex; flex-direction: column; gap: 3px; max-height: 220px; overflow-y: auto; }
 .dl-files label { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--text); }
 .dl-files input { width: auto; margin: 0; }
-.dl-trackers { font-size: 12px; color: var(--muted); word-break: break-all; }
+.dl-trackers { font-size: 12px; color: var(--muted); word-break: break-all;
+  max-height: 180px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+.dl-detail .dl-trk-add { width: 100%; min-height: 72px; font-size: 12.5px;
+  font-family: monospace; }
+.dl-detail .dl-trk-btns { margin-top: 6px; display: flex; gap: 8px; }
 .dl-peers { font-size: 12px; border-collapse: collapse; }
 .dl-peers td { padding: 2px 8px 2px 0; }
 .dl-detail-row > td { background: color-mix(in srgb, var(--card) 88%, var(--line)); }

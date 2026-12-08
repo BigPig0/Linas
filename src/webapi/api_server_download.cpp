@@ -712,6 +712,42 @@ void CApiServer::HandleDownloads(uvNetPlus::Http::CHttpMsg& msg, const std::stri
             }
             cJSON_Delete(body);
             result = manager->SetFileSelection(user, id, selected, error);
+        } else if(action == "trackers" && msg.method == METHOD::POST) {
+            std::vector<std::string> urls;
+            bool replace = false;
+            std::vector<std::string> merged;
+            cJSON* body = cJSON_Parse(msg.content.c_str());
+            cJSON* list = body != nullptr
+                              ? cJSON_GetObjectItemCaseSensitive(body, "urls")
+                              : nullptr;
+            if(!cJSON_IsArray(list)) {
+                cJSON_Delete(body);
+                SendError(response, 400, "urls 必须是 tracker URL 数组");
+                return;
+            }
+            cJSON* item = nullptr;
+            cJSON_ArrayForEach(item, list) {
+                if(cJSON_IsString(item) && item->valuestring != nullptr &&
+                   *item->valuestring)
+                    urls.emplace_back(item->valuestring);
+            }
+            if(body != nullptr) {
+                const cJSON* rep =
+                    cJSON_GetObjectItemCaseSensitive(body, "replace");
+                replace = cJSON_IsTrue(rep);
+                cJSON_Delete(body);
+            }
+            std::vector<std::string> mergedOut;
+            result = manager->AddTaskTrackers(user, id, urls, replace, mergedOut,
+                                              error);
+            cJSON* out = cJSON_CreateObject();
+            cJSON* outArr = cJSON_CreateArray();
+            for(const auto& u : mergedOut)
+                cJSON_AddItemToArray(outArr, cJSON_CreateString(u.c_str()));
+            cJSON_AddItemToObject(out, "trackers", outArr);
+            SendJson(response, out);
+            cJSON_Delete(out);
+            return;
         } else {
             SendError(response, 404, "not found");
             return;

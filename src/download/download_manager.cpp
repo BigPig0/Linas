@@ -203,6 +203,24 @@ double JsonNumber(const std::string& json, const char* key, double fallback) {
     return value;
 }
 
+/** 读 options_json 里的字符串数组（extraTrackers 用）。 */
+std::vector<std::string> JsonStringArray(const std::string& json, const char* key) {
+    std::vector<std::string> out;
+    cJSON* root = cJSON_Parse(json.c_str());
+    if(root == nullptr)
+        return out;
+    const cJSON* arr = cJSON_GetObjectItemCaseSensitive(root, key);
+    if(cJSON_IsArray(arr)) {
+        const cJSON* item = nullptr;
+        cJSON_ArrayForEach(item, arr) {
+            if(cJSON_IsString(item) && item->valuestring != nullptr)
+                out.emplace_back(item->valuestring);
+        }
+    }
+    cJSON_Delete(root);
+    return out;
+}
+
 /** 递归统计目录内普通文件大小（不跟随符号链接）。 */
 uint64_t TreeSize(const fs::path& path, std::error_code& ec) {
     uint64_t total = 0;
@@ -265,6 +283,29 @@ bool MovePath(const fs::path& from, const fs::path& to, std::string& error) {
 }
 
 /** 改写 options_json 中的限速字段（保留其它字段）。 */
+/** 把 extraTrackers / trackersReplace 写进 options_json（保留其余键）。 */
+std::string WithTrackers(const std::string& optionsJson,
+                         const std::vector<std::string>& urls, bool replace) {
+    cJSON* root = cJSON_Parse(optionsJson.c_str());
+    if(root == nullptr || !cJSON_IsObject(root)) {
+        if(root != nullptr)
+            cJSON_Delete(root);
+        root = cJSON_CreateObject();
+    }
+    cJSON_Delete(cJSON_DetachItemFromObjectCaseSensitive(root, "extraTrackers"));
+    cJSON_Delete(cJSON_DetachItemFromObjectCaseSensitive(root, "trackersReplace"));
+    cJSON* arr = cJSON_CreateArray();
+    for(const auto& u : urls)
+        cJSON_AddItemToArray(arr, cJSON_CreateString(u.c_str()));
+    cJSON_AddItemToObject(root, "extraTrackers", arr);
+    cJSON_AddBoolToObject(root, "trackersReplace", replace);
+    char* printed = cJSON_PrintUnformatted(root);
+    std::string out = printed != nullptr ? printed : "{}";
+    cJSON_free(printed);
+    cJSON_Delete(root);
+    return out;
+}
+
 std::string WithLimits(const std::string& optionsJson, int64_t downloadLimit,
                        int64_t uploadLimit) {
     cJSON* root = cJSON_Parse(optionsJson.empty() ? "{}" : optionsJson.c_str());
@@ -1108,6 +1149,8 @@ CBtEngine::TorrentParams CDownloadManager::BtParamsOf(const DownloadTask& task) 
     }
     if(StartsWithNoCase(task.source, "magnet:?"))
         params.magnet = task.source;
+    params.extraTrackers = JsonStringArray(task.optionsJson, "extraTrackers");
+    params.replaceTrackers = OptionBool(task.optionsJson, "trackersReplace", false);
     return params;
 }
 
@@ -2220,6 +2263,68 @@ CDownloadManager::TaskAction CDownloadManager::SetFileSelection(
     task.files = files;
     m_bt->SetFileSelection(id, selected);
     m_bt->Update(BtParamsOf(task));
+    return TaskAction::Ok;
+}
+
+CDownloadManager::TaskAction CDownloadManager::AddTaskTrackers(
+    const User& user, int64_t id, const std::vector<std::string>& urls,
+    bool replace, std::vector<std::string>& mergedOut, std::string& error) {
+    mergedOut.clear();    if(urls.empty()) {
+        error = "urls 为空";
+        return TaskAction::Conflict;
+    }
+    if(urls.size() > 100) {
+        error = "一次最多 100 个 tracker";
+        return TaskAction::Conflict;
+    }
+    for(const auto& url : urls) {
+        if(url.size() < 8 || url.find("://") == std::string::npos) {
+            error = "tracker 格式不正确（应为 announce URL）：" + url;
+            return TaskAction::Conflict;
+        }
+    }
+    DownloadTask task;
+    switch(GetTask(user, id, task, error)) {
+        case TaskAccess::Ok:        break;
+        case TaskAccess::NotFound:  return TaskAction::NotFound;
+        case TaskAccess::Denied:    return TaskAction::Denied;
+        case TaskAccess::Error:     return TaskAction::Error;
+    }
+    if(task.kind != "bt") {
+        error = "仅 BT 任务支持追加 tracker";
+        return TaskAction::Conflict;
+    }
+    // 与已有 extraTrackers 合并（追加模式去重；替换模式直接用传入列表）
+    std::vector<std::string> merged;
+    if(!replace) {
+        cJSON* root = cJSON_Parse(task.optionsJson.c_str());
+        const cJSON* arr = root != nullptr
+            ? cJSON_GetObjectItemCaseSensitive(root, "extraTrackers") : nullptr;
+        if(cJSON_IsArray(arr)) {
+            const cJSON* item = nullptr;
+            cJSON_ArrayForEach(item, arr) {
+                if(cJSON_IsString(item) && item->valuestring != nullptr)
+                    merged.emplace_back(item->valuestring);
+            }
+        }
+        if(root != nullptr)
+            cJSON_Delete(root);
+        for(const auto& u : urls)
+            if(std::find(merged.begin(), merged.end(), u) == merged.end())
+                merged.push_back(u);
+    } else {
+        merged = urls;
+    }
+    if(!m_store->UpdateOptions(id, WithTrackers(task.optionsJson, merged, replace))) {
+        error = "保存 tracker 失败";
+        return TaskAction::Error;
+    }
+    if(m_bt) {
+        m_bt->AddTrackers(id, urls, replace);
+        task.optionsJson = WithTrackers(task.optionsJson, merged, replace);
+        m_bt->Update(BtParamsOf(task));   // 让引擎记住 extraTrackers（重启恢复用）
+    }
+    mergedOut = merged;
     return TaskAction::Ok;
 }
 

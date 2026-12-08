@@ -173,6 +173,15 @@ public:
     TaskAction SetTaskLimits(const User& user, int64_t id, int64_t downloadLimit,
                              int64_t uploadLimit, std::string& error);
 
+    /**
+     * BT 任务追加/替换 tracker（资源少的种子补 peer 用）。
+     * urls 为 tracker announce URL 列表；replace=true 时替换全部 tracker。
+     * 合并结果持久化在 options_json.extraTrackers，重启后仍生效。
+     */
+    TaskAction AddTaskTrackers(const User& user, int64_t id,
+                               const std::vector<std::string>& urls, bool replace,
+                               std::vector<std::string>& mergedOut, std::string& error);
+
     /** BT 文件选择（运行中亦可）；selected 为文件索引集合，空表示全部取消。 */
     TaskAction SetFileSelection(const User& user, int64_t id,
                                 const std::vector<int>& selected, std::string& error);
