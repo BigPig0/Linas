@@ -806,6 +806,249 @@ CDownloadManager::CreateResult CDownloadManager::CreateTask(const User& user,
     return CreateResult::Ok;
 }
 
+/*==================== qBittorrent 任务导入（管理员） ====================*/
+
+bool CDownloadManager::ScanQbDir(const std::string& dir,
+                                 std::vector<QbScanItem>& out, std::string& error) {
+    out.clear();
+    error.clear();
+    if(!m_btAvailable || m_bt == nullptr) {
+        error = "BT 未启用";
+        return false;
+    }
+    std::error_code ec;
+    std::string expanded = dir;
+    if(expanded.rfind("~/", 0) == 0) {
+        const char* home = getenv("HOME");
+        if(home && *home) expanded = std::string(home) + expanded.substr(1);
+    }
+    const fs::path base(expanded);
+    if(!fs::is_directory(base, ec)) {
+        error = "目录不存在: " + expanded;
+        return false;
+    }
+    for(fs::directory_iterator it(base, ec), end; it != end; it.increment(ec)) {
+        if(ec) break;
+        const std::string name = it->path().filename().string();
+        // 只认 <hash>.torrent；跳过 .fastresume 与其残片（qB 崩溃遗留 .wbXXXX 等）
+        if(name.size() < 8 || name.substr(name.size() - 8) != ".torrent")
+            continue;
+        QbScanItem item;
+        item.hash = it->path().stem().string();
+        CBtEngine::TorrentMeta meta;
+        if(!m_bt->InspectTorrent(it->path().string(), meta, item.error)) {
+            out.push_back(item);
+            continue;
+        }
+        item.name = meta.name;
+        item.totalBytes = meta.totalBytes;
+        item.fileCount = meta.fileCount;
+        const fs::path resume = base / (item.hash + ".fastresume");
+        if(fs::exists(resume, ec)) {
+            CBtEngine::QbResumeInfo info;
+            if(m_bt->InspectResume(resume.string(), it->path().string(),
+                                   info, item.error)) {
+                item.haveBytes = info.haveBytes;
+                item.savePath = info.savePath;
+            }
+        } else {
+            item.error = "缺少 fastresume（无法续传）";
+        }
+        out.push_back(item);
+    }
+    return true;
+}
+
+bool CDownloadManager::ImportQbTasks(const User& user, const std::string& dir,
+                                     const std::vector<std::string>& hashes,
+                                     const std::string& destRootKey,
+                                     const std::string& destPath,
+                                     std::vector<QbImportResult>& results,
+                                     std::string& error) {
+    results.clear();
+    error.clear();
+    if(!m_btAvailable || m_bt == nullptr) {
+        error = "BT 未启用";
+        return false;
+    }
+    if(!Enabled()) {
+        error = "离线下载未启用";
+        return false;
+    }
+    std::string expanded = dir;
+    if(expanded.rfind("~/", 0) == 0) {
+        const char* home = getenv("HOME");
+        if(home && *home) expanded = std::string(home) + expanded.substr(1);
+    }
+    const fs::path base(expanded);
+    std::error_code ec;
+    if(!fs::is_directory(base, ec)) {
+        error = "目录不存在: " + expanded;
+        return false;
+    }
+    // 目标位置校验（与 CreateTask 同口径）
+    const std::vector<DownloadRoot> roots = Roots(user);
+    const DownloadRoot* root = nullptr;
+    for(const auto& item : roots) {
+        if(item.key == destRootKey) {
+            root = &item;
+            break;
+        }
+    }
+    if(root == nullptr) {
+        error = "目标位置不在白名单内";
+        return false;
+    }
+    if(!root->writable) {
+        error = "目标位置不可写";
+        return false;
+    }
+    fs::path target;
+    if(!ResolveRelative(*root, destPath, target, error))
+        return false;
+
+    const fs::path dataDir(m_settings.dataDir);
+
+    for(const auto& hash : hashes) {
+        QbImportResult result;
+        result.hash = hash;
+        const fs::path torrentPath = base / (hash + ".torrent");
+        const fs::path resumePath = base / (hash + ".fastresume");
+        do {
+            CBtEngine::TorrentMeta meta;
+            CBtEngine::QbResumeInfo info;
+            if(!m_bt->InspectTorrent(torrentPath.string(), meta, result.error))
+                break;
+            if(!m_bt->InspectResume(resumePath.string(), torrentPath.string(),
+                                    info, result.error))
+                break;
+            result.name = meta.name;
+            int64_t duplicate = 0;
+            if(m_store->FindActiveByInfoHash(std::string(), meta.infoHash, duplicate)) {
+                result.error = "该种子已在下载队列中";
+                break;
+            }
+            if(m_auth != nullptr && root->key == "@private") {
+                std::string quotaError;
+                if(!m_auth->CheckUserQuota(user.name, 0, quotaError)) {
+                    result.error = quotaError;
+                    break;
+                }
+            }
+            // qB 数据目录必须存在（save_path 取自 fastresume）
+            const fs::path savePath = fs::path(info.savePath);
+            if(!fs::is_directory(savePath, ec)) {
+                result.error = "原始数据目录不存在（" + info.savePath + "）";
+                break;
+            }
+            // 建任务行
+            DownloadTask task;
+            task.owner = user.name;
+            task.kind = "bt";
+            task.source = "qBittorrent 导入";
+            task.destRoot = root->key;
+            task.destPath = NormalizeRel(destPath);
+            task.status = DownloadStatus::Queued;
+            task.name = SanitizeName(meta.name, 0);
+            task.infoHash = meta.infoHash;
+            task.totalBytes = meta.totalBytes;
+            task.optionsJson = "{}";
+            task.etaSeconds = -1;
+            task.createdAt = Now();
+            task.updatedAt = task.createdAt;
+            const int64_t id = m_store->Insert(task, error);
+            if(id <= 0) {
+                const std::string insertError = error;
+                error.clear();
+                result.error = insertError.empty() ? "写入下载任务失败" : insertError;
+                break;
+            }
+            task.id = id;
+            task.name = SanitizeName(meta.name, id);
+            task.stagingPath = StagingDir(root->path, id).string();
+            task.resumePath =
+                (dataDir / "resume" / (std::to_string(id) + ".fastresume")).string();
+            task.torrentPath =
+                (dataDir / "torrents" / (std::to_string(id) + ".torrent")).string();
+            if(!m_store->UpdatePaths(id, task.stagingPath, task.torrentPath, task.resumePath)
+               || !m_store->UpdateMetadata(id, task.infoHash, task.name, task.totalBytes)) {
+                m_store->Remove(id);
+                result.error = "写入下载任务失败";
+                break;
+            }
+            fs::create_directories(task.stagingPath, ec);
+            if(ec) {
+                m_store->Remove(id);
+                result.error = "创建暂存目录失败: " + ec.message();
+                break;
+            }
+            // 逐文件移动 qB 数据到暂存目录（清单来自 fastresume 推导；
+            // 同盘 rename 保 mtime → 免重校验；失败整体回滚）
+            // 注意：save_path 是 qB 多任务共享的根目录，绝不能整目录搬运。
+            std::string filePrefix = info.savePath;
+            while(!filePrefix.empty() && filePrefix.back() == '/')
+                filePrefix.pop_back();
+            std::vector<std::pair<fs::path, fs::path>> moved;
+            bool moveFailed = false;
+            std::string moveError;
+            for(const auto& absSrc : info.files) {
+                // 目标相对路径 = 绝对路径去掉 save_path 前缀（即种子内布局）
+                std::string rel =
+                    absSrc.size() > filePrefix.size()
+                        && absSrc.compare(0, filePrefix.size(), filePrefix) == 0
+                    ? absSrc.substr(filePrefix.size()) : fs::path(absSrc).filename().string();
+                while(!rel.empty() && rel.front() == '/')
+                    rel.erase(rel.begin());
+                const fs::path dst = fs::path(task.stagingPath) / rel;
+                std::error_code mkEc;
+                fs::create_directories(dst.parent_path(), mkEc);
+                fs::rename(absSrc, dst, ec);
+                if(ec) {
+                    moveFailed = true;
+                    moveError = ec.message() + "（" + absSrc + "）";
+                    break;
+                }
+                moved.emplace_back(dst, absSrc);
+            }
+            if(moveFailed) {
+                std::error_code backEc;
+                for(const auto& [dst, src] : moved)
+                    fs::rename(dst, src, backEc);
+                m_store->Remove(id);
+                result.error = "移动原数据失败（qB 数据与目标不在同一磁盘分区？）: "
+                               + moveError;
+                break;
+            }
+            // 种子与 resume 数据复制进引擎目录
+            fs::copy_file(torrentPath, task.torrentPath,
+                          fs::copy_options::overwrite_existing, ec);
+            if(!ec)
+                fs::create_directories(fs::path(task.resumePath).parent_path(), ec);
+            if(!ec)
+                fs::copy_file(resumePath, task.resumePath,
+                              fs::copy_options::overwrite_existing, ec);
+            if(ec) {
+                // 尽量回滚：数据移回原目录、清理任务行
+                std::error_code backEc;
+                const fs::path staging(task.stagingPath);
+                for(const auto& [dst, src] : moved)
+                    fs::rename(dst, src, backEc);
+                fs::remove_all(staging, backEc);
+                m_store->Remove(id);
+                result.error = "保存种子数据失败: " + ec.message();
+                break;
+            }
+            result.ok = true;
+            result.id = id;
+            LINAS_INFO("qBittorrent 任务已导入: id=%lld hash=%s dest=%s/%s",
+                       static_cast<long long>(id), hash.c_str(),
+                       task.destRoot.c_str(), task.destPath.c_str());
+        } while(false);
+        results.push_back(result);
+    }
+    return true;
+}
+
 /*==================== 调度（D2） ====================*/
 
 bool CDownloadManager::HasAccess(const User& user, const DownloadTask& task) const {

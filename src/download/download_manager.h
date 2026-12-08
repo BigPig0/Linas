@@ -107,6 +107,40 @@ public:
     CreateResult CreateTask(const User& user, const CreateRequest& request, int64_t& id,
                             std::string& error);
 
+    /*================ qBittorrent 任务导入（管理员） ================*/
+
+    /** 扫描结果条目（BT_backup 里一对 .torrent + .fastresume）。 */
+    struct QbScanItem {
+        std::string hash;        // info-hash hex（文件名主干）
+        std::string name;
+        int64_t     totalBytes = 0;
+        int64_t     haveBytes = 0;
+        std::string savePath;    // qB 的 save_path（数据目录）
+        int         fileCount = 0;
+        std::string error;       // 非空 = 该条目不可导入
+    };
+    /** 单条导入结果。 */
+    struct QbImportResult {
+        std::string hash;
+        bool        ok = false;
+        int64_t     id = 0;
+        std::string name;
+        std::string error;
+    };
+
+    /** 扫描 qBittorrent 的 BT_backup 目录（成对的 .torrent + .fastresume）。 */
+    bool ScanQbDir(const std::string& dir, std::vector<QbScanItem>& out,
+                   std::string& error);
+    /**
+     * 导入所选 qB 任务：把 save_path 下的数据移动到新任务的暂存目录
+     * （同盘 rename，秒完成且保留 mtime → libtorrent 不必重校验），
+     * 复用原 fastresume 续传。要求 qBittorrent 已停止。
+     */
+    bool ImportQbTasks(const User& user, const std::string& dir,
+                       const std::vector<std::string>& hashes,
+                       const std::string& destRoot, const std::string& destPath,
+                       std::vector<QbImportResult>& results, std::string& error);
+
     /** 暂停 / 继续 / 取消 / 删除（owner 或管理员）。 */
     enum class TaskAction { Ok, NotFound, Denied, Conflict, Unavailable, Error };
 

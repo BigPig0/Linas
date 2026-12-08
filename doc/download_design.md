@@ -423,6 +423,8 @@ bool ResolveRoot(const User& user, const std::string& key,
 | GET | `/api/downloads/session` | 管理员 | 全局会话状态：版本、端口、DHT/PEX/LSD、全局限速、连接数 |
 | POST | `/api/downloads/session` | 管理员 | 修改全局限速 / 备用限速 / DHT 开关（端口需重启） |
 | POST | `/api/downloads/session/port-test` | 管理员 | 端口连通性测试（libtorrent `listen_port` + NAT 状态） |
+| POST | `/api/downloads/qb/scan` | 管理员 | 扫描 qBittorrent `BT_backup` 目录 `{dir}`（支持 `~` 开头）→ `{items:[{hash,name,totalBytes,haveBytes,savePath,fileCount,error}]}`（需成对的 `<hash>.torrent` + `<hash>.fastresume`） |
+| POST | `/api/downloads/qb/import` | 管理员 | 导入所选 qB 任务 `{dir,hashes:[≤64],destRoot,destPath}` → `{results:[{hash,ok,id,name,error}]}`；把 save_path 下的**任务文件**（按 fastresume 推导的文件清单）同盘移动到新任务暂存目录并复用原 fastresume 续传；qB 数据与目标跨磁盘分区时报错；导入前需停止 qBittorrent |
 
 ### 8.2 事件（WebSocket）
 

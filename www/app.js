@@ -5215,6 +5215,22 @@ async function openDownloadDialog() {
           '</label>' +
           '<span id="dlTorrentName" class="muted">未选择 .torrent</span>' +
         '</div>' +
+        (info.bt && isAdmin() ?
+        '<details class="dl-qb"><summary>导入 qBittorrent 未完成任务（管理员）</summary>' +
+          '<p class="picker-note muted">填 qBittorrent 的 BT_backup 目录（支持 ~ 开头）。' +
+          '导入会把原数据目录移动到 Linas 暂存区并<b>复用进度续传</b>；' +
+          '导入前请先退出 qBittorrent，且保存位置需与 qB 数据在同一磁盘分区。</p>' +
+          '<div class="dl-file-row">' +
+            '<input id="dlQbDir" type="text" class="dl-qb-dir" placeholder="例：~/.local/share/data/qBittorrent/BT_backup">' +
+            '<button id="dlQbScan" type="button" class="dl-file-btn">扫描</button>' +
+          '</div>' +
+          '<div id="dlQbList"></div>' +
+          '<div class="dl-file-row" id="dlQbActions" hidden>' +
+            '<span id="dlQbCount" class="muted" style="flex:1"></span>' +
+            '<button id="dlQbImport" type="button" class="dl-file-btn">导入所选（用上方保存位置）</button>' +
+          '</div>' +
+          '<p id="dlQbError" class="error"></p>' +
+        '</details>' : '') +
       '</div>' +
       '<label class="transfer-root">保存到' +
         '<select id="dlDestRoot">' + rootOptions + '</select>' +
@@ -5294,6 +5310,95 @@ async function openDownloadDialog() {
       torrentNameEl.textContent = '未选择';
     }
   };
+
+  // ---- qBittorrent 任务导入（管理员；BT 可用时渲染）----
+  const qbSection = dlg.querySelector('.dl-qb');
+  if (qbSection) {
+    const qbDir = qbSection.querySelector('#dlQbDir');
+    const qbList = qbSection.querySelector('#dlQbList');
+    const qbError = qbSection.querySelector('#dlQbError');
+    const qbActions = qbSection.querySelector('#dlQbActions');
+    const qbCount = qbSection.querySelector('#dlQbCount');
+    const qbImportBtn = qbSection.querySelector('#dlQbImport');
+    let qbHashes = [];
+    const updateQbCount = () => {
+      qbCount.textContent = '已选 ' + qbHashes.length + ' 项';
+      qbImportBtn.disabled = qbHashes.length === 0;
+    };
+    const renderQbList = (items) => {
+      qbList.innerHTML = items.length ? '<div class="dl-qb-table">' +
+        items.map(it => {
+          const pct = it.totalBytes > 0
+            ? Math.min(100, Math.round((it.haveBytes || 0) / it.totalBytes * 100)) : 0;
+          const pick = it.error
+            ? `<span class="error">${esc(it.error)}</span>`
+            : `<label class="qb-pick"><input type="checkbox" data-qb="${esc(it.hash)}"` +
+              ` checked> ${pct}% · ${humanSize(it.totalBytes)}</label>`;
+          return '<div class="qb-row">' +
+            `<label class="qb-name">${esc(it.name || it.hash)}</label>` +
+            `<span class="qb-meta">${pick}<small class="muted" title="${esc(it.savePath || '')}">` +
+            `${esc(it.savePath || '无 fastresume')}</small></span></div>`;
+        }).join('') + '</div>'
+        : '<p class="muted">没有找到任务（需成对的 .torrent 与 .fastresume）</p>';
+      qbHashes = items.filter(it => !it.error).map(it => it.hash);
+      qbList.querySelectorAll('input[data-qb]').forEach(box => {
+        box.onchange = () => {
+          if (box.checked) qbHashes.push(box.dataset.qb);
+          else qbHashes = qbHashes.filter(h => h !== box.dataset.qb);
+          updateQbCount();
+        };
+      });
+      updateQbCount();
+      qbActions.hidden = !items.length;
+    };
+    qbSection.querySelector('#dlQbScan').onclick = async () => {
+      qbError.textContent = '';
+      qbList.innerHTML = '<p class="muted">扫描中…</p>';
+      qbActions.hidden = true;
+      try {
+        const resp = await (await api('/api/downloads/qb/scan', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ dir: qbDir.value.trim() }) })).json();
+        renderQbList(resp.items || []);
+      } catch (e) {
+        qbList.innerHTML = '';
+        qbError.textContent = '扫描失败：' + e;
+      }
+    };
+    qbImportBtn.onclick = async () => {
+      if (!qbHashes.length) return;
+      if (!picker.root) {
+        qbError.textContent = '请先在上方选择保存位置';
+        return;
+      }
+      qbError.textContent = '';
+      qbImportBtn.disabled = true;
+      qbImportBtn.textContent = '导入中…';
+      try {
+        const resp = await (await api('/api/downloads/qb/import', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ dir: qbDir.value.trim(), hashes: qbHashes,
+            destRoot: picker.root.key, destPath: picker.path }) })).json();
+        const results = resp.results || [];
+        const okN = results.filter(r => r.ok).length;
+        const fail = results.filter(r => !r.ok);
+        if (fail.length) {
+          qbError.textContent = '成功 ' + okN + ' 项；失败：' +
+            fail.map(r => (r.name || r.hash.slice(0, 8)) + '（' + r.error + '）').join('、');
+          qbImportBtn.disabled = false;
+          qbImportBtn.textContent = '导入所选（用上方保存位置）';
+          return;
+        }
+        closeDownloadModal('downloadCreateDialog');
+        notify('已导入 ' + okN + ' 个 qBittorrent 任务');
+        openDownloadTasks();
+      } catch (e) {
+        qbError.textContent = '导入失败：' + e;
+        qbImportBtn.disabled = false;
+        qbImportBtn.textContent = '导入所选（用上方保存位置）';
+      }
+    };
+  }
 
   submitEl.onclick = async () => {
     const errorEl = dlg.querySelector('#dlError');

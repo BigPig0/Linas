@@ -423,6 +423,107 @@ void CApiServer::HandleDownloads(uvNetPlus::Http::CHttpMsg& msg, const std::stri
         return;
     }
 
+    if(path == "/api/downloads/qb/scan" && msg.method == METHOD::POST) {
+        // 扫描 qBittorrent BT_backup 目录（管理员；读取任意本机路径属特权操作）
+        if(!admin) {
+            SendError(response, 403, "仅管理员可导入 qBittorrent 任务");
+            return;
+        }
+        cJSON* root = cJSON_Parse(msg.content.c_str());
+        const cJSON* dirItem =
+            root ? cJSON_GetObjectItemCaseSensitive(root, "dir") : nullptr;
+        const std::string dir = (cJSON_IsString(dirItem) && dirItem->valuestring)
+            ? std::string(dirItem->valuestring) : std::string();
+        cJSON_Delete(root);
+        std::vector<CDownloadManager::QbScanItem> items;
+        std::string error;
+        if(!manager->ScanQbDir(dir, items, error)) {
+            SendError(response, 400, error.c_str());
+            return;
+        }
+        cJSON* out = cJSON_CreateObject();
+        cJSON* arr = cJSON_CreateArray();
+        for(const auto& item : items) {
+            cJSON* node = cJSON_CreateObject();
+            cJSON_AddStringToObject(node, "hash", item.hash.c_str());
+            cJSON_AddStringToObject(node, "name", item.name.c_str());
+            cJSON_AddNumberToObject(node, "totalBytes",
+                                    static_cast<double>(item.totalBytes));
+            cJSON_AddNumberToObject(node, "haveBytes",
+                                    static_cast<double>(item.haveBytes));
+            cJSON_AddStringToObject(node, "savePath", item.savePath.c_str());
+            cJSON_AddNumberToObject(node, "fileCount", item.fileCount);
+            cJSON_AddStringToObject(node, "error", item.error.c_str());
+            cJSON_AddItemToArray(arr, node);
+        }
+        cJSON_AddItemToObject(out, "items", arr);
+        SendJson(response, out);
+        cJSON_Delete(out);
+        return;
+    }
+
+    if(path == "/api/downloads/qb/import" && msg.method == METHOD::POST) {
+        if(!admin) {
+            SendError(response, 403, "仅管理员可导入 qBittorrent 任务");
+            return;
+        }
+        std::string dir, destRoot, destPath;
+        std::vector<std::string> hashes;
+        {
+            cJSON* root = cJSON_Parse(msg.content.c_str());
+            if(root != nullptr) {
+                auto str = [root](const char* key) {
+                    cJSON* item = cJSON_GetObjectItemCaseSensitive(root, key);
+                    return (cJSON_IsString(item) && item->valuestring)
+                        ? std::string(item->valuestring) : std::string();
+                };
+                dir = str("dir");
+                destRoot = str("destRoot");
+                destPath = str("destPath");
+                const cJSON* arr =
+                    cJSON_GetObjectItemCaseSensitive(root, "hashes");
+                if(cJSON_IsArray(arr)) {
+                    const cJSON* item = nullptr;
+                    cJSON_ArrayForEach(item, arr) {
+                        if(cJSON_IsString(item) && item->valuestring)
+                            hashes.emplace_back(item->valuestring);
+                    }
+                }
+                cJSON_Delete(root);
+            }
+        }
+        if(dir.empty() || hashes.empty()) {
+            SendError(response, 400, "缺少 dir 或 hashes");
+            return;
+        }
+        if(hashes.size() > 64) {
+            SendError(response, 400, "一次最多导入 64 项");
+            return;
+        }
+        std::vector<CDownloadManager::QbImportResult> results;
+        std::string error;
+        if(!manager->ImportQbTasks(user, dir, hashes, destRoot, destPath,
+                                   results, error)) {
+            SendError(response, 400, error.c_str());
+            return;
+        }
+        cJSON* out = cJSON_CreateObject();
+        cJSON* arr = cJSON_CreateArray();
+        for(const auto& item : results) {
+            cJSON* node = cJSON_CreateObject();
+            cJSON_AddStringToObject(node, "hash", item.hash.c_str());
+            cJSON_AddBoolToObject(node, "ok", item.ok);
+            cJSON_AddNumberToObject(node, "id", static_cast<double>(item.id));
+            cJSON_AddStringToObject(node, "name", item.name.c_str());
+            cJSON_AddStringToObject(node, "error", item.error.c_str());
+            cJSON_AddItemToArray(arr, node);
+        }
+        cJSON_AddItemToObject(out, "results", arr);
+        SendJson(response, out);
+        cJSON_Delete(out);
+        return;
+    }
+
     if(path == "/api/downloads/batch" && msg.method == METHOD::POST) {
         if(!writable) {
             SendError(response, 403, "只读令牌不能操作下载任务");

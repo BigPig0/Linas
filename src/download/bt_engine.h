@@ -112,10 +112,24 @@ public:
         int         fileCount = 0;
     };
 
+    /** qBittorrent 等外部客户端的 fastresume 静态信息（导入扫描用）。 */
+    struct QbResumeInfo {
+        std::string infoHash;       // v1 hex
+        std::string name;
+        int64_t     totalBytes = 0;
+        int         fileCount = 0;
+        std::string savePath;       // resume 里的 save_path（qB 数据目录）
+        int64_t     haveBytes = 0;  // 按 pieces 位图估算的已下载字节
+        std::vector<std::string> files;   // 每个文件的绝对路径（导入移动用）
+    };
+
     /** 解析 .torrent 文件；不依赖 session，可在主线程调用。 */
     bool InspectTorrent(const std::string& path, TorrentMeta& out, std::string& error) const;
     /** 解析磁力链接（拿 v1 info-hash 与 dn 名称）；不依赖 session。 */
     bool InspectMagnet(const std::string& magnet, TorrentMeta& out, std::string& error) const;
+    /** 解析 fastresume + .torrent（qBittorrent 导入扫描）；不依赖 session。 */
+    bool InspectResume(const std::string& resumePath, const std::string& torrentPath,
+                       QbResumeInfo& out, std::string& error) const;
 
     /** 全局 session 状态（GET /api/downloads/session）。 */    struct SessionInfo {
         bool        available = false;

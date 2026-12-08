@@ -890,6 +890,73 @@ bool CBtEngine::InspectMagnet(const std::string& magnet, TorrentMeta& out,
     return true;
 }
 
+bool CBtEngine::InspectResume(const std::string& resumePath,
+                              const std::string& torrentPath,
+                              QbResumeInfo& out, std::string& error) const {
+    error.clear();
+    if(!m_impl || !m_impl->available) {
+        error = "BT 引擎未启用";
+        return false;
+    }
+    // resume 数据（qBittorrent 的 BT_backup/<hash>.fastresume 是 libtorrent 格式）
+    lt::add_torrent_params atp;
+    {
+        std::ifstream in(resumePath, std::ios::binary);
+        if(!in) {
+            error = "fastresume 文件不存在";
+            return false;
+        }
+        std::vector<char> buffer((std::istreambuf_iterator<char>(in)),
+                                 std::istreambuf_iterator<char>());
+        lt::error_code ec;
+        atp = lt::read_resume_data(
+            lt::span<char const>(buffer.data(), buffer.size()), ec);
+        if(ec) {
+            error = "fastresume 解析失败（libtorrent 版本差异）: " + ec.message();
+            return false;
+        }
+    }
+    // 元数据以 .torrent 为准（fastresume 通常不含完整元数据）
+    lt::error_code tiEc;
+    const lt::torrent_info info(torrentPath, tiEc);
+    if(tiEc) {
+        error = "种子文件解析失败: " + tiEc.message();
+        return false;
+    }
+    out.infoHash = HexOf(info.info_hashes().v1);
+    out.name = info.name();
+    out.totalBytes = info.total_size();
+    out.fileCount = info.num_files();
+    out.savePath = atp.save_path;
+    // 每个文件的绝对路径：resume 自带 files（qB 映射路径）时直接用；
+    // 否则按「save_path + 种子内路径」推导，不存在时回退「save_path/种子名/…」
+    //（qB「创建子目录」布局）。扫描/导入都用它逐文件移动，绝不整目录搬运。
+    const int numFiles = info.num_files();
+    std::string prefix = atp.save_path;
+    while(!prefix.empty() && prefix.back() == '/')
+        prefix.pop_back();
+    for(int i = 0; i < numFiles; ++i) {
+        const std::string rel = info.files().file_path(lt::file_index_t(i));
+        const std::string first = prefix + "/" + rel;
+        std::error_code existsEc;
+        if(fs::exists(first, existsEc)) {
+            out.files.push_back(first);
+            continue;
+        }
+        out.files.push_back(prefix + "/" + out.name + "/" + rel);
+    }
+    // 已下载估算：pieces 位图中已完成的 piece 数 × piece 大小（封顶总大小）
+    if(info.piece_length() > 0) {
+        int64_t pieces = 0;
+        for(int i = 0; i < atp.have_pieces.size(); ++i)
+            if(atp.have_pieces[lt::piece_index_t(i)])
+                ++pieces;
+        out.haveBytes = std::min<int64_t>(out.totalBytes,
+                                          pieces * info.piece_length());
+    }
+    return true;
+}
+
 bool CBtEngine::Snapshot(int64_t id, TorrentSnapshot& out) const {
     if(!m_impl)
         return false;
@@ -1024,6 +1091,11 @@ bool CBtEngine::InspectTorrent(const std::string&, TorrentMeta&, std::string& er
     return false;
 }
 bool CBtEngine::InspectMagnet(const std::string&, TorrentMeta&, std::string& error) const {
+    error = "BT 未启用（编译时未找到 libtorrent）";
+    return false;
+}
+bool CBtEngine::InspectResume(const std::string&, const std::string&,
+                              QbResumeInfo&, std::string& error) const {
     error = "BT 未启用（编译时未找到 libtorrent）";
     return false;
 }
