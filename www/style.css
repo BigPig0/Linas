@@ -1829,6 +1829,42 @@ table.mount-files td.acts .act-menu button:hover { background: var(--bg-soft);
 .dl-port-result { margin: 8px 0; padding: 8px 12px; background: var(--bg-soft);
   border-radius: 8px; font-size: 13px; display: flex; flex-direction: column;
   gap: 4px; word-break: break-all; }
+
+/* BT 下载页（qB 风格：左过滤栏 + 任务表 + 底部状态条） */
+.dl-page { display: grid; grid-template-columns: 210px minmax(0, 1fr);
+  gap: 14px; align-items: start; }
+.dl-side { background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+  padding: 10px; display: flex; flex-direction: column; gap: 2px; }
+.dl-side-title { font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+.dl-side-title:first-child { margin-top: 0; }
+.dl-fchip { display: flex; align-items: center; justify-content: space-between;
+  width: 100%; padding: 5px 8px; border: 0; border-radius: 7px;
+  background: transparent; color: var(--text); font-size: 13px; cursor: pointer;
+  text-align: left; }
+.dl-fchip:hover { background: var(--bg-soft); }
+.dl-fchip.active { background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent); font-weight: 600; }
+.dl-fchip .n { color: var(--muted); font-size: 12px; font-weight: 400; }
+.dl-fchip.active .n { color: var(--accent); }
+.dl-batch { display: flex; align-items: center; gap: 8px; }
+.dl-batch button { padding: 5px 10px; font-size: 13px; }
+.dl-statusbar { margin-top: 10px; padding: 8px 12px; background: var(--card);
+  border: 1px solid var(--line); border-radius: 8px; font-size: 13px;
+  display: flex; flex-wrap: wrap; gap: 18px; color: var(--muted); }
+.dl-table th[data-dlsort] { cursor: pointer; user-select: none; white-space: nowrap; }
+.dl-table th[data-dlsort]:hover { color: var(--accent); }
+.dl-table .col-sel { width: 32px; text-align: center; }
+.dl-table .col-rate { white-space: nowrap; color: var(--accent); }
+.dl-table td[data-label="状态"] { white-space: nowrap; }
+.dl-table td.name { min-width: 180px; }
+.drive-list:has(.dl-table) { overflow-x: auto; }
+.dl-table { min-width: 780px; }
+@media (max-width: 720px) {
+  .dl-page { grid-template-columns: 1fr; }
+  .dl-side { flex-direction: row; flex-wrap: wrap; gap: 4px; }
+  .dl-side-title { width: 100%; margin: 6px 0 2px; }
+  .dl-fchip { width: auto; }
+}
 .dl-peers { font-size: 12px; border-collapse: collapse; }
 .dl-peers td { padding: 2px 8px 2px 0; }
 .dl-detail-row > td { background: color-mix(in srgb, var(--card) 88%, var(--line)); }
