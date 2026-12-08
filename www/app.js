@@ -5759,7 +5759,9 @@ async function openDownloadTasks() {
     '<button id="dlBatchPause" type="button">暂停全部</button>' +
     '<button id="dlBatchResume" type="button">继续全部</button>' +
     '<button id="dlBatchClear" type="button">清空已结束</button>' +
+    (isAdmin() ? '<button id="dlPortTest" type="button" title="BT 可连接性检测：外部 IP、端口转发、DHT">端口检测</button>' : '') +
     '</div>' +
+    '<div id="dlPortResult" class="dl-port-result" hidden></div>' +
     '<div id="dlTaskBody" class="task-body"><p class="muted">加载中…</p></div>' +
     '</div>';
   openDownloadModal(dlg, 'downloadTasksDialog');
@@ -5779,6 +5781,29 @@ async function openDownloadTasks() {
                              '已下载的数据会保留在网盘中。',
                              { danger: true, okText: '清空记录' }))) return;
     dlBatch('clear');
+  };
+  const portBtn = dlg.querySelector('#dlPortTest');
+  const portBox = dlg.querySelector('#dlPortResult');
+  if (portBtn && portBox) portBtn.onclick = async () => {
+    portBtn.disabled = true;
+    portBox.hidden = false;
+    portBox.innerHTML = '<p class="muted">检测中…（需要已开启 BT 并运行片刻）</p>';
+    try {
+      const r = await (await api('/api/downloads/session/port-test',
+        { method: 'POST' })).json();
+      const natText = { public: '公网直连', nat: '路由器后（有公网出口）',
+        cgnat: '运营商大内网（CGNAT）', unknown: '未知（稍后再试）' }[r.nat] || r.nat;
+      portBox.innerHTML =
+        `<div>观测外部地址：<b>${esc(r.externalIp || '尚未观测到')}</b>` +
+        `（本机：${esc((r.lanIps || []).join(', ') || '—')}）</div>` +
+        `<div>BT 监听端口：<b>${esc(r.listenPort)}</b>（TCP+UDP）</div>` +
+        `<div>NAT 判定：<b>${esc(natText)}</b> · UPnP：${esc(r.upnpLog || '尚无结果')}</div>` +
+        `<div>DHT：${r.dht ? '开启' : '关闭'} · 路由表节点 ${r.dhtNodes >= 0 ? r.dhtNodes : '未知'} 个</div>` +
+        `<div class="muted">${esc(r.advice || '')}</div>`;
+    } catch (e) {
+      portBox.innerHTML = `<p class="error">${esc(String(e))}</p>`;
+    }
+    portBtn.disabled = false;
   };
   await refreshDownloadTasks();
   dlTasksTimer = setInterval(() => {

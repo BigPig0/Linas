@@ -11,6 +11,10 @@
 #include <cstring>
 #include <filesystem>
 
+#include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <netdb.h>
+
 #include <cJSON.h>
 
 #include "auth_manager.h"
@@ -133,9 +137,58 @@ std::string ToLowerAscii(const std::string& text) {
     return out;
 }
 
+/** 本机的局域网 IPv4 列表（排除回环/链路本地）。 */
+std::vector<std::string> LocalIpv4List() {
+    std::vector<std::string> out;
+    ifaddrs* ifs = nullptr;
+    if(getifaddrs(&ifs) != 0)
+        return out;
+    for(ifaddrs* it = ifs; it != nullptr; it = it->ifa_next) {
+        if(it->ifa_addr == nullptr || it->ifa_addr->sa_family != AF_INET)
+            continue;
+        char buf[NI_MAXHOST] = {};
+        if(getnameinfo(it->ifa_addr, sizeof(sockaddr_in), buf, sizeof(buf),
+                       nullptr, 0, NI_NUMERICHOST) != 0)
+            continue;
+        const std::string ip = buf;
+        if(ip.rfind("127.", 0) == 0 || ip.rfind("169.254.", 0) == 0)
+            continue;
+        out.push_back(ip);
+    }
+    freeifaddrs(ifs);
+    return out;
+}
+
+/** 运营商级 NAT（CGNAT）地址段：100.64/10、10/8、172.16/12、192.168/16。 */
+bool IsPrivateOrCgnat(const std::string& ip) {
+    auto octet = [&ip](int idx) -> int {
+        int part = 0, cur = 0;
+        for(int i = 0, seen = 0; i < static_cast<int>(ip.size()); ++i) {
+            if(ip[i] == '.') {
+                ++seen;
+                if(seen == idx) { part = cur; break; }
+                cur = 0;
+            } else if(ip[i] >= '0' && ip[i] <= '9') {
+                cur = cur * 10 + (ip[i] - '0');
+            }
+        }
+        return part;
+    };
+    if(ip.rfind("10.", 0) == 0) return true;
+    if(ip.rfind("192.168.", 0) == 0) return true;
+    if(ip.rfind("172.", 0) == 0) {
+        const int second = octet(1);
+        return second >= 16 && second <= 31;
+    }
+    if(ip.rfind("100.", 0) == 0) {
+        const int second = octet(1);
+        return second >= 64 && second <= 127;
+    }
+    return false;
+}
+
 bool ParseCreateBody(const std::string& body, CDownloadManager::CreateRequest& request,
-                     std::string& error) {
-    cJSON* root = cJSON_Parse(body.c_str());
+                     std::string& error) {    cJSON* root = cJSON_Parse(body.c_str());
     if(root == nullptr) {
         error = "请求体不是合法 JSON";
         return false;
@@ -521,6 +574,65 @@ void CApiServer::HandleDownloads(uvNetPlus::Http::CHttpMsg& msg, const std::stri
         cJSON_AddItemToObject(out, "results", arr);
         SendJson(response, out);
         cJSON_Delete(out);
+        return;
+    }
+
+    if(path == "/api/downloads/session/port-test" && msg.method == METHOD::POST) {
+        if(!admin) {
+            SendError(response, 403, "需要管理员权限");
+            return;
+        }
+        if(!manager->BtAvailable()) {
+            SendError(response, 503, "BT 未启用");
+            return;
+        }
+        const CBtEngine::SessionInfo info = manager->BtSessionInfo();
+        const std::vector<std::string> locals = LocalIpv4List();
+        // NAT 判定：libtorrent 观测到的外部地址 == 本机某地址 → 有公网；
+        // 是 CGNAT/私网段 → 运营商大内网（端口转发无效）；
+        // 是其它公网地址 → 有公网出口但本机在路由器后（需要端口转发）；
+        // 尚未观测到 → DHT 未连通或刚启动
+        std::string natKind = "unknown";
+        bool isLocal = false;
+        for(const auto& ip : locals)
+            if(ip == info.externalIp) { isLocal = true; break; }
+        if(!info.externalIp.empty())
+            natKind = isLocal ? "public"
+                : (IsPrivateOrCgnat(info.externalIp) ? "cgnat" : "nat");
+        // 可连接性结论：映射成功 / 有公网且已转发 → 可被动连接
+        const bool upnpOk = info.natLog.rfind("UPnP/NAT-PMP 映射成功", 0) == 0;
+        std::string advice;
+        if(natKind == "public")
+            advice = "本机直接持有公网地址；确认防火墙放行 " +
+                     std::to_string(info.listenPort) + " 的 TCP/UDP 即完全可连接。";
+        else if(natKind == "nat")
+            advice = "路由器有公网出口：在路由器把外部 " +
+                     std::to_string(info.listenPort) +
+                     " 的 TCP+UDP 转发到本机 " +
+                     (locals.empty() ? std::string("本机IP") : locals.front()) +
+                     "，即可完全可连接（UPnP: " +
+                     (info.natLog.empty() ? "尚无结果" : info.natLog) + "）。";
+        else if(natKind == "cgnat")
+            advice = "出口是运营商大内网（100.64/10 等私网段），端口转发无效；"
+                     "只能靠 DHT/PEX 主动连接，建议改用 IPv6 或内网穿透。";
+        else
+            advice = "尚未观测到外部地址（刚启动或 DHT 未连通），稍后再试。";
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddNumberToObject(root, "listenPort",
+                                static_cast<double>(info.listenPort));
+        cJSON_AddStringToObject(root, "externalIp", info.externalIp.c_str());
+        cJSON* lanArr = cJSON_CreateArray();
+        for(const auto& ip : locals)
+            cJSON_AddItemToArray(lanArr, cJSON_CreateString(ip.c_str()));
+        cJSON_AddItemToObject(root, "lanIps", lanArr);
+        cJSON_AddStringToObject(root, "nat", natKind.c_str());
+        cJSON_AddStringToObject(root, "upnpLog", info.natLog.c_str());
+        cJSON_AddNumberToObject(root, "dhtNodes",
+                                static_cast<double>(info.dhtNodes));
+        cJSON_AddBoolToObject(root, "dht", info.dht);
+        cJSON_AddStringToObject(root, "advice", advice.c_str());
+        SendJson(response, root);
+        cJSON_Delete(root);
         return;
     }
 

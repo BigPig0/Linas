@@ -423,7 +423,7 @@ bool ResolveRoot(const User& user, const std::string& key,
 | POST | `/api/downloads/batch` | 登录（非只读） | 批量操作 `{action:pause\|resume\|clear,status?,deleteData?}`，仅作用于自己的任务，返回 `{action,affected}` |
 | GET | `/api/downloads/session` | 管理员 | 全局会话状态：版本、端口、DHT/PEX/LSD、全局限速、连接数 |
 | POST | `/api/downloads/session` | 管理员 | 修改全局限速 / 备用限速 / DHT 开关（端口需重启） |
-| POST | `/api/downloads/session/port-test` | 管理员 | 端口连通性测试（libtorrent `listen_port` + NAT 状态） |
+| POST | `/api/downloads/session/port-test` | 管理员 | BT 可连接性检测：观测外部地址（external_ip_alert）、UPnP/NAT-PMP 映射结果、DHT 路由表节点数 → `{listenPort,externalIp,lanIps,nat:public\|nat\|cgnat\|unknown,upnpLog,dhtNodes,dht,advice}`。`nat=public` 公网直连；`nat=nat` 需在路由器转发 `listenPort` 的 TCP+UDP；`nat=cgnat` 运营商大内网（转发无效，只能靠 DHT/PEX 主动连接） |
 | POST | `/api/downloads/qb/scan` | 管理员 | 扫描 qBittorrent `BT_backup` 目录 `{dir}`（支持 `~` 开头）→ `{items:[{hash,name,totalBytes,haveBytes,savePath,fileCount,error}]}`（需成对的 `<hash>.torrent` + `<hash>.fastresume`） |
 | POST | `/api/downloads/qb/import` | 管理员 | 导入所选 qB 任务 `{dir,hashes:[≤64],destRoot,destPath}` → `{results:[{hash,ok,id,name,error}]}`；把 save_path 下的**任务文件**（按 fastresume 推导的文件清单）同盘移动到新任务暂存目录并复用原 fastresume 续传；qB 数据与目标跨磁盘分区时报错；导入前需停止 qBittorrent |
 

@@ -139,6 +139,9 @@ public:
         int         listenPort = 0;
         int         connections = 0;
         int         torrents = 0;
+        std::string externalIp;    // 观测到的外部地址（external_ip_alert）
+        std::string natLog;        // UPnP/NAT-PMP 映射结果（端口测试用）
+        int         dhtNodes = -1; // DHT 路由表节点数（-1 = 未知）
         int64_t     downloadRate = 0;
         int64_t     uploadRate = 0;
         int64_t     downloadLimit = 0;   // 当前生效（含备用限速）

@@ -166,6 +166,11 @@ struct CBtEngine::Impl {
     bool   available = false;
     int    listenPort = 0;
 
+    // 连通性观测（端口测试/排障用）：外部 IP、UPnP/NAT-PMP 映射结果、DHT 节点数
+    std::string externalIp;
+    std::string natLog;
+    int         dhtNodes = -1;
+
     std::unique_ptr<lt::session> session;
     std::thread                  thread;
 
@@ -272,9 +277,32 @@ void CBtEngine::Impl::Loop() {
 }
 
 void CBtEngine::Impl::DrainAlerts() {
+    // DHT 路由表节点数：post_dht_stats 的应答（dht_stats_alert）下一轮到达
+    session->post_dht_stats();
     std::vector<lt::alert*> alerts;
     session->pop_alerts(&alerts);
     for(lt::alert* alert : alerts) {
+        if(auto* a = lt::alert_cast<lt::dht_stats_alert>(alert)) {
+            int nodes = 0;
+            for(const auto& bucket : a->routing_table)
+                nodes += bucket.num_nodes;
+            dhtNodes = nodes;
+            continue;
+        }
+        if(auto* a = lt::alert_cast<lt::external_ip_alert>(alert)) {
+            externalIp = a->external_address.to_string();
+            continue;
+        }
+        if(auto* a = lt::alert_cast<lt::portmap_alert>(alert)) {
+            natLog = std::string("UPnP/NAT-PMP 映射成功（外部端口 ") +
+                     std::to_string(a->external_port) + "，协议 " +
+                     (a->map_protocol == lt::portmap_protocol::udp ? "UDP" : "TCP") + "）";
+            continue;
+        }
+        if(auto* a = lt::alert_cast<lt::portmap_error_alert>(alert)) {
+            natLog = "UPnP/NAT-PMP 映射失败: " + a->error.message();
+            continue;
+        }
         if(auto* a = lt::alert_cast<lt::save_resume_data_alert>(alert)) {
             const int64_t id = TorrentIdOf(a->handle);
             auto it = entries.find(id);
@@ -1047,6 +1075,9 @@ CBtEngine::SessionInfo CBtEngine::Info() const {
     info.version = LIBTORRENT_VERSION;
 #endif
     info.listenPort = m_impl->listenPort;
+    info.externalIp = m_impl->externalIp;
+    info.natLog = m_impl->natLog;
+    info.dhtNodes = m_impl->dhtNodes;
     info.dht = m_impl->config.dht;
     info.lsd = m_impl->config.lsd;
     info.upnp = m_impl->config.upnp;
