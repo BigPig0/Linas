@@ -381,12 +381,31 @@ figcaption small { color: var(--muted); }
 .albumsel select { margin-left: 4px; }
 
 /* 时间轴：相册列表按年/月快速跳转（仅日期分组、至少 3 个月） */
-.timeline-bar { display: flex; flex-wrap: wrap;
-  align-items: center; gap: 8px; padding: 6px 10px; margin: 0 0 10px;
-  background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
-.timeline-title { font-size: 13px; color: var(--muted); }
-.timeline-bar label { flex: 1 1 auto; display: flex; align-items: center; gap: 4px; min-width: 0; }
-.timeline-bar select { max-width: 60vw; }
+/* iCloud 式右侧竖向时间轴：滚动联动 + 拖动定位（窄条，置于标题/路径行之下） */
+#mediaTimeline { position: fixed; right: 2px; top: calc(var(--topbar-h, 56px) + 150px);
+  bottom: 20px; width: 30px; z-index: 60; user-select: none; }
+#mediaTimeline .tl-track { position: relative; height: 100%; cursor: pointer;
+  touch-action: none; }
+#mediaTimeline .tl-line { position: absolute; top: 0; bottom: 0; left: 12px; width: 3px;
+  border-radius: 2px; background: var(--line); }
+#mediaTimeline .tl-thumb { position: absolute; left: 6px; width: 15px; height: 15px;
+  margin-top: -7px; border-radius: 50%; background: var(--accent);
+  border: 2px solid var(--card); box-shadow: 0 1px 4px rgba(0,0,0,.3); z-index: 2; }
+#mediaTimeline .tl-tick { position: absolute; left: 0; right: 0; height: 16px;
+  margin-top: -8px; cursor: pointer; }
+#mediaTimeline .tl-tick i { position: absolute; left: 7px; top: 7px; width: 12px;
+  height: 2px; background: var(--muted); border-radius: 1px; }
+#mediaTimeline .tl-tick span { position: absolute; right: 32px; top: 0;
+  background: rgba(20,20,20,.82); color: #fff; padding: 2px 8px; border-radius: 6px;
+  font-size: 11px; line-height: 1.4; white-space: nowrap; opacity: 0;
+  transition: opacity .12s; pointer-events: none; }
+#mediaTimeline:hover .tl-tick span, #mediaTimeline.dragging .tl-tick span { opacity: 1; }
+#mediaTimeline .tl-bubble { position: absolute; right: 36px; top: 50%;
+  transform: translateY(-50%); background: rgba(20,20,20,.82); color: #fff;
+  padding: 6px 12px; border-radius: 8px; font-size: 14px; pointer-events: none;
+  white-space: nowrap; }
+html[data-mode="dark"] #mediaTimeline .tl-line { background: rgba(255,255,255,.18); }
+
 .album { scroll-margin-top: 12px; }
 .album.jump-target { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(47,111,237,.3); }
 html[data-mode="dark"] .album.jump-target { box-shadow: 0 0 0 3px rgba(107,155,255,.38); }
@@ -415,7 +434,18 @@ pre.logs { max-height: 420px; overflow: auto; background: #1f2328; color: #d5d8d
 #lightbox .lb-audio { display: flex; flex-direction: column; gap: 12px; align-items: center;
   padding: 32px 48px; background: #1c1c1c; border-radius: 8px; }
 #lightbox .lb-audio audio { width: 420px; max-width: 80vw; }
-#lightbox .lb-caption { margin-top: 10px; font-size: 13px; color: #bbb; text-align: center; }
+#lightbox .lb-caption { margin-top: 10px; font-size: 13px; color: #bbb; text-align: center;
+  display: flex; align-items: center; justify-content: center; gap: 10px; }
+#lightbox .lb-star { position: static; width: 34px; height: 34px; font-size: 20px; flex: none; }
+#lightbox .lb-star.on { color: #fbbf24; }
+#lightbox .lb-text { min-width: 0; }
+#lightbox .lb-spinner { position: absolute; top: 50%; left: 50%; width: 34px; height: 34px;
+  margin: -17px 0 0 -17px; border: 3px solid rgba(255,255,255,.25);
+  border-top-color: #fff; border-radius: 50%; animation: lb-spin .8s linear infinite;
+  display: none; }
+@keyframes lb-spin { to { transform: rotate(360deg); } }
+#lightbox .lb-img { transition: opacity .18s ease; }
+#lightbox .lb-stage[data-loading] .lb-spinner { display: block; }
 #lightbox button { position: absolute; background: rgba(255,255,255,.12); color: #fff;
   border: 0; border-radius: 50%; cursor: pointer; font-size: 26px; line-height: 1;
   width: 40px; height: 40px; }
@@ -473,10 +503,10 @@ table.files td:last-child { white-space: nowrap; }
 .gallery .item { position: relative; }
 .gallery .star { position: absolute; top: 6px; right: 6px; z-index: 2;
   background: rgba(255,255,255,.85); border: 0; border-radius: 50%;
-  width: 30px; height: 30px; font-size: 17px; line-height: 1; cursor: pointer; color: #999; }
+  width: 30px; height: 30px; font-size: 16px; cursor: pointer; color: #999;
+  display: flex; align-items: center; justify-content: center; padding: 0; }
 .gallery .star.on { color: #f59e0b; }
 .gallery .tags { color: var(--accent); }
-#lightbox .lb-tag { top: -8px; right: 40px; font-size: 16px; }
 
 .dedup-group { margin-bottom: 12px; }
 .dedup-group table { width: 100%; background: var(--card); }
@@ -641,8 +671,6 @@ html[data-mode="dark"] input:-webkit-autofill:focus {
   .gallery { grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 8px; }
   .gallery .item img, .gallery .item .noimg { height: 96px; }
   .albums { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
-  .timeline-bar { gap: 6px; }
-  .timeline-bar select { max-width: none; width: 100%; }
   .vgrid { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; }
   .vrow { grid-template-columns: 64px 1fr; row-gap: 4px; }
   .trends { grid-template-columns: 1fr; }

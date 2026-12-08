@@ -1479,46 +1479,6 @@ function albumQuery(by, album, opts = {}) {
   return q;
 }
 
-/**
- * 时间轴索引：把按日/按月的相册键聚合成「年 -> 月」两级。
- * 键形如 2026-10 / 2026-10-18；非日期键忽略。月份顺序沿用相册顺序（新→旧）。
- */
-function timelineYears(albums) {
-  const months = new Map();   // 'YYYY-MM' -> { year, count }
-  for (const a of (albums || [])) {
-    const m = String((a && a.key) || '').slice(0, 7);
-    if (!/^\d{4}-\d{2}$/.test(m)) continue;
-    const cur = months.get(m) || { year: m.slice(0, 4), count: 0 };
-    cur.count += Number(a.count) || 0;
-    months.set(m, cur);
-  }
-  const years = new Map();
-  for (const [m, v] of months) {
-    if (!years.has(v.year)) years.set(v.year, []);
-    years.get(v.year).push({ month: m, count: v.count });
-  }
-  return years;
-}
-
-/** 相册列表的时间轴跳转条（仅日期分组、至少 3 个月时显示） */
-function timelineBarHtml(albums, by) {
-  if (by !== 'date' && by !== 'day') return '';
-  const years = timelineYears(albums);
-  let monthCount = 0;
-  for (const list of years.values()) monthCount += list.length;
-  if (monthCount < 3) return '';
-  let opts = '<option value="">跳转到月份…</option>';
-  for (const [year, months] of years) {
-    opts += `<optgroup label="${esc(year)} 年">`;
-    for (const m of months)
-      opts += `<option value="${esc(m.month)}">${esc(m.month)}（${m.count} 项）</option>`;
-    opts += '</optgroup>';
-  }
-  return '<div class="timeline-bar"><span class="timeline-title">时间轴</span>' +
-    '<label class="albumsel">跳转：' +
-    `<select id="timelineJump" aria-label="按月份跳转">${opts}</select></label></div>`;
-}
-
 /** 媒体列表面板的轻量刷新：只重绘，不重复拉取标签/图库等静态数据 */
 function refreshMedia(opts) {
   const panel = $('panel');
@@ -1865,7 +1825,6 @@ async function renderMedia(panel, promise, opts = {}) {
       restoreMediaFocus(panel, opts);
       return;
     }
-    html += timelineBarHtml(albums, by);
     if (view === 'grid') {
       html += '<div class="albums">';
       for (const a of albums) {
@@ -1902,18 +1861,6 @@ async function renderMedia(panel, promise, opts = {}) {
       scrollPageTop();
       refreshMedia();
     });
-    const jump = panel.querySelector('#timelineJump');
-    if (jump) jump.onchange = () => {
-      const month = jump.value;
-      if (!month) return;
-      jump.value = '';
-      const target = panel.querySelector('.album[data-month="' + month + '"]');
-      if (!target) return;
-      if (target.scrollIntoView)
-        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      target.classList.add('jump-target');
-      setTimeout(() => target.classList.remove('jump-target'), 1600);
-    };
     restoreMediaFocus(panel, opts);
     return;
   }
@@ -2084,11 +2031,13 @@ async function renderMedia(panel, promise, opts = {}) {
       if (stat) stat.textContent = `共 ${state.mediaTotal} 项（已显示 ${state.mediaItems.length}）`;
       more.textContent = state.mediaItems.length >= state.mediaTotal
         ? '（已全部加载）' : '向下滚动加载更多…';
+      mediaTlRefresh();
     } catch (e) {
       more.textContent = '加载失败：' + e;
     }
     loading = false;
   };
+  mediaTl.loadMore = loadMore;
   if (items.length < total) {
     if ('IntersectionObserver' in window) {
       const io = new IntersectionObserver((entries) => {
@@ -2100,9 +2049,163 @@ async function renderMedia(panel, promise, opts = {}) {
       more.querySelector('#galleryMoreBtn').onclick = loadMore;
     }
   }
+  if (view === 'grid') attachMediaTimeline(panel);
 }
 
 /** 相册页位置下拉（全部 / 相册 / 收藏 / 各图库） */
+/*================ iCloud 式右侧竖向时间轴（内容网格视图） ================*/
+/* 连续滚动浏览（无限加载已有）+ 右侧竖轴：滚动联动、拖动定位、刻度按月/按天 */
+const mediaTl = { dragging: false, hideTimer: 0, scrollBound: false, loadMore: null };
+
+function mediaTlTickKey(f, dayMode) {
+  const t = ((f.taken || f.mtime || 0) * 1000) || 0;
+  const d = t ? new Date(t) : new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const ym = `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
+  return dayMode ? `${ym}-${pad(d.getDate())}` : ym;
+}
+
+function mediaTlLabel(f) {
+  const t = ((f.taken || f.mtime || 0) * 1000) || 0;
+  const d = t ? new Date(t) : new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/** 内容网格：渲染右侧竖向时间轴（网格已在 panel 内） */
+function attachMediaTimeline(panel) {
+  const old = document.getElementById('mediaTimeline');
+  if (old) old.remove();
+  const grid = panel.querySelector('#galleryGrid');
+  const N = state.mediaItems.length;
+  if (!grid || N < 8) return;            // 照片太少不需要时间轴
+
+  // 刻度粒度：跨月按月，单月按天
+  let dayMode = true;
+  const months = new Set();
+  for (const f of state.mediaItems) months.add(mediaTlTickKey(f, false));
+  if (months.size > 1) dayMode = false;
+  const ticks = [];
+  let last = null;
+  state.mediaItems.forEach((f, i) => {
+    const k = mediaTlTickKey(f, dayMode);
+    if (k !== last) { ticks.push({ idx: i, label: k }); last = k; }
+  });
+
+  const el = document.createElement('div');
+  el.id = 'mediaTimeline';
+  el.innerHTML =
+    '<div class="tl-track">' +
+      '<div class="tl-line"></div>' +
+      ticks.map(t => `<div class="tl-tick" data-tl-idx="${t.idx}" role="button"` +
+        ` style="top:${(t.idx / Math.max(1, N - 1) * 100).toFixed(2)}%">` +
+        `<i></i><span>${esc(t.label)}</span></div>`).join('') +
+      '<div class="tl-thumb"></div>' +
+    '</div>' +
+    '<div class="tl-bubble" hidden></div>';
+  panel.appendChild(el);
+
+  const track = el.querySelector('.tl-track');
+  const thumb = el.querySelector('.tl-thumb');
+  const bubble = el.querySelector('.tl-bubble');
+  const idxOfChild = (c) => Array.prototype.indexOf.call(grid.children, c);
+  const scrollToItem = (i, smooth) => {
+    const c = grid.children[Math.max(0, Math.min(grid.children.length - 1, i))];
+    if (!c) return;
+    const top = c.getBoundingClientRect().top + window.scrollY - 110;
+    window.scrollTo(smooth ? { top, behavior: 'smooth' } : { top });
+  };
+  const setThumbByIndex = (i) => {
+    thumb.style.top = (N > 1 ? (i / (N - 1) * 100).toFixed(2) : 0) + '%';
+  };
+  const showBubble = (text) => {
+    bubble.textContent = text;
+    bubble.hidden = false;
+    clearTimeout(mediaTl.hideTimer);
+    mediaTl.hideTimer = setTimeout(() => { bubble.hidden = true; }, 900);
+  };
+  // 第一个可见项（按行抽查：网格行内元素垂直位置相同）
+  const firstVisible = () => {
+    const kids = grid.children;
+    let lo = 0, hi = kids.length - 1, ans = 0;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (kids[mid].getBoundingClientRect().bottom > 130) { ans = mid; hi = mid - 1; }
+      else lo = mid + 1;
+    }
+    // ans 所在行的第一个元素
+    const rowTop = kids[ans].getBoundingClientRect().top;
+    let first = ans;
+    while (first > 0 && kids[first - 1].getBoundingClientRect().top === rowTop) first--;
+    return first;
+  };
+  const syncThumb = () => {
+    const i = firstVisible();
+    setThumbByIndex(i);
+    const f = state.mediaItems[i];
+    if (f && !mediaTl.dragging) showBubble(mediaTlLabel(f));
+  };
+
+  // 拖动定位
+  const seek = (clientY) => {
+    const r = track.getBoundingClientRect();
+    const frac = Math.max(0, Math.min(1, (clientY - r.top) / Math.max(1, r.height)));
+    const i = Math.round(frac * (grid.children.length - 1));
+    setThumbByIndex(i);
+    const f = state.mediaItems[Math.min(i, state.mediaItems.length - 1)];
+    showBubble(f ? mediaTlLabel(f) : '');
+    scrollToItem(i, false);
+    if (frac > 0.85 && i >= grid.children.length - 2 &&
+        typeof mediaTl.loadMore === 'function') mediaTl.loadMore();
+  };
+  track.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    mediaTl.dragging = true;
+    el.classList.add('dragging');
+    try { track.setPointerCapture(e.pointerId); } catch (_) { /* 老浏览器忽略 */ }
+    seek(e.clientY);
+  });
+  track.addEventListener('pointermove', (e) => { if (mediaTl.dragging) seek(e.clientY); });
+  track.addEventListener('pointerup', () => {
+    mediaTl.dragging = false;
+    el.classList.remove('dragging');
+  });
+  track.addEventListener('pointercancel', () => {
+    mediaTl.dragging = false;
+    el.classList.remove('dragging');
+  });
+  el.querySelectorAll('.tl-tick').forEach(t => t.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const i = Number(t.dataset.tlIdx);
+    setThumbByIndex(i);
+    showBubble(mediaTlLabel(state.mediaItems[i]));
+    scrollToItem(i, true);
+  }));
+
+  // 滚动联动（全局只挂一次；元素不在时自动空转）
+  if (!mediaTl.scrollBound) {
+    mediaTl.scrollBound = true;
+    let raf = 0;
+    window.addEventListener('scroll', () => {
+      if (!document.getElementById('mediaTimeline') || mediaTl.dragging) return;
+      if (raf) return;
+      raf = requestAnimationFrame(() => { raf = 0; syncThumb(); });
+    }, { passive: true });
+  }
+  syncThumb();
+}
+
+/** 追加加载后：刻度百分比重算（N 变了），几何用真实元素位置无需缓存 */
+function mediaTlRefresh() {
+  const el = document.getElementById('mediaTimeline');
+  if (!el) return;
+  const N = state.mediaItems.length;
+  el.querySelectorAll('.tl-tick').forEach(t => {
+    const i = Number(t.dataset.tlIdx);
+    t.style.top = (N > 1 ? (i / (N - 1) * 100).toFixed(2) : 0) + '%';
+  });
+}
+
 function mediaLocationPicker(options, current) {
   const items = options.map(o =>
     `<button type="button" class="loc-item${o.key === current ? ' active' : ''}"` +
@@ -9378,9 +9481,132 @@ function mediaFileUrl(path) {
 }
 
 /** 灯箱相邻图片的预加载地址：只取前后各一张图片，视频不预取整文件 */
+/*================ 灯箱缩放：滚轮/双击/双指捏合，>1x 时拖拽平移 ================*/
+const lightboxZoom = { scale: 1, x: 0, y: 0, mm: null, mu: null };
+
+function lightboxZoomApply(stage, img) {
+  img.style.transform =
+    `translate(${lightboxZoom.x}px, ${lightboxZoom.y}px) scale(${lightboxZoom.scale})`;
+  img.style.cursor = lightboxZoom.scale > 1 ? 'grab' : 'zoom-in';
+}
+
+function lightboxZoomReset() {
+  lightboxZoom.scale = 1; lightboxZoom.x = 0; lightboxZoom.y = 0;
+}
+
+/** 调整缩放时保持 (clientX, clientY) 处的图像点不动 */
+function lightboxZoomAt(stage, img, clientX, clientY, nextScale) {
+  const rect = img.getBoundingClientRect();
+  const cx = rect.left + rect.width / 2;
+  const cy = rect.top + rect.height / 2;
+  const prev = lightboxZoom.scale;
+  if (nextScale <= 1.001) {
+    lightboxZoom.scale = 1; lightboxZoom.x = 0; lightboxZoom.y = 0;
+    lightboxZoomApply(stage, img);
+    return;
+  }
+  const k = nextScale / prev;
+  const px = clientX - cx - lightboxZoom.x;   // 指针相对图像中心（旧坐标系）
+  const py = clientY - cy - lightboxZoom.y;
+  lightboxZoom.x = clientX - cx - px * k;
+  lightboxZoom.y = clientY - cy - py * k;
+  lightboxZoom.scale = nextScale;
+  lightboxZoomApply(stage, img);
+}
+
+/** 仅对图片调用（视频/音频不接线）；每次换图重接线并重置缩放 */
+function lightboxWireZoom(stage, img) {
+  lightboxZoomReset();
+  lightboxZoomApply(stage, img);
+  // 换图时旧的全局监听必须摘掉（img 已被替换，闭包不能残留）
+  if (lightboxZoom.mm) window.removeEventListener('mousemove', lightboxZoom.mm);
+  if (lightboxZoom.mu) window.removeEventListener('mouseup', lightboxZoom.mu);
+
+  stage.onwheel = (e) => {
+    e.preventDefault();
+    const next = Math.min(8, Math.max(1,
+      lightboxZoom.scale * (e.deltaY < 0 ? 1.2 : 1 / 1.2)));
+    lightboxZoomAt(stage, img, e.clientX, e.clientY, next);
+  };
+  stage.ondblclick = (e) => {
+    e.preventDefault();
+    const next = lightboxZoom.scale > 1.001 ? 1 : 2.5;
+    lightboxZoomAt(stage, img, e.clientX, e.clientY, next);
+  };
+
+  // 鼠标拖拽平移（>1x 时）
+  let drag = null;
+  img.onmousedown = (e) => {
+    if (lightboxZoom.scale <= 1.001) return;
+    e.preventDefault();
+    drag = { x: e.clientX, y: e.clientY, ox: lightboxZoom.x, oy: lightboxZoom.y };
+    img.style.cursor = 'grabbing';
+  };
+  lightboxZoom.mm = (e) => {
+    if (!drag) return;
+    lightboxZoom.x = drag.ox + e.clientX - drag.x;
+    lightboxZoom.y = drag.oy + e.clientY - drag.y;
+    lightboxZoomApply(stage, img);
+  };
+  lightboxZoom.mu = () => {
+    if (drag) { drag = null; img.style.cursor = 'grab'; }
+  };
+  window.addEventListener('mousemove', lightboxZoom.mm, { passive: true });
+  window.addEventListener('mouseup', lightboxZoom.mu, { passive: true });
+
+  // 触屏：双指捏合缩放（以捏合起始中点为锚）；>1x 时单指平移
+  let pinch = null;
+  img.addEventListener('touchstart', (e) => {
+    if (e.touches.length === 2) {
+      e.preventDefault();
+      const [a, b] = e.touches;
+      pinch = { dist: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY),
+                scale: lightboxZoom.scale,
+                ax: (a.clientX + b.clientX) / 2, ay: (a.clientY + b.clientY) / 2 };
+    } else if (e.touches.length === 1 && lightboxZoom.scale > 1.001) {
+      e.preventDefault();
+      pinch = { pan: { x: e.touches[0].clientX, y: e.touches[0].clientY,
+                       ox: lightboxZoom.x, oy: lightboxZoom.y } };
+    }
+  }, { passive: false });
+  img.addEventListener('touchmove', (e) => {
+    if (!pinch) return;
+    if (pinch.dist && e.touches.length === 2) {
+      e.preventDefault();
+      const [a, b] = e.touches;
+      const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+      const next = Math.min(8, Math.max(1, pinch.scale * d / pinch.dist));
+      lightboxZoomAt(stage, img, pinch.ax, pinch.ay, next);
+    } else if (pinch.pan && e.touches.length === 1) {
+      e.preventDefault();
+      lightboxZoom.x = pinch.pan.ox + e.touches[0].clientX - pinch.pan.x;
+      lightboxZoom.y = pinch.pan.oy + e.touches[0].clientY - pinch.pan.y;
+      lightboxZoomApply(stage, img);
+    }
+  }, { passive: false });
+  img.addEventListener('touchend', (e) => {
+    if (e.touches.length < 2 && pinch && pinch.dist) pinch = null;
+    if (e.touches.length === 0 && pinch && pinch.pan) pinch = null;
+  }, { passive: true });
+}
+
+/** 灯箱收藏状态变化后，同步网格卡片上的星标（不整页重绘） */
+function syncMediaCardStar(f) {
+  const idx = (state.mediaItems || []).indexOf(f);
+  if (idx < 0) return;
+  const card = document.querySelector('[data-media-idx="' + idx + '"]');
+  if (!card) return;
+  const star = card.querySelector('.star');
+  if (star) {
+    star.classList.toggle('on', !!f.favorite);
+    star.textContent = f.favorite ? '★' : '☆';
+    star.title = f.favorite ? '取消收藏' : '收藏';
+  }
+}
+
 function lightboxNeighborUrls(items, index) {
   const urls = [];
-  for (const d of [-1, 1]) {
+  for (const d of [-2, -1, 1, 2]) {
     const n = items[index + d];
     if (n && n.kind === 'image') urls.push(mediaFileUrl(n.path));
   }
@@ -9421,7 +9647,8 @@ function openLightbox(index) {
       '<button class="lb-prev" title="上一个 (←)">‹</button>' +
       '<button class="lb-next" title="下一个 (→)">›</button>' +
       '<div class="lb-stage"></div>' +
-      '<div class="lb-caption"></div>' +
+      '<div class="lb-caption"><button type="button" class="lb-star" title="收藏">☆</button>' +
+      '<span class="lb-text"></span></div>' +
       '</div>';
     document.body.appendChild(overlay);
     overlay.onclick = (e) => { if (e.target === overlay) closeLightbox(); };
@@ -9443,8 +9670,10 @@ function openLightbox(index) {
       }
       const dx = e.changedTouches[0].clientX - touchStart.x;
       const dy = e.changedTouches[0].clientY - touchStart.y;
-      const action = lightboxSwipeAction(dx, dy, Date.now() - touchStart.t);
+      const dt = Date.now() - touchStart.t;
       touchStart = null;
+      if (lightboxZoom.scale > 1.001) return;   // 缩放中单指是平移，不翻页
+      const action = lightboxSwipeAction(dx, dy, dt);
       if (action === 'next') openLightbox(state.lightboxIndex + 1);
       else if (action === 'prev') openLightbox(state.lightboxIndex - 1);
       else if (action === 'close') closeLightbox();
@@ -9458,7 +9687,10 @@ function openLightbox(index) {
     });
   }
   overlay.style.display = 'flex';
+  lightboxZoomReset();
   const stage = overlay.querySelector('.lb-stage');
+  stage.onwheel = null;
+  stage.ondblclick = null;
   const src = mediaFileUrl(f.path);
   if (f.kind === 'video') {
     stage.innerHTML = `<div class="lb-video"><video src="${esc(src)}" controls autoplay playsinline></video>` +
@@ -9469,9 +9701,46 @@ function openLightbox(index) {
     stage.innerHTML = `<div class="lb-audio"><div class="lb-audio-name">${esc(f.name)}</div>` +
                       `<audio src="${esc(src)}" controls autoplay></audio></div>`;
   } else {
-    stage.innerHTML = `<img src="${esc(src)}" alt="">`;
+    // 保留上一张直到新图解码完成（快速翻页不闪黑），加载中显示指示器
+    stage.dataset.loading = '1';
+    stage.innerHTML = '<div class="lb-spinner" aria-label="加载中"></div>' +
+      `<img class="lb-img" src="${esc(src)}" alt="" style="opacity:0">`;
+    const img = stage.querySelector('img');
+    img.decode ? img.decode().catch(() => {}).then(() => {
+      img.style.opacity = '';
+      delete stage.dataset.loading;
+    }) : (img.onload = () => { img.style.opacity = ''; delete stage.dataset.loading; });
+    lightboxWireZoom(stage, img);
   }
-  overlay.querySelector('.lb-caption').textContent = lightboxCaption(f, index, items.length);
+  overlay.querySelector('.lb-text').textContent = lightboxCaption(f, index, items.length);
+  const starBtn = overlay.querySelector('.lb-star');
+  if (starBtn) {
+    starBtn.textContent = f.favorite ? '★' : '☆';
+    starBtn.classList.toggle('on', !!f.favorite);
+    starBtn.onclick = async (e) => {
+      e.stopPropagation();
+      if (f.favorite) {
+        try {
+          await api('/api/media/favorite', { method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: f.path, favorite: false }) });
+          f.favorite = false; f.tags = [];
+        } catch (err) { notify('取消收藏失败：' + err); return; }
+      } else {
+        const tags = await openFavoriteTagsDialog(f.tags || []);
+        if (tags === null) return;
+        try {
+          await api('/api/media/favorite', { method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: f.path, favorite: true, tags }) });
+          f.favorite = true; f.tags = tags.slice();
+        } catch (err) { notify('收藏失败：' + err); return; }
+      }
+      starBtn.textContent = f.favorite ? '★' : '☆';
+      starBtn.classList.toggle('on', !!f.favorite);
+      syncMediaCardStar(f);
+    };
+  }
   for (const url of lightboxNeighborUrls(items, index)) preloadImage(url);
   const submitRemux = async (compress) => {
     const hint = overlay.querySelector('#lbRemuxHint');
