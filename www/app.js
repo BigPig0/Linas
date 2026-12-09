@@ -5653,33 +5653,35 @@ async function refreshDownloadTasks() {
     // 事件委托：行点击选中（复选框/操作按钮不触发） / 任务操作 / 勾选
     const tbodyEl = document.getElementById('dlTaskTbody');
     tbodyEl.addEventListener('click', async (e) => {
-      if (e.target.closest('[data-dlsel]') || e.target.closest('td.acts')) return;
-      const row = e.target.closest('tr[data-dlid]');
-      if (row) {
-        showDownloadDetail(row.dataset.dlid);
+      // 先处理动作按钮（在 acts 列内），再放行勾选框，最后才是行选中
+      const btn = e.target.closest('[data-dl-act]');
+      if (btn) {
+        e.stopPropagation();
+        const id = btn.dataset.id;
+        const act = btn.dataset.dlAct;
+        try {
+          if (act === 'pause') await api(`/api/downloads/${id}/pause`, { method: 'POST' });
+          else if (act === 'resume') await api(`/api/downloads/${id}/resume`, { method: 'POST' });
+          else if (act === 'retry') await api(`/api/downloads/${id}/retry`, { method: 'POST' });
+          else if (act === 'cancel') {
+            if (!(await modalConfirm('取消该下载？已下载的临时文件会被清理。', { okText: '取消任务' }))) return;
+            await api(`/api/downloads/${id}/cancel`, { method: 'POST' });
+          } else if (act === 'del') {
+            if (!(await modalConfirm('删除任务记录？已完成的数据会保留在网盘中。', { danger: true, okText: '删除' }))) return;
+            await api(`/api/downloads/${id}`, { method: 'DELETE' });
+          } else if (act === 'deldata') {
+            if (!(await modalConfirm('删除任务并同时删除已下载的数据？不可恢复。',
+                                     { danger: true, okText: '删除数据' }))) return;
+            await api(`/api/downloads/${id}?deleteData=1`, { method: 'DELETE' });
+          }
+        } catch (err) { notify('操作失败：' + err); }
+        refreshDownloadTasks();
         return;
       }
-      const btn = e.target.closest('[data-dl-act]');
-      if (!btn) return;
-      const id = btn.dataset.id;
-      const act = btn.dataset.dlAct;
-      try {
-        if (act === 'pause') await api(`/api/downloads/${id}/pause`, { method: 'POST' });
-        else if (act === 'resume') await api(`/api/downloads/${id}/resume`, { method: 'POST' });
-        else if (act === 'retry') await api(`/api/downloads/${id}/retry`, { method: 'POST' });
-        else if (act === 'cancel') {
-          if (!(await modalConfirm('取消该下载？已下载的临时文件会被清理。', { okText: '取消任务' }))) return;
-          await api(`/api/downloads/${id}/cancel`, { method: 'POST' });
-        } else if (act === 'del') {
-          if (!(await modalConfirm('删除任务记录？已完成的数据会保留在网盘中。', { danger: true, okText: '删除' }))) return;
-          await api(`/api/downloads/${id}`, { method: 'DELETE' });
-        } else if (act === 'deldata') {
-          if (!(await modalConfirm('删除任务并同时删除已下载的数据？不可恢复。',
-                                   { danger: true, okText: '删除数据' }))) return;
-          await api(`/api/downloads/${id}?deleteData=1`, { method: 'DELETE' });
-        }
-      } catch (err) { notify('操作失败：' + err); }
-      refreshDownloadTasks();
+      if (e.target.closest('[data-dlsel]')) return;   // 勾选框：走 change 事件
+      if (e.target.closest('td.acts')) return;        // 操作列空白处不选中
+      const row = e.target.closest('tr[data-dlid]');
+      if (row) showDownloadDetail(row.dataset.dlid);
     });
     tbodyEl.addEventListener('change', (e) => {
       const box = e.target.closest('[data-dlsel]');
