@@ -12389,6 +12389,9 @@ async function renderRdesk(panel) {
     //  - terminal  : 自动发起远程终端
     // 会话结束后引擎自动 window.close()，回到管理页卡片列表（不再显示 RustDesk 主页）。
     let url = rdeskBase + '/rdesk.html?id=' + encodeURIComponent(id);
+    // 服务器公钥随 URL 传给引擎（control-flutter 同步写入 localStorage）：
+    // 新电脑浏览器无任何本地残留，缺 key 会被信令拒（「Key 不符」）。
+    if (data.key) url += '&key=' + encodeURIComponent(data.key);
     if (['file', 'terminal', 'camera', 'terminal-admin'].indexOf(mode) >= 0) {
       url += '&mode=' + mode;
     }

@@ -64,6 +64,11 @@
         console.log('[rdesk-web] server key set (from console)');
       }
     })();
+    // ---- 登录令牌提前读取：异步取 key / 免密凭据都依赖它。
+    // （曾经声明在下方、使用在上方——var 提升后取值为 undefined，
+    //   导致「新电脑上异步取 key 分支从不执行」，表现为 Key 不符。）
+    var linasToken = '';
+    try { linasToken = localStorage.getItem('linas_token') || ''; } catch (e) {}
     // ---- 无嫌疑网页 ffmpeg 软解 H265@1080p 内存暴胀(OOM)：默认把解码端限制为
     // VP8（RustDesk 引擎握手时把 supported_decoding 告诉被控端，被控端配合编码）。
     // ?codec=auto / h264 / h265 / vp8 / vp9 可覆盖。
@@ -93,13 +98,11 @@
       } catch (e) {}
     }
     // ---- 登录即控：拉取本用户（Linas 账号）的免密凭据并挂到引擎钩子上 ----
-    // 凭据来源：webapi /api/rdesk/credentials（同一 localStorage 的 linas_token）。
+    // 凭据来源：webapi /api/rdesk/credentials（linasToken 已在上方读取）。
     // 引擎侧补丁（patch-web.py）：
     //   1) handleHash 有存 hash → 直接免密登录，不再弹密码框；
     //   2) 用户手动输对密码登录成功 → 回传保存，下次免密；
     //   3) 密码错误 → 清掉本地缓存，防死循环。
-    var linasToken = '';
-    try { linasToken = localStorage.getItem('linas_token') || ''; } catch (e) {}
     window.__rdeskCreds = {};
     window.__rdeskSaveHash = null;
     if (linasToken) {
