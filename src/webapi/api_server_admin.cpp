@@ -1177,40 +1177,40 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
         cJSON_AddItemToObject(root, "notify", notifyObj);
 
         cJSON* dlObj = cJSON_CreateObject();
-        cJSON_AddBoolToObject(dlObj, "enable",
+        cJSON_AddBoolToObject(dlObj, "dlEnable",
                               CConfig::GetBool("Download", "enable", false));
-        cJSON_AddNumberToObject(dlObj, "maxActive",
+        cJSON_AddNumberToObject(dlObj, "dlMaxActive",
                                 CConfig::GetInt("Download", "maxActive", 3));
-        cJSON_AddNumberToObject(dlObj, "maxActivePerUser",
+        cJSON_AddNumberToObject(dlObj, "dlMaxActivePerUser",
                                 CConfig::GetInt("Download", "maxActivePerUser", 1));
-        cJSON_AddBoolToObject(dlObj, "dht", CConfig::GetBool("Download", "dht", true));
-        cJSON_AddBoolToObject(dlObj, "pex", CConfig::GetBool("Download", "pex", true));
-        cJSON_AddBoolToObject(dlObj, "lsd", CConfig::GetBool("Download", "lsd", true));
-        cJSON_AddBoolToObject(dlObj, "upnp", CConfig::GetBool("Download", "upnp", true));
-        cJSON_AddBoolToObject(dlObj, "natpmp", CConfig::GetBool("Download", "natpmp", true));
-        cJSON_AddStringToObject(dlObj, "encryption",
+        cJSON_AddBoolToObject(dlObj, "dlDht", CConfig::GetBool("Download", "dht", true));
+        cJSON_AddBoolToObject(dlObj, "dlPex", CConfig::GetBool("Download", "pex", true));
+        cJSON_AddBoolToObject(dlObj, "dlLsd", CConfig::GetBool("Download", "lsd", true));
+        cJSON_AddBoolToObject(dlObj, "dlUpnp", CConfig::GetBool("Download", "upnp", true));
+        cJSON_AddBoolToObject(dlObj, "dlNatpmp", CConfig::GetBool("Download", "natpmp", true));
+        cJSON_AddStringToObject(dlObj, "dlEncryption",
                                 CConfig::Get("Download", "encryption", "preferred").c_str());
-        cJSON_AddNumberToObject(dlObj, "downloadLimitKbps",
+        cJSON_AddNumberToObject(dlObj, "dlDownloadLimitKbps",
                                 CConfig::GetInt("Download", "downloadLimit", 0) / 1024);
-        cJSON_AddNumberToObject(dlObj, "uploadLimitKbps",
+        cJSON_AddNumberToObject(dlObj, "dlUploadLimitKbps",
                                 CConfig::GetInt("Download", "uploadLimit", 0) / 1024);
-        cJSON_AddBoolToObject(dlObj, "altSpeedEnabled",
+        cJSON_AddBoolToObject(dlObj, "dlAltSpeedEnabled",
                               CConfig::GetBool("Download", "altSpeedEnabled", false));
-        cJSON_AddNumberToObject(dlObj, "altDownloadLimitKbps",
+        cJSON_AddNumberToObject(dlObj, "dlAltDownloadLimitKbps",
                                 CConfig::GetInt("Download", "altDownloadLimit", 0) / 1024);
-        cJSON_AddNumberToObject(dlObj, "altUploadLimitKbps",
+        cJSON_AddNumberToObject(dlObj, "dlAltUploadLimitKbps",
                                 CConfig::GetInt("Download", "altUploadLimit", 0) / 1024);
-        cJSON_AddBoolToObject(dlObj, "seedAfterComplete",
+        cJSON_AddBoolToObject(dlObj, "dlSeedAfterComplete",
                               CConfig::GetBool("Download", "seedAfterComplete", false));
-        cJSON_AddNumberToObject(dlObj, "seedRatioLimit",
+        cJSON_AddNumberToObject(dlObj, "dlSeedRatioLimit",
                                 std::atof(CConfig::Get("Download", "seedRatioLimit", "1.0").c_str()));
-        cJSON_AddNumberToObject(dlObj, "seedTimeLimitMin",
+        cJSON_AddNumberToObject(dlObj, "dlSeedTimeLimitMin",
                                 CConfig::GetInt("Download", "seedTimeLimit", 3600) / 60);
-        cJSON_AddBoolToObject(dlObj, "defaultSequential",
+        cJSON_AddBoolToObject(dlObj, "dlDefaultSequential",
                               CConfig::GetBool("Download", "defaultSequential", false));
-        cJSON_AddBoolToObject(dlObj, "notify",
+        cJSON_AddBoolToObject(dlObj, "dlNotify",
                               CConfig::GetBool("Download", "notify", true));
-        cJSON_AddBoolToObject(dlObj, "autoIndexMedia",
+        cJSON_AddBoolToObject(dlObj, "dlAutoIndexMedia",
                               CConfig::GetBool("Download", "autoIndexMedia", true));
         cJSON_AddItemToObject(root, "download", dlObj);
 
@@ -1719,7 +1719,11 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
             cJSON* body = cJSON_Parse(msg.content.c_str());
             const cJSON* item = body
                 ? cJSON_GetObjectItemCaseSensitive(body, "dlSeedRatioLimit") : nullptr;
-            const double ratio = cJSON_IsNumber(item) ? item->valuedouble : -1;
+            double ratio = -1;
+            if(cJSON_IsNumber(item))
+                ratio = item->valuedouble;
+            else if(cJSON_IsString(item) && item->valuestring)
+                ratio = std::atof(item->valuestring);
             cJSON_Delete(body);
             if(ratio < 0 || ratio > 1000) {
                 SendError(response, 400, "做种分享率上限需为 0-1000（0=不按分享率）");
