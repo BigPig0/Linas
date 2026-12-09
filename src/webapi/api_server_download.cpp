@@ -78,6 +78,22 @@ cJSON* TaskToJson(const DownloadTask& task, bool admin, bool detailed) {
             uploadLimit = number("uploadLimit", 0);
             seedRatioLimit = number("seedRatioLimit", -1);
             seedTimeLimit = number("seedTimeLimit", -1);
+            if(detailed) {
+                auto str = [opts](const char* key) {
+                    cJSON* entry = cJSON_GetObjectItemCaseSensitive(opts, key);
+                    return (cJSON_IsString(entry) && entry->valuestring)
+                        ? std::string(entry->valuestring) : std::string();
+                };
+                const std::string userAgent = str("userAgent");
+                const std::string referer = str("referer");
+                const std::string sha256 = str("sha256");
+                if(!userAgent.empty())
+                    cJSON_AddStringToObject(item, "userAgent", userAgent.c_str());
+                if(!referer.empty())
+                    cJSON_AddStringToObject(item, "referer", referer.c_str());
+                if(!sha256.empty())
+                    cJSON_AddStringToObject(item, "sha256", sha256.c_str());
+            }
             cJSON_Delete(opts);
         }
         cJSON_AddNumberToObject(item, "downloadLimit", downloadLimit);
