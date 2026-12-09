@@ -26,6 +26,7 @@
 #include "random.h"
 #include "media_library.h"
 #include "mount_manager.h"
+#include "download_manager.h"
 #include "transcoder.h"
 #include "video_library.h"
 #include "remux.h"
@@ -1175,6 +1176,44 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
                                 CConfig::GetInt("Notify", "historyRetentionDays", 30));
         cJSON_AddItemToObject(root, "notify", notifyObj);
 
+        cJSON* dlObj = cJSON_CreateObject();
+        cJSON_AddBoolToObject(dlObj, "enable",
+                              CConfig::GetBool("Download", "enable", false));
+        cJSON_AddNumberToObject(dlObj, "maxActive",
+                                CConfig::GetInt("Download", "maxActive", 3));
+        cJSON_AddNumberToObject(dlObj, "maxActivePerUser",
+                                CConfig::GetInt("Download", "maxActivePerUser", 1));
+        cJSON_AddBoolToObject(dlObj, "dht", CConfig::GetBool("Download", "dht", true));
+        cJSON_AddBoolToObject(dlObj, "pex", CConfig::GetBool("Download", "pex", true));
+        cJSON_AddBoolToObject(dlObj, "lsd", CConfig::GetBool("Download", "lsd", true));
+        cJSON_AddBoolToObject(dlObj, "upnp", CConfig::GetBool("Download", "upnp", true));
+        cJSON_AddBoolToObject(dlObj, "natpmp", CConfig::GetBool("Download", "natpmp", true));
+        cJSON_AddStringToObject(dlObj, "encryption",
+                                CConfig::Get("Download", "encryption", "preferred").c_str());
+        cJSON_AddNumberToObject(dlObj, "downloadLimitKbps",
+                                CConfig::GetInt("Download", "downloadLimit", 0) / 1024);
+        cJSON_AddNumberToObject(dlObj, "uploadLimitKbps",
+                                CConfig::GetInt("Download", "uploadLimit", 0) / 1024);
+        cJSON_AddBoolToObject(dlObj, "altSpeedEnabled",
+                              CConfig::GetBool("Download", "altSpeedEnabled", false));
+        cJSON_AddNumberToObject(dlObj, "altDownloadLimitKbps",
+                                CConfig::GetInt("Download", "altDownloadLimit", 0) / 1024);
+        cJSON_AddNumberToObject(dlObj, "altUploadLimitKbps",
+                                CConfig::GetInt("Download", "altUploadLimit", 0) / 1024);
+        cJSON_AddBoolToObject(dlObj, "seedAfterComplete",
+                              CConfig::GetBool("Download", "seedAfterComplete", false));
+        cJSON_AddNumberToObject(dlObj, "seedRatioLimit",
+                                std::atof(CConfig::Get("Download", "seedRatioLimit", "1.0").c_str()));
+        cJSON_AddNumberToObject(dlObj, "seedTimeLimitMin",
+                                CConfig::GetInt("Download", "seedTimeLimit", 3600) / 60);
+        cJSON_AddBoolToObject(dlObj, "defaultSequential",
+                              CConfig::GetBool("Download", "defaultSequential", false));
+        cJSON_AddBoolToObject(dlObj, "notify",
+                              CConfig::GetBool("Download", "notify", true));
+        cJSON_AddBoolToObject(dlObj, "autoIndexMedia",
+                              CConfig::GetBool("Download", "autoIndexMedia", true));
+        cJSON_AddItemToObject(root, "download", dlObj);
+
         cJSON* authObj = cJSON_CreateObject();
         cJSON_AddNumberToObject(authObj, "auditRetentionDays",
                                 CConfig::GetInt("Auth", "auditRetentionDays", 90));
@@ -1612,6 +1651,98 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
         values.push_back(notifyValues);
     }
 
+    // ---- BT 下载（热应用：限速/网络/做种等即时生效；端口另见 ports）----
+    {
+        CConfigWriter::SectionValues dlValues{"Download", {}};
+        if(hasField("dlEnable"))
+            dlValues.second.push_back({"enable",
+                jsonNumber("dlEnable", 0) != 0 ? "true" : "false"});
+        if(hasField("dlMaxActive")) {
+            const int v = jsonNumber("dlMaxActive", 3);
+            if(v < 0 || v > 100) {
+                SendError(response, 400, "全局并发任务数需为 0-100");
+                return;
+            }
+            dlValues.second.push_back({"maxActive", std::to_string(v)});
+        }
+        if(hasField("dlMaxActivePerUser")) {
+            const int v = jsonNumber("dlMaxActivePerUser", 1);
+            if(v < 0 || v > 100) {
+                SendError(response, 400, "每用户并发任务数需为 0-100");
+                return;
+            }
+            dlValues.second.push_back({"maxActivePerUser", std::to_string(v)});
+        }
+        auto kbField = [&](const char* field, const char* confKey, const char* label) {
+            if(!hasField(field))
+                return true;
+            const int kb = jsonNumber(field, 0);
+            if(kb < 0 || kb > 4 * 1024 * 1024) {
+                SendError(response, 400,
+                          (std::string(label) + "需为 0-4194304 KB/s（0=不限）").c_str());
+                return false;
+            }
+            dlValues.second.push_back({confKey, std::to_string(kb * 1024)});
+            return true;
+        };
+        if(!kbField("dlDownloadLimitKbps", "downloadLimit", "全局下载限速")
+           || !kbField("dlUploadLimitKbps", "uploadLimit", "全局上传限速")
+           || !kbField("dlAltDownloadLimitKbps", "altDownloadLimit", "备用下载限速")
+           || !kbField("dlAltUploadLimitKbps", "altUploadLimit", "备用上传限速"))
+            return;
+        if(hasField("dlAltSpeedEnabled"))
+            dlValues.second.push_back({"altSpeedEnabled",
+                jsonNumber("dlAltSpeedEnabled", 0) != 0 ? "true" : "false"});
+        auto boolField = [&](const char* field, const char* confKey) {
+            if(hasField(field))
+                dlValues.second.push_back({confKey,
+                    jsonNumber(field, 1) != 0 ? "true" : "false"});
+        };
+        boolField("dlDht", "dht");
+        boolField("dlPex", "pex");
+        boolField("dlLsd", "lsd");
+        boolField("dlUpnp", "upnp");
+        boolField("dlNatpmp", "natpmp");
+        boolField("dlSeedAfterComplete", "seedAfterComplete");
+        boolField("dlDefaultSequential", "defaultSequential");
+        boolField("dlNotify", "notify");
+        boolField("dlAutoIndexMedia", "autoIndexMedia");
+        if(hasField("dlEncryption")) {
+            const std::string enc = jsonText("dlEncryption");
+            if(enc != "disabled" && enc != "preferred" && enc != "forced") {
+                SendError(response, 400, "加密取值需为 disabled / preferred / forced");
+                return;
+            }
+            dlValues.second.push_back({"encryption", enc});
+        }
+        if(hasField("dlSeedRatioLimit")) {
+            cJSON* body = cJSON_Parse(msg.content.c_str());
+            const cJSON* item = body
+                ? cJSON_GetObjectItemCaseSensitive(body, "dlSeedRatioLimit") : nullptr;
+            const double ratio = cJSON_IsNumber(item) ? item->valuedouble : -1;
+            cJSON_Delete(body);
+            if(ratio < 0 || ratio > 1000) {
+                SendError(response, 400, "做种分享率上限需为 0-1000（0=不按分享率）");
+                return;
+            }
+            char ratioBuf[32];
+            std::snprintf(ratioBuf, sizeof(ratioBuf), "%.2f", ratio);
+            dlValues.second.push_back({"seedRatioLimit", ratioBuf});
+        }
+        if(hasField("dlSeedTimeLimitMin")) {
+            const int min = jsonNumber("dlSeedTimeLimitMin", 60);
+            if(min < 0 || min > 24 * 7 * 60) {
+                SendError(response, 400, "做种时间上限需为 0-10080 分钟（0=不按时间）");
+                return;
+            }
+            dlValues.second.push_back({"seedTimeLimit", std::to_string(min * 60)});
+        }
+        if(!dlValues.second.empty()) {
+            changed.push_back("download（BT 下载，热应用）");
+            values.push_back(dlValues);
+        }
+    }
+
     CConfigWriter::SectionValues authValues{"Auth", {}};
     if(hasField("auditRetentionDays")) {
         const int days = jsonNumber("auditRetentionDays", 90);
@@ -1646,6 +1777,8 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
         CConfig::Reload();
         CNotifier::Instance().ReloadRules();
     }
+    if(auto* downloadMgr = dynamic_cast<CDownloadManager*>(m_app->FindModule("download")))
+        downloadMgr->ApplyRuntimeSettings();
     if(!authValues.second.empty()) {
         if(auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"))) {
             CConfig::Reload();

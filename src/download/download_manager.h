@@ -179,6 +179,9 @@ public:
     TaskAction SetTaskLimits(const User& user, int64_t id, int64_t downloadLimit,
                              int64_t uploadLimit, std::string& error);
 
+    /** 设置页保存后热应用：重读 [Download] 配置并更新引擎（端口除外，需重启）。 */
+    void ApplyRuntimeSettings();
+
     /**
      * BT 任务追加/替换 tracker（资源少的种子补 peer 用）。
      * urls 为 tracker announce URL 列表；replace=true 时替换全部 tracker。

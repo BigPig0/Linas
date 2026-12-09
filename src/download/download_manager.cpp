@@ -1559,8 +1559,10 @@ void CDownloadManager::RefreshBt() {
 
         if(snap.hasMetadata) {
             const std::string name = SanitizeName(snap.name, task.id);
+            // Get 不加载文件列表（task.files 恒空），不能用 files.empty() 判断，
+            // 否则每秒重复写元数据/刷日志；infoHash/name/totalBytes 首次写入后即一致
             if(task.infoHash != snap.infoHash || task.name != name
-               || task.totalBytes != snap.totalBytes || task.files.empty()) {
+               || task.totalBytes != snap.totalBytes) {
                 std::string error;
                 if(!ApplyBtMetadata(task, snap, error)) {
                     if(m_bt)
@@ -2441,6 +2443,13 @@ CDownloadManager::TaskAction CDownloadManager::ApplyBtSessionConfig(
     if(m_bt)
         m_bt->ApplyConfig(BtConfig());
     return TaskAction::Ok;
+}
+
+void CDownloadManager::ApplyRuntimeSettings() {
+    LoadSettings();
+    if(m_bt)
+        m_bt->ApplyConfig(BtConfig());
+    LINAS_INFO("离线下载配置已热应用（端口变化需重启）");
 }
 
 void CDownloadManager::Recover() {

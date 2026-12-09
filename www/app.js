@@ -10789,6 +10789,33 @@ const SETTINGS_SPECS = {
       { key: 'smartInterval', section: 'storage', label: 'SMART 采样周期（秒，0=关闭）', type: 'number', def: 0 },
     ],
   },
+  download: {
+    title: 'BT 下载',
+    hint: '保存后立即热应用（监听端口变化仍需重启，见「监听端口」节）',
+    fields: [
+      { key: 'enable', section: 'download', label: '启用离线下载', type: 'checkbox', def: false },
+      { key: 'maxActive', section: 'download', label: '全局并发任务数（0=不限）', type: 'number', def: 3 },
+      { key: 'maxActivePerUser', section: 'download', label: '每用户并发任务数（0=不限）', type: 'number', def: 1 },
+      { key: 'downloadLimitKbps', section: 'download', label: '全局下载限速（KB/s，0=不限）', type: 'number', def: 0 },
+      { key: 'uploadLimitKbps', section: 'download', label: '全局上传限速（KB/s，0=不限）', type: 'number', def: 0 },
+      { key: 'altSpeedEnabled', section: 'download', label: '启用备用限速', type: 'checkbox', def: false },
+      { key: 'altDownloadLimitKbps', section: 'download', label: '备用下载限速（KB/s，0=不限）', type: 'number', def: 0 },
+      { key: 'altUploadLimitKbps', section: 'download', label: '备用上传限速（KB/s，0=不限）', type: 'number', def: 0 },
+      { key: 'dht', section: 'download', label: 'DHT（无 tracker 也能找 peer）', type: 'checkbox', def: true },
+      { key: 'pex', section: 'download', label: 'PEX（与连接的 peer 互换节点）', type: 'checkbox', def: true },
+      { key: 'lsd', section: 'download', label: 'LSD（局域网发现）', type: 'checkbox', def: true },
+      { key: 'upnp', section: 'download', label: 'UPnP 端口映射', type: 'checkbox', def: true },
+      { key: 'natpmp', section: 'download', label: 'NAT-PMP 端口映射', type: 'checkbox', def: true },
+      { key: 'encryption', section: 'download', label: '加密策略', type: 'select',
+        options: [['preferred', '优先加密'], ['forced', '强制加密'], ['disabled', '禁用加密']] },
+      { key: 'seedAfterComplete', section: 'download', label: '完成后继续做种', type: 'checkbox', def: false },
+      { key: 'seedRatioLimit', section: 'download', label: '做种分享率上限（0=不按分享率）', type: 'text', def: '1.00' },
+      { key: 'seedTimeLimitMin', section: 'download', label: '做种时间上限（分钟，0=不按时间）', type: 'number', def: 60 },
+      { key: 'defaultSequential', section: 'download', label: '新任务默认顺序下载', type: 'checkbox', def: false },
+      { key: 'notify', section: 'download', label: '完成/失败时发送通知', type: 'checkbox', def: true },
+      { key: 'autoIndexMedia', section: 'download', label: '落点在媒体库根时自动入库/刮削', type: 'checkbox', def: true },
+    ],
+  },
   security: {
     title: '用户与安全',
     fields: [
@@ -11229,6 +11256,7 @@ async function renderSettings(panel) {
   renderSpecSection(part('setStorage'), 'storage', ctx);
   renderSpecSection(part('setMemory'), 'memory', ctx);
   // 影视模块的「元数据刮削」由 renderRootsSection 一并渲染（含库路径与授权），此处不再重复
+  renderSpecSection(part('setBt'), 'download', ctx);
   renderPortSection(part('setBt'), ctx, ['bt'], 'BT 下载');
   renderPortSection(part('setDb'), ctx, ['db'], '数据库');
   renderServiceActions(part('setActions'), ctx);
