@@ -306,6 +306,23 @@ std::string WithTrackers(const std::string& optionsJson,
     return out;
 }
 
+/** 在 options_json 里打 externalDataDir 标记（保留其余键）。 */
+std::string WithExternalFlag(const std::string& optionsJson) {
+    cJSON* root = cJSON_Parse(optionsJson.c_str());
+    if(root == nullptr || !cJSON_IsObject(root)) {
+        if(root != nullptr)
+            cJSON_Delete(root);
+        root = cJSON_CreateObject();
+    }
+    cJSON_Delete(cJSON_DetachItemFromObjectCaseSensitive(root, "externalDataDir"));
+    cJSON_AddBoolToObject(root, "externalDataDir", true);
+    char* printed = cJSON_PrintUnformatted(root);
+    std::string out = printed != nullptr ? printed : "{}";
+    cJSON_free(printed);
+    cJSON_Delete(root);
+    return out;
+}
+
 std::string WithLimits(const std::string& optionsJson, int64_t downloadLimit,
                        int64_t uploadLimit) {
     cJSON* root = cJSON_Parse(optionsJson.empty() ? "{}" : optionsJson.c_str());
@@ -795,6 +812,10 @@ CDownloadManager::CreateResult CDownloadManager::CreateTask(const User& user,
     task.totalBytes = hasTorrentMeta ? torrentMeta.totalBytes : 0;
     task.optionsJson = BuildOptionsJson(
         request, request.seedAfterComplete || m_settings.seedAfterComplete);
+    if(kind == "bt" && !Trim(request.btDataDir).empty()) {
+        // 外部数据目录标记：完成/删除不移动、不清理该目录（见 CleanupStaging）
+        task.optionsJson = WithExternalFlag(task.optionsJson);
+    }
     task.etaSeconds = -1;
     task.createdAt = Now();
     task.updatedAt = task.createdAt;
@@ -814,7 +835,29 @@ CDownloadManager::CreateResult CDownloadManager::CreateTask(const User& user,
         kind == "http" ? NameFromUrl(source)
                        : (btName.empty() ? "download" : btName),
         id);
-    task.stagingPath = StagingDir(root->path, id).string();
+    // BT + 指定数据目录（管理员）：直接在原目录校验/续传，不经过内部暂存
+    std::string dataDirOption = Trim(request.btDataDir);
+    if(kind == "bt" && !dataDirOption.empty()) {
+        if(dataDirOption.rfind("~/", 0) == 0) {
+            const char* home = getenv("HOME");
+            if(home && *home) dataDirOption = std::string(home) + dataDirOption.substr(1);
+        }
+        std::error_code dirEc;
+        const fs::path dirAbs = fs::weakly_canonical(fs::path(dataDirOption), dirEc);
+        if(dirEc || !fs::is_directory(dirAbs, dirEc)) {
+            m_store->Remove(id);
+            id = 0;
+            error = "已下载数据目录不存在: " + dataDirOption;
+            if(!tempTorrent.empty()) {
+                std::error_code rmEc;
+                fs::remove(tempTorrent, rmEc);
+            }
+            return CreateResult::Invalid;
+        }
+        task.stagingPath = dirAbs.string();
+    } else {
+        task.stagingPath = StagingDir(root->path, id).string();
+    }
     task.resumePath = (dataDir / "resume" / (std::to_string(id) + ".fastresume")).string();
     if(kind == "bt" && !torrent.empty())
         task.torrentPath = (dataDir / "torrents" / (std::to_string(id) + ".torrent")).string();
@@ -903,7 +946,7 @@ bool CDownloadManager::ScanQbDir(const std::string& dir,
 bool CDownloadManager::ImportQbTasks(const User& user, const std::string& dir,
                                      const std::vector<std::string>& hashes,
                                      const std::string& destRootKey,
-                                     const std::string& destPath,
+                                     const std::string& destPath, bool keepInPlace,
                                      std::vector<QbImportResult>& results,
                                      std::string& error) {
     results.clear();
@@ -993,7 +1036,7 @@ bool CDownloadManager::ImportQbTasks(const User& user, const std::string& dir,
             task.name = SanitizeName(meta.name, 0);
             task.infoHash = meta.infoHash;
             task.totalBytes = meta.totalBytes;
-            task.optionsJson = "{}";
+            task.optionsJson = keepInPlace ? WithExternalFlag("{}") : "{}";
             task.etaSeconds = -1;
             task.createdAt = Now();
             task.updatedAt = task.createdAt;
@@ -1017,6 +1060,21 @@ bool CDownloadManager::ImportQbTasks(const User& user, const std::string& dir,
                 result.error = "写入下载任务失败";
                 break;
             }
+            // 保留原目录模式：暂存目录 = qB 的 save_path，数据原地不动
+            std::vector<std::pair<fs::path, fs::path>> moved;
+            bool moveFailed = false;
+            std::string moveError;
+            if(keepInPlace) {
+                task.stagingPath = info.savePath;
+                while(!task.stagingPath.empty() && task.stagingPath.back() == '/')
+                    task.stagingPath.pop_back();
+                if(!m_store->UpdatePaths(id, task.stagingPath, task.torrentPath,
+                                         task.resumePath)) {
+                    m_store->Remove(id);
+                    result.error = "写入下载任务失败";
+                    break;
+                }
+            } else {
             fs::create_directories(task.stagingPath, ec);
             if(ec) {
                 m_store->Remove(id);
@@ -1029,9 +1087,6 @@ bool CDownloadManager::ImportQbTasks(const User& user, const std::string& dir,
             std::string filePrefix = info.savePath;
             while(!filePrefix.empty() && filePrefix.back() == '/')
                 filePrefix.pop_back();
-            std::vector<std::pair<fs::path, fs::path>> moved;
-            bool moveFailed = false;
-            std::string moveError;
             for(const auto& absSrc : info.files) {
                 // 目标相对路径 = 绝对路径去掉 save_path 前缀（即种子内布局）
                 std::string rel =
@@ -1060,6 +1115,7 @@ bool CDownloadManager::ImportQbTasks(const User& user, const std::string& dir,
                                + moveError;
                 break;
             }
+            }
             // 种子与 resume 数据复制进引擎目录
             fs::copy_file(torrentPath, task.torrentPath,
                           fs::copy_options::overwrite_existing, ec);
@@ -1069,12 +1125,15 @@ bool CDownloadManager::ImportQbTasks(const User& user, const std::string& dir,
                 fs::copy_file(resumePath, task.resumePath,
                               fs::copy_options::overwrite_existing, ec);
             if(ec) {
-                // 尽量回滚：数据移回原目录、清理任务行
+                // 尽量回滚：移动模式把数据移回原目录并清理任务行；
+                // 保留原目录模式只删任务行（数据从未移动，绝不清理共享目录）
                 std::error_code backEc;
-                const fs::path staging(task.stagingPath);
-                for(const auto& [dst, src] : moved)
-                    fs::rename(dst, src, backEc);
-                fs::remove_all(staging, backEc);
+                if(!keepInPlace) {
+                    const fs::path staging(task.stagingPath);
+                    for(const auto& [dst, src] : moved)
+                        fs::rename(dst, src, backEc);
+                    fs::remove_all(staging, backEc);
+                }
                 m_store->Remove(id);
                 result.error = "保存种子数据失败: " + ec.message();
                 break;
@@ -1658,6 +1717,29 @@ void CDownloadManager::FinalizeBtTask(int64_t id) {
             return;
         }
         m_bt->Remove(id, false);
+    }
+
+    // 外部数据目录（qB 原目录保留 / 指定数据目录续传）：原地标记完成，
+    // 不移动、不清理数据（CleanupStaging 的守卫也会跳过外部目录）
+    if(OptionBool(task.optionsJson, "externalDataDir", false)) {
+        DownloadTask done = task;
+        done.status = DownloadStatus::Done;
+        done.finalPath = task.stagingPath;
+        done.progress = 1000;
+        done.etaSeconds = 0;
+        done.downloadRate = 0;
+        done.uploadRate = 0;
+        m_runtime.erase(id);
+        m_store->UpdateFinalPath(id, task.stagingPath);
+        m_store->UpdateRuntime(done);
+        if(!m_store->UpdateStatus(id, DownloadStatus::Done, error))
+            LINAS_WARN("下载任务 %lld 状态更新失败：%s", static_cast<long long>(id),
+                       error.c_str());
+        CleanupStaging(task);
+        PublishDone(done, task.stagingPath);
+        LINAS_INFO("离线下载完成（外部数据目录，原地保留）: id=%lld %s",
+                   static_cast<long long>(id), task.stagingPath.c_str());
+        return;
     }
 
     const fs::path staging(task.stagingPath);

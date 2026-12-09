@@ -97,6 +97,9 @@ public:
         std::string userAgent;             // HTTP 可选：自定义 User-Agent
         std::string referer;               // HTTP 可选：Referer
         std::string sha256;                // 可选：下载完成后的 SHA-256（hex）
+        std::string btDataDir;             // BT 可选（管理员）：已下载数据目录。
+        // 指定后任务直接在该目录校验/续传（不经过 .linas-downloads 内部暂存，
+        // options_json 标记 externalDataDir；完成/删除不会移动或清理该目录）。
     };
 
     /**
@@ -132,13 +135,16 @@ public:
     bool ScanQbDir(const std::string& dir, std::vector<QbScanItem>& out,
                    std::string& error);
     /**
-     * 导入所选 qB 任务：把 save_path 下的数据移动到新任务的暂存目录
-     * （同盘 rename，秒完成且保留 mtime → libtorrent 不必重校验），
-     * 复用原 fastresume 续传。要求 qBittorrent 已停止。
+     * 导入所选 qB 任务（复用原 fastresume 续传）。要求 qBittorrent 已停止。
+     * keepInPlace=false：把 save_path 下该任务的文件移动到新任务暂存目录
+     *   （同盘 rename，秒完成且保留 mtime → 免重校验；跨盘报错）。
+     * keepInPlace=true：数据保留在原目录（staging 即 save_path），原地续传；
+     *   options_json 标记 externalDataDir，完成/删除不移动、不清理该目录。
      */
     bool ImportQbTasks(const User& user, const std::string& dir,
                        const std::vector<std::string>& hashes,
                        const std::string& destRoot, const std::string& destPath,
+                       bool keepInPlace,
                        std::vector<QbImportResult>& results, std::string& error);
 
     /** 暂停 / 继续 / 取消 / 删除（owner 或管理员）。 */

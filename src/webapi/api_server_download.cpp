@@ -227,6 +227,7 @@ bool ParseCreateBody(const std::string& body, CDownloadManager::CreateRequest& r
     request.kind = text("kind");
     request.source = text("source");
     request.torrentBase64 = text("torrent");
+    request.btDataDir = text("btDataDir");
 
     cJSON* dest = cJSON_GetObjectItemCaseSensitive(root, "dest");
     if(cJSON_IsObject(dest)) {
@@ -475,6 +476,11 @@ void CApiServer::HandleDownloads(uvNetPlus::Http::CHttpMsg& msg, const std::stri
             SendError(response, 400, error.c_str());
             return;
         }
+        // 指定本机数据目录属特权操作（读取任意本地路径），仅管理员
+        if(!request.btDataDir.empty() && !admin) {
+            SendError(response, 403, "仅管理员可指定已下载数据目录");
+            return;
+        }
         int64_t id = 0;
         const auto result = manager->CreateTask(user, request, id, error);
         if(result != CDownloadManager::CreateResult::Ok) {
@@ -537,6 +543,7 @@ void CApiServer::HandleDownloads(uvNetPlus::Http::CHttpMsg& msg, const std::stri
             return;
         }
         std::string dir, destRoot, destPath;
+        bool keepInPlace = true;
         std::vector<std::string> hashes;
         {
             cJSON* root = cJSON_Parse(msg.content.c_str());
@@ -549,6 +556,10 @@ void CApiServer::HandleDownloads(uvNetPlus::Http::CHttpMsg& msg, const std::stri
                 dir = str("dir");
                 destRoot = str("destRoot");
                 destPath = str("destPath");
+                const cJSON* kip =
+                    cJSON_GetObjectItemCaseSensitive(root, "keepInPlace");
+                if(cJSON_IsBool(kip))
+                    keepInPlace = cJSON_IsTrue(kip);
                 const cJSON* arr =
                     cJSON_GetObjectItemCaseSensitive(root, "hashes");
                 if(cJSON_IsArray(arr)) {
@@ -572,7 +583,7 @@ void CApiServer::HandleDownloads(uvNetPlus::Http::CHttpMsg& msg, const std::stri
         std::vector<CDownloadManager::QbImportResult> results;
         std::string error;
         if(!manager->ImportQbTasks(user, dir, hashes, destRoot, destPath,
-                                   results, error)) {
+                                   keepInPlace, results, error)) {
             SendError(response, 400, error.c_str());
             return;
         }

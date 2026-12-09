@@ -5221,8 +5221,11 @@ async function openDownloadDialog() {
         (info.bt && isAdmin() ?
         '<details class="dl-qb"><summary>导入 qBittorrent 未完成任务（管理员）</summary>' +
           '<p class="picker-note muted">填 qBittorrent 的 BT_backup 目录（支持 ~ 开头）。' +
-          '导入会把原数据目录移动到 Linas 暂存区并<b>复用进度续传</b>；' +
-          '导入前请先退出 qBittorrent，且保存位置需与 qB 数据在同一磁盘分区。</p>' +
+          '导入前请先退出 qBittorrent。</p>' +
+          '<label class="dl-opts-item"><input id="dlQbKeep" type="checkbox" checked> ' +
+          '保留在原目录下载（推荐：数据不移动，原地校验续传；完成后数据留在原处）</label>' +
+          '<label class="dl-opts-item"><input id="dlQbMove" type="checkbox"> ' +
+          '移动到 Linas 暂存区（需与 qB 数据同一磁盘分区）</label>' +
           '<div class="dl-file-row">' +
             '<input id="dlQbDir" type="text" class="dl-qb-dir" placeholder="例：~/.local/share/data/qBittorrent/BT_backup">' +
             '<button id="dlQbScan" type="button" class="dl-file-btn">扫描</button>' +
@@ -5234,6 +5237,11 @@ async function openDownloadDialog() {
           '</div>' +
           '<p id="dlQbError" class="error"></p>' +
         '</details>' : '') +
+        (isAdmin() ?
+        '<div class="dl-file-row">' +
+          '<input id="dlBtDataDir" type="text" class="dl-qb-dir" ' +
+          'placeholder="已下载数据目录（可选，管理员：BT 断点续传，目录须存在）">' +
+        '</div>' : '') +
       '</div>' +
       '<label class="transfer-root">保存到' +
         '<select id="dlDestRoot">' + rootOptions + '</select>' +
@@ -5381,7 +5389,8 @@ async function openDownloadDialog() {
         const resp = await (await api('/api/downloads/qb/import', { method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ dir: qbDir.value.trim(), hashes: qbHashes,
-            destRoot: picker.root.key, destPath: picker.path }) })).json();
+            destRoot: picker.root.key, destPath: picker.path,
+            keepInPlace: !qbSection.querySelector('#dlQbMove').checked }) })).json();
         const results = resp.results || [];
         const okN = results.filter(r => r.ok).length;
         const fail = results.filter(r => !r.ok);
@@ -5459,6 +5468,9 @@ async function openDownloadDialog() {
         payload.kind = 'http';
         payload.source = source;
       }
+      const dataDirEl = dlg.querySelector('#dlBtDataDir');
+      if (dataDirEl && dataDirEl.value.trim())
+        payload.btDataDir = dataDirEl.value.trim();
       submitEl.disabled = true;
       submitEl.textContent = '提交中…';
       await api('/api/downloads', {
