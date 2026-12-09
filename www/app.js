@@ -290,17 +290,21 @@ async function loadPreferences() {
 
 let ws = null;
 let wsSuspended = false;
+let wsBackoffMs = 3000;          // 穿透隧道拥塞时避免 3s 固定高频重连轰炸
 
 function connectWS() {
   if (ws || wsSuspended) return;
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   ws = new WebSocket(`${proto}://${location.host}/ws?ticket=${encodeURIComponent(state.ticket || '')}`);
-  ws.onopen = () => { $('wsStatus').textContent = 'WS 已连接'; };
+  ws.onopen = () => { $('wsStatus').textContent = 'WS 已连接'; wsBackoffMs = 3000; };
   ws.onclose = () => {
     $('wsStatus').textContent = '';
     ws = null;
     // 页面进入 bfcache 时由 pagehide 主动关闭，不在这里重连
-    if (!wsSuspended && (state.token || state.ticket)) setTimeout(connectWS, 3000);
+    if (!wsSuspended && (state.token || state.ticket)) {
+      setTimeout(connectWS, wsBackoffMs);
+      wsBackoffMs = Math.min(wsBackoffMs * 2, 60000);   // 指数退避，上限 60s
+    }
   };
   ws.onerror = () => { $('wsStatus').textContent = 'WS 连接失败'; };
   ws.onmessage = (e) => handleWs(JSON.parse(e.data));
@@ -1048,6 +1052,9 @@ async function login(username, password) {
 }
 
 /* 签发/续期媒体票据：长期令牌只走 Authorization 头，URL 里只用短时票据 */
+/* 签发/续期媒体票据：长期令牌只走 Authorization 头，URL 里只用短时票据。
+ * 失败（如穿透隧道 502）时保留旧票继续用——旧票通常仍在有效期内；
+ * 清空旧票会让后续 WS 以空票连接，必然失败且加剧隧道拥塞。 */
 async function refreshTicket() {
   if (!state.token) return;
   try {
@@ -1056,7 +1063,7 @@ async function refreshTicket() {
     state.ticket = d.ticket || '';
     state.ticketExp = d.expiresAt || 0;
   } catch (e) {
-    state.ticket = '';
+    if (state.ticket) $('wsStatus').textContent = '票据续期失败，沿用旧票据';
   }
 }
 
