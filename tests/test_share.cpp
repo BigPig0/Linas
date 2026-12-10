@@ -553,12 +553,12 @@ TEST_CASE(Share_Validate_DuplicateNameAndDirectory) {
 
     // 新建同名 → 拒绝
     CHECK(!ValidateShareChange(current, CandidateShare("existing", dirB), true, error));
-    CHECK_CONTAINS(error, "已存在");
+    CHECK_CONTAINS(error, "同一协议下已有同名共享");
     // 大小写不敏感
     CHECK(!ValidateShareChange(current, CandidateShare("EXISTING", dirB), true, error));
     // 不同名但同一目录（同协议）→ 拒绝
     CHECK(!ValidateShareChange(current, CandidateShare("another", dirA), true, error));
-    CHECK_CONTAINS(error, "同一目录");
+    CHECK_CONTAINS(error, "同一协议下已有共享使用该目录");
     // 不同名不同目录 → 通过
     CHECK(ValidateShareChange(current, CandidateShare("another", dirB), true, error));
 
@@ -602,7 +602,7 @@ TEST_CASE(Share_Validate_ProtocolAndEncryptRules) {
     ftp.protocol = "ftp";
     CHECK(ValidateShareChange(current, ftp, true, error));
     CHECK(!ValidateShareChange(current, CandidateShare("same", dir), true, error));
-    CHECK_CONTAINS(error, "同一目录");
+    CHECK_CONTAINS(error, "同一协议下已有共享使用该目录");
 
     fs::remove_all(dir);
 }

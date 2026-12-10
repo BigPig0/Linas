@@ -137,30 +137,32 @@ TEST_CASE(Download_Roots_Build) {
         {3, "media2", "/srv/media2", true}};
 
     auto roots = BuildRoots("/srv/files", "wll", whitelist, shares, mounts);
-    CHECK_EQ(roots.size(), static_cast<size_t>(4));
+    CHECK_EQ(roots.size(), static_cast<size_t>(5));       // mount:* 含只读项，mount:2 去重
     CHECK_EQ(roots[0].key, std::string("@private"));
     // 路径用 fs::path 比较（Windows 的 path::string() 是 '\\'）
     CHECK_EQ(fs::path(roots[0].path), fs::path("/srv/files/.users/wll"));
     CHECK(roots[0].writable);
-    // mount:* 只列出可写文件夹（id=1/3），显式 mount:2 只读也跳过
+    // mount:* 含只读项（id=2），且显式 mount:2 不再重复
     CHECK_EQ(roots[1].key, std::string("mount:1"));
     CHECK_EQ(fs::path(roots[1].path), fs::path("/srv/docs"));
-    CHECK_EQ(roots[2].key, std::string("mount:3"));
-    CHECK_EQ(fs::path(roots[2].path), fs::path("/srv/media2"));
-    CHECK_EQ(roots[3].key, std::string("share:media"));
-    CHECK_EQ(fs::path(roots[3].path), fs::path("/srv/media"));
-    CHECK(roots[3].writable);
+    CHECK_EQ(roots[2].key, std::string("mount:2"));
+    CHECK(!roots[2].writable);
+    CHECK_EQ(roots[3].key, std::string("mount:3"));
+    CHECK_EQ(fs::path(roots[3].path), fs::path("/srv/media2"));
+    CHECK_EQ(roots[4].key, std::string("share:media"));
+    CHECK_EQ(fs::path(roots[4].path), fs::path("/srv/media"));
+    CHECK(roots[4].writable);
 
     // 非法用户名：@private 不出现
     roots = BuildRoots("/srv/files", "../etc", whitelist, shares, mounts);
-    CHECK_EQ(roots.size(), static_cast<size_t>(3));
+    CHECK_EQ(roots.size(), static_cast<size_t>(4));
     CHECK_EQ(roots[0].key, std::string("mount:1"));
 
     // 共享只读仍列出（前端展示但不可选），由 CreateTask 拒绝
     roots = BuildRoots("/srv/files", "wll", whitelist,
                        {{"media", "/srv/media", false}}, mounts);
-    CHECK_EQ(roots.size(), static_cast<size_t>(4));
-    CHECK(!roots[3].writable);
+    CHECK_EQ(roots.size(), static_cast<size_t>(5));
+    CHECK(!roots[4].writable);
 
     // 未配置 mount:* 时，显式 mount:<id> 依然可用
     roots = BuildRoots("/srv/files", "wll", {"mount:1"}, {}, mounts);

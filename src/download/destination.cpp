@@ -115,7 +115,15 @@ std::vector<DownloadRoot> BuildRoots(const std::string& filesRoot,
                                      const std::vector<ShareRoot>& shares,
                                      const std::vector<MountRoot>& mounts) {
     std::vector<DownloadRoot> out;
-    auto addMount = [&out](const MountRoot& mount) {
+    // 白名单可能同时写 mount:* 和 mount:2，去重避免下拉出现重复项
+    auto pushRoot = [&out](DownloadRoot root) {
+        for(const auto& existing : out) {
+            if(existing.key == root.key)
+                return;
+        }
+        out.push_back(std::move(root));
+    };
+    auto addMount = [&pushRoot](const MountRoot& mount) {
         if(mount.path.empty())
             return;                         // 目录无效
         // 只读本地文件夹也列出（writable=false），前端置灰并提示；
@@ -125,7 +133,7 @@ std::vector<DownloadRoot> BuildRoots(const std::string& filesRoot,
         root.label = mount.name.empty() ? root.key : mount.name;
         root.path = mount.path;
         root.writable = mount.writable;
-        out.push_back(root);
+        pushRoot(std::move(root));
     };
     for(const auto& key : whitelist) {
         if(ToLower(key) == "@private") {
@@ -136,7 +144,7 @@ std::vector<DownloadRoot> BuildRoots(const std::string& filesRoot,
             root.label = "我的网盘";
             root.path = (fs::path(filesRoot) / ".users" / username).string();
             root.writable = true;       // 网盘恒可写
-            out.push_back(root);
+            pushRoot(std::move(root));
         } else if(ToLower(key) == "mount:*") {
             for(const auto& mount : mounts)
                 addMount(mount);
@@ -168,7 +176,7 @@ std::vector<DownloadRoot> BuildRoots(const std::string& filesRoot,
             root.label = name;
             root.path = match.path;
             root.writable = match.writable;
-            out.push_back(root);
+            pushRoot(std::move(root));
         }
         // 其它取值（拼写错误/未登记）一律忽略，白名单只认上述几类。
     }
