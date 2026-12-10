@@ -44,3 +44,6 @@ www/rdesk-web/
 # rdesk-web 引擎页迁到 www 根（由 packaging/rdesk-web/patch-web.py 从引擎生成）
 /www/rdesk.html
 /www/rdesk.html.gz
+
+# 本地覆盖配置（含个人路径，不入库）
+conf/linas.local.conf*

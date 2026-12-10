@@ -63,7 +63,7 @@ for line in lines:
             cert_found = True
         continue
     out.append(line)
-    if re.match(r"^server_name\s+nas.example.com\s*;", s):
+    if re.match(r"^server_name\s+nas\.example\.com\s*;", s):
         server_name_found = True
         if not include_found:
             out.append("    include /etc/nginx/snippets/rustdesk-wss-locations.conf;")
