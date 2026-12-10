@@ -11,9 +11,15 @@
 #include <cstring>
 #include <filesystem>
 
+#if defined(_WIN32)
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <iphlpapi.h>
+#else
 #include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <netdb.h>
+#endif
 
 #include <cJSON.h>
 
@@ -156,6 +162,46 @@ std::string ToLowerAscii(const std::string& text) {
 /** 本机的局域网 IPv4 列表（排除回环/链路本地）。 */
 std::vector<std::string> LocalIpv4List() {
     std::vector<std::string> out;
+#if defined(_WIN32)
+    // Windows 没有 ifaddrs，用 GetAdaptersAddresses 枚举（iphlpapi 已在全局链接）
+    const ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST
+                        | GAA_FLAG_SKIP_DNS_SERVER;
+    ULONG size = 16 * 1024;
+    std::vector<BYTE> buf;
+    PIP_ADAPTER_ADDRESSES addrs = nullptr;
+    for(int attempt = 0; attempt < 3; ++attempt) {
+        buf.resize(size);
+        addrs = reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buf.data());
+        const ULONG rc = GetAdaptersAddresses(AF_INET, flags, nullptr, addrs, &size);
+        if(rc == ERROR_BUFFER_OVERFLOW)
+            continue;                       // size 已被更新，重试
+        if(rc != NO_ERROR)
+            return out;
+        break;
+    }
+    if(addrs == nullptr)
+        return out;
+    for(PIP_ADAPTER_ADDRESSES it = addrs; it != nullptr; it = it->Next) {
+        if(it->OperStatus != IfOperStatusUp)
+            continue;
+        for(PIP_ADAPTER_UNICAST_ADDRESS ua = it->FirstUnicastAddress; ua != nullptr;
+            ua = ua->Next) {
+            if(ua->Address.lpSockaddr == nullptr
+               || ua->Address.lpSockaddr->sa_family != AF_INET)
+                continue;
+            const auto* sin = reinterpret_cast<const sockaddr_in*>(ua->Address.lpSockaddr);
+            const unsigned char* b = reinterpret_cast<const unsigned char*>(&sin->sin_addr);
+            char ip[32] = {};
+            std::snprintf(ip, sizeof(ip), "%u.%u.%u.%u",
+                          static_cast<unsigned>(b[0]), static_cast<unsigned>(b[1]),
+                          static_cast<unsigned>(b[2]), static_cast<unsigned>(b[3]));
+            const std::string text = ip;
+            if(text.rfind("127.", 0) == 0 || text.rfind("169.254.", 0) == 0)
+                continue;
+            out.push_back(text);
+        }
+    }
+#else
     ifaddrs* ifs = nullptr;
     if(getifaddrs(&ifs) != 0)
         return out;
@@ -172,6 +218,7 @@ std::vector<std::string> LocalIpv4List() {
         out.push_back(ip);
     }
     freeifaddrs(ifs);
+#endif
     return out;
 }
 
