@@ -23,7 +23,7 @@ import shutil
 import sys
 from pathlib import Path
 
-BUILD = "20261210b"
+BUILD = "20261210c"
 
 BD5_OLD = (
     "bd5(a){var s,r,q,p,o,n,m,l,k,j,i,h,g,f,e,d=null,c=$.bRD\n"
@@ -312,7 +312,7 @@ AUTO_SUCCESS_OLD = (
 AUTO_CLOSE_OLD = ("close(){var e,i,n,a,t;this._trustedDevice=void 0,")
 _FALLBACK_PAGE = ('<div style="display:flex;height:100vh;align-items:center;'
                   'justify-content:center;font-family:system-ui,sans-serif;'
-                  'font-size:14px;color:#666;background:#fff">会话已结束，可关闭此标签页。'
+                  'font-size:14px;color:#666;background:#fff">\u4f1a\u8bdd\u5df2\u7ed3\u675f\uff0c\u53ef\u5173\u95ed\u6b64\u6807\u7b7e\u9875\u3002'
                   '</div>')
 _CLOSE_FALLBACK_JS = ("try{window.close()}catch(_e){}"
                       "setTimeout(function(){try{document.body.innerHTML='" +
@@ -378,6 +378,13 @@ def patch_autologin(path: Path) -> bool:
         path.write_text(text2.replace(_AUTO_V3_BROKEN_SEG, _AUTO_V3_FIXED_SEG, 1),
                         encoding="utf-8")
         print(f"  [ok]   {path.name}: 自动关窗修复（守卫缺右括号）")
+    # 注入文本转义升级：裸 UTF-8 中文 → \uXXXX（该文件既有非 ASCII 均为转义
+    # 形式，裸中文在非 UTF-8 解码路径下乱码；替换后 '会话已结束' 消失，幂等）
+    if '会话已结束' in text2:
+        esc = ''.join('\\u%04x' % ord(c) for c in '会话已结束，可关闭此标签页。')
+        path.write_text(text2.replace('会话已结束，可关闭此标签页。', esc),
+                        encoding="utf-8")
+        print(f"  [ok]   {path.name}: 兜底提示文本转义（防乱码）")
     # PeerInfoTs 时间戳升级：已打 SessionOpened 版 → 增加时间戳（V3 重连保护依赖）
     # 注意：标记用「PeerInfoTs=Date.now()」（写侧唯一）——close 守卫里有
     # __rdeskPeerInfoTs 读侧引用，不能用作幂等标记。

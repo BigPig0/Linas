@@ -1058,7 +1058,9 @@ async function login(username, password) {
 async function refreshTicket() {
   if (!state.token) return;
   try {
-    const r = await api('/api/ticket', { method: 'POST' });
+    // ttl 取上限 3600s：同一张票同时供控制台 /ws 与 rdesk 引擎页（localStorage
+    // 共享）使用——rdesk 页打开后可能数小时内才发起中继连接，短票会过期。
+    const r = await api('/api/ticket?ttl=3600', { method: 'POST' });
     const d = await r.json();
     state.ticket = d.ticket || '';
     state.ticketExp = d.expiresAt || 0;
