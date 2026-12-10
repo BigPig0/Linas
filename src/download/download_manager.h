@@ -249,6 +249,7 @@ private:
         int64_t  lastResume = 0;
         bool     fromBt = false;
         bool     finalizing = false;
+        bool     allSelComplete = false;   // 选中的文件全部下载完成
     };
 
     void LoadSettings();

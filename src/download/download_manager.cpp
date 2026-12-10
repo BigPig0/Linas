@@ -1610,13 +1610,32 @@ void CDownloadManager::RefreshBt() {
         rt.uploaded = static_cast<uint64_t>(snap.uploadedBytes);
         rt.ratio = snap.ratio;
         rt.uploadRate = snap.uploadRate;
+        // 有文件选择时，总进度只汇总「选中的文件」（qB 语义）
+        rt.allSelComplete = false;
+        if(!snap.files.empty()) {
+            uint64_t selDone = 0, selTotal = 0;
+            bool allComplete = true;
+            for(const auto& f : snap.files) {
+                if(!f.selected) continue;
+                selTotal += f.size;
+                selDone += std::min<uint64_t>(f.downloaded, f.size);
+                if(f.downloaded < f.size)
+                    allComplete = false;
+            }
+            if(selTotal > 0) {
+                rt.downloaded = selDone;
+                rt.total = selTotal;
+            }
+            rt.allSelComplete = selTotal > 0 && allComplete;
+        }
 
         if(nowMs - rt.lastResume >= 60000) {
             m_bt->SaveResume(snap.id);
             rt.lastResume = nowMs;
         }
 
-        if(snap.finished && task.status == DownloadStatus::Downloading) {
+        if((snap.finished || rt.allSelComplete)
+           && task.status == DownloadStatus::Downloading) {
             const bool seedAfter = OptionBool(task.optionsJson, "seedAfterComplete",
                                               m_settings.seedAfterComplete);
             if(!seedAfter) {
@@ -1636,7 +1655,8 @@ void CDownloadManager::RefreshBt() {
                                static_cast<long long>(snap.id), error.c_str());
                 }
             }
-        } else if(snap.finished && task.status == DownloadStatus::Done
+        } else if((snap.finished || rt.allSelComplete)
+                  && task.status == DownloadStatus::Done
                   && snap.seedDone) {
             FinalizeBtTask(snap.id);
         }
@@ -1769,7 +1789,8 @@ void CDownloadManager::FinalizeBtTask(int64_t id) {
         if(!m_store->UpdateStatus(id, DownloadStatus::Done, error))
             LINAS_WARN("下载任务 %lld 状态更新失败：%s", static_cast<long long>(id),
                        error.c_str());
-        CleanupStaging(task);
+        // 外部数据目录：保留种子/resume 元数据——用户日后对新选的未完成文件
+        // 继续下载时任务可原地重启（CleanupStaging 的守卫也不会清理外部目录）
         PublishDone(done, task.stagingPath);
         LINAS_INFO("离线下载完成（外部数据目录，原地保留）: id=%lld %s",
                    static_cast<long long>(id), task.stagingPath.c_str());
@@ -2346,8 +2367,14 @@ CDownloadManager::TaskAction CDownloadManager::SetFileSelection(
         return TaskAction::Conflict;
     }
     if(task.status == DownloadStatus::Done || task.status == DownloadStatus::Cancelled) {
-        error = "已结束的任务不能修改文件选择";
-        return TaskAction::Conflict;
+        // 外部数据目录的已完成 BT 任务：重新选择文件可继续下载缺失部分
+        const bool restartable = task.status == DownloadStatus::Done
+            && task.kind == "bt"
+            && OptionBool(task.optionsJson, "externalDataDir", false);
+        if(!restartable) {
+            error = "已结束的任务不能修改文件选择";
+            return TaskAction::Conflict;
+        }
     }
     if(task.files.empty()) {
         error = "种子元数据尚未就绪";
@@ -2379,6 +2406,20 @@ CDownloadManager::TaskAction CDownloadManager::SetFileSelection(
     task.files = files;
     m_bt->SetFileSelection(id, selected);
     m_bt->Update(BtParamsOf(task));
+    // 已完成任务新选了未完成的文件 → 回到队列重新下载（外部目录任务原地续传）
+    if(task.status == DownloadStatus::Done) {
+        bool hasIncomplete = false;
+        for(const auto& f : task.files)
+            if(f.selected && f.downloaded < f.size) { hasIncomplete = true; break; }
+        if(hasIncomplete) {
+            m_runtime.erase(id);
+            std::string ignored;
+            if(m_store->UpdateStatus(id, DownloadStatus::Queued, ignored)) {
+                LINAS_INFO("下载任务 %lld 因新选了未完成文件回到队列",
+                           static_cast<long long>(id));
+            }
+        }
+    }
     return TaskAction::Ok;
 }
 
