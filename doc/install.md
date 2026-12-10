@@ -338,7 +338,7 @@ Linas 不提供手机 App，但可以**直接用第三方自动上传 App**（�
 
    | 字段 | 值 |
    |---|---|
-   | 服务器 / URL | `http://<主机>:8090/dav/inbox`（经 nginx 时用 `/webdav/inbox`） |
+   | 服务器 / URL | `http://<主机>:8090/dav/inbox`（同端口 WebDAV 亦可用 `/webdav/inbox`） |
    | 用户名 | `admin`（必须与 Token 归属一致） |
    | 密码 | 上一步的 **Token**（不是登录口令） |
    | 远程目录 | `/inbox`（**收件箱**；建不建子目录都行，最终位置由系统决定） |
@@ -447,49 +447,15 @@ tlsRedirectPort=8080
 - 共享服务侧的 TLS（FTPS / HTTPS-WebDAV）是**另一套**配置，在 `[Share]` 段
   （`tls`/`tlsCert`/`tlsKey`），两者互不影响。
 
-### 用 Let's Encrypt + nginx 反代（外网入口推荐形态）
+### 反向代理（可选）
 
-家里宽带 80/443 被封、或不想让管理面直接暴露时，标准形态是
-**nginx 终结 TLS、内部明文反代**（不需要给 linas-web 再配证书）：
+Linas 各服务于自身端口**直接对外提供**（例如管理面 `http(s)://<主机>:<端口>/`），
+不依赖任何反向代理即可使用，安装后直接访问即可。
 
-```
-浏览器 ──TLS(LE证书)──> nginx 8443 ──明文 HTTP──> linas-web 127.0.0.1:8090
-```
-
-`/etc/nginx/sites-available/linas-https.conf` 已包含这套结构
-（`/linas/` 子路径 → 8090，WebSocket Upgrade 透传，`client_max_body_size 0` +
-`proxy_request_buffering off` 保证大文件上传不分块落盘）：
-
-```nginx
-server {
-    server_name nas.example.com;
-    listen 8443 ssl;
-    ssl_certificate     /etc/letsencrypt/live/nas.example.com/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/nas.example.com/privkey.pem;
-    include /etc/nginx/snippets/linas.conf;   # /linas/ -> 127.0.0.1:8090
-    ...
-}
-```
-
-证书签发与续期一条命令（需 root；前提：域名公网解析到出口，
-路由器把**外部 80** 转发到本机 80 供 HTTP-01 验证）：
-
-```bash
-sudo bash scripts/letsencrypt-setup.sh nas.example.com /var/www/html
-```
-
-脚本做的事：`certbot certonly --webroot` 签发 → 把站点 `ssl_certificate(→fullchain.pem)`
-与 `ssl_certificate_key(→privkey.pem)` 换成 LE 路径（`nginx -t` 失败自动回滚）→
-reload nginx → 安装续期 deploy 钩子（续期后自动 reload）。Ubuntu 的 `certbot.timer`
-每天两次自动检查，到期前 30 天续期，全程无需人工。
-
-反代相关配置要点：
-
-- nginx 传了 `X-Forwarded-For/Proto`；后端默认**不信任** XFF（防伪造绕过登录限速）。
-  确信只经 nginx 暴露时可开 `[Auth] trustForwardedFor=true`，让登录限速看到真实
-  来源 IP；8090 仍直接暴露给局域网时不要开（局域网可伪造该头）。
-- 内部明文段只在内网/本机回环传输；token 在外网段始终走 TLS。
-- 8090 的 `tlsRedirectPort` 等管理面 TLS 配置在此形态下保持关闭（`tls=false`）。
+如需在前置反向代理（nginx/Caddy 等）下以子路径对外发布，属**部署侧自行配置**，
+本仓库不包含相关配置文件。子路径部署时注意：WebSocket 需透传 `Upgrade`/`Connection`
+头；大文件上传需关闭请求体缓冲（如 nginx 的 `client_max_body_size 0` +
+`proxy_request_buffering off`）；后端已内置子路径支持（前端按页面路径推导 API/WS 前缀）。
 
 ### 拿不到 Let's Encrypt 时的兜底：自签 + 客户端导入
 
@@ -500,18 +466,14 @@ DNS-01 要能给域名加 **TXT 记录**。家庭宽带 80/443 双封 + 花生�
 
 ```bash
 # 1) 生成自签证书（SAN 自动含域名 + 本机主机名 + 全部本机 IP，外网域名与内网 IP 都匹配）
-sudo mkdir -p /etc/nginx/ssl/linas
-sudo bash scripts/gen-cert.sh /etc/nginx/ssl/linas nas.example.com 3650
+sudo bash scripts/gen-cert.sh ./conf nas.example.com 3650
 
-# 2) nginx 8443 站点换用新证书（替换后 nginx -t 失败可从 .bak 恢复）
-sudo cp /etc/nginx/sites-available/linas-https.conf{,.bak}
-sudo sed -i \
-  -e 's#^\(\s*ssl_certificate\s\+\).\+;\$#\1/etc/nginx/ssl/linas/linas.crt;#' \
-  -e 's#^\(\s*ssl_certificate_key\s\+\).\+;\$#\1/etc/nginx/ssl/linas/linas.key;#' \
-  /etc/nginx/sites-available/linas-https.conf
-sudo nginx -t && sudo systemctl reload nginx
+# 2) conf/linas.conf 的 [Web] 段指向新证书（脚本输出里有具体路径），重启 linas-web
+#    tls=true
+#    tlsCert=./conf/linas.crt
+#    tlsKey=./conf/linas.key
 
-# 3) 把 /etc/nginx/ssl/linas/linas.crt 导入每台客户端（见下方）
+# 3) 把 ./conf/linas.crt 导入每台客户端（见下方）
 ```
 
 **客户端导入**（导入后所有浏览器都显示「安全」，有效期 10 年）：
@@ -590,69 +552,3 @@ systemctl restart linas-web linas-share     # 恢复在下次启动时生效
 
 > 恢复接口只写「待恢复」标记，**下次启动**才应用（此时数据库尚未打开，替换是安全的）。
 > 恢复会覆盖当前的数据库与配置，请先做一次导出留底。
-
-## 十三、Nginx 子路径反向代理（/linas）
-
-如果 Linas 不直接暴露 8090，而是挂在现有 nginx 的 `/linas/` 下：
-
-```nginx
-location = /linas { return 301 /linas/; }
-location ^~ /linas/ {
-    proxy_pass http://127.0.0.1:8090/;   # 末尾 / 必须保留
-    ...
-}
-```
-
-仓库已提供可直接使用的 snippet 和安装脚本：
-
-```bash
-# 以 root 执行；会备份 default 与 myconfig，检查 nginx 配置失败会自动回滚
-sudo packaging/nginx/enable-linas.sh
-```
-
-脚本安装 `/etc/nginx/snippets/linas.conf`，并在 `sites-available/default`（80 端口）
-和 `sites-available/myconfig`（8000 端口）的 server 段中加入 include。
-`/linas` 的跳转使用相对 `Location: /linas/`（`absolute_redirect off`），因此路由器把
-外部端口转发到本机 8000 时，不会把内部端口 8000 写回浏览器。之后访问：
-
-```text
-http://<主机>/linas/
-http://<主机>:8000/linas/
-```
-
-前端使用绝对 `/api/`、`/ws`、`/app.js` 路径，snippet 用 `sub_filter` 把它们改写到
-`/linas/` 下（同时处理 API JSON 中的地址、视频/字幕、公开分享 `/s/` 链接），并转发
-WebSocket Upgrade 与大文件流式请求。若后续修改了前端资源路径，请同步维护
-`packaging/nginx/linas.conf`。
-
-也可以只把上述 snippet 的 `location` 块手工粘贴到某个 `server { ... }` 中，效果相同。
-
-### 静态服务主页与 Mihomo 子路径
-
-`packaging/nginx/enable-portal.sh` 会安装一个纯静态服务入口页到
-`/var/www/html/index.html`，并由 nginx 直接提供（不经过后端）：
-
-```bash
-sudo packaging/nginx/enable-portal.sh
-```
-
-主页包含以下相对链接：
-
-- `/linas/`：Linas 管理
-- `/mihomo/ui/`：Mihomo / MetaCubeXD 控制台
-- `/transmission/`：Transmission
-- `/openlist/`：OpenList
-- `/portainer/`：Portainer
-- `/webdav/`：Linas 同端口 WebDAV
-- `/nextcloud/`：Docker 部署的 Nextcloud（容器映射 `127.0.0.1:8081`）
-- `/routesetting/`：`192.168.2.1` 路由器管理界面（LuCI）
-
-原来 `myconfig` 中 `location /` 指向 `127.0.0.1:9090`（Mihomo）的规则会改为静态主页；
-Mihomo 统一迁移到 `/mihomo/`，控制台为 `/mihomo/ui/`，API 例如 `/mihomo/version`。
-脚本会在 80 端口的 `default` 站点补齐原 8000 站点的服务路径，因此两个入口看到的是同一套主页。
-Nextcloud 代理使用容器映射的 `127.0.0.1:8081`，并设置 `Host $http_host` 保留外部映射端口。
-Nextcloud 容器内已配置 `overwritewebroot=/nextcloud`（可用 `occ config:system:set` 设置），
-因此登录跳转和静态资源会带 `/nextcloud/` 前缀；外部端口变化不会导致跳到内部 8081。
-路由器代理 `/routesetting/` 会把上游 `/luci-static/`、`/cgi-bin/` 等绝对路径改写到前缀下，
-并使用相对跳转，避免暴露 Nginx 内部监听端口。
-它同样会备份配置、执行 `nginx -t`，失败时回滚。

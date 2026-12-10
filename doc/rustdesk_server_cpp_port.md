@@ -419,10 +419,9 @@ OPTIONS 返回 204+CORS；群组端点空集；主端口 8090 `GET /api/rdesk/pe
 
 ### 15.3 网页客户端（P6）
 
-0. nginx 需要同时反代 **`/api/` → 21114**、`/ws/id` → 21118、`/ws/relay` → 21119。
-   仓库模板：`Linas/packaging/nginx/rustdesk-wss.conf`（含 CORS 与 X-Real-IP）。
-   当前 `/etc/nginx/sites-available/rustdesk-8443.conf` 若只有 WS 两个 location，
-   网页客户端的登录/地址簿会失败，需要把模板中的 `/api/` location 合并进去。
+0. linas-web 在自身 HTTP 端口上直接承载 `api/`（21114）与 `/ws/id`、`/ws/relay`，
+   无需反向代理即可使用。如自行前置反向代理（可选，部署侧配置，本仓库不包含），
+   需把 `/api/`、`/ws/id`、`/ws/relay` 一并透传并保留 `Upgrade` 头。
 1. 浏览器先打开 `https://nas.example.com:8443/`，接受自签证书
    （证书 SAN 仅 `DNS:nas.example.com`）。
 2. 官方网页客户端（如 `https://rustdesk.com/web`）的 ID 服务器填
@@ -607,9 +606,9 @@ rdesk 模块不再是"贴着 Linas 跑的独立程序"，已按四步融合：
    `CWsSignaling`/`CWsRelay` 支持库升级形态接入；子路径部署（如 nginx
    `/linas/ → :8090`）由 control.js 依页面路径推导 WS 前缀。21118/21119 独立
    端口保留（原生/旧配置兼容）。http 明文部署时 control.js 自动降为 `ws://`。
-   nginx 侧只需一条 `location /linas/ { proxy_pass http://127.0.0.1:8090/; }`
-   （含 `Upgrade`/`Connection: upgrade` 头，见 `packaging/nginx/` 片段），
-   不再需要为 /ws/id、/ws/relay 单独配 location。
+   若部署在前置反向代理的子路径下（可选），只需透传该子路径（保留
+   `Upgrade`/`Connection: upgrade` 头），不再需要为 /ws/id、/ws/relay
+   单独配置转发。
 9. **管理页 rdesk UI（2026-11-11，`9f1bc5a` / 本次）**：
    - 标签结构对齐官方 rdesk-web 的 5 个标签，**去掉收藏**：
      `历史 / 发现 / 地址簿 / 可访问的设备`（默认「历史」，记忆在
