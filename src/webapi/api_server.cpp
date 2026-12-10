@@ -2356,10 +2356,41 @@ void CApiServer::StartWebServer() {
         // RustDesk 网页信令/中继挂进主 HTTP 端口：任何只转发 location / 的
         // nginx/直连形态都天然可用，不再依赖独立的 21118/21119 端口配置。
         std::string path = msg.path;
+        std::string query;
         const size_t qpos = path.find('?');
-        if (qpos != std::string::npos) path.resize(qpos);
+        if (qpos != std::string::npos) {
+            query = path.substr(qpos + 1);
+            path.resize(qpos);
+        }
         LINAS_DEBUG("WS upgrade 分派: path=%s", path.c_str());
         if (path == "/ws/id" || path == "/ws/relay") {
+            // rdesk 页面属于本站，用 Linas 自有票据/令牌鉴权（同控制台 /ws），
+            // 不再依赖 RustDesk licence_key——key 仅保留给原生客户端（中继 TCP）。
+            if (m_authRequired) {
+                std::string token = QueryValue(query, "token");
+                const std::string ticket = QueryValue(query, "ticket");
+                if (token.empty()) {
+                    for (const auto& kv : msg.headers) {
+                        std::string key = kv.first;
+                        for (char& c : key)
+                            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                        if (key == "authorization" && kv.second.rfind("Bearer ", 0) == 0)
+                            token = kv.second.substr(7);
+                    }
+                }
+                auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
+                User user;
+                bool ok = false;
+                if (auth != nullptr && !token.empty())
+                    ok = auth->Validate(token, user);
+                if (!ok && !ticket.empty())
+                    ok = AuthorizeTicket(ticket, user);
+                if (!ok) {
+                    LINAS_WARN("[rdesk/ws] 鉴权失败（%s）", path.c_str());
+                    ws.Close(1008, "unauthorized");
+                    return;
+                }
+            }
             if(auto* rdesk = dynamic_cast<rdesk::CRdeskServer*>(m_app->FindModule("rdesk"))) {
                 if (path == "/ws/id") {
                     if (auto* sig = rdesk->WsSig()) sig->AttachHttp(ws, msg);

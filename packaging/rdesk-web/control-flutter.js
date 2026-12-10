@@ -19,8 +19,14 @@
     // ?id= 直连模式：会话结束（连接关闭）后自动关闭该标签页，回到管理页卡片页
     // —— 不再显示 RustDesk 主页（用户要求 web 入口只留 远控/文件传输/终端）。
     if (id) { try { window.__rdeskAutoClose = true; } catch (e) {} }
-    var key = q.get('key') || '';
     var api = q.get('api') || window.location.origin;
+    // 票据鉴权：信令/中继 WS 升级时由服务端校验（Linas 自有鉴权，
+    // 取代 RustDesk licence key——key 仅保留给原生客户端路径）。
+    // 来源优先级：URL ?ticket= → 壳页写入的 sessionStorage（window.open 子页继承副本）。
+    var ticket = q.get('ticket') || '';
+    if (!ticket) {
+      try { ticket = sessionStorage.getItem('rdeskTicket') || ''; } catch (e) {}
+    }
     // 引擎的 localStorage 前缀是 `wc-`：custom-rendezvous-server 的实际键是
     // `wc-custom-rendezvous-server`。这里写正确键，并保留旧脚本的
     // `wc-custom-*`（双重前缀）一份，兼容早期版本/手工配置。
@@ -46,24 +52,18 @@
     }
     var server = wsUrl(q.get('server'), '/ws/id');
     set('custom-rendezvous-server', server);
-    set('key', key);
     set('id', id);
     set('api-server', api);
     // 网页端中继必须走同源（子路径部署时带前缀），不能填 native 的 host:21117。
-    set('relay-server', wsProto + '://' + host + prefix + '/ws/relay');
+    var relay = wsProto + '://' + host + prefix + '/ws/relay';
+    // 信令/中继 URL 附 Linas 票据（升级时服务端校验；ticket 在 TTL 内可复用）。
+    if (ticket) {
+      server += (server.indexOf('?') >= 0 ? '&' : '?') + 'ticket=' + encodeURIComponent(ticket);
+      relay += '?ticket=' + encodeURIComponent(ticket);
+    }
+    set('relay-server', relay);
     // 不再调用旧版 window.connect（当前 index.js 是 Flutter 引擎，
     // 旧 setPeerId/YUVCanvas API 已不存在）；由 Flutter 页面自己的 UI 发起连接。
-    // ---- 服务器 Key 对齐：优先读 console 壳页同步传来的 sessionStorage
-    // （恒以服务器公钥为准，覆盖浏览器残留值），否则异步取——
-    // 杜绝「打洞请求认证失败（Key 不符）」。
-    (function () {
-      var srvKey = '';
-      try { srvKey = sessionStorage.getItem('rdeskKey') || ''; } catch (e) {}
-      if (srvKey) {
-        set('key', srvKey);
-        console.log('[rdesk-web] server key set (from console)');
-      }
-    })();
     // ---- 登录令牌提前读取：异步取 key / 免密凭据都依赖它。
     // （曾经声明在下方、使用在上方——var 提升后取值为 undefined，
     //   导致「新电脑上异步取 key 分支从不执行」，表现为 Key 不符。）
@@ -87,16 +87,6 @@
     window.__rdeskCodecPreference = codecPref;
     console.log('[rdesk-web] force-vp8:', window.__rdeskForceVp8, 'codec-preference:', codecPref);
     console.log('[rdesk-web] codec-preference:', codecPref);
-    if (!key && linasToken) {
-      try {
-        fetch(prefix + '/api/rdesk/peers', {
-          headers: { 'Authorization': 'Bearer ' + linasToken }
-        }).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
-          var k = j && j.key ? String(j.key).trim() : '';
-          if (k) { set('key', k); console.log('[rdesk-web] server key auto-set'); }
-        }).catch(function () {});
-      } catch (e) {}
-    }
     // ---- 登录即控：拉取本用户（Linas 账号）的免密凭据并挂到引擎钩子上 ----
     // 凭据来源：webapi /api/rdesk/credentials（linasToken 已在上方读取）。
     // 引擎侧补丁（patch-web.py）：

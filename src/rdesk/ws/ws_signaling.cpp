@@ -430,13 +430,9 @@ void CWsSignaling::HandleRegisterPeer(WsConn& ctx, const hbb_RegisterPeer& rp) {
 void CWsSignaling::HandlePunchHoleRequest(WsConn& ctx, const hbb_PunchHoleRequest& ph) {
     const std::string id = ph.id;
 
-    // ---- licence_key 校验（= 服务器公钥串） ----
-    if (!m_deps.key.empty() && ph.licence_key != m_deps.key) {
-        LINAS_WARN("[rdesk/ws] 打洞请求认证失败（来自 %s:%u，目标 %s）——Key 不符",
-                   ctx.remoteIp.c_str(), ctx.remotePort, id.c_str());
-        SendFailure(ctx, hbb_PunchHoleResponse_Failure_LICENSE_MISMATCH);
-        return;
-    }
+    // 鉴权说明：/ws/id 升级时已用 Linas 票据/令牌验证（api_server OnWebSocket
+    // 分派处），本通道内的 punch 请求不再重复校验 RustDesk licence_key——
+    // 该 key 仅用于原生客户端（UDP/TCP 路径）。
 
     // ---- 被控端在线检查 ----
     Peer* peer = m_deps.peers->Get(id);
@@ -474,7 +470,9 @@ void CWsSignaling::HandlePunchHoleRequest(WsConn& ctx, const hbb_PunchHoleReques
     auto& rrf = out.payload.request_relay;
     std::snprintf(rrf.id, sizeof(rrf.id), "%s", id.c_str());
     std::snprintf(rrf.uuid, sizeof(rrf.uuid), "%s", uuid.c_str());
-    std::snprintf(rrf.licence_key, sizeof(rrf.licence_key), "%s", ph.licence_key);
+    std::snprintf(rrf.licence_key, sizeof(rrf.licence_key), "%s",
+                  m_deps.key.c_str());   // 服务器自己的 key：被控机回连中继 TCP 时
+                                         // 原样回带，通过中继的原生路径 licence 校验
     std::snprintf(rrf.relay_server, sizeof(rrf.relay_server), "%s", relay.c_str());
     rrf.socket_addr.size = static_cast<pb_size_t>(mangled.size());
     std::memcpy(rrf.socket_addr.bytes, mangled.data(), mangled.size());
@@ -504,11 +502,7 @@ void CWsSignaling::HandlePunchHoleRequest(WsConn& ctx, const hbb_PunchHoleReques
 void CWsSignaling::HandleRequestRelay(WsConn& ctx, const hbb_RequestRelay& rf) {
     const std::string id = rf.id;
 
-    if (!m_deps.key.empty() && rf.licence_key != m_deps.key) {
-        LINAS_WARN("[rdesk/ws] 中继请求认证失败（来自 %s:%u，目标 %s）",
-                   ctx.remoteIp.c_str(), ctx.remotePort, id.c_str());
-        return;
-    }
+    // 鉴权：升级时已验 Linas 票据/令牌（同 punch），不再校验 licence_key。
 
     Peer* peer = m_deps.peers->GetInMemory(id);
     if (!peer) {
