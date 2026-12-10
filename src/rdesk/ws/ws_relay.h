@@ -52,6 +52,8 @@ private:
         CRelayHub::Side side = CRelayHub::Side::Requester;
         bool        paired = false;
         FrameParser outFrames;                 // 出站剥 LengthCodec 头的解析器
+        size_t inBytes = 0, inMark = 0;        // 浏览器→被控机 字节计数（输入诊断）
+        size_t outBytes = 0, outMark = 0;      // 被控机→浏览器 字节计数
         std::shared_ptr<uvNetPlus::WebSocket::CWebSocketImpl> ws;
         uvNetPlus::WebSocket::CWebSocket* httpWs = nullptr;  // HTTP 挂载形态
     };
