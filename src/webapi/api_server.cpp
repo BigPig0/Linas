@@ -2364,9 +2364,13 @@ void CApiServer::StartWebServer() {
         }
         LINAS_DEBUG("WS upgrade 分派: path=%s", path.c_str());
         if (path == "/ws/id" || path == "/ws/relay") {
-            // rdesk 页面属于本站，用 Linas 自有票据/令牌鉴权（同控制台 /ws），
-            // 不再依赖 RustDesk licence_key——key 仅保留给原生客户端（中继 TCP）。
-            if (m_authRequired) {
+            // 鉴权模型：
+            //   /ws/id —— 信令（punch/relay 指令会驱使被控机行动）：Linas 票据/令牌校验；
+            //   /ws/relay —— 中继桥：不做票据校验。配对必须持有 /ws/id 签发的
+            //   128bit 随机 uuid（capability，30s 配对超时），等价于一次性能力令牌；
+            //   引擎把中继地址固化在页面启动时的配置里，此处若校验短时票据，
+            //   用户点连接时必然过期（实测）。licence_key 仅约束原生 TCP 路径。
+            if (path == "/ws/id" && m_authRequired) {
                 std::string token = QueryValue(query, "token");
                 const std::string ticket = QueryValue(query, "ticket");
                 if (token.empty()) {
