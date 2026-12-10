@@ -56,6 +56,17 @@
     }
     set('custom-rendezvous-server', server);
     set('relay-server', relay);
+    // 兜底自刷新：若引擎在连接时才读配置，定时重取当前票重建 URL，
+    // 避免页面长开后票过期（壳页 5 分钟写一次 1h 长票，此循环 4 分钟跟进）。
+    var ticketBase = { idSrv: server.split('?')[0], relaySrv: relay.split('?')[0] };
+    setInterval(function () {
+      try {
+        var tk = localStorage.getItem('rdeskTicket') || '';
+        if (!tk) return;
+        set('custom-rendezvous-server', ticketBase.idSrv + '?ticket=' + encodeURIComponent(tk));
+        set('relay-server', ticketBase.relaySrv + '?ticket=' + encodeURIComponent(tk));
+      } catch (e) {}
+    }, 4 * 60 * 1000);
     set('id', id);
     set('api-server', api);
     // 不再调用旧版 window.connect（当前 index.js 是 Flutter 引擎，
