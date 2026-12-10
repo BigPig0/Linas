@@ -803,7 +803,7 @@ public:
         newRow->setSpacing(8);
         urlBox_ = std::make_shared<TextBox>();
         urlBox_->setPlaceholderText("下载 URL 或磁力链接");
-        urlBox_->setWidth(420);
+        urlBox_->setWidth(360);
         newRow->add(urlBox_);
         createStatus_ = std::make_shared<TextBlock>("");
         createStatus_->setFontSize(12);
@@ -812,6 +812,19 @@ public:
         }));
         newRow->add(createStatus_);
         page->add(newRow);
+
+        auto destRow = std::make_shared<StackPanel>();
+        destRow->setOrientation(Orientation::Horizontal);
+        destRow->setSpacing(8);
+        destRow->add(MakeFixedText("位置", 44, 13, Color::fromRgb(0x5F6368)));
+        destBox_ = std::make_shared<ComboBox>();
+        destBox_->setWidth(200);
+        destRow->add(destBox_);
+        subBox_ = std::make_shared<TextBox>();
+        subBox_->setPlaceholderText("目标子目录（可选）");
+        subBox_->setWidth(180);
+        destRow->add(subBox_);
+        page->add(destRow);
 
         auto toolbar = std::make_shared<StackPanel>();
         toolbar->setOrientation(Orientation::Horizontal);
@@ -848,28 +861,87 @@ public:
             self->Reload();
         };
         timer_->start();
+        LoadRoots();
         Reload();
         return std::static_pointer_cast<Element>(page);
     }
 
 private:
     void Create() {
-        const std::string url = urlBox_->text();
-        if (url.empty()) return;
+        const std::string source = urlBox_->text();
+        if (source.empty()) return;
+        if (roots_.empty()) {
+            SetStatus(createStatus_, "没有可用的下载位置（服务端未配置 [Download] roots？）", true);
+            return;
+        }
+        const int idx = destBox_ ? destBox_->selectedIndex() : -1;
+        if (idx < 0 || static_cast<size_t>(idx) >= roots_.size()) {
+            SetStatus(createStatus_, "请选择下载位置", true);
+            return;
+        }
+        const auto& root = roots_[static_cast<size_t>(idx)];
+        if (!root.writable) {
+            SetStatus(createStatus_, "该位置只读，请选择其它位置", true);
+            return;
+        }
+        // 服务端要求显式 kind：磁力链接走 BT，其它按 HTTP 直链
+        const std::string kind = source.rfind("magnet:?", 0) == 0 ? "bt" : "http";
+        if (kind == "bt" && !btAvailable_) {
+            SetStatus(createStatus_, "服务端未启用 BT 引擎", true);
+            return;
+        }
+        std::string sub = subBox_->text();
+        while (!sub.empty() && (sub.front() == '/' || sub.front() == '\\')) sub.erase(sub.begin());
+        while (!sub.empty() && (sub.back() == '/' || sub.back() == '\\')) sub.pop_back();
+
         auto self = shared_from_this();
         auto ok = std::make_shared<bool>(false);
+        auto err = std::make_shared<std::string>();
         SetStatus(createStatus_, "提交中…");
-        ShellCtx::RunAsync([self, url, ok] {
+        ShellCtx::RunAsync([self, source, kind, root, sub, ok, err] {
             lrd::LinasApi api = self->ctx_.api();
-            *ok = api.downloadCreate(url);
-        }, [self, url, ok] {
+            *ok = api.downloadCreate(kind, source, root.key, sub, *err);
+        }, [self, ok, err] {
             if (*ok) {
                 self->urlBox_->setText("");
+                self->subBox_->setText("");
                 SetStatus(self->createStatus_, "已加入下载队列");
                 self->Reload();
             } else {
-                SetStatus(self->createStatus_, "提交失败", true);
+                SetStatus(self->createStatus_, "提交失败：" + *err, true);
             }
+        });
+    }
+
+    /** 拉取下载目标（@private / share:* / mount:*），只把可写项作为默认选中。 */
+    void LoadRoots() {
+        auto self = shared_from_this();
+        auto roots = std::make_shared<std::vector<lrd::LinasApi::DownloadRoot>>();
+        auto bt = std::make_shared<bool>(false);
+        auto err = std::make_shared<std::string>();
+        auto ok = std::make_shared<bool>(false);
+        ShellCtx::RunAsync([self, roots, bt, err, ok] {
+            lrd::LinasApi api = self->ctx_.api();
+            *ok = api.downloadRoots(*roots, bt.get(), *err);
+        }, [self, roots, bt, err, ok] {
+            if (!*ok) {
+                SetStatus(self->createStatus_, "读取下载位置失败：" + *err, true);
+                return;
+            }
+            self->roots_ = *roots;
+            self->btAvailable_ = *bt;
+            self->destBox_->clearItems();
+            int firstWritable = -1;
+            for (size_t i = 0; i < self->roots_.size(); ++i) {
+                const auto& r = self->roots_[i];
+                std::string text = r.label.empty() ? r.key : r.label;
+                if (r.freeBytes > 0)
+                    text += "（可用 " + HumanSize(r.freeBytes) + "）";
+                if (!r.writable) text += "（只读）";
+                self->destBox_->addItem(text);
+                if (firstWritable < 0 && r.writable) firstWritable = static_cast<int>(i);
+            }
+            self->destBox_->setSelectedIndex(firstWritable);
         });
     }
 
@@ -969,11 +1041,15 @@ private:
 
     ShellCtx& ctx_;
     std::shared_ptr<TextBox> urlBox_;
+    std::shared_ptr<ComboBox> destBox_;
+    std::shared_ptr<TextBox> subBox_;
     std::shared_ptr<TextBlock> createStatus_;
     std::shared_ptr<TextBlock> note_;
     std::shared_ptr<StackPanel> body_;
     std::weak_ptr<Element> root_;
     std::shared_ptr<DispatcherQueueTimer> timer_;
+    std::vector<lrd::LinasApi::DownloadRoot> roots_;
+    bool btAvailable_ = false;
     bool loading_ = false;
 };
 

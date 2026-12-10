@@ -301,7 +301,9 @@ bool LinasApi::downloads(std::vector<DownloadTask>& out) {
         cJSON* item = nullptr;
         cJSON_ArrayForEach(item, list) {
             DownloadTask t;
-            t.id = GetStr(item, "id");
+            cJSON* idv = cJSON_GetObjectItemCaseSensitive(item, "id");
+            t.id = cJSON_IsNumber(idv) ? std::to_string(static_cast<long long>(idv->valuedouble))
+                                       : GetStr(item, "id");
             t.status = GetStr(item, "status");
             t.name = GetStr(item, "name");
             t.kind = GetStr(item, "kind");
@@ -321,14 +323,63 @@ bool LinasApi::downloads(std::vector<DownloadTask>& out) {
     return true;
 }
 
-bool LinasApi::downloadCreate(const std::string& url) {
-    std::string body = "{\"url\":\"";
-    for (char c : url) {
-        if (c == '"' || c == '\\') body.push_back('\\');
-        body.push_back(c);
+bool LinasApi::downloadRoots(std::vector<DownloadRoot>& out, bool* btAvailable,
+                             std::string& err) {
+    err.clear();
+    if (btAvailable) *btAvailable = false;
+    const HttpResponse resp = get("/api/downloads/roots");
+    if (!resp.ok()) {
+        err = ExtractError(resp, "读取下载位置失败");
+        return false;
     }
-    body += "\"}";
-    return postJson("/api/downloads", body).ok();
+    cJSON* root = cJSON_Parse(resp.body.c_str());
+    if (root == nullptr) {
+        err = "下载位置响应解析失败";
+        return false;
+    }
+    if (btAvailable) *btAvailable = GetBool(root, "bt");
+    cJSON* list = cJSON_GetObjectItemCaseSensitive(root, "roots");
+    if (cJSON_IsArray(list)) {
+        cJSON* item = nullptr;
+        cJSON_ArrayForEach(item, list) {
+            DownloadRoot r;
+            r.key = GetStr(item, "key");
+            r.label = GetStr(item, "label", r.key.c_str());
+            r.writable = GetBool(item, "writable");
+            r.freeBytes = GetInt(item, "freeBytes");
+            if (!r.key.empty()) out.push_back(r);
+        }
+    }
+    cJSON_Delete(root);
+    return true;
+}
+
+bool LinasApi::downloadCreate(const std::string& kind, const std::string& source,
+                              const std::string& destRoot, const std::string& destPath,
+                              std::string& err) {
+    err.clear();
+    cJSON* body = cJSON_CreateObject();
+    cJSON_AddStringToObject(body, "kind", kind.c_str());
+    cJSON_AddStringToObject(body, "source", source.c_str());
+    cJSON* dest = cJSON_CreateObject();
+    cJSON_AddStringToObject(dest, "root", destRoot.c_str());
+    cJSON_AddStringToObject(dest, "path", destPath.c_str());
+    cJSON_AddItemToObject(body, "dest", dest);
+    char* text = cJSON_PrintUnformatted(body);
+    const std::string payload = text ? text : "{}";
+    cJSON_free(text);
+    cJSON_Delete(body);
+
+    const HttpResponse resp = postJson("/api/downloads", payload);
+    if (!resp.error.empty()) {
+        err = resp.error;
+        return false;
+    }
+    if (!resp.ok()) {
+        err = ExtractError(resp, "创建下载任务失败");
+        return false;
+    }
+    return true;
 }
 
 bool LinasApi::downloadAction(const std::string& id, const char* action) {

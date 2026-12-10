@@ -163,7 +163,33 @@ HttpResponse HttpClient::request(const std::string& method, const std::string& p
 
     std::string raw;
     char rbuf[16384];
+    // 响应完整性判断：服务端可能不主动关闭连接（keep-alive 池），
+    // 等 EOF 会白白耗尽 IO 超时（每个请求 +10s）。头部一到就按
+    // Content-Length / chunked 终结块判断是否收尾。
+    size_t headEnd = std::string::npos;
+    size_t wantBody = std::string::npos;   // npos = 无 Content-Length
+    bool chunked = false;
     while (true) {
+        if (headEnd == std::string::npos) {
+            headEnd = raw.find("\r\n\r\n");
+            if (headEnd != std::string::npos) {
+                const std::string head = raw.substr(0, headEnd);
+                std::string te, cl;
+                chunked = GetHeader(head, "Transfer-Encoding", te)
+                          && ToLower(te).find("chunked") != std::string::npos;
+                if (!chunked && GetHeader(head, "Content-Length", cl))
+                    wantBody = static_cast<size_t>(std::strtoul(cl.c_str(), nullptr, 10));
+            }
+        }
+        if (headEnd != std::string::npos) {
+            const size_t bodyGot = raw.size() - (headEnd + 4);
+            if (chunked) {
+                if (bodyGot >= 5 && raw.compare(raw.size() - 5, 5, "0\r\n\r\n") == 0)
+                    break;                       // chunked 终结块已到
+            } else if (wantBody != std::string::npos && bodyGot >= wantBody) {
+                break;                           // 已满足 Content-Length
+            }
+        }
         const int n = ::recv(fd, rbuf, static_cast<int>(sizeof(rbuf)), 0);
         if (n <= 0) break;
         raw.append(rbuf, static_cast<size_t>(n));
@@ -171,7 +197,6 @@ HttpResponse HttpClient::request(const std::string& method, const std::string& p
     }
     CloseSocket(fd);
 
-    const size_t headEnd = raw.find("\r\n\r\n");
     if (headEnd == std::string::npos) {
         resp.error = "响应格式错误";
         return resp;

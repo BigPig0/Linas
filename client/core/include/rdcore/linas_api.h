@@ -100,7 +100,17 @@ public:
 
     /** GET /api/downloads[?scope=all] → 任务清单 */
     bool downloads(std::vector<DownloadTask>& out);
-    bool downloadCreate(const std::string& url);
+    /** GET /api/downloads/roots → 可下载目标（key/label/writable/freeBytes） */
+    struct DownloadRoot {
+        std::string key, label;
+        bool writable = false;
+        long long freeBytes = 0;
+    };
+    bool downloadRoots(std::vector<DownloadRoot>& out, bool* btAvailable, std::string& err);
+    /** POST /api/downloads {kind, source, dest:{root,path}} */
+    bool downloadCreate(const std::string& kind, const std::string& source,
+                        const std::string& destRoot, const std::string& destPath,
+                        std::string& err);
     bool downloadAction(const std::string& id, const char* action);   // pause/resume/cancel
     bool downloadDelete(const std::string& id, bool deleteData);
 
