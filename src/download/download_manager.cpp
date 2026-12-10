@@ -1138,6 +1138,21 @@ bool CDownloadManager::ImportQbTasks(const User& user, const std::string& dir,
                 result.error = "保存种子数据失败: " + ec.message();
                 break;
             }
+            // 预填文件清单：缺失/未完成的文件选中，已完成的取消选中
+            {
+                std::vector<DownloadFileEntry> prefiles;
+                int idx = 0;
+                for(const auto& fs2 : info.fileStates) {
+                    DownloadFileEntry entry;
+                    entry.fileIndex = idx++;
+                    entry.path = fs2.relPath;
+                    entry.size = fs2.size;
+                    entry.downloaded = 0;
+                    entry.selected = !fs2.complete;   // 缺失/未完成 → 选中
+                    prefiles.push_back(entry);
+                }
+                m_store->ReplaceFiles(id, prefiles);
+            }
             result.ok = true;
             result.id = id;
             LINAS_INFO("qBittorrent 任务已导入: id=%lld hash=%s dest=%s/%s",
@@ -1665,9 +1680,26 @@ bool CDownloadManager::ApplyBtMetadata(DownloadTask& task,
         error = "保存种子元数据失败";
         return false;
     }
-    if(!files.empty() && !m_store->ReplaceFiles(task.id, files)) {
-        error = "保存种子文件列表失败";
-        return false;
+    if(!files.empty()) {
+        // 已有文件选择（导入时按缺失文件预选 / 用户手选）按 index 保留，
+        // 否则元数据重应用会把选择重置为全选
+        std::map<int, bool> prevSel;
+        std::vector<DownloadFileEntry> prev;
+        if(m_store->ListFiles(task.id, prev)) {
+            for(const auto& pf : prev)
+                prevSel[pf.fileIndex] = pf.selected;
+        }
+        if(!prevSel.empty()) {
+            for(auto& f : files) {
+                const auto it = prevSel.find(f.fileIndex);
+                if(it != prevSel.end())
+                    f.selected = it->second;
+            }
+        }
+        if(!m_store->ReplaceFiles(task.id, files)) {
+            error = "保存种子文件列表失败";
+            return false;
+        }
     }
 
     task.infoHash = snapshot.infoHash;

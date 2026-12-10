@@ -999,6 +999,7 @@ bool CBtEngine::InspectResume(const std::string& resumePath,
     out.totalBytes = info.total_size();
     out.fileCount = info.num_files();
     out.savePath = atp.save_path;
+    const int plen = static_cast<int>(info.piece_length());
     // 每个文件的绝对路径：resume 自带 files（qB 映射路径）时直接用；
     // 否则按「save_path + 种子内路径」推导，不存在时回退「save_path/种子名/…」
     //（qB「创建子目录」布局）。扫描/导入都用它逐文件移动，绝不整目录搬运。
@@ -1006,15 +1007,30 @@ bool CBtEngine::InspectResume(const std::string& resumePath,
     std::string prefix = atp.save_path;
     while(!prefix.empty() && prefix.back() == '/')
         prefix.pop_back();
+    // pieces 位图（qB 1.2 resume：每字节一个 0/1）；按文件覆盖的 piece 区间判完成
+    const auto bit = [&atp](int i) -> bool {
+        if(i < 0 || i >= static_cast<int>(atp.have_pieces.size()))
+            return false;
+        return atp.have_pieces[lt::piece_index_t(i)];
+    };
+    int64_t off = 0;
     for(int i = 0; i < numFiles; ++i) {
         const std::string rel = info.files().file_path(lt::file_index_t(i));
+        const int64_t fsize = info.files().file_size(lt::file_index_t(i));
         const std::string first = prefix + "/" + rel;
         std::error_code existsEc;
-        if(fs::exists(first, existsEc)) {
-            out.files.push_back(first);
-            continue;
+        out.files.push_back(fs::exists(first, existsEc)
+            ? first : prefix + "/" + out.name + "/" + rel);
+        int p0 = 0, p1 = 0;
+        if(plen > 0) {
+            p0 = static_cast<int>(off / plen);
+            p1 = static_cast<int>((off + fsize + plen - 1) / plen);
         }
-        out.files.push_back(prefix + "/" + out.name + "/" + rel);
+        bool complete = fsize > 0;
+        for(int pi = p0; pi < p1; ++pi)
+            if(!bit(pi)) { complete = false; break; }
+        out.fileStates.push_back({rel, fsize, complete});
+        off += fsize;
     }
     // 已下载估算：pieces 位图中已完成的 piece 数 × piece 大小（封顶总大小）
     if(info.piece_length() > 0) {

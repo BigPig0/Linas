@@ -123,6 +123,13 @@ public:
         std::string savePath;       // resume 里的 save_path（qB 数据目录）
         int64_t     haveBytes = 0;  // 按 pieces 位图估算的已下载字节
         std::vector<std::string> files;   // 每个文件的绝对路径（导入移动用）
+        /** 每个文件相对 save_path 的路径、大小与完成状态（预选文件用）。 */
+        struct FileState {
+            std::string relPath;
+            int64_t     size = 0;
+            bool        complete = false;
+        };
+        std::vector<FileState> fileStates;
     };
 
     /** 解析 .torrent 文件；不依赖 session，可在主线程调用。 */
