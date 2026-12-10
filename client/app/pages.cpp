@@ -774,8 +774,10 @@ struct RdeskSessionRunner {
     // 连接参数（连接前由取数线程填好）
     std::string credHashB64;      // 免密 hash（base64，可空）
     std::string typedPassword;    // 手输密码（credHash 优先）
-    std::string serverKey;        // 服务器公钥（信令 licence_key）
-    std::string wsHost;           // WS 信令主机
+    std::string linasToken;       // 登录令牌（rdesk WS 鉴权；不再使用 licence key）
+    std::string wsHost;           // 主 HTTP 主机（信令/中继同端口）
+    uint16_t    wsPort = 0;
+    std::string wsPrefix;         // 部署前缀（"" 或 "/linas"）
 
     RdeskSessionRunner(const ShellCtx& c, std::string id, std::string a)
         : ctx(c), peerId(std::move(id)), alias(std::move(a)) {}
@@ -797,8 +799,7 @@ struct RdeskSessionRunner {
         link.Close();
     }
 
-    void start(const std::string& credHashB64, const std::string& serverKey,
-               const std::string& wsHost) {
+    void start(const std::string& credHashB64, const std::string& linasToken) {
         session.OnStage([this](lrd::RdeskSession::Stage st, const std::string& info) {
             const char* name = st == lrd::RdeskSession::Stage::WaitHash   ? "等待登录质询"
                              : st == lrd::RdeskSession::Stage::LoggingIn ? "登录中"
@@ -826,7 +827,7 @@ struct RdeskSessionRunner {
         });
 
         lrd::RdeskRelayResult r;
-        if (!link.ConnectRelay(wsHost, 21118, peerId, serverKey, 20, r)) {
+        if (!link.ConnectRelay(wsHost, wsPort, wsPrefix, peerId, linasToken, 20, r)) {
             const std::string e = r.error;
             auto stg = stageText.lock();
             if (stg) Dispatcher::instance().beginInvoke([stg, e] {
@@ -899,17 +900,12 @@ void showSessionView(ShellCtx& ctx, const std::string& peerId,
         api.rdeskCredentials(creds);
         auto it = creds.find(runner->peerId);
         runner->credHashB64 = (it != creds.end()) ? it->second : "";
-        std::string raw;
-        if (api.rdeskPeersJson(raw)) {
-            cJSON* root = cJSON_Parse(raw.c_str());
-            if (root != nullptr) {
-                runner->serverKey = JsonStr(root, "key");
-                cJSON_Delete(root);
-            }
-        }
         const lrd::UrlParts u = lrd::ParseUrl(runner->ctx.baseUrl);
-        runner->start(runner->credHashB64, runner->serverKey,
-                      u.ok && !u.host.empty() ? u.host : "127.0.0.1");
+        runner->wsHost = u.ok && !u.host.empty() ? u.host : "127.0.0.1";
+        runner->wsPort = u.port;
+        runner->wsPrefix = u.path == "/" ? "" : u.path;
+        runner->linasToken = runner->ctx.token;
+        runner->start(runner->credHashB64, runner->linasToken);
     });
 }
 

@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+#include "rdcore/ws_client.h"
+
 namespace lrd {
 
 /** BytesCodec 变长头分帧（hbb_common bytes_codec 移植；会话层与链路层共用） */
@@ -22,20 +24,23 @@ struct RdeskRelayResult {
 };
 
 /**
- * 远控主控端连接编排（阻塞式，调用方放后台线程）：
- *   WS 21118 /ws/id ──► RequestRelay{id,uuid,licence_key=服务器Key}
- *                ◄── RelayResponse{uuid,relay_server,version,pk}
- *   TCP relay_server ──► 首帧 RequestRelay{id:"",uuid,licence_key}（请求方侧）
- *   之后该 TCP 流 = 会话字节流（BytesCodec 帧，由会话层解析）。
+ * 远控主控端连接编排（阻塞式，调用方放后台线程）——鉴权用 Linas 登录令牌，
+ * 不再使用 RustDesk licence_key（key 仅保留给原生 RustDesk 客户端）：
+ *   WS {prefix}/ws/id?token= ──► RequestRelay{id,uuid}
+ *                       ◄── RelayResponse{uuid,relay_server,version,pk}
+ *   WS {prefix}/ws/relay?token= ──► 首帧 RequestRelay{uuid}（id 空 = 请求方侧）
+ *   之后该 WS = 会话字节流（服务端按块转发，BytesCodec 帧由会话层解析）。
  */
 class RdeskLink {
 public:
     /** 会话层收帧回调（每帧 = 一条 Message 的 protobuf 字节；空帧 = 通道关闭） */
     using FrameCb = std::function<void(const std::string& frame)>;
 
-    /** 全流程挂上中继。signalingPort 通常 21118（WS 信令直连端口）。 */
+    /** 全流程挂上中继。signalingPrefix 形如 "" 或 "/linas"（部署前缀）；
+     *  linasToken = 登录令牌（/ws/id、/ws/relay 升级鉴权用）。 */
     bool ConnectRelay(const std::string& signalingHost, uint16_t signalingPort,
-                      const std::string& peerId, const std::string& serverKey,
+                      const std::string& signalingPrefix,
+                      const std::string& peerId, const std::string& linasToken,
                       int timeoutSec, RdeskRelayResult& out);
 
     /** 中继挂上后的会话收帧回调 */
@@ -47,18 +52,16 @@ public:
     /** 中继会话收帧泵：阻塞至多 timeoutMs；连接断开时返回 false */
     bool PumpSession(int timeoutMs);
 
-    bool SessionReady() const { return m_relayFd >= 0; }
+    bool SessionReady() const { return m_relayWs.IsOpen(); }
 
     void Close();
 
 private:
     void CloseRelay();
 
-    std::string m_licenceKey;    // 中继首帧随带的 Key（与信令一致）
-    std::string m_relayHost;
-    uint16_t m_relayPort = 0;
-    int m_relayFd = -1;
+    WsClient m_relayWs;          // 中继腿（/ws/relay WS 桥）
     std::string m_relayBuf;      // 会话帧解析缓冲
+    bool m_relayClosed = false;
     FrameCb m_frameCb;
 };
 

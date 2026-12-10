@@ -2,9 +2,9 @@
  * relay-smoke —— M2 Stage A/B 无头验收工具。
  *
  * 用法：
- *   Stage A：relay-smoke <wsHost> <wsPort> <serverKey> <peerId> <timeoutSec>
+ *   Stage A：relay-smoke <wsHost> <wsPort> <linasToken> <peerId> <timeoutSec>
  *            （只验证 中继链路：信令→RelayResponse→挂载，打印被控端来帧）
- *   Stage B：relay-smoke <wsHost> <wsPort> <serverKey> <peerId> <timeoutSec>
+ *   Stage B：relay-smoke <wsHost> <wsPort> <linasToken> <peerId> <timeoutSec>
  *                       <credHashB64|-> [typedPassword|-]
  *            （在链路上跑登录会话：Hash 质询 → LoginRequest → PeerInfo）
  *
@@ -24,13 +24,14 @@
 int main(int argc, char** argv) {
     if (argc < 6) {
         std::fprintf(stderr,
-                     "用法: relay-smoke <wsHost> <wsPort> <serverKey> <peerId> <timeoutSec> "
+                     "用法: relay-smoke <wsHost> <wsPort> <linasToken> <peerId> <timeoutSec> "
                      "[credHashB64|-] [typedPassword|-]\n");
         return 2;
     }
     const std::string wsHost = argv[1];
     const uint16_t wsPort = static_cast<uint16_t>(std::atoi(argv[2]));
-    const std::string serverKey = argv[3];
+    const std::string linasToken = argv[3];
+    const std::string prefix = (argc > 8 && std::strcmp(argv[8], "-") != 0) ? argv[8] : "";
     const std::string peerId = argv[4];
     const int timeout = std::atoi(argv[5]);
     const std::string credHash = (argc > 6 && std::strcmp(argv[6], "-") != 0) ? argv[6] : "";
@@ -41,7 +42,7 @@ int main(int argc, char** argv) {
     link.OnFrame([](const std::string& f) {
         if (f.empty()) std::printf("[link] 会话通道关闭\n");
     });
-    if (!link.ConnectRelay(wsHost, wsPort, peerId, serverKey, timeout, r)) {
+    if (!link.ConnectRelay(wsHost, wsPort, prefix, peerId, linasToken, timeout, r)) {
         std::fprintf(stderr, "连接失败: %s\n", r.error.c_str());
         return 1;
     }

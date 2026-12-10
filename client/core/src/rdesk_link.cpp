@@ -1,10 +1,6 @@
 #include "rdcore/rdesk_link.h"
 
-#include <netdb.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
-
+#include <cctype>
 #include <cstring>
 #include <ctime>
 #include <random>
@@ -67,15 +63,12 @@ std::string MakeUuid36() {
     return s;
 }
 
-bool EncodeRequestRelay(const std::string& id, const std::string& uuid,
-                        const std::string& licenceKey, std::string& out) {
+bool EncodeRequestRelay(const std::string& id, const std::string& uuid, std::string& out) {
     hbb_RendezvousMessage msg = NewMsg();
     msg.which_payload = hbb_RendezvousMessage_request_relay_tag;
     auto& rf = msg.payload.request_relay;
     std::snprintf(rf.id, sizeof(rf.id), "%s", id.c_str());
     std::snprintf(rf.uuid, sizeof(rf.uuid), "%s", uuid.c_str());
-    if (!licenceKey.empty())
-        std::snprintf(rf.licence_key, sizeof(rf.licence_key), "%s", licenceKey.c_str());
     uint8_t buf[1024];
     pb_ostream_t os = pb_ostream_from_buffer(buf, sizeof(buf));
     if (!pb_encode(&os, hbb_RendezvousMessage_fields, &msg)) return false;
@@ -83,55 +76,44 @@ bool EncodeRequestRelay(const std::string& id, const std::string& uuid,
     return true;
 }
 
-bool TcpConnect(const std::string& host, uint16_t port, int timeoutSec, int& fdOut,
-                std::string& err) {
-    addrinfo hints{};
-    hints.ai_family = AF_INET;
-    hints.ai_socktype = SOCK_STREAM;
-    addrinfo* res = nullptr;
-    if (getaddrinfo(host.c_str(), std::to_string(port).c_str(), &hints, &res) != 0 || !res) {
-        err = "无法解析中继地址: " + host;
-        return false;
-    }
-    const int fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
-    if (fd < 0) {
-        freeaddrinfo(res);
-        err = "socket() 失败";
-        return false;
-    }
-    timeval tv{};
-    tv.tv_sec = timeoutSec;
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-    if (connect(fd, res->ai_addr, res->ai_addrlen) != 0) {
-        freeaddrinfo(res);
-        ::close(fd);
-        err = "连接中继失败: " + host + ":" + std::to_string(port);
-        return false;
-    }
-    freeaddrinfo(res);
-    fdOut = fd;
-    return true;
-}
 
 } // namespace
 
 bool RdeskLink::ConnectRelay(const std::string& signalingHost, uint16_t signalingPort,
-                             const std::string& peerId, const std::string& serverKey,
+                             const std::string& signalingPrefix,
+                             const std::string& peerId, const std::string& linasToken,
                              int timeoutSec, RdeskRelayResult& out) {
-    m_licenceKey = serverKey;
+    // token 做 URL 百分号编码（保守集合：仅字母数字与 -_. 保留）
+    auto urlEnc = [](const std::string& v) {
+        static const char* hex = "0123456789ABCDEF";
+        std::string o;
+        for (char c : v) {
+            if (std::isalnum(static_cast<unsigned char>(c)) ||
+                c == '-' || c == '_' || c == '.' )
+                o.push_back(c);
+            else {
+                o.push_back('%');
+                o.push_back(hex[(static_cast<unsigned char>(c) >> 4) & 0xF]);
+                o.push_back(hex[static_cast<unsigned char>(c) & 0xF]);
+            }
+        }
+        return o;
+    };
+    const std::string prefix = signalingPrefix.front() == '/' && !signalingPrefix.empty()
+                                   ? signalingPrefix : "/" + signalingPrefix;
 
-    // ---- 1) WS 信令（21118 直连；无 Origin ⇒ RelayResponse 给 native 中继地址）----
+    // ---- 1) WS 信令（主 HTTP 端口，Linas 令牌鉴权）----
     WsClient ws;
     std::string err;
-    if (!ws.Connect(signalingHost, signalingPort, "/ws/id", timeoutSec, err)) {
+    if (!ws.Connect(signalingHost, signalingPort,
+                    prefix + "/ws/id?token=" + urlEnc(linasToken), timeoutSec, err)) {
         out.error = "信令 WS 连接失败: " + err;
         return false;
     }
 
     const std::string uuid = MakeUuid36();
     std::string payload;
-    if (!EncodeRequestRelay(peerId, uuid, serverKey, payload)) {
+    if (!EncodeRequestRelay(peerId, uuid, payload)) {
         out.error = "编码 RequestRelay 失败";
         return false;
     }
@@ -152,20 +134,9 @@ bool RdeskLink::ConnectRelay(const std::string& signalingHost, uint16_t signalin
         if (msg.which_payload == hbb_RendezvousMessage_relay_response_tag) {
             const auto& rr = msg.payload.relay_response;
             out.uuid = rr.uuid;
-            out.relayHost = rr.relay_server;
             out.version = rr.version;
             if (rr.which_payload == hbb_RelayResponse_pk_tag)
                 out.signedPk.assign(rr.payload.pk.bytes, rr.payload.pk.bytes + rr.payload.pk.size);
-            // relay_server 形如 "host:port" 或 "host"（默认 21117）
-            const std::string rs = rr.relay_server;
-            const size_t colon = rs.rfind(':');
-            if (colon != std::string::npos) {
-                out.relayHost = rs.substr(0, colon);
-                out.relayPort = static_cast<uint16_t>(std::stoi(rs.substr(colon + 1)));
-            } else {
-                out.relayHost = rs;
-                out.relayPort = 21117;
-            }
             got = true;
         } else if (msg.which_payload == hbb_RendezvousMessage_punch_hole_response_tag) {
             out.error = "连接被拒（failure=" +
@@ -179,94 +150,76 @@ bool RdeskLink::ConnectRelay(const std::string& signalingHost, uint16_t signalin
         out.error = out.error.empty() ? "等待 RelayResponse 超时" : out.error;
         return false;
     }
-    if (out.relayHost.empty() || out.relayPort == 0) {
-        out.error = "RelayResponse 缺少中继地址";
-        return false;
-    }
     ws.Close();
-    LRI("[rdesk] RelayResponse: relay=%s:%u version=%s pk=%zu 字节", out.relayHost.c_str(),
-        out.relayPort, out.version.c_str(), out.signedPk.size());
+    LRI("[rdesk] RelayResponse: uuid=%s version=%s pk=%zu 字节（中继走 WS 桥）",
+        out.uuid.c_str(), out.version.c_str(), out.signedPk.size());
 
-    // ---- 3) 挂中继（首帧 RequestRelay，id 留空 = 请求方侧）----
-    m_relayHost = out.relayHost;
-    m_relayPort = out.relayPort;
-    if (!TcpConnect(m_relayHost, m_relayPort, timeoutSec, m_relayFd, err)) {
-        out.error = err;
+    // ---- 3) 挂中继：WS 桥（同端点 /ws/relay），首条二进制消息 = RequestRelay
+    //          （id 留空 = 请求方侧；uuid 即能力令牌，无 licence_key）----
+    m_relayClosed = false;
+    if (!m_relayWs.Connect(signalingHost, signalingPort,
+                           prefix + "/ws/relay?token=" + urlEnc(linasToken),
+                           timeoutSec, err)) {
+        out.error = "中继 WS 连接失败: " + err;
         return false;
     }
     std::string attach;
-    if (!EncodeRequestRelay("", uuid, m_licenceKey, attach)) {
+    if (!EncodeRequestRelay("", uuid, attach)) {
         out.error = "编码中继首帧失败";
         CloseRelay();
         return false;
     }
-    if (!SendFrame(FrameEncode(attach))) {
+    if (!m_relayWs.SendBinary(attach)) {
         out.error = "发送中继首帧失败";
         CloseRelay();
         return false;
     }
+    // 桥按块转发会话字节流 → 喂给帧解析器，逐帧回调会话层
+    m_relayWs.OnMessage([this](const std::string& data, bool binary) {
+        if (!binary) return;
+        m_relayBuf.append(data);
+        while (!m_relayBuf.empty()) {
+            const uint8_t b0 = static_cast<uint8_t>(m_relayBuf[0]);
+            const size_t headLen = (b0 & 0x3) + 1;
+            if (m_relayBuf.size() < headLen) break;
+            size_t len = 0;
+            for (size_t i = 0; i < headLen; ++i)
+                len |= static_cast<size_t>(static_cast<uint8_t>(m_relayBuf[i])) << (8 * i);
+            len >>= 2;
+            if (len > 0x3FFFFFFFu) {
+                LRW("[rdesk] 会话帧长度非法（%zu），清空缓冲", len);
+                m_relayBuf.clear();
+                break;
+            }
+            if (m_relayBuf.size() < headLen + len) break;   // 未收全
+            const std::string frame = m_relayBuf.substr(headLen, len);
+            m_relayBuf.erase(0, headLen + len);
+            if (m_frameCb && !frame.empty()) m_frameCb(frame);
+        }
+    });
+    m_relayWs.OnClosed([this]() {
+        LRI("[rdesk] 会话通道关闭");
+        m_relayClosed = true;
+        if (m_frameCb) m_frameCb({});
+    });
     out.ok = true;
-    LRI("[rdesk] 中继已挂载: %s:%u uuid=%s（等待被控端配对…）", m_relayHost.c_str(),
-        m_relayPort, uuid.c_str());
+    LRI("[rdesk] 中继已挂载（WS 桥） uuid=%s（等待被控端配对…）", uuid.c_str());
     return true;
 }
 
 bool RdeskLink::SendFrame(const std::string& frame) {
-    if (m_relayFd < 0) return false;
-    size_t sent = 0;
-    while (sent < frame.size()) {
-        const ssize_t n = ::send(m_relayFd, frame.data() + sent, frame.size() - sent, 0);
-        if (n <= 0) return false;
-        sent += static_cast<size_t>(n);
-    }
-    return true;
+    if (!m_relayWs.IsOpen()) return false;
+    return m_relayWs.SendBinary(FrameEncode(frame));
 }
 
 bool RdeskLink::PumpSession(int timeoutMs) {
-    if (m_relayFd < 0) return false;
-    fd_set rset;
-    FD_ZERO(&rset);
-    FD_SET(m_relayFd, &rset);
-    timeval tv{timeoutMs / 1000, (timeoutMs % 1000) * 1000};
-    if (select(m_relayFd + 1, &rset, nullptr, nullptr, &tv) <= 0) return true;
-
-    char buf[16384];
-    const ssize_t n = ::recv(m_relayFd, buf, sizeof(buf), 0);
-    if (n <= 0) {
-        LRI("[rdesk] 会话通道关闭");
-        CloseRelay();
-        if (m_frameCb) m_frameCb({});
-        return false;
-    }
-    m_relayBuf.append(buf, static_cast<size_t>(n));
-
-    // BytesCodec 逐帧提取（与服务端 proto_wire.h FrameParser 一致）
-    while (!m_relayBuf.empty()) {
-        const uint8_t b0 = static_cast<uint8_t>(m_relayBuf[0]);
-        const size_t headLen = (b0 & 0x3) + 1;
-        if (m_relayBuf.size() < headLen) break;
-        size_t len = 0;
-        for (size_t i = 0; i < headLen; ++i)
-            len |= static_cast<size_t>(static_cast<uint8_t>(m_relayBuf[i])) << (8 * i);
-        len >>= 2;
-        if (len > 0x3FFFFFFFu) {
-            LRW("[rdesk] 会话帧长度非法（%zu），清空缓冲", len);
-            m_relayBuf.clear();
-            break;
-        }
-        if (m_relayBuf.size() < headLen + len) break;   // 未收全
-        const std::string frame = m_relayBuf.substr(headLen, len);
-        m_relayBuf.erase(0, headLen + len);
-        if (m_frameCb && !frame.empty()) m_frameCb(frame);
-    }
-    return true;
+    if (!m_relayWs.IsOpen()) return false;
+    m_relayWs.Pump(timeoutMs);
+    return !m_relayClosed;
 }
 
 void RdeskLink::CloseRelay() {
-    if (m_relayFd >= 0) {
-        ::close(m_relayFd);
-        m_relayFd = -1;
-    }
+    m_relayWs.Close();
     m_relayBuf.clear();
 }
 
