@@ -20,13 +20,6 @@
     // —— 不再显示 RustDesk 主页（用户要求 web 入口只留 远控/文件传输/终端）。
     if (id) { try { window.__rdeskAutoClose = true; } catch (e) {} }
     var api = q.get('api') || window.location.origin;
-    // 票据鉴权：信令/中继 WS 升级时由服务端校验（Linas 自有鉴权，
-    // 取代 RustDesk licence key——key 仅保留给原生客户端路径）。
-    // 来源优先级：URL ?ticket= → 壳页写入的 sessionStorage（window.open 子页继承副本）。
-    var ticket = q.get('ticket') || '';
-    if (!ticket) {
-      try { ticket = sessionStorage.getItem('rdeskTicket') || ''; } catch (e) {}
-    }
     // 引擎的 localStorage 前缀是 `wc-`：custom-rendezvous-server 的实际键是
     // `wc-custom-rendezvous-server`。这里写正确键，并保留旧脚本的
     // `wc-custom-*`（双重前缀）一份，兼容早期版本/手工配置。
@@ -50,18 +43,21 @@
       // 纯 host:port 形式（旧式 server 参数）
       return wsProto + '://' + v + prefix + suffix;
     }
+    // 票据来源：壳页每 5 分钟刷新并写入 localStorage（同源跨标签共享），
+    // 引擎每次建 WS 都取当前票——长开页面重连也不会用到过期票。
+    // 不走 URL：地址栏/历史记录不出现票据。
+    var ticket = '';
+    try { ticket = localStorage.getItem('rdeskTicket') || ''; } catch (e) {}
     var server = wsUrl(q.get('server'), '/ws/id');
-    set('custom-rendezvous-server', server);
-    set('id', id);
-    set('api-server', api);
-    // 网页端中继必须走同源（子路径部署时带前缀），不能填 native 的 host:21117。
     var relay = wsProto + '://' + host + prefix + '/ws/relay';
-    // 信令/中继 URL 附 Linas 票据（升级时服务端校验；ticket 在 TTL 内可复用）。
     if (ticket) {
       server += (server.indexOf('?') >= 0 ? '&' : '?') + 'ticket=' + encodeURIComponent(ticket);
       relay += '?ticket=' + encodeURIComponent(ticket);
     }
+    set('custom-rendezvous-server', server);
     set('relay-server', relay);
+    set('id', id);
+    set('api-server', api);
     // 不再调用旧版 window.connect（当前 index.js 是 Flutter 引擎，
     // 旧 setPeerId/YUVCanvas API 已不存在）；由 Flutter 页面自己的 UI 发起连接。
     // ---- 登录令牌提前读取：异步取 key / 免密凭据都依赖它。

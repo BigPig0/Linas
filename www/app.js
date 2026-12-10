@@ -1062,6 +1062,11 @@ async function refreshTicket() {
     const d = await r.json();
     state.ticket = d.ticket || '';
     state.ticketExp = d.expiresAt || 0;
+    // rdesk 远控页同源读取（信令/中继 WS 鉴权用）；同源跨标签共享，
+    // 引擎每次建 WS 都拿到当前票。失败时沿用旧票（见下）。
+    if (state.ticket) {
+      try { localStorage.setItem('rdeskTicket', state.ticket); } catch (e) {}
+    }
   } catch (e) {
     if (state.ticket) $('wsStatus').textContent = '票据续期失败，沿用旧票据';
   }
@@ -1074,6 +1079,7 @@ function logout() {
   state.token = '';
   state.role = '';
   state.ticket = '';
+  try { localStorage.removeItem('rdeskTicket'); } catch (e) {}
   state.prefsLoaded = false;
   state.mountGroups = [];
   localStorage.removeItem(TOKEN_KEY);
@@ -12389,10 +12395,8 @@ async function renderRdesk(panel) {
     //  - terminal  : 自动发起远程终端
     // 会话结束后引擎自动 window.close()，回到管理页卡片列表（不再显示 RustDesk 主页）。
     let url = rdeskBase + '/rdesk.html?id=' + encodeURIComponent(id);
-    // rdesk WS 用 Linas 票据鉴权（不再使用 RustDesk licence key）：
-    // URL 直带 + sessionStorage 双保险（window.open 子页继承副本）。
-    try { sessionStorage.setItem('rdeskTicket', state.ticket || ''); } catch (e) {}
-    if (state.ticket) url += '&ticket=' + encodeURIComponent(state.ticket);
+    // rdesk WS 用 Linas 票据鉴权：票据经 localStorage（rdeskTicket）共享给
+    // 引擎页，由壳页每 5 分钟刷新——不进地址栏（票据/key 都不外泄）。
     if (['file', 'terminal', 'camera', 'terminal-admin'].indexOf(mode) >= 0) {
       url += '&mode=' + mode;
     }
