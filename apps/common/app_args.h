@@ -1,14 +1,23 @@
 #pragma once
 
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 
 namespace linas {
 
-/** 各独立程序共用的命令行参数。 */
+/** 用户级配置目录：~/.linas（部署/升级不覆盖，含 linas.conf 与日志配置）。 */
+inline std::string DefaultConfigDir() {
+    const char* home = std::getenv("HOME");
+    if(home && *home)
+        return std::string(home) + "/.linas";
+    return std::string(".linas");
+}
+
+/** 各独立程序共用的命令行参数。默认配置在 ~/.linas 下（可用参数覆盖）。 */
 struct AppArgs {
-    std::string config = "./conf/linas.conf";
-    std::string logConfig = "./conf/uvlogplus.properties";
+    std::string config = DefaultConfigDir() + "/linas.conf";
+    std::string logConfig = DefaultConfigDir() + "/uvlogplus.properties";
     bool        help = false;
     /** linas-share 专用：从 Samba passdb 导入系统账号 NT 哈希（需 root） */
     bool        importSambaUsers = false;

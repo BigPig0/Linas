@@ -74,21 +74,9 @@ if(LINAS_BUILD_TESTS)
 endif()
 
 # ---- 安装规则 ----
-# 头文件（供二次开发；运行部署可忽略）
-install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/src/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/linas
-    FILES_MATCHING PATTERN "*.h")
-# 配置与前端资源
-install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/conf/linas.conf
-    DESTINATION ${CMAKE_INSTALL_SYSCONFDIR}/linas)
-install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/conf/uvlogplus.properties
-    DESTINATION ${CMAKE_INSTALL_SYSCONFDIR}/linas)
-# 注意：**不打包** SSH 主机私钥与用户的 authorized_keys ——
-#   * 主机密钥由程序首次启动时用 ssh-keygen 生成（见 CShareManager）；
-#   * authorized_keys 属于运行期数据，由管理员自行放入 conf/authorized_keys.d/。
-# 这里只保证目录存在（空目录），避免运行期因缺目录报错。
-install(DIRECTORY DESTINATION ${CMAKE_INSTALL_SYSCONFDIR}/linas/authorized_keys.d)
-
-# rdesk-web 网页客户端：install 阶段先对源码树 www/rdesk-web 执行补丁脚本
+# 只部署可执行文件；配置（~/.linas/linas.conf，含 www/data/log 绝对路径）
+# 与 www/data/log 目录由部署时配置生成，头文件不随安装分发。
+# ---- rdesk-web 网页客户端：install 阶段先对源码树 www/rdesk-web 执行补丁脚本
 # （幂等，含 .gz 重建），再随 www/ 一起安装 —— 免去手工跑 patch-web.py。
 # 源码树缺引擎文件（如干净克隆）时仅提示跳过，不阻塞安装。
 find_program(LINAS_PYTHON3 python3)
@@ -113,17 +101,5 @@ else()
     message(WARNING "未找到 python3，rdesk-web 网页补丁需手工执行 packaging/rdesk-web/patch-web.py")
 endif()
 
-install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/www/
-    DESTINATION ${CMAKE_INSTALL_DATADIR}/linas/www)
-# 文档
-install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/doc/design.md
-              ${CMAKE_CURRENT_SOURCE_DIR}/doc/api.md
-              ${CMAKE_CURRENT_SOURCE_DIR}/doc/privd.md
-              ${CMAKE_CURRENT_SOURCE_DIR}/doc/testing.md
-              ${CMAKE_CURRENT_SOURCE_DIR}/doc/install.md
-    DESTINATION ${CMAKE_INSTALL_DOCDIR})
-# systemd 单元（模板：安装脚本会替换前缀）
-install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/packaging/systemd/linas-web.service
-              ${CMAKE_CURRENT_SOURCE_DIR}/packaging/systemd/linas-share.service
-              ${CMAKE_CURRENT_SOURCE_DIR}/packaging/systemd/linas-privd.service
-    DESTINATION ${CMAKE_INSTALL_DATADIR}/linas/systemd)
+# 运行期布局（www/data/log/conf）全部由配置文件的绝对路径决定
+# （默认 ~/.linas/linas.conf），安装只部署可执行文件。
