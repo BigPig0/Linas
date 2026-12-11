@@ -13694,3 +13694,6 @@ if (state.token) {
   showLogin();
   checkBootstrap();
 }
+
+/* 顶层初始化全部完成：放行 index.html 守卫拦截的表单提交 */
+window.__linasReady = true;
