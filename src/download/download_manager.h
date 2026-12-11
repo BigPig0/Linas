@@ -250,6 +250,9 @@ private:
         bool     fromBt = false;
         bool     finalizing = false;
         bool     allSelComplete = false;   // 选中的文件全部下载完成
+        bool     selKnown = false;         // 已取得种子文件选择信息（文件列表已加载）
+        uint64_t selDone = 0;              // 选中文件已完成字节（选择总大小为 0 时为 0）
+        uint64_t selTotal = 0;             // 选中文件总字节
     };
 
     void LoadSettings();

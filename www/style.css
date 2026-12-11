@@ -1879,6 +1879,45 @@ table.mount-files td.acts .act-menu button:hover { background: var(--bg-soft);
 .dl-pager { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 10px 0 2px; }
 .dl-pager button[disabled] { opacity: .45; cursor: default; }
 
+/* ---- BT 页 v2：列表/详情上下各占一半；固定行高 + 单行省略 + 悬浮 tip ---- */
+#panel:has(> .dl-split) { display: flex; flex-direction: column; }
+.dl-split { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
+.dl-split-list { flex: 1 1 50%; min-height: 0; display: flex; }
+.dl-split-list .drive-list { flex: 1 1 auto; min-height: 0; overflow: auto; }
+.dl-split-detail { flex: 1 1 50%; min-height: 0; }
+.dl-detail-box { overflow-y: auto; }
+/* 列宽：字多的（任务）吃剩余空间，字少的定窄宽 */
+.dl-table { table-layout: fixed; }
+.dl-table col.c-sel { width: 36px; }
+.dl-table col.c-kind { width: 76px; }
+.dl-table col.c-status { width: 92px; }
+.dl-table col.c-size { width: 170px; }
+.dl-table col.c-rate { width: 118px; }
+.dl-table col.c-eta { width: 112px; }
+.dl-table col.c-ratio { width: 64px; }
+.dl-table col.c-prog { width: 150px; }
+.dl-table col.c-acts { width: 248px; }
+.dl-table th, .dl-table td { white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; vertical-align: middle; }
+.dl-table td.acts { overflow: visible; text-overflow: clip; }
+.dl-table tbody tr { height: 46px; cursor: pointer; }
+.dl-table tbody tr:hover td { background: var(--bg-soft); }
+.dl-table tbody tr.dl-selected td,
+.dl-table tbody tr.dl-selected:hover td {
+  background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.dl-table tbody tr.dl-selected td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+.dl-table .ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dl-table td.name small { display: block; }
+.dl-prog { display: flex; align-items: center; gap: 8px; }
+.dl-prog .dl-bar { flex: 1 1 auto; min-width: 56px; }
+.dl-prog small { flex: none; min-width: 46px; text-align: right; color: var(--muted); }
+@media (max-width: 720px) {
+  #panel:has(> .dl-split) { display: block; }
+  .dl-split { display: block; }
+  .dl-split-list, .dl-split-detail { flex: none; }
+  .dl-split-list .drive-list { overflow: visible; }
+}
+
 /* 文件详情弹窗（收藏/最近/活动） */
 .info-body { max-height: 60vh; overflow: auto; }
 .info-body table.kv { width: 100%; border-collapse: collapse; margin: 8px 0; }

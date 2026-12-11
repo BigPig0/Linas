@@ -5541,34 +5541,43 @@ async function fetchSaveTasks() {
   }
 }
 
-/** 统一任务行：类型 / 任务 / 状态 / 进度 / 操作（文件页同款小按钮） */
+/** 选中文件口径的百分比：千分位去尾（不四舍五入），未完成绝不显示 100% */
+function dlPct(done, total) {
+  done = Number(done) || 0;
+  total = Number(total) || 0;
+  if (total <= 0 || done <= 0) return 0;
+  if (done >= total) return 100;
+  return Math.floor(done * 1000 / total) / 10;   // 0.1% 步进去尾
+}
+function dlPctText(pct) { return pct >= 100 ? '100%' : pct.toFixed(1) + '%'; }
+
+/** 统一任务行：类型 / 任务 / 状态 / 进度 / 操作（文件页同款小按钮）。
+ *  固定行高 + 单行省略：显示不全的文字悬浮 title 看全文。 */
 function taskRowHtml(t) {
   const isDl = t.kind === 'dl';
   const pct = isDl
-    ? Math.max(0, Math.min(100, (t.progress || 0) / 10))
+    ? dlPct(t.downloadedBytes, t.totalBytes)
     : (t.totalBytes > 0
-        ? Math.min(100, Math.round((t.doneBytes || 0) / t.totalBytes * 100)) : 0);
-  const total = isDl
-    ? (t.totalBytes ? humanSize(t.totalBytes) : '未知')
-    : (t.totalBytes > 0 ? humanSize(t.totalBytes) : '—');
-  const done = isDl ? humanSize(t.downloadedBytes || 0) : humanSize(t.doneBytes || 0);
-  const rate = isDl && t.downloadRate ? ' · ' + humanSize(t.downloadRate) + '/s' : '';
-  const eta = isDl && t.etaSeconds > 0 ? ' · 剩余 ' + fmtEta(t.etaSeconds) : '';
-  const error = t.error ? `<br><small class="error">${esc(t.error)}</small>` : '';
+        ? Math.min(100, Math.floor((t.doneBytes || 0) / t.totalBytes * 100)) : 0);
+  const totalTxt = t.totalBytes > 0 ? humanSize(t.totalBytes) : '—';
+  const doneTxt = isDl ? humanSize(t.downloadedBytes || 0) : humanSize(t.doneBytes || 0);
+  const sizeTxt = `${doneTxt} / ${totalTxt}`;
   const status = isDl
     ? dlStatusText(t.status)
     : ({ running: t.kind === 'push' ? '上传中' : '转存中',
          done: '已完成', failed: '失败' }[t.state] || t.state);
   const kind = isDl ? '离线下载' : (t.kind === 'push' ? '上传' : '转存');
-  const name = isDl
-    ? `${esc(t.name || ('任务 ' + t.id))}` +
-      `<br><small class="muted">${esc(t.destRoot || '')}${t.destPath ? ' / ' + esc(t.destPath) : ''}</small>`
-    : `<span class="file-name" title="${esc(t.name || '')}">${esc(t.name || '')}</span>` +
-      `<br><small class="muted" title="${esc(t.source || '')}">${esc(t.source || '')}</small>` +
-      `<br><small class="muted" title="${esc(t.target || '')}">→ ${esc(t.target || '')}</small>`;
+  const name = isDl ? (t.name || ('任务 ' + t.id)) : (t.name || '');
+  const path = isDl
+    ? `${t.destRoot || ''}${t.destPath ? ' / ' + t.destPath : ''}`
+    : `${t.source || ''}${t.target ? ' → ' + t.target : ''}`;
   const speedCell = isDl
     ? `↓ ${humanSize(t.downloadRate || 0)}/s` +
       (t.uploadRate ? `<br>↑ ${humanSize(t.uploadRate)}/s` : '')
+    : '—';
+  const speedTitle = isDl
+    ? `↓ ${humanSize(t.downloadRate || 0)}/s` +
+      (t.uploadRate ? ` ↑ ${humanSize(t.uploadRate)}/s` : '')
     : '—';
   const selectCell = isDl
     ? `<input type="checkbox" data-dlsel="${t.id}"${dlSel[t.id] ? ' checked' : ''}>`
@@ -5576,17 +5585,21 @@ function taskRowHtml(t) {
   const etaTxt = isDl && t.etaSeconds > 0 ? fmtEta(t.etaSeconds) : '—';
   const ratioTxt = isDl && t.ratio ? (t.ratio / 1000).toFixed(2) : '—';
   return `<tr${isDl ? ` data-dlid="${t.id}"` : ''}` +
-    `${dlView.selectedId === String(t.id) ? ' dl-selected' : ''}>` +
+    `${dlDetailId === String(t.id) ? ' class="dl-selected"' : ''}>` +
     `<td class="col-sel" data-label="选择">${selectCell}</td>` +
-    `<td class="size" data-label="类型">${kind}</td>` +
-    `<td class="name" data-label="任务">${name}</td>` +
-    `<td data-label="状态"><span data-dl-status>${esc(status)}</span>${error}</td>` +
-    `<td class="size" data-label="大小">${done} / ${total}</td>` +
-    `<td data-label="速度" class="col-rate">${speedCell}</td>` +
-    `<td data-label="剩余">${etaTxt}</td>` +
-    `<td data-label="分享率">${ratioTxt}</td>` +
-    `<td data-label="进度"><div class="dl-bar"><span style="width:${pct}%"></span></div>` +
-      `<small data-dl-nums>${pct.toFixed(1)}%</small></td>` +
+    `<td class="size" data-label="类型" title="${esc(kind)}">${kind}</td>` +
+    `<td class="name" data-label="任务">` +
+      `<div class="ell" title="${esc(name)}">${esc(name)}</div>` +
+      `<small class="ell muted" title="${esc(path)}">${esc(path)}</small></td>` +
+    `<td class="ell" data-label="状态" title="${esc(status + (t.error ? ' · ' + t.error : ''))}">` +
+      `<span data-dl-status>${esc(status)}</span></td>` +
+    `<td class="size ell" data-label="大小" title="${esc(sizeTxt)}">${esc(sizeTxt)}</td>` +
+    `<td class="col-rate ell" data-label="速度" title="${esc(speedTitle)}">${speedCell}</td>` +
+    `<td class="ell" data-label="剩余" title="${esc(etaTxt)}">${esc(etaTxt)}</td>` +
+    `<td class="ell" data-label="分享率" title="${esc(ratioTxt)}">${esc(ratioTxt)}</td>` +
+    `<td data-label="进度"><div class="dl-prog" title="${dlPctText(pct)}">` +
+      `<div class="dl-bar"><span style="width:${pct}%"></span></div>` +
+      `<small data-dl-nums>${dlPctText(pct)}</small></div></td>` +
     `<td class="acts" data-label="操作">${isDl ? dlActionButtons(t) : ''}</td></tr>`;
 }
 
@@ -5646,6 +5659,9 @@ async function refreshDownloadTasks() {
   if (!tableAlive) {
     // ---- 首次渲染：完整表格 + 事件委托（后续刷新不重建） ----
     body.innerHTML = '<div class="drive-list"><table class="files mount-files task-table dl-table">' +
+      '<colgroup><col class="c-sel"><col class="c-kind"><col><col class="c-status">' +
+      '<col class="c-size"><col class="c-rate"><col class="c-eta"><col class="c-ratio">' +
+      '<col class="c-prog"><col class="c-acts"></colgroup>' +
       '<thead><tr><th class="col-sel"><input type="checkbox" id="dlSelAll"></th>' +
       '<th class="col-kind">类型</th><th>任务</th><th>状态</th><th>大小</th>' +
       '<th>速度</th><th>剩余</th><th>分享率</th><th>进度</th><th class="col-acts"></th></tr></thead>' +
@@ -5761,37 +5777,39 @@ function updateDlTaskRow(tr, t) {
     const actCell = tr.querySelector('td.acts');
     if (actCell && isDl) actCell.innerHTML = dlActionButtons(t);
   }
-  const errSmall = tr.querySelector('td[data-label="状态"] small.error');
-  if (t.error) {
-    if (errSmall) errSmall.textContent = t.error;
-    else {
-      const cell = tr.querySelector('td[data-label="状态"]');
-      if (cell) {
-        const el = document.createElement('small');
-        el.className = 'error';
-        el.textContent = t.error;
-        cell.appendChild(el);
-      }
-    }
-  } else if (errSmall) errSmall.remove();
+  const stCell = tr.querySelector('td[data-label="状态"]');
+  if (stCell) stCell.title = status + (t.error ? ' · ' + t.error : '');
 
   const pct = isDl
-    ? Math.max(0, Math.min(100, (t.progress || 0) / 10))
+    ? dlPct(t.downloadedBytes, t.totalBytes)
     : (t.totalBytes > 0
-        ? Math.min(100, Math.round((t.doneBytes || 0) / t.totalBytes * 100)) : 0);
+        ? Math.min(100, Math.floor((t.doneBytes || 0) / t.totalBytes * 100)) : 0);
   const bar = tr.querySelector('.dl-bar span');
   if (bar) bar.style.width = pct + '%';
   const nums = tr.querySelector('[data-dl-nums]');
   if (nums) {
-    const eta = isDl && t.etaSeconds > 0 ? ' · ' + fmtEta(t.etaSeconds) : '';
-    const ratioTxt = isDl && t.ratio ? ' · 分享率 ' + t.ratio / 1000 : '';
-    nums.textContent = `${pct.toFixed(1)}%${eta}${ratioTxt}`;
+    nums.textContent = dlPctText(pct);
+    const prog = nums.closest('.dl-prog');
+    if (prog) prog.title = dlPctText(pct);
+  }
+  // 大小列：选中文件口径（后端 ListTasks 已合并）
+  const sizeCell = tr.querySelector('td[data-label="大小"]');
+  if (sizeCell) {
+    const totalTxt = t.totalBytes > 0 ? humanSize(t.totalBytes) : '—';
+    const doneTxt = isDl ? humanSize(t.downloadedBytes || 0) : humanSize(t.doneBytes || 0);
+    const sizeTxt = `${doneTxt} / ${totalTxt}`;
+    sizeCell.textContent = sizeTxt;
+    sizeCell.title = sizeTxt;
   }
   const rate = tr.querySelector('.col-rate');
   if (rate) {
     rate.innerHTML = isDl
       ? `↓ ${humanSize(t.downloadRate || 0)}/s` +
         (t.uploadRate ? `<br>↑ ${humanSize(t.uploadRate)}/s` : '')
+      : '—';
+    rate.title = isDl
+      ? `↓ ${humanSize(t.downloadRate || 0)}/s` +
+        (t.uploadRate ? ` ↑ ${humanSize(t.uploadRate)}/s` : '')
       : '—';
   }
 }
@@ -5920,12 +5938,14 @@ async function renderDownloads(panel) {
       '</div>' +
     '</div>' +
     '<div id="dlPortResult" class="dl-port-result" hidden></div>' +
-    '<div id="dlTaskBody">' +
-      (enabled ? '<p class="muted">加载中…</p>'
-               : '<p class="muted">离线下载未启用：请管理员在配置中开启 [Download] enable。</p>') +
-    '</div>' +
-    '<div id="dlDetailBox" class="dl-detail-box">' +
-      '<p class="muted">点击任务行查看详情</p>' +
+    '<div class="dl-split">' +
+      '<div id="dlTaskBody" class="dl-split-list">' +
+        (enabled ? '<p class="muted">加载中…</p>'
+                 : '<p class="muted">离线下载未启用：请管理员在配置中开启 [Download] enable。</p>') +
+      '</div>' +
+      '<div id="dlDetailBox" class="dl-detail-box dl-split-detail">' +
+        '<p class="muted">点击任务行查看详情</p>' +
+      '</div>' +
     '</div>' +
     '<div class="dl-statusbar" id="dlStats"></div>';
 
