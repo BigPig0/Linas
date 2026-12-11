@@ -1880,13 +1880,23 @@ table.mount-files td.acts .act-menu button:hover { background: var(--bg-soft);
 #panel:has(> .dl-split) { display: flex; flex-direction: column; padding-bottom: 18px; }
 .dl-toolbar-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   margin-bottom: 12px; }
-.dl-toolbar-row #dlSearch { width: 230px; }
+.dl-toolbar-row button { padding: 4px 10px; font-size: 12.5px; border-radius: 7px; }
+.dl-toolbar-row select { height: 28px; padding: 2px 6px; font-size: 12.5px; }
+.dl-toolbar-row #dlSearch { width: 220px; padding: 4px 9px; font-size: 12.5px; }
 .dl-stats { display: inline-flex; gap: 14px; color: var(--muted);
-  font-size: 13px; margin-right: 8px; white-space: nowrap; }
+  font-size: 12.5px; margin-right: 8px; white-space: nowrap; }
 .dl-port-wrap { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 12px; }
 .dl-port-wrap[hidden] { display: none; }
 .dl-port-wrap .dl-port-result { flex: 1 1 auto; margin: 0; }
 .dl-split { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
+/* 详情 tab 条：紧凑小按钮 */
+.dl-tabs { display: flex; align-items: center; gap: 4px; margin-bottom: 8px; }
+.dl-tabs .dl-spacer { flex: 1 1 auto; }
+.dl-tab, .dl-tab-refresh { padding: 4px 10px; font-size: 12.5px; border-radius: 7px; }
+.dl-tab.active {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  color: var(--accent); font-weight: 600; }
 .dl-split-list { flex: 1 1 50%; min-height: 0; display: flex; }
 .dl-split-list .drive-list { flex: 1 1 auto; min-height: 0; overflow: auto; }
 .dl-split-detail { flex: 1 1 50%; min-height: 0; }
