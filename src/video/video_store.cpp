@@ -322,6 +322,23 @@ bool CVideoStore::GetByPath(const std::string& path, Item& out) {
     return true;
 }
 
+std::set<std::string> CVideoStore::ReferencedPosters() {
+    std::set<std::string> out;
+    auto add = [&out](const std::string& v) {
+        const auto slash = v.find_last_of('/');
+        out.insert(slash == std::string::npos ? v : v.substr(slash + 1));
+    };
+    if(auto r = m_db.Query("SELECT poster FROM video_items WHERE poster IS NOT NULL AND poster != ''")) {
+        while(r->Next())
+            add(r->GetString(0));
+    }
+    if(auto r = m_db.Query("SELECT poster FROM audio_items WHERE poster IS NOT NULL AND poster != ''")) {
+        while(r->Next())
+            add(r->GetString(0));
+    }
+    return out;
+}
+
 std::vector<CVideoStore::Item> CVideoStore::List(const std::string& kind,
                                                  const std::string& q,
                                                  const std::string& sort, int limit,

@@ -33,10 +33,9 @@ public:
     /** 触发一次后台扫描（正在扫描时返回 false） */
     bool ScanNow();
     bool Scanning() const { return m_scanning.load(); }
-    /**
-     * 替换影视/音乐根目录列表（不写配置；调用方负责持久化）。
-     * 扫描进行中返回 false，避免扫描线程持有旧列表时被替换。
-     */
+    /** 清理 data/posters 中不再被数据库引用的孤儿海报（跳过 2 小时内的新文件）。 */
+    void CleanupOrphanPosters();
+    /** 更新扫描根目录（影视/音乐）；失败时返回错误描述。 */
     bool UpdateRoots(const std::vector<std::string>& videoRoots,
                      const std::vector<std::string>& audioRoots,
                      std::string& error);
