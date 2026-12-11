@@ -1852,9 +1852,6 @@ table.mount-files td.acts .act-menu button:hover { background: var(--bg-soft);
 .dl-fchip.active .n { color: var(--accent); }
 .dl-batch { display: flex; align-items: center; gap: 8px; }
 .dl-batch button { padding: 5px 10px; font-size: 13px; }
-.dl-statusbar { margin-top: 10px; padding: 8px 12px; background: var(--card);
-  border: 1px solid var(--line); border-radius: 8px; font-size: 13px;
-  display: flex; flex-wrap: wrap; gap: 18px; color: var(--muted); }
 .dl-table th[data-dlsort] { cursor: pointer; user-select: none; white-space: nowrap; }
 .dl-table th[data-dlsort]:hover { color: var(--accent); }
 .dl-table .col-sel { width: 32px; text-align: center; }
@@ -1879,24 +1876,31 @@ table.mount-files td.acts .act-menu button:hover { background: var(--bg-soft);
 .dl-pager { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 10px 0 2px; }
 .dl-pager button[disabled] { opacity: .45; cursor: default; }
 
-/* ---- BT 页 v2：列表/详情上下各占一半；固定行高 + 单行省略 + 悬浮 tip ---- */
-#panel:has(> .dl-split) { display: flex; flex-direction: column; }
+/* ---- BT 页 v2：工具栏单行 + 列表/详情上下各占一半；固定行高 + 单行省略 ---- */
+#panel:has(> .dl-split) { display: flex; flex-direction: column; padding-bottom: 18px; }
+.dl-toolbar-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin-bottom: 12px; }
+.dl-toolbar-row #dlSearch { width: 230px; }
+.dl-stats { display: inline-flex; gap: 14px; color: var(--muted);
+  font-size: 13px; margin-right: 8px; white-space: nowrap; }
+.dl-port-wrap { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 12px; }
+.dl-port-wrap[hidden] { display: none; }
+.dl-port-wrap .dl-port-result { flex: 1 1 auto; margin: 0; }
 .dl-split { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
 .dl-split-list { flex: 1 1 50%; min-height: 0; display: flex; }
 .dl-split-list .drive-list { flex: 1 1 auto; min-height: 0; overflow: auto; }
 .dl-split-detail { flex: 1 1 50%; min-height: 0; }
 .dl-detail-box { overflow-y: auto; }
-/* 列宽：字多的（任务）吃剩余空间，字少的定窄宽 */
-.dl-table { table-layout: fixed; }
+/* 列宽：任务名称列吃剩余空间（最宽），其余按内容疏密定窄宽 */
+.dl-table { table-layout: fixed; min-width: 1100px; }
 .dl-table col.c-sel { width: 36px; }
 .dl-table col.c-kind { width: 76px; }
 .dl-table col.c-status { width: 92px; }
 .dl-table col.c-size { width: 170px; }
 .dl-table col.c-rate { width: 118px; }
-.dl-table col.c-eta { width: 112px; }
 .dl-table col.c-ratio { width: 64px; }
 .dl-table col.c-prog { width: 150px; }
-.dl-table col.c-acts { width: 248px; }
+.dl-table col.c-acts { width: 190px; }
 .dl-table th, .dl-table td { white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; vertical-align: middle; }
 .dl-table td.acts { overflow: visible; text-overflow: clip; }
