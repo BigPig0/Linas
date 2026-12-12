@@ -1448,6 +1448,73 @@ void ShowTrash(ShellCtx& ctx) {
     (*load)();
 }
 
+// ============ 设置（Settings 项）：客户端与服务器信息 ============
+
+void ShowSystem(ShellCtx& ctx) {
+    auto page = std::make_shared<StackPanel>();
+    page->setOrientation(Orientation::Vertical);
+    page->setSpacing(10);
+    page->setMargin(Thickness(24.0f));
+    page->add(MakeText("设置", 24));
+    page->add(MakeMuted("客户端登录信息 / 服务器状态 / 磁盘", 13));
+
+    auto body = std::make_shared<StackPanel>();
+    body->setOrientation(Orientation::Vertical);
+    page->add(body);
+    auto status = MakeMuted("加载中…", 12);
+    page->add(status);
+    ctx.content->setContent(std::static_pointer_cast<Element>(page));
+
+    auto addRow = [body](const std::string& key, const std::string& value) {
+        auto row = std::make_shared<StackPanel>();
+        row->setOrientation(Orientation::Horizontal);
+        row->setSpacing(10);
+        row->add(MakeFixedText(key, 90, 13, Color::fromRgb(0x5F6368)));
+        row->add(MakeText(value, 13));
+        body->add(MakeRow(row));
+    };
+
+    addRow("服务器", ctx.baseUrl);
+    addRow("账号", ctx.username + (ctx.role.empty() ? "" : "（" + ctx.role + "）"));
+
+    ShellCtx::RunAsync([&ctx, body, status, addRow] {
+        lrd::LinasApi api = ctx.api();
+        std::string sysRaw, healthStatus = "-";
+        std::vector<std::string> issues;
+        std::vector<lrd::LinasApi::DiskInfo> disks;
+        const bool sysOk = api.systemJson(sysRaw);
+        api.health(healthStatus, issues);
+        api.disks(disks);
+
+        std::vector<std::pair<std::string, std::string>> rows;
+        cJSON* sys = sysOk ? cJSON_Parse(sysRaw.c_str()) : nullptr;
+        if (sys != nullptr) {
+            rows.push_back({"版本", JsonStr(sys, "app") + " v" + JsonStr(sys, "version")});
+            rows.push_back({"运行", std::to_string(JsonInt(sys, "uptime") / 60) + " 分 " +
+                                       std::to_string(JsonInt(sys, "uptime") % 60) + " 秒"});
+            rows.push_back({"监听", JsonStr(sys, "host") + ":" +
+                                       std::to_string(JsonInt(sys, "port"))});
+            cJSON* cfgv = cJSON_GetObjectItemCaseSensitive(sys, "config");
+            if (cfgv != nullptr) rows.push_back({"数据库", JsonStr(cfgv, "database")});
+            cJSON_Delete(sys);
+        }
+        rows.push_back({"健康", healthStatus});
+        std::string healthDetail;
+        for (auto& i : issues) healthDetail += (healthDetail.empty() ? "" : "；") + i;
+
+        Dispatcher::instance().beginInvoke([body, status, addRow, rows, healthDetail, disks] {
+            for (const auto& [k, v] : rows) addRow(k, v);
+            if (!healthDetail.empty()) addRow("问题", healthDetail);
+            for (const auto& d : disks) {
+                const long long used = d.total > d.free ? d.total - d.free : 0;
+                addRow("磁盘 " + d.mountPoint,
+                       HumanSize(used) + " / " + HumanSize(d.total) + "（" + d.fsType + "）");
+            }
+            status->setText("共 " + std::to_string(rows.size() + disks.size()) + " 项");
+        });
+    });
+}
+
 // ============ 文件页搜索/回收站增强（补丁进 FileBrowser 由 main 调用） ============
 
 } // namespace linas

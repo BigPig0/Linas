@@ -240,7 +240,18 @@ private:
                 doLogout();
                 return;
             }
+            // 内置 Settings 项（xamlui 创建，tag 固定为 "Settings"）
+            if (tag == "Settings" || item == m_ctx.navView->settingsItem()) {
+                linas::ShowSystem(m_ctx);
+                return;
+            }
             showModule(tag);
+        };
+
+        // 模板应用后把内置 Settings 项本地化（item 在 onApplyTemplate 里创建）
+        m_ctx.navView->Loaded += [this](Object&, EventArgs&) {
+            if (auto* st = m_ctx.navView->settingsItem())
+                st->setContent(std::make_shared<String>("设置"));
         };
 
         // 默认显示概览
