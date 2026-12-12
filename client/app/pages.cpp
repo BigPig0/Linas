@@ -678,16 +678,16 @@ void ShowShares(ShellCtx& ctx) {
     form->setSpacing(8);
     auto nameBox = std::make_shared<TextBox>();
     nameBox->setPlaceholderText("共享名");
-    nameBox->setWidth(130);
+    nameBox->setWidth(110);
     form->add(nameBox);
     auto protoBox = std::make_shared<ComboBox>();
-    protoBox->setWidth(110);
+    protoBox->setWidth(100);
     for (const char* p : {"webdav", "smb", "ftp", "sftp"}) protoBox->addItem(p);
     protoBox->setSelectedIndex(0);
     form->add(protoBox);
     auto pathBox = std::make_shared<TextBox>();
     pathBox->setPlaceholderText("目录绝对路径（如 D:\\Photos）");
-    pathBox->setWidth(330);
+    pathBox->setWidth(270);
     form->add(pathBox);
     form->add(MakeBtn("新建共享", [&ctx, nameBox, protoBox, pathBox, status] {
         const std::string name = nameBox->text();
@@ -732,7 +732,7 @@ void ShowShares(ShellCtx& ctx) {
                     row->setSpacing(12);
                     row->add(MakeFixedText(s.name, 160, 13));
                     row->add(MakeFixedText(s.protocol, 90, 13, Color::fromRgb(0x5F6368)));
-                    row->add(MakeFixedText(RowText(s.path, 44), 380, 13,
+                    row->add(MakeFixedText(RowText(s.path, 40), 300, 13,
                                            Color::fromRgb(0x5F6368)));
                     row->add(MakeBtn("删除", [&ctx, name = s.name, status] {
                         SetStatus(status, "删除中…");
@@ -755,71 +755,239 @@ void ShowShares(ShellCtx& ctx) {
 
 // ============ 媒体图库 ============
 
+namespace {
+
+std::string MediaDurationText(long long ms) {
+    if (ms <= 0) return "-";
+    const long long sec = ms / 1000;
+    char buf[32];
+    if (sec >= 3600)
+        std::snprintf(buf, sizeof(buf), "%lld:%02lld:%02lld", sec / 3600,
+                      (sec % 3600) / 60, sec % 60);
+    else
+        std::snprintf(buf, sizeof(buf), "%lld:%02lld", sec / 60, sec % 60);
+    return buf;
+}
+
+/** 缩略图本地缓存目录（按 thumb 路径哈希命名，重复访问直接命中） */
+std::string MediaThumbCacheDir() {
+    const std::string dir = HomeDir() + "/.linas-media-thumbs";
+    lrd::MakeDirsUtf8(dir);
+    return dir;
+}
+
+/** 拉取一张缩略图并落盘缓存，返回本地路径（失败返回空） */
+std::string FetchThumb(lrd::LinasApi& api, const std::string& ticket,
+                       const lrd::LinasApi::MediaItem& m) {
+    if (m.thumb.empty()) return {};
+    std::string bytes;
+    std::string err;
+    if (!api.mediaThumb(m.thumb, ticket, bytes, err) || bytes.empty()) return {};
+    const std::string ext = m.format.empty() ? "img" : m.format;
+    char name[96];
+    std::snprintf(name, sizeof(name), "%016llx.%s",
+                  static_cast<unsigned long long>(std::hash<std::string>{}(m.thumb)),
+                  ext.c_str());
+    const std::string path = MediaThumbCacheDir() + "/" + name;
+    std::FILE* f = lrd::OpenFileUtf8(path, "wb");
+    if (f == nullptr) return {};
+    std::fwrite(bytes.data(), 1, bytes.size(), f);
+    std::fclose(f);
+    return path;
+}
+
+} // namespace
+
 void ShowMedia(ShellCtx& ctx) {
-    auto page = MakePage("媒体", "图库与相册（照片浏览在后续里程碑接入）", nullptr);
-    auto body = std::make_shared<StackPanel>();
-    body->setOrientation(Orientation::Vertical);
-    page->add(body);
+    struct State {
+        std::shared_ptr<StackPanel> libRow;
+        std::shared_ptr<TextBlock> status;
+        std::shared_ptr<TextBlock> pageInfo;
+        std::vector<lrd::LinasApi::MediaLibEx> libs;
+        long long libId = 0;
+        int offset = 0;
+        int pageSize = 20;
+        bool loading = false;
+    };
+    auto st = std::make_shared<State>();
+
+    auto page = std::make_shared<StackPanel>();
+    page->setOrientation(Orientation::Vertical);
+    page->setSpacing(10);
+    page->setMargin(Thickness(24.0f));
+    page->add(MakeText("媒体", 24));
+    page->add(MakeMuted("图库照片墙（缩略图经 /api/media/thumb 缓存到本地）", 13));
+
+    st->libRow = std::make_shared<StackPanel>();
+    st->libRow->setOrientation(Orientation::Horizontal);
+    st->libRow->setSpacing(8);
+    page->add(st->libRow);
+
+    auto pager = std::make_shared<StackPanel>();
+    pager->setOrientation(Orientation::Horizontal);
+    pager->setSpacing(8);
+    auto prevBtn = MakeBtn("上一页", nullptr);
+    auto nextBtn = MakeBtn("下一页", nullptr);
+    pager->add(prevBtn);
+    pager->add(nextBtn);
+
+    st->pageInfo = MakeMuted("", 12);
+    pager->add(st->pageInfo);
+    page->add(pager);
+
+    auto gridHost = std::make_shared<StackPanel>();
+    gridHost->setOrientation(Orientation::Vertical);
+    page->add(gridHost);
+
+    st->status = MakeMuted("加载中…", 12);
+    page->add(st->status);
     ctx.content->setContent(std::static_pointer_cast<Element>(page));
 
-    ShellCtx::RunAsync([&ctx, body] {
-        lrd::LinasApi api = ctx.api();
-        std::vector<std::pair<int, std::string>> libs;
-        const bool ok = api.mediaLibs(libs);
-        Dispatcher::instance().beginInvoke([body, libs, ok] {
-            body->clear();
-            if (!ok) {
-                body->add(MakeMuted("读取图库失败（可能无权限）", 13));
+    auto load = std::make_shared<std::function<void()>>();
+
+    auto renderGrid = [gridHost](const std::vector<lrd::LinasApi::MediaItem>& items,
+                                 const std::vector<std::string>& thumbs) {
+        gridHost->clear();
+        auto grid = std::make_shared<Grid>();
+        const int cols = 4;
+        const int rows = items.empty() ? 1 : static_cast<int>((items.size() + cols - 1) / cols);
+        for (int i = 0; i < rows; ++i)
+            grid->rowDefinitions().push_back({GridLength::Pixel(140)});
+        for (int i = 0; i < cols; ++i)
+            grid->columnDefinitions().push_back({GridLength::Pixel(180)});
+        grid->setRowSpacing(6);
+        grid->setColumnSpacing(6);
+        for (size_t i = 0; i < items.size(); ++i) {
+            auto cell = std::make_shared<StackPanel>();
+            cell->setOrientation(Orientation::Vertical);
+            cell->setSpacing(4);
+            auto img = std::make_shared<Image>();
+            img->setWidth(160);
+            img->setHeight(104);
+            img->setStretch(Stretch::UniformToFill);
+            if (i < thumbs.size() && !thumbs[i].empty()) img->loadFromFile(thumbs[i]);
+            cell->add(img);
+            cell->add(MakeFixedText(RowText(items[i].name, 22), 160, 11,
+                                    Color::fromRgb(0x5F6368)));
+            Grid::setRow(cell.get(), static_cast<int>(i / cols));
+            Grid::setColumn(cell.get(), static_cast<int>(i % cols));
+            grid->add(std::static_pointer_cast<Element>(cell));
+        }
+        gridHost->add(std::static_pointer_cast<Element>(grid));
+    };
+
+    *load = [&ctx, st, gridHost, renderGrid, load]() {
+        if (st->loading) return;
+        st->loading = true;
+        st->status->setText("加载中…");
+        const long long libId = st->libId;
+        const int offset = st->offset;
+        const int limit = st->pageSize;
+        auto items = std::make_shared<std::vector<lrd::LinasApi::MediaItem>>();
+        auto thumbs = std::make_shared<std::vector<std::string>>();
+        auto err = std::make_shared<std::string>();
+        auto ok = std::make_shared<bool>(false);
+        ShellCtx::RunAsync([&ctx, items, thumbs, err, ok, libId, offset, limit] {
+            lrd::LinasApi api = ctx.api();
+            *ok = api.mediaList(libId, "image", limit, offset, *items, *err);
+            if (!*ok) return;
+            std::string ticket;
+            api.ticket(ticket);
+            thumbs->resize(items->size());
+            for (size_t i = 0; i < items->size(); ++i)
+                (*thumbs)[i] = FetchThumb(api, ticket, (*items)[i]);
+        }, [st, items, thumbs, ok, err, limit, renderGrid, load] {
+            st->loading = false;
+            if (!*ok) {
+                st->status->setText("读取失败：" + *err);
                 return;
             }
-            if (libs.empty()) {
-                body->add(MakeMuted("暂无图库", 13));
-                return;
-            }
-            for (const auto& [id, name] : libs) {
-                auto row = std::make_shared<StackPanel>();
-                row->setOrientation(Orientation::Horizontal);
-                row->setSpacing(12);
-                row->add(MakeFixedText(std::to_string(id), 40, 13, Color::fromRgb(0x5F6368)));
-                row->add(MakeText(name, 13));
-                body->add(MakeRow(row));
-            }
+            renderGrid(*items, *thumbs);
+            const int pageNo = st->offset / limit + 1;
+            st->pageInfo->setText("第 " + std::to_string(pageNo) + " 页 · " +
+                                  std::to_string(items->size()) + " 张");
+            st->status->setText(items->empty() ? "当前图库暂无照片"
+                                              : "缩略图已缓存 " + std::to_string(items->size()) + " 张");
         });
+    };
+
+    prevBtn->Click += [st, load](Object&, EventArgs&) {
+        st->offset = st->offset >= st->pageSize ? st->offset - st->pageSize : 0;
+        (*load)();
+    };
+    nextBtn->Click += [st, load](Object&, EventArgs&) {
+        st->offset += st->pageSize;
+        (*load)();
+    };
+
+    // 图库切换按钮（全部 + 每个库）
+    auto fetchedLibs = std::make_shared<std::vector<lrd::LinasApi::MediaLibEx>>();
+    ShellCtx::RunAsync([&ctx, fetchedLibs] {
+        lrd::LinasApi api = ctx.api();
+        api.mediaLibsEx(*fetchedLibs);
+    }, [st, load, fetchedLibs] {
+        st->libs = *fetchedLibs;
+        st->libRow->clear();
+        auto mk = [st, load](const std::string& label, long long libId) {
+            auto btn = MakeBtn(label, [st, load, libId] {
+                st->libId = libId;
+                st->offset = 0;
+                (*load)();
+            });
+            st->libRow->add(btn);
+        };
+        mk("全部", 0);
+        for (const auto& lib : st->libs)
+            mk(lib.name + "（" + std::to_string(lib.count) + "）", lib.id);
+        (*load)();
     });
 }
 
 // ============ 视频 / 音乐（同一接口不同 kind） ============
 
 static void ShowVideoList(ShellCtx& ctx, const std::string& kind, const std::string& title) {
-    auto page = MakePage(title, "条目清单（在线播放后续里程碑接入）", nullptr);
+    std::shared_ptr<TextBlock> status;
+    auto page = MakePage(title, kind == "audio" ? "音乐库（艺术家 / 专辑 / 时长）"
+                                                : "影视库（时长 / 大小 / 观看状态）",
+                         &status);
     auto body = std::make_shared<StackPanel>();
     body->setOrientation(Orientation::Vertical);
     page->add(body);
     ctx.content->setContent(std::static_pointer_cast<Element>(page));
 
-    ShellCtx::RunAsync([&ctx, body, kind, title] {
+    ShellCtx::RunAsync([&ctx, body, status, kind] {
         lrd::LinasApi api = ctx.api();
-        std::vector<std::pair<long long, std::string>> items;
+        std::vector<lrd::LinasApi::VideoItem> items;
         int total = 0;
-        const bool ok = api.videos(kind, 200, items, total);
-        Dispatcher::instance().beginInvoke([body, items, total, ok, title] {
+        const bool ok = api.videosEx(kind, 200, 0, items, total);
+        Dispatcher::instance().beginInvoke([body, status, items, total, ok, kind] {
             body->clear();
             if (!ok) {
-                body->add(MakeMuted("读取失败（可能无权限）", 13));
+                SetStatus(status, "读取失败（或没有权限）", true);
                 return;
             }
-            body->add(MakeMuted("共 " + std::to_string(total) + " 个条目（显示前 " +
-                                std::to_string(items.size()) + "）", 12));
-            if (items.empty()) body->add(MakeMuted("暂无内容", 13));
-            for (const auto& [id, t] : items) {
+            SetStatus(status, "共 " + std::to_string(total) + " 项");
+            if (items.empty()) {
+                body->add(MakeMuted("暂无条目", 13));
+                return;
+            }
+            for (const auto& v : items) {
                 auto row = std::make_shared<StackPanel>();
                 row->setOrientation(Orientation::Horizontal);
                 row->setSpacing(12);
-                row->add(MakeFixedText(std::to_string(id), 60, 13, Color::fromRgb(0x5F6368)));
-                row->add(MakeText(RowText(t, 60), 13));
+                row->add(MakeFixedText(RowText(v.title, 34), 320, 13));
+                if (kind == "audio")
+                    row->add(MakeFixedText(RowText(v.artist.empty() ? "-" : v.artist, 16),
+                                           130, 12, Color::fromRgb(0x5F6368)));
+                if (v.durationMs > 0)
+                    row->add(MakeFixedText(MediaDurationText(v.durationMs), 70, 12,
+                                           Color::fromRgb(0x5F6368)));
+                row->add(MakeFixedText(HumanSize(v.size), 90, 12,
+                                       Color::fromRgb(0x5F6368)));
+                if (v.watched)
+                    row->add(MakeFixedText("已看", 50, 12, Color::fromRgb(0x16A34A)));
                 body->add(MakeRow(row));
             }
-            (void)title;
         });
     });
 }
@@ -1235,6 +1403,7 @@ struct RdeskSessionRunner {
     std::string wsHost;           // 主 HTTP 主机（信令/中继同端口）
     uint16_t    wsPort = 0;
     std::string wsPrefix;         // 部署前缀（"" 或 "/linas"）
+    bool        wsTls = false;    // https 部署时信令/中继走 wss
 
     RdeskSessionRunner(const ShellCtx& c, std::string id, std::string a)
         : ctx(c), peerId(std::move(id)), alias(std::move(a)) {}
@@ -1283,7 +1452,7 @@ struct RdeskSessionRunner {
         });
 
         lrd::RdeskRelayResult r;
-        if (!link.ConnectRelay(wsHost, wsPort, wsPrefix, peerId, linasToken, 20, r)) {
+        if (!link.ConnectRelay(wsHost, wsPort, wsPrefix, peerId, linasToken, 20, wsTls, r)) {
             const std::string e = r.error;
             auto stg = stageText.lock();
             if (stg) Dispatcher::instance().beginInvoke([stg, e] {
@@ -1365,6 +1534,7 @@ void showSessionView(ShellCtx& ctx, const std::string& peerId,
         runner->wsHost = u.ok && !u.host.empty() ? u.host : "127.0.0.1";
         runner->wsPort = u.port;
         runner->wsPrefix = u.path == "/" ? "" : u.path;
+        runner->wsTls = u.tls;
         runner->linasToken = runner->ctx.token;
         runner->start(runner->credHashB64, runner->linasToken);
     });

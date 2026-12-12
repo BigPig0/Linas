@@ -124,6 +124,36 @@ public:
 
     /** GET /api/media/libs → 图库清单 */
     bool mediaLibs(std::vector<std::pair<int, std::string>>& out);
+    /** 图库条目（含数量） */
+    struct MediaLibEx {
+        long long id = 0;
+        std::string name;
+        long long count = 0;
+    };
+    bool mediaLibsEx(std::vector<MediaLibEx>& out);
+    /** 媒体条目（图/视频/音乐共用：path/name/format/kind/thumb/size/mtime） */
+    struct MediaItem {
+        std::string path, name, format, kind, thumb;
+        long long size = 0;
+        long long mtime = 0;
+        bool favorite = false;
+    };
+    /** GET /api/media?kind=&lib=&limit=&offset= → 媒体数组（无 total，满页视为还有下一页） */
+    bool mediaList(long long libId, const std::string& kind, int limit, int offset,
+                   std::vector<MediaItem>& out, std::string& err);
+    /** GET /api/media/thumb?path=&ticket= → 缩略图字节（二进制） */
+    bool mediaThumb(const std::string& thumbPath, const std::string& ticket,
+                    std::string& bytesOut, std::string& err);
+    /** 视频/音频条目（id/title/artist/album/durationMs/size/watched） */
+    struct VideoItem {
+        long long id = 0;
+        std::string kind, title, artist, album;
+        long long durationMs = 0;
+        long long size = 0;
+        bool watched = false;
+    };
+    bool videosEx(const std::string& kind, int limit, int offset,
+                  std::vector<VideoItem>& out, int& total);
     /** GET /api/videos?kind=&limit= → 条目清单（id/title） */
     bool videos(const std::string& kind, int limit,
                 std::vector<std::pair<long long, std::string>>& out, int& total);

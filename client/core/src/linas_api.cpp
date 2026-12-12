@@ -483,6 +483,105 @@ bool LinasApi::videos(const std::string& kind, int limit,
     return true;
 }
 
+bool LinasApi::mediaLibsEx(std::vector<MediaLibEx>& out) {
+    const HttpResponse resp = get("/api/media/libs");
+    if (!resp.ok()) return false;
+    cJSON* root = cJSON_Parse(resp.body.c_str());
+    if (root == nullptr || !cJSON_IsArray(root)) {
+        cJSON_Delete(root);
+        return false;
+    }
+    cJSON* item = nullptr;
+    cJSON_ArrayForEach(item, root) {
+        MediaLibEx lib;
+        lib.id = GetInt(item, "id");
+        lib.name = GetStr(item, "name");
+        lib.count = GetInt(item, "count");
+        if (lib.id != 0) out.push_back(std::move(lib));
+    }
+    cJSON_Delete(root);
+    return true;
+}
+
+bool LinasApi::mediaList(long long libId, const std::string& kind, int limit, int offset,
+                         std::vector<MediaItem>& out, std::string& err) {
+    err.clear();
+    std::string q = "?kind=" + kind + "&limit=" + std::to_string(limit) +
+                    "&offset=" + std::to_string(offset);
+    if (libId > 0) q += "&lib=" + std::to_string(libId);
+    const HttpResponse resp = get("/api/media" + q);
+    if (!resp.ok()) {
+        err = ExtractError(resp, "读取媒体失败");
+        return false;
+    }
+    cJSON* root = cJSON_Parse(resp.body.c_str());
+    if (root == nullptr) {
+        err = "媒体响应解析失败";
+        return false;
+    }
+    if (cJSON_IsArray(root)) {
+        cJSON* item = nullptr;
+        cJSON_ArrayForEach(item, root) {
+            MediaItem m;
+            m.path = GetStr(item, "path");
+            m.name = GetStr(item, "name");
+            m.format = GetStr(item, "format");
+            m.kind = GetStr(item, "kind");
+            m.thumb = GetStr(item, "thumb");
+            m.size = GetInt(item, "size");
+            m.mtime = GetInt(item, "mtime");
+            m.favorite = GetBool(item, "favorite");
+            if (!m.path.empty()) out.push_back(std::move(m));
+        }
+    }
+    cJSON_Delete(root);
+    return true;
+}
+
+bool LinasApi::mediaThumb(const std::string& thumbPath, const std::string& ticket,
+                          std::string& bytesOut, std::string& err) {
+    err.clear();
+    const std::string q = "?path=" + UrlEncValue(thumbPath) + "&ticket=" +
+                          UrlEncValue(ticket);
+    const HttpResponse resp = get("/api/media/thumb" + q);
+    if (!resp.ok()) {
+        err = ExtractError(resp, "读取缩略图失败");
+        return false;
+    }
+    bytesOut = std::move(resp.body);
+    return true;
+}
+
+bool LinasApi::videosEx(const std::string& kind, int limit, int offset,
+                        std::vector<VideoItem>& out, int& total) {
+    total = 0;
+    const HttpResponse resp = get("/api/videos?kind=" + kind + "&limit=" +
+                                  std::to_string(limit) + "&offset=" +
+                                  std::to_string(offset) + "&sort=name_asc");
+    if (!resp.ok()) return false;
+    cJSON* root = cJSON_Parse(resp.body.c_str());
+    if (root == nullptr) return false;
+    total = static_cast<int>(GetInt(root, "total"));
+    cJSON* list = cJSON_GetObjectItemCaseSensitive(root, "items");
+    if (cJSON_IsArray(list)) {
+        cJSON* item = nullptr;
+        cJSON_ArrayForEach(item, list) {
+            VideoItem v;
+            v.id = GetInt(item, "id");
+            v.kind = GetStr(item, "kind");
+            v.title = GetStr(item, "title");
+            v.artist = GetStr(item, "artist");
+            v.album = GetStr(item, "album");
+            v.durationMs = GetInt(item, "durationMs");
+            v.size = GetInt(item, "size");
+            v.watched = GetBool(item, "watched");
+            out.push_back(std::move(v));
+        }
+    }
+    cJSON_Delete(root);
+    return true;
+}
+
 bool LinasApi::rdeskPeersJson(std::string& raw) {
     const HttpResponse resp = get("/api/rdesk/peers");
     if (!resp.ok()) return false;
