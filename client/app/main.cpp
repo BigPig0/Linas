@@ -254,6 +254,17 @@ private:
                 st->setContent(std::make_shared<String>("设置"));
         };
 
+        // 设置页：切换服务器 / 退出登录
+        m_ctx.onServerChange = [this](const std::string& serverUrl) {
+            m_cfg.token.clear();
+            m_cfg.serverUrl = serverUrl;
+            if (!m_cfg.Save(kConfigPath)) LRW("配置保存失败: %s", kConfigPath);
+            m_menuItems.clear();
+            m_ctx.rdeskKeep.reset();
+            showLogin("服务器地址已更新，请重新登录");
+        };
+        m_ctx.onLogout = [this] { doLogout(); };
+
         // 默认显示概览
         linas::ShowDashboard(m_ctx);
         probePermissions();

@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -571,9 +572,24 @@ private:
         auto size = std::make_shared<size_t>(0);
         auto err = std::make_shared<std::string>();
         SetStatus(dlStatus_, "上传中：" + local + " → " + rel);
-        ShellCtx::RunAsync([this, share, rel, local, ok, size, err, self = shared_from_this()] {
+        // 进度：每 ~256KB 或完成时投递一次 UI 更新
+        auto status = dlStatus_;
+        auto shown = std::make_shared<long long>(-1);
+        auto progress = [status, shown](size_t done, size_t total) {
+            if (total > 0 && done < total && done - static_cast<size_t>(*shown) < 262144)
+                return;
+            *shown = static_cast<long long>(done);
+            Dispatcher::instance().beginInvoke([status, done, total] {
+                const int pct = total > 0 ? static_cast<int>(done * 100 / total) : 0;
+                SetStatus(status, "上传中 " + std::to_string(pct) + "%（" +
+                                      HumanSize(static_cast<long long>(done)) + " / " +
+                                      HumanSize(static_cast<long long>(total)) + "）");
+            });
+        };
+        ShellCtx::RunAsync([this, share, rel, local, ok, size, err, progress,
+                            self = shared_from_this()] {
             lrd::LinasApi api = ctx_.api();
-            *ok = api.fileUpload(share, rel, local, size.get(), *err);
+            *ok = api.fileUpload(share, rel, local, size.get(), *err, progress);
         }, [this, share, rel, ok, size, err, self = shared_from_this()] {
             if (*ok) {
                 SetStatus(dlStatus_, "上传完成：" + rel + "（" +
@@ -590,12 +606,28 @@ private:
         lrd::MakeDirsUtf8(dir);
         const std::string savePath = UniqueSavePath(dir, e.name);
         SetStatus(dlStatus_, "下载中：" + e.name + " → " + savePath);
-        ShellCtx::RunAsync([this, e, share, savePath, self = shared_from_this()] {
+        auto status = dlStatus_;
+        auto shown = std::make_shared<long long>(-1);
+        auto progress = [status, shown](size_t done, size_t total) {
+            if (total > 0 && done < total && done - static_cast<size_t>(*shown) < 262144)
+                return;
+            *shown = static_cast<long long>(done);
+            Dispatcher::instance().beginInvoke([status, done, total] {
+                std::string text = "下载中";
+                if (total > 0)
+                    text += " " + std::to_string(done * 100 / total) + "%";
+                text += "（" + HumanSize(static_cast<long long>(done));
+                if (total > 0) text += " / " + HumanSize(static_cast<long long>(total));
+                text += "）";
+                SetStatus(status, text);
+            });
+        };
+        ShellCtx::RunAsync([this, e, share, savePath, status, progress,
+                            self = shared_from_this()] {
             lrd::LinasApi api = ctx_.api();
             size_t size = 0;
             std::string err;
-            api.fileDownload(share, e.path, savePath, &size, err);
-            auto status = dlStatus_;
+            api.fileDownload(share, e.path, savePath, &size, err, progress);
             Dispatcher::instance().beginInvoke([status, savePath, size, err] {
                 SetStatus(status, err.empty()
                     ? "下载完成：" + savePath + "（" + HumanSize(static_cast<long long>(size)) + "）"
@@ -633,37 +665,92 @@ void ShowFiles(ShellCtx& ctx) {
 // ============ 共享 ============
 
 void ShowShares(ShellCtx& ctx) {
-    auto page = MakePage("共享", "SMB/NFS/ WebDAV 等共享清单（管理在网页端）", nullptr);
+    std::shared_ptr<TextBlock> status;
+    auto page = MakePage("共享", "SMB/WebDAV/FTP 等共享清单（在此新建/删除）", &status);
     auto body = std::make_shared<StackPanel>();
     body->setOrientation(Orientation::Vertical);
     page->add(body);
     ctx.content->setContent(std::static_pointer_cast<Element>(page));
 
-    ShellCtx::RunAsync([&ctx, body] {
-        lrd::LinasApi api = ctx.api();
-        std::vector<lrd::LinasApi::ShareInfo> shares;
-        const bool ok = api.shares(shares);
-        Dispatcher::instance().beginInvoke([body, shares, ok] {
-            body->clear();
-            if (!ok) {
-                body->add(MakeMuted("读取共享失败", 13));
-                return;
-            }
-            if (shares.empty()) {
-                body->add(MakeMuted("暂无共享", 13));
-                return;
-            }
-            for (const auto& s : shares) {
-                auto row = std::make_shared<StackPanel>();
-                row->setOrientation(Orientation::Horizontal);
-                row->setSpacing(12);
-                row->add(MakeFixedText(s.name, 160, 13));
-                row->add(MakeFixedText(s.protocol, 90, 13, Color::fromRgb(0x5F6368)));
-                row->add(MakeText(s.path, 13));
-                body->add(MakeRow(row));
-            }
+    // 新建共享：名称 + 协议 + 路径
+    auto form = std::make_shared<StackPanel>();
+    form->setOrientation(Orientation::Horizontal);
+    form->setSpacing(8);
+    auto nameBox = std::make_shared<TextBox>();
+    nameBox->setPlaceholderText("共享名");
+    nameBox->setWidth(130);
+    form->add(nameBox);
+    auto protoBox = std::make_shared<ComboBox>();
+    protoBox->setWidth(110);
+    for (const char* p : {"webdav", "smb", "ftp", "sftp"}) protoBox->addItem(p);
+    protoBox->setSelectedIndex(0);
+    form->add(protoBox);
+    auto pathBox = std::make_shared<TextBox>();
+    pathBox->setPlaceholderText("目录绝对路径（如 D:\\Photos）");
+    pathBox->setWidth(330);
+    form->add(pathBox);
+    form->add(MakeBtn("新建共享", [&ctx, nameBox, protoBox, pathBox, status] {
+        const std::string name = nameBox->text();
+        const std::string path = pathBox->text();
+        const int pi = protoBox->selectedIndex();
+        const std::string proto = pi == 1 ? "smb" : pi == 2 ? "ftp" : pi == 3 ? "sftp" : "webdav";
+        if (name.empty() || path.empty()) {
+            SetStatus(status, "请填写共享名与目录路径", true);
+            return;
+        }
+        SetStatus(status, "创建中…");
+        ShellCtx::RunAsync([&ctx, name, proto, path] {
+            lrd::LinasApi api = ctx.api();
+            std::string err;
+            api.shareCreate(name, proto, path, err);
+        }, [&ctx, status, name] {
+            SetStatus(status, "已创建共享：" + name);
+            linas::ShowShares(ctx);   // 重建页面刷新列表
         });
-    });
+    }));
+    page->add(form);
+
+    auto load = std::make_shared<std::function<void()>>();
+    *load = [&ctx, body, status] {
+        SetStatus(status, "读取共享…");
+        ShellCtx::RunAsync([&ctx, body, status] {
+            lrd::LinasApi api = ctx.api();
+            std::vector<lrd::LinasApi::ShareInfo> shares;
+            const bool ok = api.shares(shares);
+            Dispatcher::instance().beginInvoke([body, status, shares, ok, &ctx] {
+                body->clear();
+                SetStatus(status, ok ? (std::to_string(shares.size()) + " 个共享") : "读取共享失败",
+                          !ok);
+                if (!ok) return;
+                if (shares.empty()) {
+                    body->add(MakeMuted("暂无共享", 13));
+                    return;
+                }
+                for (const auto& s : shares) {
+                    auto row = std::make_shared<StackPanel>();
+                    row->setOrientation(Orientation::Horizontal);
+                    row->setSpacing(12);
+                    row->add(MakeFixedText(s.name, 160, 13));
+                    row->add(MakeFixedText(s.protocol, 90, 13, Color::fromRgb(0x5F6368)));
+                    row->add(MakeFixedText(RowText(s.path, 44), 380, 13,
+                                           Color::fromRgb(0x5F6368)));
+                    row->add(MakeBtn("删除", [&ctx, name = s.name, status] {
+                        SetStatus(status, "删除中…");
+                        ShellCtx::RunAsync([&ctx, name] {
+                            lrd::LinasApi api = ctx.api();
+                            std::string err;
+                            api.shareDelete(name, err);
+                        }, [&ctx, name, status] {
+                            SetStatus(status, "已删除共享：" + name);
+                            linas::ShowShares(ctx);
+                        });
+                    }));
+                    body->add(MakeRow(row));
+                }
+            });
+        });
+    };
+    (*load)();
 }
 
 // ============ 媒体图库 ============
@@ -1401,13 +1488,13 @@ void ShowTrash(ShellCtx& ctx) {
     ctx.content->setContent(std::static_pointer_cast<Element>(page));
 
     auto load = std::make_shared<std::function<void()>>();
-    *load = [ctx, body, status, purgeBtn, load]() {
-        ShellCtx::RunAsync([ctx, body, status] {
+    *load = [ctx, body, status, load]() {
+        ShellCtx::RunAsync([ctx, body, status, load] {
             lrd::LinasApi api = ctx.api();
             std::vector<std::map<std::string, std::string>> rows;
             bool enabled = true;
             api.trashRows(rows, enabled);
-            Dispatcher::instance().beginInvoke([body, status, rows, enabled] {
+            Dispatcher::instance().beginInvoke([body, status, rows, enabled, load, ctx] {
                 body->clear();
                 status->setText(enabled ? (std::to_string(rows.size()) + " 项") : "回收站未启用");
                 if (!enabled) {
@@ -1422,13 +1509,34 @@ void ShowTrash(ShellCtx& ctx) {
                     auto line = std::make_shared<StackPanel>();
                     line->setOrientation(Orientation::Horizontal);
                     line->setSpacing(12);
-                    for (const auto& k : {"share", "path", "size", "deleted_at"})
-                        if (row.count(k))
-                            line->add(MakeFixedText(RowText(row.at(k), 30), 150, 12,
-                                                    Color::fromRgb(0x1F1F1F)));
+                    const std::string share = row.count("share") ? row.at("share") : "";
+                    const std::string id = row.count("id") ? row.at("id") : "";
+                    const std::string path = row.count("path") ? row.at("path") : "";
+                    const bool isDir = row.count("isDir") && row.at("isDir") == "true";
+                    line->add(MakeFixedText(RowText(path, 32), 300, 12));
+                    line->add(MakeFixedText(isDir ? "目录" : HumanSize(
+                                  row.count("size") ? std::atoll(row.at("size").c_str()) : 0),
+                              90, 12, Color::fromRgb(0x5F6368)));
+                    line->add(MakeFixedText(RowText(share, 16), 110, 12,
+                                            Color::fromRgb(0x5F6368)));
+                    if (!id.empty()) {
+                        line->add(MakeBtn("还原", [ctx, share, id, load] {
+                            ShellCtx::RunAsync([ctx, share, id] {
+                                lrd::LinasApi api = ctx.api();
+                                std::string err;
+                                api.trashRestore(share, id, err);
+                            }, [load] { (*load)(); });
+                        }));
+                        line->add(MakeBtn("永久删除", [ctx, share, id, load] {
+                            ShellCtx::RunAsync([ctx, share, id] {
+                                lrd::LinasApi api = ctx.api();
+                                std::string err;
+                                api.trashPurgeOne(share, id, err);
+                            }, [load] { (*load)(); });
+                        }));
+                    }
                     body->add(MakeRow(line));
                 }
-                (void)status;
             });
         });
     };
@@ -1474,8 +1582,27 @@ void ShowSystem(ShellCtx& ctx) {
         body->add(MakeRow(row));
     };
 
-    addRow("服务器", ctx.baseUrl);
     addRow("账号", ctx.username + (ctx.role.empty() ? "" : "（" + ctx.role + "）"));
+
+    // 服务器地址可编辑：保存后清登录态回到登录页（用新地址重新登录）
+    auto serverRow = std::make_shared<StackPanel>();
+    serverRow->setOrientation(Orientation::Horizontal);
+    serverRow->setSpacing(8);
+    serverRow->add(MakeFixedText("服务器地址", 90, 13, Color::fromRgb(0x5F6368)));
+    auto serverBox = std::make_shared<TextBox>();
+    serverBox->setText(ctx.baseUrl);
+    serverBox->setWidth(340);
+    serverRow->add(serverBox);
+    serverRow->add(MakeBtn("保存并重连", [&ctx, serverBox] {
+        std::string url = serverBox->text();
+        while (!url.empty() && (url.back() == ' ' || url.back() == '/')) url.pop_back();
+        if (url.empty() || !ctx.onServerChange) return;
+        ctx.onServerChange(url);
+    }));
+    serverRow->add(MakeBtn("退出登录", [&ctx] {
+        if (ctx.onLogout) ctx.onLogout();
+    }));
+    body->add(MakeRow(serverRow));
 
     ShellCtx::RunAsync([&ctx, body, status, addRow] {
         lrd::LinasApi api = ctx.api();

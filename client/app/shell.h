@@ -30,6 +30,11 @@ struct ShellCtx {
     /** 下载任务页持有者（类型擦除；自动刷新定时器随页面存活） */
     std::shared_ptr<void> downloadsKeep;
 
+    /** 设置页回调：切换服务器（清登录态并用新地址回到登录页） */
+    std::function<void(const std::string& serverUrl)> onServerChange;
+    /** 设置页回调：退出登录 */
+    std::function<void()> onLogout;
+
     lrd::LinasApi api() const {
         lrd::LinasApi a(baseUrl);
         a.setToken(token);
