@@ -616,6 +616,33 @@ bool CDownloadManager::ListTasks(const User& user, bool all, const std::string& 
         error = "读取下载任务失败";
         return false;
     }
+    // 列表与事件流同口径：BT 任务用 Runtime 里「选中文件」的汇总覆盖 DB 值
+    // （大小/进度只统计选中的文件；选中的总大小为 0 时按 0 处理，绝不显示 100%）
+    for(auto& task : out) {
+        auto rit = m_runtime.find(task.id);
+        if(rit == m_runtime.end() || !rit->second.fromBt)
+            continue;
+        const Runtime& rt = rit->second;
+        uint64_t done = rt.downloaded;
+        uint64_t totalBytes = rt.total;
+        if(rt.selKnown && rt.selTotal == 0) {
+            done = 0;
+            totalBytes = 0;
+        }
+        task.downloadedBytes = static_cast<int64_t>(done);
+        task.totalBytes = static_cast<int64_t>(totalBytes);
+        task.progress = totalBytes > 0
+                            ? static_cast<int>(std::min<uint64_t>(
+                                  1000, done * 1000 / totalBytes))
+                            : 0;
+        task.downloadRate = rt.rate;
+        task.uploadedBytes = static_cast<int64_t>(rt.uploaded);
+        task.uploadRate = rt.uploadRate;
+        task.ratio = rt.ratio;
+        task.etaSeconds = (rt.rate > 0 && totalBytes > done)
+                              ? static_cast<int64_t>((totalBytes - done) / rt.rate)
+                              : -1;
+    }
     return true;
 }
 
@@ -1612,6 +1639,9 @@ void CDownloadManager::RefreshBt() {
         rt.uploadRate = snap.uploadRate;
         // 有文件选择时，总进度只汇总「选中的文件」（qB 语义）
         rt.allSelComplete = false;
+        rt.selKnown = false;
+        rt.selDone = 0;
+        rt.selTotal = 0;
         if(!snap.files.empty()) {
             uint64_t selDone = 0, selTotal = 0;
             bool allComplete = true;
@@ -1622,6 +1652,9 @@ void CDownloadManager::RefreshBt() {
                 if(f.downloaded < f.size)
                     allComplete = false;
             }
+            rt.selKnown = true;
+            rt.selDone = selDone;
+            rt.selTotal = selTotal;
             if(selTotal > 0) {
                 rt.downloaded = selDone;
                 rt.total = selTotal;

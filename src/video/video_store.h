@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -75,6 +76,9 @@ public:
     bool GetByPath(const std::string& path, Item& out);
 
     /** 列表（kind 空=全部；q 匹配标题/剧名）；sort: added_desc|title|year_desc|year_asc|rating_desc|mtime_desc */
+    /** 引用的海报文件名集合（basename；孤儿海报清理用）。 */
+    std::set<std::string> ReferencedPosters();
+
     std::vector<Item> List(const std::string& kind, const std::string& q,
                            const std::string& sort, int limit, int offset, long long& total,
                            const std::vector<std::string>* roots = nullptr,

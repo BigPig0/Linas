@@ -4,6 +4,8 @@
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
+#include <regex>
+#include <set>
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -318,6 +320,48 @@ bool CVideoLibrary::Init(CApplication& app) {
     LINAS_INFO("音乐库已加载：%zu 个根目录，%lld 首曲目",
                m_audioRoots.size(), m_audioStore.Count());
     return true;
+}
+
+/**
+ * 清理 data/posters 中不再被数据库引用的孤儿海报。
+ * 每 10 分钟一轮（见 OnScanFinished 里的注册）；跳过 2 小时内的新文件，
+ * 避免误删异步海报队列刚落盘的文件。
+ */
+void CVideoLibrary::CleanupOrphanPosters() {
+    if(m_posterDir.empty())
+        return;
+    const std::set<std::string> referenced = m_store.ReferencedPosters();
+    std::error_code ec;
+    const auto cutoff = std::chrono::system_clock::now() - std::chrono::hours(2);
+    int removed = 0;
+    int64_t freed = 0;
+    static const std::regex posterName("[a-z]+-[0-9]+\\.(jpg|jpeg|png|webp)");
+    for(const auto& entry : fs::directory_iterator(m_posterDir, ec)) {
+        if(ec) break;
+        if(!entry.is_regular_file(ec))
+            continue;
+        const std::string name = entry.path().filename().string();
+        if(!std::regex_match(name, posterName))
+            continue;                             // 只处理本模块生成的命名形态
+        const auto wtNow = std::chrono::system_clock::now()
+            + (entry.last_write_time(ec) - fs::file_time_type::clock::now());
+        if(wtNow > cutoff)
+            continue;                             // 新文件宽限
+        if(referenced.count(name))
+            continue;                             // 仍被引用
+        const uint64_t size = static_cast<uint64_t>(entry.file_size(ec));
+        std::error_code rmEc;
+        fs::remove(entry.path(), rmEc);
+        if(rmEc) {
+            LINAS_WARN("孤儿海报删除失败 %s: %s", name.c_str(), rmEc.message().c_str());
+            continue;
+        }
+        ++removed;
+        freed += size;
+    }
+    if(removed > 0)
+        LINAS_INFO("孤儿海报清理：删除 %d 个，释放 %.1f MB",
+                   removed, static_cast<double>(freed) / (1024.0 * 1024.0));
 }
 
 void CVideoLibrary::Start() {
@@ -648,6 +692,11 @@ void CVideoLibrary::OnScanFinished(std::vector<CVideoStore::Item> items,
                "清理 %d/%d 条，%d 条重复集",
                added, audioAdded, failed, audioFailed, removed, audioRemoved, deduped);
     QueuePosters();
+    // 海报为异步生成：孤儿清理走独立周期（每 10 分钟一轮；带 2 小时 mtime 宽限，
+    // 不会误删刚生成的海报）
+    m_app->Scheduler().Every(10 * 60 * 1000,
+                             [this]() { CleanupOrphanPosters(); });
+
     // 新入库的片目自动补元数据；TMDB/Bangumi 未启用时 StartScrape 会直接拒绝，
     // 这里先判断一次，避免每次扫描都写一条“没有待刮削”的噪声。
     if(added > 0 && CConfig::GetBool("Metadata", "autoScrape", true)

@@ -106,17 +106,24 @@ void CWsRelay::HandleWsMsg(WsConn& ctx, std::string_view payload) {
         CRelayHub::Endpoint ep;
         if (ctx.ws) {
             std::shared_ptr<uvNetPlus::WebSocket::CWebSocketImpl> ws = ctx.ws;
-            ep.send = [ws, fp = &ctx.outFrames](std::string_view data) {
+            ep.send = [ws, fp = &ctx.outFrames, &ctx](std::string_view data) {
                 fp->Append(data.data(), data.size());
                 std::string payload;
                 while (fp->Next(payload)) {
                     ws->SendBinary(payload);
+                    ctx.outBytes += payload.size();
+                    if (ctx.outBytes - ctx.outMark >= 512u * 1024) {
+                        LINAS_INFO("[rdesk/wsrelay] 方向统计 %s:%u 被控机→浏览器 累计 %zuB",
+                                   ctx.remoteIp.c_str(), ctx.remotePort, ctx.outBytes);
+                        ctx.outMark = ctx.outBytes;
+                    }
                 }
             };
             ep.close = [ws]() { ws->Close(); };
         } else if (ctx.httpWs) {
             uvNetPlus::WebSocket::CWebSocket* w = ctx.httpWs;
-            ep.send = [w, fp = &ctx.outFrames](std::string_view data) {
+            ep.send = [w, fp = &ctx.outFrames, &ctx](std::string_view data) {
+                ctx.outBytes += data.size();
                 fp->Append(data.data(), data.size());
                 std::string payload;
                 while (fp->Next(payload)) {
@@ -146,6 +153,13 @@ void CWsRelay::HandleWsMsg(WsConn& ctx, std::string_view payload) {
 
     // 会话字节：网页引擎一帧一条裸 protobuf；桌面端按 LengthCodec 分帧，
     // 补上长度头再转发。
+    ctx.inBytes += payload.size();
+    if (ctx.inBytes - ctx.inMark >= 2048) {
+        LINAS_INFO("[rdesk/wsrelay] 方向统计 %s:%u 浏览器→被控机 累计 %zuB（本段 +%zuB）",
+                   ctx.remoteIp.c_str(), ctx.remotePort, ctx.inBytes,
+                   ctx.inBytes - ctx.inMark);
+        ctx.inMark = ctx.inBytes;
+    }
     m_deps.hub->Route(ctx.uuid, ctx.side,
                       FrameEncode(std::string(payload.begin(), payload.end())));
 }

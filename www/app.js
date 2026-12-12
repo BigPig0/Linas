@@ -5508,13 +5508,12 @@ async function openDownloadDialog() {
 function dlActionButtons(t) {
   const id = t.id;
   let html = '';
+  // 「取消」已并入「删除」：删除同样会停止下载并清理暂存，且顺带移除记录
   if (t.status === 'downloading' || t.status === 'fetching_metadata' ||
       t.status === 'queued') {
     html += `<button data-dl-act="pause" data-id="${id}">暂停</button> `;
-    html += `<button data-dl-act="cancel" data-id="${id}">取消</button> `;
   } else if (t.status === 'paused') {
     html += `<button data-dl-act="resume" data-id="${id}">继续</button> `;
-    html += `<button data-dl-act="cancel" data-id="${id}">取消</button> `;
   } else if (t.status === 'failed') {
     html += `<button data-dl-act="retry" data-id="${id}">重试</button> `;
   }
@@ -5541,52 +5540,63 @@ async function fetchSaveTasks() {
   }
 }
 
-/** 统一任务行：类型 / 任务 / 状态 / 进度 / 操作（文件页同款小按钮） */
+/** 选中文件口径的百分比：千分位去尾（不四舍五入），未完成绝不显示 100% */
+function dlPct(done, total) {
+  done = Number(done) || 0;
+  total = Number(total) || 0;
+  if (total <= 0 || done <= 0) return 0;
+  if (done >= total) return 100;
+  return Math.floor(done * 1000 / total) / 10;   // 0.1% 步进去尾
+}
+function dlPctText(pct) { return pct >= 100 ? '100%' : pct.toFixed(1) + '%'; }
+
+/** 统一任务行：类型 / 任务 / 状态 / 进度 / 操作（文件页同款小按钮）。
+ *  固定行高 + 单行省略：显示不全的文字悬浮 title 看全文。 */
 function taskRowHtml(t) {
   const isDl = t.kind === 'dl';
   const pct = isDl
-    ? Math.max(0, Math.min(100, (t.progress || 0) / 10))
+    ? dlPct(t.downloadedBytes, t.totalBytes)
     : (t.totalBytes > 0
-        ? Math.min(100, Math.round((t.doneBytes || 0) / t.totalBytes * 100)) : 0);
-  const total = isDl
-    ? (t.totalBytes ? humanSize(t.totalBytes) : '未知')
-    : (t.totalBytes > 0 ? humanSize(t.totalBytes) : '—');
-  const done = isDl ? humanSize(t.downloadedBytes || 0) : humanSize(t.doneBytes || 0);
-  const rate = isDl && t.downloadRate ? ' · ' + humanSize(t.downloadRate) + '/s' : '';
-  const eta = isDl && t.etaSeconds > 0 ? ' · 剩余 ' + fmtEta(t.etaSeconds) : '';
-  const error = t.error ? `<br><small class="error">${esc(t.error)}</small>` : '';
+        ? Math.min(100, Math.floor((t.doneBytes || 0) / t.totalBytes * 100)) : 0);
+  const totalTxt = t.totalBytes > 0 ? humanSize(t.totalBytes) : '—';
+  const doneTxt = isDl ? humanSize(t.downloadedBytes || 0) : humanSize(t.doneBytes || 0);
+  const sizeTxt = `${doneTxt} / ${totalTxt}`;
   const status = isDl
     ? dlStatusText(t.status)
     : ({ running: t.kind === 'push' ? '上传中' : '转存中',
          done: '已完成', failed: '失败' }[t.state] || t.state);
   const kind = isDl ? '离线下载' : (t.kind === 'push' ? '上传' : '转存');
-  const name = isDl
-    ? `${esc(t.name || ('任务 ' + t.id))}` +
-      `<br><small class="muted">${esc(t.destRoot || '')}${t.destPath ? ' / ' + esc(t.destPath) : ''}</small>`
-    : `<span class="file-name" title="${esc(t.name || '')}">${esc(t.name || '')}</span>` +
-      `<br><small class="muted" title="${esc(t.source || '')}">${esc(t.source || '')}</small>` +
-      `<br><small class="muted" title="${esc(t.target || '')}">→ ${esc(t.target || '')}</small>`;
+  const name = isDl ? (t.name || ('任务 ' + t.id)) : (t.name || '');
+  const path = isDl
+    ? `${t.destRoot || ''}${t.destPath ? ' / ' + t.destPath : ''}`
+    : `${t.source || ''}${t.target ? ' → ' + t.target : ''}`;
   const speedCell = isDl
     ? `↓ ${humanSize(t.downloadRate || 0)}/s` +
       (t.uploadRate ? `<br>↑ ${humanSize(t.uploadRate)}/s` : '')
     : '—';
+  const speedTitle = isDl
+    ? `↓ ${humanSize(t.downloadRate || 0)}/s` +
+      (t.uploadRate ? ` ↑ ${humanSize(t.uploadRate)}/s` : '')
+    : '—';
   const selectCell = isDl
     ? `<input type="checkbox" data-dlsel="${t.id}"${dlSel[t.id] ? ' checked' : ''}>`
     : '<span class="muted">—</span>';
-  const etaTxt = isDl && t.etaSeconds > 0 ? fmtEta(t.etaSeconds) : '—';
   const ratioTxt = isDl && t.ratio ? (t.ratio / 1000).toFixed(2) : '—';
   return `<tr${isDl ? ` data-dlid="${t.id}"` : ''}` +
-    `${dlView.selectedId === String(t.id) ? ' dl-selected' : ''}>` +
+    `${dlDetailId === String(t.id) ? ' class="dl-selected"' : ''}>` +
     `<td class="col-sel" data-label="选择">${selectCell}</td>` +
-    `<td class="size" data-label="类型">${kind}</td>` +
-    `<td class="name" data-label="任务">${name}</td>` +
-    `<td data-label="状态"><span data-dl-status>${esc(status)}</span>${error}</td>` +
-    `<td class="size" data-label="大小">${done} / ${total}</td>` +
-    `<td data-label="速度" class="col-rate">${speedCell}</td>` +
-    `<td data-label="剩余">${etaTxt}</td>` +
-    `<td data-label="分享率">${ratioTxt}</td>` +
-    `<td data-label="进度"><div class="dl-bar"><span style="width:${pct}%"></span></div>` +
-      `<small data-dl-nums>${pct.toFixed(1)}%</small></td>` +
+    `<td class="size" data-label="类型" title="${esc(kind)}">${kind}</td>` +
+    `<td class="name" data-label="任务">` +
+      `<div class="ell" title="${esc(name)}">${esc(name)}</div>` +
+      `<small class="ell muted" title="${esc(path)}">${esc(path)}</small></td>` +
+    `<td class="ell" data-label="状态" title="${esc(status + (t.error ? ' · ' + t.error : ''))}">` +
+      `<span data-dl-status>${esc(status)}</span></td>` +
+    `<td class="size ell" data-label="大小" title="${esc(sizeTxt)}">${esc(sizeTxt)}</td>` +
+    `<td class="col-rate ell" data-label="速度" title="${esc(speedTitle)}">${speedCell}</td>` +
+    `<td class="ell" data-label="分享率" title="${esc(ratioTxt)}">${esc(ratioTxt)}</td>` +
+    `<td data-label="进度"><div class="dl-prog" title="${dlPctText(pct)}">` +
+      `<div class="dl-bar"><span style="width:${pct}%"></span></div>` +
+      `<small data-dl-nums>${dlPctText(pct)}</small></div></td>` +
     `<td class="acts" data-label="操作">${isDl ? dlActionButtons(t) : ''}</td></tr>`;
 }
 
@@ -5646,9 +5656,12 @@ async function refreshDownloadTasks() {
   if (!tableAlive) {
     // ---- 首次渲染：完整表格 + 事件委托（后续刷新不重建） ----
     body.innerHTML = '<div class="drive-list"><table class="files mount-files task-table dl-table">' +
+      '<colgroup><col class="c-sel"><col class="c-kind"><col><col class="c-status">' +
+      '<col class="c-size"><col class="c-rate"><col class="c-ratio">' +
+      '<col class="c-prog"><col class="c-acts"></colgroup>' +
       '<thead><tr><th class="col-sel"><input type="checkbox" id="dlSelAll"></th>' +
       '<th class="col-kind">类型</th><th>任务</th><th>状态</th><th>大小</th>' +
-      '<th>速度</th><th>剩余</th><th>分享率</th><th>进度</th><th class="col-acts"></th></tr></thead>' +
+      '<th>速度</th><th>分享率</th><th>进度</th><th class="col-acts"></th></tr></thead>' +
       '<tbody id="dlTaskTbody">' +
       rows.map(taskRowHtml).join('') +
       (rows.length ? '' :
@@ -5761,37 +5774,39 @@ function updateDlTaskRow(tr, t) {
     const actCell = tr.querySelector('td.acts');
     if (actCell && isDl) actCell.innerHTML = dlActionButtons(t);
   }
-  const errSmall = tr.querySelector('td[data-label="状态"] small.error');
-  if (t.error) {
-    if (errSmall) errSmall.textContent = t.error;
-    else {
-      const cell = tr.querySelector('td[data-label="状态"]');
-      if (cell) {
-        const el = document.createElement('small');
-        el.className = 'error';
-        el.textContent = t.error;
-        cell.appendChild(el);
-      }
-    }
-  } else if (errSmall) errSmall.remove();
+  const stCell = tr.querySelector('td[data-label="状态"]');
+  if (stCell) stCell.title = status + (t.error ? ' · ' + t.error : '');
 
   const pct = isDl
-    ? Math.max(0, Math.min(100, (t.progress || 0) / 10))
+    ? dlPct(t.downloadedBytes, t.totalBytes)
     : (t.totalBytes > 0
-        ? Math.min(100, Math.round((t.doneBytes || 0) / t.totalBytes * 100)) : 0);
+        ? Math.min(100, Math.floor((t.doneBytes || 0) / t.totalBytes * 100)) : 0);
   const bar = tr.querySelector('.dl-bar span');
   if (bar) bar.style.width = pct + '%';
   const nums = tr.querySelector('[data-dl-nums]');
   if (nums) {
-    const eta = isDl && t.etaSeconds > 0 ? ' · ' + fmtEta(t.etaSeconds) : '';
-    const ratioTxt = isDl && t.ratio ? ' · 分享率 ' + t.ratio / 1000 : '';
-    nums.textContent = `${pct.toFixed(1)}%${eta}${ratioTxt}`;
+    nums.textContent = dlPctText(pct);
+    const prog = nums.closest('.dl-prog');
+    if (prog) prog.title = dlPctText(pct);
+  }
+  // 大小列：选中文件口径（后端 ListTasks 已合并）
+  const sizeCell = tr.querySelector('td[data-label="大小"]');
+  if (sizeCell) {
+    const totalTxt = t.totalBytes > 0 ? humanSize(t.totalBytes) : '—';
+    const doneTxt = isDl ? humanSize(t.downloadedBytes || 0) : humanSize(t.doneBytes || 0);
+    const sizeTxt = `${doneTxt} / ${totalTxt}`;
+    sizeCell.textContent = sizeTxt;
+    sizeCell.title = sizeTxt;
   }
   const rate = tr.querySelector('.col-rate');
   if (rate) {
     rate.innerHTML = isDl
       ? `↓ ${humanSize(t.downloadRate || 0)}/s` +
         (t.uploadRate ? `<br>↑ ${humanSize(t.uploadRate)}/s` : '')
+      : '—';
+    rate.title = isDl
+      ? `↓ ${humanSize(t.downloadRate || 0)}/s` +
+        (t.uploadRate ? ` ↑ ${humanSize(t.uploadRate)}/s` : '')
       : '—';
   }
 }
@@ -5883,60 +5898,55 @@ async function renderDownloads(panel) {
   catch (e) { /* 保持默认，页面显示不可用 */ }
   state.downloadInfo = info;
   state.downloadEnabled = !!info.enabled;
+  // 详情区默认隐藏：重进页面时清空选中，点击任务行才展开
+  dlDetailId = '';
+  dlDetailTask = null;
 
   const enabled = !!info.enabled && !!info.engineReady;
   const btOn = !!info.bt;
   const statusOptions = DL_STATUS_FILTERS.map(([v, t]) =>
     `<option value="${esc(v)}"${dlView.status === v ? ' selected' : ''}>${esc(t)}</option>`).join('');
   panel.innerHTML =
-    '<div class="drive-head">' +
-      '<div class="drive-title">' +
-        '<span class="drive-glyph">📥</span>' +
-        '<div class="drive-title-text">' +
-          '<div class="drive-name">BT 下载</div>' +
-          '<div class="drive-sub">磁力 / 种子 / HTTP 离线下载</div>' +
-        '</div>' +
-      '</div>' +
-      '<div class="drive-actions">' +
-        `<button id="dlNew" class="ghost" type="button"` +
-          `${enabled ? '' : ' disabled title="离线下载未启用"'}>＋ 新建下载</button>` +
-        (isAdmin() && btOn ? '<button id="dlPortTest" class="ghost" type="button">端口检测</button>' : '') +
-        (isAdmin() && btOn ? '<button id="dlBtSettings" class="ghost" type="button">BT 设置</button>' : '') +
-      '</div>' +
-    '</div>' +
-    '<div class="drive-bar">' +
+    '<div class="dl-toolbar-row">' +
+      `<button id="dlNew" class="primary" type="button"` +
+        `${enabled ? '' : ' disabled title="离线下载未启用"'}>＋ 新建下载</button>` +
       '<label class="task-filter">状态 <select id="dlFilterStatus">' +
         statusOptions + '</select></label>' +
+      '<input id="dlSearch" type="search" placeholder="搜索任务名…" ' +
+        'autocomplete="off" spellcheck="false" value="' + esc(dlView.search || '') + '">' +
       '<span class="dl-spacer"></span>' +
+      '<span id="dlStats" class="dl-stats"></span>' +
+      (isAdmin() && btOn ? '<button id="dlPortTest" class="ghost" type="button">端口检测</button>' : '') +
       '<span id="dlSelCount" class="muted"></span>' +
       '<button id="dlSelResume" type="button" disabled>继续</button>' +
       '<button id="dlSelPause" type="button" disabled>暂停</button>' +
       '<button id="dlSelDelete" type="button" disabled>删除</button>' +
-      '<div class="drive-tools">' +
-        '<div class="drive-search">' +
-          '<input id="dlSearch" type="search" placeholder="搜索任务名…" ' +
-          'autocomplete="off" spellcheck="false" value="' + esc(dlView.search || '') + '">' +
-        '</div>' +
+    '</div>' +
+    '<div id="dlPortWrap" class="dl-port-wrap" hidden>' +
+      '<div id="dlPortResult" class="dl-port-result"></div>' +
+      '<button id="dlPortClose" class="ghost" type="button" title="关闭端口检测结果">✕</button>' +
+    '</div>' +
+    '<div class="dl-split">' +
+      '<div id="dlTaskBody" class="dl-split-list">' +
+        (enabled ? '<p class="muted">加载中…</p>'
+                 : '<p class="muted">离线下载未启用：请管理员在配置中开启 [Download] enable。</p>') +
       '</div>' +
-    '</div>' +
-    '<div id="dlPortResult" class="dl-port-result" hidden></div>' +
-    '<div id="dlTaskBody">' +
-      (enabled ? '<p class="muted">加载中…</p>'
-               : '<p class="muted">离线下载未启用：请管理员在配置中开启 [Download] enable。</p>') +
-    '</div>' +
-    '<div id="dlDetailBox" class="dl-detail-box">' +
-      '<p class="muted">点击任务行查看详情</p>' +
-    '</div>' +
-    '<div class="dl-statusbar" id="dlStats"></div>';
+      '<div id="dlDetailBox" class="dl-detail-box dl-split-detail" hidden>' +
+        '<p class="muted">点击任务行查看详情</p>' +
+      '</div>' +
+    '</div>';
 
   const newBtn = panel.querySelector('#dlNew');
   if (newBtn) newBtn.onclick = () => openDownloadDialog();
 
-  const portBox = panel.querySelector('#dlPortResult');
+  const portWrap = panel.querySelector('#dlPortWrap');
   const portBtn = panel.querySelector('#dlPortTest');
-  if (portBtn && portBox) portBtn.onclick = () => runPortTest(portBox, portBtn);
-  const btSettingsBtn = panel.querySelector('#dlBtSettings');
-  if (btSettingsBtn) btSettingsBtn.onclick = () => openBtSessionDialog();
+  if (portBtn && portWrap) portBtn.onclick = () => {
+    portWrap.hidden = false;
+    runPortTest(panel.querySelector('#dlPortResult'), portBtn);
+  };
+  const portClose = panel.querySelector('#dlPortClose');
+  if (portClose && portWrap) portClose.onclick = () => { portWrap.hidden = true; };
 
   const statusSel = panel.querySelector('#dlFilterStatus');
   if (statusSel) statusSel.onchange = (e) => {
@@ -6003,13 +6013,29 @@ async function showDownloadDetail(id, force) {
   }
 }
 
+/** 关闭详情区：隐藏并清除选中行；再次点击任意任务行可重新打开 */
+function closeDownloadDetail() {
+  dlDetailId = '';
+  dlDetailTask = null;
+  const box = document.getElementById('dlDetailBox');
+  if (box) {
+    box.hidden = true;
+    box.innerHTML = '<p class="muted">点击任务行查看详情</p>';
+  }
+  document.querySelectorAll('#dlTaskTbody tr.dl-selected').forEach(tr =>
+    tr.classList.remove('dl-selected'));
+}
+
 /** 选中行被删除/过滤后清空详情区 */
 function clearDownloadDetailIfGone(aliveIds) {
   if (dlDetailId && !aliveIds.has(dlDetailId)) {
     dlDetailId = '';
     dlDetailTask = null;
     const box = document.getElementById('dlDetailBox');
-    if (box) box.innerHTML = '<p class="muted">点击任务行查看详情</p>';
+    if (box) {
+      box.hidden = true;
+      box.innerHTML = '<p class="muted">点击任务行查看详情</p>';
+    }
   }
 }
 
@@ -6030,6 +6056,7 @@ function renderDownloadDetailTabs(box, task) {
         ` data-dltab="${k}">${esc(label)}</button>`).join('') +
       '<span class="dl-spacer"></span>' +
       '<button type="button" class="dl-tab-refresh" data-dl-refresh-detail>刷新</button>' +
+      '<button type="button" class="dl-tab-refresh" data-dl-close-detail title="关闭详情">✕</button>' +
     '</div>' +
     '<div class="dl-tab-body">' + dlTabContent(dlDetailTab, task) + '</div>';
   box.querySelectorAll('[data-dltab]').forEach(b => b.onclick = () => {
@@ -6038,6 +6065,8 @@ function renderDownloadDetailTabs(box, task) {
   });
   const rb = box.querySelector('[data-dl-refresh-detail]');
   if (rb) rb.onclick = () => showDownloadDetail(dlDetailId, true);
+  const cb = box.querySelector('[data-dl-close-detail]');
+  if (cb) cb.onclick = closeDownloadDetail;
   wireDownloadDetailTab(box, task, dlDetailTab);
 }
 
@@ -6092,11 +6121,11 @@ function dlFilesHtml(task) {
     return '<p class="muted">该任务没有文件清单（单文件任务以下载进度为准）。</p>';
   return '<div class="dl-files">' +
     task.files.map(f => {
-      const fpct = f.size > 0
-        ? Math.min(100, Math.round((f.downloaded || 0) / f.size * 100)) : 0;
+      // 与任务列表同口径：千分位去尾，未下载完不会进位到 100%
+      const fpct = dlPct(f.downloaded, f.size);
       return `<label><input type="checkbox" data-dl-file="${f.index}"` +
         (f.selected ? ' checked' : '') + `> ${esc(f.path)} ` +
-        `<small class="muted">${humanSize(f.downloaded || 0)} / ${humanSize(f.size)}（${fpct}%）</small></label>`;
+        `<small class="muted">${humanSize(f.downloaded || 0)} / ${humanSize(f.size)}（${dlPctText(fpct)}）</small></label>`;
     }).join('') +
     '</div><button data-dl-save-files="' + task.id + '">保存文件选择</button>';
 }
@@ -6142,9 +6171,12 @@ function renderSaveDetail(box, jobId, st) {
     (st.target ? `<div>目标：${esc(st.target)}</div>` : '') +
     '</div>' +
     '<div class="dl-detail-foot">' +
-    '<button data-dl-refresh-save="' + esc(jobId) + '">刷新</button></div>';
+    '<button data-dl-refresh-save="' + esc(jobId) + '">刷新</button>' +
+    ' <button data-dl-close-detail title="关闭详情">✕</button></div>';
   const rb = box.querySelector('[data-dl-refresh-save]');
   if (rb) rb.onclick = () => showDownloadDetail(jobId, true);
+  const cb = box.querySelector('[data-dl-close-detail]');
+  if (cb) cb.onclick = closeDownloadDetail;
 }
 
 /** 详情各 tab 的交互绑定（限速 / 文件选择 / 追加 tracker）。 */
@@ -6252,57 +6284,6 @@ async function openDownloadTasks() {
   startDlAutoRefresh();
 }
 
-async function openBtSessionDialog() {
-  let info = {};
-  try { info = await (await api('/api/downloads/session')).json(); }
-  catch (e) { notify('读取 BT 状态失败：' + e); return; }
-  const dlg = document.createElement('div');
-  dlg.innerHTML =
-    '<div class="modal-box">' +
-    '<h3>BT 全局设置</h3>' +
-    '<p class="muted">libtorrent ' + esc(info.version || '未启用') +
-    ' · 监听端口 ' + esc(info.listenPort || 0) +
-    ' · 任务 ' + esc(info.torrents || 0) + ' · 连接 ' + esc(info.connections || 0) + '</p>' +
-    '<label>下载限速 <input id="btDown" type="number" min="0" value="' +
-      Math.round((info.downloadLimit || 0) / 1024) + '"> KB/s（0=不限）</label>' +
-    '<label>上传限速 <input id="btUp" type="number" min="0" value="' +
-      Math.round((info.uploadLimit || 0) / 1024) + '"> KB/s（0=不限）</label>' +
-    '<label>备用下载限速 <input id="btAltDown" type="number" min="0" value="' +
-      Math.round((info.altDownloadLimit || 0) / 1024) + '"> KB/s</label>' +
-    '<label>备用上传限速 <input id="btAltUp" type="number" min="0" value="' +
-      Math.round((info.altUploadLimit || 0) / 1024) + '"> KB/s</label>' +
-    '<div class="dl-opts">' +
-    '<label><input id="btAlt" type="checkbox"' + (info.altSpeed ? ' checked' : '') + '> 启用备用限速</label>' +
-    '<label><input id="btDht" type="checkbox"' + (info.dht ? ' checked' : '') + '> 启用 DHT</label>' +
-    '</div>' +
-    '<p class="muted">监听端口变更需重启服务；限速对全部 BT 任务生效。</p>' +
-    '<p id="btError" class="error"></p>' +
-    '<div class="modal-actions">' +
-    '<button id="btCancel" type="button">取消</button>' +
-    '<button id="btSave" type="button" class="primary">保存</button>' +
-    '</div></div>';
-  openDownloadModal(dlg, 'btSessionDialog');
-  dlg.querySelector('#btCancel').onclick = () => closeDownloadModal('btSessionDialog');
-  dlg.querySelector('#btSave').onclick = async () => {
-    const kb = (id) => Math.max(0, Number(dlg.querySelector('#' + id).value || 0)) * 1024;
-    try {
-      await api('/api/downloads/session', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          downloadLimit: kb('btDown'), uploadLimit: kb('btUp'),
-          altDownloadLimit: kb('btAltDown'), altUploadLimit: kb('btAltUp'),
-          altSpeed: dlg.querySelector('#btAlt').checked,
-          dht: dlg.querySelector('#btDht').checked
-        })
-      });
-      closeDownloadModal('btSessionDialog');
-      notify('BT 设置已更新');
-    } catch (e) {
-      dlg.querySelector('#btError').textContent = String(e);
-    }
-  };
-}
-
 async function openDownloadTasks() {
   closeDownloadModal('downloadTasksDialog');
   dlView.status = '';
@@ -6351,57 +6332,6 @@ async function openDownloadTasks() {
   if (portBtn && portBox) portBtn.onclick = () => runPortTest(portBox, portBtn);
   await refreshDownloadTasks();
   startDlAutoRefresh();
-}
-
-async function openBtSessionDialog() {
-  let info = {};
-  try { info = await (await api('/api/downloads/session')).json(); }
-  catch (e) { notify('读取 BT 状态失败：' + e); return; }
-  const dlg = document.createElement('div');
-  dlg.innerHTML =
-    '<div class="modal-box">' +
-    '<h3>BT 全局设置</h3>' +
-    '<p class="muted">libtorrent ' + esc(info.version || '未启用') +
-    ' · 监听端口 ' + esc(info.listenPort || 0) +
-    ' · 任务 ' + esc(info.torrents || 0) + ' · 连接 ' + esc(info.connections || 0) + '</p>' +
-    '<label>下载限速 <input id="btDown" type="number" min="0" value="' +
-      Math.round((info.downloadLimit || 0) / 1024) + '"> KB/s（0=不限）</label>' +
-    '<label>上传限速 <input id="btUp" type="number" min="0" value="' +
-      Math.round((info.uploadLimit || 0) / 1024) + '"> KB/s（0=不限）</label>' +
-    '<label>备用下载限速 <input id="btAltDown" type="number" min="0" value="' +
-      Math.round((info.altDownloadLimit || 0) / 1024) + '"> KB/s</label>' +
-    '<label>备用上传限速 <input id="btAltUp" type="number" min="0" value="' +
-      Math.round((info.altUploadLimit || 0) / 1024) + '"> KB/s</label>' +
-    '<div class="dl-opts">' +
-    '<label><input id="btAlt" type="checkbox"' + (info.altSpeed ? ' checked' : '') + '> 启用备用限速</label>' +
-    '<label><input id="btDht" type="checkbox"' + (info.dht ? ' checked' : '') + '> 启用 DHT</label>' +
-    '</div>' +
-    '<p class="muted">监听端口变更需重启服务；限速对全部 BT 任务生效。</p>' +
-    '<p id="btError" class="error"></p>' +
-    '<div class="modal-actions">' +
-    '<button id="btCancel" type="button">取消</button>' +
-    '<button id="btSave" type="button" class="primary">保存</button>' +
-    '</div></div>';
-  openDownloadModal(dlg, 'btSessionDialog');
-  dlg.querySelector('#btCancel').onclick = () => closeDownloadModal('btSessionDialog');
-  dlg.querySelector('#btSave').onclick = async () => {
-    const kb = (id) => Math.max(0, Number(dlg.querySelector('#' + id).value || 0)) * 1024;
-    try {
-      await api('/api/downloads/session', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          downloadLimit: kb('btDown'), uploadLimit: kb('btUp'),
-          altDownloadLimit: kb('btAltDown'), altUploadLimit: kb('btAltUp'),
-          altSpeed: dlg.querySelector('#btAlt').checked,
-          dht: dlg.querySelector('#btDht').checked
-        })
-      });
-      closeDownloadModal('btSessionDialog');
-      notify('BT 设置已更新');
-    } catch (e) {
-      dlg.querySelector('#btError').textContent = String(e);
-    }
-  };
 }
 
 /** WebSocket 进度：就地更新已打开的任务弹窗（不整表重绘）。 */
@@ -13694,3 +13624,6 @@ if (state.token) {
   showLogin();
   checkBootstrap();
 }
+
+/* 顶层初始化全部完成：放行 index.html 守卫拦截的表单提交 */
+window.__linasReady = true;

@@ -59,6 +59,7 @@ bool IsValidDownloadTransition(DownloadStatus from, DownloadStatus to) {
                    || to == DownloadStatus::Cancelled;
         case DownloadStatus::Downloading:
             return to == DownloadStatus::Moving
+                   || to == DownloadStatus::Done        // 外部数据目录原地完成：不移动直接完成
                    || to == DownloadStatus::Queued      // 重启恢复：回到队列
                    || to == DownloadStatus::Paused
                    || to == DownloadStatus::Failed
