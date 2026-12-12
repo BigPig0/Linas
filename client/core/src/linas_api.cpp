@@ -4,6 +4,8 @@
 
 #include <cJSON.h>
 
+#include "rdcore/log.h"
+
 namespace lrd {
 
 namespace {
@@ -18,6 +20,16 @@ std::string ExtractError(const HttpResponse& resp, const std::string& fallback) 
         if (!msg.empty()) return msg + "（HTTP " + std::to_string(resp.status) + "）";
     }
     if (!resp.error.empty()) return resp.error;
+    // 网关/代理错误页（nginx 502/504 等）是 HTML，不做原文回显
+    const bool looksHtml = resp.body.find('<') != std::string::npos &&
+                           (resp.body.find("<html") != std::string::npos ||
+                            resp.body.find("<head") != std::string::npos ||
+                            resp.body.find("<center>") != std::string::npos);
+    if (looksHtml || resp.status == 502 || resp.status == 504) {
+        if (resp.status == 502) return "服务器网关错误（HTTP 502）：后端服务不可达";
+        if (resp.status == 504) return "服务器网关超时（HTTP 504）";
+        return fallback + "（HTTP " + std::to_string(resp.status) + "）";
+    }
     if (!resp.body.empty() && resp.body.size() < 200) return resp.body;
     return fallback + "（HTTP " + std::to_string(resp.status) + "）";
 }
@@ -176,9 +188,18 @@ bool LinasApi::fileRoots(std::vector<FileRoot>& out) {
 }
 
 bool LinasApi::fileList(const std::string& share, const std::string& rel,
-                        std::vector<FileEntry>& out, bool& writable, std::string& err) {
+                        std::vector<FileEntry>& out, bool& writable, std::string& err,
+                        const std::string& sort) {
     writable = false;
-    const std::string q = FileQuery(share, rel) + "&sort=name_asc&limit=500&offset=0";
+    std::string sortKey = "name";
+    std::string sortOrder = "asc";
+    const size_t us = sort.rfind('_');
+    if (us != std::string::npos) {
+        sortKey = sort.substr(0, us);
+        sortOrder = sort.substr(us + 1);
+    }
+    const std::string q = FileQuery(share, rel) + "&sort=" + UrlEncValue(sortKey) +
+                          "&order=" + UrlEncValue(sortOrder) + "&limit=500&offset=0";
     const HttpResponse resp = get("/api/files" + q);
     if (!resp.ok()) {
         err = "HTTP " + std::to_string(resp.status) + (resp.error.empty() ? "" : " " + resp.error);

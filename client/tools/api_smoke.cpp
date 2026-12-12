@@ -61,7 +61,8 @@ int main(int argc, char** argv) {
     Check(api.ticket(ticket) && !ticket.empty(), "ticket");
 
     std::vector<lrd::LinasApi::FileRoot> roots;
-    Check(api.fileRoots(roots), "files/roots", std::to_string(roots.size()) + " 个");
+    const bool rootsOk = api.fileRoots(roots);
+    Check(rootsOk, "files/roots", std::to_string(roots.size()) + " 个");
     std::string rootKey;
     for (const auto& r : roots) {
         std::printf("       root key=%s kind=%s label=%s\n", r.key.c_str(), r.kind.c_str(),
@@ -73,7 +74,8 @@ int main(int argc, char** argv) {
     std::vector<lrd::LinasApi::FileEntry> entries;
     bool writable = false;
     std::string err;
-    Check(api.fileList(rootKey, "", entries, writable, err), "files/list",
+    const bool listOk = api.fileList(rootKey, "", entries, writable, err);
+    Check(listOk, "files/list",
           std::to_string(entries.size()) + " 项" + (writable ? "（可写）" : "（只读）"));
 
     // 共享：create → list → delete（服务端为空目录自动创建）

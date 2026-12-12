@@ -75,9 +75,10 @@ public:
 
     /** GET /api/files/roots → 位置清单（key：'' = 网盘、'@private'、'share:*'、'lib:*'） */
     bool fileRoots(std::vector<FileRoot>& out);
-    /** GET /api/files?share&path&sort&order&limit&offset → 目录清单 */
+    /** GET /api/files?share&path&sort&order&limit&offset → 目录清单（sort: name_asc 等） */
     bool fileList(const std::string& share, const std::string& rel,
-                  std::vector<FileEntry>& out, bool& writable, std::string& err);
+                  std::vector<FileEntry>& out, bool& writable, std::string& err,
+                  const std::string& sort = "name_asc");
     bool fileMkdir(const std::string& share, const std::string& rel);
     bool fileRename(const std::string& share, const std::string& rel,
                     const std::string& newName);

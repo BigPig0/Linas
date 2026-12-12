@@ -286,68 +286,119 @@ public:
     std::shared_ptr<Element> Build() {
         auto page = std::make_shared<StackPanel>();
         page->setOrientation(Orientation::Vertical);
-        page->setSpacing(10);
+        page->setSpacing(12);
         page->setMargin(Thickness(24.0f));
-        page->add(MakeText("文件", 24));
 
-        rootsRow_ = std::make_shared<StackPanel>();
-        rootsRow_->setOrientation(Orientation::Horizontal);
-        rootsRow_->setSpacing(6);
-        page->add(rootsRow_);
+        // ---- drive-head：位置（左）+ 操作（右）----
+        auto head = std::make_shared<Grid>();
+        head->columns({GridLength::Star(1), GridLength::Auto});
+        head->setColumnSpacing(12);
 
-        auto toolbar = std::make_shared<StackPanel>();
-        toolbar->setOrientation(Orientation::Horizontal);
-        toolbar->setSpacing(8);
-        upBtn_ = MakeBtn("上一级", [this] { GoUp(); });
-        refreshBtn_ = MakeBtn("刷新", [this] { Load(); });
-        toolbar->add(upBtn_);
-        toolbar->add(refreshBtn_);
-        pathLabel_ = std::make_shared<TextBlock>("");
-        pathLabel_->setFontSize(13);
-        pathLabel_->setVerticalAlignment(VerticalAlignment::Center);
-        toolbar->add(pathLabel_);
-        page->add(toolbar);
+        auto title = std::make_shared<StackPanel>();
+        title->setOrientation(Orientation::Horizontal);
+        title->setSpacing(10);
+        rootGlyph_ = std::make_shared<FontIcon>();
+        rootGlyph_->setGlyph("\uE8B7");
+        rootGlyph_->setFontSize(20);
+        title->add(rootGlyph_);
+        locBox_ = std::make_shared<ComboBox>();
+        locBox_->setWidth(220);
+        locBox_->SelectionChanged += [this](Object&, EventArgs&) {
+            const int idx = locBox_ ? locBox_->selectedIndex() : -1;
+            if (idx < 0 || static_cast<size_t>(idx) >= roots_.size()) return;
+            const std::string key = roots_[static_cast<size_t>(idx)].key;
+            if (key == share_) return;
+            share_ = key;
+            path_.clear();
+            pendingDelete_.clear();
+            Load();
+        };
+        title->add(locBox_);
+        kindLabel_ = MakeMuted("", 12);
+        kindLabel_->setVerticalAlignment(VerticalAlignment::Center);
+        title->add(kindLabel_);
+        Grid::setColumn(title.get(), 0);
+        head->add(std::static_pointer_cast<Element>(title));
 
-        auto mkRow = std::make_shared<StackPanel>();
-        mkRow->setOrientation(Orientation::Horizontal);
-        mkRow->setSpacing(8);
-        mkBox_ = std::make_shared<TextBox>();
-        mkBox_->setPlaceholderText("新建目录名");
-        mkBox_->setWidth(220);
-        mkRow->add(mkBox_);
-        mkRow->add(MakeBtn("新建目录", [this] { Mkdir(); }));
-        page->add(mkRow);
-
-        auto upRow = std::make_shared<StackPanel>();
-        upRow->setOrientation(Orientation::Horizontal);
-        upRow->setSpacing(8);
+        auto actions = std::make_shared<StackPanel>();
+        actions->setOrientation(Orientation::Horizontal);
+        actions->setSpacing(6);
         upBox_ = std::make_shared<TextBox>();
         upBox_->setPlaceholderText("本地文件路径（如 D:\\photo.jpg）");
-        upBox_->setWidth(380);
-        upRow->add(upBox_);
-        upRow->add(MakeBtn("上传到当前目录", [this] { Upload(); }));
-        page->add(upRow);
+        upBox_->setWidth(215);
+        actions->add(upBox_);
+        actions->add(MakeBtn("上传", [this] { Upload(); }));
+        mkBox_ = std::make_shared<TextBox>();
+        mkBox_->setPlaceholderText("新建文件夹名");
+        mkBox_->setWidth(130);
+        actions->add(mkBox_);
+        actions->add(MakeBtn("＋ 新建文件夹", [this] { Mkdir(); }));
+        Grid::setColumn(actions.get(), 1);
+        head->add(std::static_pointer_cast<Element>(actions));
+        page->add(std::static_pointer_cast<Element>(head));
 
-        auto searchRow = std::make_shared<StackPanel>();
-        searchRow->setOrientation(Orientation::Horizontal);
-        searchRow->setSpacing(8);
+        // ---- drive-bar：上一级 + 面包屑（左）/ 搜索 + 排序 + 刷新（右）----
+        auto bar = std::make_shared<Grid>();
+        bar->columns({GridLength::Auto, GridLength::Star(1), GridLength::Auto});
+        bar->setColumnSpacing(8);
+        upBtn_ = MakeBtn("↑", [this] { GoUp(); });
+        upBtn_->setWidth(40);
+        upBtn_->setHeight(30);
+        Grid::setColumn(upBtn_.get(), 0);
+        bar->add(upBtn_);
+
+        crumbs_ = std::make_shared<StackPanel>();
+        crumbs_->setOrientation(Orientation::Horizontal);
+        crumbs_->setSpacing(2);
+        crumbs_->setVerticalAlignment(VerticalAlignment::Center);
+        Grid::setColumn(crumbs_.get(), 1);
+        bar->add(crumbs_);
+
+        auto tools = std::make_shared<StackPanel>();
+        tools->setOrientation(Orientation::Horizontal);
+        tools->setSpacing(6);
         searchBox_ = std::make_shared<TextBox>();
-        searchBox_->setPlaceholderText("搜索文件名（全部位置）");
-        searchBox_->setWidth(220);
-        searchRow->add(searchBox_);
-        searchRow->add(MakeBtn("搜索", [this] { Search(); }));
-        page->add(searchRow);
+        searchBox_->setPlaceholderText("搜索文件名");
+        searchBox_->setWidth(160);
+        tools->add(searchBox_);
+        tools->add(MakeBtn("搜索", [this] { Search(); }));
+        sortBox_ = std::make_shared<ComboBox>();
+        sortBox_->setWidth(110);
+        for (const char* s : {"名称 ↑", "名称 ↓", "时间 ↓", "时间 ↑", "大小 ↓", "大小 ↑"})
+            sortBox_->addItem(s);
+        sortBox_->setSelectedIndex(0);
+        sortBox_->SelectionChanged += [this](Object&, EventArgs&) { Load(); };
+        tools->add(sortBox_);
+        refreshBtn_ = MakeBtn("刷新", [this] { Load(); });
+        tools->add(refreshBtn_);
+        Grid::setColumn(tools.get(), 2);
+        bar->add(tools);
+        page->add(std::static_pointer_cast<Element>(bar));
 
+        // ---- 状态行 ----
         status_ = std::make_shared<TextBlock>("加载中…");
-        status_->setFontSize(13);
+        status_->setFontSize(12);
         status_->setForeground(Color::fromRgb(0x5F6368));
         page->add(status_);
 
+        // ---- 表头（与数据行同样的内边距，保证列对齐）----
+        {
+            auto headerBorder = std::make_shared<Border>();
+            headerBorder->setPadding(Thickness(12.0f, 6.0f, 12.0f, 6.0f));
+            headerBorder->setChild(std::static_pointer_cast<Element>(MakeRowGrid(
+                {MakeMuted("名称", 12),
+                 MakeFixedText("大小", 90, 12, Color::fromRgb(0x9CA3AF)),
+                 MakeFixedText("修改时间", 150, 12, Color::fromRgb(0x9CA3AF)),
+                 MakeFixedText("操作", 230, 12, Color::fromRgb(0x9CA3AF))})));
+            page->add(std::static_pointer_cast<Element>(headerBorder));
+        }
+
         list_ = std::make_shared<StackPanel>();
         list_->setOrientation(Orientation::Vertical);
+        list_->setSpacing(2);
         auto scroll = std::make_shared<ScrollViewer>();
         scroll->setVerticalScrollBarVisibility(ScrollBarVisibility::Auto);
-        scroll->setHeight(380);
+        scroll->setHeight(400);
         scroll->setContent(std::static_pointer_cast<Element>(list_));
         page->add(scroll);
 
@@ -355,21 +406,128 @@ public:
         page->add(dlStatus_);
 
         LoadRoots();
-        return std::static_pointer_cast<Element>(page);    }
+        return std::static_pointer_cast<Element>(page);
+    }
 
-private:
-    void RenderRoots() {
-        rootsRow_->clear();
-        for (const auto& r : roots_) {
-            const bool active = (r.key == share_);
-            auto btn = MakeBtn((active ? "● " : "") + r.label, [this, key = r.key] {
-                share_ = key;
-                path_.clear();
+    /** 表格行：名称 * / 大小 90 / 修改时间 150 / 操作 230 */
+    static std::shared_ptr<Grid> MakeRowGrid(
+        std::initializer_list<std::shared_ptr<Element>> cells) {
+        auto grid = std::make_shared<Grid>();
+        grid->columns({GridLength::Star(1), GridLength::Pixel(90),
+                       GridLength::Pixel(150), GridLength::Pixel(230)});
+        grid->setColumnSpacing(8);
+        int col = 0;
+        for (const auto& cell : cells) {
+            if (!cell) continue;
+            Grid::setColumn(cell.get(), col);
+            grid->add(cell);
+            ++col;
+        }
+        return grid;
+    }
+
+    std::string SortValue() const {
+        static const char* kSorts[] = {"name_asc", "name_desc", "mtime_desc",
+                                       "mtime_asc", "size_desc", "size_asc"};
+        int idx = sortBox_ ? sortBox_->selectedIndex() : 0;
+        if (idx < 0 || idx > 5) idx = 0;
+        return kSorts[idx];
+    }
+
+    /** 位置下拉 + 面包屑 + 标题栏副标题 */
+    void UpdateHead() {
+        const lrd::LinasApi::FileRoot* cur = nullptr;
+        for (const auto& r : roots_)
+            if (r.key == share_) cur = &r;
+        if (rootGlyph_)
+            rootGlyph_->setGlyph(cur != nullptr && cur->kind == "private" ? "\uE72E" : "\uE8B7");
+        if (kindLabel_)
+            kindLabel_->setText(cur == nullptr ? "" :
+                (cur->kind.empty() ? "" :
+                 cur->kind == "private" ? "我的网盘 · 私有目录" : "本地文件夹"));
+        if (locBox_ && locBox_->itemCount() != roots_.size()) {
+            locBox_->clearItems();
+            for (const auto& r : roots_) {
+                std::string label = r.label.empty() ? r.key : r.label;
+                if (r.kind == "private") label = label;
+                else if (!r.kind.empty()) label = label;
+                locBox_->addItem(label);
+            }
+        }
+        if (locBox_) {
+            for (size_t i = 0; i < roots_.size(); ++i)
+                if (roots_[i].key == share_) locBox_->setSelectedIndex(static_cast<int>(i));
+        }
+        if (!crumbs_) return;
+        crumbs_->clear();
+        const std::string rootLabel = cur == nullptr || cur->label.empty() ? share_ : cur->label;
+        auto addCrumb = [this](const std::string& text, const std::string& target) {
+            auto btn = MakeBtn(RowText(text, 18), [this, target] {
+                if (target == path_) return;
+                path_ = target;
                 pendingDelete_.clear();
                 Load();
             });
-            rootsRow_->add(btn);
+            btn->setHeight(26);
+            crumbs_->add(btn);
+        };
+        addCrumb(rootLabel, "");
+        std::string acc;
+        size_t pos = 0;
+        while (pos <= path_.size()) {
+            const size_t slash = path_.find('/', pos);
+            const std::string seg = slash == std::string::npos
+                                        ? path_.substr(pos)
+                                        : path_.substr(pos, slash - pos);
+            if (!seg.empty()) {
+                acc = acc.empty() ? seg : acc + "/" + seg;
+                crumbs_->add(MakeMuted("›", 12));
+                addCrumb(seg, acc);
+            }
+            if (slash == std::string::npos) break;
+            pos = slash + 1;
         }
+    }
+
+    std::shared_ptr<StackPanel> MakeNameCell(const lrd::LinasApi::FileEntry& e) {
+        auto cell = std::make_shared<StackPanel>();
+        cell->setOrientation(Orientation::Horizontal);
+        cell->setSpacing(6);
+        auto icon = std::make_shared<FontIcon>();
+        icon->setGlyph(e.isDir ? "\uE8B7" : "\uE8A5");
+        icon->setFontSize(14);
+        cell->add(icon);
+        cell->add(MakeText(RowText(e.name, 44), 13));
+        return cell;
+    }
+
+    std::shared_ptr<StackPanel> MakeActsCell(const lrd::LinasApi::FileEntry& e,
+                                             const std::string& share) {
+        auto cell = std::make_shared<StackPanel>();
+        cell->setOrientation(Orientation::Horizontal);
+        cell->setSpacing(6);
+        if (e.isDir) {
+            cell->add(MakeBtn("打开", [this, e] {
+                path_ = e.path;
+                pendingDelete_.clear();
+                Load();
+            }));
+        } else {
+            auto self = shared_from_this();
+            cell->add(MakeBtn("下载", [this, e, share] { Download(e, share); }));
+        }
+        if (writable_) {
+            auto self = shared_from_this();
+            cell->add(MakeBtn("重命名", [this, e, share, cell] {
+                BeginRename(e, share, cell);
+            }));
+            cell->add(MakeBtn("删除", [this, e, share] { Delete(e, share); }));
+        }
+        return cell;
+    }
+
+    void RenderRoots() {
+        UpdateHead();
     }
 
     void LoadRoots() {
@@ -378,13 +536,16 @@ private:
             lrd::LinasApi api = ctx_.api();
             api.fileRoots(roots_);
         }, [this, self = shared_from_this()] {
-            RenderRoots();
             if (roots_.empty()) {
-                list_->clear();
                 SetStatus(status_, "没有可用位置（或读取位置失败）", true);
                 return;
             }
-            if (share_.empty()) share_ = roots_.front().key;
+            bool found = false;
+            for (const auto& r : roots_) found = found || r.key == share_;
+            if (!found) {
+                share_ = roots_.front().key;
+                path_.clear();
+            }
             Load();
         });
     }
@@ -400,13 +561,14 @@ private:
         auto writable = std::make_shared<bool>(false);
         auto err = std::make_shared<std::string>();
         const std::string share = share_, rel = path_;
-        ShellCtx::RunAsync([this, entries, writable, err, share, rel, self = shared_from_this()] {
+        const std::string sort = SortValue();
+        ShellCtx::RunAsync([this, entries, writable, err, share, rel, sort,
+                            self = shared_from_this()] {
             lrd::LinasApi api = ctx_.api();
-            *writable = api.fileList(share, rel, *entries, *writable, *err);
+            api.fileList(share, rel, *entries, *writable, *err, sort);
         }, [this, entries, writable, err, share, rel, self = shared_from_this()] {
             if (share != share_ || rel != path_) return;   // 已切换目录，丢弃迟到结果
-            pathLabel_->setText((share_.empty() ? "" : share_) + " / " +
-                                (path_.empty() ? "" : path_));
+            UpdateHead();
             list_->clear();
             if (!err->empty()) {
                 SetStatus(status_, *err, true);
@@ -414,37 +576,30 @@ private:
             }
             writable_ = *writable;
             SetStatus(status_, std::to_string(entries->size()) + " 项" +
-                                    (writable_ ? "（可写）" : "（只读）"));
+                                    (writable_ ? " · 可写" : " · 只读"));
+            if (entries->empty()) {
+                list_->add(MakeMuted("这里还是空的" +
+                                         std::string(writable_ ? "，点右上角「上传」添加文件"
+                                                               : "（只读位置）"),
+                                     13));
+                return;
+            }
             for (const auto& e : *entries) {
-                auto row = std::make_shared<StackPanel>();
-                row->setOrientation(Orientation::Horizontal);
-                row->setSpacing(10);
-                row->add(MakeFixedText(e.isDir ? "[目录]" : "[文件]", 52, 13,
-                                       e.isDir ? Color::fromRgb(0x0071FF)
-                                               : Color::fromRgb(0x5F6368)));
-                row->add(MakeFixedText(RowText(e.name, 28), 240, 13));
-                row->add(MakeFixedText(e.isDir ? "-" : HumanSize(e.size), 80, 13,
-                                       Color::fromRgb(0x5F6368)));
-                row->add(MakeFixedText(TimeStr(e.mtime), 130, 13, Color::fromRgb(0x5F6368)));
-                if (e.isDir) {
-                    row->add(MakeBtn("打开", [this, e] {
-                        path_ = e.path;
-                        Load();
-                    }));
-                } else {
-                    row->add(MakeBtn("下载", [this, e, share] { Download(e, share); }));
-                }
-                if (writable_) {
-                    row->add(MakeBtn("重命名", [this, e, share, row] {
-                        BeginRename(e, share, row);
-                    }));
-                    row->add(MakeBtn("删除", [this, e, share] { Delete(e, share); }));
-                }
-                list_->add(MakeRow(row));
+                auto grid = MakeRowGrid({
+                    MakeNameCell(e),
+                    MakeFixedText(e.isDir ? "—" : HumanSize(e.size), 90, 13,
+                                  Color::fromRgb(0x5F6368)),
+                    MakeFixedText(TimeStr(e.mtime), 150, 13, Color::fromRgb(0x5F6368)),
+                    MakeActsCell(e, share)});
+                auto border = std::make_shared<Border>();
+                border->setBackground(Color::fromRgb(0xFFFFFF));
+                border->setPadding(Thickness(12.0f, 6.0f, 12.0f, 6.0f));
+                border->setCornerRadius(6.0f);
+                border->setChild(std::static_pointer_cast<Element>(grid));
+                list_->add(std::static_pointer_cast<Element>(border));
             }
         });
     }
-
     void GoUp() {
         const size_t slash = path_.rfind('/');
         path_ = slash == std::string::npos ? "" : path_.substr(0, slash);
@@ -647,6 +802,11 @@ private:
     std::shared_ptr<Button> upBtn_;
     std::shared_ptr<Button> refreshBtn_;
     std::shared_ptr<TextBlock> pathLabel_;
+    std::shared_ptr<FontIcon> rootGlyph_;
+    std::shared_ptr<TextBlock> kindLabel_;
+    std::shared_ptr<ComboBox> locBox_;
+    std::shared_ptr<ComboBox> sortBox_;
+    std::shared_ptr<StackPanel> crumbs_;
     std::shared_ptr<TextBox> mkBox_;
     std::shared_ptr<TextBox> upBox_;
     std::shared_ptr<TextBox> searchBox_;
