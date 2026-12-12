@@ -94,7 +94,7 @@ TEST_CASE(Download_StateMachine) {
     CHECK(IsValidDownloadTransition(S::Downloading, S::Downloading));
 
     CHECK(!IsValidDownloadTransition(S::Queued, S::Moving));
-    CHECK(!IsValidDownloadTransition(S::Downloading, S::Done));
+    CHECK(IsValidDownloadTransition(S::Downloading, S::Done));   // 外部数据目录原地完成，不移动
     CHECK(!IsValidDownloadTransition(S::Done, S::Downloading));
     CHECK(!IsValidDownloadTransition(S::Cancelled, S::Queued));
     CHECK(!IsValidDownloadTransition(S::Moving, S::Paused));
@@ -290,8 +290,8 @@ TEST_CASE(Download_Store_Crud) {
     CHECK(store.Get(id, loaded));
     CHECK(loaded.status == DownloadStatus::Downloading);
     CHECK(loaded.startedAt > 0);
-    // 非法迁移：downloading → done 必须经过 moving
-    CHECK(!store.UpdateStatus(id, DownloadStatus::Done, error));
+    // 非法迁移：downloading → fetching_metadata
+    CHECK(!store.UpdateStatus(id, DownloadStatus::FetchingMetadata, error));
     CHECK_CONTAINS(error, "非法状态迁移");
 
     loaded.downloadedBytes = 1234;
