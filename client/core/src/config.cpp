@@ -1,10 +1,13 @@
 #include "rdcore/config.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 
+#include "rdcore/path_util.h"
 #include "rdcore/random.h"
 
 namespace lrd {
@@ -18,6 +21,10 @@ std::string Trim(const std::string& s) {
     return s.substr(b, e - b + 1);
 }
 
+bool ParseBool(const std::string& v) {
+    return v == "1" || v == "true" || v == "TRUE" || v == "True" || v == "yes";
+}
+
 std::string GenId() {
     // 官方风格：10 位数字、首位非 0（id 长度要求 [6,253]）
     std::vector<uint8_t> r = RandomBytes(4);
@@ -29,7 +36,35 @@ std::string GenId() {
 
 } // namespace
 
+std::string ClientConfig::DefaultPath() {
+#ifdef _WIN32
+    const char* base = std::getenv("APPDATA");
+    if (base == nullptr || *base == '\0') base = std::getenv("LOCALAPPDATA");
+    if (base == nullptr || *base == '\0') return "linas-client.conf";
+    const std::string dir = std::string(base) + "\\Linas";
+    std::error_code ec;
+    std::filesystem::create_directories(FsPath(dir), ec);
+    return dir + "\\linas-client.conf";
+#else
+    const char* home = std::getenv("HOME");
+    if (home == nullptr || *home == '\0') return "linas-client.conf";
+    const std::string dir = std::string(home) + "/.config/linas";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    return dir + "/linas-client.conf";
+#endif
+}
+
 bool ClientConfig::LoadOrCreate(const std::string& path) {
+    // 首次使用固定路径时，把当前目录里的旧配置迁移过来（保留原有登录/身份信息）
+    {
+        std::error_code ec;
+        if (!std::filesystem::exists(FsPath(path), ec) &&
+            std::filesystem::exists(FsPath("linas-client.conf"), ec)) {
+            std::filesystem::copy_file(FsPath("linas-client.conf"), FsPath(path),
+                                       std::filesystem::copy_options::overwrite_existing, ec);
+        }
+    }
     std::ifstream in(path);
     if (in.is_open()) {
         std::string line;
@@ -47,6 +82,9 @@ bool ClientConfig::LoadOrCreate(const std::string& path) {
             else if (k == "token") token = v;
             else if (k == "username") username = v;
             else if (k == "role") role = v;
+            else if (k == "password") password = v;
+            else if (k == "remember_password") rememberPassword = ParseBool(v);
+            else if (k == "auto_login") autoLogin = ParseBool(v);
         }
     }
 
@@ -80,7 +118,10 @@ bool ClientConfig::Save(const std::string& path) const {
         << "pk = " << ToHex(pk) << "\n"
         << "token = " << token << "\n"
         << "username = " << username << "\n"
-        << "role = " << role << "\n";
+        << "role = " << role << "\n"
+        << "password = " << password << "\n"
+        << "remember_password = " << (rememberPassword ? "true" : "false") << "\n"
+        << "auto_login = " << (autoLogin ? "true" : "false") << "\n";
     return out.good();
 }
 

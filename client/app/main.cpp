@@ -24,7 +24,7 @@ using namespace xamlui;
 
 namespace {
 
-constexpr const char* kConfigPath = "linas-client.conf";
+const std::string kConfigPath = lrd::ClientConfig::DefaultPath();
 
 struct NavEntry {
     std::string title, tag, probePath;
@@ -59,9 +59,11 @@ protected:
         window->setBackground(Color::fromRgb(0xF3F4F6));
         m_ctx.window = window;
 
-        // 已保存登录态 → 后台校验 token（POST /api/ticket）自动进入壳；
-        // 失效则回到登录页。首次使用/已登出 → 登录视图。
-        if (!m_cfg.token.empty()) {
+        // 登录态：
+        //   自动登录开启 + token 有效 → 直接进壳；
+        //   token 失效但记住了密码 → 显示登录页并自动提交一次；
+        //   其余 → 登录页（预填服务器/用户名/密码）。
+        if (m_cfg.autoLogin && !m_cfg.token.empty()) {
             linas::ShellCtx::RunAsync([this] {
                 lrd::LinasApi api(m_cfg.serverUrl);
                 api.setToken(m_cfg.token);
@@ -72,8 +74,9 @@ protected:
                                        m_cfg.username, m_cfg.role);
                     else {
                         m_cfg.token.clear();
-                        if (!m_cfg.Save(kConfigPath)) LRW("配置保存失败: %s", kConfigPath);
-                        showLogin("登录已过期，请重新登录");
+                        if (!m_cfg.Save(kConfigPath)) LRW("配置保存失败: %s", kConfigPath.c_str());
+                        showLogin(m_cfg.password.empty() ? "登录已过期，请重新登录" : "");
+                        if (!m_cfg.password.empty()) doLogin();   // 用记住的密码自动重登
                     }
                 });
             });
@@ -81,6 +84,7 @@ protected:
         }
 
         showLogin();
+        if (m_cfg.autoLogin && !m_cfg.password.empty()) doLogin();   // 记住密码 → 直接尝试
         return window;
     }
 
@@ -113,7 +117,7 @@ private:
         panel->add(serverLabel);
         m_serverBox = std::make_shared<TextBox>();
         m_serverBox->setText(m_cfg.serverUrl);
-        m_serverBox->setPlaceholderText("http://192.0.2.10:8001/linas");
+        m_serverBox->setPlaceholderText("https://主机:端口/linas");
         panel->add(m_serverBox);
 
         auto userLabel = linas::MakeMuted("用户名", 12);
@@ -127,10 +131,26 @@ private:
         panel->add(passLabel);
         m_passBox = std::make_shared<PasswordBox>();
         m_passBox->setPlaceholderText("密码");
+        if (m_cfg.rememberPassword && !m_cfg.password.empty())
+            m_passBox->setPassword(m_cfg.password);
         m_passBox->KeyDown += [this](Object&, KeyEventArgs& e) {
             if (e.key() == Key::Return) doLogin();
         };
         panel->add(m_passBox);
+
+        // 记住密码 / 自动登录
+        auto opts = std::make_shared<StackPanel>();
+        opts->setOrientation(Orientation::Horizontal);
+        opts->setSpacing(16);
+        m_rememberBox = std::make_shared<CheckBox>();
+        m_rememberBox->setContent(std::make_shared<String>("记住密码"));
+        m_rememberBox->setIsChecked(m_cfg.rememberPassword);
+        opts->add(m_rememberBox);
+        m_autoBox = std::make_shared<CheckBox>();
+        m_autoBox->setContent(std::make_shared<String>("自动登录"));
+        m_autoBox->setIsChecked(m_cfg.autoLogin);
+        opts->add(m_autoBox);
+        panel->add(opts);
 
         m_loginBtn = std::make_shared<Button>("登  录");
         m_loginBtn->setWidth(320);
@@ -143,14 +163,20 @@ private:
         m_loginStatus->setTextWrapping(render::TextWrapping::Wrap);
         panel->add(m_loginStatus);
 
-        panel->add(linas::MakeMuted("已打通：远控信令/中继/免密登录（会话 UI 在 M2 后续）；"
-                                    "文件/媒体/下载/通知等模块页面随里程碑挂载。", 11));
+        panel->add(linas::MakeMuted("服务器地址可填 http(s)://主机:端口/linas；"
+                                    "勾选自动登录后，下次启动将直接进入。", 11));
 
         if (!err.empty()) {
             m_loginStatus->setForeground(Color::fromRgb(0xD93025));
             m_loginStatus->setText(err);
         }
         m_ctx.window->setContent(std::static_pointer_cast<Element>(root));
+
+        // 窗口显示后把焦点放到服务器地址框（避免首次点击被窗口激活吞掉）
+        m_ctx.window->Loaded += [this](Object&, EventArgs&) {
+            m_ctx.window->activate();
+            if (m_serverBox) m_serverBox->focus();
+        };
     }
 
     void doLogin() {
@@ -162,6 +188,16 @@ private:
             m_loginStatus->setText("请填写服务器地址与用户名");
             return;
         }
+        const bool remember = m_rememberBox && m_rememberBox->isChecked().value_or(false);
+        const bool autoLogin = m_autoBox && m_autoBox->isChecked().value_or(false);
+        // 每次尝试都持久化服务器/账号与勾选项（地址填错也不会丢）
+        m_cfg.serverUrl = url;
+        m_cfg.username = user;
+        m_cfg.rememberPassword = remember;
+        m_cfg.autoLogin = autoLogin;
+        m_cfg.password = remember ? pass : "";
+        if (!m_cfg.Save(kConfigPath)) LRW("配置保存失败: %s", kConfigPath.c_str());
+
         m_loginBtn->setIsEnabled(false);
         m_loginStatus->setForeground(Color::fromRgb(0x5F6368));
         m_loginStatus->setText("登录中…");
@@ -181,7 +217,7 @@ private:
                 m_cfg.username = r.username;
                 m_cfg.role = r.role;
                 if (!m_cfg.Save(kConfigPath))
-                    LRW("配置保存失败: %s", kConfigPath);
+                    LRW("配置保存失败: %s", kConfigPath.c_str());
                 enterShell(url, r.token, r.username, r.role);
             });
         }).detach();
@@ -258,7 +294,7 @@ private:
         m_ctx.onServerChange = [this](const std::string& serverUrl) {
             m_cfg.token.clear();
             m_cfg.serverUrl = serverUrl;
-            if (!m_cfg.Save(kConfigPath)) LRW("配置保存失败: %s", kConfigPath);
+            if (!m_cfg.Save(kConfigPath)) LRW("配置保存失败: %s", kConfigPath.c_str());
             m_menuItems.clear();
             m_ctx.rdeskKeep.reset();
             showLogin("服务器地址已更新，请重新登录");
@@ -311,7 +347,7 @@ private:
             api.logout();
         }).detach();
         m_cfg.token.clear();
-        if (!m_cfg.Save(kConfigPath)) LRW("配置保存失败: %s", kConfigPath);
+        if (!m_cfg.Save(kConfigPath)) LRW("配置保存失败: %s", kConfigPath.c_str());
         m_menuItems.clear();
         // 结束远控会话；文件/下载页持有者保留（其异步回调以裸 this 引用，
         // 提前释放会悬空；定时器会因页面已切走而自动停止）。
@@ -329,6 +365,8 @@ private:
     std::shared_ptr<TextBox> m_serverBox;
     std::shared_ptr<TextBox> m_userBox;
     std::shared_ptr<PasswordBox> m_passBox;
+    std::shared_ptr<CheckBox> m_rememberBox;
+    std::shared_ptr<CheckBox> m_autoBox;
     std::shared_ptr<Button> m_loginBtn;
     std::shared_ptr<TextBlock> m_loginStatus;
 

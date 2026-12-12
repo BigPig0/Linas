@@ -28,6 +28,12 @@ struct ClientConfig {
     std::string token;
     std::string username;
     std::string role;
+    std::string password;                 // 「记住密码」勾选时保存
+    bool rememberPassword = false;
+    bool autoLogin = false;               // 启动时自动登录（token 失效则用记住的密码）
+
+    /** 固定配置路径：Windows 为 %APPDATA%\Linas\linas-client.conf（跨工作目录稳定） */
+    static std::string DefaultPath();
 
     /** 读取配置文件；id/uuid/pk 缺失时自动生成（并回写）。返回 false = 读/写失败。 */
     bool LoadOrCreate(const std::string& path);
