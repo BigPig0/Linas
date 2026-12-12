@@ -1409,6 +1409,7 @@ void ShowTrash(ShellCtx& ctx) {
             api.trashRows(rows, enabled);
             Dispatcher::instance().beginInvoke([body, status, rows, enabled] {
                 body->clear();
+                status->setText(enabled ? (std::to_string(rows.size()) + " 项") : "回收站未启用");
                 if (!enabled) {
                     body->add(MakeMuted("回收站功能未启用", 13));
                     return;

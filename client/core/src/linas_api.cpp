@@ -182,7 +182,12 @@ bool LinasApi::fileList(const std::string& share, const std::string& rel,
         cJSON_ArrayForEach(item, list) {
             FileEntry e;
             e.name = GetStr(item, "name");
-            e.path = GetStr(item, "path", e.name.c_str());
+            // 服务端 entries 只给 name（无 path）；按当前目录拼相对路径，
+            // 否则子目录里再打开下级会丢父路径。
+            std::string entryPath = GetStr(item, "path");
+            if (entryPath.empty())
+                entryPath = rel.empty() ? e.name : rel + "/" + e.name;
+            e.path = entryPath;
             e.isDir = GetBool(item, "isDir");
             e.size = GetInt(item, "size");
             e.mtime = GetInt(item, "mtime");
