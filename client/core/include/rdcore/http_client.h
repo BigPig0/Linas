@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -43,12 +44,15 @@ public:
     }
 
     /** GET 并流式写入本地文件（大文件下载；不走内存缓冲） */
+    using ProgressFn = std::function<void(size_t done, size_t total)>;
     bool downloadToFile(const std::string& path, const std::string& savePath,
-                        int* statusOut, size_t* sizeOut, std::string& err);
+                        int* statusOut, size_t* sizeOut, std::string& err,
+                        ProgressFn progress = {});
 
     /** PUT 本地文件内容到 path（裸 octet-stream，对齐管理页上传） */
     bool putFile(const std::string& path, const std::string& localPath,
-                 int* statusOut, size_t* sizeOut, std::string& err);
+                 int* statusOut, size_t* sizeOut, std::string& err,
+                 ProgressFn progress = {});
 
 private:
     std::string m_baseUrl;

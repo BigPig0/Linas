@@ -4,6 +4,9 @@
 #include <cstring>
 #include <ctime>
 
+#include <openssl/err.h>
+#include <openssl/ssl.h>
+
 #include "rdcore/log.h"
 #include "rdcore/net.h"
 #include "rdcore/path_util.h"
@@ -72,6 +75,92 @@ std::string Dechunk(const std::string& in) {
     return out;
 }
 
+// ---- TLS（OpenSSL）：HTTPS 连接 + 收发；证书默认不校验（局域网/隧道自签部署） ----
+
+/** 连接（含可选 TLS 握手）；Open 后统一用 writeAll/readSome，Close 收尾 */
+struct Conn {
+    socket_t fd = kInvalidSocket;
+    SSL_CTX* ctx = nullptr;
+    SSL* ssl = nullptr;
+
+    ~Conn() { Close(); }
+
+    void Close() {
+        if (ssl != nullptr) {
+            SSL_shutdown(ssl);
+            SSL_free(ssl);
+            ssl = nullptr;
+        }
+        if (ctx != nullptr) {
+            SSL_CTX_free(ctx);
+            ctx = nullptr;
+        }
+        if (fd != kInvalidSocket) {
+            CloseSocket(fd);
+            fd = kInvalidSocket;
+        }
+    }
+
+    bool writeAll(const std::string& data) {
+        size_t sent = 0;
+        while (sent < data.size()) {
+            int n = 0;
+            if (ssl != nullptr) {
+                n = SSL_write(ssl, data.data() + sent,
+                              static_cast<int>(data.size() - sent));
+            } else {
+                n = ::send(fd, data.data() + sent, static_cast<int>(data.size() - sent), 0);
+            }
+            if (n <= 0) return false;
+            sent += static_cast<size_t>(n);
+        }
+        return true;
+    }
+
+    int readSome(void* buf, size_t len) {
+        if (ssl == nullptr) return ::recv(fd, static_cast<char*>(buf), static_cast<int>(len), 0);
+        const int n = SSL_read(ssl, buf, static_cast<int>(len));
+        if (n > 0) return n;
+        // 对端关闭 / 超时（SO_RCVTIMEO）/ WANT_* 一律按 EOF 处理
+        return 0;
+    }
+};
+
+bool OpenConn(const UrlParts& base, Conn& c, std::string& err) {
+    std::string connErr;
+    if (!TcpConnect(base.host, base.port, kConnectTimeoutMs, c.fd, connErr)) {
+        err = connErr.empty() ? ("连接服务器失败: " + base.host) : connErr;
+        return false;
+    }
+    SetSocketTimeout(c.fd, kIoTimeoutMs);
+    if (!base.tls) return true;
+
+    c.ctx = SSL_CTX_new(TLS_client_method());
+    if (c.ctx == nullptr) {
+        err = "TLS 上下文初始化失败";
+        return false;
+    }
+    // 自签/私有 CA（如内网穿透隧道）默认不校验证书链
+    SSL_CTX_set_verify(c.ctx, SSL_VERIFY_NONE, nullptr);
+    SSL_CTX_set_min_proto_version(c.ctx, TLS1_2_VERSION);
+    c.ssl = SSL_new(c.ctx);
+    if (c.ssl == nullptr) {
+        err = "TLS 会话初始化失败";
+        return false;
+    }
+    SSL_set_tlsext_host_name(c.ssl, base.host.c_str());
+    SSL_set_fd(c.ssl, static_cast<int>(c.fd));
+    if (SSL_connect(c.ssl) != 1) {
+        unsigned long e = ERR_get_error();
+        char ebuf[128] = {};
+        if (e != 0) ERR_error_string_n(e, ebuf, sizeof(ebuf));
+        err = std::string("TLS 握手失败") + (ebuf[0] ? std::string("：") + ebuf : "");
+        ERR_clear_error();
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 UrlParts ParseUrl(const std::string& url) {
@@ -120,18 +209,9 @@ HttpResponse HttpClient::request(const std::string& method, const std::string& p
         resp.error = "服务器地址无效: " + m_baseUrl;
         return resp;
     }
-    if (base.tls) {
-        resp.error = "HTTPS 暂不支持（M1），请使用 http:// 地址（局域网直连）";
-        return resp;
-    }
 
-    socket_t fd = kInvalidSocket;
-    std::string connErr;
-    if (!TcpConnect(base.host, base.port, kConnectTimeoutMs, fd, connErr)) {
-        resp.error = connErr.empty() ? ("连接服务器失败: " + base.host) : connErr;
-        return resp;
-    }
-    SetSocketTimeout(fd, kIoTimeoutMs);
+    Conn conn;
+    if (!OpenConn(base, conn, resp.error)) return resp;
 
     // 目标路径 = 基地址路径 + 请求路径
     std::string target = base.path;
@@ -149,16 +229,10 @@ HttpResponse HttpClient::request(const std::string& method, const std::string& p
     req += "Connection: close\r\n\r\n";
     req += body;
 
-    size_t sent = 0;
-    while (sent < req.size()) {
-        const int n = ::send(fd, req.data() + sent,
-                             static_cast<int>(req.size() - sent), 0);
-        if (n <= 0) {
-            CloseSocket(fd);
-            resp.error = "发送请求失败";
-            return resp;
-        }
-        sent += static_cast<size_t>(n);
+    if (!conn.writeAll(req)) {
+        conn.Close();
+        resp.error = "发送请求失败";
+        return resp;
     }
 
     std::string raw;
@@ -190,12 +264,12 @@ HttpResponse HttpClient::request(const std::string& method, const std::string& p
                 break;                           // 已满足 Content-Length
             }
         }
-        const int n = ::recv(fd, rbuf, static_cast<int>(sizeof(rbuf)), 0);
+        const int n = conn.readSome(rbuf, sizeof(rbuf));
         if (n <= 0) break;
         raw.append(rbuf, static_cast<size_t>(n));
         if (raw.size() > 32u * 1024 * 1024) break;   // 防御上限
     }
-    CloseSocket(fd);
+    conn.Close();
 
     if (headEnd == std::string::npos) {
         resp.error = "响应格式错误";
@@ -224,32 +298,28 @@ HttpResponse HttpClient::request(const std::string& method, const std::string& p
 }
 
 bool HttpClient::downloadToFile(const std::string& path, const std::string& savePath,
-                                int* statusOut, size_t* sizeOut, std::string& err) {
+                                int* statusOut, size_t* sizeOut, std::string& err,
+                                ProgressFn progress) {
     if (statusOut) *statusOut = 0;
     if (sizeOut) *sizeOut = 0;
 
     const UrlParts base = ParseUrl(m_baseUrl);
-    if (!base.ok || base.tls) {
-        err = base.tls ? "HTTPS 暂不支持（M1）" : "服务器地址无效: " + m_baseUrl;
+    if (!base.ok) {
+        err = "服务器地址无效: " + m_baseUrl;
         return false;
     }
-    socket_t fd = kInvalidSocket;
-    std::string connErr;
-    if (!TcpConnect(base.host, base.port, kConnectTimeoutMs, fd, connErr)) {
-        err = connErr.empty() ? ("连接服务器失败: " + base.host) : connErr;
-        return false;
-    }
-    SetSocketTimeout(fd, kIoTimeoutMs);
+    Conn conn;
+    if (!OpenConn(base, conn, err)) return false;
 
     std::string target = base.path;
     if (!target.empty() && target.back() == '/') target.pop_back();
     target += path;
     std::string req = "GET " + target + " HTTP/1.1\r\nHost: " + base.host +
-                      (base.port == 80 ? "" : ":" + std::to_string(base.port)) + "\r\n";
+                      (base.port == (base.tls ? 443 : 80) ? "" : ":" + std::to_string(base.port)) + "\r\n";
     if (!m_token.empty()) req += "Authorization: Bearer " + m_token + "\r\n";
     req += "Connection: close\r\n\r\n";
-    if (!SendAllRaw(fd, req)) {
-        CloseSocket(fd);
+    if (!conn.writeAll(req)) {
+        conn.Close();
         err = "发送请求失败";
         return false;
     }
@@ -258,9 +328,9 @@ bool HttpClient::downloadToFile(const std::string& path, const std::string& save
     std::string raw, headers, body;
     char buf[65536];
     while (raw.find("\r\n\r\n") == std::string::npos) {
-        const int n = ::recv(fd, buf, static_cast<int>(sizeof(buf)), 0);
+        const int n = conn.readSome(buf, sizeof(buf));
         if (n <= 0) {
-            CloseSocket(fd);
+            conn.Close();
             err = "读取响应失败/超时";
             return false;
         }
@@ -278,46 +348,55 @@ bool HttpClient::downloadToFile(const std::string& path, const std::string& save
     if (status < 200 || status >= 300) {
         std::string msg = body.substr(0, body.find('\n'));
         if (msg.size() > 200) msg.resize(200);
-        CloseSocket(fd);
+        conn.Close();
         err = msg.empty() ? ("HTTP " + std::to_string(status)) : msg;
         return false;
     }
 
     std::FILE* out = OpenFileUtf8(savePath, "wb");
     if (!out) {
-        CloseSocket(fd);
+        conn.Close();
         err = "无法创建本地文件: " + savePath;
         return false;
     }
     size_t total = body.size();
+    size_t expect = 0;
+    {
+        std::string cl;
+        if (GetHeader(headers, "Content-Length", cl))
+            expect = static_cast<size_t>(std::strtoul(cl.c_str(), nullptr, 10));
+    }
     if (!body.empty()) {
         if (std::fwrite(body.data(), 1, body.size(), out) != body.size()) {
-            CloseSocket(fd);
+            conn.Close();
             std::fclose(out);
             err = "本地写入失败";
             return false;
         }
     }
+    if (progress) progress(total, expect);
     while (true) {
-        const int n = ::recv(fd, buf, static_cast<int>(sizeof(buf)), 0);
+        const int n = conn.readSome(buf, sizeof(buf));
         if (n <= 0) break;
         if (std::fwrite(buf, 1, static_cast<size_t>(n), out) != static_cast<size_t>(n)) {
-            CloseSocket(fd);
+            conn.Close();
             std::fclose(out);
             err = "本地写入失败";
             return false;
         }
         total += static_cast<size_t>(n);
         if (sizeOut) *sizeOut = total;
+        if (progress) progress(total, expect);
     }
-    CloseSocket(fd);
+    conn.Close();
     std::fclose(out);
     if (sizeOut) *sizeOut = total;
     return true;
 }
 
 bool HttpClient::putFile(const std::string& path, const std::string& localPath,
-                         int* statusOut, size_t* sizeOut, std::string& err) {
+                         int* statusOut, size_t* sizeOut, std::string& err,
+                         ProgressFn progress) {
     if (statusOut) *statusOut = 0;
     if (sizeOut) *sizeOut = 0;
 
@@ -342,31 +421,28 @@ bool HttpClient::putFile(const std::string& path, const std::string& localPath,
         return false;
     }
     const UrlParts base = ParseUrl(m_baseUrl);
-    if (!base.ok || base.tls) {
+    if (!base.ok) {
         std::fclose(in);
-        err = base.tls ? "HTTPS 暂不支持（M1）" : "服务器地址无效";
+        err = "服务器地址无效";
         return false;
     }
-    socket_t fd = kInvalidSocket;
-    std::string connErr;
-    if (!TcpConnect(base.host, base.port, kConnectTimeoutMs, fd, connErr)) {
+    Conn conn;
+    if (!OpenConn(base, conn, err)) {
         std::fclose(in);
-        err = connErr.empty() ? ("连接服务器失败: " + base.host) : connErr;
         return false;
     }
-    SetSocketTimeout(fd, kIoTimeoutMs);
 
     std::string target = base.path;
     if (!target.empty() && target.back() == '/') target.pop_back();
     target += path;
     std::string req = "PUT " + target + " HTTP/1.1\r\nHost: " + base.host +
-                      (base.port == 80 ? "" : ":" + std::to_string(base.port)) + "\r\n";
+                      (base.port == (base.tls ? 443 : 80) ? "" : ":" + std::to_string(base.port)) + "\r\n";
     if (!m_token.empty()) req += "Authorization: Bearer " + m_token + "\r\n";
     req += "Content-Type: application/octet-stream\r\n";
     req += "Content-Length: " + std::to_string(fsize) + "\r\n";
     req += "Connection: close\r\n\r\n";
-    if (!SendAllRaw(fd, req)) {
-        CloseSocket(fd);
+    if (!conn.writeAll(req)) {
+        conn.Close();
         std::fclose(in);
         err = "发送请求头失败";
         return false;
@@ -375,25 +451,26 @@ bool HttpClient::putFile(const std::string& path, const std::string& localPath,
     size_t sent = 0;
     size_t rn;
     while ((rn = std::fread(fbuf, 1, sizeof(fbuf), in)) > 0) {
-        if (!SendAllRaw(fd, std::string(fbuf, rn))) {
-            CloseSocket(fd);
+        if (!conn.writeAll(std::string(fbuf, rn))) {
+            conn.Close();
             std::fclose(in);
             err = "发送文件内容失败";
             return false;
         }
         sent += rn;
+        if (progress) progress(sent, static_cast<size_t>(fsize));
     }
     std::fclose(in);
 
     std::string respRaw;
     char rbuf[16384];
     while (true) {
-        const int n = ::recv(fd, rbuf, static_cast<int>(sizeof(rbuf)), 0);
+        const int n = conn.readSome(rbuf, sizeof(rbuf));
         if (n <= 0) break;
         respRaw.append(rbuf, static_cast<size_t>(n));
         if (respRaw.size() > 65536) break;
     }
-    CloseSocket(fd);
+    conn.Close();
 
     const size_t sp1 = respRaw.find(' ');
     const size_t sp2 = respRaw.find(' ', sp1 + 1);

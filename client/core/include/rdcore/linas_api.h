@@ -83,14 +83,22 @@ public:
                     const std::string& newName);
     bool fileDelete(const std::string& share, const std::string& rel);
     /** GET /api/files/download → 流式保存本地 */
+    using FileProgress = std::function<void(size_t done, size_t total)>;
     bool fileDownload(const std::string& share, const std::string& rel,
-                      const std::string& savePath, size_t* sizeOut, std::string& err);
+                      const std::string& savePath, size_t* sizeOut, std::string& err,
+                      FileProgress progress = {});
     /** PUT /api/files/upload → 上传本地文件 */
     bool fileUpload(const std::string& share, const std::string& rel,
-                    const std::string& localPath, size_t* sizeOut, std::string& err);
+                    const std::string& localPath, size_t* sizeOut, std::string& err,
+                    FileProgress progress = {});
 
     /** GET /api/shares → 共享清单 */
     bool shares(std::vector<ShareInfo>& out);
+    /** POST /api/shares {name,protocol,path} → 新建共享 */
+    bool shareCreate(const std::string& name, const std::string& protocol,
+                     const std::string& path, std::string& err);
+    /** DELETE /api/shares?name= → 删除共享（按名称） */
+    bool shareDelete(const std::string& name, std::string& err);
     /** GET /api/disks → 磁盘/挂载/容量清单 */
     bool disks(std::vector<DiskInfo>& out);
     /** GET /api/health → {status, issues[]} */
@@ -136,6 +144,10 @@ public:
     bool trashRows(std::vector<std::map<std::string, std::string>>& out, bool& enabled);
     /** POST /api/trash/purge[?share=]（share 空 = 全部） */
     bool trashPurge(const std::string& share);
+    /** POST /api/trash/restore?share= + {"id"} → 还原单项 */
+    bool trashRestore(const std::string& share, const std::string& id, std::string& err);
+    /** POST /api/trash/purge?share= + {"id"} → 永久删除单项 */
+    bool trashPurgeOne(const std::string& share, const std::string& id, std::string& err);
     /** GET /api/logs?lines= → {lines:[...]} */
     bool logsTail(int lines, std::vector<std::string>& out);
 

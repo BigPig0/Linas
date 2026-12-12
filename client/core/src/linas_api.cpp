@@ -52,6 +52,20 @@ std::string FileQuery(const std::string& share, const std::string& rel) {
     return "?share=" + enc(share) + "&path=" + enc(rel);
 }
 
+std::string UrlEncValue(const std::string& s) {
+    std::string o;
+    char buf[8];
+    for (unsigned char c : s) {
+        if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~')
+            o.push_back(static_cast<char>(c));
+        else {
+            std::snprintf(buf, sizeof(buf), "%%%02X", c);
+            o += buf;
+        }
+    }
+    return o;
+}
+
 } // namespace
 
 LinasApi::LinasApi(std::string baseUrl) { m_http = HttpClient(std::move(baseUrl)); }
@@ -218,15 +232,19 @@ bool LinasApi::fileDelete(const std::string& share, const std::string& rel) {
 }
 
 bool LinasApi::fileDownload(const std::string& share, const std::string& rel,
-                            const std::string& savePath, size_t* sizeOut, std::string& err) {
+                            const std::string& savePath, size_t* sizeOut, std::string& err,
+                            FileProgress progress) {
     return m_http.downloadToFile("/api/files/download" + FileQuery(share, rel), savePath,
-                                 nullptr, sizeOut, err);
+                                 nullptr, sizeOut, err,
+                                 progress ? HttpClient::ProgressFn(progress) : nullptr);
 }
 
 bool LinasApi::fileUpload(const std::string& share, const std::string& rel,
-                          const std::string& localPath, size_t* sizeOut, std::string& err) {
+                          const std::string& localPath, size_t* sizeOut, std::string& err,
+                          FileProgress progress) {
     return m_http.putFile("/api/files/upload" + FileQuery(share, rel), localPath,
-                          nullptr, sizeOut, err);
+                          nullptr, sizeOut, err,
+                          progress ? HttpClient::ProgressFn(progress) : nullptr);
 }
 
 bool LinasApi::shares(std::vector<ShareInfo>& out) {
@@ -246,6 +264,36 @@ bool LinasApi::shares(std::vector<ShareInfo>& out) {
         out.push_back(s);
     }
     cJSON_Delete(root);
+    return true;
+}
+
+bool LinasApi::shareCreate(const std::string& name, const std::string& protocol,
+                           const std::string& path, std::string& err) {
+    err.clear();
+    cJSON* body = cJSON_CreateObject();
+    cJSON_AddStringToObject(body, "name", name.c_str());
+    cJSON_AddStringToObject(body, "protocol", protocol.c_str());
+    cJSON_AddStringToObject(body, "path", path.c_str());
+    cJSON_AddBoolToObject(body, "createDir", 1);
+    char* text = cJSON_PrintUnformatted(body);
+    const std::string payload = text ? text : "{}";
+    cJSON_free(text);
+    cJSON_Delete(body);
+    const HttpResponse resp = postJson("/api/shares", payload);
+    if (!resp.ok()) {
+        err = ExtractError(resp, "创建共享失败");
+        return false;
+    }
+    return true;
+}
+
+bool LinasApi::shareDelete(const std::string& name, std::string& err) {
+    err.clear();
+    const HttpResponse resp = request("DELETE", "/api/shares?name=" + UrlEncValue(name));
+    if (!resp.ok()) {
+        err = ExtractError(resp, "删除共享失败");
+        return false;
+    }
     return true;
 }
 
@@ -546,6 +594,40 @@ bool LinasApi::trashRows(std::vector<std::map<std::string, std::string>>& out, b
 bool LinasApi::trashPurge(const std::string& share) {
     const std::string q = share.empty() ? "/api/trash/purge" : "/api/trash/purge?share=" + share;
     return postJson(q, "{}").ok();
+}
+
+bool LinasApi::trashRestore(const std::string& share, const std::string& id,
+                            std::string& err) {
+    err.clear();
+    cJSON* body = cJSON_CreateObject();
+    cJSON_AddStringToObject(body, "id", id.c_str());
+    char* text = cJSON_PrintUnformatted(body);
+    const std::string payload = text ? text : "{}";
+    cJSON_free(text);
+    cJSON_Delete(body);
+    const HttpResponse resp = postJson("/api/trash/restore" + FileQuery(share, ""), payload);
+    if (!resp.ok()) {
+        err = ExtractError(resp, "还原失败");
+        return false;
+    }
+    return true;
+}
+
+bool LinasApi::trashPurgeOne(const std::string& share, const std::string& id,
+                             std::string& err) {
+    err.clear();
+    cJSON* body = cJSON_CreateObject();
+    cJSON_AddStringToObject(body, "id", id.c_str());
+    char* text = cJSON_PrintUnformatted(body);
+    const std::string payload = text ? text : "{}";
+    cJSON_free(text);
+    cJSON_Delete(body);
+    const HttpResponse resp = postJson("/api/trash/purge" + FileQuery(share, ""), payload);
+    if (!resp.ok()) {
+        err = ExtractError(resp, "删除失败");
+        return false;
+    }
+    return true;
 }
 
 bool LinasApi::logsTail(int lines, std::vector<std::string>& out) {

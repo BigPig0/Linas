@@ -44,6 +44,23 @@ target_include_directories(rdcore PUBLIC
     ${CJSON_INCLUDE_DIR})
 target_link_libraries(rdcore PUBLIC ${NANOPB_LIB} ${CJSON_LIB})
 
+# OpenSSL（安装前缀，客户端 HTTPS 用；隧道/服务端实测仅放行 OpenSSL 指纹）
+find_path(OPENSSL_INCLUDE_DIR openssl/ssl.h
+    PATHS ${CMAKE_INSTALL_PREFIX}/include
+    NO_DEFAULT_PATH)
+find_library(OPENSSL_SSL_LIB NAMES ssl libssl
+    PATHS ${CMAKE_INSTALL_PREFIX}/lib
+    NO_DEFAULT_PATH)
+find_library(OPENSSL_CRYPTO_LIB NAMES crypto libcrypto
+    PATHS ${CMAKE_INSTALL_PREFIX}/lib
+    NO_DEFAULT_PATH)
+if(NOT OPENSSL_INCLUDE_DIR OR NOT OPENSSL_SSL_LIB OR NOT OPENSSL_CRYPTO_LIB)
+    message(FATAL_ERROR "rdcore: 未找到 OpenSSL（先构建安装 openssl 到安装前缀）")
+endif()
+message(STATUS "rdcore: openssl ${OPENSSL_INCLUDE_DIR} / ${OPENSSL_SSL_LIB}")
+target_include_directories(rdcore PUBLIC ${OPENSSL_INCLUDE_DIR})
+target_link_libraries(rdcore PUBLIC ${OPENSSL_SSL_LIB} ${OPENSSL_CRYPTO_LIB})
+
 if(WIN32)
     target_compile_definitions(rdcore PUBLIC
         _WIN32_WINNT=0x0601 NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
