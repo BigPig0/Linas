@@ -47,3 +47,9 @@ www/rdesk-web/
 
 # 本地覆盖配置（含个人路径，不入库）
 conf/linas.local.conf*
+
+# Android（Kotlin 客户端）构建产物与本地 SDK 路径
+/android/.gradle/
+/android/local.properties
+/android/**/build/
+/android/**/*.apk

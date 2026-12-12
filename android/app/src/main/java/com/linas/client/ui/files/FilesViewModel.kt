@@ -1,0 +1,233 @@
+package com.linas.client.ui.files
+
+import android.app.Application
+import android.app.DownloadManager
+import android.net.Uri
+import android.os.Environment
+import android.provider.OpenableColumns
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.linas.api.FileEntry
+import com.linas.api.FileRoot
+import com.linas.api.FsPaths
+import com.linas.client.AppContainer
+import com.linas.client.LinasApp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+data class FilesUiState(
+    val loadingRoots: Boolean = true,
+    val roots: List<FileRoot> = emptyList(),
+    /** null = 停留在「位置」列表。 */
+    val root: FileRoot? = null,
+    val path: String = "",
+    val entries: List<FileEntry> = emptyList(),
+    val writable: Boolean = false,
+    val loading: Boolean = false,
+    val message: String? = null,
+    val error: String? = null,
+)
+
+class FilesViewModel(
+    application: Application,
+    private val container: AppContainer,
+) : AndroidViewModel(application) {
+    private val _state = MutableStateFlow(FilesUiState())
+    val state: StateFlow<FilesUiState> = _state.asStateFlow()
+
+    private val api get() = container.api
+
+    init {
+        loadRoots()
+    }
+
+    fun loadRoots() {
+        _state.update { it.copy(loadingRoots = true, error = null) }
+        run {
+            val roots = api.roots()
+            _state.update {
+                it.copy(loadingRoots = false, roots = roots, root = null, path = "", entries = emptyList())
+            }
+        }
+    }
+
+    fun openRoot(root: FileRoot) = load(root, "")
+
+    fun openDir(entry: FileEntry) {
+        if (!entry.isDir) return
+        val current = _state.value
+        val root = current.root ?: return
+        load(root, FsPaths.child(current.path, entry.name))
+    }
+
+    fun up() {
+        val current = _state.value
+        val root = current.root ?: return
+        if (current.path.isEmpty()) {
+            closeRoot()
+        } else {
+            load(root, FsPaths.parent(current.path))
+        }
+    }
+
+    fun closeRoot() {
+        _state.update { it.copy(root = null, path = "", entries = emptyList(), loading = false) }
+    }
+
+    fun refresh() {
+        val current = _state.value
+        val root = current.root
+        if (root == null) {
+            loadRoots()
+        } else {
+            load(root, current.path)
+        }
+    }
+
+    fun mkdir(name: String) {
+        val current = _state.value
+        val root = current.root ?: return
+        val target = name.trim()
+        if (target.isEmpty()) return
+        run {
+            api.mkdir(root, FsPaths.child(current.path, target))
+            _state.update { it.copy(message = "已创建「$target」") }
+            refresh()
+        }
+    }
+
+    fun rename(entry: FileEntry, newName: String) {
+        val current = _state.value
+        val root = current.root ?: return
+        val target = newName.trim()
+        if (target.isEmpty() || target == entry.name) return
+        run {
+            api.rename(root, FsPaths.child(current.path, entry.name), target)
+            _state.update { it.copy(message = "已重命名为「$target」") }
+            refresh()
+        }
+    }
+
+    fun delete(entry: FileEntry) {
+        val current = _state.value
+        val root = current.root ?: return
+        run {
+            api.delete(root, FsPaths.child(current.path, entry.name))
+            _state.update { it.copy(message = "已删除「${entry.name}」") }
+            refresh()
+        }
+    }
+
+    fun upload(uri: Uri) {
+        val current = _state.value
+        val root = current.root ?: return
+        run {
+            val meta = readMeta(uri) ?: throw IllegalStateException("无法读取文件信息")
+            val resolver = getApplication<Application>().contentResolver
+            _state.update { it.copy(message = "正在上传 ${meta.name}") }
+            api.upload(root, current.path, meta.name, meta.size) {
+                resolver.openInputStream(uri) ?: throw IllegalStateException("无法打开文件")
+            }
+            _state.update { it.copy(message = "已上传 ${meta.name}") }
+            refresh()
+        }
+    }
+
+    fun download(entry: FileEntry) {
+        val current = _state.value
+        val root = current.root ?: return
+        val token = container.tokens.token
+        if (token.isNullOrEmpty()) {
+            _state.update { it.copy(error = "登录已失效，请重新登录") }
+            return
+        }
+        val app = getApplication<Application>()
+        val manager = app.getSystemService(DownloadManager::class.java)
+        if (manager == null) {
+            _state.update { it.copy(error = "系统下载服务不可用") }
+            return
+        }
+        val url = api.downloadUrl(root, FsPaths.child(current.path, entry.name))
+        val request = DownloadManager.Request(Uri.parse(url))
+            .addRequestHeader("Authorization", "Bearer $token")
+            .setTitle(entry.name)
+            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, entry.name)
+        manager.enqueue(request)
+        _state.update { it.copy(message = "已开始下载 ${entry.name}") }
+    }
+
+    fun consumeMessage() {
+        _state.update { it.copy(message = null) }
+    }
+
+    fun consumeError() {
+        _state.update { it.copy(error = null) }
+    }
+
+    private fun load(root: FileRoot, path: String) {
+        _state.update { it.copy(root = root, path = path, loading = true, error = null) }
+        run {
+            val listing = api.list(root, path)
+            _state.update {
+                it.copy(loading = false, entries = sortEntries(listing.entries), writable = listing.writable)
+            }
+        }
+    }
+
+    private fun run(task: suspend () -> Unit) {
+        viewModelScope.launch {
+            try {
+                task()
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(loading = false, loadingRoots = false, error = e.message ?: "请求失败")
+                }
+            }
+        }
+    }
+
+    private data class DocMeta(val name: String, val size: Long)
+
+    private suspend fun readMeta(uri: Uri): DocMeta? = withContext(Dispatchers.IO) {
+        val resolver = getApplication<Application>().contentResolver
+        var name = "upload.bin"
+        var size = -1L
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
+            ?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIndex >= 0 && !cursor.isNull(nameIndex)) {
+                        name = cursor.getString(nameIndex) ?: name
+                    }
+                    val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) {
+                        size = cursor.getLong(sizeIndex)
+                    }
+                }
+            }
+        if (size < 0) null else DocMeta(name, size)
+    }
+
+    companion object {
+        private fun sortEntries(entries: List<FileEntry>): List<FileEntry> =
+            entries.sortedWith(
+                compareByDescending<FileEntry> { it.isDir }.thenBy { it.name.lowercase() }
+            )
+
+        val Factory = viewModelFactory {
+            initializer {
+                val app = this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY] as LinasApp
+                FilesViewModel(app, app.container)
+            }
+        }
+    }
+}

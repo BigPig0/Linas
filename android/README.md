@@ -1,0 +1,83 @@
+# Linas Android 客户端
+
+Linas NAS 的原生 Android 客户端（Kotlin + Jetpack Compose），普通用户视角：
+登录、浏览文件、上传/下载、新建目录、重命名、删除。服务端**零改动**，全部走
+既有 REST API（`../doc/api.md`）。
+
+这不是 `client/` 目录里那个 C++/xamlui 桌面端的移植——xamlui 的 Android 后端目前
+只是骨架，因此 Android 端独立用 Kotlin 实现；只有后续的远程桌面模块才会通过 NDK
+复用 `client/core` 的协议代码（见 `../doc/android_client_plan.md`）。
+
+## 构建
+
+前置：
+
+- JDK 17（AGP 8.7 基线）
+- Android SDK：`platforms;android-35`、`build-tools;35.0.0`、`platform-tools`
+- 不需要 NDK（当前范围不含远控）
+
+```bash
+# 1) 指定 SDK（三选一）
+export ANDROID_HOME=$HOME/Android/Sdk        # 或写 local.properties: sdk.dir=...
+# 2) 构建
+cd Linas/android
+./gradlew :app:assembleDebug
+# 3) 安装（真机）
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+首次构建会下载 Gradle 8.9 与依赖（约 1GB）；`gradle.properties` 已按低内存机器
+调过（`-Xmx1536m`、`-Dorg.gradle.parallel=false`、Kotlin 编译在进程内）。
+
+版本锁定在 `build.gradle.kts`：AGP 8.7.3 / Gradle 8.9 / Kotlin 2.0.21 /
+Compose BOM 2024.10.01 / OkHttp 4.12.0 / kotlinx-serialization 1.7.3。
+`compileSdk=35`、`minSdk=26`、`targetSdk=35`。
+
+## 服务器地址与 HTTPS
+
+- 登录页只填 `IP:端口` 也会自动补 `http://`。
+- Android 9+ 默认禁止明文流量：`res/xml/network_security_config.xml` 允许明文，
+  方便局域网 NAS；公网部署请用服务端 TLS（`USE_TLS` + `tlsRedirectPort`）。
+- **自签证书暂不支持**：App 只信任系统 CA。Android 7+ 用户手动安装的 CA 对 App
+  不生效，所以自签 HTTPS 会握手失败——这是下一步要补的信任流程。
+
+## 目录结构
+
+```
+android/
+  app/        应用壳：登录 / 文件 / 我的
+  core-api/   REST 客户端（OkHttp + kotlinx.serialization）与令牌存储
+```
+
+`core-api` 里两个关键约定（对齐服务端实现，容易踩）：
+
+- `@private` 等网盘/共享根 → `/api/files*`；
+- `mount:<id>` 本地文件夹根 → `/api/mounts/*`（`/api/files` 不解析 `mount:`）。
+
+令牌用 Android Keystore 的 AES-GCM 加密后存 SharedPreferences（不上传、不明文）。
+
+## 当前范围（P0 + P1）
+
+已实现：
+
+- 登录（含两步验证 `/api/login/2fa`）、令牌持久化、启动时校验 `/api/profile`、退出登录
+- 位置列表（`/api/files/roots`，含本地文件夹与只读标记）
+- 目录浏览（返回键逐级返回）、空目录提示
+- 下载：系统 DownloadManager + Bearer 头，保存到「下载」目录并显示通知
+- 上传：系统文件选择器，流式 PUT（`/api/files/upload`、`/api/mounts/upload`）
+- 新建目录、重命名、删除（文件进回收站）
+
+未实现（按 `../doc/android_client_plan.md` 的阶段推进）：
+
+- 相册 / 影视 / 音乐 / 下载任务 / 分享链接 / 同步
+- 缩略图与媒体票据（`/api/ticket`）
+- 断点续传（`/api/files/upload/init` + `PATCH` + `/complete`）
+- 回收站视图与恢复
+- 远程桌面（NDK 复用 `client/core`）
+- 自签证书信任、单元测试
+
+## 约定
+
+- 路径/名称一律 URL 编码（`+` 换成 `%20`），服务端按 form-urlencoded 解析。
+- 上传必须已知文件长度（服务端按声明长度接管请求体）；SAF 拿不到大小时会提示失败。
+- 下载重名文件由 DownloadManager 处理；若目标已存在可能失败，后续改用 MediaStore。

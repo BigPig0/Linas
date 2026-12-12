@@ -1,0 +1,80 @@
+# Linas Android 客户端方案（Kotlin / Compose）
+
+> 版本：2026-12-12（P0+P1 代码落地）
+> 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
+> 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
+
+## 1. 结论
+
+- **不复用 xamlui**：其 Android 后端只是合成骨架；Android 端用 Kotlin + Compose 独立实现。
+- **不移植 `client/core` 的 HTTP/WS**：那是阻塞式 POSIX socket 且只有 `http://`；
+  Android 端 REST 用 OkHttp，WebSocket 用 OkHttp WS。
+- **`client/core` 只在远控模块复用**（NDK 编译 arm64）：rendezvous 信令、中继、
+  Message 协议、nanopb/cJSON 都已是平台无关代码（`proto/gen/*.pb.c` 已入库，
+  构建时不需要 protoc）。
+- 服务端零改动：全部能力都有既有 REST/WS 接口。
+
+## 2. 为什么这样分层
+
+| 层 | 选型 | 理由 |
+|---|---|---|
+| UI | Jetpack Compose + Material3 | 原生体验；与桌面端 UI 无绑定 |
+| 网络 | OkHttp 4.12 | HTTP/2、连接池、范围请求、DownloadManager 兼容 |
+| JSON | kotlinx.serialization | 编译期序列化，字段容错（`ignoreUnknownKeys`） |
+| 令牌 | Keystore AES-GCM + SharedPreferences | 不引入已废弃的 security-crypto |
+| 播放 | Media3 ExoPlayer（后续） | 原生支持 Range / HLS；配合服务端转码兜底 |
+| 远控 | NDK + `client/core` + MediaCodec | 协议已实现；VP8 用系统解码器，省一个 libvpx |
+
+## 3. 接口映射（含两套根路径）
+
+| 能力 | 我的网盘/共享根 | 本地文件夹（`mount:<id>`） |
+|---|---|---|
+| 位置列表 | `GET /api/files/roots`（两种根都在这里返回） | 同左 |
+| 列目录 | `GET /api/files?share=&path=` | `GET /api/mounts/list?mount=&path=` |
+| 下载 | `GET /api/files/download` | `GET /api/mounts/download` |
+| 上传 | `PUT /api/files/upload` | `PUT /api/mounts/upload` |
+| 新建目录 | `POST /api/files/mkdir?share=&path=` | `POST /api/mounts/mkdir` `{mount,path}` |
+| 重命名 | `POST /api/files/rename?share=&path=` + `{newName}` | `POST /api/mounts/rename` `{mount,path,newName}` |
+| 删除 | `DELETE /api/files?share=&path=` | `POST /api/mounts/delete` `{mount,path}` |
+
+`/api/files` **不解析** `mount:` 前缀（服务端只有收藏接口特判），所以客户端必须在
+`core-api` 里按根类型分流——这是最容易踩的坑。
+
+其他关键点：
+
+- 登录：`POST /api/login`；两步验证时返回 `{need2fa:true, challenge}`，再走
+  `POST /api/login/2fa {challenge,code}`（该接口只返回 token，角色需 `GET /api/profile`）。
+- 媒体类 GET（缩略图/海报/播放/转码）只认短时票据：`POST /api/ticket` 后拼
+  `?ticket=`，不能把长期令牌放进 URL。
+- WS 通知：`/ws?token=<token>`（浏览器不能给 WS 设头，服务端因此支持 query 令牌）。
+- 查询串按 form-urlencoded 解析：`+` 会被还原成空格，客户端编码时统一替换为 `%20`。
+
+## 4. 阶段计划
+
+| 阶段 | 内容 | 状态 |
+|---|---|---|
+| P0 | 工程骨架、登录/2FA、令牌持久化、应用壳 | 代码完成 |
+| P1 | 文件：位置/浏览/上传/下载/目录/重命名/删除 | 代码完成 |
+| P2 | 相册（缩略图+票据）、影视/音乐（ExoPlayer + 进度上报） | 待做 |
+| P3 | 下载任务、WS 通知、分享链接 | 待做 |
+| P4 | 照片自动备份（ContentObserver + WorkManager） | 待做 |
+| P5 | 远程桌面（NDK 复用 `client/core`） | 待做 |
+
+## 5. 风险与待决
+
+| 风险 | 说明 / 对策 |
+|---|---|
+| 自签证书 | App 只信任系统 CA，用户装的 CA 对 App 无效。需要在 P2 前提供「信任此服务器证书」流程（指纹确认 + 自定义 TrustManager），或推动服务端用公共证书。 |
+| 明文 HTTP | 局域网可用；公网必须 TLS。 |
+| 上传无断点 | 服务端有 init/PATCH/complete 分块接口，大文件应迁移过去。 |
+| 后台长连接 | Doze 会断开 WS：只在前台/前台服务保持，任务用 WorkManager。 |
+| 视频兼容 | 优先 `/api/videos/transcode`（H.264/AAC fMP4）；原文件流作为可选。 |
+| 远控打洞 | 蜂窝网络 UDP 打洞成功率低，按中继 21117 为主路径设计；触控坐标需按 `PeerInfo.displays` 归一化。 |
+| 16KB 页 | Android 15+ 要求 native 库 16KB 对齐，NDK 用 r27+ 构建。 |
+
+## 6. 未定事项
+
+- 应用包名（当前 `com.linas.client`）与发布签名方式。
+- 是否做平板/横屏自适应（文件表格视图）。
+- 照片备份与 `/api/sync/v1` 的关系（独立上传 vs 同步协议）。
+- 远控是只做主控端，还是同时提供被控能力。

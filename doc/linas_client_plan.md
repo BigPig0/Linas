@@ -182,6 +182,7 @@ M-被控先接受官方主控端——每端独立验收。规格见 `client/doc
 - 是否保留 WS 信令路径（21118）作为必选备用，或仅 UDP/TCP（建议保留——网页端经验可直接复用）
 - 安装器形态（MSI / 单 exe 静音安装 / 绿色版）
 - macOS：xamlui macos 平台层为桩——列为待定，与 M8 一并评估
+- Android：已按独立 Kotlin/Compose 方案启动（见 `android_client_plan.md`），xamlui 不参与
 - 业务模块先后顺序（M5 文件 / M6 媒体下载通知）按实际需求可调
 
 ## 9. 云盘与同步的 UI 操作入口
