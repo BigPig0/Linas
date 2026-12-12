@@ -5898,6 +5898,9 @@ async function renderDownloads(panel) {
   catch (e) { /* 保持默认，页面显示不可用 */ }
   state.downloadInfo = info;
   state.downloadEnabled = !!info.enabled;
+  // 详情区默认隐藏：重进页面时清空选中，点击任务行才展开
+  dlDetailId = '';
+  dlDetailTask = null;
 
   const enabled = !!info.enabled && !!info.engineReady;
   const btOn = !!info.bt;
@@ -5928,7 +5931,7 @@ async function renderDownloads(panel) {
         (enabled ? '<p class="muted">加载中…</p>'
                  : '<p class="muted">离线下载未启用：请管理员在配置中开启 [Download] enable。</p>') +
       '</div>' +
-      '<div id="dlDetailBox" class="dl-detail-box dl-split-detail">' +
+      '<div id="dlDetailBox" class="dl-detail-box dl-split-detail" hidden>' +
         '<p class="muted">点击任务行查看详情</p>' +
       '</div>' +
     '</div>';
@@ -6010,13 +6013,29 @@ async function showDownloadDetail(id, force) {
   }
 }
 
+/** 关闭详情区：隐藏并清除选中行；再次点击任意任务行可重新打开 */
+function closeDownloadDetail() {
+  dlDetailId = '';
+  dlDetailTask = null;
+  const box = document.getElementById('dlDetailBox');
+  if (box) {
+    box.hidden = true;
+    box.innerHTML = '<p class="muted">点击任务行查看详情</p>';
+  }
+  document.querySelectorAll('#dlTaskTbody tr.dl-selected').forEach(tr =>
+    tr.classList.remove('dl-selected'));
+}
+
 /** 选中行被删除/过滤后清空详情区 */
 function clearDownloadDetailIfGone(aliveIds) {
   if (dlDetailId && !aliveIds.has(dlDetailId)) {
     dlDetailId = '';
     dlDetailTask = null;
     const box = document.getElementById('dlDetailBox');
-    if (box) box.innerHTML = '<p class="muted">点击任务行查看详情</p>';
+    if (box) {
+      box.hidden = true;
+      box.innerHTML = '<p class="muted">点击任务行查看详情</p>';
+    }
   }
 }
 
@@ -6037,6 +6056,7 @@ function renderDownloadDetailTabs(box, task) {
         ` data-dltab="${k}">${esc(label)}</button>`).join('') +
       '<span class="dl-spacer"></span>' +
       '<button type="button" class="dl-tab-refresh" data-dl-refresh-detail>刷新</button>' +
+      '<button type="button" class="dl-tab-refresh" data-dl-close-detail title="关闭详情">✕</button>' +
     '</div>' +
     '<div class="dl-tab-body">' + dlTabContent(dlDetailTab, task) + '</div>';
   box.querySelectorAll('[data-dltab]').forEach(b => b.onclick = () => {
@@ -6045,6 +6065,8 @@ function renderDownloadDetailTabs(box, task) {
   });
   const rb = box.querySelector('[data-dl-refresh-detail]');
   if (rb) rb.onclick = () => showDownloadDetail(dlDetailId, true);
+  const cb = box.querySelector('[data-dl-close-detail]');
+  if (cb) cb.onclick = closeDownloadDetail;
   wireDownloadDetailTab(box, task, dlDetailTab);
 }
 
@@ -6099,11 +6121,11 @@ function dlFilesHtml(task) {
     return '<p class="muted">该任务没有文件清单（单文件任务以下载进度为准）。</p>';
   return '<div class="dl-files">' +
     task.files.map(f => {
-      const fpct = f.size > 0
-        ? Math.min(100, Math.round((f.downloaded || 0) / f.size * 100)) : 0;
+      // 与任务列表同口径：千分位去尾，未下载完不会进位到 100%
+      const fpct = dlPct(f.downloaded, f.size);
       return `<label><input type="checkbox" data-dl-file="${f.index}"` +
         (f.selected ? ' checked' : '') + `> ${esc(f.path)} ` +
-        `<small class="muted">${humanSize(f.downloaded || 0)} / ${humanSize(f.size)}（${fpct}%）</small></label>`;
+        `<small class="muted">${humanSize(f.downloaded || 0)} / ${humanSize(f.size)}（${dlPctText(fpct)}）</small></label>`;
     }).join('') +
     '</div><button data-dl-save-files="' + task.id + '">保存文件选择</button>';
 }
@@ -6149,9 +6171,12 @@ function renderSaveDetail(box, jobId, st) {
     (st.target ? `<div>目标：${esc(st.target)}</div>` : '') +
     '</div>' +
     '<div class="dl-detail-foot">' +
-    '<button data-dl-refresh-save="' + esc(jobId) + '">刷新</button></div>';
+    '<button data-dl-refresh-save="' + esc(jobId) + '">刷新</button>' +
+    ' <button data-dl-close-detail title="关闭详情">✕</button></div>';
   const rb = box.querySelector('[data-dl-refresh-save]');
   if (rb) rb.onclick = () => showDownloadDetail(jobId, true);
+  const cb = box.querySelector('[data-dl-close-detail]');
+  if (cb) cb.onclick = closeDownloadDetail;
 }
 
 /** 详情各 tab 的交互绑定（限速 / 文件选择 / 追加 tracker）。 */
