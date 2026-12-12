@@ -41,7 +41,7 @@ public:
     bool ConnectRelay(const std::string& signalingHost, uint16_t signalingPort,
                       const std::string& signalingPrefix,
                       const std::string& peerId, const std::string& linasToken,
-                      int timeoutSec, RdeskRelayResult& out);
+                      int timeoutSec, bool tls, RdeskRelayResult& out);
 
     /** 中继挂上后的会话收帧回调 */
     void OnFrame(FrameCb cb) { m_frameCb = std::move(cb); }

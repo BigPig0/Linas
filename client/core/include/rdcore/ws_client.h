@@ -6,6 +6,9 @@
 
 #include "rdcore/net.h"
 
+struct ssl_st;
+struct ssl_ctx_st;
+
 namespace lrd {
 
 /**
@@ -20,9 +23,9 @@ public:
 
     ~WsClient();
 
-    /** 连接 ws://host:port<path>（仅 http 升级，无 TLS） */
+    /** 连接 ws(s)://host:port<path>；tls=true 走 OpenSSL（wss） */
     bool Connect(const std::string& host, uint16_t port, const std::string& path,
-                 int timeoutSec, std::string& err);
+                 int timeoutSec, std::string& err, bool tls = false);
     void Close();
 
     bool IsOpen() const { return m_fd != kInvalidSocket; }
@@ -40,8 +43,11 @@ private:
     bool SendFrame(uint8_t opcode, const std::string& payload);
     bool SendAll(const std::string& data);
     bool ReadAll(std::string& out, size_t n);
+    int RecvSome(char* buf, int len);
 
     socket_t m_fd = kInvalidSocket;
+    ssl_st* m_ssl = nullptr;
+    ssl_ctx_st* m_sslCtx = nullptr;
     std::string m_rx;            // 未解析完的接收缓冲
     MessageCb m_messageCb;
     CloseCb m_closeCb;

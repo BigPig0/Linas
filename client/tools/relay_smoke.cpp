@@ -42,7 +42,7 @@ int main(int argc, char** argv) {
     link.OnFrame([](const std::string& f) {
         if (f.empty()) std::printf("[link] 会话通道关闭\n");
     });
-    if (!link.ConnectRelay(wsHost, wsPort, prefix, peerId, linasToken, timeout, r)) {
+    if (!link.ConnectRelay(wsHost, wsPort, prefix, peerId, linasToken, timeout, false, r)) {
         std::fprintf(stderr, "连接失败: %s\n", r.error.c_str());
         return 1;
     }

@@ -82,7 +82,7 @@ bool EncodeRequestRelay(const std::string& id, const std::string& uuid, std::str
 bool RdeskLink::ConnectRelay(const std::string& signalingHost, uint16_t signalingPort,
                              const std::string& signalingPrefix,
                              const std::string& peerId, const std::string& linasToken,
-                             int timeoutSec, RdeskRelayResult& out) {
+                             int timeoutSec, bool tls, RdeskRelayResult& out) {
     // token 做 URL 百分号编码（保守集合：仅字母数字与 -_. 保留）
     auto urlEnc = [](const std::string& v) {
         static const char* hex = "0123456789ABCDEF";
@@ -106,7 +106,7 @@ bool RdeskLink::ConnectRelay(const std::string& signalingHost, uint16_t signalin
     WsClient ws;
     std::string err;
     if (!ws.Connect(signalingHost, signalingPort,
-                    prefix + "/ws/id?token=" + urlEnc(linasToken), timeoutSec, err)) {
+                    prefix + "/ws/id?token=" + urlEnc(linasToken), timeoutSec, err, tls)) {
         out.error = "信令 WS 连接失败: " + err;
         return false;
     }
@@ -159,7 +159,7 @@ bool RdeskLink::ConnectRelay(const std::string& signalingHost, uint16_t signalin
     m_relayClosed = false;
     if (!m_relayWs.Connect(signalingHost, signalingPort,
                            prefix + "/ws/relay?token=" + urlEnc(linasToken),
-                           timeoutSec, err)) {
+                           timeoutSec, err, tls)) {
         out.error = "中继 WS 连接失败: " + err;
         return false;
     }

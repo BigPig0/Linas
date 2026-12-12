@@ -3,6 +3,9 @@
 #include <cctype>
 #include <vector>
 
+#include <openssl/err.h>
+#include <openssl/ssl.h>
+
 #include "rdcore/base64.h"
 #include "rdcore/log.h"
 #include "rdcore/net.h"
@@ -22,11 +25,44 @@ std::string Lower(std::string s) {
 WsClient::~WsClient() { Close(); }
 
 bool WsClient::Connect(const std::string& host, uint16_t port, const std::string& path,
-                       int timeoutSec, std::string& err) {
+                       int timeoutSec, std::string& err, bool tls) {
     socket_t fd = kInvalidSocket;
     if (!TcpConnect(host, port, timeoutSec * 1000, fd, err)) return false;
     m_fd = fd;
     SetSocketTimeout(m_fd, timeoutSec * 1000);
+
+    if (tls) {
+        SSL_CTX* ctx = SSL_CTX_new(TLS_client_method());
+        if (ctx == nullptr) {
+            err = "wss 上下文初始化失败";
+            Close();
+            return false;
+        }
+        SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, nullptr);
+        SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
+        SSL* ssl = SSL_new(ctx);
+        if (ssl == nullptr) {
+            SSL_CTX_free(ctx);
+            err = "wss 会话初始化失败";
+            Close();
+            return false;
+        }
+        SSL_set_tlsext_host_name(ssl, host.c_str());
+        SSL_set_fd(ssl, static_cast<int>(m_fd));
+        if (SSL_connect(ssl) != 1) {
+            unsigned long e = ERR_get_error();
+            char ebuf[128] = {};
+            if (e != 0) ERR_error_string_n(e, ebuf, sizeof(ebuf));
+            err = std::string("wss 握手失败") + (ebuf[0] ? std::string("：") + ebuf : "");
+            ERR_clear_error();
+            SSL_free(ssl);
+            SSL_CTX_free(ctx);
+            Close();
+            return false;
+        }
+        m_ssl = ssl;
+        m_sslCtx = ctx;
+    }
 
     const std::vector<uint8_t> nonce = RandomBytes(16);
     const std::string key = Base64Encode(nonce.data(), nonce.size());
@@ -45,7 +81,7 @@ bool WsClient::Connect(const std::string& host, uint16_t port, const std::string
     std::string resp;
     char buf[1024];
     while (resp.find("\r\n\r\n") == std::string::npos) {
-        const int n = ::recv(m_fd, buf, static_cast<int>(sizeof(buf)), 0);
+        const int n = RecvSome(buf, static_cast<int>(sizeof(buf)));
         if (n <= 0) {
             err = "升级应答读取失败/超时";
             Close();
@@ -64,6 +100,15 @@ bool WsClient::Connect(const std::string& host, uint16_t port, const std::string
 }
 
 void WsClient::Close() {
+    if (m_ssl != nullptr) {
+        SSL_shutdown(m_ssl);
+        SSL_free(m_ssl);
+        m_ssl = nullptr;
+    }
+    if (m_sslCtx != nullptr) {
+        SSL_CTX_free(m_sslCtx);
+        m_sslCtx = nullptr;
+    }
     if (m_fd != kInvalidSocket) {
         CloseSocket(m_fd);
         m_fd = kInvalidSocket;
@@ -74,12 +119,23 @@ void WsClient::Close() {
 bool WsClient::SendAll(const std::string& data) {
     size_t sent = 0;
     while (sent < data.size()) {
-        const int n = ::send(m_fd, data.data() + sent,
-                             static_cast<int>(data.size() - sent), 0);
+        int n = 0;
+        if (m_ssl != nullptr) {
+            n = SSL_write(m_ssl, data.data() + sent,
+                          static_cast<int>(data.size() - sent));
+        } else {
+            n = ::send(m_fd, data.data() + sent,
+                       static_cast<int>(data.size() - sent), 0);
+        }
         if (n <= 0) return false;
         sent += static_cast<size_t>(n);
     }
     return true;
+}
+
+int WsClient::RecvSome(char* buf, int len) {
+    if (m_ssl != nullptr) return SSL_read(m_ssl, buf, len);
+    return ::recv(m_fd, buf, len, 0);
 }
 
 bool WsClient::SendFrame(uint8_t opcode, const std::string& payload) {
@@ -111,10 +167,14 @@ bool WsClient::SendPong(const std::string& echoPayload) { return SendFrame(0xA, 
 
 void WsClient::Pump(int timeoutMs) {
     if (m_fd == kInvalidSocket) return;
-    if (WaitSocket(m_fd, false, timeoutMs) <= 0) return;
+    if (WaitSocket(m_fd, false, timeoutMs) <= 0) {
+        // TLS 可能已有解密后数据待读：WANT_READ 时 ssl_read 仍可返回数据，
+        // 但 wait 超时说明无新数据，直接返回即可
+        return;
+    }
 
     char buf[16384];
-    const int n = ::recv(m_fd, buf, static_cast<int>(sizeof(buf)), 0);
+    const int n = RecvSome(buf, static_cast<int>(sizeof(buf)));
     if (n <= 0) {
         Close();
         return;
