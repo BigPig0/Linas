@@ -330,11 +330,11 @@ std::set<std::string> CVideoStore::ReferencedPosters() {
     };
     if(auto r = m_db.Query("SELECT poster FROM video_items WHERE poster IS NOT NULL AND poster != ''")) {
         while(r->Next())
-            add(r->GetString(0));
+            add(r->GetString(1));
     }
     if(auto r = m_db.Query("SELECT poster FROM audio_items WHERE poster IS NOT NULL AND poster != ''")) {
         while(r->Next())
-            add(r->GetString(0));
+            add(r->GetString(1));
     }
     return out;
 }

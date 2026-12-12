@@ -1863,23 +1863,6 @@ bool CShareManager::BuildSftpExposed() {
     return true;
 }
 
-bool CShareManager::LookupUser(const std::string& name, User& out) const {
-    // 免认证模式：任意来访者按管理员处理（与 WebDAV 的 guest 语义一致）
-    if(!m_requireAuth) {
-        out.name = name.empty() ? "guest" : name;
-        out.role = "admin";
-        return true;
-    }
-    if(m_auth != nullptr && m_auth->GetUser(name, out))
-        return true;
-    if(name == m_fallbackUser) {
-        out.name = name;
-        out.role = "admin";
-        return true;
-    }
-    return false;
-}
-
 const ShareDef* CShareManager::ShareOfVPath(const std::string& vpath) const {
     const ShareDef* best = nullptr;
     size_t bestLen = 0;

@@ -1389,6 +1389,24 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             return;
         }
         cJSON* root = VideoToJson(item);
+        // 音轨编码探测：TrueHD/DTS/AC3 等 HTML5 <video> 解不了（画面正常但无声），
+        // 前端据此默认切到「视频直通 + 音频转 AAC」通道
+        {
+            const std::string audioCodec = ProbeAudioCodecName(item.path);
+            bool supported = true;
+            if(!audioCodec.empty()) {
+                static const char* const kBrowserAudio[] = {"aac", "mp3", "opus",
+                                                            "vorbis", "flac"};
+                supported = false;
+                for(const char* ok : kBrowserAudio)
+                    if(audioCodec == ok) {
+                        supported = true;
+                        break;
+                    }
+            }
+            cJSON_AddStringToObject(root, "audioCodec", audioCodec.c_str());
+            cJSON_AddBoolToObject(root, "audioUnsupported", !supported);
+        }
         CVideoStore::Progress progress;
         if(store.GetProgress(id, me, progress))
             AttachProgress(root, progress);
@@ -1512,8 +1530,11 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         CTranscodeSession::Options options;
         const int maxHeight = QueryInt(query, "maxHeight", 720);
         options.maxHeight = maxHeight > 0 ? maxHeight : 0;
+        // 视频直通（只转音轨）：画面浏览器能解、音轨（TrueHD/DTS/AC3）不能解时用，
+        // CPU 开销几乎为零且画质无损；maxHeight 直通模式下忽略
+        options.copyVideo = (UrlDecode(QueryValue(query, "video")) == "copy");
         options.videoBitrateKbps = std::max(200, QueryInt(query, "vBitrate", 2000));
-        options.audioBitrateKbps = std::max(32, QueryInt(query, "aBitrate", 128));
+        options.audioBitrateKbps = std::max(32, QueryInt(query, "aBitrate", 192));
         const std::string start = QueryValue(query, "start");
         options.startSec = start.empty() ? 0.0 : std::strtod(start.c_str(), nullptr);
 
@@ -1532,9 +1553,13 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             return;
         }
         m_transcodeActive.fetch_add(1);
-        LINAS_INFO("在线转码开始：%s（%dp, %dkbps，进行中 %d）", item.path.c_str(),
-                   options.maxHeight, options.videoBitrateKbps,
-                   m_transcodeActive.load());
+        if(options.copyVideo)
+            LINAS_INFO("在线转码（视频直通+音频 %dkbps）：%s（进行中 %d）", item.path.c_str(),
+                       options.audioBitrateKbps, m_transcodeActive.load());
+        else
+            LINAS_INFO("在线转码开始：%s（%dp, %dkbps，进行中 %d）", item.path.c_str(),
+                       options.maxHeight, options.videoBitrateKbps,
+                       m_transcodeActive.load());
         response.async = true;
         response.chunked = true;          // 必须同时置位：否则连接会在处理函数返回时结束
         response.WriteHead(200, "OK",
