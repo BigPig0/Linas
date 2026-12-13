@@ -445,7 +445,13 @@ void CTranscodeSession::Worker() {
             cleanup();
             return;
         }
-        out.video->codecpar->codec_tag = 0;   // 交给 mp4 muxer 选标签（hvc1/hev1 等）
+        out.video->codecpar->codec_tag = 0;   // 默认交给 mp4 muxer 选标签
+        // HEVC 必须用 hvc1（Edge/Chromium 平台解码器只认 out-of-band 参数集的 hvc1；
+        // 默认的 hev1 会 MEDIA_ERR_SRC_NOT_SUPPORTED）；H.264 用 avc1
+        if(vIn->codecpar->codec_id == AV_CODEC_ID_HEVC)
+            out.video->codecpar->codec_tag = MKTAG('h', 'v', 'c', '1');
+        else if(vIn->codecpar->codec_id == AV_CODEC_ID_H264)
+            out.video->codecpar->codec_tag = MKTAG('a', 'v', 'c', '1');
         out.video->time_base = vIn->time_base;
         out.video->avg_frame_rate = vIn->avg_frame_rate;
         out.video->r_frame_rate = vIn->r_frame_rate;
@@ -536,16 +542,21 @@ void CTranscodeSession::Worker() {
         const AVCodec* vcodec = avcodec_find_decoder(vIn->codecpar->codec_id);
         if(vcodec != nullptr) {
             vdec = avcodec_alloc_context3(vcodec);
-            if(vdec != nullptr && avcodec_parameters_to_context(vdec, vIn->codecpar) == 0)
+            if(vdec != nullptr && avcodec_parameters_to_context(vdec, vIn->codecpar) == 0) {
+                vdec->thread_count = 0;   // 0 = 自动（本机 4 核）；默认 1 线程解 10bit HEVC 远低于实时
+                vdec->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
                 avcodec_open2(vdec, vcodec, nullptr);
+            }
         }
     }
     if(aIn != nullptr) {
         const AVCodec* acodec = avcodec_find_decoder(aIn->codecpar->codec_id);
         if(acodec != nullptr) {
             adec = avcodec_alloc_context3(acodec);
-            if(adec != nullptr && avcodec_parameters_to_context(adec, aIn->codecpar) == 0)
+            if(adec != nullptr && avcodec_parameters_to_context(adec, aIn->codecpar) == 0) {
+                adec->thread_count = 0;
                 avcodec_open2(adec, acodec, nullptr);
+            }
         }
     }
     if(!m_options.copyVideo && vdec == nullptr) {
