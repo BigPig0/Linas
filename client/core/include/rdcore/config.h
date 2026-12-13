@@ -29,6 +29,7 @@ struct ClientConfig {
     std::string username;
     std::string role;
     std::string password;                 // 「记住密码」勾选时保存
+    bool navCollapsed = false;            // 左侧导航收起状态（记忆）
     bool rememberPassword = false;
     bool autoLogin = false;               // 启动时自动登录（token 失效则用记住的密码）
 

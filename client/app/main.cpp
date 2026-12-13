@@ -81,7 +81,7 @@ protected:
 
         auto window = std::make_shared<Window>();
         window->setTitle("Linas 客户端");
-        window->setSize({900, 640});
+        window->setSize({1280, 820});
         window->setStartupLocation(WindowStartupLocation::CenterScreen);
         window->setBackground(Color::fromRgb(0xF3F4F6));
         m_ctx.window = window;
@@ -266,6 +266,7 @@ private:
         auto root = std::make_shared<Grid>();
         root->columns({GridLength::Pixel(220), GridLength::Star(1)});
         root->rows({GridLength::Star(1)});
+        m_root = root;
 
         // ---- 左侧导航（对照 web 管理页：品牌 + 三组 + 底部状态/退出）----
         auto side = std::make_shared<Border>();
@@ -294,9 +295,10 @@ private:
         logoText->setVerticalAlignment(VerticalAlignment::Center);
         logo->setChild(std::static_pointer_cast<Element>(logoText));
         brand->add(std::static_pointer_cast<Element>(logo));
-        auto brandName = linas::MakeText("Linas", 20);
-        brandName->setVerticalAlignment(VerticalAlignment::Center);
-        brand->add(std::static_pointer_cast<Element>(brandName));
+        m_brandRow = brand;
+        m_brandName = linas::MakeText("Linas", 20);
+        m_brandName->setVerticalAlignment(VerticalAlignment::Center);
+        brand->add(std::static_pointer_cast<Element>(m_brandName));
         Grid::setRow(brand.get(), 0);
         sideGrid->add(std::static_pointer_cast<Element>(brand));
 
@@ -313,6 +315,7 @@ private:
         for (const auto& g : NavGroups()) {
             auto title = linas::MakeMuted(g.title, 12);
             title->setMargin(Thickness(18.0f, 14.0f, 14.0f, 4.0f));
+            m_navGroupTitles.push_back(title);
             groups->add(std::static_pointer_cast<Element>(title));
             for (const auto& e : g.items) {
                 auto box = std::make_shared<Border>();
@@ -337,12 +340,19 @@ private:
                 row->add(std::static_pointer_cast<Element>(label));
                 box->setChild(std::static_pointer_cast<Element>(row));
 
+                box->setToolTip(e.title);   // 收起侧栏时悬浮显示名称
                 const std::string tag = e.tag;
                 box->MouseDown += [this, tag](Object&, MouseEventArgs&) { selectNav(tag); };
-                box->MouseEnter += [this, tag](Object&, MouseEventArgs&) { hoverNav(tag, true); };
-                box->MouseLeave += [this, tag](Object&, MouseEventArgs&) { hoverNav(tag, false); };
+                box->MouseEnter += [this, tag](Object&, MouseEventArgs& e) {
+                    hoverNav(tag, true);
+                    ShowNavTip(tag, e);
+                };
+                box->MouseLeave += [this, tag](Object&, MouseEventArgs&) {
+                    hoverNav(tag, false);
+                    HideNavTip();
+                };
                 groups->add(std::static_pointer_cast<Element>(box));
-                m_navItems.push_back({tag, box, icon, label});
+                m_navItems.push_back({tag, box, row, icon, label});
             }
         }
 
@@ -358,7 +368,8 @@ private:
         m_wsStatus = linas::MakeMuted("WS 已连接", 12);
         foot->add(std::static_pointer_cast<Element>(m_wsStatus));
 
-        auto logoutBtn = std::make_shared<Button>();
+        m_logoutBtn = std::make_shared<Button>();
+        auto logoutBtn = m_logoutBtn;
         logoutBtn->setHeight(36);
         logoutBtn->setHorizontalAlignment(HorizontalAlignment::Stretch);
         logoutBtn->setMargin(Thickness(0.0f, 8.0f, 0.0f, 0.0f));
@@ -371,15 +382,35 @@ private:
         power->setFontSize(14);
         power->setVerticalAlignment(VerticalAlignment::Center);
         logoutContent->add(std::static_pointer_cast<Element>(power));
-        auto logoutText = linas::MakeText("退出登录", 14);
-        logoutText->setVerticalAlignment(VerticalAlignment::Center);
-        logoutContent->add(std::static_pointer_cast<Element>(logoutText));
+        m_logoutText = linas::MakeText("退出登录", 14);
+        m_logoutText->setVerticalAlignment(VerticalAlignment::Center);
+        logoutContent->add(std::static_pointer_cast<Element>(m_logoutText));
         logoutBtn->setContent(std::static_pointer_cast<Object>(logoutContent));
+        logoutBtn->setToolTip("退出登录");
         logoutBtn->Click += [this](Object&, EventArgs&) { doLogout(); };
         foot->add(std::static_pointer_cast<Element>(logoutBtn));
         Grid::setRow(foot.get(), 2);
         sideGrid->add(std::static_pointer_cast<Element>(foot));
 
+        // ---- 自绘 tooltip（侧栏收起时悬浮图标显示名称；原生 tooltip 在 125% DPI 下不稳定）----
+        m_tipCanvas = std::make_shared<Canvas>();
+        m_tipCanvas->setIsHitTestVisible(false);
+        Grid::setColumn(m_tipCanvas.get(), 0);
+        Grid::setColumnSpan(m_tipCanvas.get(), 2);
+        Grid::setRow(m_tipCanvas.get(), 0);
+        Grid::setRowSpan(m_tipCanvas.get(), 1);
+        m_tipCanvas->setHorizontalAlignment(HorizontalAlignment::Stretch);
+        m_tipCanvas->setVerticalAlignment(VerticalAlignment::Stretch);
+        m_tipBox = std::make_shared<Border>();
+        m_tipBox->setBackground(Color::fromRgb(0x1F2937));
+        m_tipBox->setCornerRadius(6.0f);
+        m_tipBox->setPadding(Thickness(8.0f, 4.0f, 8.0f, 4.0f));
+        m_tipBox->setIsHitTestVisible(false);
+        m_tipText = linas::MakeText("", 12, Color::fromRgb(0xFFFFFF));
+        m_tipBox->setChild(std::static_pointer_cast<Element>(m_tipText));
+        m_tipBox->setVisibility(Visibility::Collapsed);
+        m_tipCanvas->add(std::static_pointer_cast<Element>(m_tipBox));
+        root->add(std::static_pointer_cast<Element>(m_tipCanvas));
         // ---- 内容区：顶部栏（标题 + 刷新） + 页面 ----
         auto main = std::make_shared<Grid>();
         main->rows({GridLength::Pixel(48), GridLength::Star(1)});
@@ -391,17 +422,34 @@ private:
         topbarBorder->setBorderBrush(Color::fromRgb(0xE5E7EB));
         topbarBorder->setBorderThickness(Thickness(0.0f, 0.0f, 0.0f, 1.0f));
         auto topbar = std::make_shared<Grid>();
-        topbar->columns({GridLength::Star(1), GridLength::Auto});
+        topbar->columns({GridLength::Auto, GridLength::Star(1), GridLength::Auto});
+        topbar->setColumnSpacing(10);
         topbar->setMargin(Thickness(24.0f, 0.0f, 24.0f, 0.0f));
+
+        auto hamburger = std::make_shared<Button>();
+        hamburger->setWidth(40);
+        hamburger->setHeight(32);
+        {
+            auto hIcon = std::make_shared<FontIcon>();
+            hIcon->setGlyph("\uE700");
+            hIcon->setFontSize(16);
+            hamburger->setContent(std::static_pointer_cast<Object>(hIcon));
+        }
+        hamburger->setToolTip("收起/展开侧栏");
+        hamburger->Click += [this](Object&, EventArgs&) { ToggleNav(); };
+        Grid::setColumn(hamburger.get(), 0);
+        topbar->add(std::static_pointer_cast<Element>(hamburger));
+
         m_topTitle = linas::MakeText("首页", 16);
         m_topTitle->setVerticalAlignment(VerticalAlignment::Center);
-        Grid::setColumn(m_topTitle.get(), 0);
+        Grid::setColumn(m_topTitle.get(), 1);
         topbar->add(std::static_pointer_cast<Element>(m_topTitle));
+
         auto topRefresh = std::make_shared<Button>("刷新");
         topRefresh->Click += [this](Object&, EventArgs&) {
             if (!m_activeTag.empty()) showModule(m_activeTag);
         };
-        Grid::setColumn(topRefresh.get(), 1);
+        Grid::setColumn(topRefresh.get(), 2);
         topbar->add(std::static_pointer_cast<Element>(topRefresh));
         topbarBorder->setChild(std::static_pointer_cast<Element>(topbar));
         Grid::setRow(topbarBorder.get(), 0);
@@ -409,6 +457,7 @@ private:
 
         m_ctx.content = std::make_shared<ScrollViewer>();
         m_ctx.content->setVerticalScrollBarVisibility(ScrollBarVisibility::Auto);
+        m_ctx.content->setHorizontalScrollBarVisibility(ScrollBarVisibility::Disabled);
         m_ctx.content->setBackground(Color::fromRgb(0xFAFAFA));
         Grid::setRow(m_ctx.content.get(), 1);
         main->add(std::static_pointer_cast<Element>(m_ctx.content));
@@ -423,14 +472,17 @@ private:
             showLogin("服务器地址已更新，请重新登录");
         };
         m_ctx.onLogout = [this] { doLogout(); };
+        m_ctx.onNavigate = [this](const std::string& tag) { selectNav(tag); };
 
         m_ctx.window->setContent(std::static_pointer_cast<Element>(root));
         selectNav("dashboard");
+        if (m_cfg.navCollapsed) ToggleNav();   // 恢复上次的侧栏状态
         probePermissions();
     }
 
     /** 选中导航项：高亮 + 切换页面 */
     void selectNav(const std::string& tag) {
+        HideNavTip();
         m_activeTag = tag;
         if (m_topTitle) m_topTitle->setText(NavTitle(tag));
         for (auto& it : m_navItems) {
@@ -440,6 +492,62 @@ private:
             it.icon->setIconForeground(Color::fromRgb(active ? 0x2563EB : 0x4B5563));
         }
         showModule(tag);
+    }
+
+    /** 收起侧栏时悬浮图标：在光标右侧显示名称（自绘 tooltip） */
+    void ShowNavTip(const std::string& tag, MouseEventArgs& e) {
+        if (!m_navCollapsed || !m_tipBox || !m_tipText || !m_root) return;
+        const Point p = e.getPosition(m_root.get());
+        m_tipText->setText(NavTitle(tag));
+        m_tipBox->setVisibility(Visibility::Visible);
+        Canvas::setLeft(m_tipBox.get(), p.x + 14.0f);
+        Canvas::setTop(m_tipBox.get(), p.y + 12.0f);
+    }
+
+    void HideNavTip() {
+        if (m_tipBox) m_tipBox->setVisibility(Visibility::Collapsed);
+    }
+
+    /** 伸缩侧栏（对齐 web：展开 220 / 收起 64，仅保留图标） */
+    void ToggleNav() {
+        HideNavTip();
+        m_navCollapsed = !m_navCollapsed;
+        m_cfg.navCollapsed = m_navCollapsed;
+        m_cfg.Save(kConfigPath);
+        if (m_root) {
+            auto& cols = m_root->columnDefinitions();
+            if (!cols.empty())
+                cols[0].width = GridLength::Pixel(m_navCollapsed ? 64.0f : 220.0f);
+            m_root->invalidateMeasure();
+        }
+        const auto vis = m_navCollapsed ? Visibility::Collapsed : Visibility::Visible;
+        if (m_brandName) m_brandName->setVisibility(vis);
+        if (m_brandRow) {
+            m_brandRow->setMargin(Thickness(m_navCollapsed ? 0.0f : 16.0f,
+                                            m_navCollapsed ? 16.0f : 16.0f,
+                                            m_navCollapsed ? 0.0f : 16.0f, 10.0f));
+            m_brandRow->setHorizontalAlignment(m_navCollapsed ? HorizontalAlignment::Center
+                                                              : HorizontalAlignment::Left);
+        }
+        for (auto& t : m_navGroupTitles) t->setVisibility(vis);
+        if (m_sideStatus) m_sideStatus->setVisibility(vis);
+        if (m_wsStatus) m_wsStatus->setVisibility(vis);
+        if (m_logoutText) m_logoutText->setVisibility(vis);
+        for (auto& it : m_navItems) {
+            it.label->setVisibility(vis);
+            it.box->setPadding(Thickness(m_navCollapsed ? 0.0f : 12.0f, 0.0f,
+                                         m_navCollapsed ? 0.0f : 12.0f, 0.0f));
+            it.row->setHorizontalAlignment(m_navCollapsed ? HorizontalAlignment::Center
+                                                          : HorizontalAlignment::Left);
+        }
+        // 退出按钮：收起时只留电源图标（方形按钮居中），避免文字挤在 32px 宽里
+        if (m_logoutBtn) {
+            m_logoutBtn->setHorizontalAlignment(HorizontalAlignment::Center);
+            m_logoutBtn->setWidth(m_navCollapsed ? 40.0f : 188.0f);
+            m_logoutBtn->setHeight(36);
+            m_logoutBtn->setPadding(Thickness(0.0f));
+            m_logoutBtn->invalidateMeasure();
+        }
     }
 
     /** 悬停浅灰背景（选中项不覆盖） */
@@ -525,12 +633,23 @@ private:
     struct NavItemWidget {
         std::string tag;
         std::shared_ptr<Border> box;
+        std::shared_ptr<StackPanel> row;
         std::shared_ptr<FontIcon> icon;
         std::shared_ptr<TextBlock> label;
     };
     std::vector<NavItemWidget> m_navItems;
     std::string m_activeTag;
+    bool m_navCollapsed = false;
+    std::shared_ptr<Grid> m_root;
+    std::shared_ptr<TextBlock> m_brandName;
+    std::shared_ptr<StackPanel> m_brandRow;
+    std::vector<std::shared_ptr<TextBlock>> m_navGroupTitles;
+    std::shared_ptr<Button> m_logoutBtn;
+    std::shared_ptr<TextBlock> m_logoutText;
     std::shared_ptr<TextBlock> m_topTitle;
+    std::shared_ptr<Canvas> m_tipCanvas;
+    std::shared_ptr<Border> m_tipBox;
+    std::shared_ptr<TextBlock> m_tipText;
     std::shared_ptr<TextBlock> m_sideStatus;
     std::shared_ptr<TextBlock> m_wsStatus;
 };

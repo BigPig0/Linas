@@ -204,67 +204,257 @@ bool JsonBool(const cJSON* obj, const char* key) {
 void ShowDashboard(ShellCtx& ctx) {
     auto page = std::make_shared<StackPanel>();
     page->setOrientation(Orientation::Vertical);
-    page->setSpacing(10);
-    page->setMargin(Thickness(24.0f));
-    page->add(MakeText("概览", 24));
-    auto status = std::make_shared<TextBlock>("加载中…");
-    status->setFontSize(13);
-    status->setForeground(Color::fromRgb(0x5F6368));
-    page->add(status);
-    auto body = std::make_shared<StackPanel>();
-    body->setOrientation(Orientation::Vertical);
-    page->add(body);
+    page->setSpacing(16);
+    page->setMargin(Thickness(28.0f, 20.0f, 28.0f, 24.0f));
+
+    // ---- Hero ----
+    auto hero = std::make_shared<Border>();
+    hero->setBackground(Color::fromRgb(0xEEF2FF));
+    hero->setCornerRadius(16.0f);
+    hero->setPadding(Thickness(28.0f, 24.0f, 28.0f, 24.0f));
+    auto heroGrid = std::make_shared<Grid>();
+    heroGrid->columns({GridLength::Star(1), GridLength::Auto});
+    heroGrid->setColumnSpacing(20);
+
+    auto copy = std::make_shared<StackPanel>();
+    copy->setOrientation(Orientation::Vertical);
+    copy->setSpacing(10);
+    copy->add(MakeText("LINAS · 个人云", 12, Color::fromRgb(0x2563EB)));
+    auto greetText = MakeText("你好", 30);
+    copy->add(std::static_pointer_cast<Element>(greetText));
+    copy->add(MakeMuted("媒体、文件与共享都在一个地方。今天想先看点什么？", 14));
+
+    auto actions = std::make_shared<StackPanel>();
+    actions->setOrientation(Orientation::Horizontal);
+    actions->setSpacing(10);
+    auto mkJump = [&ctx](const std::string& text, const std::string& tag, bool primary) {
+        auto btn = std::make_shared<Button>(text);
+        btn->setHeight(34);
+        if (primary) {
+            btn->setBackground(Color::fromRgb(0x2563EB));
+            btn->setForeground(Color::fromRgb(0xFFFFFF));
+        }
+        btn->Click += [&ctx, tag](Object&, EventArgs&) {
+            if (ctx.onNavigate) ctx.onNavigate(tag);
+        };
+        return btn;
+    };
+    actions->add(std::static_pointer_cast<Element>(mkJump("打开影视", "video", true)));
+    actions->add(std::static_pointer_cast<Element>(mkJump("浏览文件", "files", false)));
+    actions->add(std::static_pointer_cast<Element>(mkJump("打开相册", "media", false)));
+    copy->add(std::static_pointer_cast<Element>(actions));
+    Grid::setColumn(copy.get(), 0);
+    heroGrid->add(std::static_pointer_cast<Element>(copy));
+
+    auto sideBox = std::make_shared<StackPanel>();
+    sideBox->setOrientation(Orientation::Vertical);
+    sideBox->setSpacing(6);
+    sideBox->setHorizontalAlignment(HorizontalAlignment::Right);
+    auto healthChip = MakeText("● 运行正常", 13, Color::fromRgb(0x16A34A));
+    healthChip->setHorizontalAlignment(HorizontalAlignment::Right);
+    sideBox->add(std::static_pointer_cast<Element>(healthChip));
+    auto healthNote = MakeMuted("", 11);
+    healthNote->setTextWrapping(render::TextWrapping::Wrap);
+    healthNote->setWidth(240);
+    sideBox->add(std::static_pointer_cast<Element>(healthNote));
+    auto metaText = MakeMuted("", 12);
+    metaText->setHorizontalAlignment(HorizontalAlignment::Right);
+    sideBox->add(std::static_pointer_cast<Element>(metaText));
+    Grid::setColumn(sideBox.get(), 1);
+    heroGrid->add(std::static_pointer_cast<Element>(sideBox));
+    hero->setChild(std::static_pointer_cast<Element>(heroGrid));
+    page->add(std::static_pointer_cast<Element>(hero));
+
+    // ---- 4 个统计卡 ----
+    auto statGrid = std::make_shared<Grid>();
+    statGrid->columns({GridLength::Pixel(220), GridLength::Pixel(220),
+                       GridLength::Pixel(220), GridLength::Pixel(220)});
+    statGrid->setColumnSpacing(12);
+    auto mkStat = [](const std::string& label, const std::string& small,
+                     std::shared_ptr<TextBlock>* valueOut) {
+        auto box = std::make_shared<Border>();
+        box->setBackground(Color::fromRgb(0xFFFFFF));
+        box->setCornerRadius(12.0f);
+        box->setPadding(Thickness(16.0f));
+        auto p = std::make_shared<StackPanel>();
+        p->setOrientation(Orientation::Vertical);
+        p->setSpacing(4);
+        p->add(std::static_pointer_cast<Element>(MakeMuted(label, 12)));
+        auto value = MakeText("-", 26);
+        p->add(std::static_pointer_cast<Element>(value));
+        p->add(std::static_pointer_cast<Element>(MakeMuted(small, 11)));
+        box->setChild(std::static_pointer_cast<Element>(p));
+        if (valueOut != nullptr) *valueOut = value;
+        return box;
+    };
+    std::shared_ptr<TextBlock> mediaValue, sharesValue, healthValue, uptimeValue;
+    std::shared_ptr<Border> mediaCard = mkStat("媒体条目", "照片与视频索引", &mediaValue);
+    std::shared_ptr<Border> sharesCard = mkStat("共享", "FTP · SMB · SFTP · WebDAV", &sharesValue);
+    std::shared_ptr<Border> healthCard = mkStat("健康状态", "运行正常", &healthValue);
+    std::shared_ptr<Border> uptimeCard = mkStat("运行时间", "当前进程", &uptimeValue);
+    Grid::setColumn(mediaCard.get(), 0);
+    Grid::setColumn(sharesCard.get(), 1);
+    Grid::setColumn(healthCard.get(), 2);
+    Grid::setColumn(uptimeCard.get(), 3);
+    statGrid->add(std::static_pointer_cast<Element>(mediaCard));
+    statGrid->add(std::static_pointer_cast<Element>(sharesCard));
+    statGrid->add(std::static_pointer_cast<Element>(healthCard));
+    statGrid->add(std::static_pointer_cast<Element>(uptimeCard));
+    page->add(std::static_pointer_cast<Element>(statGrid));
+
+    // ---- 模块卡片区 ----
+    auto mkModuleCard = [&ctx](const std::string& tag, const std::string& kicker,
+                               const std::string& title, const std::string& desc) {
+        auto box = std::make_shared<Border>();
+        box->setBackground(Color::fromRgb(0xFFFFFF));
+        box->setCornerRadius(12.0f);
+        box->setPadding(Thickness(16.0f, 14.0f, 16.0f, 14.0f));
+        auto p = std::make_shared<StackPanel>();
+        p->setOrientation(Orientation::Vertical);
+        p->setSpacing(6);
+        p->add(std::static_pointer_cast<Element>(MakeText(kicker, 11,
+                                                          Color::fromRgb(0x2563EB))));
+        p->add(std::static_pointer_cast<Element>(MakeText(title, 16)));
+        auto line = std::make_shared<Grid>();
+        line->columns({GridLength::Star(1), GridLength::Auto});
+        auto descText = MakeMuted(desc, 12);
+        descText->setTextWrapping(render::TextWrapping::Wrap);
+        line->add(std::static_pointer_cast<Element>(descText));
+        auto arrow = MakeText("→", 15, Color::fromRgb(0x9CA3AF));
+        Grid::setColumn(arrow.get(), 1);
+        line->add(std::static_pointer_cast<Element>(arrow));
+        p->add(std::static_pointer_cast<Element>(line));
+        box->setChild(std::static_pointer_cast<Element>(p));
+        // 悬停/按下反馈（Border 无原生按钮态，手动着色） + 点击跳转
+        box->MouseEnter += [box](Object&, MouseEventArgs&) {
+            box->setBackground(Color::fromRgb(0xF5F7FB));
+        };
+        box->MouseLeave += [box](Object&, MouseEventArgs&) {
+            box->setBackground(Color::fromRgb(0xFFFFFF));
+        };
+        box->MouseDown += [&ctx, tag, box](Object&, MouseEventArgs&) {
+            box->setBackground(Color::fromRgb(0xE8EEF9));
+            if (ctx.onNavigate) ctx.onNavigate(tag);   // 与侧栏一致：按下即跳转
+        };
+        box->MouseUp += [box](Object&, MouseEventArgs&) {
+            box->setBackground(Color::fromRgb(0xF5F7FB));
+        };
+        return box;
+    };
+    auto mkSection = [page](const std::string& title, const std::string& right,
+                            const std::vector<std::shared_ptr<Border>>& cards) {
+        auto head = std::make_shared<Grid>();
+        head->columns({GridLength::Star(1), GridLength::Auto});
+        head->add(std::static_pointer_cast<Element>(MakeText(title, 20)));
+        auto r = MakeMuted(right, 12);
+        r->setHorizontalAlignment(HorizontalAlignment::Right);
+        Grid::setColumn(r.get(), 1);
+        head->add(std::static_pointer_cast<Element>(r));
+        page->add(std::static_pointer_cast<Element>(head));
+        auto g = std::make_shared<Grid>();
+        const float cardW = cards.size() >= 4 ? 220.0f : 300.0f;
+        for (size_t i = 0; i < cards.size(); ++i)
+            g->columnDefinitions().push_back({GridLength::Pixel(cardW)});
+        g->setColumnSpacing(12);
+        for (size_t i = 0; i < cards.size(); ++i) {
+            Grid::setColumn(cards[i].get(), static_cast<int>(i));
+            g->add(std::static_pointer_cast<Element>(cards[i]));
+        }
+        page->add(std::static_pointer_cast<Element>(g));
+    };
+
+    auto mediaDesc = std::make_shared<std::string>("按时间与地点浏览");
+    mkSection("媒体", "内容与收藏",
+              {mkModuleCard("media", "PHOTOS", "相册", *mediaDesc),
+               mkModuleCard("video", "FILM", "影视", "电影、剧集、继续观看与刮削"),
+               mkModuleCard("music", "AUDIO", "音乐", "本机音乐库与专辑封面")});
+    mkSection("文件与系统", "日常操作",
+              {mkModuleCard("files", "FILES", "文件", "我的网盘、本地文件夹与回收站"),
+               mkModuleCard("mounts", "CLOUD", "聚合", "WebDAV、阿里云盘、百度、115 等外站"),
+               mkModuleCard("shares", "SHARE", "共享", "FTP · SMB · SFTP · WebDAV"),
+               mkModuleCard("rdesk", "REMOTE", "远程桌面", "远控设备、地址簿与连接")});
+    if (ctx.role == "admin") {
+        mkSection("管理", "仅管理员",
+                  {mkModuleCard("users", "USERS", "用户", "账号、角色与两步验证"),
+                   mkModuleCard("system", "SYSTEM", "系统", "日志、磁盘与运行状态"),
+                   mkModuleCard("settings", "SETTINGS", "设置", "站点配置、端口与外观主题"),
+                   mkModuleCard("audit", "AUDIT", "审计", "登录与管理操作记录")});
+    }
+
     ctx.content->setContent(std::static_pointer_cast<Element>(page));
 
-    ShellCtx::RunAsync([&ctx, body, status] {
+    // ---- 拉取真实数据回填 ----
+    ShellCtx::RunAsync([&ctx, mediaValue, sharesValue, healthValue, uptimeValue,
+                        greetText, healthChip, healthNote, metaText] {
         lrd::LinasApi api = ctx.api();
         std::string sysRaw, healthStatus = "-";
         std::vector<std::string> issues;
         std::vector<lrd::LinasApi::ShareInfo> shares;
-        std::vector<lrd::LinasApi::DiskInfo> disks;
         const bool sysOk = api.systemJson(sysRaw);
         api.health(healthStatus, issues);
         api.shares(shares);
-        api.disks(disks);
-
-        std::vector<std::pair<std::string, std::string>> rows;
+        std::string result = "";
         cJSON* sys = sysOk ? cJSON_Parse(sysRaw.c_str()) : nullptr;
+        long long mediaCount = -1;
+        long long uptimeSec = 0;
+        std::string appName = "linas-web", version = "", user = ctx.username;
         if (sys != nullptr) {
-            rows.push_back({"欢迎", JsonStr(sys, "user")});
-            rows.push_back({"程序", JsonStr(sys, "app") + " v" + JsonStr(sys, "version") +
-                                        "，运行 " + std::to_string(JsonInt(sys, "uptime") / 60) +
-                                        " 分 " + std::to_string(JsonInt(sys, "uptime") % 60) + " 秒"});
-            rows.push_back({"监听", JsonStr(sys, "host") + ":" + std::to_string(JsonInt(sys, "port"))});
-            cJSON* cfgv = cJSON_GetObjectItemCaseSensitive(sys, "config");
-            if (cfgv != nullptr) rows.push_back({"数据库", JsonStr(cfgv, "database")});
+            appName = JsonStr(sys, "app");
+            version = JsonStr(sys, "version");
+            const std::string su = JsonStr(sys, "user");
+            if (!su.empty()) user = su;
+            uptimeSec = JsonInt(sys, "uptime");
+            cJSON* rt = cJSON_GetObjectItemCaseSensitive(sys, "runtime");
+            if (rt != nullptr) mediaCount = JsonInt(rt, "media", -1);
             cJSON_Delete(sys);
-        } else {
-            rows.push_back({"错误", "无法读取系统信息"});
         }
-        rows.push_back({"健康", healthStatus + (issues.empty()
-            ? "" : "（" + [&] { std::string s; for (auto& i : issues) s += (s.empty() ? "" : "；") + i; return s; }() + "）")});
-        rows.push_back({"共享", std::to_string(shares.size()) + " 个"});
-        for (const auto& d : disks) {
-            const long long used = d.total > d.free ? d.total - d.free : 0;
-            rows.push_back({"磁盘 " + d.mountPoint,
-                            HumanSize(used) + " / " + HumanSize(d.total) + "（" + d.fsType + "）"});
+        std::string uptimeText;
+        if (uptimeSec < 60) uptimeText = std::to_string(uptimeSec) + " 秒";
+        else if (uptimeSec < 3600) uptimeText = std::to_string(uptimeSec / 60) + " 分钟";
+        else if (uptimeSec < 86400) uptimeText = std::to_string(uptimeSec / 3600) + " 小时";
+        else uptimeText = std::to_string(uptimeSec / 86400) + " 天";
+        const std::time_t now = std::time(nullptr);
+        const long long hour = static_cast<long long>(std::localtime(&now)->tm_hour);
+        const std::string greet = hour < 6 ? "夜深了" : hour < 12 ? "早上好"
+                                 : hour < 18 ? "下午好" : "晚上好";
+        int ftp = 0, smb = 0, sftp = 0, webdav = 0;
+        for (const auto& s : shares) {
+            if (s.protocol == "ftp") ++ftp;
+            else if (s.protocol == "smb") ++smb;
+            else if (s.protocol == "sftp") ++sftp;
+            else if (s.protocol == "webdav") ++webdav;
         }
+        const std::string protoText = "FTP " + std::to_string(ftp) + " · SMB " +
+            std::to_string(smb) + " · SFTP " + std::to_string(sftp) + " · WebDAV " +
+            std::to_string(webdav);
+        std::string issuesText;
+        for (const auto& i : issues) issuesText += (issuesText.empty() ? "" : "；") + i;
+        const bool healthy = healthStatus == "ok";
+        const std::string healthLabel = healthy ? "运行正常"
+            : healthStatus == "degraded" ? "部分降级"
+            : (healthStatus.empty() || healthStatus == "-" ? "未知" : healthStatus);
 
-        Dispatcher::instance().beginInvoke([body, status, rows] {
-            status->setText("");
-            for (const auto& [k, v] : rows) {
-                auto row = std::make_shared<StackPanel>();
-                row->setOrientation(Orientation::Horizontal);
-                row->setSpacing(10);
-                auto kt = MakeFixedText(k, 80, 13, Color::fromRgb(0x5F6368));
-                row->add(kt);
-                row->add(MakeText(v, 13));
-                body->add(MakeRow(row));
-            }
-        });
+        Dispatcher::instance().beginInvoke(
+            [greet, user, version, appName, mediaValue, sharesValue, healthValue,
+             uptimeValue, greetText, healthChip, healthNote, metaText,
+             mediaCount, sharesCount = shares.size(), protoText, healthLabel, healthy,
+             issuesText, uptimeText] {
+                greetText->setText(greet + "，" + user);
+                mediaValue->setText(mediaCount >= 0 ? std::to_string(mediaCount) : "-");
+                sharesValue->setText(std::to_string(sharesCount));
+                healthValue->setText(healthy ? "正常" : "注意");
+                healthValue->setForeground(healthy ? Color::fromRgb(0x16A34A)
+                                                   : Color::fromRgb(0xD97706));
+                uptimeValue->setText(uptimeText);
+                healthChip->setText("● " + healthLabel);
+                healthChip->setForeground(healthy ? Color::fromRgb(0x16A34A)
+                                                  : Color::fromRgb(0xD97706));
+                healthNote->setText(issuesText);
+                metaText->setText(appName + " v" + version + " · 已运行 " + uptimeText);
+                (void)protoText;
+            });
     });
 }
-
 // ============ 文件 ============
 
 namespace {

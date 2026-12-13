@@ -34,6 +34,8 @@ struct ShellCtx {
     std::function<void(const std::string& serverUrl)> onServerChange;
     /** 设置页回调：退出登录 */
     std::function<void()> onLogout;
+    /** 页面内跳转回调（首页模块卡片等）：切到指定导航 tag */
+    std::function<void(const std::string& tag)> onNavigate;
 
     lrd::LinasApi api() const {
         lrd::LinasApi a(baseUrl);
