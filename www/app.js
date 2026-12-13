@@ -3614,6 +3614,25 @@ async function openVideoPlayer(id, kind) {
         ? `${info.title}${info.artist ? ' — ' + info.artist : ''}`
         : `${info.title}${info.year ? ' (' + info.year + ')' : ''}`);
   const subs = (info.subtitles || []).filter(s => s.webPlayable);
+  const audioTracks = Array.isArray(info.audioTracks) ? info.audioTracks : [];
+  const langName = (lang) => ({
+    chi: '中文', zho: '中文', zh: '中文', chs: '简体中文', cht: '繁体中文',
+    eng: '英语', en: '英语', jpn: '日语', ja: '日语', kor: '韩语', ko: '韩语',
+    fre: '法语', fra: '法语', fr: '法语', ger: '德语', deu: '德语', de: '德语',
+    spa: '西班牙语', es: '西班牙语', rus: '俄语', ru: '俄语', ita: '意大利语',
+    it: '意大利语', por: '葡萄牙语', pt: '葡萄牙语', tha: '泰语', vie: '越南语'
+  }[String(lang || '').toLowerCase()] || '');
+  const audioTrackLabel = (t) => {
+    if(!t) return '';
+    const lang = langName(t.language) || t.title || `音轨 ${t.streamIndex + 1}`;
+    const parts = [lang];
+    if(t.title && lang !== t.title) parts.push(t.title);
+    if(t.codec) parts.push(String(t.codec).toUpperCase());
+    if(t.channels >= 6) parts.push('5.1');
+    else if(t.channels === 2) parts.push('立体声');
+    else if(t.channels === 1) parts.push('单声道');
+    return parts.join(' · ');
+  };
   overlay.innerHTML = '<div class="modal-box wide vplayer-box">' +
     '<div class="vplayer-head"><h3>' + esc(title) + '</h3>' +
       '<div class="vplayer-tools">' +
@@ -3657,6 +3676,13 @@ async function openVideoPlayer(id, kind) {
         ['0.75', '1', '1.25', '1.5', '2'].map(r =>
           `<option value="${r}"${r === '1' ? ' selected' : ''}>${r}×</option>`).join('') +
       '</select></label>' +
+      (audioTracks.length > 1
+        ? '<label>音轨<select id="vAudio">' +
+          '<option value="-1">自动</option>' +
+          audioTracks.map(t =>
+            `<option value="${t.streamIndex}">${esc(audioTrackLabel(t))}</option>`).join('') +
+          '</select></label>'
+        : '') +
       (subs.length
         ? '<label>字幕<select id="vSubs"><option value="-1">关闭</option>' +
           subs.map((s, i) => `<option value="${i}">${esc(s.name)}</option>`).join('') +
@@ -3680,6 +3706,7 @@ async function openVideoPlayer(id, kind) {
   const muteBtn = overlay.querySelector('#vMute');
   const rate = overlay.querySelector('#vRate');
   const subsSel = overlay.querySelector('#vSubs');
+  const audioSelEl = overlay.querySelector('#vAudio');
   const nextCard = overlay.querySelector('#vNextCard');
   const nextTitle = overlay.querySelector('#vNextTitle');
   const autoNext = overlay.querySelector('#vAutoNext');
@@ -3697,6 +3724,7 @@ async function openVideoPlayer(id, kind) {
   /* ---- 播放源与进度：直连/转码统一成普通视频的进度体验 ---- */
   let mode = quality.value === '0' ? 'direct'
     : (quality.value === 'copy' ? 'copy' : 'transcode');
+  let audioSel = -1;        // -1 = 自动（默认音轨）；否则容器音轨流序号
   let streamOffset = 0;     // 转码流起始秒数（绝对时间 = streamOffset + currentTime）
   let pendingSeek = 0;      // 直连模式加载完成后要跳转到的秒数
   let dragRatio = -1;       // 拖动进度条时的预览比例
@@ -3753,21 +3781,25 @@ async function openVideoPlayer(id, kind) {
   };
   const setSource = (val, start, autoplay) => {
     const s = Math.max(0, Math.floor(start || 0));
-    mode = val === '0' ? 'direct' : (val === 'copy' ? 'copy' : 'transcode');
+    // 浏览器直连只能播默认音轨：选了指定音轨时改走「视频直通+音频转 AAC」
+    let v = val;
+    if(v === '0' && audioSel >= 0) v = 'copy';
+    mode = v === '0' ? 'direct' : (v === 'copy' ? 'copy' : 'transcode');
     streamOffset = mode === 'direct' ? 0 : s;
     pendingSeek = mode === 'direct' ? s : 0;
     // 直连：原生控制条（原始进度条 + 画中画/全屏）；转码：自定义可定位进度条
     player.controls = mode === 'direct';
     const seekRow = overlay.querySelector('.vseek');
     if(seekRow) seekRow.hidden = mode === 'direct';
+    const audioQ = audioSel >= 0 ? `&audioStream=${audioSel}` : '';
     if(mode === 'direct')
       player.src = directSrc;
     else if(mode === 'copy')
       player.src = `/api/videos/transcode?kind=${qs(info.kind)}&id=${info.id}` +
-        `&video=copy&start=${s}${tKey}`;
+        `&video=copy${audioQ}&start=${s}${tKey}`;
     else
       player.src = `/api/videos/transcode?kind=${qs(info.kind)}&id=${info.id}` +
-        `&maxHeight=${val}&start=${s}${tKey}`;
+        `&maxHeight=${val}${audioQ}&start=${s}${tKey}`;
     buildTracks(mode === 'direct' ? 0 : s);
     updateSeek();
     if(autoplay) player.play().catch(() => {});
@@ -3864,6 +3896,15 @@ async function openVideoPlayer(id, kind) {
     };
   }
   if(subsSel) subsSel.onchange = applySubs;
+  if(audioSelEl) audioSelEl.onchange = () => {
+    audioSel = Number(audioSelEl.value);
+    const wasPlaying = !player.paused;
+    setSource(quality.value, curPos(), wasPlaying);
+    if(hintT) hintT.textContent = audioSel >= 0
+      ? `已选音轨：${audioTrackLabel(audioTracks.find(t => t.streamIndex === audioSel))}` +
+        '（画面直通，音频转 AAC）'
+      : '';
+  };
 
   /* 进度条：按下/拖动只做预览，松开才跳转（转码模式跳转会重启流） */
   let seeking = false;
