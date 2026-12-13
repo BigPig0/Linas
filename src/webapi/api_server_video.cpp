@@ -1725,6 +1725,24 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             cJSON_AddStringToObject(root, "audioCodec", audioCodec.c_str());
             cJSON_AddBoolToObject(root, "audioUnsupported", !supported);
         }
+        // 多音轨清单（客户端选择声道用）
+        {
+            cJSON* tracks = cJSON_CreateArray();
+            for(const auto& track : ProbeAudioTracks(item.path)) {
+                cJSON* node = cJSON_CreateObject();
+                cJSON_AddNumberToObject(node, "streamIndex", track.streamIndex);
+                cJSON_AddStringToObject(node, "codec", track.codec.c_str());
+                if(!track.language.empty())
+                    cJSON_AddStringToObject(node, "language", track.language.c_str());
+                if(!track.title.empty())
+                    cJSON_AddStringToObject(node, "title", track.title.c_str());
+                cJSON_AddNumberToObject(node, "channels", track.channels);
+                cJSON_AddNumberToObject(node, "sampleRate", track.sampleRate);
+                cJSON_AddBoolToObject(node, "browserSupported", track.browserSupported);
+                cJSON_AddItemToArray(tracks, node);
+            }
+            cJSON_AddItemToObject(root, "audioTracks", tracks);
+        }
         CVideoStore::Progress progress;
         if(store.GetProgress(id, me, progress))
             AttachProgress(root, progress);
@@ -1898,6 +1916,7 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         options.audioBitrateKbps = std::max(32, QueryInt(query, "aBitrate", 192));
         const std::string start = QueryValue(query, "start");
         options.startSec = start.empty() ? 0.0 : std::strtod(start.c_str(), nullptr);
+        options.audioStreamIndex = QueryInt(query, "audioStream", -1);
 
         // 并发上限：转码是纯 CPU 软编（占满所有核），不限并发会被单个用户打满
         const int maxTranscode = std::max(1, CConfig::GetInt("Video", "maxConcurrentTranscodes", 2));

@@ -31,6 +31,8 @@ public:
         int    videoBitrateKbps = 2000;
         int    audioBitrateKbps = 128;
         double startSec = 0.0;         // 从第几秒开始（续播/拖动）
+        /** 音轨选择：源文件的音频流序号；-1 = 自动选最佳 */
+        int    audioStreamIndex = -1;
         /**
          * 视频直通（不重编码），只把音轨转 AAC。
          * 用于「画面浏览器能解、音轨（TrueHD/DTS/AC3…）不能解」的片源：
@@ -100,6 +102,20 @@ private:
  * 播放器据此判断浏览器能否直接解码；无 ffmpeg / 无音轨 / 打不开时返回空串。
  */
 std::string ProbeAudioCodecName(const std::string& path);
+
+/** 容器内音频流（多音轨选择用） */
+struct AudioTrackInfo {
+    int         streamIndex = 0;   // AVFormatContext 的流序号
+    std::string codec;             // aac/ac3/dts/truehd...
+    std::string language;          // ISO 639-2
+    std::string title;             // 容器元数据 title
+    int         channels = 0;
+    int         sampleRate = 0;
+    bool        browserSupported = false;  // aac/mp3/opus/vorbis/flac
+};
+
+/** 列出容器内所有音频流（只读头部）。 */
+std::vector<AudioTrackInfo> ProbeAudioTracks(const std::string& path);
 
 /** 内嵌字幕流（容器内多语言字幕轨） */
 struct EmbeddedSubtitle {

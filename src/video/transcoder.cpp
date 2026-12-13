@@ -268,6 +268,45 @@ std::string ProbeAudioCodecName(const std::string& path) {
 #endif
 }
 
+std::vector<AudioTrackInfo> ProbeAudioTracks(const std::string& path) {
+    std::vector<AudioTrackInfo> out;
+#ifndef LINAS_HAS_FFMPEG
+    (void)path;
+    return out;
+#else
+    AVFormatContext* fmt = nullptr;
+    if(avformat_open_input(&fmt, path.c_str(), nullptr, nullptr) < 0)
+        return out;
+    for(unsigned int i = 0; i < fmt->nb_streams; ++i) {
+        AVStream* st = fmt->streams[i];
+        if(st == nullptr || st->codecpar == nullptr
+           || st->codecpar->codec_type != AVMEDIA_TYPE_AUDIO)
+            continue;
+        AudioTrackInfo info;
+        info.streamIndex = static_cast<int>(i);
+        const char* codec = avcodec_get_name(st->codecpar->codec_id);
+        info.codec = codec != nullptr ? codec : "";
+        AVDictionaryEntry* lang = av_dict_get(st->metadata, "language", nullptr, 0);
+        if(lang != nullptr && lang->value != nullptr)
+            info.language = lang->value;
+        AVDictionaryEntry* title = av_dict_get(st->metadata, "title", nullptr, 0);
+        if(title != nullptr && title->value != nullptr)
+            info.title = title->value;
+        info.channels = st->codecpar->ch_layout.nb_channels;
+        info.sampleRate = st->codecpar->sample_rate;
+        static const char* const kBrowser[] = {"aac", "mp3", "opus", "vorbis", "flac"};
+        for(const char* ok : kBrowser)
+            if(info.codec == ok) {
+                info.browserSupported = true;
+                break;
+            }
+        out.push_back(std::move(info));
+    }
+    avformat_close_input(&fmt);
+    return out;
+#endif
+}
+
 std::vector<EmbeddedSubtitle> ProbeEmbeddedSubtitles(const std::string& path) {
     std::vector<EmbeddedSubtitle> out;
 #ifndef LINAS_HAS_FFMPEG
@@ -664,7 +703,11 @@ void CTranscodeSession::Worker() {
         cleanup();
         return;
     }
-    const int aIndex = av_find_best_stream(in, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
+    int aIndex = m_options.audioStreamIndex;
+    if(aIndex < 0 || aIndex >= static_cast<int>(in->nb_streams)
+       || in->streams[aIndex]->codecpar == nullptr
+       || in->streams[aIndex]->codecpar->codec_type != AVMEDIA_TYPE_AUDIO)
+        aIndex = av_find_best_stream(in, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
     AVStream* vIn = in->streams[vIndex];
     AVRational fps = vIn->avg_frame_rate.num > 0 && vIn->avg_frame_rate.den > 0
                          ? vIn->avg_frame_rate : AVRational{30, 1};
