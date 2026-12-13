@@ -2731,18 +2731,10 @@ async function openVideoMenu(anchor, id) {
 
 /** 详情弹窗（电影）：海报/背景 + 简介/评分/类型 + 播放/片单/刷新 + 演职员/推荐 */
 /**
- * 影视页在元数据变更后重绘（保持当前视图/筛选），并可重新打开详情。
- * 海报 URL 带 mediaRev，自增后浏览器会重新取图而不是用旧缓存。
+ * 元数据变更后自增 mediaRev：海报 URL 带该参数，卡片/弹框重建时会取新图
+ * 而不是用浏览器旧缓存。页面不再整页重绘，只更新单个卡片与详情弹框。
  */
 function bumpMediaRev() { state.mediaRev = (state.mediaRev || 1) + 1; }
-
-async function refreshVideoViewAfterMeta(reopen) {
-  const panel = document.getElementById('panel');
-  if (panel && state.tab === 'video') {
-    try { await renderVideos(panel); } catch (e) { /* 页面重绘失败不影响详情 */ }
-  }
-  if (typeof reopen === 'function') setTimeout(reopen, 250);
-}
 
 /** 单条「刷新元数据」是后台任务：轮询该条目直到元数据有变化（或超时） */
 async function waitVideoItemUpdated(id, timeoutMs) {
@@ -2837,10 +2829,8 @@ function openVideoMatch(panel, opts) {
   qEl.addEventListener('keydown', (e) => { if(e.key === 'Enter') doSearch(); });
 }
 
-async function openVideoDetail(id) {
-  let info;
-  try { info = await (await api('/api/videos/item?id=' + id)).json(); }
-  catch (e) { notify('读取详情失败：' + e); return; }
+/** 详情弹框内容 HTML（首次打开与原地刷新共用） */
+function videoDetailModalHtml(info) {
   const poster = videoPosterUrl(info);
   const title = info.title || (info.kind === 'episode' ? info.seriesName : '');
   const year = info.year ? ` (${info.year})` : '';
@@ -2848,9 +2838,7 @@ async function openVideoDetail(id) {
   const genres = info.genres || '';
   const pct = videoPct(info);
   const playLabel = pct > 0 ? `继续播放（${pct}%）` : '播放';
-  const dlg = document.createElement('div');
-  dlg.className = 'modal';
-  dlg.innerHTML = '<div class="modal-box wide vdetail">' +
+  return '<div class="modal-box wide vdetail">' +
     '<div class="vdetail-hero" style="' + (poster
       ? `background-image:url('${poster}')` : '') + '">' +
       '<div class="vdetail-shade"></div>' +
@@ -2876,8 +2864,54 @@ async function openVideoDetail(id) {
       '<div class="vdetail-extra" id="vdExtra"></div>' +
     '</div>' +
   '</div>';
-  document.body.appendChild(dlg);
-  dlg.style.display = 'flex';
+}
+
+/** 只刷新网格里某部剧的卡片海报（系列卡片按 key 聚合） */
+function updateSeriesCardPoster(key) {
+  const want = encodeURIComponent(key);
+  document.querySelectorAll('.vcard[data-series]').forEach(card => {
+    if(card.dataset.series !== want)
+      return;
+    const img = card.querySelector('.vcard-poster img');
+    if(img) img.src = videoSeriesPosterUrl(key);
+  });
+}
+
+/** 只更新影视网格里对应那一个卡片（海报/标题/评分/简介），不重绘整页 */
+function updateVideoCardInPage(item) {
+  if(!item)
+    return;
+  document.querySelectorAll('.vcard[data-vid]').forEach(card => {
+    if(Number(card.dataset.vid) !== Number(item.id))
+      return;
+    const playDirect = card.dataset.action === 'play';
+    const holder = document.createElement('div');
+    holder.innerHTML = videoCard(item, playDirect);
+    const fresh = holder.firstElementChild;
+    if(!fresh)
+      return;
+    card.replaceWith(fresh);
+    bindVideoCards(fresh.parentElement || document);
+  });
+}
+
+/** 原地刷新详情弹框 + 对应卡片（不关闭弹框、不整页重绘） */
+async function refreshVideoDetailInPlace(dlg, id) {
+  let info;
+  try { info = await (await api('/api/videos/item?id=' + id)).json(); }
+  catch (e) { return null; }
+  const scroller = dlg.querySelector('.vdetail-content');
+  const keepScroll = scroller ? scroller.scrollTop : 0;
+  dlg.innerHTML = videoDetailModalHtml(info);
+  wireVideoDetail(dlg, info);
+  const after = dlg.querySelector('.vdetail-content');
+  if(after) after.scrollTop = keepScroll;
+  updateVideoCardInPage(info);
+  return info;
+}
+
+/** 详情弹框内的事件绑定（首次打开与原地刷新后都要重挂） */
+function wireVideoDetail(dlg, info) {
   const close = () => { dlg.remove(); };
   dlg.querySelector('#vdClose').onclick = close;
   dlg.onclick = (e) => { if(e.target === dlg) close(); };
@@ -2892,15 +2926,15 @@ async function openVideoDetail(id) {
       notify(info.watchlisted ? '已加入片单' : '已移出片单');
     } catch (e) { notify('片单操作失败：' + e); }
   };
+  const title = info.title || (info.kind === 'episode' ? info.seriesName : '');
   dlg.querySelector('#vdMatchBtn').onclick = () => openVideoMatch(dlg.querySelector('#vdMatch'), {
     itemId: info.id,
     query: title,
     year: info.year || '',
     onApplied: async () => {
-      // 应用成功后：刷新背后的影视页 + 重新打开详情（新海报/简介立即可见）
-      close();
+      // 应用成功后：只刷新详情弹框与该卡片，不整页重绘
       bumpMediaRev();
-      await refreshVideoViewAfterMeta(() => openVideoDetail(info.id));
+      await refreshVideoDetailInPlace(dlg, info.id);
     }
   });
   dlg.querySelector('#vdRefresh').onclick = async () => {
@@ -2912,8 +2946,7 @@ async function openVideoDetail(id) {
         body: JSON.stringify({ id: info.id }) });
       await waitVideoItemUpdated(info.id);
       bumpMediaRev();
-      close();
-      await refreshVideoViewAfterMeta(() => openVideoDetail(info.id));
+      await refreshVideoDetailInPlace(dlg, info.id);
       notify('元数据已刷新');
     } catch (e) {
       notify('刷新失败：' + e);
@@ -2923,8 +2956,20 @@ async function openVideoDetail(id) {
   loadDiscover(info.id, dlg.querySelector('#vdExtra'), info.kind);
 }
 
+async function openVideoDetail(id) {
+  let info;
+  try { info = await (await api('/api/videos/item?id=' + id)).json(); }
+  catch (e) { notify('读取详情失败：' + e); return; }
+  const dlg = document.createElement('div');
+  dlg.className = 'modal';
+  dlg.innerHTML = videoDetailModalHtml(info);
+  document.body.appendChild(dlg);
+  dlg.style.display = 'flex';
+  wireVideoDetail(dlg, info);
+}
+
 /** 剧集详情：头部信息 + 季选择 + 集列表 + 演职员/推荐 */
-async function openSeriesDetail(key) {
+async function openSeriesDetail(key, existingDlg) {
   if(!key)
     return;
   let data;
@@ -2939,7 +2984,7 @@ async function openSeriesDetail(key) {
     .sort((a, b) => a - b);
   const next = episodes.find(ep => ep.id === data.nextEpisodeId) || episodes[0];
   let currentSeason = next.season || seasons[0];
-  const dlg = document.createElement('div');
+  const dlg = existingDlg || document.createElement('div');
   dlg.className = 'modal';
   dlg.innerHTML = '<div class="modal-box wide vdetail">' +
     '<div class="vdetail-hero" style="background-image:url(\'' + poster + '\')">' +
@@ -2971,8 +3016,10 @@ async function openSeriesDetail(key) {
     '<div class="vdetail-extra" id="vsExtra"></div></div>' +
     '</div>' +
   '</div>';
-  document.body.appendChild(dlg);
-  dlg.style.display = 'flex';
+  if(!existingDlg) {
+    document.body.appendChild(dlg);
+    dlg.style.display = 'flex';
+  }
   const close = () => dlg.remove();
   dlg.querySelector('#vsClose').onclick = close;
   dlg.onclick = (e) => { if(e.target === dlg) close(); };
@@ -2993,9 +3040,10 @@ async function openSeriesDetail(key) {
     query: data.name || key,
     year: data.year || '',
     onApplied: async () => {
-      close();
+      // 原地刷新剧集弹框与该剧卡片，不整页重绘
       bumpMediaRev();
-      await refreshVideoViewAfterMeta(() => openSeriesDetail(key));
+      await openSeriesDetail(key, dlg);
+      updateSeriesCardPoster(key);
     }
   });
   dlg.querySelector('#vsRefresh').onclick = async () => {
@@ -3007,8 +3055,8 @@ async function openSeriesDetail(key) {
         body: JSON.stringify({ id: next.id }) });
       await waitVideoItemUpdated(next.id);
       bumpMediaRev();
-      close();
-      await refreshVideoViewAfterMeta(() => openSeriesDetail(key));
+      await openSeriesDetail(key, dlg);
+      updateSeriesCardPoster(key);
       notify('元数据已刷新');
     } catch (e) {
       notify('刷新失败：' + e);
