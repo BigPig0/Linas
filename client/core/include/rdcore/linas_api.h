@@ -199,6 +199,31 @@ public:
     };
     bool videosEx(const std::string& kind, int limit, int offset,
                   std::vector<VideoItem>& out, int& total);
+
+    /** 影视卡片（/api/videos、/recent、/played 共用字段） */
+    struct VideoCardInfo {
+        long long id = 0;
+        std::string kind, title, seriesName, episodeLabel, plot;
+        long long year = 0;
+        double rating = 0;
+        bool hasPoster = false;
+        bool watched = false;
+        long long durationMs = 0;
+        long long positionMs = 0;
+    };
+    /** GET <pathQuery>（完整路径+查询，如 /api/videos?kind=movie&limit=60）→ items 数组 */
+    bool videosList(const std::string& pathQuery, std::vector<VideoCardInfo>& out,
+                    std::string& err);
+    /** GET /api/videos/status → 电影/剧集数量、是否扫描中 */
+    bool videoStatus(long long& movies, long long& episodes, bool& scanning, long long& roots);
+    /** GET /api/videos/facets?kind= → 类型/年份筛选项 */
+    bool videoFacets(const std::string& kind, std::vector<std::string>& genres,
+                     std::vector<long long>& years);
+    /** GET /api/videos/poster?id=&ticket= → 海报字节 */
+    bool videoPoster(long long id, const std::string& ticket, std::string& bytesOut,
+                     std::string& err);
+    /** POST /api/videos/rescan → 触发重新扫描 */
+    bool videoRescan(std::string& err);
     /** GET /api/videos?kind=&limit= → 条目清单（id/title） */
     bool videos(const std::string& kind, int limit,
                 std::vector<std::pair<long long, std::string>>& out, int& total);

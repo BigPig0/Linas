@@ -359,14 +359,8 @@ private:
                 box->setToolTip(e.title);   // 收起侧栏时悬浮显示名称
                 const std::string tag = e.tag;
                 box->MouseDown += [this, tag](Object&, MouseEventArgs&) { selectNav(tag); };
-                box->MouseEnter += [this, tag](Object&, MouseEventArgs& e) {
-                    hoverNav(tag, true);
-                    ShowNavTip(tag, e);
-                };
-                box->MouseLeave += [this, tag](Object&, MouseEventArgs&) {
-                    hoverNav(tag, false);
-                    HideNavTip();
-                };
+                box->MouseEnter += [this, tag](Object&, MouseEventArgs&) { hoverNav(tag, true); };
+                box->MouseLeave += [this, tag](Object&, MouseEventArgs&) { hoverNav(tag, false); };
                 groups->add(std::static_pointer_cast<Element>(box));
                 m_navItems.push_back({tag, box, row, icon, label});
             }
@@ -408,25 +402,6 @@ private:
         Grid::setRow(foot.get(), 2);
         sideGrid->add(std::static_pointer_cast<Element>(foot));
 
-        // ---- 自绘 tooltip（侧栏收起时悬浮图标显示名称；原生 tooltip 在 125% DPI 下不稳定）----
-        m_tipCanvas = std::make_shared<Canvas>();
-        m_tipCanvas->setIsHitTestVisible(false);
-        Grid::setColumn(m_tipCanvas.get(), 0);
-        Grid::setColumnSpan(m_tipCanvas.get(), 2);
-        Grid::setRow(m_tipCanvas.get(), 0);
-        Grid::setRowSpan(m_tipCanvas.get(), 1);
-        m_tipCanvas->setHorizontalAlignment(HorizontalAlignment::Stretch);
-        m_tipCanvas->setVerticalAlignment(VerticalAlignment::Stretch);
-        m_tipBox = std::make_shared<Border>();
-        m_tipBox->setBackground(Color::fromRgb(0x1F2937));
-        m_tipBox->setCornerRadius(6.0f);
-        m_tipBox->setPadding(Thickness(8.0f, 4.0f, 8.0f, 4.0f));
-        m_tipBox->setIsHitTestVisible(false);
-        m_tipText = linas::MakeText("", 12, Color::fromRgb(0xFFFFFF));
-        m_tipBox->setChild(std::static_pointer_cast<Element>(m_tipText));
-        m_tipBox->setVisibility(Visibility::Collapsed);
-        m_tipCanvas->add(std::static_pointer_cast<Element>(m_tipBox));
-        root->add(std::static_pointer_cast<Element>(m_tipCanvas));
         // ---- 内容区：顶部栏（标题 + 刷新） + 页面 ----
         auto main = std::make_shared<Grid>();
         main->rows({GridLength::Pixel(48), GridLength::Star(1)});
@@ -491,14 +466,15 @@ private:
         m_ctx.onNavigate = [this](const std::string& tag) { selectNav(tag); };
 
         m_ctx.window->setContent(std::static_pointer_cast<Element>(root));
-        selectNav("dashboard");
+        // 调试：LINAS_CLIENT_START_TAB 可指定启动页（默认首页）
+        const char* startTab = std::getenv("LINAS_CLIENT_START_TAB");
+        selectNav(startTab != nullptr && *startTab != '\0' ? startTab : "dashboard");
         if (m_cfg.navCollapsed) ToggleNav();   // 恢复上次的侧栏状态
         probePermissions();
     }
 
     /** 选中导航项：高亮 + 切换页面 */
     void selectNav(const std::string& tag) {
-        HideNavTip();
         m_activeTag = tag;
         if (m_topTitle) m_topTitle->setText(NavTitle(tag));
         for (auto& it : m_navItems) {
@@ -510,23 +486,8 @@ private:
         showModule(tag);
     }
 
-    /** 收起侧栏时悬浮图标：在光标右侧显示名称（自绘 tooltip） */
-    void ShowNavTip(const std::string& tag, MouseEventArgs& e) {
-        if (!m_navCollapsed || !m_tipBox || !m_tipText || !m_root) return;
-        const Point p = e.getPosition(m_root.get());
-        m_tipText->setText(NavTitle(tag));
-        m_tipBox->setVisibility(Visibility::Visible);
-        Canvas::setLeft(m_tipBox.get(), p.x + 14.0f);
-        Canvas::setTop(m_tipBox.get(), p.y + 12.0f);
-    }
-
-    void HideNavTip() {
-        if (m_tipBox) m_tipBox->setVisibility(Visibility::Collapsed);
-    }
-
     /** 伸缩侧栏（对齐 web：展开 220 / 收起 64，仅保留图标） */
     void ToggleNav() {
-        HideNavTip();
         m_navCollapsed = !m_navCollapsed;
         m_cfg.navCollapsed = m_navCollapsed;
         m_cfg.Save(kConfigPath);
@@ -663,9 +624,6 @@ private:
     std::shared_ptr<Button> m_logoutBtn;
     std::shared_ptr<TextBlock> m_logoutText;
     std::shared_ptr<TextBlock> m_topTitle;
-    std::shared_ptr<Canvas> m_tipCanvas;
-    std::shared_ptr<Border> m_tipBox;
-    std::shared_ptr<TextBlock> m_tipText;
     std::shared_ptr<TextBlock> m_sideStatus;
     std::shared_ptr<TextBlock> m_wsStatus;
 };

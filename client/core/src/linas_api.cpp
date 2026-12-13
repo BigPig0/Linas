@@ -740,6 +740,106 @@ bool LinasApi::mountDownload(long long id, const std::string& rel,
                                  err, progress ? HttpClient::ProgressFn(progress) : nullptr);
 }
 
+bool LinasApi::videosList(const std::string& pathQuery,
+                          std::vector<VideoCardInfo>& out, std::string& err) {
+    err.clear();
+    const HttpResponse resp = get(pathQuery);
+    if (!resp.ok()) {
+        err = ExtractError(resp, "读取影视条目失败");
+        return false;
+    }
+    cJSON* root = cJSON_Parse(resp.body.c_str());
+    if (root == nullptr) {
+        err = "影视响应解析失败";
+        return false;
+    }
+    cJSON* list = cJSON_IsArray(root) ? root
+                                      : cJSON_GetObjectItemCaseSensitive(root, "items");
+    if (cJSON_IsArray(list)) {
+        cJSON* item = nullptr;
+        cJSON_ArrayForEach(item, list) {
+            VideoCardInfo v;
+            v.id = GetInt(item, "id");
+            v.kind = GetStr(item, "kind");
+            v.title = GetStr(item, "title");
+            v.seriesName = GetStr(item, "seriesName");
+            v.episodeLabel = GetStr(item, "episodeLabel");
+            v.plot = GetStr(item, "plot");
+            v.year = GetInt(item, "year");
+            cJSON* rt = cJSON_GetObjectItemCaseSensitive(item, "rating");
+            if (cJSON_IsNumber(rt)) v.rating = rt->valuedouble;
+            v.hasPoster = GetBool(item, "hasPoster");
+            v.watched = GetBool(item, "watched");
+            v.durationMs = GetInt(item, "durationMs");
+            v.positionMs = GetInt(item, "positionMs");
+            out.push_back(std::move(v));
+        }
+    }
+    cJSON_Delete(root);
+    return true;
+}
+
+bool LinasApi::videoStatus(long long& movies, long long& episodes, bool& scanning,
+                           long long& roots) {
+    movies = episodes = roots = 0;
+    scanning = false;
+    const HttpResponse resp = get("/api/videos/status");
+    if (!resp.ok()) return false;
+    cJSON* root = cJSON_Parse(resp.body.c_str());
+    if (root == nullptr) return false;
+    movies = GetInt(root, "movies");
+    episodes = GetInt(root, "episodes");
+    roots = GetInt(root, "roots");
+    scanning = GetBool(root, "scanning");
+    cJSON_Delete(root);
+    return true;
+}
+
+bool LinasApi::videoFacets(const std::string& kind, std::vector<std::string>& genres,
+                           std::vector<long long>& years) {
+    const HttpResponse resp = get("/api/videos/facets?kind=" + kind);
+    if (!resp.ok()) return false;
+    cJSON* root = cJSON_Parse(resp.body.c_str());
+    if (root == nullptr) return false;
+    cJSON* g = cJSON_GetObjectItemCaseSensitive(root, "genres");
+    if (cJSON_IsArray(g)) {
+        cJSON* item = nullptr;
+        cJSON_ArrayForEach(item, g)
+            if (cJSON_IsString(item) && item->valuestring) genres.emplace_back(item->valuestring);
+    }
+    cJSON* y = cJSON_GetObjectItemCaseSensitive(root, "years");
+    if (cJSON_IsArray(y)) {
+        cJSON* item = nullptr;
+        cJSON_ArrayForEach(item, y)
+            if (cJSON_IsNumber(item)) years.push_back(static_cast<long long>(item->valuedouble));
+    }
+    cJSON_Delete(root);
+    return true;
+}
+
+bool LinasApi::videoPoster(long long id, const std::string& ticket, std::string& bytesOut,
+                           std::string& err) {
+    err.clear();
+    const HttpResponse resp = get("/api/videos/poster?id=" + std::to_string(id) +
+                                  "&ticket=" + UrlEncValue(ticket));
+    if (!resp.ok()) {
+        err = ExtractError(resp, "读取海报失败");
+        return false;
+    }
+    bytesOut = std::move(resp.body);
+    return true;
+}
+
+bool LinasApi::videoRescan(std::string& err) {
+    err.clear();
+    const HttpResponse resp = postJson("/api/videos/rescan", "{}");
+    if (!resp.ok()) {
+        err = ExtractError(resp, "触发扫描失败");
+        return false;
+    }
+    return true;
+}
+
 bool LinasApi::mediaLibsEx(std::vector<MediaLibEx>& out) {
     const HttpResponse resp = get("/api/media/libs");
     if (!resp.ok()) return false;
