@@ -27,6 +27,8 @@ public:
         std::string album;
         int         trackNo = 0;
         std::string poster;        // 内嵌封面抽取出的本地文件
+        std::string lyrics;        // LRC 文本（刮削/导入）
+        std::string lyricsSource;  // netease / file / manual
         int64_t     durationMs = 0;
         int64_t     size = 0;
         int64_t     mtime = 0;
@@ -94,6 +96,8 @@ public:
     bool SetProgress(int64_t itemId, const std::string& user, int64_t positionMs,
                      int64_t durationMs, bool watched);
     bool GetProgress(int64_t itemId, const std::string& user, Progress& out) const;
+    /** 写入歌词（LRC 文本）；source 记录来源（netease/file/manual） */
+    bool SetLyrics(int64_t id, const std::string& lyrics, const std::string& source);
     std::map<int64_t, Progress> ProgressFor(const std::string& user,
                                             const std::vector<int64_t>& ids) const;
 
