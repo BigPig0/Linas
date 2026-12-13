@@ -542,16 +542,21 @@ void CTranscodeSession::Worker() {
         const AVCodec* vcodec = avcodec_find_decoder(vIn->codecpar->codec_id);
         if(vcodec != nullptr) {
             vdec = avcodec_alloc_context3(vcodec);
-            if(vdec != nullptr && avcodec_parameters_to_context(vdec, vIn->codecpar) == 0)
+            if(vdec != nullptr && avcodec_parameters_to_context(vdec, vIn->codecpar) == 0) {
+                vdec->thread_count = 0;   // 0 = 自动（本机 4 核）；默认 1 线程解 10bit HEVC 远低于实时
+                vdec->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
                 avcodec_open2(vdec, vcodec, nullptr);
+            }
         }
     }
     if(aIn != nullptr) {
         const AVCodec* acodec = avcodec_find_decoder(aIn->codecpar->codec_id);
         if(acodec != nullptr) {
             adec = avcodec_alloc_context3(acodec);
-            if(adec != nullptr && avcodec_parameters_to_context(adec, aIn->codecpar) == 0)
+            if(adec != nullptr && avcodec_parameters_to_context(adec, aIn->codecpar) == 0) {
+                adec->thread_count = 0;
                 avcodec_open2(adec, acodec, nullptr);
+            }
         }
     }
     if(!m_options.copyVideo && vdec == nullptr) {

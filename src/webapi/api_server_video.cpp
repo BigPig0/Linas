@@ -1533,7 +1533,16 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         // 视频直通（只转音轨）：画面浏览器能解、音轨（TrueHD/DTS/AC3）不能解时用，
         // CPU 开销几乎为零且画质无损；maxHeight 直通模式下忽略
         options.copyVideo = (UrlDecode(QueryValue(query, "video")) == "copy");
-        options.videoBitrateKbps = std::max(200, QueryInt(query, "vBitrate", 2000));
+        // 码率随分辨率缩放（客户端未显式指定时）：弱网下选低画质才真正省带宽
+        // （此前恒为 2000kbps，480p 和 1080p 同样占 2Mbps，换档位无意义）
+        int defaultBitrate = 2000;
+        if(options.maxHeight > 0 && options.maxHeight <= 480)
+            defaultBitrate = 800;
+        else if(options.maxHeight > 0 && options.maxHeight <= 720)
+            defaultBitrate = 1500;
+        else if(options.maxHeight >= 1080)
+            defaultBitrate = 3000;
+        options.videoBitrateKbps = std::max(200, QueryInt(query, "vBitrate", defaultBitrate));
         options.audioBitrateKbps = std::max(32, QueryInt(query, "aBitrate", 192));
         const std::string start = QueryValue(query, "start");
         options.startSec = start.empty() ? 0.0 : std::strtod(start.c_str(), nullptr);
