@@ -467,9 +467,11 @@ table.files td:last-child { white-space: nowrap; }
 
 /* 通用弹窗 */
 .modal { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: none;
-  align-items: center; justify-content: center; z-index: 210; }
+  align-items: center; justify-content: center; z-index: 210; overflow-y: auto; }
+/* 弹框永不超出视口：超过可显示高度时弹框内部滚动，不会出现上下被裁切 */
 .modal .modal-box { background: var(--card); color: var(--text); border-radius: 8px; padding: 20px 22px;
-  min-width: 300px; max-width: 92vw; box-shadow: 0 8px 32px rgba(0,0,0,.25); }
+  min-width: 300px; max-width: 92vw; box-shadow: 0 8px 32px rgba(0,0,0,.25);
+  max-height: calc(100vh - 24px); overflow-y: auto; box-sizing: border-box; }
 .modal .modal-box h3 { margin: 0 0 12px; }
 .modal .modal-box label { display: block; margin: 8px 0; font-size: 13px; color: var(--muted); }
 .modal .modal-box input, .modal .modal-box select, .modal .modal-box textarea {
@@ -1087,13 +1089,15 @@ table.mount-files td.acts .act-menu button:hover { background: var(--bg-soft);
 }
 
 /* ---------- 播放器增强 ---------- */
-.vplayer-box { width: min(96vw, 1720px); max-width: 96vw; }
+.vplayer-box { width: min(96vw, 1720px); max-width: 96vw;
+  display: flex; flex-direction: column; }
 .vplayer-head { display: flex; align-items: center; justify-content: space-between;
   gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
 .vplayer-head h3 { margin: 0; }
 .vplayer-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .vplayer-stage { position: relative; background: #000; border-radius: 6px; overflow: hidden;
-  width: 100%; aspect-ratio: 16 / 9; max-height: 74vh; }
+  width: 100%; aspect-ratio: 16 / 9; flex: 0 1 auto;
+  max-height: calc(100vh - 300px); min-height: 140px; }
 .vplayer-stage video { display: block; width: 100%; height: 100%; object-fit: contain; }
 .vseek { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
 .vseek span { font-size: 12px; color: var(--muted); min-width: 54px; text-align: center;

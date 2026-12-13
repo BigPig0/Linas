@@ -3570,8 +3570,8 @@ async function openVideoPlayer(id, kind) {
     '<div class="vplayer-head"><h3>' + esc(title) + '</h3>' +
       '<div class="vplayer-tools">' +
         '<label class="albumsel">画质：<select id="vQuality">' +
-          (audioFix ? '<option value="copy" selected>原画（修复音轨）</option>' : '') +
-          '<option value="0"' + (audioFix ? '' : ' selected') + '>原画（直连）</option>' +
+          (audioFix ? '<option value="copy">原画（修复音轨）</option>' : '') +
+          '<option value="0" selected>原画（直连）</option>' +
           '<option value="1080">1080p（转码）</option>' +
           '<option value="720">720p（转码）</option>' +
           '<option value="480">480p（转码，最省）</option>' +
@@ -3582,7 +3582,7 @@ async function openVideoPlayer(id, kind) {
       '</div>' +
     '</div>' +
     '<div class="vplayer-stage" id="vStage">' +
-      '<video id="vPlayer" autoplay playsinline preload="metadata"></video>' +
+      '<video id="vPlayer" autoplay playsinline controls preload="metadata"></video>' +
       '<div class="vnext-card" id="vNextCard" hidden>' +
         '<strong id="vNextTitle">下一集</strong>' +
         '<div class="vnext-actions">' +
@@ -3643,8 +3643,8 @@ async function openVideoPlayer(id, kind) {
   const durLabel = overlay.querySelector('#vDur');
   const vol = overlay.querySelector('#vVol');
   if(audioFix && hintT)
-    hintT.textContent = `原音轨（${info.audioCodec || '高规格编码'}）浏览器不支持，` +
-      '已自动修复音频（画面不转码、质量无损）';
+    hintT.textContent = `原音轨（${info.audioCodec || '高规格编码'}）浏览器不支持；` +
+      '当前为原画直连，若无声请切换「原画（修复音轨）」';
 
   /* ---- 播放源与进度：直连/转码统一成普通视频的进度体验 ---- */
   let mode = quality.value === '0' ? 'direct'
@@ -3708,6 +3708,10 @@ async function openVideoPlayer(id, kind) {
     mode = val === '0' ? 'direct' : (val === 'copy' ? 'copy' : 'transcode');
     streamOffset = mode === 'direct' ? 0 : s;
     pendingSeek = mode === 'direct' ? s : 0;
+    // 直连：原生控制条（原始进度条 + 画中画/全屏）；转码：自定义可定位进度条
+    player.controls = mode === 'direct';
+    const seekRow = overlay.querySelector('.vseek');
+    if(seekRow) seekRow.hidden = mode === 'direct';
     if(mode === 'direct')
       player.src = directSrc;
     else if(mode === 'copy')
@@ -3855,7 +3859,7 @@ async function openVideoPlayer(id, kind) {
     if(hintT) hintT.textContent = quality.value === 'copy'
       ? '仅转音频（原音轨浏览器不支持），画面不转码、质量无损'
       : quality.value === '0'
-        ? (audioFix ? '该片源音轨浏览器不支持，此档位没有声音' : '')
+        ? (audioFix ? '该片源音轨浏览器不支持，此档位没有声音；可切换「原画（修复音轨）」' : '')
         : '转码需要 CPU；本机慢时请选更低画质';
   };
   player.onerror = () => {
