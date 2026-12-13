@@ -1,23 +1,29 @@
 package com.linas.client.ui.files
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
@@ -27,6 +33,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -41,6 +48,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -178,6 +186,7 @@ private fun Browser(
     var creating by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<FileEntry?>(null) }
     var deleteTarget by remember { mutableStateOf<FileEntry?>(null) }
+    var shareTarget by remember { mutableStateOf<FileEntry?>(null) }
 
     val uploadLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -238,7 +247,9 @@ private fun Browser(
                         onClick = {
                             if (entry.isDir) viewModel.openDir(entry) else onDownload(entry)
                         },
+                        canShare = state.root?.canShareLink == true,
                         onRename = { renameTarget = entry },
+                        onShare = { shareTarget = entry },
                         onDelete = { deleteTarget = entry },
                     )
                     HorizontalDivider()
@@ -289,13 +300,34 @@ private fun Browser(
             },
         )
     }
+
+    shareTarget?.let { entry ->
+        ShareDialog(
+            name = entry.name,
+            onDismiss = { shareTarget = null },
+            onConfirm = { password, expiresSec ->
+                shareTarget = null
+                viewModel.createShareLink(entry, password, expiresSec)
+            },
+        )
+    }
+
+    state.shareLink?.let { link ->
+        ShareResultDialog(
+            url = viewModel.shareUrl(link.url),
+            hasPassword = link.hasPassword,
+            onDismiss = viewModel::consumeShareLink,
+        )
+    }
 }
 
 @Composable
 private fun FileRow(
     entry: FileEntry,
     onClick: () -> Unit,
+    canShare: Boolean,
     onRename: () -> Unit,
+    onShare: () -> Unit,
     onDelete: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
@@ -334,6 +366,15 @@ private fun FileRow(
                         onRename()
                     },
                 )
+                if (canShare) {
+                    DropdownMenuItem(
+                        text = { Text("创建分享链接") },
+                        onClick = {
+                            menuOpen = false
+                            onShare()
+                        },
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text("删除") },
                     onClick = {
@@ -374,6 +415,85 @@ private fun NameDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+@Composable
+private fun ShareDialog(
+    name: String,
+    onDismiss: () -> Unit,
+    onConfirm: (password: String, expiresSec: Long) -> Unit,
+) {
+    var password by remember { mutableStateOf("") }
+    var expiry by remember { mutableIntStateOf(0) }
+    val options = listOf(0L to "永久", 7 * 86400L to "7 天", 30 * 86400L to "30 天")
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("分享「$name」") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("访问口令（可空）") },
+                    singleLine = true,
+                )
+                Spacer(Modifier.height(12.dp))
+                Text("有效期", style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    options.forEachIndexed { index, (_, label) ->
+                        FilterChip(
+                            selected = expiry == index,
+                            onClick = { expiry = index },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(password, options[expiry].first) }) { Text("创建") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+@Composable
+private fun ShareResultDialog(url: String, hasPassword: Boolean, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("分享链接已创建") },
+        text = {
+            Column {
+                SelectionContainer {
+                    Text(url, style = MaterialTheme.typography.bodyMedium)
+                }
+                if (hasPassword) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "访问者需要输入你设置的口令",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val clipboard =
+                    context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                clipboard?.setPrimaryClip(ClipData.newPlainText("分享链接", url))
+                Toast.makeText(context, "已复制链接", Toast.LENGTH_SHORT).show()
+                onDismiss()
+            }) { Text("复制") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("关闭") }
         },
     )
 }

@@ -1,6 +1,8 @@
 package com.linas.api
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 @Serializable
 data class LoginRequest(val username: String, val password: String)
@@ -28,6 +30,18 @@ data class Profile(
 @Serializable
 data class ApiError(val error: String = "")
 
+/** `GET /api/files/roots` 里每项的 `capabilities`（网盘专有能力按根类型开关）。 */
+@Serializable
+data class RootCapabilities(
+    val versions: Boolean = false,
+    val trash: Boolean = false,
+    val favorites: Boolean = false,
+    val index: Boolean = false,
+    val quota: Boolean = false,
+    val shareLink: Boolean = false,
+    val offlineDownload: Boolean = false,
+)
+
 /** GET /api/files/roots 的元素。mount:<id> 根需走 /api/mounts/* 接口。 */
 @Serializable
 data class FileRoot(
@@ -37,8 +51,12 @@ data class FileRoot(
     val writable: Boolean = false,
     val readOnly: Boolean = false,
     val mountId: Long? = null,
+    val capabilities: RootCapabilities? = null,
 ) {
     val isMount: Boolean get() = key.startsWith("mount:")
+
+    /** 分享链接只认共享名（服务端 `ResolveSharePath`），本地文件夹根不支持。 */
+    val canShareLink: Boolean get() = !isMount && (capabilities?.shareLink ?: true)
 }
 
 @Serializable
@@ -165,3 +183,135 @@ internal data class ProgressBody(
     val positionMs: Long,
     val durationMs: Long,
 )
+
+// ---------- 离线下载 ----------
+
+/** `GET /api/downloads/roots` 的可选目标位置（key 形如 `@private`、`share:名称`、`mount:2`）。 */
+@Serializable
+data class DownloadRootInfo(
+    val key: String,
+    val label: String = "",
+    val writable: Boolean = false,
+    val freeBytes: Long = 0,
+    val capacityBytes: Long = 0,
+)
+
+@Serializable
+data class DownloadRoots(
+    val enabled: Boolean = false,
+    val bt: Boolean = false,
+    val engineReady: Boolean = false,
+    val roots: List<DownloadRootInfo> = emptyList(),
+)
+
+/**
+ * 下载任务。`progress` 是千分比（0–1000，除以 10 得到百分比）；
+ * 速率单位是字节/秒。
+ */
+@Serializable
+data class DownloadTask(
+    val id: Long = 0,
+    val kind: String = "",
+    val name: String = "",
+    val status: String = "",
+    val destRoot: String = "",
+    val destPath: String = "",
+    val progress: Double = 0.0,
+    val totalBytes: Long = 0,
+    val downloadedBytes: Long = 0,
+    val uploadRate: Long = 0,
+    val downloadRate: Long = 0,
+    val etaSeconds: Long = 0,
+    val ratio: Double = 0.0,
+    val source: String = "",
+    val finalPath: String? = null,
+    val error: String? = null,
+    val createdAt: Long = 0,
+    val finishedAt: Long = 0,
+    val updatedAt: Long = 0,
+) {
+    val active: Boolean
+        get() = status == "queued" || status == "fetching_metadata" ||
+            status == "downloading" || status == "moving"
+
+    /** 千分比 → 0–100 的百分比。 */
+    val percent: Float get() = (progress / 10.0).toFloat().coerceIn(0f, 100f)
+}
+
+@Serializable
+data class DownloadPage(
+    val enabled: Boolean = false,
+    val bt: Boolean = false,
+    val engineReady: Boolean = false,
+    val active: Int = 0,
+    val total: Int = 0,
+    val tasks: List<DownloadTask> = emptyList(),
+)
+
+@Serializable
+internal data class DownloadCreated(val id: Long = 0)
+
+@Serializable
+internal data class DownloadDest(val root: String, val path: String = "")
+
+@Serializable
+internal data class DownloadOptions(val paused: Boolean = false)
+
+@Serializable
+internal data class DownloadCreateBody(
+    val kind: String,
+    val source: String,
+    val dest: DownloadDest,
+    val options: DownloadOptions,
+)
+
+// ---------- 分享链接 ----------
+
+@Serializable
+data class ShareLink(
+    val id: Long = 0,
+    val token: String = "",
+    /** 相对地址，如 `/s/<token>`；完整地址由 [LinasApi.shareUrl] 拼。 */
+    val url: String = "",
+    val share: String = "",
+    val path: String = "",
+    val hasPassword: Boolean = false,
+    val expiresAt: Long = 0,
+    val createdBy: String = "",
+    val createdAt: Long = 0,
+    val downloads: Long = 0,
+    val enabled: Boolean = true,
+)
+
+@Serializable
+data class ShareLinkCreated(
+    val ok: Boolean = false,
+    val token: String = "",
+    val url: String = "",
+    val expiresAt: Long = 0,
+    val hasPassword: Boolean = false,
+)
+
+@Serializable
+internal data class ShareLinkBody(
+    val share: String,
+    val path: String,
+    val password: String = "",
+    val expiresSec: Long = 0,
+)
+
+// ---------- WebSocket 事件 ----------
+
+/** `/ws` 推送：`{"topic":"download.task","data":{...}}`。 */
+@Serializable
+data class WsEvent(
+    val topic: String = "",
+    val data: JsonObject = JsonObject(emptyMap()),
+) {
+    /** 便捷读取 data 里的字符串字段；缺失时返回 null。 */
+    fun string(key: String): String? =
+        (data[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+    fun long(key: String): Long? =
+        (data[key] as? JsonPrimitive)?.content?.toLongOrNull()
+}

@@ -212,6 +212,84 @@ class LinasApi(
         }
     }
 
+    // ---------- 离线下载 ----------
+
+    suspend fun downloadRoots(): DownloadRoots = io {
+        json.decodeFromString(http.execute(http.buildRequest("/api/downloads/roots")))
+    }
+
+    suspend fun downloads(offset: Int = 0, limit: Int = 200): DownloadPage = io {
+        json.decodeFromString(
+            http.execute(http.buildRequest("/api/downloads?offset=$offset&limit=$limit"))
+        )
+    }
+
+    /** 创建任务并返回服务端 id；[kind] 为 `http`（直链）或 `bt`（磁力）。 */
+    suspend fun createDownload(
+        kind: String,
+        source: String,
+        destRoot: String,
+        destPath: String = "",
+        paused: Boolean = false,
+    ): Long = io {
+        val body = json.encodeToString(
+            DownloadCreateBody(kind, source, DownloadDest(destRoot, destPath), DownloadOptions(paused))
+        )
+        val text = http.execute(
+            http.buildRequest("/api/downloads", "POST", body.toRequestBody(JSON_MEDIA))
+        )
+        json.decodeFromString<DownloadCreated>(text).id
+    }
+
+    /** [action]：`pause` / `resume` / `retry` / `cancel`。 */
+    suspend fun downloadAction(id: Long, action: String) {
+        io {
+            http.execute(http.buildRequest("/api/downloads/$id/$action", "POST", EMPTY_JSON))
+            Unit
+        }
+    }
+
+    suspend fun deleteDownload(id: Long, deleteData: Boolean = false) {
+        io {
+            val flag = if (deleteData) 1 else 0
+            http.execute(http.buildRequest("/api/downloads/$id?deleteData=$flag", "DELETE"))
+            Unit
+        }
+    }
+
+    // ---------- 分享链接 ----------
+
+    suspend fun shareLinks(): List<ShareLink> = io {
+        json.decodeFromString(http.execute(http.buildRequest("/api/share-links")))
+    }
+
+    /** [share] 用根 key（`@private` 或共享名），[expiresSec] 为 0 表示永久。 */
+    suspend fun createShareLink(
+        share: String,
+        path: String,
+        password: String = "",
+        expiresSec: Long = 0,
+    ): ShareLinkCreated = io {
+        val body = json.encodeToString(ShareLinkBody(share, path, password, expiresSec))
+        json.decodeFromString(
+            http.execute(
+                http.buildRequest("/api/share-links", "POST", body.toRequestBody(JSON_MEDIA))
+            )
+        )
+    }
+
+    suspend fun deleteShareLink(id: Long) {
+        io {
+            http.execute(http.buildRequest("/api/share-links?id=$id", "DELETE"))
+            Unit
+        }
+    }
+
+    /** 分享页完整地址（服务端返回的是 `/s/<token>` 相对路径）。 */
+    fun shareUrl(link: ShareLink): String = absolute(link.url)
+
+    fun shareUrl(relative: String): String = absolute(relative)
+
     // ---------- 内部 ----------
 
     private fun absolute(path: String): String {

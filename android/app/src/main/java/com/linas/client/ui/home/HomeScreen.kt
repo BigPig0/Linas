@@ -23,11 +23,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import com.linas.client.R
 import com.linas.client.ui.account.AccountScreen
+import com.linas.client.ui.downloads.DownloadsScreen
 import com.linas.client.ui.files.FilesScreen
 import com.linas.client.ui.media.MediaScreen
 import com.linas.client.ui.videos.VideosScreen
 
-private val TAB_TITLES = listOf("文件", "相册", "影视", "我的")
+private val TAB_TITLES = listOf("文件", "相册", "影视", "下载", "我的")
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -81,6 +82,17 @@ fun HomeScreen(
                 NavigationBarItem(
                     selected = tab == 3,
                     onClick = { tab = 3 },
+                    icon = {
+                        Icon(
+                            painterResource(R.drawable.ic_download),
+                            contentDescription = null,
+                        )
+                    },
+                    label = { Text("下载") },
+                )
+                NavigationBarItem(
+                    selected = tab == 4,
+                    onClick = { tab = 4 },
                     icon = { Icon(Icons.Filled.Person, contentDescription = null) },
                     label = { Text("我的") },
                 )
@@ -92,6 +104,7 @@ fun HomeScreen(
                 0 -> FilesScreen()
                 1 -> MediaScreen()
                 2 -> VideosScreen()
+                3 -> DownloadsScreen()
                 else -> AccountScreen(username = username, role = role, server = server)
             }
         }

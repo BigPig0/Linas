@@ -1,26 +1,62 @@
 package com.linas.client.ui.account
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.linas.client.ui.shares.SharesScreen
 
 @Composable
 fun AccountScreen(username: String, role: String, server: String) {
-    Column(Modifier.fillMaxSize().padding(24.dp)) {
-        Text(
-            username.ifEmpty { "未登录" },
-            style = MaterialTheme.typography.headlineSmall,
+    var page by rememberSaveable { mutableIntStateOf(PAGE_PROFILE) }
+    when (page) {
+        PAGE_SHARES -> SharesScreen(onBack = { page = PAGE_PROFILE })
+        else -> Profile(username = username, role = role, server = server, onShares = { page = PAGE_SHARES })
+    }
+}
+
+@Composable
+private fun Profile(
+    username: String,
+    role: String,
+    server: String,
+    onShares: () -> Unit,
+) {
+    Column(Modifier.fillMaxSize()) {
+        Column(Modifier.padding(24.dp)) {
+            Text(
+                username.ifEmpty { "未登录" },
+                style = MaterialTheme.typography.headlineSmall,
+            )
+            Spacer(Modifier.height(8.dp))
+            LabeledValue("角色", role.ifEmpty { "-" })
+            LabeledValue("服务器", server)
+        }
+        HorizontalDivider()
+        ListItem(
+            headlineContent = { Text("分享链接") },
+            supportingContent = { Text("管理我创建的外链（复制、撤销）") },
+            trailingContent = { Icon(Icons.Filled.KeyboardArrowRight, contentDescription = null) },
+            modifier = Modifier.fillMaxWidth().clickable(onClick = onShares),
         )
-        Spacer(Modifier.height(8.dp))
-        LabeledValue("角色", role.ifEmpty { "-" })
-        LabeledValue("服务器", server)
+        HorizontalDivider()
     }
 }
 
@@ -30,3 +66,6 @@ private fun LabeledValue(label: String, value: String) {
     Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
     Text(value, style = MaterialTheme.typography.bodyMedium)
 }
+
+private const val PAGE_PROFILE = 0
+private const val PAGE_SHARES = 1
