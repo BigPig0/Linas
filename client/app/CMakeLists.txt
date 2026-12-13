@@ -38,6 +38,9 @@ endif()
 
 if(WIN32)
     target_compile_definitions(linas-client PRIVATE XAMLUI_WPF_COMPAT=1)
+    # GUI 子系统：双击启动不弹命令行窗口；入口仍用 main()（自定义 entry）
+    set_target_properties(linas-client PROPERTIES WIN32_EXECUTABLE TRUE)
+    target_link_options(linas-client PRIVATE "/ENTRY:mainCRTStartup")
 endif()
 
 install(TARGETS linas-client RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})

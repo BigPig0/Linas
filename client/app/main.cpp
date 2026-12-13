@@ -18,7 +18,15 @@
 #include <rdcore/linas_api.h>
 #include <rdcore/log.h>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #include "shell.h"
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 
 using namespace xamlui;
 
@@ -85,6 +93,14 @@ protected:
         window->setStartupLocation(WindowStartupLocation::CenterScreen);
         window->setBackground(Color::fromRgb(0xF3F4F6));
         m_ctx.window = window;
+
+        // 关窗兜底：正常退出流程若 3 秒内未结束，强制终止进程，避免残留
+        window->Closed += [](Object&, EventArgs&) {
+            std::thread([] {
+                std::this_thread::sleep_for(std::chrono::seconds(3));
+                std::_Exit(0);
+            }).detach();
+        };
 
         // 登录态：
         //   自动登录开启 + token 有效 → 直接进壳；
@@ -655,6 +671,18 @@ private:
 };
 
 int main(int argc, char** argv) {
+#ifdef _WIN32
+    // 调试用：LINAS_CLIENT_CONSOLE=1 时附加控制台输出日志（默认纯 GUI）
+    if (std::getenv("LINAS_CLIENT_CONSOLE") != nullptr) {
+        if (::AllocConsole()) {
+            std::freopen("CONOUT$", "w", stdout);
+            std::freopen("CONOUT$", "w", stderr);
+        }
+    }
+#endif
     ClientApp app;
-    return app.run();
+    const int rc = app.run();
+    // 兜底：跳过可能卡住的静态析构/第三方清理，确保进程彻底退出
+    std::_Exit(rc);
+    return rc;
 }
