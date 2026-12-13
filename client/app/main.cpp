@@ -27,21 +27,41 @@ namespace {
 const std::string kConfigPath = lrd::ClientConfig::DefaultPath();
 
 struct NavEntry {
-    std::string title, tag, probePath;
+    std::string title, tag, probePath, glyph;
 };
 
-std::vector<NavEntry> NavEntries() {
+struct NavGroup {
+    std::string title;
+    std::vector<NavEntry> items;
+};
+
+/** 左侧导航（与 web 管理页一致：媒体 / 文件与工具 / 系统 三组） */
+std::vector<NavGroup> NavGroups() {
     return {
-        {"概览", "dashboard", "/api/system"},
-        {"文件", "files", "/api/files/roots"},
-        {"回收站", "trash", "/api/trash/all"},
-        {"共享", "shares", "/api/shares"},
-        {"媒体", "media", "/api/media/libs"},
-        {"视频", "video", "/api/videos"},
-        {"音乐", "music", "/api/videos/albums"},
-        {"下载", "download", "/api/downloads"},
-        {"同步", "sync", "/api/sync/v1/devices"},
-        {"远程桌面", "rdesk", "/api/rdesk/peers"},
+        {"媒体",
+         {
+             {"首页", "dashboard", "/api/system", "\uE80F"},
+             {"影视", "video", "/api/videos", "\uE714"},
+             {"音乐", "music", "/api/videos/albums", "\uE8D6"},
+             {"相册", "media", "/api/media/libs", "\uE8B9"},
+         }},
+        {"文件与工具",
+         {
+             {"文件", "files", "/api/files/roots", "\uE8B7"},
+             {"聚合", "mounts", "/api/mounts", "\uE753"},
+             {"BT下载", "download", "/api/downloads", "\uE896"},
+             {"同步", "sync", "/api/sync/v1/devices", "\uE895"},
+             {"备份", "backup", "/api/backup/tasks", "\uE74E"},
+         }},
+        {"系统",
+         {
+             {"共享", "shares", "/api/shares", "\uE72D"},
+             {"远程桌面", "rdesk", "/api/rdesk/peers", "\uE7F4"},
+             {"用户", "users", "/api/users", "\uE716"},
+             {"系统", "system", "/api/system", "\uE950"},
+             {"设置", "settings", "/api/permissions", "\uE713"},
+             {"审计", "audit", "/api/audit?limit=200", "\uE72E"},
+         }},
     };
 }
 
@@ -240,85 +260,179 @@ private:
         root->columns({GridLength::Pixel(220), GridLength::Star(1)});
         root->rows({GridLength::Star(1)});
 
-        m_ctx.navView = std::make_shared<NavigationView>();
-        m_ctx.navView->setPaneDisplayMode(NavigationViewPaneDisplayMode::Left);
-        m_ctx.navView->setIsPaneOpen(true);
-        m_ctx.navView->setIsPaneToggleButtonVisible(false);
-        m_ctx.navView->setIsBackButtonVisible(false);
-        m_ctx.navView->setHeader("Linas");
-        m_ctx.navView->setOpenPaneLength(220);
-        Grid::setColumn(m_ctx.navView.get(), 0);
-        root->add(m_ctx.navView);
+        // ---- 左侧导航（对照 web 管理页：品牌 + 三组 + 底部状态/退出）----
+        auto side = std::make_shared<Border>();
+        side->setBackground(Color::fromRgb(0xFFFFFF));
+        side->setBorderBrush(Color::fromRgb(0xE5E7EB));
+        side->setBorderThickness(Thickness(0.0f, 0.0f, 1.0f, 0.0f));
+        Grid::setColumn(side.get(), 0);
+        root->add(std::static_pointer_cast<Element>(side));
 
+        auto sideGrid = std::make_shared<Grid>();
+        sideGrid->rows({GridLength::Auto, GridLength::Star(1), GridLength::Auto});
+        side->setChild(std::static_pointer_cast<Element>(sideGrid));
+
+        // 品牌行
+        auto brand = std::make_shared<StackPanel>();
+        brand->setOrientation(Orientation::Horizontal);
+        brand->setSpacing(10);
+        brand->setMargin(Thickness(16.0f, 16.0f, 16.0f, 10.0f));
+        auto logo = std::make_shared<Border>();
+        logo->setBackground(Color::fromRgb(0x2563EB));
+        logo->setCornerRadius(8.0f);
+        logo->setWidth(32);
+        logo->setHeight(32);
+        auto logoText = linas::MakeText("L", 18, Color::fromRgb(0xFFFFFF));
+        logoText->setHorizontalAlignment(HorizontalAlignment::Center);
+        logoText->setVerticalAlignment(VerticalAlignment::Center);
+        logo->setChild(std::static_pointer_cast<Element>(logoText));
+        brand->add(std::static_pointer_cast<Element>(logo));
+        auto brandName = linas::MakeText("Linas", 20);
+        brandName->setVerticalAlignment(VerticalAlignment::Center);
+        brand->add(std::static_pointer_cast<Element>(brandName));
+        Grid::setRow(brand.get(), 0);
+        sideGrid->add(std::static_pointer_cast<Element>(brand));
+
+        // 分组导航（可滚动）
+        auto navScroll = std::make_shared<ScrollViewer>();
+        navScroll->setVerticalScrollBarVisibility(ScrollBarVisibility::Auto);
+        auto groups = std::make_shared<StackPanel>();
+        groups->setOrientation(Orientation::Vertical);
+        navScroll->setContent(std::static_pointer_cast<Element>(groups));
+        Grid::setRow(navScroll.get(), 1);
+        sideGrid->add(std::static_pointer_cast<Element>(navScroll));
+
+        m_navItems.clear();
+        for (const auto& g : NavGroups()) {
+            auto title = linas::MakeMuted(g.title, 12);
+            title->setMargin(Thickness(18.0f, 14.0f, 14.0f, 4.0f));
+            groups->add(std::static_pointer_cast<Element>(title));
+            for (const auto& e : g.items) {
+                auto box = std::make_shared<Border>();
+                box->setBackground(Color::fromRgb(0xFFFFFF));
+                box->setCornerRadius(8.0f);
+                box->setHeight(36);
+                box->setMargin(Thickness(8.0f, 2.0f, 8.0f, 2.0f));
+                box->setPadding(Thickness(12.0f, 0.0f, 12.0f, 0.0f));
+                auto row = std::make_shared<StackPanel>();
+                row->setOrientation(Orientation::Horizontal);
+                row->setSpacing(10);
+                row->setVerticalAlignment(VerticalAlignment::Center);
+                auto icon = std::make_shared<FontIcon>();
+                icon->setGlyph(e.glyph);
+                icon->setFontSize(16);
+                icon->setIconForeground(Color::fromRgb(0x4B5563));
+                icon->setVerticalAlignment(VerticalAlignment::Center);
+                row->add(std::static_pointer_cast<Element>(icon));
+                auto label = linas::MakeText(e.title, 14);
+                label->setForeground(Color::fromRgb(0x374151));
+                label->setVerticalAlignment(VerticalAlignment::Center);
+                row->add(std::static_pointer_cast<Element>(label));
+                box->setChild(std::static_pointer_cast<Element>(row));
+
+                const std::string tag = e.tag;
+                box->MouseDown += [this, tag](Object&, MouseEventArgs&) { selectNav(tag); };
+                box->MouseEnter += [this, tag](Object&, MouseEventArgs&) { hoverNav(tag, true); };
+                box->MouseLeave += [this, tag](Object&, MouseEventArgs&) { hoverNav(tag, false); };
+                groups->add(std::static_pointer_cast<Element>(box));
+                m_navItems.push_back({tag, box, icon, label});
+            }
+        }
+
+        // 底部：登录状态 + WS 状态 + 退出登录
+        auto foot = std::make_shared<StackPanel>();
+        foot->setOrientation(Orientation::Vertical);
+        foot->setSpacing(2);
+        foot->setMargin(Thickness(16.0f, 8.0f, 16.0f, 14.0f));
+        const std::string roleText =
+            role == "admin" ? std::string("管理员") : (role.empty() ? std::string("用户") : role);
+        m_sideStatus = linas::MakeMuted("已登录（" + roleText + "）", 12);
+        foot->add(std::static_pointer_cast<Element>(m_sideStatus));
+        m_wsStatus = linas::MakeMuted("WS 已连接", 12);
+        foot->add(std::static_pointer_cast<Element>(m_wsStatus));
+
+        auto logoutBtn = std::make_shared<Button>();
+        logoutBtn->setHeight(36);
+        logoutBtn->setHorizontalAlignment(HorizontalAlignment::Stretch);
+        logoutBtn->setMargin(Thickness(0.0f, 8.0f, 0.0f, 0.0f));
+        auto logoutContent = std::make_shared<StackPanel>();
+        logoutContent->setOrientation(Orientation::Horizontal);
+        logoutContent->setSpacing(8);
+        logoutContent->setHorizontalAlignment(HorizontalAlignment::Center);
+        auto power = std::make_shared<FontIcon>();
+        power->setGlyph("\uE7E8");
+        power->setFontSize(14);
+        power->setVerticalAlignment(VerticalAlignment::Center);
+        logoutContent->add(std::static_pointer_cast<Element>(power));
+        auto logoutText = linas::MakeText("退出登录", 14);
+        logoutText->setVerticalAlignment(VerticalAlignment::Center);
+        logoutContent->add(std::static_pointer_cast<Element>(logoutText));
+        logoutBtn->setContent(std::static_pointer_cast<Object>(logoutContent));
+        logoutBtn->Click += [this](Object&, EventArgs&) { doLogout(); };
+        foot->add(std::static_pointer_cast<Element>(logoutBtn));
+        Grid::setRow(foot.get(), 2);
+        sideGrid->add(std::static_pointer_cast<Element>(foot));
+
+        // ---- 内容区 ----
         m_ctx.content = std::make_shared<ScrollViewer>();
         m_ctx.content->setVerticalScrollBarVisibility(ScrollBarVisibility::Auto);
         m_ctx.content->setBackground(Color::fromRgb(0xFAFAFA));
         Grid::setColumn(m_ctx.content.get(), 1);
-        root->add(m_ctx.content);
+        root->add(std::static_pointer_cast<Element>(m_ctx.content));
 
-        for (const auto& e : NavEntries()) {
-            auto item = std::make_shared<NavigationViewItem>();
-            item->setContent(std::make_shared<String>(e.title));
-            item->setTag(e.tag);
-            m_ctx.navView->addMenuItem(item);
-            m_menuItems.push_back({e.tag, item});
-        }
-        auto logoutItem = std::make_shared<NavigationViewItem>();
-        logoutItem->setContent(std::make_shared<String>("退出登录"));
-        logoutItem->setTag("__logout");
-        m_ctx.navView->addMenuItem(logoutItem);
-
-        m_ctx.navView->SelectionChanged += [this](Object&, EventArgs&) {
-            auto* item = m_ctx.navView->selectedItem();
-            if (!item) return;
-            const std::string tag = item->tag();
-            if (tag == "__logout") {
-                doLogout();
-                return;
-            }
-            // 内置 Settings 项（xamlui 创建，tag 固定为 "Settings"）
-            if (tag == "Settings" || item == m_ctx.navView->settingsItem()) {
-                linas::ShowSystem(m_ctx);
-                return;
-            }
-            showModule(tag);
-        };
-
-        // 模板应用后把内置 Settings 项本地化（item 在 onApplyTemplate 里创建）
-        m_ctx.navView->Loaded += [this](Object&, EventArgs&) {
-            if (auto* st = m_ctx.navView->settingsItem())
-                st->setContent(std::make_shared<String>("设置"));
-        };
-
-        // 设置页：切换服务器 / 退出登录
+        // 设置页回调：切换服务器 / 退出登录
         m_ctx.onServerChange = [this](const std::string& serverUrl) {
             m_cfg.token.clear();
             m_cfg.serverUrl = serverUrl;
             if (!m_cfg.Save(kConfigPath)) LRW("配置保存失败: %s", kConfigPath.c_str());
-            m_menuItems.clear();
+            m_navItems.clear();
             m_ctx.rdeskKeep.reset();
             showLogin("服务器地址已更新，请重新登录");
         };
         m_ctx.onLogout = [this] { doLogout(); };
 
-        // 默认显示概览
-        linas::ShowDashboard(m_ctx);
-        probePermissions();
-
         m_ctx.window->setContent(std::static_pointer_cast<Element>(root));
+        selectNav("dashboard");
+        probePermissions();
+    }
+
+    /** 选中导航项：高亮 + 切换页面 */
+    void selectNav(const std::string& tag) {
+        m_activeTag = tag;
+        for (auto& it : m_navItems) {
+            const bool active = it.tag == tag;
+            it.box->setBackground(Color::fromRgb(active ? 0xE8F0FE : 0xFFFFFF));
+            it.label->setForeground(Color::fromRgb(active ? 0x2563EB : 0x374151));
+            it.icon->setIconForeground(Color::fromRgb(active ? 0x2563EB : 0x4B5563));
+        }
+        showModule(tag);
+    }
+
+    /** 悬停浅灰背景（选中项不覆盖） */
+    void hoverNav(const std::string& tag, bool on) {
+        if (tag == m_activeTag) return;
+        for (auto& it : m_navItems) {
+            if (it.tag != tag) continue;
+            it.box->setBackground(Color::fromRgb(on ? 0xF3F4F6 : 0xFFFFFF));
+            return;
+        }
     }
 
     void showModule(const std::string& tag) {
         if (tag == "dashboard") linas::ShowDashboard(m_ctx);
-        else if (tag == "files") linas::ShowFiles(m_ctx);
-        else if (tag == "trash") linas::ShowTrash(m_ctx);
-        else if (tag == "shares") linas::ShowShares(m_ctx);
-        else if (tag == "media") linas::ShowMedia(m_ctx);
         else if (tag == "video") linas::ShowVideos(m_ctx);
         else if (tag == "music") linas::ShowMusic(m_ctx);
+        else if (tag == "media") linas::ShowMedia(m_ctx);
+        else if (tag == "files") linas::ShowFiles(m_ctx);
+        else if (tag == "mounts") linas::ShowMounts(m_ctx);
         else if (tag == "download") linas::ShowDownloads(m_ctx);
         else if (tag == "sync") linas::ShowSync(m_ctx);
+        else if (tag == "backup") linas::ShowBackup(m_ctx);
+        else if (tag == "shares") linas::ShowShares(m_ctx);
         else if (tag == "rdesk") linas::ShowRdesk(m_ctx);
+        else if (tag == "users") linas::ShowUsers(m_ctx);
+        else if (tag == "system" || tag == "settings") linas::ShowSystem(m_ctx);
+        else if (tag == "audit") linas::ShowAudit(m_ctx);
     }
 
     void probePermissions() {
@@ -327,13 +441,16 @@ private:
         std::thread([this, baseUrl, token] {
             lrd::HttpClient client(baseUrl);
             client.setToken(token);
-            for (const auto& e : NavEntries()) {
-                const lrd::HttpResponse resp = client.get(e.probePath);
-                if (resp.error.empty() && resp.status == 403) {
-                    Dispatcher::instance().beginInvoke([this, tag = e.tag] {
-                        for (auto& [t, item] : m_menuItems)
-                            if (t == tag) item->setVisibility(Visibility::Collapsed);
-                    });
+            for (const auto& g : NavGroups()) {
+                for (const auto& e : g.items) {
+                    const lrd::HttpResponse resp = client.get(e.probePath);
+                    if (resp.error.empty() && resp.status == 403) {
+                        Dispatcher::instance().beginInvoke([this, tag = e.tag] {
+                            for (auto& it : m_navItems)
+                                if (it.tag == tag)
+                                    it.box->setVisibility(Visibility::Collapsed);
+                        });
+                    }
                 }
             }
         }).detach();
@@ -348,7 +465,7 @@ private:
         }).detach();
         m_cfg.token.clear();
         if (!m_cfg.Save(kConfigPath)) LRW("配置保存失败: %s", kConfigPath.c_str());
-        m_menuItems.clear();
+        m_navItems.clear();
         // 结束远控会话；文件/下载页持有者保留（其异步回调以裸 this 引用，
         // 提前释放会悬空；定时器会因页面已切走而自动停止）。
         m_ctx.rdeskKeep.reset();
@@ -370,8 +487,17 @@ private:
     std::shared_ptr<Button> m_loginBtn;
     std::shared_ptr<TextBlock> m_loginStatus;
 
-    // 壳导航条目（tag → item，权限探测隐藏用）
-    std::vector<std::pair<std::string, std::shared_ptr<NavigationViewItem>>> m_menuItems;
+    // 壳导航（自定义侧栏，对照 web 管理页）
+    struct NavItemWidget {
+        std::string tag;
+        std::shared_ptr<Border> box;
+        std::shared_ptr<FontIcon> icon;
+        std::shared_ptr<TextBlock> label;
+    };
+    std::vector<NavItemWidget> m_navItems;
+    std::string m_activeTag;
+    std::shared_ptr<TextBlock> m_sideStatus;
+    std::shared_ptr<TextBlock> m_wsStatus;
 };
 
 int main(int argc, char** argv) {

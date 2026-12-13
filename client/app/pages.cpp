@@ -588,6 +588,28 @@ public:
                                      13));
                 return;
             }
+            if (share_ == "@private" && path_.empty()) {
+                // 与 web 一致：网盘根目录固定展示「回收站」入口行
+                auto trashName = std::make_shared<StackPanel>();
+                trashName->setOrientation(Orientation::Horizontal);
+                trashName->setSpacing(6);
+                auto ticon = std::make_shared<FontIcon>();
+                ticon->setGlyph("\uE74D");
+                ticon->setFontSize(14);
+                trashName->add(std::static_pointer_cast<Element>(ticon));
+                trashName->add(std::static_pointer_cast<Element>(MakeText("回收站", 13)));
+                auto trashGrid = MakeRowGrid({
+                    trashName,
+                    MakeFixedText("—", 90, 13, Color::fromRgb(0x5F6368)),
+                    MakeFixedText("—", 150, 13, Color::fromRgb(0x5F6368)),
+                    MakeBtn("打开", [this] { linas::ShowTrash(ctx_); })});
+                auto trashBorder = std::make_shared<Border>();
+                trashBorder->setBackground(Color::fromRgb(0xFFFFFF));
+                trashBorder->setPadding(Thickness(12.0f, 6.0f, 12.0f, 6.0f));
+                trashBorder->setCornerRadius(6.0f);
+                trashBorder->setChild(std::static_pointer_cast<Element>(trashGrid));
+                list_->add(std::static_pointer_cast<Element>(trashBorder));
+            }
             for (const auto& e : *entries) {
                 auto grid = MakeRowGrid({
                     MakeNameCell(e),
@@ -1890,6 +1912,26 @@ void ShowTrash(ShellCtx& ctx) {
     (*load)();
 }
 
+// ============ 聚合 / 备份 / 用户 / 审计（web 导航对应页） ============
+
+void ShowMounts(ShellCtx& ctx) {
+    ShowJsonListPage(ctx, "聚合", "挂载点（本地 / 网络存储，来自 /api/mounts）",
+                     "/api/mounts", "", {"name", "driver", "path", "mounted"});
+}
+
+void ShowBackup(ShellCtx& ctx) {
+    ShowJsonListPage(ctx, "备份", "备份任务清单", "/api/backup/tasks", "tasks",
+                     {"id", "src", "dst", "status", "lastRun"});
+}
+
+void ShowUsers(ShellCtx& ctx) {
+    ShowJsonListPage(ctx, "用户", "账号与角色", "/api/users", "", {"name", "role", "quota"});
+}
+
+void ShowAudit(ShellCtx& ctx) {
+    ShowJsonListPage(ctx, "审计", "最近操作审计", "/api/audit?limit=200", "entries",
+                     {"ts", "user", "action", "target", "ok"});
+}
 // ============ 设置（Settings 项）：客户端与服务器信息 ============
 
 void ShowSystem(ShellCtx& ctx) {
