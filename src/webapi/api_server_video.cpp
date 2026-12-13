@@ -1609,7 +1609,8 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             cJSON_AddStringToObject(node, "name", fs::path(sub).filename().string().c_str());
             cJSON_AddStringToObject(node, "format", lower.c_str());
             cJSON_AddBoolToObject(node, "webPlayable",
-                                  lower == ".srt" || lower == ".vtt");
+                                  lower == ".srt" || lower == ".vtt"
+                                  || lower == ".ass" || lower == ".ssa");
             cJSON_AddStringToObject(
                 node, "url",
                 ("/api/videos/subtitle?id=" + std::to_string(id) + "&index="
@@ -1952,8 +1953,23 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         std::string ext = fs::path(subs[static_cast<size_t>(index)]).extension().string();
         for(char& c : ext)
             c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        if(ext == ".srt")
+        if(ext == ".srt") {
             body = SrtToVtt(body);              // 浏览器 <track> 需要 VTT
+        } else if(ext == ".ass" || ext == ".ssa") {
+            // 外挂 ASS/SSA：用字幕解码器转 WebVTT（文件小，同步转换无压力）
+            std::map<int, std::string> tracks;
+            std::string assError;
+            if(ExtractTextSubtitles(subs[static_cast<size_t>(index)], tracks, assError)
+               && !tracks.empty())
+                body = tracks.begin()->second;
+            else
+                body.clear();
+            if(body.empty()) {
+                SendError(response, 404, assError.empty() ? "subtitle unreadable"
+                                                          : assError.c_str());
+                return;
+            }
+        }
         response.async = true;
         response.WriteHead(200, "OK",
                            "Content-Type: text/vtt; charset=utf-8\r\n"

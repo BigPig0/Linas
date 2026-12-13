@@ -325,12 +325,15 @@ std::string VttTimestamp(int64_t ms) {
     return buf;
 }
 
-/** 去掉 ASS 内联样式 {\...}，转换 \N/\n 为换行、\h 为空格 */
+/** 去掉 ASS 内联样式 {\...}，转换 \N/\n 为换行、\h 为空格；
+ *  ASS 矢量绘图特效（\p1 或 "m 12 34 l ..." 命令）整条丢弃。 */
 std::string CleanSubtitleText(const std::string& text) {
     std::string plain;
     plain.reserve(text.size());
     bool inTag = false;
-    for(char c : text) {
+    bool drawing = false;
+    for(size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
         if(c == '{') {
             inTag = true;
             continue;
@@ -339,9 +342,17 @@ std::string CleanSubtitleText(const std::string& text) {
             inTag = false;
             continue;
         }
-        if(!inTag)
-            plain.push_back(c);
+        if(inTag) {
+            // \p1/\p2…（后续文本是矢量绘图，不是字幕文字）
+            if(c == '\\' && i + 2 < text.size() && text[i + 1] == 'p'
+               && text[i + 2] >= '1' && text[i + 2] <= '9')
+                drawing = true;
+            continue;
+        }
+        plain.push_back(c);
     }
+    if(drawing)
+        return std::string();
     std::string out;
     out.reserve(plain.size());
     for(size_t i = 0; i < plain.size(); ++i) {
@@ -359,6 +370,20 @@ std::string CleanSubtitleText(const std::string& text) {
             }
         }
         out.push_back(plain[i]);
+    }
+    // 无 \p 标记但整行就是绘图命令（"m 65 187.5 b ..."）也丢弃
+    size_t l = 0;
+    while(l < out.size() && out[l] == ' ')
+        ++l;
+    if(l + 1 < out.size()) {
+        const char c0 = out[l];
+        const bool cmd = (c0 == 'm' || c0 == 'n' || c0 == 'l' || c0 == 'b'
+                          || c0 == 's' || c0 == 'p' || c0 == 'c');
+        if(cmd && out[l + 1] == ' ') {
+            size_t k = l + 2;
+            if(k < out.size() && (out[k] == '-' || (out[k] >= '0' && out[k] <= '9')))
+                return std::string();
+        }
     }
     return out;
 }
