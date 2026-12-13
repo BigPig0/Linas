@@ -65,6 +65,13 @@ std::vector<NavGroup> NavGroups() {
     };
 }
 
+std::string NavTitle(const std::string& tag) {
+    for (const auto& g : NavGroups())
+        for (const auto& e : g.items)
+            if (e.tag == tag) return e.title;
+    return tag;
+}
+
 } // namespace
 
 class ClientApp : public Application {
@@ -373,12 +380,38 @@ private:
         Grid::setRow(foot.get(), 2);
         sideGrid->add(std::static_pointer_cast<Element>(foot));
 
-        // ---- 内容区 ----
+        // ---- 内容区：顶部栏（标题 + 刷新） + 页面 ----
+        auto main = std::make_shared<Grid>();
+        main->rows({GridLength::Pixel(48), GridLength::Star(1)});
+        Grid::setColumn(main.get(), 1);
+        root->add(std::static_pointer_cast<Element>(main));
+
+        auto topbarBorder = std::make_shared<Border>();
+        topbarBorder->setBackground(Color::fromRgb(0xFFFFFF));
+        topbarBorder->setBorderBrush(Color::fromRgb(0xE5E7EB));
+        topbarBorder->setBorderThickness(Thickness(0.0f, 0.0f, 0.0f, 1.0f));
+        auto topbar = std::make_shared<Grid>();
+        topbar->columns({GridLength::Star(1), GridLength::Auto});
+        topbar->setMargin(Thickness(24.0f, 0.0f, 24.0f, 0.0f));
+        m_topTitle = linas::MakeText("首页", 16);
+        m_topTitle->setVerticalAlignment(VerticalAlignment::Center);
+        Grid::setColumn(m_topTitle.get(), 0);
+        topbar->add(std::static_pointer_cast<Element>(m_topTitle));
+        auto topRefresh = std::make_shared<Button>("刷新");
+        topRefresh->Click += [this](Object&, EventArgs&) {
+            if (!m_activeTag.empty()) showModule(m_activeTag);
+        };
+        Grid::setColumn(topRefresh.get(), 1);
+        topbar->add(std::static_pointer_cast<Element>(topRefresh));
+        topbarBorder->setChild(std::static_pointer_cast<Element>(topbar));
+        Grid::setRow(topbarBorder.get(), 0);
+        main->add(std::static_pointer_cast<Element>(topbarBorder));
+
         m_ctx.content = std::make_shared<ScrollViewer>();
         m_ctx.content->setVerticalScrollBarVisibility(ScrollBarVisibility::Auto);
         m_ctx.content->setBackground(Color::fromRgb(0xFAFAFA));
-        Grid::setColumn(m_ctx.content.get(), 1);
-        root->add(std::static_pointer_cast<Element>(m_ctx.content));
+        Grid::setRow(m_ctx.content.get(), 1);
+        main->add(std::static_pointer_cast<Element>(m_ctx.content));
 
         // 设置页回调：切换服务器 / 退出登录
         m_ctx.onServerChange = [this](const std::string& serverUrl) {
@@ -399,6 +432,7 @@ private:
     /** 选中导航项：高亮 + 切换页面 */
     void selectNav(const std::string& tag) {
         m_activeTag = tag;
+        if (m_topTitle) m_topTitle->setText(NavTitle(tag));
         for (auto& it : m_navItems) {
             const bool active = it.tag == tag;
             it.box->setBackground(Color::fromRgb(active ? 0xE8F0FE : 0xFFFFFF));
@@ -496,6 +530,7 @@ private:
     };
     std::vector<NavItemWidget> m_navItems;
     std::string m_activeTag;
+    std::shared_ptr<TextBlock> m_topTitle;
     std::shared_ptr<TextBlock> m_sideStatus;
     std::shared_ptr<TextBlock> m_wsStatus;
 };

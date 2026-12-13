@@ -1906,31 +1906,179 @@ void ShowTrash(ShellCtx& ctx) {
         ShellCtx::RunAsync([ctx] {
             lrd::LinasApi api = ctx.api();
             api.trashPurge("");
-        }, [load] { (*load)(); });
+        }, [] {});
     };
     refreshBtn->Click += [load](Object&, EventArgs&) { (*load)(); };
     (*load)();
 }
 
-// ============ 聚合 / 备份 / 用户 / 审计（web 导航对应页） ============
+// ============ 表格页（对齐 web 的 thead/tbody 样式：聚合/备份/用户/审计） ============
+
+namespace {
+
+enum class TableFormat { Text, Time, Bool, Size };
+
+struct TableCol {
+    std::string title;
+    std::string key;
+    float width = 0;                      // 0 = Star（自适应）
+    TableFormat fmt = TableFormat::Text;
+};
+
+std::string FormatEpoch(const std::string& v) {
+    if (v.empty()) return "-";
+    long long n = std::atoll(v.c_str());
+    if (n > 1000000000000LL) n /= 1000;   // 毫秒时间戳
+    return TimeStr(n);
+}
+
+std::string TableCellText(const TableCol& c, const std::map<std::string, std::string>& row) {
+    auto it = row.find(c.key);
+    if (it == row.end() || it->second.empty()) return "-";
+    switch (c.fmt) {
+    case TableFormat::Time: return FormatEpoch(it->second);
+    case TableFormat::Bool: return it->second == "true" || it->second == "1" ? "是" : "否";
+    case TableFormat::Size: {
+        const long long n = std::atoll(it->second.c_str());
+        return n > 0 ? HumanSize(n) : "不限";
+    }
+    default: return it->second;
+    }
+}
+
+std::shared_ptr<Grid> MakeTableGrid(const std::vector<TableCol>& cols, bool header) {
+    auto grid = std::make_shared<Grid>();
+    for (const auto& c : cols)
+        grid->columnDefinitions().push_back(
+            {c.width > 0 ? GridLength::Pixel(c.width) : GridLength::Star(1)});
+    grid->setColumnSpacing(12);
+    for (size_t i = 0; i < cols.size(); ++i) {
+        std::shared_ptr<Element> cell;
+        if (header) {
+            cell = MakeFixedText(cols[i].title, cols[i].width > 0 ? cols[i].width : 200, 12,
+                                 Color::fromRgb(0x9CA3AF));
+        } else {
+            cell = MakeFixedText("", cols[i].width > 0 ? cols[i].width : 200, 13);
+        }
+        Grid::setColumn(cell.get(), static_cast<int>(i));
+        grid->add(cell);
+    }
+    return grid;
+}
+
+void ShowTablePage(ShellCtx& ctx, const std::string& title, const std::string& desc,
+                   const std::string& path, const std::string& containerKey,
+                   const std::vector<TableCol>& cols) {
+    auto page = std::make_shared<StackPanel>();
+    page->setOrientation(Orientation::Vertical);
+    page->setSpacing(10);
+    page->setMargin(Thickness(24.0f));
+    page->add(MakeText(title, 24));
+    if (!desc.empty()) page->add(MakeMuted(desc, 13));
+
+    auto toolbar = std::make_shared<StackPanel>();
+    toolbar->setOrientation(Orientation::Horizontal);
+    toolbar->setSpacing(8);
+    auto refreshBtn = MakeBtn("刷新", nullptr);
+    toolbar->add(refreshBtn);
+    auto status = MakeMuted("加载中…", 12);
+    status->setVerticalAlignment(VerticalAlignment::Center);
+    toolbar->add(status);
+    page->add(toolbar);
+
+    page->add(std::static_pointer_cast<Element>(MakeTableGrid(cols, true)));
+
+    auto body = std::make_shared<StackPanel>();
+    body->setOrientation(Orientation::Vertical);
+    body->setSpacing(2);
+    page->add(body);
+    ctx.content->setContent(std::static_pointer_cast<Element>(page));
+
+    auto load = std::make_shared<std::function<void()>>();
+    *load = [&ctx, body, status, path, containerKey, cols]() {
+        status->setText("加载中…");
+        ShellCtx::RunAsync([&ctx, body, status, path, containerKey, cols] {
+            lrd::LinasApi api = ctx.api();
+            std::vector<std::map<std::string, std::string>> rows;
+            const bool ok = api.jsonRows(path, containerKey, rows);
+            Dispatcher::instance().beginInvoke(
+                [body, status, rows, ok, cols] {
+                    body->clear();
+                    status->setText(ok ? ("共 " + std::to_string(rows.size()) + " 条")
+                                       : "读取失败（或没有权限）");
+                    status->setForeground(ok ? Color::fromRgb(0x5F6368)
+                                             : Color::fromRgb(0xD93025));
+                    if (rows.empty()) {
+                        body->add(MakeMuted("暂无记录", 13));
+                        return;
+                    }
+                    for (const auto& row : rows) {
+                        auto grid = std::make_shared<Grid>();
+                        for (const auto& c : cols)
+                            grid->columnDefinitions().push_back(
+                                {c.width > 0 ? GridLength::Pixel(c.width)
+                                             : GridLength::Star(1)});
+                        grid->setColumnSpacing(12);
+                        for (size_t i = 0; i < cols.size(); ++i) {
+                            auto cell = MakeText(TableCellText(cols[i], row), 13);
+                            const float w = cols[i].width > 0 ? cols[i].width : 200;
+                            cell->setWidth(w);
+                            cell->setTextWrapping(render::TextWrapping::NoWrap);
+                            cell->setTextTrimming(render::TextTrimming::CharacterEllipsis);
+                            Grid::setColumn(cell.get(), static_cast<int>(i));
+                            grid->add(std::static_pointer_cast<Element>(cell));
+                        }
+                        auto border = std::make_shared<Border>();
+                        border->setBackground(Color::fromRgb(0xFFFFFF));
+                        border->setPadding(Thickness(12.0f, 6.0f, 12.0f, 6.0f));
+                        border->setCornerRadius(6.0f);
+                        border->setChild(std::static_pointer_cast<Element>(grid));
+                        body->add(std::static_pointer_cast<Element>(border));
+                    }
+                });
+        }, [] {});
+    };
+    refreshBtn->Click += [load](Object&, EventArgs&) { (*load)(); };
+    (*load)();
+}
+
+} // namespace
 
 void ShowMounts(ShellCtx& ctx) {
-    ShowJsonListPage(ctx, "聚合", "挂载点（本地 / 网络存储，来自 /api/mounts）",
-                     "/api/mounts", "", {"name", "driver", "path", "mounted"});
+    ShowTablePage(ctx, "聚合", "挂载点（本地 / 网络存储）", "/api/mounts", "",
+                  {{"名称", "name", 0},
+                   {"类型", "driver", 100},
+                   {"路径", "mountPath", 220},
+                   {"启用", "enabled", 60, TableFormat::Bool}});
 }
 
 void ShowBackup(ShellCtx& ctx) {
-    ShowJsonListPage(ctx, "备份", "备份任务清单", "/api/backup/tasks", "tasks",
-                     {"id", "src", "dst", "status", "lastRun"});
+    ShowTablePage(ctx, "备份", "备份任务清单", "/api/backup/tasks", "",
+                  {{"名称", "name", 150},
+                   {"源", "source", 160},
+                   {"目标", "target", 160},
+                   {"启用", "enabled", 56, TableFormat::Bool},
+                   {"上次执行", "lastRun", 140, TableFormat::Time}});
 }
 
 void ShowUsers(ShellCtx& ctx) {
-    ShowJsonListPage(ctx, "用户", "账号与角色", "/api/users", "", {"name", "role", "quota"});
+    ShowTablePage(ctx, "用户", "账号、组与配额", "/api/users", "",
+                  {{"ID", "id", 48},
+                   {"用户名", "name", 0},
+                   {"组", "role", 100},
+                   {"配额", "quota", 90, TableFormat::Size},
+                   {"上传", "uploadKbps", 90},
+                   {"下载", "downloadKbps", 90}});
 }
 
 void ShowAudit(ShellCtx& ctx) {
-    ShowJsonListPage(ctx, "审计", "最近操作审计", "/api/audit?limit=200", "entries",
-                     {"ts", "user", "action", "target", "ok"});
+    ShowTablePage(ctx, "审计", "最近 200 条操作", "/api/audit?limit=200", "",
+                  {{"时间", "ts", 140, TableFormat::Time},
+                   {"用户", "user", 100},
+                   {"来源", "ip", 110},
+                   {"动作", "action", 0},
+                   {"对象", "target", 170},
+                   {"结果", "ok", 60}});
 }
 // ============ 设置（Settings 项）：客户端与服务器信息 ============
 
