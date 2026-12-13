@@ -4,10 +4,16 @@
 
 #include "api_server.h"
 #include "module_registry.h"
+#include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <memory>
+#include <mutex>
 #include <sstream>
+#include <thread>
 #include <algorithm>
 #include <chrono>
 #include "application.h"
@@ -101,6 +107,21 @@ void AttachProgress(cJSON* node, const CVideoStore::Progress& progress) {
     cJSON_AddBoolToObject(node, "watched", progress.watched);
 }
 
+/** 字幕语言代码 → 中文名（常见 ISO 639-2 子集） */
+std::string SubtitleLangName(const std::string& lang) {
+    static const std::map<std::string, std::string> kNames = {
+        {"chi", "中文"}, {"zho", "中文"}, {"zh", "中文"}, {"chs", "简体中文"},
+        {"cht", "繁体中文"}, {"eng", "英语"}, {"en", "英语"}, {"jpn", "日语"},
+        {"ja", "日语"}, {"kor", "韩语"}, {"ko", "韩语"}, {"fre", "法语"},
+        {"fra", "法语"}, {"fr", "法语"}, {"ger", "德语"}, {"deu", "德语"},
+        {"de", "德语"}, {"spa", "西班牙语"}, {"es", "西班牙语"}, {"rus", "俄语"},
+        {"ru", "俄语"}, {"ita", "意大利语"}, {"it", "意大利语"},
+        {"por", "葡萄牙语"}, {"pt", "葡萄牙语"}, {"tha", "泰语"},
+        {"vie", "越南语"}, {"ara", "阿拉伯语"}};
+    const auto it = kNames.find(lang);
+    return it == kNames.end() ? lang : it->second;
+}
+
 /** 同名字幕：<stem>.srt / <stem>.zh.srt / <stem>.chs.ass … */
 std::vector<std::string> FindSubtitles(const std::string& videoPath) {
     std::vector<std::string> out;
@@ -143,6 +164,158 @@ std::string SrtToVtt(const std::string& srt) {
         out += "\n";
     }
     return out;
+}
+
+/** 解析 "HH:MM:SS.mmm" → 毫秒（失败返回 -1） */
+int64_t ParseVttTime(const std::string& t) {
+    int h = 0, m = 0;
+    double s = 0.0;
+    if(std::sscanf(t.c_str(), "%d:%d:%lf", &h, &m, &s) != 3)
+        return -1;
+    return static_cast<int64_t>(((h * 60 + m) * 60 + s) * 1000.0 + 0.5);
+}
+
+std::string VttTimeText(int64_t ms) {
+    if(ms < 0)
+        ms = 0;
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%02d:%02d:%02d.%03d",
+                  static_cast<int>(ms / 3600000),
+                  static_cast<int>((ms / 60000) % 60),
+                  static_cast<int>((ms / 1000) % 60),
+                  static_cast<int>(ms % 1000));
+    return buf;
+}
+
+/**
+ * 字幕整体平移：转码/续播的流时间轴从 0 开始，而字幕 cue 是绝对时间，
+ * 需要减去起始偏移才能对上；完全落在偏移之前的 cue 丢弃。
+ */
+std::string ShiftVtt(const std::string& vtt, int64_t offsetMs) {
+    if(offsetMs <= 0)
+        return vtt;
+    auto trim = [](const std::string& s) {
+        size_t l = 0, r = s.size();
+        while(l < r && std::isspace(static_cast<unsigned char>(s[l]))) ++l;
+        while(r > l && std::isspace(static_cast<unsigned char>(s[r - 1]))) --r;
+        return s.substr(l, r - l);
+    };
+    std::string out = "WEBVTT\n\n";
+    std::istringstream in(vtt);
+    std::string line;
+    bool skipCue = false;
+    bool seenCue = false;
+    while(std::getline(in, line)) {
+        const size_t arrow = line.find("-->");
+        if(arrow != std::string::npos) {
+            const int64_t start = ParseVttTime(trim(line.substr(0, arrow)));
+            const int64_t end = ParseVttTime(trim(line.substr(arrow + 3)));
+            if(start < 0 || end < 0) {
+                skipCue = true;
+                continue;
+            }
+            int64_t s = start - offsetMs;
+            const int64_t e = end - offsetMs;
+            if(e <= 0) {
+                skipCue = true;          // 整条都在起始点之前
+                continue;
+            }
+            if(s < 0)
+                s = 0;
+            skipCue = false;
+            seenCue = true;
+            out += VttTimeText(s) + " --> " + VttTimeText(e) + "\n";
+        } else if(!seenCue) {
+            continue;                    // 跳过输入自带的 WEBVTT 头/元数据
+        } else if(line.empty()) {
+            if(!skipCue)
+                out += "\n";
+            skipCue = false;
+        } else if(!skipCue) {
+            out += line + "\n";
+        }
+    }
+    return out;
+}
+
+} // namespace
+
+
+namespace {
+
+/*==================== 内嵌字幕提取（后台线程 + 磁盘缓存） ====================*/
+
+/** 字幕缓存目录（CConfig Video.subtitleDir，默认 ./data/subtitles） */
+std::string SubtitleCacheDir() {
+    const std::string dir = CConfig::Get("Video", "subtitleDir", "./data/subtitles");
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    const fs::path abs = fs::weakly_canonical(fs::path(dir), ec);
+    return ec ? fs::absolute(fs::path(dir)).lexically_normal().string() : abs.string();
+}
+
+std::string SubtitleCachePath(int64_t videoId, int track) {
+    return SubtitleCacheDir() + "/v" + std::to_string(videoId) + "-t"
+           + std::to_string(track) + ".vtt";
+}
+
+/** 提取任务状态（大文件要顺序读完整部片，必须后台跑，不能阻塞事件循环） */
+struct SubtitleExtractJob {
+    bool        done = false;
+    bool        ok = false;
+    std::string error;
+};
+
+std::mutex g_subtitleJobMutex;
+std::map<std::string, std::shared_ptr<SubtitleExtractJob>> g_subtitleJobs;  // path → job
+
+/** 确保某部片的内嵌字幕已开始提取（按路径去重；已有缓存则跳过；结果写磁盘缓存）。 */
+std::shared_ptr<SubtitleExtractJob> EnsureSubtitleJob(const CVideoStore::Item& item) {
+    std::lock_guard<std::mutex> lock(g_subtitleJobMutex);
+    const auto it = g_subtitleJobs.find(item.path);
+    if(it != g_subtitleJobs.end())
+        return it->second;
+    auto job = std::make_shared<SubtitleExtractJob>();
+    g_subtitleJobs[item.path] = job;
+    // 已有全部文本字幕缓存 → 不用再提取
+    bool needExtract = false;
+    for(const auto& es : ProbeEmbeddedSubtitles(item.path)) {
+        if(es.codec == "hdmv_pgs_subtitle" || es.codec == "dvd_subtitle"
+           || es.codec == "dvb_subtitle")
+            continue;
+        if(!fs::exists(SubtitleCachePath(item.id, es.streamIndex))) {
+            needExtract = true;
+            break;
+        }
+    }
+    if(!needExtract) {
+        job->done = true;
+        job->ok = true;
+        return job;
+    }
+    const std::string path = item.path;
+    const int64_t id = item.id;
+    const std::string dir = SubtitleCacheDir();
+    std::thread([job, path, id, dir]() {
+        std::map<int, std::string> subs;
+        std::string err;
+        const bool ok = ExtractTextSubtitles(path, subs, err);
+        if(ok) {
+            for(const auto& kv : subs) {
+                std::ofstream f(dir + "/v" + std::to_string(id) + "-t"
+                                    + std::to_string(kv.first) + ".vtt",
+                                std::ios::binary | std::ios::trunc);
+                if(f.is_open())
+                    f.write(kv.second.data(),
+                            static_cast<std::streamsize>(kv.second.size()));
+            }
+        }
+        std::lock_guard<std::mutex> guard(g_subtitleJobMutex);
+        job->done = true;
+        job->ok = ok;
+        job->error = err;
+    }).detach();
+    return job;
 }
 
 } // namespace
@@ -1431,6 +1604,7 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             for(char& c : lower)
                 c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
             cJSON* node = cJSON_CreateObject();
+            cJSON_AddStringToObject(node, "kind", "file");
             cJSON_AddNumberToObject(node, "index", index);
             cJSON_AddStringToObject(node, "name", fs::path(sub).filename().string().c_str());
             cJSON_AddStringToObject(node, "format", lower.c_str());
@@ -1443,7 +1617,39 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             cJSON_AddItemToArray(subs, node);
             index++;
         }
+        // 容器内嵌字幕（mkv 多语言多字幕轨）：图形字幕无法转文本，跳过
+        const auto embeddedSubs = ProbeEmbeddedSubtitles(item.path);
+        if(!embeddedSubs.empty())
+            EnsureSubtitleJob(item);        // 预热：打开播放器时后台开始提取（结果落缓存）
+        for(const auto& es : embeddedSubs) {
+            if(es.codec == "hdmv_pgs_subtitle" || es.codec == "dvd_subtitle"
+               || es.codec == "dvb_subtitle")
+                continue;
+            const std::string langName = SubtitleLangName(es.language);
+            std::string name = "内嵌·" + (langName.empty() ? std::string("未知语言")
+                                                           : langName);
+            if(!es.title.empty())
+                name += " " + es.title;
+            name += "（" + es.codec + "）";
+            cJSON* node = cJSON_CreateObject();
+            cJSON_AddStringToObject(node, "kind", "embedded");
+            cJSON_AddNumberToObject(node, "track", es.streamIndex);
+            cJSON_AddStringToObject(node, "name", name.c_str());
+            cJSON_AddStringToObject(node, "lang", es.language.c_str());
+            cJSON_AddStringToObject(node, "format", es.codec.c_str());
+            cJSON_AddBoolToObject(node, "webPlayable", true);
+            cJSON_AddStringToObject(
+                node, "url",
+                ("/api/videos/subtitle?id=" + std::to_string(id) + "&track="
+                 + std::to_string(es.streamIndex)).c_str());
+            cJSON_AddItemToArray(subs, node);
+        }
         cJSON_AddItemToObject(root, "subtitles", subs);
+        // 播放器进度条需要总时长（DB 里可能没探测到）
+        double durationSec = item.durationMs > 0
+                                 ? static_cast<double>(item.durationMs) / 1000.0
+                                 : ProbeDurationSeconds(item.path);
+        cJSON_AddNumberToObject(root, "durationSec", durationSec);
         SendJson(response, root);
         cJSON_Delete(root);
         return;
@@ -1659,6 +1865,78 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         CVideoStore::Item item;
         if(!store.Get(id, item) || !ItemAllowed(auth, user, item)) {
             SendError(response, 404, "not found");
+            return;
+        }
+        // 内嵌字幕：?track=<流序号> → 解码转 WebVTT（缓存优先；未缓存则后台提取后异步返回）
+        // offset=<秒>：转码/续播的流从 0 开始计时，字幕整体平移对齐
+        const std::string trackParam = UrlDecode(QueryValue(query, "track"));
+        if(!trackParam.empty()) {
+            const int track = std::atoi(trackParam.c_str());
+            const std::string offsetParam = UrlDecode(QueryValue(query, "offset"));
+            const int64_t offsetMs = offsetParam.empty()
+                ? 0 : static_cast<int64_t>(std::atof(offsetParam.c_str()) * 1000.0);
+            std::string cached;
+            if(ReadFile(SubtitleCachePath(item.id, track), cached) && !cached.empty()) {
+                if(offsetMs > 0)
+                    cached = ShiftVtt(cached, offsetMs);
+                response.async = true;
+                response.WriteHead(200, "OK",
+                                   "Content-Type: text/vtt; charset=utf-8\r\n"
+                                   "Cache-Control: max-age=86400\r\n"
+                                   "Content-Length: " + std::to_string(cached.size())
+                                   + "\r\n" + SecurityHeaders());
+                response.Write(cached);
+                response.End();
+                return;
+            }
+            auto job = EnsureSubtitleJob(item);
+            response.async = true;
+            auto timerId = std::make_shared<uint64_t>(0);
+            auto finished = std::make_shared<bool>(false);
+            response.OnClose = [this, timerId, finished](uvNetPlus::Http::CHttpResponse&) {
+                *finished = true;
+                if(*timerId != 0) {
+                    m_app->Scheduler().Cancel(*timerId);
+                    *timerId = 0;
+                }
+            };
+            const int64_t videoId = item.id;
+            *timerId = m_app->Scheduler().Every(
+                300, [this, job, timerId, finished, &response, videoId, track, offsetMs]() {
+                    if(*finished)
+                        return;
+                    bool done = false, ok = false;
+                    std::string err;
+                    {
+                        std::lock_guard<std::mutex> lock(g_subtitleJobMutex);
+                        done = job->done;
+                        ok = job->ok;
+                        err = job->error;
+                    }
+                    if(!done)
+                        return;
+                    *finished = true;
+                    if(*timerId != 0) {
+                        m_app->Scheduler().Cancel(*timerId);
+                        *timerId = 0;
+                    }
+                    std::string body;
+                    if(ok && ReadFile(SubtitleCachePath(videoId, track), body)
+                       && !body.empty()) {
+                        if(offsetMs > 0)
+                            body = ShiftVtt(body, offsetMs);
+                        response.WriteHead(200, "OK",
+                                           "Content-Type: text/vtt; charset=utf-8\r\n"
+                                           "Cache-Control: max-age=86400\r\n"
+                                           "Content-Length: " + std::to_string(body.size())
+                                           + "\r\n" + SecurityHeaders());
+                        response.Write(body);
+                        response.End();
+                    } else {
+                        SendError(response, 404,
+                                  err.empty() ? "subtitle unavailable" : err.c_str());
+                    }
+                });
             return;
         }
         const auto subs = FindSubtitles(item.path);

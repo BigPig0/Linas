@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <thread>
@@ -264,6 +266,235 @@ std::string ProbeAudioCodecName(const std::string& path) {
     avformat_close_input(&fmt);
     return name;
 #endif
+}
+
+std::vector<EmbeddedSubtitle> ProbeEmbeddedSubtitles(const std::string& path) {
+    std::vector<EmbeddedSubtitle> out;
+#ifndef LINAS_HAS_FFMPEG
+    (void)path;
+    return out;
+#else
+    AVFormatContext* fmt = nullptr;
+    if(avformat_open_input(&fmt, path.c_str(), nullptr, nullptr) < 0)
+        return out;
+    for(unsigned i = 0; i < fmt->nb_streams; ++i) {
+        AVStream* st = fmt->streams[i];
+        if(st->codecpar == nullptr || st->codecpar->codec_type != AVMEDIA_TYPE_SUBTITLE)
+            continue;
+        EmbeddedSubtitle s;
+        s.streamIndex = static_cast<int>(i);
+        const char* cn = avcodec_get_name(st->codecpar->codec_id);
+        s.codec = cn != nullptr ? cn : "";
+        if(AVDictionaryEntry* e = av_dict_get(st->metadata, "language", nullptr, 0))
+            s.language = e->value;
+        if(AVDictionaryEntry* e = av_dict_get(st->metadata, "title", nullptr, 0))
+            s.title = e->value;
+        out.push_back(s);
+    }
+    avformat_close_input(&fmt);
+    return out;
+#endif
+}
+
+double ProbeDurationSeconds(const std::string& path) {
+#ifndef LINAS_HAS_FFMPEG
+    (void)path;
+    return 0.0;
+#else
+    AVFormatContext* fmt = nullptr;
+    if(avformat_open_input(&fmt, path.c_str(), nullptr, nullptr) < 0)
+        return 0.0;
+    double seconds = fmt->duration > 0 ? static_cast<double>(fmt->duration) / AV_TIME_BASE
+                                       : 0.0;
+    avformat_close_input(&fmt);
+    return seconds;
+#endif
+}
+
+namespace {
+
+std::string VttTimestamp(int64_t ms) {
+    if(ms < 0)
+        ms = 0;
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%02d:%02d:%02d.%03d",
+                  static_cast<int>(ms / 3600000),
+                  static_cast<int>((ms / 60000) % 60),
+                  static_cast<int>((ms / 1000) % 60),
+                  static_cast<int>(ms % 1000));
+    return buf;
+}
+
+/** 去掉 ASS 内联样式 {\...}，转换 \N/\n 为换行、\h 为空格 */
+std::string CleanSubtitleText(const std::string& text) {
+    std::string plain;
+    plain.reserve(text.size());
+    bool inTag = false;
+    for(char c : text) {
+        if(c == '{') {
+            inTag = true;
+            continue;
+        }
+        if(c == '}') {
+            inTag = false;
+            continue;
+        }
+        if(!inTag)
+            plain.push_back(c);
+    }
+    std::string out;
+    out.reserve(plain.size());
+    for(size_t i = 0; i < plain.size(); ++i) {
+        if(plain[i] == '\\' && i + 1 < plain.size()) {
+            const char n = plain[i + 1];
+            if(n == 'N' || n == 'n') {
+                out.push_back('\n');
+                ++i;
+                continue;
+            }
+            if(n == 'h') {
+                out.push_back(' ');
+                ++i;
+                continue;
+            }
+        }
+        out.push_back(plain[i]);
+    }
+    return out;
+}
+
+} // namespace
+
+bool ExtractTextSubtitles(const std::string& path, std::map<int, std::string>& out,
+                          std::string& error) {
+    error.clear();
+    out.clear();
+#ifndef LINAS_HAS_FFMPEG
+    (void)path;
+    error = "构建未启用 ffmpeg";
+    return false;
+#else
+    AVFormatContext* fmt = nullptr;
+    if(avformat_open_input(&fmt, path.c_str(), nullptr, nullptr) < 0) {
+        error = "无法打开视频文件";
+        return false;
+    }
+    struct Track {
+        AVStream*      st = nullptr;
+        AVCodecContext* dec = nullptr;
+    };
+    std::map<int, Track> tracks;
+    for(unsigned i = 0; i < fmt->nb_streams; ++i) {
+        AVStream* st = fmt->streams[i];
+        if(st->codecpar == nullptr || st->codecpar->codec_type != AVMEDIA_TYPE_SUBTITLE)
+            continue;
+        // 图形字幕无法转文本
+        if(st->codecpar->codec_id == AV_CODEC_ID_HDMV_PGS_SUBTITLE
+           || st->codecpar->codec_id == AV_CODEC_ID_DVD_SUBTITLE
+           || st->codecpar->codec_id == AV_CODEC_ID_DVB_SUBTITLE)
+            continue;
+        const AVCodec* codec = avcodec_find_decoder(st->codecpar->codec_id);
+        if(codec == nullptr)
+            continue;
+        AVCodecContext* ctx = avcodec_alloc_context3(codec);
+        if(ctx == nullptr
+           || avcodec_parameters_to_context(ctx, st->codecpar) < 0
+           || avcodec_open2(ctx, codec, nullptr) < 0) {
+            if(ctx != nullptr)
+                avcodec_free_context(&ctx);
+            continue;
+        }
+        tracks[static_cast<int>(i)] = Track{st, ctx};
+        out[static_cast<int>(i)] = "WEBVTT\n\n";
+    }
+    if(tracks.empty()) {
+        error = "没有可转换的文本字幕（可能只有图形字幕）";
+        avformat_close_input(&fmt);
+        return false;
+    }
+    AVPacket* pkt = av_packet_alloc();
+    while(av_read_frame(fmt, pkt) >= 0) {
+        auto it = tracks.find(pkt->stream_index);
+        if(it != tracks.end()) {
+            AVSubtitle sub;
+            std::memset(&sub, 0, sizeof(sub));
+            int got = 0;
+            if(avcodec_decode_subtitle2(it->second.dec, &sub, &got, pkt) >= 0 && got) {
+                const int64_t baseMs = pkt->pts != AV_NOPTS_VALUE
+                    ? av_rescale_q(pkt->pts, it->second.st->time_base,
+                                   AVRational{1, 1000})
+                    : 0;
+                std::string& vtt = out[pkt->stream_index];
+                for(unsigned r = 0; r < sub.num_rects; ++r) {
+                    AVSubtitleRect* rect = sub.rects[r];
+                    if(rect == nullptr)
+                        continue;
+                    std::string text;
+                    if(rect->ass != nullptr) {
+                        // ASS 行格式：ReadOrder,Layer,Style,Name,ML,MR,MV,Effect,Text
+                        std::string line(rect->ass);
+                        size_t pos = 0;
+                        int commas = 0;
+                        while(pos < line.size() && commas < 8) {
+                            if(line[pos] == ',')
+                                ++commas;
+                            ++pos;
+                        }
+                        text = pos < line.size() ? line.substr(pos) : std::string();
+                    } else if(rect->text != nullptr) {
+                        text = rect->text;
+                    }
+                    text = CleanSubtitleText(text);
+                    if(text.empty())
+                        continue;
+                    const int64_t startMs = baseMs + sub.start_display_time;
+                    int64_t endMs = baseMs + sub.end_display_time;
+                    if(endMs <= startMs)
+                        endMs = startMs + 2000;
+                    vtt += VttTimestamp(startMs) + " --> " + VttTimestamp(endMs) + "\n";
+                    vtt += text;
+                    if(text.back() != '\n')
+                        vtt += "\n";
+                    vtt += "\n";
+                }
+                avsubtitle_free(&sub);
+            }
+        }
+        av_packet_unref(pkt);
+    }
+    av_packet_free(&pkt);
+    for(auto& kv : tracks) {
+        if(kv.second.dec != nullptr)
+            avcodec_free_context(&kv.second.dec);
+    }
+    avformat_close_input(&fmt);
+    // 没解出内容的轨去掉
+    for(auto it = out.begin(); it != out.end();) {
+        if(it->second.size() <= 8)
+            it = out.erase(it);
+        else
+            ++it;
+    }
+    if(out.empty()) {
+        error = "没有可用的字幕内容";
+        return false;
+    }
+    return true;
+#endif
+}
+
+std::string ExtractEmbeddedSubtitleVtt(const std::string& path, int streamIndex,
+                                       std::string& error) {
+    error.clear();
+    std::map<int, std::string> all;
+    if(!ExtractTextSubtitles(path, all, error))
+        return std::string();
+    auto it = all.find(streamIndex);
+    if(it == all.end()) {
+        error = "该字幕轨不可用（图形字幕无法转换）";
+        return std::string();
+    }
+    return it->second;
 }
 
 std::shared_ptr<CTranscodeSession> CTranscodeSession::Create(const std::string& source,

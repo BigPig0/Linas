@@ -3566,11 +3566,6 @@ async function openVideoPlayer(id, kind) {
         ? `${info.title}${info.artist ? ' — ' + info.artist : ''}`
         : `${info.title}${info.year ? ' (' + info.year + ')' : ''}`);
   const subs = (info.subtitles || []).filter(s => s.webPlayable);
-  let tracks = '';
-  subs.forEach(s => {
-    tracks += `<track kind="subtitles" label="${esc(s.name)}" srclang="zh"` +
-      ` src="${esc(s.url)}&ticket=${encodeURIComponent(state.ticket || '')}">`;
-  });
   overlay.innerHTML = '<div class="modal-box wide vplayer-box">' +
     '<div class="vplayer-head"><h3>' + esc(title) + '</h3>' +
       '<div class="vplayer-tools">' +
@@ -3587,9 +3582,7 @@ async function openVideoPlayer(id, kind) {
       '</div>' +
     '</div>' +
     '<div class="vplayer-stage" id="vStage">' +
-      `<video id="vPlayer" controls autoplay playsinline preload="metadata"` +
-      ` src="${audioFix ? audioFixSrc : directSrc}">` +
-      `${tracks}</video>` +
+      '<video id="vPlayer" autoplay playsinline preload="metadata"></video>' +
       '<div class="vnext-card" id="vNextCard" hidden>' +
         '<strong id="vNextTitle">下一集</strong>' +
         '<div class="vnext-actions">' +
@@ -3598,11 +3591,20 @@ async function openVideoPlayer(id, kind) {
         '</div>' +
       '</div>' +
     '</div>' +
+    '<div class="vseek">' +
+      '<span id="vCur">0:00</span>' +
+      '<div class="vseek-track" id="vSeekTrack">' +
+        '<i class="vseek-buf" id="vSeekBuf"></i>' +
+        '<i class="vseek-fill" id="vSeekFill"></i>' +
+      '</div>' +
+      '<span id="vDur">--:--</span>' +
+    '</div>' +
     '<div class="vplayer-bar">' +
       '<button id="vPlayPause" type="button" title="播放/暂停（空格）">⏸</button>' +
       '<button id="vBack10" type="button" title="后退 10 秒（←）">−10s</button>' +
       '<button id="vFwd10" type="button" title="前进 10 秒（→）">+10s</button>' +
       '<button id="vMute" type="button" title="静音（M）">🔊</button>' +
+      '<input id="vVol" type="range" min="0" max="1" step="0.05" value="1" title="音量">' +
       '<label>倍速<select id="vRate">' +
         ['0.75', '1', '1.25', '1.5', '2'].map(r =>
           `<option value="${r}"${r === '1' ? ' selected' : ''}>${r}×</option>`).join('') +
@@ -3634,13 +3636,106 @@ async function openVideoPlayer(id, kind) {
   const nextTitle = overlay.querySelector('#vNextTitle');
   const autoNext = overlay.querySelector('#vAutoNext');
   const nextBtn = overlay.querySelector('#vNext');
+  const seekTrack = overlay.querySelector('#vSeekTrack');
+  const seekFill = overlay.querySelector('#vSeekFill');
+  const seekBuf = overlay.querySelector('#vSeekBuf');
+  const curLabel = overlay.querySelector('#vCur');
+  const durLabel = overlay.querySelector('#vDur');
+  const vol = overlay.querySelector('#vVol');
   if(audioFix && hintT)
     hintT.textContent = `原音轨（${info.audioCodec || '高规格编码'}）浏览器不支持，` +
       '已自动修复音频（画面不转码、质量无损）';
 
+  /* ---- 播放源与进度：直连/转码统一成普通视频的进度体验 ---- */
+  let mode = quality.value === '0' ? 'direct'
+    : (quality.value === 'copy' ? 'copy' : 'transcode');
+  let streamOffset = 0;     // 转码流起始秒数（绝对时间 = streamOffset + currentTime）
+  let pendingSeek = 0;      // 直连模式加载完成后要跳转到的秒数
+  let dragRatio = -1;       // 拖动进度条时的预览比例
+
+  const totalDur = () => {
+    const d = Number(info.durationSec) || 0;
+    if(d > 0) return d;
+    return isFinite(player.duration) && player.duration > 0 ? player.duration : 0;
+  };
+  const curPos = () => (mode === 'direct' ? 0 : streamOffset) + (player.currentTime || 0);
+  const fmtClock = (s) => {
+    s = Math.max(0, Math.floor(s || 0));
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+    return h > 0
+      ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`
+      : `${m}:${String(sec).padStart(2, '0')}`;
+  };
+  const applySubs = () => {
+    if(!subsSel) return;
+    const idx = Number(subsSel.value);
+    const list = player.textTracks || [];
+    for(let i = 0; i < list.length; ++i)
+      list[i].mode = (i === idx ? 'showing' : 'disabled');
+  };
+  /* 字幕轨按当前播放偏移动态重建：转码/续播流从 0 计时，cue 需要平移对齐 */
+  const buildTracks = (offsetSec) => {
+    player.querySelectorAll('track').forEach(t => t.remove());
+    if(!subs.length) return;
+    const off = Math.max(0, Math.floor(offsetSec || 0));
+    subs.forEach(s => {
+      const el = document.createElement('track');
+      el.kind = 'subtitles';
+      el.label = s.name;
+      el.srclang = s.lang || 'zh';
+      el.src = `${s.url}&offset=${off}` +
+        `&ticket=${encodeURIComponent(state.ticket || '')}`;
+      el.addEventListener('load', () => applySubs());
+      player.appendChild(el);
+    });
+    setTimeout(applySubs, 100);
+  };
+  const updateSeek = () => {
+    const dur = totalDur();
+    const pos = dragRatio >= 0 ? dragRatio * dur : curPos();
+    seekFill.style.width = (dur > 0 ? Math.min(100, pos / dur * 100) : 0) + '%';
+    curLabel.textContent = fmtClock(dragRatio >= 0 ? pos : curPos());
+    durLabel.textContent = dur > 0 ? fmtClock(dur) : '--:--';
+    if(mode === 'direct' && player.buffered && player.buffered.length > 0 && dur > 0) {
+      seekBuf.style.width = Math.min(
+        100, player.buffered.end(player.buffered.length - 1) / dur * 100) + '%';
+    } else {
+      seekBuf.style.width = '0%';
+    }
+  };
+  const setSource = (val, start, autoplay) => {
+    const s = Math.max(0, Math.floor(start || 0));
+    mode = val === '0' ? 'direct' : (val === 'copy' ? 'copy' : 'transcode');
+    streamOffset = mode === 'direct' ? 0 : s;
+    pendingSeek = mode === 'direct' ? s : 0;
+    if(mode === 'direct')
+      player.src = directSrc;
+    else if(mode === 'copy')
+      player.src = `/api/videos/transcode?kind=${qs(info.kind)}&id=${info.id}` +
+        `&video=copy&start=${s}${tKey}`;
+    else
+      player.src = `/api/videos/transcode?kind=${qs(info.kind)}&id=${info.id}` +
+        `&maxHeight=${val}&start=${s}${tKey}`;
+    buildTracks(mode === 'direct' ? 0 : s);
+    updateSeek();
+    if(autoplay) player.play().catch(() => {});
+  };
+  const seekTo = (t) => {
+    const dur = totalDur();
+    if(dur > 0) t = Math.min(Math.max(0, t), Math.max(0, dur - 0.5));
+    if(mode === 'direct') {
+      try { player.currentTime = t; } catch (e) { /* 忽略 */ }
+      updateSeek();
+      return;
+    }
+    const wasPlaying = !player.paused;
+    setSource(quality.value, t, wasPlaying);
+  };
+
   const report = async (force) => {
-    const position = Math.floor((player.currentTime || 0) * 1000);
-    const duration = Math.floor((player.duration || info.durationMs / 1000 || 0) * 1000);
+    const position = Math.floor(curPos() * 1000);
+    const dur = totalDur();
+    const duration = Math.floor((dur > 0 ? dur : info.durationMs / 1000 || 0) * 1000);
     const watched = player.ended;
     try {
       await api('/api/videos/progress', { method: 'POST',
@@ -3695,8 +3790,8 @@ async function openVideoPlayer(id, kind) {
   };
 
   playPause.onclick = togglePlay;
-  overlay.querySelector('#vBack10').onclick = () => { player.currentTime = Math.max(0, player.currentTime - 10); };
-  overlay.querySelector('#vFwd10').onclick = () => { player.currentTime += 10; };
+  overlay.querySelector('#vBack10').onclick = () => seekTo(curPos() - 10);
+  overlay.querySelector('#vFwd10').onclick = () => seekTo(curPos() + 10);
   muteBtn.onclick = toggleMute;
   overlay.querySelector('#vPip').onclick = () => {
     if(document.pictureInPictureEnabled && player.requestPictureInPicture)
@@ -3706,38 +3801,62 @@ async function openVideoPlayer(id, kind) {
   };
   overlay.querySelector('#vFull').onclick = toggleFull;
   rate.onchange = () => { player.playbackRate = Number(rate.value) || 1; };
-  if(subsSel) subsSel.onchange = () => {
-    const idx = Number(subsSel.value);
-    const tracksList = player.textTracks || [];
-    for(let i = 0; i < tracksList.length; ++i)
-      tracksList[i].mode = (i === idx ? 'showing' : 'disabled');
+  if(vol) {
+    vol.oninput = () => {
+      player.volume = Number(vol.value);
+      if(player.volume > 0 && player.muted) player.muted = false;
+    };
+    player.onvolumechange = () => {
+      vol.value = String(player.muted ? 0 : player.volume);
+      muteBtn.textContent = player.muted || player.volume === 0 ? '🔇' : '🔊';
+    };
+  }
+  if(subsSel) subsSel.onchange = applySubs;
+
+  /* 进度条：按下/拖动只做预览，松开才跳转（转码模式跳转会重启流） */
+  let seeking = false;
+  const seekFromEvent = (e, commit) => {
+    const rect = seekTrack.getBoundingClientRect();
+    if(rect.width <= 0) return;
+    const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+    dragRatio = ratio;
+    updateSeek();
+    if(commit) {
+      const dur = totalDur();
+      dragRatio = -1;
+      if(dur > 0) seekTo(ratio * dur);
+      updateSeek();
+    }
   };
+  seekTrack.addEventListener('pointerdown', (e) => {
+    seeking = true;
+    try { seekTrack.setPointerCapture(e.pointerId); } catch (err) { /* 忽略 */ }
+    seekFromEvent(e, false);
+  });
+  seekTrack.addEventListener('pointermove', (e) => { if(seeking) seekFromEvent(e, false); });
+  seekTrack.addEventListener('pointerup', (e) => {
+    if(!seeking) return;
+    seeking = false;
+    seekFromEvent(e, true);
+  });
+  seekTrack.addEventListener('pointercancel', () => {
+    seeking = false;
+    dragRatio = -1;
+    updateSeek();
+  });
+
   overlay.querySelector('#vNextPlay').onclick = playNext;
   overlay.querySelector('#vNextCancel').onclick = () => { stopTimer(); nextCard.hidden = true; };
   overlay.querySelector('#vClose').onclick = close;
-  overlay.onclick = (e) => { if(e.target === overlay) close(); };
 
   quality.onchange = () => {
-    const val = quality.value;
-    const start = Math.floor(player.currentTime || 0);
     const wasPlaying = !player.paused;
-    if(val === 'copy') {
-      player.src = `/api/videos/transcode?kind=${qs(info.kind)}&id=${info.id}` +
-        `&video=copy&start=${start}${tKey}`;
-      if(hintT) hintT.textContent =
-        '仅转音频（原音轨浏览器不支持），画面不转码、质量无损';
-    } else if(val === '0') {
-      player.src = directSrc;
-      if(hintT) hintT.textContent = audioFix
-        ? '该片源音轨浏览器不支持，此档位没有声音' : '';
-    } else {
-      const maxHeight = Number(val);
-      player.src = `/api/videos/transcode?kind=${qs(info.kind)}&id=${info.id}` +
-        `&maxHeight=${maxHeight}` +
-        `&start=${start}${tKey}`;
-      if(hintT) hintT.textContent = '转码需要 CPU；本机慢时请选更低画质';
-    }
-    if(wasPlaying) player.play().catch(() => {});
+    setSource(quality.value, curPos(), wasPlaying);
+    if(hintT) hintT.textContent = quality.value === 'copy'
+      ? '仅转音频（原音轨浏览器不支持），画面不转码、质量无损'
+      : quality.value === '0'
+        ? (audioFix ? '该片源音轨浏览器不支持，此档位没有声音' : '')
+        : '转码需要 CPU；本机慢时请选更低画质';
   };
   player.onerror = () => {
     if(!hintT) return;
@@ -3750,9 +3869,20 @@ async function openVideoPlayer(id, kind) {
   player.onpause = () => { playPause.textContent = '▶'; };
   let lastReport = 0;
   player.ontimeupdate = () => {
+    updateSeek();
     const now = Date.now();
     if(now - lastReport > 10000) { lastReport = now; report(false); }
   };
+  player.onloadedmetadata = () => {
+    if(pendingSeek > 0 && mode === 'direct') {
+      try { player.currentTime = pendingSeek; } catch (e) { /* 忽略 */ }
+      pendingSeek = 0;
+    }
+    applySubs();
+    updateSeek();
+  };
+  player.onprogress = updateSeek;
+  player.ondurationchange = updateSeek;
   player.onended = () => { report(true); showNext(true); };
   if(autoNext) autoNext.onchange = () => { state.autoNext = autoNext.checked; };
   if(nextBtn) {
@@ -3764,19 +3894,20 @@ async function openVideoPlayer(id, kind) {
     }
   }
 
-  if(info.positionMs > 5000 && !info.watched) {
-    player.currentTime = info.positionMs / 1000;
+  const resumeSec = (info.positionMs > 5000 && !info.watched) ? info.positionMs / 1000 : 0;
+  setSource(quality.value, resumeSec, true);
+  if(resumeSec > 0) {
     hint.innerHTML = '已从上次位置继续 · <button id="vRestart" type="button">从头播放</button>';
     const restart = hint.querySelector('#vRestart');
-    if(restart) restart.onclick = () => { player.currentTime = 0; hint.textContent = ''; };
+    if(restart) restart.onclick = () => { setSource(quality.value, 0, true); hint.textContent = ''; };
   }
   const onKey = (e) => {
     if(!document.getElementById('videoPlayer')) return;
     const tag = (e.target && e.target.tagName || '').toLowerCase();
     if(tag === 'input' || tag === 'select' || tag === 'textarea') return;
     if(e.code === 'Space') { e.preventDefault(); togglePlay(); }
-    else if(e.key === 'ArrowLeft') { e.preventDefault(); player.currentTime = Math.max(0, player.currentTime - 10); }
-    else if(e.key === 'ArrowRight') { e.preventDefault(); player.currentTime += 10; }
+    else if(e.key === 'ArrowLeft') { e.preventDefault(); seekTo(curPos() - 10); }
+    else if(e.key === 'ArrowRight') { e.preventDefault(); seekTo(curPos() + 10); }
     else if(e.key === 'f' || e.key === 'F') { e.preventDefault(); toggleFull(); }
     else if(e.key === 'm' || e.key === 'M') { e.preventDefault(); toggleMute(); }
     else if((e.key === 'n' || e.key === 'N') && info.nextEpisodeId) { e.preventDefault(); playNext(); }

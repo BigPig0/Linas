@@ -3,10 +3,11 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
-#include <memory>
+#include <vector>
 
 namespace linas {
 
@@ -99,5 +100,34 @@ private:
  * 播放器据此判断浏览器能否直接解码；无 ffmpeg / 无音轨 / 打不开时返回空串。
  */
 std::string ProbeAudioCodecName(const std::string& path);
+
+/** 内嵌字幕流（容器内多语言字幕轨） */
+struct EmbeddedSubtitle {
+    int         streamIndex = 0;
+    std::string codec;      // ass / subrip / mov_text / hdmv_pgs_subtitle ...
+    std::string language;   // 容器元数据 language（ISO 639-2）
+    std::string title;      // 容器元数据 title
+};
+
+/** 列出容器内所有字幕流（不做解码，只读头部）。 */
+std::vector<EmbeddedSubtitle> ProbeEmbeddedSubtitles(const std::string& path);
+
+/**
+ * 单次顺序读盘提取**全部**文本字幕轨（ASS/SSA/SRT/mov_text/WebVTT）→ WebVTT。
+ * 大文件（Remux）需要顺序读完整个容器，可能耗时数分钟，调用方必须放到后台线程。
+ * 图形字幕（PGS/VobSub）无法转换，跳过。out: 流序号 → WebVTT 文本。
+ */
+bool ExtractTextSubtitles(const std::string& path, std::map<int, std::string>& out,
+                          std::string& error);
+
+/**
+ * 把内嵌字幕流解码并转成 WebVTT 文本（供浏览器 <track> 使用）。
+ * 图形字幕（PGS/VobSub）无法转换时返回空串并给出 error。
+ */
+std::string ExtractEmbeddedSubtitleVtt(const std::string& path, int streamIndex,
+                                       std::string& error);
+
+/** 容器时长（秒）；未知/打不开返回 0。 */
+double ProbeDurationSeconds(const std::string& path);
 
 } // namespace linas
