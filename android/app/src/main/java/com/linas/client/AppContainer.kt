@@ -1,13 +1,30 @@
 package com.linas.client
 
 import android.content.Context
+import com.linas.api.EventStream
 import com.linas.api.LinasApi
 import com.linas.api.TokenStore
+import com.linas.api.WsEvent
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.shareIn
 
 /** 进程级单例：令牌存储 + API 客户端（服务器地址与令牌由会话状态驱动）。 */
 class AppContainer(context: Context) {
     val tokens = TokenStore(context)
     val api = LinasApi()
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /**
+     * 服务端事件广播。只在有订阅者时保持连接（`WhileSubscribed`），
+     * 因此退到后台/退出界面后不会占用长连接。
+     */
+    val events: SharedFlow<WsEvent> = EventStream(api.http).events()
+        .shareIn(scope, SharingStarted.WhileSubscribed(5_000), replay = 0)
 
     init {
         if (tokens.baseUrl.isNotEmpty()) {

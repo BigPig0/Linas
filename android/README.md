@@ -1,8 +1,8 @@
 # Linas Android 客户端
 
 Linas NAS 的原生 Android 客户端（Kotlin + Jetpack Compose），普通用户视角：
-登录、浏览文件、上传/下载、新建目录、重命名、删除、相册、影视/音乐播放。
-服务端**零改动**，全部走既有 REST API（`../doc/api.md`）。
+登录、浏览文件、上传/下载、新建目录、重命名、删除、相册、影视/音乐播放、
+离线下载、分享链接。服务端**零改动**，全部走既有 REST API（`../doc/api.md`）。
 
 这不是 `client/` 目录里那个 C++/xamlui 桌面端的移植——xamlui 的 Android 后端目前
 只是骨架，因此 Android 端独立用 Kotlin 实现；只有后续的远程桌面模块才会通过 NDK
@@ -45,8 +45,8 @@ Coil 2.7.0 / Media3 1.4.1。`compileSdk=35`、`minSdk=26`、`targetSdk=35`。
 
 ```
 android/
-  app/        应用壳：登录 / 文件 / 相册 / 影视 / 我的
-  core-api/   REST 客户端（OkHttp + kotlinx.serialization）与令牌存储
+  app/        应用壳：登录 / 文件 / 相册 / 影视 / 下载 / 我的
+  core-api/   REST 客户端（OkHttp + kotlinx.serialization）、WS 事件流与令牌存储
 ```
 
 `core-api` 里两个关键约定（对齐服务端实现，容易踩）：
@@ -56,7 +56,7 @@ android/
 
 令牌用 Android Keystore 的 AES-GCM 加密后存 SharedPreferences（不上传、不明文）。
 
-## 当前范围（P0 + P1 + P2）
+## 当前范围（P0 + P1 + P2 + P3）
 
 已实现：
 
@@ -69,14 +69,19 @@ android/
 - 相册：图库筛选、三列缩略图、滚动翻页、全屏大图（原文件）
 - 影视/音乐：切换、海报与列表、续播位置、ExoPlayer 播放
 - 播放失败自动回落 `/api/videos/transcode`；每 10 秒上报进度
+- 离线下载：HTTP 直链/磁力、目标位置与子目录、暂停/继续/重试/取消/删除，
+  进度靠 `/ws` 的 `download.*` 事件实时刷新，断线时 3 秒轮询兜底
+- 分享链接：文件/目录菜单直接创建（口令、7/30 天有效期），「我的 → 分享链接」里
+  统一复制与撤销；其他设备改动文件时当前目录按 `fs.change` 自动刷新
 
 未实现（按 `../doc/android_client_plan.md` 的阶段推进）：
 
-- 下载任务页、分享链接、同步
+- 分享链接的自定义有效期与访问统计详情页
 - 相册：收藏/标签、按日期或人物分组、视频缩略图
 - 播放：字幕、音轨/清晰度切换、投屏
 - 断点续传（`/api/files/upload/init` + `PATCH` + `/complete`）
 - 回收站视图与恢复
+- 照片自动备份（ContentObserver + WorkManager）
 - 远程桌面（NDK 复用 `client/core`）
 - 自签证书信任、单元测试
 
@@ -87,3 +92,7 @@ android/
 - 下载重名文件由 DownloadManager 处理；若目标已存在可能失败，后续改用 MediaStore。
 - 媒体 GET 用 `Authorization` 头而不是 `?ticket=`：票据默认 30 分钟，长片会中途失效。
   Coil 与 ExoPlayer 都复用 `HttpEngine` 里的带令牌拦截器的 OkHttp 客户端。
+- WS（`/ws`）同样用请求头鉴权（服务端支持 `?token=` 只是给浏览器用）。
+  事件流只由界面订阅者驱动：无人订阅 5 秒后断开，异常时 3 秒重连。
+- 离线下载的目标位置来自 `/api/downloads/roots`，与 `/api/files/roots` 是两份清单；
+  分享链接只支持网盘/共享根，本地文件夹（`mount:`）根不出现该菜单项。

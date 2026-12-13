@@ -1087,13 +1087,25 @@ table.mount-files td.acts .act-menu button:hover { background: var(--bg-soft);
 }
 
 /* ---------- 播放器增强 ---------- */
-.vplayer-box { max-width: 1100px; }
+.vplayer-box { width: min(96vw, 1720px); max-width: 96vw; }
 .vplayer-head { display: flex; align-items: center; justify-content: space-between;
   gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
 .vplayer-head h3 { margin: 0; }
 .vplayer-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.vplayer-stage { position: relative; background: #000; border-radius: 6px; overflow: hidden; }
-.vplayer-stage video { display: block; width: 100%; max-height: 70vh; }
+.vplayer-stage { position: relative; background: #000; border-radius: 6px; overflow: hidden;
+  width: 100%; aspect-ratio: 16 / 9; max-height: 74vh; }
+.vplayer-stage video { display: block; width: 100%; height: 100%; object-fit: contain; }
+.vseek { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+.vseek span { font-size: 12px; color: var(--muted); min-width: 54px; text-align: center;
+  font-variant-numeric: tabular-nums; }
+.vseek-track { position: relative; flex: 1 1 auto; height: 6px; border-radius: 3px;
+  background: var(--line); cursor: pointer; touch-action: none; }
+.vseek-buf { position: absolute; left: 0; top: 0; bottom: 0; width: 0%; border-radius: 3px;
+  background: color-mix(in srgb, var(--muted) 40%, transparent); }
+.vseek-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0%; border-radius: 3px;
+  background: var(--accent-action); }
+#vVol { width: 96px; min-width: 0; padding: 0; margin: 0; display: inline-block;
+  accent-color: var(--accent-action); }
 .vnext-card { position: absolute; right: 18px; bottom: 18px; background: rgba(20,22,26,.92);
   color: #fff; border-radius: 8px; padding: 12px 14px; min-width: 220px;
   box-shadow: 0 8px 24px rgba(0,0,0,.5); display: flex; flex-direction: column; gap: 8px; }

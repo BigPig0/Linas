@@ -49,6 +49,13 @@
   （Coil 与 ExoPlayer 共用带令牌拦截器的 OkHttp），因为票据默认只有 1800 秒，
   长片播放或长时间浏览会中途失效。
 - WS 通知：`/ws?token=<token>`（浏览器不能给 WS 设头，服务端因此支持 query 令牌）。
+  客户端复用带令牌拦截器的 OkHttp（`EventStream`），订阅者消失后 5 秒断开，
+  断线 3 秒重连；目前用于下载任务实时刷新（`download.task/done/error`）
+  与文件目录刷新（`fs.change`）。
+- 离线下载目标位置来自 `GET /api/downloads/roots`（key 是 `@private`/`share:名称`/`mount:2`），
+  与 `/api/files/roots` 不是同一份清单，别混用。
+- 分享链接只认共享名（服务端 `ResolveSharePath`）：`share` 填根 key（`@private` 或共享名），
+  本地文件夹 `mount:` 根不支持；返回的 `url` 是 `/s/<token>` 相对路径，客户端拼上服务器地址。
 - 查询串按 form-urlencoded 解析：`+` 会被还原成空格，客户端编码时统一替换为 `%20`。
 
 ## 4. 阶段计划
@@ -58,7 +65,7 @@
 | P0 | 工程骨架、登录/2FA、令牌持久化、应用壳 | 代码完成 |
 | P1 | 文件：位置/浏览/上传/下载/目录/重命名/删除 | 代码完成 |
 | P2 | 相册（缩略图+大图）、影视/音乐（ExoPlayer + 进度上报） | 代码完成 |
-| P3 | 下载任务、WS 通知、分享链接 | 待做 |
+| P3 | 下载任务、WS 通知、分享链接 | 代码完成 |
 | P4 | 照片自动备份（ContentObserver + WorkManager） | 待做 |
 | P5 | 远程桌面（NDK 复用 `client/core`） | 待做 |
 
@@ -69,7 +76,9 @@
 | 自签证书 | App 只信任系统 CA，用户装的 CA 对 App 无效。需要在 P2 前提供「信任此服务器证书」流程（指纹确认 + 自定义 TrustManager），或推动服务端用公共证书。 |
 | 明文 HTTP | 局域网可用；公网必须 TLS。 |
 | 上传无断点 | 服务端有 init/PATCH/complete 分块接口，大文件应迁移过去。 |
-| 后台长连接 | Doze 会断开 WS：只在前台/前台服务保持，任务用 WorkManager。 |
+| 后台长连接 | Doze 会断开 WS：只在前台/前台服务保持，任务用 WorkManager。当前 WS 只由界面订阅者驱动（`WhileSubscribed`），离开界面即断开，断线按 3 秒间隔重连。 |
+| WS 广播粒度 | 服务端 `/ws` 把事件总线全部话题广播给所有连接（含其他用户的 `fs.change` 路径）。客户端只按话题刷新，但若要彻底隔离需服务端按用户过滤。 |
+| 离线下载权限 | 普通用户只能看到自己的任务；`/api/downloads/session`、`qb/*` 属管理员接口，客户端不接。只读令牌不能建任务。 |
 | 视频兼容 | 优先原文件流（Range/206）；播放器报错自动切 `/api/videos/transcode`（H.264/AAC，720p）并从当前位置续播，顶部显示「转码」。 |
 | 播放进度 | 每 10 秒 POST `/api/videos/progress`，退出播放时补报一次；服务端按 95% 自动标记看完。 |
 | 远控打洞 | 蜂窝网络 UDP 打洞成功率低，按中继 21117 为主路径设计；触控坐标需按 `PeerInfo.displays` 归一化。 |

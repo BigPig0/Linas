@@ -13,12 +13,15 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.linas.api.FileEntry
 import com.linas.api.FileRoot
 import com.linas.api.FsPaths
+import com.linas.api.ShareLinkCreated
 import com.linas.client.AppContainer
 import com.linas.client.LinasApp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -34,6 +37,8 @@ data class FilesUiState(
     val loading: Boolean = false,
     val message: String? = null,
     val error: String? = null,
+    /** 非空时弹「分享链接已创建」（含口令/有效期）。 */
+    val shareLink: ShareLinkCreated? = null,
 )
 
 class FilesViewModel(
@@ -47,6 +52,7 @@ class FilesViewModel(
 
     init {
         loadRoots()
+        observeFsChanges()
     }
 
     fun loadRoots() {
@@ -173,8 +179,44 @@ class FilesViewModel(
         _state.update { it.copy(error = null) }
     }
 
-    private fun load(root: FileRoot, path: String) {
-        _state.update { it.copy(root = root, path = path, loading = true, error = null) }
+    fun consumeShareLink() {
+        _state.update { it.copy(shareLink = null) }
+    }
+
+    /** 分享页完整地址（服务端只回 `/s/<token>`）。 */
+    fun shareUrl(relative: String): String = api.shareUrl(relative)
+
+    /** 为文件/目录创建公开链接；[expiresSec] 为 0 表示永久。 */
+    fun createShareLink(entry: FileEntry, password: String, expiresSec: Long) {
+        val current = _state.value
+        val root = current.root ?: return
+        run {
+            val link = api.createShareLink(
+                share = root.key,
+                path = FsPaths.child(current.path, entry.name),
+                password = password.trim(),
+                expiresSec = expiresSec,
+            )
+            _state.update { it.copy(shareLink = link) }
+        }
+    }
+
+    /** 别的设备/网页改了文件：合并 1 秒内的通知后静默刷新当前目录。 */
+    private fun observeFsChanges() {
+        viewModelScope.launch {
+            container.events
+                .filter { it.topic == "fs.change" }
+                .collect {
+                    delay(1_000)
+                    val current = _state.value
+                    val root = current.root
+                    if (root == null) loadRoots() else load(root, current.path, silent = true)
+                }
+        }
+    }
+
+    private fun load(root: FileRoot, path: String, silent: Boolean = false) {
+        _state.update { it.copy(root = root, path = path, loading = !silent, error = null) }
         run {
             val listing = api.list(root, path)
             _state.update {

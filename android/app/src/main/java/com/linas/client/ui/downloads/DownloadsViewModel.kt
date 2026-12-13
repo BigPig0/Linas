@@ -1,0 +1,209 @@
+package com.linas.client.ui.downloads
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.linas.api.DownloadRootInfo
+import com.linas.api.DownloadTask
+import com.linas.client.AppContainer
+import com.linas.client.LinasApp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class DownloadsUiState(
+    val loading: Boolean = true,
+    val enabled: Boolean = true,
+    val bt: Boolean = false,
+    val engineReady: Boolean = true,
+    val roots: List<DownloadRootInfo> = emptyList(),
+    val tasks: List<DownloadTask> = emptyList(),
+    val error: String? = null,
+    val message: String? = null,
+)
+
+/**
+ * 离线下载（HTTP 直链 / 磁力）。任务进度靠 `/ws` 的 `download.*` 事件实时刷新，
+ * WS 不可用时由 3 秒轮询兜底。
+ */
+class DownloadsViewModel(private val container: AppContainer) : ViewModel() {
+    private val _state = MutableStateFlow(DownloadsUiState())
+    val state: StateFlow<DownloadsUiState> = _state.asStateFlow()
+
+    private val api get() = container.api
+    private var refreshJob: Job? = null
+    private var rootsLoaded = false
+
+    init {
+        reload()
+        observeEvents()
+        pollActive()
+    }
+
+    fun reload() {
+        viewModelScope.launch { load(silent = false) }
+    }
+
+    fun consumeMessage() {
+        _state.update { it.copy(message = null) }
+    }
+
+    fun consumeError() {
+        _state.update { it.copy(error = null) }
+    }
+
+    fun pause(task: DownloadTask) = act("已暂停「${task.name}」") {
+        api.downloadAction(task.id, "pause")
+    }
+
+    fun resume(task: DownloadTask) = act("已继续「${task.name}」") {
+        api.downloadAction(task.id, "resume")
+    }
+
+    fun retry(task: DownloadTask) = act("已重新排队「${task.name}」") {
+        api.downloadAction(task.id, "retry")
+    }
+
+    fun cancel(task: DownloadTask) = act("已取消「${task.name}」") {
+        api.downloadAction(task.id, "cancel")
+    }
+
+    fun remove(task: DownloadTask, deleteData: Boolean) = act(
+        if (deleteData) "已删除任务与文件" else "已删除任务"
+    ) {
+        api.deleteDownload(task.id, deleteData)
+    }
+
+    /** [kind] 为 `http` 或 `bt`；创建成功后刷新列表。 */
+    fun create(
+        kind: String,
+        source: String,
+        destRoot: String,
+        destPath: String,
+        paused: Boolean,
+    ) {
+        viewModelScope.launch {
+            try {
+                api.createDownload(kind, source.trim(), destRoot, destPath.trim(), paused)
+                _state.update { it.copy(message = "已添加下载任务") }
+                load(silent = true)
+            } catch (e: Exception) {
+                _state.update { it.copy(error = e.message ?: "创建任务失败") }
+            }
+        }
+    }
+
+    private suspend fun load(silent: Boolean) {
+        if (!silent) _state.update { it.copy(loading = true, error = null) }
+        try {
+            // 目标位置基本不变，只在首次成功拉取后不再重复请求
+            if (!rootsLoaded) {
+                val roots = runCatching { api.downloadRoots() }.getOrNull()
+                if (roots != null) {
+                    rootsLoaded = true
+                    _state.update {
+                        it.copy(
+                            enabled = roots.enabled,
+                            bt = roots.bt,
+                            engineReady = roots.engineReady,
+                            roots = roots.roots,
+                        )
+                    }
+                }
+            }
+            // 服务端未启用时列任务会返回 400，直接停在「未启用」提示上
+            if (!_state.value.enabled) {
+                _state.update { it.copy(loading = false, tasks = emptyList()) }
+                return
+            }
+            val page = api.downloads()
+            _state.update {
+                it.copy(
+                    loading = false,
+                    enabled = page.enabled,
+                    bt = page.bt,
+                    engineReady = page.engineReady,
+                    tasks = page.tasks,
+                    error = null,
+                )
+            }
+        } catch (e: Exception) {
+            _state.update {
+                it.copy(loading = false, error = if (silent) it.error else e.message ?: "加载失败")
+            }
+        }
+    }
+
+    private fun observeEvents() {
+        viewModelScope.launch {
+            container.events
+                .filter { it.topic.startsWith("download.") }
+                .collect { event ->
+                    when (event.topic) {
+                        "download.done" -> {
+                            val name = event.string("name").orEmpty()
+                            _state.update {
+                                it.copy(
+                                    message = if (name.isEmpty()) "下载完成" else "下载完成：$name",
+                                )
+                            }
+                        }
+                        "download.error" -> {
+                            val name = event.string("name").orEmpty()
+                            val reason = event.string("error").orEmpty()
+                            val prefix = if (name.isEmpty()) "下载失败" else "「$name」下载失败"
+                            val suffix = if (reason.isEmpty()) "" else "：$reason"
+                            _state.update { it.copy(error = prefix + suffix) }
+                        }
+                    }
+                    refreshSoon()
+                }
+        }
+    }
+
+    private fun pollActive() {
+        viewModelScope.launch {
+            while (true) {
+                delay(3_000)
+                if (_state.value.tasks.any { it.active }) load(silent = true)
+            }
+        }
+    }
+
+    /** 合并同一批事件：300ms 内的多次通知只刷新一次。 */
+    private fun refreshSoon() {
+        if (refreshJob?.isActive == true) return
+        refreshJob = viewModelScope.launch {
+            delay(300)
+            load(silent = true)
+        }
+    }
+
+    private fun act(message: String, block: suspend () -> Unit) {
+        viewModelScope.launch {
+            try {
+                block()
+                _state.update { it.copy(message = message) }
+                load(silent = true)
+            } catch (e: Exception) {
+                _state.update { it.copy(error = e.message ?: "操作失败") }
+            }
+        }
+    }
+
+    companion object {
+        val Factory = viewModelFactory {
+            initializer {
+                val app = this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY] as LinasApp
+                DownloadsViewModel(app.container)
+            }
+        }
+    }
+}

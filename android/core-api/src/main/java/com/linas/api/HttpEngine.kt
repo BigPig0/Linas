@@ -38,6 +38,8 @@ class HttpEngine {
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
+        // 只作用于 WebSocket：定期 ping 既保活 NAT，也能及时发现半开连接
+        .pingInterval(20, TimeUnit.SECONDS)
         .build()
 
     /** 共享客户端（已带鉴权拦截器）。 */
