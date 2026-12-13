@@ -37,6 +37,11 @@ std::string GenId() {
 } // namespace
 
 std::string ClientConfig::DefaultPath() {
+    // 开发/多实例调试：环境变量可覆盖配置路径（不影响用户默认配置）
+    if (const char* overridePath = std::getenv("LINAS_CLIENT_CONF");
+        overridePath != nullptr && *overridePath != '\0') {
+        return overridePath;
+    }
 #ifdef _WIN32
     const char* base = std::getenv("APPDATA");
     if (base == nullptr || *base == '\0') base = std::getenv("LOCALAPPDATA");

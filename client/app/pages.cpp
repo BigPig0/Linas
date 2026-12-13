@@ -497,7 +497,11 @@ public:
         icon->setGlyph(e.isDir ? "\uE8B7" : "\uE8A5");
         icon->setFontSize(14);
         cell->add(icon);
-        cell->add(MakeText(RowText(e.name, 44), 13));
+        auto name = MakeText(e.name, 13);
+        name->setWidth(220);   // 与 web 表格一致：超长省略，不侵入下一列
+        name->setTextWrapping(render::TextWrapping::NoWrap);
+        name->setTextTrimming(render::TextTrimming::CharacterEllipsis);
+        cell->add(name);
         return cell;
     }
 
