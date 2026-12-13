@@ -22,7 +22,7 @@
 | 网络 | OkHttp 4.12 | HTTP/2、连接池、范围请求、DownloadManager 兼容 |
 | JSON | kotlinx.serialization | 编译期序列化，字段容错（`ignoreUnknownKeys`） |
 | 令牌 | Keystore AES-GCM + SharedPreferences | 不引入已废弃的 security-crypto |
-| 播放 | Media3 ExoPlayer（后续） | 原生支持 Range / HLS；配合服务端转码兜底 |
+| 播放 | Media3 ExoPlayer 1.4.1（已接入） | 原生支持 Range；配合服务端转码兜底 |
 | 远控 | NDK + `client/core` + MediaCodec | 协议已实现；VP8 用系统解码器，省一个 libvpx |
 
 ## 3. 接口映射（含两套根路径）
@@ -44,8 +44,10 @@
 
 - 登录：`POST /api/login`；两步验证时返回 `{need2fa:true, challenge}`，再走
   `POST /api/login/2fa {challenge,code}`（该接口只返回 token，角色需 `GET /api/profile`）。
-- 媒体类 GET（缩略图/海报/播放/转码）只认短时票据：`POST /api/ticket` 后拼
-  `?ticket=`，不能把长期令牌放进 URL。
+- 媒体类 GET（缩略图/海报/播放/转码）两种凭据都行：`Authorization: Bearer` 头，
+  或 `POST /api/ticket` 后拼 `?ticket=`（票据只允许 GET）。客户端统一用**请求头**
+  （Coil 与 ExoPlayer 共用带令牌拦截器的 OkHttp），因为票据默认只有 1800 秒，
+  长片播放或长时间浏览会中途失效。
 - WS 通知：`/ws?token=<token>`（浏览器不能给 WS 设头，服务端因此支持 query 令牌）。
 - 查询串按 form-urlencoded 解析：`+` 会被还原成空格，客户端编码时统一替换为 `%20`。
 
@@ -55,7 +57,7 @@
 |---|---|---|
 | P0 | 工程骨架、登录/2FA、令牌持久化、应用壳 | 代码完成 |
 | P1 | 文件：位置/浏览/上传/下载/目录/重命名/删除 | 代码完成 |
-| P2 | 相册（缩略图+票据）、影视/音乐（ExoPlayer + 进度上报） | 待做 |
+| P2 | 相册（缩略图+大图）、影视/音乐（ExoPlayer + 进度上报） | 代码完成 |
 | P3 | 下载任务、WS 通知、分享链接 | 待做 |
 | P4 | 照片自动备份（ContentObserver + WorkManager） | 待做 |
 | P5 | 远程桌面（NDK 复用 `client/core`） | 待做 |
@@ -68,7 +70,8 @@
 | 明文 HTTP | 局域网可用；公网必须 TLS。 |
 | 上传无断点 | 服务端有 init/PATCH/complete 分块接口，大文件应迁移过去。 |
 | 后台长连接 | Doze 会断开 WS：只在前台/前台服务保持，任务用 WorkManager。 |
-| 视频兼容 | 优先 `/api/videos/transcode`（H.264/AAC fMP4）；原文件流作为可选。 |
+| 视频兼容 | 优先原文件流（Range/206）；播放器报错自动切 `/api/videos/transcode`（H.264/AAC，720p）并从当前位置续播，顶部显示「转码」。 |
+| 播放进度 | 每 10 秒 POST `/api/videos/progress`，退出播放时补报一次；服务端按 95% 自动标记看完。 |
 | 远控打洞 | 蜂窝网络 UDP 打洞成功率低，按中继 21117 为主路径设计；触控坐标需按 `PeerInfo.displays` 归一化。 |
 | 16KB 页 | Android 15+ 要求 native 库 16KB 对齐，NDK 用 r27+ 构建。 |
 

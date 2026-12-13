@@ -96,3 +96,72 @@ internal data class MountRename(val mount: Int, val path: String, val newName: S
 
 @Serializable
 internal data class RenameBody(val newName: String)
+
+// ---------- 相册 ----------
+
+/** `GET /api/media?kind=image` 的元素（`thumb` 是服务端缩略图的绝对路径）。 */
+@Serializable
+data class MediaItem(
+    val path: String = "",
+    val name: String = "",
+    val format: String = "",
+    val kind: String = "",
+    val size: Long = 0,
+    val mtime: Long = 0,
+    val taken: Long = 0,
+    val duration: Long = 0,
+    val thumb: String? = null,
+    val favorite: Boolean = false,
+)
+
+@Serializable
+data class MediaLib(
+    val id: Long = 0,
+    val name: String = "",
+    val kind: String = "",
+    val count: Long = 0,
+)
+
+/** 媒体分页：总数来自响应头 `X-Total-Count`。 */
+data class MediaPage(val items: List<MediaItem>, val total: Long)
+
+// ---------- 影视 / 音乐 ----------
+
+@Serializable
+data class VideoPage(val total: Long = 0, val items: List<VideoItem> = emptyList())
+
+@Serializable
+data class VideoItem(
+    val id: Long = 0,
+    val kind: String = "",
+    val title: String = "",
+    val seriesName: String? = null,
+    val season: Int = 0,
+    val episode: Int = 0,
+    val episodeLabel: String? = null,
+    val year: Int = 0,
+    val plot: String? = null,
+    val genres: String? = null,
+    val rating: Double = 0.0,
+    val hasPoster: Boolean = false,
+    val durationMs: Long = 0,
+    val size: Long = 0,
+    val addedAt: Long = 0,
+    /** 音乐独有字段。 */
+    val artist: String? = null,
+    val album: String? = null,
+    val trackNo: Int = 0,
+    /** 服务端附带的播放进度（无记录时缺省）。 */
+    val positionMs: Long? = null,
+    val watched: Boolean = false,
+    /** 相对路径，如 `/api/videos/stream?id=12`。 */
+    val streamUrl: String = "",
+)
+
+@Serializable
+internal data class ProgressBody(
+    val id: Long,
+    val kind: String,
+    val positionMs: Long,
+    val durationMs: Long,
+)

@@ -12,16 +12,36 @@ import java.util.concurrent.TimeUnit
 /** 服务端返回非 2xx 时抛出；message 为服务端 `{error}` 文本。 */
 class ApiException(val code: Int, message: String) : IOException(message)
 
+/** 完整响应体：业务偶尔要读响应头（如 `/api/media` 的 `X-Total-Count`）。 */
+class HttpResult(val body: String, val headers: okhttp3.Headers)
+
 /**
  * 薄封装：持有 OkHttp 客户端、服务器地址与 Bearer 令牌。
  * 所有阻塞调用放在 [LinasApi] 的 IO 调度器里执行。
  */
 class HttpEngine {
+    /**
+     * 令牌拦截器读的是当前 [token]，因此这个客户端可以直接交给 Coil（缩略图）
+     * 与 ExoPlayer（播放/转码）复用，不必把长期令牌拼进 URL。
+     */
     private val client: OkHttpClient = OkHttpClient.Builder()
+        .addInterceptor { chain ->
+            val request = chain.request()
+            val current = token
+            val authorized = if (current.isNotEmpty() && request.header("Authorization") == null) {
+                request.newBuilder().header("Authorization", "Bearer $current").build()
+            } else {
+                request
+            }
+            chain.proceed(authorized)
+        }
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .build()
+
+    /** 共享客户端（已带鉴权拦截器）。 */
+    val okHttp: OkHttpClient get() = client
 
     /** 形如 http://192.168.1.10:8080，末尾不带斜杠语义。 */
     @Volatile
@@ -36,13 +56,15 @@ class HttpEngine {
         return builder.build()
     }
 
-    fun execute(request: Request): String {
+    fun execute(request: Request): String = executeWithHeaders(request).body
+
+    fun executeWithHeaders(request: Request): HttpResult {
         client.newCall(request).execute().use { response ->
             val text = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 throw ApiException(response.code, errorText(text, response.code))
             }
-            return text
+            return HttpResult(text, response.headers)
         }
     }
 
