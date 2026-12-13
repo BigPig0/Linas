@@ -3549,6 +3549,14 @@ async function openVideoPlayer(id, kind) {
   catch (e) { notify('读取失败：' + e); return; }
   if(document.getElementById('videoPlayer'))
     closeVideoPlayer();
+  // 音轨浏览器不支持（TrueHD/DTS/AC3…）→ 默认走「视频直通 + 音频转 AAC」，
+  // 画面无损不重编码，只修声音
+  const audioFix = info.audioUnsupported === true;
+  const qs = (v) => encodeURIComponent(v);
+  const tKey = `&ticket=${encodeURIComponent(state.ticket || '')}`;
+  const directSrc = `/api/videos/stream?kind=${qs(info.kind)}&id=${info.id}${tKey}`;
+  const audioFixSrc = `/api/videos/transcode?kind=${qs(info.kind)}&id=${info.id}` +
+    `&video=copy${tKey}`;
   const overlay = document.createElement('div');
   overlay.id = 'videoPlayer';
   overlay.className = 'modal';
@@ -3567,7 +3575,8 @@ async function openVideoPlayer(id, kind) {
     '<div class="vplayer-head"><h3>' + esc(title) + '</h3>' +
       '<div class="vplayer-tools">' +
         '<label class="albumsel">画质：<select id="vQuality">' +
-          '<option value="0">原画（直连）</option>' +
+          (audioFix ? '<option value="copy" selected>原画（修复音轨）</option>' : '') +
+          '<option value="0"' + (audioFix ? '' : ' selected') + '>原画（直连）</option>' +
           '<option value="1080">1080p（转码）</option>' +
           '<option value="720">720p（转码）</option>' +
           '<option value="480">480p（转码，最省）</option>' +
@@ -3579,8 +3588,7 @@ async function openVideoPlayer(id, kind) {
     '</div>' +
     '<div class="vplayer-stage" id="vStage">' +
       `<video id="vPlayer" controls autoplay playsinline preload="metadata"` +
-      ` src="/api/videos/stream?kind=${encodeURIComponent(info.kind)}&id=${info.id}` +
-      `&ticket=${encodeURIComponent(state.ticket || '')}">` +
+      ` src="${audioFix ? audioFixSrc : directSrc}">` +
       `${tracks}</video>` +
       '<div class="vnext-card" id="vNextCard" hidden>' +
         '<strong id="vNextTitle">下一集</strong>' +
@@ -3626,6 +3634,9 @@ async function openVideoPlayer(id, kind) {
   const nextTitle = overlay.querySelector('#vNextTitle');
   const autoNext = overlay.querySelector('#vAutoNext');
   const nextBtn = overlay.querySelector('#vNext');
+  if(audioFix && hintT)
+    hintT.textContent = `原音轨（${info.audioCodec || '高规格编码'}）浏览器不支持，` +
+      '已自动修复音频（画面不转码、质量无损）';
 
   const report = async (force) => {
     const position = Math.floor((player.currentTime || 0) * 1000);
@@ -3707,24 +3718,33 @@ async function openVideoPlayer(id, kind) {
   overlay.onclick = (e) => { if(e.target === overlay) close(); };
 
   quality.onchange = () => {
-    const maxHeight = Number(quality.value);
+    const val = quality.value;
     const start = Math.floor(player.currentTime || 0);
     const wasPlaying = !player.paused;
-    if(maxHeight === 0) {
-      player.src = `/api/videos/stream?kind=${encodeURIComponent(info.kind)}&id=${info.id}` +
-        `&ticket=${encodeURIComponent(state.ticket || '')}`;
-      if(hintT) hintT.textContent = '';
+    if(val === 'copy') {
+      player.src = `/api/videos/transcode?kind=${qs(info.kind)}&id=${info.id}` +
+        `&video=copy&start=${start}${tKey}`;
+      if(hintT) hintT.textContent =
+        '仅转音频（原音轨浏览器不支持），画面不转码、质量无损';
+    } else if(val === '0') {
+      player.src = directSrc;
+      if(hintT) hintT.textContent = audioFix
+        ? '该片源音轨浏览器不支持，此档位没有声音' : '';
     } else {
-      player.src = `/api/videos/transcode?kind=${encodeURIComponent(info.kind)}&id=${info.id}` +
+      const maxHeight = Number(val);
+      player.src = `/api/videos/transcode?kind=${qs(info.kind)}&id=${info.id}` +
         `&maxHeight=${maxHeight}` +
-        `&start=${start}&ticket=${encodeURIComponent(state.ticket || '')}`;
+        `&start=${start}${tKey}`;
       if(hintT) hintT.textContent = '转码需要 CPU；本机慢时请选更低画质';
     }
     if(wasPlaying) player.play().catch(() => {});
   };
   player.onerror = () => {
-    if(hintT && quality.value === '0')
-      hintT.textContent = '当前编码浏览器不支持，试试上面的「转码」档位';
+    if(!hintT) return;
+    if(quality.value === 'copy')
+      hintT.textContent = '音频修复转码不可用（机器未启用 ffmpeg 或并发已满），可换转码档位';
+    else if(quality.value === '0')
+      hintT.textContent = '当前编码浏览器不支持，试试上面的「修复音轨」或「转码」档位';
   };
   player.onplay = () => { playPause.textContent = '⏸'; };
   player.onpause = () => { playPause.textContent = '▶'; };

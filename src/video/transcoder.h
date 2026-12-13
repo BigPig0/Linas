@@ -30,6 +30,12 @@ public:
         int    videoBitrateKbps = 2000;
         int    audioBitrateKbps = 128;
         double startSec = 0.0;         // 从第几秒开始（续播/拖动）
+        /**
+         * 视频直通（不重编码），只把音轨转 AAC。
+         * 用于「画面浏览器能解、音轨（TrueHD/DTS/AC3…）不能解」的片源：
+         * CPU 开销几乎为零，画质无损；maxHeight 忽略。
+         */
+        bool   copyVideo = false;
     };
 
     /** 创建会话（会先探测容器/编码器）；不可用返回 nullptr 并给出原因 */
@@ -87,5 +93,11 @@ private:
     mutable std::mutex       m_stateMutex;
     bool                     m_running = false;
 };
+
+/**
+ * 探测文件首个音轨的编码名（如 "truehd"/"dts"/"ac3"/"aac"）。
+ * 播放器据此判断浏览器能否直接解码；无 ffmpeg / 无音轨 / 打不开时返回空串。
+ */
+std::string ProbeAudioCodecName(const std::string& path);
 
 } // namespace linas

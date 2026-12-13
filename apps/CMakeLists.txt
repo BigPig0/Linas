@@ -11,11 +11,24 @@ function(linas_add_app name src)
     target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/common)
 
     # 整档链接：MSVC 展开为 /WHOLEARCHIVE，GNU 展开为 --whole-archive。
-    # 使用 LINK_LIBRARY 生成表达式而非手写 /WHOLEARCHIVE:<路径>，
-    # 避免 Ninja 把带盘的绝对路径当成非法参数。
-    foreach(module ${ARGN})
-        target_link_libraries(${name} PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,${module}>")
-    endforeach()
+    # CMake >= 3.24 用 LINK_LIBRARY 生成表达式；旧版本（3.16..3.23）回退到
+    # 显式链接选项，保证构建机不需要升级 CMake。
+    if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.24)
+        foreach(module ${ARGN})
+            target_link_libraries(${name} PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,${module}>")
+        endforeach()
+    elseif(MSVC)
+        foreach(module ${ARGN})
+            target_link_libraries(${name} PRIVATE ${module})
+            target_link_options(${name} PRIVATE
+                "/WHOLEARCHIVE:$<TARGET_FILE:${module}>")
+        endforeach()
+    else()
+        foreach(module ${ARGN})
+            target_link_libraries(${name} PRIVATE
+                "-Wl,--whole-archive" ${module} "-Wl,--no-whole-archive")
+        endforeach()
+    endif()
 endfunction()
 
 # ---- 发布程序 ----

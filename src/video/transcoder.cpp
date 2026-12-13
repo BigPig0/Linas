@@ -247,6 +247,25 @@ AVCodecContext* MakeAudioEncoder(int sampleRate, int bitrateKbps, bool globalHea
 
 #endif // LINAS_HAS_FFMPEG
 
+std::string ProbeAudioCodecName(const std::string& path) {
+#ifndef LINAS_HAS_FFMPEG
+    (void)path;
+    return std::string();
+#else
+    AVFormatContext* fmt = nullptr;
+    if(avformat_open_input(&fmt, path.c_str(), nullptr, nullptr) < 0)
+        return std::string();
+    std::string name;
+    const int idx = av_find_best_stream(fmt, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
+    if(idx >= 0 && fmt->streams[idx]->codecpar != nullptr) {
+        const char* n = avcodec_get_name(fmt->streams[idx]->codecpar->codec_id);
+        name = n != nullptr ? n : "";
+    }
+    avformat_close_input(&fmt);
+    return name;
+#endif
+}
+
 std::shared_ptr<CTranscodeSession> CTranscodeSession::Create(const std::string& source,
                                                              const Options& options,
                                                              std::string& error) {
@@ -258,12 +277,15 @@ std::shared_ptr<CTranscodeSession> CTranscodeSession::Create(const std::string& 
     return nullptr;
 #else
     // 探测：能不能找到 H.264 编码器（决定 501 还是可以转）
-    const AVCodec* probe = avcodec_find_encoder_by_name("libx264");
-    if(probe == nullptr)
-        probe = avcodec_find_encoder(AV_CODEC_ID_H264);
-    if(probe == nullptr) {
-        error = "构建未包含 H.264 编码器（libx264），无法在线转码";
-        return nullptr;
+    // 视频直通模式不重编码视频，只需要音频编码器，跳过该检查
+    if(!options.copyVideo) {
+        const AVCodec* probe = avcodec_find_encoder_by_name("libx264");
+        if(probe == nullptr)
+            probe = avcodec_find_encoder(AV_CODEC_ID_H264);
+        if(probe == nullptr) {
+            error = "构建未包含 H.264 编码器（libx264），无法在线转码";
+            return nullptr;
+        }
     }
     AVFormatContext* fmt = nullptr;
     if(avformat_open_input(&fmt, source.c_str(), nullptr, nullptr) < 0) {
@@ -414,8 +436,23 @@ void CTranscodeSession::Worker() {
     }
     out.mux->pb = out.io;
 
-    // 视频编码器
-    {
+    // 视频编码器（或直通复用源编码）
+    if(m_options.copyVideo) {
+        out.video = avformat_new_stream(out.mux, nullptr);
+        if(out.video == nullptr
+           || avcodec_parameters_copy(out.video->codecpar, vIn->codecpar) < 0) {
+            fatal = "创建直通视频流失败";
+            cleanup();
+            return;
+        }
+        out.video->codecpar->codec_tag = 0;   // 交给 mp4 muxer 选标签（hvc1/hev1 等）
+        out.video->time_base = vIn->time_base;
+        out.video->avg_frame_rate = vIn->avg_frame_rate;
+        out.video->r_frame_rate = vIn->r_frame_rate;
+        out.outW = vIn->codecpar->width;
+        out.outH = vIn->codecpar->height;
+        out.frameRate = frameRate;
+    } else {
         std::string error;
         const bool globalHeader = (out.mux->oformat->flags & AVFMT_GLOBALHEADER) != 0;
         out.venc = MakeVideoEncoder(vIn->codecpar, m_options.maxHeight,
@@ -492,14 +529,16 @@ void CTranscodeSession::Worker() {
         return;
     }
 
-    // 解码器
+    // 解码器（直通模式不需要视频解码器）
     AVCodecContext* vdec = nullptr;
     AVCodecContext* adec = nullptr;
-    const AVCodec* vcodec = avcodec_find_decoder(vIn->codecpar->codec_id);
-    if(vcodec != nullptr) {
-        vdec = avcodec_alloc_context3(vcodec);
-        if(vdec != nullptr && avcodec_parameters_to_context(vdec, vIn->codecpar) == 0)
-            avcodec_open2(vdec, vcodec, nullptr);
+    if(!m_options.copyVideo) {
+        const AVCodec* vcodec = avcodec_find_decoder(vIn->codecpar->codec_id);
+        if(vcodec != nullptr) {
+            vdec = avcodec_alloc_context3(vcodec);
+            if(vdec != nullptr && avcodec_parameters_to_context(vdec, vIn->codecpar) == 0)
+                avcodec_open2(vdec, vcodec, nullptr);
+        }
     }
     if(aIn != nullptr) {
         const AVCodec* acodec = avcodec_find_decoder(aIn->codecpar->codec_id);
@@ -509,7 +548,7 @@ void CTranscodeSession::Worker() {
                 avcodec_open2(adec, acodec, nullptr);
         }
     }
-    if(vdec == nullptr) {
+    if(!m_options.copyVideo && vdec == nullptr) {
         fatal = "找不到视频解码器";
         if(adec != nullptr)
             avcodec_free_context(&adec);
@@ -528,6 +567,8 @@ void CTranscodeSession::Worker() {
     }
 
     auto encodeVideo = [&](AVFrame* frame) {
+        if(out.venc == nullptr)
+            return;
         if(avcodec_send_frame(out.venc, frame) < 0)
             return;
         AVPacket* pkt = av_packet_alloc();
@@ -555,6 +596,12 @@ void CTranscodeSession::Worker() {
     };
 
     AVFrame* rgb = nullptr;
+    int64_t tsOffset = -1;      // 直通模式：seek 后的时间戳偏移（归零）
+    int64_t lastDts = -1;       // 直通模式：输出 dts 必须严格单调
+    const int64_t tsStep = std::max<int64_t>(1, av_rescale_q(
+        1, av_inv_q(vIn->avg_frame_rate.num > 0 ? vIn->avg_frame_rate
+                                               : AVRational{30, 1}),
+        out.video->time_base));
     while(true) {
         {
             std::lock_guard<std::mutex> lock(m_mutex);
@@ -565,7 +612,30 @@ void CTranscodeSession::Worker() {
         if(ret < 0)
             break;
         if(packet->stream_index == vIndex) {
-            if(avcodec_send_packet(vdec, packet) == 0) {
+            if(m_options.copyVideo) {
+                // 视频直通：原样复用编码包，只做时间戳重定位
+                av_packet_rescale_ts(packet, vIn->time_base, out.video->time_base);
+                if(tsOffset < 0)
+                    tsOffset = packet->dts != AV_NOPTS_VALUE ? packet->dts
+                             : (packet->pts != AV_NOPTS_VALUE ? packet->pts : 0);
+                if(tsOffset > 0) {
+                    if(packet->dts != AV_NOPTS_VALUE) packet->dts -= tsOffset;
+                    if(packet->pts != AV_NOPTS_VALUE) packet->pts -= tsOffset;
+                }
+                // mkv 的 pts 是显示顺序（B 帧会回跳），不能当 dts 用；
+                // dts 缺失或乱序时用帧间隔计数兜底，保证严格单调
+                if(packet->dts == AV_NOPTS_VALUE || packet->dts <= lastDts)
+                    packet->dts = lastDts < 0
+                        ? (packet->pts != AV_NOPTS_VALUE ? packet->pts : 0)
+                        : lastDts + tsStep;
+                if(packet->pts == AV_NOPTS_VALUE)
+                    packet->pts = packet->dts;
+                if(packet->pts < packet->dts)
+                    packet->pts = packet->dts;
+                lastDts = packet->dts;
+                packet->stream_index = out.video->index;
+                av_interleaved_write_frame(out.mux, packet);
+            } else if(avcodec_send_packet(vdec, packet) == 0) {
                 while(avcodec_receive_frame(vdec, vframe) == 0) {
                     if(rgb == nullptr) {
                         rgb = av_frame_alloc();
