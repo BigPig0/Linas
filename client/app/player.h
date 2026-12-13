@@ -16,9 +16,12 @@ namespace linas {
 struct PlayerRequest {
     std::string streamUrl;     ///< 绝对 URL（http/https，含 ticket 查询串）
     std::string title;         ///< 窗口标题（剧集名/片名）
-    std::string subtitleVtt;   ///< WebVTT 文本（空 = 无字幕）
+    std::string subtitleVtt;   ///< 外挂文本字幕（WebVTT，空 = 不用）
     long long startMs = 0;     ///< 续播位置
     long long durationMs = 0;  ///< 已知时长（0 = 由解码器探测）
+    int audioStream = -1;      ///< 音轨流序号（-1 自动）
+    int subtitleStream = -1;   ///< 内嵌字幕流序号（-1 关闭）
+    int maxHeight = 0;         ///< 输出分辨率上限（0 原画）
 };
 
 /** 播放状态回报（每 4 秒 / 暂停 / 播完 / 关窗各一次） */

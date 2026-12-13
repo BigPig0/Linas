@@ -1,15 +1,14 @@
 /**
  * @file player.cpp
- * @brief 内置视频播放器：本地 HTTPS 中继 + Media Foundation（MediaEngine 渲染模式）
+ * @brief 内置视频播放器：本地 HTTPS 中继 + 客户端 FFmpeg 解码 + WASAPI 音频 + GDI 呈现
  *
- * 为什么要本地中继：服务端部署常用自签证书（隧道只放行 OpenSSL 指纹），
- * Media Foundation 的网络源会校验证书并直接失败；这里在 127.0.0.1 起一个
- * 极简单线程 HTTP 服务，把播放器的 Range 请求转发到上游 HTTPS（跳过证书校验），
- * 再把响应原样回传（含 Content-Range / Transfer-Encoding），MediaEngine 即按
- * 普通本地 HTTP 流播放，拖动进度条也能正常 Range 请求。
+ * 为什么要本地中继：服务端部署常为自签证书（隧道只放行 OpenSSL 指纹），
+ * FFmpeg/系统网络栈默认会校验证书；这里在 127.0.0.1 起一个极简单线程 HTTP 服务，
+ * 把播放器的 Range 请求转发到上游 HTTPS（跳过证书校验），再把响应原样回传
+ * （含 Content-Range / Transfer-Encoding），FFmpeg 按普通本地 HTTP 流播放。
  *
- * 渲染用 MediaEngine 的 PLAYBACK_HWND 模式（DWM 合成视频面，自带音频输出），
- * 字幕用独立的分层弹出窗压在视频上方（GDI 子窗口会被视频面盖住）。
+ * 解码全部在客户端完成（ffplayer.cpp）：MKV/MP4/TS、H.264/HEVC/AV1、
+ * AAC/AC3/EAC3/DTS/TrueHD/FLAC/Opus、内嵌多音轨与文本/位图字幕（idx/sub、PGS）。
  */
 #ifdef _WIN32
 
@@ -37,9 +36,9 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <windowsx.h>
+#include <objbase.h>
 
-#include <mfapi.h>
-#include <mfmediaengine.h>
+#include "ffplayer.h"
 
 #include <openssl/err.h>
 #include <openssl/ssl.h>
@@ -563,11 +562,9 @@ private:
 
 constexpr wchar_t kWindowClass[] = L"LinasPlayerWindow";
 constexpr wchar_t kOverlayClass[] = L"LinasPlayerOverlay";
+constexpr wchar_t kVideoClass[] = L"LinasPlayerVideo";
 constexpr int kTimerId = 1;
 constexpr int kEndCloseTimerId = 2;
-constexpr UINT kMsgState = WM_APP + 5;
-constexpr UINT kMsgEnded = WM_APP + 3;
-constexpr UINT kMsgError = WM_APP + 4;
 
 constexpr COLORREF kBarBg = RGB(0x15, 0x17, 0x1D);
 constexpr COLORREF kBarLine = RGB(0x2B, 0x2F, 0x3A);
@@ -578,22 +575,29 @@ constexpr COLORREF kTrack = RGB(0x3A, 0x40, 0x4C);
 constexpr COLORREF kHover = RGB(0x2A, 0x2F, 0x3A);
 constexpr COLORREF kKeyColor = RGB(255, 0, 255);
 
-enum class Hit { None, Play, Track, Mute, Rate, Subtitle, Fullscreen };
+enum class Hit { None, Play, Track, Mute, Rate, Subtitle, Fullscreen, Audio, Quality };
+
 struct PlayerState {
     HWND hwnd = nullptr;
     HWND videoHost = nullptr;
     HWND overlay = nullptr;
-    IMFMediaEngine* engine = nullptr;
-    IMFMediaEngineEx* engineEx = nullptr;
+    std::unique_ptr<FfPlayer> ff;
 
     PlayerRequest request;
     PlayerStatusFn onStatus;
     StreamProxy proxy;
 
-    std::vector<Cue> cues;
+    std::vector<Cue> cues;                 // 外挂 VTT 字幕
     bool subtitleOn = true;
 
-    bool started = false;         // 已应用续播位置并开始播放
+    std::vector<FfPlayer::Track> audioTracks_;
+    std::vector<FfPlayer::Track> subtitleTracks_;
+    int audioIndex = -1;
+    int subtitleIndex = -1;
+    int qualityHeight = 0;
+
+    bool started = false;         // 已开始播放
+    std::string loadingText;      // 加载提示
 
     long long durationMs = 0;
     long long positionMs = 0;
@@ -615,8 +619,8 @@ struct PlayerState {
     std::string errorText;
 };
 
-void StartPlaybackIfReady(PlayerState* st);
 void LayoutChildren(PlayerState* st);
+void ApplySubtitleVisibility(PlayerState* st);
 
 struct BarRects {
     RECT play{};
@@ -624,6 +628,8 @@ struct BarRects {
     RECT mute{};
     RECT rate{};
     RECT subtitle{};
+    RECT audio{};
+    RECT quality{};
     RECT fullscreen{};
     RECT bar{};
     RECT durationText{};
@@ -645,8 +651,10 @@ void ComputeBar(const PlayerState& st, const RECT& client, BarRects& out) {
         return r;
     };
     out.fullscreen = placeRight(btn);
-    out.subtitle = placeRight(btn);
-    out.rate = placeRight(S(52, scale));
+    out.subtitle = placeRight(S(56, scale));
+    out.quality = placeRight(S(56, scale));
+    out.audio = placeRight(S(64, scale));
+    out.rate = placeRight(S(46, scale));
     out.mute = placeRight(btn);
     out.durationText =
         RECT{right - S(58, scale), cy - btn / 2, right, cy + btn / 2};
@@ -669,6 +677,8 @@ Hit HitTest(const PlayerState& st, int x, int y) {
     if (inside(bar.mute)) return Hit::Mute;
     if (inside(bar.rate)) return Hit::Rate;
     if (inside(bar.subtitle)) return Hit::Subtitle;
+    if (inside(bar.audio)) return Hit::Audio;
+    if (inside(bar.quality)) return Hit::Quality;
     if (inside(bar.fullscreen)) return Hit::Fullscreen;
     RECT trackHit = bar.track;
     const float scale = DpiScaleOf(st.hwnd);
@@ -681,62 +691,91 @@ Hit HitTest(const PlayerState& st, int x, int y) {
 void SeekTo(PlayerState* st, long long ms) {
     if (ms < 0) ms = 0;
     if (st->durationMs > 0 && ms > st->durationMs) ms = st->durationMs;
-    if (st->engine != nullptr) st->engine->SetCurrentTime(static_cast<double>(ms) / 1000.0);
+    if (st->ff) st->ff->Seek(ms);
     st->positionMs = ms;
+    st->ended = false;
+}
+
+void CycleAudio(PlayerState* st) {
+    if (!st->ff || st->audioTracks_.size() < 2) return;
+    size_t current = 0;
+    for (size_t i = 0; i < st->audioTracks_.size(); ++i)
+        if (st->audioTracks_[i].streamIndex == st->audioIndex) current = i;
+    const size_t next = (current + 1) % st->audioTracks_.size();
+    st->audioIndex = st->audioTracks_[next].streamIndex;
+    st->ff->SelectAudio(st->audioIndex);
+}
+
+void CycleQuality(PlayerState* st) {
+    static const int kHeights[] = {0, 1080, 720, 480};
+    int current = 0;
+    for (int i = 0; i < 4; ++i)
+        if (kHeights[i] == st->qualityHeight) current = i;
+    st->qualityHeight = kHeights[(current + 1) % 4];
+    if (st->ff) st->ff->SetMaxHeight(st->qualityHeight);
+}
+
+void CycleSubtitle(PlayerState* st) {
+    if (!st->request.subtitleVtt.empty()) {
+        st->subtitleOn = !st->subtitleOn;
+        ApplySubtitleVisibility(st);
+        return;
+    }
+    if (!st->ff || st->subtitleTracks_.empty()) {
+        st->subtitleOn = !st->subtitleOn;
+        ApplySubtitleVisibility(st);
+        return;
+    }
+    int current = -1;
+    for (size_t i = 0; i < st->subtitleTracks_.size(); ++i)
+        if (st->subtitleTracks_[i].streamIndex == st->subtitleIndex)
+            current = static_cast<int>(i);
+    ++current;
+    st->subtitleIndex = current < static_cast<int>(st->subtitleTracks_.size())
+                            ? st->subtitleTracks_[static_cast<size_t>(current)].streamIndex
+                            : -1;
+    st->subtitleOn = st->subtitleIndex >= 0;
+    st->ff->SelectSubtitle(st->subtitleIndex);
+    ApplySubtitleVisibility(st);
 }
 
 void TogglePlay(PlayerState* st) {
-    if (st->engine == nullptr) return;
+    if (!st->ff) return;
     if (st->playing) {
-        st->engine->Pause();
+        st->ff->Pause();
         st->playing = false;
     } else {
-        if (!st->started) {
-            StartPlaybackIfReady(st);
-        } else {
-            st->engine->Play();
-            st->playing = true;
-        }
+        st->ff->Play();
+        st->playing = true;
     }
 }
 
 void SetRate(PlayerState* st, float rate) {
-    if (st->engine == nullptr) return;
-    rate = std::clamp(rate, 0.25f, 4.0f);
-    if (SUCCEEDED(st->engine->SetPlaybackRate(static_cast<double>(rate)))) st->rate = rate;
+    // FFmpeg 引擎暂不实现变速（需要重采样时钟），固定 1x
+    (void)st;
+    (void)rate;
 }
 
-void CycleRate(PlayerState* st) {
-    static const float kRates[] = {1.0f, 1.25f, 1.5f, 2.0f, 0.75f};
-    float next = 1.0f;
-    for (float r : kRates) {
-        if (r > st->rate + 0.01f) {
-            next = r;
-            break;
-        }
-    }
-    if (st->rate >= 1.9f) next = 0.75f;
-    SetRate(st, next);
-}
+void CycleRate(PlayerState* st) { (void)st; }
 
 void ApplyVolume(PlayerState* st, float delta) {
-    if (st->engine == nullptr) return;
+    if (!st->ff) return;
     st->volume = std::clamp(st->volume + delta, 0.0f, 100.0f);
-    st->engine->SetVolume(static_cast<double>(st->volume) / 100.0);
+    st->ff->SetVolume(st->volume / 100.0f);
     if (st->muted && st->volume > 0) {
         st->muted = false;
-        st->engine->SetMuted(FALSE);
+        st->ff->SetMuted(false);
     }
     if (st->volume <= 0) {
         st->muted = true;
-        st->engine->SetMuted(TRUE);
+        st->ff->SetMuted(true);
     }
 }
 
 void ToggleMute(PlayerState* st) {
-    if (st->engine == nullptr) return;
+    if (!st->ff) return;
     st->muted = !st->muted;
-    st->engine->SetMuted(st->muted ? TRUE : FALSE);
+    st->ff->SetMuted(st->muted);
 }
 
 void ApplySubtitleVisibility(PlayerState* st) {
@@ -937,24 +976,52 @@ void PaintBar(PlayerState* st, HDC dc, const RECT& client) {
     PaintButtonBackground(dc, bar.mute, st->hover == Hit::Mute);
     DrawVolumeIcon(dc, bar.mute, st->muted);
     PaintButtonBackground(dc, bar.rate, st->hover == Hit::Rate);
+    DrawTextCentered(dc, bar.rate, L"1x", kTextDim, S(13, scale));
+
+    // 音轨：A1/2（无多音轨时灰显）
+    PaintButtonBackground(dc, bar.audio, st->hover == Hit::Audio);
     {
-        char rateText[16];
-        std::snprintf(rateText, sizeof(rateText), "%.2gx", st->rate);
-        DrawTextCentered(dc, bar.rate, W(rateText), kTextDim, S(13, scale));
+        std::string label = "音轨";
+        if (!st->audioTracks_.empty()) {
+            int index = 0;
+            for (size_t i = 0; i < st->audioTracks_.size(); ++i)
+                if (st->audioTracks_[i].streamIndex == st->audioIndex) index =
+                    static_cast<int>(i);
+            label += std::to_string(index + 1) + "/" +
+                     std::to_string(st->audioTracks_.size());
+        }
+        DrawTextCentered(dc, bar.audio, W(label),
+                         st->audioTracks_.size() > 1 ? kText : kTextDim, S(11, scale));
     }
+    // 画质（本地缩放）
+    PaintButtonBackground(dc, bar.quality, st->hover == Hit::Quality);
+    {
+        std::string label;
+        if (st->qualityHeight <= 0)
+            label = "原画";
+        else
+            label = std::to_string(st->qualityHeight) + "p";
+        DrawTextCentered(dc, bar.quality, W(label), kText, S(11, scale));
+    }
+    // 字幕：关 / 外挂 / 内嵌序号
     PaintButtonBackground(dc, bar.subtitle, st->hover == Hit::Subtitle);
     {
-        HFONT font = CreateFontW(-S(12, scale), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
-                                 DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                 ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
-                                 L"Segoe UI");
-        HGDIOBJ oldFont = SelectObject(dc, font);
-        SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, st->subtitleOn && !st->cues.empty() ? kText : kTextDim);
-        RECT r = bar.subtitle;
-        DrawTextW(dc, L"CC", -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-        SelectObject(dc, oldFont);
-        DeleteObject(font);
+        std::string label = "字幕关";
+        bool enabled = false;
+        if (!st->request.subtitleVtt.empty()) {
+            label = st->subtitleOn ? "外挂" : "字幕关";
+            enabled = st->subtitleOn;
+        } else if (st->subtitleIndex >= 0) {
+            int index = 0;
+            for (size_t i = 0; i < st->subtitleTracks_.size(); ++i)
+                if (st->subtitleTracks_[i].streamIndex == st->subtitleIndex) index =
+                    static_cast<int>(i);
+            label = "字" + std::to_string(index + 1) + "/" +
+                    std::to_string(st->subtitleTracks_.size());
+            enabled = st->subtitleOn;
+        }
+        DrawTextCentered(dc, bar.subtitle, W(label), enabled ? kText : kTextDim,
+                         S(11, scale));
     }
     PaintButtonBackground(dc, bar.fullscreen, st->hover == Hit::Fullscreen);
     DrawFullscreenIcon(dc, bar.fullscreen);
@@ -1037,7 +1104,10 @@ void PaintOverlay(PlayerState* st, HDC dc) {
     DeleteObject(keyBrush);
 
     if (!st->mediaReady) {
-        std::string message = st->errorText.empty() ? "正在加载…" : st->errorText;
+        std::string message = !st->errorText.empty()
+                                  ? st->errorText
+                                  : (st->loadingText.empty() ? "正在加载…"
+                                                             : st->loadingText);
         const float scale = DpiScaleOf(st->hwnd);
         HFONT font = CreateFontW(-S(20, scale), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                                  DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
@@ -1056,7 +1126,63 @@ void PaintOverlay(PlayerState* st, HDC dc) {
         return;
     }
 
-    const std::string text = CurrentSubtitleText(*st);
+    std::string text;
+    std::vector<FfPlayer::BitmapCue> bitmaps;
+    if (!st->request.subtitleVtt.empty()) {
+        text = CurrentSubtitleText(*st);
+    } else if (st->ff != nullptr) {
+        st->ff->SnapshotSubtitles(st->positionMs, text, bitmaps);
+    }
+    if (!st->subtitleOn && st->request.subtitleVtt.empty()) {
+        text.clear();
+        bitmaps.clear();
+    }
+    if (!bitmaps.empty() && st->ff != nullptr) {
+        const int vw = std::max(1, st->ff->VideoWidth());
+        const int vh = std::max(1, st->ff->VideoHeight());
+        const int cw = static_cast<int>(client.right);
+        const int ch = static_cast<int>(client.bottom);
+        int tw = cw;
+        int th = static_cast<int>(static_cast<long long>(cw) * vh / vw);
+        if (th > ch) {
+            th = ch;
+            tw = static_cast<int>(static_cast<long long>(ch) * vw / vh);
+        }
+        if (st->qualityHeight > 0 && th > st->qualityHeight) {
+            th = st->qualityHeight;
+            tw = static_cast<int>(static_cast<long long>(th) * vw / vh);
+        }
+        const int ox = (cw - tw) / 2;
+        const int oy = (ch - th) / 2;
+        for (const auto& cue : bitmaps) {
+            if (cue.w <= 0 || cue.h <= 0 ||
+                cue.argb.size() != static_cast<size_t>(cue.w) * cue.h)
+                continue;
+            BITMAPINFO info{};
+            info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            info.bmiHeader.biWidth = cue.w;
+            info.bmiHeader.biHeight = -cue.h;
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            info.bmiHeader.biCompression = BI_RGB;
+            void* bits = nullptr;
+            HDC memoryDc = CreateCompatibleDC(dc);
+            HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+            if (memoryDc != nullptr && bitmap != nullptr && bits != nullptr) {
+                std::memcpy(bits, cue.argb.data(), cue.argb.size() * 4);
+                HGDIOBJ oldBitmap = SelectObject(memoryDc, bitmap);
+                const int dx = ox + static_cast<int>(static_cast<long long>(cue.x) * tw / vw);
+                const int dy = oy + static_cast<int>(static_cast<long long>(cue.y) * th / vh);
+                const int dw = static_cast<int>(static_cast<long long>(cue.w) * tw / vw);
+                const int dh = static_cast<int>(static_cast<long long>(cue.h) * th / vh);
+                BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+                AlphaBlend(dc, dx, dy, dw, dh, memoryDc, 0, 0, cue.w, cue.h, blend);
+                SelectObject(memoryDc, oldBitmap);
+            }
+            if (bitmap != nullptr) DeleteObject(bitmap);
+            if (memoryDc != nullptr) DeleteDC(memoryDc);
+        }
+    }
     if (text.empty()) return;
 
     const float scale = DpiScaleOf(st->hwnd);
@@ -1101,92 +1227,17 @@ void PaintOverlay(PlayerState* st, HDC dc) {
     DeleteObject(font);
 }
 
-class MediaCallback final : public IMFMediaEngineNotify {
-public:
-    explicit MediaCallback(HWND hwnd) : hwnd_(hwnd) {}
-
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
-        if (ppv == nullptr) return E_POINTER;
-        if (riid == IID_IUnknown || riid == __uuidof(IMFMediaEngineNotify)) {
-            *ppv = static_cast<IMFMediaEngineNotify*>(this);
-            AddRef();
-            return S_OK;
-        }
-        *ppv = nullptr;
-        return E_NOINTERFACE;
-    }
-
-    ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&ref_); }
-
-    ULONG STDMETHODCALLTYPE Release() override {
-        const ULONG value = InterlockedDecrement(&ref_);
-        if (value == 0) delete this;
-        return value;
-    }
-
-    HRESULT STDMETHODCALLTYPE EventNotify(DWORD event, DWORD_PTR param1,
-                                          DWORD param2) override {
-        if (hwnd_ == nullptr) return S_OK;
-        switch (event) {
-        case MF_MEDIA_ENGINE_EVENT_ENDED:
-            PostMessageW(hwnd_, kMsgEnded, 0, 0);
-            break;
-        case MF_MEDIA_ENGINE_EVENT_ERROR:
-            PostMessageW(hwnd_, kMsgError, param1,
-                         static_cast<LPARAM>(param2));
-            break;
-        case MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA:
-        case MF_MEDIA_ENGINE_EVENT_CANPLAY:
-        case MF_MEDIA_ENGINE_EVENT_CANPLAYTHROUGH:
-        case MF_MEDIA_ENGINE_EVENT_PLAYING:
-        case MF_MEDIA_ENGINE_EVENT_PLAY:
-        case MF_MEDIA_ENGINE_EVENT_PAUSE:
-        case MF_MEDIA_ENGINE_EVENT_RATECHANGE:
-        case MF_MEDIA_ENGINE_EVENT_TIMEUPDATE:
-        case MF_MEDIA_ENGINE_EVENT_DURATIONCHANGE:
-        case MF_MEDIA_ENGINE_EVENT_SEEKING:
-        case MF_MEDIA_ENGINE_EVENT_SEEKED:
-        case MF_MEDIA_ENGINE_EVENT_WAITING:
-        case MF_MEDIA_ENGINE_EVENT_STALLED:
-            PostMessageW(hwnd_, kMsgState, event, 0);
-            break;
-        default:
-            break;
-        }
-        return S_OK;
-    }
-
-private:
-    LONG ref_ = 1;
-    HWND hwnd_ = nullptr;
-};
-
 void UpdateMediaState(PlayerState* st) {
-    if (st->engine == nullptr) return;
+    if (!st->ff) return;
     if (!st->dragging) {
-        const double seconds = st->engine->GetCurrentTime();
-        if (seconds >= 0.0) st->positionMs = static_cast<long long>(seconds * 1000.0);
+        const long long pos = st->ff->PositionMs();
+        if (pos >= 0) st->positionMs = pos;
     }
-    const double duration = st->engine->GetDuration();
-    if (duration > 0.0 && duration < 1e9)
-        st->durationMs = static_cast<long long>(duration * 1000.0);
-}
-
-/** 首次可播放：应用续播位置并开播 */
-void StartPlaybackIfReady(PlayerState* st) {
-    if (st->engine == nullptr || st->started || st->ended) return;
-    if (st->engine->GetReadyState() < MF_MEDIA_ENGINE_READY_HAVE_CURRENT_DATA) return;
-    st->started = true;
-    st->mediaReady = true;
-    st->playing = true;
-    if (st->request.startMs > 0) SeekTo(st, st->request.startMs);
-    st->engine->SetVolume(static_cast<double>(st->volume) / 100.0);
-    st->engine->SetMuted(st->muted ? TRUE : FALSE);
-    st->engine->Play();
-    ApplySubtitleVisibility(st);
-    LayoutChildren(st);          // 播放器渲染窗口可能晚于叠加层创建，重新置顶
-    InvalidateRect(st->hwnd, nullptr, FALSE);
-    if (st->overlay != nullptr) InvalidateRect(st->overlay, nullptr, FALSE);
+    const long long duration = st->ff->DurationMs();
+    if (duration > 0) st->durationMs = duration;
+    if (st->ff->Failed()) {
+        st->errorText = st->ff->Error().empty() ? "播放失败" : st->ff->Error();
+    }
 }
 
 void OnEnded(PlayerState* st) {
@@ -1200,41 +1251,32 @@ void OnEnded(PlayerState* st) {
 }
 
 void HandleTimer(PlayerState* st) {
-    if (st->engine == nullptr) return;
+    if (!st->ff) return;
     UpdateMediaState(st);
-    if (st->tick == 0)
-        LRI("player: 定时器启动 readyState=%u duration=%.1fs", st->engine->GetReadyState(),
-            st->engine->GetDuration());
+    ++st->tick;
+    if (st->tick == 1) {
+        LRI("player: 引擎启动 duration=%lldms video=%dx%d audioTracks=%zu subTracks=%zu",
+            st->ff->DurationMs(), st->ff->VideoWidth(), st->ff->VideoHeight(),
+            st->audioTracks_.size(), st->subtitleTracks_.size());
+    }
     if (st->tick % 4 == 0 && st->overlay != nullptr && st->mediaReady) {
         UpdateOverlayWindow(st);
     }
-    if (st->tick == 8) {
-        DWORD width = 0, height = 0;
-        st->engine->GetNativeVideoSize(&width, &height);
-        LRI("player: 视频信息 hasVideo=%d %ux%u pos=%lldms", st->engine->HasVideo(),
-            width, height, st->positionMs);
-        const std::string sub = CurrentSubtitleText(*st);
-        LRI("player: 字幕状态 on=%d cues=%zu 当前=%zu 字节 pos=%lld overlayVisible=%d",
-            st->subtitleOn ? 1 : 0, st->cues.size(), sub.size(), st->positionMs,
-            st->overlay != nullptr && IsWindowVisible(st->overlay) ? 1 : 0);
+    if (!st->ended && st->ff->Ended()) {
+        OnEnded(st);
     }
-    if (!st->started && !st->ended && st->errorText.empty()) {
-        const USHORT ready = st->engine->GetReadyState();
-        if (ready >= MF_MEDIA_ENGINE_READY_HAVE_CURRENT_DATA ||
-            ready == MF_MEDIA_ENGINE_READY_HAVE_METADATA)
-            StartPlaybackIfReady(st);
+    st->positionMs = st->ff->PositionMs();
+    if (st->positionMs > 0) st->mediaReady = true;
+    if (!st->mediaReady && st->errorText.empty() &&
+        GetTickCount64() - st->loadStartTick > 30000) {
+        st->errorText = "加载超时：无法从服务器获取视频流";
     }
-    ++st->tick;
     if (st->mediaReady && !st->ended) {
         const long long diff = st->positionMs - st->lastReportMs;
         if (st->playing && (diff >= 4000 || diff <= -4000)) {
             st->lastReportMs = st->positionMs;
             Report(st, false, false);
         }
-    }
-    if (!st->mediaReady && st->errorText.empty() &&
-        GetTickCount64() - st->loadStartTick > 30000) {
-        st->errorText = "加载超时：无法从服务器获取视频流";
     }
     InvalidateRect(st->hwnd, nullptr, FALSE);
     if (st->overlay != nullptr) InvalidateRect(st->overlay, nullptr, FALSE);
@@ -1249,13 +1291,6 @@ void LayoutChildren(PlayerState* st) {
     SetWindowPos(st->videoHost, nullptr, 0, 0, client.right, videoHeight,
                  SWP_NOZORDER | SWP_NOACTIVATE);
     UpdateOverlayWindow(st);
-    // 渲染模式下让 MediaEngine 跟随承载窗口尺寸（保持宽高比）
-    if (st->engineEx != nullptr) {
-        RECT rc{};
-        GetClientRect(st->videoHost, &rc);
-        MFARGB background{0, 0, 0, 0};
-        st->engineEx->UpdateVideoStream(nullptr, &rc, &background);
-    }
 }
 
 PlayerState* StateOf(HWND hwnd) {
@@ -1372,11 +1407,15 @@ LRESULT CALLBACK PlayerProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
             ToggleMute(st);
             break;
         case Hit::Rate:
-            CycleRate(st);
             break;
         case Hit::Subtitle:
-            st->subtitleOn = !st->subtitleOn;
-            ApplySubtitleVisibility(st);
+            CycleSubtitle(st);
+            break;
+        case Hit::Audio:
+            CycleAudio(st);
+            break;
+        case Hit::Quality:
+            CycleQuality(st);
             break;
         case Hit::Fullscreen:
             ToggleFullscreen(st);
@@ -1439,11 +1478,15 @@ LRESULT CALLBACK PlayerProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
             ToggleFullscreen(st);
             break;
         case 'S':
-            st->subtitleOn = !st->subtitleOn;
-            ApplySubtitleVisibility(st);
+            CycleSubtitle(st);
+            break;
+        case 'A':
+            CycleAudio(st);
+            break;
+        case 'Q':
+            CycleQuality(st);
             break;
         case VK_OEM_PLUS:
-            CycleRate(st);
             break;
         case VK_OEM_MINUS:
             SetRate(st, 1.0f);
@@ -1459,75 +1502,6 @@ LRESULT CALLBACK PlayerProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
         }
         InvalidateRect(hwnd, nullptr, FALSE);
         if (st->overlay != nullptr) InvalidateRect(st->overlay, nullptr, FALSE);
-        return 0;
-    }
-    case kMsgState:
-        if (st != nullptr) {
-            const DWORD event = static_cast<DWORD>(wparam);
-            if (st->tick < 40 && event != MF_MEDIA_ENGINE_EVENT_TIMEUPDATE)
-                LRI("player: 引擎事件 %lu readyState=%u", static_cast<unsigned long>(event),
-                    st->engine != nullptr ? st->engine->GetReadyState() : 0);
-            if (event == MF_MEDIA_ENGINE_EVENT_PLAY ||
-                event == MF_MEDIA_ENGINE_EVENT_PLAYING)
-                st->playing = true;
-            else if (event == MF_MEDIA_ENGINE_EVENT_PAUSE)
-                st->playing = false;
-            UpdateMediaState(st);
-            if (!st->started && st->engine != nullptr &&
-                st->engine->GetReadyState() >= MF_MEDIA_ENGINE_READY_HAVE_CURRENT_DATA) {
-                StartPlaybackIfReady(st);
-            }
-            if (st->durationMs <= 0 && st->request.durationMs > 0 &&
-                st->engine != nullptr &&
-                st->engine->GetReadyState() >= MF_MEDIA_ENGINE_READY_HAVE_METADATA)
-                st->durationMs = st->request.durationMs;
-            InvalidateRect(hwnd, nullptr, FALSE);
-            if (st->overlay != nullptr) InvalidateRect(st->overlay, nullptr, FALSE);
-        }
-        return 0;
-    case kMsgEnded:
-        if (st != nullptr) {
-            UpdateMediaState(st);
-            OnEnded(st);
-            InvalidateRect(hwnd, nullptr, FALSE);
-            if (st->overlay != nullptr) InvalidateRect(st->overlay, nullptr, FALSE);
-        }
-        return 0;
-    case kMsgError: {
-        if (st == nullptr) return 0;
-        // param1：MF_MEDIA_ENGINE_ERR_*；param2：HRESULT
-        const DWORD code = static_cast<DWORD>(wparam);
-        const HRESULT hr = static_cast<HRESULT>(lparam);
-        std::string text = "播放失败";
-        switch (code) {
-        case MF_MEDIA_ENGINE_ERR_ABORTED: text = "播放已中止"; break;
-        case MF_MEDIA_ENGINE_ERR_NETWORK: text = "网络错误：无法读取视频流"; break;
-        case MF_MEDIA_ENGINE_ERR_DECODE: text = "解码失败：格式或编码不受支持"; break;
-        case MF_MEDIA_ENGINE_ERR_SRC_NOT_SUPPORTED: text = "无法播放：服务器流格式不受支持"; break;
-        case MF_MEDIA_ENGINE_ERR_ENCRYPTED: text = "内容已加密，无法播放"; break;
-        default: break;
-        }
-        if (st->engine != nullptr) {
-            IMFMediaError* error = nullptr;
-            if (SUCCEEDED(st->engine->GetError(&error)) && error != nullptr) {
-                const HRESULT detail = error->GetExtendedErrorCode();
-                if (detail != hr && FAILED(detail)) {
-                    char buf[64];
-                    std::snprintf(buf, sizeof(buf), "（0x%08lX）",
-                                  static_cast<unsigned long>(detail));
-                    text += buf;
-                }
-                error->Release();
-            }
-        }
-        LRE("player: %s (engine err=%lu hr=0x%08lX)", text.c_str(),
-            static_cast<unsigned long>(code), static_cast<unsigned long>(hr));
-        st->errorText = text;
-        InvalidateRect(hwnd, nullptr, FALSE);
-        if (st->overlay != nullptr) {
-            ShowWindow(st->overlay, SW_SHOW);
-            InvalidateRect(st->overlay, nullptr, FALSE);
-        }
         return 0;
     }
     case WM_CLOSE: {
@@ -1573,23 +1547,33 @@ void RegisterClasses() {
         oc.hbrBackground = nullptr;
         oc.lpszClassName = kOverlayClass;
         const ATOM overlayAtom = RegisterClassExW(&oc);
+
+        WNDCLASSEXW vc{};
+        vc.cbSize = sizeof(vc);
+        vc.style = CS_HREDRAW | CS_VREDRAW;
+        vc.lpfnWndProc = [](HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) -> LRESULT {
+            if (msg == WM_ERASEBKGND) return 1;
+            if (msg == WM_PAINT) {
+                PAINTSTRUCT ps;
+                BeginPaint(hwnd, &ps);
+                EndPaint(hwnd, &ps);
+                return 0;
+            }
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        };
+        vc.hInstance = GetModuleHandleW(nullptr);
+        vc.hbrBackground = nullptr;
+        vc.lpszClassName = kVideoClass;
+        const ATOM videoAtom = RegisterClassExW(&vc);
         if (playerAtom == 0 || overlayAtom == 0)
             LRE("player: RegisterClass 失败 player=%u overlay=%u err=%lu", playerAtom,
                 overlayAtom, static_cast<unsigned long>(GetLastError()));
+        (void)videoAtom;
     });
 }
 
 void PlayerThread(PlayerRequest request, PlayerStatusFn onStatus) {
     const HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    if (FAILED(MFStartup(MF_VERSION, MFSTARTUP_FULL))) {
-        if (onStatus) {
-            PlayerStatus status;
-            status.closed = true;
-            onStatus(status);
-        }
-        if (SUCCEEDED(co)) CoUninitialize();
-        return;
-    }
     auto state = std::make_shared<PlayerState>();
     state->request = std::move(request);
     state->onStatus = std::move(onStatus);
@@ -1611,14 +1595,13 @@ void PlayerThread(PlayerRequest request, PlayerStatusFn onStatus) {
             status.closed = true;
             state->onStatus(status);
         }
-        MFShutdown();
         if (SUCCEEDED(co)) CoUninitialize();
         return;
     }
     state->hwnd = hwnd;
 
     // 视频承载窗口（MediaEngine 渲染模式直接画到这个 HWND）
-    state->videoHost = CreateWindowExW(0, L"STATIC", L"",
+    state->videoHost = CreateWindowExW(0, kVideoClass, L"",
                                        WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, 0, 0, 0,
                                        0, hwnd, nullptr, GetModuleHandleW(nullptr), nullptr);
     // 字幕叠加窗口：独立的分层弹出窗（MediaEngine 视频面由 DWM 合成，
@@ -1636,55 +1619,85 @@ void PlayerThread(PlayerRequest request, PlayerStatusFn onStatus) {
         static_cast<unsigned long>(GetLastError()));
     LayoutChildren(state.get());
 
-    if (!state->proxy.start(state->request.streamUrl)) {
-        state->errorText = "无法连接服务器：视频流代理启动失败";
-        LRE("player: proxy start failed");
+    // 优先让 FFmpeg 直连 http(s)（自签证书在 ffplayer 中跳过校验）；
+    // LINAS_PLAYER_RELAY=1 或直连失败时退回本地中继。
+    const bool forceRelay = std::getenv("LINAS_PLAYER_RELAY") != nullptr;
+    bool usingRelay = false;
+    if (forceRelay) {
+        usingRelay = state->proxy.start(state->request.streamUrl);
+        if (!usingRelay) LRE("player: 本地中继启动失败");
     }
 
-    // 诊断开关：跳过本地中继，让 MediaEngine 直接打开原始 URL
-    const bool direct = std::getenv("LINAS_PLAYER_DIRECT") != nullptr;
-    const std::string mediaUrl = direct ? state->request.streamUrl : state->proxy.localUrl();
-
-    auto* callback = new MediaCallback(hwnd);
-    IUnknown* callbackUnknown = nullptr;
-    callback->QueryInterface(IID_IUnknown, reinterpret_cast<void**>(&callbackUnknown));
-
-    IMFMediaEngineClassFactory* factory = nullptr;
-    HRESULT hr = CoCreateInstance(CLSID_MFMediaEngineClassFactory, nullptr,
-                                  CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
-    IMFAttributes* attributes = nullptr;
-    if (SUCCEEDED(hr)) hr = MFCreateAttributes(&attributes, 4);
-    if (SUCCEEDED(hr))
-        hr = attributes->SetUnknown(MF_MEDIA_ENGINE_CALLBACK, callbackUnknown);
-    if (SUCCEEDED(hr))
-        hr = attributes->SetUINT64(MF_MEDIA_ENGINE_PLAYBACK_HWND,
-                                   reinterpret_cast<UINT64>(state->videoHost));
-    if (SUCCEEDED(hr))
-        hr = factory->CreateInstance(MF_MEDIA_ENGINE_REAL_TIME_MODE, attributes,
-                                     &state->engine);
-    if (SUCCEEDED(hr) && state->engine != nullptr)
-        state->engine->QueryInterface(IID_PPV_ARGS(&state->engineEx));
-    if (attributes != nullptr) attributes->Release();
-    if (factory != nullptr) factory->Release();
-    if (callbackUnknown != nullptr) callbackUnknown->Release();
-
-    if (FAILED(hr) || state->engine == nullptr) {
-        state->errorText = "播放器初始化失败（Media Foundation）";
-        LRE("player: MediaEngine 创建失败 hr=0x%08lX", static_cast<unsigned long>(hr));
-    } else if (!mediaUrl.empty()) {
-        LRI("player: 媒体地址 %s（%s）", mediaUrl.c_str(), direct ? "直连" : "中继");
-        state->engine->SetAutoPlay(FALSE);
-        state->engine->SetVolume(static_cast<double>(state->volume) / 100.0);
-        const std::wstring url = W(mediaUrl);
-        BSTR source = SysAllocString(url.c_str());
-        hr = source != nullptr ? state->engine->SetSource(source) : E_OUTOFMEMORY;
-        if (source != nullptr) SysFreeString(source);
-        if (FAILED(hr)) {
-            state->errorText = "无法打开视频流（服务器不可达或地址无效）";
-            LRE("player: SetSource 失败 hr=0x%08lX", static_cast<unsigned long>(hr));
-        } else {
-            LRI("player: SetSource OK，等待元数据");
+    state->ff = std::make_unique<FfPlayer>();
+    std::string ffError;
+    std::string mediaUrl =
+        usingRelay ? state->proxy.localUrl() : state->request.streamUrl;
+    LRI("player: 媒体地址 %s（%s）", mediaUrl.c_str(), usingRelay ? "中继" : "直连");
+    bool opened = state->ff->Open(mediaUrl, state->videoHost, ffError);
+    if (!opened && !usingRelay) {
+        // 直连失败（TLS/网关不支持持久连接等）→ 本地中继再试一次
+        state->ff->Close();
+        if (state->proxy.start(state->request.streamUrl)) {
+            usingRelay = true;
+            mediaUrl = state->proxy.localUrl();
+            LRI("player: 直连失败，改用中继 %s（原因：%s）", mediaUrl.c_str(),
+                ffError.c_str());
+            opened = state->ff->Open(mediaUrl, state->videoHost, ffError);
         }
+    }
+    if (!opened) {
+        state->errorText = ffError.empty() ? "打开视频流失败" : ffError;
+        LRE("player: FFmpeg 打开失败：%s", state->errorText.c_str());
+    } else {
+        state->audioTracks_ = state->ff->AudioTracks();
+        state->subtitleTracks_ = state->ff->SubtitleTracks();
+        state->audioIndex = state->request.audioStream >= 0
+                                ? state->request.audioStream
+                                : (state->audioTracks_.empty()
+                                       ? -1
+                                       : state->audioTracks_.front().streamIndex);
+        if (state->request.audioStream >= 0)
+            state->ff->SelectAudio(state->request.audioStream);
+
+        int subtitleStream = state->request.subtitleStream;
+        if (subtitleStream < 0 && state->request.subtitleVtt.empty()) {
+            for (const auto& track : state->subtitleTracks_) {
+                std::string label = track.label;
+                for (char& c : label)
+                    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (label.find("chi") != std::string::npos ||
+                    label.find("zho") != std::string::npos ||
+                    label.find("zh") != std::string::npos ||
+                    label.find("中文") != std::string::npos ||
+                    label.find("简") != std::string::npos ||
+                    label.find("繁") != std::string::npos) {
+                    subtitleStream = track.streamIndex;
+                    break;
+                }
+            }
+        }
+        state->subtitleIndex = subtitleStream;
+        state->subtitleOn = subtitleStream >= 0 || !state->request.subtitleVtt.empty();
+        state->ff->SelectSubtitle(subtitleStream);
+        state->ff->SetVolume(state->volume / 100.0f);
+        state->ff->SetMuted(state->muted);
+        state->ff->SetMaxHeight(state->request.maxHeight);
+        state->qualityHeight = state->request.maxHeight;
+        if (state->request.startMs > 0) state->ff->Seek(state->request.startMs);
+        state->ff->Play();
+        state->playing = true;
+        state->started = true;
+        const long long duration = state->ff->DurationMs();
+        if (duration > 0)
+            state->durationMs = duration;
+        else if (state->request.durationMs > 0)
+            state->durationMs = state->request.durationMs;
+        state->mediaReady = state->durationMs > 0;
+        ApplySubtitleVisibility(state.get());
+        LayoutChildren(state.get());
+        LRI("player: 引擎就绪 duration=%lldms video=%dx%d audio=%zu sub=%zu", duration,
+            state->ff->VideoWidth(), state->ff->VideoHeight(), state->audioTracks_.size(),
+            state->subtitleTracks_.size());
     }
 
     SetTimer(hwnd, kTimerId, 250, nullptr);
@@ -1700,19 +1713,12 @@ void PlayerThread(PlayerRequest request, PlayerStatusFn onStatus) {
     }
 
     // 清理
-    if (state->engineEx != nullptr) {
-        state->engineEx->Release();
-        state->engineEx = nullptr;
-    }
-    if (state->engine != nullptr) {
-        state->engine->Pause();
-        state->engine->Release();
-        state->engine = nullptr;
+    if (state->ff) {
+        state->ff->Close();
+        state->ff.reset();
     }
     state->proxy.stop();
-    callback->Release();
     if (SUCCEEDED(co)) CoUninitialize();
-    MFShutdown();
 }
 
 } // namespace

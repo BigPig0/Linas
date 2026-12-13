@@ -9,7 +9,7 @@ find_package(xamlui CONFIG QUIET
 
 if(xamlui_FOUND AND TARGET xamlui)
     message(STATUS "linas-client: 使用安装前缀的 xamlui（${xamlui_DIR}）")
-    add_executable(linas-client main.cpp pages.cpp player.cpp)
+    add_executable(linas-client main.cpp pages.cpp player.cpp ffplayer.cpp)
     target_link_libraries(linas-client PRIVATE xamlui rdcore)
     if(WIN32)
         # 部署时连同 xamlui.dll 一起放到 bin/（免手工复制运行库）
@@ -25,7 +25,7 @@ else()
     endif()
     message(STATUS "linas-client: xamlui ${XAMLUI_LIB}")
 
-    add_executable(linas-client main.cpp pages.cpp player.cpp)
+    add_executable(linas-client main.cpp pages.cpp player.cpp ffplayer.cpp)
     target_include_directories(linas-client PRIVATE ${CLIENT_XAMLUI_DIR}/src)
     target_link_libraries(linas-client PRIVATE ${XAMLUI_LIB} rdcore)
     if(NOT WIN32)
@@ -41,8 +41,36 @@ if(WIN32)
     # GUI 子系统：双击启动不弹命令行窗口；入口仍用 main()（自定义 entry）
     set_target_properties(linas-client PROPERTIES WIN32_EXECUTABLE TRUE)
     target_link_options(linas-client PRIVATE "/ENTRY:mainCRTStartup")
-    # 内置播放器：Media Foundation（MediaEngine 渲染模式）+ 本地 HTTPS 中继
-    target_link_libraries(linas-client PRIVATE mfplat mfuuid ole32 oleaut32)
+    # 客户端 FFmpeg 解码（安装在共享前缀）；WASAPI/COM + GDI AlphaBlend
+    find_path(FFMPEG_INCLUDE_DIR libavformat/avformat.h
+        PATHS ${CMAKE_INSTALL_PREFIX}/include NO_DEFAULT_PATH)
+    find_library(FFMPEG_AVFORMAT_LIB avformat
+        PATHS ${CMAKE_INSTALL_PREFIX}/lib NO_DEFAULT_PATH)
+    find_library(FFMPEG_AVCODEC_LIB avcodec
+        PATHS ${CMAKE_INSTALL_PREFIX}/lib NO_DEFAULT_PATH)
+    find_library(FFMPEG_AVUTIL_LIB avutil
+        PATHS ${CMAKE_INSTALL_PREFIX}/lib NO_DEFAULT_PATH)
+    find_library(FFMPEG_SWSCALE_LIB swscale
+        PATHS ${CMAKE_INSTALL_PREFIX}/lib NO_DEFAULT_PATH)
+    find_library(FFMPEG_SWRESAMPLE_LIB swresample
+        PATHS ${CMAKE_INSTALL_PREFIX}/lib NO_DEFAULT_PATH)
+    if(NOT FFMPEG_INCLUDE_DIR OR NOT FFMPEG_AVFORMAT_LIB OR NOT FFMPEG_AVCODEC_LIB
+       OR NOT FFMPEG_AVUTIL_LIB OR NOT FFMPEG_SWSCALE_LIB OR NOT FFMPEG_SWRESAMPLE_LIB)
+        message(FATAL_ERROR "linas-client: 未找到 FFmpeg（需要安装前缀的 libav* 头文件与库）")
+    endif()
+    target_include_directories(linas-client PRIVATE ${FFMPEG_INCLUDE_DIR})
+    target_link_libraries(linas-client PRIVATE
+        ${FFMPEG_AVFORMAT_LIB} ${FFMPEG_AVCODEC_LIB} ${FFMPEG_AVUTIL_LIB}
+        ${FFMPEG_SWSCALE_LIB} ${FFMPEG_SWRESAMPLE_LIB} ole32 msimg32)
+    # 运行库（DLL）随客户端一起部署
+    file(GLOB FFMPEG_DLLS "${CMAKE_INSTALL_PREFIX}/bin/avcodec-*.dll"
+         "${CMAKE_INSTALL_PREFIX}/bin/avformat-*.dll"
+         "${CMAKE_INSTALL_PREFIX}/bin/avutil-*.dll"
+         "${CMAKE_INSTALL_PREFIX}/bin/swscale-*.dll"
+         "${CMAKE_INSTALL_PREFIX}/bin/swresample-*.dll")
+    if(FFMPEG_DLLS)
+        install(FILES ${FFMPEG_DLLS} DESTINATION ${CMAKE_INSTALL_BINDIR})
+    endif()
 endif()
 
 install(TARGETS linas-client RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})

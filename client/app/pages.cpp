@@ -1726,10 +1726,12 @@ std::string FmtMs(long long ms) {
 }
 
 /** 优先中文字幕轨；返回 subtitle 接口的附加查询串（&index= / &track=） */
-std::string PickSubtitleSuffix(const lrd::LinasApi::VideoDetail& detail) {
+/** 自动字幕选择：优先中文字幕轨；返回 nullptr = 无 */
+const lrd::LinasApi::VideoDetail::Subtitle* PickSubtitle(
+    const lrd::LinasApi::VideoDetail& detail) {
     const lrd::LinasApi::VideoDetail::Subtitle* pick = nullptr;
     for (const auto& sub : detail.subtitles) {
-        if (!sub.webPlayable) continue;
+        if (sub.kind != "embedded" && !sub.webPlayable) continue;
         const std::string name = LowerAscii(sub.name);
         const bool chinese = name.find("中文") != std::string::npos ||
                              name.find("简体") != std::string::npos ||
@@ -1745,15 +1747,13 @@ std::string PickSubtitleSuffix(const lrd::LinasApi::VideoDetail& detail) {
     }
     if (pick == nullptr) {
         for (const auto& sub : detail.subtitles) {
-            if (sub.webPlayable) {
+            if (sub.webPlayable || sub.kind == "embedded") {
                 pick = &sub;
                 break;
             }
         }
     }
-    if (pick == nullptr) return {};
-    if (pick->kind == "embedded") return "&track=" + std::to_string(pick->track);
-    return "&index=" + std::to_string(pick->index);
+    return pick;
 }
 
 /**
@@ -1775,22 +1775,26 @@ void BeginVideoPlay(const std::string& baseUrl, const std::string& token, long l
         }
         std::string ticket;
         api.ticket(ticket);
-        std::string vtt;
-        std::string suffix;
-        if (subtitleChoice == -1) {
-            suffix = PickSubtitleSuffix(detail);
-        } else if (subtitleChoice >= 0 &&
-                   static_cast<size_t>(subtitleChoice) < detail.subtitles.size()) {
-            const auto& sub = detail.subtitles[static_cast<size_t>(subtitleChoice)];
-            if (sub.webPlayable) {
-                suffix = sub.kind == "embedded"
-                             ? "&track=" + std::to_string(sub.track)
-                             : "&index=" + std::to_string(sub.index);
-            }
+
+        // 字幕：内嵌轨交给客户端 FFmpeg 解码；外挂文本取 VTT；其它情况不加载
+        const lrd::LinasApi::VideoDetail::Subtitle* chosen = nullptr;
+        if (subtitleChoice >= 0 &&
+            static_cast<size_t>(subtitleChoice) < detail.subtitles.size()) {
+            chosen = &detail.subtitles[static_cast<size_t>(subtitleChoice)];
+        } else if (subtitleChoice == -1) {
+            chosen = PickSubtitle(detail);
         }
-        if (!suffix.empty()) {
-            api.videoSubtitle(detail.id, suffix, vtt, err);
-            LRI("player: 字幕 %s → %zu 字节", suffix.c_str(), vtt.size());
+        std::string vtt;
+        int subtitleStream = -1;
+        if (chosen != nullptr) {
+            if (chosen->kind == "embedded" && chosen->track >= 0) {
+                // 内嵌文本/位图字幕都交给客户端 FFmpeg 解码
+                subtitleStream = chosen->track;
+            } else if (chosen->webPlayable && chosen->kind == "file") {
+                const std::string suffix = "&index=" + std::to_string(chosen->index);
+                api.videoSubtitle(detail.id, suffix, vtt, err);
+                LRI("player: 外挂字幕 %s → %zu 字节", suffix.c_str(), vtt.size());
+            }
         }
 
         long long start = startOverride >= 0 ? startOverride : detail.positionMs;
@@ -1798,30 +1802,19 @@ void BeginVideoPlay(const std::string& baseUrl, const std::string& token, long l
         if (start < 5000) start = 0;
 
         PlayerRequest request;
-        // 需要换音轨/降分辨率/音轨浏览器不支持时走服务端转码（音轨可只转音频）
-        const bool needTranscode = maxHeight > 0 || audioStream >= 0 || detail.audioUnsupported;
-        if (needTranscode) {
-            request.streamUrl = baseUrl + "/api/videos/transcode?id=" +
-                                std::to_string(detail.id) +
-                                "&maxHeight=" + std::to_string(maxHeight) +
-                                "&aBitrate=192&start=" +
-                                std::to_string(static_cast<double>(start) / 1000.0);
-            if (maxHeight <= 0) request.streamUrl += "&video=copy";
-            if (audioStream >= 0)
-                request.streamUrl += "&audioStream=" + std::to_string(audioStream);
-            if (!ticket.empty()) request.streamUrl += "&ticket=" + UrlEnc(ticket);
-            LRI("player: 转码流（音轨 %d，maxHeight %d）", audioStream, maxHeight);
-        } else {
-            request.streamUrl = baseUrl + "/api/videos/stream?id=" +
-                                std::to_string(detail.id);
-            if (!ticket.empty()) request.streamUrl += "&ticket=" + UrlEnc(ticket);
-        }
+        request.streamUrl = baseUrl + "/api/videos/stream?id=" + std::to_string(detail.id);
+        if (!ticket.empty()) request.streamUrl += "&ticket=" + UrlEnc(ticket);
         request.title = detail.kind == "episode" && !detail.seriesName.empty()
                             ? detail.seriesName + " " + detail.episodeLabel
                             : detail.title;
         request.subtitleVtt = vtt;
+        request.subtitleStream = subtitleStream;
+        request.audioStream = audioStream;
+        request.maxHeight = maxHeight;
         request.startMs = start;
         request.durationMs = detail.durationMs;
+        LRI("player: 客户端解码 音轨=%d 字幕=%d 分辨率上限=%d", audioStream, subtitleStream,
+            maxHeight);
 
         const long long id = detail.id;
         const long long nextId = detail.nextEpisodeId;
