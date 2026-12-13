@@ -122,9 +122,53 @@ public:
                         std::string& err);
     bool downloadAction(const std::string& id, const char* action);   // pause/resume/cancel
     bool downloadDelete(const std::string& id, bool deleteData);
+    /** 任务详情（get /api/downloads/<id>，含文件清单） */
+    struct DownloadFile {
+        int index = 0;
+        std::string path;
+        long long size = 0;
+        long long downloaded = 0;
+        bool selected = false;
+    };
+    bool downloadTask(const std::string& id, DownloadTask& out,
+                      std::vector<DownloadFile>& files, std::string& err);
+    /** 应用文件选择（POST /api/downloads/<id>/files {"selected":[index...]}） */
+    bool downloadSelectFiles(const std::string& id, const std::vector<int>& indexes,
+                             std::string& err);
+
+    /** GET /api/audit?limit= → 原始 JSON 由 jsonRows 处理；下面为审计导出与统计 */
+    /** GET /api/audit/export → 保存 CSV 到本地 */
+    bool auditExport(const std::string& savePath, size_t* sizeOut, std::string& err);
+    /** GET /api/audit/stats?days= → 每日总数（date,total）与合计 */
+    bool auditStats(int days, std::vector<std::pair<std::string, long long>>& daily,
+                    long long& total, long long& okCount, long long& failCount);
+
+    /** 用户管理（管理员） */
+    bool userCreate(const std::string& name, const std::string& password,
+                    const std::string& role, std::string& err);
+    bool userDelete(const std::string& name, std::string& err);
+    bool userSetQuota(const std::string& name, long long quotaBytes, std::string& err);
+    bool userSetLimits(const std::string& name, int uploadKbps, int downloadKbps,
+                       std::string& err);
+    bool userSetRole(const std::string& name, const std::string& role, std::string& err);
 
     /** GET /api/media/libs → 图库清单 */
     bool mediaLibs(std::vector<std::pair<int, std::string>>& out);
+    /** 聚合（挂载） */
+    struct MountInfo {
+        long long id = 0;
+        std::string name, driver, path;
+        bool readOnly = false;
+        bool enabled = true;
+    };
+    /** GET /api/mounts → 挂载清单 */
+    bool mountsList(std::vector<MountInfo>& out);
+    /** GET /api/mounts/list?mount=&path= → 挂载目录清单 */
+    bool mountDirList(long long id, const std::string& rel, std::vector<FileEntry>& out,
+                      bool& readOnly, std::string& err);
+    /** GET /api/mounts/download?mount=&path= → 流式保存 */
+    bool mountDownload(long long id, const std::string& rel, const std::string& savePath,
+                       size_t* sizeOut, std::string& err, FileProgress progress = {});
     /** 图库条目（含数量） */
     struct MediaLibEx {
         long long id = 0;

@@ -397,6 +397,70 @@ bool LinasApi::downloads(std::vector<DownloadTask>& out) {
     return true;
 }
 
+bool LinasApi::downloadTask(const std::string& id, DownloadTask& out,
+                            std::vector<DownloadFile>& files, std::string& err) {
+    err.clear();
+    const std::string path = "/api/downloads/" + UrlEncValue(id);
+    const HttpResponse resp = get(path);
+    if (!resp.ok()) {
+        err = ExtractError(resp, "读取任务详情失败");
+        return false;
+    }
+    cJSON* root = cJSON_Parse(resp.body.c_str());
+    if (root == nullptr) {
+        err = "任务详情解析失败";
+        return false;
+    }
+    cJSON* idv = cJSON_GetObjectItemCaseSensitive(root, "id");
+    out.id = cJSON_IsNumber(idv) ? std::to_string(static_cast<long long>(idv->valuedouble))
+                                : GetStr(root, "id");
+    out.status = GetStr(root, "status");
+    out.name = GetStr(root, "name");
+    out.kind = GetStr(root, "kind");
+    out.error = GetStr(root, "error");
+    cJSON* prog = cJSON_GetObjectItemCaseSensitive(root, "progress");
+    if (cJSON_IsNumber(prog)) out.progress = prog->valuedouble;
+    out.totalBytes = GetInt(root, "totalBytes");
+    out.downloadedBytes = GetInt(root, "downloadedBytes");
+    out.downloadRate = GetInt(root, "downloadRate");
+    out.etaSeconds = GetInt(root, "etaSeconds", -1);
+    cJSON* list = cJSON_GetObjectItemCaseSensitive(root, "files");
+    if (cJSON_IsArray(list)) {
+        cJSON* item = nullptr;
+        cJSON_ArrayForEach(item, list) {
+            DownloadFile f;
+            f.index = static_cast<int>(GetInt(item, "index"));
+            f.path = GetStr(item, "path");
+            f.size = GetInt(item, "size");
+            f.downloaded = GetInt(item, "downloaded");
+            f.selected = GetBool(item, "selected");
+            files.push_back(std::move(f));
+        }
+    }
+    cJSON_Delete(root);
+    return true;
+}
+
+bool LinasApi::downloadSelectFiles(const std::string& id, const std::vector<int>& indexes,
+                                   std::string& err) {
+    err.clear();
+    cJSON* body = cJSON_CreateObject();
+    cJSON* arr = cJSON_CreateArray();
+    for (int idx : indexes) cJSON_AddItemToArray(arr, cJSON_CreateNumber(idx));
+    cJSON_AddItemToObject(body, "selected", arr);
+    char* text = cJSON_PrintUnformatted(body);
+    const std::string payload = text ? text : "{}";
+    cJSON_free(text);
+    cJSON_Delete(body);
+    const HttpResponse resp =
+        postJson("/api/downloads/" + UrlEncValue(id) + "/files", payload);
+    if (!resp.ok()) {
+        err = ExtractError(resp, "应用文件选择失败");
+        return false;
+    }
+    return true;
+}
+
 bool LinasApi::downloadRoots(std::vector<DownloadRoot>& out, bool* btAvailable,
                              std::string& err) {
     err.clear();
@@ -502,6 +566,178 @@ bool LinasApi::videos(const std::string& kind, int limit,
     }
     cJSON_Delete(root);
     return true;
+}
+
+bool LinasApi::auditExport(const std::string& savePath, size_t* sizeOut, std::string& err) {
+    return m_http.downloadToFile("/api/audit/export", savePath, nullptr, sizeOut, err);
+}
+
+bool LinasApi::auditStats(int days, std::vector<std::pair<std::string, long long>>& daily,
+                          long long& total, long long& okCount, long long& failCount) {
+    total = okCount = failCount = 0;
+    const HttpResponse resp = get("/api/audit/stats?days=" + std::to_string(days));
+    if (!resp.ok()) return false;
+    cJSON* root = cJSON_Parse(resp.body.c_str());
+    if (root == nullptr) return false;
+    total = GetInt(root, "total");
+    okCount = GetInt(root, "ok");
+    failCount = GetInt(root, "fail");
+    cJSON* list = cJSON_GetObjectItemCaseSensitive(root, "daily");
+    if (cJSON_IsArray(list)) {
+        cJSON* item = nullptr;
+        cJSON_ArrayForEach(item, list)
+            daily.emplace_back(GetStr(item, "date"), GetInt(item, "total"));
+    }
+    cJSON_Delete(root);
+    return true;
+}
+
+bool LinasApi::userCreate(const std::string& name, const std::string& password,
+                          const std::string& role, std::string& err) {
+    err.clear();
+    cJSON* body = cJSON_CreateObject();
+    cJSON_AddStringToObject(body, "username", name.c_str());
+    cJSON_AddStringToObject(body, "password", password.c_str());
+    cJSON_AddStringToObject(body, "role", role.c_str());
+    char* text = cJSON_PrintUnformatted(body);
+    const std::string payload = text ? text : "{}";
+    cJSON_free(text);
+    cJSON_Delete(body);
+    const HttpResponse resp = postJson("/api/users", payload);
+    if (!resp.ok()) {
+        err = ExtractError(resp, "创建用户失败");
+        return false;
+    }
+    return true;
+}
+
+bool LinasApi::userDelete(const std::string& name, std::string& err) {
+    err.clear();
+    const HttpResponse resp = request("DELETE", "/api/users?name=" + UrlEncValue(name));
+    if (!resp.ok()) {
+        err = ExtractError(resp, "删除用户失败");
+        return false;
+    }
+    return true;
+}
+
+bool LinasApi::userSetQuota(const std::string& name, long long quotaBytes, std::string& err) {
+    err.clear();
+    cJSON* body = cJSON_CreateObject();
+    cJSON_AddStringToObject(body, "username", name.c_str());
+    cJSON_AddNumberToObject(body, "quota", static_cast<double>(quotaBytes));
+    char* text = cJSON_PrintUnformatted(body);
+    const std::string payload = text ? text : "{}";
+    cJSON_free(text);
+    cJSON_Delete(body);
+    const HttpResponse resp = postJson("/api/users/quota", payload);
+    if (!resp.ok()) {
+        err = ExtractError(resp, "设置配额失败");
+        return false;
+    }
+    return true;
+}
+
+bool LinasApi::userSetLimits(const std::string& name, int uploadKbps, int downloadKbps,
+                             std::string& err) {
+    err.clear();
+    cJSON* body = cJSON_CreateObject();
+    cJSON_AddStringToObject(body, "username", name.c_str());
+    cJSON_AddNumberToObject(body, "uploadKbps", uploadKbps);
+    cJSON_AddNumberToObject(body, "downloadKbps", downloadKbps);
+    char* text = cJSON_PrintUnformatted(body);
+    const std::string payload = text ? text : "{}";
+    cJSON_free(text);
+    cJSON_Delete(body);
+    const HttpResponse resp = postJson("/api/users/limits", payload);
+    if (!resp.ok()) {
+        err = ExtractError(resp, "设置限速失败");
+        return false;
+    }
+    return true;
+}
+
+bool LinasApi::userSetRole(const std::string& name, const std::string& role, std::string& err) {
+    err.clear();
+    cJSON* body = cJSON_CreateObject();
+    cJSON_AddStringToObject(body, "username", name.c_str());
+    cJSON_AddStringToObject(body, "role", role.c_str());
+    char* text = cJSON_PrintUnformatted(body);
+    const std::string payload = text ? text : "{}";
+    cJSON_free(text);
+    cJSON_Delete(body);
+    const HttpResponse resp = postJson("/api/users/role", payload);
+    if (!resp.ok()) {
+        err = ExtractError(resp, "修改角色失败");
+        return false;
+    }
+    return true;
+}
+
+bool LinasApi::mountsList(std::vector<MountInfo>& out) {
+    const HttpResponse resp = get("/api/mounts");
+    if (!resp.ok()) return false;
+    cJSON* root = cJSON_Parse(resp.body.c_str());
+    if (root == nullptr) return false;
+    cJSON* list = cJSON_IsArray(root) ? root
+                                      : cJSON_GetObjectItemCaseSensitive(root, "mounts");
+    if (cJSON_IsArray(list)) {
+        cJSON* item = nullptr;
+        cJSON_ArrayForEach(item, list) {
+            MountInfo m;
+            m.id = GetInt(item, "id");
+            m.name = GetStr(item, "name");
+            m.driver = GetStr(item, "driver");
+            m.path = GetStr(item, "mountPath");
+            m.readOnly = GetBool(item, "readOnly");
+            m.enabled = GetBool(item, "enabled");
+            if (m.id != 0) out.push_back(std::move(m));
+        }
+    }
+    cJSON_Delete(root);
+    return true;
+}
+
+bool LinasApi::mountDirList(long long id, const std::string& rel,
+                            std::vector<FileEntry>& out, bool& readOnly,
+                            std::string& err) {
+    err.clear();
+    readOnly = false;
+    const std::string q = "?mount=" + std::to_string(id) + "&path=" + UrlEncValue(rel);
+    const HttpResponse resp = get("/api/mounts/list" + q);
+    if (!resp.ok()) {
+        err = ExtractError(resp, "读取挂载目录失败");
+        return false;
+    }
+    cJSON* root = cJSON_Parse(resp.body.c_str());
+    if (root == nullptr) {
+        err = "挂载目录响应解析失败";
+        return false;
+    }
+    readOnly = GetBool(root, "readOnly");
+    cJSON* list = cJSON_GetObjectItemCaseSensitive(root, "entries");
+    if (cJSON_IsArray(list)) {
+        cJSON* item = nullptr;
+        cJSON_ArrayForEach(item, list) {
+            FileEntry e;
+            e.name = GetStr(item, "name");
+            e.path = rel.empty() ? e.name : rel + "/" + e.name;
+            e.isDir = GetBool(item, "isDir");
+            e.size = GetInt(item, "size");
+            e.mtime = GetInt(item, "mtime");
+            if (!e.name.empty()) out.push_back(std::move(e));
+        }
+    }
+    cJSON_Delete(root);
+    return true;
+}
+
+bool LinasApi::mountDownload(long long id, const std::string& rel,
+                             const std::string& savePath, size_t* sizeOut,
+                             std::string& err, FileProgress progress) {
+    const std::string q = "?mount=" + std::to_string(id) + "&path=" + UrlEncValue(rel);
+    return m_http.downloadToFile("/api/mounts/download" + q, savePath, nullptr, sizeOut,
+                                 err, progress ? HttpClient::ProgressFn(progress) : nullptr);
 }
 
 bool LinasApi::mediaLibsEx(std::vector<MediaLibEx>& out) {

@@ -1038,9 +1038,9 @@ void ShowMedia(ShellCtx& ctx) {
         const int cols = 4;
         const int rows = items.empty() ? 1 : static_cast<int>((items.size() + cols - 1) / cols);
         for (int i = 0; i < rows; ++i)
-            grid->rowDefinitions().push_back({GridLength::Pixel(140)});
+            grid->rowDefinitions().push_back({GridLength::Pixel(190)});
         for (int i = 0; i < cols; ++i)
-            grid->columnDefinitions().push_back({GridLength::Pixel(180)});
+            grid->columnDefinitions().push_back({GridLength::Pixel(170)});
         grid->setRowSpacing(6);
         grid->setColumnSpacing(6);
         for (size_t i = 0; i < items.size(); ++i) {
@@ -1048,13 +1048,19 @@ void ShowMedia(ShellCtx& ctx) {
             cell->setOrientation(Orientation::Vertical);
             cell->setSpacing(4);
             auto img = std::make_shared<Image>();
-            img->setWidth(160);
-            img->setHeight(104);
+            img->setWidth(150);
+            img->setHeight(150);
             img->setStretch(Stretch::UniformToFill);
             if (i < thumbs.size() && !thumbs[i].empty()) img->loadFromFile(thumbs[i]);
             cell->add(img);
-            cell->add(MakeFixedText(RowText(items[i].name, 22), 160, 11,
-                                    Color::fromRgb(0x5F6368)));
+            auto cap = MakeText(RowText(items[i].name, 20), 12);
+            cap->setWidth(150);
+            cap->setTextWrapping(render::TextWrapping::NoWrap);
+            cap->setTextTrimming(render::TextTrimming::CharacterEllipsis);
+            cell->add(std::static_pointer_cast<Element>(cap));
+            auto meta = MakeMuted(HumanSize(items[i].size), 11);
+            meta->setWidth(150);
+            cell->add(std::static_pointer_cast<Element>(meta));
             Grid::setRow(cell.get(), static_cast<int>(i / cols));
             Grid::setColumn(cell.get(), static_cast<int>(i % cols));
             grid->add(std::static_pointer_cast<Element>(cell));
@@ -1284,6 +1290,12 @@ public:
         scroll->setContent(std::static_pointer_cast<Element>(body_));
         page->add(scroll);
 
+        detail_ = std::make_shared<StackPanel>();
+        detail_->setOrientation(Orientation::Vertical);
+        detail_->setSpacing(6);
+        detail_->setVisibility(Visibility::Collapsed);
+        page->add(std::static_pointer_cast<Element>(detail_));
+
         root_ = page;
         ctx_.content->setContent(std::static_pointer_cast<Element>(page));
 
@@ -1444,6 +1456,7 @@ private:
         } else if (t.status == "failed") {
             row->add(MakeBtn("重试", [self = shared_from_this(), id] { self->Act(id, "retry"); }));
         }
+        row->add(MakeBtn("详情", [self = shared_from_this(), id] { self->ShowDetail(id); }));
         if (DownloadActive(t.status)) {
             row->add(MakeBtn("取消", [self = shared_from_this(), id] { self->Act(id, "cancel"); }));
         } else {
@@ -1480,7 +1493,101 @@ private:
         }, [self] { self->Reload(); });
     }
 
+    /** 任务详情：概要 + 文件清单（可勾选后应用） */
+    void ShowDetail(const std::string& id) {
+        auto self = shared_from_this();
+        auto task = std::make_shared<lrd::LinasApi::DownloadTask>();
+        auto files = std::make_shared<std::vector<lrd::LinasApi::DownloadFile>>();
+        auto err = std::make_shared<std::string>();
+        auto ok = std::make_shared<bool>(false);
+        ShellCtx::RunAsync([self, id, task, files, err, ok] {
+            lrd::LinasApi api = self->ctx_.api();
+            *ok = api.downloadTask(id, *task, *files, *err);
+        }, [self, id, task, files, err, ok] {
+            self->RenderDetail(id, *task, files, *ok, *err);
+        });
+    }
+
+    void RenderDetail(const std::string& id, const lrd::LinasApi::DownloadTask& t,
+                      const std::shared_ptr<std::vector<lrd::LinasApi::DownloadFile>>& files,
+                      bool ok, const std::string& err) {
+        detail_->clear();
+        detail_->setVisibility(Visibility::Visible);
+
+        auto head = std::make_shared<StackPanel>();
+        head->setOrientation(Orientation::Horizontal);
+        head->setSpacing(8);
+        head->add(MakeText("任务详情 #" + id, 16));
+        head->add(MakeBtn("关闭", [self = shared_from_this()] {
+            self->detail_->clear();
+            self->detail_->setVisibility(Visibility::Collapsed);
+        }));
+        detail_->add(std::static_pointer_cast<Element>(head));
+        if (!ok) {
+            detail_->add(MakeMuted(err, 12));
+            return;
+        }
+
+        auto line = std::make_shared<StackPanel>();
+        line->setOrientation(Orientation::Horizontal);
+        line->setSpacing(12);
+        line->add(MakeFixedText(RowText(t.name, 40), 300, 13));
+        line->add(MakeFixedText(DownloadStatusText(t.status), 90, 13,
+                                DownloadStatusColor(t.status)));
+        char pctText[32];
+        std::snprintf(pctText, sizeof(pctText), "%.1f%%", t.progress / 10.0);
+        line->add(MakeFixedText(pctText, 70, 13, Color::fromRgb(0x5F6368)));
+        line->add(MakeFixedText(HumanSize(t.downloadedBytes) + " / " +
+                                    HumanSize(t.totalBytes),
+                                220, 13, Color::fromRgb(0x5F6368)));
+        if (t.downloadRate > 0)
+            line->add(MakeFixedText(HumanSize(t.downloadRate) + "/s", 100, 13,
+                                    Color::fromRgb(0x5F6368)));
+        detail_->add(MakeRow(line));
+
+        if (files->empty()) {
+            detail_->add(MakeMuted("暂无文件清单（HTTP 任务或元数据未就绪）", 12));
+            return;
+        }
+
+        auto boxes = std::make_shared<std::vector<std::shared_ptr<CheckBox>>>();
+        for (const auto& f : *files) {
+            auto row = std::make_shared<StackPanel>();
+            row->setOrientation(Orientation::Horizontal);
+            row->setSpacing(10);
+            auto cb = std::make_shared<CheckBox>();
+            cb->setIsChecked(f.selected);
+            boxes->push_back(cb);
+            row->add(std::static_pointer_cast<Element>(cb));
+            row->add(MakeFixedText(RowText(f.path, 52), 360, 12));
+            row->add(MakeFixedText(HumanSize(f.size), 90, 12, Color::fromRgb(0x5F6368)));
+            const std::string fp = f.size > 0
+                ? std::to_string(f.downloaded * 100 / f.size) + "%" : "-";
+            row->add(MakeFixedText(fp, 60, 12, Color::fromRgb(0x5F6368)));
+            detail_->add(MakeRow(row));
+        }
+
+        auto self = shared_from_this();
+        detail_->add(MakeBtn("应用选择", [self, id, boxes, files] {
+            std::vector<int> sel;
+            for (size_t i = 0; i < boxes->size() && i < files->size(); ++i) {
+                if ((*boxes)[i]->isChecked().value_or(false))
+                    sel.push_back((*files)[i].index);
+            }
+            auto selPtr = std::make_shared<std::vector<int>>(std::move(sel));
+            ShellCtx::RunAsync([self, id, selPtr] {
+                lrd::LinasApi api = self->ctx_.api();
+                std::string e2;
+                api.downloadSelectFiles(id, *selPtr, e2);
+            }, [self, id] {
+                self->Reload();
+                self->ShowDetail(id);
+            });
+        }));
+    }
+
     ShellCtx& ctx_;
+    std::shared_ptr<StackPanel> detail_;
     std::shared_ptr<TextBox> urlBox_;
     std::shared_ptr<ComboBox> destBox_;
     std::shared_ptr<TextBox> subBox_;
@@ -2044,12 +2151,330 @@ void ShowTablePage(ShellCtx& ctx, const std::string& title, const std::string& d
 
 } // namespace
 
+namespace {
+
+std::string DriverLabel(const std::string& driver) {
+    if (driver == "local") return "本地文件夹";
+    if (driver == "smb") return "SMB";
+    if (driver == "webdav") return "WebDAV";
+    if (driver == "ftp") return "FTP";
+    if (driver == "sftp") return "SFTP";
+    if (driver == "baidu") return "百度网盘";
+    if (driver == "aliyun") return "阿里云盘";
+    if (driver == "quark") return "夸克网盘";
+    return driver.empty() ? "其它" : driver;
+}
+
+} // namespace
+
 void ShowMounts(ShellCtx& ctx) {
-    ShowTablePage(ctx, "聚合", "挂载点（本地 / 网络存储）", "/api/mounts", "",
-                  {{"名称", "name", 0},
-                   {"类型", "driver", 100},
-                   {"路径", "mountPath", 220},
-                   {"启用", "enabled", 60, TableFormat::Bool}});
+    struct State {
+        std::vector<lrd::LinasApi::MountInfo> mounts;
+        long long id = 0;
+        std::string path;
+        bool loading = false;
+        std::shared_ptr<StackPanel> side;
+        std::shared_ptr<StackPanel> crumbs;
+        std::shared_ptr<StackPanel> list;
+        std::shared_ptr<TextBlock> status;
+    };
+    auto st = std::make_shared<State>();
+
+    auto page = std::make_shared<Grid>();
+    page->columns({GridLength::Pixel(190), GridLength::Star(1)});
+    page->setColumnSpacing(16);
+    page->setMargin(Thickness(24.0f));
+
+    // 左侧：挂载分组
+    auto sideScroll = std::make_shared<ScrollViewer>();
+    sideScroll->setVerticalScrollBarVisibility(ScrollBarVisibility::Auto);
+    st->side = std::make_shared<StackPanel>();
+    st->side->setOrientation(Orientation::Vertical);
+    sideScroll->setContent(std::static_pointer_cast<Element>(st->side));
+    Grid::setColumn(sideScroll.get(), 0);
+    page->add(std::static_pointer_cast<Element>(sideScroll));
+
+    // 右侧：标题 + 面包屑 + 表格
+    auto right = std::make_shared<StackPanel>();
+    right->setOrientation(Orientation::Vertical);
+    right->setSpacing(8);
+    right->add(MakeText("聚合", 20));
+
+    auto bar = std::make_shared<StackPanel>();
+    bar->setOrientation(Orientation::Horizontal);
+    bar->setSpacing(6);
+    st->crumbs = std::make_shared<StackPanel>();
+    st->crumbs->setOrientation(Orientation::Horizontal);
+    st->crumbs->setSpacing(2);
+    st->crumbs->setVerticalAlignment(VerticalAlignment::Center);
+
+    st->status = MakeMuted("", 12);
+    right->add(std::static_pointer_cast<Element>(bar));
+
+    auto header = std::make_shared<Border>();
+    header->setPadding(Thickness(12.0f, 6.0f, 12.0f, 6.0f));
+    {
+        auto g = std::make_shared<Grid>();
+        g->columns({GridLength::Star(1), GridLength::Pixel(90),
+                    GridLength::Pixel(150), GridLength::Pixel(180)});
+        g->setColumnSpacing(8);
+        auto h1 = MakeMuted("名称", 12);
+        auto h2 = MakeFixedText("大小", 90, 12, Color::fromRgb(0x9CA3AF));
+        auto h3 = MakeFixedText("修改时间", 150, 12, Color::fromRgb(0x9CA3AF));
+        auto h4 = MakeFixedText("操作", 180, 12, Color::fromRgb(0x9CA3AF));
+        Grid::setColumn(h1.get(), 0);
+        Grid::setColumn(h2.get(), 1);
+        Grid::setColumn(h3.get(), 2);
+        Grid::setColumn(h4.get(), 3);
+        g->add(std::static_pointer_cast<Element>(h1));
+        g->add(std::static_pointer_cast<Element>(h2));
+        g->add(std::static_pointer_cast<Element>(h3));
+        g->add(std::static_pointer_cast<Element>(h4));
+        header->setChild(std::static_pointer_cast<Element>(g));
+    }
+    right->add(std::static_pointer_cast<Element>(header));
+
+    st->list = std::make_shared<StackPanel>();
+    st->list->setOrientation(Orientation::Vertical);
+    st->list->setSpacing(2);
+    right->add(std::static_pointer_cast<Element>(st->list));
+
+    auto scroll = std::make_shared<ScrollViewer>();
+    scroll->setVerticalScrollBarVisibility(ScrollBarVisibility::Auto);
+    Grid::setColumn(right.get(), 1);
+    scroll->setContent(std::static_pointer_cast<Element>(right));
+    page->add(std::static_pointer_cast<Element>(scroll));
+    right->add(std::static_pointer_cast<Element>(st->status));
+    ctx.content->setContent(std::static_pointer_cast<Element>(page));
+
+    auto load = std::make_shared<std::function<void()>>();
+    std::weak_ptr<State> weak = st;
+
+    // 左侧渲染（每次选中变化重建，更新高亮）
+    std::shared_ptr<std::function<void()>> renderSide;
+    renderSide = std::make_shared<std::function<void()>>();
+    {
+        auto fn = std::make_shared<std::function<void()>>();
+        std::weak_ptr<std::function<void()>> wfn = fn;
+        *fn = [weak, load, wfn, renderSide]() {
+            auto s = weak.lock();
+            if (!s) return;
+            s->side->clear();
+            std::vector<std::string> drivers;
+            for (const auto& m : s->mounts) {
+                if (!m.enabled) continue;
+                if (std::find(drivers.begin(), drivers.end(), m.driver) == drivers.end())
+                    drivers.push_back(m.driver);
+            }
+            for (const auto& drv : drivers) {
+                auto title = MakeMuted(DriverLabel(drv), 12);
+                title->setMargin(Thickness(6.0f, 12.0f, 6.0f, 4.0f));
+                s->side->add(std::static_pointer_cast<Element>(title));
+                for (const auto& m : s->mounts) {
+                    if (!m.enabled || m.driver != drv) continue;
+                    const bool active = s->id == m.id;
+                    auto box = std::make_shared<Border>();
+                    box->setBackground(Color::fromRgb(active ? 0xE8F0FE : 0xFFFFFF));
+                    box->setCornerRadius(6.0f);
+                    box->setHeight(32);
+                    box->setPadding(Thickness(10.0f, 0.0f, 10.0f, 0.0f));
+                    auto label = MakeText(m.name, 13);
+                    label->setForeground(Color::fromRgb(active ? 0x2563EB : 0x374151));
+                    label->setVerticalAlignment(VerticalAlignment::Center);
+                    label->setWidth(160);
+                    label->setTextWrapping(render::TextWrapping::NoWrap);
+                    label->setTextTrimming(render::TextTrimming::CharacterEllipsis);
+                    box->setChild(std::static_pointer_cast<Element>(label));
+                    const long long id = m.id;
+                    auto loadFn = load;
+                    auto rsWeak = wfn;
+                    box->MouseDown += [weak, loadFn, rsWeak, id](Object&, MouseEventArgs&) {
+                        auto s2 = weak.lock();
+                        if (!s2 || s2->id == id) return;
+                        s2->id = id;
+                        s2->path.clear();
+                        if (auto rs = rsWeak.lock()) (*rs)();
+                        (*loadFn)();
+                    };
+                    s->side->add(std::static_pointer_cast<Element>(box));
+                }
+            }
+        };
+        *renderSide = *fn;
+    }
+
+    // 面包屑（↑ + 挂载名 › 路径分段）
+    std::weak_ptr<std::function<void()>> wload = load;
+    auto rebuildCrumbs = [weak, wload]() {
+        auto s = weak.lock();
+        if (!s) return;
+        s->crumbs->clear();
+        std::string rootName;
+        for (const auto& m : s->mounts)
+            if (m.id == s->id) rootName = m.name;
+        auto addCrumb = [weak, wload, s](const std::string& text, const std::string& target) {
+            auto btn = MakeBtn(RowText(text, 16), [weak, wload, target] {
+                auto s2 = weak.lock();
+                if (!s2 || s2->path == target) return;
+                s2->path = target;
+                if (auto f = wload.lock()) (*f)();
+            });
+            btn->setHeight(26);
+            s->crumbs->add(btn);
+        };
+        addCrumb(rootName, "");
+        std::string acc;
+        size_t pos = 0;
+        while (pos <= s->path.size()) {
+            const size_t slash = s->path.find('/', pos);
+            const std::string seg = slash == std::string::npos ? s->path.substr(pos)
+                                                               : s->path.substr(pos, slash - pos);
+            if (!seg.empty()) {
+                acc = acc.empty() ? seg : acc + "/" + seg;
+                s->crumbs->add(MakeMuted("›", 12));
+                addCrumb(seg, acc);
+            }
+            if (slash == std::string::npos) break;
+            pos = slash + 1;
+        }
+    };
+
+    auto upBtn = MakeBtn("↑", [weak, load] {
+        auto s = weak.lock();
+        if (!s) return;
+        const size_t slash = s->path.rfind('/');
+        s->path = slash == std::string::npos ? "" : s->path.substr(0, slash);
+        (*load)();
+    });
+    upBtn->setHeight(26);
+    bar->add(upBtn);
+    bar->add(std::static_pointer_cast<Element>(st->crumbs));
+
+    *load = [&ctx, weak, rebuildCrumbs, load]() {
+        auto s = weak.lock();
+        if (!s || s->id == 0 || s->loading) return;
+        s->loading = true;
+        s->status->setText("加载中…");
+        const long long id = s->id;
+        const std::string rel = s->path;
+        auto entries = std::make_shared<std::vector<lrd::LinasApi::FileEntry>>();
+        auto ro = std::make_shared<bool>(false);
+        auto err = std::make_shared<std::string>();
+        auto ok = std::make_shared<bool>(false);
+        ShellCtx::RunAsync([&ctx, id, rel, entries, ro, err, ok] {
+            lrd::LinasApi api = ctx.api();
+            *ok = api.mountDirList(id, rel, *entries, *ro, *err);
+        }, [&ctx, weak, entries, ro, err, ok, id, rel, rebuildCrumbs, load] {
+            auto s = weak.lock();
+            if (!s) return;
+            s->loading = false;
+            if (id != s->id || rel != s->path) return;
+            rebuildCrumbs();
+            s->list->clear();
+            if (!*ok) {
+                s->status->setText(*err);
+                s->status->setForeground(Color::fromRgb(0xD93025));
+                return;
+            }
+            s->status->setForeground(Color::fromRgb(0x5F6368));
+            s->status->setText(std::to_string(entries->size()) + " 项" +
+                               (*ro ? " · 只读" : ""));
+            if (entries->empty()) {
+                s->list->add(MakeMuted("这里还是空的", 13));
+                return;
+            }
+            for (const auto& e : *entries) {
+                auto g = std::make_shared<Grid>();
+                g->columns({GridLength::Star(1), GridLength::Pixel(90),
+                            GridLength::Pixel(150), GridLength::Pixel(180)});
+                g->setColumnSpacing(8);
+                auto nameCell = std::make_shared<StackPanel>();
+                nameCell->setOrientation(Orientation::Horizontal);
+                nameCell->setSpacing(6);
+                auto icon = std::make_shared<FontIcon>();
+                icon->setGlyph(e.isDir ? "\uE8B7" : "\uE8A5");
+                icon->setFontSize(14);
+                nameCell->add(std::static_pointer_cast<Element>(icon));
+                auto name = MakeText(e.name, 13);
+                name->setWidth(200);
+                name->setTextWrapping(render::TextWrapping::NoWrap);
+                name->setTextTrimming(render::TextTrimming::CharacterEllipsis);
+                nameCell->add(std::static_pointer_cast<Element>(name));
+                Grid::setColumn(nameCell.get(), 0);
+                g->add(std::static_pointer_cast<Element>(nameCell));
+
+                auto sizeCell = MakeFixedText(e.isDir ? "—" : HumanSize(e.size), 90, 13,
+                                              Color::fromRgb(0x5F6368));
+                Grid::setColumn(sizeCell.get(), 1);
+                g->add(std::static_pointer_cast<Element>(sizeCell));
+                auto timeCell = MakeFixedText(TimeStr(e.mtime), 150, 13,
+                                              Color::fromRgb(0x5F6368));
+                Grid::setColumn(timeCell.get(), 2);
+                g->add(std::static_pointer_cast<Element>(timeCell));
+
+                auto acts = std::make_shared<StackPanel>();
+                acts->setOrientation(Orientation::Horizontal);
+                acts->setSpacing(6);
+                if (e.isDir) {
+                    const std::string target = e.path;
+                    acts->add(MakeBtn("打开", [weak, load, target] {
+                        auto s2 = weak.lock();
+                        if (!s2) return;
+                        s2->path = target;
+                        (*load)();
+                    }));
+                } else {
+                    const std::string rel2 = e.path;
+                    const std::string name2 = e.name;
+                    const long long id2 = id;
+                    acts->add(MakeBtn("下载", [&ctx, weak, id2, rel2, name2] {
+                        auto s = weak.lock();
+                        if (!s) return;
+                        const std::string dir = HomeDir() + "/Downloads";
+                        lrd::MakeDirsUtf8(dir);
+                        const std::string savePath = UniqueSavePath(dir, name2);
+                        s->status->setText("下载中：" + name2 + " → " + savePath);
+                        ShellCtx::RunAsync([&ctx, id2, rel2, savePath] {
+                            lrd::LinasApi api = ctx.api();
+                            size_t size = 0;
+                            std::string err;
+                            api.mountDownload(id2, rel2, savePath, &size, err);
+                        }, [weak, savePath] {
+                            auto s2 = weak.lock();
+                            if (!s2) return;
+                            s2->status->setText("下载完成：" + savePath);
+                        });
+                    }));
+                }
+                Grid::setColumn(acts.get(), 3);
+                g->add(std::static_pointer_cast<Element>(acts));
+
+                auto border = std::make_shared<Border>();
+                border->setBackground(Color::fromRgb(0xFFFFFF));
+                border->setPadding(Thickness(12.0f, 6.0f, 12.0f, 6.0f));
+                border->setCornerRadius(6.0f);
+                border->setChild(std::static_pointer_cast<Element>(g));
+                s->list->add(std::static_pointer_cast<Element>(border));
+            }
+        });
+    };
+
+    // 首次加载挂载清单
+    ShellCtx::RunAsync([&ctx, st] {
+        lrd::LinasApi api = ctx.api();
+        api.mountsList(st->mounts);
+    }, [weak, renderSide, load] {
+        auto s = weak.lock();
+        if (!s) return;
+        (*renderSide)();
+        if (!s->mounts.empty()) {
+            s->id = s->mounts.front().id;
+            (*renderSide)();
+            (*load)();
+        } else {
+            s->status->setText("暂无挂载点");
+        }
+    });
 }
 
 void ShowBackup(ShellCtx& ctx) {
@@ -2062,23 +2487,433 @@ void ShowBackup(ShellCtx& ctx) {
 }
 
 void ShowUsers(ShellCtx& ctx) {
-    ShowTablePage(ctx, "用户", "账号、组与配额", "/api/users", "",
-                  {{"ID", "id", 48},
-                   {"用户名", "name", 0},
-                   {"组", "role", 100},
-                   {"配额", "quota", 90, TableFormat::Size},
-                   {"上传", "uploadKbps", 90},
-                   {"下载", "downloadKbps", 90}});
+    auto page = std::make_shared<StackPanel>();
+    page->setOrientation(Orientation::Vertical);
+    page->setSpacing(10);
+    page->setMargin(Thickness(24.0f));
+    page->add(MakeText("用户", 24));
+    page->add(MakeMuted("账号、组、配额与限速（管理员）", 13));
+
+    // 新建用户
+    auto createRow = std::make_shared<StackPanel>();
+    createRow->setOrientation(Orientation::Horizontal);
+    createRow->setSpacing(8);
+    auto nameBox = std::make_shared<TextBox>();
+    nameBox->setPlaceholderText("用户名");
+    nameBox->setWidth(130);
+    createRow->add(nameBox);
+    auto passBox = std::make_shared<PasswordBox>();
+    passBox->setPlaceholderText("初始密码");
+    passBox->setWidth(130);
+    createRow->add(passBox);
+    auto roleBox = std::make_shared<ComboBox>();
+    roleBox->setWidth(90);
+    roleBox->addItem("user");
+    roleBox->addItem("admin");
+    roleBox->setSelectedIndex(0);
+    createRow->add(roleBox);
+    auto status = MakeMuted("加载中…", 12);
+    status->setVerticalAlignment(VerticalAlignment::Center);
+    auto refreshBtn = MakeBtn("刷新", nullptr);
+    createRow->add(std::static_pointer_cast<Element>(MakeBtn("创建", [&ctx, nameBox, passBox,
+                                                                  roleBox, status] {
+        const std::string name = nameBox->text();
+        const std::string pass = passBox->password();
+        const std::string role = roleBox->selectedIndex() == 1 ? "admin" : "user";
+        if (name.empty() || pass.empty()) {
+            SetStatus(status, "请填写用户名与初始密码", true);
+            return;
+        }
+        SetStatus(status, "创建中…");
+        ShellCtx::RunAsync([&ctx, name, pass, role] {
+            lrd::LinasApi api = ctx.api();
+            std::string err;
+            api.userCreate(name, pass, role, err);
+        }, [&ctx, status, name] {
+            SetStatus(status, "已创建用户：" + name);
+            linas::ShowUsers(ctx);
+        });
+    })));
+    createRow->add(std::static_pointer_cast<Element>(refreshBtn));
+    createRow->add(std::static_pointer_cast<Element>(status));
+    page->add(std::static_pointer_cast<Element>(createRow));
+
+    // 内联编辑区（配额/限速/角色）
+    auto editor = std::make_shared<StackPanel>();
+    editor->setOrientation(Orientation::Horizontal);
+    editor->setSpacing(8);
+    editor->setVisibility(Visibility::Collapsed);
+    page->add(std::static_pointer_cast<Element>(editor));
+
+    // 表头
+    auto header = std::make_shared<Border>();
+    header->setPadding(Thickness(12.0f, 6.0f, 12.0f, 6.0f));
+    {
+        auto g = std::make_shared<Grid>();
+        g->columns({GridLength::Pixel(48), GridLength::Star(1), GridLength::Pixel(80),
+                    GridLength::Pixel(90), GridLength::Pixel(90), GridLength::Pixel(90),
+                    GridLength::Pixel(250)});
+        g->setColumnSpacing(8);
+        const char* titles[] = {"ID", "用户名", "组", "配额", "上传", "下载", "操作"};
+        const float widths[] = {48, 200, 80, 90, 90, 90, 250};
+        for (int i = 0; i < 7; ++i) {
+            auto t = MakeFixedText(titles[i], widths[i], 12, Color::fromRgb(0x9CA3AF));
+            Grid::setColumn(t.get(), i);
+            g->add(std::static_pointer_cast<Element>(t));
+        }
+        header->setChild(std::static_pointer_cast<Element>(g));
+    }
+    page->add(std::static_pointer_cast<Element>(header));
+
+    auto body = std::make_shared<StackPanel>();
+    body->setOrientation(Orientation::Vertical);
+    body->setSpacing(2);
+    page->add(std::static_pointer_cast<Element>(body));
+    ctx.content->setContent(std::static_pointer_cast<Element>(page));
+
+    auto load = std::make_shared<std::function<void()>>();
+    *load = [&ctx, body, status, editor, load]() {
+        status->setText("加载中…");
+        ShellCtx::RunAsync([&ctx, body, status, editor, load] {
+            lrd::LinasApi api = ctx.api();
+            std::vector<std::map<std::string, std::string>> rows;
+            const bool ok = api.jsonRows("/api/users", "", rows);
+            Dispatcher::instance().beginInvoke([&ctx, body, status, editor, rows, ok, load] {
+                body->clear();
+                status->setText(ok ? ("共 " + std::to_string(rows.size()) + " 个用户")
+                                   : "读取失败（或没有权限）");
+                status->setForeground(ok ? Color::fromRgb(0x5F6368)
+                                         : Color::fromRgb(0xD93025));
+                if (!ok || rows.empty()) {
+                    body->add(MakeMuted("暂无用户", 13));
+                    return;
+                }
+                auto showEditor = [editor](const std::string& title,
+                                           std::function<std::shared_ptr<Element>()> fields,
+                                           std::function<void()> save) {
+                    editor->clear();
+                    editor->setVisibility(Visibility::Visible);
+                    editor->add(MakeMuted(title, 12));
+                    editor->add(fields());
+                    auto saveBtn = MakeBtn("保存", save);
+                    editor->add(std::static_pointer_cast<Element>(saveBtn));
+                    editor->add(std::static_pointer_cast<Element>(MakeBtn("取消", [editor] {
+                        editor->clear();
+                        editor->setVisibility(Visibility::Collapsed);
+                    })));
+                };
+                for (const auto& row : rows) {
+                    const std::string name = row.count("name") ? row.at("name") : "";
+                    const std::string role = row.count("role") ? row.at("role") : "";
+                    const long long quota = row.count("quota") ? std::atoll(row.at("quota").c_str()) : 0;
+                    const long long up = row.count("uploadKbps") ? std::atoll(row.at("uploadKbps").c_str()) : 0;
+                    const long long down = row.count("downloadKbps") ? std::atoll(row.at("downloadKbps").c_str()) : 0;
+
+                    auto g = std::make_shared<Grid>();
+                    g->columns({GridLength::Pixel(48), GridLength::Star(1), GridLength::Pixel(80),
+                                GridLength::Pixel(90), GridLength::Pixel(90), GridLength::Pixel(90),
+                                GridLength::Pixel(250)});
+                    g->setColumnSpacing(8);
+                    auto idCell = MakeFixedText(row.count("id") ? row.at("id") : "-", 48, 13,
+                                                Color::fromRgb(0x5F6368));
+                    auto nameCell = MakeText(name, 13);
+                    nameCell->setWidth(200);
+                    nameCell->setTextWrapping(render::TextWrapping::NoWrap);
+                    nameCell->setTextTrimming(render::TextTrimming::CharacterEllipsis);
+                    auto roleCell = MakeFixedText(role, 80, 13, Color::fromRgb(0x5F6368));
+                    auto quotaCell = MakeFixedText(quota > 0 ? HumanSize(quota) : "不限", 90, 13,
+                                                   Color::fromRgb(0x5F6368));
+                    auto upCell = MakeFixedText(up > 0 ? std::to_string(up) : "不限", 90, 13,
+                                                Color::fromRgb(0x5F6368));
+                    auto downCell = MakeFixedText(down > 0 ? std::to_string(down) : "不限", 90, 13,
+                                                  Color::fromRgb(0x5F6368));
+                    auto acts = std::make_shared<StackPanel>();
+                    acts->setOrientation(Orientation::Horizontal);
+                    acts->setSpacing(6);
+                    acts->add(MakeBtn("配额", [&ctx, name, quota, editor, status, load, showEditor] {
+                        auto box = std::make_shared<TextBox>();
+                        box->setPlaceholderText("配额 GB（0=不限）");
+                        box->setWidth(150);
+                        box->setText(quota > 0 ? std::to_string(quota / (1024LL * 1024 * 1024)) : "0");
+                        auto owner = std::make_shared<StackPanel>();
+                        owner->add(std::static_pointer_cast<Element>(box));
+                        showEditor("设置配额：" + name, [owner] { return std::static_pointer_cast<Element>(owner); },
+                                   [&ctx, name, box, editor, status, load] {
+                                       const long long gb = std::atoll(box->text().c_str());
+                                       SetStatus(status, "保存中…");
+                                       ShellCtx::RunAsync([&ctx, name, gb] {
+                                           lrd::LinasApi api = ctx.api();
+                                           std::string err;
+                                           api.userSetQuota(name, gb * 1024LL * 1024 * 1024, err);
+                                       }, [&ctx, editor, load] {
+                                           editor->clear();
+                                           editor->setVisibility(Visibility::Collapsed);
+                                           (*load)();
+                                       });
+                                   });
+                    }));
+                    acts->add(MakeBtn("限速", [&ctx, name, up, down, editor, status, load, showEditor] {
+                        auto upBox = std::make_shared<TextBox>();
+                        upBox->setPlaceholderText("上传 KB/s（0=不限）");
+                        upBox->setWidth(130);
+                        upBox->setText(std::to_string(up));
+                        auto downBox = std::make_shared<TextBox>();
+                        downBox->setPlaceholderText("下载 KB/s（0=不限）");
+                        downBox->setWidth(130);
+                        downBox->setText(std::to_string(down));
+                        auto owner = std::make_shared<StackPanel>();
+                        owner->setOrientation(Orientation::Horizontal);
+                        owner->setSpacing(8);
+                        owner->add(std::static_pointer_cast<Element>(upBox));
+                        owner->add(std::static_pointer_cast<Element>(downBox));
+                        showEditor("限速：" + name, [owner] { return std::static_pointer_cast<Element>(owner); },
+                                   [&ctx, name, upBox, downBox, editor, load] {
+                                       const int u = std::atoi(upBox->text().c_str());
+                                       const int d = std::atoi(downBox->text().c_str());
+                                       ShellCtx::RunAsync([&ctx, name, u, d] {
+                                           lrd::LinasApi api = ctx.api();
+                                           std::string err;
+                                           api.userSetLimits(name, u, d, err);
+                                       }, [&ctx, editor, load] {
+                                           editor->clear();
+                                           editor->setVisibility(Visibility::Collapsed);
+                                           (*load)();
+                                       });
+                                   });
+                    }));
+                    acts->add(MakeBtn("改角色", [&ctx, name, role, editor, load, showEditor] {
+                        auto combo = std::make_shared<ComboBox>();
+                        combo->setWidth(100);
+                        combo->addItem("user");
+                        combo->addItem("admin");
+                        combo->setSelectedIndex(role == "admin" ? 1 : 0);
+                        auto owner = std::make_shared<StackPanel>();
+                        owner->add(std::static_pointer_cast<Element>(combo));
+                        showEditor("修改角色：" + name, [owner] { return std::static_pointer_cast<Element>(owner); },
+                                   [&ctx, name, combo, editor, load] {
+                                       const std::string nr = combo->selectedIndex() == 1 ? "admin" : "user";
+                                       ShellCtx::RunAsync([&ctx, name, nr] {
+                                           lrd::LinasApi api = ctx.api();
+                                           std::string err;
+                                           api.userSetRole(name, nr, err);
+                                       }, [&ctx, editor, load] {
+                                           editor->clear();
+                                           editor->setVisibility(Visibility::Collapsed);
+                                           (*load)();
+                                       });
+                                   });
+                    }));
+                    auto delBtn = std::make_shared<Button>("删除");
+                    delBtn->Click += [&ctx, name, load, delBtn, confirmed = false](Object&, EventArgs&) mutable {
+                        if (!confirmed) {
+                            confirmed = true;
+                            delBtn->setContent(std::string_view("确认删除"));
+                            return;
+                        }
+                        ShellCtx::RunAsync([&ctx, name] {
+                            lrd::LinasApi api = ctx.api();
+                            std::string err;
+                            api.userDelete(name, err);
+                        }, [load] { (*load)(); });
+                    };
+                    acts->add(std::static_pointer_cast<Element>(delBtn));
+                    Grid::setColumn(idCell.get(), 0);
+                    Grid::setColumn(nameCell.get(), 1);
+                    Grid::setColumn(roleCell.get(), 2);
+                    Grid::setColumn(quotaCell.get(), 3);
+                    Grid::setColumn(upCell.get(), 4);
+                    Grid::setColumn(downCell.get(), 5);
+                    Grid::setColumn(acts.get(), 6);
+                    g->add(std::static_pointer_cast<Element>(idCell));
+                    g->add(std::static_pointer_cast<Element>(nameCell));
+                    g->add(std::static_pointer_cast<Element>(roleCell));
+                    g->add(std::static_pointer_cast<Element>(quotaCell));
+                    g->add(std::static_pointer_cast<Element>(upCell));
+                    g->add(std::static_pointer_cast<Element>(downCell));
+                    g->add(std::static_pointer_cast<Element>(acts));
+
+                    auto border = std::make_shared<Border>();
+                    border->setBackground(Color::fromRgb(0xFFFFFF));
+                    border->setPadding(Thickness(12.0f, 6.0f, 12.0f, 6.0f));
+                    border->setCornerRadius(6.0f);
+                    border->setChild(std::static_pointer_cast<Element>(g));
+                    body->add(std::static_pointer_cast<Element>(border));
+                }
+            });
+        }, [] {});
+    };
+    refreshBtn->Click += [load](Object&, EventArgs&) { (*load)(); };
+    (*load)();
 }
 
 void ShowAudit(ShellCtx& ctx) {
-    ShowTablePage(ctx, "审计", "最近 200 条操作", "/api/audit?limit=200", "",
-                  {{"时间", "ts", 140, TableFormat::Time},
-                   {"用户", "user", 100},
-                   {"来源", "ip", 110},
-                   {"动作", "action", 0},
-                   {"对象", "target", 170},
-                   {"结果", "ok", 60}});
+    auto page = std::make_shared<StackPanel>();
+    page->setOrientation(Orientation::Vertical);
+    page->setSpacing(10);
+    page->setMargin(Thickness(24.0f));
+    page->add(MakeText("审计", 24));
+    page->add(MakeMuted("最近 200 条操作；统计按天汇总", 13));
+
+    auto toolbar = std::make_shared<StackPanel>();
+    toolbar->setOrientation(Orientation::Horizontal);
+    toolbar->setSpacing(8);
+    auto refreshBtn = MakeBtn("刷新", nullptr);
+    auto exportBtn = MakeBtn("导出 CSV", nullptr);
+    auto daysBox = std::make_shared<ComboBox>();
+    daysBox->setWidth(90);
+    for (const char* d : {"7 天", "14 天", "30 天", "90 天"}) daysBox->addItem(d);
+    daysBox->setSelectedIndex(1);
+    auto status = MakeMuted("加载中…", 12);
+    status->setVerticalAlignment(VerticalAlignment::Center);
+    toolbar->add(std::static_pointer_cast<Element>(refreshBtn));
+    toolbar->add(std::static_pointer_cast<Element>(exportBtn));
+    toolbar->add(std::static_pointer_cast<Element>(daysBox));
+    toolbar->add(std::static_pointer_cast<Element>(status));
+    page->add(std::static_pointer_cast<Element>(toolbar));
+
+    // 统计柱状图容器
+    auto chart = std::make_shared<StackPanel>();
+    chart->setOrientation(Orientation::Horizontal);
+    chart->setSpacing(4);
+    chart->setHeight(90);
+    chart->setVerticalAlignment(VerticalAlignment::Bottom);
+    page->add(std::static_pointer_cast<Element>(chart));
+    auto chartInfo = MakeMuted("", 12);
+    page->add(std::static_pointer_cast<Element>(chartInfo));
+
+    // 表头
+    auto header = std::make_shared<Border>();
+    header->setPadding(Thickness(12.0f, 6.0f, 12.0f, 6.0f));
+    {
+        auto g = std::make_shared<Grid>();
+        g->columns({GridLength::Pixel(140), GridLength::Pixel(100), GridLength::Pixel(110),
+                    GridLength::Star(1), GridLength::Pixel(160), GridLength::Pixel(56)});
+        g->setColumnSpacing(12);
+        const char* titles[] = {"时间", "用户", "来源", "动作", "对象", "结果"};
+        const float widths[] = {140, 100, 110, 200, 160, 56};
+        for (int i = 0; i < 6; ++i) {
+            auto t = MakeFixedText(titles[i], widths[i], 12, Color::fromRgb(0x9CA3AF));
+            Grid::setColumn(t.get(), i);
+            g->add(std::static_pointer_cast<Element>(t));
+        }
+        header->setChild(std::static_pointer_cast<Element>(g));
+    }
+    page->add(std::static_pointer_cast<Element>(header));
+
+    auto body = std::make_shared<StackPanel>();
+    body->setOrientation(Orientation::Vertical);
+    body->setSpacing(2);
+    page->add(std::static_pointer_cast<Element>(body));
+    ctx.content->setContent(std::static_pointer_cast<Element>(page));
+
+    auto load = std::make_shared<std::function<void()>>();
+    *load = [&ctx, body, status, chart, chartInfo, daysBox, load]() {
+        const int days = daysBox->selectedIndex() == 0 ? 7
+                       : daysBox->selectedIndex() == 2 ? 30
+                       : daysBox->selectedIndex() == 3 ? 90 : 14;
+        status->setText("加载中…");
+        chart->clear();
+        ShellCtx::RunAsync([&ctx, body, status, chart, chartInfo, days, load] {
+            lrd::LinasApi api = ctx.api();
+            std::vector<std::map<std::string, std::string>> rows;
+            const bool ok = api.jsonRows("/api/audit?limit=200", "", rows);
+            std::vector<std::pair<std::string, long long>> daily;
+            long long total = 0, okCount = 0, failCount = 0;
+            api.auditStats(days, daily, total, okCount, failCount);
+            Dispatcher::instance().beginInvoke([body, status, chart, chartInfo, rows, ok, daily,
+                                                total, okCount, failCount, days] {
+                body->clear();
+                status->setText(ok ? ("最近 " + std::to_string(rows.size()) + " 条")
+                                   : "读取失败（或没有权限）");
+                status->setForeground(ok ? Color::fromRgb(0x5F6368)
+                                         : Color::fromRgb(0xD93025));
+                // 柱状图：每日总数
+                chart->clear();
+                long long maxV = 1;
+                for (auto& d : daily) maxV = std::max(maxV, d.second);
+                for (const auto& d : daily) {
+                    auto bar = std::make_shared<Border>();
+                    bar->setWidth(12.0f);
+                    const float h = 6.0f + 78.0f * static_cast<float>(d.second) /
+                                               static_cast<float>(maxV);
+                    bar->setHeight(h);
+                    bar->setBackground(Color::fromRgb(0x2563EB));
+                    bar->setCornerRadius(2.0f);
+                    bar->setVerticalAlignment(VerticalAlignment::Bottom);
+                    chart->add(std::static_pointer_cast<Element>(bar));
+                }
+                chartInfo->setText(daily.empty()
+                    ? "暂无统计数据"
+                    : ("统计 " + std::to_string(days) + " 天：共 " + std::to_string(total) +
+                       " 次（成功 " + std::to_string(okCount) + " / 失败 " +
+                       std::to_string(failCount) + "）"));
+                if (!ok || rows.empty()) {
+                    body->add(MakeMuted("暂无审计记录", 13));
+                    return;
+                }
+                for (const auto& row : rows) {
+                    auto g = std::make_shared<Grid>();
+                    g->columns({GridLength::Pixel(140), GridLength::Pixel(100),
+                                GridLength::Pixel(110), GridLength::Star(1),
+                                GridLength::Pixel(160), GridLength::Pixel(56)});
+                    g->setColumnSpacing(12);
+                    const std::string ts = row.count("ts") ? FormatEpoch(row.at("ts")) : "-";
+                    const std::string user = row.count("user") ? row.at("user") : "-";
+                    const std::string ip = row.count("ip") ? row.at("ip") : "-";
+                    const std::string action = row.count("action") ? row.at("action") : "-";
+                    const std::string target = row.count("target") ? row.at("target") : "-";
+                    const bool okRow = row.count("ok") &&
+                                       (row.at("ok") == "true" || row.at("ok") == "1");
+                    auto c0 = MakeFixedText(ts, 140, 13, Color::fromRgb(0x5F6368));
+                    auto c1 = MakeFixedText(user, 100, 13, Color::fromRgb(0x5F6368));
+                    auto c2 = MakeFixedText(ip, 110, 13, Color::fromRgb(0x5F6368));
+                    auto c3 = MakeText(action, 13);
+                    c3->setWidth(200);
+                    c3->setTextWrapping(render::TextWrapping::NoWrap);
+                    c3->setTextTrimming(render::TextTrimming::CharacterEllipsis);
+                    auto c4 = MakeFixedText(target, 160, 13, Color::fromRgb(0x5F6368));
+                    auto c5 = MakeFixedText(okRow ? "成功" : "失败", 56, 13,
+                                            okRow ? Color::fromRgb(0x16A34A)
+                                                  : Color::fromRgb(0xD93025));
+                    Grid::setColumn(c0.get(), 0);
+                    Grid::setColumn(c1.get(), 1);
+                    Grid::setColumn(c2.get(), 2);
+                    Grid::setColumn(c3.get(), 3);
+                    Grid::setColumn(c4.get(), 4);
+                    Grid::setColumn(c5.get(), 5);
+                    g->add(std::static_pointer_cast<Element>(c0));
+                    g->add(std::static_pointer_cast<Element>(c1));
+                    g->add(std::static_pointer_cast<Element>(c2));
+                    g->add(std::static_pointer_cast<Element>(c3));
+                    g->add(std::static_pointer_cast<Element>(c4));
+                    g->add(std::static_pointer_cast<Element>(c5));
+                    auto border = std::make_shared<Border>();
+                    border->setBackground(Color::fromRgb(0xFFFFFF));
+                    border->setPadding(Thickness(12.0f, 6.0f, 12.0f, 6.0f));
+                    border->setCornerRadius(6.0f);
+                    border->setChild(std::static_pointer_cast<Element>(g));
+                    body->add(std::static_pointer_cast<Element>(border));
+                }
+            });
+        }, [] {});
+    };
+    refreshBtn->Click += [load](Object&, EventArgs&) { (*load)(); };
+    daysBox->SelectionChanged += [load](Object&, EventArgs&) { (*load)(); };
+    exportBtn->Click += [&ctx, status](Object&, EventArgs&) {
+        const std::string dir = HomeDir() + "/Downloads";
+        lrd::MakeDirsUtf8(dir);
+        const std::string savePath = UniqueSavePath(dir, "audit.csv");
+        SetStatus(status, "导出中…");
+        ShellCtx::RunAsync([&ctx, savePath] {
+            lrd::LinasApi api = ctx.api();
+            size_t size = 0;
+            std::string err;
+            api.auditExport(savePath, &size, err);
+        }, [status, savePath] {
+            SetStatus(status, "已导出：" + savePath);
+        });
+    };
+    (*load)();
 }
 // ============ 设置（Settings 项）：客户端与服务器信息 ============
 
