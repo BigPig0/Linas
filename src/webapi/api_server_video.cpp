@@ -1786,9 +1786,9 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         if(!embeddedSubs.empty())
             EnsureSubtitleJob(item);        // 预热：打开播放器时后台开始提取（结果落缓存）
         for(const auto& es : embeddedSubs) {
-            if(es.codec == "hdmv_pgs_subtitle" || es.codec == "dvd_subtitle"
-               || es.codec == "dvb_subtitle")
-                continue;
+            const bool bitmap = es.codec == "hdmv_pgs_subtitle"
+                                || es.codec == "dvd_subtitle"
+                                || es.codec == "dvb_subtitle";
             const std::string langName = SubtitleLangName(es.language);
             std::string name = "内嵌·" + (langName.empty() ? std::string("未知语言")
                                                            : langName);
@@ -1801,7 +1801,7 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
             cJSON_AddStringToObject(node, "name", name.c_str());
             cJSON_AddStringToObject(node, "lang", es.language.c_str());
             cJSON_AddStringToObject(node, "format", es.codec.c_str());
-            cJSON_AddBoolToObject(node, "webPlayable", true);
+            cJSON_AddBoolToObject(node, "webPlayable", !bitmap);
             cJSON_AddStringToObject(
                 node, "url",
                 ("/api/videos/subtitle?id=" + std::to_string(id) + "&track="
