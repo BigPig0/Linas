@@ -777,6 +777,7 @@ bool LinasApi::videosList(const std::string& pathQuery,
             v.watched = GetBool(item, "watched");
             v.durationMs = GetInt(item, "durationMs");
             v.positionMs = GetInt(item, "positionMs");
+            v.size = GetInt(item, "size");
             out.push_back(std::move(v));
         }
     }
@@ -864,6 +865,8 @@ bool LinasApi::videoItem(long long id, VideoDetail& out, std::string& err) {
     out.watched = GetBool(root, "watched");
     out.nextEpisodeId = GetInt(root, "nextEpisodeId");
     out.nextEpisodeLabel = GetStr(root, "nextEpisodeLabel");
+    out.watchlisted = GetBool(root, "watchlisted");
+    out.audioUnsupported = GetBool(root, "audioUnsupported");
     cJSON* rt = cJSON_GetObjectItemCaseSensitive(root, "rating");
     if (cJSON_IsNumber(rt)) out.rating = rt->valuedouble;
     const long long sec = GetInt(root, "durationSec");
@@ -881,6 +884,20 @@ bool LinasApi::videoItem(long long id, VideoDetail& out, std::string& err) {
             sub.track = static_cast<int>(GetInt(s, "track", -1));
             sub.webPlayable = GetBool(s, "webPlayable");
             if (!sub.url.empty()) out.subtitles.push_back(std::move(sub));
+        }
+    }
+    cJSON* tracks = cJSON_GetObjectItemCaseSensitive(root, "audioTracks");
+    if (cJSON_IsArray(tracks)) {
+        cJSON* t = nullptr;
+        cJSON_ArrayForEach(t, tracks) {
+            VideoDetail::AudioTrack track;
+            track.streamIndex = static_cast<int>(GetInt(t, "streamIndex", -1));
+            track.codec = GetStr(t, "codec");
+            track.language = GetStr(t, "language");
+            track.title = GetStr(t, "title");
+            track.channels = static_cast<int>(GetInt(t, "channels"));
+            track.browserSupported = GetBool(t, "browserSupported");
+            if (track.streamIndex >= 0) out.audioTracks.push_back(std::move(track));
         }
     }
     cJSON_Delete(root);
@@ -906,6 +923,7 @@ bool LinasApi::videoSeries(const std::string& key, SeriesDetail& out, std::strin
     out.genres = GetStr(root, "genres");
     out.year = GetInt(root, "year");
     out.nextEpisodeId = GetInt(root, "nextEpisodeId");
+    out.watchlisted = GetBool(root, "watchlisted");
     cJSON* rt = cJSON_GetObjectItemCaseSensitive(root, "rating");
     if (cJSON_IsNumber(rt)) out.rating = rt->valuedouble;
     cJSON* eps = cJSON_GetObjectItemCaseSensitive(root, "episodes");
@@ -926,6 +944,7 @@ bool LinasApi::videoSeries(const std::string& key, SeriesDetail& out, std::strin
             v.watched = GetBool(item, "watched");
             v.durationMs = GetInt(item, "durationMs");
             v.positionMs = GetInt(item, "positionMs");
+            v.size = GetInt(item, "size");
             out.episodes.push_back(std::move(v));
         }
     }
@@ -964,6 +983,139 @@ bool LinasApi::videoSubtitle(long long id, const std::string& querySuffix, std::
         return false;
     }
     vtt = std::move(resp.body);
+    return true;
+}
+
+bool LinasApi::scrapeSearch(long long itemId, const std::string& query, long long year,
+                            std::vector<ScrapeCandidate>& out, std::string& err) {
+    err.clear();
+    std::string url = "/api/videos/scrape/search?id=" + std::to_string(itemId);
+    if (!query.empty()) url += "&q=" + UrlEncValue(query);
+    if (year > 0) url += "&year=" + std::to_string(year);
+    const HttpResponse resp = get(url);
+    if (!resp.ok()) {
+        err = ExtractError(resp, "搜索元数据失败");
+        return false;
+    }
+    cJSON* root = cJSON_Parse(resp.body.c_str());
+    if (root == nullptr) {
+        err = "搜索响应解析失败";
+        return false;
+    }
+    cJSON* list = cJSON_GetObjectItemCaseSensitive(root, "results");
+    if (!cJSON_IsArray(list)) list = root;
+    if (cJSON_IsArray(list)) {
+        cJSON* node = nullptr;
+        cJSON_ArrayForEach(node, list) {
+            ScrapeCandidate candidate;
+            candidate.providerId = GetInt(node, "id");
+            candidate.title = GetStr(node, "title");
+            candidate.originalTitle = GetStr(node, "originalTitle");
+            candidate.overview = GetStr(node, "overview");
+            candidate.year = GetInt(node, "year");
+            cJSON* rating = cJSON_GetObjectItemCaseSensitive(node, "rating");
+            if (cJSON_IsNumber(rating)) candidate.rating = rating->valuedouble;
+            if (candidate.providerId > 0) out.push_back(std::move(candidate));
+        }
+    }
+    cJSON_Delete(root);
+    return true;
+}
+
+bool LinasApi::scrapeApply(long long itemId, long long providerId, std::string& err) {
+    err.clear();
+    cJSON* body = cJSON_CreateObject();
+    cJSON_AddNumberToObject(body, "id", static_cast<double>(itemId));
+    cJSON_AddNumberToObject(body, "tmdbId", static_cast<double>(providerId));
+    char* text = cJSON_PrintUnformatted(body);
+    cJSON_Delete(body);
+    if (text == nullptr) return false;
+    const std::string payload(text);
+    cJSON_free(text);
+    const HttpResponse resp = postJson("/api/videos/scrape/apply", payload);
+    if (!resp.ok()) {
+        err = ExtractError(resp, "应用匹配失败");
+        return false;
+    }
+    return true;
+}
+
+bool LinasApi::scrapeItem(long long itemId, std::string& err) {
+    err.clear();
+    cJSON* body = cJSON_CreateObject();
+    cJSON_AddNumberToObject(body, "id", static_cast<double>(itemId));
+    char* text = cJSON_PrintUnformatted(body);
+    cJSON_Delete(body);
+    if (text == nullptr) return false;
+    const std::string payload(text);
+    cJSON_free(text);
+    const HttpResponse resp = postJson("/api/videos/scrape/item", payload);
+    if (!resp.ok()) {
+        err = ExtractError(resp, "刷新元数据失败");
+        return false;
+    }
+    return true;
+}
+
+bool LinasApi::watchlistSet(long long itemId, const std::string& seriesKey, bool add,
+                            std::string& err) {
+    err.clear();
+    cJSON* body = cJSON_CreateObject();
+    if (!seriesKey.empty())
+        cJSON_AddStringToObject(body, "seriesKey", seriesKey.c_str());
+    else
+        cJSON_AddNumberToObject(body, "id", static_cast<double>(itemId));
+    cJSON_AddNumberToObject(body, "add", add ? 1 : 0);
+    char* text = cJSON_PrintUnformatted(body);
+    cJSON_Delete(body);
+    if (text == nullptr) return false;
+    const std::string payload(text);
+    cJSON_free(text);
+    const HttpResponse resp = postJson("/api/videos/watchlist", payload);
+    if (!resp.ok()) {
+        err = ExtractError(resp, "片单操作失败");
+        return false;
+    }
+    return true;
+}
+
+bool LinasApi::videoDiscover(long long itemId, DiscoverInfo& out, std::string& err) {
+    err.clear();
+    const HttpResponse resp = get("/api/videos/discover?id=" + std::to_string(itemId));
+    if (!resp.ok()) {
+        err = ExtractError(resp, "读取推荐失败");
+        return false;
+    }
+    cJSON* root = cJSON_Parse(resp.body.c_str());
+    if (root == nullptr) return false;
+    cJSON* cast = cJSON_GetObjectItemCaseSensitive(root, "cast");
+    if (cJSON_IsArray(cast)) {
+        cJSON* node = nullptr;
+        cJSON_ArrayForEach(node, cast) {
+            DiscoverInfo::Person person;
+            person.name = GetStr(node, "name");
+            person.role = GetStr(node, "role");
+            if (!person.name.empty()) out.cast.push_back(std::move(person));
+        }
+    }
+    cJSON* trailer = cJSON_GetObjectItemCaseSensitive(root, "trailer");
+    if (cJSON_IsObject(trailer)) {
+        out.trailerName = GetStr(trailer, "name");
+        out.trailerUrl = GetStr(trailer, "url");
+    }
+    cJSON* similar = cJSON_GetObjectItemCaseSensitive(root, "similar");
+    if (cJSON_IsArray(similar)) {
+        cJSON* node = nullptr;
+        cJSON_ArrayForEach(node, similar) {
+            DiscoverInfo::Similar item;
+            item.title = GetStr(node, "title");
+            item.year = GetInt(node, "year");
+            cJSON* rating = cJSON_GetObjectItemCaseSensitive(node, "rating");
+            if (cJSON_IsNumber(rating)) item.rating = rating->valuedouble;
+            if (!item.title.empty()) out.similar.push_back(std::move(item));
+        }
+    }
+    cJSON_Delete(root);
     return true;
 }
 

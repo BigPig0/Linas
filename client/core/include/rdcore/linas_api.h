@@ -212,6 +212,7 @@ public:
         bool watched = false;
         long long durationMs = 0;
         long long positionMs = 0;
+        long long size = 0;
     };
     /** GET <pathQuery>（完整路径+查询，如 /api/videos?kind=movie&limit=60）→ items 数组 */
     bool videosList(const std::string& pathQuery, std::vector<VideoCardInfo>& out,
@@ -236,6 +237,8 @@ public:
         bool watched = false;
         long long nextEpisodeId = 0;
         std::string nextEpisodeLabel;
+        bool watchlisted = false;
+        bool audioUnsupported = false;
         /** 字幕轨（外挂/内嵌）：url 为相对的 /api/videos/subtitle?... 形式 */
         struct Subtitle {
             std::string kind, name, format, url;
@@ -244,6 +247,14 @@ public:
             bool webPlayable = false;
         };
         std::vector<Subtitle> subtitles;
+        /** 音频轨（多音轨选择） */
+        struct AudioTrack {
+            int streamIndex = 0;
+            std::string codec, language, title;
+            int channels = 0;
+            bool browserSupported = false;
+        };
+        std::vector<AudioTrack> audioTracks;
     };
     bool videoItem(long long id, VideoDetail& out, std::string& err);
     /** GET /api/videos/series/<key> → 剧集聚合（含全部单集与进度） */
@@ -252,6 +263,7 @@ public:
         long long year = 0;
         double rating = 0;
         long long nextEpisodeId = 0;
+        bool watchlisted = false;
         std::vector<VideoCardInfo> episodes;
     };
     bool videoSeries(const std::string& key, SeriesDetail& out, std::string& err);
@@ -261,6 +273,37 @@ public:
     /** GET /api/videos/subtitle?id=&index=|&track= → WebVTT 文本 */
     bool videoSubtitle(long long id, const std::string& querySuffix, std::string& vtt,
                        std::string& err);
+    /** 手动匹配：GET /api/videos/scrape/search?id=&q=&year= */
+    struct ScrapeCandidate {
+        long long providerId = 0;
+        std::string title, originalTitle, overview;
+        long long year = 0;
+        double rating = 0;
+    };
+    bool scrapeSearch(long long itemId, const std::string& query, long long year,
+                      std::vector<ScrapeCandidate>& out, std::string& err);
+    /** POST /api/videos/scrape/apply {id,tmdbId}（剧集=整剧所有集） */
+    bool scrapeApply(long long itemId, long long providerId, std::string& err);
+    /** POST /api/videos/scrape/item {id} → 刷新单条元数据 */
+    bool scrapeItem(long long itemId, std::string& err);
+    /** POST /api/videos/watchlist {id|seriesKey, add} */
+    bool watchlistSet(long long itemId, const std::string& seriesKey, bool add,
+                      std::string& err);
+    /** GET /api/videos/discover?id= → 演职员/预告片/相似推荐 */
+    struct DiscoverInfo {
+        struct Person {
+            std::string name, role;
+        };
+        struct Similar {
+            std::string title;
+            long long year = 0;
+            double rating = 0;
+        };
+        std::vector<Person> cast;
+        std::string trailerName, trailerUrl;
+        std::vector<Similar> similar;
+    };
+    bool videoDiscover(long long itemId, DiscoverInfo& out, std::string& err);
     /** POST /api/videos/rescan → 触发重新扫描 */
     bool videoRescan(std::string& err);
     /** GET /api/videos?kind=&limit= → 条目清单（id/title） */
