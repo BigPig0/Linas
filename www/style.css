@@ -2565,7 +2565,7 @@ table.mount-files td.name > .file-name { display: inline-block;
 .share-editor .acl-tree-toolbar { margin-bottom: 6px; }
 
 /* ==================== 顶部音频播放条 / 曲目播放按钮 / 音频详情 ==================== */
-.apbar { display: inline-flex; align-items: center; gap: 6px; margin-left: 10px;
+.apbar { display: inline-flex; align-items: center; gap: 6px; margin-left: auto;
   padding: 3px 6px 3px 3px; border: 1px solid var(--line); border-radius: 999px;
   background: var(--card); max-width: min(46vw, 420px); }
 .apbar.playing { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }

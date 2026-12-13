@@ -4282,6 +4282,12 @@ async function renderMusic(panel) {
     '</select></label>' +
     '<input id="mSearch" placeholder="搜索歌名/歌手/专辑" value="' + (musicState.q || '') + '">' +
     (musicState.key || musicState.path ? '<button id="mBack">返回' + (musicState.key ? '列表' : '路径') + '</button>' : '') +
+    '<div id="apBar" class="apbar" hidden>' +
+      '<button id="apToggle" class="apbtn" type="button" title="播放/暂停">▶</button>' +
+      '<button id="apMeta" class="apmeta" type="button" title="打开播放详情">' +
+        '<span id="apTitle"></span><small id="apArtist"></small>' +
+      '</button>' +
+    '</div>' +
     '</div>';
 
   // 曲目列表：点开专辑/歌手分组，或点开一个路径节点
@@ -4458,6 +4464,7 @@ function bindMusicToolbar(panel) {
     else { musicState.path = ''; musicState.by = 'path'; }
     renderMusic(panel);
   };
+  apBindBar();
 }
 
 /*==================== 文件管理器（按共享） ====================*/
@@ -14114,15 +14121,16 @@ async function checkBootstrap() {
   }
 }
 
-// 顶部音频播放条：播放/暂停 + 点击打开详情
-(function initAudioBar() {
+/** 音乐页工具栏右侧的播放条：绑定按钮并刷新状态（每次渲染工具栏后调用） */
+function apBindBar() {
   const toggle = document.getElementById('apToggle');
   const meta = document.getElementById('apMeta');
   if(toggle) toggle.onclick = apToggle;
   if(meta) meta.onclick = () => {
     if(AP.item) openAudioDetail(AP.item.id, AP.queue, AP.index);
   };
-})();
+  apUpdateBar();
+}
 
 // 登录前先应用 URL 里的页签/筛选，登录后直接打开书签目标
 if (typeof location !== 'undefined' && location.hash) applyHash(location.hash);
