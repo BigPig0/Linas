@@ -33,6 +33,8 @@ public:
 
     void setBaseUrl(const std::string& baseUrl);
     void setToken(const std::string& token) { m_http.setToken(token); }
+    /** 服务端基址（含路径前缀，如 https://host:port/linas） */
+    [[nodiscard]] const std::string& baseUrl() const { return m_baseUrl; }
 
     /** POST /api/login {username,password} → {token,expiresIn,username,role} */
     LoginResult login(const std::string& username, const std::string& password);
@@ -222,6 +224,43 @@ public:
     /** GET /api/videos/poster?id=&ticket= → 海报字节 */
     bool videoPoster(long long id, const std::string& ticket, std::string& bytesOut,
                      std::string& err);
+    /** GET /api/videos/item?id= → 详情（含音轨/字幕/下一集/续播进度） */
+    struct VideoDetail {
+        long long id = 0;
+        std::string kind, title, seriesName, seriesKey, episodeLabel, plot, genres;
+        long long season = 0, episode = 0;
+        long long year = 0;
+        double rating = 0;
+        long long durationMs = 0;
+        long long positionMs = 0;
+        bool watched = false;
+        long long nextEpisodeId = 0;
+        std::string nextEpisodeLabel;
+        /** 字幕轨（外挂/内嵌）：url 为相对的 /api/videos/subtitle?... 形式 */
+        struct Subtitle {
+            std::string kind, name, format, url;
+            int index = 0;
+            int track = -1;
+            bool webPlayable = false;
+        };
+        std::vector<Subtitle> subtitles;
+    };
+    bool videoItem(long long id, VideoDetail& out, std::string& err);
+    /** GET /api/videos/series/<key> → 剧集聚合（含全部单集与进度） */
+    struct SeriesDetail {
+        std::string key, name, plot, genres;
+        long long year = 0;
+        double rating = 0;
+        long long nextEpisodeId = 0;
+        std::vector<VideoCardInfo> episodes;
+    };
+    bool videoSeries(const std::string& key, SeriesDetail& out, std::string& err);
+    /** POST /api/videos/progress {id,positionMs,durationMs,watched} */
+    bool videoProgress(long long id, long long positionMs, long long durationMs,
+                       bool watched, std::string& err);
+    /** GET /api/videos/subtitle?id=&index=|&track= → WebVTT 文本 */
+    bool videoSubtitle(long long id, const std::string& querySuffix, std::string& vtt,
+                       std::string& err);
     /** POST /api/videos/rescan → 触发重新扫描 */
     bool videoRescan(std::string& err);
     /** GET /api/videos?kind=&limit= → 条目清单（id/title） */
@@ -253,6 +292,7 @@ public:
 
 private:
     HttpClient m_http;
+    std::string m_baseUrl;
 };
 
 } // namespace lrd

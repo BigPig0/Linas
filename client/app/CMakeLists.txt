@@ -9,7 +9,7 @@ find_package(xamlui CONFIG QUIET
 
 if(xamlui_FOUND AND TARGET xamlui)
     message(STATUS "linas-client: 使用安装前缀的 xamlui（${xamlui_DIR}）")
-    add_executable(linas-client main.cpp pages.cpp)
+    add_executable(linas-client main.cpp pages.cpp player.cpp)
     target_link_libraries(linas-client PRIVATE xamlui rdcore)
     if(WIN32)
         # 部署时连同 xamlui.dll 一起放到 bin/（免手工复制运行库）
@@ -25,7 +25,7 @@ else()
     endif()
     message(STATUS "linas-client: xamlui ${XAMLUI_LIB}")
 
-    add_executable(linas-client main.cpp pages.cpp)
+    add_executable(linas-client main.cpp pages.cpp player.cpp)
     target_include_directories(linas-client PRIVATE ${CLIENT_XAMLUI_DIR}/src)
     target_link_libraries(linas-client PRIVATE ${XAMLUI_LIB} rdcore)
     if(NOT WIN32)
@@ -41,6 +41,8 @@ if(WIN32)
     # GUI 子系统：双击启动不弹命令行窗口；入口仍用 main()（自定义 entry）
     set_target_properties(linas-client PROPERTIES WIN32_EXECUTABLE TRUE)
     target_link_options(linas-client PRIVATE "/ENTRY:mainCRTStartup")
+    # 内置播放器：Media Foundation（MediaEngine 渲染模式）+ 本地 HTTPS 中继
+    target_link_libraries(linas-client PRIVATE mfplat mfuuid ole32 oleaut32)
 endif()
 
 install(TARGETS linas-client RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})

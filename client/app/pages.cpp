@@ -7,6 +7,7 @@
  * 下载任务 / 远控（设备列表，会话 UI 属 M2）/ 系统。
  */
 #include "shell.h"
+#include "player.h"
 
 #include <rdcore/rdesk_link.h>
 #include <rdcore/rdesk_session.h>
@@ -1408,6 +1409,7 @@ std::shared_ptr<Element> MakeVideoCard(const lrd::LinasApi::VideoCardInfo& v,
     auto overlay = std::make_shared<Grid>();
     overlay->setWidth(150);
     overlay->setHeight(225);
+    overlay->setClipToBounds(true);
     auto img = std::make_shared<Image>();
     img->setWidth(150);
     img->setHeight(225);
@@ -1476,6 +1478,112 @@ std::shared_ptr<Element> MakeVideoCard(const lrd::LinasApi::VideoCardInfo& v,
     return std::static_pointer_cast<Element>(card);
 }
 
+std::string LowerAscii(std::string s) {
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+/** 毫秒 → mm:ss / h:mm:ss（0 返回空串） */
+std::string FmtMs(long long ms) {
+    if (ms <= 0) return {};
+    const long long total = ms / 1000;
+    char buf[32];
+    if (total >= 3600)
+        std::snprintf(buf, sizeof(buf), "%lld:%02lld:%02lld", total / 3600,
+                      (total % 3600) / 60, total % 60);
+    else
+        std::snprintf(buf, sizeof(buf), "%lld:%02lld", total / 60, total % 60);
+    return buf;
+}
+
+/** 优先中文字幕轨；返回 subtitle 接口的附加查询串（&index= / &track=） */
+std::string PickSubtitleSuffix(const lrd::LinasApi::VideoDetail& detail) {
+    const lrd::LinasApi::VideoDetail::Subtitle* pick = nullptr;
+    for (const auto& sub : detail.subtitles) {
+        if (!sub.webPlayable) continue;
+        const std::string name = LowerAscii(sub.name);
+        const bool chinese = name.find("中文") != std::string::npos ||
+                             name.find("简体") != std::string::npos ||
+                             name.find("繁体") != std::string::npos ||
+                             name.find("chs") != std::string::npos ||
+                             name.find("chi") != std::string::npos ||
+                             name.find("zho") != std::string::npos ||
+                             name.find("zh") != std::string::npos;
+        if (chinese) {
+            pick = &sub;
+            break;
+        }
+    }
+    if (pick == nullptr) {
+        for (const auto& sub : detail.subtitles) {
+            if (sub.webPlayable) {
+                pick = &sub;
+                break;
+            }
+        }
+    }
+    if (pick == nullptr) return {};
+    if (pick->kind == "embedded") return "&track=" + std::to_string(pick->track);
+    return "&index=" + std::to_string(pick->index);
+}
+
+/**
+ * 播放一部/一集：拉详情 + 票据 + 字幕，再交给独立播放器窗口。
+ * 播放器每 4 秒/暂停/结束/关窗回报进度，这里负责落库、自动下一集与刷新列表。
+ */
+void BeginVideoPlay(const std::string& baseUrl, const std::string& token, long long videoId,
+                    long long startOverride, std::function<void()> onChanged) {
+    ShellCtx::RunAsync([baseUrl, token, videoId, startOverride, onChanged] {
+        lrd::LinasApi api(baseUrl);
+        api.setToken(token);
+        lrd::LinasApi::VideoDetail detail;
+        std::string err;
+        if (!api.videoItem(videoId, detail, err)) {
+            LRE("player: 读取详情失败：%s", err.c_str());
+            return;
+        }
+        std::string ticket;
+        api.ticket(ticket);
+        std::string vtt;
+        const std::string suffix = PickSubtitleSuffix(detail);
+        if (!suffix.empty()) {
+            api.videoSubtitle(detail.id, suffix, vtt, err);
+            LRI("player: 字幕 %s → %zu 字节", suffix.c_str(), vtt.size());
+        }
+
+        long long start = startOverride >= 0 ? startOverride : detail.positionMs;
+        if (detail.durationMs > 0 && start > detail.durationMs * 95 / 100) start = 0;
+        if (start < 5000) start = 0;
+
+        PlayerRequest request;
+        request.streamUrl = baseUrl + "/api/videos/stream?id=" + std::to_string(detail.id);
+        if (!ticket.empty()) request.streamUrl += "&ticket=" + UrlEnc(ticket);
+        request.title = detail.kind == "episode" && !detail.seriesName.empty()
+                            ? detail.seriesName + " " + detail.episodeLabel
+                            : detail.title;
+        request.subtitleVtt = vtt;
+        request.startMs = start;
+        request.durationMs = detail.durationMs;
+
+        const long long id = detail.id;
+        const long long nextId = detail.nextEpisodeId;
+        PlayVideo(request, [baseUrl, token, id, nextId, onChanged](const PlayerStatus& status) {
+            std::thread([baseUrl, token, id, status] {
+                lrd::LinasApi api(baseUrl);
+                api.setToken(token);
+                std::string err;
+                api.videoProgress(id, status.positionMs, status.durationMs, status.ended, err);
+            }).detach();
+            if (status.ended && !status.closed && nextId > 0) {
+                BeginVideoPlay(baseUrl, token, nextId, 0, onChanged);
+            }
+            if ((status.closed || status.ended) && onChanged) {
+                xamlui::Dispatcher::instance().beginInvoke(onChanged);
+            }
+        });
+    });
+}
+
 } // namespace
 
 void ShowVideos(ShellCtx& ctx) {
@@ -1490,6 +1598,7 @@ void ShowVideos(ShellCtx& ctx) {
         std::shared_ptr<StackPanel> body;
         std::shared_ptr<TextBlock> countText;
         std::shared_ptr<StackPanel> detail;
+        int detailGen = 0;            // 详情异步加载代号（丢弃迟到结果）
     };
     auto st = std::make_shared<State>();
 
@@ -1565,32 +1674,243 @@ void ShowVideos(ShellCtx& ctx) {
     page->add(std::static_pointer_cast<Element>(st->body));
     ctx.content->setContent(std::static_pointer_cast<Element>(page));
 
-    auto showDetail = [st](const lrd::LinasApi::VideoCardInfo& v) {
-        st->detail->clear();
-        st->detail->setVisibility(Visibility::Visible);
-        auto head = std::make_shared<StackPanel>();
-        head->setOrientation(Orientation::Horizontal);
-        head->setSpacing(8);
-        head->add(std::static_pointer_cast<Element>(
-            MakeText(v.kind == "episode" ? v.seriesName : v.title, 18)));
-        if (v.rating > 0) {
-            char rb[24];
-            std::snprintf(rb, sizeof(rb), "★ %.1f", v.rating);
-            head->add(std::static_pointer_cast<Element>(MakeMuted(rb, 12)));
-        }
-        if (v.year > 0)
-            head->add(std::static_pointer_cast<Element>(MakeMuted(std::to_string(v.year), 12)));
-        head->add(std::static_pointer_cast<Element>(MakeBtn("关闭", [st] {
-            st->detail->setVisibility(Visibility::Collapsed);
-        })));
-        st->detail->add(std::static_pointer_cast<Element>(head));
-        if (!v.plot.empty()) {
-            auto plot = MakeMuted(v.plot, 12);
-            plot->setTextWrapping(render::TextWrapping::Wrap);
-            st->detail->add(std::static_pointer_cast<Element>(plot));
-        }
-        st->detail->add(std::static_pointer_cast<Element>(
-            MakeMuted("本机播放器尚未接入（后续里程碑）", 11)));
+    auto detailFn = std::make_shared<std::function<void(const lrd::LinasApi::VideoCardInfo&)>>();
+    std::function<void(const lrd::LinasApi::VideoCardInfo&)> showDetail =
+        [&ctx, st, load, detailFn](const lrd::LinasApi::VideoCardInfo& entry) {
+            const int gen = ++st->detailGen;
+            st->detail->clear();
+            st->detail->setVisibility(Visibility::Visible);
+            st->detail->add(std::static_pointer_cast<Element>(
+                MakeMuted("正在加载详情…", 12)));
+
+            const std::string baseUrl = ctx.baseUrl;
+            const std::string token = ctx.token;
+            const long long entryId = entry.id;
+            const bool entryHasPoster = entry.hasPoster;
+
+            ShellCtx::RunAsync(
+                [baseUrl, token, entryId, entryHasPoster, st, load, gen, detailFn] {
+                    lrd::LinasApi api(baseUrl);
+                    api.setToken(token);
+                    auto detail = std::make_shared<lrd::LinasApi::VideoDetail>();
+                    std::string err;
+                    const bool ok = api.videoItem(entryId, *detail, err);
+                    auto series = std::make_shared<lrd::LinasApi::SeriesDetail>();
+                    bool hasSeries = false;
+                    if (ok && detail->kind == "episode" && !detail->seriesKey.empty())
+                        hasSeries = api.videoSeries(detail->seriesKey, *series, err);
+
+                    std::string posterPath;
+                    if (entryHasPoster) {
+                        const std::string cache =
+                            VideoPosterCacheDir() + "/" + std::to_string(entryId) + ".img";
+                        std::error_code ec;
+                        if (std::filesystem::exists(lrd::FsPath(cache), ec) &&
+                            std::filesystem::file_size(lrd::FsPath(cache), ec) > 0) {
+                            posterPath = cache;
+                        } else {
+                            std::string ticket, bytes;
+                            api.ticket(ticket);
+                            if (api.videoPoster(entryId, ticket, bytes, err) &&
+                                !bytes.empty()) {
+                                std::FILE* f = lrd::OpenFileUtf8(cache, "wb");
+                                if (f != nullptr) {
+                                    std::fwrite(bytes.data(), 1, bytes.size(), f);
+                                    std::fclose(f);
+                                    posterPath = cache;
+                                }
+                            }
+                        }
+                    }
+                    auto okFlag = std::make_shared<bool>(ok);
+                    xamlui::Dispatcher::instance().beginInvoke(
+                        [st, load, gen, okFlag, detail, series, hasSeries, posterPath, err, detailFn,
+                         baseUrl, token] {
+                            if (gen != st->detailGen) return;
+                            st->detail->clear();
+                            if (!*okFlag) {
+                                st->detail->add(std::static_pointer_cast<Element>(
+                                    MakeMuted(err.empty() ? "详情加载失败" : err, 12)));
+                                return;
+                            }
+
+                            auto box = std::make_shared<Border>();
+                            box->setBackground(Color::fromRgb(0xF7F8FA));
+                            box->setCornerRadius(10.0f);
+                            box->setPadding(Thickness(14.0f));
+                            auto layout = std::make_shared<Grid>();
+                            layout->columns({GridLength::Pixel(150), GridLength::Star(1)});
+                            layout->setColumnSpacing(14);
+
+                            if (!posterPath.empty()) {
+                                auto posterBox = std::make_shared<Grid>();
+                                posterBox->setWidth(150);
+                                posterBox->setHeight(225);
+                                posterBox->setClipToBounds(true);
+                                auto img = std::make_shared<Image>();
+                                img->setWidth(150);
+                                img->setHeight(225);
+                                img->setStretch(Stretch::UniformToFill);
+                                img->loadFromFile(posterPath);
+                                posterBox->add(std::static_pointer_cast<Element>(img));
+                                layout->add(std::static_pointer_cast<Element>(posterBox));
+                            } else {
+                                auto placeholder = std::make_shared<Border>();
+                                placeholder->setWidth(150);
+                                placeholder->setHeight(225);
+                                placeholder->setBackground(Color::fromRgb(0xE5E7EB));
+                                placeholder->setChild(std::static_pointer_cast<Element>(
+                                    MakeMuted("暂无海报", 12)));
+                                layout->add(
+                                    std::static_pointer_cast<Element>(placeholder));
+                            }
+
+                            auto info = std::make_shared<StackPanel>();
+                            info->setOrientation(Orientation::Vertical);
+                            info->setSpacing(8);
+
+                            auto head = std::make_shared<Grid>();
+                            head->columns({GridLength::Star(1), GridLength::Auto});
+                            const std::string heading = detail->kind == "episode"
+                                                            ? detail->seriesName
+                                                            : detail->title;
+                            head->add(std::static_pointer_cast<Element>(
+                                MakeText(heading.empty() ? "未命名" : heading, 20)));
+                            auto close = MakeBtn("关闭", [st] {
+                                st->detail->setVisibility(Visibility::Collapsed);
+                                st->detail->clear();
+                            });
+                            close->setHorizontalAlignment(HorizontalAlignment::Right);
+                            Grid::setColumn(close.get(), 1);
+                            head->add(std::static_pointer_cast<Element>(close));
+                            info->add(std::static_pointer_cast<Element>(head));
+
+                            std::string meta;
+                            auto appendMeta = [&meta](const std::string& piece) {
+                                if (piece.empty()) return;
+                                if (!meta.empty()) meta += " · ";
+                                meta += piece;
+                            };
+                            if (detail->kind == "episode") appendMeta(detail->episodeLabel);
+                            if (detail->year > 0) appendMeta(std::to_string(detail->year));
+                            appendMeta(detail->genres);
+                            if (detail->rating > 0) {
+                                char rb[32];
+                                std::snprintf(rb, sizeof(rb), "★ %.1f", detail->rating);
+                                appendMeta(rb);
+                            }
+                            appendMeta(FmtMs(detail->durationMs));
+                            if (!meta.empty())
+                                info->add(std::static_pointer_cast<Element>(
+                                    MakeMuted(meta, 12)));
+
+                            if (!detail->plot.empty()) {
+                                auto plot = MakeText(detail->plot, 13,
+                                                     Color::fromRgb(0x4B5563));
+                                plot->setTextWrapping(render::TextWrapping::Wrap);
+                                info->add(std::static_pointer_cast<Element>(plot));
+                            }
+
+                            const bool resumable =
+                                !detail->watched && detail->positionMs > 5000 &&
+                                (detail->durationMs <= 0 ||
+                                 detail->positionMs < detail->durationMs * 95 / 100);
+                            if (resumable)
+                                info->add(std::static_pointer_cast<Element>(MakeMuted(
+                                    "上次看到 " + FmtMs(detail->positionMs), 11)));
+
+                            auto actions = std::make_shared<StackPanel>();
+                            actions->setOrientation(Orientation::Horizontal);
+                            actions->setSpacing(8);
+                            const long long playId = detail->id;
+                            actions->add(std::static_pointer_cast<Element>(MakeBtn(
+                                resumable ? "继续播放 " + FmtMs(detail->positionMs) : "播放",
+                                [baseUrl, token, playId, load] {
+                                    BeginVideoPlay(baseUrl, token, playId, -1,
+                                                   [load] { (*load)(); });
+                                })));
+                            if (resumable)
+                                actions->add(std::static_pointer_cast<Element>(MakeBtn(
+                                    "从头播放", [baseUrl, token, playId, load] {
+                                        BeginVideoPlay(baseUrl, token, playId, 0,
+                                                       [load] { (*load)(); });
+                                    })));
+                            if (detail->nextEpisodeId > 0) {
+                                const long long nextId = detail->nextEpisodeId;
+                                const std::string nextLabel = detail->nextEpisodeLabel;
+                                actions->add(std::static_pointer_cast<Element>(MakeBtn(
+                                    nextLabel.empty() ? "下一集" : "下一集 " + nextLabel,
+                                    [baseUrl, token, nextId, load] {
+                                        BeginVideoPlay(baseUrl, token, nextId, 0,
+                                                       [load] { (*load)(); });
+                                    })));
+                            }
+                            if (!detail->watched) {
+                                const long long markId = detail->id;
+                                const long long markDur = detail->durationMs;
+                                actions->add(std::static_pointer_cast<Element>(MakeBtn(
+                                    "标记已看", [baseUrl, token, markId, markDur, load] {
+                                        ShellCtx::RunAsync(
+                                            [baseUrl, token, markId, markDur] {
+                                                lrd::LinasApi api(baseUrl);
+                                                api.setToken(token);
+                                                std::string err;
+                                                api.videoProgress(
+                                                    markId,
+                                                    markDur > 0 ? markDur : 1, markDur,
+                                                    true, err);
+                                            },
+                                            [load] { (*load)(); });
+                                    })));
+                            }
+                            info->add(std::static_pointer_cast<Element>(actions));
+
+                            if (hasSeries && !series->episodes.empty()) {
+                                info->add(std::static_pointer_cast<Element>(MakeText(
+                                    "剧集（" + std::to_string(series->episodes.size()) +
+                                        "）",
+                                    13)));
+                                constexpr int kCols = 6;
+                                auto eps = std::make_shared<Grid>();
+                                for (int c = 0; c < kCols; ++c)
+                                    eps->columnDefinitions().push_back(
+                                        {GridLength::Pixel(96)});
+                                const int rows = static_cast<int>(
+                                    (series->episodes.size() + kCols - 1) / kCols);
+                                for (int r = 0; r < rows; ++r)
+                                    eps->rowDefinitions().push_back(
+                                        {GridLength::Pixel(30)});
+                                eps->setColumnSpacing(6);
+                                eps->setRowSpacing(6);
+                                int cell = 0;
+                                for (const auto& ep : series->episodes) {
+                                    std::string label = ep.episodeLabel.empty()
+                                                            ? "第 " + std::to_string(cell + 1) + " 集"
+                                                            : ep.episodeLabel;
+                                    if (ep.watched) label = "✓ " + label;
+                                    auto btn = MakeBtn(label, [detailFn, ep] {
+                                        (*detailFn)(ep);
+                                    });
+                                    btn->setWidth(92);
+                                    btn->setHeight(28);
+                                    Grid::setColumn(btn.get(), cell % kCols);
+                                    Grid::setRow(btn.get(), cell / kCols);
+                                    eps->add(std::static_pointer_cast<Element>(btn));
+                                    ++cell;
+                                }
+                                info->add(std::static_pointer_cast<Element>(eps));
+                            }
+
+                            Grid::setColumn(info.get(), 1);
+                            layout->add(std::static_pointer_cast<Element>(info));
+                            box->setChild(std::static_pointer_cast<Element>(layout));
+                            st->detail->add(std::static_pointer_cast<Element>(box));
+                        });
+                },
+                [] {});
+        };
+    *detailFn = [showDetail](const lrd::LinasApi::VideoCardInfo& card) {
+        showDetail(card);
     };
 
     *load = [&ctx, st, load, showDetail, viewBox]() {
@@ -1794,6 +2114,23 @@ void ShowVideos(ShellCtx& ctx) {
         (*load)();
     };
     (*load)();
+
+    // 调试/自动验收钩子：直接打开指定条目详情（可选自动播放）
+    if (const char* startId = std::getenv("LINAS_CLIENT_START_VIDEO_ID");
+        startId != nullptr && *startId != '\0') {
+        static bool debugOpened = false;
+        if (debugOpened) return;
+        debugOpened = true;
+        lrd::LinasApi::VideoCardInfo autoCard;
+        autoCard.id = std::atoll(startId);
+        autoCard.kind = "movie";
+        autoCard.hasPoster = true;
+        showDetail(autoCard);
+        if (const char* play = std::getenv("LINAS_CLIENT_PLAY");
+            play != nullptr && std::string(play) == "1") {
+            BeginVideoPlay(ctx.baseUrl, ctx.token, autoCard.id, 0, [load] { (*load)(); });
+        }
+    }
 }
 void ShowMusic(ShellCtx& ctx) { ShowVideoList(ctx, "audio", "音乐"); }
 
