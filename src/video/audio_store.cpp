@@ -57,12 +57,13 @@ std::string RootFilter(const std::vector<std::string>* roots) {
 }
 
 const char* const kColumns =
-    "id,path,root,title,artist,album,track_no,poster,duration_ms,size,mtime,added_at,updated_at";
+    "id,path,root,title,artist,album,track_no,poster,lyrics,lyrics_source,"
+    "duration_ms,size,mtime,added_at,updated_at";
 
 /** 同上，但带表别名 a.（JOIN 用） */
 const char* const kColumnsA =
-    "a.id,a.path,a.root,a.title,a.artist,a.album,a.track_no,a.poster,a.duration_ms,"
-    "a.size,a.mtime,a.added_at,a.updated_at";
+    "a.id,a.path,a.root,a.title,a.artist,a.album,a.track_no,a.poster,"
+    "a.lyrics,a.lyrics_source,a.duration_ms,a.size,a.mtime,a.added_at,a.updated_at";
 
 void FillItem(CQueryResult& row, CAudioStore::Item& out) {
     out.id = row.GetInt64(1);
@@ -73,11 +74,13 @@ void FillItem(CQueryResult& row, CAudioStore::Item& out) {
     out.album = row.GetString(6);
     out.trackNo = row.GetInt(7);
     out.poster = row.GetString(8);
-    out.durationMs = row.GetInt64(9);
-    out.size = row.GetInt64(10);
-    out.mtime = row.GetInt64(11);
-    out.addedAt = row.GetInt64(12);
-    out.updatedAt = row.GetInt64(13);
+    out.lyrics = row.GetString(9);
+    out.lyricsSource = row.GetString(10);
+    out.durationMs = row.GetInt64(11);
+    out.size = row.GetInt64(12);
+    out.mtime = row.GetInt64(13);
+    out.addedAt = row.GetInt64(14);
+    out.updatedAt = row.GetInt64(15);
 }
 
 /** 旧版本把音乐放在 video_items(kind='audio') 里：首次打开时一次性搬到音频表。 */
@@ -167,6 +170,12 @@ bool CAudioStore::Open(const DbConfig& config) {
         }
         CSchema::Set(m_db, "audio", 1);
     }
+    // schema 1 → 2：歌词列（LRC 文本 + 来源）
+    if(CSchema::Current(m_db, "audio") < 2) {
+        m_db.Execute("ALTER TABLE audio_items ADD COLUMN lyrics TEXT;");
+        m_db.Execute("ALTER TABLE audio_items ADD COLUMN lyrics_source VARCHAR(64);");
+        CSchema::Set(m_db, "audio", 2);
+    }
     return true;
 }
 
@@ -228,6 +237,13 @@ bool CAudioStore::Upsert(const Item& item, int64_t& idOut) {
     }
     idOut = id;
     return true;
+}
+
+bool CAudioStore::SetLyrics(int64_t id, const std::string& lyrics,
+                            const std::string& source) {
+    return m_db.Execute("UPDATE audio_items SET lyrics='" + Escape(lyrics)
+                        + "',lyrics_source='" + Escape(source) + "' WHERE id="
+                        + std::to_string(id) + ";");
 }
 
 bool CAudioStore::Get(int64_t id, Item& out) {

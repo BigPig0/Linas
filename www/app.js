@@ -3938,6 +3938,333 @@ function closeVideoPlayer() {
 const musicState = { by: 'path', key: '', name: '', q: '', path: '' };  // 默认按路径（文件夹式浏览）；name = 分组显示名（key 可能是未分类占位符）
 let musicRenderSeq = 0;   // 渲染代数：慢请求返回时若已有更新的渲染，丢弃旧结果（防止旧视图覆盖新视图）
 
+/*==================== 全局音频播放器（独立于视频弹框） ====================*/
+
+const AP = {
+  el: null,
+  queue: [],          // 播放队列（当前列表）
+  index: -1,
+  item: null,         // 当前曲目（列表接口返回的对象）
+  itemId: 0,
+  pendingSeek: 0,     // 恢复上次收听位置（秒）
+  lastReport: 0
+};
+
+function apEnsure() {
+  if(AP.el) return AP.el;
+  AP.el = new Audio();
+  AP.el.preload = 'auto';
+  AP.el.addEventListener('timeupdate', () => {
+    adUpdateLyrics();
+    const now = Date.now();
+    if(now - AP.lastReport > 10000) {
+      AP.lastReport = now;
+      apReport(false);
+    }
+  });
+  AP.el.addEventListener('play', () => { apUpdateBar(); apRefreshRows(); });
+  AP.el.addEventListener('pause', () => { apUpdateBar(); apRefreshRows(); });
+  AP.el.addEventListener('ended', () => { apReport(true); apNext(true); });
+  AP.el.addEventListener('error', () => {
+    apUpdateBar();
+    notify('音频播放失败（文件不可用或浏览器不支持该格式）');
+  });
+  AP.el.addEventListener('loadedmetadata', () => {
+    if(AP.pendingSeek > 0) {
+      try { AP.el.currentTime = AP.pendingSeek; } catch (e) { /* 忽略 */ }
+      AP.pendingSeek = 0;
+    }
+    apUpdateBar();
+  });
+  return AP.el;
+}
+
+async function apTicket() {
+  if(!state.ticket) {
+    try { await refreshTicket(); } catch (e) { /* 忽略 */ }
+  }
+  return state.ticket || '';
+}
+
+async function apPlay(item, queue, index) {
+  if(!item) return;
+  const el = apEnsure();
+  if(queue) {
+    AP.queue = queue;
+    AP.index = index >= 0 ? index : 0;
+  }
+  AP.item = item;
+  AP.itemId = item.id;
+  AP.pendingSeek = Number(item.positionMs) > 3000 ? Number(item.positionMs) / 1000 : 0;
+  const tk = await apTicket();
+  el.src = `/api/videos/stream?kind=audio&id=${item.id}` +
+    `&ticket=${encodeURIComponent(tk)}`;
+  el.play().catch(() => notify('播放失败'));
+  apUpdateBar();
+  apRefreshRows();
+}
+
+function apToggle() {
+  if(!AP.item) return;
+  const el = apEnsure();
+  if(el.paused) el.play().catch(() => {});
+  else el.pause();
+}
+
+function apStop() {
+  if(AP.el) {
+    try { AP.el.pause(); } catch (e) { /* 忽略 */ }
+  }
+  AP.item = null;
+  AP.itemId = 0;
+  apUpdateBar();
+  apRefreshRows();
+}
+
+function apNext(auto) {
+  if(!AP.queue.length) { apStop(); return; }
+  let i = AP.index + 1;
+  if(i >= AP.queue.length) {
+    if(auto) { apStop(); return; }
+    i = 0;
+  }
+  apPlay(AP.queue[i], AP.queue, i);
+}
+
+function apPrev() {
+  if(!AP.queue.length) return;
+  let i = AP.index - 1;
+  if(i < 0) i = AP.queue.length - 1;
+  apPlay(AP.queue[i], AP.queue, i);
+}
+
+function apReport(watched) {
+  if(!AP.itemId) return;
+  const el = AP.el;
+  const position = Math.floor((el && el.currentTime || 0) * 1000);
+  const duration = Math.floor((el && el.duration || 0) * 1000);
+  api('/api/videos/progress', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: AP.itemId, kind: 'audio', positionMs: position,
+                           durationMs: duration, watched: !!watched })
+  }).catch(() => { /* 忽略 */ });
+}
+
+function apUpdateBar() {
+  const bar = document.getElementById('apBar');
+  if(!bar) return;
+  if(!AP.item) {
+    bar.hidden = true;
+    return;
+  }
+  bar.hidden = false;
+  const title = document.getElementById('apTitle');
+  const artist = document.getElementById('apArtist');
+  const toggle = document.getElementById('apToggle');
+  if(title) title.textContent = AP.item.title || ('曲目 ' + AP.item.id);
+  if(artist) artist.textContent = AP.item.artist || '';
+  if(toggle) toggle.textContent = AP.el && !AP.el.paused ? '⏸' : '▶';
+  bar.classList.toggle('playing', !!(AP.el && !AP.el.paused));
+}
+
+function apRefreshRows() {
+  document.querySelectorAll('.vrow[data-vid]').forEach(el => {
+    el.classList.toggle('playing',
+      !!AP.itemId && Number(el.dataset.vid) === AP.itemId
+        && !!(AP.el && !AP.el.paused));
+  });
+}
+
+/*==================== 音频详情弹框（介绍 / 歌词） ====================*/
+
+let adState = { info: null, tab: 'intro', box: null };
+
+function parseLrc(text) {
+  const out = [];
+  if(!text) return out;
+  for(const raw of String(text).split(/\r?\n/)) {
+    const tags = raw.match(/\[(\d{1,2}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g);
+    if(!tags) continue;
+    const content = raw.replace(/(\[[^\]]*\])+/g, '').trim();
+    if(!content) continue;
+    for(const tag of tags) {
+      const m = /\[(\d{1,2}):(\d{1,2})(?:[.:](\d{1,3}))?\]/.exec(tag);
+      if(!m) continue;
+      const t = Number(m[1]) * 60 + Number(m[2])
+        + (m[3] ? Number('0.' + m[3].slice(0, 3)) : 0);
+      out.push({ t, text: content });
+    }
+  }
+  out.sort((a, b) => a.t - b.t);
+  return out;
+}
+
+function adUpdateLyrics() {
+  const box = document.getElementById('adLyrics');
+  if(!box || !AP.el) return;
+  if(Number(box.dataset.aid) !== AP.itemId) return;
+  const t = AP.el.currentTime || 0;
+  const lines = box.querySelectorAll('.lyr-line');
+  if(!lines.length) return;
+  let active = -1;
+  for(let i = 0; i < lines.length; ++i) {
+    if(Number(lines[i].dataset.lt) <= t) active = i;
+    else break;
+  }
+  lines.forEach((el, i) => el.classList.toggle('active', i === active));
+  const el = lines[active];
+  if(el) {
+    const boxRect = box.getBoundingClientRect();
+    const elRect = el.getBoundingClientRect();
+    if(elRect.top < boxRect.top + 24 || elRect.bottom > boxRect.bottom - 24)
+      box.scrollTop += (elRect.top - boxRect.top) - boxRect.height / 2 + elRect.height / 2;
+  }
+}
+
+function adShowLyrics(body, info, data) {
+  const wrap = body.querySelector('#adLyrics');
+  if(!wrap) return;
+  wrap.dataset.aid = String(info.id);
+  const srcLabel = { netease: '来源：网易云', file: '来源：同名 .lrc 文件',
+                     manual: '来源：手动导入' }[data.source] || '';
+  const srcEl = body.querySelector('#adLyrSrc');
+  if(srcEl) srcEl.textContent = srcLabel;
+  const lines = parseLrc(data.lyrics);
+  if(!lines.length) {
+    wrap.innerHTML = '<p class="muted">暂无歌词。点击下方「刮削歌词」从网易云音乐获取。</p>';
+    return;
+  }
+  wrap.innerHTML = lines.map(l =>
+    `<div class="lyr-line" data-lt="${l.t}">${esc(l.text)}</div>`).join('');
+  wrap.querySelectorAll('.lyr-line').forEach(el => el.onclick = () => {
+    const t = Number(el.dataset.lt) || 0;
+    if(AP.itemId !== info.id) {
+      apPlay(info, adState.queue || [info], adState.index || 0).then(() => {
+        try { AP.el.currentTime = t; } catch (e) { /* 忽略 */ }
+      });
+    } else if(AP.el) {
+      try { AP.el.currentTime = t; } catch (e) { /* 忽略 */ }
+      if(AP.el.paused) AP.el.play().catch(() => {});
+    }
+  });
+  adUpdateLyrics();
+}
+
+async function adRenderLyrics(body, info) {
+  body.innerHTML = '<div class="ad-lyr-wrap">' +
+    '<div id="adLyrics" class="ad-lyrics"><p class="muted">加载中…</p></div>' +
+    '<div class="ad-lyr-actions">' +
+      '<button id="adScrape" type="button">刮削歌词</button>' +
+      '<span id="adLyrSrc" class="muted"></span>' +
+    '</div></div>';
+  let data = { lyrics: '', source: '' };
+  try { data = await (await api('/api/videos/lyrics?id=' + info.id)).json(); }
+  catch (e) { /* 保持空 */ }
+  adShowLyrics(body, info, data);
+  const scrape = body.querySelector('#adScrape');
+  if(scrape) scrape.onclick = async () => {
+    scrape.disabled = true;
+    scrape.textContent = '刮削中…';
+    try {
+      const r = await api('/api/videos/lyrics/scrape', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: info.id })
+      });
+      const d = await r.json();
+      adShowLyrics(body, info, { lyrics: d.lyrics || '', source: d.source || '' });
+      notify('歌词已刮削' + (d.matched
+        ? `：${d.matched.title}${d.matched.artist ? ' — ' + d.matched.artist : ''}`
+        : ''));
+    } catch (e) {
+      notify('刮削失败：' + e);
+    }
+    scrape.disabled = false;
+    scrape.textContent = '重新刮削';
+  };
+}
+
+function adRenderIntro(body, info) {
+  const cover = info.hasPoster
+    ? `/api/videos/poster?kind=audio&id=${info.id}` +
+      `&ticket=${encodeURIComponent(state.ticket || '')}`
+    : '';
+  body.innerHTML = '<div class="ad-intro">' +
+    '<div class="ad-cover">' +
+      (cover ? `<img src="${cover}" alt="">` : '<div class="noimg">♪</div>') +
+    '</div>' +
+    '<div class="ad-info">' +
+      `<h2>${esc(info.title || ('曲目 ' + info.id))}</h2>` +
+      `<div class="ad-artist">${esc(info.artist || '未知歌手')}</div>` +
+      (info.album ? `<div class="muted">专辑：${esc(info.album)}</div>` : '') +
+      (info.trackNo ? `<div class="muted">曲目：${info.trackNo}</div>` : '') +
+      (info.durationMs ? `<div class="muted">时长：${humanDuration(info.durationMs)}</div>` : '') +
+      (info.size ? `<div class="muted">大小：${humanSize(info.size)}</div>` : '') +
+      `<div class="muted ad-path" title="${esc(info.path || '')}">${esc(info.path || '')}</div>` +
+      '<div class="ad-actions">' +
+        '<button id="adPlay" class="primary" type="button">▶ 播放</button>' +
+        '<button id="adPrev" type="button">上一首</button>' +
+        '<button id="adNext" type="button">下一首</button>' +
+      '</div>' +
+    '</div></div>';
+  const playBtn = body.querySelector('#adPlay');
+  if(playBtn) playBtn.onclick = () => {
+    if(AP.itemId === info.id) {
+      apToggle();
+    } else {
+      apPlay(info, adState.queue || [info], 0);
+    }
+  };
+  const prevBtn = body.querySelector('#adPrev');
+  if(prevBtn) prevBtn.onclick = () => apPrev();
+  const nextBtn = body.querySelector('#adNext');
+  if(nextBtn) nextBtn.onclick = () => apNext(false);
+}
+
+async function openAudioDetail(id, queue, index) {
+  const old = document.getElementById('audioDetail');
+  if(old) old.remove();
+  let info;
+  try {
+    info = await (await api('/api/videos/item?kind=audio&id=' + id)).json();
+  } catch (e) {
+    notify('读取失败：' + e);
+    return;
+  }
+  adState = { info, tab: 'intro', box: null,
+              queue: Array.isArray(queue) ? queue : null, index: index || 0 };
+  const overlay = document.createElement('div');
+  overlay.id = 'audioDetail';
+  overlay.className = 'modal';
+  overlay.innerHTML = '<div class="modal-box wide adetail-box">' +
+    '<div class="adetail-head">' +
+      '<h3>' + esc(info.title || ('曲目 ' + info.id)) + '</h3>' +
+      '<div class="adetail-tabs">' +
+        '<button class="adtab active" data-adt="intro" type="button">介绍</button>' +
+        '<button class="adtab" data-adt="lyrics" type="button">歌词</button>' +
+      '</div>' +
+      '<button id="adClose" type="button" title="关闭">✕</button>' +
+    '</div>' +
+    '<div class="adetail-body" id="adBody"></div>' +
+  '</div>';
+  document.body.appendChild(overlay);
+  overlay.style.display = 'flex';
+  adState.box = overlay;
+  const body = overlay.querySelector('#adBody');
+  const renderTab = () => {
+    overlay.querySelectorAll('[data-adt]').forEach(b =>
+      b.classList.toggle('active', b.dataset.adt === adState.tab));
+    if(adState.tab === 'lyrics') adRenderLyrics(body, info);
+    else adRenderIntro(body, info);
+  };
+  overlay.querySelectorAll('[data-adt]').forEach(b => b.onclick = () => {
+    adState.tab = b.dataset.adt;
+    renderTab();
+  });
+  overlay.querySelector('#adClose').onclick = () => overlay.remove();
+  overlay.onclick = (e) => { if(e.target === overlay) overlay.remove(); };
+  renderTab();
+}
+
 async function renderMusic(panel) {
   const seq = ++musicRenderSeq;
   // 曲目列表标题：分组名（专辑/歌手）或路径节点名
@@ -3985,15 +4312,25 @@ async function renderMusic(panel) {
       `<small class="muted">（${items.length} 首）</small></h3><div class="vlist">`;
     for (const t of items) {
       list += `<div class="vrow" data-vid="${t.id}">` +
-        `<span>${t.trackNo ? String(t.trackNo).padStart(2, '0') : '—'}</span>` +
+        `<span class="v-idx"><button class="aprow-btn" data-ap-play="${t.id}"` +
+        ` type="button" title="播放">▶</button>` +
+        `${t.trackNo ? String(t.trackNo).padStart(2, '0') : '—'}</span>` +
         `<span>${esc(t.title || t.path.split('/').pop())}` +
         `<br><small class="muted">${esc(t.artist || '')}${t.album ? ' · ' + esc(t.album) : ''}</small></span>` +
         `<span class="muted">${t.durationMs ? humanDuration(t.durationMs) : ''}</span>` +
         (t.watched ? '<span class="vbadge">已听</span>' : '<span></span>') + '</div>';
     }
     body.innerHTML = list + '</div>';
-    body.querySelectorAll('[data-vid]').forEach(el => el.onclick =
-      () => openVideoPlayer(Number(el.dataset.vid), 'audio'));
+    body.querySelectorAll('[data-vid]').forEach(el => {
+      const id = Number(el.dataset.vid);
+      const idx = items.findIndex(x => x.id === id);
+      el.onclick = () => openAudioDetail(id, items, idx);
+      const pb = el.querySelector('[data-ap-play]');
+      if(pb) pb.onclick = (e) => {
+        e.stopPropagation();
+        apPlay(items[idx], items, idx);
+      };
+    });
     return;
   }
 
@@ -4090,13 +4427,23 @@ function bindMusicToolbar(panel) {
             if (!body) return;
             body.innerHTML = items.length
               ? '<div class="vlist">' + items.map(t =>
-                  `<div class="vrow" data-vid="${t.id}"><span>${t.trackNo || ''}</span>` +
+                  `<div class="vrow" data-vid="${t.id}">` +
+                  `<span class="v-idx"><button class="aprow-btn" data-ap-play="${t.id}"` +
+                  ` type="button" title="播放">▶</button>${t.trackNo || ''}</span>` +
                   `<span>${esc(t.title)}<br><small class="muted">${esc(t.artist || '')}</small></span>` +
                   `<span class="muted">${t.durationMs ? humanDuration(t.durationMs) : ''}</span><span></span></div>`
                 ).join('') + '</div>'
               : '<p class="muted">没有匹配</p>';
-            body.querySelectorAll('[data-vid]').forEach(el =>
-              el.onclick = () => openVideoPlayer(Number(el.dataset.vid), 'audio'));
+            body.querySelectorAll('[data-vid]').forEach(el => {
+              const id = Number(el.dataset.vid);
+              const idx = items.findIndex(x => x.id === id);
+              el.onclick = () => openAudioDetail(id, items, idx);
+              const pb = el.querySelector('[data-ap-play]');
+              if(pb) pb.onclick = (e) => {
+                e.stopPropagation();
+                apPlay(items[idx], items, idx);
+              };
+            });
           });
       } else {
         renderMusic(panel);
@@ -13766,6 +14113,16 @@ async function checkBootstrap() {
     state.bootstrap = false;
   }
 }
+
+// 顶部音频播放条：播放/暂停 + 点击打开详情
+(function initAudioBar() {
+  const toggle = document.getElementById('apToggle');
+  const meta = document.getElementById('apMeta');
+  if(toggle) toggle.onclick = apToggle;
+  if(meta) meta.onclick = () => {
+    if(AP.item) openAudioDetail(AP.item.id, AP.queue, AP.index);
+  };
+})();
 
 // 登录前先应用 URL 里的页签/筛选，登录后直接打开书签目标
 if (typeof location !== 'undefined' && location.hash) applyHash(location.hash);

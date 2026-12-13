@@ -88,6 +88,7 @@ cJSON* AudioToJson(const CAudioStore::Item& item) {
     if(item.trackNo > 0)
         cJSON_AddNumberToObject(node, "trackNo", item.trackNo);
     cJSON_AddBoolToObject(node, "hasPoster", !item.poster.empty());
+    cJSON_AddBoolToObject(node, "hasLyrics", !item.lyrics.empty());
     cJSON_AddNumberToObject(node, "durationMs", static_cast<double>(item.durationMs));
     cJSON_AddNumberToObject(node, "size", static_cast<double>(item.size));
     cJSON_AddNumberToObject(node, "addedAt", static_cast<double>(item.addedAt));
@@ -236,6 +237,150 @@ std::string ShiftVtt(const std::string& vtt, int64_t offsetMs) {
         }
     }
     return out;
+}
+
+} // namespace
+
+
+namespace {
+
+/*==================== 网易云歌词刮削（公开接口，无需登录） ====================*/
+
+std::string LrcLower(const std::string& in) {
+    std::string out = in;
+    for(char& c : out)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return out;
+}
+
+std::string LoadSystemCaFile() {
+    static const char* kCandidates[] = {"/etc/ssl/certs/ca-certificates.crt",
+                                        "/etc/ssl/cert.pem",
+                                        "/etc/pki/tls/certs/ca-bundle.crt"};
+    for(const char* path : kCandidates) {
+        std::error_code ec;
+        if(fs::exists(path, ec))
+            return path;
+    }
+    return std::string();
+}
+
+/** 去掉标题开头的曲目编号（"001.xxx" / "01 xxx"） */
+std::string CleanTrackTitle(const std::string& title) {
+    size_t i = 0;
+    while(i < title.size() && std::isdigit(static_cast<unsigned char>(title[i])))
+        ++i;
+    if(i >= 2) {
+        size_t j = i;
+        while(j < title.size()
+              && (title[j] == '.' || title[j] == ' ' || title[j] == '-'
+                  || title[j] == '_'))
+            ++j;
+        if(j > i)
+            return title.substr(j);
+    }
+    return title;
+}
+
+struct NeteaseSong {
+    int64_t     id = 0;
+    std::string name;
+    std::string artist;
+    int64_t     durationMs = 0;
+};
+
+std::vector<NeteaseSong> ParseNeteaseSearch(const std::string& body) {
+    std::vector<NeteaseSong> out;
+    cJSON* root = cJSON_Parse(body.c_str());
+    if(root == nullptr)
+        return out;
+    cJSON* result = cJSON_GetObjectItemCaseSensitive(root, "result");
+    cJSON* songs = result != nullptr
+        ? cJSON_GetObjectItemCaseSensitive(result, "songs") : nullptr;
+    if(cJSON_IsArray(songs)) {
+        cJSON* s = nullptr;
+        cJSON_ArrayForEach(s, songs) {
+            NeteaseSong song;
+            cJSON* v = cJSON_GetObjectItemCaseSensitive(s, "id");
+            if(cJSON_IsNumber(v))
+                song.id = static_cast<int64_t>(v->valuedouble);
+            v = cJSON_GetObjectItemCaseSensitive(s, "name");
+            if(cJSON_IsString(v) && v->valuestring != nullptr)
+                song.name = v->valuestring;
+            cJSON* artists = cJSON_GetObjectItemCaseSensitive(s, "artists");
+            if(cJSON_IsArray(artists)) {
+                cJSON* a = cJSON_GetArrayItem(artists, 0);
+                cJSON* an = a != nullptr
+                    ? cJSON_GetObjectItemCaseSensitive(a, "name") : nullptr;
+                if(cJSON_IsString(an) && an->valuestring != nullptr)
+                    song.artist = an->valuestring;
+            }
+            v = cJSON_GetObjectItemCaseSensitive(s, "duration");
+            if(cJSON_IsNumber(v))
+                song.durationMs = static_cast<int64_t>(v->valuedouble);
+            if(song.id > 0)
+                out.push_back(song);
+        }
+    }
+    cJSON_Delete(root);
+    return out;
+}
+
+std::string ParseNeteaseLyric(const std::string& body) {
+    cJSON* root = cJSON_Parse(body.c_str());
+    if(root == nullptr)
+        return std::string();
+    cJSON* lrc = cJSON_GetObjectItemCaseSensitive(root, "lrc");
+    cJSON* lyric = lrc != nullptr ? cJSON_GetObjectItemCaseSensitive(lrc, "lyric") : nullptr;
+    std::string out = (cJSON_IsString(lyric) && lyric->valuestring != nullptr)
+        ? lyric->valuestring : "";
+    cJSON_Delete(root);
+    return out;
+}
+
+/** 候选里挑最匹配的一首（标题/歌手/时长综合打分） */
+NeteaseSong PickBestNetease(const std::vector<NeteaseSong>& list, const std::string& title,
+                            const std::string& artist, int64_t durationMs) {
+    NeteaseSong best;
+    int bestScore = 0;
+    const std::string t = LrcLower(title);
+    const std::string a = LrcLower(artist);
+    for(const auto& s : list) {
+        int score = 0;
+        const std::string n = LrcLower(s.name);
+        if(!t.empty() && !n.empty()
+           && (n == t || n.find(t) != std::string::npos
+               || t.find(n) != std::string::npos))
+            score += 3;
+        if(!a.empty() && !s.artist.empty()) {
+            const std::string sa = LrcLower(s.artist);
+            if(sa.find(a) != std::string::npos || a.find(sa) != std::string::npos)
+                score += 2;
+        }
+        if(durationMs > 0 && s.durationMs > 0
+           && std::llabs(durationMs - s.durationMs) < 8000)
+            score += 2;
+        if(score > bestScore) {
+            bestScore = score;
+            best = s;
+        }
+    }
+    return best;
+}
+
+/** 创建已启用 TLS + 系统 CA 的 HTTP 客户端（歌词刮削用） */
+std::shared_ptr<uvNetPlus::Http::CHttpClient> MakeLyricsClient(CApplication* app) {
+    auto client = app->Net()->CreateHttpClient(1, 1, 15, 2);
+    if(!client)
+        return nullptr;
+    client->SetTimeout(15000);
+    client->UseTls(true);
+    const std::string ca = LoadSystemCaFile();
+    if(!ca.empty()) {
+        const char* paths[2] = {ca.c_str(), nullptr};
+        client->SetTlsCaFile(paths);
+    }
+    return client;
 }
 
 } // namespace
@@ -1978,6 +2123,164 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
                            + SecurityHeaders());
         response.Write(body);
         response.End();
+        return;
+    }
+
+    // ---- 音频歌词：读取 / 网易云刮削 ----
+    if(path == "/api/videos/lyrics") {
+        const int64_t id = std::strtoll(UrlDecode(QueryValue(query, "id")).c_str(),
+                                        nullptr, 10);
+        CAudioStore::Item item;
+        if(!audioStore.Get(id, item) || !AudioAllowed(auth, user, item)) {
+            SendError(response, 404, "not found");
+            return;
+        }
+        std::string lyrics = item.lyrics;
+        std::string source = item.lyricsSource;
+        if(lyrics.empty()) {
+            // 同名 .lrc 文件
+            const fs::path audio(item.path);
+            const fs::path lrc = audio.parent_path() / (audio.stem().string() + ".lrc");
+            std::string body;
+            if(fs::exists(lrc) && ReadFile(lrc.string(), body) && !body.empty()) {
+                lyrics = body;
+                source = "file";
+            }
+        }
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddNumberToObject(root, "id", static_cast<double>(id));
+        cJSON_AddStringToObject(root, "lyrics", lyrics.c_str());
+        cJSON_AddStringToObject(root, "source", source.c_str());
+        SendJson(response, root);
+        cJSON_Delete(root);
+        return;
+    }
+
+    if(path == "/api/videos/lyrics/scrape") {
+        if(msg.method != METHOD::POST) {
+            SendError(response, 405, "method not allowed");
+            return;
+        }
+        int64_t id = 0;
+        {
+            cJSON* body = cJSON_Parse(msg.content.c_str());
+            if(body != nullptr) {
+                cJSON* v = cJSON_GetObjectItemCaseSensitive(body, "id");
+                if(cJSON_IsNumber(v))
+                    id = static_cast<int64_t>(v->valuedouble);
+                cJSON_Delete(body);
+            }
+        }
+        CAudioStore::Item item;
+        if(id <= 0 || !audioStore.Get(id, item) || !AudioAllowed(auth, user, item)) {
+            SendError(response, 404, "not found");
+            return;
+        }
+        const std::string title = CleanTrackTitle(item.title);
+        const std::string keyword = title
+            + (item.artist.empty() ? std::string() : " " + item.artist);
+        const std::string searchUrl =
+            "https://music.163.com/api/search/get?s=" + UrlEncode(keyword)
+            + "&type=1&limit=6&offset=0";
+        auto* audioPtr = &audioStore;
+        auto client = MakeLyricsClient(m_app);
+        if(!client) {
+            SendError(response, 503, "http client unavailable");
+            return;
+        }
+        response.async = true;
+        auto alive = std::make_shared<bool>(true);
+        response.OnClose = [alive](uvNetPlus::Http::CHttpResponse&) { *alive = false; };
+        client->Request(searchUrl, std::any{},
+                        [this, client, item, title, audioPtr, alive, &response](
+                            uvNetPlus::Http::CHttpRequest& req, const std::any&,
+                            std::string_view err) {
+            if(!*alive)
+                return;
+            if(!err.empty()) {
+                SendError(response, 502, ("请求网易云失败: " + std::string(err)).c_str());
+                return;
+            }
+            req.method = uvNetPlus::Http::METHOD::GET;
+            req.SetHeader("Accept", "application/json");
+            req.SetHeader("User-Agent", "Mozilla/5.0");
+            req.SetHeader("Referer", "https://music.163.com/");
+            req.OnError = [alive, &response](uvNetPlus::Http::CHttpRequest&,
+                                             uvNetPlus::ErrorCode,
+                                             std::string_view errorText) {
+                if(*alive)
+                    SendError(response, 502,
+                              ("请求网易云失败: " + std::string(errorText)).c_str());
+            };
+            req.OnResponse = [this, item, title, audioPtr, alive, &response](
+                                 uvNetPlus::Http::CHttpRequest&,
+                                 uvNetPlus::Http::CHttpMsg& res) {
+                if(!*alive)
+                    return;
+                if(res.statusCode < 200 || res.statusCode >= 300) {
+                    SendError(response, 502, "网易云返回错误");
+                    return;
+                }
+                const auto songs = ParseNeteaseSearch(res.content);
+                const NeteaseSong best =
+                    PickBestNetease(songs, title, item.artist, item.durationMs);
+                if(best.id <= 0) {
+                    SendError(response, 404, "没有找到匹配的歌曲");
+                    return;
+                }
+                const std::string lyricUrl =
+                    "https://music.163.com/api/song/lyric?id="
+                    + std::to_string(best.id) + "&lv=1&kv=1&tv=-1";
+                auto lc = MakeLyricsClient(m_app);
+                if(!lc) {
+                    SendError(response, 503, "http client unavailable");
+                    return;
+                }
+                lc->Request(lyricUrl, std::any{},
+                            [this, lc, item, best, audioPtr, alive, &response](
+                                uvNetPlus::Http::CHttpRequest& lreq, const std::any&,
+                                std::string_view lerr) {
+                    if(!*alive)
+                        return;
+                    if(!lerr.empty()) {
+                        SendError(response, 502, "请求歌词失败");
+                        return;
+                    }
+                    lreq.method = uvNetPlus::Http::METHOD::GET;
+                    lreq.SetHeader("Accept", "application/json");
+                    lreq.SetHeader("User-Agent", "Mozilla/5.0");
+                    lreq.SetHeader("Referer", "https://music.163.com/");
+                    lreq.OnError = [alive, &response](uvNetPlus::Http::CHttpRequest&,
+                                                      uvNetPlus::ErrorCode,
+                                                      std::string_view) {
+                        if(*alive)
+                            SendError(response, 502, "请求歌词失败");
+                    };
+                    lreq.OnResponse = [this, item, best, audioPtr, alive, &response](
+                                          uvNetPlus::Http::CHttpRequest&,
+                                          uvNetPlus::Http::CHttpMsg& lres) {
+                        if(!*alive)
+                            return;
+                        const std::string lrc = ParseNeteaseLyric(lres.content);
+                        if(lrc.empty()) {
+                            SendError(response, 404, "该歌曲没有歌词");
+                            return;
+                        }
+                        audioPtr->SetLyrics(item.id, lrc, "netease");
+                        cJSON* root = cJSON_CreateObject();
+                        cJSON_AddNumberToObject(root, "id", static_cast<double>(item.id));
+                        cJSON_AddStringToObject(root, "lyrics", lrc.c_str());
+                        cJSON_AddStringToObject(root, "source", "netease");
+                        cJSON* matched = cJSON_CreateObject();
+                        cJSON_AddStringToObject(matched, "title", best.name.c_str());
+                        cJSON_AddStringToObject(matched, "artist", best.artist.c_str());
+                        cJSON_AddItemToObject(root, "matched", matched);
+                        SendJson(response, root);
+                        cJSON_Delete(root);
+                    };
+                });
+            };
+        });
         return;
     }
 
