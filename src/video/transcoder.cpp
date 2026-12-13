@@ -445,7 +445,13 @@ void CTranscodeSession::Worker() {
             cleanup();
             return;
         }
-        out.video->codecpar->codec_tag = 0;   // 交给 mp4 muxer 选标签（hvc1/hev1 等）
+        out.video->codecpar->codec_tag = 0;   // 默认交给 mp4 muxer 选标签
+        // HEVC 必须用 hvc1（Edge/Chromium 平台解码器只认 out-of-band 参数集的 hvc1；
+        // 默认的 hev1 会 MEDIA_ERR_SRC_NOT_SUPPORTED）；H.264 用 avc1
+        if(vIn->codecpar->codec_id == AV_CODEC_ID_HEVC)
+            out.video->codecpar->codec_tag = MKTAG('h', 'v', 'c', '1');
+        else if(vIn->codecpar->codec_id == AV_CODEC_ID_H264)
+            out.video->codecpar->codec_tag = MKTAG('a', 'v', 'c', '1');
         out.video->time_base = vIn->time_base;
         out.video->avg_frame_rate = vIn->avg_frame_rate;
         out.video->r_frame_rate = vIn->r_frame_rate;

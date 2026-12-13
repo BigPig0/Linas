@@ -1554,8 +1554,9 @@ void CApiServer::HandleVideos(uvNetPlus::Http::CHttpMsg& msg, const std::string&
         }
         m_transcodeActive.fetch_add(1);
         if(options.copyVideo)
-            LINAS_INFO("在线转码（视频直通+音频 %dkbps）：%s（进行中 %d）", item.path.c_str(),
-                       options.audioBitrateKbps, m_transcodeActive.load());
+            LINAS_INFO("在线转码（视频直通+音频 %dkbps）：%s（进行中 %d）",
+                       options.audioBitrateKbps, item.path.c_str(),
+                       m_transcodeActive.load());
         else
             LINAS_INFO("在线转码开始：%s（%dp, %dkbps，进行中 %d）", item.path.c_str(),
                        options.maxHeight, options.videoBitrateKbps,
