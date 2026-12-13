@@ -146,7 +146,78 @@ class LinasApi(
         return http.baseUrl.trimEnd('/') + endpoint + "?" + query
     }
 
+    // ---------- 相册 ----------
+
+    suspend fun mediaLibs(): List<MediaLib> = io {
+        json.decodeFromString(http.execute(http.buildRequest("/api/media/libs")))
+    }
+
+    /** 只取图片；总数来自 `X-Total-Count` 响应头。 */
+    suspend fun media(offset: Int, limit: Int, lib: Long? = null): MediaPage = io {
+        val url = buildString {
+            append("/api/media?kind=image&offset=").append(offset)
+            append("&limit=").append(limit)
+            if (lib != null && lib > 0) append("&lib=").append(lib)
+        }
+        val result = http.executeWithHeaders(http.buildRequest(url))
+        val items: List<MediaItem> = json.decodeFromString(result.body)
+        val total = result.headers.get("X-Total-Count")?.toLongOrNull()
+            ?: (offset + items.size).toLong()
+        MediaPage(items, total)
+    }
+
+    /** 缩略图 URL；`thumb` 为空表示服务端尚未生成（列表里显示占位）。 */
+    fun thumbUrl(item: MediaItem): String? {
+        val thumb = item.thumb?.takeIf { it.isNotEmpty() } ?: return null
+        return absolute("/api/media/thumb?path=${encode(thumb)}")
+    }
+
+    /** 大图走原文件接口（缩略图只有 320px，全屏会糊）。 */
+    fun mediaFileUrl(item: MediaItem): String =
+        absolute("/api/media/file?path=${encode(item.path)}")
+
+    // ---------- 影视 / 音乐 ----------
+
+    /** [kind] 空串 = 影视（电影/剧集）；`audio` = 音乐。 */
+    suspend fun videos(kind: String, offset: Int, limit: Int): VideoPage = io {
+        val url = buildString {
+            append("/api/videos?offset=").append(offset)
+            append("&limit=").append(limit)
+            if (kind.isNotEmpty()) append("&kind=").append(encode(kind))
+        }
+        json.decodeFromString(http.execute(http.buildRequest(url)))
+    }
+
+    fun streamUrl(item: VideoItem): String = absolute(item.streamUrl)
+
+    fun posterUrl(item: VideoItem): String? {
+        if (!item.hasPoster) return null
+        val audio = if (item.kind == "audio") "&kind=audio" else ""
+        return absolute("/api/videos/poster?id=${item.id}$audio")
+    }
+
+    /** 音轨/容器浏览器解不了时兜底：服务端转码成 H.264 + AAC。 */
+    fun transcodeUrl(item: VideoItem, maxHeight: Int = 720): String {
+        val audio = if (item.kind == "audio") "&kind=audio" else ""
+        return absolute("/api/videos/transcode?id=${item.id}&maxHeight=$maxHeight$audio")
+    }
+
+    suspend fun saveProgress(item: VideoItem, positionMs: Long, durationMs: Long) {
+        io {
+            val body = json.encodeToString(ProgressBody(item.id, item.kind, positionMs, durationMs))
+            http.execute(
+                http.buildRequest("/api/videos/progress", "POST", body.toRequestBody(JSON_MEDIA))
+            )
+            Unit
+        }
+    }
+
     // ---------- 内部 ----------
+
+    private fun absolute(path: String): String {
+        if (path.startsWith("http://") || path.startsWith("https://")) return path
+        return http.baseUrl.trimEnd('/') + path
+    }
 
     private fun mountPost(path: String, body: String) {
         http.execute(http.buildRequest(path, "POST", body.toRequestBody(JSON_MEDIA)))
