@@ -6507,6 +6507,71 @@ async function runPortTest(box, btn) {
   if (btn) btn.disabled = false;
 }
 
+/** 给所有未完成的 BT 任务批量追加/替换 tracker */
+const DL_DEFAULT_TRACKERS = [
+  'udp://tracker.opentrackr.org:1337/announce',
+  'udp://open.stealth.si:80/announce',
+  'udp://tracker.torrent.eu.org:451/announce',
+  'udp://open.demonii.com:1337/announce',
+  'udp://open.tracker.cl:1337/announce',
+  'udp://exodus.desync.com:6969/announce',
+  'udp://tracker.qu.ax:6969/announce',
+  'udp://tracker.bittor.pw:1337/announce',
+  'udp://tracker-udp.gbitt.info:80/announce',
+  'http://tracker2.dler.org:80/announce',
+  'http://tracker.dler.org:6969/announce',
+  'udp://explodie.org:6969/announce',
+  'udp://tracker.t-rb.org:6969/announce',
+  'udp://tracker.ixuexi.click:6969/announce',
+  'udp://tracker.edkj.club:6969/announce'
+].join('\n');
+
+function openDlTrackersBatch() {
+  const old = document.getElementById('dlTrackersBatch');
+  if(old) old.remove();
+  const overlay = document.createElement('div');
+  overlay.id = 'dlTrackersBatch';
+  overlay.className = 'modal';
+  overlay.innerHTML = '<div class="modal-box">' +
+    '<h3>批量添加 Tracker</h3>' +
+    '<p class="muted">给所有未完成的 BT 任务追加/替换 tracker（已完成的不动）。</p>' +
+    '<textarea id="dlTrkUrls" rows="10" style="width:100%;font-family:monospace;font-size:12px">' +
+      esc(DL_DEFAULT_TRACKERS) + '</textarea>' +
+    '<label style="display:inline-flex;align-items:center;gap:6px;margin:10px 0">' +
+      '<input id="dlTrkReplace" type="checkbox"> 替换现有 tracker（默认只追加）</label>' +
+    '<div class="modal-actions">' +
+      '<button id="dlTrkCancel" type="button">取消</button>' +
+      '<button id="dlTrkApply" type="button" class="primary">应用到未完成任务</button>' +
+    '</div></div>';
+  document.body.appendChild(overlay);
+  overlay.style.display = 'flex';
+  overlay.querySelector('#dlTrkCancel').onclick = () => overlay.remove();
+  overlay.onclick = (e) => { if(e.target === overlay) overlay.remove(); };
+  overlay.querySelector('#dlTrkApply').onclick = async () => {
+    const urls = overlay.querySelector('#dlTrkUrls').value
+      .split(/\r?\n/).map(s => s.trim()).filter(s => s && /^\w+:\/\//.test(s));
+    if(!urls.length) { notify('请先填写 tracker URL'); return; }
+    const replace = overlay.querySelector('#dlTrkReplace').checked;
+    const applyBtn = overlay.querySelector('#dlTrkApply');
+    applyBtn.disabled = true;
+    applyBtn.textContent = '应用中…';
+    try {
+      const r = await api('/api/downloads/batch', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'addTrackers', urls, replace })
+      });
+      const d = await r.json();
+      notify(`已为 ${d.affected || 0} 个任务${replace ? '替换' : '追加'} ${urls.length} 个 tracker`);
+      overlay.remove();
+      refreshDownloadTasks();
+    } catch (e) {
+      notify('批量添加失败：' + e);
+      applyBtn.disabled = false;
+      applyBtn.textContent = '应用到未完成任务';
+    }
+  };
+}
+
 /** 任务列表自动刷新（页面/弹窗共用一个定时器；无容器时空转）。 */
 function startDlAutoRefresh() {
   if (dlTasksTimer)
@@ -6574,6 +6639,7 @@ async function renderDownloads(panel) {
       '<span class="dl-spacer"></span>' +
       '<span id="dlStats" class="dl-stats"></span>' +
       (isAdmin() && btOn ? '<button id="dlPortTest" class="ghost" type="button">端口检测</button>' : '') +
+      (isAdmin() && btOn ? '<button id="dlTrackers" class="ghost" type="button" title="给所有未完成的 BT 任务批量追加 tracker">补 Tracker</button>' : '') +
       '<span id="dlSelCount" class="muted"></span>' +
       '<button id="dlSelResume" type="button" disabled>继续</button>' +
       '<button id="dlSelPause" type="button" disabled>暂停</button>' +
@@ -6604,6 +6670,8 @@ async function renderDownloads(panel) {
   };
   const portClose = panel.querySelector('#dlPortClose');
   if (portClose && portWrap) portClose.onclick = () => { portWrap.hidden = true; };
+  const trackersBtn = panel.querySelector('#dlTrackers');
+  if(trackersBtn) trackersBtn.onclick = () => openDlTrackersBatch();
 
   const statusSel = panel.querySelector('#dlFilterStatus');
   if (statusSel) statusSel.onchange = (e) => {

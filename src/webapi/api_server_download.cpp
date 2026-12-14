@@ -718,10 +718,30 @@ void CApiServer::HandleDownloads(uvNetPlus::Http::CHttpMsg& msg, const std::stri
         const std::string action = JsonString(msg.content, "action");
         const std::string status = JsonString(msg.content, "status");
         const bool deleteData = JsonBool(msg.content, "deleteData");
+        std::vector<std::string> batchUrls;
+        bool batchReplace = false;
+        {
+            cJSON* body = cJSON_Parse(msg.content.c_str());
+            if(body != nullptr) {
+                cJSON* list = cJSON_GetObjectItemCaseSensitive(body, "urls");
+                if(cJSON_IsArray(list)) {
+                    cJSON* item = nullptr;
+                    cJSON_ArrayForEach(item, list) {
+                        if(cJSON_IsString(item) && item->valuestring != nullptr &&
+                           *item->valuestring)
+                            batchUrls.emplace_back(item->valuestring);
+                    }
+                }
+                batchReplace = cJSON_IsTrue(
+                    cJSON_GetObjectItemCaseSensitive(body, "replace"));
+                cJSON_Delete(body);
+            }
+        }
         int affected = 0;
         std::string error;
         const auto result = manager->BatchAction(user, action, status, deleteData,
-                                                 affected, error);
+                                                 affected, error, batchUrls,
+                                                 batchReplace);
         if(result != CDownloadManager::TaskAction::Ok) {
             SendError(response, StatusForAction(result), error.c_str());
             return;

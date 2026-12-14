@@ -173,7 +173,9 @@ public:
      */
     TaskAction BatchAction(const User& user, const std::string& action,
                            const std::string& status, bool deleteData, int& affected,
-                           std::string& error);
+                           std::string& error,
+                           const std::vector<std::string>& urls = {},
+                           bool replace = false);
 
     /** 单任务限速（字节/秒，0 = 回落到全局限速；BT/HTTP 均即时生效）。 */
     TaskAction SetTaskLimits(const User& user, int64_t id, int64_t downloadLimit,
@@ -250,6 +252,7 @@ private:
         bool     fromBt = false;
         bool     finalizing = false;
         bool     allSelComplete = false;   // 选中的文件全部下载完成
+        bool     filesRepaired = false;    // 本会话已尝试补齐文件清单
         bool     selKnown = false;         // 已取得种子文件选择信息（文件列表已加载）
         uint64_t selDone = 0;              // 选中文件已完成字节（选择总大小为 0 时为 0）
         uint64_t selTotal = 0;             // 选中文件总字节

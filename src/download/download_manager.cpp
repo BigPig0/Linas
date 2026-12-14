@@ -1662,6 +1662,27 @@ void CDownloadManager::RefreshBt() {
             rt.allSelComplete = selTotal > 0 && allComplete;
         }
 
+        // 文件清单修复：历史任务（qB 导入等）缺文件清单时用快照补齐（每会话一次）。
+        // 元数据只在 name/totalBytes/infoHash 与快照不一致时写入，导入即一致的任务
+        // 永远不会触发该路径 → 文件清单缺失但进度正常。
+        if(snap.hasMetadata && !snap.files.empty() && !rt.filesRepaired) {
+            rt.filesRepaired = true;
+            std::vector<DownloadFileEntry> existing;
+            if(m_store->ListFiles(snap.id, existing) && existing.empty()) {
+                std::string metaError;
+                DownloadTask fixed = task;
+                if(ApplyBtMetadata(fixed, snap, metaError)
+                   && m_store->UpdateMetadata(fixed.id, fixed.infoHash, fixed.name,
+                                              fixed.totalBytes)) {
+                    LINAS_INFO("离线下载：BT 任务 %lld 补齐文件清单（%zu 个文件）",
+                               static_cast<long long>(snap.id), fixed.files.size());
+                } else {
+                    LINAS_WARN("离线下载：BT 任务 %lld 文件清单补齐失败：%s",
+                               static_cast<long long>(snap.id), metaError.c_str());
+                }
+            }
+        }
+
         if(nowMs - rt.lastResume >= 60000) {
             m_bt->SaveResume(snap.id);
             rt.lastResume = nowMs;
@@ -2292,7 +2313,9 @@ CDownloadManager::TaskAction CDownloadManager::BatchAction(const User& user,
                                                            const std::string& action,
                                                            const std::string& status,
                                                            bool deleteData, int& affected,
-                                                           std::string& error) {
+                                                           std::string& error,
+                                                           const std::vector<std::string>& urls,
+                                                           bool replace) {
     affected = 0;
     error.clear();
     if(!m_store) {
@@ -2320,6 +2343,32 @@ CDownloadManager::TaskAction CDownloadManager::BatchAction(const User& user,
                 if(ResumeTask(user, task.id, ignored) == TaskAction::Ok)
                     ++affected;
             }
+        }
+        return TaskAction::Ok;
+    }
+
+    if(action == "addTrackers") {
+        // 给未结束的 BT 任务批量追加/替换 tracker（管理员）
+        if(user.role != "admin") {
+            error = "需要管理员权限";
+            return TaskAction::Denied;
+        }
+        if(urls.empty()) {
+            error = "tracker 列表为空";
+            return TaskAction::Conflict;
+        }
+        for(const auto& task : tasks) {
+            if(task.kind != "bt")
+                continue;
+            if(task.status == DownloadStatus::Done
+               || task.status == DownloadStatus::Cancelled
+               || task.status == DownloadStatus::Failed)
+                continue;
+            std::string ignored;
+            std::vector<std::string> mergedOut;
+            if(AddTaskTrackers(user, task.id, urls, replace, mergedOut, ignored)
+               == TaskAction::Ok)
+                ++affected;
         }
         return TaskAction::Ok;
     }
