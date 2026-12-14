@@ -5,8 +5,8 @@ Linas NAS 的原生 Android 客户端（Kotlin + Jetpack Compose），普通用�
 离线下载、分享链接。服务端**零改动**，全部走既有 REST API（`../doc/api.md`）。
 
 这不是 `client/` 目录里那个 C++/xamlui 桌面端的移植——xamlui 的 Android 后端目前
-只是骨架，因此 Android 端独立用 Kotlin 实现；只有后续的远程桌面模块才会通过 NDK
-复用 `client/core` 的协议代码（见 `../doc/android_client_plan.md`）。
+只是骨架，因此 Android 端独立用 Kotlin 实现；只有远程桌面模块通过 NDK 复用
+`client/core` 的协议代码（见 `../doc/android_client_plan.md`）。
 
 ## 构建
 
@@ -14,7 +14,9 @@ Linas NAS 的原生 Android 客户端（Kotlin + Jetpack Compose），普通用�
 
 - JDK 17（AGP 8.7 基线）
 - Android SDK：`platforms;android-35`、`build-tools;35.0.0`、`platform-tools`
-- 不需要 NDK（当前范围不含远控）
+- NDK（远程桌面必需，建议 r27+；AGP 会用 SDK 里已安装的版本）+ CMake
+  （`sdkmanager "ndk;27.0.12077973" "cmake;3.22.1"`）。SDK 里装了多个 NDK 时
+  可在 `app/build.gradle.kts` 指定 `ndkVersion`。
 
 ```bash
 # 1) 指定 SDK（三选一）
@@ -45,9 +47,15 @@ Coil 2.7.0 / Media3 1.4.1 / WorkManager 2.9.1。`compileSdk=35`、`minSdk=26`、
 
 ```
 android/
-  app/        应用壳：登录 / 文件 / 相册 / 影视 / 下载 / 我的（含照片备份、分享链接）
+  app/        应用壳：登录 / 文件 / 相册 / 影视 / 下载 / 我的（含照片备份、分享链接、远程桌面）
+    src/main/cpp/          远控 JNI 桥 + 随包编译的 nanopb（liblinasrd.so）
   core-api/   REST 客户端（OkHttp + kotlinx.serialization）、WS 事件流与令牌存储
 ```
+
+远控原生库只编 `client/core` 的会话部分（`rdesk_link` / `rdesk_session` /
+`ws_client` / `net` / `random` + 已入库的 `proto/gen/*.pb.c`），不含
+`http_client`/`linas_api`，因此**不需要 OpenSSL 与 cJSON**，只支持 `ws://`
+（与「自签证书暂不支持」一致）。ABI 只编 `arm64-v8a` 与 `x86_64`。
 
 `core-api` 里两个关键约定（对齐服务端实现，容易踩）：
 
@@ -56,7 +64,7 @@ android/
 
 令牌用 Android Keystore 的 AES-GCM 加密后存 SharedPreferences（不上传、不明文）。
 
-## 当前范围（P0 + P1 + P2 + P3 + P4）
+## 当前范围（P0 + P1 + P2 + P3 + P4 + P5）
 
 已实现：
 
@@ -76,6 +84,10 @@ android/
 - 照片自动备份：「我的 → 照片备份」开启后，拍照/截图后自动上传到选定网盘/共享根，
   按「年-月」分目录（首次开启会按时间顺序补传已有照片）；可选仅 Wi-Fi、立即备份、
   重新备份全部，显示上次时间与最近错误
+- 远程桌面：「我的 → 远程桌面」列出本服务器登记的电脑（`/api/rdesk/peers`，
+  普通用户只看自己的设备），有免密凭据直接连、没有则输密码；VP8 画面用
+  MediaCodec 解到 SurfaceView，轻点=左键、拖动=按住左键、「右键」开关=右键、
+  右侧按钮滚动、「键盘」可发送任意文本（含中文）
 
 未实现（按 `../doc/android_client_plan.md` 的阶段推进）：
 
@@ -84,7 +96,7 @@ android/
 - 播放：字幕、音轨/清晰度切换、投屏
 - 断点续传（`/api/files/upload/init` + `PATCH` + `/complete`）
 - 回收站视图与恢复
-- 远程桌面（NDK 复用 `client/core`）
+- 远控：双指缩放、多显示器切换、剪贴板回传、音频（滚轮已用右侧上下按钮实现）
 - 自签证书信任、单元测试
 
 ## 约定
@@ -100,3 +112,7 @@ android/
   分享链接只支持网盘/共享根，本地文件夹（`mount:`）根不出现该菜单项。
 - 照片备份的游标是 `(DATE_ADDED, _ID)`：同一秒可能有多张照片，只比秒会在批次边界漏图。
   观察者只是加速，周期任务（6 小时）兜底；`mount:` 根不支持自动备份。
+- 远控只声明 VP8 解码能力，被控端会按 VP8 推流；分辨率从 VP8 关键帧头取，
+  切换显示器/缩放时自动重建解码器。触摸坐标按这个分辨率换算成远端像素。
+  鼠标掩码是 `type | (button << 3)`，滚轮用 `type=3` 且增量放 `y` 轴；
+  远程桌面目前只支持 `http`（原生库未带 TLS，`https` 部署会提示不支持）。

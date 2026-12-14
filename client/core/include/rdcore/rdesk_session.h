@@ -62,6 +62,23 @@ public:
     using StageCb = std::function<void(Stage, const std::string& info)>;
     using VideoCb = std::function<void(const std::string& encodedVp8, bool keyFrame)>;
 
+    /**
+     * 一个完整的编码帧（从 `VideoFrame.vp8s.frames` 拆出来）。
+     * 被控端一条 VideoFrame 里可能打包多帧（`frames` 是重复字段），每帧自带
+     * 关键帧标记与 pts；解码端逐帧喂 MediaCodec/ffmpeg，不能把多条拼在一起。
+     */
+    struct VideoPacket {
+        Codec codec = Codec::VP8;
+        std::vector<uint8_t> data;
+        bool key = false;
+        int64_t pts = 0;
+        int display = 0;
+    };
+    using VideoPacketCb = std::function<void(const VideoPacket&)>;
+
+    /** 帧数据回调（UI/解码层注册；未注册时只统计帧数，不解析负载）。 */
+    void OnVideoPacket(VideoPacketCb cb) { m_packetCb = std::move(cb); }
+
     // ===== 主控端输入 / 剪贴板 / 编码偏好（登录成功后有效）=====
     bool SendMouse(int mask, int x, int y);
     bool SendKeyCtrl(bool down, bool press, int controlKey);
@@ -106,6 +123,8 @@ public:
 private:
     void HandleMessage(const std::string& payload);
     void SendLoginRequest();
+    /** Misc.video_received：告诉被控端「这一批帧已收到」，控制发送节奏 */
+    bool SendVideoReceived();
     void SetStage(Stage st, const std::string& info = {});
 
     RdeskLink* m_link = nullptr;
@@ -115,6 +134,7 @@ private:
     Codec m_negotiated = Codec::Auto;
     StageCb m_stageCb;
     VideoCb m_videoCb;
+    VideoPacketCb m_packetCb;
     int m_videoCount = 0;
 
     std::string m_peerId;

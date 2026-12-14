@@ -36,6 +36,118 @@ std::vector<uint8_t> Yu(const std::vector<std::vector<uint8_t>>& parts) {
     return h.digest();
 }
 
+// ---- 视频帧手工解析（只走 Message.video_frame 这一支）----
+// nanopb 生成的 EncodedVideoFrame.data / EncodedVideoFrames.frames 是回调字段，
+// 默认解码会整段跳过；这里直接按 protobuf 线格式定位 vp8s.frames，避免改 proto。
+
+struct PbField {
+    uint32_t number = 0;
+    uint32_t wire = 0;
+    const uint8_t* sub = nullptr;   // wire==2 时的负载
+    size_t subLen = 0;
+    uint64_t value = 0;             // wire==0 时的整数
+};
+
+bool ReadVarint(const uint8_t*& p, const uint8_t* end, uint64_t& out) {
+    uint64_t v = 0;
+    int shift = 0;
+    while (p < end && shift < 64) {
+        const uint8_t b = *p++;
+        v |= static_cast<uint64_t>(b & 0x7F) << shift;
+        if ((b & 0x80) == 0) {
+            out = v;
+            return true;
+        }
+        shift += 7;
+    }
+    return false;
+}
+
+bool NextField(const uint8_t*& p, const uint8_t* end, PbField& f) {
+    uint64_t key = 0;
+    if (!ReadVarint(p, end, key)) return false;
+    f = PbField{};
+    f.number = static_cast<uint32_t>(key >> 3);
+    f.wire = static_cast<uint32_t>(key & 7);
+    switch (f.wire) {
+    case 0: return ReadVarint(p, end, f.value);
+    case 1:
+        if (end - p < 8) return false;
+        p += 8;
+        return true;
+    case 2: {
+        uint64_t len = 0;
+        if (!ReadVarint(p, end, len)) return false;
+        if (len > static_cast<uint64_t>(end - p)) return false;
+        f.sub = p;
+        f.subLen = static_cast<size_t>(len);
+        p += len;
+        return true;
+    }
+    case 5:
+        if (end - p < 4) return false;
+        p += 4;
+        return true;
+    default:
+        return false;   // 3/4 组已废弃，直接放弃这条消息
+    }
+}
+
+constexpr size_t kMaxPacketBytes = 8u << 20;   // 单个编码帧上限（防异常长度）
+constexpr size_t kMaxPacketsPerMsg = 256;
+
+struct RawVideoPacket {
+    std::vector<uint8_t> data;
+    bool key = false;
+    int64_t pts = 0;
+};
+
+void ParseEncodedFrame(const uint8_t* p, const uint8_t* end,
+                       std::vector<RawVideoPacket>& out) {
+    RawVideoPacket pkt;
+    PbField f;
+    while (p < end && NextField(p, end, f)) {
+        if (f.number == hbb_EncodedVideoFrame_data_tag && f.wire == 2) {
+            if (f.subLen > kMaxPacketBytes) return;
+            pkt.data.assign(f.sub, f.sub + f.subLen);
+        } else if (f.number == hbb_EncodedVideoFrame_key_tag && f.wire == 0) {
+            pkt.key = f.value != 0;
+        } else if (f.number == hbb_EncodedVideoFrame_pts_tag && f.wire == 0) {
+            pkt.pts = static_cast<int64_t>(f.value);
+        }
+    }
+    if (!pkt.data.empty() && out.size() < kMaxPacketsPerMsg) out.push_back(std::move(pkt));
+}
+
+/** 解析 Message(6=video_frame) → VideoFrame(12=vp8s) → EncodedVideoFrames(1=frames[])，
+ *  返回 display 序号。 */
+int ParseVp8Frames(const std::string& payload, std::vector<RawVideoPacket>& out) {
+    int display = 0;
+    const uint8_t* p = reinterpret_cast<const uint8_t*>(payload.data());
+    const uint8_t* end = p + payload.size();
+    PbField f;
+    while (p < end && NextField(p, end, f)) {
+        if (f.number != hbb_Message_video_frame_tag || f.wire != 2) continue;
+        const uint8_t* v = f.sub;
+        const uint8_t* vend = f.sub + f.subLen;
+        PbField vf;
+        while (v < vend && NextField(v, vend, vf)) {
+            if (vf.number == hbb_VideoFrame_display_tag && vf.wire == 0) {
+                display = static_cast<int>(vf.value);
+            } else if (vf.number == hbb_VideoFrame_vp8s_tag && vf.wire == 2) {
+                const uint8_t* q = vf.sub;
+                const uint8_t* qend = vf.sub + vf.subLen;
+                PbField ff;
+                while (q < qend && NextField(q, qend, ff)) {
+                    if (ff.number == 1 && ff.wire == 2)   // EncodedVideoFrames.frames[]
+                        ParseEncodedFrame(ff.sub, ff.sub + ff.subLen, out);
+                }
+            }
+        }
+    }
+    return display;
+}
+
 } // namespace
 
 bool RdeskSession::Start(RdeskLink& link, const std::string& peerId,
@@ -179,11 +291,30 @@ void RdeskSession::HandleMessage(const std::string& payload) {
         break;
     }
     case hbb_Message_video_frame_tag: {
-        // MVP：视频帧字段是 callback（未注册回调时不解码），只统计帧到达
+        // video_frame 的具体负载（vp8s.frames / *.data）在 nanopb 里是回调字段，
+        // 上面那次 pb_decode 只填了 oneof 标记与 display；真正的帧要对原始字节
+        // 再走一遍手工线格式解析（ParseVp8Frames）。
         const auto& vf = msg.payload.video_frame;
         ++m_videoCount;
         if (m_videoCb)
             m_videoCb(std::string(), vf.which_payload == hbb_VideoFrame_vp8s_tag);
+        if (m_packetCb && vf.which_payload == hbb_VideoFrame_vp8s_tag) {
+            std::vector<RawVideoPacket> packets;
+            ParseVp8Frames(payload, packets);
+            if (!packets.empty()) {
+                for (auto& raw : packets) {
+                    VideoPacket pkt;
+                    pkt.codec = Codec::VP8;
+                    pkt.data = std::move(raw.data);
+                    pkt.key = raw.key;
+                    pkt.pts = raw.pts;
+                    pkt.display = vf.display;
+                    m_packetCb(pkt);
+                }
+            }
+            // 被控端等这个应答才会继续推帧（官方引擎每批回一次）
+            SendVideoReceived();
+        }
         if (m_videoCount <= 3 || m_videoCount % 100 == 0)
             LRDI("[session] 视频帧 #%d（payload=%u display=%d）", m_videoCount,
                 static_cast<unsigned>(vf.which_payload), vf.display);
@@ -301,8 +432,20 @@ bool RdeskSession::SendClipboard(const std::string& text) {
         std::string(reinterpret_cast<const char*>(buf), os.bytes_written)));
 }
 
-// ===== §5 编解码协商（client_proto.md）=====
+bool RdeskSession::SendVideoReceived() {
+    if (!m_link) return false;
+    hbb_Message msg = NewMsg();
+    msg.which_payload = hbb_Message_misc_tag;
+    msg.payload.misc.which_payload = hbb_Misc_video_received_tag;
+    msg.payload.misc.payload.video_received = true;
+    uint8_t buf[64];
+    pb_ostream_t os = pb_ostream_from_buffer(buf, sizeof(buf));
+    if (!pb_encode(&os, hbb_Message_fields, &msg)) return false;
+    return m_link->SendFrame(lrd::FrameEncode(
+        std::string(reinterpret_cast<const char*>(buf), os.bytes_written)));
+}
 
+// ===== §5 编解码协商（client_proto.md）=====
 RdeskSession::Codec RdeskSession::ChooseCodec(const PeerInfo& peer, const DecoderCaps& local) {
     // 候选 = 被控端能编 ∩ 本端能解；优先级 H265 > H264 > VP9 > VP8。
     // 本仓 proto 的 PeerInfo.encoding 无 vp9 位（仅 h264/h265/vp8/av1），

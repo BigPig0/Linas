@@ -3,8 +3,10 @@
 #include <cctype>
 #include <vector>
 
+#ifdef RDCORE_TLS
 #include <openssl/err.h>
 #include <openssl/ssl.h>
+#endif
 
 #include "rdcore/base64.h"
 #include "rdcore/log.h"
@@ -32,6 +34,7 @@ bool WsClient::Connect(const std::string& host, uint16_t port, const std::string
     SetSocketTimeout(m_fd, timeoutSec * 1000);
 
     if (tls) {
+#ifdef RDCORE_TLS
         SSL_CTX* ctx = SSL_CTX_new(TLS_client_method());
         if (ctx == nullptr) {
             err = "wss 上下文初始化失败";
@@ -62,6 +65,11 @@ bool WsClient::Connect(const std::string& host, uint16_t port, const std::string
         }
         m_ssl = ssl;
         m_sslCtx = ctx;
+#else
+        err = "此构建未启用 wss（需 RDCORE_TLS=ON）";
+        Close();
+        return false;
+#endif
     }
 
     const std::vector<uint8_t> nonce = RandomBytes(16);
@@ -100,6 +108,7 @@ bool WsClient::Connect(const std::string& host, uint16_t port, const std::string
 }
 
 void WsClient::Close() {
+#ifdef RDCORE_TLS
     if (m_ssl != nullptr) {
         SSL_shutdown(m_ssl);
         SSL_free(m_ssl);
@@ -109,6 +118,7 @@ void WsClient::Close() {
         SSL_CTX_free(m_sslCtx);
         m_sslCtx = nullptr;
     }
+#endif
     if (m_fd != kInvalidSocket) {
         CloseSocket(m_fd);
         m_fd = kInvalidSocket;
@@ -120,10 +130,13 @@ bool WsClient::SendAll(const std::string& data) {
     size_t sent = 0;
     while (sent < data.size()) {
         int n = 0;
+#ifdef RDCORE_TLS
         if (m_ssl != nullptr) {
             n = SSL_write(m_ssl, data.data() + sent,
                           static_cast<int>(data.size() - sent));
-        } else {
+        } else
+#endif
+        {
             n = ::send(m_fd, data.data() + sent,
                        static_cast<int>(data.size() - sent), 0);
         }
@@ -134,7 +147,9 @@ bool WsClient::SendAll(const std::string& data) {
 }
 
 int WsClient::RecvSome(char* buf, int len) {
+#ifdef RDCORE_TLS
     if (m_ssl != nullptr) return SSL_read(m_ssl, buf, len);
+#endif
     return ::recv(m_fd, buf, len, 0);
 }
 

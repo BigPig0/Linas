@@ -22,6 +22,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.linas.client.ui.backup.BackupScreen
+import com.linas.client.ui.rdesk.RdeskDevicesScreen
 import com.linas.client.ui.shares.SharesScreen
 
 @Composable
@@ -30,12 +31,14 @@ fun AccountScreen(username: String, role: String, server: String) {
     when (page) {
         PAGE_SHARES -> SharesScreen(onBack = { page = PAGE_PROFILE })
         PAGE_BACKUP -> BackupScreen(onBack = { page = PAGE_PROFILE })
+        PAGE_RDESK -> RdeskDevicesScreen(onBack = { page = PAGE_PROFILE })
         else -> Profile(
             username = username,
             role = role,
             server = server,
             onShares = { page = PAGE_SHARES },
             onBackup = { page = PAGE_BACKUP },
+            onRdesk = { page = PAGE_RDESK },
         )
     }
 }
@@ -47,6 +50,7 @@ private fun Profile(
     server: String,
     onShares: () -> Unit,
     onBackup: () -> Unit,
+    onRdesk: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(24.dp)) {
@@ -64,6 +68,13 @@ private fun Profile(
             supportingContent = { Text("自动把新照片上传到网盘") },
             trailingContent = { Icon(Icons.Filled.KeyboardArrowRight, contentDescription = null) },
             modifier = Modifier.fillMaxWidth().clickable(onClick = onBackup),
+        )
+        HorizontalDivider()
+        ListItem(
+            headlineContent = { Text("远程桌面") },
+            supportingContent = { Text("连接本服务器中登记的电脑（RustDesk 设备）") },
+            trailingContent = { Icon(Icons.Filled.KeyboardArrowRight, contentDescription = null) },
+            modifier = Modifier.fillMaxWidth().clickable(onClick = onRdesk),
         )
         HorizontalDivider()
         ListItem(
@@ -86,3 +97,4 @@ private fun LabeledValue(label: String, value: String) {
 private const val PAGE_PROFILE = 0
 private const val PAGE_SHARES = 1
 private const val PAGE_BACKUP = 2
+private const val PAGE_RDESK = 3

@@ -4,6 +4,10 @@
 #include <cstdio>
 #include <ctime>
 
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
+
 namespace lrd {
 
 /** 线程安全 localtime（Windows: localtime_s，POSIX: localtime_r） */
@@ -18,6 +22,14 @@ inline void LocalTime(const std::time_t* t, std::tm* out) {
 enum class LogLevel { Debug, Info, Warn, Error };
 
 inline void Log(LogLevel lv, const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+#ifdef __ANDROID__
+    // 桌面端写 stderr；Android 上 stderr 不进 logcat，统一走 liblog（tag=linasrd）
+    static const int kPrio[] = {ANDROID_LOG_DEBUG, ANDROID_LOG_INFO,
+                                ANDROID_LOG_WARN, ANDROID_LOG_ERROR};
+    __android_log_vprint(kPrio[static_cast<int>(lv)], "linasrd", fmt, ap);
+#else
     const char* tag = lv == LogLevel::Debug   ? "D"
                       : lv == LogLevel::Info  ? "I"
                       : lv == LogLevel::Warn  ? "W"
@@ -28,11 +40,10 @@ inline void Log(LogLevel lv, const char* fmt, ...) {
     char ts[16];
     std::strftime(ts, sizeof(ts), "%H:%M:%S", &tmBuf);
     std::fprintf(stderr, "%s %s [client] ", ts, tag);
-    va_list ap;
-    va_start(ap, fmt);
     std::vfprintf(stderr, fmt, ap);
-    va_end(ap);
     std::fputc('\n', stderr);
+#endif
+    va_end(ap);
 }
 
 } // namespace lrd

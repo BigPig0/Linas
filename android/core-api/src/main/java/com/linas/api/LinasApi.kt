@@ -290,6 +290,19 @@ class LinasApi(
 
     fun shareUrl(relative: String): String = absolute(relative)
 
+    // ---------- 远程桌面 ----------
+
+    suspend fun rdeskPeers(): RdeskPeersResponse = io {
+        json.decodeFromString(http.execute(http.buildRequest("/api/rdesk/peers")))
+    }
+
+    /** 本用户对这些设备的免密凭据；没有则需手输密码。 */
+    suspend fun rdeskCredentials(): Map<String, String> = io {
+        json.decodeFromString<RdeskCredentialsResponse>(
+            http.execute(http.buildRequest("/api/rdesk/credentials"))
+        ).credentials
+    }
+
     // ---------- 内部 ----------
 
     private fun absolute(path: String): String {

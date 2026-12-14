@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -46,7 +47,9 @@ public:
     /** 中继挂上后的会话收帧回调 */
     void OnFrame(FrameCb cb) { m_frameCb = std::move(cb); }
 
-    /** 发送一条会话 Message（传入已完成 BytesCodec 编码的整帧字节） */
+    /** 发送一条会话 Message（传入已完成 BytesCodec 编码的整帧字节）。
+     *  可从 UI 线程调用（Android 上收帧泵在后台线程）：内部加锁，保证一条帧
+     *  的字节不会和泵线程的 test_delay/pong 交叉写入。 */
     bool SendFrame(const std::string& frame);
 
     /** 中继会话收帧泵：阻塞至多 timeoutMs；连接断开时返回 false */
@@ -60,6 +63,7 @@ private:
     void CloseRelay();
 
     WsClient m_relayWs;          // 中继腿（/ws/relay WS 桥）
+    std::mutex m_txLock;         // 发送串行化（泵线程与 UI 输入线程共用此 WS）
     std::string m_relayBuf;      // 会话帧解析缓冲
     bool m_relayClosed = false;
     FrameCb m_frameCb;

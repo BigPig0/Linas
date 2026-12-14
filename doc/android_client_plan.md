@@ -9,7 +9,7 @@
 - **不复用 xamlui**：其 Android 后端只是合成骨架；Android 端用 Kotlin + Compose 独立实现。
 - **不移植 `client/core` 的 HTTP/WS**：那是阻塞式 POSIX socket 且只有 `http://`；
   Android 端 REST 用 OkHttp，WebSocket 用 OkHttp WS。
-- **`client/core` 只在远控模块复用**（NDK 编译 arm64）：rendezvous 信令、中继、
+- **`client/core` 只在远控模块复用**（NDK 编译 arm64-v8a / x86_64）：rendezvous 信令、中继、
   Message 协议、nanopb/cJSON 都已是平台无关代码（`proto/gen/*.pb.c` 已入库，
   构建时不需要 protoc）。
 - 服务端零改动：全部能力都有既有 REST/WS 接口。
@@ -70,7 +70,7 @@
 | P2 | 相册（缩略图+大图）、影视/音乐（ExoPlayer + 进度上报） | 代码完成 |
 | P3 | 下载任务、WS 通知、分享链接 | 代码完成 |
 | P4 | 照片自动备份（ContentObserver + WorkManager） | 代码完成 |
-| P5 | 远程桌面（NDK 复用 `client/core`） | 待做 |
+| P5 | 远程桌面（NDK 复用 `client/core`） | 代码完成（待真机验证） |
 
 ## 5. 风险与待决
 
@@ -85,8 +85,37 @@
 | 照片备份 | 开启后从最早的水位线开始按 100 张/批补传（首次 = 整个相册）；同名文件直接覆盖，「重新备份全部」会产生重复流量；`mount:` 根不支持。相册权限被拒时开关不会打开。 |
 | 视频兼容 | 优先原文件流（Range/206）；播放器报错自动切 `/api/videos/transcode`（H.264/AAC，720p）并从当前位置续播，顶部显示「转码」。 |
 | 播放进度 | 每 10 秒 POST `/api/videos/progress`，退出播放时补报一次；服务端按 95% 自动标记看完。 |
-| 远控打洞 | 蜂窝网络 UDP 打洞成功率低，按中继 21117 为主路径设计；触控坐标需按 `PeerInfo.displays` 归一化。 |
+| 远控打洞 | 蜂窝网络 UDP 打洞成功率低，按中继 21117 为主路径设计；触控坐标按 VP8 关键帧解出的分辨率归一化（`PeerInfo.displays` 是 nanopb 回调字段，暂未解析）。 |
+| 远控 TLS | Android 原生库不带 OpenSSL，只支持 `ws://`；`https` 部署的远程桌面用不了，需要后续把 `RDCORE_TLS` 打开并交叉编译 OpenSSL。 |
 | 16KB 页 | Android 15+ 要求 native 库 16KB 对齐，NDK 用 r27+ 构建。 |
+
+### P5 落地要点（远程桌面）
+
+- 原生库 `liblinasrd.so`：`android/app/src/main/cpp/` 只编
+  `rdesk_link/rdesk_session/ws_client/net/random` + `proto/gen/*.pb.c`，
+  不编 `http_client/linas_api`（它们依赖 OpenSSL + cJSON，Android 的 REST 走 OkHttp）。
+  因此不定义 `RDCORE_TLS`：`ws_client` 走纯 `ws://` 分支，与「暂不支持自签证书」一致。
+- nanopb 运行时（0.4.9）随 App 一起编在 `cpp/thirdparty/nanopb/`，版本必须与
+  `client/core/proto/gen/*.pb.h` 的 `PB_PROTO_HEADER_VERSION=40` 一致。
+- 连接参数从 `http.baseUrl` 拆（host/port/前缀），鉴权用登录令牌走
+  `/ws/id?token=` 与 `/ws/relay?token=`；设备列表与免密 hash 用
+  `GET /api/rdesk/peers`、`GET /api/rdesk/credentials`（普通用户即可，服务端按 owner 过滤）。
+  `https` 部署会把 `tls=true` 传给原生层，但 Android 构建没带 TLS，
+  会直接报「此构建未启用 wss」——远程桌面目前只支持 `http`/局域网。
+- 只声明 VP8 解码能力（`DecoderCaps.vp8 = true`），把协商钉死在 VP8；画面用
+  `MediaCodec`（`video/x-vnd.on2.vp8`）解到 `SurfaceView`，分辨率取 VP8 关键帧头
+  （`0x9d 0x01 0x2a` + 14bit 宽高），变化时重建解码器。
+- 视频帧解析：`VideoFrame.vp8s.frames[].data` 在 nanopb 里是回调字段，走默认解码会被
+  跳过；`rdesk_session.cpp` 里按 protobuf 线格式手工拆帧，每帧单独喂解码器。
+  每批帧后回 `Misc.video_received`，否则被控端不再推流。
+- 输入：`MouseEvent` 坐标按「被控端逻辑分辨率像素」发送，当前用 VP8 解出的分辨率
+  换算（`PeerInfo.displays` 是回调字段，暂未解析）；轻点 = 左键、拖动 = 按住左键、
+  「右键」开关后轻点 = 右键；文本走 `KeyEvent.seq` 通道。
+- 鼠标掩码与滚轮语义按官方 web 客户端（`www/rdesk-web/js/dist/index.js` 的
+  `send_mouse`）确认：`mask = type | (button << 3)`（低 3 位是事件类型，**不是**反过来），
+  滚轮是 `type=3` 且增量放在 `y` 轴（`{"type":"wheel","y":-1}`），界面用右侧上下按钮
+  发送 ±1。
+- **未做**：双指缩放、多显示器切换（只能看被控端当前屏）、剪贴板回传、音频。
 
 ## 6. 未定事项
 

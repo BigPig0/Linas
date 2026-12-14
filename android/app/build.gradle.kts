@@ -14,6 +14,24 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
+
+        // 远控原生库（client/core 的 rdesk 会话核心 + JNI）。只为真机/模拟器常见
+        // ABI 编，32 位设备不支持远控（其余功能不受影响）。
+        ndk {
+            abiFilters += listOf("arm64-v8a", "x86_64")
+        }
+        externalNativeBuild {
+            cmake {
+                // 用默认 c++_static，避免额外打包 libc++_shared.so
+                arguments += listOf("-DANDROID_STL=c++_static")
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+        }
     }
 
     buildTypes {

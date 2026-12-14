@@ -1,0 +1,72 @@
+package com.linas.client.ui.rdesk
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.linas.api.RdeskPeer
+import com.linas.client.AppContainer
+import com.linas.client.LinasApp
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class RdeskDevicesUiState(
+    val loading: Boolean = true,
+    val peers: List<RdeskPeer> = emptyList(),
+    /** 已有免密凭据的设备 → 直接连接，不必再输密码。 */
+    val savedCredentials: Set<String> = emptySet(),
+    val error: String? = null,
+)
+
+/**
+ * 可远控设备列表：`/api/rdesk/peers`（普通用户只看到归属自己的设备）
+ * + `/api/rdesk/credentials`（本用户的免密 hash，决定是否要输密码）。
+ */
+class RdeskDevicesViewModel(
+    application: Application,
+    private val container: AppContainer,
+) : AndroidViewModel(application) {
+    private val _state = MutableStateFlow(RdeskDevicesUiState())
+    val state: StateFlow<RdeskDevicesUiState> = _state.asStateFlow()
+
+    init {
+        load()
+    }
+
+    fun load() {
+        _state.update { it.copy(loading = true, error = null) }
+        viewModelScope.launch {
+            try {
+                val peers = container.api.rdeskPeers().peers
+                val creds = runCatching { container.api.rdeskCredentials() }.getOrDefault(emptyMap())
+                _state.update {
+                    it.copy(
+                        loading = false,
+                        peers = peers,
+                        savedCredentials = creds.keys,
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(loading = false, error = e.message ?: "加载设备失败") }
+            }
+        }
+    }
+
+    fun consumeError() {
+        _state.update { it.copy(error = null) }
+    }
+
+    companion object {
+        val Factory = viewModelFactory {
+            initializer {
+                val app = this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY] as LinasApp
+                RdeskDevicesViewModel(app, app.container)
+            }
+        }
+    }
+}

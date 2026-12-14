@@ -99,7 +99,7 @@ bool RdeskLink::ConnectRelay(const std::string& signalingHost, uint16_t signalin
         }
         return o;
     };
-    const std::string prefix = signalingPrefix.front() == '/' && !signalingPrefix.empty()
+    const std::string prefix = (!signalingPrefix.empty() && signalingPrefix.front() == '/')
                                    ? signalingPrefix : "/" + signalingPrefix;
 
     // ---- 1) WS 信令（主 HTTP 端口，Linas 令牌鉴权）----
@@ -209,6 +209,7 @@ bool RdeskLink::ConnectRelay(const std::string& signalingHost, uint16_t signalin
 
 bool RdeskLink::SendFrame(const std::string& frame) {
     if (!m_relayWs.IsOpen()) return false;
+    std::lock_guard<std::mutex> lk(m_txLock);
     return m_relayWs.SendBinary(FrameEncode(frame));
 }
 

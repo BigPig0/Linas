@@ -300,6 +300,41 @@ internal data class ShareLinkBody(
     val expiresSec: Long = 0,
 )
 
+// ---------- 远程桌面（/api/rdesk/*） ----------
+
+/** `GET /api/rdesk/peers`：普通用户只拿到 owner 是自己的设备。 */
+@Serializable
+data class RdeskPeersResponse(
+    val peers: List<RdeskPeer> = emptyList(),
+    val sessions: List<RdeskSessionInfo> = emptyList(),
+)
+
+@Serializable
+data class RdeskPeer(
+    val id: String = "",
+    val ip: String = "",
+    val alias: String = "",
+    val owner: String = "",
+    val lastSeen: Long = 0,
+    val online: Boolean = false,
+    val busy: Boolean = false,
+) {
+    /** 列表标题：优先用户设的别名，其次设备 ID。 */
+    val title: String get() = alias.ifEmpty { id }
+}
+
+/** 正被远控的设备（`sessions` 数组，5 秒粒度快照）。 */
+@Serializable
+data class RdeskSessionInfo(
+    val peerId: String = "",
+    val requester: String = "",
+    val started: Long = 0,
+)
+
+/** `GET /api/rdesk/credentials`：`{credentials: {peerId: hashB64}}`（当前用户私有）。 */
+@Serializable
+data class RdeskCredentialsResponse(val credentials: Map<String, String> = emptyMap())
+
 // ---------- WebSocket 事件 ----------
 
 /** `/ws` 推送：`{"topic":"download.task","data":{...}}`。 */
