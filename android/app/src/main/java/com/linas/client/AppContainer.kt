@@ -5,6 +5,7 @@ import com.linas.api.EventStream
 import com.linas.api.LinasApi
 import com.linas.api.TokenStore
 import com.linas.api.WsEvent
+import com.linas.client.backup.BackupPrefs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -16,6 +17,8 @@ import kotlinx.coroutines.flow.shareIn
 class AppContainer(context: Context) {
     val tokens = TokenStore(context)
     val api = LinasApi()
+    /** 照片备份设置（本地偏好，不涉密）。 */
+    val backup = BackupPrefs(context)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 

@@ -3,6 +3,7 @@ package com.linas.client
 import android.app.Application
 import coil.ImageLoader
 import coil.ImageLoaderFactory
+import com.linas.client.backup.PhotoBackup
 
 class LinasApp : Application(), ImageLoaderFactory {
     lateinit var container: AppContainer
@@ -11,6 +12,8 @@ class LinasApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        // 开启过照片备份就恢复 MediaStore 观察者与周期任务（未登录时工作项会直接退出）
+        PhotoBackup.reconcile(this, container.backup)
     }
 
     /**

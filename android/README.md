@@ -31,7 +31,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 版本锁定在 `build.gradle.kts`：AGP 8.7.3 / Gradle 8.9 / Kotlin 2.0.21 /
 Compose BOM 2024.10.01 / OkHttp 4.12.0 / kotlinx-serialization 1.7.3 /
-Coil 2.7.0 / Media3 1.4.1。`compileSdk=35`、`minSdk=26`、`targetSdk=35`。
+Coil 2.7.0 / Media3 1.4.1 / WorkManager 2.9.1。`compileSdk=35`、`minSdk=26`、`targetSdk=35`。
 
 ## 服务器地址与 HTTPS
 
@@ -45,7 +45,7 @@ Coil 2.7.0 / Media3 1.4.1。`compileSdk=35`、`minSdk=26`、`targetSdk=35`。
 
 ```
 android/
-  app/        应用壳：登录 / 文件 / 相册 / 影视 / 下载 / 我的
+  app/        应用壳：登录 / 文件 / 相册 / 影视 / 下载 / 我的（含照片备份、分享链接）
   core-api/   REST 客户端（OkHttp + kotlinx.serialization）、WS 事件流与令牌存储
 ```
 
@@ -56,7 +56,7 @@ android/
 
 令牌用 Android Keystore 的 AES-GCM 加密后存 SharedPreferences（不上传、不明文）。
 
-## 当前范围（P0 + P1 + P2 + P3）
+## 当前范围（P0 + P1 + P2 + P3 + P4）
 
 已实现：
 
@@ -73,6 +73,9 @@ android/
   进度靠 `/ws` 的 `download.*` 事件实时刷新，断线时 3 秒轮询兜底
 - 分享链接：文件/目录菜单直接创建（口令、7/30 天有效期），「我的 → 分享链接」里
   统一复制与撤销；其他设备改动文件时当前目录按 `fs.change` 自动刷新
+- 照片自动备份：「我的 → 照片备份」开启后，拍照/截图后自动上传到选定网盘/共享根，
+  按「年-月」分目录（首次开启会按时间顺序补传已有照片）；可选仅 Wi-Fi、立即备份、
+  重新备份全部，显示上次时间与最近错误
 
 未实现（按 `../doc/android_client_plan.md` 的阶段推进）：
 
@@ -81,7 +84,6 @@ android/
 - 播放：字幕、音轨/清晰度切换、投屏
 - 断点续传（`/api/files/upload/init` + `PATCH` + `/complete`）
 - 回收站视图与恢复
-- 照片自动备份（ContentObserver + WorkManager）
 - 远程桌面（NDK 复用 `client/core`）
 - 自签证书信任、单元测试
 
@@ -96,3 +98,5 @@ android/
   事件流只由界面订阅者驱动：无人订阅 5 秒后断开，异常时 3 秒重连。
 - 离线下载的目标位置来自 `/api/downloads/roots`，与 `/api/files/roots` 是两份清单；
   分享链接只支持网盘/共享根，本地文件夹（`mount:`）根不出现该菜单项。
+- 照片备份的游标是 `(DATE_ADDED, _ID)`：同一秒可能有多张照片，只比秒会在批次边界漏图。
+  观察者只是加速，周期任务（6 小时）兜底；`mount:` 根不支持自动备份。

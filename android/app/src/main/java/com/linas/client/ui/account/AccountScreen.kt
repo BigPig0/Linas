@@ -21,6 +21,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.linas.client.ui.backup.BackupScreen
 import com.linas.client.ui.shares.SharesScreen
 
 @Composable
@@ -28,7 +29,14 @@ fun AccountScreen(username: String, role: String, server: String) {
     var page by rememberSaveable { mutableIntStateOf(PAGE_PROFILE) }
     when (page) {
         PAGE_SHARES -> SharesScreen(onBack = { page = PAGE_PROFILE })
-        else -> Profile(username = username, role = role, server = server, onShares = { page = PAGE_SHARES })
+        PAGE_BACKUP -> BackupScreen(onBack = { page = PAGE_PROFILE })
+        else -> Profile(
+            username = username,
+            role = role,
+            server = server,
+            onShares = { page = PAGE_SHARES },
+            onBackup = { page = PAGE_BACKUP },
+        )
     }
 }
 
@@ -38,6 +46,7 @@ private fun Profile(
     role: String,
     server: String,
     onShares: () -> Unit,
+    onBackup: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(24.dp)) {
@@ -49,6 +58,13 @@ private fun Profile(
             LabeledValue("角色", role.ifEmpty { "-" })
             LabeledValue("服务器", server)
         }
+        HorizontalDivider()
+        ListItem(
+            headlineContent = { Text("照片备份") },
+            supportingContent = { Text("自动把新照片上传到网盘") },
+            trailingContent = { Icon(Icons.Filled.KeyboardArrowRight, contentDescription = null) },
+            modifier = Modifier.fillMaxWidth().clickable(onClick = onBackup),
+        )
         HorizontalDivider()
         ListItem(
             headlineContent = { Text("分享链接") },
@@ -69,3 +85,4 @@ private fun LabeledValue(label: String, value: String) {
 
 private const val PAGE_PROFILE = 0
 private const val PAGE_SHARES = 1
+private const val PAGE_BACKUP = 2
