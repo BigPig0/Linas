@@ -3689,6 +3689,7 @@ async function openVideoPlayer(id, kind) {
               '</select></label>'
             : '') +
           '<span class="vbar-spacer"></span>' +
+          '<button id="vPageFull" type="button" title="网页全屏：铺满网页区域">▤</button>' +
           '<button id="vPip" type="button" title="画中画">◫</button>' +
           '<button id="vFull" type="button" title="全屏（F）">⛶</button>' +
           '<span id="vHintT"></span>' +
@@ -3884,6 +3885,19 @@ async function openVideoPlayer(id, kind) {
       notify('当前浏览器不支持画中画');
   };
   overlay.querySelector('#vFull').onclick = toggleFull;
+  /* 网页全屏：视频区铺满网页可视区（不调系统全屏），Esc 退出 */
+  const setPageFull = (on) => {
+    const box = overlay.querySelector('.vplayer-box');
+    if(!box) return;
+    overlay.classList.toggle('vpage-full', on);
+    const btn = overlay.querySelector('#vPageFull');
+    if(btn) btn.textContent = on ? '✕ 网页全屏' : '▤';
+    updateSeek();
+    showControls();
+  };
+  overlay.querySelector('#vPageFull').onclick = () => {
+    setPageFull(!overlay.classList.contains('vpage-full'));
+  };
   rate.onchange = () => { player.playbackRate = Number(rate.value) || 1; };
   if(vol) {
     vol.oninput = () => {
@@ -4042,7 +4056,14 @@ async function openVideoPlayer(id, kind) {
     else if(e.key === 'f' || e.key === 'F') { e.preventDefault(); toggleFull(); }
     else if(e.key === 'm' || e.key === 'M') { e.preventDefault(); toggleMute(); }
     else if((e.key === 'n' || e.key === 'N') && info.nextEpisodeId) { e.preventDefault(); playNext(); }
-    else if(e.key === 'Escape') { e.preventDefault(); close(); }
+    else if(e.key === 'Escape') {
+      e.preventDefault();
+      if(overlay.classList.contains('vpage-full')) {
+        setPageFull(false);
+      } else {
+        close();
+      }
+    }
   };
   document.addEventListener('keydown', onKey);
   videoKeyHandler = onKey;

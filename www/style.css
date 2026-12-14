@@ -2646,3 +2646,14 @@ table.mount-files td.name > .file-name { display: inline-block;
 .vcontrols #vHintT { color: rgba(255,255,255,.75); font-size: 12px; }
 .vbar-spacer { flex: 1 1 auto; }
 .vplayer-stage .vnext-card { bottom: 110px; }
+
+/* ==================== 播放器「网页全屏」：铺满网页可视区 ==================== */
+.modal.vpage-full { padding: 0; }
+.modal.vpage-full .modal-box { width: 100vw; max-width: 100vw; height: 100vh;
+  max-height: 100vh; padding: 0; border-radius: 0; overflow: hidden; }
+.modal.vpage-full .vplayer-box { width: 100vw; height: 100vh; }
+.modal.vpage-full .vplayer-head,
+.modal.vpage-full #vHint,
+.modal.vpage-full .modal-actions { display: none; }
+.modal.vpage-full .vplayer-stage { width: 100%; height: 100vh; max-height: 100vh;
+  aspect-ratio: auto; flex: 1 1 auto; border-radius: 0; }
