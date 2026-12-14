@@ -940,8 +940,8 @@ void CTranscodeSession::Worker() {
                         : lastDts + tsStep;
                 if(packet->pts == AV_NOPTS_VALUE)
                     packet->pts = packet->dts;
-                if(packet->pts < packet->dts)
-                    packet->pts = packet->dts;
+                // 注意：B 帧的 pts 可以小于 dts（解码序 ≠ 显示序），
+                // movenc 会写成 ctts 偏移；强行钳制会破坏显示顺序 → 画面抖动
                 lastDts = packet->dts;
                 packet->stream_index = out.video->index;
                 av_interleaved_write_frame(out.mux, packet);
