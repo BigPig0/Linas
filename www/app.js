@@ -3649,7 +3649,7 @@ async function openVideoPlayer(id, kind) {
       '</div>' +
     '</div>' +
     '<div class="vplayer-stage" id="vStage">' +
-      '<video id="vPlayer" autoplay playsinline controls preload="metadata"></video>' +
+      '<video id="vPlayer" autoplay playsinline preload="metadata"></video>' +
       '<div class="vnext-card" id="vNextCard" hidden>' +
         '<strong id="vNextTitle">下一集</strong>' +
         '<div class="vnext-actions">' +
@@ -3657,40 +3657,43 @@ async function openVideoPlayer(id, kind) {
           '<button id="vNextCancel" type="button">取消</button>' +
         '</div>' +
       '</div>' +
-    '</div>' +
-    '<div class="vseek">' +
-      '<span id="vCur">0:00</span>' +
-      '<div class="vseek-track" id="vSeekTrack">' +
-        '<i class="vseek-buf" id="vSeekBuf"></i>' +
-        '<i class="vseek-fill" id="vSeekFill"></i>' +
+      '<div class="vcontrols" id="vControls">' +
+        '<div class="vseek">' +
+          '<span id="vCur">0:00</span>' +
+          '<div class="vseek-track" id="vSeekTrack">' +
+            '<i class="vseek-buf" id="vSeekBuf"></i>' +
+            '<i class="vseek-fill" id="vSeekFill"></i>' +
+          '</div>' +
+          '<span id="vDur">--:--</span>' +
+        '</div>' +
+        '<div class="vplayer-bar">' +
+          '<button id="vPlayPause" type="button" title="播放/暂停（空格）">⏸</button>' +
+          '<button id="vBack10" type="button" title="后退 10 秒（←）">−10s</button>' +
+          '<button id="vFwd10" type="button" title="前进 10 秒（→）">+10s</button>' +
+          '<button id="vMute" type="button" title="静音（M）">🔊</button>' +
+          '<input id="vVol" type="range" min="0" max="1" step="0.05" value="1" title="音量">' +
+          '<label>倍速<select id="vRate">' +
+            ['0.75', '1', '1.25', '1.5', '2'].map(r =>
+              `<option value="${r}"${r === '1' ? ' selected' : ''}>${r}×</option>`).join('') +
+          '</select></label>' +
+          (audioTracks.length > 1
+            ? '<label>音轨<select id="vAudio">' +
+              '<option value="-1">自动</option>' +
+              audioTracks.map(t =>
+                `<option value="${t.streamIndex}">${esc(audioTrackLabel(t))}</option>`).join('') +
+              '</select></label>'
+            : '') +
+          (subs.length
+            ? '<label>字幕<select id="vSubs"><option value="-1">关闭</option>' +
+              subs.map((s, i) => `<option value="${i}">${esc(s.name)}</option>`).join('') +
+              '</select></label>'
+            : '') +
+          '<span class="vbar-spacer"></span>' +
+          '<button id="vPip" type="button" title="画中画">◫</button>' +
+          '<button id="vFull" type="button" title="全屏（F）">⛶</button>' +
+          '<span id="vHintT"></span>' +
+        '</div>' +
       '</div>' +
-      '<span id="vDur">--:--</span>' +
-    '</div>' +
-    '<div class="vplayer-bar">' +
-      '<button id="vPlayPause" type="button" title="播放/暂停（空格）">⏸</button>' +
-      '<button id="vBack10" type="button" title="后退 10 秒（←）">−10s</button>' +
-      '<button id="vFwd10" type="button" title="前进 10 秒（→）">+10s</button>' +
-      '<button id="vMute" type="button" title="静音（M）">🔊</button>' +
-      '<input id="vVol" type="range" min="0" max="1" step="0.05" value="1" title="音量">' +
-      '<label>倍速<select id="vRate">' +
-        ['0.75', '1', '1.25', '1.5', '2'].map(r =>
-          `<option value="${r}"${r === '1' ? ' selected' : ''}>${r}×</option>`).join('') +
-      '</select></label>' +
-      (audioTracks.length > 1
-        ? '<label>音轨<select id="vAudio">' +
-          '<option value="-1">自动</option>' +
-          audioTracks.map(t =>
-            `<option value="${t.streamIndex}">${esc(audioTrackLabel(t))}</option>`).join('') +
-          '</select></label>'
-        : '') +
-      (subs.length
-        ? '<label>字幕<select id="vSubs"><option value="-1">关闭</option>' +
-          subs.map((s, i) => `<option value="${i}">${esc(s.name)}</option>`).join('') +
-          '</select></label>'
-        : '') +
-      '<button id="vPip" type="button">画中画</button>' +
-      '<button id="vFull" type="button" title="全屏（F）">全屏</button>' +
-      '<span class="muted" id="vHintT"></span>' +
     '</div>' +
     '<div class="muted" id="vHint"></div>' +
     '<div class="modal-actions"><button id="vClose" type="button">关闭</button></div>' +
@@ -3787,10 +3790,7 @@ async function openVideoPlayer(id, kind) {
     mode = v === '0' ? 'direct' : (v === 'copy' ? 'copy' : 'transcode');
     streamOffset = mode === 'direct' ? 0 : s;
     pendingSeek = mode === 'direct' ? s : 0;
-    // 直连：原生控制条（原始进度条 + 画中画/全屏）；转码：自定义可定位进度条
-    player.controls = mode === 'direct';
-    const seekRow = overlay.querySelector('.vseek');
-    if(seekRow) seekRow.hidden = mode === 'direct';
+    player.controls = false;      // 统一使用自定义控制条（自动隐藏/画中画/全屏）
     const audioQ = audioSel >= 0 ? `&audioStream=${audioSel}` : '';
     if(mode === 'direct')
       player.src = directSrc;
@@ -3896,6 +3896,44 @@ async function openVideoPlayer(id, kind) {
     };
   }
   if(subsSel) subsSel.onchange = applySubs;
+
+  /* 控制条：仿原生——播放时鼠标静止自动隐藏，移动/暂停时显示 */
+  const controlsEl = overlay.querySelector('#vControls');
+  const stageEl = overlay.querySelector('#vStage');
+  let hideTimer = 0;
+  const showControls = () => {
+    if(!controlsEl) return;
+    controlsEl.classList.remove('vhidden');
+    if(hideTimer) { clearTimeout(hideTimer); hideTimer = 0; }
+    if(!player.paused)
+      hideTimer = setTimeout(() => controlsEl.classList.add('vhidden'), 2600);
+  };
+  if(stageEl) {
+    stageEl.addEventListener('pointermove', showControls);
+    stageEl.addEventListener('pointerdown', showControls);
+    stageEl.addEventListener('mouseleave', () => {
+      if(controlsEl && !player.paused) controlsEl.classList.add('vhidden');
+    });
+    // 单击视频：播放/暂停；双击：全屏（延迟判定避免双击被单击吃掉）
+    let clickTimer = 0;
+    stageEl.addEventListener('click', (e) => {
+      if(e.target.closest('.vcontrols') || e.target.closest('#vNextCard')) return;
+      if(clickTimer) return;
+      clickTimer = setTimeout(() => { clickTimer = 0; togglePlay(); }, 220);
+    });
+    stageEl.addEventListener('dblclick', (e) => {
+      if(e.target.closest('.vcontrols') || e.target.closest('#vNextCard')) return;
+      if(clickTimer) { clearTimeout(clickTimer); clickTimer = 0; }
+      toggleFull();
+    });
+  }
+  player.addEventListener('play', () => {
+    showControls();
+  });
+  player.addEventListener('pause', () => {
+    if(hideTimer) { clearTimeout(hideTimer); hideTimer = 0; }
+    if(controlsEl) controlsEl.classList.remove('vhidden');
+  });
   if(audioSelEl) audioSelEl.onchange = () => {
     audioSel = Number(audioSelEl.value);
     const wasPlaying = !player.paused;
