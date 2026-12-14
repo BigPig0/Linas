@@ -655,6 +655,7 @@ void CTranscodeSession::Worker() {
     AVFrame* aframe = nullptr;
     AVPacket* packet = nullptr;
     std::string fatal;
+    std::vector<AVPacket*> vPending;  // 直通模式：缺 dts 的前几个视频包（等回填）
 
     auto cleanup = [&]() {
         if(out.fifo != nullptr)
@@ -682,6 +683,9 @@ void CTranscodeSession::Worker() {
             av_frame_free(&aframe);
         if(packet != nullptr)
             av_packet_free(&packet);
+        for(AVPacket* p : vPending)
+            av_packet_free(&p);
+        vPending.clear();
         if(in != nullptr)
             avformat_close_input(&in);
         Finish(fatal);
@@ -907,7 +911,9 @@ void CTranscodeSession::Worker() {
 
     AVFrame* rgb = nullptr;
     int64_t tsOffset = -1;      // 直通模式：seek 后的时间戳偏移（归零）
-    int64_t lastDts = -1;       // 直通模式：输出 dts 必须严格单调
+    int64_t lastDts = AV_NOPTS_VALUE;  // 输出 dts 单调基线
+    int64_t vShift = 0;         // 回填负 dts 时对视频时间轴的整体平移
+    bool sawVDts = false;       // 是否已见到带 dts 的视频包
     const int64_t tsStep = std::max<int64_t>(1, av_rescale_q(
         1, av_inv_q(vIn->avg_frame_rate.num > 0 ? vIn->avg_frame_rate
                                                : AVRational{30, 1}),
@@ -932,19 +938,61 @@ void CTranscodeSession::Worker() {
                     if(packet->dts != AV_NOPTS_VALUE) packet->dts -= tsOffset;
                     if(packet->pts != AV_NOPTS_VALUE) packet->pts -= tsOffset;
                 }
-                // mkv 的 pts 是显示顺序（B 帧会回跳），不能当 dts 用；
-                // dts 缺失或乱序时用帧间隔计数兜底，保证严格单调
-                if(packet->dts == AV_NOPTS_VALUE || packet->dts <= lastDts)
-                    packet->dts = lastDts < 0
-                        ? (packet->pts != AV_NOPTS_VALUE ? packet->pts : 0)
-                        : lastDts + tsStep;
-                if(packet->pts == AV_NOPTS_VALUE)
-                    packet->pts = packet->dts;
-                // 注意：B 帧的 pts 可以小于 dts（解码序 ≠ 显示序），
-                // movenc 会写成 ctts 偏移；强行钳制会破坏显示顺序 → 画面抖动
-                lastDts = packet->dts;
-                packet->stream_index = out.video->index;
-                av_interleaved_write_frame(out.mux, packet);
+                // mkv 前几包可能缺 dts（解复用器要积累足够包才能算出重排序 dts）：
+                // 先缓冲，等第一个带 dts 的包到达后按帧间隔往回回填，
+                // 整条视频时间轴（dts+pts）若出现负值则整体平移（保 ctts 不变）
+                if(packet->dts == AV_NOPTS_VALUE) {
+                    vPending.push_back(av_packet_clone(packet));
+                    av_packet_unref(packet);
+                    continue;
+                }
+                if(!sawVDts) {
+                    sawVDts = true;
+                    int64_t back = packet->dts;
+                    std::vector<int64_t> dtsList;
+                    for(size_t k = 0; k < vPending.size(); ++k) {
+                        back -= tsStep;
+                        dtsList.push_back(back);
+                    }
+                    std::reverse(dtsList.begin(), dtsList.end());
+                    int64_t minD = packet->dts;
+                    for(int64_t d : dtsList)
+                        if(d < minD) minD = d;
+                    if(minD < 0)
+                        vShift = -minD;
+                    for(size_t k = 0; k < vPending.size(); ++k) {
+                        AVPacket* p = vPending[k];
+                        p->dts = dtsList[k] + vShift;
+                        p->pts += vShift;
+                        if(lastDts != AV_NOPTS_VALUE && p->dts <= lastDts)
+                            p->dts = lastDts + 1;
+                        lastDts = p->dts;
+                        p->stream_index = out.video->index;
+                        av_interleaved_write_frame(out.mux, p);
+                        av_packet_free(&p);
+                    }
+                    vPending.clear();
+                    packet->dts += vShift;
+                    packet->pts += vShift;
+                    if(packet->dts <= lastDts)
+                        packet->dts = lastDts + 1;
+                    if(packet->pts < packet->dts)
+                        packet->pts = packet->dts;
+                    lastDts = packet->dts;
+                    packet->stream_index = out.video->index;
+                    av_interleaved_write_frame(out.mux, packet);
+                } else {
+                    // 后续包：真实 dts 序列直接透传（B 帧的 pts 回跳必须保留）
+                    packet->dts += vShift;
+                    packet->pts += vShift;
+                    if(packet->dts == AV_NOPTS_VALUE || packet->dts <= lastDts)
+                        packet->dts = lastDts + tsStep;   // 防御性单调兜底
+                    if(packet->pts == AV_NOPTS_VALUE)
+                        packet->pts = packet->dts;
+                    lastDts = packet->dts;
+                    packet->stream_index = out.video->index;
+                    av_interleaved_write_frame(out.mux, packet);
+                }
             } else if(avcodec_send_packet(vdec, packet) == 0) {
                 while(avcodec_receive_frame(vdec, vframe) == 0) {
                     if(rgb == nullptr) {
@@ -1017,6 +1065,21 @@ void CTranscodeSession::Worker() {
             }
         }
         av_packet_unref(packet);
+    }
+
+    // 流结束仍未见到 dts（极罕见）：把缓冲的直通包按 pts 顺序直接写出
+    if(m_options.copyVideo && !vPending.empty()) {
+        int64_t seq = lastDts != AV_NOPTS_VALUE ? lastDts + tsStep : 0;
+        for(AVPacket* p : vPending) {
+            p->dts = seq;
+            p->pts = seq;
+            seq += tsStep;
+            lastDts = p->dts;
+            p->stream_index = out.video->index;
+            av_interleaved_write_frame(out.mux, p);
+            av_packet_free(&p);
+        }
+        vPending.clear();
     }
 
     // flush
