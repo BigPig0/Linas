@@ -230,6 +230,49 @@ data class VideoItem(
     val streamUrl: String = "",
 )
 
+/** `/api/videos/item` 的外挂/内嵌字幕条目（服务端统一转成 WebVTT）。 */
+@Serializable
+data class SubtitleTrack(
+    /** `file` = 外挂字幕；`embedded` = 容器内嵌文本字幕。 */
+    val kind: String = "",
+    val index: Int = -1,
+    val track: Int = -1,
+    val name: String = "",
+    val lang: String = "",
+    val format: String = "",
+    /** 图形字幕（PGS/VobSub）无法转文本时为 false。 */
+    val webPlayable: Boolean = false,
+    /** 相对路径，已带 `index=` 或 `track=`。 */
+    val url: String = "",
+)
+
+/** 容器内音轨（`ffprobe` 探测）。 */
+@Serializable
+data class AudioTrack(
+    val streamIndex: Int = 0,
+    val codec: String = "",
+    val language: String = "",
+    val title: String = "",
+    val channels: Int = 0,
+    val sampleRate: Int = 0,
+    val browserSupported: Boolean = true,
+)
+
+/** `/api/videos/item` 详情里播放器需要的部分。 */
+@Serializable
+data class VideoDetail(
+    val id: Long = 0,
+    val kind: String = "",
+    val title: String = "",
+    val subtitles: List<SubtitleTrack> = emptyList(),
+    val audioTracks: List<AudioTrack> = emptyList(),
+    /** 默认音轨是 TrueHD/DTS/AC3 等浏览器解不了的编码。 */
+    val audioUnsupported: Boolean = false,
+    val durationSec: Double = 0.0,
+    val positionMs: Long? = null,
+    val watched: Boolean = false,
+)
+
 @Serializable
 internal data class ProgressBody(
     val id: Long,

@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.linas.api.SubtitleTrack
+import com.linas.api.VideoDetail
 import com.linas.api.VideoItem
 import com.linas.client.AppContainer
 import com.linas.client.LinasApp
@@ -42,7 +44,23 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
     /** 播放器复用 REST 客户端（带令牌）的 OkHttp，Range/鉴权都由它处理。 */
     fun httpClient(): okhttp3.OkHttpClient = api.http.okHttp
 
-    fun transcodeUrl(item: VideoItem): String = api.transcodeUrl(item)
+    fun transcodeUrl(
+        item: VideoItem,
+        videoCopy: Boolean = false,
+        audioStream: Int? = null,
+        startSec: Long = 0,
+    ): String = api.transcodeUrl(
+        item,
+        videoCopy = videoCopy,
+        audioStream = audioStream,
+        startSec = startSec,
+    )
+
+    fun subtitleUrl(sub: SubtitleTrack, offsetSec: Long = 0L): String =
+        api.subtitleUrl(sub, offsetSec)
+
+    /** 播放器详情：字幕清单与容器音轨。 */
+    suspend fun detail(item: VideoItem): VideoDetail = api.videoDetail(item)
 
     fun posterUrl(item: VideoItem): String? = api.posterUrl(item)
 

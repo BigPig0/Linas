@@ -327,9 +327,36 @@ class LinasApi(
     }
 
     /** 音轨/容器浏览器解不了时兜底：服务端转码成 H.264 + AAC。 */
-    fun transcodeUrl(item: VideoItem, maxHeight: Int = 720): String {
+    /** 详情：只有播放器需要的字幕/音轨字段。 */
+    suspend fun videoDetail(item: VideoItem): VideoDetail = io {
         val audio = if (item.kind == "audio") "&kind=audio" else ""
-        return absolute("/api/videos/transcode?id=${item.id}&maxHeight=$maxHeight$audio")
+        json.decodeFromString(
+            http.execute(http.buildRequest("/api/videos/item?id=${item.id}$audio"))
+        )
+    }
+
+    /** 字幕地址（服务端统一输出 WebVTT）；[offsetSec] 让字幕对齐转码/续播流的 0 点。 */
+    fun subtitleUrl(sub: SubtitleTrack, offsetSec: Long = 0L): String =
+        absolute(sub.url + if (offsetSec > 0) "&offset=$offsetSec" else "")
+
+    /**
+     * 在线转码地址。[videoCopy] 只转音频（视频直通），用于默认音轨浏览器解不了
+     * 或用户指定了非默认音轨；[audioStream] 是容器里的音轨流序号。
+     */
+    fun transcodeUrl(
+        item: VideoItem,
+        maxHeight: Int = 720,
+        videoCopy: Boolean = false,
+        audioStream: Int? = null,
+        startSec: Long = 0,
+    ): String {
+        val audio = if (item.kind == "audio") "&kind=audio" else ""
+        return buildString {
+            append(absolute("/api/videos/transcode?id=${item.id}&maxHeight=$maxHeight$audio"))
+            if (videoCopy) append("&video=copy")
+            if (audioStream != null) append("&audioStream=").append(audioStream)
+            if (startSec > 0) append("&start=").append(startSec)
+        }
     }
 
     suspend fun saveProgress(item: VideoItem, positionMs: Long, durationMs: Long) {

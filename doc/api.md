@@ -236,7 +236,7 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | GET | `/api/videos/episode-thumb?id=` | 登录 | 单集缩略图（首次返回剧集海报并异步抽帧，之后返回 `e-<id>.png`） |
 | GET | `/api/videos/poster?id=&kind=` | 登录 | 封面（抽帧生成或本地 poster.jpg）；`kind=audio` 查音乐封面 |
 | GET | `/api/videos/stream?id=&kind=` | 登录 | 原文件播放（支持 Range/206）；`kind=audio` 查音乐表 |
-| GET | `/api/videos/transcode?id=&maxHeight=&vBitrate=&aBitrate=&start=` | 登录 | **在线转码**为 H.264/AAC 的 fMP4（分块流式）；无编码器时 501 |
+| GET | `/api/videos/transcode?id=&maxHeight=&vBitrate=&aBitrate=&start=&video=copy&audioStream=` | 登录 | **在线转码**为 H.264/AAC 的 fMP4（分块流式）；`video=copy` 只修音轨（视频直通）、`audioStream=<ffprobe 流序号>` 指定容器音轨；无编码器时 501 |
 | GET | `/api/videos/subtitle?id=&index=` | 登录 | 外挂字幕；SRT 自动转 WebVTT |
 | POST | `/api/videos/progress` | 登录 | `{id,kind,positionMs,durationMs,watched}`；`kind=audio` 写音乐进度；≥95% 自动标记看完 |
 

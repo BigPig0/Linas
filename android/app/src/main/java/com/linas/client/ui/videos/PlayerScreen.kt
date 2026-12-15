@@ -1,5 +1,6 @@
 package com.linas.client.ui.videos
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -12,16 +13,21 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,6 +41,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -43,6 +50,8 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
+import com.linas.api.AudioTrack
+import com.linas.api.VideoDetail
 import com.linas.api.VideoItem
 import com.linas.client.R
 import kotlinx.coroutines.delay
@@ -59,11 +68,30 @@ fun PlayerScreen(
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
-    var fallback by remember(item.kind, item.id) { mutableStateOf(false) }
+    var detail by remember(item.kind, item.id) { mutableStateOf<VideoDetail?>(null) }
     var lastPosition by remember(item.kind, item.id) {
         mutableLongStateOf(item.positionMs ?: 0L)
     }
     var failure by remember(item.kind, item.id) { mutableStateOf<String?>(null) }
+    /** 走 `/api/videos/transcode`：原文件解不了时自动切换，选音轨时也会主动切。 */
+    var transcode by remember(item.kind, item.id) { mutableStateOf(false) }
+    /** 手动指定的容器音轨流序号；null = 默认音轨。 */
+    var audioStream by remember(item.kind, item.id) { mutableStateOf<Int?>(null) }
+    /** 字幕下标（[subs] 内，-1 = 关闭）。 */
+    var subIndex by remember(item.kind, item.id) { mutableIntStateOf(-1) }
+
+    // 详情：字幕清单与容器音轨；默认音轨浏览器解不了时直接「视频直通 + 音频转 AAC」
+    LaunchedEffect(item.kind, item.id) {
+        val info = runCatching { viewModel.detail(item) }.getOrNull() ?: return@LaunchedEffect
+        detail = info
+        if (info.audioUnsupported && item.kind != "audio") transcode = true
+    }
+
+    val subs = detail?.subtitles.orEmpty().filter { it.webPlayable }
+    val tracks = detail?.audioTracks.orEmpty()
+    val useTranscode = transcode || audioStream != null
+    val copyVideo = item.kind != "audio" &&
+        (audioStream != null || detail?.audioUnsupported == true)
 
     val sourceFactory = remember {
         DefaultMediaSourceFactory(OkHttpDataSource.Factory(viewModel.httpClient()))
@@ -75,9 +103,9 @@ fun PlayerScreen(
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
-                if (!fallback && item.kind != "audio") {
+                if (!transcode && item.kind != "audio") {
                     lastPosition = exoPlayer.currentPosition.coerceAtLeast(lastPosition)
-                    fallback = true
+                    transcode = true
                 } else {
                     failure = "播放失败：${error.errorCodeName}"
                 }
@@ -91,10 +119,39 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(fallback) {
-        val url = if (fallback) viewModel.transcodeUrl(item) else viewModel.streamUrl(item)
-        val start = if (fallback) lastPosition else (item.positionMs ?: 0L)
-        exoPlayer.setMediaItem(MediaItem.fromUri(url), start.coerceAtLeast(0L))
+    // 换源/换字幕都重建 MediaItem：字幕用外挂 VTT（带令牌的 OkHttp 取），
+    // 转码流从 0 开始计时，字幕整体平移对齐。
+    LaunchedEffect(useTranscode, audioStream, subIndex) {
+        val position = exoPlayer.currentPosition
+        val start = if (position > 0) position else lastPosition
+        lastPosition = start
+        val url = if (useTranscode) {
+            viewModel.transcodeUrl(
+                item,
+                videoCopy = copyVideo,
+                audioStream = audioStream,
+                startSec = start / 1000,
+            )
+        } else {
+            viewModel.streamUrl(item)
+        }
+        val builder = MediaItem.Builder().setUri(url)
+        subs.getOrNull(subIndex)?.let { sub ->
+            val offsetSec = if (useTranscode) start / 1000 else 0L
+            builder.setSubtitleConfigurations(
+                listOf(
+                    MediaItem.SubtitleConfiguration.Builder(
+                        Uri.parse(viewModel.subtitleUrl(sub, offsetSec))
+                    )
+                        .setMimeType("text/vtt")
+                        .setLanguage(sub.lang.ifBlank { "und" })
+                        .setLabel(sub.name)
+                        .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                        .build()
+                )
+            )
+        }
+        exoPlayer.setMediaItem(builder.build(), start.coerceAtLeast(0L))
         exoPlayer.prepare()
         exoPlayer.playWhenReady = true
     }
@@ -186,7 +243,88 @@ fun PlayerScreen(
                     )
                 }
             }
-            if (fallback) {
+            if (subs.isNotEmpty()) {
+                Box {
+                    var open by remember { mutableStateOf(false) }
+                    TextButton(onClick = { open = true }) {
+                        Text(
+                            text = subs.getOrNull(subIndex)?.name ?: "字幕",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 96.dp),
+                        )
+                    }
+                    DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                        DropdownMenuItem(
+                            text = { Text("关闭字幕") },
+                            onClick = {
+                                open = false
+                                subIndex = -1
+                            },
+                        )
+                        subs.forEachIndexed { index, sub ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        sub.name,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                                onClick = {
+                                    open = false
+                                    subIndex = index
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+            if (tracks.size > 1) {
+                Box {
+                    var open by remember { mutableStateOf(false) }
+                    val selected = audioStream?.let { idx ->
+                        tracks.firstOrNull { it.streamIndex == idx }
+                    }
+                    TextButton(onClick = { open = true }) {
+                        Text(
+                            text = selected?.let(::audioLabel) ?: "音轨",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 96.dp),
+                        )
+                    }
+                    DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                        DropdownMenuItem(
+                            text = { Text("默认音轨（自动）") },
+                            onClick = {
+                                open = false
+                                audioStream = null
+                            },
+                        )
+                        tracks.forEach { track ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        audioLabel(track),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                                onClick = {
+                                    open = false
+                                    audioStream = track.streamIndex
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+            if (useTranscode) {
                 Text(
                     "转码",
                     color = Color.White.copy(alpha = 0.7f),
@@ -207,4 +345,38 @@ fun PlayerScreen(
             )
         }
     }
+}
+
+/** 音轨显示名：语言 + 标题 + 编码 + 声道（与 web 播放器一致）。 */
+private fun audioLabel(track: AudioTrack): String {
+    val lang = when (track.language.lowercase()) {
+        "chi", "zho", "zh", "chs" -> "中文"
+        "cht" -> "繁体中文"
+        "eng", "en" -> "英语"
+        "jpn", "ja" -> "日语"
+        "kor", "ko" -> "韩语"
+        "fre", "fra", "fr" -> "法语"
+        "ger", "deu", "de" -> "德语"
+        "spa", "es" -> "西班牙语"
+        "rus", "ru" -> "俄语"
+        "ita", "it" -> "意大利语"
+        "por", "pt" -> "葡萄牙语"
+        "tha" -> "泰语"
+        "vie" -> "越南语"
+        else -> ""
+    }
+    val parts = buildList {
+        add(lang.ifEmpty { track.title.ifBlank { "音轨 ${track.streamIndex + 1}" } })
+        if (lang.isNotEmpty() && track.title.isNotBlank() && track.title != lang) {
+            add(track.title)
+        }
+        if (track.codec.isNotBlank()) add(track.codec.uppercase())
+        when {
+            track.channels >= 8 -> add("7.1")
+            track.channels >= 6 -> add("5.1")
+            track.channels == 2 -> add("立体声")
+            track.channels == 1 -> add("单声道")
+        }
+    }
+    return parts.joinToString(" · ")
 }
