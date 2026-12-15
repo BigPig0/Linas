@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,8 +26,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -42,6 +45,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -55,6 +59,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.linas.api.ApiTokenInfo
 import com.linas.api.SessionInfo
 import com.linas.client.ui.common.formatStamp
 
@@ -462,5 +467,270 @@ private fun PasswordField(
         visualTransformation = PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
         modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+
+private fun scopeLabel(scope: String): String = when (scope) {
+    "read" -> "只读"
+    "ai" -> "AI 结果读写"
+    else -> "完全访问"
+}
+
+/** API 令牌：列表 / 创建（完整令牌仅展示一次）/ 撤销。 */
+@Composable
+fun ApiTokensScreen(
+    onBack: () -> Unit,
+    viewModel: SecurityViewModel = viewModel(factory = SecurityViewModel.Factory),
+) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val snackbar = remember { SnackbarHostState() }
+    val context = LocalContext.current
+    var creating by remember { mutableStateOf(false) }
+    var revokeTarget by remember { mutableStateOf<ApiTokenInfo?>(null) }
+
+    BackHandler { onBack() }
+    LaunchedEffect(Unit) { viewModel.loadApiTokens() }
+    LaunchedEffect(state.message) {
+        state.message?.let {
+            snackbar.showSnackbar(it)
+            viewModel.consumeMessage()
+        }
+    }
+    LaunchedEffect(state.error) {
+        state.error?.let {
+            snackbar.showSnackbar(it)
+            viewModel.consumeError()
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            PageHeader("API 令牌", onBack, onRefresh = viewModel::loadApiTokens)
+            if (state.loadingTokens) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+            Text(
+                "供脚本或第三方客户端访问本服务器；完整令牌只在创建时显示一次。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.outline,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+            Button(
+                onClick = { creating = true },
+                enabled = !state.loadingTokens,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            ) { Text("新建令牌") }
+            Spacer(Modifier.height(6.dp))
+            if (state.apiTokens.isEmpty() && !state.loadingTokens) {
+                Box(
+                    Modifier.weight(1f).fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("暂无 API 令牌", color = MaterialTheme.colorScheme.outline)
+                }
+            } else {
+                LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+                    items(state.apiTokens, key = { it.id }) { token ->
+                        TokenRow(token, onRevoke = { revokeTarget = token })
+                        HorizontalDivider()
+                    }
+                }
+            }
+        }
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(16.dp))
+    }
+
+    if (creating) {
+        CreateTokenDialog(
+            onDismiss = { creating = false },
+            onConfirm = { name, scope, expiresSec ->
+                creating = false
+                viewModel.createApiToken(name, scope, expiresSec)
+            },
+        )
+    }
+
+    state.createdToken?.let { created ->
+        AlertDialog(
+            onDismissRequest = viewModel::consumeCreatedToken,
+            title = { Text("令牌已创建（只显示一次）") },
+            text = {
+                Column {
+                    Text(
+                        "请立即复制保存；关闭后无法再次查看完整令牌。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    SelectionContainer {
+                        Text(
+                            created.token,
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    val expiry = if (created.expiresAt > 0) {
+                        formatStamp(created.expiresAt) + " 到期"
+                    } else {
+                        "永久有效"
+                    }
+                    Text(
+                        "权限：${scopeLabel(created.scope)} · 有效期：$expiry",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val clip = context.getSystemService(Context.CLIPBOARD_SERVICE)
+                        as? ClipboardManager
+                    clip?.setPrimaryClip(
+                        ClipData.newPlainText("linas-token", created.token)
+                    )
+                }) { Text("复制令牌") }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::consumeCreatedToken) { Text("我已保存") }
+            },
+        )
+    }
+
+    revokeTarget?.let { token ->
+        AlertDialog(
+            onDismissRequest = { revokeTarget = null },
+            title = { Text("撤销 API 令牌") },
+            text = { Text("撤销后使用「${token.name}」的脚本/客户端将立即失效。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    revokeTarget = null
+                    viewModel.revokeApiToken(token)
+                }) { Text("撤销") }
+            },
+            dismissButton = {
+                TextButton(onClick = { revokeTarget = null }) { Text("取消") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun TokenRow(token: ApiTokenInfo, onRevoke: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                token.name.ifEmpty { "未命名令牌" },
+                style = MaterialTheme.typography.bodyLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val head = buildList {
+                add("权限：${scopeLabel(token.scope)}")
+                if (token.prefix.isNotEmpty()) add("前缀 ${token.prefix}")
+                if (token.user.isNotEmpty()) add(token.user)
+            }.joinToString(" · ")
+            Text(
+                head,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.outline,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val times = buildList {
+                formatStamp(token.createdAt).takeIf { it.isNotEmpty() }?.let { add("创建 $it") }
+                formatStamp(token.lastUsedAt).takeIf { it.isNotEmpty() }?.let { add("最近使用 $it") }
+                add(
+                    if (token.expiresAt > 0) "到期 ${formatStamp(token.expiresAt)}"
+                    else "永久有效"
+                )
+            }.joinToString(" · ")
+            Text(
+                times,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.outline,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        TextButton(onClick = onRevoke) { Text("撤销") }
+    }
+}
+
+@Composable
+private fun CreateTokenDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (name: String, scope: String, expiresSec: Long) -> Unit,
+) {
+    var name by remember { mutableStateOf("") }
+    var scope by remember { mutableStateOf("read") }
+    var expiryIndex by remember { mutableIntStateOf(0) }
+    val scopes = listOf("read" to "只读", "full" to "完全访问")
+    val expiries = listOf(
+        0L to "永久",
+        30L * 86400 to "30 天",
+        90L * 86400 to "90 天",
+        365L * 86400 to "365 天",
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("新建 API 令牌") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("名称（如：家里脚本）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "权限",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    scopes.forEach { (key, label) ->
+                        FilterChip(
+                            selected = scope == key,
+                            onClick = { scope = key },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "有效期",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline,
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                ) {
+                    expiries.forEachIndexed { index, (_, label) ->
+                        FilterChip(
+                            selected = expiryIndex == index,
+                            onClick = { expiryIndex = index },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(name, scope, expiries[expiryIndex].first) },
+                enabled = name.isNotBlank(),
+            ) { Text("创建") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
     )
 }

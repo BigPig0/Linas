@@ -72,6 +72,37 @@ data class TwoFactorEnableResult(
 @Serializable
 internal data class TwoFactorDisableBody(val password: String, val code: String)
 
+// ---------- API 令牌（脚本/第三方客户端用） ----------
+
+/** `GET /api/api-tokens` 的元素（只显示前缀；完整令牌创建时仅返回一次）。 */
+@Serializable
+data class ApiTokenInfo(
+    val id: Long = 0,
+    val name: String = "",
+    val user: String = "",
+    val scope: String = "",
+    val prefix: String = "",
+    val expiresAt: Long = 0,
+    val createdAt: Long = 0,
+    val lastUsedAt: Long = 0,
+)
+
+/** `POST /api/api-tokens` 的返回（完整令牌只在此时下发）。 */
+@Serializable
+data class ApiTokenCreated(
+    val ok: Boolean = false,
+    val token: String = "",
+    val scope: String = "",
+    val expiresAt: Long = 0,
+)
+
+@Serializable
+internal data class ApiTokenCreateBody(
+    val name: String,
+    val scope: String,
+    val expiresSec: Long,
+)
+
 /** `GET /api/files/roots` 里每项的 `capabilities`（网盘专有能力按根类型开关）。 */
 @Serializable
 data class RootCapabilities(

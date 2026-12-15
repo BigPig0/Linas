@@ -100,6 +100,29 @@ class LinasApi(
         ).recoveryCodes
     }
 
+    /** 当前用户的 API 令牌列表（管理员可见全部）。 */
+    suspend fun apiTokens(): List<ApiTokenInfo> = io {
+        json.decodeFromString(http.execute(http.buildRequest("/api/api-tokens")))
+    }
+
+    /** 创建 API 令牌（返回体里的 `token` 只此一次可见）；scope = full|read（ai 仅管理员）。 */
+    suspend fun createApiToken(name: String, scope: String, expiresSec: Long): ApiTokenCreated = io {
+        val body = json.encodeToString(ApiTokenCreateBody(name, scope, expiresSec))
+        json.decodeFromString(
+            http.execute(
+                http.buildRequest("/api/api-tokens", "POST", body.toRequestBody(JSON_MEDIA))
+            )
+        )
+    }
+
+    /** 撤销 API 令牌。 */
+    suspend fun revokeApiToken(id: Long) {
+        io {
+            http.execute(http.buildRequest("/api/api-tokens?id=$id", "DELETE"))
+            Unit
+        }
+    }
+
     /** 关闭两步验证：需要口令与当前动态验证码。 */
     suspend fun twoFactorDisable(password: String, code: String) {
         io {

@@ -37,6 +37,7 @@ fun AccountScreen(username: String, role: String, server: String) {
         PAGE_PASSWORD -> ChangePasswordScreen(onBack = { page = PAGE_PROFILE })
         PAGE_SESSIONS -> SessionsScreen(onBack = { page = PAGE_PROFILE })
         PAGE_TWO_FACTOR -> TwoFactorScreen(onBack = { page = PAGE_PROFILE })
+        PAGE_TOKENS -> ApiTokensScreen(onBack = { page = PAGE_PROFILE })
         else -> Profile(
             username = username,
             role = role,
@@ -48,6 +49,7 @@ fun AccountScreen(username: String, role: String, server: String) {
             onPassword = { page = PAGE_PASSWORD },
             onSessions = { page = PAGE_SESSIONS },
             onTwoFactor = { page = PAGE_TWO_FACTOR },
+            onApiTokens = { page = PAGE_TOKENS },
         )
     }
 }
@@ -64,6 +66,7 @@ private fun Profile(
     onPassword: () -> Unit,
     onSessions: () -> Unit,
     onTwoFactor: () -> Unit,
+    onApiTokens: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(24.dp)) {
@@ -125,6 +128,13 @@ private fun Profile(
             modifier = Modifier.fillMaxWidth().clickable(onClick = onPassword),
         )
         HorizontalDivider()
+        ListItem(
+            headlineContent = { Text("API 令牌") },
+            supportingContent = { Text("创建只读/完全访问令牌给脚本或第三方客户端") },
+            trailingContent = { Icon(Icons.Filled.KeyboardArrowRight, contentDescription = null) },
+            modifier = Modifier.fillMaxWidth().clickable(onClick = onApiTokens),
+        )
+        HorizontalDivider()
     }
 }
 
@@ -143,3 +153,4 @@ private const val PAGE_TRASH = 4
 private const val PAGE_PASSWORD = 5
 private const val PAGE_SESSIONS = 6
 private const val PAGE_TWO_FACTOR = 7
+private const val PAGE_TOKENS = 8

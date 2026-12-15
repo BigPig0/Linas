@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.linas.api.ApiTokenCreated
+import com.linas.api.ApiTokenInfo
 import com.linas.api.SessionInfo
 import com.linas.api.TwoFactorSetup
 import com.linas.client.AppContainer
@@ -29,6 +31,11 @@ data class SecurityUiState(
     val twoFactorSetup: TwoFactorSetup? = null,
     /** 启用成功后一次性展示的恢复码 */
     val recoveryCodes: List<String> = emptyList(),
+    // ---- API 令牌（/api/api-tokens）----
+    val loadingTokens: Boolean = false,
+    val apiTokens: List<ApiTokenInfo> = emptyList(),
+    /** 创建成功返回的完整令牌（只显示一次，关闭后丢弃） */
+    val createdToken: ApiTokenCreated? = null,
 )
 
 /** 账号安全：自助改密、在线登录设备管理、两步验证（TOTP）开关。 */
@@ -93,6 +100,61 @@ class SecurityViewModel(private val container: AppContainer) : ViewModel() {
                 _state.update { it.copy(error = e.message ?: "下线失败") }
             }
         }
+    }
+
+    // ---------- API 令牌 ----------
+
+    fun loadApiTokens() {
+        _state.update { it.copy(loadingTokens = true, error = null) }
+        viewModelScope.launch {
+            try {
+                val tokens = api.apiTokens()
+                _state.update { it.copy(loadingTokens = false, apiTokens = tokens) }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(loadingTokens = false, error = e.message ?: "加载 API 令牌失败")
+                }
+            }
+        }
+    }
+
+    fun createApiToken(name: String, scope: String, expiresSec: Long) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) {
+            _state.update { it.copy(error = "请输入令牌名称") }
+            return
+        }
+        if (_state.value.loadingTokens) return
+        _state.update { it.copy(loadingTokens = true, error = null) }
+        viewModelScope.launch {
+            try {
+                val created = api.createApiToken(trimmed, scope, expiresSec)
+                _state.update { it.copy(loadingTokens = false, createdToken = created) }
+                loadApiTokens()
+            } catch (e: Exception) {
+                _state.update { it.copy(loadingTokens = false, error = e.message ?: "创建令牌失败") }
+            }
+        }
+    }
+
+    fun revokeApiToken(token: ApiTokenInfo) {
+        viewModelScope.launch {
+            try {
+                api.revokeApiToken(token.id)
+                _state.update {
+                    it.copy(
+                        apiTokens = it.apiTokens.filterNot { t -> t.id == token.id },
+                        message = "已撤销「${token.name}」",
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(error = e.message ?: "撤销失败") }
+            }
+        }
+    }
+
+    fun consumeCreatedToken() {
+        _state.update { it.copy(createdToken = null) }
     }
 
     // ---------- 两步验证 ----------
