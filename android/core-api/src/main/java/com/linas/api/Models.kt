@@ -239,7 +239,34 @@ data class VideoItem(
     val watched: Boolean = false,
     /** 相对路径，如 `/api/videos/stream?id=12`。 */
     val streamUrl: String = "",
+    /** 音乐条目是否已有歌词（库里存的或同名 .lrc）；播放器仍会现取。 */
+    val hasLyrics: Boolean = false,
 )
+
+/** `/api/videos/albums?by=album|artist` 的元素（接口返回 JSON 数组）。 */
+@Serializable
+data class AudioAlbum(
+    val key: String = "",
+    /** 未打标签时服务端已改成「未分类」/「未知歌手」。 */
+    val name: String = "",
+    val artist: String = "",
+    val trackCount: Long = 0,
+    val hasPoster: Boolean = false,
+    /** 该分组里第一张带封面曲目的 id；0 = 无封面。 */
+    val coverId: Long = 0,
+)
+
+/** `/api/videos/lyrics?id=` 与 `/api/videos/lyrics/scrape` 的返回。 */
+@Serializable
+data class AudioLyrics(
+    val id: Long = 0,
+    val lyrics: String = "",
+    /** file / netease 等；空 = 没有歌词。 */
+    val source: String = "",
+)
+
+@Serializable
+internal data class ScrapeLyricsBody(val id: Long)
 
 /** `/api/videos/item` 的外挂/内嵌字幕条目（服务端统一转成 WebVTT）。 */
 @Serializable

@@ -1,24 +1,36 @@
 package com.linas.client.ui.videos
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
@@ -40,9 +52,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
+import com.linas.api.AudioAlbum
 import com.linas.api.VideoItem
-import com.linas.client.ui.common.formatDuration
 import com.linas.client.R
+import com.linas.client.ui.common.formatDuration
 
 @Composable
 fun VideosScreen(viewModel: VideosViewModel = viewModel(factory = VideosViewModel.Factory)) {
@@ -54,6 +67,13 @@ fun VideosScreen(viewModel: VideosViewModel = viewModel(factory = VideosViewMode
         return
     }
 
+    val audio = state.kind == "audio"
+    val albumsMode = audio && state.audioGroupBy.isNotEmpty() && state.groupKey == null
+
+    BackHandler(enabled = audio && state.groupKey != null) {
+        viewModel.closeAudioGroup()
+    }
+
     LaunchedEffect(state.error) {
         state.error?.let {
             snackbar.showSnackbar(it)
@@ -63,7 +83,6 @@ fun VideosScreen(viewModel: VideosViewModel = viewModel(factory = VideosViewMode
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            val audio = state.kind == "audio"
             TabRow(selectedTabIndex = if (audio) 1 else 0) {
                 Tab(
                     selected = !audio,
@@ -77,11 +96,100 @@ fun VideosScreen(viewModel: VideosViewModel = viewModel(factory = VideosViewMode
                 )
             }
 
+            if (audio) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = state.audioGroupBy == "",
+                        onClick = { viewModel.setAudioGroup("") },
+                        label = { Text("歌曲") },
+                    )
+                    FilterChip(
+                        selected = state.audioGroupBy == "album",
+                        onClick = { viewModel.setAudioGroup("album") },
+                        label = { Text("专辑") },
+                    )
+                    FilterChip(
+                        selected = state.audioGroupBy == "artist",
+                        onClick = { viewModel.setAudioGroup("artist") },
+                        label = { Text("歌手") },
+                    )
+                }
+            }
+
+            if (audio && state.groupKey != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = viewModel::closeAudioGroup) {
+                        Icon(Icons.Filled.ArrowBack, contentDescription = "返回分组")
+                    }
+                    Text(
+                        state.groupTitle.ifEmpty {
+                            if (state.audioGroupBy == "artist") "歌手" else "专辑"
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        "${state.total} 首",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline,
+                        modifier = Modifier.padding(end = 12.dp),
+                    )
+                }
+            }
+
             if (state.loading) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             }
 
             when {
+                albumsMode -> {
+                    if (state.albums.isEmpty() && !state.loading) {
+                        Box(
+                            Modifier.weight(1f).fillMaxWidth(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                if (state.audioGroupBy == "artist") "暂无歌手" else "暂无专辑",
+                                color = MaterialTheme.colorScheme.outline,
+                            )
+                        }
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(2),
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            contentPadding = PaddingValues(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            items(
+                                state.albums,
+                                key = { "${state.audioGroupBy}:${it.key}" },
+                            ) { album ->
+                                AlbumCard(
+                                    album = album,
+                                    byArtist = state.audioGroupBy == "artist",
+                                    coverUrl = viewModel.albumCoverUrl(album),
+                                    onClick = {
+                                        viewModel.openAudioGroup(album.key, album.name)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
                 state.items.isEmpty() && !state.loading -> {
                     Box(
                         Modifier.weight(1f).fillMaxWidth(),
@@ -125,6 +233,47 @@ fun VideosScreen(viewModel: VideosViewModel = viewModel(factory = VideosViewMode
         SnackbarHost(
             hostState = snackbar,
             modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
+        )
+    }
+}
+
+@Composable
+private fun AlbumCard(
+    album: AudioAlbum,
+    byArtist: Boolean,
+    coverUrl: String?,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Poster(
+            url = coverUrl,
+            modifier = Modifier.fillMaxWidth().aspectRatio(1f),
+            fallbackIcon = true,
+            iconSize = 44.dp,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            album.name.ifEmpty { if (byArtist) "未知歌手" else "未分类" },
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        val subtitle = buildList {
+            if (!byArtist && album.artist.isNotBlank() && album.artist != album.name) {
+                add(album.artist)
+            }
+            add("${album.trackCount} 首")
+        }.joinToString(" · ")
+        Text(
+            subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.outline,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -228,6 +377,7 @@ private fun Poster(
     url: String?,
     modifier: Modifier = Modifier,
     fallbackIcon: Boolean = false,
+    iconSize: androidx.compose.ui.unit.Dp = 24.dp,
 ) {
     Box(
         modifier = modifier
@@ -246,13 +396,13 @@ private fun Poster(
                 painter = painterResource(R.drawable.ic_music_note),
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.outline,
-                modifier = Modifier.size(24.dp),
+                modifier = Modifier.size(iconSize),
             )
             else -> Icon(
                 Icons.Filled.PlayArrow,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.outline,
-                modifier = Modifier.size(24.dp),
+                modifier = Modifier.size(iconSize),
             )
         }
     }

@@ -327,14 +327,66 @@ class LinasApi(
 
     // ---------- 影视 / 音乐 ----------
 
-    /** [kind] 空串 = 影视（电影/剧集）；`audio` = 音乐。 */
-    suspend fun videos(kind: String, offset: Int, limit: Int): VideoPage = io {
+    /**
+     * [kind] 空串 = 影视（电影/剧集）；`audio` = 音乐。
+     * 音乐可按 [album]/[artist] 过滤（与服务端 `audioAlbums()` 的 `key` 对应，`__untagged__` = 未分类）。
+     */
+    suspend fun videos(
+        kind: String,
+        offset: Int,
+        limit: Int,
+        q: String? = null,
+        sort: String? = null,
+        album: String? = null,
+        artist: String? = null,
+        root: String? = null,
+    ): VideoPage = io {
         val url = buildString {
             append("/api/videos?offset=").append(offset)
             append("&limit=").append(limit)
             if (kind.isNotEmpty()) append("&kind=").append(encode(kind))
+            if (!q.isNullOrEmpty()) append("&q=").append(encode(q))
+            if (!sort.isNullOrEmpty()) append("&sort=").append(encode(sort))
+            if (!album.isNullOrEmpty()) append("&album=").append(encode(album))
+            if (!artist.isNullOrEmpty()) append("&artist=").append(encode(artist))
+            if (!root.isNullOrEmpty()) append("&root=").append(encode(root))
         }
         json.decodeFromString(http.execute(http.buildRequest(url)))
+    }
+
+    /** 音乐专辑/歌手分组（`by` = `album` 或 `artist`）。 */
+    suspend fun audioAlbums(by: String, root: String? = null): List<AudioAlbum> = io {
+        val url = buildString {
+            append("/api/videos/albums?by=").append(encode(if (by == "artist") "artist" else "album"))
+            if (!root.isNullOrEmpty()) append("&root=").append(encode(root))
+        }
+        json.decodeFromString(http.execute(http.buildRequest(url)))
+    }
+
+    /** 专辑/歌手封面；分组没有带封面的曲目时返回 null。 */
+    fun albumPosterUrl(album: AudioAlbum): String? {
+        if (!album.hasPoster || album.coverId <= 0) return null
+        return absolute("/api/videos/poster?kind=audio&id=${album.coverId}")
+    }
+
+    /**
+     * 歌词：服务端先取库里已存的，缺省再找同名 `.lrc`；
+     * 返回的 `lyrics` 为空 = 没有歌词（LRC 或纯文本）。
+     */
+    suspend fun audioLyrics(id: Long): AudioLyrics = io {
+        json.decodeFromString(http.execute(http.buildRequest("/api/videos/lyrics?id=$id")))
+    }
+
+    /** 在线搜歌词（服务端刮网易云并落库），成功返回歌词。 */
+    suspend fun scrapeLyrics(id: Long): AudioLyrics = io {
+        val body = json.encodeToString(ScrapeLyricsBody(id))
+        json.decodeFromString(
+            http.execute(
+                http.buildRequest(
+                    "/api/videos/lyrics/scrape", "POST", body.toRequestBody(JSON_MEDIA)
+                )
+            )
+        )
     }
 
     fun streamUrl(item: VideoItem): String = absolute(item.streamUrl)

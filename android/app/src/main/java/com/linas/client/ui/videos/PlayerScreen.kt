@@ -3,6 +3,7 @@ package com.linas.client.ui.videos
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,8 +15,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -31,6 +36,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,11 +56,13 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
+import com.linas.api.AudioLyrics
 import com.linas.api.AudioTrack
 import com.linas.api.VideoDetail
 import com.linas.api.VideoItem
 import com.linas.client.R
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * 全屏播放。原文件流（服务端 Range/206）优先；容器或音轨浏览器解不了时
@@ -79,6 +87,13 @@ fun PlayerScreen(
     var audioStream by remember(item.kind, item.id) { mutableStateOf<Int?>(null) }
     /** 字幕下标（[subs] 内，-1 = 关闭）。 */
     var subIndex by remember(item.kind, item.id) { mutableIntStateOf(-1) }
+
+    // ---- 音乐歌词（LRC 或纯文本；默认显示歌词面板，可切回封面）----
+    var lyrics by remember(item.kind, item.id) { mutableStateOf<AudioLyrics?>(null) }
+    var lyricsLoading by remember(item.kind, item.id) { mutableStateOf(false) }
+    var lyricsNote by remember(item.kind, item.id) { mutableStateOf<String?>(null) }
+    var showLyrics by remember(item.kind, item.id) { mutableStateOf(item.kind == "audio") }
+    var lyricPos by remember(item.kind, item.id) { mutableLongStateOf(0L) }
 
     // 详情：字幕清单与容器音轨
     LaunchedEffect(item.kind, item.id) {
@@ -156,6 +171,51 @@ fun PlayerScreen(
         exoPlayer.playWhenReady = true
     }
 
+    // 音乐：进入播放器时取一次歌词（库里已存的或同名 .lrc）
+    LaunchedEffect(item.kind, item.id) {
+        if (item.kind != "audio") return@LaunchedEffect
+        lyricsLoading = true
+        val result = runCatching { viewModel.lyrics(item) }
+        lyrics = result.getOrNull()
+        lyricsLoading = false
+        if (result.isFailure) {
+            lyricsNote = "读取歌词失败：" + (result.exceptionOrNull()?.message ?: "未知错误")
+        }
+    }
+
+    val lyricLines = remember(lyrics?.lyrics) { parseLyrics(lyrics?.lyrics.orEmpty()) }
+    val syncedLyrics = (lyricLines.firstOrNull()?.timeMs ?: -1L) >= 0L
+    val lyricIndex = currentLyricIndex(lyricLines, lyricPos)
+
+    // 有时间戳的 LRC：歌词面板可见时按 300ms 轮询播放位置高亮当前行
+    LaunchedEffect(exoPlayer, showLyrics, syncedLyrics) {
+        if (item.kind != "audio" || !showLyrics || !syncedLyrics) return@LaunchedEffect
+        while (true) {
+            lyricPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            delay(300)
+        }
+    }
+
+    val coroutineScope = rememberCoroutineScope()
+    val searchLyricsOnline: () -> Unit = {
+        if (!lyricsLoading && item.kind == "audio") {
+            lyricsLoading = true
+            lyricsNote = null
+            coroutineScope.launch {
+                val result = runCatching { viewModel.scrapeLyrics(item) }
+                lyricsLoading = false
+                val got = result.getOrNull()
+                if (got != null && got.lyrics.isNotEmpty()) {
+                    lyrics = got
+                    lyricsNote = "来源：" + got.source.ifEmpty { "在线" }
+                } else {
+                    lyricsNote = "没找到匹配的歌词：" +
+                        (result.exceptionOrNull()?.message ?: "未知错误")
+                }
+            }
+        }
+    }
+
     // 每 10 秒上报一次进度（离开时由 onDispose 再补一次）。
     LaunchedEffect(exoPlayer) {
         while (true) {
@@ -183,34 +243,91 @@ fun PlayerScreen(
         )
 
         if (item.kind == "audio") {
-            Column(
-                modifier = Modifier.align(Alignment.Center).padding(horizontal = 32.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_music_note),
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(72.dp),
-                )
-                Spacer(Modifier.height(16.dp))
-                Text(
-                    text = item.title.ifEmpty { "未命名" },
-                    color = Color.White,
-                    style = MaterialTheme.typography.titleLarge,
-                    textAlign = TextAlign.Center,
-                )
-                val subtitle = listOfNotNull(
-                    item.artist?.takeIf { it.isNotBlank() },
-                    item.album?.takeIf { it.isNotBlank() },
-                ).joinToString(" · ")
-                if (subtitle.isNotEmpty()) {
+            if (showLyrics) {
+                if (lyricLines.isNotEmpty()) {
+                    LyricsPanel(
+                        lines = lyricLines,
+                        currentIndex = lyricIndex,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .fillMaxSize()
+                            .padding(start = 24.dp, end = 24.dp, top = 88.dp, bottom = 110.dp),
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center).padding(horizontal = 32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_music_note),
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(56.dp),
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            text = item.title.ifEmpty { "未命名" },
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleLarge,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        if (lyricsLoading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(22.dp),
+                                color = Color.White,
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = "正在加载歌词…",
+                                color = Color.White.copy(alpha = 0.7f),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        } else {
+                            Text(
+                                text = lyricsNote ?: "暂无歌词",
+                                color = Color.White.copy(alpha = 0.7f),
+                                style = MaterialTheme.typography.bodyMedium,
+                                textAlign = TextAlign.Center,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            TextButton(onClick = searchLyricsOnline) {
+                                Text("在线搜索歌词", color = Color.White)
+                            }
+                        }
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier.align(Alignment.Center).padding(horizontal = 32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_music_note),
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(72.dp),
+                    )
+                    Spacer(Modifier.height(16.dp))
                     Text(
-                        text = subtitle,
-                        color = Color.White.copy(alpha = 0.7f),
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = item.title.ifEmpty { "未命名" },
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleLarge,
                         textAlign = TextAlign.Center,
                     )
+                    val subtitle = listOfNotNull(
+                        item.artist?.takeIf { it.isNotBlank() },
+                        item.album?.takeIf { it.isNotBlank() },
+                    ).joinToString(" · ")
+                    if (subtitle.isNotEmpty()) {
+                        Text(
+                            text = subtitle,
+                            color = Color.White.copy(alpha = 0.7f),
+                            style = MaterialTheme.typography.bodyMedium,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
                 }
             }
         }
@@ -240,6 +357,16 @@ fun PlayerScreen(
                         it,
                         color = Color.White.copy(alpha = 0.7f),
                         style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+            if (item.kind == "audio") {
+                TextButton(onClick = { showLyrics = !showLyrics }) {
+                    Text(
+                        text = if (showLyrics) "封面" else "歌词",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
                     )
                 }
             }
@@ -360,6 +487,49 @@ fun PlayerScreen(
                     .align(Alignment.BottomCenter)
                     .padding(start = 16.dp, end = 16.dp, bottom = 96.dp),
             )
+        }
+    }
+}
+
+/** 歌词面板：同步歌词高亮当前行并自动滚动；纯文本歌词居中可滚。 */
+@Composable
+private fun LyricsPanel(
+    lines: List<LyricLine>,
+    currentIndex: Int,
+    modifier: Modifier = Modifier,
+) {
+    val synced = (lines.firstOrNull()?.timeMs ?: -1L) >= 0L
+    val listState = rememberLazyListState()
+    LaunchedEffect(currentIndex, synced) {
+        if (synced && currentIndex >= 0) {
+            listState.animateScrollToItem((currentIndex - 2).coerceAtLeast(0))
+        }
+    }
+    Box(modifier, contentAlignment = Alignment.Center) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            itemsIndexed(lines) { index, line ->
+                val active = synced && index == currentIndex
+                Text(
+                    text = line.text.ifEmpty { "♪" },
+                    color = when {
+                        !synced -> Color.White.copy(alpha = 0.88f)
+                        active -> Color.White
+                        else -> Color.White.copy(alpha = 0.5f)
+                    },
+                    style = if (active) {
+                        MaterialTheme.typography.titleMedium
+                    } else {
+                        MaterialTheme.typography.bodyMedium
+                    },
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                )
+            }
         }
     }
 }

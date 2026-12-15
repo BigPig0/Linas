@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-15（P0–P18 代码落地）
+> 版本：2026-12-15（P0–P19 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -84,6 +84,7 @@
 | P16 | 相册录像（缩略图/时长角标/原文件播放） | 代码完成 |
 | P17 | JVM 单元测试（core-api + app 纯逻辑） | 代码完成 |
 | P18 | 远控多显示器/剪贴板双向/远端声音 + WS 中继分帧对齐 | 代码完成 |
+| P19 | 音乐页：专辑/歌手分组 + 歌词（LRC 同步高亮 / 在线搜歌词） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -277,6 +278,20 @@ Android 侧：
 - 音频：工具条「声音」开关（默认开）。`RdeskAudioPlayer`（Kotlin）：
   MediaCodec `audio/opus`（`csd-0` 带 OpusHead）解 10ms Opus 包 → AudioTrack 播 PCM 16bit，
   泵线程只入队（最多 120 包，丢旧防延迟），格式变/关闭时重建或释放。
+
+### P19 落地要点（音乐分组与歌词）
+
+- 音乐页顶部分组 chip：歌曲 / 专辑 / 歌手。专辑/歌手来自 `GET /api/videos/albums?by=album|artist`
+  （JSON 数组：key/name/artist/trackCount/hasPoster/coverId；未打标签归入 `__untagged__`，
+  服务端已给显示名「未分类」/「未知歌手」）。分组封面用 `coverId` 取
+  `/api/videos/poster?kind=audio&id=`。点开分组后按 `?kind=audio&album=<key>` 或
+  `&artist=<key>` 列曲目（专辑内服务端默认按曲目号排序），顶部返回键/系统返回都能退回分组。
+- 播放器（音乐）：自动取 `GET /api/videos/lyrics?id=`（库里已存的或同名 `.lrc`），
+  默认显示歌词面板，顶栏「封面/歌词」切换；LRC 带时间戳时每 300ms 读播放位置高亮当前行并
+  自动滚动，纯文本歌词居中可滚。没有歌词时显示「暂无歌词」+「在线搜索歌词」
+  （`POST /api/videos/lyrics/scrape {id}`，网易云刮削并落库）。
+- 歌词解析 `ui/videos/Lyrics.kt` 是纯函数（LRC 多时间标签/元信息标签/小数位、纯文本、
+  二分查当前行），有 JVM 单测 `LyricsTest`。
 
 ## 6. 未定事项
 

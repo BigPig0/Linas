@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.linas.api.AudioAlbum
+import com.linas.api.AudioLyrics
 import com.linas.api.SubtitleTrack
 import com.linas.api.VideoDetail
 import com.linas.api.VideoItem
@@ -25,6 +27,12 @@ data class VideosUiState(
     val loadingMore: Boolean = false,
     val playing: VideoItem? = null,
     val error: String? = null,
+    /** 音乐页分组："" = 歌曲列表，"album" = 专辑，"artist" = 歌手。 */
+    val audioGroupBy: String = "",
+    val albums: List<AudioAlbum> = emptyList(),
+    /** 非空 = 正在看该专辑/歌手的曲目（配合 [audioGroupBy]）。 */
+    val groupKey: String? = null,
+    val groupTitle: String = "",
 )
 
 class VideosViewModel(private val container: AppContainer) : ViewModel() {
@@ -64,9 +72,74 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
 
     fun posterUrl(item: VideoItem): String? = api.posterUrl(item)
 
+    fun albumCoverUrl(album: AudioAlbum): String? = api.albumPosterUrl(album)
+
+    /** 音乐页切分组：歌曲 / 专辑 / 歌手（会退出正在看的专辑/歌手）。 */
+    fun setAudioGroup(by: String) {
+        if (_state.value.kind != "audio") return
+        val current = _state.value
+        if (current.audioGroupBy == by && current.groupKey == null) return
+        _state.update {
+            it.copy(
+                audioGroupBy = by,
+                albums = emptyList(),
+                groupKey = null,
+                groupTitle = "",
+                items = emptyList(),
+                total = 0,
+            )
+        }
+        nextOffset = 0
+        load(reset = true)
+    }
+
+    /** 打开某张专辑/某个歌手的曲目列表。 */
+    fun openAudioGroup(key: String, title: String) {
+        val current = _state.value
+        if (current.kind != "audio" || current.audioGroupBy.isEmpty()) return
+        _state.update {
+            it.copy(
+                groupKey = key,
+                groupTitle = title,
+                albums = emptyList(),
+                items = emptyList(),
+                total = 0,
+            )
+        }
+        nextOffset = 0
+        load(reset = true)
+    }
+
+    /** 从专辑/歌手详情回到分组列表。 */
+    fun closeAudioGroup() {
+        if (_state.value.groupKey == null) return
+        _state.update {
+            it.copy(groupKey = null, groupTitle = "", items = emptyList(), total = 0)
+        }
+        nextOffset = 0
+        load(reset = true)
+    }
+
+    /** 某首歌的歌词（空串 = 没有）；LRC 或纯文本。 */
+    suspend fun lyrics(item: VideoItem): AudioLyrics = api.audioLyrics(item.id)
+
+    /** 在线搜歌词（服务端刮网易云并落库）；失败抛异常带原因。 */
+    suspend fun scrapeLyrics(item: VideoItem): AudioLyrics = api.scrapeLyrics(item.id)
+
     fun setKind(kind: String) {
         if (_state.value.kind == kind) return
-        _state.update { it.copy(kind = kind, items = emptyList(), total = 0, playing = null) }
+        _state.update {
+            it.copy(
+                kind = kind,
+                items = emptyList(),
+                total = 0,
+                playing = null,
+                audioGroupBy = "",
+                albums = emptyList(),
+                groupKey = null,
+                groupTitle = "",
+            )
+        }
         nextOffset = 0
         load(reset = true)
     }
@@ -76,6 +149,8 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
     fun loadMore() {
         val current = _state.value
         if (current.loading || current.loadingMore) return
+        // 专辑/歌手卡片列表不分页
+        if (current.kind == "audio" && current.audioGroupBy.isNotEmpty() && current.groupKey == null) return
         if (current.items.size.toLong() >= current.total) return
         load(reset = false)
     }
@@ -112,25 +187,54 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     private fun load(reset: Boolean) {
-        val kind = _state.value.kind
+        val current = _state.value
+        val kind = current.kind
+        val groupBy = current.audioGroupBy
+        val groupKey = current.groupKey
+        val albumsMode = kind == "audio" && groupBy.isNotEmpty() && groupKey == null
+        if (albumsMode && !reset) return
         val offset = if (reset) 0 else nextOffset
         _state.update { it.copy(loading = reset, loadingMore = !reset, error = null) }
         viewModelScope.launch {
             try {
-                val page = api.videos(kind, offset, PAGE_SIZE)
-                nextOffset = offset + page.items.size
-                _state.update {
-                    if (it.kind != kind) return@update it
-                    it.copy(
-                        loading = false,
-                        loadingMore = false,
-                        items = if (reset) page.items else it.items + page.items,
-                        total = page.total,
-                    )
+                if (albumsMode) {
+                    val albums = api.audioAlbums(groupBy)
+                    _state.update {
+                        if (it.kind != "audio" || it.audioGroupBy != groupBy || it.groupKey != null) {
+                            return@update it
+                        }
+                        it.copy(
+                            loading = false,
+                            loadingMore = false,
+                            albums = albums,
+                            items = emptyList(),
+                            total = albums.size.toLong(),
+                        )
+                    }
+                } else {
+                    val album = if (kind == "audio" && groupBy == "album") groupKey else null
+                    val artist = if (kind == "audio" && groupBy == "artist") groupKey else null
+                    val page = api.videos(kind, offset, PAGE_SIZE, album = album, artist = artist)
+                    nextOffset = offset + page.items.size
+                    _state.update {
+                        if (it.kind != kind || it.audioGroupBy != groupBy || it.groupKey != groupKey) {
+                            return@update it
+                        }
+                        it.copy(
+                            loading = false,
+                            loadingMore = false,
+                            items = if (reset) page.items else it.items + page.items,
+                            total = page.total,
+                        )
+                    }
                 }
             } catch (e: Exception) {
                 _state.update {
-                    it.copy(loading = false, loadingMore = false, error = e.message ?: "媒体库加载失败")
+                    it.copy(
+                        loading = false,
+                        loadingMore = false,
+                        error = e.message ?: "媒体库加载失败",
+                    )
                 }
             }
         }
