@@ -1,8 +1,10 @@
-# Linas CI（GitHub Actions 模板）
+# Linas CI（GitHub Actions）
 #
-# 说明：本仓库当前托管在 Gitee，Gitee 默认不提供 Actions runner。
-# 该工作流在镜像到 GitHub（或自建 runner 支持 GitHub Actions 语法）时可直接使用；
-# 日常回归请用 `bash scripts/ci.sh`（与工作流执行同样的步骤）。
+# push/PR 时构建 + 单测；周一定时任务（或手动触发）额外执行覆盖率硬门禁。
+# 依赖（gitee 自研库 + openssl/libuv/mbedtls/ffmpeg/libtorrent 等上游库）
+# 统一由 scripts/build-deps.sh 构建到 ~/install（全静态），并按脚本哈希缓存
+# ——与 release.yml 共享同一份缓存，命中后 CI 只需构建 Linas 本体。
+# 日常回归也可用 `bash scripts/ci.sh`（与工作流执行同样的步骤）。
 name: ci
 
 on:
@@ -15,29 +17,35 @@ on:
 
 jobs:
   build-and-test:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 60
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
 
       - name: 安装系统依赖
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake python3 libuv1-dev \
-            zlib1g-dev libssl-dev
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake python3 python3-jsonschema python3-jinja2 \
+            nasm curl xz-utils git \
+            libboost-dev libboost-system-dev libboost-chrono-dev \
+            libboost-random-dev libboost-date-time-dev
 
-      - name: 缓存依赖前缀
+      - name: 恢复依赖缓存
         uses: actions/cache@v4
         with:
           path: ~/install
-          key: linas-deps-${{ runner.os }}-${{ hashFiles('**/cmake/*.cmake') }}
+          key: linas-deps-${{ runner.os }}-v1-${{ hashFiles('scripts/build-deps.sh') }}
+          restore-keys: |
+            linas-deps-${{ runner.os }}-v1-
 
-      - name: 准备依赖前缀
+      - name: 构建第三方依赖
         run: |
-          # 依赖（util / uvnetplus / ludb / mbedtls 等）需预先构建安装到 ~/install。
-          # 完整依赖构建脚本见 doc/testing.md「CI 依赖准备」。
-          echo "INSTALL=$HOME/install"
-          ls "$HOME/install/include" 2>/dev/null | head || true
+          if [ -f "$HOME/install/lib/libuvnetplus.a" ] && [ -f "$HOME/install/lib/libludb.a" ]; then
+            echo "依赖缓存命中，跳过构建"
+          else
+            bash scripts/build-deps.sh
+          fi
 
       - name: 构建与测试
         run: SKIP_UVNETPLUS=1 bash scripts/ci.sh
@@ -46,8 +54,8 @@ jobs:
     # 周期性覆盖率硬门禁（每周一次，也可手动触发）：
     # 合计行覆盖率 < MIN_TOTAL 或任一文件 < MIN_FILE 时任务失败。
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-22.04
-    timeout-minutes: 90
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
     env:
       MIN_TOTAL: "55"
       MIN_FILE: "20"
@@ -59,19 +67,27 @@ jobs:
       - name: 安装系统依赖
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake python3 libuv1-dev \
-            zlib1g-dev libssl-dev
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake python3 python3-jsonschema python3-jinja2 \
+            nasm curl xz-utils git \
+            libboost-dev libboost-system-dev libboost-chrono-dev \
+            libboost-random-dev libboost-date-time-dev
 
-      - name: 缓存依赖前缀
+      - name: 恢复依赖缓存
         uses: actions/cache@v4
         with:
           path: ~/install
-          key: linas-deps-${{ runner.os }}-${{ hashFiles('**/cmake/*.cmake') }}
+          key: linas-deps-${{ runner.os }}-v1-${{ hashFiles('scripts/build-deps.sh') }}
+          restore-keys: |
+            linas-deps-${{ runner.os }}-v1-
 
-      - name: 准备依赖前缀
+      - name: 构建第三方依赖
         run: |
-          echo "INSTALL=$HOME/install"
-          ls "$HOME/install/include" 2>/dev/null | head || true
+          if [ -f "$HOME/install/lib/libuvnetplus.a" ] && [ -f "$HOME/install/lib/libludb.a" ]; then
+            echo "依赖缓存命中，跳过构建"
+          else
+            bash scripts/build-deps.sh
+          fi
 
       - name: 覆盖率门槛（合计 ≥55%，单文件 ≥20%）
         run: bash scripts/coverage.sh --html
