@@ -62,6 +62,28 @@ for t in gcc g++ cmake make ar git curl tar; do
     command -v "$t" >/dev/null 2>&1 || die "缺少工具: $t"
 done
 
+# mbedtls 4.x 构建期代码生成需要 jsonschema/jinja2（CI 由 apt 提供，本机缺失时自动 pip 补齐）
+if ! python3 -c "import jsonschema, jinja2" >/dev/null 2>&1; then
+    log "python3 缺少 jsonschema/jinja2，尝试 pip 安装（mbedtls 需要）"
+    python3 -m pip install --quiet jsonschema jinja2 2>/dev/null \
+        || { python3 -m pip install --quiet --break-system-packages jsonschema jinja2 2>/dev/null; } \
+        || log "警告: pip 安装失败，mbedtls 构建可能失败"
+    python3 -c "import jsonschema, jinja2" >/dev/null 2>&1 \
+        || die "python3 缺少 jsonschema/jinja2 且 pip 安装失败"
+fi
+
+# libtorrent 需要 Boost 开发头文件（CI 由工作流 apt 安装；本机缺失时自动补齐）
+if ! echo '#include <boost/version.hpp>' | g++ -E -x c++ - >/dev/null 2>&1; then
+    if command -v apt-get >/dev/null 2>&1; then
+        log "安装 Boost 开发包（libtorrent 需要）"
+        apt-get update -qq >/dev/null 2>&1
+        apt-get install -y -qq --no-install-recommends \
+            libboost-dev libboost-system-dev libboost-chrono-dev \
+            libboost-random-dev libboost-date-time-dev >/dev/null 2>&1 \
+            || log "警告: apt 安装 Boost 失败，libtorrent 构建将失败"
+    fi
+fi
+
 # ---- 通用辅助 ----
 need_build() {   # need_build <prefix 内产物相对路径>；存在则跳过（返回 1）
     if [ -e "$INSTALL/$1" ]; then
