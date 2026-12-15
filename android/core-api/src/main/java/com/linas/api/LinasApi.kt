@@ -290,6 +290,43 @@ class LinasApi(
 
     fun shareUrl(relative: String): String = absolute(relative)
 
+    // ---------- 回收站 ----------
+
+    /** 跨根回收站（网盘 + 可读共享，按删除时间倒序）；`mount:` 根不参与。 */
+    suspend fun trashAll(): TrashAll = io {
+        json.decodeFromString(http.execute(http.buildRequest("/api/trash/all")))
+    }
+
+    /** 还原一个删除批次；原位置已有同名文件时服务端返回 400。 */
+    suspend fun restoreTrash(share: String, id: String) {
+        io {
+            val body = json.encodeToString(TrashIdBody(id))
+            http.execute(
+                http.buildRequest(
+                    "/api/trash/restore?share=${encode(share)}",
+                    "POST",
+                    body.toRequestBody(JSON_MEDIA),
+                )
+            )
+            Unit
+        }
+    }
+
+    /** 彻底删除一个批次；[id] 留空表示清空该根的回收站。 */
+    suspend fun purgeTrash(share: String, id: String = "") {
+        io {
+            val body = json.encodeToString(TrashIdBody(id))
+            http.execute(
+                http.buildRequest(
+                    "/api/trash/purge?share=${encode(share)}",
+                    "POST",
+                    body.toRequestBody(JSON_MEDIA),
+                )
+            )
+            Unit
+        }
+    }
+
     // ---------- 远程桌面 ----------
 
     suspend fun rdeskPeers(): RdeskPeersResponse = io {

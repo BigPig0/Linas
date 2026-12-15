@@ -146,7 +146,8 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | POST | `/api/files/rename?share=&path=` | 同上 | 重命名 `{newName}` |
 | DELETE | `/api/files?share=&path=` | 同上 | 删除（进回收站；`trash=false` 时永久删除） |
 | GET | `/api/files/zip?share=&path=` | 同上 | 目录打包下载（流式 ZIP，不落盘） |
-| GET | `/api/trash?share=` | 同上（需可读） | 回收站条目 |
+| GET | `/api/trash?share=` | 同上（需可读） | 回收站条目（`entries`: `id/path/isDir/size/ts`） |
+| GET | `/api/trash/all` | 登录 | 跨根汇总（网盘 + 可读共享，时间倒序，上限 1000；条目附 `share`/`writable`） |
 | POST | `/api/trash/restore?share=` | 同上（需可写） | 还原 `{id}`；目标已存在 → 400；**id 必须是 `YYYYMMDD-HHMMSS[-N]` 批次名**，伪造批次或越界原路径 → 400 |
 | POST | `/api/trash/purge?share=` | 同上 | 彻底删除 `{id}`（id 为空 = 清空；只清理合法批次目录） |
 | POST | `/api/trash/prune` | 管理员 | 立即清理所有根中超过 `[Share] trashRetentionDays` 的条目 |

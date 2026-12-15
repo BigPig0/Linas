@@ -300,6 +300,36 @@ internal data class ShareLinkBody(
     val expiresSec: Long = 0,
 )
 
+// ---------- 回收站 ----------
+
+/**
+ * 回收站条目。`id` 是删除批次名（`YYYYMMDD-HHMMSS[-N]`），还原/彻底删除都要带上它；
+ * `path` 是删除前的相对路径。`share` 只在跨根汇总 `/api/trash/all` 里返回。
+ */
+@Serializable
+data class TrashEntry(
+    val id: String = "",
+    val path: String = "",
+    val share: String = "",
+    val isDir: Boolean = false,
+    val size: Long = 0,
+    val ts: Long = 0,
+    val writable: Boolean = false,
+)
+
+/**
+ * `GET /api/trash/all`：网盘 + 当前用户可读共享的跨根汇总（最多 1000 条，按时间倒序）。
+ * `mount:` 本地文件夹没有回收站，不在其中。
+ */
+@Serializable
+data class TrashAll(
+    val enabled: Boolean = true,
+    val entries: List<TrashEntry> = emptyList(),
+)
+
+@Serializable
+internal data class TrashIdBody(val id: String)
+
 // ---------- 远程桌面（/api/rdesk/*） ----------
 
 /** `GET /api/rdesk/peers`：普通用户只拿到 owner 是自己的设备。 */

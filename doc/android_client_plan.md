@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-12（P0+P1 代码落地）
+> 版本：2026-12-15（P0–P6 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -71,6 +71,7 @@
 | P3 | 下载任务、WS 通知、分享链接 | 代码完成 |
 | P4 | 照片自动备份（ContentObserver + WorkManager） | 代码完成 |
 | P5 | 远程桌面（NDK 复用 `client/core`） | 代码完成（待真机验证） |
+| P6 | 回收站（跨根列表、还原、彻底删除/清空） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -88,6 +89,7 @@
 | 远控打洞 | 蜂窝网络 UDP 打洞成功率低，按中继 21117 为主路径设计；触控坐标按 VP8 关键帧解出的分辨率归一化（`PeerInfo.displays` 是 nanopb 回调字段，暂未解析）。 |
 | 远控 TLS | Android 原生库不带 OpenSSL，只支持 `ws://`；`https` 部署的远程桌面用不了，需要后续把 `RDCORE_TLS` 打开并交叉编译 OpenSSL。 |
 | 16KB 页 | Android 15+ 要求 native 库 16KB 对齐，NDK 用 r27+ 构建。 |
+| 回收站 | 每个条目是一个删除批次（`YYYYMMDD-HHMMSS[-N]`），记录原相对路径；本地文件夹（`mount:`）没有回收站。还原到已存在同名文件/目录的位置会失败。 |
 
 ### P5 落地要点（远程桌面）
 
@@ -116,6 +118,17 @@
   滚轮是 `type=3` 且增量放在 `y` 轴（`{"type":"wheel","y":-1}`），界面用右侧上下按钮
   发送 ±1。
 - **未做**：双指缩放、多显示器切换（只能看被控端当前屏）、剪贴板回传、音频。
+
+### P6 落地要点（回收站）
+
+- 列表用 `GET /api/trash/all`（网盘 + 当前用户可读共享，服务端跨根汇总、按 `ts` 倒序、
+  上限 1000 条），一次拿齐 `share` 与批次 `id`；`mount:` 本地文件夹没有回收站，不在列表中。
+- 还原 `POST /api/trash/restore?share=<根 key>`、彻底删除 `POST /api/trash/purge?share=<根 key>`，
+  请求体都是 `{id}`；清空某个根传空 `id`。服务端校验批次名格式，原位置已有同名文件时
+  还原返回 400（错误文案直接显示在 Snackbar）。
+- 条目按 `share` 分组；只有 `writable=true` 的条目显示菜单、才显示分组的「清空」。
+  `enabled=false`（服务端关闭回收站）时顶部提示「新的删除会直接永久删除」。
+- `/api/trash/prune` 是管理员接口，客户端不接。
 
 ## 6. 未定事项
 
