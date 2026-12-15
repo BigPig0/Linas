@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-15（P0–P22 代码落地）
+> 版本：2026-12-15（P0–P23 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -88,6 +88,7 @@
 | P20 | 账号安全：修改密码 + 登录设备管理 + 两步验证（TOTP） | 代码完成 |
 | P21 | 文件搜索 + 目录 ZIP 打包下载 + 文件收藏与标签 | 代码完成 |
 | P22 | 影视快捷视图（继续观看/最近播放/片单）+ 播放器片单与下一集 | 代码完成 |
+| P23 | 文件历史版本（查看 / 下载 / 恢复） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -334,6 +335,15 @@ Android 侧：
     `/api/videos/item?id=<next>` 解成列表条目后替换 `playing`，PlayerScreen 按 `item.id`
     重建播放器并从下一集的续播进度开始。
 - 空态按筛选给出对应文案；切回影视/音乐 tab 时筛选与分组自动复位。
+
+### P23 落地要点（文件历史版本）
+
+- 仅当根声明 `capabilities.versions=true`（本人网盘）且条目是文件时，⋮ 菜单出现「历史版本…」。
+- 弹窗列出 `GET /api/files/versions`` 的版本（版本号、时间、大小、原因、操作者），每个版本可
+  「下载」（`/api/files/versions/download`，DownloadManager 带授权头，文件名 `<主名> (vN).<扩展名>`，
+  存储权限走与普通下载相同的检查）或「恢复」（`POST /api/files/versions/restore {version}`，
+  二次确认；成功后刷新当前目录并重新拉版本列表）。
+- 本地文件夹（`capabilities.versions=false`）不显示该菜单。
 
 ## 6. 未定事项
 

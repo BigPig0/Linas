@@ -16,6 +16,7 @@ import com.linas.api.FileEntry
 import com.linas.api.FileFavorite
 import com.linas.api.FileRoot
 import com.linas.api.FileSearchHit
+import com.linas.api.FileVersionList
 import com.linas.api.FsPaths
 import com.linas.api.ShareLinkCreated
 import com.linas.client.AppContainer
@@ -257,6 +258,44 @@ class FilesViewModel(
         if (mimeType != null) request.setMimeType(mimeType)
         manager.enqueue(request)
         _state.update { it.copy(message = "已开始下载 $displayName") }
+    }
+
+    // ---------- 文件历史版本 ----------
+
+    /** 取当前浏览文件的历史版本列表（错误抛给对话框显示）。 */
+    suspend fun versions(entry: FileEntry): FileVersionList {
+        val current = _state.value
+        val root = current.root ?: throw IllegalStateException("当前没有打开的目录")
+        return api.fileVersions(root, FsPaths.child(current.path, entry.name))
+    }
+
+    /** 恢复为指定历史版本；成功后刷新当前目录并提示。 */
+    suspend fun restoreVersion(entry: FileEntry, version: Long) {
+        val current = _state.value
+        val root = current.root ?: return
+        val path = FsPaths.child(current.path, entry.name)
+        api.restoreFileVersion(root, path, version)
+        _state.update { it.copy(message = "「${entry.name}」已恢复到版本 $version") }
+        load(root, current.path, silent = true)
+    }
+
+    /** 下载某个历史版本（文件名 `<主名> (vN).<扩展名>`）。 */
+    fun downloadVersion(entry: FileEntry, version: Long) {
+        val current = _state.value
+        val root = current.root ?: return
+        val path = FsPaths.child(current.path, entry.name)
+        val dot = entry.name.lastIndexOf('.')
+        val displayName = if (dot > 0) {
+            "${entry.name.substring(0, dot)} (v$version)${entry.name.substring(dot)}"
+        } else {
+            "${entry.name} (v$version)"
+        }
+        enqueueDownload(
+            root = root,
+            path = path,
+            displayName = displayName,
+            url = api.versionDownloadUrl(root, path, version),
+        )
     }
 
     // ---------- 文件搜索（本人网盘） ----------

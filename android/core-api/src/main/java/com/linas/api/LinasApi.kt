@@ -325,6 +325,41 @@ class LinasApi(
         json.decodeFromString(http.execute(http.buildRequest(url)))
     }
 
+    // ---------- 文件历史版本 ----------
+
+    /** 历史版本列表（服务端仅对支持版本管理的根开放，如本人网盘）。 */
+    suspend fun fileVersions(root: FileRoot, path: String): FileVersionList = io {
+        json.decodeFromString(
+            http.execute(
+                http.buildRequest(
+                    "/api/files/versions?share=${encode(root.key)}&path=${encode(path)}"
+                )
+            )
+        )
+    }
+
+    /** 把文件恢复到指定历史版本。 */
+    suspend fun restoreFileVersion(root: FileRoot, path: String, version: Long) {
+        io {
+            val body = json.encodeToString(RestoreVersionBody(version))
+            http.execute(
+                http.buildRequest(
+                    "/api/files/versions/restore?share=${encode(root.key)}&path=${encode(path)}",
+                    "POST",
+                    body.toRequestBody(JSON_MEDIA),
+                )
+            )
+            Unit
+        }
+    }
+
+    /** 历史版本下载地址（带 Range；调用方放 Authorization 头）。 */
+    fun versionDownloadUrl(root: FileRoot, path: String, version: Long): String =
+        absolute(
+            "/api/files/versions/download?share=${encode(root.key)}" +
+                "&path=${encode(path)}&version=$version"
+        )
+
     /** 收藏/取消收藏文件或目录；[tags] 空列表 = 归入「默认」。 */
     suspend fun setFileFavorite(rootKey: String, path: String, favorite: Boolean, tags: List<String>) {
         io {

@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -74,7 +75,9 @@ import com.linas.api.FileEntry
 import com.linas.api.FileFavorite
 import com.linas.api.FileRoot
 import com.linas.api.FileSearchHit
+import com.linas.api.FileVersionList
 import com.linas.client.ui.common.formatSize
+import com.linas.client.ui.common.formatStamp
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -142,6 +145,9 @@ fun FilesScreen(viewModel: FilesViewModel = viewModel(factory = FilesViewModel.F
     val onDownloadZip: (FileEntry) -> Unit = { entry ->
         withDownloadPermission { viewModel.downloadZip(entry) }
     }
+    val onDownloadVersion: (FileEntry, Long) -> Unit = { entry, version ->
+        withDownloadPermission { viewModel.downloadVersion(entry, version) }
+    }
 
     Box(Modifier.fillMaxSize()) {
         when {
@@ -180,6 +186,7 @@ fun FilesScreen(viewModel: FilesViewModel = viewModel(factory = FilesViewModel.F
                 context = context,
                 onDownload = onDownload,
                 onDownloadZip = onDownloadZip,
+                onDownloadVersion = onDownloadVersion,
             )
         }
         SnackbarHost(
@@ -240,12 +247,14 @@ private fun Browser(
     context: Context,
     onDownload: (FileEntry) -> Unit,
     onDownloadZip: (FileEntry) -> Unit,
+    onDownloadVersion: (FileEntry, Long) -> Unit,
 ) {
     var creating by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<FileEntry?>(null) }
     var deleteTarget by remember { mutableStateOf<FileEntry?>(null) }
     var shareTarget by remember { mutableStateOf<FileEntry?>(null) }
     var favoriteTarget by remember { mutableStateOf<FileEntry?>(null) }
+    var versionsTarget by remember { mutableStateOf<FileEntry?>(null) }
 
     val uploadLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -332,6 +341,8 @@ private fun Browser(
                             if (entry.isDir) viewModel.openDir(entry) else onDownload(entry)
                         },
                         canShare = state.root?.canShareLink == true,
+                        canVersions = state.root?.capabilities?.versions == true && !entry.isDir,
+                        onVersions = { versionsTarget = entry },
                         onRename = { renameTarget = entry },
                         onShare = { shareTarget = entry },
                         onDelete = { deleteTarget = entry },
@@ -406,6 +417,15 @@ private fun Browser(
                 favoriteTarget = null
                 viewModel.favoriteEntry(entry, tags)
             },
+        )
+    }
+
+    versionsTarget?.let { entry ->
+        VersionsDialog(
+            entry = entry,
+            viewModel = viewModel,
+            onDismiss = { versionsTarget = null },
+            onDownload = { version -> onDownloadVersion(entry, version) },
         )
     }
 
@@ -677,10 +697,156 @@ private fun FavoriteTagDialog(
 }
 
 @Composable
+private fun VersionsDialog(
+    entry: FileEntry,
+    viewModel: FilesViewModel,
+    onDismiss: () -> Unit,
+    onDownload: (Long) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var loading by remember { mutableStateOf(true) }
+    var data by remember { mutableStateOf<FileVersionList?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var reloadKey by remember { mutableStateOf(0) }
+    var restoreTarget by remember { mutableStateOf<Long?>(null) }
+
+    LaunchedEffect(reloadKey) {
+        loading = true
+        error = null
+        val result = runCatching { viewModel.versions(entry) }
+        loading = false
+        result.onSuccess { data = it }.onFailure { error = it.message ?: "读取历史版本失败" }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("历史版本 · ${entry.name}") },
+        text = {
+            Column {
+                if (loading) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+                error?.let {
+                    Text(
+                        it,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                }
+                val list = data
+                if (list == null) {
+                    if (!loading && error == null) {
+                        Text(
+                            "暂无版本记录",
+                            color = MaterialTheme.colorScheme.outline,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                } else {
+                    Text(
+                        "当前版本 v${list.currentVersion} · 共 ${list.versions.size} 个历史版本",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    if (list.versions.isEmpty()) {
+                        Text(
+                            "暂无历史版本",
+                            color = MaterialTheme.colorScheme.outline,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    } else {
+                        LazyColumn(Modifier.heightIn(max = 340.dp)) {
+                            items(list.versions, key = { it.version }) { item ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            "版本 v${item.version}",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                        )
+                                        val meta = buildList {
+                                            formatStamp(item.createdAt).takeIf { it.isNotEmpty() }
+                                                ?.let { add(it) }
+                                            add(formatSize(item.size))
+                                            if (item.reason.isNotBlank()) add(item.reason)
+                                            if (item.createdBy.isNotBlank()) add("by ${item.createdBy}")
+                                        }.joinToString(" · ")
+                                        Text(
+                                            meta,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.outline,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = { onDownload(item.version) },
+                                        enabled = !busy,
+                                    ) { Text("下载") }
+                                    TextButton(
+                                        onClick = { restoreTarget = item.version },
+                                        enabled = !busy,
+                                    ) { Text("恢复") }
+                                }
+                                HorizontalDivider()
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { if (!busy) onDismiss() }) { Text("关闭") }
+        },
+    )
+
+    restoreTarget?.let { version ->
+        AlertDialog(
+            onDismissRequest = { if (!busy) restoreTarget = null },
+            title = { Text("恢复历史版本") },
+            text = {
+                Text("把「${entry.name}」恢复为版本 v$version？恢复后目录会自动刷新。")
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        if (busy) return@TextButton
+                        busy = true
+                        scope.launch {
+                            val result = runCatching { viewModel.restoreVersion(entry, version) }
+                            busy = false
+                            restoreTarget = null
+                            result.onFailure { error = it.message ?: "恢复失败" }
+                            if (result.isSuccess) reloadKey++
+                        }
+                    },
+                ) { Text("恢复") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { restoreTarget = null },
+                    enabled = !busy,
+                ) { Text("取消") }
+            },
+        )
+    }
+}
+
+@Composable
 private fun FileRow(
     entry: FileEntry,
     onClick: () -> Unit,
     canShare: Boolean,
+    canVersions: Boolean,
+    onVersions: () -> Unit,
     onRename: () -> Unit,
     onShare: () -> Unit,
     onDelete: () -> Unit,
@@ -729,6 +895,15 @@ private fun FileRow(
                         onClick = {
                             menuOpen = false
                             onZip()
+                        },
+                    )
+                }
+                if (canVersions) {
+                    DropdownMenuItem(
+                        text = { Text("历史版本…") },
+                        onClick = {
+                            menuOpen = false
+                            onVersions()
                         },
                     )
                 }

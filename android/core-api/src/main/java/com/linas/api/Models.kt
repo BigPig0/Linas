@@ -178,6 +178,29 @@ internal data class FileFavoriteBody(
     val tags: List<String> = emptyList(),
 )
 
+// ---------- 文件历史版本（网盘等 capabilities.versions=true 的根） ----------
+
+@Serializable
+data class FileVersion(
+    val version: Long = 0,
+    val size: Long = 0,
+    val createdAt: Long = 0,
+    val hash: String = "",
+    val reason: String = "",
+    val createdBy: String = "",
+)
+
+@Serializable
+data class FileVersionList(
+    val share: String = "",
+    val path: String = "",
+    val currentVersion: Long = 0,
+    val versions: List<FileVersion> = emptyList(),
+)
+
+@Serializable
+internal data class RestoreVersionBody(val version: Long)
+
 // ---------- 分块上传（断点续传） ----------
 
 /** `POST /api/files/upload/init`：服务端返回它实际采用的 `chunkSize` 与起始 `offset`。 */
