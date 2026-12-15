@@ -219,7 +219,7 @@ private fun Browser(
             }
             IconButton(
                 onClick = { uploadLauncher.launch(arrayOf("*/*")) },
-                enabled = state.writable,
+                enabled = state.writable && !state.uploading,
             ) {
                 Icon(Icons.Filled.Add, contentDescription = "上传")
             }
@@ -233,6 +233,26 @@ private fun Browser(
 
         if (state.loading) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+
+        if (state.uploading) {
+            val fraction = if (state.uploadTotal > 0) {
+                (state.uploadDone.toFloat() / state.uploadTotal).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+            LinearProgressIndicator(
+                progress = { fraction },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                "正在上传 ${state.uploadName} · ${(fraction * 100).toInt()}%",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.outline,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
 
         if (state.entries.isEmpty() && !state.loading) {

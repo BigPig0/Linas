@@ -10,6 +10,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.linas.api.ApiException
 import com.linas.api.FileEntry
 import com.linas.api.FileRoot
 import com.linas.api.FsPaths
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.InputStream
 
 data class FilesUiState(
     val loadingRoots: Boolean = true,
@@ -35,6 +37,11 @@ data class FilesUiState(
     val entries: List<FileEntry> = emptyList(),
     val writable: Boolean = false,
     val loading: Boolean = false,
+    /** 分块上传进行中（大于阈值的新文件才走分块）。 */
+    val uploading: Boolean = false,
+    val uploadName: String = "",
+    val uploadDone: Long = 0,
+    val uploadTotal: Long = 0,
     val message: String? = null,
     val error: String? = null,
     /** 非空时弹「分享链接已创建」（含口令/有效期）。 */
@@ -135,14 +142,53 @@ class FilesViewModel(
     fun upload(uri: Uri) {
         val current = _state.value
         val root = current.root ?: return
+        if (current.uploading) {
+            _state.update { it.copy(error = "已有文件正在上传，请稍后再试") }
+            return
+        }
         run {
             val meta = readMeta(uri) ?: throw IllegalStateException("无法读取文件信息")
             val resolver = getApplication<Application>().contentResolver
-            _state.update { it.copy(message = "正在上传 ${meta.name}") }
-            api.upload(root, current.path, meta.name, meta.size) {
-                resolver.openInputStream(uri) ?: throw IllegalStateException("无法打开文件")
+            // 覆盖已有文件仍走整文件 PUT（分块接口以 baseVersion=0 新建，遇到同名会 409）；
+            // 新文件且够大才用分块，失败可按服务端 offset 续传。
+            val exists = current.entries.any { it.name == meta.name && !it.isDir }
+            if (!root.isMount && !exists && meta.size >= RESUMABLE_THRESHOLD) {
+                _state.update {
+                    it.copy(
+                        uploading = true,
+                        uploadName = meta.name,
+                        uploadDone = 0,
+                        uploadTotal = meta.size,
+                    )
+                }
+                try {
+                    try {
+                        api.uploadResumable(
+                            root = root,
+                            path = FsPaths.child(current.path, meta.name),
+                            length = meta.size,
+                            onProgress = { done, total ->
+                                _state.update { it.copy(uploadDone = done, uploadTotal = total) }
+                            },
+                        ) { skip -> openAt(uri, skip) }
+                        _state.update { it.copy(message = "已上传 ${meta.name}") }
+                    } catch (e: ApiException) {
+                        if (e.code != 409) throw e
+                        // 目录列表过期：目标其实已存在（新建会话遇到同名会 409），退回整文件覆盖
+                        _state.update { it.copy(uploadDone = 0, message = "正在覆盖 ${meta.name}") }
+                        api.upload(root, current.path, meta.name, meta.size) { openAt(uri, 0) }
+                        _state.update { it.copy(message = "已上传 ${meta.name}") }
+                    }
+                } finally {
+                    _state.update { it.copy(uploading = false) }
+                }
+            } else {
+                _state.update { it.copy(message = "正在上传 ${meta.name}") }
+                api.upload(root, current.path, meta.name, meta.size) {
+                    resolver.openInputStream(uri) ?: throw IllegalStateException("无法打开文件")
+                }
+                _state.update { it.copy(message = "已上传 ${meta.name}") }
             }
-            _state.update { it.copy(message = "已上传 ${meta.name}") }
             refresh()
         }
     }
@@ -239,6 +285,29 @@ class FilesViewModel(
 
     private data class DocMeta(val name: String, val size: Long)
 
+    /** 打开 content:// 并跳到 [skip]（分块重试续传；`skip` 不支持时用 read 兜底）。 */
+    private fun openAt(uri: Uri, skip: Long): InputStream {
+        val resolver = getApplication<Application>().contentResolver
+        val input = resolver.openInputStream(uri) ?: throw IllegalStateException("无法打开文件")
+        var remaining = skip
+        try {
+            while (remaining > 0) {
+                val n = input.skip(remaining)
+                if (n > 0) {
+                    remaining -= n
+                } else if (input.read() < 0) {
+                    throw IllegalStateException("无法定位上传位置")
+                } else {
+                    remaining--
+                }
+            }
+        } catch (e: Exception) {
+            input.close()
+            throw e
+        }
+        return input
+    }
+
     private suspend fun readMeta(uri: Uri): DocMeta? = withContext(Dispatchers.IO) {
         val resolver = getApplication<Application>().contentResolver
         var name = "upload.bin"
@@ -260,6 +329,9 @@ class FilesViewModel(
     }
 
     companion object {
+        /** 小于这个大小的新文件仍走一次性 PUT，省掉 init/complete 两次往返。 */
+        private const val RESUMABLE_THRESHOLD = 4L * 1024 * 1024
+
         private fun sortEntries(entries: List<FileEntry>): List<FileEntry> =
             entries.sortedWith(
                 compareByDescending<FileEntry> { it.isDir }.thenBy { it.name.lowercase() }

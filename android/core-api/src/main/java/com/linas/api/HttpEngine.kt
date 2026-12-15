@@ -9,8 +9,8 @@ import okhttp3.RequestBody
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-/** 服务端返回非 2xx 时抛出；message 为服务端 `{error}` 文本。 */
-class ApiException(val code: Int, message: String) : IOException(message)
+/** 服务端返回非 2xx 时抛出；message 为服务端 `{error}` 文本，[body] 是原始响应体。 */
+class ApiException(val code: Int, message: String, val body: String = "") : IOException(message)
 
 /** 完整响应体：业务偶尔要读响应头（如 `/api/media` 的 `X-Total-Count`）。 */
 class HttpResult(val body: String, val headers: okhttp3.Headers)
@@ -64,7 +64,7 @@ class HttpEngine {
         client.newCall(request).execute().use { response ->
             val text = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                throw ApiException(response.code, errorText(text, response.code))
+                throw ApiException(response.code, errorText(text, response.code), text)
             }
             return HttpResult(text, response.headers)
         }

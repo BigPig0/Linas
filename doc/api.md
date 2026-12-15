@@ -142,6 +142,10 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | GET | `/api/files?share=&path=` | 登录 | 列目录。`share=` 留空或 `=@private` = 本人网盘（`<网盘根>/.users/<用户名>`）；否则按共享 ACL（仅同步/搜索等内部用途；文件页用 `/api/mounts/*` 浏览本地文件夹） |
 | GET | `/api/files/download?share=&path=` | 同上 | 下载（Range/206、Content-Disposition） |
 | PUT | `/api/files/upload?share=&path=` | 同上（需可写） | 流式上传（请求头阶段接管；配额预检 507） |
+| POST | `/api/files/upload/init` | 同上 | 创建分块上传会话 `{share,path,size,chunkSize?}` → `{uploadId,chunkSize,offset,expiresAt}`（会话 24 小时，`chunkSize` 256 KB–64 MB） |
+| PATCH | `/api/files/upload/{id}?offset=` | 同上 | 顺序追加一块（≤ `chunkSize`），返回已确认的 `{offset,size}`；偏移不符 409 + 当前 `offset` |
+| POST | `/api/files/upload/{id}/complete` | 同上 | 校验大小/SHA-256 后原子落位；缺块 409；目标已存在 409（新建会话 `baseVersion=0`，覆盖请用 PUT） |
+| DELETE | `/api/files/upload/{id}` | 同上 | 取消会话并删除临时数据 |
 | POST | `/api/files/mkdir?share=&path=` | 同上 | 新建目录 |
 | POST | `/api/files/rename?share=&path=` | 同上 | 重命名 `{newName}` |
 | DELETE | `/api/files?share=&path=` | 同上 | 删除（进回收站；`trash=false` 时永久删除） |

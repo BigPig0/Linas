@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-15（P0–P6 代码落地）
+> 版本：2026-12-15（P0–P7 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -72,6 +72,7 @@
 | P4 | 照片自动备份（ContentObserver + WorkManager） | 代码完成 |
 | P5 | 远程桌面（NDK 复用 `client/core`） | 代码完成（待真机验证） |
 | P6 | 回收站（跨根列表、还原、彻底删除/清空） | 代码完成 |
+| P7 | 大文件分块上传（init/PATCH/complete，失败续传） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -79,7 +80,7 @@
 |---|---|
 | 自签证书 | App 只信任系统 CA，用户装的 CA 对 App 无效。需要在 P2 前提供「信任此服务器证书」流程（指纹确认 + 自定义 TrustManager），或推动服务端用公共证书。 |
 | 明文 HTTP | 局域网可用；公网必须 TLS。 |
-| 上传无断点 | 服务端有 init/PATCH/complete 分块接口，大文件应迁移过去。 |
+| 上传分块 | 新文件 ≥4 MB 走 `upload/init` + `PATCH` + `complete`，分块失败按服务端 `offset` 续传；覆盖已有文件仍用整文件 PUT（分块会话是「新建」语义，同名会 409）。跨进程恢复未做：会话在服务端保留 24 小时，但客户端还没持久化 `uploadId`。 |
 | 后台长连接 | Doze 会断开 WS：只在前台/前台服务保持，任务用 WorkManager。当前 WS 只由界面订阅者驱动（`WhileSubscribed`），离开界面即断开，断线按 3 秒间隔重连。 |
 | WS 广播粒度 | 服务端 `/ws` 把事件总线全部话题广播给所有连接（含其他用户的 `fs.change` 路径）。客户端只按话题刷新，但若要彻底隔离需服务端按用户过滤。 |
 | 离线下载权限 | 普通用户只能看到自己的任务；`/api/downloads/session`、`qb/*` 属管理员接口，客户端不接。只读令牌不能建任务。 |
@@ -129,6 +130,17 @@
 - 条目按 `share` 分组；只有 `writable=true` 的条目显示菜单、才显示分组的「清空」。
   `enabled=false`（服务端关闭回收站）时顶部提示「新的删除会直接永久删除」。
 - `/api/trash/prune` 是管理员接口，客户端不接。
+
+### P7 落地要点（分块上传）
+
+- 只对 `@private`/共享根生效：`/api/files/upload/*` 走 `MapShareToFsRoot`，`mount:` 仍是整文件 PUT。
+- 新文件且 ≥4 MB 才建会话（小文件省掉 init/complete 两次往返）；当前目录列表里已有同名文件时
+  直接走 PUT 覆盖——会话以 `baseVersion=0`（期望新建）提交，目标已存在会 409。
+- 每个分块 `PATCH /api/files/upload/{id}?offset=`（默认 4 MB，服务端会夹到 256 KB–64 MB）。
+  失败自动重试 3 次；若服务端已写入但响应丢失，409 响应里的 `offset` 就是续传点。
+  彻底失败时 `DELETE` 会话，避免 `.linas-uploads` 残留。
+- 界面上传中显示文件名与百分比，期间禁用再次上传；服务端自行计算 SHA-256，客户端不传 hash。
+- 跨进程恢复（App 重启后接着传）尚未做：需要持久化 `uploadId` + SAF 持久读权限。
 
 ## 6. 未定事项
 

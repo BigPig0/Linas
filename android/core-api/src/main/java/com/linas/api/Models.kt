@@ -90,6 +90,43 @@ data class DirListing(
     val entries: List<FileEntry> = emptyList(),
 )
 
+// ---------- 分块上传（断点续传） ----------
+
+/** `POST /api/files/upload/init`：服务端返回它实际采用的 `chunkSize` 与起始 `offset`。 */
+@Serializable
+data class UploadInit(
+    val ok: Boolean = false,
+    val uploadId: String = "",
+    val chunkSize: Long = 0,
+    val offset: Long = 0,
+    val expiresAt: Long = 0,
+)
+
+@Serializable
+internal data class UploadInitBody(
+    val share: String,
+    val path: String,
+    val size: Long,
+    val chunkSize: Long,
+)
+
+/** `PATCH /api/files/upload/{id}?offset=` 的结果；`offset` 是服务端已确认的写入位置。 */
+@Serializable
+data class UploadChunk(
+    val ok: Boolean = false,
+    val offset: Long = 0,
+    val size: Long = 0,
+)
+
+/** `POST /api/files/upload/{id}/complete` 的结果（服务端会自行计算 SHA-256）。 */
+@Serializable
+data class UploadComplete(
+    val ok: Boolean = false,
+    val size: Long = 0,
+    val hash: String = "",
+    val version: Long = 0,
+)
+
 /** 以 / 分隔的相对路径工具；根目录用空串表示。 */
 object FsPaths {
     fun child(dir: String, name: String): String {
