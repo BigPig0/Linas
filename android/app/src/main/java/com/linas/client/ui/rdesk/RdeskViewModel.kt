@@ -1,6 +1,9 @@
 package com.linas.client.ui.rdesk
 
 import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.net.Uri
 import android.view.Surface
 import androidx.lifecycle.AndroidViewModel
@@ -12,6 +15,7 @@ import com.linas.api.RdeskPeer
 import com.linas.client.AppContainer
 import com.linas.client.LinasApp
 import com.linas.client.rdesk.NativeRdesk
+import com.linas.client.rdesk.RdeskAudioPlayer
 import com.linas.client.rdesk.Vp8Decoder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -32,6 +36,13 @@ data class RdeskUiState(
     val failed: Boolean = false,
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
+    /** 被控端显示器标签与当前屏（PeerInfo.displays / switch_display）。 */
+    val displays: List<String> = emptyList(),
+    val currentDisplay: Int = 0,
+    /** 远端声音播放开关（Misc.option.disable_audio）。 */
+    val audioEnabled: Boolean = true,
+    /** 剪贴板双向同步开关（Misc.option.disable_clipboard）。 */
+    val clipboardEnabled: Boolean = true,
     val message: String? = null,
 )
 
@@ -97,6 +108,20 @@ class RdeskViewModel(
     private var pointerY = 0
     private var dragging = false
 
+    /** 远端音频（Opus → MediaCodec → AudioTrack），每次连接新建。 */
+    @Volatile private var audioPlayer: RdeskAudioPlayer? = null
+
+    private val clipboardManager =
+        application.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+
+    /** 界面是否在前台（Android 10+ 只有前台焦点窗口才能读剪贴板）。 */
+    @Volatile private var clipboardResumed = false
+    @Volatile private var lastSentClipboard: String? = null
+    @Volatile private var lastRemoteClipboard: String? = null
+    /** 前台时监听本机剪贴板变化（变化时才读内容，避免轮询触发系统提示）。 */
+    private val clipListener =
+        ClipboardManager.OnPrimaryClipChangedListener { pollLocalClipboard() }
+
     private val listener = object : NativeRdesk.Listener {
         override fun onStage(stage: Int, info: String) {
             val parsed = NativeRdesk.Stage.of(stage)
@@ -110,11 +135,49 @@ class RdeskViewModel(
                     failed = parsed == NativeRdesk.Stage.Failed || it.failed,
                 )
             }
+            if (parsed == NativeRdesk.Stage.LoggedIn) {
+                viewModelScope.launch(Dispatchers.Main) { pollLocalClipboard() }
+            }
         }
 
         override fun onVideo(data: ByteArray, key: Boolean, pts: Long, display: Int) {
             // 解码在 pump 线程上同步做（MediaCodec 同步模式不要求 Looper）
             decoder?.submit(data, key, pts)
+        }
+
+        override fun onDisplays(labels: Array<String>, current: Int) {
+            _state.update {
+                it.copy(displays = labels.toList(), currentDisplay = current.coerceAtLeast(0))
+            }
+        }
+
+        override fun onDisplayChanged(display: Int, width: Int, height: Int) {
+            _state.update { state ->
+                val labels = if (width > 0 && height > 0 && display in state.displays.indices) {
+                    val old = state.displays[display]
+                    val base = old.substringBefore(" · ")
+                    state.displays.toMutableList().also { it[display] = "$base · ${width}×${height}" }
+                } else {
+                    state.displays
+                }
+                state.copy(currentDisplay = display.coerceAtLeast(0), displays = labels)
+            }
+        }
+
+        override fun onClipboard(utf8: ByteArray) {
+            val text = String(utf8, Charsets.UTF_8)
+            if (text.isEmpty() || !_state.value.clipboardEnabled) return
+            applyRemoteClipboard(text)
+        }
+
+        override fun onAudioFormat(sampleRate: Int, channels: Int) {
+            if (!_state.value.audioEnabled) return
+            audioPlayer?.configure(sampleRate, channels)
+        }
+
+        override fun onAudioFrame(data: ByteArray) {
+            if (!_state.value.audioEnabled) return
+            audioPlayer?.submit(data)
         }
     }
 
@@ -124,8 +187,12 @@ class RdeskViewModel(
 
     private fun connect() {
         val gen = ++generation
+        lastSentClipboard = null
+        lastRemoteClipboard = null
         pumpJob = viewModelScope.launch(Dispatchers.IO) {
             val dec = Vp8Decoder()
+            val audio = RdeskAudioPlayer().also { it.setEnabled(_state.value.audioEnabled) }
+            audioPlayer = audio
             dec.onVideoSize = { width, height ->
                 if (gen == generation) {
                     _state.update { it.copy(videoWidth = width, videoHeight = height) }
@@ -191,6 +258,8 @@ class RdeskViewModel(
                 }
                 dec.release()
                 if (decoder === dec) decoder = null
+                if (audioPlayer === audio) audioPlayer = null
+                audio.release()
             }
         }
     }
@@ -284,8 +353,89 @@ class RdeskViewModel(
         NativeRdesk.nativeSendClipboard(h, text)
     }
 
+    // ---------- 多显示器 ----------
+
+    /** 切换被控端显示器；被控端切换完成后会回 Misc.switch_display 并推新屏的帧。 */
+    fun switchDisplay(index: Int) {
+        val state = _state.value
+        if (index !in state.displays.indices) return
+        val h = handle
+        if (h == 0L) return
+        if (NativeRdesk.nativeSwitchDisplay(h, index)) {
+            _state.update { it.copy(currentDisplay = index) }
+        }
+    }
+
+    // ---------- 远端声音 ----------
+
+    fun setAudioEnabled(enabled: Boolean) {
+        if (_state.value.audioEnabled == enabled) return
+        _state.update { it.copy(audioEnabled = enabled) }
+        audioPlayer?.setEnabled(enabled)
+        val h = handle
+        if (h != 0L) NativeRdesk.nativeSetAudioEnabled(h, enabled)
+    }
+
+    // ---------- 剪贴板双向同步 ----------
+
+    fun setClipboardEnabled(enabled: Boolean) {
+        if (_state.value.clipboardEnabled == enabled) return
+        _state.update { it.copy(clipboardEnabled = enabled) }
+        val h = handle
+        if (h != 0L) NativeRdesk.nativeSetClipboardEnabled(h, enabled)
+        if (!enabled) {
+            lastSentClipboard = null
+            lastRemoteClipboard = null
+        }
+    }
+
+    /** 会话页在前台/切后台：Android 10+ 只有前台才能读本地剪贴板，前台时挂监听。 */
+    fun setClipboardSyncActive(active: Boolean) {
+        if (clipboardResumed == active) return
+        clipboardResumed = active
+        val manager = clipboardManager ?: return
+        if (active) {
+            manager.addPrimaryClipChangedListener(clipListener)
+            pollLocalClipboard()
+        } else {
+            manager.removePrimaryClipChangedListener(clipListener)
+        }
+    }
+
+    /** 被控端剪贴板文本 → 写入本机剪贴板；记下来避免轮询回传造成来回覆盖。 */
+    private fun applyRemoteClipboard(text: String) {
+        lastRemoteClipboard = text
+        lastSentClipboard = text
+        viewModelScope.launch(Dispatchers.Main) {
+            if (!_state.value.clipboardEnabled) return@launch
+            runCatching {
+                clipboardManager?.setPrimaryClip(ClipData.newPlainText("linas-remote", text))
+            }
+        }
+    }
+
+    /** 本机剪贴板变化 → 发给被控端（主线程剪贴板监听回调）。 */
+    private fun pollLocalClipboard() {
+        val state = _state.value
+        if (!state.connected || !state.clipboardEnabled || !clipboardResumed) return
+        val text = runCatching {
+            val clip = clipboardManager?.primaryClip
+            if (clip == null || clip.itemCount == 0) {
+                ""
+            } else {
+                clip.getItemAt(0).text?.toString().orEmpty()
+            }
+        }.getOrDefault("")
+        if (text.isEmpty()) return
+        if (text == lastSentClipboard || text == lastRemoteClipboard) return
+        lastSentClipboard = text
+        sendClipboard(text)
+    }
+
     fun reconnect() {
         pumpJob?.cancel()
+        audioPlayer?.release()
+        audioPlayer = null
         handle = 0
         _state.value = RdeskUiState()
         connect()
@@ -294,6 +444,9 @@ class RdeskViewModel(
     /** 主动断开（退出会话页时调用）；句柄由泵协程的 finally 销毁。 */
     fun stop() {
         pumpJob?.cancel()
+        setClipboardSyncActive(false)
+        audioPlayer?.release()
+        audioPlayer = null
         val h = handle
         if (h != 0L) NativeRdesk.nativeClose(h)
     }

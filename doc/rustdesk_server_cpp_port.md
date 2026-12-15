@@ -222,7 +222,11 @@ PunchHoleRequest（同 licence_key/在线/LAN 判定，仅转发打洞、不暂�
    （返回实际侧别，调用方必须更新 `ctx.side` 再做 Route/Detach）。
    活动会话已存在时拒绝第三个端点并关闭（不顶掉正在远控的连接）。
 4. 配对后连接转为裸字节管道（端到端自带分帧，中继不解析）；该连接首帧之后
-   同一 TCP 段里的剩余字节立即转发。
+   同一 TCP 段里的剩余字节立即转发。**WS 中继桥的分帧约定**（`ws/ws_relay.cpp`）：
+   WS 侧每条二进制消息 = 一条**裸 protobuf Message（无 LengthCodec 头）**，桥负责与
+   TCP 被控端的 BytesCodec 流互转——客户端→被控端补长度头，被控端→客户端剥长度头后
+   一帧一条 WS 消息。浏览器端与 rdcore（桌面/Android，2026-12-15 对齐之前误套了两层
+   FrameEncode，导致经 WS 桥的会话收发全坏）都必须按此协议。
 5. 双向搬运无额外限速（家用场景）；30s 空闲断开与黑名单未实现（开放问题）。
 6. 实现位置：`src/rdesk/relay/relay_hub.{h,cpp}`（配对中心，TCP/WS 共用）、
    `relay/relay_server.{h,cpp}`（21117）、`ws/ws_relay.{h,cpp}`（21119 网页端）。

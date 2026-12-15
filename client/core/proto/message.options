@@ -15,4 +15,3 @@ hbb.PeerInfo.current_display             max_size:0
 hbb.ChatMessage.text                     max_size:1024
 hbb.Misc.close_reason                    max_size:256
 hbb.KeyEvent.seq                         max_size:256
-hbb.Clipboard.content                    max_size:16384

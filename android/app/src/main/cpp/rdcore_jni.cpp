@@ -33,6 +33,11 @@ struct Conn {
     jobject listener = nullptr;      // 全局引用（Kotlin 回调对象）
     jmethodID onStage = nullptr;     // (int stage, String info)
     jmethodID onVideo = nullptr;     // (byte[] data, boolean key, long pts, int display)
+    jmethodID onDisplays = nullptr;  // (String[] labels, int current)
+    jmethodID onDisplayChanged = nullptr;  // (int display, int width, int height)
+    jmethodID onClipboard = nullptr;       // (byte[] utf8)
+    jmethodID onAudioFormat = nullptr;     // (int sampleRate, int channels)
+    jmethodID onAudioFrame = nullptr;      // (byte[] opusPacket)
     std::mutex lock;                 // pump 与 Send* 互斥
 };
 
@@ -89,12 +94,121 @@ void DeliverVideo(Conn* conn, const lrd::RdeskSession::VideoPacket& pkt) {
     ClearException(env, "onVideo");
 }
 
+void DeliverBytes(Conn* conn, jmethodID method, const std::string& data, const char* where) {
+    if (conn->listener == nullptr || method == nullptr || data.empty()) return;
+    JNIEnv* env = CurrentEnv();
+    if (env == nullptr) return;
+    jbyteArray arr = env->NewByteArray(static_cast<jsize>(data.size()));
+    if (arr == nullptr) {
+        ClearException(env, where);
+        return;
+    }
+    env->SetByteArrayRegion(arr, 0, static_cast<jsize>(data.size()),
+                            reinterpret_cast<const jbyte*>(data.data()));
+    env->CallVoidMethod(conn->listener, method, arr);
+    env->DeleteLocalRef(arr);
+    ClearException(env, where);
+}
+
+void DeliverDisplays(Conn* conn, const std::vector<lrd::DisplayInfo>& displays, int current) {
+    if (conn->listener == nullptr || conn->onDisplays == nullptr) return;
+    JNIEnv* env = CurrentEnv();
+    if (env == nullptr) return;
+    jclass stringCls = env->FindClass("java/lang/String");
+    if (stringCls == nullptr) {
+        ClearException(env, "onDisplays.FindClass");
+        return;
+    }
+    jobjectArray arr = env->NewObjectArray(static_cast<jsize>(displays.size()), stringCls, nullptr);
+    env->DeleteLocalRef(stringCls);
+    if (arr == nullptr) {
+        ClearException(env, "onDisplays.NewObjectArray");
+        return;
+    }
+    for (size_t i = 0; i < displays.size(); ++i) {
+        const auto& d = displays[i];
+        std::string label = d.name.empty() ? ("显示器 " + std::to_string(i + 1)) : d.name;
+        if (d.width > 0 && d.height > 0) {
+            label += " · " + std::to_string(d.width) + "×" + std::to_string(d.height);
+        }
+        if (!d.online) label += "（离线）";
+        jstring jlabel = env->NewStringUTF(label.c_str());
+        if (jlabel != nullptr) {
+            env->SetObjectArrayElement(arr, static_cast<jsize>(i), jlabel);
+            env->DeleteLocalRef(jlabel);
+        }
+    }
+    env->CallVoidMethod(conn->listener, conn->onDisplays, arr, static_cast<jint>(current));
+    env->DeleteLocalRef(arr);
+    ClearException(env, "onDisplays");
+}
+
+void DeliverDisplayChanged(Conn* conn, int display, int width, int height) {
+    if (conn->listener == nullptr || conn->onDisplayChanged == nullptr) return;
+    JNIEnv* env = CurrentEnv();
+    if (env == nullptr) return;
+    env->CallVoidMethod(conn->listener, conn->onDisplayChanged, static_cast<jint>(display),
+                        static_cast<jint>(width), static_cast<jint>(height));
+    ClearException(env, "onDisplayChanged");
+}
+
+void DeliverAudioFormat(Conn* conn, int sampleRate, int channels) {
+    if (conn->listener == nullptr || conn->onAudioFormat == nullptr) return;
+    JNIEnv* env = CurrentEnv();
+    if (env == nullptr) return;
+    env->CallVoidMethod(conn->listener, conn->onAudioFormat, static_cast<jint>(sampleRate),
+                        static_cast<jint>(channels));
+    ClearException(env, "onAudioFormat");
+}
+
 std::string ToUtf8(JNIEnv* env, jstring value) {
     if (value == nullptr) return {};
     const char* chars = env->GetStringUTFChars(value, nullptr);
     if (chars == nullptr) return {};
     std::string out(chars);
     env->ReleaseStringUTFChars(value, chars);
+    return out;
+}
+
+/**
+ * jstring（UTF-16）→ 标准 UTF-8。
+ * GetStringUTFChars 产出 modified UTF-8（emoji 等增补字符会变 CESU-8），
+ * 被控端按标准 UTF-8 解析剪贴板会乱码，这里手工转。
+ */
+std::string ToUtf8Strict(JNIEnv* env, jstring value) {
+    if (value == nullptr) return {};
+    const jsize len = env->GetStringLength(value);
+    if (len <= 0) return {};
+    const jchar* chars = env->GetStringChars(value, nullptr);
+    if (chars == nullptr) return {};
+    std::string out;
+    out.reserve(static_cast<size_t>(len) * 3);
+    for (jsize i = 0; i < len; ++i) {
+        uint32_t cp = chars[i];
+        if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < len) {
+            const uint32_t lo = chars[i + 1];
+            if (lo >= 0xDC00 && lo <= 0xDFFF) {
+                cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                ++i;
+            }
+        }
+        if (cp < 0x80) {
+            out.push_back(static_cast<char>(cp));
+        } else if (cp < 0x800) {
+            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else if (cp < 0x10000) {
+            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else {
+            out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        }
+    }
+    env->ReleaseStringChars(value, chars);
     return out;
 }
 
@@ -131,8 +245,16 @@ Java_com_linas_client_rdesk_NativeRdesk_nativeCreate(JNIEnv* env, jobject, jobje
     jclass cls = env->GetObjectClass(listener);
     conn->onStage = env->GetMethodID(cls, "onStage", "(ILjava/lang/String;)V");
     conn->onVideo = env->GetMethodID(cls, "onVideo", "([BZJI)V");
+    conn->onDisplays = env->GetMethodID(cls, "onDisplays", "([Ljava/lang/String;I)V");
+    conn->onDisplayChanged = env->GetMethodID(cls, "onDisplayChanged", "(III)V");
+    conn->onClipboard = env->GetMethodID(cls, "onClipboard", "([B)V");
+    conn->onAudioFormat = env->GetMethodID(cls, "onAudioFormat", "(II)V");
+    conn->onAudioFrame = env->GetMethodID(cls, "onAudioFrame", "([B)V");
     env->DeleteLocalRef(cls);
-    if (conn->onStage == nullptr || conn->onVideo == nullptr) {
+    if (conn->onStage == nullptr || conn->onVideo == nullptr ||
+        conn->onDisplays == nullptr || conn->onDisplayChanged == nullptr ||
+        conn->onClipboard == nullptr || conn->onAudioFormat == nullptr ||
+        conn->onAudioFrame == nullptr) {
         ClearException(env, "nativeCreate.GetMethodID");
         if (conn->listener != nullptr) env->DeleteGlobalRef(conn->listener);
         delete conn;
@@ -180,6 +302,21 @@ Java_com_linas_client_rdesk_NativeRdesk_nativeConnect(JNIEnv* env, jobject, jlon
     });
     conn->session->OnVideoPacket(
         [conn](const lrd::RdeskSession::VideoPacket& pkt) { DeliverVideo(conn, pkt); });
+    conn->session->OnDisplays([conn](const std::vector<lrd::DisplayInfo>& displays, int current) {
+        DeliverDisplays(conn, displays, current);
+    });
+    conn->session->OnDisplayChanged([conn](int display, int width, int height) {
+        DeliverDisplayChanged(conn, display, width, height);
+    });
+    conn->session->OnClipboard([conn](const std::string& text) {
+        DeliverBytes(conn, conn->onClipboard, text, "onClipboard");
+    });
+    conn->session->OnAudioFormat([conn](uint32_t rate, uint32_t channels) {
+        DeliverAudioFormat(conn, static_cast<int>(rate), static_cast<int>(channels));
+    });
+    conn->session->OnAudioFrame([conn](const std::string& data) {
+        DeliverBytes(conn, conn->onAudioFrame, data, "onAudioFrame");
+    });
 
     std::string err;
     if (!conn->session->Start(conn->link, sPeer, sCred, sPassword, MakeMyId(), err)) {
@@ -246,9 +383,36 @@ Java_com_linas_client_rdesk_NativeRdesk_nativeSendClipboard(JNIEnv* env, jobject
                                                             jstring text) {
     Conn* conn = FromHandle(handle);
     if (conn == nullptr || conn->session == nullptr) return JNI_FALSE;
-    const std::string sText = ToUtf8(env, text);
+    const std::string sText = ToUtf8Strict(env, text);
     std::lock_guard<std::mutex> lk(conn->lock);
     return conn->session->SendClipboard(sText) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_linas_client_rdesk_NativeRdesk_nativeSwitchDisplay(JNIEnv*, jobject, jlong handle,
+                                                            jint display) {
+    Conn* conn = FromHandle(handle);
+    if (conn == nullptr || conn->session == nullptr) return JNI_FALSE;
+    std::lock_guard<std::mutex> lk(conn->lock);
+    return conn->session->SendSwitchDisplay(display) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_linas_client_rdesk_NativeRdesk_nativeSetAudioEnabled(JNIEnv*, jobject, jlong handle,
+                                                              jboolean enabled) {
+    Conn* conn = FromHandle(handle);
+    if (conn == nullptr || conn->session == nullptr) return JNI_FALSE;
+    std::lock_guard<std::mutex> lk(conn->lock);
+    return conn->session->SendAudioEnabled(enabled == JNI_TRUE) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_linas_client_rdesk_NativeRdesk_nativeSetClipboardEnabled(JNIEnv*, jobject, jlong handle,
+                                                                  jboolean enabled) {
+    Conn* conn = FromHandle(handle);
+    if (conn == nullptr || conn->session == nullptr) return JNI_FALSE;
+    std::lock_guard<std::mutex> lk(conn->lock);
+    return conn->session->SendClipboardEnabled(enabled == JNI_TRUE) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL

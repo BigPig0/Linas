@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
@@ -29,6 +30,8 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -42,6 +45,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -58,6 +62,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.linas.client.rdesk.NativeRdesk
 
@@ -75,6 +82,25 @@ fun RdeskScreen(viewModel: RdeskViewModel, onBack: () -> Unit) {
     var rightClickMode by remember { mutableStateOf(false) }
     var text by remember { mutableStateOf("") }
     val zoom = remember { ViewZoom() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> viewModel.setClipboardSyncActive(true)
+                Lifecycle.Event.ON_PAUSE -> viewModel.setClipboardSyncActive(false)
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        viewModel.setClipboardSyncActive(
+            lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        )
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.setClipboardSyncActive(false)
+        }
+    }
 
     BackHandler { onBack() }
 
@@ -87,7 +113,7 @@ fun RdeskScreen(viewModel: RdeskViewModel, onBack: () -> Unit) {
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         Column(Modifier.fillMaxSize()) {
-            StatusBar(state = state, onBack = onBack)
+            StatusBar(state = state, onBack = onBack, onSwitchDisplay = viewModel::switchDisplay)
 
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 if (state.failed) {
@@ -115,6 +141,10 @@ fun RdeskScreen(viewModel: RdeskViewModel, onBack: () -> Unit) {
                 onKey = viewModel::sendKey,
                 onKeyboard = { keyboard = true },
                 onResetZoom = { zoom.reset() },
+                audioEnabled = state.audioEnabled,
+                clipboardEnabled = state.clipboardEnabled,
+                onToggleAudio = { viewModel.setAudioEnabled(!state.audioEnabled) },
+                onToggleClipboard = { viewModel.setClipboardEnabled(!state.clipboardEnabled) },
             )
         }
 
@@ -147,9 +177,9 @@ fun RdeskScreen(viewModel: RdeskViewModel, onBack: () -> Unit) {
     }
 }
 
-/** 顶部状态条：返回 + 连接阶段 + 被控端信息。 */
+/** 顶部状态条：返回 + 连接阶段 + 被控端信息 + 多显示器切换。 */
 @Composable
-private fun StatusBar(state: RdeskUiState, onBack: () -> Unit) {
+private fun StatusBar(state: RdeskUiState, onBack: () -> Unit, onSwitchDisplay: (Int) -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -160,7 +190,7 @@ private fun StatusBar(state: RdeskUiState, onBack: () -> Unit) {
         IconButton(onClick = onBack) {
             Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = Color.White)
         }
-        Column(Modifier.padding(end = 8.dp)) {
+        Column(Modifier.weight(1f).padding(end = 8.dp)) {
             Text(
                 if (state.connected) "已连接" else "连接中…",
                 color = Color.White,
@@ -174,7 +204,40 @@ private fun StatusBar(state: RdeskUiState, onBack: () -> Unit) {
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Spacer(Modifier.weight(1f))
+        if (state.connected && state.displays.size > 1) {
+            Box {
+                var open by remember { mutableStateOf(false) }
+                val current = state.displays.getOrNull(state.currentDisplay)
+                    ?: state.displays.first()
+                TextButton(onClick = { open = true }) {
+                    Text(
+                        text = current,
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 120.dp),
+                    )
+                }
+                DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                    state.displays.forEachIndexed { index, label ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = label,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            onClick = {
+                                open = false
+                                onSwitchDisplay(index)
+                            },
+                        )
+                    }
+                }
+            }
+        }
         if (state.connecting) {
             CircularProgressIndicator(
                 modifier = Modifier.padding(end = 12.dp).size(20.dp),
@@ -225,6 +288,10 @@ private fun ToolBar(
     onKey: (Int) -> Unit,
     onKeyboard: () -> Unit,
     onResetZoom: () -> Unit,
+    audioEnabled: Boolean,
+    clipboardEnabled: Boolean,
+    onToggleAudio: () -> Unit,
+    onToggleClipboard: () -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -255,6 +322,26 @@ private fun ToolBar(
         KeyButton("⌫") { onKey(NativeRdesk.Key.BACKSPACE) }
         KeyButton("键盘", onKeyboard)
         KeyButton("1:1", onResetZoom)
+        FilterChip(
+            selected = audioEnabled,
+            onClick = onToggleAudio,
+            label = { Text("声音") },
+            colors = FilterChipDefaults.filterChipColors(
+                labelColor = Color.White,
+                selectedLabelColor = Color.Black,
+                selectedContainerColor = Color.White,
+            ),
+        )
+        FilterChip(
+            selected = clipboardEnabled,
+            onClick = onToggleClipboard,
+            label = { Text("剪贴板") },
+            colors = FilterChipDefaults.filterChipColors(
+                labelColor = Color.White,
+                selectedLabelColor = Color.Black,
+                selectedContainerColor = Color.White,
+            ),
+        )
     }
 }
 

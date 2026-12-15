@@ -20,6 +20,9 @@ set(RDCORE_SOURCES
     src/ws_client.cpp
     src/rdesk_link.cpp
     src/rdesk_session.cpp
+    src/rdesk_proto.cpp
+    src/compress.cpp
+    thirdparty/zstddeclib.c
     src/config.cpp
     src/random.cpp
     src/net.cpp

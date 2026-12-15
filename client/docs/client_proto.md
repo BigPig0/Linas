@@ -1,6 +1,6 @@
 # Linas 客户端间 Message 协议规格（MVP 子集）
 
-> 版本：2026-11-12（M0 初稿）
+> 版本：2026-12-15（补显示器/剪贴板/音频/WS 桥分帧）
 > 基线：官方 `libs/base/protos/message.proto`（master 提取，字段号即协议约定）；
 > **最终以现网官方被控端实机抓包核验为准**（家里 `1855444069` / 办公机 `203951888`）。
 > 服务端侧规格（信令/中继/加密）见 `../../doc/rustdesk_server_cpp_port.md` §3–§9，客户端必须
@@ -12,7 +12,7 @@
 |---|---|---|
 | UDP 21116 | rendezvous 信令（RegisterPeer/RegisterPk/…） | 裸 protobuf 数据报，**无帧头** |
 | TCP 打洞直连 / 中继 21117 | peer 会话（Message） | BytesCodec 变长头（`proto_wire.h` 已实现，§3） |
-| WS 21118/21119 | 备用信令/中继 | 与网页端一致（control.js 经验） |
+| WS `/ws/id`、`/ws/relay`（主 HTTP 端口） | 信令 / 中继桥（Linas 令牌鉴权） | 每条 WS 二进制消息 = 一条裸 protobuf（**无 LengthCodec 头**）。`/ws/relay` 桥负责与 TCP 被控端的 BytesCodec 流互转：客户端→被控端补长度头，被控端→客户端剥长度头后一帧一条 WS 消息 |
 
 会话内 Message 编码：protobuf `Message{ oneof union { … } }`（字段号见 §2），外层套
 BytesCodec 帧。加密：双方互发 `PublicKey`（X25519 32B + 对称 32B，kx_version=0 原始方案）
@@ -27,7 +27,8 @@ BytesCodec 帧。加密：双方互发 `PublicKey`（X25519 32B + 对称 32B，k
 | `Hash` | 1 salt / 2 challenge | 被控→主控 | 无人值守密码校验质询（主控无密码模式则跳过直接 LoginRequest） |
 | `LoginRequest` | 1 username / 2 password(hash) / 4 my_id / 5 my_name / 9 video_ack_required / 10 session_id / 11 version / 13 my_platform | 主控→被控 | password：无人值守为 `hash(password+salt)`；已登录模式可带 token |
 | `LoginResponse` | 1 oneof(error / PeerInfo peer_info) | 被控→主控 | error 非空 = 失败（如 hash 不匹配再走 Hash 质询） |
-| `PeerInfo` | 1 username / 2 hostname / 3 platform / 4 repeated DisplayInfo / 5 current_display / 7 version / 10 SupportedEncoding | 被控→主控 | displays 决定会话页初始视图 |
+| `PeerInfo` | 1 username / 2 hostname / 3 platform / 4 repeated DisplayInfo / 5 current_display / 7 version / 10 SupportedEncoding | 被控→主控 | displays 决定会话页初始视图与显示器列表 |
+| `DisplayInfo` | 1 x(sint32) / 2 y(sint32) / 3 width / 4 height / 5 name / 6 online / 7 cursor_embedded / 8 original_resolution(Resolution{1 width,2 height}) / 9 scale(double) | 被控→主控 | 在 PeerInfo.displays 里；nanopb 回调字段，rdcore 手工线格式解析 |
 
 ### 2.2 视频
 | 消息 | 字段 | 方向 |
@@ -47,14 +48,35 @@ MVP：VP8（`vp8s`）；`YUV`（1 compress / 2 stride，I420 裸帧）作为无�
 
 坐标为被控端逻辑分辨率像素；`ControlKey` 枚举与官方 proto 一致（Alt/Control/Shift/…）。
 
-### 2.4 剪贴板与其他
+### 2.4 剪贴板
 | 消息 | 字段 | 说明 |
 |---|---|---|
-| `Clipboard` | 1 compress / 2 content / 5 format(Text) | 双向同步（文本） |
-| `TestDelay` | 1 time / 2 from_client / 3 last_delay / 4 target_bitrate | 每秒 ping/pong（延迟显示 + 帧率控制） |
-| `Misc` | 5 SwitchDisplay / 6 PermissionInfo / 9 close_reason / 10 refresh_video / 15 uac / 30 CaptureDisplays | 会话控制杂项 |
+| `Message.clipboard` (16) | `Clipboard{1 compress, 2 content(bytes), 3 width, 4 height, 5 format(enum), 6 special_name}` | 双向文本同步（format=Text=0）。`compress=true` 时 content 是 **zstd** 帧（`hbb_common::compress`）；主控→被控用 compress=false 即可，被控端两种都接受 |
+| `Message.multi_clipboards` (28) | `MultiClipboards{repeated Clipboard clipboards=1}` | 被控端→主控（1.3.0+ 且平台非 iOS 时优先发这个）：一次带齐 Text/Rtf/Html/图片等格式，取第一条 `format=Text` |
+| `Misc.option.disable_clipboard` (8, BoolOption) | NotSet/No=1/Yes=2 | 主控→被控：关闭整条剪贴板同步（被控端退订 clipboard 服务） |
 
-### 2.5 明确不在 MVP 内
+被控端默认开启剪贴板（本地设置允许时登录后即订阅）：它的剪贴板变化会推 `multi_clipboards`；
+主控发 `Message.clipboard` 会被写入被控端系统剪贴板。主控收到远端剪贴板后写本地时要注意
+去重（别把自己写入的又发回去）。
+
+### 2.5 显示器与音频
+| 消息 | 字段 | 说明 |
+|---|---|---|
+| `Misc.switch_display` (5) | `SwitchDisplay{1 display, 2 x, 3 y, 4 width, 5 height, 6 cursor_embedded, 7 resolutions, 8 original_resolution}` | 双向：主控→被控切屏只填 `display`（width/height 留 0，不触发改分辨率）；被控→主控用于通知切换完成/显示器变化（填当前分辨率） |
+| `Misc.option.disable_audio` (7, BoolOption) | No=1 / Yes=2 | 主控→被控开关音频推流（被控端默认开；Yes 退订 audio 服务，No 重新订阅并重发 audio_format） |
+| `Misc.audio_format` (8) | `AudioFormat{1 sample_rate, 2 channels}` | 被控端→主控：订阅音频服务时/音频流重建时下发（采样率 8k/12k/16k/24k/48k，声道 1 或 2） |
+| `Message.audio_frame` (11) | `AudioFrame{1 data(bytes)}` | 被控端→主控：一个 **Opus** 包（10ms 帧，LowDelay 应用；data 是回调字段，rdcore 手工线格式提取） |
+
+主控端解码：Opus 解码器（Android 用 MediaCodec `audio/opus`，`csd-0` 放 19 字节 OpusHead）。
+被控端默认开启音频（本地音频回环支持时；Linux 需 pulse 回环，headless/无声卡机器不会来帧）。
+
+### 2.6 其他杂项
+| 消息 | 字段 | 说明 |
+|---|---|---|
+| `TestDelay` | 1 time / 2 from_client / 3 last_delay / 4 target_bitrate | 每秒 ping/pong（延迟显示 + 帧率控制） |
+| `Misc` 其余 | 6 PermissionInfo / 9 close_reason / 10 refresh_video / 15 uac / 30 CaptureDisplays | 会话控制杂项 |
+
+### 2.7 明确不在 MVP 内
 端口转发、远程打印、截图、终端（`TerminalAction`）、语音通话、2FA、信任设备 v2、
 插件——消息号已在基线 proto 中登记，后续按需补规格。
 

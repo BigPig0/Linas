@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-15（P0–P17 代码落地）
+> 版本：2026-12-15（P0–P18 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -83,6 +83,7 @@
 | P15 | 远控双指缩放（本地视图 + 锚点缩放） | 代码完成 |
 | P16 | 相册录像（缩略图/时长角标/原文件播放） | 代码完成 |
 | P17 | JVM 单元测试（core-api + app 纯逻辑） | 代码完成 |
+| P18 | 远控多显示器/剪贴板双向/远端声音 + WS 中继分帧对齐 | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -122,15 +123,13 @@
   跳过；`rdesk_session.cpp` 里按 protobuf 线格式手工拆帧，每帧单独喂解码器。
   每批帧后回 `Misc.video_received`，否则被控端不再推流。
 - 输入：`MouseEvent` 坐标按「被控端逻辑分辨率像素」发送，当前用 VP8 解出的分辨率
-  换算（`PeerInfo.displays` 是回调字段，暂未解析）；轻点 = 左键、拖动 = 按住左键、
+  换算（P18 起 `PeerInfo.displays` 已手工解析）；轻点 = 左键、拖动 = 按住左键、
   「右键」开关后轻点 = 右键；文本走 `KeyEvent.seq` 通道。
 - 鼠标掩码与滚轮语义按官方 web 客户端（`www/rdesk-web/js/dist/index.js` 的
   `send_mouse`）确认：`mask = type | (button << 3)`（低 3 位是事件类型，**不是**反过来），
   滚轮是 `type=3` 且增量放在 `y` 轴（`{"type":"wheel","y":-1}`），界面用右侧上下按钮
   发送 ±1。
-- **未做**：多显示器切换、剪贴板回传、音频。其中多显示器/剪贴板服务端（`src/rdesk`）目前
-  只实现了 proto 定义、没有处理 `SwitchDisplay` / `Clipboard` 消息，客户端做了也无法生效，
-  等被控端支持后再做；双指缩放已做（P15，本地视图缩放）。
+- 多显示器 / 剪贴板 / 音频已在 P18 补上（见下）；双指缩放已做（P15，本地视图缩放）。
 
 ### P6 落地要点（回收站）
 
@@ -243,6 +242,41 @@
 - 为了让纯逻辑脱离 Compose 可测：相册分组/录像判断抽到 `ui/media/MediaGrouping.kt`，
   `formatDuration` 从 `VideosScreen.kt` 挪到 `ui/common/Format.kt`。
 - 运行：`./gradlew :core-api:testDebugUnitTest :app:testDebugUnitTest`（需 JDK 17）。
+
+### P18 落地要点（远控多显示器 / 剪贴板 / 音频）
+
+先纠正一条旧结论：多显示器、剪贴板、音频都是**主控↔被控端的 E2E Message**，
+Linas 服务端（`src/rdesk` 信令 hbbs + 中继 hbbr）配对后裸字节透明转发，**不需要任何服务端改动**；
+官方被控端本身支持这三项。真正的缺口在两处：
+
+1. **`client/core` 的 WS 中继分帧与 Linas 服务端不一致**（12-10 令牌化改造引入）：
+   服务端 `/ws/relay` 桥约定「每条 WS 二进制消息 = 一条裸 protobuf」，由服务端与 TCP 侧
+   BytesCodec 长度头互转（浏览器端就是这协议）；而 rdcore 的 `RdeskSession` 与 `RdeskLink`
+   各套了一层 `FrameEncode`，导致发出去三重分帧、收回来把裸 protobuf 当长度头解析。
+   P18 把 `RdeskLink` 改成裸 protobuf 一条一 WS 消息（去掉 `FrameEncode` 与接收缓冲），
+   会话层 `Send*` 直接交 protobuf 字节 —— 桌面客户端与 Android 同时修复。
+2. **协议能力**（`client/core`）：
+   - 显示器：`PeerInfo.displays` / `current_display` 手工线格式解析（`rdesk_proto.cpp`）；
+     `SendSwitchDisplay` 发 `Misc.switch_display{display}`（宽高留 0 不改远端分辨率）；
+     处理被控端回的 `Misc.switch_display`（切换完成/分辨率变化）。
+   - 剪贴板：接收 `Message.clipboard`(16) 与 `Message.multi_clipboards`(28) 的 Text 条目，
+     `compress=true` 时 zstd 解压（随包单文件 `client/core/thirdparty/zstddeclib.c`，BSD/GPLv2）；
+     发送 `Message.clipboard`，`content` 改为 nanopb 回调字段，文本不再受旧 16KB 限制。
+     `SendClipboardEnabled` 发 `Misc.option.disable_clipboard = No/Yes`。
+   - 音频：处理 `Misc.audio_format`（采样率/声道）与 `Message.audio_frame`（Opus 10ms 包，
+     data 为回调字段手工提取）；`SendAudioEnabled` 发 `Misc.option.disable_audio = No/Yes`。
+   - 新增 `client/tools/rdesk_proto_test.cpp`（`rdesk-proto-test`）：线格式解析、zstd 解压、
+     大文本剪贴板往返、音频帧提取全部断言覆盖。
+
+Android 侧：
+- 多显示器：登录后状态条出现显示器下拉（`PeerInfo.displays` 标签含分辨率）；点选发切换，
+  被控端回 `Misc.switch_display` 后更新，VP8 关键帧分辨率变化时解码器自动重建。
+- 剪贴板：工具条「剪贴板」开关。前台时挂 `OnPrimaryClipChangedListener` 监听本机变化
+  （变化才读，避免轮询触发系统剪贴板提示；登录后也同步一次当前剪贴板），发给被控端；
+  收到被控端文本写入系统剪贴板并记下避免回声。Android 10+ 后台不能读剪贴板，切后台自动停。
+- 音频：工具条「声音」开关（默认开）。`RdeskAudioPlayer`（Kotlin）：
+  MediaCodec `audio/opus`（`csd-0` 带 OpusHead）解 10ms Opus 包 → AudioTrack 播 PCM 16bit，
+  泵线程只入队（最多 120 包，丢旧防延迟），格式变/关闭时重建或释放。
 
 ## 6. 未定事项
 

@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "rdcore/rdesk_link.h"
+#include "rdcore/rdesk_proto.h"
 
 namespace lrd {
 
@@ -37,6 +38,9 @@ public:
         /** 被控端编码能力（PeerInfo.encoding，登录响应下发） */
         bool hasEncoding = false;
         bool encH264 = false, encH265 = false, encVp8 = false, encAv1 = false;
+        /** 显示器清单与初始当前屏（PeerInfo.displays/current_display，手工线格式解析） */
+        std::vector<DisplayInfo> displays;
+        int currentDisplay = 0;
     };
 
     /**
@@ -79,12 +83,35 @@ public:
     /** 帧数据回调（UI/解码层注册；未注册时只统计帧数，不解析负载）。 */
     void OnVideoPacket(VideoPacketCb cb) { m_packetCb = std::move(cb); }
 
-    // ===== 主控端输入 / 剪贴板 / 编码偏好（登录成功后有效）=====
+    // ===== 显示器 / 剪贴板 / 音频回调（登录后由 Pump 线程触发）=====
+    using DisplaysCb = std::function<void(const std::vector<DisplayInfo>&, int current)>;
+    using DisplayChangedCb = std::function<void(int display, int width, int height)>;
+    using ClipboardCb = std::function<void(const std::string& text)>;
+    using AudioFormatCb = std::function<void(uint32_t sampleRate, uint32_t channels)>;
+    using AudioFrameCb = std::function<void(const std::string& opusPacket)>;
+
+    /** 登录成功时上报一次显示器清单与当前屏序号。 */
+    void OnDisplays(DisplaysCb cb) { m_displaysCb = std::move(cb); }
+    /** 被控端发来 Misc.switch_display（切换完成 / 当前屏信息变化）。 */
+    void OnDisplayChanged(DisplayChangedCb cb) { m_displayChangedCb = std::move(cb); }
+    /** 被控端剪贴板文本变化（已解 zstd、UTF-8）。 */
+    void OnClipboard(ClipboardCb cb) { m_clipboardCb = std::move(cb); }
+    /** 音频参数（Misc.audio_format）与每个 Opus 包（Message.audio_frame）。 */
+    void OnAudioFormat(AudioFormatCb cb) { m_audioFormatCb = std::move(cb); }
+    void OnAudioFrame(AudioFrameCb cb) { m_audioFrameCb = std::move(cb); }
+
+    // ===== 主控端输入 / 剪贴板 / 显示器 / 编码偏好（登录成功后有效）=====
     bool SendMouse(int mask, int x, int y);
     bool SendKeyCtrl(bool down, bool press, int controlKey);
     bool SendKeyChar(bool down, bool press, uint32_t chr);
     bool SendKeyText(const std::string& text);          // seq 文本输入
     bool SendClipboard(const std::string& text);
+    /** 切换被控端显示器（Misc.switch_display；不改分辨率） */
+    bool SendSwitchDisplay(int display);
+    /** 开关被控端音频推流（Misc.option.disable_audio = Yes/No） */
+    bool SendAudioEnabled(bool enabled);
+    /** 开关被控端剪贴板同步（Misc.option.disable_clipboard = Yes/No） */
+    bool SendClipboardEnabled(bool enabled);
     /** 登录成功后自动调用：按 §5 能力协商选优并发送 supported_decoding */
     bool SendCodecPreference();
 
@@ -123,6 +150,8 @@ public:
 private:
     void HandleMessage(const std::string& payload);
     void SendLoginRequest();
+    /** Misc.option 单个开关（disable_audio / disable_clipboard） */
+    bool SendOptionBool(bool audio, bool enabled);
     /** Misc.video_received：告诉被控端「这一批帧已收到」，控制发送节奏 */
     bool SendVideoReceived();
     void SetStage(Stage st, const std::string& info = {});
@@ -135,6 +164,11 @@ private:
     StageCb m_stageCb;
     VideoCb m_videoCb;
     VideoPacketCb m_packetCb;
+    DisplaysCb m_displaysCb;
+    DisplayChangedCb m_displayChangedCb;
+    ClipboardCb m_clipboardCb;
+    AudioFormatCb m_audioFormatCb;
+    AudioFrameCb m_audioFrameCb;
     int m_videoCount = 0;
 
     std::string m_peerId;

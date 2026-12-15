@@ -26,11 +26,26 @@ object NativeRdesk {
         }
     }
 
-    /** 回调在 pump 线程触发；实现里不要做耗时操作。 */
+    /** 回调在 pump 线程触发；实现里不要做耗时操作，也不要同步回调 native（会撞同一把锁）。 */
     interface Listener {
         fun onStage(stage: Int, info: String)
 
         fun onVideo(data: ByteArray, key: Boolean, pts: Long, display: Int)
+
+        /** 登录成功后上报显示器清单（已格式化的标签）与当前屏序号。 */
+        fun onDisplays(labels: Array<String>, current: Int)
+
+        /** 被控端通知当前屏变化（切换完成 / 显示器热插拔）。 */
+        fun onDisplayChanged(display: Int, width: Int, height: Int)
+
+        /** 被控端剪贴板文本（UTF-8 字节）。 */
+        fun onClipboard(utf8: ByteArray)
+
+        /** 音频参数（来自 Misc.audio_format）：Opus 采样率与声道数。 */
+        fun onAudioFormat(sampleRate: Int, channels: Int)
+
+        /** 一个 Opus 音频包（来自 Message.audio_frame）。 */
+        fun onAudioFrame(data: ByteArray)
     }
 
     /**
@@ -86,6 +101,15 @@ object NativeRdesk {
     external fun nativeSendKeyText(handle: Long, text: String): Boolean
 
     external fun nativeSendClipboard(handle: Long, text: String): Boolean
+
+    /** 切换被控端显示器（Misc.switch_display，不改远端分辨率）。 */
+    external fun nativeSwitchDisplay(handle: Long, display: Int): Boolean
+
+    /** 开关被控端音频推流（Misc.option.disable_audio），关闭后不再收到音轨。 */
+    external fun nativeSetAudioEnabled(handle: Long, enabled: Boolean): Boolean
+
+    /** 开关被控端剪贴板同步（Misc.option.disable_clipboard）。 */
+    external fun nativeSetClipboardEnabled(handle: Long, enabled: Boolean): Boolean
 
     external fun nativeClose(handle: Long)
 

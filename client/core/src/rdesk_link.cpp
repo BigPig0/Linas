@@ -15,27 +15,6 @@
 
 namespace lrd {
 
-std::string FrameEncode(const std::string& payload) {
-    std::string out;
-    const size_t len = payload.size();
-    if (len <= 0x3F) {
-        out.push_back(static_cast<char>(static_cast<uint8_t>(len << 2)));
-    } else if (len <= 0x3FFF) {
-        const uint16_t h = static_cast<uint16_t>((len << 2) | 0x1);
-        out.push_back(static_cast<char>(h & 0xFF));
-        out.push_back(static_cast<char>((h >> 8) & 0xFF));
-    } else if (len <= 0x3FFFFF) {
-        const uint32_t h = static_cast<uint32_t>(len << 2) | 0x2;
-        out.push_back(static_cast<char>(h & 0xFF));
-        out.push_back(static_cast<char>((h >> 8) & 0xFF));
-        out.push_back(static_cast<char>((h >> 16) & 0xFF));
-    } else {
-        return {};
-    }
-    out += payload;
-    return out;
-}
-
 namespace {
 
 constexpr size_t kMaxDatagram = 2048;
@@ -174,28 +153,10 @@ bool RdeskLink::ConnectRelay(const std::string& signalingHost, uint16_t signalin
         CloseRelay();
         return false;
     }
-    // 桥按块转发会话字节流 → 喂给帧解析器，逐帧回调会话层
+    // 服务端 WS 中继桥：每条二进制消息 = 一条裸 protobuf Message（长度头已由服务端剥掉）
     m_relayWs.OnMessage([this](const std::string& data, bool binary) {
-        if (!binary) return;
-        m_relayBuf.append(data);
-        while (!m_relayBuf.empty()) {
-            const uint8_t b0 = static_cast<uint8_t>(m_relayBuf[0]);
-            const size_t headLen = (b0 & 0x3) + 1;
-            if (m_relayBuf.size() < headLen) break;
-            size_t len = 0;
-            for (size_t i = 0; i < headLen; ++i)
-                len |= static_cast<size_t>(static_cast<uint8_t>(m_relayBuf[i])) << (8 * i);
-            len >>= 2;
-            if (len > 0x3FFFFFFFu) {
-                LRW("[rdesk] 会话帧长度非法（%zu），清空缓冲", len);
-                m_relayBuf.clear();
-                break;
-            }
-            if (m_relayBuf.size() < headLen + len) break;   // 未收全
-            const std::string frame = m_relayBuf.substr(headLen, len);
-            m_relayBuf.erase(0, headLen + len);
-            if (m_frameCb && !frame.empty()) m_frameCb(frame);
-        }
+        if (!binary || data.empty()) return;
+        if (m_frameCb) m_frameCb(data);
     });
     m_relayWs.OnClosed([this]() {
         LRI("[rdesk] 会话通道关闭");
@@ -208,9 +169,10 @@ bool RdeskLink::ConnectRelay(const std::string& signalingHost, uint16_t signalin
 }
 
 bool RdeskLink::SendFrame(const std::string& frame) {
-    if (!m_relayWs.IsOpen()) return false;
+    if (!m_relayWs.IsOpen() || frame.empty()) return false;
     std::lock_guard<std::mutex> lk(m_txLock);
-    return m_relayWs.SendBinary(FrameEncode(frame));
+    // 裸 protobuf 作为一条 WS 二进制消息；服务端按方向补 LengthCodec 头给被控端
+    return m_relayWs.SendBinary(frame);
 }
 
 bool RdeskLink::PumpSession(int timeoutMs) {
@@ -219,10 +181,7 @@ bool RdeskLink::PumpSession(int timeoutMs) {
     return !m_relayClosed;
 }
 
-void RdeskLink::CloseRelay() {
-    m_relayWs.Close();
-    m_relayBuf.clear();
-}
+void RdeskLink::CloseRelay() { m_relayWs.Close(); }
 
 void RdeskLink::Close() { CloseRelay(); }
 

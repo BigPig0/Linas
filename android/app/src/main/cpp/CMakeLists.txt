@@ -27,6 +27,9 @@ target_include_directories(nanopb PUBLIC ${NANOPB_DIR})
 add_library(rdcore STATIC
     ${RDCORE_DIR}/src/rdesk_link.cpp
     ${RDCORE_DIR}/src/rdesk_session.cpp
+    ${RDCORE_DIR}/src/rdesk_proto.cpp
+    ${RDCORE_DIR}/src/compress.cpp
+    ${RDCORE_DIR}/thirdparty/zstddeclib.c
     ${RDCORE_DIR}/src/ws_client.cpp
     ${RDCORE_DIR}/src/net.cpp
     ${RDCORE_DIR}/src/random.cpp

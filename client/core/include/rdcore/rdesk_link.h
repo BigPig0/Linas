@@ -10,9 +10,6 @@
 
 namespace lrd {
 
-/** BytesCodec 变长头分帧（hbb_common bytes_codec 移植；会话层与链路层共用） */
-std::string FrameEncode(const std::string& payload);
-
 /** RequestRelay → RelayResponse → 中继挂载 的结果 */
 struct RdeskRelayResult {
     bool ok = false;
@@ -30,11 +27,13 @@ struct RdeskRelayResult {
  *   WS {prefix}/ws/id?token= ──► RequestRelay{id,uuid}
  *                       ◄── RelayResponse{uuid,relay_server,version,pk}
  *   WS {prefix}/ws/relay?token= ──► 首帧 RequestRelay{uuid}（id 空 = 请求方侧）
- *   之后该 WS = 会话字节流（服务端按块转发，BytesCodec 帧由会话层解析）。
+ *   之后该 WS 的每条二进制消息 = 一条 Message 的 protobuf 字节（与网页端同协议：
+ *   裸 protobuf、无 LengthCodec 头）；Linas 服务端 WS 中继桥负责与 TCP 侧
+ *   BytesCodec 长度头互转。
  */
 class RdeskLink {
 public:
-    /** 会话层收帧回调（每帧 = 一条 Message 的 protobuf 字节；空帧 = 通道关闭） */
+    /** 会话层收帧回调（每条 = 一条 Message 的 protobuf 字节；空帧 = 通道关闭） */
     using FrameCb = std::function<void(const std::string& frame)>;
 
     /** 全流程挂上中继。signalingPrefix 形如 "" 或 "/linas"（部署前缀）；
@@ -47,8 +46,8 @@ public:
     /** 中继挂上后的会话收帧回调 */
     void OnFrame(FrameCb cb) { m_frameCb = std::move(cb); }
 
-    /** 发送一条会话 Message（传入已完成 BytesCodec 编码的整帧字节）。
-     *  可从 UI 线程调用（Android 上收帧泵在后台线程）：内部加锁，保证一条帧
+    /** 发送一条会话 Message（protobuf 字节，不含 LengthCodec 头；一条消息一条 WS 帧）。
+     *  可从 UI 线程调用（Android 上收帧泵在后台线程）：内部加锁，保证两条消息
      *  的字节不会和泵线程的 test_delay/pong 交叉写入。 */
     bool SendFrame(const std::string& frame);
 
@@ -64,7 +63,6 @@ private:
 
     WsClient m_relayWs;          // 中继腿（/ws/relay WS 桥）
     std::mutex m_txLock;         // 发送串行化（泵线程与 UI 输入线程共用此 WS）
-    std::string m_relayBuf;      // 会话帧解析缓冲
     bool m_relayClosed = false;
     FrameCb m_frameCb;
 };
