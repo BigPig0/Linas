@@ -11,6 +11,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -57,6 +60,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -447,7 +451,12 @@ private fun ShareDialog(
 ) {
     var password by remember { mutableStateOf("") }
     var expiry by remember { mutableIntStateOf(0) }
+    var customDays by remember { mutableStateOf("") }
     val options = listOf(0L to "永久", 7 * 86400L to "7 天", 30 * 86400L to "30 天")
+    val customIndex = options.size
+    // 服务端上限 365 天（超过会按永久处理），这里提前夹住
+    val customSec = customDays.trim().toLongOrNull()?.takeIf { it in 1..365 }?.times(86400L)
+    val expiresSec = if (expiry == customIndex) customSec else options.getOrNull(expiry)?.first
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -462,7 +471,10 @@ private fun ShareDialog(
                 )
                 Spacer(Modifier.height(12.dp))
                 Text("有效期", style = MaterialTheme.typography.bodySmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                ) {
                     options.forEachIndexed { index, (_, label) ->
                         FilterChip(
                             selected = expiry == index,
@@ -470,11 +482,30 @@ private fun ShareDialog(
                             label = { Text(label) },
                         )
                     }
+                    FilterChip(
+                        selected = expiry == customIndex,
+                        onClick = { expiry = customIndex },
+                        label = { Text("自定义") },
+                    )
+                }
+                if (expiry == customIndex) {
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = customDays,
+                        onValueChange = { customDays = it.filter(Char::isDigit).take(3) },
+                        label = { Text("天数（1–365）") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        isError = customDays.isNotEmpty() && customSec == null,
+                    )
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(password, options[expiry].first) }) { Text("创建") }
+            TextButton(
+                onClick = { expiresSec?.let { onConfirm(password, it) } },
+                enabled = expiresSec != null,
+            ) { Text("创建") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("取消") }

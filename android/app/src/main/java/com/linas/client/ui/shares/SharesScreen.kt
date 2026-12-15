@@ -11,8 +11,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
@@ -57,6 +59,7 @@ fun SharesScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var revokeTarget by remember { mutableStateOf<ShareLink?>(null) }
+    var detailTarget by remember { mutableStateOf<ShareLink?>(null) }
 
     BackHandler { onBack() }
 
@@ -112,6 +115,7 @@ fun SharesScreen(
                         LinkRow(
                             link = link,
                             url = viewModel.url(link),
+                            onOpen = { detailTarget = link },
                             onCopy = { copy(link) },
                             onRevoke = { revokeTarget = link },
                         )
@@ -148,12 +152,56 @@ fun SharesScreen(
             },
         )
     }
+
+    detailTarget?.let { link ->
+        val url = viewModel.url(link)
+        AlertDialog(
+            onDismissRequest = { detailTarget = null },
+            title = { Text("分享链接详情") },
+            text = {
+                Column {
+                    SelectionContainer {
+                        Text(url, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    DetailLine("位置", pathLabel(link))
+                    DetailLine("状态", linkState(link))
+                    DetailLine(
+                        "创建",
+                        buildString {
+                            append(link.createdBy.ifEmpty { "-" })
+                            val created = formatStamp(link.createdAt)
+                            if (created.isNotEmpty()) append(" · ").append(created)
+                        },
+                    )
+                    DetailLine(
+                        "有效期",
+                        if (link.expiresAt > 0) "${formatStamp(link.expiresAt)} 到期" else "永久有效",
+                    )
+                    DetailLine("下载", "${link.downloads} 次")
+                    DetailLine("口令", if (link.hasPassword) "有（访问者需输入）" else "无")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { copy(link) }) { Text("复制链接") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        detailTarget = null
+                        revokeTarget = link
+                    }) { Text("撤销") }
+                    TextButton(onClick = { detailTarget = null }) { Text("关闭") }
+                }
+            },
+        )
+    }
 }
 
 @Composable
 private fun LinkRow(
     link: ShareLink,
     url: String,
+    onOpen: () -> Unit,
     onCopy: () -> Unit,
     onRevoke: () -> Unit,
 ) {
@@ -162,7 +210,7 @@ private fun LinkRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onCopy)
+            .clickable(onClick = onOpen)
             .padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -225,4 +273,23 @@ private fun metaText(link: ShareLink): String {
         add("下载 ${link.downloads} 次")
     }
     return parts.joinToString(" · ")
+}
+
+@Composable
+private fun DetailLine(label: String, value: String) {
+    Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+        Text(
+            label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.outline,
+            modifier = Modifier.width(56.dp),
+        )
+        Text(value, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+private fun linkState(link: ShareLink): String = when {
+    !link.enabled -> "已失效"
+    link.expiresAt > 0 && link.expiresAt * 1000 <= System.currentTimeMillis() -> "已过期"
+    else -> "有效"
 }
