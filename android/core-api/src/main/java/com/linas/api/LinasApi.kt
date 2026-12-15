@@ -52,6 +52,65 @@ class LinasApi(
         json.decodeFromString(http.execute(http.buildRequest("/api/profile")))
     }
 
+    // ---------- 账号安全（自助改密 / 在线会话 / 两步验证） ----------
+
+    /** 修改自己的密码（成功后服务端吊销该用户的其它会话，当前会话保留）。 */
+    suspend fun changePassword(oldPassword: String, newPassword: String) {
+        io {
+            val body = json.encodeToString(PasswordBody(oldPassword, newPassword))
+            http.execute(http.buildRequest("/api/password", "POST", body.toRequestBody(JSON_MEDIA)))
+            Unit
+        }
+    }
+
+    /** 在线会话列表（普通用户只看自己的；管理员看全部）。 */
+    suspend fun sessions(): List<SessionInfo> = io {
+        json.decodeFromString(http.execute(http.buildRequest("/api/sessions")))
+    }
+
+    /** 踢某条会话下线（普通用户只能踢自己的会话）。 */
+    suspend fun kickSession(id: String) {
+        io {
+            http.execute(http.buildRequest("/api/sessions?id=${encode(id)}", "DELETE"))
+            Unit
+        }
+    }
+
+    /** 当前账号是否启用了两步验证。 */
+    suspend fun twoFactorStatus(): Boolean = io {
+        json.decodeFromString<TwoFactorStatus>(
+            http.execute(http.buildRequest("/api/2fa/status", "POST", EMPTY_JSON))
+        ).enabled
+    }
+
+    /** 生成待确认的 TOTP 密钥；已启用时服务端返回 409。 */
+    suspend fun twoFactorSetup(): TwoFactorSetup = io {
+        json.decodeFromString(
+            http.execute(http.buildRequest("/api/2fa/setup", "POST", EMPTY_JSON))
+        )
+    }
+
+    /** 用验证码确认启用，返回一次性恢复码。 */
+    suspend fun twoFactorEnable(code: String): List<String> = io {
+        val body = json.encodeToString(TwoFactorCodeBody(code))
+        json.decodeFromString<TwoFactorEnableResult>(
+            http.execute(
+                http.buildRequest("/api/2fa/enable", "POST", body.toRequestBody(JSON_MEDIA))
+            )
+        ).recoveryCodes
+    }
+
+    /** 关闭两步验证：需要口令与当前动态验证码。 */
+    suspend fun twoFactorDisable(password: String, code: String) {
+        io {
+            val body = json.encodeToString(TwoFactorDisableBody(password, code))
+            http.execute(
+                http.buildRequest("/api/2fa/disable", "POST", body.toRequestBody(JSON_MEDIA))
+            )
+            Unit
+        }
+    }
+
     suspend fun logout() {
         io { http.executeIgnoringFailure(http.buildRequest("/api/logout", "POST", EMPTY_JSON)) }
     }

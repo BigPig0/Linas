@@ -30,6 +30,48 @@ data class Profile(
 @Serializable
 data class ApiError(val error: String = "")
 
+// ---------- 账号安全（密码 / 在线会话 / 两步验证） ----------
+
+/** `GET /api/sessions` 的在线会话条目；[current] = 当前令牌对应会话。 */
+@Serializable
+data class SessionInfo(
+    val id: String = "",
+    val user: String = "",
+    val role: String = "",
+    val ip: String = "",
+    val createdAt: Long = 0,
+    val lastSeenAt: Long = 0,
+    val expiresAt: Long = 0,
+    val current: Boolean = false,
+)
+
+@Serializable
+internal data class PasswordBody(val oldPassword: String, val newPassword: String)
+
+@Serializable
+data class TwoFactorStatus(val enabled: Boolean = false)
+
+/** `POST /api/2fa/setup`：待确认的 TOTP 密钥与 otpauth 链接。 */
+@Serializable
+data class TwoFactorSetup(
+    val ok: Boolean = false,
+    val secret: String = "",
+    val otpauth: String = "",
+)
+
+@Serializable
+internal data class TwoFactorCodeBody(val code: String)
+
+/** `POST /api/2fa/enable`：启用成功时仅此一次返回恢复码。 */
+@Serializable
+data class TwoFactorEnableResult(
+    val ok: Boolean = false,
+    val recoveryCodes: List<String> = emptyList(),
+)
+
+@Serializable
+internal data class TwoFactorDisableBody(val password: String, val code: String)
+
 /** `GET /api/files/roots` 里每项的 `capabilities`（网盘专有能力按根类型开关）。 */
 @Serializable
 data class RootCapabilities(

@@ -34,6 +34,9 @@ fun AccountScreen(username: String, role: String, server: String) {
         PAGE_BACKUP -> BackupScreen(onBack = { page = PAGE_PROFILE })
         PAGE_RDESK -> RdeskDevicesScreen(onBack = { page = PAGE_PROFILE })
         PAGE_TRASH -> TrashScreen(onBack = { page = PAGE_PROFILE })
+        PAGE_PASSWORD -> ChangePasswordScreen(onBack = { page = PAGE_PROFILE })
+        PAGE_SESSIONS -> SessionsScreen(onBack = { page = PAGE_PROFILE })
+        PAGE_TWO_FACTOR -> TwoFactorScreen(onBack = { page = PAGE_PROFILE })
         else -> Profile(
             username = username,
             role = role,
@@ -42,6 +45,9 @@ fun AccountScreen(username: String, role: String, server: String) {
             onBackup = { page = PAGE_BACKUP },
             onRdesk = { page = PAGE_RDESK },
             onTrash = { page = PAGE_TRASH },
+            onPassword = { page = PAGE_PASSWORD },
+            onSessions = { page = PAGE_SESSIONS },
+            onTwoFactor = { page = PAGE_TWO_FACTOR },
         )
     }
 }
@@ -55,6 +61,9 @@ private fun Profile(
     onBackup: () -> Unit,
     onRdesk: () -> Unit,
     onTrash: () -> Unit,
+    onPassword: () -> Unit,
+    onSessions: () -> Unit,
+    onTwoFactor: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(24.dp)) {
@@ -95,6 +104,27 @@ private fun Profile(
             modifier = Modifier.fillMaxWidth().clickable(onClick = onTrash),
         )
         HorizontalDivider()
+        ListItem(
+            headlineContent = { Text("登录设备") },
+            supportingContent = { Text("查看在线会话，下线不认识的设备") },
+            trailingContent = { Icon(Icons.Filled.KeyboardArrowRight, contentDescription = null) },
+            modifier = Modifier.fillMaxWidth().clickable(onClick = onSessions),
+        )
+        HorizontalDivider()
+        ListItem(
+            headlineContent = { Text("两步验证") },
+            supportingContent = { Text("启用或关闭 TOTP 动态验证码") },
+            trailingContent = { Icon(Icons.Filled.KeyboardArrowRight, contentDescription = null) },
+            modifier = Modifier.fillMaxWidth().clickable(onClick = onTwoFactor),
+        )
+        HorizontalDivider()
+        ListItem(
+            headlineContent = { Text("修改密码") },
+            supportingContent = { Text("修改登录密码（其它设备会被下线）") },
+            trailingContent = { Icon(Icons.Filled.KeyboardArrowRight, contentDescription = null) },
+            modifier = Modifier.fillMaxWidth().clickable(onClick = onPassword),
+        )
+        HorizontalDivider()
     }
 }
 
@@ -110,3 +140,6 @@ private const val PAGE_SHARES = 1
 private const val PAGE_BACKUP = 2
 private const val PAGE_RDESK = 3
 private const val PAGE_TRASH = 4
+private const val PAGE_PASSWORD = 5
+private const val PAGE_SESSIONS = 6
+private const val PAGE_TWO_FACTOR = 7
