@@ -486,6 +486,13 @@ private:
         showModule(tag);
     }
 
+    /** 右侧内容是同一个 ScrollViewer 换内容；切页/刷新前把偏移归零，避免残留上一页滚动位置 */
+    void resetContentScroll() {
+        if (!m_ctx.content) return;
+        m_ctx.content->setVerticalOffset(0.0f);
+        m_ctx.content->setHorizontalOffset(0.0f);
+    }
+
     /** 伸缩侧栏（对齐 web：展开 220 / 收起 64，仅保留图标） */
     void ToggleNav() {
         m_navCollapsed = !m_navCollapsed;
@@ -538,6 +545,7 @@ private:
     }
 
     void showModule(const std::string& tag) {
+        resetContentScroll();
         if (tag == "dashboard") linas::ShowDashboard(m_ctx);
         else if (tag == "video") linas::ShowVideos(m_ctx);
         else if (tag == "music") linas::ShowMusic(m_ctx);
@@ -552,6 +560,7 @@ private:
         else if (tag == "users") linas::ShowUsers(m_ctx);
         else if (tag == "system" || tag == "settings") linas::ShowSystem(m_ctx);
         else if (tag == "audit") linas::ShowAudit(m_ctx);
+        resetContentScroll();
     }
 
     void probePermissions() {
