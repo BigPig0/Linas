@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-15（P0–P21 代码落地）
+> 版本：2026-12-15（P0–P22 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -87,6 +87,7 @@
 | P19 | 音乐页：专辑/歌手分组 + 歌词（LRC 同步高亮 / 在线搜歌词） | 代码完成 |
 | P20 | 账号安全：修改密码 + 登录设备管理 + 两步验证（TOTP） | 代码完成 |
 | P21 | 文件搜索 + 目录 ZIP 打包下载 + 文件收藏与标签 | 代码完成 |
+| P22 | 影视快捷视图（继续观看/最近播放/片单）+ 播放器片单与下一集 | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -320,6 +321,19 @@ Android 侧：
     TOTP 密钥与 otpauth 链接（可选中复制），输入 6 位验证码 `POST /api/2fa/enable` 启用，
     成功后一次性展示恢复码（可复制）；已启用时用「当前密码 + 6 位验证码」
     `POST /api/2fa/disable` 关闭。服务端已启用时再 setup 返回 409 会以错误提示呈现。
+
+### P22 落地要点（影视快捷视图与下一集）
+
+- 影视 tab 顶部 chip：全部 / 继续观看 / 最近播放 / 片单，分别走
+  `/api/videos?kind=&...`、`/api/videos/continue?limit=20`、`/api/videos/played?limit=40`、
+  `/api/videos/watchlist?limit=100`（后三者服务端返回数组、不分页）。
+- 播放器（视频）顶栏：
+  - 「片单 / 已加」：详情里 `watchlisted` 为准，点按 `POST /api/videos/watchlist {id,add}`；
+    在片单视图里移出时同步从当前列表移除。剧集级片单（`{seriesKey,add}`）暂未接。
+  - 「下一集」：`/api/videos/item` 返回的 `nextEpisodeId` 非空时显示；点按取
+    `/api/videos/item?id=<next>` 解成列表条目后替换 `playing`，PlayerScreen 按 `item.id`
+    重建播放器并从下一集的续播进度开始。
+- 空态按筛选给出对应文案；切回影视/音乐 tab 时筛选与分组自动复位。
 
 ## 6. 未定事项
 

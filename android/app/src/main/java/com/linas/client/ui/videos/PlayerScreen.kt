@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -95,9 +96,14 @@ fun PlayerScreen(
     var showLyrics by remember(item.kind, item.id) { mutableStateOf(item.kind == "audio") }
     var lyricPos by remember(item.kind, item.id) { mutableLongStateOf(0L) }
 
-    // 详情：字幕清单与容器音轨
+    /** 当前条目是否在片单（来自详情，操作成功后才翻转）。 */
+    var watchlisted by remember(item.kind, item.id) { mutableStateOf(false) }
+
+    // 详情：字幕清单、容器音轨、片单状态与下一集
     LaunchedEffect(item.kind, item.id) {
-        detail = runCatching { viewModel.detail(item) }.getOrNull()
+        val info = runCatching { viewModel.detail(item) }.getOrNull()
+        detail = info
+        if (info != null) watchlisted = info.watchlisted
     }
 
     val subs = detail?.subtitles.orEmpty().filter { it.webPlayable }
@@ -212,6 +218,24 @@ fun PlayerScreen(
                     lyricsNote = "没找到匹配的歌词：" +
                         (result.exceptionOrNull()?.message ?: "未知错误")
                 }
+            }
+        }
+    }
+
+    val toggleWatchlist: () -> Unit = {
+        val target = !watchlisted
+        coroutineScope.launch {
+            if (runCatching { viewModel.setWatchlist(item.id, target) }.isSuccess) {
+                watchlisted = target
+            }
+        }
+    }
+    val playNextEpisode: () -> Unit = {
+        val nextId = detail?.nextEpisodeId ?: 0L
+        if (nextId > 0) {
+            coroutineScope.launch {
+                val next = runCatching { viewModel.nextEpisode(nextId) }.getOrNull()
+                if (next != null) viewModel.replacePlaying(next)
             }
         }
     }
@@ -360,6 +384,32 @@ fun PlayerScreen(
                     )
                 }
             }
+            if (item.kind != "audio") {
+                TextButton(
+                    onClick = toggleWatchlist,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = if (watchlisted) "已加" else "片单",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                    )
+                }
+                if ((detail?.nextEpisodeId ?: 0L) > 0) {
+                    TextButton(
+                        onClick = playNextEpisode,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = "下一集",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
             if (item.kind == "audio") {
                 TextButton(onClick = { showLyrics = !showLyrics }) {
                     Text(
@@ -405,7 +455,7 @@ fun PlayerScreen(
                             style = MaterialTheme.typography.labelMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 80.dp),
+                            modifier = Modifier.widthIn(max = 72.dp),
                         )
                     }
                     DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
@@ -447,7 +497,7 @@ fun PlayerScreen(
                             style = MaterialTheme.typography.labelMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 80.dp),
+                            modifier = Modifier.widthIn(max = 72.dp),
                         )
                     }
                     DropdownMenu(expanded = open, onDismissRequest = { open = false }) {

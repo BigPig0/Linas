@@ -33,6 +33,8 @@ data class VideosUiState(
     /** 非空 = 正在看该专辑/歌手的曲目（配合 [audioGroupBy]）。 */
     val groupKey: String? = null,
     val groupTitle: String = "",
+    /** 影视页快捷筛选：all / continue / played / watchlist（后三者不分页）。 */
+    val videoFilter: String = "all",
 )
 
 class VideosViewModel(private val container: AppContainer) : ViewModel() {
@@ -120,6 +122,39 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
         load(reset = true)
     }
 
+    /** 影视快捷筛选：全部 / 继续观看 / 最近播放 / 片单。 */
+    fun setVideoFilter(filter: String) {
+        if (_state.value.kind.isNotEmpty()) return
+        if (_state.value.videoFilter == filter) return
+        _state.update { it.copy(videoFilter = filter, items = emptyList(), total = 0) }
+        nextOffset = 0
+        load(reset = true)
+    }
+
+    /** 加入/移出片单；在片单视图里移出时同步从当前列表移除。 */
+    suspend fun setWatchlist(id: Long, add: Boolean) {
+        api.setWatchlist(id, add)
+        _state.update { state ->
+            val inWatchlist = state.kind.isEmpty() && state.videoFilter == "watchlist"
+            if (inWatchlist && !add && state.items.any { it.id == id }) {
+                state.copy(
+                    items = state.items.filterNot { it.id == id },
+                    total = (state.total - 1).coerceAtLeast(0),
+                )
+            } else {
+                state
+            }
+        }
+    }
+
+    /** 取下一集条目（服务端按季/集排序计算出的 nextEpisodeId）。 */
+    suspend fun nextEpisode(id: Long): VideoItem = api.videoItem(id)
+
+    /** 播放器切到下一集（state.playing 变化后 PlayerScreen 按 item.id 重建）。 */
+    fun replacePlaying(next: VideoItem) {
+        _state.update { it.copy(playing = next) }
+    }
+
     /** 某首歌的歌词（空串 = 没有）；LRC 或纯文本。 */
     suspend fun lyrics(item: VideoItem): AudioLyrics = api.audioLyrics(item.id)
 
@@ -138,6 +173,7 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
                 albums = emptyList(),
                 groupKey = null,
                 groupTitle = "",
+                videoFilter = "all",
             )
         }
         nextOffset = 0
@@ -149,8 +185,9 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
     fun loadMore() {
         val current = _state.value
         if (current.loading || current.loadingMore) return
-        // 专辑/歌手卡片列表不分页
+        // 专辑/歌手卡片列表与影视快捷视图都不分页
         if (current.kind == "audio" && current.audioGroupBy.isNotEmpty() && current.groupKey == null) return
+        if (current.kind.isEmpty() && current.videoFilter != "all") return
         if (current.items.size.toLong() >= current.total) return
         load(reset = false)
     }
@@ -191,13 +228,31 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
         val kind = current.kind
         val groupBy = current.audioGroupBy
         val groupKey = current.groupKey
+        val videoFilter = current.videoFilter
         val albumsMode = kind == "audio" && groupBy.isNotEmpty() && groupKey == null
-        if (albumsMode && !reset) return
+        val shortcutMode = kind.isEmpty() && videoFilter != "all"
+        if ((albumsMode || shortcutMode) && !reset) return
         val offset = if (reset) 0 else nextOffset
         _state.update { it.copy(loading = reset, loadingMore = !reset, error = null) }
         viewModelScope.launch {
             try {
-                if (albumsMode) {
+                if (shortcutMode) {
+                    val items = when (videoFilter) {
+                        "continue" -> api.videosContinue("")
+                        "played" -> api.videosPlayed("")
+                        "watchlist" -> api.videosWatchlist()
+                        else -> emptyList()
+                    }
+                    _state.update {
+                        if (it.kind.isNotEmpty() || it.videoFilter != videoFilter) return@update it
+                        it.copy(
+                            loading = false,
+                            loadingMore = false,
+                            items = items,
+                            total = items.size.toLong(),
+                        )
+                    }
+                } else if (albumsMode) {
                     val albums = api.audioAlbums(groupBy)
                     _state.update {
                         if (it.kind != "audio" || it.audioGroupBy != groupBy || it.groupKey != null) {

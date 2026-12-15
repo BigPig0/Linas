@@ -397,7 +397,15 @@ data class VideoDetail(
     val durationSec: Double = 0.0,
     val positionMs: Long? = null,
     val watched: Boolean = false,
+    /** 当前条目是否在我的片单里。 */
+    val watchlisted: Boolean = false,
+    /** 剧集下一集（服务端按季/集计算的 id 与 `S01E02` 标签）。 */
+    val nextEpisodeId: Long? = null,
+    val nextEpisodeLabel: String? = null,
 )
+
+@Serializable
+internal data class WatchlistBody(val id: Long, val add: Boolean)
 
 @Serializable
 internal data class ProgressBody(

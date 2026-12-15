@@ -96,6 +96,29 @@ fun VideosScreen(viewModel: VideosViewModel = viewModel(factory = VideosViewMode
                 )
             }
 
+            if (!audio) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf(
+                        "all" to "全部",
+                        "continue" to "继续观看",
+                        "played" to "最近播放",
+                        "watchlist" to "片单",
+                    ).forEach { (key, label) ->
+                        FilterChip(
+                            selected = state.videoFilter == key,
+                            onClick = { viewModel.setVideoFilter(key) },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+            }
+
             if (audio) {
                 Row(
                     modifier = Modifier
@@ -196,7 +219,14 @@ fun VideosScreen(viewModel: VideosViewModel = viewModel(factory = VideosViewMode
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            if (audio) "暂无音乐" else "暂无影视",
+                            when {
+                                audio -> "暂无音乐"
+                                state.videoFilter == "continue" -> "没有继续观看的内容"
+                                state.videoFilter == "played" -> "暂无最近播放"
+                                state.videoFilter == "watchlist" ->
+                                    "片单为空（播放器右上角可加入片单）"
+                                else -> "暂无影视"
+                            },
                             color = MaterialTheme.colorScheme.outline,
                         )
                     }

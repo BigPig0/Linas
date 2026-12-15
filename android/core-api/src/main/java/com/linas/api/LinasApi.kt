@@ -471,6 +471,45 @@ class LinasApi(
         json.decodeFromString(http.execute(http.buildRequest(url)))
     }
 
+    /** 继续观看/收听（有进度、未看完；服务端返回数组）。 */
+    suspend fun videosContinue(kind: String, limit: Int = 20): List<VideoItem> = io {
+        val audio = if (kind == "audio") "&kind=audio" else ""
+        json.decodeFromString(
+            http.execute(http.buildRequest("/api/videos/continue?limit=$limit$audio"))
+        )
+    }
+
+    /** 最近播放（按播放时间倒序，含已看完；服务端返回数组）。 */
+    suspend fun videosPlayed(kind: String, limit: Int = 40): List<VideoItem> = io {
+        val audio = if (kind == "audio") "&kind=audio" else ""
+        json.decodeFromString(
+            http.execute(http.buildRequest("/api/videos/played?limit=$limit$audio"))
+        )
+    }
+
+    /** 我的片单（影视条目，含进度；服务端返回数组）。 */
+    suspend fun videosWatchlist(limit: Int = 100): List<VideoItem> = io {
+        json.decodeFromString(
+            http.execute(http.buildRequest("/api/videos/watchlist?limit=$limit"))
+        )
+    }
+
+    /** 加入/移出片单（单条目；剧集级片单接口暂未接）。 */
+    suspend fun setWatchlist(id: Long, add: Boolean) {
+        io {
+            val body = json.encodeToString(WatchlistBody(id, add))
+            http.execute(
+                http.buildRequest("/api/videos/watchlist", "POST", body.toRequestBody(JSON_MEDIA))
+            )
+            Unit
+        }
+    }
+
+    /** 按 id 取单个条目（播放器「下一集」用；返回结构与列表条目一致，含 streamUrl/进度）。 */
+    suspend fun videoItem(id: Long): VideoItem = io {
+        json.decodeFromString(http.execute(http.buildRequest("/api/videos/item?id=$id")))
+    }
+
     /** 音乐专辑/歌手分组（`by` = `album` 或 `artist`）。 */
     suspend fun audioAlbums(by: String, root: String? = null): List<AudioAlbum> = io {
         val url = buildString {
