@@ -22,6 +22,8 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -59,14 +61,28 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
         }
     }
 
+    LaunchedEffect(state.message) {
+        state.message?.let {
+            snackbar.showSnackbar(it)
+            viewModel.consumeMessage()
+        }
+    }
+
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            if (state.libs.isNotEmpty()) {
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                item {
+                    FilterChip(
+                        selected = state.favorites,
+                        onClick = viewModel::toggleFavorites,
+                        label = { Text("收藏") },
+                    )
+                }
+                if (!state.favorites) {
                     item {
                         FilterChip(
                             selected = state.selectedLib == null,
@@ -87,6 +103,28 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
                             },
                         )
                     }
+                } else if (state.tags.isNotEmpty()) {
+                    item {
+                        FilterChip(
+                            selected = state.tag == null,
+                            onClick = { viewModel.selectTag(null) },
+                            label = { Text("全部标签") },
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = state.tag == "-",
+                            onClick = { viewModel.selectTag("-") },
+                            label = { Text("默认") },
+                        )
+                    }
+                    items(state.tags, key = { it.tag }) { tag ->
+                        FilterChip(
+                            selected = state.tag == tag.tag,
+                            onClick = { viewModel.selectTag(tag.tag) },
+                            label = { Text("${tag.tag} · ${tag.count}") },
+                        )
+                    }
                 }
             }
 
@@ -100,7 +138,10 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
                         Modifier.weight(1f).fillMaxWidth(),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text("暂无照片", color = MaterialTheme.colorScheme.outline)
+                        Text(
+                            if (state.favorites) "暂无收藏" else "暂无照片",
+                            color = MaterialTheme.colorScheme.outline,
+                        )
                     }
                 }
                 else -> {
@@ -137,6 +178,7 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
             items = state.items,
             startIndex = start,
             urlOf = viewModel::fileUrl,
+            onToggleFavorite = viewModel::toggleFavorite,
             onClose = viewModel::closeViewer,
         )
     }
@@ -180,6 +222,7 @@ private fun PhotoViewer(
     items: List<MediaItem>,
     startIndex: Int,
     urlOf: (MediaItem) -> String,
+    onToggleFavorite: (MediaItem) -> Unit,
     onClose: () -> Unit,
 ) {
     if (items.isEmpty()) return
@@ -221,6 +264,18 @@ private fun PhotoViewer(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                val current = items.getOrNull(pagerState.currentPage)
+                IconButton(onClick = { current?.let(onToggleFavorite) }) {
+                    Icon(
+                        imageVector = if (current?.favorite == true) {
+                            Icons.Filled.Favorite
+                        } else {
+                            Icons.Filled.FavoriteBorder
+                        },
+                        contentDescription = if (current?.favorite == true) "取消收藏" else "收藏",
+                        tint = if (current?.favorite == true) Color(0xFFFF6B81) else Color.White,
+                    )
+                }
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = "${pagerState.currentPage + 1}/${items.size}",

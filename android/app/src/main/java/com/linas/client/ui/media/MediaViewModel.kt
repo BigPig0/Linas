@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.linas.api.FavoriteTag
 import com.linas.api.MediaItem
 import com.linas.api.MediaLib
 import com.linas.client.AppContainer
@@ -22,6 +23,11 @@ data class MediaUiState(
     val total: Long = 0,
     val loading: Boolean = true,
     val loadingMore: Boolean = false,
+    /** 收藏视图（替代图库筛选，不能分页）。 */
+    val favorites: Boolean = false,
+    /** 收藏标签过滤：null = 全部，`-` = 仅「默认」。 */
+    val tag: String? = null,
+    val tags: List<FavoriteTag> = emptyList(),
     /** 非空时显示全屏大图，值为起始下标。 */
     val viewerIndex: Int? = null,
     val message: String? = null,
@@ -52,6 +58,77 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
         load(reset = true)
     }
 
+    /** 进入/退出收藏视图；进入时清掉图库筛选，退出回到「全部」。 */
+    fun toggleFavorites() {
+        val enabling = !_state.value.favorites
+        _state.update {
+            it.copy(
+                favorites = enabling,
+                tag = null,
+                selectedLib = if (enabling) null else it.selectedLib,
+                items = emptyList(),
+                total = 0,
+            )
+        }
+        if (enabling) loadTags()
+        nextOffset = 0
+        load(reset = true)
+    }
+
+    /** 收藏视图里按标签过滤（null = 全部，`-` = 仅「默认」）。 */
+    fun selectTag(tag: String?) {
+        if (!_state.value.favorites || _state.value.tag == tag) return
+        _state.update { it.copy(tag = tag, items = emptyList(), total = 0) }
+        nextOffset = 0
+        load(reset = true)
+    }
+
+    /**
+     * 收藏/取消收藏。当前正按某个标签过滤时，新收藏归入该标签；
+     * 否则传 null，让服务端沿用已有标签（新收藏 = 「默认」）。
+     */
+    fun toggleFavorite(item: MediaItem) {
+        val target = !item.favorite
+        val tag = _state.value.tag?.takeIf { it.isNotEmpty() && it != "-" }
+        viewModelScope.launch {
+            try {
+                api.setMediaFavorite(
+                    path = item.path,
+                    favorite = target,
+                    tags = if (target && tag != null) listOf(tag) else null,
+                )
+                _state.update { current ->
+                    val updated = current.items.map {
+                        if (it.path != item.path) {
+                            it
+                        } else {
+                            it.copy(
+                                favorite = target,
+                                tags = if (target && tag != null) listOf(tag) else it.tags,
+                            )
+                        }
+                    }
+                    current.copy(
+                        items = if (current.favorites && !target) {
+                            updated.filterNot { it.path == item.path }
+                        } else {
+                            updated
+                        },
+                        total = if (current.favorites && !target) {
+                            (current.total - 1).coerceAtLeast(0)
+                        } else {
+                            current.total
+                        },
+                        message = if (target) "已收藏" else "已取消收藏",
+                    )
+                }
+                if (_state.value.favorites) loadTags()
+            } catch (e: Exception) {
+                _state.update { it.copy(error = e.message ?: "操作失败") }
+            }
+        }
+    }
+
     fun refresh() = load(reset = true)
 
     fun loadMore() {
@@ -73,6 +150,10 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
         _state.update { it.copy(error = null) }
     }
 
+    fun consumeMessage() {
+        _state.update { it.copy(message = null) }
+    }
+
     private fun loadLibraries() {
         viewModelScope.launch {
             runCatching { api.mediaLibs() }.onSuccess { libs ->
@@ -81,24 +162,49 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    private fun loadTags() {
+        viewModelScope.launch {
+            runCatching { api.favoriteTags("media") }.onSuccess { tags ->
+                _state.update { it.copy(tags = tags) }
+            }
+        }
+    }
+
     private fun load(reset: Boolean) {
-        val lib = _state.value.selectedLib
+        val current = _state.value
+        // 收藏列表一次拉完（服务端上限 500 条），没有「加载更多」
+        if (current.favorites && !reset) return
+        val lib = current.selectedLib
         val offset = if (reset) 0 else nextOffset
         _state.update {
             it.copy(loading = reset, loadingMore = !reset, error = null)
         }
         viewModelScope.launch {
             try {
-                val page = api.media(offset, PAGE_SIZE, lib)
-                nextOffset = offset + page.items.size
-                _state.update {
-                    if (it.selectedLib != lib) return@update it
-                    it.copy(
-                        loading = false,
-                        loadingMore = false,
-                        items = if (reset) page.items else it.items + page.items,
-                        total = page.total,
-                    )
+                if (current.favorites) {
+                    val items = api.mediaFavorites(current.tag)
+                    nextOffset = items.size
+                    _state.update {
+                        if (!it.favorites || it.tag != current.tag) return@update it
+                        it.copy(
+                            loading = false,
+                            loadingMore = false,
+                            items = items,
+                            total = items.size.toLong(),
+                        )
+                    }
+                } else {
+                    val page = api.media(offset, PAGE_SIZE, lib)
+                    nextOffset = offset + page.items.size
+                    _state.update {
+                        if (it.favorites || it.selectedLib != lib) return@update it
+                        it.copy(
+                            loading = false,
+                            loadingMore = false,
+                            items = if (reset) page.items else it.items + page.items,
+                            total = page.total,
+                        )
+                    }
                 }
             } catch (e: Exception) {
                 _state.update {

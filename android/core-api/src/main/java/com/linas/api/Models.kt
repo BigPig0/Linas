@@ -167,6 +167,8 @@ data class MediaItem(
     val duration: Long = 0,
     val thumb: String? = null,
     val favorite: Boolean = false,
+    /** 收藏列表会带上标签；媒体列表通常为空。 */
+    val tags: List<String> = emptyList(),
 )
 
 @Serializable
@@ -179,6 +181,21 @@ data class MediaLib(
 
 /** 媒体分页：总数来自响应头 `X-Total-Count`。 */
 data class MediaPage(val items: List<MediaItem>, val total: Long)
+
+@Serializable
+data class MediaFavorites(val entries: List<MediaItem> = emptyList())
+
+@Serializable
+internal data class MediaFavoriteBody(
+    val path: String,
+    val favorite: Boolean,
+    /** null = 沿用已有标签；空数组 = 归入「默认」。 */
+    val tags: List<String>? = null,
+)
+
+/** `GET /api/favorites/tags?kind=` 的元素。 */
+@Serializable
+data class FavoriteTag(val tag: String = "", val count: Long = 0)
 
 // ---------- 影视 / 音乐 ----------
 

@@ -274,6 +274,38 @@ class LinasApi(
     fun mediaFileUrl(item: MediaItem): String =
         absolute("/api/media/file?path=${encode(item.path)}")
 
+    // ---------- 收藏（kind=media） ----------
+
+    /** 收藏/取消收藏；[tags] 为 null 时沿用已有标签，空列表归入「默认」。 */
+    suspend fun setMediaFavorite(path: String, favorite: Boolean, tags: List<String>? = null) {
+        io {
+            val body = json.encodeToString(MediaFavoriteBody(path, favorite, tags))
+            http.execute(
+                http.buildRequest("/api/media/favorite", "POST", body.toRequestBody(JSON_MEDIA))
+            )
+            Unit
+        }
+    }
+
+    /** 媒体收藏列表；[tag] 为 null = 全部，`-` = 仅「默认」，否则按标签过滤。 */
+    suspend fun mediaFavorites(tag: String? = null): List<MediaItem> = io {
+        val url = if (tag.isNullOrEmpty()) {
+            "/api/media/favorites"
+        } else {
+            "/api/media/favorites?tag=${encode(tag)}"
+        }
+        json.decodeFromString<MediaFavorites>(http.execute(http.buildRequest(url))).entries
+            // 收藏列表不返回 favorite 字段，缺省值 false 会让界面显示成「未收藏」
+            .map { it.copy(favorite = true) }
+    }
+
+    /** 当前用户的收藏标签（`kind=media`）及计数。 */
+    suspend fun favoriteTags(kind: String = "media"): List<FavoriteTag> = io {
+        json.decodeFromString(
+            http.execute(http.buildRequest("/api/favorites/tags?kind=${encode(kind)}"))
+        )
+    }
+
     // ---------- 影视 / 音乐 ----------
 
     /** [kind] 空串 = 影视（电影/剧集）；`audio` = 音乐。 */
