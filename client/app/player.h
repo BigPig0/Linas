@@ -22,6 +22,9 @@ struct PlayerRequest {
     int audioStream = -1;      ///< 音轨流序号（-1 自动）
     int subtitleStream = -1;   ///< 内嵌字幕流序号（-1 关闭）
     int maxHeight = 0;         ///< 输出分辨率上限（0 原画）
+    bool autoNext = true;      ///< 播完自动连播（对应 web「连播」勾选）
+    bool hasNext = false;      ///< 是否存在下一集（控制「下一集」按钮可用性）
+    std::function<void()> onNextEpisode;  ///< 用户要求播放下一集（连播/按钮）
 };
 
 /** 播放状态回报（每 4 秒 / 暂停 / 播完 / 关窗各一次） */

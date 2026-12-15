@@ -161,6 +161,7 @@ struct FfPlayer::Impl {
     std::atomic<int> maxHeight_{0};
     std::atomic<float> volume_{1.0f};
     std::atomic<bool> muted_{false};
+    std::atomic<double> rate_{1.0};
     std::atomic<int> pendingAudio_{-1};
     std::atomic<int> pendingSubtitle_{-1};
     mutable std::mutex errorMutex_;
@@ -254,16 +255,17 @@ struct FfPlayer::Impl {
     }
 
     long long ClockNow() const {
+        const double rate = std::clamp(rate_.load(), 0.25, 4.0);
         long long wall = wallBaseMs_;
         if (!paused_.load())
-            wall += static_cast<long long>((av_gettime() - wallStartUs_) / 1000);
+            wall += static_cast<long long>((av_gettime() - wallStartUs_) / 1000 * rate);
         if (useAudioClock_ && audioReady_ && audioClock_ != nullptr) {
             UINT64 pos = 0;
             UINT64 freq = deviceFrequency_;
             if (SUCCEEDED(audioClock_->GetPosition(&pos, &freq)) && freq > 0) {
                 if (pos >= audioBaseDevicePos_) {
-                    const long long deltaMs =
-                        static_cast<long long>((pos - audioBaseDevicePos_) * 1000 / freq);
+                    const long long deltaMs = static_cast<long long>(
+                        (pos - audioBaseDevicePos_) * 1000 / freq / rate);
                     const long long audio = audioBaseMediaMs_ + deltaMs;
                     // 音频设备停摆时用墙钟兜底，避免画面永远等 0ms
                     return std::max(audio, wall);
@@ -1055,6 +1057,10 @@ void FfPlayer::SetMuted(bool muted) {
         m_impl->audioVolume_->SetMute(muted ? TRUE : FALSE, nullptr);
 }
 void FfPlayer::SetMaxHeight(int px) { m_impl->maxHeight_ = px < 0 ? 0 : px; }
+void FfPlayer::SetRate(double rate) {
+    m_impl->rate_ = std::clamp(rate, 0.25, 4.0);
+}
+double FfPlayer::Rate() const { return m_impl->rate_.load(); }
 
 std::vector<FfPlayer::Track> FfPlayer::AudioTracks() const {
     std::vector<Track> tracks;
@@ -1113,7 +1119,12 @@ void FfPlayer::SelectSubtitle(int streamIndex) {
 int FfPlayer::CurrentAudio() const { return m_impl->audioIndex; }
 int FfPlayer::CurrentSubtitle() const { return m_impl->subtitleIndex; }
 
-long long FfPlayer::PositionMs() const { return m_impl->ClockNow(); }
+long long FfPlayer::PositionMs() const {
+    const long long pos = m_impl->ClockNow();
+    if (m_impl->ended_.load() && m_impl->durationMs_.load() > 0)
+        return std::min(pos, m_impl->durationMs_.load());
+    return pos;
+}
 long long FfPlayer::DurationMs() const { return m_impl->durationMs_.load(); }
 int FfPlayer::VideoWidth() const { return m_impl->videoW_; }
 int FfPlayer::VideoHeight() const { return m_impl->videoH_; }

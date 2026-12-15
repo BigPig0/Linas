@@ -56,6 +56,9 @@ public:
     /** 音量 0..1 / 静音 */
     void SetVolume(float volume);
     void SetMuted(bool muted);
+    /** 播放倍率（0.25..4；音频按倍率变速，视频跟随时钟） */
+    void SetRate(double rate);
+    [[nodiscard]] double Rate() const;
     /** 输出分辨率上限：0=原画，1080/720/480 */
     void SetMaxHeight(int px);
 

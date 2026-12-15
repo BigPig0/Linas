@@ -1818,16 +1818,21 @@ void BeginVideoPlay(const std::string& baseUrl, const std::string& token, long l
 
         const long long id = detail.id;
         const long long nextId = detail.nextEpisodeId;
-        PlayVideo(request, [baseUrl, token, id, nextId, onChanged](const PlayerStatus& status) {
+        PlayerRequest requestCopy = request;
+        requestCopy.hasNext = nextId > 0;
+        if (nextId > 0) {
+            requestCopy.onNextEpisode = [baseUrl, token, nextId, onChanged] {
+                BeginVideoPlay(baseUrl, token, nextId, 0, onChanged);
+            };
+        }
+        PlayVideo(requestCopy,
+                  [baseUrl, token, id, onChanged](const PlayerStatus& status) {
             std::thread([baseUrl, token, id, status] {
                 lrd::LinasApi api(baseUrl);
                 api.setToken(token);
                 std::string err;
                 api.videoProgress(id, status.positionMs, status.durationMs, status.ended, err);
             }).detach();
-            if (status.ended && !status.closed && nextId > 0) {
-                BeginVideoPlay(baseUrl, token, nextId, 0, onChanged);
-            }
             if ((status.closed || status.ended) && onChanged) {
                 xamlui::Dispatcher::instance().beginInvoke(onChanged);
             }
@@ -2287,38 +2292,75 @@ void ShowVideos(ShellCtx& ctx) {
                             const long long matchId =
                                 isSeriesEntry ? series->nextEpisodeId : detail->id;
                             actions->add(std::static_pointer_cast<Element>(MakeBtn(
-                                "手动匹配", [baseUrl, token, matchId, matchTitle, matchYear,
-                                            matchBox, load, detailFn]( ) {
+                                "手动匹配", [matchBox]( ) {
                                     matchBox->setVisibility(Visibility::Visible);
-                                    matchBox->clear();
-                                    matchBox->add(std::static_pointer_cast<Element>(
-                                        MakeMuted("搜索中…", 11)));
-                                    auto candidates =
-                                        std::make_shared<std::vector<lrd::LinasApi::ScrapeCandidate>>();
-                                    auto searchErr = std::make_shared<std::string>();
+                                })));
+
+                            // 手动匹配面板（贴 web：可编辑片名/年份 + 搜索/收起 + 候选列表）
+                            {
+                                auto head = std::make_shared<TextBlock>("手动搜索 TMDB（用正确的片名/剧名匹配）");
+                                head->setFontSize(12);
+                                matchBox->add(std::static_pointer_cast<Element>(head));
+
+                                auto row = std::make_shared<StackPanel>();
+                                row->setOrientation(Orientation::Horizontal);
+                                row->setSpacing(8);
+                                auto qBox = std::make_shared<TextBox>();
+                                qBox->setText(matchTitle);
+                                qBox->setWidth(260);
+                                qBox->setPlaceholderText("片名 / 剧名");
+                                auto yBox = std::make_shared<TextBox>();
+                                yBox->setWidth(90);
+                                if (matchYear > 0) yBox->setText(std::to_string(matchYear));
+                                yBox->setPlaceholderText("年份（可选）");
+                                row->add(std::static_pointer_cast<Element>(qBox));
+                                row->add(std::static_pointer_cast<Element>(yBox));
+
+                                auto msg = std::make_shared<TextBlock>("");
+                                msg->setFontSize(11);
+                                auto list = std::make_shared<StackPanel>();
+                                list->setOrientation(Orientation::Vertical);
+                                list->setSpacing(4);
+
+                                auto candidates =
+                                    std::make_shared<std::vector<lrd::LinasApi::ScrapeCandidate>>();
+                                auto doSearch = std::make_shared<std::function<void()>>();
+                                *doSearch = [baseUrl, token, matchId, qBox, yBox, msg, list,
+                                             candidates, doSearch, load, detailFn]() {
+                                    const std::string q =
+                                        std::string(qBox->text().empty() ? "" : "");
+                                    std::string query = qBox->text();
+                                    if (query.empty()) {
+                                        msg->setText("请先输入名称");
+                                        return;
+                                    }
+                                    msg->setText("搜索中…");
+                                    list->clear();
+                                    const long long year =
+                                        std::atoll(yBox->text().c_str());
                                     ShellCtx::RunAsync(
-                                        [baseUrl, token, matchId, matchTitle, matchYear,
-                                         candidates, searchErr] {
+                                        [baseUrl, token, matchId, query, year, candidates] {
                                             lrd::LinasApi api(baseUrl);
                                             api.setToken(token);
-                                            api.scrapeSearch(matchId, matchTitle, matchYear,
-                                                             *candidates, *searchErr);
+                                            std::string e;
+                                            api.scrapeSearch(matchId, query, year,
+                                                             *candidates, e);
                                         },
-                                        [candidates, searchErr, matchBox, baseUrl, token,
-                                         matchId, load, detailFn] {
-                                            matchBox->clear();
+                                        [msg, list, candidates, baseUrl, token, matchId,
+                                         load, detailFn]() {
+                                            list->clear();
                                             if (candidates->empty()) {
-                                                matchBox->add(std::static_pointer_cast<Element>(
-                                                    MakeMuted(searchErr->empty()
-                                                                  ? "没有搜索到匹配条目"
-                                                                  : *searchErr,
-                                                              11)));
+                                                msg->setText("没有找到候选，换个名称试试");
                                                 return;
                                             }
+                                            msg->setText("找到 " +
+                                                         std::to_string(candidates->size()) +
+                                                         " 个候选，选择正确的条目：");
+                                            int index = 0;
                                             for (const auto& candidate : *candidates) {
-                                                auto row = std::make_shared<Grid>();
-                                                row->columns({GridLength::Star(1),
-                                                              GridLength::Auto});
+                                                auto itemRow = std::make_shared<Grid>();
+                                                itemRow->columns({GridLength::Star(1),
+                                                                  GridLength::Auto});
                                                 auto text = std::make_shared<StackPanel>();
                                                 text->setOrientation(Orientation::Vertical);
                                                 std::string label = candidate.title;
@@ -2334,56 +2376,82 @@ void ShowVideos(ShellCtx& ctx) {
                                                 }
                                                 text->add(std::static_pointer_cast<Element>(
                                                     MakeText(label, 12)));
+                                                if (!candidate.originalTitle.empty() &&
+                                                    candidate.originalTitle !=
+                                                        candidate.title) {
+                                                    text->add(std::static_pointer_cast<Element>(
+                                                        MakeMuted(candidate.originalTitle,
+                                                                  10)));
+                                                }
                                                 if (!candidate.overview.empty()) {
                                                     std::string over = candidate.overview;
-                                                    if (over.size() > 90)
-                                                        over = over.substr(0, 90) + "…";
+                                                    if (over.size() > 160)
+                                                        over = over.substr(0, 160) + "…";
                                                     text->add(std::static_pointer_cast<Element>(
                                                         MakeMuted(over, 10)));
                                                 }
-                                                row->add(std::static_pointer_cast<Element>(text));
+                                                itemRow->add(
+                                                    std::static_pointer_cast<Element>(text));
                                                 const long long providerId =
                                                     candidate.providerId;
-                                                auto applyBtn = MakeBtn(
-                                                    "应用", [baseUrl, token, matchId,
-                                                            providerId, load, detailFn] {
-                                                        ShellCtx::RunAsync(
-                                                            [baseUrl, token, matchId,
-                                                             providerId] {
-                                                                lrd::LinasApi api(baseUrl);
-                                                                api.setToken(token);
-                                                                std::string e;
-                                                                api.scrapeApply(matchId,
-                                                                                providerId, e);
-                                                            },
-                                                            [load, detailFn, matchId] {
-                                                                (*load)();
-                                                                lrd::LinasApi::VideoCardInfo ep;
-                                                                ep.id = matchId;
-                                                                ep.hasPoster = true;
-                                                                (*detailFn)(ep);
-                                                            });
-                                                    });
-                                                Grid::setColumn(applyBtn.get(), 1);
-                                                row->add(std::static_pointer_cast<Element>(
-                                                    applyBtn));
+                                                auto useBtn = std::make_shared<Button>("使用");
+                                                useBtn->Click += [useBtn, baseUrl, token,
+                                                                  matchId, providerId, msg,
+                                                                  load, detailFn](Object&,
+                                                                                   EventArgs&) {
+                                                    useBtn->setIsEnabled(false);
+                                                    ShellCtx::RunAsync(
+                                                        [baseUrl, token, matchId,
+                                                         providerId] {
+                                                            lrd::LinasApi api(baseUrl);
+                                                            api.setToken(token);
+                                                            std::string e;
+                                                            api.scrapeApply(matchId,
+                                                                            providerId, e);
+                                                        },
+                                                        [msg, load, detailFn, matchId]() {
+                                                            msg->setText("已应用，正在刷新详情…");
+                                                            (*load)();
+                                                            lrd::LinasApi::VideoCardInfo ep;
+                                                            ep.id = matchId;
+                                                            ep.hasPoster = true;
+                                                            (*detailFn)(ep);
+                                                        });
+                                                };
+                                                Grid::setColumn(useBtn.get(), 1);
+                                                itemRow->add(
+                                                std::static_pointer_cast<Element>(useBtn));
                                                 auto wrap = std::make_shared<Border>();
                                                 wrap->setBackground(
                                                     Color::fromRgb(0xF7F8FA));
                                                 wrap->setCornerRadius(6.0f);
-                                                wrap->setPadding(Thickness(8.0f, 6.0f, 8.0f,
-                                                                          6.0f));
-                                                wrap->setChild(
-                                                    std::static_pointer_cast<Element>(row));
-                                                matchBox->add(
+                                                wrap->setPadding(
+                                                    Thickness(8.0f, 6.0f, 8.0f, 6.0f));
+                                                wrap->setChild(std::static_pointer_cast<Element>(
+                                                    itemRow));
+                                                list->add(
                                                     std::static_pointer_cast<Element>(wrap));
+                                                ++index;
                                             }
                                         });
-                                })));
+                                };
+                                auto goBtn = MakeBtn("搜索", [doSearch] { (*doSearch)(); });
+                                auto cancelBtn = MakeBtn("收起", [matchBox] {
+                                    matchBox->setVisibility(Visibility::Collapsed);
+                                });
+                                row->add(std::static_pointer_cast<Element>(goBtn));
+                                row->add(std::static_pointer_cast<Element>(cancelBtn));
+                                matchBox->add(std::static_pointer_cast<Element>(row));
+                                matchBox->add(std::static_pointer_cast<Element>(msg));
+                                matchBox->add(std::static_pointer_cast<Element>(list));
+                                qBox->KeyDown += [doSearch](Object&, KeyEventArgs& e) {
+                                    if (e.key() == xamlui::Key::Return) (*doSearch)();
+                                };
+                            }
 
                             actions->add(std::static_pointer_cast<Element>(MakeBtn(
                                 "刷新元数据", [baseUrl, token, playId, load, detailFn,
-                                              detail, entryId, closeModal]( ) {
+                                              entryId, closeModal, detail]( ) {
                                     const std::string beforePlot = detail->plot;
                                     const std::string beforeTitle = detail->title;
                                     ShellCtx::RunAsync(
