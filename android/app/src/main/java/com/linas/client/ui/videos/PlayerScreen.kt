@@ -73,25 +73,24 @@ fun PlayerScreen(
         mutableLongStateOf(item.positionMs ?: 0L)
     }
     var failure by remember(item.kind, item.id) { mutableStateOf<String?>(null) }
-    /** 走 `/api/videos/transcode`：原文件解不了时自动切换，选音轨时也会主动切。 */
-    var transcode by remember(item.kind, item.id) { mutableStateOf(false) }
+    /** 画质档位：0 = 原画直通，其余为转码高度（原文件解不了时自动降到 720）。 */
+    var quality by remember(item.kind, item.id) { mutableIntStateOf(0) }
     /** 手动指定的容器音轨流序号；null = 默认音轨。 */
     var audioStream by remember(item.kind, item.id) { mutableStateOf<Int?>(null) }
     /** 字幕下标（[subs] 内，-1 = 关闭）。 */
     var subIndex by remember(item.kind, item.id) { mutableIntStateOf(-1) }
 
-    // 详情：字幕清单与容器音轨；默认音轨浏览器解不了时直接「视频直通 + 音频转 AAC」
+    // 详情：字幕清单与容器音轨
     LaunchedEffect(item.kind, item.id) {
-        val info = runCatching { viewModel.detail(item) }.getOrNull() ?: return@LaunchedEffect
-        detail = info
-        if (info.audioUnsupported && item.kind != "audio") transcode = true
+        detail = runCatching { viewModel.detail(item) }.getOrNull()
     }
 
     val subs = detail?.subtitles.orEmpty().filter { it.webPlayable }
     val tracks = detail?.audioTracks.orEmpty()
-    val useTranscode = transcode || audioStream != null
+    /** 默认音轨浏览器解不了时只转音频（视频直通）。 */
     val copyVideo = item.kind != "audio" &&
         (audioStream != null || detail?.audioUnsupported == true)
+    val useTranscode = quality > 0 || audioStream != null || copyVideo
 
     val sourceFactory = remember {
         DefaultMediaSourceFactory(OkHttpDataSource.Factory(viewModel.httpClient()))
@@ -103,9 +102,9 @@ fun PlayerScreen(
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
-                if (!transcode && item.kind != "audio") {
+                if (quality == 0 && item.kind != "audio") {
                     lastPosition = exoPlayer.currentPosition.coerceAtLeast(lastPosition)
-                    transcode = true
+                    quality = 720
                 } else {
                     failure = "播放失败：${error.errorCodeName}"
                 }
@@ -121,13 +120,14 @@ fun PlayerScreen(
 
     // 换源/换字幕都重建 MediaItem：字幕用外挂 VTT（带令牌的 OkHttp 取），
     // 转码流从 0 开始计时，字幕整体平移对齐。
-    LaunchedEffect(useTranscode, audioStream, subIndex) {
+    LaunchedEffect(useTranscode, quality, audioStream, subIndex) {
         val position = exoPlayer.currentPosition
         val start = if (position > 0) position else lastPosition
         lastPosition = start
         val url = if (useTranscode) {
             viewModel.transcodeUrl(
                 item,
+                maxHeight = if (quality > 0) quality else 720,
                 videoCopy = copyVideo,
                 audioStream = audioStream,
                 startSec = start / 1000,
@@ -243,6 +243,31 @@ fun PlayerScreen(
                     )
                 }
             }
+            if (item.kind != "audio") {
+                Box {
+                    var open by remember { mutableStateOf(false) }
+                    TextButton(onClick = { open = true }) {
+                        Text(
+                            text = if (quality > 0) "${quality}p" else "原画",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                        )
+                    }
+                    DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                        listOf(0 to "原画（直通）", 720 to "720p", 1080 to "1080p")
+                            .forEach { (value, label) ->
+                                DropdownMenuItem(
+                                    text = { Text(label) },
+                                    onClick = {
+                                        open = false
+                                        quality = value
+                                    },
+                                )
+                            }
+                    }
+                }
+            }
             if (subs.isNotEmpty()) {
                 Box {
                     var open by remember { mutableStateOf(false) }
@@ -253,7 +278,7 @@ fun PlayerScreen(
                             style = MaterialTheme.typography.labelMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 96.dp),
+                            modifier = Modifier.widthIn(max = 80.dp),
                         )
                     }
                     DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
@@ -295,7 +320,7 @@ fun PlayerScreen(
                             style = MaterialTheme.typography.labelMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 96.dp),
+                            modifier = Modifier.widthIn(max = 80.dp),
                         )
                     }
                     DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
@@ -323,14 +348,6 @@ fun PlayerScreen(
                         }
                     }
                 }
-            }
-            if (useTranscode) {
-                Text(
-                    "转码",
-                    color = Color.White.copy(alpha = 0.7f),
-                    style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.padding(end = 12.dp),
-                )
             }
         }
 
