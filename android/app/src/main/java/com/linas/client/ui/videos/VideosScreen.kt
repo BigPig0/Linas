@@ -38,6 +38,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -53,9 +54,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.linas.api.AudioAlbum
+import com.linas.api.SeriesItem
 import com.linas.api.VideoItem
 import com.linas.client.R
 import com.linas.client.ui.common.formatDuration
+import java.util.Locale
 
 @Composable
 fun VideosScreen(viewModel: VideosViewModel = viewModel(factory = VideosViewModel.Factory)) {
@@ -69,9 +72,13 @@ fun VideosScreen(viewModel: VideosViewModel = viewModel(factory = VideosViewMode
 
     val audio = state.kind == "audio"
     val albumsMode = audio && state.audioGroupBy.isNotEmpty() && state.groupKey == null
+    val seriesMode = !audio && state.videoFilter == "series" && state.seriesKey == null
+    val seriesDetailMode = !audio && state.videoFilter == "series" && state.seriesKey != null
 
-    BackHandler(enabled = audio && state.groupKey != null) {
-        viewModel.closeAudioGroup()
+    BackHandler(
+        enabled = (audio && state.groupKey != null) || seriesDetailMode
+    ) {
+        if (seriesDetailMode) viewModel.closeSeries() else viewModel.closeAudioGroup()
     }
 
     LaunchedEffect(state.error) {
@@ -106,6 +113,7 @@ fun VideosScreen(viewModel: VideosViewModel = viewModel(factory = VideosViewMode
                 ) {
                     listOf(
                         "all" to "全部",
+                        "series" to "剧集",
                         "continue" to "继续观看",
                         "played" to "最近播放",
                         "watchlist" to "片单",
@@ -173,11 +181,151 @@ fun VideosScreen(viewModel: VideosViewModel = viewModel(factory = VideosViewMode
                 }
             }
 
+            if (seriesDetailMode) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = viewModel::closeSeries) {
+                        Icon(Icons.Filled.ArrowBack, contentDescription = "返回剧集")
+                    }
+                    Text(
+                        state.seriesDetail?.name?.ifEmpty { "剧集" } ?: "剧集",
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    state.seriesDetail?.let { detail ->
+                        Text(
+                            "${detail.episodes.size} 集",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.outline,
+                            modifier = Modifier.padding(end = 12.dp),
+                        )
+                    }
+                }
+            }
+
             if (state.loading) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             }
 
             when {
+                seriesDetailMode -> {
+                    val detail = state.seriesDetail
+                    if (detail == null) {
+                        Box(
+                            Modifier.weight(1f).fillMaxWidth(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (!state.loading) {
+                                Text("剧集加载失败", color = MaterialTheme.colorScheme.outline)
+                            }
+                        }
+                    } else {
+                        LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+                            item {
+                                Column(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            detail.name.ifEmpty { "未命名剧集" },
+                                            style = MaterialTheme.typography.titleLarge,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        TextButton(
+                                            onClick = {
+                                                viewModel.setSeriesWatchlist(
+                                                    detail.key,
+                                                    !detail.watchlisted,
+                                                )
+                                            },
+                                        ) { Text(if (detail.watchlisted) "已加片单" else "加入片单") }
+                                    }
+                                    val meta = buildList {
+                                        if (detail.year > 0) add(detail.year.toString())
+                                        if (detail.rating > 0) {
+                                            add(String.format(Locale.US, "评分 %.1f", detail.rating))
+                                        }
+                                        detail.genres?.takeIf { it.isNotBlank() }?.let { add(it) }
+                                    }.joinToString(" · ")
+                                    if (meta.isNotEmpty()) {
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            meta,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.outline,
+                                        )
+                                    }
+                                    detail.plot?.takeIf { it.isNotBlank() }?.let { plot ->
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            plot,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            maxLines = 4,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                HorizontalDivider()
+                            }
+                            itemsIndexed(
+                                detail.episodes,
+                                key = { _, ep -> "ep:${ep.id}" },
+                            ) { _, ep ->
+                                EpisodeRow(ep, onClick = { viewModel.play(ep) })
+                                HorizontalDivider()
+                            }
+                            if (detail.episodes.isEmpty()) {
+                                item {
+                                    Box(
+                                        Modifier.fillMaxWidth().padding(24.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            "暂无剧集",
+                                            color = MaterialTheme.colorScheme.outline,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                seriesMode -> {
+                    if (state.series.isEmpty() && !state.loading) {
+                        Box(
+                            Modifier.weight(1f).fillMaxWidth(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("暂无剧集", color = MaterialTheme.colorScheme.outline)
+                        }
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(2),
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            contentPadding = PaddingValues(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            items(state.series, key = { "series:${it.key}" }) { item ->
+                                SeriesCard(
+                                    item = item,
+                                    coverUrl = viewModel.seriesPosterUrl(item),
+                                    onClick = { viewModel.openSeries(item) },
+                                )
+                            }
+                        }
+                    }
+                }
                 albumsMode -> {
                     if (state.albums.isEmpty() && !state.loading) {
                         Box(
@@ -263,6 +411,83 @@ fun VideosScreen(viewModel: VideosViewModel = viewModel(factory = VideosViewMode
         SnackbarHost(
             hostState = snackbar,
             modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
+        )
+    }
+}
+
+@Composable
+private fun SeriesCard(item: SeriesItem, coverUrl: String?, onClick: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Poster(
+            url = coverUrl,
+            modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f),
+            iconSize = 44.dp,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            item.name.ifEmpty { "未命名剧集" },
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        val meta = buildList {
+            add("${item.seasonCount} 季 · ${item.episodeCount} 集")
+            if (item.rating > 0) add(String.format(Locale.US, "%.1f 分", item.rating))
+        }.joinToString(" · ")
+        Text(
+            meta,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.outline,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun EpisodeRow(ep: VideoItem, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                ep.episodeLabel?.takeIf { it.isNotBlank() } ?: ep.title.ifEmpty { "未命名" },
+                style = MaterialTheme.typography.bodyLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val parts = buildList {
+                if (ep.durationMs > 0) add(formatDuration(ep.durationMs))
+                val position = ep.positionMs ?: 0L
+                if (position > 0 && ep.durationMs > 0) {
+                    val percent = (position * 100 / ep.durationMs).coerceIn(0L, 100L)
+                    add("已看 $percent%")
+                }
+                if (ep.watched) add("已看完")
+            }
+            if (parts.isNotEmpty()) {
+                Text(
+                    parts.joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Icon(
+            Icons.Filled.PlayArrow,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(26.dp),
         )
     }
 }

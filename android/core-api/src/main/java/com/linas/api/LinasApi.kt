@@ -522,6 +522,29 @@ class LinasApi(
         )
     }
 
+    /** 剧集汇总（按 seriesKey 分组；`sort` 可空或 latest/name_asc/rating_desc/episodes_desc）。 */
+    suspend fun videoSeries(limit: Int = 200, sort: String? = null): List<SeriesItem> = io {
+        val url = buildString {
+            append("/api/videos/series?limit=").append(limit)
+            if (!sort.isNullOrEmpty()) append("&sort=").append(encode(sort))
+        }
+        json.decodeFromString(http.execute(http.buildRequest(url)))
+    }
+
+    /** 剧集详情与全部集（按季/集排序，含本人进度）。 */
+    suspend fun seriesDetail(key: String): SeriesDetail = io {
+        json.decodeFromString(
+            http.execute(http.buildRequest("/api/videos/series/${encode(key)}"))
+        )
+    }
+
+    /** 剧集封面；`hasPoster=false` 返回 null。 */
+    fun seriesPosterUrl(item: SeriesItem): String? {
+        if (!item.hasPoster) return null
+        val path = item.posterUrl.ifEmpty { "/api/videos/series/poster?key=${encode(item.key)}" }
+        return absolute(path)
+    }
+
     /** 我的片单（影视条目，含进度；服务端返回数组）。 */
     suspend fun videosWatchlist(limit: Int = 100): List<VideoItem> = io {
         json.decodeFromString(
@@ -529,10 +552,21 @@ class LinasApi(
         )
     }
 
-    /** 加入/移出片单（单条目；剧集级片单接口暂未接）。 */
+    /** 加入/移出片单（单条目）。 */
     suspend fun setWatchlist(id: Long, add: Boolean) {
         io {
-            val body = json.encodeToString(WatchlistBody(id, add))
+            val body = json.encodeToString(WatchlistBody(id, if (add) 1 else 0))
+            http.execute(
+                http.buildRequest("/api/videos/watchlist", "POST", body.toRequestBody(JSON_MEDIA))
+            )
+            Unit
+        }
+    }
+
+    /** 加入/移出剧集片单（按 seriesKey）。 */
+    suspend fun setSeriesWatchlist(seriesKey: String, add: Boolean) {
+        io {
+            val body = json.encodeToString(SeriesWatchlistBody(seriesKey, if (add) 1 else 0))
             http.execute(
                 http.buildRequest("/api/videos/watchlist", "POST", body.toRequestBody(JSON_MEDIA))
             )

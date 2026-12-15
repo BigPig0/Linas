@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-15（P0–P23 代码落地）
+> 版本：2026-12-15（P0–P24 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -89,6 +89,7 @@
 | P21 | 文件搜索 + 目录 ZIP 打包下载 + 文件收藏与标签 | 代码完成 |
 | P22 | 影视快捷视图（继续观看/最近播放/片单）+ 播放器片单与下一集 | 代码完成 |
 | P23 | 文件历史版本（查看 / 下载 / 恢复） | 代码完成 |
+| P24 | 剧集视图（剧集列表 / 详情选集 / 剧集片单） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -344,6 +345,18 @@ Android 侧：
   存储权限走与普通下载相同的检查）或「恢复」（`POST /api/files/versions/restore {version}`，
   二次确认；成功后刷新当前目录并重新拉版本列表）。
 - 本地文件夹（`capabilities.versions=false`）不显示该菜单。
+
+### P24 落地点（剧集视图）
+
+- 影视 tab 顶部 chips 增加「剧集」：`GET /api/videos/series`（JSON 数组，字段
+  key/name/episodeCount/seasonCount/rating/hasPoster/posterUrl），两列卡片展示（2:3 海报）。
+- 点剧集进入详情：`GET /api/videos/series/<key>`（路径参数需 URL 编码）返回
+  `{key,name,watchlisted,plot,genres,rating,year,nextEpisodeId,episodes[]}`；
+  episodes 为 `VideoToJson` + 本人进度。详情页头部显示剧名/年份/评分/类型/简介与「加入片单/已加片单」
+  （`POST /api/videos/watchlist {seriesKey, add:1|0}`），下方按服务端顺序（季/集）列集，
+  每行显示 `SxxEyy`、时长、已看百分比/已看完；点集直接播放（沿用播放器与自动「下一集」）。
+- 修正 P22 的片单请求体：服务端用 `JsonUint` 读 `add`（只认数字/数字字符串），
+  单条目与剧集片单都改为发送 `1/0`（此前布尔会被当成 0，点「加入片单」实际变成移出）。
 
 ## 6. 未定事项
 

@@ -7,6 +7,8 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.linas.api.AudioAlbum
 import com.linas.api.AudioLyrics
+import com.linas.api.SeriesDetail
+import com.linas.api.SeriesItem
 import com.linas.api.SubtitleTrack
 import com.linas.api.VideoDetail
 import com.linas.api.VideoItem
@@ -33,8 +35,13 @@ data class VideosUiState(
     /** 非空 = 正在看该专辑/歌手的曲目（配合 [audioGroupBy]）。 */
     val groupKey: String? = null,
     val groupTitle: String = "",
-    /** 影视页快捷筛选：all / continue / played / watchlist（后三者不分页）。 */
+    /** 影视页快捷筛选：all / series（剧集）/ continue / played / watchlist（后几项不分页）。 */
     val videoFilter: String = "all",
+    /** 剧集列表（videoFilter=="series" 且 seriesKey==null 时展示）。 */
+    val series: List<SeriesItem> = emptyList(),
+    /** 非空 = 正在看某部剧的详情/选集。 */
+    val seriesKey: String? = null,
+    val seriesDetail: SeriesDetail? = null,
 )
 
 class VideosViewModel(private val container: AppContainer) : ViewModel() {
@@ -75,6 +82,50 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
     fun posterUrl(item: VideoItem): String? = api.posterUrl(item)
 
     fun albumCoverUrl(album: AudioAlbum): String? = api.albumPosterUrl(album)
+
+    fun seriesPosterUrl(item: SeriesItem): String? = api.seriesPosterUrl(item)
+
+    /** 打开剧集详情（全部集，按季/集排序）。 */
+    fun openSeries(item: SeriesItem) {
+        if (_state.value.kind.isNotEmpty()) return
+        _state.update {
+            it.copy(seriesKey = item.key, seriesDetail = null, loading = true, error = null)
+        }
+        viewModelScope.launch {
+            try {
+                val detail = api.seriesDetail(item.key)
+                _state.update {
+                    if (it.seriesKey != item.key) return@update it
+                    it.copy(loading = false, seriesDetail = detail)
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(loading = false, error = e.message ?: "剧集加载失败") }
+            }
+        }
+    }
+
+    fun closeSeries() {
+        _state.update { it.copy(seriesKey = null, seriesDetail = null, loading = false) }
+    }
+
+    /** 加入/移出剧集片单（按 seriesKey）。 */
+    fun setSeriesWatchlist(key: String, add: Boolean) {
+        viewModelScope.launch {
+            try {
+                api.setSeriesWatchlist(key, add)
+                _state.update { state ->
+                    val detail = state.seriesDetail
+                    if (detail != null && detail.key == key) {
+                        state.copy(seriesDetail = detail.copy(watchlisted = add))
+                    } else {
+                        state
+                    }
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(error = e.message ?: "保存剧集片单失败") }
+            }
+        }
+    }
 
     /** 音乐页切分组：歌曲 / 专辑 / 歌手（会退出正在看的专辑/歌手）。 */
     fun setAudioGroup(by: String) {
@@ -122,11 +173,20 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
         load(reset = true)
     }
 
-    /** 影视快捷筛选：全部 / 继续观看 / 最近播放 / 片单。 */
+    /** 影视快捷筛选：全部 / 剧集 / 继续观看 / 最近播放 / 片单。 */
     fun setVideoFilter(filter: String) {
         if (_state.value.kind.isNotEmpty()) return
         if (_state.value.videoFilter == filter) return
-        _state.update { it.copy(videoFilter = filter, items = emptyList(), total = 0) }
+        _state.update {
+            it.copy(
+                videoFilter = filter,
+                items = emptyList(),
+                total = 0,
+                series = emptyList(),
+                seriesKey = null,
+                seriesDetail = null,
+            )
+        }
         nextOffset = 0
         load(reset = true)
     }
@@ -174,6 +234,9 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
                 groupKey = null,
                 groupTitle = "",
                 videoFilter = "all",
+                series = emptyList(),
+                seriesKey = null,
+                seriesDetail = null,
             )
         }
         nextOffset = 0
@@ -230,13 +293,24 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
         val groupKey = current.groupKey
         val videoFilter = current.videoFilter
         val albumsMode = kind == "audio" && groupBy.isNotEmpty() && groupKey == null
-        val shortcutMode = kind.isEmpty() && videoFilter != "all"
-        if ((albumsMode || shortcutMode) && !reset) return
+        val seriesMode = kind.isEmpty() && videoFilter == "series" && current.seriesKey == null
+        val shortcutMode = kind.isEmpty() && videoFilter != "all" && videoFilter != "series"
+        if ((albumsMode || seriesMode || shortcutMode) && !reset) return
         val offset = if (reset) 0 else nextOffset
         _state.update { it.copy(loading = reset, loadingMore = !reset, error = null) }
         viewModelScope.launch {
             try {
-                if (shortcutMode) {
+                if (seriesMode) {
+                    val list = api.videoSeries()
+                    _state.update {
+                        if (it.kind.isNotEmpty() || it.videoFilter != "series" ||
+                            it.seriesKey != null
+                        ) {
+                            return@update it
+                        }
+                        it.copy(loading = false, loadingMore = false, series = list)
+                    }
+                } else if (shortcutMode) {
                     val items = when (videoFilter) {
                         "continue" -> api.videosContinue("")
                         "played" -> api.videosPlayed("")

@@ -427,8 +427,39 @@ data class VideoDetail(
     val nextEpisodeLabel: String? = null,
 )
 
+/** 服务端用 `JsonUint` 读 `add`（只认数字/数字字符串，布尔会被当成 0），所以发 1/0。 */
 @Serializable
-internal data class WatchlistBody(val id: Long, val add: Boolean)
+internal data class WatchlistBody(val id: Long, val add: Int)
+
+@Serializable
+internal data class SeriesWatchlistBody(val seriesKey: String, val add: Int)
+
+/** `/api/videos/series` 的剧集汇总卡片（服务端返回 JSON 数组）。 */
+@Serializable
+data class SeriesItem(
+    val key: String = "",
+    val name: String = "",
+    val episodeCount: Long = 0,
+    val seasonCount: Int = 0,
+    val latestAdded: Long = 0,
+    val rating: Double = 0.0,
+    val hasPoster: Boolean = false,
+    val posterUrl: String = "",
+)
+
+/** `/api/videos/series/<key>` 的详情与全部集（含本人进度）。 */
+@Serializable
+data class SeriesDetail(
+    val key: String = "",
+    val name: String = "",
+    val watchlisted: Boolean = false,
+    val plot: String? = null,
+    val genres: String? = null,
+    val rating: Double = 0.0,
+    val year: Int = 0,
+    val nextEpisodeId: Long? = null,
+    val episodes: List<VideoItem> = emptyList(),
+)
 
 @Serializable
 internal data class ProgressBody(
