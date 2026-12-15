@@ -41,8 +41,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.linas.api.VideoItem
+import com.linas.client.ui.common.formatDuration
 import com.linas.client.R
-import java.util.Locale
 
 @Composable
 fun VideosScreen(viewModel: VideosViewModel = viewModel(factory = VideosViewModel.Factory)) {
@@ -255,18 +255,5 @@ private fun Poster(
                 modifier = Modifier.size(24.dp),
             )
         }
-    }
-}
-
-internal fun formatDuration(ms: Long): String {
-    if (ms <= 0) return ""
-    val totalSeconds = ms / 1000
-    val hours = totalSeconds / 3600
-    val minutes = (totalSeconds % 3600) / 60
-    val seconds = totalSeconds % 60
-    return if (hours > 0) {
-        String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
-    } else {
-        String.format(Locale.US, "%d:%02d", minutes, seconds)
     }
 }

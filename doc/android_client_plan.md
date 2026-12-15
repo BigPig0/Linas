@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-15（P0–P16 代码落地）
+> 版本：2026-12-15（P0–P17 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -82,6 +82,7 @@
 | P14 | 相册按月份分组 | 代码完成 |
 | P15 | 远控双指缩放（本地视图 + 锚点缩放） | 代码完成 |
 | P16 | 相册录像（缩略图/时长角标/原文件播放） | 代码完成 |
+| P17 | JVM 单元测试（core-api + app 纯逻辑） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -230,6 +231,18 @@
   （`/api/media/file?path=`，Range/206，复用带令牌的 OkHttp），失败只提示不转码。
 - 收藏列表服务端不带 `kind`，客户端按 `format`（服务端按文件签名识别出的扩展名）判断录像；
   收藏视图里图片仍进看图器（看图器的列表已过滤掉录像，下标重新映射）。
+
+### P17 落地要点（单元测试）
+
+- 不引测试框架以外的依赖（只加 `junit:junit:4.13.2` 的 `testImplementation`）：
+  - `core-api`：`FsPaths`（child/parent/display）、`CertTrust.hostOf`、
+    `CertTrust.fingerprint`（内嵌一张固定自签证书，断言等于 openssl 输出的 SHA-256）、
+    `VideoDetail`/`UploadInit`/`UploadChunk` 的 JSON 解码。
+  - `app`：`formatSize`/`formatEta`/`formatDuration`（临时切 Locale.US 避免小数点差异）、
+    `monthSections`（跨页同月合并、taken/mtime/未知时间）、`isVideoItem`、`indexOfImage`。
+- 为了让纯逻辑脱离 Compose 可测：相册分组/录像判断抽到 `ui/media/MediaGrouping.kt`，
+  `formatDuration` 从 `VideosScreen.kt` 挪到 `ui/common/Format.kt`。
+- 运行：`./gradlew :core-api:testDebugUnitTest :app:testDebugUnitTest`（需 JDK 17）。
 
 ## 6. 未定事项
 

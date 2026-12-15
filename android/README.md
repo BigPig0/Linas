@@ -26,6 +26,8 @@ cd Linas/android
 ./gradlew :app:assembleDebug
 # 3) 安装（真机）
 adb install -r app/build/outputs/apk/debug/app-debug.apk
+# 4) JVM 单元测试（纯逻辑：路径/指纹/序列化/格式化/相册分组）
+./gradlew :core-api:testDebugUnitTest :app:testDebugUnitTest
 ```
 
 首次构建会下载 Gradle 8.9 与依赖（约 1GB）；`gradle.properties` 已按低内存机器
@@ -64,7 +66,7 @@ android/
 
 令牌用 Android Keystore 的 AES-GCM 加密后存 SharedPreferences（不上传、不明文）。
 
-## 当前范围（P0–P16）
+## 当前范围（P0–P17）
 
 已实现：
 
@@ -102,7 +104,7 @@ android/
 
 - 播放：投屏
 - 远控：多显示器切换、剪贴板回传、音频（服务端暂未处理这些消息；滚轮与双指缩放已做）
-- 单元测试
+- 播放：投屏（需 Google Cast，自建 NAS 场景不适用）
 
 ## 自签证书
 
