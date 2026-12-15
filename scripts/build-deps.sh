@@ -84,6 +84,14 @@ if ! echo '#include <boost/version.hpp>' | g++ -E -x c++ - >/dev/null 2>&1; then
     fi
 fi
 
+# 自研 util 库需要 libuuid（uuid-dev 提供 uuid/uuid.h 与静态库）
+if [ ! -e /usr/include/uuid/uuid.h ] && command -v apt-get >/dev/null 2>&1; then
+    log "安装 uuid-dev（util 库需要 libuuid）"
+    apt-get update -qq >/dev/null 2>&1
+    apt-get install -y -qq --no-install-recommends uuid-dev >/dev/null 2>&1 \
+        || log "警告: apt 安装 uuid-dev 失败，util 构建将失败"
+fi
+
 # ---- 通用辅助 ----
 need_build() {   # need_build <prefix 内产物相对路径>；存在则跳过（返回 1）
     if [ -e "$INSTALL/$1" ]; then

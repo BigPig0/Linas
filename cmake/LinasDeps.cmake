@@ -183,6 +183,16 @@ target_link_libraries(linas_platform INTERFACE
     ${LINAS_UV_LIB})
 if(NOT WIN32)
     target_link_libraries(linas_platform INTERFACE pthread dl)
+    # libuuid：util 库的 util_guid.o 引用 uuid_generate（uuid-dev 提供静态库）。
+    # 该成员未被引用时链接器自动忽略；取静态 .a 保持运行时零依赖。
+    set(_linas_uuid_suffix_bak "${CMAKE_FIND_LIBRARY_SUFFIXES}")
+    set(CMAKE_FIND_LIBRARY_SUFFIXES ".a")
+    find_library(LINAS_SYS_UUID_LIB NAMES uuid
+        PATHS /usr/lib /usr/lib/x86_64-linux-gnu /usr/lib/aarch64-linux-gnu /usr/local/lib)
+    set(CMAKE_FIND_LIBRARY_SUFFIXES "${_linas_uuid_suffix_bak}")
+    if(LINAS_SYS_UUID_LIB)
+        target_link_libraries(linas_platform INTERFACE ${LINAS_SYS_UUID_LIB})
+    endif()
 endif()
 
 # ---- 数据库依赖 ----
