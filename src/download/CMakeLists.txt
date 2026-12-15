@@ -36,4 +36,8 @@ if(LINAS_HAS_BT)
         -DOPENSSL_NO_SSL2
         -DBOOST_ALL_NO_LIB)
     target_link_libraries(linas_download PRIVATE ${LINAS_TORRENT_LIB})
+    # 静态 libtorrent 的传递依赖（Boost 静态库与前缀内 OpenSSL；未引用时为空自动跳过）
+    foreach(_bt_dep ${LINAS_BT_EXTRA_LIBS})
+        target_link_libraries(linas_download PRIVATE ${_bt_dep})
+    endforeach()
 endif()
