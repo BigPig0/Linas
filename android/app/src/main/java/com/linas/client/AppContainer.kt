@@ -1,6 +1,7 @@
 package com.linas.client
 
 import android.content.Context
+import com.linas.api.CertTrust
 import com.linas.api.EventStream
 import com.linas.api.LinasApi
 import com.linas.api.TokenStore
@@ -31,14 +32,14 @@ class AppContainer(context: Context) {
 
     init {
         if (tokens.baseUrl.isNotEmpty()) {
-            api.configure(tokens.baseUrl, tokens.token)
+            configure(tokens.baseUrl, tokens.token)
         }
     }
 
     fun saveSession(baseUrl: String, token: String) {
         tokens.baseUrl = baseUrl
         tokens.token = token
-        api.configure(tokens.baseUrl, token)
+        configure(tokens.baseUrl, token)
     }
 
     fun clearSession() {
@@ -49,7 +50,27 @@ class AppContainer(context: Context) {
     /** 有可用令牌时恢复 API 配置；返回是否已登录（令牌是否解出）。 */
     fun restoreSession(): Boolean {
         val token = tokens.token ?: return false
-        api.configure(tokens.baseUrl, token)
+        configure(tokens.baseUrl, token)
         return true
+    }
+
+    /** 切换服务器/令牌：同时应用自签证书信任（指纹按 `host:port` 绑定）。 */
+    fun configure(baseUrl: String, token: String?) {
+        api.configure(baseUrl, token)
+        applyTrust(baseUrl)
+    }
+
+    /** 用户确认信任某台服务器的自签证书（TOFU），保存指纹并立即生效。 */
+    fun trustCertificate(baseUrl: String, fingerprint: String) {
+        tokens.trustedCert = fingerprint
+        tokens.trustedCertHost = CertTrust.hostOf(baseUrl)
+        applyTrust(baseUrl)
+    }
+
+    private fun applyTrust(baseUrl: String) {
+        val host = CertTrust.hostOf(baseUrl)
+        val pin = tokens.trustedCert
+        api.http.trustedCertificate =
+            if (host.isNotEmpty() && tokens.trustedCertHost == host) pin else null
     }
 }

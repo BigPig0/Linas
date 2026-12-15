@@ -35,6 +35,22 @@ class TokenStore(context: Context) {
             editor.apply()
         }
 
+    /** 用户确认信任的自签证书指纹（SHA-256，冒号分隔）。 */
+    var trustedCert: String?
+        get() = prefs.getString(KEY_TRUSTED_CERT, null)
+        set(value) {
+            prefs.edit().apply {
+                if (value.isNullOrEmpty()) remove(KEY_TRUSTED_CERT) else putString(KEY_TRUSTED_CERT, value)
+            }.apply()
+        }
+
+    /** 指纹对应的 `host:port`：换服务器后旧指纹自动失效。 */
+    var trustedCertHost: String
+        get() = prefs.getString(KEY_TRUSTED_CERT_HOST, "").orEmpty()
+        set(value) {
+            prefs.edit().putString(KEY_TRUSTED_CERT_HOST, value).apply()
+        }
+
     fun clearToken() {
         prefs.edit().remove(KEY_TOKEN).apply()
     }
@@ -44,6 +60,8 @@ class TokenStore(context: Context) {
         private const val KEY_BASE_URL = "base_url"
         private const val KEY_USERNAME = "username"
         private const val KEY_TOKEN = "token"
+        private const val KEY_TRUSTED_CERT = "trusted_cert"
+        private const val KEY_TRUSTED_CERT_HOST = "trusted_cert_host"
         private const val KEY_ALIAS = "linas_token_key"
 
         /** 用户可只填 `192.168.1.10:8080`，补默认 http://；带协议的原样保留。 */

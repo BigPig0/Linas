@@ -20,6 +20,9 @@ class HttpResult(val body: String, val headers: okhttp3.Headers)
  * 所有阻塞调用放在 [LinasApi] 的 IO 调度器里执行。
  */
 class HttpEngine {
+    /** 自签证书信任（TOFU）；`pinned` 由 [trustedCertificate] 驱动，握手时实时读取。 */
+    private val certTrust = CertTrust()
+
     /**
      * 令牌拦截器读的是当前 [token]，因此这个客户端可以直接交给 Coil（缩略图）
      * 与 ExoPlayer（播放/转码）复用，不必把长期令牌拼进 URL。
@@ -40,7 +43,21 @@ class HttpEngine {
         .writeTimeout(60, TimeUnit.SECONDS)
         // 只作用于 WebSocket：定期 ping 既保活 NAT，也能及时发现半开连接
         .pingInterval(20, TimeUnit.SECONDS)
+        .sslSocketFactory(certTrust.sslSocketFactory(), certTrust.trustManager)
+        .hostnameVerifier(
+            certTrust.hostnameVerifier(OkHttpClient.Builder().build().hostnameVerifier)
+        )
         .build()
+
+    /**
+     * 信任的自签证书指纹（[CertTrust.fingerprint] 格式）；null = 只信任系统 CA。
+     * 运行时可改：信任后无需重建客户端（Coil / ExoPlayer 复用同一个）。
+     */
+    var trustedCertificate: String?
+        get() = certTrust.pinned
+        set(value) {
+            certTrust.pinned = value?.takeIf { it.isNotBlank() }
+        }
 
     /** 共享客户端（已带鉴权拦截器）。 */
     val okHttp: OkHttpClient get() = client

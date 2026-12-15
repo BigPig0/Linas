@@ -26,6 +26,9 @@ fun AppRoot() {
             onLogin = viewModel::login,
             onVerify2fa = viewModel::verify2fa,
             onCancel2fa = viewModel::cancel2fa,
+            onInspectCert = viewModel::inspectCertificate,
+            onTrustCert = viewModel::trustCertificate,
+            onDismissCert = viewModel::dismissCertificate,
         )
         else -> HomeScreen(
             username = state.username,

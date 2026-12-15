@@ -11,7 +11,9 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -26,6 +28,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -37,6 +40,9 @@ fun LoginScreen(
     onLogin: (server: String, username: String, password: String) -> Unit,
     onVerify2fa: (code: String) -> Unit,
     onCancel2fa: () -> Unit,
+    onInspectCert: (server: String) -> Unit,
+    onTrustCert: (server: String, fingerprint: String) -> Unit,
+    onDismissCert: () -> Unit,
 ) {
     var server by rememberSaveable { mutableStateOf(state.server.ifEmpty { "http://" }) }
     var username by rememberSaveable { mutableStateOf("") }
@@ -102,6 +108,20 @@ fun LoginScreen(
                         Text("登录")
                     }
                 }
+                if (state.certError) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "服务器证书无法验证（自签证书需要手动信任一次）。",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    TextButton(
+                        onClick = { onInspectCert(server) },
+                        enabled = !state.loading,
+                    ) {
+                        Text("查看并信任服务器证书")
+                    }
+                }
             } else {
                 Text("两步验证", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(12.dp))
@@ -139,5 +159,42 @@ fun LoginScreen(
                 )
             }
         }
+    }
+
+    state.certFingerprint?.let { fingerprint ->
+        AlertDialog(
+            onDismissRequest = onDismissCert,
+            title = { Text("信任此服务器证书？") },
+            text = {
+                Column {
+                    Text("仅在你确认这是自己的服务器时继续。证书指纹（SHA-256）应与服务器上的一致：")
+                    Spacer(Modifier.height(8.dp))
+                    SelectionContainer {
+                        Text(
+                            fingerprint,
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "信任后只接受这张证书（系统 CA 签发的证书照常通过），换服务器后会重新询问。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onTrustCert(server, fingerprint)
+                    if (username.isNotBlank() && password.isNotEmpty()) {
+                        onLogin(server, username, password)
+                    }
+                }) { Text("信任并登录") }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissCert) { Text("取消") }
+            },
+        )
     }
 }

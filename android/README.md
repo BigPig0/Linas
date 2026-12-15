@@ -40,8 +40,8 @@ Coil 2.7.0 / Media3 1.4.1 / WorkManager 2.9.1。`compileSdk=35`、`minSdk=26`、
 - 登录页只填 `IP:端口` 也会自动补 `http://`。
 - Android 9+ 默认禁止明文流量：`res/xml/network_security_config.xml` 允许明文，
   方便局域网 NAS；公网部署请用服务端 TLS（`USE_TLS` + `tlsRedirectPort`）。
-- **自签证书暂不支持**：App 只信任系统 CA。Android 7+ 用户手动安装的 CA 对 App
-  不生效，所以自签 HTTPS 会握手失败——这是下一步要补的信任流程。
+- **自签证书**：App 默认只信任系统 CA。握手失败时登录页提供「查看并信任服务器证书」，
+  核对 SHA-256 指纹后按指纹固定（TOFU），详见下方「自签证书」一节。
 
 ## 目录结构
 
@@ -55,7 +55,7 @@ android/
 远控原生库只编 `client/core` 的会话部分（`rdesk_link` / `rdesk_session` /
 `ws_client` / `net` / `random` + 已入库的 `proto/gen/*.pb.c`），不含
 `http_client`/`linas_api`，因此**不需要 OpenSSL 与 cJSON**，只支持 `ws://`
-（与「自签证书暂不支持」一致）。ABI 只编 `arm64-v8a` 与 `x86_64`。
+（与远控原生层不支持 TLS 一致）。ABI 只编 `arm64-v8a` 与 `x86_64`。
 
 `core-api` 里两个关键约定（对齐服务端实现，容易踩）：
 
@@ -64,7 +64,7 @@ android/
 
 令牌用 Android Keystore 的 AES-GCM 加密后存 SharedPreferences（不上传、不明文）。
 
-## 当前范围（P0 + P1 + P2 + P3 + P4 + P5 + P6 + P7 + P8 + P9 + P10 + P11 + P12）
+## 当前范围（P0–P13）
 
 已实现：
 
@@ -102,7 +102,14 @@ android/
 - 相册：按日期分组、视频缩略图
 - 播放：投屏
 - 远控：双指缩放、多显示器切换、剪贴板回传、音频（滚轮已用右侧上下按钮实现）
-- 自签证书信任、单元测试
+- 单元测试
+
+## 自签证书
+
+App 默认只信任系统 CA。若服务器用自签证书（https），登录会提示证书无法验证：
+点「查看并信任服务器证书」，把弹框里的 SHA-256 指纹与服务器上
+`openssl x509 -noout -fingerprint -sha256 -in <证书>` 的输出核对一致后再信任。
+信任按 `host:port` + 证书指纹记录；服务器换证书或换地址会重新询问。
 
 ## 约定
 

@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.linas.api.ApiException
+import com.linas.api.CertTrust
 import com.linas.api.TokenStore
 import com.linas.client.AppContainer
 import com.linas.client.LinasApp
@@ -14,6 +15,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.security.cert.CertificateException
+import javax.net.ssl.SSLException
 
 data class AppUiState(
     val loading: Boolean = true,
@@ -24,6 +27,10 @@ data class AppUiState(
     val error: String? = null,
     /** 非空时登录页切到两步验证输入。 */
     val pending2fa: String? = null,
+    /** 上次失败是证书问题（多为自签）：登录页给出「信任服务器证书」入口。 */
+    val certError: Boolean = false,
+    /** 已取到的服务器证书指纹，非空时弹确认框。 */
+    val certFingerprint: String? = null,
 )
 
 class AppViewModel(private val container: AppContainer) : ViewModel() {
@@ -46,12 +53,14 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
             if (profile == null && (result.exceptionOrNull() as? ApiException)?.code == 401) {
                 container.clearSession()
             }
+            val failure = result.exceptionOrNull()
             _state.value = AppUiState(
                 loading = false,
                 loggedIn = profile != null,
                 username = profile?.username.orEmpty(),
                 role = profile?.role.orEmpty(),
                 server = container.api.http.baseUrl,
+                certError = profile == null && failure != null && isCertificateFailure(failure),
             )
         }
     }
@@ -65,7 +74,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         _state.update { it.copy(loading = true, error = null) }
         viewModelScope.launch {
             try {
-                container.api.configure(base, null)
+                container.configure(base, null)
                 val result = container.api.login(username, password)
                 val token = result.token
                 when {
@@ -87,9 +96,50 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
                     else -> _state.update { it.copy(loading = false, error = "服务器未返回令牌") }
                 }
             } catch (e: Exception) {
-                _state.update { it.copy(loading = false, error = e.message ?: "登录失败") }
+                val cert = isCertificateFailure(e)
+                _state.update {
+                    it.copy(
+                        loading = false,
+                        error = e.message ?: "登录失败",
+                        certError = cert,
+                    )
+                }
             }
         }
+    }
+
+    /** 读一次服务器证书指纹，供登录页确认（自签证书的 TOFU 流程）。 */
+    fun inspectCertificate(server: String) {
+        val base = TokenStore.normalizeBaseUrl(server)
+        if (!base.startsWith("https://")) {
+            _state.update { it.copy(error = "只有 https 地址需要信任证书") }
+            return
+        }
+        _state.update { it.copy(loading = true, error = null) }
+        viewModelScope.launch {
+            val fingerprint = CertTrust.fetchFingerprint(base)
+            _state.update {
+                it.copy(
+                    loading = false,
+                    certFingerprint = fingerprint,
+                    error = if (fingerprint == null) {
+                        "无法读取服务器证书：请检查地址/端口与网络"
+                    } else {
+                        it.error
+                    },
+                )
+            }
+        }
+    }
+
+    /** 信任刚确认的证书；登录页随后会用同一地址重试登录。 */
+    fun trustCertificate(server: String, fingerprint: String) {
+        container.trustCertificate(TokenStore.normalizeBaseUrl(server), fingerprint)
+        _state.update { it.copy(certFingerprint = null, certError = false, error = null) }
+    }
+
+    fun dismissCertificate() {
+        _state.update { it.copy(certFingerprint = null) }
     }
 
     fun verify2fa(code: String) {
@@ -133,6 +183,18 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     fun clearError() {
         _state.update { it.copy(error = null) }
+    }
+
+    /** 证书链/握手失败：OkHttp 会把自签错误包成 SSLHandshakeException。 */
+    private fun isCertificateFailure(error: Throwable): Boolean {
+        var cause: Throwable? = error
+        var depth = 0
+        while (cause != null && depth < 8) {
+            if (cause is SSLException || cause is CertificateException) return true
+            cause = cause.cause.takeIf { it !== cause }
+            depth++
+        }
+        return false
     }
 
     companion object {
