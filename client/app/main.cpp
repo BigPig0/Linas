@@ -11,6 +11,7 @@
 #include <core/Dispatcher.h>
 
 #include <atomic>
+#include <map>
 #include <memory>
 #include <thread>
 
@@ -275,6 +276,9 @@ private:
         m_ctx.token = token;
         m_ctx.username = username;
         m_ctx.role = role;
+        m_pages.clear();
+        m_shownTag.clear();
+        m_ctx.content.reset();
 
         m_ctx.window->setTitle("Linas 客户端 — " + username +
                                (role.empty() ? "" : "（" + role + "）"));
@@ -438,7 +442,7 @@ private:
 
         auto topRefresh = std::make_shared<Button>("刷新");
         topRefresh->Click += [this](Object&, EventArgs&) {
-            if (!m_activeTag.empty()) showModule(m_activeTag);
+            if (!m_activeTag.empty()) showModule(m_activeTag, true);
         };
         Grid::setColumn(topRefresh.get(), 2);
         topbar->add(std::static_pointer_cast<Element>(topRefresh));
@@ -446,12 +450,12 @@ private:
         Grid::setRow(topbarBorder.get(), 0);
         main->add(std::static_pointer_cast<Element>(topbarBorder));
 
-        m_ctx.content = std::make_shared<ScrollViewer>();
-        m_ctx.content->setVerticalScrollBarVisibility(ScrollBarVisibility::Auto);
-        m_ctx.content->setHorizontalScrollBarVisibility(ScrollBarVisibility::Disabled);
-        m_ctx.content->setBackground(Color::fromRgb(0xFAFAFA));
-        Grid::setRow(m_ctx.content.get(), 1);
-        main->add(std::static_pointer_cast<Element>(m_ctx.content));
+        // 右侧内容区：每个导航页各自持有一个常驻 ScrollViewer（只切显隐、不重建），
+        // 保留滚动位置、表单/筛选/加载数据等页面状态。
+        m_pageHost = std::make_shared<Grid>();
+        m_pageHost->setBackground(Color::fromRgb(0xFAFAFA));
+        Grid::setRow(m_pageHost.get(), 1);
+        main->add(std::static_pointer_cast<Element>(m_pageHost));
 
         // 设置页回调：切换服务器 / 退出登录
         m_ctx.onServerChange = [this](const std::string& serverUrl) {
@@ -484,13 +488,6 @@ private:
             it.icon->setIconForeground(Color::fromRgb(active ? 0x2563EB : 0x4B5563));
         }
         showModule(tag);
-    }
-
-    /** 右侧内容是同一个 ScrollViewer 换内容；切页/刷新前把偏移归零，避免残留上一页滚动位置 */
-    void resetContentScroll() {
-        if (!m_ctx.content) return;
-        m_ctx.content->setVerticalOffset(0.0f);
-        m_ctx.content->setHorizontalOffset(0.0f);
     }
 
     /** 伸缩侧栏（对齐 web：展开 220 / 收起 64，仅保留图标） */
@@ -544,8 +541,48 @@ private:
         }
     }
 
-    void showModule(const std::string& tag) {
-        resetContentScroll();
+    struct PageSlot {
+        std::shared_ptr<ScrollViewer> scroll;
+        bool built = false;
+    };
+
+    /** 切换页面：首次进入构建一次，之后只切显隐，保留各页滚动位置与状态；force=顶部刷新重建当前页 */
+    void showModule(const std::string& tag, bool force = false) {
+        if (!m_pageHost || tag.empty()) return;
+        auto existing = m_pages.find(tag);
+        if (!force && existing != m_pages.end() && existing->second.built) {
+            if (m_shownTag != tag) {
+                auto prev = m_pages.find(m_shownTag);
+                if (prev != m_pages.end() && prev->second.scroll)
+                    prev->second.scroll->setVisibility(Visibility::Collapsed);
+                m_shownTag = tag;
+                m_ctx.content = existing->second.scroll;
+                existing->second.scroll->setVisibility(Visibility::Visible);
+            }
+            return;
+        }
+        if (!m_shownTag.empty() && m_shownTag != tag) {
+            auto prev = m_pages.find(m_shownTag);
+            if (prev != m_pages.end() && prev->second.scroll)
+                prev->second.scroll->setVisibility(Visibility::Collapsed);
+        }
+        auto& slot = m_pages[tag];
+        if (!slot.scroll) {
+            slot.scroll = std::make_shared<ScrollViewer>();
+            slot.scroll->setVerticalScrollBarVisibility(ScrollBarVisibility::Auto);
+            slot.scroll->setHorizontalScrollBarVisibility(ScrollBarVisibility::Disabled);
+            slot.scroll->setBackground(Color::fromRgb(0xFAFAFA));
+            slot.scroll->setVisibility(Visibility::Collapsed);
+            m_pageHost->add(std::static_pointer_cast<Element>(slot.scroll));
+        }
+        if (force) {
+            slot.scroll->setVerticalOffset(0.0f);
+            slot.scroll->setHorizontalOffset(0.0f);
+            slot.built = false;
+        }
+        m_ctx.content = slot.scroll;
+        m_shownTag = tag;
+        slot.scroll->setVisibility(Visibility::Visible);
         if (tag == "dashboard") linas::ShowDashboard(m_ctx);
         else if (tag == "video") linas::ShowVideos(m_ctx);
         else if (tag == "music") linas::ShowMusic(m_ctx);
@@ -560,7 +597,7 @@ private:
         else if (tag == "users") linas::ShowUsers(m_ctx);
         else if (tag == "system" || tag == "settings") linas::ShowSystem(m_ctx);
         else if (tag == "audit") linas::ShowAudit(m_ctx);
-        resetContentScroll();
+        slot.built = true;
     }
 
     void probePermissions() {
@@ -623,6 +660,9 @@ private:
         std::shared_ptr<FontIcon> icon;
         std::shared_ptr<TextBlock> label;
     };
+    std::map<std::string, PageSlot> m_pages;
+    std::shared_ptr<Grid> m_pageHost;
+    std::string m_shownTag;
     std::vector<NavItemWidget> m_navItems;
     std::string m_activeTag;
     bool m_navCollapsed = false;

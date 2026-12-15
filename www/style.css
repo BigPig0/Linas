@@ -1089,10 +1089,16 @@ table.mount-files td.acts .act-menu button:hover { background: var(--bg-soft);
 }
 
 /* ---------- 播放器增强 ---------- */
-.vplayer-box { width: min(96vw, 1720px); max-width: 96vw;
+.vplayer-box { width: min(96vw, 1720px); max-width: 96vw; position: relative;
   display: flex; flex-direction: column; }
+.vplayer-close { position: absolute; top: 10px; right: 10px; z-index: 30;
+  width: 32px; height: 32px; padding: 0; border: 0; border-radius: 8px;
+  background: #dc2626; color: #fff; font-size: 15px; line-height: 1; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .35); }
+.vplayer-close:hover { background: #b91c1c; }
 .vplayer-head { display: flex; align-items: center; justify-content: space-between;
-  gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+  gap: 12px; flex-wrap: wrap; margin-bottom: 8px; padding-right: 44px; }
 .vplayer-head h3 { margin: 0; }
 .vplayer-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .vplayer-stage { position: relative; background: #000; border-radius: 6px; overflow: hidden;
@@ -2644,6 +2650,17 @@ table.mount-files td.name > .file-name { display: inline-block;
 .vcontrols .vplayer-bar select option { color: #111; background: #fff; }
 .vcontrols #vVol { accent-color: #fff; }
 .vcontrols #vHintT { color: rgba(255,255,255,.75); font-size: 12px; }
+.vcontrols #vHint { display: flex; align-items: center; gap: 8px;
+  color: rgba(255,255,255,.85); font-size: 12px; padding: 2px 0 4px; }
+.vcontrols #vHint:empty { display: none; }
+.vcontrols #vHint button { padding: 2px 9px; border-radius: 6px;
+  border: 1px solid rgba(255,255,255,.4); background: rgba(255,255,255,.14);
+  color: #fff; cursor: pointer; font-size: 12px; }
+.vcontrols #vHint button:hover { border-color: rgba(255,255,255,.75); }
+.vplayer-bar input[type="checkbox"] { width: auto; margin: 0;
+  accent-color: var(--accent-action); }
+.vplayer-bar .vautonext { cursor: pointer; }
+.vcontrols .vplayer-bar button:disabled { opacity: .45; cursor: default; }
 .vbar-spacer { flex: 1 1 auto; }
 .vplayer-stage .vnext-card { bottom: 110px; }
 
@@ -2652,8 +2669,6 @@ table.mount-files td.name > .file-name { display: inline-block;
 .modal.vpage-full .modal-box { width: 100vw; max-width: 100vw; height: 100vh;
   max-height: 100vh; padding: 0; border-radius: 0; overflow: hidden; }
 .modal.vpage-full .vplayer-box { width: 100vw; height: 100vh; }
-.modal.vpage-full .vplayer-head,
-.modal.vpage-full #vHint,
-.modal.vpage-full .modal-actions { display: none; }
+.modal.vpage-full .vplayer-head { display: none; }
 .modal.vpage-full .vplayer-stage { width: 100%; height: 100vh; max-height: 100vh;
   aspect-ratio: auto; flex: 1 1 auto; border-radius: 0; }

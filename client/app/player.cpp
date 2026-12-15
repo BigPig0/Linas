@@ -577,8 +577,7 @@ constexpr COLORREF kKeyColor = RGB(255, 0, 255);
 
 enum class Hit {
     None, Play, Track, Volume, Mute, Rate, Subtitle, Audio, Fullscreen, Back, Forward,
-    HeaderNext, HeaderAutoNext, HeaderQuality,
-    NextPlay, NextCancel, ResumeHint
+    Quality, AutoNext, Next, Restart, NextPlay, NextCancel
 };
 
 struct PlayerState {
@@ -643,29 +642,15 @@ void LayoutChildren(PlayerState* st);
 
 struct HeaderRects {
     RECT bar{};
-    RECT next{};
-    RECT autonext{};
-    RECT quality{};
 };
 
-// 顶部工具条：标题 + 画质/连播/下一集（贴 web 播放器头部）
+// 顶部标题条（画质/连播/下一集已集成进可隐藏控制条）
 HeaderRects ComputeHeader(const PlayerState& st) {
     HeaderRects out;
     RECT client{};
     GetClientRect(st.hwnd, &client);
     const float scale = DpiScaleOf(st.hwnd);
     out.bar = RECT{0, 0, client.right, S(44, scale)};
-    const int btnH = S(26, scale);
-    const int y = (S(44, scale) - btnH) / 2;
-    int right = client.right - S(14, scale);
-    auto place = [&](int w) {
-        RECT r{right - w, y, right, y + btnH};
-        right -= w + S(10, scale);
-        return r;
-    };
-    out.next = place(S(64, scale));
-    out.autonext = place(S(64, scale));
-    out.quality = place(S(76, scale));
     return out;
 }
 
@@ -678,22 +663,47 @@ struct BarRects {
     RECT rate{};
     RECT subtitle{};
     RECT audio{};
+    RECT quality{};
+    RECT autonext{};
+    RECT next{};
+    RECT hintText{};    // 续播提示文字
+    RECT restart{};     // 「从头播放」按钮
     RECT fullscreen{};
     RECT bar{};          // 整个控制条区域
-    RECT seekTrack{};    // 上排进度条
+    RECT seekTrack{};    // 进度条
     RECT curText{};
     RECT durText{};
 };
 
-// 控制条：两行（上=进度，下=按钮），贴合 web 播放器样式；hidden 时视频铺满
+bool BarNeedsWrap(const RECT& client, float scale) {
+    // 左组 484 + 右组 280 + 间距/边距；窄窗口时右侧工具组换行
+    return client.right < S(810, scale);
+}
+
+int BarHeightFor(const PlayerState& st, const RECT& client, float scale) {
+    int h = S(78, scale);
+    if (st.resumeHint) h += S(26, scale);
+    if (BarNeedsWrap(client, scale)) h += S(40, scale);
+    return h;
+}
+
+// 控制条（进度 + 按钮 + 画质/连播/下一集 + 续播从头播放），整体随鼠标静止自动隐藏
 void ComputeBar(const PlayerState& st, const RECT& client, BarRects& out) {
     const float scale = DpiScaleOf(st.hwnd);
     const int pad = S(16, scale);
     const int btn = S(34, scale);
-    const int barHeight = S(78, scale);
+    const int hintH = st.resumeHint ? S(26, scale) : 0;
+    const bool wrap = BarNeedsWrap(client, scale);
+    const int barHeight = BarHeightFor(st, client, scale);
     out.bar = RECT{0, client.bottom - barHeight, client.right, client.bottom};
-    const int seekY = out.bar.top + S(14, scale);
-    const int cy = out.bar.top + S(48, scale);
+    if (st.resumeHint) {
+        out.hintText = RECT{pad, out.bar.top + S(4, scale), pad + S(132, scale),
+                            out.bar.top + S(26, scale)};
+        out.restart = RECT{pad + S(138, scale), out.bar.top + S(3, scale),
+                           pad + S(214, scale), out.bar.top + S(27, scale)};
+    }
+    const int seekY = out.bar.top + hintH + S(14, scale);
+    const int cy = out.bar.top + hintH + S(48, scale);
 
     out.curText = RECT{pad, seekY - S(10, scale), pad + S(52, scale), seekY + S(12, scale)};
     const int durW = S(52, scale);
@@ -718,11 +728,31 @@ void ComputeBar(const PlayerState& st, const RECT& client, BarRects& out) {
     out.audio = placeLeft(S(64, scale));
     out.subtitle = placeLeft(S(56, scale));
 
-    out.fullscreen = RECT{client.right - pad - btn, cy - btn / 2, client.right - pad,
-                          cy + btn / 2};
+    int right = client.right - pad;
+    out.fullscreen = RECT{right - btn, cy - btn / 2, right, cy + btn / 2};
+    right -= btn + S(8, scale);
+    if (!wrap) {
+        out.next = RECT{right - S(64, scale), cy - btn / 2, right, cy + btn / 2};
+        right -= S(64, scale) + S(8, scale);
+        out.autonext = RECT{right - S(64, scale), cy - btn / 2, right, cy + btn / 2};
+        right -= S(64, scale) + S(8, scale);
+        out.quality = RECT{right - S(94, scale), cy - btn / 2, right, cy + btn / 2};
+    } else {
+        const int cy2 = cy + S(40, scale);
+        int right2 = client.right - pad;
+        auto placeRow2 = [&](int width) {
+            RECT r{right2 - width, cy2 - btn / 2, right2, cy2 + btn / 2};
+            right2 -= width + S(8, scale);
+            return r;
+        };
+        out.next = placeRow2(S(64, scale));
+        out.autonext = placeRow2(S(64, scale));
+        out.quality = placeRow2(S(94, scale));
+    }
 }
 
 Hit HitTest(const PlayerState& st, int x, int y) {
+    if (st.controlsHidden) return Hit::None;
     RECT client{};
     GetClientRect(st.hwnd, &client);
     BarRects bar;
@@ -731,6 +761,7 @@ Hit HitTest(const PlayerState& st, int x, int y) {
         return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
     };
     if (!inside(bar.bar)) return Hit::None;
+    if (st.resumeHint && inside(bar.restart)) return Hit::Restart;
     if (inside(bar.play)) return Hit::Play;
     if (inside(bar.back10)) return Hit::Back;
     if (inside(bar.fwd10)) return Hit::Forward;
@@ -739,6 +770,9 @@ Hit HitTest(const PlayerState& st, int x, int y) {
     if (inside(bar.rate)) return Hit::Rate;
     if (inside(bar.subtitle)) return Hit::Subtitle;
     if (inside(bar.audio)) return Hit::Audio;
+    if (inside(bar.quality)) return Hit::Quality;
+    if (inside(bar.autonext)) return Hit::AutoNext;
+    if (inside(bar.next)) return Hit::Next;
     if (inside(bar.fullscreen)) return Hit::Fullscreen;
     RECT trackHit = bar.seekTrack;
     const float scale = DpiScaleOf(st.hwnd);
@@ -1035,55 +1069,19 @@ void PaintHeader(PlayerState* st, HDC dc, const RECT& client) {
     DeleteObject(bg);
 
     SetBkMode(dc, TRANSPARENT);
-    // 标题（左）
-    {
-        std::string title = st->request.title;
-        if (title.size() > 60) title = title.substr(0, 60) + "…";
-        HFONT font = CreateFontW(-S(15, scale), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
-                                 DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                 ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
-                                 L"Microsoft YaHei");
-        HGDIOBJ oldFont = SelectObject(dc, font);
-        SetTextColor(dc, kText);
-        RECT r{S(14, scale), header.bar.top, header.quality.left - S(10, scale),
-               header.bar.bottom};
-        DrawTextW(dc, W(title).c_str(), -1, &r,
-                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-        SelectObject(dc, oldFont);
-        DeleteObject(font);
-    }
-    // 右侧按钮：画质 / 连播 / 下一集
-    auto drawPill = [&](const RECT& rect, const std::wstring& text, bool enabled,
-                        bool active) {
-        HBRUSH brush = CreateSolidBrush(active ? RGB(0x2E, 0x7C, 0xF6) : kHover);
-        HGDIOBJ old = SelectObject(dc, brush);
-        HPEN pen = CreatePen(PS_NULL, 0, kHover);
-        HGDIOBJ oldPen = SelectObject(dc, pen);
-        RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, 10, 10);
-        SelectObject(dc, oldPen);
-        SelectObject(dc, old);
-        DeleteObject(pen);
-        DeleteObject(brush);
-        HFONT font = CreateFontW(-S(12, scale), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                                 DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                 ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
-                                 L"Microsoft YaHei");
-        HGDIOBJ oldFont = SelectObject(dc, font);
-        SetTextColor(dc, enabled ? (active ? RGB(0xFF, 0xFF, 0xFF) : kText) : kTextDim);
-        DrawTextW(dc, text.c_str(), -1,
-                  const_cast<LPRECT>(&rect),
-                  DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-        SelectObject(dc, oldFont);
-        DeleteObject(font);
-    };
-    std::string qualityLabel =
-        st->qualityHeight <= 0 ? "画质：原画" : "画质：" + std::to_string(st->qualityHeight) + "p";
-    drawPill(header.quality, W(qualityLabel), true, false);
-    drawPill(header.autonext, st->autoNext ? L"连播 ✓" : L"连播", true, st->autoNext);
-    if (st->hasNext)
-        drawPill(header.next, L"下一集", true, false);
-    else
-        drawPill(header.next, L"下一集", false, false);
+    std::string title = st->request.title;
+    if (title.size() > 80) title = title.substr(0, 80) + "…";
+    HFONT font = CreateFontW(-S(15, scale), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+                             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                             ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+                             L"Microsoft YaHei");
+    HGDIOBJ oldFont = SelectObject(dc, font);
+    SetTextColor(dc, kText);
+    RECT r{S(14, scale), header.bar.top, client.right - S(14, scale), header.bar.bottom};
+    DrawTextW(dc, W(title).c_str(), -1, &r,
+              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    SelectObject(dc, oldFont);
+    DeleteObject(font);
 }
 
 void PaintBar(PlayerState* st, HDC dc, const RECT& client) {
@@ -1102,6 +1100,31 @@ void PaintBar(PlayerState* st, HDC dc, const RECT& client) {
     DeleteObject(line);
 
     SetBkMode(dc, TRANSPARENT);
+    // ---- 续播提示：已从上次位置继续 + 从头播放（随控制条一起隐藏）----
+    if (st->resumeHint) {
+        HFONT hintFont = CreateFontW(-S(12, scale), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                                     DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                     ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+                                     L"Microsoft YaHei");
+        HGDIOBJ oldHintFont = SelectObject(dc, hintFont);
+        SetTextColor(dc, RGB(0xD6, 0xDA, 0xE0));
+        RECT tr = bar.hintText;
+        DrawTextW(dc, L"已从上次位置继续", -1, &tr,
+                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        SelectObject(dc, oldHintFont);
+        DeleteObject(hintFont);
+        HBRUSH rbg = CreateSolidBrush(RGB(0x33, 0x38, 0x44));
+        HGDIOBJ oldR = SelectObject(dc, rbg);
+        HPEN rpen = CreatePen(PS_NULL, 0, RGB(0, 0, 0));
+        HGDIOBJ oldRPen = SelectObject(dc, rpen);
+        RoundRect(dc, bar.restart.left, bar.restart.top, bar.restart.right, bar.restart.bottom,
+                  10, 10);
+        SelectObject(dc, oldRPen);
+        SelectObject(dc, oldR);
+        DeleteObject(rpen);
+        DeleteObject(rbg);
+        DrawTextCentered(dc, bar.restart, L"从头播放", kText, S(12, scale));
+    }
     // ---- 上排：时间 + 进度 ----
     DrawTextCentered(dc, bar.curText,
                      W(FormatTime(st->dragging ? st->dragMs : st->positionMs)),
@@ -1234,6 +1257,20 @@ void PaintBar(PlayerState* st, HDC dc, const RECT& client) {
                          S(11, scale));
     }
 
+    // 画质 / 连播 / 下一集（集成在可隐藏控制条）
+    PaintButtonBackground(dc, bar.quality, st->hover == Hit::Quality);
+    {
+        std::string qualityLabel =
+            st->qualityHeight <= 0 ? "画质：原画"
+                                   : "画质：" + std::to_string(st->qualityHeight) + "p";
+        DrawTextCentered(dc, bar.quality, W(qualityLabel), kText, S(11, scale));
+    }
+    PaintButtonBackground(dc, bar.autonext, st->hover == Hit::AutoNext);
+    DrawTextCentered(dc, bar.autonext, st->autoNext ? L"连播 ✓" : L"连播",
+                     st->autoNext ? kText : kTextDim, S(11, scale));
+    PaintButtonBackground(dc, bar.next, st->hasNext && st->hover == Hit::Next);
+    DrawTextCentered(dc, bar.next, L"下一集", st->hasNext ? kText : kTextDim, S(11, scale));
+
     PaintButtonBackground(dc, bar.fullscreen, st->hover == Hit::Fullscreen);
     DrawFullscreenIcon(dc, bar.fullscreen);
 }
@@ -1347,7 +1384,7 @@ void PaintOverlay(PlayerState* st, HDC dc) {
             if (memoryDc != nullptr) DeleteDC(memoryDc);
         }
     }
-    if (text.empty() && bitmaps.empty() && !st->nextCard && !st->resumeHint) return;
+    if (text.empty() && bitmaps.empty() && !st->nextCard) return;
 
     // 「下一集」卡片（居中）
     if (st->nextCard) {
@@ -1417,37 +1454,6 @@ void PaintOverlay(PlayerState* st, HDC dc) {
         };
         drawBtn(playRect, L"立即播放", true);
         drawBtn(cancelRect, L"取消", false);
-    }
-
-    // 续播提示（左上）
-    if (st->resumeHint) {
-        const float scale = DpiScaleOf(st->hwnd);
-        const std::wstring tip =
-            L"已从上次位置继续（" + W(FormatTime(st->resumeMs)) +
-            L"）· 点击此处从头播放";
-        RECT area{S(16, scale), S(12, scale), client.right - S(16, scale),
-                  S(40, scale)};
-        HFONT font = CreateFontW(-S(13, scale), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                                 DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                 ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
-                                 L"Microsoft YaHei");
-        HGDIOBJ oldFont = SelectObject(dc, font);
-        SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, RGB(0xE5, 0xE7, 0xEB));
-        RECT measure = area;
-        DrawTextW(dc, tip.c_str(), -1, &measure,
-                  DT_LEFT | DT_WORDBREAK | DT_CALCRECT | DT_NOPREFIX);
-        RECT drawRect = area;
-        drawRect.bottom = measure.bottom + S(8, scale);
-        RECT hintBg = drawRect;
-        HBRUSH bg = CreateSolidBrush(RGB(0x1B, 0x1E, 0x27));
-        FillRect(dc, &hintBg, bg);
-        DeleteObject(bg);
-        DrawTextW(dc, tip.c_str(), -1, &drawRect,
-                  DT_LEFT | DT_VCENTER | DT_WORDBREAK | DT_NOPREFIX);
-        st->resumeRect = drawRect;
-        SelectObject(dc, oldFont);
-        DeleteObject(font);
     }
 
     const float scale = DpiScaleOf(st->hwnd);
@@ -1575,7 +1581,6 @@ void HandleTimer(PlayerState* st) {
         st->controlsHidden = hidden;
         LayoutChildren(st);
     }
-    if (st->resumeHint && st->tick > 32) st->resumeHint = false;
     InvalidateRect(st->hwnd, nullptr, FALSE);
     if (st->overlay != nullptr) InvalidateRect(st->overlay, nullptr, FALSE);
 }
@@ -1585,7 +1590,8 @@ void LayoutChildren(PlayerState* st) {
     GetClientRect(st->hwnd, &client);
     const float scale = DpiScaleOf(st->hwnd);
     const int headerH = st->fullscreen ? 0 : S(44, scale);
-    const int barHeight = (st->fullscreen || st->controlsHidden) ? 0 : S(78, scale);
+    const int barHeight = (st->fullscreen || st->controlsHidden)
+                              ? 0 : BarHeightFor(*st, client, scale);
     const int top = st->fullscreen ? 0 : headerH;
     const int videoHeight =
         std::max(0, static_cast<int>(client.bottom) - top - barHeight);
@@ -1630,16 +1636,6 @@ LRESULT CALLBACK VideoHostProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam
             if (in(st->nextCancelRect)) {
                 st->nextCard = false;
                 st->nextCountdown = -1;
-                if (st->overlay != nullptr) InvalidateRect(st->overlay, nullptr, FALSE);
-                return 0;
-            }
-        }
-        if (st->resumeHint) {
-            const POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-            const RECT& r = st->resumeRect;
-            if (pt.x >= r.left && pt.x <= r.right && pt.y >= r.top && pt.y <= r.bottom) {
-                SeekTo(st, 0);
-                st->resumeHint = false;
                 if (st->overlay != nullptr) InvalidateRect(st->overlay, nullptr, FALSE);
                 return 0;
             }
@@ -1802,27 +1798,6 @@ LRESULT CALLBACK PlayerProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
         st->lastMouseTick = GetTickCount64();
         const int x = GET_X_LPARAM(lparam);
         const int y = GET_Y_LPARAM(lparam);
-        // 头部按钮
-        {
-            const HeaderRects header = ComputeHeader(*st);
-            auto inside = [&](const RECT& r) {
-                return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
-            };
-            if (inside(header.next)) {
-                if (st->hasNext) TriggerNext(st);
-                return 0;
-            }
-            if (inside(header.autonext)) {
-                st->autoNext = !st->autoNext;
-                InvalidateRect(hwnd, nullptr, FALSE);
-                return 0;
-            }
-            if (inside(header.quality)) {
-                CycleQuality(st);
-                InvalidateRect(hwnd, nullptr, FALSE);
-                return 0;
-            }
-        }
         const Hit hit = HitTest(*st, x, y);
         switch (hit) {
         case Hit::Play:
@@ -1839,6 +1814,23 @@ LRESULT CALLBACK PlayerProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
             break;
         case Hit::Audio:
             CycleAudio(st);
+            break;
+        case Hit::Quality:
+            CycleQuality(st);
+            break;
+        case Hit::AutoNext:
+            st->autoNext = !st->autoNext;
+            break;
+        case Hit::Next:
+            if (st->hasNext) TriggerNext(st);
+            break;
+        case Hit::Restart:
+            if (st->resumeHint) {
+                SeekTo(st, 0);
+                st->resumeHint = false;
+                LayoutChildren(st);
+                if (st->overlay != nullptr) InvalidateRect(st->overlay, nullptr, FALSE);
+            }
             break;
         case Hit::Fullscreen:
             ToggleFullscreen(st);
@@ -1930,7 +1922,10 @@ LRESULT CALLBACK PlayerProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
             break;
         case 'R':
             SeekTo(st, 0);
-            st->resumeHint = false;
+            if (st->resumeHint) {
+                st->resumeHint = false;
+                LayoutChildren(st);
+            }
             break;
         case VK_OEM_PLUS:
             SetRate(st, st->rate + 0.25f);

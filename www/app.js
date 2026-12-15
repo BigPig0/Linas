@@ -3634,20 +3634,8 @@ async function openVideoPlayer(id, kind) {
     return parts.join(' · ');
   };
   overlay.innerHTML = '<div class="modal-box wide vplayer-box">' +
-    '<div class="vplayer-head"><h3>' + esc(title) + '</h3>' +
-      '<div class="vplayer-tools">' +
-        '<label class="albumsel">画质：<select id="vQuality">' +
-          (audioFix ? '<option value="copy">原画（修复音轨）</option>' : '') +
-          '<option value="0" selected>原画（直连）</option>' +
-          '<option value="1080">1080p（转码）</option>' +
-          '<option value="720">720p（转码）</option>' +
-          '<option value="480">480p（转码，最省）</option>' +
-        '</select></label>' +
-        '<label class="albumsel"><input id="vAutoNext" type="checkbox"' +
-          (state.autoNext === false ? '' : ' checked') + '> 连播</label>' +
-        '<button id="vNext" type="button">下一集</button>' +
-      '</div>' +
-    '</div>' +
+    '<button id="vClose" class="vplayer-close" type="button" title="关闭 (Esc)">✕</button>' +
+    '<div class="vplayer-head"><h3>' + esc(title) + '</h3></div>' +
     '<div class="vplayer-stage" id="vStage">' +
       '<video id="vPlayer" autoplay playsinline preload="metadata"></video>' +
       '<div class="vnext-card" id="vNextCard" hidden>' +
@@ -3658,6 +3646,7 @@ async function openVideoPlayer(id, kind) {
         '</div>' +
       '</div>' +
       '<div class="vcontrols" id="vControls">' +
+        '<div id="vHint"></div>' +
         '<div class="vseek">' +
           '<span id="vCur">0:00</span>' +
           '<div class="vseek-track" id="vSeekTrack">' +
@@ -3688,6 +3677,16 @@ async function openVideoPlayer(id, kind) {
               subs.map((s, i) => `<option value="${i}">${esc(s.name)}</option>`).join('') +
               '</select></label>'
             : '') +
+          '<label>画质<select id="vQuality">' +
+            (audioFix ? '<option value="copy">原画（修复音轨）</option>' : '') +
+            '<option value="0" selected>原画（直连）</option>' +
+            '<option value="1080">1080p（转码）</option>' +
+            '<option value="720">720p（转码）</option>' +
+            '<option value="480">480p（转码，最省）</option>' +
+          '</select></label>' +
+          '<label class="vautonext"><input id="vAutoNext" type="checkbox"' +
+            (state.autoNext === false ? '' : ' checked') + '> 连播</label>' +
+          '<button id="vNext" type="button">下一集</button>' +
           '<span class="vbar-spacer"></span>' +
           '<button id="vPageFull" type="button" title="网页全屏：铺满网页区域">▤</button>' +
           '<button id="vPip" type="button" title="画中画">◫</button>' +
@@ -3696,8 +3695,6 @@ async function openVideoPlayer(id, kind) {
         '</div>' +
       '</div>' +
     '</div>' +
-    '<div class="muted" id="vHint"></div>' +
-    '<div class="modal-actions"><button id="vClose" type="button">关闭</button></div>' +
   '</div>';
   document.body.appendChild(overlay);
   overlay.style.display = 'flex';
