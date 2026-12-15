@@ -8,6 +8,7 @@
  */
 #include "shell.h"
 #include "player.h"
+#include "ffplayer.h"
 
 #include <rdcore/rdesk_link.h>
 #include <rdcore/rdesk_session.h>
@@ -3084,7 +3085,1090 @@ void ShowVideos(ShellCtx& ctx) {
         }
     }
 }
-void ShowMusic(ShellCtx& ctx) { ShowVideoList(ctx, "audio", "音乐"); }
+// ============ 音乐库（对齐 web：路径/专辑/歌手 + 全局音频播放器） ============
+
+namespace {
+
+/** 全局音频播放器：跨页面常驻（web 的 AP） */
+struct AudioPlayerGlobal {
+    std::shared_ptr<FfPlayer> player;
+    std::vector<lrd::LinasApi::AudioItem> queue;
+    int index = -1;
+    lrd::LinasApi::AudioItem item;
+    long long itemId = 0;
+    bool playing = false;
+    long long pendingSeekMs = 0;
+
+    static AudioPlayerGlobal* Get() {
+        static AudioPlayerGlobal g;
+        return &g;
+    }
+};
+
+AudioPlayerGlobal* Audio() { return AudioPlayerGlobal::Get(); }
+
+std::string MusicPosterDir() { return HomeDir() + "/.linas-music-posters"; }
+
+/** 下载音频封面到本地缓存，返回文件路径（空 = 无封面） */
+std::string MusicCoverFile(lrd::LinasApi& api, const std::string& ticket, long long id) {
+    const std::string dir = MusicPosterDir();
+    lrd::MakeDirsUtf8(dir);
+    const std::string path = dir + "/" + std::to_string(id) + ".img";
+    std::error_code ec;
+    if (std::filesystem::exists(lrd::FsPath(path), ec) &&
+        std::filesystem::file_size(lrd::FsPath(path), ec) > 0)
+        return path;
+    std::string bytes, e;
+    if (!api.audioPoster(id, ticket, bytes, e) || bytes.empty()) return {};
+    std::FILE* f = lrd::OpenFileUtf8(path, "wb");
+    if (f == nullptr) return {};
+    std::fwrite(bytes.data(), 1, bytes.size(), f);
+    std::fclose(f);
+    return path;
+}
+
+void AudioReport(long long id, long long positionMs, long long durationMs, bool watched,
+                 const std::string& baseUrl, const std::string& token) {
+    ShellCtx::RunAsync([baseUrl, token, id, positionMs, durationMs, watched] {
+        lrd::LinasApi api(baseUrl);
+        api.setToken(token);
+        std::string e;
+        api.videoProgress(id, positionMs, durationMs, watched, e, "audio");
+    });
+}
+
+void AudioPlayItem(const std::string& baseUrl, const std::string& token,
+                   const lrd::LinasApi::AudioItem& item,
+                   const std::vector<lrd::LinasApi::AudioItem>& queue, int index) {
+    auto* audio = Audio();
+    audio->queue = queue;
+    audio->index = index >= 0 ? index : 0;
+    audio->item = item;
+    audio->itemId = item.id;
+    const std::string ticket = [&] {
+        lrd::LinasApi api(baseUrl);
+        api.setToken(token);
+        std::string tk, e;
+        api.ticket(tk);
+        return tk;
+    }();
+    if (!audio->player) audio->player = std::make_shared<FfPlayer>();
+    audio->player->Close();
+    std::string ffError;
+    std::string url = baseUrl + "/api/videos/stream?kind=audio&id=" +
+                      std::to_string(item.id);
+    if (!ticket.empty()) url += "&ticket=" + UrlEnc(ticket);
+    if (!audio->player->Open(url, nullptr, ffError)) {
+        LRE("music: 音频打开失败 %s", ffError.c_str());
+        audio->playing = false;
+        return;
+    }
+    audio->player->SetVolume(1.0f);
+    audio->playing = true;
+    audio->pendingSeekMs = item.positionMs > 3000 ? item.positionMs : 0;
+    if (audio->pendingSeekMs > 0) audio->player->Seek(audio->pendingSeekMs);
+    audio->player->Play();
+    AudioReport(item.id, item.positionMs, item.durationMs, false, baseUrl, token);
+}
+
+void AudioToggle() {
+    auto* audio = Audio();
+    if (audio->itemId == 0 || !audio->player) return;
+    if (audio->playing) {
+        audio->player->Pause();
+        audio->playing = false;
+    } else {
+        audio->player->Play();
+        audio->playing = true;
+    }
+}
+
+void AudioNext(const std::string& baseUrl, const std::string& token, bool autoEnded) {
+    auto* audio = Audio();
+    if (audio->queue.empty()) {
+        if (audio->player) audio->player->Pause();
+        audio->playing = false;
+        audio->itemId = 0;
+        return;
+    }
+    int next = audio->index + 1;
+    if (next >= static_cast<int>(audio->queue.size())) {
+        if (autoEnded) {
+            if (audio->player) audio->player->Pause();
+            audio->playing = false;
+            return;
+        }
+        next = 0;
+    }
+    AudioPlayItem(baseUrl, token, audio->queue[static_cast<size_t>(next)],
+                  audio->queue, next);
+}
+
+void AudioPrev(const std::string& baseUrl, const std::string& token) {
+    auto* audio = Audio();
+    if (audio->queue.empty()) return;
+    int prev = audio->index - 1;
+    if (prev < 0) prev = static_cast<int>(audio->queue.size()) - 1;
+    AudioPlayItem(baseUrl, token, audio->queue[static_cast<size_t>(prev)],
+                  audio->queue, prev);
+}
+
+/** LRC 解析（贴 web parseLrc） */
+struct LrcLine {
+    double t = 0;
+    std::string text;
+};
+
+std::vector<LrcLine> ParseLrc(const std::string& text) {
+    std::vector<LrcLine> out;
+    std::string body = text;
+    if (body.size() >= 3 && static_cast<unsigned char>(body[0]) == 0xEF &&
+        static_cast<unsigned char>(body[1]) == 0xBB &&
+        static_cast<unsigned char>(body[2]) == 0xBF) {
+        body.erase(0, 3);
+    }
+    std::istringstream stream(body);
+    std::string raw;
+    while (std::getline(stream, raw)) {
+        if (!raw.empty() && raw.back() == '\r') raw.pop_back();
+        std::vector<double> times;
+        size_t pos = 0;
+        bool hasTag = false;
+        while (pos < raw.size() && raw[pos] == '[') {
+            const size_t end = raw.find(']', pos);
+            if (end == std::string::npos) break;
+            const std::string tag = raw.substr(pos + 1, end - pos - 1);
+            int mm = 0, ss = 0, frac = 0;
+            char dot = ':';
+            if (std::sscanf(tag.c_str(), "%d:%d%c%d", &mm, &ss, &dot, &frac) >= 2) {
+                double t = mm * 60 + ss;
+                if (frac > 0) {
+                    t += frac > 100 ? frac / 1000.0
+                                    : (frac >= 10 ? frac / 100.0 : frac / 10.0);
+                }
+                times.push_back(t);
+                hasTag = true;
+            }
+            pos = end + 1;
+        }
+        std::string content = raw;
+        // 去掉所有 [..] 标记
+        std::string cleaned;
+        for (size_t i = 0; i < content.size(); ++i) {
+            if (content[i] == '[') {
+                const size_t end = content.find(']', i);
+                if (end == std::string::npos) break;
+                i = end;
+                continue;
+            }
+            cleaned.push_back(content[i]);
+        }
+        content = [&] {
+            const size_t begin = cleaned.find_first_not_of(" \t\r\n");
+            const size_t end = cleaned.find_last_not_of(" \t\r\n");
+            return begin == std::string::npos
+                       ? std::string()
+                       : cleaned.substr(begin, end - begin + 1);
+        }();
+        if (!hasTag || content.empty()) continue;
+        for (double t : times) out.push_back({t, content});
+    }
+    std::sort(out.begin(), out.end(),
+              [](const LrcLine& a, const LrcLine& b) { return a.t < b.t; });
+    return out;
+}
+
+/** 音频详情弹框（介绍 / 歌词，贴 web openAudioDetail） */
+class AudioDetailModal {
+public:
+    AudioDetailModal(ShellCtx& ctx, long long id,
+                     std::vector<lrd::LinasApi::AudioItem> queue, int index)
+        : ctx_(ctx), queue_(std::move(queue)), index_(index) {
+        Open(id);
+    }
+
+private:
+    ShellCtx& ctx_;
+    std::vector<lrd::LinasApi::AudioItem> queue_;
+    int index_ = 0;
+    lrd::LinasApi::AudioItem item_;
+    bool isLyrics_ = false;
+    std::shared_ptr<Grid> overlay_;
+    std::shared_ptr<StackPanel> body_;
+    std::shared_ptr<StackPanel> lyricsWrap_;
+    std::shared_ptr<TextBlock> lyricSrc_;
+    std::shared_ptr<DispatcherQueueTimer> timer_;
+    std::vector<std::pair<double, std::weak_ptr<TextBlock>>> lyricLines_;
+    int lyricAid_ = 0;
+    std::shared_ptr<TextBlock> title_;
+    std::shared_ptr<Button> introTabBtn_;
+    std::shared_ptr<Button> lyricsTabBtn_;
+
+    static std::string JStr(const cJSON* obj, const char* key,
+                            const char* fb = "") {
+        const cJSON* v = cJSON_GetObjectItemCaseSensitive(obj, key);
+        return (cJSON_IsString(v) && v->valuestring) ? v->valuestring : fb;
+    }
+    static long long JInt(const cJSON* obj, const char* key, long long fb = 0) {
+        const cJSON* v = cJSON_GetObjectItemCaseSensitive(obj, key);
+        return cJSON_IsNumber(v) ? static_cast<long long>(v->valuedouble) : fb;
+    }
+
+    void Open(long long id) {
+        const std::string baseUrl = ctx_.baseUrl;
+        const std::string token = ctx_.token;
+        auto overlay = std::make_shared<Grid>();
+        overlay->setBackground(Color::fromArgb(0x8C000000));
+        Grid::setColumnSpan(overlay.get(), 2);
+        auto card = std::make_shared<Border>();
+        card->setBackground(Color::fromRgb(0xFFFFFF));
+        card->setCornerRadius(12.0f);
+        card->setPadding(Thickness(16.0f));
+        card->setMaxWidth(900.0f);
+        card->setMaxHeight(720.0f);
+        card->setHorizontalAlignment(HorizontalAlignment::Center);
+        card->setVerticalAlignment(VerticalAlignment::Center);
+        auto root = std::make_shared<StackPanel>();
+        root->setOrientation(Orientation::Vertical);
+        root->setSpacing(10);
+
+        auto head = std::make_shared<Grid>();
+        head->columns({GridLength::Star(1), GridLength::Auto, GridLength::Auto});
+        auto title = MakeText("加载中…", 18);
+        Grid::setColumn(title.get(), 0);
+        head->add(std::static_pointer_cast<Element>(title));
+        auto tabs = std::make_shared<StackPanel>();
+        tabs->setOrientation(Orientation::Horizontal);
+        tabs->setSpacing(6);
+        introTabBtn_ = MakeBtn("介绍", [this] { ShowTab(false, introTabBtn_); });
+        lyricsTabBtn_ = MakeBtn("歌词", [this] { ShowTab(true, lyricsTabBtn_); });
+        tabs->add(std::static_pointer_cast<Element>(introTabBtn_));
+        tabs->add(std::static_pointer_cast<Element>(lyricsTabBtn_));
+        Grid::setColumn(tabs.get(), 1);
+        head->add(std::static_pointer_cast<Element>(tabs));
+        auto closeBtn = MakeBtn("✕", [this] { Close(); });
+        Grid::setColumn(closeBtn.get(), 2);
+        head->add(std::static_pointer_cast<Element>(closeBtn));
+        root->add(std::static_pointer_cast<Element>(head));
+
+        auto scroll = std::make_shared<ScrollViewer>();
+        scroll->setVerticalScrollBarVisibility(ScrollBarVisibility::Auto);
+        scroll->setMaxHeight(600.0f);
+        body_ = std::make_shared<StackPanel>();
+        body_->setOrientation(Orientation::Vertical);
+        body_->setSpacing(10);
+        body_->add(std::static_pointer_cast<Element>(MakeMuted("加载中…", 12)));
+        scroll->setContent(std::static_pointer_cast<Element>(body_));
+        root->add(std::static_pointer_cast<Element>(scroll));
+
+        card->setChild(std::static_pointer_cast<Element>(root));
+        overlay->add(std::static_pointer_cast<Element>(card));
+        auto rootGrid =
+            std::dynamic_pointer_cast<Grid>(ctx_.window ? ctx_.window->content()
+                                                        : nullptr);
+        if (!rootGrid) return;
+        rootGrid->add(std::static_pointer_cast<Element>(overlay));
+        overlay_ = overlay;
+        title_ = title;
+
+        // 数据加载
+        AudioDetailModal* self = this;
+        ShellCtx::RunAsync(
+            [baseUrl, token, id, self] {
+                lrd::LinasApi api(baseUrl);
+                api.setToken(token);
+                auto item = std::make_shared<lrd::LinasApi::AudioItem>();
+                std::string e;
+                // item?kind=audio 返回 AudioToJson 字段
+                lrd::HttpResponse resp = api.get("/api/videos/item?kind=audio&id=" +
+                                                 std::to_string(id));
+                if (resp.ok()) {
+                    cJSON* root2 = cJSON_Parse(resp.body.c_str());
+                    if (root2 != nullptr) {
+                        item->id = self->JInt(root2, "id", id);
+                        item->title = self->JStr(root2, "title");
+                        item->artist = self->JStr(root2, "artist");
+                        item->album = self->JStr(root2, "album");
+                        item->trackNo = self->JInt(root2, "trackNo");
+                        item->durationMs = self->JInt(root2, "durationMs");
+                        item->size = self->JInt(root2, "size");
+                        item->hasPoster = cJSON_IsTrue(
+                            cJSON_GetObjectItemCaseSensitive(root2, "hasPoster"));
+                        item->positionMs = self->JInt(root2, "positionMs");
+                        item->watched = cJSON_IsTrue(
+                            cJSON_GetObjectItemCaseSensitive(root2, "watched"));
+                        cJSON_Delete(root2);
+                    }
+                }
+                xamlui::Dispatcher::instance().beginInvoke([self, item] {
+                    self->ApplyItem(*item);
+                });
+            },
+            [] {});
+    }
+
+    void ApplyItem(const lrd::LinasApi::AudioItem& item) {
+        item_ = item;
+        if (title_)
+            title_->setText(item.title.empty() ? "曲目 " + std::to_string(item.id)
+                                               : item.title);
+        RenderIntro();
+    }
+
+    void Close() {
+        if (overlay_) {
+            if (auto root =
+                    std::dynamic_pointer_cast<Grid>(ctx_.window->content())) {
+                root->remove(overlay_.get());
+            }
+            overlay_ = nullptr;
+        }
+        if (timer_) {
+            timer_->stop();
+            timer_ = nullptr;
+        }
+    }
+
+    // 与全局播放器保持一致的 item（用于 介绍/歌词 的 播放/上一首/下一首）
+    void ShowTab(bool lyrics, std::shared_ptr<Button> tabBtn) {
+        isLyrics_ = lyrics;
+        if (introTabBtn_) introTabBtn_->setBackground(
+            Color::fromRgb(lyrics ? 0xFFFFFF : 0x2563EB));
+        if (lyricsTabBtn_) lyricsTabBtn_->setBackground(
+            Color::fromRgb(lyrics ? 0x2563EB : 0xFFFFFF));
+        if (lyricsTabBtn_) lyricsTabBtn_->setForeground(
+            Color::fromRgb(lyrics ? 0xFFFFFF : 0x1F1F1F));
+        if (introTabBtn_) introTabBtn_->setForeground(
+            Color::fromRgb(lyrics ? 0x1F1F1F : 0xFFFFFF));
+        if (!lyrics) RenderIntro();
+        else RenderLyrics();
+    }
+
+    /** 介绍 Tab：封面 + 信息 + 播放/上一首/下一首 */
+    void RenderIntro() {
+        body_->clear();
+        lyricLines_.clear();
+
+        // 封面（异步下载缓存）
+        auto hero = std::make_shared<StackPanel>();
+        hero->setOrientation(Orientation::Horizontal);
+        hero->setSpacing(16);
+        auto cover = std::make_shared<Border>();
+        cover->setWidth(170);
+        cover->setHeight(170);
+        cover->setCornerRadius(10.0f);
+        cover->setBackground(Color::fromRgb(0xE5E7EB));
+        cover->setClipToBounds(true);
+        if (item_.hasPoster) {
+            ShellCtx::RunAsync([this, cover, id = item_.id] {
+                lrd::LinasApi api(ctx_.baseUrl);
+                api.setToken(ctx_.token);
+                std::string ticket, e;
+                api.ticket(ticket);
+                const std::string file = MusicCoverFile(api, ticket, id);
+                if (file.empty()) return;
+                xamlui::Dispatcher::instance().beginInvoke([cover, file] {
+                    auto img = std::make_shared<Image>();
+                    img->setWidth(170);
+                    img->setHeight(170);
+                    img->setStretch(Stretch::UniformToFill);
+                    img->loadFromFile(file);
+                    cover->setChild(std::static_pointer_cast<Element>(img));
+                });
+            }, [] {});
+        } else {
+            auto note = MakeText("♪", 42, Color::fromRgb(0x9CA3AF));
+            note->setHorizontalAlignment(HorizontalAlignment::Center);
+            note->setVerticalAlignment(VerticalAlignment::Center);
+            cover->setChild(std::static_pointer_cast<Element>(note));
+        }
+        hero->add(std::static_pointer_cast<Element>(cover));
+
+        auto info = std::make_shared<StackPanel>();
+        info->setOrientation(Orientation::Vertical);
+        info->setSpacing(6);
+        info->add(std::static_pointer_cast<Element>(
+            MakeText(item_.title.empty() ? "曲目 " + std::to_string(item_.id)
+                                          : item_.title, 20)));
+        info->add(std::static_pointer_cast<Element>(MakeMuted(
+            item_.artist.empty() ? "未知歌手" : item_.artist, 13)));
+        if (!item_.album.empty())
+            info->add(std::static_pointer_cast<Element>(
+                MakeMuted("专辑：" + item_.album, 12)));
+        if (item_.trackNo > 0)
+            info->add(std::static_pointer_cast<Element>(
+                MakeMuted("曲目：" + std::to_string(item_.trackNo), 12)));
+        if (item_.durationMs > 0)
+            info->add(std::static_pointer_cast<Element>(
+                MakeMuted("时长：" + FmtMs(item_.durationMs), 12)));
+        if (item_.size > 0) {
+            char sizeText[32];
+            std::snprintf(sizeText, sizeof(sizeText), "%.1f MB",
+                          static_cast<double>(item_.size) / (1024.0 * 1024.0));
+            info->add(std::static_pointer_cast<Element>(
+                MakeMuted(std::string("大小：") + sizeText, 12)));
+        }
+        auto actions = std::make_shared<StackPanel>();
+        actions->setOrientation(Orientation::Horizontal);
+        actions->setSpacing(8);
+        const std::string baseUrl = ctx_.baseUrl;
+        const std::string token = ctx_.token;
+        actions->add(std::static_pointer_cast<Element>(MakeBtn(
+            "▶ 播放", [baseUrl, token, this] {
+                if (Audio()->itemId == item_.id) {
+                    AudioToggle();
+                } else {
+                    AudioPlayItem(baseUrl, token, item_, queue_, index_);
+                }
+            })));
+        actions->add(std::static_pointer_cast<Element>(MakeBtn(
+            "上一首", [baseUrl, token] { AudioPrev(baseUrl, token); })));
+        actions->add(std::static_pointer_cast<Element>(MakeBtn(
+            "下一首", [baseUrl, token] { AudioNext(baseUrl, token, false); })));
+        info->add(std::static_pointer_cast<Element>(actions));
+        hero->add(std::static_pointer_cast<Element>(info));
+        body_->add(std::static_pointer_cast<Element>(hero));
+    }
+
+    /** 歌词 Tab：LRC 解析 + 跟唱高亮 + 刮削 */
+    void RenderLyrics() {
+        body_->clear();
+        lyricLines_.clear();
+        lyricsWrap_ = std::make_shared<StackPanel>();
+        lyricsWrap_->setOrientation(Orientation::Vertical);
+        lyricsWrap_->setSpacing(4);
+        auto box = std::make_shared<ScrollViewer>();
+        box->setVerticalScrollBarVisibility(ScrollBarVisibility::Auto);
+        box->setMaxHeight(430.0f);
+        box->setContent(std::static_pointer_cast<Element>(lyricsWrap_));
+        body_->add(std::static_pointer_cast<Element>(box));
+
+        auto actions = std::make_shared<StackPanel>();
+        actions->setOrientation(Orientation::Horizontal);
+        actions->setSpacing(10);
+        lyricSrc_ = std::make_shared<TextBlock>("");
+        lyricSrc_->setFontSize(11);
+        actions->add(std::static_pointer_cast<Element>(MakeBtn(
+            "刮削歌词", [baseUrl = ctx_.baseUrl, token = ctx_.token, id = item_.id,
+                         this]() {
+                auto result = std::make_shared<lrd::LinasApi::LyricsScrape>();
+                ShellCtx::RunAsync([baseUrl, token, id, result] {
+                    lrd::LinasApi api(baseUrl);
+                    api.setToken(token);
+                    std::string e;
+                    api.lyricsScrape(id, *result, e);
+                }, [this, result] {
+                    if (result->lyrics.empty()) {
+                        if (lyricSrc_)
+                            lyricSrc_->setText("未找到歌词（或网络不可用）");
+                        return;
+                    }
+                    ShowLyrics(result->lyrics, result->source);
+                });
+            })));
+        actions->add(std::static_pointer_cast<Element>(lyricSrc_));
+        body_->add(std::static_pointer_cast<Element>(actions));
+
+        lyricAid_ = item_.id;
+        lyricLines_.clear();
+        // 定时器：高亮当前行
+        if (!timer_) {
+            timer_ = xamlui::Dispatcher::instance().createTimer(
+                std::chrono::milliseconds(300));
+            timer_->Tick += [this](Object&, EventArgs&) { Tick(); };
+            timer_->start();
+        }
+        ShellCtx::RunAsync(
+            [baseUrl = ctx_.baseUrl, token = ctx_.token, id = item_.id, this] {
+                lrd::LinasApi api(baseUrl);
+                api.setToken(token);
+                std::string lyrics, source, e;
+                api.audioLyrics(id, lyrics, source, e);
+                xamlui::Dispatcher::instance().beginInvoke(
+                    [this, lyrics, source] { ShowLyrics(lyrics, source); });
+            }, [] {});
+    }
+
+    void ShowLyrics(const std::string& lyrics, const std::string& source) {
+        if (!lyricsWrap_) return;
+        lyricLines_.clear();
+        lyricsWrap_->clear();
+        if (lyricSrc_) {
+            const std::string srcLabel =
+                source == "netease" ? "来源：网易云"
+                : source == "file"  ? "来源：同名 .lrc 文件"
+                : source == "manual"? "来源：手动导入"
+                                    : "";
+            lyricSrc_->setText(srcLabel);
+        }
+        const std::vector<LrcLine> lines = ParseLrc(lyrics);
+        if (lines.empty()) {
+            lyricsWrap_->add(std::static_pointer_cast<Element>(MakeMuted(
+                "暂无歌词。点击下方「刮削歌词」从网易云音乐获取。", 12)));
+            return;
+        }
+        const std::string baseUrl = ctx_.baseUrl;
+        const std::string token = ctx_.token;
+        for (const auto& line : lines) {
+            auto label = std::make_shared<TextBlock>(line.text);
+            label->setFontSize(14);
+            label->setForeground(Color::fromRgb(0x6B7280));
+            auto weak = std::weak_ptr<TextBlock>(label);
+            lyricLines_.push_back({line.t, weak});
+            const double t = line.t;
+            label->MouseDown += [this, t, baseUrl, token](Object&, MouseEventArgs&) {
+                auto* audio = Audio();
+                if (audio->itemId != item_.id || !audio->player) {
+                    AudioPlayItem(baseUrl, token, item_, queue_, index_);
+                }
+                if (audio->player) audio->player->Seek(static_cast<long long>(t * 1000));
+                if (!audio->playing) {
+                    audio->player->Play();
+                    audio->playing = true;
+                }
+            };
+            lyricsWrap_->add(std::static_pointer_cast<Element>(label));
+        }
+        lyricAid_ = item_.id;
+        lyricsWrap_->setVisibility(Visibility::Visible);
+    }
+
+    /** 300ms 心跳：歌词高亮 + 播完自动下一首 */
+    void Tick() {
+        auto* audio = Audio();
+        if (!audio->player) return;
+        if (audio->player->Failed()) {
+            LRE("music: 音频播放失败 %s", audio->player->Error().c_str());
+            audio->playing = false;
+            return;
+        }
+        if (lyricAid_ == audio->itemId && !lyricLines_.empty() && lyricsWrap_) {
+            const double t = audio->player->PositionMs() / 1000.0;
+            int active = -1;
+            for (size_t i = 0; i < lyricLines_.size(); ++i) {
+                if (lyricLines_[i].first <= t) active = static_cast<int>(i);
+                else break;
+            }
+            for (size_t i = 0; i < lyricLines_.size(); ++i) {
+                auto line = lyricLines_[i].second.lock();
+                if (!line) continue;
+                const bool isActive = static_cast<int>(i) == active;
+                line->setForeground(isActive ? Color::fromRgb(0x2563EB)
+                                             : Color::fromRgb(0x6B7280));
+            }
+        }
+        if (audio->player->Ended() && audio->itemId != 0) {
+            // 自动连播由 MusicPage 的心跳统一处理；弹框只同步歌词高亮
+        }
+        if (audio->itemId != 0) {
+            const long long pos = audio->player->PositionMs();
+            if (audio->playing &&
+                std::abs(pos - audio->item.positionMs) > 8000) {
+                audio->item.positionMs = pos;
+                AudioReport(audio->itemId, pos, audio->player->DurationMs(), false,
+                            ctx_.baseUrl, ctx_.token);
+            }
+        }
+    }
+};
+
+}  // namespace
+
+/** 音乐库页面（贴 web renderMusic：路径/专辑/歌手分组 + 迷你播放条） */
+class MusicPage : public std::enable_shared_from_this<MusicPage> {
+public:
+    explicit MusicPage(ShellCtx& ctx) : ctx_(ctx) {}
+
+    static std::shared_ptr<MusicPage>& Slot() {
+        static std::shared_ptr<MusicPage> page;
+        return page;
+    }
+
+    void Build() {
+        auto page = std::make_shared<StackPanel>();
+        page->setOrientation(Orientation::Vertical);
+        page->setSpacing(12);
+        page->setMargin(Thickness(24.0f));
+
+        auto toolbar = std::make_shared<StackPanel>();
+        toolbar->setOrientation(Orientation::Horizontal);
+        toolbar->setSpacing(8);
+        toolbar->add(std::static_pointer_cast<Element>(MakeBtn("重新扫描", [this] {
+            ShellCtx::RunAsync([this] {
+                lrd::LinasApi api = ctx_.api();
+                std::string e;
+                api.videoRescan(e);
+            }, [] {});
+        })));
+        toolbar->add(std::static_pointer_cast<Element>(MakeMuted("分组：", 12)));
+        auto byBox = std::make_shared<ComboBox>();
+        byBox->setWidth(110);
+        for (const char* s : {"按路径", "按专辑", "按歌手"}) byBox->addItem(s);
+        byBox->setSelectedIndex(by_ == "album" ? 1 : (by_ == "artist" ? 2 : 0));
+        byBox->SelectionChanged += [this, byBox](Object&, EventArgs&) {
+            const int index = byBox->selectedIndex();
+            by_ = index == 1 ? "album" : (index == 2 ? "artist" : "path");
+            key_.clear();
+            name_.clear();
+            path_.clear();
+            q_.clear();
+            if (qBox_) qBox_->setText("");
+            Reload();
+        };
+        toolbar->add(std::static_pointer_cast<Element>(byBox));
+        qBox_ = std::make_shared<TextBox>();
+        qBox_->setWidth(240);
+        qBox_->setPlaceholderText("搜索歌名/歌手/专辑");
+        qBox_->setText(q_);
+        qBox_->KeyDown += [this](Object&, KeyEventArgs& e) {
+            if (e.key() == xamlui::Key::Return) {
+                q_ = qBox_->text();
+                Reload();
+            }
+        };
+        toolbar->add(std::static_pointer_cast<Element>(qBox_));
+        backBtn_ = MakeBtn("返回", [this] {
+            if (!key_.empty()) {
+                key_.clear();
+                name_.clear();
+            } else {
+                path_.clear();
+            }
+            q_.clear();
+            if (qBox_) qBox_->setText("");
+            Reload();
+        });
+        backBtn_->setVisibility(
+            (!key_.empty() || !path_.empty()) ? Visibility::Visible
+                                              : Visibility::Collapsed);
+        toolbar->add(std::static_pointer_cast<Element>(backBtn_));
+
+        // 迷你播放条（全局播放器状态，贴 web apBar）
+        apBar_ = std::make_shared<Border>();
+        apBar_->setBackground(Color::fromRgb(0x1B1E27));
+        apBar_->setCornerRadius(10.0f);
+        apBar_->setPadding(Thickness(10.0f, 6.0f, 14.0f, 6.0f));
+        auto apRow = std::make_shared<StackPanel>();
+        apRow->setOrientation(Orientation::Horizontal);
+        apRow->setSpacing(10);
+        apToggleBtn_ = MakeBtn("▶", [this] { AudioToggle(); });
+        apToggleBtn_->setWidth(36);
+        apRow->add(std::static_pointer_cast<Element>(apToggleBtn_));
+        auto metaBtn = std::make_shared<Button>();
+        metaBtn->setBackground(Color::fromRgb(0x1B1E27));
+        metaBtn->setHorizontalAlignment(HorizontalAlignment::Stretch);
+        auto metaPanel = std::make_shared<StackPanel>();
+        metaPanel->setOrientation(Orientation::Vertical);
+        apTitle_ = std::make_shared<TextBlock>("");
+        apTitle_->setFontSize(13);
+        apTitle_->setForeground(Color::fromRgb(0xFFFFFF));
+        apArtist_ = std::make_shared<TextBlock>("");
+        apArtist_->setFontSize(11);
+        apArtist_->setForeground(Color::fromRgb(0x9CA3AF));
+        metaPanel->add(std::static_pointer_cast<Element>(apTitle_));
+        metaPanel->add(std::static_pointer_cast<Element>(apArtist_));
+        metaBtn->setContent(std::static_pointer_cast<Object>(metaPanel));
+        metaBtn->setPadding(Thickness(8.0f, 2.0f, 8.0f, 2.0f));
+        metaBtn->Click += [this](Object&, EventArgs&) {
+            auto* audio = Audio();
+            if (audio->itemId != 0) {
+                std::vector<lrd::LinasApi::AudioItem> queue = audio->queue;
+                const long long id = audio->itemId;
+                const int index = audio->index;
+                OpenAudioModal(id, std::move(queue), index);
+            }
+        };
+        apRow->add(std::static_pointer_cast<Element>(metaBtn));
+        apBar_->setChild(std::static_pointer_cast<Element>(apRow));
+        apBar_->setVisibility(Visibility::Collapsed);
+        page->add(std::static_pointer_cast<Element>(toolbar));
+        page->add(std::static_pointer_cast<Element>(apBar_));
+
+        body_ = std::make_shared<StackPanel>();
+        body_->setOrientation(Orientation::Vertical);
+        body_->setSpacing(10);
+        page->add(std::static_pointer_cast<Element>(body_));
+        ctx_.content->setContent(std::static_pointer_cast<Element>(page));
+
+        RefreshMiniBar();
+        Reload();
+
+        if (timer_) {
+            timer_->stop();
+            timer_ = nullptr;
+        }
+        timer_ = xamlui::Dispatcher::instance().createTimer(
+            std::chrono::milliseconds(400));
+        std::weak_ptr<MusicPage> weak = shared_from_this();
+        timer_->Tick += [weak](Object&, EventArgs&) {
+            auto self = weak.lock();
+            if (!self) return;
+            self->Tick();
+        };
+        timer_->start();
+    }
+
+    void Tick() {
+        RefreshMiniBar();
+        auto* audio = Audio();
+        if (!audio->player) return;
+        if (audio->player->Ended() && audio->itemId != 0) {
+            AudioReport(audio->itemId, audio->player->DurationMs(),
+                        audio->player->DurationMs(), true, ctx_.baseUrl, ctx_.token);
+            AudioNext(ctx_.baseUrl, ctx_.token, true);
+        }
+        for (auto& row : rowHighlights_) {
+            auto border = row.second.lock();
+            if (!border) continue;
+            const bool playingRow = audio->itemId == row.first && audio->playing;
+            border->setBackground(playingRow ? Color::fromRgb(0xE8F0FE)
+                                             : Color::fromRgb(0xFFFFFF));
+        }
+    }
+
+    void RefreshMiniBar() {
+        auto* audio = Audio();
+        if (audio->itemId == 0) {
+            apBar_->setVisibility(Visibility::Collapsed);
+            return;
+        }
+        apBar_->setVisibility(Visibility::Visible);
+        apToggleBtn_->setContent(
+            std::make_shared<String>(audio->playing ? "⏸" : "▶"));
+        apTitle_->setText(audio->item.title.empty()
+                              ? "曲目 " + std::to_string(audio->itemId)
+                              : audio->item.title);
+        apArtist_->setText(audio->item.artist);
+    }
+
+private:
+    ShellCtx& ctx_;
+    std::string by_ = "path";
+    std::string key_, name_, q_, path_;
+    std::shared_ptr<StackPanel> body_;
+    std::shared_ptr<Border> apBar_;
+    std::shared_ptr<Button> apToggleBtn_;
+    std::shared_ptr<TextBlock> apTitle_;
+    std::shared_ptr<TextBlock> apArtist_;
+    std::shared_ptr<Button> backBtn_;
+    std::shared_ptr<TextBox> qBox_;
+    std::shared_ptr<DispatcherQueueTimer> timer_;
+    std::vector<std::pair<long long, std::weak_ptr<Border>>> rowHighlights_;
+
+    void Reload() {
+        if (!body_) return;
+        body_->clear();
+        rowHighlights_.clear();
+        const bool hasSearch = !q_.empty() && key_.empty();
+        backBtn_->setVisibility(
+            (!key_.empty() || !path_.empty() || hasSearch)
+                ? Visibility::Visible
+                : Visibility::Collapsed);
+        backBtn_->setContent(std::make_shared<String>(
+            !key_.empty() ? "返回列表" : (hasSearch ? "清除搜索" : "返回路径")));
+        body_->add(std::static_pointer_cast<Element>(MakeMuted("加载中…", 12)));
+        const std::string baseUrl = ctx_.baseUrl;
+        const std::string token = ctx_.token;
+        const std::string by = by_, key = key_, name = name_, q = q_, path = path_;
+        ShellCtx::RunAsync(
+            [this, baseUrl, token, by, key, name, q, path] {
+                lrd::LinasApi api(baseUrl);
+                api.setToken(token);
+                if (!key.empty() || !path.empty()) {
+                    std::string query = "kind=audio&limit=500";
+                    if (!key.empty()) {
+                        if (by == "artist") query += "&artist=" + UrlEnc(key);
+                        else query += "&album=" + UrlEnc(key);
+                    }
+                    if (!path.empty()) query += "&root=" + UrlEnc(path);
+                    if (!q.empty()) query += "&q=" + UrlEnc(q);
+                    std::vector<lrd::LinasApi::AudioItem> tracks;
+                    std::string e;
+                    api.audioList(query, tracks, e);
+                    xamlui::Dispatcher::instance().beginInvoke(
+                        [this, tracks, key, name, path] {
+                            RenderTracks(tracks, key, name, path);
+                        });
+                    return;
+                }
+                if (!q.empty()) {
+                    std::string query = "kind=audio&limit=500&q=" + UrlEnc(q);
+                    if (!path.empty()) query += "&root=" + UrlEnc(path);
+                    std::vector<lrd::LinasApi::AudioItem> tracks;
+                    std::string e;
+                    api.audioList(query, tracks, e);
+                    xamlui::Dispatcher::instance().beginInvoke(
+                        [this, tracks, q, path] {
+                            RenderTracks(tracks, "", "", path, q);
+                        });
+                    return;
+                }
+                if (by == "path") {
+                    std::vector<lrd::LinasApi::AudioPath> paths;
+                    std::string e;
+                    api.audioPaths(paths, e);
+                    xamlui::Dispatcher::instance().beginInvoke([this, paths] {
+                        RenderPaths(paths);
+                    });
+                    return;
+                }
+                std::vector<lrd::LinasApi::AudioAlbum> groups;
+                std::string e;
+                api.audioAlbums(by, path, groups, e);
+                xamlui::Dispatcher::instance().beginInvoke([this, groups] {
+                    RenderGroups(groups);
+                });
+            },
+            [] {});
+    }
+
+    static std::string BaseName(std::string path) {
+        const size_t pos = path.find_last_of("/\\");
+        return pos == std::string::npos ? path : path.substr(pos + 1);
+    }
+
+    void RenderTracks(const std::vector<lrd::LinasApi::AudioItem>& tracks,
+                      const std::string& key, const std::string& name,
+                      const std::string& path, const std::string& search = "") {
+        body_->clear();
+        std::string title = !search.empty()
+                                ? "搜索：" + search
+                                : (!key.empty() ? (!name.empty() ? name : key)
+                                                : (!path.empty() ? BaseName(path) : ""));
+        if (tracks.empty()) {
+            body_->add(std::static_pointer_cast<Element>(MakeMuted(
+                !search.empty() ? "没有匹配"
+                                : (key.empty() ? "该路径下没有曲目" : "没有曲目"), 12)));
+            return;
+        }
+        auto head = std::make_shared<Grid>();
+        head->columns({GridLength::Auto, GridLength::Auto});
+        head->setColumnSpacing(8);
+        auto headTitle = MakeText(title, 20);
+        headTitle->setVerticalAlignment(VerticalAlignment::Center);
+        Grid::setColumn(headTitle.get(), 0);
+        head->add(std::static_pointer_cast<Element>(headTitle));
+        auto headCount = MakeText("（" + std::to_string(tracks.size()) + " 首）", 12,
+                                  Color::fromRgb(0x8A8A8A));
+        headCount->setVerticalAlignment(VerticalAlignment::Bottom);
+        headCount->setMargin(Thickness(0.0f, 0.0f, 0.0f, 4.0f));
+        Grid::setColumn(headCount.get(), 1);
+        head->add(std::static_pointer_cast<Element>(headCount));
+        body_->add(std::static_pointer_cast<Element>(head));
+
+        const std::string baseUrl = ctx_.baseUrl;
+        const std::string token = ctx_.token;
+        int rowIndex = 0;
+        for (const auto& track : tracks) {
+            auto row = std::make_shared<Border>();
+            row->setBackground(Color::fromRgb(0xFFFFFF));
+            row->setCornerRadius(6.0f);
+            row->setPadding(Thickness(10.0f, 6.0f, 10.0f, 6.0f));
+            row->setMargin(Thickness(0.0f, 0.0f, 0.0f, 4.0f));
+            auto grid = std::make_shared<Grid>();
+            grid->columns({GridLength::Auto, GridLength::Star(1), GridLength::Auto,
+                           GridLength::Auto});
+            grid->setColumnSpacing(10);
+
+            auto idxPanel = std::make_shared<StackPanel>();
+            idxPanel->setOrientation(Orientation::Horizontal);
+            idxPanel->setSpacing(6);
+            const long long trackId = track.id;
+            idxPanel->add(std::static_pointer_cast<Element>(MakeBtn(
+                "▶", [baseUrl, token, track, tracks, rowIndex] {
+                    AudioPlayItem(baseUrl, token, track, tracks, rowIndex);
+                })));
+            idxPanel->add(std::static_pointer_cast<Element>(MakeText(
+                track.trackNo > 0
+                    ? (track.trackNo < 10 ? "0" + std::to_string(track.trackNo)
+                                          : std::to_string(track.trackNo))
+                    : "—",
+                12, Color::fromRgb(0x9CA3AF))));
+            Grid::setColumn(idxPanel.get(), 0);
+            grid->add(std::static_pointer_cast<Element>(idxPanel));
+
+            auto main = std::make_shared<StackPanel>();
+            main->setOrientation(Orientation::Vertical);
+            main->add(std::static_pointer_cast<Element>(MakeText(
+                track.title.empty() ? "曲目" : track.title, 13)));
+            std::string sub = track.artist;
+            if (!track.album.empty())
+                sub += sub.empty() ? track.album : " · " + track.album;
+            if (!sub.empty())
+                main->add(std::static_pointer_cast<Element>(MakeMuted(sub, 11)));
+            Grid::setColumn(main.get(), 1);
+            grid->add(std::static_pointer_cast<Element>(main));
+
+            if (track.durationMs > 0) {
+                auto dur = MakeText(FmtMs(track.durationMs), 12,
+                                    Color::fromRgb(0x9CA3AF));
+                Grid::setColumn(dur.get(), 2);
+                grid->add(std::static_pointer_cast<Element>(dur));
+            }
+            if (track.watched) {
+                auto badge = std::make_shared<Border>();
+                badge->setBackground(Color::fromRgb(0x374151));
+                badge->setCornerRadius(4.0f);
+                badge->setPadding(Thickness(6.0f, 2.0f, 6.0f, 2.0f));
+                badge->setChild(std::static_pointer_cast<Element>(
+                    MakeText("已听", 10, Color::fromRgb(0xFFFFFF))));
+                Grid::setColumn(badge.get(), 3);
+                grid->add(std::static_pointer_cast<Element>(badge));
+            }
+
+            row->setChild(std::static_pointer_cast<Element>(grid));
+            row->MouseDown += [this, track, tracks, rowIndex](Object&,
+                                                              MouseEventArgs&) {
+                OpenAudioModal(track.id, tracks, rowIndex);
+            };
+            rowHighlights_.push_back({trackId, row});
+            body_->add(std::static_pointer_cast<Element>(row));
+            ++rowIndex;
+        }
+    }
+
+    void RenderPaths(const std::vector<lrd::LinasApi::AudioPath>& paths) {
+        body_->clear();
+        if (paths.empty()) {
+            body_->add(std::static_pointer_cast<Element>(
+                MakeMuted("暂无可见音乐路径", 12)));
+            return;
+        }
+        auto grid = std::make_shared<Grid>();
+        constexpr int kCols = 4;
+        const int rows = static_cast<int>((paths.size() + kCols - 1) / kCols);
+        for (int c = 0; c < kCols; ++c)
+            grid->columnDefinitions().push_back({GridLength::Pixel(230)});
+        for (int r = 0; r < rows; ++r)
+            grid->rowDefinitions().push_back({GridLength::Pixel(170)});
+        grid->setColumnSpacing(10);
+        grid->setRowSpacing(10);
+        int cell = 0;
+        for (const auto& p : paths) {
+            auto card = std::make_shared<StackPanel>();
+            card->setOrientation(Orientation::Vertical);
+            card->setSpacing(4);
+            auto frame = std::make_shared<Border>();
+            frame->setWidth(220);
+            frame->setHeight(100);
+            frame->setCornerRadius(10.0f);
+            frame->setBackground(Color::fromRgb(0xF3F4F6));
+            auto note = MakeText("♪", 34, Color::fromRgb(0x9CA3AF));
+            note->setHorizontalAlignment(HorizontalAlignment::Center);
+            note->setVerticalAlignment(VerticalAlignment::Center);
+            frame->setChild(std::static_pointer_cast<Element>(note));
+            card->add(std::static_pointer_cast<Element>(frame));
+            card->add(std::static_pointer_cast<Element>(MakeText(BaseName(p.path), 13)));
+            card->add(std::static_pointer_cast<Element>(MakeMuted(p.path, 10)));
+            card->add(std::static_pointer_cast<Element>(MakeMuted(
+                std::to_string(p.count) + " 首", 10)));
+            card->MouseDown += [this, p](Object&, MouseEventArgs&) {
+                path_ = p.path;
+                key_.clear();
+                name_.clear();
+                q_.clear();
+                if (qBox_) qBox_->setText("");
+                Reload();
+            };
+            Grid::setColumn(card.get(), cell % kCols);
+            Grid::setRow(card.get(), cell / kCols);
+            grid->add(std::static_pointer_cast<Element>(card));
+            ++cell;
+        }
+        body_->add(std::static_pointer_cast<Element>(grid));
+    }
+
+    void RenderGroups(const std::vector<lrd::LinasApi::AudioAlbum>& groups) {
+        body_->clear();
+        if (groups.empty()) {
+            body_->add(std::static_pointer_cast<Element>(MakeMuted(
+                ctx_.role == "admin"
+                    ? "音乐库为空。请在「设置 → 音乐」中完善库路径并保存。"
+                    : "音乐库为空。请联系管理员配置音乐库路径。",
+                12)));
+            return;
+        }
+        auto grid = std::make_shared<Grid>();
+        constexpr int kCols = 4;
+        const int rows = static_cast<int>((groups.size() + kCols - 1) / kCols);
+        for (int c = 0; c < kCols; ++c)
+            grid->columnDefinitions().push_back({GridLength::Pixel(200)});
+        for (int r = 0; r < rows; ++r)
+            grid->rowDefinitions().push_back({GridLength::Pixel(250)});
+        grid->setColumnSpacing(10);
+        grid->setRowSpacing(10);
+        int cell = 0;
+        for (const auto& group : groups) {
+            auto card = std::make_shared<StackPanel>();
+            card->setOrientation(Orientation::Vertical);
+            card->setSpacing(4);
+            auto frame = std::make_shared<Border>();
+            frame->setWidth(190);
+            frame->setHeight(190);
+            frame->setCornerRadius(10.0f);
+            frame->setBackground(Color::fromRgb(0xF3F4F6));
+            frame->setClipToBounds(true);
+            if (group.coverId > 0) {
+                const long long coverId = group.coverId;
+                ShellCtx::RunAsync([this, frame, coverId] {
+                    lrd::LinasApi api(ctx_.baseUrl);
+                    api.setToken(ctx_.token);
+                    std::string ticket, e;
+                    api.ticket(ticket);
+                    const std::string file = MusicCoverFile(api, ticket, coverId);
+                    if (file.empty()) return;
+                    xamlui::Dispatcher::instance().beginInvoke([frame, file] {
+                        auto img = std::make_shared<Image>();
+                        img->setWidth(190);
+                        img->setHeight(190);
+                        img->setStretch(Stretch::UniformToFill);
+                        img->loadFromFile(file);
+                        frame->setChild(std::static_pointer_cast<Element>(img));
+                    });
+                }, [] {});
+            } else {
+                auto note = MakeText("♪", 44, Color::fromRgb(0x9CA3AF));
+                note->setHorizontalAlignment(HorizontalAlignment::Center);
+                note->setVerticalAlignment(VerticalAlignment::Center);
+                frame->setChild(std::static_pointer_cast<Element>(note));
+            }
+            card->add(std::static_pointer_cast<Element>(frame));
+            card->add(std::static_pointer_cast<Element>(MakeText(group.name, 13)));
+            if (by_ == "album" && !group.artist.empty())
+                card->add(std::static_pointer_cast<Element>(
+                    MakeMuted(group.artist, 11)));
+            card->add(std::static_pointer_cast<Element>(MakeMuted(
+                std::to_string(group.trackCount) + " 首", 11)));
+            card->MouseDown += [this, group](Object&, MouseEventArgs&) {
+                key_ = group.key;
+                name_ = group.name;
+                path_.clear();
+                q_.clear();
+                if (qBox_) qBox_->setText("");
+                Reload();
+            };
+            Grid::setColumn(card.get(), cell % kCols);
+            Grid::setRow(card.get(), cell / kCols);
+            grid->add(std::static_pointer_cast<Element>(card));
+            ++cell;
+        }
+        body_->add(std::static_pointer_cast<Element>(grid));
+    }
+
+    void OpenAudioModal(long long id,
+                        std::vector<lrd::LinasApi::AudioItem> queue, int index) {
+        audioModal_ = std::make_shared<AudioDetailModal>(ctx_, id, std::move(queue),
+                                                          index);
+    }
+
+    std::shared_ptr<AudioDetailModal> audioModal_;
+};
+
+void ShowMusic(ShellCtx& ctx) {
+    auto& slot = MusicPage::Slot();
+    if (!slot) slot = std::make_shared<MusicPage>(ctx);
+    slot->Build();
+}
 
 // ============ 下载任务 ============
 

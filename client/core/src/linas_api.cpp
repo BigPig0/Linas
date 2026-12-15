@@ -953,10 +953,11 @@ bool LinasApi::videoSeries(const std::string& key, SeriesDetail& out, std::strin
 }
 
 bool LinasApi::videoProgress(long long id, long long positionMs, long long durationMs,
-                             bool watched, std::string& err) {
+                             bool watched, std::string& err, const std::string& kind) {
     err.clear();
     cJSON* body = cJSON_CreateObject();
     cJSON_AddNumberToObject(body, "id", static_cast<double>(id));
+    cJSON_AddStringToObject(body, "kind", kind.c_str());
     cJSON_AddNumberToObject(body, "positionMs", static_cast<double>(positionMs));
     cJSON_AddNumberToObject(body, "durationMs", static_cast<double>(durationMs));
     cJSON_AddBoolToObject(body, "watched", watched);
@@ -1114,6 +1115,155 @@ bool LinasApi::videoDiscover(long long itemId, DiscoverInfo& out, std::string& e
             if (cJSON_IsNumber(rating)) item.rating = rating->valuedouble;
             if (!item.title.empty()) out.similar.push_back(std::move(item));
         }
+    }
+    cJSON_Delete(root);
+    return true;
+}
+
+bool LinasApi::audioList(const std::string& query, std::vector<AudioItem>& out,
+                         std::string& err) {
+    err.clear();
+    std::string full = query;
+    if (full.find("kind=audio") == std::string::npos) {
+        full += full.empty() ? "?" : "&";
+        full += "kind=audio";
+    }
+    const HttpResponse resp = get("/api/videos?" + full);
+    if (!resp.ok()) {
+        err = ExtractError(resp, "读取音乐失败");
+        return false;
+    }
+    cJSON* root = cJSON_Parse(resp.body.c_str());
+    if (root == nullptr) {
+        err = "音乐响应解析失败";
+        return false;
+    }
+    cJSON* list = cJSON_IsArray(root) ? root
+                                      : cJSON_GetObjectItemCaseSensitive(root, "items");
+    if (cJSON_IsArray(list)) {
+        cJSON* item = nullptr;
+        cJSON_ArrayForEach(item, list) {
+            AudioItem track;
+            track.id = GetInt(item, "id");
+            track.title = GetStr(item, "title");
+            track.artist = GetStr(item, "artist");
+            track.album = GetStr(item, "album");
+            track.trackNo = GetInt(item, "trackNo");
+            track.durationMs = GetInt(item, "durationMs");
+            track.size = GetInt(item, "size");
+            track.hasPoster = GetBool(item, "hasPoster");
+            track.watched = GetBool(item, "watched");
+            track.positionMs = GetInt(item, "positionMs");
+            if (track.id > 0) out.push_back(std::move(track));
+        }
+    }
+    cJSON_Delete(root);
+    return true;
+}
+
+bool LinasApi::audioPaths(std::vector<AudioPath>& out, std::string& err) {
+    err.clear();
+    const HttpResponse resp = get("/api/videos/paths?kind=audio");
+    if (!resp.ok()) {
+        err = ExtractError(resp, "读取音乐路径失败");
+        return false;
+    }
+    cJSON* root = cJSON_Parse(resp.body.c_str());
+    if (root == nullptr || !cJSON_IsArray(root)) {
+        cJSON_Delete(root);
+        return true;
+    }
+    cJSON* node = nullptr;
+    cJSON_ArrayForEach(node, root) {
+        AudioPath p;
+        p.path = GetStr(node, "path");
+        p.count = GetInt(node, "count");
+        if (!p.path.empty()) out.push_back(std::move(p));
+    }
+    cJSON_Delete(root);
+    return true;
+}
+
+bool LinasApi::audioAlbums(const std::string& by, const std::string& root,
+                           std::vector<AudioAlbum>& out, std::string& err) {
+    err.clear();
+    std::string url = "/api/videos/albums?by=" + UrlEncValue(by);
+    if (!root.empty()) url += "&root=" + UrlEncValue(root);
+    const HttpResponse resp = get(url);
+    if (!resp.ok()) {
+        err = ExtractError(resp, "读取专辑/歌手失败");
+        return false;
+    }
+    cJSON* array = cJSON_Parse(resp.body.c_str());
+    if (array == nullptr || !cJSON_IsArray(array)) {
+        cJSON_Delete(array);
+        return true;
+    }
+    cJSON* node = nullptr;
+    cJSON_ArrayForEach(node, array) {
+        AudioAlbum album;
+        album.key = GetStr(node, "key");
+        album.name = GetStr(node, "name");
+        album.artist = GetStr(node, "artist");
+        album.trackCount = GetInt(node, "trackCount");
+        album.coverId = GetInt(node, "coverId");
+        if (!album.key.empty()) out.push_back(std::move(album));
+    }
+    cJSON_Delete(array);
+    return true;
+}
+
+bool LinasApi::audioPoster(long long id, const std::string& ticket, std::string& bytesOut,
+                           std::string& err) {
+    err.clear();
+    const HttpResponse resp = get("/api/videos/poster?kind=audio&id=" + std::to_string(id) +
+                                  "&ticket=" + UrlEncValue(ticket));
+    if (!resp.ok()) {
+        err = ExtractError(resp, "读取封面失败");
+        return false;
+    }
+    bytesOut = std::move(resp.body);
+    return true;
+}
+
+bool LinasApi::audioLyrics(long long id, std::string& lyrics, std::string& source,
+                           std::string& err) {
+    err.clear();
+    const HttpResponse resp = get("/api/videos/lyrics?id=" + std::to_string(id));
+    if (!resp.ok()) {
+        err = ExtractError(resp, "读取歌词失败");
+        return false;
+    }
+    cJSON* root = cJSON_Parse(resp.body.c_str());
+    if (root == nullptr) return true;
+    lyrics = GetStr(root, "lyrics");
+    source = GetStr(root, "source");
+    cJSON_Delete(root);
+    return true;
+}
+
+bool LinasApi::lyricsScrape(long long id, LyricsScrape& out, std::string& err) {
+    err.clear();
+    cJSON* body = cJSON_CreateObject();
+    cJSON_AddNumberToObject(body, "id", static_cast<double>(id));
+    char* text = cJSON_PrintUnformatted(body);
+    cJSON_Delete(body);
+    if (text == nullptr) return false;
+    const std::string payload(text);
+    cJSON_free(text);
+    const HttpResponse resp = postJson("/api/videos/lyrics/scrape", payload);
+    if (!resp.ok()) {
+        err = ExtractError(resp, "刮削歌词失败");
+        return false;
+    }
+    cJSON* root = cJSON_Parse(resp.body.c_str());
+    if (root == nullptr) return true;
+    out.lyrics = GetStr(root, "lyrics");
+    out.source = GetStr(root, "source");
+    cJSON* matched = cJSON_GetObjectItemCaseSensitive(root, "matched");
+    if (cJSON_IsObject(matched)) {
+        out.matchedTitle = GetStr(matched, "title");
+        out.matchedArtist = GetStr(matched, "artist");
     }
     cJSON_Delete(root);
     return true;

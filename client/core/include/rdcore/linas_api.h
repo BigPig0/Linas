@@ -267,9 +267,9 @@ public:
         std::vector<VideoCardInfo> episodes;
     };
     bool videoSeries(const std::string& key, SeriesDetail& out, std::string& err);
-    /** POST /api/videos/progress {id,positionMs,durationMs,watched} */
+    /** POST /api/videos/progress {id,positionMs,durationMs,watched}（kind: video/audio） */
     bool videoProgress(long long id, long long positionMs, long long durationMs,
-                       bool watched, std::string& err);
+                       bool watched, std::string& err, const std::string& kind = "video");
     /** GET /api/videos/subtitle?id=&index=|&track= → WebVTT 文本 */
     bool videoSubtitle(long long id, const std::string& querySuffix, std::string& vtt,
                        std::string& err);
@@ -304,6 +304,47 @@ public:
         std::vector<Similar> similar;
     };
     bool videoDiscover(long long itemId, DiscoverInfo& out, std::string& err);
+
+    // ======== 音乐库（kind=audio） ========
+    struct AudioItem {
+        long long id = 0;
+        std::string title, artist, album;
+        long long trackNo = 0;
+        long long durationMs = 0;
+        long long size = 0;
+        bool hasPoster = false;
+        bool watched = false;
+        long long positionMs = 0;
+    };
+    /** GET /api/videos?<query>（query 需自带 kind=audio 与过滤参数） */
+    bool audioList(const std::string& query, std::vector<AudioItem>& out,
+                   std::string& err);
+    /** GET /api/videos/paths?kind=audio → 音乐根路径节点 */
+    struct AudioPath {
+        std::string path;
+        long long count = 0;
+    };
+    bool audioPaths(std::vector<AudioPath>& out, std::string& err);
+    /** GET /api/videos/albums?by=album|artist[&root=] → 分组卡片 */
+    struct AudioAlbum {
+        std::string key, name, artist;
+        long long trackCount = 0;
+        long long coverId = 0;
+    };
+    bool audioAlbums(const std::string& by, const std::string& root,
+                     std::vector<AudioAlbum>& out, std::string& err);
+    /** GET /api/videos/poster?kind=audio&id= → 封面字节 */
+    bool audioPoster(long long id, const std::string& ticket, std::string& bytesOut,
+                     std::string& err);
+    /** GET /api/videos/lyrics?id= → {lyrics,source} */
+    bool audioLyrics(long long id, std::string& lyrics, std::string& source,
+                     std::string& err);
+    /** POST /api/videos/lyrics/scrape {id} → 网易云刮削 */
+    struct LyricsScrape {
+        std::string lyrics, source;
+        std::string matchedTitle, matchedArtist;
+    };
+    bool lyricsScrape(long long id, LyricsScrape& out, std::string& err);
     /** POST /api/videos/rescan → 触发重新扫描 */
     bool videoRescan(std::string& err);
     /** GET /api/videos?kind=&limit= → 条目清单（id/title） */
