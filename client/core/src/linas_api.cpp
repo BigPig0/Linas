@@ -1326,11 +1326,175 @@ bool LinasApi::mediaList(long long libId, const std::string& kind, int limit, in
             m.thumb = GetStr(item, "thumb");
             m.size = GetInt(item, "size");
             m.mtime = GetInt(item, "mtime");
+            m.taken = GetInt(item, "taken");
+            m.durationMs = GetInt(item, "duration");
             m.favorite = GetBool(item, "favorite");
             if (!m.path.empty()) out.push_back(std::move(m));
         }
     }
     cJSON_Delete(root);
+    return true;
+}
+
+bool LinasApi::mediaAlbums(const std::string& by, const std::string& lib,
+                           std::vector<MediaAlbum>& out, std::string& err) {
+    err.clear();
+    std::string q = "?by=" + UrlEncValue(by.empty() ? std::string("date") : by);
+    if (!lib.empty()) q += "&lib=" + UrlEncValue(lib);
+    const HttpResponse resp = get("/api/media/albums" + q);
+    if (!resp.ok()) {
+        err = ExtractError(resp, "读取相册失败");
+        return false;
+    }
+    cJSON* root = cJSON_Parse(resp.body.c_str());
+    if (root == nullptr || !cJSON_IsArray(root)) {
+        cJSON_Delete(root);
+        err = "相册响应解析失败";
+        return false;
+    }
+    cJSON* item = nullptr;
+    cJSON_ArrayForEach(item, root) {
+        MediaAlbum a;
+        a.key = GetStr(item, "key");
+        a.label = GetStr(item, "label");
+        a.count = GetInt(item, "count");
+        a.from = GetInt(item, "from");
+        a.to = GetInt(item, "to");
+        a.cover = GetStr(item, "cover");
+        a.coverThumb = GetStr(item, "coverThumb");
+        if (!a.key.empty()) out.push_back(std::move(a));
+    }
+    cJSON_Delete(root);
+    return true;
+}
+
+bool LinasApi::mediaQuery(const MediaQuery& q, std::vector<MediaItem>& out, int& total,
+                          std::string& err) {
+    err.clear();
+    total = 0;
+    std::string query = "?limit=" + std::to_string(q.limit > 0 ? q.limit : 120) +
+                        "&offset=" + std::to_string(q.offset > 0 ? q.offset : 0);
+    auto add = [&query](const char* key, const std::string& value) {
+        if (!value.empty()) query += std::string("&") + key + "=" + UrlEncValue(value);
+    };
+    add("kind", q.kind);
+    add("album", q.album);
+    add("place", q.place);
+    add("city", q.city);
+    add("format", q.format);
+    add("dir", q.dir);
+    add("q", q.q);
+    add("order", q.order);
+    add("ai", q.ai);
+    add("tag", q.tag);
+    add("lib", q.lib);
+    if (q.person > 0) query += "&person=" + std::to_string(q.person);
+    const HttpResponse resp = get("/api/media" + query);
+    if (!resp.ok()) {
+        err = ExtractError(resp, "读取媒体失败");
+        return false;
+    }
+    cJSON* root = cJSON_Parse(resp.body.c_str());
+    if (root == nullptr) {
+        err = "媒体响应解析失败";
+        return false;
+    }
+    if (cJSON_IsArray(root)) {
+        cJSON* item = nullptr;
+        cJSON_ArrayForEach(item, root) {
+            MediaItem m;
+            m.path = GetStr(item, "path");
+            m.name = GetStr(item, "name");
+            m.format = GetStr(item, "format");
+            m.kind = GetStr(item, "kind");
+            m.thumb = GetStr(item, "thumb");
+            m.size = GetInt(item, "size");
+            m.mtime = GetInt(item, "mtime");
+            m.taken = GetInt(item, "taken");
+            m.durationMs = GetInt(item, "duration");
+            m.favorite = GetBool(item, "favorite");
+            if (!m.path.empty()) out.push_back(std::move(m));
+        }
+    }
+    cJSON_Delete(root);
+    total = static_cast<int>(out.size());
+    return true;
+}
+
+bool LinasApi::mediaFavorites(std::vector<MediaItem>& out, std::string& err) {
+    err.clear();
+    const HttpResponse resp = get("/api/media/favorites");
+    if (!resp.ok()) {
+        err = ExtractError(resp, "读取收藏失败");
+        return false;
+    }
+    cJSON* root = cJSON_Parse(resp.body.c_str());
+    if (root == nullptr) {
+        err = "收藏响应解析失败";
+        return false;
+    }
+    cJSON* entries = cJSON_GetObjectItemCaseSensitive(root, "entries");
+    if (cJSON_IsArray(entries)) {
+        cJSON* item = nullptr;
+        cJSON_ArrayForEach(item, entries) {
+            MediaItem m;
+            m.path = GetStr(item, "path");
+            m.name = GetStr(item, "name");
+            m.format = GetStr(item, "format");
+            m.kind = "image";
+            m.thumb = GetStr(item, "thumb");
+            m.size = GetInt(item, "size");
+            m.mtime = GetInt(item, "mtime");
+            m.taken = GetInt(item, "taken");
+            m.favorite = true;
+            cJSON* tags = cJSON_GetObjectItemCaseSensitive(item, "tags");
+            if (cJSON_IsArray(tags)) {
+                cJSON* t = nullptr;
+                cJSON_ArrayForEach(t, tags) {
+                    if (cJSON_IsString(t) && t->valuestring)
+                        m.tags.push_back(t->valuestring);
+                }
+            }
+            if (!m.path.empty()) out.push_back(std::move(m));
+        }
+    }
+    cJSON_Delete(root);
+    return true;
+}
+
+bool LinasApi::mediaFavorite(const std::string& path, bool favorite,
+                             const std::vector<std::string>& tags, std::string& err) {
+    err.clear();
+    cJSON* body = cJSON_CreateObject();
+    cJSON_AddStringToObject(body, "path", path.c_str());
+    cJSON_AddBoolToObject(body, "favorite", favorite);
+    cJSON* arr = cJSON_CreateArray();
+    for (const auto& t : tags)
+        cJSON_AddItemToArray(arr, cJSON_CreateString(t.c_str()));
+    cJSON_AddItemToObject(body, "tags", arr);
+    char* text = cJSON_PrintUnformatted(body);
+    const std::string payload = text ? text : "{}";
+    cJSON_free(text);
+    cJSON_Delete(body);
+    const HttpResponse resp = postJson("/api/media/favorite", payload);
+    if (!resp.ok()) {
+        err = ExtractError(resp, "收藏操作失败");
+        return false;
+    }
+    return true;
+}
+
+bool LinasApi::mediaFile(const std::string& path, const std::string& ticket,
+                         std::string& bytesOut, std::string& err) {
+    err.clear();
+    const std::string q = "?path=" + UrlEncValue(path) + "&ticket=" +
+                          UrlEncValue(ticket);
+    const HttpResponse resp = get("/api/media/file" + q);
+    if (!resp.ok()) {
+        err = ExtractError(resp, "读取原文件失败");
+        return false;
+    }
+    bytesOut = std::move(resp.body);
     return true;
 }
 

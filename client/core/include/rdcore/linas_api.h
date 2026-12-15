@@ -183,11 +183,41 @@ public:
         std::string path, name, format, kind, thumb;
         long long size = 0;
         long long mtime = 0;
+        long long taken = 0;
+        long long durationMs = 0;
         bool favorite = false;
+        std::vector<std::string> tags;
+    };
+    /** 相册分组条目（/api/media/albums） */
+    struct MediaAlbum {
+        std::string key, label, cover, coverThumb;
+        long long count = 0;
+        long long from = 0;
+        long long to = 0;
     };
     /** GET /api/media?kind=&lib=&limit=&offset= → 媒体数组（无 total，满页视为还有下一页） */
     bool mediaList(long long libId, const std::string& kind, int limit, int offset,
                    std::vector<MediaItem>& out, std::string& err);
+    /** GET /api/media/albums?by=&lib= → 相册分组 */
+    bool mediaAlbums(const std::string& by, const std::string& lib,
+                     std::vector<MediaAlbum>& out, std::string& err);
+    /** GET /api/media 高级查询（相册/搜索/排序/分页） */
+    struct MediaQuery {
+        std::string kind, album, place, city, format, dir, q, order, ai, tag, lib;
+        long long person = 0;
+        int limit = 120;
+        int offset = 0;
+    };
+    bool mediaQuery(const MediaQuery& q, std::vector<MediaItem>& out, int& total,
+                    std::string& err);
+    /** GET /api/media/favorites?kind=media 统一收藏列表 */
+    bool mediaFavorites(std::vector<MediaItem>& out, std::string& err);
+    /** POST /api/media/favorite {path,favorite,tags} */
+    bool mediaFavorite(const std::string& path, bool favorite,
+                       const std::vector<std::string>& tags, std::string& err);
+    /** GET /api/media/file?path=&ticket= → 原图/原文件字节 */
+    bool mediaFile(const std::string& path, const std::string& ticket,
+                   std::string& bytesOut, std::string& err);
     /** GET /api/media/thumb?path=&ticket= → 缩略图字节（二进制） */
     bool mediaThumb(const std::string& thumbPath, const std::string& ticket,
                     std::string& bytesOut, std::string& err);
