@@ -251,17 +251,34 @@ class LinasApi(
     }
 
     /** 只取图片；总数来自 `X-Total-Count` 响应头。 */
-    suspend fun media(offset: Int, limit: Int, lib: Long? = null): MediaPage = io {
+    suspend fun media(
+        offset: Int,
+        limit: Int,
+        lib: Long? = null,
+        person: Long? = null,
+    ): MediaPage = io {
         val url = buildString {
             append("/api/media?kind=image&offset=").append(offset)
             append("&limit=").append(limit)
             if (lib != null && lib > 0) append("&lib=").append(lib)
+            if (person != null && person > 0) append("&person=").append(person)
         }
         val result = http.executeWithHeaders(http.buildRequest(url))
         val items: List<MediaItem> = json.decodeFromString(result.body)
         val total = result.headers.get("X-Total-Count")?.toLongOrNull()
             ?: (offset + items.size).toLong()
         MediaPage(items, total)
+    }
+
+    /** 人脸聚类出的人物（含封面缩略图与出现张数）。 */
+    suspend fun mediaPeople(): List<MediaPerson> = io {
+        json.decodeFromString(http.execute(http.buildRequest("/api/media/people")))
+    }
+
+    /** 人物封面缩略图；没有封面时返回 null（界面显示名字首字）。 */
+    fun personThumbUrl(person: MediaPerson): String? {
+        val thumb = person.coverThumb?.takeIf { it.isNotEmpty() } ?: return null
+        return absolute("/api/media/thumb?path=${encode(thumb)}")
     }
 
     /** 缩略图 URL；`thumb` 为空表示服务端尚未生成（列表里显示占位）。 */

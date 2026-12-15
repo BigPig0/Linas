@@ -182,6 +182,17 @@ data class MediaLib(
 /** 媒体分页：总数来自响应头 `X-Total-Count`。 */
 data class MediaPage(val items: List<MediaItem>, val total: Long)
 
+/** `/api/media/people`：人脸聚类出的人物。 */
+@Serializable
+data class MediaPerson(
+    val id: Long = 0,
+    val key: String = "",
+    val name: String = "",
+    val count: Long = 0,
+    val cover: String? = null,
+    val coverThumb: String? = null,
+)
+
 @Serializable
 data class MediaFavorites(val entries: List<MediaItem> = emptyList())
 
