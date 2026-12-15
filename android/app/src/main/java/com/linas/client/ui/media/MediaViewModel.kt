@@ -34,6 +34,8 @@ data class MediaUiState(
     val selectedPerson: Long? = null,
     /** 网格按月份分组（优先拍摄时间）。 */
     val groupByMonth: Boolean = true,
+    /** 列表类型：`image` 照片 / `video` 录像（收藏视图不受它影响）。 */
+    val kind: String = "image",
     /** 非空时显示全屏大图，值为起始下标。 */
     val viewerIndex: Int? = null,
     val message: String? = null,
@@ -57,6 +59,9 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
     fun thumbUrl(item: MediaItem): String? = api.thumbUrl(item)
 
     fun personThumb(person: MediaPerson): String? = api.personThumbUrl(person)
+
+    /** 播放器复用带令牌的 OkHttp（原文件 /api/media/file 同样需要 Authorization）。 */
+    fun httpClient(): okhttp3.OkHttpClient = api.http.okHttp
 
     fun fileUrl(item: MediaItem): String = api.mediaFileUrl(item)
 
@@ -82,6 +87,22 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
     /** 网格是否按月份分组。 */
     fun toggleGroup() {
         _state.update { it.copy(groupByMonth = !it.groupByMonth) }
+    }
+
+    /** 切换照片/录像列表（退出收藏视图）。 */
+    fun selectKind(kind: String) {
+        if (_state.value.kind == kind && !_state.value.favorites) return
+        _state.update {
+            it.copy(
+                kind = kind,
+                favorites = false,
+                tag = null,
+                items = emptyList(),
+                total = 0,
+            )
+        }
+        nextOffset = 0
+        load(reset = true)
     }
 
     /** 进入/退出收藏视图；进入时清掉图库筛选，退出回到「全部」。 */
@@ -211,6 +232,7 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
         if (current.favorites && !reset) return
         val lib = current.selectedLib
         val person = current.selectedPerson
+        val kind = current.kind
         val offset = if (reset) 0 else nextOffset
         _state.update {
             it.copy(loading = reset, loadingMore = !reset, error = null)
@@ -230,10 +252,12 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
                         )
                     }
                 } else {
-                    val page = api.media(offset, PAGE_SIZE, lib, person)
+                    val page = api.media(offset, PAGE_SIZE, lib, person, kind)
                     nextOffset = offset + page.items.size
                     _state.update {
-                        if (it.favorites || it.selectedLib != lib || it.selectedPerson != person) {
+                        if (it.favorites || it.selectedLib != lib ||
+                            it.selectedPerson != person || it.kind != kind
+                        ) {
                             return@update it
                         }
                         it.copy(

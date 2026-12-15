@@ -250,15 +250,17 @@ class LinasApi(
         json.decodeFromString(http.execute(http.buildRequest("/api/media/libs")))
     }
 
-    /** 只取图片；总数来自 `X-Total-Count` 响应头。 */
+    /** [kind] 为 `image` 或 `video`；总数来自 `X-Total-Count` 响应头。 */
     suspend fun media(
         offset: Int,
         limit: Int,
         lib: Long? = null,
         person: Long? = null,
+        kind: String = "image",
     ): MediaPage = io {
         val url = buildString {
-            append("/api/media?kind=image&offset=").append(offset)
+            append("/api/media?kind=").append(encode(kind.ifEmpty { "image" }))
+            append("&offset=").append(offset)
             append("&limit=").append(limit)
             if (lib != null && lib > 0) append("&lib=").append(lib)
             if (person != null && person > 0) append("&person=").append(person)

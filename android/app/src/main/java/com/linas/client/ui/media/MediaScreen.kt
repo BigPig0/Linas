@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -39,7 +40,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,6 +58,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.linas.api.MediaItem
 import com.linas.api.MediaPerson
+import com.linas.client.ui.videos.formatDuration
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -63,6 +67,8 @@ import java.util.Locale
 fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.Factory)) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
+    var playing by remember { mutableStateOf<MediaItem?>(null) }
+    val imageItems = remember(state.items) { state.items.filterNot(::isVideoItem) }
 
     LaunchedEffect(state.error) {
         state.error?.let {
@@ -93,6 +99,20 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
                     )
                 }
                 if (!state.favorites) {
+                    item {
+                        FilterChip(
+                            selected = state.kind == "image",
+                            onClick = { viewModel.selectKind("image") },
+                            label = { Text("照片") },
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = state.kind == "video",
+                            onClick = { viewModel.selectKind("video") },
+                            label = { Text("视频") },
+                        )
+                    }
                     item {
                         FilterChip(
                             selected = state.selectedLib == null,
@@ -177,7 +197,11 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            if (state.favorites) "暂无收藏" else "暂无照片",
+                            when {
+                                state.favorites -> "暂无收藏"
+                                state.kind == "video" -> "暂无录像"
+                                else -> "暂无照片"
+                            },
                             color = MaterialTheme.colorScheme.outline,
                         )
                     }
@@ -206,7 +230,15 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
                                     ThumbCell(
                                         item = item,
                                         thumbUrl = viewModel.thumbUrl(item),
-                                        onClick = { viewModel.openViewer(index) },
+                                        isVideo = isVideoItem(item),
+                                        onClick = {
+                                            if (isVideoItem(item)) {
+                                                playing = item
+                                            } else {
+                                                val idx = indexOfImage(imageItems, item)
+                                                if (idx >= 0) viewModel.openViewer(idx)
+                                            }
+                                        },
                                         onNearEnd = {
                                             if (index >= state.items.lastIndex - 6) {
                                                 viewModel.loadMore()
@@ -220,7 +252,15 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
                                 ThumbCell(
                                     item = item,
                                     thumbUrl = viewModel.thumbUrl(item),
-                                    onClick = { viewModel.openViewer(index) },
+                                    isVideo = isVideoItem(item),
+                                    onClick = {
+                                        if (isVideoItem(item)) {
+                                            playing = item
+                                        } else {
+                                            val idx = indexOfImage(imageItems, item)
+                                            if (idx >= 0) viewModel.openViewer(idx)
+                                        }
+                                    },
                                     onNearEnd = {
                                         if (index >= state.items.lastIndex - 6) viewModel.loadMore()
                                     },
@@ -238,9 +278,18 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
         )
     }
 
+    playing?.let { item ->
+        MediaVideoDialog(
+            item = item,
+            url = viewModel.fileUrl(item),
+            httpClient = viewModel.httpClient(),
+            onClose = { playing = null },
+        )
+    }
+
     state.viewerIndex?.let { start ->
         PhotoViewer(
-            items = state.items,
+            items = imageItems,
             startIndex = start,
             urlOf = viewModel::fileUrl,
             onToggleFavorite = viewModel::toggleFavorite,
@@ -308,6 +357,7 @@ private fun PersonCell(
 private fun ThumbCell(
     item: MediaItem,
     thumbUrl: String?,
+    isVideo: Boolean,
     onClick: () -> Unit,
     onNearEnd: () -> Unit,
 ) {
@@ -326,13 +376,38 @@ private fun ThumbCell(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
-        } else {
+        } else if (!isVideo) {
             Text(
                 item.format.uppercase(),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.outline,
                 modifier = Modifier.align(Alignment.Center),
             )
+        }
+        if (isVideo) {
+            Icon(
+                Icons.Filled.PlayArrow,
+                contentDescription = "播放",
+                tint = Color.White,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(36.dp)
+                    .background(Color(0x66000000), CircleShape)
+                    .padding(4.dp),
+            )
+            val duration = formatDuration(item.duration)
+            if (duration.isNotEmpty()) {
+                Text(
+                    duration,
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(4.dp)
+                        .background(Color(0x99000000))
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                )
+            }
         }
     }
 }
@@ -434,3 +509,18 @@ private fun monthLabel(item: MediaItem): String {
         "未知时间"
     }
 }
+
+private val VIDEO_FORMATS = setOf(
+    "mp4", "mkv", "mov", "avi", "webm", "flv", "ts", "m4v", "wmv", "mpg", "mpeg", "3gp",
+)
+
+/**
+ * 录像判断：列表接口给 `kind`，收藏列表不带 `kind`，只能按扩展名兜底。
+ * 是录像的缩略图加播放角标，点击走 ExoPlayer 原文件播放而不是看图器。
+ */
+internal fun isVideoItem(item: MediaItem): Boolean =
+    item.kind == "video" ||
+        (item.kind.isEmpty() && item.format.lowercase() in VIDEO_FORMATS)
+
+private fun indexOfImage(images: List<MediaItem>, item: MediaItem): Int =
+    images.indexOfFirst { it.path == item.path }
