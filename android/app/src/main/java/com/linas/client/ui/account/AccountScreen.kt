@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import com.linas.client.ui.backup.BackupScreen
 import com.linas.client.ui.rdesk.RdeskDevicesScreen
 import com.linas.client.ui.shares.SharesScreen
+import com.linas.client.ui.trash.TrashScreen
 
 @Composable
 fun AccountScreen(username: String, role: String, server: String) {
@@ -32,6 +33,7 @@ fun AccountScreen(username: String, role: String, server: String) {
         PAGE_SHARES -> SharesScreen(onBack = { page = PAGE_PROFILE })
         PAGE_BACKUP -> BackupScreen(onBack = { page = PAGE_PROFILE })
         PAGE_RDESK -> RdeskDevicesScreen(onBack = { page = PAGE_PROFILE })
+        PAGE_TRASH -> TrashScreen(onBack = { page = PAGE_PROFILE })
         else -> Profile(
             username = username,
             role = role,
@@ -39,6 +41,7 @@ fun AccountScreen(username: String, role: String, server: String) {
             onShares = { page = PAGE_SHARES },
             onBackup = { page = PAGE_BACKUP },
             onRdesk = { page = PAGE_RDESK },
+            onTrash = { page = PAGE_TRASH },
         )
     }
 }
@@ -51,6 +54,7 @@ private fun Profile(
     onShares: () -> Unit,
     onBackup: () -> Unit,
     onRdesk: () -> Unit,
+    onTrash: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(24.dp)) {
@@ -84,6 +88,13 @@ private fun Profile(
             modifier = Modifier.fillMaxWidth().clickable(onClick = onShares),
         )
         HorizontalDivider()
+        ListItem(
+            headlineContent = { Text("回收站") },
+            supportingContent = { Text("还原或清理已删除的文件（网盘与共享）") },
+            trailingContent = { Icon(Icons.Filled.KeyboardArrowRight, contentDescription = null) },
+            modifier = Modifier.fillMaxWidth().clickable(onClick = onTrash),
+        )
+        HorizontalDivider()
     }
 }
 
@@ -98,3 +109,4 @@ private const val PAGE_PROFILE = 0
 private const val PAGE_SHARES = 1
 private const val PAGE_BACKUP = 2
 private const val PAGE_RDESK = 3
+private const val PAGE_TRASH = 4
