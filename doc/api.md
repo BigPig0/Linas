@@ -162,6 +162,8 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | GET | `/s/<token>/download?path=` | 公开 | 分享下载（Range/206） |
 | POST | `/api/files/favorite?share=&path=` | 登录 | 收藏/取消 `{share,path,favorite,tags?:[]}`（统一收藏，见「统一收藏」；不传 `tags` = 沿用已有标签，收藏时传空数组 = 归入「默认」） |
 | GET | `/api/files/favorites?tag=` | 登录 | 文件收藏列表（`tag=` 按标签过滤、`tag=-` 仅「默认」；含挂载 ACL 校验与当前名称/大小/时间解析；**按用户隔离**） |
+| GET | `/api/files/search?q=&share=&path=&type=&limit=&offset=` | 登录 | 搜索文件（`q` 必填；`share` 缺省搜本人网盘 + 可读共享，`share=@private` 只搜本人网盘；`path` 根下前缀过滤；`type=dir|file|image|video|audio|doc|archive`），返回 `{query,total,offset,limit,entries:[{name,path,root,share,isDir,size,mtime}]}` |
+| GET | `/api/files/entry?share=&path=` | 登录 | 单条目详情 `{name,path,root,share,owner,isDir,size,mtime,version,hash,favorite,versionCount,id}` |
 
 ## 统一收藏（文件 + 相册）
 

@@ -233,6 +233,64 @@ class LinasApi(
         }
     }
 
+    /** 目录打包下载 URL（网盘走 `/api/files/zip`，本地文件夹走 `/api/mounts/zip`）。 */
+    fun zipUrl(root: FileRoot, path: String): String {
+        return if (root.isMount) {
+            absolute("/api/mounts/zip?mount=${mountId(root)}&path=${encode(path)}")
+        } else {
+            absolute("/api/files/zip?share=${encode(root.key)}&path=${encode(path)}")
+        }
+    }
+
+    // ---------- 文件搜索 / 文件收藏（kind=file） ----------
+
+    /**
+     * 搜索本人网盘（服务端只搜 `share=@private` + 可读共享；这里固定网盘）。
+     * [path] 为网盘内前缀目录（在当前目录里搜），[type] 可空或 dir/file/image/video/audio/doc/archive。
+     */
+    suspend fun searchFiles(
+        q: String,
+        path: String? = null,
+        type: String? = null,
+        offset: Int = 0,
+        limit: Int = 100,
+    ): FileSearchResult = io {
+        val url = buildString {
+            append("/api/files/search?share=").append(encode("@private"))
+            append("&q=").append(encode(q))
+            if (!path.isNullOrEmpty()) append("&path=").append(encode(path))
+            if (!type.isNullOrEmpty()) append("&type=").append(encode(type))
+            append("&offset=").append(offset)
+            append("&limit=").append(limit)
+        }
+        json.decodeFromString(http.execute(http.buildRequest(url)))
+    }
+
+    /** 收藏/取消收藏文件或目录；[tags] 空列表 = 归入「默认」。 */
+    suspend fun setFileFavorite(rootKey: String, path: String, favorite: Boolean, tags: List<String>) {
+        io {
+            val body = json.encodeToString(FileFavoriteBody(favorite, tags))
+            http.execute(
+                http.buildRequest(
+                    "/api/files/favorite?share=${encode(rootKey)}&path=${encode(path)}",
+                    "POST",
+                    body.toRequestBody(JSON_MEDIA),
+                )
+            )
+            Unit
+        }
+    }
+
+    /** 文件收藏列表；[tag] 为空 = 全部，`-` = 仅「默认」，其余按标签过滤。 */
+    suspend fun fileFavorites(tag: String? = null): List<FileFavorite> = io {
+        val url = if (tag.isNullOrEmpty()) {
+            "/api/files/favorites"
+        } else {
+            "/api/files/favorites?tag=${encode(tag)}"
+        }
+        json.decodeFromString<FileFavorites>(http.execute(http.buildRequest(url))).entries
+    }
+
     /** 绝对 URL，供系统 DownloadManager 使用（令牌放请求头）。 */
     fun downloadUrl(root: FileRoot, path: String): String {
         val query = if (root.isMount) {

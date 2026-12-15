@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-15（P0–P19 代码落地）
+> 版本：2026-12-15（P0–P21 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -85,6 +85,7 @@
 | P17 | JVM 单元测试（core-api + app 纯逻辑） | 代码完成 |
 | P18 | 远控多显示器/剪贴板双向/远端声音 + WS 中继分帧对齐 | 代码完成 |
 | P19 | 音乐页：专辑/歌手分组 + 歌词（LRC 同步高亮 / 在线搜歌词） | 代码完成 |
+| P21 | 文件搜索 + 目录 ZIP 打包下载 + 文件收藏与标签 | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -292,6 +293,19 @@ Android 侧：
   （`POST /api/videos/lyrics/scrape {id}`，网易云刮削并落库）。
 - 歌词解析 `ui/videos/Lyrics.kt` 是纯函数（LRC 多时间标签/元信息标签/小数位、纯文本、
   二分查当前行），有 JVM 单测 `LyricsTest`。
+
+### P21 落地要点（文件搜索 / ZIP / 收藏）
+
+- **搜索**：`GET /api/files/search?share=@private&q=&path=`（只搜本人网盘，不带共享，避免跳出文件页的根模型）。
+  「位置」页搜索整个网盘，网盘目录页搜索当前目录（`path` 前缀）；结果显示名称、路径、大小，
+  点目录关闭搜索并跳到该位置，点文件走下载（Android 9 及以下先要存储权限）。
+- **目录 ZIP**：目录 ⋮ 菜单「打包下载（ZIP）」，网盘走 `/api/files/zip?share=&path=`，
+  本地文件夹走 `/api/mounts/zip?mount=&path=`；DownloadManager 直接下载为 `<目录名>.zip`
+  （授权头放请求头）。
+- **文件收藏（统一收藏 kind=file）**：条目 ⋮「收藏…」弹标签输入（逗号/中文逗号/顿号分隔，
+  不填 = 默认；`FileTags.parseFileTags` 纯函数 + JVM 单测）；「位置」页星标进入收藏页，
+  按 `/api/favorites/tags?kind=file` 的标签 chip 过滤（含「默认」`-`），条目显示所在路径、
+  大小与标签，缺失条目标红「已不存在」；点目录进入对应位置、点文件下载，⋮ 可取消收藏。
 
 ## 6. 未定事项
 

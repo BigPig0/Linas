@@ -90,6 +90,52 @@ data class DirListing(
     val entries: List<FileEntry> = emptyList(),
 )
 
+// ---------- 文件搜索 / 文件收藏（统一收藏 kind=file） ----------
+
+/** `GET /api/files/search` 的单条（`root` = `@private`，历史共享可能为 `share:名称`）。 */
+@Serializable
+data class FileSearchHit(
+    val name: String = "",
+    val path: String = "",
+    val root: String = "",
+    val share: String = "",
+    val isDir: Boolean = false,
+    val size: Long = 0,
+    val mtime: Long = 0,
+)
+
+@Serializable
+data class FileSearchResult(
+    val query: String = "",
+    val total: Long = 0,
+    val offset: Int = 0,
+    val limit: Int = 0,
+    val entries: List<FileSearchHit> = emptyList(),
+)
+
+/** `GET /api/files/favorites?tag=` 的条目（`root` = `@private` / `mount:<id>`）。 */
+@Serializable
+data class FileFavorite(
+    val root: String = "",
+    val path: String = "",
+    val name: String = "",
+    val isDir: Boolean = false,
+    val size: Long = 0,
+    val mtime: Long = 0,
+    val at: Long = 0,
+    val tags: List<String> = emptyList(),
+    val exists: Boolean = true,
+)
+
+@Serializable
+data class FileFavorites(val entries: List<FileFavorite> = emptyList())
+
+@Serializable
+internal data class FileFavoriteBody(
+    val favorite: Boolean,
+    val tags: List<String> = emptyList(),
+)
+
 // ---------- 分块上传（断点续传） ----------
 
 /** `POST /api/files/upload/init`：服务端返回它实际采用的 `chunkSize` 与起始 `offset`。 */

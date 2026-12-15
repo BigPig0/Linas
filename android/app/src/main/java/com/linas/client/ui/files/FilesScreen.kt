@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
@@ -33,6 +34,8 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Create
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -60,6 +63,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -67,7 +71,10 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.linas.api.FileEntry
+import com.linas.api.FileFavorite
 import com.linas.api.FileRoot
+import com.linas.api.FileSearchHit
+import com.linas.client.ui.common.formatSize
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -93,48 +100,86 @@ fun FilesScreen(viewModel: FilesViewModel = viewModel(factory = FilesViewModel.F
         }
     }
 
-    BackHandler(enabled = state.root != null) {
-        if (state.path.isEmpty()) viewModel.closeRoot() else viewModel.up()
+    BackHandler(
+        enabled = state.searchActive || state.favoritesMode || state.root != null
+    ) {
+        when {
+            state.searchActive -> viewModel.closeSearch()
+            state.favoritesMode -> viewModel.closeFavorites()
+            state.root != null -> if (state.path.isEmpty()) viewModel.closeRoot() else viewModel.up()
+        }
     }
 
-    val pendingDownload = remember { mutableStateOf<FileEntry?>(null) }
+    // Android 9 及以下写公共下载目录需要存储权限；搜索结果/收藏/目录 ZIP 下载共用
+    val pendingDownloadAction = remember { mutableStateOf<(() -> Unit)?>(null) }
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        val entry = pendingDownload.value
-        pendingDownload.value = null
-        if (granted && entry != null) {
-            viewModel.download(entry)
+        val action = pendingDownloadAction.value
+        pendingDownloadAction.value = null
+        if (granted && action != null) {
+            action()
         } else if (!granted) {
             scope.launch { snackbar.showSnackbar("需要存储权限才能保存到下载目录") }
         }
     }
-    val onDownload: (FileEntry) -> Unit = { entry ->
+    val withDownloadPermission: (() -> Unit) -> Unit = { action ->
         val legacyPermission = Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
             ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.WRITE_EXTERNAL_STORAGE,
             ) != PackageManager.PERMISSION_GRANTED
         if (legacyPermission) {
-            pendingDownload.value = entry
+            pendingDownloadAction.value = action
             permissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         } else {
-            viewModel.download(entry)
+            action()
         }
+    }
+    val onDownload: (FileEntry) -> Unit = { entry ->
+        withDownloadPermission { viewModel.download(entry) }
+    }
+    val onDownloadZip: (FileEntry) -> Unit = { entry ->
+        withDownloadPermission { viewModel.downloadZip(entry) }
     }
 
     Box(Modifier.fillMaxSize()) {
         when {
+            state.searchActive -> SearchPage(
+                state = state,
+                viewModel = viewModel,
+                onOpenHit = { hit ->
+                    if (hit.isDir) {
+                        viewModel.openSearchHit(hit)
+                    } else {
+                        withDownloadPermission { viewModel.openSearchHit(hit) }
+                    }
+                },
+            )
+            state.favoritesMode -> FavoritesPage(
+                state = state,
+                viewModel = viewModel,
+                onOpenFavorite = { fav ->
+                    if (fav.isDir) {
+                        viewModel.openFavorite(fav)
+                    } else {
+                        withDownloadPermission { viewModel.openFavorite(fav) }
+                    }
+                },
+            )
             state.root == null -> RootList(
                 state = state,
                 onOpen = viewModel::openRoot,
                 onRefresh = viewModel::loadRoots,
+                onSearch = { viewModel.startSearch("") },
+                onFavorites = viewModel::openFavorites,
             )
             else -> Browser(
                 state = state,
                 viewModel = viewModel,
                 context = context,
                 onDownload = onDownload,
+                onDownloadZip = onDownloadZip,
             )
         }
         SnackbarHost(
@@ -149,6 +194,8 @@ private fun RootList(
     state: FilesUiState,
     onOpen: (FileRoot) -> Unit,
     onRefresh: () -> Unit,
+    onSearch: () -> Unit,
+    onFavorites: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -160,6 +207,12 @@ private fun RootList(
                 style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier.weight(1f),
             )
+            IconButton(onClick = onFavorites) {
+                Icon(Icons.Filled.Star, contentDescription = "收藏")
+            }
+            IconButton(onClick = onSearch) {
+                Icon(Icons.Filled.Search, contentDescription = "搜索网盘")
+            }
             IconButton(onClick = onRefresh) {
                 Icon(Icons.Filled.Refresh, contentDescription = "刷新")
             }
@@ -186,11 +239,13 @@ private fun Browser(
     viewModel: FilesViewModel,
     context: Context,
     onDownload: (FileEntry) -> Unit,
+    onDownloadZip: (FileEntry) -> Unit,
 ) {
     var creating by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<FileEntry?>(null) }
     var deleteTarget by remember { mutableStateOf<FileEntry?>(null) }
     var shareTarget by remember { mutableStateOf<FileEntry?>(null) }
+    var favoriteTarget by remember { mutableStateOf<FileEntry?>(null) }
 
     val uploadLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -220,6 +275,11 @@ private fun Browser(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+            if (state.root?.isMount == false) {
+                IconButton(onClick = { viewModel.startSearch(state.path) }) {
+                    Icon(Icons.Filled.Search, contentDescription = "搜索")
+                }
             }
             IconButton(
                 onClick = { uploadLauncher.launch(arrayOf("*/*")) },
@@ -275,6 +335,8 @@ private fun Browser(
                         onRename = { renameTarget = entry },
                         onShare = { shareTarget = entry },
                         onDelete = { deleteTarget = entry },
+                        onFavorite = { favoriteTarget = entry },
+                        onZip = { onDownloadZip(entry) },
                     )
                     HorizontalDivider()
                 }
@@ -336,6 +398,17 @@ private fun Browser(
         )
     }
 
+    favoriteTarget?.let { entry ->
+        FavoriteTagDialog(
+            name = entry.name,
+            onDismiss = { favoriteTarget = null },
+            onConfirm = { tags ->
+                favoriteTarget = null
+                viewModel.favoriteEntry(entry, tags)
+            },
+        )
+    }
+
     state.shareLink?.let { link ->
         ShareResultDialog(
             url = viewModel.shareUrl(link.url),
@@ -346,6 +419,264 @@ private fun Browser(
 }
 
 @Composable
+private fun SearchPage(
+    state: FilesUiState,
+    viewModel: FilesViewModel,
+    onOpenHit: (FileSearchHit) -> Unit,
+) {
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = viewModel::closeSearch) {
+                Icon(Icons.Filled.ArrowBack, contentDescription = "返回")
+            }
+            OutlinedTextField(
+                value = state.searchQuery,
+                onValueChange = viewModel::updateSearchQuery,
+                modifier = Modifier.weight(1f),
+                singleLine = true,
+                placeholder = {
+                    Text(
+                        if (state.searchPath.isEmpty()) "搜索我的网盘"
+                        else "在 /${state.searchPath} 中搜索",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { viewModel.submitSearch() }),
+            )
+            IconButton(onClick = { viewModel.submitSearch() }) {
+                Icon(Icons.Filled.Search, contentDescription = "搜索")
+            }
+        }
+        if (state.searching) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+        when {
+            state.searchQuery.isBlank() -> {
+                Box(
+                    Modifier.weight(1f).fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("输入关键字搜索网盘", color = MaterialTheme.colorScheme.outline)
+                }
+            }
+            state.searchHits.isEmpty() && !state.searching -> {
+                Box(
+                    Modifier.weight(1f).fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("没有找到匹配项", color = MaterialTheme.colorScheme.outline)
+                }
+            }
+            else -> {
+                Text(
+                    text = "共 ${state.searchTotal} 项" +
+                        if (state.searchPath.isNotEmpty()) "（/${state.searchPath}）" else "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+                LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+                    items(state.searchHits, key = { "${it.root}:${it.path}" }) { hit ->
+                        ListItem(
+                            headlineContent = {
+                                Text(
+                                    hit.name,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            supportingContent = {
+                                Text(
+                                    text = listOfNotNull(
+                                        "/" + hit.path,
+                                        if (hit.isDir) "文件夹" else formatSize(hit.size),
+                                    ).joinToString(" · "),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            modifier = Modifier.clickable { onOpenHit(hit) },
+                        )
+                        HorizontalDivider()
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FavoritesPage(
+    state: FilesUiState,
+    viewModel: FilesViewModel,
+    onOpenFavorite: (FileFavorite) -> Unit,
+) {
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = viewModel::closeFavorites) {
+                Icon(Icons.Filled.ArrowBack, contentDescription = "返回")
+            }
+            Text(
+                "文件收藏",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(onClick = viewModel::loadFavorites) {
+                Icon(Icons.Filled.Refresh, contentDescription = "刷新")
+            }
+        }
+        if (state.favoriteTags.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilterChip(
+                    selected = state.favoriteTag == null,
+                    onClick = { viewModel.selectFavoriteTag(null) },
+                    label = { Text("全部标签") },
+                )
+                FilterChip(
+                    selected = state.favoriteTag == "-",
+                    onClick = { viewModel.selectFavoriteTag("-") },
+                    label = { Text("默认") },
+                )
+                state.favoriteTags.forEach { tag ->
+                    FilterChip(
+                        selected = state.favoriteTag == tag.tag,
+                        onClick = { viewModel.selectFavoriteTag(tag.tag) },
+                        label = { Text("${tag.tag} · ${tag.count}") },
+                    )
+                }
+            }
+        }
+        if (state.loadingFavorites) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+        if (state.favorites.isEmpty() && !state.loadingFavorites) {
+            Box(
+                Modifier.weight(1f).fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("暂无收藏", color = MaterialTheme.colorScheme.outline)
+            }
+        } else {
+            LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+                items(state.favorites, key = { "${it.root}:${it.path}" }) { fav ->
+                    FavoriteRow(
+                        fav = fav,
+                        onClick = { onOpenFavorite(fav) },
+                        onUnfavorite = { viewModel.unfavorite(fav) },
+                    )
+                    HorizontalDivider()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FavoriteRow(
+    fav: FileFavorite,
+    onClick: () -> Unit,
+    onUnfavorite: () -> Unit,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(if (fav.isDir) "📁" else "📄", fontSize = 20.sp)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                fav.name.ifEmpty { fav.path.substringAfterLast('/') },
+                style = MaterialTheme.typography.bodyLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val meta = buildList {
+                add("/" + fav.path)
+                add(if (fav.isDir) "文件夹" else formatSize(fav.size))
+                if (!fav.exists) add("已不存在")
+                if (fav.tags.isNotEmpty()) add("标签：" + fav.tags.joinToString("、"))
+            }.joinToString(" · ")
+            Text(
+                meta,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (fav.exists) MaterialTheme.colorScheme.outline
+                else MaterialTheme.colorScheme.error,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Box {
+            IconButton(onClick = { menuOpen = true }) {
+                Icon(Icons.Filled.MoreVert, contentDescription = "更多")
+            }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(
+                    text = { Text("取消收藏") },
+                    onClick = {
+                        menuOpen = false
+                        onUnfavorite()
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FavoriteTagDialog(
+    name: String,
+    onDismiss: () -> Unit,
+    onConfirm: (List<String>) -> Unit,
+) {
+    var value by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("收藏「$name」") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = value,
+                    onValueChange = { value = it },
+                    label = { Text("标签（可空，逗号分隔）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "不填标签会归入「默认」；多个标签用逗号分隔。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(parseFileTags(value)) }) { Text("收藏") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+@Composable
 private fun FileRow(
     entry: FileEntry,
     onClick: () -> Unit,
@@ -353,6 +684,8 @@ private fun FileRow(
     onRename: () -> Unit,
     onShare: () -> Unit,
     onDelete: () -> Unit,
+    onFavorite: () -> Unit,
+    onZip: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
 
@@ -383,6 +716,22 @@ private fun FileRow(
                 Icon(Icons.Filled.MoreVert, contentDescription = "更多")
             }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(
+                    text = { Text("收藏…") },
+                    onClick = {
+                        menuOpen = false
+                        onFavorite()
+                    },
+                )
+                if (entry.isDir) {
+                    DropdownMenuItem(
+                        text = { Text("打包下载（ZIP）") },
+                        onClick = {
+                            menuOpen = false
+                            onZip()
+                        },
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text("重命名") },
                     onClick = {

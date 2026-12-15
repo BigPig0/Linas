@@ -11,8 +11,11 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.linas.api.ApiException
+import com.linas.api.FavoriteTag
 import com.linas.api.FileEntry
+import com.linas.api.FileFavorite
 import com.linas.api.FileRoot
+import com.linas.api.FileSearchHit
 import com.linas.api.FsPaths
 import com.linas.api.ShareLinkCreated
 import com.linas.client.AppContainer
@@ -46,6 +49,21 @@ data class FilesUiState(
     val error: String? = null,
     /** 非空时弹「分享链接已创建」（含口令/有效期）。 */
     val shareLink: ShareLinkCreated? = null,
+    // ---- 文件搜索（仅本人网盘 /api/files/search?share=@private）----
+    val searchActive: Boolean = false,
+    val searchQuery: String = "",
+    /** 发起搜索时的网盘目录前缀（空 = 整个网盘）。 */
+    val searchPath: String = "",
+    val searching: Boolean = false,
+    val searchHits: List<FileSearchHit> = emptyList(),
+    val searchTotal: Long = 0,
+    // ---- 文件收藏（统一收藏 kind=file）----
+    val favoritesMode: Boolean = false,
+    val favorites: List<FileFavorite> = emptyList(),
+    val favoriteTags: List<FavoriteTag> = emptyList(),
+    /** 收藏标签过滤：null = 全部，`-` = 仅「默认」。 */
+    val favoriteTag: String? = null,
+    val loadingFavorites: Boolean = false,
 )
 
 class FilesViewModel(
@@ -196,6 +214,30 @@ class FilesViewModel(
     fun download(entry: FileEntry) {
         val current = _state.value
         val root = current.root ?: return
+        enqueueDownload(root, FsPaths.child(current.path, entry.name), entry.name)
+    }
+
+    /** 目录打包下载（流式 ZIP；网盘与本地文件夹分别走各自接口）。 */
+    fun downloadZip(entry: FileEntry) {
+        val current = _state.value
+        val root = current.root ?: return
+        val path = FsPaths.child(current.path, entry.name)
+        enqueueDownload(
+            root = root,
+            path = path,
+            displayName = "${entry.name}.zip",
+            url = api.zipUrl(root, path),
+            mimeType = "application/zip",
+        )
+    }
+
+    private fun enqueueDownload(
+        root: FileRoot,
+        path: String,
+        displayName: String,
+        url: String = api.downloadUrl(root, path),
+        mimeType: String? = null,
+    ) {
         val token = container.tokens.token
         if (token.isNullOrEmpty()) {
             _state.update { it.copy(error = "登录已失效，请重新登录") }
@@ -207,14 +249,196 @@ class FilesViewModel(
             _state.update { it.copy(error = "系统下载服务不可用") }
             return
         }
-        val url = api.downloadUrl(root, FsPaths.child(current.path, entry.name))
         val request = DownloadManager.Request(Uri.parse(url))
             .addRequestHeader("Authorization", "Bearer $token")
-            .setTitle(entry.name)
+            .setTitle(displayName)
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, entry.name)
+            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, displayName)
+        if (mimeType != null) request.setMimeType(mimeType)
         manager.enqueue(request)
-        _state.update { it.copy(message = "已开始下载 ${entry.name}") }
+        _state.update { it.copy(message = "已开始下载 $displayName") }
+    }
+
+    // ---------- 文件搜索（本人网盘） ----------
+
+    /** 打开搜索页；[path] 非空表示只搜网盘里的这个目录（当前浏览位置）。 */
+    fun startSearch(path: String) {
+        _state.update {
+            it.copy(
+                searchActive = true,
+                searchQuery = "",
+                searchPath = path,
+                searching = false,
+                searchHits = emptyList(),
+                searchTotal = 0,
+                error = null,
+            )
+        }
+    }
+
+    fun updateSearchQuery(text: String) {
+        _state.update { it.copy(searchQuery = text) }
+    }
+
+    fun submitSearch() {
+        val current = _state.value
+        val keyword = current.searchQuery.trim()
+        if (keyword.isEmpty()) {
+            _state.update { it.copy(searchHits = emptyList(), searchTotal = 0, searching = false) }
+            return
+        }
+        val path = current.searchPath
+        _state.update { it.copy(searching = true, error = null) }
+        viewModelScope.launch {
+            try {
+                val result = api.searchFiles(keyword, path = path.ifEmpty { null })
+                _state.update {
+                    if (!it.searchActive || it.searchQuery.trim() != keyword ||
+                        it.searchPath != path
+                    ) {
+                        return@update it
+                    }
+                    it.copy(
+                        searching = false,
+                        searchHits = result.entries,
+                        searchTotal = result.total,
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(searching = false, error = e.message ?: "搜索失败") }
+            }
+        }
+    }
+
+    fun closeSearch() {
+        _state.update {
+            it.copy(
+                searchActive = false,
+                searchQuery = "",
+                searchPath = "",
+                searching = false,
+                searchHits = emptyList(),
+                searchTotal = 0,
+            )
+        }
+    }
+
+    /** 打开搜索结果：目录跳到该位置，文件开始下载（调用方先处理存储权限）。 */
+    fun openSearchHit(hit: FileSearchHit) {
+        val root = _state.value.roots.firstOrNull { it.key == hit.root }
+        if (root == null) {
+            _state.update {
+                it.copy(error = "无法打开该位置（${hit.root.ifEmpty { "未知" }}）")
+            }
+            return
+        }
+        if (hit.isDir) {
+            closeSearch()
+            load(root, hit.path)
+        } else {
+            enqueueDownload(root, hit.path, hit.name)
+        }
+    }
+
+    // ---------- 文件收藏（统一收藏 kind=file） ----------
+
+    fun openFavorites() {
+        _state.update {
+            it.copy(
+                favoritesMode = true,
+                favoriteTag = null,
+                favorites = emptyList(),
+                favoriteTags = emptyList(),
+                loadingFavorites = true,
+            )
+        }
+        loadFavorites()
+    }
+
+    fun closeFavorites() {
+        _state.update {
+            it.copy(
+                favoritesMode = false,
+                favorites = emptyList(),
+                favoriteTags = emptyList(),
+                favoriteTag = null,
+                loadingFavorites = false,
+            )
+        }
+    }
+
+    fun selectFavoriteTag(tag: String?) {
+        if (_state.value.favoriteTag == tag) return
+        _state.update { it.copy(favoriteTag = tag) }
+        loadFavorites()
+    }
+
+    fun loadFavorites() {
+        val tag = _state.value.favoriteTag
+        _state.update { it.copy(loadingFavorites = true) }
+        viewModelScope.launch {
+            try {
+                val entries = api.fileFavorites(tag)
+                val tags = runCatching { api.favoriteTags("file") }
+                    .getOrDefault(_state.value.favoriteTags)
+                _state.update {
+                    if (!it.favoritesMode || it.favoriteTag != tag) return@update it
+                    it.copy(loadingFavorites = false, favorites = entries, favoriteTags = tags)
+                }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(loadingFavorites = false, error = e.message ?: "收藏加载失败")
+                }
+            }
+        }
+    }
+
+    /** 在目录菜单里收藏当前条目（标签为空 = 归入「默认」）。 */
+    fun favoriteEntry(entry: FileEntry, tags: List<String>) {
+        val current = _state.value
+        val root = current.root ?: return
+        val path = FsPaths.child(current.path, entry.name)
+        run {
+            api.setFileFavorite(root.key, path, true, tags)
+            _state.update { it.copy(message = "已收藏「${entry.name}」") }
+        }
+    }
+
+    /** 收藏列表里取消收藏。 */
+    fun unfavorite(fav: FileFavorite) {
+        run {
+            api.setFileFavorite(fav.root, fav.path, false, emptyList())
+            _state.update {
+                it.copy(
+                    favorites = it.favorites.filterNot { f ->
+                        f.root == fav.root && f.path == fav.path
+                    },
+                    message = "已取消收藏「${fav.name}」",
+                )
+            }
+            loadFavorites()
+        }
+    }
+
+    /** 打开收藏条目：目录跳到对应位置，文件开始下载（调用方先处理存储权限）。 */
+    fun openFavorite(fav: FileFavorite) {
+        if (!fav.exists) {
+            _state.update { it.copy(error = "该条目已不存在") }
+            return
+        }
+        val root = _state.value.roots.firstOrNull { it.key == fav.root }
+        if (root == null) {
+            _state.update {
+                it.copy(error = "无法打开该位置（${fav.root.ifEmpty { "未知" }}）")
+            }
+            return
+        }
+        if (fav.isDir) {
+            closeFavorites()
+            load(root, fav.path)
+        } else {
+            enqueueDownload(root, fav.path, fav.name.ifEmpty { fav.path.substringAfterLast('/') })
+        }
     }
 
     fun consumeMessage() {
