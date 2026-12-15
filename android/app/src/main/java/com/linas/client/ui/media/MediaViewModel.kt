@@ -32,6 +32,8 @@ data class MediaUiState(
     /** 人脸聚类出的人物，按人物过滤与图库筛选互斥。 */
     val people: List<MediaPerson> = emptyList(),
     val selectedPerson: Long? = null,
+    /** 网格按月份分组（优先拍摄时间）。 */
+    val groupByMonth: Boolean = true,
     /** 非空时显示全屏大图，值为起始下标。 */
     val viewerIndex: Int? = null,
     val message: String? = null,
@@ -75,6 +77,11 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
         }
         nextOffset = 0
         load(reset = true)
+    }
+
+    /** 网格是否按月份分组。 */
+    fun toggleGroup() {
+        _state.update { it.copy(groupByMonth = !it.groupByMonth) }
     }
 
     /** 进入/退出收藏视图；进入时清掉图库筛选，退出回到「全部」。 */

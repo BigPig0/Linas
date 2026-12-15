@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
@@ -54,6 +55,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.linas.api.MediaItem
 import com.linas.api.MediaPerson
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.Factory)) {
@@ -94,6 +98,13 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
                             selected = state.selectedLib == null,
                             onClick = { viewModel.selectLib(null) },
                             label = { Text("全部") },
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = state.groupByMonth,
+                            onClick = viewModel::toggleGroup,
+                            label = { Text("按月") },
                         )
                     }
                     items(state.libs, key = { it.id }) { lib ->
@@ -179,15 +190,42 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        itemsIndexed(state.items, key = { _, item -> item.path }) { index, item ->
-                            ThumbCell(
-                                item = item,
-                                thumbUrl = viewModel.thumbUrl(item),
-                                onClick = { viewModel.openViewer(index) },
-                                onNearEnd = {
-                                    if (index >= state.items.lastIndex - 6) viewModel.loadMore()
-                                },
-                            )
+                        if (state.groupByMonth) {
+                            monthSections(state.items).forEach { (label, indexes) ->
+                                item(key = "month_$label", span = { GridItemSpan(maxLineSpan) }) {
+                                    Text(
+                                        label,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        modifier = Modifier.padding(
+                                            start = 10.dp, top = 10.dp, bottom = 2.dp,
+                                        ),
+                                    )
+                                }
+                                items(indexes, key = { state.items[it].path }) { index ->
+                                    val item = state.items[index]
+                                    ThumbCell(
+                                        item = item,
+                                        thumbUrl = viewModel.thumbUrl(item),
+                                        onClick = { viewModel.openViewer(index) },
+                                        onNearEnd = {
+                                            if (index >= state.items.lastIndex - 6) {
+                                                viewModel.loadMore()
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        } else {
+                            itemsIndexed(state.items, key = { _, item -> item.path }) { index, item ->
+                                ThumbCell(
+                                    item = item,
+                                    thumbUrl = viewModel.thumbUrl(item),
+                                    onClick = { viewModel.openViewer(index) },
+                                    onNearEnd = {
+                                        if (index >= state.items.lastIndex - 6) viewModel.loadMore()
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -367,5 +405,32 @@ private fun PhotoViewer(
                 )
             }
         }
+    }
+}
+
+/** 按月份分段（连续切分，滚动加载翻页时同一月份会自动接上）。 */
+internal fun monthSections(items: List<MediaItem>): List<Pair<String, List<Int>>> {
+    val out = mutableListOf<Pair<String, MutableList<Int>>>()
+    items.forEachIndexed { index, item ->
+        val label = monthLabel(item)
+        val last = out.lastOrNull()
+        if (last == null || last.first != label) {
+            out.add(label to mutableListOf(index))
+        } else {
+            last.second.add(index)
+        }
+    }
+    return out
+}
+
+private val monthFormat = SimpleDateFormat("yyyy年M月", Locale.getDefault())
+
+/** 优先拍摄时间，缺省用修改时间；都没有归入「未知时间」。 */
+private fun monthLabel(item: MediaItem): String {
+    val seconds = if (item.taken > 0) item.taken else item.mtime
+    return if (seconds > 0) {
+        monthFormat.format(Date(seconds * 1000))
+    } else {
+        "未知时间"
     }
 }
