@@ -273,6 +273,123 @@ bool LinasApi::fileUpload(const std::string& share, const std::string& rel,
                           progress ? HttpClient::ProgressFn(progress) : nullptr);
 }
 
+bool LinasApi::fileZipDownload(const std::string& share, const std::string& rel,
+                               const std::string& savePath, size_t* sizeOut,
+                               std::string& err, FileProgress progress) {
+    return m_http.downloadToFile("/api/files/zip" + FileQuery(share, rel), savePath,
+                                 nullptr, sizeOut, err,
+                                 progress ? HttpClient::ProgressFn(progress) : nullptr);
+}
+
+bool LinasApi::fileFavorites(std::vector<FileFavorite>& out, std::string& err,
+                             const std::string& tag) {
+    err.clear();
+    std::string q;
+    if (!tag.empty()) q = "?tag=" + UrlEncValue(tag);
+    const HttpResponse resp = get("/api/files/favorites" + q);
+    if (!resp.ok()) {
+        err = ExtractError(resp, "读取文件收藏失败");
+        return false;
+    }
+    cJSON* root = cJSON_Parse(resp.body.c_str());
+    if (root == nullptr) {
+        err = "收藏响应解析失败";
+        return false;
+    }
+    cJSON* list = cJSON_GetObjectItemCaseSensitive(root, "entries");
+    if (cJSON_IsArray(list)) {
+        cJSON* item = nullptr;
+        cJSON_ArrayForEach(item, list) {
+            FileFavorite f;
+            f.root = GetStr(item, "root");
+            f.path = GetStr(item, "path");
+            f.name = GetStr(item, "name");
+            f.isDir = GetBool(item, "isDir");
+            f.exists = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item, "exists"));
+            f.size = GetInt(item, "size");
+            f.mtime = GetInt(item, "mtime");
+            f.at = GetInt(item, "at");
+            cJSON* tags = cJSON_GetObjectItemCaseSensitive(item, "tags");
+            if (cJSON_IsArray(tags)) {
+                cJSON* t = nullptr;
+                cJSON_ArrayForEach(t, tags) {
+                    if (cJSON_IsString(t) && t->valuestring)
+                        f.tags.push_back(t->valuestring);
+                }
+            }
+            if (!f.path.empty()) out.push_back(std::move(f));
+        }
+    }
+    cJSON_Delete(root);
+    return true;
+}
+
+bool LinasApi::fileFavorite(const std::string& share, const std::string& rel,
+                            bool favorite, const std::vector<std::string>& tags,
+                            std::string& err) {
+    err.clear();
+    cJSON* body = cJSON_CreateObject();
+    cJSON_AddStringToObject(body, "share", share.c_str());
+    cJSON_AddStringToObject(body, "path", rel.c_str());
+    cJSON_AddBoolToObject(body, "favorite", favorite);
+    cJSON* arr = cJSON_CreateArray();
+    for (const auto& t : tags)
+        cJSON_AddItemToArray(arr, cJSON_CreateString(t.c_str()));
+    cJSON_AddItemToObject(body, "tags", arr);
+    char* text = cJSON_PrintUnformatted(body);
+    const std::string payload = text ? text : "{}";
+    cJSON_free(text);
+    cJSON_Delete(body);
+    const HttpResponse resp =
+        postJson("/api/files/favorite" + FileQuery(share, rel), payload);
+    if (!resp.ok()) {
+        err = ExtractError(resp, favorite ? "收藏失败" : "取消收藏失败");
+        return false;
+    }
+    return true;
+}
+
+bool LinasApi::fileDetail(const std::string& share, const std::string& rel,
+                          FileDetail& out, std::string& err) {
+    err.clear();
+    const HttpResponse resp = get("/api/files/entry" + FileQuery(share, rel));
+    if (!resp.ok()) {
+        err = ExtractError(resp, "读取条目详情失败");
+        return false;
+    }
+    cJSON* root = cJSON_Parse(resp.body.c_str());
+    if (root == nullptr) {
+        err = "详情响应解析失败";
+        return false;
+    }
+    out.name = GetStr(root, "name");
+    out.path = GetStr(root, "path");
+    out.root = GetStr(root, "root");
+    out.share = GetStr(root, "share");
+    out.owner = GetStr(root, "owner");
+    out.hash = GetStr(root, "hash");
+    out.isDir = GetBool(root, "isDir");
+    out.favorite = GetBool(root, "favorite");
+    out.size = GetInt(root, "size");
+    out.mtime = GetInt(root, "mtime");
+    out.version = GetInt(root, "version");
+    out.versionCount = GetInt(root, "versionCount");
+    out.id = GetInt(root, "id");
+    cJSON_Delete(root);
+    return true;
+}
+
+bool LinasApi::fsReindex(const std::string& share, std::string& err) {
+    err.clear();
+    const HttpResponse resp = postJson(
+        "/api/fs/reindex?share=" + UrlEncValue(share), "{}");
+    if (!resp.ok()) {
+        err = ExtractError(resp, "重建索引失败");
+        return false;
+    }
+    return true;
+}
+
 bool LinasApi::shares(std::vector<ShareInfo>& out) {
     const HttpResponse resp = get("/api/shares");
     if (!resp.ok()) return false;

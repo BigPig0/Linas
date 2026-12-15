@@ -94,6 +94,40 @@ public:
     bool fileUpload(const std::string& share, const std::string& rel,
                     const std::string& localPath, size_t* sizeOut, std::string& err,
                     FileProgress progress = {});
+    /** GET /api/files/zip → 流式保存文件夹为 ZIP */
+    bool fileZipDownload(const std::string& share, const std::string& rel,
+                         const std::string& savePath, size_t* sizeOut, std::string& err,
+                         FileProgress progress = {});
+    struct FileFavorite {
+        std::string root, path, name;
+        bool isDir = false;
+        bool exists = false;
+        long long size = 0;
+        long long mtime = 0;
+        long long at = 0;
+        std::vector<std::string> tags;
+    };
+    /** GET /api/files/favorites?tag= → 文件收藏列表 */
+    bool fileFavorites(std::vector<FileFavorite>& out, std::string& err,
+                       const std::string& tag = "");
+    /** POST /api/files/favorite {share,path,favorite,tags} */
+    bool fileFavorite(const std::string& share, const std::string& rel, bool favorite,
+                      const std::vector<std::string>& tags, std::string& err);
+    struct FileDetail {
+        std::string name, path, root, share, owner, hash;
+        bool isDir = false;
+        bool favorite = false;
+        long long size = 0;
+        long long mtime = 0;
+        long long version = 0;
+        long long versionCount = 0;
+        long long id = 0;
+    };
+    /** GET /api/files/entry?share=&path= → 单条目详情 */
+    bool fileDetail(const std::string& share, const std::string& rel,
+                    FileDetail& out, std::string& err);
+    /** POST /api/fs/reindex?share= → 重建当前位置索引 */
+    bool fsReindex(const std::string& share, std::string& err);
 
     /** GET /api/shares → 共享清单 */
     bool shares(std::vector<ShareInfo>& out);

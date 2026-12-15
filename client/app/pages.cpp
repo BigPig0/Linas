@@ -24,6 +24,7 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <set>
 #include <thread>
 
 #include <cJSON.h>
@@ -495,13 +496,26 @@ public:
         title->add(rootGlyph_);
         locBox_ = std::make_shared<ComboBox>();
         locBox_->setWidth(220);
+        suppressLoc_ = true;
         locBox_->SelectionChanged += [this](Object&, EventArgs&) {
+            if (suppressLoc_) return;
             const int idx = locBox_ ? locBox_->selectedIndex() : -1;
-            if (idx < 0 || static_cast<size_t>(idx) >= roots_.size()) return;
+            if (idx < 0) return;
+            if (static_cast<size_t>(idx) >= roots_.size()) {
+                // 最后一项：收藏夹
+                favMode_ = true;
+                path_.clear();
+                selected_.clear();
+                Load();
+                return;
+            }
             const std::string key = roots_[static_cast<size_t>(idx)].key;
-            if (key == share_) return;
+            const bool wasFav = favMode_;
+            favMode_ = false;
+            if (!wasFav && key == share_ && path_.empty()) return;
             share_ = key;
             path_.clear();
+            selected_.clear();
             pendingDelete_.clear();
             Load();
         };
@@ -515,16 +529,35 @@ public:
         auto actions = std::make_shared<StackPanel>();
         actions->setOrientation(Orientation::Horizontal);
         actions->setSpacing(6);
+        headActions_ = actions;
         upBox_ = std::make_shared<TextBox>();
-        upBox_->setPlaceholderText("本地文件路径（如 D:\\photo.jpg）");
-        upBox_->setWidth(215);
+        upBox_->setPlaceholderText("本地上传文件路径");
+        upBox_->setWidth(190);
         actions->add(upBox_);
         actions->add(MakeBtn("上传", [this] { Upload(); }));
         mkBox_ = std::make_shared<TextBox>();
         mkBox_->setPlaceholderText("新建文件夹名");
-        mkBox_->setWidth(130);
+        mkBox_->setWidth(120);
         actions->add(mkBox_);
         actions->add(MakeBtn("＋ 新建文件夹", [this] { Mkdir(); }));
+        auto reindexBtn = MakeBtn("重建索引", [this] {
+            if (ctx_.role != "admin") {
+                SetStatus(status_, "仅管理员可重建索引", true);
+                return;
+            }
+            const std::string share = share_;
+            auto ok = std::make_shared<bool>(false);
+            auto err = std::make_shared<std::string>();
+            SetStatus(status_, "正在重建索引…");
+            ShellCtx::RunAsync([this, share, ok, err] {
+                lrd::LinasApi api = ctx_.api();
+                *ok = api.fsReindex(share, *err);
+            }, [this, self = shared_from_this(), ok, err] {
+                if (*ok) SetStatus(status_, "索引重建完成");
+                else SetStatus(status_, "重建索引失败：" + *err, true);
+            });
+        });
+        actions->add(reindexBtn);
         Grid::setColumn(actions.get(), 1);
         head->add(std::static_pointer_cast<Element>(actions));
         page->add(std::static_pointer_cast<Element>(head));
@@ -552,8 +585,16 @@ public:
         searchBox_ = std::make_shared<TextBox>();
         searchBox_->setPlaceholderText("搜索文件名");
         searchBox_->setWidth(160);
+        searchBox_->KeyDown += [this](Object&, KeyEventArgs& e) {
+            if (e.key() != xamlui::Key::Return) return;
+            if (searchBox_->text().empty()) Load();
+            else Search();
+        };
         tools->add(searchBox_);
-        tools->add(MakeBtn("搜索", [this] { Search(); }));
+        tools->add(MakeBtn("搜索", [this] {
+            if (searchBox_ && searchBox_->text().empty()) Load();
+            else Search();
+        }));
         sortBox_ = std::make_shared<ComboBox>();
         sortBox_->setWidth(110);
         for (const char* s : {"名称 ↑", "名称 ↓", "时间 ↓", "时间 ↑", "大小 ↓", "大小 ↑"})
@@ -561,6 +602,15 @@ public:
         sortBox_->setSelectedIndex(0);
         sortBox_->SelectionChanged += [this](Object&, EventArgs&) { Load(); };
         tools->add(sortBox_);
+        viewBtn_ = MakeBtn("网格", [this] {
+            view_ = view_ == "list" ? "grid" : "list";
+            if (viewBtn_)
+                viewBtn_->setContent(std::make_shared<String>(
+                    view_ == "list" ? "网格" : "列表"));
+            RenderCurrent();
+        });
+        viewBtn_->setToolTip("切换列表/网格视图");
+        tools->add(viewBtn_);
         refreshBtn_ = MakeBtn("刷新", [this] { Load(); });
         tools->add(refreshBtn_);
         Grid::setColumn(tools.get(), 2);
@@ -573,15 +623,43 @@ public:
         status_->setForeground(Color::fromRgb(0x5F6368));
         page->add(status_);
 
+        // ---- 批量操作条 ----
+        batchBar_ = std::make_shared<StackPanel>();
+        batchBar_->setOrientation(Orientation::Horizontal);
+        batchBar_->setSpacing(8);
+        batchInfo_ = MakeMuted("已选 0 项", 12);
+        batchInfo_->setVerticalAlignment(VerticalAlignment::Center);
+        batchBar_->add(std::static_pointer_cast<Element>(batchInfo_));
+        batchBar_->add(std::static_pointer_cast<Element>(
+            MakeBtn("下载", [this] { BatchDownload(); })));
+        batchBar_->add(std::static_pointer_cast<Element>(
+            MakeBtn("收藏", [this] { BatchFavorite(); })));
+        batchBar_->add(std::static_pointer_cast<Element>(
+            MakeBtn("取消选择", [this] { ClearSelection(); })));
+        batchBar_->setVisibility(Visibility::Collapsed);
+        page->add(std::static_pointer_cast<Element>(batchBar_));
+
         // ---- 表头（与数据行同样的内边距，保证列对齐）----
         {
             auto headerBorder = std::make_shared<Border>();
             headerBorder->setPadding(Thickness(12.0f, 6.0f, 12.0f, 6.0f));
+            selAllBox_ = MakeBtn("☐", [this] {
+                if (selected_.size() == entries_.size() && !entries_.empty())
+                    SelectAll(false);
+                else
+                    SelectAll(true);
+            });
+            selAllBox_->setWidth(28);
+            selAllBox_->setHeight(26);
+            selAllBox_->setPadding(Thickness(2.0f, 0.0f, 2.0f, 0.0f));
+            selAllBox_->setToolTip("全选 / 全不选");
             headerBorder->setChild(std::static_pointer_cast<Element>(MakeRowGrid(
-                {MakeMuted("名称", 12),
+                {selAllBox_,
+                 MakeMuted("名称", 12),
                  MakeFixedText("大小", 90, 12, Color::fromRgb(0x9CA3AF)),
                  MakeFixedText("修改时间", 150, 12, Color::fromRgb(0x9CA3AF)),
-                 MakeFixedText("操作", 230, 12, Color::fromRgb(0x9CA3AF))})));
+                 MakeFixedText("操作", 360, 12, Color::fromRgb(0x9CA3AF))})));
+            headerBorder_ = headerBorder;
             page->add(std::static_pointer_cast<Element>(headerBorder));
         }
 
@@ -590,7 +668,7 @@ public:
         list_->setSpacing(2);
         auto scroll = std::make_shared<ScrollViewer>();
         scroll->setVerticalScrollBarVisibility(ScrollBarVisibility::Auto);
-        scroll->setHeight(400);
+        scroll->setHeight(430);
         scroll->setContent(std::static_pointer_cast<Element>(list_));
         page->add(scroll);
 
@@ -601,12 +679,13 @@ public:
         return std::static_pointer_cast<Element>(page);
     }
 
-    /** 表格行：名称 * / 大小 90 / 修改时间 150 / 操作 230 */
+    /** 表格行：选择 28 / 名称 * / 大小 90 / 修改时间 150 / 操作 360 */
     static std::shared_ptr<Grid> MakeRowGrid(
         std::initializer_list<std::shared_ptr<Element>> cells) {
         auto grid = std::make_shared<Grid>();
-        grid->columns({GridLength::Star(1), GridLength::Pixel(90),
-                       GridLength::Pixel(150), GridLength::Pixel(230)});
+        grid->columns({GridLength::Pixel(28), GridLength::Star(1),
+                       GridLength::Pixel(90), GridLength::Pixel(150),
+                       GridLength::Pixel(360)});
         grid->setColumnSpacing(8);
         int col = 0;
         for (const auto& cell : cells) {
@@ -632,37 +711,64 @@ public:
         for (const auto& r : roots_)
             if (r.key == share_) cur = &r;
         if (rootGlyph_)
-            rootGlyph_->setGlyph(cur != nullptr && cur->kind == "private" ? "\uE72E" : "\uE8B7");
-        if (kindLabel_)
-            kindLabel_->setText(cur == nullptr ? "" :
-                (cur->kind.empty() ? "" :
-                 cur->kind == "private" ? "我的网盘 · 私有目录" : "本地文件夹"));
-        if (locBox_ && locBox_->itemCount() != roots_.size()) {
+            rootGlyph_->setGlyph(favMode_ ? "\uE734"
+                                : (cur != nullptr && cur->kind == "private"
+                                       ? "\uE72E" : "\uE8B7"));
+        if (kindLabel_) {
+            std::string sub;
+            if (favMode_) sub = "我的收藏与本地文件";
+            else if (share_ == "@private" && path_ == "@trash") sub = "回收站";
+            else if (cur != nullptr)
+                sub = cur->kind == "private" ? "我的网盘"
+                    : (cur->kind.empty() ? "" : "本地文件夹");
+            kindLabel_->setText(sub);
+        }
+        if (locBox_ && locBox_->itemCount() != roots_.size() + 1) {
+            suppressLoc_ = true;
             locBox_->clearItems();
             for (const auto& r : roots_) {
-                std::string label = r.label.empty() ? r.key : r.label;
-                if (r.kind == "private") label = label;
-                else if (!r.kind.empty()) label = label;
+                const std::string label = r.label.empty() ? r.key : r.label;
                 locBox_->addItem(label);
             }
+            locBox_->addItem("收藏夹");
+            suppressLoc_ = false;
         }
         if (locBox_) {
-            for (size_t i = 0; i < roots_.size(); ++i)
-                if (roots_[i].key == share_) locBox_->setSelectedIndex(static_cast<int>(i));
+            suppressLoc_ = true;
+            if (favMode_) {
+                locBox_->setSelectedIndex(static_cast<int>(roots_.size()));
+            } else {
+                for (size_t i = 0; i < roots_.size(); ++i)
+                    if (roots_[i].key == share_)
+                        locBox_->setSelectedIndex(static_cast<int>(i));
+            }
+            suppressLoc_ = false;
         }
+        if (headActions_)
+            headActions_->setVisibility((favMode_ || IsTrash()) ? Visibility::Collapsed
+                                                               : Visibility::Visible);
+        if (viewBtn_)
+            viewBtn_->setVisibility((favMode_ || IsTrash()) ? Visibility::Collapsed
+                                                            : Visibility::Visible);
         if (!crumbs_) return;
         crumbs_->clear();
-        const std::string rootLabel = cur == nullptr || cur->label.empty() ? share_ : cur->label;
+        const std::string rootLabel =
+            cur == nullptr || cur->label.empty() ? share_ : cur->label;
         auto addCrumb = [this](const std::string& text, const std::string& target) {
             auto btn = MakeBtn(RowText(text, 18), [this, target] {
                 if (target == path_) return;
                 path_ = target;
                 pendingDelete_.clear();
+                selected_.clear();
                 Load();
             });
             btn->setHeight(26);
             crumbs_->add(btn);
         };
+        if (favMode_) {
+            crumbs_->add(std::static_pointer_cast<Element>(MakeText("收藏夹", 13)));
+            return;
+        }
         addCrumb(rootLabel, "");
         std::string acc;
         size_t pos = 0;
@@ -674,14 +780,21 @@ public:
             if (!seg.empty()) {
                 acc = acc.empty() ? seg : acc + "/" + seg;
                 crumbs_->add(MakeMuted("›", 12));
-                addCrumb(seg, acc);
+                addCrumb(seg == "@trash" ? std::string("回收站") : seg, acc);
             }
             if (slash == std::string::npos) break;
             pos = slash + 1;
         }
     }
 
-    std::shared_ptr<StackPanel> MakeNameCell(const lrd::LinasApi::FileEntry& e) {
+    bool IsTrash() const { return share_ == "@private" && path_ == "@trash"; }
+
+    bool IsFavorite(const std::string& share, const std::string& rel) const {
+        return favorites_.count(share + "|" + rel) != 0;
+    }
+
+    std::shared_ptr<StackPanel> MakeNameCell(const lrd::LinasApi::FileEntry& e,
+                                             const std::string& share) {
         auto cell = std::make_shared<StackPanel>();
         cell->setOrientation(Orientation::Horizontal);
         cell->setSpacing(6);
@@ -689,8 +802,12 @@ public:
         icon->setGlyph(e.isDir ? "\uE8B7" : "\uE8A5");
         icon->setFontSize(14);
         cell->add(icon);
+        if (IsFavorite(share, e.path)) {
+            auto star = MakeText("★", 12, Color::fromRgb(0xF59E0B));
+            cell->add(std::static_pointer_cast<Element>(star));
+        }
         auto name = MakeText(e.name, 13);
-        name->setWidth(220);   // 与 web 表格一致：超长省略，不侵入下一列
+        name->setWidth(210);   // 与 web 表格一致：超长省略，不侵入下一列
         name->setTextWrapping(render::TextWrapping::NoWrap);
         name->setTextTrimming(render::TextTrimming::CharacterEllipsis);
         cell->add(name);
@@ -701,25 +818,53 @@ public:
                                              const std::string& share) {
         auto cell = std::make_shared<StackPanel>();
         cell->setOrientation(Orientation::Horizontal);
-        cell->setSpacing(6);
+        cell->setSpacing(4);
         if (e.isDir) {
-            cell->add(MakeBtn("打开", [this, e] {
-                path_ = e.path;
-                pendingDelete_.clear();
-                Load();
-            }));
+            cell->add(MakeBtn("打开", [this, e] { OpenDirPath(e.path); }));
+            cell->add(MakeBtn("下载", [this, e, share] { DownloadZip(e.name, share, e.path); }));
         } else {
-            auto self = shared_from_this();
             cell->add(MakeBtn("下载", [this, e, share] { Download(e, share); }));
         }
-        if (writable_) {
-            auto self = shared_from_this();
+        cell->add(MakeBtn("详情", [this, e, share] { ShowDetail(e.name, e.path, share); }));
+        const bool fav = IsFavorite(share, e.path);
+        cell->add(MakeBtn(fav ? "取消" : "收藏", [this, e, share, fav] {
+            ToggleFavorite(share, e.path, !fav);
+        }));
+        if (writable_ && !IsTrash()) {
             cell->add(MakeBtn("重命名", [this, e, share, cell] {
                 BeginRename(e, share, cell);
             }));
             cell->add(MakeBtn("删除", [this, e, share] { Delete(e, share); }));
         }
         return cell;
+    }
+
+    void OpenDirPath(const std::string& rel) {
+        favMode_ = false;
+        path_ = rel;
+        pendingDelete_.clear();
+        selected_.clear();
+        Load();
+    }
+
+    void ToggleFavorite(const std::string& share, const std::string& rel, bool fav) {
+        auto ok = std::make_shared<bool>(false);
+        auto err = std::make_shared<std::string>();
+        SetStatus(dlStatus_, fav ? "收藏中…" : "取消收藏中…");
+        ShellCtx::RunAsync([this, share, rel, fav, ok, err] {
+            lrd::LinasApi api = ctx_.api();
+            std::vector<std::string> tags;
+            *ok = api.fileFavorite(share, rel, fav, tags, *err);
+        }, [this, self = shared_from_this(), share, rel, fav, ok, err] {
+            if (!*ok) {
+                SetStatus(dlStatus_, "收藏操作失败：" + *err, true);
+                return;
+            }
+            if (fav) favorites_.insert(share + "|" + rel);
+            else favorites_.erase(share + "|" + rel);
+            SetStatus(dlStatus_, fav ? "已收藏：" + rel : "已取消收藏：" + rel);
+            Load();
+        });
     }
 
     void RenderRoots() {
@@ -747,6 +892,14 @@ public:
     }
 
     void Load() {
+        if (favMode_) {
+            LoadFavorites();
+            return;
+        }
+        if (IsTrash()) {
+            LoadTrash();
+            return;
+        }
         SetStatus(status_, "加载中…");
         if (share_.empty()) {
             SetStatus(status_, "没有可用位置");
@@ -756,71 +909,562 @@ public:
         auto entries = std::make_shared<std::vector<lrd::LinasApi::FileEntry>>();
         auto writable = std::make_shared<bool>(false);
         auto err = std::make_shared<std::string>();
+        auto favs = std::make_shared<std::vector<lrd::LinasApi::FileFavorite>>();
         const std::string share = share_, rel = path_;
         const std::string sort = SortValue();
-        ShellCtx::RunAsync([this, entries, writable, err, share, rel, sort,
-                            self = shared_from_this()] {
-            lrd::LinasApi api = ctx_.api();
-            api.fileList(share, rel, *entries, *writable, *err, sort);
-        }, [this, entries, writable, err, share, rel, self = shared_from_this()] {
-            if (share != share_ || rel != path_) return;   // 已切换目录，丢弃迟到结果
-            UpdateHead();
-            list_->clear();
-            if (!err->empty()) {
-                SetStatus(status_, *err, true);
-                return;
-            }
-            writable_ = *writable;
-            SetStatus(status_, std::to_string(entries->size()) + " 项" +
-                                    (writable_ ? " · 可写" : " · 只读"));
-            if (entries->empty()) {
-                list_->add(MakeMuted("这里还是空的" +
-                                         std::string(writable_ ? "，点右上角「上传」添加文件"
-                                                               : "（只读位置）"),
-                                     13));
-                return;
-            }
-            if (share_ == "@private" && path_.empty()) {
-                // 与 web 一致：网盘根目录固定展示「回收站」入口行
-                auto trashName = std::make_shared<StackPanel>();
-                trashName->setOrientation(Orientation::Horizontal);
-                trashName->setSpacing(6);
-                auto ticon = std::make_shared<FontIcon>();
-                ticon->setGlyph("\uE74D");
-                ticon->setFontSize(14);
-                trashName->add(std::static_pointer_cast<Element>(ticon));
-                trashName->add(std::static_pointer_cast<Element>(MakeText("回收站", 13)));
-                auto trashGrid = MakeRowGrid({
-                    trashName,
-                    MakeFixedText("—", 90, 13, Color::fromRgb(0x5F6368)),
-                    MakeFixedText("—", 150, 13, Color::fromRgb(0x5F6368)),
-                    MakeBtn("打开", [this] { linas::ShowTrash(ctx_); })});
-                auto trashBorder = std::make_shared<Border>();
-                trashBorder->setBackground(Color::fromRgb(0xFFFFFF));
-                trashBorder->setPadding(Thickness(12.0f, 6.0f, 12.0f, 6.0f));
-                trashBorder->setCornerRadius(6.0f);
-                trashBorder->setChild(std::static_pointer_cast<Element>(trashGrid));
-                list_->add(std::static_pointer_cast<Element>(trashBorder));
-            }
-            for (const auto& e : *entries) {
-                auto grid = MakeRowGrid({
-                    MakeNameCell(e),
-                    MakeFixedText(e.isDir ? "—" : HumanSize(e.size), 90, 13,
-                                  Color::fromRgb(0x5F6368)),
-                    MakeFixedText(TimeStr(e.mtime), 150, 13, Color::fromRgb(0x5F6368)),
-                    MakeActsCell(e, share)});
-                auto border = std::make_shared<Border>();
-                border->setBackground(Color::fromRgb(0xFFFFFF));
-                border->setPadding(Thickness(12.0f, 6.0f, 12.0f, 6.0f));
-                border->setCornerRadius(6.0f);
-                border->setChild(std::static_pointer_cast<Element>(grid));
-                list_->add(std::static_pointer_cast<Element>(border));
-            }
-        });
+        ShellCtx::RunAsync(
+            [this, entries, writable, err, favs, share, rel, sort,
+             self = shared_from_this()] {
+                lrd::LinasApi api = ctx_.api();
+                api.fileList(share, rel, *entries, *writable, *err, sort);
+                if (err->empty()) {
+                    std::string fe;
+                    api.fileFavorites(*favs, fe);
+                }
+            },
+            [this, entries, writable, err, favs, share, rel,
+             self = shared_from_this()] {
+                if (share != share_ || rel != path_ || favMode_) return;
+                entries_ = *entries;
+                writable_ = *writable;
+                err_ = *err;
+                favorites_.clear();
+                for (const auto& f : *favs)
+                    favorites_.insert(f.root + "|" + f.path);
+                const std::string key = share + "|" + rel;
+                if (selKey_ != key) {
+                    selected_.clear();
+                    selKey_ = key;
+                }
+                UpdateHead();
+                RenderCurrent();
+            });
     }
+
+    void RenderCurrent() {
+        if (!list_) return;
+        UpdateHead();
+        if (headerBorder_)
+            headerBorder_->setVisibility(view_ == "list" ? Visibility::Visible
+                                                         : Visibility::Collapsed);
+        list_->clear();
+        rowChecks_.clear();
+        if (!err_.empty()) {
+            SetStatus(status_, err_, true);
+            list_->add(MakeMuted(err_, 13));
+            UpdateBatchBar();
+            return;
+        }
+        if (view_ == "grid") {
+            SetStatus(status_, std::to_string(entries_.size()) + " 项" +
+                                    (writable_ ? " · 可写" : " · 只读"));
+            RenderGrid();
+            UpdateBatchBar();
+            return;
+        }
+        SetStatus(status_, std::to_string(entries_.size()) + " 项" +
+                                (writable_ ? " · 可写" : " · 只读"));
+        if (entries_.empty() && !(share_ == "@private" && path_.empty())) {
+            list_->add(MakeMuted(
+                "这里还是空的" +
+                    std::string(writable_ ? "，点右上角「上传」添加文件" : "（只读位置）"),
+                13));
+            UpdateBatchBar();
+            return;
+        }
+        if (share_ == "@private" && path_.empty()) {
+            auto trashName = std::make_shared<StackPanel>();
+            trashName->setOrientation(Orientation::Horizontal);
+            trashName->setSpacing(6);
+            auto ticon = std::make_shared<FontIcon>();
+            ticon->setGlyph("\uE74D");
+            ticon->setFontSize(14);
+            trashName->add(std::static_pointer_cast<Element>(ticon));
+            trashName->add(std::static_pointer_cast<Element>(MakeText("回收站", 13)));
+            auto trashGrid = MakeRowGrid({
+                MakeFixedText("", 28, 12),
+                trashName,
+                MakeFixedText("—", 90, 13, Color::fromRgb(0x5F6368)),
+                MakeFixedText("—", 150, 13, Color::fromRgb(0x5F6368)),
+                MakeBtn("打开", [this] { OpenDirPath("@trash"); })});
+            auto trashBorder = std::make_shared<Border>();
+            trashBorder->setBackground(Color::fromRgb(0xFFFFFF));
+            trashBorder->setPadding(Thickness(12.0f, 6.0f, 12.0f, 6.0f));
+            trashBorder->setCornerRadius(6.0f);
+            trashBorder->setChild(std::static_pointer_cast<Element>(trashGrid));
+            list_->add(std::static_pointer_cast<Element>(trashBorder));
+        }
+        const std::string share = share_;
+        for (const auto& e : entries_) {
+            const std::string rel = e.path;
+            const bool checked = selected_.count(rel) != 0;
+            auto cb = MakeBtn(checked ? "☑" : "☐", [] {});
+            cb->setWidth(28);
+            cb->setHeight(26);
+            cb->setPadding(Thickness(2.0f, 0.0f, 2.0f, 0.0f));
+            cb->Click += [this, rel, weak = std::weak_ptr<Button>(cb)](
+                             Object&, EventArgs&) {
+                if (selected_.count(rel) != 0) {
+                    selected_.erase(rel);
+                    if (auto b = weak.lock())
+                        b->setContent(std::make_shared<String>("☐"));
+                } else {
+                    selected_.insert(rel);
+                    if (auto b = weak.lock())
+                        b->setContent(std::make_shared<String>("☑"));
+                }
+                UpdateBatchBar();
+            };
+            rowChecks_.push_back({rel, cb});
+            auto grid = MakeRowGrid({
+                cb,
+                MakeNameCell(e, share),
+                MakeFixedText(e.isDir ? "—" : HumanSize(e.size), 90, 13,
+                              Color::fromRgb(0x5F6368)),
+                MakeFixedText(TimeStr(e.mtime), 150, 13, Color::fromRgb(0x5F6368)),
+                MakeActsCell(e, share)});
+            auto border = std::make_shared<Border>();
+            border->setBackground(Color::fromRgb(0xFFFFFF));
+            border->setPadding(Thickness(12.0f, 6.0f, 12.0f, 6.0f));
+            border->setCornerRadius(6.0f);
+            border->setChild(std::static_pointer_cast<Element>(grid));
+            list_->add(std::static_pointer_cast<Element>(border));
+        }
+        UpdateBatchBar();
+    }
+
+    void RenderGrid() {
+        auto grid = std::make_shared<Grid>();
+        constexpr int kCols = 5;
+        const int totalCards =
+            static_cast<int>(entries_.size()) +
+            ((share_ == "@private" && path_.empty()) ? 1 : 0);
+        const int rows = (totalCards + kCols - 1) / kCols;
+        for (int c = 0; c < kCols; ++c)
+            grid->columnDefinitions().push_back({GridLength::Pixel(164)});
+        for (int r = 0; r < rows; ++r)
+            grid->rowDefinitions().push_back({GridLength::Pixel(160)});
+        grid->setColumnSpacing(8);
+        grid->setRowSpacing(8);
+        int cell = 0;
+        auto addCard = [&](const std::string& name, const std::string& sub,
+                           const std::string& glyph, std::function<void()> onClick) {
+            auto card = std::make_shared<StackPanel>();
+            card->setOrientation(Orientation::Vertical);
+            card->setSpacing(3);
+            card->setWidth(156);
+            auto frame = std::make_shared<Border>();
+            frame->setWidth(156);
+            frame->setHeight(105);
+            frame->setCornerRadius(8.0f);
+            frame->setBackground(Color::fromRgb(0xF3F4F6));
+            auto icon = std::make_shared<FontIcon>();
+            icon->setGlyph(glyph);
+            icon->setFontSize(38);
+            icon->setHorizontalAlignment(HorizontalAlignment::Center);
+            icon->setVerticalAlignment(VerticalAlignment::Center);
+            frame->setChild(std::static_pointer_cast<Element>(icon));
+            card->add(std::static_pointer_cast<Element>(frame));
+            auto cap = MakeText(name, 12);
+            cap->setWidth(156);
+            cap->setTextWrapping(render::TextWrapping::NoWrap);
+            cap->setTextTrimming(render::TextTrimming::CharacterEllipsis);
+            card->add(std::static_pointer_cast<Element>(cap));
+            auto meta = MakeMuted(sub, 10);
+            meta->setWidth(156);
+            card->add(std::static_pointer_cast<Element>(meta));
+            card->MouseDown += [onClick](Object&, MouseEventArgs&) { onClick(); };
+            Grid::setColumn(card.get(), cell % kCols);
+            Grid::setRow(card.get(), cell / kCols);
+            grid->add(std::static_pointer_cast<Element>(card));
+            ++cell;
+        };
+        if (share_ == "@private" && path_.empty()) {
+            addCard("回收站", "已删除的文件与文件夹", "\uE74D",
+                    [this] { OpenDirPath("@trash"); });
+        }
+        const std::string share = share_;
+        for (const auto& e : entries_) {
+            const std::string name = e.name;
+            const std::string path = e.path;
+            if (e.isDir) {
+                addCard(name, "目录", "\uE8B7",
+                        [this, path] { OpenDirPath(path); });
+            } else {
+                addCard(name, HumanSize(e.size), "\uE8A5",
+                        [this, name, path, share] { ShowDetail(name, path, share); });
+            }
+        }
+        list_->add(std::static_pointer_cast<Element>(grid));
+    }
+
+    void ClearSelection() {
+        selected_.clear();
+        for (auto& item : rowChecks_)
+            if (auto cb = item.second.lock())
+                cb->setContent(std::make_shared<String>("☐"));
+        if (selAllBox_)
+            selAllBox_->setContent(std::make_shared<String>("☐"));
+        UpdateBatchBar();
+    }
+
+    void SelectAll(bool on) {
+        selected_.clear();
+        if (on) {
+            for (const auto& e : entries_) selected_.insert(e.path);
+        }
+        for (auto& item : rowChecks_) {
+            if (auto cb = item.second.lock())
+                cb->setContent(std::make_shared<String>(on ? "☑" : "☐"));
+        }
+        UpdateBatchBar();
+    }
+
+    void UpdateBatchBar() {
+        const size_t count = selected_.size();
+        const bool show = count > 0 && view_ == "list" && !favMode_ && !IsTrash();
+        if (batchBar_) {
+            batchBar_->setVisibility(show ? Visibility::Visible : Visibility::Collapsed);
+        }
+        if (batchInfo_)
+            batchInfo_->setText("已选 " + std::to_string(count) + " 项");
+        if (selAllBox_ && !entries_.empty() && view_ == "list" && !favMode_ &&
+            !IsTrash()) {
+            selAllBox_->setContent(std::make_shared<String>(
+                count == entries_.size() ? "☑" : "☐"));
+        }
+    }
+
+    void BatchDownload() {
+        if (selected_.empty()) return;
+        const std::string share = share_;
+        const std::string dir = HomeDir() + "/Downloads";
+        lrd::MakeDirsUtf8(dir);
+        struct Job {
+            std::string rel, name;
+            bool isDir = false;
+        };
+        auto jobs = std::make_shared<std::vector<Job>>();
+        for (const auto& e : entries_) {
+            if (selected_.count(e.path) != 0)
+                jobs->push_back({e.path, e.name, e.isDir});
+        }
+        if (jobs->empty()) return;
+        SetStatus(dlStatus_, "批量下载 " + std::to_string(jobs->size()) + " 项…");
+        auto okCount = std::make_shared<int>(0);
+        auto err = std::make_shared<std::string>();
+        ShellCtx::RunAsync(
+            [this, jobs, share, dir, okCount, err] {
+                lrd::LinasApi api = ctx_.api();
+                for (const auto& job : *jobs) {
+                    const std::string save = UniqueSavePath(
+                        dir, job.isDir ? job.name + ".zip" : job.name);
+                    size_t size = 0;
+                    std::string e;
+                    const bool ok = job.isDir
+                        ? api.fileZipDownload(share, job.rel, save, &size, e)
+                        : api.fileDownload(share, job.rel, save, &size, e);
+                    if (ok) ++*okCount;
+                    else *err += (err->empty() ? "" : "；") + job.rel + "：" + e;
+                }
+            },
+            [this, okCount, err, jobs, dir] {
+                if (err->empty()) {
+                    SetStatus(dlStatus_, "批量下载完成 " + std::to_string(*okCount) +
+                                              " 项 → " + dir);
+                } else {
+                    SetStatus(dlStatus_, "批量下载完成 " + std::to_string(*okCount) +
+                                              " / " + std::to_string(jobs->size()) +
+                                              " 项；失败：" + *err, true);
+                }
+            });
+    }
+
+    void BatchFavorite() {
+        if (selected_.empty()) return;
+        const std::string share = share_;
+        auto paths = std::make_shared<std::vector<std::string>>(selected_.begin(),
+                                                                selected_.end());
+        auto okCount = std::make_shared<int>(0);
+        SetStatus(dlStatus_, "批量收藏 " + std::to_string(paths->size()) + " 项…");
+        ShellCtx::RunAsync(
+            [this, paths, share, okCount] {
+                lrd::LinasApi api = ctx_.api();
+                std::vector<std::string> tags;
+                for (const auto& rel : *paths) {
+                    std::string e;
+                    if (api.fileFavorite(share, rel, true, tags, e)) ++*okCount;
+                }
+            },
+            [this, okCount, self = shared_from_this(), paths] {
+                SetStatus(dlStatus_, "已收藏 " + std::to_string(*okCount) + " / " +
+                                          std::to_string(paths->size()) + " 项");
+                ClearSelection();
+                Load();
+            });
+    }
+
+    void LoadFavorites() {
+        SetStatus(status_, "读取收藏夹…");
+        auto favs = std::make_shared<std::vector<lrd::LinasApi::FileFavorite>>();
+        auto err = std::make_shared<std::string>();
+        ShellCtx::RunAsync(
+            [this, favs, err, self = shared_from_this()] {
+                lrd::LinasApi api = ctx_.api();
+                api.fileFavorites(*favs, *err);
+            },
+            [this, favs, err, self = shared_from_this()] {
+                if (!favMode_) return;
+                favEntries_ = *favs;
+                favErr_ = *err;
+                RenderFavorites();
+            });
+    }
+
+    std::string ShareKeyOf(const std::string& root) const {
+        for (const auto& r : roots_)
+            if (r.key == root) return r.key;
+        if (root.rfind("mount:", 0) == 0) return root;
+        return root.empty() ? std::string("@private") : root;
+    }
+
+    void RenderFavorites() {
+        UpdateHead();
+        if (headerBorder_)
+            headerBorder_->setVisibility(Visibility::Collapsed);
+        if (batchBar_) batchBar_->setVisibility(Visibility::Collapsed);
+        list_->clear();
+        if (!favErr_.empty()) {
+            SetStatus(status_, favErr_, true);
+            list_->add(MakeMuted(favErr_, 13));
+            return;
+        }
+        SetStatus(status_, "收藏夹 · " + std::to_string(favEntries_.size()) + " 项");
+        if (favEntries_.empty()) {
+            list_->add(MakeMuted("还没有收藏任何文件", 13));
+            return;
+        }
+        for (const auto& f : favEntries_) {
+            const std::string shareKey = ShareKeyOf(f.root);
+            auto nameCell = std::make_shared<StackPanel>();
+            nameCell->setOrientation(Orientation::Vertical);
+            nameCell->setSpacing(2);
+            auto nameRow = std::make_shared<StackPanel>();
+            nameRow->setOrientation(Orientation::Horizontal);
+            nameRow->setSpacing(6);
+            auto icon = std::make_shared<FontIcon>();
+            icon->setGlyph(f.isDir ? "\uE8B7" : "\uE8A5");
+            icon->setFontSize(14);
+            nameRow->add(std::static_pointer_cast<Element>(icon));
+            nameRow->add(std::static_pointer_cast<Element>(
+                MakeText(f.name.empty() ? f.path : f.name, 13)));
+            nameCell->add(std::static_pointer_cast<Element>(nameRow));
+            std::string loc = shareKey + " / " + f.path;
+            if (!f.tags.empty()) {
+                loc += "　标签：" ;
+                for (size_t i = 0; i < f.tags.size(); ++i)
+                    loc += (i == 0 ? "" : " / ") + f.tags[i];
+            }
+            nameCell->add(std::static_pointer_cast<Element>(MakeMuted(loc, 11)));
+            auto acts = std::make_shared<StackPanel>();
+            acts->setOrientation(Orientation::Horizontal);
+            acts->setSpacing(4);
+            if (f.isDir) {
+                acts->add(MakeBtn("打开", [this, shareKey, path = f.path] {
+                    favMode_ = false;
+                    share_ = shareKey;
+                    path_ = path;
+                    selected_.clear();
+                    Load();
+                }));
+            } else {
+                lrd::LinasApi::FileEntry entry;
+                entry.name = f.name;
+                entry.path = f.path;
+                entry.isDir = false;
+                entry.size = f.size;
+                acts->add(MakeBtn("下载", [this, entry, shareKey] {
+                    Download(entry, shareKey);
+                }));
+            }
+            acts->add(MakeBtn("详情", [this, f, shareKey] {
+                ShowDetail(f.name, f.path, shareKey);
+            }));
+            acts->add(MakeBtn("取消收藏", [this, f, shareKey] {
+                ToggleFavorite(shareKey, f.path, false);
+            }));
+            auto grid = MakeRowGrid({
+                MakeFixedText("", 28, 12),
+                nameCell,
+                MakeFixedText(f.isDir ? "—" : HumanSize(f.size), 90, 13,
+                              Color::fromRgb(0x5F6368)),
+                MakeFixedText(TimeStr(f.mtime), 150, 13, Color::fromRgb(0x5F6368)),
+                acts});
+            auto border = std::make_shared<Border>();
+            border->setBackground(Color::fromRgb(0xFFFFFF));
+            border->setPadding(Thickness(12.0f, 6.0f, 12.0f, 6.0f));
+            border->setCornerRadius(6.0f);
+            border->setChild(std::static_pointer_cast<Element>(grid));
+            list_->add(std::static_pointer_cast<Element>(border));
+        }
+    }
+
+    void LoadTrash() {
+        SetStatus(status_, "读取回收站…");
+        auto rows = std::make_shared<std::vector<std::map<std::string, std::string>>>();
+        auto enabled = std::make_shared<bool>(true);
+        ShellCtx::RunAsync(
+            [this, rows, enabled, self = shared_from_this()] {
+                lrd::LinasApi api = ctx_.api();
+                api.trashRows(*rows, *enabled);
+            },
+            [this, rows, enabled, self = shared_from_this()] {
+                if (!IsTrash()) return;
+                trashRows_ = *rows;
+                trashEnabled_ = *enabled;
+                RenderTrash();
+            });
+    }
+
+    void RenderTrash() {
+        UpdateHead();
+        if (headerBorder_)
+            headerBorder_->setVisibility(Visibility::Collapsed);
+        if (batchBar_) batchBar_->setVisibility(Visibility::Collapsed);
+        list_->clear();
+        if (!trashEnabled_) {
+            SetStatus(status_, "回收站未启用", true);
+            list_->add(MakeMuted("回收站功能未启用", 13));
+            return;
+        }
+        SetStatus(status_, "回收站 · " + std::to_string(trashRows_.size()) + " 项");
+        if (trashRows_.empty()) {
+            list_->add(MakeMuted("回收站为空", 13));
+            return;
+        }
+        for (const auto& row : trashRows_) {
+            const std::string share = row.count("share") && !row.at("share").empty()
+                                          ? row.at("share") : std::string("@private");
+            const std::string id = row.count("id") ? row.at("id") : "";
+            const std::string path = row.count("path") ? row.at("path") : "";
+            const bool isDir = row.count("isDir") && row.at("isDir") == "true";
+            long long size = 0;
+            if (row.count("size")) size = std::atoll(row.at("size").c_str());
+            const std::string ts = row.count("ts") ? row.at("ts") : "";
+            auto line = std::make_shared<StackPanel>();
+            line->setOrientation(Orientation::Horizontal);
+            line->setSpacing(12);
+            auto pathCell = MakeText(path, 13);
+            pathCell->setWidth(360);
+            pathCell->setTextWrapping(render::TextWrapping::NoWrap);
+            pathCell->setTextTrimming(render::TextTrimming::CharacterEllipsis);
+            line->add(std::static_pointer_cast<Element>(pathCell));
+            line->add(MakeFixedText(isDir ? "目录" : "文件", 60, 12,
+                                    Color::fromRgb(0x5F6368)));
+            line->add(MakeFixedText(isDir ? "—" : HumanSize(size), 90, 12,
+                                    Color::fromRgb(0x5F6368)));
+            line->add(MakeFixedText(ts.empty() ? "—" : ts, 150, 12,
+                                    Color::fromRgb(0x5F6368)));
+            if (!id.empty()) {
+                line->add(MakeBtn("还原", [this, share, id] {
+                    ShellCtx::RunAsync([this, share, id] {
+                        lrd::LinasApi api = ctx_.api();
+                        std::string e;
+                        api.trashRestore(share, id, e);
+                    }, [this, self = shared_from_this()] { Load(); });
+                }));
+                line->add(MakeBtn("彻底删除", [this, share, id] {
+                    ShellCtx::RunAsync([this, share, id] {
+                        lrd::LinasApi api = ctx_.api();
+                        std::string e;
+                        api.trashPurgeOne(share, id, e);
+                    }, [this, self = shared_from_this()] { Load(); });
+                }));
+            }
+            list_->add(MakeRow(line));
+        }
+    }
+
+    void ShowDetail(const std::string& name, const std::string& rel,
+                    const std::string& share) {
+        auto detail = std::make_shared<lrd::LinasApi::FileDetail>();
+        auto err = std::make_shared<std::string>();
+        ShellCtx::RunAsync(
+            [this, detail, err, share, rel] {
+                lrd::LinasApi api = ctx_.api();
+                api.fileDetail(share, rel, *detail, *err);
+            },
+            [this, detail, err, name, rel, share,
+             self = shared_from_this()] {
+                if (!ctx_.window) return;
+                auto rootGrid = std::dynamic_pointer_cast<Grid>(
+                    ctx_.window->content());
+                if (!rootGrid) return;
+                auto overlay = std::make_shared<Grid>();
+                overlay->setBackground(Color::fromArgb(0x8C000000));
+                Grid::setColumnSpan(overlay.get(), 2);
+                auto card = std::make_shared<Border>();
+                card->setBackground(Color::fromRgb(0xFFFFFF));
+                card->setCornerRadius(12.0f);
+                card->setPadding(Thickness(18.0f));
+                card->setMinWidth(520.0f);
+                card->setMaxWidth(680.0f);
+                card->setHorizontalAlignment(HorizontalAlignment::Center);
+                card->setVerticalAlignment(VerticalAlignment::Center);
+                auto stack = std::make_shared<StackPanel>();
+                stack->setOrientation(Orientation::Vertical);
+                stack->setSpacing(8);
+                auto head = std::make_shared<Grid>();
+                head->columns({GridLength::Star(1), GridLength::Auto});
+                auto title = MakeText(
+                    detail->name.empty() ? name : detail->name, 17);
+                Grid::setColumn(title.get(), 0);
+                head->add(std::static_pointer_cast<Element>(title));
+                std::weak_ptr<Grid> weakOverlay = overlay;
+                auto close = MakeBtn("✕", [this, weakOverlay] {
+                    if (auto ov = weakOverlay.lock()) {
+                        if (auto root = std::dynamic_pointer_cast<Grid>(
+                                ctx_.window ? ctx_.window->content() : nullptr))
+                            root->remove(ov.get());
+                    }
+                });
+                Grid::setColumn(close.get(), 1);
+                head->add(std::static_pointer_cast<Element>(close));
+                stack->add(std::static_pointer_cast<Element>(head));
+                if (!err->empty()) {
+                    stack->add(std::static_pointer_cast<Element>(
+                        MakeMuted("读取详情失败：" + *err, 12)));
+                } else {
+                    auto addField = [&](const std::string& key,
+                                        const std::string& value) {
+                        stack->add(std::static_pointer_cast<Element>(MakeMuted(
+                            key + "：" + value, 12)));
+                    };
+                    addField("路径", detail->path.empty() ? rel : detail->path);
+                    addField("位置", detail->share.empty() ? share : detail->share);
+                    addField("类型", detail->isDir ? "目录" : "文件");
+                    addField("大小", detail->isDir ? "—" : HumanSize(detail->size));
+                    addField("修改时间", TimeStr(detail->mtime));
+                    addField("版本", std::to_string(detail->version) + "（历史 " +
+                                         std::to_string(detail->versionCount) + " 个）");
+                    if (!detail->hash.empty())
+                        addField("哈希", detail->hash);
+                    addField("收藏", detail->favorite ? "是" : "否");
+                }
+                card->setChild(std::static_pointer_cast<Element>(stack));
+                overlay->add(std::static_pointer_cast<Element>(card));
+                if (!detail->isDir && !err->empty()) {
+                    // 占位保持返回类型一致
+                }
+                rootGrid->add(std::static_pointer_cast<Element>(overlay));
+            });
+    }
+
     void GoUp() {
         const size_t slash = path_.rfind('/');
         path_ = slash == std::string::npos ? "" : path_.substr(0, slash);
+        selected_.clear();
+        pendingDelete_.clear();
         Load();
     }
 
@@ -1009,16 +1653,56 @@ public:
         });
     }
 
+    void DownloadZip(const std::string& name, const std::string& share,
+                     const std::string& rel) {
+        const std::string dir = HomeDir() + "/Downloads";
+        lrd::MakeDirsUtf8(dir);
+        const std::string savePath = UniqueSavePath(dir, name + ".zip");
+        SetStatus(dlStatus_, "打包下载：" + name + " → " + savePath);
+        auto status = dlStatus_;
+        ShellCtx::RunAsync(
+            [this, share, rel, savePath, status] {
+                lrd::LinasApi api = ctx_.api();
+                size_t size = 0;
+                std::string err;
+                api.fileZipDownload(share, rel, savePath, &size, err);
+                Dispatcher::instance().beginInvoke([status, savePath, size, err] {
+                    SetStatus(status,
+                              err.empty()
+                                  ? "下载完成：" + savePath + "（" +
+                                        HumanSize(static_cast<long long>(size)) + "）"
+                                  : "下载失败：" + err,
+                              !err.empty());
+                });
+            },
+            [] {});
+    }
+
     ShellCtx& ctx_;
     std::string share_;
     std::string path_;
     bool writable_ = false;
+    bool favMode_ = false;
+    std::string view_ = "list";
     std::string pendingDelete_;          // 待确认删除的相对路径
+    std::string selKey_;
+    std::string err_;
+    bool suppressLoc_ = false;
+    bool suppressSel_ = false;
     std::vector<lrd::LinasApi::FileRoot> roots_;
+    std::vector<lrd::LinasApi::FileEntry> entries_;
+    std::vector<lrd::LinasApi::FileFavorite> favEntries_;
+    std::string favErr_;
+    std::vector<std::map<std::string, std::string>> trashRows_;
+    bool trashEnabled_ = true;
+    std::set<std::string> favorites_;
+    std::set<std::string> selected_;
+    std::vector<std::pair<std::string, std::weak_ptr<Button>>> rowChecks_;
 
     std::shared_ptr<StackPanel> rootsRow_;
     std::shared_ptr<Button> upBtn_;
     std::shared_ptr<Button> refreshBtn_;
+    std::shared_ptr<Button> viewBtn_;
     std::shared_ptr<TextBlock> pathLabel_;
     std::shared_ptr<FontIcon> rootGlyph_;
     std::shared_ptr<TextBlock> kindLabel_;
@@ -1031,6 +1715,11 @@ public:
     std::shared_ptr<TextBlock> status_;
     std::shared_ptr<StackPanel> list_;
     std::shared_ptr<TextBlock> dlStatus_;
+    std::shared_ptr<StackPanel> batchBar_;
+    std::shared_ptr<TextBlock> batchInfo_;
+    std::shared_ptr<Button> selAllBox_;
+    std::shared_ptr<Border> headerBorder_;
+    std::shared_ptr<StackPanel> headActions_;
 };
 
 } // namespace
