@@ -63,6 +63,12 @@ class MediaGroupingTest {
     }
 
     @Test
+    fun placeFilterUsesCityOrGrid() {
+        assertEquals(null to "上海", placeFilterOf("上海"))
+        assertEquals("31.23040,121.47370" to null, placeFilterOf("31.23040,121.47370"))
+    }
+
+    @Test
     fun captionSkipsEmptyParts() {
         assertEquals("", mediaCaption(MediaItem(path = "a")))
         val caption = mediaCaption(

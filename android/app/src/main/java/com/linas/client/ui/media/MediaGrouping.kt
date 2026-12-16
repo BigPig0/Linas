@@ -69,6 +69,13 @@ private val VIDEO_FORMATS = setOf(
  * 录像判断：列表接口给 `kind`，收藏列表不带 `kind`，只能按扩展名兜底。
  * 是录像的缩略图加播放角标，点击走 ExoPlayer 原文件播放而不是看图器。
  */
+/**
+ * 地点相册的分组键：服务端地点表启用时 `by=place` 返回城市名（用 `city=` 过滤），
+ * 否则是 `lat,lon`（~1km 网格，用 `place=` 过滤）。返回 (place, city)。
+ */
+internal fun placeFilterOf(key: String): Pair<String?, String?> =
+    if (key.contains(',')) key to null else null to key
+
 internal fun isVideoItem(item: MediaItem): Boolean =
     item.kind == "video" ||
         (item.kind.isEmpty() && item.format.lowercase() in VIDEO_FORMATS)

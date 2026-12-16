@@ -482,7 +482,7 @@ class LinasApi(
      * [kind] 为 `image` 或 `video`；总数来自 `X-Total-Count` 响应头。
      * 过滤参数与服务端 `/api/media` 同名：文件名 [query]、扩展名 [format]、仅含定位 [geo]、
      * 相册 [album]（date=YYYY-MM / day=YYYY-MM-DD）、AI 标注 [ai]（`object` 或 `object:车`）、
-     * 地点网格 [place]（`lat,lon`）、时间区间 [from]/[to]（秒）。
+     * 地点网格 [place]（`lat,lon`）、城市 [city]（需服务端地点表）、时间区间 [from]/[to]（秒）。
      */
     suspend fun media(
         offset: Int,
@@ -496,6 +496,7 @@ class LinasApi(
         album: String? = null,
         ai: String? = null,
         place: String? = null,
+        city: String? = null,
         from: Long = 0,
         to: Long = 0,
     ): MediaPage = io {
@@ -511,6 +512,7 @@ class LinasApi(
             if (!album.isNullOrEmpty()) append("&album=").append(encode(album))
             if (!ai.isNullOrEmpty()) append("&ai=").append(encode(ai))
             if (!place.isNullOrEmpty()) append("&place=").append(encode(place))
+            if (!city.isNullOrEmpty()) append("&city=").append(encode(city))
             if (from > 0) append("&from=").append(from)
             if (to > 0) append("&to=").append(to)
         }

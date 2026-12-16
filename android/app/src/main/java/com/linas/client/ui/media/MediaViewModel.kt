@@ -495,6 +495,8 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
                         )
                     }
                 } else {
+                    val placeFilter = album?.takeIf { it.by == "place" }?.key
+                        ?.let { placeFilterOf(it) }
                     val page = api.media(
                         offset = offset,
                         limit = PAGE_SIZE,
@@ -507,7 +509,8 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
                         album = album?.takeIf { it.by == "date" || it.by == "day" }?.key,
                         ai = album?.takeIf { it.by != "date" && it.by != "day" && it.by != "place" }
                             ?.let { "${it.by}:${it.key}" },
-                        place = album?.takeIf { it.by == "place" }?.key,
+                        place = placeFilter?.first,
+                        city = placeFilter?.second,
                     )
                     nextOffset = offset + page.items.size
                     loadedQuery = query
