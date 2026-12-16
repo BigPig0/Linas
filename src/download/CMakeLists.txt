@@ -38,9 +38,7 @@ if(LINAS_HAS_BT)
         -DTORRENT_SSL_PEERS
         -DOPENSSL_NO_SSL2
         -DBOOST_ALL_NO_LIB)
-    target_link_libraries(linas_download PRIVATE ${LINAS_TORRENT_LIB})
-    # 静态 libtorrent 的传递依赖（Boost 静态库与前缀内 OpenSSL；未引用时为空自动跳过）
-    foreach(_bt_dep ${LINAS_BT_EXTRA_LIBS})
-        target_link_libraries(linas_download PRIVATE ${_bt_dep})
-    endforeach()
+    # 传递依赖已由 LinasDeps 组装为 LINAS_BT_LINK_LIBS（cmake 包目标或手工列表，
+    # 顺序：libtorrent 在前、OpenSSL/boost 静态库在后，满足静态归档从左到右解析）
+    target_link_libraries(linas_download PRIVATE ${LINAS_BT_LINK_LIBS})
 endif()
