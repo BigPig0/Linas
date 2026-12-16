@@ -403,6 +403,24 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
         return true
     }
 
+    /** 随机播放：从当前列表里换一首其它歌曲（单曲列表返回 false）。 */
+    fun playRandom(except: VideoItem): Boolean {
+        val songs = _state.value.items.filter { it.kind == except.kind && it.id != except.id }
+        if (songs.isEmpty()) return false
+        _state.update { it.copy(playing = songs.random()) }
+        return true
+    }
+
+    /** 列表循环：回到第一首（已是第一首时返回 false，避免重复触发）。 */
+    fun playFirst(): Boolean {
+        val current = _state.value
+        val playing = current.playing ?: return false
+        val first = current.items.firstOrNull { it.kind == playing.kind } ?: return false
+        if (first.id == playing.id) return false
+        _state.update { it.copy(playing = first) }
+        return true
+    }
+
     /** 某首歌的歌词（空串 = 没有）；LRC 或纯文本。 */
     suspend fun lyrics(item: VideoItem): AudioLyrics = api.audioLyrics(item.id)
 

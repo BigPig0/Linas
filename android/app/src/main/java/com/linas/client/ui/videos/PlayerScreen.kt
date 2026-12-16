@@ -119,6 +119,9 @@ fun PlayerScreen(
     /** 演职员/预告片/相似推荐弹窗。 */
     var discoverOpen by remember(item.kind, item.id) { mutableStateOf(false) }
 
+    /** 音乐播放模式：0 顺序 / 1 循环 / 2 随机 / 3 单曲（播放器会话内保持）。 */
+    var audioMode by remember { mutableIntStateOf(0) }
+
     // 详情：字幕清单、容器音轨、片单状态与下一集
     LaunchedEffect(item.kind, item.id) {
         val info = runCatching { viewModel.detail(item) }.getOrNull()
@@ -143,9 +146,17 @@ fun PlayerScreen(
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
-                // 音乐：单曲放完自动续下一首（列表没了就停在结尾）
+                // 音乐：按播放模式处理单曲结束（顺序/循环/随机/单曲）
                 if (item.kind == "audio" && playbackState == Player.STATE_ENDED) {
-                    viewModel.playNeighbor(1)
+                    when (audioMode) {
+                        3 -> {
+                            exoPlayer.seekTo(0)
+                            exoPlayer.play()
+                        }
+                        2 -> viewModel.playRandom(item)
+                        1 -> if (!viewModel.playNeighbor(1)) viewModel.playFirst()
+                        else -> viewModel.playNeighbor(1)
+                    }
                 }
             }
 
@@ -468,6 +479,22 @@ fun PlayerScreen(
                 ) {
                     Text(
                         text = if (showLyrics) "封面" else "歌词",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                    )
+                }
+                TextButton(
+                    onClick = { audioMode = (audioMode + 1) % 4 },
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = when (audioMode) {
+                            1 -> "循环"
+                            2 -> "随机"
+                            3 -> "单曲"
+                            else -> "顺序"
+                        },
                         color = Color.White,
                         style = MaterialTheme.typography.labelMedium,
                         maxLines = 1,
