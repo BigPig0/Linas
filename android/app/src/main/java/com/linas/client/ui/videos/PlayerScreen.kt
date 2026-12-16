@@ -1,5 +1,6 @@
 package com.linas.client.ui.videos
 
+import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -12,20 +13,28 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicatorButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -47,6 +56,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.C
@@ -61,6 +71,7 @@ import androidx.media3.ui.PlayerView
 import com.linas.api.AudioLyrics
 import com.linas.api.AudioTrack
 import com.linas.api.VideoDetail
+import com.linas.api.VideoDiscover
 import com.linas.api.VideoItem
 import com.linas.client.R
 import kotlinx.coroutines.delay
@@ -104,6 +115,9 @@ fun PlayerScreen(
 
     /** 当前条目是否在片单（来自详情，操作成功后才翻转）。 */
     var watchlisted by remember(item.kind, item.id) { mutableStateOf(false) }
+
+    /** 演职员/预告片/相似推荐弹窗。 */
+    var discoverOpen by remember(item.kind, item.id) { mutableStateOf(false) }
 
     // 详情：字幕清单、容器音轨、片单状态与下一集
     LaunchedEffect(item.kind, item.id) {
@@ -566,6 +580,15 @@ fun PlayerScreen(
                     }
                 }
             }
+            if (item.kind != "audio") {
+                IconButton(onClick = { discoverOpen = true }) {
+                    Icon(
+                        Icons.Filled.Info,
+                        contentDescription = "演职员与推荐",
+                        tint = Color.White,
+                    )
+                }
+            }
         }
 
         failure?.let {
@@ -578,6 +601,13 @@ fun PlayerScreen(
                     .padding(start = 16.dp, end = 16.dp, bottom = 96.dp),
             )
         }
+    }
+
+    if (discoverOpen) {
+        DiscoverDialog(
+            load = { viewModel.discover(item) },
+            onDismiss = { discoverOpen = false },
+        )
     }
 }
 
@@ -656,4 +686,130 @@ private fun audioLabel(track: AudioTrack): String {
         }
     }
     return parts.joinToString(" · ")
+}
+
+/** 演职员 / 预告片 / 相似推荐（`/api/videos/discover`，服务端未启用刮削时提示失败）。 */
+@Composable
+private fun DiscoverDialog(
+    load: suspend () -> VideoDiscover,
+    onDismiss: () -> Unit,
+) {
+    var loading by remember { mutableStateOf(true) }
+    var failed by remember { mutableStateOf<String?>(null) }
+    var data by remember { mutableStateOf<VideoDiscover?>(null) }
+    val context = LocalContext.current
+
+    LaunchedEffect(Unit) {
+        loading = true
+        failed = null
+        try {
+            data = load()
+        } catch (e: Exception) {
+            failed = e.message ?: "查询失败"
+        } finally {
+            loading = false
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("演职员与推荐") },
+        text = {
+            Column(Modifier.fillMaxWidth()) {
+                if (loading) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+                failed?.let { reason ->
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "无法获取元数据（服务端可能未启用刮削）：$reason",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                data?.let { value ->
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 420.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        if (value.cast.isNotEmpty()) {
+                            Text("演职员", style = MaterialTheme.typography.bodyMedium)
+                            value.cast.forEach { member ->
+                                val role = member.role.takeIf { it.isNotBlank() }
+                                    ?.let { "（饰 $it）" }
+                                    .orEmpty()
+                                Text(
+                                    member.name + role,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.outline,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        value.trailer?.let { trailer ->
+                            TextButton(onClick = {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(trailer.url))
+                                    )
+                                }
+                            }) {
+                                Text("预告片：${trailer.name.ifBlank { "YouTube" }}")
+                            }
+                        }
+                        if (value.similar.isNotEmpty()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text("相似推荐", style = MaterialTheme.typography.bodyMedium)
+                            value.similar.forEach { similar ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    AsyncImage(
+                                        model = similar.poster,
+                                        contentDescription = null,
+                                        modifier = Modifier.width(40.dp).height(56.dp),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            similar.title,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        val meta = buildList {
+                                            if (similar.year > 0) add(similar.year.toString())
+                                            if (similar.rating > 0) add("★ %.1f".format(similar.rating))
+                                        }.joinToString(" · ")
+                                        if (meta.isNotEmpty()) {
+                                            Text(
+                                                meta,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.outline,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (value.cast.isEmpty() &&
+                            value.trailer == null &&
+                            value.similar.isEmpty()
+                        ) {
+                            Text(
+                                "没有可展示的元数据",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.outline,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+    )
 }

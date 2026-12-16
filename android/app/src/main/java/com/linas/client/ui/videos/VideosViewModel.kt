@@ -9,6 +9,7 @@ import com.linas.api.AudioAlbum
 import com.linas.api.AudioLyrics
 import com.linas.api.SeriesDetail
 import com.linas.api.SeriesItem
+import com.linas.api.VideoDiscover
 import com.linas.api.VideoFacets
 import com.linas.api.SubtitleTrack
 import com.linas.api.VideoDetail
@@ -101,6 +102,9 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
 
     /** 播放器详情：字幕清单与容器音轨。 */
     suspend fun detail(item: VideoItem): VideoDetail = api.videoDetail(item)
+
+    /** 演职员 / 预告片 / 相似推荐（TMDB）。 */
+    suspend fun discover(item: VideoItem): VideoDiscover = api.videoDiscover(item.id)
 
     fun posterUrl(item: VideoItem): String? = api.posterUrl(item)
 

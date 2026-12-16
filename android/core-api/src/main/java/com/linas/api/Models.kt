@@ -418,6 +418,29 @@ data class FavoriteTag(val tag: String = "", val count: Long = 0)
 @Serializable
 data class VideoPage(val total: Long = 0, val items: List<VideoItem> = emptyList())
 
+/** `/api/videos/discover`：TMDB 演职员 / 预告片 / 相似推荐（按需查询，不落库）。 */
+@Serializable
+data class DiscoverCast(val name: String = "", val role: String = "")
+
+@Serializable
+data class DiscoverTrailer(val name: String = "", val url: String = "")
+
+@Serializable
+data class DiscoverSimilar(
+    val id: Long = 0,
+    val title: String = "",
+    val year: Int = 0,
+    val rating: Double = 0.0,
+    val poster: String? = null,
+)
+
+@Serializable
+data class VideoDiscover(
+    val cast: List<DiscoverCast> = emptyList(),
+    val trailer: DiscoverTrailer? = null,
+    val similar: List<DiscoverSimilar> = emptyList(),
+)
+
 /** `/api/videos/facets`：库里出现过的类型与年份（影视才有，音乐为空）。 */
 @Serializable
 data class VideoFacets(
