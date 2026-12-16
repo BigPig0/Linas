@@ -207,6 +207,29 @@ class LinasApi(
         }
     }
 
+    /** 目录递归统计（文件数/子目录数/总大小）；挂载点没有这个接口。 */
+    suspend fun fileStats(root: FileRoot, path: String): FsStats = io {
+        check(!root.isMount) { "挂载点不支持目录统计" }
+        json.decodeFromString(
+            http.execute(
+                http.buildRequest("/api/files/stats?share=${encode(root.key)}&path=${encode(path)}")
+            )
+        )
+    }
+
+    /** 目录最近变更（时间倒序，服务端 limit 缺省较小）。 */
+    suspend fun fileActivity(root: FileRoot, path: String, limit: Int = 30): List<FsChange> = io {
+        check(!root.isMount) { "挂载点不支持变更记录" }
+        val body: FsActivity = json.decodeFromString(
+            http.execute(
+                http.buildRequest(
+                    "/api/files/activity?share=${encode(root.key)}&path=${encode(path)}&limit=$limit"
+                )
+            )
+        )
+        body.changes
+    }
+
     /** 移动/改名（同一 root 内）；挂载点没有移动接口，调用方需自行隐藏入口。 */
     suspend fun move(root: FileRoot, from: String, to: String) {
         io {

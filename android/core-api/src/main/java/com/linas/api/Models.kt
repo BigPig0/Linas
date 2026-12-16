@@ -294,6 +294,31 @@ internal data class MountRename(val mount: Int, val path: String, val newName: S
 @Serializable
 internal data class RenameBody(val newName: String)
 
+/** `GET /api/files/stats`：目录的递归统计（文件数/子目录数/总字节）。 */
+@Serializable
+data class FsStats(
+    val share: String = "",
+    val files: Long = 0,
+    val dirs: Long = 0,
+    val bytes: Long = 0,
+)
+
+/** `GET /api/files/activity` 的一条变更（op = create/update/delete/move/restore/trash/purge）。 */
+@Serializable
+data class FsChange(
+    val seq: Long = 0,
+    val op: String = "",
+    val path: String = "",
+    val oldPath: String? = null,
+    val source: String = "",
+    val version: Long = 0,
+    val size: Long = 0,
+    val ts: Long = 0,
+)
+
+@Serializable
+internal data class FsActivity(val changes: List<FsChange> = emptyList())
+
 /** `POST /api/files/move`：`from`/`to` 都是 share 内相对路径。 */
 @Serializable
 internal data class MoveBody(val from: String, val to: String)

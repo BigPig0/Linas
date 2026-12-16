@@ -81,7 +81,9 @@ import com.linas.api.FileFavorite
 import com.linas.api.FileRoot
 import com.linas.api.FileSearchHit
 import com.linas.api.FileVersionList
+import com.linas.api.FsChange
 import com.linas.api.FsPaths
+import com.linas.api.FsStats
 import com.linas.client.ui.common.formatSize
 import com.linas.client.ui.common.formatStamp
 import kotlinx.coroutines.launch
@@ -264,6 +266,7 @@ private fun Browser(
     var versionsTarget by remember { mutableStateOf<FileEntry?>(null) }
     var moveTarget by remember { mutableStateOf<FileEntry?>(null) }
     var batchDelete by remember { mutableStateOf(false) }
+    var infoTarget by remember { mutableStateOf<FileEntry?>(null) }
 
     val uploadLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -421,6 +424,8 @@ private fun Browser(
                         canVersions = state.root?.capabilities?.versions == true && !entry.isDir,
                         canMove = state.writable && state.root?.isMount == false,
                         canSelect = state.writable,
+                        canInfo = state.root?.isMount == false && entry.isDir,
+                        onInfo = { infoTarget = entry },
                         selectionMode = state.selectionMode,
                         selected = entry.name in state.selected,
                         onSelectMode = { viewModel.startSelection(entry) },
@@ -462,6 +467,15 @@ private fun Browser(
                 renameTarget = null
                 viewModel.rename(entry, name)
             },
+        )
+    }
+
+    infoTarget?.let { entry ->
+        FolderInfoDialog(
+            entry = entry,
+            loadStats = { viewModel.fileStats(entry) },
+            loadActivity = { viewModel.fileActivity(entry) },
+            onDismiss = { infoTarget = null },
         )
     }
 
@@ -968,6 +982,8 @@ private fun FileRow(
     canVersions: Boolean,
     canMove: Boolean,
     canSelect: Boolean,
+    canInfo: Boolean,
+    onInfo: () -> Unit,
     selectionMode: Boolean,
     selected: Boolean,
     onSelectMode: () -> Unit,
@@ -1034,6 +1050,15 @@ private fun FileRow(
                         onClick = {
                             menuOpen = false
                             onZip()
+                        },
+                    )
+                }
+                if (canInfo) {
+                    DropdownMenuItem(
+                        text = { Text("属性与最近活动") },
+                        onClick = {
+                            menuOpen = false
+                            onInfo()
                         },
                     )
                 }
@@ -1368,5 +1393,120 @@ private fun MoveDialog(
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("取消") }
         },
+    )
+}
+
+private fun changeOpLabel(op: String): String = when (op) {
+    "create" -> "新建"
+    "update" -> "修改"
+    "delete" -> "删除"
+    "move" -> "移动"
+    "restore" -> "还原"
+    "trash" -> "移入回收站"
+    "purge" -> "彻底删除"
+    else -> op
+}
+
+/** 目录属性：递归统计 + 最近 30 条变更（服务端 `/api/files/stats` + `/api/files/activity`）。 */
+@Composable
+private fun FolderInfoDialog(
+    entry: FileEntry,
+    loadStats: suspend () -> FsStats,
+    loadActivity: suspend () -> List<FsChange>,
+    onDismiss: () -> Unit,
+) {
+    var loading by remember { mutableStateOf(true) }
+    var failed by remember { mutableStateOf(false) }
+    var stats by remember { mutableStateOf<FsStats?>(null) }
+    var changes by remember { mutableStateOf<List<FsChange>>(emptyList()) }
+
+    LaunchedEffect(entry.name) {
+        loading = true
+        failed = false
+        try {
+            stats = loadStats()
+            changes = runCatching { loadActivity() }.getOrDefault(emptyList())
+        } catch (e: Exception) {
+            failed = true
+        } finally {
+            loading = false
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("属性与最近活动") },
+        text = {
+            Column(Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
+                Text(
+                    entry.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (loading) {
+                    Spacer(Modifier.height(6.dp))
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+                if (failed) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "读取目录信息失败",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                stats?.let { value ->
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "共 ${value.files} 个文件 · ${value.dirs} 个子文件夹 · ${formatSize(value.bytes)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline,
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                HorizontalDivider()
+                Spacer(Modifier.height(4.dp))
+                Text("最近活动", style = MaterialTheme.typography.bodyMedium)
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                    if (!loading && changes.isEmpty()) {
+                        Text(
+                            "暂无变更记录",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.outline,
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        )
+                    }
+                    changes.forEach { change ->
+                        Column(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                            Text(
+                                changeOpLabel(change.op) + " · " +
+                                    (change.oldPath?.takeIf { it.isNotBlank() }?.let {
+                                        "$it → ${change.path}"
+                                    } ?: change.path),
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val meta = buildList {
+                                val time = formatStamp(change.ts)
+                                if (time.isNotEmpty()) add(time)
+                                if (change.source.isNotBlank()) add(change.source)
+                                if (change.size > 0) add(formatSize(change.size))
+                            }.joinToString(" · ")
+                            if (meta.isNotEmpty()) {
+                                Text(
+                                    meta,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.outline,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
     )
 }

@@ -17,6 +17,8 @@ import com.linas.api.FileFavorite
 import com.linas.api.FileRoot
 import com.linas.api.FileSearchHit
 import com.linas.api.FileVersionList
+import com.linas.api.FsChange
+import com.linas.api.FsStats
 import com.linas.api.FsPaths
 import com.linas.api.ShareLinkCreated
 import com.linas.client.AppContainer
@@ -153,6 +155,20 @@ class FilesViewModel(
             _state.update { it.copy(message = "已重命名为「$target」") }
             refresh()
         }
+    }
+
+    /** 目录属性：递归统计（弹窗内调用，不改动列表状态）。 */
+    suspend fun fileStats(entry: FileEntry): FsStats {
+        val current = _state.value
+        val root = current.root ?: throw IllegalStateException("位置已关闭")
+        return api.fileStats(root, FsPaths.child(current.path, entry.name))
+    }
+
+    /** 目录最近变更。 */
+    suspend fun fileActivity(entry: FileEntry): List<FsChange> {
+        val current = _state.value
+        val root = current.root ?: throw IllegalStateException("位置已关闭")
+        return api.fileActivity(root, FsPaths.child(current.path, entry.name), limit = 30)
     }
 
     // ---------- 目录多选 ----------
