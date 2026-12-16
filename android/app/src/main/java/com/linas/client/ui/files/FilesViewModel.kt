@@ -65,6 +65,9 @@ data class FilesUiState(
     /** 收藏标签过滤：null = 全部，`-` = 仅「默认」。 */
     val favoriteTag: String? = null,
     val loadingFavorites: Boolean = false,
+    /** 目录排序：name / mtime / size（目录永远在前）。 */
+    val sortKey: String = "name",
+    val sortDesc: Boolean = false,
 )
 
 class FilesViewModel(
@@ -529,8 +532,22 @@ class FilesViewModel(
         run {
             val listing = api.list(root, path)
             _state.update {
-                it.copy(loading = false, entries = sortEntries(listing.entries), writable = listing.writable)
+                val sorted = sortEntries(listing.entries, it.sortKey, it.sortDesc)
+                it.copy(loading = false, entries = sorted, writable = listing.writable)
             }
+        }
+    }
+
+    /** 目录排序：同一键再点一次切升降序；换键时「名称」默认升序，时间/大小默认降序。 */
+    fun setSort(key: String) {
+        val current = _state.value
+        val nextDesc = if (current.sortKey == key) !current.sortDesc else key != "name"
+        _state.update {
+            it.copy(
+                sortKey = key,
+                sortDesc = nextDesc,
+                entries = sortEntries(it.entries, key, nextDesc),
+            )
         }
     }
 
@@ -595,10 +612,24 @@ class FilesViewModel(
         /** 小于这个大小的新文件仍走一次性 PUT，省掉 init/complete 两次往返。 */
         private const val RESUMABLE_THRESHOLD = 4L * 1024 * 1024
 
-        private fun sortEntries(entries: List<FileEntry>): List<FileEntry> =
-            entries.sortedWith(
-                compareByDescending<FileEntry> { it.isDir }.thenBy { it.name.lowercase() }
+        /** 目录永远在前；同名按名称兜底，保证稳定。 */
+        private fun sortEntries(
+            entries: List<FileEntry>,
+            key: String = "name",
+            desc: Boolean = false,
+        ): List<FileEntry> {
+            val base: Comparator<FileEntry> = when (key) {
+                "mtime" -> compareBy { it.mtime }
+                "size" -> compareBy { it.size }
+                else -> compareBy { it.name.lowercase() }
+            }
+            val ordered = if (desc) base.reversed() else base
+            return entries.sortedWith(
+                compareByDescending<FileEntry> { it.isDir }
+                    .then(ordered)
+                    .thenBy { it.name.lowercase() }
             )
+        }
 
         val Factory = viewModelFactory {
             initializer {

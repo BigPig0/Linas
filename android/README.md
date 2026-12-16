@@ -66,7 +66,7 @@ android/
 
 令牌用 Android Keystore 的 AES-GCM 加密后存 SharedPreferences（不上传、不明文）。
 
-## 当前范围（P0–P29）
+## 当前范围（P0–P30）
 
 已实现：
 

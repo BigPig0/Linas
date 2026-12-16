@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Create
+import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -298,6 +299,37 @@ private fun Browser(
             }
             IconButton(onClick = { creating = true }, enabled = state.writable) {
                 Icon(Icons.Filled.Create, contentDescription = "新建文件夹")
+            }
+            Box {
+                var sortOpen by remember { mutableStateOf(false) }
+                IconButton(onClick = { sortOpen = true }) {
+                    Icon(Icons.Filled.List, contentDescription = "排序")
+                }
+                DropdownMenu(
+                    expanded = sortOpen,
+                    onDismissRequest = { sortOpen = false },
+                ) {
+                    listOf(
+                        "name" to "名称",
+                        "mtime" to "修改时间",
+                        "size" to "大小",
+                    ).forEach { (key, label) ->
+                        DropdownMenuItem(
+                            text = {
+                                val arrow = when {
+                                    state.sortKey != key -> ""
+                                    state.sortDesc -> " ↓"
+                                    else -> " ↑"
+                                }
+                                Text(label + arrow)
+                            },
+                            onClick = {
+                                sortOpen = false
+                                viewModel.setSort(key)
+                            },
+                        )
+                    }
+                }
             }
             IconButton(onClick = { viewModel.refresh() }) {
                 Icon(Icons.Filled.Refresh, contentDescription = "刷新")
