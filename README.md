@@ -37,7 +37,7 @@ Lithium NAS —— 私有 NAS 系统的功能合集。Linas 不是单一程序�
 
 要求：CMake ≥ 3.14、C++20；所有依赖从安装前缀查找（不引用其他项目源码路径）。
 
-依赖顺序：libuv / pugixml / cJSON / mbedtls / sqlite3 / lua / hiredis / rabbitmq-c / osip → utilc / crypto / util / uvlogplus → uvnetplus / ludb → Linas。
+依赖顺序：libuv / pugixml / cJSON / mbedtls / sqlite3 / lua / luapp / hiredis / rabbitmq-c / osip → utilc / crypto / util / uvlogplus → uvnetplus / ludb → Linas。
 
 ```bash
 # Windows（PowerShell）
@@ -74,6 +74,7 @@ cmake --build $ROOT/build/Linas -j$(nproc)
 * mbedtls：TLS / SSH 加密。https://github.com/Mbed-TLS/mbedtls
 * SQLite3：元数据与配置存储。https://www.sqlite.org/
 * Lua：脚本引擎。https://www.lua.org/
+* luapp：Lua 的纯头文件 C++ 扩展（对象绑定与 STL 集成，随 thirdparty 一并构建）。https://gitee.com/ztwlla/thirdparty
 * hiredis：Redis 客户端。https://github.com/redis/hiredis
 * rabbitmq-c：AMQP 客户端。https://github.com/alanxz/rabbitmq-c
 * oSIP：SIP 协议栈。https://www.gnu.org/software/osip/
