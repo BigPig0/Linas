@@ -39,6 +39,8 @@ data class VideosUiState(
     val videoFilter: String = "all",
     /** 剧集列表（videoFilter=="series" 且 seriesKey==null 时展示）。 */
     val series: List<SeriesItem> = emptyList(),
+    /** 音乐快捷视图：all / continue（继续收听）/ played（最近播放）。 */
+    val audioFilter: String = "all",
     /** 非空 = 正在看某部剧的详情/选集。 */
     val seriesKey: String? = null,
     val seriesDetail: SeriesDetail? = null,
@@ -127,15 +129,38 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    /** 音乐页切分组：歌曲 / 专辑 / 歌手（会退出正在看的专辑/歌手）。 */
+    /** 音乐快捷视图：全部歌曲 / 继续收听 / 最近播放（只在「歌曲」分组下生效）。 */
+    fun setAudioFilter(filter: String) {
+        if (_state.value.kind != "audio") return
+        if (_state.value.audioFilter == filter) return
+        _state.update {
+            it.copy(
+                audioFilter = filter,
+                audioGroupBy = "",
+                albums = emptyList(),
+                groupKey = null,
+                groupTitle = "",
+                items = emptyList(),
+                total = 0,
+            )
+        }
+        nextOffset = 0
+        load(reset = true)
+    }
+
+    /** 音乐页切分组：歌曲 / 专辑 / 歌手（会退出正在看的专辑/歌手与快捷视图）。 */
     fun setAudioGroup(by: String) {
         if (_state.value.kind != "audio") return
         val current = _state.value
-        if (current.audioGroupBy == by && current.groupKey == null) return
+        if (current.audioGroupBy == by && current.groupKey == null &&
+            current.audioFilter == "all"
+        ) {
+            return
+        }
         _state.update {
             it.copy(
                 audioGroupBy = by,
-                albums = emptyList(),
+                audioFilter = "all",
                 groupKey = null,
                 groupTitle = "",
                 items = emptyList(),
@@ -215,6 +240,25 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
         _state.update { it.copy(playing = next) }
     }
 
+    /** 当前列表里的相邻曲目下标（只认同 kind），-1 = 不在列表里。 */
+    fun playingIndex(): Int {
+        val current = _state.value
+        val playing = current.playing ?: return -1
+        return current.items.indexOfFirst { it.id == playing.id && it.kind == playing.kind }
+    }
+
+    /** 上一首 / 下一首（delta = -1 / +1）；到头返回 false。单曲结束自动续下一首也用它。 */
+    fun playNeighbor(delta: Int): Boolean {
+        val current = _state.value
+        val playing = current.playing ?: return false
+        val songs = current.items.filter { it.kind == playing.kind }
+        val index = songs.indexOfFirst { it.id == playing.id }
+        if (index < 0) return false
+        val next = songs.getOrNull(index + delta) ?: return false
+        _state.update { it.copy(playing = next) }
+        return true
+    }
+
     /** 某首歌的歌词（空串 = 没有）；LRC 或纯文本。 */
     suspend fun lyrics(item: VideoItem): AudioLyrics = api.audioLyrics(item.id)
 
@@ -230,6 +274,7 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
                 total = 0,
                 playing = null,
                 audioGroupBy = "",
+                audioFilter = "all",
                 albums = emptyList(),
                 groupKey = null,
                 groupTitle = "",
@@ -250,6 +295,7 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
         if (current.loading || current.loadingMore) return
         // 专辑/歌手卡片列表与影视快捷视图都不分页
         if (current.kind == "audio" && current.audioGroupBy.isNotEmpty() && current.groupKey == null) return
+        if (current.kind == "audio" && current.audioFilter != "all") return
         if (current.kind.isEmpty() && current.videoFilter != "all") return
         if (current.items.size.toLong() >= current.total) return
         load(reset = false)
@@ -292,10 +338,12 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
         val groupBy = current.audioGroupBy
         val groupKey = current.groupKey
         val videoFilter = current.videoFilter
+        val audioFilter = current.audioFilter
         val albumsMode = kind == "audio" && groupBy.isNotEmpty() && groupKey == null
+        val audioShortcutMode = kind == "audio" && audioFilter != "all" && groupKey == null
         val seriesMode = kind.isEmpty() && videoFilter == "series" && current.seriesKey == null
         val shortcutMode = kind.isEmpty() && videoFilter != "all" && videoFilter != "series"
-        if ((albumsMode || seriesMode || shortcutMode) && !reset) return
+        if ((albumsMode || audioShortcutMode || seriesMode || shortcutMode) && !reset) return
         val offset = if (reset) 0 else nextOffset
         _state.update { it.copy(loading = reset, loadingMore = !reset, error = null) }
         viewModelScope.launch {
@@ -309,6 +357,21 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
                             return@update it
                         }
                         it.copy(loading = false, loadingMore = false, series = list)
+                    }
+                } else if (audioShortcutMode) {
+                    val items = when (audioFilter) {
+                        "continue" -> api.videosContinue("audio")
+                        "played" -> api.videosPlayed("audio")
+                        else -> emptyList()
+                    }
+                    _state.update {
+                        if (it.kind != "audio" || it.audioFilter != audioFilter) return@update it
+                        it.copy(
+                            loading = false,
+                            loadingMore = false,
+                            items = items,
+                            total = items.size.toLong(),
+                        )
                     }
                 } else if (shortcutMode) {
                     val items = when (videoFilter) {
@@ -346,7 +409,9 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
                     val page = api.videos(kind, offset, PAGE_SIZE, album = album, artist = artist)
                     nextOffset = offset + page.items.size
                     _state.update {
-                        if (it.kind != kind || it.audioGroupBy != groupBy || it.groupKey != groupKey) {
+                        if (it.kind != kind || it.audioGroupBy != groupBy ||
+                            it.groupKey != groupKey || it.audioFilter != audioFilter
+                        ) {
                             return@update it
                         }
                         it.copy(

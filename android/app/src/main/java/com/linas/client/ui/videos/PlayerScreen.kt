@@ -48,6 +48,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -77,6 +78,11 @@ fun PlayerScreen(
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
+    // 播放列表上下文（上一首/下一首、单曲结束自动续播）
+    val uiState by viewModel.state.collectAsStateWithLifecycle()
+    val playlistIndex = uiState.items.indexOfFirst { it.id == item.id && it.kind == item.kind }
+    val hasPrev = playlistIndex > 0
+    val hasNext = playlistIndex >= 0 && playlistIndex < uiState.items.lastIndex
     var detail by remember(item.kind, item.id) { mutableStateOf<VideoDetail?>(null) }
     var lastPosition by remember(item.kind, item.id) {
         mutableLongStateOf(item.positionMs ?: 0L)
@@ -122,6 +128,13 @@ fun PlayerScreen(
 
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                // 音乐：单曲放完自动续下一首（列表没了就停在结尾）
+                if (item.kind == "audio" && playbackState == Player.STATE_ENDED) {
+                    viewModel.playNeighbor(1)
+                }
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 if (quality == 0 && item.kind != "audio") {
                     lastPosition = exoPlayer.currentPosition.coerceAtLeast(lastPosition)
@@ -411,7 +424,34 @@ fun PlayerScreen(
                 }
             }
             if (item.kind == "audio") {
-                TextButton(onClick = { showLyrics = !showLyrics }) {
+                TextButton(
+                    onClick = { viewModel.playNeighbor(-1) },
+                    enabled = hasPrev,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = "上一首",
+                        color = Color.White.copy(alpha = if (hasPrev) 1f else 0.4f),
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                    )
+                }
+                TextButton(
+                    onClick = { viewModel.playNeighbor(1) },
+                    enabled = hasNext,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = "下一首",
+                        color = Color.White.copy(alpha = if (hasNext) 1f else 0.4f),
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                    )
+                }
+                TextButton(
+                    onClick = { showLyrics = !showLyrics },
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                ) {
                     Text(
                         text = if (showLyrics) "封面" else "歌词",
                         color = Color.White,

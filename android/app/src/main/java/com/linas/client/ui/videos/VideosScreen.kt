@@ -136,7 +136,7 @@ fun VideosScreen(viewModel: VideosViewModel = viewModel(factory = VideosViewMode
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     FilterChip(
-                        selected = state.audioGroupBy == "",
+                        selected = state.audioGroupBy == "" && state.audioFilter == "all",
                         onClick = { viewModel.setAudioGroup("") },
                         label = { Text("歌曲") },
                     )
@@ -149,6 +149,16 @@ fun VideosScreen(viewModel: VideosViewModel = viewModel(factory = VideosViewMode
                         selected = state.audioGroupBy == "artist",
                         onClick = { viewModel.setAudioGroup("artist") },
                         label = { Text("歌手") },
+                    )
+                    FilterChip(
+                        selected = state.audioFilter == "continue",
+                        onClick = { viewModel.setAudioFilter("continue") },
+                        label = { Text("继续收听") },
+                    )
+                    FilterChip(
+                        selected = state.audioFilter == "played",
+                        onClick = { viewModel.setAudioFilter("played") },
+                        label = { Text("最近播放") },
                     )
                 }
             }
@@ -368,7 +378,11 @@ fun VideosScreen(viewModel: VideosViewModel = viewModel(factory = VideosViewMode
                     ) {
                         Text(
                             when {
-                                audio -> "暂无音乐"
+                                audio -> when (state.audioFilter) {
+                                    "continue" -> "没有继续收听的内容"
+                                    "played" -> "暂无最近播放"
+                                    else -> "暂无音乐"
+                                }
                                 state.videoFilter == "continue" -> "没有继续观看的内容"
                                 state.videoFilter == "played" -> "暂无最近播放"
                                 state.videoFilter == "watchlist" ->
@@ -619,11 +633,22 @@ private fun AudioRow(item: VideoItem, posterUrl: String?, onClick: () -> Unit) {
                 )
             }
         }
-        Text(
-            formatDuration(item.durationMs),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.outline,
-        )
+        Column(horizontalAlignment = Alignment.End) {
+            Text(
+                formatDuration(item.durationMs),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.outline,
+            )
+            val position = item.positionMs ?: 0L
+            if (position > 0 && item.durationMs > 0) {
+                val percent = (position * 100 / item.durationMs).coerceIn(0L, 100L)
+                Text(
+                    if (item.watched) "已听完" else "已听 $percent%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
     }
 }
 
