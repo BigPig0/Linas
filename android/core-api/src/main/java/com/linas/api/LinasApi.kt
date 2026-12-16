@@ -572,6 +572,8 @@ class LinasApi(
         album: String? = null,
         artist: String? = null,
         root: String? = null,
+        genre: String? = null,
+        year: Int = 0,
     ): VideoPage = io {
         val url = buildString {
             append("/api/videos?offset=").append(offset)
@@ -582,6 +584,17 @@ class LinasApi(
             if (!album.isNullOrEmpty()) append("&album=").append(encode(album))
             if (!artist.isNullOrEmpty()) append("&artist=").append(encode(artist))
             if (!root.isNullOrEmpty()) append("&root=").append(encode(root))
+            if (!genre.isNullOrEmpty()) append("&genre=").append(encode(genre))
+            if (year > 0) append("&year=").append(year)
+        }
+        json.decodeFromString(http.execute(http.buildRequest(url)))
+    }
+
+    /** 影视类型/年份分面（音乐没有分面，返回空）。 */
+    suspend fun videoFacets(kind: String = ""): VideoFacets = io {
+        val url = buildString {
+            append("/api/videos/facets")
+            if (kind.isNotEmpty()) append("?kind=").append(encode(kind))
         }
         json.decodeFromString(http.execute(http.buildRequest(url)))
     }
@@ -664,6 +677,17 @@ class LinasApi(
         val url = buildString {
             append("/api/videos/albums?by=").append(encode(if (by == "artist") "artist" else "album"))
             if (!root.isNullOrEmpty()) append("&root=").append(encode(root))
+            if (!genre.isNullOrEmpty()) append("&genre=").append(encode(genre))
+            if (year > 0) append("&year=").append(year)
+        }
+        json.decodeFromString(http.execute(http.buildRequest(url)))
+    }
+
+    /** 影视类型/年份分面（音乐没有分面，返回空）。 */
+    suspend fun videoFacets(kind: String = ""): VideoFacets = io {
+        val url = buildString {
+            append("/api/videos/facets")
+            if (kind.isNotEmpty()) append("?kind=").append(encode(kind))
         }
         json.decodeFromString(http.execute(http.buildRequest(url)))
     }

@@ -389,6 +389,13 @@ data class FavoriteTag(val tag: String = "", val count: Long = 0)
 @Serializable
 data class VideoPage(val total: Long = 0, val items: List<VideoItem> = emptyList())
 
+/** `/api/videos/facets`：库里出现过的类型与年份（影视才有，音乐为空）。 */
+@Serializable
+data class VideoFacets(
+    val genres: List<String> = emptyList(),
+    val years: List<Int> = emptyList(),
+)
+
 @Serializable
 data class VideoItem(
     val id: Long = 0,

@@ -24,15 +24,21 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Tab
@@ -48,6 +54,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -101,6 +109,73 @@ fun VideosScreen(viewModel: VideosViewModel = viewModel(factory = VideosViewMode
                     onClick = { viewModel.setKind("audio") },
                     text = { Text("音乐") },
                 )
+            }
+
+            val filterCount = listOf(
+                state.videoSort.isNotEmpty(),
+                state.videoGenre != null,
+                state.videoYear > 0,
+            ).count { it }
+            TitleSearchRow(
+                query = if (audio) state.audioQuery else state.videoQuery,
+                placeholder = if (audio) "搜索歌曲 / 歌手 / 专辑" else "搜索影视标题",
+                onQuery = if (audio) viewModel::setAudioQuery else viewModel::setVideoQuery,
+                onSearch = if (audio) viewModel::applyAudioSearch else viewModel::applyVideoSearch,
+                trailing = if (audio) {
+                    null
+                } else {
+                    {
+                        FilterChip(
+                            selected = filterCount > 0,
+                            onClick = viewModel::openVideoFilter,
+                            label = { Text(if (filterCount > 0) "筛选 $filterCount" else "筛选") },
+                        )
+                    }
+                },
+            )
+
+            if (!audio && filterCount > 0) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = true,
+                        onClick = viewModel::clearVideoFilters,
+                        label = { Text("清空筛选") },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                    )
+                    if (state.videoSort.isNotEmpty()) {
+                        FilterChip(
+                            selected = true,
+                            onClick = { viewModel.setVideoSort("") },
+                            label = { Text("排序：${videoSortLabel(state.videoSort)}") },
+                        )
+                    }
+                    state.videoGenre?.let { genre ->
+                        FilterChip(
+                            selected = true,
+                            onClick = { viewModel.setVideoGenre(null) },
+                            label = { Text(genre) },
+                        )
+                    }
+                    if (state.videoYear > 0) {
+                        FilterChip(
+                            selected = true,
+                            onClick = { viewModel.setVideoYear(0) },
+                            label = { Text("${state.videoYear} 年") },
+                        )
+                    }
+                }
             }
 
             if (!audio) {
@@ -378,11 +453,14 @@ fun VideosScreen(viewModel: VideosViewModel = viewModel(factory = VideosViewMode
                     ) {
                         Text(
                             when {
-                                audio -> when (state.audioFilter) {
-                                    "continue" -> "没有继续收听的内容"
-                                    "played" -> "暂无最近播放"
+                                audio -> when {
+                                    state.audioQuery.isNotBlank() -> "没有匹配的歌曲"
+                                    state.audioFilter == "continue" -> "没有继续收听的内容"
+                                    state.audioFilter == "played" -> "暂无最近播放"
                                     else -> "暂无音乐"
                                 }
+                                state.videoQuery.isNotBlank() || state.videoGenre != null ||
+                                    state.videoYear > 0 -> "没有匹配的影视"
                                 state.videoFilter == "continue" -> "没有继续观看的内容"
                                 state.videoFilter == "played" -> "暂无最近播放"
                                 state.videoFilter == "watchlist" ->
@@ -427,6 +505,177 @@ fun VideosScreen(viewModel: VideosViewModel = viewModel(factory = VideosViewMode
             modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
         )
     }
+
+    if (state.filterOpen) {
+        VideoFilterDialog(
+            state = state,
+            onSort = viewModel::setVideoSort,
+            onGenre = viewModel::setVideoGenre,
+            onYear = viewModel::setVideoYear,
+            onClear = viewModel::clearVideoFilters,
+            onClose = viewModel::closeVideoFilter,
+        )
+    }
+}
+
+private fun videoSortLabel(sort: String): String = when (sort) {
+    "added_desc" -> "最新添加"
+    "rating_desc" -> "评分"
+    "year_desc" -> "年份"
+    "title" -> "标题"
+    else -> sort
+}
+
+@Composable
+private fun TitleSearchRow(
+    query: String,
+    placeholder: String,
+    onQuery: (String) -> Unit,
+    onSearch: () -> Unit,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    val focus = LocalFocusManager.current
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = onQuery,
+            modifier = Modifier.weight(1f),
+            placeholder = { Text(placeholder, style = MaterialTheme.typography.bodyMedium) },
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodyMedium,
+            leadingIcon = {
+                Icon(
+                    Icons.Filled.Search,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                )
+            },
+            trailingIcon = if (query.isNotEmpty()) {
+                {
+                    IconButton(onClick = {
+                        onQuery("")
+                        onSearch()
+                    }) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = "清空关键字",
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            } else {
+                null
+            },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = {
+                onSearch()
+                focus.clearFocus()
+            }),
+        )
+        trailing?.let {
+            Spacer(Modifier.width(8.dp))
+            it()
+        }
+    }
+}
+
+/** 影视筛选：排序 + 类型 + 年份（类型/年份来自 `/api/videos/facets`）。 */
+@Composable
+private fun VideoFilterDialog(
+    state: VideosUiState,
+    onSort: (String) -> Unit,
+    onGenre: (String?) -> Unit,
+    onYear: (Int) -> Unit,
+    onClear: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val sorts = listOf(
+        "" to "默认",
+        "added_desc" to "最新添加",
+        "rating_desc" to "评分",
+        "year_desc" to "年份",
+        "title" to "标题",
+    )
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("筛选") },
+        text = {
+            Column {
+                Text(
+                    "排序",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline,
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                ) {
+                    sorts.forEach { (key, label) ->
+                        FilterChip(
+                            selected = state.videoSort == key,
+                            onClick = { onSort(key) },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                if (state.facets.genres.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "类型",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline,
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    ) {
+                        FilterChip(
+                            selected = state.videoGenre == null,
+                            onClick = { onGenre(null) },
+                            label = { Text("全部") },
+                        )
+                        state.facets.genres.forEach { genre ->
+                            FilterChip(
+                                selected = state.videoGenre == genre,
+                                onClick = { onGenre(genre) },
+                                label = { Text(genre) },
+                            )
+                        }
+                    }
+                }
+                if (state.facets.years.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "年份",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline,
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    ) {
+                        FilterChip(
+                            selected = state.videoYear == 0,
+                            onClick = { onYear(0) },
+                            label = { Text("全部") },
+                        )
+                        state.facets.years.forEach { year ->
+                            FilterChip(
+                                selected = state.videoYear == year,
+                                onClick = { onYear(year) },
+                                label = { Text(year.toString()) },
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text("完成") } },
+        dismissButton = { TextButton(onClick = onClear) { Text("清空") } },
+    )
 }
 
 @Composable

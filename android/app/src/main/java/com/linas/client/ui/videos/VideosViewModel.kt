@@ -9,6 +9,7 @@ import com.linas.api.AudioAlbum
 import com.linas.api.AudioLyrics
 import com.linas.api.SeriesDetail
 import com.linas.api.SeriesItem
+import com.linas.api.VideoFacets
 import com.linas.api.SubtitleTrack
 import com.linas.api.VideoDetail
 import com.linas.api.VideoItem
@@ -41,6 +42,18 @@ data class VideosUiState(
     val series: List<SeriesItem> = emptyList(),
     /** 音乐快捷视图：all / continue（继续收听）/ played（最近播放）。 */
     val audioFilter: String = "all",
+    /** 影视搜索关键字（服务端 `q`）。 */
+    val videoQuery: String = "",
+    /** 影视排序：""（默认）/ added_desc / rating_desc / year_desc / title。 */
+    val videoSort: String = "",
+    /** 影视类型 / 年份筛选（来自 facets，0/null = 不限）。 */
+    val videoGenre: String? = null,
+    val videoYear: Int = 0,
+    /** 类型/年份分面 + 筛选面板开关。 */
+    val facets: VideoFacets = VideoFacets(),
+    val filterOpen: Boolean = false,
+    /** 音乐搜索关键字。 */
+    val audioQuery: String = "",
     /** 非空 = 正在看某部剧的详情/选集。 */
     val seriesKey: String? = null,
     val seriesDetail: SeriesDetail? = null,
@@ -54,8 +67,13 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
 
     private var nextOffset = 0
 
+    /** 列表当前对应的关键字（输入框改字但未提交时 loadMore 不能拿新关键字续页）。 */
+    private var loadedVideoQuery = ""
+    private var loadedAudioQuery = ""
+
     init {
         load(reset = true)
+        loadFacets()
     }
 
     fun streamUrl(item: VideoItem): String = api.streamUrl(item)
@@ -125,6 +143,108 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
                 }
             } catch (e: Exception) {
                 _state.update { it.copy(error = e.message ?: "保存剧集片单失败") }
+            }
+        }
+    }
+
+    // ---------- 影视搜索与筛选 ----------
+
+    fun setVideoQuery(text: String) {
+        if (_state.value.videoQuery == text) return
+        _state.update { it.copy(videoQuery = text) }
+    }
+
+    /** 提交搜索（键盘搜索键）：搜索会退出快捷视图/剧集详情（它们不吃关键字）。 */
+    fun applyVideoSearch() {
+        leaveShortcut()
+        nextOffset = 0
+        load(reset = true)
+    }
+
+    /** 快捷视图（继续观看/最近播放/片单）与剧集详情不吃搜索/筛选参数，先退回全部。 */
+    private fun leaveShortcut() {
+        val current = _state.value
+        if (current.videoFilter == "all" && current.seriesKey == null) return
+        _state.update {
+            it.copy(
+                videoFilter = "all",
+                series = emptyList(),
+                seriesKey = null,
+                seriesDetail = null,
+            )
+        }
+    }
+
+    fun setVideoSort(sort: String) {
+        if (_state.value.videoSort == sort) return
+        leaveShortcut()
+        _state.update { it.copy(videoSort = sort, items = emptyList(), total = 0) }
+        nextOffset = 0
+        load(reset = true)
+    }
+
+    fun setVideoGenre(genre: String?) {
+        val next = genre?.takeIf { it.isNotEmpty() }
+        if (_state.value.videoGenre == next) return
+        leaveShortcut()
+        _state.update { it.copy(videoGenre = next, items = emptyList(), total = 0) }
+        nextOffset = 0
+        load(reset = true)
+    }
+
+    fun setVideoYear(year: Int) {
+        if (_state.value.videoYear == year) return
+        leaveShortcut()
+        _state.update { it.copy(videoYear = year, items = emptyList(), total = 0) }
+        nextOffset = 0
+        load(reset = true)
+    }
+
+    fun clearVideoFilters() {
+        val current = _state.value
+        if (current.videoSort.isEmpty() && current.videoGenre == null &&
+            current.videoYear == 0
+        ) {
+            return
+        }
+        _state.update {
+            it.copy(
+                videoSort = "",
+                videoGenre = null,
+                videoYear = 0,
+                items = emptyList(),
+                total = 0,
+            )
+        }
+        nextOffset = 0
+        load(reset = true)
+    }
+
+    fun openVideoFilter() {
+        _state.update { it.copy(filterOpen = true) }
+        if (_state.value.facets.genres.isEmpty() && _state.value.facets.years.isEmpty()) {
+            loadFacets()
+        }
+    }
+
+    fun closeVideoFilter() {
+        _state.update { it.copy(filterOpen = false) }
+    }
+
+    fun setAudioQuery(text: String) {
+        if (_state.value.audioQuery == text) return
+        _state.update { it.copy(audioQuery = text) }
+    }
+
+    fun applyAudioSearch() {
+        nextOffset = 0
+        load(reset = true)
+    }
+
+    private fun loadFacets() {
+        viewModelScope.launch {
+            runCatching { api.videoFacets("") }.onSuccess { facets ->
+                _state.update { it.copy(facets = facets) }
             }
         }
     }
@@ -282,10 +402,17 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
                 series = emptyList(),
                 seriesKey = null,
                 seriesDetail = null,
+                videoQuery = "",
+                videoSort = "",
+                videoGenre = null,
+                videoYear = 0,
+                audioQuery = "",
+                filterOpen = false,
             )
         }
         nextOffset = 0
         load(reset = true)
+        if (kind.isEmpty()) loadFacets()
     }
 
     fun refresh() = load(reset = true)
@@ -293,6 +420,8 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
     fun loadMore() {
         val current = _state.value
         if (current.loading || current.loadingMore) return
+        if (current.videoQuery.trim() != loadedVideoQuery && current.kind.isEmpty()) return
+        if (current.audioQuery.trim() != loadedAudioQuery && current.kind == "audio") return
         // 专辑/歌手卡片列表与影视快捷视图都不分页
         if (current.kind == "audio" && current.audioGroupBy.isNotEmpty() && current.groupKey == null) return
         if (current.kind == "audio" && current.audioFilter != "all") return
@@ -339,6 +468,11 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
         val groupKey = current.groupKey
         val videoFilter = current.videoFilter
         val audioFilter = current.audioFilter
+        val videoQuery = current.videoQuery.trim()
+        val videoSort = current.videoSort
+        val videoGenre = current.videoGenre
+        val videoYear = current.videoYear
+        val audioQuery = current.audioQuery.trim()
         val albumsMode = kind == "audio" && groupBy.isNotEmpty() && groupKey == null
         val audioShortcutMode = kind == "audio" && audioFilter != "all" && groupKey == null
         val seriesMode = kind.isEmpty() && videoFilter == "series" && current.seriesKey == null
@@ -406,11 +540,26 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
                 } else {
                     val album = if (kind == "audio" && groupBy == "album") groupKey else null
                     val artist = if (kind == "audio" && groupBy == "artist") groupKey else null
-                    val page = api.videos(kind, offset, PAGE_SIZE, album = album, artist = artist)
+                    val page = api.videos(
+                        kind = kind,
+                        offset = offset,
+                        limit = PAGE_SIZE,
+                        q = if (kind == "audio") audioQuery else videoQuery,
+                        sort = if (kind == "audio") null else videoSort,
+                        album = album,
+                        artist = artist,
+                        genre = if (kind == "audio") null else videoGenre,
+                        year = if (kind == "audio") 0 else videoYear,
+                    )
                     nextOffset = offset + page.items.size
+                    loadedVideoQuery = videoQuery
+                    loadedAudioQuery = audioQuery
                     _state.update {
                         if (it.kind != kind || it.audioGroupBy != groupBy ||
-                            it.groupKey != groupKey || it.audioFilter != audioFilter
+                            it.groupKey != groupKey || it.audioFilter != audioFilter ||
+                            it.videoQuery.trim() != videoQuery || it.videoSort != videoSort ||
+                            it.videoGenre != videoGenre || it.videoYear != videoYear ||
+                            it.audioQuery.trim() != audioQuery
                         ) {
                             return@update it
                         }
