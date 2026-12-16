@@ -285,10 +285,12 @@ if need_build lib/liblua.a; then
       ar rcs liblua.a ./*.o ) || die "lua 构建失败"
     cp "$LSRC/liblua.a" "$INSTALL/lib/"
     rm -rf -- "$INSTALL/include/lua" "$INSTALL/include/luapp"
-    mkdir -p "$INSTALL/include/lua" "$INSTALL/include/luapp"
+    mkdir -p "$INSTALL/include/lua"
     cp "$LSRC"/*.h "$LSRC"/*.hpp "$INSTALL/include/lua/"
     cp "$TP/lua/luapp.hpp" "$INSTALL/include/lua/luapp.hpp"
-    cp "$TP/lua/luapp"/*.hpp "$INSTALL/include/luapp/"
+    # luapp 是多层头文件树（含 stl/ 等子目录，Standard.hpp 引用 luapp/stl/*.hpp），
+    # 必须整树复制，不能只拷顶层 *.hpp
+    cp -a "$TP/lua/luapp" "$INSTALL/include/luapp"
     log "lua + luapp 完成"
 fi
 

@@ -47,6 +47,13 @@ jobs:
             bash scripts/build-deps.sh
           fi
 
+      - name: 保存依赖缓存（失败也保存，供断点续跑）
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/install
+          key: linas-deps-${{ runner.os }}-v1-${{ hashFiles('scripts/build-deps.sh') }}
+
       - name: 构建与测试
         run: SKIP_UVNETPLUS=1 bash scripts/ci.sh
 
@@ -88,6 +95,13 @@ jobs:
           else
             bash scripts/build-deps.sh
           fi
+
+      - name: 保存依赖缓存（失败也保存，供断点续跑）
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/install
+          key: linas-deps-${{ runner.os }}-v1-${{ hashFiles('scripts/build-deps.sh') }}
 
       - name: 覆盖率门槛（合计 ≥55%，单文件 ≥20%）
         run: bash scripts/coverage.sh --html

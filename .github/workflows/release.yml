@@ -81,6 +81,13 @@ jobs:
             bash scripts/build-deps.sh
           fi
 
+      - name: 保存依赖缓存（失败也保存，供断点续跑）
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/install
+          key: linas-deps-${{ runner.os }}-v1-${{ hashFiles('scripts/build-deps.sh') }}
+
       - name: 构建并打包 Linas
         env:
           BUILD_ROOT: ${{ github.workspace }}/build
