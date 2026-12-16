@@ -79,6 +79,7 @@ cmake --build $ROOT/build/Linas -j$(nproc)
 * rabbitmq-c：AMQP 客户端。https://github.com/alanxz/rabbitmq-c
 * oSIP：SIP 协议栈。https://www.gnu.org/software/osip/
 * ffmpeg：缩略图与转码（可选）。http://ffmpeg.org/
+* libtorrent：BT 离线下载引擎（可选）。https://github.com/arvidn/libtorrent
 
 ## 部署
 
