@@ -728,22 +728,6 @@ class LinasApi(
         val url = buildString {
             append("/api/videos/albums?by=").append(encode(if (by == "artist") "artist" else "album"))
             if (!root.isNullOrEmpty()) append("&root=").append(encode(root))
-            if (!genre.isNullOrEmpty()) append("&genre=").append(encode(genre))
-            if (year > 0) append("&year=").append(year)
-        }
-        json.decodeFromString(http.execute(http.buildRequest(url)))
-    }
-
-    /** 演职员/预告片/相似推荐；服务端未启用元数据刮削时抛 400（界面按失败提示）。 */
-    suspend fun videoDiscover(id: Long): VideoDiscover = io {
-        json.decodeFromString(http.execute(http.buildRequest("/api/videos/discover?id=$id")))
-    }
-
-    /** 影视类型/年份分面（音乐没有分面，返回空）。 */
-    suspend fun videoFacets(kind: String = ""): VideoFacets = io {
-        val url = buildString {
-            append("/api/videos/facets")
-            if (kind.isNotEmpty()) append("?kind=").append(encode(kind))
         }
         json.decodeFromString(http.execute(http.buildRequest(url)))
     }
