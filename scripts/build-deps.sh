@@ -305,13 +305,21 @@ if need_build lib/libssl.a; then
     unpack "openssl-3.5.2.tar.gz" "openssl"
     ODIR="$SRCS/openssl"
     ( cd "$ODIR" || exit 1
-      ./Configure --prefix="$INSTALL" --openssldir="$INSTALL/ssl" no-shared no-docs \
+      ./Configure --prefix="$INSTALL" --openssldir="$INSTALL/ssl" \
+          --libdir=lib no-shared no-docs \
           > "$LOGS/openssl-configure.log" 2>&1 ) \
         || { tail -20 "$LOGS/openssl-configure.log"; die "openssl Configure 失败"; }
     make -C "$ODIR" -j "$JOBS" > "$LOGS/openssl-build.log" 2>&1 \
         || { tail -20 "$LOGS/openssl-build.log"; die "openssl 构建失败"; }
     make -C "$ODIR" install_sw > "$LOGS/openssl-install.log" 2>&1 \
         || { tail -20 "$LOGS/openssl-install.log"; die "openssl 安装失败"; }
+    # 兼容 lib64 布局（旧缓存/默认 Configure 会把静态库放进 lib64），统一归位到 lib/
+    if [ -d "$INSTALL/lib64" ]; then
+        for f in "$INSTALL"/lib64/*.a; do
+            [ -e "$f" ] || continue
+            cp -f "$f" "$INSTALL/lib/"
+        done
+    fi
     log "openssl 完成"
 fi
 

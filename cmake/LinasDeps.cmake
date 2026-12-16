@@ -130,8 +130,8 @@ if(LINAS_WITH_BT)
         find_library(LINAS_BOOST_SYSTEM_LIB NAMES boost_system
             PATHS /usr/lib /usr/lib/x86_64-linux-gnu /usr/lib/aarch64-linux-gnu /usr/local/lib)
         set(CMAKE_FIND_LIBRARY_SUFFIXES "${_linas_libsuffix_bak}")
-        find_library(LINAS_BT_SSL_LIB    NAMES ssl    PATHS "${_linas_prefix}/lib" NO_DEFAULT_PATH)
-        find_library(LINAS_BT_CRYPTO_LIB NAMES crypto PATHS "${_linas_prefix}/lib" NO_DEFAULT_PATH)
+        find_library(LINAS_BT_SSL_LIB    NAMES ssl    PATHS "${_linas_prefix}/lib" "${_linas_prefix}/lib64" NO_DEFAULT_PATH)
+        find_library(LINAS_BT_CRYPTO_LIB NAMES crypto PATHS "${_linas_prefix}/lib" "${_linas_prefix}/lib64" NO_DEFAULT_PATH)
         set(LINAS_BT_EXTRA_LIBS
             ${LINAS_BOOST_CHRONO_LIB} ${LINAS_BOOST_RANDOM_LIB} ${LINAS_BOOST_SYSTEM_LIB}
             ${LINAS_BT_SSL_LIB} ${LINAS_BT_CRYPTO_LIB})
