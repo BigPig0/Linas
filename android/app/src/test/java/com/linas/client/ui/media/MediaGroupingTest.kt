@@ -50,6 +50,19 @@ class MediaGroupingTest {
     }
 
     @Test
+    fun monthKeyMatchesServerTakenMonth() {
+        val march = SimpleDateFormat("yyyy-MM", Locale.US)
+            .format(Date(millis(2025, Calendar.MARCH, 15)))
+        assertEquals(march, monthKeyOf(MediaItem(path = "a", taken = sec(2025, Calendar.MARCH, 15))))
+        // 没有拍摄时间时回落到修改时间（服务端 taken_month 由 taken_at 物化）
+        assertEquals(
+            "2024-01",
+            monthKeyOf(MediaItem(path = "b", taken = 0, mtime = sec(2024, Calendar.JANUARY, 5))),
+        )
+        assertEquals(null, monthKeyOf(MediaItem(path = "c")))
+    }
+
+    @Test
     fun videoDetectionUsesKindThenFormat() {
         assertTrue(isVideoItem(MediaItem(kind = "video")))
         assertFalse(isVideoItem(MediaItem(kind = "image", format = "jpg")))

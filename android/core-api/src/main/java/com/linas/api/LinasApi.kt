@@ -425,13 +425,26 @@ class LinasApi(
         json.decodeFromString(http.execute(http.buildRequest("/api/media/libs")))
     }
 
-    /** [kind] 为 `image` 或 `video`；总数来自 `X-Total-Count` 响应头。 */
+    /**
+     * [kind] 为 `image` 或 `video`；总数来自 `X-Total-Count` 响应头。
+     * 过滤参数与服务端 `/api/media` 同名：文件名 [query]、扩展名 [format]、仅含定位 [geo]、
+     * 相册 [album]（date=YYYY-MM / day=YYYY-MM-DD）、AI 标注 [ai]（`object` 或 `object:车`）、
+     * 地点网格 [place]（`lat,lon`）、时间区间 [from]/[to]（秒）。
+     */
     suspend fun media(
         offset: Int,
         limit: Int,
         lib: Long? = null,
         person: Long? = null,
         kind: String = "image",
+        query: String? = null,
+        format: String? = null,
+        geo: Boolean? = null,
+        album: String? = null,
+        ai: String? = null,
+        place: String? = null,
+        from: Long = 0,
+        to: Long = 0,
     ): MediaPage = io {
         val url = buildString {
             append("/api/media?kind=").append(encode(kind.ifEmpty { "image" }))
@@ -439,6 +452,14 @@ class LinasApi(
             append("&limit=").append(limit)
             if (lib != null && lib > 0) append("&lib=").append(lib)
             if (person != null && person > 0) append("&person=").append(person)
+            if (!query.isNullOrBlank()) append("&q=").append(encode(query.trim()))
+            if (!format.isNullOrEmpty()) append("&format=").append(encode(format))
+            if (geo != null) append("&geo=").append(if (geo) 1 else 0)
+            if (!album.isNullOrEmpty()) append("&album=").append(encode(album))
+            if (!ai.isNullOrEmpty()) append("&ai=").append(encode(ai))
+            if (!place.isNullOrEmpty()) append("&place=").append(encode(place))
+            if (from > 0) append("&from=").append(from)
+            if (to > 0) append("&to=").append(to)
         }
         val result = http.executeWithHeaders(http.buildRequest(url))
         val items: List<MediaItem> = json.decodeFromString(result.body)
@@ -450,6 +471,28 @@ class LinasApi(
     /** 人脸聚类出的人物（含封面缩略图与出现张数）。 */
     suspend fun mediaPeople(): List<MediaPerson> = io {
         json.decodeFromString(http.execute(http.buildRequest("/api/media/people")))
+    }
+
+    /** 相册分组：`by` = date|day|place|format|type|object|scene|label。 */
+    suspend fun mediaAlbums(
+        by: String,
+        limit: Int = 200,
+        minItems: Int = 1,
+        lib: Long? = null,
+    ): List<MediaAlbum> = io {
+        val url = buildString {
+            append("/api/media/albums?by=").append(encode(by))
+            append("&limit=").append(limit)
+            append("&minItems=").append(minItems)
+            if (lib != null && lib > 0) append("&lib=").append(lib)
+        }
+        json.decodeFromString(http.execute(http.buildRequest(url)))
+    }
+
+    /** 相册封面缩略图；没有封面返回 null。 */
+    fun albumThumbUrl(album: MediaAlbum): String? {
+        val thumb = album.coverThumb?.takeIf { it.isNotEmpty() } ?: return null
+        return absolute("/api/media/thumb?path=${encode(thumb)}")
     }
 
     /** 人物封面缩略图；没有封面时返回 null（界面显示名字首字）。 */

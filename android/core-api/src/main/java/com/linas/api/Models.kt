@@ -311,6 +311,11 @@ data class MediaItem(
     val favorite: Boolean = false,
     /** 收藏列表会带上标签；媒体列表通常为空。 */
     val tags: List<String> = emptyList(),
+    /** 有 GPS 时下发（0,0 = 没有）。 */
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    /** AI 标注回来的标签（服务端有标注时才有）。 */
+    val ai: List<String> = emptyList(),
 )
 
 @Serializable
@@ -323,6 +328,18 @@ data class MediaLib(
 
 /** 媒体分页：总数来自响应头 `X-Total-Count`。 */
 data class MediaPage(val items: List<MediaItem>, val total: Long)
+
+/** `GET /api/media/albums?by=` 的分组（date=YYYY-MM / day=YYYY-MM-DD / place / format / object…）。 */
+@Serializable
+data class MediaAlbum(
+    val key: String = "",
+    val label: String = "",
+    val count: Long = 0,
+    val from: Long = 0,
+    val to: Long = 0,
+    val cover: String? = null,
+    val coverThumb: String? = null,
+)
 
 /** `/api/media/people`：人脸聚类出的人物。 */
 @Serializable

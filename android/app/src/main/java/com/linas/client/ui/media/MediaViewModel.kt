@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.linas.api.FavoriteTag
+import com.linas.api.MediaAlbum
 import com.linas.api.MediaPerson
 import com.linas.api.MediaItem
 import com.linas.api.MediaLib
@@ -16,6 +17,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+/**
+ * 相册筛选（与图库/人物互斥）：`by` 决定服务端过滤参数——
+ * date/day → `album=`；place → `place=`；object/scene/label/person → `ai=by:key`。
+ */
+data class AlbumFilter(val by: String, val key: String, val label: String)
 
 data class MediaUiState(
     val libs: List<MediaLib> = emptyList(),
@@ -36,6 +43,20 @@ data class MediaUiState(
     val groupByMonth: Boolean = true,
     /** 列表类型：`image` 照片 / `video` 录像（收藏视图不受它影响）。 */
     val kind: String = "image",
+    /** 文件名搜索（服务端 `q`，LIKE）。 */
+    val query: String = "",
+    /** 扩展名过滤：null = 全部。 */
+    val format: String? = null,
+    /** 只看带 GPS 的照片（服务端 `geo=1`）。 */
+    val geoOnly: Boolean = false,
+    /** 选中的相册（null = 不限）。 */
+    val albumFilter: AlbumFilter? = null,
+    /** 相册面板里正在浏览的分组方式：date / place / object。 */
+    val albumBy: String = "date",
+    val albums: List<MediaAlbum> = emptyList(),
+    val albumsLoading: Boolean = false,
+    /** 筛选面板是否展开。 */
+    val filterOpen: Boolean = false,
     /** 非空时显示全屏大图，值为起始下标。 */
     val viewerIndex: Int? = null,
     val message: String? = null,
@@ -49,6 +70,9 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
     private val api get() = container.api
 
     private var nextOffset = 0
+
+    /** 列表当前对应的关键字（输入框改字但没提交时 loadMore 不能拿新关键字续页）。 */
+    private var loadedQuery = ""
 
     init {
         loadLibraries()
@@ -68,7 +92,13 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
     fun selectLib(id: Long?) {
         if (_state.value.selectedLib == id) return
         _state.update {
-            it.copy(selectedLib = id, selectedPerson = null, items = emptyList(), total = 0)
+            it.copy(
+                selectedLib = id,
+                selectedPerson = null,
+                albumFilter = null,
+                items = emptyList(),
+                total = 0,
+            )
         }
         nextOffset = 0
         load(reset = true)
@@ -78,11 +108,102 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
     fun selectPerson(id: Long?) {
         if (_state.value.selectedPerson == id) return
         _state.update {
-            it.copy(selectedPerson = id, selectedLib = null, items = emptyList(), total = 0)
+            it.copy(
+                selectedPerson = id,
+                selectedLib = null,
+                albumFilter = null,
+                items = emptyList(),
+                total = 0,
+            )
         }
         nextOffset = 0
         load(reset = true)
     }
+
+    // ---------- 搜索与筛选（q / format / geo / 相册） ----------
+
+    fun setQuery(text: String) {
+        if (_state.value.query == text) return
+        _state.update { it.copy(query = text) }
+    }
+
+    /** 提交搜索（键盘搜索键/回车）：只改列表，不重新拉相册分组。 */
+    fun applyQuery() {
+        nextOffset = 0
+        load(reset = true)
+    }
+
+    fun selectFormat(format: String?) {
+        if (_state.value.format == format) return
+        _state.update { it.copy(format = format, items = emptyList(), total = 0) }
+        nextOffset = 0
+        load(reset = true)
+    }
+
+    fun toggleGeo() {
+        _state.update { it.copy(geoOnly = !it.geoOnly, items = emptyList(), total = 0) }
+        nextOffset = 0
+        load(reset = true)
+    }
+
+    /** 相册面板切换到 date / place / object 分组并拉取该分组列表。 */
+    fun selectAlbumBy(by: String) {
+        if (_state.value.albumBy == by && _state.value.albums.isNotEmpty()) return
+        _state.update { it.copy(albumBy = by, albums = emptyList()) }
+        loadAlbums()
+    }
+
+    /** 选中/取消相册：再点一次同一相册 = 取消筛选。 */
+    fun selectAlbum(filter: AlbumFilter?) {
+        val current = _state.value.albumFilter
+        val next = if (current != null && filter != null && current.by == filter.by &&
+            current.key == filter.key
+        ) {
+            null
+        } else {
+            filter
+        }
+        if (next == current) return
+        _state.update {
+            it.copy(
+                albumFilter = next,
+                selectedLib = null,
+                selectedPerson = null,
+                items = emptyList(),
+                total = 0,
+            )
+        }
+        nextOffset = 0
+        load(reset = true)
+    }
+
+    fun openFilter() {
+        _state.update { it.copy(filterOpen = true) }
+        if (_state.value.albums.isEmpty()) loadAlbums()
+    }
+
+    fun closeFilter() {
+        _state.update { it.copy(filterOpen = false) }
+    }
+
+    /** 清空搜索外的全部筛选（保留关键字）。 */
+    fun clearFilters() {
+        val current = _state.value
+        if (current.format == null && !current.geoOnly && current.albumFilter == null) return
+        _state.update {
+            it.copy(
+                format = null,
+                geoOnly = false,
+                albumFilter = null,
+                items = emptyList(),
+                total = 0,
+            )
+        }
+        nextOffset = 0
+        load(reset = true)
+    }
+
+    fun albumThumb(album: MediaAlbum): String? = api.albumThumbUrl(album)
 
     /** 网格是否按月份分组。 */
     fun toggleGroup() {
@@ -114,6 +235,11 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
                 tag = null,
                 selectedLib = if (enabling) null else it.selectedLib,
                 selectedPerson = null,
+                // 收藏列表不吃搜索/相册筛选，进入时一并清掉避免「看着有筛选但无效」
+                query = if (enabling) "" else it.query,
+                format = if (enabling) null else it.format,
+                geoOnly = if (enabling) false else it.geoOnly,
+                albumFilter = if (enabling) null else it.albumFilter,
                 items = emptyList(),
                 total = 0,
             )
@@ -182,6 +308,7 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
     fun loadMore() {
         val current = _state.value
         if (current.loading || current.loadingMore) return
+        if (current.query.trim() != loadedQuery) return
         if (current.items.size.toLong() >= current.total) return
         load(reset = false)
     }
@@ -226,6 +353,24 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    private fun loadAlbums() {
+        val by = _state.value.albumBy
+        _state.update { it.copy(albumsLoading = true) }
+        viewModelScope.launch {
+            try {
+                val albums = api.mediaAlbums(by, limit = if (by == "date") 60 else 200)
+                _state.update {
+                    if (it.albumBy != by) return@update it
+                    it.copy(albumsLoading = false, albums = albums)
+                }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(albumsLoading = false, error = e.message ?: "相册分组加载失败")
+                }
+            }
+        }
+    }
+
     private fun load(reset: Boolean) {
         val current = _state.value
         // 收藏列表一次拉完（服务端上限 500 条），没有「加载更多」
@@ -233,6 +378,10 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
         val lib = current.selectedLib
         val person = current.selectedPerson
         val kind = current.kind
+        val query = current.query.trim()
+        val format = current.format
+        val geoOnly = current.geoOnly
+        val album = current.albumFilter
         val offset = if (reset) 0 else nextOffset
         _state.update {
             it.copy(loading = reset, loadingMore = !reset, error = null)
@@ -252,11 +401,27 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
                         )
                     }
                 } else {
-                    val page = api.media(offset, PAGE_SIZE, lib, person, kind)
+                    val page = api.media(
+                        offset = offset,
+                        limit = PAGE_SIZE,
+                        lib = lib,
+                        person = person,
+                        kind = kind,
+                        query = query,
+                        format = format,
+                        geo = if (geoOnly) true else null,
+                        album = album?.takeIf { it.by == "date" || it.by == "day" }?.key,
+                        ai = album?.takeIf { it.by != "date" && it.by != "day" && it.by != "place" }
+                            ?.let { "${it.by}:${it.key}" },
+                        place = album?.takeIf { it.by == "place" }?.key,
+                    )
                     nextOffset = offset + page.items.size
+                    loadedQuery = query
                     _state.update {
                         if (it.favorites || it.selectedLib != lib ||
-                            it.selectedPerson != person || it.kind != kind
+                            it.selectedPerson != person || it.kind != kind ||
+                            it.query.trim() != query || it.format != format ||
+                            it.geoOnly != geoOnly || it.albumFilter != album
                         ) {
                             return@update it
                         }

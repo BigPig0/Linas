@@ -186,7 +186,7 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| GET | `/api/media?limit=&offset=&q=&format=&kind=&from=&to=&geo=&album=&place=&person=&ai=&lib=&order=&dir=` | 登录 | 媒体列表（`X-Total-Count` 返回总数；`ai=<kind>[:<label>]`、`person=<id>`、`lib=<id>`、`dir=<目录>`；**仅返回有权限的图库**） |
+| GET | `/api/media?limit=&offset=&q=&format=&kind=&from=&to=&geo=&album=&place=&city=&person=&ai=&lib=&order=&dir=` | 登录 | 媒体列表（`X-Total-Count` 返回总数；`q=` 文件名 LIKE、`format=` 扩展名、`geo=1|0` 是否带 GPS、`album=YYYY-MM|YYYY-MM-DD`、`place=lat,lon`（~1km 网格）、`city=` 城市（需地点表）、`ai=<kind>[:<label>]`、`person=<id>`、`lib=<id>`、`dir=<目录>`；**仅返回有权限的图库**） |
 | GET | `/api/media/config` | 登录 | 相册配置 `{scanDir,inboxDir,inboxShare,autoOrganize,filesRoot}` |
 | POST | `/api/media/scan` | 登录 | 立即扫描（自建相册 + 所有外部图库） |
 | GET | `/api/media/libs` | 登录 | 图库列表 `{id,name,kind,count}`（`kind`=external/personal；管理员含 path 与 read/write 用户组授权；普通用户只看已授权） |

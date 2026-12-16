@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-15（P0–P25 代码落地）
+> 版本：2026-12-15（P0–P26 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -91,6 +91,7 @@
 | P23 | 文件历史版本（查看 / 下载 / 恢复） | 代码完成 |
 | P24 | 剧集视图（剧集列表 / 详情选集 / 剧集片单） | 代码完成 |
 | P25 | API 令牌管理（列表 / 创建 / 撤销） | 代码完成 |
+| P26 | 相册搜索与筛选（关键字 / 格式 / 定位 / 相册分组） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -366,6 +367,19 @@ Android 侧：
   服务端拒绝，客户端不提供）与有效期（永久 / 30 / 90 / 365 天），
   `POST /api/api-tokens {name,scope,expiresSec}` 返回的完整令牌只在弹框里显示一次
   （可复制），关闭即丢弃；列表项「撤销」二次确认后 `DELETE /api/api-tokens?id=`。
+
+### P26 落地点（相册搜索与筛选）
+
+- 相册顶部搜索框（服务端 `?q=` 文件名 LIKE，键盘搜索键/回车提交）；右侧「筛选」chip 显示生效项数。
+- 筛选弹窗：相册分组三档（按日期 `by=date`、按地点 `by=place`、AI 标签 `by=object`），
+  列表来自 `GET /api/media/albums`（key/label/count…），选中后自动映射成服务端过滤参数：
+  date/day → `album=`；place → `place=lat,lon`；object/scene/label → `ai=<kind>:<label>`；
+  再点同一项 = 取消。格式 chips（照片 jpg/png/heic/webp/gif/avif/tif/bmp，录像 mp4/mov/…）
+  与「只看带定位的照片」（`geo=1`）。
+- 生效筛选以 chips 显示在顶部（点掉即取消 / 「清空筛选」一次清空），进入收藏视图时一并清掉。
+- 按月分组时每个月份头右侧有「只看本月」，用 `album=yyyy-MM` 精确过滤（键口径 = 服务端
+  物化的 `taken_month`，本地时区）。
+- 大图查看器底部新增信息条：拍摄时间 · 坐标 · AI 标签（`MediaItem` 新增 `latitude/longitude/ai`）。
 
 ## 6. 未定事项
 

@@ -32,6 +32,35 @@ private fun monthLabel(item: MediaItem): String {
     }
 }
 
+private val monthKeyFormat = SimpleDateFormat("yyyy-MM", Locale.US)
+
+/**
+ * 服务端 `taken_month` 的口径（本地时区 `yyyy-MM`）：点月份分组可直接用
+ * `?album=yyyy-MM` 过滤，键必须和入库时物化的值一致。
+ */
+internal fun monthKeyOf(item: MediaItem): String? {
+    val seconds = if (item.taken > 0) item.taken else item.mtime
+    if (seconds <= 0) return null
+    return monthKeyFormat.format(Date(seconds * 1000))
+}
+
+private val stampFormat = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+
+/**
+ * 大图底部的一行信息：拍摄时间 · 坐标 · AI 标签。
+ * 服务端只在有值时下发坐标/标注，空项直接省略。
+ */
+internal fun mediaCaption(item: MediaItem): String {
+    val seconds = if (item.taken > 0) item.taken else item.mtime
+    return buildList {
+        if (seconds > 0) add(stampFormat.format(Date(seconds * 1000)))
+        if (item.latitude != 0.0 || item.longitude != 0.0) {
+            add(String.format(Locale.US, "%.5f, %.5f", item.latitude, item.longitude))
+        }
+        if (item.ai.isNotEmpty()) add(item.ai.joinToString(" / "))
+    }.joinToString(" · ")
+}
+
 private val VIDEO_FORMATS = setOf(
     "mp4", "mkv", "mov", "avi", "webm", "flv", "ts", "m4v", "wmv", "mpg", "mpeg", "3gp",
 )

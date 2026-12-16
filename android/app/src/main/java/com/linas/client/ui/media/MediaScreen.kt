@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,20 +24,28 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -48,6 +57,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -56,6 +67,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
+import com.linas.api.MediaAlbum
 import com.linas.api.MediaItem
 import com.linas.api.MediaPerson
 import com.linas.client.ui.common.formatDuration
@@ -83,6 +95,69 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
+            if (!state.favorites) {
+                SearchRow(
+                    state = state,
+                    onQuery = viewModel::setQuery,
+                    onSearch = viewModel::applyQuery,
+                    onOpenFilter = viewModel::openFilter,
+                )
+                if (state.format != null || state.geoOnly || state.albumFilter != null) {
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        item {
+                            FilterChip(
+                                selected = true,
+                                onClick = viewModel::clearFilters,
+                                label = { Text("清空筛选") },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Filled.Close,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                            )
+                        }
+                        state.format?.let { format ->
+                            item {
+                                FilterChip(
+                                    selected = true,
+                                    onClick = { viewModel.selectFormat(null) },
+                                    label = { Text("格式 ${format.uppercase()}") },
+                                )
+                            }
+                        }
+                        if (state.geoOnly) {
+                            item {
+                                FilterChip(
+                                    selected = true,
+                                    onClick = viewModel::toggleGeo,
+                                    label = { Text("含定位") },
+                                )
+                            }
+                        }
+                        state.albumFilter?.let { album ->
+                            item {
+                                FilterChip(
+                                    selected = true,
+                                    onClick = { viewModel.selectAlbum(null) },
+                                    label = {
+                                        Text(
+                                            album.label.ifEmpty { album.key },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             LazyRow(
                 modifier = Modifier.fillMaxWidth(),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
@@ -196,6 +271,8 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
                         Text(
                             when {
                                 state.favorites -> "暂无收藏"
+                                state.query.isNotBlank() || state.format != null ||
+                                    state.geoOnly || state.albumFilter != null -> "没有符合条件的照片"
                                 state.kind == "video" -> "暂无录像"
                                 else -> "暂无照片"
                             },
@@ -214,13 +291,34 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
                         if (state.groupByMonth) {
                             monthSections(state.items).forEach { (label, indexes) ->
                                 item(key = "month_$label", span = { GridItemSpan(maxLineSpan) }) {
-                                    Text(
-                                        label,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        modifier = Modifier.padding(
-                                            start = 10.dp, top = 10.dp, bottom = 2.dp,
+                                    val monthKey = indexes.firstOrNull()
+                                        ?.let { monthKeyOf(state.items[it]) }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(
+                                            start = 10.dp, end = 4.dp, top = 10.dp, bottom = 2.dp,
                                         ),
-                                    )
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            label,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (monthKey != null && state.albumFilter == null) {
+                                            TextButton(
+                                                onClick = {
+                                                    viewModel.selectAlbum(
+                                                        AlbumFilter("date", monthKey, label)
+                                                    )
+                                                },
+                                            ) {
+                                                Text(
+                                                    "只看本月",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                                 items(indexes, key = { state.items[it].path }) { index ->
                                     val item = state.items[index]
@@ -275,6 +373,19 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
         )
     }
 
+    if (state.filterOpen) {
+        MediaFilterDialog(
+            state = state,
+            onClose = viewModel::closeFilter,
+            onAlbumBy = viewModel::selectAlbumBy,
+            onAlbum = viewModel::selectAlbum,
+            onFormat = viewModel::selectFormat,
+            onGeo = viewModel::toggleGeo,
+            onClear = viewModel::clearFilters,
+            albumThumb = viewModel::albumThumb,
+        )
+    }
+
     playing?.let { item ->
         MediaVideoDialog(
             item = item,
@@ -293,6 +404,211 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
             onClose = viewModel::closeViewer,
         )
     }
+}
+
+private val IMAGE_FORMATS = listOf("jpg", "png", "heic", "webp", "gif", "avif", "tif", "bmp")
+private val VIDEO_FORMATS_CHIPS = listOf("mp4", "mov", "mkv", "webm", "avi", "mpeg", "flv", "3gp")
+
+@Composable
+private fun SearchRow(
+    state: MediaUiState,
+    onQuery: (String) -> Unit,
+    onSearch: () -> Unit,
+    onOpenFilter: () -> Unit,
+) {
+    val focus = LocalFocusManager.current
+    val activeCount = listOf(
+        state.format != null,
+        state.geoOnly,
+        state.albumFilter != null,
+    ).count { it }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        OutlinedTextField(
+            value = state.query,
+            onValueChange = onQuery,
+            modifier = Modifier.weight(1f),
+            placeholder = {
+                Text(
+                    if (state.kind == "video") "搜索录像名" else "搜索照片名",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodyMedium,
+            leadingIcon = {
+                Icon(
+                    Icons.Filled.Search,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                )
+            },
+            trailingIcon = if (state.query.isNotEmpty()) {
+                {
+                    IconButton(onClick = {
+                        onQuery("")
+                        onSearch()
+                    }) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = "清空关键字",
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            } else {
+                null
+            },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = {
+                onSearch()
+                focus.clearFocus()
+            }),
+        )
+        Spacer(Modifier.width(8.dp))
+        FilterChip(
+            selected = activeCount > 0,
+            onClick = onOpenFilter,
+            label = { Text(if (activeCount > 0) "筛选 $activeCount" else "筛选") },
+        )
+    }
+}
+
+/** 搜索以外的筛选：相册（日期/地点/AI 标签）、格式、仅含定位。 */
+@Composable
+private fun MediaFilterDialog(
+    state: MediaUiState,
+    onClose: () -> Unit,
+    onAlbumBy: (String) -> Unit,
+    onAlbum: (AlbumFilter?) -> Unit,
+    onFormat: (String?) -> Unit,
+    onGeo: () -> Unit,
+    onClear: () -> Unit,
+    albumThumb: (MediaAlbum) -> String?,
+) {
+    val byOptions = listOf(
+        "date" to "按日期",
+        "place" to "按地点",
+        "object" to "AI 标签",
+    )
+    val formats = if (state.kind == "video") VIDEO_FORMATS_CHIPS else IMAGE_FORMATS
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("筛选") },
+        text = {
+            Column {
+                Text(
+                    "相册",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    byOptions.forEach { (key, label) ->
+                        FilterChip(
+                            selected = state.albumBy == key,
+                            onClick = { onAlbumBy(key) },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Box(Modifier.fillMaxWidth().height(180.dp)) {
+                    when {
+                        state.albumsLoading -> LinearProgressIndicator(
+                            Modifier.fillMaxWidth().align(Alignment.TopCenter)
+                        )
+                        state.albums.isEmpty() -> Text(
+                            "暂无相册分组",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.outline,
+                            modifier = Modifier.align(Alignment.Center),
+                        )
+                        else -> LazyColumn(Modifier.fillMaxSize()) {
+                            items(state.albums, key = { "${state.albumBy}:${it.key}" }) { album ->
+                                val selected = state.albumFilter?.let {
+                                    it.by == state.albumBy && it.key == album.key
+                                } ?: false
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            onAlbum(
+                                                AlbumFilter(
+                                                    by = state.albumBy,
+                                                    key = album.key,
+                                                    label = album.label.ifEmpty { album.key },
+                                                )
+                                            )
+                                        }
+                                        .padding(vertical = 6.dp, horizontal = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Checkbox(checked = selected, onCheckedChange = null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            album.label.ifEmpty { album.key },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            "${album.count} 张",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.outline,
+                                        )
+                                    }
+                                }
+                                HorizontalDivider()
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "格式",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline,
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        FilterChip(
+                            selected = state.format == null,
+                            onClick = { onFormat(null) },
+                            label = { Text("全部") },
+                        )
+                    }
+                    items(formats, key = { it }) { format ->
+                        FilterChip(
+                            selected = state.format == format,
+                            onClick = { onFormat(format) },
+                            label = { Text(format.uppercase()) },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onGeo)
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(checked = state.geoOnly, onCheckedChange = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("只看带定位的照片", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onClose) { Text("完成") }
+        },
+        dismissButton = {
+            TextButton(onClick = onClear) { Text("清空") }
+        },
+    )
 }
 
 @Composable
@@ -474,6 +790,23 @@ private fun PhotoViewer(
                     color = Color.White,
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(end = 12.dp),
+                )
+            }
+            // 底部信息条：拍摄时间 · 坐标 · AI 标签（都为空时不占位）
+            val caption = items.getOrNull(pagerState.currentPage)?.let(::mediaCaption).orEmpty()
+            if (caption.isNotEmpty()) {
+                Text(
+                    text = caption,
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .background(Color(0x66000000))
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
                 )
             }
         }
