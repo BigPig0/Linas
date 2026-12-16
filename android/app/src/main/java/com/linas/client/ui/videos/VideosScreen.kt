@@ -116,23 +116,54 @@ fun VideosScreen(viewModel: VideosViewModel = viewModel(factory = VideosViewMode
                 state.videoGenre != null,
                 state.videoYear > 0,
             ).count { it }
-            TitleSearchRow(
-                query = if (audio) state.audioQuery else state.videoQuery,
-                placeholder = if (audio) "搜索歌曲 / 歌手 / 专辑" else "搜索影视标题",
-                onQuery = if (audio) viewModel::setAudioQuery else viewModel::setVideoQuery,
-                onSearch = if (audio) viewModel::applyAudioSearch else viewModel::applyVideoSearch,
-                trailing = if (audio) {
-                    null
-                } else {
-                    {
+            if (seriesMode) {
+                TitleSearchRow(
+                    query = state.seriesQuery,
+                    placeholder = "搜索剧集名",
+                    onQuery = viewModel::setSeriesQuery,
+                    onSearch = viewModel::applySeriesSearch,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf(
+                        "" to "最新",
+                        "name_asc" to "名称",
+                        "rating_desc" to "评分",
+                        "episodes_desc" to "集数",
+                    ).forEach { (key, label) ->
                         FilterChip(
-                            selected = filterCount > 0,
-                            onClick = viewModel::openVideoFilter,
-                            label = { Text(if (filterCount > 0) "筛选 $filterCount" else "筛选") },
+                            selected = state.seriesSort == key,
+                            onClick = { viewModel.setSeriesSort(key) },
+                            label = { Text(label) },
                         )
                     }
-                },
-            )
+                }
+            } else if (!seriesDetailMode) {
+                TitleSearchRow(
+                    query = if (audio) state.audioQuery else state.videoQuery,
+                    placeholder = if (audio) "搜索歌曲 / 歌手 / 专辑" else "搜索影视标题",
+                    onQuery = if (audio) viewModel::setAudioQuery else viewModel::setVideoQuery,
+                    onSearch = if (audio) viewModel::applyAudioSearch else viewModel::applyVideoSearch,
+                    trailing = if (audio) {
+                        null
+                    } else {
+                        {
+                            FilterChip(
+                                selected = filterCount > 0,
+                                onClick = viewModel::openVideoFilter,
+                                label = {
+                                    Text(if (filterCount > 0) "筛选 $filterCount" else "筛选")
+                                },
+                            )
+                        }
+                    },
+                )
+            }
 
             if (!audio && filterCount > 0) {
                 Row(
@@ -391,7 +422,10 @@ fun VideosScreen(viewModel: VideosViewModel = viewModel(factory = VideosViewMode
                             Modifier.weight(1f).fillMaxWidth(),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text("暂无剧集", color = MaterialTheme.colorScheme.outline)
+                            Text(
+                                if (state.seriesQuery.isNotBlank()) "没有匹配的剧集" else "暂无剧集",
+                                color = MaterialTheme.colorScheme.outline,
+                            )
                         }
                     } else {
                         LazyVerticalGrid(

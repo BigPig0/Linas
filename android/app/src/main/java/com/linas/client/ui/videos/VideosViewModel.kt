@@ -54,6 +54,9 @@ data class VideosUiState(
     val filterOpen: Boolean = false,
     /** 音乐搜索关键字。 */
     val audioQuery: String = "",
+    /** 剧集视图的搜索关键字与排序：""（最新）/ name_asc / rating_desc / episodes_desc。 */
+    val seriesQuery: String = "",
+    val seriesSort: String = "",
     /** 非空 = 正在看某部剧的详情/选集。 */
     val seriesKey: String? = null,
     val seriesDetail: SeriesDetail? = null,
@@ -249,6 +252,23 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    fun setSeriesQuery(text: String) {
+        if (_state.value.seriesQuery == text) return
+        _state.update { it.copy(seriesQuery = text) }
+    }
+
+    fun applySeriesSearch() {
+        nextOffset = 0
+        load(reset = true)
+    }
+
+    fun setSeriesSort(sort: String) {
+        if (_state.value.seriesSort == sort) return
+        _state.update { it.copy(seriesSort = sort, series = emptyList()) }
+        nextOffset = 0
+        load(reset = true)
+    }
+
     /** 音乐快捷视图：全部歌曲 / 继续收听 / 最近播放（只在「歌曲」分组下生效）。 */
     fun setAudioFilter(filter: String) {
         if (_state.value.kind != "audio") return
@@ -407,6 +427,8 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
                 videoGenre = null,
                 videoYear = 0,
                 audioQuery = "",
+                seriesQuery = "",
+                seriesSort = "",
                 filterOpen = false,
             )
         }
@@ -483,10 +505,16 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             try {
                 if (seriesMode) {
-                    val list = api.videoSeries()
+                    val list = api.videoSeries(
+                        limit = 200,
+                        sort = current.seriesSort.ifEmpty { null },
+                        q = current.seriesQuery.trim().ifEmpty { null },
+                    )
                     _state.update {
                         if (it.kind.isNotEmpty() || it.videoFilter != "series" ||
-                            it.seriesKey != null
+                            it.seriesKey != null ||
+                            it.seriesQuery.trim() != current.seriesQuery.trim() ||
+                            it.seriesSort != current.seriesSort
                         ) {
                             return@update it
                         }

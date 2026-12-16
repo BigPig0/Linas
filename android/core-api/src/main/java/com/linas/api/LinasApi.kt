@@ -616,10 +616,15 @@ class LinasApi(
     }
 
     /** 剧集汇总（按 seriesKey 分组；`sort` 可空或 latest/name_asc/rating_desc/episodes_desc）。 */
-    suspend fun videoSeries(limit: Int = 200, sort: String? = null): List<SeriesItem> = io {
+    suspend fun videoSeries(
+        limit: Int = 200,
+        sort: String? = null,
+        q: String? = null,
+    ): List<SeriesItem> = io {
         val url = buildString {
             append("/api/videos/series?limit=").append(limit)
             if (!sort.isNullOrEmpty()) append("&sort=").append(encode(sort))
+            if (!q.isNullOrEmpty()) append("&q=").append(encode(q))
         }
         json.decodeFromString(http.execute(http.buildRequest(url)))
     }
