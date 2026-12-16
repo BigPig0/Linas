@@ -363,6 +363,23 @@ internal data class MediaFavoriteBody(
     val tags: List<String>? = null,
 )
 
+/** `POST /api/media/batch` 的返回（`failed` 是无权限/写入失败的路径）。 */
+@Serializable
+data class MediaBatchResult(
+    val ok: Boolean = false,
+    val action: String = "",
+    val updated: Int = 0,
+    val failed: List<String> = emptyList(),
+)
+
+@Serializable
+internal data class MediaBatchBody(
+    val action: String,
+    val paths: List<String>,
+    /** 仅 favorite 生效；null = 服务端用「默认」标签。 */
+    val tags: List<String>? = null,
+)
+
 /** `GET /api/favorites/tags?kind=` 的元素。 */
 @Serializable
 data class FavoriteTag(val tag: String = "", val count: Long = 0)

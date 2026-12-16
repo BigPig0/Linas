@@ -123,6 +123,20 @@ class LinasApi(
         }
     }
 
+    /** 批量收藏/取消收藏（一次 ≤500 条；`failed` 为无权限或失败的路径）。 */
+    suspend fun mediaBatch(
+        action: String,
+        paths: List<String>,
+        tags: List<String>? = null,
+    ): MediaBatchResult = io {
+        val body = json.encodeToString(MediaBatchBody(action, paths, tags))
+        json.decodeFromString(
+            http.execute(
+                http.buildRequest("/api/media/batch", "POST", body.toRequestBody(JSON_MEDIA))
+            )
+        )
+    }
+
     /** 关闭两步验证：需要口令与当前动态验证码。 */
     suspend fun twoFactorDisable(password: String, code: String) {
         io {

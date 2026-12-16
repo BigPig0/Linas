@@ -28,6 +28,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -165,6 +166,13 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
             ) {
                 item {
                     FilterChip(
+                        selected = state.selecting,
+                        onClick = viewModel::toggleSelecting,
+                        label = { Text(if (state.selecting) "退出多选" else "多选") },
+                    )
+                }
+                item {
+                    FilterChip(
                         selected = state.favorites,
                         onClick = viewModel::toggleFavorites,
                         label = { Text("收藏") },
@@ -234,6 +242,37 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
                             label = { Text("${tag.tag} · ${tag.count}") },
                         )
                     }
+                }
+            }
+
+            if (state.selecting) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        "已选 ${state.selected.size}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = viewModel::selectAllLoaded,
+                        enabled = !state.batchBusy,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) { Text("全选") }
+                    TextButton(
+                        onClick = { viewModel.batchFavorite(true) },
+                        enabled = state.selected.isNotEmpty() && !state.batchBusy,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) { Text("收藏") }
+                    TextButton(
+                        onClick = { viewModel.batchFavorite(false) },
+                        enabled = state.selected.isNotEmpty() && !state.batchBusy,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) { Text("取消收藏") }
                 }
             }
 
@@ -326,12 +365,16 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
                                         item = item,
                                         thumbUrl = viewModel.thumbUrl(item),
                                         isVideo = isVideoItem(item),
+                                        selecting = state.selecting,
+                                        selected = item.path in state.selected,
                                         onClick = {
-                                            if (isVideoItem(item)) {
-                                                playing = item
-                                            } else {
-                                                val idx = indexOfImage(imageItems, item)
-                                                if (idx >= 0) viewModel.openViewer(idx)
+                                            when {
+                                                state.selecting -> viewModel.toggleSelected(item.path)
+                                                isVideoItem(item) -> playing = item
+                                                else -> {
+                                                    val idx = indexOfImage(imageItems, item)
+                                                    if (idx >= 0) viewModel.openViewer(idx)
+                                                }
                                             }
                                         },
                                         onNearEnd = {
@@ -348,12 +391,16 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
                                     item = item,
                                     thumbUrl = viewModel.thumbUrl(item),
                                     isVideo = isVideoItem(item),
+                                    selecting = state.selecting,
+                                    selected = item.path in state.selected,
                                     onClick = {
-                                        if (isVideoItem(item)) {
-                                            playing = item
-                                        } else {
-                                            val idx = indexOfImage(imageItems, item)
-                                            if (idx >= 0) viewModel.openViewer(idx)
+                                        when {
+                                            state.selecting -> viewModel.toggleSelected(item.path)
+                                            isVideoItem(item) -> playing = item
+                                            else -> {
+                                                val idx = indexOfImage(imageItems, item)
+                                                if (idx >= 0) viewModel.openViewer(idx)
+                                            }
                                         }
                                     },
                                     onNearEnd = {
@@ -673,6 +720,8 @@ private fun ThumbCell(
     isVideo: Boolean,
     onClick: () -> Unit,
     onNearEnd: () -> Unit,
+    selecting: Boolean = false,
+    selected: Boolean = false,
 ) {
     LaunchedEffect(Unit) { onNearEnd() }
 
@@ -720,6 +769,29 @@ private fun ThumbCell(
                         .background(Color(0x99000000))
                         .padding(horizontal = 4.dp, vertical = 1.dp),
                 )
+            }
+        }
+        if (selecting) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(4.dp)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (selected) MaterialTheme.colorScheme.primary else Color(0x66000000)
+                    )
+                    .border(1.dp, Color.White, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selected) {
+                    Icon(
+                        Icons.Filled.Check,
+                        contentDescription = "已选中",
+                        tint = Color.White,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
             }
         }
     }

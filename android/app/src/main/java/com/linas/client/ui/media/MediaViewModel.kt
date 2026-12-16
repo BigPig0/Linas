@@ -57,6 +57,12 @@ data class MediaUiState(
     val albumsLoading: Boolean = false,
     /** 筛选面板是否展开。 */
     val filterOpen: Boolean = false,
+    /** 多选模式（批量收藏/取消收藏）。 */
+    val selecting: Boolean = false,
+    /** 已选中的路径。 */
+    val selected: Set<String> = emptySet(),
+    /** 批量操作进行中（按钮禁用）。 */
+    val batchBusy: Boolean = false,
     /** 非空时显示全屏大图，值为起始下标。 */
     val viewerIndex: Int? = null,
     val message: String? = null,
@@ -98,6 +104,8 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
                 albumFilter = null,
                 items = emptyList(),
                 total = 0,
+                selecting = false,
+                selected = emptySet(),
             )
         }
         nextOffset = 0
@@ -114,6 +122,8 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
                 albumFilter = null,
                 items = emptyList(),
                 total = 0,
+                selecting = false,
+                selected = emptySet(),
             )
         }
         nextOffset = 0
@@ -171,6 +181,8 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
                 selectedPerson = null,
                 items = emptyList(),
                 total = 0,
+                selecting = false,
+                selected = emptySet(),
             )
         }
         nextOffset = 0
@@ -205,6 +217,86 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
 
     fun albumThumb(album: MediaAlbum): String? = api.albumThumbUrl(album)
 
+    // ---------- 多选与批量收藏 ----------
+
+    fun toggleSelecting() {
+        _state.update {
+            if (it.selecting) {
+                it.copy(selecting = false, selected = emptySet())
+            } else {
+                it.copy(selecting = true, selected = emptySet(), filterOpen = false)
+            }
+        }
+    }
+
+    fun toggleSelected(path: String) {
+        if (!_state.value.selecting) return
+        _state.update {
+            val next = if (path in it.selected) it.selected - path else it.selected + path
+            it.copy(selected = next)
+        }
+    }
+
+    /** 全选当前已加载的条目（服务端批量上限 500）。 */
+    fun selectAllLoaded() {
+        if (!_state.value.selecting) return
+        _state.update {
+            it.copy(selected = it.items.map { item -> item.path }.take(500).toSet())
+        }
+    }
+
+    fun clearSelected() {
+        _state.update { it.copy(selected = emptySet()) }
+    }
+
+    /** 批量收藏/取消收藏，成功后回填列表并退出多选。 */
+    fun batchFavorite(favorite: Boolean) {
+        val current = _state.value
+        val paths = current.selected.toList()
+        if (paths.isEmpty() || current.batchBusy) return
+        _state.update { it.copy(batchBusy = true, error = null) }
+        viewModelScope.launch {
+            try {
+                val result = api.mediaBatch(
+                    action = if (favorite) "favorite" else "unfavorite",
+                    paths = paths,
+                )
+                val done = paths.toSet() - result.failed.toSet()
+                _state.update { state ->
+                    val updated = state.items.map { item ->
+                        if (item.path in done) item.copy(favorite = favorite) else item
+                    }
+                    state.copy(
+                        batchBusy = false,
+                        selecting = false,
+                        selected = emptySet(),
+                        // 收藏视图里取消收藏 → 直接从列表移除
+                        items = if (state.favorites && !favorite) {
+                            updated.filterNot { it.path in done }
+                        } else {
+                            updated
+                        },
+                        total = if (state.favorites && !favorite) {
+                            (state.total - done.size).coerceAtLeast(0)
+                        } else {
+                            state.total
+                        },
+                        message = if (result.failed.isEmpty()) {
+                            if (favorite) "已收藏 ${result.updated} 张" else "已取消收藏 ${result.updated} 张"
+                        } else {
+                            "完成 ${result.updated} 张，失败 ${result.failed.size} 张"
+                        },
+                    )
+                }
+                if (_state.value.favorites) loadTags()
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(batchBusy = false, error = e.message ?: "批量操作失败")
+                }
+            }
+        }
+    }
+
     /** 网格是否按月份分组。 */
     fun toggleGroup() {
         _state.update { it.copy(groupByMonth = !it.groupByMonth) }
@@ -220,6 +312,8 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
                 tag = null,
                 items = emptyList(),
                 total = 0,
+                selecting = false,
+                selected = emptySet(),
             )
         }
         nextOffset = 0
