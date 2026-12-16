@@ -81,6 +81,22 @@ class DownloadsViewModel(private val container: AppContainer) : ViewModel() {
         api.deleteDownload(task.id, deleteData)
     }
 
+    /** 全部暂停 / 全部继续（服务端只处理对应状态的任务）。 */
+    fun pauseAll() = act("已暂停全部活动任务") {
+        api.downloadsBatch("pause")
+    }
+
+    fun resumeAll() = act("已继续全部任务") {
+        api.downloadsBatch("resume")
+    }
+
+    /** 清理已完成/已取消/失败的任务；[deleteData] 时连同磁盘文件一起删。 */
+    fun clearFinished(deleteData: Boolean) = act(
+        if (deleteData) "已清理终态任务与文件" else "已清理终态任务"
+    ) {
+        api.downloadsBatch("clear", deleteData = deleteData)
+    }
+
     /** [kind] 为 `http` 或 `bt`；创建成功后刷新列表。 */
     fun create(
         kind: String,

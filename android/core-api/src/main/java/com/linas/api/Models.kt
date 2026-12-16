@@ -595,6 +595,17 @@ data class DownloadTask(
     val percent: Float get() = (progress / 10.0).toFloat().coerceIn(0f, 100f)
 }
 
+/** `POST /api/downloads/batch`：action = pause / resume / clear。 */
+@Serializable
+internal data class DownloadBatchBody(
+    val action: String,
+    val status: String = "",
+    val deleteData: Boolean = false,
+)
+
+@Serializable
+data class DownloadBatchResult(val action: String = "", val affected: Int = 0)
+
 @Serializable
 data class DownloadPage(
     val enabled: Boolean = false,

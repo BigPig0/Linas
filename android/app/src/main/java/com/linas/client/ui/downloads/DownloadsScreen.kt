@@ -61,6 +61,8 @@ fun DownloadsScreen(viewModel: DownloadsViewModel = viewModel(factory = Download
     val snackbar = remember { SnackbarHostState() }
     var creating by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<DownloadTask?>(null) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var clearWithData by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.message) {
         state.message?.let {
@@ -97,6 +99,44 @@ fun DownloadsScreen(viewModel: DownloadsViewModel = viewModel(factory = Download
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.error,
                         )
+                    }
+                    Box {
+                        IconButton(onClick = { menuOpen = true }) {
+                            Icon(Icons.Filled.MoreVert, contentDescription = "更多操作")
+                        }
+                        DropdownMenu(
+                            expanded = menuOpen,
+                            onDismissRequest = { menuOpen = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("全部暂停") },
+                                onClick = {
+                                    menuOpen = false
+                                    viewModel.pauseAll()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("全部继续") },
+                                onClick = {
+                                    menuOpen = false
+                                    viewModel.resumeAll()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("清理已完成/已取消/失败的任务") },
+                                onClick = {
+                                    menuOpen = false
+                                    viewModel.clearFinished(false)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("清理并删除对应文件") },
+                                onClick = {
+                                    menuOpen = false
+                                    clearWithData = true
+                                },
+                            )
+                        }
                     }
                     IconButton(onClick = viewModel::reload) {
                         Icon(Icons.Filled.Refresh, contentDescription = "刷新")
@@ -155,6 +195,28 @@ fun DownloadsScreen(viewModel: DownloadsViewModel = viewModel(factory = Download
             onConfirm = { kind, source, root, path, paused ->
                 creating = false
                 viewModel.create(kind, source, root, path, paused)
+            },
+        )
+    }
+
+    if (clearWithData) {
+        AlertDialog(
+            onDismissRequest = { clearWithData = false },
+            title = { Text("清理并删除文件") },
+            text = {
+                Text(
+                    "会删除所有已完成/已取消/失败任务及其已下载的文件，" +
+                        "网盘或磁盘上的其它文件不受影响。此操作不可撤销。"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    clearWithData = false
+                    viewModel.clearFinished(true)
+                }) { Text("删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { clearWithData = false }) { Text("取消") }
             },
         )
     }

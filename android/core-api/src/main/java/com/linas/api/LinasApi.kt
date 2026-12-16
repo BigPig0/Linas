@@ -804,6 +804,20 @@ class LinasApi(
     }
 
     /** [action]：`pause` / `resume` / `retry` / `cancel`。 */
+    /** 批量操作：action = pause（全部暂停）/ resume（全部继续）/ clear（清理终态任务）。 */
+    suspend fun downloadsBatch(
+        action: String,
+        status: String = "",
+        deleteData: Boolean = false,
+    ): DownloadBatchResult = io {
+        val body = json.encodeToString(DownloadBatchBody(action, status, deleteData))
+        json.decodeFromString(
+            http.execute(
+                http.buildRequest("/api/downloads/batch", "POST", body.toRequestBody(JSON_MEDIA))
+            )
+        )
+    }
+
     suspend fun downloadAction(id: Long, action: String) {
         io {
             http.execute(http.buildRequest("/api/downloads/$id/$action", "POST", EMPTY_JSON))
