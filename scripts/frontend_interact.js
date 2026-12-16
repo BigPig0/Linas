@@ -933,11 +933,6 @@ async function caseUploadAndSwipe() {
   ok(canceled.canceled === true, '取消后返回 canceled');
   ok(pending && pending.aborted === true, '取消会 abort 当前 XHR');
 
-  eq(context.lightboxSwipeAction(-90, 10, 300), 'next', '左滑 → 下一张');
-  eq(context.lightboxSwipeAction(90, 10, 300), 'prev', '右滑 → 上一张');
-  eq(context.lightboxSwipeAction(5, 120, 300), 'close', '下滑 → 关闭');
-  eq(context.lightboxSwipeAction(30, 40, 300), null, '小幅移动不触发');
-  eq(context.lightboxSwipeAction(-90, 10, 1200), null, '慢速拖动不触发');
 }
 
 async function caseMediaMultiSelect() {
@@ -1075,25 +1070,27 @@ async function caseTimelineIndex() {
 }
 
 function caseLightboxPreload() {
-  console.log('灯箱相邻预加载');
-  const state = context.__state;
-  state.ticket = 'ticket-1';
-  const items = [
-    { path: '/m/a.jpg', kind: 'image' },
-    { path: '/m/b.jpg', kind: 'image' },
-    { path: '/m/c.jpg', kind: 'image' },
-    { path: '/m/v.mp4', kind: 'video' },
-    { path: '/m/d.jpg', kind: 'image' },
-  ];
-  const middle = context.lightboxNeighborUrls(items, 1);
-  eq(middle.length, 2, '中间项预取前后两张');
-  ok(middle[0].indexOf(encodeURIComponent('/m/a.jpg')) >= 0, '预取上一张');
-  ok(middle[1].indexOf(encodeURIComponent('/m/c.jpg')) >= 0, '预取下一张');
-  eq(context.lightboxNeighborUrls(items, 0).length, 1, '首项只预取下一张');
-  eq(context.lightboxNeighborUrls(items, 4).length, 0, '末项不预取，视频邻居跳过');
-  const aroundVideo = context.lightboxNeighborUrls(items, 3);
-  ok(aroundVideo.length === 2 && aroundVideo.every(u => u.indexOf('.mp4') < 0),
-     '视频本身不预取整文件');
+  console.log('灯箱分组（lbGroupOf：时间轴按分组方式分块）');
+  const f = {
+    name: 'a.jpg', format: 'jpg', kind: 'image', path: '/p/照片/a.jpg',
+    taken: 1659773491, latitude: 31.886, longitude: 118.703,
+    ai: ['face:小明', 'object:猫', 'scene:室内']
+  };
+  const d = new Date(1659773491 * 1000);
+  const pad = (n) => String(n).padStart(2, '0');
+  const ym = d.getFullYear() + '-' + pad(d.getMonth() + 1);
+  const ymd = ym + '-' + pad(d.getDate());
+  eq(context.lbGroupOf(f, 'date'), ym, '按月分组');
+  eq(context.lbGroupOf(f, 'day'), ymd, '按日分组');
+  eq(context.lbGroupOf(f, 'format'), 'JPG', '按格式分组');
+  eq(context.lbGroupOf(f, 'type'), '照片', '按类型分组');
+  eq(context.lbGroupOf(f, 'path'), '/p/照片', '按路径分组');
+  eq(context.lbGroupOf(f, 'person'), '小明', '按人物分组（AI 标注）');
+  eq(context.lbGroupOf(f, 'object'), '猫', '按物体分组（AI 标注）');
+  eq(context.lbGroupOf(f, 'scene'), '室内', '按场景分组（AI 标注）');
+  eq(context.lbGroupOfLayered(f, 'date'), ymd, '分层目录内按天细分');
+  eq(context.lightboxCaption(f, 0, 9),
+     'a.jpg · jpg · ' + context.humanSize(0) + '（1/9）', '底部说明');
 }
 
 function caseDropUpload() {

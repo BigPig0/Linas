@@ -422,37 +422,65 @@ pre.logs { max-height: 420px; overflow: auto; background: #1f2328; color: #d5d8d
 .chart-label { fill: var(--muted); }
 .trends .muted { margin-bottom: 4px; }
 
-/* 媒体灯箱 */
-#lightbox { position: fixed; inset: 0; background: rgba(0,0,0,.86); display: none;
-  align-items: center; justify-content: center; z-index: 200; }
-#lightbox .lb-inner { position: relative; max-width: 94vw; max-height: 92vh; color: #eee;
-  display: flex; flex-direction: column; align-items: center; }
-#lightbox .lb-stage { display: flex; align-items: center; justify-content: center;
-  max-width: 94vw; max-height: 82vh; }
-#lightbox .lb-stage img, #lightbox .lb-stage video { max-width: 94vw; max-height: 82vh;
-  object-fit: contain; border-radius: 4px; background: #000; }
-#lightbox .lb-audio { display: flex; flex-direction: column; gap: 12px; align-items: center;
-  padding: 32px 48px; background: #1c1c1c; border-radius: 8px; }
-#lightbox .lb-audio audio { width: 420px; max-width: 80vw; }
-#lightbox .lb-caption { margin-top: 10px; font-size: 13px; color: #bbb; text-align: center;
-  display: flex; align-items: center; justify-content: center; gap: 10px; }
-#lightbox .lb-star { position: static; width: 34px; height: 34px; font-size: 20px; flex: none; }
-#lightbox .lb-star.on { color: #fbbf24; }
-#lightbox .lb-text { min-width: 0; }
-#lightbox .lb-spinner { position: absolute; top: 50%; left: 50%; width: 34px; height: 34px;
-  margin: -17px 0 0 -17px; border: 3px solid rgba(255,255,255,.25);
-  border-top-color: #fff; border-radius: 50%; animation: lb-spin .8s linear infinite;
-  display: none; }
-@keyframes lb-spin { to { transform: rotate(360deg); } }
-#lightbox .lb-img { transition: opacity .18s ease; }
-#lightbox .lb-stage[data-loading] .lb-spinner { display: block; }
-#lightbox button { position: absolute; background: rgba(255,255,255,.12); color: #fff;
-  border: 0; border-radius: 50%; cursor: pointer; font-size: 26px; line-height: 1;
-  width: 40px; height: 40px; }
-#lightbox button:hover { background: rgba(255,255,255,.28); }
-#lightbox .lb-close { top: -8px; right: -8px; }
-#lightbox .lb-prev { left: -52px; top: 50%; transform: translateY(-50%); }
-#lightbox .lb-next { right: -52px; top: 50%; transform: translateY(-50%); }
+/* 媒体灯箱：iCloud 式时间轴预览（上下无限滚动 + 右侧时间轴定位 + 缩放） */
+#lightbox { position: fixed; inset: 0; background: #0b0c0e; display: none;
+  flex-direction: column; z-index: 200; color: #eee; }
+#lightbox .lb-top { display: flex; align-items: center; gap: 10px;
+  padding: 8px 56px 8px 14px; min-height: 44px; background: rgba(0,0,0,.55);
+  backdrop-filter: blur(8px); z-index: 5; flex: none; }
+#lightbox .lb-title { flex: 1 1 auto; min-width: 0; font-size: 13px; color: #cfd3d8;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#lightbox .lb-tools { display: flex; align-items: center; gap: 6px; flex: none; }
+#lightbox .lb-tools button { background: rgba(255,255,255,.12); color: #fff; border: 0;
+  border-radius: 8px; cursor: pointer; font-size: 15px; line-height: 1; padding: 7px 10px;
+  min-width: 34px; }
+#lightbox .lb-tools button:hover { background: rgba(255,255,255,.26); }
+#lightbox .lb-tools .lb-star { font-size: 18px; }
+#lightbox .lb-tools .lb-star.on { color: #fbbf24; }
+#lightbox .lb-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden;
+  -webkit-overflow-scrolling: touch; padding-right: 18px; }
+#lightbox .lb-sec-head { display: flex; align-items: center; gap: 8px; padding: 10px 14px 4px;
+  color: #b9bec6; font-size: 13px; font-weight: 600; letter-spacing: .02em; }
+#lightbox .lb-sec-count { color: #7f8791; font-weight: 400; font-size: 12px; margin-left: auto; }
+#lightbox .lb-placeholder { display: flex; align-items: center; justify-content: center;
+  max-height: 70vh; border: 1px dashed rgba(255,255,255,.18); border-radius: 8px;
+  margin: 8px 14px; color: #8a919b; font-size: 13px; }
+#lightbox .lb-item { display: flex; flex-direction: column; align-items: center;
+  padding: 14px 0 22px; }
+#lightbox .lb-frame { position: relative; display: flex; align-items: center;
+  justify-content: center; max-width: 100%; overflow: hidden; border-radius: 6px;
+  background: #000; }
+#lightbox .lb-frame img.lb-img { display: block; max-width: min(92vw, 1600px);
+  max-height: 82vh; width: auto; height: auto; object-fit: contain;
+  transition: transform .12s ease; touch-action: pan-y; user-select: none;
+  -webkit-user-drag: none; }
+#lightbox .lb-frame video { max-width: min(92vw, 1600px); max-height: 78vh; background: #000; }
+#lightbox .lb-frame .lb-audio { display: flex; flex-direction: column; gap: 12px; align-items: center;
+  padding: 32px 48px; background: #1c1c1c; border-radius: 8px; margin: 20px 0; }
+#lightbox .lb-frame .lb-audio audio { width: 420px; max-width: 80vw; }
+#lightbox .lb-more { text-align: center; font-size: 12px; color: #7f8791; padding: 8px 0 18px; }
+#lightbox .lb-bottom { flex: none; padding: 8px 52px 10px 14px; font-size: 13px; color: #b9bec6;
+  text-align: center; background: rgba(0,0,0,.55); backdrop-filter: blur(8px);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; z-index: 5; }
+#lightbox .lb-rail { position: absolute; right: 4px; top: 58px; bottom: 52px; width: 26px;
+  z-index: 8; user-select: none; }
+#lightbox .lb-rail-track { position: relative; height: 100%; cursor: pointer; touch-action: none; }
+#lightbox .lb-rail-line { position: absolute; top: 0; bottom: 0; left: 11px; width: 3px;
+  border-radius: 2px; background: rgba(255,255,255,.18); }
+#lightbox .lb-rail-thumb { position: absolute; left: 5px; width: 14px; height: 14px;
+  margin-top: -7px; border-radius: 50%; background: var(--accent);
+  border: 2px solid #0b0c0e; box-shadow: 0 1px 4px rgba(0,0,0,.4); z-index: 2; }
+#lightbox .lb-rail-tick { position: absolute; left: 0; right: 0; height: 14px;
+  margin-top: -7px; cursor: pointer; }
+#lightbox .lb-rail-tick::after { content: ''; position: absolute; left: 6px; top: 6px;
+  width: 12px; height: 2px; border-radius: 1px; background: rgba(255,255,255,.45); }
+#lightbox .lb-rail-tick:hover::after, #lightbox .lb-rail-track.dragging .lb-rail-tick::after {
+  background: #fff; }
+#lightbox .lb-rail-bubble { position: absolute; right: 30px; top: 30px;
+  background: rgba(20,20,20,.92); color: #fff; padding: 6px 12px; border-radius: 8px;
+  font-size: 13px; white-space: nowrap; pointer-events: none; z-index: 9;
+  box-shadow: 0 4px 14px rgba(0,0,0,.4); }
+#lightbox .lb-rail-bubble[hidden] { display: none; }
 .gallery .item { cursor: zoom-in; }
 @media (max-width: 720px) {
   #lightbox .lb-prev { left: 4px; } #lightbox .lb-next { right: 4px; }
@@ -529,10 +557,11 @@ table.files td:last-child { white-space: nowrap; }
 .dedup-group table { width: 100%; background: var(--card); }
 .dedup-group td { font-size: 13px; word-break: break-all; }
 
-.lb-video { display: flex; flex-direction: column; align-items: center; gap: 8px; }
-.lb-remux { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #bbb; }
-.lb-remux button { position: static; width: auto; height: auto; border-radius: 4px;
-  padding: 5px 10px; font-size: 12px; background: rgba(255,255,255,.16); }
+#lightbox .lb-remux { display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
+  gap: 8px; font-size: 12px; color: #bbb; margin-top: 8px; }
+#lightbox .lb-remux button { padding: 5px 10px; border-radius: 6px; font-size: 12px;
+  background: rgba(255,255,255,.16); color: #fff; border: 0; cursor: pointer; }
+#lightbox .lb-remux button:hover { background: rgba(255,255,255,.28); }
 
 /* AI 标签与人物管理 */
 .gallery .ai { color: var(--ai); }
@@ -598,8 +627,6 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border: 1px soli
 .upload-bar { width: 100%; height: 6px; margin-top: 6px; accent-color: var(--accent); }
 .upload-cancel { flex: 0 0 auto; align-self: center; white-space: nowrap; font-size: 12px; }
 
-/* 灯箱手势：纵向留给页面/缩放，横向手势交给 JS 翻页 */
-#lightbox .lb-stage { touch-action: pan-y pinch-zoom; }
 
 /* 骨架屏：首屏/切页数据返回前的占位 */
 .skeleton-wrap { animation: skeleton-fade .15s ease; }
@@ -696,11 +723,6 @@ html[data-mode="dark"] input:-webkit-autofill:focus {
   #panel.drop-active::after { max-width: 92vw; white-space: nowrap; font-size: 13px; }
   .upload-toast { min-width: 0; width: 100%; }
 
-  #lightbox .lb-close { top: 4px; right: 4px; }
-  #lightbox .lb-tag { top: 4px; right: 48px; }
-  #lightbox .lb-stage, #lightbox .lb-stage img, #lightbox .lb-stage video {
-    max-width: 100vw; max-height: 78vh; }
-  #lightbox .lb-caption { word-break: break-all; padding: 0 10px; }
 }
 
 /* ---------- 聚合页 / 文件页：网盘浏览（参考主流网盘布局） ---------- */
