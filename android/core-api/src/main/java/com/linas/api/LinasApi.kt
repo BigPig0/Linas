@@ -818,6 +818,37 @@ class LinasApi(
         )
     }
 
+    /** 任务详情（含完整来源、文件清单、tracker/peer、单任务限速）。 */
+    suspend fun downloadDetail(id: Long): DownloadDetail = io {
+        json.decodeFromString(http.execute(http.buildRequest("/api/downloads/$id")))
+    }
+
+    /** 单任务限速（字节/秒，0 = 回落到全局）。 */
+    suspend fun setDownloadLimits(id: Long, downloadLimit: Long, uploadLimit: Long) {
+        io {
+            val body = json.encodeToString(DownloadLimitsBody(downloadLimit, uploadLimit))
+            http.execute(
+                http.buildRequest(
+                    "/api/downloads/$id/limits",
+                    "POST",
+                    body.toRequestBody(JSON_MEDIA),
+                )
+            )
+            Unit
+        }
+    }
+
+    /** BT 任务的文件选择；[selected] 为要下载的文件索引。 */
+    suspend fun setDownloadFiles(id: Long, selected: List<Int>) {
+        io {
+            val body = json.encodeToString(DownloadFilesBody(selected))
+            http.execute(
+                http.buildRequest("/api/downloads/$id/files", "POST", body.toRequestBody(JSON_MEDIA))
+            )
+            Unit
+        }
+    }
+
     suspend fun downloadAction(id: Long, action: String) {
         io {
             http.execute(http.buildRequest("/api/downloads/$id/$action", "POST", EMPTY_JSON))

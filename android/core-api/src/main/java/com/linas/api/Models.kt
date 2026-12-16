@@ -606,6 +606,83 @@ internal data class DownloadBatchBody(
 @Serializable
 data class DownloadBatchResult(val action: String = "", val affected: Int = 0)
 
+/** `GET /api/downloads/{id}` 的 BT 文件项（索引用于 `POST files` 的 selected）。 */
+@Serializable
+data class DownloadFileEntry(
+    val index: Int = 0,
+    val path: String = "",
+    val size: Long = 0,
+    val downloaded: Long = 0,
+    val selected: Boolean = true,
+)
+
+@Serializable
+data class DownloadPeer(
+    val address: String = "",
+    val client: String = "",
+    val downloadRate: Long = 0,
+    val uploadRate: Long = 0,
+    val downloaded: Long = 0,
+    val uploaded: Long = 0,
+    val progress: Double = 0.0,
+    val seed: Boolean = false,
+)
+
+/**
+ * 任务详情：列表字段之外还有完整来源、暂存路径、文件清单、tracker/peer（BT 在线时）
+ * 以及单任务限速（字节/秒，0 = 回落到全局）。
+ */
+@Serializable
+data class DownloadDetail(
+    val id: Long = 0,
+    val kind: String = "",
+    val name: String = "",
+    val status: String = "",
+    val destRoot: String = "",
+    val destPath: String = "",
+    val progress: Double = 0.0,
+    val totalBytes: Long = 0,
+    val downloadedBytes: Long = 0,
+    val uploadedBytes: Long = 0,
+    val downloadRate: Long = 0,
+    val uploadRate: Long = 0,
+    val etaSeconds: Long = 0,
+    val ratio: Double = 0.0,
+    val source: String = "",
+    val finalPath: String? = null,
+    val stagingPath: String = "",
+    val error: String? = null,
+    val createdAt: Long = 0,
+    val startedAt: Long = 0,
+    val finishedAt: Long = 0,
+    val updatedAt: Long = 0,
+    val downloadLimit: Long = 0,
+    val uploadLimit: Long = 0,
+    val seedRatioLimit: Double = -1.0,
+    val seedTimeLimit: Double = -1.0,
+    val infoHash: String? = null,
+    val btState: String = "",
+    val seeding: Boolean = false,
+    val files: List<DownloadFileEntry> = emptyList(),
+    val peers: List<DownloadPeer> = emptyList(),
+    val trackers: List<String> = emptyList(),
+) {
+    val active: Boolean
+        get() = status == "queued" || status == "fetching_metadata" ||
+            status == "downloading" || status == "moving"
+
+    /** 千分比 → 0–100 的百分比。 */
+    val percent: Float get() = (progress / 10.0).toFloat().coerceIn(0f, 100f)
+}
+
+/** `POST /api/downloads/{id}/limits`：字节/秒，0 = 回落到全局。 */
+@Serializable
+internal data class DownloadLimitsBody(val downloadLimit: Long, val uploadLimit: Long)
+
+/** `POST /api/downloads/{id}/files`：BT 文件索引（未列入的视为不下载）。 */
+@Serializable
+internal data class DownloadFilesBody(val selected: List<Int>)
+
 @Serializable
 data class DownloadPage(
     val enabled: Boolean = false,

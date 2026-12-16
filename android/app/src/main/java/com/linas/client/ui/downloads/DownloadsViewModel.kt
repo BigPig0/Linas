@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.linas.api.DownloadDetail
 import com.linas.api.DownloadRootInfo
 import com.linas.api.DownloadTask
 import com.linas.client.AppContainer
@@ -27,6 +28,10 @@ data class DownloadsUiState(
     val tasks: List<DownloadTask> = emptyList(),
     val error: String? = null,
     val message: String? = null,
+    /** 详情弹窗对应的任务 id；null 表示弹窗关闭。 */
+    val detailId: Long? = null,
+    val detail: DownloadDetail? = null,
+    val detailLoading: Boolean = false,
 )
 
 /**
@@ -97,6 +102,94 @@ class DownloadsViewModel(private val container: AppContainer) : ViewModel() {
         api.downloadsBatch("clear", deleteData = deleteData)
     }
 
+    // ---------- 任务详情 ----------
+
+    fun openDetail(task: DownloadTask) {
+        _state.update {
+            it.copy(detailId = task.id, detail = null, detailLoading = true)
+        }
+        viewModelScope.launch { loadDetail(task.id, silent = false) }
+    }
+
+    fun closeDetail() {
+        _state.update { it.copy(detailId = null, detail = null, detailLoading = false) }
+    }
+
+    /** 详情弹窗打开期间跟列表一起刷新（进度/速度/peer 会变）。 */
+    fun refreshDetail() {
+        val id = _state.value.detailId ?: return
+        viewModelScope.launch { loadDetail(id, silent = true) }
+    }
+
+    /** 单任务限速；入参是字节/秒（0 = 回落到全局）。 */
+    fun setLimits(downloadLimit: Long, uploadLimit: Long) {
+        val id = _state.value.detailId ?: return
+        if (downloadLimit < 0 || uploadLimit < 0) {
+            _state.update { it.copy(error = "限速不能为负数") }
+            return
+        }
+        viewModelScope.launch {
+            try {
+                api.setDownloadLimits(id, downloadLimit, uploadLimit)
+                _state.update { it.copy(message = "已更新限速") }
+                load(silent = true)
+                loadDetail(id, silent = true)
+            } catch (e: Exception) {
+                _state.update { it.copy(error = e.message ?: "保存限速失败") }
+            }
+        }
+    }
+
+    /** BT 文件勾选：服务端只下载选中的索引，切换后重新下载缺失部分。 */
+    fun toggleFile(index: Int) {
+        val detail = _state.value.detail ?: return
+        if (detail.kind != "bt" || detail.files.isEmpty()) return
+        val selected = detail.files.filter { it.selected }.map { it.index }.toMutableList()
+        if (index in selected) {
+            // 至少留一个文件，否则任务没有内容可下
+            if (selected.size == 1) {
+                _state.update { it.copy(error = "至少要选择一个文件") }
+                return
+            }
+            selected.remove(index)
+        } else {
+            selected.add(index)
+        }
+        viewModelScope.launch {
+            try {
+                api.setDownloadFiles(detail.id, selected.sorted())
+                _state.update { it.copy(message = "已更新文件选择") }
+                load(silent = true)
+                loadDetail(detail.id, silent = true)
+            } catch (e: Exception) {
+                _state.update { it.copy(error = e.message ?: "更新文件选择失败") }
+            }
+        }
+    }
+
+    private suspend fun loadDetail(id: Long, silent: Boolean) {
+        if (!silent) _state.update { it.copy(detailLoading = true) }
+        try {
+            val detail = api.downloadDetail(id)
+            _state.update {
+                // 请求期间用户已关掉弹窗或换了任务，丢弃这次结果
+                if (it.detailId != id) it
+                else it.copy(detail = detail, detailLoading = false)
+            }
+        } catch (e: Exception) {
+            _state.update {
+                if (it.detailId != id) {
+                    it
+                } else {
+                    it.copy(
+                        detailLoading = false,
+                        error = if (silent) it.error else e.message ?: "加载任务详情失败",
+                    )
+                }
+            }
+        }
+    }
+
     /** [kind] 为 `http` 或 `bt`；创建成功后刷新列表。 */
     fun create(
         kind: String,
@@ -150,6 +243,8 @@ class DownloadsViewModel(private val container: AppContainer) : ViewModel() {
                     error = null,
                 )
             }
+            // 详情弹窗开着时同步刷新，避免看到的进度停在打开那一刻
+            _state.value.detailId?.let { loadDetail(it, silent = true) }
         } catch (e: Exception) {
             _state.update {
                 it.copy(loading = false, error = if (silent) it.error else e.message ?: "加载失败")

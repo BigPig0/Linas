@@ -1,6 +1,7 @@
 package com.linas.client.ui.downloads
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,7 +10,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -44,10 +47,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.linas.api.DownloadDetail
+import com.linas.api.DownloadFileEntry
+import com.linas.api.DownloadPeer
 import com.linas.api.DownloadRootInfo
 import com.linas.api.DownloadTask
 import com.linas.client.ui.common.formatEta
@@ -159,6 +166,7 @@ fun DownloadsScreen(viewModel: DownloadsViewModel = viewModel(factory = Download
                         items(state.tasks, key = { it.id }) { task ->
                             TaskRow(
                                 task = task,
+                                onDetail = { viewModel.openDetail(task) },
                                 onPause = { viewModel.pause(task) },
                                 onResume = { viewModel.resume(task) },
                                 onRetry = { viewModel.retry(task) },
@@ -184,6 +192,16 @@ fun DownloadsScreen(viewModel: DownloadsViewModel = viewModel(factory = Download
         SnackbarHost(
             hostState = snackbar,
             modifier = Modifier.align(Alignment.BottomCenter).padding(start = 16.dp, end = 16.dp, bottom = 88.dp),
+        )
+    }
+
+    if (state.detailId != null) {
+        DownloadDetailDialog(
+            state = state,
+            onDismiss = viewModel::closeDetail,
+            onRefresh = viewModel::refreshDetail,
+            onToggleFile = viewModel::toggleFile,
+            onLimits = viewModel::setLimits,
         )
     }
 
@@ -251,6 +269,7 @@ private fun Hint(title: String, detail: String) {
 @Composable
 private fun TaskRow(
     task: DownloadTask,
+    onDetail: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onRetry: () -> Unit,
@@ -283,6 +302,13 @@ private fun TaskRow(
                     Icon(Icons.Filled.MoreVert, contentDescription = "更多")
                 }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text("详情") },
+                        onClick = {
+                            menuOpen = false
+                            onDetail()
+                        },
+                    )
                     if (task.active && task.status != "moving") {
                         DropdownMenuItem(
                             text = { Text("暂停") },
@@ -497,8 +523,10 @@ private fun CreateDialog(
     )
 }
 
-private fun statusText(task: DownloadTask): String {
-    val label = when (task.status) {
+private fun statusText(task: DownloadTask): String = statusLabel(task.status, task.error)
+
+private fun statusLabel(status: String, error: String?): String {
+    val label = when (status) {
         "queued" -> "排队中"
         "fetching_metadata" -> "获取元数据"
         "downloading" -> "下载中"
@@ -507,10 +535,10 @@ private fun statusText(task: DownloadTask): String {
         "done" -> "已完成"
         "failed" -> "失败"
         "cancelled" -> "已取消"
-        else -> task.status
+        else -> status
     }
-    if (task.status == "failed") {
-        val reason = task.error.orEmpty()
+    if (status == "failed") {
+        val reason = error.orEmpty()
         return if (reason.isEmpty()) label else "$label：$reason"
     }
     return label
@@ -538,4 +566,301 @@ private fun infoText(task: DownloadTask): String {
         }
         else -> formatSize(task.downloadedBytes)
     }
+}
+
+/** 详情里的 peer 一行：地址 · 客户端 · 进度 · 上下行。 */
+private fun peerText(peer: DownloadPeer): String {
+    val parts = buildList {
+        add(peer.address.ifEmpty { "未知地址" })
+        if (peer.client.isNotBlank()) add(peer.client)
+        add(String.format(Locale.getDefault(), "%.0f%%", (peer.progress * 100).coerceIn(0.0, 100.0)))
+        if (peer.downloadRate > 0) add("↓ ${formatSize(peer.downloadRate)}/s")
+        if (peer.uploadRate > 0) add("↑ ${formatSize(peer.uploadRate)}/s")
+        if (peer.seed) add("做种")
+    }
+    return parts.joinToString(" · ")
+}
+
+/** 详情里的文件一行：已下载 / 总大小（百分比）。 */
+private fun fileText(file: DownloadFileEntry): String {
+    if (file.size <= 0) return formatSize(file.downloaded)
+    val percent = (file.downloaded.toDouble() / file.size * 100).coerceIn(0.0, 100.0)
+    return String.format(
+        Locale.getDefault(),
+        "%s / %s（%.0f%%）",
+        formatSize(file.downloaded),
+        formatSize(file.size),
+        percent,
+    )
+}
+
+private fun limitsText(detail: DownloadDetail): String {
+    val down = if (detail.downloadLimit > 0) "${formatSize(detail.downloadLimit)}/s" else "全局"
+    val up = if (detail.uploadLimit > 0) "${formatSize(detail.uploadLimit)}/s" else "全局"
+    return "下载 $down · 上传 $up"
+}
+
+@Composable
+private fun DetailRow(label: String, value: String) {
+    if (value.isBlank()) return
+    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+        Text(
+            label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.outline,
+            modifier = Modifier.width(64.dp),
+        )
+        Text(value, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+/** 任务详情：基本信息、限速、BT 文件勾选、peer 与 tracker。 */
+@Composable
+private fun DownloadDetailDialog(
+    state: DownloadsUiState,
+    onDismiss: () -> Unit,
+    onRefresh: () -> Unit,
+    onToggleFile: (Int) -> Unit,
+    onLimits: (Long, Long) -> Unit,
+) {
+    val detail = state.detail
+    var editingLimits by remember(detail?.id) { mutableStateOf(false) }
+    var dlText by remember(detail?.id) { mutableStateOf("") }
+    var ulText by remember(detail?.id) { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("任务详情") },
+        text = {
+            if (detail == null) {
+                Column(Modifier.fillMaxWidth()) {
+                    if (state.detailLoading) {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(8.dp))
+                        Text("正在读取任务详情…", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        Text("读取失败，请关闭后重试", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        detail.name.ifEmpty { detail.source },
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        statusLabel(detail.status, detail.error),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (detail.status == "failed") {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.outline
+                        },
+                    )
+                    if (detail.active || detail.status == "paused") {
+                        Spacer(Modifier.height(6.dp))
+                        LinearProgressIndicator(
+                            progress = { detail.percent / 100f },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    DetailRow("类型", if (detail.kind == "bt") "磁力 / BT" else "HTTP 直链")
+                    DetailRow(
+                        "保存到",
+                        detail.destRoot + (if (detail.destPath.isBlank()) ":/" else ":/${detail.destPath}"),
+                    )
+                    detail.finalPath?.takeIf { it.isNotBlank() }?.let { DetailRow("最终路径", it) }
+                    DetailRow("暂存", detail.stagingPath)
+                    DetailRow("来源", detail.source)
+                    DetailRow(
+                        "大小",
+                        "${formatSize(detail.downloadedBytes)} / ${formatSize(detail.totalBytes)}",
+                    )
+                    if (detail.uploadedBytes > 0) {
+                        DetailRow("已上传", formatSize(detail.uploadedBytes))
+                    }
+                    if (detail.downloadRate > 0 || detail.uploadRate > 0) {
+                        DetailRow(
+                            "速度",
+                            "↓ ${formatSize(detail.downloadRate)}/s · ↑ ${formatSize(detail.uploadRate)}/s",
+                        )
+                    }
+                    if (detail.ratio > 0) {
+                        DetailRow(
+                            "分享率",
+                            String.format(Locale.getDefault(), "%.2f", detail.ratio),
+                        )
+                    }
+                    if (detail.etaSeconds > 0) {
+                        DetailRow("剩余", formatEta(detail.etaSeconds))
+                    }
+                    DetailRow("限速", limitsText(detail))
+                    if (detail.btState.isNotBlank()) {
+                        DetailRow(
+                            "BT 状态",
+                            detail.btState + if (detail.seeding) "（做种中）" else "",
+                        )
+                    }
+                    DetailRow("创建", formatStamp(detail.createdAt))
+                    DetailRow("开始", formatStamp(detail.startedAt))
+                    DetailRow("完成", formatStamp(detail.finishedAt))
+                    DetailRow("更新", formatStamp(detail.updatedAt))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        TextButton(onClick = onRefresh) { Text("刷新") }
+                        TextButton(onClick = {
+                            if (!editingLimits) {
+                                dlText = (detail.downloadLimit / 1024).toString()
+                                ulText = (detail.uploadLimit / 1024).toString()
+                            }
+                            editingLimits = !editingLimits
+                        }) { Text(if (editingLimits) "收起限速" else "调整限速") }
+                    }
+
+                    if (editingLimits) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = dlText,
+                                onValueChange = { dlText = it.filter(Char::isDigit) },
+                                label = { Text("下载 KB/s") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Number,
+                                ),
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedTextField(
+                                value = ulText,
+                                onValueChange = { ulText = it.filter(Char::isDigit) },
+                                label = { Text("上传 KB/s") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Number,
+                                ),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Text(
+                            "填 0 表示跟随全局限速；对进行中的任务立即生效。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.outline,
+                        )
+                        TextButton(onClick = {
+                            val down = (dlText.toLongOrNull() ?: 0L).coerceAtLeast(0L) * 1024
+                            val up = (ulText.toLongOrNull() ?: 0L).coerceAtLeast(0L) * 1024
+                            editingLimits = false
+                            onLimits(down, up)
+                        }) { Text("保存限速") }
+                    }
+
+                    if (detail.files.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        HorizontalDivider()
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "文件（${detail.files.count { it.selected }}/${detail.files.size}）",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        detail.files.forEach { file ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(
+                                    checked = file.selected,
+                                    onCheckedChange = { onToggleFile(file.index) },
+                                )
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        file.path,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        fileText(file),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.outline,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            "取消勾选会跳过对应文件；已下载的任务重新勾选会补齐缺失部分。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.outline,
+                        )
+                    }
+
+                    if (detail.peers.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        HorizontalDivider()
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "连接（${detail.peers.size}）",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        val shown = detail.peers.take(20)
+                        shown.forEach { peer ->
+                            Text(
+                                peerText(peer),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.outline,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (detail.peers.size > shown.size) {
+                            Text(
+                                "还有 ${detail.peers.size - shown.size} 个连接",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.outline,
+                            )
+                        }
+                    }
+
+                    if (detail.trackers.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        HorizontalDivider()
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Tracker（${detail.trackers.size}）",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        val shown = detail.trackers.take(10)
+                        shown.forEach { tracker ->
+                            Text(
+                                tracker,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.outline,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (detail.trackers.size > shown.size) {
+                            Text(
+                                "还有 ${detail.trackers.size - shown.size} 个 tracker",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.outline,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+    )
 }
