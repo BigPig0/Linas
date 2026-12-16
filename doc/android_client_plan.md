@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-16（P0–P39 代码落地）
+> 版本：2026-12-16（P0–P40 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -105,6 +105,7 @@
 | P37 | 播放器演职员/预告片/相似推荐（/api/videos/discover） | 代码完成 |
 | P38 | 相册地点分组按城市过滤（修正 place/city 语义） | 代码完成 |
 | P39 | 音乐播放模式（顺序/循环/随机/单曲） | 代码完成 |
+| P40 | 外观：主题跟随系统/浅色/深色（本地保存） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -516,6 +517,15 @@ Android 侧：
   - 随机：`playRandom` 从当前列表随机换一首其它歌曲；
   - 单曲：`seekTo(0)` 重播当前曲目。
 - 视频不受影响（剧集仍用「下一集」手动切换）。
+
+### P40 落地点（外观主题）
+
+- `ui/theme/Theme.kt` 新增 `ThemeMode`（跟随系统/浅色/深色）与 `AppTheme`：
+  用 `SharedPreferences("linas-ui")` 保存 `themeMode`，`mode` 是 Compose 状态，
+  `darkTheme()` 在跟随系统时读 `isSystemInDarkTheme()`。
+- `MainActivity` 在 `setContent` 里 `AppTheme.load(context)`，把 `AppTheme.darkTheme()`
+  传给 `LinasTheme`；「我的 → 外观」三选一（RadioButton），选中即生效。
+- 主题偏好只存本机（服务端 `/api/profile/preferences` 的 theme 是 Web 主题，不复用）。
 
 ## 6. 未定事项
 
