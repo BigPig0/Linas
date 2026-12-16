@@ -27,6 +27,7 @@ const state = {
   mediaFav: false,        // 仅收藏（由位置下拉「收藏」控制）
   mediaLoc: '',           // 相册位置：'' 全部 | lib:0 相册 | lib:<id> 图库 | @fav 收藏
   mediaView: 'grid',      // 相册内容视图：grid | list
+  mediaLay: layPref('linas_media_lay', 'layers') === 'single' ? 'single' : 'layers',
   filesShare: '',         // 文件页当前共享
   filesPath: '',          // 文件页当前相对路径
   mountId: 0,             // 存储页当前挂载
@@ -1261,6 +1262,7 @@ async function refreshFilesView(opts = {}) {
 }
 
 async function loadTab(tab) {
+  if (window.__spCleanup) { try { window.__spCleanup(); } catch (e) { /* 忽略 */ } window.__spCleanup = null; }
   if (!tabAllowed(tab)) {
     state.tab = defaultTabForRole();       // 深链/残留 hash 越权时回落
     tab = state.tab;
@@ -1492,6 +1494,81 @@ function albumQuery(by, album, opts = {}) {
   return q;
 }
 
+function mediaThumbOf(f) {
+  return f.thumb
+    ? `/api/media/thumb?path=${encodeURIComponent(f.thumb)}&ticket=${encodeURIComponent(state.ticket || '')}`
+    : '';
+}
+
+function mediaGridItemHtml(f, i) {
+  const th = mediaThumbOf(f);
+  return `<figure class="item" data-media-idx="${i}">` +
+    `<button class="star${f.favorite ? ' on' : ''}" data-fav="${i}" title="` +
+    `${f.favorite ? '取消收藏' : '收藏'}">${f.favorite ? '★' : '☆'}</button>` +
+    (th ? `<img src="${th}" loading="lazy" alt="">` : '<div class="noimg">无预览</div>') +
+    `<figcaption>${mediaCaptionHtml(f)}</figcaption></figure>`;
+}
+
+function mediaListRowHtml(f, i) {
+  return `<tr data-media-idx="${i}">` +
+    `<td class="name" data-label="名称">${f.favorite ? '★' : ''} ${esc(f.name)}</td>` +
+    `<td class="size" data-label="大小">${f.kind === 'dir' ? '—' : humanSize(f.size || 0)}</td>` +
+    `<td class="time" data-label="修改时间">${f.taken ? fmtTime(f.taken) : '—'}</td>` +
+    '<td class="acts" data-label="操作">' +
+      `<button class="star${f.favorite ? ' on' : ''}" data-fav="${i}" title="` +
+      `${f.favorite ? '取消收藏' : '收藏'}">${f.favorite ? '★' : '☆'}</button></td></tr>`;
+}
+
+function bindMediaItemEvents(root, panel) {
+  root.querySelectorAll('[data-media-idx]:not([data-bound])').forEach(el => {
+    el.dataset.bound = '1';
+    el.onclick = (e) => {
+      if (state.mediaSelect) {
+        toggleMediaSelection(Number(el.dataset.mediaIdx), e.shiftKey, panel);
+        return;
+      }
+      openLightbox(Number(el.dataset.mediaIdx));
+    };
+  });
+  root.querySelectorAll('[data-fav]:not([data-fav-bound])').forEach(btn => {
+    btn.dataset.favBound = '1';
+    btn.onclick = async (e) => {
+      e.stopPropagation();
+      const idx = Number(btn.dataset.fav);
+      const f = (state.mediaItems || [])[idx];
+      if (!f) return;
+      if (f.favorite) {
+        // 已收藏 → 直接取消（星标视图里也可取消）
+        btn.disabled = true;
+        try {
+          await api('/api/media/favorite', { method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: f.path, favorite: false }) });
+          f.favorite = false; f.tags = [];
+          btn.classList.remove('on');
+          btn.textContent = '☆';
+          btn.title = '收藏';
+        } catch (err) { notify('取消收藏失败：' + err); }
+        btn.disabled = false;
+        return;
+      }
+      const tags = await openFavoriteTagsDialog();
+      if (tags === null) return;
+      btn.disabled = true;
+      try {
+        await api('/api/media/favorite', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: f.path, favorite: true, tags }) });
+        f.favorite = true; f.tags = tags.slice();
+        btn.classList.add('on');
+        btn.textContent = '★';
+        btn.title = '取消收藏';
+      } catch (err) { notify('收藏失败：' + err); }
+      btn.disabled = false;
+    };
+  });
+}
+
 /** 媒体列表面板的轻量刷新：只重绘，不重复拉取标签/图库等静态数据 */
 function refreshMedia(opts) {
   const panel = $('panel');
@@ -1703,7 +1780,344 @@ function restoreMediaFocus(panel, opts) {
   }
 }
 
+/*================ 单页分组（Explorer 此电脑风格：可折叠分组 + 视口懒加载 + 右侧定位条） ================*/
+
+/** 读取/保存布局偏好（layers | single） */
+function layPref(key, def) {
+  try { return localStorage.getItem(key) || def; } catch (e) { return def; }
+}
+function setLayPref(key, val) {
+  try { localStorage.setItem(key, val); } catch (e) { /* 忽略 */ }
+}
+
+/**
+ * 单页分组渲染：所有分组标题一次渲染；内容按视口懒加载（只加载当前滚动段前后），
+ * 组内分页（pageSize）滚动追加；右侧定位条拖动可预览分组名并快速跳转。
+ * cfg: {
+ *   groups: [{ key, label, sub, count }],
+ *   grid: bool, unit, pageSize, emptyText,
+ *   groupLabel(g), groupSub(g),
+ *   fetchPage(group, offset, limit) -> Promise<{ items, total }>,
+ *   itemHtml(item, idx, st) -> html,
+ *   mapIndex(st, item, k) -> idx,     // 可选：分配共享数组下标（相册灯箱用）
+ *   bind(root, st, items) -> void,    // 新追加内容后绑定事件
+ * }
+ */
+function renderSingleGroups(wrap, cfg) {
+  const groups = cfg.groups || [];
+  const unit = cfg.unit || '项';
+  const pageSize = cfg.pageSize || 120;
+  const gridMode = !!cfg.grid;
+  wrap.classList.add('sp-wrap');
+  wrap.innerHTML = '';
+  // 清理上一页可能残留的滚动监听 / 定位条
+  if (window.__spCleanup) { try { window.__spCleanup(); } catch (e) { /* 忽略 */ } window.__spCleanup = null; }
+  const oldRail = document.getElementById('spTimeline');
+  if (oldRail) oldRail.remove();
+  if (!groups.length) {
+    wrap.innerHTML = '<p class="muted empty">' + esc(cfg.emptyText || '暂无内容') + '</p>';
+    return;
+  }
+  // 未加载前占位高度：让滚动条大致反映内容量，方便拖动定位
+  const estHeight = (g) => {
+    const n = Math.max(1, Number(g.count) || 0);
+    if (gridMode) return Math.min(1800, Math.max(140, Math.ceil(n / 6) * 150));
+    return Math.min(1800, Math.max(70, n * 40));
+  };
+  const sts = groups.map((g, i) => {
+    const sec = document.createElement('section');
+    sec.className = 'sp-group';
+    sec.dataset.spIdx = String(i);
+    const label = cfg.groupLabel ? cfg.groupLabel(g) : (g.label || g.key);
+    const sub = cfg.groupSub ? cfg.groupSub(g) : (g.sub || '');
+    sec.innerHTML =
+      '<header class="sp-head" role="button" tabindex="0">' +
+        '<span class="sp-arrow">▾</span>' +
+        '<span class="sp-title">' + esc(label) + '</span>' +
+        (sub ? '<small class="sp-sub">' + esc(sub) + '</small>' : '') +
+        '<span class="sp-count">' + (Number(g.count) || 0) + ' ' + unit + '</span>' +
+      '</header>' +
+      '<div class="sp-body"><div class="sp-placeholder muted" style="height:' +
+        estHeight(g) + 'px">向下滚动加载…</div></div>';
+    wrap.appendChild(sec);
+    return {
+      g, i, sec,
+      head: sec.querySelector('.sp-head'),
+      body: sec.querySelector('.sp-body'),
+      items: [], total: Number(g.count) || 0,
+      loaded: false, loading: false, expanded: true, done: false,
+      root: null, itemsEl: null, moreEl: null
+    };
+  });
+
+  // —— 右侧分组定位条（拖动预览分组名并跳转） ——
+  const rail = document.createElement('div');
+  rail.id = 'spTimeline';
+  rail.innerHTML = '<div class="sp-rail-track"><div class="sp-rail-line"></div>' +
+    sts.map((st, i) => '<i class="sp-rail-tick" data-sp-i="' + i + '"></i>').join('') +
+    '<div class="sp-rail-thumb"></div></div>' +
+    '<div class="sp-rail-bubble" hidden></div>';
+  document.body.appendChild(rail);
+  const track = rail.querySelector('.sp-rail-track');
+  const thumbEl = rail.querySelector('.sp-rail-thumb');
+  const bubbleEl = rail.querySelector('.sp-rail-bubble');
+  const labelOf = (st) => {
+    const lbl = cfg.groupLabel ? cfg.groupLabel(st.g) : (st.g.label || st.g.key);
+    return lbl + ' · ' + (Number(st.g.count) || 0) + unit +
+      '（' + (st.i + 1) + '/' + sts.length + '）';
+  };
+  let bubbleTimer = 0;
+  const showBubble = (text) => {
+    if (!text) return;
+    bubbleEl.textContent = text;
+    bubbleEl.hidden = false;
+    clearTimeout(bubbleTimer);
+    bubbleTimer = setTimeout(() => { bubbleEl.hidden = true; }, 1100);
+  };
+  const docHeight = () => Math.max(1, document.documentElement.scrollHeight);
+  const updateRail = () => {
+    const H = docHeight();
+    const top = window.scrollY;
+    let cur = 0;
+    const ticks = rail.querySelectorAll('.sp-rail-tick');
+    sts.forEach((st, i) => {
+      const y = st.sec.getBoundingClientRect().top + window.scrollY;
+      const frac = Math.max(0, Math.min(1, y / H));
+      ticks[i].style.top = (frac * 100).toFixed(2) + '%';
+      const past = y <= top + 140;
+      ticks[i].classList.toggle('past', past);
+      if (past) cur = i;
+    });
+    thumbEl.style.top = (Math.max(0, Math.min(1, top / H)) * 100).toFixed(2) + '%';
+    return cur;
+  };
+  const jumpTo = (i, smooth) => {
+    const st = sts[Math.max(0, Math.min(sts.length - 1, i))];
+    const y = st.sec.getBoundingClientRect().top + window.scrollY - 64;
+    window.scrollTo({ top: Math.max(0, y), behavior: smooth ? 'smooth' : 'auto' });
+    showBubble(labelOf(st));
+  };
+  const fracAtY = (clientY) => {
+    const r = track.getBoundingClientRect();
+    return Math.max(0, Math.min(1, (clientY - r.top) / Math.max(1, r.height)));
+  };
+  const nearestIdx = (frac) => {
+    const H = docHeight();
+    let best = 0, bestD = Infinity;
+    sts.forEach((st, i) => {
+      const y = st.sec.getBoundingClientRect().top + window.scrollY;
+      const d = Math.abs(y / H - frac);
+      if (d < bestD) { bestD = d; best = i; }
+    });
+    return best;
+  };
+  let railDragging = false;
+  const seekRail = (clientY) => {
+    const idx = nearestIdx(fracAtY(clientY));
+    showBubble(labelOf(sts[idx]));
+    jumpTo(idx, false);
+  };
+  track.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    railDragging = true;
+    rail.classList.add('dragging');
+    try { track.setPointerCapture(e.pointerId); } catch (_) { /* 忽略 */ }
+    seekRail(e.clientY);
+  });
+  track.addEventListener('pointermove', (e) => { if (railDragging) seekRail(e.clientY); });
+  const endDrag = () => { railDragging = false; rail.classList.remove('dragging'); };
+  track.addEventListener('pointerup', endDrag);
+  track.addEventListener('pointercancel', endDrag);
+  rail.querySelectorAll('.sp-rail-tick').forEach(t => t.addEventListener('click', (e) => {
+    e.stopPropagation();
+    jumpTo(Number(t.dataset.spI), true);
+  }));
+
+  // —— 懒加载 & 分页 ——
+  const moreTargets = new Map();
+  const moreIO = ('IntersectionObserver' in window)
+    ? new IntersectionObserver((ents) => {
+        for (const en of ents) {
+          if (!en.isIntersecting) continue;
+          const st = moreTargets.get(en.target);
+          if (st) loadPage(st);
+        }
+      }, { rootMargin: '700px 0px' })
+    : null;
+  const ensureDom = (st) => {
+    if (st.root) return;
+    st.body.innerHTML = '';
+    if (gridMode) {
+      const root = document.createElement('div');
+      root.className = 'gallery sp-items';
+      st.body.appendChild(root);
+      st.root = root;
+      st.itemsEl = root;
+    } else {
+      const root = document.createElement('div');
+      root.className = 'drive-list';
+      root.innerHTML = '<table class="files mount-files"><thead><tr>' +
+        '<th>名称</th><th class="col-size">大小</th><th class="col-time">修改时间</th>' +
+        '<th class="col-acts"></th></tr></thead><tbody class="sp-items"></tbody></table>';
+      st.body.appendChild(root);
+      st.root = root;
+      st.itemsEl = root.querySelector('.sp-items');
+    }
+    st.moreEl = document.createElement('div');
+    st.moreEl.className = 'sp-more muted';
+    st.body.appendChild(st.moreEl);
+    if (moreIO) {
+      moreTargets.set(st.moreEl, st);
+      moreIO.observe(st.moreEl);
+    }
+  };
+  const loadPage = async (st) => {
+    if (st.loading || st.done || !st.expanded) return;
+    st.loading = true;
+    ensureDom(st);
+    if (st.moreEl) st.moreEl.textContent = '加载中…';
+    try {
+      const res = await cfg.fetchPage(st.g, st.items.length, pageSize);
+      if (!document.body.contains(wrap)) { st.loading = false; return; }
+      const items = res.items || [];
+      const total = Number(res.total) || 0;
+      if (total > 0) st.total = total;
+      const html = items.map((it, k) => {
+        const idx = cfg.mapIndex ? cfg.mapIndex(st, it, k) : (st.items.length + k);
+        return cfg.itemHtml(it, idx, st);
+      }).join('');
+      if (html) {
+        // 网格用 div；列表行 <tr> 必须以 tbody 作为解析上下文
+        const holder = document.createElement(gridMode ? 'div' : 'tbody');
+        holder.innerHTML = html;
+        const frag = document.createDocumentFragment();
+        while (holder.firstChild) frag.appendChild(holder.firstChild);
+        st.itemsEl.appendChild(frag);
+      }
+      st.items.push.apply(st.items, items);
+      if (cfg.bind && html) cfg.bind(st.itemsEl, st, items);
+      st.loaded = true;
+      const effTotal = Math.max(total, st.total);
+      if (st.items.length >= effTotal || items.length < pageSize) {
+        st.done = true;
+        if (moreTargets.has(st.moreEl)) {
+          moreTargets.delete(st.moreEl);
+          if (moreIO) moreIO.unobserve(st.moreEl);
+        }
+        st.moreEl.textContent = st.items.length ? '（已全部加载）' : '';
+      } else {
+        st.moreEl.textContent = '向下滚动加载更多…';
+      }
+    } catch (e) {
+      if (st.moreEl) st.moreEl.textContent = '加载失败：' + e;
+    }
+    st.loading = false;
+    updateRail();
+  };
+  const secIO = ('IntersectionObserver' in window)
+    ? new IntersectionObserver((ents) => {
+        for (const en of ents) {
+          if (!en.isIntersecting) continue;
+          const st = sts[Number(en.target.dataset.spIdx)];
+          if (st && st.expanded && !st.loaded && !st.loading) loadPage(st);
+        }
+      }, { rootMargin: '600px 0px' })
+    : null;
+
+  // —— 折叠/展开 ——
+  sts.forEach(st => {
+    const toggle = () => {
+      st.expanded = !st.expanded;
+      st.sec.classList.toggle('collapsed', !st.expanded);
+      st.body.hidden = !st.expanded;
+      if (st.expanded && !st.loaded) loadPage(st);
+      updateRail();
+    };
+    st.head.addEventListener('click', toggle);
+    st.head.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); }
+    });
+  });
+
+  // —— 滚动联动：更新定位条 + 浮出当前分组名（拖动系统滚动条也生效） ——
+  let raf = 0;
+  const onScroll = () => {
+    if (raf) return;
+    raf = requestAnimationFrame(() => {
+      raf = 0;
+      if (!document.body.contains(wrap)) { cleanup(); return; }
+      if (railDragging) return;
+      const cur = updateRail();
+      showBubble(labelOf(sts[cur]));
+    });
+  };
+  const cleanup = () => {
+    window.removeEventListener('scroll', onScroll);
+    if (secIO) secIO.disconnect();
+    if (moreIO) moreIO.disconnect();
+    moreTargets.clear();
+    if (rail && rail.parentNode) rail.remove();
+  };
+  window.__spCleanup = cleanup;
+  window.addEventListener('scroll', onScroll, { passive: true });
+  if (secIO) sts.forEach(st => secIO.observe(st.sec));
+  else sts.forEach(st => loadPage(st));
+  updateRail();
+}
+
+/** 相册单页模式：分组平铺（注册表项 → 资源管理器「此电脑」风格） */
+function renderMediaSingle(panel, html, ctx) {
+  const { by, albums, locOptions, opts, view } = ctx;
+  const gridMode = view !== 'list';
+  state.mediaItems = [];
+  state.mediaTotal = 0;
+  state.mediaCache = null;
+  state.mediaSelect = false;
+  html += '<div id="spWrap"></div>';
+  panel.innerHTML = html;
+  bindMediaLocation(panel, locOptions);
+  bindMediaToolbar(panel, by);
+  bindMediaActions(panel, by);
+  restoreMediaFocus(panel, opts);
+  const wrap = panel.querySelector('#spWrap');
+  const labelOfAlbum = (a) =>
+    (by === 'person' && /^p_|^\d+$/.test(String(a.label || ''))) ? '未命名' : (a.label || a.key);
+  const groups = (albums || []).map(a => ({
+    key: a.key, label: labelOfAlbum(a), count: a.count, raw: a
+  }));
+  if (!groups.length) {
+    wrap.innerHTML = '<p class="muted empty">暂无相册。点击上方「立即扫描」导入拍摄目录，' +
+      '或在「文件」页上传到收件箱。</p>';
+    return;
+  }
+  renderSingleGroups(wrap, {
+    groups, grid: gridMode, unit: '项', pageSize: 120,
+    emptyText: '暂无相册',
+    groupLabel: (g) => g.label || String(g.key),
+    fetchPage: async (g, offset, limit) => {
+      const q = albumQuery(by, g.raw.key, {
+        lib: String(state.mediaLib || ''),
+        order: state.mediaOrder || 'time_desc',
+        limit, offset
+      });
+      const r = await api('/api/media?' + q.toString());
+      const items = await r.json();
+      const total = parseInt(r.headers.get('X-Total-Count') || '0', 10) || items.length;
+      return { items, total };
+    },
+    mapIndex: (st, item, k) => {
+      const base = state.mediaItems.length;
+      state.mediaItems.push(item);
+      state.mediaTotal = state.mediaItems.length;
+      return base;
+    },
+    itemHtml: (f, idx) => gridMode ? mediaGridItemHtml(f, idx) : mediaListRowHtml(f, idx),
+    bind: (root, st) => bindMediaItemEvents(root, panel)
+  });
+}
+
 async function renderMedia(panel, promise, opts = {}) {
+  if (window.__spCleanup) { try { window.__spCleanup(); } catch (e) { /* 忽略 */ } window.__spCleanup = null; }
   await promise;
   const by = state.albumBy || 'date';
   state.mediaFav = state.mediaLoc === '@fav';
@@ -1809,6 +2223,8 @@ async function renderMedia(panel, promise, opts = {}) {
       '<select id="mediaOrder" title="排序方式">' +
       orders.map(o => `<option value="${o[0]}"${o[0] === (state.mediaOrder || 'time_desc') ? ' selected' : ''}>${o[1]}</option>`).join('') +
       '</select>' +
+      '<button id="mediaLay" class="icon-btn lay-btn" type="button" title="切换 单页（分组平铺）/ 分层（逐层进入）">' +
+        (state.mediaLay === 'single' ? '分层' : '单页') + '</button>' +
       '<button id="mediaView" class="icon-btn" type="button" title="切换网格/列表视图">' +
         (view === 'grid' ? '☰' : '▦') + '</button>' +
       '<button id="mediaRefresh" class="icon-btn" type="button" title="刷新">⟳</button>' +
@@ -1817,6 +2233,11 @@ async function renderMedia(panel, promise, opts = {}) {
 
   // 「收藏」位置：统一收藏列表（kind=media）
   if (favMode) return renderMediaFavorites(panel, locOptions);
+
+  // 单页分组模式（无搜索时）：分组平铺在一页，可折叠 + 视口懒加载
+  if (state.mediaLay === 'single' && !keyword) {
+    return renderMediaSingle(panel, html, { by, albums, locOptions, opts, view });
+  }
 
   if (!album && !keyword) {
     // 相册列表视图
@@ -1884,71 +2305,10 @@ async function renderMedia(panel, promise, opts = {}) {
     q: keyword, order: state.mediaOrder || 'time_desc'
   });
 
-  const thumbOf = (f) => f.thumb
-    ? `/api/media/thumb?path=${encodeURIComponent(f.thumb)}&ticket=${encodeURIComponent(state.ticket || '')}`
-    : '';
-  const itemHtml = (f, i) => `<figure class="item" data-media-idx="${i}">` +
-    `<button class="star${f.favorite ? ' on' : ''}" data-fav="${i}" title="` +
-    `${f.favorite ? '取消收藏' : '收藏'}">${f.favorite ? '★' : '☆'}</button>` +
-    (thumbOf(f) ? `<img src="${thumbOf(f)}" loading="lazy" alt="">` : '<div class="noimg">无预览</div>') +
-    `<figcaption>${mediaCaptionHtml(f)}</figcaption></figure>`;
-  const rowHtml = (f, i) => `<tr data-media-idx="${i}">` +
-    `<td class="name" data-label="名称">${f.favorite ? '★' : ''} ${esc(f.name)}</td>` +
-    `<td class="size" data-label="大小">${f.kind === 'dir' ? '—' : humanSize(f.size || 0)}</td>` +
-    `<td class="time" data-label="修改时间">${f.taken ? fmtTime(f.taken) : '—'}</td>` +
-    '<td class="acts" data-label="操作">' +
-      `<button class="star${f.favorite ? ' on' : ''}" data-fav="${i}" title="` +
-      `${f.favorite ? '取消收藏' : '收藏'}">${f.favorite ? '★' : '☆'}</button></td></tr>`;
-
-  const bindItems = (root) => {
-    root.querySelectorAll('[data-media-idx]:not([data-bound])').forEach(el => {
-      el.dataset.bound = '1';
-      el.onclick = (e) => {
-        if (state.mediaSelect) {
-          toggleMediaSelection(Number(el.dataset.mediaIdx), e.shiftKey, panel);
-          return;
-        }
-        openLightbox(Number(el.dataset.mediaIdx));
-      };
-    });
-    root.querySelectorAll('[data-fav]:not([data-fav-bound])').forEach(btn => {
-      btn.dataset.favBound = '1';
-      btn.onclick = async (e) => {
-        e.stopPropagation();
-        const idx = Number(btn.dataset.fav);
-        const f = (state.mediaItems || [])[idx];
-        if (!f) return;
-        if (f.favorite) {
-          // 已收藏 → 直接取消（星标视图里也可取消）
-          btn.disabled = true;
-          try {
-            await api('/api/media/favorite', { method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ path: f.path, favorite: false }) });
-            f.favorite = false; f.tags = [];
-            btn.classList.remove('on');
-            btn.textContent = '☆';
-            btn.title = '收藏';
-          } catch (err) { notify('取消收藏失败：' + err); }
-          btn.disabled = false;
-          return;
-        }
-        const tags = await openFavoriteTagsDialog();
-        if (tags === null) return;
-        btn.disabled = true;
-        try {
-          await api('/api/media/favorite', { method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ path: f.path, favorite: true, tags }) });
-          f.favorite = true; f.tags = tags.slice();
-          btn.classList.add('on');
-          btn.textContent = '★';
-          btn.title = '取消收藏';
-        } catch (err) { notify('收藏失败：' + err); }
-        btn.disabled = false;
-      };
-    });
-  };
+  const thumbOf = (f) => mediaThumbOf(f);
+  const itemHtml = (f, i) => mediaGridItemHtml(f, i);
+  const rowHtml = (f, i) => mediaListRowHtml(f, i);
+  const bindItems = (root) => bindMediaItemEvents(root, panel);
 
   let first;
   const reuseItems = opts.reuse && state.mediaCache && state.mediaCache.q === q.toString();
@@ -4084,7 +4444,8 @@ function closeVideoPlayer() {
 
 /*==================== 音乐库 ====================*/
 
-const musicState = { by: 'path', key: '', name: '', q: '', path: '' };  // 默认按路径（文件夹式浏览）；name = 分组显示名（key 可能是未分类占位符）
+const musicState = { by: 'path', key: '', name: '', q: '', path: '', lay: 'layers' };  // 默认按路径（文件夹式浏览）；name = 分组显示名（key 可能是未分类占位符）；lay=layers|single
+musicState.lay = layPref('linas_music_lay', 'layers') === 'single' ? 'single' : 'layers';
 let musicRenderSeq = 0;   // 渲染代数：慢请求返回时若已有更新的渲染，丢弃旧结果（防止旧视图覆盖新视图）
 
 /*==================== 全局音频播放器（独立于视频弹框） ====================*/
@@ -4415,6 +4776,7 @@ async function openAudioDetail(id, queue, index) {
 }
 
 async function renderMusic(panel) {
+  if (window.__spCleanup) { try { window.__spCleanup(); } catch (e) { /* 忽略 */ } window.__spCleanup = null; }
   const seq = ++musicRenderSeq;
   // 曲目列表标题：分组名（专辑/歌手）或路径节点名
   const trackTitle = musicState.key ? (musicState.name || musicState.key)
@@ -4429,6 +4791,8 @@ async function renderMusic(panel) {
         return `<option value="${v}"${v === musicState.by ? ' selected' : ''}>${t}</option>`;
       }).join('') +
     '</select></label>' +
+    '<button id="mLay" class="lay-btn" type="button" title="切换 单页（分组平铺）/ 分层（逐层进入）">' +
+      (musicState.lay === 'single' ? '分层' : '单页') + '</button>' +
     '<input id="mSearch" placeholder="搜索歌名/歌手/专辑" value="' + (musicState.q || '') + '">' +
     (musicState.key || musicState.path ? '<button id="mBack">返回' + (musicState.key ? '列表' : '路径') + '</button>' : '') +
     '<div id="apBar" class="apbar" hidden>' +
@@ -4438,6 +4802,12 @@ async function renderMusic(panel) {
       '</button>' +
     '</div>' +
     '</div>';
+
+  // 单页分组模式：所有分组平铺在一页（可折叠 + 视口懒加载）；搜索时显示结果列表
+  if (musicState.lay === 'single') {
+    if (musicState.q) return renderMusicSearchSingle(panel, html);
+    return renderMusicSingle(panel, html);
+  }
 
   // 曲目列表：点开专辑/歌手分组，或点开一个路径节点
   if (musicState.key || (musicState.by === 'path' && musicState.path)) {
@@ -4555,6 +4925,108 @@ async function renderMusic(panel) {
   });
 }
 
+/** 音乐曲目行（单页分组与搜索结果复用） */
+function musicRowHtml(t) {
+  return `<div class="vrow" data-vid="${t.id}">` +
+    `<span class="v-idx"><button class="aprow-btn" data-ap-play="${t.id}"` +
+    ` type="button" title="播放">▶</button>` +
+    `${t.trackNo ? String(t.trackNo).padStart(2, '0') : '—'}</span>` +
+    `<span>${esc(t.title || (t.path || '').split('/').pop() || '')}` +
+    `<br><small class="muted">${esc(t.artist || '')}${t.album ? ' · ' + esc(t.album) : ''}</small></span>` +
+    `<span class="muted">${t.durationMs ? humanDuration(t.durationMs) : ''}</span>` +
+    (t.watched ? '<span class="vbadge">已听</span>' : '<span></span>') + '</div>';
+}
+function bindMusicRows(root, items) {
+  root.querySelectorAll('.vrow[data-vid]:not([data-bound])').forEach(el => {
+    el.dataset.bound = '1';
+    const id = Number(el.dataset.vid);
+    const idx = items.findIndex(x => x.id === id);
+    if (idx < 0) return;
+    el.onclick = () => openAudioDetail(id, items, idx);
+    const pb = el.querySelector('[data-ap-play]');
+    if (pb) pb.onclick = (e) => {
+      e.stopPropagation();
+      apPlay(items[idx], items, idx);
+    };
+  });
+}
+
+/** 音乐单页分组：按路径/专辑/歌手分组平铺在一页，可折叠 + 视口懒加载 */
+async function renderMusicSingle(panel, html) {
+  const seq = ++musicRenderSeq;
+  const by = musicState.by;
+  panel.innerHTML = html + '<div id="spWrap">' + loadingSkeleton('music') + '</div>';
+  bindMusicToolbar(panel);
+  const wrap = panel.querySelector('#spWrap');
+  let groups = [];
+  try {
+    if (by === 'path') {
+      const paths = await (await api('/api/videos/paths?kind=audio')).json();
+      groups = (paths || []).map(p => ({
+        key: p.path,
+        label: String(p.path || '').split('/').filter(Boolean).pop() || p.path,
+        sub: p.path, count: Number(p.count) || 0
+      }));
+    } else {
+      const list = await (await api('/api/videos/albums?by=' + encodeURIComponent(by))).json();
+      groups = (list || []).map(g => ({
+        key: g.key,
+        label: g.name || g.key,
+        sub: (by === 'album' && g.artist) ? g.artist : '',
+        count: Number(g.trackCount) || 0
+      }));
+    }
+  } catch (e) {
+    if (seq === musicRenderSeq) wrap.innerHTML = '<p class="error">加载失败：' + e + '</p>';
+    return;
+  }
+  if (seq !== musicRenderSeq) return;
+  if (!groups.length) {
+    wrap.innerHTML = '<p class="muted">' + (by === 'path' ? '暂无可见音乐路径'
+      : '音乐库为空。' + (isAdmin() ? '请在「设置 → 音乐」中完善库路径并保存。'
+                                    : '请联系管理员在「设置 → 音乐」中配置库路径。')) + '</p>';
+    return;
+  }
+  renderSingleGroups(wrap, {
+    groups, grid: false, unit: '首', pageSize: 120,
+    emptyText: by === 'path' ? '暂无可见音乐路径' : '音乐库为空',
+    fetchPage: async (g, offset, limit) => {
+      const q = new URLSearchParams({ kind: 'audio', limit: String(limit), offset: String(offset) });
+      if (by === 'path') q.set('root', g.key);
+      else if (by === 'album') q.set('album', g.key);
+      else q.set('artist', g.key);
+      const data = await (await api('/api/videos?' + q.toString())).json();
+      const items = data.items || [];
+      return { items, total: Number(data.total) || 0 };
+    },
+    itemHtml: (t) => musicRowHtml(t),
+    bind: (root, st) => bindMusicRows(root, st.items)
+  });
+}
+
+/** 音乐单页模式下的搜索结果列表 */
+async function renderMusicSearchSingle(panel, html) {
+  const seq = ++musicRenderSeq;
+  panel.innerHTML = html + '<div id="mBody">' + loadingSkeleton('music') + '</div>';
+  bindMusicToolbar(panel);
+  const body = panel.querySelector('#mBody');
+  let data = { items: [] };
+  try {
+    data = await (await api('/api/videos?kind=audio&limit=500&q=' +
+      encodeURIComponent(musicState.q) +
+      (musicState.path ? '&root=' + encodeURIComponent(musicState.path) : ''))).json();
+  } catch (e) {
+    if (seq === musicRenderSeq) body.innerHTML = '<p class="error">加载失败：' + e + '</p>';
+    return;
+  }
+  if (seq !== musicRenderSeq) return;
+  const items = data.items || [];
+  body.innerHTML = items.length
+    ? '<div class="vlist">' + items.map(musicRowHtml).join('') + '</div>'
+    : '<p class="muted">没有匹配</p>';
+  bindMusicRows(body, items);
+}
+
 function bindMusicToolbar(panel) {
   const rescan = panel.querySelector('#mRescan');
   if (rescan) rescan.onclick = async () => {
@@ -4567,10 +5039,23 @@ function bindMusicToolbar(panel) {
     musicState.by = by.value; musicState.key = ''; musicState.name = '';
     musicState.path = ''; renderMusic(panel);
   };
+  const mLay = panel.querySelector('#mLay');
+  if (mLay) mLay.onclick = () => {
+    musicState.lay = musicState.lay === 'single' ? 'layers' : 'single';
+    setLayPref('linas_music_lay', musicState.lay);
+    musicState.key = ''; musicState.name = ''; musicState.path = '';
+    scrollPageTop();
+    renderMusic(panel);
+  };
   const search = panel.querySelector('#mSearch');
   if (search) {
     const apply = () => {
       musicState.q = String(search.value || '').trim();
+      if (musicState.lay === 'single') {
+        // 单页模式搜索：整体重渲染（结果列表 / 清空回分组）
+        renderMusic(panel);
+        return;
+      }
       if (musicState.q) {
         const seq = ++musicRenderSeq;   // 搜索结果也走代数守卫，避免慢结果覆盖新视图
         api('/api/videos?kind=audio&limit=500&q=' + encodeURIComponent(musicState.q) +
@@ -11127,6 +11612,14 @@ function bindMediaToolbar(panel, by) {
   if (viewBtn) viewBtn.onclick = () => {
     state.mediaView = state.mediaView === 'list' ? 'grid' : 'list';
     refreshMedia({ reuse: true });
+  };
+  const layBtn = panel.querySelector('#mediaLay');
+  if (layBtn) layBtn.onclick = () => {
+    state.mediaLay = state.mediaLay === 'single' ? 'layers' : 'single';
+    setLayPref('linas_media_lay', state.mediaLay);
+    state.albumKey = '';
+    scrollPageTop();
+    refreshMedia();
   };
   const refreshBtn = panel.querySelector('#mediaRefresh');
   if (refreshBtn) refreshBtn.onclick = () => refreshMedia();
