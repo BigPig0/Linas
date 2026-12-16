@@ -33,13 +33,16 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Create
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -112,6 +115,7 @@ fun FilesScreen(viewModel: FilesViewModel = viewModel(factory = FilesViewModel.F
         when {
             state.searchActive -> viewModel.closeSearch()
             state.favoritesMode -> viewModel.closeFavorites()
+            state.selectionMode -> viewModel.exitSelection()
             state.root != null -> if (state.path.isEmpty()) viewModel.closeRoot() else viewModel.up()
         }
     }
@@ -259,6 +263,7 @@ private fun Browser(
     var favoriteTarget by remember { mutableStateOf<FileEntry?>(null) }
     var versionsTarget by remember { mutableStateOf<FileEntry?>(null) }
     var moveTarget by remember { mutableStateOf<FileEntry?>(null) }
+    var batchDelete by remember { mutableStateOf(false) }
 
     val uploadLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -267,75 +272,112 @@ private fun Browser(
     }
 
     Column(Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = { viewModel.up() }) {
-                Icon(Icons.Filled.ArrowBack, contentDescription = "返回")
-            }
-            Column(Modifier.weight(1f)) {
-                Text(
-                    state.root?.label.orEmpty(),
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    if (state.path.isEmpty()) "/" else "/${state.path}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.outline,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (state.root?.isMount == false) {
-                IconButton(onClick = { viewModel.startSearch(state.path) }) {
-                    Icon(Icons.Filled.Search, contentDescription = "搜索")
-                }
-            }
-            IconButton(
-                onClick = { uploadLauncher.launch(arrayOf("*/*")) },
-                enabled = state.writable && !state.uploading,
+        if (state.selectionMode) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Filled.Add, contentDescription = "上传")
-            }
-            IconButton(onClick = { creating = true }, enabled = state.writable) {
-                Icon(Icons.Filled.Create, contentDescription = "新建文件夹")
-            }
-            Box {
-                var sortOpen by remember { mutableStateOf(false) }
-                IconButton(onClick = { sortOpen = true }) {
-                    Icon(Icons.Filled.List, contentDescription = "排序")
+                IconButton(onClick = { viewModel.exitSelection() }) {
+                    Icon(Icons.Filled.Close, contentDescription = "退出多选")
                 }
-                DropdownMenu(
-                    expanded = sortOpen,
-                    onDismissRequest = { sortOpen = false },
+                Text(
+                    "已选 ${state.selected.size} 项",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = {
+                    if (state.entries.isNotEmpty() &&
+                        state.selected.size == state.entries.size
+                    ) {
+                        viewModel.clearSelected()
+                    } else {
+                        viewModel.selectAll()
+                    }
+                }) {
+                    Text(
+                        if (state.entries.isNotEmpty() &&
+                            state.selected.size == state.entries.size
+                        ) "取消全选" else "全选"
+                    )
+                }
+                IconButton(
+                    onClick = { batchDelete = true },
+                    enabled = state.selected.isNotEmpty(),
                 ) {
-                    listOf(
-                        "name" to "名称",
-                        "mtime" to "修改时间",
-                        "size" to "大小",
-                    ).forEach { (key, label) ->
-                        DropdownMenuItem(
-                            text = {
-                                val arrow = when {
-                                    state.sortKey != key -> ""
-                                    state.sortDesc -> " ↓"
-                                    else -> " ↑"
-                                }
-                                Text(label + arrow)
-                            },
-                            onClick = {
-                                sortOpen = false
-                                viewModel.setSort(key)
-                            },
-                        )
+                    Icon(Icons.Filled.Delete, contentDescription = "删除所选")
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = { viewModel.up() }) {
+                    Icon(Icons.Filled.ArrowBack, contentDescription = "返回")
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        state.root?.label.orEmpty(),
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        if (state.path.isEmpty()) "/" else "/${state.path}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (state.root?.isMount == false) {
+                    IconButton(onClick = { viewModel.startSearch(state.path) }) {
+                        Icon(Icons.Filled.Search, contentDescription = "搜索")
                     }
                 }
-            }
-            IconButton(onClick = { viewModel.refresh() }) {
-                Icon(Icons.Filled.Refresh, contentDescription = "刷新")
+                IconButton(
+                    onClick = { uploadLauncher.launch(arrayOf("*/*")) },
+                    enabled = state.writable && !state.uploading,
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = "上传")
+                }
+                IconButton(onClick = { creating = true }, enabled = state.writable) {
+                    Icon(Icons.Filled.Create, contentDescription = "新建文件夹")
+                }
+                Box {
+                    var sortOpen by remember { mutableStateOf(false) }
+                    IconButton(onClick = { sortOpen = true }) {
+                        Icon(Icons.Filled.List, contentDescription = "排序")
+                    }
+                    DropdownMenu(
+                        expanded = sortOpen,
+                        onDismissRequest = { sortOpen = false },
+                    ) {
+                        listOf(
+                            "name" to "名称",
+                            "mtime" to "修改时间",
+                            "size" to "大小",
+                        ).forEach { (key, label) ->
+                            DropdownMenuItem(
+                                text = {
+                                    val arrow = when {
+                                        state.sortKey != key -> ""
+                                        state.sortDesc -> " ↓"
+                                        else -> " ↑"
+                                    }
+                                    Text(label + arrow)
+                                },
+                                onClick = {
+                                    sortOpen = false
+                                    viewModel.setSort(key)
+                                },
+                            )
+                        }
+                    }
+                }
+                IconButton(onClick = { viewModel.refresh() }) {
+                    Icon(Icons.Filled.Refresh, contentDescription = "刷新")
+                }
             }
         }
 
@@ -378,6 +420,11 @@ private fun Browser(
                         canShare = state.root?.canShareLink == true,
                         canVersions = state.root?.capabilities?.versions == true && !entry.isDir,
                         canMove = state.writable && state.root?.isMount == false,
+                        canSelect = state.writable,
+                        selectionMode = state.selectionMode,
+                        selected = entry.name in state.selected,
+                        onSelectMode = { viewModel.startSelection(entry) },
+                        onToggleSelect = { viewModel.toggleSelected(entry.name) },
                         onVersions = { versionsTarget = entry },
                         onMove = { moveTarget = entry },
                         onRename = { renameTarget = entry },
@@ -414,6 +461,25 @@ private fun Browser(
             onConfirm = { name ->
                 renameTarget = null
                 viewModel.rename(entry, name)
+            },
+        )
+    }
+
+    if (batchDelete) {
+        AlertDialog(
+            onDismissRequest = { batchDelete = false },
+            title = { Text("删除所选") },
+            text = {
+                Text("确认删除选中的 ${state.selected.size} 项？文件会移入回收站。")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    batchDelete = false
+                    viewModel.deleteSelected()
+                }) { Text("删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { batchDelete = false }) { Text("取消") }
             },
         )
     }
@@ -901,6 +967,11 @@ private fun FileRow(
     canShare: Boolean,
     canVersions: Boolean,
     canMove: Boolean,
+    canSelect: Boolean,
+    selectionMode: Boolean,
+    selected: Boolean,
+    onSelectMode: () -> Unit,
+    onToggleSelect: () -> Unit,
     onVersions: () -> Unit,
     onMove: () -> Unit,
     onRename: () -> Unit,
@@ -914,10 +985,13 @@ private fun FileRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .clickable { if (selectionMode) onToggleSelect() else onClick() }
+            .padding(horizontal = if (selectionMode) 4.dp else 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (selectionMode) {
+            Checkbox(checked = selected, onCheckedChange = { onToggleSelect() })
+        }
         Text(if (entry.isDir) "📁" else "📄", fontSize = 20.sp)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
@@ -938,6 +1012,15 @@ private fun FileRow(
                 Icon(Icons.Filled.MoreVert, contentDescription = "更多")
             }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                if (canSelect) {
+                    DropdownMenuItem(
+                        text = { Text("多选") },
+                        onClick = {
+                            menuOpen = false
+                            onSelectMode()
+                        },
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text("收藏…") },
                     onClick = {

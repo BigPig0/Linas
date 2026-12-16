@@ -68,6 +68,10 @@ data class FilesUiState(
     /** 目录排序：name / mtime / size（目录永远在前）。 */
     val sortKey: String = "name",
     val sortDesc: Boolean = false,
+    // ---- 目录多选（批量删除）----
+    val selectionMode: Boolean = false,
+    /** 已选中的文件名（同一目录内唯一）。 */
+    val selected: Set<String> = emptySet(),
 )
 
 class FilesViewModel(
@@ -147,6 +151,74 @@ class FilesViewModel(
         run {
             api.rename(root, FsPaths.child(current.path, entry.name), target)
             _state.update { it.copy(message = "已重命名为「$target」") }
+            refresh()
+        }
+    }
+
+    // ---------- 目录多选 ----------
+
+    /** 进入多选；[entry] 不为空时顺带勾上它。 */
+    fun startSelection(entry: FileEntry? = null) {
+        _state.update {
+            it.copy(
+                selectionMode = true,
+                selected = if (entry != null) it.selected + entry.name else it.selected,
+            )
+        }
+    }
+
+    fun exitSelection() {
+        _state.update { it.copy(selectionMode = false, selected = emptySet()) }
+    }
+
+    fun toggleSelected(name: String) {
+        _state.update {
+            val next = if (name in it.selected) it.selected - name else it.selected + name
+            it.copy(selectionMode = true, selected = next)
+        }
+    }
+
+    fun selectAll() {
+        _state.update { it.copy(selected = it.entries.map { entry -> entry.name }.toSet()) }
+    }
+
+    fun clearSelected() {
+        _state.update { it.copy(selected = emptySet()) }
+    }
+
+    /** 逐个删除选中项（服务端只提供单文件删除）；结束后退出多选并刷新。 */
+    fun deleteSelected() {
+        val current = _state.value
+        val root = current.root ?: return
+        val targets = current.entries.filter { it.name in current.selected }
+        if (targets.isEmpty()) {
+            exitSelection()
+            return
+        }
+        viewModelScope.launch {
+            var failed = 0
+            var firstError: String? = null
+            for (entry in targets) {
+                try {
+                    api.delete(root, FsPaths.child(current.path, entry.name))
+                } catch (e: Exception) {
+                    failed++
+                    if (firstError == null) firstError = e.message
+                }
+            }
+            val done = targets.size - failed
+            _state.update {
+                it.copy(
+                    selectionMode = false,
+                    selected = emptySet(),
+                    message = if (failed == 0) {
+                        "已删除 $done 项"
+                    } else {
+                        "已删除 $done 项，$failed 项失败"
+                    },
+                    error = firstError,
+                )
+            }
             refresh()
         }
     }
@@ -559,7 +631,18 @@ class FilesViewModel(
     }
 
     private fun load(root: FileRoot, path: String, silent: Boolean = false) {
-        _state.update { it.copy(root = root, path = path, loading = !silent, error = null) }
+        _state.update {
+            // 换目录时清掉多选；静默刷新（fs.change）保留选择
+            val moved = it.root?.key != root.key || it.path != path
+            it.copy(
+                root = root,
+                path = path,
+                loading = !silent,
+                error = null,
+                selectionMode = if (moved) false else it.selectionMode,
+                selected = if (moved) emptySet() else it.selected,
+            )
+        }
         run {
             val listing = api.list(root, path)
             _state.update {
