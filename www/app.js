@@ -1850,7 +1850,8 @@ function renderSingleGroups(wrap, cfg) {
     };
   });
 
-  // —— 右侧分组定位条（拖动预览分组名并跳转） ——
+  // —— 右侧分组定位条：与 #panel 滚动条对齐；拖动时实时滚动（像普通滚动条） ——
+  const scroller = wrap.closest('#panel') || document.getElementById('panel');
   const rail = document.createElement('div');
   rail.id = 'spTimeline';
   rail.innerHTML = '<div class="sp-rail-track"><div class="sp-rail-line"></div>' +
@@ -1874,27 +1875,42 @@ function renderSingleGroups(wrap, cfg) {
     clearTimeout(bubbleTimer);
     bubbleTimer = setTimeout(() => { bubbleEl.hidden = true; }, 1100);
   };
-  const docHeight = () => Math.max(1, document.documentElement.scrollHeight);
+  // 定位条与 #panel 的滚动区域对齐（与滚动条等高，无上下空白），并避开原生滚动条
+  const syncRailBox = () => {
+    if (!scroller) return;
+    const r = scroller.getBoundingClientRect();
+    const sbw = Math.max(0, scroller.offsetWidth - scroller.clientWidth);
+    rail.style.top = Math.max(0, r.top) + 'px';
+    rail.style.bottom = Math.max(0, window.innerHeight - r.bottom) + 'px';
+    rail.style.right = Math.max(2, window.innerWidth - r.right + sbw + 4) + 'px';
+  };
+  const maxScrollOf = () => scroller ? Math.max(1, scroller.scrollHeight - scroller.clientHeight) : 1;
+  const contentYOf = (el) => {
+    const sr = scroller.getBoundingClientRect();
+    return el.getBoundingClientRect().top - sr.top + scroller.scrollTop;
+  };
   const updateRail = () => {
-    const H = docHeight();
-    const top = window.scrollY;
+    if (!scroller) return 0;
+    const maxScroll = maxScrollOf();
+    const stTop = scroller.scrollTop;
     let cur = 0;
     const ticks = rail.querySelectorAll('.sp-rail-tick');
     sts.forEach((st, i) => {
-      const y = st.sec.getBoundingClientRect().top + window.scrollY;
-      const frac = Math.max(0, Math.min(1, y / H));
+      const y = contentYOf(st.sec);
+      const frac = Math.max(0, Math.min(1, y / maxScroll));
       ticks[i].style.top = (frac * 100).toFixed(2) + '%';
-      const past = y <= top + 140;
+      const past = y <= stTop + 80;
       ticks[i].classList.toggle('past', past);
       if (past) cur = i;
     });
-    thumbEl.style.top = (Math.max(0, Math.min(1, top / H)) * 100).toFixed(2) + '%';
+    thumbEl.style.top = (Math.max(0, Math.min(1, stTop / maxScroll)) * 100).toFixed(2) + '%';
     return cur;
   };
   const jumpTo = (i, smooth) => {
+    if (!scroller) return;
     const st = sts[Math.max(0, Math.min(sts.length - 1, i))];
-    const y = st.sec.getBoundingClientRect().top + window.scrollY - 64;
-    window.scrollTo({ top: Math.max(0, y), behavior: smooth ? 'smooth' : 'auto' });
+    const y = contentYOf(st.sec) - 8;
+    scroller.scrollTo({ top: Math.max(0, y), behavior: smooth ? 'smooth' : 'auto' });
     showBubble(labelOf(st));
   };
   const fracAtY = (clientY) => {
@@ -1902,20 +1918,26 @@ function renderSingleGroups(wrap, cfg) {
     return Math.max(0, Math.min(1, (clientY - r.top) / Math.max(1, r.height)));
   };
   const nearestIdx = (frac) => {
-    const H = docHeight();
+    if (!scroller) return 0;
+    const maxScroll = maxScrollOf();
     let best = 0, bestD = Infinity;
     sts.forEach((st, i) => {
-      const y = st.sec.getBoundingClientRect().top + window.scrollY;
-      const d = Math.abs(y / H - frac);
+      const y = contentYOf(st.sec);
+      const d = Math.abs(Math.min(1, y / maxScroll) - frac);
       if (d < bestD) { bestD = d; best = i; }
     });
     return best;
   };
   let railDragging = false;
+  // 拖动 = 按比例直接设置滚动位置（像普通滚动条一样实时滚动），气泡显示对应分组
   const seekRail = (clientY) => {
-    const idx = nearestIdx(fracAtY(clientY));
+    if (!scroller) return;
+    const frac = fracAtY(clientY);
+    scroller.scrollTop = Math.round(frac * maxScrollOf());
+    updateRail();
+    bubbleEl.style.top = (frac * 100).toFixed(2) + '%';
+    const idx = nearestIdx(frac);
     showBubble(labelOf(sts[idx]));
-    jumpTo(idx, false);
   };
   track.addEventListener('pointerdown', (e) => {
     e.preventDefault();
@@ -2051,15 +2073,19 @@ function renderSingleGroups(wrap, cfg) {
       showBubble(labelOf(sts[cur]));
     });
   };
+  const onResize = () => { syncRailBox(); updateRail(); };
   const cleanup = () => {
-    window.removeEventListener('scroll', onScroll);
+    if (scroller) scroller.removeEventListener('scroll', onScroll);
+    window.removeEventListener('resize', onResize);
     if (secIO) secIO.disconnect();
     if (moreIO) moreIO.disconnect();
     moreTargets.clear();
     if (rail && rail.parentNode) rail.remove();
   };
   window.__spCleanup = cleanup;
-  window.addEventListener('scroll', onScroll, { passive: true });
+  if (scroller) scroller.addEventListener('scroll', onScroll, { passive: true });
+  window.addEventListener('resize', onResize);
+  syncRailBox();
   if (secIO) sts.forEach(st => secIO.observe(st.sec));
   else sts.forEach(st => loadPage(st));
   updateRail();
@@ -2465,6 +2491,7 @@ function attachMediaTimeline(panel) {
   const grid = panel.querySelector('#galleryGrid');
   const N = state.mediaItems.length;
   if (!grid || N < 8) return;            // 照片太少不需要时间轴
+  const scroller = panel;                // #panel 是页面滚动容器（不是 window）
 
   // 刻度粒度：跨月按月，单月按天
   let dayMode = true;
@@ -2498,8 +2525,10 @@ function attachMediaTimeline(panel) {
   const scrollToItem = (i, smooth) => {
     const c = grid.children[Math.max(0, Math.min(grid.children.length - 1, i))];
     if (!c) return;
-    const top = c.getBoundingClientRect().top + window.scrollY - 110;
-    window.scrollTo(smooth ? { top, behavior: 'smooth' } : { top });
+    const sr = scroller.getBoundingClientRect();
+    const top = Math.max(0, scroller.scrollTop + (c.getBoundingClientRect().top - sr.top) -
+      Math.max(0, (scroller.clientHeight - c.offsetHeight) / 2));
+    scroller.scrollTo(smooth ? { top, behavior: 'smooth' } : { top });
   };
   const setThumbByIndex = (i) => {
     thumb.style.top = (N > 1 ? (i / (N - 1) * 100).toFixed(2) : 0) + '%';
@@ -2513,10 +2542,12 @@ function attachMediaTimeline(panel) {
   // 第一个可见项（按行抽查：网格行内元素垂直位置相同）
   const firstVisible = () => {
     const kids = grid.children;
+    const sr = scroller.getBoundingClientRect();
+    const cutoff = sr.top + 70;
     let lo = 0, hi = kids.length - 1, ans = 0;
     while (lo <= hi) {
       const mid = (lo + hi) >> 1;
-      if (kids[mid].getBoundingClientRect().bottom > 130) { ans = mid; hi = mid - 1; }
+      if (kids[mid].getBoundingClientRect().bottom > cutoff) { ans = mid; hi = mid - 1; }
       else lo = mid + 1;
     }
     // ans 所在行的第一个元素
@@ -2568,11 +2599,11 @@ function attachMediaTimeline(panel) {
     scrollToItem(i, true);
   }));
 
-  // 滚动联动（全局只挂一次；元素不在时自动空转）
-  if (!mediaTl.scrollBound) {
-    mediaTl.scrollBound = true;
+  // 滚动联动（#panel 上只挂一次；元素不在时自动空转）
+  if (scroller && !scroller.dataset.mediaTlBound) {
+    scroller.dataset.mediaTlBound = '1';
     let raf = 0;
-    window.addEventListener('scroll', () => {
+    scroller.addEventListener('scroll', () => {
       if (!document.getElementById('mediaTimeline') || mediaTl.dragging) return;
       if (raf) return;
       raf = requestAnimationFrame(() => { raf = 0; syncThumb(); });
@@ -11818,28 +11849,27 @@ function lbUpdateRail() {
     });
     ticks = LB.railTrack.querySelectorAll('.lb-rail-tick');
   }
-  const H = Math.max(1, sc.scrollHeight);
+  const maxScroll = Math.max(1, sc.scrollHeight - sc.clientHeight);
   const sr = sc.getBoundingClientRect();
   sections.forEach((s, i) => {
     if (!s.secEl || !ticks[i]) return;
     const y = s.secEl.getBoundingClientRect().top - sr.top + sc.scrollTop;
-    const frac = Math.max(0, Math.min(1, y / H));
+    const frac = Math.max(0, Math.min(1, y / maxScroll));
     ticks[i].style.top = (frac * 100).toFixed(2) + '%';
   });
-  const maxScroll = Math.max(1, H - sc.clientHeight);
   const thumbFrac = Math.max(0, Math.min(1, sc.scrollTop / maxScroll));
   if (LB.railThumb) LB.railThumb.style.top = (thumbFrac * 100).toFixed(2) + '%';
 }
 
 function lbRailTarget(frac) {
   const sc = LB.scroller;
-  const H = Math.max(1, sc.scrollHeight);
+  const maxScroll = Math.max(1, sc.scrollHeight - sc.clientHeight);
   const sr = sc.getBoundingClientRect();
   let best = -1, bestD = Infinity;
   LB.sections.forEach((s, i) => {
     if (!s.secEl) return;
     const y = s.secEl.getBoundingClientRect().top - sr.top + sc.scrollTop;
-    const d = Math.abs(y / H - frac);
+    const d = Math.abs(Math.min(1, y / maxScroll) - frac);
     if (d < bestD) { bestD = d; best = i; }
   });
   return best;
@@ -11860,21 +11890,20 @@ function lbWireRail() {
     const r = track.getBoundingClientRect();
     return Math.max(0, Math.min(1, (clientY - r.top) / Math.max(1, r.height)));
   };
-  const preview = (clientY) => {
+  // 像普通滚动条：拖动时实时按比例设置滚动位置，并预览所在分组
+  const seek = (clientY) => {
+    const sc = LB.scroller;
+    if (!sc) return;
     const frac = fracAt(clientY);
+    const maxScroll = Math.max(1, sc.scrollHeight - sc.clientHeight);
+    sc.scrollTop = Math.round(frac * maxScroll);
     const i = lbRailTarget(frac);
-    if (i >= 0) lbRailShowBubble(lbRailLabel(i));
+    if (i >= 0) {
+      if (LB.railBubble) LB.railBubble.style.top = (frac * 100).toFixed(2) + '%';
+      lbRailShowBubble(lbRailLabel(i));
+    }
     if (LB.dynamic && frac > 0.88) lbCheckStreamMore();
     return i;
-  };
-  const jumpTo = (i) => {
-    const s = LB.sections[i];
-    if (!s || !s.secEl) return;
-    lbEnsureSection(i);
-    const sc = LB.scroller;
-    const sr = sc.getBoundingClientRect();
-    const top = s.secEl.getBoundingClientRect().top - sr.top + sc.scrollTop;
-    sc.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
   };
   track.addEventListener('pointerdown', (e) => {
     e.preventDefault();
@@ -11882,30 +11911,28 @@ function lbWireRail() {
     LB.railDrag = true;
     track.classList.add('dragging');
     try { track.setPointerCapture(e.pointerId); } catch (_) { /* 忽略 */ }
-    preview(e.clientY);
+    seek(e.clientY);
   });
-  track.addEventListener('pointermove', (e) => { if (dragging) preview(e.clientY); });
-  const end = (e) => {
-    if (!dragging) return;
+  track.addEventListener('pointermove', (e) => { if (dragging) seek(e.clientY); });
+  const end = () => {
     dragging = false;
     LB.railDrag = false;
     track.classList.remove('dragging');
-    if (e && typeof e.clientY === 'number') {
-      const i = lbRailTarget(fracAt(e.clientY));
-      if (i >= 0) jumpTo(i);
-    }
   };
   track.addEventListener('pointerup', end);
-  track.addEventListener('pointercancel', () => {
-    dragging = false;
-    LB.railDrag = false;
-    track.classList.remove('dragging');
-  });
+  track.addEventListener('pointercancel', end);
+  // 点击刻度：定位到该分组（平滑滚到分组开头）
   track.addEventListener('click', (e) => {
     const tick = e.target.closest ? e.target.closest('.lb-rail-tick') : null;
     if (!tick) return;
     const i = Number(tick.dataset.lbI);
-    if (i >= 0) jumpTo(i);
+    const s = LB.sections[i];
+    if (!s || !s.secEl) return;
+    lbEnsureSection(i);
+    const sc = LB.scroller;
+    const sr = sc.getBoundingClientRect();
+    const top = s.secEl.getBoundingClientRect().top - sr.top + sc.scrollTop;
+    sc.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
   });
 }
 
@@ -12187,6 +12214,10 @@ function openLightbox(index, fromEl) {
   const sc = LB.scroller;
   sc.innerHTML = '';
   sc.scrollTop = 0;
+  if (LB.rail) {
+    const sbw = Math.max(0, sc.offsetWidth - sc.clientWidth);
+    LB.rail.style.right = (sbw + 4) + 'px';
+  }
   lbRailReset();
   if (src.kind === 'grouped') {
     LB.total = src.sections.reduce((a, s) => a + (Number(s.count) || 0), 0);
