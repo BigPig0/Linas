@@ -63,6 +63,23 @@ class MediaGroupingTest {
     }
 
     @Test
+    fun captionSkipsEmptyParts() {
+        assertEquals("", mediaCaption(MediaItem(path = "a")))
+        val caption = mediaCaption(
+            MediaItem(
+                path = "b",
+                taken = sec(2025, Calendar.MARCH, 15),
+                latitude = 31.2304,
+                longitude = 121.4737,
+                ai = listOf("车", "海边"),
+            )
+        )
+        assertTrue(caption.contains("2025-03-15"))
+        assertTrue(caption.contains("31.23040, 121.47370"))
+        assertTrue(caption.contains("车 / 海边"))
+    }
+
+    @Test
     fun videoDetectionUsesKindThenFormat() {
         assertTrue(isVideoItem(MediaItem(kind = "video")))
         assertFalse(isVideoItem(MediaItem(kind = "image", format = "jpg")))
