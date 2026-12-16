@@ -123,18 +123,22 @@ if(LINAS_WITH_BT)
         # 避免运行时引入 libboost 动态库）与前缀内的 OpenSSL（libtorrent crypto 层）。
         set(_linas_libsuffix_bak "${CMAKE_FIND_LIBRARY_SUFFIXES}")
         set(CMAKE_FIND_LIBRARY_SUFFIXES ".a")
-        find_library(LINAS_BOOST_CHRONO_LIB NAMES boost_chrono
-            PATHS /usr/lib /usr/lib/x86_64-linux-gnu /usr/lib/aarch64-linux-gnu /usr/local/lib)
-        find_library(LINAS_BOOST_RANDOM_LIB NAMES boost_random
-            PATHS /usr/lib /usr/lib/x86_64-linux-gnu /usr/lib/aarch64-linux-gnu /usr/local/lib)
-        find_library(LINAS_BOOST_SYSTEM_LIB NAMES boost_system
-            PATHS /usr/lib /usr/lib/x86_64-linux-gnu /usr/lib/aarch64-linux-gnu /usr/local/lib)
+        foreach(_boost_comp boost_system boost_chrono boost_random boost_filesystem boost_thread boost_date_time)
+            find_library(LINAS_BOOST_${_boost_comp}_LIB NAMES ${_boost_comp}
+                PATHS /usr/lib /usr/lib/x86_64-linux-gnu /usr/lib/aarch64-linux-gnu /usr/local/lib)
+            if(LINAS_BOOST_${_boost_comp}_LIB)
+                list(APPEND LINAS_BT_EXTRA_LIBS ${LINAS_BOOST_${_boost_comp}_LIB})
+            endif()
+        endforeach()
         set(CMAKE_FIND_LIBRARY_SUFFIXES "${_linas_libsuffix_bak}")
         find_library(LINAS_BT_SSL_LIB    NAMES ssl    PATHS "${_linas_prefix}/lib" "${_linas_prefix}/lib64" NO_DEFAULT_PATH)
         find_library(LINAS_BT_CRYPTO_LIB NAMES crypto PATHS "${_linas_prefix}/lib" "${_linas_prefix}/lib64" NO_DEFAULT_PATH)
-        set(LINAS_BT_EXTRA_LIBS
-            ${LINAS_BOOST_CHRONO_LIB} ${LINAS_BOOST_RANDOM_LIB} ${LINAS_BOOST_SYSTEM_LIB}
-            ${LINAS_BT_SSL_LIB} ${LINAS_BT_CRYPTO_LIB})
+        if(LINAS_BT_SSL_LIB)
+            list(APPEND LINAS_BT_EXTRA_LIBS ${LINAS_BT_SSL_LIB})
+        endif()
+        if(LINAS_BT_CRYPTO_LIB)
+            list(APPEND LINAS_BT_EXTRA_LIBS ${LINAS_BT_CRYPTO_LIB})
+        endif()
         if(LINAS_BT_EXTRA_LIBS)
             message(STATUS "Linas: BT 传递依赖: ${LINAS_BT_EXTRA_LIBS}")
         else()

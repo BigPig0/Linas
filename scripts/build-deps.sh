@@ -440,14 +440,23 @@ if need_build lib/libavformat.a; then
 fi
 
 # ---- libtorrent-rasterbar 2.0.10（BT 离线下载；静态链接前缀内 OpenSSL）----
-if need_build lib/libtorrent-rasterbar.a; then
+# 注：必须以 BOOST_ASIO_HEADER_ONLY 编译——boost::asio 少量错误类别符号
+#     （ssl_category 等）默认编进 libboost_asio 编译库，静态分发不带它；
+#     加宏后全部内联，最终链接不再引用任何 boost 编译库。
+#     以 .linas-torrent-flags 戳记录编译宏，宏变更时强制重建（缓存续跑兼容）。
+TORRENT_STAMP="$INSTALL/.linas-torrent-flags"
+if [ -f "$INSTALL/lib/libtorrent-rasterbar.a" ] && grep -qs "BOOST_ASIO_HEADER_ONLY" "$TORRENT_STAMP"; then
+    log "已存在 lib/libtorrent-rasterbar.a（含 BOOST_ASIO_HEADER_ONLY），跳过"
+else
     log "构建 libtorrent-rasterbar 2.0.10"
     fetch "https://github.com/arvidn/libtorrent/releases/download/v2.0.10/libtorrent-rasterbar-2.0.10.tar.gz" "libtorrent-rasterbar-2.0.10.tar.gz"
     unpack "libtorrent-rasterbar-2.0.10.tar.gz" "libtorrent"
     cmake_dep "$SRCS/libtorrent" "libtorrent" \
         -DBUILD_SHARED_LIBS=OFF -Ddeprecated-functions=OFF \
+        -DCMAKE_CXX_FLAGS="$CXXFLAGS -DBOOST_ASIO_HEADER_ONLY" \
         -DOPENSSL_ROOT_DIR="$INSTALL" -DOPENSSL_USE_STATIC_LIBS=ON \
         -Dbuild_tests=OFF -Dbuild_examples=OFF -Dbuild_tools=OFF -Dpython-bindings=OFF
+    echo "BOOST_ASIO_HEADER_ONLY" > "$TORRENT_STAMP"
     log "libtorrent 完成"
 fi
 

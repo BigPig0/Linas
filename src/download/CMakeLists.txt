@@ -24,9 +24,12 @@ target_link_libraries(linas_download PUBLIC
 if(LINAS_HAS_BT)
     target_compile_definitions(linas_download PRIVATE LINAS_WITH_BT=1)
     target_include_directories(linas_download PRIVATE ${LINAS_TORRENT_INC})
-    # 与 libtorrent 的 pkg-config Cflags 保持一致（ABI/SSL 相关）
+    # 与 libtorrent 的 pkg-config Cflags 保持一致（ABI/SSL 相关）；
+    # BOOST_ASIO_HEADER_ONLY 与 build-deps.sh 构建 libtorrent 时的宏保持一致，
+    # 避免 asio 错误类别符号引用 libboost_asio 编译库（静态分发不带）。
     target_compile_options(linas_download PRIVATE
         -DTORRENT_LINKING_SHARED
+        -DBOOST_ASIO_HEADER_ONLY
         -DBOOST_ASIO_ENABLE_CANCELIO
         -DBOOST_ASIO_NO_DEPRECATED
         -DTORRENT_NO_DEPRECATE
