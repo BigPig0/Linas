@@ -64,6 +64,7 @@ import coil.compose.AsyncImage
 import com.linas.api.AudioAlbum
 import com.linas.api.SeriesItem
 import com.linas.api.VideoItem
+import com.linas.api.VideoStatus
 import com.linas.client.R
 import com.linas.client.ui.common.formatDuration
 import java.util.Locale
@@ -210,6 +211,12 @@ fun VideosScreen(viewModel: VideosViewModel = viewModel(factory = VideosViewMode
             }
 
             if (!audio) {
+                state.library?.let { library ->
+                    LibraryRow(
+                        library = library,
+                        onRescan = viewModel::rescanLibrary,
+                    )
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -558,6 +565,40 @@ private fun videoSortLabel(sort: String): String = when (sort) {
     "year_desc" -> "年份"
     "title" -> "标题"
     else -> sort
+}
+
+/**
+ * 影视库状态条：扫描中显示进度并每 3 秒自动刷新；空闲时显示全库条目数与「重新扫描」。
+ */
+@Composable
+private fun LibraryRow(library: VideoStatus, onRescan: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (library.scanning) {
+            Text(
+                "扫描中 ${library.progress}%",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.outline,
+            )
+            Spacer(Modifier.width(8.dp))
+            LinearProgressIndicator(
+                progress = { (library.progress / 100f).coerceIn(0f, 1f) },
+                modifier = Modifier.weight(1f),
+            )
+        } else {
+            Text(
+                "电影 ${library.movies} · 剧集 ${library.episodes}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.outline,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onRescan) { Text("重新扫描") }
+        }
+    }
 }
 
 @Composable

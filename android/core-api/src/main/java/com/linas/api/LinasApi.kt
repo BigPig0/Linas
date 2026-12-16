@@ -631,6 +631,17 @@ class LinasApi(
         json.decodeFromString(http.execute(http.buildRequest(url)))
     }
 
+    /** 影视/音乐库扫描状态与条目数。 */
+    suspend fun videoStatus(): VideoStatus = io {
+        json.decodeFromString(http.execute(http.buildRequest("/api/videos/status")))
+    }
+
+    /** 触发后台重扫；已在扫描时服务端返回 409（"扫描已在进行中"）。 */
+    suspend fun videoRescan(): Unit = io {
+        http.execute(http.buildRequest("/api/videos/rescan", "POST", "{}".toRequestBody(JSON_MEDIA)))
+        Unit
+    }
+
     /** 演职员/预告片/相似推荐；服务端未启用元数据刮削时抛 400（界面按失败提示）。 */
     suspend fun videoDiscover(id: Long): VideoDiscover = io {
         json.decodeFromString(http.execute(http.buildRequest("/api/videos/discover?id=$id")))

@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-16（P0–P40 代码落地）
+> 版本：2026-12-16（P0–P41 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -106,6 +106,7 @@
 | P38 | 相册地点分组按城市过滤（修正 place/city 语义） | 代码完成 |
 | P39 | 音乐播放模式（顺序/循环/随机/单曲） | 代码完成 |
 | P40 | 外观：主题跟随系统/浅色/深色（本地保存） | 代码完成 |
+| P41 | 影视库扫描状态与手动重扫（/api/videos/status、rescan） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -526,6 +527,17 @@ Android 侧：
 - `MainActivity` 在 `setContent` 里 `AppTheme.load(context)`，把 `AppTheme.darkTheme()`
   传给 `LinasTheme`；「我的 → 外观」三选一（RadioButton），选中即生效。
 - 主题偏好只存本机（服务端 `/api/profile/preferences` 的 theme 是 Web 主题，不复用）。
+
+### P41 落地点（库扫描状态）
+
+- `GET /api/videos/status` → `{scanning,progress,movies,episodes,roots}`；影视页
+  在快捷视图上方显示一行状态：扫描中显示「扫描中 N%」+ 进度条，空闲显示
+  「电影 X · 剧集 Y」与「重新扫描」按钮。
+- 扫描期间 `refreshLibrary()` 每 3 秒轮询一次，结束即停（最多 200 轮 ≈ 10 分钟，
+  防服务端卡住）；下拉刷新（`refresh()`）会同时刷新列表与状态。
+- `POST /api/videos/rescan`：已在扫描时服务端返回 409「扫描已在进行中」，
+  用错误条提示；成功后本地先把状态切成扫描中再开始轮询。
+- 音乐页不显示（音乐库共用同一扫描器，切回影视页即刷新）。
 
 ## 6. 未定事项
 

@@ -14,8 +14,11 @@ import com.linas.api.VideoFacets
 import com.linas.api.SubtitleTrack
 import com.linas.api.VideoDetail
 import com.linas.api.VideoItem
+import com.linas.api.VideoStatus
 import com.linas.client.AppContainer
 import com.linas.client.LinasApp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -61,6 +64,8 @@ data class VideosUiState(
     /** 非空 = 正在看某部剧的详情/选集。 */
     val seriesKey: String? = null,
     val seriesDetail: SeriesDetail? = null,
+    /** 库扫描状态（null = 未取到；扫描中每 3 秒刷新一次）。 */
+    val library: VideoStatus? = null,
 )
 
 class VideosViewModel(private val container: AppContainer) : ViewModel() {
@@ -78,6 +83,7 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
     init {
         load(reset = true)
         loadFacets()
+        refreshLibrary()
     }
 
     fun streamUrl(item: VideoItem): String = api.streamUrl(item)
@@ -459,7 +465,42 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
         if (kind.isEmpty()) loadFacets()
     }
 
-    fun refresh() = load(reset = true)
+    fun refresh() {
+        load(reset = true)
+        refreshLibrary()
+    }
+
+    // ---------- 库扫描状态 ----------
+
+    /** 扫描状态轮询任务（扫描结束自行停止；重复调用会取消旧任务）。 */
+    private var libraryJob: Job? = null
+
+    /** 读取库状态；扫描中则每 3 秒再读一次，直到结束。 */
+    fun refreshLibrary() {
+        libraryJob?.cancel()
+        libraryJob = viewModelScope.launch {
+            // 扫描期间每 3 秒刷新，最多轮询 10 分钟（防止服务端卡住时无限请求）
+            for (round in 0 until 200) {
+                val status = runCatching { api.videoStatus() }.getOrNull() ?: break
+                _state.update { it.copy(library = status) }
+                if (!status.scanning) break
+                delay(3000)
+            }
+        }
+    }
+
+    /** 手动触发重扫（进行中服务端返回 409，用错误条提示）。 */
+    fun rescanLibrary() {
+        viewModelScope.launch {
+            try {
+                api.videoRescan()
+                _state.update { it.copy(library = it.library?.copy(scanning = true, progress = 0)) }
+            } catch (e: Exception) {
+                _state.update { it.copy(error = e.message ?: "触发扫描失败") }
+            }
+            refreshLibrary()
+        }
+    }
 
     fun loadMore() {
         val current = _state.value

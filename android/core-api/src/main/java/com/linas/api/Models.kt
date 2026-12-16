@@ -418,6 +418,16 @@ data class FavoriteTag(val tag: String = "", val count: Long = 0)
 @Serializable
 data class VideoPage(val total: Long = 0, val items: List<VideoItem> = emptyList())
 
+/** `/api/videos/status`：库扫描进度与条目数（movies/episodes 是全库统计）。 */
+@Serializable
+data class VideoStatus(
+    val scanning: Boolean = false,
+    val progress: Int = 0,
+    val movies: Long = 0,
+    val episodes: Long = 0,
+    val roots: Int = 0,
+)
+
 /** `/api/videos/discover`：TMDB 演职员 / 预告片 / 相似推荐（按需查询，不落库）。 */
 @Serializable
 data class DiscoverCast(val name: String = "", val role: String = "")
