@@ -294,6 +294,10 @@ internal data class MountRename(val mount: Int, val path: String, val newName: S
 @Serializable
 internal data class RenameBody(val newName: String)
 
+/** `POST /api/files/move`：`from`/`to` 都是 share 内相对路径。 */
+@Serializable
+internal data class MoveBody(val from: String, val to: String)
+
 // ---------- 相册 ----------
 
 /** `GET /api/media?kind=image` 的元素（`thumb` 是服务端缩略图的绝对路径）。 */

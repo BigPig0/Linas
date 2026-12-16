@@ -13,6 +13,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -77,6 +78,7 @@ import com.linas.api.FileFavorite
 import com.linas.api.FileRoot
 import com.linas.api.FileSearchHit
 import com.linas.api.FileVersionList
+import com.linas.api.FsPaths
 import com.linas.client.ui.common.formatSize
 import com.linas.client.ui.common.formatStamp
 import kotlinx.coroutines.launch
@@ -256,6 +258,7 @@ private fun Browser(
     var shareTarget by remember { mutableStateOf<FileEntry?>(null) }
     var favoriteTarget by remember { mutableStateOf<FileEntry?>(null) }
     var versionsTarget by remember { mutableStateOf<FileEntry?>(null) }
+    var moveTarget by remember { mutableStateOf<FileEntry?>(null) }
 
     val uploadLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -374,7 +377,9 @@ private fun Browser(
                         },
                         canShare = state.root?.canShareLink == true,
                         canVersions = state.root?.capabilities?.versions == true && !entry.isDir,
+                        canMove = state.writable && state.root?.isMount == false,
                         onVersions = { versionsTarget = entry },
+                        onMove = { moveTarget = entry },
                         onRename = { renameTarget = entry },
                         onShare = { shareTarget = entry },
                         onDelete = { deleteTarget = entry },
@@ -411,6 +416,23 @@ private fun Browser(
                 viewModel.rename(entry, name)
             },
         )
+    }
+
+    moveTarget?.let { entry ->
+        val root = state.root
+        if (root != null) {
+            MoveDialog(
+                root = root,
+                entry = entry,
+                startPath = state.path,
+                listDirs = viewModel::listDirs,
+                onDismiss = { moveTarget = null },
+                onConfirm = { dir ->
+                    moveTarget = null
+                    viewModel.move(entry, dir)
+                },
+            )
+        }
     }
 
     deleteTarget?.let { entry ->
@@ -878,7 +900,9 @@ private fun FileRow(
     onClick: () -> Unit,
     canShare: Boolean,
     canVersions: Boolean,
+    canMove: Boolean,
     onVersions: () -> Unit,
+    onMove: () -> Unit,
     onRename: () -> Unit,
     onShare: () -> Unit,
     onDelete: () -> Unit,
@@ -946,6 +970,15 @@ private fun FileRow(
                         onRename()
                     },
                 )
+                if (canMove) {
+                    DropdownMenuItem(
+                        text = { Text("移动到…") },
+                        onClick = {
+                            menuOpen = false
+                            onMove()
+                        },
+                    )
+                }
                 if (canShare) {
                     DropdownMenuItem(
                         text = { Text("创建分享链接") },
@@ -1134,4 +1167,123 @@ private fun formatTime(value: Long): String {
     if (value <= 0) return ""
     val millis = if (value > 10_000_000_000L) value else value * 1000
     return SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(millis))
+}
+
+/**
+ * 「移动到…」目录选择器：只列子目录，可在目标 root 内逐级浏览；
+ * [listDirs] 直接读服务端目录（不改动当前浏览状态）。
+ */
+@Composable
+private fun MoveDialog(
+    root: FileRoot,
+    entry: FileEntry,
+    startPath: String,
+    listDirs: suspend (FileRoot, String) -> List<FileEntry>,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var dir by remember { mutableStateOf(startPath) }
+    var dirs by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var failed by remember { mutableStateOf(false) }
+
+    LaunchedEffect(dir) {
+        loading = true
+        failed = false
+        try {
+            dirs = listDirs(root, dir)
+        } catch (e: Exception) {
+            dirs = emptyList()
+            failed = true
+        } finally {
+            loading = false
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("移动到") },
+        text = {
+            Column(Modifier.fillMaxWidth().heightIn(max = 380.dp)) {
+                Text(
+                    entry.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    "${root.label}：${FsPaths.display(dir)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (loading) {
+                    Spacer(Modifier.height(6.dp))
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+                if (failed) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "读取目录失败",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    if (dir.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { dir = FsPaths.parent(dir) }
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("⬆", fontSize = 16.sp)
+                            Spacer(Modifier.width(10.dp))
+                            Text("上一级", style = MaterialTheme.typography.bodyMedium)
+                        }
+                        HorizontalDivider()
+                    }
+                    dirs.forEach { child ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { dir = FsPaths.child(dir, child.name) }
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("📁", fontSize = 16.sp)
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                child.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (!loading && !failed && dirs.isEmpty()) {
+                        Text(
+                            "（没有子文件夹）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.outline,
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(dir) }) { Text("移动到此") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
 }

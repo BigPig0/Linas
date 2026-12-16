@@ -207,6 +207,22 @@ class LinasApi(
         }
     }
 
+    /** 移动/改名（同一 root 内）；挂载点没有移动接口，调用方需自行隐藏入口。 */
+    suspend fun move(root: FileRoot, from: String, to: String) {
+        io {
+            check(!root.isMount) { "挂载点不支持移动" }
+            val body = json.encodeToString(MoveBody(from, to))
+            http.execute(
+                http.buildRequest(
+                    "/api/files/move?share=${encode(root.key)}&path=${encode(from)}",
+                    "POST",
+                    body.toRequestBody(JSON_MEDIA),
+                )
+            )
+            Unit
+        }
+    }
+
     suspend fun delete(root: FileRoot, path: String) {
         io {
             if (root.isMount) {

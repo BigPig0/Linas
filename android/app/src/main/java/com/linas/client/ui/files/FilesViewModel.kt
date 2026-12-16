@@ -151,6 +151,37 @@ class FilesViewModel(
         }
     }
 
+    /** 目录选择器用：只列子目录，不影响当前浏览状态。 */
+    suspend fun listDirs(root: FileRoot, path: String): List<FileEntry> =
+        api.list(root, path).entries
+            .filter { it.isDir }
+            .sortedBy { it.name.lowercase() }
+
+    /** 移动到 [targetDir]（同一位置内改名请用 [rename]）。 */
+    fun move(entry: FileEntry, targetDir: String) {
+        val current = _state.value
+        val root = current.root ?: return
+        if (root.isMount) {
+            _state.update { it.copy(error = "挂载点不支持移动") }
+            return
+        }
+        val from = FsPaths.child(current.path, entry.name)
+        val to = FsPaths.child(targetDir, entry.name)
+        if (from == to) {
+            _state.update { it.copy(message = "已经在该目录") }
+            return
+        }
+        if (entry.isDir && (targetDir == from || targetDir.startsWith("$from/"))) {
+            _state.update { it.copy(error = "不能把文件夹移动到它自己内部") }
+            return
+        }
+        run {
+            api.move(root, from, to)
+            _state.update { it.copy(message = "已移动「${entry.name}」") }
+            refresh()
+        }
+    }
+
     fun delete(entry: FileEntry) {
         val current = _state.value
         val root = current.root ?: return
