@@ -142,6 +142,17 @@ if(LINAS_WITH_BT)
         if(LibtorrentRasterbar_FOUND)
             message(STATUS "Linas: libtorrent ${LibtorrentRasterbar_VERSION} found (cmake 包), 启用 BT 离线下载")
             list(APPEND LINAS_BT_LINK_LIBS LibtorrentRasterbar::torrent-rasterbar)
+            # 静态 libtorrent 自身的 OpenSSL 引用（sha512/hasher 等）在其 cmake 包
+            # 的 INTERFACE 里不总是传递 → 显式补上前缀静态库兜底；同时标记
+            # LINAS_PREFIX_SSL 让 platform/database 也统一用同一份静态 OpenSSL，
+            # 避免系统动态 libssl.so.3 与前缀静态 libssl.a 混链（同进程两份
+            # OpenSSL 状态 → BT 会话启动即崩，实测）。
+            find_library(LINAS_BT_SSL_LIB    NAMES ssl    PATHS "${_linas_prefix}/lib" "${_linas_prefix}/lib64" NO_DEFAULT_PATH)
+            find_library(LINAS_BT_CRYPTO_LIB NAMES crypto PATHS "${_linas_prefix}/lib" "${_linas_prefix}/lib64" NO_DEFAULT_PATH)
+            if(LINAS_BT_SSL_LIB AND LINAS_BT_CRYPTO_LIB)
+                list(APPEND LINAS_BT_LINK_LIBS ${LINAS_BT_SSL_LIB} ${LINAS_BT_CRYPTO_LIB})
+                set(LINAS_PREFIX_SSL ON)
+            endif()
             # boost 编译库兜底（未被引用的库链接器自动忽略）
             set(_linas_libsuffix_bak "${CMAKE_FIND_LIBRARY_SUFFIXES}")
             set(CMAKE_FIND_LIBRARY_SUFFIXES ".a")
@@ -247,12 +258,27 @@ target_include_directories(linas_database INTERFACE ${LINAS_LUDB_INC} ${LINAS_SQ
 # ludb_sqlite_init 的符号引用，强制链接器取出后端归档成员
 # （见 src/core/database.cpp），因此无需 --whole-archive。
 # 后端引用核心 ludb 的符号，核心库排在后端之后。
-target_link_libraries(linas_database INTERFACE
-    ${LINAS_LUDB_SQLITE_LIB}
-    ${LINAS_LUDB_MYSQL_LIB}
-    ${LINAS_LUDB_LIB}
-    ${LINAS_SQLITE3_LIB}
-    ${LINAS_MARIADB_LIB}
-    ${LINAS_SYS_SSL_LIB}
-    ${LINAS_SYS_CRYPTO_LIB}
-    ${LINAS_LUA_LIB})
+# SSL 统一来源：BT 走前缀静态 OpenSSL（build-deps 产物）时，mariadb 等
+# 也要用同一份——系统动态 libssl.so.3 与前缀静态 libssl.a 混链会导致
+# 同进程两份 OpenSSL 状态，BT 会话启动即崩（实测）。
+if(LINAS_PREFIX_SSL)
+    target_link_libraries(linas_database INTERFACE
+        ${LINAS_LUDB_SQLITE_LIB}
+        ${LINAS_LUDB_MYSQL_LIB}
+        ${LINAS_LUDB_LIB}
+        ${LINAS_SQLITE3_LIB}
+        ${LINAS_MARIADB_LIB}
+        ${LINAS_BT_SSL_LIB}
+        ${LINAS_BT_CRYPTO_LIB}
+        ${LINAS_LUA_LIB})
+else()
+    target_link_libraries(linas_database INTERFACE
+        ${LINAS_LUDB_SQLITE_LIB}
+        ${LINAS_LUDB_MYSQL_LIB}
+        ${LINAS_LUDB_LIB}
+        ${LINAS_SQLITE3_LIB}
+        ${LINAS_MARIADB_LIB}
+        ${LINAS_SYS_SSL_LIB}
+        ${LINAS_SYS_CRYPTO_LIB}
+        ${LINAS_LUA_LIB})
+endif()

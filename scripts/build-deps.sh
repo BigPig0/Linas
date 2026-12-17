@@ -326,9 +326,9 @@ if need_build lib/libsqlite3.a; then
 fi
 
 # ---- lua + luapp → liblua.a ----
+LSRC="$TP/lua/lua"
 if need_build lib/liblua.a; then
     log "构建 lua + luapp"
-    LSRC="$TP/lua/lua"
     ( cd "$LSRC" || exit 1
       rm -f ./*.o liblua.a
       local_srcs=$(ls ./*.c | grep -vE '/(lua|luac|onelua)\.c$' || true)
@@ -336,15 +336,17 @@ if need_build lib/liblua.a; then
       gcc $CFLAGS -std=gnu99 -DLUA_USE_LINUX -c $local_srcs || exit 1
       ar rcs liblua.a ./*.o ) || die "lua 构建失败"
     cp "$LSRC/liblua.a" "$INSTALL/lib/"
-    rm -rf -- "$INSTALL/include/lua" "$INSTALL/include/luapp"
-    mkdir -p "$INSTALL/include/lua"
-    cp "$LSRC"/*.h "$LSRC"/*.hpp "$INSTALL/include/lua/"
-    cp "$TP/lua/luapp.hpp" "$INSTALL/include/lua/luapp.hpp"
-    # luapp 是多层头文件树（含 stl/ 等子目录，Standard.hpp 引用 luapp/stl/*.hpp），
-    # 必须整树复制，不能只拷顶层 *.hpp
-    cp -a "$TP/lua/luapp" "$INSTALL/include/luapp"
-    log "lua + luapp 完成"
 fi
+# 头文件无论如何都刷新：lib 命中跳过时，旧前缀可能残留旧布局/旧内容
+# （实测：老前缀的 include/luapp/luapp/ 双层嵌套导致产物校验失败）
+rm -rf -- "$INSTALL/include/lua" "$INSTALL/include/luapp"
+mkdir -p "$INSTALL/include/lua"
+cp "$LSRC"/*.h "$LSRC"/*.hpp "$INSTALL/include/lua/"
+cp "$TP/lua/luapp.hpp" "$INSTALL/include/lua/luapp.hpp"
+# luapp 是多层头文件树（含 stl/ 等子目录，Standard.hpp 引用 luapp/stl/*.hpp），
+# 必须整树复制，不能只拷顶层 *.hpp
+cp -a "$TP/lua/luapp" "$INSTALL/include/luapp"
+log "lua + luapp 完成"
 
 # ============================================================================
 step "3/6 上游第三方库（openssl/libuv/mbedtls/mariadb/osip/sodium/nanopb/x264/ffmpeg/libtorrent）"

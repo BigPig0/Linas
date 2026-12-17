@@ -56,7 +56,9 @@ if(LINAS_HAS_BT)
         -DTORRENT_SSL_PEERS
         -DOPENSSL_NO_SSL2
         -DBOOST_ALL_NO_LIB)
-    target_link_libraries(linas-bt-seed PRIVATE ${LINAS_TORRENT_LIB})
+    # 静态 libtorrent 需要显式带上它的传递依赖（OpenSSL/boost），
+    # 动态库时代由 .so 自带，缺了会报 SHA1_* 未定义
+    target_link_libraries(linas-bt-seed PRIVATE ${LINAS_TORRENT_LIB} ${LINAS_BT_LINK_LIBS})
 endif()
 
 # ---- 端到端冒烟：真实进程 + 真实 HTTP/FTP/SMB 客户端 ----
