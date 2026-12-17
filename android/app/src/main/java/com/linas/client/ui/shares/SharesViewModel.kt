@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.linas.api.MountShareLink
 import com.linas.api.ShareLink
 import com.linas.client.AppContainer
 import com.linas.client.LinasApp
@@ -17,6 +18,8 @@ import kotlinx.coroutines.launch
 data class SharesUiState(
     val loading: Boolean = true,
     val links: List<ShareLink> = emptyList(),
+    /** 挂载点分享链接（`/api/mounts/links`；旧服务端没有此接口时为空）。 */
+    val mountLinks: List<MountShareLink> = emptyList(),
     val error: String? = null,
     val message: String? = null,
 )
@@ -36,7 +39,8 @@ class SharesViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             try {
                 val links = api.shareLinks()
-                _state.update { it.copy(loading = false, links = links) }
+                val mounts = runCatching { api.mountShareLinks() }.getOrDefault(emptyList())
+                _state.update { it.copy(loading = false, links = links, mountLinks = mounts) }
             } catch (e: Exception) {
                 _state.update { it.copy(loading = false, error = e.message ?: "加载失败") }
             }
@@ -55,7 +59,23 @@ class SharesViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    /** 撤销挂载点分享链接。 */
+    fun revokeMount(link: MountShareLink) {
+        viewModelScope.launch {
+            try {
+                api.deleteMountShareLink(link.token)
+                _state.update { it.copy(message = "已撤销挂载分享链接") }
+                load()
+            } catch (e: Exception) {
+                _state.update { it.copy(error = e.message ?: "撤销失败") }
+            }
+        }
+    }
+
     fun url(link: ShareLink): String = api.shareUrl(link)
+
+    /** 挂载分享的相对地址是 `/s/m/<token>`，同样拼成完整地址。 */
+    fun mountUrl(link: MountShareLink): String = api.shareUrl(link.url)
 
     fun consumeMessage() {
         _state.update { it.copy(message = null) }

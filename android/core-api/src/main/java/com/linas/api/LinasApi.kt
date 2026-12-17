@@ -977,6 +977,38 @@ class LinasApi(
         }
     }
 
+    /** 我创建的挂载点分享链接（管理员看全部）。 */
+    suspend fun mountShareLinks(): List<MountShareLink> = io {
+        json.decodeFromString(http.execute(http.buildRequest("/api/mounts/links")))
+    }
+
+    /** 为挂载点内的文件/目录创建免登录分享链接（返回相对地址 `/s/m/<token>`）。 */
+    suspend fun createMountShareLink(
+        mountId: Long,
+        path: String,
+        password: String = "",
+        expiresSec: Long = 0,
+        maxDownloads: Int = 0,
+    ): MountShareLinkCreated = io {
+        val body = json.encodeToString(
+            MountShareLinkBody(mountId, path, password, expiresSec, maxDownloads)
+        )
+        json.decodeFromString(
+            http.execute(
+                http.buildRequest("/api/mounts/links", "POST", body.toRequestBody(JSON_MEDIA))
+            )
+        )
+    }
+
+    suspend fun deleteMountShareLink(token: String) {
+        io {
+            http.execute(
+                http.buildRequest("/api/mounts/links?token=${encode(token)}", "DELETE")
+            )
+            Unit
+        }
+    }
+
     /** 分享页完整地址（服务端返回的是 `/s/<token>` 相对路径）。 */
     fun shareUrl(link: ShareLink): String = absolute(link.url)
 

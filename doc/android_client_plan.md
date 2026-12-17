@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-17（P0–P43 代码落地）
+> 版本：2026-12-17（P0–P44 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -109,6 +109,7 @@
 | P41 | 影视库扫描状态与手动重扫（/api/videos/status、rescan） | 代码完成 |
 | P42 | 影视库路径筛选（/api/videos/paths，root=） | 代码完成 |
 | P43 | 手动匹配元数据与单条重新刮削（scrape/item、search、apply） | 代码完成 |
+| P44 | 挂载点分享链接（/api/mounts/links） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -561,6 +562,19 @@ Android 侧：
     点候选调 `POST /api/videos/scrape/apply {id,tmdbId}`，返回 `{ok,updated}`
     （剧集=整剧所有集，成功提示「已更新 N 个条目」并自动重载演职员/推荐）。
 - 未启用刮削时三个接口都返回 400「未启用元数据刮削」，在弹窗内按失败提示，不影响播放。
+
+### P44 落地点（挂载点分享链接）
+
+- 服务端挂载点（`root.isMount == true`）不支持 `/api/share-links`，另走
+  `/api/mounts/links`（`{mount,path,password,expireSec,maxDownloads}` → `{token,url}`，
+  url 为相对地址 `/s/m/<token>`）。
+- 文件页挂载点内条目的「更多 → 创建分享链接」：`canShareEntry()` 对挂载点看
+  `mountId != null`，分享弹窗多一个「最大下载次数（0=不限）」输入，确认后调
+  `createMountShareLink()` 并把结果塞进原 `shareLink` 走同一个结果弹窗（复制/口令提示）。
+- 「我的 → 分享链接」列表在普通分享下方追加「挂载点分享」分组（`GET /api/mounts/links`）：
+  显示 `挂载 #id 路径`、完整 URL、过期时间与「下载 x/y 次」，点按复制，菜单撤销
+  （`DELETE /api/mounts/links?token=`）。旧服务端没有该接口时分组为空、不影响原列表。
+- 服务端权限按挂载 ACL 的分享位（`kAclShare`）校验，无权时返回 403 用错误条提示。
 
 ## 6. 未定事项
 

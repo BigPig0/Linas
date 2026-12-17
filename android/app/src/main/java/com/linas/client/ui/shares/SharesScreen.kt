@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.linas.api.MountShareLink
 import com.linas.api.ShareLink
 import com.linas.client.ui.common.formatStamp
 import kotlinx.coroutines.launch
@@ -60,6 +61,7 @@ fun SharesScreen(
     val context = LocalContext.current
     var revokeTarget by remember { mutableStateOf<ShareLink?>(null) }
     var detailTarget by remember { mutableStateOf<ShareLink?>(null) }
+    var mountRevokeTarget by remember { mutableStateOf<MountShareLink?>(null) }
 
     BackHandler { onBack() }
 
@@ -79,6 +81,12 @@ fun SharesScreen(
     fun copy(link: ShareLink) {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         clipboard?.setPrimaryClip(ClipData.newPlainText("分享链接", viewModel.url(link)))
+        scope.launch { snackbar.showSnackbar("已复制链接") }
+    }
+
+    fun copyMount(link: MountShareLink) {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        clipboard?.setPrimaryClip(ClipData.newPlainText("分享链接", viewModel.mountUrl(link)))
         scope.launch { snackbar.showSnackbar("已复制链接") }
     }
 
@@ -105,7 +113,7 @@ fun SharesScreen(
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             }
 
-            if (state.links.isEmpty() && !state.loading) {
+            if (state.links.isEmpty() && state.mountLinks.isEmpty() && !state.loading) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Text("暂无分享链接", color = MaterialTheme.colorScheme.outline)
                 }
@@ -120,6 +128,25 @@ fun SharesScreen(
                             onRevoke = { revokeTarget = link },
                         )
                         HorizontalDivider()
+                    }
+                    if (state.mountLinks.isNotEmpty()) {
+                        item(key = "mount-header") {
+                            Text(
+                                "挂载点分享",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.outline,
+                                modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp),
+                            )
+                        }
+                        items(state.mountLinks, key = { "mount-" + it.token }) { link ->
+                            MountLinkRow(
+                                link = link,
+                                url = viewModel.mountUrl(link),
+                                onCopy = { copyMount(link) },
+                                onRevoke = { mountRevokeTarget = link },
+                            )
+                            HorizontalDivider()
+                        }
                     }
                 }
             }
@@ -149,6 +176,25 @@ fun SharesScreen(
             },
             dismissButton = {
                 TextButton(onClick = { revokeTarget = null }) { Text("取消") }
+            },
+        )
+    }
+
+    mountRevokeTarget?.let { link ->
+        AlertDialog(
+            onDismissRequest = { mountRevokeTarget = null },
+            title = { Text("撤销分享") },
+            text = {
+                Text("撤销后该链接立即失效：挂载 #${link.mount} ${link.path.ifEmpty { "/" }}")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    mountRevokeTarget = null
+                    viewModel.revokeMount(link)
+                }) { Text("撤销") }
+            },
+            dismissButton = {
+                TextButton(onClick = { mountRevokeTarget = null }) { Text("取消") }
             },
         )
     }
@@ -194,6 +240,79 @@ fun SharesScreen(
                 }
             },
         )
+    }
+}
+
+/** 挂载点分享链接行：路径、完整 URL、过期/下载次数，菜单只有复制与撤销。 */
+@Composable
+private fun MountLinkRow(
+    link: MountShareLink,
+    url: String,
+    onCopy: () -> Unit,
+    onRevoke: () -> Unit,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    val meta = buildList {
+        add(
+            if (link.expireAt > 0) "${formatStamp(link.expireAt)} 过期" else "永久有效"
+        )
+        if (link.maxDownloads > 0) {
+            add("下载 ${link.downloads}/${link.maxDownloads} 次")
+        } else {
+            add("下载 ${link.downloads} 次")
+        }
+    }.joinToString(" · ")
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onCopy)
+            .padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                "挂载 #${link.mount} ${link.path.ifEmpty { "/" }}",
+                style = MaterialTheme.typography.bodyLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                url,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                meta,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.outline,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Box {
+            IconButton(onClick = { menuOpen = true }) {
+                Icon(Icons.Filled.MoreVert, contentDescription = "更多")
+            }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(
+                    text = { Text("复制链接") },
+                    onClick = {
+                        menuOpen = false
+                        onCopy()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("撤销") },
+                    onClick = {
+                        menuOpen = false
+                        onRevoke()
+                    },
+                )
+            }
+        }
     }
 }
 

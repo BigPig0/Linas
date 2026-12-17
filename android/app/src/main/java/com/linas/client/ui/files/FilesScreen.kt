@@ -420,7 +420,7 @@ private fun Browser(
                         onClick = {
                             if (entry.isDir) viewModel.openDir(entry) else onDownload(entry)
                         },
-                        canShare = state.root?.canShareLink == true,
+                        canShare = canShareEntry(state.root),
                         canVersions = state.root?.capabilities?.versions == true && !entry.isDir,
                         canMove = state.writable && state.root?.isMount == false,
                         canSelect = state.writable,
@@ -533,12 +533,18 @@ private fun Browser(
     }
 
     shareTarget?.let { entry ->
+        val mountMode = state.root?.isMount == true
         ShareDialog(
             name = entry.name,
+            mountMode = mountMode,
             onDismiss = { shareTarget = null },
-            onConfirm = { password, expiresSec ->
+            onConfirm = { password, expiresSec, maxDownloads ->
                 shareTarget = null
-                viewModel.createShareLink(entry, password, expiresSec)
+                if (mountMode) {
+                    viewModel.createMountShareLink(entry, password, expiresSec, maxDownloads)
+                } else {
+                    viewModel.createShareLink(entry, password, expiresSec)
+                }
             },
         )
     }
@@ -1143,12 +1149,14 @@ private fun NameDialog(
 @Composable
 private fun ShareDialog(
     name: String,
+    mountMode: Boolean,
     onDismiss: () -> Unit,
-    onConfirm: (password: String, expiresSec: Long) -> Unit,
+    onConfirm: (password: String, expiresSec: Long, maxDownloads: Int) -> Unit,
 ) {
     var password by remember { mutableStateOf("") }
     var expiry by remember { mutableIntStateOf(0) }
     var customDays by remember { mutableStateOf("") }
+    var maxDownloadsText by remember { mutableStateOf("") }
     val options = listOf(0L to "永久", 7 * 86400L to "7 天", 30 * 86400L to "30 天")
     val customIndex = options.size
     // 服务端上限 365 天（超过会按永久处理），这里提前夹住
@@ -1196,11 +1204,25 @@ private fun ShareDialog(
                         isError = customDays.isNotEmpty() && customSec == null,
                     )
                 }
+                if (mountMode) {
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = maxDownloadsText,
+                        onValueChange = { maxDownloadsText = it.filter(Char::isDigit).take(6) },
+                        label = { Text("最大下载次数（0=不限）") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    )
+                }
             }
         },
         confirmButton = {
             TextButton(
-                onClick = { expiresSec?.let { onConfirm(password, it) } },
+                onClick = {
+                    expiresSec?.let {
+                        onConfirm(password, it, maxDownloadsText.toIntOrNull() ?: 0)
+                    }
+                },
                 enabled = expiresSec != null,
             ) { Text("创建") }
         },
@@ -1408,6 +1430,10 @@ private fun changeOpLabel(op: String): String = when (op) {
 }
 
 /** 目录属性：递归统计 + 最近 30 条变更（服务端 `/api/files/stats` + `/api/files/activity`）。 */
+/** 能创建分享链接的位置：网盘/共享看 capabilities，挂载点有 mountId 即可。 */
+private fun canShareEntry(root: FileRoot?): Boolean =
+    if (root?.isMount == true) root.mountId != null else root?.canShareLink == true
+
 @Composable
 private fun FolderInfoDialog(
     entry: FileEntry,

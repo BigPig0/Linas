@@ -842,6 +842,34 @@ internal data class ShareLinkBody(
     val expiresSec: Long = 0,
 )
 
+/** `/api/mounts/links`：挂载点免登录分享链接（[expireAt] 为 0 表示永久，[maxDownloads] 0 表示不限）。 */
+@Serializable
+data class MountShareLink(
+    val token: String = "",
+    val mount: Long = 0,
+    val path: String = "",
+    val expireAt: Long = 0,
+    val maxDownloads: Int = 0,
+    val downloads: Int = 0,
+    val createdBy: String = "",
+    val url: String = "",
+)
+
+@Serializable
+data class MountShareLinkCreated(
+    val token: String = "",
+    val url: String = "",
+)
+
+@Serializable
+internal data class MountShareLinkBody(
+    val mount: Long,
+    val path: String,
+    val password: String = "",
+    val expireSec: Long = 0,
+    val maxDownloads: Int = 0,
+)
+
 // ---------- 回收站 ----------
 
 /**

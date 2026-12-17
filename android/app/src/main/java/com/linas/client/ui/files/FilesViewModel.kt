@@ -632,6 +632,41 @@ class FilesViewModel(
         }
     }
 
+    /** 挂载点内的文件/目录创建免登录分享链接（`/api/mounts/links`）。 */
+    fun createMountShareLink(
+        entry: FileEntry,
+        password: String,
+        expiresSec: Long,
+        maxDownloads: Int,
+    ) {
+        val current = _state.value
+        val root = current.root ?: return
+        val mountId = root.mountId
+        if (mountId == null) {
+            _state.update { it.copy(error = "该位置不支持分享链接") }
+            return
+        }
+        run {
+            val created = api.createMountShareLink(
+                mountId = mountId,
+                path = FsPaths.child(current.path, entry.name),
+                password = password.trim(),
+                expiresSec = expiresSec,
+                maxDownloads = maxDownloads,
+            )
+            _state.update {
+                it.copy(
+                    shareLink = ShareLinkCreated(
+                        ok = true,
+                        token = created.token,
+                        url = created.url,
+                        hasPassword = password.isNotBlank(),
+                    ),
+                )
+            }
+        }
+    }
+
     /** 别的设备/网页改了文件：合并 1 秒内的通知后静默刷新当前目录。 */
     private fun observeFsChanges() {
         viewModelScope.launch {
