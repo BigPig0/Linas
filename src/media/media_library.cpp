@@ -600,6 +600,8 @@ void CMediaLibrary::OrganizeInbox() {
 void CMediaLibrary::IndexFile(const std::string& path, const std::string& owner) {
     if(m_scanner == nullptr || m_root.empty())
         return;
+    LINAS_DEBUG("上传索引开始: %s（归属 %s）", path.c_str(),
+                owner.empty() ? "共享" : owner.c_str());
     std::error_code canonEc;
     const std::string root = fs::weakly_canonical(fs::path(m_root), canonEc).string();
     const std::string abs = fs::weakly_canonical(fs::path(path), canonEc).string();
@@ -707,6 +709,8 @@ void CMediaLibrary::PumpUploadQueue() {
             consumed -= (line.size() + 1);
             break;
         }
+        LINAS_DEBUG("上传队列处理: %s（归属 %s）", line.c_str(),
+                    owner.empty() ? "共享" : owner.c_str());
         IndexFile(line, owner);
     }
     if(consumed != m_queueOffset) {
@@ -805,7 +809,8 @@ void CMediaLibrary::QueueThumb(MediaRecord record, bool needThumb, bool needDura
             ThumbJob* job = static_cast<ThumbJob*>(req->data);
             if(job->ok)
                 job->record.thumb = job->target;
-            job->self->m_store.UpsertMedia(job->record);
+            if(!job->self->m_store.UpsertMedia(job->record))
+                LINAS_WARN("媒体入库失败: %s", job->record.path.c_str());
             delete job;
         });
 }
