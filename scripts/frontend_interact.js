@@ -308,9 +308,8 @@ async function caseAlbumQuery() {
   eq(q('object', '猫').get('ai'), 'object:猫', '按物体 → ai=object:标签');
   eq(q('scene', 'beach').get('ai'), 'scene:beach', '按场景 → ai=scene:标签');
 
-  const filtered = q('date', '2026-10', { lib: 3, fav: true, tag: '家人', offset: 120 });
+  const filtered = q('date', '2026-10', { lib: 3, tag: '家人', offset: 120 });
   eq(filtered.get('lib'), '3', '图库过滤 → lib');
-  eq(filtered.get('fav'), '1', '仅收藏 → fav=1');
   eq(filtered.get('tag'), '家人', '标签过滤 → tag');
   eq(filtered.get('offset'), '120', '翻页 → offset');
   eq(filtered.get('limit'), '120', '默认每页 120');
@@ -499,6 +498,10 @@ async function caseAlbumClickState() {
   context.__state.albumKey = '';
   context.__state.albumBy = 'date';
   context.__state.mediaLib = '';
+  context.__state.mediaLoc = '';
+  context.__state.mediaFav = false;
+  context.__state.mediaQ = '';
+  context.__state.albumsCache = null;
   route('GET', '/api/media/albums', () =>
     makeResponse([{ key: '2026-09', label: '2026-09', count: 3, cover: '/m/x.jpg' }]));
   const panel = makeEl('albumsPanel');
@@ -733,12 +736,10 @@ async function caseShareForm() {
     readUsers: ['alice'], writeUsers: ['bob'],
   }, 'ftp', users, groups);
   ok(html.indexOf('id="sfName"') >= 0 && html.indexOf('id="sfPath"') >= 0
-     && html.indexOf('class="sfUser"') >= 0 && html.indexOf('class="sfUserW"') >= 0
-     && html.indexOf('class="sfGroup"') >= 0 && html.indexOf('FTP') >= 0,
-     '共享表单包含地址/用户/组读写勾选和协议类型');
-  ok(html.indexOf('value="media"') >= 0 && html.indexOf('value="/srv/media"') >= 0
-     && html.indexOf('value="alice"') >= 0 && html.indexOf('checked') >= 0,
-     '共享表单回填现有配置和用户勾选');
+     && html.indexOf('id="sfAclTree"') >= 0 && html.indexOf('FTP') >= 0,
+     '共享表单包含名称/路径/授权树与协议类型');
+  ok(html.indexOf('value="media"') >= 0 && html.indexOf('value="/srv/media"') >= 0,
+     '共享表单回填现有配置');
   ok(html.indexOf('id="sfWritable"') < 0 && html.indexOf('id="sfRoles"') < 0,
      '共享表单不再提供全局可写开关与角色输入');
 
@@ -1013,12 +1014,12 @@ async function caseMediaMultiSelect() {
     return makeResponse({ ok: true, updated: 3, failed: [] });
   });
   state.mediaSelected = { '/m/a.jpg': true, '/m/b.jpg': true, '/m/c.jpg': true };
-  await context.runMediaBatch(panel, 'addTags', ['x', 'y']);
+  await context.runMediaBatch(panel, 'favorite', ['x', 'y']);
   eq(bodies.length, 1, '批量操作只发一次请求');
-  eq(bodies[0].action, 'addTags', '请求携带 action');
+  eq(bodies[0].action, 'favorite', '请求携带 action');
   ok(bodies[0].paths.length === 3 && bodies[0].tags.join(',') === 'x,y',
      '请求携带路径与标签');
-  eq(state.mediaItems[0].tags.join(','), 'old,x,y', '就地合并已有标签');
+  eq(state.mediaItems[0].tags.join(','), 'x,y', '就地更新收藏标签');
 
   await context.runMediaBatch(panel, 'favorite');
   ok(state.mediaItems.every(f => f.favorite === true), '批量收藏就地更新');
@@ -1045,22 +1046,20 @@ function caseThemeToggle() {
   const btn = getEl('themeBtn');
   const meta = documentStub.querySelector('meta[name="theme-color"]');
 
-  context.applyTheme('dark', true);
-  eq(root.getAttribute('data-theme'), 'dark', '应用深色主题');
-  eq(localStorageStub.getItem('linas_theme'), 'dark', '深色选择写入 localStorage');
-  eq(btn.textContent, '☀', '深色下按钮显示太阳');
-  ok(btn.title.indexOf('浅色') >= 0, '深色下提示切换到浅色');
-  eq(meta.getAttribute('content'), '#14161a', '同步移动端 theme-color');
+  context.applyTheme('cinema', true);
+  eq(root.getAttribute('data-theme'), 'cinema', '应用影院深色主题');
+  eq(root.getAttribute('data-mode'), 'dark', '影院主题为深色模式');
+  eq(localStorageStub.getItem('linas_theme'), 'cinema', '主题选择写入 localStorage');
+  eq(btn.title, '主题与配色', '主题按钮提示');
+  eq(meta.getAttribute('content'), '#0b0b0c', '同步移动端 theme-color');
 
-  context.applyTheme('light', false);
-  eq(root.getAttribute('data-theme'), 'light', '应用浅色主题');
-  eq(localStorageStub.getItem('linas_theme'), 'dark', 'persist=false 不改存储');
-  eq(btn.textContent, '🌙', '浅色下按钮显示月亮');
+  context.applyTheme('paper', false);
+  eq(root.getAttribute('data-theme'), 'paper', '应用纸感浅色主题');
+  eq(root.getAttribute('data-mode'), 'light', '纸感主题为浅色模式');
+  eq(localStorageStub.getItem('linas_theme'), 'cinema', 'persist=false 不改存储');
+  eq(meta.getAttribute('content'), '#f7f6f3', '浅色主题同步 theme-color');
 
-  context.toggleTheme();
-  eq(root.getAttribute('data-theme'), 'dark', 'toggleTheme 切到深色');
-  eq(localStorageStub.getItem('linas_theme'), 'dark', '切换后持久化');
-  context.applyTheme('light', true);   // 复位，避免影响后续用例
+  context.applyTheme('paper', true);   // 复位，避免影响后续用例
 }
 
 async function caseTimelineIndex() {

@@ -26,8 +26,12 @@ IGNORED_IDS = set()
 
 def collect_ids(text: str):
     ids = set(re.findall(r"""id=["']([A-Za-z0-9_-]+)["']""", text))
-    # 动态创建：dlg.id = 'secDialog' / node.id = "x"
+    # 动态创建：dlg.id = 'secDialog' / el.setAttribute('id','x')
     ids |= set(re.findall(r"""\.id\s*=\s*['"]([A-Za-z0-9_-]+)['"]""", text))
+    # 对象字面量：input('x', { id: 'quarkRefreshToken' })
+    ids |= set(re.findall(r"""\bid\s*:\s*['"]([A-Za-z0-9_-]+)['"]""", text))
+    # 模板辅助：ghost('mountMkdir', ...) 生成 id="${id}"
+    ids |= set(re.findall(r"""ghost\(\s*['"]([A-Za-z0-9_-]+)['"]""", text))
     return ids
 
 
@@ -35,7 +39,8 @@ def referenced_ids(js: str):
     quote = "['\"]"          # 单引号或双引号
     refs = set(re.findall(r"\$\(" + quote + r"([A-Za-z0-9_-]+)" + quote + r"\)", js))
     refs |= set(re.findall(r"getElementById\(" + quote + r"([A-Za-z0-9_-]+)" + quote + r"\)", js))
-    refs |= set(re.findall(r"querySelector(?:All)?\(" + quote + r"#([A-Za-z0-9_-]+)" + quote, js))
+    # 只收完整选择器（'#id'）；'#port_' + key 这类前缀拼接不是 id 引用
+    refs |= set(re.findall(r"querySelector(?:All)?\(\s*" + quote + r"#([A-Za-z0-9_-]+)" + quote + r"\s*\)", js))
     return refs
 
 

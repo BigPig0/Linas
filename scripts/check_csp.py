@@ -44,14 +44,15 @@ for token in ("Content-Security-Policy", "script-src 'self'", "frame-ancestors '
         fail("api_server_util.h 缺少 " + token)
 
 server = (WEB / "api_server.cpp").read_text(encoding="utf-8")
-if "SetSecurityHeaders(response);" not in server:
+if not re.search(r"SetSecurityHeaders\(response\b", server):
     fail("api_server.cpp 未在请求入口调用 SetSecurityHeaders")
 
 # 每个原始 WriteHead 附近都必须出现 SecurityHeaders()（头在调用前拼接或参数内追加）
 for f in [WEB / "api_server_util.h"] + sorted(WEB.glob("*.cpp")):
     text = f.read_text(encoding="utf-8")
     for m in re.finditer(r"WriteHead\(", text):
-        window = text[max(0, m.start() - 700):m.start() + 300]
+        # +700/-600：多行参数缩进较深时（视频字幕分支）300 字符窗口会截断
+        window = text[max(0, m.start() - 700):m.start() + 600]
         if "SecurityHeaders" not in window:
             fail("%s 的 WriteHead 未追加 SecurityHeaders" % f.name)
 

@@ -429,7 +429,7 @@ void CApiServer::HandleRdeskApi(uvNetPlus::Http::CHttpMsg& msg, const std::strin
         response.statusCode = 204;
         response.WriteHead(204, "No Content",
                            std::string("Content-Length: 0\r\n") + kRdeskCors +
-                               "Connection: keep-alive\r\n");
+                               "Connection: keep-alive\r\n" + SecurityHeaders());
         response.End();
         return;
     }

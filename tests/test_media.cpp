@@ -436,8 +436,21 @@ TEST_CASE(Media_UpgradeFromV8_BackfillsDateColumns) {
         CHECK(db.Open(cfg));
         CHECK(db.Execute("DROP INDEX IF EXISTS idx_media_month_taken;"));
         CHECK(db.Execute("DROP INDEX IF EXISTS idx_media_day_taken;"));
-        CHECK(db.Execute("ALTER TABLE media DROP COLUMN taken_month;"));
-        CHECK(db.Execute("ALTER TABLE media DROP COLUMN taken_day;"));
+        // 用建新表的方式回退到 v8 结构（ALTER TABLE DROP COLUMN 需 SQLite 3.35+，
+        // 而依赖前缀里构建的是 SQLite 3.24：测试不能依赖新版本语法）
+        CHECK(db.Execute("ALTER TABLE media RENAME TO media_v11;"));
+        CHECK(db.Execute(
+            "CREATE TABLE media ("
+            "  path VARCHAR(512) PRIMARY KEY, name VARCHAR(255), format VARCHAR(32),"
+            "  kind INTEGER, size BIGINT, mtime BIGINT, taken BIGINT,"
+            "  latitude DOUBLE, longitude DOUBLE, thumb VARCHAR(512),"
+            "  duration_ms BIGINT, path_hash CHAR(40), lib_id INTEGER DEFAULT 0,"
+            "  name_lc VARCHAR(512), taken_at BIGINT DEFAULT 0);"));
+        CHECK(db.Execute(
+            "INSERT INTO media SELECT path,name,format,kind,size,mtime,taken,"
+            "latitude,longitude,thumb,duration_ms,path_hash,lib_id,name_lc,taken_at"
+            " FROM media_v11;"));
+        CHECK(db.Execute("DROP TABLE media_v11;"));
         CHECK(CSchema::Set(db, "metadata", 8));
         CHECK_EQ(CSchema::Current(db, "metadata"), 8);
         db.Close();

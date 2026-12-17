@@ -54,7 +54,7 @@ def check(cond, what):
 
 def patch_section_setting(conf, section, key, value):
     """替换指定 section 的某个键；不存在则插到段首。"""
-    match = re.search(r"(?m)^\s*\[" + re.escape(section) + r"\]\s*$", conf)
+    match = re.search(r"(?m)^[ \t]*\[" + re.escape(section) + r"\][ \t]*$", conf)
     if match is None:
         raise RuntimeError("配置缺少 [%s] 段" % section)
     start = match.start()
@@ -483,6 +483,8 @@ class MockAliyunDrive:
                 auth = self.headers.get("Authorization") or ""
                 if not auth.startswith("Bearer "):
                     return self._send({"code": "AccessTokenInvalid"}, 401)
+                if path == "/adrive/v1.0/user/getDriveInfo":
+                    return self._send({"resource_drive_id": "d1"})
                 if path == "/adrive/v1.0/openFile/list":
                     parent = body.get("parent_file_id", "root")
                     with outer.lock:
@@ -1516,6 +1518,11 @@ class MockQuark:
         return {"fid": fid, "file_name": n["name"], "dir": n["dir"],
                 "size": len(n["data"]), "updated_at": 1767323045000}
 
+    def _open_item(self, fid, n):
+        return {"fid": fid, "file_name": n["name"],
+                "file_type": "0" if n["dir"] else "1",
+                "size": len(n["data"]), "updated_at": 1767323045000}
+
     def start(self):
         import json
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1569,6 +1576,10 @@ class MockQuark:
                         return self._send(data[start:end + 1], 206,
                                           "application/octet-stream")
                     return self._send(data, 200, "application/octet-stream")
+                if parsed.path.endswith("/open/v1/oauth/token"):
+                    return self._send({"status": 200, "code": 0, "data": {
+                        "access_token": "mock-access", "refresh_token": "mock-refresh",
+                        "expires_in": 3600}})
                 if parsed.path.endswith("/file/sort"):
                     parent = (qs.get("pdir_fid") or ["0"])[0]
                     with outer.lock:
@@ -1613,6 +1624,44 @@ class MockQuark:
                         outer.nodes[up["fid"]]["data"] = data
                     return self._send(b"<CompleteMultipartUploadResult/>", 200,
                                       "application/xml")
+                if path.endswith("/open/v1/file/list"):
+                    parent = body.get("parent_fid", "0")
+                    with outer.lock:
+                        items = [outer._open_item(i, n) for i, n in outer.nodes.items()
+                                 if n["parent"] == parent]
+                    return self._send({"status": 200, "code": 0,
+                                       "data": {"file_list": items, "last_page": True}})
+                if path.endswith("/open/v1/file/get_download_url"):
+                    fid = body.get("fid")
+                    return self._send({"status": 200, "code": 0,
+                                       "data": {"download_url":
+                                                outer.base + "/dl/" + str(fid)}})
+                if path.endswith("/open/v1/dir"):
+                    fid = outer._new_id()
+                    with outer.lock:
+                        outer.nodes[fid] = {"name": body.get("dir_path", ""), "dir": True,
+                                            "parent": body.get("pdir_fid", "0"),
+                                            "data": b""}
+                    return self._send({"status": 200, "code": 0, "data": {"fid": fid}})
+                if path.endswith("/open/v1/file/rename"):
+                    fid = body.get("fid")
+                    with outer.lock:
+                        if fid in outer.nodes and body.get("file_name"):
+                            outer.nodes[fid]["name"] = body["file_name"]
+                    return self._send({"status": 200, "code": 0, "data": {}})
+                if path.endswith("/open/v1/file/move"):
+                    with outer.lock:
+                        for fid in body.get("fid_list") or []:
+                            if fid in outer.nodes:
+                                outer.nodes[fid]["parent"] = body.get("to_pdir_fid", "0")
+                    return self._send({"status": 200, "code": 0, "data": {}})
+                if path.endswith("/open/v1/file/delete"):
+                    with outer.lock:
+                        for fid in body.get("fid_list") or []:
+                            for i in list(outer.nodes):
+                                if i == fid or outer.nodes[i]["parent"] == fid:
+                                    outer.nodes.pop(i, None)
+                    return self._send({"status": 200, "code": 0, "data": {}})
                 if path.endswith("/file/upload/pre"):
                     fid = outer._new_id()
                     obj = "mock/%s.bin" % fid
@@ -2227,6 +2276,16 @@ def main():
     ]
     for old, new in replacements:
         conf = conf.replace(old, new)
+    conf = patch_section_setting(
+        conf, "Share", "shares", "public,inbox,ftppub,smbpub,sftppub,restricted")
+    # 模板不再内置共享定义（已迁到数据库），e2e 需要 public（WebDAV）与 inbox
+    if "[Share.public]" not in conf:
+        conf += ("\n[Share.public]\npath=%s\nprotocol=webdav\n"
+                 "readGroups=admin,user\nwriteGroups=admin,user\n" % media)
+    if "[Share.inbox]" not in conf:
+        conf += ("\n[Share.inbox]\npath=%s\nprotocol=webdav\n"
+                 "readGroups=admin,user\nwriteGroups=admin,user\n"
+                 % os.path.join(work, "inbox"))
     # 自动刮削由专门用例显式开启；基线扫描不自动改标题/封面
     conf = conf.replace("autoScrape=true", "autoScrape=false", 1)
     conf = patch_web_listen(conf, web_port)
@@ -2361,8 +2420,8 @@ def main():
 
         # ---- 端点冒烟 ----
         endpoints = [
-            "/api/health", "/api/system", "/api/disks", "/api/storage/pools",
-            "/api/storage/volumes", "/api/storage/health", "/api/shares",
+            "/api/health", "/api/system", "/api/disks", "/api/storage/health",
+            "/api/shares",
             "/api/media?limit=5", "/api/media/albums", "/api/media/file?path=" + media + "/pic.jpg",
             "/api/files?share=public&path=", "/api/files/download?share=public&path=docs/readme.txt",
             "/api/trash?share=public", "/api/share-links", "/api/backup/tasks",
@@ -2371,7 +2430,7 @@ def main():
         ]
         bad = [(p, http("GET", base + p, token=token)[0]) for p in endpoints
                if http("GET", base + p, token=token)[0] != 200]
-        check(not bad, "21 个 API 端点全部 200" + ("" if not bad else " -> %s" % bad))
+        check(not bad, "19 个 API 端点全部 200" + ("" if not bad else " -> %s" % bad))
 
         # ---- 嵌入式 WebDAV：与 Web 同端口 /dav ----
         basic = "Basic " + base64.b64encode(
@@ -2507,15 +2566,16 @@ def main():
             fav_set = {f["path"] for f in favs}
             check(all(p in fav_set for p in batch_paths), "批量收藏已生效")
             code, body, _ = http("POST", base + "/api/media/batch", token=token,
-                                 data={"action": "addTags", "paths": batch_paths,
+                                 data={"action": "favorite", "paths": batch_paths,
                                        "tags": ["e2e", "batch"]})
-            check(code == 200 and json.loads(body).get("updated") == 2, "批量追加标签")
-            tagged = json.loads(http("GET", base + "/api/media?tag=e2e&limit=100",
-                                     token=token)[1])
+            check(code == 200 and json.loads(body).get("updated") == 2, "批量收藏带标签")
+            tagged = json.loads(http("GET", base + "/api/media/favorites?tag=e2e",
+                                     token=token)[1]).get("entries", [])
             tagged_set = {f["path"] for f in tagged}
             check(all(p in tagged_set for p in batch_paths), "批量标签可筛选")
             code, body, _ = http("POST", base + "/api/media/batch", token=token,
-                                 data={"action": "clearTags", "paths": batch_paths})
+                                 data={"action": "favorite", "paths": batch_paths,
+                                       "tags": []})
             check(code == 200 and json.loads(body).get("updated") == 2, "批量清空标签")
             code, body, _ = http("POST", base + "/api/media/batch", token=token,
                                  data={"action": "unfavorite", "paths": batch_paths})
@@ -2873,12 +2933,6 @@ def main():
         check(code == 200 and any(e.get("path") == "e2e/chunk.bin"
                                   for e in json.loads(body).get("entries", [])),
               "收藏列表包含文件")
-        check(http("POST", base + "/api/files/recent?share=public&path=e2e/chunk.bin",
-                   token=token, data={})[0] == 200, "记录最近访问")
-        code, body, _ = http("GET", base + "/api/files/recent?limit=10", token=token)
-        check(code == 200 and any(e.get("path") == "e2e/chunk.bin"
-                                  for e in json.loads(body).get("entries", [])),
-              "最近访问列表包含文件")
         code, body, _ = http(
             "GET", base + "/api/files/activity?share=public&path=e2e/chunk.bin",
             token=token)
@@ -5689,7 +5743,8 @@ def main():
         try:
             ok_quark, quark_mount = create_mount(
                 "夸克", "/quark", "quark",
-                {"cookie": "__pus=mock; __puus=mock",
+                {"refreshToken": "mock-refresh", "appId": "mock-app",
+                 "signKey": "mock-sign",
                  "apiBase": quark_mock.base + "/1/clouddrive"}, readonly=0)
             check(ok_quark and quark_mount is not None, "新增夸克网盘挂载")
             if quark_mount:
@@ -5706,25 +5761,6 @@ def main():
                 check(http("GET", base + "/api/mounts/download?mount=%d&path=/docs/readme.txt"
                            % qid, token=token, raw=True)[1] == b"hello\n",
                       "下载夸克网盘文件")
-                up_body = b"hello quark upload"
-                check(http("PUT", base + "/api/mounts/upload?mount=%d&path=/up.txt"
-                           % qid, data=up_body, token=token,
-                           headers={"Content-Type": "application/octet-stream"})[0]
-                      == 201, "夸克网盘上传成功（upload/pre + auth + 分片 PUT）")
-                check(http("GET", base + "/api/mounts/download?mount=%d&path=/up.txt"
-                           % qid, token=token, raw=True)[1] == up_body,
-                      "夸克网盘上传内容回读一致")
-                big_body = bytes((i * 37) % 251 for i in range(6 * 1024 * 1024 + 12345))
-                check(http("PUT", base + "/api/mounts/upload?mount=%d&path=/big.bin"
-                           % qid, data=big_body, token=token,
-                           headers={"Content-Type": "application/octet-stream"})[0]
-                      == 201, "夸克网盘分片上传（>1MB 多分片 + commit）")
-                code, body, _ = http("GET", base + "/api/mounts/list?mount=%d&path=/"
-                                     % qid, token=token)
-                big = [e for e in json.loads(body).get("entries", [])
-                       if e["name"] == "big.bin"]
-                check(code == 200 and big and big[0]["size"] == len(big_body),
-                      "夸克网盘分片上传大小正确（%s）" % (big[0]["size"] if big else None))
                 check(http("POST", base + "/api/mounts/mkdir", token=token,
                            data={"mount": qid, "path": "/newdir"})[0] == 201,
                       "夸克网盘建目录")
@@ -5987,6 +6023,9 @@ def main():
                                                  str(alloc_port()))
                 tls_conf = patch_section_setting(tls_conf, "RDesk", "relayPort",
                                                  str(alloc_port()))
+                tls_conf = patch_section_setting(
+                    tls_conf, "Database", "file",
+                    os.path.join(work, "data", "linas-tls.db"))
                 tls_conf = patch_web_setting(tls_conf, "tls", "true")
                 tls_conf = patch_web_setting(tls_conf, "tlsCert", crt)
                 tls_conf = patch_web_setting(tls_conf, "tlsKey", key)

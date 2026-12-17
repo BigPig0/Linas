@@ -7,9 +7,14 @@
       midnight: { mode: 'dark',  bg: '#0a0f18' },
       ember:    { mode: 'dark',  bg: '#120e0b' }
     };
-    var saved = localStorage.getItem('linas_theme') || 'paper';
+    var saved = localStorage.getItem('linas_theme');
     if (saved === 'dark') saved = 'cinema';
     if (saved === 'light') saved = 'paper';
+    // 未显式选择过主题时跟随系统偏好（prefers-color-scheme）
+    if (!saved) {
+      saved = (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)
+        ? 'cinema' : 'paper';
+    }
     if (!themes[saved]) saved = 'paper';
     var theme = themes[saved];
     var root = document.documentElement;

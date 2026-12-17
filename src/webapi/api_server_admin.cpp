@@ -1242,6 +1242,7 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
                                 CConfig::GetInt("Download", "listenPort", 6881));
         cJSON_AddNumberToObject(ports, "btPortMax",
                                 CConfig::GetInt("Download", "listenPortMax", 6891));
+        cJSON_AddNumberToObject(ports, "dbPort", CConfig::GetInt("Database", "port", 3306));
         cJSON_AddNumberToObject(ports, "smtpPort", CConfig::GetInt("Notify", "smtpPort", 0));
         cJSON_AddItemToObject(root, "ports", ports);
 
@@ -2501,6 +2502,7 @@ void CApiServer::HandleStorage(uvNetPlus::Http::CHttpMsg& msg, const std::string
         return;
     }
 
+    SendError(response, 404, "not found");
 }
 
 void CApiServer::HandleMetrics(uvNetPlus::Http::CHttpResponse& response) {

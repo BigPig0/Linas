@@ -2934,11 +2934,6 @@ function bindMediaActions(panel, by) {
   if (peopleBtn) peopleBtn.onclick = () => openPeopleDialog();
   const dedup = panel.querySelector('#dedupBtn');
   if (dedup) dedup.onclick = () => openDedupDialog();
-  const libSel = panel.querySelector('#mediaLibSel');
-  if (libSel) libSel.onchange = () => {
-    state.mediaLib = libSel.value;
-    refreshMedia({ focusId: 'mediaLibSel' });
-  };
 }
 
 
@@ -7494,6 +7489,7 @@ async function openDownloadTasks() {
   dlView.offset = 0;
   dlView.total = 0;
   const dlg = document.createElement('div');
+  dlg.id = 'downloadTasksDialog';
   dlg.innerHTML =
     '<div class="modal-box wide task-dialog">' +
     '<h3>任务</h3>' +
@@ -7544,6 +7540,7 @@ async function openDownloadTasks() {
   dlView.offset = 0;
   dlView.total = 0;
   const dlg = document.createElement('div');
+  dlg.id = 'downloadTasksDialog';
   dlg.innerHTML =
     '<div class="modal-box wide task-dialog">' +
     '<h3>任务</h3>' +
@@ -9556,10 +9553,6 @@ function bindMounts(panel, mount, rerender) {
   };
   const selAll = panel.querySelector('#mountSelAll');
   if (selAll) selAll.onchange = () => selectVisible(selAll.checked);
-  const selAllBtn = panel.querySelector('#mountSelectAll');
-  if (selAllBtn) selAllBtn.onclick = () => selectVisible(true);
-  const selNoneBtn = panel.querySelector('#mountSelectNone');
-  if (selNoneBtn) selNoneBtn.onclick = () => selectVisible(false);
   const viewBtn = panel.querySelector('#mountView');
   if (viewBtn) viewBtn.onclick = () => {
     mountCtx.view = mountCtx.view === 'grid' ? 'list' : 'grid';
@@ -12217,12 +12210,6 @@ function bindMediaToolbar(panel, by) {
     scrollPageTop();
     refreshMedia({ focusId: 'albumBy' });
   };
-  const clear = panel.querySelector('#albumClear');
-  if (clear) clear.onclick = () => {
-    state.albumKey = '';
-    scrollPageTop();
-    refreshMedia();
-  };
   const locOptions = [
     { key: '', label: '全部' },
     { key: 'lib:0', label: '相册' },
@@ -12260,11 +12247,6 @@ function bindMediaToolbar(panel, by) {
       try { await api('/api/media/scan', { method: 'POST' }); } catch (e) { /* 忽略 */ }
       refreshMedia();
     } catch (e) { notify('创建失败：' + e); }
-  };
-  const clearSearch = panel.querySelector('#mediaSearchReset');
-  if (clearSearch) clearSearch.onclick = () => {
-    state.mediaQ = '';
-    refreshMedia({ focusId: 'mediaSearch' });
   };
   const order = panel.querySelector('#mediaOrder');
   if (order) order.onchange = () => {

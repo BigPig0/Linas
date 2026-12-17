@@ -279,6 +279,63 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | GET | `/api/backup/verify?name=` | 登录 | 当前进度/最近结果（含 `problems`、`badBlocks/blockChecked/blockNoDigest/blockSize`、各计数、`running/okAll`）；`problems` 的 `block` 行格式为 `block\t路径\t偏移\t长度` |
 | GET | `/api/backup/verify/history?task=&limit=&offset=` | 登录 | 完整校验历史（新→旧，含块级计数与问题清单） |
 
+## 其他接口（同步 / 远程桌面 / 离线下载 / 文件统计 / 云盘授权）
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET/POST | `/api/ab` | 远程桌面客户端 | 地址簿整本 JSON 存取（legacy 模式） |
+| ANY | `/api/acl` | 管理员 | 权限（用户/组/ACL）前缀路由 |
+| GET | `/api/acl/tree` | 管理员 | 权限树（`scope` 过滤） |
+| GET/POST | `/api/version` | 公开 | 服务版本与兼容信息 |
+| GET | `/api/login-options` | 公开 | 登录方式（仅账号密码） |
+| POST | `/api/heartbeat` | 远程桌面客户端 | 设备心跳上报（补写 owner） |
+| POST | `/api/currentUser` | 登录 | 当前用户信息（客户端刷新会话） |
+| GET | `/api/peers` | 公开 | 设备列表（Linas 返回空集） |
+| GET | `/api/device-group/accessible` | 公开 | 可访问设备组（Linas 返回空集） |
+| GET | `/api/downloads` | 登录 | 离线下载任务列表（排序/分页/范围） |
+| POST | `/api/downloads` | 登录（可写） | 新建离线下载任务 |
+| POST | `/api/downloads/batch` | 登录（可写） | 批量暂停/继续/删除/清空任务 |
+| GET | `/api/downloads/roots` | 登录 | 可落位根目录与下载能力探测 |
+| GET/POST | `/api/downloads/session` | 管理员 | BT session 配置读取/更新 |
+| POST | `/api/downloads/session/port-test` | 管理员 | BT 端口连通性检测 |
+| POST | `/api/downloads/qb/scan` | 管理员 | 扫描 qBittorrent `BT_backup` 目录 |
+| POST | `/api/downloads/qb/import` | 管理员 | 导入 qBittorrent 任务 |
+| GET/POST | `/api/files/activity` | 登录 | 文件活动记录 |
+| POST | `/api/files/move` | 登录（可写） | 移动/重命名文件 |
+| GET | `/api/files/stats` | 登录 | 文件统计 |
+| ANY | `/api/fs/reindex` | 管理员 | 触发文件索引重建 |
+| POST | `/api/media/libs/folder` | 图库可写 | 在外部图库内创建文件夹 |
+| GET | `/api/media/preview` | 登录/票据 | 渐进式 JPEG 预览图（长边 ≤2560，异步生成） |
+| GET | `/api/shares/defaults` | 登录 | 新建共享的默认根路径 |
+| POST | `/api/mounts/aliyun/token` | 登录（可写） | 阿里云盘授权码换 refresh_token |
+| POST | `/api/mounts/baidu/token` | 登录（可写） | 百度网盘授权码换 refresh_token |
+| POST | `/api/mounts/quark/token` | 登录（可写） | 夸克 Open 授权码换 refresh_token |
+| POST | `/api/mounts/quark/agent/start` | 登录（可写） | 夸克公共应用授权：开始会话 |
+| GET | `/api/mounts/quark/agent/poll` | 登录（可写） | 夸克公共应用授权：轮询结果 |
+| GET | `/api/mounts/search` | 登录 | 本地文件夹递归搜索 |
+| ANY | `/api/rdesk/` | 登录 | 远程桌面（RustDesk）API 前缀 |
+| GET | `/api/rdesk/peers` | 登录 | 设备列表 |
+| GET/POST | `/api/rdesk/addressbook` | 登录 | 当前用户地址簿 |
+| POST | `/api/rdesk/addressbook/delete` | 登录 | 地址簿移除设备 |
+| POST | `/api/rdesk/peers/delete` | owner/管理员 | 注册表移除设备 |
+| POST | `/api/rdesk/alias` | owner/管理员 | 设备别名编辑 |
+| POST | `/api/rdesk/owner` | 管理员 | 设备归属绑定 |
+| GET/POST | `/api/rdesk/config` | 管理员 | 服务端口配置 |
+| POST | `/api/rdesk/regen-key` | 管理员 | 重生成服务器密钥 |
+| GET/POST | `/api/rdesk/credentials` | 登录 | 免密凭据读写（用户私有） |
+| ANY | `/api/sync/v1` | 设备令牌/登录 | 同步 API 前缀 |
+| GET | `/api/sync/v1/ping` | 设备令牌 | 连通性探测 |
+| GET/POST | `/api/sync/v1/devices` | 登录 | 设备注册/列表 |
+| ANY | `/api/sync/v1/devices/` | 登录 | 设备单项操作（前缀） |
+| GET/POST | `/api/sync/v1/folders` | 登录/设备令牌 | 同步文件夹配对列表/新建 |
+| ANY | `/api/sync/v1/folders/` | 登录/设备令牌 | 同步文件夹单项操作（前缀） |
+| GET | `/api/sync/v1/manifest` | 设备令牌 | 初始清单 |
+| GET | `/api/sync/v1/changes` | 设备令牌 | 增量变更 |
+| GET | `/api/sync/v1/download` | 设备令牌 | 下载当前/历史版本（支持 Range） |
+| GET | `/api/sync/v1/status` | 设备令牌 | 同步状态 |
+| GET/POST | `/api/videos/lyrics` | 登录 | 读取音频歌词 |
+| POST | `/api/videos/lyrics/scrape` | 登录 | 刮削歌词 |
+
 ## 错误约定
 
 | 状态码 | 含义 |
