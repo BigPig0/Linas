@@ -687,7 +687,9 @@ void CMediaLibrary::PumpUploadQueue() {
     uint64_t consumed = m_queueOffset;
     std::string line;
     while(std::getline(in, line)) {
-        const uint64_t next = consumed + line.size() + 1;      // 含换行
+        // 长度必须在拆出 owner 前计算：拆完 line 只剩路径，回退偏移会错位
+        const uint64_t lineBytes = line.size() + 1;            // 含换行
+        const uint64_t next = consumed + lineBytes;
         if(next > size) {
             // 最后一行还没写完（没有换行）：留着下次读
             break;
@@ -706,7 +708,7 @@ void CMediaLibrary::PumpUploadQueue() {
         }
         if(m_scanner != nullptr && m_scanner->Busy()) {
             // 整目录扫描进行中：offset 不前进，下次重试本条
-            consumed -= (line.size() + 1);
+            consumed -= lineBytes;
             break;
         }
         LINAS_DEBUG("上传队列处理: %s（归属 %s）", line.c_str(),
