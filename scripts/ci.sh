@@ -12,12 +12,31 @@ set -u -o pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 INSTALL="${INSTALL_PREFIX:-$HOME/install}"
 BUILD_ROOT="${BUILD_ROOT:-$ROOT/../build}"
-JOBS=1
+JOBS="${JOBS:-$(nproc 2>/dev/null || echo 1)}"
 FAIL=0
 
 step() { printf '\n\033[1m== %s ==\033[0m\n' "$*"; }
 ok()   { printf '  \033[32m[ok]\033[0m %s\n' "$*"; }
 bad()  { printf '  \033[31m[FAIL]\033[0m %s\n' "$*"; FAIL=1; }
+
+annotate_errors() {
+    if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+        sed 's/^/::error::/'
+    else
+        cat
+    fi
+}
+
+# 打印日志中的失败行；GitHub Actions 下同时发为注解，便于通过 API 读取
+show_failures() {
+    local lines
+    lines="$(grep -a '\[FAIL\]' "$1" | head -"${2:-20}" || true)"
+    [ -n "$lines" ] || return 0
+    printf '%s\n' "$lines"
+    if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+        printf '%s\n' "$lines" | sed 's/^/::error::/'
+    fi
+}
 
 step "环境检查"
 for tool in cmake g++; do
@@ -32,7 +51,7 @@ cmake -S "$ROOT" -B "$BUILD_ROOT/Linas" \
       -DLINAS_BUILD_TESTS=ON -DLINAS_COVERAGE=OFF > /tmp/linas_ci_configure.log 2>&1 \
     && cmake --build "$BUILD_ROOT/Linas" -j "$JOBS" > /tmp/linas_ci_build.log 2>&1 \
     && ok "构建完成" \
-    || { bad "构建失败（日志 /tmp/linas_ci_build.log）"; tail -30 /tmp/linas_ci_build.log; exit 1; }
+    || { bad "构建失败（日志 /tmp/linas_ci_build.log）"; tail -30 /tmp/linas_ci_build.log | annotate_errors; exit 1; }
 
 if [ "${SKIP_UVNETPLUS:-0}" != "1" ] && [ -x "$BUILD_ROOT/uvnetplus/test_runner" ]; then
     step "uvnetplus 全量测试"
@@ -40,7 +59,7 @@ if [ "${SKIP_UVNETPLUS:-0}" != "1" ] && [ -x "$BUILD_ROOT/uvnetplus/test_runner"
         ok "$(grep -a 'Results:' /tmp/uvnetplus_tests.log | tail -1 | sed 's/.*Results: //')"
     else
         bad "uvnetplus 测试失败（日志 /tmp/uvnetplus_tests.log）"
-        grep -a '^\[FAIL\]' /tmp/uvnetplus_tests.log | head -10
+        show_failures /tmp/uvnetplus_tests.log 10
     fi
 fi
 
@@ -74,7 +93,7 @@ if command -v node >/dev/null 2>&1; then
         ok "$(tail -1 /tmp/linas_frontend_smoke.log)"
     else
         bad "前端冒烟失败（见 /tmp/linas_frontend_smoke.log）"
-        grep -a '\[FAIL\]' /tmp/linas_frontend_smoke.log | head -10
+        show_failures /tmp/linas_frontend_smoke.log 10
     fi
 else
     bad "缺少 node（前端冒烟无法运行）"
@@ -86,7 +105,7 @@ if command -v node >/dev/null 2>&1; then
         ok "$(tail -1 /tmp/linas_frontend_interact.log)"
     else
         bad "前端交互测试失败（见 /tmp/linas_frontend_interact.log）"
-        grep -a '\[FAIL\]' /tmp/linas_frontend_interact.log | head -10
+        show_failures /tmp/linas_frontend_interact.log 10
     fi
 else
     bad "缺少 node（前端交互测试无法运行）"
@@ -97,7 +116,7 @@ if "$BUILD_ROOT/Linas/bin/linas_test_runner" > /tmp/linas_unit.log 2>&1; then
     ok "$(grep -a 'Results:' /tmp/linas_unit.log | tail -1 | sed 's/.*Results: //')"
 else
     bad "单元测试失败"
-    grep -a '^\[FAIL\]' /tmp/linas_unit.log | head -20
+    show_failures /tmp/linas_unit.log 20
 fi
 
 if [ "${SKIP_E2E:-0}" != "1" ]; then
@@ -112,7 +131,7 @@ if [ "${SKIP_E2E:-0}" != "1" ]; then
         ok "$(grep -c '\[ok\]' /tmp/linas_e2e.log) 项检查通过"
     else
         bad "端到端冒烟失败（日志 /tmp/linas_e2e.log）"
-        grep -a '\[FAIL\]' /tmp/linas_e2e.log | head -20
+        show_failures /tmp/linas_e2e.log 20
     fi
 fi
 
@@ -127,7 +146,7 @@ if [ "${SKIP_E2E:-0}" != "1" ]; then
         ok "$(grep -c '\[ok\]' /tmp/linas_notify.log) 项检查通过"
     else
         bad "通知测试失败（日志 /tmp/linas_notify.log）"
-        grep -a '\[FAIL\]' /tmp/linas_notify.log | head -10
+        show_failures /tmp/linas_notify.log 10
     fi
 fi
 
