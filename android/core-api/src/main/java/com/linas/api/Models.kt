@@ -418,6 +418,16 @@ data class FavoriteTag(val tag: String = "", val count: Long = 0)
 @Serializable
 data class VideoPage(val total: Long = 0, val items: List<VideoItem> = emptyList())
 
+/** `/api/videos/paths`：当前用户可见的库路径与条目数（电影/剧集分开计数）。 */
+@Serializable
+data class VideoPath(
+    val path: String = "",
+    val count: Long = 0,
+    val movies: Long = 0,
+    val episodes: Long = 0,
+    val kind: String = "",
+)
+
 /** `/api/videos/status`：库扫描进度与条目数（movies/episodes 是全库统计）。 */
 @Serializable
 data class VideoStatus(

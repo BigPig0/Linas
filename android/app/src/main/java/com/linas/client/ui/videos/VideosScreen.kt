@@ -217,6 +217,36 @@ fun VideosScreen(viewModel: VideosViewModel = viewModel(factory = VideosViewMode
                         onRescan = viewModel::rescanLibrary,
                     )
                 }
+                if (state.paths.size > 1 && state.seriesKey == null &&
+                    (state.videoFilter == "all" || state.videoFilter == "series")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilterChip(
+                            selected = state.rootFilter == null,
+                            onClick = { viewModel.setRootFilter(null) },
+                            label = { Text("全部库") },
+                        )
+                        state.paths.forEach { dir ->
+                            FilterChip(
+                                selected = state.rootFilter == dir.path,
+                                onClick = { viewModel.setRootFilter(dir.path) },
+                                label = {
+                                    Text(
+                                        dirName(dir.path) + "（${dir.count}）",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -565,6 +595,13 @@ private fun videoSortLabel(sort: String): String = when (sort) {
     "year_desc" -> "年份"
     "title" -> "标题"
     else -> sort
+}
+
+/** 库路径的短名（最后一级目录名；根目录 "/" 保留原样）。 */
+private fun dirName(path: String): String {
+    val trimmed = path.trimEnd('/')
+    if (trimmed.isEmpty()) return path
+    return trimmed.substringAfterLast('/').ifEmpty { path }
 }
 
 /**

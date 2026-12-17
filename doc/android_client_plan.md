@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-16（P0–P41 代码落地）
+> 版本：2026-12-17（P0–P42 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -107,6 +107,7 @@
 | P39 | 音乐播放模式（顺序/循环/随机/单曲） | 代码完成 |
 | P40 | 外观：主题跟随系统/浅色/深色（本地保存） | 代码完成 |
 | P41 | 影视库扫描状态与手动重扫（/api/videos/status、rescan） | 代码完成 |
+| P42 | 影视库路径筛选（/api/videos/paths，root=） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -538,6 +539,17 @@ Android 侧：
 - `POST /api/videos/rescan`：已在扫描时服务端返回 409「扫描已在进行中」，
   用错误条提示；成功后本地先把状态切成扫描中再开始轮询。
 - 音乐页不显示（音乐库共用同一扫描器，切回影视页即刷新）。
+
+### P42 落地点（库路径筛选）
+
+- `GET /api/videos/paths?kind=video|audio` → `{path,count,movies,episodes,kind}`；
+  可见路径多于 1 个时，「全部 / 剧集」视图（非剧集详情）加一行 chips：
+  「全部库」+ 每条路径（目录短名 + 条目数），选中走 `root=`。
+- `root=` 透传给 `/api/videos`（列表/搜索/筛选）、`/api/videos/series`（剧集列表）、
+  `/api/videos/albums`（专辑/歌手分组）；快捷视图（继续观看/最近播放/片单）
+  不吃 root，选中路径前先退回「全部」。
+- 切换影视/音乐 tab 清空 `rootFilter` 并重拉该 kind 的路径；`refresh()` 也重拉路径。
+- 目录短名取最后一级（根目录 "/" 原样显示），重名路径仍可按 chip 顺序区分。
 
 ## 6. 未定事项
 

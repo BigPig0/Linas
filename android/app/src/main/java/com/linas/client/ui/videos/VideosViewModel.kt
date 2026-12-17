@@ -14,6 +14,7 @@ import com.linas.api.VideoFacets
 import com.linas.api.SubtitleTrack
 import com.linas.api.VideoDetail
 import com.linas.api.VideoItem
+import com.linas.api.VideoPath
 import com.linas.api.VideoStatus
 import com.linas.client.AppContainer
 import com.linas.client.LinasApp
@@ -66,6 +67,10 @@ data class VideosUiState(
     val seriesDetail: SeriesDetail? = null,
     /** 库扫描状态（null = 未取到；扫描中每 3 秒刷新一次）。 */
     val library: VideoStatus? = null,
+    /** 当前用户可见的影视库路径（「按路径筛选」chips）。 */
+    val paths: List<VideoPath> = emptyList(),
+    /** 非空 = 只看该库路径（`/api/videos?root=`）；首页刷新会重新拉路径。 */
+    val rootFilter: String? = null,
 )
 
 class VideosViewModel(private val container: AppContainer) : ViewModel() {
@@ -84,6 +89,7 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
         load(reset = true)
         loadFacets()
         refreshLibrary()
+        loadPaths("")
     }
 
     fun streamUrl(item: VideoItem): String = api.streamUrl(item)
@@ -458,16 +464,46 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
                 seriesQuery = "",
                 seriesSort = "",
                 filterOpen = false,
+                rootFilter = null,
             )
         }
         nextOffset = 0
         load(reset = true)
         if (kind.isEmpty()) loadFacets()
+        loadPaths(kind)
     }
 
     fun refresh() {
         load(reset = true)
         refreshLibrary()
+        loadPaths(_state.value.kind)
+    }
+
+    // ---------- 库路径筛选 ----------
+
+    private fun loadPaths(kind: String) {
+        viewModelScope.launch {
+            val paths = runCatching { api.videoPaths(kind) }.getOrDefault(emptyList())
+            _state.update { if (it.kind == kind) it.copy(paths = paths) else it }
+        }
+    }
+
+    /** 只看某个库路径（null = 全部）。快捷视图不吃 root，先退回「全部」。 */
+    fun setRootFilter(path: String?) {
+        if (_state.value.rootFilter == path) return
+        leaveShortcut()
+        _state.update {
+            it.copy(
+                rootFilter = path,
+                seriesKey = null,
+                seriesDetail = null,
+                items = emptyList(),
+                series = emptyList(),
+                total = 0,
+            )
+        }
+        nextOffset = 0
+        load(reset = true)
     }
 
     // ---------- 库扫描状态 ----------
@@ -558,6 +594,7 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
         val videoGenre = current.videoGenre
         val videoYear = current.videoYear
         val audioQuery = current.audioQuery.trim()
+        val rootFilter = current.rootFilter
         val albumsMode = kind == "audio" && groupBy.isNotEmpty() && groupKey == null
         val audioShortcutMode = kind == "audio" && audioFilter != "all" && groupKey == null
         val seriesMode = kind.isEmpty() && videoFilter == "series" && current.seriesKey == null
@@ -572,12 +609,14 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
                         limit = 200,
                         sort = current.seriesSort.ifEmpty { null },
                         q = current.seriesQuery.trim().ifEmpty { null },
+                        root = rootFilter,
                     )
                     _state.update {
                         if (it.kind.isNotEmpty() || it.videoFilter != "series" ||
                             it.seriesKey != null ||
                             it.seriesQuery.trim() != current.seriesQuery.trim() ||
-                            it.seriesSort != current.seriesSort
+                            it.seriesSort != current.seriesSort ||
+                            it.rootFilter != rootFilter
                         ) {
                             return@update it
                         }
@@ -615,7 +654,7 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
                         )
                     }
                 } else if (albumsMode) {
-                    val albums = api.audioAlbums(groupBy)
+                    val albums = api.audioAlbums(groupBy, rootFilter)
                     _state.update {
                         if (it.kind != "audio" || it.audioGroupBy != groupBy || it.groupKey != null) {
                             return@update it
@@ -641,6 +680,7 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
                         artist = artist,
                         genre = if (kind == "audio") null else videoGenre,
                         year = if (kind == "audio") 0 else videoYear,
+                        root = rootFilter,
                     )
                     nextOffset = offset + page.items.size
                     loadedVideoQuery = videoQuery
@@ -650,7 +690,7 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
                             it.groupKey != groupKey || it.audioFilter != audioFilter ||
                             it.videoQuery.trim() != videoQuery || it.videoSort != videoSort ||
                             it.videoGenre != videoGenre || it.videoYear != videoYear ||
-                            it.audioQuery.trim() != audioQuery
+                            it.audioQuery.trim() != audioQuery || it.rootFilter != rootFilter
                         ) {
                             return@update it
                         }

@@ -631,6 +631,12 @@ class LinasApi(
         json.decodeFromString(http.execute(http.buildRequest(url)))
     }
 
+    /** 当前用户可见的库路径与条目数（`kind`："" 影视 / `audio` 音乐）。 */
+    suspend fun videoPaths(kind: String = ""): List<VideoPath> = io {
+        val k = if (kind == "audio") "audio" else "video"
+        json.decodeFromString(http.execute(http.buildRequest("/api/videos/paths?kind=$k")))
+    }
+
     /** 影视/音乐库扫描状态与条目数。 */
     suspend fun videoStatus(): VideoStatus = io {
         json.decodeFromString(http.execute(http.buildRequest("/api/videos/status")))
@@ -677,11 +683,13 @@ class LinasApi(
         limit: Int = 200,
         sort: String? = null,
         q: String? = null,
+        root: String? = null,
     ): List<SeriesItem> = io {
         val url = buildString {
             append("/api/videos/series?limit=").append(limit)
             if (!sort.isNullOrEmpty()) append("&sort=").append(encode(sort))
             if (!q.isNullOrEmpty()) append("&q=").append(encode(q))
+            if (!root.isNullOrEmpty()) append("&root=").append(encode(root))
         }
         json.decodeFromString(http.execute(http.buildRequest(url)))
     }
