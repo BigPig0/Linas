@@ -1168,6 +1168,30 @@ data class BackupVerifyStatus(
 @Serializable
 internal data class BackupNameBody(val name: String)
 
+/** `GET /api/backup/browse?task=&version=&path=&targetIndex=`：备份内容浏览。 */
+@Serializable
+data class BackupBrowseResult(
+    val task: String = "",
+    val version: String = "",
+    val path: String = "",
+    val targetIndex: Int = 0,
+    val versions: List<String> = emptyList(),
+    val needsVersion: Boolean = false,
+    val entries: List<FileEntry> = emptyList(),
+    val error: String = "",
+)
+
+/** `POST /api/backup/restore`：空 paths = 整个备份。 */
+@Serializable
+internal data class BackupRestoreBody(
+    val task: String,
+    val version: String = "",
+    val paths: List<String> = emptyList(),
+    val target: String,
+    val overwrite: Boolean = false,
+    val targetIndex: Int = 0,
+)
+
 // ---------- 存储与磁盘（/api/disks、/api/storage/*） ----------
 
 /** `GET /api/disks`：磁盘/挂载点与容量。 */

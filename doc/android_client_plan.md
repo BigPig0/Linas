@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-17（P0–P53 代码落地）
+> 版本：2026-12-17（P0–P54 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -119,6 +119,7 @@
 | P51 | 服务器备份任务页：查看/立即执行/取消/完整校验与历史（/api/backup/tasks、run、cancel、verify、history） | 代码完成 |
 | P52 | 单条目属性弹窗：网盘/共享文件与挂载点条目（/api/files/entry、/api/mounts/stat） | 代码完成 |
 | P53 | 相册手动扫描与扫描进度（/api/media/scan + WS media.scan） | 代码完成 |
+| P54 | 备份内容浏览/下载/恢复（/api/backup/browse、download、restore + WS backup.restore） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -693,6 +694,17 @@ Android 侧：
 - `MediaViewModel` 订阅 WS `media.scan`：`start`/`progress` 更新计数与扫描态，
   `organized` 有移动时提示「已自动整理 N 个文件」，`done` 结束扫描、提示结果并刷新图库/人物/列表。
 - 启动失败（模块不可用等）由错误条提示。
+
+### P54 落地点（备份浏览/恢复）
+
+- 「服务器备份」任务行加「浏览」→ 进入备份内容页（`GET /api/backup/browse?task=&version=&path=&targetIndex=`）：
+  - 版本化任务自动选最新版本并用 chips 切换（服务端 `needsVersion` + `versions`），目录逐级进入、路径可回退；
+  - 文件行「下载」→ `GET /api/backup/download`（DownloadManager 附 Bearer 令牌，落到系统下载目录）；
+  - 文件/目录行「恢复」与「恢复此目录…/恢复全部…」→ `POST /api/backup/restore`
+    `{task,version,paths,target,overwrite,targetIndex}`，弹窗填服务器目标目录并选择是否覆盖，
+    空 paths 由 `[""]` 表示整个备份；
+  - 订阅 WS `backup.restore`：完成提示恢复/跳过/失败计数，失败走错误条。
+- 浏览页返回键先回上级目录，到根再退出浏览；任务列表按钮行改为横向可滚动，避免窄屏溢出。
 
 ## 6. 未定事项
 

@@ -1,13 +1,19 @@
 package com.linas.client.ui.backup
 
-import androidx.lifecycle.ViewModel
+import android.app.Application
+import android.app.DownloadManager
+import android.net.Uri
+import android.os.Environment
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.linas.api.BackupBrowseResult
 import com.linas.api.BackupHistoryItem
 import com.linas.api.BackupTaskItem
 import com.linas.api.BackupVerifyStatus
+import com.linas.api.FileEntry
 import com.linas.client.AppContainer
 import com.linas.client.LinasApp
 import kotlinx.coroutines.Job
@@ -15,6 +21,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -32,10 +39,21 @@ data class ServerBackupUiState(
     val verifyTask: String? = null,
     val verifyLoading: Boolean = false,
     val verify: BackupVerifyStatus? = null,
+    // ---- 备份内容浏览 / 恢复 / 下载 ----
+    /** 非空 = 正在浏览该任务的备份内容（覆盖任务列表页）。 */
+    val browseTask: BackupTaskItem? = null,
+    val browseVersion: String = "",
+    val browsePath: String = "",
+    val browseTargetIndex: Int = 0,
+    val browse: BackupBrowseResult? = null,
+    val browseLoading: Boolean = false,
 )
 
-/** 服务器备份：查看任务与进度，立即执行/取消/完整校验与历史（普通用户可用的只读/操作子集）。 */
-class ServerBackupViewModel(private val container: AppContainer) : ViewModel() {
+/** 服务器备份：查看任务与进度，立即执行/取消/完整校验、历史与浏览/恢复/下载。 */
+class ServerBackupViewModel(
+    application: Application,
+    private val container: AppContainer,
+) : AndroidViewModel(application) {
     private val _state = MutableStateFlow(ServerBackupUiState())
     val state: StateFlow<ServerBackupUiState> = _state.asStateFlow()
 
@@ -44,6 +62,7 @@ class ServerBackupViewModel(private val container: AppContainer) : ViewModel() {
 
     init {
         refresh()
+        observeRestoreEvents()
     }
 
     fun consumeError() {
@@ -143,11 +162,191 @@ class ServerBackupViewModel(private val container: AppContainer) : ViewModel() {
         _state.update { it.copy(verifyTask = null, verify = null, verifyLoading = false) }
     }
 
+    // ---------- 备份内容浏览 / 恢复 / 下载 ----------
+
+    fun openBrowse(task: BackupTaskItem) {
+        _state.update {
+            it.copy(
+                browseTask = task,
+                browseVersion = "",
+                browsePath = "",
+                browseTargetIndex = 0,
+                browse = null,
+                browseLoading = true,
+            )
+        }
+        loadBrowse()
+    }
+
+    fun closeBrowse() {
+        _state.update {
+            it.copy(
+                browseTask = null,
+                browseVersion = "",
+                browsePath = "",
+                browseTargetIndex = 0,
+                browse = null,
+                browseLoading = false,
+            )
+        }
+    }
+
+    fun browseUp() {
+        val path = _state.value.browsePath
+        if (path.isEmpty()) {
+            closeBrowse()
+            return
+        }
+        val parent = if (path.contains('/')) path.substringBeforeLast('/') else ""
+        _state.update { it.copy(browsePath = parent) }
+        loadBrowse()
+    }
+
+    fun browseOpenDir(entry: FileEntry) {
+        if (!entry.isDir) return
+        val current = _state.value.browsePath
+        _state.update {
+            it.copy(browsePath = if (current.isEmpty()) entry.name else "$current/${entry.name}")
+        }
+        loadBrowse()
+    }
+
+    fun browseSelectVersion(version: String) {
+        if (_state.value.browseVersion == version) return
+        _state.update { it.copy(browseVersion = version, browsePath = "") }
+        loadBrowse()
+    }
+
+    fun reloadBrowse() = loadBrowse()
+
+    private fun loadBrowse() {
+        val current = _state.value
+        val task = current.browseTask ?: return
+        _state.update { it.copy(browseLoading = true, error = null) }
+        viewModelScope.launch {
+            try {
+                var result = api.backupBrowse(
+                    task = task.name,
+                    version = current.browseVersion,
+                    path = current.browsePath,
+                    targetIndex = current.browseTargetIndex,
+                )
+                // 版本化任务未指定版本时服务端先返回 versions；自动选最新版本重查
+                if (result.needsVersion && current.browseVersion.isEmpty() &&
+                    result.versions.isNotEmpty()
+                ) {
+                    val version = result.versions.first()
+                    result = api.backupBrowse(
+                        task = task.name,
+                        version = version,
+                        path = current.browsePath,
+                        targetIndex = current.browseTargetIndex,
+                    )
+                    _state.update { it.copy(browseVersion = version) }
+                }
+                val latest = _state.value
+                if (latest.browseTask?.name != task.name) return@launch
+                _state.update { it.copy(browse = result, browseLoading = false) }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(browseLoading = false, error = e.message ?: "读取备份内容失败")
+                }
+            }
+        }
+    }
+
+    /** 从备份恢复（[paths] 为空列表 = 整个备份）。 */
+    fun restore(
+        paths: List<String>,
+        target: String,
+        overwrite: Boolean,
+        onDone: () -> Unit,
+    ) {
+        val current = _state.value
+        val task = current.browseTask ?: return
+        val clean = target.trim()
+        if (clean.isEmpty() || current.busy) return
+        _state.update { it.copy(busy = true, error = null) }
+        viewModelScope.launch {
+            try {
+                api.backupRestore(
+                    task = task.name,
+                    version = current.browseVersion,
+                    paths = paths,
+                    target = clean,
+                    overwrite = overwrite,
+                    targetIndex = current.browseTargetIndex,
+                )
+                _state.update { it.copy(busy = false, message = "已开始恢复（后台执行）") }
+                onDone()
+            } catch (e: Exception) {
+                _state.update { it.copy(busy = false, error = e.message ?: "启动恢复失败") }
+            }
+        }
+    }
+
+    /** 下载备份里的单个文件到系统「下载」目录。 */
+    fun downloadFile(entry: FileEntry) {
+        val current = _state.value
+        val task = current.browseTask ?: return
+        val token = container.tokens.token
+        if (token.isNullOrEmpty()) {
+            _state.update { it.copy(error = "登录已失效，请重新登录") }
+            return
+        }
+        val manager = getApplication<Application>().getSystemService(DownloadManager::class.java)
+        if (manager == null) {
+            _state.update { it.copy(error = "系统下载服务不可用") }
+            return
+        }
+        val path = if (current.browsePath.isEmpty()) {
+            entry.name
+        } else {
+            "${current.browsePath}/${entry.name}"
+        }
+        val url = api.backupDownloadUrl(
+            task = task.name,
+            version = current.browseVersion,
+            path = path,
+            targetIndex = current.browseTargetIndex,
+        )
+        val request = DownloadManager.Request(Uri.parse(url))
+            .addRequestHeader("Authorization", "Bearer $token")
+            .setTitle(entry.name)
+            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, entry.name)
+        manager.enqueue(request)
+        _state.update { it.copy(message = "已开始下载 ${entry.name}") }
+    }
+
+    private fun observeRestoreEvents() {
+        viewModelScope.launch {
+            container.events
+                .filter { it.topic == "backup.restore" }
+                .collect { event ->
+                    val state = event.string("state").orEmpty()
+                    val task = event.string("task").orEmpty()
+                    val restored = event.long("restored") ?: 0
+                    val skipped = event.long("skipped") ?: 0
+                    val failed = event.long("failed") ?: 0
+                    val summary = "恢复 $restored · 跳过 $skipped" +
+                        if (failed > 0) " · 失败 $failed" else ""
+                    _state.update { current ->
+                        if (state == "done") {
+                            current.copy(message = "备份恢复完成（$task）：$summary")
+                        } else {
+                            current.copy(error = "备份恢复失败（$task）：$summary")
+                        }
+                    }
+                }
+        }
+    }
+
     companion object {
         val Factory = viewModelFactory {
             initializer {
                 val app = this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY] as LinasApp
-                ServerBackupViewModel(app.container)
+                ServerBackupViewModel(app, app.container)
             }
         }
     }

@@ -1312,6 +1312,53 @@ class LinasApi(
         json.decodeFromString(http.execute(http.buildRequest(url)))
     }
 
+    /** 备份内容浏览（版本化任务需传 [version]；目录按 [path] 进入）。 */
+    suspend fun backupBrowse(
+        task: String,
+        version: String = "",
+        path: String = "",
+        targetIndex: Int = 0,
+    ): BackupBrowseResult = io {
+        val url = buildString {
+            append("/api/backup/browse?task=").append(encode(task))
+            append("&version=").append(encode(version))
+            append("&path=").append(encode(path))
+            append("&targetIndex=").append(targetIndex)
+        }
+        json.decodeFromString(http.execute(http.buildRequest(url)))
+    }
+
+    /** 从备份恢复（后台执行；[paths] 为空 = 整个备份；结果走 `backup.restore` 事件）。 */
+    suspend fun backupRestore(
+        task: String,
+        version: String = "",
+        paths: List<String> = emptyList(),
+        target: String,
+        overwrite: Boolean = false,
+        targetIndex: Int = 0,
+    ) {
+        io {
+            val body = json.encodeToString(
+                BackupRestoreBody(task, version, paths, target, overwrite, targetIndex)
+            )
+            http.execute(
+                http.buildRequest("/api/backup/restore", "POST", body.toRequestBody(JSON_MEDIA))
+            )
+            Unit
+        }
+    }
+
+    /** 从备份下载单个文件的带令牌 URL（供 DownloadManager 附加 Authorization 头）。 */
+    fun backupDownloadUrl(
+        task: String,
+        version: String,
+        path: String,
+        targetIndex: Int = 0,
+    ): String = absolute(
+        "/api/backup/download?task=${encode(task)}&version=${encode(version)}" +
+            "&path=${encode(path)}&targetIndex=$targetIndex"
+    )
+
     private suspend fun backupPost(path: String, name: String) {
         io {
             val body = json.encodeToString(BackupNameBody(name))

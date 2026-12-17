@@ -1,9 +1,13 @@
 package com.linas.client.ui.backup
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -13,6 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -20,11 +25,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -32,7 +40,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -42,6 +52,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.linas.api.BackupHistoryItem
 import com.linas.api.BackupTaskItem
 import com.linas.api.BackupVerifyStatus
+import com.linas.api.FileEntry
 import com.linas.client.ui.common.formatSize
 import com.linas.client.ui.common.formatStamp
 
@@ -53,8 +64,12 @@ fun ServerBackupScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
+    var restorePaths by remember { mutableStateOf<List<String>?>(null) }
+    val browseTask = state.browseTask
 
-    BackHandler { onBack() }
+    BackHandler {
+        if (browseTask != null) viewModel.browseUp() else onBack()
+    }
     LaunchedEffect(state.message) {
         state.message?.let {
             snackbar.showSnackbar(it)
@@ -74,22 +89,36 @@ fun ServerBackupScreen(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onBack) {
+                IconButton(onClick = {
+                    if (browseTask != null) viewModel.browseUp() else onBack()
+                }) {
                     Icon(Icons.Filled.ArrowBack, contentDescription = "返回")
                 }
                 Text(
-                    "服务器备份",
+                    if (browseTask != null) "浏览备份 · ${browseTask.name}" else "服务器备份",
                     style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(onClick = viewModel::refresh) {
+                IconButton(onClick = {
+                    if (browseTask != null) viewModel.reloadBrowse() else viewModel.refresh()
+                }) {
                     Icon(Icons.Filled.Refresh, contentDescription = "刷新")
                 }
             }
-            if (state.loading) {
+            if (state.loading || state.browseLoading) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             }
-            if (state.tasks.isEmpty() && !state.loading) {
+            if (browseTask != null) {
+                BrowseContent(
+                    state = state,
+                    onOpenDir = viewModel::browseOpenDir,
+                    onVersion = viewModel::browseSelectVersion,
+                    onDownload = viewModel::downloadFile,
+                    onRestore = { paths -> restorePaths = paths },
+                )
+            } else if (state.tasks.isEmpty() && !state.loading) {
                 Box(
                     Modifier.weight(1f).fillMaxWidth(),
                     contentAlignment = Alignment.Center,
@@ -111,6 +140,7 @@ fun ServerBackupScreen(
                             onVerify = { viewModel.verifyTask(task) },
                             onVerifyResult = { viewModel.openVerify(task) },
                             onHistory = { viewModel.openHistory(task) },
+                            onBrowse = { viewModel.openBrowse(task) },
                         )
                         HorizontalDivider()
                     }
@@ -139,6 +169,187 @@ fun ServerBackupScreen(
             onDismiss = viewModel::closeVerify,
         )
     }
+
+    val pathsToRestore = restorePaths
+    if (pathsToRestore != null) {
+        RestoreDialog(
+            paths = pathsToRestore,
+            busy = state.busy,
+            onDismiss = { restorePaths = null },
+            onConfirm = { target, overwrite ->
+                viewModel.restore(pathsToRestore, target, overwrite) {
+                    restorePaths = null
+                }
+            },
+        )
+    }
+}
+
+/** 备份内容列表：版本选择、路径导航、逐项下载/恢复与整目录/整备份恢复。 */
+@Composable
+private fun ColumnScope.BrowseContent(
+    state: ServerBackupUiState,
+    onOpenDir: (FileEntry) -> Unit,
+    onVersion: (String) -> Unit,
+    onDownload: (FileEntry) -> Unit,
+    onRestore: (List<String>) -> Unit,
+) {
+    val browse = state.browse
+    Column(Modifier.weight(1f).fillMaxWidth()) {
+        if (browse != null && browse.versions.isNotEmpty()) {
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(browse.versions, key = { it }) { version ->
+                    FilterChip(
+                        selected = state.browseVersion == version,
+                        onClick = { onVersion(version) },
+                        label = { Text(version) },
+                    )
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "位置：/" + state.browsePath,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.outline,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (state.browsePath.isNotEmpty()) {
+                TextButton(onClick = { onRestore(listOf(state.browsePath)) }) {
+                    Text("恢复此目录…")
+                }
+            }
+            TextButton(onClick = { onRestore(listOf("")) }) { Text("恢复全部…") }
+        }
+        HorizontalDivider()
+        val entries = browse?.entries.orEmpty()
+        if (entries.isEmpty() && !state.browseLoading) {
+            Box(
+                Modifier.weight(1f).fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    if (browse == null) "暂无可浏览内容" else "空目录",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline,
+                )
+            }
+        } else {
+            LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+                items(entries, key = { it.name }) { entry ->
+                    val relPath = if (state.browsePath.isEmpty()) {
+                        entry.name
+                    } else {
+                        "${state.browsePath}/${entry.name}"
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = entry.isDir) { onOpenDir(entry) }
+                            .padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                entry.name,
+                                style = MaterialTheme.typography.bodyLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val meta = buildList {
+                                add(if (entry.isDir) "文件夹" else formatSize(entry.size))
+                                formatStamp(entry.mtime).takeIf { it.isNotEmpty() }?.let { add(it) }
+                            }.joinToString(" · ")
+                            Text(
+                                meta,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.outline,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (!entry.isDir) {
+                            TextButton(onClick = { onDownload(entry) }) { Text("下载") }
+                        }
+                        TextButton(onClick = { onRestore(listOf(relPath)) }) { Text("恢复") }
+                    }
+                    HorizontalDivider()
+                }
+            }
+        }
+    }
+}
+
+/** 恢复目标目录与是否覆盖；目标为服务器上的绝对路径，保留备份内相对路径。 */
+@Composable
+private fun RestoreDialog(
+    paths: List<String>,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (target: String, overwrite: Boolean) -> Unit,
+) {
+    var target by remember { mutableStateOf("") }
+    var overwrite by remember { mutableStateOf(false) }
+    val scopeText = when {
+        paths.isEmpty() || paths == listOf("") -> "整个备份"
+        paths.size == 1 -> paths.first()
+        else -> "${paths.size} 项"
+    }
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("从备份恢复") },
+        text = {
+            Column(Modifier.fillMaxWidth()) {
+                Text(
+                    "恢复内容：$scopeText",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline,
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = target,
+                    onValueChange = { target = it },
+                    label = { Text("恢复目标目录（服务器路径）") },
+                    singleLine = true,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = !busy) { overwrite = !overwrite }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(
+                        checked = overwrite,
+                        onCheckedChange = { overwrite = it },
+                        enabled = !busy,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("覆盖已存在的文件（取消 = 跳过）")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(target, overwrite) },
+                enabled = !busy && target.isNotBlank(),
+            ) { Text("开始恢复") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !busy) { Text("取消") }
+        },
+    )
 }
 
 @Composable
@@ -150,6 +361,7 @@ private fun BackupTaskRow(
     onVerify: () -> Unit,
     onVerifyResult: () -> Unit,
     onHistory: () -> Unit,
+    onBrowse: () -> Unit,
 ) {
     Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
@@ -256,10 +468,11 @@ private fun BackupTaskRow(
             )
         }
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            TextButton(onClick = onBrowse) { Text("浏览") }
             if (task.running) {
                 TextButton(
                     onClick = onCancel,
