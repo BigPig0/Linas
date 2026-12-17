@@ -99,8 +99,8 @@ find_library(LINAS_AVUTIL_LIB   NAMES avutil   PATHS "${_linas_prefix}/lib" NO_D
 find_library(LINAS_SWSCALE_LIB  NAMES swscale  PATHS "${_linas_prefix}/lib" NO_DEFAULT_PATH)
 find_library(LINAS_SWRESAMPLE_LIB NAMES swresample PATHS "${_linas_prefix}/lib" NO_DEFAULT_PATH)
 find_library(LINAS_X264_LIB     NAMES x264     PATHS "${_linas_prefix}/lib" NO_DEFAULT_PATH)
-# x264 是独立库（Linux 自编 ffmpeg 时单独链接）；Windows 预编译 ffmpeg 已内置 x264，
-# 找不到 x264 时视为已内置，不再单独链接。
+# x264 是独立库（本地 thirdparty ffmpeg 带 libx264 编译，media/video 按
+# LINAS_HAS_X264 链接）；GitHub CI 的 build-deps ffmpeg 不含 x264，此块不可删。
 if(LINAS_X264_LIB)
     set(LINAS_HAS_X264 ON)
 else()
@@ -118,16 +118,62 @@ endif()
 # ---- libtorrent（离线下载 BT，可选）----
 option(LINAS_WITH_BT "Enable BitTorrent downloads (libtorrent)" ON)
 set(LINAS_HAS_BT OFF)
+set(LINAS_BT_LINK_LIBS "")
+# 注意：不能用 set(LINAS_TORRENT_INC "") 预清空——普通变量会遮蔽 find_path 的
+# 缓存结果，导致探测恒失败（GitHub 版踩过的坑）。
 if(LINAS_WITH_BT)
     find_path(LINAS_TORRENT_INC NAMES libtorrent/session.hpp
         PATHS "${_linas_prefix}/include" NO_DEFAULT_PATH)
     find_library(LINAS_TORRENT_LIB NAMES torrent-rasterbar
         PATHS "${_linas_prefix}/lib" NO_DEFAULT_PATH)
-    if(LINAS_TORRENT_INC AND LINAS_TORRENT_LIB)
-        set(LINAS_HAS_BT ON)
-        message(STATUS "Linas: libtorrent found, 启用 BT 离线下载")
-    else()
+    if(NOT LINAS_TORRENT_INC OR NOT LINAS_TORRENT_LIB)
         message(WARNING "Linas: 未找到 libtorrent（header/lib），BT 离线下载禁用")
+    else()
+        set(LINAS_HAS_BT ON)
+        # 首选 libtorrent 自装的 CMake 包：目标 LibtorrentRasterbar::torrent-rasterbar
+        # 的 INTERFACE 由其构建配置展开（OpenSSL::SSL/Crypto 等），避免手工猜测传递依赖。
+        # OpenSSL 解析到前缀内的静态库（前缀 no-shared 构建，且系统只有 libssl.so.3 运行名）。
+        set(OPENSSL_ROOT_DIR "${_linas_prefix}")
+        set(OPENSSL_USE_STATIC_LIBS ON)
+        find_package(LibtorrentRasterbar QUIET CONFIG
+            PATHS "${_linas_prefix}/lib/cmake/LibtorrentRasterbar"
+                  "${_linas_prefix}/lib64/cmake/LibtorrentRasterbar"
+            NO_DEFAULT_PATH)
+        if(LibtorrentRasterbar_FOUND)
+            message(STATUS "Linas: libtorrent ${LibtorrentRasterbar_VERSION} found (cmake 包), 启用 BT 离线下载")
+            list(APPEND LINAS_BT_LINK_LIBS LibtorrentRasterbar::torrent-rasterbar)
+            # boost 编译库兜底（未被引用的库链接器自动忽略）
+            set(_linas_libsuffix_bak "${CMAKE_FIND_LIBRARY_SUFFIXES}")
+            set(CMAKE_FIND_LIBRARY_SUFFIXES ".a")
+            foreach(_boost_comp boost_system boost_chrono boost_random boost_filesystem boost_thread boost_date_time)
+                find_library(LINAS_BOOST_${_boost_comp}_LIB NAMES ${_boost_comp}
+                    PATHS /usr/lib /usr/lib/x86_64-linux-gnu /usr/lib/aarch64-linux-gnu /usr/local/lib)
+                if(LINAS_BOOST_${_boost_comp}_LIB)
+                    list(APPEND LINAS_BT_LINK_LIBS ${LINAS_BOOST_${_boost_comp}_LIB})
+                endif()
+            endforeach()
+            set(CMAKE_FIND_LIBRARY_SUFFIXES "${_linas_libsuffix_bak}")
+        else()
+            # 降级：手工查找（旧布局，无 cmake 包时）
+            message(STATUS "Linas: libtorrent found (手工链接), 启用 BT 离线下载")
+            find_library(LINAS_BT_SSL_LIB    NAMES ssl    PATHS "${_linas_prefix}/lib" "${_linas_prefix}/lib64" NO_DEFAULT_PATH)
+            find_library(LINAS_BT_CRYPTO_LIB NAMES crypto PATHS "${_linas_prefix}/lib" "${_linas_prefix}/lib64" NO_DEFAULT_PATH)
+            if(NOT LINAS_BT_SSL_LIB OR NOT LINAS_BT_CRYPTO_LIB)
+                message(FATAL_ERROR "Linas: BT 已启用但前缀内缺少 OpenSSL 静态库（libssl.a/libcrypto.a），无法链接 libtorrent")
+            endif()
+            list(APPEND LINAS_BT_LINK_LIBS ${LINAS_TORRENT_LIB} ${LINAS_BT_SSL_LIB} ${LINAS_BT_CRYPTO_LIB})
+            set(_linas_libsuffix_bak "${CMAKE_FIND_LIBRARY_SUFFIXES}")
+            set(CMAKE_FIND_LIBRARY_SUFFIXES ".a")
+            foreach(_boost_comp boost_system boost_chrono boost_random boost_filesystem boost_thread boost_date_time)
+                find_library(LINAS_BOOST_${_boost_comp}_LIB NAMES ${_boost_comp}
+                    PATHS /usr/lib /usr/lib/x86_64-linux-gnu /usr/lib/aarch64-linux-gnu /usr/local/lib)
+                if(LINAS_BOOST_${_boost_comp}_LIB)
+                    list(APPEND LINAS_BT_LINK_LIBS ${LINAS_BOOST_${_boost_comp}_LIB})
+                endif()
+            endforeach()
+            set(CMAKE_FIND_LIBRARY_SUFFIXES "${_linas_libsuffix_bak}")
+        endif()
+        message(STATUS "Linas: BT 链接依赖: ${LINAS_BT_LINK_LIBS}")
     endif()
 endif()
 
@@ -153,8 +199,7 @@ target_compile_definitions(linas_platform INTERFACE USE_TLS USE_SMB)
 if(WIN32)
     # 使用静态 libsodium（MSVC 头文件默认按 DLL 导入声明）
     target_compile_definitions(linas_platform INTERFACE SODIUM_STATIC)
-endif()
-if(NOT WIN32)
+else()
     # SSH/SFTP 服务端目前仅在 POSIX 构建（见 uvnetplus 的 USE_SSH）
     target_compile_definitions(linas_platform INTERFACE USE_SSH)
 endif()
@@ -177,6 +222,16 @@ target_link_libraries(linas_platform INTERFACE
     ${LINAS_UV_LIB})
 if(NOT WIN32)
     target_link_libraries(linas_platform INTERFACE pthread dl)
+    # libuuid：util 库的 util_guid.o 引用 uuid_generate（uuid-dev 提供静态库）。
+    # 该成员未被引用时链接器自动忽略；取静态 .a 保持运行时零依赖。
+    set(_linas_uuid_suffix_bak "${CMAKE_FIND_LIBRARY_SUFFIXES}")
+    set(CMAKE_FIND_LIBRARY_SUFFIXES ".a")
+    find_library(LINAS_SYS_UUID_LIB NAMES uuid
+        PATHS /usr/lib /usr/lib/x86_64-linux-gnu /usr/lib/aarch64-linux-gnu /usr/local/lib)
+    set(CMAKE_FIND_LIBRARY_SUFFIXES "${_linas_uuid_suffix_bak}")
+    if(LINAS_SYS_UUID_LIB)
+        target_link_libraries(linas_platform INTERFACE ${LINAS_SYS_UUID_LIB})
+    endif()
 else()
     # libuv / uvnetplus / libmariadb 在 Windows 上依赖的系统库
     target_link_libraries(linas_platform INTERFACE
@@ -198,10 +253,6 @@ target_link_libraries(linas_database INTERFACE
     ${LINAS_LUDB_LIB}
     ${LINAS_SQLITE3_LIB}
     ${LINAS_MARIADB_LIB}
+    ${LINAS_SYS_SSL_LIB}
+    ${LINAS_SYS_CRYPTO_LIB}
     ${LINAS_LUA_LIB})
-if(NOT WIN32 AND LINAS_SYS_SSL_LIB AND LINAS_SYS_CRYPTO_LIB)
-    # Linux 上 libmariadb 的 TLS 依赖系统 OpenSSL（Windows 使用 SChannel）
-    target_link_libraries(linas_database INTERFACE
-        ${LINAS_SYS_SSL_LIB}
-        ${LINAS_SYS_CRYPTO_LIB})
-endif()

@@ -30,11 +30,12 @@ namespace fs = std::filesystem;
 
 namespace linas {
 
+// 转码队列高水位：两种模式（ffmpeg 转码 / 直通）的 Append 都用它做背压
+constexpr size_t kHighWater = 4 * 1024 * 1024;    // 最多缓存 4MB，超过就让生产者等
+
 #ifdef LINAS_HAS_FFMPEG
 
 namespace {
-
-constexpr size_t kHighWater = 4 * 1024 * 1024;    // 最多缓存 4MB，超过就让生产者等
 
 std::string AvError(int code) {
     char buf[AV_ERROR_MAX_STRING_SIZE] = {0};
@@ -137,7 +138,7 @@ int CTranscodeSession::Append(const uint8_t* data, int size) {
         return m_cancelled || m_queued < kHighWater;
     });
     if(m_cancelled)
-        return AVERROR(EIO);
+        return -EIO;
     m_chunks.emplace_back(reinterpret_cast<const char*>(data), static_cast<size_t>(size));
     m_queued += static_cast<size_t>(size);
     lock.unlock();

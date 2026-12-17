@@ -45,9 +45,10 @@ if [ "$SKIP_BUILD" = "0" ]; then
     cmake -S "$ROOT" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release \
           -DCMAKE_INSTALL_PREFIX="$INSTALL" -DLINAS_BUILD_TESTS=ON \
           -DLINAS_COVERAGE=OFF > /tmp/linas_pkg_configure.log 2>&1 \
-        || { echo "配置失败"; tail -20 /tmp/linas_pkg_configure.log; exit 1; }
+        || { echo "配置失败"; tail -20 /tmp/linas_pkg_configure.log; grep -a "Linas:" /tmp/linas_pkg_configure.log; exit 1; }
+    grep -a "Linas:" /tmp/linas_pkg_configure.log || true
     cmake --build "$BUILD" -j1 > /tmp/linas_pkg_build.log 2>&1 \
-        || { echo "构建失败"; grep -a "error:" /tmp/linas_pkg_build.log | head -10; exit 1; }
+        || { echo "构建失败"; grep -aE "undefined reference|error:" /tmp/linas_pkg_build.log | head -20; exit 1; }
     echo "  完成"
 fi
 
