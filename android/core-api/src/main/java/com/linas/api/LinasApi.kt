@@ -648,6 +648,37 @@ class LinasApi(
         Unit
     }
 
+    /** 刷新单个条目的元数据（后台任务；未启用刮削时抛 400）。 */
+    suspend fun scrapeItem(id: Long) {
+        io {
+            val body = json.encodeToString(ScrapeIdBody(id))
+            http.execute(
+                http.buildRequest("/api/videos/scrape/item", "POST", body.toRequestBody(JSON_MEDIA))
+            )
+            Unit
+        }
+    }
+
+    /** 手动匹配：按名称搜索候选（[query] 为空时服务端用条目标题）。 */
+    suspend fun scrapeSearch(id: Long, query: String, year: Int = 0): List<ScrapeCandidate> = io {
+        val url = buildString {
+            append("/api/videos/scrape/search?id=").append(id)
+            if (query.isNotBlank()) append("&q=").append(encode(query.trim()))
+            if (year > 0) append("&year=").append(year)
+        }
+        json.decodeFromString(http.execute(http.buildRequest(url)))
+    }
+
+    /** 应用选中的候选（剧集=整剧所有集）。 */
+    suspend fun scrapeApply(id: Long, tmdbId: Long): ScrapeApplyResult = io {
+        val body = json.encodeToString(ScrapeApplyBody(id, tmdbId))
+        json.decodeFromString(
+            http.execute(
+                http.buildRequest("/api/videos/scrape/apply", "POST", body.toRequestBody(JSON_MEDIA))
+            )
+        )
+    }
+
     /** 演职员/预告片/相似推荐；服务端未启用元数据刮削时抛 400（界面按失败提示）。 */
     suspend fun videoDiscover(id: Long): VideoDiscover = io {
         json.decodeFromString(http.execute(http.buildRequest("/api/videos/discover?id=$id")))

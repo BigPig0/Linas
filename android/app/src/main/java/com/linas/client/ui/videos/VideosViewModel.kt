@@ -8,6 +8,8 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.linas.api.AudioAlbum
 import com.linas.api.AudioLyrics
 import com.linas.api.SeriesDetail
+import com.linas.api.ScrapeApplyResult
+import com.linas.api.ScrapeCandidate
 import com.linas.api.SeriesItem
 import com.linas.api.VideoDiscover
 import com.linas.api.VideoFacets
@@ -117,6 +119,22 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
 
     /** 演职员 / 预告片 / 相似推荐（TMDB）。 */
     suspend fun discover(item: VideoItem): VideoDiscover = api.videoDiscover(item.id)
+
+    /** 重新刮削当前条目（后台任务）。 */
+    suspend fun scrapeItem(item: VideoItem) {
+        api.scrapeItem(item.id)
+    }
+
+    /** 手动匹配：按名称搜索候选。 */
+    suspend fun scrapeSearch(
+        item: VideoItem,
+        query: String,
+        year: Int,
+    ): List<ScrapeCandidate> = api.scrapeSearch(item.id, query, year)
+
+    /** 应用选中的候选（剧集=整剧所有集）。 */
+    suspend fun scrapeApply(item: VideoItem, tmdbId: Long): ScrapeApplyResult =
+        api.scrapeApply(item.id, tmdbId)
 
     fun posterUrl(item: VideoItem): String? = api.posterUrl(item)
 

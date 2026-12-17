@@ -438,6 +438,31 @@ data class VideoStatus(
     val roots: Int = 0,
 )
 
+/** `/api/videos/scrape/search` 候选项（TMDB）。 */
+@Serializable
+data class ScrapeCandidate(
+    val id: Long = 0,
+    val title: String = "",
+    val originalTitle: String? = null,
+    val year: Int = 0,
+    val overview: String? = null,
+    val rating: Double = 0.0,
+    val posterUrl: String? = null,
+)
+
+/** `/api/videos/scrape/apply`：`updated` 是被更新的条目数（剧集=整剧集数）。 */
+@Serializable
+data class ScrapeApplyResult(
+    val ok: Boolean = false,
+    val updated: Int = 0,
+)
+
+@Serializable
+internal data class ScrapeIdBody(val id: Long)
+
+@Serializable
+internal data class ScrapeApplyBody(val id: Long, val tmdbId: Long)
+
 /** `/api/videos/discover`：TMDB 演职员 / 预告片 / 相似推荐（按需查询，不落库）。 */
 @Serializable
 data class DiscoverCast(val name: String = "", val role: String = "")

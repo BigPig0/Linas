@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -35,6 +37,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -69,6 +72,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import com.linas.api.AudioLyrics
 import com.linas.api.AudioTrack
+import com.linas.api.ScrapeCandidate
 import com.linas.api.VideoDetail
 import com.linas.api.VideoDiscover
 import com.linas.api.VideoItem
@@ -631,7 +635,8 @@ fun PlayerScreen(
 
     if (discoverOpen) {
         DiscoverDialog(
-            load = { viewModel.discover(item) },
+            item = item,
+            viewModel = viewModel,
             onDismiss = { discoverOpen = false },
         )
     }
@@ -717,19 +722,24 @@ private fun audioLabel(track: AudioTrack): String {
 /** 演职员 / 预告片 / 相似推荐（`/api/videos/discover`，服务端未启用刮削时提示失败）。 */
 @Composable
 private fun DiscoverDialog(
-    load: suspend () -> VideoDiscover,
+    item: VideoItem,
+    viewModel: VideosViewModel,
     onDismiss: () -> Unit,
 ) {
+    var reload by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(true) }
     var failed by remember { mutableStateOf<String?>(null) }
     var data by remember { mutableStateOf<VideoDiscover?>(null) }
+    var note by remember { mutableStateOf<String?>(null) }
+    var matchOpen by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(reload) {
         loading = true
         failed = null
         try {
-            data = load()
+            data = viewModel.discover(item)
         } catch (e: Exception) {
             failed = e.message ?: "查询失败"
         } finally {
@@ -744,6 +754,14 @@ private fun DiscoverDialog(
             Column(Modifier.fillMaxWidth()) {
                 if (loading) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+                note?.let { text ->
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
                 }
                 failed?.let { reason ->
                     Spacer(Modifier.height(6.dp))
@@ -831,6 +849,219 @@ private fun DiscoverDialog(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.outline,
                             )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+        dismissButton = {
+            Row {
+                TextButton(onClick = {
+                    scope.launch {
+                        note = "正在刷新当前条目元数据…"
+                        runCatching { viewModel.scrapeItem(item) }
+                            .onSuccess { note = "已开始重新刮削，稍后重新打开可看到更新" }
+                            .onFailure { note = "刷新失败：${it.message ?: "未知错误"}" }
+                    }
+                }) { Text("刷新元数据") }
+                TextButton(onClick = { matchOpen = true }) { Text("手动匹配…") }
+            }
+        },
+    )
+
+    if (matchOpen) {
+        MatchDialog(
+            item = item,
+            viewModel = viewModel,
+            onApplied = {
+                note = "已应用所选元数据"
+                reload += 1
+            },
+            onDismiss = { matchOpen = false },
+        )
+    }
+}
+
+/** 手动匹配元数据：按名称/年份搜索 TMDB 候选并应用（剧集=整剧所有集）。 */
+@Composable
+private fun MatchDialog(
+    item: VideoItem,
+    viewModel: VideosViewModel,
+    onApplied: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var query by remember {
+        mutableStateOf(
+            item.seriesName?.takeIf { it.isNotBlank() } ?: item.title
+        )
+    }
+    var yearText by remember { mutableStateOf(if (item.year > 0) item.year.toString() else "") }
+    var searching by remember { mutableStateOf(false) }
+    var applying by remember { mutableStateOf(false) }
+    var searched by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var results by remember { mutableStateOf<List<ScrapeCandidate>>(emptyList()) }
+    val scope = rememberCoroutineScope()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("手动匹配元数据") },
+        text = {
+            Column(Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    label = { Text("名称") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = yearText,
+                    onValueChange = { value ->
+                        yearText = value.filter { it.isDigit() }.take(4)
+                    },
+                    label = { Text("年份（可选）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                Button(
+                    onClick = {
+                        scope.launch {
+                            searching = true
+                            error = null
+                            message = null
+                            results = emptyList()
+                            searched = false
+                            try {
+                                results = viewModel.scrapeSearch(
+                                    item,
+                                    query,
+                                    yearText.toIntOrNull() ?: 0,
+                                )
+                            } catch (e: Exception) {
+                                error = e.message ?: "搜索失败"
+                            } finally {
+                                searching = false
+                                searched = true
+                            }
+                        }
+                    },
+                    enabled = !searching && !applying && query.isNotBlank(),
+                ) { Text(if (searching) "搜索中…" else "搜索") }
+
+                if (searching || applying) {
+                    Spacer(Modifier.height(4.dp))
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+                error?.let { reason ->
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "失败：$reason",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                message?.let { text ->
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                if (searched && !searching && results.isEmpty() && error == null) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "没有找到候选，换个名称或去掉年份再试",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline,
+                    )
+                }
+
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 300.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    results.forEach { candidate ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !applying && !searching) {
+                                    scope.launch {
+                                        applying = true
+                                        error = null
+                                        message = null
+                                        try {
+                                            val result = viewModel.scrapeApply(item, candidate.id)
+                                            if (result.ok) {
+                                                message = "已更新 ${result.updated} 个条目"
+                                                onApplied()
+                                            } else {
+                                                error = "没有可更新的条目"
+                                            }
+                                        } catch (e: Exception) {
+                                            error = e.message ?: "应用失败"
+                                        } finally {
+                                            applying = false
+                                        }
+                                    }
+                                }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            AsyncImage(
+                                model = candidate.posterUrl,
+                                contentDescription = null,
+                                modifier = Modifier.width(40.dp).height(56.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    candidate.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                candidate.originalTitle?.takeIf {
+                                    it.isNotBlank() && it != candidate.title
+                                }?.let { original ->
+                                    Text(
+                                        original,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.outline,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                val meta = buildList {
+                                    if (candidate.year > 0) add(candidate.year.toString())
+                                    if (candidate.rating > 0) {
+                                        add("★ %.1f".format(candidate.rating))
+                                    }
+                                }.joinToString(" · ")
+                                if (meta.isNotEmpty()) {
+                                    Text(
+                                        meta,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.outline,
+                                    )
+                                }
+                                candidate.overview?.takeIf { it.isNotBlank() }?.let { plot ->
+                                    Text(
+                                        plot,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.outline,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
                         }
                     }
                 }

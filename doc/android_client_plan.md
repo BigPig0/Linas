@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-17（P0–P42 代码落地）
+> 版本：2026-12-17（P0–P43 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -108,6 +108,7 @@
 | P40 | 外观：主题跟随系统/浅色/深色（本地保存） | 代码完成 |
 | P41 | 影视库扫描状态与手动重扫（/api/videos/status、rescan） | 代码完成 |
 | P42 | 影视库路径筛选（/api/videos/paths，root=） | 代码完成 |
+| P43 | 手动匹配元数据与单条重新刮削（scrape/item、search、apply） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -550,6 +551,16 @@ Android 侧：
   不吃 root，选中路径前先退回「全部」。
 - 切换影视/音乐 tab 清空 `rootFilter` 并重拉该 kind 的路径；`refresh()` 也重拉路径。
 - 目录短名取最后一级（根目录 "/" 原样显示），重名路径仍可按 chip 顺序区分。
+
+### P43 落地点（元数据刷新与手动匹配）
+
+- 「演职员与推荐」弹窗底部加两个操作：
+  - 「刷新元数据」→ `POST /api/videos/scrape/item {id}`（202 后台执行，提示稍后重开可见）；
+  - 「手动匹配…」→ 输入名称/年份（默认剧集名或标题 + 条目年份）→
+    `GET /api/videos/scrape/search?id=&q=&year=` 列候选（TMDB 海报、原名、年份、评分、简介）→
+    点候选调 `POST /api/videos/scrape/apply {id,tmdbId}`，返回 `{ok,updated}`
+    （剧集=整剧所有集，成功提示「已更新 N 个条目」并自动重载演职员/推荐）。
+- 未启用刮削时三个接口都返回 400「未启用元数据刮削」，在弹窗内按失败提示，不影响播放。
 
 ## 6. 未定事项
 
