@@ -333,6 +333,20 @@ data class MountBody(
 @Serializable
 data class MountTestResult(val ok: Boolean = false, val detail: String = "")
 
+/** `GET /api/shares`（普通用户只读视图）：当前用户可访问的协议共享。 */
+@Serializable
+data class ShareTarget(
+    val id: Int = 0,
+    val name: String = "",
+    val protocol: String = "",
+    val canRead: Boolean = false,
+    val canWrite: Boolean = false,
+    val smbEncrypt: Boolean = false,
+    val guestOk: Boolean = false,
+    val guestWrite: Boolean = false,
+    val pathExists: Boolean = true,
+)
+
 @Serializable
 internal data class MountTestBody(val id: Int)
 

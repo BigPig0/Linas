@@ -47,6 +47,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.linas.api.MountShareLink
 import com.linas.api.ShareLink
+import com.linas.api.ShareTarget
 import com.linas.client.ui.common.formatStamp
 import kotlinx.coroutines.launch
 
@@ -113,7 +114,9 @@ fun SharesScreen(
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             }
 
-            if (state.links.isEmpty() && state.mountLinks.isEmpty() && !state.loading) {
+            if (state.links.isEmpty() && state.mountLinks.isEmpty() &&
+                state.targets.isEmpty() && !state.loading
+            ) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Text("暂无分享链接", color = MaterialTheme.colorScheme.outline)
                 }
@@ -145,6 +148,20 @@ fun SharesScreen(
                                 onCopy = { copyMount(link) },
                                 onRevoke = { mountRevokeTarget = link },
                             )
+                            HorizontalDivider()
+                        }
+                    }
+                    if (state.targets.isNotEmpty()) {
+                        item(key = "target-header") {
+                            Text(
+                                "可访问的协议共享",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.outline,
+                                modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp),
+                            )
+                        }
+                        items(state.targets, key = { "target-" + it.id }) { target ->
+                            ShareTargetRow(target)
                             HorizontalDivider()
                         }
                     }
@@ -411,4 +428,45 @@ private fun linkState(link: ShareLink): String = when {
     !link.enabled -> "已失效"
     link.expiresAt > 0 && link.expiresAt * 1000 <= System.currentTimeMillis() -> "已过期"
     else -> "有效"
+}
+
+@Composable
+private fun ShareTargetRow(target: ShareTarget) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                target.name.ifEmpty { "未命名共享" },
+                style = MaterialTheme.typography.bodyLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                protocolLabel(target.protocol),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+        val parts = buildList {
+            add(if (target.canWrite) "可读写" else "只读")
+            if (target.protocol.equals("smb", ignoreCase = true) && target.smbEncrypt) {
+                add("SMB 加密")
+            }
+            if (target.guestOk) add("允许来宾")
+            if (!target.pathExists) add("服务器目录不可用")
+        }
+        Text(
+            parts.joinToString(" · "),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.outline,
+        )
+    }
+}
+
+private fun protocolLabel(protocol: String): String = when (protocol.lowercase()) {
+    "smb" -> "SMB"
+    "ftp" -> "FTP"
+    "sftp" -> "SFTP"
+    "webdav" -> "WebDAV"
+    else -> protocol.uppercase()
 }

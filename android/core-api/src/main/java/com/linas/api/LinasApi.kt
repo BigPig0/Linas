@@ -1091,6 +1091,11 @@ class LinasApi(
         }
     }
 
+    /** 当前用户可访问的协议共享（SMB/FTP/SFTP/WebDAV 只读视图，不含服务器路径）。 */
+    suspend fun shareTargets(): List<ShareTarget> = io {
+        json.decodeFromString(http.execute(http.buildRequest("/api/shares")))
+    }
+
     /** 挂载点列表（普通用户：自己的外站挂载带 config；本地文件夹不带）。 */
     suspend fun mounts(): List<MountEntry> = io {
         json.decodeFromString(http.execute(http.buildRequest("/api/mounts")))
