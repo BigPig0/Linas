@@ -4776,7 +4776,7 @@ def main():
             check(code == 201, "WebDAV 用 Token 上传并自动创建多级目录")
             check(os.path.exists(os.path.join(media, nested)), "上传落盘到按日期目录")
             indexed = None
-            for _ in range(40):                       # 队列 2s 轮询；不依赖 scanInterval
+            for _ in range(100):                      # 队列 2s 轮询；不依赖 scanInterval（留足慢机余量）
                 time.sleep(0.3)
                 items = json.loads(http("GET", base + "/api/media?limit=200", token=token)[1])
                 indexed = next((m for m in items
