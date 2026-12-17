@@ -62,14 +62,35 @@ for t in gcc g++ cmake make ar git curl tar; do
     command -v "$t" >/dev/null 2>&1 || die "缺少工具: $t"
 done
 
-# mbedtls 4.x 构建期代码生成需要 jsonschema/jinja2（CI 由 apt 提供，本机缺失时自动 pip 补齐）
+# nasm：加速 x264/ffmpeg 的 x86 汇编；缺失只影响速度，不致命（有 apt 就顺手装）
+if ! command -v nasm >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
+    apt-get update -qq >/dev/null 2>&1 || true
+    apt-get install -y -qq --no-install-recommends nasm >/dev/null 2>&1 || true
+fi
+command -v nasm >/dev/null 2>&1 || log "未检测到 nasm：x264/ffmpeg 将禁用 x86 汇编（仅影响速度，不影响功能）"
+
+# mbedtls 4.x 构建期代码生成需要 jsonschema/jinja2。
+# 补齐顺序：apt（云端 runner 可用且走内网源）→ pip（国内镜像）→ pip（默认源）
 if ! python3 -c "import jsonschema, jinja2" >/dev/null 2>&1; then
-    log "python3 缺少 jsonschema/jinja2，尝试 pip 安装（mbedtls 需要）"
-    python3 -m pip install --quiet jsonschema jinja2 2>/dev/null \
-        || { python3 -m pip install --quiet --break-system-packages jsonschema jinja2 2>/dev/null; } \
-        || log "警告: pip 安装失败，mbedtls 构建可能失败"
+    log "python3 缺少 jsonschema/jinja2（mbedtls 需要），尝试补齐"
+    if command -v apt-get >/dev/null 2>&1; then
+        apt-get update -qq >/dev/null 2>&1 || true
+        apt-get install -y -qq --no-install-recommends \
+            python3-jsonschema python3-jinja2 >/dev/null 2>&1 \
+            || log "apt 安装 python 模块失败，转 pip"
+    fi
+    if ! python3 -c "import jsonschema, jinja2" >/dev/null 2>&1; then
+        for mirror in https://pypi.tuna.tsinghua.edu.cn/simple \
+                      https://mirrors.aliyun.com/pypi/simple/ \
+                      ""; do
+            [ -n "$mirror" ] && mirror_arg="-i $mirror" || mirror_arg=""
+            python3 -m pip install --quiet $mirror_arg jsonschema jinja2 2>/dev/null && break
+            python3 -m pip install --quiet --break-system-packages \
+                $mirror_arg jsonschema jinja2 2>/dev/null && break
+        done
+    fi
     python3 -c "import jsonschema, jinja2" >/dev/null 2>&1 \
-        || die "python3 缺少 jsonschema/jinja2 且 pip 安装失败"
+        || die "python3 缺少 jsonschema/jinja2（apt 与 pip 均失败）"
 fi
 
 # libtorrent 需要 Boost 开发头文件（CI 由工作流 apt 安装；本机缺失时自动补齐）

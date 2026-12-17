@@ -17,8 +17,8 @@ triggers:
   trigger: auto
   push:
     tags:
-      include:
-        - ^v[0-9].*
+      prefix:
+        - v
 stages:
   - name: build-and-publish
     displayName: 构建发行包并发布
