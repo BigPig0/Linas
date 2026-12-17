@@ -122,33 +122,64 @@ need_build() {   # need_build <prefix 内产物相对路径>；存在则跳过�
     return 0
 }
 
+# github 直连在国内网络/云端 runner 常超时中断；gh-proxy 反代实测可用（200）
+# 与 --http1.1（规避 h2 流中断 CANCEL）作为兜底链
+GH_MIRRORS=("https://gh-proxy.com/")
+
+mirror_urls() {  # mirror_urls <url> → 依次输出：原 URL + github URL 的镜像变体
+    local url="$1" m
+    printf '%s\n' "$url"
+    case "$url" in
+        https://github.com/*)
+            local p="${url#https://github.com/}"
+            for m in "${GH_MIRRORS[@]}"; do
+                printf '%s\n' "$mhttps://github.com/$p"
+            done
+            ;;
+    esac
+}
+
 gclone() {       # gclone <url> <dir> [额外 git 参数]
     local url="$1" dir="$2"; shift 2
     if [ -d "$dir/.git" ]; then
         log "复用已有克隆 $(basename "$dir")"
         return 0
     fi
-    local n
-    for n in 1 2 3 4; do
-        if git clone --depth 1 --quiet "$@" "$url" "$dir" 2>/dev/null; then
-            return 0
-        fi
-        rm -rf -- "$dir"
-        [ "$n" = "4" ] && break
-        log "克隆失败（gitee 限流或网络抖动），15s 后重试 #$n"
-        sleep 15
+    local u n tried
+    for u in $(mirror_urls "$url"); do
+        for n in 1 2 3; do
+            if git clone --depth 1 --quiet "$@" "$u" "$dir" 2>/dev/null; then
+                return 0
+            fi
+            rm -rf -- "$dir"
+            [ "$n" = "3" ] && break
+            log "克隆失败（$u），15s 后重试 #$n"
+            sleep 15
+        done
+        log "换镜像重试: $u"
     done
     die "克隆失败: $url"
 }
 
 fetch() {        # fetch <url> <保存文件名>
-    local url="$1" out="$TARBALLS/$2"
+    local url="$1" out="$TARBALLS/$2" u
     if [ -s "$out" ]; then
         log "复用已下载 $2"
         return 0
     fi
-    curl -fL --retry 3 --connect-timeout 30 -o "$out" "$url" \
-        || die "下载失败: $url"
+    for u in $(mirror_urls "$url"); do
+        log "下载 $2 ← $u"
+        # --http1.1：github 的 h2 长下载易被中途 CANCEL（runner 实测）；
+        # -C - 断点续传配合 --retry 应对慢网
+        if curl -fL --http1.1 --retry 3 --retry-delay 3 -C - \
+                --connect-timeout 30 -o "$out.tmp" "$u" 2>/dev/null \
+                && [ -s "$out.tmp" ]; then
+            mv "$out.tmp" "$out"
+            return 0
+        fi
+        rm -f "$out.tmp"
+    done
+    die "下载失败: $url"
 }
 
 unpack() {       # unpack <tar 包文件名> <解压根目录名>
