@@ -433,11 +433,20 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
         )
     }
 
+    LaunchedEffect(playing?.path) {
+        if (playing != null) viewModel.refreshRemuxActive()
+    }
+
     playing?.let { item ->
         MediaVideoDialog(
             item = item,
             url = viewModel.fileUrl(item),
             httpClient = viewModel.httpClient(),
+            remuxBusy = item.path in state.remuxActive,
+            onRemux = { viewModel.requestRemux(item, compress = false) },
+            onCompress = { maxHeight, videoKbps, audioKbps ->
+                viewModel.requestRemux(item, true, maxHeight, videoKbps, audioKbps)
+            },
             onClose = { playing = null },
         )
     }

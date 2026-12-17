@@ -409,6 +409,20 @@ internal data class MediaBatchBody(
     val tags: List<String>? = null,
 )
 
+/** `GET /api/media/remux`：进行中的转封装/压缩任务（值为源文件绝对路径）。 */
+@Serializable
+data class RemuxActive(val active: List<String> = emptyList())
+
+/** `POST /api/media/remux`：默认只重排容器；`compress=true` 时用 H.264+AAC 重编码。 */
+@Serializable
+internal data class RemuxBody(
+    val path: String,
+    val compress: Boolean = false,
+    val maxHeight: Int = 720,
+    val videoBitrateKbps: Int = 2000,
+    val audioBitrateKbps: Int = 128,
+)
+
 /** `GET /api/favorites/tags?kind=` 的元素。 */
 @Serializable
 data class FavoriteTag(val tag: String = "", val count: Long = 0)

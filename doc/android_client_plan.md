@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-17（P0–P46 代码落地）
+> 版本：2026-12-17（P0–P47 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -112,6 +112,7 @@
 | P44 | 挂载点分享链接（/api/mounts/links） | 代码完成 |
 | P45 | 挂载点离线下载与任务列表（/api/mounts/tasks） | 代码完成 |
 | P46 | 挂载点转存/上传/跨挂载复制与传输任务（/api/mounts/save、push、copy） | 代码完成 |
+| P47 | 相册录像转封装/压缩为 MP4 与任务状态（/api/media/remux） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -607,6 +608,20 @@ Android 侧：
     已完成/总量（`formatSize`）与时间，进行中显示进度条并每 2 秒自动刷新（最多 300 轮），
     失败显示 `error`，弹窗内可「刷新」。
 - 服务端在内存保留任务 24 小时（终态），重启后清空。
+
+### P47 落地点（录像转封装/压缩）
+
+- 相册录像播放器（`MediaVideoDialog`）顶栏加「转封装」「压缩…」：
+  - 「转封装」→ `POST /api/media/remux {path,compress:false}`（只重排容器为 mp4，
+    输出 `<主名>.mp4` / `<主名>.remux.mp4`，不覆盖已有文件）；
+  - 「压缩…」→ 弹窗选最大高度（480p/720p/1080p/原高=0）并填视频码率（200–20000 kbps，
+    默认 2000）与音频码率（32–512 kbps，默认 128），越界禁用确认 →
+    `POST /api/media/remux {path,compress:true,maxHeight,videoBitrateKbps,audioBitrateKbps}`
+    （libx264+AAC，输出 `<主名>.compressed.mp4`）。
+- 处理中的文件在顶栏显示「后台处理中」并禁用两个按钮（409「正在处理」用错误条提示）。
+- 状态维护：`MediaViewModel` 启动时与打开录像时调 `GET /api/media/remux`（`{active:[...]}`），
+  并订阅 WS `media.remux` 事件（`{state,path,output,error}`）：完成提示文件名，
+  失败显示原因，同时从 `remuxActive` 移除。需要 ffmpeg 构建；未启用时服务端报错由错误条显示。
 
 ## 6. 未定事项
 

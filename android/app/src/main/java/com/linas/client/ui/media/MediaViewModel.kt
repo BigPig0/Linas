@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 
 /**
@@ -65,6 +66,8 @@ data class MediaUiState(
     val batchBusy: Boolean = false,
     /** 非空时显示全屏大图，值为起始下标。 */
     val viewerIndex: Int? = null,
+    /** 正在转封装/压缩的视频源路径（`GET /api/media/remux` + `media.remux` 事件维护）。 */
+    val remuxActive: Set<String> = emptySet(),
     val message: String? = null,
     val error: String? = null,
 )
@@ -84,6 +87,8 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
         loadLibraries()
         loadPeople()
         load(reset = true)
+        refreshRemuxActive()
+        observeEvents()
     }
 
     fun thumbUrl(item: MediaItem): String? = api.thumbUrl(item)
@@ -394,6 +399,67 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
             } catch (e: Exception) {
                 _state.update { it.copy(error = e.message ?: "操作失败") }
             }
+        }
+    }
+
+    // ---------- 转封装 / 压缩（/api/media/remux） ----------
+
+    /** 刷新进行中的转封装/压缩任务（打开录像播放器时也调用一次，防 WS 漏事件）。 */
+    fun refreshRemuxActive() {
+        viewModelScope.launch {
+            runCatching { api.remuxActive() }.onSuccess { active ->
+                _state.update { it.copy(remuxActive = active.toSet()) }
+            }
+        }
+    }
+
+    /** 启动转封装（[compress]=false 只重排为 mp4）或压缩重编码（H.264+AAC）。 */
+    fun requestRemux(
+        item: MediaItem,
+        compress: Boolean,
+        maxHeight: Int = 720,
+        videoKbps: Int = 2000,
+        audioKbps: Int = 128,
+    ) {
+        viewModelScope.launch {
+            try {
+                api.mediaRemux(item.path, compress, maxHeight, videoKbps, audioKbps)
+                _state.update {
+                    it.copy(
+                        remuxActive = it.remuxActive + item.path,
+                        message = if (compress) "已开始压缩为 MP4（后台执行）" else "已开始转封装为 MP4（后台执行）",
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(error = e.message ?: "启动失败") }
+            }
+        }
+    }
+
+    private fun observeEvents() {
+        viewModelScope.launch {
+            container.events
+                .filter { it.topic == "media.remux" }
+                .collect { event ->
+                    val path = event.string("path").orEmpty()
+                    val state = event.string("state").orEmpty()
+                    val output = event.string("output").orEmpty()
+                    val error = event.string("error").orEmpty()
+                    _state.update { current ->
+                        val name = output.substringAfterLast('/')
+                        if (state == "done") {
+                            current.copy(
+                                remuxActive = current.remuxActive - path,
+                                message = "转封装/压缩完成：${name.ifEmpty { "已生成 MP4" }}",
+                            )
+                        } else {
+                            current.copy(
+                                remuxActive = current.remuxActive - path,
+                                error = "转封装/压缩失败" + if (error.isNotEmpty()) "：$error" else "",
+                            )
+                        }
+                    }
+                }
         }
     }
 

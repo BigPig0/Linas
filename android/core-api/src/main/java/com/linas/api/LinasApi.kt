@@ -579,6 +579,32 @@ class LinasApi(
         }
     }
 
+    /** 转封装/压缩媒体目录内的视频（后台执行；结果通过 `media.remux` 事件或新文件可见）。 */
+    suspend fun mediaRemux(
+        path: String,
+        compress: Boolean = false,
+        maxHeight: Int = 720,
+        videoBitrateKbps: Int = 2000,
+        audioBitrateKbps: Int = 128,
+    ) {
+        io {
+            val body = json.encodeToString(
+                RemuxBody(path, compress, maxHeight, videoBitrateKbps, audioBitrateKbps)
+            )
+            http.execute(
+                http.buildRequest("/api/media/remux", "POST", body.toRequestBody(JSON_MEDIA))
+            )
+            Unit
+        }
+    }
+
+    /** 进行中的转封装/压缩任务（源文件路径列表）。 */
+    suspend fun remuxActive(): List<String> = io {
+        json.decodeFromString<RemuxActive>(
+            http.execute(http.buildRequest("/api/media/remux"))
+        ).active
+    }
+
     /** 媒体收藏列表；[tag] 为 null = 全部，`-` = 仅「默认」，否则按标签过滤。 */
     suspend fun mediaFavorites(tag: String? = null): List<MediaItem> = io {
         val url = if (tag.isNullOrEmpty()) {
