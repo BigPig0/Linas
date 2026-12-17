@@ -11335,7 +11335,6 @@ function mediaPreviewOf(f) {
 /*==================== 相册灯箱：单张大图 + 左侧胶卷缩略图 + 右侧分组时间轴 + 缩放 ====================*/
 
 const LB_PAGE = 30;          // 分页大小
-const LB_STRIP_TH = 58;      // 胶卷里每张缩略图约占的高度（用于估算可见张数）
 const LB = {
   open: false, overlay: null,
   stage: null, stripBody: null, pctEl: null, titleEl: null, textEl: null,
@@ -11344,6 +11343,8 @@ const LB = {
   list: null,            // 虚拟序列（分组顺序拼平 / 分页流），按需取条目
   zoom: null,            // { img, scale, base, fit, min, max, x, y, natW, natH, ready }
   bubbleTimer: 0, jumpTimer: 0, lastJumpAt: 0,
+  stripWin: { from: -1, to: -1 }, stripCurEl: null,   // 胶卷常驻窗口 [from,to]
+  lastDragAt: 0, pdOnImg: false,
 };
 
 /** 分组数据源 → 拼平的虚拟序列（分组边界与总数已知，条目按需分页取回） */
@@ -11526,7 +11527,8 @@ function lbRenderItem(f, i) {
       '<audio src="' + esc(src) + '" controls preload="metadata"></audio></div>';
     lbZoomTools(false);
   } else {
-    // blur-up：先铺一张缩略图（放大+模糊），预览（渐进式 JPEG）边下边清晰，加载完淡入
+    // blur-up：慢加载时才显示缩略图模糊垫底（250ms 延迟，避免切图闪糊）；
+    // 预览（渐进式 JPEG）加载完立即淡入清晰图
     const blur = document.createElement('div');
     blur.className = 'lb-blur';
     if (f.thumb) blur.style.backgroundImage = 'url("' + mediaThumbOf(f) + '")';
@@ -11537,15 +11539,20 @@ function lbRenderItem(f, i) {
     img.draggable = false;
     LB.zoom = { img, scale: 1, base: 1, fit: 1, min: 0.05, max: 8, x: 0, y: 0,
                 natW: 0, natH: 0, ready: false };
+    const blurTimer = setTimeout(() => {
+      if (!img.classList.contains('lb-loaded')) blur.classList.add('lb-show');
+    }, 250);
     const onLoaded = () => {
+      clearTimeout(blurTimer);
+      blur.classList.remove('lb-show');
       img.classList.add('lb-loaded');
-      blur.classList.add('lb-done');
       if (LB.open && LB.cur === i && LB.zoom && LB.zoom.img === img) lbZoomInit();
     };
     img.addEventListener('load', onLoaded);
     img.addEventListener('error', () => {
+      clearTimeout(blurTimer);
       img.classList.add('lb-loaded');       // 加载失败也撤掉模糊垫底，别卡在糊图上
-      blur.classList.add('lb-done');
+      blur.classList.remove('lb-show');
     });
     if (img.complete && img.naturalWidth) onLoaded();
     img.src = mediaPreviewOf(f);
@@ -11688,12 +11695,28 @@ async function lbToggleStar() {
 
 /* ---------- 左侧胶卷缩略图（上下箭头可长按连续切换） ---------- */
 
-function lbStripCount() {
-  const h = LB.stripBody ? LB.stripBody.clientHeight : 0;
-  let n = h > 20 ? Math.floor(h / LB_STRIP_TH) : 13;
-  n = Math.max(7, Math.min(41, n));
-  if (n % 2 === 0) n -= 1;
-  return n;
+/** 单张胶卷缩略图（已缓存的图直接出 <img>；未取到的条目补取后插图） */
+function lbMakeThumb(k) {
+  const f = LB.list.itemAt(k);
+  const d = document.createElement('div');
+  d.className = 'lb-thumb';
+  d.title = '第 ' + (k + 1) + ' 张';
+  const ph = document.createElement('span');
+  ph.className = 'lb-thumb-ph';
+  ph.textContent = f ? (f.kind === 'video' ? '▶' : f.kind === 'audio' ? '♪' : '·') : '···';
+  d.appendChild(ph);
+  const setImg = (g) => {
+    if (!g || g.kind !== 'image' || !g.thumb || d.querySelector('img')) return;
+    const img = document.createElement('img');
+    img.loading = 'eager';               // 胶卷当前可见窗口，不走懒加载
+    img.decoding = 'async';
+    img.src = mediaThumbOf(g);
+    d.insertBefore(img, d.firstChild);
+  };
+  d.onclick = () => lbShow(k);
+  if (f) setImg(f);
+  else LB.list.ensure(k).then(setImg).catch(() => {});
+  return d;
 }
 
 function lbRenderStrip() {
@@ -11701,45 +11724,34 @@ function lbRenderStrip() {
   if (!box || !LB.list) return;
   const i = LB.cur;
   const total = lbTotal();
-  if (total <= 0) { box.innerHTML = ''; return; }
-  const R = (lbStripCount() - 1) / 2;
-  const from = Math.max(0, i - R);
-  const to = Math.min(total - 1, i + R);
-  box.innerHTML = '';
-  for (let k = from; k <= to; ++k) {
-    const f = LB.list.itemAt(k);
-    const d = document.createElement('div');
-    d.className = 'lb-thumb' + (k === i ? ' cur' : '');
-    d.title = k === i ? '当前' : '第 ' + (k + 1) + ' 张';
-    const ph = document.createElement('span');
-    ph.className = 'lb-thumb-ph';
-    ph.textContent = f ? (f.kind === 'video' ? '▶' : f.kind === 'audio' ? '♪' : '·') : '···';
-    d.appendChild(ph);
-    const setImg = (g) => {
-      if (!g || g.kind !== 'image' || !g.thumb) return;
-      const img = document.createElement('img');
-      img.loading = 'lazy';
-      img.decoding = 'async';
-      img.src = mediaThumbOf(g);
-      d.insertBefore(img, d.firstChild);
-    };
-    d.onclick = () => lbShow(k);
-    box.appendChild(d);
-    if (f) setImg(f);
-    else LB.list.ensure(k).then(setImg).catch(() => {});
+  if (total <= 0) {
+    box.innerHTML = '';
+    LB.stripWin = { from: -1, to: -1 };
+    LB.stripCurEl = null;
+    return;
   }
-  // 可见范围之外的邻域也预取缩略图（快速切换/滚动时立即可显示）
-  for (let k = Math.max(0, i - 20); k <= Math.min(total - 1, i + 20); ++k) {
-    if (k >= from && k <= to) continue;
-    const pf = LB.list.itemAt(k);
-    if (pf && pf.kind === 'image' && pf.thumb) preloadImage(mediaThumbOf(pf));
-    else LB.list.ensure(k).then(g => {
-      if (g && g.kind === 'image' && g.thumb) preloadImage(mediaThumbOf(g));
-    }).catch(() => {});
+  // 当前前后各 12 张常驻 DOM：切换时只移高亮 + 滚动，不重建、不重下缩略图
+  const WIN = 12;
+  const win = LB.stripWin;
+  if (win.from < 0 || win.to >= total || !box.firstChild
+      || i < win.from + 2 || i > win.to - 2) {
+    const from = Math.max(0, i - WIN);
+    const to = Math.min(total - 1, i + WIN);
+    const frag = document.createDocumentFragment();
+    for (let k = from; k <= to; ++k) frag.appendChild(lbMakeThumb(k));
+    box.innerHTML = '';
+    box.appendChild(frag);
+    LB.stripWin = { from, to };
+    LB.stripCurEl = null;
   }
-  const cur = box.querySelector('.lb-thumb.cur');
-  if (cur) {
-    const target = cur.offsetTop - (box.clientHeight - cur.offsetHeight) / 2;
+  const curEl = box.children[i - LB.stripWin.from] || null;
+  if (LB.stripCurEl !== curEl) {
+    if (LB.stripCurEl) LB.stripCurEl.classList.remove('cur');
+    if (curEl) curEl.classList.add('cur');
+    LB.stripCurEl = curEl;
+  }
+  if (curEl) {
+    const target = curEl.offsetTop - (box.clientHeight - curEl.offsetHeight) / 2;
     box.scrollTop = Math.max(0, Math.min(box.scrollHeight - box.clientHeight, target));
   }
 }
@@ -11796,6 +11808,7 @@ function lbWireRail() {
   if (!track || track.dataset.bound) return;
   track.dataset.bound = '1';
   let dragging = false;
+  let lastIdx = -1, lastAt = 0, trail = 0;
   const fracAt = (clientY) => {
     const r = track.getBoundingClientRect();
     return Math.max(0, Math.min(1, (clientY - r.top) / Math.max(1, r.height)));
@@ -11804,6 +11817,30 @@ function lbWireRail() {
     const total = lbTotal();
     if (total <= 0) return -1;
     return Math.max(0, Math.min(total - 1, Math.round(frac * (total - 1))));
+  };
+  const apply = (idx) => {
+    if (idx < 0 || LB.cur === idx) return;
+    LB.lastJumpAt = Date.now();
+    lbShow(idx);
+  };
+  // 拖动中按 80ms 节流实时切换（松手时立即落到最终位置）
+  const liveApply = (idx) => {
+    if (idx < 0 || idx === lastIdx) return;
+    lastIdx = idx;
+    const now = Date.now();
+    const wait = 80 - (now - lastAt);
+    if (wait <= 0) {
+      lastAt = now;
+      clearTimeout(trail);
+      trail = 0;
+      apply(idx);
+    } else if (!trail) {
+      trail = setTimeout(() => {
+        trail = 0;
+        lastAt = Date.now();
+        if (dragging) apply(lastIdx);
+      }, wait);
+    }
   };
   const preview = (clientY, live) => {
     if (!LB.list) return -1;
@@ -11815,17 +11852,14 @@ function lbWireRail() {
       LB.railBubble.style.top = (frac * 100).toFixed(2) + '%';
       lbRailShowBubble(g ? (g.label + ' · ' + (Number(g.count) || 0) + ' 项') : '第 ' + (idx + 1) + ' 张');
     }
-    if (live) {
-      clearTimeout(LB.jumpTimer);
-      LB.jumpTimer = setTimeout(() => {
-        if (LB.open) { LB.lastJumpAt = Date.now(); lbShow(idx); }
-      }, 180);
-    }
+    if (live) liveApply(idx);
     return idx;
   };
   track.addEventListener('pointerdown', (e) => {
     e.preventDefault();
     dragging = true;
+    lastIdx = -1;
+    lastAt = 0;
     track.classList.add('dragging');
     try { track.setPointerCapture(e.pointerId); } catch (_) { /* 忽略 */ }
     preview(e.clientY, true);
@@ -11835,9 +11869,13 @@ function lbWireRail() {
     if (!dragging) return;
     dragging = false;
     track.classList.remove('dragging');
-    clearTimeout(LB.jumpTimer);
+    clearTimeout(trail);
+    trail = 0;
     const idx = preview(e && e.clientY != null ? e.clientY : null, false);
-    if (idx >= 0) { LB.lastJumpAt = Date.now(); lbShow(idx); }
+    if (idx >= 0) {
+      LB.lastJumpAt = Date.now();
+      lbShow(idx);
+    }
   };
   track.addEventListener('pointerup', end);
   track.addEventListener('pointercancel', end);
@@ -11865,7 +11903,7 @@ function lbEnsureOverlay() {
       '<div class="lb-tools">' +
         '<button type="button" id="lbZoomOut" title="缩小">−</button>' +
         '<span class="lb-pct" id="lbPct">—</span>' +
-        '<button type="button" id="lbZoomIn" title="放大（Ctrl+滚轮 / 双击）">＋</button>' +
+        '<button type="button" id="lbZoomIn" title="放大（Ctrl+滚轮 / 单击图片）">＋</button>' +
         '<button type="button" id="lbFit" title="铺满（完整显示，小图也放大）">铺满</button>' +
         '<button type="button" id="lbActual" title="原始尺寸 100%">100%</button>' +
         '<button type="button" class="lb-star" id="lbStar" title="收藏">☆</button>' +
@@ -11907,9 +11945,11 @@ function lbEnsureOverlay() {
 
   const hasMedia = () => !!LB.stage.querySelector('video,audio');
 
-  // 滚轮：普通滚轮切换图片；Ctrl+滚轮缩放当前图片
-  LB.stage.addEventListener('wheel', (e) => {
+  // 滚轮：普通滚轮切换图片（整层可触发）；Ctrl+滚轮缩放当前图片
+  ov.addEventListener('wheel', (e) => {
     if (e.ctrlKey) {
+      const z = LB.zoom;
+      if (!z || !z.ready) return;
       e.preventDefault();
       lbZoomStep(e.deltaY < 0 ? 1.25 : 1 / 1.25, e.clientX, e.clientY);
       return;
@@ -11918,20 +11958,25 @@ function lbEnsureOverlay() {
     e.preventDefault();
     const now = Date.now();
     if (now < (LB.wheelLock || 0)) return;
-    LB.wheelAcc = (LB.wheelAcc || 0) + e.deltaY;
-    if (Math.abs(LB.wheelAcc) >= 40) {
+    // deltaMode：0=像素 1=行（Firefox 每格 deltaY≈3）2=页
+    const unit = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 120 : 1;
+    LB.wheelAcc = (LB.wheelAcc || 0) + (e.deltaY || 0) * unit;
+    if (Math.abs(LB.wheelAcc) >= 20) {
       lbStep(LB.wheelAcc > 0 ? 1 : -1);
       LB.wheelAcc = 0;
-      LB.wheelLock = now + 160;
+      LB.wheelLock = now + 140;
     }
   }, { passive: false });
 
-  // 双击图片：放大（约 2.5 倍或 100%）/ 还原默认
-  LB.stage.addEventListener('dblclick', (e) => {
-    if (!e.target.classList || !e.target.classList.contains('lb-img')) return;
-    e.preventDefault();
+  // 单击图片：放大（约 2.5 倍或 100%）/ 已放大则还原默认；拖拽（平移/滑动）后不触发
+  LB.stage.addEventListener('click', (e) => {
+    const onImg = (e.target.classList && e.target.classList.contains('lb-img'))
+                  || LB.pdOnImg;
+    if (!onImg) return;
+    if (Date.now() - (LB.lastDragAt || 0) < 250) return;
     const z = LB.zoom;
     if (!z || !z.ready) return;
+    e.preventDefault();
     if (z.scale > z.base + 0.001) lbZoomResetCurrent();
     else lbZoomTo(Math.max(1, z.base * 2.5), e.clientX, e.clientY);
   });
@@ -11940,6 +11985,7 @@ function lbEnsureOverlay() {
   let pd = null;
   LB.stage.addEventListener('pointerdown', (e) => {
     if (e.target.closest && e.target.closest('video,audio,button,.lb-remux,.lb-rail,.lb-strip,.lb-top,.lb-bottom')) return;
+    LB.pdOnImg = !!(e.target.classList && e.target.classList.contains('lb-img'));
     const z = LB.zoom;
     if (z && z.ready && z.scale > z.base + 0.001) {
       pd = { mode: 'pan', x: e.clientX, y: e.clientY, ox: z.x, oy: z.y };
@@ -11951,7 +11997,10 @@ function lbEnsureOverlay() {
     }
   });
   LB.stage.addEventListener('pointermove', (e) => {
-    if (!pd || pd.mode !== 'pan' || !LB.zoom) return;
+    if (!pd) return;
+    if (Math.abs(e.clientX - pd.x) > 5 || Math.abs(e.clientY - pd.y) > 5)
+      LB.lastDragAt = Date.now();
+    if (pd.mode !== 'pan' || !LB.zoom) return;
     const z = LB.zoom;
     z.x = pd.ox + e.clientX - pd.x;
     z.y = pd.oy + e.clientY - pd.y;
@@ -11967,8 +12016,10 @@ function lbEnsureOverlay() {
     const dx = e.clientX - p.x, dy = e.clientY - p.y;
     const dt = Date.now() - p.t;
     if (dy > 120 && Math.abs(dy) > Math.abs(dx) * 1.5 && dt < 700) { closeLightbox(); return; }
-    if (Math.abs(dx) > 80 && Math.abs(dx) > Math.abs(dy) * 1.2 && dt < 700)
+    if (Math.abs(dx) > 80 && Math.abs(dx) > Math.abs(dy) * 1.2 && dt < 700) {
+      LB.lastDragAt = Date.now();
       lbStep(dx < 0 ? 1 : -1);
+    }
   };
   LB.stage.addEventListener('pointerup', pdUp);
   LB.stage.addEventListener('pointercancel', pdUp);
@@ -12015,6 +12066,8 @@ function openLightbox(index, fromEl) {
   LB.wheelAcc = 0;
   LB.stage.innerHTML = '';
   LB.stripBody.innerHTML = '';
+  LB.stripWin = { from: -1, to: -1 };
+  LB.stripCurEl = null;
   if (LB.railBubble) LB.railBubble.hidden = true;
   lbRailRebuild();
   const startIdx = src.kind === 'grouped'
@@ -12032,6 +12085,8 @@ function closeLightbox() {
   clearTimeout(LB.jumpTimer);
   if (LB.stage) LB.stage.innerHTML = '';
   if (LB.stripBody) LB.stripBody.innerHTML = '';
+  LB.stripWin = { from: -1, to: -1 };
+  LB.stripCurEl = null;
   if (LB.overlay) LB.overlay.style.display = 'none';
   if (LB.railTrack) LB.railTrack.querySelectorAll('.lb-rail-tick').forEach(t => t.remove());
   if (LB.railThumb) LB.railThumb.style.top = '0%';

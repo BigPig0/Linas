@@ -1432,7 +1432,8 @@ void CApiServer::ServeThumb(const std::string& query, uvNetPlus::Http::CHttpResp
         SendError(response, 404, "not found");
         return;
     }
-    SendBinary(response, 200, "image/png", body);
+    SendBinary(response, 200, "image/png", body,
+               "Cache-Control: private, max-age=604800\r\n");
 }
 
 /** 看图预览任务：线程池里生成渐进式 JPEG，回调回到事件循环线程后应答。

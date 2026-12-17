@@ -453,15 +453,16 @@ pre.logs { max-height: 420px; overflow: auto; background: #1f2328; color: #d5d8d
   display: flex; align-items: center; justify-content: center; overflow: hidden;
   touch-action: none; z-index: 1; }
 #lightbox .lb-stage img.lb-img { max-width: none; max-height: none; display: block;
-  position: relative; z-index: 1; opacity: 0; transition: opacity .25s ease;
+  position: relative; z-index: 1; opacity: 0; transition: opacity .18s ease;
   user-select: none; -webkit-user-drag: none; will-change: transform;
   transform-origin: center center; box-shadow: 0 8px 34px rgba(0,0,0,.55); }
 #lightbox .lb-stage img.lb-img.lb-loaded { opacity: 1; }
-#lightbox .lb-blur { position: absolute; inset: 0; background-size: cover;
-  background-position: center; filter: blur(26px) saturate(1.05);
-  transform: scale(1.05); opacity: .85; pointer-events: none;
-  transition: opacity .4s ease; }
-#lightbox .lb-blur.lb-done { opacity: 0; }
+/* blur-up 垫底：只按图片比例居中显示（不铺满整块黑底），且仅在慢加载时出现 */
+#lightbox .lb-blur { position: absolute; inset: 0; background-size: contain;
+  background-position: center; background-repeat: no-repeat;
+  filter: blur(18px); opacity: 0; pointer-events: none;
+  transition: opacity .2s ease; }
+#lightbox .lb-blur.lb-show { opacity: .85; }
 #lightbox .lb-stage.panning { cursor: grabbing; }
 #lightbox .lb-loading { color: #8a919b; font-size: 14px; }
 #lightbox .lb-media-video { display: flex; flex-direction: column; gap: 10px; align-items: center;
@@ -482,10 +483,11 @@ pre.logs { max-height: 420px; overflow: auto; background: #1f2328; color: #d5d8d
 #lightbox .lb-strip-btn:hover { background: linear-gradient(180deg, rgba(255,255,255,.34), rgba(255,255,255,.14)); }
 #lightbox .lb-strip-btn:active { transform: translateY(1px);
   box-shadow: inset 0 1px 3px rgba(0,0,0,.45), 0 1px 2px rgba(0,0,0,.3); }
-#lightbox .lb-strip-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column;
-  gap: 5px; overflow-y: auto; scrollbar-width: none; padding: 1px; }
+#lightbox .lb-strip-body { position: relative; flex: 1 1 auto; min-height: 0;
+  display: flex; flex-direction: column; gap: 5px; overflow-y: auto;
+  scrollbar-width: none; padding: 1px; }
 #lightbox .lb-strip-body::-webkit-scrollbar { display: none; }
-#lightbox .lb-thumb { flex: 1 1 0; min-height: 22px; max-height: 96px; border-radius: 6px;
+#lightbox .lb-thumb { flex: none; height: 58px; border-radius: 6px;
   overflow: hidden; cursor: pointer; position: relative; opacity: .75;
   outline: 1px solid rgba(255,255,255,.14); background: rgba(255,255,255,.04); }
 #lightbox .lb-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
