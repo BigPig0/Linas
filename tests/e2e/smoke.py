@@ -4797,7 +4797,19 @@ def main():
                     _con.close()
                 except Exception as exc:              # noqa: BLE001
                     rows = ["查询数据库失败: %s" % exc]
-                diag = "队列=%r 媒体库=%r" % (qtext[-400:], rows)
+                rel_logs = []
+                try:
+                    lf = json.loads(http("GET", base + "/api/logs?lines=1",
+                                         token=token)[1]).get("file", "")
+                    if lf and os.path.exists(lf):
+                        text = open(lf, encoding="utf-8", errors="replace").read()
+                        keys = ("IMG_9001", "上传队列", "上传索引", "扫描器忙",
+                                "媒体库索引完成", "相册归档", "媒体目录扫描完成")
+                        rel_logs = [ln for ln in text.splitlines()
+                                    if any(k in ln for k in keys)][-15:]
+                except Exception as exc:              # noqa: BLE001
+                    rel_logs = ["读取日志失败: %s" % exc]
+                diag = "队列=%r 媒体库=%r 日志=%r" % (qtext[-400:], rows, rel_logs)
                 log("诊断：%s" % diag)
                 check(False, "上传后秒级进入媒体库（队列索引）[%s]" % diag)
             else:
