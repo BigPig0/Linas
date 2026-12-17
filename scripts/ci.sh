@@ -17,7 +17,13 @@ FAIL=0
 
 step() { printf '\n\033[1m== %s ==\033[0m\n' "$*"; }
 ok()   { printf '  \033[32m[ok]\033[0m %s\n' "$*"; }
-bad()  { printf '  \033[31m[FAIL]\033[0m %s\n' "$*"; FAIL=1; }
+bad()  {
+    printf '  \033[31m[FAIL]\033[0m %s\n' "$*"
+    FAIL=1
+    if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+        printf '::error::%s\n' "$*"
+    fi
+}
 
 annotate_errors() {
     if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
@@ -31,10 +37,15 @@ annotate_errors() {
 show_failures() {
     local lines
     lines="$(grep -a '\[FAIL\]' "$1" | head -"${2:-20}" || true)"
-    [ -n "$lines" ] || return 0
-    printf '%s\n' "$lines"
-    if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
-        printf '%s\n' "$lines" | sed 's/^/::error::/'
+    if [ -z "$lines" ]; then
+        # 测试进程可能崩溃/异常退出（无 [FAIL] 行）：给出日志末尾上下文
+        lines="$(tail -30 "$1" || true)"
+    fi
+    if [ -n "$lines" ]; then
+        printf '%s\n' "$lines"
+        if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+            printf '%s\n' "$lines" | sed 's/^/::error::/'
+        fi
     fi
 }
 
