@@ -4783,7 +4783,25 @@ def main():
                                 if os.path.basename(m["path"]) == "IMG_9001.jpg"), None)
                 if indexed:
                     break
-            check(indexed is not None, "上传后秒级进入媒体库（队列索引）")
+            if indexed is None:
+                try:
+                    qpath = os.path.join(work, "media-queue.txt")
+                    qtext = open(qpath, encoding="utf-8", errors="replace").read()
+                except Exception as exc:              # noqa: BLE001
+                    qtext = "读取队列失败: %s" % exc
+                try:
+                    import sqlite3 as _sqlite3
+                    _con = _sqlite3.connect(os.path.join(data_dir, "linas.db"))
+                    rows = [r[0] for r in _con.execute(
+                        "SELECT path FROM media ORDER BY path").fetchall()]
+                    _con.close()
+                except Exception as exc:              # noqa: BLE001
+                    rows = ["查询数据库失败: %s" % exc]
+                diag = "队列=%r 媒体库=%r" % (qtext[-400:], rows)
+                log("诊断：%s" % diag)
+                check(False, "上传后秒级进入媒体库（队列索引）[%s]" % diag)
+            else:
+                check(True, "上传后秒级进入媒体库（队列索引）")
             if indexed:
                 check(indexed.get("taken"), "上传照片的 EXIF 已解析")
             code, _, _ = dav_http("PUT", "/public/" + nested, payload, auth=False,
@@ -4791,7 +4809,7 @@ def main():
             check(code == 204, "重复上传同内容返回 204（幂等）")
             items = json.loads(http("GET", base + "/api/media?limit=500", token=token)[1])
             same = [m for m in items if os.path.basename(m["path"]) == "IMG_9001.jpg"]
-            check(len(same) == 1, "重复上传不产生副本")
+            check(len(same) == 1, "重复上传不产生副本（实际 %d）" % len(same))
             leftovers = [f for _, _, fs in os.walk(media) for f in fs if ".linas-part" in f]
             check(not leftovers, "没有残留的半成品临时文件")
 
