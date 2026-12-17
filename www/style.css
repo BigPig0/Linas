@@ -431,34 +431,59 @@ pre.logs { max-height: 420px; overflow: auto; background: #1f2328; color: #d5d8d
 #lightbox .lb-title { flex: 1 1 auto; min-width: 0; font-size: 13px; color: #cfd3d8;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #lightbox .lb-tools { display: flex; align-items: center; gap: 6px; flex: none; }
-#lightbox .lb-tools button { background: rgba(255,255,255,.12); color: #fff; border: 0;
-  border-radius: 8px; cursor: pointer; font-size: 15px; line-height: 1; padding: 7px 10px;
-  min-width: 34px; }
-#lightbox .lb-tools button:hover { background: rgba(255,255,255,.26); }
+#lightbox .lb-tools button { color: #fff; cursor: pointer; font-size: 15px; line-height: 1;
+  padding: 7px 10px; min-width: 34px; border-radius: 8px;
+  border: 1px solid rgba(255,255,255,.22);
+  background: linear-gradient(180deg, rgba(255,255,255,.24), rgba(255,255,255,.07));
+  backdrop-filter: blur(5px);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.28), 0 2px 6px rgba(0,0,0,.35); }
+#lightbox .lb-tools button:hover { background: linear-gradient(180deg, rgba(255,255,255,.34), rgba(255,255,255,.14)); }
+#lightbox .lb-tools button:active { transform: translateY(1px);
+  box-shadow: inset 0 1px 3px rgba(0,0,0,.45), 0 1px 2px rgba(0,0,0,.3); }
+#lightbox .lb-tools button:disabled { opacity: .38; cursor: default; }
+#lightbox .lb-tools button { font-size: 13px; }
+#lightbox .lb-tools #lbZoomIn, #lightbox .lb-tools #lbZoomOut { font-size: 15px; }
 #lightbox .lb-tools .lb-star { font-size: 18px; }
 #lightbox .lb-tools .lb-star.on { color: #fbbf24; }
-#lightbox .lb-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden;
-  -webkit-overflow-scrolling: touch; padding-right: 18px; }
-#lightbox .lb-sec-head { display: flex; align-items: center; gap: 8px; padding: 10px 14px 4px;
-  color: #b9bec6; font-size: 13px; font-weight: 600; letter-spacing: .02em; }
-#lightbox .lb-sec-count { color: #7f8791; font-weight: 400; font-size: 12px; margin-left: auto; }
-#lightbox .lb-placeholder { display: flex; align-items: center; justify-content: center;
-  max-height: 70vh; border: 1px dashed rgba(255,255,255,.18); border-radius: 8px;
-  margin: 8px 14px; color: #8a919b; font-size: 13px; }
-#lightbox .lb-item { display: flex; flex-direction: column; align-items: center;
-  padding: 14px 0 22px; }
-#lightbox .lb-frame { position: relative; display: flex; align-items: center;
-  justify-content: center; max-width: 100%; overflow: hidden; border-radius: 6px;
-  background: #000; }
-#lightbox .lb-frame img.lb-img { display: block; max-width: min(92vw, 1600px);
-  max-height: 82vh; width: auto; height: auto; object-fit: contain;
-  transition: transform .12s ease; touch-action: pan-y; user-select: none;
-  -webkit-user-drag: none; }
-#lightbox .lb-frame video { max-width: min(92vw, 1600px); max-height: 78vh; background: #000; }
-#lightbox .lb-frame .lb-audio { display: flex; flex-direction: column; gap: 12px; align-items: center;
-  padding: 32px 48px; background: #1c1c1c; border-radius: 8px; margin: 20px 0; }
-#lightbox .lb-frame .lb-audio audio { width: 420px; max-width: 80vw; }
-#lightbox .lb-more { text-align: center; font-size: 12px; color: #7f8791; padding: 8px 0 18px; }
+#lightbox .lb-pct { min-width: 46px; text-align: center; font-size: 12px; color: #e6eaee;
+  background: rgba(255,255,255,.10); border: 1px solid rgba(255,255,255,.14);
+  border-radius: 7px; padding: 5px 6px; font-variant-numeric: tabular-nums; }
+#lightbox .lb-stage { position: absolute; left: 100px; right: 36px; top: 50px; bottom: 42px;
+  display: flex; align-items: center; justify-content: center; overflow: hidden;
+  touch-action: none; z-index: 1; }
+#lightbox .lb-stage img.lb-img { max-width: none; max-height: none; display: block;
+  user-select: none; -webkit-user-drag: none; will-change: transform;
+  transform-origin: center center; box-shadow: 0 8px 34px rgba(0,0,0,.55); }
+#lightbox .lb-stage.panning { cursor: grabbing; }
+#lightbox .lb-loading { color: #8a919b; font-size: 14px; }
+#lightbox .lb-media-video { display: flex; flex-direction: column; gap: 10px; align-items: center;
+  max-width: 96%; }
+#lightbox .lb-media-video video { max-width: 100%; max-height: calc(100vh - 150px);
+  background: #000; border-radius: 4px; }
+#lightbox .lb-media-audio { display: flex; flex-direction: column; gap: 14px; align-items: center;
+  padding: 30px 44px; background: #1c1c1c; border-radius: 8px; }
+#lightbox .lb-media-audio .lb-audio-name { color: #dfe3e8; font-size: 14px; }
+#lightbox .lb-media-audio audio { width: 420px; max-width: 80vw; }
+#lightbox .lb-strip { position: absolute; left: 10px; top: 50px; bottom: 44px; width: 84px;
+  display: flex; flex-direction: column; gap: 6px; z-index: 4; }
+#lightbox .lb-strip-btn { flex: none; height: 30px; border-radius: 8px; cursor: pointer;
+  color: #fff; font-size: 13px; line-height: 1; border: 1px solid rgba(255,255,255,.22);
+  background: linear-gradient(180deg, rgba(255,255,255,.24), rgba(255,255,255,.07));
+  backdrop-filter: blur(5px); touch-action: none; user-select: none;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.28), 0 2px 6px rgba(0,0,0,.35); }
+#lightbox .lb-strip-btn:hover { background: linear-gradient(180deg, rgba(255,255,255,.34), rgba(255,255,255,.14)); }
+#lightbox .lb-strip-btn:active { transform: translateY(1px);
+  box-shadow: inset 0 1px 3px rgba(0,0,0,.45), 0 1px 2px rgba(0,0,0,.3); }
+#lightbox .lb-strip-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column;
+  gap: 5px; overflow-y: auto; scrollbar-width: none; padding: 1px; }
+#lightbox .lb-strip-body::-webkit-scrollbar { display: none; }
+#lightbox .lb-thumb { flex: 1 1 0; min-height: 24px; max-height: 72px; border-radius: 6px;
+  overflow: hidden; cursor: pointer; position: relative; opacity: .75;
+  outline: 1px solid rgba(255,255,255,.14); background: rgba(255,255,255,.04); }
+#lightbox .lb-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+#lightbox .lb-thumb.cur { outline: 2px solid var(--accent, #4f8cff); opacity: 1; }
+#lightbox .lb-thumb-ph { position: absolute; inset: 0; display: flex; align-items: center;
+  justify-content: center; color: #6f7883; font-size: 16px; }
 #lightbox .lb-bottom { flex: none; padding: 8px 52px 10px 14px; font-size: 13px; color: #b9bec6;
   text-align: center; background: rgba(0,0,0,.55); backdrop-filter: blur(8px);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; z-index: 5; }
