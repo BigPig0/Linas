@@ -19,6 +19,9 @@ triggers:
     tags:
       prefix:
         - v
+strategy:
+  # 同一流水线不并行：前一次未结束时后续触发等待，避免互相拖慢
+  blocking: true
 stages:
   - name: build-and-publish
     displayName: 构建发行包并发布
@@ -32,6 +35,7 @@ stages:
         commands:
           - |
             set -e
+            export GH_MIRROR_FIRST=1   # 国内 runner 优先 GitHub 加速镜像
             bash scripts/build-deps.sh
             cmake -S . -B build/Linas \
                   -DCMAKE_INSTALL_PREFIX="$HOME/install" -DCMAKE_BUILD_TYPE=Release \

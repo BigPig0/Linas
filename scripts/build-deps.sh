@@ -123,20 +123,50 @@ need_build() {   # need_build <prefix 内产物相对路径>；存在则跳过�
 }
 
 # github 直连在国内网络/云端 runner 常超时中断；gh-proxy 反代实测可用（200）
-# 与 --http1.1（规避 h2 流中断 CANCEL）作为兜底链
+# GitHub Actions 默认直连优先、镜像兜底；Gitee Go / 国内环境自动改为镜像优先。
+# 显式控制：GH_MIRROR_FIRST=1 镜像优先，GH_MIRROR_FIRST=0 直连优先。
+if [ -z "${GH_MIRROR_FIRST:-}" ]; then
+    if [ -n "${GITEE_BRANCH:-}${GITEE_PIPELINE_NAME:-}${GITEE_PIPELINE_ID:-}${GITEE_BUILD_NUMBER:-}${GITEE_COMMIT:-}${GITEE_REPO_OWNER:-}${GITEE_REPO_NAME:-}" ]; then
+        GH_MIRROR_FIRST=1
+    else
+        GH_MIRROR_FIRST=0
+    fi
+fi
+if [ "$GH_MIRROR_FIRST" = "1" ]; then
+    log "检测到 Gitee/国内环境或已指定 GH_MIRROR_FIRST=1：GitHub 资源优先走镜像"
+fi
+
 GH_MIRRORS=("https://gh-proxy.com/")
 
-mirror_urls() {  # mirror_urls <url> → 依次输出：原 URL + github URL 的镜像变体
+mirror_urls() {  # mirror_urls <url> → 输出 GitHub URL 的候选链（镜像优先或直连优先）
     local url="$1" m
-    printf '%s\n' "$url"
     case "$url" in
         https://github.com/*)
             local p="${url#https://github.com/}"
-            for m in "${GH_MIRRORS[@]}"; do
-                printf '%s\n' "${m}https://github.com/$p"
-            done
+            if [ "$GH_MIRROR_FIRST" = "1" ]; then
+                for m in "${GH_MIRRORS[@]}"; do
+                    printf '%s\n' "${m}https://github.com/$p"
+                done
+                printf '%s\n' "$url"
+            else
+                printf '%s\n' "$url"
+                for m in "${GH_MIRRORS[@]}"; do
+                    printf '%s\n' "${m}https://github.com/$p"
+                done
+            fi
+            ;;
+        *)
+            printf '%s\n' "$url"
             ;;
     esac
+}
+
+clone_repo() {   # clone_repo <git clone 参数...>；单次尝试限时 5 分钟，避免卡死
+    if command -v timeout >/dev/null 2>&1; then
+        timeout 300 git clone "$@"
+    else
+        git clone "$@"
+    fi
 }
 
 gclone() {       # gclone <url> <dir> [额外 git 参数]
@@ -145,10 +175,11 @@ gclone() {       # gclone <url> <dir> [额外 git 参数]
         log "复用已有克隆 $(basename "$dir")"
         return 0
     fi
-    local u n tried
+    local u n
     for u in $(mirror_urls "$url"); do
+        log "克隆 $(basename "$dir") ← $u"
         for n in 1 2 3; do
-            if git clone --depth 1 --quiet "$@" "$u" "$dir" 2>/dev/null; then
+            if clone_repo --depth 1 --quiet "$@" "$u" "$dir" 2>/dev/null; then
                 return 0
             fi
             rm -rf -- "$dir"
@@ -172,7 +203,8 @@ fetch() {        # fetch <url> <保存文件名>
         # --http1.1：github 的 h2 长下载易被中途 CANCEL（runner 实测）；
         # -C - 断点续传配合 --retry 应对慢网
         if curl -fL --http1.1 --retry 3 --retry-delay 3 -C - \
-                --connect-timeout 30 -o "$out.tmp" "$u" 2>/dev/null \
+                --connect-timeout 30 --speed-limit 1024 --speed-time 60 \
+                -o "$out.tmp" "$u" 2>/dev/null \
                 && [ -s "$out.tmp" ]; then
             mv "$out.tmp" "$out"
             return 0
@@ -393,8 +425,16 @@ fi
 # ---- mbedtls 4.3.0（uvnetplus TLS 后端；构建需 python3 + jsonschema/jinja2）----
 if need_build lib/libmbedtls.a; then
     log "构建 mbedtls 4.3.0"
-    gclone "https://github.com/Mbed-TLS/mbedtls.git" "$SRCS/mbedtls" \
-        --branch v4.3.0 --recurse-submodules --shallow-submodules
+    gclone "https://github.com/Mbed-TLS/mbedtls.git" "$SRCS/mbedtls" --branch v4.3.0
+    # 子模块在 .gitmodules 里写死 github.com：镜像优先时给本仓库配置 URL 重写
+    if [ "$GH_MIRROR_FIRST" = "1" ]; then
+        for m in "${GH_MIRRORS[@]}"; do
+            git -C "$SRCS/mbedtls" config \
+                "url.${m}https://github.com/.insteadOf" "https://github.com/"
+        done
+    fi
+    git -C "$SRCS/mbedtls" submodule update --init --recursive --depth 1 \
+        || die "mbedtls 子模块拉取失败"
     for m in mbedtls psa everest p256m; do
         rm -rf -- "$INSTALL/include/$m"
     done

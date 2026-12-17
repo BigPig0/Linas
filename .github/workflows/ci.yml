@@ -7,6 +7,10 @@
 # 日常回归也可用 `bash scripts/ci.sh`（与工作流执行同样的步骤）。
 name: ci
 
+concurrency:
+  group: ci-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
 on:
   push:
     branches: [master, main]

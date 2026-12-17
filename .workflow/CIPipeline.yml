@@ -21,6 +21,9 @@ triggers:
     branches:
       include:
         - main
+strategy:
+  # 同一流水线不并行：前一次未结束时后续触发等待，避免互相拖慢
+  blocking: true
 stages:
   - name: build-and-test
     displayName: 构建与测试
@@ -36,6 +39,7 @@ stages:
             set -e
             # build-deps.sh 自带环境自愈（按需 apt 安装 nasm/uuid-dev/boost/python 模块等），
             # 产物装到 $HOME/install（与 cmake/LinasDeps.cmake 的默认查找前缀一致）。
+            export GH_MIRROR_FIRST=1   # 国内 runner 优先 GitHub 加速镜像
             bash scripts/build-deps.sh
             cmake -S . -B build/Linas \
                   -DCMAKE_INSTALL_PREFIX="$HOME/install" -DCMAKE_BUILD_TYPE=Release
