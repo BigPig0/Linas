@@ -11402,7 +11402,7 @@ function lbListFromGrouped(src) {
     },
     groups() { return secs.map(s => ({ label: s.label, count: s.count, start: s.start })); },
     prefetch(i) {
-      for (const d of [1, -1]) {
+      for (const d of [1, 2, 3, 4, 5, -1, -2]) {
         this.ensure(i + d).then(f => {
           if (f && f.kind === 'image') preloadImage(mediaFileUrl(f.path));
         }).catch(() => {});
@@ -11461,7 +11461,7 @@ function lbListFromStream(src) {
       return arr;
     },
     prefetch(i) {
-      for (const d of [1, -1]) {
+      for (const d of [1, 2, 3, 4, 5, -1, -2]) {
         this.ensure(i + d).then(f => {
           if (f && f.kind === 'image') preloadImage(mediaFileUrl(f.path));
         }).catch(() => {});
@@ -11682,7 +11682,7 @@ async function lbToggleStar() {
 function lbStripCount() {
   const h = LB.stripBody ? LB.stripBody.clientHeight : 0;
   let n = h > 20 ? Math.floor(h / LB_STRIP_TH) : 13;
-  n = Math.max(5, Math.min(15, n));
+  n = Math.max(7, Math.min(41, n));
   if (n % 2 === 0) n -= 1;
   return n;
 }
@@ -11707,17 +11707,26 @@ function lbRenderStrip() {
     ph.textContent = f ? (f.kind === 'video' ? '▶' : f.kind === 'audio' ? '♪' : '·') : '···';
     d.appendChild(ph);
     const setImg = (g) => {
-      if (!g || g.kind !== 'image' || !g.thumb || !d.isConnected) return;
+      if (!g || g.kind !== 'image' || !g.thumb) return;
       const img = document.createElement('img');
       img.loading = 'lazy';
       img.decoding = 'async';
       img.src = mediaThumbOf(g);
       d.insertBefore(img, d.firstChild);
     };
-    if (f) setImg(f);
-    else LB.list.ensure(k).then(setImg).catch(() => {});
     d.onclick = () => lbShow(k);
     box.appendChild(d);
+    if (f) setImg(f);
+    else LB.list.ensure(k).then(setImg).catch(() => {});
+  }
+  // 可见范围之外的邻域也预取缩略图（快速切换/滚动时立即可显示）
+  for (let k = Math.max(0, i - 20); k <= Math.min(total - 1, i + 20); ++k) {
+    if (k >= from && k <= to) continue;
+    const pf = LB.list.itemAt(k);
+    if (pf && pf.kind === 'image' && pf.thumb) preloadImage(mediaThumbOf(pf));
+    else LB.list.ensure(k).then(g => {
+      if (g && g.kind === 'image' && g.thumb) preloadImage(mediaThumbOf(g));
+    }).catch(() => {});
   }
   const cur = box.querySelector('.lb-thumb.cur');
   if (cur) {
@@ -12174,6 +12183,7 @@ function preloadImage(url) {
   const img = new Image();
   img.decoding = 'async';
   img.src = url;
+  if (img.decode) img.decode().catch(() => {});
 }
 
 /** 灯箱底部说明（当前条目） */
