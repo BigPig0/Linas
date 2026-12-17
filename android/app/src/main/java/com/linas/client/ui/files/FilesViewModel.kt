@@ -13,6 +13,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.linas.api.ApiException
 import com.linas.api.FavoriteTag
 import com.linas.api.FileEntry
+import com.linas.api.FileEntryDetail
 import com.linas.api.FileFavorite
 import com.linas.api.FileRoot
 import com.linas.api.FileSearchHit
@@ -157,6 +158,13 @@ class FilesViewModel(
             _state.update { it.copy(message = "已重命名为「$target」") }
             refresh()
         }
+    }
+
+    /** 单条目属性（文件或挂载目录；弹窗内调用，不改动列表状态）。 */
+    suspend fun entryDetail(entry: FileEntry): FileEntryDetail {
+        val current = _state.value
+        val root = current.root ?: throw IllegalStateException("位置已关闭")
+        return api.entryDetail(root, FsPaths.child(current.path, entry.name))
     }
 
     /** 目录属性：递归统计（弹窗内调用，不改动列表状态）。 */

@@ -140,6 +140,24 @@ data class FileEntry(
     val mtime: Long = 0,
 )
 
+/** `GET /api/files/entry`：单条目详情（挂载点由 `/api/mounts/stat` 裁剪填充）。 */
+@Serializable
+data class FileEntryDetail(
+    val name: String = "",
+    val path: String = "",
+    val root: String = "",
+    val share: String = "",
+    val owner: String = "",
+    val isDir: Boolean = false,
+    val size: Long = 0,
+    val mtime: Long = 0,
+    val version: Long = 0,
+    val hash: String = "",
+    val favorite: Boolean = false,
+    val versionCount: Int = 0,
+    val id: Long = 0,
+)
+
 @Serializable
 data class FileListing(
     val path: String = "",

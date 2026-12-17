@@ -207,6 +207,38 @@ class LinasApi(
         }
     }
 
+    /**
+     * 单条目详情：网盘/共享走 `/api/files/entry`（含 owner/version/hash/favorite/versionCount），
+     * 挂载点走 `/api/mounts/stat`（仅 name/isDir/size/mtime，其余字段留空）。
+     */
+    suspend fun entryDetail(root: FileRoot, path: String): FileEntryDetail = io {
+        if (root.isMount) {
+            val entry: FileEntry = json.decodeFromString(
+                http.execute(
+                    http.buildRequest(
+                        "/api/mounts/stat?mount=${mountId(root)}&path=${encode(path)}"
+                    )
+                )
+            )
+            FileEntryDetail(
+                name = entry.name,
+                path = path,
+                root = root.key,
+                isDir = entry.isDir,
+                size = entry.size,
+                mtime = entry.mtime,
+            )
+        } else {
+            json.decodeFromString(
+                http.execute(
+                    http.buildRequest(
+                        "/api/files/entry?share=${encode(root.key)}&path=${encode(path)}"
+                    )
+                )
+            )
+        }
+    }
+
     /** 目录递归统计（文件数/子目录数/总大小）；挂载点没有这个接口。 */
     suspend fun fileStats(root: FileRoot, path: String): FsStats = io {
         check(!root.isMount) { "挂载点不支持目录统计" }

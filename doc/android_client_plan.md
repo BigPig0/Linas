@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-17（P0–P51 代码落地）
+> 版本：2026-12-17（P0–P52 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -117,6 +117,7 @@
 | P49 | 影视批量在线刮削与刮削状态（/api/videos/scrape、scrape/status） | 代码完成 |
 | P50 | 存储与磁盘页：容量、SMART 健康/明细与 RAID 状态（/api/disks、/api/storage/*） | 代码完成 |
 | P51 | 服务器备份任务页：查看/立即执行/取消/完整校验与历史（/api/backup/tasks、run、cancel、verify、history） | 代码完成 |
+| P52 | 单条目属性弹窗：网盘/共享文件与挂载点条目（/api/files/entry、/api/mounts/stat） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -675,6 +676,14 @@ Android 侧：
     不一致/缺失/大小不符/无摘要/不可读/多余/坏块计数与 problems 明细（最多 100 条）；
   - 有任务运行或校验中时每 2 秒轮询任务列表（最多 150 轮 / 5 分钟）。
 - `/api/backup/verify/history` 已在 `LinasApi` 预留，后续恢复/浏览页可复用。
+
+### P52 落地点（单条目属性）
+
+- 网盘/共享文件行菜单加「属性」→ `GET /api/files/entry?share=&path=` 弹窗显示
+  名称、类型、大小、修改时间、位置（share/root）、路径、所有者、版本、历史版本数、
+  SHA-1 与是否收藏（挂载点目录菜单也加「属性」，走 `GET /api/mounts/stat`，
+  仅显示名称/类型/大小/修改时间/路径）。
+- 非挂载目录仍保留原「属性与最近活动」（stats + activity），不重复展示。
 
 ## 6. 未定事项
 

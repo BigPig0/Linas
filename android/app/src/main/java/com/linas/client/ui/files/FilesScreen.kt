@@ -77,6 +77,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.linas.api.FileEntry
+import com.linas.api.FileEntryDetail
 import com.linas.api.FileFavorite
 import com.linas.api.FileRoot
 import com.linas.api.FileSearchHit
@@ -270,6 +271,7 @@ private fun Browser(
     var moveTarget by remember { mutableStateOf<FileEntry?>(null) }
     var batchDelete by remember { mutableStateOf(false) }
     var infoTarget by remember { mutableStateOf<FileEntry?>(null) }
+    var detailTarget by remember { mutableStateOf<FileEntry?>(null) }
     var mountTaskOpen by remember { mutableStateOf(false) }
     var mountTasksOpen by remember { mutableStateOf(false) }
     var pushOpen by remember { mutableStateOf(false) }
@@ -456,12 +458,14 @@ private fun Browser(
                         canMove = state.writable && state.root?.isMount == false,
                         canSelect = state.writable,
                         canInfo = state.root?.isMount == false && entry.isDir,
+                        canDetail = state.root?.isMount == true || !entry.isDir,
                         canSaveToLinas = state.root?.isMount == true && state.root?.mountId != null,
                         canCopyMount = state.root?.isMount == true &&
                             state.root?.mountId != null && state.writable,
                         onSaveToLinas = { saveTarget = entry },
                         onCopyMount = { copyMountTarget = entry },
                         onInfo = { infoTarget = entry },
+                        onDetail = { detailTarget = entry },
                         selectionMode = state.selectionMode,
                         selected = entry.name in state.selected,
                         onSelectMode = { viewModel.startSelection(entry) },
@@ -512,6 +516,14 @@ private fun Browser(
             loadStats = { viewModel.fileStats(entry) },
             loadActivity = { viewModel.fileActivity(entry) },
             onDismiss = { infoTarget = null },
+        )
+    }
+
+    detailTarget?.let { entry ->
+        EntryInfoDialog(
+            entry = entry,
+            load = { viewModel.entryDetail(entry) },
+            onDismiss = { detailTarget = null },
         )
     }
 
@@ -1119,11 +1131,13 @@ private fun FileRow(
     canMove: Boolean,
     canSelect: Boolean,
     canInfo: Boolean,
+    canDetail: Boolean,
     canSaveToLinas: Boolean,
     canCopyMount: Boolean,
     onSaveToLinas: () -> Unit,
     onCopyMount: () -> Unit,
     onInfo: () -> Unit,
+    onDetail: () -> Unit,
     selectionMode: Boolean,
     selected: Boolean,
     onSelectMode: () -> Unit,
@@ -1199,6 +1213,15 @@ private fun FileRow(
                         onClick = {
                             menuOpen = false
                             onInfo()
+                        },
+                    )
+                }
+                if (canDetail) {
+                    DropdownMenuItem(
+                        text = { Text("属性") },
+                        onClick = {
+                            menuOpen = false
+                            onDetail()
                         },
                     )
                 }
@@ -1586,6 +1609,84 @@ private fun changeOpLabel(op: String): String = when (op) {
 private fun canShareEntry(root: FileRoot?): Boolean =
     if (root?.isMount == true) root.mountId != null else root?.canShareLink == true
 
+/** 单条目属性：网盘文件显示 owner/版本/哈希/收藏，挂载点条目显示类型/大小/修改时间。 */
+@Composable
+private fun EntryInfoDialog(
+    entry: FileEntry,
+    load: suspend () -> FileEntryDetail,
+    onDismiss: () -> Unit,
+) {
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var detail by remember { mutableStateOf<FileEntryDetail?>(null) }
+
+    LaunchedEffect(entry.name) {
+        loading = true
+        error = null
+        try {
+            detail = load()
+        } catch (e: Exception) {
+            error = e.message ?: "读取属性失败"
+        } finally {
+            loading = false
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("属性") },
+        text = {
+            Column(Modifier.fillMaxWidth()) {
+                if (loading) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+                error?.let {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                detail?.let { value ->
+                    val rows = buildList {
+                        add("名称" to value.name.ifEmpty { entry.name })
+                        add("类型" to if (value.isDir) "文件夹" else "文件")
+                        if (!value.isDir) add("大小" to formatSize(value.size))
+                        val mtime = formatStamp(value.mtime)
+                        if (mtime.isNotEmpty()) add("修改时间" to mtime)
+                        if (value.root.isNotBlank()) {
+                            add("位置" to (value.share.ifEmpty { value.root }))
+                        }
+                        if (value.path.isNotBlank()) add("路径" to "/" + value.path)
+                        if (value.owner.isNotBlank()) add("所有者" to value.owner)
+                        if (!value.isDir) {
+                            if (value.version > 0) add("版本" to "v${value.version}")
+                            if (value.versionCount > 0) add("历史版本" to "${value.versionCount} 个")
+                            if (value.hash.isNotBlank()) add("SHA-1" to value.hash)
+                            add("已收藏" to if (value.favorite) "是" else "否")
+                        }
+                    }
+                    rows.forEach { (label, text) ->
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.outline,
+                        )
+                        Text(
+                            text,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+    )
+}
+
+/** 目录属性：递归统计 + 最近 30 条变更（服务端 `/api/files/stats` + `/api/files/activity`）。 */
 @Composable
 private fun FolderInfoDialog(
     entry: FileEntry,
