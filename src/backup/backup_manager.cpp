@@ -409,7 +409,7 @@ bool CBackupManager::ExportSystem(const std::string& target, std::string& outDir
     const DbConfig cfg = CApplication::DatabaseConfig();
     bool dbOk = false;
     if(cfg.backend == DbBackend::Sqlite) {
-        // VACUUM INTO：一致性快照（不会带上 wal 里的半截数据）
+        // 在线备份 API：一致性快照（不会带上 wal 里的半截数据）
         if(m_db.IsOpen()) {
             std::string snapError;
             dbOk = m_db.SnapshotTo((dir / "linas.db").string(), snapError);

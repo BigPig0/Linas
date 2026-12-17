@@ -1,6 +1,7 @@
 #include "database.h"
 
 #include "ludb.h"
+#include <sqlite3.h>
 #include "ludb_sqlite.h"
 #include "ludb_mysql.h"
 #include "log.h"
@@ -138,19 +139,52 @@ bool CDatabase::SnapshotTo(const std::string& path, std::string& error) {
         error = "缺少目标路径";
         return false;
     }
-    // 目标路径里的单引号需要转义（SQL 字符串字面量）
-    std::string escaped;
-    escaped.reserve(path.size() + 8);
-    for(char c : path) {
-        if(c == '\'')
-            escaped.push_back('\'');
-        escaped.push_back(c);
-    }
-    if(!Execute("VACUUM INTO '" + escaped + "';")) {
-        error = "VACUUM INTO 失败（目标已存在或数据库被占用）";
+    if(m_dbName.empty()) {
+        error = "缺少源数据库路径";
         return false;
     }
-    return true;
+    // 用 sqlite3 在线备份 API 而非 VACUUM INTO：后者要求 SQLite 3.27+，
+    // 而 build-deps 里的 sqlite3 是 3.24（CI 依赖缓存）。
+    sqlite3* src = nullptr;
+    sqlite3* dst = nullptr;
+    int rc = sqlite3_open_v2(m_dbName.c_str(), &src, SQLITE_OPEN_READONLY, nullptr);
+    if(rc != SQLITE_OK) {
+        error = std::string("打开源数据库失败: ")
+            + (src != nullptr ? sqlite3_errmsg(src) : "未知错误");
+        if(src != nullptr)
+            sqlite3_close(src);
+        return false;
+    }
+    rc = sqlite3_open_v2(path.c_str(), &dst,
+                         SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr);
+    if(rc != SQLITE_OK) {
+        error = std::string("打开目标数据库失败: ")
+            + (dst != nullptr ? sqlite3_errmsg(dst) : "未知错误");
+        if(dst != nullptr)
+            sqlite3_close(dst);
+        sqlite3_close(src);
+        return false;
+    }
+    sqlite3_busy_timeout(src, 10000);
+    sqlite3_backup* backup = sqlite3_backup_init(dst, "main", src, "main");
+    if(backup == nullptr) {
+        error = std::string("初始化快照失败: ") + sqlite3_errmsg(dst);
+        sqlite3_close(dst);
+        sqlite3_close(src);
+        return false;
+    }
+    do {
+        rc = sqlite3_backup_step(backup, -1);
+    } while(rc == SQLITE_BUSY || rc == SQLITE_LOCKED);
+    const int finish = sqlite3_backup_finish(backup);
+    const bool ok = (rc == SQLITE_DONE && finish == SQLITE_OK);
+    if(!ok) {
+        error = std::string("写入快照失败: ")
+            + (finish == SQLITE_OK ? sqlite3_errmsg(src) : sqlite3_errmsg(dst));
+    }
+    sqlite3_close(dst);
+    sqlite3_close(src);
+    return ok;
 }
 
 bool CDatabase::Execute(const std::string& sql) {

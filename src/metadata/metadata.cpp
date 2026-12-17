@@ -1814,7 +1814,7 @@ std::vector<CMetadataStore::Album> CMetadataStore::ListAlbums(
             return albums;
         }
 
-        // 封面：一次窗口函数查询取回所有分组的封面
+        // 封面：每个分组按时间相关子查询取一条（不用窗口函数，兼容 SQLite 3.24）
         Query base;
         base.libs = libs;
         const std::string where = BuildWhere(base, m_db.Backend());
@@ -1828,9 +1828,10 @@ std::vector<CMetadataStore::Album> CMetadataStore::ListAlbums(
         }
         grpFilter += ")";
         const std::string coverSql =
-            "SELECT grp,path,thumb FROM (SELECT " + expr + " AS grp, path, thumb,"
-            " ROW_NUMBER() OVER (PARTITION BY " + expr + " ORDER BY " + kTimeExpr
-            + " DESC) AS rn FROM media WHERE " + where + grpFilter + ") t WHERE rn=1;";
+            "SELECT grp,path,thumb FROM (SELECT " + expr + " AS grp, path, thumb FROM media"
+            " WHERE " + where + grpFilter + ") c"
+            " WHERE c.path = (SELECT m2.path FROM media m2 WHERE m2." + expr + "=c.grp"
+            + libCond + " ORDER BY m2." + kTimeExpr + " DESC LIMIT 1);";
         auto rows = m_db.Query(coverSql);
         if(rows != nullptr) {
             while(rows->Next()) {

@@ -745,7 +745,7 @@ volume.move|volume.quota`。查询：`GET /api/audit?limit=&offset=&user=`（`us
   （数据库、配置、媒体索引都在库里）。
 - **导出**：`POST /api/backup/system/export {target}` → 生成
   `<target>/linas-system-<时间戳>/`，内含
-  * `linas.db`：**一致性快照**（sqlite 用 `VACUUM INTO`，不会带上 wal 里的半截数据；
+  * `linas.db`：**一致性快照**（sqlite 用 `sqlite3_backup` 在线备份 API，不会带上 wal 里的半截数据；
     MySQL 用 `mysqldump --single-transaction` 导出逻辑备份），
   * `linas.conf`：当前配置文件，
   * `manifest.json`：版本/后端/内容清单。

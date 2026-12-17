@@ -84,7 +84,7 @@ public:
     bool Execute(const std::string& sql);
 
     /**
-     * 一致性快照（仅 sqlite）：VACUUM INTO 生成数据库副本，
+     * 一致性快照（仅 sqlite）：用 sqlite3 在线备份 API 生成数据库副本，
      * 不会带上 wal 里的半截数据（系统状态导出用）。
      */
     bool SnapshotTo(const std::string& path, std::string& error);

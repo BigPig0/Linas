@@ -2233,13 +2233,17 @@ def main():
     with open(os.path.join(tv_season, "Show第1季第1集.srt"), "w", encoding="utf-8") as fh:
         fh.write("1\n00:00:01,000 --> 00:00:02,000\n你好\n")
 
-    # 音乐库：Artist/Album/NN - Title.wav（用 /usr/share/sounds 里的 WAV 复制）
+    # 音乐库：Artist/Album/NN - Title.wav（自行生成最小 WAV，不依赖系统测试音频）
+    import struct
+    import wave
     audio_album = os.path.join(audio_dir, "Test Artist", "Test Album")
     os.makedirs(audio_album, exist_ok=True)
-    tone = "/usr/share/sounds/alsa/Front_Center.wav"
     for idx, name in ((1, "01 - First Song.wav"), (2, "02 - Second Song.wav")):
-        if os.path.exists(tone):
-            shutil.copy(tone, os.path.join(audio_album, name))
+        with wave.open(os.path.join(audio_album, name), "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(8000)
+            wf.writeframes(b"".join(struct.pack("<h", 0) for _ in range(800)))
 
 
     web_port = free_port()
@@ -4193,7 +4197,7 @@ def main():
         exported = json.loads(body).get("dir", "") if code == 200 else ""
         check(code == 200 and os.path.isdir(exported), "导出系统状态到目录")
         if exported:
-            # 数据库快照：sqlite → linas.db（VACUUM INTO）；MySQL → linas.sql（mysqldump）
+            # 数据库快照：sqlite → linas.db（在线备份 API）；MySQL → linas.sql（mysqldump）
             db_artifacts = [a for a in ("linas.db", "linas.sql")
                             if os.path.exists(os.path.join(exported, a))]
             check(bool(db_artifacts), "导出包含数据库快照")
