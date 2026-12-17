@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-17（P0–P44 代码落地）
+> 版本：2026-12-17（P0–P45 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -110,6 +110,7 @@
 | P42 | 影视库路径筛选（/api/videos/paths，root=） | 代码完成 |
 | P43 | 手动匹配元数据与单条重新刮削（scrape/item、search、apply） | 代码完成 |
 | P44 | 挂载点分享链接（/api/mounts/links） | 代码完成 |
+| P45 | 挂载点离线下载与任务列表（/api/mounts/tasks） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -575,6 +576,18 @@ Android 侧：
   显示 `挂载 #id 路径`、完整 URL、过期时间与「下载 x/y 次」，点按复制，菜单撤销
   （`DELETE /api/mounts/links?token=`）。旧服务端没有该接口时分组为空、不影响原列表。
 - 服务端权限按挂载 ACL 的分享位（`kAclShare`）校验，无权时返回 403 用错误条提示。
+
+### P45 落地点（挂载点离线下载）
+
+- 挂载点目录标题下加「离线下载 / 任务」两个按钮：
+  - 「离线下载」需可写且 `root.mountId != null`：输入 http/https 地址后
+    `POST /api/mounts/tasks {url,mount,path}` 加到当前目录；
+  - 「任务」打开任务弹窗：`GET /api/mounts/tasks` 列表，按状态显示中文
+    （排队中 / 下载中 N% 或已下载大小 / 已完成 · 大小 / 失败 / 已取消），
+    排队与运行中显示进度条，失败显示 error；可按状态「取消」
+    （`POST /api/mounts/tasks/cancel {id}`，仅排队/运行中）或「删除」
+    （`DELETE /api/mounts/tasks?id=`，运行中隐藏），弹窗内可「刷新」。
+- 权限按挂载 ACL（上传位）与归属校验，失败由错误条提示。
 
 ## 6. 未定事项
 

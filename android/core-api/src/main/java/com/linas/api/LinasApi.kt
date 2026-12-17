@@ -1009,6 +1009,41 @@ class LinasApi(
         }
     }
 
+    /** 挂载点离线下载任务（管理员看全部，普通用户看自己的）。 */
+    suspend fun mountTasks(): List<MountTask> = io {
+        json.decodeFromString(http.execute(http.buildRequest("/api/mounts/tasks")))
+    }
+
+    /** 在挂载点内新建离线下载任务（http/https，服务端上限 4GB）。 */
+    suspend fun createMountTask(mountId: Long, path: String, url: String) {
+        io {
+            val body = json.encodeToString(MountTaskBody(url, mountId, path))
+            http.execute(
+                http.buildRequest("/api/mounts/tasks", "POST", body.toRequestBody(JSON_MEDIA))
+            )
+            Unit
+        }
+    }
+
+    /** 取消排队中的挂载任务（运行中服务端暂不支持取消）。 */
+    suspend fun cancelMountTask(id: Long) {
+        io {
+            val body = json.encodeToString(MountTaskCancelBody(id))
+            http.execute(
+                http.buildRequest("/api/mounts/tasks/cancel", "POST", body.toRequestBody(JSON_MEDIA))
+            )
+            Unit
+        }
+    }
+
+    /** 删除任务记录（运行中不可删）。 */
+    suspend fun deleteMountTask(id: Long) {
+        io {
+            http.execute(http.buildRequest("/api/mounts/tasks?id=$id", "DELETE"))
+            Unit
+        }
+    }
+
     /** 分享页完整地址（服务端返回的是 `/s/<token>` 相对路径）。 */
     fun shareUrl(link: ShareLink): String = absolute(link.url)
 

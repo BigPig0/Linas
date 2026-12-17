@@ -870,6 +870,30 @@ internal data class MountShareLinkBody(
     val maxDownloads: Int = 0,
 )
 
+/** `/api/mounts/tasks`：挂载点离线下载任务（status = queued/running/done/failed/cancelled）。 */
+@Serializable
+data class MountTask(
+    val id: Long = 0,
+    val url: String = "",
+    val mount: Long = 0,
+    val path: String = "",
+    val status: String = "",
+    val downloaded: Long = 0,
+    val total: Long = 0,
+    val error: String = "",
+    val createdBy: String = "",
+)
+
+@Serializable
+internal data class MountTaskBody(
+    val url: String,
+    val mount: Long,
+    val path: String,
+)
+
+@Serializable
+internal data class MountTaskCancelBody(val id: Long)
+
 // ---------- 回收站 ----------
 
 /**

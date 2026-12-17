@@ -20,6 +20,7 @@ import com.linas.api.FileVersionList
 import com.linas.api.FsChange
 import com.linas.api.FsStats
 import com.linas.api.FsPaths
+import com.linas.api.MountTask
 import com.linas.api.ShareLinkCreated
 import com.linas.client.AppContainer
 import com.linas.client.LinasApp
@@ -666,6 +667,34 @@ class FilesViewModel(
             }
         }
     }
+
+    // ---------- 挂载点离线下载 ----------
+
+    /** 把 [url] 加到当前挂载目录的离线下载队列（只支持 http/https）。 */
+    fun createMountTask(url: String) {
+        val current = _state.value
+        val root = current.root ?: return
+        val mountId = root.mountId
+        if (mountId == null) {
+            _state.update { it.copy(error = "该位置不支持离线下载") }
+            return
+        }
+        val clean = url.trim()
+        if (!clean.startsWith("http://") && !clean.startsWith("https://")) {
+            _state.update { it.copy(error = "只支持 http/https 链接") }
+            return
+        }
+        run {
+            api.createMountTask(mountId, current.path, clean)
+            _state.update { it.copy(message = "已加入离线下载队列") }
+        }
+    }
+
+    suspend fun mountTasks(): List<MountTask> = api.mountTasks()
+
+    suspend fun cancelMountTask(id: Long) = api.cancelMountTask(id)
+
+    suspend fun deleteMountTask(id: Long) = api.deleteMountTask(id)
 
     /** 别的设备/网页改了文件：合并 1 秒内的通知后静默刷新当前目录。 */
     private fun observeFsChanges() {

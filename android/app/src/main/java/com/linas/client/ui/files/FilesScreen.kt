@@ -84,6 +84,7 @@ import com.linas.api.FileVersionList
 import com.linas.api.FsChange
 import com.linas.api.FsPaths
 import com.linas.api.FsStats
+import com.linas.api.MountTask
 import com.linas.client.ui.common.formatSize
 import com.linas.client.ui.common.formatStamp
 import kotlinx.coroutines.launch
@@ -267,6 +268,8 @@ private fun Browser(
     var moveTarget by remember { mutableStateOf<FileEntry?>(null) }
     var batchDelete by remember { mutableStateOf(false) }
     var infoTarget by remember { mutableStateOf<FileEntry?>(null) }
+    var mountTaskOpen by remember { mutableStateOf(false) }
+    var mountTasksOpen by remember { mutableStateOf(false) }
 
     val uploadLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -381,6 +384,20 @@ private fun Browser(
                 IconButton(onClick = { viewModel.refresh() }) {
                     Icon(Icons.Filled.Refresh, contentDescription = "刷新")
                 }
+            }
+        }
+
+        val mountRoot = state.root?.takeIf { it.isMount }
+        if (mountRoot != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(
+                    onClick = { mountTaskOpen = true },
+                    enabled = state.writable && mountRoot.mountId != null,
+                ) { Text("离线下载") }
+                TextButton(onClick = { mountTasksOpen = true }) { Text("任务") }
             }
         }
 
@@ -574,6 +591,51 @@ private fun Browser(
             url = viewModel.shareUrl(link.url),
             hasPassword = link.hasPassword,
             onDismiss = viewModel::consumeShareLink,
+        )
+    }
+
+    if (mountTaskOpen) {
+        var url by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { mountTaskOpen = false },
+            title = { Text("离线下载到挂载点") },
+            text = {
+                Column {
+                    Text(
+                        "保存到：${state.path.ifEmpty { "/" }}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = url,
+                        onValueChange = { url = it },
+                        label = { Text("下载地址（http/https）") },
+                        singleLine = true,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        mountTaskOpen = false
+                        viewModel.createMountTask(url)
+                    },
+                    enabled = url.isNotBlank(),
+                ) { Text("添加") }
+            },
+            dismissButton = {
+                TextButton(onClick = { mountTaskOpen = false }) { Text("取消") }
+            },
+        )
+    }
+
+    if (mountTasksOpen) {
+        MountTasksDialog(
+            load = { viewModel.mountTasks() },
+            cancel = { id -> viewModel.cancelMountTask(id) },
+            remove = { id -> viewModel.deleteMountTask(id) },
+            onDismiss = { mountTasksOpen = false },
         )
     }
 }
@@ -1534,5 +1596,144 @@ private fun FolderInfoDialog(
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+    )
+}
+
+/** 挂载点状态：排队/下载进度/完成大小/失败原因。 */
+private fun mountTaskStatus(task: MountTask): String = when (task.status) {
+    "queued" -> "排队中"
+    "running" -> if (task.total > 0) {
+        val pct = (task.downloaded * 100 / task.total).coerceIn(0, 100)
+        "下载中 $pct%"
+    } else {
+        "下载中 ${formatSize(task.downloaded)}"
+    }
+    "done" -> "已完成" + if (task.total > 0) " · ${formatSize(task.total)}" else ""
+    "failed" -> "失败"
+    "cancelled" -> "已取消"
+    else -> task.status
+}
+
+/** 挂载点离线下载任务列表：刷新、取消排队任务、删除非运行中记录。 */
+@Composable
+private fun MountTasksDialog(
+    load: suspend () -> List<MountTask>,
+    cancel: suspend (Long) -> Unit,
+    remove: suspend (Long) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var loading by remember { mutableStateOf(true) }
+    var failed by remember { mutableStateOf(false) }
+    var tasks by remember { mutableStateOf<List<MountTask>>(emptyList()) }
+    var busyId by remember { mutableStateOf<Long?>(null) }
+    var reload by remember { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(reload) {
+        loading = true
+        failed = false
+        try {
+            tasks = load()
+        } catch (e: Exception) {
+            failed = true
+        } finally {
+            loading = false
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("挂载点离线下载任务") },
+        text = {
+            Column(Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
+                if (loading) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+                if (failed) {
+                    Text(
+                        "读取任务失败",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                if (!loading && !failed && tasks.isEmpty()) {
+                    Text(
+                        "暂无任务",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline,
+                    )
+                }
+                Column(
+                    Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                ) {
+                    tasks.forEach { task ->
+                        Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                            Text(
+                                task.url,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                mountTaskStatus(task),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.outline,
+                            )
+                            if ((task.status == "running" || task.status == "queued") &&
+                                task.total > 0
+                            ) {
+                                LinearProgressIndicator(
+                                    progress = {
+                                        (task.downloaded.toFloat() / task.total)
+                                            .coerceIn(0f, 1f)
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            if (task.error.isNotBlank()) {
+                                Text(
+                                    task.error,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Row {
+                                if (task.status == "queued" || task.status == "running") {
+                                    TextButton(
+                                        enabled = busyId != task.id,
+                                        onClick = {
+                                            scope.launch {
+                                                busyId = task.id
+                                                runCatching { cancel(task.id) }
+                                                busyId = null
+                                                reload += 1
+                                            }
+                                        },
+                                    ) { Text("取消") }
+                                }
+                                if (task.status != "running") {
+                                    TextButton(
+                                        enabled = busyId != task.id,
+                                        onClick = {
+                                            scope.launch {
+                                                busyId = task.id
+                                                runCatching { remove(task.id) }
+                                                busyId = null
+                                                reload += 1
+                                            }
+                                        },
+                                    ) { Text("删除") }
+                                }
+                            }
+                        }
+                        HorizontalDivider()
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+        dismissButton = { TextButton(onClick = { reload += 1 }) { Text("刷新") } },
     )
 }
