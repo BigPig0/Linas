@@ -11483,6 +11483,7 @@ function lbTotal() { return LB.list ? Math.max(0, LB.list.total) : 0; }
 
 /* ---- 预览图下载管理：可中止（快速跳过的下载立即断开）、当前优先、邻图随后预取 ---- */
 const LB_PV = { cache: new Map(), order: [], pending: new Map(), max: 30 };
+const LB_BLANK_GIF = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 
 function lbPvUrl(path) { return LB_PV.cache.get(path) || ''; }
 
@@ -11545,8 +11546,6 @@ function lbPvLoad(f, kind) {
 /** 立刻中止不再需要的挂起下载（当前项与已加载的前后邻图除外） */
 function lbPvKeepNear(i, total) {
   const keep = new Set();
-  const curF = LB.list ? LB.list.itemAt(i) : null;
-  if (curF) keep.add(curF.path);
   for (const d of [1, -1, 2, -2, 3]) {
     const k = i + d;
     if (k < 0 || k >= total) continue;
@@ -11556,10 +11555,9 @@ function lbPvKeepNear(i, total) {
   lbPvAbort((path) => keep.has(path));
 }
 
-/** 邻图预取：先中止跳过项；再等当前预览下载完成，才按 前后优先级依次预取邻图 */
+/** 邻图预取：当前图加载完成后调用；先中止跳过项，再按前后优先级经 fetch（可中止）预取邻图 */
 function lbPrefetchNeighbors(i, token) {
   if (!LB.open || token !== LB.curToken || !LB.list) return;
-  const cur = LB.list.itemAt(i);
   const offsets = [1, -1, 2, -2, 3];
   const get = (k) => {
     if (k < 0 || k >= lbTotal()) return Promise.resolve(null);
@@ -11567,29 +11565,22 @@ function lbPrefetchNeighbors(i, token) {
     if (f) return Promise.resolve(f);
     return LB.list.ensure(k).catch(() => null);
   };
-  const pCur = cur ? Promise.resolve(cur) : LB.list.ensure(i).catch(() => null);
-  Promise.all([pCur].concat(offsets.map(d => get(i + d)))).then((res) => {
+  Promise.all(offsets.map(d => get(i + d))).then((res) => {
     if (!LB.open || token !== LB.curToken) return;
-    const c = res[0];
+    const cur = LB.list.itemAt(i);
     const want = new Set();
-    if (c && c.kind === 'image') want.add(c.path);
-    res.slice(1).forEach(f => { if (f && f.kind === 'image') want.add(f.path); });
-    if (!want.size) return;
+    if (cur && cur.kind === 'image') want.add(cur.path);
+    res.forEach(f => { if (f && f.kind === 'image') want.add(f.path); });
     lbPvAbort((path) => want.has(path));      // 跳过的位置立刻断开
-    const pendingCur = (c && c.kind === 'image') ? LB_PV.pending.get(c.path) : null;
-    const wait = pendingCur ? pendingCur.promise.catch(() => {}) : Promise.resolve();
-    wait.then(() => {
+    for (const d of offsets) {
+      const k = i + d;
+      if (k < 0 || k >= lbTotal()) continue;
+      const f = LB.list.itemAt(k);
+      if (!f || f.kind !== 'image') continue;
       if (!LB.open || token !== LB.curToken) return;
-      for (const d of offsets) {
-        const k = i + d;
-        if (k < 0 || k >= lbTotal()) continue;
-        const f = LB.list.itemAt(k);
-        if (!f || f.kind !== 'image') continue;
-        if (!LB.open || token !== LB.curToken) return;
-        if (LB_PV.cache.has(f.path) || LB_PV.pending.has(f.path)) continue;
-        lbPvLoad(f, 'pre').catch(() => {});
-      }
-    });
+      if (LB_PV.cache.has(f.path) || LB_PV.pending.has(f.path)) continue;
+      lbPvLoad(f, 'pre').catch(() => {});
+    }
   }).catch(() => {});
 }
 
@@ -11652,11 +11643,10 @@ function lbRenderItem(f, i, opts = {}) {
       '<audio src="' + esc(src) + '" controls preload="metadata"></audio></div>';
     lbZoomTools(false);
   } else {
-    // blur-up：慢加载时才显示缩略图模糊垫底（250ms 延迟，避免切图闪糊）；
-    // 预览（渐进式 JPEG）加载完立即淡入清晰图
-    const blur = document.createElement('div');
-    blur.className = 'lb-blur';
-    if (f.thumb) blur.style.backgroundImage = 'url("' + mediaThumbOf(f) + '")';
+    // 当前图：直接 <img src=预览URL> 流式加载——渐进式 JPEG 随字节到达逐层清晰
+    // （fetch→blob 会等整包下载完才显示，破坏渐进渲染）；
+    // 已预取到内存的相邻图用 blob 秒开；拖动经过（scrub）先用缩略图占位、停稳再拉预览
+    const token = LB.curToken;
     const img = document.createElement('img');
     img.className = 'lb-img';
     img.decoding = 'async';
@@ -11664,55 +11654,47 @@ function lbRenderItem(f, i, opts = {}) {
     img.draggable = false;
     LB.zoom = { img, scale: 1, base: 1, fit: 1, min: 0.05, max: 8, x: 0, y: 0,
                 natW: 0, natH: 0, ready: false };
-    const token = LB.curToken;
-    let blurTimer = 0;
-    if (!opts.scrub || LB_PV.cache.has(f.path)) {
-      blurTimer = setTimeout(() => {
-        if (!img.classList.contains('lb-loaded')) blur.classList.add('lb-show');
-      }, 250);
+    // 切走时中止上一张仍在下载的图片（改为空白 data URI 取消网络请求）
+    if (LB.curImg && LB.curImg !== img) {
+      try { LB.curImg.src = LB_BLANK_GIF; } catch (e) { /* 忽略 */ }
     }
+    LB.curImg = img;
+    const blur = document.createElement('div');
+    blur.className = 'lb-blur';
+    if (f.thumb) blur.style.backgroundImage = 'url("' + mediaThumbOf(f) + '")';
     const onLoaded = () => {
-      clearTimeout(blurTimer);
+      if (!LB.open || token !== LB.curToken) return;
       blur.classList.remove('lb-show');
       img.classList.add('lb-loaded');
-      if (LB.open && LB.cur === i && LB.zoom && LB.zoom.img === img) lbZoomInit();
+      if (LB.zoom && LB.zoom.img === img) lbZoomInit();
+      lbPrefetchNeighbors(i, token);        // 当前图加载完再预取前后邻图
     };
     img.addEventListener('load', onLoaded);
     img.addEventListener('error', () => {
-      clearTimeout(blurTimer);
-      img.classList.add('lb-loaded');       // 加载失败也撤掉模糊垫底，别卡在糊图上
-      blur.classList.remove('lb-show');
-    });
-    // 拖动经过的位置（scrub）：缩略图立即占位，停稳 160ms 后才拉预览，
-    // 避免沿路每张都触发服务端转换；正常切换 / 松手后立即拉当前预览（最高优先）
-    let pvTimer = 0;
-    const startPreview = () => {
-      pvTimer = 0;
       if (!LB.open || token !== LB.curToken) return;
-      const cachedUrl = lbPvUrl(f.path);
-      if (cachedUrl) {
-        img.src = cachedUrl;
-        lbPrefetchNeighbors(i, token);
-        return;
+      blur.classList.remove('lb-show');
+      img.classList.add('lb-loaded');
+    });
+    const blobUrl = lbPvUrl(f.path);
+    if (blobUrl) {
+      img.src = blobUrl;                    // 已预取到内存：秒开清晰图
+    } else if (opts.scrub) {
+      blur.classList.add('lb-show');        // 拖动中：缩略图即时占位
+      stg.appendChild(blur);
+      setTimeout(() => {
+        if (!LB.open || token !== LB.curToken) return;
+        img.src = mediaPreviewOf(f);        // 停稳 160ms 才拉当前预览
+      }, 160);
+    } else {
+      // 当前预览若有对同一路径的挂起预取，先中止避免重复下载
+      const pend = LB_PV.pending.get(f.path);
+      if (pend) {
+        try { if (pend.ctrl) pend.ctrl.abort(); } catch (e) { /* 忽略 */ }
+        LB_PV.pending.delete(f.path);
       }
-      const p = lbPvLoad(f, 'cur');           // 当前图先发起
-      lbPrefetchNeighbors(i, token);          // 邻图等它完成后再预取
-      p.then((url) => {
-        if (!LB.open || token !== LB.curToken) return;
-        img.src = url;
-      }).catch(() => {
-        if (!LB.open || token !== LB.curToken) return;
-        img.src = mediaPreviewOf(f);          // 兜底：直连（浏览器自行加载）
-      });
-    };
-    const cachedPv = lbPvUrl(f.path);
-    if (cachedPv) startPreview();
-    else if (opts.scrub) {
-      blur.classList.add('lb-show');          // 拖动中立即有画面变化（缩略图占位）
-      pvTimer = setTimeout(startPreview, 160);
-    } else startPreview();
+      img.src = mediaPreviewOf(f);
+    }
     if (img.complete && img.naturalWidth) onLoaded();
-    stg.appendChild(blur);
     stg.appendChild(img);
     lbZoomTools(true);
   }
@@ -12224,6 +12206,7 @@ function openLightbox(index, fromEl) {
   LB.stripBody.innerHTML = '';
   LB.stripWin = { from: -1, to: -1 };
   LB.stripCurEl = null;
+  LB.curImg = null;
   if (LB.railBubble) LB.railBubble.hidden = true;
   lbRailRebuild();
   const startIdx = src.kind === 'grouped'
@@ -12239,6 +12222,10 @@ function closeLightbox() {
   LB.list = null;
   LB.cur = -1;
   lbPvAbort(null);                    // 关灯箱：中止全部挂起的预览下载
+  if (LB.curImg) {
+    try { LB.curImg.src = LB_BLANK_GIF; } catch (e) { /* 忽略 */ }
+    LB.curImg = null;
+  }
   clearTimeout(LB.jumpTimer);
   if (LB.stage) LB.stage.innerHTML = '';
   if (LB.stripBody) LB.stripBody.innerHTML = '';

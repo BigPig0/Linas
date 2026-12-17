@@ -452,11 +452,11 @@ pre.logs { max-height: 420px; overflow: auto; background: #1f2328; color: #d5d8d
 #lightbox .lb-stage { position: absolute; left: 100px; right: 36px; top: 50px; bottom: 42px;
   display: flex; align-items: center; justify-content: center; overflow: hidden;
   touch-action: none; z-index: 1; }
+/* 直接流式显示：不用透明度淡入，渐进式 JPEG 的首层扫描要立刻可见 */
 #lightbox .lb-stage img.lb-img { max-width: none; max-height: none; display: block;
-  position: relative; z-index: 1; opacity: 0; transition: opacity .18s ease;
+  position: relative; z-index: 1; opacity: 1;
   user-select: none; -webkit-user-drag: none; will-change: transform;
   transform-origin: center center; box-shadow: 0 8px 34px rgba(0,0,0,.55); }
-#lightbox .lb-stage img.lb-img.lb-loaded { opacity: 1; }
 /* blur-up 垫底：只按图片比例居中显示（不铺满整块黑底），且仅在慢加载时出现 */
 #lightbox .lb-blur { position: absolute; inset: 0; background-size: contain;
   background-position: center; background-repeat: no-repeat;

@@ -92,8 +92,10 @@ private:
     /** 缓存文件名前缀（<hash(path)>-）：缩略图/预览共用，按前缀可整组清理 */
     std::string CachePrefix(const std::string& srcPath) const;
 
-    /** 在工作线程中生成缩略图/探测时长，完成后回到事件循环线程落库。 */
+    /** 在工作线程中生成缩略图/预览/探测时长，完成后回到事件循环线程落库。 */
     void QueueThumb(MediaRecord record, bool needThumb = true, bool needDuration = false);
+    /** 仅补生成预览缓存（图片未变但预览缺失：老库升级/清理后补），不改库。 */
+    void QueuePreviewOnly(const std::string& path, int64_t mtime, uint64_t size);
 
     /** 消费上传队列（linas-share 追加、本进程索引），定时调用 */
     void PumpUploadQueue();

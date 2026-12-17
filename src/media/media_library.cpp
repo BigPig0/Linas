@@ -729,6 +729,14 @@ void CMediaLibrary::OnFile(const MediaFile& file, int64_t libId) {
         auto it = m_index.find(file.path);
         if(it != m_index.end() && it->second.first == file.mtime
            && it->second.second == file.size) {
+            // 图片未变但预览缓存缺失（老库升级/清理后）：后台补生成，打开看图直接流式返回
+            if(file.kind == MediaKind::Image && !m_thumbDir.empty()) {
+                const std::string pv = PreviewPath(file.path, file.mtime,
+                                                   static_cast<int64_t>(file.size));
+                std::error_code pec;
+                if(!fs::exists(pv, pec))
+                    QueuePreviewOnly(file.path, file.mtime, file.size);
+            }
             m_skipped++;
             return;
         }
@@ -737,7 +745,8 @@ void CMediaLibrary::OnFile(const MediaFile& file, int64_t libId) {
     MediaRecord record = ToRecord(file);
     record.libId = libId;
     m_rootCounts[libId]++;
-    // 需要工作线程处理的场景：图片/视频生成缩略图，视频/音频探测时长
+    // 需要工作线程处理的场景：图片/视频生成缩略图，图片顺带预生成看图预览，
+    // 视频/音频探测时长
     const bool needThumb = (file.kind == MediaKind::Image || file.kind == MediaKind::Video)
                            && !m_thumbDir.empty();
     const bool needDuration = (file.kind == MediaKind::Video || file.kind == MediaKind::Audio);
@@ -763,6 +772,8 @@ struct ThumbJob {
     std::string    target;
     bool           needThumb = true;     // 生成缩略图（图片/视频）
     bool           needDuration = false; // 探测时长（视频/音频）
+    bool           needPreview = false;  // 预生成看图预览（图片）
+    bool           upsert = true;        // 完成后是否入库（仅补预览的轻量任务不改库）
     bool           ok = false;
 };
 
@@ -774,6 +785,7 @@ void CMediaLibrary::QueueThumb(MediaRecord record, bool needThumb, bool needDura
     job->record = std::move(record);
     job->needThumb = needThumb;
     job->needDuration = needDuration;
+    job->needPreview = job->record.kind == MediaKind::Image && !m_thumbDir.empty();
     job->target = ThumbPath(job->record.path, job->record.mtime,
                             static_cast<int64_t>(job->record.size));
     job->req.data = job;
@@ -782,6 +794,19 @@ void CMediaLibrary::QueueThumb(MediaRecord record, bool needThumb, bool needDura
         [](uv_work_t* req) {
             ThumbJob* job = static_cast<ThumbJob*>(req->data);
             std::error_code ec;
+            // 看图预览预生成（图片）：打开灯箱时直接流式返回，不再等服务端现转
+            if(job->needPreview) {
+                const std::string pv = job->self->PreviewPath(
+                    job->record.path, job->record.mtime,
+                    static_cast<int64_t>(job->record.size));
+                if(!std::filesystem::exists(pv, ec)) {
+                    const int pvSize = CConfig::GetInt("Media", "previewSize", 2560);
+                    if(pvSize > 0) {
+                        const int pvQ = CConfig::GetInt("Media", "previewQuality", 87);
+                        CThumbnailer::GeneratePreview(job->record.path, pv, pvSize, pvQ);
+                    }
+                }
+            }
             const bool hasThumb = job->needThumb && std::filesystem::exists(job->target, ec);
             if(hasThumb) {
                 job->ok = true;
@@ -809,11 +834,50 @@ void CMediaLibrary::QueueThumb(MediaRecord record, bool needThumb, bool needDura
         },
         [](uv_work_t* req, int) {
             ThumbJob* job = static_cast<ThumbJob*>(req->data);
-            if(job->ok)
-                job->record.thumb = job->target;
-            if(!job->self->m_store.UpsertMedia(job->record))
-                LINAS_WARN("媒体入库失败: %s", job->record.path.c_str());
+            if(job->upsert) {
+                if(job->ok)
+                    job->record.thumb = job->target;
+                if(!job->self->m_store.UpsertMedia(job->record))
+                    LINAS_WARN("媒体入库失败: %s", job->record.path.c_str());
+            }
             delete job;
+        });
+}
+
+void CMediaLibrary::QueuePreviewOnly(const std::string& path, int64_t mtime, uint64_t size) {
+    MediaRecord record;
+    record.path = path;
+    record.mtime = mtime;
+    record.size = size;
+    record.kind = MediaKind::Image;
+    ThumbJob* job = new ThumbJob();
+    job->self = this;
+    job->record = std::move(record);
+    job->needThumb = false;
+    job->needDuration = false;
+    job->needPreview = true;
+    job->upsert = false;
+    job->target = ThumbPath(job->record.path, job->record.mtime,
+                            static_cast<int64_t>(job->record.size));
+    job->req.data = job;
+
+    uv_queue_work(m_app->Loop(), &job->req,
+        [](uv_work_t* req) {
+            ThumbJob* job = static_cast<ThumbJob*>(req->data);
+            std::error_code ec;
+            const std::string pv = job->self->PreviewPath(
+                job->record.path, job->record.mtime,
+                static_cast<int64_t>(job->record.size));
+            if(!std::filesystem::exists(pv, ec)) {
+                const int pvSize = CConfig::GetInt("Media", "previewSize", 2560);
+                if(pvSize > 0) {
+                    const int pvQ = CConfig::GetInt("Media", "previewQuality", 87);
+                    CThumbnailer::GeneratePreview(job->record.path, pv, pvSize, pvQ);
+                }
+            }
+        },
+        [](uv_work_t* req, int) {
+            delete static_cast<ThumbJob*>(req->data);
         });
 }
 

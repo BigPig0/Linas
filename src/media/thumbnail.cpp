@@ -66,11 +66,13 @@ bool GeneratePreviewWithConvert(const std::string& srcPath, const std::string& d
         return false;
 
     const std::string size = std::to_string(maxSize);
+    // 先写同后缀临时文件再原子 rename：并发请求/清理不会读到半截预览
+    const std::string tmpPath = dstPath.substr(0, dstPath.size() - 4) + ".tmp.jpg";
     const std::string cmd =
         bin + " " + ShellQuote(srcPath + "[0]")
         + " -auto-orient -thumbnail \"" + size + "x" + size + ">\""
         + " -interlace Plane -strip -quality " + std::to_string(quality)
-        + " " + ShellQuote(dstPath) + " 2>/dev/null";
+        + " " + ShellQuote(tmpPath) + " 2>/dev/null";
     const int rc = std::system(cmd.c_str());
     if(rc != 0) {
         static bool warned = false;
@@ -78,10 +80,21 @@ bool GeneratePreviewWithConvert(const std::string& srcPath, const std::string& d
             warned = true;
             LINAS_WARN("预览生成失败（%s 不可用？）：%s", bin.c_str(), srcPath.c_str());
         }
+        std::error_code rec;
+        fs::remove(tmpPath, rec);
         return false;
     }
     std::error_code ec;
-    return fs::exists(dstPath, ec) && fs::file_size(dstPath, ec) > 0;
+    if(!fs::exists(tmpPath, ec) || fs::file_size(tmpPath, ec) == 0) {
+        fs::remove(tmpPath, ec);
+        return false;
+    }
+    fs::rename(tmpPath, dstPath, ec);
+    if(ec) {
+        fs::remove(tmpPath, ec);
+        return false;
+    }
+    return true;
 }
 
 } // namespace
