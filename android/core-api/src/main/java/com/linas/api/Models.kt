@@ -3,6 +3,7 @@ package com.linas.api
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 
 @Serializable
 data class LoginRequest(val username: String, val password: String)
@@ -1359,4 +1360,8 @@ data class WsEvent(
 
     fun long(key: String): Long? =
         (data[key] as? JsonPrimitive)?.content?.toLongOrNull()
+
+    /** 读取 JSON 布尔字段（`true`/`false`）；字符串或其它类型返回 null。 */
+    fun bool(key: String): Boolean? =
+        (data[key] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull
 }

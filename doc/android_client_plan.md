@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-17（P0–P59 代码落地）
+> 版本：2026-12-17（P0–P60 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -125,6 +125,7 @@
 | P57 | 影视/音乐「最近添加」快捷视图（/api/videos/recent） | 代码完成 |
 | P58 | 挂载点管理：列表/新增/编辑/删除/连接测试（/api/mounts、update、test） | 代码完成 |
 | P59 | 协议共享只读列表（/api/shares 普通用户视图） | 代码完成 |
+| P60 | 备份任务/校验 WebSocket 事件实时刷新（backup.task/backup.verify） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -750,6 +751,15 @@ Android 侧：
   （SMB/FTP/SFTP/WebDAV）、只读/可读写、SMB 加密、允许来宾与「服务器目录不可用」提示；
   不含任何创建/修改/删除入口（协议共享管理仅管理员）。
 - 分享链接页空状态判断同时考虑协议共享列表；该接口失败不影响外链与挂载点分享展示。
+
+### P60 落地点（备份 WS 事件）
+
+- `ServerBackupViewModel` 新增 `observeBackupEvents()`，订阅 `backup.task` 与 `backup.verify`：
+  - `backup.task`：`start/retry` 立即把对应任务标为运行中并重启轮询；`done/cancelled/error`
+    提示复制/删除数量或失败原因后刷新任务列表；
+  - `backup.verify`：校验弹窗打开时按事件实时更新进度（total/checked/ok/坏块等计数与错误），
+    `done/error` 时结束进度显示并重拉校验历史（保留原有轮询兜底）；
+  - `WsEvent` 新增 `bool(key)` 便捷读取布尔字段。
 
 ## 6. 未定事项
 

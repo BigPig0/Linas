@@ -65,6 +65,7 @@ class ServerBackupViewModel(
     init {
         refresh()
         observeRestoreEvents()
+        observeBackupEvents()
     }
 
     fun consumeError() {
@@ -364,6 +365,120 @@ class ServerBackupViewModel(
                         }
                     }
                 }
+        }
+    }
+
+    /** 订阅 `backup.task`（执行/取消完成）与 `backup.verify`（校验进度与结果）。 */
+    private fun observeBackupEvents() {
+        viewModelScope.launch {
+            container.events
+                .filter { it.topic == "backup.task" || it.topic == "backup.verify" }
+                .collect { event ->
+                    if (event.topic == "backup.verify") {
+                        applyVerifyEvent(event)
+                        return@collect
+                    }
+                    val state = event.string("state").orEmpty()
+                    val name = event.string("task").orEmpty()
+                    when (state) {
+                        "start", "retry" -> {
+                            _state.update { current ->
+                                current.copy(
+                                    tasks = current.tasks.map { task ->
+                                        if (task.name == name) task.copy(running = true)
+                                        else task
+                                    },
+                                )
+                            }
+                            refresh()
+                        }
+                        "done" -> {
+                            val copied = event.long("copied") ?: 0
+                            val deleted = event.long("deleted") ?: 0
+                            _state.update {
+                                it.copy(
+                                    message = "备份完成：$name（复制 $copied · 删除 $deleted）",
+                                )
+                            }
+                            refresh()
+                        }
+                        "cancelled" -> {
+                            _state.update { it.copy(message = "备份已取消：$name") }
+                            refresh()
+                        }
+                        "error" -> {
+                            val detail = event.string("error").orEmpty()
+                            _state.update {
+                                it.copy(
+                                    error = "备份失败：$name" +
+                                        if (detail.isNotEmpty()) "（$detail）" else "",
+                                )
+                            }
+                            refresh()
+                        }
+                    }
+                }
+        }
+    }
+
+    private fun applyVerifyEvent(event: com.linas.api.WsEvent) {
+        val state = event.string("state").orEmpty()
+        val name = event.string("task").orEmpty()
+        if (name.isEmpty()) return
+        val current = _state.value
+        if (current.verifyTask != name) return
+        val base = current.verify?.takeIf { it.task == name }
+            ?: BackupVerifyStatus(task = name, found = true)
+        val running = if (state == "done" || state == "error") {
+            false
+        } else {
+            event.bool("running") ?: true
+        }
+        val updated = base.copy(
+            task = name,
+            found = true,
+            running = running,
+            okAll = if (state == "done") true else if (state == "error") false else base.okAll,
+            total = event.long("total") ?: base.total,
+            checked = event.long("checked") ?: base.checked,
+            ok = event.long("ok") ?: base.ok,
+            mismatch = event.long("mismatch") ?: base.mismatch,
+            missing = event.long("missing") ?: base.missing,
+            sizeMismatch = event.long("sizeMismatch") ?: base.sizeMismatch,
+            noDigest = event.long("noDigest") ?: base.noDigest,
+            unreadable = event.long("unreadable") ?: base.unreadable,
+            extra = event.long("extra") ?: base.extra,
+            badBlocks = event.long("badBlocks") ?: base.badBlocks,
+            blockChecked = event.long("blockChecked") ?: base.blockChecked,
+            blockNoDigest = event.long("blockNoDigest") ?: base.blockNoDigest,
+            blockSize = event.long("blockSize") ?: base.blockSize,
+            bytes = event.long("bytes") ?: base.bytes,
+            durationMs = event.long("durationMs") ?: base.durationMs,
+            error = event.string("error") ?: base.error,
+        )
+        val finished = if (state == "done" || state == "error") {
+            System.currentTimeMillis() / 1000
+        } else {
+            updated.finished
+        }
+        _state.update {
+            it.copy(
+                verify = updated.copy(finished = finished),
+                verifyLoading = false,
+            )
+        }
+        if (state == "done" || state == "error") {
+            refresh()
+            viewModelScope.launch {
+                val history = runCatching { api.backupVerifyHistory(name, limit = 30) }
+                _state.update { latest ->
+                    if (latest.verifyTask != name) latest
+                    else latest.copy(
+                        verifyHistory = history.getOrDefault(latest.verifyHistory),
+                        verifyHistoryLoading = false,
+                    )
+                }
+            }
         }
     }
 
