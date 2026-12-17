@@ -528,6 +528,28 @@ class LinasApi(
         json.decodeFromString(http.execute(http.buildRequest("/api/media/people")))
     }
 
+    /** 人物改名（人工纠正聚类）。 */
+    suspend fun renamePerson(id: Long, name: String) {
+        io {
+            val body = json.encodeToString(PersonRenameBody(name))
+            http.execute(
+                http.buildRequest("/api/media/people/$id", "POST", body.toRequestBody(JSON_MEDIA))
+            )
+            Unit
+        }
+    }
+
+    /** 把人物 [id] 合并到 [mergeInto]。 */
+    suspend fun mergePerson(id: Long, mergeInto: Long) {
+        io {
+            val body = json.encodeToString(PersonMergeBody(mergeInto))
+            http.execute(
+                http.buildRequest("/api/media/people/$id", "POST", body.toRequestBody(JSON_MEDIA))
+            )
+            Unit
+        }
+    }
+
     /** 相册分组：`by` = date|day|place|format|type|object|scene|label。 */
     suspend fun mediaAlbums(
         by: String,

@@ -402,6 +402,44 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    // ---------- 人物管理（改名 / 合并） ----------
+
+    fun renamePerson(person: MediaPerson, name: String) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                api.renamePerson(person.id, clean)
+                _state.update { it.copy(message = "已改名为「$clean」") }
+                loadPeople()
+            } catch (e: Exception) {
+                _state.update { it.copy(error = e.message ?: "改名失败") }
+            }
+        }
+    }
+
+    fun mergePeople(source: MediaPerson, target: MediaPerson) {
+        if (source.id == target.id) return
+        viewModelScope.launch {
+            try {
+                api.mergePerson(source.id, target.id)
+                _state.update {
+                    it.copy(message = "已把「${source.name.ifEmpty { "未命名" }}」合并到「${target.name.ifEmpty { "未命名" }}」")
+                }
+                when (_state.value.selectedPerson) {
+                    source.id -> selectPerson(target.id)
+                    target.id -> {
+                        load(reset = true)
+                        loadPeople()
+                    }
+                    else -> loadPeople()
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(error = e.message ?: "合并失败") }
+            }
+        }
+    }
+
     // ---------- 转封装 / 压缩（/api/media/remux） ----------
 
     /** 刷新进行中的转封装/压缩任务（打开录像播放器时也调用一次，防 WS 漏事件）。 */

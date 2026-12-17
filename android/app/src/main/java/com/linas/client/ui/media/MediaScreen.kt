@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,7 +27,9 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -78,6 +81,7 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     var playing by remember { mutableStateOf<MediaItem?>(null) }
+    var peopleManageOpen by remember { mutableStateOf(false) }
     val imageItems = remember(state.items) { state.items.filterNot(::isVideoItem) }
 
     LaunchedEffect(state.error) {
@@ -282,6 +286,13 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
                     contentPadding = PaddingValues(horizontal = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    item(key = "people-manage") {
+                        FilterChip(
+                            selected = false,
+                            onClick = { peopleManageOpen = true },
+                            label = { Text("管理") },
+                        )
+                    }
                     items(state.people, key = { it.id }) { person ->
                         PersonCell(
                             person = person,
@@ -430,6 +441,15 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
             onGeo = viewModel::toggleGeo,
             onClear = viewModel::clearFilters,
             albumThumb = viewModel::albumThumb,
+        )
+    }
+
+    if (peopleManageOpen) {
+        PeopleManageDialog(
+            people = state.people,
+            onRename = viewModel::renamePerson,
+            onMerge = viewModel::mergePeople,
+            onDismiss = { peopleManageOpen = false },
         )
     }
 
@@ -891,5 +911,181 @@ private fun PhotoViewer(
                 )
             }
         }
+    }
+}
+
+/** 人物管理：列表可改名或合并到其他人物（人工纠正人脸聚类）。 */
+@Composable
+private fun PeopleManageDialog(
+    people: List<MediaPerson>,
+    onRename: (MediaPerson, String) -> Unit,
+    onMerge: (MediaPerson, MediaPerson) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var renameTarget by remember { mutableStateOf<MediaPerson?>(null) }
+    var mergeSource by remember { mutableStateOf<MediaPerson?>(null) }
+    var nameText by remember { mutableStateOf("") }
+    var mergeTargetId by remember { mutableStateOf<Long?>(null) }
+
+    val renaming = renameTarget
+    val merging = mergeSource
+    when {
+        renaming != null -> AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("人物改名") },
+            text = {
+                OutlinedTextField(
+                    value = nameText,
+                    onValueChange = { nameText = it },
+                    label = { Text("名称") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val clean = nameText.trim()
+                        if (clean.isNotEmpty()) {
+                            onRename(renaming, clean)
+                            renameTarget = null
+                        }
+                    },
+                    enabled = nameText.isNotBlank(),
+                ) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) { Text("取消") }
+            },
+        )
+
+        merging != null -> {
+            val others = people.filter { it.id != merging.id }
+            AlertDialog(
+                onDismissRequest = { mergeSource = null },
+                title = { Text("合并人物") },
+                text = {
+                    Column(Modifier.fillMaxWidth()) {
+                        Text(
+                            "把「${merging.name.ifEmpty { "未命名" }}」合并到：",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.outline,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        if (others.isEmpty()) {
+                            Text(
+                                "没有可合并的其他人物",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.outline,
+                            )
+                        }
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 260.dp)
+                                .verticalScroll(rememberScrollState()),
+                        ) {
+                            others.forEach { person ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { mergeTargetId = person.id }
+                                        .padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Checkbox(
+                                        checked = mergeTargetId == person.id,
+                                        onCheckedChange = null,
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            person.name.ifEmpty { "未命名" },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            "${person.count} 张",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.outline,
+                                        )
+                                    }
+                                }
+                                HorizontalDivider()
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            val target = others.firstOrNull { it.id == mergeTargetId }
+                            if (target != null) {
+                                onMerge(merging, target)
+                                mergeSource = null
+                            }
+                        },
+                        enabled = mergeTargetId != null,
+                    ) { Text("合并") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { mergeSource = null }) { Text("取消") }
+                },
+            )
+        }
+
+        else -> AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("人物管理") },
+            text = {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    if (people.isEmpty()) {
+                        Text(
+                            "暂无人物",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.outline,
+                        )
+                    }
+                    people.forEach { person ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    person.name.ifEmpty { "未命名" },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    "${person.count} 张",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.outline,
+                                )
+                            }
+                            TextButton(onClick = {
+                                renameTarget = person
+                                nameText = person.name
+                            }) { Text("改名") }
+                            TextButton(onClick = {
+                                mergeSource = person
+                                mergeTargetId = null
+                            }) { Text("合并…") }
+                        }
+                        HorizontalDivider()
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = onDismiss) { Text("关闭") }
+            },
+        )
     }
 }

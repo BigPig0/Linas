@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-17（P0–P47 代码落地）
+> 版本：2026-12-17（P0–P48 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -113,6 +113,7 @@
 | P45 | 挂载点离线下载与任务列表（/api/mounts/tasks） | 代码完成 |
 | P46 | 挂载点转存/上传/跨挂载复制与传输任务（/api/mounts/save、push、copy） | 代码完成 |
 | P47 | 相册录像转封装/压缩为 MP4 与任务状态（/api/media/remux） | 代码完成 |
+| P48 | 人物改名与合并（/api/media/people/<id>） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -622,6 +623,15 @@ Android 侧：
 - 状态维护：`MediaViewModel` 启动时与打开录像时调 `GET /api/media/remux`（`{active:[...]}`），
   并订阅 WS `media.remux` 事件（`{state,path,output,error}`）：完成提示文件名，
   失败显示原因，同时从 `remuxActive` 移除。需要 ffmpeg 构建；未启用时服务端报错由错误条显示。
+
+### P48 落地点（人物管理）
+
+- 相册人物条首项加「管理」chip，打开「人物管理」弹窗：列出全部人物（姓名 + 照片数），
+  每行可「改名」（输入新名称 → `POST /api/media/people/<id> {name}`）或
+  「合并…」（从其他人物中勾选目标 → `POST /api/media/people/<id> {mergeInto}`，
+  来源/目标相同或无效由服务端 400 拒绝）。
+- 改名成功后刷新人物列表；合并成功后刷新人物列表，若当前正按来源人物过滤则切到目标人物
+  并重载网格，若正按目标过滤则重载网格，否则仅刷新人物条。
 
 ## 6. 未定事项
 

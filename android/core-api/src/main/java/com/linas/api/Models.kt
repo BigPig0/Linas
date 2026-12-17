@@ -409,6 +409,13 @@ internal data class MediaBatchBody(
     val tags: List<String>? = null,
 )
 
+/** `POST /api/media/people/<id>`：人物改名 / 合并。 */
+@Serializable
+internal data class PersonRenameBody(val name: String)
+
+@Serializable
+internal data class PersonMergeBody(val mergeInto: Long)
+
 /** `GET /api/media/remux`：进行中的转封装/压缩任务（值为源文件绝对路径）。 */
 @Serializable
 data class RemuxActive(val active: List<String> = emptyList())
