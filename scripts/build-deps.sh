@@ -133,7 +133,7 @@ mirror_urls() {  # mirror_urls <url> → 依次输出：原 URL + github URL 的
         https://github.com/*)
             local p="${url#https://github.com/}"
             for m in "${GH_MIRRORS[@]}"; do
-                printf '%s\n' "$mhttps://github.com/$p"
+                printf '%s\n' "${m}https://github.com/$p"
             done
             ;;
     esac
