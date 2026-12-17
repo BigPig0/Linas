@@ -2944,6 +2944,7 @@ const videoState = {
   sort: 'mtime_desc', genre: '', year: 0,
   offset: 0, total: 0, facets: {}
 };
+let vMoreObserver = null;   // 电影网格滚动自动分页
 
 function videoPosterUrl(item) {
   return item.hasPoster
@@ -3608,6 +3609,7 @@ function bindVideoFilters(body, kind) {
 }
 
 async function loadMovieGrid(body, append) {
+  if(vMoreObserver) { vMoreObserver.disconnect(); vMoreObserver = null; }
   const limit = 60;
   const offset = append ? videoState.offset : 0;
   const params = new URLSearchParams({ kind: 'movie', limit: String(limit),
@@ -3635,10 +3637,25 @@ async function loadMovieGrid(body, append) {
   if(count) count.textContent = `共 ${videoState.total} 部`;
   const more = body.querySelector('#vMore');
   if(more) {
-    more.innerHTML = videoState.offset < videoState.total
-      ? `<button type="button" id="vMoreBtn">加载更多（${videoState.offset}/${videoState.total}）</button>` : '';
-    const btn = more.querySelector('#vMoreBtn');
-    if(btn) btn.onclick = () => loadMovieGrid(body, true);
+    if(videoState.offset < videoState.total) {
+      more.innerHTML = '<div id="vMoreSentinel" class="muted">上滑加载更多…</div>';
+      const sentinel = more.querySelector('#vMoreSentinel');
+      if(sentinel && window.IntersectionObserver) {
+        vMoreObserver = new IntersectionObserver((entries) => {
+          if(entries.some(en => en.isIntersecting)) {
+            if(vMoreObserver) { vMoreObserver.disconnect(); vMoreObserver = null; }
+            loadMovieGrid(body, true);
+          }
+        }, { rootMargin: '400px' });
+        vMoreObserver.observe(sentinel);
+      } else {
+        more.innerHTML = `<button type="button" id="vMoreBtn">加载更多（${videoState.offset}/${videoState.total}）</button>`;
+        const btn = more.querySelector('#vMoreBtn');
+        if(btn) btn.onclick = () => loadMovieGrid(body, true);
+      }
+    } else {
+      more.innerHTML = '';
+    }
   }
 }
 
