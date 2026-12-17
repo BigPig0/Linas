@@ -696,6 +696,22 @@ class LinasApi(
         Unit
     }
 
+    /** 在线刮削状态（是否启用、是否进行中、进度与最近错误）。 */
+    suspend fun videoScrapeStatus(): VideoScrapeStatus = io {
+        json.decodeFromString(http.execute(http.buildRequest("/api/videos/scrape/status")))
+    }
+
+    /** 批量在线刮削（[missingOnly]=true 只补缺元数据的条目）。 */
+    suspend fun videoScrape(missingOnly: Boolean = true, limit: Int = 200) {
+        io {
+            val body = json.encodeToString(VideoScrapeBody(missingOnly, limit))
+            http.execute(
+                http.buildRequest("/api/videos/scrape", "POST", body.toRequestBody(JSON_MEDIA))
+            )
+            Unit
+        }
+    }
+
     /** 刷新单个条目的元数据（后台任务；未启用刮削时抛 400）。 */
     suspend fun scrapeItem(id: Long) {
         io {

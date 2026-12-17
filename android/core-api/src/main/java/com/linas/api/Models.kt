@@ -459,6 +459,24 @@ data class VideoStatus(
     val roots: Int = 0,
 )
 
+/** `GET /api/videos/scrape/status`：在线刮削是否启用/进行中/进度/最近错误。 */
+@Serializable
+data class VideoScrapeStatus(
+    val enabled: Boolean = false,
+    val provider: String = "",
+    val running: Boolean = false,
+    val total: Int = 0,
+    val done: Int = 0,
+    val failed: Int = 0,
+    val lastError: String? = null,
+)
+
+@Serializable
+internal data class VideoScrapeBody(
+    val missingOnly: Boolean = true,
+    val limit: Int = 200,
+)
+
 /** `/api/videos/scrape/search` 候选项（TMDB）。 */
 @Serializable
 data class ScrapeCandidate(

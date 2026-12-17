@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -48,7 +49,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,6 +59,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -64,6 +68,7 @@ import coil.compose.AsyncImage
 import com.linas.api.AudioAlbum
 import com.linas.api.SeriesItem
 import com.linas.api.VideoItem
+import com.linas.api.VideoScrapeStatus
 import com.linas.api.VideoStatus
 import com.linas.client.R
 import com.linas.client.ui.common.formatDuration
@@ -83,6 +88,7 @@ fun VideosScreen(viewModel: VideosViewModel = viewModel(factory = VideosViewMode
     val albumsMode = audio && state.audioGroupBy.isNotEmpty() && state.groupKey == null
     val seriesMode = !audio && state.videoFilter == "series" && state.seriesKey == null
     val seriesDetailMode = !audio && state.videoFilter == "series" && state.seriesKey != null
+    var scrapeOpen by remember { mutableStateOf(false) }
 
     BackHandler(
         enabled = (audio && state.groupKey != null) || seriesDetailMode
@@ -214,7 +220,22 @@ fun VideosScreen(viewModel: VideosViewModel = viewModel(factory = VideosViewMode
                 state.library?.let { library ->
                     LibraryRow(
                         library = library,
+                        scrape = state.scrape,
                         onRescan = viewModel::rescanLibrary,
+                        onScrape = {
+                            viewModel.refreshLibrary()
+                            scrapeOpen = true
+                        },
+                    )
+                }
+                if (scrapeOpen) {
+                    ScrapeDialog(
+                        scrape = state.scrape,
+                        onDismiss = { scrapeOpen = false },
+                        onStart = { missingOnly, limit ->
+                            scrapeOpen = false
+                            viewModel.startScrape(missingOnly, limit)
+                        },
                     )
                 }
                 if (state.paths.size > 1 && state.seriesKey == null &&
@@ -605,37 +626,153 @@ private fun dirName(path: String): String {
 }
 
 /**
- * 影视库状态条：扫描中显示进度并每 3 秒自动刷新；空闲时显示全库条目数与「重新扫描」。
+ * 影视库状态条：扫描中显示进度并每 3 秒自动刷新；空闲时显示全库条目数与「刮削…/重新扫描」。
+ * 刮削进行中在下方显示 done/total 进度条。
  */
 @Composable
-private fun LibraryRow(library: VideoStatus, onRescan: () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (library.scanning) {
-            Text(
-                "扫描中 ${library.progress}%",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.outline,
-            )
-            Spacer(Modifier.width(8.dp))
-            LinearProgressIndicator(
-                progress = { (library.progress / 100f).coerceIn(0f, 1f) },
-                modifier = Modifier.weight(1f),
-            )
-        } else {
-            Text(
-                "电影 ${library.movies} · 剧集 ${library.episodes}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.outline,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            TextButton(onClick = onRescan) { Text("重新扫描") }
+private fun LibraryRow(
+    library: VideoStatus,
+    scrape: VideoScrapeStatus?,
+    onRescan: () -> Unit,
+    onScrape: () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (library.scanning) {
+                Text(
+                    "扫描中 ${library.progress}%",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline,
+                )
+                Spacer(Modifier.width(8.dp))
+                LinearProgressIndicator(
+                    progress = { (library.progress / 100f).coerceIn(0f, 1f) },
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                Text(
+                    "电影 ${library.movies} · 剧集 ${library.episodes}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = onScrape,
+                    enabled = scrape?.running != true,
+                ) { Text("刮削…") }
+                TextButton(onClick = onRescan) { Text("重新扫描") }
+            }
+        }
+        if (scrape?.running == true) {
+            val total = scrape.total.coerceAtLeast(1)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 12.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val failure = if (scrape.failed > 0) " · 失败 ${scrape.failed}" else ""
+                Text(
+                    "刮削中 ${scrape.done}/${scrape.total}$failure",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.width(8.dp))
+                LinearProgressIndicator(
+                    progress = { (scrape.done.toFloat() / total).coerceIn(0f, 1f) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
     }
+}
+
+/** 批量在线刮削：仅缺元数据 / 全部重刮，可设单次条数上限。 */
+@Composable
+private fun ScrapeDialog(
+    scrape: VideoScrapeStatus?,
+    onDismiss: () -> Unit,
+    onStart: (missingOnly: Boolean, limit: Int) -> Unit,
+) {
+    var missingOnly by remember { mutableStateOf(true) }
+    var limitText by remember { mutableStateOf("200") }
+    val limit = limitText.toIntOrNull()
+    val limitValid = limit != null && limit in 1..1000
+    val enabled = scrape?.enabled == true
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("在线刮削元数据") },
+        text = {
+            Column(Modifier.fillMaxWidth()) {
+                val provider = scrape?.provider?.takeIf { it.isNotBlank() }
+                    ?: "未配置"
+                Text(
+                    if (enabled) "刮削源：$provider" else "服务端未启用元数据刮削（provider=$provider）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (enabled) {
+                        MaterialTheme.colorScheme.outline
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    },
+                )
+                scrape?.lastError?.takeIf { it.isNotBlank() }?.let { last ->
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "上次错误：$last",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = enabled) { missingOnly = !missingOnly },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(
+                        checked = missingOnly,
+                        onCheckedChange = { missingOnly = it },
+                        enabled = enabled,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("仅缺元数据的条目（取消=全部重刮）")
+                }
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = limitText,
+                    onValueChange = { limitText = it.filter(Char::isDigit).take(4) },
+                    label = { Text("单次条数上限（1–1000）") },
+                    singleLine = true,
+                    enabled = enabled,
+                    isError = limitText.isNotEmpty() && !limitValid,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    if (limit != null) onStart(missingOnly, limit)
+                },
+                enabled = enabled && limitValid,
+            ) { Text("开始刮削") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
 }
 
 @Composable

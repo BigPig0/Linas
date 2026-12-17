@@ -17,6 +17,7 @@ import com.linas.api.SubtitleTrack
 import com.linas.api.VideoDetail
 import com.linas.api.VideoItem
 import com.linas.api.VideoPath
+import com.linas.api.VideoScrapeStatus
 import com.linas.api.VideoStatus
 import com.linas.client.AppContainer
 import com.linas.client.LinasApp
@@ -69,6 +70,8 @@ data class VideosUiState(
     val seriesDetail: SeriesDetail? = null,
     /** 库扫描状态（null = 未取到；扫描中每 3 秒刷新一次）。 */
     val library: VideoStatus? = null,
+    /** 在线刮削状态（进行中同样每 3 秒刷新一次）。 */
+    val scrape: VideoScrapeStatus? = null,
     /** 当前用户可见的影视库路径（「按路径筛选」chips）。 */
     val paths: List<VideoPath> = emptyList(),
     /** 非空 = 只看该库路径（`/api/videos?root=`）；首页刷新会重新拉路径。 */
@@ -529,17 +532,39 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
     /** 扫描状态轮询任务（扫描结束自行停止；重复调用会取消旧任务）。 */
     private var libraryJob: Job? = null
 
-    /** 读取库状态；扫描中则每 3 秒再读一次，直到结束。 */
+    /** 读取库状态与刮削状态；扫描/刮削进行中则每 3 秒再读一次，直到都结束。 */
     fun refreshLibrary() {
         libraryJob?.cancel()
         libraryJob = viewModelScope.launch {
-            // 扫描期间每 3 秒刷新，最多轮询 10 分钟（防止服务端卡住时无限请求）
+            // 扫描/刮削期间每 3 秒刷新，最多轮询 10 分钟（防止服务端卡住时无限请求）
             for (round in 0 until 200) {
                 val status = runCatching { api.videoStatus() }.getOrNull() ?: break
-                _state.update { it.copy(library = status) }
-                if (!status.scanning) break
+                val scrape = runCatching { api.videoScrapeStatus() }.getOrNull()
+                _state.update { it.copy(library = status, scrape = scrape ?: it.scrape) }
+                if (!status.scanning && scrape?.running != true) break
                 delay(3000)
             }
+        }
+    }
+
+    /** 启动批量在线刮削（未启用/进行中服务端返回 400，由错误条提示）。 */
+    fun startScrape(missingOnly: Boolean, limit: Int) {
+        viewModelScope.launch {
+            try {
+                api.videoScrape(missingOnly, limit)
+                _state.update {
+                    it.copy(
+                        scrape = (it.scrape ?: VideoScrapeStatus()).copy(
+                            running = true,
+                            done = 0,
+                            failed = 0,
+                        ),
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(error = e.message ?: "启动刮削失败") }
+            }
+            refreshLibrary()
         }
     }
 

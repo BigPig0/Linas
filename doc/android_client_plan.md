@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-17（P0–P48 代码落地）
+> 版本：2026-12-17（P0–P49 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -114,6 +114,7 @@
 | P46 | 挂载点转存/上传/跨挂载复制与传输任务（/api/mounts/save、push、copy） | 代码完成 |
 | P47 | 相册录像转封装/压缩为 MP4 与任务状态（/api/media/remux） | 代码完成 |
 | P48 | 人物改名与合并（/api/media/people/<id>） | 代码完成 |
+| P49 | 影视批量在线刮削与刮削状态（/api/videos/scrape、scrape/status） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -632,6 +633,18 @@ Android 侧：
   来源/目标相同或无效由服务端 400 拒绝）。
 - 改名成功后刷新人物列表；合并成功后刷新人物列表，若当前正按来源人物过滤则切到目标人物
   并重载网格，若正按目标过滤则重载网格，否则仅刷新人物条。
+
+### P49 落地点（批量在线刮削）
+
+- 影视库状态条空闲时加「刮削…」按钮（刮削进行中禁用）→ 弹窗：
+  - 显示刮削源 provider，`enabled=false` 时红字提示「服务端未启用元数据刮削」并禁用确认；
+  - 「仅缺元数据的条目（取消=全部重刮）」勾选（默认勾选）；
+  - 单次条数上限（1–1000，默认 200，越界禁用确认）；
+  - 确认调 `POST /api/videos/scrape {missingOnly,limit}`，失败（未启用/进行中）走错误条。
+- `VideosViewModel.refreshLibrary()` 同时拉 `GET /api/videos/status` 与
+  `GET /api/videos/scrape/status`：库扫描或刮削任一进行中时每 3 秒轮询（最多 200 轮 / 10 分钟）；
+  刮削进行中在状态条下方显示「刮削中 done/total（失败 N）」与进度条，
+  弹窗内显示 `lastError`。
 
 ## 6. 未定事项
 
