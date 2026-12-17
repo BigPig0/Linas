@@ -7,6 +7,12 @@
 #include <iomanip>
 #include <sstream>
 
+#include <atomic>
+#include <chrono>
+#include <ctime>
+#include <memory>
+#include <set>
+
 #include "config.h"
 #include "exif_parser.h"
 #include "file_signature.h"
@@ -16,6 +22,7 @@
 #include "module_registry.h"
 #include "thumbnail.h"
 
+#include <set>
 namespace fs = std::filesystem;
 
 namespace linas {
@@ -208,20 +215,122 @@ bool CMediaLibrary::Scanning() const {
     return m_scanner != nullptr && m_scanner->Busy();
 }
 
-std::string CMediaLibrary::ThumbPath(const std::string& srcPath) const {
+std::string CMediaLibrary::CachePrefix(const std::string& srcPath) const {
     size_t h = std::hash<std::string>{}(srcPath);
     std::ostringstream name;
-    name << m_thumbDir << "/" << std::hex << h << ".png";
+    name << std::hex << h << "-";
     return name.str();
+}
+
+/** 键含 mtime/size：同路径替换内容 → 新键 → 缩略图/预览自动重新生成 */
+std::string CMediaLibrary::ThumbPath(const std::string& srcPath, int64_t mtimeSec,
+                                     int64_t size) const {
+    return m_thumbDir + "/" + CachePrefix(srcPath)
+        + std::to_string(mtimeSec) + "-" + std::to_string(size) + ".png";
 }
 
 std::string CMediaLibrary::PreviewPath(const std::string& srcPath, int64_t mtimeSec,
                                        int64_t size) const {
-    size_t h = std::hash<std::string>{}(
-        srcPath + "@" + std::to_string(mtimeSec) + ":" + std::to_string(size));
-    std::ostringstream name;
-    name << m_thumbDir << "/" << std::hex << h << "_p.jpg";
-    return name.str();
+    return m_thumbDir + "/" + CachePrefix(srcPath)
+        + std::to_string(mtimeSec) + "-" + std::to_string(size) + "_p.jpg";
+}
+
+size_t CMediaLibrary::RemoveCacheFiles(const std::string& srcPath) const {
+    if(m_thumbDir.empty())
+        return 0;
+    const std::string prefix = CachePrefix(srcPath);
+    size_t removed = 0;
+    std::error_code ec;
+    for(const auto& entry : std::filesystem::directory_iterator(m_thumbDir, ec)) {
+        if(!entry.is_regular_file(ec))
+            continue;
+        const std::string name = entry.path().filename().string();
+        if(name.compare(0, prefix.size(), prefix) != 0)
+            continue;
+        const bool ours = (name.size() > 4
+                           && name.compare(name.size() - 4, 4, ".png") == 0)
+                          || (name.size() > 6
+                              && name.compare(name.size() - 6, 6, "_p.jpg") == 0);
+        if(!ours)
+            continue;
+        std::filesystem::remove(entry.path(), ec);
+        if(!ec)
+            removed++;
+    }
+    return removed;
+}
+
+namespace {
+
+/** 是否本系统的缓存文件名（<hex>[...].png / <hex>[...]_p.jpg）——回收只删这类 */
+bool IsOurCacheName(const std::string& name) {
+    const bool png = name.size() > 4 && name.compare(name.size() - 4, 4, ".png") == 0;
+    const bool jpg = name.size() > 6 && name.compare(name.size() - 6, 6, "_p.jpg") == 0;
+    if(!png && !jpg)
+        return false;
+    size_t i = 0;
+    while(i < name.size() && std::isxdigit(static_cast<unsigned char>(name[i])))
+        i++;
+    return i > 0;
+}
+
+/** 缓存回收任务：引用集合已在事件循环线程构建，这里只做遍历与删除 */
+struct PruneJob {
+    uv_work_t req{};
+    std::string dir;
+    std::shared_ptr<std::set<std::string>> keep;
+    size_t removed = 0;
+};
+
+} // namespace
+
+void CMediaLibrary::PruneCache() {
+    if(m_thumbDir.empty())
+        return;
+    auto keep = std::make_shared<std::set<std::string>>();
+    for(const auto& record : m_store.ListAllMedia()) {
+        if(!record.thumb.empty())
+            keep->insert(std::filesystem::path(record.thumb).filename().string());
+        keep->insert(std::filesystem::path(
+            PreviewPath(record.path, record.mtime, static_cast<int64_t>(record.size)))
+            .filename().string());
+    }
+    auto* job = new PruneJob();
+    job->dir = m_thumbDir;
+    job->keep = keep;
+    job->req.data = job;
+    uv_queue_work(m_app->Loop(), &job->req,
+        [](uv_work_t* req) {
+            auto* job = static_cast<PruneJob*>(req->data);
+            std::error_code ec;
+            const int64_t now = static_cast<int64_t>(std::time(nullptr));
+            for(const auto& entry : std::filesystem::directory_iterator(job->dir, ec)) {
+                if(!entry.is_regular_file(ec))
+                    continue;
+                const std::string name = entry.path().filename().string();
+                if(job->keep->count(name) > 0)
+                    continue;
+                if(!IsOurCacheName(name))
+                    continue;                     // 不是本系统的缓存文件，不动
+                const auto ft = entry.last_write_time(ec);
+                if(ec)
+                    continue;
+                const auto sys = std::chrono::system_clock::now()
+                                 + (ft - std::filesystem::file_time_type::clock::now());
+                if(now - static_cast<int64_t>(std::chrono::system_clock::to_time_t(sys)) < 600)
+                    continue;                     // 刚生成的可能还在用，跳过
+                std::filesystem::remove(entry.path(), ec);
+                if(!ec)
+                    job->removed++;
+            }
+        },
+        [](uv_work_t* req, int) {
+            auto* job = static_cast<PruneJob*>(req->data);
+            const size_t removed = job->removed;
+            delete job;                           // req 是 job 的成员，随 job 一并释放
+            if(removed > 0)
+                LINAS_INFO("媒体缓存回收：清理孤儿缩略图/预览 %zu 个", removed);
+        });
 }
 
 
@@ -659,7 +768,8 @@ void CMediaLibrary::QueueThumb(MediaRecord record, bool needThumb, bool needDura
     job->record = std::move(record);
     job->needThumb = needThumb;
     job->needDuration = needDuration;
-    job->target = ThumbPath(job->record.path);
+    job->target = ThumbPath(job->record.path, job->record.mtime,
+                            static_cast<int64_t>(job->record.size));
     job->req.data = job;
 
     uv_queue_work(m_app->Loop(), &job->req,
@@ -719,6 +829,7 @@ void CMediaLibrary::OnScanDone() {
 
     LINAS_INFO("媒体库索引完成：更新 %zu，跳过(未变) %zu，删除(已消失) %zu",
                m_indexed, m_skipped, removed);
+    PruneCache();
     PublishScan("done", m_root, m_indexed, m_skipped, removed);
 }
 

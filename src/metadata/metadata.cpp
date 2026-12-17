@@ -1443,6 +1443,30 @@ std::vector<std::pair<std::string, uint64_t>> CMetadataStore::ListPathSizes() {
     return out;
 }
 
+std::vector<MediaRecord> CMetadataStore::ListAllMedia() {
+    std::vector<MediaRecord> records;
+    auto result = m_db.Query("SELECT path,name,format,kind,size,mtime,taken,latitude,"
+                             "longitude,thumb,duration_ms FROM media ORDER BY mtime DESC;");
+    if(result == nullptr)
+        return records;
+    while(result->Next()) {
+        MediaRecord record;
+        record.path = result->GetString(1);
+        record.name = result->GetString(2);
+        record.format = result->GetString(3);
+        record.kind = MediaKindFromInt(result->GetInt(4));
+        record.size = static_cast<uint64_t>(result->GetInt64(5));
+        record.mtime = result->GetInt64(6);
+        record.taken = result->GetInt64(7);
+        record.latitude = std::atof(result->GetString(8).c_str());
+        record.longitude = std::atof(result->GetString(9).c_str());
+        record.thumb = result->GetString(10);
+        record.durationMs = result->GetInt64(11);
+        records.push_back(std::move(record));
+    }
+    return records;
+}
+
 std::vector<MediaRecord> CMetadataStore::ListMedia(int limit, int offset) {
     std::vector<MediaRecord> records;
     std::string sql = "SELECT path,name,format,kind,size,mtime,taken,latitude,longitude,thumb,"

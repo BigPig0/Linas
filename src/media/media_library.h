@@ -67,12 +67,30 @@ public:
      */
     std::string PreviewPath(const std::string& srcPath, int64_t mtimeSec, int64_t size) const;
 
+    /**
+     * 删除某源图的全部缓存文件（缩略图/预览，含历史键版本）。
+     * 接口删除图片时调用；源文件被硬盘上强制删除的场景由 PruneCache 兜底。
+     * @return 实际删除的文件个数
+     */
+    size_t RemoveCacheFiles(const std::string& srcPath) const;
+
+    /**
+     * 缓存垃圾回收：清理 thumbDir 里不再被索引条目引用的缩略图/预览。
+     * 覆盖「硬盘上强制删除/替换文件」留下的孤儿缓存；引用集合在调用线程
+     * （事件循环，sqlite 仅此线程访问）从 DB 构建，遍历删除在线程池执行。
+     * 近 10 分钟内生成的文件跳过（可能正在生成）。返回删除个数（异步完成）。
+     */
+    void PruneCache();
+
     CMetadataStore& Store() { return m_store; }
 
 private:
     void OnFile(const MediaFile& file, int64_t libId = 0);
     void OnScanDone();
-    std::string ThumbPath(const std::string& srcPath) const;
+    std::string ThumbPath(const std::string& srcPath, int64_t mtimeSec, int64_t size) const;
+
+    /** 缓存文件名前缀（<hash(path)>-）：缩略图/预览共用，按前缀可整组清理 */
+    std::string CachePrefix(const std::string& srcPath) const;
 
     /** 在工作线程中生成缩略图/探测时长，完成后回到事件循环线程落库。 */
     void QueueThumb(MediaRecord record, bool needThumb = true, bool needDuration = false);

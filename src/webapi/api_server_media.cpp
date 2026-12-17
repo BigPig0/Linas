@@ -916,6 +916,9 @@ void CApiServer::HandleDedup(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
         for(const auto& file : files) {
             std::string error;
             if(RemoveDuplicate(file, error)) {
+                // 缩略图/预览跟着删（按路径前缀整组清理，含历史键版本）
+                if(auto* media = dynamic_cast<CMediaLibrary*>(m_app->FindModule("media")))
+                    media->RemoveCacheFiles(file);
                 m_store.RemoveMedia(file);
                 removed++;
             } else if(firstError.empty()) {

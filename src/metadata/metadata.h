@@ -53,6 +53,8 @@ public:
 
     bool UpsertMedia(const MediaRecord& record);
     bool RemoveMedia(const std::string& path);
+    /** 全部条目（无分页）——缓存垃圾回收等全量用途 */
+    std::vector<MediaRecord> ListAllMedia();
     long long CountMedia();
     /** 媒体文件总字节数（Prometheus 指标/概览用） */
     long long TotalMediaBytes();
