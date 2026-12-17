@@ -84,9 +84,11 @@ import com.linas.api.FileVersionList
 import com.linas.api.FsChange
 import com.linas.api.FsPaths
 import com.linas.api.FsStats
+import com.linas.api.MountSaveJob
 import com.linas.api.MountTask
 import com.linas.client.ui.common.formatSize
 import com.linas.client.ui.common.formatStamp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -270,6 +272,10 @@ private fun Browser(
     var infoTarget by remember { mutableStateOf<FileEntry?>(null) }
     var mountTaskOpen by remember { mutableStateOf(false) }
     var mountTasksOpen by remember { mutableStateOf(false) }
+    var pushOpen by remember { mutableStateOf(false) }
+    var transferOpen by remember { mutableStateOf(false) }
+    var saveTarget by remember { mutableStateOf<FileEntry?>(null) }
+    var copyMountTarget by remember { mutableStateOf<FileEntry?>(null) }
 
     val uploadLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -390,14 +396,22 @@ private fun Browser(
         val mountRoot = state.root?.takeIf { it.isMount }
         if (mountRoot != null) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 TextButton(
                     onClick = { mountTaskOpen = true },
                     enabled = state.writable && mountRoot.mountId != null,
                 ) { Text("离线下载") }
-                TextButton(onClick = { mountTasksOpen = true }) { Text("任务") }
+                TextButton(onClick = { mountTasksOpen = true }) { Text("离线任务") }
+                TextButton(
+                    onClick = { pushOpen = true },
+                    enabled = state.writable && mountRoot.mountId != null,
+                ) { Text("从网盘上传") }
+                TextButton(onClick = { transferOpen = true }) { Text("传输任务") }
             }
         }
 
@@ -442,6 +456,11 @@ private fun Browser(
                         canMove = state.writable && state.root?.isMount == false,
                         canSelect = state.writable,
                         canInfo = state.root?.isMount == false && entry.isDir,
+                        canSaveToLinas = state.root?.isMount == true && state.root?.mountId != null,
+                        canCopyMount = state.root?.isMount == true &&
+                            state.root?.mountId != null && state.writable,
+                        onSaveToLinas = { saveTarget = entry },
+                        onCopyMount = { copyMountTarget = entry },
                         onInfo = { infoTarget = entry },
                         selectionMode = state.selectionMode,
                         selected = entry.name in state.selected,
@@ -636,6 +655,55 @@ private fun Browser(
             cancel = { id -> viewModel.cancelMountTask(id) },
             remove = { id -> viewModel.deleteMountTask(id) },
             onDismiss = { mountTasksOpen = false },
+        )
+    }
+
+    saveTarget?.let { entry ->
+        SaveToLinasDialog(
+            entry = entry,
+            roots = state.roots.filter { it.writable },
+            onDismiss = { saveTarget = null },
+            onConfirm = { rootKey, dir ->
+                saveTarget = null
+                viewModel.saveMountEntry(entry, rootKey, dir)
+            },
+        )
+    }
+
+    copyMountTarget?.let { entry ->
+        val fromMount = state.root?.mountId
+        if (fromMount != null) {
+            CopyMountDialog(
+                entry = entry,
+                fromMount = fromMount,
+                targets = state.roots.filter {
+                    it.isMount && it.mountId != null && it.writable
+                },
+                onDismiss = { copyMountTarget = null },
+                onConfirm = { toMount, toPath, move ->
+                    copyMountTarget = null
+                    viewModel.copyMountEntry(entry, fromMount, toMount, toPath, move)
+                },
+            )
+        }
+    }
+
+    if (pushOpen) {
+        PushToMountDialog(
+            roots = state.roots.filter { it.key != state.root?.key },
+            targetPath = state.path,
+            onDismiss = { pushOpen = false },
+            onConfirm = { rootKey, paths ->
+                pushOpen = false
+                viewModel.pushToMount(rootKey, paths)
+            },
+        )
+    }
+
+    if (transferOpen) {
+        MountTransferTasksDialog(
+            load = { viewModel.mountSaveTasks() },
+            onDismiss = { transferOpen = false },
         )
     }
 }
@@ -1051,6 +1119,10 @@ private fun FileRow(
     canMove: Boolean,
     canSelect: Boolean,
     canInfo: Boolean,
+    canSaveToLinas: Boolean,
+    canCopyMount: Boolean,
+    onSaveToLinas: () -> Unit,
+    onCopyMount: () -> Unit,
     onInfo: () -> Unit,
     selectionMode: Boolean,
     selected: Boolean,
@@ -1136,6 +1208,24 @@ private fun FileRow(
                         onClick = {
                             menuOpen = false
                             onVersions()
+                        },
+                    )
+                }
+                if (canSaveToLinas) {
+                    DropdownMenuItem(
+                        text = { Text("转存到我的空间…") },
+                        onClick = {
+                            menuOpen = false
+                            onSaveToLinas()
+                        },
+                    )
+                }
+                if (canCopyMount) {
+                    DropdownMenuItem(
+                        text = { Text("复制/移动到挂载…") },
+                        onClick = {
+                            menuOpen = false
+                            onCopyMount()
                         },
                     )
                 }
@@ -1726,6 +1816,335 @@ private fun MountTasksDialog(
                                         },
                                     ) { Text("删除") }
                                 }
+                            }
+                        }
+                        HorizontalDivider()
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+        dismissButton = { TextButton(onClick = { reload += 1 }) { Text("刷新") } },
+    )
+}
+
+/** 挂载条目转存到我的空间：选目标根 + 可选目标目录。 */
+@Composable
+private fun SaveToLinasDialog(
+    entry: FileEntry,
+    roots: List<FileRoot>,
+    onDismiss: () -> Unit,
+    onConfirm: (rootKey: String, dir: String) -> Unit,
+) {
+    var rootKey by remember {
+        mutableStateOf(
+            roots.firstOrNull { it.key == "@private" }?.key ?: roots.firstOrNull()?.key ?: ""
+        )
+    }
+    var dir by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("转存到我的空间") },
+        text = {
+            Column(Modifier.fillMaxWidth()) {
+                Text(
+                    "来源：${entry.name}（复制，不删除原文件）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text("目标位置", style = MaterialTheme.typography.bodyMedium)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                ) {
+                    roots.forEach { root ->
+                        FilterChip(
+                            selected = rootKey == root.key,
+                            onClick = { rootKey = root.key },
+                            label = { Text(root.label.ifBlank { root.key }) },
+                            modifier = Modifier.padding(end = 6.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = dir,
+                    onValueChange = { dir = it },
+                    label = { Text("目标目录（空=根目录）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(rootKey, dir) },
+                enabled = rootKey.isNotBlank(),
+            ) { Text("转存") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+/** 移动或复制挂载条目到指定挂载目录。 */
+@Composable
+private fun CopyMountDialog(
+    entry: FileEntry,
+    fromMount: Long,
+    targets: List<FileRoot>,
+    onDismiss: () -> Unit,
+    onConfirm: (toMount: Long, toPath: String, move: Boolean) -> Unit,
+) {
+    var toMount by remember {
+        mutableStateOf(
+            targets.firstOrNull { it.mountId == fromMount }?.mountId
+                ?: targets.firstOrNull()?.mountId ?: 0L
+        )
+    }
+    var toPath by remember { mutableStateOf("") }
+    var move by remember { mutableStateOf(false) }
+    val entryName = entry.name
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("复制/移动到挂载") },
+        text = {
+            Column(Modifier.fillMaxWidth()) {
+                Text(
+                    "条目：$entryName",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text("目标挂载", style = MaterialTheme.typography.bodyMedium)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                ) {
+                    targets.forEach { root ->
+                        val mountId = root.mountId ?: return@forEach
+                        FilterChip(
+                            selected = toMount == mountId,
+                            onClick = { toMount = mountId },
+                            label = { Text(root.label.ifBlank { "#$mountId" }) },
+                            modifier = Modifier.padding(end = 6.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = toPath,
+                    onValueChange = { toPath = it },
+                    label = { Text("目标目录（空=根目录）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = move, onCheckedChange = { move = it })
+                    Text(if (move) "移动（源文件删除）" else "复制")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(toMount, toPath, move) },
+                enabled = toMount > 0,
+            ) { Text("确定") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+/** 从我的网盘/本地文件夹上传条目到当前挂载目录（一行一个相对路径）。 */
+@Composable
+private fun PushToMountDialog(
+    roots: List<FileRoot>,
+    targetPath: String,
+    onDismiss: () -> Unit,
+    onConfirm: (rootKey: String, paths: List<String>) -> Unit,
+) {
+    var rootKey by remember {
+        mutableStateOf(
+            roots.firstOrNull { it.key == "@private" }?.key ?: roots.firstOrNull()?.key ?: ""
+        )
+    }
+    var pathsText by remember { mutableStateOf("") }
+    val paths = pathsText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("从网盘上传到挂载点") },
+        text = {
+            Column(Modifier.fillMaxWidth()) {
+                Text(
+                    "目标目录：${targetPath.ifEmpty { "/" }}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text("来源位置", style = MaterialTheme.typography.bodyMedium)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                ) {
+                    roots.forEach { root ->
+                        FilterChip(
+                            selected = rootKey == root.key,
+                            onClick = { rootKey = root.key },
+                            label = { Text(root.label.ifBlank { root.key }) },
+                            modifier = Modifier.padding(end = 6.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = pathsText,
+                    onValueChange = { pathsText = it },
+                    label = { Text("相对路径（一行一个，最多 64 项）") },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 80.dp, max = 180.dp),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(rootKey, paths) },
+                enabled = rootKey.isNotBlank() && paths.isNotEmpty() && paths.size <= 64,
+            ) { Text("上传") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+private fun mountJobKindLabel(kind: String): String = when (kind) {
+    "save" -> "转存到空间"
+    "push" -> "上传到挂载"
+    else -> kind
+}
+
+private fun mountJobStateLabel(state: String): String = when (state) {
+    "running" -> "进行中"
+    "queued" -> "排队中"
+    "done" -> "已完成"
+    "failed" -> "失败"
+    else -> state
+}
+
+/** 转存/上传任务列表：进行中每 2 秒自动刷新，失败显示原因。 */
+@Composable
+private fun MountTransferTasksDialog(
+    load: suspend () -> List<MountSaveJob>,
+    onDismiss: () -> Unit,
+) {
+    var loading by remember { mutableStateOf(true) }
+    var failed by remember { mutableStateOf(false) }
+    var tasks by remember { mutableStateOf<List<MountSaveJob>>(emptyList()) }
+    var reload by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(reload) {
+        loading = true
+        failed = false
+        try {
+            var list = load()
+            tasks = list
+            loading = false
+            var rounds = 0
+            while (list.any { it.state == "running" || it.state == "queued" } && rounds < 300) {
+                delay(2000)
+                rounds++
+                list = load()
+                tasks = list
+            }
+        } catch (e: Exception) {
+            failed = true
+            loading = false
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("转存/上传任务") },
+        text = {
+            Column(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                if (loading) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+                if (failed) {
+                    Text(
+                        "读取任务失败",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                if (!loading && !failed && tasks.isEmpty()) {
+                    Text(
+                        "暂无任务",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline,
+                    )
+                }
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                    tasks.forEach { job ->
+                        Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                            Text(
+                                "${mountJobKindLabel(job.kind)} · ${job.name}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (job.source.isNotBlank() || job.target.isNotBlank()) {
+                                Text(
+                                    "${job.source} → ${job.target}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.outline,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            val meta = buildList {
+                                add(mountJobStateLabel(job.state))
+                                if (job.totalBytes > 0) {
+                                    add("${formatSize(job.doneBytes)} / ${formatSize(job.totalBytes)}")
+                                } else if (job.doneBytes > 0) {
+                                    add(formatSize(job.doneBytes))
+                                }
+                                if (job.createdAt > 0) add(formatStamp(job.createdAt))
+                            }.joinToString(" · ")
+                            Text(
+                                meta,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.outline,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (job.state == "running" && job.totalBytes > 0) {
+                                LinearProgressIndicator(
+                                    progress = {
+                                        (job.doneBytes.toFloat() / job.totalBytes)
+                                            .coerceIn(0f, 1f)
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            if (job.error.isNotBlank()) {
+                                Text(
+                                    job.error,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                         HorizontalDivider()

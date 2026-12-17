@@ -1044,6 +1044,69 @@ class LinasApi(
         }
     }
 
+    /** 把挂载点内的文件/目录转存进 Linas（`root` = `@private` 或 `mount:<本地文件夹>`）。 */
+    suspend fun saveMountToLinas(
+        mountId: Long,
+        path: String,
+        root: String,
+        dir: String = "",
+    ): MountSaveCreated = io {
+        val body = json.encodeToString(MountSaveBody(mountId, path, root, dir))
+        json.decodeFromString(
+            http.execute(
+                http.buildRequest("/api/mounts/save", "POST", body.toRequestBody(JSON_MEDIA))
+            )
+        )
+    }
+
+    /** 从我的网盘/本地文件夹上传条目到挂载点（目录递归，最多 64 项）。 */
+    suspend fun pushToMount(
+        mountId: Long,
+        path: String,
+        root: String,
+        paths: List<String>,
+    ): MountPushResult = io {
+        val body = json.encodeToString(MountPushBody(mountId, path, root, paths))
+        json.decodeFromString(
+            http.execute(
+                http.buildRequest("/api/mounts/push", "POST", body.toRequestBody(JSON_MEDIA))
+            )
+        )
+    }
+
+    /** 我的转存/上传任务列表（管理员看全部）。 */
+    suspend fun mountSaveTasks(): List<MountSaveJob> = io {
+        val text = http.execute(http.buildRequest("/api/mounts/save/tasks"))
+        json.decodeFromString<MountSaveTasks>(text).tasks
+    }
+
+    /** 单个转存/上传任务状态。 */
+    suspend fun mountSaveTask(id: String): MountSaveJob = io {
+        json.decodeFromString(
+            http.execute(http.buildRequest("/api/mounts/save?id=${encode(id)}"))
+        )
+    }
+
+    /** 同/跨挂载点复制或移动文件/目录（单文件 ≤ 4GB）。 */
+    suspend fun copyMount(
+        mountId: Long,
+        from: String,
+        to: String,
+        fromMount: Long? = null,
+        toMount: Long? = null,
+        move: Boolean = false,
+    ) {
+        io {
+            val body = json.encodeToString(
+                MountCopyBody(mountId, from, to, fromMount, toMount, move)
+            )
+            http.execute(
+                http.buildRequest("/api/mounts/copy", "POST", body.toRequestBody(JSON_MEDIA))
+            )
+            Unit
+        }
+    }
+
     /** 分享页完整地址（服务端返回的是 `/s/<token>` 相对路径）。 */
     fun shareUrl(link: ShareLink): String = absolute(link.url)
 

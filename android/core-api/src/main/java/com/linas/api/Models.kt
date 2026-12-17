@@ -894,6 +894,74 @@ internal data class MountTaskBody(
 @Serializable
 internal data class MountTaskCancelBody(val id: Long)
 
+/** `/api/mounts/save` POST 返回：转存任务已创建（后台执行，轮询 `/api/mounts/save?id=`）。 */
+@Serializable
+data class MountSaveCreated(
+    val id: String = "",
+    val name: String = "",
+    val path: String = "",
+    val target: String = "",
+)
+
+/** `/api/mounts/push` POST 返回的每个上传任务。 */
+@Serializable
+data class MountPushJob(
+    val id: String = "",
+    val name: String = "",
+)
+
+@Serializable
+data class MountPushResult(
+    val jobs: List<MountPushJob> = emptyList(),
+)
+
+/** `/api/mounts/save/tasks`：转存/上传任务（kind = save/push，state = running/done/failed）。 */
+@Serializable
+data class MountSaveJob(
+    val id: String = "",
+    val kind: String = "",
+    val name: String = "",
+    val source: String = "",
+    val target: String = "",
+    val path: String = "",
+    val state: String = "",
+    val doneBytes: Long = 0,
+    val totalBytes: Long = 0,
+    val error: String = "",
+    val createdAt: Long = 0,
+    val updatedAt: Long = 0,
+)
+
+@Serializable
+internal data class MountSaveTasks(val tasks: List<MountSaveJob> = emptyList())
+
+@Serializable
+internal data class MountSaveBody(
+    val mount: Long,
+    val path: String,
+    val root: String,
+    val dir: String = "",
+)
+
+@Serializable
+internal data class MountPushBody(
+    val mount: Long,
+    val path: String,
+    val root: String,
+    val paths: List<String>,
+)
+
+/** 跨/同挂载点复制或移动（`/api/mounts/copy`）。 */
+@Serializable
+internal data class MountCopyBody(
+    val mount: Long,
+    val from: String,
+    val to: String,
+    val fromMount: Long? = null,
+    val toMount: Long? = null,
+    val move: Boolean = false,
+)
+
 // ---------- 回收站 ----------
 
 /**

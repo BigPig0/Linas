@@ -20,6 +20,7 @@ import com.linas.api.FileVersionList
 import com.linas.api.FsChange
 import com.linas.api.FsStats
 import com.linas.api.FsPaths
+import com.linas.api.MountSaveJob
 import com.linas.api.MountTask
 import com.linas.api.ShareLinkCreated
 import com.linas.client.AppContainer
@@ -687,6 +688,79 @@ class FilesViewModel(
         run {
             api.createMountTask(mountId, current.path, clean)
             _state.update { it.copy(message = "已加入离线下载队列") }
+        }
+    }
+
+    /** 把当前挂载目录里的条目转存到 Linas（[rootKey] = @private 或本地文件夹根，[dir] 为目标目录）。 */
+    fun saveMountEntry(entry: FileEntry, rootKey: String, dir: String) {
+        val current = _state.value
+        val root = current.root ?: return
+        val mountId = root.mountId
+        if (mountId == null) {
+            _state.update { it.copy(error = "该位置不支持转存") }
+            return
+        }
+        if (rootKey.isBlank()) {
+            _state.update { it.copy(error = "请选择转存目标") }
+            return
+        }
+        val cleanDir = dir.trim().trim('/')
+        run {
+            val created = api.saveMountToLinas(
+                mountId = mountId,
+                path = FsPaths.child(current.path, entry.name),
+                root = rootKey,
+                dir = cleanDir,
+            )
+            _state.update {
+                it.copy(message = "已开始转存「${created.name}」到 ${created.target}")
+            }
+        }
+    }
+
+    /** 从 Linas 的 [sourceRootKey] 上传若干相对路径到当前挂载目录（目录递归，最多 64 项）。 */
+    fun pushToMount(sourceRootKey: String, paths: List<String>) {
+        val current = _state.value
+        val root = current.root ?: return
+        val mountId = root.mountId
+        if (mountId == null) {
+            _state.update { it.copy(error = "该位置不支持上传到挂载点") }
+            return
+        }
+        val clean = paths.map { it.trim().trimStart('/') }.filter { it.isNotEmpty() }.distinct()
+        if (clean.isEmpty()) {
+            _state.update { it.copy(error = "请填写要上传的相对路径") }
+            return
+        }
+        if (clean.size > 64) {
+            _state.update { it.copy(error = "一次最多上传 64 项") }
+            return
+        }
+        run {
+            val result = api.pushToMount(mountId, current.path, sourceRootKey, clean)
+            _state.update { it.copy(message = "已开始上传 ${result.jobs.size} 项到挂载点") }
+        }
+    }
+
+    suspend fun mountSaveTasks(): List<MountSaveJob> = api.mountSaveTasks()
+
+    /** 同/跨挂载点复制或移动文件/目录（[from]/[to] 为挂载相对路径）。 */
+    fun copyMountEntry(
+        entry: FileEntry,
+        fromMount: Long,
+        toMount: Long,
+        toPath: String,
+        move: Boolean,
+    ) {
+        val current = _state.value
+        if (current.root?.mountId != fromMount) return
+        val from = FsPaths.child(current.path, entry.name)
+        val to = FsPaths.child(toPath.trim(), entry.name)
+        run {
+            api.copyMount(fromMount, from, to, fromMount, toMount, move)
+            _state.update {
+                it.copy(message = if (move) "已开始移动「${entry.name}」" else "已开始复制「${entry.name}」")
+            }
         }
     }
 

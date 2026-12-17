@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-17（P0–P45 代码落地）
+> 版本：2026-12-17（P0–P46 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -111,6 +111,7 @@
 | P43 | 手动匹配元数据与单条重新刮削（scrape/item、search、apply） | 代码完成 |
 | P44 | 挂载点分享链接（/api/mounts/links） | 代码完成 |
 | P45 | 挂载点离线下载与任务列表（/api/mounts/tasks） | 代码完成 |
+| P46 | 挂载点转存/上传/跨挂载复制与传输任务（/api/mounts/save、push、copy） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -588,6 +589,24 @@ Android 侧：
     （`POST /api/mounts/tasks/cancel {id}`，仅排队/运行中）或「删除」
     （`DELETE /api/mounts/tasks?id=`，运行中隐藏），弹窗内可「刷新」。
 - 权限按挂载 ACL（上传位）与归属校验，失败由错误条提示。
+
+### P46 落地点（挂载点转存/上传/跨挂载复制）
+
+- 挂载点内条目「更多」新增：
+  - 「转存到我的空间…」→ 选目标根（`@private`/可写共享/本地文件夹）+ 目标目录 →
+    `POST /api/mounts/save {mount,path,root,dir}`，返回 `{id,name,path,target}`，
+    提示「已开始转存」；源目录包含目标等约束由服务端 400 拒绝。
+  - 「复制/移动到挂载…」→ 选目标挂载（含当前挂载）+ 目标目录 + 「移动（不勾=复制）」→
+    `POST /api/mounts/copy {mount,from,to,fromMount,toMount,move}`（同/跨挂载，
+    单文件 ≤4GB，可写位校验）。
+- 挂载点目录标题下按钮改为横向可滚动的四项：「离线下载 / 离线任务 / 从网盘上传 / 传输任务」：
+  - 「从网盘上传」→ 选来源根（我的网盘或本地文件夹，排除当前挂载）+ 一行一个相对路径
+    （最多 64 项）→ `POST /api/mounts/push {mount,path,root,paths}`，返回 `{jobs:[{id,name}]}`；
+  - 「传输任务」→ `GET /api/mounts/save/tasks` 列出转存/上传任务：
+    类型中文（转存到空间/上传到挂载）、名称、`source → target`、状态中文、
+    已完成/总量（`formatSize`）与时间，进行中显示进度条并每 2 秒自动刷新（最多 300 轮），
+    失败显示 `error`，弹窗内可「刷新」。
+- 服务端在内存保留任务 24 小时（终态），重启后清空。
 
 ## 6. 未定事项
 
