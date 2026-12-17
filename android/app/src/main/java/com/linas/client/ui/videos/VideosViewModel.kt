@@ -44,11 +44,11 @@ data class VideosUiState(
     /** 非空 = 正在看该专辑/歌手的曲目（配合 [audioGroupBy]）。 */
     val groupKey: String? = null,
     val groupTitle: String = "",
-    /** 影视页快捷筛选：all / series（剧集）/ continue / played / watchlist（后几项不分页）。 */
+    /** 影视页快捷筛选：all / series（剧集）/ recent / continue / played / watchlist（后几项不分页）。 */
     val videoFilter: String = "all",
     /** 剧集列表（videoFilter=="series" 且 seriesKey==null 时展示）。 */
     val series: List<SeriesItem> = emptyList(),
-    /** 音乐快捷视图：all / continue（继续收听）/ played（最近播放）。 */
+    /** 音乐快捷视图：all / recent（最近添加）/ continue（继续收听）/ played（最近播放）。 */
     val audioFilter: String = "all",
     /** 影视搜索关键字（服务端 `q`）。 */
     val videoQuery: String = "",
@@ -201,7 +201,7 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
         load(reset = true)
     }
 
-    /** 快捷视图（继续观看/最近播放/片单）与剧集详情不吃搜索/筛选参数，先退回全部。 */
+    /** 快捷视图（最近添加/继续观看/最近播放/片单）与剧集详情不吃搜索/筛选参数，先退回全部。 */
     private fun leaveShortcut() {
         val current = _state.value
         if (current.videoFilter == "all" && current.seriesKey == null) return
@@ -667,6 +667,7 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
                     }
                 } else if (audioShortcutMode) {
                     val items = when (audioFilter) {
+                        "recent" -> api.videosRecent("audio")
                         "continue" -> api.videosContinue("audio")
                         "played" -> api.videosPlayed("audio")
                         else -> emptyList()
@@ -682,6 +683,7 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
                     }
                 } else if (shortcutMode) {
                     val items = when (videoFilter) {
+                        "recent" -> api.videosRecent("")
                         "continue" -> api.videosContinue("")
                         "played" -> api.videosPlayed("")
                         "watchlist" -> api.videosWatchlist()

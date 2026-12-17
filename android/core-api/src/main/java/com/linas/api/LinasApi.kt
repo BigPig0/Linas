@@ -813,6 +813,16 @@ class LinasApi(
         )
     }
 
+    /** 最近添加（按入库时间倒序，默认最近 30 天，服务端返回数组）。 */
+    suspend fun videosRecent(kind: String, days: Int = 30, limit: Int = 24): List<VideoItem> = io {
+        val audio = if (kind == "audio") "&kind=audio" else ""
+        json.decodeFromString(
+            http.execute(
+                http.buildRequest("/api/videos/recent?days=$days&limit=$limit$audio")
+            )
+        )
+    }
+
     /** 剧集汇总（按 seriesKey 分组；`sort` 可空或 latest/name_asc/rating_desc/episodes_desc）。 */
     suspend fun videoSeries(
         limit: Int = 200,

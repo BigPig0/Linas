@@ -278,6 +278,7 @@ fun VideosScreen(viewModel: VideosViewModel = viewModel(factory = VideosViewMode
                     listOf(
                         "all" to "全部",
                         "series" to "剧集",
+                        "recent" to "最近添加",
                         "continue" to "继续观看",
                         "played" to "最近播放",
                         "watchlist" to "片单",
@@ -313,6 +314,11 @@ fun VideosScreen(viewModel: VideosViewModel = viewModel(factory = VideosViewMode
                         selected = state.audioGroupBy == "artist",
                         onClick = { viewModel.setAudioGroup("artist") },
                         label = { Text("歌手") },
+                    )
+                    FilterChip(
+                        selected = state.audioFilter == "recent",
+                        onClick = { viewModel.setAudioFilter("recent") },
+                        label = { Text("最近添加") },
                     )
                     FilterChip(
                         selected = state.audioFilter == "continue",
@@ -547,12 +553,14 @@ fun VideosScreen(viewModel: VideosViewModel = viewModel(factory = VideosViewMode
                             when {
                                 audio -> when {
                                     state.audioQuery.isNotBlank() -> "没有匹配的歌曲"
+                                    state.audioFilter == "recent" -> "最近 30 天没有新增音乐"
                                     state.audioFilter == "continue" -> "没有继续收听的内容"
                                     state.audioFilter == "played" -> "暂无最近播放"
                                     else -> "暂无音乐"
                                 }
                                 state.videoQuery.isNotBlank() || state.videoGenre != null ||
                                     state.videoYear > 0 -> "没有匹配的影视"
+                                state.videoFilter == "recent" -> "最近 30 天没有新增影视"
                                 state.videoFilter == "continue" -> "没有继续观看的内容"
                                 state.videoFilter == "played" -> "暂无最近播放"
                                 state.videoFilter == "watchlist" ->
