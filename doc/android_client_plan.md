@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-17（P0–P49 代码落地）
+> 版本：2026-12-17（P0–P50 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -115,6 +115,7 @@
 | P47 | 相册录像转封装/压缩为 MP4 与任务状态（/api/media/remux） | 代码完成 |
 | P48 | 人物改名与合并（/api/media/people/<id>） | 代码完成 |
 | P49 | 影视批量在线刮削与刮削状态（/api/videos/scrape、scrape/status） | 代码完成 |
+| P50 | 存储与磁盘页：容量、SMART 健康/明细与 RAID 状态（/api/disks、/api/storage/*） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -645,6 +646,19 @@ Android 侧：
   `GET /api/videos/scrape/status`：库扫描或刮削任一进行中时每 3 秒轮询（最多 200 轮 / 10 分钟）；
   刮削进行中在状态条下方显示「刮削中 done/total（失败 N）」与进度条，
   弹窗内显示 `lastError`。
+
+### P50 落地点（存储与磁盘）
+
+- 「我的」页新增「存储与磁盘」入口（`StorageScreen` + `StorageViewModel`）：
+  - 磁盘容量：`GET /api/disks`（name/mountPoint/fsType/total/free/removable），
+    显示已用/总量、可用空间、使用率进度条与可移动标记；
+  - 健康摘要：`GET /api/storage/health` 合并到各磁盘行（SMART 状态、温度、重映射/待映射扇区，
+    非 PASSED/OK 用错误色）；「SMART 详情」按需调 `GET /api/storage/smart?device=` 弹窗显示
+    型号、通电小时、重映射/待映射/介质错误与说明（异步采样期间显示进度）；
+  - RAID：`GET /api/storage/raid` 只读展示阵列名、级别、状态（clean/active 用主题色）、
+    设备 active/total 与 detail，附服务端 note；无阵列表提示。
+- 三个接口各自独立容错（某一项失败保留其他数据并弹错误条），顶栏可刷新。
+- 均为登录可访问的普通用户接口，未接管理员专用接口。
 
 ## 6. 未定事项
 

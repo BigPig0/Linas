@@ -1215,6 +1215,30 @@ class LinasApi(
 
     // ---------- 远程桌面 ----------
 
+    // ---------- 存储与磁盘 ----------
+
+    /** 磁盘/挂载点与容量。 */
+    suspend fun disks(): List<DiskInfo> = io {
+        json.decodeFromString(http.execute(http.buildRequest("/api/disks")))
+    }
+
+    /** 磁盘健康汇总（读取后台 SMART 缓存，不阻塞）。 */
+    suspend fun storageHealth(): List<StorageHealth> = io {
+        json.decodeFromString(http.execute(http.buildRequest("/api/storage/health")))
+    }
+
+    /** RAID 只读状态。 */
+    suspend fun raidStatus(): RaidStatus = io {
+        json.decodeFromString(http.execute(http.buildRequest("/api/storage/raid")))
+    }
+
+    /** 单盘 SMART 明细（按需采样，可能较慢）。 */
+    suspend fun storageSmart(device: String): SmartInfo = io {
+        json.decodeFromString(
+            http.execute(http.buildRequest("/api/storage/smart?device=" + encode(device)))
+        )
+    }
+
     suspend fun rdeskPeers(): RdeskPeersResponse = io {
         json.decodeFromString(http.execute(http.buildRequest("/api/rdesk/peers")))
     }

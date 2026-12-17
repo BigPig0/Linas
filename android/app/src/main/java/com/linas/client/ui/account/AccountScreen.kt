@@ -48,6 +48,7 @@ fun AccountScreen(username: String, role: String, server: String) {
         PAGE_SESSIONS -> SessionsScreen(onBack = { page = PAGE_PROFILE })
         PAGE_TWO_FACTOR -> TwoFactorScreen(onBack = { page = PAGE_PROFILE })
         PAGE_TOKENS -> ApiTokensScreen(onBack = { page = PAGE_PROFILE })
+        PAGE_STORAGE -> StorageScreen(onBack = { page = PAGE_PROFILE })
         else -> Profile(
             username = username,
             role = role,
@@ -60,6 +61,7 @@ fun AccountScreen(username: String, role: String, server: String) {
             onSessions = { page = PAGE_SESSIONS },
             onTwoFactor = { page = PAGE_TWO_FACTOR },
             onApiTokens = { page = PAGE_TOKENS },
+            onStorage = { page = PAGE_STORAGE },
         )
     }
 }
@@ -77,6 +79,7 @@ private fun Profile(
     onSessions: () -> Unit,
     onTwoFactor: () -> Unit,
     onApiTokens: () -> Unit,
+    onStorage: () -> Unit,
 ) {
     var themeOpen by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
@@ -153,6 +156,13 @@ private fun Profile(
             modifier = Modifier.fillMaxWidth().clickable(onClick = onApiTokens),
         )
         HorizontalDivider()
+        ListItem(
+            headlineContent = { Text("存储与磁盘") },
+            supportingContent = { Text("容量、SMART 健康与 RAID 状态") },
+            trailingContent = { Icon(Icons.Filled.KeyboardArrowRight, contentDescription = null) },
+            modifier = Modifier.fillMaxWidth().clickable(onClick = onStorage),
+        )
+        HorizontalDivider()
     }
     if (themeOpen) {
         ThemeDialog(onDismiss = { themeOpen = false })
@@ -211,3 +221,4 @@ private const val PAGE_PASSWORD = 5
 private const val PAGE_SESSIONS = 6
 private const val PAGE_TWO_FACTOR = 7
 private const val PAGE_TOKENS = 8
+private const val PAGE_STORAGE = 9

@@ -1066,6 +1066,68 @@ data class RdeskSessionInfo(
 @Serializable
 data class RdeskCredentialsResponse(val credentials: Map<String, String> = emptyMap())
 
+// ---------- 存储与磁盘（/api/disks、/api/storage/*） ----------
+
+/** `GET /api/disks`：磁盘/挂载点与容量。 */
+@Serializable
+data class DiskInfo(
+    val name: String = "",
+    val mountPoint: String = "",
+    val fsType: String = "",
+    val total: Long = 0,
+    val free: Long = 0,
+    val removable: Boolean = false,
+) {
+    val used: Long get() = (total - free).coerceAtLeast(0)
+    val usedFraction: Float get() = if (total > 0) used.toFloat() / total else 0f
+}
+
+/** `GET /api/storage/health`：单盘 SMART 缓存摘要。 */
+@Serializable
+data class StorageHealth(
+    val device: String = "",
+    val mountPoint: String = "",
+    val available: Boolean = false,
+    val health: String = "UNKNOWN",
+    val detail: String = "",
+    val temperature: Int? = null,
+    val reallocatedSectors: Long? = null,
+    val pendingSectors: Long? = null,
+)
+
+/** `GET /api/storage/smart?device=`：按需采样的 SMART 明细。 */
+@Serializable
+data class SmartInfo(
+    val device: String = "",
+    val available: Boolean = false,
+    val health: String = "",
+    val detail: String = "",
+    val temperature: Int? = null,
+    val powerOnHours: Long? = null,
+    val reallocatedSectors: Long? = null,
+    val pendingSectors: Long? = null,
+    val mediaErrors: Long? = null,
+    val model: String = "",
+)
+
+/** `GET /api/storage/raid`：只读 RAID 状态（解析 /proc/mdstat + mdadm）。 */
+@Serializable
+data class RaidArray(
+    val name: String = "",
+    val level: String = "",
+    val status: String = "",
+    val totalDevices: Int = 0,
+    val activeDevices: Int = 0,
+    val detail: String = "",
+)
+
+@Serializable
+data class RaidStatus(
+    val count: Int = 0,
+    val note: String = "",
+    val arrays: List<RaidArray> = emptyList(),
+)
+
 // ---------- WebSocket 事件 ----------
 
 /** `/ws` 推送：`{"topic":"download.task","data":{...}}`。 */
