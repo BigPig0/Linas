@@ -125,7 +125,6 @@ android/
 
 未实现（按 `../doc/android_client_plan.md` 的阶段推进）：
 
-- 播放：投屏
 - 播放：投屏（需 Google Cast，自建 NAS 场景不适用）
 
 ## 自签证书
