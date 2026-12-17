@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-17（P0–P52 代码落地）
+> 版本：2026-12-17（P0–P53 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -118,6 +118,7 @@
 | P50 | 存储与磁盘页：容量、SMART 健康/明细与 RAID 状态（/api/disks、/api/storage/*） | 代码完成 |
 | P51 | 服务器备份任务页：查看/立即执行/取消/完整校验与历史（/api/backup/tasks、run、cancel、verify、history） | 代码完成 |
 | P52 | 单条目属性弹窗：网盘/共享文件与挂载点条目（/api/files/entry、/api/mounts/stat） | 代码完成 |
+| P53 | 相册手动扫描与扫描进度（/api/media/scan + WS media.scan） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -684,6 +685,14 @@ Android 侧：
   SHA-1 与是否收藏（挂载点目录菜单也加「属性」，走 `GET /api/mounts/stat`，
   仅显示名称/类型/大小/修改时间/路径）。
 - 非挂载目录仍保留原「属性与最近活动」（stats + activity），不重复展示。
+
+### P53 落地点（相册手动扫描）
+
+- 相册页 chip 行最前加「扫描」（扫描中变为「扫描中 N」并禁用）→ `POST /api/media/scan`；
+  扫描中 chip 行下方显示进度条与「新增/跳过/移除」计数。
+- `MediaViewModel` 订阅 WS `media.scan`：`start`/`progress` 更新计数与扫描态，
+  `organized` 有移动时提示「已自动整理 N 个文件」，`done` 结束扫描、提示结果并刷新图库/人物/列表。
+- 启动失败（模块不可用等）由错误条提示。
 
 ## 6. 未定事项
 

@@ -633,6 +633,14 @@ class LinasApi(
         }
     }
 
+    /** 立即扫描媒体库（自建相册 + 所有外部图库；202，进度走 `media.scan` 事件）。 */
+    suspend fun mediaScan() {
+        io {
+            http.execute(http.buildRequest("/api/media/scan", "POST", EMPTY_JSON))
+            Unit
+        }
+    }
+
     /** 转封装/压缩媒体目录内的视频（后台执行；结果通过 `media.remux` 事件或新文件可见）。 */
     suspend fun mediaRemux(
         path: String,

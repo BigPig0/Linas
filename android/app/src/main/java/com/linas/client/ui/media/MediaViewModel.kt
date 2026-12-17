@@ -68,6 +68,11 @@ data class MediaUiState(
     val viewerIndex: Int? = null,
     /** 正在转封装/压缩的视频源路径（`GET /api/media/remux` + `media.remux` 事件维护）。 */
     val remuxActive: Set<String> = emptySet(),
+    /** 媒体库扫描中（`media.scan` 事件维护）与最近一次进度计数。 */
+    val scanning: Boolean = false,
+    val scanIndexed: Int = 0,
+    val scanSkipped: Int = 0,
+    val scanRemoved: Int = 0,
     val message: String? = null,
     val error: String? = null,
 )
@@ -474,11 +479,74 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    /** 手动触发媒体库扫描（`POST /api/media/scan`；进度与结果走 `media.scan` 事件）。 */
+    fun scan() {
+        if (_state.value.scanning) return
+        viewModelScope.launch {
+            try {
+                api.mediaScan()
+                _state.update {
+                    it.copy(
+                        scanning = true,
+                        scanIndexed = 0,
+                        scanSkipped = 0,
+                        scanRemoved = 0,
+                        message = "已开始扫描媒体库",
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(error = e.message ?: "启动扫描失败") }
+            }
+        }
+    }
+
     private fun observeEvents() {
         viewModelScope.launch {
             container.events
-                .filter { it.topic == "media.remux" }
+                .filter { it.topic == "media.remux" || it.topic == "media.scan" }
                 .collect { event ->
+                    if (event.topic == "media.scan") {
+                        val scanState = event.string("state").orEmpty()
+                        val indexed = event.long("indexed")?.toInt() ?: 0
+                        val skipped = event.long("skipped")?.toInt() ?: 0
+                        val removed = event.long("removed")?.toInt() ?: 0
+                        when (scanState) {
+                            "start" -> _state.update {
+                                it.copy(
+                                    scanning = true,
+                                    scanIndexed = 0,
+                                    scanSkipped = 0,
+                                    scanRemoved = 0,
+                                )
+                            }
+                            "progress" -> _state.update {
+                                it.copy(
+                                    scanning = true,
+                                    scanIndexed = indexed,
+                                    scanSkipped = skipped,
+                                    scanRemoved = removed,
+                                )
+                            }
+                            "organized" -> if (indexed > 0) {
+                                _state.update { it.copy(message = "已自动整理 $indexed 个文件") }
+                            }
+                            "done" -> {
+                                _state.update {
+                                    it.copy(
+                                        scanning = false,
+                                        scanIndexed = indexed,
+                                        scanSkipped = skipped,
+                                        scanRemoved = removed,
+                                        message = "扫描完成：新增 $indexed · 跳过 $skipped · 移除 $removed",
+                                    )
+                                }
+                                loadLibraries()
+                                loadPeople()
+                                load(reset = true)
+                            }
+                        }
+                        return@collect
+                    }
                     val path = event.string("path").orEmpty()
                     val state = event.string("state").orEmpty()
                     val output = event.string("output").orEmpty()

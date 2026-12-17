@@ -170,6 +170,22 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
             ) {
                 item {
                     FilterChip(
+                        selected = state.scanning,
+                        onClick = viewModel::scan,
+                        enabled = !state.scanning,
+                        label = {
+                            Text(
+                                if (state.scanning) {
+                                    "扫描中 ${state.scanIndexed}"
+                                } else {
+                                    "扫描"
+                                },
+                            )
+                        },
+                    )
+                }
+                item {
+                    FilterChip(
                         selected = state.selecting,
                         onClick = viewModel::toggleSelecting,
                         label = { Text(if (state.selecting) "退出多选" else "多选") },
@@ -247,6 +263,17 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
                         )
                     }
                 }
+            }
+
+            if (state.scanning) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text(
+                    "扫描媒体库中：新增 ${state.scanIndexed} · 跳过 ${state.scanSkipped}" +
+                        if (state.scanRemoved > 0) " · 移除 ${state.scanRemoved}" else "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+                )
             }
 
             if (state.selecting) {
