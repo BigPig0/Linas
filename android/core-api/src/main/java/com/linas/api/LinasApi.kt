@@ -1091,6 +1091,42 @@ class LinasApi(
         }
     }
 
+    /** 挂载点列表（普通用户：自己的外站挂载带 config；本地文件夹不带）。 */
+    suspend fun mounts(): List<MountEntry> = io {
+        json.decodeFromString(http.execute(http.buildRequest("/api/mounts")))
+    }
+
+    /** 新增挂载（仅自己的外站网盘；`driver=local` 仅管理员）。 */
+    suspend fun createMount(body: MountBody) {
+        io { mountPost("/api/mounts", json.encodeToString(body)) }
+    }
+
+    /** 修改挂载（所有者或管理员；普通用户不能改为 local）。 */
+    suspend fun updateMount(body: MountBody) {
+        io { mountPost("/api/mounts/update", json.encodeToString(body)) }
+    }
+
+    /** 删除挂载（不删除远端文件）。 */
+    suspend fun deleteMount(id: Int) {
+        io {
+            http.execute(http.buildRequest("/api/mounts?id=$id", "DELETE"))
+            Unit
+        }
+    }
+
+    /** 连接测试（所有者或管理员；服务端异步执行，最长等 60 秒）。 */
+    suspend fun testMount(id: Int): MountTestResult = io {
+        json.decodeFromString(
+            http.execute(
+                http.buildRequest(
+                    "/api/mounts/test",
+                    "POST",
+                    json.encodeToString(MountTestBody(id)).toRequestBody(JSON_MEDIA),
+                )
+            )
+        )
+    }
+
     /** 我创建的挂载点分享链接（管理员看全部）。 */
     suspend fun mountShareLinks(): List<MountShareLink> = io {
         json.decodeFromString(http.execute(http.buildRequest("/api/mounts/links")))

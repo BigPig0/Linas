@@ -303,6 +303,39 @@ object FsPaths {
     fun display(path: String): String = if (path.isEmpty()) "/" else "/$path"
 }
 
+/** `GET /api/mounts` 的一条挂载（普通用户只在自己的外站挂载上拿到 config）。 */
+@Serializable
+data class MountEntry(
+    val id: Int = 0,
+    val name: String = "",
+    val mountPath: String = "",
+    val driver: String = "",
+    val readOnly: Boolean = false,
+    val enabled: Boolean = true,
+    val sort: Int = 0,
+    val config: String = "",
+)
+
+/** `POST /api/mounts` / `/api/mounts/update`：config 为驱动配置的 JSON 字符串。 */
+@Serializable
+data class MountBody(
+    val id: Int = 0,
+    val name: String,
+    val mountPath: String,
+    val driver: String,
+    val config: String,
+    val readOnly: Int = 0,
+    val enabled: Int = 1,
+    val sort: Int = 0,
+)
+
+/** `POST /api/mounts/test`：连接测试结果。 */
+@Serializable
+data class MountTestResult(val ok: Boolean = false, val detail: String = "")
+
+@Serializable
+internal data class MountTestBody(val id: Int)
+
 @Serializable
 internal data class MountRef(val mount: Int, val path: String)
 

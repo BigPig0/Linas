@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-17（P0–P57 代码落地）
+> 版本：2026-12-17（P0–P58 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -123,6 +123,7 @@
 | P55 | 服务器信息页：健康状态与基本信息（/api/health、/api/system） | 代码完成 |
 | P56 | 备份校验历史：校验结果弹窗附最近校验记录（/api/backup/verify/history） | 代码完成 |
 | P57 | 影视/音乐「最近添加」快捷视图（/api/videos/recent） | 代码完成 |
+| P58 | 挂载点管理：列表/新增/编辑/删除/连接测试（/api/mounts、update、test） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -729,6 +730,18 @@ Android 侧：
 - `LinasApi.videosRecent(kind, days=30, limit=24)` → `GET /api/videos/recent`；
 - 影视快捷 chips 增加「最近添加」（`videoFilter = "recent"`），音乐快捷 chips 增加「最近添加」
   （`audioFilter = "recent"`），均为不分页列表，空结果给出「最近 30 天没有新增…」提示。
+
+### P58 落地点（挂载点管理）
+
+- 「我的 → 挂载点管理」（`MountsScreen` + `MountsViewModel`）：
+  - `GET /api/mounts` 列出可见挂载；本地文件夹（`driver=local`）标注「由管理员配置」不提供操作；
+    自己的外站挂载显示驱动、地址/主机、只读/停用标记，提供「测试 / 编辑 / 删除」；
+  - 「添加」/「编辑」弹窗：名称 + 驱动 chips（与网页端 `MOUNT_DRIVERS` 一致的 12 种外站驱动，
+    字段默认值/密码框/勾选项同网页端），保存时把字段编码成 JSON 字符串写进 `config`；
+    新增自动生成 `/m/<时间36进制><随机4位>` 作为 `mountPath`，编辑保留原值；`readOnly`/`enabled`
+    以 0/1 数字提交（服务端 `JsonUint` 只认数字/字符串）；
+  - 「测试」走 `POST /api/mounts/test {id}`（最长等读超时 60 秒），结果弹窗显示成功/失败与 detail；
+  - 删除前弹窗确认（只移除配置不动远端文件）；保存失败错误显示在编辑弹窗内，其余错误/结果走 Snackbar。
 
 ## 6. 未定事项
 

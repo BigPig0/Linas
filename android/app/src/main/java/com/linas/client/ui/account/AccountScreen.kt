@@ -52,6 +52,7 @@ fun AccountScreen(username: String, role: String, server: String) {
         PAGE_STORAGE -> StorageScreen(onBack = { page = PAGE_PROFILE })
         PAGE_SERVER_BACKUP -> ServerBackupScreen(onBack = { page = PAGE_PROFILE })
         PAGE_SERVER_INFO -> ServerInfoScreen(onBack = { page = PAGE_PROFILE })
+        PAGE_MOUNTS -> MountsScreen(onBack = { page = PAGE_PROFILE })
         else -> Profile(
             username = username,
             role = role,
@@ -67,6 +68,7 @@ fun AccountScreen(username: String, role: String, server: String) {
             onStorage = { page = PAGE_STORAGE },
             onServerBackup = { page = PAGE_SERVER_BACKUP },
             onServerInfo = { page = PAGE_SERVER_INFO },
+            onMounts = { page = PAGE_MOUNTS },
         )
     }
 }
@@ -87,6 +89,7 @@ private fun Profile(
     onStorage: () -> Unit,
     onServerBackup: () -> Unit,
     onServerInfo: () -> Unit,
+    onMounts: () -> Unit,
 ) {
     var themeOpen by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
@@ -112,6 +115,13 @@ private fun Profile(
             supportingContent = { Text("自动把新照片上传到网盘") },
             trailingContent = { Icon(Icons.Filled.KeyboardArrowRight, contentDescription = null) },
             modifier = Modifier.fillMaxWidth().clickable(onClick = onBackup),
+        )
+        HorizontalDivider()
+        ListItem(
+            headlineContent = { Text("挂载点管理") },
+            supportingContent = { Text("管理自己的网盘挂载（WebDAV / FTP / SMB / S3 / 云盘）") },
+            trailingContent = { Icon(Icons.Filled.KeyboardArrowRight, contentDescription = null) },
+            modifier = Modifier.fillMaxWidth().clickable(onClick = onMounts),
         )
         HorizontalDivider()
         ListItem(
@@ -245,3 +255,4 @@ private const val PAGE_TOKENS = 8
 private const val PAGE_STORAGE = 9
 private const val PAGE_SERVER_BACKUP = 10
 private const val PAGE_SERVER_INFO = 11
+private const val PAGE_MOUNTS = 12
