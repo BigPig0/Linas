@@ -22,12 +22,16 @@
 #   --admin-password <口令> 管理员口令（留空 = 首次访问引导设置）
 #   --systemd / --no-systemd  是否安装 systemd 服务
 #   --release <tag>       指定版本（默认最新 Release）
-#   --repo <owner/name>   指定 GitHub 仓库（默认 BigPig0/Linas，可用镜像仓库）
+#   --source <auto|gitee|github>
+#                         发行包来源（默认 auto：先试 Gitee，失败自动回退 GitHub；
+#                         两者文件名完全一致）
+#   --repo <owner/name>   指定仓库（默认 BigPig0/Linas，Gitee 与 GitHub 同名同产物）
 #   --yes                 非交互：未指定的配置全部用默认值
 # ============================================================================
 set -u -o pipefail
 
 REPO="${LINAS_REPO:-BigPig0/Linas}"
+SOURCE="${LINAS_SOURCE:-auto}"
 RELEASE_TAG=""
 ASSUME_YES=0
 WANT_SYSTEMD=""
@@ -41,11 +45,12 @@ err() { printf '\033[31m错误: %s\033[0m\n' "$*" >&2; }
 info() { printf '  %s\n' "$*"; }
 step() { printf '\n\033[1m== %s ==\033[0m\n' "$*"; }
 
-usage() { sed -n '2,26p' "$0"; exit "${1:-0}"; }
+usage() { sed -n '2,28p' "$0"; exit "${1:-0}"; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --repo) REPO="$2"; shift 2 ;;
+        --source) SOURCE="$2"; shift 2 ;;
         --release) RELEASE_TAG="$2"; shift 2 ;;
         --prefix) PREFIX="$2"; shift 2 ;;
         --data-dir) DATA_DIR="$2"; shift 2 ;;
@@ -111,15 +116,41 @@ set_key() {        # set_key <文件> <section> <key> <value>
 # ============================================================================
 step "1/4 获取最新发行包信息"
 # ============================================================================
-API_URL="https://api.github.com/repos/$REPO/releases/latest"
-if [ -n "$RELEASE_TAG" ]; then
-    API_URL="https://api.github.com/repos/$REPO/releases/tags/$RELEASE_TAG"
-fi
-info "仓库: $REPO（$API_URL）"
+case "$SOURCE" in
+    auto)   SOURCES="gitee github" ;;
+    gitee)  SOURCES="gitee" ;;
+    github) SOURCES="github" ;;
+    *) err "--source 必须是 auto / gitee / github"; exit 1 ;;
+esac
+info "仓库: $REPO（来源: $SOURCE）"
 
-JSON="$(curl -fsSL --connect-timeout 30 --retry 3 "$API_URL")" \
-    || { err "无法访问 GitHub API（网络受限？可尝试 --repo 指定镜像仓库，或手动下载后离线安装）"; exit 1; }
+# Gitee（api v5）与 GitHub（api.github.com）的 Release JSON 均含
+# assets[].browser_download_url，且两边产物同名——解析逻辑共用。
+API_JSON=""
+USED_SRC=""
+for src in $SOURCES; do
+    case "$src" in
+        gitee)  API_BASE="https://gitee.com/api/v5/repos/$REPO" ;;
+        github) API_BASE="https://api.github.com/repos/$REPO" ;;
+    esac
+    if [ -n "$RELEASE_TAG" ]; then
+        API_URL="$API_BASE/releases/tags/$RELEASE_TAG"
+    else
+        API_URL="$API_BASE/releases/latest"
+    fi
+    info "尝试 $src: $API_URL"
+    if JSON="$(curl -fsSL --connect-timeout 15 --retry 2 "$API_URL" 2>/dev/null)" \
+       && printf '%s' "$JSON" | grep -q 'browser_download_url'; then
+        API_JSON="$JSON"
+        USED_SRC="$src"
+        break
+    fi
+    info "$src 不可用（无网络/无 Release），尝试下一个来源"
+done
+[ -n "$API_JSON" ] || { err "无法获取 Release 信息（来源: $SOURCES）。检查网络，或手动下载后离线安装"; exit 1; }
+info "发行包来源: $USED_SRC"
 
+JSON="$API_JSON"
 TARBALL_URL="$(printf '%s' "$JSON" \
     | grep -o '"browser_download_url": *"[^"]*-x86_64\.tar\.xz"' \
     | head -1 | sed 's/.*"\(https[^"]*\)"/\1/')"

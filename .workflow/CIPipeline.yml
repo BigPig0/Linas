@@ -1,0 +1,45 @@
+# ============================================================
+# Gitee Go 流水线：push / PR 构建 + 测试
+#
+# 与 .github/workflows/ci.yml 同样的步骤：build-deps.sh 构建依赖
+# → cmake 构建 Linas → ctest 测试。产物不发布，仅做回归门禁。
+#
+# 依赖缓存：首次运行会完整构建第三方依赖（约 1-3 小时，-j1）；
+# 建议在 Gitee Go 网页端该步骤的「构建缓存」里开启缓存目录 ~/install
+# （构建成功才上传缓存，30 天有效，命中后仅需构建 Linas 本体）。
+# ============================================================
+version: '1.0'
+name: linas-ci
+displayName: 'Linas CI（构建+测试）'
+triggers:
+  trigger: auto
+  push:
+    branches:
+      include:
+        - main
+  pull_request:
+    branches:
+      include:
+        - main
+stages:
+  - name: build-and-test
+    displayName: 构建与测试
+    strategy: naturally
+    trigger: auto
+    steps:
+      - step: build@gcc
+        name: build_linas
+        displayName: 依赖构建 + Linas 编译 + 测试
+        gccVersion: 10.3
+        commands:
+          - |
+            set -e
+            # build-deps.sh 自带环境自愈（按需 apt 安装 nasm/uuid-dev/boost/python 模块等），
+            # 产物装到 $HOME/install（与 cmake/LinasDeps.cmake 的默认查找前缀一致）。
+            bash scripts/build-deps.sh
+            cmake -S . -B build/Linas \
+                  -DCMAKE_INSTALL_PREFIX="$HOME/install" -DCMAKE_BUILD_TYPE=Release
+            cmake --build build/Linas -j"$(nproc)"
+            # 与 GitHub CI 同口径：跳过 uvnetplus 测试（构建时一并编出，但以 Linas 自身测试为准）
+            SKIP_UVNETPLUS=1 bash scripts/ci.sh
+        strategy: {}

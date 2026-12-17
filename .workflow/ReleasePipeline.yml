@@ -1,0 +1,85 @@
+# ============================================================
+# Gitee Go 流水线：v* 标签 → 构建发行包 → 发布 Gitee Release
+#
+# 产物与 GitHub release.yml 完全同位置同名（install.sh 两边通用）：
+#   dist/linas-<版本>-<日期>-x86_64.tar.xz（+ .sha256）
+#
+# 前置（一次性）：在 Gitee Go 流水线编辑页「参数管理」里添加流水线参数
+#   GITEE_TOKEN = 个人访问令牌（https://gitee.com/profile/personal_access_tokens，
+#   勾选 projects 权限）。未配置时只打包不发布（不判失败）。
+#
+# 依赖缓存：同 CI 流水线，建议在网页端给构建步骤开启 ~/install 构建缓存。
+# ============================================================
+version: '1.0'
+name: linas-release
+displayName: 'Linas Release（打 tag 出包）'
+triggers:
+  trigger: auto
+  push:
+    tags:
+      include:
+        - ^v[0-9].*
+stages:
+  - name: build-and-publish
+    displayName: 构建发行包并发布
+    strategy: naturally
+    trigger: auto
+    steps:
+      - step: build@gcc
+        name: package_and_publish
+        displayName: 依赖构建 + 打包 + 发布
+        gccVersion: 10.3
+        commands:
+          - |
+            set -e
+            bash scripts/build-deps.sh
+            cmake -S . -B build/Linas \
+                  -DCMAKE_INSTALL_PREFIX="$HOME/install" -DCMAKE_BUILD_TYPE=Release \
+                  -DLINAS_BUILD_TESTS=ON
+            cmake --build build/Linas -j"$(nproc)"
+            # 版本号：优先取 tag（GITEE_BRANCH 在 tag 推送时为标签名），
+            # 否则由 package.sh 从源码解析（与 GitHub release.yml 的解析逻辑一致）
+            VERSION="$(printf '%s' "${GITEE_BRANCH:-}" | tr -cd 'v0-9.' )"
+            VERSION="${VERSION#v}"
+            if [ -n "$VERSION" ]; then export VERSION; fi
+            bash scripts/package.sh
+            (cd dist && for f in *.tar.xz; do sha256sum "$f" > "$f.sha256"; done)
+            ls -lh dist/
+            # ---- 发布到 Gitee Release（与 GitHub release.yml 同标签、同文件名） ----
+            if [ -z "${GITEE_TOKEN:-}" ]; then
+              echo "未配置 GITEE_TOKEN（流水线参数），跳过发布；发行包见构建产物"
+              exit 0
+            fi
+            API="https://gitee.com/api/v5/repos/BigPig0/Linas"
+            TAG="$(printf '%s' "${GITEE_BRANCH:-}" | tr -cd 'v0-9.')"
+            case "$TAG" in v*) ;; *) TAG="v$TAG" ;; esac
+            [ "$TAG" != "v" ] || { echo "无法确定标签名"; exit 1; }
+            NOTES="$(printf '## Linas 发行包\n\n全部依赖已静态链接，运行机只需 glibc。\n部署：tar -xJf linas-*.tar.xz && cd linas-* && sudo ./install.sh --prefix /opt/linas --with-systemd')"
+            REL_ID="$(curl -sS "$API/releases/tags/$TAG?access_token=${GITEE_TOKEN}" \
+                        | jq -r '.id // empty')"
+            if [ -z "$REL_ID" ]; then
+              REL_ID="$(curl -sS -X POST "$API/releases?access_token=${GITEE_TOKEN}" \
+                -H 'Content-Type: application/json' \
+                -d "$(jq -n --arg tag "$TAG" --arg body "$NOTES" \
+                      '{tag_name:$tag, name:("Linas "+$tag), body:$body, target_commitish:"main", prerelease:false}')" \
+                | jq -r '.id // empty')"
+            fi
+            [ -n "$REL_ID" ] || { echo "创建 Release 失败"; exit 1; }
+            # Gitee 附件同名不覆盖（先上传者优先）→ 先删同名旧附件，否则会发旧包
+            for f in dist/*.tar.xz dist/*.tar.xz.sha256; do
+              name="$(basename "$f")"
+              for aid in $(curl -sS "$API/releases/$REL_ID/attach_files?access_token=${GITEE_TOKEN}" \
+                             | jq -r --arg n "$name" '.[] | select(.name == $n) | .id'); do
+                curl -sS -X DELETE "$API/releases/$REL_ID/attach_files/$aid?access_token=${GITEE_TOKEN}" \
+                  > /dev/null || true
+              done
+              echo "上传 $name ..."
+              curl -sS -X POST "$API/releases/$REL_ID/attach_files?access_token=${GITEE_TOKEN}" \
+                -F "file=@$f" | jq -r '.browser_download_url // "（响应异常，检查日志）"'
+            done
+            echo "发布完成: https://gitee.com/BigPig0/Linas/releases/tag/$TAG"
+        artifacts:
+          - name: RELEASE_DIST
+            path:
+              - ./dist/
+        strategy: {}
