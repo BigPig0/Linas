@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.linas.client.ui.backup.BackupScreen
+import com.linas.client.ui.backup.ServerBackupScreen
 import com.linas.client.ui.rdesk.RdeskDevicesScreen
 import com.linas.client.ui.shares.SharesScreen
 import com.linas.client.ui.theme.AppTheme
@@ -49,6 +50,7 @@ fun AccountScreen(username: String, role: String, server: String) {
         PAGE_TWO_FACTOR -> TwoFactorScreen(onBack = { page = PAGE_PROFILE })
         PAGE_TOKENS -> ApiTokensScreen(onBack = { page = PAGE_PROFILE })
         PAGE_STORAGE -> StorageScreen(onBack = { page = PAGE_PROFILE })
+        PAGE_SERVER_BACKUP -> ServerBackupScreen(onBack = { page = PAGE_PROFILE })
         else -> Profile(
             username = username,
             role = role,
@@ -62,6 +64,7 @@ fun AccountScreen(username: String, role: String, server: String) {
             onTwoFactor = { page = PAGE_TWO_FACTOR },
             onApiTokens = { page = PAGE_TOKENS },
             onStorage = { page = PAGE_STORAGE },
+            onServerBackup = { page = PAGE_SERVER_BACKUP },
         )
     }
 }
@@ -80,6 +83,7 @@ private fun Profile(
     onTwoFactor: () -> Unit,
     onApiTokens: () -> Unit,
     onStorage: () -> Unit,
+    onServerBackup: () -> Unit,
 ) {
     var themeOpen by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
@@ -105,6 +109,13 @@ private fun Profile(
             supportingContent = { Text("自动把新照片上传到网盘") },
             trailingContent = { Icon(Icons.Filled.KeyboardArrowRight, contentDescription = null) },
             modifier = Modifier.fillMaxWidth().clickable(onClick = onBackup),
+        )
+        HorizontalDivider()
+        ListItem(
+            headlineContent = { Text("服务器备份") },
+            supportingContent = { Text("查看备份任务、立即执行/取消、完整校验与历史") },
+            trailingContent = { Icon(Icons.Filled.KeyboardArrowRight, contentDescription = null) },
+            modifier = Modifier.fillMaxWidth().clickable(onClick = onServerBackup),
         )
         HorizontalDivider()
         ListItem(
@@ -222,3 +233,4 @@ private const val PAGE_SESSIONS = 6
 private const val PAGE_TWO_FACTOR = 7
 private const val PAGE_TOKENS = 8
 private const val PAGE_STORAGE = 9
+private const val PAGE_SERVER_BACKUP = 10

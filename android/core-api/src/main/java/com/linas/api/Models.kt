@@ -1066,6 +1066,90 @@ data class RdeskSessionInfo(
 @Serializable
 data class RdeskCredentialsResponse(val credentials: Map<String, String> = emptyMap())
 
+// ---------- 服务器备份（/api/backup/*） ----------
+
+/** `GET /api/backup/tasks` 的元素（普通用户可查看/执行/取消/校验，增删改仅管理员）。 */
+@Serializable
+data class BackupTaskItem(
+    val id: Long = 0,
+    val name: String = "",
+    val source: String = "",
+    val target: String = "",
+    val interval: Int = 3600,
+    val mirror: Boolean = false,
+    val snapshot: Boolean = false,
+    val keepCount: Int = 0,
+    val retryCount: Int = 0,
+    val retryDelaySec: Int = 60,
+    val maxBytesPerSec: Long = 0,
+    val retries: Int = 0,
+    val enabled: Boolean = true,
+    val running: Boolean = false,
+    val verifying: Boolean = false,
+    val runFiles: Long = 0,
+    val runBytes: Long = 0,
+    val runCurrent: String = "",
+    val cancelling: Boolean = false,
+    val lastRun: Long = 0,
+    val lastDurationMs: Long = 0,
+    val copied: Long = 0,
+    val deleted: Long = 0,
+    val skipped: Long = 0,
+    val bytes: Long = 0,
+    val verified: Long = 0,
+    val verify: Boolean = false,
+    val error: String? = null,
+)
+
+/** `GET /api/backup/history?task=` 的元素。 */
+@Serializable
+data class BackupHistoryItem(
+    val id: Long = 0,
+    val task: String = "",
+    val started: Long = 0,
+    val finished: Long = 0,
+    val ok: Boolean = false,
+    val copied: Long = 0,
+    val skipped: Long = 0,
+    val deleted: Long = 0,
+    val verified: Long = 0,
+    val bytes: Long = 0,
+    val error: String = "",
+)
+
+/** `GET /api/backup/verify?name=` 的当前/最近校验结果（历史元素不含 found/running）。 */
+@Serializable
+data class BackupVerifyStatus(
+    val task: String = "",
+    val found: Boolean = false,
+    val running: Boolean = false,
+    val okAll: Boolean = true,
+    val started: Long = 0,
+    val finished: Long = 0,
+    val durationMs: Long = 0,
+    val total: Long = 0,
+    val checked: Long = 0,
+    val ok: Long = 0,
+    val mismatch: Long = 0,
+    val missing: Long = 0,
+    val sizeMismatch: Long = 0,
+    val noDigest: Long = 0,
+    val unreadable: Long = 0,
+    val extra: Long = 0,
+    val badBlocks: Long = 0,
+    val blockChecked: Long = 0,
+    val blockNoDigest: Long = 0,
+    val blockSize: Long = 0,
+    val bytes: Long = 0,
+    val problemsTruncated: Long = 0,
+    val error: String = "",
+    val problems: List<String> = emptyList(),
+)
+
+/** `POST /api/backup/run|cancel|verify` 统一请求体。 */
+@Serializable
+internal data class BackupNameBody(val name: String)
+
 // ---------- 存储与磁盘（/api/disks、/api/storage/*） ----------
 
 /** `GET /api/disks`：磁盘/挂载点与容量。 */

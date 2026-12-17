@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-17（P0–P50 代码落地）
+> 版本：2026-12-17（P0–P51 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -116,6 +116,7 @@
 | P48 | 人物改名与合并（/api/media/people/<id>） | 代码完成 |
 | P49 | 影视批量在线刮削与刮削状态（/api/videos/scrape、scrape/status） | 代码完成 |
 | P50 | 存储与磁盘页：容量、SMART 健康/明细与 RAID 状态（/api/disks、/api/storage/*） | 代码完成 |
+| P51 | 服务器备份任务页：查看/立即执行/取消/完整校验与历史（/api/backup/tasks、run、cancel、verify、history） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -659,6 +660,21 @@ Android 侧：
     设备 active/total 与 detail，附服务端 note；无阵列表提示。
 - 三个接口各自独立容错（某一项失败保留其他数据并弹错误条），顶栏可刷新。
 - 均为登录可访问的普通用户接口，未接管理员专用接口。
+
+### P51 落地点（服务器备份）
+
+- 「我的」页新增「服务器备份」（`ServerBackupScreen` + `ServerBackupViewModel`），
+  与本地「照片备份」分开；只接普通用户可用的接口，新建/修改/删除任务仍留给管理员：
+  - 任务列表 `GET /api/backup/tasks`：名称、启停/版本化/镜像/写后校验标签、
+    `source → target`、上次执行时间/耗时/复制/跳过/清理/字节/校验/重试数、上次错误；
+    运行中显示文件数/已传字节/当前文件进度条，校验中显示「完整校验中…」；
+  - 操作：`POST /api/backup/run {name}` 立即执行、`POST /api/backup/cancel {name}` 取消、
+    `POST /api/backup/verify {name}` 启动完整校验（`verify=true` 且非运行时显示）；
+  - 「历史」→ `GET /api/backup/history?task=&limit=100` 弹窗列出每次成功/失败与计数；
+  - 「校验结果」→ `GET /api/backup/verify?name=` 弹窗显示 running 进度、okAll、
+    不一致/缺失/大小不符/无摘要/不可读/多余/坏块计数与 problems 明细（最多 100 条）；
+  - 有任务运行或校验中时每 2 秒轮询任务列表（最多 150 轮 / 5 分钟）。
+- `/api/backup/verify/history` 已在 `LinasApi` 预留，后续恢复/浏览页可复用。
 
 ## 6. 未定事项
 

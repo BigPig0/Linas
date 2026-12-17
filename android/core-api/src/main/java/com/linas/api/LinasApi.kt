@@ -1215,6 +1215,71 @@ class LinasApi(
 
     // ---------- 远程桌面 ----------
 
+    // ---------- 服务器备份（普通用户：查看/执行/取消/校验/历史） ----------
+
+    /** 备份任务列表（含实时进度与上次结果）。 */
+    suspend fun backupTasks(): List<BackupTaskItem> = io {
+        json.decodeFromString(http.execute(http.buildRequest("/api/backup/tasks")))
+    }
+
+    /** 执行历史（`task` 为空 = 全部任务）。 */
+    suspend fun backupHistory(
+        task: String? = null,
+        limit: Int = 100,
+        offset: Int = 0,
+    ): List<BackupHistoryItem> = io {
+        val url = buildString {
+            append("/api/backup/history?limit=").append(limit)
+            append("&offset=").append(offset)
+            if (!task.isNullOrEmpty()) append("&task=").append(encode(task))
+        }
+        json.decodeFromString(http.execute(http.buildRequest(url)))
+    }
+
+    /** 立即执行备份任务（202；任务运行中/不存在由服务端 400 拒绝）。 */
+    suspend fun runBackup(name: String) {
+        backupPost("/api/backup/run", name)
+    }
+
+    /** 请求取消运行中的备份任务（202；未运行 409）。 */
+    suspend fun cancelBackup(name: String) {
+        backupPost("/api/backup/cancel", name)
+    }
+
+    /** 启动完整校验（只读目标比对清单 SHA-1；202）。 */
+    suspend fun startBackupVerify(name: String) {
+        backupPost("/api/backup/verify", name)
+    }
+
+    /** 某任务的当前/最近一次校验状态（含 problems）。 */
+    suspend fun backupVerify(name: String): BackupVerifyStatus = io {
+        json.decodeFromString(
+            http.execute(http.buildRequest("/api/backup/verify?name=" + encode(name)))
+        )
+    }
+
+    /** 完整校验历史（新→旧）。 */
+    suspend fun backupVerifyHistory(
+        task: String? = null,
+        limit: Int = 100,
+        offset: Int = 0,
+    ): List<BackupVerifyStatus> = io {
+        val url = buildString {
+            append("/api/backup/verify/history?limit=").append(limit)
+            append("&offset=").append(offset)
+            if (!task.isNullOrEmpty()) append("&task=").append(encode(task))
+        }
+        json.decodeFromString(http.execute(http.buildRequest(url)))
+    }
+
+    private suspend fun backupPost(path: String, name: String) {
+        io {
+            val body = json.encodeToString(BackupNameBody(name))
+            http.execute(http.buildRequest(path, "POST", body.toRequestBody(JSON_MEDIA)))
+            Unit
+        }
+    }
+
     // ---------- 存储与磁盘 ----------
 
     /** 磁盘/挂载点与容量。 */
