@@ -54,7 +54,46 @@ bool GenerateWithConvert(const std::string& srcPath, const std::string& dstPath,
     return fs::exists(dstPath, ec) && fs::file_size(dstPath, ec) > 0;
 }
 
+/**
+ * 渐进式 JPEG 预览：ImageMagick convert -interlace Plane（即 progressive，
+ * 边下载边从模糊到清晰）。独立于缩略图主链路：预览是「点开看图」的第一落点，
+ * 转换失败（convert 不可用等）由调用方回退直发原图。
+ */
+bool GeneratePreviewWithConvert(const std::string& srcPath, const std::string& dstPath,
+                                int maxSize, int quality) {
+    const std::string bin = CConfig::Get("Media", "convertBin", "convert");
+    if(bin.empty())
+        return false;
+
+    const std::string size = std::to_string(maxSize);
+    const std::string cmd =
+        bin + " " + ShellQuote(srcPath + "[0]")
+        + " -auto-orient -thumbnail \"" + size + "x" + size + ">\""
+        + " -interlace Plane -strip -quality " + std::to_string(quality)
+        + " " + ShellQuote(dstPath) + " 2>/dev/null";
+    const int rc = std::system(cmd.c_str());
+    if(rc != 0) {
+        static bool warned = false;
+        if(!warned) {
+            warned = true;
+            LINAS_WARN("预览生成失败（%s 不可用？）：%s", bin.c_str(), srcPath.c_str());
+        }
+        return false;
+    }
+    std::error_code ec;
+    return fs::exists(dstPath, ec) && fs::file_size(dstPath, ec) > 0;
+}
+
 } // namespace
+
+bool CThumbnailer::GeneratePreview(const std::string& srcPath, const std::string& dstPath,
+                                   int maxSize, int quality) {
+    if(maxSize <= 0)
+        maxSize = 2560;
+    if(quality <= 0 || quality > 100)
+        quality = 87;
+    return GeneratePreviewWithConvert(srcPath, dstPath, maxSize, quality);
+}
 
 } // namespace linas
 

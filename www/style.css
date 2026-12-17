@@ -453,8 +453,15 @@ pre.logs { max-height: 420px; overflow: auto; background: #1f2328; color: #d5d8d
   display: flex; align-items: center; justify-content: center; overflow: hidden;
   touch-action: none; z-index: 1; }
 #lightbox .lb-stage img.lb-img { max-width: none; max-height: none; display: block;
+  position: relative; z-index: 1; opacity: 0; transition: opacity .25s ease;
   user-select: none; -webkit-user-drag: none; will-change: transform;
   transform-origin: center center; box-shadow: 0 8px 34px rgba(0,0,0,.55); }
+#lightbox .lb-stage img.lb-img.lb-loaded { opacity: 1; }
+#lightbox .lb-blur { position: absolute; inset: 0; background-size: cover;
+  background-position: center; filter: blur(26px) saturate(1.05);
+  transform: scale(1.05); opacity: .85; pointer-events: none;
+  transition: opacity .4s ease; }
+#lightbox .lb-blur.lb-done { opacity: 0; }
 #lightbox .lb-stage.panning { cursor: grabbing; }
 #lightbox .lb-loading { color: #8a919b; font-size: 14px; }
 #lightbox .lb-media-video { display: flex; flex-direction: column; gap: 10px; align-items: center;

@@ -60,6 +60,13 @@ public:
     bool ReloadSettings(std::string& error);
     bool Scanning() const;
 
+    /**
+     * 看图预览（渐进式 JPEG）的缓存路径。
+     * 键包含源文件 mtime/size：文件改动后自然换新缓存，不会读到旧预览。
+     * 供 API 层按需生成/命中预览缓存用。
+     */
+    std::string PreviewPath(const std::string& srcPath, int64_t mtimeSec, int64_t size) const;
+
     CMetadataStore& Store() { return m_store; }
 
 private:

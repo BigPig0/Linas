@@ -10,7 +10,10 @@
 #include <fstream>
 #include <sstream>
 #include <algorithm>
+#include <atomic>
+#include <cctype>
 #include <chrono>
+#include <memory>
 #include "application.h"
 #include "auth_manager.h"
 #include "config.h"
@@ -26,6 +29,7 @@
 #include "notify.h"
 #include "random.h"
 #include "media_library.h"
+#include "thumbnail.h"
 #include "mount_manager.h"
 #include "transcoder.h"
 #include "video_library.h"
@@ -1426,6 +1430,116 @@ void CApiServer::ServeThumb(const std::string& query, uvNetPlus::Http::CHttpResp
         return;
     }
     SendBinary(response, 200, "image/png", body);
+}
+
+/** 看图预览任务：线程池里生成渐进式 JPEG，回调回到事件循环线程后应答。
+ *  uv 回调必须是普通函数指针 → 上下文全部挂在 job 上（与 ThumbJob 同款）。 */
+struct PreviewJob {
+    uv_work_t      req{};
+    CApiServer*    self = nullptr;
+    uvNetPlus::Http::CHttpResponse* res = nullptr;   // async 模式下对象由库保留
+    std::string    src;                  // 原图路径
+    std::string    dst;                  // 预览缓存路径
+    int            maxSize = 2560;
+    int            quality = 87;
+    bool           ok = false;
+    std::shared_ptr<std::atomic_bool> aborted;
+};
+
+void CApiServer::ServePreview(const std::string& query, uvNetPlus::Http::CHttpResponse& response) {
+    const std::string src = UrlDecode(QueryValue(query, "src"));
+    if(!CheckMediaPathAccess(src, false, response))
+        return;
+
+    std::error_code ec;
+    const std::string ext = [] (std::string e) {
+        for(char& c : e) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return e;
+    }(std::filesystem::path(src).extension().string());
+    const bool regular = std::filesystem::is_regular_file(src, ec);
+    const uint64_t fsize = regular ? std::filesystem::file_size(src, ec) : 0;
+
+    // 小文件 / 动图直接回源：渐进式收益为零，且重编码 GIF 会丢动画
+    if(ext == ".gif" || (regular && fsize <= 200 * 1024)) {
+        std::string body;
+        if(ReadFile(src, body)) {
+            SendBinary(response, 200, MimeType(src), body,
+                       "Cache-Control: public, max-age=604800\r\n");
+        } else {
+            SendError(response, 404, "not found");
+        }
+        return;
+    }
+
+    // 缓存键含 mtime/size：文件改动后自然失效
+    int64_t mtime = 0;
+    const auto ft = std::filesystem::last_write_time(src, ec);
+    if(!ec) {
+        const auto sys = std::chrono::system_clock::now()
+                         + (ft - std::filesystem::file_time_type::clock::now());
+        mtime = static_cast<int64_t>(std::chrono::system_clock::to_time_t(sys));
+    }
+    auto* media = dynamic_cast<CMediaLibrary*>(m_app->FindModule("media"));
+    if(media == nullptr) {
+        std::string body;
+        if(ReadFile(src, body))
+            SendBinary(response, 200, MimeType(src), body);
+        else
+            SendError(response, 404, "not found");
+        return;
+    }
+    const std::string dst = media->PreviewPath(src, mtime, static_cast<int64_t>(fsize));
+
+    if(std::filesystem::exists(dst, ec)) {
+        std::string body;
+        if(ReadFile(dst, body)) {
+            SendBinary(response, 200, "image/jpeg", body,
+                       "Cache-Control: public, max-age=604800\r\n");
+            return;
+        }
+    }
+
+    // 未生成 → 转线程池生成（uv_queue_work 的回调在事件循环线程，可安全应答）；
+    // 期间客户端断开则丢弃结果。
+    auto aborted = std::make_shared<std::atomic_bool>(false);
+    response.OnClose = [aborted](uvNetPlus::Http::CHttpResponse&) { aborted->store(true); };
+
+    PreviewJob* job = new PreviewJob();
+    job->self = this;
+    job->res = &response;
+    job->src = src;
+    job->dst = dst;
+    job->maxSize = CConfig::GetInt("Media", "previewSize", 2560);
+    job->quality = CConfig::GetInt("Media", "previewQuality", 87);
+    job->aborted = aborted;
+    job->req.data = job;
+    response.async = true;                        // 处理器返回后继续应答
+    uv_queue_work(m_app->Loop(), &job->req,
+        [](uv_work_t* req) {
+            auto* job = static_cast<PreviewJob*>(req->data);
+            job->ok = CThumbnailer::GeneratePreview(job->src, job->dst,
+                                                    job->maxSize, job->quality);
+        },
+        [](uv_work_t* req, int) {
+            auto* job = static_cast<PreviewJob*>(req->data);
+            const std::shared_ptr<std::atomic_bool> aborted = job->aborted;
+            const std::string src = job->src;
+            const std::string dst = job->dst;
+            const bool ok = job->ok;
+            uvNetPlus::Http::CHttpResponse* res = job->res;
+            delete job;
+            if(aborted == nullptr || aborted->load() || res == nullptr)
+                return;
+            std::string body;
+            if(ok && ReadFile(dst, body)) {
+                SendBinary(*res, 200, "image/jpeg", body,
+                           "Cache-Control: public, max-age=604800\r\n");
+            } else if(ReadFile(src, body)) {
+                SendBinary(*res, 200, MimeType(src), body);   // 回退直发原图
+            } else {
+                SendError(*res, 500, "preview failed");
+            }
+        });
 }
 
 } // namespace linas

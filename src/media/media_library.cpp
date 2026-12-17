@@ -215,6 +215,15 @@ std::string CMediaLibrary::ThumbPath(const std::string& srcPath) const {
     return name.str();
 }
 
+std::string CMediaLibrary::PreviewPath(const std::string& srcPath, int64_t mtimeSec,
+                                       int64_t size) const {
+    size_t h = std::hash<std::string>{}(
+        srcPath + "@" + std::to_string(mtimeSec) + ":" + std::to_string(size));
+    std::ostringstream name;
+    name << m_thumbDir << "/" << std::hex << h << "_p.jpg";
+    return name.str();
+}
+
 
 /*====================== 相册自动归档（收件箱 → YYYY/MM）======================*/
 

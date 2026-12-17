@@ -440,6 +440,12 @@ private:
     /** 提供媒体缩略图字节流。 */
     void ServeThumb(const std::string& query, uvNetPlus::Http::CHttpResponse& response);
 
+    /**
+     * 看图预览（渐进式 JPEG）：/api/media/preview?src=<原始路径>。
+     * 缓存命中直接发；未生成时转后台线程生成（不阻塞事件循环），失败回退原图。
+     */
+    void ServePreview(const std::string& query, uvNetPlus::Http::CHttpResponse& response);
+
     /** WebSocket：连接建立回调（用于推送任务进度）。 */
     void OnWebSocket(uvNetPlus::WebSocket::CWebSocket& ws,
                      uvNetPlus::WebSocket::CWebSocketMsg& msg);

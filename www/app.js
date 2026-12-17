@@ -11333,6 +11333,11 @@ function mediaFileUrl(path) {
   return `/api/media/file?path=${encodeURIComponent(path)}&ticket=${encodeURIComponent(state.ticket || '')}`;
 }
 
+/** 灯箱大图预览（渐进式 JPEG，长边 ≤ previewSize）：先显示缩略图，预览加载完淡入 */
+function mediaPreviewOf(f) {
+  return `/api/media/preview?src=${encodeURIComponent(f.path)}&ticket=${encodeURIComponent(state.ticket || '')}`;
+}
+
 /** 灯箱相邻图片的预加载地址：只取前后各一张图片，视频不预取整文件 */
 /*==================== 相册灯箱：单张大图 + 左侧胶卷缩略图 + 右侧分组时间轴 + 缩放 ====================*/
 
@@ -11404,7 +11409,7 @@ function lbListFromGrouped(src) {
     prefetch(i) {
       for (const d of [1, 2, 3, 4, 5, -1, -2]) {
         this.ensure(i + d).then(f => {
-          if (f && f.kind === 'image') preloadImage(mediaFileUrl(f.path));
+          if (f && f.kind === 'image') preloadImage(mediaPreviewOf(f));
         }).catch(() => {});
       }
     },
@@ -11463,7 +11468,7 @@ function lbListFromStream(src) {
     prefetch(i) {
       for (const d of [1, 2, 3, 4, 5, -1, -2]) {
         this.ensure(i + d).then(f => {
-          if (f && f.kind === 'image') preloadImage(mediaFileUrl(f.path));
+          if (f && f.kind === 'image') preloadImage(mediaPreviewOf(f));
         }).catch(() => {});
       }
     },
@@ -11528,6 +11533,10 @@ function lbRenderItem(f, i) {
       '<audio src="' + esc(src) + '" controls preload="metadata"></audio></div>';
     lbZoomTools(false);
   } else {
+    // blur-up：先铺一张缩略图（放大+模糊），预览（渐进式 JPEG）边下边清晰，加载完淡入
+    const blur = document.createElement('div');
+    blur.className = 'lb-blur';
+    if (f.thumb) blur.style.backgroundImage = 'url("' + mediaThumbOf(f) + '")';
     const img = document.createElement('img');
     img.className = 'lb-img';
     img.decoding = 'async';
@@ -11536,11 +11545,18 @@ function lbRenderItem(f, i) {
     LB.zoom = { img, scale: 1, base: 1, fit: 1, min: 0.05, max: 8, x: 0, y: 0,
                 natW: 0, natH: 0, ready: false };
     const onLoaded = () => {
+      img.classList.add('lb-loaded');
+      blur.classList.add('lb-done');
       if (LB.open && LB.cur === i && LB.zoom && LB.zoom.img === img) lbZoomInit();
     };
     img.addEventListener('load', onLoaded);
+    img.addEventListener('error', () => {
+      img.classList.add('lb-loaded');       // 加载失败也撤掉模糊垫底，别卡在糊图上
+      blur.classList.add('lb-done');
+    });
     if (img.complete && img.naturalWidth) onLoaded();
-    img.src = src;
+    img.src = mediaPreviewOf(f);
+    stg.appendChild(blur);
     stg.appendChild(img);
     lbZoomTools(true);
   }

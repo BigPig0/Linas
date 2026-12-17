@@ -38,6 +38,21 @@ public:
                                      int coverPercent = 10, int64_t fallbackMs = 0);
 
     /**
+     * 生成「看图预览」：渐进式 JPEG（progressive / interlaced），长边不超过 maxSize。
+     *
+     * 灯箱大图用：先显示缩略图（模糊放大），预览加载完淡入替换——慢网下先见全貌，
+     * 划走就不必下原图。转换失败（ImageMagick 不可用等）返回 false，由调用方
+     * 回退直发原图。
+     *
+     * @param srcPath 源图片
+     * @param dstPath 输出 jpeg 路径
+     * @param maxSize 长边最大像素（默认 2560）
+     * @param quality JPEG 质量（默认 87）
+     */
+    static bool GeneratePreview(const std::string& srcPath, const std::string& dstPath,
+                                int maxSize = 2560, int quality = 87);
+
+    /**
      * 探测媒体时长（毫秒；基于 ffmpeg 的容器时长）。
      * 不支持的格式/无 ffmpeg 时返回 0。
      */
