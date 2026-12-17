@@ -39,6 +39,8 @@ data class ServerBackupUiState(
     val verifyTask: String? = null,
     val verifyLoading: Boolean = false,
     val verify: BackupVerifyStatus? = null,
+    val verifyHistory: List<BackupVerifyStatus> = emptyList(),
+    val verifyHistoryLoading: Boolean = false,
     // ---- 备份内容浏览 / 恢复 / 下载 ----
     /** 非空 = 正在浏览该任务的备份内容（覆盖任务列表页）。 */
     val browseTask: BackupTaskItem? = null,
@@ -145,7 +147,15 @@ class ServerBackupViewModel(
     }
 
     fun openVerify(task: BackupTaskItem) {
-        _state.update { it.copy(verifyTask = task.name, verify = null, verifyLoading = true) }
+        _state.update {
+            it.copy(
+                verifyTask = task.name,
+                verify = null,
+                verifyLoading = true,
+                verifyHistory = emptyList(),
+                verifyHistoryLoading = true,
+            )
+        }
         viewModelScope.launch {
             try {
                 val info = api.backupVerify(task.name)
@@ -155,11 +165,26 @@ class ServerBackupViewModel(
                     it.copy(verifyLoading = false, error = e.message ?: "读取校验结果失败")
                 }
             }
+            val history = runCatching { api.backupVerifyHistory(task.name, limit = 30) }
+            _state.update {
+                it.copy(
+                    verifyHistory = history.getOrDefault(emptyList()),
+                    verifyHistoryLoading = false,
+                )
+            }
         }
     }
 
     fun closeVerify() {
-        _state.update { it.copy(verifyTask = null, verify = null, verifyLoading = false) }
+        _state.update {
+            it.copy(
+                verifyTask = null,
+                verify = null,
+                verifyLoading = false,
+                verifyHistory = emptyList(),
+                verifyHistoryLoading = false,
+            )
+        }
     }
 
     // ---------- 备份内容浏览 / 恢复 / 下载 ----------

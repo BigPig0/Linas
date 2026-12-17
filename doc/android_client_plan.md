@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-17（P0–P55 代码落地）
+> 版本：2026-12-17（P0–P56 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -121,6 +121,7 @@
 | P53 | 相册手动扫描与扫描进度（/api/media/scan + WS media.scan） | 代码完成 |
 | P54 | 备份内容浏览/下载/恢复（/api/backup/browse、download、restore + WS backup.restore） | 代码完成 |
 | P55 | 服务器信息页：健康状态与基本信息（/api/health、/api/system） | 代码完成 |
+| P56 | 备份校验历史：校验结果弹窗附最近校验记录（/api/backup/verify/history） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -715,6 +716,12 @@ Android 侧：
   - `GET /api/system`（普通用户子集）：app/version、运行时长（天/小时/分）、
     scheme://host:port、TLS 与是否要求登录、当前用户、媒体条目数；
   - 两接口独立容错（一个失败保留另一个并弹错误条），顶栏可刷新。
+
+### P56 落地点（备份校验历史）
+
+- 校验结果弹窗打开时并行请求 `GET /api/backup/verify/history?task=&limit=30`，
+  弹窗底部列出最近 20 次校验：通过/有问题、完成时间、总数、坏块与问题计数（问题计数为
+  不一致+缺失+不可读+多余）；历史加载失败不影响当前校验结果展示。
 
 ## 6. 未定事项
 

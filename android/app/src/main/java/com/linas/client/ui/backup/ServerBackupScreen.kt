@@ -166,6 +166,8 @@ fun ServerBackupScreen(
             task = verifyTask,
             loading = state.verifyLoading,
             status = state.verify,
+            history = state.verifyHistory,
+            historyLoading = state.verifyHistoryLoading,
             onDismiss = viewModel::closeVerify,
         )
     }
@@ -580,6 +582,8 @@ private fun VerifyDialog(
     task: String,
     loading: Boolean,
     status: BackupVerifyStatus?,
+    history: List<BackupVerifyStatus>,
+    historyLoading: Boolean,
     onDismiss: () -> Unit,
 ) {
     AlertDialog(
@@ -672,6 +676,57 @@ private fun VerifyDialog(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                HorizontalDivider()
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "历史校验（最近 ${history.size} 次）",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.outline,
+                )
+                if (historyLoading) {
+                    Spacer(Modifier.height(4.dp))
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                } else if (history.isEmpty()) {
+                    Text(
+                        "暂无历史校验记录",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline,
+                    )
+                } else {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 200.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        history.take(20).forEach { item ->
+                            val stamp = formatStamp(
+                                if (item.finished > 0) item.finished else item.started
+                            )
+                            Text(
+                                (if (item.okAll) "通过" else "有问题") +
+                                    if (stamp.isNotEmpty()) " · $stamp" else "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (item.okAll) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.error
+                                },
+                            )
+                            Text(
+                                "总数 ${item.total} · 坏块 ${item.badBlocks}/${item.blockChecked}" +
+                                    if (item.mismatch + item.missing + item.unreadable + item.extra > 0) {
+                                        " · 问题 ${item.mismatch + item.missing + item.unreadable + item.extra}"
+                                    } else {
+                                        ""
+                                    },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.outline,
+                            )
                         }
                     }
                 }
