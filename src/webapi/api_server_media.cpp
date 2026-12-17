@@ -1521,6 +1521,11 @@ void CApiServer::ServePreview(const std::string& query, uvNetPlus::Http::CHttpRe
     uv_queue_work(m_app->Loop(), &job->req,
         [](uv_work_t* req) {
             auto* job = static_cast<PreviewJob*>(req->data);
+            // 客户端已断开（快速拖动/切换时被中止的跳过请求）：不启动转换，直接让出线程
+            if(job->aborted != nullptr && job->aborted->load()) {
+                job->ok = false;
+                return;
+            }
             job->ok = CThumbnailer::GeneratePreview(job->src, job->dst,
                                                     job->maxSize, job->quality);
         },

@@ -11400,13 +11400,6 @@ function lbListFromGrouped(src) {
       return sec ? { label: sec.label, count: sec.count, start: sec.start } : null;
     },
     groups() { return secs.map(s => ({ label: s.label, count: s.count, start: s.start })); },
-    prefetch(i) {
-      for (const d of [1, 2, 3, 4, 5, -1, -2]) {
-        this.ensure(i + d).then(f => {
-          if (f && f.kind === 'image') preloadImage(mediaPreviewOf(f));
-        }).catch(() => {});
-      }
-    },
   };
 }
 
@@ -11421,11 +11414,16 @@ function lbListFromStream(src) {
     itemAt(i) { return this.items[i] || null; },
     async ensure(i) {
       while (!this.done && i >= this.items.length) {
-        if (this.loading) { await new Promise(r => setTimeout(r, 120)); continue; }
+        if (this.loading) { await new Promise(r => setTimeout(r, 60)); continue; }
         this.loading = true;
         try {
+          // 远距跳转（标尺拖到很远处）一次尽量多拉（上限 500/页），
+          // 避免 30 条一页串行翻几十轮；相邻推进仍按 LB_PAGE 小页
+          const gap = i - this.items.length;
+          const want = gap <= LB_PAGE ? LB_PAGE
+            : Math.min(500, Math.max(LB_PAGE, gap + 1));
           const q = new URLSearchParams(this.queryBase || '');
-          q.set('limit', String(LB_PAGE));
+          q.set('limit', String(want));
           q.set('offset', String(this.nextOffset));
           const r = await api('/api/media?' + q.toString());
           const arr = await r.json();
@@ -11433,7 +11431,7 @@ function lbListFromStream(src) {
           if (hdr > 0) this.total = Math.max(this.total, hdr);
           this.items.push.apply(this.items, arr);
           this.nextOffset += arr.length;
-          if (arr.length < LB_PAGE || (this.total > 0 && this.nextOffset >= this.total))
+          if (arr.length < want || (this.total > 0 && this.nextOffset >= this.total))
             this.done = true;
           if (LB.open) lbRailRebuild();
         } catch (e) { this.done = true; } finally { this.loading = false; }
@@ -11459,13 +11457,6 @@ function lbListFromStream(src) {
       }
       return arr;
     },
-    prefetch(i) {
-      for (const d of [1, 2, 3, 4, 5, -1, -2]) {
-        this.ensure(i + d).then(f => {
-          if (f && f.kind === 'image') preloadImage(mediaPreviewOf(f));
-        }).catch(() => {});
-      }
-    },
   };
 }
 
@@ -11473,7 +11464,119 @@ function lbListFromStream(src) {
 
 function lbTotal() { return LB.list ? Math.max(0, LB.list.total) : 0; }
 
-function lbShow(i) {
+/* ---- 预览图下载管理：可中止（快速跳过的下载立即断开）、当前优先、邻图随后预取 ---- */
+const LB_PV = { cache: new Map(), order: [], pending: new Map(), max: 30 };
+
+function lbPvUrl(path) { return LB_PV.cache.get(path) || ''; }
+
+function lbPvEvict() {
+  while (LB_PV.order.length > LB_PV.max) {
+    const p = LB_PV.order.shift();
+    const u = LB_PV.cache.get(p);
+    LB_PV.cache.delete(p);
+    if (u && typeof URL !== 'undefined' && URL.revokeObjectURL) {
+      try { URL.revokeObjectURL(u); } catch (e) { /* 忽略 */ }
+    }
+  }
+}
+
+/** 中止挂起的预览下载：keepFn(path, rec) 返回 true 的保留，其余立刻 abort */
+function lbPvAbort(keepFn) {
+  for (const [path, rec] of Array.from(LB_PV.pending)) {
+    if (keepFn && keepFn(path, rec)) continue;
+    try { if (rec.ctrl) rec.ctrl.abort(); } catch (e) { /* 忽略 */ }
+    LB_PV.pending.delete(path);
+  }
+}
+
+/** 取一张预览（blob URL）：内存命中直接返回；下载中复用；否则新开可中止请求 */
+function lbPvLoad(f, kind) {
+  const path = f.path;
+  if (LB_PV.cache.has(path)) return Promise.resolve(LB_PV.cache.get(path));
+  const cur = LB_PV.pending.get(path);
+  if (cur) {
+    if (kind === 'cur') cur.kind = 'cur';
+    return cur.promise;
+  }
+  const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  const rec = { ctrl, kind: kind || 'pre', promise: null };
+  const opts = {};
+  if (ctrl) opts.signal = ctrl.signal;
+  if (kind === 'cur') opts.priority = 'high';
+  rec.promise = fetch(mediaPreviewOf(f), opts)
+    .then((r) => {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.blob();
+    })
+    .then((blob) => {
+      LB_PV.pending.delete(path);
+      if (typeof URL === 'undefined' || !URL.createObjectURL) return mediaPreviewOf(f);
+      const url = URL.createObjectURL(blob);
+      LB_PV.cache.set(path, url);
+      LB_PV.order.push(path);
+      lbPvEvict();
+      return url;
+    })
+    .catch((err) => {
+      LB_PV.pending.delete(path);
+      throw err;
+    });
+  LB_PV.pending.set(path, rec);
+  return rec.promise;
+}
+
+/** 立刻中止不再需要的挂起下载（当前项与已加载的前后邻图除外） */
+function lbPvKeepNear(i, total) {
+  const keep = new Set();
+  const curF = LB.list ? LB.list.itemAt(i) : null;
+  if (curF) keep.add(curF.path);
+  for (const d of [1, -1, 2, -2, 3]) {
+    const k = i + d;
+    if (k < 0 || k >= total) continue;
+    const f = LB.list.itemAt(k);
+    if (f) keep.add(f.path);
+  }
+  lbPvAbort((path) => keep.has(path));
+}
+
+/** 邻图预取：先中止跳过项；再等当前预览下载完成，才按 前后优先级依次预取邻图 */
+function lbPrefetchNeighbors(i, token) {
+  if (!LB.open || token !== LB.curToken || !LB.list) return;
+  const cur = LB.list.itemAt(i);
+  const offsets = [1, -1, 2, -2, 3];
+  const get = (k) => {
+    if (k < 0 || k >= lbTotal()) return Promise.resolve(null);
+    const f = LB.list.itemAt(k);
+    if (f) return Promise.resolve(f);
+    return LB.list.ensure(k).catch(() => null);
+  };
+  const pCur = cur ? Promise.resolve(cur) : LB.list.ensure(i).catch(() => null);
+  Promise.all([pCur].concat(offsets.map(d => get(i + d)))).then((res) => {
+    if (!LB.open || token !== LB.curToken) return;
+    const c = res[0];
+    const want = new Set();
+    if (c && c.kind === 'image') want.add(c.path);
+    res.slice(1).forEach(f => { if (f && f.kind === 'image') want.add(f.path); });
+    if (!want.size) return;
+    lbPvAbort((path) => want.has(path));      // 跳过的位置立刻断开
+    const pendingCur = (c && c.kind === 'image') ? LB_PV.pending.get(c.path) : null;
+    const wait = pendingCur ? pendingCur.promise.catch(() => {}) : Promise.resolve();
+    wait.then(() => {
+      if (!LB.open || token !== LB.curToken) return;
+      for (const d of offsets) {
+        const k = i + d;
+        if (k < 0 || k >= lbTotal()) continue;
+        const f = LB.list.itemAt(k);
+        if (!f || f.kind !== 'image') continue;
+        if (!LB.open || token !== LB.curToken) return;
+        if (LB_PV.cache.has(f.path) || LB_PV.pending.has(f.path)) continue;
+        lbPvLoad(f, 'pre').catch(() => {});
+      }
+    });
+  }).catch(() => {});
+}
+
+function lbShow(i, opts = {}) {
   if (!LB.open || !LB.list) return;
   const total = lbTotal();
   if (total <= 0) return;
@@ -11482,22 +11585,27 @@ function lbShow(i) {
   LB.cur = i;
   if (!LB.stage.firstChild) LB.stage.innerHTML = '<div class="lb-loading">加载中…</div>';
   lbUpdateChrome(i, LB.list.itemAt(i));
+  lbPvKeepNear(i, total);          // 快速跳转：先断开跳过的挂起下载
+  const cached = LB.list.itemAt(i);
+  if (cached) {
+    lbRenderItem(cached, i, opts);
+    lbRenderStrip();
+    lbRailUpdate();
+    return;
+  }
   lbRenderStrip();
   lbRailUpdate();
-  const cached = LB.list.itemAt(i);
-  if (cached) { lbRenderItem(cached, i); LB.list.prefetch(i); return; }
   LB.list.ensure(i).then(f => {
     if (!LB.open || token !== LB.curToken) return;
     if (f) {
-      lbRenderItem(f, i);
-      LB.list.prefetch(i);
+      lbRenderItem(f, i, opts);
     } else if (LB.textEl) LB.textEl.textContent = '加载失败';
   }).catch(() => {
     if (LB.open && token === LB.curToken && LB.textEl) LB.textEl.textContent = '加载失败';
   });
 }
 
-function lbRenderItem(f, i) {
+function lbRenderItem(f, i, opts = {}) {
   const stg = LB.stage;
   stg.innerHTML = '';
   LB.zoom = null;
@@ -11539,9 +11647,13 @@ function lbRenderItem(f, i) {
     img.draggable = false;
     LB.zoom = { img, scale: 1, base: 1, fit: 1, min: 0.05, max: 8, x: 0, y: 0,
                 natW: 0, natH: 0, ready: false };
-    const blurTimer = setTimeout(() => {
-      if (!img.classList.contains('lb-loaded')) blur.classList.add('lb-show');
-    }, 250);
+    const token = LB.curToken;
+    let blurTimer = 0;
+    if (!opts.scrub || LB_PV.cache.has(f.path)) {
+      blurTimer = setTimeout(() => {
+        if (!img.classList.contains('lb-loaded')) blur.classList.add('lb-show');
+      }, 250);
+    }
     const onLoaded = () => {
       clearTimeout(blurTimer);
       blur.classList.remove('lb-show');
@@ -11554,8 +11666,35 @@ function lbRenderItem(f, i) {
       img.classList.add('lb-loaded');       // 加载失败也撤掉模糊垫底，别卡在糊图上
       blur.classList.remove('lb-show');
     });
+    // 拖动经过的位置（scrub）：缩略图立即占位，停稳 160ms 后才拉预览，
+    // 避免沿路每张都触发服务端转换；正常切换 / 松手后立即拉当前预览（最高优先）
+    let pvTimer = 0;
+    const startPreview = () => {
+      pvTimer = 0;
+      if (!LB.open || token !== LB.curToken) return;
+      const cachedUrl = lbPvUrl(f.path);
+      if (cachedUrl) {
+        img.src = cachedUrl;
+        lbPrefetchNeighbors(i, token);
+        return;
+      }
+      const p = lbPvLoad(f, 'cur');           // 当前图先发起
+      lbPrefetchNeighbors(i, token);          // 邻图等它完成后再预取
+      p.then((url) => {
+        if (!LB.open || token !== LB.curToken) return;
+        img.src = url;
+      }).catch(() => {
+        if (!LB.open || token !== LB.curToken) return;
+        img.src = mediaPreviewOf(f);          // 兜底：直连（浏览器自行加载）
+      });
+    };
+    const cachedPv = lbPvUrl(f.path);
+    if (cachedPv) startPreview();
+    else if (opts.scrub) {
+      blur.classList.add('lb-show');          // 拖动中立即有画面变化（缩略图占位）
+      pvTimer = setTimeout(startPreview, 160);
+    } else startPreview();
     if (img.complete && img.naturalWidth) onLoaded();
-    img.src = mediaPreviewOf(f);
     stg.appendChild(blur);
     stg.appendChild(img);
     lbZoomTools(true);
@@ -11730,8 +11869,8 @@ function lbRenderStrip() {
     LB.stripCurEl = null;
     return;
   }
-  // 当前前后各 12 张常驻 DOM：切换时只移高亮 + 滚动，不重建、不重下缩略图
-  const WIN = 12;
+  // 当前前后各 8 张常驻 DOM：切换时只移高亮 + 滚动，不重建、不重下缩略图
+  const WIN = 8;
   const win = LB.stripWin;
   if (win.from < 0 || win.to >= total || !box.firstChild
       || i < win.from + 2 || i > win.to - 2) {
@@ -11821,7 +11960,7 @@ function lbWireRail() {
   const apply = (idx) => {
     if (idx < 0 || LB.cur === idx) return;
     LB.lastJumpAt = Date.now();
-    lbShow(idx);
+    lbShow(idx, { scrub: true });
   };
   // 拖动中按 80ms 节流实时切换（松手时立即落到最终位置）
   const liveApply = (idx) => {
@@ -11874,7 +12013,7 @@ function lbWireRail() {
     const idx = preview(e && e.clientY != null ? e.clientY : null, false);
     if (idx >= 0) {
       LB.lastJumpAt = Date.now();
-      lbShow(idx);
+      lbShow(idx);                        // 松手：立即加载当前预览
     }
   };
   track.addEventListener('pointerup', end);
@@ -12082,6 +12221,7 @@ function closeLightbox() {
   LB.zoom = null;
   LB.list = null;
   LB.cur = -1;
+  lbPvAbort(null);                    // 关灯箱：中止全部挂起的预览下载
   clearTimeout(LB.jumpTimer);
   if (LB.stage) LB.stage.innerHTML = '';
   if (LB.stripBody) LB.stripBody.innerHTML = '';
