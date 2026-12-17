@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-17（P0–P54 代码落地）
+> 版本：2026-12-17（P0–P55 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -120,6 +120,7 @@
 | P52 | 单条目属性弹窗：网盘/共享文件与挂载点条目（/api/files/entry、/api/mounts/stat） | 代码完成 |
 | P53 | 相册手动扫描与扫描进度（/api/media/scan + WS media.scan） | 代码完成 |
 | P54 | 备份内容浏览/下载/恢复（/api/backup/browse、download、restore + WS backup.restore） | 代码完成 |
+| P55 | 服务器信息页：健康状态与基本信息（/api/health、/api/system） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -705,6 +706,15 @@ Android 侧：
     空 paths 由 `[""]` 表示整个备份；
   - 订阅 WS `backup.restore`：完成提示恢复/跳过/失败计数，失败走错误条。
 - 浏览页返回键先回上级目录，到根再退出浏览；任务列表按钮行改为横向可滚动，避免窄屏溢出。
+
+### P55 落地点（服务器信息）
+
+- 「我的」页新增「服务器信息」（`ServerInfoScreen` + `ServerInfoViewModel`）：
+  - `GET /api/health`（公开）：status 正常/降级（降级用错误色）、issues/warnings 逐条、
+    数据库 quickCheck 与检查时间、缩略图缺失数；
+  - `GET /api/system`（普通用户子集）：app/version、运行时长（天/小时/分）、
+    scheme://host:port、TLS 与是否要求登录、当前用户、媒体条目数；
+  - 两接口独立容错（一个失败保留另一个并弹错误条），顶栏可刷新。
 
 ## 6. 未定事项
 

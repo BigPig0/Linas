@@ -51,6 +51,7 @@ fun AccountScreen(username: String, role: String, server: String) {
         PAGE_TOKENS -> ApiTokensScreen(onBack = { page = PAGE_PROFILE })
         PAGE_STORAGE -> StorageScreen(onBack = { page = PAGE_PROFILE })
         PAGE_SERVER_BACKUP -> ServerBackupScreen(onBack = { page = PAGE_PROFILE })
+        PAGE_SERVER_INFO -> ServerInfoScreen(onBack = { page = PAGE_PROFILE })
         else -> Profile(
             username = username,
             role = role,
@@ -65,6 +66,7 @@ fun AccountScreen(username: String, role: String, server: String) {
             onApiTokens = { page = PAGE_TOKENS },
             onStorage = { page = PAGE_STORAGE },
             onServerBackup = { page = PAGE_SERVER_BACKUP },
+            onServerInfo = { page = PAGE_SERVER_INFO },
         )
     }
 }
@@ -84,6 +86,7 @@ private fun Profile(
     onApiTokens: () -> Unit,
     onStorage: () -> Unit,
     onServerBackup: () -> Unit,
+    onServerInfo: () -> Unit,
 ) {
     var themeOpen by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
@@ -174,6 +177,13 @@ private fun Profile(
             modifier = Modifier.fillMaxWidth().clickable(onClick = onStorage),
         )
         HorizontalDivider()
+        ListItem(
+            headlineContent = { Text("服务器信息") },
+            supportingContent = { Text("运行状态、版本与运行时长") },
+            trailingContent = { Icon(Icons.Filled.KeyboardArrowRight, contentDescription = null) },
+            modifier = Modifier.fillMaxWidth().clickable(onClick = onServerInfo),
+        )
+        HorizontalDivider()
     }
     if (themeOpen) {
         ThemeDialog(onDismiss = { themeOpen = false })
@@ -234,3 +244,4 @@ private const val PAGE_TWO_FACTOR = 7
 private const val PAGE_TOKENS = 8
 private const val PAGE_STORAGE = 9
 private const val PAGE_SERVER_BACKUP = 10
+private const val PAGE_SERVER_INFO = 11

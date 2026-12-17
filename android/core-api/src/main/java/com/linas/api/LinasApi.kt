@@ -1255,6 +1255,18 @@ class LinasApi(
 
     // ---------- 远程桌面 ----------
 
+    // ---------- 服务器信息与健康 ----------
+
+    /** 服务器健康摘要（公开接口；含 status/issues/warnings 与数据库缓存检查）。 */
+    suspend fun health(): ServerHealth = io {
+        json.decodeFromString(http.execute(http.buildRequest("/api/health")))
+    }
+
+    /** 服务器基本信息（普通用户子集：app/version/uptime/host/port/scheme/tls/user/runtime）。 */
+    suspend fun systemInfo(): SystemInfo = io {
+        json.decodeFromString(http.execute(http.buildRequest("/api/system")))
+    }
+
     // ---------- 服务器备份（普通用户：查看/执行/取消/校验/历史） ----------
 
     /** 备份任务列表（含实时进度与上次结果）。 */

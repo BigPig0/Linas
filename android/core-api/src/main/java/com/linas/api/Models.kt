@@ -1084,6 +1084,50 @@ data class RdeskSessionInfo(
 @Serializable
 data class RdeskCredentialsResponse(val credentials: Map<String, String> = emptyMap())
 
+// ---------- 服务器信息与健康（/api/system、/api/health） ----------
+
+/** `GET /api/health`（公开）：状态、问题/警告、数据库缓存检查与模块/媒体计数。 */
+@Serializable
+data class ServerHealth(
+    val app: String = "",
+    val version: String = "",
+    val uptime: Long = 0,
+    val modules: List<String> = emptyList(),
+    val media: Long = 0,
+    val status: String = "ok",
+    val issues: List<String> = emptyList(),
+    val warnings: List<String> = emptyList(),
+    val db: HealthDb = HealthDb(),
+)
+
+@Serializable
+data class HealthDb(
+    val ok: Boolean = true,
+    val quickCheck: String = "",
+    val checkedAt: Long = 0,
+    val missingThumbs: Long = 0,
+    val thumbsChecked: Long = 0,
+    val thumbsCheckedAt: Long = 0,
+)
+
+/** `GET /api/system`：普通用户拿到基本信息子集（配置/磁盘/模块细节仅管理员）。 */
+@Serializable
+data class SystemInfo(
+    val app: String = "",
+    val version: String = "",
+    val uptime: Long = 0,
+    val host: String = "",
+    val port: Int = 0,
+    val scheme: String = "",
+    val tls: Boolean = false,
+    val authRequired: Boolean = true,
+    val user: String = "",
+    val runtime: SystemRuntime = SystemRuntime(),
+)
+
+@Serializable
+data class SystemRuntime(val media: Long = 0)
+
 // ---------- 服务器备份（/api/backup/*） ----------
 
 /** `GET /api/backup/tasks` 的元素（普通用户可查看/执行/取消/校验，增删改仅管理员）。 */
