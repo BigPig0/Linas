@@ -2,6 +2,8 @@
 #include "api_server_util.h"
 #include "acl_provider.h"
 
+#include "sync_service.h"
+
 #include "api_server.h"
 #include "module_registry.h"
 #include <cstdlib>
@@ -263,7 +265,8 @@ void CApiServer::HandleFiles(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
                              const std::string& query, uvNetPlus::Http::CHttpResponse& response) {
     using uvNetPlus::Http::METHOD;
     User user;
-    if(m_authRequired && !AuthorizeUserOrDevice(msg, query, user)) {
+    SyncDevice device;
+    if(m_authRequired && !AuthorizeUserOrDevice(msg, query, user, &device)) {
         SendError(response, 401, "unauthorized");
         return;
     }
@@ -381,6 +384,8 @@ void CApiServer::HandleFiles(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
                 SendError(response, 503, "file service unavailable");
                 return;
             }
+            if(!SyncWriteGate(device, rootKey, relPath, response))
+                return;
             std::string error;
             if(!m_fs->Mkdir(rootKey, owner, relPath, nullptr, error)) {
                 AuditAdmin("files.mkdir", shareName + ":" + relPath, false, error);
@@ -414,6 +419,9 @@ void CApiServer::HandleFiles(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
             }
             const std::string parent = CFsPath::ParentOf(relPath);
             const std::string toRel = parent.empty() ? newName : parent + "/" + newName;
+            if(!SyncWriteGate(device, rootKey, relPath, response)
+               || !SyncWriteGate(device, rootKey, toRel, response))
+                return;
             const int64_t baseVersion = static_cast<int64_t>(
                 std::strtoll(UrlDecode(QueryValue(query, "baseVersion")).c_str(), nullptr,
                              10));
@@ -465,6 +473,9 @@ void CApiServer::HandleFiles(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
                 SendError(response, 503, "file service unavailable");
                 return;
             }
+            if(!SyncWriteGate(device, rootKey, fromPath, response)
+               || !SyncWriteGate(device, rootKey, toPath, response))
+                return;
             const int64_t baseVersion = static_cast<int64_t>(
                 std::strtoll(UrlDecode(QueryValue(query, "baseVersion")).c_str(), nullptr,
                              10));
@@ -513,6 +524,8 @@ void CApiServer::HandleFiles(uvNetPlus::Http::CHttpMsg& msg, const std::string& 
             SendError(response, 503, "file service unavailable");
             return;
         }
+        if(!SyncWriteGate(device, rootKey, relPath, response))
+            return;
         const int64_t baseVersion = static_cast<int64_t>(
             std::strtoll(UrlDecode(QueryValue(query, "baseVersion")).c_str(), nullptr, 10));
         if(baseVersion > 0) {

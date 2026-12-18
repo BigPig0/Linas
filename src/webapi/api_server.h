@@ -252,9 +252,16 @@ private:
     void HandleSync(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
                     const std::string& query,
                     uvNetPlus::Http::CHttpResponse& response);
-    /** 用户会话或同步设备令牌 → 用户（设备令牌仅用于文件/同步接口）。 */
+    /** 用户会话或同步设备令牌 → 用户（设备令牌仅用于文件/同步接口）。
+     *  deviceOut 非空时回传命中的设备（会话登录时为默认值），供同步写方向校验。 */
     bool AuthorizeUserOrDevice(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
-                               User& out);
+                               User& out, SyncDevice* deviceOut = nullptr);
+    /**
+     * 同步方向强制：设备令牌写入命中 direction=down 或只读共享的配对 → 403。
+     * rootKey/relPath 为文件服务根坐标；会话登录（无设备）直接放行，返回 true。
+     */
+    bool SyncWriteGate(const SyncDevice& device, const std::string& rootKey,
+                       const std::string& relPath, uvNetPlus::Http::CHttpResponse& response);
     /** 设备令牌 → 设备与用户；失败已写 401。 */
     bool SyncDeviceAuth(uvNetPlus::Http::CHttpMsg& msg, const std::string& query,
                         SyncDevice& device, User& user,

@@ -67,7 +67,8 @@ bool CApiServer::Authorize(uvNetPlus::Http::CHttpMsg& msg, const std::string& qu
 }
 
 bool CApiServer::AuthorizeUserOrDevice(uvNetPlus::Http::CHttpMsg& msg,
-                                       const std::string& query, User& out) {
+                                       const std::string& query, User& out,
+                                       SyncDevice* deviceOut) {
     if(Authorize(msg, query, out))
         return true;
     if(m_sync == nullptr)
@@ -76,6 +77,8 @@ bool CApiServer::AuthorizeUserOrDevice(uvNetPlus::Http::CHttpMsg& msg,
     std::string error;
     if(!m_sync->VerifyDeviceToken(ExtractToken(msg, query), device, error))
         return false;
+    if(deviceOut != nullptr)
+        *deviceOut = device;
     out = User();
     out.name = device.user;
     out.role = "user";
@@ -100,6 +103,34 @@ bool CApiServer::AuthorizeTicket(const std::string& ticket, User& out) {
     out.name = it->second.user;
     out.role = it->second.role;
     out.scope = "ticket";                   // 票据：仅 GET（HasAccess 按方法拦截写操作）
+    return true;
+}
+
+bool CApiServer::SyncWriteGate(const SyncDevice& device, const std::string& rootKey,
+                               const std::string& relPath,
+                               uvNetPlus::Http::CHttpResponse& response) {
+    // 会话登录（无设备令牌）不受同步方向约束
+    if(device.id <= 0 || m_sync == nullptr)
+        return true;
+    std::vector<SyncFolder> folders;
+    std::string error;
+    m_sync->ListFolders(device.user, device.id, folders, error);
+    for(const auto& folder : folders) {
+        if(folder.direction != "down" && folder.canWrite)
+            continue;                          // 可写配对不拦
+        if(folder.root != rootKey)
+            continue;
+        // @private 每用户一个命名空间：只匹配本人拥有的配对
+        if(folder.root == "@private" && folder.owner != device.user)
+            continue;
+        // 目标路径须位于配对范围内（配对根 = relPath 本身或其前缀）
+        const bool inside = folder.relPath.empty() || relPath == folder.relPath
+                            || relPath.rfind(folder.relPath + "/", 0) == 0;
+        if(!inside)
+            continue;
+        SendError(response, 403, "sync folder is receive-only");
+        return false;
+    }
     return true;
 }
 

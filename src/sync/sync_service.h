@@ -45,6 +45,17 @@ struct SyncFolder {
     std::string ignoreJson;
     int64_t     createdAt = 0;
     int64_t     cursor = 0;   // 该设备上次拉取到的 seq
+    bool        paused = false;      // 配对休眠：changes 不再返回内容
+    bool        ignoreDelete = false; // 对齐 Syncthing IgnoreDelete：仅通知不删
+    bool        canWrite = true;     // 请求者对该配对的写权限（含共享只读）
+};
+
+/** 文件夹属性修改（PATCH /folders/{id}）。字段为空/未置位 = 不变。 */
+struct SyncFolderPatch {
+    bool        hasPaused = false;
+    bool        paused = false;
+    std::string direction;      // 为空 = 不变
+    std::string ignoreJson;     // 为空 = 不变
 };
 
 /** 增量变更（对应 fs_changes 一行）。 */
@@ -120,6 +131,21 @@ public:
     bool GetFolder(const std::string& user, int64_t deviceId, int64_t folderId,
                    SyncFolder& out, std::string& error);
     bool DeleteFolder(const std::string& user, int64_t id, std::string& error);
+    /** PATCH /folders/{id}：paused / direction / ignore（仅 owner 可改）。 */
+    bool UpdateFolder(const std::string& user, int64_t folderId,
+                      const SyncFolderPatch& patch, SyncFolder& out,
+                      std::string& error);
+
+    // ---- 文件夹共享（对齐 Syncthing 文件夹分享给其他设备/用户）----
+    /** owner 把文件夹共享给 targetUser（targetUser 校验由 API 层做）。 */
+    bool ShareFolder(const std::string& owner, int64_t folderId,
+                     const std::string& targetUser, bool canWrite,
+                     std::string& error);
+    bool UnshareFolder(const std::string& owner, int64_t folderId,
+                       const std::string& targetUser, std::string& error);
+    bool ListFolderUsers(const std::string& owner, int64_t folderId,
+                         std::vector<std::pair<std::string, bool>>& out,
+                         std::string& error);
 
     // ---- 增量 ----
     /**

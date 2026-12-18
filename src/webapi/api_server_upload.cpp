@@ -21,6 +21,7 @@
 #include "application.h"
 #include "config.h"
 #include "crypto/sha256.h"
+#include "sync_service.h"
 #include "fs_path.h"
 #include "fs_policy.h"
 #include "fs_service.h"
@@ -422,7 +423,8 @@ void CApiServer::HandleUploadSession(uvNetPlus::Http::CHttpMsg& msg,
                                      uvNetPlus::Http::CHttpResponse& response) {
     using uvNetPlus::Http::METHOD;
     User user;
-    if(m_authRequired && !AuthorizeUserOrDevice(msg, query, user)) {
+    SyncDevice device;
+    if(m_authRequired && !AuthorizeUserOrDevice(msg, query, user, &device)) {
         SendError(response, 401, "unauthorized");
         return;
     }
@@ -488,6 +490,8 @@ void CApiServer::HandleUploadSession(uvNetPlus::Http::CHttpMsg& msg,
             SendError(response, 403, "read-only share");
             return;
         }
+        if(!SyncWriteGate(device, rootKey, relPath, response))
+            return;
         std::string error;
         std::string rootAbs;
         if(!m_fs->ResolveRoot(rootKey, owner, rootAbs, error)) {
@@ -593,6 +597,8 @@ void CApiServer::HandleUploadSession(uvNetPlus::Http::CHttpMsg& msg,
         }
         // 版本冲突检测（同步/多端写入）：baseVersion=0 表示期望新建；
         // 目标已存在或版本不匹配时返回 409，由客户端生成冲突副本后重试。
+        if(!SyncWriteGate(device, session.rootKey, session.relPath, response))
+            return;
         FsEntry current;
         std::string statError;
         const bool exists = m_fs->Stat(session.rootKey, session.owner, session.relPath,

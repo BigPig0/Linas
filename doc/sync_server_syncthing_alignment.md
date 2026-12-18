@@ -1,0 +1,164 @@
+# Linas 同步服务端对齐 Syncthing — 差距分析与实施计划
+
+> 版本：1.0 ｜ 日期：2026-12-18 ｜ 状态：计划（未实施）
+> 前置：服务端 P4.0/P4.1 已实现（`cloud_drive_design.md` §9.6）；本文是下一阶段（暂称 P4.4/P5 "对齐 Syncthing"）的服务端计划。
+> 参考源码：`thirdparty/syncthing`（v2.2.0 浅克隆，最新发布版；本机安装版仅为参考实例，不要求版本一致）。
+> 约定：同步目标以 `@private` 为主（`share:` 共享位置不是同步的典型场景，保持现状不扩展）。
+
+---
+
+## 1. 拓扑差异与总原则
+
+Syncthing 是 P2P（BEP over TLS，设备互信、版本向量多点收敛）；Linas 是 **hub 拓扑**（客户端 ↔ NAS，HTTPS/WS，中心权威版本号）。
+**对齐的目标不是实现 BEP 协议互通，而是功能概念与行为对齐**：块级增量、忽略规则语义、文件夹管理、状态/事件、冲突与修改者语义。
+
+保留 Linas 现有中心化设计（单一 `version` 计数 + `baseVersion` 乐观锁），理由：
+hub 是唯一权威，单计数器即无歧义；Syncthing 需要版本向量是因为多点无权威。
+对齐策略：**用 `modifiedBy`（设备名）补齐信息量，不引入版本向量**（见 §3 P2 项）。
+
+---
+
+## 2. 现状（服务端已有）
+
+| 能力 | 位置 | 说明 |
+|---|---|---|
+| 设备令牌 | `src/sync/sync_service.cpp` `CreateDevice/VerifyDeviceToken` | 随机 64 hex，仅存 SHA-256，可吊销 |
+| 文件夹配对 | `sync_folders` + `CreateFolder` | 白名单根 + relPath + direction(two-way/up/down) + ignore_json + 每用户上限 |
+| 增量 | `GET /changes`，游标 `(device_id,folder_id)` 持久化 | 基于 `fs_changes.seq`，含改名 oldPath，过期→`reset` |
+| 初始清单 | `GET /manifest` | `fs_entries` 按 rel_path 分页，含整文件 SHA-256 |
+| 写入 | 复用 `/api/files/*`（init/chunk/complete、delete、rename/move） | baseVersion 409 冲突检测 |
+| 下载 | `GET /download` | Range + 历史版本 |
+| WS 推送 | `/ws/sync`，`sync.ready` + `sync.change` | 单一事件类型 |
+| 限速 | `[Sync] downloadLimit/uploadLimit` | 全局 |
+| 版本/回收站 | `CFileService` 版本快照、fs_trash | 服务端 |
+
+已知遗留（设计文档承认的）：只读设备（`sync_folder_users.can_write`）未在写路径强制；direction=down 的客户端上传未被服务端拦截。
+
+---
+
+## 3. Syncthing 参考要点与概念映射
+
+关键源码位置（`thirdparty/syncthing/`）：
+
+| Syncthing 概念 | 源码 | Linas 现状 | 差距定级 |
+|---|---|---|---|
+| FileInfo：`Version(Vector)`、`Sequence`、`Blocks[]`、`ModifiedBy`、`RawBlockSize` | `lib/protocol/bep_fileinfo.go`、`lib/protocol/vector.go` | 单一 version + seq；无块信息、无 modifiedBy | **P0：块信息**（§S3）；P1：modifiedBy（§S4） |
+| 块尺寸：128 KiB–16 MiB 2 的幂，`DesiredPerFileBlocks=2000`（每文件 ≤2000 块），新旧相差 ≤2× 时保留旧档 | `lib/protocol/protocol.go:49-55`、`lib/scanner/walk.go:437-449` | 无块概念 | P0（§S3） |
+| 逐块 SHA-256 + WeakHash（滚动哈希找重块） | `lib/scanner/blocks.go` | 仅整文件哈希 | P0：块哈希；P2：weak hash |
+| Request 按块拉取（folder,name,offset,size,hash 校验） | `lib/protocol/bep_request_response.go` | Range 下载（整文件语义） | P0（§S3，见下文方案） |
+| 临时文件 `.syncthing.<名>.tmp`、`.syncthing.*.tmp` 默认忽略 | `lib/fs/tempname.go` | `.linas-uploads`/`.linas-tmp` 暂存（内部目录已拒绝同步） | 无差距（语义等价），忽略默认项补齐（§S2） |
+| 冲突命名 `.sync-conflict-YYYYMMDD-HHMMSS-<ShortID>`，MaxConflicts=10 | `lib/model/folder_sendrecv.go:2213` | `原名 (冲突 <设备名> <时间>).ext` | 无差距（信息量等价，命名保留现风格） |
+| 文件夹类型 send-receive/send-only/receive-only；`IgnoreDelete`；`paused`；rescan | `lib/config/folderconfiguration.go:55,69` | direction 映射已有；无 pause/rescan/ignoreDelete | **P0：写方向强制**；P1：pause/rescan/ignoreDelete（§S1） |
+| `.stignore` 语法：glob、`!` 反选、`(?d)` 可删标记、`include`、`//` 注释、caseSensitive 选项 | `lib/ignore/ignore.go` | ignore_json 仅存储不过滤，匹配语义未定义 | **P0：忽略规则**（§S2） |
+| 文件夹共享给多设备/多用户 | folder.devices[] | `sync_folder_users` 表已建但无 API | P1（§S1） |
+| REST：`/rest/db/status`、`completion`、`/rest/events`（StateChanged/ItemFinished/…） | `cmd/`、`lib/model/` | `/status` 极简；WS 仅 `sync.change` | P1（§S5） |
+| 版本向量冲突收敛 | `lib/protocol/vector.go` | baseVersion 乐观锁 + 冲突副本 | 不做（hub 有权威，§1） |
+| 设备证书 PKI / 发现 / 中继 / NAT / 加密文件夹 | `lib/connections`、`lib/relay` | HTTPS + 设备 token | 不做（明确超范围） |
+| symlink / 权限 / 属主同步（SyncOwnership 等） | `lib/fs/`、folder config | fs 层不支持 | P2（v2 决定） |
+
+---
+
+## 4. 差距清单（按优先级）
+
+**P0 — 不做则同步功能在真实数据上不可用/不可信：**
+
+1. **块级增量传输**：现状是"整文件 + 分块续传"。改一个 10 GB 文件末尾 4 KB 要重传 10 GB（Syncthing 只传 1 块）。这是 Syncthing 的核心价值，也是 `cloud_drive_design.md` 原本推到 P5 的项——本次提前。
+2. **忽略规则语义**：现在 ignore 列表只是存档，服务端既不校验语法也不过滤 changes/manifest；客户端各自解释会导致两台机器状态分叉。
+3. **写方向/只读强制**（P4.1 遗留）：down 文件夹与只读设备当前仍可写入。
+
+**P1 — 对齐管理体验：**
+
+4. 文件夹 pause/resume、rescan（触发对账）、`PATCH /folders/{id}`（改 ignore/direction）。
+5. 文件夹共享给其他用户（`sync_folder_users` API 化）。
+6. `modifiedBy`（哪个设备改的）贯穿 changes/manifest/版本历史。
+7. 状态与事件对齐：per-folder 全局统计（files/bytes）、WS 事件细分（folder state / item start-finished / error）。
+
+**P2 — 记录，暂不做：**
+
+8. 版本向量（见 §1 理由）。
+9. WeakHash、symlink/权限/属主同步、staggered 版本策略、选择性同步子路径。
+
+**明确不做：** BEP 线协议、设备证书互信、发现/中继/NAT、加密文件夹、P2P 直连。
+
+---
+
+## 5. 实施计划
+
+### S1 文件夹模型补齐（约 2–3 人日）
+
+| 项 | 内容 |
+|---|---|
+| schema | `sync_folders` 增加 `paused INTEGER DEFAULT 0`、`ignore_delete INTEGER DEFAULT 0`（`CSchema::Migrate` 新 step，向后兼容） |
+| API | `PATCH /api/sync/v1/folders/{id}`（paused/direction/ignore）；`POST /api/sync/v1/folders/{id}/rescan` → 对该配对 relPath 调 `CFileService::IndexTree`（幂等：未变条目不产生日志） |
+| 方向强制 | 写路径（upload complete/delete/rename/move，设备令牌进入 `api_server_files.cpp` 处）加前缀校验：命中 `direction=down` 或 `can_write=0` 的配对 → 403。一个文件可能命中多个配对，取最宽松判定 |
+| 文件夹共享 | `POST/DELETE /folders/{id}/users`（owner 限定）写 `sync_folder_users`；`ListFolders` 改为 `owner=我 OR 已共享给我`（共享文件夹只读跟随 can_write） |
+| ping | capabilities 追加 `pause,rescan,folder-users`（旧客户端忽略未知能力，兼容） |
+| 测试 | `test_sync.cpp` 新增：PATCH/pause 后 changes 不再推送、down 配对写 403、rescan 幂等、共享可见性与写限 |
+
+### S2 忽略规则对齐 .stignore（约 3–4 人日）
+
+| 项 | 内容 |
+|---|---|
+| 新文件 | `src/sync/sync_ignore.{h,cpp}`：Syncthing 兼容匹配器。语法：`*`/`**`/`?`/`[a-z]`、`!` 反选（后匹配优先）、`(?d)` 标记（透传给客户端决定删除权）、`//`/`#` 注释、可选 `caseSensitive`（默认不敏感，对齐 Syncthing Windows 语义） |
+| 数据 | `sync_folders.ignore_json` 迁移为 `.stignore` 文本（同列存储文本；读侧兼容旧 JSON 数组），新字段 `ignore_text` 语义 |
+| 应用点 | ① `Manifest`/`Changes` 结果在服务层过滤（glob 难以下推 SQL；分页改为内部循环取满 limit）；② rescan/IndexTree 不把匹配项写进 `fs_changes`（配对视角） |
+| 默认项 | 服务端始终过滤：`.linas-*` 内部目录（已有）、`~$*`、`.DS_Store`、`Thumbs.db`、`*.tmp` 暂存名 |
+| API | `POST /folders/{id}/validate-ignore`（返回每行解析结果，供 UI） |
+| 测试 | 新增 `test_sync_ignore.cpp`：语法解析（含 `(?d)`、`!`、`**`）、manifest/changes 过滤、分页不漏项、旧 JSON 兼容 |
+
+### S3 块级索引与增量传输（约 8–10 人日，核心）
+
+| 项 | 内容 |
+|---|---|
+| 块尺寸规则 | 对齐 Syncthing：128 KiB → 16 MiB 2 的幂，选最小使每文件 ≤ 2000 块；旧块相差 ≤2× 时沿用旧档（源码 `lib/protocol/bep_fileinfo.go:328`、`lib/scanner/walk.go:437`） |
+| schema | `fs_entries` 加 `block_size INTEGER DEFAULT 0`；新表 `fs_blocks(entry_id BIGINT, idx INTEGER, off BIGINT, size INTEGER, hash CHAR(64), PRIMARY KEY(entry_id, idx))` |
+| 计算 | `CFileService` 写入落位（WriteFile/complete/restore）时流式计算逐块哈希（现已有整文件 SHA-256 的流式读取，扩展为分块双哈希：整文件 + 逐块）；`IndexTree`/对账时对 block_size=0 的存量文件**懒回填**（每次调用限预算，避免一次性扫全库） |
+| 索引接口 | `manifest` 条目增加 `blockSize`（廉价，恒带）；块列表走新端点 `GET /api/sync/v1/blocks?folder=&path=&version=`（避免 manifest 膨胀；Syncthing 是索引内联块，hub 走 HTTP 按需取更合适） |
+| 增量上传 | `POST /upload/begin` 扩展：请求可带 `blocks:[{idx,hash}]`（客户端对目标文件逐块哈希）与 `baseVersion`（服务器现存文件作为 basis）。响应 `needed:[{idx,offset,size}]`。客户端只传缺失块（现有 PATCH 分块会话复用）；`complete` 时服务端组装：暂存文件 ← basis 现存内容按块拷贝 + 新块写入，校验整文件 hash → fsync → rename（沿用现有原子落位）。basis 变化导致整文件 hash 不符 → 会话失败，客户端退回整文件上传 |
+| 下载 | 现有 Range 已够按块拉取；`/blocks` 返回的 hash 供客户端校验（对齐 Request 消息的 hash 校验语义） |
+| capabilities | 追加 `delta`；旧客户端不传 blocks → 走原整文件路径，零破坏 |
+| 测试 | 单测：块尺寸阶梯、needed 计算、basis 组装 hash 校验；e2e：大文件改 1 块只传该块、basis 并发变更回退整传、续传 + delta 混合 |
+| 明确不做 | weak hash（P2）、跨文件去重（dedup，P2） |
+
+### S4 modifiedBy 与冲突语义（约 1–2 人日）
+
+| 项 | 内容 |
+|---|---|
+| schema | `fs_changes` 加 `actor VARCHAR(128) DEFAULT ''`；`fs_entries` 加 `modified_by VARCHAR(128) DEFAULT ''` |
+| 填充 | 写路径把令牌身份（设备名 / `web` / `webdav`）作为 actor 写入（`source` 列已有，补"具体设备"粒度） |
+| 接口 | changes/manifest/版本历史返回 `by`；冲突副本命名仍用设备名（客户端侧已有） |
+| 测试 | 设备 A、B 先后写同一文件，changes 的 by 正确 |
+
+### S5 状态与事件（约 2–3 人日）
+
+| 项 | 内容 |
+|---|---|
+| `/status` | 每配对增加：`globalFiles/globalBytes`（fs_entries 前缀统计）、`pendingChanges`（seq > cursor 的条数）、`state`（idle/error，error 带 lastError） |
+| WS | 保留 `sync.change`；新增 `sync.folder.state`（配对有变更→idle）、`sync.item`（ItemFinished 对齐：path/op/by/version）、`sync.error`；paused 配对不推送 |
+| 测试 | status 统计正确性、事件序列（对齐 Syncthing StateChanged/ItemFinished 语义） |
+
+### 阶段顺序与依赖
+
+```
+S1（模型补齐）→ S2（忽略规则）→ S3（块级增量，最大件）→ S4 → S5
+```
+
+S3 依赖 S2（忽略过滤先稳定，避免块索引为被忽略文件白算）；S4/S5 独立，可并行插队。
+每阶段完成即提交推送（Linas 硬性约定 4）。合计约 **16–22 人日**。
+
+---
+
+## 6. 兼容性
+
+- 协议只做**加法**：新字段/新端点/新 capabilities；`/api/sync/v1` 前缀不变，旧客户端（含已实现的 Web 同步页）不受影响。
+- schema 全部走 `CSchema::Migrate` 增量 step；`fs_blocks` 懒回填，不强求一次性重建索引。
+- 客户端规格（`sync_client_design.md`）在 S3 落地后需同步更新 §4 接口契约（blocks/delta 部分）。
+
+## 7. 风险
+
+| 风险 | 对策 |
+|---|---|
+| S3 basis 组装期间现存文件被改 | 组装前对 basis 打版本快照引用（或校验 mtime+version），不符即失败回退整传；整文件 hash 终校验兜底 |
+| `fs_blocks` 表体积（1 GB ≈ 1000 行/文件） | 仅文件级存（目录不存）；懒回填限预算；可按配对清理已删 entry 的块行 |
+| 忽略过滤影响分页正确性 | 服务层内部循环取满 limit；单测覆盖 |
+| 写路径方向校验的遗漏（绕过 /api/files 的写入口，如 WebDAV） | 校验放在设备令牌进入文件 API 的统一入口处；WebDAV/会话路径不受影响（本来就走用户 ACL） |

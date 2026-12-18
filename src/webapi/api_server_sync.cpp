@@ -240,7 +240,8 @@ void CApiServer::HandleSync(uvNetPlus::Http::CHttpMsg& msg, const std::string& p
         cJSON_AddNumberToObject(root, "maxFoldersPerUser",
                                 m_sync->Config().maxFoldersPerUser);
         cJSON* caps = cJSON_CreateArray();
-        for(const char* cap : {"changes", "manifest", "download", "versions", "ws-change"})
+        for(const char* cap : {"changes", "manifest", "download", "versions", "ws-change",
+                               "pause", "rescan", "folder-users"})
             cJSON_AddItemToArray(caps, cJSON_CreateString(cap));
         cJSON_AddItemToObject(root, "capabilities", caps);
         SendJson(response, root);
@@ -267,6 +268,9 @@ void CApiServer::HandleSync(uvNetPlus::Http::CHttpMsg& msg, const std::string& p
             cJSON_AddStringToObject(node, "direction", folder.direction.c_str());
             cJSON_AddStringToObject(node, "ignore", folder.ignoreJson.c_str());
             cJSON_AddNumberToObject(node, "cursor", static_cast<double>(folder.cursor));
+            cJSON_AddBoolToObject(node, "paused", folder.paused);
+            cJSON_AddBoolToObject(node, "ignoreDelete", folder.ignoreDelete);
+            cJSON_AddBoolToObject(node, "canWrite", folder.canWrite);
             cJSON_AddItemToArray(list, node);
         }
         cJSON_AddItemToObject(root, "folders", list);
@@ -322,19 +326,177 @@ void CApiServer::HandleSync(uvNetPlus::Http::CHttpMsg& msg, const std::string& p
         cJSON_Delete(root);
         return;
     }
-    if(path.rfind("/api/sync/v1/folders/", 0) == 0 && msg.method == METHOD::DEL) {
+    // ---- 配对单项：PATCH /{id}、POST /{id}/rescan、
+    //      GET|POST /{id}/users、DELETE /{id}/users/{user}、DELETE /{id} ----
+    if(path.rfind("/api/sync/v1/folders/", 0) == 0) {
+        std::string rest = path.substr(21);   // len("/api/sync/v1/folders/")
+        const size_t slash = rest.find('/');
+        const std::string idText = slash == std::string::npos ? rest : rest.substr(0, slash);
+        std::string sub;
+        std::string subUser;
+        if(slash != std::string::npos) {
+            const std::string tail = rest.substr(slash + 1);
+            const size_t slash2 = tail.find('/');
+            sub = slash2 == std::string::npos ? tail : tail.substr(0, slash2);
+            subUser = slash2 == std::string::npos ? "" : tail.substr(slash2 + 1);
+        }
         int64_t id = 0;
-        if(!ParseId(path.substr(21), id)) {
+        if(!ParseId(idText, id)) {
             SendError(response, 400, "invalid folder id");
             return;
         }
-        std::string error;
-        if(!m_sync->DeleteFolder(user.name, id, error)) {
-            SendError(response, 500, "delete folder failed");
+
+        if(sub.empty() && msg.method == METHOD::DEL) {
+            std::string error;
+            if(!m_sync->DeleteFolder(user.name, id, error)) {
+                SendError(response, 500, "delete folder failed");
+                return;
+            }
+            AuditAdmin("sync.folder.delete", std::to_string(id), true);
+            SendOk(response, 200, "deleted");
             return;
         }
-        AuditAdmin("sync.folder.delete", std::to_string(id), true);
-        SendOk(response, 200, "deleted");
+
+        if(sub == "rescan" && msg.method == METHOD::POST) {
+            SyncFolder folder;
+            if(!findFolder(id, folder))
+                return;
+            if(folder.owner != user.name) {
+                SendError(response, 403, "only owner can rescan");
+                return;
+            }
+            const std::string owner = folder.root == "@private" ? folder.owner
+                                                               : std::string();
+            int64_t indexed = 0;
+            std::string error;
+            if(m_fs == nullptr
+               || !m_fs->IndexTree(folder.root, owner, folder.relPath, &indexed, error)) {
+                SendError(response, 500,
+                          error.empty() ? "rescan failed" : error.c_str());
+                return;
+            }
+            AuditAdmin("sync.folder.rescan", folder.root + ":" + folder.relPath, true,
+                       "indexed " + std::to_string(indexed));
+            cJSON* root = cJSON_CreateObject();
+            cJSON_AddBoolToObject(root, "ok", true);
+            cJSON_AddNumberToObject(root, "indexed", static_cast<double>(indexed));
+            SendJson(response, root);
+            cJSON_Delete(root);
+            return;
+        }
+
+        if(sub == "users" && (msg.method == METHOD::POST || msg.method == METHOD::GET
+                              || msg.method == METHOD::DEL)) {
+            if(msg.method == METHOD::GET) {
+                std::vector<std::pair<std::string, bool>> users;
+                std::string error;
+                if(!m_sync->ListFolderUsers(user.name, id, users, error)) {
+                    SendError(response, 400, error.empty() ? "list users failed"
+                                                           : error.c_str());
+                    return;
+                }
+                cJSON* root = cJSON_CreateArray();
+                for(const auto& [name, canWrite] : users) {
+                    cJSON* node = cJSON_CreateObject();
+                    cJSON_AddStringToObject(node, "user", name.c_str());
+                    cJSON_AddBoolToObject(node, "canWrite", canWrite);
+                    cJSON_AddItemToArray(root, node);
+                }
+                SendJson(response, root);
+                cJSON_Delete(root);
+                return;
+            }
+            if(msg.method == METHOD::POST) {
+                cJSON* body = cJSON_Parse(msg.content.empty() ? "{}" : msg.content.c_str());
+                const std::string target = JsonString(msg.content, "user");
+                bool canWrite = true;
+                if(body != nullptr) {
+                    const cJSON* item = cJSON_GetObjectItem(body, "canWrite");
+                    if(cJSON_IsBool(item))
+                        canWrite = cJSON_IsTrue(item);
+                    cJSON_Delete(body);
+                }
+                if(target.empty()) {
+                    SendError(response, 400, "user required");
+                    return;
+                }
+                if(auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"))) {
+                    User targetUser;
+                    if(!auth->GetUser(target, targetUser)) {
+                        SendError(response, 400, "user not found");
+                        return;
+                    }
+                }
+                std::string error;
+                if(!m_sync->ShareFolder(user.name, id, target, canWrite, error)) {
+                    SendError(response, 400, error.empty() ? "share failed"
+                                                           : error.c_str());
+                    return;
+                }
+                AuditAdmin("sync.folder.share", std::to_string(id) + " -> " + target,
+                           true, canWrite ? "可写" : "只读");
+                SendOk(response, 200, "shared");
+                return;
+            }
+            // DELETE /users/{user}
+            if(subUser.empty()) {
+                SendError(response, 400, "user required");
+                return;
+            }
+            std::string error;
+            if(!m_sync->UnshareFolder(user.name, id, subUser, error)) {
+                SendError(response, 400, error.empty() ? "unshare failed"
+                                                       : error.c_str());
+                return;
+            }
+            AuditAdmin("sync.folder.unshare", std::to_string(id) + " -> " + subUser,
+                       true);
+            SendOk(response, 200, "unshared");
+            return;
+        }
+
+        if(sub.empty() && msg.method == METHOD::PATCH) {
+            SyncFolderPatch patch;
+            cJSON* body = cJSON_Parse(msg.content.empty() ? "{}" : msg.content.c_str());
+            if(body != nullptr) {
+                const cJSON* item = cJSON_GetObjectItem(body, "paused");
+                if(cJSON_IsBool(item)) {
+                    patch.hasPaused = true;
+                    patch.paused = cJSON_IsTrue(item);
+                }
+                const std::string d = JsonString(msg.content, "direction");
+                if(!d.empty())
+                    patch.direction = d;
+                const cJSON* ignoreItem = cJSON_GetObjectItem(body, "ignore");
+                if(ignoreItem != nullptr) {
+                    char* text = cJSON_PrintUnformatted(const_cast<cJSON*>(ignoreItem));
+                    if(text != nullptr) {
+                        patch.ignoreJson = text;
+                        cJSON_free(text);
+                    }
+                }
+                cJSON_Delete(body);
+            }
+            SyncFolder folder;
+            std::string error;
+            if(!m_sync->UpdateFolder(user.name, id, patch, folder, error)) {
+                SendError(response, 400, error.empty() ? "update folder failed"
+                                                       : error.c_str());
+                return;
+            }
+            AuditAdmin("sync.folder.update", std::to_string(id), true);
+            cJSON* root = cJSON_CreateObject();
+            cJSON_AddBoolToObject(root, "ok", true);
+            cJSON_AddNumberToObject(root, "id", static_cast<double>(folder.id));
+            cJSON_AddBoolToObject(root, "paused", folder.paused);
+            cJSON_AddStringToObject(root, "direction", folder.direction.c_str());
+            cJSON_AddBoolToObject(root, "canWrite", folder.canWrite);
+            SendJson(response, root);
+            cJSON_Delete(root);
+            return;
+        }
+
+        SendError(response, 404, "not found");
         return;
     }
 

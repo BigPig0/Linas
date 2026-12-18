@@ -196,6 +196,13 @@ bool CSyncService::InitSchema(std::string& error) {
                    && EnsureIndex(db, "idx_sync_folder_users_user", "sync_folder_users",
                                   "user");
         },
+        // v2：对齐 Syncthing 文件夹管理 —— 暂停与 IgnoreDelete
+        [](CDatabase& db) {
+            // 列已存在时 ADD COLUMN 报错，无需迁移，忽略即可
+            db.Execute("ALTER TABLE sync_folders ADD COLUMN paused INTEGER NOT NULL DEFAULT 0;");
+            db.Execute("ALTER TABLE sync_folders ADD COLUMN ignore_delete INTEGER NOT NULL DEFAULT 0;");
+            return true;
+        },
     };
     return CSchema::Migrate(m_db, "sync", steps, error);
 }
@@ -446,6 +453,9 @@ bool CSyncService::CreateFolder(const std::string& user, const std::string& name
     out.ignoreJson = ignore;
     out.createdAt = now;
     out.cursor = 0;
+    out.paused = false;
+    out.ignoreDelete = false;
+    out.canWrite = direction != "down";
     return true;
 }
 
@@ -453,11 +463,19 @@ bool CSyncService::ListFolders(const std::string& user, int64_t deviceId,
                                std::vector<SyncFolder>& out, std::string& error) {
     out.clear();
     error.clear();
+    // 本人拥有 + 共享给本人的文件夹；can_write 为请求者视角
     auto rows = m_db.Query(
         "SELECT f.id,f.owner,f.name,f.root,f.rel_path,f.direction,f.ignore_json,"
-        "f.created_at,COALESCE(c.cursor,0) FROM sync_folders f LEFT JOIN sync_cursors c "
-        "ON c.folder_id=f.id AND c.device_id=" + std::to_string(deviceId)
-        + " WHERE f.owner='" + Escape(user) + "' ORDER BY f.id ASC;");
+        "f.created_at,COALESCE(c.cursor,0),COALESCE(f.paused,0),COALESCE(f.ignore_delete,0),"
+        "COALESCE(u.can_write,CASE WHEN f.owner='" + Escape(user) + "' THEN 1 ELSE 0 END) "
+        "FROM sync_folders f "
+        "LEFT JOIN sync_cursors c ON c.folder_id=f.id AND c.device_id="
+        + std::to_string(deviceId)
+        + " LEFT JOIN sync_folder_users u ON u.folder_id=f.id AND u.user='"
+        + Escape(user) + "'"
+        + " WHERE f.owner='" + Escape(user) + "' OR f.id IN "
+        "(SELECT folder_id FROM sync_folder_users WHERE user='" + Escape(user) + "')"
+        + " ORDER BY f.id ASC;");
     if(rows == nullptr)
         return false;
     while(rows->Next()) {
@@ -471,6 +489,9 @@ bool CSyncService::ListFolders(const std::string& user, int64_t deviceId,
         folder.ignoreJson = rows->GetString(7);
         folder.createdAt = rows->GetInt64(8);
         folder.cursor = rows->GetInt64(9);
+        folder.paused = rows->GetInt(10) != 0;
+        folder.ignoreDelete = rows->GetInt(11) != 0;
+        folder.canWrite = rows->GetInt(12) != 0;
         out.push_back(folder);
     }
     return true;
@@ -502,6 +523,117 @@ bool CSyncService::DeleteFolder(const std::string& user, int64_t id, std::string
     m_db.Execute("DELETE FROM sync_folder_users WHERE folder_id=" + std::to_string(id)
                  + ";");
     m_db.Execute("DELETE FROM sync_cursors WHERE folder_id=" + std::to_string(id) + ";");
+    return true;
+}
+
+bool CSyncService::UpdateFolder(const std::string& user, int64_t folderId,
+                                const SyncFolderPatch& patch, SyncFolder& out,
+                                std::string& error) {
+    error.clear();
+    out = SyncFolder();
+    SyncFolder current;
+    if(!GetFolder(user, 0, folderId, current, error))
+        return false;
+    if(current.owner != user) {
+        error = "仅 owner 可修改配对";
+        return false;
+    }
+    if(patch.hasPaused)
+        current.paused = patch.paused;
+    if(!patch.direction.empty()) {
+        if(!ValidDirection(patch.direction)) {
+            error = "direction 必须是 two-way/up/down";
+            return false;
+        }
+        current.direction = patch.direction;
+    }
+    if(!patch.ignoreJson.empty()) {
+        std::string ignore = patch.ignoreJson;
+        if(ignore.size() > 4000)
+            ignore.resize(4000);
+        current.ignoreJson = ignore;
+    }
+    if(!m_db.Execute("UPDATE sync_folders SET paused="
+                     + std::to_string(current.paused ? 1 : 0) + ",direction='"
+                     + Escape(current.direction) + "',ignore_json='"
+                     + Escape(current.ignoreJson) + "' WHERE id="
+                     + std::to_string(folderId) + " AND owner='" + Escape(user) + "';")) {
+        error = "更新同步文件夹失败";
+        return false;
+    }
+    // 方向变化时同步 owner 的写权限行（down = 只收不发）
+    if(m_db.Execute("UPDATE sync_folder_users SET can_write="
+                    + std::to_string(current.direction == "down" ? 0 : 1)
+                    + " WHERE folder_id=" + std::to_string(folderId) + " AND user='"
+                    + Escape(user) + "';"))
+        current.canWrite = current.direction != "down";
+    out = current;
+    return true;
+}
+
+bool CSyncService::ShareFolder(const std::string& owner, int64_t folderId,
+                               const std::string& targetUser, bool canWrite,
+                               std::string& error) {
+    error.clear();
+    if(targetUser.empty()) {
+        error = "缺少目标用户";
+        return false;
+    }
+    SyncFolder folder;
+    if(!GetFolder(owner, 0, folderId, folder, error))
+        return false;
+    if(folder.owner != owner) {
+        error = "仅 owner 可共享配对";
+        return false;
+    }
+    // 先删后插（与 SaveCursor 同因：UPDATE 未命中行静默成功）
+    m_db.Execute("DELETE FROM sync_folder_users WHERE folder_id="
+                 + std::to_string(folderId) + " AND user='" + Escape(targetUser) + "';");
+    if(!m_db.Execute("INSERT INTO sync_folder_users(folder_id,user,can_write) VALUES("
+                     + std::to_string(folderId) + ",'" + Escape(targetUser) + "',"
+                     + (canWrite ? "1" : "0") + ");")) {
+        error = "共享失败";
+        return false;
+    }
+    return true;
+}
+
+bool CSyncService::UnshareFolder(const std::string& owner, int64_t folderId,
+                                 const std::string& targetUser, std::string& error) {
+    error.clear();
+    SyncFolder folder;
+    if(!GetFolder(owner, 0, folderId, folder, error))
+        return false;
+    if(folder.owner != owner) {
+        error = "仅 owner 可取消共享";
+        return false;
+    }
+    if(!m_db.Execute("DELETE FROM sync_folder_users WHERE folder_id="
+                     + std::to_string(folderId) + " AND user='" + Escape(targetUser)
+                     + "';")) {
+        error = "取消共享失败";
+        return false;
+    }
+    return true;
+}
+
+bool CSyncService::ListFolderUsers(const std::string& owner, int64_t folderId,
+                                   std::vector<std::pair<std::string, bool>>& out,
+                                   std::string& error) {
+    out.clear();
+    error.clear();
+    SyncFolder folder;
+    if(!GetFolder(owner, 0, folderId, folder, error))
+        return false;
+    auto rows = m_db.Query("SELECT user,can_write FROM sync_folder_users WHERE folder_id="
+                           + std::to_string(folderId) + ";");
+    if(rows == nullptr)
+        return false;
+    while(rows->Next()) {
+        const std::string user = rows->GetString(1);
+        if(user != owner)                     // owner 行不算共享对象
+            out.emplace_back(user, rows->GetInt(2) != 0);
+    }
     return true;
 }
 
@@ -549,6 +681,11 @@ bool CSyncService::Changes(const SyncDevice& device, int64_t folderId, int64_t c
     SyncFolder folder;
     if(!GetFolder(device.user, device.id, folderId, folder, error))
         return false;
+    if(folder.paused) {
+        // 配对休眠：游标不动，返回空（客户端保持现状）
+        nextCursor = cursor;
+        return true;
+    }
 
     if(cursor <= 0)
         LoadSyncCursor(device.id, folderId, cursor);
