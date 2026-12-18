@@ -704,6 +704,19 @@ void CApiServer::HandleSync(uvNetPlus::Http::CHttpMsg& msg, const std::string& p
             cJSON_AddStringToObject(node, "path", folder.relPath.c_str());
             cJSON_AddStringToObject(node, "direction", folder.direction.c_str());
             cJSON_AddNumberToObject(node, "cursor", static_cast<double>(folder.cursor));
+            cJSON_AddBoolToObject(node, "paused", folder.paused);
+            // S5 状态：全局规模 / 未拉取变更
+            CSyncService::SyncFolderStats stats;
+            std::string statsError;
+            if(m_sync->FolderStats(device, folder.id, stats, statsError)) {
+                cJSON_AddNumberToObject(node, "globalFiles",
+                                        static_cast<double>(stats.globalFiles));
+                cJSON_AddNumberToObject(node, "globalBytes",
+                                        static_cast<double>(stats.globalBytes));
+                cJSON_AddNumberToObject(node, "pendingChanges",
+                                        static_cast<double>(stats.pendingChanges));
+            }
+            cJSON_AddStringToObject(node, "state", folder.paused ? "paused" : "idle");
             cJSON_AddItemToArray(list, node);
         }
         cJSON_AddItemToObject(root, "folders", list);

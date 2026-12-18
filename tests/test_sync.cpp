@@ -595,6 +595,48 @@ TEST_CASE(Sync_ModifiedBy) {
     CHECK(sawManifestBy);
 }
 
+TEST_CASE(Sync_Folder_Stats) {
+    ScopedEnv env;
+    CHECK(env.fsOk);
+    CHECK(env.syncOk);
+
+    std::string error;
+    CHECK(env.fs.Mkdir("@private", "admin", "s", nullptr, error));
+    CHECK(env.fs.WriteFile("@private", "admin", "s/a.txt", "1", "", nullptr, error));
+    CHECK(env.fs.WriteFile("@private", "admin", "s/b.txt", "22", "", nullptr, error));
+    CHECK(env.fs.WriteFile("@private", "admin", "s/c.bin", std::string(100, '3'), "",
+                           nullptr, error));
+
+    std::string token;
+    SyncDevice device;
+    CHECK(env.sync.CreateDevice("admin", "laptop", "linux", token, device, error));
+    SyncFolder folder;
+    CHECK(env.sync.CreateFolder("admin", "s", "@private", "s", "two-way", "[]",
+                                folder, error));
+
+    // 初始：全局 3 文件 / 103 字节；未拉取 = mkdir + 3 写入 = 4 条
+    CSyncService::SyncFolderStats stats;
+    CHECK(env.sync.FolderStats(device, folder.id, stats, error));
+    CHECK_EQ(stats.globalFiles, static_cast<int64_t>(3));
+    CHECK_EQ(stats.globalBytes, static_cast<int64_t>(103));
+    CHECK_EQ(stats.pendingChanges, static_cast<int64_t>(4));
+
+    // 拉完后 pending 归零；前缀外不影响
+    std::vector<SyncChangeItem> changes;
+    int64_t cursor = 0;
+    bool hasMore = false;
+    bool reset = false;
+    CHECK(env.sync.Changes(device, folder.id, 0, 100, changes, cursor, hasMore, reset,
+                           error));
+    CHECK(env.fs.WriteFile("@private", "admin", "outside.txt", "x", "", nullptr, error));
+    CHECK(env.sync.FolderStats(device, folder.id, stats, error));
+    CHECK_EQ(stats.pendingChanges, static_cast<int64_t>(0));
+
+    // 日志保留期过期 → pending 仍为 0（游标语义不变）
+    CHECK(env.sync.DeleteFolder("admin", folder.id, error));
+    CHECK(env.sync.FolderStats(device, folder.id, stats, error) == false);
+}
+
 TEST_CASE(Sync_Changes_And_Manifest) {
     ScopedEnv env;
     CHECK(env.fsOk);

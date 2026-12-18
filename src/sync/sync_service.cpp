@@ -735,6 +735,49 @@ bool CSyncService::Manifest(const SyncDevice& device, int64_t folderId,
     return true;
 }
 
+bool CSyncService::FolderStats(const SyncDevice& device, int64_t folderId,
+                               SyncFolderStats& out, std::string& error) {
+    out = SyncFolderStats();
+    SyncFolder folder;
+    if(!GetFolder(device.user, device.id, folderId, folder, error))
+        return false;
+
+    const std::string owner = folder.root == "@private" ? folder.owner : std::string();
+    std::string prefixWhere;
+    if(!folder.relPath.empty()) {
+        const std::string prefix = PrefixPattern(folder.relPath);
+        prefixWhere = " AND (rel_path='" + Escape(folder.relPath)
+                      + "' OR rel_path LIKE '" + Escape(prefix) + "/%' ESCAPE '!')";
+    }
+    auto stats = m_db.Query("SELECT COUNT(*),COALESCE(SUM(size),0) FROM fs_entries "
+                            "WHERE root='" + Escape(folder.root) + "' AND owner='"
+                            + Escape(owner) + "' AND deleted=0 AND kind=1"
+                            + prefixWhere + ";");
+    if(stats != nullptr && stats->Next()) {
+        out.globalFiles = stats->GetInt64(1);
+        out.globalBytes = stats->GetInt64(2);
+    }
+
+    // 未拉取变更：与 Changes 同口径（前缀 + old_rel_path）
+    int64_t cursor = 0;
+    LoadSyncCursor(device.id, folderId, cursor);
+    std::string pendingWhere =
+        " WHERE c.root='" + Escape(folder.root) + "' AND c.owner='" + Escape(owner)
+        + "' AND c.seq>" + std::to_string(cursor);
+    if(!folder.relPath.empty()) {
+        const std::string prefix = PrefixPattern(folder.relPath);
+        pendingWhere += " AND (c.rel_path='" + Escape(folder.relPath)
+                        + "' OR c.rel_path LIKE '" + Escape(prefix) + "/%' ESCAPE '!'"
+                        + " OR c.old_rel_path='" + Escape(folder.relPath)
+                        + "' OR c.old_rel_path LIKE '" + Escape(prefix)
+                        + "/%' ESCAPE '!')";
+    }
+    auto pending = m_db.Query("SELECT COUNT(*) FROM fs_changes c" + pendingWhere + ";");
+    if(pending != nullptr && pending->Next())
+        out.pendingChanges = pending->GetInt64(1);
+    return true;
+}
+
 LINAS_REGISTER_MODULE("sync", CSyncService);
 
 } // namespace linas

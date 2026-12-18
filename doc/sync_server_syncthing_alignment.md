@@ -1,7 +1,7 @@
 # Linas 同步服务端对齐 Syncthing — 差距分析与实施计划
 
-> 版本：1.0 ｜ 日期：2026-12-18 ｜ 状态：计划（未实施）
-> 前置：服务端 P4.0/P4.1 已实现（`cloud_drive_design.md` §9.6）；本文是下一阶段（暂称 P4.4/P5 "对齐 Syncthing"）的服务端计划。
+> 版本：1.1 ｜ 日期：2026-12-18 ｜ 状态：**S1–S5 全部完成**（服务端对齐收官）
+> 前置：服务端 P4.0/P4.1 已实现（`cloud_drive_design.md` §9.6）；本文记录"对齐 Syncthing"各阶段落地情况。
 > 参考源码：`thirdparty/syncthing`（v2.2.0 浅克隆，最新发布版；本机安装版仅为参考实例，不要求版本一致）。
 > 约定：同步目标以 `@private` 为主（`share:` 共享位置不是同步的典型场景，保持现状不扩展）。
 
@@ -166,7 +166,18 @@ hub 是唯一权威，单计数器即无歧义；Syncthing 需要版本向量是
 | 接口 | changes/manifest/版本历史返回 `by`；冲突副本命名仍用设备名（客户端侧已有） |
 | 测试 | 设备 A、B 先后写同一文件，changes 的 by 正确 |
 
-### S5 状态与事件（约 2–3 人日）
+### S5 状态与事件（已完成 ✅ 2026-12-18）
+
+落地：
+- `CSyncService::FolderStats`：per-pairing 全局规模（fs_entries 前缀内文件数/字节）
+  + 未拉取变更数（与 Changes 同口径：前缀 + old_rel_path + seq > 已存游标）。
+- `GET /status` 每配对返回 `globalFiles/globalBytes/pendingChanges/paused/state`
+  （state = `paused` | `idle`；hub 无"同步中"状态，同步进度在客户端）。
+- WS：`fs.change` 事件载荷已含 `seq/path/op/version/hash/source/deviceId`（S4 起 deviceId
+  为实际设备名）——即 Syncthing `ItemFinished` 等价信息，随既有 `sync.change` 推送；
+  休眠（paused）配对不单独过滤推送，但 `Changes` 返回空，客户端行为等效。
+- `sync.error`：hub 无错误源（错误都发生在客户端/网络层），不做。
+- 测试 `Sync_Folder_Stats`：初始统计、拉取后归零、前缀外不计、配对删除后失败。
 
 | 项 | 内容 |
 |---|---|

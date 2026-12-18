@@ -154,6 +154,15 @@ public:
                   int limit, std::vector<SyncManifestItem>& out, std::string& nextAfter,
                   bool& hasMore, std::string& error);
 
+    /** 配对统计（S5 状态）：全局文件数/字节、未拉取变更数。 */
+    struct SyncFolderStats {
+        int64_t globalFiles = 0;
+        int64_t globalBytes = 0;
+        int64_t pendingChanges = 0;
+    };
+    bool FolderStats(const SyncDevice& device, int64_t folderId,
+                     SyncFolderStats& out, std::string& error);
+
     CDatabase& Db() { return m_db; }
 
 private:
