@@ -478,7 +478,7 @@ def ensure_layout(root: Path) -> Path:
     """引擎页定位（兼容两种部署形态）：
     部署树：www/rdesk.html 与资产同层（root 本身）；
     仓库树：Linas/rdesk.html 在 www 上级（root.parent），资产仍在 www/rdesk-web/。
-    index.html（rdesk-web/ 下）仍是跳转器。旧地址 remote.html 不再兼容（文件清除）。"""
+    唯一入口是 /rdesk.html；rdesk-web/index.html 是退役文件，一律清除。"""
     here = Path(__file__).resolve().parent
     engine = (root / "rdesk.html") if (root / "rdesk.html").is_file() \
         else (root.parent / "rdesk.html")
@@ -515,6 +515,35 @@ def ensure_layout(root: Path) -> Path:
             if gz.is_file():
                 gz.unlink()
             print(f"  [ok]   已移除退役壳页 {stale}")
+    # 旧入口页已退役：远程桌面唯一入口是 /rdesk.html。
+    # 不能重建跳转页，也不能让 rdesk-web 安装覆盖 Linas 管理首页。
+    def remove_retired_entry(path: Path, require_marker: bool = False) -> None:
+        if not path.is_file():
+            return
+        if require_marker:
+            text = path.read_text(encoding="utf-8", errors="replace")
+            if REDIRECT_MARKER not in text:
+                return
+        path.unlink()
+        gz = path.with_name(path.name + ".gz")
+        if gz.is_file():
+            gz.unlink()
+        print(f"  [ok]   已清除退役入口 {path}")
+
+    if root.name == "rdesk-web":
+        remove_retired_entry(root / "index.html")
+        remove_retired_entry(root / "rdesk-entry.js")
+    else:
+        remove_retired_entry(root / "rdesk-web" / "index.html")
+        remove_retired_entry(root / "rdesk-web" / "rdesk-entry.js")
+        polluted = root / "index.html"
+        if polluted.is_file() and REDIRECT_MARKER in polluted.read_text(
+                encoding="utf-8", errors="replace"):
+            remove_retired_entry(polluted, require_marker=True)
+            raise RuntimeError(
+                "www/index.html 被 rdesk-web 跳转器污染；已删除错误页，"
+                "请重新安装 Linas 管理前端 www/index.html")
+
     # 官方引擎页引用的 firebase（无外呼占位实现），缺失时引擎启动报错
     for src, dst in (("firebase-app.stub.js", "firebase-app.js"),
                      ("firebase-analytics.stub.js", "firebase-analytics.js"),
@@ -717,7 +746,7 @@ def patch_root(root: Path) -> bool:
     if engine.is_file():
         patch_engine_page(engine)
 
-    for p in (main, index_js, engine, root / "index.html", root / "control.js"):
+    for p in (main, index_js, engine, root / "control.js"):
         regzip(p)
     return ok
 
