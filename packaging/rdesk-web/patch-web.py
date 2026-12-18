@@ -515,23 +515,6 @@ def ensure_layout(root: Path) -> Path:
             if gz.is_file():
                 gz.unlink()
             print(f"  [ok]   已移除退役壳页 {stale}")
-    # 入口跳转页固定在 rdesk-web/ 下，绝不允许覆盖 Linas 管理页 www/index.html。
-    entry = (root / "index.html") if root.name == "rdesk-web" \
-        else (root / "rdesk-web" / "index.html")
-    entry.parent.mkdir(parents=True, exist_ok=True)
-    if root.name != "rdesk-web":
-        bad_entry = root / "index.html"
-        if bad_entry.is_file() and REDIRECT_MARKER in bad_entry.read_text(
-                encoding="utf-8", errors="replace"):
-            bad_entry.replace(entry)
-            print("  [ok]   已把误放到 www/index.html 的跳转器移回 rdesk-web/index.html")
-            linas_index = here.parent.parent / "www" / "index.html"
-            if linas_index.is_file():
-                shutil.copy2(linas_index, bad_entry)
-                print("  [ok]   已恢复 Linas 管理页 index.html")
-    shutil.copy2(here / "rdesk-entry.html", entry)
-    shutil.copy2(here / "rdesk-entry.js", entry.parent / "rdesk-entry.js")
-    print(f"  [ok]   rdesk-web/index.html: 入口跳转器（外链脚本，符合 CSP）")
     # 官方引擎页引用的 firebase（无外呼占位实现），缺失时引擎启动报错
     for src, dst in (("firebase-app.stub.js", "firebase-app.js"),
                      ("firebase-analytics.stub.js", "firebase-analytics.js"),
@@ -734,10 +717,7 @@ def patch_root(root: Path) -> bool:
     if engine.is_file():
         patch_engine_page(engine)
 
-    entry = (root / "index.html") if root.name == "rdesk-web" \
-        else (root / "rdesk-web" / "index.html")
-    for p in (main, index_js, engine, entry, entry.parent / "rdesk-entry.js",
-              root / "control.js"):
+    for p in (main, index_js, engine, root / "index.html", root / "control.js"):
         regzip(p)
     return ok
 
