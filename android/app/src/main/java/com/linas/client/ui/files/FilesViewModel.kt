@@ -459,10 +459,33 @@ class FilesViewModel(
             return
         }
         val path = current.searchPath
+        val root = current.root
         _state.update { it.copy(searching = true, error = null) }
         viewModelScope.launch {
             try {
-                val result = api.searchFiles(keyword, path = path.ifEmpty { null })
+                val hits: List<FileSearchHit>
+                val total: Long
+                if (root != null && root.isMount) {
+                    val mountId = root.mountId?.toInt()
+                        ?: root.key.removePrefix("mount:").toIntOrNull() ?: 0
+                    val result = api.mountSearch(mountId, path, keyword)
+                    val prefix = path.trim('/')
+                    hits = result.entries.map { entry ->
+                        FileSearchHit(
+                            name = entry.name,
+                            path = if (prefix.isEmpty()) entry.path else "$prefix/${entry.path}",
+                            root = root.key,
+                            isDir = entry.isDir,
+                            size = entry.size,
+                            mtime = entry.mtime,
+                        )
+                    }
+                    total = result.total
+                } else {
+                    val result = api.searchFiles(keyword, path = path.ifEmpty { null })
+                    hits = result.entries
+                    total = result.total
+                }
                 _state.update {
                     if (!it.searchActive || it.searchQuery.trim() != keyword ||
                         it.searchPath != path
@@ -471,8 +494,8 @@ class FilesViewModel(
                     }
                     it.copy(
                         searching = false,
-                        searchHits = result.entries,
-                        searchTotal = result.total,
+                        searchHits = hits,
+                        searchTotal = total,
                     )
                 }
             } catch (e: Exception) {

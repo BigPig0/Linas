@@ -205,6 +205,25 @@ data class FileSearchResult(
     val entries: List<FileSearchHit> = emptyList(),
 )
 
+/** `GET /api/mounts/search` 的单条命中（`path` 相对搜索起点；仅本地文件夹挂载支持）。 */
+@Serializable
+data class MountSearchEntry(
+    val name: String = "",
+    val path: String = "",
+    val isDir: Boolean = false,
+    val size: Long = 0,
+    val mtime: Long = 0,
+)
+
+@Serializable
+data class MountSearchResult(
+    val mount: Int = 0,
+    val name: String = "",
+    val query: String = "",
+    val total: Long = 0,
+    val entries: List<MountSearchEntry> = emptyList(),
+)
+
 /** `GET /api/files/favorites?tag=` 的条目（`root` = `@private` / `mount:<id>`）。 */
 @Serializable
 data class FileFavorite(

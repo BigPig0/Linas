@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-17（P0–P62 代码落地）
+> 版本：2026-12-17（P0–P63 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -128,6 +128,7 @@
 | P60 | 备份任务/校验 WebSocket 事件实时刷新（backup.task/backup.verify） | 代码完成 |
 | P61 | 服务器信息页展示媒体整理配置（/api/media/config） | 代码完成 |
 | P62 | 远程桌面官方地址簿列表与连接（/api/rdesk/addressbook） | 代码完成 |
+| P63 | 挂载点搜索（/api/mounts/search，本地文件夹挂载） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -777,6 +778,15 @@ Android 侧：
 - 远程桌面设备页在原设备列表下方新增「地址簿」分组（失败不影响设备列表），
   条目复用设备行（标题/ID/在线状态/会话中）并可直接连接（有免密 hash 免密码，否则弹密码框）；
 - 空状态判断同时考虑地址簿；设备行抽成私有 `RdeskPeerRow`。
+
+### P63 落地点（挂载点搜索）
+
+- `GET /api/mounts/search?mount=&path=&q=&limit=` 接入 `LinasApi.mountSearch()`；
+  挂载点 browsed 目录工具栏显示搜索按钮（此前只对非挂载根显示）；
+- `FilesViewModel.submitSearch` 按当前根分流：挂载根走挂载搜索并把命中路径拼上搜索起点前缀，
+  否则仍走 `/api/files/search`；错误（如非本地文件夹驱动的「不支持递归搜索」）走错误条；
+- 搜索页占位/空提示区分网盘与挂载点；
+- `MountSearchEntry`/`MountSearchResult` 模型。
 
 ## 6. 未定事项
 

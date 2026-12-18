@@ -433,6 +433,18 @@ class LinasApi(
         json.decodeFromString(http.execute(http.buildRequest(url)))
     }
 
+    /** 挂载点内递归搜索（服务端仅本地文件夹挂载实现；其它驱动返回错误文本）。 */
+    suspend fun mountSearch(
+        mountId: Int,
+        path: String,
+        q: String,
+        limit: Int = 200,
+    ): MountSearchResult = io {
+        val url = "/api/mounts/search?mount=$mountId&path=${encode(path)}" +
+            "&q=${encode(q)}&limit=$limit"
+        json.decodeFromString(http.execute(http.buildRequest(url)))
+    }
+
     // ---------- 文件历史版本 ----------
 
     /** 历史版本列表（服务端仅对支持版本管理的根开放，如本人网盘）。 */

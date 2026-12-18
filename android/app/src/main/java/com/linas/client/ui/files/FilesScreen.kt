@@ -344,10 +344,8 @@ private fun Browser(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (state.root?.isMount == false) {
-                    IconButton(onClick = { viewModel.startSearch(state.path) }) {
-                        Icon(Icons.Filled.Search, contentDescription = "搜索")
-                    }
+                IconButton(onClick = { viewModel.startSearch(state.path) }) {
+                    Icon(Icons.Filled.Search, contentDescription = "搜索")
                 }
                 IconButton(
                     onClick = { uploadLauncher.launch(arrayOf("*/*")) },
@@ -741,8 +739,9 @@ private fun SearchPage(
                 singleLine = true,
                 placeholder = {
                     Text(
-                        if (state.searchPath.isEmpty()) "搜索我的网盘"
-                        else "在 /${state.searchPath} 中搜索",
+                        if (state.searchPath.isNotEmpty()) "在 /${state.searchPath} 中搜索"
+                        else if (state.root?.isMount == true) "搜索当前挂载点"
+                        else "搜索我的网盘",
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -763,7 +762,11 @@ private fun SearchPage(
                     Modifier.weight(1f).fillMaxWidth(),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("输入关键字搜索网盘", color = MaterialTheme.colorScheme.outline)
+                    Text(
+                        if (state.root?.isMount == true) "输入关键字搜索挂载点（仅本地文件夹挂载支持）"
+                        else "输入关键字搜索网盘",
+                        color = MaterialTheme.colorScheme.outline,
+                    )
                 }
             }
             state.searchHits.isEmpty() && !state.searching -> {
