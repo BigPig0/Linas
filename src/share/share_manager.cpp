@@ -683,7 +683,58 @@ bool CShareManager::NotifyPeerRestart(NotifyCallback cb) {
         return false;
     }
 
-    const std::string path = ControlSocketPath(m_configFile);
+    struct AggregateState {
+        size_t pending = 0;
+        bool ok = true;
+        std::string detail;
+        std::map<std::string, int> ports;
+        NotifyCallback cb;
+
+        void finish() {
+            if(cb) {
+                auto callback = std::move(cb);
+                cb = nullptr;
+                callback(ok, detail.empty() && ok ? "外部共享服务已通知" : detail, ports);
+            }
+        }
+    };
+    auto state = std::make_shared<AggregateState>();
+    state->cb = std::move(cb);
+    for(const auto& kv : DesiredServices()) {
+        if(!kv.second)
+            continue;
+        state->pending++;
+        NotifyServiceRestart(kv.first, [state, service = kv.first](
+                                                bool serviceOk, const std::string& detail,
+                                                const std::map<std::string, int>& ports) {
+            state->ok = state->ok && serviceOk;
+            if(!detail.empty()) {
+                if(!state->detail.empty())
+                    state->detail += "；";
+                state->detail += service + ": " + detail;
+            }
+            state->ports.insert(ports.begin(), ports.end());
+            if(--state->pending == 0)
+                state->finish();
+        });
+    }
+    if(state->pending == 0) {
+        if(state->cb)
+            state->cb(true, "没有已配置的外部共享服务", {});
+        return false;
+    }
+    return true;
+}
+
+bool CShareManager::NotifyServiceRestart(const std::string& service,
+                                         NotifyCallback cb) {
+    if(m_app == nullptr || m_configFile.empty()) {
+        if(cb)
+            cb(false, "未配置共享控制套接字", {});
+        return false;
+    }
+
+    const std::string path = ControlSocketPath(m_configFile, service);
     auto sock = m_app->Net()->CreateUnixSocket();
     if(sock == nullptr) {
         if(cb)
@@ -734,12 +785,12 @@ bool CShareManager::NotifyPeerRestart(NotifyCallback cb) {
     uv_timer_start(&state->timer, [](uv_timer_t* timer) {
         auto* holder = static_cast<std::shared_ptr<NotifyState>*>(timer->data);
         if(holder && *holder)
-            (*holder)->finish(false, "等待 linas-share 应答超时（控制套接字未响应）", {});
+            (*holder)->finish(false, "等待共享服务应答超时（控制套接字未响应）", {});
     }, 3000, 0);
 
     sock->OnConnect = [state](uvNetPlus::CUnixSocket&, std::string_view error) {
         if(!error.empty()) {
-            state->finish(false, "无法连接 linas-share（" + std::string(error) + "）", {});
+            state->finish(false, "无法连接共享服务（" + std::string(error) + "）", {});
             return;
         }
         state->sock->Send("{\"id\":\"1\",\"op\":\"reload\"}\n");
@@ -752,7 +803,7 @@ bool CShareManager::NotifyPeerRestart(NotifyCallback cb) {
         const std::string line = state->buffer.substr(0, nl);
         cJSON* root = cJSON_Parse(line.c_str());
         if(root == nullptr) {
-            state->finish(false, "linas-share 应答不是合法 JSON", {});
+            state->finish(false, "共享服务应答不是合法 JSON", {});
             return;
         }
         const bool ok = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "ok"));
@@ -778,7 +829,7 @@ bool CShareManager::NotifyPeerRestart(NotifyCallback cb) {
                       ports);
     };
     sock->OnClose = [state](uvNetPlus::CUnixSocket&) {
-        state->finish(false, "linas-share 控制连接已关闭（服务可能未运行）", {});
+        state->finish(false, "共享服务控制连接已关闭（服务可能未运行）", {});
     };
     sock->OnError = [state](uvNetPlus::CUnixSocket&, uvNetPlus::ErrorCode,
                             std::string_view error) {
@@ -943,6 +994,28 @@ std::map<std::string, int> CShareManager::LivePorts() const {
     out["smb"] = (ServiceEnabled("smb") && m_smbServer) ? m_smbPort : 0;
 #endif
     return out;
+}
+
+int CShareManager::PortForService(const std::string& service) const {
+    if(service == "ftp") return m_ftpPort;
+    if(service == "webdav") return m_davPort;
+    if(service == "sftp") return m_sftpPort;
+    if(service == "smb") return m_smbPort;
+    return 0;
+}
+
+bool CShareManager::ServiceDesired(const std::string& service) const {
+    if(!m_enable || PortForService(service) <= 0)
+        return false;
+    return std::any_of(m_shares.begin(), m_shares.end(), [&](const ShareDef& share) {
+        return share.protocol == service;
+    });
+}
+
+std::map<std::string, bool> CShareManager::DesiredServices() const {
+    return {{"ftp", ServiceDesired("ftp")},
+            {"sftp", ServiceDesired("sftp")},
+            {"smb", ServiceDesired("smb")}};
 }
 
 /*====================== 在线编辑：校验 / 写回 / 热重载 ======================*/

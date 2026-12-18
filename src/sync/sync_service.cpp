@@ -371,7 +371,9 @@ bool CSyncService::CreateFolder(const std::string& user, const std::string& name
         folderName = rel.empty() ? rootKey : CFsPath::NameOf(rel);
     if(folderName.size() > 128)
         folderName.resize(128);
-    std::string ignore = ignoreJson.empty() ? "[]" : ignoreJson;
+    // ignore 统一存 .stignore 文本（请求可为 JSON 数组，写入前归一化）
+    std::string ignore = CSyncIgnore::ColumnToText(
+        ignoreJson.empty() ? "[]" : ignoreJson);
     if(ignore.size() > 4000)
         ignore.resize(4000);
 
@@ -494,7 +496,8 @@ bool CSyncService::UpdateFolder(const std::string& user, int64_t folderId,
         current.direction = patch.direction;
     }
     if(!patch.ignoreJson.empty()) {
-        std::string ignore = patch.ignoreJson;
+        // 统一存 .stignore 文本（请求可为 JSON 数组，写入前归一化）
+        std::string ignore = CSyncIgnore::ColumnToText(patch.ignoreJson);
         if(ignore.size() > 4000)
             ignore.resize(4000);
         current.ignoreJson = ignore;
@@ -598,10 +601,10 @@ bool CSyncService::Changes(const SyncDevice& device, int64_t folderId, int64_t c
 
     // 忽略规则在服务层过滤：游标仍按消费到的 seq 推进（被忽略的行也计进度）
     CSyncIgnore ignore;
-    ignore.Parse(CSyncIgnore::ColumnToText(folder.ignoreJson));
+    ignore.Parse(folder.ignoreJson);
 
     const std::string base = "SELECT c.seq,c.op,c.rel_path,c.old_rel_path,c.version,"
-                             "c.size,c.content_hash,c.source,COALESCE(e.kind,0),"
+                             "c.size,c.content_hash,c.device_id,c.source,COALESCE(e.kind,0),"
                              "COALESCE(e.size,0),COALESCE(e.mtime,0) "
                              "FROM fs_changes c LEFT JOIN fs_entries e ON "
                              "e.root=c.root AND e.owner=c.owner AND "
@@ -633,13 +636,14 @@ bool CSyncService::Changes(const SyncDevice& device, int64_t folderId, int64_t c
             item.version = rows->GetInt64(5);
             item.size = rows->GetInt64(6);
             item.contentHash = rows->GetString(7);
-            item.source = rows->GetString(8);
-            const int kind = rows->GetInt(9);
+            item.by = rows->GetString(8);
+            item.source = rows->GetString(9);
+            const int kind = rows->GetInt(10);
             if(kind != 0)
                 item.isDir = kind == 2;
-            if(rows->GetInt64(10) != 0)
-                item.size = rows->GetInt64(10);
-            item.mtime = rows->GetInt64(11);
+            if(rows->GetInt64(11) != 0)
+                item.size = rows->GetInt64(11);
+            item.mtime = rows->GetInt64(12);
             // 1 = 命中忽略；-1 = 反选命中（不忽略）；0 = 不匹配
             if(ignore.Match(item.relPath) == 1)
                 continue;
@@ -686,13 +690,13 @@ bool CSyncService::Manifest(const SyncDevice& device, int64_t folderId,
     }
 
     CSyncIgnore ignore;
-    ignore.Parse(CSyncIgnore::ColumnToText(folder.ignoreJson));
+    ignore.Parse(folder.ignoreJson);
 
     std::string page = afterRel;
     while(true) {
         auto rows = m_db.Query(
-            "SELECT e.rel_path,e.version,e.size,e.mtime,e.content_hash,e.kind,"
-            "COALESCE(bm.block_size,0) FROM fs_entries e "
+            "SELECT e.rel_path,e.version,e.size,e.mtime,e.content_hash,e.modified_by,"
+            "e.kind,COALESCE(bm.block_size,0) FROM fs_entries e "
             "LEFT JOIN fs_block_meta bm ON bm.entry_id=e.id" + where
             + (page.empty() ? std::string()
                             : " AND e.rel_path>'" + Escape(page) + "'")
@@ -716,8 +720,9 @@ bool CSyncService::Manifest(const SyncDevice& device, int64_t folderId,
             item.size = rows->GetInt64(3);
             item.mtime = rows->GetInt64(4);
             item.contentHash = rows->GetString(5);
-            item.isDir = rows->GetInt(6) == 2;
-            item.blockSize = rows->GetInt(7);
+            item.by = rows->GetString(6);
+            item.isDir = rows->GetInt(7) == 2;
+            item.blockSize = rows->GetInt(8);
             if(ignore.Match(item.relPath) == 1)
                 continue;
             out.push_back(item);

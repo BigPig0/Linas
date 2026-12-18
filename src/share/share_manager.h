@@ -95,6 +95,10 @@ public:
     bool RestartServices(std::string& error);
     /** 当前生效的监听端口（service -> port；未启用为 0） */
     std::map<std::string, int> LivePorts() const;
+    /** 服务是否应当运行：全局开关 + 端口 + 至少一个对应协议共享。 */
+    bool ServiceDesired(const std::string& service) const;
+    /** 三个外部协议（ftp/sftp/smb）的期望状态。 */
+    std::map<std::string, bool> DesiredServices() const;
     /** 删除（启用回收站时移入回收站，否则永久删除） */
     bool TrashOrDelete(const ShareDef& share, const std::string& relPath,
                        std::string& error) const;
@@ -124,6 +128,8 @@ public:
      * @param cb 为空 = 尽力通知、不等待应答；返回 false 表示无法发起（如未配置）。
      */
     bool NotifyPeerRestart(NotifyCallback cb);
+    /** 通知单个外部协议守护进程 reload 配置（ftp/sftp/smb）。 */
+    bool NotifyServiceRestart(const std::string& service, NotifyCallback cb);
     /** 生效端口状态文件（`<config>.share-state`）：linas-share 写回，供其它进程读取 */
     static std::string StateFilePath(const std::string& configFile);
 
@@ -219,6 +225,7 @@ private:
     std::string ControlSocketPathForMask() const;
     void HandleControlLine(const std::shared_ptr<uvNetPlus::CUnixSocket>& client,
                            const std::string& line);
+    int PortForService(const std::string& service) const;
     /** 重建 SFTP 挂载表（Reload 时调用） */
     void BuildSftpMounts();
     void HandleFtp(uvNetPlus::Ftp::CFtpServer& server,

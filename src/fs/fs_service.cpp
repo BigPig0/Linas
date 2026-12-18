@@ -185,6 +185,12 @@ bool CFileService::InitSchema(std::string& error) {
                 "  PRIMARY KEY(entry_id, idx)"
                 ");");
         },
+        [](CDatabase& db) {                 // v5：最近写入方（S4 modifiedBy）
+            // 列已存在时 ADD COLUMN 报错，无需迁移，忽略即可
+            db.Execute("ALTER TABLE fs_entries ADD COLUMN modified_by "
+                       "VARCHAR(128) NOT NULL DEFAULT '';");
+            return true;
+        },
     };
     return CSchema::Migrate(m_db, "fs", steps, error);
 }
@@ -333,7 +339,7 @@ bool CFileService::ReadDiskEntry(const std::filesystem::path& absPath,
 
 bool CFileService::RecordChange(const FsEntry& entry, const std::string& op,
                                 const std::string& oldRelPath, const std::string& source,
-                                const std::string& deviceId, std::string& error) {
+                                std::string& error) {
     FsChange change;
     change.root = entry.root;
     change.owner = entry.owner;
@@ -345,7 +351,7 @@ bool CFileService::RecordChange(const FsEntry& entry, const std::string& op,
     change.size = entry.size;
     change.contentHash = entry.contentHash;
     change.source = source.empty() ? "api" : source;
-    change.deviceId = deviceId;
+    change.deviceId = m_actorProvider ? m_actorProvider() : std::string();
     if(!m_journal.Append(change, error)) {
         LINAS_WARN("文件变更日志写入失败（%s %s）: %s", op.c_str(),
                    entry.relPath.c_str(), error.c_str());
@@ -404,7 +410,7 @@ bool CFileService::EnsureAncestors(const std::string& rootKey, const std::string
         entry.version = 1;
         if(!m_index.Upsert(entry, error))
             return false;
-        RecordChange(entry, "create", "", "scan", "", error);
+        RecordChange(entry, "create", "", "scan", error);
     }
     return true;
 }
@@ -458,7 +464,7 @@ bool CFileService::SyncDirectory(const std::string& rootKey, const std::string& 
             disk.version = 1;
             if(!m_index.Upsert(disk, error))
                 return false;
-            RecordChange(disk, "create", "", "scan", "", error);
+            RecordChange(disk, "create", "", "scan", error);
             continue;
         }
 
@@ -474,7 +480,7 @@ bool CFileService::SyncDirectory(const std::string& rootKey, const std::string& 
         disk.version = existing.version + 1;
         if(!m_index.Upsert(disk, error))
             return false;
-        RecordChange(disk, existing.deleted ? "restore" : "update", "", "scan", "", error);
+        RecordChange(disk, existing.deleted ? "restore" : "update", "", "scan", error);
     }
 
     // 索引里有、磁盘上已不存在的直属子项 → 墓碑（供同步端识别删除）
@@ -490,7 +496,7 @@ bool CFileService::SyncDirectory(const std::string& rootKey, const std::string& 
             return false;
         entry.deleted = true;
         entry.version += 1;
-        RecordChange(entry, "delete", "", "scan", "", error);
+        RecordChange(entry, "delete", "", "scan", error);
     }
     return true;
 }
@@ -583,7 +589,7 @@ bool CFileService::Stat(const std::string& rootKey, const std::string& owner,
     entry.version = 1;
     if(!m_index.Upsert(entry, error))
         return false;
-    RecordChange(entry, "create", "", "scan", "", error);
+    RecordChange(entry, "create", "", "scan", error);
     out = entry;
     return true;
 }
@@ -693,6 +699,12 @@ bool CFileService::IndexCommitted(const std::string& rootKey, const std::string&
     disk.contentHash = contentHash;
     disk.hashState = contentHash.empty() ? static_cast<int>(FsHashState::None)
                                          : static_cast<int>(FsHashState::Complete);
+    // 最近写入方：请求上下文带设备/通道时记录；扫描/对账保留原值
+    const std::string actor = m_actorProvider ? m_actorProvider() : std::string();
+    if(!actor.empty())
+        disk.modifiedBy = actor;
+    else if(found)
+        disk.modifiedBy = existing.modifiedBy;
 
     if(!m_index.Upsert(disk, error))
         return false;
@@ -706,7 +718,7 @@ bool CFileService::IndexCommitted(const std::string& rootKey, const std::string&
         op = "create";
     }
     (void)existed;
-    RecordChange(disk, op, "", "api", "", error);
+    RecordChange(disk, op, "", "api", error);
     if(out != nullptr)
         *out = disk;
     // 块索引（失败只记日志，不阻断写入；无块索引的条目由懒回填补齐）
@@ -996,7 +1008,7 @@ bool CFileService::MoveSubtree(const std::string& root, const std::string& owner
         moved.version = child.version + 1;
         if(!m_index.Upsert(moved, error))
             return false;
-        RecordChange(moved, "move", child.relPath, "api", "", error);
+        RecordChange(moved, "move", child.relPath, "api", error);
     }
     return true;
 }
@@ -1107,7 +1119,7 @@ bool CFileService::Rename(const std::string& rootKey, const std::string& owner,
     disk.version = fromEntry.version + 1;
     if(!m_index.Upsert(disk, error))
         return false;
-    RecordChange(disk, "rename", fromRel, "api", "", error);
+    RecordChange(disk, "rename", fromRel, "api", error);
 
     if(fromEntry.kind == static_cast<int>(FsKind::Dir)
        && !MoveSubtree(root, own, fromRel, toRel, error))
@@ -1139,7 +1151,7 @@ bool CFileService::TombstoneSubtree(const std::string& root, const std::string& 
             return false;
         entry.deleted = true;
         entry.version += 1;
-        RecordChange(entry, op, "", "api", "", error);
+        RecordChange(entry, op, "", "api", error);
     }
     return true;
 }
@@ -1434,7 +1446,7 @@ bool CFileService::IndexTree(const std::string& rootKey, const std::string& owne
 
         if(!m_index.Upsert(disk, error))
             return false;
-        RecordChange(disk, op, "", "download", "", error);
+        RecordChange(disk, op, "", "download", error);
         ++count;
 
         if(disk.kind == static_cast<int>(FsKind::Dir)) {
@@ -1562,7 +1574,7 @@ void CFileService::OnFileChanged(const std::string& rootKey, const std::string& 
         }
         entry.deleted = true;
         entry.version += 1;
-        RecordChange(entry, op, "", source, "", error);
+        RecordChange(entry, op, "", source, error);
         return;
     }
 
@@ -1593,7 +1605,7 @@ void CFileService::OnFileChanged(const std::string& rootKey, const std::string& 
             LINAS_WARN("移动索引更新失败 %s: %s", rel.c_str(), error.c_str());
             return;
         }
-        RecordChange(disk, op, oldRel, source, "", error);
+        RecordChange(disk, op, oldRel, source, error);
         return;
     }
 
@@ -1610,7 +1622,7 @@ void CFileService::OnFileChanged(const std::string& rootKey, const std::string& 
             return;
         }
         if(changed)
-            RecordChange(disk, existing.deleted ? "restore" : "update", "", source, "", error);
+            RecordChange(disk, existing.deleted ? "restore" : "update", "", source, error);
         return;
     }
 
@@ -1619,7 +1631,7 @@ void CFileService::OnFileChanged(const std::string& rootKey, const std::string& 
         LINAS_WARN("文件索引新增失败 %s: %s", rel.c_str(), error.c_str());
         return;
     }
-    RecordChange(disk, "create", "", source, "", error);
+    RecordChange(disk, "create", "", source, error);
 }
 
 bool CFileService::Activity(const std::string& rootKey, const std::string& owner,

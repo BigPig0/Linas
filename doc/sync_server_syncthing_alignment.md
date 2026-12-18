@@ -117,6 +117,10 @@ hub 是唯一权威，单计数器即无歧义；Syncthing 需要版本向量是
 | API | `POST /folders/{id}/validate-ignore`（返回每行解析结果，供 UI） |
 | 测试 | 新增 `test_sync_ignore.cpp`：语法解析（含 `(?d)`、`!`、`**`）、manifest/changes 过滤、分页不漏项、旧 JSON 兼容 |
 
+> 实施修订（2026-12-18，模块未正式使用、无需旧版兼容）：`ignore_json` 列**写入时统一归一化为
+> `.stignore` 文本**（CreateFolder/PATCH 把 JSON 数组请求转换后落库），读取端只按文本解析；
+> 变更通过 `POST /folders/{id}`（PATCH）与 `POST /folders/{id}/validate-ignore` 提供。
+
 ### S3 块级索引与增量传输（已完成 ✅ 2026-12-18）
 
 落地：
@@ -145,7 +149,15 @@ hub 是唯一权威，单计数器即无歧义；Syncthing 需要版本向量是
 | 测试 | 单测：块尺寸阶梯、needed 计算、basis 组装 hash 校验；e2e：大文件改 1 块只传该块、basis 并发变更回退整传、续传 + delta 混合 |
 | 明确不做 | weak hash（P2）、跨文件去重（dedup，P2） |
 
-### S4 modifiedBy 与冲突语义（约 1–2 人日）
+### S4 modifiedBy 与冲突语义（已完成 ✅ 2026-12-18）
+
+落地：
+- `fs_changes.device_id` 列启用（本就存在）：`CFileService::SetActorProvider` 注入
+  "当前请求写入方"（webapi 从设备令牌解析出设备名；扫描/对账无 actor），`RecordChange` 自动带上。
+- `fs_entries` 加 `modified_by`（schema v5）：`IndexCommitted` 有 actor 时记录，扫描保留原值。
+- `User` 增加 `device` 字段（AuthorizeUserOrDevice / SyncDeviceAuth 填充）。
+- changes/manifest 返回 `by`（JSON 仅非空时输出）。
+- 测试 `Sync_ModifiedBy`：注入固定 actor 验证 entries/changes/manifest 全链路 + 扫描不覆盖。
 
 | 项 | 内容 |
 |---|---|

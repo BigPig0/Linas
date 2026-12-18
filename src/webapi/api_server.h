@@ -144,6 +144,9 @@ private:
 
     /** 共享现状（配置 + 逐服务可见性；不依赖本进程是否加载 share 模块）。 */
     void HandleShares(uvNetPlus::Http::CHttpResponse& response);
+    /** 共享增删改/设置后，通过 privd 同步外部 FTP/SFTP/SMB 服务的 enable/disable/restart。 */
+    void ScheduleShareServiceSync(const std::vector<std::string>& services,
+                                  bool restartAfterSync = false);
     /** 组管理与功能/资源 ACL（管理员）。 */
     void HandleGroups(uvNetPlus::Http::CHttpMsg& msg, const std::string& path,
                       const std::string& query, uvNetPlus::Http::CHttpResponse& response);

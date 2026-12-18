@@ -67,7 +67,9 @@ if(Python3_FOUND AND LINAS_BUILD_APPS)
     add_test(NAME linas_e2e
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/e2e/smoke.py
                 --web $<TARGET_FILE:linas-web>
-                --share $<TARGET_FILE:linas-share>
+                --ftp $<TARGET_FILE:linas-ftp>
+                --sftp $<TARGET_FILE:linas-sftp>
+                --smb $<TARGET_FILE:linas-smb>
                 --conf ${CMAKE_SOURCE_DIR}/conf/linas.conf
                 --www ${CMAKE_SOURCE_DIR}/www)
     set_tests_properties(linas_e2e PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)

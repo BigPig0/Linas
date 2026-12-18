@@ -22,6 +22,7 @@ struct User {
     std::string name;
     std::string role;    // admin / user
     std::string scope;   // 空 = 会话令牌（全权）；"read" = 只读 API Token
+    std::string device;  // 设备令牌登录时的设备名（同步 modifiedBy 用）
     int         uploadKbps = 0;    // 每用户上传限速（KB/s，0 = 不限）
     int         downloadKbps = 0;  // 每用户下载限速（KB/s，0 = 不限）
 };

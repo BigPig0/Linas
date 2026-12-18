@@ -86,6 +86,7 @@ bool CApiServer::SyncDeviceAuth(uvNetPlus::Http::CHttpMsg& msg, const std::strin
     user = User();
     user.name = device.user;
     user.role = "user";
+    user.device = device.name;
     if(auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"))) {
         User stored;
         if(auth->GetUser(device.user, stored))
@@ -93,6 +94,7 @@ bool CApiServer::SyncDeviceAuth(uvNetPlus::Http::CHttpMsg& msg, const std::strin
         else {
             user.name = device.user;
             user.role = "user";
+            user.device = device.name;
         }
     }
     return true;
@@ -505,6 +507,8 @@ void CApiServer::HandleSync(uvNetPlus::Http::CHttpMsg& msg, const std::string& p
             cJSON_AddNumberToObject(node, "mtime", static_cast<double>(item.mtime));
             cJSON_AddStringToObject(node, "hash", item.contentHash.c_str());
             cJSON_AddStringToObject(node, "source", item.source.c_str());
+            if(!item.by.empty())
+                cJSON_AddStringToObject(node, "by", item.by.c_str());
             cJSON_AddBoolToObject(node, "isDir", item.isDir);
             cJSON_AddItemToArray(list, node);
         }
@@ -544,6 +548,8 @@ void CApiServer::HandleSync(uvNetPlus::Http::CHttpMsg& msg, const std::string& p
             cJSON_AddNumberToObject(node, "size", static_cast<double>(item.size));
             cJSON_AddNumberToObject(node, "mtime", static_cast<double>(item.mtime));
             cJSON_AddStringToObject(node, "hash", item.contentHash.c_str());
+            if(!item.by.empty())
+                cJSON_AddStringToObject(node, "by", item.by.c_str());
             cJSON_AddBoolToObject(node, "isDir", item.isDir);
             if(item.blockSize > 0)
                 cJSON_AddNumberToObject(node, "blockSize",

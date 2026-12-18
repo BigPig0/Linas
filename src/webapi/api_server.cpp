@@ -24,6 +24,7 @@
 #include "sync_service.h"
 #include "trash.h"
 #include "share_config.h"
+#include "priv_client.h"
 #include "cJSON.h"
 #include "event_bus.h"
 #include "sha1.h"
@@ -45,6 +46,60 @@ void CApiServer::AuditAdmin(const std::string& action, const std::string& target
         auth->Audit(m_currentUser, action, target, ok, detail, m_clientIp);
 }
 
+void CApiServer::ScheduleShareServiceSync(const std::vector<std::string>& services,
+                                          bool restartAfterSync) {
+    auto* share = dynamic_cast<CShareManager*>(m_app->FindModule("share"));
+    if(share == nullptr) {
+        LINAS_WARN("共享服务同步失败：share 模块未加载");
+        return;
+    }
+    auto* priv = dynamic_cast<CPrivClient*>(m_app->FindModule("priv"));
+    if(priv == nullptr || !priv->Enabled()) {
+        LINAS_WARN("共享服务同步失败：权限服务未启用（无法控制 systemd）");
+        return;
+    }
+    for(const auto& service : services) {
+        const bool desired = share->ServiceDesired(service);
+        if(!desired) {
+            priv->Service(service, "disable",
+                [service](bool ok, const std::string& error, const std::string& data) {
+                    if(ok)
+                        LINAS_INFO("共享服务 %s 已禁用并停止：%.*s", service.c_str(),
+                                   static_cast<int>(data.size()), data.data());
+                    else
+                        LINAS_WARN("共享服务 %s 禁用失败：%s", service.c_str(), error.c_str());
+                });
+            continue;
+        }
+
+        // disabled 的 unit 不受 try-restart 影响：先 enable --now，配置变更时再 restart。
+        priv->Service(service, "enable",
+            [priv, share, service, restartAfterSync](bool ok, const std::string& error,
+                                                     const std::string& data) {
+                if(!ok) {
+                    LINAS_WARN("共享服务 %s enable 失败：%s", service.c_str(), error.c_str());
+                    return;
+                }
+                LINAS_INFO("共享服务 %s enable 已执行：%.*s", service.c_str(),
+                           static_cast<int>(data.size()), data.data());
+                if(restartAfterSync) {
+                    priv->Service(service, "restart",
+                        [service](bool restartOk, const std::string& restartError,
+                                  const std::string& restartData) {
+                            if(restartOk)
+                                LINAS_INFO("共享服务 %s 重启完成：%.*s", service.c_str(),
+                                           static_cast<int>(restartData.size()),
+                                           restartData.data());
+                            else
+                                LINAS_WARN("共享服务 %s 重启失败：%s", service.c_str(),
+                                           restartError.c_str());
+                        });
+                } else {
+                    share->NotifyServiceRestart(service, nullptr);
+                }
+            });
+    }
+}
 bool CApiServer::Authorize(uvNetPlus::Http::CHttpMsg& msg, const std::string& query, User& out) {
     auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"));
     if(auth == nullptr) {
@@ -82,6 +137,7 @@ bool CApiServer::AuthorizeUserOrDevice(uvNetPlus::Http::CHttpMsg& msg,
     out = User();
     out.name = device.user;
     out.role = "user";
+    out.device = device.name;
     if(auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"))) {
         User stored;
         if(auth->GetUser(device.user, stored))
@@ -1026,6 +1082,7 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
                 return;
             }
             AuditAdmin("share.create", def.name, true, def.path);
+            ScheduleShareServiceSync({def.protocol});
             cJSON* root = cJSON_CreateObject();
             cJSON_AddBoolToObject(root, "ok", true);
             cJSON_AddNumberToObject(root, "id", def.id);
@@ -1036,6 +1093,7 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         if(path == "/api/shares/update" && msg.method == METHOD::POST) {
             ShareDef def = parseDef();
             std::string oldName;
+            std::string oldProtocol;
             if(def.id <= 0) {
                 // 兼容旧前端：按 oldName/name 找 id
                 std::string legacyName = JsonString(msg.content, "oldName");
@@ -1047,6 +1105,7 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
             if(def.id > 0) {
                 if(auto* old = m_share->FindShare(def.id)) {
                     oldName = old->name;
+                    oldProtocol = old->protocol;
                     // 编辑表单未提交访客字段：保留原值
                     if(msg.content.find("\"guestOk\"") == std::string::npos)
                         def.guestOk = old->guestOk;
@@ -1062,6 +1121,10 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
             if(!oldName.empty() && oldName != def.name)
                 m_links.UpdateShareName(def.id, def.name);
             AuditAdmin("share.update", def.name, true, def.path);
+            if(oldProtocol.empty() || oldProtocol == def.protocol)
+                ScheduleShareServiceSync({def.protocol});
+            else
+                ScheduleShareServiceSync({oldProtocol, def.protocol});
             SendOk(response, 200, "updated");
             return;
         }
@@ -1073,11 +1136,16 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
                     id = share->id;
             }
             std::string error;
+            std::string oldProtocol;
+            if(auto* old = m_share->FindShare(id))
+                oldProtocol = old->protocol;
             if(id <= 0 || !m_share->RemoveShare(id, error)) {
                 SendError(response, 404, error.empty() ? "共享不存在" : error.c_str());
                 return;
             }
             AuditAdmin("share.remove", std::to_string(id), true, "仅移除定义，目录保留");
+            if(!oldProtocol.empty())
+                ScheduleShareServiceSync({oldProtocol});
             SendOk(response, 200, "removed");
             return;
         }
@@ -1810,6 +1878,11 @@ bool CApiServer::Init(CApplication& app) {
     if(m_fs != nullptr) {
         m_fsPolicy = std::make_unique<CWebFsPolicy>(&app);
         m_fs->SetRootPolicy(m_fsPolicy.get());
+        // 最近写入方（同步 modifiedBy）：设备令牌请求 → 设备名
+        m_fs->SetActorProvider([]() -> std::string {
+            const User* user = CWebFsPolicy::CurrentUser();
+            return user != nullptr ? user->device : std::string();
+        });
         LINAS_INFO("文件服务已接入（@private/share:* 写路径统一走 CFileService）");
     } else {
         LINAS_WARN("未加载 fs 模块，文件写接口退化为直接文件系统操作");

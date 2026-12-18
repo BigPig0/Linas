@@ -38,6 +38,7 @@ struct FsEntry {
     bool        deleted = false;         // 墓碑，供同步识别删除
     int64_t     createdAt = 0;
     int64_t     updatedAt = 0;
+    std::string modifiedBy;              // 最近写入方（设备名/web/webdav；扫描保留原值）
 };
 
 /**

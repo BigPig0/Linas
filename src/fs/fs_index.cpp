@@ -28,7 +28,7 @@ int64_t Now() {
 
 const char* kEntryColumns =
     "id,root,owner,rel_path,parent_path,name,kind,size,mtime,inode,"
-    "content_hash,hash_state,version,deleted,created_at,updated_at";
+    "content_hash,hash_state,version,deleted,created_at,updated_at,modified_by";
 
 FsEntry ReadEntry(CQueryResult& row) {
     FsEntry e;
@@ -48,6 +48,7 @@ FsEntry ReadEntry(CQueryResult& row) {
     e.deleted     = row.GetInt(14) != 0;
     e.createdAt   = row.GetInt64(15);
     e.updatedAt   = row.GetInt64(16);
+    e.modifiedBy  = row.GetString(17);
     return e;
 }
 
@@ -161,7 +162,8 @@ bool CFsIndex::Upsert(FsEntry& entry, std::string& error) {
         if(!m_db.Execute(
                "INSERT INTO fs_entries("
                "root,owner,path_hash,rel_path,parent_path,parent_hash,name,kind,size,mtime,"
-               "inode,content_hash,hash_state,version,deleted,created_at,updated_at)"
+               "inode,content_hash,hash_state,version,deleted,created_at,updated_at,"
+               "modified_by)"
                " VALUES('"
                + Escape(entry.root) + "','" + Escape(entry.owner) + "','"
                + Escape(hash) + "','" + Escape(entry.relPath) + "','"
@@ -171,7 +173,8 @@ bool CFsIndex::Upsert(FsEntry& entry, std::string& error) {
                + Escape(entry.inode) + "','" + Escape(entry.contentHash) + "',"
                + std::to_string(entry.hashState) + "," + std::to_string(entry.version) + ","
                + (entry.deleted ? "1" : "0") + "," + std::to_string(entry.createdAt) + ","
-               + std::to_string(entry.updatedAt) + ");")) {
+               + std::to_string(entry.updatedAt) + ",'" + Escape(entry.modifiedBy)
+               + "');")) {
             error = "写入 fs_entries 失败";
             return false;
         }
@@ -210,7 +213,8 @@ bool CFsIndex::Upsert(FsEntry& entry, std::string& error) {
            + ",deleted=" + (entry.deleted ? "1" : "0")
            + ",created_at=" + std::to_string(entry.createdAt)
            + ",updated_at=" + std::to_string(entry.updatedAt)
-           + " WHERE id=" + std::to_string(entry.id) + ";")) {
+           + ",modified_by='" + Escape(entry.modifiedBy)
+           + "' WHERE id=" + std::to_string(entry.id) + ";")) {
         error = "更新 fs_entries 失败";
         return false;
     }

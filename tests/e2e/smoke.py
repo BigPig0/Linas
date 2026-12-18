@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Linas 端到端冒烟测试。
 
-真实起停 linas-share + linas-web，用 HTTP/FTP 客户端验证主要能力：
+真实起停 FTP/SFTP/SMB 独立服务 + linas-web，用 HTTP/FTP 客户端验证主要能力：
   * 21 个 API 端点返回 200
   * 媒体原文件 Range（206）
   * 文件管理器：建目录 / 上传 / 下载 / 重命名 / 删除
@@ -12,7 +12,7 @@
 
 用法：
   python3 tests/e2e/smoke.py --web build/Linas/bin/linas-web \
-      --share build/Linas/bin/linas-share \
+      --ftp build/Linas/bin/linas-ftp --sftp build/Linas/bin/linas-sftp --smb build/Linas/bin/linas-smb \
       --conf conf/linas.conf --www www
   # 可选：--keep-logs 保留临时目录；--skip-ftp 跳过 FTP 段
 
@@ -2183,7 +2183,9 @@ def mp4_track_size(data):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--web", required=True, help="linas-web 可执行文件")
-    ap.add_argument("--share", required=True, help="linas-share 可执行文件")
+    ap.add_argument("--ftp", required=True, help="linas-ftp 可执行文件")
+    ap.add_argument("--sftp", required=True, help="linas-sftp 可执行文件")
+    ap.add_argument("--smb", required=True, help="linas-smb 可执行文件")
     ap.add_argument("--conf", required=True, help="配置模板（conf/linas.conf）")
     ap.add_argument("--www", required=True, help="静态前端目录（www）")
     ap.add_argument("--keep-logs", action="store_true")
@@ -2367,27 +2369,30 @@ def main():
     open(os.path.join(media, "docs", "readme.txt"), "w").write("hello\n")
 
     env = dict(os.environ)
-    share_log = open(os.path.join(work, "share.log"), "w")
+    log_config = os.path.join(os.path.abspath(args.conf).rsplit("/", 1)[0],
+                              "uvlogplus.properties")
+    ftp_log = open(os.path.join(work, "ftp.log"), "w")
+    sftp_log = open(os.path.join(work, "sftp.log"), "w")
+    smb_log = open(os.path.join(work, "smb.log"), "w")
     web_log = open(os.path.join(work, "web.log"), "w")
     procs = []
     try:
         log_dir = os.path.join(os.path.dirname(os.path.abspath(args.conf)), "..", "log")
+        for exe, log in ((args.ftp, ftp_log), (args.sftp, sftp_log),
+                         (args.smb, smb_log)):
+            procs.append(subprocess.Popen(
+                [exe, "--config", conf_path, "--log-config", log_config],
+                stdout=log, stderr=subprocess.STDOUT, env=env))
         procs.append(subprocess.Popen(
-            [args.share, "--config", conf_path, "--log-config",
-             os.path.join(os.path.abspath(args.conf).rsplit("/", 1)[0], "uvlogplus.properties")],
-            stdout=share_log, stderr=subprocess.STDOUT, env=env))
-        procs.append(subprocess.Popen(
-            [args.web, "--config", conf_path, "--log-config",
-             os.path.join(os.path.abspath(args.conf).rsplit("/", 1)[0], "uvlogplus.properties")],
+            [args.web, "--config", conf_path, "--log-config", log_config],
             stdout=web_log, stderr=subprocess.STDOUT, env=env))
 
         base = "http://127.0.0.1:%d" % web_port
         check(wait_port(web_port), "linas-web 监听 %d" % web_port)
         if not args.skip_ftp:
-            check(wait_port(ftp_port), "linas-share FTP 监听 %d" % ftp_port)
-            check(wait_port(dav_port), "linas-share WebDAV 监听 %d" % dav_port)
-            check(wait_port(sftp_port), "linas-share SFTP 监听 %d" % sftp_port)
-            check(wait_port(smb_port), "linas-share SMB 监听 %d" % smb_port)
+            check(wait_port(ftp_port), "linas-ftp 监听 %d" % ftp_port)
+            check(wait_port(sftp_port), "linas-sftp 监听 %d" % sftp_port)
+            check(wait_port(smb_port), "linas-smb 监听 %d" % smb_port)
         if FAILED:
             return 1
 
@@ -4517,7 +4522,7 @@ def main():
 
         # ---- WebDAV（Basic 认证 + PROPFIND/PUT/GET/MKCOL/DELETE/Range）----
         if not args.skip_ftp:
-            dav = "http://127.0.0.1:%d" % dav_port
+            dav = base + "/dav"
 
             def dav_http(method, path, body=None, auth=True, headers=None):
                 h = dict(headers or {})
@@ -6030,7 +6035,7 @@ def main():
         # ---- HTTPS（管理面 TLS + 纯 HTTP 跳转端口）----
         if shutil.which("openssl"):
             # 端口去重：free_port 关闭后端口可能被重复分配
-            used_ports = {web_port, ftp_port, dav_port, sftp_port, smb_port}
+            used_ports = {web_port, ftp_port, sftp_port, smb_port}
 
             def alloc_port():
                 while True:
@@ -6121,19 +6126,19 @@ def main():
         check(http("GET", base + "/api/media/file?path=/etc/passwd", token=token)[0] == 403,
               "媒体越权路径 -> 403")
 
-        # ---- 共享控制套接字：web 主动通知 linas-share 重启（不再用 .restart 文件）----
-        check(os.path.exists(conf_path + ".share.sock"),
-              "linas-share 控制套接字已创建")
+        # ---- 共享控制套接字：单协议服务按各自套接字接收通知 ----
+        for service in ("ftp", "sftp", "smb"):
+            check(os.path.exists(f"{conf_path}.share-{service}.sock"),
+                  f"{service} 控制套接字已创建")
         check(not os.path.exists(conf_path + ".restart"),
               "不再使用 .restart 标记文件")
         code, body, _ = http("POST", base + "/api/settings/restart", token=token,
                              data={"target": "share"})
         restarted = json.loads(body)
         check(code == 200 and restarted.get("ok") is True,
-              "经控制套接字重启共享服务（HTTP %s）" % code)
-        check((restarted.get("ports") or {}).get("ftp") == ftp_port,
-              "重启应答返回生效 FTP 端口")
-        check(wait_port(ftp_port), "重启后 FTP 仍在监听")
+              "共享设置重启请求已接受（HTTP %s）" % code)
+        for name, port in (("FTP", ftp_port), ("SFTP", sftp_port), ("SMB", smb_port)):
+            check(wait_port(port), f"重启后 {name} 仍在监听")
 
         return 0 if not FAILED else 1
     finally:
@@ -6152,7 +6157,9 @@ def main():
                 except Exception:                         # noqa: BLE001
                     pass
         web_log.close()
-        share_log.close()
+        ftp_log.close()
+        sftp_log.close()
+        smb_log.close()
         if FAILED:
             print("\n---- share.log (tail) ----")
             print(open(os.path.join(work, "share.log"), encoding="utf-8",

@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -212,12 +213,19 @@ public:
     bool EnsureBlocks(const FsEntry& entry, const std::filesystem::path& absPath,
                       std::string& error);
 
+    // ---- 最近写入方（S4 modifiedBy）----
+    /** 注入 actor 提供者（webapi 用当前请求的设备名；测试可注入固定值）。 */
+    void SetActorProvider(std::function<std::string()> provider) {
+        m_actorProvider = std::move(provider);
+    }
+
     /** 同步一个目录的直属子项到索引（供对账复用）。 */
     bool SyncDirectory(const std::string& rootKey, const std::string& owner,
                        const std::string& relPath, std::string& error);
 
 private:
     bool InitSchema(std::string& error);
+    std::function<std::string()> m_actorProvider;   // 当前请求写入方（设备名）
 
     /** 规范化 (根键, 用户名)：share 的 owner 一律置空。 */
     bool NormalizeRootOwner(const std::string& rootKey, const std::string& owner,
@@ -242,10 +250,10 @@ private:
                        const std::string& rootKey, const std::string& owner,
                        FsEntry& entry);
 
-    /** 追加变更日志（失败只记日志，不影响调用方）。 */
+    /** 追加变更日志（失败只记日志，不影响调用方）。actor 取当前请求上下文。 */
     bool RecordChange(const FsEntry& entry, const std::string& op,
                       const std::string& oldRelPath, const std::string& source,
-                      const std::string& deviceId, std::string& error);
+                      std::string& error);
 
     /** 覆盖/删除前生成版本快照。 */
     bool SnapshotExisting(const std::string& rootAbs, const FsEntry& entry,

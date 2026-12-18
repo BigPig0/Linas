@@ -68,6 +68,7 @@ struct SyncChangeItem {
     int64_t     mtime = 0;
     std::string contentHash;
     std::string source;
+    std::string by;              // 最近写入方（设备名）
     bool        isDir = false;
 };
 
@@ -78,6 +79,7 @@ struct SyncManifestItem {
     int64_t     size = 0;
     int64_t     mtime = 0;
     std::string contentHash;
+    std::string by;              // 最近写入方（设备名）
     bool        isDir = false;
     int         blockSize = 0;   // 块尺寸（0 = 尚无块索引）
 };

@@ -1772,6 +1772,8 @@ void CApiServer::HandleSettings(uvNetPlus::Http::CHttpMsg& msg, const std::strin
     }
 
     // 热应用
+    if(!shareValues.second.empty())
+        ScheduleShareServiceSync({"ftp", "sftp", "smb"}, true);
     if(auto* media = dynamic_cast<CMediaLibrary*>(m_app->FindModule("media")))
         media->ReloadSettings(error);
     if(auto* storage = dynamic_cast<CStorageManager*>(m_app->FindModule("storage")))
@@ -1836,63 +1838,23 @@ void CApiServer::HandleRestart(const uvNetPlus::Http::CHttpMsg& msg,
     cJSON* live = cJSON_CreateObject();
 
     if(want == "share" || want == "all") {
-        // 共享服务可能在本进程（linas-share）或独立进程（linas-web 内嵌 share 时）。
-        // 本进程非嵌入式 → 直接重启；否则先刷新内嵌视图，再通过控制套接字通知
-        // 独立的 linas-share 重建监听（不再依赖 .restart 文件轮询）。
         auto* share = dynamic_cast<CShareManager*>(m_app->FindModule("share"));
-        const bool localShare = share != nullptr && !share->Embedded();
-        if(localShare) {
-            std::string error;
-            if(share->RestartServices(error)) {
-                for(const auto& kv : share->LivePorts())
-                    cJSON_AddNumberToObject(live, kv.first.c_str(), kv.second);
-                detail += "共享服务已在本进程重启；";
-            } else {
-                ok = false;
-                detail += "共享服务重启失败：" + error + "；";
-            }
+        if(share == nullptr) {
+            ok = false;
+            detail += "共享模块未加载；";
         } else {
-            if(share != nullptr) {
-                std::string error;
-                if(!share->RestartServices(error))
-                    LINAS_WARN("嵌入式共享重载失败: %s", error.c_str());
-            }
-            if(share == nullptr) {
+            std::string error;
+            if(!share->RestartServices(error)) {
                 ok = false;
-                detail += "共享模块未加载，无法通知 linas-share；";
-            } else if(want == "share") {
-                // 等独立进程应答后再返回（客户端需要知道端口是否真的重建成功）
-                response.async = true;
-                const bool scheduled = share->NotifyPeerRestart(
-                    [this, responsePtr = &response](bool peerOk, const std::string& peerDetail,
-                                                    const std::map<std::string, int>& ports) {
-                        cJSON* body = cJSON_CreateObject();
-                        cJSON* portJson = cJSON_CreateObject();
-                        for(const auto& kv : ports)
-                            cJSON_AddNumberToObject(portJson, kv.first.c_str(), kv.second);
-                        cJSON_AddBoolToObject(body, "ok", peerOk);
-                        cJSON_AddStringToObject(body, "target", "share");
-                        cJSON_AddStringToObject(body, "detail", peerDetail.c_str());
-                        cJSON_AddItemToObject(body, "ports", portJson);
-                        AuditAdmin("settings.restart", "share", peerOk, peerDetail);
-                        SendJson(*responsePtr, body, peerOk ? 200 : 503);
-                        cJSON_Delete(body);
-                    });
-                if(!scheduled) {
-                    ok = false;
-                    detail += "无法通知 linas-share；";
-                } else {
-                    cJSON_Delete(root);
-                    cJSON_Delete(live);
-                    return;
-                }
-            } else {
-                // all：尽力通知，不等待应答，随后继续重启 Web 监听
-                share->NotifyPeerRestart(nullptr);
-                detail += "已通知 linas-share 重启共享服务；";
+                detail += "内嵌共享/WebDAV 重载失败：" + error + "；";
             }
+            for(const auto& kv : share->LivePorts())
+                cJSON_AddNumberToObject(live, kv.first.c_str(), kv.second);
+            ScheduleShareServiceSync({"ftp", "sftp", "smb"}, true);
+            detail += "外部 FTP/SFTP/SMB 服务已按配置同步；";
         }
     }
+
     if(want == "web" || want == "all") {
         // 应答写完后延迟重启（当前连接会断开，客户端需重连）；
         // 一次性定时器：回调内取消自身（id 存成员，避免捕获未赋值变量）

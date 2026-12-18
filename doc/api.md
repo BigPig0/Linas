@@ -128,9 +128,9 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
 | GET | `/api/shares` | 登录 | 共享列表（管理员：`path`/授权名单/`canRead/canWrite`；普通用户：只读视图，仅 `canRead/canWrite`，无 path 与授权名单） |
-| POST | `/api/shares` | 管理员 | 新建协议专属共享 `{name,path,protocol,readUsers,writeUsers,readGroups,writeGroups,smbEncrypt,createDir}`（每个共享只启用一种协议 ftp/smb/sftp/webdav；空白名单 = 无人可访问；写回 conf + 热重载） |
-| POST | `/api/shares/update` | 管理员 | 修改共享（字段同上；同一目录可用不同协议分别共享） |
-| DELETE | `/api/shares?name=` | 管理员 | 删除共享定义（目录保留；允许删到 0 个） |
+| POST | `/api/shares` | 管理员 | 新建协议专属共享 `{name,path,protocol,readUsers,writeUsers,readGroups,writeGroups,smbEncrypt,createDir}`（每个共享只启用一种协议 ftp/smb/sftp/webdav；空白名单 = 无人可访问；入库热重载，并通过 privd 同步对应 systemd 实例） |
+| POST | `/api/shares/update` | 管理员 | 修改共享（字段同上；同一目录可用不同协议分别共享；同步新旧协议的 systemd 实例） |
+| DELETE | `/api/shares?name=` | 管理员 | 删除共享定义（目录保留；允许删到 0 个；同步对应 systemd 实例） |
 
 共享页按 FTP / SMB / SFTP 三类展示和新建；每类单独填写地址、勾选用户。WebDAV 配置暂不在共享页（后端兼容入口保留），网盘页面当前使用 `/api/files/*` HTTP REST 传文件。
 

@@ -531,6 +531,70 @@ TEST_CASE(Sync_Blocks_Index_Backfill) {
     CHECK_EQ(blocks2.size(), blocks.size());
 }
 
+TEST_CASE(Sync_ModifiedBy) {
+    ScopedEnv env;
+    CHECK(env.fsOk);
+    CHECK(env.syncOk);
+
+    // 注入 actor：模拟设备令牌请求上下文
+    env.fs.SetActorProvider([]() -> std::string { return "laptop"; });
+
+    std::string error;
+    CHECK(env.fs.Mkdir("@private", "admin", "m", nullptr, error));
+    CHECK(env.fs.WriteFile("@private", "admin", "m/a.txt", "aaa", "", nullptr, error));
+
+    // fs_entries.modified_by 记录设备名
+    FsEntry entry;
+    CHECK(env.fs.Stat("@private", "admin", "m/a.txt", entry, error));
+    CHECK_EQ(entry.modifiedBy, std::string("laptop"));
+
+    // fs_changes.device_id 同步记录
+    std::string token;
+    SyncDevice device;
+    CHECK(env.sync.CreateDevice("admin", "laptop", "linux", token, device, error));
+    SyncFolder folder;
+    CHECK(env.sync.CreateFolder("admin", "m", "@private", "m", "two-way", "[]",
+                                folder, error));
+    std::vector<SyncChangeItem> changes;
+    int64_t cursor = 0;
+    bool hasMore = false;
+    bool reset = false;
+    CHECK(env.sync.Changes(device, folder.id, 0, 100, changes, cursor, hasMore, reset,
+                           error));
+    int sawBy = 0;
+    for(const auto& item : changes) {
+        if(!item.by.empty()) {
+            CHECK_EQ(item.by, std::string("laptop"));
+            ++sawBy;
+        }
+    }
+    CHECK(sawBy > 0);
+
+    // 扫描/对账路径（无 actor）不覆盖原值
+    env.fs.SetActorProvider([]() -> std::string { return ""; });
+    FsEntry out;
+    int64_t indexed = 0;
+    CHECK(env.fs.IndexTree("@private", "admin", "m", &indexed, error));
+    FsEntry again;
+    CHECK(env.fs.Stat("@private", "admin", "m/a.txt", again, error));
+    // 未变条目不重建索引；内容一致时 modified_by 保持 laptop
+    CHECK_EQ(again.modifiedBy, std::string("laptop"));
+
+    // manifest 带 by
+    std::vector<SyncManifestItem> items;
+    std::string nextAfter;
+    CHECK(env.sync.Manifest(device, folder.id, "", 100, items, nextAfter, hasMore,
+                            error));
+    bool sawManifestBy = false;
+    for(const auto& item : items) {
+        if(item.relPath == "m/a.txt") {
+            CHECK_EQ(item.by, std::string("laptop"));
+            sawManifestBy = true;
+        }
+    }
+    CHECK(sawManifestBy);
+}
+
 TEST_CASE(Sync_Changes_And_Manifest) {
     ScopedEnv env;
     CHECK(env.fsOk);
