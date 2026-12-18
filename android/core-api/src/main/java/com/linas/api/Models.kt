@@ -1170,6 +1170,14 @@ data class RdeskAddressBookResponse(
     val peers: List<RdeskAddressEntry> = emptyList(),
 )
 
+/** `POST /api/rdesk/alias`：修改自己的设备别名（空串 = 清除）。 */
+@Serializable
+internal data class RdeskAliasBody(val id: String, val alias: String)
+
+/** `POST /api/rdesk/peers/delete` 与 `/api/rdesk/addressbook/delete`：一次移除的设备 id。 */
+@Serializable
+internal data class RdeskIdsBody(val ids: List<String>)
+
 /** 正被远控的设备（`sessions` 数组，5 秒粒度快照）。 */
 @Serializable
 data class RdeskSessionInfo(

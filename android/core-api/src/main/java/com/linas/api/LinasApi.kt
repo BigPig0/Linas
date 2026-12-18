@@ -1471,6 +1471,48 @@ class LinasApi(
         )
     }
 
+    /** 修改自己设备的别名（owner 或管理员；空串清除别名）。 */
+    suspend fun rdeskSetAlias(id: String, alias: String) {
+        io {
+            http.execute(
+                http.buildRequest(
+                    "/api/rdesk/alias",
+                    "POST",
+                    json.encodeToString(RdeskAliasBody(id, alias)).toRequestBody(JSON_MEDIA),
+                )
+            )
+            Unit
+        }
+    }
+
+    /** 从远控设备注册表移除自己的设备（设备重新上线会自动重新注册）。 */
+    suspend fun rdeskDeletePeer(id: String) {
+        io {
+            http.execute(
+                http.buildRequest(
+                    "/api/rdesk/peers/delete",
+                    "POST",
+                    json.encodeToString(RdeskIdsBody(listOf(id))).toRequestBody(JSON_MEDIA),
+                )
+            )
+            Unit
+        }
+    }
+
+    /** 从当前用户的官方地址簿移除设备（不影响被控端）。 */
+    suspend fun rdeskAddressBookDelete(id: String) {
+        io {
+            http.execute(
+                http.buildRequest(
+                    "/api/rdesk/addressbook/delete",
+                    "POST",
+                    json.encodeToString(RdeskIdsBody(listOf(id))).toRequestBody(JSON_MEDIA),
+                )
+            )
+            Unit
+        }
+    }
+
     /** 当前用户同步到服务端的官方地址簿 peer（含在线/会话中状态）。 */
     suspend fun rdeskAddressBook(): List<RdeskAddressEntry> = io {
         json.decodeFromString<RdeskAddressBookResponse>(

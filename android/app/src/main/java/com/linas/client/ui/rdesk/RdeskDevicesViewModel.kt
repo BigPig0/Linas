@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
 
 data class RdeskDevicesUiState(
     val loading: Boolean = true,
+    val busy: Boolean = false,
     val peers: List<RdeskPeer> = emptyList(),
     /** 当前用户同步到服务端的官方地址簿（与设备列表分开展示）。 */
     val addressBook: List<RdeskAddressEntry> = emptyList(),
@@ -64,6 +65,51 @@ class RdeskDevicesViewModel(
 
     fun consumeError() {
         _state.update { it.copy(error = null) }
+    }
+
+    /** 改设备别名（空串清除）；成功后重拉列表刷新展示。 */
+    fun renamePeer(peer: RdeskPeer, alias: String) {
+        if (_state.value.busy) return
+        _state.update { it.copy(busy = true, error = null) }
+        viewModelScope.launch {
+            try {
+                container.api.rdeskSetAlias(peer.id, alias.trim())
+                _state.update { it.copy(busy = false) }
+                load()
+            } catch (e: Exception) {
+                _state.update { it.copy(busy = false, error = e.message ?: "重命名失败") }
+            }
+        }
+    }
+
+    /** 从注册表移除自己的设备；成功后重拉列表。 */
+    fun deletePeer(peer: RdeskPeer) {
+        if (_state.value.busy) return
+        _state.update { it.copy(busy = true, error = null) }
+        viewModelScope.launch {
+            try {
+                container.api.rdeskDeletePeer(peer.id)
+                _state.update { it.copy(busy = false) }
+                load()
+            } catch (e: Exception) {
+                _state.update { it.copy(busy = false, error = e.message ?: "删除设备失败") }
+            }
+        }
+    }
+
+    /** 从官方地址簿移除设备；成功后重拉列表。 */
+    fun deleteAddressEntry(entry: RdeskAddressEntry) {
+        if (_state.value.busy) return
+        _state.update { it.copy(busy = true, error = null) }
+        viewModelScope.launch {
+            try {
+                container.api.rdeskAddressBookDelete(entry.id)
+                _state.update { it.copy(busy = false) }
+                load()
+            } catch (e: Exception) {
+                _state.update { it.copy(busy = false, error = e.message ?: "移除地址簿失败") }
+            }
+        }
     }
 
     companion object {

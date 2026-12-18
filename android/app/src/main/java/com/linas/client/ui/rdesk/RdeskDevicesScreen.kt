@@ -15,9 +15,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -39,6 +42,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.linas.api.RdeskAddressEntry
 import com.linas.api.RdeskPeer
 import com.linas.client.ui.common.formatStamp
 
@@ -61,6 +65,10 @@ fun RdeskDevicesScreen(
     var session by remember { mutableStateOf<SessionTarget?>(null) }
     var askPassword by remember { mutableStateOf<RdeskPeer?>(null) }
     var password by remember { mutableStateOf("") }
+    var renameTarget by remember { mutableStateOf<RdeskPeer?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var deletePeerTarget by remember { mutableStateOf<RdeskPeer?>(null) }
+    var deleteBookTarget by remember { mutableStateOf<RdeskAddressEntry?>(null) }
 
     val active = session
     if (active != null) {
@@ -137,6 +145,11 @@ fun RdeskDevicesScreen(
                 RdeskPeerRow(
                     peer = peer,
                     onClick = { connect(peer) },
+                    onRename = {
+                        renameTarget = peer
+                        renameText = peer.alias
+                    },
+                    onDelete = { deletePeerTarget = peer },
                 )
                 HorizontalDivider()
             }
@@ -154,6 +167,7 @@ fun RdeskDevicesScreen(
                     RdeskPeerRow(
                         peer = peer,
                         onClick = { connect(peer) },
+                        onDelete = { deleteBookTarget = entry },
                     )
                     HorizontalDivider()
                 }
@@ -196,10 +210,100 @@ fun RdeskDevicesScreen(
             },
         )
     }
+
+    renameTarget?.let { peer ->
+        AlertDialog(
+            onDismissRequest = { if (!state.busy) renameTarget = null },
+            title = { Text("重命名设备") },
+            text = {
+                OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    label = { Text("别名（留空清除）") },
+                    singleLine = true,
+                    enabled = !state.busy,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !state.busy,
+                    onClick = {
+                        viewModel.renamePeer(peer, renameText)
+                        renameTarget = null
+                    },
+                ) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !state.busy,
+                    onClick = { renameTarget = null },
+                ) { Text("取消") }
+            },
+        )
+    }
+
+    deletePeerTarget?.let { peer ->
+        AlertDialog(
+            onDismissRequest = { if (!state.busy) deletePeerTarget = null },
+            title = { Text("移除设备") },
+            text = {
+                Text(
+                    "从设备注册表移除「${peer.title}」？该设备的免密凭据也会清除；" +
+                        "被控端重新上线后会自动重新注册。",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !state.busy,
+                    onClick = {
+                        viewModel.deletePeer(peer)
+                        deletePeerTarget = null
+                    },
+                ) { Text("移除") }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !state.busy,
+                    onClick = { deletePeerTarget = null },
+                ) { Text("取消") }
+            },
+        )
+    }
+
+    deleteBookTarget?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { if (!state.busy) deleteBookTarget = null },
+            title = { Text("从地址簿移除") },
+            text = {
+                Text("确定从地址簿移除「${entry.title}」？不会影响被控端设备。")
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !state.busy,
+                    onClick = {
+                        viewModel.deleteAddressEntry(entry)
+                        deleteBookTarget = null
+                    },
+                ) { Text("移除") }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !state.busy,
+                    onClick = { deleteBookTarget = null },
+                ) { Text("取消") }
+            },
+        )
+    }
 }
 
 @Composable
-private fun RdeskPeerRow(peer: RdeskPeer, onClick: () -> Unit) {
+private fun RdeskPeerRow(
+    peer: RdeskPeer,
+    onClick: () -> Unit,
+    onRename: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null,
+) {
     ListItem(
         headlineContent = { Text(peer.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         supportingContent = {
@@ -215,7 +319,10 @@ private fun RdeskPeerRow(peer: RdeskPeer, onClick: () -> Unit) {
             )
         },
         trailingContent = {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 if (peer.busy) AssistChip(onClick = {}, label = { Text("会话中") })
                 Text(
                     if (peer.online) "在线" else "离线",
@@ -226,6 +333,37 @@ private fun RdeskPeerRow(peer: RdeskPeer, onClick: () -> Unit) {
                         MaterialTheme.colorScheme.outline
                     },
                 )
+                if (onRename != null || onDelete != null) {
+                    var menuOpen by remember { mutableStateOf(false) }
+                    Box {
+                        IconButton(onClick = { menuOpen = true }) {
+                            Icon(Icons.Filled.MoreVert, contentDescription = "操作")
+                        }
+                        DropdownMenu(
+                            expanded = menuOpen,
+                            onDismissRequest = { menuOpen = false },
+                        ) {
+                            onRename?.let { action ->
+                                DropdownMenuItem(
+                                    text = { Text("重命名") },
+                                    onClick = {
+                                        menuOpen = false
+                                        action()
+                                    },
+                                )
+                            }
+                            onDelete?.let { action ->
+                                DropdownMenuItem(
+                                    text = { Text("移除") },
+                                    onClick = {
+                                        menuOpen = false
+                                        action()
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
             }
         },
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),

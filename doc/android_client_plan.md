@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-17（P0–P63 代码落地）
+> 版本：2026-12-17（P0–P64 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -129,6 +129,7 @@
 | P61 | 服务器信息页展示媒体整理配置（/api/media/config） | 代码完成 |
 | P62 | 远程桌面官方地址簿列表与连接（/api/rdesk/addressbook） | 代码完成 |
 | P63 | 挂载点搜索（/api/mounts/search，本地文件夹挂载） | 代码完成 |
+| P64 | 远控设备管理：重命名/移除注册表设备与地址簿移除 | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -787,6 +788,17 @@ Android 侧：
   否则仍走 `/api/files/search`；错误（如非本地文件夹驱动的「不支持递归搜索」）走错误条；
 - 搜索页占位/空提示区分网盘与挂载点；
 - `MountSearchEntry`/`MountSearchResult` 模型。
+
+### P64 落地点（远控设备管理）
+
+- `LinasApi` 新增 `rdeskSetAlias(id, alias)`（`/api/rdesk/alias`）、
+  `rdeskDeletePeer(id)`（`/api/rdesk/peers/delete`，`{ids:[id]}`）与
+  `rdeskAddressBookDelete(id)`（`/api/rdesk/addressbook/delete`，`{ids:[id]}`）；
+  owner 可管理自己的设备（服务端权限同 Web：owner 或管理员）。
+- 远控设备行与地址簿行右上角加「⋮」菜单：
+  - 注册表设备：重命名（空别名清除）、移除（确认框提示免密凭据一并清除，重新上线会再次注册）；
+  - 地址簿条目：移除（确认框提示不影响被控端）。
+- `RdeskDevicesViewModel` 新增 busy 与三个操作方法，成功后重拉列表；失败走错误条。
 
 ## 6. 未定事项
 
