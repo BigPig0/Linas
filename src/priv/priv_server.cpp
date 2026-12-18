@@ -788,6 +788,47 @@ std::string CPrivServer::Execute(const std::string& line, const Options& options
         return finish(true, data, "");
     }
 
+    if(op == "service") {
+        // 只允许固定的 Linas 单协议共享服务；unit 名绝不来自请求。
+        const std::string service = JsonString(root, "service");
+        const std::string action = JsonString(root, "action");
+        if(service != "ftp" && service != "sftp" && service != "smb")
+            return finish(false, nullptr, "service 需为 ftp/sftp/smb");
+        const std::string unit = "linas-share@" + service + ".service";
+        std::vector<std::string> args{options.systemctlBin, "--quiet"};
+        if(action == "enable")
+            args.insert(args.end(), {"enable", "--now", unit});
+        else if(action == "disable")
+            args.insert(args.end(), {"disable", "--now", unit});
+        else if(action == "start")
+            args.insert(args.end(), {"start", unit});
+        else if(action == "stop")
+            args.insert(args.end(), {"stop", unit});
+        else if(action == "restart")
+            args.insert(args.end(), {"try-restart", unit});
+        else if(action == "status")
+            args.insert(args.end(), {"is-active", unit});
+        else if(action == "enabled")
+            args.insert(args.end(), {"is-enabled", unit});
+        else
+            return finish(false, nullptr,
+                          "action 需为 enable/disable/start/stop/restart/status/enabled");
+
+        std::string output;
+        int exitCode = -1;
+        if(!RunCapture(args, output, exitCode))
+            return finish(false, nullptr, "无法执行 systemctl");
+        cJSON* data = cJSON_CreateObject();
+        cJSON_AddStringToObject(data, "service", service.c_str());
+        cJSON_AddStringToObject(data, "unit", unit.c_str());
+        cJSON_AddStringToObject(data, "action", action.c_str());
+        cJSON_AddNumberToObject(data, "exitCode", exitCode);
+        cJSON_AddStringToObject(data, "output", output.c_str());
+        // systemctl 的 is-active/is-enabled 用退出码表达状态；其他命令 0 = 成功。
+        return finish(exitCode == 0, data,
+                      exitCode == 0 ? "" : ("systemctl " + action + " 失败：" + output));
+    }
+
     if(op == "smart") {
         const std::string device = JsonString(root, "device");
         std::string error;

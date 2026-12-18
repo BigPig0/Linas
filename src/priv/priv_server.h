@@ -38,6 +38,7 @@ public:
         std::string      smartctlBin = "smartctl";
         std::string      hdparmBin = "hdparm";
         std::string      mdadmBin = "mdadm";
+        std::string      systemctlBin = "systemctl";
     };
 
     explicit CPrivServer(CApplication& app);

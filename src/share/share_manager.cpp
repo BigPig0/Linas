@@ -457,22 +457,82 @@ namespace {
 void WriteShareState(const std::string& configFile, const std::map<std::string, int>& ports);
 } // namespace
 
-void CShareManager::Start() {
-    if(m_embedded) {
-        LINAS_INFO("共享模块嵌入式模式：不监听 FTP/WebDAV/SFTP/SMB（WebDAV 由 linas-web 提供）");
+void CShareManager::NormalizeServiceMask() {
+    std::set<std::string> out;
+    std::string item;
+    auto flush = [&]() {
+        while(!item.empty() && (item.front() == ' ' || item.front() == '\t'))
+            item.erase(item.begin());
+        while(!item.empty() && (item.back() == ' ' || item.back() == '\t'))
+            item.pop_back();
+        for(char& c : item)
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if(!item.empty())
+            out.insert(item);
+        item.clear();
+    };
+    for(char c : m_serviceMask) {
+        if(c == ',')
+            flush();
+        else
+            item.push_back(c);
+    }
+    flush();
+    if(out.empty() || out.count("all")) {
+        m_serviceMask = "all";
+        m_serviceSet = {"all"};
         return;
     }
-    StartFtp();
-    StartWebDav();
-    StartSftp();
-    StartSmb();
-    StartDiscover();
+    static const char* const kAllowed[] = {"ftp", "sftp", "smb", "webdav"};
+    for(const char* allowed : kAllowed) {
+        if(out.count(allowed))
+            m_serviceSet.insert(allowed);
+    }
+    if(m_serviceSet.empty()) {
+        m_serviceMask = "all";
+        m_serviceSet = {"all"};
+        return;
+    }
+    m_serviceMask.clear();
+    for(const auto& service : m_serviceSet) {
+        if(!m_serviceMask.empty())
+            m_serviceMask += ",";
+        m_serviceMask += service;
+    }
+}
+
+void CShareManager::SetServiceMask(std::string services) {
+    m_serviceMask = std::move(services);
+    NormalizeServiceMask();
+    LINAS_INFO("共享服务掩码: %s", m_serviceMask.c_str());
+}
+
+bool CShareManager::ServiceEnabled(const std::string& service) const {
+    return m_serviceSet.count("all") > 0 || m_serviceSet.count(service) > 0;
+}
+
+void CShareManager::Start() {
+    if(m_embedded) {
+        LINAS_INFO("共享模块嵌入式模式：WebDAV 由 linas-web 提供，不启动独立共享端口");
+        return;
+    }
+    if(ServiceEnabled("ftp"))
+        StartFtp();
+    if(ServiceEnabled("webdav"))
+        StartWebDav();
+    if(ServiceEnabled("sftp"))
+        StartSftp();
+    if(ServiceEnabled("smb")) {
+        StartSmb();
+        StartDiscover();
+    }
     StartControl();               // 控制套接字：web 主动通知重载/重启
     StartConfigWatch(5);          // 配置文件变更轮询（手工编辑后热重载共享定义）
     WriteShareState(m_configFile, LivePorts());
 }
 
-std::string CShareManager::ControlSocketPath(const std::string& configFile) {
+std::string CShareManager::ControlSocketPath(const std::string& configFile,
+                                             const std::string& service) {
 #if defined(_WIN32)
     // Windows 的 libuv 使用命名管道：从配置路径派生稳定的管道名
     uint64_t h = 1469598103934665603ull;
@@ -485,8 +545,16 @@ std::string CShareManager::ControlSocketPath(const std::string& configFile) {
                   static_cast<unsigned long long>(h));
     return name;
 #else
-    return configFile + ".share.sock";
+    if(service.empty() || service == "all")
+        return configFile + ".share.sock";
+    return configFile + ".share-" + service + ".sock";
 #endif
+}
+
+std::string CShareManager::ControlSocketPathForMask() const {
+    if(m_serviceSet.size() == 1 && !m_serviceSet.count("all"))
+        return ControlSocketPath(m_configFile, *m_serviceSet.begin());
+    return ControlSocketPath(m_configFile);
 }
 
 bool CShareManager::ControlListening() const {
@@ -496,7 +564,7 @@ bool CShareManager::ControlListening() const {
 void CShareManager::StartControl() {
     if(m_configFile.empty() || m_embedded || m_control)
         return;
-    const std::string path = ControlSocketPath(m_configFile);
+    const std::string path = ControlSocketPathForMask();
     m_control = m_app->Net()->CreateUnixServer();
     if(m_control == nullptr) {
         LINAS_WARN("共享控制套接字创建失败（web 将无法主动通知重启）");
@@ -800,11 +868,16 @@ bool CShareManager::RestartServices(std::string& error) {
 #endif
 
     // 3) 重新启动监听
-    StartFtp();
-    StartWebDav();
-    StartSftp();
-    StartSmb();
-    StartDiscover();
+    if(ServiceEnabled("ftp"))
+        StartFtp();
+    if(ServiceEnabled("webdav"))
+        StartWebDav();
+    if(ServiceEnabled("sftp"))
+        StartSftp();
+    if(ServiceEnabled("smb")) {
+        StartSmb();
+        StartDiscover();
+    }
 #if defined(LINAS_HAS_SFTP)
     const int sftpPortForLog = m_sftpPort;
 #else
@@ -859,15 +932,15 @@ int CShareManager::ActiveTransfers() const {
 
 std::map<std::string, int> CShareManager::LivePorts() const {
     std::map<std::string, int> out;
-    out["ftp"] = m_server ? m_ftpPort : 0;
-    out["webdav"] = m_davServer ? m_davPort : 0;
+    out["ftp"] = (ServiceEnabled("ftp") && m_server) ? m_ftpPort : 0;
+    out["webdav"] = (ServiceEnabled("webdav") && m_davServer) ? m_davPort : 0;
     out["sftp"] = 0;
     out["smb"] = 0;
 #if defined(LINAS_HAS_SFTP)
-    out["sftp"] = m_sshServer ? m_sftpPort : 0;
+    out["sftp"] = (ServiceEnabled("sftp") && m_sshServer) ? m_sftpPort : 0;
 #endif
 #if defined(LINAS_HAS_SMB)
-    out["smb"] = m_smbServer ? m_smbPort : 0;
+    out["smb"] = (ServiceEnabled("smb") && m_smbServer) ? m_smbPort : 0;
 #endif
     return out;
 }

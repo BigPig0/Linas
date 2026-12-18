@@ -235,6 +235,11 @@ void CPrivClient::Umount(const std::string& target, Callback cb) {
     Call("umount", {{"target", target}}, std::move(cb));
 }
 
+void CPrivClient::Service(const std::string& service, const std::string& action,
+                          Callback cb) {
+    Call("service", {{"service", service}, {"action", action}}, std::move(cb));
+}
+
 void CPrivClient::Smart(const std::string& device, Callback cb) {
     Call("smart", {{"device", device}}, std::move(cb));
 }

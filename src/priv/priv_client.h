@@ -55,6 +55,7 @@ public:
     void Mount(const std::string& device, const std::string& target,
                const std::string& fstype, const std::string& options, Callback cb);
     void Umount(const std::string& target, Callback cb);
+    void Service(const std::string& service, const std::string& action, Callback cb);
     void Smart(const std::string& device, Callback cb);
     void Sleep(const std::string& device, Callback cb);
 

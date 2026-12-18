@@ -1,0 +1,38 @@
+# Linas 单协议文件共享服务模板。
+#
+# 实例：
+#   systemctl enable --now linas-share@ftp.service
+#   systemctl enable --now linas-share@sftp.service
+#   systemctl enable --now linas-share@smb.service
+#
+# WebDAV 继续保留在 linas-web 的 /dav 入口，不提供 linas-share@webdav 实例。
+# 配置默认读取运行用户的 ~/.linas/linas.conf；unit 不传 --config/--log-config。
+[Unit]
+Description=Linas %i share service
+Documentation=file:/usr/local/share/doc/linas/design.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=linas
+Group=linas
+Environment=HOME=/opt/linas
+WorkingDirectory=/opt/linas
+ExecStart=/opt/linas/bin/linas-%i
+Restart=on-failure
+RestartSec=3
+KillSignal=SIGTERM
+TimeoutStopSec=20
+LimitNOFILE=65536
+# 21/137/445 等低端口：只授予绑定能力，进程仍以 linas 用户运行。
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=/opt/linas/data /opt/linas/log
+
+[Install]
+WantedBy=multi-user.target

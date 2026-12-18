@@ -13,6 +13,7 @@
 #include "application.h"
 #include "auth_manager.h"
 #include "config.h"
+#include "share_manager.h"
 #include "ntlm_source.h"
 
 namespace {
@@ -115,7 +116,9 @@ int main(int argc, char** argv) {
     linas::AppArgs args;
     if(!linas::ParseArgs(argc, argv, args) || args.help) {
         linas::PrintUsage(argv[0], "文件共享服务（FTP + WebDAV + SFTP + SMB）");
-        std::printf("      --import-samba-users  从 Samba passdb 导入系统账号 NT 哈希（需 root，一次性）\n");
+        std::printf("      --service <列表>      仅运行指定协议（ftp,sftp,smb,webdav,all；默认 %s）\n",
+                LINAS_SHARE_DEFAULT_SERVICE);
+    std::printf("      --import-samba-users  从 Samba passdb 导入系统账号 NT 哈希（需 root，一次性）\n");
         return args.help ? 0 : 2;
     }
     if(args.importSambaUsers)
@@ -126,5 +129,7 @@ int main(int argc, char** argv) {
         return 1;
 
     app.AddModulesFromConfig("auth,share");
+    if(auto* share = dynamic_cast<linas::CShareManager*>(app.FindModule("share")))
+        share->SetServiceMask(args.service);
     return app.Run();
 }

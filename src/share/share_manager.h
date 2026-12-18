@@ -4,6 +4,7 @@
 #include <map>
 #include <mutex>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -78,6 +79,13 @@ public:
     void SetEmbedded(bool embedded) { m_embedded = embedded; }
     bool Embedded() const { return m_embedded; }
 
+    /**
+     * 只运行部分共享协议：all/ftp/sftp/smb/webdav 的逗号分隔组合。
+     * WebDAV 默认保留在 linas-web 内嵌端口；独立进程通常只选 ftp/sftp/smb。
+     */
+    void SetServiceMask(std::string services);
+    bool ServiceEnabled(const std::string& service) const;
+
     // ---- 供 WebDAV 处理器使用的查询/授权接口 ----
     /*---------- 需重启项：优雅重启监听 ----------*/
     /**
@@ -103,7 +111,8 @@ public:
      * 共享控制套接字路径（`<config>.share.sock`，仅本机 0600）：
      * linas-web 通过它通知独立的 linas-share 重建监听，不再使用标记文件轮询。
      */
-    static std::string ControlSocketPath(const std::string& configFile);
+    static std::string ControlSocketPath(const std::string& configFile,
+                                         const std::string& service = std::string());
 
     /** 控制套接字是否在监听（仅独立的 linas-share 会监听）。 */
     bool ControlListening() const;
@@ -204,6 +213,10 @@ private:
     /** 启动/停止控制套接字（只有独立的 linas-share 启动它） */
     void StartControl();
     void StopControl();
+    /** 归一化服务掩码到 m_serviceMask/m_serviceSet */
+    void NormalizeServiceMask();
+    /** 当前进程控制套接字路径（单个服务/全部服务）。 */
+    std::string ControlSocketPathForMask() const;
     void HandleControlLine(const std::shared_ptr<uvNetPlus::CUnixSocket>& client,
                            const std::string& line);
     /** 重建 SFTP 挂载表（Reload 时调用） */
@@ -319,6 +332,8 @@ private:
     bool        m_enable = true;
     bool        m_requireAuth = true;
     bool        m_embedded = false;   // true = 只提供能力，不监听任何共享端口
+    std::string m_serviceMask = "all";
+    std::set<std::string> m_serviceSet{"all"};
 
     bool        m_tls = false;          // 是否启用 TLS（FTPS / HTTPS-WebDAV）
     std::string m_tlsCert;

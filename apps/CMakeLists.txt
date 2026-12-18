@@ -2,7 +2,8 @@
 # 每个程序只链接自己所需的功能模块；由于模块通过静态初始化自注册，
 # 需要整档链接（--whole-archive）以保证注册代码被保留。
 #
-# 发布形态只有 3 个：linas-web + linas-share（普通用户）+ linas-privd（root）。
+# 发布形态：linas-web + linas-share（兼容全量） + FTP/SFTP/SMB 独立服务 + linas-privd。
+# WebDAV 继续保留在 linas-web 的 /dav 入口，不再拆独立守护进程。
 # linas-media / linas-storage / linas-rdesk 只是单功能调试形态，
 # 默认不构建/不安装（-DLINAS_BUILD_DEV_APPS=ON 才构建）。
 
@@ -33,11 +34,20 @@ endfunction()
 
 # ---- 发布程序 ----
 linas_add_app(linas-share   share/main.cpp   linas_share linas_auth)
+# 单协议服务：与 linas-share 共用入口，编译期只改变默认 --service。
+# 配置默认读取 ~/.linas/linas.conf，unit 不需要传 --config/--log-config。
+linas_add_app(linas-ftp     share/main.cpp   linas_share linas_auth)
+linas_add_app(linas-sftp    share/main.cpp   linas_share linas_auth)
+linas_add_app(linas-smb     share/main.cpp   linas_share linas_auth)
+target_compile_definitions(linas-share PRIVATE LINAS_SHARE_DEFAULT_SERVICE="all")
+target_compile_definitions(linas-ftp   PRIVATE LINAS_SHARE_DEFAULT_SERVICE="ftp")
+target_compile_definitions(linas-sftp  PRIVATE LINAS_SHARE_DEFAULT_SERVICE="sftp")
+target_compile_definitions(linas-smb   PRIVATE LINAS_SHARE_DEFAULT_SERVICE="smb")
 linas_add_app(linas-web     web/main.cpp     linas_webapi linas_video linas_media linas_storage
                                              linas_auth linas_download linas_fs linas_sync linas_priv)
 linas_add_app(linas-privd   privd/main.cpp   linas_privd)
 
-install(TARGETS linas-share linas-web linas-privd
+install(TARGETS linas-share linas-ftp linas-sftp linas-smb linas-web linas-privd
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 # ---- 调试/单功能程序（默认不构建） ----

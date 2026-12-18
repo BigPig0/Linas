@@ -17,8 +17,9 @@ Type=simple
 User=linas
 Group=linas
 # 工作目录需包含 conf/ 与 data/（相对路径配置基于此目录）
+Environment=HOME=/opt/linas
 WorkingDirectory=/opt/linas
-ExecStart=/opt/linas/bin/linas-rdesk --config /opt/linas/conf/linas.conf --log-config /opt/linas/conf/uvlogplus.properties
+ExecStart=/opt/linas/bin/linas-rdesk
 Restart=on-failure
 RestartSec=3
 KillSignal=SIGTERM

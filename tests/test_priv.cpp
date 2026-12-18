@@ -138,4 +138,15 @@ TEST_CASE(Priv_Execute_Protocol) {
     const std::string mkfs = CPrivServer::Execute(
         "{\"id\":\"10\",\"op\":\"mkfs\",\"device\":\"/dev/sda\",\"fstype\":\"ext4\"}", options);
     CHECK(!ReplyOk(mkfs));
+
+    // service 白名单：非法值在参数校验阶段拒绝，不会调用 systemctl
+    const std::string badService = CPrivServer::Execute(
+        "{\"id\":\"11\",\"op\":\"service\",\"service\":\"reboot\",\"action\":\"start\"}", options);
+    CHECK(!ReplyOk(badService));
+    CHECK(ReplyField(badService, "error").find("service 需为") != std::string::npos);
+
+    const std::string badAction = CPrivServer::Execute(
+        "{\"id\":\"12\",\"op\":\"service\",\"service\":\"ftp\",\"action\":\"reboot\"}", options);
+    CHECK(!ReplyOk(badAction));
+    CHECK(ReplyField(badAction, "error").find("action 需为") != std::string::npos);
 }
