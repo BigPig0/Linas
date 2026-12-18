@@ -2,7 +2,9 @@
 
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <system_error>
+#include <vector>
 
 #include "config.h"
 #include "log.h"
@@ -106,6 +108,134 @@ bool CThumbnailer::GeneratePreview(const std::string& srcPath, const std::string
     if(quality <= 0 || quality > 100)
         quality = 87;
     return GeneratePreviewWithConvert(srcPath, dstPath, maxSize, quality);
+}
+
+namespace {
+
+/** 常见容器头（PNG/GIF/WebP）的尺寸解析；非这些格式返回 false */
+bool HeaderDims(const unsigned char* head, size_t got, int& w, int& h) {
+    if(got >= 24 && head[0] == 0x89 && head[1] == 'P' && head[2] == 'N' && head[3] == 'G') {
+        w = (head[16] << 24) | (head[17] << 16) | (head[18] << 8) | head[19];
+        h = (head[20] << 24) | (head[21] << 16) | (head[22] << 8) | head[23];
+        return w > 0 && h > 0;
+    }
+    if(got >= 10 && head[0] == 'G' && head[1] == 'I' && head[2] == 'F') {
+        w = head[6] | (head[7] << 8);
+        h = head[8] | (head[9] << 8);
+        return w > 0 && h > 0;
+    }
+    if(got >= 30 && head[0] == 'R' && head[1] == 'I' && head[2] == 'F' && head[3] == 'F'
+       && head[8] == 'W' && head[9] == 'E' && head[10] == 'B' && head[11] == 'P') {
+        if(head[12] == 'V' && head[13] == 'P' && head[14] == '8' && head[15] == 'X') {
+            w = 1 + (head[24] | (head[25] << 8) | (head[26] << 16));
+            h = 1 + (head[27] | (head[28] << 8) | (head[29] << 16));
+            return true;
+        }
+        if(head[12] == 'V' && head[13] == 'P' && head[14] == '8' && head[15] == ' ') {
+            w = (head[26] | (head[27] << 8)) & 0x3FFF;
+            h = (head[28] | (head[29] << 8)) & 0x3FFF;
+            return w > 0 && h > 0;
+        }
+        if(head[12] == 'V' && head[13] == 'P' && head[14] == '8' && head[15] == 'L') {
+            const uint32_t bits = static_cast<uint32_t>(head[21])
+                | (static_cast<uint32_t>(head[22]) << 8)
+                | (static_cast<uint32_t>(head[23]) << 16)
+                | (static_cast<uint32_t>(head[24]) << 24);
+            w = static_cast<int>((bits & 0x3FFF) + 1);
+            h = static_cast<int>(((bits >> 14) & 0x3FFF) + 1);
+            return w > 0 && h > 0;
+        }
+        return false;
+    }
+    return false;
+}
+
+} // namespace
+
+bool CThumbnailer::ProbeImageSizeFromBuffer(const unsigned char* d, size_t len, int& w, int& h) {
+    w = 0; h = 0;
+    if(d == nullptr || len < 2)
+        return false;
+    if(HeaderDims(d, len, w, h))
+        return true;
+    if(d[0] != 0xFF || d[1] != 0xD8)
+        return false;
+    // JPEG：在缓冲内逐段跳到 SOF（C0-CF，除 C4/C8/CC）
+    size_t pos = 2;
+    for(int guard = 0; guard < 1024 && pos + 2 <= len; ++guard) {
+        if(d[pos] != 0xFF) { pos++; continue; }
+        size_t mp = pos + 1;
+        while(mp < len && d[mp] == 0xFF) mp++;
+        if(mp >= len)
+            return false;
+        const unsigned char m = d[mp];
+        if(m == 0xD8 || m == 0x01 || (m >= 0xD0 && m <= 0xD7)) { pos = mp + 1; continue; }
+        if(m == 0xD9 || m == 0xDA)
+            return false;
+        if(mp + 3 >= len)
+            return false;
+        const int seglen = (d[mp + 1] << 8) | d[mp + 2];
+        if(seglen < 2)
+            return false;
+        const bool sof = (m >= 0xC0 && m <= 0xCF) && m != 0xC4 && m != 0xC8 && m != 0xCC;
+        if(sof) {
+            if(mp + 7 >= len)
+                return false;
+            h = (d[mp + 4] << 8) | d[mp + 5];
+            w = (d[mp + 6] << 8) | d[mp + 7];
+            return w > 0 && h > 0;
+        }
+        pos = mp + 1 + static_cast<size_t>(seglen);
+    }
+    return false;
+}
+
+bool CThumbnailer::ProbeImageSize(const std::string& path, int& w, int& h) {
+    w = 0; h = 0;
+    std::ifstream in(path, std::ios::binary);
+    if(!in)
+        return false;
+    unsigned char head[32] = {0};
+    in.read(reinterpret_cast<char*>(head), sizeof(head));
+    const std::streamsize got = in.gcount();
+    if(HeaderDims(head, static_cast<size_t>(got), w, h))
+        return true;
+    if(got < 2 || head[0] != 0xFF || head[1] != 0xD8)
+        return false;
+    // JPEG：逐段跳读（EXIF 等段可能超过 64KB，走流式 seek）
+    in.clear();
+    in.seekg(2);
+    for(int guard = 0; guard < 1024 && in; ++guard) {
+        int c = in.get();
+        if(c != 0xFF)
+            continue;
+        int m = in.get();
+        while(m == 0xFF)
+            m = in.get();
+        if(m < 0)
+            break;
+        if(m == 0xD8 || m == 0x01 || (m >= 0xD0 && m <= 0xD7))
+            continue;
+        if(m == 0xD9 || m == 0xDA)
+            break;
+        unsigned char lb[2] = {0, 0};
+        if(!in.read(reinterpret_cast<char*>(lb), 2))
+            break;
+        const int len = (lb[0] << 8) | lb[1];
+        if(len < 2)
+            break;
+        const bool sof = (m >= 0xC0 && m <= 0xCF) && m != 0xC4 && m != 0xC8 && m != 0xCC;
+        if(sof) {
+            unsigned char b[5] = {0};
+            if(!in.read(reinterpret_cast<char*>(b), 5))
+                break;
+            h = (b[1] << 8) | b[2];
+            w = (b[3] << 8) | b[4];
+            return w > 0 && h > 0;
+        }
+        in.seekg(len - 2, std::ios::cur);
+    }
+    return false;
 }
 
 } // namespace linas

@@ -38,6 +38,8 @@ struct MediaRecord {
     std::string thumb;       // 缩略图路径（空表示无）
     int64_t     libId = 0;   // 0 = 自建相册（scanDir）；>0 = 管理员登记的外部图库
     int64_t     durationMs = 0;  // 时长（毫秒；视频/音频，0 = 未知）
+    int         width = 0;   // 原始像素宽（图片，0 = 未知）
+    int         height = 0;  // 原始像素高
 };
 
 /**
@@ -53,6 +55,8 @@ public:
 
     bool UpsertMedia(const MediaRecord& record);
     bool RemoveMedia(const std::string& path);
+    /** 仅回填图片原始尺寸（扫描增量跳过老记录时补字段用） */
+    bool UpdateMediaSize(const std::string& path, int width, int height);
     /** 全部条目（无分页）——缓存垃圾回收等全量用途 */
     std::vector<MediaRecord> ListAllMedia();
     long long CountMedia();

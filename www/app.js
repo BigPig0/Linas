@@ -11583,10 +11583,12 @@ function lbPvKeepNear(i, total) {
   lbPvAbort((path) => keep.has(path));
 }
 
-/** 邻图预取：当前图加载完成后调用；先中止跳过项，再按前后优先级经 fetch（可中止）预取邻图 */
+/** 邻图预取（固定数量滑动窗口）：当前图加载完成后调用；前 3 后 2 共 5 张，
+ *  每移动一格只新增最前面那一张、中止跳过的，保持预加载列表始终 5 张 */
+const LB_PREFETCH_OFFSETS = [1, 2, 3, -1, -2];
 function lbPrefetchNeighbors(i, token) {
   if (!LB.open || token !== LB.curToken || !LB.list) return;
-  const offsets = [1, -1, 2, -2, 3];
+  const offsets = LB_PREFETCH_OFFSETS;
   const get = (k) => {
     if (k < 0 || k >= lbTotal()) return Promise.resolve(null);
     const f = LB.list.itemAt(k);
@@ -11606,7 +11608,8 @@ function lbPrefetchNeighbors(i, token) {
       const f = LB.list.itemAt(k);
       if (!f || f.kind !== 'image') continue;
       if (!LB.open || token !== LB.curToken) return;
-      lbMetaOf(f);                          // 顺带取尺寸（几十字节）
+      if (!(Number(f.previewWidth) > 0 && Number(f.previewHeight) > 0))
+        lbMetaOf(f);                        // 仅老记录缺尺寸时回退查尺寸
       if (LB_PV.cache.has(f.path) || LB_PV.pending.has(f.path)) continue;
       lbPvLoad(f, 'pre').catch(() => {});
     }
@@ -11684,16 +11687,22 @@ function lbRenderItem(f, i, opts = {}) {
     LB.zoom = { img, scale: 1, base: 1, fit: 1, min: 0.05, max: 8, x: 0, y: 0,
                 natW: 0, natH: 0, ready: false, userSet: false };
     img.style.visibility = 'hidden';         // 尺寸就绪前不显示，避免以原始像素大小闪一下
-    // 先取预览尺寸（几十字节）：首帧扫描到达前就按铺满比例缩放，渐进层一开始就是铺满
-    lbMetaOf(f).then((m) => {
-      if (!LB.open || token !== LB.curToken) return;
-      const z = LB.zoom;
-      if (!z || z.img !== img || z.ready) return;
-      if (m && m.w > 0 && m.h > 0) {
-        lbZoomInitDims(m.w, m.h);
-        img.style.visibility = '';
-      }
-    });
+    // 尺寸直接来自扫描入库的列表字段（previewWidth/Height）；老记录缺失时才回退 preview-meta
+    const knownW = Number(f.previewWidth) || 0, knownH = Number(f.previewHeight) || 0;
+    if (knownW > 0 && knownH > 0) {
+      lbZoomInitDims(knownW, knownH);
+      img.style.visibility = '';
+    } else {
+      lbMetaOf(f).then((m) => {
+        if (!LB.open || token !== LB.curToken) return;
+        const z = LB.zoom;
+        if (!z || z.img !== img || z.ready) return;
+        if (m && m.w > 0 && m.h > 0) {
+          lbZoomInitDims(m.w, m.h);
+          img.style.visibility = '';
+        }
+      });
+    }
     // 切走时中止上一张仍在下载的图片（改为空白 data URI 取消网络请求）
     if (LB.curImg && LB.curImg !== img) {
       try { LB.curImg.src = LB_BLANK_GIF; } catch (e) { /* 忽略 */ }
@@ -11908,7 +11917,7 @@ function lbMakeThumb(k) {
   const setImg = (g) => {
     if (!g || g.kind !== 'image' || !g.thumb || d.querySelector('img')) return;
     const img = document.createElement('img');
-    img.loading = 'eager';               // 胶卷当前可见窗口，不走懒加载
+    img.loading = 'lazy';                // 只加载滚到可见附近的，移动一格新加载一张
     img.decoding = 'async';
     img.src = mediaThumbOf(g);
     d.insertBefore(img, d.firstChild);
@@ -11930,21 +11939,46 @@ function lbRenderStrip() {
     LB.stripCurEl = null;
     return;
   }
-  // 当前前后各 8 张常驻 DOM：切换时只移高亮 + 滚动，不重建、不重下缩略图
-  const WIN = 8;
+  // 连续胶卷：窗口以当前为中心建立，移动接近边缘时增量延伸（只追加/裁剪少量 DOM，
+  // 不整段重建），并始终把选中项滚动到中间（到列表最上/最下才贴边）
+  const CHUNK = 16;            // 一次延伸的张数
+  const EDGE = 4;              // 距窗口边缘还剩几张就延伸
+  const MAX_BACK = 36;         // 距当前超过此值的另一端缩略图裁掉，保持 DOM 有界
   const win = LB.stripWin;
-  if (win.from < 0 || win.to >= total || !box.firstChild
-      || i < win.from + 2 || i > win.to - 2) {
-    const from = Math.max(0, i - WIN);
-    const to = Math.min(total - 1, i + WIN);
+  if (win.from < 0 || win.to >= total || !box.firstChild) {
+    const from = Math.max(0, i - CHUNK);
+    const to = Math.min(total - 1, i + CHUNK);
     const frag = document.createDocumentFragment();
     for (let k = from; k <= to; ++k) frag.appendChild(lbMakeThumb(k));
     box.innerHTML = '';
     box.appendChild(frag);
     LB.stripWin = { from, to };
     LB.stripCurEl = null;
+  } else {
+    if (i > win.to - EDGE) {
+      const newTo = Math.min(total - 1, i + CHUNK);
+      const frag = document.createDocumentFragment();
+      for (let k = win.to + 1; k <= newTo; ++k) frag.appendChild(lbMakeThumb(k));
+      box.appendChild(frag);
+      win.to = newTo;
+    }
+    if (i < win.from + EDGE) {
+      const newFrom = Math.max(0, i - CHUNK);
+      const frag = document.createDocumentFragment();
+      for (let k = newFrom; k < win.from; ++k) frag.appendChild(lbMakeThumb(k));
+      box.insertBefore(frag, box.firstChild);
+      win.from = newFrom;
+    }
+    while (win.from < i - MAX_BACK && win.from < win.to) {
+      if (box.firstChild) box.removeChild(box.firstChild);
+      win.from++;
+    }
+    while (win.to > i + MAX_BACK && win.to > win.from) {
+      if (box.lastChild) box.removeChild(box.lastChild);
+      win.to--;
+    }
   }
-  const curEl = box.children[i - LB.stripWin.from] || null;
+  const curEl = box.children[i - win.from] || null;
   if (LB.stripCurEl !== curEl) {
     if (LB.stripCurEl) LB.stripCurEl.classList.remove('cur');
     if (curEl) curEl.classList.add('cur');

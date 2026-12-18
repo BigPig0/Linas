@@ -95,7 +95,9 @@ bool CMetadataStore::InitSchema() {
         "  latitude  DOUBLE,"
         "  longitude DOUBLE,"
         "  thumb     VARCHAR(512),"
-        "  duration_ms BIGINT"
+        "  duration_ms BIGINT,"
+        "  width     INTEGER DEFAULT 0,"
+        "  height    INTEGER DEFAULT 0"
         ");";
     if(!m_db.Execute(ddl))
         return false;
@@ -105,6 +107,10 @@ bool CMetadataStore::InitSchema() {
             m_db.Execute("ALTER TABLE media ADD COLUMN thumb VARCHAR(512);");
     if(!ColumnExists(m_db, "media", "duration_ms"))
             m_db.Execute("ALTER TABLE media ADD COLUMN duration_ms BIGINT;");
+    if(!ColumnExists(m_db, "media", "width"))
+            m_db.Execute("ALTER TABLE media ADD COLUMN width INTEGER DEFAULT 0;");
+    if(!ColumnExists(m_db, "media", "height"))
+            m_db.Execute("ALTER TABLE media ADD COLUMN height INTEGER DEFAULT 0;");
     // 索引：相册/过滤查询按有效时间、类型、格式、经纬度过滤
     EnsureIndex(m_db, "idx_media_taken", "media", "taken");
     EnsureIndex(m_db, "idx_media_mtime", "media", "mtime");
@@ -396,6 +402,13 @@ bool CMetadataStore::InitSchema() {
                 EnsureIndex(db, "idx_fav_tags_user_tag", "favorite_tags", "user, tag");
                 return true;
             },
+            [](CDatabase& db) {             // v12：图片原始像素尺寸（灯箱首帧铺满用）
+                if(!ColumnExists(db, "media", "width"))
+                    db.Execute("ALTER TABLE media ADD COLUMN width INTEGER DEFAULT 0;");
+                if(!ColumnExists(db, "media", "height"))
+                    db.Execute("ALTER TABLE media ADD COLUMN height INTEGER DEFAULT 0;");
+                return true;
+            },
         };
         // 老库（无版本记录）先打标到 v3，再依次跑 v4/v5/…
         if(CSchema::Current(m_db, "metadata") == 0)
@@ -434,7 +447,7 @@ bool CMetadataStore::UpsertMedia(const MediaRecord& record) {
     std::string sql =
         SqlDialect(m_db.Backend()).ReplacePrefix("media",
             "path,name,name_lc,format,kind,size,mtime,taken,taken_at,taken_month,taken_day,"
-            "latitude,longitude,thumb,duration_ms,path_hash,lib_id")
+            "latitude,longitude,thumb,duration_ms,width,height,path_hash,lib_id")
         + " VALUES('"
         + Escape(record.path) + "','"
         + Escape(record.name) + "',"
@@ -449,9 +462,17 @@ bool CMetadataStore::UpsertMedia(const MediaRecord& record) {
         + std::to_string(record.latitude) + ","
         + std::to_string(record.longitude) + ",'"
         + Escape(record.thumb) + "',"
-        + std::to_string(record.durationMs) + ",'"
+        + std::to_string(record.durationMs) + ","
+        + std::to_string(record.width) + ","
+        + std::to_string(record.height) + ",'"
         + PathHash(record.path) + "'," + std::to_string(record.libId) + ");";
     return m_db.Execute(sql);
+}
+
+bool CMetadataStore::UpdateMediaSize(const std::string& path, int width, int height) {
+    return m_db.Execute("UPDATE media SET width=" + std::to_string(width)
+                        + ",height=" + std::to_string(height)
+                        + " WHERE path='" + Escape(path) + "';");
 }
 
 bool CMetadataStore::RemoveMedia(const std::string& path) {
@@ -943,7 +964,8 @@ std::vector<CMetadataStore::AiModelStat> CMetadataStore::AiStats() {
 
 bool CMetadataStore::GetMedia(const std::string& path, MediaRecord& out) {
     auto r = m_db.Query(
-        "SELECT path,name,format,kind,size,mtime,taken,latitude,longitude,thumb,duration_ms "
+        "SELECT path,name,format,kind,size,mtime,taken,latitude,longitude,thumb,duration_ms,"
+        "width,height "
         "FROM media WHERE path='" + Escape(path) + "';");
     if(r == nullptr || !r->Next())
         return false;
@@ -958,6 +980,8 @@ bool CMetadataStore::GetMedia(const std::string& path, MediaRecord& out) {
     out.longitude = ToDouble(r->GetString(9));
     out.thumb = r->GetString(10);
     out.durationMs = r->GetInt64(11);
+    out.width = static_cast<int>(r->GetInt64(12));
+    out.height = static_cast<int>(r->GetInt64(13));
     return true;
 }
 
@@ -1446,7 +1470,8 @@ std::vector<std::pair<std::string, uint64_t>> CMetadataStore::ListPathSizes() {
 std::vector<MediaRecord> CMetadataStore::ListAllMedia() {
     std::vector<MediaRecord> records;
     auto result = m_db.Query("SELECT path,name,format,kind,size,mtime,taken,latitude,"
-                             "longitude,thumb,duration_ms FROM media ORDER BY mtime DESC;");
+                             "longitude,thumb,duration_ms,width,height "
+                             "FROM media ORDER BY mtime DESC;");
     if(result == nullptr)
         return records;
     while(result->Next()) {
@@ -1462,6 +1487,8 @@ std::vector<MediaRecord> CMetadataStore::ListAllMedia() {
         record.longitude = std::atof(result->GetString(9).c_str());
         record.thumb = result->GetString(10);
         record.durationMs = result->GetInt64(11);
+        record.width = static_cast<int>(result->GetInt64(12));
+        record.height = static_cast<int>(result->GetInt64(13));
         records.push_back(std::move(record));
     }
     return records;
@@ -1470,7 +1497,7 @@ std::vector<MediaRecord> CMetadataStore::ListAllMedia() {
 std::vector<MediaRecord> CMetadataStore::ListMedia(int limit, int offset) {
     std::vector<MediaRecord> records;
     std::string sql = "SELECT path,name,format,kind,size,mtime,taken,latitude,longitude,thumb,"
-                      "duration_ms"
+                      "duration_ms,width,height"
                       " FROM media ORDER BY mtime DESC LIMIT "
                       + std::to_string(limit) + " OFFSET " + std::to_string(offset) + ";";
     auto result = m_db.Query(sql);
@@ -1489,6 +1516,9 @@ std::vector<MediaRecord> CMetadataStore::ListMedia(int limit, int offset) {
         record.latitude = std::atof(result->GetString(8).c_str());
         record.longitude = std::atof(result->GetString(9).c_str());
         record.thumb = result->GetString(10);
+        record.durationMs = result->GetInt64(11);
+        record.width = static_cast<int>(result->GetInt64(12));
+        record.height = static_cast<int>(result->GetInt64(13));
         records.push_back(std::move(record));
     }
     return records;
@@ -1649,6 +1679,8 @@ MediaRecord ReadRecord(const CQueryResult& result) {
     record.longitude = std::atof(result.GetString(9).c_str());
     record.thumb = result.GetString(10);
     record.durationMs = result.GetInt64(11);
+    record.width = static_cast<int>(result.GetInt64(12));
+    record.height = static_cast<int>(result.GetInt64(13));
     return record;
 }
 
@@ -1659,7 +1691,7 @@ std::vector<MediaRecord> CMetadataStore::QueryMedia(const Query& query, int limi
         limit = 100;
     std::vector<MediaRecord> records;
     std::string sql = "SELECT path,name,format,kind,size,mtime,taken,latitude,longitude,thumb,"
-                      "duration_ms"
+                      "duration_ms,width,height"
                       " FROM media WHERE " + BuildWhere(query, m_db.Backend())
                       + " ORDER BY " + BuildOrder(query.orderBy)
                       + " LIMIT " + std::to_string(limit)

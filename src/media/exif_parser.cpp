@@ -41,6 +41,7 @@ bool CExifParser::Parse(const char* data, int length, Info& info) {
     info.model = exif.Model;
     info.latitude = exif.GeoLocation.Latitude;
     info.longitude = exif.GeoLocation.Longitude;
+    info.orientation = static_cast<int>(exif.Orientation);
 
     if(!exif.DateTimeOriginal.empty())
         info.taken = ParseDateTime(exif.DateTimeOriginal);

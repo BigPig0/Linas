@@ -53,6 +53,16 @@ public:
                                 int maxSize = 2560, int quality = 87);
 
     /**
+     * 只读文件头解析图片像素尺寸（JPEG 基线/渐进、PNG、GIF、WebP），不整读大图。
+     * 扫描入库时记录尺寸；灯箱首帧按铺满比例显示也依赖它。
+     */
+    static bool ProbeImageSize(const std::string& path, int& width, int& height);
+
+    /** 从扫描已读入的文件头缓冲区解析尺寸（JPEG 需 SOF 在缓冲内） */
+    static bool ProbeImageSizeFromBuffer(const unsigned char* data, size_t length,
+                                         int& width, int& height);
+
+    /**
      * 探测媒体时长（毫秒；基于 ffmpeg 的容器时长）。
      * 不支持的格式/无 ffmpeg 时返回 0。
      */

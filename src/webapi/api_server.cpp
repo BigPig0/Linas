@@ -13,6 +13,8 @@
 #include <chrono>
 #include "application.h"
 #include "auth_manager.h"
+#include <cmath>
+#include <algorithm>
 #include "config.h"
 #include "settings_store.h"
 #include "config_writer.h"
@@ -1557,6 +1559,7 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         const auto aiLabels = m_store.AiLabelsFor(paths);
 
         cJSON* root = cJSON_CreateArray();
+        const int previewSize = CConfig::GetInt("Media", "previewSize", 2560);
         for(const auto& record : records) {
             cJSON* item = cJSON_CreateObject();
             cJSON_AddStringToObject(item, "path", record.path.c_str());
@@ -1566,6 +1569,24 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
             cJSON_AddNumberToObject(item, "size", static_cast<double>(record.size));
             cJSON_AddNumberToObject(item, "mtime", static_cast<double>(record.mtime));
             cJSON_AddNumberToObject(item, "taken", static_cast<double>(record.taken));
+            if(record.width > 0 && record.height > 0) {
+                cJSON_AddNumberToObject(item, "width", record.width);
+                cJSON_AddNumberToObject(item, "height", record.height);
+                // 预览图实际显示尺寸（灯箱首帧按铺满比例缩放用，免去逐张查询尺寸）：
+                // GIF/小文件预览直通原图；其余按长边 ≤ previewSize 缩放
+                int pw = record.width, ph = record.height;
+                const bool passthrough = record.format == "gif" || record.size <= 200 * 1024;
+                if(!passthrough && previewSize > 0) {
+                    const int longSide = std::max(record.width, record.height);
+                    if(longSide > previewSize) {
+                        const double sc = static_cast<double>(previewSize) / longSide;
+                        pw = std::max(1, static_cast<int>(std::lround(record.width * sc)));
+                        ph = std::max(1, static_cast<int>(std::lround(record.height * sc)));
+                    }
+                }
+                cJSON_AddNumberToObject(item, "previewWidth", pw);
+                cJSON_AddNumberToObject(item, "previewHeight", ph);
+            }
             if(record.durationMs > 0)
                 cJSON_AddNumberToObject(item, "duration", static_cast<double>(record.durationMs));
             if(record.latitude != 0 || record.longitude != 0) {

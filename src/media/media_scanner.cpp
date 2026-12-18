@@ -4,6 +4,7 @@
 
 #include "file_signature.h"
 #include "exif_parser.h"
+#include "thumbnail.h"
 #include "log.h"
 
 #ifndef O_BINARY
@@ -207,12 +208,25 @@ void CMediaScanner::EmitProbed(Probe* probe) {
     file.size = probe->size;
     file.mtime = probe->mtime;
 
+    int orientation = 0;
     if(format == "jpg" || format == "tif") {
         CExifParser::Info info;
         if(CExifParser::Parse(probe->buffer.data(), probe->nread, info)) {
             file.taken = info.taken;
             file.latitude = info.latitude;
             file.longitude = info.longitude;
+            orientation = info.orientation;
+        }
+    }
+    if(kind == MediaKind::Image) {
+        // 尺寸入库（灯箱首帧按铺满比例显示用）；SOF 超出探测缓冲时留给增量回填补齐。
+        // 预览生成用了 -auto-orient，尺寸按 EXIF 方向校正（旋转 90/270 宽高互换）
+        CThumbnailer::ProbeImageSizeFromBuffer(
+            reinterpret_cast<const unsigned char*>(probe->buffer.data()),
+            static_cast<size_t>(probe->nread), file.width, file.height);
+        if(orientation >= 5 && orientation <= 8 && file.width > 0 && file.height > 0) {
+            std::swap(file.width, file.height);
+            file.rotated = true;
         }
     }
 

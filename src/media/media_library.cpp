@@ -169,6 +169,14 @@ void CMediaLibrary::ScanNow() {
     m_seen.clear();
     m_index = m_incremental ? m_store.Index()
                             : std::map<std::string, std::pair<int64_t, uint64_t>>();
+    m_missingDims.clear();
+    if(m_incremental) {
+        // 老库没有尺寸列：记录待回填路径，增量跳过时顺手补上（只跑一次）
+        for(const auto& rec : m_store.ListAllMedia()) {
+            if(rec.kind == MediaKind::Image && (rec.width <= 0 || rec.height <= 0))
+                m_missingDims.insert(rec.path);
+        }
+    }
 
     // 扫描范围：自建相册 + 所有外部图库（顺序扫，最后统一清理已消失条目）
     m_scanQueue.clear();
@@ -736,6 +744,30 @@ void CMediaLibrary::OnFile(const MediaFile& file, int64_t libId) {
                 std::error_code pec;
                 if(!fs::exists(pv, pec))
                     QueuePreviewOnly(file.path, file.mtime, file.size);
+            }
+            // 老库尺寸字段为空（或之前未按 EXIF 方向校正）：探测文件头回填
+            if(file.kind == MediaKind::Image && (m_missingDims.count(file.path) || file.rotated)) {
+                int dw = file.width, dh = file.height;
+                if(dw <= 0 || dh <= 0) {
+                    if(CThumbnailer::ProbeImageSize(file.path, dw, dh)) {
+                        // 流式探测不含 EXIF 方向：读文件头 64KB 解析方向后校正
+                        std::ifstream in(file.path, std::ios::binary);
+                        if(in) {
+                            std::vector<char> buf(64 * 1024);
+                            in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+                            CExifParser::Info info;
+                            if(CExifParser::Parse(buf.data(), static_cast<int>(in.gcount()), info)
+                               && info.orientation >= 5 && info.orientation <= 8)
+                                std::swap(dw, dh);
+                        }
+                    } else {
+                        dw = dh = 0;
+                    }
+                }
+                if(dw > 0 && dh > 0) {
+                    m_store.UpdateMediaSize(file.path, dw, dh);
+                    m_missingDims.erase(file.path);
+                }
             }
             m_skipped++;
             return;

@@ -14,6 +14,7 @@ public:
         int64_t     taken = 0;        // 拍摄时间（unix 秒，0 表示未知）
         double      latitude = 0.0;
         double      longitude = 0.0;
+        int         orientation = 0;  // EXIF Orientation（1-8，5-8 表示旋转 90/270）
         std::string make;             // 相机厂商
         std::string model;            // 相机型号
     };

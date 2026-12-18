@@ -18,6 +18,9 @@ struct MediaFile {
     int64_t     taken = 0;      // 拍摄时间（unix 秒，0 表示未知）
     double      latitude = 0.0;
     double      longitude = 0.0;
+    int         width = 0;      // 显示像素宽（已按 EXIF 方向校正；0 = 未知）
+    int         height = 0;     // 显示像素高
+    bool        rotated = false; // EXIF 方向为 90/270 旋转（增量回填时强制更新尺寸）
 };
 
 /** MediaFile -> MediaRecord（用于持久化）。 */
@@ -32,6 +35,8 @@ inline MediaRecord ToRecord(const MediaFile& file) {
     record.taken = file.taken;
     record.latitude = file.latitude;
     record.longitude = file.longitude;
+    record.width = file.width;
+    record.height = file.height;
     return record;
 }
 
