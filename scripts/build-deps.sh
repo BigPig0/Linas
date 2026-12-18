@@ -426,15 +426,22 @@ fi
 if need_build lib/libmbedtls.a; then
     log "构建 mbedtls 4.3.0"
     gclone "https://github.com/Mbed-TLS/mbedtls.git" "$SRCS/mbedtls" --branch v4.3.0
-    # 子模块在 .gitmodules 里写死 github.com：镜像优先时给本仓库配置 URL 重写
+    # 子模块在 .gitmodules 里写死 github.com；仓库级 url.insteadOf 不会被
+    # `git submodule update` 应用，必须用 GIT_CONFIG_GLOBAL 让子进程继承重写。
     if [ "$GH_MIRROR_FIRST" = "1" ]; then
+        mirror_cfg="$BUILD_ROOT/github-mirror.gitconfig"
+        : > "$mirror_cfg"
         for m in "${GH_MIRRORS[@]}"; do
-            git -C "$SRCS/mbedtls" config \
-                "url.${m}https://github.com/.insteadOf" "https://github.com/"
+            printf '[url "%shttps://github.com/"]\n\tinsteadOf = https://github.com/\n' \
+                "$m" >> "$mirror_cfg"
         done
+        GIT_CONFIG_GLOBAL="$mirror_cfg" \
+            git -C "$SRCS/mbedtls" submodule update --init --recursive --depth 1 \
+            || die "mbedtls 子模块拉取失败"
+    else
+        git -C "$SRCS/mbedtls" submodule update --init --recursive --depth 1 \
+            || die "mbedtls 子模块拉取失败"
     fi
-    git -C "$SRCS/mbedtls" submodule update --init --recursive --depth 1 \
-        || die "mbedtls 子模块拉取失败"
     for m in mbedtls psa everest p256m; do
         rm -rf -- "$INSTALL/include/$m"
     done

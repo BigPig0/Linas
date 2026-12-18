@@ -86,4 +86,6 @@ stages:
           - name: RELEASE_DIST
             path:
               - ./dist/
+        caches:
+          - /root/install
         strategy: {}

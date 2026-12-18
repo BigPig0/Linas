@@ -46,4 +46,6 @@ stages:
             cmake --build build/Linas -j"$(nproc)"
             # 与 GitHub CI 同口径：跳过 uvnetplus 测试（构建时一并编出，但以 Linas 自身测试为准）
             SKIP_UVNETPLUS=1 bash scripts/ci.sh
+        caches:
+          - /root/install
         strategy: {}
