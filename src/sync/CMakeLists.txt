@@ -1,5 +1,6 @@
 add_library(linas_sync STATIC
-    sync_service.cpp)
+    sync_service.cpp
+    sync_ignore.cpp)
 
 target_include_directories(linas_sync PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 

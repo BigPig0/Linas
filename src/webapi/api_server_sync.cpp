@@ -21,6 +21,7 @@
 #include "fs_policy.h"
 #include "fs_service.h"
 #include "log.h"
+#include "sync_ignore.h"
 #include "sync_service.h"
 
 namespace fs = std::filesystem;
@@ -381,6 +382,44 @@ void CApiServer::HandleSync(uvNetPlus::Http::CHttpMsg& msg, const std::string& p
             return;
         }
 
+        if(sub == "validate-ignore" && msg.method == METHOD::POST) {
+            std::string text;
+            cJSON* body = cJSON_Parse(msg.content.empty() ? "{}" : msg.content.c_str());
+            if(body != nullptr) {
+                const cJSON* ignoreItem = cJSON_GetObjectItem(body, "ignore");
+                if(cJSON_IsString(ignoreItem))
+                    text = ignoreItem->valuestring;
+                else if(ignoreItem != nullptr) {
+                    char* ser = cJSON_PrintUnformatted(const_cast<cJSON*>(ignoreItem));
+                    if(ser != nullptr) {
+                        text = CSyncIgnore::ColumnToText(ser);
+                        cJSON_free(ser);
+                    }
+                }
+                cJSON_Delete(body);
+            }
+            CSyncIgnore ignore;
+            ignore.Parse(text);
+            cJSON* root = cJSON_CreateObject();
+            cJSON_AddBoolToObject(root, "ok", true);
+            cJSON* lines = cJSON_CreateArray();
+            for(const auto& line : ignore.Lines()) {
+                cJSON* node = cJSON_CreateObject();
+                cJSON_AddStringToObject(node, "line", line.line.c_str());
+                cJSON_AddBoolToObject(node, "ok", line.ok);
+                if(!line.error.empty())
+                    cJSON_AddStringToObject(node, "error", line.error.c_str());
+                cJSON_AddBoolToObject(node, "negated", line.negated);
+                cJSON_AddBoolToObject(node, "deletable", line.deletable);
+                cJSON_AddBoolToObject(node, "foldCase", line.foldCase);
+                cJSON_AddItemToArray(lines, node);
+            }
+            cJSON_AddItemToObject(root, "lines", lines);
+            SendJson(response, root);
+            cJSON_Delete(root);
+            return;
+        }
+
         if(sub.empty() && msg.method == METHOD::PATCH) {
             SyncFolderPatch patch;
             cJSON* body = cJSON_Parse(msg.content.empty() ? "{}" : msg.content.c_str());
@@ -395,10 +434,15 @@ void CApiServer::HandleSync(uvNetPlus::Http::CHttpMsg& msg, const std::string& p
                     patch.direction = d;
                 const cJSON* ignoreItem = cJSON_GetObjectItem(body, "ignore");
                 if(ignoreItem != nullptr) {
-                    char* text = cJSON_PrintUnformatted(const_cast<cJSON*>(ignoreItem));
-                    if(text != nullptr) {
-                        patch.ignoreJson = text;
-                        cJSON_free(text);
+                    if(cJSON_IsString(ignoreItem))
+                        patch.ignoreJson = ignoreItem->valuestring;   // .stignore 文本
+                    else {
+                        char* text =
+                            cJSON_PrintUnformatted(const_cast<cJSON*>(ignoreItem));
+                        if(text != nullptr) {
+                            patch.ignoreJson = text;
+                            cJSON_free(text);
+                        }
                     }
                 }
                 cJSON_Delete(body);

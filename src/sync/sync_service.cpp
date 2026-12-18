@@ -13,6 +13,7 @@
 #include "random.h"
 #include "schema.h"
 #include "sql.h"
+#include "sync_ignore.h"
 
 namespace linas {
 
@@ -585,7 +586,7 @@ bool CSyncService::Changes(const SyncDevice& device, int64_t folderId, int64_t c
 
     const std::string owner = folder.root == "@private" ? folder.owner : std::string();
     std::string where = " WHERE c.root='" + Escape(folder.root) + "' AND c.owner='"
-                        + Escape(owner) + "' AND c.seq>" + std::to_string(cursor);
+                        + Escape(owner) + "'";
     if(!folder.relPath.empty()) {
         const std::string prefix = PrefixPattern(folder.relPath);
         where += " AND (c.rel_path='" + Escape(folder.relPath) + "' OR c.rel_path LIKE '"
@@ -593,41 +594,62 @@ bool CSyncService::Changes(const SyncDevice& device, int64_t folderId, int64_t c
                  + Escape(folder.relPath) + "' OR c.old_rel_path LIKE '"
                  + Escape(prefix) + "/%' ESCAPE '!')";
     }
+    where += " AND c.seq>";
 
-    auto rows = m_db.Query(
-        "SELECT c.seq,c.op,c.rel_path,c.old_rel_path,c.version,c.size,c.content_hash,"
-        "c.source,COALESCE(e.kind,0),COALESCE(e.size,0),COALESCE(e.mtime,0) "
-        "FROM fs_changes c LEFT JOIN fs_entries e ON e.root=c.root AND e.owner=c.owner "
-        "AND e.rel_path=c.rel_path" + where + " ORDER BY c.seq ASC LIMIT "
-        + std::to_string(limit + 1) + ";");
-    if(rows == nullptr) {
-        error = "读取变更失败";
-        return false;
-    }
-    while(rows->Next()) {
-        if(static_cast<int>(out.size()) >= limit) {
-            hasMore = true;
-            break;
+    // 忽略规则在服务层过滤：游标仍按消费到的 seq 推进（被忽略的行也计进度）
+    CSyncIgnore ignore;
+    ignore.Parse(CSyncIgnore::ColumnToText(folder.ignoreJson));
+
+    const std::string base = "SELECT c.seq,c.op,c.rel_path,c.old_rel_path,c.version,"
+                             "c.size,c.content_hash,c.source,COALESCE(e.kind,0),"
+                             "COALESCE(e.size,0),COALESCE(e.mtime,0) "
+                             "FROM fs_changes c LEFT JOIN fs_entries e ON "
+                             "e.root=c.root AND e.owner=c.owner AND "
+                             "e.rel_path=c.rel_path";
+    int64_t since = cursor;
+    bool anyConsumed = false;
+    while(true) {
+        auto rows = m_db.Query(base + where + std::to_string(since)
+                               + " ORDER BY c.seq ASC LIMIT "
+                               + std::to_string(limit + 1) + ";");
+        if(rows == nullptr) {
+            error = "读取变更失败";
+            return false;
         }
-        SyncChangeItem item;
-        item.seq = rows->GetInt64(1);
-        item.op = rows->GetString(2);
-        item.relPath = rows->GetString(3);
-        item.oldRelPath = rows->GetString(4);
-        item.version = rows->GetInt64(5);
-        item.size = rows->GetInt64(6);
-        item.contentHash = rows->GetString(7);
-        item.source = rows->GetString(8);
-        const int kind = rows->GetInt(9);
-        if(kind != 0)
-            item.isDir = kind == 2;
-        if(rows->GetInt64(10) != 0)
-            item.size = rows->GetInt64(10);
-        item.mtime = rows->GetInt64(11);
-        out.push_back(item);
+        int fetched = 0;
+        while(rows->Next()) {
+            ++fetched;
+            since = rows->GetInt64(1);
+            anyConsumed = true;
+            if(static_cast<int>(out.size()) >= limit) {
+                hasMore = true;
+                break;
+            }
+            SyncChangeItem item;
+            item.seq = rows->GetInt64(1);
+            item.op = rows->GetString(2);
+            item.relPath = rows->GetString(3);
+            item.oldRelPath = rows->GetString(4);
+            item.version = rows->GetInt64(5);
+            item.size = rows->GetInt64(6);
+            item.contentHash = rows->GetString(7);
+            item.source = rows->GetString(8);
+            const int kind = rows->GetInt(9);
+            if(kind != 0)
+                item.isDir = kind == 2;
+            if(rows->GetInt64(10) != 0)
+                item.size = rows->GetInt64(10);
+            item.mtime = rows->GetInt64(11);
+            // 1 = 命中忽略；-1 = 反选命中（不忽略）；0 = 不匹配
+            if(ignore.Match(item.relPath) == 1)
+                continue;
+            out.push_back(item);
+        }
+        if(hasMore || fetched < limit + 1)
+            break;
     }
 
-    nextCursor = out.empty() ? cursor : out.back().seq;
+    nextCursor = anyConsumed ? since : cursor;
     if(nextCursor > cursor)
         SaveCursor(device.id, folderId, nextCursor);
     return true;
@@ -662,29 +684,43 @@ bool CSyncService::Manifest(const SyncDevice& device, int64_t folderId,
         where += " AND (rel_path='" + Escape(folder.relPath) + "' OR rel_path LIKE '"
                  + Escape(prefix) + "/%' ESCAPE '!')";
     }
-    if(!afterRel.empty())
-        where += " AND rel_path>'" + Escape(afterRel) + "'";
 
-    auto rows = m_db.Query("SELECT rel_path,version,size,mtime,content_hash,kind FROM "
-                           "fs_entries" + where + " ORDER BY rel_path ASC LIMIT "
-                           + std::to_string(limit + 1) + ";");
-    if(rows == nullptr) {
-        error = "读取清单失败";
-        return false;
-    }
-    while(rows->Next()) {
-        if(static_cast<int>(out.size()) >= limit) {
-            hasMore = true;
-            break;
+    CSyncIgnore ignore;
+    ignore.Parse(CSyncIgnore::ColumnToText(folder.ignoreJson));
+
+    std::string page = afterRel;
+    while(true) {
+        auto rows = m_db.Query("SELECT rel_path,version,size,mtime,content_hash,kind "
+                               "FROM fs_entries" + where
+                               + (page.empty() ? std::string()
+                                               : " AND rel_path>'" + Escape(page) + "'")
+                               + " ORDER BY rel_path ASC LIMIT "
+                               + std::to_string(limit + 1) + ";");
+        if(rows == nullptr) {
+            error = "读取清单失败";
+            return false;
         }
-        SyncManifestItem item;
-        item.relPath = rows->GetString(1);
-        item.version = rows->GetInt64(2);
-        item.size = rows->GetInt64(3);
-        item.mtime = rows->GetInt64(4);
-        item.contentHash = rows->GetString(5);
-        item.isDir = rows->GetInt(6) == 2;
-        out.push_back(item);
+        int fetched = 0;
+        while(rows->Next()) {
+            ++fetched;
+            page = rows->GetString(1);
+            if(static_cast<int>(out.size()) >= limit) {
+                hasMore = true;
+                break;
+            }
+            SyncManifestItem item;
+            item.relPath = rows->GetString(1);
+            item.version = rows->GetInt64(2);
+            item.size = rows->GetInt64(3);
+            item.mtime = rows->GetInt64(4);
+            item.contentHash = rows->GetString(5);
+            item.isDir = rows->GetInt(6) == 2;
+            if(ignore.Match(item.relPath) == 1)
+                continue;
+            out.push_back(item);
+        }
+        if(hasMore || fetched < limit + 1)
+            break;
     }
     if(!out.empty())
         nextAfter = out.back().relPath;

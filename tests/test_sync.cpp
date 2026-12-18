@@ -11,8 +11,8 @@
 
 #include "database.h"
 #include "fs_service.h"
+#include "sync_ignore.h"
 #include "sync_service.h"
-
 #ifndef _WIN32
 #include <unistd.h>
 #endif
@@ -240,6 +240,138 @@ TEST_CASE(Sync_Folder_Pause_And_Update) {
     patch = SyncFolderPatch();
     patch.hasPaused = true;
     CHECK(!env.sync.UpdateFolder("bob", folder.id, patch, updated, error));
+}
+
+TEST_CASE(Sync_Ignore_Matcher) {
+    using linas::CSyncIgnore;
+    CSyncIgnore ignore;
+    ignore.Parse("// 注释\n\n!keep.log\n*.log\n.git\n(?d)temp\n(?i)readme\n"
+                 "/rootonly.txt\na?c\n[!x]y\n[z-a]\n**/deep.txt\n~$office.xlsx\n"
+                 ".DS_Store\nThumbs.db\n");
+    CHECK_EQ(ignore.Lines().size(), static_cast<size_t>(13));
+    bool sawBad = false;
+    for(const auto& line : ignore.Lines()) {
+        if(!line.ok)
+            sawBad = true;
+    }
+    CHECK(sawBad);                                    // [z-a] 反向区间 → 跳过
+
+    CHECK_EQ(ignore.Match("a.log"), 1);               // *.log 任意层级
+    CHECK_EQ(ignore.Match("sub/a.log"), 1);
+    CHECK_EQ(ignore.Match("keep.log"), -1);           // 反选在前：显式不忽略
+    CHECK_EQ(ignore.Match("sub/keep.log"), -1);
+    CHECK_EQ(ignore.Match(".git/x"), 1);              // .git 目录 → 子树忽略
+    CHECK_EQ(ignore.Match(".git/sub/x"), 1);
+    CHECK_EQ(ignore.Match(".git"), 1);                // 目录本身也忽略
+    CHECK_EQ(ignore.Match(".gitignore"), 0);          // 不误伤
+    CHECK_EQ(ignore.Match("temp/f"), 1);              // (?d) 目录 → 子树忽略
+    CHECK_EQ(ignore.Match("temp"), 1);
+    CHECK_EQ(ignore.Match("README"), 1);              // (?i)
+    CHECK_EQ(ignore.Match("readme"), 1);
+    CHECK_EQ(ignore.Match("rootonly.txt"), 1);        // / 锚定根
+    CHECK_EQ(ignore.Match("sub/rootonly.txt"), 0);
+    CHECK_EQ(ignore.Match("abc"), 1);                 // a?c
+    CHECK_EQ(ignore.Match("a/c"), 0);                 // ? 不跨 /
+    CHECK_EQ(ignore.Match("by"), 1);                  // [!x]y
+    CHECK_EQ(ignore.Match("xy"), 0);
+    CHECK_EQ(ignore.Match("x/deep.txt"), 1);          // **/deep.txt
+    CHECK_EQ(ignore.Match("deep.txt"), 1);
+    CHECK_EQ(ignore.Match("~$office.xlsx"), 1);       // 内置
+    CHECK_EQ(ignore.Match("x/.DS_Store"), 1);
+    CHECK_EQ(ignore.Match("Thumbs.db"), 1);
+    CHECK_EQ(ignore.Match("normal.txt"), 0);
+
+    // 旧 JSON 数组列格式兼容
+    CHECK_EQ(CSyncIgnore::ColumnToText("[\"*.log\",\"x\"]"),
+             std::string("*.log\nx"));
+    CHECK_EQ(CSyncIgnore::ColumnToText("*.log"), std::string("*.log"));}
+
+TEST_CASE(Sync_Ignore_Filtering) {
+    ScopedEnv env;
+    CHECK(env.fsOk);
+    CHECK(env.syncOk);
+
+    std::string error;
+    CHECK(env.fs.Mkdir("@private", "admin", "w", nullptr, error));
+    CHECK(env.fs.WriteFile("@private", "admin", "w/keep.txt", "k", "", nullptr, error));
+    CHECK(env.fs.WriteFile("@private", "admin", "w/drop.log", "d", "", nullptr, error));
+    CHECK(env.fs.Mkdir("@private", "admin", "w/.git", nullptr, error));
+    CHECK(env.fs.WriteFile("@private", "admin", "w/.git/x", "x", "", nullptr, error));
+
+    std::string token;
+    SyncDevice device;
+    CHECK(env.sync.CreateDevice("admin", "laptop", "linux", token, device, error));
+    SyncFolder folder;
+    // 旧 JSON 数组格式（兼容既有客户端）
+    CHECK(env.sync.CreateFolder("admin", "w", "@private", "w", "two-way",
+                                "[\"*.log\",\".git\"]", folder, error));
+
+    // 清单：忽略项被过滤（保留配对根目录行与普通文件）
+    std::vector<SyncManifestItem> items;
+    std::string nextAfter;
+    bool hasMore = false;
+    CHECK(env.sync.Manifest(device, folder.id, "", 100, items, nextAfter, hasMore,
+                            error));
+    CHECK(!hasMore);
+    CHECK_EQ(items.size(), static_cast<size_t>(2));
+    for(const auto& item : items) {
+        CHECK(item.relPath != std::string("w/drop.log"));
+        CHECK(item.relPath != std::string("w/.git"));
+    }
+
+    // 增量：忽略项被过滤，但游标推进到最新
+    CHECK(env.fs.WriteFile("@private", "admin", "w/more.txt", "m", "", nullptr, error));
+    std::vector<SyncChangeItem> changes;
+    int64_t cursor = 0;
+    bool reset = false;
+    CHECK(env.sync.Changes(device, folder.id, 0, 100, changes, cursor, hasMore, reset,
+                           error));
+    CHECK(!reset);
+    CHECK(cursor > 0);
+    // 可见变更 = 目录 + keep.txt + more.txt；drop.log/.git 被过滤
+    CHECK_EQ(changes.size(), static_cast<size_t>(3));
+    for(const auto& item : changes) {
+        CHECK(item.relPath == std::string("w")
+              || item.relPath == std::string("w/keep.txt")
+              || item.relPath == std::string("w/more.txt"));
+    }
+
+    // 分页不漏项：新设备从头、limit=1（含被过滤行）逐页取完
+    std::string token2;
+    SyncDevice device2;
+    CHECK(env.sync.CreateDevice("admin", "pc", "linux", token2, device2, error));
+    std::vector<SyncChangeItem> paged;
+    int64_t pageCursor = 0;
+    bool pageMore = false;
+    int pages = 0;
+    int64_t prev = -1;
+    CHECK(env.sync.Changes(device2, folder.id, 0, 1, paged, pageCursor, pageMore,
+                           reset, error));
+    ++pages;
+    while(pageMore && pages < 50) {
+        prev = pageCursor;
+        CHECK(env.sync.Changes(device2, folder.id, pageCursor, 1, paged, pageCursor,
+                               pageMore, reset, error));
+        CHECK(paged.empty() || paged.back().seq > prev);
+        ++pages;
+    }
+    CHECK(!pageMore);
+    CHECK(pages >= 2);
+
+    // PATCH 成 .stignore 文本格式后同样生效
+    SyncFolderPatch patch;
+    patch.ignoreJson = "*.log\nmore.txt";
+    SyncFolder updated;
+    CHECK(env.sync.UpdateFolder("admin", folder.id, patch, updated, error));
+    CHECK_EQ(updated.ignoreJson, std::string("*.log\nmore.txt"));
+    CHECK(env.sync.Manifest(device, folder.id, "", 100, items, nextAfter, hasMore,
+                            error));
+    // 新规则只滤 *.log 与 more.txt；.git 不再被忽略
+    CHECK_EQ(items.size(), static_cast<size_t>(4));
+    for(const auto& item : items) {
+        CHECK(item.relPath != std::string("w/more.txt"));
+        CHECK(item.relPath != std::string("w/drop.log"));
+    }
 }
 
 TEST_CASE(Sync_Changes_And_Manifest) {

@@ -84,7 +84,12 @@ hub 是唯一权威，单计数器即无歧义；Syncthing 需要版本向量是
 
 ## 5. 实施计划
 
-### S1 文件夹模型补齐（约 2–3 人日）
+### S1 文件夹模型补齐（已完成 ✅ 2026-12-18）
+
+落地：paused/ignore_delete 字段（schema v2）、`PATCH /folders/{id}`、
+`POST /folders/{id}/rescan`、设备令牌写方向强制（down/只读配对 403）。
+**范围修订**：同步固定为同一用户 `@private` 网盘内目录（撤掉了原计划的跨用户配对共享
+与 `share:` 根支持，`[Sync] roots` 配置移除，ping 固定返回 `@private`）。
 
 | 项 | 内容 |
 |---|---|
@@ -95,7 +100,13 @@ hub 是唯一权威，单计数器即无歧义；Syncthing 需要版本向量是
 | ping | capabilities 追加 `pause,rescan,folder-users`（旧客户端忽略未知能力，兼容） |
 | 测试 | `test_sync.cpp` 新增：PATCH/pause 后 changes 不再推送、down 配对写 403、rescan 幂等、共享可见性与写限 |
 
-### S2 忽略规则对齐 .stignore（约 3–4 人日）
+### S2 忽略规则对齐 .stignore（已完成 ✅ 2026-12-18）
+
+落地：`src/sync/sync_ignore.{h,cpp}`（glob→正则匹配器，`!`/`(?d)`/`(?i)`/`//`/`*`/`**`/`?`/`[...]`，
+无斜杠模式全层级匹配 + 祖先目录命中传播到子树，内置 `~$*`/`.DS_Store`/`Thumbs.db`）；
+`Changes`/`Manifest` 服务层过滤（分批取数保证游标/分页正确推进）；
+`PATCH /folders/{id}` 的 ignore 接受 `.stignore` 文本或旧 JSON 数组（列格式兼容读取）；
+`POST /folders/{id}/validate-ignore` 逐行校验。测试：`Sync_Ignore_Matcher`、`Sync_Ignore_Filtering`。
 
 | 项 | 内容 |
 |---|---|
