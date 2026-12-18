@@ -232,8 +232,7 @@ void CApiServer::HandleSync(uvNetPlus::Http::CHttpMsg& msg, const std::string& p
         cJSON_AddStringToObject(root, "user", user.name.c_str());
         cJSON_AddNumberToObject(root, "time", static_cast<double>(std::time(nullptr)));
         cJSON* roots = cJSON_CreateArray();
-        for(const auto& item : m_sync->Config().roots)
-            cJSON_AddItemToArray(roots, cJSON_CreateString(item.c_str()));
+        cJSON_AddItemToArray(roots, cJSON_CreateString("@private"));
         cJSON_AddItemToObject(root, "roots", roots);
         cJSON_AddNumberToObject(root, "chunkSize",
                                 static_cast<double>(m_sync->Config().chunkSize));
@@ -241,7 +240,7 @@ void CApiServer::HandleSync(uvNetPlus::Http::CHttpMsg& msg, const std::string& p
                                 m_sync->Config().maxFoldersPerUser);
         cJSON* caps = cJSON_CreateArray();
         for(const char* cap : {"changes", "manifest", "download", "versions", "ws-change",
-                               "pause", "rescan", "folder-users"})
+                               "pause", "rescan"})
             cJSON_AddItemToArray(caps, cJSON_CreateString(cap));
         cJSON_AddItemToObject(root, "capabilities", caps);
         SendJson(response, root);
@@ -326,19 +325,16 @@ void CApiServer::HandleSync(uvNetPlus::Http::CHttpMsg& msg, const std::string& p
         cJSON_Delete(root);
         return;
     }
-    // ---- 配对单项：PATCH /{id}、POST /{id}/rescan、
-    //      GET|POST /{id}/users、DELETE /{id}/users/{user}、DELETE /{id} ----
+    // ---- 配对单项：PATCH /{id}、POST /{id}/rescan、DELETE /{id} ----
     if(path.rfind("/api/sync/v1/folders/", 0) == 0) {
         std::string rest = path.substr(21);   // len("/api/sync/v1/folders/")
         const size_t slash = rest.find('/');
         const std::string idText = slash == std::string::npos ? rest : rest.substr(0, slash);
         std::string sub;
-        std::string subUser;
         if(slash != std::string::npos) {
             const std::string tail = rest.substr(slash + 1);
             const size_t slash2 = tail.find('/');
             sub = slash2 == std::string::npos ? tail : tail.substr(0, slash2);
-            subUser = slash2 == std::string::npos ? "" : tail.substr(slash2 + 1);
         }
         int64_t id = 0;
         if(!ParseId(idText, id)) {
@@ -382,76 +378,6 @@ void CApiServer::HandleSync(uvNetPlus::Http::CHttpMsg& msg, const std::string& p
             cJSON_AddNumberToObject(root, "indexed", static_cast<double>(indexed));
             SendJson(response, root);
             cJSON_Delete(root);
-            return;
-        }
-
-        if(sub == "users" && (msg.method == METHOD::POST || msg.method == METHOD::GET
-                              || msg.method == METHOD::DEL)) {
-            if(msg.method == METHOD::GET) {
-                std::vector<std::pair<std::string, bool>> users;
-                std::string error;
-                if(!m_sync->ListFolderUsers(user.name, id, users, error)) {
-                    SendError(response, 400, error.empty() ? "list users failed"
-                                                           : error.c_str());
-                    return;
-                }
-                cJSON* root = cJSON_CreateArray();
-                for(const auto& [name, canWrite] : users) {
-                    cJSON* node = cJSON_CreateObject();
-                    cJSON_AddStringToObject(node, "user", name.c_str());
-                    cJSON_AddBoolToObject(node, "canWrite", canWrite);
-                    cJSON_AddItemToArray(root, node);
-                }
-                SendJson(response, root);
-                cJSON_Delete(root);
-                return;
-            }
-            if(msg.method == METHOD::POST) {
-                cJSON* body = cJSON_Parse(msg.content.empty() ? "{}" : msg.content.c_str());
-                const std::string target = JsonString(msg.content, "user");
-                bool canWrite = true;
-                if(body != nullptr) {
-                    const cJSON* item = cJSON_GetObjectItem(body, "canWrite");
-                    if(cJSON_IsBool(item))
-                        canWrite = cJSON_IsTrue(item);
-                    cJSON_Delete(body);
-                }
-                if(target.empty()) {
-                    SendError(response, 400, "user required");
-                    return;
-                }
-                if(auto* auth = dynamic_cast<CAuthManager*>(m_app->FindModule("auth"))) {
-                    User targetUser;
-                    if(!auth->GetUser(target, targetUser)) {
-                        SendError(response, 400, "user not found");
-                        return;
-                    }
-                }
-                std::string error;
-                if(!m_sync->ShareFolder(user.name, id, target, canWrite, error)) {
-                    SendError(response, 400, error.empty() ? "share failed"
-                                                           : error.c_str());
-                    return;
-                }
-                AuditAdmin("sync.folder.share", std::to_string(id) + " -> " + target,
-                           true, canWrite ? "可写" : "只读");
-                SendOk(response, 200, "shared");
-                return;
-            }
-            // DELETE /users/{user}
-            if(subUser.empty()) {
-                SendError(response, 400, "user required");
-                return;
-            }
-            std::string error;
-            if(!m_sync->UnshareFolder(user.name, id, subUser, error)) {
-                SendError(response, 400, error.empty() ? "unshare failed"
-                                                       : error.c_str());
-                return;
-            }
-            AuditAdmin("sync.folder.unshare", std::to_string(id) + " -> " + subUser,
-                       true);
-            SendOk(response, 200, "unshared");
             return;
         }
 

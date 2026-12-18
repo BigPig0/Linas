@@ -11,9 +11,8 @@ namespace linas {
 
 class CApplication;
 
-/** 同步配置（[Sync] 段）。 */
+/** 同步配置（[Sync] 段）。同步范围固定为用户网盘 @private 下的一个区域。 */
 struct SyncConfig {
-    std::vector<std::string> roots{"@private"};   // 允许同步的根白名单
     int      maxFoldersPerUser = 20;
     uint64_t chunkSize = 8ull * 1024 * 1024;
     int      uploadExpireHours = 24;
@@ -39,7 +38,7 @@ struct SyncFolder {
     int64_t     id = 0;
     std::string owner;
     std::string name;
-    std::string root;         // @private | share:<名称>
+    std::string root;         // 固定 @private（同步只在用户网盘内）
     std::string relPath;
     std::string direction;    // two-way / up / down
     std::string ignoreJson;
@@ -135,17 +134,6 @@ public:
     bool UpdateFolder(const std::string& user, int64_t folderId,
                       const SyncFolderPatch& patch, SyncFolder& out,
                       std::string& error);
-
-    // ---- 文件夹共享（对齐 Syncthing 文件夹分享给其他设备/用户）----
-    /** owner 把文件夹共享给 targetUser（targetUser 校验由 API 层做）。 */
-    bool ShareFolder(const std::string& owner, int64_t folderId,
-                     const std::string& targetUser, bool canWrite,
-                     std::string& error);
-    bool UnshareFolder(const std::string& owner, int64_t folderId,
-                       const std::string& targetUser, std::string& error);
-    bool ListFolderUsers(const std::string& owner, int64_t folderId,
-                         std::vector<std::pair<std::string, bool>>& out,
-                         std::string& error);
 
     // ---- 增量 ----
     /**

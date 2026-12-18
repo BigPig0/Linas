@@ -12,8 +12,6 @@
 #include "module_registry.h"
 #include "random.h"
 #include "schema.h"
-#include "share.h"
-#include "share_access.h"
 #include "sql.h"
 
 namespace linas {
@@ -70,25 +68,7 @@ CSyncService::~CSyncService() {
 
 bool CSyncService::Init(CApplication& app) {
     (void)app;
-    m_config.roots.clear();
-    const std::string roots = CConfig::Get("Sync", "roots", "@private");
-    size_t pos = 0;
-    while(pos <= roots.size()) {
-        const size_t comma = roots.find(',', pos);
-        std::string item = comma == std::string::npos ? roots.substr(pos)
-                                                      : roots.substr(pos, comma - pos);
-        while(!item.empty() && (item.front() == ' ' || item.front() == '\t'))
-            item.erase(item.begin());
-        while(!item.empty() && (item.back() == ' ' || item.back() == '\t'))
-            item.pop_back();
-        if(!item.empty())
-            m_config.roots.push_back(item);
-        if(comma == std::string::npos)
-            break;
-        pos = comma + 1;
-    }
-    if(m_config.roots.empty())
-        m_config.roots.push_back("@private");
+    // 同步范围固定为用户网盘 @private；不再支持 share: 等共享根
     m_config.maxFoldersPerUser = CConfig::GetInt("Sync", "maxFoldersPerUser",
                                                  m_config.maxFoldersPerUser);
     const int chunk = CConfig::GetInt("Sync", "chunkSize",
@@ -109,8 +89,7 @@ bool CSyncService::Init(CApplication& app) {
         LINAS_ERROR("同步模块初始化失败: %s", error.c_str());
         return false;
     }
-    LINAS_INFO("同步模块就绪：白名单 %zu 项，分块 %llu 字节，保留 %d 天",
-               m_config.roots.size(),
+    LINAS_INFO("同步模块就绪：分块 %llu 字节，保留 %d 天",
                static_cast<unsigned long long>(m_config.chunkSize),
                m_config.changeRetentionDays);
     return true;
@@ -354,9 +333,9 @@ bool CSyncService::CreateFolder(const std::string& user, const std::string& name
         error = "direction 必须是 two-way/up/down";
         return false;
     }
-    if(std::find(m_config.roots.begin(), m_config.roots.end(), rootKey)
-       == m_config.roots.end()) {
-        error = "根不在同步白名单内: " + rootKey;
+    // 同步范围固定为用户网盘 @private（不支持共享根/整机目录）
+    if(rootKey != "@private") {
+        error = "同步只能在用户网盘(@private)内: " + rootKey;
         return false;
     }
     std::string rel;
@@ -368,38 +347,6 @@ bool CSyncService::CreateFolder(const std::string& user, const std::string& name
     }
     if(!rel.empty() && rel == "..") {
         error = "路径越界";
-        return false;
-    }
-
-    // ACL：@private 仅本人；共享按方向要求读/写权限
-    if(rootKey == "@private") {
-        // 本人根，无需额外校验
-    } else if(rootKey.rfind("share:", 0) == 0) {
-        const std::string shareName = rootKey.substr(6);
-        bool found = false;
-        for(const auto& share : ListShares()) {
-            if(share.name != shareName)
-                continue;
-            found = true;
-            User userInfo;
-            userInfo.name = user;
-            if(direction == "up" || direction == "two-way") {
-                if(!ShareAllowsWrite(userInfo, share, "webdav")) {
-                    error = "对该共享没有写权限";
-                    return false;
-                }
-            } else if(!ShareAllows(userInfo, share, "webdav")) {
-                error = "对该共享没有读权限";
-                return false;
-            }
-            break;
-        }
-        if(!found) {
-            error = "共享不存在: " + shareName;
-            return false;
-        }
-    } else {
-        error = "未知的根: " + rootKey;
         return false;
     }
 
@@ -463,19 +410,17 @@ bool CSyncService::ListFolders(const std::string& user, int64_t deviceId,
                                std::vector<SyncFolder>& out, std::string& error) {
     out.clear();
     error.clear();
-    // 本人拥有 + 共享给本人的文件夹；can_write 为请求者视角
+    // 本人拥有的配对；can_write 为请求者视角（owner 行由 CreateFolder 写入）
     auto rows = m_db.Query(
         "SELECT f.id,f.owner,f.name,f.root,f.rel_path,f.direction,f.ignore_json,"
         "f.created_at,COALESCE(c.cursor,0),COALESCE(f.paused,0),COALESCE(f.ignore_delete,0),"
-        "COALESCE(u.can_write,CASE WHEN f.owner='" + Escape(user) + "' THEN 1 ELSE 0 END) "
+        "COALESCE(u.can_write,1) "
         "FROM sync_folders f "
         "LEFT JOIN sync_cursors c ON c.folder_id=f.id AND c.device_id="
         + std::to_string(deviceId)
         + " LEFT JOIN sync_folder_users u ON u.folder_id=f.id AND u.user='"
         + Escape(user) + "'"
-        + " WHERE f.owner='" + Escape(user) + "' OR f.id IN "
-        "(SELECT folder_id FROM sync_folder_users WHERE user='" + Escape(user) + "')"
-        + " ORDER BY f.id ASC;");
+        + " WHERE f.owner='" + Escape(user) + "' ORDER BY f.id ASC;");
     if(rows == nullptr)
         return false;
     while(rows->Next()) {
@@ -568,72 +513,6 @@ bool CSyncService::UpdateFolder(const std::string& user, int64_t folderId,
                     + Escape(user) + "';"))
         current.canWrite = current.direction != "down";
     out = current;
-    return true;
-}
-
-bool CSyncService::ShareFolder(const std::string& owner, int64_t folderId,
-                               const std::string& targetUser, bool canWrite,
-                               std::string& error) {
-    error.clear();
-    if(targetUser.empty()) {
-        error = "缺少目标用户";
-        return false;
-    }
-    SyncFolder folder;
-    if(!GetFolder(owner, 0, folderId, folder, error))
-        return false;
-    if(folder.owner != owner) {
-        error = "仅 owner 可共享配对";
-        return false;
-    }
-    // 先删后插（与 SaveCursor 同因：UPDATE 未命中行静默成功）
-    m_db.Execute("DELETE FROM sync_folder_users WHERE folder_id="
-                 + std::to_string(folderId) + " AND user='" + Escape(targetUser) + "';");
-    if(!m_db.Execute("INSERT INTO sync_folder_users(folder_id,user,can_write) VALUES("
-                     + std::to_string(folderId) + ",'" + Escape(targetUser) + "',"
-                     + (canWrite ? "1" : "0") + ");")) {
-        error = "共享失败";
-        return false;
-    }
-    return true;
-}
-
-bool CSyncService::UnshareFolder(const std::string& owner, int64_t folderId,
-                                 const std::string& targetUser, std::string& error) {
-    error.clear();
-    SyncFolder folder;
-    if(!GetFolder(owner, 0, folderId, folder, error))
-        return false;
-    if(folder.owner != owner) {
-        error = "仅 owner 可取消共享";
-        return false;
-    }
-    if(!m_db.Execute("DELETE FROM sync_folder_users WHERE folder_id="
-                     + std::to_string(folderId) + " AND user='" + Escape(targetUser)
-                     + "';")) {
-        error = "取消共享失败";
-        return false;
-    }
-    return true;
-}
-
-bool CSyncService::ListFolderUsers(const std::string& owner, int64_t folderId,
-                                   std::vector<std::pair<std::string, bool>>& out,
-                                   std::string& error) {
-    out.clear();
-    error.clear();
-    SyncFolder folder;
-    if(!GetFolder(owner, 0, folderId, folder, error))
-        return false;
-    auto rows = m_db.Query("SELECT user,can_write FROM sync_folder_users WHERE folder_id="
-                           + std::to_string(folderId) + ";");
-    if(rows == nullptr)
-        return false;
-    while(rows->Next()) {
-        const std::string user = rows->GetString(1);
-        if(user != owner)                     // owner 行不算共享对象
-            out.emplace_back(user, rows->GetInt(2) != 0);
-    }
     return true;
 }
 

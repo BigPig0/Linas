@@ -77,7 +77,6 @@ public:
         fsOk = fs.Open(db, error);
 
         SyncConfig syncConfig;
-        syncConfig.roots = {"@private"};
         sync.SetConfig(syncConfig);
         syncOk = sync.Open(db, error);
     }
@@ -158,9 +157,10 @@ TEST_CASE(Sync_Folder_Validation) {
     CHECK_EQ(folder.relPath, std::string("notes"));
     CHECK_EQ(folder.name, std::string("notes"));
 
-    // 重复配对 / 非白名单根 / 非法方向
+    // 重复配对 / 非法根 / 非法方向
     CHECK(!env.sync.CreateFolder("admin", "dup", "@private", "notes", "two-way",
                                          "", folder, error));
+    // 同步只能在用户网盘 @private 内（不支持共享根）
     CHECK(!env.sync.CreateFolder("admin", "bad", "share:nope", "", "down", "",
                                          folder, error));
     CHECK(!env.sync.CreateFolder("admin", "bad", "@private", "", "sideways", "",
@@ -240,78 +240,6 @@ TEST_CASE(Sync_Folder_Pause_And_Update) {
     patch = SyncFolderPatch();
     patch.hasPaused = true;
     CHECK(!env.sync.UpdateFolder("bob", folder.id, patch, updated, error));
-}
-
-TEST_CASE(Sync_Folder_Sharing) {
-    ScopedEnv env;
-    CHECK(env.syncOk);
-
-    std::string error;
-    CHECK(env.fs.Mkdir("@private", "admin", "docs", nullptr, error));
-    CHECK(env.fs.WriteFile("@private", "admin", "docs/a.txt", "aaa", "", nullptr, error));
-
-    std::string token;
-    SyncDevice adminDevice;
-    CHECK(env.sync.CreateDevice("admin", "laptop", "linux", token, adminDevice, error));
-    std::string bobToken;
-    SyncDevice bobDevice;
-    CHECK(env.sync.CreateDevice("bob", "pc", "linux", bobToken, bobDevice, error));
-
-    SyncFolder folder;
-    CHECK(env.sync.CreateFolder("admin", "docs", "@private", "docs", "two-way", "[]",
-                                folder, error));
-
-    // 共享前 bob 看不到
-    std::vector<SyncFolder> bobFolders;
-    CHECK(env.sync.ListFolders("bob", bobDevice.id, bobFolders, error));
-    CHECK(bobFolders.empty());
-
-    // 非 owner 不能共享；共享未知用户名不做校验（API 层职责）
-    CHECK(!env.sync.ShareFolder("bob", folder.id, "admin", true, error));
-    CHECK(env.sync.ShareFolder("admin", folder.id, "bob", false, error));
-
-    // bob 可见（只读），且能拉增量与清单
-    CHECK(env.sync.ListFolders("bob", bobDevice.id, bobFolders, error));
-    CHECK_EQ(bobFolders.size(), static_cast<size_t>(1));
-    CHECK_EQ(bobFolders[0].owner, std::string("admin"));
-    CHECK(!bobFolders[0].canWrite);
-
-    std::vector<SyncChangeItem> changes;
-    int64_t cursor = 0;
-    bool hasMore = false;
-    bool reset = false;
-    CHECK(env.sync.Changes(bobDevice, folder.id, 0, 100, changes, cursor, hasMore,
-                           reset, error));
-    CHECK(!changes.empty());
-    std::vector<SyncManifestItem> items;
-    std::string nextAfter;
-    CHECK(env.sync.Manifest(bobDevice, folder.id, "", 100, items, nextAfter, hasMore,
-                            error));
-    bool hasA = false;
-    for(const auto& item : items) {
-        if(item.relPath == "docs/a.txt")
-            hasA = true;
-    }
-    CHECK(hasA);
-
-    // 共享列表与取消共享
-    std::vector<std::pair<std::string, bool>> users;
-    CHECK(env.sync.ListFolderUsers("admin", folder.id, users, error));
-    CHECK_EQ(users.size(), static_cast<size_t>(1));
-    CHECK_EQ(users[0].first, std::string("bob"));
-    CHECK(!users[0].second);
-    CHECK(env.sync.UnshareFolder("admin", folder.id, "bob", error));
-    CHECK(env.sync.ListFolders("bob", bobDevice.id, bobFolders, error));
-    CHECK(bobFolders.empty());
-
-    // 删除配对时共享行一并清理
-    CHECK(env.sync.ShareFolder("admin", folder.id, "bob", true, error));
-    CHECK(env.sync.DeleteFolder("admin", folder.id, error));
-    auto rows = env.sync.Db().Query(
-        "SELECT COUNT(*) FROM sync_folder_users WHERE folder_id="
-        + std::to_string(folder.id) + ";");
-    CHECK(rows != nullptr && rows->Next());
-    CHECK_EQ(rows->GetInt64(1), static_cast<int64_t>(0));
 }
 
 TEST_CASE(Sync_Changes_And_Manifest) {
