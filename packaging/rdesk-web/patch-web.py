@@ -505,10 +505,6 @@ def ensure_layout(root: Path) -> Path:
             if stale_path.is_file():
                 stale_path.unlink()
                 print(f"  [ok]   已移除退役文件 {base.name + '/' if base != root else ''}{stale}")
-    # 跳转器每次安装覆盖，与仓库版本一致
-    shell = root / "index.html"
-    shell.write_text((here / "redirect.html").read_text(encoding="utf-8")
-                     .replace("__BUILD__", BUILD), encoding="utf-8")
     shutil.copy2(here / "control-flutter.js", root / "control.js")  # 引擎引导脚本
     # 退役的壳页（早期 iframe 标签控制台），不再属于安装清单
     for stale in ("console.html", "console.js"):
