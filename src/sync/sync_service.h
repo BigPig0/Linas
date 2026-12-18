@@ -79,6 +79,7 @@ struct SyncManifestItem {
     int64_t     mtime = 0;
     std::string contentHash;
     bool        isDir = false;
+    int         blockSize = 0;   // 块尺寸（0 = 尚无块索引）
 };
 
 /**

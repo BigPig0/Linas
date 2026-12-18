@@ -677,11 +677,11 @@ bool CSyncService::Manifest(const SyncDevice& device, int64_t folderId,
         limit = 2000;
 
     const std::string owner = folder.root == "@private" ? folder.owner : std::string();
-    std::string where = " WHERE root='" + Escape(folder.root) + "' AND owner='"
-                        + Escape(owner) + "' AND deleted=0";
+    std::string where = " WHERE e.root='" + Escape(folder.root) + "' AND e.owner='"
+                        + Escape(owner) + "' AND e.deleted=0";
     if(!folder.relPath.empty()) {
         const std::string prefix = PrefixPattern(folder.relPath);
-        where += " AND (rel_path='" + Escape(folder.relPath) + "' OR rel_path LIKE '"
+        where += " AND (e.rel_path='" + Escape(folder.relPath) + "' OR e.rel_path LIKE '"
                  + Escape(prefix) + "/%' ESCAPE '!')";
     }
 
@@ -690,12 +690,14 @@ bool CSyncService::Manifest(const SyncDevice& device, int64_t folderId,
 
     std::string page = afterRel;
     while(true) {
-        auto rows = m_db.Query("SELECT rel_path,version,size,mtime,content_hash,kind "
-                               "FROM fs_entries" + where
-                               + (page.empty() ? std::string()
-                                               : " AND rel_path>'" + Escape(page) + "'")
-                               + " ORDER BY rel_path ASC LIMIT "
-                               + std::to_string(limit + 1) + ";");
+        auto rows = m_db.Query(
+            "SELECT e.rel_path,e.version,e.size,e.mtime,e.content_hash,e.kind,"
+            "COALESCE(bm.block_size,0) FROM fs_entries e "
+            "LEFT JOIN fs_block_meta bm ON bm.entry_id=e.id" + where
+            + (page.empty() ? std::string()
+                            : " AND e.rel_path>'" + Escape(page) + "'")
+            + " ORDER BY e.rel_path ASC LIMIT "
+            + std::to_string(limit + 1) + ";");
         if(rows == nullptr) {
             error = "读取清单失败";
             return false;
@@ -715,6 +717,7 @@ bool CSyncService::Manifest(const SyncDevice& device, int64_t folderId,
             item.mtime = rows->GetInt64(4);
             item.contentHash = rows->GetString(5);
             item.isDir = rows->GetInt(6) == 2;
+            item.blockSize = rows->GetInt(7);
             if(ignore.Match(item.relPath) == 1)
                 continue;
             out.push_back(item);
