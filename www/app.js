@@ -11485,6 +11485,34 @@ function lbTotal() { return LB.list ? Math.max(0, LB.list.total) : 0; }
 const LB_PV = { cache: new Map(), order: [], pending: new Map(), max: 30 };
 const LB_BLANK_GIF = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 
+/* 预览图尺寸缓存（/api/media/preview-meta，几十字节）：在图片字节到达前就算好铺满比例 */
+const LB_META = { cache: new Map(), order: [], pending: new Map(), max: 300 };
+function lbMetaOf(f) {
+  const p = f.path;
+  if (LB_META.cache.has(p)) return Promise.resolve(LB_META.cache.get(p));
+  const cur = LB_META.pending.get(p);
+  if (cur) return cur;
+  const pr = fetch('/api/media/preview-meta?src=' + encodeURIComponent(p) +
+      '&ticket=' + encodeURIComponent(state.ticket || ''))
+    .then((r) => r.ok ? r.json() : { w: 0, h: 0 })
+    .then((m) => {
+      LB_META.pending.delete(p);
+      const v = { w: Number(m && m.w) || 0, h: Number(m && m.h) || 0 };
+      if (v.w > 0 && v.h > 0) {
+        LB_META.cache.set(p, v);
+        LB_META.order.push(p);
+        while (LB_META.order.length > LB_META.max) {
+          const oldP = LB_META.order.shift();
+          LB_META.cache.delete(oldP);
+        }
+      }
+      return v;
+    })
+    .catch(() => { LB_META.pending.delete(p); return { w: 0, h: 0 }; });
+  LB_META.pending.set(p, pr);
+  return pr;
+}
+
 function lbPvUrl(path) { return LB_PV.cache.get(path) || ''; }
 
 function lbPvEvict() {
@@ -11578,6 +11606,7 @@ function lbPrefetchNeighbors(i, token) {
       const f = LB.list.itemAt(k);
       if (!f || f.kind !== 'image') continue;
       if (!LB.open || token !== LB.curToken) return;
+      lbMetaOf(f);                          // 顺带取尺寸（几十字节）
       if (LB_PV.cache.has(f.path) || LB_PV.pending.has(f.path)) continue;
       lbPvLoad(f, 'pre').catch(() => {});
     }
@@ -11653,7 +11682,18 @@ function lbRenderItem(f, i, opts = {}) {
     img.alt = '';
     img.draggable = false;
     LB.zoom = { img, scale: 1, base: 1, fit: 1, min: 0.05, max: 8, x: 0, y: 0,
-                natW: 0, natH: 0, ready: false };
+                natW: 0, natH: 0, ready: false, userSet: false };
+    img.style.visibility = 'hidden';         // 尺寸就绪前不显示，避免以原始像素大小闪一下
+    // 先取预览尺寸（几十字节）：首帧扫描到达前就按铺满比例缩放，渐进层一开始就是铺满
+    lbMetaOf(f).then((m) => {
+      if (!LB.open || token !== LB.curToken) return;
+      const z = LB.zoom;
+      if (!z || z.img !== img || z.ready) return;
+      if (m && m.w > 0 && m.h > 0) {
+        lbZoomInitDims(m.w, m.h);
+        img.style.visibility = '';
+      }
+    });
     // 切走时中止上一张仍在下载的图片（改为空白 data URI 取消网络请求）
     if (LB.curImg && LB.curImg !== img) {
       try { LB.curImg.src = LB_BLANK_GIF; } catch (e) { /* 忽略 */ }
@@ -11666,7 +11706,10 @@ function lbRenderItem(f, i, opts = {}) {
       if (!LB.open || token !== LB.curToken) return;
       blur.classList.remove('lb-show');
       img.classList.add('lb-loaded');
-      if (LB.zoom && LB.zoom.img === img) lbZoomInit();
+      if (LB.zoom && LB.zoom.img === img) {
+        lbZoomInit();                       // 用真实尺寸校正 base/fit；userSet 保留用户缩放
+        img.style.visibility = '';
+      }
       lbPrefetchNeighbors(i, token);        // 当前图加载完再预取前后邻图
     };
     img.addEventListener('load', onLoaded);
@@ -11674,6 +11717,7 @@ function lbRenderItem(f, i, opts = {}) {
       if (!LB.open || token !== LB.curToken) return;
       blur.classList.remove('lb-show');
       img.classList.add('lb-loaded');
+      img.style.visibility = '';
     });
     const blobUrl = lbPvUrl(f.path);
     if (blobUrl) {
@@ -11703,19 +11747,31 @@ function lbRenderItem(f, i, opts = {}) {
 
 /* ---------- 缩放：默认铺满/100%，按钮 + 双击 + Ctrl+滚轮，放大后拖拽平移 ---------- */
 
-function lbZoomInit() {
+/** 用已知像素尺寸初始化缩放：fit=完整铺满比例，base=默认（大图铺满/小图 100%）。
+ *  用户加载过程中已手动改过缩放（userSet）时保留其缩放与平移，不被重新铺满覆盖。 */
+function lbZoomInitDims(natW, natH) {
   const z = LB.zoom;
   if (!z || !z.img) return;
-  z.natW = z.img.naturalWidth || 0;
-  z.natH = z.img.naturalHeight || 0;
+  z.natW = natW || 0;
+  z.natH = natH || 0;
   const st = LB.stage.getBoundingClientRect();
   const fit = (z.natW > 0 && z.natH > 0 && st.width > 20 && st.height > 20)
     ? Math.min(st.width / z.natW, st.height / z.natH) : 1;
-  z.fit = Math.max(z.min, Math.min(z.max, fit));   // 铺满：完整显示（小图也放大到撑满）
-  z.base = Math.min(1, fit);                        // 默认：大图缩到铺满，小图 100%
-  z.scale = z.base;
-  z.x = 0; z.y = 0; z.ready = true;
+  z.fit = Math.max(z.min, Math.min(z.max, fit));
+  z.base = Math.min(1, fit);
+  if (!z.userSet) {
+    z.scale = z.base;
+    z.x = 0; z.y = 0;
+  }
+  z.ready = true;
   lbZoomApply();
+}
+
+function lbZoomInit() {
+  const z = LB.zoom;
+  if (!z || !z.img) return;
+  lbZoomInitDims(z.img.naturalWidth || z.natW || 0,
+                 z.img.naturalHeight || z.natH || 0);
 }
 
 function lbZoomApply() {
@@ -11740,7 +11796,13 @@ function lbZoomSetScale(ns, cx, cy) {
   const z = LB.zoom;
   if (!z || !z.img || !z.ready) return;
   ns = Math.max(z.min, Math.min(z.max, ns));
+  z.userSet = true;
   const rc = z.img.getBoundingClientRect();
+  if (rc.width < 1 || rc.height < 1) {         // 图片头尚未解析完成：先设缩放
+    z.scale = ns;
+    lbZoomApply();
+    return;
+  }
   const ccx = rc.left + rc.width / 2 - z.x;   // 布局中心（屏幕坐标）
   const ccy = rc.top + rc.height / 2 - z.y;
   if (typeof cx !== 'number') { cx = ccx + z.x; cy = ccy + z.y; }

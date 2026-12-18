@@ -456,6 +456,12 @@ private:
      */
     void ServePreview(const std::string& query, uvNetPlus::Http::CHttpResponse& response);
 
+    /**
+     * 预览图尺寸（只读文件头，几十字节 JSON {w,h}）：
+     * /api/media/preview-meta?src=<原始路径>。前端在图片字节到达前即可算出铺满比例。
+     */
+    void ServePreviewMeta(const std::string& query, uvNetPlus::Http::CHttpResponse& response);
+
     /** WebSocket：连接建立回调（用于推送任务进度）。 */
     void OnWebSocket(uvNetPlus::WebSocket::CWebSocket& ws,
                      uvNetPlus::WebSocket::CWebSocketMsg& msg);

@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <memory>
 #include "application.h"
 #include "auth_manager.h"
@@ -1434,6 +1435,139 @@ void CApiServer::ServeThumb(const std::string& query, uvNetPlus::Http::CHttpResp
     }
     SendBinary(response, 200, "image/png", body,
                "Cache-Control: private, max-age=604800\r\n");
+}
+
+/** 只读文件头解析图片像素尺寸（JPEG 基线/渐进、PNG、GIF、WebP），不整读大图 */
+bool ImageDimensions(const std::string& path, int& w, int& h) {
+    w = 0; h = 0;
+    std::ifstream in(path, std::ios::binary);
+    if(!in)
+        return false;
+    unsigned char head[32] = {0};
+    in.read(reinterpret_cast<char*>(head), sizeof(head));
+    const std::streamsize got = in.gcount();
+    if(got >= 24 && head[0] == 0x89 && head[1] == 'P' && head[2] == 'N' && head[3] == 'G') {
+        w = (head[16] << 24) | (head[17] << 16) | (head[18] << 8) | head[19];
+        h = (head[20] << 24) | (head[21] << 16) | (head[22] << 8) | head[23];
+        return w > 0 && h > 0;
+    }
+    if(got >= 10 && head[0] == 'G' && head[1] == 'I' && head[2] == 'F') {
+        w = head[6] | (head[7] << 8);
+        h = head[8] | (head[9] << 8);
+        return w > 0 && h > 0;
+    }
+    if(got >= 30 && head[0] == 'R' && head[1] == 'I' && head[2] == 'F' && head[3] == 'F'
+       && head[8] == 'W' && head[9] == 'E' && head[10] == 'B' && head[11] == 'P') {
+        if(head[12] == 'V' && head[13] == 'P' && head[14] == '8' && head[15] == 'X') {
+            w = 1 + (head[24] | (head[25] << 8) | (head[26] << 16));
+            h = 1 + (head[27] | (head[28] << 8) | (head[29] << 16));
+            return true;
+        }
+        if(head[12] == 'V' && head[13] == 'P' && head[14] == '8' && head[15] == ' ') {
+            w = (head[26] | (head[27] << 8)) & 0x3FFF;
+            h = (head[28] | (head[29] << 8)) & 0x3FFF;
+            return w > 0 && h > 0;
+        }
+        if(head[12] == 'V' && head[13] == 'P' && head[14] == '8' && head[15] == 'L') {
+            const uint32_t bits = static_cast<uint32_t>(head[21])
+                | (static_cast<uint32_t>(head[22]) << 8)
+                | (static_cast<uint32_t>(head[23]) << 16)
+                | (static_cast<uint32_t>(head[24]) << 24);
+            w = static_cast<int>((bits & 0x3FFF) + 1);
+            h = static_cast<int>(((bits >> 14) & 0x3FFF) + 1);
+            return w > 0 && h > 0;
+        }
+        return false;
+    }
+    if(got < 2 || head[0] != 0xFF || head[1] != 0xD8)
+        return false;
+    // JPEG：逐段跳读到 SOF（C0-CF，除 C4/C8/CC），取高宽
+    in.clear();
+    in.seekg(2);
+    for(int guard = 0; guard < 1024 && in; ++guard) {
+        int c = in.get();
+        if(c != 0xFF)
+            continue;
+        int m = in.get();
+        while(m == 0xFF)
+            m = in.get();
+        if(m < 0)
+            break;
+        if(m == 0xD8 || m == 0x01 || (m >= 0xD0 && m <= 0xD7))
+            continue;
+        if(m == 0xD9 || m == 0xDA)
+            break;
+        unsigned char lb[2] = {0, 0};
+        if(!in.read(reinterpret_cast<char*>(lb), 2))
+            break;
+        const int len = (lb[0] << 8) | lb[1];
+        if(len < 2)
+            break;
+        const bool sof = (m >= 0xC0 && m <= 0xCF) && m != 0xC4 && m != 0xC8 && m != 0xCC;
+        if(sof) {
+            unsigned char b[5] = {0};
+            if(!in.read(reinterpret_cast<char*>(b), 5))
+                break;
+            h = (b[1] << 8) | b[2];
+            w = (b[3] << 8) | b[4];
+            return w > 0 && h > 0;
+        }
+        in.seekg(len - 2, std::ios::cur);
+    }
+    return false;
+}
+
+void CApiServer::ServePreviewMeta(const std::string& query, uvNetPlus::Http::CHttpResponse& response) {
+    const std::string src = UrlDecode(QueryValue(query, "src"));
+    if(!CheckMediaPathAccess(src, false, response))
+        return;
+
+    std::error_code ec;
+    const std::string ext = [] (std::string e) {
+        for(char& c : e) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return e;
+    }(std::filesystem::path(src).extension().string());
+    const bool regular = std::filesystem::is_regular_file(src, ec);
+    const uint64_t fsize = regular ? std::filesystem::file_size(src, ec) : 0;
+
+    int w = 0, h = 0;
+    bool ok = false;
+    if(ext == ".gif" || (regular && fsize <= 200 * 1024)) {
+        ok = ImageDimensions(src, w, h);        // 预览直通原文件：尺寸即原图尺寸
+    } else {
+        int64_t mtime = 0;
+        const auto ft = std::filesystem::last_write_time(src, ec);
+        if(!ec) {
+            const auto sys = std::chrono::system_clock::now()
+                             + (ft - std::filesystem::file_time_type::clock::now());
+            mtime = static_cast<int64_t>(std::chrono::system_clock::to_time_t(sys));
+        }
+        auto* media = dynamic_cast<CMediaLibrary*>(m_app->FindModule("media"));
+        if(media != nullptr) {
+            const std::string pv = media->PreviewPath(src, mtime, static_cast<int64_t>(fsize));
+            if(std::filesystem::exists(pv, ec))
+                ok = ImageDimensions(pv, w, h);
+        }
+        if(!ok) {
+            // 预览尚未生成：按原图尺寸与 previewSize 缩放规则推算，加载完再由真实值校正
+            int ow = 0, oh = 0;
+            if(ImageDimensions(src, ow, oh)) {
+                const int pvSize = CConfig::GetInt("Media", "previewSize", 2560);
+                const int longSide = std::max(ow, oh);
+                const double s = (pvSize > 0 && longSide > pvSize)
+                                 ? static_cast<double>(pvSize) / longSide : 1.0;
+                w = std::max(1, static_cast<int>(std::lround(ow * s)));
+                h = std::max(1, static_cast<int>(std::lround(oh * s)));
+                ok = true;
+            }
+        }
+    }
+
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddNumberToObject(root, "w", ok ? w : 0);
+    cJSON_AddNumberToObject(root, "h", ok ? h : 0);
+    SendJson(response, root, 200, "Cache-Control: private, max-age=3600\r\n");
+    cJSON_Delete(root);
 }
 
 /** 看图预览任务：线程池里生成渐进式 JPEG，回调回到事件循环线程后应答。

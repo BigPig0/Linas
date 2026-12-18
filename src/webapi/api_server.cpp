@@ -1171,6 +1171,10 @@ void CApiServer::Handle(uvNetPlus::Http::CHttpMsg& msg,
         ServePreview(query, response);
         return;
     }
+    if(path == "/api/media/preview-meta") {
+        ServePreviewMeta(query, response);
+        return;
+    }
 
     if(path == "/api/disks") {
         cJSON* root = cJSON_CreateArray();
@@ -2044,7 +2048,8 @@ std::string CApiServer::NormalizePath(const std::string& rawPath) {
         "/api/logs", "/api/audit", "/api/audit/export", "/api/audit/prune",
         "/api/audit/stats", "/api/disks",
         "/api/metrics/history", "/api/media", "/api/media/file", "/api/media/albums",
-        "/api/media/thumb", "/api/media/preview", "/api/media/batch", "/api/shares", "/api/shares/update", "/api/users",
+        "/api/media/thumb", "/api/media/preview", "/api/media/preview-meta",
+        "/api/media/batch", "/api/shares", "/api/shares/update", "/api/users",
         "/api/backup/tasks", "/api/backup/tasks/update", "/api/backup/run",
         "/api/backup/cancel",
         "/api/backup/history", "/api/backup/browse", "/api/backup/download",
