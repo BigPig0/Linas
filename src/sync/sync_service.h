@@ -19,6 +19,7 @@ struct SyncConfig {
     int      changeRetentionDays = 30;
     uint64_t downloadLimit = 0;
     uint64_t uploadLimit = 0;
+    std::string syncRoot = "Sync";  // 网盘内固定同步根目录（配对只能建在其下）
 };
 
 /** 同步设备（客户端）。token 只在注册时返回一次，库中仅存 SHA-256。 */
@@ -172,6 +173,8 @@ private:
 
     CDatabase m_db;
     SyncConfig m_config;
+    CApplication* m_app = nullptr;
+    uint64_t m_maintTimer = 0;
     bool m_opened = false;
 };
 

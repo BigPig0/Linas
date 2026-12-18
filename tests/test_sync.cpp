@@ -151,15 +151,15 @@ TEST_CASE(Sync_Folder_Validation) {
     CHECK(env.sync.CreateDevice("admin", "laptop", "linux", token, device, error));
 
     SyncFolder folder;
-    CHECK(env.sync.CreateFolder("admin", "notes", "@private", "notes",
+    CHECK(env.sync.CreateFolder("admin", "notes", "@private", "Sync/notes",
                                         "two-way", "[]", folder, error));
     CHECK(folder.id > 0);
     CHECK_EQ(folder.root, std::string("@private"));
-    CHECK_EQ(folder.relPath, std::string("notes"));
+    CHECK_EQ(folder.relPath, std::string("Sync/notes"));
     CHECK_EQ(folder.name, std::string("notes"));
 
-    // 重复配对 / 非法根 / 非法方向
-    CHECK(!env.sync.CreateFolder("admin", "dup", "@private", "notes", "two-way",
+    // 重复配对 / 非法根 / 非法方向 / 必须在同步文件夹内
+    CHECK(!env.sync.CreateFolder("admin", "dup", "@private", "Sync/notes", "two-way",
                                          "", folder, error));
     // 同步只能在用户网盘 @private 内（不支持共享根）
     CHECK(!env.sync.CreateFolder("admin", "bad", "share:nope", "", "down", "",
@@ -168,6 +168,14 @@ TEST_CASE(Sync_Folder_Validation) {
                                          folder, error));
     CHECK(!env.sync.CreateFolder("admin", "bad", "@private", ".linas-tmp", "down",
                                          "", folder, error));
+    // 网盘根与同步文件夹外的目录不可配对；同步根本身可以
+    CHECK(!env.sync.CreateFolder("admin", "bad", "@private", "notes", "down", "",
+                                         folder, error));
+    CHECK(!env.sync.CreateFolder("admin", "bad", "@private", "Other/sub", "down", "",
+                                         folder, error));
+    CHECK(env.sync.CreateFolder("admin", "all", "@private", "Sync", "down", "",
+                                         folder, error));
+    CHECK(env.sync.DeleteFolder("admin", folder.id, error));
 
     std::vector<SyncFolder> folders;
     CHECK(env.sync.ListFolders("admin", device.id, folders, error));
@@ -178,8 +186,8 @@ TEST_CASE(Sync_Folder_Validation) {
     SyncConfig config = env.sync.Config();
     config.maxFoldersPerUser = 1;
     env.sync.SetConfig(config);
-    CHECK(!env.sync.CreateFolder("admin", "second", "@private", "", "down", "",
-                                         folder, error));
+    CHECK(!env.sync.CreateFolder("admin", "second", "@private", "Sync/second", "down",
+                                         "", folder, error));
 
     // 删除后游标与配对一起清掉
     CHECK(env.sync.DeleteFolder("admin", folders[0].id, error));
@@ -196,7 +204,7 @@ TEST_CASE(Sync_Folder_Pause_And_Update) {
     std::string error;
     CHECK(env.sync.CreateDevice("admin", "laptop", "linux", token, device, error));
     SyncFolder folder;
-    CHECK(env.sync.CreateFolder("admin", "notes", "@private", "notes", "two-way",
+    CHECK(env.sync.CreateFolder("admin", "notes", "@private", "Sync/notes", "two-way",
                                 "[]", folder, error));
 
     // PATCH：暂停
@@ -208,8 +216,9 @@ TEST_CASE(Sync_Folder_Pause_And_Update) {
     CHECK(updated.paused);
 
     // 暂停后 changes 返回空、游标不动
-    CHECK(env.fs.Mkdir("@private", "admin", "notes", nullptr, error));
-    CHECK(env.fs.WriteFile("@private", "admin", "notes/a.txt", "aaa", "", nullptr, error));
+    CHECK(env.fs.Mkdir("@private", "admin", "Sync", nullptr, error));
+    CHECK(env.fs.Mkdir("@private", "admin", "Sync/notes", nullptr, error));
+    CHECK(env.fs.WriteFile("@private", "admin", "Sync/notes/a.txt", "aaa", "", nullptr, error));
     std::vector<SyncChangeItem> changes;
     int64_t cursor = 0;
     bool hasMore = false;
@@ -293,18 +302,19 @@ TEST_CASE(Sync_Ignore_Filtering) {
     CHECK(env.syncOk);
 
     std::string error;
-    CHECK(env.fs.Mkdir("@private", "admin", "w", nullptr, error));
-    CHECK(env.fs.WriteFile("@private", "admin", "w/keep.txt", "k", "", nullptr, error));
-    CHECK(env.fs.WriteFile("@private", "admin", "w/drop.log", "d", "", nullptr, error));
-    CHECK(env.fs.Mkdir("@private", "admin", "w/.git", nullptr, error));
-    CHECK(env.fs.WriteFile("@private", "admin", "w/.git/x", "x", "", nullptr, error));
+    CHECK(env.fs.Mkdir("@private", "admin", "Sync", nullptr, error));
+    CHECK(env.fs.Mkdir("@private", "admin", "Sync/w", nullptr, error));
+    CHECK(env.fs.WriteFile("@private", "admin", "Sync/w/keep.txt", "k", "", nullptr, error));
+    CHECK(env.fs.WriteFile("@private", "admin", "Sync/w/drop.log", "d", "", nullptr, error));
+    CHECK(env.fs.Mkdir("@private", "admin", "Sync/w/.git", nullptr, error));
+    CHECK(env.fs.WriteFile("@private", "admin", "Sync/w/.git/x", "x", "", nullptr, error));
 
     std::string token;
     SyncDevice device;
     CHECK(env.sync.CreateDevice("admin", "laptop", "linux", token, device, error));
     SyncFolder folder;
     // 旧 JSON 数组格式（兼容既有客户端）
-    CHECK(env.sync.CreateFolder("admin", "w", "@private", "w", "two-way",
+    CHECK(env.sync.CreateFolder("admin", "w", "@private", "Sync/w", "two-way",
                                 "[\"*.log\",\".git\"]", folder, error));
 
     // 清单：忽略项被过滤（保留配对根目录行与普通文件）
@@ -316,12 +326,12 @@ TEST_CASE(Sync_Ignore_Filtering) {
     CHECK(!hasMore);
     CHECK_EQ(items.size(), static_cast<size_t>(2));
     for(const auto& item : items) {
-        CHECK(item.relPath != std::string("w/drop.log"));
-        CHECK(item.relPath != std::string("w/.git"));
+        CHECK(item.relPath != std::string("Sync/w/drop.log"));
+        CHECK(item.relPath != std::string("Sync/w/.git"));
     }
 
     // 增量：忽略项被过滤，但游标推进到最新
-    CHECK(env.fs.WriteFile("@private", "admin", "w/more.txt", "m", "", nullptr, error));
+    CHECK(env.fs.WriteFile("@private", "admin", "Sync/w/more.txt", "m", "", nullptr, error));
     std::vector<SyncChangeItem> changes;
     int64_t cursor = 0;
     bool reset = false;
@@ -332,9 +342,9 @@ TEST_CASE(Sync_Ignore_Filtering) {
     // 可见变更 = 目录 + keep.txt + more.txt；drop.log/.git 被过滤
     CHECK_EQ(changes.size(), static_cast<size_t>(3));
     for(const auto& item : changes) {
-        CHECK(item.relPath == std::string("w")
-              || item.relPath == std::string("w/keep.txt")
-              || item.relPath == std::string("w/more.txt"));
+        CHECK(item.relPath == std::string("Sync/w")
+              || item.relPath == std::string("Sync/w/keep.txt")
+              || item.relPath == std::string("Sync/w/more.txt"));
     }
 
     // 分页不漏项：新设备从头、limit=1（含被过滤行）逐页取完
@@ -370,8 +380,8 @@ TEST_CASE(Sync_Ignore_Filtering) {
     // 新规则只滤 *.log 与 more.txt；.git 不再被忽略
     CHECK_EQ(items.size(), static_cast<size_t>(4));
     for(const auto& item : items) {
-        CHECK(item.relPath != std::string("w/more.txt"));
-        CHECK(item.relPath != std::string("w/drop.log"));
+        CHECK(item.relPath != std::string("Sync/w/more.txt"));
+        CHECK(item.relPath != std::string("Sync/w/drop.log"));
     }
 }
 
@@ -480,13 +490,14 @@ TEST_CASE(Sync_Blocks_Index_Backfill) {
     CHECK(env.syncOk);
 
     std::string error;
-    CHECK(env.fs.Mkdir("@private", "admin", "d", nullptr, error));
-    CHECK(env.fs.WriteFile("@private", "admin", "d/f.bin", std::string(500 * 1024, 'x'),
+    CHECK(env.fs.Mkdir("@private", "admin", "Sync", nullptr, error));
+    CHECK(env.fs.Mkdir("@private", "admin", "Sync/d", nullptr, error));
+    CHECK(env.fs.WriteFile("@private", "admin", "Sync/d/f.bin", std::string(500 * 1024, 'x'),
                            "", nullptr, error));
 
     // 写路径自动生成块索引
     FsEntry entry;
-    CHECK(env.fs.Stat("@private", "admin", "d/f.bin", entry, error));
+    CHECK(env.fs.Stat("@private", "admin", "Sync/d/f.bin", entry, error));
     CHECK(entry.id > 0);
     int blockSize = 0;
     std::vector<FsBlock> blocks;
@@ -502,7 +513,7 @@ TEST_CASE(Sync_Blocks_Index_Backfill) {
     SyncDevice device;
     CHECK(env.sync.CreateDevice("admin", "laptop", "linux", token, device, error));
     SyncFolder folder;
-    CHECK(env.sync.CreateFolder("admin", "d", "@private", "d", "two-way", "[]",
+    CHECK(env.sync.CreateFolder("admin", "d", "@private", "Sync/d", "two-way", "[]",
                                 folder, error));
     std::vector<SyncManifestItem> items;
     std::string nextAfter;
@@ -511,7 +522,7 @@ TEST_CASE(Sync_Blocks_Index_Backfill) {
                             error));
     bool sawFile = false;
     for(const auto& item : items) {
-        if(item.relPath == "d/f.bin") {
+        if(item.relPath == "Sync/d/f.bin") {
             sawFile = true;
             CHECK_EQ(item.blockSize, 128 * 1024);
         }
@@ -519,10 +530,10 @@ TEST_CASE(Sync_Blocks_Index_Backfill) {
     CHECK(sawFile);
 
     // 改名后条目 id 不变、块索引复用（不重算）
-    CHECK(env.fs.Rename("@private", "admin", "d/f.bin", "d/g.bin", false, nullptr,
+    CHECK(env.fs.Rename("@private", "admin", "Sync/d/f.bin", "Sync/d/g.bin", false, nullptr,
                         error));
     FsEntry moved;
-    CHECK(env.fs.Stat("@private", "admin", "d/g.bin", moved, error));
+    CHECK(env.fs.Stat("@private", "admin", "Sync/d/g.bin", moved, error));
     CHECK_EQ(moved.id, entry.id);
     std::vector<FsBlock> blocks2;
     int bs2 = 0;
@@ -540,12 +551,13 @@ TEST_CASE(Sync_ModifiedBy) {
     env.fs.SetActorProvider([]() -> std::string { return "laptop"; });
 
     std::string error;
-    CHECK(env.fs.Mkdir("@private", "admin", "m", nullptr, error));
-    CHECK(env.fs.WriteFile("@private", "admin", "m/a.txt", "aaa", "", nullptr, error));
+    CHECK(env.fs.Mkdir("@private", "admin", "Sync", nullptr, error));
+    CHECK(env.fs.Mkdir("@private", "admin", "Sync/m", nullptr, error));
+    CHECK(env.fs.WriteFile("@private", "admin", "Sync/m/a.txt", "aaa", "", nullptr, error));
 
     // fs_entries.modified_by 记录设备名
     FsEntry entry;
-    CHECK(env.fs.Stat("@private", "admin", "m/a.txt", entry, error));
+    CHECK(env.fs.Stat("@private", "admin", "Sync/m/a.txt", entry, error));
     CHECK_EQ(entry.modifiedBy, std::string("laptop"));
 
     // fs_changes.device_id 同步记录
@@ -553,7 +565,7 @@ TEST_CASE(Sync_ModifiedBy) {
     SyncDevice device;
     CHECK(env.sync.CreateDevice("admin", "laptop", "linux", token, device, error));
     SyncFolder folder;
-    CHECK(env.sync.CreateFolder("admin", "m", "@private", "m", "two-way", "[]",
+    CHECK(env.sync.CreateFolder("admin", "m", "@private", "Sync/m", "two-way", "[]",
                                 folder, error));
     std::vector<SyncChangeItem> changes;
     int64_t cursor = 0;
@@ -574,9 +586,9 @@ TEST_CASE(Sync_ModifiedBy) {
     env.fs.SetActorProvider([]() -> std::string { return ""; });
     FsEntry out;
     int64_t indexed = 0;
-    CHECK(env.fs.IndexTree("@private", "admin", "m", &indexed, error));
+    CHECK(env.fs.IndexTree("@private", "admin", "Sync/m", &indexed, error));
     FsEntry again;
-    CHECK(env.fs.Stat("@private", "admin", "m/a.txt", again, error));
+    CHECK(env.fs.Stat("@private", "admin", "Sync/m/a.txt", again, error));
     // 未变条目不重建索引；内容一致时 modified_by 保持 laptop
     CHECK_EQ(again.modifiedBy, std::string("laptop"));
 
@@ -587,12 +599,21 @@ TEST_CASE(Sync_ModifiedBy) {
                             error));
     bool sawManifestBy = false;
     for(const auto& item : items) {
-        if(item.relPath == "m/a.txt") {
+        if(item.relPath == "Sync/m/a.txt") {
             CHECK_EQ(item.by, std::string("laptop"));
             sawManifestBy = true;
         }
     }
     CHECK(sawManifestBy);
+
+    // 版本历史 by：设备覆盖写产生快照，createdBy=设备名
+    env.fs.SetActorProvider([]() -> std::string { return "laptop"; });
+    CHECK(env.fs.WriteFile("@private", "admin", "Sync/m/a.txt", "aaa2", "", nullptr,
+                           error));
+    std::vector<FsVersion> versions;
+    CHECK(env.fs.ListVersions("@private", "admin", "Sync/m/a.txt", versions, error));
+    CHECK(!versions.empty());
+    CHECK_EQ(versions.back().createdBy, std::string("laptop"));
 }
 
 TEST_CASE(Sync_Folder_Stats) {
@@ -601,17 +622,18 @@ TEST_CASE(Sync_Folder_Stats) {
     CHECK(env.syncOk);
 
     std::string error;
-    CHECK(env.fs.Mkdir("@private", "admin", "s", nullptr, error));
-    CHECK(env.fs.WriteFile("@private", "admin", "s/a.txt", "1", "", nullptr, error));
-    CHECK(env.fs.WriteFile("@private", "admin", "s/b.txt", "22", "", nullptr, error));
-    CHECK(env.fs.WriteFile("@private", "admin", "s/c.bin", std::string(100, '3'), "",
+    CHECK(env.fs.Mkdir("@private", "admin", "Sync", nullptr, error));
+    CHECK(env.fs.Mkdir("@private", "admin", "Sync/s", nullptr, error));
+    CHECK(env.fs.WriteFile("@private", "admin", "Sync/s/a.txt", "1", "", nullptr, error));
+    CHECK(env.fs.WriteFile("@private", "admin", "Sync/s/b.txt", "22", "", nullptr, error));
+    CHECK(env.fs.WriteFile("@private", "admin", "Sync/s/c.bin", std::string(100, '3'), "",
                            nullptr, error));
 
     std::string token;
     SyncDevice device;
     CHECK(env.sync.CreateDevice("admin", "laptop", "linux", token, device, error));
     SyncFolder folder;
-    CHECK(env.sync.CreateFolder("admin", "s", "@private", "s", "two-way", "[]",
+    CHECK(env.sync.CreateFolder("admin", "s", "@private", "Sync/s", "two-way", "[]",
                                 folder, error));
 
     // 初始：全局 3 文件 / 103 字节；未拉取 = mkdir + 3 写入 = 4 条
@@ -643,15 +665,16 @@ TEST_CASE(Sync_Changes_And_Manifest) {
     CHECK(env.syncOk);
 
     std::string error;
-    CHECK(env.fs.Mkdir("@private", "admin", "sub", nullptr, error));
+    CHECK(env.fs.Mkdir("@private", "admin", "Sync", nullptr, error));
+    CHECK(env.fs.Mkdir("@private", "admin", "Sync/sub", nullptr, error));
     CHECK(env.fs.WriteFile("@private", "admin", "a.txt", "aaa", "", nullptr, error));
-    CHECK(env.fs.WriteFile("@private", "admin", "sub/b.txt", "bbb", "", nullptr, error));
+    CHECK(env.fs.WriteFile("@private", "admin", "Sync/sub/b.txt", "bbb", "", nullptr, error));
 
     std::string token;
     SyncDevice device;
     CHECK(env.sync.CreateDevice("admin", "laptop", "linux", token, device, error));
     SyncFolder folder;
-    CHECK(env.sync.CreateFolder("admin", "sub", "@private", "sub", "two-way",
+    CHECK(env.sync.CreateFolder("admin", "sub", "@private", "Sync/sub", "two-way",
                                         "[]", folder, error));
 
     // 清单：只含 sub 前缀，按路径升序
@@ -664,7 +687,7 @@ TEST_CASE(Sync_Changes_And_Manifest) {
     bool hasB = false;
     bool hasA = false;
     for(const auto& item : items) {
-        if(item.relPath == "sub/b.txt") {
+        if(item.relPath == "Sync/sub/b.txt") {
             hasB = true;
             CHECK(!item.isDir);
             CHECK_EQ(item.contentHash.size(), static_cast<size_t>(64));
@@ -684,7 +707,7 @@ TEST_CASE(Sync_Changes_And_Manifest) {
     CHECK(!first.empty());
 
     // 增量：create（sub、sub/b.txt）+ 覆盖写 update
-    CHECK(env.fs.WriteFile("@private", "admin", "sub/b.txt", "bbb2", "", nullptr, error));
+    CHECK(env.fs.WriteFile("@private", "admin", "Sync/sub/b.txt", "bbb2", "", nullptr, error));
     std::vector<SyncChangeItem> changes;
     int64_t cursor = 0;
     bool reset = false;
@@ -695,8 +718,8 @@ TEST_CASE(Sync_Changes_And_Manifest) {
     CHECK(cursor > 0);
     bool sawUpdate = false;
     for(const auto& item : changes) {
-        CHECK(item.relPath.rfind("sub", 0) == 0);
-        if(item.relPath == "sub/b.txt" && item.op == "update")
+        CHECK(item.relPath.rfind("Sync/sub", 0) == 0);
+        if(item.relPath == "Sync/sub/b.txt" && item.op == "update")
             sawUpdate = true;
     }
     CHECK(sawUpdate);
@@ -711,15 +734,15 @@ TEST_CASE(Sync_Changes_And_Manifest) {
     CHECK_EQ(next, cursor);
 
     // 改名：old_rel_path 也命中前缀
-    CHECK(env.fs.Rename("@private", "admin", "sub/b.txt", "sub/c.txt", false, nullptr, error));
+    CHECK(env.fs.Rename("@private", "admin", "Sync/sub/b.txt", "Sync/sub/c.txt", false, nullptr, error));
     CHECK(env.sync.Changes(device, folder.id, cursor, 100, changes, cursor,
                                    hasMore, reset, error));
     bool sawRename = false;
     for(const auto& item : changes) {
         if(item.op == "rename") {
             sawRename = true;
-            CHECK_EQ(item.oldRelPath, std::string("sub/b.txt"));
-            CHECK_EQ(item.relPath, std::string("sub/c.txt"));
+            CHECK_EQ(item.oldRelPath, std::string("Sync/sub/b.txt"));
+            CHECK_EQ(item.relPath, std::string("Sync/sub/c.txt"));
         }
     }
     CHECK(sawRename);

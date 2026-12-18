@@ -237,6 +237,7 @@ void CApiServer::HandleSync(uvNetPlus::Http::CHttpMsg& msg, const std::string& p
         cJSON_AddNumberToObject(root, "time", static_cast<double>(std::time(nullptr)));
         cJSON* roots = cJSON_CreateArray();
         cJSON_AddItemToArray(roots, cJSON_CreateString("@private"));
+        cJSON_AddStringToObject(root, "syncRoot", m_sync->Config().syncRoot.c_str());
         cJSON_AddItemToObject(root, "roots", roots);
         cJSON_AddNumberToObject(root, "chunkSize",
                                 static_cast<double>(m_sync->Config().chunkSize));
@@ -307,6 +308,13 @@ void CApiServer::HandleSync(uvNetPlus::Http::CHttpMsg& msg, const std::string& p
         }
         SyncFolder folder;
         std::string error;
+        // 固定同步根目录引导（幂等；已存在则忽略）
+        const std::string syncRoot = m_sync->Config().syncRoot;
+        if(m_fs != nullptr) {
+            CFsUserScope fsScope(user);
+            std::string bootError;
+            m_fs->Mkdir("@private", user.name, syncRoot, nullptr, bootError);
+        }
         if(!m_sync->CreateFolder(user.name, name, rootKey, relPath, direction, ignore,
                                  folder, error)) {
             AuditAdmin("sync.folder.create", rootKey + ":" + relPath, false, error);

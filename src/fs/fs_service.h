@@ -219,6 +219,12 @@ public:
         m_actorProvider = std::move(provider);
     }
 
+    /**
+     * 例行维护：清理过期变更日志与失效块索引（同步模块每日调度）。
+     * @param journalCutoffTs 早于该时间戳的 fs_changes 行删除
+     */
+    bool Maintain(int64_t journalCutoffTs, std::string& error);
+
     /** 同步一个目录的直属子项到索引（供对账复用）。 */
     bool SyncDirectory(const std::string& rootKey, const std::string& owner,
                        const std::string& relPath, std::string& error);

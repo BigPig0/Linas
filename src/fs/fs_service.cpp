@@ -667,7 +667,10 @@ bool CFileService::SnapshotExisting(const std::string& rootAbs, const FsEntry& e
                                     const std::string& reason, std::string& error) {
     if(entry.id <= 0 || entry.version <= 0)
         return true;
-    return m_versions.Snapshot(rootAbs, entry, absPath, reason, "api",
+    // 版本历史 by：当前请求写入方（设备名）；无上下文（对账/系统）记为 system
+    const std::string actor = m_actorProvider ? m_actorProvider() : std::string();
+    return m_versions.Snapshot(rootAbs, entry, absPath, reason,
+                               actor.empty() ? "system" : actor,
                                m_config.maxVersions, m_config.maxVersionAgeDays, error);
 }
 
@@ -728,6 +731,20 @@ bool CFileService::IndexCommitted(const std::string& rootKey, const std::string&
             LINAS_WARN("块索引计算失败 %s/%s: %s", rootKey.c_str(), relPath.c_str(),
                        blockError.c_str());
     }
+    return true;
+}
+
+bool CFileService::Maintain(int64_t journalCutoffTs, std::string& error) {
+    // 变更日志按保留期清理（同步 reset 语义与该保留期对齐）
+    if(!m_journal.Prune(journalCutoffTs, error)) {
+        error = "清理变更日志失败: " + error;
+        return false;
+    }
+    // 块索引清理：墓碑/已删/孤儿条目的块行不再被 manifest/blocks 使用
+    m_db.Execute("DELETE FROM fs_blocks WHERE entry_id NOT IN "
+                 "(SELECT id FROM fs_entries WHERE deleted=0);");
+    m_db.Execute("DELETE FROM fs_block_meta WHERE entry_id NOT IN "
+                 "(SELECT id FROM fs_entries WHERE deleted=0);");
     return true;
 }
 

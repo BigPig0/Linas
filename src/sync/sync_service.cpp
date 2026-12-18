@@ -8,6 +8,7 @@
 #include "config.h"
 #include "crypto/sha256.h"
 #include "fs_path.h"
+#include "fs_service.h"
 #include "log.h"
 #include "module_registry.h"
 #include "random.h"
@@ -68,10 +69,20 @@ CSyncService::~CSyncService() {
 }
 
 bool CSyncService::Init(CApplication& app) {
-    (void)app;
+    m_app = &app;
     // 同步范围固定为用户网盘 @private；不再支持 share: 等共享根
     m_config.maxFoldersPerUser = CConfig::GetInt("Sync", "maxFoldersPerUser",
                                                  m_config.maxFoldersPerUser);
+    // 网盘内固定同步根目录（相对 @private；拒绝含路径分隔符/内部名）
+    {
+        std::string root = CConfig::Get("Sync", "root", m_config.syncRoot);
+        while(!root.empty() && (root.back() == '/' || root.back() == ' '))
+            root.pop_back();
+        if(root.empty() || root.find('/') != std::string::npos
+           || root == "." || root == ".." || CFsPath::IsInternal(root))
+            root = "Sync";
+        m_config.syncRoot = root;
+    }
     const int chunk = CConfig::GetInt("Sync", "chunkSize",
                                       static_cast<int>(m_config.chunkSize));
     if(chunk >= 256 * 1024)
@@ -90,6 +101,18 @@ bool CSyncService::Init(CApplication& app) {
         LINAS_ERROR("同步模块初始化失败: %s", error.c_str());
         return false;
     }
+    // 每日例行维护（变更日志保留清理 + 块索引清理）；retention 与本模块一致
+    if(auto* fs = dynamic_cast<CFileService*>(app.FindModule("fs"))) {
+        m_maintTimer = app.Scheduler().Every(
+            24ULL * 3600 * 1000, [fs, this]() {
+                std::string maintError;
+                const int64_t cutoff = Now() - static_cast<int64_t>(
+                    std::max(1, m_config.changeRetentionDays)) * 86400;
+                if(!fs->Maintain(cutoff, maintError))
+                    LINAS_WARN("同步例行维护失败: %s", maintError.c_str());
+            },
+            5ULL * 60 * 1000);
+    }
     LINAS_INFO("同步模块就绪：分块 %llu 字节，保留 %d 天",
                static_cast<unsigned long long>(m_config.chunkSize),
                m_config.changeRetentionDays);
@@ -97,6 +120,10 @@ bool CSyncService::Init(CApplication& app) {
 }
 
 void CSyncService::Stop() {
+    if(m_maintTimer != 0 && m_app != nullptr) {
+        m_app->Scheduler().Cancel(m_maintTimer);
+        m_maintTimer = 0;
+    }
     Close();
 }
 
@@ -348,6 +375,11 @@ bool CSyncService::CreateFolder(const std::string& user, const std::string& name
     }
     if(!rel.empty() && rel == "..") {
         error = "路径越界";
+        return false;
+    }
+    // 配对必须位于固定同步根目录内（网盘根/其它目录不可配对）
+    if(!(rel == m_config.syncRoot || rel.rfind(m_config.syncRoot + "/", 0) == 0)) {
+        error = "同步配对必须在同步文件夹内: " + m_config.syncRoot;
         return false;
     }
 
