@@ -22,6 +22,8 @@ triggers:
 strategy:
   # 同一流水线不并行：前一次未结束时后续触发等待，避免互相拖慢
   blocking: true
+  # 冷启动全量依赖 + 打包的上限；避免异常任务持续消耗时长
+  stepTimeout: 180
 stages:
   - name: build-and-publish
     displayName: 构建发行包并发布

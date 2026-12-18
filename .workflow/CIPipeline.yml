@@ -1,12 +1,15 @@
 # ============================================================
-# Gitee Go 流水线：push / PR 构建 + 测试
+# Gitee Go 流水线：按需构建 + 测试
 #
 # 与 .github/workflows/ci.yml 同样的步骤：build-deps.sh 构建依赖
 # → cmake 构建 Linas → ctest 测试。产物不发布，仅做回归门禁。
 #
-# 依赖缓存：首次运行会完整构建第三方依赖（约 1-3 小时，-j1）；
-# 建议在 Gitee Go 网页端该步骤的「构建缓存」里开启缓存目录 ~/install
-# （构建成功才上传缓存，30 天有效，命中后仅需构建 Linas 本体）。
+# Gitee Go 免费构建时长有限：普通 push 不再自动触发；需要 Gitee CI 时
+# 在网页端手动运行，或推一个 Commit Message 含 [gitee-ci] 的提交。
+# 日常回归以 GitHub Actions 为准。
+#
+# 依赖缓存：构建成功后缓存 /root/install（build-deps.sh 安装前缀）；
+# 命中后只需构建 Linas 本体。失败不会上传缓存，所以冷启动请留足时长。
 # ============================================================
 version: '1.0'
 name: linas-ci
@@ -17,13 +20,15 @@ triggers:
     branches:
       include:
         - main
-  pull_request:
-    branches:
+    # 防止每次 push 都烧掉 Gitee 构建时长；需要自动跑时提交信息带 [gitee-ci]
+    commitMessages:
       include:
-        - main
+        - '^\[gitee-ci\]'
 strategy:
   # 同一流水线不并行：前一次未结束时后续触发等待，避免互相拖慢
   blocking: true
+  # 冷启动全量依赖 + Linas 测试的上限；避免异常任务持续消耗时长
+  stepTimeout: 180
 stages:
   - name: build-and-test
     displayName: 构建与测试
