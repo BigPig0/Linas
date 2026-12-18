@@ -2,7 +2,7 @@
 """下载 RustDesk 官方 Web 客户端引擎到本地（不依赖官方页面地址）。
 
 只取 canvas Web 客户端需要的 js/dist/index.js + vendor.js、libs 和我们的
-legacy.html/control-legacy.js；不取 Flutter 的 main.dart.js/CanvasKit/资源。
+不取 Flutter 的 main.dart.js/CanvasKit/资源。
 输出目录：$HOME/install/share/linas/rdesk-web
 """
 import json, os, shutil, sys, urllib.request
@@ -43,9 +43,5 @@ for rel in FILES:
     except Exception as e:
         fail += 1
         print(f'fail {rel}: {e}', file=sys.stderr)
-
-# 我们的页面/引导脚本
-for name in ('legacy.html', 'control-legacy.js'):
-    shutil.copy2(HERE / name, DEST / name)
 
 print(f'web client: {ok} files ok, {fail} failed, dest={DEST}')

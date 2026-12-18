@@ -475,12 +475,13 @@ CONSOLE_MARKER = "linas-console"
 REDIRECT_MARKER = "rdesk-web 入口跳转器"
 
 def ensure_layout(root: Path) -> Path:
-    """引擎页 = www 根上的 rdesk.html（URL /linas/rdesk.html）；资产仍在 rdesk-web/。
-    页内 <base href=\"/rdesk-web/\"> 是站点根绝对路径，页面搬移无需改资源引用；
-    index.html 仍是跳转器。旧地址 /rdesk-web/remote.html 不再兼容（文件清除）。
-    注意：root 参数是 www/rdesk-web，引擎页写在 root.parent（www 根）。"""
-    engine = root.parent / "rdesk.html"
+    """引擎页定位（兼容两种部署形态）：
+    部署树：www/rdesk.html 与资产同层（root 本身）；
+    仓库树：Linas/rdesk.html 在 www 上级（root.parent），资产仍在 www/rdesk-web/。
+    index.html（rdesk-web/ 下）仍是跳转器。旧地址 remote.html 不再兼容（文件清除）。"""
     here = Path(__file__).resolve().parent
+    engine = (root / "rdesk.html") if (root / "rdesk.html").is_file() \
+        else (root.parent / "rdesk.html")
     if not engine.is_file():
         # 旧安装：引擎页在 rdesk-web/remote.html → 移到根上的 rdesk.html
         old = root / "remote.html"
@@ -494,17 +495,16 @@ def ensure_layout(root: Path) -> Path:
                                       and REDIRECT_MARKER not in old_index_text):
             old_index.replace(engine)
             print("  [ok]   index.html -> rdesk.html（引擎页改名）")
-    else:
-        # 旧地址兼容已取消：清除迁移残留
-        for stale in ("remote.html", "remote.html.gz"):
-            stale_path = root / stale
+    # 退役清理（迁移残留 + 官方 Service Worker：0 引用，残留 SW 会缓存
+    # 旧版引擎资源，造成更新不生效/回退）——两形态都执行
+    for stale in ("remote.html", "remote.html.gz",
+                  "flutter_service_worker.js", "flutter_service_worker.js.gz"):
+        # 退役文件可能位于 www 根（部署形态）或 rdesk-web/ 下（仓库形态）
+        for base in (root, root / "rdesk-web"):
+            stale_path = base / stale
             if stale_path.is_file():
                 stale_path.unlink()
-                print(f"  [ok]   已移除旧地址文件 {stale}")
-    # 跳转器每次安装覆盖，与仓库版本一致
-    shell = root / "index.html"
-    shell.write_text((here / "redirect.html").read_text(encoding="utf-8")
-                     .replace("__BUILD__", BUILD), encoding="utf-8")
+                print(f"  [ok]   已移除退役文件 {base.name + '/' if base != root else ''}{stale}")
     # 跳转器每次安装覆盖，与仓库版本一致
     shell = root / "index.html"
     shell.write_text((here / "redirect.html").read_text(encoding="utf-8")
@@ -656,6 +656,9 @@ def patch_engine_page(engine: Path) -> None:
     if SPIN_OLD in text:
         text = text.replace(SPIN_OLD, SPIN_NEW, 1)
     text = text.replace('>RustDesk Web Client V2 Preview<', '>Linas 远程桌面 · 加载中<')
+    # 官方 spinner 的死 CSS/动画（加载屏已换自绘圆环，这些规则不再被使用）
+    text = re.sub(r'\n\s*\.ant-spin[^{]*\{[^}]*\}', '', text)
+    text = re.sub(r'\n\s*@(?:-webkit-)?keyframes antRotate\s*\{(?:[^{}]*\{[^}]*\})*[^{}]*\}', '', text)
     # 清理旧版本误注入注释的 app-name（幂等修复）
     text = text.replace("local-assets = Y\napp-name = Linas` (or", "local-assets = Y` (or", 1)
     text = text.replace("<title>RustDesk</title>", "<title>远程桌面</title>")
