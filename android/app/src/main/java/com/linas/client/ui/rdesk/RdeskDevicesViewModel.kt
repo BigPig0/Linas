@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.linas.api.RdeskAddressEntry
 import com.linas.api.RdeskPeer
 import com.linas.client.AppContainer
 import com.linas.client.LinasApp
@@ -18,6 +19,8 @@ import kotlinx.coroutines.launch
 data class RdeskDevicesUiState(
     val loading: Boolean = true,
     val peers: List<RdeskPeer> = emptyList(),
+    /** 当前用户同步到服务端的官方地址簿（与设备列表分开展示）。 */
+    val addressBook: List<RdeskAddressEntry> = emptyList(),
     /** 已有免密凭据的设备 → 直接连接，不必再输密码。 */
     val savedCredentials: Set<String> = emptySet(),
     val error: String? = null,
@@ -44,10 +47,12 @@ class RdeskDevicesViewModel(
             try {
                 val peers = container.api.rdeskPeers().peers
                 val creds = runCatching { container.api.rdeskCredentials() }.getOrDefault(emptyMap())
+                val book = runCatching { container.api.rdeskAddressBook() }.getOrDefault(emptyList())
                 _state.update {
                     it.copy(
                         loading = false,
                         peers = peers,
+                        addressBook = book,
                         savedCredentials = creds.keys,
                     )
                 }

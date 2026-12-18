@@ -48,8 +48,9 @@ private data class SessionTarget(val peer: RdeskPeer, val password: String, val 
 /**
  * 远程桌面入口：设备列表 → 连接页。
  *
- * 只使用普通用户可访问的两个接口：`/api/rdesk/peers`（自己的设备）与
- * `/api/rdesk/credentials`（自己的免密 hash）。没有免密 hash 时要求输密码。
+ * 只使用普通用户可访问的接口：`/api/rdesk/peers`（自己的设备）、
+ * `/api/rdesk/addressbook`（自己的官方地址簿）与 `/api/rdesk/credentials`
+ * （自己的免密 hash）。没有免密 hash 时要求输密码。
  */
 @Composable
 fun RdeskDevicesScreen(
@@ -110,7 +111,9 @@ fun RdeskDevicesScreen(
             )
         }
 
-        if (!state.loading && state.error == null && state.peers.isEmpty()) {
+        if (!state.loading && state.error == null && state.peers.isEmpty() &&
+            state.addressBook.isEmpty()
+        ) {
             Text(
                 "没有可远控的设备。在被控电脑上用 RustDesk 客户端把中继服务器指向本服务器" +
                     "并登录后，这里就会出现它。",
@@ -120,46 +123,40 @@ fun RdeskDevicesScreen(
             )
         }
 
+        val connect: (RdeskPeer) -> Unit = { peer ->
+            if (state.savedCredentials.contains(peer.id)) {
+                session = SessionTarget(peer, "", System.nanoTime())
+            } else {
+                password = ""
+                askPassword = peer
+            }
+        }
+
         LazyColumn(Modifier.fillMaxSize()) {
             items(state.peers, key = { it.id }) { peer ->
-                ListItem(
-                    headlineContent = { Text(peer.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    supportingContent = {
-                        val seen = formatStamp(peer.lastSeen)
-                        Text(
-                            buildString {
-                                append("ID ").append(peer.id)
-                                if (peer.ip.isNotEmpty()) append(" · ").append(peer.ip)
-                                if (peer.online && seen.isNotEmpty()) append(" · ").append(seen)
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                    trailingContent = {
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            if (peer.busy) AssistChip(onClick = {}, label = { Text("会话中") })
-                            Text(
-                                if (peer.online) "在线" else "离线",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (peer.online) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.outline
-                                },
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth().clickable {
-                        if (state.savedCredentials.contains(peer.id)) {
-                            session = SessionTarget(peer, "", System.nanoTime())
-                        } else {
-                            password = ""
-                            askPassword = peer
-                        }
-                    },
+                RdeskPeerRow(
+                    peer = peer,
+                    onClick = { connect(peer) },
                 )
                 HorizontalDivider()
+            }
+            if (state.addressBook.isNotEmpty()) {
+                item(key = "ab-header") {
+                    Text(
+                        "地址簿",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.outline,
+                        modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp),
+                    )
+                }
+                items(state.addressBook, key = { "ab-" + it.id }) { entry ->
+                    val peer = entry.asPeer()
+                    RdeskPeerRow(
+                        peer = peer,
+                        onClick = { connect(peer) },
+                    )
+                    HorizontalDivider()
+                }
             }
         }
     }
@@ -199,4 +196,38 @@ fun RdeskDevicesScreen(
             },
         )
     }
+}
+
+@Composable
+private fun RdeskPeerRow(peer: RdeskPeer, onClick: () -> Unit) {
+    ListItem(
+        headlineContent = { Text(peer.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        supportingContent = {
+            val seen = formatStamp(peer.lastSeen)
+            Text(
+                buildString {
+                    append("ID ").append(peer.id)
+                    if (peer.ip.isNotEmpty()) append(" · ").append(peer.ip)
+                    if (peer.online && seen.isNotEmpty()) append(" · ").append(seen)
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        trailingContent = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (peer.busy) AssistChip(onClick = {}, label = { Text("会话中") })
+                Text(
+                    if (peer.online) "在线" else "离线",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (peer.online) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.outline
+                    },
+                )
+            }
+        },
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+    )
 }

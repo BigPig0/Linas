@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-17（P0–P61 代码落地）
+> 版本：2026-12-17（P0–P62 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -127,6 +127,7 @@
 | P59 | 协议共享只读列表（/api/shares 普通用户视图） | 代码完成 |
 | P60 | 备份任务/校验 WebSocket 事件实时刷新（backup.task/backup.verify） | 代码完成 |
 | P61 | 服务器信息页展示媒体整理配置（/api/media/config） | 代码完成 |
+| P62 | 远程桌面官方地址簿列表与连接（/api/rdesk/addressbook） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -768,6 +769,14 @@ Android 侧：
   `autoOrganize`（不展示服务器绝对路径）；
 - 「我的 → 服务器信息」新增「媒体整理」区：自动整理开关；开启时显示收件箱共享名，
   为空则提示尚未映射到共享；接口失败不影响健康/基本信息的展示（保留旧值）。
+
+### P62 落地点（远程桌面地址簿）
+
+- `GET /api/rdesk/addressbook` 接入 `LinasApi.rdeskAddressBook()`；
+  `RdeskAddressEntry`/`RdeskAddressBookResponse` 模型（id/alias/hostname/platform/note/tags/在线会话态）；
+- 远程桌面设备页在原设备列表下方新增「地址簿」分组（失败不影响设备列表），
+  条目复用设备行（标题/ID/在线状态/会话中）并可直接连接（有免密 hash 免密码，否则弹密码框）；
+- 空状态判断同时考虑地址簿；设备行抽成私有 `RdeskPeerRow`。
 
 ## 6. 未定事项
 

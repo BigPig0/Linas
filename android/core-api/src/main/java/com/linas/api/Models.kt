@@ -1120,6 +1120,37 @@ data class RdeskPeer(
     val title: String get() = alias.ifEmpty { id }
 }
 
+/** `GET /api/rdesk/addressbook`：当前用户同步到服务端的官方地址簿 peer。 */
+@Serializable
+data class RdeskAddressEntry(
+    val id: String = "",
+    val alias: String = "",
+    val username: String = "",
+    val hostname: String = "",
+    val platform: String = "",
+    val note: String = "",
+    val tags: List<String> = emptyList(),
+    val lastSeen: Long = 0,
+    val online: Boolean = false,
+    val busy: Boolean = false,
+) {
+    val title: String get() = alias.ifEmpty { hostname.ifEmpty { id } }
+
+    /** 复用设备列表行的展示/连接结构（地址簿不暴露 ip）。 */
+    fun asPeer(): RdeskPeer = RdeskPeer(
+        id = id,
+        alias = alias.ifEmpty { hostname.ifEmpty { username } },
+        lastSeen = lastSeen,
+        online = online,
+        busy = busy,
+    )
+}
+
+@Serializable
+data class RdeskAddressBookResponse(
+    val peers: List<RdeskAddressEntry> = emptyList(),
+)
+
 /** 正被远控的设备（`sessions` 数组，5 秒粒度快照）。 */
 @Serializable
 data class RdeskSessionInfo(

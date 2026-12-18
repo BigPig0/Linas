@@ -1459,6 +1459,13 @@ class LinasApi(
         )
     }
 
+    /** 当前用户同步到服务端的官方地址簿 peer（含在线/会话中状态）。 */
+    suspend fun rdeskAddressBook(): List<RdeskAddressEntry> = io {
+        json.decodeFromString<RdeskAddressBookResponse>(
+            http.execute(http.buildRequest("/api/rdesk/addressbook"))
+        ).peers
+    }
+
     suspend fun rdeskPeers(): RdeskPeersResponse = io {
         json.decodeFromString(http.execute(http.buildRequest("/api/rdesk/peers")))
     }
