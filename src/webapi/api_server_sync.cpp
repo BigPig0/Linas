@@ -17,6 +17,7 @@
 #include "application.h"
 #include "auth_manager.h"
 #include "config.h"
+#include "fs_blocks.h"
 #include "fs_path.h"
 #include "fs_policy.h"
 #include "fs_service.h"
@@ -241,7 +242,7 @@ void CApiServer::HandleSync(uvNetPlus::Http::CHttpMsg& msg, const std::string& p
                                 m_sync->Config().maxFoldersPerUser);
         cJSON* caps = cJSON_CreateArray();
         for(const char* cap : {"changes", "manifest", "download", "versions", "ws-change",
-                               "pause", "rescan"})
+                               "pause", "rescan", "delta", "blocks"})
             cJSON_AddItemToArray(caps, cJSON_CreateString(cap));
         cJSON_AddItemToObject(root, "capabilities", caps);
         SendJson(response, root);
@@ -544,6 +545,9 @@ void CApiServer::HandleSync(uvNetPlus::Http::CHttpMsg& msg, const std::string& p
             cJSON_AddNumberToObject(node, "mtime", static_cast<double>(item.mtime));
             cJSON_AddStringToObject(node, "hash", item.contentHash.c_str());
             cJSON_AddBoolToObject(node, "isDir", item.isDir);
+            if(item.blockSize > 0)
+                cJSON_AddNumberToObject(node, "blockSize",
+                                        static_cast<double>(item.blockSize));
             cJSON_AddItemToArray(list, node);
         }
         cJSON_AddItemToObject(root, "entries", list);
@@ -600,6 +604,76 @@ void CApiServer::HandleSync(uvNetPlus::Http::CHttpMsg& msg, const std::string& p
                            "attachment; filename=\"" + name + "\"; filename*=UTF-8''"
                                + UrlEncode(name),
                            m_sync->Config().downloadLimit);
+        return;
+    }
+
+    // ---- 块清单（S3 增量：客户端取 basis 块列表后只传缺失块）----
+    if(path == "/api/sync/v1/blocks" && msg.method == METHOD::GET) {
+        int64_t folderId = 0;
+        if(!ParseId(QueryValue(query, "folder"), folderId)) {
+            SendError(response, 400, "folder required");
+            return;
+        }
+        SyncFolder folder;
+        if(!findFolder(folderId, folder))
+            return;
+        const std::string rel = UrlDecode(QueryValue(query, "path"));
+        std::string targetRel;
+        std::string error;
+        if(!JoinFolderPath(folder.relPath, rel, targetRel, error) || targetRel.empty()) {
+            SendError(response, 400, error.empty() ? "path required" : error.c_str());
+            return;
+        }
+        const std::string owner = folder.root == "@private" ? folder.owner : std::string();
+        FsEntry entry;
+        if(!m_fs->Stat(folder.root, owner, targetRel, entry, error)) {
+            SendError(response, 404, error.empty() ? "not found" : error.c_str());
+            return;
+        }
+        if(entry.kind != static_cast<int>(FsKind::File)) {
+            SendError(response, 400, "not a file");
+            return;
+        }
+        int blockSize = 0;
+        std::vector<FsBlock> blocks;
+        if(!m_fs->LoadBlocks(entry.id, blockSize, blocks, error)) {
+            SendError(response, 500, "load blocks failed");
+            return;
+        }
+        // 懒回填：尚无块索引的存量文件现算现存
+        if(blockSize == 0 && entry.size > 0) {
+            fs::path filePath;
+            if(!m_fs->ResolvePath(folder.root, owner, targetRel, filePath, error, false)) {
+                SendError(response, 500, error.c_str());
+                return;
+            }
+            blockSize = BlockSizeFor(entry.size, 0);
+            std::string wholeHash;
+            if(!ComputeBlocks(filePath, blockSize, blocks, wholeHash, error)
+               || !m_fs->StoreBlocks(entry.id, entry.contentHash, blockSize, blocks,
+                                     error)) {
+                SendError(response, 500, error.empty() ? "compute blocks failed"
+                                                       : error.c_str());
+                return;
+            }
+        }
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddStringToObject(root, "path", rel.c_str());
+        cJSON_AddNumberToObject(root, "version", static_cast<double>(entry.version));
+        cJSON_AddNumberToObject(root, "size", static_cast<double>(entry.size));
+        cJSON_AddNumberToObject(root, "blockSize", static_cast<double>(blockSize));
+        cJSON* list = cJSON_CreateArray();
+        for(const auto& block : blocks) {
+            cJSON* node = cJSON_CreateObject();
+            cJSON_AddNumberToObject(node, "idx", block.idx);
+            cJSON_AddNumberToObject(node, "offset", static_cast<double>(block.offset));
+            cJSON_AddNumberToObject(node, "size", block.size);
+            cJSON_AddStringToObject(node, "hash", block.hash.c_str());
+            cJSON_AddItemToArray(list, node);
+        }
+        cJSON_AddItemToObject(root, "blocks", list);
+        SendJson(response, root);
+        cJSON_Delete(root);
         return;
     }
 

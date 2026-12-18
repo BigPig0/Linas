@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "database.h"
+#include "fs_blocks.h"
 #include "fs_index.h"
 #include "fs_journal.h"
 #include "fs_notify.h"
@@ -199,6 +200,17 @@ public:
     CDatabase& Db() { return m_db; }
     CFsIndex& Index() { return m_index; }
     CFsJournal& Journal() { return m_journal; }
+
+    // ---- 块索引（S3 块级同步）----
+    /** 保存条目的块清单（先删后插；content_hash 作为复用标记）。 */
+    bool StoreBlocks(int64_t entryId, const std::string& contentHash, int blockSize,
+                     const std::vector<FsBlock>& blocks, std::string& error);
+    /** 读取条目的块清单（blockSize=0 表示尚无块索引）。 */
+    bool LoadBlocks(int64_t entryId, int& blockSize, std::vector<FsBlock>& out,
+                    std::string& error);
+    /** 无块索引时按需计算并落库（懒回填；失败不阻断调用方）。 */
+    bool EnsureBlocks(const FsEntry& entry, const std::filesystem::path& absPath,
+                      std::string& error);
 
     /** 同步一个目录的直属子项到索引（供对账复用）。 */
     bool SyncDirectory(const std::string& rootKey, const std::string& owner,

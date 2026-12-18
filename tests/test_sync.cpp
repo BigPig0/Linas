@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "database.h"
+#include "fs_blocks.h"
 #include "fs_service.h"
 #include "sync_ignore.h"
 #include "sync_service.h"
@@ -372,6 +373,162 @@ TEST_CASE(Sync_Ignore_Filtering) {
         CHECK(item.relPath != std::string("w/more.txt"));
         CHECK(item.relPath != std::string("w/drop.log"));
     }
+}
+
+TEST_CASE(Sync_Blocks_And_Delta) {
+    using linas::BlockSizeFor;
+    using linas::ComputeBlocks;
+    using linas::AssembleDelta;
+    std::string error;
+
+    // 块尺寸阶梯（对齐 Syncthing BlockSize：≤2000 块，128K–16M）
+    CHECK_EQ(BlockSizeFor(100 * 1024), 128 * 1024);
+    CHECK_EQ(BlockSizeFor(300LL * 1024 * 1024), 256 * 1024);
+    CHECK_EQ(BlockSizeFor(1024LL * 1024 * 1024), 1024 * 1024);
+    CHECK_EQ(BlockSizeFor(10LL * 1024 * 1024 * 1024), 8 * 1024 * 1024);
+    // 保留规则：新旧相差 ≤2× 沿用旧档
+    CHECK_EQ(BlockSizeFor(1024LL * 1024 * 1024, 512 * 1024), 512 * 1024);
+    CHECK_EQ(BlockSizeFor(300LL * 1024 * 1024, 128 * 1024), 128 * 1024);
+    CHECK_EQ(BlockSizeFor(4096LL * 1024 * 1024, 512 * 1024), 4 * 1024 * 1024);
+
+    const std::string root = "/tmp/linas_test_blocks_" +
+                             std::to_string(static_cast<long>(::getpid()));
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+
+    // 构造 1MB + 17 字节文件：块 128K → 9 块（8×128K + 17B）
+    const int bs = 128 * 1024;
+    std::string big(128 * 1024 * 8 + 17, '\0');
+    for(size_t i = 0; i < big.size(); ++i)
+        big[i] = static_cast<char>((i * 31 + (i / 7919)) % 251);
+    const std::string basisFile = root + "/basis.bin";
+    WriteFile(basisFile, big);
+
+    std::vector<FsBlock> basisBlocks;
+    std::string basisHash;
+    CHECK(ComputeBlocks(basisFile, bs, basisBlocks, basisHash, error));
+    CHECK_EQ(basisBlocks.size(), static_cast<size_t>(9));
+    CHECK_EQ(basisBlocks.back().size, 17);
+    CHECK_EQ(basisBlocks.back().offset,
+             static_cast<int64_t>(bs) * 8);
+    CHECK_EQ(basisHash.size(), static_cast<size_t>(64));
+
+    // 目标：改第 2 块与第 8 块，其余与 basis 相同
+    std::string target = big;
+    for(size_t i = 128 * 1024 * 2; i < 128 * 1024 * 3; ++i)
+        target[i] = static_cast<char>((i * 7) % 241);
+    for(size_t i = 128 * 1024 * 8; i < 128 * 1024 * 8 + 17; ++i)
+        target[i] = static_cast<char>((i * 13) % 233);
+    const std::string targetFile = root + "/target.bin";
+    WriteFile(targetFile, target);
+
+    std::vector<FsBlock> targetBlocks;
+    std::string targetHash;
+    CHECK(ComputeBlocks(targetFile, bs, targetBlocks, targetHash, error));
+    CHECK_EQ(targetHash.size(), static_cast<size_t>(64));
+    CHECK(targetHash != basisHash);
+    int sameCount = 0;
+    for(size_t i = 0; i < targetBlocks.size(); ++i) {
+        if(targetBlocks[i].hash == basisBlocks[i].hash)
+            ++sameCount;
+    }
+    CHECK_EQ(sameCount, 7);                       // 只改了 2 块
+
+    // 模拟增量：上传流 = 目标缺失块（idx 2 与 8）拼接
+    const std::string streamFile = root + "/stream.bin";
+    std::string stream;
+    stream += target.substr(128 * 1024 * 2, 128 * 1024);
+    stream += target.substr(128 * 1024 * 8, 17);
+    WriteFile(streamFile, stream);
+
+    const std::string outPath = root + "/assembled.bin";
+    std::vector<FsBlock> targets = targetBlocks;   // 服务器按 tsize/bs 推算尺寸
+    for(auto& t : targets) {
+        t.offset = static_cast<int64_t>(t.idx) * bs;
+        t.size = static_cast<int>(std::min<int64_t>(static_cast<int64_t>(bs),
+                                                    static_cast<int64_t>(target.size())
+                                                        - t.offset));
+    }
+    CHECK(AssembleDelta(basisFile, basisBlocks, targets, streamFile, outPath,
+                        targetHash, error));
+    CHECK_EQ(ReadAll(outPath), target);
+
+    // 篡改流内容 → 哈希校验失败
+    std::string bad = stream;
+    bad[0] = static_cast<char>(bad[0] + 1);
+    WriteFile(streamFile, bad);
+    CHECK(!AssembleDelta(basisFile, basisBlocks, targets, streamFile, outPath,
+                         targetHash, error));
+
+    // 整文件哈希不符（basis 被换）→ 失败
+    WriteFile(streamFile, stream);
+    std::vector<FsBlock> wrongBasis;
+    const std::string wrongFile = root + "/wrong.bin";
+    WriteFile(wrongFile, std::string(128 * 1024 * 8 + 17, 'z'));
+    std::string ignore;
+    CHECK(ComputeBlocks(wrongFile, bs, wrongBasis, ignore, error));
+    CHECK(!AssembleDelta(wrongFile, wrongBasis, targets, streamFile, outPath,
+                         targetHash, error));
+
+    fs::remove_all(root, ec);
+}
+
+TEST_CASE(Sync_Blocks_Index_Backfill) {
+    ScopedEnv env;
+    CHECK(env.fsOk);
+    CHECK(env.syncOk);
+
+    std::string error;
+    CHECK(env.fs.Mkdir("@private", "admin", "d", nullptr, error));
+    CHECK(env.fs.WriteFile("@private", "admin", "d/f.bin", std::string(500 * 1024, 'x'),
+                           "", nullptr, error));
+
+    // 写路径自动生成块索引
+    FsEntry entry;
+    CHECK(env.fs.Stat("@private", "admin", "d/f.bin", entry, error));
+    CHECK(entry.id > 0);
+    int blockSize = 0;
+    std::vector<FsBlock> blocks;
+    CHECK(env.fs.LoadBlocks(entry.id, blockSize, blocks, error));
+    CHECK_EQ(blockSize, 128 * 1024);
+    CHECK_EQ(blocks.size(), static_cast<size_t>(4));   // 500K / 128K = 4 块
+    CHECK_EQ(blocks.back().size, 500 * 1024 - 128 * 1024 * 3);
+    CHECK_EQ(entry.contentHash.size(), static_cast<size_t>(64));
+    CHECK_EQ(blocks.front().hash.size(), static_cast<size_t>(64));
+
+    // manifest 带 blockSize
+    std::string token;
+    SyncDevice device;
+    CHECK(env.sync.CreateDevice("admin", "laptop", "linux", token, device, error));
+    SyncFolder folder;
+    CHECK(env.sync.CreateFolder("admin", "d", "@private", "d", "two-way", "[]",
+                                folder, error));
+    std::vector<SyncManifestItem> items;
+    std::string nextAfter;
+    bool hasMore = false;
+    CHECK(env.sync.Manifest(device, folder.id, "", 100, items, nextAfter, hasMore,
+                            error));
+    bool sawFile = false;
+    for(const auto& item : items) {
+        if(item.relPath == "d/f.bin") {
+            sawFile = true;
+            CHECK_EQ(item.blockSize, 128 * 1024);
+        }
+    }
+    CHECK(sawFile);
+
+    // 改名后条目 id 不变、块索引复用（不重算）
+    CHECK(env.fs.Rename("@private", "admin", "d/f.bin", "d/g.bin", false, nullptr,
+                        error));
+    FsEntry moved;
+    CHECK(env.fs.Stat("@private", "admin", "d/g.bin", moved, error));
+    CHECK_EQ(moved.id, entry.id);
+    std::vector<FsBlock> blocks2;
+    int bs2 = 0;
+    CHECK(env.fs.LoadBlocks(moved.id, bs2, blocks2, error));
+    CHECK_EQ(bs2, 128 * 1024);
+    CHECK_EQ(blocks2.size(), blocks.size());
 }
 
 TEST_CASE(Sync_Changes_And_Manifest) {

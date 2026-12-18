@@ -12,9 +12,11 @@
 
 #include <cstdlib>
 #include <cctype>
+#include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <sstream>
 
 #include "auth_manager.h"
@@ -22,6 +24,7 @@
 #include "config.h"
 #include "crypto/sha256.h"
 #include "sync_service.h"
+#include "fs_blocks.h"
 #include "fs_path.h"
 #include "fs_policy.h"
 #include "fs_service.h"
@@ -46,12 +49,16 @@ struct UploadSession {
     std::string owner;
     std::string relPath;
     std::string hash;
-    uint64_t    size = 0;
+    uint64_t    size = 0;             // data 流长度（delta 模式 = 缺失块总长）
     uint64_t    chunkSize = kDefaultChunk;
     uint64_t    offset = 0;
     int64_t     baseVersion = 0;      // 客户端上次同步到的版本（0 = 期望新建）
     int64_t     expiresAt = 0;
     std::string dir;
+    // ---- delta 模式（S3 块级增量；仅 targetBlocks 非空时生效）----
+    uint64_t    tsize = 0;            // 目标文件大小
+    int         blockSize = 0;        // 目标块尺寸
+    std::vector<FsBlock> targetBlocks;
 };
 
 int64_t Now() {
@@ -139,6 +146,18 @@ bool WriteMeta(const UploadSession& session) {
             << "hash=" << EncodeField(session.hash) << "\n"
             << "base=" << session.baseVersion << "\n"
             << "expires=" << session.expiresAt << "\n";
+        if(!session.targetBlocks.empty()) {
+            out << "tsize=" << session.tsize << "\n"
+                << "bs=" << session.blockSize << "\n"
+                << "blocks=";
+            for(size_t i = 0; i < session.targetBlocks.size(); ++i) {
+                if(i > 0)
+                    out << ',';
+                out << session.targetBlocks[i].idx << ':'
+                    << session.targetBlocks[i].hash;
+            }
+            out << "\n";
+        }
         if(!out)
             return false;
     }
@@ -184,8 +203,36 @@ bool ReadMeta(const std::string& dir, UploadSession& out) {
             out.baseVersion = static_cast<int64_t>(std::strtoll(value.c_str(), nullptr, 10));
         else if(key == "expires")
             out.expiresAt = static_cast<int64_t>(std::strtoll(value.c_str(), nullptr, 10));
+        else if(key == "tsize")
+            out.tsize = std::strtoull(value.c_str(), nullptr, 10);
+        else if(key == "bs")
+            out.blockSize = std::atoi(value.c_str());
+        else if(key == "blocks") {
+            // 逗号分隔 idx:hash（按 idx 升序）
+            size_t pos = 0;
+            while(pos <= value.size()) {
+                const size_t comma = value.find(',', pos);
+                const std::string item = comma == std::string::npos
+                                             ? value.substr(pos)
+                                             : value.substr(pos, comma - pos);
+                if(!item.empty()) {
+                    const size_t colon = item.find(':');
+                    if(colon != std::string::npos) {
+                        FsBlock block;
+                        block.idx = std::atoi(item.substr(0, colon).c_str());
+                        block.hash = item.substr(colon + 1);
+                        block.size = -1;     // complete 时按 tsize/bs 推算
+                        out.targetBlocks.push_back(std::move(block));
+                    }
+                }
+                if(comma == std::string::npos)
+                    break;
+                pos = comma + 1;
+            }
+        }
     }
-    return !out.rootKey.empty() && !out.relPath.empty();
+    return !out.rootKey.empty() && !out.relPath.empty()
+           && (out.targetBlocks.empty() || out.blockSize > 0);
 }
 
 /** 清理某根下已过期会话（尽力而为）。 */
@@ -444,6 +491,8 @@ void CApiServer::HandleUploadSession(uvNetPlus::Http::CHttpMsg& msg,
         uint64_t chunkSize = kDefaultChunk;
         std::string hash;
         int64_t baseVersion = 0;
+        std::vector<FsBlock> targetBlocks;   // delta 请求：目标块清单
+        int targetBlockSize = 0;
         cJSON* body = cJSON_Parse(msg.content.c_str());
         if(body != nullptr) {
             const std::string s = JsonString(msg.content, "share");
@@ -465,12 +514,51 @@ void CApiServer::HandleUploadSession(uvNetPlus::Http::CHttpMsg& msg,
             item = cJSON_GetObjectItem(body, "baseVersion");
             if(cJSON_IsNumber(item) && item->valuedouble > 0)
                 baseVersion = static_cast<int64_t>(item->valuedouble);
+            // S3 增量：可选 blockSize + 目标块清单（块不完整/非法 → 忽略走整文件）
+            item = cJSON_GetObjectItem(body, "blockSize");
+            if(cJSON_IsNumber(item) && item->valuedouble > 0)
+                targetBlockSize = static_cast<int>(item->valuedouble);
+            item = cJSON_GetObjectItem(body, "blocks");
+            if(cJSON_IsArray(item)) {
+                int prevIdx = -1;
+                bool bad = false;
+                for(const cJSON* it = item->child; it != nullptr; it = it->next) {
+                    const cJSON* idxItem = cJSON_GetObjectItem(it, "idx");
+                    const cJSON* hashItem = cJSON_GetObjectItem(it, "hash");
+                    if(!cJSON_IsNumber(idxItem) || !cJSON_IsString(hashItem)
+                       || hashItem->valuestring == nullptr
+                       || std::strlen(hashItem->valuestring) != 64) {
+                        bad = true;
+                        break;
+                    }
+                    const int idx = static_cast<int>(idxItem->valuedouble);
+                    if(idx <= prevIdx || idx >= kMaxBlocks) {   // 须严格递增
+                        bad = true;
+                        break;
+                    }
+                    prevIdx = idx;
+                    FsBlock block;
+                    block.idx = idx;
+                    block.hash = hashItem->valuestring;
+                    block.size = -1;
+                    targetBlocks.push_back(std::move(block));
+                }
+                if(bad)
+                    targetBlocks.clear();
+            }
             cJSON_Delete(body);
         }
         if(baseVersion <= 0)
             baseVersion = static_cast<int64_t>(
                 std::strtoll(UrlDecode(QueryValue(query, "baseVersion")).c_str(), nullptr,
                              10));
+        if(!(targetBlockSize >= 128 * 1024 && targetBlockSize <= 16 * 1024 * 1024
+             && (targetBlockSize & (targetBlockSize - 1)) == 0
+             && !targetBlocks.empty()
+             && static_cast<int64_t>(targetBlocks.size())
+                    == (static_cast<int64_t>(size) + targetBlockSize - 1)
+                           / targetBlockSize))
+            targetBlocks.clear();
         if(relPath.empty() || relPath.back() == '/') {
             SendError(response, 400, "path must be a file");
             return;
@@ -527,6 +615,94 @@ void CApiServer::HandleUploadSession(uvNetPlus::Http::CHttpMsg& msg,
         session.baseVersion = baseVersion;
         session.expiresAt = Now() + kSessionTtl;
         session.dir = dir.string();
+
+        // ---- S3 增量：按 basis（当前版本）块清单计算缺失块 ----
+        std::vector<FsBlock> needed;
+        if(!targetBlocks.empty()) {
+            FsEntry basis;
+            std::string statError;
+            if(!m_fs->Stat(rootKey, owner, relPath, basis, statError)) {
+                // 新建（目标不存在）：无 basis → 整文件路径
+                targetBlocks.clear();
+            } else if(basis.version != baseVersion) {
+                // 版本不匹配：fail fast，同 complete 的冲突语义
+                targetBlocks.clear();
+                cJSON* conflict = cJSON_CreateObject();
+                cJSON_AddBoolToObject(conflict, "ok", false);
+                cJSON_AddStringToObject(conflict, "error", "version conflict");
+                cJSON_AddNumberToObject(conflict, "version",
+                                        static_cast<double>(basis.version));
+                cJSON_AddNumberToObject(conflict, "size",
+                                        static_cast<double>(basis.size));
+                cJSON_AddNumberToObject(conflict, "mtime",
+                                        static_cast<double>(basis.mtime));
+                cJSON_AddStringToObject(conflict, "hash",
+                                        basis.contentHash.c_str());
+                SendJson(response, conflict, 409);
+                cJSON_Delete(conflict);
+                fs::remove_all(dir, ec);
+                return;
+            } else if(basis.kind == static_cast<int>(FsKind::File)
+                      && basis.size > 0) {
+                int bs = 0;
+                std::vector<FsBlock> basisBlocks;
+                m_fs->LoadBlocks(basis.id, bs, basisBlocks, error);
+                if(bs == 0) {
+                    // basis 尚无块索引：懒回填
+                    fs::path basisPath;
+                    if(m_fs->ResolvePath(rootKey, owner, relPath, basisPath, error,
+                                         false)) {
+                        bs = BlockSizeFor(basis.size, 0);
+                        std::string wholeHash;
+                        if(ComputeBlocks(basisPath, bs, basisBlocks, wholeHash, error))
+                            m_fs->StoreBlocks(basis.id, basis.contentHash, bs,
+                                              basisBlocks, error);
+                        else
+                            basisBlocks.clear();
+                    }
+                }
+                if(bs > 0 && !basisBlocks.empty()) {
+                    std::set<std::pair<std::string, int>> have;
+                    for(const auto& b : basisBlocks)
+                        have.emplace(b.hash, b.size);
+                    uint64_t dsize = 0;
+                    for(size_t i = 0; i < targetBlocks.size(); ++i) {
+                        const int64_t off =
+                            static_cast<int64_t>(i) * targetBlockSize;
+                        const int64_t remain =
+                            static_cast<int64_t>(size) - off;
+                        const int s =
+                            remain <= 0
+                                ? 0
+                                : static_cast<int>(
+                                    std::min<int64_t>(remain, targetBlockSize));
+                        if(have.count({targetBlocks[i].hash, s}) > 0)
+                            continue;        // basis 已有该块，无需上传
+                        FsBlock item = targetBlocks[i];
+                        item.size = s;
+                        item.offset = off;
+                        needed.push_back(std::move(item));
+                        dsize += static_cast<uint64_t>(s);
+                    }
+                    if(!needed.empty()) {
+                        session.tsize = size;
+                        session.blockSize = targetBlockSize;
+                        session.targetBlocks = targetBlocks;
+                        session.size = dsize;   // data 流 = 缺失块拼接
+                    } else {
+                        // 全部命中 basis：内容相同，无需传块，仅组装
+                        session.tsize = size;
+                        session.blockSize = targetBlockSize;
+                        session.targetBlocks = targetBlocks;
+                        session.size = 0;
+                    }
+                } else {
+                    targetBlocks.clear();
+                }
+            } else {
+                targetBlocks.clear();
+            }
+        }
         {
             std::ofstream data(DataPath(session.dir),
                                std::ios::binary | std::ios::trunc);
@@ -548,6 +724,23 @@ void CApiServer::HandleUploadSession(uvNetPlus::Http::CHttpMsg& msg,
         cJSON_AddNumberToObject(root, "offset", 0);
         cJSON_AddNumberToObject(root, "expiresAt",
                                 static_cast<double>(session.expiresAt));
+        if(!session.targetBlocks.empty()) {
+            // delta：只上传缺失块（客户端按 idx 顺序拼接）
+            cJSON_AddNumberToObject(root, "targetSize",
+                                    static_cast<double>(session.tsize));
+            cJSON_AddNumberToObject(root, "blockSize",
+                                    static_cast<double>(session.blockSize));
+            cJSON* list = cJSON_CreateArray();
+            for(const auto& n : needed) {
+                cJSON* node = cJSON_CreateObject();
+                cJSON_AddNumberToObject(node, "idx", n.idx);
+                cJSON_AddNumberToObject(node, "offset",
+                                        static_cast<double>(n.offset));
+                cJSON_AddNumberToObject(node, "size", n.size);
+                cJSON_AddItemToArray(list, node);
+            }
+            cJSON_AddItemToObject(root, "needed", list);
+        }
         SendJson(response, root, 200);
         cJSON_Delete(root);
         return;
@@ -635,21 +828,74 @@ void CApiServer::HandleUploadSession(uvNetPlus::Http::CHttpMsg& msg,
             SendError(response, 410, "upload data missing");
             return;
         }
-        const std::string actual = crypto::SHA256::FileHex(data.string().c_str());
-        if(!session.hash.empty() && TrimHash(session.hash) != actual) {
-            cJSON* root = cJSON_CreateObject();
-            cJSON_AddBoolToObject(root, "ok", false);
-            cJSON_AddStringToObject(root, "error", "hash mismatch");
-            cJSON_AddStringToObject(root, "hash", actual.c_str());
-            SendJson(response, root, 400);
-            cJSON_Delete(root);
-            return;
-        }
+
         FsEntry entry;
-        if(!m_fs->CommitFile(session.rootKey, session.owner, session.relPath,
-                             data.string(), actual, &entry, error)) {
-            SendError(response, 500, error.c_str());
-            return;
+        std::string actual;
+        if(!session.targetBlocks.empty()) {
+            // ---- S3 增量组装：basis 命中块拷贝 + 缺失块来自上传流 ----
+            std::vector<FsBlock> targets;
+            for(size_t i = 0; i < session.targetBlocks.size(); ++i) {
+                FsBlock t = session.targetBlocks[i];
+                t.offset = static_cast<int64_t>(i) * session.blockSize;
+                const int64_t remain =
+                    static_cast<int64_t>(session.tsize) - t.offset;
+                t.size = remain <= 0
+                             ? 0
+                             : static_cast<int>(
+                                 std::min<int64_t>(remain, session.blockSize));
+                targets.push_back(std::move(t));
+            }
+            FsEntry basis;
+            std::string statError;
+            if(!m_fs->Stat(session.rootKey, session.owner, session.relPath, basis,
+                           statError)
+               || basis.version != session.baseVersion) {
+                SendError(response, 409, "basis changed, retry with full upload");
+                return;
+            }
+            int bs = 0;
+            std::vector<FsBlock> basisBlocks;
+            if(!m_fs->LoadBlocks(basis.id, bs, basisBlocks, error)
+               || basisBlocks.empty()) {
+                SendError(response, 500, "basis blocks unavailable");
+                return;
+            }
+            fs::path basisPath;
+            if(!m_fs->ResolvePath(session.rootKey, session.owner, session.relPath,
+                                  basisPath, error, false)) {
+                SendError(response, 500, error.c_str());
+                return;
+            }
+            const fs::path assembled = fs::path(session.dir) / "assembled";
+            if(!AssembleDelta(basisPath, basisBlocks, targets, data, assembled,
+                              session.hash, error)) {
+                // 哈希不匹配/流不完整 → 客户端应取消会话改整传
+                SendError(response, 409,
+                          error.empty() ? "delta assemble failed" : error.c_str());
+                return;
+            }
+            actual = session.hash;
+            if(!m_fs->CommitFile(session.rootKey, session.owner, session.relPath,
+                                 assembled.string(), session.hash, &entry, error)) {
+                SendError(response, 500, error.c_str());
+                return;
+            }
+        } else {
+            actual = crypto::SHA256::FileHex(data.string().c_str());
+            if(!session.hash.empty() && TrimHash(session.hash) != actual) {
+                cJSON* root = cJSON_CreateObject();
+                cJSON_AddBoolToObject(root, "ok", false);
+                cJSON_AddStringToObject(root, "error", "hash mismatch");
+                cJSON_AddStringToObject(root, "hash", actual.c_str());
+                SendJson(response, root, 400);
+                cJSON_Delete(root);
+                return;
+            }
+            if(!m_fs->CommitFile(session.rootKey, session.owner, session.relPath,
+                                 data.string(), actual, &entry, error)) {
+                SendError(response, 500, error.c_str());
+                return;
+            }
         }
         fs::remove_all(session.dir, ec);
         cJSON* root = cJSON_CreateObject();

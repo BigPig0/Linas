@@ -117,12 +117,26 @@ hub 是唯一权威，单计数器即无歧义；Syncthing 需要版本向量是
 | API | `POST /folders/{id}/validate-ignore`（返回每行解析结果，供 UI） |
 | 测试 | 新增 `test_sync_ignore.cpp`：语法解析（含 `(?d)`、`!`、`**`）、manifest/changes 过滤、分页不漏项、旧 JSON 兼容 |
 
-### S3 块级索引与增量传输（约 8–10 人日，核心）
+### S3 块级索引与增量传输（已完成 ✅ 2026-12-18）
+
+落地：
+- `src/fs/fs_blocks.{h,cpp}`：块尺寸阶梯（128 KiB–16 MiB 2 的幂、每文件 ≤2000 块、新旧差 ≤2× 沿用旧档）、
+  流式逐块+整文件双哈希（`ComputeBlocks`）、增量组装（`AssembleDelta`：basis 命中拷贝 + 上传流补缺，逐块与整文件哈希校验）。
+- schema v4：`fs_block_meta(entry_id, block_size, content_hash)` + `fs_blocks(entry_id, idx, off, size, hash)`。
+- 写路径统一挂接：`IndexCommitted` 后自动算块（改名/移动凭 content_hash 复用不重算；存量文件由 `/blocks` 端点懒回填）。
+- `manifest` 条目带 `blockSize`；新端点 `GET /api/sync/v1/blocks?folder=&path=`（当前版本块清单，懒回填）。
+- 增量上传（复用 `/api/files/upload` 会话）：
+  `init` 请求可带 `blockSize`+`blocks[{idx,hash}]`（须严格递增、覆盖全文件、尺寸为 2 的幂，否则降级整文件）；
+  响应 `needed:[{idx,offset,size}]`（basis 未命中的块）+ `targetSize`；basis 版本不匹配直接 409（fail fast）。
+  `complete` 时服务端组装：校验逐块哈希与整文件哈希，失败返回 409（客户端应取消会话改整传）；
+  data 流长度 = 缺失块总长（session.size），目标大小在 `tsize`。
+- capabilities 追加 `delta,blocks`；旧客户端不传 blocks 完全不受影响。
+- 测试：`Sync_Blocks_And_Delta`（阶梯/哈希/组装/篡改失败/basis 变化失败）、`Sync_Blocks_Index_Backfill`（写路径建索引/manifest 带 blockSize/改名复用）。
 
 | 项 | 内容 |
 |---|---|
 | 块尺寸规则 | 对齐 Syncthing：128 KiB → 16 MiB 2 的幂，选最小使每文件 ≤ 2000 块；旧块相差 ≤2× 时沿用旧档（源码 `lib/protocol/bep_fileinfo.go:328`、`lib/scanner/walk.go:437`） |
-| schema | `fs_entries` 加 `block_size INTEGER DEFAULT 0`；新表 `fs_blocks(entry_id BIGINT, idx INTEGER, off BIGINT, size INTEGER, hash CHAR(64), PRIMARY KEY(entry_id, idx))` |
+| schema | `fs_entries` 加 `block_size INTEGER DEFAULT 0`；新表 `fs_blocks(entry_id BIGINT, idx INTEGER, off BIGINT, size INTEGER, hash CHAR(64), PRIMARY KEY(entry_id, idx))`（实施时改用 `fs_block_meta` 元表存 block_size，fs_entries 不加列） |
 | 计算 | `CFileService` 写入落位（WriteFile/complete/restore）时流式计算逐块哈希（现已有整文件 SHA-256 的流式读取，扩展为分块双哈希：整文件 + 逐块）；`IndexTree`/对账时对 block_size=0 的存量文件**懒回填**（每次调用限预算，避免一次性扫全库） |
 | 索引接口 | `manifest` 条目增加 `blockSize`（廉价，恒带）；块列表走新端点 `GET /api/sync/v1/blocks?folder=&path=&version=`（避免 manifest 膨胀；Syncthing 是索引内联块，hub 走 HTTP 按需取更合适） |
 | 增量上传 | `POST /upload/begin` 扩展：请求可带 `blocks:[{idx,hash}]`（客户端对目标文件逐块哈希）与 `baseVersion`（服务器现存文件作为 basis）。响应 `needed:[{idx,offset,size}]`。客户端只传缺失块（现有 PATCH 分块会话复用）；`complete` 时服务端组装：暂存文件 ← basis 现存内容按块拷贝 + 新块写入，校验整文件 hash → fsync → rename（沿用现有原子落位）。basis 变化导致整文件 hash 不符 → 会话失败，客户端退回整文件上传 |

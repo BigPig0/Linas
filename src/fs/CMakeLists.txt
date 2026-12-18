@@ -3,6 +3,7 @@ add_library(linas_fs STATIC
     fs_index.cpp
     fs_journal.cpp
     fs_version.cpp
+    fs_blocks.cpp
     fs_trash.cpp
     fs_service.cpp)
 

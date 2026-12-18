@@ -5,7 +5,6 @@
 #include <ctime>
 #include <set>
 #include <system_error>
-
 #ifndef _WIN32
 #include <unistd.h>
 #else
@@ -167,6 +166,24 @@ bool CFileService::InitSchema(std::string& error) {
         [](CDatabase& db) {                 // v3：收藏/最近表已废弃（统一收藏在 metadata 库）
             (void)db;
             return true;
+        },
+        [](CDatabase& db) {                 // v4：块索引（S3 块级同步）
+            return db.Execute(
+                "CREATE TABLE IF NOT EXISTS fs_block_meta ("
+                "  entry_id     BIGINT   NOT NULL,"
+                "  block_size   INTEGER  NOT NULL DEFAULT 0,"
+                "  content_hash CHAR(64) NOT NULL DEFAULT '',"
+                "  PRIMARY KEY(entry_id)"
+                ");")
+                && db.Execute(
+                "CREATE TABLE IF NOT EXISTS fs_blocks ("
+                "  entry_id BIGINT   NOT NULL,"
+                "  idx      INTEGER  NOT NULL,"
+                "  off      BIGINT   NOT NULL DEFAULT 0,"
+                "  size     INTEGER  NOT NULL DEFAULT 0,"
+                "  hash     CHAR(64) NOT NULL,"
+                "  PRIMARY KEY(entry_id, idx)"
+                ");");
         },
     };
     return CSchema::Migrate(m_db, "fs", steps, error);
@@ -692,9 +709,90 @@ bool CFileService::IndexCommitted(const std::string& rootKey, const std::string&
     RecordChange(disk, op, "", "api", "", error);
     if(out != nullptr)
         *out = disk;
+    // 块索引（失败只记日志，不阻断写入；无块索引的条目由懒回填补齐）
+    if(disk.kind == static_cast<int>(FsKind::File) && disk.id > 0 && disk.size > 0) {
+        std::string blockError;
+        if(!EnsureBlocks(disk, absPath, blockError))
+            LINAS_WARN("块索引计算失败 %s/%s: %s", rootKey.c_str(), relPath.c_str(),
+                       blockError.c_str());
+    }
     return true;
 }
 
+bool CFileService::StoreBlocks(int64_t entryId, const std::string& contentHash,
+                               int blockSize, const std::vector<FsBlock>& blocks,
+                               std::string& error) {
+    m_db.Execute("DELETE FROM fs_blocks WHERE entry_id=" + std::to_string(entryId) + ";");
+    m_db.Execute("DELETE FROM fs_block_meta WHERE entry_id=" + std::to_string(entryId)
+                 + ";");
+    if(!m_db.Execute("INSERT INTO fs_block_meta(entry_id,block_size,content_hash) VALUES("
+                     + std::to_string(entryId) + "," + std::to_string(blockSize) + ",'"
+                     + contentHash + "');")) {
+        error = "写入块元信息失败";
+        return false;
+    }
+    for(const auto& b : blocks) {
+        if(!m_db.Execute("INSERT INTO fs_blocks(entry_id,idx,off,size,hash) VALUES("
+                         + std::to_string(entryId) + "," + std::to_string(b.idx) + ","
+                         + std::to_string(b.offset) + "," + std::to_string(b.size)
+                         + ",'" + b.hash + "');")) {
+            error = "写入块索引失败";
+            return false;
+        }
+    }
+    return true;
+}
+
+bool CFileService::LoadBlocks(int64_t entryId, int& blockSize,
+                              std::vector<FsBlock>& out, std::string& error) {
+    out.clear();
+    blockSize = 0;
+    auto meta = m_db.Query("SELECT block_size FROM fs_block_meta WHERE entry_id="
+                           + std::to_string(entryId) + ";");
+    if(meta == nullptr || !meta->Next())
+        return true;                         // 尚无块索引
+    blockSize = meta->GetInt(1);
+    if(blockSize <= 0) {
+        blockSize = 0;
+        return true;
+    }
+    auto rows = m_db.Query("SELECT idx,off,size,hash FROM fs_blocks WHERE entry_id="
+                           + std::to_string(entryId) + " ORDER BY idx ASC;");
+    if(rows == nullptr) {
+        error = "读取块索引失败";
+        return false;
+    }
+    while(rows->Next()) {
+        FsBlock block;
+        block.idx = rows->GetInt(1);
+        block.offset = rows->GetInt64(2);
+        block.size = rows->GetInt(3);
+        block.hash = rows->GetString(4);
+        out.push_back(std::move(block));
+    }
+    return true;
+}
+
+bool CFileService::EnsureBlocks(const FsEntry& entry,
+                                const std::filesystem::path& absPath,
+                                std::string& error) {
+    int blockSize = 0;
+    std::vector<FsBlock> existing;
+    if(!LoadBlocks(entry.id, blockSize, existing, error))
+        return false;
+    if(blockSize > 0)
+        return true;                         // 已有块索引（改名/移动复用）
+    if(entry.contentHash.empty())
+        return true;                         // 无哈希（懒计算状态），等下次
+    const int bs = BlockSizeFor(entry.size, 0);
+    std::vector<FsBlock> blocks;
+    std::string wholeHash;
+    if(!ComputeBlocks(absPath, bs, blocks, wholeHash, error))
+        return false;
+    if(!wholeHash.empty() && !entry.contentHash.empty() && wholeHash != entry.contentHash)
+        return true;                         // 索引与磁盘漂移，留给对账
+    return StoreBlocks(entry.id, entry.contentHash, bs, blocks, error);
+}
 bool CFileService::Mkdir(const std::string& rootKey, const std::string& owner,
                          const std::string& relPath, FsEntry* out, std::string& error) {
     std::string root;
