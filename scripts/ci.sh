@@ -132,12 +132,16 @@ fi
 
 if [ "${SKIP_E2E:-0}" != "1" ]; then
     step "Linas 端到端冒烟"
-    if [ ! -x "$BUILD_ROOT/Linas/bin/linas-web" ] || [ ! -x "$BUILD_ROOT/Linas/bin/linas-share" ]; then
-        bad "端到端冒烟缺少可执行文件（$BUILD_ROOT/Linas/bin/linas-web|linas-share）"
-    fi
+    for share_bin in linas-ftp linas-sftp linas-smb; do
+        if [ ! -x "$BUILD_ROOT/Linas/bin/$share_bin" ]; then
+            bad "端到端冒烟缺少可执行文件：$BUILD_ROOT/Linas/bin/$share_bin"
+        fi
+    done
     if python3 "$ROOT/tests/e2e/smoke.py" \
             --web "$BUILD_ROOT/Linas/bin/linas-web" \
-            --share "$BUILD_ROOT/Linas/bin/linas-share" \
+            --ftp "$BUILD_ROOT/Linas/bin/linas-ftp" \
+            --sftp "$BUILD_ROOT/Linas/bin/linas-sftp" \
+            --smb "$BUILD_ROOT/Linas/bin/linas-smb" \
             --conf "$ROOT/conf/linas.conf" --www "$ROOT/www" > /tmp/linas_e2e.log 2>&1; then
         ok "$(grep -c '\[ok\]' /tmp/linas_e2e.log) 项检查通过"
     else

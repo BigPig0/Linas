@@ -61,7 +61,7 @@ if [ "$DO_TEST" = "1" ]; then
     grep -a "Results:" /tmp/linas_cov_unit.log | tail -1 || true
     if [ "${SKIP_E2E:-0}" != "1" ] && [ -x "$BUILD/bin/linas-web" ]; then
         python3 "$ROOT/tests/e2e/smoke.py" \
-                --web "$BUILD/bin/linas-web" --share "$BUILD/bin/linas-share" \
+                --web "$BUILD/bin/linas-web" --ftp "$BUILD/bin/linas-ftp" --sftp "$BUILD/bin/linas-sftp" --smb "$BUILD/bin/linas-smb" \
                 --conf "$ROOT/conf/linas.conf" --www "$ROOT/www" > /tmp/linas_cov_e2e.log 2>&1
         echo "  e2e: $(grep -c '\[ok\]' /tmp/linas_cov_e2e.log) 项通过"
         python3 "$ROOT/tests/e2e/notify.py" \

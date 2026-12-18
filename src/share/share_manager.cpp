@@ -460,6 +460,7 @@ void WriteShareState(const std::string& configFile, const std::map<std::string, 
 void CShareManager::NormalizeServiceMask() {
     std::set<std::string> out;
     std::string item;
+    m_serviceSet.clear();
     auto flush = [&]() {
         while(!item.empty() && (item.front() == ' ' || item.front() == '\t'))
             item.erase(item.begin());

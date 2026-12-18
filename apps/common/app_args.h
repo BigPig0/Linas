@@ -7,6 +7,9 @@
 #ifndef LINAS_SHARE_DEFAULT_SERVICE
 #define LINAS_SHARE_DEFAULT_SERVICE "all"
 #endif
+#ifndef LINAS_SHARE_APP_NAME
+#define LINAS_SHARE_APP_NAME "linas-share"
+#endif
 
 namespace linas {
 
@@ -23,7 +26,7 @@ struct AppArgs {
     std::string config = DefaultConfigDir() + "/linas.conf";
     std::string logConfig = DefaultConfigDir() + "/uvlogplus.properties";
     bool        help = false;
-    /** linas-share 专用：从 Samba passdb 导入系统账号 NT 哈希（需 root） */
+    /** SMB 可从 Samba passdb 导入系统账号 NT 哈希（需 root） */
     bool        importSambaUsers = false;
     /** 共享服务掩码：all/ftp/sftp/smb/webdav 的逗号分隔组合 */
     std::string service = LINAS_SHARE_DEFAULT_SERVICE;

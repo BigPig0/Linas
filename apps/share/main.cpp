@@ -124,7 +124,7 @@ int main(int argc, char** argv) {
     if(args.importSambaUsers)
         return ImportSambaUsers(args);
 
-    linas::CApplication app("linas-share");
+    linas::CApplication app(LINAS_SHARE_APP_NAME);
     if(!app.Init(args.config, args.logConfig))
         return 1;
 

@@ -147,7 +147,6 @@ fi
 echo
 echo "完成。启动："
 echo "  $PREFIX/bin/linas-web"
-echo "  $PREFIX/bin/linas-share                 # 兼容全量服务"
 echo "  $PREFIX/bin/linas-ftp / linas-sftp / linas-smb  # 单协议服务"
 echo "  $PREFIX/bin/linas-privd --socket /run/linas/priv.sock --socket-group linas --allow-uid $(id -u linas 2>/dev/null || echo 1000)   # 需 root"
 echo "首次启动若 conf 中 adminPassword 为空，浏览器打开 http://<host>:8080/ 会引导设置管理员口令。"
