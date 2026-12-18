@@ -53,3 +53,4 @@ conf/linas.local.conf*
 /android/local.properties
 /android/**/build/
 /android/**/*.apk
+www/favicon.svg

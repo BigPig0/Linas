@@ -560,7 +560,7 @@ def debrand(root: Path, main: Path, index_js: Path) -> None:
             print(f"  [warn] manifest.json: {e}", file=sys.stderr)
     # 图标（自绘 monitor 图形；生成的文件在本脚本目录）
     here = Path(__file__).resolve().parent
-    for src, dst in (("favicon.svg", "favicon.svg"),
+    for src, dst in (("favicon.svg", "favicon.svg"),     # rdesk.html 的 ./favicon.svg 引用
                      ("icon-192.png", "icons/Icon-192.png"),
                      ("icon-512.png", "icons/Icon-512.png")):
         p = here / src
@@ -627,9 +627,35 @@ def patch_force_vp8(path: Path) -> bool:
 
 
 def patch_engine_page(engine: Path) -> None:
-    """引擎页 rdesk.html：标题/白标 app-name/CSP/版本号。"""
+    """引擎页 rdesk.html：标题/白标 app-name/CSP/版本号/加载屏去官方化。"""
     text = engine.read_text(encoding="utf-8", errors="replace")
     old = text
+    # ---- 加载屏去 RustDesk 化（logo/转圈/文案）----
+    text = re.sub(r'<img src="\./favicon\.svg\?v=[0-9a-f]+" alt="logo" width="256" />',
+                  '<img src="rdesk-web/favicon.svg" alt="Linas" width="96" />', text)
+    text = re.sub(r'<img src="\./favicon\.svg\?v=[0-9a-f]+" width="32"',
+                  '<img src="rdesk-web/favicon.svg" width="20"', text)
+    SPIN_OLD = "\n".join([
+        '        <div class="page-loading-warp">',
+        '          <div class="ant-spin ant-spin-lg ant-spin-spinning">',
+        '            <span class="ant-spin-dot ant-spin-dot-spin">',
+        '              <i class="ant-spin-dot-item"></i>',
+        '              <i class="ant-spin-dot-item"></i>',
+        '              <i class="ant-spin-dot-item"></i><i class="ant-spin-dot-item"></i>',
+        '            </span>',
+        '          </div>',
+        '        </div>'])
+    SPIN_NEW = "\n".join([
+        '        <div class="page-loading-warp">',
+        '          <div style="width:34px;height:34px;'
+        'border:3px solid rgba(37,99,235,.25);'
+        'border-top-color:#2563eb;border-radius:50%;'
+        'animation:lrdspin .8s linear infinite"></div>',
+        '          <style>@keyframes lrdspin{to{transform:rotate(360deg)}}</style>',
+        '        </div>'])
+    if SPIN_OLD in text:
+        text = text.replace(SPIN_OLD, SPIN_NEW, 1)
+    text = text.replace('>RustDesk Web Client V2 Preview<', '>Linas 远程桌面 · 加载中<')
     # 清理旧版本误注入注释的 app-name（幂等修复）
     text = text.replace("local-assets = Y\napp-name = Linas` (or", "local-assets = Y` (or", 1)
     text = text.replace("<title>RustDesk</title>", "<title>远程桌面</title>")
