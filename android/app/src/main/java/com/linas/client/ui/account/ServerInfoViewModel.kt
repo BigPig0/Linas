@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.linas.api.MediaConfig
 import com.linas.api.ServerHealth
 import com.linas.api.SystemInfo
 import com.linas.client.AppContainer
@@ -20,6 +21,7 @@ data class ServerInfoUiState(
     val error: String? = null,
     val health: ServerHealth? = null,
     val system: SystemInfo? = null,
+    val media: MediaConfig? = null,
 )
 
 /** 服务器信息：健康状态（issues/warnings/数据库检查）与基本信息（版本/运行时长/地址）。 */
@@ -39,6 +41,7 @@ class ServerInfoViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             val health = runCatching { api.health() }
             val system = runCatching { api.systemInfo() }
+            val media = runCatching { api.mediaConfig() }
             val failure = listOf(health, system)
                 .firstOrNull { it.isFailure }?.exceptionOrNull()?.message
             _state.update { current ->
@@ -46,6 +49,7 @@ class ServerInfoViewModel(private val container: AppContainer) : ViewModel() {
                     loading = false,
                     health = health.getOrNull() ?: current.health,
                     system = system.getOrNull() ?: current.system,
+                    media = media.getOrNull() ?: current.media,
                     error = failure,
                 )
             }

@@ -31,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.linas.api.MediaConfig
 import com.linas.api.ServerHealth
 import com.linas.api.SystemInfo
 import com.linas.client.ui.common.formatStamp
@@ -82,6 +83,7 @@ fun ServerInfoScreen(
             ) {
                 state.health?.let { HealthSection(it) }
                 state.system?.let { SystemSection(it) }
+                state.media?.let { MediaSection(it) }
                 Spacer(Modifier.height(24.dp))
             }
         }
@@ -138,6 +140,26 @@ private fun HealthSection(health: ServerHealth) {
                 dbText,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.outline,
+            )
+        }
+    }
+    HorizontalDivider()
+}
+
+@Composable
+private fun MediaSection(media: MediaConfig) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Text(
+            "媒体整理",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        Spacer(Modifier.height(4.dp))
+        InfoLine("自动整理", if (media.autoOrganize) "已开启" else "未开启")
+        if (media.autoOrganize) {
+            InfoLine(
+                "收件箱共享",
+                media.inboxShare.ifBlank { "未映射到共享（管理员需把收件箱目录加入共享）" },
             )
         }
     }

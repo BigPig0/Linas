@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-17（P0–P60 代码落地）
+> 版本：2026-12-17（P0–P61 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -126,6 +126,7 @@
 | P58 | 挂载点管理：列表/新增/编辑/删除/连接测试（/api/mounts、update、test） | 代码完成 |
 | P59 | 协议共享只读列表（/api/shares 普通用户视图） | 代码完成 |
 | P60 | 备份任务/校验 WebSocket 事件实时刷新（backup.task/backup.verify） | 代码完成 |
+| P61 | 服务器信息页展示媒体整理配置（/api/media/config） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -760,6 +761,13 @@ Android 侧：
   - `backup.verify`：校验弹窗打开时按事件实时更新进度（total/checked/ok/坏块等计数与错误），
     `done/error` 时结束进度显示并重拉校验历史（保留原有轮询兜底）；
   - `WsEvent` 新增 `bool(key)` 便捷读取布尔字段。
+
+### P61 落地点（媒体整理配置）
+
+- `GET /api/media/config` 接入 `LinasApi.mediaConfig()`，普通用户只读 `inboxShare` 与
+  `autoOrganize`（不展示服务器绝对路径）；
+- 「我的 → 服务器信息」新增「媒体整理」区：自动整理开关；开启时显示收件箱共享名，
+  为空则提示尚未映射到共享；接口失败不影响健康/基本信息的展示（保留旧值）。
 
 ## 6. 未定事项
 

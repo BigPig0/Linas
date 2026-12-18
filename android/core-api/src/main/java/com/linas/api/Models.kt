@@ -1158,6 +1158,13 @@ data class HealthDb(
     val thumbsCheckedAt: Long = 0,
 )
 
+/** `GET /api/media/config`：普通用户拿到收件箱共享名与自动整理开关（服务器路径仅管理员）。 */
+@Serializable
+data class MediaConfig(
+    val inboxShare: String = "",
+    val autoOrganize: Boolean = false,
+)
+
 /** `GET /api/system`：普通用户拿到基本信息子集（配置/磁盘/模块细节仅管理员）。 */
 @Serializable
 data class SystemInfo(

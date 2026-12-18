@@ -1318,6 +1318,11 @@ class LinasApi(
         json.decodeFromString(http.execute(http.buildRequest("/api/system")))
     }
 
+    /** 媒体整理配置（普通用户只拿收件箱共享名与自动整理开关）。 */
+    suspend fun mediaConfig(): MediaConfig = io {
+        json.decodeFromString(http.execute(http.buildRequest("/api/media/config")))
+    }
+
     // ---------- 服务器备份（普通用户：查看/执行/取消/校验/历史） ----------
 
     /** 备份任务列表（含实时进度与上次结果）。 */
