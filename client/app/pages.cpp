@@ -1849,19 +1849,23 @@ std::string MediaThumbCacheDir() {
     return dir;
 }
 
-/** 拉取一张缩略图并落盘缓存，返回本地路径（失败返回空） */
+/** 拉取一张缩略图并落盘缓存，返回本地路径（失败返回空）；优先命中本地缓存 */
 std::string FetchThumb(lrd::LinasApi& api, const std::string& ticket,
                        const lrd::LinasApi::MediaItem& m) {
     if (m.thumb.empty()) return {};
-    std::string bytes;
-    std::string err;
-    if (!api.mediaThumb(m.thumb, ticket, bytes, err) || bytes.empty()) return {};
     const std::string ext = m.format.empty() ? "img" : m.format;
     char name[96];
     std::snprintf(name, sizeof(name), "%016llx.%s",
                   static_cast<unsigned long long>(std::hash<std::string>{}(m.thumb)),
                   ext.c_str());
     const std::string path = MediaThumbCacheDir() + "/" + name;
+    std::error_code ec;
+    if (std::filesystem::exists(lrd::FsPath(path), ec) &&
+        std::filesystem::file_size(lrd::FsPath(path), ec) > 0)
+        return path;   // 缓存命中：不重复下载
+    std::string bytes;
+    std::string err;
+    if (!api.mediaThumb(m.thumb, ticket, bytes, err) || bytes.empty()) return {};
     std::FILE* f = lrd::OpenFileUtf8(path, "wb");
     if (f == nullptr) return {};
     std::fwrite(bytes.data(), 1, bytes.size(), f);
@@ -1921,6 +1925,38 @@ std::string UrlEnc(const std::string& s) {
         }
     }
     return o;
+}
+
+/** 预览图缓存目录（服务端 2560px JPEG，web 灯箱同款） */
+std::string MediaPreviewCacheDir() {
+    const std::string dir = HomeDir() + "/.linas-media-previews";
+    lrd::MakeDirsUtf8(dir);
+    return dir;
+}
+
+/** 拉取服务端预览图并落盘缓存，返回本地路径（失败返回空）；优先命中本地缓存。
+ *  未生成时服务端会现场生成后再返回（连接内等待），无需客户端重试。 */
+std::string FetchPreview(lrd::LinasApi& api, const std::string& ticket,
+                         const std::string& path, long long mtime = 0,
+                         long long size = 0) {
+    if (path.empty()) return {};
+    char name[160];
+    std::snprintf(name, sizeof(name), "%016llx-%lld-%lld.jpg",
+                  static_cast<unsigned long long>(std::hash<std::string>{}(path)),
+                  mtime, size);
+    const std::string local = MediaPreviewCacheDir() + "/" + name;
+    std::error_code ec;
+    if (std::filesystem::exists(lrd::FsPath(local), ec) &&
+        std::filesystem::file_size(lrd::FsPath(local), ec) > 0)
+        return local;   // 缓存命中
+    const auto resp = api.get("/api/media/preview?src=" + UrlEnc(path) +
+                              "&ticket=" + UrlEnc(ticket));
+    if (!resp.ok() || resp.body.empty()) return {};
+    std::FILE* f = lrd::OpenFileUtf8(local, "wb");
+    if (f == nullptr) return {};
+    std::fwrite(resp.body.data(), 1, resp.body.size(), f);
+    std::fclose(f);
+    return local;
 }
 
 } // namespace
@@ -2111,6 +2147,7 @@ private:
     std::shared_ptr<TextBlock> title_, caption_, pct_;
     std::shared_ptr<Button> starBtn_;
     std::shared_ptr<Image> stageImg_;
+    int stageKind_ = -1;      // -1 空 / 0 缩略图·封面 / 1 预览图
     std::set<int> prefetched_;
     std::function<void()> onClose_;
     std::function<void(const lrd::LinasApi::MediaItem&, bool)> onFav_;
@@ -2291,7 +2328,7 @@ private:
             starBtn_->setContent(std::make_shared<String>(f.favorite ? "★" : "☆"));
     }
 
-    /** 当前条目后台预取邻图（±1/±2，落盘缓存后切换零等待） */
+    /** 当前条目后台预取邻图（±1/±2：缩略图+预览图，落盘缓存后切换零等待） */
     void PrefetchAround() {
         const int n = static_cast<int>(items_.size());
         std::vector<int> todo;
@@ -2309,10 +2346,12 @@ private:
             api.ticket(ticket);
             for (const int i : todo) {
                 const auto& m = items[static_cast<size_t>(i)];
-                if (m.kind == "video" || m.kind == "audio")
+                if (m.kind == "video" || m.kind == "audio") {
                     FetchThumb(api, ticket, m);
-                else
-                    FetchMediaFile(api, ticket, m.path, m.format);
+                    continue;
+                }
+                FetchThumb(api, ticket, m);
+                FetchPreview(api, ticket, m.path, m.mtime, m.size);
             }
         }, [] {});
     }
@@ -2461,6 +2500,7 @@ private:
         scale_ = 1.0f;
         scaleShown_ = 0.0f;
         imgW_ = imgH_ = 0.0f;
+        stageKind_ = -1;
         UpdatePct();
         const int gen = ++gen_;
         const auto item = Cur();
@@ -2477,73 +2517,83 @@ private:
                 api.setToken(token);
                 std::string ticket, e;
                 api.ticket(ticket);
-                std::string file;
-                if (item.kind == "video" || item.kind == "audio")
-                    file = FetchThumb(api, ticket, item);
-                else {
-                    file = FetchMediaFile(api, ticket, item.path, item.format);
-                    if (file.empty()) file = FetchThumb(api, ticket, item);
+                // 进度投递：kind 越大越清晰，已有更清晰图时忽略低级结果
+                auto show = [weak, gen, item](const std::string& file, int kind) {
+                    if (file.empty()) return;
+                    xamlui::Dispatcher::instance().beginInvoke(
+                        [weak, gen, file, kind, item] {
+                            auto p = weak.lock();
+                            if (!p || gen != p->gen_ || !p->stage_) return;
+                            if (kind <= p->stageKind_) return;
+                            if (item.kind == "video" || item.kind == "audio")
+                                p->ShowStageCover(file, item);
+                            else
+                                p->ShowStageImage(file, kind);
+                        });
+                };
+                if (item.kind == "video" || item.kind == "audio") {
+                    show(FetchThumb(api, ticket, item), 0);
+                    return;
                 }
-                xamlui::Dispatcher::instance().beginInvoke([weak, gen, file, item] {
-                    auto self = weak.lock();
-                    if (!self || gen != self->gen_ || !self->stage_) return;
-                    if (file.empty()) {
-                        auto fail = MakeText("无法加载预览", 14,
-                                             Color::fromRgb(0x8A919B));
-                        fail->setHorizontalAlignment(HorizontalAlignment::Center);
-                        fail->setVerticalAlignment(VerticalAlignment::Center);
-                        self->stage_->setContent(
-                            std::static_pointer_cast<Element>(fail));
-                        return;
-                    }
-                    auto img = std::make_shared<Image>();
-                    img->setStretch(Stretch::Uniform);
-                    img->loadFromFile(file);
-                    const Size nat = img->naturalSize();
-                    if (item.kind == "video" || item.kind == "audio") {
-                        // 封面铺满可视区 + 中央播放按钮（web 灯箱内嵌播放的客户端对应）
-                        self->natW_ = nat.isEmpty() ? 640.0f : nat.width;
-                        self->natH_ = nat.isEmpty() ? 360.0f : nat.height;
-                        const Size vp = self->StageViewport();
-                        const float f = std::min(vp.width / self->natW_,
-                                                 vp.height / self->natH_);
-                        img->setWidth(self->natW_ * f);
-                        img->setHeight(self->natH_ * f);
-                        img->setHorizontalAlignment(HorizontalAlignment::Center);
-                        img->setVerticalAlignment(VerticalAlignment::Center);
-                        auto box = std::make_shared<Grid>();
-                        box->add(std::static_pointer_cast<Element>(img));
-                        auto play = MakeBtn(item.kind == "video" ? "▶ 播放"
-                                                                 : "♪ 播放",
-                                            [self, item] { self->OpenInPlayer(item); });
-                        play->setHorizontalAlignment(HorizontalAlignment::Center);
-                        play->setVerticalAlignment(VerticalAlignment::Center);
-                        box->add(std::static_pointer_cast<Element>(play));
-                        self->stage_->setContent(
-                            std::static_pointer_cast<Element>(box));
-                        return;
-                    }
-                    self->natW_ = nat.isEmpty() ? 0.0f : nat.width;
-                    self->natH_ = nat.isEmpty() ? 0.0f : nat.height;
-                    if (self->natW_ <= 0.0f || self->natH_ <= 0.0f) {
-                        auto fail = MakeText("无法读取图片尺寸", 14,
-                                             Color::fromRgb(0x8A919B));
-                        fail->setHorizontalAlignment(HorizontalAlignment::Center);
-                        fail->setVerticalAlignment(VerticalAlignment::Center);
-                        self->stage_->setContent(
-                            std::static_pointer_cast<Element>(fail));
-                        return;
-                    }
-                    self->hasImg_ = true;
-                    self->stageImg_ = img;
-                    self->scale_ = self->ComputeFit();
-                    self->stage_->setContent(std::static_pointer_cast<Element>(img));
-                    self->ApplyZoomLayout();
-                    self->UpdatePct();
-                });
+                // ① 缩略图垫底（首次访问有缓存则秒开）② 预览图 ③ 原图放大时按需
+                show(FetchThumb(api, ticket, item), 0);
+                show(FetchPreview(api, ticket, item.path, item.mtime, item.size), 1);
             },
             [] {});
     }
+
+    /** 视频/音频：封面铺满 + 中央播放按钮（web 灯箱内嵌播放的客户端对应） */
+    void ShowStageCover(const std::string& file,
+                        const lrd::LinasApi::MediaItem& item) {
+        auto img = std::make_shared<Image>();
+        img->setStretch(Stretch::Uniform);
+        img->loadFromFile(file);
+        const Size nat = img->naturalSize();
+        natW_ = nat.isEmpty() ? 640.0f : nat.width;
+        natH_ = nat.isEmpty() ? 360.0f : nat.height;
+        const Size vp = StageViewport();
+        const float f = std::min(vp.width / natW_, vp.height / natH_);
+        img->setWidth(natW_ * f);
+        img->setHeight(natH_ * f);
+        img->setHorizontalAlignment(HorizontalAlignment::Center);
+        img->setVerticalAlignment(VerticalAlignment::Center);
+        auto box = std::make_shared<Grid>();
+        box->add(std::static_pointer_cast<Element>(img));
+        auto play = MakeBtn(item.kind == "video" ? "▶ 播放" : "♪ 播放",
+                            [self = shared_from_this(), item] {
+                                self->OpenInPlayer(item);
+                            });
+        play->setHorizontalAlignment(HorizontalAlignment::Center);
+        play->setVerticalAlignment(VerticalAlignment::Center);
+        box->add(std::static_pointer_cast<Element>(play));
+        stageKind_ = 0;
+        hasImg_ = false;
+        stageImg_ = nullptr;
+        stage_->setContent(std::static_pointer_cast<Element>(box));
+        UpdatePct();
+    }
+
+    /** 把一张本地图作为舞台内容（按可视区铺满适配） */
+    void ShowStageImage(const std::string& file, int kind) {
+        auto img = std::make_shared<Image>();
+        img->setStretch(Stretch::Uniform);
+        img->loadFromFile(file);
+        const Size nat = img->naturalSize();
+        if (nat.isEmpty()) return;
+        natW_ = nat.isEmpty() ? 0.0f : nat.width;
+        natH_ = nat.isEmpty() ? 0.0f : nat.height;
+        if (natW_ <= 0.0f || natH_ <= 0.0f) return;
+        hasImg_ = true;
+        stageImg_ = img;
+        stageKind_ = kind;
+        scale_ = ComputeFit();
+        scaleShown_ = 0.0f;
+        stage_->setContent(std::static_pointer_cast<Element>(img));
+        ApplyZoomLayout();
+        UpdatePct();
+    }
+
+    /** 放大用预览图即可（服务端已按 EXIF 转正；原图未转正且体积大，不再加载） */
 };
 
 /** 相册卡片异步缩略图回填引用（卡片先渲染占位，后台下载后回填 Image） */
