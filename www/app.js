@@ -3897,12 +3897,15 @@ async function renderVideos(panel) {
       if(!videoState.rootPath) {
         const paths = await (await api('/api/videos/paths?kind=video')).json();
         if(!paths.length) { body.innerHTML = '<p class="muted">暂无可见路径</p>'; return; }
-        body.innerHTML = '<div class="vgrid">' + paths.map(p => {
+        body.innerHTML = '<div class="vpath-grid">' + paths.map(p => {
           const name = String(p.path || '').split('/').filter(Boolean).pop() || p.path;
-          return `<figure class="vcard" data-path="${encodeURIComponent(p.path)}">` +
-            '<div class="vcard-poster"><div class="noimg">📁</div></div><figcaption>' +
-            esc(name) + `<br><small>${esc(p.path)}</small><br><small>` +
-            `${p.movies || 0} 部电影 · ${p.episodes || 0} 集</small></figcaption></figure>`;
+          return `<figure class="vcard vpath-card" data-path="${encodeURIComponent(p.path)}">` +
+            '<div class="vpath-ico" aria-hidden="true">📁</div>' +
+            '<div class="vpath-info">' +
+              `<div class="vpath-name">${esc(name)}</div>` +
+              `<div class="vpath-full" title="${esc(p.path)}">${esc(p.path)}</div>` +
+              `<div class="vpath-count">${p.movies || 0} 部电影 · ${p.episodes || 0} 集</div>` +
+            '</div></figure>';
         }).join('') + '</div>';
         body.querySelectorAll('[data-path]').forEach(f => f.onclick = () => {
           videoState.rootPath = decodeURIComponent(f.dataset.path);

@@ -2860,3 +2860,34 @@ html[data-mode="dark"] #spTimeline .sp-rail-line { background: rgba(255,255,255,
   height: 30px; min-height: 30px; padding: 4px 10px; border-radius: 15px;
   width: clamp(130px, 18vw, 220px); font-size: 12.5px; line-height: 1;
 }
+
+/* 影视「按路径」：紧凑路径卡片，不再用黑色海报占位 */
+.vpath-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 10px;
+}
+.vpath-card {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--card);
+}
+.vpath-card:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: color-mix(in srgb, var(--accent) 5%, var(--card)); }
+.vpath-ico {
+  width: 42px; height: 42px; flex: 0 0 auto; display: grid; place-items: center;
+  border-radius: 9px; background: var(--bg-soft); font-size: 20px;
+}
+.vpath-info { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.vpath-name {
+  font-size: 13.5px; font-weight: 600; color: var(--text);
+  overflow-wrap: anywhere; white-space: normal;
+}
+.vpath-full {
+  color: var(--muted); font-size: 12px; line-height: 1.35;
+  overflow-wrap: anywhere; white-space: normal;
+}
+.vpath-count { color: var(--muted); font-size: 12px; white-space: normal; }
+
+@media (max-width: 720px) {
+  .vpath-grid { grid-template-columns: 1fr; }
+}
