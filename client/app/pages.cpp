@@ -2626,6 +2626,15 @@ public:
         });
         viewBtn_->setToolTip("切换网格/列表视图");
         bar1->add(std::static_pointer_cast<Element>(viewBtn_));
+        layBtn_ = MakeBtn(lay_ == "single" ? "分层" : "单页", [this] {
+            lay_ = lay_ == "single" ? "layers" : "single";
+            if (layBtn_)
+                layBtn_->setContent(std::make_shared<String>(
+                    lay_ == "single" ? "分层" : "单页"));
+            Reload();
+        });
+        layBtn_->setToolTip("单页：全部条目按分组平铺；分层：先看相册再进入");
+        bar1->add(std::static_pointer_cast<Element>(layBtn_));
         auto refresh = MakeBtn("刷新", [this] { Reload(); });
         refresh->setToolTip("刷新");
         bar1->add(std::static_pointer_cast<Element>(refresh));
@@ -2714,7 +2723,7 @@ private:
     std::shared_ptr<TextBox> qBox_;
     std::shared_ptr<TextBlock> crumb_, status_;
     std::shared_ptr<StackPanel> body_;
-    std::shared_ptr<Button> upBtn_, viewBtn_;
+    std::shared_ptr<Button> upBtn_, viewBtn_, layBtn_;
     std::shared_ptr<MediaLightbox> lightbox_;
     std::vector<long long> libIds_;
     std::vector<std::string> locKeys_, locLabels_;
@@ -2738,9 +2747,25 @@ private:
     int rendered_ = 0;
     bool fetching_ = false;
     bool hasMore_ = false;
+    std::set<std::string> collapsed_;
 
     static constexpr int kPage = 60;     // 每页拉取条数（同 web offset 分页）
     static constexpr int kChunk = 24;    // 每批渲染卡片数
+
+    /** 单页模式的一个分组段（同 web renderSingleGroups 的 section） */
+    struct SingleSection {
+        lrd::LinasApi::MediaAlbum g;
+        std::shared_ptr<StackPanel> body;   // 段内容（网格 + 提示）
+        std::shared_ptr<TextBlock> ph;      // 占位（向下滚动加载…）
+        std::shared_ptr<TextBlock> hint;
+        int loaded = 0;
+        bool loading = false;
+        bool done = false;
+    };
+    std::vector<std::shared_ptr<SingleSection>> sections_;
+    bool singleMode_ = false;
+    bool pumping_ = false;
+    std::string lay_ = "layers";
 
     bool IsFavMode() const { return locKey_ == "@fav"; }
 
@@ -2865,6 +2890,8 @@ private:
         hasMore_ = false;
         onReachEnd_ = nullptr;
         chunks_.reset();
+        singleMode_ = false;
+        sections_.clear();
         body_->clear();
         body_->add(std::static_pointer_cast<Element>(MakeMuted("加载中…", 12)));
         if (status_) status_->setText("");
@@ -2875,6 +2902,11 @@ private:
         const std::string by = by_, order = order_, albumKey = albumKey_;
         const std::string q = q_;
         std::weak_ptr<MediaPage> weak = shared_from_this();
+        if (lay_ == "single" && !fav && albumKey.empty() && q.empty()) {
+            // 单页模式：全部条目按当前分组分块平铺（同 web renderSingleGroups）
+            LoadSingle(gen, by, order);
+            return;
+        }
         ShellCtx::RunAsync(
             [weak, baseUrl, token, gen, fav, lib, by, order, albumKey, q] {
                 lrd::LinasApi api(baseUrl);
@@ -2949,7 +2981,7 @@ private:
         };
         if (view_ == "grid") {
             auto grid = std::make_shared<Grid>();
-            constexpr int kCols = 4;
+            constexpr int kCols = 5;
             const int rows = static_cast<int>((albums.size() + kCols - 1) / kCols);
             for (int c = 0; c < kCols; ++c)
                 grid->columnDefinitions().push_back({GridLength::Pixel(210)});
@@ -3071,6 +3103,216 @@ private:
         lightbox_->Show();
     }
 
+    /** 单页模式：先铺所有分组头 + 占位高度（滚动条比例真实），滚动就近加载条目 */
+    void LoadSingle(int gen, const std::string& by, const std::string& order) {
+        const std::string baseUrl = ctx_.baseUrl;
+        const std::string token = ctx_.token;
+        std::weak_ptr<MediaPage> weak = shared_from_this();
+        ShellCtx::RunAsync([weak, baseUrl, token, gen, by] {
+            lrd::LinasApi api(baseUrl);
+            api.setToken(token);
+            std::vector<lrd::LinasApi::MediaAlbum> groups;
+            std::string e;
+            const bool ok = api.mediaAlbums(by, "", groups, e);
+            xamlui::Dispatcher::instance().beginInvoke(
+                [weak, gen, ok, e, groups, by] {
+                    auto p = weak.lock();
+                    if (!p || gen != p->gen_ || !p->body_) return;
+                    p->body_->clear();
+                    p->sections_.clear();
+                    p->singleMode_ = false;
+                    p->pumping_ = false;
+                    p->items_.clear();
+                    if (!ok) {
+                        p->body_->add(std::static_pointer_cast<Element>(
+                            MakeMuted("分组加载失败：" + e, 12)));
+                        return;
+                    }
+                    if (groups.empty()) {
+                        p->body_->add(std::static_pointer_cast<Element>(
+                            MakeMuted("暂无分组。点击上方「扫描」导入拍摄目录。", 12)));
+                        return;
+                    }
+                    auto wrap = std::make_shared<StackPanel>();
+                    wrap->setOrientation(Orientation::Vertical);
+                    wrap->setSpacing(10);
+                    for (const auto& g : groups) {
+                        if (g.count <= 0) continue;
+                        auto sec = std::make_shared<SingleSection>();
+                        sec->g = g;
+                        auto body = std::make_shared<StackPanel>();
+                        body->setOrientation(Orientation::Vertical);
+                        body->setSpacing(8);
+                        sec->body = body;
+                        auto head = p->BuildGroupHead(*sec);
+                        // 占位高度：按条数估算（同 web estHeight），滚动条比例真实
+                        const int rows =
+                            (static_cast<int>(g.count) + 4) / 5;
+                        const int ph =
+                            std::min(1800, std::max(60, rows * 166));
+                        auto phT = MakeMuted("向下滚动加载…", 12);
+                        phT->setHorizontalAlignment(HorizontalAlignment::Center);
+                        phT->setHeight(static_cast<float>(ph - 30));
+                        sec->ph = phT;
+                        body->add(std::static_pointer_cast<Element>(phT));
+                        p->sections_.push_back(sec);
+                        wrap->add(std::static_pointer_cast<Element>(head));
+                        wrap->add(std::static_pointer_cast<Element>(body));
+                    }
+                    p->body_->add(std::static_pointer_cast<Element>(wrap));
+                    p->singleMode_ = true;
+                    if (p->status_)
+                        p->status_->setText("共 " +
+                                            std::to_string(p->sections_.size()) +
+                                            " 个分组");
+                    p->onReachEnd_ = [pweak = std::weak_ptr<MediaPage>(p)] {
+                        if (auto pp = pweak.lock()) pp->PumpSingle();
+                    };
+                    p->PumpSingle();
+                });
+        }, [] {});
+    }
+
+    /** 分组头：▾ 标题 + 数量右对齐，点击折叠/展开 */
+    std::shared_ptr<Grid> BuildGroupHead(SingleSection& sec) {
+        auto head = std::make_shared<Grid>();
+        head->columns({GridLength::Star(1), GridLength::Auto});
+        const std::string label =
+            sec.g.label.empty() ? sec.g.key : sec.g.label;
+        auto title = MakeText((collapsed_.count(sec.g.key) ? "▸ " : "▾ ") + label,
+                              15);
+        title->setHorizontalAlignment(HorizontalAlignment::Left);
+        Grid::setColumn(title.get(), 0);
+        head->add(std::static_pointer_cast<Element>(title));
+        auto count = MakeMuted(std::to_string(sec.g.count) + " 项", 12);
+        count->setHorizontalAlignment(HorizontalAlignment::Right);
+        count->setVerticalAlignment(VerticalAlignment::Center);
+        Grid::setColumn(count.get(), 1);
+        head->add(std::static_pointer_cast<Element>(count));
+        const std::string key = sec.g.key;
+        auto body = sec.body;
+        head->MouseDown += [this, key, label, title, body](Object&,
+                                                           MouseEventArgs&) {
+            if (collapsed_.count(key)) {
+                collapsed_.erase(key);
+                if (title) title->setText("▾ " + label);
+                if (body) body->setVisibility(Visibility::Visible);
+            } else {
+                collapsed_.insert(key);
+                if (title) title->setText("▸ " + label);
+                if (body) body->setVisibility(Visibility::Collapsed);
+            }
+            PumpSingle();
+        };
+        return head;
+    }
+
+    /** 滚动泵：顺序加载最近的未完成分组（未折叠），近底或首个分组时触发 */
+    void PumpSingle() {
+        if (!singleMode_ || pumping_) return;
+        for (size_t i = 0; i < sections_.size(); ++i) {
+            auto& s = sections_[i];
+            if (s->done || s->loading) continue;
+            if (collapsed_.count(s->g.key)) continue;
+            if (i != 0 && !NearPageEnd()) return;
+            EnsureSection(static_cast<int>(i));
+            return;
+        }
+    }
+
+    /** 取一个分组的一页条目（120/页，同 web pageSize），取完链式续泵 */
+    void EnsureSection(int idx) {
+        auto& s = sections_[static_cast<size_t>(idx)];
+        if (s->loading || s->done) return;
+        s->loading = true;
+        if (s->ph) {
+            if (auto body = s->body) body->remove(s->ph.get());
+            s->ph = nullptr;
+        }
+        const std::string baseUrl = ctx_.baseUrl;
+        const std::string token = ctx_.token;
+        const std::string by = by_, order = order_;
+        const int gen = gen_;
+        const int offset = s->loaded;
+        std::weak_ptr<MediaPage> weak = shared_from_this();
+        const auto sec = sections_[static_cast<size_t>(idx)];
+        ShellCtx::RunAsync(
+            [weak, baseUrl, token, gen, by, order, sec, offset] {
+                lrd::LinasApi api(baseUrl);
+                api.setToken(token);
+                std::vector<lrd::LinasApi::MediaItem> list;
+                int total = 0;
+                std::string e;
+                const bool ok = api.mediaQuery(
+                    MediaQueryFor("", by, order, sec->g.key, "", offset), list,
+                    total, e);
+                xamlui::Dispatcher::instance().beginInvoke(
+                    [weak, gen, ok, e, list, total, sec, offset] {
+                        auto p = weak.lock();
+                        if (!p || gen != p->gen_ || !p->singleMode_) return;
+                        sec->loading = false;
+                        if (!ok) {
+                            sec->hint = MakeMuted("加载失败：" + e, 12);
+                            if (auto body = sec->body)
+                                body->add(std::static_pointer_cast<Element>(
+                                    sec->hint));
+                            return;
+                        }
+                        const int base = static_cast<int>(p->items_.size());
+                        for (const auto& m : list) p->items_.push_back(m);
+                        std::vector<MediaThumbRef> refs;
+                        if (!list.empty()) {
+                            auto grid =
+                                p->BuildGroupGrid(list, base, &refs);
+                            if (auto body = sec->body)
+                                body->add(std::static_pointer_cast<Element>(grid));
+                        }
+                        sec->loaded += static_cast<int>(list.size());
+                        if (sec->loaded >= sec->g.count ||
+                            static_cast<int>(list.size()) < 120) {
+                            sec->done = true;
+                            sec->hint = MakeMuted("（已全部加载）", 11);
+                        } else {
+                            sec->hint = MakeMuted(
+                                "（已显示 " + std::to_string(sec->loaded) + "/" +
+                                std::to_string(sec->g.count) + "，向下滚动继续）",
+                                11);
+                        }
+                        sec->hint->setHorizontalAlignment(
+                            HorizontalAlignment::Center);
+                        if (auto body = sec->body)
+                            body->add(std::static_pointer_cast<Element>(sec->hint));
+                        p->StartThumbLoad(std::move(refs));
+                        p->PumpSingle();
+                    });
+            },
+            [] {});
+    }
+
+    /** 一段分组的卡片网格（5 列方形卡，同 web 单页 grid） */
+    std::shared_ptr<Grid> BuildGroupGrid(
+        const std::vector<lrd::LinasApi::MediaItem>& list, int baseIdx,
+        std::vector<MediaThumbRef>* refs) {
+        auto grid = std::make_shared<Grid>();
+        constexpr int kCols = 5;
+        const int rows = static_cast<int>((list.size() + kCols - 1) / kCols);
+        for (int c = 0; c < kCols; ++c)
+            grid->columnDefinitions().push_back({GridLength::Pixel(164)});
+        for (int r = 0; r < rows; ++r)
+            grid->rowDefinitions().push_back({GridLength::Pixel(226)});
+        grid->setColumnSpacing(8);
+        grid->setRowSpacing(8);
+        for (size_t i = 0; i < list.size(); ++i) {
+            std::weak_ptr<Image> img;
+            auto card = MakeMediaCard(list[i], baseIdx + static_cast<int>(i), &img);
+            if (refs != nullptr) refs->push_back({list[i], img});
+            Grid::setColumn(card.get(), static_cast<int>(i % kCols));
+            Grid::setRow(card.get(), static_cast<int>(i / kCols));
+            grid->add(std::static_pointer_cast<Element>(card));
+        }
+        return grid;
+    }
+
     bool NearPageEnd() const {
         auto ps = pageScroll_.lock();
         if (!ps) return false;
@@ -3092,7 +3334,7 @@ private:
                          std::to_string(shown) + "）");
     }
 
-    /** 单张媒体卡片（缩略图占位，由 StartThumbLoad 异步回填） */
+    /** 单张媒体卡片（贴 web：方形缩略图 + 圆形星标 + 名称换行 + 格式·大小） */
     std::shared_ptr<StackPanel> MakeMediaCard(const lrd::LinasApi::MediaItem& m,
                                               int idx,
                                               std::weak_ptr<Image>* imgOut) {
@@ -3102,38 +3344,40 @@ private:
         card->setWidth(156);
         auto box = std::make_shared<Grid>();
         box->setWidth(156);
-        box->setHeight(150);
+        box->setHeight(156);
         auto frame = std::make_shared<Border>();
         frame->setWidth(156);
-        frame->setHeight(150);
+        frame->setHeight(156);
         frame->setCornerRadius(8.0f);
         frame->setBackground(Color::fromRgb(0xE5E7EB));
         frame->setClipToBounds(true);
         auto img = std::make_shared<Image>();
         img->setWidth(156);
-        img->setHeight(150);
+        img->setHeight(156);
         img->setStretch(Stretch::UniformToFill);
         frame->setChild(std::static_pointer_cast<Element>(img));
         if (imgOut != nullptr) *imgOut = img;
         box->add(std::static_pointer_cast<Element>(frame));
+        // 圆形半透明星标（同 web .item .star）
         auto star = MakeBtn(m.favorite ? "★" : "☆", [this, m] { ToggleFavorite(m); });
-        star->setWidth(26);
-        star->setHeight(24);
-        star->setPadding(Thickness(2.0f, 0.0f, 2.0f, 0.0f));
+        star->setWidth(28);
+        star->setHeight(28);
+        star->setCornerRadius(14.0f);
+        star->setPadding(Thickness(0.0f, 0.0f, 0.0f, 0.0f));
         star->setHorizontalAlignment(HorizontalAlignment::Right);
         star->setVerticalAlignment(VerticalAlignment::Top);
-        star->setMargin(Thickness(0.0f, 3.0f, 3.0f, 0.0f));
+        star->setMargin(Thickness(0.0f, 4.0f, 4.0f, 0.0f));
         box->add(std::static_pointer_cast<Element>(star));
         card->add(std::static_pointer_cast<Element>(box));
         auto cap = MakeText(m.name.empty() ? m.path : m.name, 12);
         cap->setWidth(156);
-        cap->setTextWrapping(render::TextWrapping::NoWrap);
-        cap->setTextTrimming(render::TextTrimming::CharacterEllipsis);
+        cap->setHeight(34);
+        cap->setTextWrapping(render::TextWrapping::Wrap);
         card->add(std::static_pointer_cast<Element>(cap));
-        const long long ts = m.taken > 0 ? m.taken : m.mtime;
-        auto metaText = m.kind == "video" || m.kind == "audio"
-                            ? HumanSize(m.size)
-                            : (ts > 0 ? TimeStr(ts) : HumanSize(m.size));
+        std::string metaText = m.format.empty() ? "?" : m.format;
+        metaText += " · " + HumanSize(m.size);
+        if (m.durationMs > 0)
+            metaText += " · " + MediaDurationText(m.durationMs);
         auto meta = MakeMuted(metaText, 10);
         meta->setWidth(156);
         card->add(std::static_pointer_cast<Element>(meta));
@@ -3210,7 +3454,7 @@ private:
             for (int c = 0; c < kCols; ++c)
                 grid->columnDefinitions().push_back({GridLength::Pixel(164)});
             for (int r = 0; r < rows; ++r)
-                grid->rowDefinitions().push_back({GridLength::Pixel(200)});
+                grid->rowDefinitions().push_back({GridLength::Pixel(226)});
             grid->setColumnSpacing(8);
             grid->setRowSpacing(8);
             std::vector<MediaThumbRef> refs;
