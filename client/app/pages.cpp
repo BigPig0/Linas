@@ -32,6 +32,11 @@
 
 #include <core/Dispatcher.h>
 
+#ifdef _WIN32
+#include <commdlg.h>  // GetOpenFileName（相册页「上传」选文件）
+#include <windows.h>
+#endif
+
 #include <rdcore/log.h>
 
 using namespace xamlui;
@@ -2563,29 +2568,40 @@ public:
         page->setSpacing(10);
         page->setMargin(Thickness(24.0f));
 
-        // ---- 工具条 1：位置 / 分组 / 排序 / 视图 / 刷新 / 扫描 ----
-        auto bar1 = std::make_shared<StackPanel>();
-        bar1->setOrientation(Orientation::Horizontal);
-        bar1->setSpacing(8);
-        bar1->add(std::static_pointer_cast<Element>(MakeMuted("位置：", 12)));
-        locBox_ = std::make_shared<ComboBox>();
-        locBox_->setWidth(150);
-        locKeys_ = {"", "lib:0", "@fav"};
-        locLabels_ = {"全部", "相册", "收藏"};
-        for (const auto& label : locLabels_) locBox_->addItem(label);
-        locBox_->setSelectedIndex(0);
-        locBox_->SelectionChanged += [this](Object&, EventArgs&) {
-            const int index = locBox_->selectedIndex();
-            if (suppress_ || index < 0 ||
-                index >= static_cast<int>(locKeys_.size()))
-                return;
-            locKey_ = locKeys_[static_cast<size_t>(index)];
-            albumKey_.clear();
-            albumLabel_.clear();
-            Reload();
-        };
-        bar1->add(std::static_pointer_cast<Element>(locBox_));
-        bar1->add(std::static_pointer_cast<Element>(MakeMuted("分组：", 12)));
+        // ---- 头部（同 web drive-head）：图标 + 位置标题 + 分组/上传/创建文件夹/重复文件 ----
+        auto head = std::make_shared<Grid>();
+        head->columns({GridLength::Star(1), GridLength::Auto});
+        head->setColumnSpacing(8);
+        auto hleft = std::make_shared<StackPanel>();
+        hleft->setOrientation(Orientation::Horizontal);
+        hleft->setSpacing(10);
+        auto glyph = std::make_shared<Border>();
+        glyph->setWidth(42);
+        glyph->setHeight(42);
+        glyph->setCornerRadius(10.0f);
+        glyph->setBackground(Color::fromRgb(0xE8F0FE));
+        glyphText_ = MakeText("相", 20);
+        glyphText_->setHorizontalAlignment(HorizontalAlignment::Center);
+        glyphText_->setVerticalAlignment(VerticalAlignment::Center);
+        glyph->setChild(std::static_pointer_cast<Element>(glyphText_));
+        hleft->add(std::static_pointer_cast<Element>(glyph));
+        auto tcol = std::make_shared<StackPanel>();
+        tcol->setOrientation(Orientation::Vertical);
+        locTitle_ = MakeText("全部 ▾", 20);
+        locTitle_->setToolTip("点击切换位置（全部 / 相册 / 收藏 / 图库）");
+        locTitle_->MouseDown += [this](Object&, MouseEventArgs&) { CycleLocation(); };
+        tcol->add(std::static_pointer_cast<Element>(locTitle_));
+        locSub_ = MakeMuted("全部", 11);
+        tcol->add(std::static_pointer_cast<Element>(locSub_));
+        hleft->add(std::static_pointer_cast<Element>(tcol));
+        Grid::setColumn(hleft.get(), 0);
+        head->add(std::static_pointer_cast<Element>(hleft));
+        auto hright = std::make_shared<StackPanel>();
+        hright->setOrientation(Orientation::Horizontal);
+        hright->setSpacing(8);
+        auto byLabel = MakeMuted("分组：", 12);
+        byLabel->setVerticalAlignment(VerticalAlignment::Center);
+        hright->add(std::static_pointer_cast<Element>(byLabel));
         byBox_ = std::make_shared<ComboBox>();
         byBox_->setWidth(110);
         const char* byLabels[] = {"按月", "按日", "按城市", "按类型", "按格式",
@@ -2594,89 +2610,52 @@ public:
         byBox_->setSelectedIndex(0);
         byBox_->SelectionChanged += [this](Object&, EventArgs&) {
             const int index = byBox_->selectedIndex();
-            if (suppress_ || index < 0 ||
-                index >= static_cast<int>(byValues_.size()))
+            if (index < 0 || index >= static_cast<int>(byValues_.size()))
                 return;
             by_ = byValues_[static_cast<size_t>(index)];
             albumKey_.clear();
             albumLabel_.clear();
             Reload();
         };
-        bar1->add(std::static_pointer_cast<Element>(byBox_));
-        orderBox_ = std::make_shared<ComboBox>();
-        orderBox_->setWidth(110);
-        for (const char* label : {"最新优先", "最早优先", "名称", "大小"})
-            orderBox_->addItem(label);
-        orderBox_->setSelectedIndex(0);
-        orderBox_->SelectionChanged += [this](Object&, EventArgs&) {
-            const int index = orderBox_->selectedIndex();
-            if (suppress_ || index < 0 ||
-                index >= static_cast<int>(orderValues_.size()))
-                return;
-            order_ = orderValues_[static_cast<size_t>(index)];
-            Reload();
-        };
-        bar1->add(std::static_pointer_cast<Element>(orderBox_));
-        viewBtn_ = MakeBtn(view_ == "grid" ? "列表" : "网格", [this] {
-            view_ = view_ == "grid" ? "list" : "grid";
-            if (viewBtn_)
-                viewBtn_->setContent(std::make_shared<String>(
-                    view_ == "grid" ? "列表" : "网格"));
-            Reload();
-        });
-        viewBtn_->setToolTip("切换网格/列表视图");
-        bar1->add(std::static_pointer_cast<Element>(viewBtn_));
-        layBtn_ = MakeBtn(lay_ == "single" ? "分层" : "单页", [this] {
-            lay_ = lay_ == "single" ? "layers" : "single";
-            if (layBtn_)
-                layBtn_->setContent(std::make_shared<String>(
-                    lay_ == "single" ? "分层" : "单页"));
-            Reload();
-        });
-        layBtn_->setToolTip("单页：全部条目按分组平铺；分层：先看相册再进入");
-        bar1->add(std::static_pointer_cast<Element>(layBtn_));
-        auto refresh = MakeBtn("刷新", [this] { Reload(); });
-        refresh->setToolTip("刷新");
-        bar1->add(std::static_pointer_cast<Element>(refresh));
-        auto scan = MakeBtn("扫描", [this] {
-            const std::string baseUrl = ctx_.baseUrl;
-            const std::string token = ctx_.token;
-            ShellCtx::RunAsync([baseUrl, token] {
-                lrd::LinasApi api(baseUrl);
-                api.setToken(token);
-                api.postJson("/api/media/scan", "{}");
-            });
-            if (status_) status_->setText("已触发扫描，稍后点击刷新查看");
-        });
-        bar1->add(std::static_pointer_cast<Element>(scan));
-        page->add(std::static_pointer_cast<Element>(bar1));
+        hright->add(std::static_pointer_cast<Element>(byBox_));
+        auto uploadBtn = MakeBtn("上传", [this] { UploadToInbox(); });
+        uploadBtn->setToolTip("上传到收件箱，系统按拍摄时间归档到 YYYY/MM");
+        hright->add(std::static_pointer_cast<Element>(uploadBtn));
+        mkdirBtn_ = MakeBtn("＋ 创建文件夹", [this] { MkdirDialog(); });
+        mkdirBtn_->setToolTip("选择一个本地文件夹图库后，可在其中创建文件夹");
+        mkdirBtn_->setIsEnabled(false);
+        hright->add(std::static_pointer_cast<Element>(mkdirBtn_));
+        dedupBtn_ = MakeBtn("重复文件", [this] { DedupDialog(); });
+        hright->add(std::static_pointer_cast<Element>(dedupBtn_));
+        Grid::setColumn(hright.get(), 1);
+        head->add(std::static_pointer_cast<Element>(hright));
+        page->add(std::static_pointer_cast<Element>(head));
 
-        // ---- 工具条 2：上一级 / 面包屑 / 搜索 / 状态 ----
-        auto bar2 = std::make_shared<Grid>();
-        bar2->columns({GridLength::Auto, GridLength::Star(1), GridLength::Auto,
-                       GridLength::Auto});
-        bar2->setColumnSpacing(8);
-        upBtn_ = MakeBtn("↑", [this] {
-            if (!q_.empty()) {
-                q_.clear();
-                if (qBox_) qBox_->setText("");
-            } else {
-                albumKey_.clear();
-                albumLabel_.clear();
-            }
-            Reload();
-        });
+        // ---- 工具栏卡（同 web drive-bar）：↑ 上一级 + 面包屑 | 搜索/排序/布局/视图/刷新 ----
+        auto bar = std::make_shared<Border>();
+        bar->setBackground(Color::fromRgb(0xF5F5F4));
+        bar->setCornerRadius(10.0f);
+        bar->setPadding(Thickness(12.0f, 8.0f, 12.0f, 8.0f));
+        auto bgrid = std::make_shared<Grid>();
+        bgrid->columns({GridLength::Auto, GridLength::Star(1), GridLength::Auto});
+        bgrid->setColumnSpacing(10);
+        upBtn_ = MakeBtn("↑", [this] { GoUp(); });
         upBtn_->setWidth(34);
+        upBtn_->setToolTip("上一级");
+        upBtn_->setIsEnabled(false);
         Grid::setColumn(upBtn_.get(), 0);
-        bar2->add(std::static_pointer_cast<Element>(upBtn_));
-        crumb_ = MakeMuted("全部", 12);
+        bgrid->add(std::static_pointer_cast<Element>(upBtn_));
+        crumb_ = MakeText("全部", 14);
         crumb_->setVerticalAlignment(VerticalAlignment::Center);
         crumb_->setTextWrapping(render::TextWrapping::NoWrap);
         crumb_->setTextTrimming(render::TextTrimming::CharacterEllipsis);
         Grid::setColumn(crumb_.get(), 1);
-        bar2->add(std::static_pointer_cast<Element>(crumb_));
+        bgrid->add(std::static_pointer_cast<Element>(crumb_));
+        auto tools = std::make_shared<StackPanel>();
+        tools->setOrientation(Orientation::Horizontal);
+        tools->setSpacing(8);
         qBox_ = std::make_shared<TextBox>();
-        qBox_->setWidth(220);
+        qBox_->setWidth(200);
         qBox_->setPlaceholderText("搜索文件名前缀…");
         qBox_->setText(q_);
         qBox_->KeyDown += [this](Object&, KeyEventArgs& e) {
@@ -2689,13 +2668,50 @@ public:
                 Reload();
             }
         };
-        Grid::setColumn(qBox_.get(), 2);
-        bar2->add(std::static_pointer_cast<Element>(qBox_));
-        status_ = MakeMuted("", 12);
-        status_->setVerticalAlignment(VerticalAlignment::Center);
-        Grid::setColumn(status_.get(), 3);
-        bar2->add(std::static_pointer_cast<Element>(status_));
-        page->add(std::static_pointer_cast<Element>(bar2));
+        tools->add(std::static_pointer_cast<Element>(qBox_));
+        orderBox_ = std::make_shared<ComboBox>();
+        orderBox_->setWidth(100);
+        for (const char* label : {"最新优先", "最早优先", "名称", "大小"})
+            orderBox_->addItem(label);
+        orderBox_->setSelectedIndex(0);
+        orderBox_->SelectionChanged += [this](Object&, EventArgs&) {
+            const int index = orderBox_->selectedIndex();
+            if (index < 0 || index >= static_cast<int>(orderValues_.size()))
+                return;
+            order_ = orderValues_[static_cast<size_t>(index)];
+            Reload();
+        };
+        tools->add(std::static_pointer_cast<Element>(orderBox_));
+        layBtn_ = MakeBtn(lay_ == "single" ? "分层" : "单页", [this] {
+            lay_ = lay_ == "single" ? "layers" : "single";
+            if (layBtn_)
+                layBtn_->setContent(std::make_shared<String>(
+                    lay_ == "single" ? "分层" : "单页"));
+            Reload();
+        });
+        layBtn_->setToolTip("切换 单页（分组平铺）/ 分层（逐层进入）");
+        tools->add(std::static_pointer_cast<Element>(layBtn_));
+        viewBtn_ = MakeBtn(view_ == "grid" ? "☰" : "▦", [this] {
+            view_ = view_ == "grid" ? "list" : "grid";
+            if (viewBtn_)
+                viewBtn_->setContent(std::make_shared<String>(
+                    view_ == "grid" ? "☰" : "▦"));
+            Reload();
+        });
+        viewBtn_->setWidth(34);
+        viewBtn_->setToolTip("切换网格/列表视图");
+        tools->add(std::static_pointer_cast<Element>(viewBtn_));
+        auto refresh = MakeBtn("⟳", [this] { Reload(); });
+        refresh->setWidth(34);
+        refresh->setToolTip("刷新");
+        tools->add(std::static_pointer_cast<Element>(refresh));
+        Grid::setColumn(tools.get(), 2);
+        bgrid->add(std::static_pointer_cast<Element>(tools));
+        bar->setChild(std::static_pointer_cast<Element>(bgrid));
+        page->add(std::static_pointer_cast<Element>(bar));
+
+        status_ = MakeMuted("", 11);
+        page->add(std::static_pointer_cast<Element>(status_));
 
         body_ = std::make_shared<StackPanel>();
         body_->setOrientation(Orientation::Vertical);
@@ -2719,14 +2735,15 @@ public:
 
 private:
     ShellCtx& ctx_;
-    std::shared_ptr<ComboBox> locBox_, byBox_, orderBox_;
+    std::shared_ptr<ComboBox> byBox_, orderBox_;
     std::shared_ptr<TextBox> qBox_;
-    std::shared_ptr<TextBlock> crumb_, status_;
+    std::shared_ptr<TextBlock> crumb_, status_, locTitle_, locSub_, glyphText_;
     std::shared_ptr<StackPanel> body_;
-    std::shared_ptr<Button> upBtn_, viewBtn_, layBtn_;
+    std::shared_ptr<Button> upBtn_, viewBtn_, layBtn_, mkdirBtn_, dedupBtn_;
     std::shared_ptr<MediaLightbox> lightbox_;
     std::vector<long long> libIds_;
-    std::vector<std::string> locKeys_, locLabels_;
+    std::vector<std::string> locKeys_ = {"", "lib:0", "@fav"};
+    std::vector<std::string> locLabels_ = {"全部", "相册", "收藏"};
     std::vector<std::string> byValues_ = {"date", "day", "place", "type",
                                           "format", "path", "person", "object",
                                           "scene"};
@@ -2736,7 +2753,6 @@ private:
     std::string albumKey_, albumLabel_, q_;
     std::vector<lrd::LinasApi::MediaItem> items_;
     int gen_ = 0;
-    bool suppress_ = false;
     // 懒加载状态（同影视页：分页拉取 + 分批渲染 + 近底追加）
     std::weak_ptr<ScrollViewer> pageScroll_;
     std::shared_ptr<std::atomic<int>> loadSeq_ =
@@ -2748,6 +2764,15 @@ private:
     bool fetching_ = false;
     bool hasMore_ = false;
     std::set<std::string> collapsed_;
+    // 弹层（上传/创建文件夹/重复文件）
+    std::shared_ptr<Grid> promptOverlay_, dedupOverlay_;
+    std::shared_ptr<TextBox> promptBox_;
+    std::shared_ptr<StackPanel> dedupList_;
+    std::shared_ptr<TextBlock> dedupStatus_;
+    std::shared_ptr<DispatcherQueueTimer> dedupTimer_;
+    std::vector<std::pair<std::string, std::weak_ptr<CheckBox>>> dedupChecks_;
+    bool dedupConfirmDelete_ = false;
+    std::function<void(const std::string&)> onPromptOk_;
 
     static constexpr int kPage = 60;     // 每页拉取条数（同 web offset 分页）
     static constexpr int kChunk = 24;    // 每批渲染卡片数
@@ -2781,8 +2806,12 @@ private:
     }
 
     void UpdateHeader() {
+        const std::string label = LocLabel();
+        if (locTitle_) locTitle_->setText(label + " ▾");
+        if (locSub_) locSub_->setText(label);
+        if (glyphText_) glyphText_->setText(IsFavMode() ? "★" : "相");
         if (crumb_) {
-            std::string text = LocLabel();
+            std::string text = label;
             if (!q_.empty())
                 text += " › 搜索「" + q_ + "」";
             else if (!albumKey_.empty())
@@ -2790,9 +2819,501 @@ private:
             crumb_->setText(text);
         }
         if (upBtn_)
-            upBtn_->setVisibility((!albumKey_.empty() || !q_.empty())
-                                      ? Visibility::Visible
-                                      : Visibility::Collapsed);
+            upBtn_->setIsEnabled(!albumKey_.empty() || !q_.empty());
+        if (mkdirBtn_) {
+            const bool isLib =
+                locKey_.rfind("lib:", 0) == 0 && locKey_ != "lib:0";
+            mkdirBtn_->setIsEnabled(isLib);
+        }
+    }
+
+    /** 位置标题点击：循环切换 全部/相册/收藏/图库（同 web 位置下拉） */
+    void CycleLocation() {
+        if (locKeys_.empty()) return;
+        size_t i = 0;
+        for (size_t k = 0; k < locKeys_.size(); ++k)
+            if (locKeys_[k] == locKey_) {
+                i = k;
+                break;
+            }
+        i = (i + 1) % locKeys_.size();
+        locKey_ = locKeys_[i];
+        albumKey_.clear();
+        albumLabel_.clear();
+        UpdateHeader();
+        Reload();
+    }
+
+    /** 上一级：搜索中→清搜索；相册内容→回相册列表（同 web mediaUp） */
+    void GoUp() {
+        if (!q_.empty()) {
+            q_.clear();
+            if (qBox_) qBox_->setText("");
+        } else {
+            albumKey_.clear();
+            albumLabel_.clear();
+        }
+        UpdateHeader();
+        Reload();
+    }
+
+    static std::string JsonEscape(const std::string& s) {
+        std::string o;
+        for (char c : s) {
+            if (c == '\\' || c == '"') o.push_back('\\');
+            o.push_back(c);
+        }
+        return o;
+    }
+
+    // ---- 头部三个按钮 ----
+
+    /** 上传（同 web：选文件 → /api/media/config inboxShare → /api/files/upload） */
+    void UploadToInbox() {
+        std::vector<std::string> files;
+#ifdef _WIN32
+        OPENFILENAMEA ofn{};
+        char buf[32768] = "";
+        ofn.lStructSize = sizeof(ofn);
+        ofn.lpstrFilter =
+            "媒体文件\0*.jpg;*.jpeg;*.png;*.gif;*.bmp;*.webp;*.mp4;*.mov;"
+            "*.avi;*.mkv;*.mp3;*.flac;*.m4a;*.wav\0所有文件\0*.*\0";
+        ofn.lpstrFile = buf;
+        ofn.nMaxFile = sizeof(buf);
+        ofn.Flags = OFN_ALLOWMULTISELECT | OFN_EXPLORER | OFN_FILEMUSTEXIST;
+        if (!GetOpenFileNameA(&ofn)) return;
+        const std::string first = buf;
+        char* p = buf + first.size() + 1;
+        if (*p == '\0') {
+            files.push_back(first);
+        } else {
+            const std::string dir = first;
+            while (*p) {
+                files.push_back(dir + "\\" + p);
+                p += std::strlen(p) + 1;
+            }
+        }
+#endif
+        if (files.empty()) return;
+        if (status_) status_->setText("上传中…");
+        const std::string baseUrl = ctx_.baseUrl;
+        const std::string token = ctx_.token;
+        const auto locals = files;
+        std::weak_ptr<MediaPage> weak = shared_from_this();
+        ShellCtx::RunAsync([weak, baseUrl, token, locals] {
+            lrd::LinasApi api(baseUrl);
+            api.setToken(token);
+            std::string inbox;
+            const auto resp = api.get("/api/media/config");
+            if (resp.ok()) {
+                cJSON* root = cJSON_Parse(resp.body.c_str());
+                if (root != nullptr) {
+                    const cJSON* s =
+                        cJSON_GetObjectItemCaseSensitive(root, "inboxShare");
+                    if (cJSON_IsString(s) && s->valuestring != nullptr)
+                        inbox = s->valuestring;
+                    cJSON_Delete(root);
+                }
+            }
+            int okCount = 0;
+            std::string lastErr;
+            if (!inbox.empty()) {
+                for (const auto& f : locals) {
+                    size_t sz = 0;
+                    std::string err;
+                    if (api.fileUpload(inbox, lrd::BaseNameUtf8(f), f, &sz, err))
+                        ++okCount;
+                    else
+                        lastErr = err;
+                }
+            }
+            const int totalN = static_cast<int>(locals.size());
+            xamlui::Dispatcher::instance().beginInvoke(
+                [weak, okCount, inbox, lastErr, totalN] {
+                    auto p = weak.lock();
+                    if (!p) return;
+                    if (p->status_ == nullptr) return;
+                    if (inbox.empty()) {
+                        p->status_->setText("未配置相册收件箱，无法从客户端上传");
+                        return;
+                    }
+                    p->status_->setText(
+                        "已上传 " + std::to_string(okCount) + "/" +
+                        std::to_string(totalN) +
+                        " 个文件到收件箱，系统按拍摄时间归档中" +
+                        (lastErr.empty() ? "" : "（失败：" + lastErr + "）"));
+                    p->Reload();
+                });
+        }, [] {});
+    }
+
+    /** 创建文件夹（同 web：POST /api/media/libs/folder + 触发扫描） */
+    void MkdirDialog() {
+        if (!(locKey_.rfind("lib:", 0) == 0 && locKey_ != "lib:0")) {
+            if (status_)
+                status_->setText("请先点击左上角位置标题，切换到一个本地文件夹图库");
+            return;
+        }
+        ShowPromptDialog(
+            "创建文件夹", "文件夹名称（可含子路径，如 2026/春节）",
+            [weak = std::weak_ptr<MediaPage>(shared_from_this())](
+                const std::string& name) {
+                auto p = weak.lock();
+                if (!p || name.empty()) return;
+                const long long lib = std::atoll(p->locKey_.c_str() + 4);
+                if (p->status_) p->status_->setText("创建中…");
+                const std::string baseUrl = p->ctx_.baseUrl;
+                const std::string token = p->ctx_.token;
+                const std::string bodyJson =
+                    "{\"lib\":" + std::to_string(lib) +
+                    ",\"name\":\"" + JsonEscape(name) + "\"}";
+                ShellCtx::RunAsync(
+                    [weak, baseUrl, token, bodyJson] {
+                        lrd::LinasApi api(baseUrl);
+                        api.setToken(token);
+                        api.postJson("/api/media/libs/folder", bodyJson);
+                        api.postJson("/api/media/scan", "{}");
+                        xamlui::Dispatcher::instance().beginInvoke([weak] {
+                            if (auto p = weak.lock()) {
+                                if (p->status_)
+                                    p->status_->setText(
+                                        "文件夹已创建，媒体扫描会自动收录其中的媒体");
+                                p->Reload();
+                            }
+                        });
+                    },
+                    [] {});
+            });
+    }
+
+    /** 输入弹层（标题 + 文本框 + 确定/取消） */
+    void ShowPromptDialog(const std::string& title,
+                          const std::string& placeholder,
+                          std::function<void(const std::string&)> onOk) {
+        ClosePromptDialog();
+        auto rootGrid = std::dynamic_pointer_cast<Grid>(
+            ctx_.window ? ctx_.window->content() : nullptr);
+        if (!rootGrid) return;
+        auto overlay = std::make_shared<Grid>();
+        overlay->setBackground(Color::fromArgb(0x66000000));
+        Grid::setColumnSpan(overlay.get(), 2);
+        auto box = std::make_shared<Border>();
+        box->setWidth(420);
+        box->setBackground(Color::fromRgb(0xFFFFFF));
+        box->setCornerRadius(10.0f);
+        box->setPadding(Thickness(16.0f, 14.0f, 16.0f, 14.0f));
+        box->setHorizontalAlignment(HorizontalAlignment::Center);
+        box->setVerticalAlignment(VerticalAlignment::Center);
+        auto col = std::make_shared<StackPanel>();
+        col->setOrientation(Orientation::Vertical);
+        col->setSpacing(10);
+        col->add(std::static_pointer_cast<Element>(MakeText(title, 15)));
+        promptBox_ = std::make_shared<TextBox>();
+        promptBox_->setPlaceholderText(placeholder);
+        col->add(std::static_pointer_cast<Element>(promptBox_));
+        auto row = std::make_shared<StackPanel>();
+        row->setOrientation(Orientation::Horizontal);
+        row->setSpacing(8);
+        row->setHorizontalAlignment(HorizontalAlignment::Right);
+        auto cancel = MakeBtn("取消", [weak = std::weak_ptr<MediaPage>(
+                                           shared_from_this())] {
+            if (auto p = weak.lock()) p->ClosePromptDialog();
+        });
+        row->add(std::static_pointer_cast<Element>(cancel));
+        auto ok = MakeBtn("确定", [weak = std::weak_ptr<MediaPage>(
+                                       shared_from_this())] {
+            if (auto p = weak.lock()) {
+                const std::string text =
+                    p->promptBox_ ? p->promptBox_->text() : "";
+                p->ClosePromptDialog();
+                if (p->onPromptOk_) p->onPromptOk_(text);
+            }
+        });
+        row->add(std::static_pointer_cast<Element>(ok));
+        col->add(std::static_pointer_cast<Element>(row));
+        box->setChild(std::static_pointer_cast<Element>(col));
+        overlay->add(std::static_pointer_cast<Element>(box));
+        onPromptOk_ = std::move(onOk);
+        promptOverlay_ = overlay;
+        rootGrid->add(std::static_pointer_cast<Element>(overlay));
+        FocusManager::setFocus(promptBox_.get());
+    }
+
+    void ClosePromptDialog() {
+        if (!promptOverlay_) return;
+        if (auto rootGrid = std::dynamic_pointer_cast<Grid>(
+                ctx_.window ? ctx_.window->content() : nullptr)) {
+            rootGrid->remove(promptOverlay_.get());
+        }
+        promptOverlay_ = nullptr;
+        promptBox_ = nullptr;
+        onPromptOk_ = nullptr;
+    }
+
+    /** 重复文件对话框（同 web：/api/media/dedup 扫描/列表/勾选删除） */
+    void DedupDialog() {
+        if (dedupOverlay_) return;
+        auto rootGrid = std::dynamic_pointer_cast<Grid>(
+            ctx_.window ? ctx_.window->content() : nullptr);
+        if (!rootGrid) return;
+        auto overlay = std::make_shared<Grid>();
+        overlay->setBackground(Color::fromArgb(0x88000000));
+        Grid::setColumnSpan(overlay.get(), 2);
+        auto box = std::make_shared<Border>();
+        box->setWidth(720);
+        box->setBackground(Color::fromRgb(0xFFFFFF));
+        box->setCornerRadius(10.0f);
+        box->setPadding(Thickness(16.0f, 14.0f, 16.0f, 14.0f));
+        box->setHorizontalAlignment(HorizontalAlignment::Center);
+        box->setVerticalAlignment(VerticalAlignment::Center);
+        auto col = std::make_shared<StackPanel>();
+        col->setOrientation(Orientation::Vertical);
+        col->setSpacing(10);
+        col->add(std::static_pointer_cast<Element>(MakeText("重复文件", 15)));
+        col->add(std::static_pointer_cast<Element>(
+            MakeMuted("扫描范围：相册 + 网盘 + 本地文件夹 + 可读共享（按大小筛选候选，"
+                      "再逐个 SHA-1 比对；后台执行）。删除会移入所在位置的回收站。",
+                      11)));
+        auto row = std::make_shared<StackPanel>();
+        row->setOrientation(Orientation::Horizontal);
+        row->setSpacing(8);
+        auto scan = MakeBtn("开始扫描", [weak = std::weak_ptr<MediaPage>(
+                                            shared_from_this())] {
+            if (auto p = weak.lock()) p->StartDedupScan();
+        });
+        row->add(std::static_pointer_cast<Element>(scan));
+        auto refresh = MakeBtn("刷新", [weak = std::weak_ptr<MediaPage>(
+                                            shared_from_this())] {
+            if (auto p = weak.lock()) p->LoadDedup();
+        });
+        row->add(std::static_pointer_cast<Element>(refresh));
+        auto del = MakeBtn("删除选中的重复项", [weak = std::weak_ptr<MediaPage>(
+                                                   shared_from_this())] {
+            if (auto p = weak.lock()) p->DeleteSelectedDedup();
+        });
+        row->add(std::static_pointer_cast<Element>(del));
+        dedupStatus_ = MakeMuted("尚未扫描", 11);
+        dedupStatus_->setVerticalAlignment(VerticalAlignment::Center);
+        row->add(std::static_pointer_cast<Element>(dedupStatus_));
+        col->add(std::static_pointer_cast<Element>(row));
+        auto scroll = std::make_shared<ScrollViewer>();
+        scroll->setHeight(400);
+        scroll->setVerticalScrollBarVisibility(ScrollBarVisibility::Auto);
+        dedupList_ = std::make_shared<StackPanel>();
+        dedupList_->setOrientation(Orientation::Vertical);
+        dedupList_->setSpacing(8);
+        scroll->setContent(std::static_pointer_cast<Element>(dedupList_));
+        col->add(std::static_pointer_cast<Element>(scroll));
+        auto closeRow = std::make_shared<StackPanel>();
+        closeRow->setOrientation(Orientation::Horizontal);
+        closeRow->setHorizontalAlignment(HorizontalAlignment::Right);
+        auto close = MakeBtn("关闭", [weak = std::weak_ptr<MediaPage>(
+                                          shared_from_this())] {
+            if (auto p = weak.lock()) p->CloseDedupDialog();
+        });
+        closeRow->add(std::static_pointer_cast<Element>(close));
+        col->add(std::static_pointer_cast<Element>(closeRow));
+        box->setChild(std::static_pointer_cast<Element>(col));
+        overlay->add(std::static_pointer_cast<Element>(box));
+        dedupOverlay_ = overlay;
+        rootGrid->add(std::static_pointer_cast<Element>(overlay));
+        LoadDedup();
+    }
+
+    void CloseDedupDialog() {
+        if (dedupTimer_) dedupTimer_->stop();
+        if (!dedupOverlay_) return;
+        if (auto rootGrid = std::dynamic_pointer_cast<Grid>(
+                ctx_.window ? ctx_.window->content() : nullptr)) {
+            rootGrid->remove(dedupOverlay_.get());
+        }
+        dedupOverlay_ = nullptr;
+        dedupList_ = nullptr;
+        dedupStatus_ = nullptr;
+        dedupChecks_.clear();
+        dedupConfirmDelete_ = false;
+    }
+
+    void StartDedupScan() {
+        const std::string baseUrl = ctx_.baseUrl;
+        const std::string token = ctx_.token;
+        std::weak_ptr<MediaPage> weak = shared_from_this();
+        if (dedupStatus_) dedupStatus_->setText("启动扫描…");
+        ShellCtx::RunAsync([weak, baseUrl, token] {
+            lrd::LinasApi api(baseUrl);
+            api.setToken(token);
+            api.postJson("/api/media/dedup/scan", "{}");
+            xamlui::Dispatcher::instance().beginInvoke([weak] {
+                if (auto p = weak.lock()) p->LoadDedup();
+            });
+        }, [] {});
+    }
+
+    void EnsureDedupPolling(bool running) {
+        if (running) {
+            if (!dedupTimer_) {
+                dedupTimer_ = Dispatcher::instance().createTimer(
+                    std::chrono::milliseconds(1000));
+                if (dedupTimer_) {
+                    dedupTimer_->Tick += [weak = std::weak_ptr<MediaPage>(
+                                              shared_from_this())](Object&,
+                                                                   EventArgs&) {
+                        if (auto p = weak.lock()) p->LoadDedup();
+                    };
+                }
+            }
+            if (dedupTimer_) dedupTimer_->start();
+        } else if (dedupTimer_) {
+            dedupTimer_->stop();
+        }
+    }
+
+    void LoadDedup() {
+        const std::string baseUrl = ctx_.baseUrl;
+        const std::string token = ctx_.token;
+        std::weak_ptr<MediaPage> weak = shared_from_this();
+        ShellCtx::RunAsync([weak, baseUrl, token] {
+            lrd::LinasApi api(baseUrl);
+            api.setToken(token);
+            bool running = false;
+            long long processed = 0, total = 0, scannedAt = 0;
+            std::vector<std::pair<long long, std::vector<std::string>>> groups;
+            const auto resp = api.get("/api/media/dedup");
+            if (resp.ok()) {
+                cJSON* root = cJSON_Parse(resp.body.c_str());
+                if (root != nullptr) {
+                    const cJSON* r = cJSON_GetObjectItemCaseSensitive(root, "running");
+                    running = cJSON_IsTrue(r);
+                    processed = JLL(root, "processed");
+                    total = JLL(root, "total");
+                    scannedAt = JLL(root, "scannedAt");
+                    const cJSON* gs =
+                        cJSON_GetObjectItemCaseSensitive(root, "groups");
+                    if (cJSON_IsArray(gs)) {
+                        const cJSON* g = nullptr;
+                        cJSON_ArrayForEach(g, gs) {
+                            const cJSON* fs =
+                                cJSON_GetObjectItemCaseSensitive(g, "files");
+                            std::vector<std::string> files;
+                            if (cJSON_IsArray(fs)) {
+                                const cJSON* f = nullptr;
+                                cJSON_ArrayForEach(f, fs) {
+                                    if (cJSON_IsString(f) && f->valuestring)
+                                        files.push_back(f->valuestring);
+                                }
+                            }
+                            groups.push_back({JLL(g, "size"), files});
+                        }
+                    }
+                    cJSON_Delete(root);
+                }
+            }
+            xamlui::Dispatcher::instance().beginInvoke(
+                [weak, running, processed, total, scannedAt, groups] {
+                    auto p = weak.lock();
+                    if (!p || !p->dedupOverlay_) return;
+                    if (p->dedupStatus_) {
+                        p->dedupStatus_->setText(
+                            running
+                                ? "扫描中… " + std::to_string(processed) + "/" +
+                                      std::to_string(total)
+                                : (scannedAt > 0
+                                       ? "上次扫描 " +
+                                             TimeStr(scannedAt) + "，" +
+                                             std::to_string(groups.size()) +
+                                             " 组重复"
+                                       : "尚未扫描"));
+                    }
+                    p->EnsureDedupPolling(running);
+                    if (!p->dedupList_) return;
+                    p->dedupList_->clear();
+                    p->dedupChecks_.clear();
+                    p->dedupConfirmDelete_ = false;
+                    if (groups.empty()) {
+                        p->dedupList_->add(std::static_pointer_cast<Element>(
+                            MakeMuted("没有发现重复文件", 12)));
+                        return;
+                    }
+                    int gi = 0;
+                    for (const auto& [size, files] : groups) {
+                        ++gi;
+                        p->dedupList_->add(std::static_pointer_cast<Element>(
+                            MakeMuted("第 " + std::to_string(gi) + " 组 · " +
+                                          HumanSize(size) + " · " +
+                                          std::to_string(files.size()) +
+                                          " 个文件（勾选要删除的，至少保留一个）",
+                                      11)));
+                        int fi = 0;
+                        for (const auto& f : files) {
+                            auto cb = std::make_shared<CheckBox>();
+                            cb->setContent(std::make_shared<String>(f));
+                            cb->setIsChecked(fi != 0);
+                            p->dedupChecks_.push_back({f, cb});
+                            p->dedupList_->add(
+                                std::static_pointer_cast<Element>(cb));
+                            ++fi;
+                        }
+                    }
+                });
+        }, [] {});
+    }
+
+    static long long JLL(const cJSON* obj, const char* key, long long fb = 0) {
+        const cJSON* v = cJSON_GetObjectItemCaseSensitive(obj, key);
+        return cJSON_IsNumber(v) ? static_cast<long long>(v->valuedouble) : fb;
+    }
+
+    void DeleteSelectedDedup() {
+        std::vector<std::string> paths;
+        for (const auto& [path, cb] : dedupChecks_) {
+            if (auto c = cb.lock(); c && c->isChecked().value_or(false))
+                paths.push_back(path);
+        }
+        if (!dedupStatus_) return;
+        if (paths.empty()) {
+            dedupStatus_->setText("请先勾选要删除的重复文件");
+            return;
+        }
+        if (!dedupConfirmDelete_) {
+            dedupConfirmDelete_ = true;
+            dedupStatus_->setText("将删除 " + std::to_string(paths.size()) +
+                                  " 个文件（移入回收站），再点一次确认");
+            return;
+        }
+        dedupConfirmDelete_ = false;
+        std::string arr;
+        for (size_t i = 0; i < paths.size(); ++i) {
+            if (i > 0) arr += ",";
+            arr += "\"" + JsonEscape(paths[i]) + "\"";
+        }
+        const std::string bodyJson = "{\"paths\":[" + arr + "]}";
+        const std::string baseUrl = ctx_.baseUrl;
+        const std::string token = ctx_.token;
+        std::weak_ptr<MediaPage> weak = shared_from_this();
+        if (dedupStatus_) dedupStatus_->setText("删除中…");
+        ShellCtx::RunAsync([weak, baseUrl, token, bodyJson] {
+            lrd::LinasApi api(baseUrl);
+            api.setToken(token);
+            long long removed = 0;
+            const auto resp = api.postJson("/api/media/dedup/delete", bodyJson);
+            if (resp.ok()) {
+                cJSON* root = cJSON_Parse(resp.body.c_str());
+                if (root != nullptr) {
+                    removed = JLL(root, "removed");
+                    cJSON_Delete(root);
+                }
+            }
+            xamlui::Dispatcher::instance().beginInvoke([weak, removed] {
+                if (auto p = weak.lock()) {
+                    if (p->dedupStatus_)
+                        p->dedupStatus_->setText("已删除 " +
+                                                 std::to_string(removed) +
+                                                 " 个文件");
+                    p->LoadDedup();
+                    p->Reload();
+                }
+            });
+        }, [] {});
     }
 
     void LoadLibs() {
@@ -2805,16 +3326,13 @@ private:
                 std::vector<lrd::LinasApi::MediaLibEx> libs;
                 api.mediaLibsEx(libs);
                 xamlui::Dispatcher::instance().beginInvoke([this, libs] {
-                    if (!locBox_) return;
-                    suppress_ = true;
                     for (const auto& lib : libs) {
                         if (lib.id == 0) continue;
                         libIds_.push_back(lib.id);
                         locKeys_.push_back("lib:" + std::to_string(lib.id));
                         locLabels_.push_back(lib.name);
-                        locBox_->addItem(lib.name);
                     }
-                    suppress_ = false;
+                    UpdateHeader();
                 });
             },
             [] {});
