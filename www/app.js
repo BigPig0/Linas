@@ -3545,24 +3545,64 @@ async function loadDiscover(itemId, container, kind) {
 
 /** 工具栏 + 视图/搜索/刮削状态 */
 function videoToolbar(status) {
-  const views = ['home:首页', 'movie:电影', 'series:剧集',
-                 'played:最近播放', 'recent:最近添加', 'watchlist:我的片单', 'path:按路径'];
-  return '<div class="toolbar files-bar">' +
-    '<button id="vRescan">重新扫描</button>' +
-    '<button id="vScrape" title="从 TMDB / Bangumi 拉取片名、简介、评分与海报">刮削元数据</button>' +
-    '<label class="albumsel">视图：<select id="vView">' +
-      views.map(o => {
-        const [v, t] = o.split(':');
-        return `<option value="${v}"${v === videoState.view ? ' selected' : ''}>${t}</option>`;
-      }).join('') +
-    '</select></label>' +
+  const views = [['home', '全部'], ['movie', '电影'], ['series', '剧集'],
+                 ['played', '最近播放'], ['recent', '最近添加'],
+                 ['watchlist', '我的片单'], ['path', '按路径']];
+  const tabs = views.map(([v, t]) =>
+    `<button type="button" class="vtab${v === videoState.view ? ' active' : ''}"` +
+      ` data-vview="${v}">${esc(t)}</button>`).join('');
+  return '<div class="toolbar files-bar video-bar">' +
+    '<div class="vview-tabs" role="tablist" aria-label="影视视图">' + tabs + '</div>' +
     '<input id="vSearch" placeholder="搜索片名/剧名" value="' + esc(videoState.q || '') + '">' +
     (videoState.series ? '<button id="vBack">返回剧集列表</button>' : '') +
     (videoState.rootPath ? '<button id="vRootBack">清除路径筛选</button>' : '') +
     '<span class="muted">' + (status.scanning
       ? `扫描中… ${status.progress}%` : `电影 ${status.movies} · 剧集 ${status.episodes} 集`) + '</span>' +
     '<span class="muted" id="vScrapeStatus"></span>' +
+    '<div class="vmore-wrap">' +
+      '<button id="vMoreActions" class="vmore-btn" type="button" title="更多操作" ' +
+        'aria-haspopup="true" aria-expanded="false">…</button>' +
+      '<div id="vActionsMenu" class="vmore-menu" hidden>' +
+        '<button type="button" data-vaction="rescan">重新扫描</button>' +
+        '<button type="button" data-vaction="scrape" ' +
+          'title="从 TMDB / Bangumi 拉取片名、简介、评分与海报">刮削元数据</button>' +
+      '</div>' +
+    '</div>' +
+    '<div class="vgenre-tabs" id="vGenreTabs" role="tablist" aria-label="视频类型">' +
+      '<span class="muted">类型加载中…</span></div>' +
     '</div>';
+}
+
+function videoGenreTabsHtml(genres) {
+  const list = [''].concat(genres || []);
+  const label = (g) => g || '全部';
+  return list.map(g =>
+    `<button type="button" class="vtab vgenre-tab${g === (videoState.genre || '') ? ' active' : ''}"` +
+      ` data-vgenre="${esc(g)}">${esc(label(g))}</button>`).join('');
+}
+
+function bindVideoGenreTabs(panel, genres) {
+  const box = panel.querySelector('#vGenreTabs');
+  if(!box)
+    return;
+  box.innerHTML = videoGenreTabsHtml(genres);
+  box.querySelectorAll('[data-vgenre]').forEach(b => b.onclick = () => {
+    videoState.genre = b.dataset.vgenre || '';
+    videoState.offset = 0;
+    renderVideos(document.getElementById('panel'));
+  });
+}
+
+async function refreshVideoGenreTabs(panel) {
+  if(!['home', 'movie', 'series'].includes(videoState.view)) {
+    const box = panel.querySelector('#vGenreTabs');
+    if(box) box.innerHTML = '';
+    return;
+  }
+  const facetKind = videoState.view === 'movie' ? 'movie'
+    : videoState.view === 'series' ? 'episode' : '';
+  const facets = await videoFacets(facetKind);
+  bindVideoGenreTabs(panel, facets.genres || []);
 }
 
 async function videoFacets(kind) {
@@ -3586,11 +3626,7 @@ function videoFilterBar(facets, kind) {
         .map(([v, t]) => `<option value="${v}"${videoState.sort === v ? ' selected' : ''}>${t}</option>`)
         .join('') + '</select></label>' +
     (showFacets
-      ? '<label>类型：<select id="vGenre"><option value="">全部</option>' +
-          (facets.genres || []).map(g => `<option value="${esc(g)}"` +
-            `${videoState.genre === g ? ' selected' : ''}>${esc(g)}</option>`).join('') +
-        '</select></label>' +
-        '<label>年份：<select id="vYear"><option value="0">全部</option>' +
+      ? '<label>年份：<select id="vYear"><option value="0">全部</option>' +
           (facets.years || []).map(y => `<option value="${y}"` +
             `${videoState.year === y ? ' selected' : ''}>${y}</option>`).join('') +
         '</select></label>'
@@ -3602,17 +3638,15 @@ function videoFilterBar(facets, kind) {
 function bindVideoFilters(body, kind) {
   const sort = body.querySelector('#vSort');
   if(sort) sort.onchange = () => { videoState.sort = sort.value; videoState.offset = 0; renderVideos(document.getElementById('panel')); };
-  const genre = body.querySelector('#vGenre');
-  if(genre) genre.onchange = () => { videoState.genre = genre.value; videoState.offset = 0; renderVideos(document.getElementById('panel')); };
   const year = body.querySelector('#vYear');
   if(year) year.onchange = () => { videoState.year = Number(year.value) || 0; videoState.offset = 0; renderVideos(document.getElementById('panel')); };
 }
 
-async function loadMovieGrid(body, append) {
+async function loadMovieGrid(body, append, kind = 'movie') {
   if(vMoreObserver) { vMoreObserver.disconnect(); vMoreObserver = null; }
   const limit = 60;
   const offset = append ? videoState.offset : 0;
-  const params = new URLSearchParams({ kind: 'movie', limit: String(limit),
+  const params = new URLSearchParams({ kind, limit: String(limit),
     offset: String(offset), sort: videoState.sort, q: videoState.q || '' });
   if(videoState.genre) params.set('genre', videoState.genre);
   if(videoState.year) params.set('year', String(videoState.year));
@@ -3634,7 +3668,7 @@ async function loadMovieGrid(body, append) {
     bindVideoCards(box);
   }
   const count = body.querySelector('#vCount');
-  if(count) count.textContent = `共 ${videoState.total} 部`;
+  if(count) count.textContent = kind === 'movie' ? `共 ${videoState.total} 部` : `共 ${videoState.total} 项`;
   const more = body.querySelector('#vMore');
   if(more) {
     if(videoState.offset < videoState.total) {
@@ -3741,6 +3775,7 @@ async function renderVideos(panel) {
       else if(!st.enabled) el.textContent = '刮削未启用';
     } catch (e) { /* 忽略 */ }
   })();
+  refreshVideoGenreTabs(panel);
   const body = panel.querySelector('#vBody');
   if(!body) return;
 
@@ -3752,6 +3787,12 @@ async function renderVideos(panel) {
       return;
     }
     if(videoState.view === 'home') {
+      // 「全部」未选类型时仍是聚合首页；选择类型后变成全库过滤网格。
+      if(videoState.genre) {
+        body.innerHTML = '<div id="vGrid"></div><div id="vMore" class="vmore"></div>';
+        await loadMovieGrid(body, false, '');
+        return;
+      }
       await renderHome(body);
       return;
     }
@@ -3940,16 +3981,46 @@ async function renderRootsSection(box, kind, ctx) {
 }
 
 function bindVideosToolbar(panel) {
-  const scan = panel.querySelector('#vRescan');
-  if (scan) scan.onclick = async () => {
+  panel.querySelectorAll('[data-vview]').forEach(b => b.onclick = () => {
+    const view = b.dataset.vview;
+    if(view === videoState.view) return;
+    videoState.view = view;
+    videoState.series = '';
+    videoState.genre = '';
+    videoState.offset = 0;
+    renderVideos(panel);
+  });
+  panel.querySelectorAll('[data-vgenre]').forEach(b => b.onclick = () => {
+    videoState.genre = b.dataset.vgenre || '';
+    videoState.offset = 0;
+    renderVideos(panel);
+  });
+  const moreBtn = panel.querySelector('#vMoreActions');
+  const moreMenu = panel.querySelector('#vActionsMenu');
+  if(moreBtn && moreMenu) {
+    moreBtn.onclick = (e) => {
+      e.stopPropagation();
+      const open = moreMenu.hidden;
+      moreMenu.hidden = !open;
+      moreBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    };
+    moreMenu.addEventListener('click', (e) => e.stopPropagation());
+    moreMenu.querySelectorAll('[data-vaction]').forEach(b => b.onclick = async () => {
+      moreMenu.hidden = true;
+      moreBtn.setAttribute('aria-expanded', 'false');
+      if(b.dataset.vaction === 'rescan') await runRescan();
+      else if(b.dataset.vaction === 'scrape') await runScrape();
+    });
+  }
+  const runRescan = async () => {
     try {
       await api('/api/videos/rescan', { method: 'POST' });
       notify('已开始扫描（进度可稍后刷新查看）');
     } catch (e) { notify('触发失败：' + e); }
+    videoState.facets = {};
     setTimeout(() => renderVideos(panel), 1500);
   };
-  const scrape = panel.querySelector('#vScrape');
-  if (scrape) scrape.onclick = async () => {
+  const runScrape = async () => {
     try {
       const st = await (await api('/api/videos/scrape/status')).json();
       if (!st.enabled) {
@@ -3967,13 +4038,6 @@ function bindVideosToolbar(panel) {
       notify('已开始刮削（每 300ms 一条，可稍后刷新查看进度）');
       setTimeout(() => renderVideos(panel), 2000);
     } catch (e) { notify('启动失败：' + e); }
-  };
-  const view = panel.querySelector('#vView');
-  if (view) view.onchange = () => {
-    videoState.view = view.value;
-    videoState.series = '';
-    videoState.offset = 0;
-    renderVideos(panel);
   };
   const rootBack = panel.querySelector('#vRootBack');
   if (rootBack) rootBack.onclick = () => { videoState.rootPath = ''; renderVideos(panel); };
@@ -15748,6 +15812,11 @@ $('refreshBtn').addEventListener('click', () => loadTab(state.tab));
 // 网盘文件行的「⋯」菜单：点击其它位置关闭
 document.addEventListener('click', () => {
   document.querySelectorAll('.act-menu.open').forEach(m => m.classList.remove('open'));
+  document.querySelectorAll('.vmore-menu').forEach(m => {
+    m.hidden = true;
+    const btn = document.getElementById('vMoreActions');
+    if(btn) btn.setAttribute('aria-expanded', 'false');
+  });
   document.querySelectorAll('.loc-menu').forEach(m => { m.hidden = true; });
 });
 document.querySelectorAll('.tab').forEach(b => {

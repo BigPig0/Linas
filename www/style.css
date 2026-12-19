@@ -2777,3 +2777,48 @@ table.mount-files td.name > .file-name { display: inline-block;
   white-space: nowrap; z-index: 3; }
 #spTimeline .sp-rail-bubble[hidden] { display: none; }
 html[data-mode="dark"] #spTimeline .sp-rail-line { background: rgba(255,255,255,.18); }
+
+/* 影视视图 Tab / 类型标签 / 更多操作 */
+.video-bar { align-items: center; }
+.vview-tabs, .vgenre-tabs {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  min-width: 100%; margin-bottom: 2px;
+}
+.vtab, .vgenre-tab {
+  padding: 5px 11px; border: 1px solid var(--line); border-radius: 15px;
+  background: var(--card); color: var(--text); font-size: 12.5px;
+  white-space: nowrap; cursor: pointer;
+}
+.vtab:hover, .vgenre-tab:hover { background: var(--bg-soft); color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
+.vtab.active, .vgenre-tab.active {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border-color: var(--accent); color: var(--accent); font-weight: 600;
+}
+.vgenre-tabs { min-width: 0; margin: -4px 0 0; }
+.vmore-wrap { position: relative; margin-left: auto; }
+.vmore-btn {
+  width: 30px; height: 30px; padding: 0; border-radius: 8px; font-size: 16px;
+  line-height: 1; letter-spacing: 1px;
+}
+.vmore-btn:hover { border-color: var(--accent); color: var(--accent); }
+.vmore-menu {
+  display: block; position: absolute; right: 0; top: calc(100% + 5px);
+  z-index: 40; min-width: 132px; padding: 4px;
+  background: var(--card); border: 1px solid var(--line); border-radius: 9px;
+  box-shadow: 0 10px 26px var(--shadow);
+}
+.vmore-menu[hidden] { display: none; }
+.vmore-menu button {
+  display: block; width: 100%; text-align: left; padding: 7px 10px;
+  background: transparent; border: 1px solid transparent; border-radius: 6px;
+  color: var(--text); font-size: 12.5px;
+}
+.vmore-menu button:hover { background: var(--bg-soft); color: var(--accent); }
+
+@media (max-width: 720px) {
+  .vview-tabs, .vgenre-tabs { overflow-x: auto; flex-wrap: nowrap;
+    scrollbar-width: none; padding-bottom: 2px; }
+  .vview-tabs::-webkit-scrollbar, .vgenre-tabs::-webkit-scrollbar { display: none; }
+  .vmore-wrap { margin-left: 0; }
+}
