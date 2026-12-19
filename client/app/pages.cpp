@@ -2863,16 +2863,24 @@ private:
     static constexpr int kChunk = 24;    // 每批渲染卡片数
 
     /** 单页模式的一个分组段（同 web renderSingleGroups 的 section） */
+    struct SingleChunk {
+        int baseIdx = 0;                            // 在 items_ 中的起始下标（灯箱索引）
+        std::vector<lrd::LinasApi::MediaItem> items;
+    };
     struct SingleSection {
         lrd::LinasApi::MediaAlbum g;
         std::shared_ptr<Grid> header;       // 分组头（测量高度用）
-        std::shared_ptr<StackPanel> body;   // 段内容（网格 + 提示）
+        std::shared_ptr<StackPanel> body;   // 段内容（网格 + 提示 / 等高占位）
         std::shared_ptr<TextBlock> ph;      // 占位（向下滚动加载…）
         std::shared_ptr<TextBlock> hint;
         float phH = 0.0f;
         int loaded = 0;
         bool loading = false;
         bool done = false;
+        // 虚拟化：只挂载视口附近段落，离开后卸载为等高占位（滚动不抖、元素树规模恒定）
+        std::vector<SingleChunk> chunks;
+        bool realized = false;
+        float settledH = 0.0f;
     };
     std::vector<std::shared_ptr<SingleSection>> sections_;
     bool singleMode_ = false;
@@ -2919,6 +2927,12 @@ private:
                 if (link && onClick) {
                     hit->setBackground(Color::fromArgb(0x01000000));
                     hit->setToolTip("点击跳转");
+                    hit->MouseEnter += [p = hit.get()](Object&, MouseEventArgs&) {
+                        p->setBackground(Color::fromArgb(0x1F4F8CFF));
+                    };
+                    hit->MouseLeave += [p = hit.get()](Object&, MouseEventArgs&) {
+                        p->setBackground(Color::fromArgb(0x01000000));
+                    };
                     hit->MouseDown += [onClick](Object&, MouseEventArgs&) {
                         // 延后到事件分发结束再重建面包屑/页面
                         xamlui::Dispatcher::instance().beginInvoke(
@@ -3632,18 +3646,27 @@ private:
             grid->setRowSpacing(10);
             for (size_t i = 0; i < albums.size(); ++i) {
                 const auto& a = albums[i];
+                // 相册卡（同 web .album：白底圆角细边，悬浮边框变蓝）
+                auto cardBox = std::make_shared<Border>();
+                cardBox->setWidth(210);
+                cardBox->setCornerRadius(8.0f);
+                cardBox->setBackground(Color::fromRgb(0xFFFFFF));
+                cardBox->setBorderThickness(Thickness(1.0f));
+                cardBox->setBorderBrush(Color::fromRgb(0xE5E7EB));
+                cardBox->setClipToBounds(true);
                 auto card = std::make_shared<StackPanel>();
                 card->setOrientation(Orientation::Vertical);
                 card->setSpacing(4);
+                card->setMargin(Thickness(0.0f, 0.0f, 0.0f, 8.0f));
                 auto frame = std::make_shared<Border>();
-                frame->setWidth(200);
+                frame->setWidth(208);
                 frame->setHeight(140);
-                frame->setCornerRadius(10.0f);
+                frame->setCornerRadius(0.0f);
                 frame->setBackground(Color::fromRgb(0xF3F4F6));
                 frame->setClipToBounds(true);
-                // 封面异步回填：卡片先渲染，68 张封面不再阻塞首屏
+                // 封面异步回填：卡片先渲染，封面后台回填
                 auto img = std::make_shared<Image>();
-                img->setWidth(200);
+                img->setWidth(208);
                 img->setHeight(140);
                 img->setStretch(Stretch::UniformToFill);
                 frame->setChild(std::static_pointer_cast<Element>(img));
@@ -3655,22 +3678,31 @@ private:
                 }
                 card->add(std::static_pointer_cast<Element>(frame));
                 auto cap = MakeText(labelOf(a), 13);
-                cap->setWidth(200);
+                cap->setWidth(192);
+                cap->setMargin(Thickness(8.0f, 4.0f, 8.0f, 0.0f));
                 cap->setTextWrapping(render::TextWrapping::NoWrap);
                 cap->setTextTrimming(render::TextTrimming::CharacterEllipsis);
                 card->add(std::static_pointer_cast<Element>(cap));
-                card->add(std::static_pointer_cast<Element>(
-                    MakeMuted(std::to_string(a.count) + " 项", 11)));
+                auto cnt = MakeMuted(std::to_string(a.count) + " 项", 11);
+                cnt->setMargin(Thickness(8.0f, 0.0f, 8.0f, 0.0f));
+                card->add(std::static_pointer_cast<Element>(cnt));
+                cardBox->setChild(std::static_pointer_cast<Element>(card));
+                cardBox->MouseEnter += [p = cardBox.get()](Object&, MouseEventArgs&) {
+                    p->setBorderBrush(Color::fromRgb(0x4F8CFF));
+                };
+                cardBox->MouseLeave += [p = cardBox.get()](Object&, MouseEventArgs&) {
+                    p->setBorderBrush(Color::fromRgb(0xE5E7EB));
+                };
                 const std::string key = a.key;
                 const std::string label = labelOf(a);
-                card->MouseDown += [this, key, label](Object&, MouseEventArgs&) {
+                cardBox->MouseDown += [this, key, label](Object&, MouseEventArgs&) {
                     albumKey_ = key;
                     albumLabel_ = label;
                     Reload();
                 };
-                Grid::setColumn(card.get(), static_cast<int>(i % kCols));
-                Grid::setRow(card.get(), static_cast<int>(i / kCols));
-                grid->add(std::static_pointer_cast<Element>(card));
+                Grid::setColumn(cardBox.get(), static_cast<int>(i % kCols));
+                Grid::setRow(cardBox.get(), static_cast<int>(i / kCols));
+                grid->add(std::static_pointer_cast<Element>(cardBox));
             }
             body_->add(std::static_pointer_cast<Element>(grid));
             StartThumbLoad(std::move(coverRefs));
@@ -3690,6 +3722,12 @@ private:
                 row->add(std::static_pointer_cast<Element>(
                     MakeMuted(std::to_string(a.count) + " 项", 12)));
                 auto border = MakeRow(row);
+                border->MouseEnter += [p = border.get()](Object&, MouseEventArgs&) {
+                    p->setBackground(Color::fromRgb(0xEFF6FF));
+                };
+                border->MouseLeave += [p = border.get()](Object&, MouseEventArgs&) {
+                    p->setBackground(Color::fromRgb(0xFFFFFF));
+                };
                 border->MouseDown += [this, key = a.key, label](Object&, MouseEventArgs&) {
                     albumKey_ = key;
                     albumLabel_ = label;
@@ -3856,29 +3894,88 @@ private:
     /** 页面内容区顶部到分组列表的偏移估算（margin24 + 头部62 + 10 + 工具栏46 + 10 + 状态18 + 10） */
     static constexpr float kBodyTop = 180.0f;
 
-    /** 滚动泵：按分组实际/占位高度定位，加载进视口（含 800px 预载）的未完成分组（同 web IntersectionObserver ±700px） */
+    /** 滚动泵/虚拟化：按分组实际/占位高度累积定位——
+     *  ① 取数：进入「视口底部+800px」的未完成分组拉下一批（同 web IntersectionObserver）
+     *  ② 挂载：有数据且进入「视口±600px」的分组才渲染卡片树
+     *  ③ 卸载：离开「视口±1400px」的分组换成等高占位（保留滚动高度，元素树规模恒定） */
     void PumpSingle() {
-        if (!singleMode_ || sections_.empty()) return;
+        if (!singleMode_ || sections_.empty() || pumping_) return;
         auto ps = pageScroll_.lock();
         if (!ps) return;
-        const float until = ps->verticalOffset() + ps->viewportHeight() + 800.0f;
+        pumping_ = true;
+        const float scrollTop = ps->verticalOffset();
+        const float vh = ps->viewportHeight();
+        const float loadUntil = scrollTop + vh + 800.0f;
+        const float realLow = scrollTop - 600.0f;
+        const float realHigh = scrollTop + vh + 600.0f;
+        const float keepLow = scrollTop - 1400.0f;
+        const float keepHigh = scrollTop + vh + 1400.0f;
         float y = kBodyTop;
         for (size_t i = 0; i < sections_.size(); ++i) {
             auto& s = sections_[i];
             const float headH = s->header ? s->header->actualHeight() : 22.0f;
-            float bodyH = 0.0f;
-            if (s->body) bodyH = s->body->actualHeight();
-            if (bodyH <= 1.0f && !s->done) bodyH = s->phH;   // 未布局/被占位时用估算
-            if (y <= until && !s->done && !s->loading &&
-                !collapsed_.count(s->g.key)) {
-                EnsureSection(static_cast<int>(i));
+            float bodyH = s->body ? s->body->actualHeight() : 0.0f;
+            if (bodyH <= 1.0f) {
+                if (s->realized && s->settledH > 1.0f) bodyH = s->settledH;
+                else if (!s->realized && s->settledH > 1.0f) bodyH = s->settledH;
+                else bodyH = s->phH;
             }
-            y += headH + 10.0f + bodyH + 10.0f;
-            if (y > until + 4000.0f) break;
+            const float secTop = y;
+            const float secBottom = y + headH + 10.0f + bodyH;
+            const bool collapsed = collapsed_.count(s->g.key) != 0;
+            if (!collapsed) {
+                const bool nearLoad =
+                    secTop <= loadUntil && secBottom >= scrollTop - 300.0f;
+                if (nearLoad && !s->done && !s->loading) {
+                    if (s->loaded == 0 ||
+                        (s->realized && s->loaded > 0))
+                        EnsureSection(static_cast<int>(i));
+                }
+                if (!s->chunks.empty()) {
+                    if (secBottom >= realLow && secTop <= realHigh) {
+                        if (!s->realized) RealizeSection(s);
+                    } else if (s->realized &&
+                               (secBottom < keepLow || secTop > keepHigh)) {
+                        UnrealizeSection(s);
+                    }
+                }
+            }
+            y = secBottom + 10.0f;
         }
+        pumping_ = false;
     }
 
-    /** 取一个分组的一页条目（120/页，同 web pageSize）；占位保留到数据到达，避免滚动跳动 */
+    /** 挂载分组卡片（用已缓存条目重建网格，缩略图命中磁盘缓存秒回填） */
+    void RealizeSection(const std::shared_ptr<SingleSection>& s) {
+        if (!s || s->realized || !s->body) return;
+        if (s->chunks.empty() && !s->hint) return;
+        s->body->clear();
+        std::vector<MediaThumbRef> refs;
+        for (const auto& c : s->chunks) {
+            if (c.items.empty()) continue;
+            auto grid = BuildGroupGrid(c.items, c.baseIdx, &refs);
+            s->body->add(std::static_pointer_cast<Element>(grid));
+        }
+        if (s->hint)
+            s->body->add(std::static_pointer_cast<Element>(s->hint));
+        s->realized = true;
+        s->settledH = 0.0f;
+        StartThumbLoad(std::move(refs));
+    }
+
+    /** 卸载分组为等高占位（滚动高度不变，不触发滚动跳变） */
+    void UnrealizeSection(const std::shared_ptr<SingleSection>& s) {
+        if (!s || !s->realized || !s->body) return;
+        const float h = s->body->actualHeight();
+        if (h > 20.0f) s->settledH = h;
+        s->body->clear();
+        auto sp = MakeMuted("", 11);
+        sp->setHeight(s->settledH > 20.0f ? s->settledH : 120.0f);
+        s->body->add(std::static_pointer_cast<Element>(sp));
+        s->realized = false;
+    }
+
+    /** 取一个分组的一页条目（120/页，同 web pageSize）；取回后若在视口附近立即挂载 */
     void EnsureSection(int idx) {
         auto& s = sections_[static_cast<size_t>(idx)];
         if (s->loading || s->done) return;
@@ -3905,29 +4002,20 @@ private:
                         auto p = weak.lock();
                         if (!p || gen != p->gen_ || !p->singleMode_) return;
                         sec->loading = false;
-                        if (sec->ph) {
-                            if (auto body = sec->body)
-                                body->remove(sec->ph.get());
-                            sec->ph = nullptr;
-                        }
                         if (!ok) {
                             sec->done = true;
                             sec->hint = MakeMuted("加载失败：" + e, 12);
-                            if (auto body = sec->body)
-                                body->add(std::static_pointer_cast<Element>(
-                                    sec->hint));
+                            sec->hint->setHorizontalAlignment(
+                                HorizontalAlignment::Center);
+                            sec->realized = false;
+                            p->RealizeSection(sec);
                             p->UpdateRail();
                             return;
                         }
                         const int base = static_cast<int>(p->items_.size());
                         for (const auto& m : list) p->items_.push_back(m);
-                        std::vector<MediaThumbRef> refs;
-                        if (!list.empty()) {
-                            auto grid =
-                                p->BuildGroupGrid(list, base, &refs);
-                            if (auto body = sec->body)
-                                body->add(std::static_pointer_cast<Element>(grid));
-                        }
+                        if (!list.empty())
+                            sec->chunks.push_back({base, list});
                         sec->loaded += static_cast<int>(list.size());
                         if (sec->loaded >= sec->g.count ||
                             static_cast<int>(list.size()) < 120) {
@@ -3941,9 +4029,7 @@ private:
                         }
                         sec->hint->setHorizontalAlignment(
                             HorizontalAlignment::Center);
-                        if (auto body = sec->body)
-                            body->add(std::static_pointer_cast<Element>(sec->hint));
-                        p->StartThumbLoad(std::move(refs));
+                        sec->realized = false;   // 待 Pump 按是否在视口附近决定挂载
                         p->UpdateRail();
                         p->PumpSingle();
                     });
@@ -3985,7 +4071,18 @@ private:
         railOverlay_->setHorizontalAlignment(HorizontalAlignment::Stretch);
         railOverlay_->setVerticalAlignment(VerticalAlignment::Stretch);
         Grid::setColumn(railOverlay_.get(), 1);
-        railOverlay_->setMargin(Thickness(0.0f, 16.0f, 0.0f, 16.0f));
+        // 与页面滚动区完全等高（同 web 标尺贴住滚动容器），单页时接管滚动条位置
+        float topM = 0.0f, bottomM = 0.0f;
+        if (auto ps = pageScroll_.lock()) {
+            const Point p =
+                ps->transformToElement(Point(0.0f, 0.0f), rootGrid.get());
+            topM = p.y > 0.0f ? p.y : 0.0f;
+            const float used = p.y + ps->actualHeight();
+            const float rootH = rootGrid->actualHeight();
+            if (rootH > used) bottomM = rootH - used;
+            ps->setVerticalScrollBarVisibility(ScrollBarVisibility::Hidden);
+        }
+        railOverlay_->setMargin(Thickness(0.0f, topM, 0.0f, bottomM));
         railTrack_ = std::make_shared<Grid>();
         railTrack_->setWidth(30);
         railTrack_->setHorizontalAlignment(HorizontalAlignment::Right);
@@ -4064,6 +4161,8 @@ private:
         railBubbleText_.reset();
         railTicks_.clear();
         railDragging_ = false;
+        if (auto ps = pageScroll_.lock())
+            ps->setVerticalScrollBarVisibility(ScrollBarVisibility::Auto);
     }
 
     void SyncRailVisibility() {
