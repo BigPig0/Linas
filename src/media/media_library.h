@@ -139,6 +139,7 @@ private:
 
     std::map<std::string, std::pair<int64_t, uint64_t>> m_index; // path -> (mtime,size)
     std::set<std::string>          m_missingDims;  // 库里尺寸为空待回填的图片路径
+    std::set<std::string>          m_refreshThumbs; // 缩略图键为旧版本待重生成的路径
     std::set<std::string>          m_seen;
     size_t                         m_indexed = 0;
     size_t                         m_skipped = 0;

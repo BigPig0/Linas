@@ -493,7 +493,9 @@ pre.logs { max-height: 420px; overflow: auto; background: #1f2328; color: #d5d8d
 #lightbox .lb-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
 #lightbox .lb-thumb.cur { outline: 2px solid var(--accent, #4f8cff); opacity: 1; }
 #lightbox .lb-thumb-ph { position: absolute; inset: 0; display: flex; align-items: center;
-  justify-content: center; color: #6f7883; font-size: 16px; }
+  justify-content: center; color: #6f7883; font-size: 16px; z-index: 2; pointer-events: none; }
+#lightbox .lb-thumb-ph.lb-thumb-play { color: #fff; font-size: 15px;
+  text-shadow: 0 1px 4px rgba(0,0,0,.9); background: rgba(0,0,0,.16); }
 #lightbox .lb-bottom { position: absolute; left: 0; right: 0; bottom: 0;
   padding: 8px 52px 10px 14px; font-size: 13px; color: #b9bec6;
   text-align: center; background: rgba(0,0,0,.55); backdrop-filter: blur(8px);

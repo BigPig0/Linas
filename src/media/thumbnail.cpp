@@ -245,10 +245,12 @@ bool CThumbnailer::ProbeImageSize(const std::string& path, int& w, int& h) {
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
+#include <libavutil/display.h>
 #include <libavutil/imgutils.h>
 #include <libswscale/swscale.h>
 }
 
+#include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <vector>
@@ -257,17 +259,59 @@ namespace linas {
 
 namespace {
 
+/** 角度归一化为顺时针 0/90/180/270 */
+int NormalizeRotation(double deg) {
+    int r = static_cast<int>(std::lround(deg / 90.0)) * 90;
+    r %= 360;
+    if(r < 0)
+        r += 360;
+    return r;
+}
+
+/** 顺时针旋转角度（0/90/180/270）：display matrix 返回逆时针角，取负 */
+int DisplayMatrixRotation(const uint8_t* data, size_t size) {
+    if(data == nullptr || size < 9 * sizeof(int32_t))
+        return -1;
+    const double ccw = av_display_rotation_get(reinterpret_cast<const int32_t*>(data));
+    if(std::isnan(ccw))
+        return -1;
+    return NormalizeRotation(-ccw);
+}
+
+/** 取流的显示旋转：编码参数侧数据（MP4 矩阵）→ 老 rotate 元数据 → 解码帧侧数据 */
+int StreamRotation(const AVStream* stream) {
+    if(stream == nullptr)
+        return 0;
+    const AVCodecParameters* par = stream->codecpar;
+    if(par != nullptr && par->coded_side_data != nullptr) {
+        for(int i = 0; i < par->nb_coded_side_data; ++i) {
+            const AVPacketSideData& sd = par->coded_side_data[i];
+            if(sd.type == AV_PKT_DATA_DISPLAYMATRIX) {
+                const int rot = DisplayMatrixRotation(sd.data, sd.size);
+                if(rot >= 0)
+                    return rot;
+            }
+        }
+    }
+    const AVDictionaryEntry* e = av_dict_get(stream->metadata, "rotate", nullptr, 0);
+    if(e != nullptr && e->value != nullptr && e->value[0] != '\0')
+        return NormalizeRotation(std::atof(e->value));
+    return 0;
+}
+
 /**
- * 取出一帧（视频取指定位置，图片取该帧），并顺带输出容器时长。
+ * 取出一帧（视频取指定位置，图片取该帧），并顺带输出容器时长与显示旋转角。
  *
  * 打开/解析容器只做一次：扫描视频时「探测时长 + 生成缩略图」共用，
  * 避免对大文件重复 avformat_open_input + find_stream_info。
  */
 bool DecodeFirstFrame(const std::string& path, AVFrame* frame, int64_t atMs = 0,
                       int64_t* durationMs = nullptr, int coverPercent = 0,
-                      int64_t fallbackMs = 0) {
+                      int64_t fallbackMs = 0, int* rotationDeg = nullptr) {
     if(durationMs != nullptr)
         *durationMs = 0;
+    if(rotationDeg != nullptr)
+        *rotationDeg = 0;
     AVFormatContext* fmt = nullptr;
     if(avformat_open_input(&fmt, path.c_str(), nullptr, nullptr) < 0)
         return false;
@@ -291,6 +335,8 @@ bool DecodeFirstFrame(const std::string& path, AVFrame* frame, int64_t atMs = 0,
             break;
 
         AVStream* stream = fmt->streams[streamIndex];
+        if(rotationDeg != nullptr)
+            *rotationDeg = StreamRotation(stream);
         dec = avcodec_alloc_context3(codec);
         if(dec == nullptr)
             break;
@@ -329,6 +375,16 @@ bool DecodeFirstFrame(const std::string& path, AVFrame* frame, int64_t atMs = 0,
                 if(avcodec_send_packet(dec, packet) == 0
                    && avcodec_receive_frame(dec, frame) == 0) {
                     ok = true;
+                    // 流侧没有旋转信息时看解码帧侧数据（部分图片 EXIF 方向走这里）
+                    if(rotationDeg != nullptr && *rotationDeg == 0) {
+                        const AVFrameSideData* fsd =
+                            av_frame_get_side_data(frame, AV_FRAME_DATA_DISPLAYMATRIX);
+                        if(fsd != nullptr) {
+                            const int rot = DisplayMatrixRotation(fsd->data, fsd->size);
+                            if(rot >= 0)
+                                *rotationDeg = rot;
+                        }
+                    }
                     break;
                 }
             }
@@ -397,7 +453,24 @@ bool EncodePng(const AVFrame* rgb, int width, int height, const std::string& dst
 
 namespace {
 
-/** 解码一帧 → 等比缩放 → 编码 PNG（失败时回退 ImageMagick） */
+/** RGB24 按顺时针角度（90/180/270）旋转到新帧 */
+void RotateRgb24(const AVFrame* src, int w, int h, int rotDeg, AVFrame* dst) {
+    const int dw = dst->width, dh = dst->height;
+    for(int y = 0; y < dh; ++y) {
+        uint8_t* drow = dst->data[0] + y * dst->linesize[0];
+        for(int x = 0; x < dw; ++x) {
+            int sx, sy;
+            if(rotDeg == 90) { sx = y; sy = h - 1 - x; }
+            else if(rotDeg == 180) { sx = w - 1 - x; sy = h - 1 - y; }
+            else { sx = w - 1 - y; sy = x; }        // 270 顺时针 = 逆时针 90
+            const uint8_t* s = src->data[0] + sy * src->linesize[0] + sx * 3;
+            uint8_t* d = drow + x * 3;
+            d[0] = s[0]; d[1] = s[1]; d[2] = s[2];
+        }
+    }
+}
+
+/** 解码一帧 → 按显示方向旋转 + 等比缩放 → 编码 PNG（失败时回退 ImageMagick） */
 bool RenderThumbnail(const std::string& srcPath, const std::string& dstPath, int maxSize,
                      int64_t atMs, int64_t* durationMs, int coverPercent,
                      int64_t fallbackMs) {
@@ -409,30 +482,52 @@ bool RenderThumbnail(const std::string& srcPath, const std::string& dstPath, int
         return false;
 
     bool ok = false;
-    if(DecodeFirstFrame(srcPath, frame, atMs, durationMs, coverPercent, fallbackMs)
+    int rotation = 0;
+    if(DecodeFirstFrame(srcPath, frame, atMs, durationMs, coverPercent, fallbackMs, &rotation)
        && frame->width > 0 && frame->height > 0) {
-        int srcW = frame->width;
-        int srcH = frame->height;
-        double scale = static_cast<double>(maxSize) / (srcW > srcH ? srcW : srcH);
+        const int srcW = frame->width;
+        const int srcH = frame->height;
+        // 显示方向宽高（旋转 90/270 时互换），缩略图按显示方向长边限幅
+        const bool swap = (rotation == 90 || rotation == 270);
+        const int outSrcW = swap ? srcH : srcW;
+        const int outSrcH = swap ? srcW : srcH;
+        double scale = static_cast<double>(maxSize) / (outSrcW > outSrcH ? outSrcW : outSrcH);
         if(scale > 1.0)
             scale = 1.0;
-        int dstW = srcW > 0 ? static_cast<int>(srcW * scale) : 1;
-        int dstH = srcH > 0 ? static_cast<int>(srcH * scale) : 1;
-        if(dstW < 1) dstW = 1;
-        if(dstH < 1) dstH = 1;
+        int outW = outSrcW > 0 ? static_cast<int>(outSrcW * scale) : 1;
+        int outH = outSrcH > 0 ? static_cast<int>(outSrcH * scale) : 1;
+        if(outW < 1) outW = 1;
+        if(outH < 1) outH = 1;
+        // sws 输出为旋转前的原始方向尺寸
+        const int rawW = swap ? outH : outW;
+        const int rawH = swap ? outW : outH;
 
         SwsContext* sws = sws_getContext(srcW, srcH, static_cast<AVPixelFormat>(frame->format),
-                                         dstW, dstH, AV_PIX_FMT_RGB24,
+                                         rawW, rawH, AV_PIX_FMT_RGB24,
                                          SWS_BILINEAR, nullptr, nullptr, nullptr);
         if(sws != nullptr) {
             AVFrame* rgb = av_frame_alloc();
             if(rgb != nullptr) {
                 rgb->format = AV_PIX_FMT_RGB24;
-                rgb->width = dstW;
-                rgb->height = dstH;
+                rgb->width = rawW;
+                rgb->height = rawH;
                 if(av_frame_get_buffer(rgb, 32) == 0) {
                     sws_scale(sws, frame->data, frame->linesize, 0, srcH, rgb->data, rgb->linesize);
-                    ok = EncodePng(rgb, dstW, dstH, dstPath);
+                    if(rotation != 0) {
+                        AVFrame* rot = av_frame_alloc();
+                        if(rot != nullptr) {
+                            rot->format = AV_PIX_FMT_RGB24;
+                            rot->width = outW;
+                            rot->height = outH;
+                            if(av_frame_get_buffer(rot, 32) == 0) {
+                                RotateRgb24(rgb, rawW, rawH, rotation, rot);
+                                ok = EncodePng(rot, outW, outH, dstPath);
+                            }
+                            av_frame_free(&rot);
+                        }
+                    } else {
+                        ok = EncodePng(rgb, rawW, rawH, dstPath);
+                    }
                 }
                 av_frame_free(&rgb);
             }

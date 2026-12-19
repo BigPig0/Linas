@@ -170,11 +170,17 @@ void CMediaLibrary::ScanNow() {
     m_index = m_incremental ? m_store.Index()
                             : std::map<std::string, std::pair<int64_t, uint64_t>>();
     m_missingDims.clear();
+    m_refreshThumbs.clear();
     if(m_incremental) {
-        // 老库没有尺寸列：记录待回填路径，增量跳过时顺手补上（只跑一次）
+        // 老库缺尺寸 / 缩略图为旧键（旧生成器未处理 EXIF/视频旋转）：
+        // 记录待补齐路径，增量跳过时顺手处理（只跑一次）
         for(const auto& rec : m_store.ListAllMedia()) {
             if(rec.kind == MediaKind::Image && (rec.width <= 0 || rec.height <= 0))
                 m_missingDims.insert(rec.path);
+            if((rec.kind == MediaKind::Image || rec.kind == MediaKind::Video)
+               && !rec.thumb.empty()
+               && rec.thumb != ThumbPath(rec.path, rec.mtime, static_cast<int64_t>(rec.size)))
+                m_refreshThumbs.insert(rec.path);
         }
     }
 
@@ -230,11 +236,11 @@ std::string CMediaLibrary::CachePrefix(const std::string& srcPath) const {
     return name.str();
 }
 
-/** 键含 mtime/size：同路径替换内容 → 新键 → 缩略图/预览自动重新生成 */
+/** 键含 mtime/size 与生成器版本：替换内容或旋转处理修复后自动重新生成 */
 std::string CMediaLibrary::ThumbPath(const std::string& srcPath, int64_t mtimeSec,
                                      int64_t size) const {
     return m_thumbDir + "/" + CachePrefix(srcPath)
-        + std::to_string(mtimeSec) + "-" + std::to_string(size) + ".png";
+        + std::to_string(mtimeSec) + "-" + std::to_string(size) + "-v2.png";
 }
 
 std::string CMediaLibrary::PreviewPath(const std::string& srcPath, int64_t mtimeSec,
@@ -744,6 +750,16 @@ void CMediaLibrary::OnFile(const MediaFile& file, int64_t libId) {
                 std::error_code pec;
                 if(!fs::exists(pv, pec))
                     QueuePreviewOnly(file.path, file.mtime, file.size);
+            }
+            // 缩略图为旧键（旧生成器未处理旋转）：后台重生成（保留原记录其它字段）
+            if((file.kind == MediaKind::Image || file.kind == MediaKind::Video)
+               && m_refreshThumbs.count(file.path)) {
+                MediaRecord rec;
+                if(m_store.GetMedia(file.path, rec)) {
+                    rec.libId = libId;
+                    QueueThumb(std::move(rec), true, false);
+                    m_refreshThumbs.erase(file.path);
+                }
             }
             // 老库尺寸字段为空（或之前未按 EXIF 方向校正）：探测文件头回填
             if(file.kind == MediaKind::Image && (m_missingDims.count(file.path) || file.rotated)) {

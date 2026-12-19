@@ -11910,8 +11910,9 @@ function lbMakeThumb(k) {
   const d = document.createElement('div');
   d.className = 'lb-thumb';
   d.title = '第 ' + (k + 1) + ' 张';
+  const isVid = !!(f && f.kind === 'video');
   const ph = document.createElement('span');
-  ph.className = 'lb-thumb-ph';
+  ph.className = 'lb-thumb-ph' + (isVid ? ' lb-thumb-play' : '');
   ph.textContent = f ? (f.kind === 'video' ? '▶' : f.kind === 'audio' ? '♪' : '·') : '···';
   d.appendChild(ph);
   const setImg = (g) => {
@@ -11922,7 +11923,13 @@ function lbMakeThumb(k) {
     img.decoding = 'async';
     img.src = mediaThumbOf(g);
     d.insertBefore(img, d.firstChild);
-    if (ph.parentNode) ph.remove();      // 有缩略图后去掉占位符号（▶/♪/·）
+    if (g.kind === 'video') {
+      // 视频封面保留 ▶ 播放角标
+      ph.className = 'lb-thumb-ph lb-thumb-play';
+      ph.textContent = '▶';
+    } else if (ph.parentNode) {
+      ph.remove();                       // 图片有缩略图后去掉占位点
+    }
   };
   d.onclick = () => lbShow(k);
   if (f) setImg(f);
