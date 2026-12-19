@@ -2541,6 +2541,12 @@ private:
     }
 };
 
+/** 相册卡片异步缩略图回填引用（卡片先渲染占位，后台下载后回填 Image） */
+struct MediaThumbRef {
+    lrd::LinasApi::MediaItem item;
+    std::weak_ptr<Image> img;
+};
+
 /** 相册页面（贴 web renderMedia：图库/分组/相册/搜索/收藏/排序/网格列表/灯箱） */
 class MediaPage : public std::enable_shared_from_this<MediaPage> {
 public:
@@ -2688,6 +2694,15 @@ public:
         page->add(std::static_pointer_cast<Element>(body_));
         ctx_.content->setContent(std::static_pointer_cast<Element>(page));
 
+        // 页面槽 ScrollViewer：滚动近底自动追加下一批（同影视页懒加载）
+        if (auto ps = ctx_.content) {
+            pageScroll_ = ps;
+            std::weak_ptr<MediaPage> weak = shared_from_this();
+            ps->ViewChanged += [weak](Object&, EventArgs&) {
+                if (auto p = weak.lock()) p->OnReachEnd();
+            };
+        }
+
         UpdateHeader();
         Reload();
         LoadLibs();
@@ -2713,6 +2728,19 @@ private:
     std::vector<lrd::LinasApi::MediaItem> items_;
     int gen_ = 0;
     bool suppress_ = false;
+    // 懒加载状态（同影视页：分页拉取 + 分批渲染 + 近底追加）
+    std::weak_ptr<ScrollViewer> pageScroll_;
+    std::shared_ptr<std::atomic<int>> loadSeq_ =
+        std::make_shared<std::atomic<int>>(0);
+    std::function<void()> onReachEnd_;
+    std::shared_ptr<StackPanel> chunks_;
+    int total_ = 0;
+    int rendered_ = 0;
+    bool fetching_ = false;
+    bool hasMore_ = false;
+
+    static constexpr int kPage = 60;     // 每页拉取条数（同 web offset 分页）
+    static constexpr int kChunk = 24;    // 每批渲染卡片数
 
     bool IsFavMode() const { return locKey_ == "@fav"; }
 
@@ -2788,10 +2816,55 @@ private:
             mq.ai = by_ + ":" + albumKey_;
     }
 
+    /** 相册条目查询条件（limit/offset 分页，同 web 滚动加载） */
+    static lrd::LinasApi::MediaQuery MediaQueryFor(const std::string& lib,
+                                            const std::string& by,
+                                            const std::string& order,
+                                            const std::string& albumKey,
+                                            const std::string& q, int offset) {
+        lrd::LinasApi::MediaQuery mq;
+        mq.lib = lib;
+        mq.order = order;
+        mq.limit = kPage;
+        mq.offset = offset;
+        if (!q.empty()) {
+            mq.q = q;
+        } else if (!albumKey.empty()) {
+            if (by == "date" || by == "day")
+                mq.album = albumKey;
+            else if (by == "place") {
+                if (albumKey.find(',') != std::string::npos)
+                    mq.place = albumKey;
+                else
+                    mq.city = albumKey;
+            } else if (by == "type") {
+                mq.kind = albumKey == "1" ? "image"
+                        : albumKey == "2" ? "video"
+                        : albumKey == "3" ? "audio" : "";
+            } else if (by == "format")
+                mq.format = albumKey;
+            else if (by == "path")
+                mq.dir = albumKey;
+            else if (by == "person")
+                mq.person = std::atoll(albumKey.c_str());
+            else if (by == "object" || by == "scene" || by == "label")
+                mq.ai = by + ":" + albumKey;
+        }
+        return mq;
+    }
+
     void Reload() {
         if (!body_) return;
         UpdateHeader();
         const int gen = ++gen_;
+        ++(*loadSeq_);
+        items_.clear();
+        total_ = 0;
+        rendered_ = 0;
+        fetching_ = false;
+        hasMore_ = false;
+        onReachEnd_ = nullptr;
+        chunks_.reset();
         body_->clear();
         body_->add(std::static_pointer_cast<Element>(MakeMuted("加载中…", 12)));
         if (status_) status_->setText("");
@@ -2801,98 +2874,60 @@ private:
         const std::string lib = LibParam();
         const std::string by = by_, order = order_, albumKey = albumKey_;
         const std::string q = q_;
+        std::weak_ptr<MediaPage> weak = shared_from_this();
         ShellCtx::RunAsync(
-            [this, baseUrl, token, gen, fav, lib, by, order, albumKey, q] {
+            [weak, baseUrl, token, gen, fav, lib, by, order, albumKey, q] {
                 lrd::LinasApi api(baseUrl);
                 api.setToken(token);
                 if (fav) {
                     std::vector<lrd::LinasApi::MediaItem> list;
                     std::string e;
                     const bool ok = api.mediaFavorites(list, e);
-                    std::string ticket;
-                    std::vector<std::string> thumbs;
-                    if (ok) {
-                        api.ticket(ticket);
-                        thumbs.resize(list.size());
-                        for (size_t i = 0; i < list.size(); ++i)
-                            thumbs[i] = FetchThumb(api, ticket, list[i]);
-                    }
                     xamlui::Dispatcher::instance().beginInvoke(
-                        [this, gen, ok, e, list, thumbs, q] {
-                            RenderItems(list, thumbs, gen, ok, e, q);
+                        [weak, gen, ok, e, list] {
+                            auto p = weak.lock();
+                            if (!p || gen != p->gen_) return;
+                            p->ApplyLoaded(gen, ok, e, list,
+                                           static_cast<int>(list.size()), false);
                         });
                     return;
                 }
                 if (albumKey.empty() && q.empty()) {
+                    // 相册分组视图（同 web：先看相册卡片，点进相册才拉条目）
                     std::vector<lrd::LinasApi::MediaAlbum> albums;
                     std::string e;
                     const bool ok = api.mediaAlbums(by, lib, albums, e);
-                    std::string ticket;
-                    std::vector<std::string> covers;
-                    if (ok) {
-                        api.ticket(ticket);
-                        covers.resize(albums.size());
-                        for (size_t i = 0; i < albums.size(); ++i)
-                            covers[i] = FetchThumbPath(api, ticket,
-                                                       albums[i].coverThumb);
-                    }
                     xamlui::Dispatcher::instance().beginInvoke(
-                        [this, gen, ok, e, albums, covers, by] {
-                            RenderAlbums(albums, covers, gen, ok, e, by);
+                        [weak, gen, ok, e, albums, by] {
+                            auto p = weak.lock();
+                            if (!p || gen != p->gen_) return;
+                            p->RenderAlbums(albums, gen, ok, e, by);
                         });
                     return;
-                }
-                lrd::LinasApi::MediaQuery mq;
-                mq.lib = lib;
-                mq.order = order;
-                mq.limit = 200;
-                if (!q.empty())
-                    mq.q = q;
-                else {
-                    if (by == "date" || by == "day") mq.album = albumKey;
-                    else if (by == "place") {
-                        if (albumKey.find(',') != std::string::npos)
-                            mq.place = albumKey;
-                        else
-                            mq.city = albumKey;
-                    } else if (by == "type") {
-                        mq.kind = albumKey == "1" ? "image"
-                                : albumKey == "2" ? "video"
-                                : albumKey == "3" ? "audio" : "";
-                    } else if (by == "format")
-                        mq.format = albumKey;
-                    else if (by == "path")
-                        mq.dir = albumKey;
-                    else if (by == "person")
-                        mq.person = std::atoll(albumKey.c_str());
-                    else if (by == "object" || by == "scene" || by == "label")
-                        mq.ai = by + ":" + albumKey;
                 }
                 std::vector<lrd::LinasApi::MediaItem> list;
                 int total = 0;
                 std::string e;
-                const bool ok = api.mediaQuery(mq, list, total, e);
-                std::string ticket;
-                std::vector<std::string> thumbs;
-                if (ok) {
-                    api.ticket(ticket);
-                    thumbs.resize(list.size());
-                    for (size_t i = 0; i < list.size(); ++i)
-                        thumbs[i] = FetchThumb(api, ticket, list[i]);
-                }
+                const bool ok = api.mediaQuery(
+                    MediaQueryFor(lib, by, order, albumKey, q, 0), list, total, e);
                 xamlui::Dispatcher::instance().beginInvoke(
-                    [this, gen, ok, e, list, thumbs, q, albumKey] {
-                        RenderItems(list, thumbs, gen, ok, e, q);
+                    [weak, gen, ok, e, list, total] {
+                        auto p = weak.lock();
+                        if (!p || gen != p->gen_) return;
+                        p->ApplyLoaded(gen, ok, e, list, total,
+                                       ok && static_cast<int>(list.size()) >= kPage &&
+                                           static_cast<int>(list.size()) < total);
                     });
             },
             [] {});
     }
 
     void RenderAlbums(const std::vector<lrd::LinasApi::MediaAlbum>& albums,
-                      const std::vector<std::string>& covers, int gen, bool ok,
-                      const std::string& err, const std::string& by) {
+                      int gen, bool ok, const std::string& err,
+                      const std::string& by) {
         if (gen != gen_ || !body_) return;
         body_->clear();
+        std::vector<MediaThumbRef> coverRefs;
         if (!ok) {
             body_->add(std::static_pointer_cast<Element>(
                 MakeMuted("相册加载失败：" + err, 12)));
@@ -2933,18 +2968,17 @@ private:
                 frame->setCornerRadius(10.0f);
                 frame->setBackground(Color::fromRgb(0xF3F4F6));
                 frame->setClipToBounds(true);
-                if (i < covers.size() && !covers[i].empty()) {
-                    auto img = std::make_shared<Image>();
-                    img->setWidth(200);
-                    img->setHeight(140);
-                    img->setStretch(Stretch::UniformToFill);
-                    img->loadFromFile(covers[i]);
-                    frame->setChild(std::static_pointer_cast<Element>(img));
-                } else {
-                    auto no = MakeText("无预览", 12, Color::fromRgb(0x9CA3AF));
-                    no->setHorizontalAlignment(HorizontalAlignment::Center);
-                    no->setVerticalAlignment(VerticalAlignment::Center);
-                    frame->setChild(std::static_pointer_cast<Element>(no));
+                // 封面异步回填：卡片先渲染，68 张封面不再阻塞首屏
+                auto img = std::make_shared<Image>();
+                img->setWidth(200);
+                img->setHeight(140);
+                img->setStretch(Stretch::UniformToFill);
+                frame->setChild(std::static_pointer_cast<Element>(img));
+                if (!a.coverThumb.empty()) {
+                    lrd::LinasApi::MediaItem cov;
+                    cov.thumb = a.coverThumb;
+                    cov.format = "jpg";
+                    coverRefs.push_back({cov, img});
                 }
                 card->add(std::static_pointer_cast<Element>(frame));
                 auto cap = MakeText(labelOf(a), 13);
@@ -2966,6 +3000,7 @@ private:
                 grid->add(std::static_pointer_cast<Element>(card));
             }
             body_->add(std::static_pointer_cast<Element>(grid));
+            StartThumbLoad(std::move(coverRefs));
         } else {
             for (const auto& a : albums) {
                 auto row = std::make_shared<StackPanel>();
@@ -3036,135 +3071,257 @@ private:
         lightbox_->Show();
     }
 
-    void RenderItems(const std::vector<lrd::LinasApi::MediaItem>& list,
-                     const std::vector<std::string>& thumbs, int gen, bool ok,
-                     const std::string& err, const std::string& q) {
-        if (gen != gen_ || !body_) return;
-        body_->clear();
-        if (!ok) {
-            body_->add(std::static_pointer_cast<Element>(
-                MakeMuted("媒体加载失败：" + err, 12)));
-            return;
-        }
-        items_ = list;
-        if (list.empty()) {
-            body_->add(std::static_pointer_cast<Element>(MakeMuted(
-                !q.empty()
-                    ? "没有匹配「" + q + "」的文件。搜索按文件名前缀匹配（不区分大小写）。"
-                    : (IsFavMode() ? "还没有收藏任何媒体。" : "这里还没有媒体文件。"),
-                12)));
-            if (status_) status_->setText("共 0 项");
-            return;
-        }
-        if (!q.empty()) {
-            body_->add(std::static_pointer_cast<Element>(
-                MakeMuted("搜索「" + q + "」的结果（按文件名前缀匹配）", 12)));
-        }
-        if (status_)
-            status_->setText("共 " + std::to_string(list.size()) + " 项");
+    bool NearPageEnd() const {
+        auto ps = pageScroll_.lock();
+        if (!ps) return false;
+        const float off = ps->verticalOffset();
+        const float vp = ps->viewportHeight();
+        const float ext = ps->extentHeight();
+        return ext > 0 && off + vp >= ext - 360.0f;
+    }
+
+    void OnReachEnd() {
+        if (onReachEnd_) onReachEnd_();
+    }
+
+    void UpdateStatus() {
+        if (!status_) return;
+        const int shown = static_cast<int>(items_.size());
+        const int total = total_ > 0 ? total_ : shown;
+        status_->setText("共 " + std::to_string(total) + " 项（已显示 " +
+                         std::to_string(shown) + "）");
+    }
+
+    /** 单张媒体卡片（缩略图占位，由 StartThumbLoad 异步回填） */
+    std::shared_ptr<StackPanel> MakeMediaCard(const lrd::LinasApi::MediaItem& m,
+                                              int idx,
+                                              std::weak_ptr<Image>* imgOut) {
+        auto card = std::make_shared<StackPanel>();
+        card->setOrientation(Orientation::Vertical);
+        card->setSpacing(3);
+        card->setWidth(156);
+        auto box = std::make_shared<Grid>();
+        box->setWidth(156);
+        box->setHeight(150);
+        auto frame = std::make_shared<Border>();
+        frame->setWidth(156);
+        frame->setHeight(150);
+        frame->setCornerRadius(8.0f);
+        frame->setBackground(Color::fromRgb(0xE5E7EB));
+        frame->setClipToBounds(true);
+        auto img = std::make_shared<Image>();
+        img->setWidth(156);
+        img->setHeight(150);
+        img->setStretch(Stretch::UniformToFill);
+        frame->setChild(std::static_pointer_cast<Element>(img));
+        if (imgOut != nullptr) *imgOut = img;
+        box->add(std::static_pointer_cast<Element>(frame));
+        auto star = MakeBtn(m.favorite ? "★" : "☆", [this, m] { ToggleFavorite(m); });
+        star->setWidth(26);
+        star->setHeight(24);
+        star->setPadding(Thickness(2.0f, 0.0f, 2.0f, 0.0f));
+        star->setHorizontalAlignment(HorizontalAlignment::Right);
+        star->setVerticalAlignment(VerticalAlignment::Top);
+        star->setMargin(Thickness(0.0f, 3.0f, 3.0f, 0.0f));
+        box->add(std::static_pointer_cast<Element>(star));
+        card->add(std::static_pointer_cast<Element>(box));
+        auto cap = MakeText(m.name.empty() ? m.path : m.name, 12);
+        cap->setWidth(156);
+        cap->setTextWrapping(render::TextWrapping::NoWrap);
+        cap->setTextTrimming(render::TextTrimming::CharacterEllipsis);
+        card->add(std::static_pointer_cast<Element>(cap));
+        const long long ts = m.taken > 0 ? m.taken : m.mtime;
+        auto metaText = m.kind == "video" || m.kind == "audio"
+                            ? HumanSize(m.size)
+                            : (ts > 0 ? TimeStr(ts) : HumanSize(m.size));
+        auto meta = MakeMuted(metaText, 10);
+        meta->setWidth(156);
+        card->add(std::static_pointer_cast<Element>(meta));
+        card->MouseDown += [this, idx](Object&, MouseEventArgs&) {
+            OpenLightbox(idx);
+        };
+        return card;
+    }
+
+    /** 一批缩略图后台顺序下载缓存，逐张回填到卡片 Image */
+    void StartThumbLoad(std::vector<MediaThumbRef> refs) {
+        if (refs.empty()) return;
         const std::string baseUrl = ctx_.baseUrl;
         const std::string token = ctx_.token;
+        ShellCtx::RunAsync([baseUrl, token, refs] {
+            lrd::LinasApi api(baseUrl);
+            api.setToken(token);
+            std::string ticket;
+            api.ticket(ticket);
+            for (const auto& r : refs) {
+                const std::string path = FetchThumb(api, ticket, r.item);
+                if (path.empty()) continue;
+                xamlui::Dispatcher::instance().beginInvoke([r, path] {
+                    if (auto img = r.img.lock()) img->loadFromFile(path);
+                });
+            }
+        }, [] {});
+    }
 
-        if (view_ == "grid") {
+    /** 列表视图追加行（轻量，直接渲染取回区间） */
+    void AppendListRows(size_t begin, size_t end) {
+        for (size_t i = begin; i < end && i < items_.size(); ++i) {
+            const auto& m = items_[i];
+            auto row = std::make_shared<StackPanel>();
+            row->setOrientation(Orientation::Horizontal);
+            row->setSpacing(10);
+            auto star = MakeBtn(m.favorite ? "★" : "☆", [this, m] { ToggleFavorite(m); });
+            star->setWidth(28);
+            row->add(std::static_pointer_cast<Element>(star));
+            auto name = MakeText(m.name.empty() ? m.path : m.name, 13);
+            name->setWidth(340);
+            name->setTextWrapping(render::TextWrapping::NoWrap);
+            name->setTextTrimming(render::TextTrimming::CharacterEllipsis);
+            row->add(std::static_pointer_cast<Element>(name));
+            auto size = MakeMuted(HumanSize(m.size), 12);
+            size->setWidth(90);
+            row->add(std::static_pointer_cast<Element>(size));
+            const long long ts = m.taken > 0 ? m.taken : m.mtime;
+            auto time = MakeMuted(ts > 0 ? TimeStr(ts) : "-", 12);
+            time->setWidth(140);
+            row->add(std::static_pointer_cast<Element>(time));
+            auto border = MakeRow(row);
+            const int idx = static_cast<int>(i);
+            border->MouseDown += [this, idx](Object&, MouseEventArgs&) {
+                OpenLightbox(idx);
+            };
+            body_->add(std::static_pointer_cast<Element>(border));
+        }
+    }
+
+    /** 渲染下一批 24 张卡片；本地批渲染完则继续拉下一页（同影视页 loadMore） */
+    void RenderNextBatch() {
+        if (view_ != "grid") {
+            MaybeFetchMore();
+            return;
+        }
+        if (!chunks_) return;
+        if (rendered_ < static_cast<int>(items_.size())) {
+            const int begin = rendered_;
+            const int end = std::min(static_cast<int>(items_.size()), begin + kChunk);
             auto grid = std::make_shared<Grid>();
             constexpr int kCols = 5;
-            const int rows = static_cast<int>((list.size() + kCols - 1) / kCols);
+            const int rows = static_cast<int>((end - begin + kCols - 1) / kCols);
             for (int c = 0; c < kCols; ++c)
                 grid->columnDefinitions().push_back({GridLength::Pixel(164)});
             for (int r = 0; r < rows; ++r)
                 grid->rowDefinitions().push_back({GridLength::Pixel(200)});
             grid->setColumnSpacing(8);
             grid->setRowSpacing(8);
-            for (size_t i = 0; i < list.size(); ++i) {
-                const auto& m = list[i];
-                auto card = std::make_shared<StackPanel>();
-                card->setOrientation(Orientation::Vertical);
-                card->setSpacing(3);
-                card->setWidth(156);
-                auto box = std::make_shared<Grid>();
-                box->setWidth(156);
-                box->setHeight(150);
-                auto frame = std::make_shared<Border>();
-                frame->setWidth(156);
-                frame->setHeight(150);
-                frame->setCornerRadius(8.0f);
-                frame->setBackground(Color::fromRgb(0xE5E7EB));
-                frame->setClipToBounds(true);
-                if (i < thumbs.size() && !thumbs[i].empty()) {
-                    auto img = std::make_shared<Image>();
-                    img->setWidth(156);
-                    img->setHeight(150);
-                    img->setStretch(Stretch::UniformToFill);
-                    img->loadFromFile(thumbs[i]);
-                    frame->setChild(std::static_pointer_cast<Element>(img));
-                } else {
-                    auto no = MakeText("无预览", 11, Color::fromRgb(0x9CA3AF));
-                    no->setHorizontalAlignment(HorizontalAlignment::Center);
-                    no->setVerticalAlignment(VerticalAlignment::Center);
-                    frame->setChild(std::static_pointer_cast<Element>(no));
-                }
-                box->add(std::static_pointer_cast<Element>(frame));
-                auto star = MakeBtn(m.favorite ? "★" : "☆",
-                                    [this, m] { ToggleFavorite(m); });
-                star->setWidth(26);
-                star->setHeight(24);
-                star->setPadding(Thickness(2.0f, 0.0f, 2.0f, 0.0f));
-                star->setHorizontalAlignment(HorizontalAlignment::Right);
-                star->setVerticalAlignment(VerticalAlignment::Top);
-                star->setMargin(Thickness(0.0f, 3.0f, 3.0f, 0.0f));
-                box->add(std::static_pointer_cast<Element>(star));
-                card->add(std::static_pointer_cast<Element>(box));
-
-                auto cap = MakeText(m.name.empty() ? m.path : m.name, 12);
-                cap->setWidth(156);
-                cap->setTextWrapping(render::TextWrapping::NoWrap);
-                cap->setTextTrimming(render::TextTrimming::CharacterEllipsis);
-                card->add(std::static_pointer_cast<Element>(cap));
-                const long long ts = m.taken > 0 ? m.taken : m.mtime;
-                auto metaText = m.kind == "video" || m.kind == "audio"
-                                    ? HumanSize(m.size)
-                                    : (ts > 0 ? TimeStr(ts) : HumanSize(m.size));
-                auto meta = MakeMuted(metaText, 10);
-                meta->setWidth(156);
-                card->add(std::static_pointer_cast<Element>(meta));
-                const int idx = static_cast<int>(i);
-                card->MouseDown += [this, idx](Object&, MouseEventArgs&) {
-                    OpenLightbox(idx);
-                };
-                Grid::setColumn(card.get(), static_cast<int>(i % kCols));
-                Grid::setRow(card.get(), static_cast<int>(i / kCols));
+            std::vector<MediaThumbRef> refs;
+            for (int i = begin; i < end; ++i) {
+                std::weak_ptr<Image> img;
+                auto card = MakeMediaCard(items_[static_cast<size_t>(i)], i, &img);
+                refs.push_back({items_[static_cast<size_t>(i)], img});
+                Grid::setColumn(card.get(), (i - begin) % kCols);
+                Grid::setRow(card.get(), (i - begin) / kCols);
                 grid->add(std::static_pointer_cast<Element>(card));
             }
-            body_->add(std::static_pointer_cast<Element>(grid));
+            rendered_ = end;
+            chunks_->add(std::static_pointer_cast<Element>(grid));
+            UpdateStatus();
+            StartThumbLoad(std::move(refs));
+        }
+        if (rendered_ >= static_cast<int>(items_.size()))
+            MaybeFetchMore();
+        else if (NearPageEnd())
+            RenderNextBatch();
+    }
+
+    /** 已取回的批次都渲染完：拉取下一页（offset 分页，同 web 滚动加载） */
+    void MaybeFetchMore() {
+        if (fetching_ || !hasMore_) return;
+        fetching_ = true;
+        const std::string baseUrl = ctx_.baseUrl;
+        const std::string token = ctx_.token;
+        const std::string lib = LibParam();
+        const std::string by = by_, order = order_, albumKey = albumKey_, q = q_;
+        const int offset = static_cast<int>(items_.size());
+        const int gen = gen_;
+        std::weak_ptr<MediaPage> weak = shared_from_this();
+        ShellCtx::RunAsync(
+            [weak, baseUrl, token, gen, lib, by, order, albumKey, q, offset] {
+                lrd::LinasApi api(baseUrl);
+                api.setToken(token);
+                std::vector<lrd::LinasApi::MediaItem> list;
+                int total = 0;
+                std::string e;
+                const bool ok = api.mediaQuery(
+                    MediaQueryFor(lib, by, order, albumKey, q, offset), list, total,
+                    e);
+                xamlui::Dispatcher::instance().beginInvoke(
+                    [weak, gen, ok, e, list, total, offset] {
+                        auto p = weak.lock();
+                        if (!p || gen != p->gen_) return;
+                        p->fetching_ = false;
+                        if (!ok || list.empty()) {
+                            p->hasMore_ = false;
+                            return;
+                        }
+                        for (const auto& m : list) p->items_.push_back(m);
+                        if (static_cast<int>(list.size()) < kPage ||
+                            p->items_.size() >= static_cast<size_t>(p->total_))
+                            p->hasMore_ = false;
+                        if (p->view_ == "grid") {
+                            p->RenderNextBatch();
+                        } else {
+                            p->AppendListRows(
+                                static_cast<size_t>(offset), p->items_.size());
+                            p->rendered_ = static_cast<int>(p->items_.size());
+                            p->UpdateStatus();
+                            if (p->NearPageEnd()) p->MaybeFetchMore();
+                        }
+                    });
+            },
+            [] {});
+    }
+
+    void ApplyLoaded(int gen, bool ok, const std::string& err,
+                     const std::vector<lrd::LinasApi::MediaItem>& list, int total,
+                     bool hasMore) {
+        if (gen != gen_ || !body_) return;
+        body_->clear();
+        chunks_.reset();
+        if (!ok) {
+            body_->add(std::static_pointer_cast<Element>(
+                MakeMuted("媒体加载失败：" + err, 12)));
+            return;
+        }
+        items_ = list;
+        total_ = total;
+        hasMore_ = hasMore;
+        rendered_ = 0;
+        if (list.empty()) {
+            body_->add(std::static_pointer_cast<Element>(MakeMuted(
+                !q_.empty()
+                    ? "没有匹配「" + q_ + "」的文件。搜索按文件名前缀匹配（不区分大小写）。"
+                    : (IsFavMode() ? "还没有收藏任何媒体。" : "这里还没有媒体文件。"),
+                12)));
+            if (status_) status_->setText("共 0 项");
+            return;
+        }
+        if (!q_.empty()) {
+            body_->add(std::static_pointer_cast<Element>(
+                MakeMuted("搜索「" + q_ + "」的结果（按文件名前缀匹配）", 12)));
+        }
+        if (view_ == "grid") {
+            chunks_ = std::make_shared<StackPanel>();
+            chunks_->setOrientation(Orientation::Vertical);
+            chunks_->setSpacing(10);
+            body_->add(std::static_pointer_cast<Element>(chunks_));
+            onReachEnd_ = [this] { if (NearPageEnd()) RenderNextBatch(); };
+            RenderNextBatch();
         } else {
-            for (size_t i = 0; i < list.size(); ++i) {
-                const auto& m = list[i];
-                auto row = std::make_shared<StackPanel>();
-                row->setOrientation(Orientation::Horizontal);
-                row->setSpacing(10);
-                auto star = MakeBtn(m.favorite ? "★" : "☆",
-                                    [this, m] { ToggleFavorite(m); });
-                star->setWidth(28);
-                row->add(std::static_pointer_cast<Element>(star));
-                auto name = MakeText(m.name.empty() ? m.path : m.name, 13);
-                name->setWidth(340);
-                name->setTextWrapping(render::TextWrapping::NoWrap);
-                name->setTextTrimming(render::TextTrimming::CharacterEllipsis);
-                row->add(std::static_pointer_cast<Element>(name));
-                auto size = MakeMuted(HumanSize(m.size), 12);
-                size->setWidth(90);
-                row->add(std::static_pointer_cast<Element>(size));
-                const long long ts = m.taken > 0 ? m.taken : m.mtime;
-                auto time = MakeMuted(ts > 0 ? TimeStr(ts) : "-", 12);
-                time->setWidth(140);
-                row->add(std::static_pointer_cast<Element>(time));
-                auto border = MakeRow(row);
-                const int idx = static_cast<int>(i);
-                border->MouseDown += [this, idx](Object&, MouseEventArgs&) {
-                    OpenLightbox(idx);
-                };
-                body_->add(std::static_pointer_cast<Element>(border));
-            }
+            AppendListRows(0, items_.size());
+            rendered_ = static_cast<int>(items_.size());
+            onReachEnd_ = [this] { if (NearPageEnd()) MaybeFetchMore(); };
+            UpdateStatus();
+            if (NearPageEnd()) MaybeFetchMore();
         }
     }
 };
