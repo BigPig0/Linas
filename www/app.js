@@ -11668,7 +11668,32 @@ function lbRenderItem(f, i, opts = {}) {
       e.stopPropagation();
       lbSubmitRemux(f, true, stg);
     };
-    lbZoomTools(false);
+    // 视频同样支持放大缩小/平移：以视频原始像素尺寸建立与图片一致的 zoom 状态
+    lbZoomTools(true);
+    const vid = stg.querySelector('video');
+    if (vid) {
+      vid.draggable = false;
+      LB.zoom = { img: vid, scale: 1, base: 1, fit: 1, min: 0.05, max: 8, x: 0, y: 0,
+                  natW: 0, natH: 0, ready: false, userSet: false };
+      vid.style.visibility = 'hidden';
+      const token = LB.curToken;
+      const onMeta = () => {
+        if (!LB.open || token !== LB.curToken) return;
+        const z = LB.zoom;
+        if (!z || z.img !== vid) return;
+        const vw = vid.videoWidth || 0, vh = vid.videoHeight || 0;
+        if (vw <= 0 || vh <= 0) return;
+        vid.style.maxWidth = 'none';
+        vid.style.maxHeight = 'none';
+        vid.style.flex = 'none';
+        vid.style.width = vw + 'px';
+        vid.style.height = vh + 'px';
+        lbZoomInitDims(vw, vh);
+        vid.style.visibility = '';
+      };
+      vid.addEventListener('loadedmetadata', onMeta);
+      if (vid.readyState >= 1 && vid.videoWidth) onMeta();
+    }
   } else if (f.kind === 'audio') {
     stg.innerHTML =
       '<div class="lb-media-audio"><div class="lb-audio-name">' + esc(f.name) + '</div>' +
@@ -11787,7 +11812,8 @@ function lbZoomApply() {
   const z = LB.zoom;
   if (!z || !z.img || !z.ready) return;
   z.img.style.transform = 'translate(' + z.x.toFixed(1) + 'px,' + z.y.toFixed(1) + 'px) scale(' + z.scale.toFixed(4) + ')';
-  z.img.style.cursor = z.scale > z.base + 0.001 ? 'grab' : 'zoom-in';
+  z.img.style.cursor = z.scale > z.base + 0.001 ? 'grab'
+    : (z.img.tagName === 'VIDEO' ? '' : 'zoom-in');
   if (LB.pctEl) LB.pctEl.textContent = Math.round(z.scale * 100) + '%';
 }
 
@@ -12223,13 +12249,29 @@ function lbEnsureOverlay() {
     else lbZoomTo(Math.max(1, z.base * 2.5), e.clientX, e.clientY);
   });
 
+  // 双击视频：放大/还原（单击保留播放/暂停等原生控件交互）
+  LB.stage.addEventListener('dblclick', (e) => {
+    if (!e.target || e.target.tagName !== 'VIDEO') return;
+    const z = LB.zoom;
+    if (!z || !z.ready) return;
+    e.preventDefault();
+    if (z.scale > z.base + 0.001) lbZoomResetCurrent();
+    else lbZoomTo(Math.max(1, z.base * 2.5), e.clientX, e.clientY);
+  });
+
   // 拖拽：放大后平移；未放大时左右滑动切换、下滑关闭
   let pd = null;
   LB.stage.addEventListener('pointerdown', (e) => {
-    if (e.target.closest && e.target.closest('video,audio,button,.lb-remux,.lb-rail,.lb-strip,.lb-top,.lb-bottom')) return;
-    LB.pdOnImg = !!(e.target.classList && e.target.classList.contains('lb-img'));
+    if (e.target.closest && e.target.closest('audio,button,.lb-remux,.lb-rail,.lb-strip,.lb-top,.lb-bottom')) return;
     const z = LB.zoom;
-    if (z && z.ready && z.scale > z.base + 0.001) {
+    const zoomed = !!(z && z.ready && z.scale > z.base + 0.001);
+    if (e.target.tagName === 'VIDEO') {
+      if (!zoomed) return;                       // 未放大：交给原生视频控件
+      const r = e.target.getBoundingClientRect();
+      if (e.clientY > r.bottom - 52) return;     // 底部控制条区域：交给控件
+    }
+    LB.pdOnImg = !!(e.target.classList && e.target.classList.contains('lb-img'));
+    if (zoomed) {
       pd = { mode: 'pan', x: e.clientX, y: e.clientY, ox: z.x, oy: z.y };
       LB.stage.classList.add('panning');
       try { LB.stage.setPointerCapture(e.pointerId); } catch (_) { /* 忽略 */ }
