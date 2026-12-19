@@ -2807,10 +2807,9 @@ html[data-mode="dark"] #spTimeline .sp-rail-line { background: rgba(255,255,255,
   border-color: var(--accent); color: var(--accent); font-weight: 600;
 }
 .vgenre-tabs {
-  display: flex; flex-wrap: nowrap; align-items: center; gap: 6px;
-  min-width: 0; margin: 0; overflow-x: auto; scrollbar-width: none;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  width: 100%; margin: 0;
 }
-.vgenre-tabs::-webkit-scrollbar { display: none; }
 .vmore-wrap { position: relative; flex: 0 0 auto; }
 .vchip-btn {
   height: 30px; padding: 4px 10px; border-radius: 15px; font-size: 12.5px;
