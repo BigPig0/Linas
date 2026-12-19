@@ -2067,9 +2067,13 @@ public:
         strip->setVerticalAlignment(VerticalAlignment::Stretch);
         strip->setMargin(Thickness(10.0f, 50.0f, 0.0f, 42.0f));
         auto stripPrev = MakeBtn("▲", [self = shared_from_this()] { self->Go(self->index_ - 1); });
+        stripPrev->setWidth(72);
         stripPrev->setHeight(28);
+        stripPrev->setHorizontalAlignment(HorizontalAlignment::Center);
         strip->add(std::static_pointer_cast<Element>(stripPrev));
         stripScroll_ = std::make_shared<ScrollViewer>();
+        stripScroll_->setWidth(72);
+        stripScroll_->setHorizontalAlignment(HorizontalAlignment::Center);
         stripScroll_->setVerticalScrollBarVisibility(ScrollBarVisibility::Hidden);
         stripScroll_->KeyDown += [self = shared_from_this()](Object&, KeyEventArgs& e) {
             self->OnKey(e);
@@ -2079,10 +2083,13 @@ public:
         Grid::setRow(stripScroll_.get(), 1);
         strip->add(std::static_pointer_cast<Element>(stripScroll_));
         auto stripNext = MakeBtn("▼", [self = shared_from_this()] { self->Go(self->index_ + 1); });
+        stripNext->setWidth(72);
         stripNext->setHeight(28);
+        stripNext->setHorizontalAlignment(HorizontalAlignment::Center);
         Grid::setRow(stripNext.get(), 2);
         strip->add(std::static_pointer_cast<Element>(stripNext));
         overlay_->add(std::static_pointer_cast<Element>(strip));
+        BuildLbRail();
 
         // ---- 滚轮：Ctrl=缩放，普通=切换条目（同 web，胶卷栏不被滚走）----
         overlay_->PreviewMouseWheel += [self = shared_from_this()](Object&,
@@ -2108,7 +2115,13 @@ public:
         if (!rootGrid) return;
         rootGrid->add(std::static_pointer_cast<Element>(overlay_));
         Render();
-        LoadStrip();
+        // 首帧布局完成后重新居中当前胶卷缩略图（布局前 viewportHeight 未知）
+        {
+            std::weak_ptr<MediaLightbox> weak = shared_from_this();
+            xamlui::Dispatcher::instance().beginInvoke([weak] {
+                if (auto self = weak.lock()) self->RenderStrip();
+            });
+        }
         FocusManager::setFocus(stage_.get());
     }
 
@@ -2143,7 +2156,11 @@ private:
     std::shared_ptr<Grid> overlay_;
     std::shared_ptr<ScrollViewer> stage_, stripScroll_;
     std::shared_ptr<StackPanel> stripBody_;
-    std::vector<std::weak_ptr<Border>> thumbCells_;
+    std::map<int, std::shared_ptr<Border>> stripCells_;   // 胶卷滑窗内已建缩略格
+    int stripFrom_ = -1, stripTo_ = -1;
+    std::shared_ptr<Grid> lbRail_;
+    std::vector<std::pair<int, std::string>> lbGroups_;   // (起始下标, 月份标签)
+    std::vector<std::shared_ptr<Border>> lbTicks_;
     std::shared_ptr<TextBlock> title_, caption_, pct_;
     std::shared_ptr<Button> starBtn_;
     std::shared_ptr<Image> stageImg_;
@@ -2356,74 +2373,111 @@ private:
         }, [] {});
     }
 
-    void BuildStrip() {
-        stripBody_ = std::make_shared<StackPanel>();
-        stripBody_->setOrientation(Orientation::Vertical);
-        stripBody_->setSpacing(4);
-        thumbCells_.assign(items_.size(), {});
-        for (size_t i = 0; i < items_.size(); ++i) {
-            const auto& m = items_[i];
-            auto cell = std::make_shared<Border>();
-            cell->setWidth(72);
-            cell->setHeight(58);
-            cell->setCornerRadius(6.0f);
-            cell->setBackground(Color::fromRgb(0x23262B));
-            cell->setClipToBounds(true);
-            auto ph = MakeText(m.kind == "video" ? "▶" : m.kind == "audio" ? "♪" : "…",
-                               14, Color::fromRgb(0x8A919B));
-            ph->setTextAlignment(render::TextAlignment::Center);
-            ph->setHorizontalAlignment(HorizontalAlignment::Center);
-            ph->setVerticalAlignment(VerticalAlignment::Center);
-            cell->setChild(std::static_pointer_cast<Element>(ph));
-            const int idx = static_cast<int>(i);
-            cell->MouseDown += [self = shared_from_this(), idx](Object&,
-                                                                MouseEventArgs&) {
-                self->Go(idx);
-            };
-            thumbCells_[i] = cell;
-            stripBody_->add(std::static_pointer_cast<Element>(cell));
-        }
+    /** 胶卷缩略格（占位 + 后台取一张缩略图回填） */
+    std::shared_ptr<Border> MakeStripCell(int k) {
+        const auto& m = items_[static_cast<size_t>(k)];
+        auto cell = std::make_shared<Border>();
+        cell->setWidth(72);
+        cell->setHeight(58);
+        cell->setCornerRadius(6.0f);
+        cell->setBackground(Color::fromRgb(0x23262B));
+        cell->setClipToBounds(true);
+        auto ph = MakeText(m.kind == "video" ? "▶" : m.kind == "audio" ? "♪" : "…",
+                           14, Color::fromRgb(0x8A919B));
+        ph->setTextAlignment(render::TextAlignment::Center);
+        ph->setHorizontalAlignment(HorizontalAlignment::Center);
+        ph->setVerticalAlignment(VerticalAlignment::Center);
+        cell->setChild(std::static_pointer_cast<Element>(ph));
+        const int idx = k;
+        cell->MouseDown += [self = shared_from_this(), idx](Object&,
+                                                            MouseEventArgs&) {
+            self->Go(idx);
+        };
+        LoadOneStripThumb(k);
+        return cell;
     }
 
-    /** 后台按「当前条目优先、左右交替」的顺序填胶卷缩略图 */
-    void LoadStrip() {
+    /** 新建一格才取一张缩略图（磁盘缓存命中即回），保持滑窗内预加载数量恒定 */
+    void LoadOneStripThumb(int k) {
+        if (k < 0 || k >= static_cast<int>(items_.size())) return;
         const std::string baseUrl = ctx_.baseUrl;
         const std::string token = ctx_.token;
-        const int start = index_;
-        const int count = static_cast<int>(items_.size());
+        const auto item = items_[static_cast<size_t>(k)];
         std::weak_ptr<MediaLightbox> weak = shared_from_this();
-        const auto items = items_;
-        ShellCtx::RunAsync([baseUrl, token, start, count, weak, items] {
+        ShellCtx::RunAsync([weak, baseUrl, token, item, k] {
             lrd::LinasApi api(baseUrl);
             api.setToken(token);
             std::string ticket;
             api.ticket(ticket);
-            int visited = 0;
-            for (int off = 0; visited < count; ++off) {
-                const int i = start + (off % 2 == 1 ? (off + 1) / 2 : -(off / 2));
-                if (i < 0 || i >= count) {
-                    if (off > count * 2) break;
-                    continue;
-                }
-                ++visited;
-                const std::string file =
-                    FetchThumb(api, ticket, items[static_cast<size_t>(i)]);
+            const std::string file = FetchThumb(api, ticket, item);
+            if (file.empty()) return;
+            xamlui::Dispatcher::instance().beginInvoke([weak, file, k] {
                 auto self = weak.lock();
                 if (!self || !self->overlay_) return;
-                if (file.empty()) continue;
-                xamlui::Dispatcher::instance().beginInvoke([weak, file, i] {
-                    auto self = weak.lock();
-                    if (!self || !self->overlay_) return;
-                    self->ApplyStripThumb(i, file);
-                });
-            }
+                self->ApplyStripThumb(k, file);
+            });
         }, [] {});
     }
 
+    void BuildStrip() {
+        stripBody_ = std::make_shared<StackPanel>();
+        stripBody_->setOrientation(Orientation::Vertical);
+        stripBody_->setSpacing(4);
+        stripCells_.clear();
+        stripFrom_ = stripTo_ = -1;
+    }
+
+    /** 同 web lbRenderStrip：以当前项为中心的连续胶卷滑窗（±16；距边 4 张延伸 16；
+     *  距当前 >36 的另一端裁掉）；只新建进入窗口的缩略格，选中项始终滚到中间 */
+    void RenderStrip() {
+        if (!stripBody_ || !stripScroll_ || items_.empty()) return;
+        const int total = static_cast<int>(items_.size());
+        constexpr int CHUNK = 16, EDGE = 4, MAX_BACK = 36;
+        const int i = index_;
+        if (stripFrom_ < 0 || stripTo_ >= total - 1 || stripCells_.empty()) {
+            stripFrom_ = std::max(0, i - CHUNK);
+            stripTo_ = std::min(total - 1, i + CHUNK);
+        } else {
+            if (i > stripTo_ - EDGE) stripTo_ = std::min(total - 1, i + CHUNK);
+            if (i < stripFrom_ + EDGE) stripFrom_ = std::max(0, i - CHUNK);
+            while (stripFrom_ < i - MAX_BACK && stripFrom_ < stripTo_)
+                ++stripFrom_;
+            while (stripTo_ > i + MAX_BACK && stripTo_ > stripFrom_) --stripTo_;
+        }
+        for (auto it = stripCells_.begin(); it != stripCells_.end();) {
+            if (it->first < stripFrom_ || it->first > stripTo_)
+                it = stripCells_.erase(it);
+            else
+                ++it;
+        }
+        stripBody_->clear();
+        for (int k = stripFrom_; k <= stripTo_; ++k) {
+            auto& cell = stripCells_[k];
+            if (!cell) cell = MakeStripCell(k);
+            if (k == i) {
+                cell->setBorderBrush(Color::fromRgb(0x4F8CFF));
+                cell->setBorderThickness(Thickness(2.0f, 2.0f, 2.0f, 2.0f));
+            } else {
+                cell->setBorderThickness(Thickness(0.0f, 0.0f, 0.0f, 0.0f));
+            }
+            stripBody_->add(std::static_pointer_cast<Element>(cell));
+        }
+        // 选中项居中（到顶/到底贴边）
+        constexpr float kCellH = 58.0f, kGap = 4.0f;
+        const float vh = stripScroll_->viewportHeight();
+        const float extent =
+            static_cast<float>(stripTo_ - stripFrom_ + 1) * (kCellH + kGap) - kGap;
+        float target =
+            static_cast<float>(i - stripFrom_) * (kCellH + kGap) - (vh - kCellH) * 0.5f;
+        if (target > extent - vh && extent > vh) target = extent - vh;
+        if (target < 0.0f) target = 0.0f;
+        stripScroll_->changeView(0.0f, target);
+    }
+
     void ApplyStripThumb(int idx, const std::string& file) {
-        if (idx < 0 || idx >= static_cast<int>(thumbCells_.size())) return;
-        auto cell = thumbCells_[static_cast<size_t>(idx)].lock();
-        if (!cell) return;
+        auto it = stripCells_.find(idx);
+        if (it == stripCells_.end() || !it->second) return;
+        auto cell = it->second;
         auto img = std::make_shared<Image>();
         img->setWidth(72);
         img->setHeight(58);
@@ -2454,21 +2508,85 @@ private:
         cell->setChild(std::static_pointer_cast<Element>(box));
     }
 
-    void MarkStripCurrent() {
-        if (!stripScroll_) return;
-        for (size_t i = 0; i < thumbCells_.size(); ++i) {
-            auto cell = thumbCells_[i].lock();
-            if (!cell) continue;
-            if (static_cast<int>(i) == index_) {
-                cell->setBorderBrush(Color::fromRgb(0x4F8CFF));
-                cell->setBorderThickness(Thickness(2.0f, 2.0f, 2.0f, 2.0f));
-            } else {
-                cell->setBorderThickness(Thickness(0.0f, 0.0f, 0.0f, 0.0f));
+    /** 灯箱右侧标尺（同 web .lb-rail）：按月分组刻度 + 点击跳转，无拖动 */
+    void BuildLbRail() {
+        lbRail_ = std::make_shared<Grid>();
+        lbRail_->setWidth(26);
+        lbRail_->setHorizontalAlignment(HorizontalAlignment::Right);
+        lbRail_->setVerticalAlignment(VerticalAlignment::Stretch);
+        lbRail_->setMargin(Thickness(0.0f, 50.0f, 4.0f, 44.0f));
+        auto track = std::make_shared<Grid>();
+        auto line = std::make_shared<Border>();
+        line->setWidth(3);
+        line->setCornerRadius(1.5f);
+        line->setBackground(Color::fromArgb(0x44FFFFFF));
+        line->setHorizontalAlignment(HorizontalAlignment::Center);
+        line->setVerticalAlignment(VerticalAlignment::Stretch);
+        track->add(std::static_pointer_cast<Element>(line));
+        lbGroups_.clear();
+        for (int k = 0; k < static_cast<int>(items_.size()); ++k) {
+            const auto& m = items_[static_cast<size_t>(k)];
+            const long long ts = m.taken > 0 ? m.taken : m.mtime;
+            std::string key = "未知";
+            if (ts > 0) {
+                const std::time_t t = static_cast<std::time_t>(ts);
+                std::tm tmv{};
+#ifdef _WIN32
+                localtime_s(&tmv, &t);
+#else
+                localtime_r(&t, &tmv);
+#endif
+                char buf[16];
+                std::snprintf(buf, sizeof(buf), "%04d-%02d", tmv.tm_year + 1900,
+                              tmv.tm_mon + 1);
+                key = buf;
             }
+            if (lbGroups_.empty() || lbGroups_.back().second != key)
+                lbGroups_.push_back({k, key});
         }
-        if (index_ >= 0 && index_ < static_cast<int>(thumbCells_.size())) {
-            if (auto cell = thumbCells_[static_cast<size_t>(index_)].lock())
-                stripScroll_->scrollIntoView(cell.get());
+        lbTicks_.clear();
+        const int n = std::max(1, static_cast<int>(items_.size()));
+        const int gn = static_cast<int>(lbGroups_.size());
+        for (int gi = 0; gi < gn; ++gi) {
+            const int start = lbGroups_[static_cast<size_t>(gi)].first;
+            const int end =
+                gi + 1 < gn ? lbGroups_[static_cast<size_t>(gi + 1)].first : n;
+            track->rowDefinitions().push_back(
+                {GridLength::Star(std::max(1, end - start))});
+            auto tickHit = std::make_shared<Border>();
+            tickHit->setWidth(20);
+            tickHit->setHeight(14);
+            tickHit->setBackground(Color::fromArgb(0x01000000));
+            tickHit->setHorizontalAlignment(HorizontalAlignment::Center);
+            tickHit->setVerticalAlignment(VerticalAlignment::Top);
+            auto bar = std::make_shared<Border>();
+            bar->setWidth(12);
+            bar->setHeight(2);
+            bar->setCornerRadius(1.0f);
+            bar->setBackground(Color::fromArgb(0x99FFFFFF));
+            bar->setHorizontalAlignment(HorizontalAlignment::Center);
+            bar->setVerticalAlignment(VerticalAlignment::Center);
+            tickHit->setChild(std::static_pointer_cast<Element>(bar));
+            const int startIdx = start;
+            tickHit->MouseDown += [this, startIdx](Object&, MouseEventArgs&) {
+                Go(startIdx);
+            };
+            Grid::setRow(tickHit.get(), gi);
+            track->add(std::static_pointer_cast<Element>(tickHit));
+            lbTicks_.push_back(tickHit);
+        }
+        lbRail_->add(std::static_pointer_cast<Element>(track));
+        overlay_->add(std::static_pointer_cast<Element>(lbRail_));
+    }
+
+    /** 灯箱标尺当前进度：已到达分组刻度变蓝，未到白色 */
+    void UpdateLbRail() {
+        for (size_t gi = 0; gi < lbTicks_.size(); ++gi) {
+            const bool past = lbGroups_[gi].first <= index_;
+            if (auto bar =
+                    std::dynamic_pointer_cast<Border>(lbTicks_[gi]->child()))
+                bar->setBackground(past ? Color::fromRgb(0x4F8CFF)
+                                        : Color::fromArgb(0x99FFFFFF));
         }
     }
 
@@ -2492,7 +2610,8 @@ private:
     void Render() {
         if (!stage_ || items_.empty()) return;
         UpdateCaption();
-        MarkStripCurrent();
+        RenderStrip();
+        UpdateLbRail();
         PrefetchAround();
         stageImg_ = nullptr;
         hasImg_ = false;
@@ -2851,12 +2970,9 @@ private:
     std::vector<std::pair<std::string, std::weak_ptr<CheckBox>>> dedupChecks_;
     bool dedupConfirmDelete_ = false;
     std::function<void(const std::string&)> onPromptOk_;
-    // 单页右侧时间轴标尺（同 web spTimeline）
+    // 单页右侧时间轴标尺（同 web spTimeline：刻度 + 点击定位，无拖动）
     std::shared_ptr<Grid> railOverlay_, railTrack_;
-    std::shared_ptr<Border> railThumb_, railBubble_;
-    std::shared_ptr<TextBlock> railBubbleText_;
     std::vector<std::shared_ptr<Border>> railTicks_;
-    bool railDragging_ = false;
     bool pageVisible_ = true;
 
     static constexpr int kPage = 60;     // 每页拉取条数（同 web offset 分页）
@@ -4071,7 +4187,7 @@ private:
         railOverlay_->setHorizontalAlignment(HorizontalAlignment::Stretch);
         railOverlay_->setVerticalAlignment(VerticalAlignment::Stretch);
         Grid::setColumn(railOverlay_.get(), 1);
-        // 与页面滚动区完全等高（同 web 标尺贴住滚动容器），单页时接管滚动条位置
+        // 与页面滚动区（= 原生滚动条）完全等高，放在右侧滚动条旁；不隐藏原生滚动条
         float topM = 0.0f, bottomM = 0.0f;
         if (auto ps = pageScroll_.lock()) {
             const Point p =
@@ -4080,7 +4196,6 @@ private:
             const float used = p.y + ps->actualHeight();
             const float rootH = rootGrid->actualHeight();
             if (rootH > used) bottomM = rootH - used;
-            ps->setVerticalScrollBarVisibility(ScrollBarVisibility::Hidden);
         }
         railOverlay_->setMargin(Thickness(0.0f, topM, 0.0f, bottomM));
         railTrack_ = std::make_shared<Grid>();
@@ -4107,42 +4222,10 @@ private:
             railTrack_->add(std::static_pointer_cast<Element>(tick));
             railTicks_.push_back(tick);
         }
-        railThumb_ = std::make_shared<Border>();
-        railThumb_->setWidth(14);
-        railThumb_->setHeight(14);
-        railThumb_->setCornerRadius(7.0f);
-        railThumb_->setBackground(Color::fromRgb(0x4F8CFF));
-        railThumb_->setHorizontalAlignment(HorizontalAlignment::Center);
-        railThumb_->setVerticalAlignment(VerticalAlignment::Top);
-        railTrack_->add(std::static_pointer_cast<Element>(railThumb_));
         railOverlay_->add(std::static_pointer_cast<Element>(railTrack_));
-        railBubble_ = std::make_shared<Border>();
-        railBubble_->setBackground(Color::fromArgb(0xDD111827));
-        railBubble_->setCornerRadius(8.0f);
-        railBubble_->setPadding(Thickness(10.0f, 5.0f, 10.0f, 5.0f));
-        railBubble_->setHorizontalAlignment(HorizontalAlignment::Right);
-        railBubble_->setVerticalAlignment(VerticalAlignment::Top);
-        railBubble_->setMargin(Thickness(0.0f, 0.0f, 44.0f, 0.0f));
-        railBubble_->setVisibility(Visibility::Collapsed);
-        railBubbleText_ = MakeText("", 12, Color::fromRgb(0xFFFFFF));
-        railBubble_->setChild(std::static_pointer_cast<Element>(railBubbleText_));
-        railOverlay_->add(std::static_pointer_cast<Element>(railBubble_));
+        // 只做标尺：点击定位，无圆球、无拖动
         railTrack_->MouseDown += [this](Object&, MouseEventArgs& e) {
-            railDragging_ = true;
             SeekRail(e.getPosition(railTrack_.get()).y);
-        };
-        railTrack_->MouseMove += [this](Object&, MouseEventArgs& e) {
-            if (railDragging_) SeekRail(e.getPosition(railTrack_.get()).y);
-        };
-        railTrack_->MouseUp += [this](Object&, MouseEventArgs&) {
-            railDragging_ = false;
-            if (railBubble_) railBubble_->setVisibility(Visibility::Collapsed);
-        };
-        railTrack_->MouseLeave += [this](Object&, MouseEventArgs&) {
-            if (railDragging_) {
-                railDragging_ = false;
-                if (railBubble_) railBubble_->setVisibility(Visibility::Collapsed);
-            }
         };
         rootGrid->add(std::static_pointer_cast<Element>(railOverlay_));
         SyncRailVisibility();
@@ -4156,13 +4239,7 @@ private:
         }
         railOverlay_.reset();
         railTrack_.reset();
-        railThumb_.reset();
-        railBubble_.reset();
-        railBubbleText_.reset();
         railTicks_.clear();
-        railDragging_ = false;
-        if (auto ps = pageScroll_.lock())
-            ps->setVerticalScrollBarVisibility(ScrollBarVisibility::Auto);
     }
 
     void SyncRailVisibility() {
@@ -4175,40 +4252,29 @@ private:
     void UpdateRail() {
         if (!railOverlay_ || !singleMode_ || sections_.empty()) return;
         auto ps = pageScroll_.lock();
-        if (!ps || !railTrack_ || !railThumb_) return;
+        if (!ps || !railTrack_) return;
         const float H = railTrack_->actualHeight();
         if (H <= 10.0f) return;
         const float scrollTop = ps->verticalOffset();
         const float vh = ps->viewportHeight();
         const float ext = ps->extentHeight();
         const float maxScroll = ext - vh > 1.0f ? ext - vh : 1.0f;
+        const float pastY = scrollTop + 80.0f;
         float y = kBodyTop;
-        int cur = 0;
         for (size_t i = 0; i < sections_.size(); ++i) {
             const auto& s = sections_[i];
             const float frac = std::min(std::max(y / maxScroll, 0.0f), 1.0f);
             if (i < railTicks_.size() && railTicks_[i]) {
                 railTicks_[i]->setMargin(
                     Thickness(0.0f, frac * H - 1.0f, 0.0f, 0.0f));
+                railTicks_[i]->setBackground(
+                    y <= pastY ? Color::fromArgb(0xCC4F8CFF)
+                               : Color::fromArgb(0x88555F6D));
             }
-            if (y <= scrollTop + 80.0f) cur = static_cast<int>(i);
             const float headH = s->header ? s->header->actualHeight() : 22.0f;
             float bodyH = s->body ? s->body->actualHeight() : 0.0f;
             if (bodyH <= 1.0f && !s->done) bodyH = s->phH;
             y += headH + 10.0f + bodyH + 10.0f;
-        }
-        const float tfrac =
-            std::min(std::max(scrollTop / maxScroll, 0.0f), 1.0f);
-        railThumb_->setMargin(Thickness(0.0f, tfrac * H - 7.0f, 0.0f, 0.0f));
-        if (railDragging_ && railBubble_ && railBubbleText_) {
-            const auto& g = sections_[static_cast<size_t>(cur)]->g;
-            railBubbleText_->setText(
-                (g.label.empty() ? g.key : g.label) + " · " +
-                std::to_string(g.count) + " 项（" + std::to_string(cur + 1) +
-                "/" + std::to_string(sections_.size()) + "）");
-            railBubble_->setMargin(
-                Thickness(0.0f, tfrac * H - 12.0f, 44.0f, 0.0f));
-            railBubble_->setVisibility(Visibility::Visible);
         }
     }
 
