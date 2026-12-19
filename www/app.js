@@ -12186,8 +12186,6 @@ function lbEnsureOverlay() {
   lbBindArrow(ov.querySelector('#lbStripPrev'), -1);
   lbBindArrow(ov.querySelector('#lbStripNext'), 1);
 
-  const hasMedia = () => !!LB.stage.querySelector('video,audio');
-
   // 滚轮：普通滚轮切换图片（整层可触发）；Ctrl+滚轮缩放当前图片
   ov.addEventListener('wheel', (e) => {
     if (e.ctrlKey) {
@@ -12197,7 +12195,8 @@ function lbEnsureOverlay() {
       lbZoomStep(e.deltaY < 0 ? 1.25 : 1 / 1.25, e.clientX, e.clientY);
       return;
     }
-    if (hasMedia()) return;   // 视频/音频打开时不用滚轮切换，避免误触打断播放
+    // 滚轮始终切换上一张/下一张（视频/音频打开时同样切换）；
+    // 阻止默认滚动，避免胶卷栏被滚轮单独滚走、选中项偏离居中
     e.preventDefault();
     const now = Date.now();
     if (now < (LB.wheelLock || 0)) return;
