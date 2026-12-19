@@ -306,6 +306,7 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | ANY | `/api/fs/reindex` | 管理员 | 触发文件索引重建 |
 | POST | `/api/media/libs/folder` | 图库可写 | 在外部图库内创建文件夹 |
 | GET | `/api/media/preview` | 登录/票据 | 渐进式 JPEG 预览图（长边 ≤2560，异步生成） |
+| GET | `/api/media/preview-meta?src=` | 登录/票据 | 预览尺寸元数据 `{w,h}`；GIF/小图探原图，其余优先探预览图，缺失时按 `previewSize` 推算；缓存 1 小时 |
 | GET | `/api/shares/defaults` | 登录 | 新建共享的默认根路径 |
 | POST | `/api/mounts/aliyun/token` | 登录（可写） | 阿里云盘授权码换 refresh_token |
 | POST | `/api/mounts/baidu/token` | 登录（可写） | 百度网盘授权码换 refresh_token |
@@ -332,6 +333,7 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | GET | `/api/sync/v1/manifest` | 设备令牌 | 初始清单 |
 | GET | `/api/sync/v1/changes` | 设备令牌 | 增量变更 |
 | GET | `/api/sync/v1/download` | 设备令牌 | 下载当前/历史版本（支持 Range） |
+| GET | `/api/sync/v1/blocks?folder=&path=` | 设备令牌 | 文件块清单 `{path,version,size,blockSize,blocks:[{idx,offset,size,hash}]}`；存量文件无索引时懒回填 |
 | GET | `/api/sync/v1/status` | 设备令牌 | 同步状态 |
 | GET/POST | `/api/videos/lyrics` | 登录 | 读取音频歌词 |
 | POST | `/api/videos/lyrics/scrape` | 登录 | 刮削歌词 |
