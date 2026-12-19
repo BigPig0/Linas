@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-17（P0–P64 代码落地）
+> 版本：2026-12-19（P0–P65 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -130,6 +130,7 @@
 | P62 | 远程桌面官方地址簿列表与连接（/api/rdesk/addressbook） | 代码完成 |
 | P63 | 挂载点搜索（/api/mounts/search，本地文件夹挂载） | 代码完成 |
 | P64 | 远控设备管理：重命名/移除注册表设备与地址簿移除 | 代码完成 |
+| P65 | 挂载授权码换令牌（阿里云盘/百度网盘/夸克，/api/mounts/*/token） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -799,6 +800,16 @@ Android 侧：
   - 注册表设备：重命名（空别名清除）、移除（确认框提示免密凭据一并清除，重新上线会再次注册）；
   - 地址簿条目：移除（确认框提示不影响被控端）。
 - `RdeskDevicesViewModel` 新增 busy 与三个操作方法，成功后重拉列表；失败走错误条。
+
+### P65 落地点（挂载授权码换令牌）
+
+- `LinasApi` 新增 `mountAliyunToken` / `mountBaiduToken` / `mountQuarkToken`：
+  分别 POST `/api/mounts/{aliyun,baidu,quark}/token`，请求体与网页端一致
+  （阿里云盘 `clientId/clientSecret/code/redirectUri`、百度 `appKey/secretKey/code`、
+  夸克 `appId/signKey/code/redirectUri`），解析 `{refreshToken, accessToken?, expiresIn}`；
+- 挂载编辑弹窗在阿里云盘/百度网盘/夸克驱动下提供「授权码（code）」输入与「换取并填入令牌」：
+  校验当前表单必填字段后请求，成功后把 `refreshToken`（以及非空 `accessToken`）写入对应字段，
+  失败显示错误且不清空表单；换取中禁用驱动切换与按钮，防止结果串到其它驱动。
 
 ## 6. 未定事项
 

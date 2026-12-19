@@ -8,6 +8,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.linas.api.MountBody
 import com.linas.api.MountEntry
 import com.linas.api.MountTestResult
+import com.linas.api.MountTokenResult
 import com.linas.client.AppContainer
 import com.linas.client.LinasApp
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -62,6 +63,44 @@ class MountsViewModel(private val container: AppContainer) : ViewModel() {
             } catch (e: Exception) {
                 _state.update { it.copy(loading = false, error = e.message ?: "加载挂载点失败") }
             }
+        }
+    }
+
+    /** 用授权码换取刷新/访问令牌（阿里云盘/百度网盘/夸克；[form] 为弹窗当前字段值）。 */
+    suspend fun exchangeToken(
+        driver: String,
+        form: Map<String, String>,
+        code: String,
+    ): MountTokenResult {
+        val authCode = code.trim()
+        return when (driver) {
+            "aliyun" -> {
+                val clientId = form["clientId"].orEmpty().trim()
+                val secret = form["clientSecret"].orEmpty().trim()
+                val redirect = form["redirectUri"].orEmpty().trim()
+                require(
+                    clientId.isNotEmpty() && secret.isNotEmpty() &&
+                        redirect.isNotEmpty() && authCode.isNotEmpty()
+                ) { "需先填 client_id、client_secret、回调地址和授权码" }
+                api.mountAliyunToken(clientId, secret, authCode, redirect)
+            }
+            "baidu" -> {
+                val appKey = form["clientId"].orEmpty().trim()
+                val secret = form["clientSecret"].orEmpty().trim()
+                require(
+                    appKey.isNotEmpty() && secret.isNotEmpty() && authCode.isNotEmpty()
+                ) { "需先填 AppKey、SecretKey 和授权码" }
+                api.mountBaiduToken(appKey, secret, authCode)
+            }
+            "quark" -> {
+                val appId = form["appId"].orEmpty().trim()
+                val signKey = form["signKey"].orEmpty().trim()
+                require(
+                    appId.isNotEmpty() && signKey.isNotEmpty() && authCode.isNotEmpty()
+                ) { "需先填 AppID、SignKey 和授权码" }
+                api.mountQuarkToken(appId, signKey, authCode, form["redirectUri"].orEmpty().trim())
+            }
+            else -> throw IllegalArgumentException("该驱动不支持授权码换取令牌")
         }
     }
 

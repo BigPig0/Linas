@@ -66,7 +66,7 @@ android/
 
 令牌用 Android Keystore 的 AES-GCM 加密后存 SharedPreferences（不上传、不明文）。
 
-## 当前范围（P0–P64）
+## 当前范围（P0–P65）
 
 已实现：
 
@@ -88,7 +88,8 @@ android/
   恢复结果由 WS 事件提示；任务执行与校验进度随 `backup.task` / `backup.verify` 事件实时刷新；
   新建/修改/删除任务仅管理员在网页端操作
 - 「我的 → 挂载点管理」：查看自己的网盘挂载（WebDAV / FTP / SMB / SFTP / S3 / 阿里云盘 /
-  OneDrive / Google Drive / 百度网盘 / 123pan / 夸克 / 115），新增/编辑/删除与连接测试
+  OneDrive / Google Drive / 百度网盘 / 123pan / 夸克 / 115），新增/编辑/删除与连接测试；
+  阿里云盘/百度网盘/夸克可在编辑弹窗里用授权码换取并填入 refresh_token（及可选的 accessToken）
 - 「我的 → 服务器信息」：健康状态（降级原因/警告/数据库检查）与版本、运行时长、地址等基本信息，
   以及媒体整理配置（自动整理开关与收件箱共享名）
 - 「我的 → 存储与磁盘」：磁盘容量/使用率、SMART 健康摘要与按需 SMART 明细（温度/通电时长/坏道计数）、

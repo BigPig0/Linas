@@ -367,6 +367,37 @@ data class ShareTarget(
     val pathExists: Boolean = true,
 )
 
+/** `POST /api/mounts/{aliyun,baidu,quark}/token`：授权码换取的令牌（accessToken 可选）。 */
+@Serializable
+data class MountTokenResult(
+    val refreshToken: String = "",
+    val accessToken: String = "",
+    val expiresIn: Double = 0.0,
+)
+
+@Serializable
+internal data class AliyunTokenBody(
+    val clientId: String,
+    val clientSecret: String,
+    val code: String,
+    val redirectUri: String,
+)
+
+@Serializable
+internal data class BaiduTokenBody(
+    val appKey: String,
+    val secretKey: String,
+    val code: String,
+)
+
+@Serializable
+internal data class QuarkTokenBody(
+    val appId: String,
+    val signKey: String,
+    val code: String,
+    val redirectUri: String,
+)
+
 @Serializable
 internal data class MountTestBody(val id: Int)
 

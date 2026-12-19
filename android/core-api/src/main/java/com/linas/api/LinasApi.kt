@@ -1131,6 +1131,50 @@ class LinasApi(
         }
     }
 
+    /** 阿里云盘授权码换令牌（字段与网页端 `wireMountAliyunAuth` 一致）。 */
+    suspend fun mountAliyunToken(
+        clientId: String,
+        clientSecret: String,
+        code: String,
+        redirectUri: String,
+    ): MountTokenResult = io {
+        json.decodeFromString(
+            mountPostBody(
+                "/api/mounts/aliyun/token",
+                json.encodeToString(AliyunTokenBody(clientId, clientSecret, code, redirectUri)),
+            )
+        )
+    }
+
+    /** 百度网盘授权码换令牌（回调固定 oob）。 */
+    suspend fun mountBaiduToken(
+        appKey: String,
+        secretKey: String,
+        code: String,
+    ): MountTokenResult = io {
+        json.decodeFromString(
+            mountPostBody(
+                "/api/mounts/baidu/token",
+                json.encodeToString(BaiduTokenBody(appKey, secretKey, code)),
+            )
+        )
+    }
+
+    /** 夸克 Open 授权码换令牌（自有应用）。 */
+    suspend fun mountQuarkToken(
+        appId: String,
+        signKey: String,
+        code: String,
+        redirectUri: String,
+    ): MountTokenResult = io {
+        json.decodeFromString(
+            mountPostBody(
+                "/api/mounts/quark/token",
+                json.encodeToString(QuarkTokenBody(appId, signKey, code, redirectUri)),
+            )
+        )
+    }
+
     /** 连接测试（所有者或管理员；服务端异步执行，最长等 60 秒）。 */
     suspend fun testMount(id: Int): MountTestResult = io {
         json.decodeFromString(
@@ -1539,8 +1583,11 @@ class LinasApi(
     }
 
     private fun mountPost(path: String, body: String) {
-        http.execute(http.buildRequest(path, "POST", body.toRequestBody(JSON_MEDIA)))
+        mountPostBody(path, body)
     }
+
+    private fun mountPostBody(path: String, body: String): String =
+        http.execute(http.buildRequest(path, "POST", body.toRequestBody(JSON_MEDIA)))
 
     private fun mountId(root: FileRoot): String =
         root.mountId?.toString() ?: root.key.removePrefix("mount:")

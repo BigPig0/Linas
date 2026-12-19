@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -23,6 +24,7 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -39,6 +41,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,6 +58,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.coroutines.launch
 import java.util.UUID
 
 private data class MountField(
@@ -281,6 +285,7 @@ fun MountsScreen(
             mount = editing,
             busy = state.saving,
             error = state.error,
+            viewModel = viewModel,
             onDismiss = { if (!state.saving) editOpen = false },
             onSave = { body ->
                 viewModel.saveMount(body) { editOpen = false }
@@ -410,6 +415,7 @@ private fun MountEditDialog(
     mount: MountEntry?,
     busy: Boolean,
     error: String?,
+    viewModel: MountsViewModel,
     onDismiss: () -> Unit,
     onSave: (MountBody) -> Unit,
 ) {
@@ -423,6 +429,11 @@ private fun MountEditDialog(
     var readOnly by remember { mutableStateOf(mount?.readOnly ?: false) }
     var enabled by remember { mutableStateOf(mount?.enabled ?: true) }
     var values by remember { mutableStateOf(initialConfig) }
+    var tokenCode by remember { mutableStateOf("") }
+    var tokenState by remember { mutableStateOf("") }
+    var tokenError by remember { mutableStateOf(false) }
+    var tokenBusy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     val spec = driverSpec(driver)
 
     AlertDialog(
@@ -460,9 +471,12 @@ private fun MountEditDialog(
                                 if (driver != item.id) {
                                     driver = item.id
                                     values = emptyMap()
+                                    tokenCode = ""
+                                    tokenState = ""
+                                    tokenError = false
                                 }
                             },
-                            enabled = !busy,
+                            enabled = !busy && !tokenBusy,
                             label = { Text(item.label) },
                         )
                     }
@@ -507,6 +521,73 @@ private fun MountEditDialog(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
                         )
                     }
+                }
+                if (driver == "aliyun" || driver == "baidu" || driver == "quark") {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "授权码换取令牌（可选）",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.outline,
+                    )
+                    OutlinedTextField(
+                        value = tokenCode,
+                        onValueChange = { tokenCode = it },
+                        label = { Text("授权码（code）") },
+                        singleLine = true,
+                        enabled = !busy && !tokenBusy,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            enabled = !busy && !tokenBusy && tokenCode.isNotBlank(),
+                            onClick = {
+                                val form = spec.fields.associate { field ->
+                                    field.key to (values[field.key] ?: field.def)
+                                }
+                                tokenBusy = true
+                                tokenError = false
+                                tokenState = "换取中…"
+                                scope.launch {
+                                    try {
+                                        val result = viewModel.exchangeToken(driver, form, tokenCode)
+                                        val patch = buildMap {
+                                            put("refreshToken", result.refreshToken)
+                                            if (result.accessToken.isNotBlank()) {
+                                                put("accessToken", result.accessToken)
+                                            }
+                                        }
+                                        values = values + patch
+                                        tokenCode = ""
+                                        tokenError = false
+                                        tokenState = "已获取刷新令牌（已填入上方）"
+                                    } catch (e: Exception) {
+                                        tokenError = true
+                                        tokenState = e.message ?: "换取失败"
+                                    } finally {
+                                        tokenBusy = false
+                                    }
+                                }
+                            },
+                        ) { Text("换取并填入令牌") }
+                        if (tokenBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                            )
+                        }
+                    }
+                    if (tokenState.isNotEmpty()) {
+                        Text(
+                            tokenState,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = when {
+                                tokenError -> MaterialTheme.colorScheme.error
+                                tokenState == "换取中…" -> MaterialTheme.colorScheme.outline
+                                else -> MaterialTheme.colorScheme.primary
+                            },
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
                 }
                 Spacer(Modifier.height(4.dp))
                 Row(
