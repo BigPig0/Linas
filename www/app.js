@@ -3023,11 +3023,14 @@ function seriesCard(row) {
     '</figcaption></figure>';
 }
 
-function videoSection(title, viewKey, cards) {
+function videoSection(title, viewKey, cards, wrapGrid = false) {
+  const body = wrapGrid
+    ? `<div class="vgrid">${cards}</div>`
+    : `<div class="vrow-scroll">${cards}</div>`;
   return '<section class="vsection"><div class="vsection-head">' +
     `<h3>${esc(title)}</h3>` +
     (viewKey ? `<button type="button" class="linkbtn" data-goview="${viewKey}">查看全部 ›</button>` : '') +
-    `</div><div class="vrow-scroll">${cards}</div></section>`;
+    `</div>${body}</section>`;
 }
 
 /** 卡片交互：详情/直接播放/剧集详情/快捷播放/菜单 */
@@ -3553,12 +3556,15 @@ function videoToolbar(status) {
       ` data-vview="${v}">${esc(t)}</button>`).join('');
   return '<div class="toolbar files-bar video-bar">' +
     '<div class="vview-tabs" role="tablist" aria-label="影视视图">' + tabs + '</div>' +
-    '<input id="vSearch" placeholder="搜索片名/剧名" value="' + esc(videoState.q || '') + '">' +
-    (videoState.series ? '<button id="vBack">返回剧集列表</button>' : '') +
-    (videoState.rootPath ? '<button id="vRootBack">清除路径筛选</button>' : '') +
     '<span class="muted">' + (status.scanning
       ? `扫描中… ${status.progress}%` : `电影 ${status.movies} · 剧集 ${status.episodes} 集`) + '</span>' +
     '<span class="muted" id="vScrapeStatus"></span>' +
+    (videoState.series ? '<button id="vBack">返回剧集列表</button>' : '') +
+    (videoState.rootPath ? '<button id="vRootBack">清除路径筛选</button>' : '') +
+    '<div class="vsearch-wrap">' +
+      '<input id="vSearch" class="vsearch" placeholder="搜索片名/剧名" value="' +
+        esc(videoState.q || '') + '">' +
+    '</div>' +
     '<div class="vmore-wrap">' +
       '<button id="vMoreActions" class="vmore-btn" type="button" title="更多操作" ' +
         'aria-haspopup="true" aria-expanded="false">…</button>' +
@@ -3693,6 +3699,75 @@ async function loadMovieGrid(body, append, kind = 'movie') {
   }
 }
 
+/* 「全部 + 类型」：电影按条目显示，剧集按剧聚合，不把每一集铺出来。 */
+async function loadAllGrid(body, append) {
+  if(vMoreObserver) { vMoreObserver.disconnect(); vMoreObserver = null; }
+  const limit = 30;
+  const offset = append ? videoState.offset : 0;
+  const common = { limit: String(limit), offset: String(offset),
+                   sort: videoState.sort, q: videoState.q || '' };
+  if(videoState.genre) common.genre = videoState.genre;
+  if(videoState.year) common.year = String(videoState.year);
+  if(videoState.rootPath) common.root = videoState.rootPath;
+  const movieParams = new URLSearchParams({ kind: 'movie', ...common });
+  const seriesParams = new URLSearchParams({ q: common.q || '', sort: common.sort || '',
+                                             genre: common.genre || '',
+                                             year: common.year || '0' });
+  const [movieRes, seriesRes] = await Promise.allSettled([
+    api('/api/videos?' + movieParams.toString()),
+    api('/api/videos/series?' + seriesParams.toString())
+  ]);
+  let movies = [];
+  let movieTotal = 0;
+  let series = [];
+  if(movieRes.status === 'fulfilled') {
+    const data = await movieRes.value.json();
+    movies = data.items || [];
+    movieTotal = data.total || 0;
+  }
+  if(seriesRes.status === 'fulfilled') series = await seriesRes.value.json() || [];
+  if(!document.body.contains(body.querySelector('#vGrid') || body)) return;
+  videoState.offset = offset + Math.max(movies.length, series.length);
+  videoState.total = movieTotal + series.length;
+  const grid = body.querySelector('#vGrid');
+  if(!append) grid.innerHTML = (movies.length || series.length)
+    ? '' : '<p class="muted">没有内容</p>';
+  if(movies.length || series.length) {
+    const box = document.createElement('div');
+    box.className = 'vgrid';
+    box.innerHTML = movies.map(i => videoCard(i, false)).join('') +
+                    series.map(row => seriesCard(row)).join('');
+    grid.appendChild(box);
+    bindVideoCards(box);
+  }
+  const count = body.querySelector('#vCount');
+  if(count) count.textContent = `电影 ${movieTotal} · 剧集 ${series.length ? '已加载' : 0}`;
+  const more = body.querySelector('#vMore');
+  if(more) {
+    // series 接口暂无 total；两路任一还有整页数据就继续加载。
+    const hasMore = movies.length >= limit || series.length >= limit;
+    if(hasMore) {
+      more.innerHTML = '<div id="vMoreSentinel" class="muted">上滑加载更多…</div>';
+      const sentinel = more.querySelector('#vMoreSentinel');
+      if(sentinel && window.IntersectionObserver) {
+        vMoreObserver = new IntersectionObserver((entries) => {
+          if(entries.some(en => en.isIntersecting)) {
+            if(vMoreObserver) { vMoreObserver.disconnect(); vMoreObserver = null; }
+            loadAllGrid(body, true);
+          }
+        }, { rootMargin: '400px' });
+        vMoreObserver.observe(sentinel);
+      } else {
+        more.innerHTML = `<button type="button" id="vMoreBtn">加载更多</button>`;
+        const btn = more.querySelector('#vMoreBtn');
+        if(btn) btn.onclick = () => loadAllGrid(body, true);
+      }
+    } else {
+      more.innerHTML = '';
+    }
+  }
+}
+
 async function loadSeriesGrid(body) {
   let rows = [];
   const sortMap = { mtime_desc: 'latest', added_desc: 'latest', rating_desc: 'rating_desc',
@@ -3717,12 +3792,12 @@ async function loadSeriesGrid(body) {
 async function renderHome(body) {
   body.innerHTML = '<p class="muted">加载中…</p>';
   const specs = [
-    { title: '最近添加', view: 'recent', url: '/api/videos/recent?days=30&limit=20&kind=video', play: false },
-    { title: '最近播放', view: 'played', url: '/api/videos/played?limit=20&kind=video', play: true },
     { title: '我的片单', view: 'watchlist', url: '/api/videos/watchlist?limit=20', play: false },
     { title: '剧集片单', view: '', url: '/api/videos/watchlist?kind=series&limit=20', series: true },
-    { title: '电影', view: 'movie', url: '/api/videos?kind=movie&sort=mtime_desc&limit=18', play: false },
-    { title: '剧集', view: 'series', url: '/api/videos/series?limit=18', play: false, series: true }
+    { title: '电影', view: 'movie', url: '/api/videos?kind=movie&sort=mtime_desc&limit=18',
+      play: false, wrapGrid: true },
+    { title: '剧集', view: 'series', url: '/api/videos/series?limit=18', play: false,
+      series: true, wrapGrid: true }
   ];
   const results = await Promise.all(specs.map(async spec => {
     try { return await (await api(spec.url)).json(); }
@@ -3734,13 +3809,14 @@ async function renderHome(body) {
     if(spec.series) {
       const rows = Array.isArray(data) ? data : [];
       if(rows.length)
-        html += videoSection(spec.title, spec.view, rows.map(seriesCard).join(''));
+        html += videoSection(spec.title, spec.view, rows.map(seriesCard).join(''),
+                             !!spec.wrapGrid);
       return;
     }
     const items = Array.isArray(data) ? data : (data.items || []);
     if(items.length)
       html += videoSection(spec.title, spec.view,
-        items.map(item => videoCard(item, spec.play)).join(''));
+        items.map(item => videoCard(item, spec.play)).join(''), !!spec.wrapGrid);
   });
   body.innerHTML = html || '<p class="muted">影视库还没有内容，先点「重新扫描」。</p>';
   bindVideoCards(body);
@@ -3790,7 +3866,7 @@ async function renderVideos(panel) {
       // 「全部」未选类型时仍是聚合首页；选择类型后变成全库过滤网格。
       if(videoState.genre) {
         body.innerHTML = '<div id="vGrid"></div><div id="vMore" class="vmore"></div>';
-        await loadMovieGrid(body, false, '');
+        await loadAllGrid(body, false);
         return;
       }
       await renderHome(body);
