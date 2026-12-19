@@ -1904,9 +1904,23 @@ std::string FetchThumbPath(lrd::LinasApi& api, const std::string& ticket,
     return FetchThumb(api, ticket, tmp);
 }
 
+std::string UrlEnc(const std::string& s) {
+    std::string o;
+    char buf[8];
+    for (unsigned char c : s) {
+        if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~')
+            o.push_back(static_cast<char>(c));
+        else {
+            std::snprintf(buf, sizeof(buf), "%%%02X", c);
+            o += buf;
+        }
+    }
+    return o;
+}
+
 } // namespace
 
-/** 相册灯箱（查看大图 / 上一项 / 下一项 / 收藏） */
+/** 相册灯箱（对齐 web：顶栏缩放工具 + 左侧胶卷缩略图 + 滚轮/拖动切换 + 邻图预取） */
 class MediaLightbox : public std::enable_shared_from_this<MediaLightbox> {
 public:
     MediaLightbox(ShellCtx& ctx, std::vector<lrd::LinasApi::MediaItem> items,
@@ -1921,52 +1935,131 @@ public:
         if (index_ >= static_cast<int>(items_.size()))
             index_ = static_cast<int>(items_.size()) - 1;
         overlay_ = std::make_shared<Grid>();
-        overlay_->setBackground(Color::fromArgb(0xE6000000));
+        overlay_->setBackground(Color::fromArgb(0xF20B0C0E));
         Grid::setColumnSpan(overlay_.get(), 2);
 
-        stage_ = std::make_shared<Grid>();
-        stage_->setHorizontalAlignment(HorizontalAlignment::Center);
-        stage_->setVerticalAlignment(VerticalAlignment::Center);
-        stage_->setMargin(Thickness(0.0f, 0.0f, 0.0f, 50.0f));
-        overlay_->add(std::static_pointer_cast<Element>(stage_));
-
-        auto prev = MakeBtn("‹", [self = shared_from_this()] { self->Go(self->index_ - 1); });
-        prev->setWidth(44);
-        prev->setHeight(60);
-        prev->setHorizontalAlignment(HorizontalAlignment::Left);
-        prev->setVerticalAlignment(VerticalAlignment::Center);
-        prev->setMargin(Thickness(14.0f, 0.0f, 0.0f, 0.0f));
-        overlay_->add(std::static_pointer_cast<Element>(prev));
-
-        auto next = MakeBtn("›", [self = shared_from_this()] { self->Go(self->index_ + 1); });
-        next->setWidth(44);
-        next->setHeight(60);
-        next->setHorizontalAlignment(HorizontalAlignment::Right);
-        next->setVerticalAlignment(VerticalAlignment::Center);
-        next->setMargin(Thickness(0.0f, 0.0f, 14.0f, 0.0f));
-        overlay_->add(std::static_pointer_cast<Element>(next));
-
-        auto top = std::make_shared<StackPanel>();
-        top->setOrientation(Orientation::Horizontal);
-        top->setSpacing(8);
-        top->setHorizontalAlignment(HorizontalAlignment::Right);
+        // ---- 顶栏：标题 + 缩放工具/收藏/关闭（同 web .lb-top）----
+        auto top = std::make_shared<Grid>();
+        top->columns({GridLength::Star(1), GridLength::Auto});
+        top->setColumnSpacing(8);
         top->setVerticalAlignment(VerticalAlignment::Top);
-        top->setMargin(Thickness(0.0f, 14.0f, 16.0f, 0.0f));
+        top->setMargin(Thickness(110.0f, 10.0f, 14.0f, 0.0f));
+        title_ = MakeText("", 13, Color::fromRgb(0xCFD3D8));
+        title_->setTextWrapping(render::TextWrapping::NoWrap);
+        title_->setTextTrimming(render::TextTrimming::CharacterEllipsis);
+        title_->setVerticalAlignment(VerticalAlignment::Center);
+        Grid::setColumn(title_.get(), 0);
+        top->add(std::static_pointer_cast<Element>(title_));
+        auto tools = std::make_shared<StackPanel>();
+        tools->setOrientation(Orientation::Horizontal);
+        tools->setSpacing(6);
+        auto addTool = [&tools](const std::string& text, float w,
+                                std::function<void()> onClick) {
+            auto b = MakeBtn(text, std::move(onClick));
+            if (w > 0) b->setWidth(w);
+            tools->add(std::static_pointer_cast<Element>(b));
+        };
+        addTool("−", 30.0f, [self = shared_from_this()] { self->ZoomStep(1.0f / 1.25f); });
+        pct_ = MakeFixedText("100%", 46.0f, 12, Color::fromRgb(0xE6EAEE));
+        pct_->setTextAlignment(render::TextAlignment::Center);
+        pct_->setVerticalAlignment(VerticalAlignment::Center);
+        tools->add(std::static_pointer_cast<Element>(pct_));
+        addTool("+", 30.0f, [self = shared_from_this()] { self->ZoomStep(1.25f); });
+        addTool("铺满", 0.0f, [self = shared_from_this()] { self->ApplyFit(); });
+        addTool("100%", 0.0f, [self = shared_from_this()] { self->ZoomTo(1.0f); });
         starBtn_ = MakeBtn("☆", [self = shared_from_this()] { self->ToggleFav(); });
-        starBtn_->setWidth(36);
-        top->add(std::static_pointer_cast<Element>(starBtn_));
-        auto close = MakeBtn("✕", [self = shared_from_this()] { self->Close(); });
-        close->setWidth(36);
-        top->add(std::static_pointer_cast<Element>(close));
+        starBtn_->setWidth(30);
+        tools->add(std::static_pointer_cast<Element>(starBtn_));
+        addTool("✕", 30.0f, [self = shared_from_this()] { self->Close(); });
+        Grid::setColumn(tools.get(), 1);
+        top->add(std::static_pointer_cast<Element>(tools));
         overlay_->add(std::static_pointer_cast<Element>(top));
 
+        // ---- 中区：舞台 + 底部说明（宿主根栅格高度不可靠，避免底端对齐）----
+        auto mid = std::make_shared<Grid>();
+        mid->rows({GridLength::Star(1), GridLength::Auto});
+        mid->setHorizontalAlignment(HorizontalAlignment::Stretch);
+        mid->setVerticalAlignment(VerticalAlignment::Stretch);
+        mid->setMargin(Thickness(100.0f, 50.0f, 36.0f, 42.0f));
+
+        // ---- 舞台：铺满/缩放/平移区（同 web .lb-stage）----
+        stage_ = std::make_shared<ScrollViewer>();
+        stage_->setHorizontalScrollBarVisibility(ScrollBarVisibility::Auto);
+        stage_->setVerticalScrollBarVisibility(ScrollBarVisibility::Auto);
+        stage_->MouseDown += [self = shared_from_this()](Object&, MouseEventArgs& e) {
+            self->OnStagePressed(e);
+        };
+        stage_->MouseMove += [self = shared_from_this()](Object&, MouseEventArgs& e) {
+            self->OnStageMoved(e);
+        };
+        stage_->MouseUp += [self = shared_from_this()](Object&, MouseEventArgs& e) {
+            self->OnStageReleased(e);
+        };
+        stage_->MouseLeave += [self = shared_from_this()](Object&, MouseEventArgs&) {
+            self->pressed_ = false;
+        };
+        stage_->KeyDown += [self = shared_from_this()](Object&, KeyEventArgs& e) {
+            self->OnKey(e);
+        };
+        Grid::setRow(stage_.get(), 0);
+        mid->add(std::static_pointer_cast<Element>(stage_));
+
+        // ---- 底部说明（同 web .lb-bottom）----
+        auto bottomBar = std::make_shared<Border>();
+        bottomBar->setHeight(30.0f);
+        bottomBar->setBackground(Color::fromArgb(0x14000000));
         caption_ = std::make_shared<TextBlock>("");
         caption_->setFontSize(13);
         caption_->setForeground(Color::fromRgb(0xFFFFFF));
-        caption_->setHorizontalAlignment(HorizontalAlignment::Center);
-        caption_->setVerticalAlignment(VerticalAlignment::Bottom);
-        caption_->setMargin(Thickness(0.0f, 0.0f, 0.0f, 18.0f));
-        overlay_->add(std::static_pointer_cast<Element>(caption_));
+        caption_->setTextAlignment(render::TextAlignment::Center);
+        caption_->setVerticalAlignment(VerticalAlignment::Center);
+        bottomBar->setChild(std::static_pointer_cast<Element>(caption_));
+        Grid::setRow(bottomBar.get(), 1);
+        mid->add(std::static_pointer_cast<Element>(bottomBar));
+        overlay_->add(std::static_pointer_cast<Element>(mid));
+
+        // ---- 左侧胶卷缩略图（同 web .lb-strip）----
+        auto strip = std::make_shared<Grid>();
+        strip->rows({GridLength::Auto, GridLength::Star(1), GridLength::Auto});
+        strip->setWidth(84);
+        strip->setHorizontalAlignment(HorizontalAlignment::Left);
+        strip->setVerticalAlignment(VerticalAlignment::Stretch);
+        strip->setMargin(Thickness(10.0f, 50.0f, 0.0f, 42.0f));
+        auto stripPrev = MakeBtn("▲", [self = shared_from_this()] { self->Go(self->index_ - 1); });
+        stripPrev->setHeight(28);
+        strip->add(std::static_pointer_cast<Element>(stripPrev));
+        stripScroll_ = std::make_shared<ScrollViewer>();
+        stripScroll_->setVerticalScrollBarVisibility(ScrollBarVisibility::Hidden);
+        stripScroll_->KeyDown += [self = shared_from_this()](Object&, KeyEventArgs& e) {
+            self->OnKey(e);
+        };
+        BuildStrip();
+        stripScroll_->setContent(std::static_pointer_cast<Element>(stripBody_));
+        Grid::setRow(stripScroll_.get(), 1);
+        strip->add(std::static_pointer_cast<Element>(stripScroll_));
+        auto stripNext = MakeBtn("▼", [self = shared_from_this()] { self->Go(self->index_ + 1); });
+        stripNext->setHeight(28);
+        Grid::setRow(stripNext.get(), 2);
+        strip->add(std::static_pointer_cast<Element>(stripNext));
+        overlay_->add(std::static_pointer_cast<Element>(strip));
+
+        // ---- 滚轮：Ctrl=缩放，普通=切换条目（同 web，胶卷栏不被滚走）----
+        overlay_->PreviewMouseWheel += [self = shared_from_this()](Object&,
+                                                                   MouseWheelEventArgs& e) {
+#ifdef _WIN32
+            const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+#else
+            const bool ctrl = false;
+#endif
+            if (ctrl && self->hasImg_)
+                self->ZoomStep(e.delta() > 0 ? 1.25f : 1.0f / 1.25f);
+            else
+                self->Go(self->index_ + (e.delta() < 0 ? 1 : -1));
+            e.setHandled(true);
+        };
+        overlay_->KeyDown += [self = shared_from_this()](Object&, KeyEventArgs& e) {
+            self->OnKey(e);
+        };
 
         auto rootGrid =
             std::dynamic_pointer_cast<Grid>(ctx_.window ? ctx_.window->content()
@@ -1974,9 +2067,12 @@ public:
         if (!rootGrid) return;
         rootGrid->add(std::static_pointer_cast<Element>(overlay_));
         Render();
+        LoadStrip();
+        FocusManager::setFocus(stage_.get());
     }
 
     void Close() {
+        ++gen_;
         if (overlay_) {
             if (auto root =
                     std::dynamic_pointer_cast<Grid>(ctx_.window->content())) {
@@ -1994,13 +2090,166 @@ private:
     std::vector<lrd::LinasApi::MediaItem> items_;
     int index_ = 0;
     int gen_ = 0;
+    bool hasImg_ = false;
+    float natW_ = 0.0f, natH_ = 0.0f;
+    float scale_ = 1.0f, scaleShown_ = 0.0f;
+    Size vpShown_{};
+    float imgW_ = 0.0f, imgH_ = 0.0f;
+    bool pressed_ = false, panMode_ = false;
+    float px_ = 0.0f, py_ = 0.0f, sox_ = 0.0f, soy_ = 0.0f;
+    float dragX_ = 0.0f, dragY_ = 0.0f;
+    std::chrono::steady_clock::time_point pressT_{};
     std::shared_ptr<Grid> overlay_;
-    std::shared_ptr<Grid> stage_;
+    std::shared_ptr<ScrollViewer> stage_, stripScroll_;
+    std::shared_ptr<StackPanel> stripBody_;
+    std::vector<std::weak_ptr<Border>> thumbCells_;
+    std::shared_ptr<TextBlock> title_, caption_, pct_;
     std::shared_ptr<Button> starBtn_;
-    std::shared_ptr<TextBlock> caption_;
-    std::shared_ptr<TextBlock> note_;
+    std::shared_ptr<Image> stageImg_;
+    std::set<int> prefetched_;
     std::function<void()> onClose_;
     std::function<void(const lrd::LinasApi::MediaItem&, bool)> onFav_;
+
+    const lrd::LinasApi::MediaItem& Cur() const {
+        return items_[static_cast<size_t>(index_)];
+    }
+
+    /** 舞台可视区尺寸（未布局时按控件/窗口估算） */
+    Size StageViewport() const {
+        float w = stage_ ? stage_->viewportWidth() : 0.0f;
+        float h = stage_ ? stage_->viewportHeight() : 0.0f;
+        if ((w <= 1.0f || h <= 1.0f) && stage_) {
+            w = stage_->actualWidth();
+            h = stage_->actualHeight();
+        }
+        return {w > 50.0f ? w : 50.0f, h > 50.0f ? h : 50.0f};
+    }
+
+    float ComputeFit() const {
+        if (natW_ <= 0.0f || natH_ <= 0.0f) return 1.0f;
+        const Size vp = StageViewport();
+        const float f = std::min(vp.width / natW_, vp.height / natH_);
+        return f > 0.0f ? f : 1.0f;
+    }
+
+    void ZoomStep(float factor) { ZoomTo(scale_ * factor); }
+
+    void ZoomTo(float s) {
+        if (!hasImg_ || natW_ <= 0.0f) return;
+        scale_ = std::min(std::max(s, 0.05f), 8.0f);
+        ApplyZoomLayout();
+        UpdatePct();
+    }
+
+    void ApplyFit() { ZoomTo(ComputeFit()); }
+
+    /** 按当前 scale_ 调整舞台图片尺寸并保持视觉中心 */
+    void ApplyZoomLayout() {
+        if (!stageImg_) return;
+        const Size vp = StageViewport();
+        const float oldScale = scaleShown_;
+        const Size oldVp = vpShown_;
+        imgW_ = natW_ * scale_;
+        imgH_ = natH_ * scale_;
+        stageImg_->setWidth(imgW_);
+        stageImg_->setHeight(imgH_);
+        if (oldScale > 0.0f && oldVp.width > 1.0f &&
+            (scale_ > oldScale + 1e-4f || scale_ < oldScale - 1e-4f)) {
+            const float k = scale_ / oldScale;
+            const float nx = (stage_->horizontalOffset() + oldVp.width * 0.5f) * k -
+                             vp.width * 0.5f;
+            const float ny = (stage_->verticalOffset() + oldVp.height * 0.5f) * k -
+                             vp.height * 0.5f;
+            stage_->changeView(nx > 0.0f ? nx : 0.0f, ny > 0.0f ? ny : 0.0f);
+        } else if (scale_ <= ComputeFit() + 1e-4f) {
+            stage_->changeView(0.0f, 0.0f);
+        }
+        scaleShown_ = scale_;
+        vpShown_ = vp;
+    }
+
+    void UpdatePct() {
+        if (!pct_) return;
+        if (!hasImg_) {
+            pct_->setText("封面");
+            return;
+        }
+        const int pct = static_cast<int>(scale_ * 100.0f + 0.5f);
+        pct_->setText(std::to_string(pct) + "%");
+    }
+
+    void OnKey(KeyEventArgs& e) {
+        switch (e.key()) {
+        case Key::Escape:
+            Close();
+            break;
+        case Key::Left:
+        case Key::Up:
+            Go(index_ - 1);
+            break;
+        case Key::Right:
+        case Key::Down:
+            Go(index_ + 1);
+            break;
+        case Key::D0:
+            ApplyFit();
+            break;
+        default:
+            return;
+        }
+        e.setHandled(true);
+    }
+
+    void OnStagePressed(MouseEventArgs& e) {
+        const Point p = e.getPosition(stage_.get());
+        pressed_ = true;
+        panMode_ = hasImg_ && scale_ > ComputeFit() + 1e-3f;
+        px_ = p.x;
+        py_ = p.y;
+        sox_ = stage_->horizontalOffset();
+        soy_ = stage_->verticalOffset();
+        dragX_ = dragY_ = 0.0f;
+        pressT_ = std::chrono::steady_clock::now();
+    }
+
+    void OnStageMoved(MouseEventArgs& e) {
+        if (!pressed_) return;
+        const Point p = e.getPosition(stage_.get());
+        dragX_ = p.x - px_;
+        dragY_ = p.y - py_;
+        if (panMode_)
+            stage_->changeView(sox_ - dragX_, soy_ - dragY_);
+    }
+
+    void OnStageReleased(MouseEventArgs& e) {
+        if (!pressed_) return;
+        pressed_ = false;
+        const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                 std::chrono::steady_clock::now() - pressT_)
+                                 .count();
+        if (panMode_) return;
+        const float adx = dragX_ < 0 ? -dragX_ : dragX_;
+        const float ady = dragY_ < 0 ? -dragY_ : dragY_;
+        if (ady > 120.0f && ady > adx * 1.5f && ms < 700) {
+            Close();
+            return;
+        }
+        if (adx > 80.0f && adx > ady * 1.2f && ms < 700) {
+            Go(index_ + (dragX_ < 0 ? 1 : -1));
+            return;
+        }
+        if (adx < 5.0f && ady < 5.0f) {
+            // 单击图片：未放大→放大约 2.5 倍，已放大→还原铺满（同 web）
+            const Point p = e.getPosition(stage_.get());
+            const float cx = p.x + stage_->horizontalOffset();
+            const float cy = p.y + stage_->verticalOffset();
+            if (cx < 0.0f || cx > imgW_ || cy < 0.0f || cy > imgH_) return;
+            if (scale_ > ComputeFit() + 1e-3f)
+                ApplyFit();
+            else
+                ZoomTo(std::max(1.0f, ComputeFit() * 2.5f));
+        }
+    }
 
     void Go(int index) {
         if (items_.empty()) return;
@@ -2010,6 +2259,7 @@ private:
         if (index == index_) return;
         index_ = index;
         Render();
+        FocusManager::setFocus(stage_.get());
     }
 
     void ToggleFav() {
@@ -2021,30 +2271,198 @@ private:
     }
 
     void UpdateCaption() {
-        if (!caption_ || items_.empty()) return;
-        const auto& f = items_[static_cast<size_t>(index_)];
-        std::string text = f.name + " · " + (f.format.empty() ? "?" : f.format) +
-                           " · " + HumanSize(f.size);
-        if (f.durationMs > 0) text += " · " + MediaDurationText(f.durationMs);
-        text += "（" + std::to_string(index_ + 1) + "/" +
-                std::to_string(items_.size()) + "）";
-        caption_->setText(text);
+        if (items_.empty()) return;
+        const auto& f = Cur();
+        if (title_) title_->setText(f.name.empty() ? f.path : f.name);
+        if (caption_) {
+            std::string text = f.name + " · " + (f.format.empty() ? "?" : f.format) +
+                               " · " + HumanSize(f.size);
+            if (f.durationMs > 0) text += " · " + MediaDurationText(f.durationMs);
+            text += "（" + std::to_string(index_ + 1) + "/" +
+                    std::to_string(items_.size()) + "）";
+            caption_->setText(text);
+        }
         if (starBtn_)
             starBtn_->setContent(std::make_shared<String>(f.favorite ? "★" : "☆"));
+    }
+
+    /** 当前条目后台预取邻图（±1/±2，落盘缓存后切换零等待） */
+    void PrefetchAround() {
+        const int n = static_cast<int>(items_.size());
+        std::vector<int> todo;
+        for (int d = 1; d <= 2; ++d)
+            for (const int i : {index_ - d, index_ + d})
+                if (i >= 0 && i < n && prefetched_.insert(i).second) todo.push_back(i);
+        if (todo.empty()) return;
+        const std::string baseUrl = ctx_.baseUrl;
+        const std::string token = ctx_.token;
+        const auto items = items_;
+        ShellCtx::RunAsync([baseUrl, token, todo, items] {
+            lrd::LinasApi api(baseUrl);
+            api.setToken(token);
+            std::string ticket;
+            api.ticket(ticket);
+            for (const int i : todo) {
+                const auto& m = items[static_cast<size_t>(i)];
+                if (m.kind == "video" || m.kind == "audio")
+                    FetchThumb(api, ticket, m);
+                else
+                    FetchMediaFile(api, ticket, m.path, m.format);
+            }
+        }, [] {});
+    }
+
+    void BuildStrip() {
+        stripBody_ = std::make_shared<StackPanel>();
+        stripBody_->setOrientation(Orientation::Vertical);
+        stripBody_->setSpacing(4);
+        thumbCells_.assign(items_.size(), {});
+        for (size_t i = 0; i < items_.size(); ++i) {
+            const auto& m = items_[i];
+            auto cell = std::make_shared<Border>();
+            cell->setWidth(72);
+            cell->setHeight(58);
+            cell->setCornerRadius(6.0f);
+            cell->setBackground(Color::fromRgb(0x23262B));
+            cell->setClipToBounds(true);
+            auto ph = MakeText(m.kind == "video" ? "▶" : m.kind == "audio" ? "♪" : "…",
+                               14, Color::fromRgb(0x8A919B));
+            ph->setTextAlignment(render::TextAlignment::Center);
+            ph->setHorizontalAlignment(HorizontalAlignment::Center);
+            ph->setVerticalAlignment(VerticalAlignment::Center);
+            cell->setChild(std::static_pointer_cast<Element>(ph));
+            const int idx = static_cast<int>(i);
+            cell->MouseDown += [self = shared_from_this(), idx](Object&,
+                                                                MouseEventArgs&) {
+                self->Go(idx);
+            };
+            thumbCells_[i] = cell;
+            stripBody_->add(std::static_pointer_cast<Element>(cell));
+        }
+    }
+
+    /** 后台按「当前条目优先、左右交替」的顺序填胶卷缩略图 */
+    void LoadStrip() {
+        const std::string baseUrl = ctx_.baseUrl;
+        const std::string token = ctx_.token;
+        const int start = index_;
+        const int count = static_cast<int>(items_.size());
+        std::weak_ptr<MediaLightbox> weak = shared_from_this();
+        const auto items = items_;
+        ShellCtx::RunAsync([baseUrl, token, start, count, weak, items] {
+            lrd::LinasApi api(baseUrl);
+            api.setToken(token);
+            std::string ticket;
+            api.ticket(ticket);
+            int visited = 0;
+            for (int off = 0; visited < count; ++off) {
+                const int i = start + (off % 2 == 1 ? (off + 1) / 2 : -(off / 2));
+                if (i < 0 || i >= count) {
+                    if (off > count * 2) break;
+                    continue;
+                }
+                ++visited;
+                const std::string file =
+                    FetchThumb(api, ticket, items[static_cast<size_t>(i)]);
+                auto self = weak.lock();
+                if (!self || !self->overlay_) return;
+                if (file.empty()) continue;
+                xamlui::Dispatcher::instance().beginInvoke([weak, file, i] {
+                    auto self = weak.lock();
+                    if (!self || !self->overlay_) return;
+                    self->ApplyStripThumb(i, file);
+                });
+            }
+        }, [] {});
+    }
+
+    void ApplyStripThumb(int idx, const std::string& file) {
+        if (idx < 0 || idx >= static_cast<int>(thumbCells_.size())) return;
+        auto cell = thumbCells_[static_cast<size_t>(idx)].lock();
+        if (!cell) return;
+        auto img = std::make_shared<Image>();
+        img->setWidth(72);
+        img->setHeight(58);
+        img->setStretch(Stretch::UniformToFill);
+        img->loadFromFile(file);
+        const auto& m = items_[static_cast<size_t>(idx)];
+        if (m.kind != "video" && m.kind != "audio") {
+            cell->setChild(std::static_pointer_cast<Element>(img));
+            return;
+        }
+        // 视频/音频保留角标（同 web：封面 + ▶/♪）
+        auto box = std::make_shared<Grid>();
+        box->add(std::static_pointer_cast<Element>(img));
+        auto badge = std::make_shared<Border>();
+        badge->setBackground(Color::fromArgb(0x99000000));
+        badge->setCornerRadius(10.0f);
+        badge->setWidth(20);
+        badge->setHeight(20);
+        badge->setHorizontalAlignment(HorizontalAlignment::Center);
+        badge->setVerticalAlignment(VerticalAlignment::Center);
+        auto glyph = MakeText(m.kind == "video" ? "▶" : "♪", 10,
+                              Color::fromRgb(0xFFFFFF));
+        glyph->setTextAlignment(render::TextAlignment::Center);
+        glyph->setHorizontalAlignment(HorizontalAlignment::Center);
+        glyph->setVerticalAlignment(VerticalAlignment::Center);
+        badge->setChild(std::static_pointer_cast<Element>(glyph));
+        box->add(std::static_pointer_cast<Element>(badge));
+        cell->setChild(std::static_pointer_cast<Element>(box));
+    }
+
+    void MarkStripCurrent() {
+        if (!stripScroll_) return;
+        for (size_t i = 0; i < thumbCells_.size(); ++i) {
+            auto cell = thumbCells_[i].lock();
+            if (!cell) continue;
+            if (static_cast<int>(i) == index_) {
+                cell->setBorderBrush(Color::fromRgb(0x4F8CFF));
+                cell->setBorderThickness(Thickness(2.0f, 2.0f, 2.0f, 2.0f));
+            } else {
+                cell->setBorderThickness(Thickness(0.0f, 0.0f, 0.0f, 0.0f));
+            }
+        }
+        if (index_ >= 0 && index_ < static_cast<int>(thumbCells_.size())) {
+            if (auto cell = thumbCells_[static_cast<size_t>(index_)].lock())
+                stripScroll_->scrollIntoView(cell.get());
+        }
+    }
+
+    /** 视频/音频：用内置播放器窗口打开原文件（对齐 web 灯箱内嵌播放） */
+    void OpenInPlayer(const lrd::LinasApi::MediaItem& item) {
+        const std::string baseUrl = ctx_.baseUrl;
+        const std::string token = ctx_.token;
+        ShellCtx::RunAsync([baseUrl, token, item] {
+            lrd::LinasApi api(baseUrl);
+            api.setToken(token);
+            std::string ticket;
+            api.ticket(ticket);
+            PlayerRequest req;
+            req.streamUrl = baseUrl + "/api/media/file?path=" + UrlEnc(item.path) +
+                            "&ticket=" + UrlEnc(ticket);
+            req.title = item.name;
+            PlayVideo(req, {});
+        }, [] {});
     }
 
     void Render() {
         if (!stage_ || items_.empty()) return;
         UpdateCaption();
-        stage_->clear();
-        if (note_) {
-            if (overlay_) overlay_->remove(note_.get());
-            note_ = nullptr;
-        }
+        MarkStripCurrent();
+        PrefetchAround();
+        stageImg_ = nullptr;
+        hasImg_ = false;
+        natW_ = natH_ = 0.0f;
+        scale_ = 1.0f;
+        scaleShown_ = 0.0f;
+        imgW_ = imgH_ = 0.0f;
+        UpdatePct();
         const int gen = ++gen_;
-        const auto item = items_[static_cast<size_t>(index_)];
-        auto loading = MakeText("加载中…", 14, Color::fromRgb(0xE5E7EB));
-        stage_->add(std::static_pointer_cast<Element>(loading));
+        const auto item = Cur();
+        auto loading = MakeText("加载中…", 14, Color::fromRgb(0x8A919B));
+        loading->setHorizontalAlignment(HorizontalAlignment::Center);
+        loading->setVerticalAlignment(VerticalAlignment::Center);
+        stage_->setContent(std::static_pointer_cast<Element>(loading));
         const std::string baseUrl = ctx_.baseUrl;
         const std::string token = ctx_.token;
         std::weak_ptr<MediaLightbox> weak = shared_from_this();
@@ -2064,29 +2482,59 @@ private:
                 xamlui::Dispatcher::instance().beginInvoke([weak, gen, file, item] {
                     auto self = weak.lock();
                     if (!self || gen != self->gen_ || !self->stage_) return;
-                    self->stage_->clear();
                     if (file.empty()) {
-                        self->stage_->add(std::static_pointer_cast<Element>(
-                            MakeText("无法加载预览", 14, Color::fromRgb(0xE5E7EB))));
+                        auto fail = MakeText("无法加载预览", 14,
+                                             Color::fromRgb(0x8A919B));
+                        fail->setHorizontalAlignment(HorizontalAlignment::Center);
+                        fail->setVerticalAlignment(VerticalAlignment::Center);
+                        self->stage_->setContent(
+                            std::static_pointer_cast<Element>(fail));
                         return;
                     }
                     auto img = std::make_shared<Image>();
                     img->setStretch(Stretch::Uniform);
-                    img->setMaxWidth(1080.0f);
-                    img->setMaxHeight(660.0f);
                     img->loadFromFile(file);
-                    self->stage_->add(std::static_pointer_cast<Element>(img));
+                    const Size nat = img->naturalSize();
                     if (item.kind == "video" || item.kind == "audio") {
-                        auto note = MakeText(
-                            (item.kind == "video" ? "视频：" : "音频：") + item.name,
-                            13, Color::fromRgb(0xE5E7EB));
-                        note->setHorizontalAlignment(HorizontalAlignment::Center);
-                        note->setVerticalAlignment(VerticalAlignment::Bottom);
-                        note->setMargin(Thickness(0.0f, 0.0f, 0.0f, 60.0f));
-                        self->note_ = note;
-                        self->overlay_->add(
-                            std::static_pointer_cast<Element>(note));
+                        // 封面铺满可视区 + 中央播放按钮（web 灯箱内嵌播放的客户端对应）
+                        self->natW_ = nat.isEmpty() ? 640.0f : nat.width;
+                        self->natH_ = nat.isEmpty() ? 360.0f : nat.height;
+                        const Size vp = self->StageViewport();
+                        const float f = std::min(vp.width / self->natW_,
+                                                 vp.height / self->natH_);
+                        img->setWidth(self->natW_ * f);
+                        img->setHeight(self->natH_ * f);
+                        img->setHorizontalAlignment(HorizontalAlignment::Center);
+                        img->setVerticalAlignment(VerticalAlignment::Center);
+                        auto box = std::make_shared<Grid>();
+                        box->add(std::static_pointer_cast<Element>(img));
+                        auto play = MakeBtn(item.kind == "video" ? "▶ 播放"
+                                                                 : "♪ 播放",
+                                            [self, item] { self->OpenInPlayer(item); });
+                        play->setHorizontalAlignment(HorizontalAlignment::Center);
+                        play->setVerticalAlignment(VerticalAlignment::Center);
+                        box->add(std::static_pointer_cast<Element>(play));
+                        self->stage_->setContent(
+                            std::static_pointer_cast<Element>(box));
+                        return;
                     }
+                    self->natW_ = nat.isEmpty() ? 0.0f : nat.width;
+                    self->natH_ = nat.isEmpty() ? 0.0f : nat.height;
+                    if (self->natW_ <= 0.0f || self->natH_ <= 0.0f) {
+                        auto fail = MakeText("无法读取图片尺寸", 14,
+                                             Color::fromRgb(0x8A919B));
+                        fail->setHorizontalAlignment(HorizontalAlignment::Center);
+                        fail->setVerticalAlignment(VerticalAlignment::Center);
+                        self->stage_->setContent(
+                            std::static_pointer_cast<Element>(fail));
+                        return;
+                    }
+                    self->hasImg_ = true;
+                    self->stageImg_ = img;
+                    self->scale_ = self->ComputeFit();
+                    self->stage_->setContent(std::static_pointer_cast<Element>(img));
+                    self->ApplyZoomLayout();
+                    self->UpdatePct();
                 });
             },
             [] {});
@@ -2777,20 +3225,6 @@ static void ShowVideoList(ShellCtx& ctx, const std::string& kind, const std::str
 }
 
 namespace {
-
-std::string UrlEnc(const std::string& s) {
-    std::string o;
-    char buf[8];
-    for (unsigned char c : s) {
-        if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~')
-            o.push_back(static_cast<char>(c));
-        else {
-            std::snprintf(buf, sizeof(buf), "%%%02X", c);
-            o += buf;
-        }
-    }
-    return o;
-}
 
 std::string VideoPosterCacheDir() {
     const std::string dir = HomeDir() + "/.linas-video-posters";
