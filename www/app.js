@@ -11915,12 +11915,14 @@ function lbMakeThumb(k) {
   ph.textContent = f ? (f.kind === 'video' ? '▶' : f.kind === 'audio' ? '♪' : '·') : '···';
   d.appendChild(ph);
   const setImg = (g) => {
-    if (!g || g.kind !== 'image' || !g.thumb || d.querySelector('img')) return;
+    // 与相册网格/缩略图接口一致：图片与视频封面只要有 thumb 就显示
+    if (!g || !g.thumb || d.querySelector('img')) return;
     const img = document.createElement('img');
     img.loading = 'lazy';                // 只加载滚到可见附近的，移动一格新加载一张
     img.decoding = 'async';
     img.src = mediaThumbOf(g);
     d.insertBefore(img, d.firstChild);
+    if (ph.parentNode) ph.remove();      // 有缩略图后去掉占位符号（▶/♪/·）
   };
   d.onclick = () => lbShow(k);
   if (f) setImg(f);
