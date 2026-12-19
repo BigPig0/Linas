@@ -24,6 +24,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <deque>
 #include <filesystem>
 #include <set>
 #include <thread>
@@ -1934,6 +1935,73 @@ std::string MediaPreviewCacheDir() {
     return dir;
 }
 
+bool CacheFileUsable(const std::string& p) {
+    if (p.empty()) return false;
+    std::error_code ec;
+    return std::filesystem::exists(lrd::FsPath(p), ec) &&
+           std::filesystem::file_size(lrd::FsPath(p), ec) > 0;
+}
+
+/** 缩略图本地缓存路径（不检查存在） */
+std::string ThumbCachePathOf(const lrd::LinasApi::MediaItem& m) {
+    if (m.thumb.empty()) return {};
+    const std::string ext = m.format.empty() ? "img" : m.format;
+    char name[96];
+    std::snprintf(name, sizeof(name), "%016llx.%s",
+                  static_cast<unsigned long long>(std::hash<std::string>{}(m.thumb)),
+                  ext.c_str());
+    return MediaThumbCacheDir() + "/" + name;
+}
+
+/** 预览图本地缓存路径（键含 mtime/size，原图变更自动失效；不检查存在） */
+std::string PreviewCachePathOf(const std::string& path, long long mtime,
+                               long long size) {
+    if (path.empty()) return {};
+    char name[160];
+    std::snprintf(name, sizeof(name), "%016llx-%lld-%lld.jpg",
+                  static_cast<unsigned long long>(std::hash<std::string>{}(path)),
+                  mtime, size);
+    return MediaPreviewCacheDir() + "/" + name;
+}
+
+/** 缩略图渐进回填调度：后台并发取图，UI 线程定时每 ~14ms 解码回填一张，
+ *  避免一批缩略图在同一帧同时出现（视觉上是逐步显示，同时不卡 UI）。 */
+struct ThumbApplyScheduler {
+    struct Job {
+        std::weak_ptr<Image> img;
+        std::string path;
+    };
+    std::deque<Job> q;
+    std::shared_ptr<DispatcherQueueTimer> timer;
+    void ensureTimer() {
+        if (timer) return;
+        timer = Dispatcher::instance().createTimer(std::chrono::milliseconds(14));
+        timer->Tick += [this](Object&, EventArgs&) { tick(); };
+    }
+    void push(std::weak_ptr<Image> img, std::string path) {
+        q.push_back({std::move(img), std::move(path)});
+        ensureTimer();
+        if (timer && q.size() == 1) timer->start();
+    }
+    void tick() {
+        while (!q.empty()) {
+            Job job = std::move(q.front());
+            q.pop_front();
+            if (auto img = job.img.lock()) {
+                img->loadFromFile(job.path);
+                break;
+            }
+        }
+        if (q.empty() && timer) timer->stop();
+    }
+};
+
+/** 单例故意堆上不析构：避免静态退出时销毁 xamlui 定时器（xamlui 退出析构顺序坑） */
+ThumbApplyScheduler& ThumbScheduler() {
+    static ThumbApplyScheduler* s = new ThumbApplyScheduler();
+    return *s;
+}
+
 /** 拉取服务端预览图并落盘缓存，返回本地路径（失败返回空）；优先命中本地缓存。
  *  未生成时服务端会现场生成后再返回（连接内等待），无需客户端重试。 */
 std::string FetchPreview(lrd::LinasApi& api, const std::string& ticket,
@@ -2115,11 +2183,14 @@ public:
         if (!rootGrid) return;
         rootGrid->add(std::static_pointer_cast<Element>(overlay_));
         Render();
-        // 首帧布局完成后重新居中当前胶卷缩略图（布局前 viewportHeight 未知）
+        // 首帧布局完成后重新居中当前胶卷缩略图 / 标尺位置（布局前 viewportHeight/height 未知）
         {
             std::weak_ptr<MediaLightbox> weak = shared_from_this();
             xamlui::Dispatcher::instance().beginInvoke([weak] {
-                if (auto self = weak.lock()) self->RenderStrip();
+                if (auto self = weak.lock()) {
+                    self->RenderStrip();
+                    self->UpdateLbRail();
+                }
             });
         }
         FocusManager::setFocus(stage_.get());
@@ -2158,14 +2229,24 @@ private:
     std::shared_ptr<StackPanel> stripBody_;
     std::map<int, std::shared_ptr<Border>> stripCells_;   // 胶卷滑窗内已建缩略格
     int stripFrom_ = -1, stripTo_ = -1;
-    std::shared_ptr<Grid> lbRail_;
+    std::shared_ptr<Grid> lbRail_, lbRailTrack_;
+    std::shared_ptr<Border> lbThumb_, lbTip_;
+    std::shared_ptr<TextBlock> lbTipText_;
+    std::shared_ptr<DispatcherQueueTimer> lbTipTimer_;
     std::vector<std::pair<int, std::string>> lbGroups_;   // (起始下标, 月份标签)
-    std::vector<std::shared_ptr<Border>> lbTicks_;
+    std::vector<std::shared_ptr<Border>> lbTicks_, lbTickBars_;
+    bool lbRailDrag_ = false;
+    bool lbTipHover_ = false;
+    int lbLastScrubIdx_ = -1;
+    std::chrono::steady_clock::time_point lbLastScrubAt_{};
     std::shared_ptr<TextBlock> title_, caption_, pct_;
     std::shared_ptr<Button> starBtn_;
     std::shared_ptr<Image> stageImg_;
     int stageKind_ = -1;      // -1 空 / 0 缩略图·封面 / 1 预览图
     std::set<int> prefetched_;
+    std::shared_ptr<std::atomic<int>> liveGen_ =
+        std::make_shared<std::atomic<int>>(0);
+    int prefetchedGen_ = 0;
     std::function<void()> onClose_;
     std::function<void(const lrd::LinasApi::MediaItem&, bool)> onFav_;
 
@@ -2482,47 +2563,49 @@ private:
         img->setWidth(72);
         img->setHeight(58);
         img->setStretch(Stretch::UniformToFill);
-        img->loadFromFile(file);
         const auto& m = items_[static_cast<size_t>(idx)];
         if (m.kind != "video" && m.kind != "audio") {
             cell->setChild(std::static_pointer_cast<Element>(img));
-            return;
+        } else {
+            // 视频/音频保留角标（同 web：封面 + ▶/♪）
+            auto box = std::make_shared<Grid>();
+            box->add(std::static_pointer_cast<Element>(img));
+            auto badge = std::make_shared<Border>();
+            badge->setBackground(Color::fromArgb(0x99000000));
+            badge->setCornerRadius(10.0f);
+            badge->setWidth(20);
+            badge->setHeight(20);
+            badge->setHorizontalAlignment(HorizontalAlignment::Center);
+            badge->setVerticalAlignment(VerticalAlignment::Center);
+            auto glyph = MakeText(m.kind == "video" ? "▶" : "♪", 10,
+                                  Color::fromRgb(0xFFFFFF));
+            glyph->setTextAlignment(render::TextAlignment::Center);
+            glyph->setHorizontalAlignment(HorizontalAlignment::Center);
+            glyph->setVerticalAlignment(VerticalAlignment::Center);
+            badge->setChild(std::static_pointer_cast<Element>(glyph));
+            box->add(std::static_pointer_cast<Element>(badge));
+            cell->setChild(std::static_pointer_cast<Element>(box));
         }
-        // 视频/音频保留角标（同 web：封面 + ▶/♪）
-        auto box = std::make_shared<Grid>();
-        box->add(std::static_pointer_cast<Element>(img));
-        auto badge = std::make_shared<Border>();
-        badge->setBackground(Color::fromArgb(0x99000000));
-        badge->setCornerRadius(10.0f);
-        badge->setWidth(20);
-        badge->setHeight(20);
-        badge->setHorizontalAlignment(HorizontalAlignment::Center);
-        badge->setVerticalAlignment(VerticalAlignment::Center);
-        auto glyph = MakeText(m.kind == "video" ? "▶" : "♪", 10,
-                              Color::fromRgb(0xFFFFFF));
-        glyph->setTextAlignment(render::TextAlignment::Center);
-        glyph->setHorizontalAlignment(HorizontalAlignment::Center);
-        glyph->setVerticalAlignment(VerticalAlignment::Center);
-        badge->setChild(std::static_pointer_cast<Element>(glyph));
-        box->add(std::static_pointer_cast<Element>(badge));
-        cell->setChild(std::static_pointer_cast<Element>(box));
+        ThumbScheduler().push(img, file);
     }
 
-    /** 灯箱右侧标尺（同 web .lb-rail）：按月分组刻度 + 点击跳转，无拖动 */
+    /** 灯箱右侧标尺（对齐相册页标尺）：滚动条式滑块 + 按月分组刻度 + 分组名 tip；点击/拖动定位 */
     void BuildLbRail() {
         lbRail_ = std::make_shared<Grid>();
         lbRail_->setWidth(26);
         lbRail_->setHorizontalAlignment(HorizontalAlignment::Right);
         lbRail_->setVerticalAlignment(VerticalAlignment::Stretch);
         lbRail_->setMargin(Thickness(0.0f, 50.0f, 4.0f, 44.0f));
-        auto track = std::make_shared<Grid>();
+        lbRailTrack_ = std::make_shared<Grid>();
+        lbRailTrack_->setHorizontalAlignment(HorizontalAlignment::Stretch);
+        lbRailTrack_->setVerticalAlignment(VerticalAlignment::Stretch);
         auto line = std::make_shared<Border>();
         line->setWidth(3);
         line->setCornerRadius(1.5f);
         line->setBackground(Color::fromArgb(0x44FFFFFF));
         line->setHorizontalAlignment(HorizontalAlignment::Center);
         line->setVerticalAlignment(VerticalAlignment::Stretch);
-        track->add(std::static_pointer_cast<Element>(line));
+        lbRailTrack_->add(std::static_pointer_cast<Element>(line));
         lbGroups_.clear();
         for (int k = 0; k < static_cast<int>(items_.size()); ++k) {
             const auto& m = items_[static_cast<size_t>(k)];
@@ -2545,16 +2628,12 @@ private:
                 lbGroups_.push_back({k, key});
         }
         lbTicks_.clear();
-        const int n = std::max(1, static_cast<int>(items_.size()));
+        lbTickBars_.clear();
         const int gn = static_cast<int>(lbGroups_.size());
         for (int gi = 0; gi < gn; ++gi) {
             const int start = lbGroups_[static_cast<size_t>(gi)].first;
-            const int end =
-                gi + 1 < gn ? lbGroups_[static_cast<size_t>(gi + 1)].first : n;
-            track->rowDefinitions().push_back(
-                {GridLength::Star(std::max(1, end - start))});
             auto tickHit = std::make_shared<Border>();
-            tickHit->setWidth(20);
+            tickHit->setWidth(22);
             tickHit->setHeight(14);
             tickHit->setBackground(Color::fromArgb(0x01000000));
             tickHit->setHorizontalAlignment(HorizontalAlignment::Center);
@@ -2568,26 +2647,161 @@ private:
             bar->setVerticalAlignment(VerticalAlignment::Center);
             tickHit->setChild(std::static_pointer_cast<Element>(bar));
             const int startIdx = start;
-            tickHit->MouseDown += [this, startIdx](Object&, MouseEventArgs&) {
+            tickHit->MouseDown += [this, startIdx](Object&, MouseEventArgs& e) {
+                e.setHandled(true);
                 Go(startIdx);
             };
-            Grid::setRow(tickHit.get(), gi);
-            track->add(std::static_pointer_cast<Element>(tickHit));
+            const int giIdx = gi;
+            tickHit->MouseEnter += [this, giIdx](Object&, MouseEventArgs&) {
+                lbTipHover_ = true;
+                ShowLbTipForGroup(giIdx);
+            };
+            tickHit->MouseLeave += [this](Object&, MouseEventArgs&) {
+                lbTipHover_ = false;
+                HideLbTip();
+            };
+            lbRailTrack_->add(std::static_pointer_cast<Element>(tickHit));
             lbTicks_.push_back(tickHit);
+            lbTickBars_.push_back(bar);
         }
-        lbRail_->add(std::static_pointer_cast<Element>(track));
+        // 滚动条式滑块（当前位置，可拖动）
+        lbThumb_ = std::make_shared<Border>();
+        lbThumb_->setWidth(6);
+        lbThumb_->setHeight(40);
+        lbThumb_->setCornerRadius(3.0f);
+        lbThumb_->setBackground(Color::fromArgb(0xCCFFFFFF));
+        lbThumb_->setHorizontalAlignment(HorizontalAlignment::Center);
+        lbThumb_->setVerticalAlignment(VerticalAlignment::Top);
+        lbRailTrack_->add(std::static_pointer_cast<Element>(lbThumb_));
+        lbRail_->add(std::static_pointer_cast<Element>(lbRailTrack_));
+        // 分组名 tip（左侧浮出，自动收起）
+        lbTip_ = std::make_shared<Border>();
+        lbTip_->setBackground(Color::fromArgb(0xDD111827));
+        lbTip_->setCornerRadius(8.0f);
+        lbTip_->setPadding(Thickness(10.0f, 5.0f, 10.0f, 5.0f));
+        lbTip_->setHorizontalAlignment(HorizontalAlignment::Right);
+        lbTip_->setVerticalAlignment(VerticalAlignment::Top);
+        lbTip_->setMargin(Thickness(0.0f, 0.0f, 34.0f, 0.0f));
+        lbTip_->setVisibility(Visibility::Collapsed);
+        lbTipText_ = MakeText("", 12, Color::fromRgb(0xFFFFFF));
+        lbTip_->setChild(lbTipText_);
+        lbRail_->add(std::static_pointer_cast<Element>(lbTip_));
+        lbRailTrack_->MouseDown += [this](Object&, MouseEventArgs& e) {
+            lbRailDrag_ = true;
+            lbLastScrubIdx_ = -1;
+            lbLastScrubAt_ = std::chrono::steady_clock::time_point{};
+            SeekLbRail(e.getPosition(lbRailTrack_.get()).y, true);
+        };
+        lbRailTrack_->MouseMove += [this](Object&, MouseEventArgs& e) {
+            if (lbRailDrag_) SeekLbRail(e.getPosition(lbRailTrack_.get()).y, false);
+        };
+        lbRailTrack_->MouseUp += [this](Object&, MouseEventArgs& e) {
+            if (!lbRailDrag_) return;
+            lbRailDrag_ = false;
+            SeekLbRail(e.getPosition(lbRailTrack_.get()).y, true);
+        };
+        lbRailTrack_->MouseLeave += [this](Object&, MouseEventArgs&) {
+            lbRailDrag_ = false;
+        };
         overlay_->add(std::static_pointer_cast<Element>(lbRail_));
+        lbTipTimer_ =
+            Dispatcher::instance().createTimer(std::chrono::milliseconds(1200));
+        if (lbTipTimer_) {
+            lbTipTimer_->setIsRepeating(false);
+            lbTipTimer_->Tick += [this](Object&, EventArgs&) {
+                if (!lbTipHover_) HideLbTip();
+            };
+        }
     }
 
-    /** 灯箱标尺当前进度：已到达分组刻度变蓝，未到白色 */
+    void HideLbTip() {
+        if (lbTip_) lbTip_->setVisibility(Visibility::Collapsed);
+    }
+
+    void PositionLbTip(float frac, const std::string& text) {
+        if (!lbTip_ || !lbTipText_) return;
+        lbTipText_->setText(text);
+        const float H = lbRailTrack_ ? lbRailTrack_->actualHeight() : 0.0f;
+        float top = frac * H - 12.0f;
+        if (top < 0.0f) top = 0.0f;
+        lbTip_->setMargin(Thickness(0.0f, top, 34.0f, 0.0f));
+        lbTip_->setVisibility(Visibility::Visible);
+        if (lbTipTimer_) lbTipTimer_->start();
+    }
+
+    void ShowLbTipForGroup(int gi) {
+        if (!lbTip_ || gi < 0 || gi >= static_cast<int>(lbGroups_.size())) return;
+        const int n = std::max(1, static_cast<int>(items_.size()));
+        const float frac =
+            n > 1 ? static_cast<float>(lbGroups_[static_cast<size_t>(gi)].first) /
+                        static_cast<float>(n - 1)
+                  : 0.0f;
+        PositionLbTip(std::min(std::max(frac, 0.0f), 1.0f),
+                      lbGroups_[static_cast<size_t>(gi)].second);
+    }
+
     void UpdateLbRail() {
+        if (!lbRail_ || lbGroups_.empty()) return;
+        const float H = lbRailTrack_ ? lbRailTrack_->actualHeight() : 0.0f;
+        if (H <= 10.0f) return;
+        const int n = static_cast<int>(items_.size());
+        const float denom = n > 1 ? static_cast<float>(n - 1) : 1.0f;
         for (size_t gi = 0; gi < lbTicks_.size(); ++gi) {
+            const float frac = std::min(
+                std::max(static_cast<float>(lbGroups_[gi].first) / denom, 0.0f),
+                1.0f);
+            if (lbTicks_[gi])
+                lbTicks_[gi]->setMargin(Thickness(0.0f, frac * H - 7.0f, 0.0f, 0.0f));
             const bool past = lbGroups_[gi].first <= index_;
-            if (auto bar =
-                    std::dynamic_pointer_cast<Border>(lbTicks_[gi]->child()))
-                bar->setBackground(past ? Color::fromRgb(0x4F8CFF)
-                                        : Color::fromArgb(0x99FFFFFF));
+            if (gi < lbTickBars_.size() && lbTickBars_[gi])
+                lbTickBars_[gi]->setBackground(past ? Color::fromArgb(0xFF4F8CFF)
+                                                    : Color::fromArgb(0x99FFFFFF));
         }
+        float tfrac = n > 1 ? static_cast<float>(index_) / denom : 0.0f;
+        tfrac = std::min(std::max(tfrac, 0.0f), 1.0f);
+        if (lbThumb_) {
+            const float th =
+                lbThumb_->height() > 4.0f ? lbThumb_->height() : 40.0f;
+            float top = tfrac * H - th * 0.5f;
+            if (top < 0.0f) top = 0.0f;
+            if (top > H - th) top = std::max(0.0f, H - th);
+            lbThumb_->setMargin(Thickness(0.0f, top, 0.0f, 0.0f));
+        }
+        if (!lbTipHover_ && !lbRailDrag_) {
+            int gi = 0;
+            for (size_t k = 0; k < lbGroups_.size(); ++k)
+                if (lbGroups_[k].first <= index_) gi = static_cast<int>(k);
+            const std::string label = lbGroups_[static_cast<size_t>(gi)].second;
+            PositionLbTip(tfrac, label + " ·（" + std::to_string(index_ + 1) +
+                                       "/" + std::to_string(std::max(1, n)) +
+                                       "）");
+        }
+    }
+
+    void SeekLbRail(float y, bool immediate) {
+        if (!lbRailTrack_) return;
+        const float H = lbRailTrack_->actualHeight();
+        if (H <= 10.0f) return;
+        const int n = static_cast<int>(items_.size());
+        if (n <= 0) return;
+        const float frac = std::min(std::max(y / H, 0.0f), 1.0f);
+        const int idx = static_cast<int>(
+            frac * static_cast<float>(std::max(0, n - 1)) + 0.5f);
+        if (!immediate) {
+            if (idx == lbLastScrubIdx_) return;
+            const auto now = std::chrono::steady_clock::now();
+            const long long ms =
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    now - lbLastScrubAt_)
+                    .count();
+            if (ms < 110) return;
+            lbLastScrubIdx_ = idx;
+            lbLastScrubAt_ = now;
+        }
+        if (idx != index_)
+            Go(idx);
+        else
+            UpdateLbRail();
     }
 
     /** 视频/音频：用内置播放器窗口打开原文件（对齐 web 灯箱内嵌播放） */
@@ -2612,7 +2826,6 @@ private:
         UpdateCaption();
         RenderStrip();
         UpdateLbRail();
-        PrefetchAround();
         stageImg_ = nullptr;
         hasImg_ = false;
         natW_ = natH_ = 0.0f;
@@ -2622,6 +2835,7 @@ private:
         stageKind_ = -1;
         UpdatePct();
         const int gen = ++gen_;
+        liveGen_->store(gen);   // 旧条目的后台任务看到代号变化立即放弃（同 web 快速跳转中止下载）
         const auto item = Cur();
         auto loading = MakeText("加载中…", 14, Color::fromRgb(0x8A919B));
         loading->setHorizontalAlignment(HorizontalAlignment::Center);
@@ -2630,35 +2844,82 @@ private:
         const std::string baseUrl = ctx_.baseUrl;
         const std::string token = ctx_.token;
         std::weak_ptr<MediaLightbox> weak = shared_from_this();
-        ShellCtx::RunAsync(
-            [baseUrl, token, item, weak, gen] {
+        const auto live = liveGen_;
+
+        if (item.kind == "video" || item.kind == "audio") {
+            ShellCtx::RunAsync([baseUrl, token, item, weak, gen, live] {
                 lrd::LinasApi api(baseUrl);
                 api.setToken(token);
-                std::string ticket, e;
+                if (live->load() != gen) return;
+                std::string ticket;
                 api.ticket(ticket);
-                // 进度投递：kind 越大越清晰，已有更清晰图时忽略低级结果
-                auto show = [weak, gen, item](const std::string& file, int kind) {
-                    if (file.empty()) return;
-                    xamlui::Dispatcher::instance().beginInvoke(
-                        [weak, gen, file, kind, item] {
-                            auto p = weak.lock();
-                            if (!p || gen != p->gen_ || !p->stage_) return;
-                            if (kind <= p->stageKind_) return;
-                            if (item.kind == "video" || item.kind == "audio")
-                                p->ShowStageCover(file, item);
-                            else
-                                p->ShowStageImage(file, kind);
-                        });
-                };
-                if (item.kind == "video" || item.kind == "audio") {
-                    show(FetchThumb(api, ticket, item), 0);
-                    return;
-                }
-                // ① 缩略图垫底（首次访问有缓存则秒开）② 预览图 ③ 原图放大时按需
-                show(FetchThumb(api, ticket, item), 0);
-                show(FetchPreview(api, ticket, item.path, item.mtime, item.size), 1);
-            },
-            [] {});
+                const std::string file = FetchThumb(api, ticket, item);
+                if (file.empty() || live->load() != gen) return;
+                xamlui::Dispatcher::instance().beginInvoke([weak, gen, file, item] {
+                    auto p = weak.lock();
+                    if (!p || gen != p->gen_ || !p->stage_ || p->stageKind_ >= 0) return;
+                    p->ShowStageCover(file, item);
+                    p->DoPrefetch();
+                });
+            }, [] {});
+            return;
+        }
+
+        // 1) 本地缓存首帧（同步命中，不等网络）：预览图 > 缩略图
+        const std::string pvPath = PreviewCachePathOf(item.path, item.mtime, item.size);
+        const std::string thPath = ThumbCachePathOf(item);
+        const bool pvCached = CacheFileUsable(pvPath);
+        const bool thCached = CacheFileUsable(thPath);
+        if (pvCached) {
+            ShowStageImage(pvPath, 1);
+        } else if (thCached) {
+            ShowStageImage(thPath, 0);
+        }
+
+        // 2) 后台并行：缩略图垫底（无缓存时）与预览图（无缓存时），互不阻塞；当前优先
+        if (!thCached) {
+            ShellCtx::RunAsync([baseUrl, token, item, weak, gen, live] {
+                lrd::LinasApi api(baseUrl);
+                api.setToken(token);
+                if (live->load() != gen) return;
+                std::string ticket;
+                api.ticket(ticket);
+                const std::string file = FetchThumb(api, ticket, item);
+                if (file.empty() || live->load() != gen) return;
+                xamlui::Dispatcher::instance().beginInvoke([weak, gen, file] {
+                    auto p = weak.lock();
+                    if (!p || gen != p->gen_ || !p->stage_ || p->stageKind_ >= 1) return;
+                    p->ShowStageImage(file, 0);
+                });
+            }, [] {});
+        }
+        if (!pvCached) {
+            ShellCtx::RunAsync([baseUrl, token, item, weak, gen, live] {
+                lrd::LinasApi api(baseUrl);
+                api.setToken(token);
+                if (live->load() != gen) return;
+                std::string ticket;
+                api.ticket(ticket);
+                const std::string file =
+                    FetchPreview(api, ticket, item.path, item.mtime, item.size);
+                if (file.empty() || live->load() != gen) return;
+                xamlui::Dispatcher::instance().beginInvoke([weak, gen, file] {
+                    auto p = weak.lock();
+                    if (!p || gen != p->gen_ || !p->stage_ || p->stageKind_ >= 1) return;
+                    p->ShowStageImage(file, 1);
+                    p->DoPrefetch();
+                });
+            }, [] {});
+        }
+        // 3) 当前图已就绪（缓存命中）：随后再预取邻图（同 web 当前 load 完才预取邻域）
+        if (pvCached || thCached) DoPrefetch();
+    }
+
+    /** 当前条目后就绪/加载完成后预取邻图（每到一个条目只触发一次） */
+    void DoPrefetch() {
+        if (prefetchedGen_ == gen_) return;
+        prefetchedGen_ = gen_;
+        PrefetchAround();
     }
 
     /** 视频/音频：封面铺满 + 中央播放按钮（web 灯箱内嵌播放的客户端对应） */
@@ -2970,9 +3231,16 @@ private:
     std::vector<std::pair<std::string, std::weak_ptr<CheckBox>>> dedupChecks_;
     bool dedupConfirmDelete_ = false;
     std::function<void(const std::string&)> onPromptOk_;
-    // 单页右侧时间轴标尺（同 web spTimeline：刻度 + 点击定位，无拖动）
+    // 单页右侧时间轴标尺（同 web spTimeline：刻度 + 点击定位 + 分组名 tip）
     std::shared_ptr<Grid> railOverlay_, railTrack_;
-    std::vector<std::shared_ptr<Border>> railTicks_;
+    std::vector<std::shared_ptr<Border>> railTicks_, railTickBars_;
+    std::vector<float> railFracs_;
+    std::vector<std::string> railLabels_;
+    std::shared_ptr<Border> railTip_;
+    std::shared_ptr<TextBlock> railTipText_;
+    std::shared_ptr<DispatcherQueueTimer> railTipTimer_;
+    bool railTipHover_ = false;
+    float railLastScroll_ = -1.0f;
     bool pageVisible_ = true;
 
     static constexpr int kPage = 60;     // 每页拉取条数（同 web offset 分页）
@@ -4212,17 +4480,62 @@ private:
         railTrack_->add(std::static_pointer_cast<Element>(line));
         railTicks_.clear();
         for (size_t i = 0; i < sections_.size(); ++i) {
-            auto tick = std::make_shared<Border>();
-            tick->setWidth(12);
-            tick->setHeight(2);
-            tick->setCornerRadius(1.0f);
-            tick->setBackground(Color::fromArgb(0x88555F6D));
-            tick->setHorizontalAlignment(HorizontalAlignment::Center);
-            tick->setVerticalAlignment(VerticalAlignment::Top);
-            railTrack_->add(std::static_pointer_cast<Element>(tick));
-            railTicks_.push_back(tick);
+            auto tickHit = std::make_shared<Border>();
+            tickHit->setWidth(22);
+            tickHit->setHeight(14);
+            tickHit->setBackground(Color::fromArgb(0x01000000));
+            tickHit->setHorizontalAlignment(HorizontalAlignment::Center);
+            tickHit->setVerticalAlignment(VerticalAlignment::Top);
+            auto bar = std::make_shared<Border>();
+            bar->setWidth(12);
+            bar->setHeight(2);
+            bar->setCornerRadius(1.0f);
+            bar->setBackground(Color::fromArgb(0x88555F6D));
+            bar->setHorizontalAlignment(HorizontalAlignment::Center);
+            bar->setVerticalAlignment(VerticalAlignment::Center);
+            tickHit->setChild(std::static_pointer_cast<Element>(bar));
+            const int gi = static_cast<int>(i);
+            tickHit->MouseEnter += [this, gi](Object&, MouseEventArgs&) {
+                railTipHover_ = true;
+                ShowRailTip(gi);
+            };
+            tickHit->MouseLeave += [this](Object&, MouseEventArgs&) {
+                railTipHover_ = false;
+                HideRailTip();
+            };
+            tickHit->MouseDown += [this, gi](Object&, MouseEventArgs& e) {
+                e.setHandled(true);
+                SeekRailFrac(gi < static_cast<int>(railFracs_.size())
+                                 ? railFracs_[static_cast<size_t>(gi)]
+                                 : 0.0f);
+            };
+            railTrack_->add(std::static_pointer_cast<Element>(tickHit));
+            railTicks_.push_back(tickHit);
+            railTickBars_.push_back(bar);
         }
         railOverlay_->add(std::static_pointer_cast<Element>(railTrack_));
+        // 分组名 tip（滚动/悬停刻度时浮出，自动收起）
+        railTip_ = std::make_shared<Border>();
+        railTip_->setBackground(Color::fromArgb(0xDD111827));
+        railTip_->setCornerRadius(8.0f);
+        railTip_->setPadding(Thickness(10.0f, 5.0f, 10.0f, 5.0f));
+        railTip_->setHorizontalAlignment(HorizontalAlignment::Right);
+        railTip_->setVerticalAlignment(VerticalAlignment::Top);
+        railTip_->setMargin(Thickness(0.0f, 0.0f, 48.0f, 0.0f));
+        railTip_->setVisibility(Visibility::Collapsed);
+        railTipText_ = MakeText("", 12, Color::fromRgb(0xFFFFFF));
+        railTip_->setChild(std::static_pointer_cast<Element>(railTipText_));
+        railOverlay_->add(std::static_pointer_cast<Element>(railTip_));
+        if (!railTipTimer_) {
+            railTipTimer_ = Dispatcher::instance().createTimer(
+                std::chrono::milliseconds(1100));
+            if (railTipTimer_) {
+                railTipTimer_->setIsRepeating(false);
+                railTipTimer_->Tick += [this](Object&, EventArgs&) {
+                    if (!railTipHover_) HideRailTip();
+                };
+            }
+        }
         // 只做标尺：点击定位，无圆球、无拖动
         railTrack_->MouseDown += [this](Object&, MouseEventArgs& e) {
             SeekRail(e.getPosition(railTrack_.get()).y);
@@ -4240,6 +4553,41 @@ private:
         railOverlay_.reset();
         railTrack_.reset();
         railTicks_.clear();
+        railTickBars_.clear();
+        railTip_.reset();
+        railTipText_.reset();
+        railTipHover_ = false;
+        railLastScroll_ = -1.0f;
+    }
+
+    void HideRailTip() {
+        if (railTip_) railTip_->setVisibility(Visibility::Collapsed);
+    }
+
+    void ShowRailTip(int gi) {
+        if (!railTip_ || !railTipText_ || !railTrack_) return;
+        if (gi < 0 || gi >= static_cast<int>(railLabels_.size())) return;
+        railTipText_->setText(railLabels_[static_cast<size_t>(gi)]);
+        const float H = railTrack_->actualHeight();
+        const float frac = gi < static_cast<int>(railFracs_.size())
+                               ? railFracs_[static_cast<size_t>(gi)]
+                               : 0.0f;
+        float top = frac * H - 12.0f;
+        if (top < 0.0f) top = 0.0f;
+        railTip_->setMargin(Thickness(0.0f, top, 48.0f, 0.0f));
+        railTip_->setVisibility(Visibility::Visible);
+        if (railTipTimer_) railTipTimer_->start();
+    }
+
+    void SeekRailFrac(float frac) {
+        auto ps = pageScroll_.lock();
+        if (!ps) return;
+        const float vh = ps->viewportHeight();
+        const float maxScroll =
+            ps->extentHeight() - vh > 1.0f ? ps->extentHeight() - vh : 1.0f;
+        frac = std::min(std::max(frac, 0.0f), 1.0f);
+        ps->changeView(0.0f, frac * maxScroll);
+        UpdateRail();
     }
 
     void SyncRailVisibility() {
@@ -4260,21 +4608,37 @@ private:
         const float ext = ps->extentHeight();
         const float maxScroll = ext - vh > 1.0f ? ext - vh : 1.0f;
         const float pastY = scrollTop + 80.0f;
+        railFracs_.resize(sections_.size());
+        railLabels_.resize(sections_.size());
         float y = kBodyTop;
+        int cur = 0;
         for (size_t i = 0; i < sections_.size(); ++i) {
             const auto& s = sections_[i];
             const float frac = std::min(std::max(y / maxScroll, 0.0f), 1.0f);
+            railFracs_[i] = frac;
+            const auto& g = s->g;
+            railLabels_[i] = (g.label.empty() ? g.key : g.label) + " · " +
+                             std::to_string(g.count) + " 项（" +
+                             std::to_string(i + 1) + "/" +
+                             std::to_string(sections_.size()) + "）";
             if (i < railTicks_.size() && railTicks_[i]) {
                 railTicks_[i]->setMargin(
-                    Thickness(0.0f, frac * H - 1.0f, 0.0f, 0.0f));
-                railTicks_[i]->setBackground(
-                    y <= pastY ? Color::fromArgb(0xCC4F8CFF)
-                               : Color::fromArgb(0x88555F6D));
+                    Thickness(0.0f, frac * H - 7.0f, 0.0f, 0.0f));
+                if (i < railTickBars_.size() && railTickBars_[i])
+                    railTickBars_[i]->setBackground(
+                        y <= pastY ? Color::fromArgb(0xCC4F8CFF)
+                                   : Color::fromArgb(0x88555F6D));
             }
+            if (y <= pastY) cur = static_cast<int>(i);
             const float headH = s->header ? s->header->actualHeight() : 22.0f;
             float bodyH = s->body ? s->body->actualHeight() : 0.0f;
             if (bodyH <= 1.0f && !s->done) bodyH = s->phH;
             y += headH + 10.0f + bodyH + 10.0f;
+        }
+        // 滚动变化时浮出当前分组名 tip（悬停刻度时不覆盖）
+        if (scrollTop != railLastScroll_) {
+            railLastScroll_ = scrollTop;
+            if (!railTipHover_) ShowRailTip(cur);
         }
     }
 
@@ -4365,24 +4729,29 @@ private:
         return card;
     }
 
-    /** 一批缩略图后台顺序下载缓存，逐张回填到卡片 Image */
+    /** 一批缩略图后台取缓存（4 路并发提速），UI 经 ThumbScheduler 逐步解码回填卡片 */
     void StartThumbLoad(std::vector<MediaThumbRef> refs) {
         if (refs.empty()) return;
         const std::string baseUrl = ctx_.baseUrl;
         const std::string token = ctx_.token;
-        ShellCtx::RunAsync([baseUrl, token, refs] {
-            lrd::LinasApi api(baseUrl);
-            api.setToken(token);
-            std::string ticket;
-            api.ticket(ticket);
-            for (const auto& r : refs) {
-                const std::string path = FetchThumb(api, ticket, r.item);
-                if (path.empty()) continue;
-                xamlui::Dispatcher::instance().beginInvoke([r, path] {
-                    if (auto img = r.img.lock()) img->loadFromFile(path);
-                });
-            }
-        }, [] {});
+        constexpr int kWorkers = 4;
+        const int n = static_cast<int>(refs.size());
+        for (int w = 0; w < kWorkers && w < n; ++w) {
+            ShellCtx::RunAsync([baseUrl, token, refs, n, w] {
+                lrd::LinasApi api(baseUrl);
+                api.setToken(token);
+                std::string ticket;
+                api.ticket(ticket);
+                for (int i = w; i < n; i += kWorkers) {
+                    const auto& r = refs[static_cast<size_t>(i)];
+                    const std::string path = FetchThumb(api, ticket, r.item);
+                    if (path.empty()) continue;
+                    xamlui::Dispatcher::instance().beginInvoke([r, path] {
+                        ThumbScheduler().push(r.img, path);
+                    });
+                }
+            }, [] {});
+        }
     }
 
     /** 列表视图追加行（轻量，直接渲染取回区间） */
