@@ -3554,18 +3554,39 @@ function videoToolbar(status) {
   const tabs = views.map(([v, t]) =>
     `<button type="button" class="vtab${v === videoState.view ? ' active' : ''}"` +
       ` data-vview="${v}">${esc(t)}</button>`).join('');
+  const rootText = videoState.rootPath || '';
+  const rootChip = rootText
+    ? `<button id="vRootBack" class="vroot-chip" type="button" title="清除路径筛选：${esc(rootText)}">` +
+        `<span class="vroot-text">${esc(rootText)}</span>` +
+        '<span class="vroot-x" aria-hidden="true">✕</span>' +
+      '</button>'
+    : '';
   return '<div class="toolbar files-bar video-bar">' +
-    '<div class="vview-tabs" role="tablist" aria-label="影视视图">' + tabs + '</div>' +
-    '<span class="muted">' + (status.scanning
-      ? `扫描中… ${status.progress}%` : `电影 ${status.movies} · 剧集 ${status.episodes} 集`) + '</span>' +
-    '<span class="muted" id="vScrapeStatus"></span>' +
-    (videoState.series ? '<button id="vBack">返回剧集列表</button>' : '') +
-    (videoState.rootPath ? '<button id="vRootBack">清除路径筛选</button>' : '') +
-    '<div class="vsearch-wrap">' +
-      '<input id="vSearch" class="vsearch" placeholder="搜索片名/剧名" value="' +
-        esc(videoState.q || '') + '">' +
+    '<div class="video-top">' +
+      '<div class="vview-tabs" role="tablist" aria-label="影视视图">' + tabs + '</div>' +
+      '<div class="vtoolbar-controls">' +
+        (status.scanning ? '<span class="vtool-note">扫描中…</span>' : '') +
+        '<span class="vtool-note" id="vScrapeStatus"></span>' +
+        (videoState.series ? '<button id="vBack" class="vchip-btn" type="button">返回剧集</button>' : '') +
+        rootChip +
+        '<div class="vsearch-wrap">' +
+          '<input id="vSearch" class="vsearch" placeholder="搜索片名/剧名" value="' +
+            esc(videoState.q || '') + '">' +
+        '</div>' +
+        '<div class="vmore-wrap">' +
+          '<button id="vMoreActions" class="vmore-btn" type="button" title="更多操作" ' +
+            'aria-haspopup="true" aria-expanded="false">…</button>' +
+          '<div id="vActionsMenu" class="vmore-menu" hidden>' +
+            '<button type="button" data-vaction="rescan">重新扫描</button>' +
+            '<button type="button" data-vaction="scrape" ' +
+              'title="从 TMDB / Bangumi 拉取片名、简介、评分与海报">刮削元数据</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
     '</div>' +
-    '<div class="vmore-wrap">' +
+    '<div class="vgenre-tabs" id="vGenreTabs" role="tablist" aria-label="视频类型">' +
+      '<span class="muted">类型加载中…</span></div>' +
+    '</div>';
       '<button id="vMoreActions" class="vmore-btn" type="button" title="更多操作" ' +
         'aria-haspopup="true" aria-expanded="false">…</button>' +
       '<div id="vActionsMenu" class="vmore-menu" hidden>' +

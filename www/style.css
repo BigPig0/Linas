@@ -2779,11 +2779,22 @@ table.mount-files td.name > .file-name { display: inline-block;
 html[data-mode="dark"] #spTimeline .sp-rail-line { background: rgba(255,255,255,.18); }
 
 /* 影视视图 Tab / 类型标签 / 更多操作 */
-.video-bar { align-items: center; }
-.vview-tabs, .vgenre-tabs {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
-  min-width: 100%; margin-bottom: 2px;
+.video-bar { display: block; }
+.video-top {
+  display: flex; align-items: center; gap: 8px;
+  flex-wrap: nowrap; min-width: 0; margin-bottom: 4px;
 }
+.vview-tabs {
+  display: flex; flex-wrap: nowrap; align-items: center; gap: 6px;
+  flex: 1 1 auto; min-width: 0; margin: 0; overflow-x: auto;
+  scrollbar-width: none;
+}
+.vview-tabs::-webkit-scrollbar { display: none; }
+.vtoolbar-controls {
+  display: flex; flex-wrap: nowrap; align-items: center; gap: 8px;
+  margin-left: auto; flex: 0 0 auto; min-width: 0;
+}
+.vtool-note { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .vtab, .vgenre-tab {
   padding: 5px 11px; border: 1px solid var(--line); border-radius: 15px;
   background: var(--card); color: var(--text); font-size: 12.5px;
@@ -2795,8 +2806,31 @@ html[data-mode="dark"] #spTimeline .sp-rail-line { background: rgba(255,255,255,
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   border-color: var(--accent); color: var(--accent); font-weight: 600;
 }
-.vgenre-tabs { min-width: 0; margin: -4px 0 0; }
-.vmore-wrap { position: relative; margin-left: auto; }
+.vgenre-tabs {
+  display: flex; flex-wrap: nowrap; align-items: center; gap: 6px;
+  min-width: 0; margin: 0; overflow-x: auto; scrollbar-width: none;
+}
+.vgenre-tabs::-webkit-scrollbar { display: none; }
+.vmore-wrap { position: relative; flex: 0 0 auto; }
+.vchip-btn {
+  height: 30px; padding: 4px 10px; border-radius: 15px; font-size: 12.5px;
+  white-space: nowrap;
+}
+.vroot-chip {
+  display: inline-flex; align-items: center; gap: 7px;
+  max-width: min(260px, 28vw); height: 30px; padding: 3px 6px 3px 10px;
+  border-radius: 15px; border-color: color-mix(in srgb, var(--danger) 38%, var(--line));
+  color: var(--danger); background: color-mix(in srgb, var(--danger) 7%, var(--card));
+}
+.vroot-text {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 12.5px;
+}
+.vroot-x {
+  width: 17px; height: 17px; flex: 0 0 auto; display: grid; place-items: center;
+  border-radius: 50%; background: var(--danger); color: #fff;
+  font-size: 10px; line-height: 1;
+}
 .vmore-btn {
   width: 30px; height: 30px; padding: 0; border-radius: 8px; font-size: 16px;
   line-height: 1; letter-spacing: 1px;
@@ -2817,16 +2851,13 @@ html[data-mode="dark"] #spTimeline .sp-rail-line { background: rgba(255,255,255,
 .vmore-menu button:hover { background: var(--bg-soft); color: var(--accent); }
 
 @media (max-width: 720px) {
-  .vview-tabs, .vgenre-tabs { overflow-x: auto; flex-wrap: nowrap;
-    scrollbar-width: none; padding-bottom: 2px; }
-  .vview-tabs::-webkit-scrollbar, .vgenre-tabs::-webkit-scrollbar { display: none; }
-  .vmore-wrap { margin-left: 0; }
+  .vsearch { width: clamp(104px, 22vw, 150px); }
+  .vroot-chip { max-width: 32vw; }
 }
 
 /* 影视工具栏：搜索与更多操作靠右，高度对齐分类 Tab */
 .vsearch-wrap { margin-left: auto; }
 .vsearch {
   height: 30px; min-height: 30px; padding: 4px 10px; border-radius: 15px;
-  min-width: 220px; font-size: 12.5px; line-height: 1;
+  width: clamp(130px, 18vw, 220px); font-size: 12.5px; line-height: 1;
 }
-.vmore-wrap { margin-left: 0; }
