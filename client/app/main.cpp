@@ -558,6 +558,7 @@ private:
                 m_shownTag = tag;
                 m_ctx.content = existing->second.scroll;
                 existing->second.scroll->setVisibility(Visibility::Visible);
+                linas::OnMediaPageVisible(tag == "media");
             }
             return;
         }
@@ -598,6 +599,7 @@ private:
         else if (tag == "system" || tag == "settings") linas::ShowSystem(m_ctx);
         else if (tag == "audit") linas::ShowAudit(m_ctx);
         slot.built = true;
+        linas::OnMediaPageVisible(tag == "media");
     }
 
     void probePermissions() {

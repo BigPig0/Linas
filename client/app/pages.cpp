@@ -2617,6 +2617,9 @@ public:
         page->setOrientation(Orientation::Vertical);
         page->setSpacing(10);
         page->setMargin(Thickness(24.0f));
+        ClosePromptDialog();
+        CloseDedupDialog();
+        RemoveRail();
 
         // ---- 头部（同 web drive-head）：图标 + 位置标题 + 分组/上传/创建文件夹/重复文件 ----
         auto head = std::make_shared<Grid>();
@@ -2637,10 +2640,23 @@ public:
         hleft->add(std::static_pointer_cast<Element>(glyph));
         auto tcol = std::make_shared<StackPanel>();
         tcol->setOrientation(Orientation::Vertical);
-        locTitle_ = MakeText("全部 ▾", 20);
-        locTitle_->setToolTip("点击切换位置（全部 / 相册 / 收藏 / 图库）");
-        locTitle_->MouseDown += [this](Object&, MouseEventArgs&) { CycleLocation(); };
-        tcol->add(std::static_pointer_cast<Element>(locTitle_));
+        locBox_ = std::make_shared<ComboBox>();
+        locBox_->setWidth(170);
+        locBox_->setFontSize(15);
+        for (const auto& label : locLabels_) locBox_->addItem(label);
+        locBox_->setSelectedIndex(0);
+        locBox_->SelectionChanged += [this](Object&, EventArgs&) {
+            const int index = locBox_->selectedIndex();
+            if (index < 0 || index >= static_cast<int>(locKeys_.size())) return;
+            locKey_ = locKeys_[static_cast<size_t>(index)];
+            albumKey_.clear();
+            albumLabel_.clear();
+            q_.clear();
+            if (qBox_) qBox_->setText("");
+            UpdateHeader();
+            Reload();
+        };
+        tcol->add(std::static_pointer_cast<Element>(locBox_));
         locSub_ = MakeMuted("全部", 11);
         tcol->add(std::static_pointer_cast<Element>(locSub_));
         hleft->add(std::static_pointer_cast<Element>(tcol));
@@ -2695,12 +2711,12 @@ public:
         upBtn_->setIsEnabled(false);
         Grid::setColumn(upBtn_.get(), 0);
         bgrid->add(std::static_pointer_cast<Element>(upBtn_));
-        crumb_ = MakeText("全部", 14);
-        crumb_->setVerticalAlignment(VerticalAlignment::Center);
-        crumb_->setTextWrapping(render::TextWrapping::NoWrap);
-        crumb_->setTextTrimming(render::TextTrimming::CharacterEllipsis);
-        Grid::setColumn(crumb_.get(), 1);
-        bgrid->add(std::static_pointer_cast<Element>(crumb_));
+        crumbBar_ = std::make_shared<StackPanel>();
+        crumbBar_->setOrientation(Orientation::Horizontal);
+        crumbBar_->setSpacing(6);
+        crumbBar_->setVerticalAlignment(VerticalAlignment::Center);
+        Grid::setColumn(crumbBar_.get(), 1);
+        bgrid->add(std::static_pointer_cast<Element>(crumbBar_));
         auto tools = std::make_shared<StackPanel>();
         tools->setOrientation(Orientation::Horizontal);
         tools->setSpacing(8);
@@ -2708,6 +2724,9 @@ public:
         qBox_->setWidth(200);
         qBox_->setPlaceholderText("搜索文件名前缀…");
         qBox_->setText(q_);
+        qBox_->MouseDown += [this](Object&, MouseEventArgs&) {
+            FocusManager::setFocus(qBox_.get());
+        };
         qBox_->KeyDown += [this](Object&, KeyEventArgs& e) {
             if (e.key() == xamlui::Key::Return) {
                 q_ = qBox_->text();
@@ -2774,7 +2793,10 @@ public:
             pageScroll_ = ps;
             std::weak_ptr<MediaPage> weak = shared_from_this();
             ps->ViewChanged += [weak](Object&, EventArgs&) {
-                if (auto p = weak.lock()) p->OnReachEnd();
+                if (auto p = weak.lock()) {
+                    p->OnReachEnd();
+                    p->UpdateRail();
+                }
             };
         }
 
@@ -2783,12 +2805,18 @@ public:
         LoadLibs();
     }
 
+    /** 窗口切页通知：单页右侧标尺跟随页面显隐 */
+    void SetPageVisible(bool visible) {
+        pageVisible_ = visible;
+        SyncRailVisibility();
+    }
+
 private:
     ShellCtx& ctx_;
-    std::shared_ptr<ComboBox> byBox_, orderBox_;
+    std::shared_ptr<ComboBox> byBox_, orderBox_, locBox_;
     std::shared_ptr<TextBox> qBox_;
-    std::shared_ptr<TextBlock> crumb_, status_, locTitle_, locSub_, glyphText_;
-    std::shared_ptr<StackPanel> body_;
+    std::shared_ptr<TextBlock> status_, locSub_, glyphText_;
+    std::shared_ptr<StackPanel> crumbBar_, body_;
     std::shared_ptr<Button> upBtn_, viewBtn_, layBtn_, mkdirBtn_, dedupBtn_;
     std::shared_ptr<MediaLightbox> lightbox_;
     std::vector<long long> libIds_;
@@ -2823,6 +2851,13 @@ private:
     std::vector<std::pair<std::string, std::weak_ptr<CheckBox>>> dedupChecks_;
     bool dedupConfirmDelete_ = false;
     std::function<void(const std::string&)> onPromptOk_;
+    // 单页右侧时间轴标尺（同 web spTimeline）
+    std::shared_ptr<Grid> railOverlay_, railTrack_;
+    std::shared_ptr<Border> railThumb_, railBubble_;
+    std::shared_ptr<TextBlock> railBubbleText_;
+    std::vector<std::shared_ptr<Border>> railTicks_;
+    bool railDragging_ = false;
+    bool pageVisible_ = true;
 
     static constexpr int kPage = 60;     // 每页拉取条数（同 web offset 分页）
     static constexpr int kChunk = 24;    // 每批渲染卡片数
@@ -2830,9 +2865,11 @@ private:
     /** 单页模式的一个分组段（同 web renderSingleGroups 的 section） */
     struct SingleSection {
         lrd::LinasApi::MediaAlbum g;
+        std::shared_ptr<Grid> header;       // 分组头（测量高度用）
         std::shared_ptr<StackPanel> body;   // 段内容（网格 + 提示）
         std::shared_ptr<TextBlock> ph;      // 占位（向下滚动加载…）
         std::shared_ptr<TextBlock> hint;
+        float phH = 0.0f;
         int loaded = 0;
         bool loading = false;
         bool done = false;
@@ -2857,16 +2894,67 @@ private:
 
     void UpdateHeader() {
         const std::string label = LocLabel();
-        if (locTitle_) locTitle_->setText(label + " ▾");
         if (locSub_) locSub_->setText(label);
         if (glyphText_) glyphText_->setText(IsFavMode() ? "★" : "相");
-        if (crumb_) {
-            std::string text = label;
-            if (!q_.empty())
-                text += " › 搜索「" + q_ + "」";
-            else if (!albumKey_.empty())
-                text += " › " + (albumLabel_.empty() ? albumKey_ : albumLabel_);
-            crumb_->setText(text);
+        if (locBox_) {
+            for (size_t i = 0; i < locKeys_.size(); ++i)
+                if (locKeys_[i] == locKey_) {
+                    locBox_->setSelectedIndex(static_cast<int>(i));
+                    break;
+                }
+        }
+        // 面包屑逐级可点（同 web data-mcrumb）：位置 / 相册 / 搜索
+        if (crumbBar_) {
+            crumbBar_->clear();
+            auto addCrumb = [this](const std::string& text, bool link,
+                                   Color color, std::function<void()> onClick) {
+                auto tb = MakeText(text, 14, color);
+                tb->setVerticalAlignment(VerticalAlignment::Center);
+                tb->setTextWrapping(render::TextWrapping::NoWrap);
+                auto hit = std::make_shared<Border>();
+                hit->setPadding(Thickness(4.0f, 2.0f, 4.0f, 2.0f));
+                hit->setCornerRadius(4.0f);
+                hit->setVerticalAlignment(VerticalAlignment::Center);
+                hit->setChild(std::static_pointer_cast<Element>(tb));
+                if (link && onClick) {
+                    hit->setBackground(Color::fromArgb(0x01000000));
+                    hit->setToolTip("点击跳转");
+                    hit->MouseDown += [onClick](Object&, MouseEventArgs&) {
+                        // 延后到事件分发结束再重建面包屑/页面
+                        xamlui::Dispatcher::instance().beginInvoke(
+                            [onClick] { onClick(); });
+                    };
+                }
+                crumbBar_->add(std::static_pointer_cast<Element>(hit));
+            };
+            auto addSep = [this] {
+                auto sep = MakeText("›", 14, Color::fromRgb(0x9CA3AF));
+                sep->setVerticalAlignment(VerticalAlignment::Center);
+                crumbBar_->add(std::static_pointer_cast<Element>(sep));
+            };
+            addCrumb(label, true, Color::fromRgb(0x1F2937), [this] {
+                albumKey_.clear();
+                albumLabel_.clear();
+                q_.clear();
+                if (qBox_) qBox_->setText("");
+                UpdateHeader();
+                Reload();
+            });
+            if (!albumKey_.empty()) {
+                addSep();
+                addCrumb(albumLabel_.empty() ? albumKey_ : albumLabel_, true,
+                         Color::fromRgb(0x2563EB), [this] {
+                             q_.clear();
+                             if (qBox_) qBox_->setText("");
+                             UpdateHeader();
+                             Reload();
+                         });
+            }
+            if (!q_.empty()) {
+                addSep();
+                addCrumb("搜索「" + q_ + "」", false,
+                         Color::fromRgb(0x2563EB), nullptr);
+            }
         }
         if (upBtn_)
             upBtn_->setIsEnabled(!albumKey_.empty() || !q_.empty());
@@ -2875,23 +2963,6 @@ private:
                 locKey_.rfind("lib:", 0) == 0 && locKey_ != "lib:0";
             mkdirBtn_->setIsEnabled(isLib);
         }
-    }
-
-    /** 位置标题点击：循环切换 全部/相册/收藏/图库（同 web 位置下拉） */
-    void CycleLocation() {
-        if (locKeys_.empty()) return;
-        size_t i = 0;
-        for (size_t k = 0; k < locKeys_.size(); ++k)
-            if (locKeys_[k] == locKey_) {
-                i = k;
-                break;
-            }
-        i = (i + 1) % locKeys_.size();
-        locKey_ = locKeys_[i];
-        albumKey_.clear();
-        albumLabel_.clear();
-        UpdateHeader();
-        Reload();
     }
 
     /** 上一级：搜索中→清搜索；相册内容→回相册列表（同 web mediaUp） */
@@ -3381,6 +3452,7 @@ private:
                         libIds_.push_back(lib.id);
                         locKeys_.push_back("lib:" + std::to_string(lib.id));
                         locLabels_.push_back(lib.name);
+                        if (locBox_) locBox_->addItem(lib.name);
                     }
                     UpdateHeader();
                 });
@@ -3460,6 +3532,7 @@ private:
         chunks_.reset();
         singleMode_ = false;
         sections_.clear();
+        RemoveRail();
         body_->clear();
         body_->add(std::static_pointer_cast<Element>(MakeMuted("加载中…", 12)));
         if (status_) status_->setText("");
@@ -3713,11 +3786,13 @@ private:
                         body->setSpacing(8);
                         sec->body = body;
                         auto head = p->BuildGroupHead(*sec);
+                        sec->header = head;
                         // 占位高度：按条数估算（同 web estHeight），滚动条比例真实
                         const int rows =
                             (static_cast<int>(g.count) + 4) / 5;
                         const int ph =
                             std::min(1800, std::max(60, rows * 166));
+                        sec->phH = static_cast<float>(ph);
                         auto phT = MakeMuted("向下滚动加载…", 12);
                         phT->setHorizontalAlignment(HorizontalAlignment::Center);
                         phT->setHeight(static_cast<float>(ph - 30));
@@ -3736,7 +3811,9 @@ private:
                     p->onReachEnd_ = [pweak = std::weak_ptr<MediaPage>(p)] {
                         if (auto pp = pweak.lock()) pp->PumpSingle();
                     };
+                    p->BuildRail();
                     p->PumpSingle();
+                    p->UpdateRail();
                 });
         }, [] {});
     }
@@ -3771,32 +3848,41 @@ private:
                 if (body) body->setVisibility(Visibility::Collapsed);
             }
             PumpSingle();
+            UpdateRail();
         };
         return head;
     }
 
-    /** 滚动泵：顺序加载最近的未完成分组（未折叠），近底或首个分组时触发 */
+    /** 页面内容区顶部到分组列表的偏移估算（margin24 + 头部62 + 10 + 工具栏46 + 10 + 状态18 + 10） */
+    static constexpr float kBodyTop = 180.0f;
+
+    /** 滚动泵：按分组实际/占位高度定位，加载进视口（含 800px 预载）的未完成分组（同 web IntersectionObserver ±700px） */
     void PumpSingle() {
-        if (!singleMode_ || pumping_) return;
+        if (!singleMode_ || sections_.empty()) return;
+        auto ps = pageScroll_.lock();
+        if (!ps) return;
+        const float until = ps->verticalOffset() + ps->viewportHeight() + 800.0f;
+        float y = kBodyTop;
         for (size_t i = 0; i < sections_.size(); ++i) {
             auto& s = sections_[i];
-            if (s->done || s->loading) continue;
-            if (collapsed_.count(s->g.key)) continue;
-            if (i != 0 && !NearPageEnd()) return;
-            EnsureSection(static_cast<int>(i));
-            return;
+            const float headH = s->header ? s->header->actualHeight() : 22.0f;
+            float bodyH = 0.0f;
+            if (s->body) bodyH = s->body->actualHeight();
+            if (bodyH <= 1.0f && !s->done) bodyH = s->phH;   // 未布局/被占位时用估算
+            if (y <= until && !s->done && !s->loading &&
+                !collapsed_.count(s->g.key)) {
+                EnsureSection(static_cast<int>(i));
+            }
+            y += headH + 10.0f + bodyH + 10.0f;
+            if (y > until + 4000.0f) break;
         }
     }
 
-    /** 取一个分组的一页条目（120/页，同 web pageSize），取完链式续泵 */
+    /** 取一个分组的一页条目（120/页，同 web pageSize）；占位保留到数据到达，避免滚动跳动 */
     void EnsureSection(int idx) {
         auto& s = sections_[static_cast<size_t>(idx)];
         if (s->loading || s->done) return;
         s->loading = true;
-        if (s->ph) {
-            if (auto body = s->body) body->remove(s->ph.get());
-            s->ph = nullptr;
-        }
         const std::string baseUrl = ctx_.baseUrl;
         const std::string token = ctx_.token;
         const std::string by = by_, order = order_;
@@ -3819,11 +3905,18 @@ private:
                         auto p = weak.lock();
                         if (!p || gen != p->gen_ || !p->singleMode_) return;
                         sec->loading = false;
+                        if (sec->ph) {
+                            if (auto body = sec->body)
+                                body->remove(sec->ph.get());
+                            sec->ph = nullptr;
+                        }
                         if (!ok) {
+                            sec->done = true;
                             sec->hint = MakeMuted("加载失败：" + e, 12);
                             if (auto body = sec->body)
                                 body->add(std::static_pointer_cast<Element>(
                                     sec->hint));
+                            p->UpdateRail();
                             return;
                         }
                         const int base = static_cast<int>(p->items_.size());
@@ -3851,6 +3944,7 @@ private:
                         if (auto body = sec->body)
                             body->add(std::static_pointer_cast<Element>(sec->hint));
                         p->StartThumbLoad(std::move(refs));
+                        p->UpdateRail();
                         p->PumpSingle();
                     });
             },
@@ -3879,6 +3973,157 @@ private:
             grid->add(std::static_pointer_cast<Element>(card));
         }
         return grid;
+    }
+
+    // ---- 单页右侧时间轴标尺（同 web spTimeline：竖线 + 每组刻度 + 拖动定位 + 气泡）----
+    void BuildRail() {
+        RemoveRail();
+        auto rootGrid = std::dynamic_pointer_cast<Grid>(
+            ctx_.window ? ctx_.window->content() : nullptr);
+        if (!rootGrid) return;
+        railOverlay_ = std::make_shared<Grid>();
+        railOverlay_->setHorizontalAlignment(HorizontalAlignment::Stretch);
+        railOverlay_->setVerticalAlignment(VerticalAlignment::Stretch);
+        Grid::setColumn(railOverlay_.get(), 1);
+        railOverlay_->setMargin(Thickness(0.0f, 16.0f, 0.0f, 16.0f));
+        railTrack_ = std::make_shared<Grid>();
+        railTrack_->setWidth(30);
+        railTrack_->setHorizontalAlignment(HorizontalAlignment::Right);
+        railTrack_->setVerticalAlignment(VerticalAlignment::Stretch);
+        auto line = std::make_shared<Border>();
+        line->setWidth(3);
+        line->setCornerRadius(2.0f);
+        line->setBackground(Color::fromArgb(0x33000000));
+        line->setHorizontalAlignment(HorizontalAlignment::Center);
+        line->setVerticalAlignment(VerticalAlignment::Stretch);
+        line->setMargin(Thickness(0.0f, 8.0f, 0.0f, 8.0f));
+        railTrack_->add(std::static_pointer_cast<Element>(line));
+        railTicks_.clear();
+        for (size_t i = 0; i < sections_.size(); ++i) {
+            auto tick = std::make_shared<Border>();
+            tick->setWidth(12);
+            tick->setHeight(2);
+            tick->setCornerRadius(1.0f);
+            tick->setBackground(Color::fromArgb(0x88555F6D));
+            tick->setHorizontalAlignment(HorizontalAlignment::Center);
+            tick->setVerticalAlignment(VerticalAlignment::Top);
+            railTrack_->add(std::static_pointer_cast<Element>(tick));
+            railTicks_.push_back(tick);
+        }
+        railThumb_ = std::make_shared<Border>();
+        railThumb_->setWidth(14);
+        railThumb_->setHeight(14);
+        railThumb_->setCornerRadius(7.0f);
+        railThumb_->setBackground(Color::fromRgb(0x4F8CFF));
+        railThumb_->setHorizontalAlignment(HorizontalAlignment::Center);
+        railThumb_->setVerticalAlignment(VerticalAlignment::Top);
+        railTrack_->add(std::static_pointer_cast<Element>(railThumb_));
+        railOverlay_->add(std::static_pointer_cast<Element>(railTrack_));
+        railBubble_ = std::make_shared<Border>();
+        railBubble_->setBackground(Color::fromArgb(0xDD111827));
+        railBubble_->setCornerRadius(8.0f);
+        railBubble_->setPadding(Thickness(10.0f, 5.0f, 10.0f, 5.0f));
+        railBubble_->setHorizontalAlignment(HorizontalAlignment::Right);
+        railBubble_->setVerticalAlignment(VerticalAlignment::Top);
+        railBubble_->setMargin(Thickness(0.0f, 0.0f, 44.0f, 0.0f));
+        railBubble_->setVisibility(Visibility::Collapsed);
+        railBubbleText_ = MakeText("", 12, Color::fromRgb(0xFFFFFF));
+        railBubble_->setChild(std::static_pointer_cast<Element>(railBubbleText_));
+        railOverlay_->add(std::static_pointer_cast<Element>(railBubble_));
+        railTrack_->MouseDown += [this](Object&, MouseEventArgs& e) {
+            railDragging_ = true;
+            SeekRail(e.getPosition(railTrack_.get()).y);
+        };
+        railTrack_->MouseMove += [this](Object&, MouseEventArgs& e) {
+            if (railDragging_) SeekRail(e.getPosition(railTrack_.get()).y);
+        };
+        railTrack_->MouseUp += [this](Object&, MouseEventArgs&) {
+            railDragging_ = false;
+            if (railBubble_) railBubble_->setVisibility(Visibility::Collapsed);
+        };
+        railTrack_->MouseLeave += [this](Object&, MouseEventArgs&) {
+            if (railDragging_) {
+                railDragging_ = false;
+                if (railBubble_) railBubble_->setVisibility(Visibility::Collapsed);
+            }
+        };
+        rootGrid->add(std::static_pointer_cast<Element>(railOverlay_));
+        SyncRailVisibility();
+    }
+
+    void RemoveRail() {
+        if (railOverlay_) {
+            if (auto rootGrid = std::dynamic_pointer_cast<Grid>(
+                    ctx_.window ? ctx_.window->content() : nullptr))
+                rootGrid->remove(railOverlay_.get());
+        }
+        railOverlay_.reset();
+        railTrack_.reset();
+        railThumb_.reset();
+        railBubble_.reset();
+        railBubbleText_.reset();
+        railTicks_.clear();
+        railDragging_ = false;
+    }
+
+    void SyncRailVisibility() {
+        if (railOverlay_)
+            railOverlay_->setVisibility(singleMode_ && pageVisible_
+                                           ? Visibility::Visible
+                                           : Visibility::Collapsed);
+    }
+
+    void UpdateRail() {
+        if (!railOverlay_ || !singleMode_ || sections_.empty()) return;
+        auto ps = pageScroll_.lock();
+        if (!ps || !railTrack_ || !railThumb_) return;
+        const float H = railTrack_->actualHeight();
+        if (H <= 10.0f) return;
+        const float scrollTop = ps->verticalOffset();
+        const float vh = ps->viewportHeight();
+        const float ext = ps->extentHeight();
+        const float maxScroll = ext - vh > 1.0f ? ext - vh : 1.0f;
+        float y = kBodyTop;
+        int cur = 0;
+        for (size_t i = 0; i < sections_.size(); ++i) {
+            const auto& s = sections_[i];
+            const float frac = std::min(std::max(y / maxScroll, 0.0f), 1.0f);
+            if (i < railTicks_.size() && railTicks_[i]) {
+                railTicks_[i]->setMargin(
+                    Thickness(0.0f, frac * H - 1.0f, 0.0f, 0.0f));
+            }
+            if (y <= scrollTop + 80.0f) cur = static_cast<int>(i);
+            const float headH = s->header ? s->header->actualHeight() : 22.0f;
+            float bodyH = s->body ? s->body->actualHeight() : 0.0f;
+            if (bodyH <= 1.0f && !s->done) bodyH = s->phH;
+            y += headH + 10.0f + bodyH + 10.0f;
+        }
+        const float tfrac =
+            std::min(std::max(scrollTop / maxScroll, 0.0f), 1.0f);
+        railThumb_->setMargin(Thickness(0.0f, tfrac * H - 7.0f, 0.0f, 0.0f));
+        if (railDragging_ && railBubble_ && railBubbleText_) {
+            const auto& g = sections_[static_cast<size_t>(cur)]->g;
+            railBubbleText_->setText(
+                (g.label.empty() ? g.key : g.label) + " · " +
+                std::to_string(g.count) + " 项（" + std::to_string(cur + 1) +
+                "/" + std::to_string(sections_.size()) + "）");
+            railBubble_->setMargin(
+                Thickness(0.0f, tfrac * H - 12.0f, 44.0f, 0.0f));
+            railBubble_->setVisibility(Visibility::Visible);
+        }
+    }
+
+    void SeekRail(float y) {
+        auto ps = pageScroll_.lock();
+        if (!ps || !railTrack_) return;
+        const float H = railTrack_->actualHeight();
+        if (H <= 10.0f) return;
+        const float frac = std::min(std::max(y / H, 0.0f), 1.0f);
+        const float vh = ps->viewportHeight();
+        const float maxScroll =
+            ps->extentHeight() - vh > 1.0f ? ps->extentHeight() - vh : 1.0f;
+        ps->changeView(0.0f, frac * maxScroll);
+        UpdateRail();
     }
 
     bool NearPageEnd() const {
@@ -4142,6 +4387,11 @@ void ShowMedia(ShellCtx& ctx) {
     auto& slot = MediaPage::Slot();
     if (!slot) slot = std::make_shared<MediaPage>(ctx);
     slot->Build();
+}
+
+void OnMediaPageVisible(bool visible) {
+    auto& slot = MediaPage::Slot();
+    if (slot) slot->SetPageVisible(visible);
 }
 
 // ============ 视频 / 音乐（同一接口不同 kind） ============

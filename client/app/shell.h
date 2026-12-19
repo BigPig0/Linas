@@ -61,6 +61,8 @@ void ShowFiles(ShellCtx& ctx);
 void ShowTrash(ShellCtx& ctx);
 void ShowShares(ShellCtx& ctx);
 void ShowMedia(ShellCtx& ctx);
+/** 当前页是否为相册页（供窗口层叠加控件如右侧时间轴显隐） */
+void OnMediaPageVisible(bool visible);
 void ShowVideos(ShellCtx& ctx);
 void ShowMusic(ShellCtx& ctx);
 void ShowDownloads(ShellCtx& ctx);
