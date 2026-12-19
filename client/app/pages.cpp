@@ -26,6 +26,7 @@
 #include <ctime>
 #include <deque>
 #include <filesystem>
+#include <mutex>
 #include <set>
 #include <thread>
 
@@ -1964,39 +1965,97 @@ std::string PreviewCachePathOf(const std::string& path, long long mtime,
     return MediaPreviewCacheDir() + "/" + name;
 }
 
-/** 缩略图渐进回填调度：后台并发取图，UI 线程定时每 ~14ms 解码回填一张，
- *  避免一批缩略图在同一帧同时出现（视觉上是逐步显示，同时不卡 UI）。 */
+/** 缩略图渐进加载器：后台有界线程池（最多 4 并发）取缓存，UI 定时每 ~14ms 解码回填一张，
+ *  避免一批缩略图同帧齐出；虚拟化列表按需逐格 request 也安全（不会每格开一个线程）。 */
 struct ThumbApplyScheduler {
-    struct Job {
+    struct PendingDecode {
         std::weak_ptr<Image> img;
         std::string path;
     };
-    std::deque<Job> q;
+    struct FetchJob {
+        std::weak_ptr<Image> img;
+        lrd::LinasApi::MediaItem item;
+        std::string baseUrl;
+        std::string token;
+    };
+    // —— UI 线程字段 ——
+    std::deque<PendingDecode> decodeQ;
     std::shared_ptr<DispatcherQueueTimer> timer;
+    // —— 跨线程字段 ——
+    std::mutex mtx;
+    std::deque<FetchJob> fetchQ;
+    int workers = 0;
+    static constexpr int kMaxWorkers = 4;
+
     void ensureTimer() {
         if (timer) return;
         timer = Dispatcher::instance().createTimer(std::chrono::milliseconds(14));
         timer->Tick += [this](Object&, EventArgs&) { tick(); };
     }
-    void push(std::weak_ptr<Image> img, std::string path) {
-        q.push_back({std::move(img), std::move(path)});
+
+    /** 源：已缓存直接排解码；未缓存进取图队列（有界线程池） */
+    void request(std::weak_ptr<Image> img, const lrd::LinasApi::MediaItem& item,
+                 const std::string& baseUrl, const std::string& token) {
+        const std::string cached = ThumbCachePathOf(item);
+        if (CacheFileUsable(cached)) {
+            pushDecode(std::move(img), cached);
+            return;
+        }
+        bool spawn = false;
+        {
+            std::lock_guard<std::mutex> lk(mtx);
+            fetchQ.push_back({std::move(img), item, baseUrl, token});
+            if (workers < kMaxWorkers) {
+                ++workers;
+                spawn = true;
+            }
+        }
+        if (spawn) {
+            std::thread([this] { workerLoop(); }).detach();
+        }
+    }
+    void pushDecode(std::weak_ptr<Image> img, std::string path) {
+        decodeQ.push_back({std::move(img), std::move(path)});
         ensureTimer();
-        if (timer && q.size() == 1) timer->start();
+        if (timer && decodeQ.size() == 1) timer->start();
+    }
+    void workerLoop() {
+        for (;;) {
+            FetchJob job;
+            {
+                std::lock_guard<std::mutex> lk(mtx);
+                if (fetchQ.empty()) {
+                    --workers;
+                    return;
+                }
+                job = std::move(fetchQ.front());
+                fetchQ.pop_front();
+            }
+            lrd::LinasApi api(job.baseUrl);
+            api.setToken(job.token);
+            std::string ticket;
+            api.ticket(ticket);
+            const std::string path = FetchThumb(api, ticket, job.item);
+            if (path.empty()) continue;
+            Dispatcher::instance().beginInvoke([this, img = job.img, path] {
+                pushDecode(img, path);
+            });
+        }
     }
     void tick() {
-        while (!q.empty()) {
-            Job job = std::move(q.front());
-            q.pop_front();
+        while (!decodeQ.empty()) {
+            PendingDecode job = std::move(decodeQ.front());
+            decodeQ.pop_front();
             if (auto img = job.img.lock()) {
                 img->loadFromFile(job.path);
                 break;
             }
         }
-        if (q.empty() && timer) timer->stop();
+        if (decodeQ.empty() && timer) timer->stop();
     }
 };
 
-/** 单例故意堆上不析构：避免静态退出时销毁 xamlui 定时器（xamlui 退出析构顺序坑） */
+/** 单例故意堆上不析构：避免静态退出时销毁 xamlui 定时器/线程引用 */
 ThumbApplyScheduler& ThumbScheduler() {
     static ThumbApplyScheduler* s = new ThumbApplyScheduler();
     return *s;
@@ -2147,7 +2206,6 @@ public:
             self->OnKey(e);
         };
         BuildStrip();
-        stripScroll_->setContent(std::static_pointer_cast<Element>(stripBody_));
         Grid::setRow(stripScroll_.get(), 1);
         strip->add(std::static_pointer_cast<Element>(stripScroll_));
         auto stripNext = MakeBtn("▼", [self = shared_from_this()] { self->Go(self->index_ + 1); });
@@ -2226,9 +2284,7 @@ private:
     std::chrono::steady_clock::time_point pressT_{};
     std::shared_ptr<Grid> overlay_;
     std::shared_ptr<ScrollViewer> stage_, stripScroll_;
-    std::shared_ptr<StackPanel> stripBody_;
-    std::map<int, std::shared_ptr<Border>> stripCells_;   // 胶卷滑窗内已建缩略格
-    int stripFrom_ = -1, stripTo_ = -1;
+    std::shared_ptr<ItemsRepeater> stripRepeater_;   // 灯箱胶卷：xamlui 虚拟化列表
     std::shared_ptr<Grid> lbRail_, lbRailTrack_;
     std::shared_ptr<Border> lbThumb_, lbTip_;
     std::shared_ptr<TextBlock> lbTipText_;
@@ -2454,8 +2510,9 @@ private:
         }, [] {});
     }
 
-    /** 胶卷缩略格（占位 + 后台取一张缩略图回填） */
-    std::shared_ptr<Border> MakeStripCell(int k) {
+    /** 胶卷缩略格（ItemsRepeater 模板：只物化可见格；每格按需经 ThumbLoader 取缩略图） */
+    std::shared_ptr<FrameworkElement> MakeStripCell(int k) {
+        if (k < 0 || k >= static_cast<int>(items_.size())) return nullptr;
         const auto& m = items_[static_cast<size_t>(k)];
         auto cell = std::make_shared<Border>();
         cell->setWidth(72);
@@ -2463,111 +2520,11 @@ private:
         cell->setCornerRadius(6.0f);
         cell->setBackground(Color::fromRgb(0x23262B));
         cell->setClipToBounds(true);
-        auto ph = MakeText(m.kind == "video" ? "▶" : m.kind == "audio" ? "♪" : "…",
-                           14, Color::fromRgb(0x8A919B));
-        ph->setTextAlignment(render::TextAlignment::Center);
-        ph->setHorizontalAlignment(HorizontalAlignment::Center);
-        ph->setVerticalAlignment(VerticalAlignment::Center);
-        cell->setChild(std::static_pointer_cast<Element>(ph));
-        const int idx = k;
-        cell->MouseDown += [self = shared_from_this(), idx](Object&,
-                                                            MouseEventArgs&) {
-            self->Go(idx);
-        };
-        LoadOneStripThumb(k);
-        return cell;
-    }
-
-    /** 新建一格才取一张缩略图（磁盘缓存命中即回），保持滑窗内预加载数量恒定 */
-    void LoadOneStripThumb(int k) {
-        if (k < 0 || k >= static_cast<int>(items_.size())) return;
-        const std::string baseUrl = ctx_.baseUrl;
-        const std::string token = ctx_.token;
-        const auto item = items_[static_cast<size_t>(k)];
-        std::weak_ptr<MediaLightbox> weak = shared_from_this();
-        ShellCtx::RunAsync([weak, baseUrl, token, item, k] {
-            lrd::LinasApi api(baseUrl);
-            api.setToken(token);
-            std::string ticket;
-            api.ticket(ticket);
-            const std::string file = FetchThumb(api, ticket, item);
-            if (file.empty()) return;
-            xamlui::Dispatcher::instance().beginInvoke([weak, file, k] {
-                auto self = weak.lock();
-                if (!self || !self->overlay_) return;
-                self->ApplyStripThumb(k, file);
-            });
-        }, [] {});
-    }
-
-    void BuildStrip() {
-        stripBody_ = std::make_shared<StackPanel>();
-        stripBody_->setOrientation(Orientation::Vertical);
-        stripBody_->setSpacing(4);
-        stripCells_.clear();
-        stripFrom_ = stripTo_ = -1;
-    }
-
-    /** 同 web lbRenderStrip：以当前项为中心的连续胶卷滑窗（±16；距边 4 张延伸 16；
-     *  距当前 >36 的另一端裁掉）；只新建进入窗口的缩略格，选中项始终滚到中间 */
-    void RenderStrip() {
-        if (!stripBody_ || !stripScroll_ || items_.empty()) return;
-        const int total = static_cast<int>(items_.size());
-        constexpr int CHUNK = 16, EDGE = 4, MAX_BACK = 36;
-        const int i = index_;
-        if (stripFrom_ < 0 || stripTo_ >= total - 1 || stripCells_.empty()) {
-            stripFrom_ = std::max(0, i - CHUNK);
-            stripTo_ = std::min(total - 1, i + CHUNK);
-        } else {
-            if (i > stripTo_ - EDGE) stripTo_ = std::min(total - 1, i + CHUNK);
-            if (i < stripFrom_ + EDGE) stripFrom_ = std::max(0, i - CHUNK);
-            while (stripFrom_ < i - MAX_BACK && stripFrom_ < stripTo_)
-                ++stripFrom_;
-            while (stripTo_ > i + MAX_BACK && stripTo_ > stripFrom_) --stripTo_;
-        }
-        for (auto it = stripCells_.begin(); it != stripCells_.end();) {
-            if (it->first < stripFrom_ || it->first > stripTo_)
-                it = stripCells_.erase(it);
-            else
-                ++it;
-        }
-        stripBody_->clear();
-        for (int k = stripFrom_; k <= stripTo_; ++k) {
-            auto& cell = stripCells_[k];
-            if (!cell) cell = MakeStripCell(k);
-            if (k == i) {
-                cell->setBorderBrush(Color::fromRgb(0x4F8CFF));
-                cell->setBorderThickness(Thickness(2.0f, 2.0f, 2.0f, 2.0f));
-            } else {
-                cell->setBorderThickness(Thickness(0.0f, 0.0f, 0.0f, 0.0f));
-            }
-            stripBody_->add(std::static_pointer_cast<Element>(cell));
-        }
-        // 选中项居中（到顶/到底贴边）
-        constexpr float kCellH = 58.0f, kGap = 4.0f;
-        const float vh = stripScroll_->viewportHeight();
-        const float extent =
-            static_cast<float>(stripTo_ - stripFrom_ + 1) * (kCellH + kGap) - kGap;
-        float target =
-            static_cast<float>(i - stripFrom_) * (kCellH + kGap) - (vh - kCellH) * 0.5f;
-        if (target > extent - vh && extent > vh) target = extent - vh;
-        if (target < 0.0f) target = 0.0f;
-        stripScroll_->changeView(0.0f, target);
-    }
-
-    void ApplyStripThumb(int idx, const std::string& file) {
-        auto it = stripCells_.find(idx);
-        if (it == stripCells_.end() || !it->second) return;
-        auto cell = it->second;
         auto img = std::make_shared<Image>();
         img->setWidth(72);
         img->setHeight(58);
         img->setStretch(Stretch::UniformToFill);
-        const auto& m = items_[static_cast<size_t>(idx)];
-        if (m.kind != "video" && m.kind != "audio") {
-            cell->setChild(std::static_pointer_cast<Element>(img));
-        } else {
-            // 视频/音频保留角标（同 web：封面 + ▶/♪）
+        if (m.kind == "video" || m.kind == "audio") {
             auto box = std::make_shared<Grid>();
             box->add(std::static_pointer_cast<Element>(img));
             auto badge = std::make_shared<Border>();
@@ -2585,8 +2542,79 @@ private:
             badge->setChild(std::static_pointer_cast<Element>(glyph));
             box->add(std::static_pointer_cast<Element>(badge));
             cell->setChild(std::static_pointer_cast<Element>(box));
+        } else {
+            cell->setChild(std::static_pointer_cast<Element>(img));
         }
-        ThumbScheduler().push(img, file);
+        ThumbScheduler().request(img, m, ctx_.baseUrl, ctx_.token);
+        const int idx = k;
+        std::weak_ptr<MediaLightbox> weak = shared_from_this();
+        cell->MouseDown += [weak, idx](Object&, MouseEventArgs&) {
+            if (auto self = weak.lock()) self->Go(idx);
+        };
+        return cell;
+    }
+
+    /** 胶卷：xamlui ItemsRepeater + StackLayout 虚拟化（全部条目做数据源，仅物化视口附近） */
+    void BuildStrip() {
+        auto list = std::make_shared<ObjectList>();
+        for (size_t k = 0; k < items_.size(); ++k)
+            list->add(std::make_shared<String>(std::to_string(k)));
+        auto dt = std::make_shared<DataTemplate>();
+        std::weak_ptr<MediaLightbox> weak = shared_from_this();
+        dt->setContentFactory(
+            [weak](std::shared_ptr<Object> data) -> std::shared_ptr<FrameworkElement> {
+                auto self = weak.lock();
+                if (!self || !data) return nullptr;
+                const int k = std::atoi(data->toString().c_str());
+                return self->MakeStripCell(k);
+            });
+        auto layout = std::make_shared<StackLayout>();
+        layout->setOrientation(Orientation::Vertical);
+        layout->setSpacing(4.0f);
+        stripRepeater_ = std::make_shared<ItemsRepeater>();
+        stripRepeater_->setItemsSource(list);
+        stripRepeater_->setItemTemplate(dt);
+        stripRepeater_->setLayout(layout);
+        stripRepeater_->ElementPrepared += [weak](Object&,
+                                                  ElementPreparedEventArgs& args) {
+            auto self = weak.lock();
+            if (!self || !args.element) return;
+            self->StyleStripCell(args.element, args.index);
+        };
+        stripRepeater_->setVerticalAlignment(VerticalAlignment::Top);
+        stripScroll_->setContent(std::static_pointer_cast<Element>(stripRepeater_));
+    }
+
+    void StyleStripCell(Element* el, int index) {
+        auto cell = dynamic_cast<Border*>(el);
+        if (!cell) return;
+        if (index == index_) {
+            cell->setBorderBrush(Color::fromRgb(0x4F8CFF));
+            cell->setBorderThickness(Thickness(2.0f, 2.0f, 2.0f, 2.0f));
+        } else {
+            cell->setBorderThickness(Thickness(0.0f, 0.0f, 0.0f, 0.0f));
+        }
+    }
+
+    /** 选中项滚到胶卷可视区中间（到顶/到底贴边），并让重复器按新视口物化可见格 */
+    void RenderStrip() {
+        if (!stripRepeater_ || !stripScroll_ || items_.empty()) return;
+        for (size_t i = 0; i < stripRepeater_->childCount(); ++i) {
+            Element* ch = stripRepeater_->childAt(i);
+            if (!ch) continue;
+            const int idx = stripRepeater_->getElementIndex(ch);
+            if (idx >= 0) StyleStripCell(ch, idx);
+        }
+        constexpr float kCellH = 58.0f, kGap = 4.0f;
+        const float vh = stripScroll_->viewportHeight();
+        const float extent =
+            static_cast<float>(items_.size()) * (kCellH + kGap) - kGap;
+        float target =
+            static_cast<float>(index_) * (kCellH + kGap) - (vh - kCellH) * 0.5f;
+        if (target > extent - vh && extent > vh) target = extent - vh;
+        if (target < 0.0f) target = 0.0f;
+        stripScroll_->changeView(0.0f, target);
+        stripRepeater_->invalidateMeasure();
     }
 
     /** 灯箱右侧标尺（对齐相册页标尺）：滚动条式滑块 + 按月分组刻度 + 分组名 tip；点击/拖动定位 */
@@ -3176,6 +3204,7 @@ public:
                 if (auto p = weak.lock()) {
                     p->OnReachEnd();
                     p->UpdateRail();
+                    p->InvalidateSectionRepeaters();
                 }
             };
         }
@@ -3265,6 +3294,7 @@ private:
         std::vector<SingleChunk> chunks;
         bool realized = false;
         float settledH = 0.0f;
+        std::shared_ptr<ItemsRepeater> rep;   // xamlui 虚拟化网格（仅物化可见行）
     };
     std::vector<std::shared_ptr<SingleSection>> sections_;
     bool singleMode_ = false;
@@ -4334,17 +4364,47 @@ private:
         if (!s || s->realized || !s->body) return;
         if (s->chunks.empty() && !s->hint) return;
         s->body->clear();
-        std::vector<MediaThumbRef> refs;
-        for (const auto& c : s->chunks) {
-            if (c.items.empty()) continue;
-            auto grid = BuildGroupGrid(c.items, c.baseIdx, &refs);
-            s->body->add(std::static_pointer_cast<Element>(grid));
+        s->rep.reset();
+        if (!s->chunks.empty()) {
+            // 数据源：本段各 chunk 条目在 items_ 中的全局下标（灯箱索引一致）
+            auto list = std::make_shared<ObjectList>();
+            for (const auto& c : s->chunks)
+                for (size_t i = 0; i < c.items.size(); ++i)
+                    list->add(std::make_shared<String>(
+                        std::to_string(c.baseIdx + static_cast<int>(i))));
+            auto dt = std::make_shared<DataTemplate>();
+            std::weak_ptr<MediaPage> weak = shared_from_this();
+            dt->setContentFactory(
+                [weak](std::shared_ptr<Object> data) -> std::shared_ptr<FrameworkElement> {
+                    auto self = weak.lock();
+                    if (!self || !data) return nullptr;
+                    const int idx = std::atoi(data->toString().c_str());
+                    if (idx < 0 || idx >= static_cast<int>(self->items_.size()))
+                        return nullptr;
+                    const auto item = self->items_[static_cast<size_t>(idx)];
+                    std::weak_ptr<Image> img;
+                    auto card = self->MakeMediaCard(item, idx, &img);
+                    ThumbScheduler().request(img, item, self->ctx_.baseUrl,
+                                             self->ctx_.token);
+                    return card;
+                });
+            auto layout = std::make_shared<UniformGridLayout>();
+            layout->setOrientation(Orientation::Vertical);
+            layout->setMinItemWidth(170.0f);
+            layout->setMinItemHeight(226.0f);
+            layout->setMinRowSpacing(8.0f);
+            layout->setMinColumnSpacing(8.0f);
+            auto rep = std::make_shared<ItemsRepeater>();
+            rep->setItemsSource(list);
+            rep->setItemTemplate(dt);
+            rep->setLayout(layout);
+            s->rep = rep;
+            s->body->add(std::static_pointer_cast<Element>(rep));
         }
         if (s->hint)
             s->body->add(std::static_pointer_cast<Element>(s->hint));
         s->realized = true;
         s->settledH = 0.0f;
-        StartThumbLoad(std::move(refs));
     }
 
     /** 卸载分组为等高占位（滚动高度不变，不触发滚动跳变） */
@@ -4655,6 +4715,12 @@ private:
         UpdateRail();
     }
 
+    /** 滚动后让已挂载分组的虚拟化重复器按新视口重新物化可见卡片 */
+    void InvalidateSectionRepeaters() {
+        for (auto& s : sections_)
+            if (s && s->realized && s->rep) s->rep->invalidateMeasure();
+    }
+
     bool NearPageEnd() const {
         auto ps = pageScroll_.lock();
         if (!ps) return false;
@@ -4683,19 +4749,14 @@ private:
         auto card = std::make_shared<StackPanel>();
         card->setOrientation(Orientation::Vertical);
         card->setSpacing(3);
-        card->setWidth(156);
         auto box = std::make_shared<Grid>();
-        box->setWidth(156);
         box->setHeight(156);
         auto frame = std::make_shared<Border>();
-        frame->setWidth(156);
         frame->setHeight(156);
         frame->setCornerRadius(8.0f);
         frame->setBackground(Color::fromRgb(0xE5E7EB));
         frame->setClipToBounds(true);
         auto img = std::make_shared<Image>();
-        img->setWidth(156);
-        img->setHeight(156);
         img->setStretch(Stretch::UniformToFill);
         frame->setChild(std::static_pointer_cast<Element>(img));
         if (imgOut != nullptr) *imgOut = img;
@@ -4712,7 +4773,6 @@ private:
         box->add(std::static_pointer_cast<Element>(star));
         card->add(std::static_pointer_cast<Element>(box));
         auto cap = MakeText(m.name.empty() ? m.path : m.name, 12);
-        cap->setWidth(156);
         cap->setHeight(34);
         cap->setTextWrapping(render::TextWrapping::Wrap);
         card->add(std::static_pointer_cast<Element>(cap));
@@ -4721,7 +4781,6 @@ private:
         if (m.durationMs > 0)
             metaText += " · " + MediaDurationText(m.durationMs);
         auto meta = MakeMuted(metaText, 10);
-        meta->setWidth(156);
         card->add(std::static_pointer_cast<Element>(meta));
         card->MouseDown += [this, idx](Object&, MouseEventArgs&) {
             OpenLightbox(idx);
@@ -4729,29 +4788,12 @@ private:
         return card;
     }
 
-    /** 一批缩略图后台取缓存（4 路并发提速），UI 经 ThumbScheduler 逐步解码回填卡片 */
+    /** 一批缩略图请求（有界 4 线程取缓存，UI 经 ThumbScheduler 逐步解码回填卡片） */
     void StartThumbLoad(std::vector<MediaThumbRef> refs) {
-        if (refs.empty()) return;
         const std::string baseUrl = ctx_.baseUrl;
         const std::string token = ctx_.token;
-        constexpr int kWorkers = 4;
-        const int n = static_cast<int>(refs.size());
-        for (int w = 0; w < kWorkers && w < n; ++w) {
-            ShellCtx::RunAsync([baseUrl, token, refs, n, w] {
-                lrd::LinasApi api(baseUrl);
-                api.setToken(token);
-                std::string ticket;
-                api.ticket(ticket);
-                for (int i = w; i < n; i += kWorkers) {
-                    const auto& r = refs[static_cast<size_t>(i)];
-                    const std::string path = FetchThumb(api, ticket, r.item);
-                    if (path.empty()) continue;
-                    xamlui::Dispatcher::instance().beginInvoke([r, path] {
-                        ThumbScheduler().push(r.img, path);
-                    });
-                }
-            }, [] {});
-        }
+        for (const auto& r : refs)
+            ThumbScheduler().request(r.img, r.item, baseUrl, token);
     }
 
     /** 列表视图追加行（轻量，直接渲染取回区间） */
