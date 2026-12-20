@@ -375,6 +375,24 @@ data class MountTokenResult(
     val expiresIn: Double = 0.0,
 )
 
+/** `POST /api/mounts/quark/agent/start`：夸克公共应用授权会话（url 为夸克授权页）。 */
+@Serializable
+data class QuarkAgentStartResult(
+    val session: String = "",
+    val url: String = "",
+    val deviceId: String = "",
+)
+
+/** `GET /api/mounts/quark/agent/poll?session=`：status = waiting|ok|expired|error。 */
+@Serializable
+data class QuarkAgentPollResult(
+    val status: String = "",
+    val refreshToken: String = "",
+    val accessToken: String = "",
+    val deviceId: String = "",
+    val detail: String = "",
+)
+
 @Serializable
 internal data class AliyunTokenBody(
     val clientId: String,

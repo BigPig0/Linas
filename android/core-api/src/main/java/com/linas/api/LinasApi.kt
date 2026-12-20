@@ -1175,6 +1175,22 @@ class LinasApi(
         )
     }
 
+    /** 夸克公共应用授权：开始会话（返回 session 与授权页 url，无需 AppID/SignKey）。 */
+    suspend fun mountQuarkAgentStart(): QuarkAgentStartResult = io {
+        json.decodeFromString(
+            http.execute(http.buildRequest("/api/mounts/quark/agent/start", "POST", EMPTY_JSON))
+        )
+    }
+
+    /** 夸克公共应用授权：轮询结果（waiting / ok / expired / error）。 */
+    suspend fun mountQuarkAgentPoll(session: String): QuarkAgentPollResult = io {
+        json.decodeFromString(
+            http.execute(
+                http.buildRequest("/api/mounts/quark/agent/poll?session=${encode(session)}")
+            )
+        )
+    }
+
     /** 连接测试（所有者或管理员；服务端异步执行，最长等 60 秒）。 */
     suspend fun testMount(id: Int): MountTestResult = io {
         json.decodeFromString(

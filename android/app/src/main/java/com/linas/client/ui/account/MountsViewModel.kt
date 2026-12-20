@@ -9,6 +9,8 @@ import com.linas.api.MountBody
 import com.linas.api.MountEntry
 import com.linas.api.MountTestResult
 import com.linas.api.MountTokenResult
+import com.linas.api.QuarkAgentPollResult
+import com.linas.api.QuarkAgentStartResult
 import com.linas.client.AppContainer
 import com.linas.client.LinasApp
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -103,6 +105,11 @@ class MountsViewModel(private val container: AppContainer) : ViewModel() {
             else -> throw IllegalArgumentException("该驱动不支持授权码换取令牌")
         }
     }
+
+    suspend fun startQuarkAgent(): QuarkAgentStartResult = api.mountQuarkAgentStart()
+
+    suspend fun pollQuarkAgent(session: String): QuarkAgentPollResult =
+        api.mountQuarkAgentPoll(session)
 
     /** 新增或修改（[MountBody.id] 为 0 = 新增）；成功后回调关闭编辑弹窗并刷新列表。 */
     fun saveMount(body: MountBody, onSaved: () -> Unit) {

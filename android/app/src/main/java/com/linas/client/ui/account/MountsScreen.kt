@@ -45,6 +45,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -58,6 +59,8 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.UUID
 
@@ -172,7 +175,9 @@ private val MOUNT_DRIVERS = listOf(
         "quark", "夸克网盘", listOf(
             MountField("appId", "应用 AppID"),
             MountField("signKey", "签名密钥 SignKey", password = true),
+            MountField("redirectUri", "OAuth 回调地址（与开放平台一致，可选）"),
             MountField("refreshToken", "刷新令牌（refresh_token）"),
+            MountField("deviceId", "设备 ID（公共授权自动填入，可选）"),
             MountField("renewApi", "令牌刷新服务",
                 "https://api.oplist.org/quarkyun/renewapi"),
             MountField("accessToken", "访问令牌（可选）", password = true),
@@ -433,8 +438,76 @@ private fun MountEditDialog(
     var tokenState by remember { mutableStateOf("") }
     var tokenError by remember { mutableStateOf(false) }
     var tokenBusy by remember { mutableStateOf(false) }
+    var agentSession by remember { mutableStateOf("") }
+    var agentUrl by remember { mutableStateOf("") }
+    var agentState by remember { mutableStateOf("") }
+    var agentError by remember { mutableStateOf(false) }
+    var agentSuccess by remember { mutableStateOf(false) }
+    var agentBusy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val uriHandler = LocalUriHandler.current
     val spec = driverSpec(driver)
+
+    LaunchedEffect(agentSession) {
+        val session = agentSession
+        var waitMs = 1500L
+        while (session.isNotEmpty() && agentSession == session) {
+            delay(waitMs)
+            try {
+                val result = viewModel.pollQuarkAgent(session)
+                waitMs = 1500L
+                when (result.status) {
+                    "ok" -> {
+                        val patch = buildMap {
+                            put("refreshToken", result.refreshToken)
+                            if (result.accessToken.isNotBlank()) {
+                                put("accessToken", result.accessToken)
+                            }
+                            if (result.deviceId.isNotBlank()) {
+                                put("deviceId", result.deviceId)
+                            }
+                            put("appId", "")
+                            put("signKey", "")
+                            put("redirectUri", "")
+                            put("renewApi", "")
+                        }
+                        values = values + patch
+                        agentSession = ""
+                        agentUrl = ""
+                        agentError = false
+                        agentSuccess = true
+                        agentState = "授权成功，刷新令牌和设备 ID 已填入；请保存挂载"
+                    }
+                    "expired" -> {
+                        agentSession = ""
+                        agentUrl = ""
+                        agentError = true
+                        agentSuccess = false
+                        agentState = "授权已过期，请重新生成链接"
+                    }
+                    "error" -> {
+                        agentSession = ""
+                        agentUrl = ""
+                        agentError = true
+                        agentSuccess = false
+                        agentState = "授权失败：" + result.detail.ifEmpty { "未知错误" }
+                    }
+                    else -> {
+                        agentError = false
+                        agentSuccess = false
+                        agentState = "等待授权…"
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                waitMs = 2500L
+                agentError = true
+                agentSuccess = false
+                agentState = "状态查询失败，重试中…"
+            }
+        }
+    }
 
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
@@ -474,9 +547,14 @@ private fun MountEditDialog(
                                     tokenCode = ""
                                     tokenState = ""
                                     tokenError = false
+                                    agentSession = ""
+                                    agentUrl = ""
+                                    agentState = ""
+                                    agentError = false
+                                    agentSuccess = false
                                 }
                             },
-                            enabled = !busy && !tokenBusy,
+                            enabled = !busy && !tokenBusy && !agentBusy,
                             label = { Text(item.label) },
                         )
                     }
@@ -522,10 +600,89 @@ private fun MountEditDialog(
                         )
                     }
                 }
+                if (driver == "quark") {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "公共应用授权（推荐，无需 AppID/SignKey）",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.outline,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            enabled = !busy && !tokenBusy && !agentBusy,
+                            onClick = {
+                                agentBusy = true
+                                agentError = false
+                                agentSuccess = false
+                                agentUrl = ""
+                                agentSession = ""
+                                agentState = "正在生成授权链接…"
+                                scope.launch {
+                                    try {
+                                        val result = viewModel.startQuarkAgent()
+                                        if (result.session.isEmpty() || result.url.isEmpty()) {
+                                            throw IllegalStateException("服务未返回授权链接")
+                                        }
+                                        if (result.deviceId.isNotBlank()) {
+                                            values = values + ("deviceId" to result.deviceId)
+                                        }
+                                        agentSession = result.session
+                                        agentUrl = result.url
+                                        agentState = "请打开授权页登录并确认…"
+                                        if (runCatching { uriHandler.openUri(result.url) }.isFailure) {
+                                            agentState = "请点「打开夸克授权页」登录并确认…"
+                                        }
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        agentError = true
+                                        agentState = "生成失败：" + (e.message ?: "未知错误")
+                                    } finally {
+                                        agentBusy = false
+                                    }
+                                }
+                            },
+                        ) {
+                            Text(if (agentSession.isNotEmpty()) "重新生成授权链接" else "生成授权链接")
+                        }
+                        if (agentUrl.isNotEmpty()) {
+                            TextButton(
+                                enabled = !agentBusy,
+                                onClick = {
+                                    runCatching { uriHandler.openUri(agentUrl) }
+                                },
+                            ) { Text("打开夸克授权页") }
+                        }
+                        if (agentBusy || agentSession.isNotEmpty()) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                            )
+                        }
+                    }
+                    if (agentState.isNotEmpty()) {
+                        Text(
+                            agentState,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = when {
+                                agentError -> MaterialTheme.colorScheme.error
+                                agentSuccess -> MaterialTheme.colorScheme.primary
+                                else -> MaterialTheme.colorScheme.outline
+                            },
+                        )
+                    }
+                    Text(
+                        "在浏览器登录夸克并确认后自动填入刷新令牌和设备 ID；请保持本页打开。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
                 if (driver == "aliyun" || driver == "baidu" || driver == "quark") {
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "授权码换取令牌（可选）",
+                        if (driver == "quark") "自有应用：授权码换取令牌（可选）"
+                        else "授权码换取令牌（可选）",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.outline,
                     )
@@ -539,7 +696,8 @@ private fun MountEditDialog(
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TextButton(
-                            enabled = !busy && !tokenBusy && tokenCode.isNotBlank(),
+                            enabled = !busy && !tokenBusy && agentSession.isEmpty() &&
+                                tokenCode.isNotBlank(),
                             onClick = {
                                 val form = spec.fields.associate { field ->
                                     field.key to (values[field.key] ?: field.def)
@@ -555,11 +713,18 @@ private fun MountEditDialog(
                                             if (result.accessToken.isNotBlank()) {
                                                 put("accessToken", result.accessToken)
                                             }
+                                            if (driver == "quark") {
+                                                // 自有应用授权：清掉公共授权的设备 ID 与在线刷新地址
+                                                put("deviceId", "")
+                                                put("renewApi", "")
+                                            }
                                         }
                                         values = values + patch
                                         tokenCode = ""
                                         tokenError = false
                                         tokenState = "已获取刷新令牌（已填入上方）"
+                                    } catch (e: CancellationException) {
+                                        throw e
                                     } catch (e: Exception) {
                                         tokenError = true
                                         tokenState = e.message ?: "换取失败"
