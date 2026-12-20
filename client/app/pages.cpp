@@ -2315,8 +2315,10 @@ private:
     std::chrono::steady_clock::time_point pressT_{};
     std::shared_ptr<Grid> overlay_;
     std::shared_ptr<ScrollViewer> stage_, stripScroll_;
-    std::shared_ptr<ItemsRepeater> stripRepeater_;   // 灯箱胶卷：xamlui 虚拟化列表
-    std::map<int, std::weak_ptr<Image>> cellImgs_;   // 格 → 缩略图 Image（弱）
+    std::shared_ptr<StackPanel> stripBody_;
+    std::map<int, std::shared_ptr<Border>> stripCells_;
+    std::map<int, std::weak_ptr<Image>> stripImgs_;
+    int stripFrom_ = -1, stripTo_ = -1;
     std::shared_ptr<Grid> lbRail_, lbRailTrack_;
     std::shared_ptr<Border> lbThumb_, lbTip_;
     std::shared_ptr<TextBlock> lbTipText_;
@@ -2568,7 +2570,7 @@ private:
         }, [] {});
     }
 
-    /** 胶卷缩略格（ItemsRepeater 模板：只物化可见格；每格按需经 ThumbLoader 取缩略图） */
+    /** 胶卷缩略格（占位 + 后台取一张缩略图回填） */
     std::shared_ptr<FrameworkElement> MakeStripCell(int k) {
         if (k < 0 || k >= static_cast<int>(items_.size())) return nullptr;
         const auto& m = items_[static_cast<size_t>(k)];
@@ -2582,7 +2584,7 @@ private:
         img->setWidth(72);
         img->setHeight(58);
         img->setStretch(Stretch::UniformToFill);
-        cellImgs_[k] = img;
+        stripImgs_[k] = img;
         if (m.kind == "video" || m.kind == "audio") {
             auto box = std::make_shared<Grid>();
             box->add(std::static_pointer_cast<Element>(img));
@@ -2606,94 +2608,62 @@ private:
         }
         ThumbScheduler().request(img, m, ctx_.baseUrl, ctx_.token);
         const int idx = k;
-        std::weak_ptr<MediaLightbox> weak = shared_from_this();
-        cell->MouseDown += [weak, idx](Object&, MouseEventArgs&) {
-            if (auto self = weak.lock()) self->Go(idx);
+        cell->MouseDown += [self = shared_from_this(), idx](Object&,
+                                                            MouseEventArgs&) {
+            self->Go(idx);
         };
         return cell;
     }
 
-    /** 布局结束后按格请求缩略图（缓存命中直接解码；未缓存进 4-worker 队列） */
-    void LoadCellThumb(int k) {
-        if (k < 0 || k >= static_cast<int>(items_.size())) return;
-        auto it = cellImgs_.find(k);
-        if (it == cellImgs_.end()) return;
-        auto img = it->second.lock();
-        if (!img) return;
-        ThumbScheduler().request(img, items_[static_cast<size_t>(k)],
-                                 ctx_.baseUrl, ctx_.token);
-    }
-
-    /** 胶卷：xamlui ItemsRepeater + StackLayout 虚拟化（全部条目做数据源，仅物化视口附近） */
     void BuildStrip() {
-        auto list = std::make_shared<ObjectList>();
-        for (size_t k = 0; k < items_.size(); ++k)
-            list->add(std::make_shared<String>(std::to_string(k)));
-        auto dt = std::make_shared<DataTemplate>();
-        std::weak_ptr<MediaLightbox> weak = shared_from_this();
-        dt->setContentFactory(
-            [weak](std::shared_ptr<Object> data) -> std::shared_ptr<FrameworkElement> {
-                auto self = weak.lock();
-                if (!self || !data) return nullptr;
-                const int k = std::atoi(data->toString().c_str());
-                return self->MakeStripCell(k);
-            });
-        auto layout = std::make_shared<StackLayout>();
-        layout->setOrientation(Orientation::Vertical);
-        layout->setSpacing(4.0f);
-        stripRepeater_ = std::make_shared<ItemsRepeater>();
-        stripRepeater_->setItemsSource(list);
-        stripRepeater_->setItemTemplate(dt);
-        stripRepeater_->setLayout(layout);
-        stripRepeater_->ElementPrepared += [weak](Object&,
-                                                  ElementPreparedEventArgs& args) {
-            // 延迟到布局结束再处理：measure 过程中改属性/取图会触发重入布局（UI 卡死根因）
-            auto self = weak.lock();
-            if (!self || !args.element) return;
-            const int idx = args.index;
-            xamlui::Dispatcher::instance().beginInvoke([weak, idx] {
-                if (auto self = weak.lock()) {
-                    if (auto el = self->stripRepeater_->tryGetElement(idx))
-                        self->StyleStripCell(el, idx);
-                    self->LoadCellThumb(idx);
-                }
-            });
-        };
-        stripRepeater_->setVerticalAlignment(VerticalAlignment::Top);
-        stripScroll_->setContent(std::static_pointer_cast<Element>(stripRepeater_));
+        stripBody_ = std::make_shared<StackPanel>();
+        stripBody_->setOrientation(Orientation::Vertical);
+        stripBody_->setSpacing(4);
+        stripFrom_ = -1;
+        stripTo_ = -1;
+        stripScroll_->setContent(std::static_pointer_cast<Element>(stripBody_));
     }
 
-    void StyleStripCell(Element* el, int index) {
-        auto cell = dynamic_cast<Border*>(el);
-        if (!cell) return;
-        if (index == index_) {
-            cell->setBorderBrush(Color::fromRgb(0x4F8CFF));
-            cell->setBorderThickness(Thickness(2.0f, 2.0f, 2.0f, 2.0f));
-        } else {
-            cell->setBorderThickness(Thickness(0.0f, 0.0f, 0.0f, 0.0f));
-        }
-    }
-
-    /** 选中项滚到胶卷可视区中间（到顶/到底贴边），并让重复器按新视口物化可见格 */
+    /** 同 web lbRenderStrip：以当前项为中心的连续胶卷滑窗（±16；距边 4 张延伸 16；
+     *  距当前 >36 的另一端裁掉）；只新建进入窗口的缩略格，选中项始终滚到中间 */
     void RenderStrip() {
-        if (!stripRepeater_ || !stripScroll_ || items_.empty()) return;
-        for (size_t i = 0; i < stripRepeater_->childCount(); ++i) {
-            Element* ch = stripRepeater_->childAt(i);
-            if (!ch) continue;
-            const int idx = stripRepeater_->getElementIndex(ch);
-            if (idx >= 0) StyleStripCell(ch, idx);
+        if (!stripBody_ || !stripScroll_ || items_.empty()) return;
+        const int total = static_cast<int>(items_.size());
+        constexpr int CHUNK = 16, EDGE = 4, MAX_BACK = 36;
+        const int i = index_;
+        if (stripFrom_ < 0 || stripTo_ >= total - 1) {
+            stripFrom_ = std::max(0, i - CHUNK);
+            stripTo_ = std::min(total - 1, i + CHUNK);
+        } else {
+            if (i > stripTo_ - EDGE) stripTo_ = std::min(total - 1, i + CHUNK);
+            if (i < stripFrom_ + EDGE) stripFrom_ = std::max(0, i - CHUNK);
+            while (stripFrom_ < i - MAX_BACK && stripFrom_ < stripTo_)
+                ++stripFrom_;
+            while (stripTo_ > i + MAX_BACK && stripTo_ > stripFrom_) --stripTo_;
         }
+        stripBody_->clear();
+        stripCells_.clear();
+        for (int k = stripFrom_; k <= stripTo_; ++k) {
+            auto cell = std::dynamic_pointer_cast<Border>(MakeStripCell(k));
+            if (!cell) continue;
+            if (k == i) {
+                cell->setBorderBrush(Color::fromRgb(0x4F8CFF));
+                cell->setBorderThickness(Thickness(2.0f, 2.0f, 2.0f, 2.0f));
+            } else {
+                cell->setBorderThickness(Thickness(0.0f, 0.0f, 0.0f, 0.0f));
+            }
+            stripBody_->add(std::static_pointer_cast<Element>(cell));
+        }
+        // 选中项居中（到顶/到底贴边）；布局后再校正一次
         constexpr float kCellH = 58.0f, kGap = 4.0f;
         const float vh = stripScroll_->viewportHeight();
         const float extent =
-            static_cast<float>(items_.size()) * (kCellH + kGap) - kGap;
+            static_cast<float>(stripTo_ - stripFrom_ + 1) * (kCellH + kGap) - kGap;
         float target =
-            static_cast<float>(index_) * (kCellH + kGap) - (vh - kCellH) * 0.5f;
+            static_cast<float>(i - stripFrom_) * (kCellH + kGap) - (vh - kCellH) * 0.5f;
         if (target > extent - vh && extent > vh) target = extent - vh;
         if (target < 0.0f) target = 0.0f;
         stripScroll_->changeView(0.0f, target);
-        stripRepeater_->invalidateMeasure();
-        // 布局完成后再次校正居中（changeView 目标在重测前排布前可能被钳制）
         std::weak_ptr<MediaLightbox> weak = shared_from_this();
         xamlui::Dispatcher::instance().beginInvoke([weak, target] {
             if (auto self = weak.lock()) self->stripScroll_->changeView(0.0f, target);
