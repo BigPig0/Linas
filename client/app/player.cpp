@@ -2180,6 +2180,22 @@ void PlayVideo(const PlayerRequest& req, PlayerStatusFn onStatus) {
     }).detach();
 }
 
+struct MediaRelay::Impl {
+    StreamProxy proxy;
+};
+
+MediaRelay::MediaRelay() : impl_(std::make_unique<Impl>()) {}
+MediaRelay::~MediaRelay() { if (impl_) impl_->proxy.stop(); }
+bool MediaRelay::start(const std::string& upstreamUrl) {
+    return impl_ && impl_->proxy.start(upstreamUrl);
+}
+std::string MediaRelay::localUrl() const {
+    return impl_ ? impl_->proxy.localUrl() : std::string();
+}
+void MediaRelay::stop() {
+    if (impl_) impl_->proxy.stop();
+}
+
 } // namespace linas
 
 #else // !_WIN32
@@ -2194,6 +2210,12 @@ void PlayVideo(const PlayerRequest&, PlayerStatusFn onStatus) {
         onStatus(status);
     }
 }
+struct MediaRelay::Impl {};
+MediaRelay::MediaRelay() : impl_(std::make_unique<Impl>()) {}
+MediaRelay::~MediaRelay() = default;
+bool MediaRelay::start(const std::string&) { return false; }
+std::string MediaRelay::localUrl() const { return {}; }
+void MediaRelay::stop() {}
 } // namespace linas
 
 #endif

@@ -2181,16 +2181,31 @@ std::string FetchPreview(lrd::LinasApi& api, const std::string& ticket,
 
 } // namespace
 
+/** 单页分组灯箱数据源：全部图片按分组计数/起点铺满时间线，条目按需分页取回 */
+struct LbGroupSrc {
+    std::string key, label;
+    int count = 0;
+    std::vector<lrd::LinasApi::MediaItem> seed;
+};
+struct LbSource {
+    bool grouped = false;
+    std::string by, order;
+    std::vector<LbGroupSrc> groups;
+};
+
 /** 相册灯箱（对齐 web：顶栏缩放工具 + 左侧胶卷缩略图 + 滚轮/拖动切换 + 邻图预取） */
 class MediaLightbox : public std::enable_shared_from_this<MediaLightbox> {
 public:
     MediaLightbox(ShellCtx& ctx, std::vector<lrd::LinasApi::MediaItem> items,
                   int index, std::function<void()> onClose,
-                  std::function<void(const lrd::LinasApi::MediaItem&, bool)> onFav)
+                  std::function<void(const lrd::LinasApi::MediaItem&, bool)> onFav,
+                  LbSource source = {})
         : ctx_(ctx), items_(std::move(items)), index_(index),
-          onClose_(std::move(onClose)), onFav_(std::move(onFav)) {}
+          onClose_(std::move(onClose)), onFav_(std::move(onFav)),
+          source_(std::move(source)) {}
 
     void Show() {
+        if (source_.grouped) InitGrouped();
         if (items_.empty()) return;
         if (index_ < 0) index_ = 0;
         if (index_ >= static_cast<int>(items_.size()))
@@ -2247,18 +2262,7 @@ public:
         stage_ = std::make_shared<ScrollViewer>();
         stage_->setHorizontalScrollBarVisibility(ScrollBarVisibility::Auto);
         stage_->setVerticalScrollBarVisibility(ScrollBarVisibility::Auto);
-        stage_->MouseDown += [self = shared_from_this()](Object&, MouseEventArgs& e) {
-            self->OnStagePressed(e);
-        };
-        stage_->MouseMove += [self = shared_from_this()](Object&, MouseEventArgs& e) {
-            self->OnStageMoved(e);
-        };
-        stage_->MouseUp += [self = shared_from_this()](Object&, MouseEventArgs& e) {
-            self->OnStageReleased(e);
-        };
-        stage_->MouseLeave += [self = shared_from_this()](Object&, MouseEventArgs&) {
-            self->pressed_ = false;
-        };
+        // 舞台鼠标交互挂在图片/内容元素上（不再挂 ScrollViewer，避免抢滚动条点击/拖动）
         stage_->KeyDown += [self = shared_from_this()](Object&, KeyEventArgs& e) {
             self->OnKey(e);
         };
@@ -2430,7 +2434,19 @@ private:
     std::shared_ptr<StackPanel> stripBody_;
     std::map<int, std::shared_ptr<Border>> stripCells_;
     std::map<int, std::weak_ptr<Image>> stripImgs_;
+    std::map<int, bool> stripCellPh_;   // 该缓存格是否由未加载占位条目创建
     int stripFrom_ = -1, stripTo_ = -1;
+    // 单页分组懒加载（时间线覆盖全部图片，条目按组/页取回）
+    struct LbSec {
+        std::string key, label;
+        int start = 0, count = 0, loaded = 0;
+        bool loading = false, done = false;
+    };
+    LbSource source_;
+    bool grouped_ = false;
+    std::vector<LbSec> lbSecs_;
+    std::vector<char> loaded_;
+    int stageWaitingIdx_ = -1;
     std::shared_ptr<Grid> lbRail_, lbRailTrack_;
     std::shared_ptr<Border> lbThumb_, lbTip_;
     std::shared_ptr<TextBlock> lbTipText_;
@@ -2453,6 +2469,7 @@ private:
     bool videoFramePending_ = false;
     // 视频打开/切换取消：UI 与后台打开线程通过这两个标记协调关闭时机
     std::shared_ptr<std::atomic<bool>> videoCancel_, videoOpenDone_;
+    std::shared_ptr<MediaRelay> videoRelay_;
     std::shared_ptr<DispatcherQueueTimer> videoPresentTimer_;
     std::shared_ptr<TextBlock> title_, caption_, pct_;
     std::shared_ptr<Button> starBtn_;
@@ -2468,6 +2485,152 @@ private:
 
     const lrd::LinasApi::MediaItem& Cur() const {
         return items_[static_cast<size_t>(index_)];
+    }
+    bool IsPlaceholder(int k) const {
+        return grouped_ &&
+               (k < 0 || k >= static_cast<int>(loaded_.size()) || !loaded_[static_cast<size_t>(k)]);
+    }
+    void InitGrouped() {
+        grouped_ = true;
+        lbSecs_.clear();
+        int acc = 0;
+        for (auto& g : source_.groups) {
+            LbSec s;
+            s.key = g.key;
+            s.label = g.label.empty() ? g.key : g.label;
+            s.start = acc;
+            s.count = std::max(0, g.count);
+            s.loaded = std::min(static_cast<int>(g.seed.size()), s.count);
+            s.done = s.loaded >= s.count;
+            lbSecs_.push_back(s);
+            acc += s.count;
+        }
+        items_.assign(static_cast<size_t>(std::max(0, acc)), lrd::LinasApi::MediaItem{});
+        loaded_.assign(static_cast<size_t>(std::max(0, acc)), 0);
+        for (size_t si = 0; si < source_.groups.size(); ++si) {
+            auto& seed = source_.groups[si].seed;
+            const int n = std::min(static_cast<int>(seed.size()), lbSecs_[si].loaded);
+            for (int i = 0; i < n; ++i) {
+                const int k = lbSecs_[si].start + i;
+                items_[static_cast<size_t>(k)] = seed[static_cast<size_t>(i)];
+                loaded_[static_cast<size_t>(k)] = 1;
+            }
+        }
+        source_.groups.clear();
+        source_.groups.shrink_to_fit();
+    }
+
+    static lrd::LinasApi::MediaQuery LbQueryFor(const std::string& by,
+                                                const std::string& order,
+                                                const std::string& key, int offset,
+                                                int limit) {
+        lrd::LinasApi::MediaQuery mq;
+        mq.order = order;
+        mq.limit = limit;
+        mq.offset = offset;
+        if (by == "date" || by == "day") {
+            mq.album = key;
+        } else if (by == "place") {
+            if (key.find(',') != std::string::npos)
+                mq.place = key;
+            else
+                mq.city = key;
+        } else if (by == "type") {
+            mq.kind = key == "1" ? "image" : key == "2" ? "video" : key == "3" ? "audio" : "";
+        } else if (by == "format") {
+            mq.format = key;
+        } else if (by == "path") {
+            mq.dir = key;
+        } else if (by == "person") {
+            mq.person = std::atoll(key.c_str());
+        } else if (by == "object" || by == "scene" || by == "label") {
+            mq.ai = by + ":" + key;
+        }
+        return mq;
+    }
+
+    /** 确保下标 k 所在分组分页已取回（未加载时后台取一页，500/页） */
+    void EnsureIndex(int k) {
+        if (!grouped_ || k < 0 || k >= static_cast<int>(items_.size()) || !IsPlaceholder(k))
+            return;
+        int si = -1;
+        for (int i = 0; i < static_cast<int>(lbSecs_.size()); ++i)
+            if (k >= lbSecs_[static_cast<size_t>(i)].start &&
+                k < lbSecs_[static_cast<size_t>(i)].start +
+                        lbSecs_[static_cast<size_t>(i)].count) {
+                si = i;
+                break;
+            }
+        if (si < 0) return;
+        auto& s = lbSecs_[static_cast<size_t>(si)];
+        if (s.loading || s.done) return;
+        s.loading = true;
+        const int offset = s.loaded;
+        int want = std::min(500, std::max(60, k - s.start - offset + 1));
+        if (offset + want > s.count) want = s.count - offset;
+        if (want <= 0) {
+            s.done = true;
+            s.loading = false;
+            return;
+        }
+        const std::string baseUrl = ctx_.baseUrl;
+        const std::string token = ctx_.token;
+        const std::string by = source_.by, order = source_.order, key = s.key;
+        std::weak_ptr<MediaLightbox> weak = shared_from_this();
+        ShellCtx::RunAsync(
+            [weak, baseUrl, token, by, order, key, offset, want, si] {
+                lrd::LinasApi api(baseUrl);
+                api.setToken(token);
+                std::vector<lrd::LinasApi::MediaItem> list;
+                int total = 0;
+                std::string e;
+                const bool ok = api.mediaQuery(
+                    LbQueryFor(by, order, key, offset, want), list, total, e);
+                xamlui::Dispatcher::instance().beginInvoke(
+                    [weak, ok, list, si, offset, want] {
+                        auto p = weak.lock();
+                        if (!p || !p->overlay_ || !p->grouped_) return;
+                        if (si < 0 || si >= static_cast<int>(p->lbSecs_.size())) return;
+                        auto& sec = p->lbSecs_[static_cast<size_t>(si)];
+                        sec.loading = false;
+                        if (!ok) {
+                            sec.done = true;
+                            return;
+                        }
+                        const int n = static_cast<int>(list.size());
+                        for (int i = 0; i < n && offset + i < sec.count; ++i) {
+                            const int k = sec.start + offset + i;
+                            if (k >= 0 && k < static_cast<int>(p->items_.size())) {
+                                p->items_[static_cast<size_t>(k)] =
+                                    std::move(list[static_cast<size_t>(i)]);
+                                p->loaded_[static_cast<size_t>(k)] = 1;
+                            }
+                        }
+                        sec.loaded += n;
+                        if (n < want || sec.loaded >= sec.count) sec.done = true;
+                        p->OnLbDataLoaded();
+                    });
+            },
+            [] {});
+    }
+
+    /** 分页到达：重建占位胶卷格；若舞台正等当前项则重绘当前项 */
+    void OnLbDataLoaded() {
+        for (auto it = stripCellPh_.begin(); it != stripCellPh_.end();) {
+            if (it->second && !IsPlaceholder(it->first)) {
+                if (stripCells_.erase(it->first) > 0) stripImgs_.erase(it->first);
+                it = stripCellPh_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        if (stageWaitingIdx_ == index_ && !IsPlaceholder(index_)) {
+            stageWaitingIdx_ = -1;
+            Render();
+        } else {
+            UpdateCaption();
+            RenderStrip();
+        }
     }
 
     /** 舞台可视区尺寸（未布局时按控件/窗口估算） */
@@ -2632,7 +2795,7 @@ private:
     }
 
     void ToggleFav() {
-        if (items_.empty()) return;
+        if (items_.empty() || IsPlaceholder(index_)) return;
         auto& item = items_[static_cast<size_t>(index_)];
         item.favorite = !item.favorite;
         UpdateCaption();
@@ -2642,6 +2805,14 @@ private:
     void UpdateCaption() {
         if (items_.empty()) return;
         const auto& f = Cur();
+        if (IsPlaceholder(index_)) {
+            if (title_) title_->setText("加载中…");
+            if (caption_)
+                caption_->setText("加载中…（" + std::to_string(index_ + 1) + "/" +
+                                  std::to_string(items_.size()) + "）");
+            if (starBtn_) starBtn_->setContent(std::make_shared<String>("☆"));
+            return;
+        }
         if (title_) title_->setText(f.name.empty() ? f.path : f.name);
         if (caption_) {
             std::string text = f.name + " · " + (f.format.empty() ? "?" : f.format) +
@@ -2660,8 +2831,14 @@ private:
         const int n = static_cast<int>(items_.size());
         std::vector<int> todo;
         for (int d = 1; d <= 2; ++d)
-            for (const int i : {index_ - d, index_ + d})
-                if (i >= 0 && i < n && prefetched_.insert(i).second) todo.push_back(i);
+            for (const int i : {index_ - d, index_ + d}) {
+                if (i < 0 || i >= n || !prefetched_.insert(i).second) continue;
+                if (IsPlaceholder(i)) {
+                    EnsureIndex(i);
+                    continue;
+                }
+                todo.push_back(i);
+            }
         if (todo.empty()) return;
         const std::string baseUrl = ctx_.baseUrl;
         const std::string token = ctx_.token;
@@ -2686,6 +2863,21 @@ private:
     /** 胶卷缩略格（固定槽位用；后台取一张缩略图回填；点击不切换，仅上下按钮生效） */
     std::shared_ptr<Border> MakeStripCell(int k) {
         if (k < 0 || k >= static_cast<int>(items_.size())) return nullptr;
+        if (IsPlaceholder(k)) {
+            EnsureIndex(k);
+            auto cell = std::make_shared<Border>();
+            cell->setWidth(72);
+            cell->setHeight(58);
+            cell->setCornerRadius(6.0f);
+            cell->setBackground(Color::fromRgb(0x23262B));
+            auto dot = MakeText("·", 14, Color::fromRgb(0x6B7280));
+            dot->setHorizontalAlignment(HorizontalAlignment::Center);
+            dot->setVerticalAlignment(VerticalAlignment::Center);
+            cell->setChild(std::static_pointer_cast<Element>(dot));
+            stripCellPh_[k] = true;
+            return cell;
+        }
+        stripCellPh_[k] = false;
         const auto& m = items_[static_cast<size_t>(k)];
         auto cell = std::make_shared<Border>();
         cell->setWidth(72);
@@ -2767,10 +2959,15 @@ private:
         // 预加载：可视槽位外再各预取 4 张（候选超出未取到盘的缩略图，保持窗口始终充满）
         for (int d = kHalf + 1; d <= kHalf + 4; ++d)
             for (const int k : {index_ - d, index_ + d})
-                if (k >= 0 && k < total)
+                if (k >= 0 && k < total) {
+                    if (IsPlaceholder(k)) {
+                        EnsureIndex(k);
+                        continue;
+                    }
                     ThumbScheduler().prefetch(items_[static_cast<size_t>(k)], ctx_.baseUrl,
                                               ctx_.token, 50 + d, this,
                                               "lb:" + std::to_string(k));
+                }
         // 整列不足一屏时上下居中
         const float bodyH = static_cast<float>(slots) * (kCellH + kGap) - kGap;
         const float pad = vh > bodyH ? (vh - bodyH) * 0.5f : 0.0f;
@@ -2788,7 +2985,10 @@ private:
                 continue;
             }
             auto& cell = stripCells_[k];
-            if (!cell) cell = MakeStripCell(k);
+            if (!cell) {
+                cell = MakeStripCell(k);
+                if (cell && IsPlaceholder(k)) EnsureIndex(k);
+            }
             if (!cell) continue;
             if (s == 0) {
                 cell->setBorderBrush(Color::fromRgb(0x4F8CFF));
@@ -2807,7 +3007,8 @@ private:
         lbRail_->setHorizontalAlignment(HorizontalAlignment::Right);
         lbRail_->setVerticalAlignment(VerticalAlignment::Stretch);
         // 让位到原生滚动条左侧（舞台右边距 36 + 滚动条宽 12 + 间隙 2）
-        lbRail_->setMargin(Thickness(0.0f, 50.0f, 50.0f, 44.0f));
+        // 标尺贴窗口右缘（距右 4..30）；舞台滚动条在舞台右缘（距右 36..48），中间留 6px 不重叠
+        lbRail_->setMargin(Thickness(0.0f, 50.0f, 4.0f, 44.0f));
         lbRailTrack_ = std::make_shared<Grid>();
         lbRailTrack_->setHorizontalAlignment(HorizontalAlignment::Stretch);
         lbRailTrack_->setVerticalAlignment(VerticalAlignment::Stretch);
@@ -2819,25 +3020,31 @@ private:
         line->setVerticalAlignment(VerticalAlignment::Stretch);
         lbRailTrack_->add(std::static_pointer_cast<Element>(line));
         lbGroups_.clear();
-        for (int k = 0; k < static_cast<int>(items_.size()); ++k) {
-            const auto& m = items_[static_cast<size_t>(k)];
-            const long long ts = m.taken > 0 ? m.taken : m.mtime;
-            std::string key = "未知";
-            if (ts > 0) {
-                const std::time_t t = static_cast<std::time_t>(ts);
-                std::tm tmv{};
+        if (grouped_) {
+            // 单页进入：时间线覆盖全部分组（计数/起点来自分组清单，未加载条目也占位）
+            for (const auto& s : lbSecs_)
+                if (s.count > 0) lbGroups_.push_back({s.start, s.label});
+        } else {
+            for (int k = 0; k < static_cast<int>(items_.size()); ++k) {
+                const auto& m = items_[static_cast<size_t>(k)];
+                const long long ts = m.taken > 0 ? m.taken : m.mtime;
+                std::string key = "未知";
+                if (ts > 0) {
+                    const std::time_t t = static_cast<std::time_t>(ts);
+                    std::tm tmv{};
 #ifdef _WIN32
-                localtime_s(&tmv, &t);
+                    localtime_s(&tmv, &t);
 #else
-                localtime_r(&t, &tmv);
+                    localtime_r(&t, &tmv);
 #endif
-                char buf[16];
-                std::snprintf(buf, sizeof(buf), "%04d-%02d", tmv.tm_year + 1900,
-                              tmv.tm_mon + 1);
-                key = buf;
+                    char buf[16];
+                    std::snprintf(buf, sizeof(buf), "%04d-%02d", tmv.tm_year + 1900,
+                                  tmv.tm_mon + 1);
+                    key = buf;
+                }
+                if (lbGroups_.empty() || lbGroups_.back().second != key)
+                    lbGroups_.push_back({k, key});
             }
-            if (lbGroups_.empty() || lbGroups_.back().second != key)
-                lbGroups_.push_back({k, key});
         }
         lbTicks_.clear();
         lbTickBars_.clear();
@@ -3141,6 +3348,8 @@ private:
         videoOpenDone_ = openDone;
         auto ff = std::make_shared<FfPlayer>();
         videoFf_ = ff;
+        auto relay = std::make_shared<MediaRelay>();
+        videoRelay_ = relay;
         std::weak_ptr<MediaLightbox> weak = shared_from_this();
         const int gen = gen_;
         ff->SetFrameCallback(
@@ -3162,7 +3371,7 @@ private:
         const std::string baseUrl = ctx_.baseUrl;
         const std::string token = ctx_.token;
         const std::string path = item.path;
-        ShellCtx::RunAsync([weak, ff, cancel, openDone, baseUrl, token, path, gen] {
+        ShellCtx::RunAsync([weak, ff, relay, cancel, openDone, baseUrl, token, path, gen] {
             lrd::LinasApi api(baseUrl);
             api.setToken(token);
             std::string ticket = CachedApiTicket(api);
@@ -3171,12 +3380,22 @@ private:
             const std::string url = baseUrl + "/api/media/file?path=" +
                                     UrlEnc(path) + "&ticket=" + UrlEnc(ticket);
             bool ok = false;
+            // 先直连；失败则与独立播放器一致走本地中继（隧道/TLS 受限场景）
             if (!cancel->load()) ok = ff->Open(url, nullptr, err);
+            if (!ok && !cancel->load()) {
+                ff->Close();
+                if (relay->start(url)) {
+                    std::string relayErr;
+                    ok = ff->Open(relay->localUrl(), nullptr, relayErr);
+                    if (!ok) err = relayErr;
+                }
+            }
             if (ok && !cancel->load()) ff->Play();
             openDone->store(true);
             if (cancel->load() || !ok) {
                 // 已被切换/关闭（或打开失败）：由本线程收尾释放，避免与 UI 线程并发 Close
                 ff->Close();
+                relay->stop();
                 if (!ok && !cancel->load()) {
                     xamlui::Dispatcher::instance().beginInvoke([weak, gen, err, ff] {
                         if (auto p = weak.lock()) {
@@ -3195,14 +3414,21 @@ private:
     void StopInlineVideo() {
         if (videoCancel_) videoCancel_->store(true);
         if (videoPresentTimer_) videoPresentTimer_->stop();
+        const bool openDone = videoOpenDone_ && videoOpenDone_->load();
         if (videoFf_) {
             auto ff = std::move(videoFf_);
             videoFf_.reset();
             // 后台 Open 尚未返回时只置中断标记，Close 交给后台线程收尾（避免并发 Close 崩溃）
-            if (videoOpenDone_ && videoOpenDone_->load())
+            if (openDone)
                 ff->Close();
             else
                 ff->Abort();
+        }
+        if (videoRelay_) {
+            auto relay = std::move(videoRelay_);
+            videoRelay_.reset();
+            // 打开进行中由后台线程收尾 stop；已打开则此处停止监听
+            if (openDone) relay->stop();
         }
         {
             std::lock_guard<std::mutex> lk(videoFrameMtx_);
@@ -3315,6 +3541,16 @@ private:
         loading->setHorizontalAlignment(HorizontalAlignment::Center);
         loading->setVerticalAlignment(VerticalAlignment::Center);
         stage_->setContent(std::static_pointer_cast<Element>(loading));
+        if (IsPlaceholder(index_)) {
+            stageWaitingIdx_ = index_;
+            EnsureIndex(index_);
+            EnsureIndex(index_ - 1);
+            EnsureIndex(index_ + 1);
+            UpdateCaption();
+            RenderStrip();
+            return;
+        }
+        stageWaitingIdx_ = -1;
         const std::string baseUrl = ctx_.baseUrl;
         const std::string token = ctx_.token;
         std::weak_ptr<MediaLightbox> weak = shared_from_this();
@@ -3448,6 +3684,19 @@ private:
         stageKind_ = kind;
         scale_ = ComputeFit();
         scaleShown_ = 0.0f;
+        std::weak_ptr<MediaLightbox> weak = shared_from_this();
+        img->MouseDown += [weak](Object&, MouseEventArgs& e) {
+            if (auto p = weak.lock()) p->OnStagePressed(e);
+        };
+        img->MouseMove += [weak](Object&, MouseEventArgs& e) {
+            if (auto p = weak.lock()) p->OnStageMoved(e);
+        };
+        img->MouseUp += [weak](Object&, MouseEventArgs& e) {
+            if (auto p = weak.lock()) p->OnStageReleased(e);
+        };
+        img->MouseLeave += [weak](Object&, MouseEventArgs&) {
+            if (auto p = weak.lock()) p->pressed_ = false;
+        };
         stage_->setContent(std::static_pointer_cast<Element>(img));
         ApplyZoomLayout();
         UpdatePct();
@@ -4632,17 +4881,55 @@ private:
     }
 
     void OpenLightbox(int index) {
-        if (items_.empty()) return;
+        if (items_.empty() || index < 0 || index >= static_cast<int>(items_.size()))
+            return;
+        // 单页进入：灯箱数据源 = 全部分组（时间线覆盖全部图片，条目按组/页懒加载）；
+        // 分层/搜索/收藏进入：沿用当前分组已加载列表（只含这一个分组的内容）
+        LbSource src;
+        int lbIndex = index;
+        if (singleMode_ && !sections_.empty()) {
+            src.grouped = true;
+            src.by = by_;
+            src.order = order_;
+            const std::string wantPath = items_[static_cast<size_t>(index)].path;
+            int acc = 0;
+            bool found = false;
+            for (const auto& sec : sections_) {
+                LbGroupSrc g;
+                g.key = sec->g.key;
+                g.label = sec->g.label.empty() ? sec->g.key : sec->g.label;
+                g.count = static_cast<int>(sec->g.count);
+                for (const auto& c : sec->chunks)
+                    for (const auto& it : c.items)
+                        if (static_cast<int>(g.seed.size()) < g.count)
+                            g.seed.push_back(it);
+                if (!found && !wantPath.empty()) {
+                    for (size_t i = 0; i < g.seed.size(); ++i)
+                        if (g.seed[i].path == wantPath) {
+                            lbIndex = acc + static_cast<int>(i);
+                            found = true;
+                            break;
+                        }
+                }
+                acc += g.count;
+                src.groups.push_back(std::move(g));
+            }
+            if (acc <= 0) {
+                src.grouped = false;
+                lbIndex = index;
+            }
+        }
         auto self = shared_from_this();
         lightbox_ = std::make_shared<MediaLightbox>(
-            ctx_, items_, index,
+            ctx_, items_, lbIndex,
             [weak = std::weak_ptr<MediaPage>(self)] {
                 if (auto p = weak.lock()) p->lightbox_.reset();
             },
             [weak = std::weak_ptr<MediaPage>(self)](
                 const lrd::LinasApi::MediaItem& item, bool fav) {
                 if (auto p = weak.lock()) p->SetFavorite(item, fav);
-            });
+            },
+            std::move(src));
         lightbox_->Show();
     }
 

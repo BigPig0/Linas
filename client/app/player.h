@@ -8,6 +8,7 @@
 #pragma once
 
 #include <functional>
+#include <memory>
 #include <string>
 
 namespace linas {
@@ -39,5 +40,21 @@ using PlayerStatusFn = std::function<void(const PlayerStatus&)>;
 
 /** 打开独立播放器窗口（立即返回；窗口与播放线程自管）。 */
 void PlayVideo(const PlayerRequest& req, PlayerStatusFn onStatus);
+
+/** 本地流中继：将上游 http(s) 流转成 127.0.0.1 HTTP 供 FFmpeg 读取
+ *  （直连受隧道/TLS 限制时回退；灯箱内嵌播放与独立播放器共用）。 */
+class MediaRelay {
+public:
+    MediaRelay();
+    ~MediaRelay();
+    MediaRelay(const MediaRelay&) = delete;
+    MediaRelay& operator=(const MediaRelay&) = delete;
+    bool start(const std::string& upstreamUrl);
+    std::string localUrl() const;
+    void stop();
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 
 } // namespace linas
