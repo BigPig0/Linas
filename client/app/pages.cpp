@@ -2408,6 +2408,10 @@ public:
     void Close() {
         ++gen_;
         liveGen_->store(gen_);
+        if (lbRailDrag_) {
+            lbRailDrag_ = false;
+            if (lbRailTrack_) lbRailTrack_->releaseMouse();
+        }
         StopInlineVideo();
         if (overlay_) {
             if (auto root =
@@ -3140,6 +3144,7 @@ private:
         lbRailTrack_->MouseUp += [this](Object&, MouseEventArgs& e) {
             if (!lbRailDrag_) return;
             lbRailDrag_ = false;
+            lbRailTrack_->releaseMouse();   // 必须释放捕获，否则后续所有点击都被轨道吞掉
             SeekLbRail(e.getPosition(lbRailTrack_.get()).y, true);
         };
         overlay_->add(std::static_pointer_cast<Element>(lbRail_));
