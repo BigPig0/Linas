@@ -2312,7 +2312,7 @@ private:
     float scale_ = 1.0f, scaleShown_ = 0.0f;
     Size vpShown_{};
     float imgW_ = 0.0f, imgH_ = 0.0f;
-    bool pressed_ = false, panMode_ = false;
+    bool pressed_ = false, panMode_ = false, onImage_ = false;
     float px_ = 0.0f, py_ = 0.0f, sox_ = 0.0f, soy_ = 0.0f;
     float dragX_ = 0.0f, dragY_ = 0.0f;
     std::chrono::steady_clock::time_point pressT_{};
@@ -2439,7 +2439,15 @@ private:
     void OnStagePressed(MouseEventArgs& e) {
         const Point p = e.getPosition(stage_.get());
         pressed_ = true;
-        panMode_ = hasImg_ && scale_ > ComputeFit() + 1e-3f;
+        panMode_ = false;
+        // 仅当按在图片矩形内才参与交互（黑边区域点击/拖动不切换、不缩放）
+        {
+            const float cx = p.x + stage_->horizontalOffset();
+            const float cy = p.y + stage_->verticalOffset();
+            onImage_ = hasImg_ && cx >= 0.0f && cx <= imgW_ && cy >= 0.0f &&
+                       cy <= imgH_;
+        }
+        panMode_ = onImage_ && hasImg_ && scale_ > ComputeFit() + 1e-3f;
         px_ = p.x;
         py_ = p.y;
         sox_ = stage_->horizontalOffset();
@@ -2449,7 +2457,7 @@ private:
     }
 
     void OnStageMoved(MouseEventArgs& e) {
-        if (!pressed_) return;
+        if (!pressed_ || !onImage_) return;
         const Point p = e.getPosition(stage_.get());
         dragX_ = p.x - px_;
         dragY_ = p.y - py_;
@@ -2460,6 +2468,7 @@ private:
     void OnStageReleased(MouseEventArgs& e) {
         if (!pressed_) return;
         pressed_ = false;
+        if (!onImage_) return;
         const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                  std::chrono::steady_clock::now() - pressT_)
                                  .count();
@@ -2655,6 +2664,11 @@ private:
         if (target < 0.0f) target = 0.0f;
         stripScroll_->changeView(0.0f, target);
         stripRepeater_->invalidateMeasure();
+        // 布局完成后再次校正居中（changeView 目标在重测前排布前可能被钳制）
+        std::weak_ptr<MediaLightbox> weak = shared_from_this();
+        xamlui::Dispatcher::instance().beginInvoke([weak, target] {
+            if (auto self = weak.lock()) self->stripScroll_->changeView(0.0f, target);
+        });
     }
 
     /** 灯箱右侧标尺（对齐相册页标尺）：滚动条式滑块 + 按月分组刻度 + 分组名 tip；点击/拖动定位 */
@@ -2896,92 +2910,11 @@ private:
                                             : Visibility::Collapsed);
     }
 
-    /** 大图区域内嵌播放：主窗口下挂黑色子窗口，FfPlayer GDI 渲染；不再弹独立窗口 */
+    /** 视频播放：弹出独立播放器窗口（xamlui 暂无视频呈现元素，无法内嵌主窗口渲染） */
     void StartInlineVideo(const lrd::LinasApi::MediaItem& item) {
+        SetVideoControlsVisible(false);
         StopInlineVideo();
-        std::weak_ptr<MediaLightbox> weak = shared_from_this();
-        HWND main = nullptr;
-        if (ctx_.window) {
-            if (auto* nw = ctx_.window->nativePlatformWindow())
-                main = static_cast<HWND>(nw->handle());
-        }
-        if (!main) {
-            OpenInPlayer(item);   // 拿不到主窗口句柄时退回弹窗播放
-            return;
-        }
-        static bool clsRegistered = false;
-        if (!clsRegistered) {
-            WNDCLASSEXW wc{};
-            wc.cbSize = sizeof(wc);
-            wc.lpfnWndProc = DefWindowProcW;
-            wc.hInstance = GetModuleHandleW(nullptr);
-            wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
-            wc.lpszClassName = L"LinasLightboxVideo";
-            RegisterClassExW(&wc);
-            clsRegistered = true;
-        }
-        auto rootGrid =
-            std::dynamic_pointer_cast<Grid>(ctx_.window->content());
-        if (!rootGrid || !stage_) return;
-        const Point p =
-            stage_->transformToElement(Point(0.0f, 0.0f), rootGrid.get());
-        const int w = static_cast<int>(stage_->actualWidth());
-        const int h = static_cast<int>(stage_->actualHeight());
-        videoHost_ = CreateWindowExW(
-            0, L"LinasLightboxVideo", L"", WS_CHILD | WS_VISIBLE,
-            static_cast<int>(p.x), static_cast<int>(p.y), w, h, main, nullptr,
-            GetModuleHandleW(nullptr), nullptr);
-        if (!videoHost_) return;
-        videoFf_ = std::make_shared<FfPlayer>();
-        g_lbVideoFf = videoFf_;
-        SetVideoControlsVisible(true);
-        if (videoPauseBtn_)
-            videoPauseBtn_->setContent(std::make_shared<String>("⏸"));
-        // 位置同步（窗口移动/缩放/DPI 变化）
-        videoSyncTimer_ =
-            Dispatcher::instance().createTimer(std::chrono::milliseconds(200));
-        if (videoSyncTimer_) {
-            videoSyncTimer_->setIsRepeating(true);
-            videoSyncTimer_->Tick += [weak = std::weak_ptr<MediaLightbox>(
-                                          shared_from_this())](Object&, EventArgs&) {
-                if (auto self = weak.lock()) self->SyncVideoRect();
-            };
-            videoSyncTimer_->start();
-        }
-        const std::string baseUrl = ctx_.baseUrl;
-        const std::string token = ctx_.token;
-        const std::string path = item.path;
-        auto ff = videoFf_;
-        HWND host = videoHost_;
-        const int gen = gen_;
-        std::weak_ptr<MediaLightbox> weak2 = weak;
-        const auto live = liveGen_;
-        ShellCtx::RunAsync([weak, weak2, ff, baseUrl, token, path, host, gen, live] {
-            lrd::LinasApi api(baseUrl);
-            api.setToken(token);
-            std::string ticket;
-            ticket = CachedApiTicket(api);
-            std::string err;
-            const std::string url = baseUrl + "/api/media/file?path=" +
-                                    UrlEnc(path) + "&ticket=" + UrlEnc(ticket);
-            const bool opened = ff->Open(url, host, err);
-            if (live->load() != gen) {   // 期间已切走/关闭
-                ff->Close();
-                return;
-            }
-            if (!opened) {
-                xamlui::Dispatcher::instance().beginInvoke([weak2, err] {
-                    if (auto p = weak2.lock()) {
-                        p->StopInlineVideo();
-                        if (p->caption_) p->caption_->setText("播放失败：" + err);
-                        p->SetVideoControlsVisible(false);
-                        p->Render();
-                    }
-                });
-                return;
-            }
-            ff->Play();
-        }, [] {});
+        OpenInPlayer(item);
     }
 
     void StopInlineVideo() {
@@ -3134,18 +3067,8 @@ private:
         img->setVerticalAlignment(VerticalAlignment::Center);
         auto box = std::make_shared<Grid>();
         box->add(std::static_pointer_cast<Element>(img));
-        if (item.kind == "video") {
-            // 视频条目直接进入内嵌播放器（封面作为等待背景）
-            stageKind_ = 0;
-            hasImg_ = false;
-            stageImg_ = nullptr;
-            stage_->setContent(std::static_pointer_cast<Element>(box));
-            UpdatePct();
-            StartInlineVideo(item);
-            return;
-        }
-        auto play = MakeBtn("♪ 播放", [self = shared_from_this(), item] {
-                                self->StartInlineVideo(item);
+        auto play = MakeBtn("▶ 播放", [self = shared_from_this(), item] {
+                                self->OpenInPlayer(item);
                             });
         play->setHorizontalAlignment(HorizontalAlignment::Center);
         play->setVerticalAlignment(VerticalAlignment::Center);
