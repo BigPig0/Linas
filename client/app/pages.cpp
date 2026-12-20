@@ -1965,6 +1965,25 @@ std::string PreviewCachePathOf(const std::string& path, long long mtime,
     return MediaPreviewCacheDir() + "/" + name;
 }
 
+/** 全局 ticket 缓存（同一客户端同一登录态；5 分钟刷新），去掉每张图前的往返 */
+std::string CachedApiTicket(lrd::LinasApi& api) {
+    static std::mutex s_mtx;
+    static std::string s_ticket;
+    static std::chrono::steady_clock::time_point s_at{};
+    {
+        std::lock_guard<std::mutex> lk(s_mtx);
+        if (!s_ticket.empty() &&
+            std::chrono::steady_clock::now() - s_at < std::chrono::seconds(300))
+            return s_ticket;
+    }
+    std::string t;
+    if (!api.ticket(t)) return {};
+    std::lock_guard<std::mutex> lk(s_mtx);
+    s_ticket = t;
+    s_at = std::chrono::steady_clock::now();
+    return t;
+}
+
 /** 缩略图加载器：缓存命中立即解码显示；未命中进有界 4 worker 队列并发取图（worker 复用 ticket），
  *  下载完成立即投 UI 解码显示（并发到达自然渐进，不做人为逐张延迟）。 */
 struct ThumbApplyScheduler {
@@ -2016,7 +2035,7 @@ struct ThumbApplyScheduler {
             lrd::LinasApi api(job.baseUrl);
             api.setToken(job.token);
             std::string ticket;
-            api.ticket(ticket);   // 每个 worker 取一次，后续任务处理循环中复用
+            ticket = CachedApiTicket(api);   // 每个 worker 取一次，后续任务处理循环中复用
             do {
                 const std::string path = FetchThumb(api, ticket, job.item);
                 if (!path.empty()) {
@@ -2252,13 +2271,15 @@ public:
         if (!rootGrid) return;
         rootGrid->add(std::static_pointer_cast<Element>(overlay_));
         Render();
-        // 首帧布局完成后重新居中当前胶卷缩略图 / 标尺位置（布局前 viewportHeight/height 未知）
+        // 首帧布局完成后重新居中胶卷 / 标尺位置，并按真实视口重铺大图（进入灯箱铺满）
         {
             std::weak_ptr<MediaLightbox> weak = shared_from_this();
             xamlui::Dispatcher::instance().beginInvoke([weak] {
                 if (auto self = weak.lock()) {
                     self->RenderStrip();
                     self->UpdateLbRail();
+                    if (self->stageKind_ >= 0 && !self->stageFile_.empty())
+                        self->ShowStageImage(self->stageFile_, self->stageKind_);
                 }
             });
         }
@@ -2316,7 +2337,8 @@ private:
     std::shared_ptr<TextBlock> title_, caption_, pct_;
     std::shared_ptr<Button> starBtn_;
     std::shared_ptr<Image> stageImg_;
-    int stageKind_ = -1;      // -1 空 / 0 缩略图·封面 / 1 预览图
+    int stageKind_ = -1;
+    std::string stageFile_;      // -1 空 / 0 缩略图·封面 / 1 预览图
     std::set<int> prefetched_;
     std::shared_ptr<std::atomic<int>> liveGen_ =
         std::make_shared<std::atomic<int>>(0);
@@ -2515,7 +2537,7 @@ private:
             lrd::LinasApi api(baseUrl);
             api.setToken(token);
             std::string ticket;
-            api.ticket(ticket);
+            ticket = CachedApiTicket(api);
             for (const int i : todo) {
                 const auto& m = items[static_cast<size_t>(i)];
                 if (m.kind == "video" || m.kind == "audio") {
@@ -2856,7 +2878,7 @@ private:
             lrd::LinasApi api(baseUrl);
             api.setToken(token);
             std::string ticket;
-            api.ticket(ticket);
+            ticket = CachedApiTicket(api);
             PlayerRequest req;
             req.streamUrl = baseUrl + "/api/media/file?path=" + UrlEnc(item.path) +
                             "&ticket=" + UrlEnc(ticket);
@@ -2938,7 +2960,7 @@ private:
             lrd::LinasApi api(baseUrl);
             api.setToken(token);
             std::string ticket;
-            api.ticket(ticket);
+            ticket = CachedApiTicket(api);
             std::string err;
             const std::string url = baseUrl + "/api/media/file?path=" +
                                     UrlEnc(path) + "&ticket=" + UrlEnc(ticket);
@@ -3025,7 +3047,7 @@ private:
                 api.setToken(token);
                 if (live->load() != gen) return;
                 std::string ticket;
-                api.ticket(ticket);
+                ticket = CachedApiTicket(api);
                 const std::string file = FetchThumb(api, ticket, item);
                 if (file.empty() || live->load() != gen) return;
                 xamlui::Dispatcher::instance().beginInvoke([weak, gen, file, item] {
@@ -3056,7 +3078,7 @@ private:
                 api.setToken(token);
                 if (live->load() != gen) return;
                 std::string ticket;
-                api.ticket(ticket);
+                ticket = CachedApiTicket(api);
                 const std::string file = FetchThumb(api, ticket, item);
                 if (file.empty() || live->load() != gen) return;
                 xamlui::Dispatcher::instance().beginInvoke([weak, gen, file] {
@@ -3072,7 +3094,7 @@ private:
                 api.setToken(token);
                 if (live->load() != gen) return;
                 std::string ticket;
-                api.ticket(ticket);
+                ticket = CachedApiTicket(api);
                 const std::string file =
                     FetchPreview(api, ticket, item.path, item.mtime, item.size);
                 if (file.empty() || live->load() != gen) return;
@@ -3112,8 +3134,17 @@ private:
         img->setVerticalAlignment(VerticalAlignment::Center);
         auto box = std::make_shared<Grid>();
         box->add(std::static_pointer_cast<Element>(img));
-        auto play = MakeBtn(item.kind == "video" ? "▶ 在大图播放" : "♪ 播放",
-                            [self = shared_from_this(), item] {
+        if (item.kind == "video") {
+            // 视频条目直接进入内嵌播放器（封面作为等待背景）
+            stageKind_ = 0;
+            hasImg_ = false;
+            stageImg_ = nullptr;
+            stage_->setContent(std::static_pointer_cast<Element>(box));
+            UpdatePct();
+            StartInlineVideo(item);
+            return;
+        }
+        auto play = MakeBtn("♪ 播放", [self = shared_from_this(), item] {
                                 self->StartInlineVideo(item);
                             });
         play->setHorizontalAlignment(HorizontalAlignment::Center);
@@ -3128,6 +3159,7 @@ private:
 
     /** 把一张本地图作为舞台内容（按可视区铺满适配） */
     void ShowStageImage(const std::string& file, int kind) {
+        stageFile_ = file;
         auto img = std::make_shared<Image>();
         img->setStretch(Stretch::Uniform);
         img->loadFromFile(file);
@@ -4638,7 +4670,8 @@ private:
             const float rootH = rootGrid->actualHeight();
             if (rootH > used) bottomM = rootH - used;
         }
-        railOverlay_->setMargin(Thickness(0.0f, topM, 0.0f, bottomM));
+        // 与页面滚动区等高，但整体左移让出原生滚动条宽度（两者都可点）
+        railOverlay_->setMargin(Thickness(0.0f, topM, 16.0f, bottomM));
         railTrack_ = std::make_shared<Grid>();
         railTrack_->setWidth(30);
         railTrack_->setBackground(Color::fromArgb(0x01000000));   // 整条 30px 可点击
@@ -5554,7 +5587,7 @@ void BeginVideoPlay(const std::string& baseUrl, const std::string& token, long l
             return;
         }
         std::string ticket;
-        api.ticket(ticket);
+        ticket = CachedApiTicket(api);
 
         // 字幕：内嵌轨交给客户端 FFmpeg 解码；外挂文本取 VTT；其它情况不加载
         const lrd::LinasApi::VideoDetail::Subtitle* chosen = nullptr;
@@ -5797,7 +5830,7 @@ void ShowVideos(ShellCtx& ctx) {
                             posterPath = cache;
                         } else {
                             std::string ticket, bytes;
-                            api.ticket(ticket);
+                            ticket = CachedApiTicket(api);
                             if (api.videoPoster(entryId, ticket, bytes, err) &&
                                 !bytes.empty()) {
                                 std::FILE* f = lrd::OpenFileUtf8(cache, "wb");
@@ -6509,7 +6542,7 @@ void ShowVideos(ShellCtx& ctx) {
                         lrd::LinasApi api(baseUrl);
                         api.setToken(token);
                         std::string ticket, e;
-                        api.ticket(ticket);
+                        ticket = CachedApiTicket(api);
                         for (const auto& ref : refs) {
                             auto img = ref.image.lock();
                             if (!img) continue;
@@ -6540,7 +6573,7 @@ void ShowVideos(ShellCtx& ctx) {
                         lrd::LinasApi api(baseUrl);
                         api.setToken(token);
                         std::string ticket, e;
-                        api.ticket(ticket);
+                        ticket = CachedApiTicket(api);
                         for (const auto& ref : refs) {
                             auto img = ref.image.lock();
                             if (!img) continue;
@@ -7366,7 +7399,7 @@ private:
                 lrd::LinasApi api(ctx_.baseUrl);
                 api.setToken(ctx_.token);
                 std::string ticket, e;
-                api.ticket(ticket);
+                ticket = CachedApiTicket(api);
                 const std::string file = MusicCoverFile(api, ticket, id);
                 if (file.empty()) return;
                 xamlui::Dispatcher::instance().beginInvoke([cover, file] {
@@ -8016,7 +8049,7 @@ private:
                     lrd::LinasApi api(ctx_.baseUrl);
                     api.setToken(ctx_.token);
                     std::string ticket, e;
-                    api.ticket(ticket);
+                    ticket = CachedApiTicket(api);
                     const std::string file = MusicCoverFile(api, ticket, coverId);
                     if (file.empty()) return;
                     xamlui::Dispatcher::instance().beginInvoke([frame, file] {
