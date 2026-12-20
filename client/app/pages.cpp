@@ -2193,6 +2193,18 @@ public:
         stage_->KeyDown += [self = shared_from_this()](Object&, KeyEventArgs& e) {
             self->OnKey(e);
         };
+        // 布局尺寸确定/变化后按真实视口重铺满（首帧不再用兜底小视口，进入灯箱即铺满）
+        stage_->SizeChanged += [self = shared_from_this()](Object&, SizeChangedEventArgs&) {
+            if (self->stageKind_ >= 0 && !self->stageFile_.empty()) {
+                self->ShowStageImage(self->stageFile_, self->stageKind_);
+            } else if (self->videoPanel_ && self->natW_ > 0.0f && self->natH_ > 0.0f) {
+                if (self->scale_ <= self->ComputeFit() + 0.05f) {
+                    self->scale_ = self->ComputeFit();
+                    self->ApplyVideoLayout();
+                    self->UpdatePct();
+                }
+            }
+        };
         Grid::setRow(stage_.get(), 0);
         mid->add(std::static_pointer_cast<Element>(stage_));
 
