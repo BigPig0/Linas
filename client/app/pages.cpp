@@ -2316,6 +2316,7 @@ private:
     std::shared_ptr<Grid> overlay_;
     std::shared_ptr<ScrollViewer> stage_, stripScroll_;
     std::shared_ptr<ItemsRepeater> stripRepeater_;   // 灯箱胶卷：xamlui 虚拟化列表
+    std::map<int, std::weak_ptr<Image>> cellImgs_;   // 格 → 缩略图 Image（弱）
     std::shared_ptr<Grid> lbRail_, lbRailTrack_;
     std::shared_ptr<Border> lbThumb_, lbTip_;
     std::shared_ptr<TextBlock> lbTipText_;
@@ -2581,6 +2582,7 @@ private:
         img->setWidth(72);
         img->setHeight(58);
         img->setStretch(Stretch::UniformToFill);
+        cellImgs_[k] = img;
         if (m.kind == "video" || m.kind == "audio") {
             auto box = std::make_shared<Grid>();
             box->add(std::static_pointer_cast<Element>(img));
@@ -2611,6 +2613,17 @@ private:
         return cell;
     }
 
+    /** 布局结束后按格请求缩略图（缓存命中直接解码；未缓存进 4-worker 队列） */
+    void LoadCellThumb(int k) {
+        if (k < 0 || k >= static_cast<int>(items_.size())) return;
+        auto it = cellImgs_.find(k);
+        if (it == cellImgs_.end()) return;
+        auto img = it->second.lock();
+        if (!img) return;
+        ThumbScheduler().request(img, items_[static_cast<size_t>(k)],
+                                 ctx_.baseUrl, ctx_.token);
+    }
+
     /** 胶卷：xamlui ItemsRepeater + StackLayout 虚拟化（全部条目做数据源，仅物化视口附近） */
     void BuildStrip() {
         auto list = std::make_shared<ObjectList>();
@@ -2634,9 +2647,17 @@ private:
         stripRepeater_->setLayout(layout);
         stripRepeater_->ElementPrepared += [weak](Object&,
                                                   ElementPreparedEventArgs& args) {
+            // 延迟到布局结束再处理：measure 过程中改属性/取图会触发重入布局（UI 卡死根因）
             auto self = weak.lock();
             if (!self || !args.element) return;
-            self->StyleStripCell(args.element, args.index);
+            const int idx = args.index;
+            xamlui::Dispatcher::instance().beginInvoke([weak, idx] {
+                if (auto self = weak.lock()) {
+                    if (auto el = self->stripRepeater_->tryGetElement(idx))
+                        self->StyleStripCell(el, idx);
+                    self->LoadCellThumb(idx);
+                }
+            });
         };
         stripRepeater_->setVerticalAlignment(VerticalAlignment::Top);
         stripScroll_->setContent(std::static_pointer_cast<Element>(stripRepeater_));
