@@ -61,7 +61,7 @@ if(WIN32)
     target_include_directories(linas-client PRIVATE ${FFMPEG_INCLUDE_DIR})
     target_link_libraries(linas-client PRIVATE
         ${FFMPEG_AVFORMAT_LIB} ${FFMPEG_AVCODEC_LIB} ${FFMPEG_AVUTIL_LIB}
-        ${FFMPEG_SWSCALE_LIB} ${FFMPEG_SWRESAMPLE_LIB} ole32 msimg32)
+        ${FFMPEG_SWSCALE_LIB} ${FFMPEG_SWRESAMPLE_LIB} ole32 msimg32 d3d11 dxgi)
     # 运行库（DLL）随客户端一起部署
     file(GLOB FFMPEG_DLLS "${CMAKE_INSTALL_PREFIX}/bin/avcodec-*.dll"
          "${CMAKE_INSTALL_PREFIX}/bin/avformat-*.dll"

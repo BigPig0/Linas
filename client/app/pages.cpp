@@ -37,6 +37,12 @@
 #ifdef _WIN32
 #include <commdlg.h>  // GetOpenFileName（相册页「上传」选文件）
 #include <windows.h>
+#include <d3d11.h>
+#include <dxgi1_2.h>
+#include <wrl/client.h>
+#ifdef small
+#undef small   // rpcndr.h 把 small 定义成 char，会污染业务标识符
+#endif
 #endif
 
 #include <rdcore/log.h>
@@ -2454,6 +2460,7 @@ private:
     std::vector<std::pair<int, std::string>> lbGroups_;   // (起始下标, 月份标签)
     std::vector<std::shared_ptr<Border>> lbTicks_, lbTickBars_;
     bool lbTipHover_ = false;
+    bool lbRailDrag_ = false;
     int lbLastScrubIdx_ = -1;
     std::chrono::steady_clock::time_point lbLastScrubAt_{};
     // 内嵌视频（SwapChainPanel 帧呈现，嵌入大图布局；缩放/铺满与图片一致）
@@ -2471,6 +2478,19 @@ private:
     std::shared_ptr<std::atomic<bool>> videoCancel_, videoOpenDone_;
     std::shared_ptr<MediaRelay> videoRelay_;
     std::shared_ptr<DispatcherQueueTimer> videoPresentTimer_;
+    bool videoHasFrame_ = false;
+    int videoPresentW_ = 0, videoPresentH_ = 0, videoPresentStride_ = 0;
+#ifdef _WIN32
+    // 内嵌视频直呈：D3D11 复合交换链挂到 SwapChainPanel（Aquila 同款；软件帧回退）
+    Microsoft::WRL::ComPtr<ID3D11Device> d3dDevice_;
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> d3dContext_;
+    Microsoft::WRL::ComPtr<IDXGIFactory2> dxgiFactory_;
+    Microsoft::WRL::ComPtr<IDXGISwapChain1> dxgiChain_;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> dxgiUpload_;
+    unsigned dxgiW_ = 0, dxgiH_ = 0;
+    bool dxgiAttached_ = false, dxgiFailed_ = false;
+    int dxgiAttachTries_ = 0;
+#endif
     std::shared_ptr<TextBlock> title_, caption_, pct_;
     std::shared_ptr<Button> starBtn_;
     std::shared_ptr<Image> stageImg_;
@@ -3083,12 +3103,14 @@ private:
             lbTicks_.push_back(tickHit);
             lbTickBars_.push_back(bar);
         }
-        // 游标（当前位置指示，跟手仅按索引定位）
+        // 游标：同 web .lb-rail-thumb 蓝色圆球（14×14，2px 深色描边，指示当前位置）
         lbThumb_ = std::make_shared<Border>();
-        lbThumb_->setWidth(6);
-        lbThumb_->setHeight(40);
-        lbThumb_->setCornerRadius(3.0f);
-        lbThumb_->setBackground(Color::fromArgb(0xCCFFFFFF));
+        lbThumb_->setWidth(14);
+        lbThumb_->setHeight(14);
+        lbThumb_->setCornerRadius(7.0f);
+        lbThumb_->setBackground(Color::fromRgb(0x4F8CFF));
+        lbThumb_->setBorderBrush(Color::fromRgb(0x0B0C0E));
+        lbThumb_->setBorderThickness(Thickness(2.0f, 2.0f, 2.0f, 2.0f));
         lbThumb_->setHorizontalAlignment(HorizontalAlignment::Center);
         lbThumb_->setVerticalAlignment(VerticalAlignment::Top);
         lbRailTrack_->add(std::static_pointer_cast<Element>(lbThumb_));
@@ -3106,6 +3128,18 @@ private:
         lbTip_->setChild(lbTipText_);
         lbRail_->add(std::static_pointer_cast<Element>(lbTip_));
         lbRailTrack_->MouseDown += [this](Object&, MouseEventArgs& e) {
+            lbRailDrag_ = true;
+            lbRailTrack_->captureMouse();
+            lbLastScrubIdx_ = -1;
+            lbLastScrubAt_ = std::chrono::steady_clock::time_point{};
+            SeekLbRail(e.getPosition(lbRailTrack_.get()).y, true);
+        };
+        lbRailTrack_->MouseMove += [this](Object&, MouseEventArgs& e) {
+            if (lbRailDrag_) SeekLbRail(e.getPosition(lbRailTrack_.get()).y, false);
+        };
+        lbRailTrack_->MouseUp += [this](Object&, MouseEventArgs& e) {
+            if (!lbRailDrag_) return;
+            lbRailDrag_ = false;
             SeekLbRail(e.getPosition(lbRailTrack_.get()).y, true);
         };
         overlay_->add(std::static_pointer_cast<Element>(lbRail_));
@@ -3165,10 +3199,10 @@ private:
         float tfrac = n > 1 ? static_cast<float>(index_) / denom : 0.0f;
         tfrac = std::min(std::max(tfrac, 0.0f), 1.0f);
         if (lbThumb_) {
-            const float th = 40.0f;
-            float top = tfrac * H - th * 0.5f;
+            const float radius = 7.0f;
+            float top = tfrac * H - radius;
             if (top < 0.0f) top = 0.0f;
-            if (top > H - th) top = std::max(0.0f, H - th);
+            if (top > H - radius * 2.0f) top = std::max(0.0f, H - radius * 2.0f);
             lbThumb_->setMargin(Thickness(0.0f, top, 0.0f, 0.0f));
         }
         if (!lbTipHover_) {
@@ -3437,12 +3471,123 @@ private:
         }
         videoCancel_.reset();
         videoOpenDone_.reset();
+        videoHasFrame_ = false;
+        ResetVideoPresenter();
         // 保留布局/播放按钮（切条目时由 Render 统一释放），仅清画面并收回封面态
         if (videoPanel_) {
             videoPanel_->clearSoftwareFrame();
             videoPanel_->setVisibility(Visibility::Collapsed);
         }
     }
+
+#ifdef _WIN32
+    bool EnsureVideoD3d() {
+        if (d3dDevice_) return true;
+        if (dxgiFailed_) return false;
+        Microsoft::WRL::ComPtr<IDXGIFactory1> f1;
+        if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&f1))) || !f1 ||
+            FAILED(f1.As(&dxgiFactory_)) || !dxgiFactory_) {
+            dxgiFailed_ = true;
+            return false;
+        }
+        const UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+        const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0,
+                                             D3D_FEATURE_LEVEL_10_1,
+                                             D3D_FEATURE_LEVEL_9_3};
+        D3D_FEATURE_LEVEL got{};
+        if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags,
+                                     levels, 3, D3D11_SDK_VERSION, &d3dDevice_, &got,
+                                     &d3dContext_))) {
+            dxgiFailed_ = true;
+            return false;
+        }
+        return true;
+    }
+
+    bool EnsureVideoSwapChain(unsigned w, unsigned h) {
+        if (!videoPanel_ || dxgiFailed_) return false;
+        if (!EnsureVideoD3d()) return false;
+        if (dxgiChain_ && w == dxgiW_ && h == dxgiH_) {
+            if (dxgiAttached_) return true;
+            if (videoPanel_->attachSwapChain(dxgiChain_.Get())) {
+                dxgiAttached_ = true;
+                return true;
+            }
+            if (++dxgiAttachTries_ >= 120) dxgiFailed_ = true;   // 上限定格回退软件帧
+            return false;
+        }
+        if (dxgiChain_) {
+            if (dxgiAttached_ && videoPanel_) videoPanel_->attachSwapChain(nullptr);
+            dxgiChain_.Reset();
+            dxgiUpload_.Reset();
+            dxgiAttached_ = false;
+            dxgiAttachTries_ = 0;
+        }
+        DXGI_SWAP_CHAIN_DESC1 desc{};
+        desc.Width = w;
+        desc.Height = h;
+        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.Stereo = FALSE;
+        desc.SampleDesc.Count = 1;
+        desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        desc.BufferCount = 2;
+        desc.Scaling = DXGI_SCALING_STRETCH;
+        desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+        desc.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+        if (FAILED(dxgiFactory_->CreateSwapChainForComposition(d3dDevice_.Get(), &desc,
+                                                               nullptr, &dxgiChain_))) {
+            dxgiChain_.Reset();
+            dxgiFailed_ = true;
+            return false;
+        }
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = w;
+        td.Height = h;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        if (FAILED(d3dDevice_->CreateTexture2D(&td, nullptr, &dxgiUpload_))) {
+            dxgiChain_.Reset();
+            dxgiUpload_.Reset();
+            dxgiFailed_ = true;
+            return false;
+        }
+        dxgiW_ = w;
+        dxgiH_ = h;
+        if (!videoPanel_->attachSwapChain(dxgiChain_.Get())) return false;
+        dxgiAttached_ = true;
+        return true;
+    }
+
+    bool PresentVideoFrame(const std::uint8_t* bgra, int w, int h, int stride) {
+        if (!bgra || w <= 0 || h <= 0 || stride <= 0) return false;
+        if (!EnsureVideoSwapChain(static_cast<unsigned>(w), static_cast<unsigned>(h)))
+            return false;
+        if (!dxgiChain_ || !dxgiUpload_ || !d3dContext_) return false;
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> back;
+        if (FAILED(dxgiChain_->GetBuffer(0, IID_PPV_ARGS(&back))) || !back)
+            return false;
+        d3dContext_->UpdateSubresource(dxgiUpload_.Get(), 0, nullptr, bgra,
+                                       static_cast<UINT>(stride), 0);
+        d3dContext_->CopyResource(back.Get(), dxgiUpload_.Get());
+        return SUCCEEDED(dxgiChain_->Present(0, 0));
+    }
+
+    void ResetVideoPresenter() {
+        if (dxgiAttached_ && videoPanel_) videoPanel_->attachSwapChain(nullptr);
+        dxgiAttached_ = false;
+        dxgiChain_.Reset();
+        dxgiUpload_.Reset();
+        dxgiW_ = dxgiH_ = 0;
+        dxgiAttachTries_ = 0;
+        dxgiFailed_ = false;
+    }
+#else
+    bool PresentVideoFrame(const std::uint8_t*, int, int, int) { return false; }
+    void ResetVideoPresenter() {}
+#endif
 
     void EnsureVideoPresentTimer() {
         if (videoPresentTimer_) {
@@ -3466,19 +3611,38 @@ private:
     void PresentPendingVideo() {
         if (!videoPanel_ || !videoFf_) return;
         int w = 0, h = 0, stride = 0;
+        bool haveNew = false;
         {
             std::lock_guard<std::mutex> lk(videoFrameMtx_);
-            if (!videoFramePending_ || videoFrameBgra_.empty()) return;
-            w = videoFrameW_;
-            h = videoFrameH_;
-            stride = videoFrameStride_;
-            if (w <= 0 || h <= 0 || stride <= 0) return;
-            const size_t bytes = static_cast<size_t>(stride) * h;
-            if (videoFrameBgra_.size() < bytes) return;
-            // 拷到 UI 独占缓冲再呈现，避免持有指针期间解码线程重分配
-            videoPresentBuf_.resize(bytes);
-            std::memcpy(videoPresentBuf_.data(), videoFrameBgra_.data(), bytes);
-            videoFramePending_ = false;
+            if (videoFramePending_ && !videoFrameBgra_.empty()) {
+                w = videoFrameW_;
+                h = videoFrameH_;
+                stride = videoFrameStride_;
+                if (w <= 0 || h <= 0 || stride <= 0) return;
+                const size_t bytes = static_cast<size_t>(stride) * h;
+                if (videoFrameBgra_.size() < bytes) return;
+                // 拷到 UI 独占缓冲再呈现，避免持有指针期间解码线程重分配
+                videoPresentBuf_.resize(bytes);
+                std::memcpy(videoPresentBuf_.data(), videoFrameBgra_.data(), bytes);
+                videoFramePending_ = false;
+                haveNew = true;
+            }
+        }
+        if (!haveNew) {
+#ifdef _WIN32
+            // 交换链待挂接：用上一帧重试 attach；已直呈/已回退则等下一帧
+            if (!videoHasFrame_ || dxgiAttached_ || dxgiFailed_) return;
+            w = videoPresentW_;
+            h = videoPresentH_;
+            stride = videoPresentStride_;
+#else
+            return;
+#endif
+        } else {
+            videoHasFrame_ = true;
+            videoPresentW_ = w;
+            videoPresentH_ = h;
+            videoPresentStride_ = stride;
         }
         if (videoPanel_->visibility() == Visibility::Collapsed) {
             videoPanel_->setVisibility(Visibility::Visible);
@@ -3491,7 +3655,12 @@ private:
             ApplyVideoLayout();
             UpdatePct();
         }
+#ifdef _WIN32
+        if (!PresentVideoFrame(videoPresentBuf_.data(), w, h, stride) && dxgiFailed_)
+            videoPanel_->presentSoftwareFrame(videoPresentBuf_.data(), w, h, stride);
+#else
         videoPanel_->presentSoftwareFrame(videoPresentBuf_.data(), w, h, stride);
+#endif
     }
 
     /** 视频布局参与缩放/铺满：容器/封面/面板统一按 natW×natH×scale 尺寸（与图片一致） */
