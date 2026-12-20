@@ -882,6 +882,7 @@ struct FfPlayer::Impl {
         int loopCount = 0;
         while (running_.load()) {
             ++loopCount;
+
             if (!paused_.load()) {
                 clockMs_ = ClockNow();
             }
@@ -910,6 +911,26 @@ struct FfPlayer::Impl {
             {
                 std::lock_guard<std::mutex> lock(audioQueueMutex_);
                 audioBlocked = audioReady_ && audioQueue_.size() >= kMaxAudioQueue;
+            }
+            // 视频解码背压：队列领先时钟超过 250ms 时先呈现并等待，避免把整段
+            // 视频瞬间解完（尾部覆盖队列、丢掉中间帧，表现为隔很久才跳一帧）
+            bool videoAhead = false;
+            if (videoIndex >= 0 && !videoFrames_.empty()) {
+                // 用队尾（最新解出的帧）判断领先量；用队首会让队首永远停在
+                // clock+250ms 附近并把真正要播的帧挤出队列。
+                const long long backPts = FramePtsMs(videoFrames_.back(), vTimeBase);
+                if (backPts >= 0 && backPts > ClockNow() + 250) videoAhead = true;
+                if (videoFrames_.size() >= kMaxVideoFrames) videoAhead = true;
+            }
+            if (paused_.load()) {
+                PresentVideo();
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                continue;
+            }
+            if (videoAhead) {
+                PresentVideo();
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                continue;
             }
             if (!audioBlocked) {
                 const int readResult = av_read_frame(fmt, packet);
@@ -964,9 +985,8 @@ struct FfPlayer::Impl {
             }
 
             PresentVideo();
-            if (videoFrames_.empty()) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(3));
-            }
+            // 不在此处按空队列休眠：读取到音频等非视频包时也会走到这里，
+            // 每次 3ms（Windows 定时器粒度 ~15ms）会把解复用节流到约 10 帧/秒。
         }
         av_packet_free(&packet);
         av_frame_free(&frame);
