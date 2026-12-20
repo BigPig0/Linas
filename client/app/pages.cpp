@@ -2089,9 +2089,6 @@ std::string FetchPreview(lrd::LinasApi& api, const std::string& ticket,
 
 } // namespace
 
-/** 灯箱内嵌播放的当前 FfPlayer（子窗口点击暂停用） */
-static std::weak_ptr<FfPlayer> g_lbVideoFf;
-
 /** 相册灯箱（对齐 web：顶栏缩放工具 + 左侧胶卷缩略图 + 滚轮/拖动切换 + 邻图预取） */
 class MediaLightbox : public std::enable_shared_from_this<MediaLightbox> {
 public:
@@ -2329,10 +2326,11 @@ private:
     bool lbTipHover_ = false;
     int lbLastScrubIdx_ = -1;
     std::chrono::steady_clock::time_point lbLastScrubAt_{};
-    // 内嵌视频（子窗口 + FfPlayer GDI 渲染进大图区域）
-    HWND videoHost_ = nullptr;
+    // 内嵌视频（SwapChainPanel 帧呈现，嵌入大图布局；缩放/铺满与图片一致）
+    std::shared_ptr<SwapChainPanel> videoPanel_;
+    std::shared_ptr<Grid> videoLayout_;
+    std::weak_ptr<Image> videoCoverImg_;
     std::shared_ptr<FfPlayer> videoFf_;
-    std::shared_ptr<DispatcherQueueTimer> videoSyncTimer_;
     std::shared_ptr<Button> videoPauseBtn_, videoStopBtn_;
     std::shared_ptr<TextBlock> title_, caption_, pct_;
     std::shared_ptr<Button> starBtn_;
@@ -2381,6 +2379,10 @@ private:
 
     /** 按当前 scale_ 调整舞台图片尺寸并保持视觉中心 */
     void ApplyZoomLayout() {
+        if (videoPanel_ && !stageImg_) {   // 视频子布局：面板随缩放比例变化
+            ApplyVideoLayout();
+            return;
+        }
         if (!stageImg_) return;
         const Size vp = StageViewport();
         const float oldScale = scaleShown_;
@@ -2910,40 +2912,120 @@ private:
                                             : Visibility::Collapsed);
     }
 
-    /** 视频播放：弹出独立播放器窗口（xamlui 暂无视频呈现元素，无法内嵌主窗口渲染） */
+    /** 灯箱视频封面更新（后台取到缩略图后垫底显示） */
+    void SetVideoCover(const std::string& file) {
+        if (auto img = videoCoverImg_.lock()) img->loadFromFile(file);
+    }
+
+    /** 视频子布局：封面垫底 + SwapChainPanel 帧呈现（按类型与图片布局二选一） */
+    void BuildVideoLayout(const lrd::LinasApi::MediaItem& item) {
+        videoLayout_ = std::make_shared<Grid>();
+        videoLayout_->setBackground(Color::fromRgb(0x000000));
+        videoLayout_->setClipToBounds(true);
+        auto cover = std::make_shared<Image>();
+        cover->setStretch(Stretch::UniformToFill);
+        videoCoverImg_ = cover;
+        videoLayout_->add(std::static_pointer_cast<Element>(cover));
+        videoPanel_ = std::make_shared<SwapChainPanel>();
+        videoPanel_->setHorizontalAlignment(HorizontalAlignment::Center);
+        videoPanel_->setVerticalAlignment(VerticalAlignment::Center);
+        videoPanel_->setVisibility(Visibility::Collapsed);
+        videoLayout_->add(std::static_pointer_cast<Element>(videoPanel_));
+        videoPanel_->MouseDown += [self = shared_from_this()](Object&,
+                                                              MouseEventArgs&) {
+            if (self->videoFf_) {
+                if (self->videoFf_->IsPaused())
+                    self->videoFf_->Play();
+                else
+                    self->videoFf_->Pause();
+                if (self->videoPauseBtn_)
+                    self->videoPauseBtn_->setContent(std::make_shared<String>(
+                        self->videoFf_->IsPaused() ? "▶" : "⏸"));
+            }
+        };
+        stage_->setContent(std::static_pointer_cast<Element>(videoLayout_));
+        // 封面垫底（预览图/缩略图缓存）
+        if (CacheFileUsable(PreviewCachePathOf(item.path, item.mtime, item.size))) {
+            if (auto img = videoCoverImg_.lock())
+                img->loadFromFile(
+                    PreviewCachePathOf(item.path, item.mtime, item.size));
+        } else if (CacheFileUsable(ThumbCachePathOf(item))) {
+            if (auto img = videoCoverImg_.lock())
+                img->loadFromFile(ThumbCachePathOf(item));
+        }
+        SetVideoControlsVisible(true);
+        if (videoPauseBtn_)
+            videoPauseBtn_->setContent(std::make_shared<String>("⏸"));
+    }
+
+    /** 大图区域内嵌播放：FfPlayer 帧回调 → SwapChainPanel，缩放/铺满与图片一致 */
     void StartInlineVideo(const lrd::LinasApi::MediaItem& item) {
-        SetVideoControlsVisible(false);
         StopInlineVideo();
-        OpenInPlayer(item);
+        if (!videoPanel_) BuildVideoLayout(item);
+        if (!videoPanel_) return;
+        videoFf_ = std::make_shared<FfPlayer>();
+        std::weak_ptr<SwapChainPanel> weakPanel = videoPanel_;
+        std::weak_ptr<MediaLightbox> weak = shared_from_this();
+        const int gen = gen_;
+        videoFf_->SetFrameCallback(
+            [weakPanel, weak, gen](const std::uint8_t* bgra, int w, int h,
+                                   int stride) {
+                if (auto panel = weakPanel.lock()) {
+                    panel->presentSoftwareFrame(bgra, w, h, stride);
+                    if (panel->visibility() == Visibility::Collapsed) {
+                        panel->setVisibility(Visibility::Visible);
+                        xamlui::Dispatcher::instance().beginInvoke(
+                            [weak, gen, w, h] {
+                                auto p = weak.lock();
+                                if (!p || gen != p->gen_) return;
+                                p->natW_ = static_cast<float>(w);
+                                p->natH_ = static_cast<float>(h);
+                                p->hasImg_ = true;
+                                p->scale_ = p->ComputeFit();
+                                p->ApplyVideoLayout();
+                                p->UpdatePct();
+                            });
+                    }
+                }
+                (void)stride;
+            });
+        const std::string baseUrl = ctx_.baseUrl;
+        const std::string token = ctx_.token;
+        const std::string path = item.path;
+        auto ff = videoFf_;
+        ShellCtx::RunAsync([weak, ff, baseUrl, token, path] {
+            lrd::LinasApi api(baseUrl);
+            api.setToken(token);
+            std::string ticket = CachedApiTicket(api);
+            if (ticket.empty()) api.ticket(ticket);
+            std::string err;
+            const std::string url = baseUrl + "/api/media/file?path=" +
+                                    UrlEnc(path) + "&ticket=" + UrlEnc(ticket);
+            if (!ff->Open(url, nullptr, err)) {
+                xamlui::Dispatcher::instance().beginInvoke([weak, err] {
+                    if (auto p = weak.lock()) {
+                        if (p->caption_) p->caption_->setText("播放失败：" + err);
+                        p->StopInlineVideo();
+                        p->Render();
+                    }
+                });
+            }
+        }, [] {});
     }
 
     void StopInlineVideo() {
-        if (videoSyncTimer_) {
-            videoSyncTimer_->stop();
-            videoSyncTimer_.reset();
-        }
         if (videoFf_) {
             videoFf_->Close();
             videoFf_.reset();
         }
-        g_lbVideoFf.reset();
-        if (videoHost_) {
-            DestroyWindow(videoHost_);
-            videoHost_ = nullptr;
-        }
         SetVideoControlsVisible(false);
     }
 
-    void SyncVideoRect() {
-        if (!videoHost_ || !stage_) return;
-        auto rootGrid =
-            std::dynamic_pointer_cast<Grid>(ctx_.window->content());
-        if (!rootGrid) return;
-        const Point p =
-            stage_->transformToElement(Point(0.0f, 0.0f), rootGrid.get());
-        MoveWindow(videoHost_, static_cast<int>(p.x), static_cast<int>(p.y),
-                   static_cast<int>(stage_->actualWidth()),
-                   static_cast<int>(stage_->actualHeight()), TRUE);
+    /** 视频布局参与缩放/铺满：面板按 natW/natH × scale 呈现 */
+    void ApplyVideoLayout() {
+        if (!videoPanel_ || natW_ <= 0.0f || natH_ <= 0.0f) return;
+        videoPanel_->setWidth(natW_ * scale_);
+        videoPanel_->setHeight(natH_ * scale_);
     }
 
     void Render() {
@@ -2975,6 +3057,13 @@ private:
         const auto live = liveGen_;
 
         if (item.kind == "video" || item.kind == "audio") {
+            if (item.kind == "video") {
+                // 视频条目直接进入内嵌播放器（封面垫底，帧经 SwapChainPanel 呈现）
+                BuildVideoLayout(item);
+                StartInlineVideo(item);
+                DoPrefetch();
+                return;
+            }
             ShellCtx::RunAsync([baseUrl, token, item, weak, gen, live] {
                 lrd::LinasApi api(baseUrl);
                 api.setToken(token);

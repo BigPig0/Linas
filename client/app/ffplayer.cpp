@@ -136,6 +136,7 @@ bool RectToArgb(const AVSubtitleRect* rect, std::vector<uint32_t>& out, int& x, 
 struct FfPlayer::Impl {
     std::string url;
     HWND videoHwnd = nullptr;
+    std::function<void(const std::uint8_t*, int, int, int)> frameCb;
 
     AVFormatContext* fmt = nullptr;
     int videoIndex = -1;
@@ -681,12 +682,15 @@ struct FfPlayer::Impl {
 
     // ---------------- 视频/字幕 ----------------
     void PresentVideo() {
-        if (videoHwnd == nullptr) return;
-        RECT client{};
-        GetClientRect(videoHwnd, &client);
-        const int clientW = client.right - client.left;
-        const int clientH = client.bottom - client.top;
-        if (clientW <= 0 || clientH <= 0) return;
+        if (videoHwnd == nullptr && !frameCb) return;
+        int clientW = 0, clientH = 0;
+        if (videoHwnd != nullptr) {
+            RECT client{};
+            GetClientRect(videoHwnd, &client);
+            clientW = client.right - client.left;
+            clientH = client.bottom - client.top;
+            if (clientW <= 0 || clientH <= 0) return;
+        }
         const long long clock = ClockNow();
         while (!videoFrames_.empty()) {
             AVFrame* frame = videoFrames_.front();
@@ -710,6 +714,28 @@ struct FfPlayer::Impl {
 
     void RenderFrame(AVFrame* frame, int clientW, int clientH) {
         if (frame->width <= 0 || frame->height <= 0) return;
+        if (frameCb) {
+            // 帧回调模式：按原生尺寸输出 BGRA，缩放/铺满由呈现面板处理
+            const int w = frame->width;
+            const int h = frame->height;
+            if (sws_ == nullptr || swsW_ != w || swsH_ != h) {
+                sws_freeContext(sws_);
+                sws_ = sws_getContext(frame->width, frame->height,
+                                      static_cast<AVPixelFormat>(frame->format),
+                                      w, h, AV_PIX_FMT_BGRA, SWS_BILINEAR,
+                                      nullptr, nullptr, nullptr);
+                swsW_ = w;
+                swsH_ = h;
+                bgra_.resize(static_cast<size_t>(w) * h * 4);
+            }
+            if (sws_ == nullptr) return;
+            uint8_t* dstData[4] = {bgra_.data(), nullptr, nullptr, nullptr};
+            int dstStride[4] = {w * 4, 0, 0, 0};
+            sws_scale(sws_, frame->data, frame->linesize, 0, frame->height,
+                      dstData, dstStride);
+            frameCb(bgra_.data(), w, h, w * 4);
+            return;
+        }
         int maxHeight = maxHeight_.load();
         int targetH = clientH;
         int targetW = static_cast<int>(static_cast<long long>(frame->width) * targetH /
@@ -1044,6 +1070,12 @@ bool FfPlayer::IsPaused() const { return m_impl->paused_.load(); }
 
 void FfPlayer::Seek(long long ms) {
     m_impl->seekRequestMs_ = ms < 0 ? 0 : ms;
+}
+
+void FfPlayer::SetFrameCallback(
+    std::function<void(const std::uint8_t* bgra, int width, int height,
+                       int stride)> callback) {
+    m_impl->frameCb = std::move(callback);
 }
 
 void FfPlayer::SetVolume(float volume) {

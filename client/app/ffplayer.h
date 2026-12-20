@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -45,6 +46,12 @@ public:
 
     /** 打开媒体（url 可以是 http(s) 或本地文件）；videoHwnd 用于 GDI 呈现 */
     bool Open(const std::string& url, void* videoHwnd, std::string& err);
+
+    /** 帧回调呈现模式：设置后 Open 的 videoHwnd 可传 nullptr，解码线程直接输出
+     *  BGRA 帧（由调用方经 SwapChainPanel 等呈现；缩放/铺满由面板处理） */
+    void SetFrameCallback(std::function<void(const std::uint8_t* bgra, int width,
+                                             int height, int stride)> callback);
+
     void Close();
 
     void Play();
