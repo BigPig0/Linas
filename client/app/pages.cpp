@@ -2332,6 +2332,12 @@ private:
     std::weak_ptr<Image> videoCoverImg_;
     std::shared_ptr<FfPlayer> videoFf_;
     std::shared_ptr<Button> videoPauseBtn_, videoStopBtn_;
+    // 帧缓冲：解码线程只写最新帧，UI 定时器按 ~30fps 呈现（跳帧合并，不积压事件）
+    std::mutex videoFrameMtx_;
+    std::vector<std::uint8_t> videoFrameBgra_;
+    int videoFrameW_ = 0, videoFrameH_ = 0, videoFrameStride_ = 0;
+    bool videoFramePending_ = false;
+    std::shared_ptr<DispatcherQueueTimer> videoPresentTimer_;
     std::shared_ptr<TextBlock> title_, caption_, pct_;
     std::shared_ptr<Button> starBtn_;
     std::shared_ptr<Image> stageImg_;
@@ -2968,26 +2974,24 @@ private:
         std::weak_ptr<MediaLightbox> weak = shared_from_this();
         const int gen = gen_;
         videoFf_->SetFrameCallback(
-            [weakPanel, weak, gen](const std::uint8_t* bgra, int w, int h,
-                                   int stride) {
-                if (auto panel = weakPanel.lock()) {
-                    panel->presentSoftwareFrame(bgra, w, h, stride);
-                    if (panel->visibility() == Visibility::Collapsed) {
-                        panel->setVisibility(Visibility::Visible);
-                        xamlui::Dispatcher::instance().beginInvoke(
-                            [weak, gen, w, h] {
-                                auto p = weak.lock();
-                                if (!p || gen != p->gen_) return;
-                                p->natW_ = static_cast<float>(w);
-                                p->natH_ = static_cast<float>(h);
-                                p->hasImg_ = true;
-                                p->scale_ = p->ComputeFit();
-                                p->ApplyVideoLayout();
-                                p->UpdatePct();
-                            });
-                    }
+            [this, weakPanel, weak, gen](const std::uint8_t* bgra, int w, int h,
+                                         int stride) {
+                // 解码线程：只拷贝最新帧（跳帧合并），呈现交给 UI 定时器
+                {
+                    std::lock_guard<std::mutex> lk(videoFrameMtx_);
+                    videoFrameW_ = w;
+                    videoFrameH_ = h;
+                    videoFrameStride_ = stride;
+                    const size_t bytes = static_cast<size_t>(stride) * h;
+                    if (videoFrameBgra_.size() != bytes)
+                        videoFrameBgra_.resize(bytes);
+                    std::memcpy(videoFrameBgra_.data(), bgra, bytes);
+                    videoFramePending_ = true;
                 }
-                (void)stride;
+                EnsureVideoPresentTimer();
+                (void)weakPanel;
+                (void)weak;
+                (void)gen;
             });
         const std::string baseUrl = ctx_.baseUrl;
         const std::string token = ctx_.token;
@@ -3014,11 +3018,63 @@ private:
     }
 
     void StopInlineVideo() {
+        if (videoPresentTimer_) videoPresentTimer_->stop();
         if (videoFf_) {
             videoFf_->Close();
             videoFf_.reset();
         }
+        {
+            std::lock_guard<std::mutex> lk(videoFrameMtx_);
+            videoFramePending_ = false;
+            videoFrameBgra_.clear();
+        }
         SetVideoControlsVisible(false);
+        videoPanel_.reset();
+        videoLayout_.reset();
+    }
+
+    void EnsureVideoPresentTimer() {
+        if (videoPresentTimer_) {
+            videoPresentTimer_->start();
+            return;
+        }
+        videoPresentTimer_ =
+            Dispatcher::instance().createTimer(std::chrono::milliseconds(33));
+        if (videoPresentTimer_) {
+            videoPresentTimer_->setIsRepeating(true);
+            videoPresentTimer_->Tick += [weak = std::weak_ptr<MediaLightbox>(
+                                             shared_from_this())](Object&,
+                                                                  EventArgs&) {
+                if (auto self = weak.lock()) self->PresentPendingVideo();
+            };
+            videoPresentTimer_->start();
+        }
+    }
+
+    /** UI 线程呈现最新帧：限速 ~30fps、跳帧合并，避免解码线程直接打满渲染 */
+    void PresentPendingVideo() {
+        if (!videoPanel_ || !videoFf_) return;
+        const std::uint8_t* data = nullptr;
+        int w = 0, h = 0, stride = 0;
+        {
+            std::lock_guard<std::mutex> lk(videoFrameMtx_);
+            if (!videoFramePending_ || videoFrameBgra_.empty()) return;
+            data = videoFrameBgra_.data();
+            w = videoFrameW_;
+            h = videoFrameH_;
+            stride = videoFrameStride_;
+            videoFramePending_ = false;
+        }
+        if (videoPanel_->visibility() == Visibility::Collapsed) {
+            videoPanel_->setVisibility(Visibility::Visible);
+            natW_ = static_cast<float>(w);
+            natH_ = static_cast<float>(h);
+            hasImg_ = true;
+            scale_ = ComputeFit();
+            ApplyVideoLayout();
+            UpdatePct();
+        }
+        videoPanel_->presentSoftwareFrame(data, w, h, stride);
     }
 
     /** 视频布局参与缩放/铺满：面板按 natW/natH × scale 呈现 */
