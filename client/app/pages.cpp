@@ -1987,12 +1987,20 @@ std::string CachedApiTicket(lrd::LinasApi& api) {
 /** 缩略图加载器：缓存命中立即解码显示；未命中进有界 4 worker 队列并发取图（worker 复用 ticket），
  *  下载完成立即投 UI 解码显示（并发到达自然渐进，不做人为逐张延迟）。 */
 struct ThumbApplyScheduler {
+    struct PendingDecode {
+        std::weak_ptr<Image> img;
+        std::string path;
+    };
     struct FetchJob {
         std::weak_ptr<Image> img;
         lrd::LinasApi::MediaItem item;
         std::string baseUrl;
         std::string token;
     };
+    // —— UI 解码队列：定时逐张回填（渐进显示；一批图片不再同帧齐出） ——
+    std::deque<PendingDecode> decodeQ;
+    std::shared_ptr<DispatcherQueueTimer> timer;
+    // —— 跨线程：有界 4 worker 并发取图（ticket 复用） ——
     std::mutex mtx;
     std::deque<FetchJob> fetchQ;
     int workers = 0;
@@ -2002,9 +2010,7 @@ struct ThumbApplyScheduler {
                  const std::string& baseUrl, const std::string& token) {
         const std::string cached = ThumbCachePathOf(item);
         if (CacheFileUsable(cached)) {
-            xamlui::Dispatcher::instance().beginInvoke([img, cached] {
-                if (auto i = img.lock()) i->loadFromFile(cached);
-            });
+            pushDecode(std::move(img), cached);
             return;
         }
         bool spawn = false;
@@ -2020,6 +2026,27 @@ struct ThumbApplyScheduler {
             std::thread([this] { workerLoop(); }).detach();
         }
     }
+    void pushDecode(std::weak_ptr<Image> img, std::string path) {
+        decodeQ.push_back({std::move(img), std::move(path)});
+        ensureTimer();
+        if (timer && decodeQ.size() == 1) timer->start();
+    }
+    void ensureTimer() {
+        if (timer) return;
+        timer = Dispatcher::instance().createTimer(std::chrono::milliseconds(10));
+        timer->Tick += [this](Object&, EventArgs&) { tick(); };
+    }
+    void tick() {
+        while (!decodeQ.empty()) {
+            PendingDecode job = std::move(decodeQ.front());
+            decodeQ.pop_front();
+            if (auto img = job.img.lock()) {
+                img->loadFromFile(job.path);
+                break;
+            }
+        }
+        if (decodeQ.empty() && timer) timer->stop();
+    }
     void workerLoop() {
         for (;;) {
             FetchJob job;
@@ -2034,16 +2061,12 @@ struct ThumbApplyScheduler {
             }
             lrd::LinasApi api(job.baseUrl);
             api.setToken(job.token);
-            std::string ticket;
-            ticket = CachedApiTicket(api);   // 每个 worker 取一次，后续任务处理循环中复用
+            std::string ticket = CachedApiTicket(api);
+            if (ticket.empty()) api.ticket(ticket);
             do {
                 const std::string path = FetchThumb(api, ticket, job.item);
-                if (!path.empty()) {
-                    const auto img = job.img;
-                    Dispatcher::instance().beginInvoke([img, path] {
-                        if (auto i = img.lock()) i->loadFromFile(path);
-                    });
-                }
+                if (!path.empty())
+                    pushDecode(job.img, path);
                 std::lock_guard<std::mutex> lk(mtx);
                 if (fetchQ.empty()) {
                     --workers;
