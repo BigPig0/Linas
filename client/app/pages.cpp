@@ -2070,6 +2070,9 @@ std::string FetchPreview(lrd::LinasApi& api, const std::string& ticket,
 
 } // namespace
 
+/** 灯箱内嵌播放的当前 FfPlayer（子窗口点击暂停用） */
+static std::weak_ptr<FfPlayer> g_lbVideoFf;
+
 /** 相册灯箱（对齐 web：顶栏缩放工具 + 左侧胶卷缩略图 + 滚轮/拖动切换 + 邻图预取） */
 class MediaLightbox : public std::enable_shared_from_this<MediaLightbox> {
 public:
@@ -2154,16 +2157,42 @@ public:
         Grid::setRow(stage_.get(), 0);
         mid->add(std::static_pointer_cast<Element>(stage_));
 
-        // ---- 底部说明（同 web .lb-bottom）----
+        // ---- 底部说明/播放控制（同 web .lb-bottom；内嵌视频时显示 ⏸/■）----
         auto bottomBar = std::make_shared<Border>();
         bottomBar->setHeight(30.0f);
         bottomBar->setBackground(Color::fromArgb(0x14000000));
+        auto bRow = std::make_shared<Grid>();
+        bRow->columns({GridLength::Auto, GridLength::Star(1), GridLength::Auto});
+        videoPauseBtn_ = MakeBtn("⏸", [self = shared_from_this()] {
+            if (self->videoFf_) {
+                if (self->videoFf_->IsPaused())
+                    self->videoFf_->Play();
+                else
+                    self->videoFf_->Pause();
+                self->videoPauseBtn_->setContent(std::make_shared<String>(
+                    self->videoFf_->IsPaused() ? "▶" : "⏸"));
+            }
+        });
+        videoPauseBtn_->setWidth(30);
+        videoPauseBtn_->setVisibility(Visibility::Collapsed);
+        Grid::setColumn(videoPauseBtn_.get(), 0);
+        bRow->add(std::static_pointer_cast<Element>(videoPauseBtn_));
         caption_ = std::make_shared<TextBlock>("");
         caption_->setFontSize(13);
         caption_->setForeground(Color::fromRgb(0xFFFFFF));
         caption_->setTextAlignment(render::TextAlignment::Center);
         caption_->setVerticalAlignment(VerticalAlignment::Center);
-        bottomBar->setChild(std::static_pointer_cast<Element>(caption_));
+        Grid::setColumn(caption_.get(), 1);
+        bRow->add(std::static_pointer_cast<Element>(caption_));
+        videoStopBtn_ = MakeBtn("■", [self = shared_from_this()] {
+            self->StopInlineVideo();
+            self->Render();
+        });
+        videoStopBtn_->setWidth(30);
+        videoStopBtn_->setVisibility(Visibility::Collapsed);
+        Grid::setColumn(videoStopBtn_.get(), 2);
+        bRow->add(std::static_pointer_cast<Element>(videoStopBtn_));
+        bottomBar->setChild(std::static_pointer_cast<Element>(bRow));
         Grid::setRow(bottomBar.get(), 1);
         mid->add(std::static_pointer_cast<Element>(bottomBar));
         overlay_->add(std::static_pointer_cast<Element>(mid));
@@ -2238,6 +2267,8 @@ public:
 
     void Close() {
         ++gen_;
+        liveGen_->store(gen_);
+        StopInlineVideo();
         if (overlay_) {
             if (auto root =
                     std::dynamic_pointer_cast<Grid>(ctx_.window->content())) {
@@ -2277,6 +2308,11 @@ private:
     bool lbTipHover_ = false;
     int lbLastScrubIdx_ = -1;
     std::chrono::steady_clock::time_point lbLastScrubAt_{};
+    // 内嵌视频（子窗口 + FfPlayer GDI 渲染进大图区域）
+    HWND videoHost_ = nullptr;
+    std::shared_ptr<FfPlayer> videoFf_;
+    std::shared_ptr<DispatcherQueueTimer> videoSyncTimer_;
+    std::shared_ptr<Button> videoPauseBtn_, videoStopBtn_;
     std::shared_ptr<TextBlock> title_, caption_, pct_;
     std::shared_ptr<Button> starBtn_;
     std::shared_ptr<Image> stageImg_;
@@ -2698,6 +2734,7 @@ private:
         lbRail_->add(std::static_pointer_cast<Element>(lbTip_));
         lbRailTrack_->MouseDown += [this](Object&, MouseEventArgs& e) {
             lbRailDrag_ = true;
+            lbRailTrack_->captureMouse();   // 拖出 26px 轨道也持续跟随
             lbLastScrubIdx_ = -1;
             lbLastScrubAt_ = std::chrono::steady_clock::time_point{};
             SeekLbRail(e.getPosition(lbRailTrack_.get()).y, true);
@@ -2709,9 +2746,6 @@ private:
             if (!lbRailDrag_) return;
             lbRailDrag_ = false;
             SeekLbRail(e.getPosition(lbRailTrack_.get()).y, true);
-        };
-        lbRailTrack_->MouseLeave += [this](Object&, MouseEventArgs&) {
-            lbRailDrag_ = false;
         };
         overlay_->add(std::static_pointer_cast<Element>(lbRail_));
         lbTipTimer_ =
@@ -2831,11 +2865,140 @@ private:
         }, [] {});
     }
 
+    void SetVideoControlsVisible(bool on) {
+        if (videoPauseBtn_)
+            videoPauseBtn_->setVisibility(on ? Visibility::Visible
+                                             : Visibility::Collapsed);
+        if (videoStopBtn_)
+            videoStopBtn_->setVisibility(on ? Visibility::Visible
+                                            : Visibility::Collapsed);
+    }
+
+    /** 大图区域内嵌播放：主窗口下挂黑色子窗口，FfPlayer GDI 渲染；不再弹独立窗口 */
+    void StartInlineVideo(const lrd::LinasApi::MediaItem& item) {
+        StopInlineVideo();
+        std::weak_ptr<MediaLightbox> weak = shared_from_this();
+        HWND main = nullptr;
+        if (ctx_.window) {
+            if (auto* nw = ctx_.window->nativePlatformWindow())
+                main = static_cast<HWND>(nw->handle());
+        }
+        if (!main) {
+            OpenInPlayer(item);   // 拿不到主窗口句柄时退回弹窗播放
+            return;
+        }
+        static bool clsRegistered = false;
+        if (!clsRegistered) {
+            WNDCLASSEXW wc{};
+            wc.cbSize = sizeof(wc);
+            wc.lpfnWndProc = DefWindowProcW;
+            wc.hInstance = GetModuleHandleW(nullptr);
+            wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
+            wc.lpszClassName = L"LinasLightboxVideo";
+            RegisterClassExW(&wc);
+            clsRegistered = true;
+        }
+        auto rootGrid =
+            std::dynamic_pointer_cast<Grid>(ctx_.window->content());
+        if (!rootGrid || !stage_) return;
+        const Point p =
+            stage_->transformToElement(Point(0.0f, 0.0f), rootGrid.get());
+        const int w = static_cast<int>(stage_->actualWidth());
+        const int h = static_cast<int>(stage_->actualHeight());
+        videoHost_ = CreateWindowExW(
+            0, L"LinasLightboxVideo", L"", WS_CHILD | WS_VISIBLE,
+            static_cast<int>(p.x), static_cast<int>(p.y), w, h, main, nullptr,
+            GetModuleHandleW(nullptr), nullptr);
+        if (!videoHost_) return;
+        videoFf_ = std::make_shared<FfPlayer>();
+        g_lbVideoFf = videoFf_;
+        SetVideoControlsVisible(true);
+        if (videoPauseBtn_)
+            videoPauseBtn_->setContent(std::make_shared<String>("⏸"));
+        // 位置同步（窗口移动/缩放/DPI 变化）
+        videoSyncTimer_ =
+            Dispatcher::instance().createTimer(std::chrono::milliseconds(200));
+        if (videoSyncTimer_) {
+            videoSyncTimer_->setIsRepeating(true);
+            videoSyncTimer_->Tick += [weak = std::weak_ptr<MediaLightbox>(
+                                          shared_from_this())](Object&, EventArgs&) {
+                if (auto self = weak.lock()) self->SyncVideoRect();
+            };
+            videoSyncTimer_->start();
+        }
+        const std::string baseUrl = ctx_.baseUrl;
+        const std::string token = ctx_.token;
+        const std::string path = item.path;
+        auto ff = videoFf_;
+        HWND host = videoHost_;
+        const int gen = gen_;
+        std::weak_ptr<MediaLightbox> weak2 = weak;
+        const auto live = liveGen_;
+        ShellCtx::RunAsync([weak, weak2, ff, baseUrl, token, path, host, gen, live] {
+            lrd::LinasApi api(baseUrl);
+            api.setToken(token);
+            std::string ticket;
+            api.ticket(ticket);
+            std::string err;
+            const std::string url = baseUrl + "/api/media/file?path=" +
+                                    UrlEnc(path) + "&ticket=" + UrlEnc(ticket);
+            const bool opened = ff->Open(url, host, err);
+            if (live->load() != gen) {   // 期间已切走/关闭
+                ff->Close();
+                return;
+            }
+            if (!opened) {
+                xamlui::Dispatcher::instance().beginInvoke([weak2, err] {
+                    if (auto p = weak2.lock()) {
+                        p->StopInlineVideo();
+                        if (p->caption_) p->caption_->setText("播放失败：" + err);
+                        p->SetVideoControlsVisible(false);
+                        p->Render();
+                    }
+                });
+                return;
+            }
+            ff->Play();
+        }, [] {});
+    }
+
+    void StopInlineVideo() {
+        if (videoSyncTimer_) {
+            videoSyncTimer_->stop();
+            videoSyncTimer_.reset();
+        }
+        if (videoFf_) {
+            videoFf_->Close();
+            videoFf_.reset();
+        }
+        g_lbVideoFf.reset();
+        if (videoHost_) {
+            DestroyWindow(videoHost_);
+            videoHost_ = nullptr;
+        }
+        SetVideoControlsVisible(false);
+    }
+
+    void SyncVideoRect() {
+        if (!videoHost_ || !stage_) return;
+        auto rootGrid =
+            std::dynamic_pointer_cast<Grid>(ctx_.window->content());
+        if (!rootGrid) return;
+        const Point p =
+            stage_->transformToElement(Point(0.0f, 0.0f), rootGrid.get());
+        MoveWindow(videoHost_, static_cast<int>(p.x), static_cast<int>(p.y),
+                   static_cast<int>(stage_->actualWidth()),
+                   static_cast<int>(stage_->actualHeight()), TRUE);
+    }
+
     void Render() {
         if (!stage_ || items_.empty()) return;
         UpdateCaption();
         RenderStrip();
         UpdateLbRail();
+        const auto itemFirst = Cur();
+        if (itemFirst.kind != "video" || videoFf_ == nullptr)
+            StopInlineVideo();   // 非视频条目/重新渲染时结束内嵌播放
         stageImg_ = nullptr;
         hasImg_ = false;
         natW_ = natH_ = 0.0f;
@@ -2949,9 +3112,9 @@ private:
         img->setVerticalAlignment(VerticalAlignment::Center);
         auto box = std::make_shared<Grid>();
         box->add(std::static_pointer_cast<Element>(img));
-        auto play = MakeBtn(item.kind == "video" ? "▶ 播放" : "♪ 播放",
+        auto play = MakeBtn(item.kind == "video" ? "▶ 在大图播放" : "♪ 播放",
                             [self = shared_from_this(), item] {
-                                self->OpenInPlayer(item);
+                                self->StartInlineVideo(item);
                             });
         play->setHorizontalAlignment(HorizontalAlignment::Center);
         play->setVerticalAlignment(VerticalAlignment::Center);
@@ -4478,6 +4641,7 @@ private:
         railOverlay_->setMargin(Thickness(0.0f, topM, 0.0f, bottomM));
         railTrack_ = std::make_shared<Grid>();
         railTrack_->setWidth(30);
+        railTrack_->setBackground(Color::fromArgb(0x01000000));   // 整条 30px 可点击
         railTrack_->setHorizontalAlignment(HorizontalAlignment::Right);
         railTrack_->setVerticalAlignment(VerticalAlignment::Stretch);
         auto line = std::make_shared<Border>();
