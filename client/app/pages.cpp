@@ -1965,40 +1965,27 @@ std::string PreviewCachePathOf(const std::string& path, long long mtime,
     return MediaPreviewCacheDir() + "/" + name;
 }
 
-/** 缩略图渐进加载器：后台有界线程池（最多 4 并发）取缓存，UI 定时每 ~14ms 解码回填一张，
- *  避免一批缩略图同帧齐出；虚拟化列表按需逐格 request 也安全（不会每格开一个线程）。 */
+/** 缩略图加载器：缓存命中立即解码显示；未命中进有界 4 worker 队列并发取图（worker 复用 ticket），
+ *  下载完成立即投 UI 解码显示（并发到达自然渐进，不做人为逐张延迟）。 */
 struct ThumbApplyScheduler {
-    struct PendingDecode {
-        std::weak_ptr<Image> img;
-        std::string path;
-    };
     struct FetchJob {
         std::weak_ptr<Image> img;
         lrd::LinasApi::MediaItem item;
         std::string baseUrl;
         std::string token;
     };
-    // —— UI 线程字段 ——
-    std::deque<PendingDecode> decodeQ;
-    std::shared_ptr<DispatcherQueueTimer> timer;
-    // —— 跨线程字段 ——
     std::mutex mtx;
     std::deque<FetchJob> fetchQ;
     int workers = 0;
     static constexpr int kMaxWorkers = 4;
 
-    void ensureTimer() {
-        if (timer) return;
-        timer = Dispatcher::instance().createTimer(std::chrono::milliseconds(14));
-        timer->Tick += [this](Object&, EventArgs&) { tick(); };
-    }
-
-    /** 源：已缓存直接排解码；未缓存进取图队列（有界线程池） */
     void request(std::weak_ptr<Image> img, const lrd::LinasApi::MediaItem& item,
                  const std::string& baseUrl, const std::string& token) {
         const std::string cached = ThumbCachePathOf(item);
         if (CacheFileUsable(cached)) {
-            pushDecode(std::move(img), cached);
+            xamlui::Dispatcher::instance().beginInvoke([img, cached] {
+                if (auto i = img.lock()) i->loadFromFile(cached);
+            });
             return;
         }
         bool spawn = false;
@@ -2013,11 +2000,6 @@ struct ThumbApplyScheduler {
         if (spawn) {
             std::thread([this] { workerLoop(); }).detach();
         }
-    }
-    void pushDecode(std::weak_ptr<Image> img, std::string path) {
-        decodeQ.push_back({std::move(img), std::move(path)});
-        ensureTimer();
-        if (timer && decodeQ.size() == 1) timer->start();
     }
     void workerLoop() {
         for (;;) {
@@ -2034,28 +2016,28 @@ struct ThumbApplyScheduler {
             lrd::LinasApi api(job.baseUrl);
             api.setToken(job.token);
             std::string ticket;
-            api.ticket(ticket);
-            const std::string path = FetchThumb(api, ticket, job.item);
-            if (path.empty()) continue;
-            Dispatcher::instance().beginInvoke([this, img = job.img, path] {
-                pushDecode(img, path);
-            });
+            api.ticket(ticket);   // 每个 worker 取一次，后续任务处理循环中复用
+            do {
+                const std::string path = FetchThumb(api, ticket, job.item);
+                if (!path.empty()) {
+                    const auto img = job.img;
+                    Dispatcher::instance().beginInvoke([img, path] {
+                        if (auto i = img.lock()) i->loadFromFile(path);
+                    });
+                }
+                std::lock_guard<std::mutex> lk(mtx);
+                if (fetchQ.empty()) {
+                    --workers;
+                    return;
+                }
+                job = std::move(fetchQ.front());
+                fetchQ.pop_front();
+            } while (true);
         }
-    }
-    void tick() {
-        while (!decodeQ.empty()) {
-            PendingDecode job = std::move(decodeQ.front());
-            decodeQ.pop_front();
-            if (auto img = job.img.lock()) {
-                img->loadFromFile(job.path);
-                break;
-            }
-        }
-        if (decodeQ.empty() && timer) timer->stop();
     }
 };
 
-/** 单例故意堆上不析构：避免静态退出时销毁 xamlui 定时器/线程引用 */
+/** 单例故意堆上不析构：避免静态退出时销毁线程/引用（xamlui 退出析构顺序坑） */
 ThumbApplyScheduler& ThumbScheduler() {
     static ThumbApplyScheduler* s = new ThumbApplyScheduler();
     return *s;
@@ -3204,7 +3186,6 @@ public:
                 if (auto p = weak.lock()) {
                     p->OnReachEnd();
                     p->UpdateRail();
-                    p->InvalidateSectionRepeaters();
                 }
             };
         }
@@ -3294,7 +3275,6 @@ private:
         std::vector<SingleChunk> chunks;
         bool realized = false;
         float settledH = 0.0f;
-        std::shared_ptr<ItemsRepeater> rep;   // xamlui 虚拟化网格（仅物化可见行）
     };
     std::vector<std::shared_ptr<SingleSection>> sections_;
     bool singleMode_ = false;
@@ -4364,47 +4344,17 @@ private:
         if (!s || s->realized || !s->body) return;
         if (s->chunks.empty() && !s->hint) return;
         s->body->clear();
-        s->rep.reset();
-        if (!s->chunks.empty()) {
-            // 数据源：本段各 chunk 条目在 items_ 中的全局下标（灯箱索引一致）
-            auto list = std::make_shared<ObjectList>();
-            for (const auto& c : s->chunks)
-                for (size_t i = 0; i < c.items.size(); ++i)
-                    list->add(std::make_shared<String>(
-                        std::to_string(c.baseIdx + static_cast<int>(i))));
-            auto dt = std::make_shared<DataTemplate>();
-            std::weak_ptr<MediaPage> weak = shared_from_this();
-            dt->setContentFactory(
-                [weak](std::shared_ptr<Object> data) -> std::shared_ptr<FrameworkElement> {
-                    auto self = weak.lock();
-                    if (!self || !data) return nullptr;
-                    const int idx = std::atoi(data->toString().c_str());
-                    if (idx < 0 || idx >= static_cast<int>(self->items_.size()))
-                        return nullptr;
-                    const auto item = self->items_[static_cast<size_t>(idx)];
-                    std::weak_ptr<Image> img;
-                    auto card = self->MakeMediaCard(item, idx, &img);
-                    ThumbScheduler().request(img, item, self->ctx_.baseUrl,
-                                             self->ctx_.token);
-                    return card;
-                });
-            auto layout = std::make_shared<UniformGridLayout>();
-            layout->setOrientation(Orientation::Vertical);
-            layout->setMinItemWidth(170.0f);
-            layout->setMinItemHeight(226.0f);
-            layout->setMinRowSpacing(8.0f);
-            layout->setMinColumnSpacing(8.0f);
-            auto rep = std::make_shared<ItemsRepeater>();
-            rep->setItemsSource(list);
-            rep->setItemTemplate(dt);
-            rep->setLayout(layout);
-            s->rep = rep;
-            s->body->add(std::static_pointer_cast<Element>(rep));
+        std::vector<MediaThumbRef> refs;
+        for (const auto& c : s->chunks) {
+            if (c.items.empty()) continue;
+            auto grid = BuildGroupGrid(c.items, c.baseIdx, &refs);
+            s->body->add(std::static_pointer_cast<Element>(grid));
         }
         if (s->hint)
             s->body->add(std::static_pointer_cast<Element>(s->hint));
         s->realized = true;
         s->settledH = 0.0f;
+        StartThumbLoad(std::move(refs));
     }
 
     /** 卸载分组为等高占位（滚动高度不变，不触发滚动跳变） */
@@ -4713,12 +4663,6 @@ private:
             ps->extentHeight() - vh > 1.0f ? ps->extentHeight() - vh : 1.0f;
         ps->changeView(0.0f, frac * maxScroll);
         UpdateRail();
-    }
-
-    /** 滚动后让已挂载分组的虚拟化重复器按新视口重新物化可见卡片 */
-    void InvalidateSectionRepeaters() {
-        for (auto& s : sections_)
-            if (s && s->realized && s->rep) s->rep->invalidateMeasure();
     }
 
     bool NearPageEnd() const {
