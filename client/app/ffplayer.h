@@ -53,6 +53,8 @@ public:
                                              int height, int stride)> callback);
 
     void Close();
+    /** 仅请求中断当前 Open/播放（不释放资源）；用于跨线程取消，由持有者随后 Close */
+    void Abort();
 
     void Play();
     void Pause();

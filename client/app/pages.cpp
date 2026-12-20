@@ -2215,7 +2215,8 @@ public:
         auto bRow = std::make_shared<Grid>();
         bRow->columns({GridLength::Auto, GridLength::Star(1), GridLength::Auto});
         videoPauseBtn_ = MakeBtn("⏸", [self = shared_from_this()] {
-            if (self->videoFf_) {
+            if (self->videoFf_ && self->videoOpenDone_ &&
+                self->videoOpenDone_->load()) {
                 if (self->videoFf_->IsPaused())
                     self->videoFf_->Play();
                 else
@@ -2266,6 +2267,11 @@ public:
         stripScroll_->setVerticalScrollBarVisibility(ScrollBarVisibility::Hidden);
         stripScroll_->KeyDown += [self = shared_from_this()](Object&, KeyEventArgs& e) {
             self->OnKey(e);
+        };
+        // 胶卷格数随可视高度自适应（窗口尺寸确定/变化后重排）
+        stripScroll_->SizeChanged += [self = shared_from_this()](Object&,
+                                                                 SizeChangedEventArgs&) {
+            if (!self->items_.empty()) self->RenderStrip();
         };
         BuildStrip();
         Grid::setRow(stripScroll_.get(), 1);
@@ -2371,9 +2377,11 @@ private:
     std::shared_ptr<Button> videoPauseBtn_, videoStopBtn_;
     // 帧缓冲：解码线程只写最新帧，UI 定时器按 ~30fps 呈现（跳帧合并，不积压事件）
     std::mutex videoFrameMtx_;
-    std::vector<std::uint8_t> videoFrameBgra_;
+    std::vector<std::uint8_t> videoFrameBgra_, videoPresentBuf_;
     int videoFrameW_ = 0, videoFrameH_ = 0, videoFrameStride_ = 0;
     bool videoFramePending_ = false;
+    // 视频打开/切换取消：UI 与后台打开线程通过这两个标记协调关闭时机
+    std::shared_ptr<std::atomic<bool>> videoCancel_, videoOpenDone_;
     std::shared_ptr<DispatcherQueueTimer> videoPresentTimer_;
     std::shared_ptr<TextBlock> title_, caption_, pct_;
     std::shared_ptr<Button> starBtn_;
@@ -2650,19 +2658,33 @@ private:
         stripScroll_->setContent(std::static_pointer_cast<Element>(stripBody_));
     }
 
-    /** 固定 5 格胶卷：选中项永远居中（数量不足时上下留空），切换时整格换图不滚动 */
+    /** 固定槽位胶卷：格数按可视高度铺满（奇数格），选中项永远居中，数量不足时上下留空，
+     *  整体上下居中；切换时只换格内容不滚动 */
     void RenderStrip() {
         if (!stripBody_ || items_.empty()) return;
-        constexpr int kSlots = 5;
-        constexpr int kHalf = kSlots / 2;
+        constexpr float kCellH = 58.0f;
+        constexpr float kGap = 4.0f;
+        const float vh = stripScroll_ ? stripScroll_->viewportHeight() : 0.0f;
+        int slots = 5;
+        if (vh > 1.0f) {
+            slots = static_cast<int>((vh + kGap) / (kCellH + kGap));
+            if (slots < 1) slots = 1;
+            if (slots % 2 == 0) ++slots;   // 奇数格，选中项落在正中间
+            if (slots > 61) slots = 61;
+        }
+        const int kHalf = slots / 2;
         const int total = static_cast<int>(items_.size());
-        // 回收离当前太远的格子（±8 之外），避免缓存无限增长
+        // 回收离当前太远的格子（±(半屏+8) 之外），避免缓存无限增长
         for (auto it = stripCells_.begin(); it != stripCells_.end();) {
             if (it->first < index_ - kHalf - 8 || it->first > index_ + kHalf + 8)
                 it = stripCells_.erase(it);
             else
                 ++it;
         }
+        // 整列不足一屏时上下居中
+        const float bodyH = static_cast<float>(slots) * (kCellH + kGap) - kGap;
+        const float pad = vh > bodyH ? (vh - bodyH) * 0.5f : 0.0f;
+        stripBody_->setMargin(Thickness(0.0f, pad, 0.0f, 0.0f));
         stripBody_->clear();
         for (int s = -kHalf; s <= kHalf; ++s) {
             const int k = index_ + s;
@@ -2935,7 +2957,8 @@ private:
         videoLayout_->add(std::static_pointer_cast<Element>(videoPanel_));
         videoPanel_->MouseDown += [self = shared_from_this()](Object&,
                                                               MouseEventArgs&) {
-            if (self->videoFf_) {
+            if (self->videoFf_ && self->videoOpenDone_ &&
+                self->videoOpenDone_->load()) {
                 if (self->videoFf_->IsPaused())
                     self->videoFf_->Play();
                 else
@@ -2965,35 +2988,36 @@ private:
         StopInlineVideo();
         if (!videoPanel_) BuildVideoLayout(item);
         if (!videoPanel_) return;
-        videoFf_ = std::make_shared<FfPlayer>();
-        std::weak_ptr<SwapChainPanel> weakPanel = videoPanel_;
+        // 呈现定时器在 UI 线程启动（解码线程不触碰 UI 对象）
+        EnsureVideoPresentTimer();
+        auto cancel = std::make_shared<std::atomic<bool>>(false);
+        auto openDone = std::make_shared<std::atomic<bool>>(false);
+        videoCancel_ = cancel;
+        videoOpenDone_ = openDone;
+        auto ff = std::make_shared<FfPlayer>();
+        videoFf_ = ff;
         std::weak_ptr<MediaLightbox> weak = shared_from_this();
         const int gen = gen_;
-        videoFf_->SetFrameCallback(
-            [this, weakPanel, weak, gen](const std::uint8_t* bgra, int w, int h,
-                                         int stride) {
+        ff->SetFrameCallback(
+            [weak, cancel](const std::uint8_t* bgra, int w, int h, int stride) {
+                if (cancel->load()) return;
+                auto self = weak.lock();
+                if (!self) return;
                 // 解码线程：只拷贝最新帧（跳帧合并），呈现交给 UI 定时器
-                {
-                    std::lock_guard<std::mutex> lk(videoFrameMtx_);
-                    videoFrameW_ = w;
-                    videoFrameH_ = h;
-                    videoFrameStride_ = stride;
-                    const size_t bytes = static_cast<size_t>(stride) * h;
-                    if (videoFrameBgra_.size() != bytes)
-                        videoFrameBgra_.resize(bytes);
-                    std::memcpy(videoFrameBgra_.data(), bgra, bytes);
-                    videoFramePending_ = true;
-                }
-                EnsureVideoPresentTimer();
-                (void)weakPanel;
-                (void)weak;
-                (void)gen;
+                std::lock_guard<std::mutex> lk(self->videoFrameMtx_);
+                self->videoFrameW_ = w;
+                self->videoFrameH_ = h;
+                self->videoFrameStride_ = stride;
+                const size_t bytes = static_cast<size_t>(stride) * h;
+                if (self->videoFrameBgra_.size() != bytes)
+                    self->videoFrameBgra_.resize(bytes);
+                std::memcpy(self->videoFrameBgra_.data(), bgra, bytes);
+                self->videoFramePending_ = true;
             });
         const std::string baseUrl = ctx_.baseUrl;
         const std::string token = ctx_.token;
         const std::string path = item.path;
-        auto ff = videoFf_;
-        ShellCtx::RunAsync([weak, ff, baseUrl, token, path] {
+        ShellCtx::RunAsync([weak, ff, cancel, openDone, baseUrl, token, path, gen] {
             lrd::LinasApi api(baseUrl);
             api.setToken(token);
             std::string ticket = CachedApiTicket(api);
@@ -3001,29 +3025,46 @@ private:
             std::string err;
             const std::string url = baseUrl + "/api/media/file?path=" +
                                     UrlEnc(path) + "&ticket=" + UrlEnc(ticket);
-            if (!ff->Open(url, nullptr, err)) {
-                xamlui::Dispatcher::instance().beginInvoke([weak, err] {
-                    if (auto p = weak.lock()) {
-                        if (p->caption_) p->caption_->setText("播放失败：" + err);
-                        p->StopInlineVideo();
-                        p->Render();
-                    }
-                });
+            bool ok = false;
+            if (!cancel->load()) ok = ff->Open(url, nullptr, err);
+            if (ok && !cancel->load()) ff->Play();
+            openDone->store(true);
+            if (cancel->load() || !ok) {
+                // 已被切换/关闭（或打开失败）：由本线程收尾释放，避免与 UI 线程并发 Close
+                ff->Close();
+                if (!ok && !cancel->load()) {
+                    xamlui::Dispatcher::instance().beginInvoke([weak, gen, err, ff] {
+                        if (auto p = weak.lock()) {
+                            if (gen != p->gen_ || p->videoFf_ != ff) return;
+                            if (p->caption_) p->caption_->setText("播放失败：" + err);
+                            p->StopInlineVideo();
+                            p->Render();
+                        }
+                    });
+                }
             }
         }, [] {});
     }
 
     void StopInlineVideo() {
+        if (videoCancel_) videoCancel_->store(true);
         if (videoPresentTimer_) videoPresentTimer_->stop();
         if (videoFf_) {
-            videoFf_->Close();
+            auto ff = std::move(videoFf_);
             videoFf_.reset();
+            // 后台 Open 尚未返回时只置中断标记，Close 交给后台线程收尾（避免并发 Close 崩溃）
+            if (videoOpenDone_ && videoOpenDone_->load())
+                ff->Close();
+            else
+                ff->Abort();
         }
         {
             std::lock_guard<std::mutex> lk(videoFrameMtx_);
             videoFramePending_ = false;
             videoFrameBgra_.clear();
         }
+        videoCancel_.reset();
+        videoOpenDone_.reset();
         SetVideoControlsVisible(false);
         videoPanel_.reset();
         videoLayout_.reset();
@@ -3050,15 +3091,19 @@ private:
     /** UI 线程呈现最新帧：限速 ~30fps、跳帧合并，避免解码线程直接打满渲染 */
     void PresentPendingVideo() {
         if (!videoPanel_ || !videoFf_) return;
-        const std::uint8_t* data = nullptr;
         int w = 0, h = 0, stride = 0;
         {
             std::lock_guard<std::mutex> lk(videoFrameMtx_);
             if (!videoFramePending_ || videoFrameBgra_.empty()) return;
-            data = videoFrameBgra_.data();
             w = videoFrameW_;
             h = videoFrameH_;
             stride = videoFrameStride_;
+            if (w <= 0 || h <= 0 || stride <= 0) return;
+            const size_t bytes = static_cast<size_t>(stride) * h;
+            if (videoFrameBgra_.size() < bytes) return;
+            // 拷到 UI 独占缓冲再呈现，避免持有指针期间解码线程重分配
+            videoPresentBuf_.resize(bytes);
+            std::memcpy(videoPresentBuf_.data(), videoFrameBgra_.data(), bytes);
             videoFramePending_ = false;
         }
         if (videoPanel_->visibility() == Visibility::Collapsed) {
@@ -3070,7 +3115,7 @@ private:
             ApplyVideoLayout();
             UpdatePct();
         }
-        videoPanel_->presentSoftwareFrame(data, w, h, stride);
+        videoPanel_->presentSoftwareFrame(videoPresentBuf_.data(), w, h, stride);
     }
 
     /** 视频布局参与缩放/铺满：面板按 natW/natH × scale 呈现 */

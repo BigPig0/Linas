@@ -1064,6 +1064,12 @@ bool FfPlayer::Open(const std::string& url, void* videoHwnd, std::string& err) {
     return m_impl->Open(url, videoHwnd, err);
 }
 void FfPlayer::Close() { m_impl->Close(); }
+void FfPlayer::Abort() {
+    m_impl->abort_ = true;
+    m_impl->running_ = false;
+    m_impl->audioQueueCond_.notify_all();
+    m_impl->ringCond_.notify_all();
+}
 void FfPlayer::Play() { m_impl->Play(); }
 void FfPlayer::Pause() { m_impl->Pause(); }
 bool FfPlayer::IsPaused() const { return m_impl->paused_.load(); }
