@@ -1984,39 +1984,60 @@ std::string CachedApiTicket(lrd::LinasApi& api) {
     return t;
 }
 
-/** 缩略图加载器：缓存命中立即解码显示；未命中进有界 4 worker 队列并发取图（worker 复用 ticket），
- *  下载完成立即投 UI 解码显示（并发到达自然渐进，不做人为逐张延迟）。 */
+/** 缩略图加载器：缓存命中立即按优先级解码显示；未命中进有界 8 worker 队列并发取图
+ *  （worker 复用 ticket），支持优先级（越小越先）与预取（只落盘、不占 UI 解码）。
+ *  灯箱胶卷用 owner/key 打上优先级，切换条目时 reprioritize 重排队列。 */
 struct ThumbApplyScheduler {
     struct PendingDecode {
         std::weak_ptr<Image> img;
         std::string path;
+        int priority = 100;
+        const void* owner = nullptr;
+        std::string key;
     };
     struct FetchJob {
         std::weak_ptr<Image> img;
         lrd::LinasApi::MediaItem item;
         std::string baseUrl;
         std::string token;
+        int priority = 100;
+        const void* owner = nullptr;
+        std::string key;
     };
-    // —— UI 解码队列：定时逐张回填（渐进显示；一批图片不再同帧齐出） ——
+    // —— UI 解码队列：定时按优先级逐张回填 ——
     std::deque<PendingDecode> decodeQ;
+    std::mutex uiMtx;
     std::shared_ptr<DispatcherQueueTimer> timer;
-    // —— 跨线程：有界 4 worker 并发取图（ticket 复用） ——
+    // —— 跨线程：有界 8 worker 并发取图（ticket 复用） ——
     std::mutex mtx;
     std::deque<FetchJob> fetchQ;
     int workers = 0;
     static constexpr int kMaxWorkers = 8;
 
     void request(std::weak_ptr<Image> img, const lrd::LinasApi::MediaItem& item,
-                 const std::string& baseUrl, const std::string& token) {
+                 const std::string& baseUrl, const std::string& token,
+                 int priority = 100, const void* owner = nullptr,
+                 std::string key = {}) {
+        if (key.empty()) key = item.path;
         const std::string cached = ThumbCachePathOf(item);
         if (CacheFileUsable(cached)) {
-            pushDecode(std::move(img), cached);
+            pushDecode(std::move(img), cached, priority, owner, std::move(key));
             return;
         }
         bool spawn = false;
         {
             std::lock_guard<std::mutex> lk(mtx);
-            fetchQ.push_back({std::move(img), item, baseUrl, token});
+            // 同 owner/key 的预取任务已排队：复用它并升级为目标图 + 更高优先级
+            if (owner != nullptr) {
+                for (auto& j : fetchQ) {
+                    if (j.owner != owner || j.key != key) continue;
+                    j.img = img;
+                    if (priority < j.priority) j.priority = priority;
+                    return;
+                }
+            }
+            fetchQ.push_back({std::move(img), item, baseUrl, token, priority, owner,
+                              std::move(key)});
             if (workers < kMaxWorkers) {
                 ++workers;
                 spawn = true;
@@ -2026,10 +2047,52 @@ struct ThumbApplyScheduler {
             std::thread([this] { workerLoop(); }).detach();
         }
     }
-    void pushDecode(std::weak_ptr<Image> img, std::string path) {
-        decodeQ.push_back({std::move(img), std::move(path)});
-        ensureTimer();
-        if (timer && decodeQ.size() == 1) timer->start();
+
+    /** 预取缩略图到本地缓存（不创建 Image、不占 UI 解码）；已有同 key 任务则忽略 */
+    void prefetch(const lrd::LinasApi::MediaItem& item, const std::string& baseUrl,
+                  const std::string& token, int priority, const void* owner,
+                  const std::string& key) {
+        if (CacheFileUsable(ThumbCachePathOf(item))) return;
+        bool spawn = false;
+        {
+            std::lock_guard<std::mutex> lk(mtx);
+            for (const auto& j : fetchQ)
+                if (j.owner == owner && j.key == key) return;
+            fetchQ.push_back({{}, item, baseUrl, token, priority, owner, key});
+            if (workers < kMaxWorkers) {
+                ++workers;
+                spawn = true;
+            }
+        }
+        if (spawn) {
+            std::thread([this] { workerLoop(); }).detach();
+        }
+    }
+
+    /** 按 owner 重算排队任务优先级（灯箱切换条目后越靠近选中越优先） */
+    void reprioritize(const void* owner, const std::function<int(const std::string&)>& fn) {
+        {
+            std::lock_guard<std::mutex> lk(uiMtx);
+            for (auto& j : decodeQ)
+                if (j.owner == owner) j.priority = fn(j.key);
+        }
+        std::lock_guard<std::mutex> lk(mtx);
+        for (auto& j : fetchQ)
+            if (j.owner == owner) j.priority = fn(j.key);
+    }
+
+    void pushDecode(std::weak_ptr<Image> img, std::string path, int priority = 100,
+                    const void* owner = nullptr, std::string key = {}) {
+        {
+            std::lock_guard<std::mutex> lk(uiMtx);
+            decodeQ.push_back(
+                {std::move(img), std::move(path), priority, owner, std::move(key)});
+        }
+        // pushDecode 可能在 worker 线程：定时器创建/启动 marshal 回 UI 线程
+        Dispatcher::instance().beginInvoke([this] {
+            ensureTimer();
+            if (timer) timer->start();
+        });
     }
     void ensureTimer() {
         if (timer) return;
@@ -2037,15 +2100,27 @@ struct ThumbApplyScheduler {
         timer->Tick += [this](Object&, EventArgs&) { tick(); };
     }
     void tick() {
-        while (!decodeQ.empty()) {
-            PendingDecode job = std::move(decodeQ.front());
-            decodeQ.pop_front();
-            if (auto img = job.img.lock()) {
-                img->loadFromFile(job.path);
-                break;
+        std::shared_ptr<Image> target;
+        std::string path;
+        bool empty = false;
+        {
+            std::lock_guard<std::mutex> lk(uiMtx);
+            while (!decodeQ.empty()) {
+                size_t best = 0;
+                for (size_t i = 1; i < decodeQ.size(); ++i)
+                    if (decodeQ[i].priority < decodeQ[best].priority) best = i;
+                PendingDecode job = std::move(decodeQ[best]);
+                decodeQ.erase(decodeQ.begin() + static_cast<std::ptrdiff_t>(best));
+                target = job.img.lock();
+                if (target) {
+                    path = std::move(job.path);
+                    break;
+                }
             }
+            empty = decodeQ.empty();
         }
-        if (decodeQ.empty() && timer) timer->stop();
+        if (target) target->loadFromFile(path);
+        if (empty && timer) timer->stop();
     }
     void workerLoop() {
         for (;;) {
@@ -2056,25 +2131,19 @@ struct ThumbApplyScheduler {
                     --workers;
                     return;
                 }
-                job = std::move(fetchQ.front());
-                fetchQ.pop_front();
+                size_t best = 0;
+                for (size_t i = 1; i < fetchQ.size(); ++i)
+                    if (fetchQ[i].priority < fetchQ[best].priority) best = i;
+                job = std::move(fetchQ[best]);
+                fetchQ.erase(fetchQ.begin() + static_cast<std::ptrdiff_t>(best));
             }
             lrd::LinasApi api(job.baseUrl);
             api.setToken(job.token);
             std::string ticket = CachedApiTicket(api);
             if (ticket.empty()) api.ticket(ticket);
-            do {
-                const std::string path = FetchThumb(api, ticket, job.item);
-                if (!path.empty())
-                    pushDecode(job.img, path);
-                std::lock_guard<std::mutex> lk(mtx);
-                if (fetchQ.empty()) {
-                    --workers;
-                    return;
-                }
-                job = std::move(fetchQ.front());
-                fetchQ.pop_front();
-            } while (true);
+            const std::string path = FetchThumb(api, ticket, job.item);
+            if (!path.empty() && !job.img.expired())
+                pushDecode(job.img, path, job.priority, job.owner, std::move(job.key));
         }
     }
 };
@@ -2238,7 +2307,9 @@ public:
         bRow->add(std::static_pointer_cast<Element>(caption_));
         videoStopBtn_ = MakeBtn("■", [self = shared_from_this()] {
             self->StopInlineVideo();
-            self->Render();
+            if (self->videoPlayBtn_)
+                self->videoPlayBtn_->setVisibility(Visibility::Visible);
+            self->UpdatePct();
         });
         videoStopBtn_->setWidth(30);
         videoStopBtn_->setVisibility(Visibility::Collapsed);
@@ -2374,7 +2445,7 @@ private:
     std::shared_ptr<Grid> videoLayout_;
     std::weak_ptr<Image> videoCoverImg_;
     std::shared_ptr<FfPlayer> videoFf_;
-    std::shared_ptr<Button> videoPauseBtn_, videoStopBtn_;
+    std::shared_ptr<Button> videoPauseBtn_, videoStopBtn_, videoPlayBtn_;
     // 帧缓冲：解码线程只写最新帧，UI 定时器按 ~30fps 呈现（跳帧合并，不积压事件）
     std::mutex videoFrameMtx_;
     std::vector<std::uint8_t> videoFrameBgra_, videoPresentBuf_;
@@ -2647,7 +2718,9 @@ private:
         } else {
             cell->setChild(std::static_pointer_cast<Element>(img));
         }
-        ThumbScheduler().request(img, m, ctx_.baseUrl, ctx_.token);
+        const std::string key = "lb:" + std::to_string(k);
+        ThumbScheduler().request(img, m, ctx_.baseUrl, ctx_.token, std::abs(k - index_),
+                                 this, key);
         return cell;
     }
 
@@ -2681,6 +2754,23 @@ private:
             else
                 ++it;
         }
+        // 选中项优先、越近越优先：切换后重排所有排队中的胶卷缩略图任务
+        ThumbScheduler().reprioritize(this, [this](const std::string& key) {
+            if (key.size() > 3 && key.compare(0, 3, "lb:") == 0) {
+                try {
+                    return std::abs(std::stoi(key.substr(3)) - index_);
+                } catch (...) {
+                }
+            }
+            return 100000;
+        });
+        // 预加载：可视槽位外再各预取 4 张（候选超出未取到盘的缩略图，保持窗口始终充满）
+        for (int d = kHalf + 1; d <= kHalf + 4; ++d)
+            for (const int k : {index_ - d, index_ + d})
+                if (k >= 0 && k < total)
+                    ThumbScheduler().prefetch(items_[static_cast<size_t>(k)], ctx_.baseUrl,
+                                              ctx_.token, 50 + d, this,
+                                              "lb:" + std::to_string(k));
         // 整列不足一屏时上下居中
         const float bodyH = static_cast<float>(slots) * (kCellH + kGap) - kGap;
         const float pad = vh > bodyH ? (vh - bodyH) * 0.5f : 0.0f;
@@ -2716,7 +2806,8 @@ private:
         lbRail_->setWidth(26);
         lbRail_->setHorizontalAlignment(HorizontalAlignment::Right);
         lbRail_->setVerticalAlignment(VerticalAlignment::Stretch);
-        lbRail_->setMargin(Thickness(0.0f, 50.0f, 16.0f, 44.0f));
+        // 让位到原生滚动条左侧（舞台右边距 36 + 滚动条宽 12 + 间隙 2）
+        lbRail_->setMargin(Thickness(0.0f, 50.0f, 50.0f, 44.0f));
         lbRailTrack_ = std::make_shared<Grid>();
         lbRailTrack_->setHorizontalAlignment(HorizontalAlignment::Stretch);
         lbRailTrack_->setVerticalAlignment(VerticalAlignment::Stretch);
@@ -2941,18 +3032,24 @@ private:
         if (auto img = videoCoverImg_.lock()) img->loadFromFile(file);
     }
 
-    /** 视频子布局：封面垫底 + SwapChainPanel 帧呈现（按类型与图片布局二选一） */
+    /** 视频子布局：封面垫底 + 中央播放按钮 + SwapChainPanel 帧呈现；
+     *  布局尺寸与图片一致（natW×natH×scale 居中，默认按视口铺满） */
     void BuildVideoLayout(const lrd::LinasApi::MediaItem& item) {
         videoLayout_ = std::make_shared<Grid>();
         videoLayout_->setBackground(Color::fromRgb(0x000000));
         videoLayout_->setClipToBounds(true);
+        videoLayout_->setHorizontalAlignment(HorizontalAlignment::Center);
+        videoLayout_->setVerticalAlignment(VerticalAlignment::Center);
         auto cover = std::make_shared<Image>();
         cover->setStretch(Stretch::UniformToFill);
+        cover->setHorizontalAlignment(HorizontalAlignment::Stretch);
+        cover->setVerticalAlignment(VerticalAlignment::Stretch);
         videoCoverImg_ = cover;
         videoLayout_->add(std::static_pointer_cast<Element>(cover));
         videoPanel_ = std::make_shared<SwapChainPanel>();
-        videoPanel_->setHorizontalAlignment(HorizontalAlignment::Center);
-        videoPanel_->setVerticalAlignment(VerticalAlignment::Center);
+        videoPanel_->setHorizontalAlignment(HorizontalAlignment::Stretch);
+        videoPanel_->setVerticalAlignment(VerticalAlignment::Stretch);
+        videoPanel_->setContentStretch(Stretch::UniformToFill);
         videoPanel_->setVisibility(Visibility::Collapsed);
         videoLayout_->add(std::static_pointer_cast<Element>(videoPanel_));
         videoPanel_->MouseDown += [self = shared_from_this()](Object&,
@@ -2968,15 +3065,64 @@ private:
                         self->videoFf_->IsPaused() ? "▶" : "⏸"));
             }
         };
+        // 播放按钮居中：点击开始内嵌播放并隐藏
+        videoPlayBtn_ = MakeBtn("▶", [self = shared_from_this(), item] {
+            if (self->videoPlayBtn_)
+                self->videoPlayBtn_->setVisibility(Visibility::Collapsed);
+            self->StartInlineVideo(item);
+        });
+        videoPlayBtn_->setWidth(64);
+        videoPlayBtn_->setHeight(64);
+        videoPlayBtn_->setCornerRadius(32.0f);
+        videoPlayBtn_->setHorizontalAlignment(HorizontalAlignment::Center);
+        videoPlayBtn_->setVerticalAlignment(VerticalAlignment::Center);
+        videoLayout_->add(std::static_pointer_cast<Element>(videoPlayBtn_));
         stage_->setContent(std::static_pointer_cast<Element>(videoLayout_));
-        // 封面垫底（预览图/缩略图缓存）
-        if (CacheFileUsable(PreviewCachePathOf(item.path, item.mtime, item.size))) {
-            if (auto img = videoCoverImg_.lock())
-                img->loadFromFile(
-                    PreviewCachePathOf(item.path, item.mtime, item.size));
-        } else if (CacheFileUsable(ThumbCachePathOf(item))) {
-            if (auto img = videoCoverImg_.lock())
-                img->loadFromFile(ThumbCachePathOf(item));
+        // 封面垫底（预览图/缩略图缓存）；未缓存时先按 16:9 占位，后台补取预览图
+        const std::string pvPath = PreviewCachePathOf(item.path, item.mtime, item.size);
+        const std::string thPath = ThumbCachePathOf(item);
+        std::string coverFile;
+        if (CacheFileUsable(pvPath))
+            coverFile = pvPath;
+        else if (CacheFileUsable(thPath))
+            coverFile = thPath;
+        if (!coverFile.empty()) {
+            if (auto img = videoCoverImg_.lock()) {
+                img->loadFromFile(coverFile);
+                const Size nat = img->naturalSize();
+                if (!nat.isEmpty()) {
+                    natW_ = nat.width;
+                    natH_ = nat.height;
+                }
+            }
+        }
+        if (natW_ <= 0.0f || natH_ <= 0.0f) {
+            natW_ = 1280.0f;
+            natH_ = 720.0f;
+        }
+        hasImg_ = true;
+        stageImg_ = nullptr;
+        stageKind_ = -1;
+        scale_ = ComputeFit();
+        scaleShown_ = 0.0f;
+        ApplyVideoLayout();
+        UpdatePct();
+        if (coverFile.empty()) {
+            std::weak_ptr<MediaLightbox> weak = shared_from_this();
+            const std::string baseUrl = ctx_.baseUrl;
+            const std::string token = ctx_.token;
+            const auto itemCopy = item;
+            ShellCtx::RunAsync([baseUrl, token, itemCopy, weak] {
+                lrd::LinasApi api(baseUrl);
+                api.setToken(token);
+                std::string ticket = CachedApiTicket(api);
+                if (ticket.empty()) api.ticket(ticket);
+                const std::string file = FetchThumb(api, ticket, itemCopy);
+                if (file.empty()) return;
+                xamlui::Dispatcher::instance().beginInvoke([weak, file] {
+                    if (auto p = weak.lock()) p->SetVideoCover(file);
+                });
+            }, [] {});
         }
         SetVideoControlsVisible(true);
         if (videoPauseBtn_)
@@ -2986,7 +3132,6 @@ private:
     /** 大图区域内嵌播放：FfPlayer 帧回调 → SwapChainPanel，缩放/铺满与图片一致 */
     void StartInlineVideo(const lrd::LinasApi::MediaItem& item) {
         StopInlineVideo();
-        if (!videoPanel_) BuildVideoLayout(item);
         if (!videoPanel_) return;
         // 呈现定时器在 UI 线程启动（解码线程不触碰 UI 对象）
         EnsureVideoPresentTimer();
@@ -3038,7 +3183,8 @@ private:
                             if (gen != p->gen_ || p->videoFf_ != ff) return;
                             if (p->caption_) p->caption_->setText("播放失败：" + err);
                             p->StopInlineVideo();
-                            p->Render();
+                            if (p->videoPlayBtn_)
+                                p->videoPlayBtn_->setVisibility(Visibility::Visible);
                         }
                     });
                 }
@@ -3065,9 +3211,11 @@ private:
         }
         videoCancel_.reset();
         videoOpenDone_.reset();
-        SetVideoControlsVisible(false);
-        videoPanel_.reset();
-        videoLayout_.reset();
+        // 保留布局/播放按钮（切条目时由 Render 统一释放），仅清画面并收回封面态
+        if (videoPanel_) {
+            videoPanel_->clearSoftwareFrame();
+            videoPanel_->setVisibility(Visibility::Collapsed);
+        }
     }
 
     void EnsureVideoPresentTimer() {
@@ -3108,6 +3256,8 @@ private:
         }
         if (videoPanel_->visibility() == Visibility::Collapsed) {
             videoPanel_->setVisibility(Visibility::Visible);
+            if (videoPlayBtn_)
+                videoPlayBtn_->setVisibility(Visibility::Collapsed);
             natW_ = static_cast<float>(w);
             natH_ = static_cast<float>(h);
             hasImg_ = true;
@@ -3118,11 +3268,24 @@ private:
         videoPanel_->presentSoftwareFrame(videoPresentBuf_.data(), w, h, stride);
     }
 
-    /** 视频布局参与缩放/铺满：面板按 natW/natH × scale 呈现 */
+    /** 视频布局参与缩放/铺满：容器/封面/面板统一按 natW×natH×scale 尺寸（与图片一致） */
     void ApplyVideoLayout() {
         if (!videoPanel_ || natW_ <= 0.0f || natH_ <= 0.0f) return;
-        videoPanel_->setWidth(natW_ * scale_);
-        videoPanel_->setHeight(natH_ * scale_);
+        const float w = natW_ * scale_;
+        const float h = natH_ * scale_;
+        if (videoLayout_) {
+            videoLayout_->setWidth(w);
+            videoLayout_->setHeight(h);
+        }
+        if (auto cover = videoCoverImg_.lock()) {
+            cover->setWidth(w);
+            cover->setHeight(h);
+        }
+        videoPanel_->setWidth(w);
+        videoPanel_->setHeight(h);
+        imgW_ = w;
+        imgH_ = h;
+        scaleShown_ = scale_;
     }
 
     void Render() {
@@ -3130,9 +3293,13 @@ private:
         UpdateCaption();
         RenderStrip();
         UpdateLbRail();
-        const auto itemFirst = Cur();
-        if (itemFirst.kind != "video" || videoFf_ == nullptr)
-            StopInlineVideo();   // 非视频条目/重新渲染时结束内嵌播放
+        // 切条目/重渲染一律停止内嵌播放并释放旧视频布局
+        StopInlineVideo();
+        SetVideoControlsVisible(false);
+        videoPanel_.reset();
+        videoLayout_.reset();
+        videoPlayBtn_.reset();
+        videoCoverImg_.reset();
         stageImg_ = nullptr;
         hasImg_ = false;
         natW_ = natH_ = 0.0f;
@@ -3155,9 +3322,8 @@ private:
 
         if (item.kind == "video" || item.kind == "audio") {
             if (item.kind == "video") {
-                // 视频条目直接进入内嵌播放器（封面垫底，帧经 SwapChainPanel 呈现）
+                // 视频条目：封面 + 中央播放按钮（点击后内嵌播放并隐藏按钮）
                 BuildVideoLayout(item);
-                StartInlineVideo(item);
                 DoPrefetch();
                 return;
             }
