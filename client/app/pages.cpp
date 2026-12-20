@@ -2355,7 +2355,7 @@ private:
     std::map<int, std::weak_ptr<Image>> stripImgs_;
     int stripFrom_ = -1, stripTo_ = -1;
     std::shared_ptr<Grid> lbRail_, lbRailTrack_;
-    std::shared_ptr<Border> lbTip_;
+    std::shared_ptr<Border> lbThumb_, lbTip_;
     std::shared_ptr<TextBlock> lbTipText_;
     std::shared_ptr<DispatcherQueueTimer> lbTipTimer_;
     std::vector<std::pair<int, std::string>> lbGroups_;   // (起始下标, 月份标签)
@@ -2604,8 +2604,8 @@ private:
         }, [] {});
     }
 
-    /** 胶卷缩略格（占位 + 后台取一张缩略图回填） */
-    std::shared_ptr<FrameworkElement> MakeStripCell(int k) {
+    /** 胶卷缩略格（固定槽位用；后台取一张缩略图回填；点击不切换，仅上下按钮生效） */
+    std::shared_ptr<Border> MakeStripCell(int k) {
         if (k < 0 || k >= static_cast<int>(items_.size())) return nullptr;
         const auto& m = items_[static_cast<size_t>(k)];
         auto cell = std::make_shared<Border>();
@@ -2618,7 +2618,6 @@ private:
         img->setWidth(72);
         img->setHeight(58);
         img->setStretch(Stretch::UniformToFill);
-        stripImgs_[k] = img;
         if (m.kind == "video" || m.kind == "audio") {
             auto box = std::make_shared<Grid>();
             box->add(std::static_pointer_cast<Element>(img));
@@ -2641,11 +2640,6 @@ private:
             cell->setChild(std::static_pointer_cast<Element>(img));
         }
         ThumbScheduler().request(img, m, ctx_.baseUrl, ctx_.token);
-        const int idx = k;
-        cell->MouseDown += [self = shared_from_this(), idx](Object&,
-                                                            MouseEventArgs&) {
-            self->Go(idx);
-        };
         return cell;
     }
 
@@ -2653,34 +2647,38 @@ private:
         stripBody_ = std::make_shared<StackPanel>();
         stripBody_->setOrientation(Orientation::Vertical);
         stripBody_->setSpacing(4);
-        stripFrom_ = -1;
-        stripTo_ = -1;
         stripScroll_->setContent(std::static_pointer_cast<Element>(stripBody_));
     }
 
-    /** 同 web lbRenderStrip：以当前项为中心的连续胶卷滑窗（±16；距边 4 张延伸 16；
-     *  距当前 >36 的另一端裁掉）；只新建进入窗口的缩略格，选中项始终滚到中间 */
+    /** 固定 5 格胶卷：选中项永远居中（数量不足时上下留空），切换时整格换图不滚动 */
     void RenderStrip() {
-        if (!stripBody_ || !stripScroll_ || items_.empty()) return;
+        if (!stripBody_ || items_.empty()) return;
+        constexpr int kSlots = 5;
+        constexpr int kHalf = kSlots / 2;
         const int total = static_cast<int>(items_.size());
-        constexpr int CHUNK = 16, EDGE = 4, MAX_BACK = 36;
-        const int i = index_;
-        if (stripFrom_ < 0 || stripTo_ >= total - 1) {
-            stripFrom_ = std::max(0, i - CHUNK);
-            stripTo_ = std::min(total - 1, i + CHUNK);
-        } else {
-            if (i > stripTo_ - EDGE) stripTo_ = std::min(total - 1, i + CHUNK);
-            if (i < stripFrom_ + EDGE) stripFrom_ = std::max(0, i - CHUNK);
-            while (stripFrom_ < i - MAX_BACK && stripFrom_ < stripTo_)
-                ++stripFrom_;
-            while (stripTo_ > i + MAX_BACK && stripTo_ > stripFrom_) --stripTo_;
+        // 回收离当前太远的格子（±8 之外），避免缓存无限增长
+        for (auto it = stripCells_.begin(); it != stripCells_.end();) {
+            if (it->first < index_ - kHalf - 8 || it->first > index_ + kHalf + 8)
+                it = stripCells_.erase(it);
+            else
+                ++it;
         }
         stripBody_->clear();
-        stripCells_.clear();
-        for (int k = stripFrom_; k <= stripTo_; ++k) {
-            auto cell = std::dynamic_pointer_cast<Border>(MakeStripCell(k));
+        for (int s = -kHalf; s <= kHalf; ++s) {
+            const int k = index_ + s;
+            if (k < 0 || k >= total) {
+                // 数量不足：空槽占位（保持格子位置固定）
+                auto blank = std::make_shared<Border>();
+                blank->setWidth(72);
+                blank->setHeight(58);
+                blank->setBackground(Color::fromArgb(0x00000000));
+                stripBody_->add(std::static_pointer_cast<Element>(blank));
+                continue;
+            }
+            auto& cell = stripCells_[k];
+            if (!cell) cell = MakeStripCell(k);
             if (!cell) continue;
-            if (k == i) {
+            if (s == 0) {
                 cell->setBorderBrush(Color::fromRgb(0x4F8CFF));
                 cell->setBorderThickness(Thickness(2.0f, 2.0f, 2.0f, 2.0f));
             } else {
@@ -2688,20 +2686,6 @@ private:
             }
             stripBody_->add(std::static_pointer_cast<Element>(cell));
         }
-        // 选中项居中（到顶/到底贴边）；布局后再校正一次
-        constexpr float kCellH = 58.0f, kGap = 4.0f;
-        const float vh = stripScroll_->viewportHeight();
-        const float extent =
-            static_cast<float>(stripTo_ - stripFrom_ + 1) * (kCellH + kGap) - kGap;
-        float target =
-            static_cast<float>(i - stripFrom_) * (kCellH + kGap) - (vh - kCellH) * 0.5f;
-        if (target > extent - vh && extent > vh) target = extent - vh;
-        if (target < 0.0f) target = 0.0f;
-        stripScroll_->changeView(0.0f, target);
-        std::weak_ptr<MediaLightbox> weak = shared_from_this();
-        xamlui::Dispatcher::instance().beginInvoke([weak, target] {
-            if (auto self = weak.lock()) self->stripScroll_->changeView(0.0f, target);
-        });
     }
 
     /** 灯箱右侧标尺（对齐相册页标尺）：滚动条式滑块 + 按月分组刻度 + 分组名 tip；点击/拖动定位 */
@@ -2779,6 +2763,15 @@ private:
             lbTicks_.push_back(tickHit);
             lbTickBars_.push_back(bar);
         }
+        // 游标（当前位置指示，跟手仅按索引定位）
+        lbThumb_ = std::make_shared<Border>();
+        lbThumb_->setWidth(6);
+        lbThumb_->setHeight(40);
+        lbThumb_->setCornerRadius(3.0f);
+        lbThumb_->setBackground(Color::fromArgb(0xCCFFFFFF));
+        lbThumb_->setHorizontalAlignment(HorizontalAlignment::Center);
+        lbThumb_->setVerticalAlignment(VerticalAlignment::Top);
+        lbRailTrack_->add(std::static_pointer_cast<Element>(lbThumb_));
         lbRail_->add(std::static_pointer_cast<Element>(lbRailTrack_));
         // 分组名 tip（左侧浮出，自动收起）
         lbTip_ = std::make_shared<Border>();
@@ -2851,6 +2844,13 @@ private:
         }
         float tfrac = n > 1 ? static_cast<float>(index_) / denom : 0.0f;
         tfrac = std::min(std::max(tfrac, 0.0f), 1.0f);
+        if (lbThumb_) {
+            const float th = 40.0f;
+            float top = tfrac * H - th * 0.5f;
+            if (top < 0.0f) top = 0.0f;
+            if (top > H - th) top = std::max(0.0f, H - th);
+            lbThumb_->setMargin(Thickness(0.0f, top, 0.0f, 0.0f));
+        }
         if (!lbTipHover_) {
             int gi = 0;
             for (size_t k = 0; k < lbGroups_.size(); ++k)
