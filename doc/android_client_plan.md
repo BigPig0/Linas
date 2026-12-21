@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-21（P0–P67 代码落地）
+> 版本：2026-12-21（P0–P68 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -133,6 +133,7 @@
 | P65 | 挂载授权码换令牌（阿里云盘/百度网盘/夸克，/api/mounts/*/token） | 代码完成 |
 | P66 | 夸克公共应用授权（agent/start + agent/poll 自动填入令牌与设备 ID） | 代码完成 |
 | P67 | 剧集详情单集缩略图（/api/videos/episode-thumb，首次回退海报并异步抽帧） | 代码完成 |
+| P68 | 相册灯箱改用服务端预览图（/api/media/preview，失败回退原文件） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -836,6 +837,14 @@ Android 侧：
 - 剧集详情每集左侧显示 96dp 宽 16:9 圆角缩略图，URL 在进入列表时附 `r=<时间戳>`
   破坏 Coil 缓存（服务端首次回剧集海报并异步抽帧，重进列表即可看到单集画面）；
   无封面的条目保持原文字行布局。
+
+### P68 落地点（相册灯箱预览图）
+
+- `LinasApi.mediaPreviewUrl(item)` 接入 `/api/media/preview?src=`：服务端生成长边
+  ≤ `previewSize`（默认 2560）的渐进式 JPEG，小图/GIF 直通原文件；
+- 相册灯箱大图优先加载预览图，减少超大照片的解码内存与等待；`AsyncImage.onError`
+  时按条目切换到原文件 `/api/media/file` 兜底（不支持预览的格式或生成失败仍可看原图）；
+- 灯箱翻页仍按条目 `path` 保存回退状态，切换图片不会把兜底状态带到下一张。
 
 ## 6. 未定事项
 

@@ -503,6 +503,7 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
             items = imageItems,
             startIndex = start,
             urlOf = viewModel::fileUrl,
+            previewUrlOf = viewModel::previewUrl,
             onToggleFavorite = viewModel::toggleFavorite,
             onClose = viewModel::closeViewer,
         )
@@ -858,6 +859,7 @@ private fun PhotoViewer(
     items: List<MediaItem>,
     startIndex: Int,
     urlOf: (MediaItem) -> String,
+    previewUrlOf: (MediaItem) -> String,
     onToggleFavorite: (MediaItem) -> Unit,
     onClose: () -> Unit,
 ) {
@@ -874,11 +876,10 @@ private fun PhotoViewer(
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
                 val item = items.getOrNull(page) ?: return@HorizontalPager
-                AsyncImage(
-                    model = urlOf(item),
-                    contentDescription = item.name,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize(),
+                ViewerImage(
+                    item = item,
+                    originalUrl = urlOf(item),
+                    previewUrl = previewUrlOf(item),
                 )
             }
             Row(
@@ -939,6 +940,19 @@ private fun PhotoViewer(
             }
         }
     }
+}
+
+/** 灯箱大图：优先服务端预览（长边 ≤2560），生成失败/格式不支持时回退原文件。 */
+@Composable
+private fun ViewerImage(item: MediaItem, originalUrl: String, previewUrl: String) {
+    var useOriginal by remember(item.path) { mutableStateOf(false) }
+    AsyncImage(
+        model = if (useOriginal) originalUrl else previewUrl,
+        contentDescription = item.name,
+        contentScale = ContentScale.Fit,
+        modifier = Modifier.fillMaxSize(),
+        onError = { useOriginal = true },
+    )
 }
 
 /** 人物管理：列表可改名或合并到其他人物（人工纠正人脸聚类）。 */

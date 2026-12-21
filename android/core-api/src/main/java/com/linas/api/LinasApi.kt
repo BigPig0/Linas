@@ -632,6 +632,10 @@ class LinasApi(
     fun mediaFileUrl(item: MediaItem): String =
         absolute("/api/media/file?path=${encode(item.path)}")
 
+    /** 灯箱大图预览：长边 ≤ previewSize 的渐进 JPEG；小图/GIF 服务端直通原文件。 */
+    fun mediaPreviewUrl(item: MediaItem): String =
+        absolute("/api/media/preview?src=${encode(item.path)}")
+
     // ---------- 收藏（kind=media） ----------
 
     /** 收藏/取消收藏；[tags] 为 null 时沿用已有标签，空列表归入「默认」。 */

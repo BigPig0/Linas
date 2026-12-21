@@ -105,6 +105,8 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
 
     fun fileUrl(item: MediaItem): String = api.mediaFileUrl(item)
 
+    fun previewUrl(item: MediaItem): String = api.mediaPreviewUrl(item)
+
     fun selectLib(id: Long?) {
         if (_state.value.selectedLib == id) return
         _state.update {
