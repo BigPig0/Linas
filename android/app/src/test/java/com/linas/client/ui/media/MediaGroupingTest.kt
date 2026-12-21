@@ -75,12 +75,15 @@ class MediaGroupingTest {
             MediaItem(
                 path = "b",
                 taken = sec(2025, Calendar.MARCH, 15),
+                width = 4032,
+                height = 3024,
                 latitude = 31.2304,
                 longitude = 121.4737,
                 ai = listOf("车", "海边"),
             )
         )
         assertTrue(caption.contains("2025-03-15"))
+        assertTrue(caption.contains("4032×3024"))
         assertTrue(caption.contains("31.23040, 121.47370"))
         assertTrue(caption.contains("车 / 海边"))
     }

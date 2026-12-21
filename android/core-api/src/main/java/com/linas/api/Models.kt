@@ -474,6 +474,9 @@ data class MediaItem(
     val format: String = "",
     val kind: String = "",
     val size: Long = 0,
+    /** 原始宽高（已按 EXIF 方向校正；老记录缺失时为 0）。 */
+    val width: Int = 0,
+    val height: Int = 0,
     val mtime: Long = 0,
     val taken: Long = 0,
     val duration: Long = 0,

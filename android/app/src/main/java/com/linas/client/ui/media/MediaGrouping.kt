@@ -47,13 +47,14 @@ internal fun monthKeyOf(item: MediaItem): String? {
 private val stampFormat = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
 
 /**
- * 大图底部的一行信息：拍摄时间 · 坐标 · AI 标签。
- * 服务端只在有值时下发坐标/标注，空项直接省略。
+ * 大图底部的一行信息：拍摄时间 · 分辨率 · 坐标 · AI 标签。
+ * 服务端只在有值时下发尺寸/坐标/标注，空项直接省略。
  */
 internal fun mediaCaption(item: MediaItem): String {
     val seconds = if (item.taken > 0) item.taken else item.mtime
     return buildList {
         if (seconds > 0) add(stampFormat.format(Date(seconds * 1000)))
+        if (item.width > 0 && item.height > 0) add("${item.width}×${item.height}")
         if (item.latitude != 0.0 || item.longitude != 0.0) {
             add(String.format(Locale.US, "%.5f, %.5f", item.latitude, item.longitude))
         }
