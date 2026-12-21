@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-21（P0–P74 代码落地）
+> 版本：2026-12-21（P0–P75 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -140,6 +140,7 @@
 | P72 | 相册列表排序（最新/最早/名称/大小，/api/media?order=） | 代码完成 |
 | P73 | 相册大图/录像「下载」原文件到系统下载目录（DownloadManager + Bearer） | 代码完成 |
 | P74 | 相册筛选新增「按日」与「AI 场景」分组（/api/media/albums?by=day|scene） | 代码完成 |
+| P75 | 网盘文件搜索结果分页「加载更多」（/api/files/search offset/limit） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -903,6 +904,14 @@ Android 侧：
   「AI 场景」（`by=scene`，走 `/api/media?ai=scene:<key>`），与服务端已有分组口径一致；
 - 新选项复用既有 `/api/media/albums` 与列表加载逻辑，无需额外接口；已选相册在筛选
   激活条上照常显示并可一键取消。
+
+### P75 落地点（文件搜索结果分页）
+
+- `FilesViewModel.loadMoreSearch()` 按已加载条数作为 `offset` 调
+  `/api/files/search?share=@private&offset=&limit=100`，结果追加到 `searchHits`；
+  响应前校验搜索页仍打开且关键字/目录未变，切换搜索后旧响应丢弃；
+- 搜索结果列表底部在 `已加载 < total` 时显示「加载更多（n/total）」，加载中显示进度条；
+  挂载点搜索（`/api/mounts/search` 无 offset 参数）不提供分页，超出时提示缩小搜索范围。
 
 ## 6. 未定事项
 

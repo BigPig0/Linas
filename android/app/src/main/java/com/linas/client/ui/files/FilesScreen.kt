@@ -809,6 +809,36 @@ private fun SearchPage(
                         )
                         HorizontalDivider()
                     }
+                    if (state.root?.isMount == true && state.searchHits.size < state.searchTotal) {
+                        item(key = "search-more-hint") {
+                            Text(
+                                "仅显示前 ${state.searchHits.size} 项，请缩小搜索范围",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.outline,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                            )
+                        }
+                    } else if (state.searchHits.size < state.searchTotal) {
+                        item(key = "search-more") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(8.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (state.searchLoadingMore) {
+                                    LinearProgressIndicator(Modifier.width(120.dp))
+                                } else {
+                                    TextButton(onClick = viewModel::loadMoreSearch) {
+                                        Text(
+                                            "加载更多（${state.searchHits.size}/${state.searchTotal}）"
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

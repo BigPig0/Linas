@@ -61,6 +61,8 @@ data class FilesUiState(
     /** 发起搜索时的网盘目录前缀（空 = 整个网盘）。 */
     val searchPath: String = "",
     val searching: Boolean = false,
+    /** 搜索结果分页加载中（仅网盘搜索；挂载点搜索一次返回）。 */
+    val searchLoadingMore: Boolean = false,
     val searchHits: List<FileSearchHit> = emptyList(),
     val searchTotal: Long = 0,
     // ---- 文件收藏（统一收藏 kind=file）----
@@ -440,6 +442,7 @@ class FilesViewModel(
                 searchQuery = "",
                 searchPath = path,
                 searching = false,
+                searchLoadingMore = false,
                 searchHits = emptyList(),
                 searchTotal = 0,
                 error = null,
@@ -460,7 +463,7 @@ class FilesViewModel(
         }
         val path = current.searchPath
         val root = current.root
-        _state.update { it.copy(searching = true, error = null) }
+        _state.update { it.copy(searching = true, searchLoadingMore = false, error = null) }
         viewModelScope.launch {
             try {
                 val hits: List<FileSearchHit>
@@ -511,9 +514,47 @@ class FilesViewModel(
                 searchQuery = "",
                 searchPath = "",
                 searching = false,
+                searchLoadingMore = false,
                 searchHits = emptyList(),
                 searchTotal = 0,
             )
+        }
+    }
+
+    /** 网盘搜索结果翻页（挂载点搜索接口没有 offset，一次返回）。 */
+    fun loadMoreSearch() {
+        val current = _state.value
+        if (!current.searchActive || current.searching || current.searchLoadingMore) return
+        if (current.root?.isMount == true) return
+        val keyword = current.searchQuery.trim()
+        val path = current.searchPath
+        if (keyword.isEmpty() || current.searchHits.size >= current.searchTotal) return
+        val offset = current.searchHits.size
+        _state.update { it.copy(searchLoadingMore = true, error = null) }
+        viewModelScope.launch {
+            try {
+                val result = api.searchFiles(
+                    keyword,
+                    path = path.ifEmpty { null },
+                    offset = offset,
+                )
+                _state.update {
+                    if (!it.searchActive || it.searchQuery.trim() != keyword ||
+                        it.searchPath != path
+                    ) {
+                        return@update it
+                    }
+                    it.copy(
+                        searchLoadingMore = false,
+                        searchHits = it.searchHits + result.entries,
+                        searchTotal = result.total,
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(searchLoadingMore = false, error = e.message ?: "加载更多失败")
+                }
+            }
         }
     }
 
