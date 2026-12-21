@@ -66,11 +66,12 @@ android/
 
 令牌用 Android Keystore 的 AES-GCM 加密后存 SharedPreferences（不上传、不明文）。
 
-## 当前范围（P0–P68）
+## 当前范围（P0–P69）
 
 已实现：
 
-- 登录（含两步验证 `/api/login/2fa`）、令牌持久化、启动时校验 `/api/profile`、退出登录
+- 登录（含两步验证 `/api/login/2fa`）、令牌持久化、启动与回到前台自动续期会话
+  （`/api/refresh`，失效退回登录页）、启动时校验 `/api/profile`、退出登录
 - 位置列表（`/api/files/roots`，含本地文件夹与只读标记）
 - 目录浏览（返回键逐级返回）、空目录提示
 - 下载：系统 DownloadManager + Bearer 头，保存到「下载」目录并显示通知

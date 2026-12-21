@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-21（P0–P68 代码落地）
+> 版本：2026-12-21（P0–P69 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -134,6 +134,7 @@
 | P66 | 夸克公共应用授权（agent/start + agent/poll 自动填入令牌与设备 ID） | 代码完成 |
 | P67 | 剧集详情单集缩略图（/api/videos/episode-thumb，首次回退海报并异步抽帧） | 代码完成 |
 | P68 | 相册灯箱改用服务端预览图（/api/media/preview，失败回退原文件） | 代码完成 |
+| P69 | 会话自动续期（启动与回到前台调用 /api/refresh，失效退回登录） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -845,6 +846,16 @@ Android 侧：
 - 相册灯箱大图优先加载预览图，减少超大照片的解码内存与等待；`AsyncImage.onError`
   时按条目切换到原文件 `/api/media/file` 兜底（不支持预览的格式或生成失败仍可看原图）；
 - 灯箱翻页仍按条目 `path` 保存回退状态，切换图片不会把兜底状态带到下一张。
+
+### P69 落地点（会话自动续期）
+
+- `LinasApi.refresh()` 接入 `POST /api/refresh`，读取 `{expiresIn,expireAt}`（续期
+  同一令牌，不改变令牌本身；有效会话在启动时恢复为完整 `sessionTtl`）；
+- 启动恢复会话时先续期再探测 `/api/profile`：续期返回 401 直接清会话回登录页；
+  网络临时失败仍保留令牌，与原「探测失败不误清」行为一致；
+- `AppRoot` 监听前台 `ON_START` 调用 `AppViewModel.refreshSession()`：回到前台即续期，
+  并发时去重；已失效（401）退回登录页并提示「会话已过期，请重新登录」，其它失败静默，
+  下次回前台再试（会话有效期默认 24 小时，见 /api/profile）。
 
 ## 6. 未定事项
 

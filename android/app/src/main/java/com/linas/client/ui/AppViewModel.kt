@@ -36,6 +36,7 @@ data class AppUiState(
 class AppViewModel(private val container: AppContainer) : ViewModel() {
     private val _state = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
+    private var refreshing = false
 
     init {
         restore()
@@ -47,7 +48,13 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
             return
         }
         viewModelScope.launch {
-            // 令牌可能已过期：探测 /api/profile。网络临时不可用时保留令牌，下次再试。
+            // 先续期再探测：令牌已过期（401）直接清会话；网络临时不可用时保留令牌，下次再试。
+            val refreshResult = runCatching { container.api.refresh() }
+            if ((refreshResult.exceptionOrNull() as? ApiException)?.code == 401) {
+                container.clearSession()
+                _state.value = AppUiState(loading = false, server = container.tokens.baseUrl)
+                return@launch
+            }
             val result = runCatching { container.api.profile() }
             val profile = result.getOrNull()
             if (profile == null && (result.exceptionOrNull() as? ApiException)?.code == 401) {
@@ -62,6 +69,30 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
                 server = container.api.http.baseUrl,
                 certError = profile == null && failure != null && isCertificateFailure(failure),
             )
+        }
+    }
+
+    /** 应用回到前台时续期；令牌已失效则退回登录页，网络失败静默保留会话。 */
+    fun refreshSession() {
+        if (!_state.value.loggedIn || refreshing) return
+        refreshing = true
+        viewModelScope.launch {
+            try {
+                container.api.refresh()
+            } catch (e: ApiException) {
+                if (e.code == 401 && _state.value.loggedIn) {
+                    container.clearSession()
+                    _state.value = AppUiState(
+                        loading = false,
+                        server = container.tokens.baseUrl,
+                        error = "会话已过期，请重新登录",
+                    )
+                }
+            } catch (e: Exception) {
+                // 网络/服务端暂时不可用：保留会话，下次回前台再试
+            } finally {
+                refreshing = false
+            }
         }
     }
 

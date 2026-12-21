@@ -28,6 +28,13 @@ data class Profile(
     val sessionTtl: Long? = null,
 )
 
+/** `POST /api/refresh`：返回新的剩余秒数与绝对到期时间（秒）。 */
+@Serializable
+data class RefreshResponse(
+    val expiresIn: Long = 0,
+    val expireAt: Long = 0,
+)
+
 @Serializable
 data class ApiError(val error: String = "")
 

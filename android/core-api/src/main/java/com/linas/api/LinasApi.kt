@@ -52,6 +52,11 @@ class LinasApi(
         json.decodeFromString(http.execute(http.buildRequest("/api/profile")))
     }
 
+    /** 续期当前会话令牌（按服务端 sessionTtl 延长；失效 401）。 */
+    suspend fun refresh(): RefreshResponse = io {
+        json.decodeFromString(http.execute(http.buildRequest("/api/refresh", "POST", EMPTY_JSON)))
+    }
+
     // ---------- 账号安全（自助改密 / 在线会话 / 两步验证） ----------
 
     /** 修改自己的密码（成功后服务端吊销该用户的其它会话，当前会话保留）。 */
