@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-21（P0–P77 代码落地）
+> 版本：2026-12-21（P0–P78 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -143,6 +143,7 @@
 | P75 | 网盘文件搜索结果分页「加载更多」（/api/files/search offset/limit） | 代码完成 |
 | P76 | 相册手动「上传到相册」收件箱（多选图片/视频，/api/media/config + files/upload） | 代码完成 |
 | P77 | 文件页支持多选上传（顺序上传，逐文件进度/失败计数） | 代码完成 |
+| P78 | 相册筛选新增「按路径」分组（/api/media/albums?by=path + /api/media?dir=） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -932,6 +933,12 @@ Android 侧：
   其余走整文件 PUT，单个文件失败不中断后续文件，最后汇总成功/失败数量；
 - 上传期间禁用上传按钮，进度条显示当前文件名与百分比；整文件 PUT 没有字节回调，
   显示不确定进度条与当前文件名；`finally` 中统一复位上传状态。
+
+### P78 落地点（相册按路径分组）
+
+- 筛选弹窗的相册分组新增「按路径」，调用 `/api/media/albums?by=path` 获取各目录分组；
+- 选中后 `/api/media` 以 `dir=<目录>` 精确过滤，`LinasApi.media()` 增加 `dir` 参数；
+- 分组键是完整目录路径，筛选激活条按原样显示并支持一键取消。
 
 ## 6. 未定事项
 

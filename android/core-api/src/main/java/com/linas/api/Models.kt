@@ -506,7 +506,7 @@ internal data class MediaLibFolderBody(val lib: Long, val name: String)
 /** 媒体分页：总数来自响应头 `X-Total-Count`。 */
 data class MediaPage(val items: List<MediaItem>, val total: Long)
 
-/** `GET /api/media/albums?by=` 的分组（date=YYYY-MM / day=YYYY-MM-DD / place / format / object…）。 */
+/** `GET /api/media/albums?by=` 的分组（date=YYYY-MM / day=YYYY-MM-DD / place / format / path / object…）。 */
 @Serializable
 data class MediaAlbum(
     val key: String = "",

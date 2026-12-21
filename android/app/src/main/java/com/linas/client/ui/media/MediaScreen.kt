@@ -685,7 +685,7 @@ private fun SearchRow(
     }
 }
 
-/** 搜索以外的筛选：相册（日期/按日/地点/AI 标签/AI 场景）、格式、仅含定位。 */
+/** 搜索以外的筛选：相册（日期/按日/地点/路径/AI 标签/AI 场景）、格式、仅含定位。 */
 @Composable
 private fun MediaFilterDialog(
     state: MediaUiState,
@@ -701,6 +701,7 @@ private fun MediaFilterDialog(
         "date" to "按日期",
         "day" to "按日",
         "place" to "按地点",
+        "path" to "按路径",
         "object" to "AI 标签",
         "scene" to "AI 场景",
     )
