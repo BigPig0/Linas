@@ -38,12 +38,24 @@ extern "C" {
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include <rdcore/log.h>
 
 namespace linas {
 namespace {
+
+void FfDbg(const char* msg) {
+    if (std::getenv("LINAS_VIDEO_LOG") == nullptr) return;
+    const char* base = std::getenv("TEMP");
+    const std::string path = std::string(base ? base : ".") + "/linas_video.log";
+    std::FILE* f = std::fopen(path.c_str(), "ab");
+    if (!f) return;
+    std::fprintf(f, "[ff] %s\n", msg);
+    std::fclose(f);
+}
 
 constexpr int kMaxAudioQueue = 400;      // 音频包队列上限（约数秒）
 constexpr int kMaxVideoFrames = 12;      // 视频解码提前量
@@ -214,8 +226,12 @@ struct FfPlayer::Impl {
     bool audioStarted_ = false;
     float lastAppliedVolume_ = -1.0f;
     bool lastAppliedMute_ = false;
+    int dbgAudioFrames_ = 0;
+    bool dbgAudioPumped_ = false;
     UINT64 lastDevicePos_ = 0;
     std::atomic<bool> resetAudio_{false};
+    std::atomic<bool> resumeRequest_{false};
+    bool audioRunning_ = false;   // 仅音频线程访问
     SwrContext* swr_ = nullptr;
     int swrRate_ = 0;
     AVChannelLayout swrLayout_{};
@@ -460,7 +476,10 @@ struct FfPlayer::Impl {
 
     // ---------------- WASAPI ----------------
     void InitWasapi() {
-        auto fail = [](const char* step) { LRE("ffplayer: WASAPI 初始化失败（%s）", step); };
+        auto fail = [](const char* step) {
+            LRE("ffplayer: WASAPI 初始化失败（%s）", step);
+            FfDbg((std::string("WASAPI fail ") + step).c_str());
+        };
         if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
                                     IID_PPV_ARGS(&deviceEnumerator_)))) {
             fail("MMDeviceEnumerator");
@@ -511,6 +530,10 @@ struct FfPlayer::Impl {
         audioReady_ = true;
         LRI("ffplayer: WASAPI 就绪 %u Hz / %u ch / buffer %u frames", mixFormat_->nSamplesPerSec,
             mixFormat_->nChannels, deviceBufferFrames_);
+        char dbg[96];
+        std::snprintf(dbg, sizeof(dbg), "WASAPI ready %u Hz %u ch buf=%u", mixFormat_->nSamplesPerSec,
+                      mixFormat_->nChannels, deviceBufferFrames_);
+        FfDbg(dbg);
     }
 
     void StopAudio(bool reset) {
@@ -532,8 +555,10 @@ struct FfPlayer::Impl {
             lastDevicePos_ = 0;
             RebaseAudioClock(clockMs_);
             LRI("ffplayer: WASAPI Start 成功（mark=%lldms）", clockMs_.load());
+            FfDbg("WASAPI Start ok");
         } else {
             LRE("ffplayer: WASAPI Start 失败 hr=0x%08lX", static_cast<unsigned long>(hr));
+            FfDbg("WASAPI Start FAILED");
         }
     }
 
@@ -563,6 +588,10 @@ struct FfPlayer::Impl {
                 written += contiguous;
             }
             ringUsed_ -= bytesToWrite;
+        }
+        if (!dbgAudioPumped_ && written > 0) {
+            dbgAudioPumped_ = true;
+            FfDbg("WASAPI pumped audio bytes");
         }
         if (written < static_cast<size_t>(avail) * bytesPerFrame_)
             std::memset(buffer + written, 0, static_cast<size_t>(avail) * bytesPerFrame_ - written);
@@ -616,6 +645,15 @@ struct FfPlayer::Impl {
                     audioVolume_->SetMute(mute ? TRUE : FALSE, nullptr);
                     lastAppliedMute_ = mute;
                 }
+            }
+            // WASAPI Start/Stop 统一在音频线程执行（UI 线程 Play/Pause 只改原子标志）
+            if (!paused_.load() && audioReady_ && !audioRunning_) {
+                RebaseAudioClock(clockMs_.load());
+                StartAudio();
+                audioRunning_ = audioStarted_;
+            } else if ((paused_.load() || !audioReady_) && audioRunning_) {
+                StopAudio(false);
+                audioRunning_ = false;
             }
             if (paused_.load() || !audioReady_) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -720,6 +758,7 @@ struct FfPlayer::Impl {
                                           const_cast<const uint8_t**>(frame->extended_data),
                                           frame->nb_samples);
         if (converted > 0) {
+            if (++dbgAudioFrames_ <= 2) FfDbg("audio frame decoded");
             const size_t bytes = static_cast<size_t>(converted) * channels * bytesPerSample;
             PushRing(out.data(), bytes);
         }
@@ -957,7 +996,9 @@ struct FfPlayer::Impl {
         int loopCount = 0;
         while (running_.load()) {
             ++loopCount;
-
+            if (resumeRequest_.exchange(false)) {
+                RebaseWallClock(clockMs_.load());
+            }
             if (!paused_.load()) {
                 clockMs_ = ClockNow();
             }
@@ -1072,28 +1113,19 @@ struct FfPlayer::Impl {
         if (!running_) {
             running_ = true;
             paused_ = false;
-            RebaseWallClock(clockMs_);
-            if (audioReady_) {
-                RebaseAudioClock(clockMs_);
-                StartAudio();
-            }
+            clockMs_ = 0;
+            resumeRequest_ = true;
             mediaThread_ = std::thread([this] { MediaLoop(); });
             if (audioReady_) audioThread_ = std::thread([this] { AudioLoop(); });
         } else {
+            // 只改原子标志：时钟重置与 WASAPI Start 分别由媒体/音频线程执行
             paused_ = false;
-            RebaseWallClock(clockMs_);
-            RebaseAudioClock(clockMs_);
-            StartAudio();
+            resumeRequest_ = true;
         }
     }
 
     void Pause() {
-        if (!running_) {
-            paused_ = true;
-            return;
-        }
-        paused_ = true;
-        StopAudio(false);
+        paused_ = true;   // 音频线程检测到后自行 StopAudio
     }
 
     void Close() {

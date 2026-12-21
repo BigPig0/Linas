@@ -2137,7 +2137,10 @@ struct ThumbApplyScheduler {
             }
             empty = decodeQ.empty();
         }
-        if (target) target->loadFromFile(path);
+        if (target) {
+            target->loadFromFile(path);
+            target->invalidateVisual();   // xamlui Image::loadFromFile 不自动失效，需显式重绘
+        }
         if (empty && timer) timer->stop();
     }
     void workerLoop() {
@@ -3483,7 +3486,10 @@ private:
 
     /** 灯箱视频封面更新（后台取到缩略图后垫底显示） */
     void SetVideoCover(const std::string& file) {
-        if (auto img = videoCoverImg_.lock()) img->loadFromFile(file);
+        if (auto img = videoCoverImg_.lock()) {
+            img->loadFromFile(file);
+            img->invalidateVisual();
+        }
     }
 
     static std::pair<float, float> CachedVideoSize(const std::string& path) {
@@ -3890,8 +3896,8 @@ private:
         d3dContext_->UpdateSubresource(dxgiUpload_.Get(), 0, nullptr, bgra,
                                        static_cast<UINT>(stride), 0);
         d3dContext_->CopyResource(back.Get(), dxgiUpload_.Get());
-        // 非阻塞 Present：避免在 UI 线程等 vsync 造成界面卡顿（WUC 合成器就绪后会自动上屏）
-        return SUCCEEDED(dxgiChain_->Present(0, 0));
+        // 同步 Present(1,0) 由 vsync 节流：Present(0,0) 在 WUC 下会跳帧呈 PPT 感
+        return SUCCEEDED(dxgiChain_->Present(1, 0));
     }
 
     void ResetVideoPresenter() {
@@ -5962,6 +5968,8 @@ private:
         frame->setHeight(156);
         frame->setCornerRadius(8.0f);
         frame->setBackground(Color::fromRgb(0xE5E7EB));
+        frame->setBorderBrush(Color::fromRgb(0xE5E7EB));
+        frame->setBorderThickness(Thickness(1.0f));
         frame->setClipToBounds(true);
         auto img = std::make_shared<Image>();
         img->setStretch(Stretch::UniformToFill);
@@ -6005,6 +6013,14 @@ private:
             metaText += " · " + MediaDurationText(m.durationMs);
         auto meta = MakeMuted(metaText, 10);
         card->add(std::static_pointer_cast<Element>(meta));
+        card->MouseEnter += [frame](Object&, MouseEventArgs&) {
+            frame->setBorderBrush(Color::fromRgb(0x4F8CFF));
+            frame->setBorderThickness(Thickness(2.0f));
+        };
+        card->MouseLeave += [frame](Object&, MouseEventArgs&) {
+            frame->setBorderBrush(Color::fromRgb(0xE5E7EB));
+            frame->setBorderThickness(Thickness(1.0f));
+        };
         card->MouseDown += [this, idx](Object&, MouseEventArgs&) {
             OpenLightbox(idx);
         };
@@ -7644,7 +7660,7 @@ void ShowVideos(ShellCtx& ctx) {
                                 std::fclose(f);
                             }
                             xamlui::Dispatcher::instance().beginInvoke(
-                                [img, path] { img->loadFromFile(path); });
+                                [img, path] { img->loadFromFile(path); img->invalidateVisual(); });
                         }
                     });
                 };
@@ -7676,7 +7692,7 @@ void ShowVideos(ShellCtx& ctx) {
                                 std::fclose(f);
                             }
                             xamlui::Dispatcher::instance().beginInvoke(
-                                [img, path] { img->loadFromFile(path); });
+                                [img, path] { img->loadFromFile(path); img->invalidateVisual(); });
                         }
                     });
                 };
