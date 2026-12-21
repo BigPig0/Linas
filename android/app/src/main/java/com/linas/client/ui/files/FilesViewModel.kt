@@ -395,23 +395,62 @@ class FilesViewModel(
         )
     }
 
+    /** 多选批量下载：文件按原样下载，目录打包为 ZIP；只汇总提示一次。 */
+    fun downloadSelected(entries: List<FileEntry>) {
+        val current = _state.value
+        val root = current.root ?: return
+        if (entries.isEmpty()) return
+        var started = 0
+        for (entry in entries) {
+            val path = FsPaths.child(current.path, entry.name)
+            val ok = if (entry.isDir) {
+                enqueueDownload(
+                    root = root,
+                    path = path,
+                    displayName = "${entry.name}.zip",
+                    url = api.zipUrl(root, path),
+                    mimeType = "application/zip",
+                    notify = false,
+                )
+            } else {
+                enqueueDownload(
+                    root = root,
+                    path = path,
+                    displayName = entry.name,
+                    notify = false,
+                )
+            }
+            if (ok) started++
+        }
+        if (started > 0) {
+            _state.update {
+                it.copy(
+                    selectionMode = false,
+                    selected = emptySet(),
+                    message = "已开始下载 $started 项",
+                )
+            }
+        }
+    }
+
     private fun enqueueDownload(
         root: FileRoot,
         path: String,
         displayName: String,
         url: String = api.downloadUrl(root, path),
         mimeType: String? = null,
-    ) {
+        notify: Boolean = true,
+    ): Boolean {
         val token = container.tokens.token
         if (token.isNullOrEmpty()) {
             _state.update { it.copy(error = "登录已失效，请重新登录") }
-            return
+            return false
         }
         val app = getApplication<Application>()
         val manager = app.getSystemService(DownloadManager::class.java)
         if (manager == null) {
             _state.update { it.copy(error = "系统下载服务不可用") }
-            return
+            return false
         }
         val request = DownloadManager.Request(Uri.parse(url))
             .addRequestHeader("Authorization", "Bearer $token")
@@ -420,7 +459,8 @@ class FilesViewModel(
             .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, displayName)
         if (mimeType != null) request.setMimeType(mimeType)
         manager.enqueue(request)
-        _state.update { it.copy(message = "已开始下载 $displayName") }
+        if (notify) _state.update { it.copy(message = "已开始下载 $displayName") }
+        return true
     }
 
     // ---------- 文件历史版本 ----------

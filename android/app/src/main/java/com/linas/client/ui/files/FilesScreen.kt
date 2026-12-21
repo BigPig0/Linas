@@ -158,6 +158,9 @@ fun FilesScreen(viewModel: FilesViewModel = viewModel(factory = FilesViewModel.F
     val onDownloadZip: (FileEntry) -> Unit = { entry ->
         withDownloadPermission { viewModel.downloadZip(entry) }
     }
+    val onDownloadSelected: (List<FileEntry>) -> Unit = { entries ->
+        withDownloadPermission { viewModel.downloadSelected(entries) }
+    }
     val onDownloadVersion: (FileEntry, Long) -> Unit = { entry, version ->
         withDownloadPermission { viewModel.downloadVersion(entry, version) }
     }
@@ -199,6 +202,7 @@ fun FilesScreen(viewModel: FilesViewModel = viewModel(factory = FilesViewModel.F
                 context = context,
                 onDownload = onDownload,
                 onDownloadZip = onDownloadZip,
+                onDownloadSelected = onDownloadSelected,
                 onDownloadVersion = onDownloadVersion,
             )
         }
@@ -260,6 +264,7 @@ private fun Browser(
     context: Context,
     onDownload: (FileEntry) -> Unit,
     onDownloadZip: (FileEntry) -> Unit,
+    onDownloadSelected: (List<FileEntry>) -> Unit,
     onDownloadVersion: (FileEntry, Long) -> Unit,
 ) {
     var creating by remember { mutableStateOf(false) }
@@ -314,6 +319,14 @@ private fun Browser(
                         ) "取消全选" else "全选"
                     )
                 }
+                TextButton(
+                    onClick = {
+                        onDownloadSelected(
+                            state.entries.filter { it.name in state.selected }
+                        )
+                    },
+                    enabled = state.selected.isNotEmpty(),
+                ) { Text("下载") }
                 IconButton(
                     onClick = { batchDelete = true },
                     enabled = state.selected.isNotEmpty(),
