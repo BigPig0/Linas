@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-20（P0–P66 代码落地）
+> 版本：2026-12-21（P0–P67 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -132,6 +132,7 @@
 | P64 | 远控设备管理：重命名/移除注册表设备与地址簿移除 | 代码完成 |
 | P65 | 挂载授权码换令牌（阿里云盘/百度网盘/夸克，/api/mounts/*/token） | 代码完成 |
 | P66 | 夸克公共应用授权（agent/start + agent/poll 自动填入令牌与设备 ID） | 代码完成 |
+| P67 | 剧集详情单集缩略图（/api/videos/episode-thumb，首次回退海报并异步抽帧） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -827,6 +828,14 @@ Android 侧：
   - 成功后按钮恢复为「生成授权链接」，提示保存挂载；
 - 自有应用「授权码换取令牌」成功后清空 `deviceId` 与 `renewApi`，避免与公共授权模式混用；
   两种授权进行中互斥禁用按钮。
+
+### P67 落地点（单集缩略图）
+
+- `LinasApi.episodeThumbUrl(item)` 接入 `/api/videos/episode-thumb?id=`，只对
+  `kind=episode` 且 `hasPoster` 的条目返回地址（避免无封面的 404 占位）；
+- 剧集详情每集左侧显示 96dp 宽 16:9 圆角缩略图，URL 在进入列表时附 `r=<时间戳>`
+  破坏 Coil 缓存（服务端首次回剧集海报并异步抽帧，重进列表即可看到单集画面）；
+  无封面的条目保持原文字行布局。
 
 ## 6. 未定事项
 

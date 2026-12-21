@@ -145,6 +145,8 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
 
     fun seriesPosterUrl(item: SeriesItem): String? = api.seriesPosterUrl(item)
 
+    fun episodeThumbUrl(item: VideoItem): String? = api.episodeThumbUrl(item)
+
     /** 打开剧集详情（全部集，按季/集排序）。 */
     fun openSeries(item: SeriesItem) {
         if (_state.value.kind.isNotEmpty()) return

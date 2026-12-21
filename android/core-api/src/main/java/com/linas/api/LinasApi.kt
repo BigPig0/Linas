@@ -865,6 +865,12 @@ class LinasApi(
         return absolute(path)
     }
 
+    /** 单集缩略图：首次返回剧集海报并异步抽帧，之后为单集画面；仅剧集且有封面时可用。 */
+    fun episodeThumbUrl(item: VideoItem): String? {
+        if (item.kind != "episode" || !item.hasPoster) return null
+        return absolute("/api/videos/episode-thumb?id=${item.id}")
+    }
+
     /** 我的片单（影视条目，含进度；服务端返回数组）。 */
     suspend fun videosWatchlist(limit: Int = 100): List<VideoItem> = io {
         json.decodeFromString(

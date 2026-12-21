@@ -461,7 +461,11 @@ fun VideosScreen(viewModel: VideosViewModel = viewModel(factory = VideosViewMode
                                 detail.episodes,
                                 key = { _, ep -> "ep:${ep.id}" },
                             ) { _, ep ->
-                                EpisodeRow(ep, onClick = { viewModel.play(ep) })
+                                EpisodeRow(
+                                    ep = ep,
+                                    thumbUrl = viewModel.episodeThumbUrl(ep),
+                                    onClick = { viewModel.play(ep) },
+                                )
                                 HorizontalDivider()
                             }
                             if (detail.episodes.isEmpty()) {
@@ -969,7 +973,11 @@ private fun SeriesCard(item: SeriesItem, coverUrl: String?, onClick: () -> Unit)
 }
 
 @Composable
-private fun EpisodeRow(ep: VideoItem, onClick: () -> Unit) {
+private fun EpisodeRow(ep: VideoItem, thumbUrl: String?, onClick: () -> Unit) {
+    // 服务端首次访问先回剧集海报并异步抽帧；每次进入列表带新 r 参数以便拿到抽好的单集画面
+    val thumb = remember(ep.id) {
+        thumbUrl?.let { "$it&r=${System.currentTimeMillis()}" }
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -977,6 +985,19 @@ private fun EpisodeRow(ep: VideoItem, onClick: () -> Unit) {
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (thumb != null) {
+            AsyncImage(
+                model = thumb,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .width(96.dp)
+                    .aspectRatio(16f / 9f)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+            )
+            Spacer(Modifier.width(10.dp))
+        }
         Column(Modifier.weight(1f)) {
             Text(
                 ep.episodeLabel?.takeIf { it.isNotBlank() } ?: ep.title.ifEmpty { "未命名" },
