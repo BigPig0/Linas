@@ -10,6 +10,7 @@
 
 #include <core/Dispatcher.h>
 
+#include <algorithm>
 #include <atomic>
 #include <map>
 #include <memory>
@@ -26,6 +27,7 @@
 #include "shell.h"
 
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 
@@ -87,6 +89,11 @@ class ClientApp : public Application {
 protected:
     std::shared_ptr<Window> createMainWindow() override {
         m_cfg.LoadOrCreate(kConfigPath);
+        // 旧配置首次升级：把当前保存的服务器/用户名补进历史
+        if (m_cfg.serverHistory.empty() && !m_cfg.serverUrl.empty())
+            AddHistory(m_cfg.serverHistory, m_cfg.serverUrl);
+        if (m_cfg.userHistory.empty() && !m_cfg.username.empty())
+            AddHistory(m_cfg.userHistory, m_cfg.username);
 
         auto window = std::make_shared<Window>();
         window->setTitle("Linas 客户端");
@@ -136,13 +143,26 @@ private:
     // ============================================
     // 登录视图
     // ============================================
+    static void AddHistory(std::vector<std::string>& list, const std::string& value) {
+        if (value.empty()) return;
+        list.erase(std::remove(list.begin(), list.end(), value), list.end());
+        list.insert(list.begin(), value);
+        if (list.size() > 8) list.resize(8);
+    }
+
     void showLogin(const std::string& err = {}) {
         if (!m_ctx.window) return;
+        ++m_loginSeq;   // 作废旧登录回调
+        m_loginBusy = false;
         m_ctx.window->setTitle("Linas 客户端 — 登录");
 
         auto root = std::make_shared<Grid>();
         root->columns({GridLength::Star(1)});
         root->rows({GridLength::Star(1)});
+        m_loginRoot_ = root;
+        m_histAnchor_.reset();
+        m_histPopup_.reset();
+        m_histList_.reset();
 
         auto panel = std::make_shared<StackPanel>();
         panel->setOrientation(Orientation::Vertical);
@@ -202,6 +222,57 @@ private:
         m_loginBtn->Click += [this](Object&, EventArgs&) { doLogin(); };
         panel->add(m_loginBtn);
 
+        m_cancelBtn = std::make_shared<Button>("取消登录");
+        m_cancelBtn->setWidth(320);
+        m_cancelBtn->setHeight(36);
+        m_cancelBtn->setVisibility(Visibility::Collapsed);
+        m_cancelBtn->Click += [this](Object&, EventArgs&) { cancelLogin(); };
+        panel->add(m_cancelBtn);
+
+        // ---- 历史输入下拉（服务器地址 / 用户名；点击输入框弹出）----
+        m_histPopup_ = std::make_shared<Border>();
+        m_histPopup_->setBackground(Color::fromRgb(0xFFFFFF));
+        m_histPopup_->setBorderBrush(Color::fromRgb(0xD1D5DB));
+        m_histPopup_->setBorderThickness(Thickness(1.0f));
+        m_histPopup_->setCornerRadius(8.0f);
+        m_histPopup_->setPadding(Thickness(4.0f));
+        m_histPopup_->setHorizontalAlignment(HorizontalAlignment::Left);
+        m_histPopup_->setVerticalAlignment(VerticalAlignment::Top);
+        m_histPopup_->setVisibility(Visibility::Collapsed);
+        auto histScroll = std::make_shared<ScrollViewer>();
+        histScroll->setVerticalScrollBarVisibility(ScrollBarVisibility::Auto);
+        histScroll->setHorizontalScrollBarVisibility(ScrollBarVisibility::Disabled);
+        histScroll->setMaxHeight(240.0f);
+        m_histList_ = std::make_shared<StackPanel>();
+        m_histList_->setOrientation(Orientation::Vertical);
+        m_histList_->setSpacing(2.0f);
+        histScroll->setContent(std::static_pointer_cast<Element>(m_histList_));
+        m_histPopup_->setChild(std::static_pointer_cast<Element>(histScroll));
+        root->add(std::static_pointer_cast<Element>(m_histPopup_));
+
+        // TextBox 自身 onMouseDown 不取焦点（PasswordBox 会），点击显式 focus 并弹历史
+        m_serverBox->MouseDown += [this](Object&, MouseEventArgs&) {
+            if (m_serverBox) m_serverBox->focus();
+            ShowHistory(true);
+        };
+        m_userBox->MouseDown += [this](Object&, MouseEventArgs&) {
+            if (m_userBox) m_userBox->focus();
+            ShowHistory(false);
+        };
+        // 点击输入框与下拉以外区域时收起
+        root->PreviewMouseDown += [this, rootPtr = root.get()](Object&, MouseEventArgs& e) {
+            if (!m_histPopup_ || m_histPopup_->visibility() != Visibility::Visible) return;
+            const Point p = e.getPosition(rootPtr);
+            auto inside = [&](const std::shared_ptr<FrameworkElement>& el) {
+                if (!el) return false;
+                const Point o = el->transformToElement(Point(0.0f, 0.0f), rootPtr);
+                return p.x >= o.x && p.x <= o.x + el->actualWidth() && p.y >= o.y &&
+                       p.y <= o.y + el->actualHeight();
+            };
+            if (inside(m_serverBox) || inside(m_userBox) || inside(m_histPopup_)) return;
+            HideHistory();
+        };
+
         m_loginStatus = std::make_shared<TextBlock>("");
         m_loginStatus->setFontSize(12);
         m_loginStatus->setTextWrapping(render::TextWrapping::Wrap);
@@ -223,7 +294,108 @@ private:
         };
     }
 
+    void setLoginBusy(bool busy) {
+        m_loginBusy = busy;
+        if (m_loginBtn) m_loginBtn->setIsEnabled(!busy);
+        if (m_cancelBtn)
+            m_cancelBtn->setVisibility(busy ? Visibility::Visible : Visibility::Collapsed);
+    }
+
+    void cancelLogin() {
+        if (!m_loginBusy) return;
+        ++m_loginSeq;   // 后台登录结果回来时不再生效
+        setLoginBusy(false);
+        if (m_loginStatus) {
+            m_loginStatus->setForeground(Color::fromRgb(0x5F6368));
+            m_loginStatus->setText("已取消登录");
+        }
+    }
+
+    void HideHistory() {
+        if (m_histPopup_) m_histPopup_->setVisibility(Visibility::Collapsed);
+        m_histAnchor_.reset();
+    }
+
+    void PositionHistoryPopup() {
+        if (!m_histPopup_ || !m_loginRoot_) return;
+        auto box = m_histAnchor_.lock();
+        if (!box) return;
+        const Point p = box->transformToElement(Point(0.0f, 0.0f), m_loginRoot_.get());
+        const float w = box->actualWidth() > 40.0f ? box->actualWidth() : 320.0f;
+        m_histPopup_->setWidth(w);
+        m_histPopup_->setMargin(Thickness(p.x, p.y + box->actualHeight() + 2.0f, 0.0f, 0.0f));
+    }
+
+    void ShowHistory(bool server) {
+        if (!m_histPopup_ || !m_histList_) return;
+        auto box = server ? m_serverBox : m_userBox;
+        if (!box) return;
+        const auto& list = server ? m_cfg.serverHistory : m_cfg.userHistory;
+        if (list.empty()) {
+            HideHistory();
+            return;
+        }
+        m_histAnchor_ = box;
+        m_histList_->clear();
+        for (const auto& value : list) {
+            auto row = std::make_shared<Border>();
+            row->setBackground(Color::fromRgb(0xFFFFFF));
+            row->setCornerRadius(6.0f);
+            row->setPadding(Thickness(8.0f, 3.0f, 4.0f, 3.0f));
+            row->setHorizontalAlignment(HorizontalAlignment::Stretch);
+            auto grid = std::make_shared<Grid>();
+            grid->columns({GridLength::Star(1), GridLength::Auto});
+            grid->setColumnSpacing(6.0f);
+            auto txt = linas::MakeText(value, 13, Color::fromRgb(0x1F2937));
+            txt->setVerticalAlignment(VerticalAlignment::Center);
+            txt->setTextWrapping(render::TextWrapping::NoWrap);
+            txt->setTextTrimming(render::TextTrimming::CharacterEllipsis);
+            Grid::setColumn(txt.get(), 0);
+            grid->add(std::static_pointer_cast<Element>(txt));
+            // 圆形背景的删除小按钮
+            auto del = std::make_shared<Button>("×");
+            del->setWidth(22);
+            del->setHeight(22);
+            del->setCornerRadius(11.0f);
+            del->setPadding(Thickness(0.0f));
+            del->setBackground(Color::fromRgb(0xE5E7EB));
+            del->setHorizontalAlignment(HorizontalAlignment::Right);
+            del->setVerticalAlignment(VerticalAlignment::Center);
+            Grid::setColumn(del.get(), 1);
+            del->Click += [this, value, server](Object&, EventArgs&) {
+                auto& vec = server ? m_cfg.serverHistory : m_cfg.userHistory;
+                vec.erase(std::remove(vec.begin(), vec.end(), value), vec.end());
+                if (!m_cfg.Save(kConfigPath))
+                    LRW("配置保存失败: %s", kConfigPath.c_str());
+                ShowHistory(server);
+                auto box = server ? m_serverBox : m_userBox;
+                if (box) box->focus();
+            };
+            grid->add(std::static_pointer_cast<Element>(del));
+            row->setChild(std::static_pointer_cast<Element>(grid));
+            row->MouseEnter += [row](Object&, MouseEventArgs&) {
+                row->setBackground(Color::fromRgb(0xF3F4F6));
+            };
+            row->MouseLeave += [row](Object&, MouseEventArgs&) {
+                row->setBackground(Color::fromRgb(0xFFFFFF));
+            };
+            row->MouseDown += [this, box, value, server](Object&, MouseEventArgs&) {
+                if (box) {
+                    box->setText(value);
+                    box->focus();
+                    box->setCaretIndex(static_cast<std::int32_t>(value.size()));
+                }
+                (void)server;
+                HideHistory();
+            };
+            m_histList_->add(std::static_pointer_cast<Element>(row));
+        }
+        PositionHistoryPopup();
+        m_histPopup_->setVisibility(Visibility::Visible);
+    }
+
     void doLogin() {
+        if (m_loginBusy) return;
         const std::string url = m_serverBox->text();
         const std::string user = m_userBox->text();
         const std::string pass = m_passBox->password();
@@ -234,23 +406,28 @@ private:
         }
         const bool remember = m_rememberBox && m_rememberBox->isChecked().value_or(false);
         const bool autoLogin = m_autoBox && m_autoBox->isChecked().value_or(false);
-        // 每次尝试都持久化服务器/账号与勾选项（地址填错也不会丢）
+        // 每次尝试都持久化服务器/账号与勾选项（地址填错也不会丢）；同时记入历史
         m_cfg.serverUrl = url;
         m_cfg.username = user;
+        AddHistory(m_cfg.serverHistory, url);
+        AddHistory(m_cfg.userHistory, user);
         m_cfg.rememberPassword = remember;
         m_cfg.autoLogin = autoLogin;
         m_cfg.password = remember ? pass : "";
         if (!m_cfg.Save(kConfigPath)) LRW("配置保存失败: %s", kConfigPath.c_str());
 
-        m_loginBtn->setIsEnabled(false);
+        HideHistory();
+        const int seq = ++m_loginSeq;
+        setLoginBusy(true);
         m_loginStatus->setForeground(Color::fromRgb(0x5F6368));
         m_loginStatus->setText("登录中…");
 
-        std::thread([this, url, user, pass] {
+        std::thread([this, url, user, pass, seq] {
             lrd::LinasApi api(url);
             const lrd::LoginResult r = api.login(user, pass);
-            Dispatcher::instance().beginInvoke([this, url, r] {
-                m_loginBtn->setIsEnabled(true);
+            Dispatcher::instance().beginInvoke([this, url, r, seq] {
+                if (seq != m_loginSeq) return;   // 已取消或被新登录取代
+                setLoginBusy(false);
                 if (!r.ok) {
                     m_loginStatus->setForeground(Color::fromRgb(0xD93025));
                     m_loginStatus->setText(r.error);
@@ -651,8 +828,14 @@ private:
     std::shared_ptr<PasswordBox> m_passBox;
     std::shared_ptr<CheckBox> m_rememberBox;
     std::shared_ptr<CheckBox> m_autoBox;
-    std::shared_ptr<Button> m_loginBtn;
+    std::shared_ptr<Button> m_loginBtn, m_cancelBtn;
     std::shared_ptr<TextBlock> m_loginStatus;
+    std::shared_ptr<Grid> m_loginRoot_;
+    std::shared_ptr<Border> m_histPopup_;
+    std::shared_ptr<StackPanel> m_histList_;
+    std::weak_ptr<TextBox> m_histAnchor_;
+    int m_loginSeq = 0;
+    bool m_loginBusy = false;
 
     // 壳导航（自定义侧栏，对照 web 管理页）
     struct NavItemWidget {

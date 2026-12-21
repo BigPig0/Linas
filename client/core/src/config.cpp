@@ -88,6 +88,8 @@ bool ClientConfig::LoadOrCreate(const std::string& path) {
             else if (k == "username") username = v;
             else if (k == "role") role = v;
             else if (k == "password") password = v;
+            else if (k == "server_history") serverHistory.push_back(v);
+            else if (k == "user_history") userHistory.push_back(v);
             else if (k == "remember_password") rememberPassword = ParseBool(v);
             else if (k == "nav_collapsed") navCollapsed = ParseBool(v);
             else if (k == "auto_login") autoLogin = ParseBool(v);
@@ -125,8 +127,10 @@ bool ClientConfig::Save(const std::string& path) const {
         << "token = " << token << "\n"
         << "username = " << username << "\n"
         << "role = " << role << "\n"
-        << "password = " << password << "\n"
-        << "remember_password = " << (rememberPassword ? "true" : "false") << "\n"
+        << "password = " << password << "\n";
+    for (const auto& s : serverHistory) out << "server_history = " << s << "\n";
+    for (const auto& u : userHistory) out << "user_history = " << u << "\n";
+    out << "remember_password = " << (rememberPassword ? "true" : "false") << "\n"
         << "auto_login = " << (autoLogin ? "true" : "false") << "\n"
         << "nav_collapsed = " << (navCollapsed ? "true" : "false") << "\n";
     return out.good();
