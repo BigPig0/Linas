@@ -55,7 +55,7 @@ data class MediaUiState(
     val geoOnly: Boolean = false,
     /** 选中的相册（null = 不限）。 */
     val albumFilter: AlbumFilter? = null,
-    /** 相册面板里正在浏览的分组方式：date / place / object。 */
+    /** 相册面板里正在浏览的分组方式：date / day / place / object / scene。 */
     val albumBy: String = "date",
     /** 列表排序：time_desc / time_asc / name / size_desc（服务端 `order`，收藏视图不生效）。 */
     val order: String = "time_desc",
@@ -203,7 +203,7 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
         load(reset = true)
     }
 
-    /** 相册面板切换到 date / place / object 分组并拉取该分组列表。 */
+    /** 相册面板切换到 date / day / place / object / scene 分组并拉取该分组列表。 */
     fun selectAlbumBy(by: String) {
         if (_state.value.albumBy == by && _state.value.albums.isNotEmpty()) return
         _state.update { it.copy(albumBy = by, albums = emptyList()) }

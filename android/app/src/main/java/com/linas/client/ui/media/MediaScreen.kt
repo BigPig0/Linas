@@ -660,7 +660,7 @@ private fun SearchRow(
     }
 }
 
-/** 搜索以外的筛选：相册（日期/地点/AI 标签）、格式、仅含定位。 */
+/** 搜索以外的筛选：相册（日期/按日/地点/AI 标签/AI 场景）、格式、仅含定位。 */
 @Composable
 private fun MediaFilterDialog(
     state: MediaUiState,
@@ -674,8 +674,10 @@ private fun MediaFilterDialog(
 ) {
     val byOptions = listOf(
         "date" to "按日期",
+        "day" to "按日",
         "place" to "按地点",
         "object" to "AI 标签",
+        "scene" to "AI 场景",
     )
     val formats = if (state.kind == "video") VIDEO_FORMATS_CHIPS else IMAGE_FORMATS
     AlertDialog(
@@ -688,8 +690,8 @@ private fun MediaFilterDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.outline,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    byOptions.forEach { (key, label) ->
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(byOptions, key = { it.first }) { (key, label) ->
                         FilterChip(
                             selected = state.albumBy == key,
                             onClick = { onAlbumBy(key) },

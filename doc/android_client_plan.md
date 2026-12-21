@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-21（P0–P73 代码落地）
+> 版本：2026-12-21（P0–P74 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -139,6 +139,7 @@
 | P71 | 相册大图信息条显示原始分辨率（列表 width×height 字段） | 代码完成 |
 | P72 | 相册列表排序（最新/最早/名称/大小，/api/media?order=） | 代码完成 |
 | P73 | 相册大图/录像「下载」原文件到系统下载目录（DownloadManager + Bearer） | 代码完成 |
+| P74 | 相册筛选新增「按日」与「AI 场景」分组（/api/media/albums?by=day|scene） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -894,6 +895,14 @@ Android 侧：
   附 `Authorization: Bearer`（与文件/备份下载一致），保存到公共「下载」目录并显示完成通知；
 - 大图灯箱顶栏与录像播放顶栏新增「下载」按钮，下载的是原始文件而非预览图；
   未登录/系统下载服务不可用时走统一错误提示。
+
+### P74 落地点（按日与 AI 场景相册）
+
+- 相册筛选面板的分组方式改为可横向滚动的选项条，在原有「按日期 / 按地点 / AI 标签」
+  基础上新增「按日」（`by=day`，键为 `YYYY-MM-DD`，走 `/api/media?album=`）与
+  「AI 场景」（`by=scene`，走 `/api/media?ai=scene:<key>`），与服务端已有分组口径一致；
+- 新选项复用既有 `/api/media/albums` 与列表加载逻辑，无需额外接口；已选相册在筛选
+  激活条上照常显示并可一键取消。
 
 ## 6. 未定事项
 
