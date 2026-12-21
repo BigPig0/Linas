@@ -53,6 +53,17 @@ namespace linas {
 
 // ============ 通用小件 ============
 
+static void VideoDbg(const std::string& msg) {
+    static const bool on = std::getenv("LINAS_VIDEO_LOG") != nullptr;
+    if (!on) return;
+    const char* base = std::getenv("TEMP");
+    const std::string path = std::string(base ? base : ".") + "/linas_video.log";
+    std::FILE* f = std::fopen(path.c_str(), "ab");
+    if (!f) return;
+    std::fprintf(f, "%s\n", msg.c_str());
+    std::fclose(f);
+}
+
 std::shared_ptr<TextBlock> MakeText(const std::string& text, float size, Color color) {
     auto tb = std::make_shared<TextBlock>(text);
     tb->setFontSize(size);
@@ -3278,6 +3289,62 @@ private:
         if (auto img = videoCoverImg_.lock()) img->loadFromFile(file);
     }
 
+    static std::pair<float, float> CachedVideoSize(const std::string& path) {
+        static std::mutex m;
+        static std::map<std::string, std::pair<float, float>> cache;
+        std::lock_guard<std::mutex> lk(m);
+        auto it = cache.find(path);
+        return it == cache.end() ? std::pair<float, float>{0.0f, 0.0f} : it->second;
+    }
+
+    static void StoreVideoSize(const std::string& path, float w, float h) {
+        static std::mutex m;
+        static std::map<std::string, std::pair<float, float>> cache;
+        std::lock_guard<std::mutex> lk(m);
+        cache[path] = {w, h};
+    }
+
+    /** 后台探测视频显示尺寸（含旋转方向），让缩放百分比与铺满以视频原生尺寸为准 */
+    void ProbeVideoSize(const lrd::LinasApi::MediaItem& item) {
+        const std::string baseUrl = ctx_.baseUrl;
+        const std::string token = ctx_.token;
+        const std::string path = item.path;
+        const int gen = gen_;
+        std::weak_ptr<MediaLightbox> weak = shared_from_this();
+        ShellCtx::RunAsync([weak, baseUrl, token, path, gen] {
+            lrd::LinasApi api(baseUrl);
+            api.setToken(token);
+            std::string ticket = CachedApiTicket(api);
+            if (ticket.empty()) api.ticket(ticket);
+            const std::string url = baseUrl + "/api/media/file?path=" + UrlEnc(path) +
+                                    "&ticket=" + UrlEnc(ticket);
+            auto ff = std::make_shared<FfPlayer>();
+            std::string err;
+            bool ok = ff->Open(url, nullptr, err);
+            std::shared_ptr<MediaRelay> relay;
+            if (!ok) {
+                ff->Close();
+                relay = std::make_shared<MediaRelay>();
+                if (relay->start(url)) ok = ff->Open(relay->localUrl(), nullptr, err);
+            }
+            const int w = ok ? ff->VideoWidth() : 0;
+            const int h = ok ? ff->VideoHeight() : 0;
+            ff->Close();
+            if (relay) relay->stop();
+            if (w <= 0 || h <= 0) return;
+            StoreVideoSize(path, static_cast<float>(w), static_cast<float>(h));
+            xamlui::Dispatcher::instance().beginInvoke([weak, gen, w, h] {
+                auto p = weak.lock();
+                if (!p || gen != p->gen_ || !p->videoPanel_ || p->videoFf_) return;
+                p->natW_ = static_cast<float>(w);
+                p->natH_ = static_cast<float>(h);
+                p->scale_ = p->ComputeFit();
+                p->ApplyVideoLayout();
+                p->UpdatePct();
+            });
+        }, [] {});
+    }
+
     /** 视频子布局：封面垫底 + 中央播放按钮 + SwapChainPanel 帧呈现；
      *  布局尺寸与图片一致（natW×natH×scale 居中，默认按视口铺满） */
     void BuildVideoLayout(const lrd::LinasApi::MediaItem& item) {
@@ -3345,6 +3412,15 @@ private:
         if (natW_ <= 0.0f || natH_ <= 0.0f) {
             natW_ = 1280.0f;
             natH_ = 720.0f;
+        }
+        if (item.kind == "video") {
+            const auto dims = CachedVideoSize(item.path);
+            if (dims.first > 0.0f && dims.second > 0.0f) {
+                natW_ = dims.first;
+                natH_ = dims.second;
+            } else {
+                ProbeVideoSize(item);
+            }
         }
         hasImg_ = true;
         stageImg_ = nullptr;
@@ -3420,7 +3496,9 @@ private:
                                     UrlEnc(path) + "&ticket=" + UrlEnc(ticket);
             bool ok = false;
             // 先直连；失败则与独立播放器一致走本地中继（隧道/TLS 受限场景）
+            VideoDbg("open begin " + path);
             if (!cancel->load()) ok = ff->Open(url, nullptr, err);
+            VideoDbg("open direct ok=" + std::to_string((int)ok) + " err=" + err);
             if (!ok && !cancel->load()) {
                 ff->Close();
                 if (relay->start(url)) {
@@ -3430,6 +3508,9 @@ private:
                 }
             }
             if (ok && !cancel->load()) ff->Play();
+            VideoDbg(std::string("play started ok=") + std::to_string((int)ok) +
+                     " vw=" + std::to_string(ff->VideoWidth()) +
+                     " vh=" + std::to_string(ff->VideoHeight()));
             openDone->store(true);
             if (cancel->load() || !ok) {
                 // 已被切换/关闭（或打开失败）：由本线程收尾释放，避免与 UI 线程并发 Close
@@ -3561,8 +3642,16 @@ private:
         }
         dxgiW_ = w;
         dxgiH_ = h;
-        if (!videoPanel_->attachSwapChain(dxgiChain_.Get())) return false;
+        auto* dbgWin = videoPanel_->ownerWindow();
+        VideoDbg(std::string("attach pre win=") + std::to_string(dbgWin != nullptr) +
+                 " comp=" + std::to_string(dbgWin && dbgWin->compositor() != nullptr) +
+                 " target=" + std::to_string(dbgWin && dbgWin->compositionTarget() != nullptr));
+        if (!videoPanel_->attachSwapChain(dxgiChain_.Get())) {
+            VideoDbg("attach failed try=" + std::to_string(dxgiAttachTries_));
+            return false;
+        }
         dxgiAttached_ = true;
+        VideoDbg("attach ok " + std::to_string(w) + "x" + std::to_string(h));
         return true;
     }
 
@@ -3620,6 +3709,10 @@ private:
     /** UI 线程呈现最新帧：限速 ~30fps、跳帧合并，避免解码线程直接打满渲染 */
     void PresentPendingVideo() {
         if (!videoPanel_ || !videoFf_) return;
+        static int dbgTicks = 0;
+        if (++dbgTicks <= 5 || dbgTicks % 30 == 0)
+            VideoDbg("tick=" + std::to_string(dbgTicks) +
+                     " vis=" + std::to_string((int)videoPanel_->visibility()));
         int w = 0, h = 0, stride = 0;
         bool haveNew = false;
         {
@@ -3666,8 +3759,17 @@ private:
             UpdatePct();
         }
 #ifdef _WIN32
-        if (!PresentVideoFrame(videoPresentBuf_.data(), w, h, stride) && dxgiFailed_)
-            videoPanel_->presentSoftwareFrame(videoPresentBuf_.data(), w, h, stride);
+        {
+            const bool hwOk = PresentVideoFrame(videoPresentBuf_.data(), w, h, stride);
+            static int dbgP = 0;
+            if (++dbgP <= 5 || dbgP % 30 == 0)
+                VideoDbg("present=" + std::to_string((int)hwOk) +
+                         " attach=" + std::to_string((int)dxgiAttached_) +
+                         " failed=" + std::to_string((int)dxgiFailed_) + " " +
+                         std::to_string(w) + "x" + std::to_string(h));
+            if (!hwOk && dxgiFailed_)
+                videoPanel_->presentSoftwareFrame(videoPresentBuf_.data(), w, h, stride);
+        }
 #else
         videoPanel_->presentSoftwareFrame(videoPresentBuf_.data(), w, h, stride);
 #endif

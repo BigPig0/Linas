@@ -9,6 +9,7 @@
 #include <xamlui.h>
 
 #include <core/Dispatcher.h>
+#include <core/Logger.h>
 
 #include <algorithm>
 #include <atomic>
@@ -871,6 +872,20 @@ int main(int argc, char** argv) {
             std::freopen("CONOUT$", "w", stdout);
             std::freopen("CONOUT$", "w", stderr);
         }
+    }
+#endif
+    if (std::getenv("LINAS_VIDEO_LOG") != nullptr) {
+        const char* base = std::getenv("TEMP");
+        xamlui::Logger::instance().initWithFile(
+            std::string(base ? base : ".") + "/linas_xamlui.log");
+        xamlui::Logger::instance().setLevel(xamlui::LogLevel::Trace);
+    }
+#ifdef _WIN32
+    // 内嵌视频 SwapChainPanel 硬件直呈依赖 WUC 合成器，只有 D2D 后端提供（同 Aquila）
+    if (!xamlui::render::hasRenderFactory()) {
+        xamlui::InitParams params;
+        params.renderBackend = xamlui::RenderBackend::D2D;
+        xamlui::initial(params);
     }
 #endif
     ClientApp app;

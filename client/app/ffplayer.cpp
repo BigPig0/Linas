@@ -26,6 +26,7 @@ extern "C" {
 #include <libavformat/avformat.h>
 #include <libavutil/avutil.h>
 #include <libavutil/channel_layout.h>
+#include <libavutil/display.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/opt.h>
 #include <libavutil/time.h>
@@ -170,6 +171,8 @@ struct FfPlayer::Impl {
 
     int videoW_ = 0;
     int videoH_ = 0;
+    int rotationCw_ = 0;   // 显示旋转（顺时针 0/90/180/270，来自 display matrix / rotate 元数据）
+    std::vector<uint8_t> rotBgra_;
 
     // ---- 音频包队列（media -> audio） ----
     std::deque<AVPacket*> audioQueue_;
@@ -337,11 +340,35 @@ struct FfPlayer::Impl {
             Close();
             return false;
         }
+        rotationCw_ = 0;
         if (videoIndex >= 0) {
             AVStream* stream = fmt->streams[videoIndex];
             vTimeBase = stream->time_base;
             videoW_ = stream->codecpar->width;
             videoH_ = stream->codecpar->height;
+            // 手机竖拍等视频带显示旋转矩阵：提取顺时针旋转角（0/90/180/270）
+            for (unsigned k = 0; k < stream->codecpar->nb_coded_side_data; ++k) {
+                const auto& sd = stream->codecpar->coded_side_data[k];
+                if (sd.type == AV_PKT_DATA_DISPLAYMATRIX && sd.data != nullptr) {
+                    const double deg = av_display_rotation_get(
+                        reinterpret_cast<const int32_t*>(sd.data));
+                    if (deg == deg) {   // 非 NaN
+                        int cw = static_cast<int>(std::lround(-deg)) % 360;
+                        if (cw < 0) cw += 360;
+                        rotationCw_ = ((cw + 45) / 90 * 90) % 360;
+                    }
+                    break;
+                }
+            }
+            if (rotationCw_ == 0) {
+                if (AVDictionaryEntry* e = av_dict_get(stream->metadata, "rotate", nullptr, 0)) {
+                    int cw = std::atoi(e->value) % 360;
+                    if (cw < 0) cw += 360;
+                    rotationCw_ = ((cw + 45) / 90 * 90) % 360;
+                }
+            }
+            if (rotationCw_ == 90 || rotationCw_ == 270)
+                std::swap(videoW_, videoH_);   // 对外报告显示方向尺寸
         }
         if (fmt->duration > 0) durationMs_ = fmt->duration / 1000;
 
@@ -733,7 +760,37 @@ struct FfPlayer::Impl {
             int dstStride[4] = {w * 4, 0, 0, 0};
             sws_scale(sws_, frame->data, frame->linesize, 0, frame->height,
                       dstData, dstStride);
-            frameCb(bgra_.data(), w, h, w * 4);
+            if (rotationCw_ == 0) {
+                frameCb(bgra_.data(), w, h, w * 4);
+                return;
+            }
+            // 按显示矩阵旋转 BGRA（90/270 输出宽高互换）
+            const bool swapDims = rotationCw_ == 90 || rotationCw_ == 270;
+            const int ow = swapDims ? h : w;
+            const int oh = swapDims ? w : h;
+            rotBgra_.resize(static_cast<size_t>(ow) * oh * 4);
+            const uint8_t* src = bgra_.data();
+            uint8_t* dst = rotBgra_.data();
+            for (int y = 0; y < h; ++y) {
+                const uint32_t* srow =
+                    reinterpret_cast<const uint32_t*>(src + static_cast<size_t>(y) * w * 4);
+                for (int x = 0; x < w; ++x) {
+                    int dx = x, dy = y;
+                    if (rotationCw_ == 90) {
+                        dx = h - 1 - y;
+                        dy = x;
+                    } else if (rotationCw_ == 180) {
+                        dx = w - 1 - x;
+                        dy = h - 1 - y;
+                    } else {   // 270
+                        dx = y;
+                        dy = w - 1 - x;
+                    }
+                    reinterpret_cast<uint32_t*>(dst + static_cast<size_t>(dy) * ow * 4)[dx] =
+                        srow[x];
+                }
+            }
+            frameCb(dst, ow, oh, ow * 4);
             return;
         }
         int maxHeight = maxHeight_.load();
