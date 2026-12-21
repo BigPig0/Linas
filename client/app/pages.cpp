@@ -3577,7 +3577,12 @@ private:
         d3dContext_->UpdateSubresource(dxgiUpload_.Get(), 0, nullptr, bgra,
                                        static_cast<UINT>(stride), 0);
         d3dContext_->CopyResource(back.Get(), dxgiUpload_.Get());
-        return SUCCEEDED(dxgiChain_->Present(0, 0));
+        const bool ok = SUCCEEDED(dxgiChain_->Present(1, 0));
+        if (ok && videoPanel_) {
+            // 通知 xamlui 合成器提交一帧（否则 WUC 画面只在窗口重绘/还原时才刷新）
+            if (auto* w = videoPanel_->ownerWindow()) w->requestCompositionCommit();
+        }
+        return ok;
     }
 
     void ResetVideoPresenter() {
@@ -5638,6 +5643,22 @@ private:
         frame->setChild(std::static_pointer_cast<Element>(img));
         if (imgOut != nullptr) *imgOut = img;
         box->add(std::static_pointer_cast<Element>(frame));
+        // 视频/音频缩略图中央播放角标
+        if (m.kind == "video" || m.kind == "audio") {
+            auto badge = std::make_shared<Border>();
+            badge->setWidth(42);
+            badge->setHeight(42);
+            badge->setCornerRadius(21.0f);
+            badge->setBackground(Color::fromArgb(0x99000000));
+            badge->setHorizontalAlignment(HorizontalAlignment::Center);
+            badge->setVerticalAlignment(VerticalAlignment::Center);
+            auto glyph = MakeText(m.kind == "video" ? "▶" : "♪", 17,
+                                  Color::fromRgb(0xFFFFFF));
+            glyph->setHorizontalAlignment(HorizontalAlignment::Center);
+            glyph->setVerticalAlignment(VerticalAlignment::Center);
+            badge->setChild(std::static_pointer_cast<Element>(glyph));
+            box->add(std::static_pointer_cast<Element>(badge));
+        }
         // 圆形半透明星标（同 web .item .star）
         auto star = MakeBtn(m.favorite ? "★" : "☆", [this, m] { ToggleFavorite(m); });
         star->setWidth(28);

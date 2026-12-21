@@ -99,6 +99,7 @@ protected:
         window->setTitle("Linas 客户端");
         window->setSize({1280, 820});
         window->setStartupLocation(WindowStartupLocation::CenterScreen);
+        window->setTopmost(false);   // 普通窗口，不置顶
         window->setBackground(Color::fromRgb(0xF3F4F6));
         m_ctx.window = window;
 
