@@ -280,9 +280,9 @@ private fun Browser(
     var copyMountTarget by remember { mutableStateOf<FileEntry?>(null) }
 
     val uploadLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) viewModel.upload(uri)
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) viewModel.upload(uris)
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -420,17 +420,27 @@ private fun Browser(
         }
 
         if (state.uploading) {
-            val fraction = if (state.uploadTotal > 0) {
+            val hasProgress = state.uploadTotal > 0
+            val fraction = if (hasProgress) {
                 (state.uploadDone.toFloat() / state.uploadTotal).coerceIn(0f, 1f)
             } else {
                 0f
             }
-            LinearProgressIndicator(
-                progress = { fraction },
-                modifier = Modifier.fillMaxWidth(),
-            )
+            if (hasProgress) {
+                LinearProgressIndicator(
+                    progress = { fraction },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+            val label = when {
+                state.uploadName.isEmpty() -> "正在准备上传"
+                hasProgress -> "正在上传 ${state.uploadName} · ${(fraction * 100).toInt()}%"
+                else -> "正在上传 ${state.uploadName}"
+            }
             Text(
-                "正在上传 ${state.uploadName} · ${(fraction * 100).toInt()}%",
+                label,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.outline,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),

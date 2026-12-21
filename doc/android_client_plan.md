@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-21（P0–P76 代码落地）
+> 版本：2026-12-21（P0–P77 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -142,6 +142,7 @@
 | P74 | 相册筛选新增「按日」与「AI 场景」分组（/api/media/albums?by=day|scene） | 代码完成 |
 | P75 | 网盘文件搜索结果分页「加载更多」（/api/files/search offset/limit） | 代码完成 |
 | P76 | 相册手动「上传到相册」收件箱（多选图片/视频，/api/media/config + files/upload） | 代码完成 |
+| P77 | 文件页支持多选上传（顺序上传，逐文件进度/失败计数） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -923,6 +924,14 @@ Android 侧：
   `PUT /api/files/upload?share=<inboxShare>&path=<文件名>`，由服务端按拍摄时间归档；
 - 上传期间按钮显示「上传中 n/total」并禁用重复进入，完成后提示成功/失败数量；
   未配置收件箱共享时提示错误；单文件整传（不走分块/断点续传）。
+
+### P77 落地点（文件页多选上传）
+
+- 文件页上传入口改为系统文件选择器多选（`OpenMultipleDocuments`），
+  `FilesViewModel.upload(uris)` 逐个顺序上传；大文件仍按原有规则走分块/断点续传，
+  其余走整文件 PUT，单个文件失败不中断后续文件，最后汇总成功/失败数量；
+- 上传期间禁用上传按钮，进度条显示当前文件名与百分比；整文件 PUT 没有字节回调，
+  显示不确定进度条与当前文件名；`finally` 中统一复位上传状态。
 
 ## 6. 未定事项
 

@@ -290,57 +290,87 @@ class FilesViewModel(
         }
     }
 
-    fun upload(uri: Uri) {
+    fun upload(uris: List<Uri>) {
+        if (uris.isEmpty()) return
         val current = _state.value
         val root = current.root ?: return
         if (current.uploading) {
             _state.update { it.copy(error = "已有文件正在上传，请稍后再试") }
             return
         }
+        val resolver = getApplication<Application>().contentResolver
         run {
-            val meta = readPickedFile(getApplication<Application>().contentResolver, uri)
-                ?: throw IllegalStateException("无法读取文件信息")
-            val resolver = getApplication<Application>().contentResolver
-            // 覆盖已有文件仍走整文件 PUT（分块接口以 baseVersion=0 新建，遇到同名会 409）；
-            // 新文件且够大才用分块，失败可按服务端 offset 续传。
-            val exists = current.entries.any { it.name == meta.name && !it.isDir }
-            if (!root.isMount && !exists && meta.size >= RESUMABLE_THRESHOLD) {
-                _state.update {
-                    it.copy(
-                        uploading = true,
-                        uploadName = meta.name,
-                        uploadDone = 0,
-                        uploadTotal = meta.size,
-                    )
-                }
-                try {
-                    try {
-                        api.uploadResumable(
-                            root = root,
-                            path = FsPaths.child(current.path, meta.name),
-                            length = meta.size,
-                            onProgress = { done, total ->
-                                _state.update { it.copy(uploadDone = done, uploadTotal = total) }
-                            },
-                        ) { skip -> openAt(uri, skip) }
-                        _state.update { it.copy(message = "已上传 ${meta.name}") }
-                    } catch (e: ApiException) {
-                        if (e.code != 409) throw e
-                        // 目录列表过期：目标其实已存在（新建会话遇到同名会 409），退回整文件覆盖
-                        _state.update { it.copy(uploadDone = 0, message = "正在覆盖 ${meta.name}") }
-                        api.upload(root, current.path, meta.name, meta.size) { openAt(uri, 0) }
-                        _state.update { it.copy(message = "已上传 ${meta.name}") }
-                    }
-                } finally {
-                    _state.update { it.copy(uploading = false) }
-                }
-            } else {
-                _state.update { it.copy(message = "正在上传 ${meta.name}") }
-                api.upload(root, current.path, meta.name, meta.size) {
-                    resolver.openInputStream(uri) ?: throw IllegalStateException("无法打开文件")
-                }
-                _state.update { it.copy(message = "已上传 ${meta.name}") }
+            _state.update {
+                it.copy(
+                    uploading = true,
+                    uploadName = "",
+                    uploadDone = 0,
+                    uploadTotal = 0,
+                    error = null,
+                )
             }
+            var ok = 0
+            var failed = 0
+            var singleName: String? = null
+            var lastError: String? = null
+            try {
+                uris.forEach { uri ->
+                    val meta = readPickedFile(resolver, uri)
+                    if (meta == null) {
+                        failed++
+                        lastError = "无法读取文件信息"
+                        return@forEach
+                    }
+                    _state.update {
+                        it.copy(
+                            uploadName = meta.name,
+                            uploadDone = 0,
+                            uploadTotal = 0,
+                        )
+                    }
+                    // 覆盖已有文件仍走整文件 PUT（分块接口以 baseVersion=0 新建，遇到同名会 409）；
+                    // 新文件且够大才用分块，失败可按服务端 offset 续传。
+                    val exists = current.entries.any { it.name == meta.name && !it.isDir }
+                    try {
+                        if (!root.isMount && !exists && meta.size >= RESUMABLE_THRESHOLD) {
+                            _state.update { it.copy(uploadTotal = meta.size) }
+                            try {
+                                api.uploadResumable(
+                                    root = root,
+                                    path = FsPaths.child(current.path, meta.name),
+                                    length = meta.size,
+                                    onProgress = { done, total ->
+                                        _state.update { it.copy(uploadDone = done, uploadTotal = total) }
+                                    },
+                                ) { skip -> openAt(uri, skip) }
+                            } catch (e: ApiException) {
+                                if (e.code != 409) throw e
+                                // 目录列表过期：目标其实已存在（新建会话遇到同名会 409），退回整文件覆盖
+                                _state.update { it.copy(uploadDone = 0, uploadTotal = 0) }
+                                api.upload(root, current.path, meta.name, meta.size) { openAt(uri, 0) }
+                            }
+                        } else {
+                            api.upload(root, current.path, meta.name, meta.size) {
+                                resolver.openInputStream(uri) ?: throw IllegalStateException("无法打开文件")
+                            }
+                        }
+                        ok++
+                        singleName = meta.name
+                    } catch (e: Exception) {
+                        failed++
+                        lastError = e.message ?: "上传失败"
+                    }
+                }
+            } finally {
+                _state.update { it.copy(uploading = false, uploadDone = 0, uploadTotal = 0) }
+            }
+            val notice = when {
+                failed == 0 && ok == 1 -> "已上传 ${singleName.orEmpty()}"
+                failed == 0 -> "已上传 $ok 个文件"
+                ok == 0 -> "上传失败（$failed 个）：${lastError ?: "未知错误"}"
+                else -> "已上传 $ok 个，失败 $failed 个"
+            }
+            _state.update { it.copy(message = notice) }
             refresh()
         }
     }
