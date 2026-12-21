@@ -64,6 +64,7 @@ fun MediaVideoDialog(
     remuxBusy: Boolean,
     onRemux: () -> Unit,
     onCompress: (maxHeight: Int, videoKbps: Int, audioKbps: Int) -> Unit,
+    onDownload: () -> Unit,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -138,6 +139,9 @@ fun MediaVideoDialog(
                         color = Color(0xFFFFD54F),
                         style = MaterialTheme.typography.labelSmall,
                     )
+                }
+                TextButton(onClick = onDownload) {
+                    Text("下载", color = Color.White)
                 }
                 TextButton(onClick = onRemux, enabled = !remuxBusy) {
                     Text("转封装", color = if (remuxBusy) Color.Gray else Color.White)

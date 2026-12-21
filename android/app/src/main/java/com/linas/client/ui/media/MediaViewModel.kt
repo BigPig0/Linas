@@ -1,5 +1,8 @@
 package com.linas.client.ui.media
 
+import android.app.DownloadManager
+import android.net.Uri
+import android.os.Environment
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -108,6 +111,28 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
     fun fileUrl(item: MediaItem): String = api.mediaFileUrl(item)
 
     fun previewUrl(item: MediaItem): String = api.mediaPreviewUrl(item)
+
+    /** 下载相册原文件到系统「下载」目录（复用长期令牌的 Bearer 头）。 */
+    fun download(item: MediaItem) {
+        val token = container.tokens.token
+        if (token.isNullOrEmpty()) {
+            _state.update { it.copy(error = "登录已失效，请重新登录") }
+            return
+        }
+        val manager = container.appContext.getSystemService(DownloadManager::class.java)
+        if (manager == null) {
+            _state.update { it.copy(error = "系统下载服务不可用") }
+            return
+        }
+        val name = item.name.ifEmpty { "media" }
+        val request = DownloadManager.Request(Uri.parse(api.mediaFileUrl(item)))
+            .addRequestHeader("Authorization", "Bearer $token")
+            .setTitle(name)
+            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
+        manager.enqueue(request)
+        _state.update { it.copy(message = "已开始下载 $name") }
+    }
 
     fun selectLib(id: Long?) {
         if (_state.value.selectedLib == id) return

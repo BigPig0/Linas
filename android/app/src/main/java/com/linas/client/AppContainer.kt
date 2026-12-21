@@ -16,6 +16,8 @@ import kotlinx.coroutines.flow.shareIn
 
 /** 进程级单例：令牌存储 + API 客户端（服务器地址与令牌由会话状态驱动）。 */
 class AppContainer(context: Context) {
+    /** 供 DownloadManager 等服务使用的应用 Context。 */
+    val appContext: Context = context.applicationContext
     val tokens = TokenStore(context)
     val api = LinasApi()
     /** 照片备份设置（本地偏好，不涉密）。 */

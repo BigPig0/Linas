@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-21（P0–P72 代码落地）
+> 版本：2026-12-21（P0–P73 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -138,6 +138,7 @@
 | P70 | 外部图库内新建文件夹（/api/media/libs/folder，成功后自动扫描收录） | 代码完成 |
 | P71 | 相册大图信息条显示原始分辨率（列表 width×height 字段） | 代码完成 |
 | P72 | 相册列表排序（最新/最早/名称/大小，/api/media?order=） | 代码完成 |
+| P73 | 相册大图/录像「下载」原文件到系统下载目录（DownloadManager + Bearer） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -885,6 +886,14 @@ Android 侧：
   并发响应按当前 `order` 校验，旧排序的结果会被丢弃；
 - 收藏视图使用独立接口 `/api/media/favorites`（服务端固定顺序），不显示排序入口；
   `clearFilters()` 不重置排序；`MediaGroupingTest` 补充排序标签映射断言。
+
+### P73 落地点（相册原文件下载）
+
+- `AppContainer` 暴露 `appContext` 供系统服务使用；
+- `MediaViewModel.download(item)` 用 `DownloadManager` 请求 `/api/media/file?path=...`，
+  附 `Authorization: Bearer`（与文件/备份下载一致），保存到公共「下载」目录并显示完成通知；
+- 大图灯箱顶栏与录像播放顶栏新增「下载」按钮，下载的是原始文件而非预览图；
+  未登录/系统下载服务不可用时走统一错误提示。
 
 ## 6. 未定事项
 

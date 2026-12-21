@@ -548,6 +548,7 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
             onCompress = { maxHeight, videoKbps, audioKbps ->
                 viewModel.requestRemux(item, true, maxHeight, videoKbps, audioKbps)
             },
+            onDownload = { viewModel.download(item) },
             onClose = { playing = null },
         )
     }
@@ -559,6 +560,7 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
             urlOf = viewModel::fileUrl,
             previewUrlOf = viewModel::previewUrl,
             onToggleFavorite = viewModel::toggleFavorite,
+            onDownload = viewModel::download,
             onClose = viewModel::closeViewer,
         )
     }
@@ -939,6 +941,7 @@ private fun PhotoViewer(
     urlOf: (MediaItem) -> String,
     previewUrlOf: (MediaItem) -> String,
     onToggleFavorite: (MediaItem) -> Unit,
+    onDownload: (MediaItem) -> Unit,
     onClose: () -> Unit,
 ) {
     if (items.isEmpty()) return
@@ -980,6 +983,9 @@ private fun PhotoViewer(
                     modifier = Modifier.weight(1f),
                 )
                 val current = items.getOrNull(pagerState.currentPage)
+                TextButton(onClick = { current?.let(onDownload) }) {
+                    Text("下载", color = Color.White)
+                }
                 IconButton(onClick = { current?.let(onToggleFavorite) }) {
                     Icon(
                         imageVector = if (current?.favorite == true) {
