@@ -9,12 +9,14 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.linas.api.FavoriteTag
+import com.linas.api.FileRoot
 import com.linas.api.MediaAlbum
 import com.linas.api.MediaPerson
 import com.linas.api.MediaItem
 import com.linas.api.MediaLib
 import com.linas.client.AppContainer
 import com.linas.client.LinasApp
+import com.linas.client.ui.common.readPickedFile
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -78,6 +80,9 @@ data class MediaUiState(
     val scanIndexed: Int = 0,
     val scanSkipped: Int = 0,
     val scanRemoved: Int = 0,
+    /** 手动上传到相册收件箱：进行中与「已完成/总数」进度。 */
+    val uploading: Boolean = false,
+    val uploadProgress: String = "",
     val message: String? = null,
     val error: String? = null,
 )
@@ -132,6 +137,67 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
             .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
         manager.enqueue(request)
         _state.update { it.copy(message = "已开始下载 $name") }
+    }
+
+    /** 上传所选图片/视频到相册收件箱（`/api/media/config` 的 inboxShare），由服务端归档。 */
+    fun uploadToInbox(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        if (_state.value.uploading) {
+            _state.update { it.copy(error = "已有文件正在上传，请稍后再试") }
+            return
+        }
+        _state.update {
+            it.copy(uploading = true, uploadProgress = "0/${uris.size}", error = null)
+        }
+        viewModelScope.launch {
+            var ok = 0
+            var failed = 0
+            try {
+                val config = api.mediaConfig()
+                if (config.inboxShare.isBlank()) {
+                    _state.update {
+                        it.copy(
+                            uploading = false,
+                            uploadProgress = "",
+                            error = "未配置相册收件箱，无法上传",
+                        )
+                    }
+                    return@launch
+                }
+                val root = FileRoot(key = config.inboxShare, label = config.inboxShare)
+                val resolver = container.appContext.contentResolver
+                uris.forEachIndexed { index, uri ->
+                    _state.update { it.copy(uploadProgress = "${index + 1}/${uris.size}") }
+                    try {
+                        val meta = readPickedFile(resolver, uri)
+                            ?: throw IllegalStateException("无法读取文件信息")
+                        api.upload(root, "", meta.name, meta.size) {
+                            resolver.openInputStream(uri)
+                                ?: throw IllegalStateException("无法打开文件")
+                        }
+                        ok++
+                    } catch (_: Exception) {
+                        failed++
+                    }
+                }
+                val notice = when {
+                    failed == 0 -> "已上传 $ok 个文件到收件箱，系统正在按拍摄时间归档"
+                    ok == 0 -> "上传失败（$failed 个）"
+                    else -> "已上传 $ok 个，失败 $failed 个"
+                }
+                _state.update {
+                    it.copy(uploading = false, uploadProgress = "", message = notice)
+                }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        uploading = false,
+                        uploadProgress = "",
+                        error = e.message ?: "上传失败",
+                    )
+                }
+            }
+        }
     }
 
     fun selectLib(id: Long?) {

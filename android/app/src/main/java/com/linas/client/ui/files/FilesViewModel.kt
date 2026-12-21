@@ -4,7 +4,6 @@ import android.app.Application
 import android.app.DownloadManager
 import android.net.Uri
 import android.os.Environment
-import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -26,7 +25,7 @@ import com.linas.api.MountTask
 import com.linas.api.ShareLinkCreated
 import com.linas.client.AppContainer
 import com.linas.client.LinasApp
-import kotlinx.coroutines.Dispatchers
+import com.linas.client.ui.common.readPickedFile
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -34,7 +33,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.InputStream
 
 data class FilesUiState(
@@ -300,7 +298,8 @@ class FilesViewModel(
             return
         }
         run {
-            val meta = readMeta(uri) ?: throw IllegalStateException("无法读取文件信息")
+            val meta = readPickedFile(getApplication<Application>().contentResolver, uri)
+                ?: throw IllegalStateException("无法读取文件信息")
             val resolver = getApplication<Application>().contentResolver
             // 覆盖已有文件仍走整文件 PUT（分块接口以 baseVersion=0 新建，遇到同名会 409）；
             // 新文件且够大才用分块，失败可按服务端 offset 续传。
@@ -903,8 +902,6 @@ class FilesViewModel(
         }
     }
 
-    private data class DocMeta(val name: String, val size: Long)
-
     /** 打开 content:// 并跳到 [skip]（分块重试续传；`skip` 不支持时用 read 兜底）。 */
     private fun openAt(uri: Uri, skip: Long): InputStream {
         val resolver = getApplication<Application>().contentResolver
@@ -926,26 +923,6 @@ class FilesViewModel(
             throw e
         }
         return input
-    }
-
-    private suspend fun readMeta(uri: Uri): DocMeta? = withContext(Dispatchers.IO) {
-        val resolver = getApplication<Application>().contentResolver
-        var name = "upload.bin"
-        var size = -1L
-        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
-            ?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (nameIndex >= 0 && !cursor.isNull(nameIndex)) {
-                        name = cursor.getString(nameIndex) ?: name
-                    }
-                    val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
-                    if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) {
-                        size = cursor.getLong(sizeIndex)
-                    }
-                }
-            }
-        if (size < 0) null else DocMeta(name, size)
     }
 
     companion object {

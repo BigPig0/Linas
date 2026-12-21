@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-21（P0–P75 代码落地）
+> 版本：2026-12-21（P0–P76 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -141,6 +141,7 @@
 | P73 | 相册大图/录像「下载」原文件到系统下载目录（DownloadManager + Bearer） | 代码完成 |
 | P74 | 相册筛选新增「按日」与「AI 场景」分组（/api/media/albums?by=day|scene） | 代码完成 |
 | P75 | 网盘文件搜索结果分页「加载更多」（/api/files/search offset/limit） | 代码完成 |
+| P76 | 相册手动「上传到相册」收件箱（多选图片/视频，/api/media/config + files/upload） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -912,6 +913,16 @@ Android 侧：
   响应前校验搜索页仍打开且关键字/目录未变，切换搜索后旧响应丢弃；
 - 搜索结果列表底部在 `已加载 < total` 时显示「加载更多（n/total）」，加载中显示进度条；
   挂载点搜索（`/api/mounts/search` 无 offset 参数）不提供分页，超出时提示缩小搜索范围。
+
+### P76 落地点（相册手动上传收件箱）
+
+- 抽出公共的 `readPickedFile(resolver, uri)`（`ui/common/UploadPicker.kt`），文件页上传与
+  相册上传共用系统文件选择器的显示名/大小读取；
+- 相册工具条新增「上传到相册」（收藏视图隐藏）：系统文件选择器可多选 `image/*`/`video/*`，
+  `MediaViewModel.uploadToInbox()` 先取 `/api/media/config` 的 `inboxShare`，再逐个
+  `PUT /api/files/upload?share=<inboxShare>&path=<文件名>`，由服务端按拍摄时间归档；
+- 上传期间按钮显示「上传中 n/total」并禁用重复进入，完成后提示成功/失败数量；
+  未配置收件箱共享时提示错误；单文件整传（不走分块/断点续传）。
 
 ## 6. 未定事项
 

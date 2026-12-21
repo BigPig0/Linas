@@ -1,5 +1,7 @@
 package com.linas.client.ui.media
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -86,6 +88,11 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
     var peopleManageOpen by remember { mutableStateOf(false) }
     var folderOpen by remember { mutableStateOf(false) }
     var folderName by remember { mutableStateOf("") }
+    val uploadLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) viewModel.uploadToInbox(uris)
+    }
     val imageItems = remember(state.items) { state.items.filterNot(::isVideoItem) }
 
     LaunchedEffect(state.error) {
@@ -198,6 +205,24 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
                                 folderOpen = true
                             },
                             label = { Text("新建文件夹") },
+                        )
+                    }
+                }
+                if (!state.favorites) {
+                    item {
+                        FilterChip(
+                            selected = state.uploading,
+                            onClick = { uploadLauncher.launch(arrayOf("image/*", "video/*")) },
+                            enabled = !state.uploading,
+                            label = {
+                                Text(
+                                    if (state.uploading) {
+                                        "上传中 ${state.uploadProgress}"
+                                    } else {
+                                        "上传到相册"
+                                    },
+                                )
+                            },
                         )
                     }
                 }
