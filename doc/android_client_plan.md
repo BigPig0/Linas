@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-21（P0–P79 代码落地）
+> 版本：2026-12-21（P0–P80 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -145,6 +145,7 @@
 | P77 | 文件页支持多选上传（顺序上传，逐文件进度/失败计数） | 代码完成 |
 | P78 | 相册筛选新增「按路径」分组（/api/media/albums?by=path + /api/media?dir=） | 代码完成 |
 | P79 | 文件页多选批量下载（文件原样下载、目录打包 ZIP） | 代码完成 |
+| P80 | 相册多选批量下载原文件，并补齐 Android 9 及以下下载存储权限 | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -947,6 +948,14 @@ Android 侧：
   一次统一提示「已开始下载 N 项」；沿用文件页 Android 9 及以下的存储权限申请；
 - `enqueueDownload()` 返回是否成功入队并支持 `notify=false`，批量入口按入队成功数汇总；
 - 批量下载不自动退出多选以外的失败重试/重名处理，保持与单文件下载一致。
+
+### P80 落地点（相册批量下载与下载权限）
+
+- 相册多选工具条新增「下载」：`MediaViewModel.batchDownload()` 为选中条目逐个入队
+  `DownloadManager`（Bearer 头、保存到系统「下载」目录），完成后退出多选并提示数量；
+- 抽出 `enqueueMediaDownload()` 供单个/批量下载共用；
+- 相册单图、录像播放器和批量下载统一在 Android 9 及以下申请 `WRITE_EXTERNAL_STORAGE`
+  后再入队，与文件页下载权限逻辑一致；拒绝授权时不发起下载。
 
 ## 6. 未定事项
 

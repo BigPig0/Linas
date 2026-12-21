@@ -130,6 +130,40 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
             _state.update { it.copy(error = "系统下载服务不可用") }
             return
         }
+        enqueueMediaDownload(item, token, manager)
+        _state.update { it.copy(message = "已开始下载 ${item.name.ifEmpty { "media" }}") }
+    }
+
+    /** 多选批量下载原文件；入队成功后退出多选并汇总提示。 */
+    fun batchDownload() {
+        val current = _state.value
+        if (current.selected.isEmpty() || current.batchBusy) return
+        val token = container.tokens.token
+        if (token.isNullOrEmpty()) {
+            _state.update { it.copy(error = "登录已失效，请重新登录") }
+            return
+        }
+        val manager = container.appContext.getSystemService(DownloadManager::class.java)
+        if (manager == null) {
+            _state.update { it.copy(error = "系统下载服务不可用") }
+            return
+        }
+        val targets = current.items.filter { it.path in current.selected }
+        if (targets.isEmpty()) {
+            _state.update { it.copy(error = "所选条目已不在当前列表") }
+            return
+        }
+        targets.forEach { enqueueMediaDownload(it, token, manager) }
+        _state.update {
+            it.copy(
+                selecting = false,
+                selected = emptySet(),
+                message = "已开始下载 ${targets.size} 项",
+            )
+        }
+    }
+
+    private fun enqueueMediaDownload(item: MediaItem, token: String, manager: DownloadManager) {
         val name = item.name.ifEmpty { "media" }
         val request = DownloadManager.Request(Uri.parse(api.mediaFileUrl(item)))
             .addRequestHeader("Authorization", "Bearer $token")
@@ -137,7 +171,6 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
             .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
         manager.enqueue(request)
-        _state.update { it.copy(message = "已开始下载 $name") }
     }
 
     /** 上传所选图片/视频到相册收件箱（`/api/media/config` 的 inboxShare），由服务端归档。 */

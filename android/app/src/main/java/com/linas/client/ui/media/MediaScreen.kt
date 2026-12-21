@@ -1,5 +1,8 @@
 package com.linas.client.ui.media
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -65,6 +68,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -72,6 +76,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
@@ -84,6 +89,27 @@ import com.linas.client.ui.common.formatDuration
 fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.Factory)) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
+    val context = LocalContext.current
+    var pendingDownloadAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) pendingDownloadAction.value?.invoke()
+        pendingDownloadAction.value = null
+    }
+    val withDownloadPermission: (() -> Unit) -> Unit = { action ->
+        val legacyPermission = Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE,
+            ) != PackageManager.PERMISSION_GRANTED
+        if (legacyPermission) {
+            pendingDownloadAction.value = action
+            permissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else {
+            action()
+        }
+    }
     var playing by remember { mutableStateOf<MediaItem?>(null) }
     var peopleManageOpen by remember { mutableStateOf(false) }
     var folderOpen by remember { mutableStateOf(false) }
@@ -346,6 +372,11 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
                         enabled = state.selected.isNotEmpty() && !state.batchBusy,
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     ) { Text("取消收藏") }
+                    TextButton(
+                        onClick = { withDownloadPermission { viewModel.batchDownload() } },
+                        enabled = state.selected.isNotEmpty() && !state.batchBusy,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) { Text("下载") }
                 }
             }
 
@@ -573,7 +604,7 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
             onCompress = { maxHeight, videoKbps, audioKbps ->
                 viewModel.requestRemux(item, true, maxHeight, videoKbps, audioKbps)
             },
-            onDownload = { viewModel.download(item) },
+            onDownload = { withDownloadPermission { viewModel.download(item) } },
             onClose = { playing = null },
         )
     }
@@ -585,7 +616,7 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
             urlOf = viewModel::fileUrl,
             previewUrlOf = viewModel::previewUrl,
             onToggleFavorite = viewModel::toggleFavorite,
-            onDownload = viewModel::download,
+            onDownload = { item -> withDownloadPermission { viewModel.download(item) } },
             onClose = viewModel::closeViewer,
         )
     }
