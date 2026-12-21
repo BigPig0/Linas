@@ -17,6 +17,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <objbase.h>
 #include <audioclient.h>
 #include <ksmedia.h>
 #include <mmdeviceapi.h>
@@ -36,6 +37,7 @@ extern "C" {
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 
 #include <rdcore/log.h>
@@ -210,6 +212,8 @@ struct FfPlayer::Impl {
     long long audioBaseMediaMs_ = 0;
     bool audioReady_ = false;
     bool audioStarted_ = false;
+    float lastAppliedVolume_ = -1.0f;
+    bool lastAppliedMute_ = false;
     UINT64 lastDevicePos_ = 0;
     std::atomic<bool> resetAudio_{false};
     SwrContext* swr_ = nullptr;
@@ -597,9 +601,22 @@ struct FfPlayer::Impl {
 
     // ---------------- 音频线程 ----------------
     void AudioLoop() {
+        const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         AVFrame* frame = av_frame_alloc();
         AVPacket* packet = av_packet_alloc();
         while (running_.load()) {
+            if (audioVolume_ != nullptr) {
+                const float vol = volume_.load();
+                const bool mute = muted_.load();
+                if (vol != lastAppliedVolume_) {
+                    audioVolume_->SetMasterVolume(vol, nullptr);
+                    lastAppliedVolume_ = vol;
+                }
+                if (mute != lastAppliedMute_) {
+                    audioVolume_->SetMute(mute ? TRUE : FALSE, nullptr);
+                    lastAppliedMute_ = mute;
+                }
+            }
             if (paused_.load() || !audioReady_) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
                 continue;
@@ -658,6 +675,7 @@ struct FfPlayer::Impl {
         }
         av_frame_free(&frame);
         av_packet_free(&packet);
+        if (SUCCEEDED(co)) CoUninitialize();
     }
 
     void ConvertAndQueue(AVFrame* frame) {
@@ -1162,14 +1180,11 @@ void FfPlayer::SetFrameCallback(
 }
 
 void FfPlayer::SetVolume(float volume) {
+    // 仅写原子值，由音频线程应用到 WASAPI（跨线程调用安全）
     m_impl->volume_ = std::clamp(volume, 0.0f, 1.0f);
-    if (m_impl->audioVolume_ != nullptr)
-        m_impl->audioVolume_->SetMasterVolume(m_impl->volume_.load(), nullptr);
 }
 void FfPlayer::SetMuted(bool muted) {
     m_impl->muted_ = muted;
-    if (m_impl->audioVolume_ != nullptr)
-        m_impl->audioVolume_->SetMute(muted ? TRUE : FALSE, nullptr);
 }
 void FfPlayer::SetMaxHeight(int px) { m_impl->maxHeight_ = px < 0 ? 0 : px; }
 void FfPlayer::SetRate(double rate) {

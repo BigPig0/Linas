@@ -37,6 +37,7 @@
 #ifdef _WIN32
 #include <commdlg.h>  // GetOpenFileName（相册页「上传」选文件）
 #include <windows.h>
+#include <objbase.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <wrl/client.h>
@@ -2268,12 +2269,12 @@ public:
         top->add(std::static_pointer_cast<Element>(tools));
         overlay_->add(std::static_pointer_cast<Element>(top));
 
-        // ---- 中区：舞台 + 底部说明（宿主根栅格高度不可靠，避免底端对齐）----
+        // ---- 中区：舞台 + 底部说明/视频控制条（宿主根栅格高度不可靠，避免底端对齐）----
         auto mid = std::make_shared<Grid>();
         mid->rows({GridLength::Star(1), GridLength::Auto});
         mid->setHorizontalAlignment(HorizontalAlignment::Stretch);
         mid->setVerticalAlignment(VerticalAlignment::Stretch);
-        mid->setMargin(Thickness(100.0f, 50.0f, 36.0f, 42.0f));
+        mid->setMargin(Thickness(100.0f, 50.0f, 36.0f, 12.0f));
 
         // ---- 舞台：铺满/缩放/平移区（同 web .lb-stage）----
         stage_ = std::make_shared<ScrollViewer>();
@@ -2298,12 +2299,62 @@ public:
         Grid::setRow(stage_.get(), 0);
         mid->add(std::static_pointer_cast<Element>(stage_));
 
-        // ---- 底部说明/播放控制（同 web .lb-bottom；内嵌视频时显示 ⏸/■）----
+        // ---- 底部说明 + 视频控制条（进度/时间/音量/暂停/停止）----
         auto bottomBar = std::make_shared<Border>();
-        bottomBar->setHeight(30.0f);
         bottomBar->setBackground(Color::fromArgb(0x14000000));
-        auto bRow = std::make_shared<Grid>();
-        bRow->columns({GridLength::Auto, GridLength::Star(1), GridLength::Auto});
+        auto bStack = std::make_shared<StackPanel>();
+        bStack->setOrientation(Orientation::Vertical);
+        bStack->setSpacing(2.0f);
+        bStack->setPadding(Thickness(4.0f, 2.0f, 4.0f, 2.0f));
+        caption_ = std::make_shared<TextBlock>("");
+        caption_->setFontSize(13);
+        caption_->setForeground(Color::fromRgb(0xFFFFFF));
+        caption_->setTextAlignment(render::TextAlignment::Center);
+        caption_->setVerticalAlignment(VerticalAlignment::Center);
+        bStack->add(std::static_pointer_cast<Element>(caption_));
+
+        auto makeSlider = [](float width, bool stretch, float thumbSize,
+                             std::shared_ptr<Grid>& track,
+                             std::shared_ptr<Border>& fill,
+                             std::shared_ptr<Border>& thumb) {
+            track = std::make_shared<Grid>();
+            track->setHeight(18.0f);
+            if (width > 0.0f) track->setWidth(width);
+            track->setHorizontalAlignment(stretch ? HorizontalAlignment::Stretch
+                                                  : HorizontalAlignment::Left);
+            track->setVerticalAlignment(VerticalAlignment::Center);
+            track->setBackground(Color::fromArgb(0x01000000));
+            auto bg = std::make_shared<Border>();
+            bg->setHeight(4.0f);
+            bg->setCornerRadius(2.0f);
+            bg->setBackground(Color::fromArgb(0x55FFFFFF));
+            bg->setHorizontalAlignment(HorizontalAlignment::Stretch);
+            bg->setVerticalAlignment(VerticalAlignment::Center);
+            track->add(std::static_pointer_cast<Element>(bg));
+            fill = std::make_shared<Border>();
+            fill->setHeight(4.0f);
+            fill->setWidth(0.0f);
+            fill->setCornerRadius(2.0f);
+            fill->setBackground(Color::fromRgb(0x4F8CFF));
+            fill->setHorizontalAlignment(HorizontalAlignment::Left);
+            fill->setVerticalAlignment(VerticalAlignment::Center);
+            track->add(std::static_pointer_cast<Element>(fill));
+            thumb = std::make_shared<Border>();
+            thumb->setWidth(thumbSize);
+            thumb->setHeight(thumbSize);
+            thumb->setCornerRadius(thumbSize * 0.5f);
+            thumb->setBackground(Color::fromRgb(0xFFFFFF));
+            thumb->setHorizontalAlignment(HorizontalAlignment::Left);
+            thumb->setVerticalAlignment(VerticalAlignment::Center);
+            track->add(std::static_pointer_cast<Element>(thumb));
+        };
+
+        videoCtlRow_ = std::make_shared<Grid>();
+        videoCtlRow_->columns({GridLength::Auto, GridLength::Star(1), GridLength::Auto,
+                               GridLength::Auto, GridLength::Auto, GridLength::Auto});
+        videoCtlRow_->setColumnSpacing(8.0f);
+        videoCtlRow_->setVisibility(Visibility::Collapsed);
+
         videoPauseBtn_ = MakeBtn("⏸", [self = shared_from_this()] {
             if (self->videoFf_ && self->videoOpenDone_ &&
                 self->videoOpenDone_->load()) {
@@ -2316,27 +2367,87 @@ public:
             }
         });
         videoPauseBtn_->setWidth(30);
-        videoPauseBtn_->setVisibility(Visibility::Collapsed);
+        videoPauseBtn_->setHeight(22);
         Grid::setColumn(videoPauseBtn_.get(), 0);
-        bRow->add(std::static_pointer_cast<Element>(videoPauseBtn_));
-        caption_ = std::make_shared<TextBlock>("");
-        caption_->setFontSize(13);
-        caption_->setForeground(Color::fromRgb(0xFFFFFF));
-        caption_->setTextAlignment(render::TextAlignment::Center);
-        caption_->setVerticalAlignment(VerticalAlignment::Center);
-        Grid::setColumn(caption_.get(), 1);
-        bRow->add(std::static_pointer_cast<Element>(caption_));
+        videoCtlRow_->add(std::static_pointer_cast<Element>(videoPauseBtn_));
+
+        makeSlider(0.0f, true, 12.0f, progTrack_, progFill_, progThumb_);
+        progTrack_->MouseDown += [this](Object&, MouseEventArgs& e) {
+            if (!videoFf_ || !videoOpenDone_ || !videoOpenDone_->load()) return;
+            videoSeeking_ = true;
+            progTrack_->captureMouse();
+            ScrubProgress(e.getPosition(progTrack_.get()).x, true);
+        };
+        progTrack_->MouseMove += [this](Object&, MouseEventArgs& e) {
+            if (videoSeeking_) ScrubProgress(e.getPosition(progTrack_.get()).x, false);
+        };
+        progTrack_->MouseUp += [this](Object&, MouseEventArgs& e) {
+            if (!videoSeeking_) return;
+            videoSeeking_ = false;
+            progTrack_->releaseMouse();
+            ScrubProgress(e.getPosition(progTrack_.get()).x, true);
+        };
+        progTrack_->SizeChanged += [this](Object&, SizeChangedEventArgs&) {
+            if (!videoSeeking_) UpdateVideoProgress();
+        };
+        Grid::setColumn(progTrack_.get(), 1);
+        videoCtlRow_->add(std::static_pointer_cast<Element>(progTrack_));
+
+        videoTimeText_ = MakeText("00:00 / 00:00", 11, Color::fromRgb(0xCFD3D8));
+        videoTimeText_->setWidth(92);
+        videoTimeText_->setTextAlignment(render::TextAlignment::Center);
+        videoTimeText_->setVerticalAlignment(VerticalAlignment::Center);
+        Grid::setColumn(videoTimeText_.get(), 2);
+        videoCtlRow_->add(std::static_pointer_cast<Element>(videoTimeText_));
+
+        videoVolBtn_ = MakeBtn("🔊", [self = shared_from_this()] {
+            self->videoMuted_ = !self->videoMuted_;
+            if (self->videoFf_) {
+                self->videoFf_->SetMuted(self->videoMuted_);
+                self->videoFf_->SetVolume(self->videoVolume_);
+            }
+            self->UpdateVolumeUi();
+        });
+        videoVolBtn_->setWidth(28);
+        videoVolBtn_->setHeight(22);
+        Grid::setColumn(videoVolBtn_.get(), 3);
+        videoCtlRow_->add(std::static_pointer_cast<Element>(videoVolBtn_));
+
+        makeSlider(80.0f, false, 10.0f, volTrack_, volFill_, volThumb_);
+        volTrack_->MouseDown += [this](Object&, MouseEventArgs& e) {
+            videoVolDragging_ = true;
+            volTrack_->captureMouse();
+            ScrubVolume(e.getPosition(volTrack_.get()).x);
+        };
+        volTrack_->MouseMove += [this](Object&, MouseEventArgs& e) {
+            if (videoVolDragging_) ScrubVolume(e.getPosition(volTrack_.get()).x);
+        };
+        volTrack_->MouseUp += [this](Object&, MouseEventArgs& e) {
+            if (!videoVolDragging_) return;
+            videoVolDragging_ = false;
+            volTrack_->releaseMouse();
+            ScrubVolume(e.getPosition(volTrack_.get()).x);
+        };
+        volTrack_->SizeChanged += [this](Object&, SizeChangedEventArgs&) {
+            UpdateVolumeUi();
+        };
+        Grid::setColumn(volTrack_.get(), 4);
+        videoCtlRow_->add(std::static_pointer_cast<Element>(volTrack_));
+
         videoStopBtn_ = MakeBtn("■", [self = shared_from_this()] {
             self->StopInlineVideo();
             if (self->videoPlayBtn_)
                 self->videoPlayBtn_->setVisibility(Visibility::Visible);
+            self->UpdateVideoProgress();
             self->UpdatePct();
         });
         videoStopBtn_->setWidth(30);
-        videoStopBtn_->setVisibility(Visibility::Collapsed);
-        Grid::setColumn(videoStopBtn_.get(), 2);
-        bRow->add(std::static_pointer_cast<Element>(videoStopBtn_));
-        bottomBar->setChild(std::static_pointer_cast<Element>(bRow));
+        videoStopBtn_->setHeight(22);
+        Grid::setColumn(videoStopBtn_.get(), 5);
+        videoCtlRow_->add(std::static_pointer_cast<Element>(videoStopBtn_));
+        bStack->add(std::static_pointer_cast<Element>(videoCtlRow_));
+
+        bottomBar->setChild(std::static_pointer_cast<Element>(bStack));
         Grid::setRow(bottomBar.get(), 1);
         mid->add(std::static_pointer_cast<Element>(bottomBar));
         overlay_->add(std::static_pointer_cast<Element>(mid));
@@ -2347,7 +2458,7 @@ public:
         strip->setWidth(84);
         strip->setHorizontalAlignment(HorizontalAlignment::Left);
         strip->setVerticalAlignment(VerticalAlignment::Stretch);
-        strip->setMargin(Thickness(10.0f, 50.0f, 0.0f, 42.0f));
+        strip->setMargin(Thickness(10.0f, 50.0f, 0.0f, 60.0f));
         auto stripPrev = MakeBtn("▲", [self = shared_from_this()] { self->Go(self->index_ - 1); });
         stripPrev->setWidth(72);
         stripPrev->setHeight(28);
@@ -2483,7 +2594,15 @@ private:
     std::shared_ptr<Grid> videoLayout_;
     std::weak_ptr<Image> videoCoverImg_;
     std::shared_ptr<FfPlayer> videoFf_;
-    std::shared_ptr<Button> videoPauseBtn_, videoStopBtn_, videoPlayBtn_;
+    std::shared_ptr<Button> videoPauseBtn_, videoStopBtn_, videoPlayBtn_, videoVolBtn_;
+    std::shared_ptr<Grid> videoCtlRow_, progTrack_, volTrack_;
+    std::shared_ptr<Border> progFill_, progThumb_, volFill_, volThumb_;
+    std::shared_ptr<TextBlock> videoTimeText_;
+    bool videoSeeking_ = false;
+    bool videoVolDragging_ = false;
+    bool videoMuted_ = false;
+    float videoVolume_ = 1.0f;
+    std::chrono::steady_clock::time_point videoLastSeek_{};
     // 帧缓冲：解码线程只写最新帧，UI 定时器按 ~30fps 呈现（跳帧合并，不积压事件）
     std::mutex videoFrameMtx_;
     std::vector<std::uint8_t> videoFrameBgra_, videoPresentBuf_;
@@ -3043,7 +3162,7 @@ private:
         lbRail_->setVerticalAlignment(VerticalAlignment::Stretch);
         // 让位到原生滚动条左侧（舞台右边距 36 + 滚动条宽 12 + 间隙 2）
         // 标尺贴窗口右缘（距右 4..30）；舞台滚动条在舞台右缘（距右 36..48），中间留 6px 不重叠
-        lbRail_->setMargin(Thickness(0.0f, 50.0f, 4.0f, 44.0f));
+        lbRail_->setMargin(Thickness(0.0f, 50.0f, 4.0f, 60.0f));
         lbRailTrack_ = std::make_shared<Grid>();
         lbRailTrack_->setHorizontalAlignment(HorizontalAlignment::Stretch);
         lbRailTrack_->setVerticalAlignment(VerticalAlignment::Stretch);
@@ -3276,12 +3395,90 @@ private:
     }
 
     void SetVideoControlsVisible(bool on) {
-        if (videoPauseBtn_)
-            videoPauseBtn_->setVisibility(on ? Visibility::Visible
-                                             : Visibility::Collapsed);
-        if (videoStopBtn_)
-            videoStopBtn_->setVisibility(on ? Visibility::Visible
-                                            : Visibility::Collapsed);
+        if (videoCtlRow_)
+            videoCtlRow_->setVisibility(on ? Visibility::Visible : Visibility::Collapsed);
+    }
+
+    static std::string FmtVideoTime(long long ms) {
+        if (ms < 0) ms = 0;
+        const long long sec = ms / 1000;
+        char buf[32];
+        if (sec >= 3600)
+            std::snprintf(buf, sizeof(buf), "%lld:%02lld:%02lld", sec / 3600,
+                          (sec % 3600) / 60, sec % 60);
+        else
+            std::snprintf(buf, sizeof(buf), "%02lld:%02lld", sec / 60, sec % 60);
+        return buf;
+    }
+
+    static void LayoutSlider(Grid* track, Border* fill, Border* thumb, float frac,
+                             float fallbackW) {
+        if (!track || !fill || !thumb) return;
+        float W = track->actualWidth();
+        if (W <= 1.0f) W = fallbackW;
+        frac = std::min(std::max(frac, 0.0f), 1.0f);
+        fill->setWidth(frac * W);
+        const float th = thumb->width() > 1.0f ? thumb->width() : 12.0f;
+        float left = frac * W - th * 0.5f;
+        if (left < 0.0f) left = 0.0f;
+        if (left > W - th) left = std::max(0.0f, W - th);
+        thumb->setMargin(Thickness(left, 0.0f, 0.0f, 0.0f));
+    }
+
+    void UpdateVideoProgress() {
+        if (!progTrack_ || videoSeeking_) return;
+        long long dur = 0, pos = 0;
+        if (videoFf_ && videoOpenDone_ && videoOpenDone_->load()) {
+            dur = videoFf_->DurationMs();
+            pos = videoFf_->PositionMs();
+        }
+        if (dur < 0) dur = 0;
+        if (pos < 0) pos = 0;
+        if (pos > dur && dur > 0) pos = dur;
+        const float frac = dur > 0 ? static_cast<float>(pos) / static_cast<float>(dur) : 0.0f;
+        LayoutSlider(progTrack_.get(), progFill_.get(), progThumb_.get(), frac, 200.0f);
+        if (videoTimeText_)
+            videoTimeText_->setText(FmtVideoTime(pos) + " / " + FmtVideoTime(dur));
+    }
+
+    void ScrubProgress(float x, bool commit) {
+        if (!progTrack_ || !videoFf_) return;
+        const float W = progTrack_->actualWidth() > 1.0f ? progTrack_->actualWidth() : 200.0f;
+        const float frac = std::min(std::max(x / W, 0.0f), 1.0f);
+        LayoutSlider(progTrack_.get(), progFill_.get(), progThumb_.get(), frac, 200.0f);
+        const long long dur = std::max(0LL, videoFf_->DurationMs());
+        const long long pos = static_cast<long long>(frac * static_cast<float>(dur));
+        if (videoTimeText_)
+            videoTimeText_->setText(FmtVideoTime(pos) + " / " + FmtVideoTime(dur));
+        const auto now = std::chrono::steady_clock::now();
+        const long long ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(now - videoLastSeek_).count();
+        if (!commit && ms < 120) return;
+        videoLastSeek_ = now;
+        videoFf_->Seek(pos);
+        if (videoFf_->IsPaused()) {
+            videoFf_->Play();
+            if (videoPauseBtn_) videoPauseBtn_->setContent(std::make_shared<String>("⏸"));
+        }
+    }
+
+    void UpdateVolumeUi() {
+        if (videoVolBtn_)
+            videoVolBtn_->setContent(std::make_shared<String>(
+                (videoMuted_ || videoVolume_ <= 0.001f) ? "🔇" : (videoVolume_ < 0.5f ? "🔈" : "🔊")));
+        LayoutSlider(volTrack_.get(), volFill_.get(), volThumb_.get(), videoVolume_, 80.0f);
+    }
+
+    void ScrubVolume(float x) {
+        if (!volTrack_) return;
+        const float W = volTrack_->actualWidth() > 1.0f ? volTrack_->actualWidth() : 80.0f;
+        videoVolume_ = std::min(std::max(x / W, 0.0f), 1.0f);
+        if (videoVolume_ > 0.0f) videoMuted_ = false;
+        if (videoFf_) {
+            videoFf_->SetVolume(videoVolume_);
+            videoFf_->SetMuted(videoMuted_);
+        }
+        UpdateVolumeUi();
     }
 
     /** 灯箱视频封面更新（后台取到缩略图后垫底显示） */
@@ -3312,6 +3509,9 @@ private:
         const int gen = gen_;
         std::weak_ptr<MediaLightbox> weak = shared_from_this();
         ShellCtx::RunAsync([weak, baseUrl, token, path, gen] {
+#ifdef _WIN32
+            const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+#endif
             lrd::LinasApi api(baseUrl);
             api.setToken(token);
             std::string ticket = CachedApiTicket(api);
@@ -3331,6 +3531,9 @@ private:
             const int h = ok ? ff->VideoHeight() : 0;
             ff->Close();
             if (relay) relay->stop();
+#ifdef _WIN32
+            if (SUCCEEDED(co)) CoUninitialize();
+#endif
             if (w <= 0 || h <= 0) return;
             StoreVideoSize(path, static_cast<float>(w), static_cast<float>(h));
             xamlui::Dispatcher::instance().beginInvoke([weak, gen, w, h] {
@@ -3449,6 +3652,8 @@ private:
         SetVideoControlsVisible(true);
         if (videoPauseBtn_)
             videoPauseBtn_->setContent(std::make_shared<String>("⏸"));
+        UpdateVideoProgress();
+        UpdateVolumeUi();
     }
 
     /** 大图区域内嵌播放：FfPlayer 帧回调 → SwapChainPanel，缩放/铺满与图片一致 */
@@ -3463,6 +3668,8 @@ private:
         videoOpenDone_ = openDone;
         auto ff = std::make_shared<FfPlayer>();
         videoFf_ = ff;
+        ff->SetVolume(videoVolume_);
+        ff->SetMuted(videoMuted_);
         auto relay = std::make_shared<MediaRelay>();
         videoRelay_ = relay;
         std::weak_ptr<MediaLightbox> weak = shared_from_this();
@@ -3487,6 +3694,10 @@ private:
         const std::string token = ctx_.token;
         const std::string path = item.path;
         ShellCtx::RunAsync([weak, ff, relay, cancel, openDone, baseUrl, token, path, gen] {
+            // WASAPI 需要本线程 COM 公寓；线程保持存活到播放结束（切走/关闭后收尾）
+#ifdef _WIN32
+            const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+#endif
             lrd::LinasApi api(baseUrl);
             api.setToken(token);
             std::string ticket = CachedApiTicket(api);
@@ -3512,22 +3723,34 @@ private:
                      " vw=" + std::to_string(ff->VideoWidth()) +
                      " vh=" + std::to_string(ff->VideoHeight()));
             openDone->store(true);
-            if (cancel->load() || !ok) {
-                // 已被切换/关闭（或打开失败）：由本线程收尾释放，避免与 UI 线程并发 Close
+            if (ok && !cancel->load()) {
+                // 播放期间保持公寓线程存活；StopInlineVideo 置 cancel 后由本线程 Close
+                while (!cancel->load())
+                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
                 ff->Close();
                 relay->stop();
-                if (!ok && !cancel->load()) {
-                    xamlui::Dispatcher::instance().beginInvoke([weak, gen, err, ff] {
-                        if (auto p = weak.lock()) {
-                            if (gen != p->gen_ || p->videoFf_ != ff) return;
-                            if (p->caption_) p->caption_->setText("播放失败：" + err);
-                            p->StopInlineVideo();
-                            if (p->videoPlayBtn_)
-                                p->videoPlayBtn_->setVisibility(Visibility::Visible);
-                        }
-                    });
-                }
+#ifdef _WIN32
+                if (SUCCEEDED(co)) CoUninitialize();
+#endif
+                return;
             }
+            // 已被切换/关闭（或打开失败）：由本线程收尾释放，避免与 UI 线程并发 Close
+            ff->Close();
+            relay->stop();
+            if (!ok && !cancel->load()) {
+                xamlui::Dispatcher::instance().beginInvoke([weak, gen, err, ff] {
+                    if (auto p = weak.lock()) {
+                        if (gen != p->gen_ || p->videoFf_ != ff) return;
+                        if (p->caption_) p->caption_->setText("播放失败：" + err);
+                        p->StopInlineVideo();
+                        if (p->videoPlayBtn_)
+                            p->videoPlayBtn_->setVisibility(Visibility::Visible);
+                    }
+                });
+            }
+#ifdef _WIN32
+            if (SUCCEEDED(co)) CoUninitialize();
+#endif
         }, [] {});
     }
 
@@ -3538,22 +3761,22 @@ private:
         if (videoFf_) {
             auto ff = std::move(videoFf_);
             videoFf_.reset();
-            // 后台 Open 尚未返回时只置中断标记，Close 交给后台线程收尾（避免并发 Close 崩溃）
-            if (openDone)
-                ff->Close();
-            else
-                ff->Abort();
+            // Open 尚未返回时置中断标记；Close 统一由后台公寓线程收尾（避免跨线程并发 Close）
+            if (!openDone) ff->Abort();
         }
-        if (videoRelay_) {
-            auto relay = std::move(videoRelay_);
-            videoRelay_.reset();
-            // 打开进行中由后台线程收尾 stop；已打开则此处停止监听
-            if (openDone) relay->stop();
-        }
+        if (videoRelay_) videoRelay_.reset();   // 后台线程收尾 stop
         {
             std::lock_guard<std::mutex> lk(videoFrameMtx_);
             videoFramePending_ = false;
             videoFrameBgra_.clear();
+        }
+        if (videoSeeking_) {
+            videoSeeking_ = false;
+            if (progTrack_) progTrack_->releaseMouse();
+        }
+        if (videoVolDragging_) {
+            videoVolDragging_ = false;
+            if (volTrack_) volTrack_->releaseMouse();
         }
         videoCancel_.reset();
         videoOpenDone_.reset();
@@ -3564,6 +3787,7 @@ private:
             videoPanel_->clearSoftwareFrame();
             videoPanel_->setVisibility(Visibility::Collapsed);
         }
+        UpdateVideoProgress();
     }
 
 #ifdef _WIN32
@@ -3666,12 +3890,8 @@ private:
         d3dContext_->UpdateSubresource(dxgiUpload_.Get(), 0, nullptr, bgra,
                                        static_cast<UINT>(stride), 0);
         d3dContext_->CopyResource(back.Get(), dxgiUpload_.Get());
-        const bool ok = SUCCEEDED(dxgiChain_->Present(1, 0));
-        if (ok && videoPanel_) {
-            // 通知 xamlui 合成器提交一帧（否则 WUC 画面只在窗口重绘/还原时才刷新）
-            if (auto* w = videoPanel_->ownerWindow()) w->requestCompositionCommit();
-        }
-        return ok;
+        // 非阻塞 Present：避免在 UI 线程等 vsync 造成界面卡顿（WUC 合成器就绪后会自动上屏）
+        return SUCCEEDED(dxgiChain_->Present(0, 0));
     }
 
     void ResetVideoPresenter() {
@@ -3700,7 +3920,10 @@ private:
             videoPresentTimer_->Tick += [weak = std::weak_ptr<MediaLightbox>(
                                              shared_from_this())](Object&,
                                                                   EventArgs&) {
-                if (auto self = weak.lock()) self->PresentPendingVideo();
+                if (auto self = weak.lock()) {
+                    self->UpdateVideoProgress();
+                    self->PresentPendingVideo();
+                }
             };
             videoPresentTimer_->start();
         }
