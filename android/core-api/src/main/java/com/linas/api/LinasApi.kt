@@ -527,6 +527,21 @@ class LinasApi(
         json.decodeFromString(http.execute(http.buildRequest("/api/media/libs")))
     }
 
+    /** 在外部图库内创建文件夹（可含子路径，如 `2026/春节`）；需该图库写权限。 */
+    suspend fun mediaLibMkdir(lib: Long, name: String) {
+        io {
+            val body = json.encodeToString(MediaLibFolderBody(lib, name))
+            http.execute(
+                http.buildRequest(
+                    "/api/media/libs/folder",
+                    "POST",
+                    body.toRequestBody(JSON_MEDIA),
+                )
+            )
+            Unit
+        }
+    }
+
     /**
      * [kind] 为 `image` 或 `video`；总数来自 `X-Total-Count` 响应头。
      * 过滤参数与服务端 `/api/media` 同名：文件名 [query]、扩展名 [format]、仅含定位 [geo]、

@@ -481,8 +481,29 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    /** 在选中的外部图库内创建文件夹，成功后触发一次媒体库扫描。 */
+    fun createLibFolder(name: String) {
+        val lib = _state.value.selectedLib ?: return
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                api.mediaLibMkdir(lib, clean)
+                if (_state.value.scanning) {
+                    _state.update { it.copy(message = "文件夹已创建：$clean") }
+                } else {
+                    requestScan("文件夹已创建：$clean，正在扫描媒体库")
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(error = e.message ?: "创建文件夹失败") }
+            }
+        }
+    }
+
     /** 手动触发媒体库扫描（`POST /api/media/scan`；进度与结果走 `media.scan` 事件）。 */
-    fun scan() {
+    fun scan() = requestScan("已开始扫描媒体库")
+
+    private fun requestScan(notice: String) {
         if (_state.value.scanning) return
         viewModelScope.launch {
             try {
@@ -493,7 +514,7 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
                         scanIndexed = 0,
                         scanSkipped = 0,
                         scanRemoved = 0,
-                        message = "已开始扫描媒体库",
+                        message = notice,
                     )
                 }
             } catch (e: Exception) {

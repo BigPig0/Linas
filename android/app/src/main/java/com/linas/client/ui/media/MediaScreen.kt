@@ -82,6 +82,8 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
     val snackbar = remember { SnackbarHostState() }
     var playing by remember { mutableStateOf<MediaItem?>(null) }
     var peopleManageOpen by remember { mutableStateOf(false) }
+    var folderOpen by remember { mutableStateOf(false) }
+    var folderName by remember { mutableStateOf("") }
     val imageItems = remember(state.items) { state.items.filterNot(::isVideoItem) }
 
     LaunchedEffect(state.error) {
@@ -183,6 +185,18 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
                             )
                         },
                     )
+                }
+                if (!state.favorites && state.selectedLib != null) {
+                    item {
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                folderName = ""
+                                folderOpen = true
+                            },
+                            label = { Text("新建文件夹") },
+                        )
+                    }
                 }
                 item {
                     FilterChip(
@@ -477,6 +491,43 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
             onRename = viewModel::renamePerson,
             onMerge = viewModel::mergePeople,
             onDismiss = { peopleManageOpen = false },
+        )
+    }
+
+    if (folderOpen) {
+        val libName = state.libs.firstOrNull { it.id == state.selectedLib }?.name.orEmpty()
+        AlertDialog(
+            onDismissRequest = { folderOpen = false },
+            title = { Text("新建文件夹") },
+            text = {
+                Column {
+                    Text(
+                        "在「${libName.ifEmpty { "图库" }}」内创建，可含子路径（如 2026/春节）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = folderName,
+                        onValueChange = { folderName = it },
+                        label = { Text("文件夹名称") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.createLibFolder(folderName)
+                        folderOpen = false
+                    },
+                    enabled = folderName.isNotBlank(),
+                ) { Text("创建") }
+            },
+            dismissButton = {
+                TextButton(onClick = { folderOpen = false }) { Text("取消") }
+            },
         )
     }
 

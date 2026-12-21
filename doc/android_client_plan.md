@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-21（P0–P69 代码落地）
+> 版本：2026-12-21（P0–P70 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -135,6 +135,7 @@
 | P67 | 剧集详情单集缩略图（/api/videos/episode-thumb，首次回退海报并异步抽帧） | 代码完成 |
 | P68 | 相册灯箱改用服务端预览图（/api/media/preview，失败回退原文件） | 代码完成 |
 | P69 | 会话自动续期（启动与回到前台调用 /api/refresh，失效退回登录） | 代码完成 |
+| P70 | 外部图库内新建文件夹（/api/media/libs/folder，成功后自动扫描收录） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -856,6 +857,16 @@ Android 侧：
 - `AppRoot` 监听前台 `ON_START` 调用 `AppViewModel.refreshSession()`：回到前台即续期，
   并发时去重；已失效（401）退回登录页并提示「会话已过期，请重新登录」，其它失败静默，
   下次回前台再试（会话有效期默认 24 小时，见 /api/profile）。
+
+### P70 落地点（外部图库内新建文件夹）
+
+- `LinasApi.mediaLibMkdir(lib, name)` 接入 `POST /api/media/libs/folder`
+  `{lib,name}`，支持子路径（如 `2026/春节`），服务端按图库写权限（`CanWriteLib`）校验；
+- 相册顶部工具条仅在选中外部图库（`selectedLib != null`）时显示「新建文件夹」，
+  弹窗输入名称后创建；成功后提示并调用 `POST /api/media/scan` 自动扫描收录媒体，
+  失败（如无写权限 403、路径非法 400）走统一错误提示；
+- 普通用户的 `/api/media/libs` 响应不下发 ACL/写权限标记，入口对选中图库可见，
+  服务端拒绝时提示错误（与网页端行为一致）。
 
 ## 6. 未定事项
 

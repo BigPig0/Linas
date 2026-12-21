@@ -496,6 +496,10 @@ data class MediaLib(
     val count: Long = 0,
 )
 
+/** `POST /api/media/libs/folder`：在外部图库内创建文件夹（可含子路径）。 */
+@Serializable
+internal data class MediaLibFolderBody(val lib: Long, val name: String)
+
 /** 媒体分页：总数来自响应头 `X-Total-Count`。 */
 data class MediaPage(val items: List<MediaItem>, val total: Long)
 
