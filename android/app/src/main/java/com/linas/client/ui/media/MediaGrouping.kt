@@ -5,6 +5,17 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/** 相册列表排序选项（`/api/media?order=`，与网页端一致）。 */
+internal val MEDIA_ORDER_OPTIONS = listOf(
+    "time_desc" to "最新",
+    "time_asc" to "最早",
+    "name" to "名称",
+    "size_desc" to "大小",
+)
+
+internal fun mediaOrderLabel(order: String): String =
+    MEDIA_ORDER_OPTIONS.firstOrNull { it.first == order }?.second ?: "最新"
+
 /** 按月份分段（连续切分，滚动加载翻页时同一月份会自动接上）。 */
 internal fun monthSections(items: List<MediaItem>): List<Pair<String, List<Int>>> {
     val out = mutableListOf<Pair<String, MutableList<Int>>>()

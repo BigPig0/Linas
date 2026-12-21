@@ -39,6 +39,8 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -108,6 +110,7 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
                     onQuery = viewModel::setQuery,
                     onSearch = viewModel::applyQuery,
                     onOpenFilter = viewModel::openFilter,
+                    onOrder = viewModel::selectOrder,
                 )
                 if (state.format != null || state.geoOnly || state.albumFilter != null) {
                     LazyRow(
@@ -570,8 +573,10 @@ private fun SearchRow(
     onQuery: (String) -> Unit,
     onSearch: () -> Unit,
     onOpenFilter: () -> Unit,
+    onOrder: (String) -> Unit,
 ) {
     val focus = LocalFocusManager.current
+    var orderOpen by remember { mutableStateOf(false) }
     val activeCount = listOf(
         state.format != null,
         state.geoOnly,
@@ -628,6 +633,28 @@ private fun SearchRow(
             onClick = onOpenFilter,
             label = { Text(if (activeCount > 0) "筛选 $activeCount" else "筛选") },
         )
+        Spacer(Modifier.width(8.dp))
+        Box {
+            FilterChip(
+                selected = state.order != "time_desc",
+                onClick = { orderOpen = true },
+                label = { Text(mediaOrderLabel(state.order)) },
+            )
+            DropdownMenu(
+                expanded = orderOpen,
+                onDismissRequest = { orderOpen = false },
+            ) {
+                MEDIA_ORDER_OPTIONS.forEach { (key, label) ->
+                    DropdownMenuItem(
+                        text = { Text(label) },
+                        onClick = {
+                            orderOpen = false
+                            onOrder(key)
+                        },
+                    )
+                }
+            }
+        }
     }
 }
 

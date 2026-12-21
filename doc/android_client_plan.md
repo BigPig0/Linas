@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-21（P0–P71 代码落地）
+> 版本：2026-12-21（P0–P72 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -137,6 +137,7 @@
 | P69 | 会话自动续期（启动与回到前台调用 /api/refresh，失效退回登录） | 代码完成 |
 | P70 | 外部图库内新建文件夹（/api/media/libs/folder，成功后自动扫描收录） | 代码完成 |
 | P71 | 相册大图信息条显示原始分辨率（列表 width×height 字段） | 代码完成 |
+| P72 | 相册列表排序（最新/最早/名称/大小，/api/media?order=） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -875,6 +876,15 @@ Android 侧：
   老记录缺失为 0）；
 - `mediaCaption()` 在有尺寸时追加 `宽×高`（如 `4032×3024`，位于拍摄时间与坐标之间），
   缺失尺寸的条目自动省略该段；同步补充 `MediaGroupingTest` 覆盖。
+
+### P72 落地点（相册列表排序）
+
+- `LinasApi.media()` 增加 `order` 参数，按服务端口径传 `time_desc` / `time_asc` /
+  `name` / `size_desc`（默认 `time_desc`）；
+- 相册搜索行新增排序下拉（「最新 / 最早 / 名称 / 大小」），切换后清空列表并从第一页重拉；
+  并发响应按当前 `order` 校验，旧排序的结果会被丢弃；
+- 收藏视图使用独立接口 `/api/media/favorites`（服务端固定顺序），不显示排序入口；
+  `clearFilters()` 不重置排序；`MediaGroupingTest` 补充排序标签映射断言。
 
 ## 6. 未定事项
 

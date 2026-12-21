@@ -23,6 +23,15 @@ class MediaGroupingTest {
         SimpleDateFormat("yyyy年M月", Locale.getDefault()).format(Date(millis(year, month0, day)))
 
     @Test
+    fun orderLabelsCoverServerOptions() {
+        assertEquals("最新", mediaOrderLabel("time_desc"))
+        assertEquals("最早", mediaOrderLabel("time_asc"))
+        assertEquals("名称", mediaOrderLabel("name"))
+        assertEquals("大小", mediaOrderLabel("size_desc"))
+        assertEquals("最新", mediaOrderLabel("unknown"))
+    }
+
+    @Test
     fun groupsByTakenMonthAndMergesAcrossPages() {
         val mar = label(2025, Calendar.MARCH, 15)
         val feb = label(2025, Calendar.FEBRUARY, 2)

@@ -54,6 +54,8 @@ data class MediaUiState(
     val albumFilter: AlbumFilter? = null,
     /** 相册面板里正在浏览的分组方式：date / place / object。 */
     val albumBy: String = "date",
+    /** 列表排序：time_desc / time_asc / name / size_desc（服务端 `order`，收藏视图不生效）。 */
+    val order: String = "time_desc",
     val albums: List<MediaAlbum> = emptyList(),
     val albumsLoading: Boolean = false,
     /** 筛选面板是否展开。 */
@@ -164,6 +166,14 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
 
     fun toggleGeo() {
         _state.update { it.copy(geoOnly = !it.geoOnly, items = emptyList(), total = 0) }
+        nextOffset = 0
+        load(reset = true)
+    }
+
+    /** 切换列表排序（最新/最早/名称/大小），重新拉取第一页。 */
+    fun selectOrder(order: String) {
+        if (_state.value.order == order) return
+        _state.update { it.copy(order = order, items = emptyList(), total = 0) }
         nextOffset = 0
         load(reset = true)
     }
@@ -671,6 +681,7 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
         val format = current.format
         val geoOnly = current.geoOnly
         val album = current.albumFilter
+        val order = current.order
         val offset = if (reset) 0 else nextOffset
         _state.update {
             it.copy(loading = reset, loadingMore = !reset, error = null)
@@ -706,6 +717,7 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
                             ?.let { "${it.by}:${it.key}" },
                         place = placeFilter?.first,
                         city = placeFilter?.second,
+                        order = order,
                     )
                     nextOffset = offset + page.items.size
                     loadedQuery = query
@@ -713,7 +725,8 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
                         if (it.favorites || it.selectedLib != lib ||
                             it.selectedPerson != person || it.kind != kind ||
                             it.query.trim() != query || it.format != format ||
-                            it.geoOnly != geoOnly || it.albumFilter != album
+                            it.geoOnly != geoOnly || it.albumFilter != album ||
+                            it.order != order
                         ) {
                             return@update it
                         }

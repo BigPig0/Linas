@@ -561,6 +561,7 @@ class LinasApi(
         ai: String? = null,
         place: String? = null,
         city: String? = null,
+        order: String? = null,
         from: Long = 0,
         to: Long = 0,
     ): MediaPage = io {
@@ -577,6 +578,7 @@ class LinasApi(
             if (!ai.isNullOrEmpty()) append("&ai=").append(encode(ai))
             if (!place.isNullOrEmpty()) append("&place=").append(encode(place))
             if (!city.isNullOrEmpty()) append("&city=").append(encode(city))
+            if (!order.isNullOrEmpty()) append("&order=").append(encode(order))
             if (from > 0) append("&from=").append(from)
             if (to > 0) append("&to=").append(to)
         }
