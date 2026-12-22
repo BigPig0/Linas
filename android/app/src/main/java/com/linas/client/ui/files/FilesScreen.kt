@@ -87,6 +87,7 @@ import com.linas.api.FsPaths
 import com.linas.api.FsStats
 import com.linas.api.MountSaveJob
 import com.linas.api.MountTask
+import com.linas.client.ui.common.FavoriteTagDialog
 import com.linas.client.ui.common.formatSize
 import com.linas.client.ui.common.formatStamp
 import kotlinx.coroutines.delay
@@ -274,6 +275,7 @@ private fun Browser(
     var favoriteTarget by remember { mutableStateOf<FileEntry?>(null) }
     var versionsTarget by remember { mutableStateOf<FileEntry?>(null) }
     var moveTarget by remember { mutableStateOf<FileEntry?>(null) }
+    var batchMove by remember { mutableStateOf(false) }
     var batchDelete by remember { mutableStateOf(false) }
     var infoTarget by remember { mutableStateOf<FileEntry?>(null) }
     var detailTarget by remember { mutableStateOf<FileEntry?>(null) }
@@ -318,6 +320,12 @@ private fun Browser(
                             state.selected.size == state.entries.size
                         ) "取消全选" else "全选"
                     )
+                }
+                if (state.writable && state.root?.isMount == false) {
+                    TextButton(
+                        onClick = { batchMove = true },
+                        enabled = state.selected.isNotEmpty(),
+                    ) { Text("移动") }
                 }
                 TextButton(
                     onClick = {
@@ -572,13 +580,31 @@ private fun Browser(
         if (root != null) {
             MoveDialog(
                 root = root,
-                entry = entry,
+                subject = entry.name,
                 startPath = state.path,
                 listDirs = viewModel::listDirs,
                 onDismiss = { moveTarget = null },
                 onConfirm = { dir ->
                     moveTarget = null
                     viewModel.move(entry, dir)
+                },
+            )
+        }
+    }
+
+    if (batchMove) {
+        val root = state.root
+        if (root != null) {
+            MoveDialog(
+                root = root,
+                subject = "已选 ${state.selected.size} 项",
+                startPath = state.path,
+                listDirs = viewModel::listDirs,
+                onDismiss = { batchMove = false },
+                onConfirm = { dir ->
+                    val targets = state.entries.filter { it.name in state.selected }
+                    batchMove = false
+                    viewModel.moveSelected(targets, dir)
                 },
             )
         }
@@ -620,7 +646,7 @@ private fun Browser(
 
     favoriteTarget?.let { entry ->
         FavoriteTagDialog(
-            name = entry.name,
+            subject = entry.name,
             onDismiss = { favoriteTarget = null },
             onConfirm = { tags ->
                 favoriteTarget = null
@@ -996,42 +1022,6 @@ private fun FavoriteRow(
             }
         }
     }
-}
-
-@Composable
-private fun FavoriteTagDialog(
-    name: String,
-    onDismiss: () -> Unit,
-    onConfirm: (List<String>) -> Unit,
-) {
-    var value by remember { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("收藏「$name」") },
-        text = {
-            Column {
-                OutlinedTextField(
-                    value = value,
-                    onValueChange = { value = it },
-                    label = { Text("标签（可空，逗号分隔）") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "不填标签会归入「默认」；多个标签用逗号分隔。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.outline,
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { onConfirm(parseFileTags(value)) }) { Text("收藏") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
-        },
-    )
 }
 
 @Composable
@@ -1537,7 +1527,7 @@ private fun formatTime(value: Long): String {
 @Composable
 private fun MoveDialog(
     root: FileRoot,
-    entry: FileEntry,
+    subject: String,
     startPath: String,
     listDirs: suspend (FileRoot, String) -> List<FileEntry>,
     onDismiss: () -> Unit,
@@ -1567,7 +1557,7 @@ private fun MoveDialog(
         text = {
             Column(Modifier.fillMaxWidth().heightIn(max = 380.dp)) {
                 Text(
-                    entry.name,
+                    subject,
                     style = MaterialTheme.typography.bodyMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

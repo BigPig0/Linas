@@ -83,6 +83,7 @@ import coil.compose.AsyncImage
 import com.linas.api.MediaAlbum
 import com.linas.api.MediaItem
 import com.linas.api.MediaPerson
+import com.linas.client.ui.common.FavoriteTagDialog
 import com.linas.client.ui.common.formatDuration
 
 @Composable
@@ -110,6 +111,7 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
             action()
         }
     }
+    var favoriteTagOpen by remember { mutableStateOf(false) }
     var playing by remember { mutableStateOf<MediaItem?>(null) }
     var peopleManageOpen by remember { mutableStateOf(false) }
     var folderOpen by remember { mutableStateOf(false) }
@@ -363,7 +365,7 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     ) { Text("全选") }
                     TextButton(
-                        onClick = { viewModel.batchFavorite(true) },
+                        onClick = { favoriteTagOpen = true },
                         enabled = state.selected.isNotEmpty() && !state.batchBusy,
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     ) { Text("收藏") }
@@ -586,6 +588,17 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
             },
             dismissButton = {
                 TextButton(onClick = { folderOpen = false }) { Text("取消") }
+            },
+        )
+    }
+
+    if (favoriteTagOpen) {
+        FavoriteTagDialog(
+            subject = "已选 ${state.selected.size} 张",
+            onDismiss = { favoriteTagOpen = false },
+            onConfirm = { tags ->
+                favoriteTagOpen = false
+                viewModel.batchFavorite(true, tags)
             },
         )
     }

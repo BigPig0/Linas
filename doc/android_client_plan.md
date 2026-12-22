@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-21（P0–P80 代码落地）
+> 版本：2026-12-21（P0–P83 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -146,6 +146,9 @@
 | P78 | 相册筛选新增「按路径」分组（/api/media/albums?by=path + /api/media?dir=） | 代码完成 |
 | P79 | 文件页多选批量下载（文件原样下载、目录打包 ZIP） | 代码完成 |
 | P80 | 相册多选批量下载原文件，并补齐 Android 9 及以下下载存储权限 | 代码完成 |
+| P81 | 文件页多选批量移动（MoveDialog 复用，跳过自身/子目录） | 代码完成 |
+| P82 | 相册批量收藏支持自定义标签（FavoriteTagDialog 抽到 ui/common） | 代码完成 |
+| P83 | 视频播放器倍速（0.5x–2.0x，切条目复位 1.0x） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -387,7 +390,7 @@ Android 侧：
   `/api/videos/watchlist?limit=100`（后三者服务端返回数组、不分页）。
 - 播放器（视频）顶栏：
   - 「片单 / 已加」：详情里 `watchlisted` 为准，点按 `POST /api/videos/watchlist {id,add}`；
-    在片单视图里移出时同步从当前列表移除。剧集级片单（`{seriesKey,add}`）暂未接。
+    在片单视图里移出时同步从当前列表移除。剧集级片单（`{seriesKey,add}`）在剧集详情接。
   - 「下一集」：`/api/videos/item` 返回的 `nextEpisodeId` 非空时显示；点按取
     `/api/videos/item?id=<next>` 解成列表条目后替换 `playing`，PlayerScreen 按 `item.id`
     重建播放器并从下一集的续播进度开始。
@@ -956,6 +959,26 @@ Android 侧：
 - 抽出 `enqueueMediaDownload()` 供单个/批量下载共用；
 - 相册单图、录像播放器和批量下载统一在 Android 9 及以下申请 `WRITE_EXTERNAL_STORAGE`
   后再入队，与文件页下载权限逻辑一致；拒绝授权时不发起下载。
+
+### P81 落地点（文件页多选批量移动）
+
+- 目录多选工具条在可写且非挂载点根时显示「移动」：`FilesViewModel.moveSelected()`
+  逐个 `POST /api/files/move`，跳过已在目标目录的项和移入自身/子目录的文件夹；
+- 复用 `MoveDialog`，显示主体由单个 `entry` 改为 `subject` 文本（单个显示文件名、批量显示「已选 N 项」）；
+- 汇总成功/跳过/失败数并退出多选刷新目录，首个失败原因写 `error`。
+
+### P82 落地点（相册批量收藏自定义标签）
+
+- 相册多选工具条点「收藏」先弹标签输入框（`FavoriteTagDialog` 抽到 `ui/common`，
+  与文件收藏共用 `parseFileTags()`），确认后把标签传 `MediaViewModel.batchFavorite(favorite, tags)`；
+- 取消收藏仍直接调用不带标签的 `batchFavorite(false)`；空标签归入服务端「默认」；
+- 提交成功后的列表与计数更新逻辑不变。
+
+### P83 落地点（视频播放器倍速）
+
+- 视频顶栏新增「倍速」：0.5x / 0.75x / 1.0x（原速）/ 1.25x / 1.5x / 2.0x，
+  `exoPlayer.setPlaybackSpeed(speed)`；当前非原速时按钮显示 `1.5x` 等实际值；
+- 倍速状态按条目 `remember(item.kind, item.id)`，切上/下一集自动回 1.0x；仅视频条目显示入口。
 
 ## 6. 未定事项
 

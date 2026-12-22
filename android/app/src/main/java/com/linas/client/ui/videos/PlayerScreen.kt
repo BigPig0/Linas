@@ -44,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -108,6 +109,8 @@ fun PlayerScreen(
     var audioStream by remember(item.kind, item.id) { mutableStateOf<Int?>(null) }
     /** 字幕下标（[subs] 内，-1 = 关闭）。 */
     var subIndex by remember(item.kind, item.id) { mutableIntStateOf(-1) }
+    /** 播放倍速（仅视频；切条目自动回 1.0）。 */
+    var speed by remember(item.kind, item.id) { mutableFloatStateOf(1f) }
 
     // ---- 音乐歌词（LRC 或纯文本；默认显示歌词面板，可切回封面）----
     var lyrics by remember(item.kind, item.id) { mutableStateOf<AudioLyrics?>(null) }
@@ -178,6 +181,10 @@ fun PlayerScreen(
             exoPlayer.removeListener(listener)
             exoPlayer.release()
         }
+    }
+
+    LaunchedEffect(speed, exoPlayer) {
+        exoPlayer.setPlaybackSpeed(speed)
     }
 
     // 换源/换字幕都重建 MediaItem：字幕用外挂 VTT（带令牌的 OkHttp 取），
@@ -505,6 +512,31 @@ fun PlayerScreen(
                 }
             }
             if (item.kind != "audio") {
+                Box {
+                    var open by remember { mutableStateOf(false) }
+                    TextButton(
+                        onClick = { open = true },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = if (speed == 1f) "倍速" else "${speed}x",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                        )
+                    }
+                    DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                        listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).forEach { value ->
+                            DropdownMenuItem(
+                                text = { Text(if (value == 1f) "1.0x（原速）" else "${value}x") },
+                                onClick = {
+                                    open = false
+                                    speed = value
+                                },
+                            )
+                        }
+                    }
+                }
                 Box {
                     var open by remember { mutableStateOf(false) }
                     TextButton(onClick = { open = true }) {

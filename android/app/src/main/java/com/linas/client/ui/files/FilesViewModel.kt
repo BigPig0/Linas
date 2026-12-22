@@ -280,6 +280,57 @@ class FilesViewModel(
         }
     }
 
+    /** 多选批量移动到 [targetDir]；跳过已在目标目录的项和移入自身/子目录的文件夹。 */
+    fun moveSelected(entries: List<FileEntry>, targetDir: String) {
+        val current = _state.value
+        val root = current.root ?: return
+        if (root.isMount) {
+            _state.update { it.copy(error = "挂载点不支持移动") }
+            return
+        }
+        if (entries.isEmpty()) return
+        val moves = entries.mapNotNull { entry ->
+            val from = FsPaths.child(current.path, entry.name)
+            val to = FsPaths.child(targetDir, entry.name)
+            if (from == to) return@mapNotNull null
+            if (entry.isDir && (targetDir == from || targetDir.startsWith("$from/"))) {
+                return@mapNotNull null
+            }
+            from to to
+        }
+        if (moves.isEmpty()) {
+            _state.update { it.copy(message = "所选项目已在目标目录") }
+            return
+        }
+        viewModelScope.launch {
+            var failed = 0
+            var firstError: String? = null
+            for ((from, to) in moves) {
+                try {
+                    api.move(root, from, to)
+                } catch (e: Exception) {
+                    failed++
+                    if (firstError == null) firstError = e.message
+                }
+            }
+            val done = moves.size - failed
+            val skipped = entries.size - moves.size
+            _state.update {
+                it.copy(
+                    selectionMode = false,
+                    selected = emptySet(),
+                    message = when {
+                        failed == 0 && skipped == 0 -> "已移动 $done 项"
+                        failed == 0 -> "已移动 $done 项，跳过 $skipped 项"
+                        else -> "已移动 $done 项，$failed 项失败"
+                    },
+                    error = firstError,
+                )
+            }
+            refresh()
+        }
+    }
+
     fun delete(entry: FileEntry) {
         val current = _state.value
         val root = current.root ?: return

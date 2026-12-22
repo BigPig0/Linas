@@ -396,8 +396,8 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
         _state.update { it.copy(selected = emptySet()) }
     }
 
-    /** 批量收藏/取消收藏，成功后回填列表并退出多选。 */
-    fun batchFavorite(favorite: Boolean) {
+    /** 批量收藏/取消收藏，成功后回填列表并退出多选；收藏时 [tags] 为空则归入服务端「默认」标签。 */
+    fun batchFavorite(favorite: Boolean, tags: List<String>? = null) {
         val current = _state.value
         val paths = current.selected.toList()
         if (paths.isEmpty() || current.batchBusy) return
@@ -407,6 +407,7 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
                 val result = api.mediaBatch(
                     action = if (favorite) "favorite" else "unfavorite",
                     paths = paths,
+                    tags = if (favorite) tags else null,
                 )
                 val done = paths.toSet() - result.failed.toSet()
                 _state.update { state ->
