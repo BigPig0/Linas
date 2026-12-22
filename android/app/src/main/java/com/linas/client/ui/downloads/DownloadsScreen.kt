@@ -280,9 +280,9 @@ fun DownloadsScreen(viewModel: DownloadsViewModel = viewModel(factory = Download
             roots = state.roots,
             btAvailable = state.bt,
             onDismiss = { creating = false },
-            onConfirm = { kind, source, root, path, paused ->
+            onConfirm = { kind, source, root, path, paused, extra ->
                 creating = false
-                viewModel.create(kind, source, root, path, paused)
+                viewModel.create(kind, source, root, path, paused, extra)
             },
         )
     }
@@ -491,7 +491,14 @@ private fun CreateDialog(
     roots: List<DownloadRootInfo>,
     btAvailable: Boolean,
     onDismiss: () -> Unit,
-    onConfirm: (kind: String, source: String, root: String, path: String, paused: Boolean) -> Unit,
+    onConfirm: (
+        kind: String,
+        source: String,
+        root: String,
+        path: String,
+        paused: Boolean,
+        extra: DownloadExtraOptions,
+    ) -> Unit,
 ) {
     var kind by remember { mutableStateOf("http") }
     var source by remember { mutableStateOf("") }
@@ -499,11 +506,26 @@ private fun CreateDialog(
     var path by remember { mutableStateOf("") }
     var paused by remember { mutableStateOf(false) }
     var rootMenu by remember { mutableStateOf(false) }
+    var advanced by remember { mutableStateOf(false) }
+    var dlText by remember { mutableStateOf("") }
+    var ulText by remember { mutableStateOf("") }
+    var userAgent by remember { mutableStateOf("") }
+    var referer by remember { mutableStateOf("") }
+    var sha256 by remember { mutableStateOf("") }
+    var sequential by remember { mutableStateOf(false) }
+    var seedAfterComplete by remember { mutableStateOf(false) }
 
     val writable = roots.filter { it.writable }
     val rootLabel = writable.firstOrNull { it.key == rootKey }?.let { root ->
         if (root.freeBytes > 0) "${root.label}（剩余 ${formatSize(root.freeBytes)}）" else root.label
     } ?: "选择保存位置"
+    val downloadLimit = kbpsToBytes(dlText)
+    val uploadLimit = kbpsToBytes(ulText)
+    val normalizedSha = normalizeSha256(sha256)
+    val shaOk = normalizedSha != null
+    val canSubmit = source.isNotBlank() && rootKey.isNotEmpty() &&
+        downloadLimit != null && uploadLimit != null &&
+        (kind != "http" || shaOk)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -579,12 +601,132 @@ private fun CreateDialog(
                     Text("添加后暂停", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                     Switch(checked = paused, onCheckedChange = { paused = it })
                 }
+                TextButton(onClick = { advanced = !advanced }) {
+                    Text(if (advanced) "收起高级选项" else "高级选项（限速 / 请求头 / 做种）")
+                }
+                if (advanced) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = dlText,
+                            onValueChange = { dlText = it.filter(Char::isDigit).take(9) },
+                            label = { Text("下载限速 KB/s") },
+                            placeholder = { Text("0=默认") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Number,
+                            ),
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (kind == "bt") {
+                            OutlinedTextField(
+                                value = ulText,
+                                onValueChange = { ulText = it.filter(Char::isDigit).take(9) },
+                                label = { Text("上传限速 KB/s") },
+                                placeholder = { Text("0=默认") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Number,
+                                ),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                    if (kind == "http") {
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = userAgent,
+                            onValueChange = {
+                                userAgent = it.replace('\n', ' ').replace('\r', ' ').take(256)
+                            },
+                            label = { Text("User-Agent（可空）") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = referer,
+                            onValueChange = {
+                                referer = it.replace('\n', ' ').replace('\r', ' ').take(1024)
+                            },
+                            label = { Text("Referer（可空）") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = sha256,
+                            onValueChange = { sha256 = it.trim() },
+                            label = { Text("SHA-256 校验（可空）") },
+                            singleLine = true,
+                            isError = !shaOk,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (!shaOk) {
+                            Text(
+                                "SHA-256 需为 64 位十六进制",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "顺序下载",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Switch(checked = sequential, onCheckedChange = { sequential = it })
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "完成后继续做种",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Switch(
+                                checked = seedAfterComplete,
+                                onCheckedChange = { seedAfterComplete = it },
+                            )
+                        }
+                        Text(
+                            "做种分享率与时长上限沿用服务端配置。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.outline,
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
             TextButton(
-                onClick = { onConfirm(kind, source, rootKey, path, paused) },
-                enabled = source.isNotBlank() && rootKey.isNotEmpty(),
+                onClick = {
+                    onConfirm(
+                        kind,
+                        source,
+                        rootKey,
+                        path,
+                        paused,
+                        DownloadExtraOptions(
+                            sequential = kind == "bt" && sequential,
+                            downloadLimit = downloadLimit ?: 0,
+                            uploadLimit = if (kind == "bt") uploadLimit ?: 0 else 0,
+                            seedAfterComplete = kind == "bt" && seedAfterComplete,
+                            userAgent = if (kind == "http") userAgent.trim() else "",
+                            referer = if (kind == "http") referer.trim() else "",
+                            sha256 = if (kind == "http") normalizedSha.orEmpty() else "",
+                        ),
+                    )
+                },
+                enabled = canSubmit,
             ) { Text("添加") }
         },
         dismissButton = {

@@ -41,6 +41,35 @@ internal fun downloadSortLabel(key: String): String = when (key) {
     else -> "最新"
 }
 
+/** 新建下载的高级选项（限速在 UI 已转成字节/秒，字符串已去除首尾空白）。 */
+internal data class DownloadExtraOptions(
+    val sequential: Boolean = false,
+    val downloadLimit: Long = 0,
+    val uploadLimit: Long = 0,
+    val seedAfterComplete: Boolean = false,
+    val userAgent: String = "",
+    val referer: String = "",
+    val sha256: String = "",
+)
+
+/** 将 KB/s 输入转成字节/秒；空串按不限（0），非法或溢出返回 null。 */
+internal fun kbpsToBytes(text: String): Long? {
+    val trimmed = text.trim()
+    if (trimmed.isEmpty()) return 0L
+    if (!trimmed.all { it in '0'..'9' }) return null
+    val kbps = trimmed.toLongOrNull() ?: return null
+    if (kbps > Long.MAX_VALUE / 1024) return null
+    return kbps * 1024
+}
+
+/** 校验 SHA-256：留空表示不校验，非空必须是 64 位十六进制，返回小写形式或 null。 */
+internal fun normalizeSha256(text: String): String? {
+    val value = text.trim().lowercase()
+    if (value.isEmpty()) return ""
+    if (value.length != 64 || value.any { it !in '0'..'9' && it !in 'a'..'f' }) return null
+    return value
+}
+
 data class DownloadsUiState(
     val loading: Boolean = true,
     val enabled: Boolean = true,
@@ -293,10 +322,24 @@ class DownloadsViewModel(private val container: AppContainer) : ViewModel() {
         destRoot: String,
         destPath: String,
         paused: Boolean,
+        extra: DownloadExtraOptions = DownloadExtraOptions(),
     ) {
         viewModelScope.launch {
             try {
-                api.createDownload(kind, source.trim(), destRoot, destPath.trim(), paused)
+                api.createDownload(
+                    kind = kind,
+                    source = source.trim(),
+                    destRoot = destRoot,
+                    destPath = destPath.trim(),
+                    paused = paused,
+                    sequential = kind == "bt" && extra.sequential,
+                    downloadLimit = extra.downloadLimit,
+                    uploadLimit = if (kind == "bt") extra.uploadLimit else 0,
+                    seedAfterComplete = kind == "bt" && extra.seedAfterComplete,
+                    userAgent = if (kind == "http") extra.userAgent else "",
+                    referer = if (kind == "http") extra.referer else "",
+                    sha256 = if (kind == "http") extra.sha256 else "",
+                )
                 _state.update { it.copy(message = "已添加下载任务") }
                 load(silent = true)
             } catch (e: Exception) {

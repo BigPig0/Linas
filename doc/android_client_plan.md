@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-22（P0–P90 代码落地）
+> 版本：2026-12-22（P0–P91 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -156,6 +156,7 @@
 | P88 | 剧集详情支持全部集标记已看/未看 | 代码完成 |
 | P89 | 视频播放倍速本机持久化（跨集/重启保留） | 代码完成 |
 | P90 | 离线下载任务状态筛选、排序与分页加载（/api/downloads status/sort/order/offset） | 代码完成 |
+| P91 | 新建离线下载高级选项（限速、请求头、SHA-256、顺序下载与做种） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -1033,6 +1034,17 @@ Android 侧：
   排序菜单（最新/最早/名称/大小/进度/速度）切换时重置到第一页；
 - 筛选或排序变化后丢弃旧请求结果；列表刷新/轮询保留已加载页数，并继续通过 WS 事件与
   3 秒轮询更新当前页任务；`downloadSortParams()/downloadSortLabel()` 由单测覆盖。
+
+### P91 落地点（新建离线下载高级选项）
+
+- 新建下载弹窗增加可展开的「高级选项」：下载限速（KB/s，0=默认跟随全局）、BT 上传限速、
+  HTTP User-Agent / Referer / 完成后的 SHA-256 校验、BT 顺序下载与完成后继续做种；
+- `DownloadOptions` 与 `LinasApi.createDownload()` 透传 `sequential/downloadLimit/uploadLimit/
+  seedAfterComplete/userAgent/referer/sha256`；做种分享率/时长沿用服务端配置（不传 `-1` 之外的值），
+  `btDataDir` 仅管理员，客户端不接；
+- 客户端提交前校验限速为非负整数（防止 KB/s→字节/秒溢出）、SHA-256 为 64 位十六进制并转小写，
+  非法时禁用「添加」；按任务类型只提交对应字段（HTTP 不传 BT 选项，BT 不传请求头/校验值）；
+  `kbpsToBytes()/normalizeSha256()` 由 `DownloadQueryTest` 覆盖。
 
 ## 6. 未定事项
 

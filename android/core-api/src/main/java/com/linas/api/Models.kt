@@ -985,7 +985,16 @@ internal data class DownloadCreated(val id: Long = 0)
 internal data class DownloadDest(val root: String, val path: String = "")
 
 @Serializable
-internal data class DownloadOptions(val paused: Boolean = false)
+internal data class DownloadOptions(
+    val paused: Boolean = false,
+    val sequential: Boolean = false,
+    val downloadLimit: Long = 0,
+    val uploadLimit: Long = 0,
+    val seedAfterComplete: Boolean = false,
+    val userAgent: String = "",
+    val referer: String = "",
+    val sha256: String = "",
+)
 
 @Serializable
 internal data class DownloadCreateBody(

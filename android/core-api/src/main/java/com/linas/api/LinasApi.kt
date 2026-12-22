@@ -1056,9 +1056,26 @@ class LinasApi(
         destRoot: String,
         destPath: String = "",
         paused: Boolean = false,
+        sequential: Boolean = false,
+        downloadLimit: Long = 0,
+        uploadLimit: Long = 0,
+        seedAfterComplete: Boolean = false,
+        userAgent: String = "",
+        referer: String = "",
+        sha256: String = "",
     ): Long = io {
+        val options = DownloadOptions(
+            paused = paused,
+            sequential = sequential,
+            downloadLimit = downloadLimit,
+            uploadLimit = uploadLimit,
+            seedAfterComplete = seedAfterComplete,
+            userAgent = userAgent,
+            referer = referer,
+            sha256 = sha256,
+        )
         val body = json.encodeToString(
-            DownloadCreateBody(kind, source, DownloadDest(destRoot, destPath), DownloadOptions(paused))
+            DownloadCreateBody(kind, source, DownloadDest(destRoot, destPath), options)
         )
         val text = http.execute(
             http.buildRequest("/api/downloads", "POST", body.toRequestBody(JSON_MEDIA))
