@@ -657,6 +657,51 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    /** 批量标记剧集全部集已看/未看；逐集上报，失败集保留原状态。 */
+    fun setEpisodesWatched(episodes: List<VideoItem>, watched: Boolean) {
+        if (episodes.isEmpty()) return
+        viewModelScope.launch {
+            val failedKeys = mutableSetOf<String>()
+            var firstError: String? = null
+            for (ep in episodes) {
+                try {
+                    api.saveProgress(
+                        item = ep,
+                        positionMs = if (watched) ep.durationMs else 0L,
+                        durationMs = ep.durationMs,
+                        watched = watched,
+                    )
+                } catch (e: Exception) {
+                    failedKeys.add("${ep.kind}:${ep.id}")
+                    if (firstError == null) firstError = e.message
+                }
+            }
+            val episodeKeys = episodes.map { "${it.kind}:${it.id}" }.toSet()
+            val targetWatched = watched
+            _state.update { state ->
+                fun VideoItem.updated(): VideoItem {
+                    val key = "$kind:$id"
+                    if (key in failedKeys || key !in episodeKeys) return this
+                    return copy(
+                        watched = targetWatched,
+                        positionMs = if (targetWatched) durationMs else 0L,
+                    )
+                }
+                state.copy(
+                    items = state.items.map { it.updated() },
+                    seriesDetail = state.seriesDetail?.let { detail ->
+                        detail.copy(episodes = detail.episodes.map { it.updated() })
+                    },
+                    error = if (failedKeys.isNotEmpty()) {
+                        "标记失败 ${failedKeys.size} 集" + (firstError?.let { "：$it" } ?: "")
+                    } else {
+                        state.error
+                    },
+                )
+            }
+        }
+    }
+
     fun consumeError() {
         _state.update { it.copy(error = null) }
     }

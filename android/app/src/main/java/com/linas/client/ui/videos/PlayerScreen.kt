@@ -1,5 +1,6 @@
 package com.linas.client.ui.videos
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -109,8 +110,13 @@ fun PlayerScreen(
     var audioStream by remember(item.kind, item.id) { mutableStateOf<Int?>(null) }
     /** 字幕下标（[subs] 内，-1 = 关闭）。 */
     var subIndex by remember(item.kind, item.id) { mutableIntStateOf(-1) }
-    /** 播放倍速（仅视频；切条目自动回 1.0）。 */
-    var speed by remember(item.kind, item.id) { mutableFloatStateOf(1f) }
+    /** 播放倍速（仅视频；跨集与重启保留，存本机 SharedPreferences）。 */
+    val playerPrefs = remember {
+        context.getSharedPreferences("linas_player", Context.MODE_PRIVATE)
+    }
+    var speed by remember(item.kind, item.id) {
+        mutableFloatStateOf(playerPrefs.getFloat("speed", 1f).coerceIn(0.5f, 2f))
+    }
 
     // ---- 音乐歌词（LRC 或纯文本；默认显示歌词面板，可切回封面）----
     var lyrics by remember(item.kind, item.id) { mutableStateOf<AudioLyrics?>(null) }
@@ -532,6 +538,7 @@ fun PlayerScreen(
                                 onClick = {
                                     open = false
                                     speed = value
+                                    playerPrefs.edit().putFloat("speed", value).apply()
                                 },
                             )
                         }

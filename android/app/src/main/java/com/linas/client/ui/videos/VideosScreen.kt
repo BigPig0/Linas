@@ -416,6 +416,8 @@ fun VideosScreen(viewModel: VideosViewModel = viewModel(factory = VideosViewMode
                                         .fillMaxWidth()
                                         .padding(horizontal = 16.dp, vertical = 10.dp),
                                 ) {
+                                    val allWatched = detail.episodes.isNotEmpty() &&
+                                        detail.episodes.all { it.watched }
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(
                                             detail.name.ifEmpty { "未命名剧集" },
@@ -424,6 +426,22 @@ fun VideosScreen(viewModel: VideosViewModel = viewModel(factory = VideosViewMode
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f),
                                         )
+                                        if (detail.episodes.isNotEmpty()) {
+                                            TextButton(
+                                                onClick = {
+                                                    viewModel.setEpisodesWatched(
+                                                        detail.episodes,
+                                                        !allWatched,
+                                                    )
+                                                },
+                                                contentPadding = PaddingValues(
+                                                    horizontal = 6.dp,
+                                                    vertical = 4.dp,
+                                                ),
+                                            ) {
+                                                Text(if (allWatched) "全标未看" else "全标已看")
+                                            }
+                                        }
                                         TextButton(
                                             onClick = {
                                                 viewModel.setSeriesWatchlist(
@@ -431,6 +449,10 @@ fun VideosScreen(viewModel: VideosViewModel = viewModel(factory = VideosViewMode
                                                     !detail.watchlisted,
                                                 )
                                             },
+                                            contentPadding = PaddingValues(
+                                                horizontal = 6.dp,
+                                                vertical = 4.dp,
+                                            ),
                                         ) { Text(if (detail.watchlisted) "已加片单" else "加入片单") }
                                     }
                                     val meta = buildList {

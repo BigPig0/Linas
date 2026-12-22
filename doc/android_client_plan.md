@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-21（P0–P86 代码落地）
+> 版本：2026-12-21（P0–P89 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -152,6 +152,9 @@
 | P84 | 相册灯箱已收藏图片可编辑收藏标签 | 代码完成 |
 | P85 | 影视/剧集/音乐列表条目可标记已看/未看（已听/未听） | 代码完成 |
 | P86 | 文件收藏列表可编辑收藏标签 | 代码完成 |
+| P87 | 回收站多选批量还原/彻底删除 | 代码完成 |
+| P88 | 剧集详情支持全部集标记已看/未看 | 代码完成 |
+| P89 | 视频播放倍速本机持久化（跨集/重启保留） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -982,6 +985,7 @@ Android 侧：
 - 视频顶栏新增「倍速」：0.5x / 0.75x / 1.0x（原速）/ 1.25x / 1.5x / 2.0x，
   `exoPlayer.setPlaybackSpeed(speed)`；当前非原速时按钮显示 `1.5x` 等实际值；
 - 倍速状态按条目 `remember(item.kind, item.id)`，切上/下一集自动回 1.0x；仅视频条目显示入口。
+  （P89 起改为本机持久化，见下）
 
 ### P84 落地点（相册灯箱编辑收藏标签）
 
@@ -1001,6 +1005,24 @@ Android 侧：
 
 - 文件收藏列表条目 ⋮ 新增「编辑标签」，复用带 `initial` 的 `FavoriteTagDialog` 预填原标签；
 - `FilesViewModel.retagFavorite()` 调 `/api/files/favorite {favorite:true,tags}` 并刷新收藏列表与标签计数。
+
+### P87 落地点（回收站多选批量操作）
+
+- 回收站顶栏可进入「多选」：按 `share/id` 作为唯一 key 选择可写条目，支持全选/取消全选；
+- `TrashViewModel.restoreSelected()/purgeSelected()` 逐项调用 `/api/trash/restore|purge`，
+  汇总成功/失败数并刷新列表，首个失败原因写 `error`；批量还原/彻底删除前均有确认弹窗；
+- 只读条目不可选；退出多选或操作完成后清空选择。
+
+### P88 落地点（剧集全部标记已看/未看）
+
+- 剧集详情标题行新增「全标已看/全标未看」（全部集 watched 时切为「全标未看」）；
+- `VideosViewModel.setEpisodesWatched()` 逐集调用 `/api/videos/progress` 写
+  `watched` 与对应 `positionMs`，成功后同步剧集详情及列表中匹配条目，失败集保留原状态并提示失败数。
+
+### P89 落地点（播放倍速持久化）
+
+- 视频倍速写入本机 `SharedPreferences("linas_player")` 的 `speed`（0.5–2.0 范围校验），
+  切换集数与重启 App 后沿用上次选择；音乐条目仍不显示倍速入口。
 
 ## 6. 未定事项
 

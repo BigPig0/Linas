@@ -1,19 +1,24 @@
 package com.linas.client.ui.trash
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -56,6 +61,9 @@ fun TrashScreen(
     var restoreTarget by remember { mutableStateOf<TrashEntry?>(null) }
     var purgeTarget by remember { mutableStateOf<TrashEntry?>(null) }
     var clearTarget by remember { mutableStateOf<String?>(null) }
+    var batchRestore by remember { mutableStateOf(false) }
+    var batchPurge by remember { mutableStateOf(false) }
+    val selectable = remember(state.entries) { state.entries.filter { it.writable } }
 
     BackHandler { onBack() }
 
@@ -78,16 +86,44 @@ fun TrashScreen(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.Filled.ArrowBack, contentDescription = "返回")
-                }
-                Text(
-                    "回收站",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.weight(1f),
-                )
-                IconButton(onClick = viewModel::load) {
-                    Icon(Icons.Filled.Refresh, contentDescription = "刷新")
+                if (state.selecting) {
+                    IconButton(onClick = viewModel::exitSelecting) {
+                        Icon(Icons.Filled.Close, contentDescription = "退出多选")
+                    }
+                    Text(
+                        "已选 ${state.selected.size} 项",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    val allSelected = selectable.isNotEmpty() &&
+                        selectable.all { trashKey(it) in state.selected }
+                    TextButton(
+                        onClick = { viewModel.selectAll(selectable.map(::trashKey)) },
+                        enabled = selectable.isNotEmpty(),
+                    ) { Text(if (allSelected) "取消全选" else "全选") }
+                    TextButton(
+                        onClick = { batchRestore = true },
+                        enabled = state.selected.isNotEmpty(),
+                    ) { Text("还原") }
+                    TextButton(
+                        onClick = { batchPurge = true },
+                        enabled = state.selected.isNotEmpty(),
+                    ) { Text("删除") }
+                } else {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.Filled.ArrowBack, contentDescription = "返回")
+                    }
+                    Text(
+                        "回收站",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (selectable.isNotEmpty()) {
+                        TextButton(onClick = viewModel::startSelecting) { Text("多选") }
+                    }
+                    IconButton(onClick = viewModel::load) {
+                        Icon(Icons.Filled.Refresh, contentDescription = "刷新")
+                    }
                 }
             }
 
@@ -128,6 +164,9 @@ fun TrashScreen(
                         items(entries, key = { "$share/${it.id}" }) { entry ->
                             TrashRow(
                                 entry = entry,
+                                selecting = state.selecting,
+                                selected = trashKey(entry) in state.selected,
+                                onToggleSelected = { viewModel.toggleSelected(entry) },
                                 onRestore = { restoreTarget = entry },
                                 onPurge = { purgeTarget = entry },
                             )
@@ -183,6 +222,44 @@ fun TrashScreen(
         )
     }
 
+    if (batchRestore) {
+        AlertDialog(
+            onDismissRequest = { batchRestore = false },
+            title = { Text("还原所选") },
+            text = { Text("把所选的 ${state.selected.size} 项还原到原位置？若原位置已有同名文件会失败。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    batchRestore = false
+                    viewModel.restoreSelected(
+                        state.entries.filter { trashKey(it) in state.selected }
+                    )
+                }) { Text("还原") }
+            },
+            dismissButton = {
+                TextButton(onClick = { batchRestore = false }) { Text("取消") }
+            },
+        )
+    }
+
+    if (batchPurge) {
+        AlertDialog(
+            onDismissRequest = { batchPurge = false },
+            title = { Text("彻底删除所选") },
+            text = { Text("所选的 ${state.selected.size} 项将被永久删除，无法恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    batchPurge = false
+                    viewModel.purgeSelected(
+                        state.entries.filter { trashKey(it) in state.selected }
+                    )
+                }) { Text("删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { batchPurge = false }) { Text("取消") }
+            },
+        )
+    }
+
     clearTarget?.let { share ->
         val count = state.entries.count { it.share == share }
         AlertDialog(
@@ -232,6 +309,9 @@ private fun SectionHeader(
 @Composable
 private fun TrashRow(
     entry: TrashEntry,
+    selecting: Boolean,
+    selected: Boolean,
+    onToggleSelected: () -> Unit,
     onRestore: () -> Unit,
     onPurge: () -> Unit,
 ) {
@@ -240,9 +320,24 @@ private fun TrashRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .then(
+                if (selecting && entry.writable) {
+                    Modifier.clickable(onClick = onToggleSelected)
+                } else {
+                    Modifier
+                }
+            )
             .padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (selecting) {
+            Checkbox(
+                checked = selected,
+                onCheckedChange = null,
+                enabled = entry.writable,
+            )
+            Spacer(Modifier.width(4.dp))
+        }
         Column(Modifier.weight(1f)) {
             Text(
                 pathLabel(entry),
@@ -258,7 +353,7 @@ private fun TrashRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        if (entry.writable) {
+        if (!selecting && entry.writable) {
             Box {
                 IconButton(onClick = { menuOpen = true }) {
                     Icon(Icons.Filled.MoreVert, contentDescription = "更多")

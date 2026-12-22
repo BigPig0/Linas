@@ -20,7 +20,13 @@ data class TrashUiState(
     val entries: List<TrashEntry> = emptyList(),
     val error: String? = null,
     val message: String? = null,
+    val selecting: Boolean = false,
+    /** 已选条目 key（`share/id`，同一批次 id 在不同根下可能重复）。 */
+    val selected: Set<String> = emptySet(),
 )
+
+/** 回收站条目的唯一 key。 */
+fun trashKey(entry: TrashEntry): String = "${entry.share}/${entry.id}"
 
 /**
  * 回收站：条目来自 `GET /api/trash/all`（网盘 + 可读共享，时间倒序）。
@@ -70,6 +76,89 @@ class TrashViewModel(private val container: AppContainer) : ViewModel() {
                 load()
             } catch (e: Exception) {
                 _state.update { it.copy(error = e.message ?: "删除失败") }
+            }
+        }
+    }
+
+    fun startSelecting() {
+        _state.update { it.copy(selecting = true, selected = emptySet()) }
+    }
+
+    fun exitSelecting() {
+        _state.update { it.copy(selecting = false, selected = emptySet()) }
+    }
+
+    fun toggleSelected(entry: TrashEntry) {
+        val key = trashKey(entry)
+        _state.update {
+            val next = if (key in it.selected) it.selected - key else it.selected + key
+            it.copy(selected = next)
+        }
+    }
+
+    /** 全选/取消全选可操作条目 [keys]。 */
+    fun selectAll(keys: Collection<String>) {
+        _state.update { state ->
+            val all = keys.toSet()
+            val next = if (all.isNotEmpty() && state.selected.containsAll(all)) {
+                emptySet()
+            } else {
+                all
+            }
+            state.copy(selected = next)
+        }
+    }
+
+    /** 多选批量还原；逐项调用，汇总成功/失败数量。 */
+    fun restoreSelected(entries: List<TrashEntry>) {
+        if (entries.isEmpty()) return
+        viewModelScope.launch {
+            var failed = 0
+            var firstError: String? = null
+            for (entry in entries) {
+                try {
+                    api.restoreTrash(entry.share, entry.id)
+                } catch (e: Exception) {
+                    failed++
+                    if (firstError == null) firstError = e.message
+                }
+            }
+            val done = entries.size - failed
+            load()
+            _state.update {
+                it.copy(
+                    selecting = false,
+                    selected = emptySet(),
+                    message = if (failed == 0) "已还原 $done 项" else "已还原 $done 项，$failed 项失败",
+                    error = firstError,
+                )
+            }
+        }
+    }
+
+    /** 多选批量彻底删除；逐项调用，汇总成功/失败数量。 */
+    fun purgeSelected(entries: List<TrashEntry>) {
+        if (entries.isEmpty()) return
+        viewModelScope.launch {
+            var failed = 0
+            var firstError: String? = null
+            for (entry in entries) {
+                try {
+                    api.purgeTrash(entry.share, entry.id)
+                } catch (e: Exception) {
+                    failed++
+                    if (firstError == null) firstError = e.message
+                }
+            }
+            val done = entries.size - failed
+            load()
+            _state.update {
+                it.copy(
+                    selecting = false,
+                    selected = emptySet(),
+                    message = if (failed == 0) "已彻底删除 $done 项" else "已删除 $done 项，$failed 项失败",
+                    error = firstError,
+                )
             }
         }
     }
