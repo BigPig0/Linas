@@ -1,6 +1,7 @@
 package com.linas.client.ui.downloads
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -69,6 +70,7 @@ fun DownloadsScreen(viewModel: DownloadsViewModel = viewModel(factory = Download
     var creating by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<DownloadTask?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
+    var sortMenuOpen by remember { mutableStateOf(false) }
     var clearWithData by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.message) {
@@ -96,7 +98,7 @@ fun DownloadsScreen(viewModel: DownloadsViewModel = viewModel(factory = Download
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        if (state.tasks.isEmpty()) "任务" else "任务（${state.tasks.size}）",
+                        if (state.total == 0) "任务" else "任务（${state.total}）",
                         style = MaterialTheme.typography.titleMedium,
                         modifier = Modifier.padding(start = 12.dp).weight(1f),
                     )
@@ -106,6 +108,33 @@ fun DownloadsScreen(viewModel: DownloadsViewModel = viewModel(factory = Download
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.error,
                         )
+                    }
+                    Box {
+                        TextButton(onClick = { sortMenuOpen = true }) {
+                            Text("排序：${downloadSortLabel(state.sort)}")
+                        }
+                        DropdownMenu(
+                            expanded = sortMenuOpen,
+                            onDismissRequest = { sortMenuOpen = false },
+                        ) {
+                            DOWNLOAD_SORT_KEYS.forEach { key ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (key == state.sort) {
+                                                "${downloadSortLabel(key)}（当前）"
+                                            } else {
+                                                downloadSortLabel(key)
+                                            }
+                                        )
+                                    },
+                                    onClick = {
+                                        sortMenuOpen = false
+                                        viewModel.setSort(key)
+                                    },
+                                )
+                            }
+                        }
                     }
                     Box {
                         IconButton(onClick = { menuOpen = true }) {
@@ -150,6 +179,22 @@ fun DownloadsScreen(viewModel: DownloadsViewModel = viewModel(factory = Download
                     }
                 }
 
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    DOWNLOAD_STATUS_OPTIONS.forEach { (value, label) ->
+                        FilterChip(
+                            selected = state.status == value,
+                            onClick = { viewModel.setStatus(value) },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+
                 if (state.loading) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
@@ -157,7 +202,11 @@ fun DownloadsScreen(viewModel: DownloadsViewModel = viewModel(factory = Download
                 if (state.tasks.isEmpty() && !state.loading) {
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                         Text(
-                            "暂无下载任务，点右下角添加直链或磁力链接",
+                            if (state.status.isEmpty()) {
+                                "暂无下载任务，点右下角添加直链或磁力链接"
+                            } else {
+                                "当前筛选条件下没有任务"
+                            },
                             color = MaterialTheme.colorScheme.outline,
                         )
                     }
@@ -174,6 +223,27 @@ fun DownloadsScreen(viewModel: DownloadsViewModel = viewModel(factory = Download
                                 onDelete = { deleteTarget = task },
                             )
                             HorizontalDivider()
+                        }
+                        if (state.tasks.size < state.total) {
+                            item(key = "load-more") {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    OutlinedButton(
+                                        onClick = viewModel::loadMore,
+                                        enabled = !state.loadingMore,
+                                    ) {
+                                        Text(
+                                            if (state.loadingMore) {
+                                                "加载中…"
+                                            } else {
+                                                "加载更多（已显示 ${state.tasks.size} / ${state.total}）"
+                                            }
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -522,6 +592,20 @@ private fun CreateDialog(
         },
     )
 }
+
+private val DOWNLOAD_STATUS_OPTIONS = listOf(
+    "" to "全部",
+    "downloading" to "下载中",
+    "paused" to "已暂停",
+    "done" to "已完成",
+    "failed" to "失败",
+    "cancelled" to "已取消",
+    "queued" to "排队中",
+    "fetching_metadata" to "获取元数据",
+    "moving" to "整理文件",
+)
+
+private val DOWNLOAD_SORT_KEYS = listOf("latest", "oldest", "name", "size", "progress", "rate")
 
 private fun statusText(task: DownloadTask): String = statusLabel(task.status, task.error)
 

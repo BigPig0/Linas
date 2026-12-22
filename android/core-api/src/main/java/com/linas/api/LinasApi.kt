@@ -1032,10 +1032,21 @@ class LinasApi(
         json.decodeFromString(http.execute(http.buildRequest("/api/downloads/roots")))
     }
 
-    suspend fun downloads(offset: Int = 0, limit: Int = 200): DownloadPage = io {
-        json.decodeFromString(
-            http.execute(http.buildRequest("/api/downloads?offset=$offset&limit=$limit"))
-        )
+    suspend fun downloads(
+        offset: Int = 0,
+        limit: Int = 100,
+        status: String = "",
+        sort: String = "",
+        order: String = "",
+    ): DownloadPage = io {
+        val url = buildString {
+            append("/api/downloads?offset=").append(offset)
+            append("&limit=").append(limit)
+            if (status.isNotEmpty()) append("&status=").append(encode(status))
+            if (sort.isNotEmpty()) append("&sort=").append(encode(sort))
+            if (order.isNotEmpty()) append("&order=").append(encode(order))
+        }
+        json.decodeFromString(http.execute(http.buildRequest(url)))
     }
 
     /** 创建任务并返回服务端 id；[kind] 为 `http`（直链）或 `bt`（磁力）。 */

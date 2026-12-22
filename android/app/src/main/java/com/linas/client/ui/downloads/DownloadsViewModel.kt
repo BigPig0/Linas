@@ -18,6 +18,28 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+internal const val DOWNLOAD_PAGE_SIZE = 100
+
+internal fun downloadSortParams(key: String): Pair<String, String> = when (key) {
+    "oldest" -> "" to "asc"
+    "name" -> "name" to "asc"
+    "size" -> "size" to "desc"
+    "progress" -> "progress" to "desc"
+    "rate" -> "rate" to "desc"
+    else -> "" to ""
+}
+
+internal fun downloadSortLabel(key: String): String = when (key) {
+    "oldest" -> "最早"
+    "name" -> "名称"
+    "size" -> "大小"
+    "progress" -> "进度"
+    "rate" -> "速度"
+    else -> "最新"
+}
 
 data class DownloadsUiState(
     val loading: Boolean = true,
@@ -26,6 +48,10 @@ data class DownloadsUiState(
     val engineReady: Boolean = true,
     val roots: List<DownloadRootInfo> = emptyList(),
     val tasks: List<DownloadTask> = emptyList(),
+    val status: String = "",
+    val sort: String = "latest",
+    val total: Int = 0,
+    val loadingMore: Boolean = false,
     val error: String? = null,
     val message: String? = null,
     /** 详情弹窗对应的任务 id；null 表示弹窗关闭。 */
@@ -45,6 +71,7 @@ class DownloadsViewModel(private val container: AppContainer) : ViewModel() {
     private val api get() = container.api
     private var refreshJob: Job? = null
     private var rootsLoaded = false
+    private val listMutex = Mutex()
 
     init {
         reload()
@@ -53,7 +80,76 @@ class DownloadsViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun reload() {
-        viewModelScope.launch { load(silent = false) }
+        viewModelScope.launch { load(silent = false, reset = true) }
+    }
+
+    fun setStatus(status: String) {
+        if (_state.value.status == status) return
+        requery { it.copy(status = status) }
+    }
+
+    fun setSort(sort: String) {
+        if (_state.value.sort == sort) return
+        requery { it.copy(sort = sort) }
+    }
+
+    private fun requery(update: (DownloadsUiState) -> DownloadsUiState) {
+        _state.update {
+            update(it).copy(
+                tasks = emptyList(),
+                total = 0,
+                loading = true,
+                loadingMore = false,
+                error = null,
+            )
+        }
+        viewModelScope.launch { load(silent = false, reset = true) }
+    }
+
+    fun loadMore() {
+        val snapshot = _state.value
+        if (snapshot.loading || snapshot.loadingMore || snapshot.tasks.size >= snapshot.total) return
+        _state.update { it.copy(loadingMore = true) }
+        viewModelScope.launch {
+            try {
+                listMutex.withLock {
+                    val current = _state.value
+                    if (current.status != snapshot.status || current.sort != snapshot.sort) {
+                        return@withLock
+                    }
+                    if (current.tasks.size >= current.total) {
+                        _state.update { it.copy(loadingMore = false) }
+                        return@withLock
+                    }
+                    val (sort, order) = downloadSortParams(current.sort)
+                    val page = api.downloads(
+                        offset = current.tasks.size,
+                        limit = DOWNLOAD_PAGE_SIZE,
+                        status = current.status,
+                        sort = sort,
+                        order = order,
+                    )
+                    _state.update { latest ->
+                        if (latest.status != current.status || latest.sort != current.sort) {
+                            latest
+                        } else {
+                            val seen = latest.tasks.mapTo(HashSet<Long>()) { it.id }
+                            latest.copy(
+                                tasks = latest.tasks + page.tasks.filter { it.id !in seen },
+                                total = page.total,
+                                loadingMore = false,
+                                error = null,
+                            )
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                _state.update {
+                    if (it.status != snapshot.status || it.sort != snapshot.sort) it
+                    else it.copy(loadingMore = false, error = e.message ?: "加载更多失败")
+                }
+            }
+        }
     }
 
     fun consumeMessage() {
@@ -209,45 +305,81 @@ class DownloadsViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    private suspend fun load(silent: Boolean) {
+    private suspend fun load(silent: Boolean, reset: Boolean = false) {
+        val statusAtStart = _state.value.status
+        val sortAtStart = _state.value.sort
         if (!silent) _state.update { it.copy(loading = true, error = null) }
         try {
-            // 目标位置基本不变，只在首次成功拉取后不再重复请求
-            if (!rootsLoaded) {
-                val roots = runCatching { api.downloadRoots() }.getOrNull()
-                if (roots != null) {
-                    rootsLoaded = true
-                    _state.update {
+            val detailId = listMutex.withLock {
+                // 目标位置基本不变，只在首次成功拉取后不再重复请求
+                if (!rootsLoaded) {
+                    val roots = runCatching { api.downloadRoots() }.getOrNull()
+                    if (roots != null) {
+                        rootsLoaded = true
+                        _state.update {
+                            it.copy(
+                                enabled = roots.enabled,
+                                bt = roots.bt,
+                                engineReady = roots.engineReady,
+                                roots = roots.roots,
+                            )
+                        }
+                    }
+                }
+                // 服务端未启用时列任务会返回 400，直接停在「未启用」提示上
+                if (!_state.value.enabled) {
+                    _state.update { it.copy(loading = false, tasks = emptyList(), total = 0) }
+                    return@withLock null
+                }
+                val current = _state.value
+                val status = current.status
+                val sortKey = current.sort
+                val (sort, order) = downloadSortParams(sortKey)
+                val limit = if (reset) {
+                    DOWNLOAD_PAGE_SIZE
+                } else {
+                    current.tasks.size.coerceIn(DOWNLOAD_PAGE_SIZE, 500)
+                }
+                val page = api.downloads(
+                    offset = 0,
+                    limit = limit,
+                    status = status,
+                    sort = sort,
+                    order = order,
+                )
+                // 请求期间筛选/排序已变化，丢弃旧结果
+                if (_state.value.status != status || _state.value.sort != sortKey) {
+                    return@withLock null
+                }
+                _state.update {
+                    if (it.status != status || it.sort != sortKey) {
+                        it
+                    } else {
                         it.copy(
-                            enabled = roots.enabled,
-                            bt = roots.bt,
-                            engineReady = roots.engineReady,
-                            roots = roots.roots,
+                            loading = false,
+                            enabled = page.enabled,
+                            bt = page.bt,
+                            engineReady = page.engineReady,
+                            tasks = page.tasks,
+                            total = page.total,
+                            error = null,
                         )
                     }
                 }
-            }
-            // 服务端未启用时列任务会返回 400，直接停在「未启用」提示上
-            if (!_state.value.enabled) {
-                _state.update { it.copy(loading = false, tasks = emptyList()) }
-                return
-            }
-            val page = api.downloads()
-            _state.update {
-                it.copy(
-                    loading = false,
-                    enabled = page.enabled,
-                    bt = page.bt,
-                    engineReady = page.engineReady,
-                    tasks = page.tasks,
-                    error = null,
-                )
+                _state.value.detailId
             }
             // 详情弹窗开着时同步刷新，避免看到的进度停在打开那一刻
-            _state.value.detailId?.let { loadDetail(it, silent = true) }
+            detailId?.let { loadDetail(it, silent = true) }
         } catch (e: Exception) {
             _state.update {
-                it.copy(loading = false, error = if (silent) it.error else e.message ?: "加载失败")
+                if (it.status != statusAtStart || it.sort != sortAtStart) {
+                    it
+                } else {
+                    it.copy(
+                        loading = false,
+                        error = if (silent) it.error else e.message ?: "加载失败",
+                    )
+                }
             }
         }
     }
