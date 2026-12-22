@@ -2,6 +2,7 @@ package com.linas.client.ui.files
 
 import android.app.Application
 import android.app.DownloadManager
+import android.content.Intent
 import android.net.Uri
 import android.os.Environment
 import androidx.lifecycle.AndroidViewModel
@@ -23,6 +24,8 @@ import com.linas.api.FsPaths
 import com.linas.api.MountSaveJob
 import com.linas.api.MountTask
 import com.linas.api.ShareLinkCreated
+import com.linas.api.UploadComplete
+import com.linas.api.UploadResume
 import com.linas.client.AppContainer
 import com.linas.client.LinasApp
 import com.linas.client.ui.common.readPickedFile
@@ -33,6 +36,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.FileNotFoundException
+import java.io.IOException
 import java.io.InputStream
 
 data class FilesUiState(
@@ -49,6 +54,8 @@ data class FilesUiState(
     val uploadName: String = "",
     val uploadDone: Long = 0,
     val uploadTotal: Long = 0,
+    /** 本机未完成的分块上传（可跨进程继续）。 */
+    val pendingUpload: PendingUpload? = null,
     val message: String? = null,
     val error: String? = null,
     /** 非空时弹「分享链接已创建」（含口令/有效期）。 */
@@ -83,7 +90,10 @@ class FilesViewModel(
     application: Application,
     private val container: AppContainer,
 ) : AndroidViewModel(application) {
-    private val _state = MutableStateFlow(FilesUiState())
+    private val uploadStore = UploadSessionStore(application)
+    private val _state = MutableStateFlow(
+        FilesUiState(pendingUpload = uploadStore.load())
+    )
     val state: StateFlow<FilesUiState> = _state.asStateFlow()
 
     private val api get() = container.api
@@ -365,12 +375,12 @@ class FilesViewModel(
             var singleName: String? = null
             var lastError: String? = null
             try {
-                uris.forEach { uri ->
+                for (uri in uris) {
                     val meta = readPickedFile(resolver, uri)
                     if (meta == null) {
                         failed++
                         lastError = "无法读取文件信息"
-                        return@forEach
+                        continue
                     }
                     _state.update {
                         it.copy(
@@ -382,34 +392,68 @@ class FilesViewModel(
                     // 覆盖已有文件仍走整文件 PUT（分块接口以 baseVersion=0 新建，遇到同名会 409）；
                     // 新文件且够大才用分块，失败可按服务端 offset 续传。
                     val exists = current.entries.any { it.name == meta.name && !it.isDir }
-                    try {
-                        if (!root.isMount && !exists && meta.size >= RESUMABLE_THRESHOLD) {
-                            _state.update { it.copy(uploadTotal = meta.size) }
-                            try {
-                                api.uploadResumable(
-                                    root = root,
-                                    path = FsPaths.child(current.path, meta.name),
-                                    length = meta.size,
-                                    onProgress = { done, total ->
-                                        _state.update { it.copy(uploadDone = done, uploadTotal = total) }
-                                    },
-                                ) { skip -> openAt(uri, skip) }
-                            } catch (e: ApiException) {
-                                if (e.code != 409) throw e
+                    val targetPath = FsPaths.child(current.path, meta.name)
+                    if (!root.isMount && !exists && meta.size >= RESUMABLE_THRESHOLD) {
+                        persistUriPermission(uri)
+                        val previous = uploadStore.load()
+                        if (previous != null) {
+                            runCatching { api.cancelUpload(previous.uploadId) }
+                            uploadStore.clear()
+                            _state.update { it.copy(pendingUpload = null) }
+                        }
+                        _state.update { it.copy(uploadTotal = meta.size) }
+                        try {
+                            performResumableUpload(root, targetPath, meta.name, meta.size, uri, null)
+                            uploadStore.clear()
+                            _state.update { it.copy(pendingUpload = null) }
+                            ok++
+                            singleName = meta.name
+                        } catch (e: ApiException) {
+                            if (e.code == 409) {
+                                val session = uploadStore.load()
+                                if (session != null) runCatching { api.cancelUpload(session.uploadId) }
+                                uploadStore.clear(releasePermission = false)
+                                _state.update {
+                                    it.copy(pendingUpload = null, uploadDone = 0, uploadTotal = 0)
+                                }
                                 // 目录列表过期：目标其实已存在（新建会话遇到同名会 409），退回整文件覆盖
-                                _state.update { it.copy(uploadDone = 0, uploadTotal = 0) }
-                                api.upload(root, current.path, meta.name, meta.size) { openAt(uri, 0) }
+                                try {
+                                    api.upload(root, current.path, meta.name, meta.size) {
+                                        openAt(uri, 0)
+                                    }
+                                    ok++
+                                    singleName = meta.name
+                                } catch (e2: Exception) {
+                                    failed++
+                                    lastError = e2.message ?: "上传失败"
+                                } finally {
+                                    uploadStore.releaseUri(uri.toString())
+                                }
+                            } else {
+                                val kept = handleResumableFailure(e)
+                                if (!kept) uploadStore.releaseUri(uri.toString())
+                                failed++
+                                lastError = e.message ?: "上传失败"
+                                if (kept) break
                             }
-                        } else {
+                        } catch (e: Exception) {
+                            val kept = handleResumableFailure(e)
+                            if (!kept) uploadStore.releaseUri(uri.toString())
+                            failed++
+                            lastError = e.message ?: "上传失败"
+                            if (kept) break
+                        }
+                    } else {
+                        try {
                             api.upload(root, current.path, meta.name, meta.size) {
                                 resolver.openInputStream(uri) ?: throw IllegalStateException("无法打开文件")
                             }
+                            ok++
+                            singleName = meta.name
+                        } catch (e: Exception) {
+                            failed++
+                            lastError = e.message ?: "上传失败"
                         }
-                        ok++
-                        singleName = meta.name
-                    } catch (e: Exception) {
-                        failed++
-                        lastError = e.message ?: "上传失败"
                     }
                 }
             } finally {
@@ -421,9 +465,175 @@ class FilesViewModel(
                 ok == 0 -> "上传失败（$failed 个）：${lastError ?: "未知错误"}"
                 else -> "已上传 $ok 个，失败 $failed 个"
             }
-            _state.update { it.copy(message = notice) }
+            _state.update {
+                val hint = if (it.pendingUpload != null) "$notice，可点「继续」续传" else notice
+                it.copy(message = hint)
+            }
             refresh()
         }
+    }
+
+    /** 继续上次因退出/网络失败停在半途的分块上传（复用 URI 持久读权限）。 */
+    fun resumePending() {
+        if (_state.value.uploading) return
+        val pending = _state.value.pendingUpload ?: uploadStore.load()
+        if (pending == null) {
+            _state.update {
+                it.copy(pendingUpload = null, error = "上传会话已过期，请重新选择文件上传")
+            }
+            return
+        }
+        val uri = Uri.parse(pending.uri)
+        viewModelScope.launch {
+            var root = _state.value.roots.firstOrNull { it.key == pending.rootKey }
+            if (root == null) {
+                root = runCatching { api.roots() }.getOrNull()
+                    ?.firstOrNull { it.key == pending.rootKey }
+            }
+            if (root == null) {
+                _state.update { it.copy(error = "目标位置已不存在，无法继续上传") }
+                return@launch
+            }
+            _state.update {
+                it.copy(
+                    uploading = true,
+                    uploadName = pending.name,
+                    uploadDone = pending.offset,
+                    uploadTotal = pending.size,
+                    error = null,
+                )
+            }
+            try {
+                performResumableUpload(
+                    root = root,
+                    path = pending.path,
+                    name = pending.name,
+                    size = pending.size,
+                    uri = uri,
+                    resume = pending,
+                )
+                uploadStore.clear()
+                _state.update {
+                    it.copy(pendingUpload = null, message = "已完成续传「${pending.name}」")
+                }
+            } catch (e: ApiException) {
+                if (e.code == 409) {
+                    runCatching { api.cancelUpload(pending.uploadId) }
+                    uploadStore.clear(releasePermission = false)
+                    _state.update {
+                        it.copy(pendingUpload = null, uploadDone = 0, uploadTotal = 0)
+                    }
+                    // 服务端目标已存在：退回整文件 PUT 覆盖
+                    try {
+                        api.upload(root, FsPaths.parent(pending.path), pending.name, pending.size) {
+                            openAt(uri, 0)
+                        }
+                        _state.update { it.copy(message = "已上传「${pending.name}」") }
+                    } catch (e2: Exception) {
+                        _state.update { it.copy(error = e2.message ?: "上传失败") }
+                    } finally {
+                        uploadStore.releaseUri(pending.uri)
+                    }
+                } else {
+                    handleResumableFailure(e)
+                    _state.update { it.copy(error = e.message ?: "续传失败") }
+                }
+            } catch (e: Exception) {
+                handleResumableFailure(e)
+                _state.update { it.copy(error = e.message ?: "续传失败") }
+            } finally {
+                _state.update { it.copy(uploading = false, uploadDone = 0, uploadTotal = 0) }
+            }
+            refresh()
+        }
+    }
+
+    /** 放弃未完成上传：尽力取消服务端会话并释放持久 URI 权限。 */
+    fun discardPendingUpload() {
+        if (_state.value.uploading) return
+        val pending = _state.value.pendingUpload ?: uploadStore.load() ?: return
+        viewModelScope.launch {
+            runCatching { api.cancelUpload(pending.uploadId) }
+            uploadStore.clear()
+            _state.update { it.copy(pendingUpload = null, message = "已放弃未完成上传") }
+        }
+    }
+
+    private fun persistUriPermission(uri: Uri) {
+        runCatching {
+            getApplication<Application>().contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+        }
+    }
+
+    private suspend fun performResumableUpload(
+        root: FileRoot,
+        path: String,
+        name: String,
+        size: Long,
+        uri: Uri,
+        resume: PendingUpload?,
+    ): UploadComplete {
+        var session = resume
+        return api.uploadResumable(
+            root = root,
+            path = path,
+            length = size,
+            resume = resume?.let { UploadResume(it.uploadId, it.chunkSize, it.offset) },
+            onSession = { init ->
+                val now = System.currentTimeMillis() / 1000
+                val next = PendingUpload(
+                    uploadId = init.uploadId,
+                    rootKey = root.key,
+                    path = path,
+                    name = name,
+                    size = size,
+                    chunkSize = init.chunkSize.coerceAtLeast(1),
+                    offset = init.offset.coerceIn(0, size),
+                    expiresAt = if (init.expiresAt > 0) init.expiresAt else now + 24 * 3600,
+                    uri = uri.toString(),
+                )
+                session = next
+                uploadStore.save(next)
+                _state.update { it.copy(pendingUpload = next) }
+            },
+            onProgress = { done, total ->
+                val base = session
+                if (base != null) {
+                    val next = base.copy(offset = done.coerceIn(0, size))
+                    session = next
+                    uploadStore.updateOffset(next.offset)
+                    _state.update { it.copy(pendingUpload = next) }
+                }
+                _state.update { it.copy(uploadDone = done, uploadTotal = total) }
+            },
+        ) { skip -> openAt(uri, skip) }
+    }
+
+    /** 失败时决定保留还是清理待续传会话；返回是否保留以便后续继续上传。 */
+    private suspend fun handleResumableFailure(e: Exception): Boolean {
+        val session = uploadStore.load()
+        if (session == null) {
+            _state.update { it.copy(pendingUpload = null) }
+            return false
+        }
+        val retryable = when {
+            e is FileNotFoundException || e is SecurityException -> false
+            e is ApiException -> e.code >= 500 || e.code == 408 || e.code == 429
+            else -> e is IOException
+        }
+        if (retryable) {
+            _state.update { it.copy(pendingUpload = session) }
+            return true
+        }
+        if (e !is ApiException || (e.code != 404 && e.code != 410)) {
+            runCatching { api.cancelUpload(session.uploadId) }
+        }
+        uploadStore.clear()
+        _state.update { it.copy(pendingUpload = null) }
+        return false
     }
 
     fun download(entry: FileEntry) {

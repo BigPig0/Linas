@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-22（P0–P91 代码落地）
+> 版本：2026-12-22（P0–P92 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -157,6 +157,7 @@
 | P89 | 视频播放倍速本机持久化（跨集/重启保留） | 代码完成 |
 | P90 | 离线下载任务状态筛选、排序与分页加载（/api/downloads status/sort/order/offset） | 代码完成 |
 | P91 | 新建离线下载高级选项（限速、请求头、SHA-256、顺序下载与做种） | 代码完成 |
+| P92 | 分块上传跨进程恢复（会话/offset/SAF 持久 URI，启动后可继续或放弃） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -164,7 +165,7 @@
 |---|---|
 | 自签证书 | 已做 TOFU（P13）：登录失败且是证书问题时，登录页可读取并确认服务器证书指纹；信任后按指纹固定，换服务器/换证书会重新询问。 |
 | 明文 HTTP | 局域网可用；公网必须 TLS。 |
-| 上传分块 | 新文件 ≥4 MB 走 `upload/init` + `PATCH` + `complete`，分块失败按服务端 `offset` 续传；覆盖已有文件仍用整文件 PUT（分块会话是「新建」语义，同名会 409）。跨进程恢复未做：会话在服务端保留 24 小时，但客户端还没持久化 `uploadId`。 |
+| 上传分块 | 新文件 ≥4 MB 走 `upload/init` + `PATCH` + `complete`，分块失败按服务端 `offset` 续传；覆盖已有文件仍用整文件 PUT（分块会话是「新建」语义，同名会 409）。会话 id、offset 与 SAF 持久读权限落盘（`linas_upload_session`），App 重启/进程被杀后顶栏可「继续/放弃」，服务端会话保留 24 小时；若 provider 不支持持久 URI 权限，重启后继续会提示重新选择文件。 |
 | 后台长连接 | Doze 会断开 WS：只在前台/前台服务保持，任务用 WorkManager。当前 WS 只由界面订阅者驱动（`WhileSubscribed`），离开界面即断开，断线按 3 秒间隔重连。 |
 | WS 广播粒度 | 服务端 `/ws` 把事件总线全部话题广播给所有连接（含其他用户的 `fs.change` 路径）。客户端只按话题刷新，但若要彻底隔离需服务端按用户过滤。 |
 | 离线下载权限 | 普通用户只能看到自己的任务；`/api/downloads/session`、`qb/*` 属管理员接口，客户端不接。只读令牌不能建任务。 |
@@ -1045,6 +1046,21 @@ Android 侧：
 - 客户端提交前校验限速为非负整数（防止 KB/s→字节/秒溢出）、SHA-256 为 64 位十六进制并转小写，
   非法时禁用「添加」；按任务类型只提交对应字段（HTTP 不传 BT 选项，BT 不传请求头/校验值）；
   `kbpsToBytes()/normalizeSha256()` 由 `DownloadQueryTest` 覆盖。
+
+### P92 落地点（分块上传跨进程恢复）
+
+- `UploadResume` + `LinasApi.uploadResumable(resume=..., onSession=...)` 支持复用已有 uploadId，
+  首次 init 后回调会话信息；失败不再自动取消服务端会话，由调用方决定保留或清理，并新增公开
+  `cancelUpload()` 供「放弃」/退回整文件覆盖时调用；
+- `PendingUpload`（uploadId/rootKey/path/name/size/chunkSize/offset/expiresAt/uri）与
+  `UploadSessionStore`（SharedPreferences `linas_upload_session`）持久化当前分块会话；
+  URI 通过 `takePersistableUriPermission` 持久读权限，清理时 `releasePersistableUriPermission`；
+- 文件页顶部在非上传状态显示「未完成上传：名称 · 已传 x%」，提供「继续/放弃」：
+  - 继续走 `resumePending()`，复用会话与 offset；网络/5xx 失败保留待续传，404/410（过期）或
+    其它 4xx 清理；409（目标已存在）取消会话并退回整文件 PUT 覆盖；
+  - 放弃尽力 `DELETE /api/files/upload/{id}` 并释放本地记录与 URI 权限；
+- 上传进度每完成一块更新本地 offset；批量上传中途出现可续传失败时保留该会话并停止后续文件；
+  `PendingUpload.isUsable()` 的过期/字段校验由 `UploadSessionTest` 覆盖。
 
 ## 6. 未定事项
 

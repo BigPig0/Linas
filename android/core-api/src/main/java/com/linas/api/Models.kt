@@ -297,6 +297,13 @@ internal data class UploadInitBody(
     val chunkSize: Long,
 )
 
+/** 续传已有分块会话：会话 id、实际分块大小与客户端记录的已确认位置。 */
+data class UploadResume(
+    val uploadId: String,
+    val chunkSize: Long,
+    val offset: Long,
+)
+
 /** `PATCH /api/files/upload/{id}?offset=` 的结果；`offset` 是服务端已确认的写入位置。 */
 @Serializable
 data class UploadChunk(

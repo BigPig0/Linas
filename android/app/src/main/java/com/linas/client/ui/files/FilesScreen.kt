@@ -167,50 +167,98 @@ fun FilesScreen(viewModel: FilesViewModel = viewModel(factory = FilesViewModel.F
     }
 
     Box(Modifier.fillMaxSize()) {
-        when {
-            state.searchActive -> SearchPage(
-                state = state,
-                viewModel = viewModel,
-                onOpenHit = { hit ->
-                    if (hit.isDir) {
-                        viewModel.openSearchHit(hit)
-                    } else {
-                        withDownloadPermission { viewModel.openSearchHit(hit) }
-                    }
-                },
-            )
-            state.favoritesMode -> FavoritesPage(
-                state = state,
-                viewModel = viewModel,
-                onOpenFavorite = { fav ->
-                    if (fav.isDir) {
-                        viewModel.openFavorite(fav)
-                    } else {
-                        withDownloadPermission { viewModel.openFavorite(fav) }
-                    }
-                },
-            )
-            state.root == null -> RootList(
-                state = state,
-                onOpen = viewModel::openRoot,
-                onRefresh = viewModel::loadRoots,
-                onSearch = { viewModel.startSearch("") },
-                onFavorites = viewModel::openFavorites,
-            )
-            else -> Browser(
-                state = state,
-                viewModel = viewModel,
-                context = context,
-                onDownload = onDownload,
-                onDownloadZip = onDownloadZip,
-                onDownloadSelected = onDownloadSelected,
-                onDownloadVersion = onDownloadVersion,
-            )
+        Column(Modifier.fillMaxSize()) {
+            val pending = state.pendingUpload
+            if (pending != null && !state.uploading) {
+                PendingUploadBar(
+                    pending = pending,
+                    onResume = viewModel::resumePending,
+                    onDiscard = viewModel::discardPendingUpload,
+                )
+            }
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                when {
+                    state.searchActive -> SearchPage(
+                        state = state,
+                        viewModel = viewModel,
+                        onOpenHit = { hit ->
+                            if (hit.isDir) {
+                                viewModel.openSearchHit(hit)
+                            } else {
+                                withDownloadPermission { viewModel.openSearchHit(hit) }
+                            }
+                        },
+                    )
+                    state.favoritesMode -> FavoritesPage(
+                        state = state,
+                        viewModel = viewModel,
+                        onOpenFavorite = { fav ->
+                            if (fav.isDir) {
+                                viewModel.openFavorite(fav)
+                            } else {
+                                withDownloadPermission { viewModel.openFavorite(fav) }
+                            }
+                        },
+                    )
+                    state.root == null -> RootList(
+                        state = state,
+                        onOpen = viewModel::openRoot,
+                        onRefresh = viewModel::loadRoots,
+                        onSearch = { viewModel.startSearch("") },
+                        onFavorites = viewModel::openFavorites,
+                    )
+                    else -> Browser(
+                        state = state,
+                        viewModel = viewModel,
+                        context = context,
+                        onDownload = onDownload,
+                        onDownloadZip = onDownloadZip,
+                        onDownloadSelected = onDownloadSelected,
+                        onDownloadVersion = onDownloadVersion,
+                    )
+                }
+            }
         }
         SnackbarHost(
             hostState = snackbar,
             modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
         )
+    }
+}
+
+@Composable
+private fun PendingUploadBar(
+    pending: PendingUpload,
+    onResume: () -> Unit,
+    onDiscard: () -> Unit,
+) {
+    val percent = if (pending.size > 0) {
+        ((pending.offset.toDouble() / pending.size) * 100).toInt().coerceIn(0, 100)
+    } else {
+        0
+    }
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "未完成上传：${pending.name}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    "已传 $percent%（${formatSize(pending.offset)} / ${formatSize(pending.size)}）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline,
+                )
+            }
+            TextButton(onClick = onResume) { Text("继续") }
+            TextButton(onClick = onDiscard) { Text("放弃") }
+        }
+        HorizontalDivider()
     }
 }
 

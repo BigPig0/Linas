@@ -319,64 +319,73 @@ class LinasApi(
      * 服务端会话 24 小时内有效，[open] 每次按传入的绝对偏移重新打开流；
      * 每个分块失败时自动重试，若服务端已写入一部分（409 `offset mismatch`），
      * 会按响应里的 `offset` 续传，而不是整文件重来。
-     * 无法续传到底时取消服务端会话，避免残留 `.linas-uploads`。
+     *
+     * 传入 [resume] 时复用已有会话（不重新 init）；新建会话后通过 [onSession]
+     * 回调给调用方，便于落盘跨进程恢复。失败时不自动取消会话：是否保留由调用方决定。
      */
     suspend fun uploadResumable(
         root: FileRoot,
         path: String,
         length: Long,
         chunkSize: Long = DEFAULT_CHUNK_SIZE,
+        resume: UploadResume? = null,
+        onSession: (UploadInit) -> Unit = {},
         onProgress: (sent: Long, total: Long) -> Unit = { _, _ -> },
         open: (skip: Long) -> InputStream,
     ): UploadComplete = io {
         require(!root.isMount) { "本地文件夹不支持分块上传" }
-        val init = initUpload(root, path, length, chunkSize)
+        val init = if (resume != null) {
+            UploadInit(
+                ok = true,
+                uploadId = resume.uploadId,
+                chunkSize = resume.chunkSize,
+                offset = resume.offset,
+            )
+        } else {
+            initUpload(root, path, length, chunkSize).also(onSession)
+        }
         if (init.uploadId.isEmpty()) throw IllegalStateException("服务器未返回上传会话")
+        val chunk = init.chunkSize.coerceAtLeast(1)
         var offset = init.offset.coerceIn(0, length)
-        try {
-            while (offset < length) {
-                val want = minOf(init.chunkSize, length - offset).coerceAtLeast(1)
-                var attempts = 0
-                var resumed = false
-                while (true) {
-                    try {
-                        val result: UploadChunk = json.decodeFromString(
-                            http.execute(
-                                http.buildRequest(
-                                    "/api/files/upload/${init.uploadId}?offset=$offset",
-                                    "PATCH",
-                                    StreamBody(open(offset), want),
-                                )
+        while (offset < length) {
+            val want = minOf(chunk, length - offset).coerceAtLeast(1)
+            var attempts = 0
+            var resumed = false
+            while (true) {
+                try {
+                    val result: UploadChunk = json.decodeFromString(
+                        http.execute(
+                            http.buildRequest(
+                                "/api/files/upload/${init.uploadId}?offset=$offset",
+                                "PATCH",
+                                StreamBody(open(offset), want),
                             )
                         )
-                        if (result.offset <= offset) {
-                            throw IllegalStateException("上传未前进（offset=${result.offset}）")
-                        }
-                        offset = result.offset
-                        break
-                    } catch (e: ApiException) {
-                        val serverOffset = e.offsetMismatch()
-                        if (serverOffset != null) {
-                            // 响应丢失时服务端可能已写入本块：按它的 offset 续传，每个分块只调整一次
-                            if (resumed || serverOffset == offset) throw e
-                            resumed = true
-                            offset = serverOffset.coerceIn(0, length)
-                            break
-                        }
-                        if (++attempts >= CHUNK_RETRIES) throw e
-                        delay(300L * attempts)
-                    } catch (e: IOException) {
-                        if (++attempts >= CHUNK_RETRIES) throw e
-                        delay(300L * attempts)
+                    )
+                    if (result.offset <= offset) {
+                        throw IllegalStateException("上传未前进（offset=${result.offset}）")
                     }
+                    offset = result.offset
+                    break
+                } catch (e: ApiException) {
+                    val serverOffset = e.offsetMismatch()
+                    if (serverOffset != null) {
+                        // 响应丢失或跨进程恢复：按服务端 offset 续传，每个分块只调整一次
+                        if (resumed || serverOffset == offset) throw e
+                        resumed = true
+                        offset = serverOffset.coerceIn(0, length)
+                        break
+                    }
+                    if (++attempts >= CHUNK_RETRIES) throw e
+                    delay(300L * attempts)
+                } catch (e: IOException) {
+                    if (++attempts >= CHUNK_RETRIES) throw e
+                    delay(300L * attempts)
                 }
-                onProgress(offset, length)
             }
-            completeUpload(init.uploadId)
-        } catch (e: Exception) {
-            runCatching { cancelUpload(init.uploadId) }
-            throw e
+            onProgress(offset, length)
         }
+        completeUpload(init.uploadId)
     }
 
     /** 创建上传会话；`chunkSize` 会被服务端夹到 256 KB–64 MB。 */
@@ -397,7 +406,8 @@ class LinasApi(
         )
     }
 
-    private suspend fun cancelUpload(uploadId: String) {
+    /** 取消分块上传会话并清理服务端临时数据（放弃续传或退回整文件覆盖时调用）。 */
+    suspend fun cancelUpload(uploadId: String) {
         io {
             http.executeIgnoringFailure(
                 http.buildRequest("/api/files/upload/$uploadId", "DELETE")
