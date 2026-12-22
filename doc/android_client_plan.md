@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-21（P0–P83 代码落地）
+> 版本：2026-12-21（P0–P86 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -149,6 +149,9 @@
 | P81 | 文件页多选批量移动（MoveDialog 复用，跳过自身/子目录） | 代码完成 |
 | P82 | 相册批量收藏支持自定义标签（FavoriteTagDialog 抽到 ui/common） | 代码完成 |
 | P83 | 视频播放器倍速（0.5x–2.0x，切条目复位 1.0x） | 代码完成 |
+| P84 | 相册灯箱已收藏图片可编辑收藏标签 | 代码完成 |
+| P85 | 影视/剧集/音乐列表条目可标记已看/未看（已听/未听） | 代码完成 |
+| P86 | 文件收藏列表可编辑收藏标签 | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -979,6 +982,25 @@ Android 侧：
 - 视频顶栏新增「倍速」：0.5x / 0.75x / 1.0x（原速）/ 1.25x / 1.5x / 2.0x，
   `exoPlayer.setPlaybackSpeed(speed)`；当前非原速时按钮显示 `1.5x` 等实际值；
 - 倍速状态按条目 `remember(item.kind, item.id)`，切上/下一集自动回 1.0x；仅视频条目显示入口。
+
+### P84 落地点（相册灯箱编辑收藏标签）
+
+- `FavoriteTagDialog` 增加 `initial` 参数并预填已有标签；灯箱顶栏在已收藏时显示「标签」，
+  确认后 `MediaViewModel.setFavoriteTags()` 调 `/api/media/favorite {favorite:true,tags}`；
+- 本地同步更新条目标签；收藏视图下重新拉取标签列表与当前列表，避免旧标签过滤残留。
+
+### P85 落地点（影视列表标记已看/未看）
+
+- `VideoRow`、`EpisodeRow`、`AudioRow` 末尾加 ⋮ 菜单「标记已看/未看」（音乐为已听/未听），
+  调用 `/api/videos/progress`（`ProgressBody` 增加 `watched`，默认 false 不影响原进度上报）；
+- `VideosViewModel.setWatched()` 标记已看时写 `positionMs=durationMs, watched=true`，
+  未看时写 `positionMs=0, watched=false`，并同步更新列表与剧集详情中的该条目；
+- 影视行在 `watched` 时显示「已看完」，音乐行显示「已听完」。
+
+### P86 落地点（文件收藏编辑标签）
+
+- 文件收藏列表条目 ⋮ 新增「编辑标签」，复用带 `initial` 的 `FavoriteTagDialog` 预填原标签；
+- `FilesViewModel.retagFavorite()` 调 `/api/files/favorite {favorite:true,tags}` 并刷新收藏列表与标签计数。
 
 ## 6. 未定事项
 

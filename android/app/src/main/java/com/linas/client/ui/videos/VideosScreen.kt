@@ -29,10 +29,13 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -465,6 +468,7 @@ fun VideosScreen(viewModel: VideosViewModel = viewModel(factory = VideosViewMode
                                     ep = ep,
                                     thumbUrl = viewModel.episodeThumbUrl(ep),
                                     onClick = { viewModel.play(ep) },
+                                    onToggleWatched = { viewModel.setWatched(ep, !ep.watched) },
                                 )
                                 HorizontalDivider()
                             }
@@ -589,12 +593,14 @@ fun VideosScreen(viewModel: VideosViewModel = viewModel(factory = VideosViewMode
                                     item = item,
                                     posterUrl = viewModel.posterUrl(item),
                                     onClick = { viewModel.play(item) },
+                                    onToggleWatched = { viewModel.setWatched(item, !item.watched) },
                                 )
                             } else {
                                 VideoRow(
                                     item = item,
                                     posterUrl = viewModel.posterUrl(item),
                                     onClick = { viewModel.play(item) },
+                                    onToggleWatched = { viewModel.setWatched(item, !item.watched) },
                                 )
                             }
                             HorizontalDivider()
@@ -973,7 +979,12 @@ private fun SeriesCard(item: SeriesItem, coverUrl: String?, onClick: () -> Unit)
 }
 
 @Composable
-private fun EpisodeRow(ep: VideoItem, thumbUrl: String?, onClick: () -> Unit) {
+private fun EpisodeRow(
+    ep: VideoItem,
+    thumbUrl: String?,
+    onClick: () -> Unit,
+    onToggleWatched: () -> Unit,
+) {
     // 服务端首次访问先回剧集海报并异步抽帧；每次进入列表带新 r 参数以便拿到抽好的单集画面
     val thumb = remember(ep.id) {
         thumbUrl?.let { "$it&r=${System.currentTimeMillis()}" }
@@ -1030,6 +1041,7 @@ private fun EpisodeRow(ep: VideoItem, thumbUrl: String?, onClick: () -> Unit) {
             tint = MaterialTheme.colorScheme.primary,
             modifier = Modifier.size(26.dp),
         )
+        WatchedMenu(watched = ep.watched, onToggle = onToggleWatched)
     }
 }
 
@@ -1075,7 +1087,12 @@ private fun AlbumCard(
 }
 
 @Composable
-private fun VideoRow(item: VideoItem, posterUrl: String?, onClick: () -> Unit) {
+private fun VideoRow(
+    item: VideoItem,
+    posterUrl: String?,
+    onClick: () -> Unit,
+    onToggleWatched: () -> Unit,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1100,7 +1117,9 @@ private fun VideoRow(item: VideoItem, posterUrl: String?, onClick: () -> Unit) {
                 if (item.year > 0) add(item.year.toString())
                 if (item.durationMs > 0) add(formatDuration(item.durationMs))
                 val position = item.positionMs ?: 0L
-                if (position > 0 && item.durationMs > 0) {
+                if (item.watched) {
+                    add("已看完")
+                } else if (position > 0 && item.durationMs > 0) {
                     val percent = (position * 100 / item.durationMs).coerceIn(0L, 100L)
                     add("已看 $percent%")
                 }
@@ -1121,11 +1140,17 @@ private fun VideoRow(item: VideoItem, posterUrl: String?, onClick: () -> Unit) {
             tint = MaterialTheme.colorScheme.primary,
             modifier = Modifier.size(28.dp),
         )
+        WatchedMenu(watched = item.watched, onToggle = onToggleWatched)
     }
 }
 
 @Composable
-private fun AudioRow(item: VideoItem, posterUrl: String?, onClick: () -> Unit) {
+private fun AudioRow(
+    item: VideoItem,
+    posterUrl: String?,
+    onClick: () -> Unit,
+    onToggleWatched: () -> Unit,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1167,14 +1192,50 @@ private fun AudioRow(item: VideoItem, posterUrl: String?, onClick: () -> Unit) {
                 color = MaterialTheme.colorScheme.outline,
             )
             val position = item.positionMs ?: 0L
-            if (position > 0 && item.durationMs > 0) {
+            if (item.watched) {
+                Text(
+                    "已听完",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            } else if (position > 0 && item.durationMs > 0) {
                 val percent = (position * 100 / item.durationMs).coerceIn(0L, 100L)
                 Text(
-                    if (item.watched) "已听完" else "已听 $percent%",
+                    "已听 $percent%",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
                 )
             }
+        }
+        WatchedMenu(watched = item.watched, onToggle = onToggleWatched, audio = true)
+    }
+}
+
+@Composable
+private fun WatchedMenu(
+    watched: Boolean,
+    onToggle: () -> Unit,
+    audio: Boolean = false,
+) {
+    var open by remember { mutableStateOf(false) }
+    val label = when {
+        watched && audio -> "标记未听"
+        watched -> "标记未看"
+        audio -> "标记已听"
+        else -> "标记已看"
+    }
+    Box {
+        IconButton(onClick = { open = true }) {
+            Icon(Icons.Filled.MoreVert, contentDescription = "更多")
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(
+                text = { Text(label) },
+                onClick = {
+                    open = false
+                    onToggle()
+                },
+            )
         }
     }
 }

@@ -823,6 +823,7 @@ internal data class ProgressBody(
     val kind: String,
     val positionMs: Long,
     val durationMs: Long,
+    val watched: Boolean = false,
 )
 
 // ---------- 离线下载 ----------

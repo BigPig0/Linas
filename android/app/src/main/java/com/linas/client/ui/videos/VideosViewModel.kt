@@ -623,6 +623,40 @@ class VideosViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    /** 标记已看/未看（影视/剧集/音乐）；同时同步列表与剧集详情里的该条目。 */
+    fun setWatched(item: VideoItem, watched: Boolean) {
+        viewModelScope.launch {
+            try {
+                api.saveProgress(
+                    item = item,
+                    positionMs = if (watched) item.durationMs else 0L,
+                    durationMs = item.durationMs,
+                    watched = watched,
+                )
+                val targetWatched = watched
+                _state.update { state ->
+                    fun VideoItem.updated(): VideoItem =
+                        if (id == item.id && kind == item.kind) {
+                            copy(
+                                watched = targetWatched,
+                                positionMs = if (targetWatched) durationMs else 0L,
+                            )
+                        } else {
+                            this
+                        }
+                    state.copy(
+                        items = state.items.map { it.updated() },
+                        seriesDetail = state.seriesDetail?.let { detail ->
+                            detail.copy(episodes = detail.episodes.map { it.updated() })
+                        },
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(error = e.message ?: "标记失败") }
+            }
+        }
+    }
+
     fun consumeError() {
         _state.update { it.copy(error = null) }
     }

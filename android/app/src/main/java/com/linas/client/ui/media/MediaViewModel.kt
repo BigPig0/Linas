@@ -545,6 +545,33 @@ class MediaViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    /** 修改已收藏条目的标签（tags 为空 = 归入「默认」）。 */
+    fun setFavoriteTags(item: MediaItem, tags: List<String>) {
+        viewModelScope.launch {
+            try {
+                api.setMediaFavorite(path = item.path, favorite = true, tags = tags)
+                _state.update { current ->
+                    current.copy(
+                        items = current.items.map {
+                            if (it.path == item.path) {
+                                it.copy(favorite = true, tags = tags)
+                            } else {
+                                it
+                            }
+                        },
+                        message = if (tags.isEmpty()) "已收藏（默认标签）" else "已更新收藏标签",
+                    )
+                }
+                if (_state.value.favorites) {
+                    loadTags()
+                    load(reset = true)
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(error = e.message ?: "更新标签失败") }
+            }
+        }
+    }
+
     // ---------- 人物管理（改名 / 合并） ----------
 
     fun renamePerson(person: MediaPerson, name: String) {

@@ -22,10 +22,11 @@ import com.linas.client.ui.files.parseFileTags
 @Composable
 fun FavoriteTagDialog(
     subject: String,
+    initial: List<String> = emptyList(),
     onDismiss: () -> Unit,
     onConfirm: (List<String>) -> Unit,
 ) {
-    var value by remember { mutableStateOf("") }
+    var value by remember(subject) { mutableStateOf(initial.joinToString(", ")) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("收藏「$subject」") },

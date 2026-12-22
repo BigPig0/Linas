@@ -759,6 +759,17 @@ class FilesViewModel(
         }
     }
 
+    /** 修改收藏条目的标签（tags 为空 = 归入「默认」）。 */
+    fun retagFavorite(fav: FileFavorite, tags: List<String>) {
+        run {
+            api.setFileFavorite(fav.root, fav.path, true, tags)
+            _state.update {
+                it.copy(message = "已更新「${fav.name}」的标签")
+            }
+            loadFavorites()
+        }
+    }
+
     /** 收藏列表里取消收藏。 */
     fun unfavorite(fav: FileFavorite) {
         run {

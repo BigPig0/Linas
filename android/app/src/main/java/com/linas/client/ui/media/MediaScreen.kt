@@ -112,6 +112,7 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
         }
     }
     var favoriteTagOpen by remember { mutableStateOf(false) }
+    var editTagTarget by remember { mutableStateOf<MediaItem?>(null) }
     var playing by remember { mutableStateOf<MediaItem?>(null) }
     var peopleManageOpen by remember { mutableStateOf(false) }
     var folderOpen by remember { mutableStateOf(false) }
@@ -603,6 +604,18 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
         )
     }
 
+    editTagTarget?.let { item ->
+        FavoriteTagDialog(
+            subject = item.name.ifEmpty { "media" },
+            initial = item.tags,
+            onDismiss = { editTagTarget = null },
+            onConfirm = { tags ->
+                editTagTarget = null
+                viewModel.setFavoriteTags(item, tags)
+            },
+        )
+    }
+
     LaunchedEffect(playing?.path) {
         if (playing != null) viewModel.refreshRemuxActive()
     }
@@ -629,6 +642,7 @@ fun MediaScreen(viewModel: MediaViewModel = viewModel(factory = MediaViewModel.F
             urlOf = viewModel::fileUrl,
             previewUrlOf = viewModel::previewUrl,
             onToggleFavorite = viewModel::toggleFavorite,
+            onEditTags = { editTagTarget = it },
             onDownload = { item -> withDownloadPermission { viewModel.download(item) } },
             onClose = viewModel::closeViewer,
         )
@@ -1013,6 +1027,7 @@ private fun PhotoViewer(
     urlOf: (MediaItem) -> String,
     previewUrlOf: (MediaItem) -> String,
     onToggleFavorite: (MediaItem) -> Unit,
+    onEditTags: (MediaItem) -> Unit,
     onDownload: (MediaItem) -> Unit,
     onClose: () -> Unit,
 ) {
@@ -1055,6 +1070,18 @@ private fun PhotoViewer(
                     modifier = Modifier.weight(1f),
                 )
                 val current = items.getOrNull(pagerState.currentPage)
+                if (current?.favorite == true) {
+                    TextButton(
+                        onClick = { onEditTags(current) },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            "标签",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                }
                 TextButton(onClick = { current?.let(onDownload) }) {
                     Text("下载", color = Color.White)
                 }

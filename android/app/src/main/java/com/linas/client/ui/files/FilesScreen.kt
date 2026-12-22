@@ -900,6 +900,7 @@ private fun FavoritesPage(
     viewModel: FilesViewModel,
     onOpenFavorite: (FileFavorite) -> Unit,
 ) {
+    var retagTarget by remember { mutableStateOf<FileFavorite?>(null) }
     Column(Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp),
@@ -960,11 +961,23 @@ private fun FavoritesPage(
                     FavoriteRow(
                         fav = fav,
                         onClick = { onOpenFavorite(fav) },
+                        onRetag = { retagTarget = fav },
                         onUnfavorite = { viewModel.unfavorite(fav) },
                     )
                     HorizontalDivider()
                 }
             }
+        }
+        retagTarget?.let { fav ->
+            FavoriteTagDialog(
+                subject = fav.name.ifEmpty { fav.path.substringAfterLast('/') },
+                initial = fav.tags,
+                onDismiss = { retagTarget = null },
+                onConfirm = { tags ->
+                    retagTarget = null
+                    viewModel.retagFavorite(fav, tags)
+                },
+            )
         }
     }
 }
@@ -973,6 +986,7 @@ private fun FavoritesPage(
 private fun FavoriteRow(
     fav: FileFavorite,
     onClick: () -> Unit,
+    onRetag: () -> Unit,
     onUnfavorite: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
@@ -1012,6 +1026,13 @@ private fun FavoriteRow(
                 Icon(Icons.Filled.MoreVert, contentDescription = "更多")
             }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(
+                    text = { Text("编辑标签") },
+                    onClick = {
+                        menuOpen = false
+                        onRetag()
+                    },
+                )
                 DropdownMenuItem(
                     text = { Text("取消收藏") },
                     onClick = {

@@ -1009,9 +1009,16 @@ class LinasApi(
         }
     }
 
-    suspend fun saveProgress(item: VideoItem, positionMs: Long, durationMs: Long) {
+    suspend fun saveProgress(
+        item: VideoItem,
+        positionMs: Long,
+        durationMs: Long,
+        watched: Boolean = false,
+    ) {
         io {
-            val body = json.encodeToString(ProgressBody(item.id, item.kind, positionMs, durationMs))
+            val body = json.encodeToString(
+                ProgressBody(item.id, item.kind, positionMs, durationMs, watched)
+            )
             http.execute(
                 http.buildRequest("/api/videos/progress", "POST", body.toRequestBody(JSON_MEDIA))
             )
