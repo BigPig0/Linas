@@ -47,6 +47,9 @@ internal data class DownloadExtraOptions(
     val downloadLimit: Long = 0,
     val uploadLimit: Long = 0,
     val seedAfterComplete: Boolean = false,
+    /** null = 沿用全局；0 = 不按该维度限制。 */
+    val seedRatioLimit: Double? = null,
+    val seedTimeLimit: Int? = null,
     val userAgent: String = "",
     val referer: String = "",
     val sha256: String = "",
@@ -68,6 +71,29 @@ internal fun normalizeSha256(text: String): String? {
     if (value.isEmpty()) return ""
     if (value.length != 64 || value.any { it !in '0'..'9' && it !in 'a'..'f' }) return null
     return value
+}
+
+/** 解析做种分享率上限：非负小数（0 = 不限）；空串由调用方当作沿用全局；非法返回 null。 */
+internal fun parseSeedRatio(text: String): Double? {
+    val value = text.trim()
+    if (value.isEmpty() || value == "." || value.count { it == '.' } > 1) return null
+    if (value.any { it !in '0'..'9' && it != '.' }) return null
+    val parsed = value.toDoubleOrNull() ?: return null
+    if (!parsed.isFinite() || parsed < 0.0) return null
+    return parsed
+}
+
+/** 解析做种时长上限（秒）：小时/分钟留空按 0，非法或溢出返回 null；两栏都空由调用方当作沿用全局。 */
+internal fun parseSeedTimeLimit(hoursText: String, minutesText: String): Int? {
+    val h = hoursText.trim()
+    val m = minutesText.trim()
+    if (h.any { it !in '0'..'9' } || m.any { it !in '0'..'9' }) return null
+    val hours = if (h.isEmpty()) 0L else h.toLongOrNull() ?: return null
+    val minutes = if (m.isEmpty()) 0L else m.toLongOrNull() ?: return null
+    if (hours > Int.MAX_VALUE / 3600L) return null
+    val base = hours * 3600L
+    if (minutes > (Int.MAX_VALUE - base) / 60L) return null
+    return (base + minutes * 60L).toInt()
 }
 
 data class DownloadsUiState(
@@ -336,6 +362,8 @@ class DownloadsViewModel(private val container: AppContainer) : ViewModel() {
                     downloadLimit = extra.downloadLimit,
                     uploadLimit = if (kind == "bt") extra.uploadLimit else 0,
                     seedAfterComplete = kind == "bt" && extra.seedAfterComplete,
+                    seedRatioLimit = if (kind == "bt") extra.seedRatioLimit else null,
+                    seedTimeLimit = if (kind == "bt") extra.seedTimeLimit else null,
                     userAgent = if (kind == "http") extra.userAgent else "",
                     referer = if (kind == "http") extra.referer else "",
                     sha256 = if (kind == "http") extra.sha256 else "",

@@ -514,6 +514,9 @@ private fun CreateDialog(
     var sha256 by remember { mutableStateOf("") }
     var sequential by remember { mutableStateOf(false) }
     var seedAfterComplete by remember { mutableStateOf(false) }
+    var seedRatioText by remember { mutableStateOf("") }
+    var seedHoursText by remember { mutableStateOf("") }
+    var seedMinutesText by remember { mutableStateOf("") }
 
     val writable = roots.filter { it.writable }
     val rootLabel = writable.firstOrNull { it.key == rootKey }?.let { root ->
@@ -523,9 +526,17 @@ private fun CreateDialog(
     val uploadLimit = kbpsToBytes(ulText)
     val normalizedSha = normalizeSha256(sha256)
     val shaOk = normalizedSha != null
+    val ratioTrim = seedRatioText.trim()
+    val parsedRatio = if (ratioTrim.isEmpty()) null else parseSeedRatio(ratioTrim)
+    val ratioOk = ratioTrim.isEmpty() || parsedRatio != null
+    val hoursTrim = seedHoursText.trim()
+    val minutesTrim = seedMinutesText.trim()
+    val seedTimeBlank = hoursTrim.isEmpty() && minutesTrim.isEmpty()
+    val parsedTime = if (seedTimeBlank) null else parseSeedTimeLimit(hoursTrim, minutesTrim)
+    val timeOk = seedTimeBlank || parsedTime != null
     val canSubmit = source.isNotBlank() && rootKey.isNotEmpty() &&
         downloadLimit != null && uploadLimit != null &&
-        (kind != "http" || shaOk)
+        ratioOk && timeOk && (kind != "http" || shaOk)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -697,10 +708,70 @@ private fun CreateDialog(
                                 onCheckedChange = { seedAfterComplete = it },
                             )
                         }
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = seedRatioText,
+                            onValueChange = {
+                                seedRatioText = it.filter { ch -> ch in '0'..'9' || ch == '.' }.take(10)
+                            },
+                            label = { Text("做种分享率上限（可空）") },
+                            placeholder = { Text("留空=全局，0=不限") },
+                            singleLine = true,
+                            isError = !ratioOk,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Decimal,
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (!ratioOk) {
+                            Text(
+                                "分享率需为非负数",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = seedHoursText,
+                                onValueChange = { seedHoursText = it.filter { ch -> ch in '0'..'9' }.take(6) },
+                                label = { Text("做种时长 小时") },
+                                placeholder = { Text("留空=全局") },
+                                singleLine = true,
+                                isError = !timeOk,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Number,
+                                ),
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedTextField(
+                                value = seedMinutesText,
+                                onValueChange = { seedMinutesText = it.filter { ch -> ch in '0'..'9' }.take(6) },
+                                label = { Text("分钟") },
+                                placeholder = { Text("0") },
+                                singleLine = true,
+                                isError = !timeOk,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Number,
+                                ),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                         Text(
-                            "做种分享率与时长上限沿用服务端配置。",
+                            if (timeOk) {
+                                "做种上限留空沿用全局；分享率或时长为 0 表示不按该维度限制。"
+                            } else {
+                                "做种时长过大，请填写更小的值"
+                            },
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.outline,
+                            color = if (timeOk) {
+                                MaterialTheme.colorScheme.outline
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            },
                         )
                     }
                 }
@@ -720,6 +791,8 @@ private fun CreateDialog(
                             downloadLimit = downloadLimit ?: 0,
                             uploadLimit = if (kind == "bt") uploadLimit ?: 0 else 0,
                             seedAfterComplete = kind == "bt" && seedAfterComplete,
+                            seedRatioLimit = if (kind == "bt") parsedRatio else null,
+                            seedTimeLimit = if (kind == "bt") parsedTime else null,
                             userAgent = if (kind == "http") userAgent.trim() else "",
                             referer = if (kind == "http") referer.trim() else "",
                             sha256 = if (kind == "http") normalizedSha.orEmpty() else "",
@@ -826,6 +899,34 @@ private fun limitsText(detail: DownloadDetail): String {
     return "下载 $down · 上传 $up"
 }
 
+/** 做种时长上限展示：负=全局，0=不限，否则按小时/分钟/秒。 */
+internal fun seedDurationText(seconds: Double): String {
+    if (seconds < 0) return "全局"
+    val total = seconds.toLong()
+    if (total <= 0) return "不限"
+    val hours = total / 3600
+    val minutes = (total % 3600) / 60
+    val secs = total % 60
+    return when {
+        hours > 0 && minutes > 0 -> "${hours}小时${minutes}分钟"
+        hours > 0 && secs > 0 -> "${hours}小时${secs}秒"
+        hours > 0 -> "${hours}小时"
+        minutes > 0 && secs > 0 -> "${minutes}分钟${secs}秒"
+        minutes > 0 -> "${minutes}分钟"
+        else -> "${secs}秒"
+    }
+}
+
+/** 做种上限一行：负值沿用全局，0 表示该维度不限。 */
+internal fun seedLimitText(ratio: Double, timeSeconds: Double): String {
+    val ratioLabel = when {
+        ratio < 0 -> "全局"
+        ratio == 0.0 -> "不限"
+        else -> String.format(Locale.US, "%.2f", ratio)
+    }
+    return "分享率 $ratioLabel · 时长 ${seedDurationText(timeSeconds)}"
+}
+
 @Composable
 private fun DetailRow(label: String, value: String) {
     if (value.isBlank()) return
@@ -927,6 +1028,15 @@ private fun DownloadDetailDialog(
                         DetailRow("剩余", formatEta(detail.etaSeconds))
                     }
                     DetailRow("限速", limitsText(detail))
+                    if (detail.kind == "bt") {
+                        DetailRow(
+                            "做种上限",
+                            seedLimitText(detail.seedRatioLimit, detail.seedTimeLimit),
+                        )
+                    }
+                    detail.userAgent?.takeIf { it.isNotBlank() }?.let { DetailRow("UA", it) }
+                    detail.referer?.takeIf { it.isNotBlank() }?.let { DetailRow("Referer", it) }
+                    detail.sha256?.takeIf { it.isNotBlank() }?.let { DetailRow("SHA-256", it) }
                     if (detail.btState.isNotBlank()) {
                         DetailRow(
                             "BT 状态",

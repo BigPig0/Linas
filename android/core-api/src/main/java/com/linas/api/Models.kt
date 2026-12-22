@@ -952,6 +952,9 @@ data class DownloadDetail(
     val uploadLimit: Long = 0,
     val seedRatioLimit: Double = -1.0,
     val seedTimeLimit: Double = -1.0,
+    val userAgent: String? = null,
+    val referer: String? = null,
+    val sha256: String? = null,
     val infoHash: String? = null,
     val btState: String = "",
     val seeding: Boolean = false,
@@ -998,6 +1001,10 @@ internal data class DownloadOptions(
     val downloadLimit: Long = 0,
     val uploadLimit: Long = 0,
     val seedAfterComplete: Boolean = false,
+    /** 做种分享率上限：null = 沿用服务端全局，0 = 不按分享率限制。 */
+    val seedRatioLimit: Double? = null,
+    /** 做种时长上限（秒）：null = 沿用服务端全局，0 = 不按时间限制。 */
+    val seedTimeLimit: Int? = null,
     val userAgent: String = "",
     val referer: String = "",
     val sha256: String = "",
