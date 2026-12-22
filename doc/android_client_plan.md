@@ -1,6 +1,6 @@
 # Linas Android 客户端方案（Kotlin / Compose）
 
-> 版本：2026-12-22（P0–P93 代码落地）
+> 版本：2026-12-22（P0–P94 代码落地）
 > 关联：`linas_client_plan.md`（客户端总体规划，M8 为 Android 评估）、`api.md`（接口参考）
 > 代码：`android/`（独立 Gradle 工程，与 `client/`、`src/`、`apps/` 平级）
 
@@ -159,6 +159,7 @@
 | P91 | 新建离线下载高级选项（限速、请求头、SHA-256、顺序下载与做种） | 代码完成 |
 | P92 | 分块上传跨进程恢复（会话/offset/SAF 持久 URI，启动后可继续或放弃） | 代码完成 |
 | P93 | 离线下载做种上限（分享率/时长自定义与详情展示、请求头/SHA-256 详情回显） | 代码完成 |
+| P94 | 照片备份「仅充电时上传」开关（WorkManager 充电约束，设置变更即时更新） | 代码完成 |
 
 ## 5. 风险与待决
 
@@ -1074,6 +1075,14 @@ Android 侧：
 - `DownloadDetail` 增加 `userAgent/referer/sha256` 可空字段；详情展示 BT 做种上限
   （`seedLimitText`：负值=全局，0=不限，否则比例两位小数/时长小时分钟）与存在的
   UA/Referer/SHA-256。
+
+### P94 落地点（照片备份仅充电时上传）
+
+- `BackupPrefs.chargingOnly`（SharedPreferences `linas_backup` 的 `charging_only`）持久化开关；
+- `PhotoBackup.constraints()` 增加 `setRequiresCharging(chargingOnly)`，周期任务用 `UPDATE`
+  更新约束、立即任务重建请求，切换后已排队工作项按新约束执行；
+- `BackupUiState.chargingOnly` + `BackupViewModel.setChargingOnly()` 落盘并
+  `PhotoBackup.reconcile()`；照片备份页「仅充电时上传」开关（未接电源时等待充电再传）。
 
 ## 6. 未定事项
 

@@ -197,6 +197,18 @@ fun BackupScreen(
                 )
                 HorizontalDivider()
 
+                ListItem(
+                    headlineContent = { Text("仅充电时上传") },
+                    supportingContent = { Text("未接电源时等待充电再传") },
+                    trailingContent = {
+                        Switch(
+                            checked = state.chargingOnly,
+                            onCheckedChange = viewModel::setChargingOnly,
+                        )
+                    },
+                )
+                HorizontalDivider()
+
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),

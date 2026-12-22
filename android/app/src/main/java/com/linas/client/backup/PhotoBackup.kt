@@ -20,7 +20,7 @@ import java.util.concurrent.TimeUnit
  * - 开启时注册 `MediaStore` 观察者（拍照/截图后立刻排队）+ 6 小时周期任务兜底；
  * - 关闭时取消任务并注销观察者。
  *
- * 实际上传在 [PhotoBackupWorker] 里做，受网络约束（可选仅 Wi-Fi）。
+ * 实际上传在 [PhotoBackupWorker] 里做，受约束（可选仅 Wi-Fi、仅充电）。
  */
 object PhotoBackup {
     private const val ONE_TIME_WORK = "photo-backup-now"
@@ -67,7 +67,7 @@ object PhotoBackup {
             .setConstraints(constraints(prefs))
             .addTag(TAG)
             .build()
-        // UPDATE：改了「仅 Wi-Fi」后约束跟着变，且不重置周期
+        // UPDATE：改了「仅 Wi-Fi / 仅充电」后约束跟着变，且不重置周期
         WorkManager.getInstance(context)
             .enqueueUniquePeriodicWork(PERIODIC_WORK, ExistingPeriodicWorkPolicy.UPDATE, request)
     }
@@ -77,6 +77,7 @@ object PhotoBackup {
             .setRequiredNetworkType(
                 if (prefs.wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
             )
+            .setRequiresCharging(prefs.chargingOnly)
             .build()
 
     private fun startObserving(context: Context, prefs: BackupPrefs) {

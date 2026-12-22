@@ -39,6 +39,13 @@ class BackupPrefs(context: Context) {
             prefs.edit().putBoolean(KEY_WIFI_ONLY, value).apply()
         }
 
+    /** 只在充电时上传。 */
+    var chargingOnly: Boolean
+        get() = prefs.getBoolean(KEY_CHARGING_ONLY, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_CHARGING_ONLY, value).apply()
+        }
+
     var watermark: Long
         get() = prefs.getLong(KEY_WATERMARK, 0)
         set(value) {
@@ -88,6 +95,7 @@ class BackupPrefs(context: Context) {
         private const val KEY_ROOT = "root_key"
         private const val KEY_DEST = "dest_path"
         private const val KEY_WIFI_ONLY = "wifi_only"
+        private const val KEY_CHARGING_ONLY = "charging_only"
         private const val KEY_WATERMARK = "watermark"
         private const val KEY_WATERMARK_ID = "watermark_id"
         private const val KEY_LAST_RUN = "last_run_at"

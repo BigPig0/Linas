@@ -23,6 +23,7 @@ data class BackupUiState(
     val rootKey: String = BackupPrefs.DEFAULT_ROOT,
     val destPath: String = BackupPrefs.DEFAULT_DEST,
     val wifiOnly: Boolean = false,
+    val chargingOnly: Boolean = false,
     /** 可写的网盘/共享根（本地文件夹根不支持自动备份）。 */
     val roots: List<FileRoot> = emptyList(),
     val uploadedCount: Int = 0,
@@ -34,7 +35,7 @@ data class BackupUiState(
 
 /**
  * 照片自动备份设置。所有改动立刻落盘并重新调度 [PhotoBackup]，
- * 这样开关、目标位置、仅 Wi-Fi 的变更对已排队的工作项马上生效。
+ * 这样开关、目标位置、仅 Wi-Fi、仅充电的变更对已排队的工作项马上生效。
  */
 class BackupViewModel(
     application: Application,
@@ -58,6 +59,7 @@ class BackupViewModel(
                 rootKey = prefs.rootKey,
                 destPath = prefs.destPath,
                 wifiOnly = prefs.wifiOnly,
+                chargingOnly = prefs.chargingOnly,
                 uploadedCount = prefs.uploadedCount,
                 lastRunAt = prefs.lastRunAt,
                 lastError = prefs.lastError,
@@ -108,6 +110,12 @@ class BackupViewModel(
     fun setWifiOnly(value: Boolean) {
         prefs.wifiOnly = value
         _state.update { it.copy(wifiOnly = value) }
+        PhotoBackup.reconcile(context, prefs)
+    }
+
+    fun setChargingOnly(value: Boolean) {
+        prefs.chargingOnly = value
+        _state.update { it.copy(chargingOnly = value) }
         PhotoBackup.reconcile(context, prefs)
     }
 
