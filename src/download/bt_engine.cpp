@@ -146,6 +146,56 @@ std::string HexOf(const lt::sha1_hash& hash) {
     return out;
 }
 
+/** 直下模式的落盘路径：返回每个文件相对 save_path 的目标路径。
+ *  libtorrent 对多文件种子默认会加根目录；这里按 createSubfolder 明确
+ *  保留同名子文件夹或直接平铺到选中目录。 */
+std::vector<std::string> DirectLayoutPaths(const lt::torrent_info& ti,
+                                           const CBtEngine::TorrentParams& params) {
+    std::vector<std::string> out;
+    const int count = ti.num_files();
+    out.reserve(static_cast<size_t>(count));
+    const std::string root = ti.name();
+    const std::string rootPrefix = root.empty() ? std::string() : root + "/";
+    const std::string folder = params.layoutName.empty() ? root : params.layoutName;
+    const bool useFolder = params.createSubfolder && count > 1;
+    for(int i = 0; i < count; ++i) {
+        std::string rel = ti.files().file_path(lt::file_index_t(i));
+        while(!rel.empty() && rel.front() == '/')
+            rel.erase(rel.begin());
+        if(!rootPrefix.empty() && rel.rfind(rootPrefix, 0) == 0)
+            rel = rel.substr(rootPrefix.size());
+        if(useFolder && !folder.empty())
+            rel = folder + "/" + rel;
+        out.push_back(std::move(rel));
+    }
+    return out;
+}
+
+void ApplyDirectLayoutToTorrent(lt::torrent_info& ti,
+                                const CBtEngine::TorrentParams& params) {
+    if(!params.direct)
+        return;
+    const auto paths = DirectLayoutPaths(ti, params);
+    for(size_t i = 0; i < paths.size(); ++i) {
+        const std::string cur = ti.files().file_path(lt::file_index_t(static_cast<int>(i)));
+        if(cur != paths[i])
+            ti.rename_file(lt::file_index_t(static_cast<int>(i)), paths[i]);
+    }
+}
+
+void ApplyDirectLayoutToHandle(lt::torrent_handle& handle, const lt::torrent_info& ti,
+                               const CBtEngine::TorrentParams& params) {
+    if(!params.direct)
+        return;
+    const auto paths = DirectLayoutPaths(ti, params);
+    for(size_t i = 0; i < paths.size(); ++i) {
+        try {
+            handle.rename_file(lt::file_index_t(static_cast<int>(i)), paths[i]);
+        } catch(...) {
+        }
+    }
+}
+
 } // namespace
 
 struct CBtEngine::Impl {
@@ -352,6 +402,16 @@ void CBtEngine::Impl::DrainAlerts() {
             const int64_t id = TorrentIdOf(a->handle);
             if(id != 0)
                 SetError(id, "下载错误: " + a->error.message());
+            continue;
+        }
+        if(auto* a = lt::alert_cast<lt::metadata_received_alert>(alert)) {
+            const int64_t id = TorrentIdOf(a->handle);
+            auto it = entries.find(id);
+            if(it != entries.end() && it->second.params.direct) {
+                auto ti = a->handle.torrent_file();
+                if(ti)
+                    ApplyDirectLayoutToHandle(a->handle, *ti, it->second.params);
+            }
             continue;
         }
         if(auto* a = lt::alert_cast<lt::metadata_failed_alert>(alert)) {
@@ -714,6 +774,11 @@ bool CBtEngine::Add(const TorrentParams& params, std::string& error) {
     }
     if(resumeLoaded)
         atp.flags &= ~lt::torrent_flags::paused;
+    if(params.direct && !params.resumeExisting) {
+        // 重新从 0 下载：不校验目标目录里的已有文件（覆盖写入）
+        atp.have_pieces.clear();
+        atp.flags |= lt::torrent_flags::no_verify_files;
+    }
 
     if(!params.torrentPath.empty()) {
         lt::error_code ec;
@@ -722,6 +787,7 @@ bool CBtEngine::Add(const TorrentParams& params, std::string& error) {
             error = "种子文件解析失败: " + ec.message();
             return false;
         }
+        ApplyDirectLayoutToTorrent(*ti, params);
         atp.ti = ti;
         atp.info_hashes = ti->info_hashes();
         atp.name = ti->name();

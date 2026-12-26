@@ -6737,11 +6737,12 @@ async function openDownloadDialog() {
             '<button id="dlCloudTorrent" type="button" class="dl-file-btn">☁ 云端种子</button>' +
             '<span id="dlTorrentName" class="muted">未选择 .torrent</span>' +
           '</div>' +
-          (isAdmin() ?
-          '<div class="dl-file-row">' +
-            '<input id="dlBtDataDir" type="text" class="dl-qb-dir" ' +
-            'placeholder="已下载数据目录（可选，管理员：BT 断点续传，目录须存在）">' +
-          '</div>' : '') +
+          '<div class="dl-opts dl-bt-flags">' +
+            '<label title="勾选后为多文件种子在保存位置创建同名文件夹；取消则直接保存到所选目录">' +
+              '<input id="dlCreateFolder" type="checkbox" checked> 创建文件夹来保存文件</label>' +
+            '<label title="目标目录已有部分文件时继续下载；取消则忽略已有文件从 0 重新下载">' +
+              '<input id="dlResume" type="checkbox" checked> 继续下载已有部分文件</label>' +
+          '</div>' +
         '</div>' +
         '<label class="transfer-root">保存到' +
           '<select id="dlDestRoot">' + rootOptions + '</select>' +
@@ -6939,9 +6940,11 @@ async function openDownloadDialog() {
         payload.kind = 'http';
         payload.source = source;
       }
-      const dataDirEl = dlg.querySelector('#dlBtDataDir');
-      if (dataDirEl && dataDirEl.value.trim())
-        payload.btDataDir = dataDirEl.value.trim();
+      if (payload.kind === 'bt') {
+        payload.direct = true;
+        payload.createFolder = dlg.querySelector('#dlCreateFolder').checked;
+        payload.resume = dlg.querySelector('#dlResume').checked;
+      }
       submitEl.disabled = true;
       submitEl.textContent = '提交中…';
       await api('/api/downloads', {

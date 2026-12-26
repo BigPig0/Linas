@@ -100,6 +100,9 @@ public:
         std::string btDataDir;             // BT 可选（管理员）：已下载数据目录。
         // 指定后任务直接在该目录校验/续传（不经过 .linas-downloads 内部暂存，
         // options_json 标记 externalDataDir；完成/删除不会移动或清理该目录）。
+        bool        direct = false;        // BT 直下到目标目录（可续传已有文件）
+        bool        createFolder = true;   // 多文件种子是否创建同名子文件夹
+        bool        resumeExisting = true; // 目标目录已有部分文件时是否续传；false = 从 0 重新下载
     };
 
     /**

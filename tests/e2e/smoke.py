@@ -5310,6 +5310,8 @@ def main():
                 for k in sorted(v):
                     out += bencode(k) + bencode(v[k])
                 return out + b"e"
+            if isinstance(v, list):
+                return b"l" + b"".join(bencode(x) for x in v) + b"e"
             raise TypeError(type(v))
 
         import_dir = os.path.join(work, "import_dir")
@@ -5364,6 +5366,114 @@ def main():
               % (results2[0].get("error") if results2 else code))
         if results2 and results2[0].get("ok"):
             http("DELETE", base + "/api/downloads/%d" % results2[0].get("id"), token=token)
+
+        # BT 直下选项：继续下载已有部分文件 / 创建同名文件夹
+        def wait_dl_done(tid, limit=120):
+            last = None
+            for _ in range(limit):
+                time.sleep(0.25)
+                code, body, _ = http("GET", base + "/api/downloads/%d" % tid, token=token)
+                if code != 200:
+                    return code, {}
+                last = json.loads(body)
+                t = last.get("task") if isinstance(last, dict) and "task" in last else last
+                if t and t.get("status") in ("done", "failed"):
+                    return code, t
+            return 0, last or {}
+
+        single_rel = "bt_direct_single"
+        single_dir = os.path.join(work, "files", ".users", "admin", single_rel)
+        os.makedirs(single_dir, exist_ok=True)
+        with open(os.path.join(single_dir, "sample.bin"), "wb") as fh:
+            fh.write(import_data)
+        code, body, _ = http("POST", base + "/api/downloads", token=token,
+                             data={"kind": "bt",
+                                   "torrent": base64.b64encode(import_torrent).decode(),
+                                   "dest": {"root": "@private", "path": single_rel},
+                                   "direct": True, "createFolder": False, "resume": True})
+        t_id = json.loads(body).get("id") if code == 201 else None
+        check(code == 201 and t_id, "创建 BT 直下任务（续传已有文件）")
+        if t_id:
+            _, task = wait_dl_done(t_id)
+            check(task.get("status") == "done",
+                  "BT 直下校验已有文件并续传完成（%s）" % task.get("status"))
+            check(os.path.exists(os.path.join(single_dir, "sample.bin")),
+                  "BT 直下不移动原目录文件")
+            http("DELETE", base + "/api/downloads/%d" % t_id, token=token)
+
+        multi_data = b"abc" + b"defg"
+        multi_torrent = bencode({
+            "announce": "http://127.0.0.1:1/announce",
+            "info": {"name": "BTDemo", "piece length": 16384,
+                     "pieces": hashlib.sha1(multi_data).digest(),
+                     "files": [{"length": 3, "path": ["a.bin"]},
+                               {"length": 4, "path": ["sub", "b.bin"]}]},
+        })
+        folder_rel = "bt_direct_folder"
+        folder_base = os.path.join(work, "files", ".users", "admin", folder_rel)
+        os.makedirs(os.path.join(folder_base, "BTDemo", "sub"), exist_ok=True)
+        with open(os.path.join(folder_base, "BTDemo", "a.bin"), "wb") as fh:
+            fh.write(b"abc")
+        with open(os.path.join(folder_base, "BTDemo", "sub", "b.bin"), "wb") as fh:
+            fh.write(b"defg")
+        code, body, _ = http("POST", base + "/api/downloads", token=token,
+                             data={"kind": "bt",
+                                   "torrent": base64.b64encode(multi_torrent).decode(),
+                                   "dest": {"root": "@private", "path": folder_rel},
+                                   "direct": True, "createFolder": True, "resume": True})
+        t2_id = json.loads(body).get("id") if code == 201 else None
+        check(code == 201 and t2_id, "创建 BT 直下任务（创建文件夹）")
+        if t2_id:
+            _, task2 = wait_dl_done(t2_id)
+            check(task2.get("status") == "done",
+                  "BT 直下按同名文件夹校验续传完成（%s）" % task2.get("status"))
+            check(os.path.exists(os.path.join(folder_base, "BTDemo", "a.bin")) and
+                  os.path.exists(os.path.join(folder_base, "BTDemo", "sub", "b.bin")),
+                  "BT 直下多文件落在同名子文件夹")
+            http("DELETE", base + "/api/downloads/%d" % t2_id, token=token)
+
+        flat_rel = "bt_direct_flat"
+        flat_base = os.path.join(work, "files", ".users", "admin", flat_rel)
+        os.makedirs(os.path.join(flat_base, "sub"), exist_ok=True)
+        with open(os.path.join(flat_base, "a.bin"), "wb") as fh:
+            fh.write(b"abc")
+        with open(os.path.join(flat_base, "sub", "b.bin"), "wb") as fh:
+            fh.write(b"defg")
+        code, body, _ = http("POST", base + "/api/downloads", token=token,
+                             data={"kind": "bt",
+                                   "torrent": base64.b64encode(multi_torrent).decode(),
+                                   "dest": {"root": "@private", "path": flat_rel},
+                                   "direct": True, "createFolder": False, "resume": True})
+        t3_id = json.loads(body).get("id") if code == 201 else None
+        check(code == 201 and t3_id, "创建 BT 直下任务（不创建文件夹）")
+        if t3_id:
+            _, task3 = wait_dl_done(t3_id)
+            check(task3.get("status") == "done",
+                  "BT 直下不建文件夹校验续传完成（%s）" % task3.get("status"))
+            check(os.path.exists(os.path.join(flat_base, "a.bin")) and
+                  os.path.exists(os.path.join(flat_base, "sub", "b.bin")) and
+                  not os.path.exists(os.path.join(flat_base, "BTDemo")),
+                  "BT 直下不建文件夹时多文件直接平铺")
+            http("DELETE", base + "/api/downloads/%d" % t3_id, token=token)
+        # 取消“继续下载”：已有完整文件也视为从 0 开始，不应直接完成
+        reset_rel = "bt_direct_reset"
+        reset_base = os.path.join(work, "files", ".users", "admin", reset_rel)
+        os.makedirs(reset_base, exist_ok=True)
+        with open(os.path.join(reset_base, "sample.bin"), "wb") as fh:
+            fh.write(import_data)
+        code, body, _ = http("POST", base + "/api/downloads", token=token,
+                             data={"kind": "bt",
+                                   "torrent": base64.b64encode(import_torrent).decode(),
+                                   "dest": {"root": "@private", "path": reset_rel},
+                                   "direct": True, "createFolder": False, "resume": False})
+        t4_id = json.loads(body).get("id") if code == 201 else None
+        check(code == 201 and t4_id, "创建 BT 直下任务（不继续下载）")
+        if t4_id:
+            time.sleep(1.5)
+            code, body, _ = http("GET", base + "/api/downloads/%d" % t4_id, token=token)
+            st4 = json.loads(body).get("status") if code == 200 else None
+            check(st4 != "done", "取消继续下载时不复用已有文件（状态 %s）" % st4)
+            http("DELETE", base + "/api/downloads/%d" % t4_id, token=token)
 
         # 在线预览（inline）与目录分享
         if local_mount:

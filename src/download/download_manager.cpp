@@ -323,6 +323,28 @@ std::string WithExternalFlag(const std::string& optionsJson) {
     return out;
 }
 
+/** options_json 写入直下/子目录/续传选项（保留其余键）。 */
+std::string WithDirectOptions(const std::string& optionsJson, bool createFolder,
+                              bool resumeExisting) {
+    cJSON* root = cJSON_Parse(optionsJson.c_str());
+    if(root == nullptr || !cJSON_IsObject(root)) {
+        if(root != nullptr)
+            cJSON_Delete(root);
+        root = cJSON_CreateObject();
+    }
+    cJSON_Delete(cJSON_DetachItemFromObjectCaseSensitive(root, "direct"));
+    cJSON_Delete(cJSON_DetachItemFromObjectCaseSensitive(root, "createFolder"));
+    cJSON_Delete(cJSON_DetachItemFromObjectCaseSensitive(root, "resume"));
+    cJSON_AddBoolToObject(root, "direct", true);
+    cJSON_AddBoolToObject(root, "createFolder", createFolder);
+    cJSON_AddBoolToObject(root, "resume", resumeExisting);
+    char* printed = cJSON_PrintUnformatted(root);
+    std::string out = printed != nullptr ? printed : "{}";
+    cJSON_free(printed);
+    cJSON_Delete(root);
+    return out;
+}
+
 std::string WithLimits(const std::string& optionsJson, int64_t downloadLimit,
                        int64_t uploadLimit) {
     cJSON* root = cJSON_Parse(optionsJson.empty() ? "{}" : optionsJson.c_str());
@@ -839,7 +861,10 @@ CDownloadManager::CreateResult CDownloadManager::CreateTask(const User& user,
     task.totalBytes = hasTorrentMeta ? torrentMeta.totalBytes : 0;
     task.optionsJson = BuildOptionsJson(
         request, request.seedAfterComplete || m_settings.seedAfterComplete);
-    if(kind == "bt" && !Trim(request.btDataDir).empty()) {
+    if(kind == "bt" && request.direct)
+        task.optionsJson = WithDirectOptions(task.optionsJson, request.createFolder,
+                                             request.resumeExisting);
+    if(kind == "bt" && (request.direct || !Trim(request.btDataDir).empty())) {
         // 外部数据目录标记：完成/删除不移动、不清理该目录（见 CleanupStaging）
         task.optionsJson = WithExternalFlag(task.optionsJson);
     }
@@ -862,9 +887,27 @@ CDownloadManager::CreateResult CDownloadManager::CreateTask(const User& user,
         kind == "http" ? NameFromUrl(source)
                        : (btName.empty() ? "download" : btName),
         id);
+    // BT 直下模式：直接下载到所选目标目录（创建/续传都在该目录）
+    if(kind == "bt" && request.direct) {
+        std::error_code dirEc;
+        fs::create_directories(target, dirEc);
+        if(dirEc) {
+            m_store->Remove(id);
+            id = 0;
+            error = "创建目标目录失败: " + dirEc.message();
+            if(!tempTorrent.empty()) {
+                std::error_code rmEc;
+                fs::remove(tempTorrent, rmEc);
+            }
+            return CreateResult::Error;
+        }
+        task.stagingPath = target.string();
+    }
     // BT + 指定数据目录（管理员）：直接在原目录校验/续传，不经过内部暂存
     std::string dataDirOption = Trim(request.btDataDir);
-    if(kind == "bt" && !dataDirOption.empty()) {
+    if(kind == "bt" && request.direct) {
+        // 已在上方设为直下目标目录
+    } else if(kind == "bt" && !dataDirOption.empty()) {
         if(dataDirOption.rfind("~/", 0) == 0) {
             const char* home = getenv("HOME");
             if(home && *home) dataDirOption = std::string(home) + dataDirOption.substr(1);
@@ -1514,6 +1557,10 @@ CBtEngine::TorrentParams CDownloadManager::BtParamsOf(const DownloadTask& task) 
         params.magnet = task.source;
     params.extraTrackers = JsonStringArray(task.optionsJson, "extraTrackers");
     params.replaceTrackers = OptionBool(task.optionsJson, "trackersReplace", false);
+    params.direct = OptionBool(task.optionsJson, "direct", false);
+    params.createSubfolder = OptionBool(task.optionsJson, "createFolder", true);
+    params.resumeExisting = OptionBool(task.optionsJson, "resume", true);
+    params.layoutName = SanitizeName(task.name, task.id);
     return params;
 }
 

@@ -58,6 +58,10 @@ public:
         std::vector<int> selectedFiles;     // 空 = 全部
         std::vector<std::string> extraTrackers; // 追加 tracker（任务持久化在 options_json）
         bool        replaceTrackers = false;    // true = 用 extraTrackers 替换全部 tracker
+        bool        direct = false;             // 直下到 savePath：按 createSubfolder 重排文件路径
+        bool        createSubfolder = true;     // 多文件种子创建同名子文件夹（direct 模式）
+        bool        resumeExisting = true;      // false = 不校验已有文件，从 0 重新下载
+        std::string layoutName;                 // 子文件夹名（清洗后的任务名）
     };
 
     struct FileInfo {

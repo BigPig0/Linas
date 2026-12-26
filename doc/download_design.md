@@ -474,11 +474,18 @@ POST /api/downloads
     "seedAfterComplete": false,
     "userAgent": "Mozilla/5.0 ...",   // 可选（HTTP）：自定义 UA，≤256，禁止换行
     "referer": "https://site/page",   // 可选（HTTP）：Referer，≤1024，禁止换行
-    "sha256": "9f86d0..."             // 可选：64 位 hex，完成后校验内容
+    "sha256": "9f86d0...",            // 可选：64 位 hex，完成后校验内容
+    "direct": true,                    // 可选（BT）：直下到 dest 目录并允许续传
+    "createFolder": true,              // 可选（BT direct）：多文件种子创建同名子文件夹；false 直接平铺到 dest 目录
+    "resume": true                     // 可选（BT direct）：目标目录已有部分文件时续传；false 忽略已有文件从 0 重下
   }
 }
 ```
 
+> `direct/createFolder/resume` 也接受顶层同名键。`direct=true` 时任务直接使用
+> `dest.root + dest.path` 作为下载目录（标记 `externalDataDir`），不经过内部暂存；
+> `createFolder` 只影响多文件种子（单文件始终直接落盘），`resume=false` 时设置
+> libtorrent `no_verify_files` 并清空已下载位图，从 0 开始覆盖下载。
 > `userAgent` / `referer` 也接受顶层同名键（与其它单任务选项一致）；
 > BT 任务忽略这两个字段。`sha256` 对 HTTP 直链与单文件 BT 生效，
 > 多文件种子跳过校验并记 WARN。

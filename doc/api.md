@@ -293,7 +293,7 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | GET | `/api/peers` | 公开 | 设备列表（Linas 返回空集） |
 | GET | `/api/device-group/accessible` | 公开 | 可访问设备组（Linas 返回空集） |
 | GET | `/api/downloads` | 登录 | 离线下载任务列表（排序/分页/范围） |
-| POST | `/api/downloads` | 登录（可写） | 新建离线下载任务 |
+| POST | `/api/downloads` | 登录（可写） | 新建离线下载任务；BT 可带 `direct/createFolder/resume`（直下目标目录、是否创建同名文件夹、是否续传已有部分文件；默认 `false/true/true`） |
 | POST | `/api/downloads/batch` | 登录（可写） | 批量暂停/继续/删除/清空任务 |
 | GET | `/api/downloads/roots` | 登录 | 可落位根目录与下载能力探测 |
 | GET/POST | `/api/downloads/session` | 管理员 | BT session 配置读取/更新 |

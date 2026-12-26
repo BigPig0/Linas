@@ -351,6 +351,17 @@ bool ParseCreateBody(const std::string& body, CDownloadManager::CreateRequest& r
     request.userAgent = optionText("userAgent");
     request.referer = optionText("referer");
     request.sha256 = ToLowerAscii(TrimAscii(optionText("sha256")));
+    auto optionBool = [root, optSource](const char* key, bool fallback) -> bool {
+        cJSON* item = cJSON_GetObjectItemCaseSensitive(optSource, key);
+        if(!cJSON_IsBool(item) && optSource != root)
+            item = cJSON_GetObjectItemCaseSensitive(root, key);
+        if(!cJSON_IsBool(item))
+            return fallback;
+        return cJSON_IsTrue(item) != 0;
+    };
+    request.direct = optionBool("direct", false);
+    request.createFolder = optionBool("createFolder", true);
+    request.resumeExisting = optionBool("resume", true);
 
     auto hasHeaderBreak = [](const std::string& text) {
         return text.find('\r') != std::string::npos
