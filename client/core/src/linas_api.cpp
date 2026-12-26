@@ -581,7 +581,22 @@ bool LinasApi::downloadTask(const std::string& id, DownloadTask& out,
         }
     }
     if (cJSON* ps = cJSON_GetObjectItemCaseSensitive(root, "peers")) {
-        if (cJSON_IsArray(ps)) out.peersCount = static_cast<int>(cJSON_GetArraySize(ps));
+        if (cJSON_IsArray(ps)) {
+            cJSON* it = nullptr;
+            cJSON_ArrayForEach(it, ps) {
+                DownloadPeer p;
+                p.address = GetStr(it, "address");
+                p.client = GetStr(it, "client");
+                p.downloadRate = GetInt(it, "downloadRate");
+                p.uploadRate = GetInt(it, "uploadRate");
+                p.downloaded = GetInt(it, "downloaded");
+                p.uploaded = GetInt(it, "uploaded");
+                p.progress = GetInt(it, "progress");
+                p.seed = GetBool(it, "seed");
+                out.peers.push_back(p);
+            }
+            out.peersCount = static_cast<int>(out.peers.size());
+        }
     }
     cJSON* list = cJSON_GetObjectItemCaseSensitive(root, "files");
     if (cJSON_IsArray(list)) {

@@ -10140,6 +10140,8 @@ private:
         detailTask_.reset();
         detailFiles_.reset();
         detailDragging_ = false;
+        trkConfirm_ = false;
+        trkInput_.reset();
         if (splitter_) splitter_->releaseMouse();
         if (detailHeader_) detailHeader_->clear();
         if (detailBody_) detailBody_->clear();
@@ -10152,6 +10154,10 @@ private:
             detailWrap_->visibility() == Visibility::Visible)
             return;
         detailId_ = id;
+        if (force) {
+            trkConfirm_ = false;
+            trkInput_.reset();
+        }
         detailTab_ = detailTab_.empty() ? "general" : detailTab_;
         if (detailWrap_) detailWrap_->setVisibility(Visibility::Visible);
         if (detailHeader_) detailHeader_->clear();
@@ -10187,50 +10193,69 @@ private:
     void RenderDetail() {
         if (!detailHeader_ || !detailBody_ || !detailTask_) return;
         const auto& t = *detailTask_;
+        const bool bt = (t.kind == "bt");
+        if (!bt && detailTab_ != "general") detailTab_ = "general";
         detailHeader_->clear();
         detailBody_->clear();
         if (detailWrap_) detailWrap_->setVisibility(Visibility::Visible);
 
         auto head = std::make_shared<Grid>();
-        head->columns({GridLength::Auto, GridLength::Auto, GridLength::Star(1),
-                       GridLength::Auto, GridLength::Auto});
+        head->columns({GridLength::Auto, GridLength::Auto, GridLength::Auto,
+                       GridLength::Auto, GridLength::Auto, GridLength::Auto,
+                       GridLength::Star(1), GridLength::Auto, GridLength::Auto});
         head->setColumnSpacing(6.0f);
         auto title = MakeText("任务详情 #" + t.id, 15);
         title->setVerticalAlignment(VerticalAlignment::Center);
         Grid::setColumn(title.get(), 0);
         head->add(std::static_pointer_cast<Element>(title));
-        auto addTab = [&head, &t, this](int col, const std::string& key,
+        auto addTab = [&head, bt, this](int col, const std::string& key,
                                         const std::string& label) {
+            if (!bt && key != "general") return;
             auto b = MakePlainBtn(label, [this, key] {
                 detailTab_ = key;
+                trkConfirm_ = false;
                 RenderDetail();
             });
-            if (t.kind == "bt" || key == "general") {
-                if (detailTab_ == key) {
-                    b->setBackground(Color::fromRgb(0xE8F0FE));
-                    b->setForeground(Color::fromRgb(0x2563EB));
-                }
-                Grid::setColumn(b.get(), col);
-                head->add(std::static_pointer_cast<Element>(b));
+            if (detailTab_ == key) {
+                b->setBackground(Color::fromRgb(0xE8F0FE));
+                b->setForeground(Color::fromRgb(0x2563EB));
             }
+            Grid::setColumn(b.get(), col);
+            head->add(std::static_pointer_cast<Element>(b));
         };
         addTab(1, "general", "常规");
         addTab(2, "files", "文件");
+        addTab(3, "trackers", "TRACKERS");
+        addTab(4, "peers", "PEERS");
+        addTab(5, "http", "HTTP");
         auto refresh = MakePlainBtn("刷新", [self = shared_from_this()] {
             if (self->detailId_ == self->detailTask_->id)
                 self->ShowDetail(self->detailId_, true);
         });
-        Grid::setColumn(refresh.get(), 3);
+        Grid::setColumn(refresh.get(), 7);
         head->add(std::static_pointer_cast<Element>(refresh));
         auto close = MakePlainBtn("关闭", [self = shared_from_this()] {
             self->CloseDetail();
         });
-        Grid::setColumn(close.get(), 4);
+        Grid::setColumn(close.get(), 8);
         head->add(std::static_pointer_cast<Element>(close));
         detailHeader_->add(std::static_pointer_cast<Element>(head));
 
         if (detailTab_ == "files") {
             RenderDetailFiles();
+            return;
+        }
+        if (detailTab_ == "trackers") {
+            RenderDetailTrackers();
+            return;
+        }
+        if (detailTab_ == "peers") {
+            RenderDetailPeers();
+            return;
+        }
+        if (detailTab_ == "http") {
+            detailBody_->add(std::static_pointer_cast<Element>(
+                MakeMuted("该种子没有 HTTP Sources（Web 种子）。", 12)));
             return;
         }
         // ---- 常规 tab ----
@@ -10366,6 +10391,151 @@ private:
                     self->Reload();
                 });
             })));
+    }
+
+    void RenderDetailTrackers() {
+        if (!detailBody_ || !detailTask_) return;
+        const auto& t = *detailTask_;
+        if (t.trackers.empty()) {
+            detailBody_->add(std::static_pointer_cast<Element>(
+                MakeMuted("尚无 tracker（磁力任务等待元数据）。", 12)));
+        } else {
+            for (const auto& tr : t.trackers) {
+                auto tb = MakeText(tr, 11, Color::fromRgb(0x374151));
+                tb->setTextWrapping(render::TextWrapping::Wrap);
+                detailBody_->add(std::static_pointer_cast<Element>(tb));
+            }
+        }
+        auto h = MakeText("追加 Tracker（资源少的种子补 peer，每行一个 URL）", 14);
+        h->setMargin(Thickness(0.0f, 8.0f, 0.0f, 2.0f));
+        detailBody_->add(std::static_pointer_cast<Element>(h));
+        trkInput_ = std::make_shared<TextBox>();
+        trkInput_->setIsMultiline(true);
+        trkInput_->setHeight(110);
+        trkInput_->setPlaceholderText("http://tracker.example.com:6969/announce");
+        detailBody_->add(std::static_pointer_cast<Element>(trkInput_));
+        auto btns = std::make_shared<StackPanel>();
+        btns->setOrientation(Orientation::Horizontal);
+        btns->setSpacing(8.0f);
+        btns->add(std::static_pointer_cast<Element>(
+            MakePlainBtn("追加", [this] { SubmitDetailTrackers(false); })));
+        btns->add(std::static_pointer_cast<Element>(
+            MakePlainBtn("替换全部", [this] { SubmitDetailTrackers(true); })));
+        detailBody_->add(std::static_pointer_cast<Element>(btns));
+    }
+
+    void SubmitDetailTrackers(bool replace) {
+        if (!detailTask_) return;
+        if (replace && !trkConfirm_) {
+            trkConfirm_ = true;
+            SetStatusNote("再次点击「替换全部」确认替换全部 tracker");
+            return;
+        }
+        trkConfirm_ = false;
+        std::vector<std::string> urls;
+        std::istringstream in(trkInput_ ? trkInput_->text() : std::string());
+        std::string line;
+        while (std::getline(in, line)) {
+            while (!line.empty() &&
+                   (line.back() == '\r' || line.back() == ' ' || line.back() == '\t'))
+                line.pop_back();
+            const size_t b = line.find_first_not_of(" \t");
+            if (b != std::string::npos) line = line.substr(b);
+            else line.clear();
+            if (line.empty() || line.find("://") == std::string::npos) continue;
+            urls.push_back(line);
+        }
+        if (urls.empty()) {
+            SetStatusNote("请粘贴 tracker URL（每行一个）", true);
+            return;
+        }
+        const std::string id = detailId_;
+        cJSON* payload = cJSON_CreateObject();
+        cJSON* arr = cJSON_CreateArray();
+        for (const auto& u : urls) cJSON_AddItemToArray(arr, cJSON_CreateString(u.c_str()));
+        cJSON_AddItemToObject(payload, "urls", arr);
+        cJSON_AddBoolToObject(payload, "replace", replace);
+        char* text = cJSON_PrintUnformatted(payload);
+        const std::string body = text ? text : "{}";
+        cJSON_free(text);
+        cJSON_Delete(payload);
+        auto self = shared_from_this();
+        const int count = static_cast<int>(urls.size());
+        ShellCtx::RunAsync([self, id, body, replace, count] {
+            lrd::LinasApi api = self->ctx_.api();
+            std::string out, err;
+            const bool ok = api.downloadPost("/api/downloads/" + id + "/trackers", body, out, err);
+            long long total = -1;
+            if (ok) {
+                if (cJSON* j = cJSON_Parse(out.c_str())) {
+                    if (cJSON* tr = cJSON_GetObjectItemCaseSensitive(j, "trackers"))
+                        if (cJSON_IsArray(tr)) total = cJSON_GetArraySize(tr);
+                    cJSON_Delete(j);
+                }
+            }
+            xamlui::Dispatcher::instance().beginInvoke(
+                [self, id, ok, err, replace, total, count] {
+                if (!ok) {
+                    self->SetStatusNote("添加 Tracker 失败：" + err, true);
+                    return;
+                }
+                std::string msg = std::string(replace ? "已替换 " : "已追加 ") +
+                                  std::to_string(count) + " 个 tracker";
+                if (total >= 0) msg += "，当前共 " + std::to_string(total) + " 个";
+                self->SetStatusNote(msg);
+                if (self->detailId_ == id) self->ShowDetail(id, true);
+                self->Reload();
+            });
+        }, [] {});
+    }
+
+    void RenderDetailPeers() {
+        if (!detailBody_ || !detailTask_) return;
+        const auto& t = *detailTask_;
+        if (t.peers.empty()) {
+            detailBody_->add(std::static_pointer_cast<Element>(
+                MakeMuted("当前没有连接的 peer。", 12)));
+            return;
+        }
+        auto addRow = [&](const std::string& addr, const std::string& client,
+                          const std::string& prog, const std::string& speed, bool header) {
+            auto g = std::make_shared<Grid>();
+            g->columns({GridLength::Star(1), GridLength::Pixel(110),
+                        GridLength::Pixel(56), GridLength::Pixel(170)});
+            g->setColumnSpacing(6.0f);
+            auto a = header ? MakeMuted(addr, 11) : MakeText(addr, 11, Color::fromRgb(0x374151));
+            auto c = header ? MakeMuted(client, 11) : MakeText(client, 11, Color::fromRgb(0x4B5563));
+            auto p = header ? MakeMuted(prog, 11) : MakeText(prog, 11, Color::fromRgb(0x4B5563));
+            auto s = header ? MakeMuted(speed, 11) : MakeText(speed, 11, Color::fromRgb(0x4B5563));
+            auto prep = [](const std::shared_ptr<TextBlock>& tb) {
+                tb->setTextWrapping(render::TextWrapping::NoWrap);
+                tb->setTextTrimming(render::TextTrimming::CharacterEllipsis);
+            };
+            prep(a); prep(c); prep(p); prep(s);
+            Grid::setColumn(a.get(), 0);
+            g->add(std::static_pointer_cast<Element>(a));
+            Grid::setColumn(c.get(), 1);
+            g->add(std::static_pointer_cast<Element>(c));
+            Grid::setColumn(p.get(), 2);
+            g->add(std::static_pointer_cast<Element>(p));
+            Grid::setColumn(s.get(), 3);
+            g->add(std::static_pointer_cast<Element>(s));
+            detailBody_->add(std::static_pointer_cast<Element>(g));
+        };
+        addRow("地址", "客户端", "进度", "速度", true);
+        for (const auto& p : t.peers) {
+            std::string pct;
+            if (p.progress % 10 == 0) {
+                pct = std::to_string(p.progress / 10) + "%";
+            } else {
+                char b[24];
+                std::snprintf(b, sizeof(b), "%.1f%%", p.progress / 10.0);
+                pct = b;
+            }
+            addRow(p.address, p.client, pct,
+                   "↓" + HumanSize(p.downloadRate) + "/s ↑" +
+                   HumanSize(p.uploadRate) + "/s", false);
+        }
     }
 
     // ---------------- 补 Tracker 弹窗 ----------------
@@ -11159,6 +11329,8 @@ private:
     // 详情
     std::string detailId_;
     std::string detailTab_ = "general";
+    std::shared_ptr<TextBox> trkInput_;
+    bool trkConfirm_ = false;
     std::shared_ptr<lrd::LinasApi::DownloadTask> detailTask_;
     std::shared_ptr<std::vector<lrd::LinasApi::DownloadFile>> detailFiles_;
     // 弹窗

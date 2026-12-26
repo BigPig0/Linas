@@ -64,6 +64,13 @@ public:
     struct FileEntry { std::string name, path; bool isDir = false; long long size = 0; long long mtime = 0; };
     struct ShareInfo { std::string name, protocol, path; };
     struct DiskInfo { std::string name, mountPoint, fsType; long long total = 0, free = 0; };
+    struct DownloadPeer {
+        std::string address, client;
+        long long downloadRate = 0, uploadRate = 0;
+        long long downloaded = 0, uploaded = 0;
+        long long progress = 0;
+        bool seed = false;
+    };
     struct DownloadTask {
         std::string id, status, name;
         std::string kind;               // bt / http
@@ -83,6 +90,7 @@ public:
         long long uploadLimit = 0;
         long long createdAt = 0, startedAt = 0, finishedAt = 0, updatedAt = 0;
         std::vector<std::string> trackers;
+        std::vector<DownloadPeer> peers;
         int peersCount = 0;
     };
 
