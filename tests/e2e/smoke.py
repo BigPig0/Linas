@@ -5297,6 +5297,74 @@ def main():
             finally:
                 file_srv.stop()
 
+        # 通用下载导入：扫描云端目录中的种子并原地续传
+        def bencode(v):
+            if isinstance(v, int):
+                return b"i%de" % v
+            if isinstance(v, str):
+                v = v.encode("utf-8")
+            if isinstance(v, bytes):
+                return b"%d:%s" % (len(v), v)
+            if isinstance(v, dict):
+                out = b"d"
+                for k in sorted(v):
+                    out += bencode(k) + bencode(v[k])
+                return out + b"e"
+            raise TypeError(type(v))
+
+        import_dir = os.path.join(work, "import_dir")
+        os.makedirs(import_dir, exist_ok=True)
+        import_data = b"\0" * 1024
+        with open(os.path.join(import_dir, "sample.bin"), "wb") as fh:
+            fh.write(import_data)
+        import_torrent = bencode({
+            "announce": "http://127.0.0.1:1/announce",
+            "info": {"name": "sample.bin", "length": len(import_data),
+                     "piece length": 16384,
+                     "pieces": hashlib.sha1(import_data).digest()},
+        })
+        with open(os.path.join(import_dir, "sample.torrent"), "wb") as fh:
+            fh.write(import_torrent)
+        code, body, _ = http("GET", base + "/api/downloads/import/apps", token=token)
+        apps = json.loads(body).get("apps", []) if code == 200 else []
+        check(code == 200 and any(a.get("id") == "qbittorrent" for a in apps),
+              "下载导入探测常用应用（%d 个）" % len(apps))
+        code, body, _ = http("POST", base + "/api/downloads/import/scan", token=token,
+                             data={"dir": import_dir})
+        scan = json.loads(body) if code == 200 else {}
+        items = scan.get("items", [])
+        sample = next((it for it in items if it.get("name") == "sample.bin"), None)
+        check(code == 200 and sample is not None and sample.get("hasResume") is False,
+              "通用导入扫描目录内 .torrent（%d 项）" % len(items))
+        code, _, _ = http("POST", base + "/api/downloads/import", token=token,
+                          data={"dir": import_dir})
+        check(code == 400, "无备份种子且未指定种子/磁力时拒绝（%d）" % code)
+        code, body, _ = http("POST", base + "/api/downloads/import", token=token,
+                             data={"dir": import_dir,
+                                   "hashes": [sample["hash"]] if sample else []})
+        results = json.loads(body).get("results", []) if code == 200 else []
+        check(code == 200 and results and results[0].get("ok") is True,
+              "通用导入所选种子并原地续传（%s）"
+              % (results[0].get("error") if results else code))
+        if results and results[0].get("ok"):
+            tid = results[0].get("id")
+            check(http("DELETE", base + "/api/downloads/%d" % tid, token=token)[0] == 200,
+                  "清理导入下载任务")
+            check(os.path.exists(os.path.join(import_dir, "sample.bin")),
+                  "导入任务不移动原目录数据")
+        # 目录无备份种子时：用云端种子（base64）原地导入
+        empty_dir = os.path.join(work, "import_empty")
+        os.makedirs(empty_dir, exist_ok=True)
+        code, body, _ = http("POST", base + "/api/downloads/import", token=token,
+                             data={"dir": empty_dir,
+                                   "torrent": base64.b64encode(import_torrent).decode()})
+        results2 = json.loads(body).get("results", []) if code == 200 else []
+        check(code == 200 and results2 and results2[0].get("ok") is True,
+              "无备份种子时使用云端种子导入（%s）"
+              % (results2[0].get("error") if results2 else code))
+        if results2 and results2[0].get("ok"):
+            http("DELETE", base + "/api/downloads/%d" % results2[0].get("id"), token=token)
+
         # 在线预览（inline）与目录分享
         if local_mount:
             lmid = local_mount["id"]
@@ -6161,9 +6229,12 @@ def main():
         sftp_log.close()
         smb_log.close()
         if FAILED:
-            print("\n---- share.log (tail) ----")
-            print(open(os.path.join(work, "share.log"), encoding="utf-8",
-                       errors="replace").read()[-3000:])
+            for log_name in ("ftp.log", "sftp.log", "smb.log"):
+                log_path = os.path.join(work, log_name)
+                if os.path.exists(log_path):
+                    print("\n---- " + log_name + " (tail) ----")
+                    print(open(log_path, encoding="utf-8",
+                               errors="replace").read()[-3000:])
             print("---- web.log (tail) ----")
             print(open(os.path.join(work, "web.log"), encoding="utf-8",
                        errors="replace").read()[-3000:])

@@ -424,6 +424,9 @@ bool ResolveRoot(const User& user, const std::string& key,
 | GET | `/api/downloads/session` | 管理员 | 全局会话状态：版本、端口、DHT/PEX/LSD、全局限速、连接数 |
 | POST | `/api/downloads/session` | 管理员 | 修改全局限速 / 备用限速 / DHT 开关（端口需重启） |
 | POST | `/api/downloads/session/port-test` | 管理员 | BT 可连接性检测：观测外部地址（external_ip_alert）、UPnP/NAT-PMP 映射结果、DHT 路由表节点数 → `{listenPort,externalIp,lanIps,nat:public\|nat\|cgnat\|unknown,upnpLog,dhtNodes,dht,advice}`。`nat=public` 公网直连；`nat=nat` 需在路由器转发 `listenPort` 的 TCP+UDP；`nat=cgnat` 运营商大内网（转发无效，只能靠 DHT/PEX 主动连接） |
+| GET | `/api/downloads/import/apps` | 管理员 | 探测 qBittorrent / Transmission / Deluge 的默认备份目录（`BT_backup` / `torrents` / `state`）与配置文件中的下载目录 |
+| POST | `/api/downloads/import/scan` | 管理员 | 通用导入扫描 `{dir}` 或 `{app}` → `{dir,dataDir,items:[{hash,infoHash,name,totalBytes,haveBytes,savePath,fileCount,hasResume,error}]}`；任意 `.torrent` 均可列出，有同名 `.fastresume` 时读取进度与数据目录 |
+| POST | `/api/downloads/import` | 管理员 | 通用原地导入 `{dir,dataDir?,hashes?,torrent?,source?}`：所选条目有 fastresume 走保留原位，否则用 seed 所在目录/`dataDir` 作为外部数据目录；无选中条目时必须提供云端 `.torrent`（base64）或磁力地址；数据目录缺省 `dataDir` 或 `dir` |
 | POST | `/api/downloads/qb/scan` | 管理员 | 扫描 qBittorrent `BT_backup` 目录 `{dir}`（支持 `~` 开头）→ `{items:[{hash,name,totalBytes,haveBytes,savePath,fileCount,error}]}`（需成对的 `<hash>.torrent` + `<hash>.fastresume`） |
 | POST | `/api/downloads/qb/import` | 管理员 | 导入所选 qB 任务 `{dir,hashes:[≤64],destRoot,destPath,keepInPlace?}` → `{results:[{hash,ok,id,name,error}]}`。`keepInPlace=true`（默认）：数据保留在 qB 原目录原地校验续传，完成后原地标记（不移动）；`false`：把任务文件按 fastresume 推导的清单同盘移动到暂存区（跨盘报错）。导入前需停止 qBittorrent |
 | POST | `/api/downloads` | 登录 | 新建任务（见 8.3）；管理员可附 `btDataDir`（已下载数据目录，支持 `~`）：BT 任务直接在该目录校验/续传（无 fastresume 也可，libtorrent 自动重校验已有文件；options_json 标记 externalDataDir，完成/删除不动该目录） |

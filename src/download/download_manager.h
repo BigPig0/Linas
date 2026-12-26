@@ -114,13 +114,22 @@ public:
 
     /** 扫描结果条目（BT_backup 里一对 .torrent + .fastresume）。 */
     struct QbScanItem {
-        std::string hash;        // info-hash hex（文件名主干）
+        std::string hash;        // 文件名主干（导入 key）
+        std::string infoHash;    // 种子真实 info-hash
         std::string name;
         int64_t     totalBytes = 0;
         int64_t     haveBytes = 0;
-        std::string savePath;    // qB 的 save_path（数据目录）
+        std::string savePath;    // 数据目录（qB fastresume 的 save_path / 应用默认下载目录 / 所选目录）
         int         fileCount = 0;
+        bool        hasResume = false;   // 存在可解析的 libtorrent fastresume
         std::string error;       // 非空 = 该条目不可导入
+    };
+    struct ImportApp {
+        std::string id;
+        std::string name;
+        std::string dir;         // 第一个存在的备份/种子目录
+        std::string dataDir;     // 应用默认下载目录（可空）
+        std::vector<std::string> dirs;   // 所有存在的候选备份目录
     };
     /** 单条导入结果。 */
     struct QbImportResult {
@@ -134,6 +143,25 @@ public:
     /** 扫描 qBittorrent 的 BT_backup 目录（成对的 .torrent + .fastresume）。 */
     bool ScanQbDir(const std::string& dir, std::vector<QbScanItem>& out,
                    std::string& error);
+    /** 探测本机常见下载工具（qBittorrent/Transmission/Deluge）的备份目录。 */
+    std::vector<ImportApp> DetectImportApps() const;
+    /** 通用导入扫描：目录内任意 .torrent；有同名 .fastresume 则读出进度与数据目录。
+     *  dataDir 非空时用作无 fastresume 种子的数据目录（应用默认下载目录）。 */
+    bool ScanImportDir(const std::string& dir, const std::string& dataDir,
+                       std::vector<QbScanItem>& out, std::string& error);
+    /** 通用导入（管理员）：沿用所选目录原地下载（externalDataDir）。
+     *  keys 非空：导入扫描目录内所选条目（有 fastresume 走 qB 保留原位；
+     *  否则用 seed 所在目录/dataDir 作为数据目录）；无 keys 时必须给
+     *  torrentBase64 或 magnet，数据目录为 dataDir（空则 dir）。 */
+    bool ImportGeneric(const User& user, const std::string& dir,
+                       const std::string& dataDir,
+                       const std::vector<std::string>& keys,
+                       const std::string& torrentBase64,
+                       const std::string& magnet,
+                       const std::string& destRoot,
+                       const std::string& destPath,
+                       std::vector<QbImportResult>& results,
+                       std::string& error);
     /**
      * 导入所选 qB 任务（复用原 fastresume 续传）。要求 qBittorrent 已停止。
      * keepInPlace=false：把 save_path 下该任务的文件移动到新任务暂存目录

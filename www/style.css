@@ -2891,3 +2891,22 @@ html[data-mode="dark"] #spTimeline .sp-rail-line { background: rgba(255,255,255,
 @media (max-width: 720px) {
   .vpath-grid { grid-template-columns: 1fr; }
 }
+
+/* 新建下载弹框：下载 / 导入 两个 tab */
+.dl-create-tabs { display: flex; gap: 4px; margin: 2px 0 14px;
+  border-bottom: 1px solid var(--line); }
+.dl-create-tab { padding: 8px 16px; border: 0; border-radius: 8px 8px 0 0;
+  background: transparent; color: var(--muted); font-size: 14px;
+  border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.dl-create-tab:hover { color: var(--text); background: var(--bg-soft); }
+.dl-create-tab.active { color: var(--accent); border-bottom-color: var(--accent);
+  font-weight: 600; }
+.dl-pane[hidden] { display: none; }
+.dl-import { display: flex; flex-direction: column; gap: 10px; }
+.dl-import-apps { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.download-dialog .dl-import textarea { width: 100%; margin-top: 4px; }
+.download-dialog .dl-import .dl-file-row { margin-bottom: 0; }
+.cloud-file-list { max-height: 46vh; overflow-y: auto; }
+.cloud-file-item { display: flex; align-items: center; justify-content: space-between; }
+.download-dialog .dl-qb-dir { flex: 1; min-width: 0; }
+.download-dialog .dl-import .dl-qb-table { max-height: 240px; overflow-y: auto; }

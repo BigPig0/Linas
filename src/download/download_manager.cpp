@@ -919,8 +919,67 @@ CDownloadManager::CreateResult CDownloadManager::CreateTask(const User& user,
 
 /*==================== qBittorrent 任务导入（管理员） ====================*/
 
-bool CDownloadManager::ScanQbDir(const std::string& dir,
-                                 std::vector<QbScanItem>& out, std::string& error) {
+namespace {
+
+std::string ExpandTildePath(std::string path) {
+    if(path.rfind("~/", 0) == 0) {
+        const char* home = getenv("HOME");
+        if(home && *home) path = std::string(home) + path.substr(1);
+    }
+    return path;
+}
+
+std::string HomeDirPath() {
+    const char* home = getenv("HOME");
+    return (home && *home) ? std::string(home) : std::string();
+}
+
+bool ReadTextFileSmall(const fs::path& path, std::string& out) {
+    std::ifstream in(path, std::ios::binary);
+    if(!in) return false;
+    out.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    return true;
+}
+
+/** 从 settings.json / core.conf 文本中取一个字符串值（"key": "value" 或 "key": value）。 */
+std::string ExtractQuotedValue(const std::string& text, const std::string& key) {
+    const std::string needle = "\"" + key + "\"";
+    size_t pos = text.find(needle);
+    if(pos == std::string::npos) return std::string();
+    pos = text.find(':', pos + needle.size());
+    if(pos == std::string::npos) return std::string();
+    ++pos;
+    while(pos < text.size() && (text[pos] == ' ' || text[pos] == '\t' || text[pos] == '\n'))
+        ++pos;
+    if(pos >= text.size() || text[pos] != '"') return std::string();
+    ++pos;
+    std::string out;
+    while(pos < text.size() && text[pos] != '"') {
+        if(text[pos] == '\\' && pos + 1 < text.size()) { ++pos; out.push_back(text[pos]); }
+        else out.push_back(text[pos]);
+        ++pos;
+    }
+    return out;
+}
+
+std::string JsonStringOf(const fs::path& path, const std::string& key) {
+    std::string text;
+    if(!ReadTextFileSmall(path, text)) return std::string();
+    cJSON* root = cJSON_Parse(text.c_str());
+    if(root == nullptr)
+        return ExtractQuotedValue(text, key);
+    cJSON* item = cJSON_GetObjectItemCaseSensitive(root, key.c_str());
+    std::string value;
+    if(cJSON_IsString(item) && item->valuestring != nullptr)
+        value = item->valuestring;
+    cJSON_Delete(root);
+    return value;
+}
+
+} // namespace
+
+bool CDownloadManager::ScanImportDir(const std::string& dir, const std::string& dataDir,
+                                     std::vector<QbScanItem>& out, std::string& error) {
     out.clear();
     error.clear();
     if(!m_btAvailable || m_bt == nullptr) {
@@ -928,45 +987,248 @@ bool CDownloadManager::ScanQbDir(const std::string& dir,
         return false;
     }
     std::error_code ec;
-    std::string expanded = dir;
-    if(expanded.rfind("~/", 0) == 0) {
-        const char* home = getenv("HOME");
-        if(home && *home) expanded = std::string(home) + expanded.substr(1);
-    }
+    const std::string expanded = ExpandTildePath(dir);
     const fs::path base(expanded);
     if(!fs::is_directory(base, ec)) {
         error = "目录不存在: " + expanded;
         return false;
     }
+    const std::string effectiveDataDir = dataDir.empty() ? expanded : ExpandTildePath(dataDir);
+    std::vector<fs::path> torrents;
     for(fs::directory_iterator it(base, ec), end; it != end; it.increment(ec)) {
         if(ec) break;
         const std::string name = it->path().filename().string();
-        // 只认 <hash>.torrent；跳过 .fastresume 与其残片（qB 崩溃遗留 .wbXXXX 等）
         if(name.size() < 8 || name.substr(name.size() - 8) != ".torrent")
             continue;
+        torrents.push_back(it->path());
+    }
+    std::sort(torrents.begin(), torrents.end());
+    for(const auto& torrent : torrents) {
         QbScanItem item;
-        item.hash = it->path().stem().string();
+        item.hash = torrent.stem().string();
         CBtEngine::TorrentMeta meta;
-        if(!m_bt->InspectTorrent(it->path().string(), meta, item.error)) {
+        if(!m_bt->InspectTorrent(torrent.string(), meta, item.error)) {
             out.push_back(item);
             continue;
         }
         item.name = meta.name;
+        item.infoHash = meta.infoHash;
         item.totalBytes = meta.totalBytes;
         item.fileCount = meta.fileCount;
+        item.savePath = effectiveDataDir;
         const fs::path resume = base / (item.hash + ".fastresume");
         if(fs::exists(resume, ec)) {
             CBtEngine::QbResumeInfo info;
-            if(m_bt->InspectResume(resume.string(), it->path().string(),
-                                   info, item.error)) {
+            if(m_bt->InspectResume(resume.string(), torrent.string(), info, item.error)) {
+                item.hasResume = true;
                 item.haveBytes = info.haveBytes;
                 item.savePath = info.savePath;
             }
-        } else {
-            item.error = "缺少 fastresume（无法续传）";
         }
         out.push_back(item);
     }
+    return true;
+}
+
+bool CDownloadManager::ScanQbDir(const std::string& dir,
+                                 std::vector<QbScanItem>& out, std::string& error) {
+    if(!ScanImportDir(dir, std::string(), out, error))
+        return false;
+    for(auto& item : out) {
+        if(item.error.empty() && !item.hasResume) {
+            item.error = "缺少 fastresume（无法续传）";
+            item.savePath.clear();
+        }
+    }
+    return true;
+}
+
+std::vector<CDownloadManager::ImportApp> CDownloadManager::DetectImportApps() const {
+    std::vector<ImportApp> apps;
+    const std::string home = HomeDirPath();
+    std::error_code ec;
+    auto addExisting = [&ec](std::vector<std::string>& dirs, const fs::path& p) {
+        if(p.empty() || !fs::is_directory(p, ec)) return;
+        const std::string text = p.string();
+        if(std::find(dirs.begin(), dirs.end(), text) == dirs.end())
+            dirs.push_back(text);
+    };
+    auto finish = [](ImportApp app) {
+        if(!app.dirs.empty()) app.dir = app.dirs.front();
+        return app;
+    };
+    if(!home.empty()) {
+        ImportApp qb;
+        qb.id = "qbittorrent";
+        qb.name = "qBittorrent";
+        for(const char* rel : {"/.local/share/qBittorrent/BT_backup",
+                               "/.config/qBittorrent/BT_backup",
+                               "/snap/qbittorrent/current/.config/qBittorrent/BT_backup",
+                               "/.var/app/org.qbittorrent.qBittorrent/data/qBittorrent/BT_backup"})
+            addExisting(qb.dirs, fs::path(home + rel));
+        apps.push_back(finish(qb));
+
+        ImportApp tr;
+        tr.id = "transmission";
+        tr.name = "Transmission";
+        for(const char* rel : {"/.config/transmission/torrents",
+                               "/.config/transmission-daemon/torrents",
+                               "/.var/app/org.transmissionbt.Transmission/config/transmission/torrents"})
+            addExisting(tr.dirs, fs::path(home + rel));
+        {
+            const char* rel = "/.config/transmission/settings.json";
+            std::string value = JsonStringOf(fs::path(home + rel), "download-dir");
+            if(value.empty())
+                value = JsonStringOf(fs::path(home + "/.config/transmission-daemon/settings.json"),
+                                     "download-dir");
+            tr.dataDir = value.empty() ? (fs::path(home) / "Downloads").string()
+                                       : ExpandTildePath(value);
+        }
+        apps.push_back(finish(tr));
+
+        ImportApp dl;
+        dl.id = "deluge";
+        dl.name = "Deluge";
+        for(const char* rel : {"/.config/deluge/state",
+                               "/.var/app/org.deluge_torrent.deluge/config/deluge/state"})
+            addExisting(dl.dirs, fs::path(home + rel));
+        {
+            std::string text, value;
+            const fs::path conf = fs::path(home) / ".config/deluge/core.conf";
+            if(ReadTextFileSmall(conf, text))
+                value = ExtractQuotedValue(text, "download_location");
+            dl.dataDir = value.empty() ? (fs::path(home) / "Downloads").string()
+                                       : ExpandTildePath(value);
+        }
+        apps.push_back(finish(dl));
+    }
+    return apps;
+}
+
+bool CDownloadManager::ImportGeneric(const User& user, const std::string& dir,
+                                     const std::string& dataDir,
+                                     const std::vector<std::string>& keys,
+                                     const std::string& torrentBase64,
+                                     const std::string& magnet,
+                                     const std::string& destRootIn,
+                                     const std::string& destPathIn,
+                                     std::vector<QbImportResult>& results,
+                                     std::string& error) {
+    results.clear();
+    error.clear();
+    if(!m_btAvailable || m_bt == nullptr) {
+        error = "BT 未启用";
+        return false;
+    }
+    if(!Enabled()) {
+        error = "离线下载未启用";
+        return false;
+    }
+    const std::string expandedDir = ExpandTildePath(dir);
+    std::error_code ec;
+    if(!fs::is_directory(fs::path(expandedDir), ec)) {
+        error = "目录不存在: " + expandedDir;
+        return false;
+    }
+    std::string destRoot = Trim(destRootIn);
+    std::string destPath = NormalizeRel(destPathIn);
+    if(destRoot.empty()) {
+        const std::vector<DownloadRoot> roots = Roots(user);
+        for(const auto& root : roots) {
+            if(root.writable && root.key == "@private") { destRoot = root.key; break; }
+        }
+        if(destRoot.empty()) {
+            for(const auto& root : roots) {
+                if(root.writable) { destRoot = root.key; break; }
+            }
+        }
+        if(destRoot.empty()) {
+            error = "没有可用的目标位置";
+            return false;
+        }
+    }
+    if(!keys.empty()) {
+        std::vector<QbScanItem> items;
+        if(!ScanImportDir(expandedDir, dataDir, items, error))
+            return false;
+        std::map<std::string, QbScanItem> byKey;
+        for(const auto& item : items)
+            byKey[item.hash] = item;
+        for(const auto& key : keys) {
+            QbImportResult result;
+            result.hash = key;
+            auto it = byKey.find(key);
+            if(it == byKey.end()) {
+                result.error = "未找到对应种子";
+                results.push_back(result);
+                continue;
+            }
+            const QbScanItem& item = it->second;
+            result.name = item.name;
+            if(!item.error.empty()) {
+                result.error = item.error;
+                results.push_back(result);
+                continue;
+            }
+            if(item.hasResume) {
+                std::vector<QbImportResult> sub;
+                std::string subError;
+                if(!ImportQbTasks(user, expandedDir, {key}, destRoot, destPath, true,
+                                  sub, subError)) {
+                    result.error = subError.empty() ? "导入失败" : subError;
+                    results.push_back(result);
+                } else if(!sub.empty()) {
+                    results.insert(results.end(), sub.begin(), sub.end());
+                } else {
+                    results.push_back(result);
+                }
+                continue;
+            }
+            std::string content;
+            const fs::path torrentPath = fs::path(expandedDir) / (key + ".torrent");
+            if(!ReadTextFileSmall(torrentPath, content)) {
+                result.error = "读取种子文件失败";
+                results.push_back(result);
+                continue;
+            }
+            CDownloadManager::CreateRequest req;
+            req.kind = "bt";
+            req.torrentBase64 = crypto::Base64::Encode(content);
+            req.destRoot = destRoot;
+            req.destPath = destPath;
+            req.btDataDir = dataDir.empty() ? expandedDir : ExpandTildePath(dataDir);
+            int64_t id = 0;
+            std::string createError;
+            const CreateResult cr = CreateTask(user, req, id, createError);
+            result.ok = cr == CreateResult::Ok;
+            result.id = id;
+            if(!result.ok)
+                result.error = createError.empty() ? "导入失败" : createError;
+            results.push_back(result);
+        }
+        return true;
+    }
+    if(torrentBase64.empty() && magnet.empty()) {
+        error = "请选择种子文件或填写磁力地址";
+        return false;
+    }
+    CDownloadManager::CreateRequest req;
+    req.kind = "bt";
+    req.torrentBase64 = torrentBase64;
+    req.source = magnet;
+    req.destRoot = destRoot;
+    req.destPath = destPath;
+    req.btDataDir = dataDir.empty() ? expandedDir : ExpandTildePath(dataDir);
+    int64_t id = 0;
+    QbImportResult result;
+    std::string createError;
+    const CreateResult cr = CreateTask(user, req, id, createError);
+    result.ok = cr == CreateResult::Ok;
+    result.id = id;
+    result.name = torrentBase64.empty() ? "magnet" : "torrent";
+    if(!result.ok)
+        result.error = createError.empty() ? "导入失败" : createError;
+    results.push_back(result);
     return true;
 }
 
@@ -1741,13 +2003,17 @@ bool CDownloadManager::ApplyBtMetadata(DownloadTask& task,
         files.push_back(entry);
     }
 
-    // 配额 / 磁盘余量：拿到种子总大小后再查一次
-    fs::path targetDir;
-    if(!EnsureDestDir(task, targetDir, error))
-        return false;
-    if(task.destRoot == "@private" && m_auth != nullptr
-       && !m_auth->CheckUserQuota(task.owner, snapshot.totalBytes, error)) {
-        return false;
+    // 配额 / 磁盘余量：拿到种子总大小后再查一次。
+    // 外部数据目录（原地续传/导入）不占用目标根配额，也不需要建目标目录。
+    const bool externalDir = OptionBool(task.optionsJson, "externalDataDir", false);
+    if(!externalDir) {
+        fs::path targetDir;
+        if(!EnsureDestDir(task, targetDir, error))
+            return false;
+        if(task.destRoot == "@private" && m_auth != nullptr
+           && !m_auth->CheckUserQuota(task.owner, snapshot.totalBytes, error)) {
+            return false;
+        }
     }
 
     if(!m_store->UpdateMetadata(task.id, snapshot.infoHash, name, snapshot.totalBytes)) {

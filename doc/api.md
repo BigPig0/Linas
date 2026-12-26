@@ -298,6 +298,9 @@ WebDAV 不使用 `/api/*` 和 Bearer 令牌，入口为 `http://<主机>:<Web端
 | GET | `/api/downloads/roots` | 登录 | 可落位根目录与下载能力探测 |
 | GET/POST | `/api/downloads/session` | 管理员 | BT session 配置读取/更新 |
 | POST | `/api/downloads/session/port-test` | 管理员 | BT 端口连通性检测 |
+| GET | `/api/downloads/import/apps` | 管理员 | 探测本机下载工具（qBittorrent / Transmission / Deluge）的备份目录与默认下载目录 |
+| POST | `/api/downloads/import/scan` | 管理员 | 通用导入扫描 `{dir}` 或 `{app}`：返回目录内 `.torrent`（有同名 `.fastresume` 时带进度与数据目录）及建议数据目录 `dataDir` |
+| POST | `/api/downloads/import` | 管理员 | 通用原地导入 `{dir,dataDir?,hashes?,torrent?,source?}`：所选条目沿用各自数据目录；无备份种子时用云端种子 base64 或磁力地址，数据目录为 `dataDir`（缺省 `dir`），任务标记 `externalDataDir` 原地续传 |
 | POST | `/api/downloads/qb/scan` | 管理员 | 扫描 qBittorrent `BT_backup` 目录 |
 | POST | `/api/downloads/qb/import` | 管理员 | 导入 qBittorrent 任务 |
 | GET/POST | `/api/files/activity` | 登录 | 文件活动记录 |
