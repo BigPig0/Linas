@@ -10677,7 +10677,14 @@ private:
         dlSource_.reset();
         dlTorrentPath_.clear();
         dlDestBox_.reset();
-        dlSubDir_.reset();
+        dlPickSeq_++;
+        dlPickPath_.clear();
+        dlRootIndex_ = -1;
+        dlPickList_.reset();
+        dlCrumbHost_.reset();
+        dlCurrentText_.reset();
+        dlUpBtn_.reset();
+        dlRefreshBtn_.reset();
         dlError_.reset();
         dlTorrentLabel_.reset();
         dlSubmitBtn_.reset();
@@ -10723,7 +10730,7 @@ private:
         auto scroll = std::make_shared<ScrollViewer>();
         scroll->setVerticalScrollBarVisibility(ScrollBarVisibility::Auto);
         scroll->setHorizontalScrollBarVisibility(ScrollBarVisibility::Disabled);
-        scroll->setMaxHeight(680.0f);
+        scroll->setMaxHeight(560.0f);
         auto col = std::make_shared<StackPanel>();
         col->setOrientation(Orientation::Vertical);
         col->setSpacing(10.0f);
@@ -10845,9 +10852,70 @@ private:
         }
         dlDestBox_->setSelectedIndex(firstWritable);
         col->add(std::static_pointer_cast<Element>(dlDestBox_));
-        dlSubDir_ = std::make_shared<TextBox>();
-        dlSubDir_->setPlaceholderText("目标子目录（可选，如 movies/2024）");
-        col->add(std::static_pointer_cast<Element>(dlSubDir_));
+
+        // ---- 目标目录选择器（对齐 web：上一级/面包屑/刷新 + 子文件夹列表 + 将保存到）----
+        auto browse = std::make_shared<Border>();
+        browse->setBackground(Color::fromRgb(0xFFFFFF));
+        browse->setBorderBrush(Color::fromRgb(0xE5E7EB));
+        browse->setBorderThickness(Thickness(1.0f));
+        browse->setCornerRadius(8.0f);
+        auto bcol = std::make_shared<StackPanel>();
+        bcol->setOrientation(Orientation::Vertical);
+        bcol->setSpacing(0.0f);
+        auto pathBar = std::make_shared<Grid>();
+        pathBar->columns({GridLength::Auto, GridLength::Star(1), GridLength::Auto});
+        pathBar->setColumnSpacing(6.0f);
+        pathBar->setPadding(Thickness(8.0f, 6.0f, 8.0f, 6.0f));
+        dlUpBtn_ = MakePlainBtn("↑", [self = shared_from_this()] { self->DlPickerGoUp(); });
+        dlUpBtn_->setWidth(32.0f);
+        dlUpBtn_->setHeight(30.0f);
+        dlUpBtn_->setPadding(Thickness(0.0f));
+        Grid::setColumn(dlUpBtn_.get(), 0);
+        pathBar->add(std::static_pointer_cast<Element>(dlUpBtn_));
+        dlCrumbHost_ = std::make_shared<StackPanel>();
+        dlCrumbHost_->setOrientation(Orientation::Horizontal);
+        dlCrumbHost_->setSpacing(2.0f);
+        dlCrumbHost_->setVerticalAlignment(VerticalAlignment::Center);
+        Grid::setColumn(dlCrumbHost_.get(), 1);
+        pathBar->add(std::static_pointer_cast<Element>(dlCrumbHost_));
+        dlRefreshBtn_ = MakePlainBtn("⟳", [self = shared_from_this()] {
+            self->DlPickerReload();
+        });
+        dlRefreshBtn_->setWidth(32.0f);
+        dlRefreshBtn_->setHeight(30.0f);
+        dlRefreshBtn_->setPadding(Thickness(0.0f));
+        Grid::setColumn(dlRefreshBtn_.get(), 2);
+        pathBar->add(std::static_pointer_cast<Element>(dlRefreshBtn_));
+        auto pathWrap = std::make_shared<Border>();
+        pathWrap->setBackground(Color::fromRgb(0xF5F5F4));
+        pathWrap->setCornerRadius(7.0f);
+        pathWrap->setMargin(Thickness(5.0f, 5.0f, 5.0f, 0.0f));
+        pathWrap->setChild(std::static_pointer_cast<Element>(pathBar));
+        bcol->add(std::static_pointer_cast<Element>(pathWrap));
+        auto listBox = std::make_shared<Border>();
+        listBox->setHeight(150.0f);
+        listBox->setPadding(Thickness(8.0f, 6.0f, 8.0f, 6.0f));
+        dlPickList_ = std::make_shared<StackPanel>();
+        dlPickList_->setOrientation(Orientation::Vertical);
+        dlPickList_->setSpacing(0.0f);
+        auto listScroll = std::make_shared<ScrollViewer>();
+        listScroll->setVerticalScrollBarVisibility(ScrollBarVisibility::Auto);
+        listScroll->setHorizontalScrollBarVisibility(ScrollBarVisibility::Disabled);
+        listScroll->setContent(std::static_pointer_cast<Element>(dlPickList_));
+        listBox->setChild(std::static_pointer_cast<Element>(listScroll));
+        bcol->add(std::static_pointer_cast<Element>(listBox));
+        browse->setChild(std::static_pointer_cast<Element>(bcol));
+        col->add(std::static_pointer_cast<Element>(browse));
+        dlCurrentText_ = MakeText("", 12, Color::fromRgb(0x374151));
+        dlCurrentText_->setTextWrapping(render::TextWrapping::NoWrap);
+        dlCurrentText_->setTextTrimming(render::TextTrimming::CharacterEllipsis);
+        col->add(std::static_pointer_cast<Element>(dlCurrentText_));
+        dlDestBox_->SelectionChanged += [this](Object&, EventArgs&) {
+            if (!dlDestBox_ || !dlPickList_) return;
+            DlPickerSetRoot(dlDestBox_->selectedIndex());
+        };
+        dlRootIndex_ = -1;
+        DlPickerSetRoot(firstWritable);
 
         // 高级选项折叠
         dlOptsToggle_ = MakePlainBtn("▸ 下载选项（限速 / 做种 / 高级）",
@@ -10931,6 +10999,190 @@ private:
         dlModal_ = overlay;
         rootGrid->add(std::static_pointer_cast<Element>(overlay));
         if (dlSource_) FocusManager::setFocus(dlSource_.get());
+    }
+
+    // ---- 新建下载：目标目录选择器 ----
+    std::shared_ptr<Button> MakeLinkBtn(const std::string& text, std::function<void()> onClick) {
+        auto b = MakeBtn(text, std::move(onClick));
+        b->setHeight(24.0f);
+        b->setPadding(Thickness(3.0f, 0.0f, 3.0f, 0.0f));
+        b->setBackground(Color::fromArgb(0x00FFFFFF));
+        b->setBorderThickness(Thickness(0.0f));
+        b->setForeground(Color::fromRgb(0x2563EB));
+        b->setFontSize(12.0f);
+        return b;
+    }
+
+    void DlRenderCurrent() {
+        if (!dlCurrentText_) return;
+        if (dlRootIndex_ < 0 || dlRootIndex_ >= static_cast<int>(roots_.size())) {
+            dlCurrentText_->setText("");
+            return;
+        }
+        const std::string label = roots_[static_cast<size_t>(dlRootIndex_)].label.empty()
+            ? roots_[static_cast<size_t>(dlRootIndex_)].key
+            : roots_[static_cast<size_t>(dlRootIndex_)].label;
+        std::string text = "将保存到： " + label;
+        std::istringstream in(dlPickPath_);
+        std::string part;
+        while (std::getline(in, part, '/'))
+            if (!part.empty()) text += " / " + part;
+        dlCurrentText_->setText(text);
+    }
+
+    void DlRenderCrumb() {
+        if (!dlCrumbHost_) return;
+        dlCrumbHost_->clear();
+        if (dlRootIndex_ < 0 || dlRootIndex_ >= static_cast<int>(roots_.size())) return;
+        const std::string label = roots_[static_cast<size_t>(dlRootIndex_)].label.empty()
+            ? roots_[static_cast<size_t>(dlRootIndex_)].key
+            : roots_[static_cast<size_t>(dlRootIndex_)].label;
+        dlCrumbHost_->add(std::static_pointer_cast<Element>(MakeLinkBtn(label, [this] {
+            DlPickerLoad("");
+        })));
+        std::string acc;
+        std::istringstream in(dlPickPath_);
+        std::string part;
+        while (std::getline(in, part, '/')) {
+            if (part.empty()) continue;
+            acc = acc.empty() ? part : acc + "/" + part;
+            auto sep = MakeMuted("›", 12);
+            sep->setVerticalAlignment(VerticalAlignment::Center);
+            dlCrumbHost_->add(std::static_pointer_cast<Element>(sep));
+            const std::string target = acc;
+            dlCrumbHost_->add(std::static_pointer_cast<Element>(
+                MakeLinkBtn(part, [this, target] { DlPickerLoad(target); })));
+        }
+    }
+
+    void DlShowPickMsg(const std::string& text, bool error = false) {
+        if (!dlPickList_) return;
+        dlPickList_->clear();
+        auto tb = MakeText(text, 12,
+                           Color::fromRgb(error ? 0xD93025 : 0x8A8A8A));
+        tb->setHorizontalAlignment(HorizontalAlignment::Center);
+        tb->setMargin(Thickness(8.0f, 40.0f, 8.0f, 8.0f));
+        dlPickList_->add(std::static_pointer_cast<Element>(tb));
+    }
+
+    void DlPickerSetRoot(int idx) {
+        if (idx < 0 || idx >= static_cast<int>(roots_.size())) {
+            dlRootIndex_ = -1;
+            DlRenderCrumb();
+            DlRenderCurrent();
+            return;
+        }
+        dlRootIndex_ = idx;
+        dlPickPath_.clear();
+        if (!roots_[static_cast<size_t>(idx)].writable) {
+            dlPickSeq_++;
+            DlRenderCrumb();
+            DlRenderCurrent();
+            if (dlUpBtn_) dlUpBtn_->setIsEnabled(false);
+            DlShowPickMsg("该位置只读，请选择其它保存位置", true);
+            return;
+        }
+        DlPickerLoad("");
+    }
+
+    void DlPickerReload() {
+        if (dlRootIndex_ >= 0) DlPickerLoad(dlPickPath_);
+    }
+
+    void DlPickerGoUp() {
+        if (dlPickPath_.empty()) return;
+        const size_t pos = dlPickPath_.find_last_of('/');
+        DlPickerLoad(pos == std::string::npos ? std::string() : dlPickPath_.substr(0, pos));
+    }
+
+    void DlPickerLoad(const std::string& rel) {
+        if (dlRootIndex_ < 0 || dlRootIndex_ >= static_cast<int>(roots_.size())) return;
+        dlPickPath_ = rel;
+        DlRenderCrumb();
+        DlRenderCurrent();
+        if (dlUpBtn_) dlUpBtn_->setIsEnabled(!rel.empty());
+        if (!dlPickList_) return;
+        DlShowPickMsg("加载中…");
+        const int seq = ++dlPickSeq_;
+        const std::string rootKey = roots_[static_cast<size_t>(dlRootIndex_)].key;
+        auto self = shared_from_this();
+        ShellCtx::RunAsync([self, rootKey, rel, seq] {
+            std::vector<lrd::LinasApi::FileEntry> out;
+            std::vector<lrd::LinasApi::FileEntry> dirs;
+            std::string err;
+            bool ok = true;
+            lrd::LinasApi api = self->ctx_.api();
+            if (rootKey.rfind("mount:", 0) == 0) {
+                bool ro = false;
+                const long long id = std::atoll(rootKey.c_str() + 6);
+                ok = api.mountDirList(id, rel, out, ro, err);
+            } else {
+                const std::string share = rootKey.rfind("share:", 0) == 0
+                    ? rootKey.substr(6) : std::string();
+                bool wr = false;
+                ok = api.fileList(share, rel, out, wr, err);
+            }
+            if (ok) {
+                for (auto& e : out)
+                    if (e.isDir) dirs.push_back(e);
+                std::sort(dirs.begin(), dirs.end(),
+                          [](const lrd::LinasApi::FileEntry& a,
+                             const lrd::LinasApi::FileEntry& b) {
+                              return DlLower(a.name) < DlLower(b.name);
+                          });
+            }
+            xamlui::Dispatcher::instance().beginInvoke([self, seq, ok, err, dirs, rel] {
+                if (seq != self->dlPickSeq_ || !self->dlPickList_) return;
+                if (!ok) {
+                    self->DlShowPickMsg("读取目录失败：" + err, true);
+                    return;
+                }
+                if (dirs.empty()) {
+                    self->DlShowPickMsg(rel.empty() ? "还没有子文件夹"
+                                                    : "这个目录下没有子文件夹");
+                    return;
+                }
+                self->dlPickList_->clear();
+                auto grid = std::make_shared<Grid>();
+                grid->columns({GridLength::Star(1), GridLength::Star(1)});
+                grid->setColumnSpacing(4.0f);
+                grid->setRowSpacing(2.0f);
+                for (size_t i = 0; i < dirs.size(); ++i) {
+                    const auto& d = dirs[i];
+                    const std::string child = rel.empty() ? d.name : rel + "/" + d.name;
+                    auto item = std::make_shared<Border>();
+                    item->setBackground(Color::fromRgb(0xFFFFFF));
+                    item->setCornerRadius(6.0f);
+                    item->setPadding(Thickness(6.0f, 5.0f, 6.0f, 5.0f));
+                    item->setMargin(Thickness(0.0f, 0.0f, 0.0f, 2.0f));
+                    auto row = std::make_shared<Grid>();
+                    row->columns({GridLength::Auto, GridLength::Star(1)});
+                    row->setColumnSpacing(6.0f);
+                    auto ico = std::make_shared<Border>();
+                    ico->setWidth(18.0f);
+                    ico->setHeight(13.0f);
+                    ico->setBackground(Color::fromRgb(0xFBBF24));
+                    ico->setCornerRadius(2.0f);
+                    ico->setVerticalAlignment(VerticalAlignment::Center);
+                    Grid::setColumn(ico.get(), 0);
+                    row->add(std::static_pointer_cast<Element>(ico));
+                    auto nm = MakeText(d.name, 12, Color::fromRgb(0x1F2937));
+                    nm->setTextWrapping(render::TextWrapping::NoWrap);
+                    nm->setTextTrimming(render::TextTrimming::CharacterEllipsis);
+                    nm->setVerticalAlignment(VerticalAlignment::Center);
+                    Grid::setColumn(nm.get(), 1);
+                    row->add(std::static_pointer_cast<Element>(nm));
+                    item->setChild(std::static_pointer_cast<Element>(row));
+                    item->MouseDown += [self, child](Object&, MouseEventArgs&) {
+                        self->DlPickerLoad(child);
+                    };
+                    Grid::setColumn(item.get(), static_cast<int>(i % 2));
+                    Grid::setRow(item.get(), static_cast<int>(i / 2));
+                    grid->add(std::static_pointer_cast<Element>(item));
+                }
+                self->dlPickList_->add(std::static_pointer_cast<Element>(grid));
+            });
+        }, [] {});
     }
 
     void ToggleOptsPanel() {
@@ -11089,7 +11341,7 @@ private:
                 qbValid_[i])
                 hashes.push_back(qbHashes_[i]);
         if (hashes.empty()) return;
-        std::string sub = dlSubDir_ ? dlSubDir_->text() : std::string();
+        std::string sub = dlPickPath_;
         while (!sub.empty() && (sub.front() == '/' || sub.front() == '\\')) sub.erase(sub.begin());
         while (!sub.empty() && (sub.back() == '/' || sub.back() == '\\')) sub.pop_back();
         const bool keep = !(qbMoveBox_ && qbMoveBox_->isChecked().value_or(false));
@@ -11185,7 +11437,7 @@ private:
             dlError_->setText("该位置只读，请选择其它位置");
             return;
         }
-        std::string sub = dlSubDir_ ? dlSubDir_->text() : std::string();
+        std::string sub = dlPickPath_;
         while (!sub.empty() && (sub.front() == '/' || sub.front() == '\\')) sub.erase(sub.begin());
         while (!sub.empty() && (sub.back() == '/' || sub.back() == '\\')) sub.pop_back();
         const std::string sha = DlLower(dlShaBox_ ? dlShaBox_->text() : std::string());
@@ -11335,9 +11587,15 @@ private:
     std::shared_ptr<std::vector<lrd::LinasApi::DownloadFile>> detailFiles_;
     // 弹窗
     std::shared_ptr<Grid> dlModal_, trackersOverlay_;
-    std::shared_ptr<TextBox> dlSource_, dlSubDir_, dlSeedRatioBox_, dlSeedTimeBox_,
+    std::shared_ptr<TextBox> dlSource_, dlSeedRatioBox_, dlSeedTimeBox_,
         dlDownLimitBox_, dlUpLimitBox_, dlUserAgentBox_, dlRefererBox_, dlShaBox_,
         btDataDir_, qbDirBox_;
+    std::shared_ptr<Button> dlUpBtn_, dlRefreshBtn_;
+    std::shared_ptr<StackPanel> dlCrumbHost_, dlPickList_;
+    std::shared_ptr<TextBlock> dlCurrentText_;
+    std::string dlPickPath_;
+    int dlRootIndex_ = -1;
+    int dlPickSeq_ = 0;
     std::string dlTorrentPath_, dlTorrentLabelText_;
     std::shared_ptr<TextBlock> dlTorrentLabel_, dlError_, qbError_, qbCount_;
     std::shared_ptr<ComboBox> dlDestBox_;
