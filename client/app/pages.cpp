@@ -14,6 +14,12 @@
 #include <rdcore/rdesk_session.h>
 #include <rdcore/random.h>
 #include <rdcore/path_util.h>
+#include <rdcore/config.h>
+
+#include "host_agent.h"
+#include "video_decoder.h"
+
+#include <fstream>
 
 #include <core/DispatcherQueueTimer.h>
 
@@ -47,6 +53,7 @@
 #endif
 
 #include <rdcore/log.h>
+#include <rdcore/sync_engine.h>
 
 using namespace xamlui;
 
@@ -6363,13 +6370,8 @@ std::shared_ptr<Element> MakeVideoCard(const lrd::LinasApi::VideoCardInfo& v,
     hover->setHeight(225);
     hover->setCornerRadius(6.0f);
     hover->setPadding(Thickness(10.0f));
-    {
-        auto grad = std::make_shared<LinearGradientBrush>(
-            Color::fromArgb(0x26000000), Color::fromArgb(0xD9000000));
-        grad->setStartPoint(Point(0.5f, 0.0f));
-        grad->setEndPoint(Point(0.5f, 1.0f));
-        hover->setBackgroundBrush(grad);
-    }
+    // 实色遮罩：D2D 后端对圆角 Border + 渐变画刷的 fillPath 存在崩溃，改用纯色半透明
+    hover->setBackground(Color::fromArgb(0x99000000));
     auto hoverStack = std::make_shared<StackPanel>();
     hoverStack->setOrientation(Orientation::Vertical);
     hoverStack->setSpacing(6);
@@ -7624,6 +7626,7 @@ void ShowVideos(ShellCtx& ctx) {
             pageScroll, seq, sort, genre, year, q] {
 
             if (st->loadSeq->load() != seq) return;   // 已有更新加载，丢弃旧结果
+            VideoDbg("videos ui render start seq=" + std::to_string(seq));
             st->loading = false;
             st->countText->setText("电影 " + std::to_string(*moviesN) + " · 剧集 " +
                                    std::to_string(*epsN) + " 集");
@@ -7740,6 +7743,7 @@ void ShowVideos(ShellCtx& ctx) {
                               const std::string& title, int targetView,
                               const std::vector<lrd::LinasApi::VideoCardInfo>& list) {
                 if (list.empty()) return;
+                VideoDbg("addRow begin " + title + " n=" + std::to_string(list.size()));
                 addSectionHead(title, true, [goView, targetView] { goView(targetView); });
                 auto rowScroll = std::make_shared<ScrollViewer>();
                 rowScroll->setHorizontalScrollBarVisibility(ScrollBarVisibility::Auto);
@@ -7748,7 +7752,9 @@ void ShowVideos(ShellCtx& ctx) {
                 row->setOrientation(Orientation::Horizontal);
                 row->setSpacing(12);
                 std::vector<VideoPosterRef> refs;
-                for (const auto& v : list) {
+                constexpr size_t kHomeRowMax = 6;   // 仅展示首屏一屏，其余走「查看全部」
+                for (size_t i = 0; i < list.size() && i < kHomeRowMax; ++i) {
+                    const auto& v = list[i];
                     std::weak_ptr<Image> img;
                     row->add(MakeVideoCard(v, {}, showDetail, playCard, &img));
                     refs.push_back({v.id, {}, cacheDir + "/" + std::to_string(v.id) +
@@ -7757,6 +7763,7 @@ void ShowVideos(ShellCtx& ctx) {
                 rowScroll->setContent(std::static_pointer_cast<Element>(row));
                 wireRowScroll(rowScroll);
                 st->body->add(std::static_pointer_cast<Element>(rowScroll));
+                VideoDbg("addRow end " + title);
                 startPosterLoad(std::move(refs));
             };
             auto addSeriesRow = [st, wireRowScroll, addSectionHead, goView,
@@ -7774,7 +7781,9 @@ void ShowVideos(ShellCtx& ctx) {
                 const std::string baseUrl = ctx.baseUrl;
                 const std::string token = ctx.token;
                 std::vector<VideoPosterRef> refs;
-                for (const auto& s : list) {
+                constexpr size_t kHomeRowMax = 6;
+                for (size_t i = 0; i < list.size() && i < kHomeRowMax; ++i) {
+                    const auto& s = list[i];
                     std::weak_ptr<Image> img;
                     row->add(MakeSeriesCard(
                         s, {}, [baseUrl, token, showDetail](const SeriesRow& r) {
@@ -8023,10 +8032,15 @@ void ShowVideos(ShellCtx& ctx) {
             };
 
             if (st->view == 0) {
+                VideoDbg("videos add recent");
                 addRow("最近添加", 4, *recent);
+                VideoDbg("videos add played");
                 addRow("最近播放", 3, *played);
+                VideoDbg("videos add movies");
                 addRow("电影", 1, *homeMovies);
+                VideoDbg("videos add series");
                 addSeriesRow("剧集", *series);
+                VideoDbg("videos add done");
                 if (recent->empty() && played->empty() && homeMovies->empty() &&
                     series->empty()) {
                     auto none = MakeMuted(*rootsN == 0
@@ -8082,7 +8096,9 @@ void ShowVideos(ShellCtx& ctx) {
         st->view = (index >= 0 && index <= 4) ? index : 0;
         (*load)();
     };
+    VideoDbg("videos initial load");
     (*load)();
+    VideoDbg("videos initial load returned");
 
     // 调试钩子：LINAS_CLIENT_START_SERIES=<key> 直接打开剧集详情
     if (const char* seriesKey = std::getenv("LINAS_CLIENT_START_SERIES");
@@ -9637,6 +9653,13 @@ void ShowRdesk(ShellCtx& ctx) {
     page->setSpacing(10);
     page->setMargin(Thickness(24.0f));
     page->add(MakeText("远程桌面", 24));
+    if (auto host = std::static_pointer_cast<lrd::RdeskHostAgent>(ctx.hostKeep);
+        host && host->Running()) {
+        page->add(MakeMuted("本机被控已开启 · 设备 ID " + host->DeviceId() +
+                            "（手机端远控列表可直接连接本机）", 12));
+    } else {
+        page->add(MakeMuted("本机被控未开启", 12));
+    }
     page->add(MakeMuted("信令/中继链路已打通（relay-smoke 实测登录互通官方被控端）；"
                         "点「连接」建立信令/中继/登录并显示阶段，画面渲染待 xamlui VideoSurface。", 13));
     auto body = std::make_shared<StackPanel>();
@@ -9701,12 +9724,16 @@ struct RdeskSessionRunner {
     std::string peerId, alias;
     lrd::RdeskLink link;
     lrd::RdeskSession session;
+    std::unique_ptr<lrd::VideoDecoder> decoder;
     std::atomic<bool> stop{false};
     std::thread pumpThread;
     std::atomic<long long> frames{0};
+    std::atomic<int> dispW{0};
+    std::atomic<int> dispH{0};
 
     std::weak_ptr<TextBlock> stageText;
     std::weak_ptr<TextBlock> frameText;
+    std::weak_ptr<SwapChainPanel> videoPanel;
 
     // 连接参数（连接前由取数线程填好）
     std::string credHashB64;      // 免密 hash（base64，可空）
@@ -9751,14 +9778,31 @@ struct RdeskSessionRunner {
                                        : Color::fromRgb(0x1F1F1F));
             });
         });
-        session.OnVideo([this](const std::string&, bool key) {
+        decoder = std::make_unique<lrd::VideoDecoder>();
+        lrd::RdeskSession::DecoderCaps dcaps;
+        dcaps.h265 = lrd::VideoDecoder::CanDecode(lrd::RdeskSession::Codec::H265);
+        dcaps.h264 = lrd::VideoDecoder::CanDecode(lrd::RdeskSession::Codec::H264);
+        dcaps.vp9 = lrd::VideoDecoder::CanDecode(lrd::RdeskSession::Codec::VP9);
+        dcaps.vp8 = lrd::VideoDecoder::CanDecode(lrd::RdeskSession::Codec::VP8);
+        dcaps.av1 = lrd::VideoDecoder::CanDecode(lrd::RdeskSession::Codec::AV1);
+        session.SetDecoderCaps(dcaps);
+        session.OnVideoPacket([this](const lrd::RdeskSession::VideoPacket& pkt) {
+            if (pkt.codec == lrd::RdeskSession::Codec::Auto || pkt.data.empty() || !decoder) return;
+            std::vector<uint8_t> bgra;
+            int w = 0, h = 0;
+            if (!decoder->Decode(pkt.codec, pkt.data.data(), pkt.data.size(), bgra, w, h)) return;
+            dispW = w;
+            dispH = h;
             const long long n = ++frames;
+            auto panel = videoPanel.lock();
+            if (panel) panel->presentSoftwareFrame(bgra.data(), w, h, w * 4);
             auto ft = frameText.lock();
-            if (ft && (n <= 3 || n % 100 == 0)) {
-                Dispatcher::instance().beginInvoke([ft, n, key] {
-                    ft->setText("已收到视频帧：" + std::to_string(n) +
-                                "（最后关键帧 " + std::string(key ? "I" : "P") + "）"
-                                " —— 画布随 Windows 端 VideoSurface 接入");
+            if (ft && (n <= 3 || n % 10 == 0)) {
+                const std::string codecName = lrd::RdeskSession::CodecName(pkt.codec);
+                Dispatcher::instance().beginInvoke([ft, n, key = pkt.key, w, h, codecName] {
+                    ft->setText(codecName + " 帧 #" + std::to_string(n) + "（" +
+                                std::string(key ? "关键帧" : "P帧") + " " + std::to_string(w) +
+                                "x" + std::to_string(h) + "）");
                 });
             }
         });
@@ -9811,7 +9855,7 @@ void showSessionView(ShellCtx& ctx, const std::string& peerId,
                      const std::string& alias) {
     auto page = std::make_shared<StackPanel>();
     page->setOrientation(Orientation::Vertical);
-    page->setSpacing(12);
+    page->setSpacing(10);
     page->setMargin(Thickness(24.0f));
     page->add(MakeText("远控会话 — " + (alias.empty() ? peerId : alias), 22));
 
@@ -9822,8 +9866,13 @@ void showSessionView(ShellCtx& ctx, const std::string& peerId,
     frames->setFontSize(13);
     frames->setForeground(Color::fromRgb(0x5F6368));
     page->add(frames);
-    page->add(MakeMuted("视频画布将随 Windows 端 xamlui VideoSurface 接入；"
-                        "当前为链路与登录状态的可视化。", 12));
+
+    // 与视频播放一致：用 SwapChainPanel 呈现软件帧；点击/拖动/右键映射为 MouseEvent
+    auto video = std::make_shared<SwapChainPanel>();
+    video->setWidth(960);
+    video->setHeight(540);
+    video->setContentStretch(Stretch::Uniform);
+    page->add(std::static_pointer_cast<Element>(video));
 
     auto disconnectBtn = MakeBtn("断开会话", nullptr);
     page->add(disconnectBtn);
@@ -9832,8 +9881,53 @@ void showSessionView(ShellCtx& ctx, const std::string& peerId,
     auto runner = std::make_shared<RdeskSessionRunner>(ctx, peerId, alias);
     runner->stageText = stage;
     runner->frameText = frames;
+    runner->videoPanel = video;
     ctx.rdeskKeep = runner;   // 持有会话；切页不中断
     disconnectBtn->Click += [runner](Object&, EventArgs&) { runner->disconnect(); };
+
+    Element* videoPtr = video.get();
+    auto mapPos = [runner, videoPtr](const MouseEventArgs& e, int& x, int& y) -> bool {
+        const int dw = runner->dispW.load(), dh = runner->dispH.load();
+        if (dw <= 0 || dh <= 0) return false;
+        const Point p = e.getPosition(videoPtr);
+        constexpr float vw = 960.0f, vh = 540.0f;   // video 固定尺寸（见 setWidth/setHeight）
+        x = static_cast<int>(std::clamp(p.x / vw, 0.0f, 1.0f) * (dw - 1));
+        y = static_cast<int>(std::clamp(p.y / vh, 0.0f, 1.0f) * (dh - 1));
+        return true;
+    };
+    video->MouseDown += [runner, mapPos](Object&, MouseEventArgs& e) {
+        int x = 0, y = 0;
+        if (!mapPos(e, x, y)) return;
+        const int button = e.rightButton() == MouseButtonState::Pressed ? 2 : 1;
+        runner->session.SendMouse(lrd::RdeskSession::MouseMask(lrd::RdeskSession::MouseDown, button),
+                                  x, y);
+    };
+    video->MouseMove += [runner, mapPos](Object&, MouseEventArgs& e) {
+        int x = 0, y = 0;
+        if (!mapPos(e, x, y)) return;
+        if (e.leftButton() == MouseButtonState::Pressed) {
+            runner->session.SendMouse(
+                lrd::RdeskSession::MouseMask(lrd::RdeskSession::MouseDown, lrd::RdeskSession::BtnLeft),
+                x, y);
+        } else if (e.rightButton() == MouseButtonState::Pressed) {
+            runner->session.SendMouse(lrd::RdeskSession::MouseMask(lrd::RdeskSession::MouseDown,
+                                                                  lrd::RdeskSession::BtnRight),
+                                      x, y);
+        } else {
+            runner->session.SendMouse(0, x, y);
+        }
+    };
+    video->MouseUp += [runner, mapPos](Object&, MouseEventArgs& e) {
+        int x = 0, y = 0;
+        if (!mapPos(e, x, y)) return;
+        MouseButton btn = MouseButton::Left;
+        if (auto* mb = dynamic_cast<MouseButtonEventArgs*>(&e)) btn = mb->changedButton();
+        const int button = btn == MouseButton::Right ? lrd::RdeskSession::BtnRight
+                           : btn == MouseButton::Middle ? lrd::RdeskSession::BtnWheel
+                                                        : lrd::RdeskSession::BtnLeft;
+        runner->session.SendMouse(lrd::RdeskSession::MouseMask(lrd::RdeskSession::MouseUp, button),
+                                  x, y);
+    };
 
     // 后台：取 Key/凭据 → 连接 → 登录 → 泵帧
     ShellCtx::RunAsync([runner] {
@@ -9913,31 +10007,121 @@ void ShowJsonListPage(ShellCtx& ctx, const std::string& title, const std::string
 } // namespace
 
 void ShowSync(ShellCtx& ctx) {
-    ShowJsonListPage(ctx, "同步 · 设备", "本机加入的同步设备", "/api/sync/v1/devices",
-                     "", {"name", "id", "status"});
-    // 文件夹清单追加展示（独立小节）
-    auto page = std::static_pointer_cast<StackPanel>(ctx.content->content());
-    auto status = std::make_shared<TextBlock>("文件夹加载中…");
+    auto engine = std::make_shared<lrd::SyncEngine>(ctx.baseUrl, ctx.token);
+    auto page = std::make_shared<StackPanel>();
+    page->setOrientation(Orientation::Vertical);
+    page->setSpacing(10);
+    page->setMargin(Thickness(24.0f));
+    page->add(MakeText("同步", 24));
+    page->add(MakeMuted("同一文件夹优先桌面直连手机（/peer/*）；直连不可达时自动经服务端同步。", 13));
+
+    auto status = std::make_shared<TextBlock>("加载中…");
     status->setFontSize(13);
-    status->setForeground(Color::fromRgb(0x5F6368));
+    status->setForeground(Color::fromRgb(0x1A73E8));
+    status->setTextWrapping(render::TextWrapping::Wrap);
     page->add(status);
+
+    auto peerUrlBox = std::make_shared<TextBox>();
+    peerUrlBox->setText(engine->directPeerUrl());
+    auto peerTokenBox = std::make_shared<TextBox>();
+    peerTokenBox->setText(engine->directPeerToken());
+    auto peerSave = MakeBtn("保存直连配置", [engine, peerUrlBox, peerTokenBox, status] {
+        engine->setDirectPeer(peerUrlBox->text(), peerTokenBox->text());
+        status->setText("直连对端配置已保存");
+    });
+    auto peerRow = std::make_shared<StackPanel>();
+    peerRow->setOrientation(Orientation::Horizontal);
+    peerRow->setSpacing(8);
+    peerRow->add(MakeMuted("对端地址：", 13));
+    peerRow->add(peerUrlBox);
+    peerRow->add(MakeMuted("直连令牌：", 13));
+    peerRow->add(peerTokenBox);
+    peerRow->add(peerSave);
+    page->add(peerRow);
+
     auto body = std::make_shared<StackPanel>();
     body->setOrientation(Orientation::Vertical);
+    body->setSpacing(8);
     page->add(body);
+    ctx.content->setContent(std::static_pointer_cast<Element>(page));
 
-    ShellCtx::RunAsync([&ctx, body, status] {
-        lrd::LinasApi api = ctx.api();
-        std::vector<std::map<std::string, std::string>> rows;
-        api.jsonRows("/api/sync/v1/folders", "folders", rows);
-        Dispatcher::instance().beginInvoke([body, status, rows] {
-            status->setText(std::to_string(rows.size()) + " 个同步文件夹");
-            for (const auto& row : rows) {
-                auto line = std::make_shared<StackPanel>();
-                line->setOrientation(Orientation::Horizontal);
-                line->setSpacing(14);
-                for (const auto& k : {"id", "label", "path", "devices"})
-                    if (row.count(k)) line->add(MakeFixedText(RowText(row.at(k), 26), 180, 13));
-                body->add(MakeRow(line));
+    ShellCtx::RunAsync([engine, body, status] {
+        std::vector<lrd::SyncFolderInfo> folders;
+        std::string err;
+        const bool ok = engine->fetchFolders(folders, err);
+        std::vector<lrd::SyncDeviceInfo> devices;
+        std::string devErr;
+        std::string onlineLine;
+        if (engine->fetchDevices(devices, devErr)) {
+            onlineLine = "在线设备：";
+            for (const auto& d : devices) {
+                if (d.online) onlineLine += d.name + "(" + d.platform + ") ";
+            }
+            if (onlineLine == "在线设备：") onlineLine += "无";
+        }
+        Dispatcher::instance().beginInvoke([engine, body, status, folders, ok, err, onlineLine] {
+            body->clear();
+            if (!ok) {
+                status->setText("读取同步文件夹失败：" + err);
+                return;
+            }
+            status->setText(std::to_string(folders.size()) + " 个服务端同步文件夹；" + onlineLine);
+            if (folders.empty()) {
+                body->add(MakeMuted("服务端还没有同步配对，请先在手机/网页创建 Sync 下的配对文件夹。", 13));
+                return;
+            }
+            for (const auto& f : folders) {
+                auto row = std::make_shared<StackPanel>();
+                row->setOrientation(Orientation::Vertical);
+                row->setSpacing(4);
+                row->add(MakeText(f.name + "  @private:/" + f.path + "  [" + f.direction + "]", 15));
+                auto dirBox = std::make_shared<TextBox>();
+                dirBox->setText(engine->localDir(f.id));
+                auto saveBtn = MakeBtn("保存目录", [engine, f, dirBox, status] {
+                    engine->setLocalDir(f.id, dirBox->text());
+                    status->setText("已保存本地目录：" + dirBox->text());
+                });
+                auto syncBtn = MakeBtn("自动同步", [engine, f, dirBox, status] {
+                    engine->setLocalDir(f.id, dirBox->text());
+                    status->setText("同步中（优先直连，失败走服务端）…");
+                    ShellCtx::RunAsync([engine, f, status] {
+                        const lrd::SyncFolderResult r = engine->syncAuto(f);
+                        const std::string msg = r.ok() ? ("同步完成：" + r.summary)
+                                                       : ("同步失败：" + r.error);
+                        Dispatcher::instance().beginInvoke([status, msg] { status->setText(msg); });
+                    });
+                });
+                auto hubBtn = MakeBtn("服务端同步", [engine, f, dirBox, status] {
+                    engine->setLocalDir(f.id, dirBox->text());
+                    status->setText("服务端同步中…");
+                    ShellCtx::RunAsync([engine, f, status] {
+                        const lrd::SyncFolderResult r = engine->syncHub(f);
+                        const std::string msg = r.ok() ? ("服务端同步完成：" + r.summary)
+                                                       : ("服务端同步失败：" + r.error);
+                        Dispatcher::instance().beginInvoke([status, msg] { status->setText(msg); });
+                    });
+                });
+                auto directBtn = MakeBtn("直连同步", [engine, f, dirBox, status] {
+                    engine->setLocalDir(f.id, dirBox->text());
+                    status->setText("直连同步中…");
+                    ShellCtx::RunAsync([engine, f, status] {
+                        const lrd::SyncFolderResult r = engine->syncDirect(f);
+                        const std::string msg = r.ok() ? ("直连同步完成：" + r.summary)
+                                                       : ("直连同步失败：" + r.error);
+                        Dispatcher::instance().beginInvoke([status, msg] { status->setText(msg); });
+                    });
+                });
+                auto ops = std::make_shared<StackPanel>();
+                ops->setOrientation(Orientation::Horizontal);
+                ops->setSpacing(8);
+                ops->add(MakeMuted("本地目录：", 13));
+                ops->add(dirBox);
+                ops->add(saveBtn);
+                ops->add(syncBtn);
+                ops->add(hubBtn);
+                ops->add(directBtn);
+                row->add(ops);
+                body->add(MakeRow(row));
             }
         });
     });
