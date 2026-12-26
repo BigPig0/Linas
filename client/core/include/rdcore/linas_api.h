@@ -68,11 +68,22 @@ public:
         std::string id, status, name;
         std::string kind;               // bt / http
         std::string error;
+        std::string destRoot, destPath, source, finalPath, stagingPath, infoHash;
+        std::string btState;
+        std::string userAgent, referer, sha256;
+        bool seeding = false;
         double progress = 0;            // 0..1000（服务端千分比）
         long long totalBytes = 0;
         long long downloadedBytes = 0;
+        long long uploadRate = 0;
         long long downloadRate = 0;     // 字节/秒
         long long etaSeconds = -1;      // -1 = 未知
+        long long ratio = 0;            // 分享率 ×1000
+        long long downloadLimit = 0;
+        long long uploadLimit = 0;
+        long long createdAt = 0, startedAt = 0, finishedAt = 0, updatedAt = 0;
+        std::vector<std::string> trackers;
+        int peersCount = 0;
     };
 
     /** GET /api/files/roots → 位置清单（key：'' = 网盘、'@private'、'share:*'、'lib:*'） */
@@ -151,7 +162,8 @@ public:
         bool writable = false;
         long long freeBytes = 0;
     };
-    bool downloadRoots(std::vector<DownloadRoot>& out, bool* btAvailable, std::string& err);
+    bool downloadRoots(std::vector<DownloadRoot>& out, bool* btAvailable, std::string& err,
+                       bool* enabled = nullptr, bool* engineReady = nullptr);
     /** POST /api/downloads {kind, source, dest:{root,path}} */
     bool downloadCreate(const std::string& kind, const std::string& source,
                         const std::string& destRoot, const std::string& destPath,
@@ -168,6 +180,14 @@ public:
     };
     bool downloadTask(const std::string& id, DownloadTask& out,
                       std::vector<DownloadFile>& files, std::string& err);
+    /** POST /api/downloads/<id>/(pause|resume|retry|cancel)，返回服务端错误文本 */
+    bool downloadActionErr(const std::string& id, const char* action, std::string& err);
+    /** POST /api/downloads/<id>/limits */
+    bool downloadSetLimits(const std::string& id, long long downloadLimit,
+                           long long uploadLimit, std::string& err);
+    /** 通用带 JSON 的 POST（qb/scan、qb/import、batch、port-test 等），返回响应体 */
+    bool downloadPost(const std::string& path, const std::string& payload,
+                      std::string& outBody, std::string& err);
     /** 应用文件选择（POST /api/downloads/<id>/files {"selected":[index...]}） */
     bool downloadSelectFiles(const std::string& id, const std::vector<int>& indexes,
                              std::string& err);

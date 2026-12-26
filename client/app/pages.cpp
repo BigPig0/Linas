@@ -34,6 +34,10 @@
 #include <filesystem>
 #include <mutex>
 #include <set>
+#include <cctype>
+#include <cmath>
+#include <cstdint>
+#include <map>
 #include <thread>
 
 #include <cJSON.h>
@@ -9219,43 +9223,124 @@ void ShowMusic(ShellCtx& ctx) {
     slot->Build();
 }
 
-// ============ 下载任务 ============
+// ---------- 下载页辅助 ----------
 
-namespace {
-
-std::string DownloadStatusText(const std::string& s) {
+std::string DlStatusText(const std::string& s) {
     if (s == "queued") return "排队中";
-    if (s == "fetching_metadata") return "获取元数据";
+    if (s == "fetching_metadata") return "解析元数据";
     if (s == "downloading") return "下载中";
     if (s == "paused") return "已暂停";
-    if (s == "moving") return "整理中";
+    if (s == "moving") return "落位中";
     if (s == "done") return "已完成";
     if (s == "failed") return "失败";
     if (s == "cancelled") return "已取消";
-    return s;
+    return s.empty() ? "-" : s;
 }
 
-Color DownloadStatusColor(const std::string& s) {
-    if (s == "downloading" || s == "moving") return Color::fromRgb(0x0071FF);
+Color DlStatusColor(const std::string& s) {
+    if (s == "downloading" || s == "moving" || s == "fetching_metadata")
+        return Color::fromRgb(0x2563EB);
     if (s == "done") return Color::fromRgb(0x16A34A);
     if (s == "failed") return Color::fromRgb(0xD93025);
     if (s == "paused") return Color::fromRgb(0xD97706);
     return Color::fromRgb(0x5F6368);
 }
 
-bool DownloadActive(const std::string& s) {
-    return s == "queued" || s == "fetching_metadata" || s == "downloading" || s == "moving";
+bool DlActive(const std::string& s) {
+    return s == "queued" || s == "fetching_metadata" || s == "downloading" ||
+           s == "moving";
 }
 
-std::string EtaText(long long sec) {
-    if (sec < 0) return {};
-    if (sec >= 3600)
-        return std::to_string(sec / 3600) + "h" + std::to_string((sec % 3600) / 60) + "m";
-    if (sec >= 60) return std::to_string(sec / 60) + "m" + std::to_string(sec % 60) + "s";
-    return std::to_string(sec) + "s";
+double DlPct(const lrd::LinasApi::DownloadTask& t) {
+    if (t.totalBytes > 0) {
+        if (t.downloadedBytes >= t.totalBytes) return 100.0;
+        if (t.downloadedBytes <= 0) return 0.0;
+        return std::floor(static_cast<double>(t.downloadedBytes) * 1000.0 /
+                          static_cast<double>(t.totalBytes)) / 10.0;
+    }
+    const double p = t.progress / 10.0;
+    return std::min(100.0, std::max(0.0, p));
 }
 
-/** 下载任务页：3 秒自动刷新 + 暂停/继续/重试/取消/删除 */
+std::string DlPctText(double pct) {
+    if (pct >= 100.0) return "100%";
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%.1f%%", pct);
+    return buf;
+}
+
+std::string DlLower(std::string s) {
+    for (char& c : s)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+std::string DlFmtTime(long long ts) {
+    if (ts <= 0) return "-";
+    if (ts > 100000000000LL) ts /= 1000;   // 毫秒
+    return TimeStr(ts);
+}
+
+std::string DlFmtEta(long long sec) {
+    if (sec < 0) return "-";
+    if (sec < 60) return std::to_string(sec) + " 秒";
+    if (sec < 3600)
+        return std::to_string(sec / 60) + " 分 " + std::to_string(sec % 60) + " 秒";
+    return std::to_string(sec / 3600) + " 小时 " +
+           std::to_string((sec % 3600) / 60) + " 分";
+}
+
+std::string DlBase64(const std::vector<std::uint8_t>& data) {
+    static const char* kTab =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve(((data.size() + 2) / 3) * 4);
+    for (size_t i = 0; i < data.size(); i += 3) {
+        const std::uint32_t a = data[i];
+        const std::uint32_t b = i + 1 < data.size() ? data[i + 1] : 0;
+        const std::uint32_t c = i + 2 < data.size() ? data[i + 2] : 0;
+        const std::uint32_t v = (a << 16) | (b << 8) | c;
+        out.push_back(kTab[(v >> 18) & 63]);
+        out.push_back(kTab[(v >> 12) & 63]);
+        out.push_back(i + 1 < data.size() ? kTab[(v >> 6) & 63] : '=');
+        out.push_back(i + 2 < data.size() ? kTab[v & 63] : '=');
+    }
+    return out;
+}
+
+bool DlReadFile(const std::string& path, std::vector<std::uint8_t>& out) {
+    std::FILE* f = lrd::OpenFileUtf8(path, "rb");
+    if (!f) return false;
+    std::fseek(f, 0, SEEK_END);
+    const long n = std::ftell(f);
+    std::fseek(f, 0, SEEK_SET);
+    if (n <= 0 || n > 16 * 1024 * 1024) {
+        std::fclose(f);
+        return false;
+    }
+    out.resize(static_cast<size_t>(n));
+    const size_t got = std::fread(out.data(), 1, out.size(), f);
+    std::fclose(f);
+    out.resize(got);
+    return got > 0;
+}
+
+std::string DlJsonStr(cJSON* item, const char* key) {
+    cJSON* v = cJSON_GetObjectItemCaseSensitive(item, key);
+    return (cJSON_IsString(v) && v->valuestring) ? std::string(v->valuestring)
+                                                  : std::string();
+}
+
+long long DlJsonInt(cJSON* item, const char* key) {
+    cJSON* v = cJSON_GetObjectItemCaseSensitive(item, key);
+    return cJSON_IsNumber(v) ? static_cast<long long>(v->valuedouble) : 0;
+}
+
+bool DlJsonBool(cJSON* item, const char* key) {
+    return cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item, key));
+}
+
+/** BT 下载页（对齐 web：工具栏/筛选搜索/批量操作/任务表/详情区/新建下载弹窗） */
 class DownloadsPage : public std::enable_shared_from_this<DownloadsPage> {
 public:
     explicit DownloadsPage(ShellCtx& ctx) : ctx_(ctx) {}
@@ -9270,73 +9355,284 @@ public:
     }
 
     std::shared_ptr<Element> Build() {
+        admin_ = (ctx_.role == "admin");
         if (timer_) {
             timer_->stop();
             timer_ = nullptr;
         }
-        auto page = std::make_shared<StackPanel>();
-        page->setOrientation(Orientation::Vertical);
-        page->setSpacing(10);
+        CloseDlModal();
+        CloseTrackersModal();
+        detailId_.clear();
+        detailTab_ = "general";
+        detailDragging_ = false;
+        selected_.clear();
+        tasks_.clear();
+        rowOrder_.clear();
+        rowWidgets_.clear();
+
+        if (auto sc = ctx_.content) {
+            sc->setVerticalScrollBarVisibility(ScrollBarVisibility::Disabled);
+            sc->setHorizontalScrollBarVisibility(ScrollBarVisibility::Disabled);
+        }
+        auto page = std::make_shared<Grid>();
+        page->rows({GridLength::Auto, GridLength::Star(1), GridLength::Auto});
         page->setMargin(Thickness(24.0f));
-        page->add(MakeText("下载", 24));
-        page->add(MakeMuted("离线下载（HTTP 直链 / BT 磁力）；列表每 3 秒自动刷新", 13));
-
-        auto newRow = std::make_shared<StackPanel>();
-        newRow->setOrientation(Orientation::Horizontal);
-        newRow->setSpacing(8);
-        urlBox_ = std::make_shared<TextBox>();
-        urlBox_->setPlaceholderText("下载 URL 或磁力链接");
-        urlBox_->setWidth(360);
-        newRow->add(urlBox_);
-        createStatus_ = std::make_shared<TextBlock>("");
-        createStatus_->setFontSize(12);
-        newRow->add(MakeBtn("开始下载", [self = shared_from_this()]( ) {
-            self->Create();
-        }));
-        newRow->add(createStatus_);
-        page->add(newRow);
-
-        auto destRow = std::make_shared<StackPanel>();
-        destRow->setOrientation(Orientation::Horizontal);
-        destRow->setSpacing(8);
-        destRow->add(MakeFixedText("位置", 44, 13, Color::fromRgb(0x5F6368)));
-        destBox_ = std::make_shared<ComboBox>();
-        destBox_->setWidth(200);
-        destRow->add(destBox_);
-        subBox_ = std::make_shared<TextBox>();
-        subBox_->setPlaceholderText("目标子目录（可选）");
-        subBox_->setWidth(180);
-        destRow->add(subBox_);
-        page->add(destRow);
-
-        auto toolbar = std::make_shared<StackPanel>();
-        toolbar->setOrientation(Orientation::Horizontal);
-        toolbar->setSpacing(8);
-        toolbar->add(MakeBtn("刷新", [self = shared_from_this()] { self->Reload(); }));
-        note_ = MakeMuted("", 12);
-        note_->setVerticalAlignment(VerticalAlignment::Center);
-        toolbar->add(note_);
-        page->add(toolbar);
-
-        body_ = std::make_shared<StackPanel>();
-        body_->setOrientation(Orientation::Vertical);
-        auto scroll = std::make_shared<ScrollViewer>();
-        scroll->setVerticalScrollBarVisibility(ScrollBarVisibility::Auto);
-        scroll->setHeight(420);
-        scroll->setContent(std::static_pointer_cast<Element>(body_));
-        page->add(scroll);
-
-        detail_ = std::make_shared<StackPanel>();
-        detail_->setOrientation(Orientation::Vertical);
-        detail_->setSpacing(6);
-        detail_->setVisibility(Visibility::Collapsed);
-        page->add(std::static_pointer_cast<Element>(detail_));
-
         root_ = page;
         scroll_ = ctx_.content;
+
+        // ---- 工具栏（两行，适配窄窗口）----
+        auto bar = std::make_shared<Grid>();
+        bar->columns({GridLength::Auto, GridLength::Auto, GridLength::Star(1),
+                      GridLength::Auto});
+        bar->setColumnSpacing(8.0f);
+        newBtn_ = MakeBtn("＋ 新建下载", [self = shared_from_this()] { self->OpenDlModal(); });
+        newBtn_->setBackground(Color::fromRgb(0x2563EB));
+        newBtn_->setForeground(Color::fromRgb(0xFFFFFF));
+        newBtn_->setBorderThickness(Thickness(0.0f));
+        newBtn_->setCornerRadius(8.0f);
+        newBtn_->setHeight(34);
+        newBtn_->setPadding(Thickness(12.0f, 4.0f, 12.0f, 4.0f));
+        Grid::setColumn(newBtn_.get(), 0);
+        bar->add(std::static_pointer_cast<Element>(newBtn_));
+
+        statusBox_ = std::make_shared<ComboBox>();
+        statusBox_->setWidth(118);
+        statusBox_->setHeight(34);
+        for (const char* s : {"全部状态", "排队中", "解析元数据", "下载中", "已暂停",
+                              "落位中", "已完成", "失败", "已取消"})
+            statusBox_->addItem(s);
+        statusBox_->setSelectedIndex(0);
+        statusBox_->SelectionChanged += [this](Object&, EventArgs&) {
+            statusFilter_ = std::max(0, statusBox_->selectedIndex());
+            RenderTasks();
+        };
+        Grid::setColumn(statusBox_.get(), 1);
+        bar->add(std::static_pointer_cast<Element>(statusBox_));
+
+        searchBox_ = std::make_shared<TextBox>();
+        searchBox_->setPlaceholderText("搜索任务名…");
+        searchBox_->setHeight(34);
+        searchBox_->setHorizontalAlignment(HorizontalAlignment::Stretch);
+        searchBox_->addHandler(TextBox::TextChangedEvent(),
+                               [this](Element*, RoutedEventArgs&) {
+                                   const std::string q = DlLower(searchBox_->text());
+                                   if (q == search_) return;
+                                   search_ = q;
+                                   RenderTasks();
+                               });
+        Grid::setColumn(searchBox_.get(), 2);
+        bar->add(std::static_pointer_cast<Element>(searchBox_));
+
+        statsText_ = MakeMuted("", 11);
+        statsText_->setVerticalAlignment(VerticalAlignment::Center);
+        statsText_->setTextWrapping(render::TextWrapping::NoWrap);
+        Grid::setColumn(statsText_.get(), 3);
+        bar->add(std::static_pointer_cast<Element>(statsText_));
+
+        auto bar2 = std::make_shared<StackPanel>();
+        bar2->setOrientation(Orientation::Horizontal);
+        bar2->setSpacing(8.0f);
+        portBtn_ = MakePlainBtn("端口检测", [self = shared_from_this()] {
+            self->RunPortTest();
+        });
+        bar2->add(std::static_pointer_cast<Element>(portBtn_));
+        trackersBtn_ = MakePlainBtn("补 Tracker", [self = shared_from_this()] {
+            self->OpenTrackersModal();
+        });
+        bar2->add(std::static_pointer_cast<Element>(trackersBtn_));
+        selResumeBtn_ = MakePlainBtn("继续", [self = shared_from_this()] {
+            self->BatchSelected("resume");
+        });
+        bar2->add(std::static_pointer_cast<Element>(selResumeBtn_));
+        selPauseBtn_ = MakePlainBtn("暂停", [self = shared_from_this()] {
+            self->BatchSelected("pause");
+        });
+        bar2->add(std::static_pointer_cast<Element>(selPauseBtn_));
+        selDeleteBtn_ = MakePlainBtn("删除", [self = shared_from_this()] {
+            self->BatchSelected("delete");
+        });
+        bar2->add(std::static_pointer_cast<Element>(selDeleteBtn_));
+        auto barWrap = std::make_shared<StackPanel>();
+        barWrap->setOrientation(Orientation::Vertical);
+        barWrap->setSpacing(6.0f);
+        barWrap->add(std::static_pointer_cast<Element>(bar));
+        barWrap->add(std::static_pointer_cast<Element>(bar2));
+        auto topBox = std::make_shared<StackPanel>();
+        topBox->setOrientation(Orientation::Vertical);
+        topBox->setSpacing(6.0f);
+        topBox->add(std::static_pointer_cast<Element>(barWrap));
+        Grid::setRow(topBox.get(), 0);
+        page->add(std::static_pointer_cast<Element>(topBox));
+
+        note_ = MakeMuted("", 12);
+        note_->setTextWrapping(render::TextWrapping::Wrap);
+        topBox->add(std::static_pointer_cast<Element>(note_));
+
+        // 端口检测结果条
+        portBox_ = std::make_shared<Border>();
+        portBox_->setBackground(Color::fromRgb(0xF8FAFC));
+        portBox_->setBorderBrush(Color::fromRgb(0xE2E8F0));
+        portBox_->setBorderThickness(Thickness(1.0f));
+        portBox_->setCornerRadius(8.0f);
+        portBox_->setPadding(Thickness(12.0f, 8.0f, 12.0f, 8.0f));
+        portBox_->setVisibility(Visibility::Collapsed);
+        auto portRow = std::make_shared<Grid>();
+        portRow->columns({GridLength::Star(1), GridLength::Auto});
+        portText_ = MakeText("", 12, Color::fromRgb(0x374151));
+        portText_->setTextWrapping(render::TextWrapping::Wrap);
+        Grid::setColumn(portText_.get(), 0);
+        portRow->add(std::static_pointer_cast<Element>(portText_));
+        auto portClose = MakePlainBtn("✕", [this] {
+            if (portBox_) portBox_->setVisibility(Visibility::Collapsed);
+        });
+        portClose->setWidth(28);
+        Grid::setColumn(portClose.get(), 1);
+        portRow->add(std::static_pointer_cast<Element>(portClose));
+        portBox_->setChild(std::static_pointer_cast<Element>(portRow));
+        topBox->add(std::static_pointer_cast<Element>(portBox_));
+
+        // ---- 表头 ----
+        auto header = MakeTableGrid();
+        header->setBackground(Color::fromRgb(0xF9FAFB));
+        header->setPadding(Thickness(8.0f, 8.0f, 8.0f, 8.0f));
+        selAllBox_ = std::make_shared<CheckBox>();
+        selAllBox_->setIsChecked(false);
+        selAllBox_->Click += [this](Object&, EventArgs&) {
+            const bool on = selAllBox_->isChecked().value_or(false);
+            for (const auto& t : visibleTasks_) {
+                if (on)
+                    selected_.insert(t.id);
+                else
+                    selected_.erase(t.id);
+            }
+            RenderTasks();
+        };
+        Grid::setColumn(selAllBox_.get(), 0);
+        header->add(std::static_pointer_cast<Element>(selAllBox_));
+        auto addHead = [&header](int col, const std::string& text) {
+            auto tb = MakeMuted(text, 11);
+            tb->setVerticalAlignment(VerticalAlignment::Center);
+            tb->setTextWrapping(render::TextWrapping::NoWrap);
+            Grid::setColumn(tb.get(), col);
+            header->add(std::static_pointer_cast<Element>(tb));
+        };
+        addHead(1, "类型");
+        addHead(2, "任务");
+        addHead(3, "状态");
+        addHead(4, "大小");
+        addHead(5, "速度");
+        addHead(6, "分享率");
+        addHead(7, "进度");
+        addHead(8, "");
+        auto headerBorder = std::make_shared<Border>();
+        headerBorder->setCornerRadius(8.0f);
+        headerBorder->setBackground(Color::fromRgb(0xF9FAFB));
+        headerBorder->setBorderBrush(Color::fromRgb(0xE5E7EB));
+        headerBorder->setBorderThickness(Thickness(1.0f));
+        headerBorder->setChild(std::static_pointer_cast<Element>(header));
+
+        // ---- 任务列表（独立滚动）----
+        rowsScroll_ = std::make_shared<ScrollViewer>();
+        rowsScroll_->setVerticalScrollBarVisibility(ScrollBarVisibility::Auto);
+        rowsScroll_->setHorizontalScrollBarVisibility(ScrollBarVisibility::Disabled);
+        rowsHost_ = std::make_shared<StackPanel>();
+        rowsHost_->setOrientation(Orientation::Vertical);
+        rowsHost_->setSpacing(0.0f);
+        rowsScroll_->setContent(std::static_pointer_cast<Element>(rowsHost_));
+
+        emptyText_ = MakeMuted("", 13);
+        emptyText_->setMargin(Thickness(12.0f));
+        emptyText_->setHorizontalAlignment(HorizontalAlignment::Center);
+        emptyText_->setVerticalAlignment(VerticalAlignment::Center);
+        emptyText_->setVisibility(Visibility::Collapsed);
+
+        auto listBody = std::make_shared<Grid>();
+        listBody->add(std::static_pointer_cast<Element>(rowsScroll_));
+        listBody->add(std::static_pointer_cast<Element>(emptyText_));
+
+        auto listArea = std::make_shared<Grid>();
+        listArea->rows({GridLength::Auto, GridLength::Star(1)});
+        listArea->setRowSpacing(0.0f);
+        Grid::setRow(headerBorder.get(), 0);
+        listArea->add(std::static_pointer_cast<Element>(headerBorder));
+        Grid::setRow(listBody.get(), 1);
+        listArea->add(std::static_pointer_cast<Element>(listBody));
+        Grid::setRow(listArea.get(), 1);
+        page->add(std::static_pointer_cast<Element>(listArea));
+
+        // ---- 详情区（默认隐藏；底部可拖动高度 + 独立滚动）----
+        detailHeight_ = 260.0f;
+        splitter_ = std::make_shared<Border>();
+        splitter_->setHeight(14.0f);
+        splitter_->setBackground(Color::fromRgb(0xF3F4F6));
+        splitter_->setCornerRadius(4.0f);
+        splitter_->setMargin(Thickness(0.0f, 2.0f, 0.0f, 2.0f));
+        auto grip = std::make_shared<Border>();
+        grip->setWidth(48.0f);
+        grip->setHeight(4.0f);
+        grip->setCornerRadius(2.0f);
+        grip->setBackground(Color::fromRgb(0xCBD5E1));
+        grip->setHorizontalAlignment(HorizontalAlignment::Center);
+        grip->setVerticalAlignment(VerticalAlignment::Center);
+        splitter_->setChild(std::static_pointer_cast<Element>(grip));
+        splitter_->MouseDown += [this](Object&, MouseEventArgs& e) {
+            detailDragging_ = true;
+            detailDragStartY_ = e.getPosition(root_.get()).y;
+            detailDragStartH_ = detailHeight_;
+            splitter_->captureMouse();
+        };
+        splitter_->MouseMove += [this](Object&, MouseEventArgs& e) {
+            if (!detailDragging_) return;
+            const float dy = e.getPosition(root_.get()).y - detailDragStartY_;
+            float nh = detailDragStartH_ - dy;
+            const float maxH = std::max(120.0f, root_->actualHeight() - 200.0f);
+            nh = std::min(maxH, std::max(120.0f, nh));
+            detailHeight_ = nh;
+            if (detailPanel_) detailPanel_->setHeight(detailHeight_);
+        };
+        splitter_->MouseUp += [this](Object&, MouseEventArgs&) {
+            if (!detailDragging_) return;
+            detailDragging_ = false;
+            if (splitter_) splitter_->releaseMouse();
+        };
+
+        detailPanel_ = std::make_shared<Border>();
+        detailPanel_->setHeight(detailHeight_);
+        detailPanel_->setBackground(Color::fromRgb(0xFFFFFF));
+        detailPanel_->setBorderBrush(Color::fromRgb(0xE5E7EB));
+        detailPanel_->setBorderThickness(Thickness(1.0f));
+        detailPanel_->setCornerRadius(8.0f);
+        detailPanel_->setPadding(Thickness(12.0f));
+        detailHost_ = std::make_shared<Grid>();
+        detailHost_->rows({GridLength::Auto, GridLength::Star(1)});
+        detailHost_->setRowSpacing(6.0f);
+        detailHeader_ = std::make_shared<StackPanel>();
+        detailHeader_->setOrientation(Orientation::Vertical);
+        Grid::setRow(detailHeader_.get(), 0);
+        detailHost_->add(std::static_pointer_cast<Element>(detailHeader_));
+        detailBody_ = std::make_shared<StackPanel>();
+        detailBody_->setOrientation(Orientation::Vertical);
+        detailBody_->setSpacing(5.0f);
+        detailScroll_ = std::make_shared<ScrollViewer>();
+        detailScroll_->setVerticalScrollBarVisibility(ScrollBarVisibility::Auto);
+        detailScroll_->setHorizontalScrollBarVisibility(ScrollBarVisibility::Disabled);
+        detailScroll_->setContent(std::static_pointer_cast<Element>(detailBody_));
+        Grid::setRow(detailScroll_.get(), 1);
+        detailHost_->add(std::static_pointer_cast<Element>(detailScroll_));
+        detailPanel_->setChild(std::static_pointer_cast<Element>(detailHost_));
+
+        detailWrap_ = std::make_shared<StackPanel>();
+        detailWrap_->setOrientation(Orientation::Vertical);
+        detailWrap_->setSpacing(0.0f);
+        detailWrap_->setMargin(Thickness(0.0f, 4.0f, 0.0f, 0.0f));
+        detailWrap_->add(std::static_pointer_cast<Element>(splitter_));
+        detailWrap_->add(std::static_pointer_cast<Element>(detailPanel_));
+        detailWrap_->setVisibility(Visibility::Collapsed);
+        Grid::setRow(detailWrap_.get(), 2);
+        page->add(std::static_pointer_cast<Element>(detailWrap_));
+
         ctx_.content->setContent(std::static_pointer_cast<Element>(page));
 
-        // 自动刷新：弱引用避免 timer → page → timer 循环引用
         timer_ = Dispatcher::instance().createTimer(std::chrono::milliseconds(3000));
         std::weak_ptr<DownloadsPage> weak = weak_from_this();
         timer_->Tick += [weak](Object&, EventArgs&) {
@@ -9344,91 +9640,113 @@ public:
             if (!self) return;
             auto scroll = self->scroll_.lock();
             if (!scroll || scroll->visibility() != Visibility::Visible) return;
-            // 页面常驻：隐藏时跳过刷新，切回后继续自动刷新
+            if (!self->enabled_ || !self->engineReady_ || self->roots_.empty())
+                self->LoadRoots();
             self->Reload();
         };
         timer_->start();
+        UpdateToolbarState();
         LoadRoots();
         Reload();
         return std::static_pointer_cast<Element>(page);
     }
 
 private:
-    void Create() {
-        const std::string source = urlBox_->text();
-        if (source.empty()) return;
-        if (roots_.empty()) {
-            SetStatus(createStatus_, "没有可用的下载位置（服务端未配置 [Download] roots？）", true);
-            return;
-        }
-        const int idx = destBox_ ? destBox_->selectedIndex() : -1;
-        if (idx < 0 || static_cast<size_t>(idx) >= roots_.size()) {
-            SetStatus(createStatus_, "请选择下载位置", true);
-            return;
-        }
-        const auto& root = roots_[static_cast<size_t>(idx)];
-        if (!root.writable) {
-            SetStatus(createStatus_, "该位置只读，请选择其它位置", true);
-            return;
-        }
-        // 服务端要求显式 kind：磁力链接走 BT，其它按 HTTP 直链
-        const std::string kind = source.rfind("magnet:?", 0) == 0 ? "bt" : "http";
-        if (kind == "bt" && !btAvailable_) {
-            SetStatus(createStatus_, "服务端未启用 BT 引擎", true);
-            return;
-        }
-        std::string sub = subBox_->text();
-        while (!sub.empty() && (sub.front() == '/' || sub.front() == '\\')) sub.erase(sub.begin());
-        while (!sub.empty() && (sub.back() == '/' || sub.back() == '\\')) sub.pop_back();
+    struct RowW {
+        std::shared_ptr<Border> row;
+        std::shared_ptr<CheckBox> sel;
+        std::shared_ptr<TextBlock> kindSub, name, status, size, speed, ratio, pct;
+        std::shared_ptr<Border> barFill;
+        std::shared_ptr<Button> pauseBtn, resumeBtn, retryBtn, delBtn, delDataBtn;
+        lrd::LinasApi::DownloadTask task;
+    };
 
-        auto self = shared_from_this();
-        auto ok = std::make_shared<bool>(false);
-        auto err = std::make_shared<std::string>();
-        SetStatus(createStatus_, "提交中…");
-        ShellCtx::RunAsync([self, source, kind, root, sub, ok, err] {
-            lrd::LinasApi api = self->ctx_.api();
-            *ok = api.downloadCreate(kind, source, root.key, sub, *err);
-        }, [self, ok, err] {
-            if (*ok) {
-                self->urlBox_->setText("");
-                self->subBox_->setText("");
-                SetStatus(self->createStatus_, "已加入下载队列");
-                self->Reload();
-            } else {
-                SetStatus(self->createStatus_, "提交失败：" + *err, true);
-            }
-        });
+    static std::shared_ptr<Button> MakePlainBtn(const std::string& text,
+                                                std::function<void()> onClick) {
+        auto b = MakeBtn(text, std::move(onClick));
+        b->setHeight(30);
+        b->setPadding(Thickness(10.0f, 2.0f, 10.0f, 2.0f));
+        b->setCornerRadius(6.0f);
+        b->setBackground(Color::fromRgb(0xFFFFFF));
+        b->setBorderBrush(Color::fromRgb(0xD1D5DB));
+        b->setBorderThickness(Thickness(1.0f));
+        b->setForeground(Color::fromRgb(0x374151));
+        return b;
     }
 
-    /** 拉取下载目标（@private / share:* / mount:*），只把可写项作为默认选中。 */
+    static std::shared_ptr<Button> MakeRowActBtn(const std::string& text,
+                                                 std::function<void()> onClick,
+                                                 bool danger = false) {
+        auto b = MakeBtn(text, std::move(onClick));
+        b->setHeight(26);
+        b->setFontSize(11.0f);
+        b->setPadding(Thickness(4.0f, 0.0f, 4.0f, 0.0f));
+        b->setCornerRadius(5.0f);
+        b->setBackground(Color::fromArgb(0x00FFFFFF));
+        b->setBorderThickness(Thickness(0.0f));
+        b->setForeground(Color::fromRgb(danger ? 0xDC2626 : 0x2563EB));
+        return b;
+    }
+
+    static std::shared_ptr<Grid> MakeTableGrid() {
+        auto g = std::make_shared<Grid>();
+        g->columns({GridLength::Pixel(26), GridLength::Pixel(66), GridLength::Star(1),
+                    GridLength::Pixel(56), GridLength::Pixel(104), GridLength::Pixel(70),
+                    GridLength::Pixel(40), GridLength::Pixel(120),
+                    GridLength::Pixel(120)});
+        g->setColumnSpacing(3.0f);
+        g->setPadding(Thickness(6.0f, 5.0f, 6.0f, 5.0f));
+        return g;
+    }
+
+    void SetStatusNote(const std::string& text, bool error = false) {
+        if (!note_) return;
+        note_->setText(text);
+        note_->setForeground(Color::fromRgb(error ? 0xD93025 : 0x5F6368));
+    }
+
+    void UpdateToolbarState() {
+        const bool hasSel = !selected_.empty();
+        if (selResumeBtn_) selResumeBtn_->setIsEnabled(hasSel);
+        if (selPauseBtn_) selPauseBtn_->setIsEnabled(hasSel);
+        if (selDeleteBtn_) selDeleteBtn_->setIsEnabled(hasSel);
+        const bool ready = enabled_ && engineReady_;
+        bool writable = false;
+        for (const auto& r : roots_)
+            if (r.writable) writable = true;
+        if (newBtn_) newBtn_->setIsEnabled(ready && writable);
+        if (portBtn_)
+            portBtn_->setVisibility(admin_ && btAvailable_ ? Visibility::Visible
+                                                            : Visibility::Collapsed);
+        if (trackersBtn_)
+            trackersBtn_->setVisibility(admin_ && btAvailable_ ? Visibility::Visible
+                                                                : Visibility::Collapsed);
+    }
+
     void LoadRoots() {
+        if (rootsLoading_) return;
+        rootsLoading_ = true;
         auto self = shared_from_this();
         auto roots = std::make_shared<std::vector<lrd::LinasApi::DownloadRoot>>();
         auto bt = std::make_shared<bool>(false);
+        auto enabled = std::make_shared<bool>(false);
+        auto ready = std::make_shared<bool>(false);
         auto err = std::make_shared<std::string>();
         auto ok = std::make_shared<bool>(false);
-        ShellCtx::RunAsync([self, roots, bt, err, ok] {
+        ShellCtx::RunAsync([self, roots, bt, enabled, ready, err, ok] {
             lrd::LinasApi api = self->ctx_.api();
-            *ok = api.downloadRoots(*roots, bt.get(), *err);
-        }, [self, roots, bt, err, ok] {
+            *ok = api.downloadRoots(*roots, bt.get(), *err, enabled.get(), ready.get());
+        }, [self, roots, bt, enabled, ready, err, ok] {
+            self->rootsLoading_ = false;
             if (!*ok) {
-                SetStatus(self->createStatus_, "读取下载位置失败：" + *err, true);
+                self->SetStatusNote("读取下载位置失败：" + *err, true);
                 return;
             }
             self->roots_ = *roots;
             self->btAvailable_ = *bt;
-            self->destBox_->clearItems();
-            int firstWritable = -1;
-            for (size_t i = 0; i < self->roots_.size(); ++i) {
-                const auto& r = self->roots_[i];
-                std::string text = r.label.empty() ? r.key : r.label;
-                if (r.freeBytes > 0)
-                    text += "（可用 " + HumanSize(r.freeBytes) + "）";
-                if (!r.writable) text += "（只读）";
-                self->destBox_->addItem(text);
-                if (firstWritable < 0 && r.writable) firstWritable = static_cast<int>(i);
-            }
-            self->destBox_->setSelectedIndex(firstWritable);
+            self->enabled_ = *enabled;
+            self->engineReady_ = *ready;
+            self->UpdateToolbarState();
         });
     }
 
@@ -9443,92 +9761,405 @@ private:
             *ok = api.downloads(*tasks);
         }, [self, tasks, ok] {
             self->loading_ = false;
-            self->Render(*tasks, *ok);
+            if (!*ok) {
+                self->SetStatusNote("读取下载任务失败（可能无权限）", true);
+                return;
+            }
+            self->tasks_ = *tasks;
+            self->RenderTasks();
         });
     }
 
-    void Render(const std::vector<lrd::LinasApi::DownloadTask>& tasks, bool ok) {
-        body_->clear();
-        if (!ok) {
-            note_->setText("");
-            body_->add(MakeMuted("读取下载任务失败（可能无权限）", 13));
-            return;
+    bool MatchFilter(const lrd::LinasApi::DownloadTask& t) const {
+        static const char* kStatusVals[] = {"", "queued", "fetching_metadata",
+                                            "downloading", "paused", "moving",
+                                            "done", "failed", "cancelled"};
+        if (statusFilter_ > 0 && statusFilter_ < 9 &&
+            t.status != kStatusVals[statusFilter_])
+            return false;
+        if (!search_.empty()) {
+            const std::string name = DlLower(t.name.empty() ? t.source : t.name);
+            if (name.find(search_) == std::string::npos) return false;
         }
-        note_->setText("共 " + std::to_string(tasks.size()) + " 个任务");
-        if (tasks.empty()) {
-            body_->add(MakeMuted("暂无下载任务", 13));
-            return;
-        }
-        for (const auto& t : tasks) body_->add(MakeRow(BuildRow(t)));
+        return true;
     }
 
-    std::shared_ptr<StackPanel> BuildRow(const lrd::LinasApi::DownloadTask& t) {
-        auto row = std::make_shared<StackPanel>();
-        row->setOrientation(Orientation::Horizontal);
-        row->setSpacing(10);
-        row->add(MakeFixedText(RowText(t.id, 12), 110, 12, Color::fromRgb(0x8A8A8A)));
-        row->add(MakeFixedText(RowText(t.name, 42), 320, 13));
-        row->add(MakeFixedText(DownloadStatusText(t.status), 90, 13,
-                               DownloadStatusColor(t.status)));
+    void RenderTasks() {
+        if (!rowsHost_) return;
+        // 统计全部任务
+        long long sumDl = 0, sumUl = 0;
+        for (const auto& t : tasks_) {
+            sumDl += t.downloadRate;
+            sumUl += t.uploadRate;
+        }
+        if (statsText_)
+            statsText_->setText("↓" + HumanSize(sumDl) + "/s ↑" +
+                                HumanSize(sumUl) + "/s · " +
+                                std::to_string(tasks_.size()) + " 项");
 
-        char pct[32];
-        std::snprintf(pct, sizeof(pct), "%.1f%%", t.progress / 10.0);
-        std::string detail = pct;
-        if (t.totalBytes > 0)
-            detail += "  " + HumanSize(t.downloadedBytes) + " / " + HumanSize(t.totalBytes);
-        if (t.downloadRate > 0) detail += "  " + HumanSize(t.downloadRate) + "/s";
-        const std::string eta = EtaText(t.etaSeconds);
-        if (!eta.empty()) detail += "  剩余 " + eta;
-        if (!t.error.empty()) detail += "  " + RowText(t.error, 24);
-        row->add(MakeFixedText(RowText(detail, 46), 340, 12, Color::fromRgb(0x5F6368)));
+        visibleTasks_.clear();
+        for (const auto& t : tasks_)
+            if (MatchFilter(t)) visibleTasks_.push_back(t);
 
+        // 清理已不存在的勾选
+        {
+            std::set<std::string> alive;
+            for (const auto& t : tasks_) alive.insert(t.id);
+            for (auto it = selected_.begin(); it != selected_.end();) {
+                if (!alive.count(*it))
+                    it = selected_.erase(it);
+                else
+                    ++it;
+            }
+        }
+
+        std::vector<std::string> order;
+        order.reserve(visibleTasks_.size());
+        for (const auto& t : visibleTasks_) order.push_back(t.id);
+        bool rebuild = order != rowOrder_;
+        if (rebuild) {
+            rowsHost_->clear();
+            rowWidgets_.clear();
+            rowOrder_ = order;
+            // 旧行控件的任务拷贝挂在分享里，重建后自动释放
+        }
+        if (visibleTasks_.empty()) {
+            if (emptyText_) {
+                emptyText_->setVisibility(Visibility::Visible);
+                emptyText_->setText(tasks_.empty()
+                    ? "暂无任务 — 点「新建下载」添加磁力 / 种子 / HTTP 任务"
+                    : "当前筛选没有任务");
+            }
+        } else if (emptyText_) {
+            emptyText_->setVisibility(Visibility::Collapsed);
+        }
+        for (const auto& t : visibleTasks_) {
+            if (rebuild) {
+                auto w = BuildRow(t);
+                rowWidgets_[t.id] = w;
+                rowsHost_->add(std::static_pointer_cast<Element>(w->row));
+            }
+            auto it = rowWidgets_.find(t.id);
+            if (it != rowWidgets_.end()) UpdateRow(it->second, t);
+        }
+        if (selAllBox_) {
+            bool all = !visibleTasks_.empty();
+            for (const auto& t : visibleTasks_)
+                if (!selected_.count(t.id)) { all = false; break; }
+            selAllBox_->setIsChecked(all);
+        }
+        UpdateToolbarState();
+    }
+
+    void RefreshActions(RowW& w) {
+        const auto& t = w.task;
+        if (w.pauseBtn)
+            w.pauseBtn->setVisibility((t.status == "downloading" ||
+                                       t.status == "fetching_metadata" ||
+                                       t.status == "queued")
+                                          ? Visibility::Visible
+                                          : Visibility::Collapsed);
+        if (w.resumeBtn)
+            w.resumeBtn->setVisibility(t.status == "paused" ? Visibility::Visible
+                                                             : Visibility::Collapsed);
+        if (w.retryBtn)
+            w.retryBtn->setVisibility(t.status == "failed" ? Visibility::Visible
+                                                            : Visibility::Collapsed);
+        if (w.delDataBtn)
+            w.delDataBtn->setVisibility(t.finalPath.empty() ? Visibility::Collapsed
+                                                             : Visibility::Visible);
+    }
+
+    void UpdateRow(const std::shared_ptr<RowW>& w, const lrd::LinasApi::DownloadTask& t) {
+        w->task = t;
+        const std::string path = t.destRoot + (t.destPath.empty() ? "" : " / " + t.destPath);
+        if (!rebuildDummy_ && w->kindSub)
+            w->kindSub->setText(path.empty() ? " " : RowText(path, 14));
+        if (w->name) w->name->setText(t.name.empty() ? ("任务 " + t.id) : t.name);
+        if (w->status) {
+            w->status->setText(DlStatusText(t.status));
+            w->status->setForeground(DlStatusColor(t.status));
+        }
+        if (w->size) {
+            const std::string done = HumanSize(t.downloadedBytes);
+            const std::string total = t.totalBytes > 0 ? HumanSize(t.totalBytes) : "—";
+            w->size->setText(done + " / " + total);
+        }
+        if (w->speed) {
+            std::string sp = "↓ " + HumanSize(t.downloadRate) + "/s";
+            if (t.uploadRate > 0) sp += "  ↑ " + HumanSize(t.uploadRate) + "/s";
+            w->speed->setText(sp);
+            w->speed->setForeground(Color::fromRgb(
+                (t.downloadRate > 0 || t.uploadRate > 0) ? 0x2563EB : 0x6B7280));
+        }
+        if (w->ratio)
+            w->ratio->setText(t.ratio > 0
+                                  ? [&] {
+                                        char b[24];
+                                        std::snprintf(b, sizeof(b), "%.2f",
+                                                      t.ratio / 1000.0);
+                                        return std::string(b);
+                                    }()
+                                  : "—");
+        const double pct = DlPct(t);
+        if (w->barFill) w->barFill->setWidth(72.0f * static_cast<float>(pct) / 100.0f);
+        if (w->pct) w->pct->setText(DlPctText(pct));
+        if (w->sel) w->sel->setIsChecked(selected_.count(t.id) != 0);
+        RefreshActions(*w);
+    }
+
+    std::shared_ptr<RowW> BuildRow(const lrd::LinasApi::DownloadTask& t) {
+        auto w = std::make_shared<RowW>();
         const std::string id = t.id;
-        if (t.status == "paused") {
-            row->add(MakeBtn("继续", [self = shared_from_this(), id] { self->Act(id, "resume"); }));
-        } else if (DownloadActive(t.status)) {
-            row->add(MakeBtn("暂停", [self = shared_from_this(), id] { self->Act(id, "pause"); }));
-        } else if (t.status == "failed") {
-            row->add(MakeBtn("重试", [self = shared_from_this(), id] { self->Act(id, "retry"); }));
+        auto border = std::make_shared<Border>();
+        border->setBackground(Color::fromRgb(0xFFFFFF));
+        border->setBorderBrush(Color::fromRgb(0xF0F0F0));
+        border->setBorderThickness(Thickness(0.0f, 0.0f, 0.0f, 1.0f));
+        border->MouseDown += [self = shared_from_this(), id](Object&, MouseEventArgs&) {
+            self->ShowDetail(id, false);
+        };
+        auto g = MakeTableGrid();
+        w->sel = std::make_shared<CheckBox>();
+        w->sel->setIsChecked(selected_.count(id) != 0);
+        w->sel->Click += [this, id, w](Object&, EventArgs&) {
+            if (w->sel->isChecked().value_or(false))
+                selected_.insert(id);
+            else
+                selected_.erase(id);
+            UpdateToolbarState();
+        };
+        Grid::setColumn(w->sel.get(), 0);
+        g->add(std::static_pointer_cast<Element>(w->sel));
+
+        auto kindCol = std::make_shared<StackPanel>();
+        kindCol->setOrientation(Orientation::Vertical);
+        kindCol->setSpacing(1.0f);
+        auto kindMain = MakeText("离线下载", 11, Color::fromRgb(0x1F2937));
+        w->kindSub = MakeMuted("", 10);
+        w->kindSub->setTextWrapping(render::TextWrapping::NoWrap);
+        w->kindSub->setTextTrimming(render::TextTrimming::CharacterEllipsis);
+        kindCol->add(std::static_pointer_cast<Element>(kindMain));
+        kindCol->add(std::static_pointer_cast<Element>(w->kindSub));
+        Grid::setColumn(kindCol.get(), 1);
+        g->add(std::static_pointer_cast<Element>(kindCol));
+
+        w->name = MakeText(t.name.empty() ? ("任务 " + id) : t.name, 12);
+        w->name->setTextWrapping(render::TextWrapping::NoWrap);
+        w->name->setTextTrimming(render::TextTrimming::CharacterEllipsis);
+        w->name->setVerticalAlignment(VerticalAlignment::Center);
+        Grid::setColumn(w->name.get(), 2);
+        g->add(std::static_pointer_cast<Element>(w->name));
+
+        w->status = MakeText("", 11, Color::fromRgb(0x5F6368));
+        w->status->setVerticalAlignment(VerticalAlignment::Center);
+        w->status->setTextWrapping(render::TextWrapping::NoWrap);
+        Grid::setColumn(w->status.get(), 3);
+        g->add(std::static_pointer_cast<Element>(w->status));
+
+        w->size = MakeText("", 11, Color::fromRgb(0x4B5563));
+        w->size->setVerticalAlignment(VerticalAlignment::Center);
+        w->size->setTextWrapping(render::TextWrapping::NoWrap);
+        Grid::setColumn(w->size.get(), 4);
+        g->add(std::static_pointer_cast<Element>(w->size));
+
+        w->speed = MakeText("", 11, Color::fromRgb(0x6B7280));
+        w->speed->setVerticalAlignment(VerticalAlignment::Center);
+        w->speed->setTextWrapping(render::TextWrapping::NoWrap);
+        Grid::setColumn(w->speed.get(), 5);
+        g->add(std::static_pointer_cast<Element>(w->speed));
+
+        w->ratio = MakeText("—", 11, Color::fromRgb(0x4B5563));
+        w->ratio->setVerticalAlignment(VerticalAlignment::Center);
+        Grid::setColumn(w->ratio.get(), 6);
+        g->add(std::static_pointer_cast<Element>(w->ratio));
+
+        auto prog = std::make_shared<StackPanel>();
+        prog->setOrientation(Orientation::Horizontal);
+        prog->setSpacing(4.0f);
+        prog->setVerticalAlignment(VerticalAlignment::Center);
+        auto barBox = std::make_shared<Grid>();
+        barBox->setWidth(72.0f);
+        barBox->setHeight(14.0f);
+        auto track = std::make_shared<Border>();
+        track->setHeight(7.0f);
+        track->setCornerRadius(3.5f);
+        track->setBackground(Color::fromRgb(0xE5E7EB));
+        track->setVerticalAlignment(VerticalAlignment::Center);
+        track->setHorizontalAlignment(HorizontalAlignment::Stretch);
+        barBox->add(std::static_pointer_cast<Element>(track));
+        w->barFill = std::make_shared<Border>();
+        w->barFill->setHeight(7.0f);
+        w->barFill->setWidth(0.0f);
+        w->barFill->setCornerRadius(3.5f);
+        w->barFill->setBackground(Color::fromRgb(0x2563EB));
+        w->barFill->setVerticalAlignment(VerticalAlignment::Center);
+        w->barFill->setHorizontalAlignment(HorizontalAlignment::Left);
+        barBox->add(std::static_pointer_cast<Element>(w->barFill));
+        prog->add(std::static_pointer_cast<Element>(barBox));
+        w->pct = MakeText("0%", 10, Color::fromRgb(0x4B5563));
+        w->pct->setWidth(42.0f);
+        w->pct->setVerticalAlignment(VerticalAlignment::Center);
+        prog->add(std::static_pointer_cast<Element>(w->pct));
+        Grid::setColumn(prog.get(), 7);
+        g->add(std::static_pointer_cast<Element>(prog));
+
+        auto acts = std::make_shared<StackPanel>();
+        acts->setOrientation(Orientation::Horizontal);
+        acts->setSpacing(1.0f);
+        acts->setVerticalAlignment(VerticalAlignment::Center);
+        auto self = shared_from_this();
+        w->pauseBtn = MakeRowActBtn("暂停", [self, id] { self->Act(id, "pause"); });
+        w->resumeBtn = MakeRowActBtn("继续", [self, id] { self->Act(id, "resume"); });
+        w->retryBtn = MakeRowActBtn("重试", [self, id] { self->Act(id, "retry"); });
+        w->delBtn = MakeRowActBtn("删除", [self, id] { self->ConfirmRemove(id, false); });
+        w->delDataBtn = MakeRowActBtn("删数据", [self, id] { self->ConfirmRemove(id, true); }, true);
+        for (auto* b : {&w->pauseBtn, &w->resumeBtn, &w->retryBtn, &w->delBtn,
+                        &w->delDataBtn})
+            acts->add(std::static_pointer_cast<Element>(*b));
+        Grid::setColumn(acts.get(), 8);
+        g->add(std::static_pointer_cast<Element>(acts));
+
+        border->setChild(std::static_pointer_cast<Element>(g));
+        w->row = border;
+        return w;
+    }
+
+    void Act(const std::string& id, const std::string& action) {
+        auto self = shared_from_this();
+        ShellCtx::RunAsync([self, id, action] {
+            lrd::LinasApi api = self->ctx_.api();
+            std::string err;
+            if (!api.downloadActionErr(id, action.c_str(), err)) {
+                xamlui::Dispatcher::instance().beginInvoke(
+                    [self, err] { self->SetStatusNote("操作失败：" + err, true); });
+            }
+        }, [self] { self->Reload(); });
+    }
+
+    void ConfirmRemove(const std::string& id, bool deleteData) {
+        if (confirmId_ == id && confirmData_ == deleteData) {
+            confirmId_.clear();
+            auto self = shared_from_this();
+            ShellCtx::RunAsync([self, id, deleteData] {
+                lrd::LinasApi api = self->ctx_.api();
+                api.downloadDelete(id, deleteData);
+            }, [self, id] {
+                self->selected_.erase(id);
+                if (self->detailId_ == id) self->CloseDetail();
+                self->Reload();
+            });
+            return;
         }
-        row->add(MakeBtn("详情", [self = shared_from_this(), id] { self->ShowDetail(id); }));
-        if (DownloadActive(t.status)) {
-            row->add(MakeBtn("取消", [self = shared_from_this(), id] { self->Act(id, "cancel"); }));
-        } else {
-            auto armed = std::make_shared<bool>(false);
-            auto delBtn = MakeBtn("删除", nullptr);
-            std::weak_ptr<Button> delWeak = delBtn;
-            delBtn->Click += [self = shared_from_this(), id, armed, delWeak](Object&, EventArgs&) {
-                if (!*armed) {
-                    *armed = true;
-                    if (auto b = delWeak.lock()) b->setContent(std::string_view("确认删除"));
-                    return;
+        confirmId_ = id;
+        confirmData_ = deleteData;
+        SetStatusNote(deleteData
+                          ? "再次点击「删数据」确认删除任务及已下载数据（不可恢复）"
+                          : "再次点击「删除」确认移除任务记录（数据保留）");
+    }
+
+    void BatchSelected(const std::string& action) {
+        if (selected_.empty()) return;
+        std::vector<std::string> ids(selected_.begin(), selected_.end());
+        selected_.clear();
+        auto self = shared_from_this();
+        ShellCtx::RunAsync([self, ids, action] {
+            lrd::LinasApi api = self->ctx_.api();
+            for (const auto& id : ids) {
+                if (action == "delete")
+                    api.downloadDelete(id, false);
+                else {
+                    std::string err;
+                    api.downloadActionErr(id, action.c_str(), err);
                 }
-                self->Remove(id);
-            };
-            row->add(delBtn);
+            }
+        }, [self] {
+            self->Reload();
+            self->UpdateToolbarState();
+        });
+    }
+
+    void RunPortTest() {
+        auto self = shared_from_this();
+        if (portBox_) {
+            portBox_->setVisibility(Visibility::Visible);
+            if (portText_) portText_->setText("检测中…（需要已开启 BT 并运行片刻）");
         }
-        return row;
-    }
-
-    void Act(const std::string& id, const char* action) {
-        auto self = shared_from_this();
-        const std::string act = action;
-        ShellCtx::RunAsync([self, id, act] {
+        ShellCtx::RunAsync([self] {
             lrd::LinasApi api = self->ctx_.api();
-            api.downloadAction(id, act.c_str());
-        }, [self] { self->Reload(); });
+            std::string body, err;
+            const bool ok = api.downloadPost("/api/downloads/session/port-test", "{}",
+                                             body, err);
+            std::string text;
+            if (!ok) {
+                text = "端口检测失败：" + err;
+            } else {
+                cJSON* root = cJSON_Parse(body.c_str());
+                if (root) {
+                    const std::string ext = DlJsonStr(root, "externalIp");
+                    const std::string nat = DlJsonStr(root, "nat");
+                    std::string natText = nat;
+                    if (nat == "public") natText = "公网直连";
+                    else if (nat == "nat") natText = "路由器后（有公网出口）";
+                    else if (nat == "cgnat") natText = "运营商大内网（CGNAT）";
+                    else if (nat == "unknown") natText = "未知（稍后再试）";
+                    std::string lan;
+                    if (cJSON* arr = cJSON_GetObjectItemCaseSensitive(root, "lanIps")) {
+                        if (cJSON_IsArray(arr)) {
+                            cJSON* it = nullptr;
+                            cJSON_ArrayForEach(it, arr) {
+                                if (!cJSON_IsString(it) || !it->valuestring) continue;
+                                if (!lan.empty()) lan += ", ";
+                                lan += it->valuestring;
+                            }
+                        }
+                    }
+                    text = "观测外部地址：" + (ext.empty() ? std::string("尚未观测到") : ext) +
+                           "（本机：" + (lan.empty() ? std::string("—") : lan) + "）"
+                           "  BT 监听端口：" + std::to_string(DlJsonInt(root, "listenPort")) +
+                           "（TCP+UDP）  NAT 判定：" + natText +
+                           " · UPnP：" + DlJsonStr(root, "upnpLog") +
+                           "  DHT：" + (DlJsonBool(root, "dht") ? "开启" : "关闭") +
+                           "  路由表节点：" +
+                           (DlJsonInt(root, "dhtNodes") >= 0
+                                ? std::to_string(DlJsonInt(root, "dhtNodes"))
+                                : std::string("未知")) +
+                           "  " + DlJsonStr(root, "advice");
+                    cJSON_Delete(root);
+                }
+            }
+            xamlui::Dispatcher::instance().beginInvoke([self, text] {
+                if (self->portBox_) self->portBox_->setVisibility(Visibility::Visible);
+                if (self->portText_) self->portText_->setText(text);
+            });
+        }, [] {});
     }
 
-    void Remove(const std::string& id) {
-        auto self = shared_from_this();
-        ShellCtx::RunAsync([self, id] {
-            lrd::LinasApi api = self->ctx_.api();
-            api.downloadDelete(id, false);
-        }, [self] { self->Reload(); });
+    // ---------------- 详情区 ----------------
+    void CloseDetail() {
+        detailId_.clear();
+        detailTask_.reset();
+        detailFiles_.reset();
+        detailDragging_ = false;
+        if (splitter_) splitter_->releaseMouse();
+        if (detailHeader_) detailHeader_->clear();
+        if (detailBody_) detailBody_->clear();
+        if (detailWrap_) detailWrap_->setVisibility(Visibility::Collapsed);
+        UpdateToolbarState();
     }
 
-    /** 任务详情：概要 + 文件清单（可勾选后应用） */
-    void ShowDetail(const std::string& id) {
+    void ShowDetail(const std::string& id, bool force) {
+        if (!force && detailId_ == id && detailWrap_ &&
+            detailWrap_->visibility() == Visibility::Visible)
+            return;
+        detailId_ = id;
+        detailTab_ = detailTab_.empty() ? "general" : detailTab_;
+        if (detailWrap_) detailWrap_->setVisibility(Visibility::Visible);
+        if (detailHeader_) detailHeader_->clear();
+        if (detailBody_) {
+            detailBody_->clear();
+            detailBody_->add(std::static_pointer_cast<Element>(
+                MakeMuted("加载详情…", 12)));
+        }
         auto self = shared_from_this();
         auto task = std::make_shared<lrd::LinasApi::DownloadTask>();
         auto files = std::make_shared<std::vector<lrd::LinasApi::DownloadFile>>();
@@ -9538,105 +10169,1019 @@ private:
             lrd::LinasApi api = self->ctx_.api();
             *ok = api.downloadTask(id, *task, *files, *err);
         }, [self, id, task, files, err, ok] {
-            self->RenderDetail(id, *task, files, *ok, *err);
+            if (self->detailId_ != id) return;
+            if (!*ok) {
+                if (self->detailBody_) {
+                    self->detailBody_->clear();
+                    self->detailBody_->add(std::static_pointer_cast<Element>(
+                        MakeMuted("读取详情失败：" + *err, 12)));
+                }
+                return;
+            }
+            self->detailTask_ = task;
+            self->detailFiles_ = files;
+            self->RenderDetail();
         });
     }
 
-    void RenderDetail(const std::string& id, const lrd::LinasApi::DownloadTask& t,
-                      const std::shared_ptr<std::vector<lrd::LinasApi::DownloadFile>>& files,
-                      bool ok, const std::string& err) {
-        detail_->clear();
-        detail_->setVisibility(Visibility::Visible);
+    void RenderDetail() {
+        if (!detailHeader_ || !detailBody_ || !detailTask_) return;
+        const auto& t = *detailTask_;
+        detailHeader_->clear();
+        detailBody_->clear();
+        if (detailWrap_) detailWrap_->setVisibility(Visibility::Visible);
 
-        auto head = std::make_shared<StackPanel>();
-        head->setOrientation(Orientation::Horizontal);
-        head->setSpacing(8);
-        head->add(MakeText("任务详情 #" + id, 16));
-        head->add(MakeBtn("关闭", [self = shared_from_this()] {
-            self->detail_->clear();
-            self->detail_->setVisibility(Visibility::Collapsed);
-        }));
-        detail_->add(std::static_pointer_cast<Element>(head));
-        if (!ok) {
-            detail_->add(MakeMuted(err, 12));
+        auto head = std::make_shared<Grid>();
+        head->columns({GridLength::Auto, GridLength::Auto, GridLength::Star(1),
+                       GridLength::Auto, GridLength::Auto});
+        head->setColumnSpacing(6.0f);
+        auto title = MakeText("任务详情 #" + t.id, 15);
+        title->setVerticalAlignment(VerticalAlignment::Center);
+        Grid::setColumn(title.get(), 0);
+        head->add(std::static_pointer_cast<Element>(title));
+        auto addTab = [&head, &t, this](int col, const std::string& key,
+                                        const std::string& label) {
+            auto b = MakePlainBtn(label, [this, key] {
+                detailTab_ = key;
+                RenderDetail();
+            });
+            if (t.kind == "bt" || key == "general") {
+                if (detailTab_ == key) {
+                    b->setBackground(Color::fromRgb(0xE8F0FE));
+                    b->setForeground(Color::fromRgb(0x2563EB));
+                }
+                Grid::setColumn(b.get(), col);
+                head->add(std::static_pointer_cast<Element>(b));
+            }
+        };
+        addTab(1, "general", "常规");
+        addTab(2, "files", "文件");
+        auto refresh = MakePlainBtn("刷新", [self = shared_from_this()] {
+            if (self->detailId_ == self->detailTask_->id)
+                self->ShowDetail(self->detailId_, true);
+        });
+        Grid::setColumn(refresh.get(), 3);
+        head->add(std::static_pointer_cast<Element>(refresh));
+        auto close = MakePlainBtn("关闭", [self = shared_from_this()] {
+            self->CloseDetail();
+        });
+        Grid::setColumn(close.get(), 4);
+        head->add(std::static_pointer_cast<Element>(close));
+        detailHeader_->add(std::static_pointer_cast<Element>(head));
+
+        if (detailTab_ == "files") {
+            RenderDetailFiles();
             return;
         }
+        // ---- 常规 tab ----
+        auto box = std::make_shared<Border>();
+        box->setBackground(Color::fromRgb(0xFFFFFF));
+        box->setBorderBrush(Color::fromRgb(0xE5E7EB));
+        box->setBorderThickness(Thickness(1.0f));
+        box->setCornerRadius(8.0f);
+        box->setPadding(Thickness(12.0f));
+        auto col = std::make_shared<StackPanel>();
+        col->setOrientation(Orientation::Vertical);
+        col->setSpacing(5.0f);
+        auto addLine = [&col](const std::string& text, Color color = Color::fromRgb(0x374151)) {
+            auto tb = MakeText(text, 12, color);
+            tb->setTextWrapping(render::TextWrapping::Wrap);
+            col->add(std::static_pointer_cast<Element>(tb));
+        };
+        addLine("状态：" + DlStatusText(t.status) +
+                    (t.error.empty() ? "" : " · " + t.error),
+                t.error.empty() ? Color::fromRgb(0x374151) : Color::fromRgb(0xD93025));
+        addLine("已下载 " + HumanSize(t.downloadedBytes) + " / " +
+                HumanSize(t.totalBytes) + " · 进度 " + DlPctText(DlPct(t)) +
+                " · 下载 " + HumanSize(t.downloadRate) + "/s · 上传 " +
+                HumanSize(t.uploadRate) + "/s · 分享率 " +
+                [&] {
+                    if (t.ratio <= 0) return std::string("—");
+                    char b[24];
+                    std::snprintf(b, sizeof(b), "%.2f", t.ratio / 1000.0);
+                    return std::string(b);
+                }() +
+                " · 剩余 " + DlFmtEta(t.etaSeconds));
+        addLine("连接 peer " + std::to_string(t.peersCount) + " 个 · tracker " +
+                std::to_string(t.trackers.size()) + " 个" +
+                (t.btState.empty() ? "" : " · BT 状态 " + t.btState) +
+                (t.seeding ? " · 做种中" : ""));
+        addLine("来源：" + (t.source.empty() ? std::string("（种子文件）") : t.source));
+        if (!t.infoHash.empty()) addLine("info-hash：" + t.infoHash);
+        if (!t.stagingPath.empty()) addLine("暂存：" + t.stagingPath);
+        if (!t.finalPath.empty()) addLine("落点：" + t.finalPath);
+        addLine("添加 " + DlFmtTime(t.createdAt) + " · 开始 " + DlFmtTime(t.startedAt) +
+                " · 完成 " + DlFmtTime(t.finishedAt) + " · 更新 " +
+                DlFmtTime(t.updatedAt), Color::fromRgb(0x6B7280));
+        if (t.kind == "http") {
+            if (!t.userAgent.empty()) addLine("User-Agent：" + t.userAgent);
+            if (!t.referer.empty()) addLine("Referer：" + t.referer);
+            if (!t.sha256.empty()) addLine("SHA-256 校验：" + t.sha256);
+        }
+        // 限速编辑
+        auto limRow = std::make_shared<StackPanel>();
+        limRow->setOrientation(Orientation::Horizontal);
+        limRow->setSpacing(8.0f);
+        limRow->add(std::static_pointer_cast<Element>(MakeMuted("下载限速", 12)));
+        auto downBox = std::make_shared<TextBox>();
+        downBox->setWidth(80);
+        downBox->setText(std::to_string(t.downloadLimit / 1024));
+        limRow->add(std::static_pointer_cast<Element>(downBox));
+        limRow->add(std::static_pointer_cast<Element>(MakeMuted("KB/s", 12)));
+        limRow->add(std::static_pointer_cast<Element>(MakeMuted("上传限速", 12)));
+        auto upBox = std::make_shared<TextBox>();
+        upBox->setWidth(80);
+        upBox->setText(std::to_string(t.uploadLimit / 1024));
+        limRow->add(std::static_pointer_cast<Element>(upBox));
+        limRow->add(std::static_pointer_cast<Element>(MakeMuted("KB/s（0=全局限速）", 12)));
+        const std::string id = t.id;
+        limRow->add(std::static_pointer_cast<Element>(MakePlainBtn(
+            "保存限速", [self = shared_from_this(), id, downBox, upBox] {
+                const long long dn = std::atoll(downBox->text().c_str());
+                const long long up = std::atoll(upBox->text().c_str());
+                auto self2 = self;
+                ShellCtx::RunAsync([self2, id, dn, up] {
+                    lrd::LinasApi api = self2->ctx_.api();
+                    std::string err;
+                    const bool ok = api.downloadSetLimits(
+                        id, std::max(0LL, dn) * 1024, std::max(0LL, up) * 1024, err);
+                    xamlui::Dispatcher::instance().beginInvoke([self2, ok, err] {
+                        self2->SetStatusNote(ok ? "限速已保存" : "保存限速失败：" + err, !ok);
+                    });
+                }, [] {});
+            })));
+        col->add(std::static_pointer_cast<Element>(limRow));
+        box->setChild(std::static_pointer_cast<Element>(col));
+        detailBody_->add(std::static_pointer_cast<Element>(box));
+    }
 
-        auto line = std::make_shared<StackPanel>();
-        line->setOrientation(Orientation::Horizontal);
-        line->setSpacing(12);
-        line->add(MakeFixedText(RowText(t.name, 40), 300, 13));
-        line->add(MakeFixedText(DownloadStatusText(t.status), 90, 13,
-                                DownloadStatusColor(t.status)));
-        char pctText[32];
-        std::snprintf(pctText, sizeof(pctText), "%.1f%%", t.progress / 10.0);
-        line->add(MakeFixedText(pctText, 70, 13, Color::fromRgb(0x5F6368)));
-        line->add(MakeFixedText(HumanSize(t.downloadedBytes) + " / " +
-                                    HumanSize(t.totalBytes),
-                                220, 13, Color::fromRgb(0x5F6368)));
-        if (t.downloadRate > 0)
-            line->add(MakeFixedText(HumanSize(t.downloadRate) + "/s", 100, 13,
-                                    Color::fromRgb(0x5F6368)));
-        detail_->add(MakeRow(line));
-
-        if (files->empty()) {
-            detail_->add(MakeMuted("暂无文件清单（HTTP 任务或元数据未就绪）", 12));
+    void RenderDetailFiles() {
+        if (!detailBody_ || !detailFiles_) return;
+        if (detailFiles_->empty()) {
+            detailBody_->add(std::static_pointer_cast<Element>(
+                MakeMuted("该任务没有文件清单（单文件任务以下载进度为准）", 12)));
             return;
         }
-
         auto boxes = std::make_shared<std::vector<std::shared_ptr<CheckBox>>>();
-        for (const auto& f : *files) {
+        for (const auto& f : *detailFiles_) {
             auto row = std::make_shared<StackPanel>();
             row->setOrientation(Orientation::Horizontal);
-            row->setSpacing(10);
+            row->setSpacing(8.0f);
             auto cb = std::make_shared<CheckBox>();
             cb->setIsChecked(f.selected);
             boxes->push_back(cb);
             row->add(std::static_pointer_cast<Element>(cb));
-            row->add(MakeFixedText(RowText(f.path, 52), 360, 12));
-            row->add(MakeFixedText(HumanSize(f.size), 90, 12, Color::fromRgb(0x5F6368)));
-            const std::string fp = f.size > 0
-                ? std::to_string(f.downloaded * 100 / f.size) + "%" : "-";
-            row->add(MakeFixedText(fp, 60, 12, Color::fromRgb(0x5F6368)));
-            detail_->add(MakeRow(row));
+            auto path = MakeText(RowText(f.path, 70), 12);
+            path->setWidth(400);
+            path->setTextWrapping(render::TextWrapping::NoWrap);
+            path->setTextTrimming(render::TextTrimming::CharacterEllipsis);
+            row->add(std::static_pointer_cast<Element>(path));
+            const double pct = f.size > 0
+                ? (f.downloaded >= f.size ? 100.0
+                    : std::floor(static_cast<double>(f.downloaded) * 1000.0 /
+                                 static_cast<double>(f.size)) / 10.0)
+                : 0.0;
+            row->add(std::static_pointer_cast<Element>(MakeMuted(
+                HumanSize(f.downloaded) + " / " + HumanSize(f.size) + " · " +
+                DlPctText(pct), 11)));
+            detailBody_->add(std::static_pointer_cast<Element>(row));
         }
+        const std::string id = detailId_;
+        detailBody_->add(std::static_pointer_cast<Element>(MakePlainBtn(
+            "保存文件选择", [self = shared_from_this(), id, boxes] {
+                std::vector<int> sel;
+                if (self->detailFiles_) {
+                    for (size_t i = 0; i < boxes->size() && i < self->detailFiles_->size();
+                         ++i)
+                        if ((*boxes)[i]->isChecked().value_or(false))
+                            sel.push_back((*self->detailFiles_)[i].index);
+                }
+                auto selPtr = std::make_shared<std::vector<int>>(std::move(sel));
+                ShellCtx::RunAsync([self, id, selPtr] {
+                    lrd::LinasApi api = self->ctx_.api();
+                    std::string e;
+                    api.downloadSelectFiles(id, *selPtr, e);
+                }, [self, id] {
+                    self->ShowDetail(id, true);
+                    self->Reload();
+                });
+            })));
+    }
 
-        auto self = shared_from_this();
-        detail_->add(MakeBtn("应用选择", [self, id, boxes, files] {
-            std::vector<int> sel;
-            for (size_t i = 0; i < boxes->size() && i < files->size(); ++i) {
-                if ((*boxes)[i]->isChecked().value_or(false))
-                    sel.push_back((*files)[i].index);
+    // ---------------- 补 Tracker 弹窗 ----------------
+    void CloseTrackersModal() {
+        if (trackersOverlay_) {
+            if (auto root = std::dynamic_pointer_cast<Grid>(
+                    ctx_.window ? ctx_.window->content() : nullptr))
+                root->remove(trackersOverlay_.get());
+            trackersOverlay_.reset();
+        }
+    }
+
+    void OpenTrackersModal() {
+        CloseTrackersModal();
+        auto rootGrid = std::dynamic_pointer_cast<Grid>(
+            ctx_.window ? ctx_.window->content() : nullptr);
+        if (!rootGrid) return;
+        auto overlay = std::make_shared<Grid>();
+        overlay->setBackground(Color::fromArgb(0x66000000));
+        Grid::setColumnSpan(overlay.get(), 2);
+        auto card = std::make_shared<Border>();
+        card->setBackground(Color::fromRgb(0xFFFFFF));
+        card->setCornerRadius(12.0f);
+        card->setPadding(Thickness(20.0f));
+        card->setWidth(560);
+        card->setHorizontalAlignment(HorizontalAlignment::Center);
+        card->setVerticalAlignment(VerticalAlignment::Center);
+        auto col = std::make_shared<StackPanel>();
+        col->setOrientation(Orientation::Vertical);
+        col->setSpacing(10.0f);
+        col->add(std::static_pointer_cast<Element>(MakeText("批量添加 Tracker", 17)));
+        col->add(std::static_pointer_cast<Element>(MakeMuted(
+            "给所有未完成的 BT 任务追加/替换 tracker（已完成的不动）。", 12)));
+        auto urls = std::make_shared<TextBox>();
+        urls->setIsMultiline(true);
+        urls->setHeight(220);
+        urls->setText(
+            "udp://tracker.opentrackr.org:1337/announce\n"
+            "udp://open.stealth.si:80/announce\n"
+            "udp://tracker.torrent.eu.org:451/announce\n"
+            "udp://open.demonii.com:1337/announce\n"
+            "udp://open.tracker.cl:1337/announce\n"
+            "udp://exodus.desync.com:6969/announce\n"
+            "udp://tracker.qu.ax:6969/announce\n"
+            "udp://tracker.bittor.pw:1337/announce\n"
+            "udp://tracker-udp.gbitt.info:80/announce\n"
+            "http://tracker2.dler.org:80/announce\n"
+            "http://tracker.dler.org:6969/announce\n"
+            "udp://explodie.org:6969/announce\n"
+            "udp://tracker.t-rb.org:6969/announce\n"
+            "udp://tracker.ixuexi.click:6969/announce\n"
+            "udp://tracker.edkj.club:6969/announce");
+        col->add(std::static_pointer_cast<Element>(urls));
+        auto replaceBox = std::make_shared<CheckBox>();
+        replaceBox->setContent(std::make_shared<String>("替换现有 tracker（默认只追加）"));
+        col->add(std::static_pointer_cast<Element>(replaceBox));
+        auto actions = std::make_shared<Grid>();
+        actions->columns({GridLength::Star(1), GridLength::Auto, GridLength::Auto});
+        actions->setColumnSpacing(8.0f);
+        auto trCancel = MakePlainBtn(
+            "取消", [self = shared_from_this()] { self->CloseTrackersModal(); });
+        Grid::setColumn(trCancel.get(), 1);
+        actions->add(std::static_pointer_cast<Element>(trCancel));
+        auto apply = MakeBtn("应用到未完成任务",
+                             [self = shared_from_this(), urls, replaceBox] {
+            std::vector<std::string> list;
+            std::istringstream in(urls->text());
+            std::string line;
+            while (std::getline(in, line)) {
+                while (!line.empty() && (line.back() == '\r' || line.back() == ' '))
+                    line.pop_back();
+                size_t b = line.find_first_not_of(" \t");
+                if (b != std::string::npos) line = line.substr(b);
+                if (line.empty()) continue;
+                if (line.find("://") == std::string::npos) continue;
+                list.push_back(line);
             }
-            auto selPtr = std::make_shared<std::vector<int>>(std::move(sel));
-            ShellCtx::RunAsync([self, id, selPtr] {
+            if (list.empty()) {
+                self->SetStatusNote("请先填写 tracker URL", true);
+                return;
+            }
+            const bool replace = replaceBox->isChecked().value_or(false);
+            cJSON* payload = cJSON_CreateObject();
+            cJSON_AddStringToObject(payload, "action", "addTrackers");
+            cJSON* arr = cJSON_CreateArray();
+            for (const auto& u : list) cJSON_AddItemToArray(arr, cJSON_CreateString(u.c_str()));
+            cJSON_AddItemToObject(payload, "urls", arr);
+            cJSON_AddBoolToObject(payload, "replace", replace);
+            char* text = cJSON_PrintUnformatted(payload);
+            const std::string body = text ? text : "{}";
+            cJSON_free(text);
+            cJSON_Delete(payload);
+            ShellCtx::RunAsync([self, body, replace, count = static_cast<int>(list.size())] {
                 lrd::LinasApi api = self->ctx_.api();
-                std::string e2;
-                api.downloadSelectFiles(id, *selPtr, e2);
-            }, [self, id] {
-                self->Reload();
-                self->ShowDetail(id);
+                std::string out, err;
+                const bool ok = api.downloadPost("/api/downloads/batch", body, out, err);
+                int affected = 0;
+                if (ok) {
+                    if (cJSON* j = cJSON_Parse(out.c_str())) {
+                        affected = static_cast<int>(DlJsonInt(j, "affected"));
+                        cJSON_Delete(j);
+                    }
+                }
+                xamlui::Dispatcher::instance().beginInvoke(
+                    [self, ok, err, replace, count, affected] {
+                        if (ok) {
+                            self->CloseTrackersModal();
+                            self->SetStatusNote(
+                                "已为 " + std::to_string(affected) + " 个任务" +
+                                (replace ? "替换" : "追加") + " " +
+                                std::to_string(count) + " 个 tracker");
+                            self->Reload();
+                        } else {
+                            self->SetStatusNote("批量添加失败：" + err, true);
+                        }
+                    });
+            }, [] {});
+        });
+        apply->setBackground(Color::fromRgb(0x2563EB));
+        apply->setForeground(Color::fromRgb(0xFFFFFF));
+        apply->setCornerRadius(8.0f);
+        Grid::setColumn(apply.get(), 2);
+        actions->add(std::static_pointer_cast<Element>(apply));
+        col->add(std::static_pointer_cast<Element>(actions));
+        card->setChild(std::static_pointer_cast<Element>(col));
+        overlay->add(std::static_pointer_cast<Element>(card));
+        trackersOverlay_ = overlay;
+        rootGrid->add(std::static_pointer_cast<Element>(overlay));
+    }
+
+    // ---------------- 新建下载弹窗 ----------------
+    void CloseDlModal() {
+        if (dlModal_) {
+            if (auto root = std::dynamic_pointer_cast<Grid>(
+                    ctx_.window ? ctx_.window->content() : nullptr))
+                root->remove(dlModal_.get());
+            dlModal_.reset();
+        }
+        dlSource_.reset();
+        dlTorrentPath_.clear();
+        dlDestBox_.reset();
+        dlSubDir_.reset();
+        dlError_.reset();
+        dlTorrentLabel_.reset();
+        dlSubmitBtn_.reset();
+        qbPanel_.reset();
+        qbDirBox_.reset();
+        qbKeepBox_.reset();
+        qbMoveBox_.reset();
+        qbList_.reset();
+        qbActions_.reset();
+        qbImportBtn_.reset();
+        qbBoxes_.clear();
+        qbHashes_.clear();
+        qbValid_.clear();
+        dlOptsPanel_.reset();
+    }
+
+    void OpenDlModal() {
+        if (!enabled_ || !engineReady_) {
+            SetStatusNote("离线下载未启用或下载引擎未就绪", true);
+            return;
+        }
+        bool hasWritable = false;
+        for (const auto& r : roots_)
+            if (r.writable) hasWritable = true;
+        if (!hasWritable) {
+            SetStatusNote("没有可写的下载位置（管理员可在配置中添加）", true);
+            return;
+        }
+        CloseDlModal();
+        auto rootGrid = std::dynamic_pointer_cast<Grid>(
+            ctx_.window ? ctx_.window->content() : nullptr);
+        if (!rootGrid) return;
+        auto overlay = std::make_shared<Grid>();
+        overlay->setBackground(Color::fromArgb(0x66000000));
+        Grid::setColumnSpan(overlay.get(), 2);
+        auto card = std::make_shared<Border>();
+        card->setBackground(Color::fromRgb(0xFFFFFF));
+        card->setCornerRadius(14.0f);
+        card->setPadding(Thickness(20.0f));
+        card->setWidth(560);
+        card->setHorizontalAlignment(HorizontalAlignment::Center);
+        card->setVerticalAlignment(VerticalAlignment::Center);
+        auto scroll = std::make_shared<ScrollViewer>();
+        scroll->setVerticalScrollBarVisibility(ScrollBarVisibility::Auto);
+        scroll->setHorizontalScrollBarVisibility(ScrollBarVisibility::Disabled);
+        scroll->setMaxHeight(680.0f);
+        auto col = std::make_shared<StackPanel>();
+        col->setOrientation(Orientation::Vertical);
+        col->setSpacing(10.0f);
+        col->add(std::static_pointer_cast<Element>(MakeText("离线下载", 20)));
+        // 下载地址组
+        auto srcGroup = std::make_shared<Border>();
+        srcGroup->setBackground(Color::fromRgb(0xF7F6F3));
+        srcGroup->setCornerRadius(8.0f);
+        srcGroup->setPadding(Thickness(12.0f));
+        auto srcCol = std::make_shared<StackPanel>();
+        srcCol->setOrientation(Orientation::Vertical);
+        srcCol->setSpacing(6.0f);
+        srcCol->add(std::static_pointer_cast<Element>(MakeMuted(
+            "下载地址（HTTP/HTTPS 直链或 magnet 磁力）", 12)));
+        dlSource_ = std::make_shared<TextBox>();
+        dlSource_->setIsMultiline(true);
+        dlSource_->setHeight(84);
+        dlSource_->setPlaceholderText("https://example.com/file.iso 或 magnet:?xt=urn:btih:...");
+        dlSource_->addHandler(TextBox::TextChangedEvent(),
+                              [this](Element*, RoutedEventArgs&) {
+                                  if (dlSource_ && !dlSource_->text().empty() &&
+                                      !dlTorrentPath_.empty()) {
+                                      dlTorrentPath_.clear();
+                                      if (dlTorrentLabel_)
+                                          dlTorrentLabel_->setText("未选择 .torrent");
+                                  }
+                              });
+        srcCol->add(std::static_pointer_cast<Element>(dlSource_));
+        auto fileRow = std::make_shared<StackPanel>();
+        fileRow->setOrientation(Orientation::Horizontal);
+        fileRow->setSpacing(8.0f);
+        fileRow->add(std::static_pointer_cast<Element>(MakePlainBtn(
+            "选择种子文件", [self = shared_from_this()] { self->PickTorrent(); })));
+        dlTorrentLabel_ = MakeMuted("未选择 .torrent", 12);
+        dlTorrentLabel_->setWidth(220);
+        dlTorrentLabel_->setTextWrapping(render::TextWrapping::NoWrap);
+        dlTorrentLabel_->setTextTrimming(render::TextTrimming::CharacterEllipsis);
+        dlTorrentLabel_->setVerticalAlignment(VerticalAlignment::Center);
+        fileRow->add(std::static_pointer_cast<Element>(dlTorrentLabel_));
+        srcCol->add(std::static_pointer_cast<Element>(fileRow));
+
+        if (admin_ && btAvailable_) {
+            qbToggle_ = MakePlainBtn("▸ 导入 qBittorrent 未完成任务（管理员）",
+                                     [self = shared_from_this()] {
+                                         self->ToggleQbPanel();
+                                     });
+            srcCol->add(std::static_pointer_cast<Element>(qbToggle_));
+            qbPanel_ = std::make_shared<StackPanel>();
+            qbPanel_->setOrientation(Orientation::Vertical);
+            qbPanel_->setSpacing(6.0f);
+            qbPanel_->setVisibility(Visibility::Collapsed);
+            qbPanel_->add(std::static_pointer_cast<Element>(MakeMuted(
+                "填 qBittorrent 的 BT_backup 目录（支持 ~ 开头）。导入前请先退出 qBittorrent。",
+                11)));
+            qbKeepBox_ = std::make_shared<CheckBox>();
+            qbKeepBox_->setContent(std::make_shared<String>(
+                "保留在原目录下载（推荐：不移动数据，原地校验续传）"));
+            qbKeepBox_->setIsChecked(true);
+            qbPanel_->add(std::static_pointer_cast<Element>(qbKeepBox_));
+            qbMoveBox_ = std::make_shared<CheckBox>();
+            qbMoveBox_->setContent(std::make_shared<String>(
+                "移动到 Linas 暂存区（需与 qB 数据同一磁盘分区）"));
+            qbMoveBox_->setIsChecked(false);
+            qbPanel_->add(std::static_pointer_cast<Element>(qbMoveBox_));
+            auto qbRow = std::make_shared<StackPanel>();
+            qbRow->setOrientation(Orientation::Horizontal);
+            qbRow->setSpacing(6.0f);
+            qbDirBox_ = std::make_shared<TextBox>();
+            qbDirBox_->setWidth(390);
+            qbDirBox_->setPlaceholderText(
+                "例：~/.local/share/data/qBittorrent/BT_backup");
+            qbRow->add(std::static_pointer_cast<Element>(qbDirBox_));
+            qbRow->add(std::static_pointer_cast<Element>(MakePlainBtn(
+                "扫描", [self = shared_from_this()] { self->ScanQb(); })));
+            qbPanel_->add(std::static_pointer_cast<Element>(qbRow));
+            qbList_ = std::make_shared<StackPanel>();
+            qbList_->setOrientation(Orientation::Vertical);
+            qbList_->setSpacing(3.0f);
+            qbPanel_->add(std::static_pointer_cast<Element>(qbList_));
+            qbActions_ = std::make_shared<StackPanel>();
+            qbActions_->setOrientation(Orientation::Horizontal);
+            qbActions_->setSpacing(8.0f);
+            qbActions_->setVisibility(Visibility::Collapsed);
+            qbCount_ = MakeMuted("已选 0 项", 12);
+            qbCount_->setVerticalAlignment(VerticalAlignment::Center);
+            qbActions_->add(std::static_pointer_cast<Element>(qbCount_));
+            qbImportBtn_ = MakePlainBtn("导入所选（用上方保存位置）",
+                                        [self = shared_from_this()] { self->ImportQb(); });
+            qbImportBtn_->setIsEnabled(false);
+            qbActions_->add(std::static_pointer_cast<Element>(qbImportBtn_));
+            qbPanel_->add(std::static_pointer_cast<Element>(qbActions_));
+            qbError_ = MakeMuted("", 11);
+            qbError_->setForeground(Color::fromRgb(0xD93025));
+            qbPanel_->add(std::static_pointer_cast<Element>(qbError_));
+            srcCol->add(std::static_pointer_cast<Element>(qbPanel_));
+        }
+        if (admin_) {
+            btDataDir_ = std::make_shared<TextBox>();
+            btDataDir_->setPlaceholderText(
+                "已下载数据目录（可选，管理员：BT 断点续传，目录须存在）");
+            srcCol->add(std::static_pointer_cast<Element>(btDataDir_));
+        }
+        srcGroup->setChild(std::static_pointer_cast<Element>(srcCol));
+        col->add(std::static_pointer_cast<Element>(srcGroup));
+
+        col->add(std::static_pointer_cast<Element>(MakeMuted("保存到", 12)));
+        dlDestBox_ = std::make_shared<ComboBox>();
+        dlDestBox_->setHorizontalAlignment(HorizontalAlignment::Stretch);
+        int firstWritable = -1;
+        for (size_t i = 0; i < roots_.size(); ++i) {
+            const auto& r = roots_[i];
+            std::string text = (r.label.empty() ? r.key : r.label);
+            if (!r.writable)
+                text += " · 只读，不可写入";
+            else if (r.freeBytes > 0)
+                text += " · 剩余 " + HumanSize(r.freeBytes);
+            dlDestBox_->addItem(text);
+            if (firstWritable < 0 && r.writable) firstWritable = static_cast<int>(i);
+        }
+        dlDestBox_->setSelectedIndex(firstWritable);
+        col->add(std::static_pointer_cast<Element>(dlDestBox_));
+        dlSubDir_ = std::make_shared<TextBox>();
+        dlSubDir_->setPlaceholderText("目标子目录（可选，如 movies/2024）");
+        col->add(std::static_pointer_cast<Element>(dlSubDir_));
+
+        // 高级选项折叠
+        dlOptsToggle_ = MakePlainBtn("▸ 下载选项（限速 / 做种 / 高级）",
+                                     [self = shared_from_this()] {
+                                         self->ToggleOptsPanel();
+                                     });
+        col->add(std::static_pointer_cast<Element>(dlOptsToggle_));
+        dlOptsPanel_ = std::make_shared<StackPanel>();
+        dlOptsPanel_->setOrientation(Orientation::Vertical);
+        dlOptsPanel_->setSpacing(6.0f);
+        dlOptsPanel_->setVisibility(Visibility::Collapsed);
+        auto addFieldRow = [&](const std::initializer_list<std::pair<const char*, std::shared_ptr<TextBox>>>& fields) {
+            auto r = std::make_shared<StackPanel>();
+            r->setOrientation(Orientation::Horizontal);
+            r->setSpacing(6.0f);
+            for (const auto& f : fields) {
+                r->add(std::static_pointer_cast<Element>(MakeMuted(f.first, 11)));
+                f.second->setWidth(70);
+                r->add(std::static_pointer_cast<Element>(f.second));
+            }
+            dlOptsPanel_->add(std::static_pointer_cast<Element>(r));
+        };
+        dlPausedBox_ = std::make_shared<CheckBox>();
+        dlPausedBox_->setContent(std::make_shared<String>("添加后暂停"));
+        dlPausedBox_->setIsChecked(false);
+        dlOptsPanel_->add(std::static_pointer_cast<Element>(dlPausedBox_));
+        dlSequentialBox_ = std::make_shared<CheckBox>();
+        dlSequentialBox_->setContent(std::make_shared<String>("顺序下载（BT）"));
+        dlSequentialBox_->setIsChecked(false);
+        dlOptsPanel_->add(std::static_pointer_cast<Element>(dlSequentialBox_));
+        dlSeedBox_ = std::make_shared<CheckBox>();
+        dlSeedBox_->setContent(std::make_shared<String>("完成后继续做种"));
+        dlSeedBox_->setIsChecked(false);
+        dlOptsPanel_->add(std::static_pointer_cast<Element>(dlSeedBox_));
+        dlSeedRatioBox_ = std::make_shared<TextBox>();
+        dlSeedRatioBox_->setPlaceholderText("留空=全局");
+        dlSeedTimeBox_ = std::make_shared<TextBox>();
+        dlSeedTimeBox_->setPlaceholderText("留空=全局");
+        addFieldRow({{"分享率上限", dlSeedRatioBox_}, {"做种时间(分)", dlSeedTimeBox_}});
+        dlDownLimitBox_ = std::make_shared<TextBox>();
+        dlDownLimitBox_->setPlaceholderText("0");
+        dlUpLimitBox_ = std::make_shared<TextBox>();
+        dlUpLimitBox_->setPlaceholderText("0");
+        addFieldRow({{"下载限速(KB/s)", dlDownLimitBox_}, {"上传限速(KB/s)", dlUpLimitBox_}});
+        dlUserAgentBox_ = std::make_shared<TextBox>();
+        dlUserAgentBox_->setPlaceholderText("User-Agent（留空=默认）");
+        dlRefererBox_ = std::make_shared<TextBox>();
+        dlRefererBox_->setPlaceholderText("Referer（留空=不发送）");
+        dlShaBox_ = std::make_shared<TextBox>();
+        dlShaBox_->setPlaceholderText("SHA-256（64 位 hex，留空=不校验）");
+        dlOptsPanel_->add(std::static_pointer_cast<Element>(dlUserAgentBox_));
+        dlOptsPanel_->add(std::static_pointer_cast<Element>(dlRefererBox_));
+        dlOptsPanel_->add(std::static_pointer_cast<Element>(dlShaBox_));
+        col->add(std::static_pointer_cast<Element>(dlOptsPanel_));
+
+        dlError_ = MakeMuted("", 12);
+        dlError_->setForeground(Color::fromRgb(0xD93025));
+        dlError_->setTextWrapping(render::TextWrapping::Wrap);
+        col->add(std::static_pointer_cast<Element>(dlError_));
+
+        auto actions = std::make_shared<Grid>();
+        actions->columns({GridLength::Star(1), GridLength::Auto, GridLength::Auto});
+        actions->setColumnSpacing(8.0f);
+        auto cancelBtn = MakePlainBtn(
+            "取消", [self = shared_from_this()] { self->CloseDlModal(); });
+        Grid::setColumn(cancelBtn.get(), 1);
+        actions->add(std::static_pointer_cast<Element>(cancelBtn));
+        dlSubmitBtn_ = MakeBtn("开始下载", [self = shared_from_this()] { self->SubmitDlModal(); });
+        dlSubmitBtn_->setBackground(Color::fromRgb(0x2563EB));
+        dlSubmitBtn_->setForeground(Color::fromRgb(0xFFFFFF));
+        dlSubmitBtn_->setBorderThickness(Thickness(0.0f));
+        dlSubmitBtn_->setCornerRadius(8.0f);
+        dlSubmitBtn_->setPadding(Thickness(16.0f, 5.0f, 16.0f, 5.0f));
+        Grid::setColumn(dlSubmitBtn_.get(), 2);
+        actions->add(std::static_pointer_cast<Element>(dlSubmitBtn_));
+        col->add(std::static_pointer_cast<Element>(actions));
+
+        scroll->setContent(std::static_pointer_cast<Element>(col));
+        card->setChild(std::static_pointer_cast<Element>(scroll));
+        overlay->add(std::static_pointer_cast<Element>(card));
+        dlModal_ = overlay;
+        rootGrid->add(std::static_pointer_cast<Element>(overlay));
+        if (dlSource_) FocusManager::setFocus(dlSource_.get());
+    }
+
+    void ToggleOptsPanel() {
+        if (!dlOptsPanel_) return;
+        const bool show = dlOptsPanel_->visibility() != Visibility::Visible;
+        dlOptsPanel_->setVisibility(show ? Visibility::Visible : Visibility::Collapsed);
+        if (dlOptsToggle_)
+            dlOptsToggle_->setContent(std::string_view(show ? "▾ 下载选项（限速 / 做种 / 高级）"
+                                                            : "▸ 下载选项（限速 / 做种 / 高级）"));
+    }
+
+    void ToggleQbPanel() {
+        if (!qbPanel_) return;
+        const bool show = qbPanel_->visibility() != Visibility::Visible;
+        qbPanel_->setVisibility(show ? Visibility::Visible : Visibility::Collapsed);
+        if (qbToggle_)
+            qbToggle_->setContent(std::string_view(
+                show ? "▾ 导入 qBittorrent 未完成任务（管理员）"
+                     : "▸ 导入 qBittorrent 未完成任务（管理员）"));
+    }
+
+    void PickTorrent() {
+#ifdef _WIN32
+        OPENFILENAMEA ofn{};
+        char buf[1024] = "";
+        ofn.lStructSize = sizeof(ofn);
+        ofn.lpstrFilter = "种子文件\0*.torrent\0所有文件\0*.*\0";
+        ofn.lpstrFile = buf;
+        ofn.nMaxFile = sizeof(buf);
+        ofn.Flags = OFN_FILEMUSTEXIST | OFN_EXPLORER;
+        if (!GetOpenFileNameA(&ofn)) return;
+        dlTorrentPath_ = buf;
+        const size_t slash = dlTorrentPath_.find_last_of("\\/");
+        const std::string name = slash == std::string::npos
+            ? dlTorrentPath_ : dlTorrentPath_.substr(slash + 1);
+        if (dlTorrentLabel_) dlTorrentLabel_->setText(name);
+        if (dlSource_) dlSource_->setText("");
+#endif
+    }
+
+    void ScanQb() {
+        if (!qbDirBox_ || !qbList_) return;
+        const std::string dir = qbDirBox_->text();
+        if (dir.empty()) {
+            if (qbError_) qbError_->setText("请填写 BT_backup 目录");
+            return;
+        }
+        qbList_->clear();
+        if (qbActions_) qbActions_->setVisibility(Visibility::Collapsed);
+        if (qbError_) qbError_->setText("");
+        qbList_->add(std::static_pointer_cast<Element>(MakeMuted("扫描中…", 12)));
+        cJSON* payload = cJSON_CreateObject();
+        cJSON_AddStringToObject(payload, "dir", dir.c_str());
+        char* text = cJSON_PrintUnformatted(payload);
+        const std::string body = text ? text : "{}";
+        cJSON_free(text);
+        cJSON_Delete(payload);
+        auto self = shared_from_this();
+        ShellCtx::RunAsync([self, body] {
+            lrd::LinasApi api = self->ctx_.api();
+            std::string out, err;
+            const bool ok = api.downloadPost("/api/downloads/qb/scan", body, out, err);
+            xamlui::Dispatcher::instance().beginInvoke([self, ok, out, err] {
+                if (!self->qbList_) return;
+                self->qbList_->clear();
+                self->qbBoxes_.clear();
+                self->qbHashes_.clear();
+                self->qbValid_.clear();
+                if (!ok) {
+                    if (self->qbError_) self->qbError_->setText("扫描失败：" + err);
+                    return;
+                }
+                cJSON* root = cJSON_Parse(out.c_str());
+                cJSON* items = root ? cJSON_GetObjectItemCaseSensitive(root, "items") : nullptr;
+                int count = 0;
+                if (cJSON_IsArray(items)) {
+                    cJSON* it = nullptr;
+                    cJSON_ArrayForEach(it, items) {
+                        const std::string hash = DlJsonStr(it, "hash");
+                        const std::string name = DlJsonStr(it, "name");
+                        const std::string savePath = DlJsonStr(it, "savePath");
+                        const std::string ierr = DlJsonStr(it, "error");
+                        const long long total = DlJsonInt(it, "totalBytes");
+                        const long long have = DlJsonInt(it, "haveBytes");
+                        auto row = std::make_shared<StackPanel>();
+                        row->setOrientation(Orientation::Horizontal);
+                        row->setSpacing(6.0f);
+                        auto cb = std::make_shared<CheckBox>();
+                        cb->setIsChecked(ierr.empty());
+                        cb->setIsEnabled(ierr.empty());
+                        row->add(std::static_pointer_cast<Element>(cb));
+                        auto nm = MakeText(name.empty() ? hash : name, 12);
+                        nm->setWidth(230);
+                        nm->setTextWrapping(render::TextWrapping::NoWrap);
+                        nm->setTextTrimming(render::TextTrimming::CharacterEllipsis);
+                        row->add(std::static_pointer_cast<Element>(nm));
+                        std::string meta;
+                        if (!ierr.empty()) meta = "错误：" + ierr;
+                        else {
+                            const int pct = total > 0
+                                ? static_cast<int>(std::min(100LL, have * 100 / total)) : 0;
+                            meta = std::to_string(pct) + "% · " + HumanSize(total);
+                        }
+                        auto mm = MakeMuted(meta, 11);
+                        mm->setWidth(110);
+                        row->add(std::static_pointer_cast<Element>(mm));
+                        auto sp = MakeMuted(RowText(savePath.empty() ? "无 fastresume" : savePath, 26), 10);
+                        sp->setWidth(150);
+                        sp->setTextWrapping(render::TextWrapping::NoWrap);
+                        sp->setTextTrimming(render::TextTrimming::CharacterEllipsis);
+                        row->add(std::static_pointer_cast<Element>(sp));
+                        self->qbBoxes_.push_back(cb);
+                        self->qbHashes_.push_back(hash);
+                        self->qbValid_.push_back(ierr.empty());
+                        self->qbList_->add(std::static_pointer_cast<Element>(row));
+                        if (ierr.empty()) ++count;
+                    }
+                }
+                if (root) cJSON_Delete(root);
+                if (count == 0 && self->qbList_)
+                    self->qbList_->add(std::static_pointer_cast<Element>(
+                        MakeMuted("没有找到任务（需成对的 .torrent 与 .fastresume）", 12)));
+                if (self->qbActions_)
+                    self->qbActions_->setVisibility(count > 0 ? Visibility::Visible
+                                                              : Visibility::Collapsed);
+                self->UpdateQbCount();
             });
-        }));
+        }, [] {});
+    }
+
+    void UpdateQbCount() {
+        int n = 0;
+        for (size_t i = 0; i < qbBoxes_.size(); ++i)
+            if (qbBoxes_[i]->isChecked().value_or(false) && i < qbValid_.size() &&
+                qbValid_[i])
+                ++n;
+        if (qbCount_) qbCount_->setText("已选 " + std::to_string(n) + " 项");
+        if (qbImportBtn_) qbImportBtn_->setIsEnabled(n > 0);
+    }
+
+    void ImportQb() {
+        if (!dlDestBox_ || !qbDirBox_) return;
+        const int idx = dlDestBox_->selectedIndex();
+        if (idx < 0 || idx >= static_cast<int>(roots_.size())) {
+            if (qbError_) qbError_->setText("请先在上方选择保存位置");
+            return;
+        }
+        const auto& root = roots_[static_cast<size_t>(idx)];
+        if (!root.writable) {
+            if (qbError_) qbError_->setText("该保存位置只读，请选择其它位置");
+            return;
+        }
+        std::vector<std::string> hashes;
+        for (size_t i = 0; i < qbBoxes_.size() && i < qbHashes_.size(); ++i)
+            if (qbBoxes_[i]->isChecked().value_or(false) && i < qbValid_.size() &&
+                qbValid_[i])
+                hashes.push_back(qbHashes_[i]);
+        if (hashes.empty()) return;
+        std::string sub = dlSubDir_ ? dlSubDir_->text() : std::string();
+        while (!sub.empty() && (sub.front() == '/' || sub.front() == '\\')) sub.erase(sub.begin());
+        while (!sub.empty() && (sub.back() == '/' || sub.back() == '\\')) sub.pop_back();
+        const bool keep = !(qbMoveBox_ && qbMoveBox_->isChecked().value_or(false));
+        cJSON* payload = cJSON_CreateObject();
+        cJSON_AddStringToObject(payload, "dir", qbDirBox_->text().c_str());
+        cJSON* arr = cJSON_CreateArray();
+        for (const auto& h : hashes) cJSON_AddItemToArray(arr, cJSON_CreateString(h.c_str()));
+        cJSON_AddItemToObject(payload, "hashes", arr);
+        cJSON_AddStringToObject(payload, "destRoot", root.key.c_str());
+        cJSON_AddStringToObject(payload, "destPath", sub.c_str());
+        cJSON_AddBoolToObject(payload, "keepInPlace", keep);
+        char* text = cJSON_PrintUnformatted(payload);
+        const std::string body = text ? text : "{}";
+        cJSON_free(text);
+        cJSON_Delete(payload);
+        if (qbImportBtn_) {
+            qbImportBtn_->setIsEnabled(false);
+            qbImportBtn_->setContent(std::string_view("导入中…"));
+        }
+        auto self = shared_from_this();
+        ShellCtx::RunAsync([self, body] {
+            lrd::LinasApi api = self->ctx_.api();
+            std::string out, err;
+            const bool ok = api.downloadPost("/api/downloads/qb/import", body, out, err);
+            xamlui::Dispatcher::instance().beginInvoke([self, ok, out, err] {
+                if (self->qbImportBtn_) {
+                    self->qbImportBtn_->setIsEnabled(true);
+                    self->qbImportBtn_->setContent(std::string_view("导入所选（用上方保存位置）"));
+                }
+                if (!ok) {
+                    if (self->qbError_) self->qbError_->setText("导入失败：" + err);
+                    return;
+                }
+                int okN = 0;
+                std::string failText;
+                if (cJSON* root = cJSON_Parse(out.c_str())) {
+                    if (cJSON* arr = cJSON_GetObjectItemCaseSensitive(root, "results")) {
+                        if (cJSON_IsArray(arr)) {
+                            cJSON* it = nullptr;
+                            cJSON_ArrayForEach(it, arr) {
+                                if (DlJsonBool(it, "ok")) ++okN;
+                                else {
+                                    const std::string nm = DlJsonStr(it, "name");
+                                    const std::string hash = DlJsonStr(it, "hash");
+                                    if (!failText.empty()) failText += "、";
+                                    failText += (nm.empty() ? hash.substr(0, 8) : nm) +
+                                                "（" + DlJsonStr(it, "error") + "）";
+                                }
+                            }
+                        }
+                    }
+                    cJSON_Delete(root);
+                }
+                if (!failText.empty()) {
+                    if (self->qbError_)
+                        self->qbError_->setText("成功 " + std::to_string(okN) +
+                                                " 项；失败：" + failText);
+                    return;
+                }
+                self->CloseDlModal();
+                self->SetStatusNote("已导入 " + std::to_string(okN) + " 个 qBittorrent 任务");
+                self->Reload();
+            });
+        }, [] {});
+    }
+
+    void SubmitDlModal() {
+        if (!dlError_) return;
+        dlError_->setText("");
+        const std::string source = dlSource_ ? dlSource_->text() : std::string();
+        std::string srcTrimmed = source;
+        while (!srcTrimmed.empty() && (srcTrimmed.front() == ' ' || srcTrimmed.front() == '\n' ||
+                                       srcTrimmed.front() == '\r' || srcTrimmed.front() == '\t'))
+            srcTrimmed.erase(srcTrimmed.begin());
+        while (!srcTrimmed.empty() && (srcTrimmed.back() == ' ' || srcTrimmed.back() == '\n' ||
+                                       srcTrimmed.back() == '\r' || srcTrimmed.back() == '\t'))
+            srcTrimmed.pop_back();
+        if (srcTrimmed.empty() && dlTorrentPath_.empty()) {
+            dlError_->setText("请填写下载地址或选择种子文件");
+            return;
+        }
+        if (!dlDestBox_) {
+            dlError_->setText("请选择保存位置");
+            return;
+        }
+        const int idx = dlDestBox_->selectedIndex();
+        if (idx < 0 || idx >= static_cast<int>(roots_.size())) {
+            dlError_->setText("请选择保存位置");
+            return;
+        }
+        const auto& root = roots_[static_cast<size_t>(idx)];
+        if (!root.writable) {
+            dlError_->setText("该位置只读，请选择其它位置");
+            return;
+        }
+        std::string sub = dlSubDir_ ? dlSubDir_->text() : std::string();
+        while (!sub.empty() && (sub.front() == '/' || sub.front() == '\\')) sub.erase(sub.begin());
+        while (!sub.empty() && (sub.back() == '/' || sub.back() == '\\')) sub.pop_back();
+        const std::string sha = DlLower(dlShaBox_ ? dlShaBox_->text() : std::string());
+        if (!sha.empty()) {
+            bool hex = sha.size() == 64;
+            for (char c : sha)
+                if (!std::isxdigit(static_cast<unsigned char>(c))) hex = false;
+            if (!hex) {
+                dlError_->setText("SHA-256 必须是 64 位十六进制");
+                return;
+            }
+        }
+        std::string torrentB64;
+        if (!dlTorrentPath_.empty()) {
+            std::vector<std::uint8_t> bytes;
+            if (!DlReadFile(dlTorrentPath_, bytes)) {
+                dlError_->setText("读取种子文件失败");
+                return;
+            }
+            torrentB64 = DlBase64(bytes);
+        }
+        const bool isMagnet = DlLower(srcTrimmed).rfind("magnet:?", 0) == 0;
+        const std::string kind = (!torrentB64.empty() || isMagnet) ? "bt" : "http";
+        if (kind == "bt" && !btAvailable_) {
+            dlError_->setText("服务端未启用 BT 引擎");
+            return;
+        }
+        cJSON* payload = cJSON_CreateObject();
+        cJSON_AddStringToObject(payload, "kind", kind.c_str());
+        cJSON_AddStringToObject(payload, "source", torrentB64.empty() ? srcTrimmed.c_str() : "");
+        if (!torrentB64.empty())
+            cJSON_AddStringToObject(payload, "torrent", torrentB64.c_str());
+        cJSON* dest = cJSON_CreateObject();
+        cJSON_AddStringToObject(dest, "root", root.key.c_str());
+        cJSON_AddStringToObject(dest, "path", sub.c_str());
+        cJSON_AddItemToObject(payload, "dest", dest);
+        cJSON_AddBoolToObject(payload, "paused",
+                              dlPausedBox_ && dlPausedBox_->isChecked().value_or(false));
+        cJSON_AddBoolToObject(payload, "sequential",
+                              dlSequentialBox_ && dlSequentialBox_->isChecked().value_or(false));
+        cJSON_AddBoolToObject(payload, "seedAfterComplete",
+                              dlSeedBox_ && dlSeedBox_->isChecked().value_or(false));
+        auto numVal = [](const std::shared_ptr<TextBox>& box) -> double {
+            if (!box) return 0.0;
+            try {
+                return box->text().empty() ? 0.0 : std::stod(box->text());
+            } catch (...) {
+                return 0.0;
+            }
+        };
+        const double down = std::max(0.0, numVal(dlDownLimitBox_));
+        const double up = std::max(0.0, numVal(dlUpLimitBox_));
+        cJSON_AddNumberToObject(payload, "downloadLimit", down * 1024.0);
+        cJSON_AddNumberToObject(payload, "uploadLimit", up * 1024.0);
+        if (dlSeedRatioBox_ && !dlSeedRatioBox_->text().empty())
+            cJSON_AddNumberToObject(payload, "seedRatioLimit",
+                                    std::max(0.0, numVal(dlSeedRatioBox_)));
+        if (dlSeedTimeBox_ && !dlSeedTimeBox_->text().empty())
+            cJSON_AddNumberToObject(payload, "seedTimeLimit",
+                                    std::max(0.0, numVal(dlSeedTimeBox_)) * 60.0);
+        if (dlUserAgentBox_ && !dlUserAgentBox_->text().empty())
+            cJSON_AddStringToObject(payload, "userAgent", dlUserAgentBox_->text().c_str());
+        if (dlRefererBox_ && !dlRefererBox_->text().empty())
+            cJSON_AddStringToObject(payload, "referer", dlRefererBox_->text().c_str());
+        if (!sha.empty()) cJSON_AddStringToObject(payload, "sha256", sha.c_str());
+        if (admin_ && btDataDir_ && !btDataDir_->text().empty())
+            cJSON_AddStringToObject(payload, "btDataDir", btDataDir_->text().c_str());
+        char* text = cJSON_PrintUnformatted(payload);
+        const std::string body = text ? text : "{}";
+        cJSON_free(text);
+        cJSON_Delete(payload);
+
+        if (dlSubmitBtn_) {
+            dlSubmitBtn_->setIsEnabled(false);
+            dlSubmitBtn_->setContent(std::string_view("提交中…"));
+        }
+        auto self = shared_from_this();
+        ShellCtx::RunAsync([self, body] {
+            lrd::LinasApi api = self->ctx_.api();
+            const lrd::HttpResponse resp = api.postJson("/api/downloads", body);
+            std::string err;
+            bool ok = resp.ok();
+            if (!ok) {
+                // 提取错误文本
+                cJSON* root = cJSON_Parse(resp.body.c_str());
+                if (root) {
+                    const std::string e = DlJsonStr(root, "error");
+                    cJSON_Delete(root);
+                    if (!e.empty()) err = e;
+                }
+                if (err.empty()) err = resp.error.empty() ? ("HTTP " + std::to_string(resp.status))
+                                                          : resp.error;
+            }
+            xamlui::Dispatcher::instance().beginInvoke([self, ok, err] {
+                if (ok) {
+                    self->CloseDlModal();
+                    self->SetStatusNote("已加入下载队列");
+                    self->Reload();
+                } else {
+                    if (self->dlSubmitBtn_) {
+                        self->dlSubmitBtn_->setIsEnabled(true);
+                        self->dlSubmitBtn_->setContent(std::string_view("开始下载"));
+                    }
+                    if (self->dlError_) self->dlError_->setText("提交失败：" + err);
+                }
+            });
+        }, [] {});
     }
 
     ShellCtx& ctx_;
-    std::shared_ptr<StackPanel> detail_;
-    std::shared_ptr<TextBox> urlBox_;
-    std::shared_ptr<ComboBox> destBox_;
-    std::shared_ptr<TextBox> subBox_;
-    std::shared_ptr<TextBlock> createStatus_;
-    std::shared_ptr<TextBlock> note_;
-    std::shared_ptr<StackPanel> body_;
-    std::weak_ptr<Element> root_;
+    std::shared_ptr<Grid> root_, detailHost_;
+    std::shared_ptr<StackPanel> rowsHost_, detailHeader_, detailBody_, detailWrap_;
+    std::shared_ptr<ScrollViewer> rowsScroll_, detailScroll_;
+    std::shared_ptr<Border> detailPanel_, splitter_;
+    float detailHeight_ = 260.0f;
+    bool detailDragging_ = false;
+    float detailDragStartY_ = 0.0f, detailDragStartH_ = 0.0f;
     std::weak_ptr<ScrollViewer> scroll_;
     std::shared_ptr<DispatcherQueueTimer> timer_;
+    std::shared_ptr<Button> newBtn_, portBtn_, trackersBtn_, selResumeBtn_, selPauseBtn_,
+        selDeleteBtn_, dlSubmitBtn_;
+    std::shared_ptr<ComboBox> statusBox_;
+    std::shared_ptr<TextBox> searchBox_;
+    std::shared_ptr<TextBlock> statsText_, note_, emptyText_, portText_;
+    std::shared_ptr<Border> portBox_;
+    std::shared_ptr<CheckBox> selAllBox_;
     std::vector<lrd::LinasApi::DownloadRoot> roots_;
-    bool btAvailable_ = false;
+    std::vector<lrd::LinasApi::DownloadTask> tasks_, visibleTasks_;
+    std::set<std::string> selected_;
+    std::map<std::string, std::shared_ptr<RowW>> rowWidgets_;
+    std::vector<std::string> rowOrder_;
+    int statusFilter_ = 0;
+    std::string search_;
+    bool enabled_ = false, engineReady_ = false, btAvailable_ = false;
+    bool admin_ = false;
     bool loading_ = false;
-};
+    bool rootsLoading_ = false;
+    bool rebuildDummy_ = false;
+    std::string confirmId_;
+    bool confirmData_ = false;
+    // 详情
+    std::string detailId_;
+    std::string detailTab_ = "general";
+    std::shared_ptr<lrd::LinasApi::DownloadTask> detailTask_;
+    std::shared_ptr<std::vector<lrd::LinasApi::DownloadFile>> detailFiles_;
+    // 弹窗
+    std::shared_ptr<Grid> dlModal_, trackersOverlay_;
+    std::shared_ptr<TextBox> dlSource_, dlSubDir_, dlSeedRatioBox_, dlSeedTimeBox_,
+        dlDownLimitBox_, dlUpLimitBox_, dlUserAgentBox_, dlRefererBox_, dlShaBox_,
+        btDataDir_, qbDirBox_;
+    std::string dlTorrentPath_, dlTorrentLabelText_;
+    std::shared_ptr<TextBlock> dlTorrentLabel_, dlError_, qbError_, qbCount_;
+    std::shared_ptr<ComboBox> dlDestBox_;
+    std::shared_ptr<StackPanel> dlOptsPanel_, qbPanel_, qbList_, qbActions_;
+    std::shared_ptr<Button> dlOptsToggle_, qbToggle_, qbImportBtn_;
+    std::shared_ptr<CheckBox> dlPausedBox_, dlSequentialBox_, dlSeedBox_, qbKeepBox_,
+        qbMoveBox_;
+    std::vector<std::shared_ptr<CheckBox>> qbBoxes_;
+    std::vector<std::string> qbHashes_;
+    std::vector<bool> qbValid_;
+    bool adminInit_ = false;
 
-} // namespace
+public:
+    // 注入 admin 标记（Build 前由 ShowDownloads 设置）
+    void SetAdmin(bool admin) { admin_ = admin; }
+};
 
 void ShowDownloads(ShellCtx& ctx) {
     auto page = DownloadsPage::GetOrCreate(ctx);

@@ -511,7 +511,14 @@ bool LinasApi::downloads(std::vector<DownloadTask>& out) {
             t.totalBytes = GetInt(item, "totalBytes");
             t.downloadedBytes = GetInt(item, "downloadedBytes");
             t.downloadRate = GetInt(item, "downloadRate");
+            t.uploadRate = GetInt(item, "uploadRate");
             t.etaSeconds = GetInt(item, "etaSeconds", -1);
+            t.destRoot = GetStr(item, "destRoot");
+            t.destPath = GetStr(item, "destPath");
+            t.finalPath = GetStr(item, "finalPath");
+            t.ratio = GetInt(item, "ratio");
+            t.createdAt = GetInt(item, "createdAt");
+            t.updatedAt = GetInt(item, "updatedAt");
             if (!t.id.empty()) out.push_back(t);
         }
     }
@@ -545,7 +552,37 @@ bool LinasApi::downloadTask(const std::string& id, DownloadTask& out,
     out.totalBytes = GetInt(root, "totalBytes");
     out.downloadedBytes = GetInt(root, "downloadedBytes");
     out.downloadRate = GetInt(root, "downloadRate");
+    out.uploadRate = GetInt(root, "uploadRate");
     out.etaSeconds = GetInt(root, "etaSeconds", -1);
+    out.destRoot = GetStr(root, "destRoot");
+    out.destPath = GetStr(root, "destPath");
+    out.source = GetStr(root, "source");
+    out.finalPath = GetStr(root, "finalPath");
+    out.stagingPath = GetStr(root, "stagingPath");
+    out.infoHash = GetStr(root, "infoHash");
+    out.btState = GetStr(root, "btState");
+    out.userAgent = GetStr(root, "userAgent");
+    out.referer = GetStr(root, "referer");
+    out.sha256 = GetStr(root, "sha256");
+    out.seeding = GetBool(root, "seeding");
+    out.ratio = GetInt(root, "ratio");
+    out.downloadLimit = GetInt(root, "downloadLimit");
+    out.uploadLimit = GetInt(root, "uploadLimit");
+    out.createdAt = GetInt(root, "createdAt");
+    out.startedAt = GetInt(root, "startedAt");
+    out.finishedAt = GetInt(root, "finishedAt");
+    out.updatedAt = GetInt(root, "updatedAt");
+    if (cJSON* tr = cJSON_GetObjectItemCaseSensitive(root, "trackers")) {
+        if (cJSON_IsArray(tr)) {
+            cJSON* it = nullptr;
+            cJSON_ArrayForEach(it, tr)
+                if (cJSON_IsString(it) && it->valuestring)
+                    out.trackers.emplace_back(it->valuestring);
+        }
+    }
+    if (cJSON* ps = cJSON_GetObjectItemCaseSensitive(root, "peers")) {
+        if (cJSON_IsArray(ps)) out.peersCount = static_cast<int>(cJSON_GetArraySize(ps));
+    }
     cJSON* list = cJSON_GetObjectItemCaseSensitive(root, "files");
     if (cJSON_IsArray(list)) {
         cJSON* item = nullptr;
@@ -584,9 +621,11 @@ bool LinasApi::downloadSelectFiles(const std::string& id, const std::vector<int>
 }
 
 bool LinasApi::downloadRoots(std::vector<DownloadRoot>& out, bool* btAvailable,
-                             std::string& err) {
+                             std::string& err, bool* enabled, bool* engineReady) {
     err.clear();
     if (btAvailable) *btAvailable = false;
+    if (enabled) *enabled = false;
+    if (engineReady) *engineReady = false;
     const HttpResponse resp = get("/api/downloads/roots");
     if (!resp.ok()) {
         err = ExtractError(resp, "读取下载位置失败");
@@ -598,6 +637,8 @@ bool LinasApi::downloadRoots(std::vector<DownloadRoot>& out, bool* btAvailable,
         return false;
     }
     if (btAvailable) *btAvailable = GetBool(root, "bt");
+    if (enabled) *enabled = GetBool(root, "enabled");
+    if (engineReady) *engineReady = GetBool(root, "engineReady");
     cJSON* list = cJSON_GetObjectItemCaseSensitive(root, "roots");
     if (cJSON_IsArray(list)) {
         cJSON* item = nullptr;
@@ -648,6 +689,47 @@ bool LinasApi::downloadAction(const std::string& id, const char* action) {
 
 bool LinasApi::downloadDelete(const std::string& id, bool deleteData) {
     return request("DELETE", "/api/downloads/" + id + (deleteData ? "?deleteData=1" : "")).ok();
+}
+
+bool LinasApi::downloadActionErr(const std::string& id, const char* action,
+                                 std::string& err) {
+    err.clear();
+    const HttpResponse resp = postJson(std::string("/api/downloads/") + id + "/" + action, "{}");
+    if (!resp.ok()) {
+        err = ExtractError(resp, "下载操作失败");
+        return false;
+    }
+    return true;
+}
+
+bool LinasApi::downloadSetLimits(const std::string& id, long long downloadLimit,
+                                 long long uploadLimit, std::string& err) {
+    err.clear();
+    cJSON* body = cJSON_CreateObject();
+    cJSON_AddNumberToObject(body, "downloadLimit", static_cast<double>(downloadLimit));
+    cJSON_AddNumberToObject(body, "uploadLimit", static_cast<double>(uploadLimit));
+    char* text = cJSON_PrintUnformatted(body);
+    const std::string payload = text ? text : "{}";
+    cJSON_free(text);
+    cJSON_Delete(body);
+    const HttpResponse resp = postJson("/api/downloads/" + id + "/limits", payload);
+    if (!resp.ok()) {
+        err = ExtractError(resp, "保存限速失败");
+        return false;
+    }
+    return true;
+}
+
+bool LinasApi::downloadPost(const std::string& path, const std::string& payload,
+                            std::string& outBody, std::string& err) {
+    err.clear();
+    const HttpResponse resp = postJson(path, payload.empty() ? "{}" : payload);
+    if (!resp.ok()) {
+        err = ExtractError(resp, "请求失败");
+        return false;
+    }
+    outBody = resp.body;
+    return true;
 }
 
 bool LinasApi::mediaLibs(std::vector<std::pair<int, std::string>>& out) {
